@@ -12,6 +12,7 @@
  */
 
 #include "aim_internal.h"
+#include "aim_4c_internal.h"
 #include "aim/fci.h"
 #include "aim_fci_basis.h"
 
@@ -4083,6 +4084,12 @@ typedef struct aim_fci_rkb_basis {
     double *re, *im;
 } aim_fci_rkb_basis;
 
+typedef struct aim_fci_rkb_span_view {
+    int32_t nraw, nspin;
+    const aim_prim_term *terms;
+    const double *re, *im;
+} aim_fci_rkb_span_view;
+
 static void aim_fci_rkb_basis_free(aim_fci_rkb_basis *b)
 {
     free(b->terms);
@@ -4187,7 +4194,7 @@ nomem:
 
 /* Coefficient of raw_x raw_y in psi_i^dagger O psi_j. An off-diagonal
  * primitive product collects both orders because the Gaussians are real. */
-static int32_t aim_fci_rkb_bilinear(const aim_fci_rkb_basis *b, int x, int y, int op, double *re, double *im)
+static int32_t aim_fci_rkb_bilinear(const aim_fci_rkb_span_view *b, int x, int y, int op, double *re, double *im)
 {
     int n = b->nspin;
     size_t n2 = (size_t)n * n;
@@ -4253,7 +4260,7 @@ static int32_t aim_fci_rkb_contract(int rows, int pairs, int a2, int b2, const d
  * by -q_a q_b (2 pi/3) (<r²>_a+<r²>_b). The optional unsigned and unmodified
  * point Coulomb matrix serves independent 1/r expectations. Output index
  * [i,j,k,l] corresponds to the bra (i,k) and ket (j,l). */
-static int32_t aim_fci_rkb_pair(const aim_wfn *geometry, const aim_fci_rkb_basis *a, const aim_fci_rkb_basis *b,
+static int32_t aim_fci_rkb_pair(const aim_wfn *geometry, const aim_fci_rkb_span_view *a, const aim_fci_rkb_span_view *b,
                                 double charge_product, double rms2_sum, double *h_re, double *h_im, double *coul_re,
                                 double *coul_im)
 {
@@ -4434,6 +4441,395 @@ done:
     free(raw.terms);
     free(raw.ao_term_off);
     return rc;
+}
+
+static size_t aim_4c_spinor_coef_index(int32_t n_spinors, int32_t primitive, int32_t component, int32_t spinor)
+{
+    return (((size_t)primitive * 4u + (size_t)component) * (size_t)n_spinors) + (size_t)spinor;
+}
+
+static int32_t aim_4c_spinor_span_check_time_reversal(const aim_4c_spinor_span *span)
+{
+    if (span->n_kramers_pairs == 0) {
+        return (!span->time_reverse_partner && !span->time_reverse_phase_re && !span->time_reverse_phase_im)
+            ? AIM_OK : AIM_ERR_ARG;
+    }
+    if (span->n_kramers_pairs < 1 || span->n_kramers_pairs > INT32_MAX / 2 ||
+        span->n_spinors != 2 * span->n_kramers_pairs || !span->time_reverse_partner ||
+        !span->time_reverse_phase_re || !span->time_reverse_phase_im)
+        return AIM_ERR_ARG;
+    double scale = 1.0, defect = 0.0;
+    for (int32_t p = 0; p < span->n_spinors; ++p) {
+        const int32_t q = span->time_reverse_partner[p];
+        if (q < 0 || q >= span->n_spinors || span->time_reverse_partner[q] != p) return AIM_ERR_ARG;
+        const double pr = span->time_reverse_phase_re[p], pi = span->time_reverse_phase_im[p];
+        const double qr = span->time_reverse_phase_re[q], qi = span->time_reverse_phase_im[q];
+        if (!isfinite(pr) || !isfinite(pi) || !isfinite(qr) || !isfinite(qi)) return AIM_ERR_ARG;
+        const double phase_norm = hypot(pr, pi);
+        const double square_re = qr * pr + qi * pi;
+        const double square_im = qi * pr - qr * pi;
+        if (fabs(phase_norm - 1.0) > 1e-10 || hypot(square_re + 1.0, square_im) > 1e-10)
+            return AIM_ERR_PRECISION;
+        for (int32_t primitive = 0; primitive < span->n_primitives; ++primitive) {
+            const size_t l0 = aim_4c_spinor_coef_index(span->n_spinors, primitive, 0, p);
+            const size_t l1 = aim_4c_spinor_coef_index(span->n_spinors, primitive, 1, p);
+            const size_t s0 = aim_4c_spinor_coef_index(span->n_spinors, primitive, 2, p);
+            const size_t s1 = aim_4c_spinor_coef_index(span->n_spinors, primitive, 3, p);
+            const size_t tl0 = aim_4c_spinor_coef_index(span->n_spinors, primitive, 0, q);
+            const size_t tl1 = aim_4c_spinor_coef_index(span->n_spinors, primitive, 1, q);
+            const size_t ts0 = aim_4c_spinor_coef_index(span->n_spinors, primitive, 2, q);
+            const size_t ts1 = aim_4c_spinor_coef_index(span->n_spinors, primitive, 3, q);
+            /* The metadata convention is Theta psi_p = phase_p psi_q, so
+             * psi_q = conjugate(phase_p) Theta psi_p. */
+            const double expected_re[4] = {
+                -(pr * span->coefficient_re[l1] - pi * span->coefficient_im[l1]),
+                 pr * span->coefficient_re[l0] - pi * span->coefficient_im[l0],
+                -(pr * span->coefficient_re[s1] - pi * span->coefficient_im[s1]),
+                 pr * span->coefficient_re[s0] - pi * span->coefficient_im[s0]
+            };
+            const double expected_im[4] = {
+                 pr * span->coefficient_im[l1] + pi * span->coefficient_re[l1],
+                -pr * span->coefficient_im[l0] - pi * span->coefficient_re[l0],
+                 pr * span->coefficient_im[s1] + pi * span->coefficient_re[s1],
+                -pr * span->coefficient_im[s0] - pi * span->coefficient_re[s0]
+            };
+            const size_t target[4] = {tl0, tl1, ts0, ts1};
+            for (int32_t c = 0; c < 4; ++c) {
+                const double cr = span->coefficient_re[target[c]], ci = span->coefficient_im[target[c]];
+                const double err = hypot(cr - expected_re[c], ci - expected_im[c]);
+                const double mag = hypot(cr, ci);
+                if (mag > scale) scale = mag;
+                if (err > defect) defect = err;
+            }
+        }
+    }
+    return defect <= 1e-9 * scale ? AIM_OK : AIM_ERR_PRECISION;
+}
+
+static int32_t aim_4c_spinor_one_electron(const aim_wfn *molecule, const aim_4c_spinor_span *span,
+                                           double *h_re, double *h_im, double *overlap_defect_out)
+{
+    const int32_t nprim = span->n_primitives, n = span->n_spinors;
+    const size_t nprim2 = (size_t)nprim * (size_t)nprim;
+    const size_t n2 = (size_t)n * (size_t)n;
+    if ((size_t)nprim + 1u > SIZE_MAX / sizeof(int32_t) || nprim2 > SIZE_MAX / (3u * sizeof(double)))
+        return AIM_ERR_RANGE;
+    int32_t *ao_off = (int32_t *)malloc(((size_t)nprim + 1u) * sizeof(*ao_off));
+    double *S = (double *)calloc(nprim2, sizeof(*S));
+    double *V = (double *)calloc(nprim2, sizeof(*V));
+    double *D = (double *)calloc(3u * nprim2, sizeof(*D));
+    if (!ao_off || !S || !V || !D) {
+        free(ao_off); free(S); free(V); free(D);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t p = 0; p < nprim; ++p) ao_off[p] = p;
+    ao_off[nprim] = nprim;
+    aim_wfn raw = *molecule;
+    raw.nao = nprim;
+    raw.ao_term_off = ao_off;
+    raw.terms = (aim_prim_term *)span->terms;
+    int32_t rc = aim_md_int1e(&raw, S, NULL, V);
+    if (rc == AIM_OK) rc = aim_md_int1e_momentum(&raw, NULL, D, NULL);
+    if (rc != AIM_OK) {
+        free(ao_off); free(S); free(V); free(D);
+        return rc;
+    }
+
+    memset(h_re, 0, n2 * sizeof(*h_re));
+    memset(h_im, 0, n2 * sizeof(*h_im));
+    double defect = 0.0;
+    for (int32_t p = 0; p < n; ++p) {
+        for (int32_t q = 0; q < n; ++q) {
+            double sr = 0.0, si = 0.0, hr = 0.0, hi = 0.0;
+            for (int32_t mu = 0; mu < nprim; ++mu) {
+                for (int32_t nu = 0; nu < nprim; ++nu) {
+                    const size_t mn = (size_t)mu * (size_t)nprim + (size_t)nu;
+                    for (int32_t c = 0; c < 4; ++c) {
+                        const size_t a = aim_4c_spinor_coef_index(n, mu, c, p);
+                        const size_t b = aim_4c_spinor_coef_index(n, nu, c, q);
+                        const double ar = span->coefficient_re[a], ai = span->coefficient_im[a];
+                        const double br = span->coefficient_re[b], bi = span->coefficient_im[b];
+                        const double zre = ar * br + ai * bi;
+                        const double zim = ar * bi - ai * br;
+                        sr += S[mn] * zre;
+                        si += S[mn] * zim;
+                        hr += V[mn] * zre;
+                        hi += V[mn] * zim;
+                        if (c >= 2) {
+                            hr -= 2.0 * span->c_light * span->c_light * S[mn] * zre;
+                            hi -= 2.0 * span->c_light * span->c_light * S[mn] * zim;
+                        }
+                    }
+                    /* c alpha.p = -i c alpha.grad.  Rows/columns use the
+                     * explicit L-alpha,L-beta,S-alpha,S-beta representation. */
+                    for (int32_t c = 0; c < 4; ++c) {
+                        int32_t cp[3];
+                        double alpha_re[3] = {0.0, 0.0, 0.0};
+                        double alpha_im[3] = {0.0, 0.0, 0.0};
+                        if (c == 0) { cp[0] = 3; cp[1] = 3; cp[2] = 2; alpha_re[0] = 1.0; alpha_im[1] = -1.0; alpha_re[2] = 1.0; }
+                        else if (c == 1) { cp[0] = 2; cp[1] = 2; cp[2] = 3; alpha_re[0] = 1.0; alpha_im[1] = 1.0; alpha_re[2] = -1.0; }
+                        else if (c == 2) { cp[0] = 1; cp[1] = 1; cp[2] = 0; alpha_re[0] = 1.0; alpha_im[1] = -1.0; alpha_re[2] = 1.0; }
+                        else { cp[0] = 0; cp[1] = 0; cp[2] = 1; alpha_re[0] = 1.0; alpha_im[1] = 1.0; alpha_re[2] = -1.0; }
+                        const size_t a = aim_4c_spinor_coef_index(n, mu, c, p);
+                        for (int32_t axis = 0; axis < 3; ++axis) {
+                            if (alpha_re[axis] == 0.0 && alpha_im[axis] == 0.0) continue;
+                            const size_t b = aim_4c_spinor_coef_index(n, nu, cp[axis], q);
+                            const double ar = span->coefficient_re[a], ai = span->coefficient_im[a];
+                            const double br = span->coefficient_re[b], bi = span->coefficient_im[b];
+                            const double zre = (ar * br + ai * bi) * alpha_re[axis] -
+                                               (ar * bi - ai * br) * alpha_im[axis];
+                            const double zim = (ar * bi - ai * br) * alpha_re[axis] +
+                                               (ar * br + ai * bi) * alpha_im[axis];
+                            const double fac = span->c_light * D[(size_t)axis * nprim2 + mn];
+                            hr += fac * zim;
+                            hi -= fac * zre;
+                        }
+                    }
+                }
+            }
+            const size_t pq = (size_t)p * (size_t)n + (size_t)q;
+            h_re[pq] = hr;
+            h_im[pq] = hi;
+            const double expected_re = p == q ? 1.0 : 0.0;
+            const double e = hypot(sr - expected_re, si);
+            if (!isfinite(hr) || !isfinite(hi) || !isfinite(e)) {
+                free(ao_off); free(S); free(V); free(D);
+                return AIM_ERR_PRECISION;
+            }
+            if (e > defect) defect = e;
+        }
+    }
+    *overlap_defect_out = defect;
+    free(ao_off); free(S); free(V); free(D);
+    return AIM_OK;
+}
+
+static int32_t aim_4c_spinor_antisymmetrize(int32_t n, const double *direct_re, const double *direct_im,
+                                             double *g_re, double *g_im)
+{
+    const size_t n2 = (size_t)n * (size_t)n;
+    const size_t n4 = n2 * n2;
+    for (size_t i = 0; i < n4; ++i)
+        if (!isfinite(direct_re[i]) || !isfinite(direct_im[i])) return AIM_ERR_PRECISION;
+    for (int32_t p = 0; p < n; ++p)
+        for (int32_t r = 0; r < n; ++r)
+            for (int32_t q = 0; q < n; ++q)
+                for (int32_t s = 0; s < n; ++s) {
+                    const size_t dst = (((size_t)p * (size_t)n + (size_t)r) * (size_t)n + (size_t)q) * (size_t)n + (size_t)s;
+                    const size_t direct = (((size_t)p * (size_t)n + (size_t)q) * (size_t)n + (size_t)r) * (size_t)n + (size_t)s;
+                    const size_t exchange = (((size_t)p * (size_t)n + (size_t)s) * (size_t)n + (size_t)r) * (size_t)n + (size_t)q;
+                    g_re[dst] = direct_re[direct] - direct_re[exchange];
+                    g_im[dst] = direct_im[direct] - direct_im[exchange];
+                }
+    return AIM_OK;
+}
+
+static int32_t aim_4c_spinor_integrals_check_symmetry(int32_t n, const double *h_re, const double *h_im,
+                                                       const double *g_re, const double *g_im)
+{
+    const size_t n2 = (size_t)n * (size_t)n;
+    const size_t n4 = n2 * n2;
+    double h_scale = 1.0, g_scale = 1.0, h_defect = 0.0, g_defect = 0.0;
+    for (size_t i = 0; i < n2; ++i) {
+        if (!isfinite(h_re[i]) || !isfinite(h_im[i])) return AIM_ERR_PRECISION;
+        const double v = hypot(h_re[i], h_im[i]);
+        if (v > h_scale) h_scale = v;
+    }
+    for (int32_t p = 0; p < n; ++p)
+        for (int32_t q = 0; q < n; ++q) {
+            const size_t pq = (size_t)p * (size_t)n + (size_t)q;
+            const size_t qp = (size_t)q * (size_t)n + (size_t)p;
+            const double d = hypot(h_re[pq] - h_re[qp], h_im[pq] + h_im[qp]);
+            if (d > h_defect) h_defect = d;
+        }
+    for (size_t i = 0; i < n4; ++i) {
+        if (!isfinite(g_re[i]) || !isfinite(g_im[i])) return AIM_ERR_PRECISION;
+        const double v = hypot(g_re[i], g_im[i]);
+        if (v > g_scale) g_scale = v;
+    }
+    for (int32_t p = 0; p < n; ++p)
+        for (int32_t r = 0; r < n; ++r)
+            for (int32_t q = 0; q < n; ++q)
+                for (int32_t s = 0; s < n; ++s) {
+                    const size_t prqs = (((size_t)p * (size_t)n + (size_t)r) * (size_t)n + (size_t)q) * (size_t)n + (size_t)s;
+                    const size_t rpqs = (((size_t)r * (size_t)n + (size_t)p) * (size_t)n + (size_t)q) * (size_t)n + (size_t)s;
+                    const size_t prsq = (((size_t)p * (size_t)n + (size_t)r) * (size_t)n + (size_t)s) * (size_t)n + (size_t)q;
+                    const size_t qspr = (((size_t)q * (size_t)n + (size_t)s) * (size_t)n + (size_t)p) * (size_t)n + (size_t)r;
+                    const double d1 = hypot(g_re[prqs] + g_re[rpqs], g_im[prqs] + g_im[rpqs]);
+                    const double d2 = hypot(g_re[prqs] + g_re[prsq], g_im[prqs] + g_im[prsq]);
+                    const double d3 = hypot(g_re[prqs] - g_re[qspr], g_im[prqs] + g_im[qspr]);
+                    if (d1 > g_defect) g_defect = d1;
+                    if (d2 > g_defect) g_defect = d2;
+                    if (d3 > g_defect) g_defect = d3;
+                }
+    return (h_defect <= 1e-10 * h_scale && g_defect <= 1e-10 * g_scale) ? AIM_OK : AIM_ERR_PRECISION;
+}
+
+void aim_4c_spinor_integrals_free(aim_4c_spinor_integrals *integrals)
+{
+    if (!integrals) return;
+    free(integrals->atomic_Z);
+    free(integrals->atom_xyz);
+    free(integrals->nuclear_zeta);
+    free(integrals->time_reverse_partner);
+    free(integrals->time_reverse_phase_re);
+    free(integrals->time_reverse_phase_im);
+    free(integrals->source_spinor_index);
+    free(integrals->h_re); free(integrals->h_im);
+    free(integrals->g_re); free(integrals->g_im);
+    memset(integrals, 0, sizeof(*integrals));
+}
+
+int32_t aim_4c_spinor_integrals_build(
+    const aim_wfn *molecule,
+    const aim_4c_spinor_span *span,
+    int32_t operator_kind,
+    aim_4c_spinor_integrals *integrals_out)
+{
+    if (!molecule || !span || !integrals_out || molecule->n_atoms <= 0 || !molecule->atomic_Z ||
+        !molecule->atom_xyz || span->n_primitives <= 0 || span->n_spinors <= 0 || !span->terms ||
+        !span->coefficient_re || !span->coefficient_im || !isfinite(span->c_light) || !(span->c_light > 0.0) ||
+        !isfinite(span->orthonormal_tolerance) || !(span->orthonormal_tolerance > 0.0) ||
+        span->positive_energy != 1 || span->fixed_projector != 1 || span->kinetic_balance != AIM_4C_KB_RKB ||
+        (operator_kind != AIM_4C_MOL_OPERATOR_DC && operator_kind != AIM_4C_MOL_OPERATOR_DCG))
+        return operator_kind == AIM_4C_MOL_OPERATOR_DCB ? AIM_ERR_UNSUPPORTED : AIM_ERR_ARG;
+    if (molecule->n_edf > 0 || molecule->em_london_giao || molecule->em_has_vec_potential ||
+        molecule->em_has_gauge_origin || molecule->ext_efield[0] != 0.0 || molecule->ext_efield[1] != 0.0 ||
+        molecule->ext_efield[2] != 0.0 || molecule->ext_bfield[0] != 0.0 || molecule->ext_bfield[1] != 0.0 ||
+        molecule->ext_bfield[2] != 0.0)
+        return AIM_ERR_UNSUPPORTED;
+    if (integrals_out->n_spinors || integrals_out->atomic_Z || integrals_out->atom_xyz || integrals_out->h_re ||
+        integrals_out->h_im || integrals_out->g_re || integrals_out->g_im || integrals_out->nuclear_zeta ||
+        integrals_out->time_reverse_partner || integrals_out->time_reverse_phase_re || integrals_out->time_reverse_phase_im ||
+        integrals_out->source_spinor_index)
+        return AIM_ERR_ARG;
+    if (molecule->n_atoms > INT32_MAX / 3 ||
+        (size_t)molecule->n_atoms > SIZE_MAX / (3u * sizeof(double)) || span->n_primitives == INT32_MAX ||
+        (size_t)span->n_primitives > SIZE_MAX / (size_t)span->n_primitives / sizeof(double) ||
+        (size_t)span->n_spinors > SIZE_MAX / (size_t)span->n_spinors / sizeof(double))
+        return AIM_ERR_RANGE;
+    const size_t nprim = (size_t)span->n_primitives, n = (size_t)span->n_spinors;
+    if (nprim > SIZE_MAX / 4u / n || nprim * 4u * n > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    const size_t coefficient_count = nprim * 4u * n;
+    for (size_t i = 0; i < coefficient_count; ++i)
+        if (!isfinite(span->coefficient_re[i]) || !isfinite(span->coefficient_im[i])) return AIM_ERR_ARG;
+    for (int32_t a = 0; a < molecule->n_atoms; ++a) {
+        if (!isfinite(molecule->atomic_Z[a]) || !isfinite(molecule->atom_xyz[3 * a]) ||
+            !isfinite(molecule->atom_xyz[3 * a + 1]) || !isfinite(molecule->atom_xyz[3 * a + 2])) return AIM_ERR_ARG;
+        if (molecule->nuclear_zeta && (!isfinite(molecule->nuclear_zeta[a]) || molecule->nuclear_zeta[a] < 0.0))
+            return AIM_ERR_ARG;
+    }
+    for (int32_t primitive = 0; primitive < span->n_primitives; ++primitive) {
+        const aim_prim_term *term = span->terms + primitive;
+        if (!isfinite(term->alpha) || !(term->alpha > 0.0) || !isfinite(term->weight)) return AIM_ERR_ARG;
+        for (int32_t axis = 0; axis < 3; ++axis)
+            if (!isfinite(term->center[axis]) || term->exp_xyz[axis] < 0 ||
+                term->exp_xyz[axis] > AIM_MAX_ANGULAR_MOMENTUM)
+                return AIM_ERR_ARG;
+    }
+    int32_t rc = aim_4c_spinor_span_check_time_reversal(span);
+    if (rc != AIM_OK) return rc;
+
+    const size_t n2 = n * n;
+    if (n2 > SIZE_MAX / n2 / sizeof(double)) return AIM_ERR_RANGE;
+    const size_t n4 = n2 * n2;
+    if (n4 > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    aim_4c_spinor_integrals result;
+    memset(&result, 0, sizeof(result));
+    result.n_spinors = span->n_spinors;
+    result.operator_kind = operator_kind;
+    result.fixed_projector_rank = span->n_spinors;
+    result.positive_energy_asserted = 1;
+    result.kinetic_balance = span->kinetic_balance;
+    result.n_atoms = molecule->n_atoms;
+    result.n_kramers_pairs = span->n_kramers_pairs;
+    result.c_light = span->c_light;
+    result.normalization_tolerance = span->orthonormal_tolerance;
+    result.atomic_Z = (double *)malloc((size_t)molecule->n_atoms * sizeof(double));
+    result.atom_xyz = (double *)malloc(3u * (size_t)molecule->n_atoms * sizeof(double));
+    result.nuclear_zeta = (double *)calloc((size_t)molecule->n_atoms, sizeof(double));
+    result.h_re = (double *)calloc(n2, sizeof(double));
+    result.h_im = (double *)calloc(n2, sizeof(double));
+    result.g_re = (double *)calloc(n4, sizeof(double));
+    result.g_im = (double *)calloc(n4, sizeof(double));
+    double *direct_re = (double *)calloc(n4, sizeof(double));
+    double *direct_im = (double *)calloc(n4, sizeof(double));
+    double *coul_re = operator_kind == AIM_4C_MOL_OPERATOR_DC ? (double *)calloc(n4, sizeof(double)) : NULL;
+    double *coul_im = operator_kind == AIM_4C_MOL_OPERATOR_DC ? (double *)calloc(n4, sizeof(double)) : NULL;
+    int32_t *ao_off = (int32_t *)malloc((nprim + 1u) * sizeof(*ao_off));
+    if (!result.atomic_Z || !result.atom_xyz || !result.nuclear_zeta || !result.h_re || !result.h_im || !result.g_re || !result.g_im ||
+        !direct_re || !direct_im || (operator_kind == AIM_4C_MOL_OPERATOR_DC && (!coul_re || !coul_im)) || !ao_off) {
+        free(direct_re); free(direct_im); free(coul_re); free(coul_im); free(ao_off);
+        aim_4c_spinor_integrals_free(&result);
+        return AIM_ERR_NOMEM;
+    }
+    memcpy(result.atomic_Z, molecule->atomic_Z, (size_t)molecule->n_atoms * sizeof(double));
+    memcpy(result.atom_xyz, molecule->atom_xyz, 3u * (size_t)molecule->n_atoms * sizeof(double));
+    if (molecule->nuclear_zeta)
+        memcpy(result.nuclear_zeta, molecule->nuclear_zeta, (size_t)molecule->n_atoms * sizeof(double));
+    for (int32_t a = 0; a < molecule->n_atoms; ++a)
+        if (result.nuclear_zeta[a] > 0.0) result.finite_nucleus_mode = 1;
+    if (span->n_kramers_pairs > 0) {
+        result.time_reverse_partner = (int32_t *)malloc(n * sizeof(int32_t));
+        result.time_reverse_phase_re = (double *)malloc(n * sizeof(double));
+        result.time_reverse_phase_im = (double *)malloc(n * sizeof(double));
+        if (!result.time_reverse_partner || !result.time_reverse_phase_re || !result.time_reverse_phase_im) {
+            free(direct_re); free(direct_im); free(coul_re); free(coul_im); free(ao_off);
+            aim_4c_spinor_integrals_free(&result);
+            return AIM_ERR_NOMEM;
+        }
+        memcpy(result.time_reverse_partner, span->time_reverse_partner, n * sizeof(int32_t));
+        memcpy(result.time_reverse_phase_re, span->time_reverse_phase_re, n * sizeof(double));
+        memcpy(result.time_reverse_phase_im, span->time_reverse_phase_im, n * sizeof(double));
+    }
+    if (span->source_spinor_index) {
+        result.source_spinor_index = (int32_t *)malloc(n * sizeof(int32_t));
+        if (!result.source_spinor_index) {
+            free(direct_re); free(direct_im); free(coul_re); free(coul_im); free(ao_off);
+            aim_4c_spinor_integrals_free(&result);
+            return AIM_ERR_NOMEM;
+        }
+        memcpy(result.source_spinor_index, span->source_spinor_index, n * sizeof(int32_t));
+    }
+    if (span->span_source) {
+        size_t source_len = strlen(span->span_source);
+        if (source_len >= sizeof(result.span_source)) {
+            free(direct_re); free(direct_im); free(coul_re); free(coul_im); free(ao_off);
+            aim_4c_spinor_integrals_free(&result);
+            return AIM_ERR_RANGE;
+        }
+        memcpy(result.span_source, span->span_source, source_len + 1u);
+    }
+    aim_wfn raw = *molecule;
+    raw.nao = span->n_primitives;
+    raw.terms = (aim_prim_term *)span->terms;
+    raw.ao_term_off = ao_off;
+    for (int32_t p = 0; p < span->n_primitives; ++p) ao_off[p] = p;
+    ao_off[span->n_primitives] = span->n_primitives;
+
+    rc = aim_4c_spinor_one_electron(molecule, span, result.h_re, result.h_im, &result.overlap_defect);
+    if (rc == AIM_OK && result.overlap_defect > span->orthonormal_tolerance) rc = AIM_ERR_PRECISION;
+    if (rc == AIM_OK) result.normalization_verified = 1;
+    const aim_fci_rkb_span_view view = {
+        span->n_primitives, span->n_spinors, span->terms, span->coefficient_re, span->coefficient_im
+    };
+    if (rc == AIM_OK)
+        rc = aim_fci_rkb_pair(&raw, &view, &view, 1.0, 0.0, direct_re, direct_im, coul_re, coul_im);
+    if (rc == AIM_OK) {
+        const double *chosen_re = operator_kind == AIM_4C_MOL_OPERATOR_DC ? coul_re : direct_re;
+        const double *chosen_im = operator_kind == AIM_4C_MOL_OPERATOR_DC ? coul_im : direct_im;
+        rc = aim_4c_spinor_antisymmetrize(span->n_spinors, chosen_re, chosen_im, result.g_re, result.g_im);
+    }
+    if (rc == AIM_OK)
+        rc = aim_4c_spinor_integrals_check_symmetry(span->n_spinors, result.h_re, result.h_im,
+                                                    result.g_re, result.g_im);
+    free(direct_re); free(direct_im); free(coul_re); free(coul_im); free(ao_off);
+    if (rc != AIM_OK) {
+        aim_4c_spinor_integrals_free(&result);
+        return rc;
+    }
+    *integrals_out = result;
+    return AIM_OK;
 }
 
 /* Report only independent positive-energy CI roots from the real symmetric
@@ -4803,8 +5199,13 @@ static int32_t aim_fci_dirac_coulomb_gaunt(const aim_wfn *geom, int nsp, const i
                     radius2 += r * r;
                 }
         }
-        rc = aim_fci_rkb_pair(geom, &basis[a], &basis[b], charge[a] * charge[b], radius2, pr[k], pi[k], jr[k],
-                              ji[k]);
+        const aim_fci_rkb_span_view span_a = {
+            basis[a].nraw, basis[a].nspin, basis[a].terms, basis[a].re, basis[a].im
+        };
+        const aim_fci_rkb_span_view span_b = {
+            basis[b].nraw, basis[b].nspin, basis[b].terms, basis[b].re, basis[b].im
+        };
+        rc = aim_fci_rkb_pair(geom, &span_a, &span_b, charge[a] * charge[b], radius2, pr[k], pi[k], jr[k], ji[k]);
         if (rc != AIM_OK)
             goto cleanup;
     }

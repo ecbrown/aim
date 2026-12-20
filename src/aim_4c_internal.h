@@ -369,6 +369,84 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_regional_field(
     double population_tolerance, double energy_tolerance, int64_t max_rays,
     aim_4c_regional_field_result *result);
 
+/* Provenance required to build an operator in a caller-supplied positive-energy
+ * spinor span.  The span itself defines the fixed no-pair projector.  The
+ * integrals are in the exact input-column order; Kramers pairs are optional
+ * metadata and never imply an exact spin or total-angular-momentum label. */
+enum {
+    AIM_4C_KB_UNSPECIFIED = 0,
+    AIM_4C_KB_RKB = 1
+};
+enum {
+    AIM_4C_MOL_OPERATOR_DC = 1,
+    AIM_4C_MOL_OPERATOR_DCG = 2, /* DC plus the exact Gaunt kernel */
+    AIM_4C_MOL_OPERATOR_DCB = 3  /* currently refused: no exact Breit kernel here */
+};
+
+typedef struct aim_4c_spinor_span {
+    int32_t n_primitives;
+    int32_t n_spinors;
+    const aim_prim_term *terms; /* scalar Cartesian Gaussian primitives */
+    /* Split-complex [primitive][Dirac component][spinor], components are
+     * L-alpha, L-beta, S-alpha, S-beta. Primitive terms may be shared by all
+     * four components; coefficients for an absent component are zero. */
+    const double *coefficient_re;
+    const double *coefficient_im;
+    int32_t positive_energy; /* caller's verified positive-energy span flag */
+    int32_t fixed_projector; /* 1: use this span as one fixed no-pair projector */
+    int32_t kinetic_balance; /* currently AIM_4C_KB_RKB only */
+    double c_light;          /* atomic units */
+    double orthonormal_tolerance;
+    int32_t n_kramers_pairs; /* zero when pair metadata is not supplied */
+    const int32_t *time_reverse_partner; /* optional involution on spinor indices */
+    const double *time_reverse_phase_re; /* Theta psi_i = phase_i psi_partner[i] */
+    const double *time_reverse_phase_im;
+    const int32_t *source_spinor_index; /* optional caller-owned external index map, e.g. WFX */
+    const char *span_source; /* concise solver/export provenance, may be empty */
+} aim_4c_spinor_span;
+
+typedef struct aim_4c_spinor_integrals {
+    int32_t n_spinors;
+    int32_t operator_kind;
+    int32_t fixed_projector_rank;
+    int32_t positive_energy_asserted;
+    int32_t kinetic_balance;
+    int32_t normalization_verified;
+    int32_t n_atoms;
+    int32_t finite_nucleus_mode; /* 0 point for all centres, 1 Gaussian for at least one */
+    int32_t n_kramers_pairs;
+    double c_light;
+    double overlap_defect;
+    double normalization_tolerance;
+    double *atomic_Z; /* owned [n_atoms], effective point charges for h */
+    double *atom_xyz; /* owned [3*n_atoms], bohr */
+    double *nuclear_zeta; /* owned [n_atoms], Gaussian exponent; zero means point */
+    int32_t *time_reverse_partner; /* owned [n_spinors] or NULL */
+    double *time_reverse_phase_re; /* owned [n_spinors] or NULL */
+    double *time_reverse_phase_im; /* owned [n_spinors] or NULL */
+    int32_t *source_spinor_index; /* owned external source index map, or NULL */
+    double *h_re, *h_im; /* Hermitian one-electron matrix [n_spinors^2] */
+    /* Antisymmetrized g[p,r,q,s] = <p r|q s> - <p s|q r>, row-major
+     * [p][r][q][s], split real/imaginary. With Gamma2[p,r,q,s] =
+     * <a^dagger_p a^dagger_r a_s a_q>, E2 = (1/4) sum g Gamma2.
+     * DCB is refused until its exact two-electron retardation integral is
+     * available in this span representation. */
+    double *g_re, *g_im; /* [n_spinors^4] */
+    char span_source[64];
+} aim_4c_spinor_integrals;
+
+/* Build h and the requested exact no-pair DC or DCG two-electron operator in
+ * the supplied span. `integrals_out` must be zero-initialized. The molecular
+ * object contributes nuclear charges, positions, and the declared point/
+ * Gaussian charge radii only. This is an integral builder; it does not
+ * generate molecular orbitals or run SCF. */
+AIM_INTERNAL int32_t aim_4c_spinor_integrals_build(
+    const aim_wfn *molecule,
+    const aim_4c_spinor_span *span,
+    int32_t operator_kind,
+    aim_4c_spinor_integrals *integrals_out);
+AIM_INTERNAL void aim_4c_spinor_integrals_free(aim_4c_spinor_integrals *integrals);
+
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_allspace_field(
     const aim_wfx_4c_density *density, aim_4c_allspace_field_result *result_out);
 /* The caller supplies its installed 4c orbital certificate and exact J0 search results.
