@@ -883,6 +883,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_wfx_4c_partner.c"
   "src/aim_sym_orbital.c"
   "src/aim_sym_double_group.c"
+  "src/aim_atomic_angular.c"
   "src/aim_sym_pairs.c"
   "src/aim_sym_det_action.c"
 )
@@ -2141,6 +2142,12 @@ target_compile_definitions(test_sym_spinor_c PRIVATE AIM_BINARY_DIR="${CMAKE_CUR
   AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 aim_apply_c_flags(test_sym_spinor_c FALSE)
 add_test(NAME c_sym_spinor COMMAND test_sym_spinor_c)
+
+add_executable(test_atomic_angular_c tests/test_atomic_angular.c)
+target_include_directories(test_atomic_angular_c PRIVATE src)
+target_link_libraries(test_atomic_angular_c PRIVATE aim_static)
+aim_apply_c_flags(test_atomic_angular_c FALSE)
+add_test(NAME c_atomic_angular_internal COMMAND test_atomic_angular_c)
 
 # Symmetry item I: pair terms (J(A, B), the four-component F(A, B)) from the pair orbits of the group
 add_executable(test_sym_pairs_c tests/test_sym_pairs.c)

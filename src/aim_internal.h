@@ -1374,6 +1374,88 @@ static inline AIM_MAYBE_UNUSED int64_t aim_sym_work_count(const aim_ctx *ctx, in
     return (ctx && ctx->sym_count && which >= 0 && which < AIM_SYM_WORK_N) ? ctx->sym_count->work[which] : 0;
 }
 
+/* ---- Field-free atomic rotations (src/aim_atomic_angular.c) ----
+ * A spin-free term has two_j=-1, l=L and two_s=2S. Its members are in
+ * ascending M_L, then ascending M_S (fast). A relativistic term has
+ * l=two_s=-1, two_j=2J, members in ascending M_J. Parity is +1 or -1.
+ * This is the continuous representation, independent of the finite site group. */
+typedef struct aim_atomic_term {
+    int32_t l, two_s, two_j, parity;
+} aim_atomic_term;
+
+/* Orthonormal *complex spherical* orbitals, unique radial index within l,j.
+ * LS: two_j=-1, two_m=2m_l, two_ms=+1 (alpha) or -1 (beta).
+ * J: two_j=2j=2l+/-1, two_m=2m_j, two_ms=0. l refers to the large component.
+ * phase=+/-1 relative to the Condon-Shortley ket (including a KR pair sign). */
+typedef struct aim_atomic_orbital {
+    int32_t radial, l, two_j, two_m, two_ms, phase;
+} aim_atomic_orbital;
+
+/* Coefficients on the normalized real GTO shell (p: x,y,z, otherwise -l..l),
+ * [AO][alpha,beta]. For J, the lower angular spinor uses l'=2j-l and an
+ * external i multiplying its real radial function. No radial or RKB fit. */
+typedef struct aim_atomic_column {
+    double re[2 * (2 * AIM_MAX_ANGULAR_MOMENTUM + 1)];
+    double im[2 * (2 * AIM_MAX_ANGULAR_MOMENTUM + 1)];
+    int32_t kappa, parity, time_reverse_phase; /* T maps to canonical -m ket */
+    double z, raise, lower; /* generators on the canonical j or l shell */
+} aim_atomic_column;
+
+typedef struct aim_atomic_space aim_atomic_space;
+typedef struct aim_atomic_sector {
+    aim_atomic_term term;
+    int32_t n_det, n_member, n_copy;
+    double *basis; /* row-major [member][det][copy], highest member last */
+} aim_atomic_sector;
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_atomic_shell_column(
+    const aim_atomic_orbital *orbital, aim_atomic_column *out);
+/* Bit p occupies orbital p in increasing creation order. Supply a fixed
+ * particle-number determinant basis closed under every ladder, in any order. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_atomic_space_create(
+    int32_t n_orb, const aim_atomic_orbital *orb, int32_t n_det, const uint64_t *mask, aim_atomic_space **out);
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_atomic_space_destroy(aim_atomic_space *space);
+/* Hermiticity, parity and continuous-generator commutators in the supplied
+ * orthonormal determinant basis. Absolute maximum element, no averaging. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_atomic_scalar_check(
+    const aim_atomic_space *space, const double *h_re, const double *h_im, double tol, double *defect);
+/* Zero-initialize the sector. A valid absent term returns n_copy=0. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_atomic_sector_build(
+    const aim_atomic_space *space, const aim_atomic_term *term, aim_atomic_sector *out);
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_atomic_sector_free(aim_atomic_sector *sector);
+/* One complete multiplet. CI arrays [det][member] in canonical M order,
+ * arbitrary column phases. Energies in Hartree, weights normalized within
+ * this single multiplet. P=sum_M |M><M|, row-major [det][det], both
+ * outputs optional together. The caller certifies the CI eigen-equations. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_atomic_multiplet_projector(
+    const aim_atomic_sector *sector, int32_t n_states, const double *ci_re, const double *ci_im,
+    const double *energies, const double *weights, double energy_tol, double state_tol,
+    double *projector_re, double *projector_im);
+/* <final|T^rank_q|initial> = factor * reduced matrix element, rank 0..2,
+ * parity +/-1 of T. For LS, a spin scalar. Forbidden gives AIM_OK and zero.
+ * Nonzero is only angular permission. Member indices are zero-based. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_atomic_tensor_factor(
+    const aim_atomic_term *initial, int32_t initial_member, const aim_atomic_term *final_term,
+    int32_t final_member, int32_t rank, int32_t q, int32_t parity, double *factor);
+
+/* Dense finite-space control. One reduced eigensolve per angular term.
+ * The caller supplies the actual determinant Hamiltonian, including its
+ * core energy. A restricted GAS is exact only within that chosen space. */
+typedef struct aim_atomic_block {
+    aim_atomic_sector sector;
+    double *h_re, *h_im;    /* highest-member block [copy][copy] */
+    double *energy;         /* [root], n_copy roots in ascending energy */
+    double *ci_re, *ci_im;  /* [root][det][member] */
+} aim_atomic_block;
+typedef struct aim_atomic_resolution {
+    int32_t n_det, n_block;
+    aim_atomic_block *block;
+    double scalar_defect, reconstruction_defect, identity_defect;
+} aim_atomic_resolution;
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_atomic_resolution_build(
+    const aim_atomic_space *space, const double *h_re, const double *h_im,
+    double energy_tol, double state_tol, aim_atomic_resolution *out);
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_atomic_resolution_free(aim_atomic_resolution *resolution);
+
 /* ---- The representation of the group on the orbitals (src/aim_sym_orbital.c) ----
  * U_mn = <phi_m | g phi_n> on the n_no orbitals of a wavefunction, for real spherical and Cartesian Gaussian shells: a
  * shell (centre a, l, exponents) goes to the shell at g(a) with the Wigner matrix of R. Unitary on the occupied space of
