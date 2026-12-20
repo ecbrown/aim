@@ -1678,6 +1678,14 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_atomic_resolution_build(
     const aim_atomic_space *space, const double *h_re, const double *h_im,
     double energy_tol, double state_tol, aim_atomic_resolution *out);
 AIM_INTERNAL AIM_MAYBE_UNUSED void aim_atomic_resolution_free(aim_atomic_resolution *resolution);
+/* Exact state-vector overlap for matched native atomic CI orbital bases. The
+ * selected states must share an LS term and member. This private view supports
+ * nested-space convergence controls without exposing determinant coefficients
+ * in the public atomic API. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_atomic_ci_state_overlap_internal(
+    const aim_atomic_ci_result *left, int64_t left_state_id,
+    const aim_atomic_ci_result *right, int64_t right_state_id,
+    double *overlap_real_out, double *overlap_imag_out);
 AIM_INTERNAL int32_t aim_fci_atomic_basis(int32_t z, const char *name, aim_wfn **out);
 
 /* ---- The representation of the group on the orbitals (src/aim_sym_orbital.c) ----

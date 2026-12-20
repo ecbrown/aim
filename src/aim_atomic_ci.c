@@ -734,6 +734,118 @@ int32_t aim_run_atomic_ci(aim_ctx *ctx, const aim_atomic_ci_config *cfg, aim_ato
     return rc;
 }
 
+static int aim_aci_same_basis(const aim_wfn_basis_shells *left, const aim_wfn_basis_shells *right)
+{
+    if (!left || !right || left->n_shells < 1 || left->n_primitives < 1 ||
+        left->n_shells != right->n_shells ||
+        left->n_primitives != right->n_primitives) return 0;
+    for (int32_t shell = 0; shell < left->n_shells; ++shell) {
+        if (!left->center_index || !right->center_index || !left->angular_momentum ||
+            !right->angular_momentum || !left->is_cartesian || !right->is_cartesian ||
+            !left->group_index || !right->group_index || !left->coefficients_are_normalized ||
+            !right->coefficients_are_normalized || !left->primitive_offsets || !right->primitive_offsets ||
+            left->center_index[shell] != right->center_index[shell] ||
+            left->angular_momentum[shell] != right->angular_momentum[shell] ||
+            left->is_cartesian[shell] != right->is_cartesian[shell] ||
+            left->group_index[shell] != right->group_index[shell] ||
+            left->coefficients_are_normalized[shell] != right->coefficients_are_normalized[shell] ||
+            left->primitive_offsets[shell] != right->primitive_offsets[shell] ||
+            left->primitive_offsets[shell + 1] != right->primitive_offsets[shell + 1]) return 0;
+    }
+    if (left->n_primitives && (!left->exponents || !right->exponents ||
+                               !left->contraction_coefficients || !right->contraction_coefficients)) return 0;
+    for (int32_t primitive = 0; primitive < left->n_primitives; ++primitive)
+        if (left->exponents[primitive] != right->exponents[primitive] ||
+            left->contraction_coefficients[primitive] != right->contraction_coefficients[primitive]) return 0;
+    return 1;
+}
+
+static const aim_atomic_spectrum_state *aim_aci_find_state(const aim_atomic_ci_result *result,
+                                                            int64_t state_id)
+{
+    if (!result || !result->state || result->n_states < 1) return NULL;
+    for (int32_t i = 0; i < result->n_states; ++i)
+        if (result->state[i].state_id == state_id) return result->state + i;
+    return NULL;
+}
+
+AIM_INTERNAL int32_t aim_atomic_ci_state_overlap_internal(
+    const aim_atomic_ci_result *left_result, int64_t left_state_id,
+    const aim_atomic_ci_result *right_result, int64_t right_state_id,
+    double *overlap_real_out, double *overlap_imag_out)
+{
+    if (!left_result || !right_result || !left_result->data || !right_result->data ||
+        !overlap_real_out || !overlap_imag_out) return AIM_ERR_ARG;
+    const aim_atomic_ci_data *left = left_result->data, *right = right_result->data;
+    const aim_atomic_spectrum_state *left_state = aim_aci_find_state(left_result, left_state_id);
+    const aim_atomic_spectrum_state *right_state = aim_aci_find_state(right_result, right_state_id);
+    if (!left_state || !right_state) return AIM_ERR_RANGE;
+    if (left->nd < 1 || right->nd < 1 || !left->mask || !right->mask ||
+        !left->root || !right->root || left_result->n_multiplets < 1 ||
+        right_result->n_multiplets < 1) return AIM_ERR_PARSE;
+    if (left_result->atomic_number != right_result->atomic_number ||
+        left_result->n_electrons != right_result->n_electrons ||
+        left_result->nuclear_mass_me != right_result->nuclear_mass_me ||
+        !left_result->hamiltonian || !right_result->hamiltonian ||
+        strcmp(left_result->hamiltonian, right_result->hamiltonian) != 0 ||
+        !left_result->basis_id || !right_result->basis_id ||
+        strcmp(left_result->basis_id, right_result->basis_id) != 0 ||
+        left->n != right->n || left->ne != right->ne ||
+        !aim_aci_same_basis(&left_result->basis, &right_result->basis)) return AIM_ERR_UNSUPPORTED;
+    if (left_state->l != right_state->l || left_state->two_s != right_state->two_s ||
+        left_state->two_j != right_state->two_j || left_state->parity != right_state->parity ||
+        left_state->member_index != right_state->member_index) return AIM_ERR_UNSUPPORTED;
+    if (left_state->multiplet_id < 0 || right_state->multiplet_id < 0 ||
+        left_state->multiplet_id >= left_result->n_multiplets ||
+        right_state->multiplet_id >= right_result->n_multiplets ||
+        left->root[left_state->multiplet_id].block == NULL ||
+        right->root[right_state->multiplet_id].block == NULL) return AIM_ERR_PARSE;
+    const aim_aci_root *left_root = left->root + left_state->multiplet_id;
+    const aim_aci_root *right_root = right->root + right_state->multiplet_id;
+    const aim_atomic_block *left_block = left_root->block, *right_block = right_root->block;
+    if (!left_block || !right_block || !left_block->ci_re || !left_block->ci_im ||
+        !right_block->ci_re || !right_block->ci_im || left_root->root < 0 || right_root->root < 0 ||
+        left_root->root >= left_block->sector.n_copy || right_root->root >= right_block->sector.n_copy ||
+        left_state->member_index < 0 || right_state->member_index < 0 ||
+        left_state->member_index >= left_block->sector.n_member ||
+        right_state->member_index >= right_block->sector.n_member ||
+        left_block->sector.n_member != right_block->sector.n_member ||
+        left->nd != left_result->n_det || right->nd != right_result->n_det) return AIM_ERR_PARSE;
+    double sum_real = 0.0, sum_imag = 0.0, correction_real = 0.0, correction_imag = 0.0;
+    const size_t left_root_offset = (size_t)left_root->root * (size_t)left->nd *
+                                    (size_t)left_block->sector.n_member;
+    const size_t right_root_offset = (size_t)right_root->root * (size_t)right->nd *
+                                     (size_t)right_block->sector.n_member;
+    for (int32_t i = 0; i < left->nd; ++i) {
+        const size_t left_offset = left_root_offset + (size_t)i * (size_t)left_block->sector.n_member +
+                                   (size_t)left_state->member_index;
+        const double left_re = left_block->ci_re[left_offset];
+        const double left_im = left_block->ci_im[left_offset];
+        for (int32_t j = 0; j < right->nd; ++j) {
+            if (left->mask[i] != right->mask[j]) continue;
+            const size_t right_offset = right_root_offset + (size_t)j * (size_t)right_block->sector.n_member +
+                                        (size_t)right_state->member_index;
+            const double right_re = right_block->ci_re[right_offset];
+            const double right_im = right_block->ci_im[right_offset];
+            const double term_real = left_re * right_re + left_im * right_im;
+            const double term_imag = left_re * right_im - left_im * right_re;
+            const double y_real = term_real - correction_real;
+            const double t_real = sum_real + y_real;
+            correction_real = (t_real - sum_real) - y_real;
+            sum_real = t_real;
+            const double y_imag = term_imag - correction_imag;
+            const double t_imag = sum_imag + y_imag;
+            correction_imag = (t_imag - sum_imag) - y_imag;
+            sum_imag = t_imag;
+            break;
+        }
+    }
+    if (!isfinite(sum_real) || !isfinite(sum_imag)) return AIM_ERR_PRECISION;
+    *overlap_real_out = sum_real;
+    *overlap_imag_out = sum_imag;
+    return AIM_OK;
+}
+
 static int32_t aim_aci_archive_state(aim_rdm_archive *archive, const aim_atomic_spectrum_state *s,
                                      int gas, int include_pairs)
 {

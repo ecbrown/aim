@@ -1200,6 +1200,12 @@ function(aim_add_c_test_pair name stem)
 endfunction()
 
 aim_add_c_test_pair(c_atomic_spectrum atomic_spectrum)
+add_executable(test_atomic_ci_gas_ladder_c tests/test_atomic_ci_gas_ladder.c)
+target_link_libraries(test_atomic_ci_gas_ladder_c PRIVATE aim_static)
+target_include_directories(test_atomic_ci_gas_ladder_c PRIVATE src tests)
+aim_apply_c_flags(test_atomic_ci_gas_ladder_c FALSE)
+add_test(NAME c_atomic_ci_gas_ladder_quick COMMAND test_atomic_ci_gas_ladder_c quick)
+add_test(NAME c_atomic_ci_gas_ladder_slow COMMAND test_atomic_ci_gas_ladder_c slow)
 
 aim_add_c_test_pair(c_linalg linalg)
 aim_add_c_test_pair(c_lp64_ilp64 lp64_ilp64)
@@ -2273,6 +2279,10 @@ add_test(NAME c_atomic_response_cli COMMAND aim_cli fci atom --Z 1 --electrons 1
   --spectrum-state 0 --response-frequency 0.2)
 set_tests_properties(c_atomic_response_cli PROPERTIES PASS_REGULAR_EXPRESSION
   "response selected_state_id=0 initial_multiplet_id=[0-9]+ ensemble=multiplet_average operator=electronic_dipole_length_electron_nucleus_relative frequency_hartree=0.2 status=available")
+add_test(NAME c_atomic_response_cli_helium COMMAND aim_cli fci atom --Z 2 --electrons 2 --basis cc-pvdz
+  --spectrum-state 0 --response-frequency 0.2)
+set_tests_properties(c_atomic_response_cli_helium PROPERTIES PASS_REGULAR_EXPRESSION
+  "response selected_state_id=0 initial_multiplet_id=[0-9]+ ensemble=multiplet_average operator=electronic_dipole_length_electron_nucleus_relative frequency_hartree=0.2 status=available")
 
 # Symmetry item I: pair terms (J(A, B), the four-component F(A, B)) from the pair orbits of the group
 add_executable(test_sym_pairs_c tests/test_sym_pairs.c)
@@ -2696,6 +2706,7 @@ aim_add_c_test_pair(c_wfx_roundtrip wfx_roundtrip LOCK wfx_roundtrip_scratch)
 #                 AIM_RUN_EXPERIMENTAL=1 is set; AIM_RUN_EXPERIMENTAL=1 ctest -L experimental runs them.
 # (CONVENTIONS.md, Section 9, item 15 records the same.)
 set(AIM_SLOW_TESTS c_warning_levels c_sym_state c_sym_cli c_bie_sector manual_series_verify manual_provenance_verify c_manual_provenance
+    c_atomic_ci_gas_ladder_slow
     c_integrals_provider_libcint
     c_fci_stark c_fci_eto_jets c_fci_eto_jets_cli c_fci_joint_shielding c_ion_precision c_mc_aim
     c_basin_guide c_basins_h2o c_basins_lih c_basins_li2 c_zero_ode
