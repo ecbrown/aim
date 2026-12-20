@@ -20,7 +20,9 @@
 #include "aim_sym_det_action.h"
 
 #include <float.h>
+#include <inttypes.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -38,6 +40,8 @@ struct aim_sym_rep {
     int32_t n_irrep;
     int32_t *mul; /* [n_ops][n_ops] */
     double tol;
+    uint64_t fingerprint_hi;
+    uint64_t fingerprint_lo;
     aim_sym_irrep_data *irrep;
 };
 
@@ -61,6 +65,47 @@ static int sym_rep_size_mul(size_t a, size_t b, size_t *out)
     if (!out || (a != 0u && b > SIZE_MAX / a)) return 0;
     *out = a * b;
     return 1;
+}
+
+static void sym_rep_fingerprint_byte(uint64_t *hi, uint64_t *lo, uint8_t byte)
+{
+    *hi = (*hi ^ (uint64_t)byte) * UINT64_C(1099511628211);
+    *lo ^= (uint64_t)byte + UINT64_C(0x9e3779b97f4a7c15) + (*lo << 6) + (*lo >> 2);
+    *lo *= UINT64_C(0xd6e8feb86659fd93);
+    *lo ^= *lo >> 32;
+}
+
+static int32_t sym_rep_fingerprint_make(
+    int32_t n_ops, const int32_t *mul, const double *R, uint64_t *hi_out, uint64_t *lo_out)
+{
+    if (!mul || !R || !hi_out || !lo_out) return AIM_ERR_ARG;
+    if (sizeof(double) != sizeof(uint64_t)) return AIM_ERR_UNSUPPORTED;
+    uint64_t hi = UINT64_C(14695981039346656037);
+    uint64_t lo = UINT64_C(0x6a09e667f3bcc909);
+    static const uint8_t schema[] = "AIM-REAL-IRREP-ID-v1";
+    for (size_t i = 0; i + 1u < sizeof(schema); ++i) sym_rep_fingerprint_byte(&hi, &lo, schema[i]);
+    const uint32_t count = (uint32_t)n_ops;
+    for (int32_t b = 0; b < 4; ++b) sym_rep_fingerprint_byte(&hi, &lo, (uint8_t)(count >> (8u * (uint32_t)b)));
+    for (size_t i = 0; i < (size_t)n_ops * (size_t)n_ops; ++i)
+        sym_rep_fingerprint_byte(&hi, &lo, (uint8_t)mul[i]);
+    for (size_t i = 0; i < 9u * (size_t)n_ops; ++i) {
+        double value = R[i];
+        if (value == 0.0) value = 0.0; /* canonicalize negative zero */
+        uint64_t bits = 0;
+        memcpy(&bits, &value, sizeof(bits));
+        for (int32_t b = 0; b < 8; ++b) sym_rep_fingerprint_byte(&hi, &lo, (uint8_t)(bits >> (8u * (uint32_t)b)));
+    }
+    *hi_out = hi;
+    *lo_out = lo;
+    return AIM_OK;
+}
+
+static int32_t sym_rep_fingerprint_text(const aim_sym_rep *rep, char *out, size_t cap)
+{
+    if (!rep || !out || cap < (size_t)AIM_SYM_REP_FINGERPRINT_CAP) return AIM_ERR_ARG;
+    const int n = snprintf(out, cap, "%016" PRIx64 "%016" PRIx64, rep->fingerprint_hi, rep->fingerprint_lo);
+    if (n < 0 || (size_t)n >= cap) { out[0] = '\0'; return AIM_ERR_RANGE; }
+    return AIM_OK;
 }
 
 static double sym_rep_max_abs(const double *a, size_t n)
@@ -538,6 +583,8 @@ AIM_INTERNAL int32_t aim_sym_rep_create(int32_t n_ops, const int32_t *mul, const
     rep->irrep = (aim_sym_irrep_data *)calloc((size_t)n_ops, sizeof(aim_sym_irrep_data));
     if (!rep->mul || !rep->irrep) { aim_sym_rep_destroy(rep); return AIM_ERR_NOMEM; }
     memcpy(rep->mul, mul, (size_t)n_ops * (size_t)n_ops * sizeof(int32_t));
+    rc = sym_rep_fingerprint_make(n_ops, rep->mul, R, &rep->fingerprint_hi, &rep->fingerprint_lo);
+    if (rc != AIM_OK) { aim_sym_rep_destroy(rep); return rc; }
     /* The identity representation is always the first real irrep. */
     double *trivial = (double *)calloc((size_t)n_ops, sizeof(double));
     if (!trivial) { aim_sym_rep_destroy(rep); return AIM_ERR_NOMEM; }
@@ -604,6 +651,58 @@ AIM_INTERNAL int32_t aim_sym_rep_irrep_matrix(const aim_sym_rep *rep, int32_t ir
     if (!rep || !out || irrep < 0 || irrep >= rep->n_irrep || op < 0 || op >= rep->n_ops) return AIM_ERR_ARG;
     const size_t d = (size_t)rep->irrep[irrep].dim;
     memcpy(out, rep->irrep[irrep].gamma + (size_t)op * d * d, d * d * sizeof(double));
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_sym_rep_identity(
+    const aim_sym_rep *rep, int32_t irrep, char *fingerprint, size_t fingerprint_cap,
+    char *token, size_t token_cap, int32_t *dimension_out, int32_t *partner_count_out)
+{
+    if (!rep || irrep < 0 || irrep >= rep->n_irrep || !fingerprint || !token ||
+        !dimension_out || !partner_count_out) return AIM_ERR_ARG;
+    if (fingerprint_cap > 0u) fingerprint[0] = '\0';
+    if (token_cap > 0u) token[0] = '\0';
+    if (fingerprint_cap < (size_t)AIM_SYM_REP_FINGERPRINT_CAP || token_cap < 1u) return AIM_ERR_RANGE;
+    int32_t rc = sym_rep_fingerprint_text(rep, fingerprint, fingerprint_cap);
+    if (rc != AIM_OK) return rc;
+    const int32_t d = rep->irrep[irrep].dim;
+    const int n = snprintf(token, token_cap, "aim.real.irrep.v1:%s:%d:%d:%d",
+                           fingerprint, (int)irrep, (int)d, (int)rep->irrep[irrep].schur_dim);
+    if (n < 0 || (size_t)n >= token_cap) {
+        token[0] = '\0';
+        return AIM_ERR_RANGE;
+    }
+    *dimension_out = d;
+    *partner_count_out = d;
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_sym_rep_resolve_identity(
+    const aim_sym_rep *rep, const char *fingerprint, const char *token,
+    int32_t requested_dimension, int32_t requested_partner_count, int32_t *irrep_out)
+{
+    if (irrep_out) *irrep_out = -1;
+    if (!rep || !fingerprint || !token || !irrep_out || requested_dimension < 1 || requested_partner_count < 1)
+        return AIM_ERR_ARG;
+    char own_fingerprint[AIM_SYM_REP_FINGERPRINT_CAP];
+    int32_t rc = sym_rep_fingerprint_text(rep, own_fingerprint, sizeof(own_fingerprint));
+    if (rc != AIM_OK) return rc;
+    if (strcmp(fingerprint, own_fingerprint) != 0) return AIM_ERR_UNSUPPORTED;
+    int32_t found = -1;
+    for (int32_t ir = 0; ir < rep->n_irrep; ++ir) {
+        char expected_fingerprint[AIM_SYM_REP_FINGERPRINT_CAP];
+        char expected_token[AIM_SYM_REP_IDENTITY_CAP];
+        int32_t dimension = 0, partner_count = 0;
+        rc = aim_sym_rep_identity(rep, ir, expected_fingerprint, sizeof(expected_fingerprint),
+                                  expected_token, sizeof(expected_token), &dimension, &partner_count);
+        if (rc != AIM_OK) return rc;
+        if (strcmp(token, expected_token) != 0) continue;
+        if (dimension != requested_dimension || partner_count != requested_partner_count || found >= 0)
+            return AIM_ERR_UNSUPPORTED;
+        found = ir;
+    }
+    if (found < 0) return AIM_ERR_UNSUPPORTED;
+    *irrep_out = found;
     return AIM_OK;
 }
 

@@ -1652,6 +1652,7 @@ AIM_INTERNAL int32_t aim_ints_sym_check_blocks(
  * Callers must refuse this finite algebra for `aim_sym_group.is_linear` or `is_axial_exact`; their sampled operation
  * lists are not the continuous axial representation. Spinor double groups are deliberately outside this interface. */
 typedef struct aim_sym_rep aim_sym_rep;
+enum { AIM_SYM_REP_FINGERPRINT_CAP = 33, AIM_SYM_REP_IDENTITY_CAP = 96 };
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_rep_create(
     int32_t n_ops, const int32_t *mul, const double *R, double tol, aim_sym_rep **out);
 AIM_INTERNAL void    aim_sym_rep_destroy(aim_sym_rep *rep);
@@ -1662,6 +1663,15 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_rep_character(
     const aim_sym_rep *rep, int32_t irrep, int32_t op, double *out);
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_rep_irrep_matrix(
     const aim_sym_rep *rep, int32_t irrep, int32_t op, double *gamma_out);
+/* Canonical opaque identity for an exact finite table. Fingerprints include the ordered multiplication table and spatial
+ * matrices; irrep tokens are tied to that fingerprint plus the generated index, real dimension, and Schur type. These
+ * tokens are not conventional point-group labels and must never be inferred from an Abelian XOR sector. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_rep_identity(
+    const aim_sym_rep *rep, int32_t irrep, char *fingerprint_out, size_t fingerprint_cap,
+    char *irrep_token_out, size_t token_cap, int32_t *dimension_out, int32_t *partner_count_out);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_rep_resolve_identity(
+    const aim_sym_rep *rep, const char *fingerprint, const char *irrep_token,
+    int32_t requested_dimension, int32_t requested_partner_count, int32_t *irrep_out);
 /* Central projector P_irrep = d/(|G| nu) sum_g chi(g) U(g), on a checked real orthogonal representation U. */
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_rep_project(
     const aim_sym_rep *rep, int32_t irrep, int32_t n, const double *U, const double *x, double *y);

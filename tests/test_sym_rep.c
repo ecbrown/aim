@@ -82,6 +82,41 @@ int main(void)
     CHECK(e_irrep >= 0 && a1_irrep >= 0 && a2_irrep >= 0 && dims2 == 6.0, "D3 dimensions and completeness");
     CHECK(aim_sym_rep_irrep_schur_dim(rep, e_irrep) == 1, "D3 E is a real two-dimensional irrep");
 
+    char group_fingerprint[AIM_SYM_REP_FINGERPRINT_CAP];
+    char irrep_identity[3][AIM_SYM_REP_IDENTITY_CAP];
+    for (int32_t ir = 0; ir < aim_sym_rep_n_irrep(rep); ++ir) {
+        char fp[AIM_SYM_REP_FINGERPRINT_CAP];
+        int32_t dimension = 0, partner_count = 0, resolved = -1;
+        CHECK(aim_sym_rep_identity(rep, ir, fp, sizeof(fp), irrep_identity[ir], sizeof(irrep_identity[ir]),
+                                   &dimension, &partner_count) == AIM_OK,
+              "format exact generated irrep identity");
+        if (ir == 0) memcpy(group_fingerprint, fp, sizeof(group_fingerprint));
+        else CHECK(strcmp(group_fingerprint, fp) == 0, "all irreps carry the same exact group fingerprint");
+        CHECK(dimension == aim_sym_rep_irrep_dim(rep, ir) && partner_count == dimension,
+              "identity records the exact partner dimension");
+        CHECK(aim_sym_rep_resolve_identity(rep, fp, irrep_identity[ir], dimension, partner_count, &resolved) == AIM_OK &&
+              resolved == ir, "canonical identity resolves to the generated irrep index");
+        for (int32_t prior = 0; prior < ir; ++prior)
+            CHECK(strcmp(irrep_identity[prior], irrep_identity[ir]) != 0, "generated irrep identities are unique");
+    }
+    int32_t unresolved = 0;
+    CHECK(aim_sym_rep_resolve_identity(rep, group_fingerprint, "E", 2, 2, &unresolved) == AIM_ERR_UNSUPPORTED &&
+          unresolved == -1, "traditional irrep labels are never guessed");
+    CHECK(aim_sym_rep_resolve_identity(rep, "not-this-group", irrep_identity[e_irrep], 2, 2, &unresolved) == AIM_ERR_UNSUPPORTED,
+          "identity with a different group fingerprint is refused");
+    CHECK(aim_sym_rep_resolve_identity(rep, group_fingerprint, irrep_identity[e_irrep], 1, 2, &unresolved) == AIM_ERR_UNSUPPORTED,
+          "identity with a wrong dimension is refused");
+    aim_sym_rep *rep_again = NULL;
+    CHECK(aim_sym_rep_create(6, mul, R, 1e-10, &rep_again) == AIM_OK, "regenerate the same exact D3 table");
+    for (int32_t ir = 0; ir < aim_sym_rep_n_irrep(rep); ++ir) {
+        char fp[AIM_SYM_REP_FINGERPRINT_CAP], token[AIM_SYM_REP_IDENTITY_CAP];
+        int32_t dimension = 0, partner_count = 0;
+        CHECK(aim_sym_rep_identity(rep_again, ir, fp, sizeof(fp), token, sizeof(token), &dimension, &partner_count) == AIM_OK &&
+              strcmp(fp, group_fingerprint) == 0 && strcmp(token, irrep_identity[ir]) == 0,
+              "same exact group table regenerates the same irrep identity");
+    }
+    aim_sym_rep_destroy(rep_again);
+
     /* Two independent E partner copies inside A1 + A2 + E + E. */
     double U6[6 * 6 * 6];
     memset(U6, 0, sizeof(U6));
@@ -180,18 +215,48 @@ int main(void)
                                          e_mid, e_ir, swapped_component, e_ci, 1e-10, NULL) == AIM_ERR_PRECISION,
           "a partner label inconsistent with the actual CI action is rejected");
 
-    /* A partner pair in the traceless quadratic representation; its equal average is invariant at ranks one and two. */
+    /* Extract the spin-singlet E partners in the symmetric-traceless part of E tensor E from the induced determinant
+     * representation. Derive their spin-free 1- and chemist-order 2-RDMs directly from those normalized CI vectors. */
     const int32_t mid[2] = {7, 7}, ir[2] = {e_irrep, e_irrep}, component[2] = {0, 1};
     const double energy[2] = {-1.25, -1.25}, weight[2] = {0.5, 0.5};
-    double rdm1[8] = {1.0, 0.0, 0.0, -1.0, 0.0, 1.0, 1.0, 0.0};
+    double Udet[6 * 4 * 4], det_unit[4], det_image[4];
+    for (int32_t g = 0; g < 6; ++g)
+        for (int32_t col = 0; col < 4; ++col) {
+            memset(det_unit, 0, sizeof(det_unit));
+            det_unit[col] = 1.0;
+            CHECK(aim_sym_rep_ci_action(2, 4, det_a, det_b, E + (size_t)g * 4u, det_unit, det_image) == AIM_OK,
+                  "form a column of the two-electron induced representation");
+            for (int32_t row = 0; row < 4; ++row)
+                Udet[(size_t)g * 16u + (size_t)row * 4u + (size_t)col] = det_image[row];
+        }
+    double pair_ci[2 * 4];
+    int32_t n_pair_copy = 0;
+    CHECK(aim_sym_rep_partner_bases(rep, e_irrep, 4, Udet, 1, pair_ci, &n_pair_copy, &defect) == AIM_OK &&
+          n_pair_copy == 1, "extract the complete spin-singlet E CI partner copy");
+    CHECK(aim_sym_rep_ci_multiplet_check(rep, 2, 4, det_a, det_b, NULL, E, 2,
+                                         mid, ir, component, pair_ci, 1e-10, &defect) == AIM_OK,
+          "two-electron CI partners transform componentwise as E (%.3e)", defect);
+    double rdm1[8] = {0.0};
     double rdm2[32];
-    const double Q[2][4] = {{1.0, 0.0, 0.0, -1.0}, {0.0, 1.0, 1.0, 0.0}};
-    for (int32_t s = 0; s < 2; ++s)
+    for (int32_t s = 0; s < 2; ++s) {
+        const double *C_pair = pair_ci + (size_t)s * 4u;
+        CHECK(fabs(C_pair[0] + C_pair[3]) < 1e-10 && fabs(C_pair[1] - C_pair[2]) < 1e-10,
+              "E partner %d is symmetric and traceless in the singlet pair basis", (int)s);
+        for (int32_t p = 0; p < 2; ++p)
+            for (int32_t q = 0; q < 2; ++q)
+                for (int32_t r = 0; r < 2; ++r)
+                    rdm1[(size_t)s * 4u + (size_t)p * 2u + (size_t)q] +=
+                        2.0 * C_pair[(size_t)p * 2u + (size_t)r] * C_pair[(size_t)q * 2u + (size_t)r];
+        CHECK(fabs(rdm1[(size_t)s * 4u] - 1.0) < 1e-10 && fabs(rdm1[(size_t)s * 4u + 1u]) < 1e-10 &&
+              fabs(rdm1[(size_t)s * 4u + 2u]) < 1e-10 && fabs(rdm1[(size_t)s * 4u + 3u] - 1.0) < 1e-10,
+              "singlet E partner %d has gamma1 = 2 C C^T = I", (int)s);
         for (int32_t p = 0; p < 2; ++p)
             for (int32_t q = 0; q < 2; ++q)
                 for (int32_t r = 0; r < 2; ++r)
                     for (int32_t t = 0; t < 2; ++t)
-                        rdm2[(size_t)s * 16u + (size_t)(((p * 2 + q) * 2 + r) * 2 + t)] = Q[s][2 * p + q] * Q[s][2 * r + t];
+                        rdm2[(size_t)s * 16u + (size_t)(((p * 2 + q) * 2 + r) * 2 + t)] =
+                            2.0 * C_pair[(size_t)p * 2u + (size_t)r] * C_pair[(size_t)q * 2u + (size_t)t];
+    }
     CHECK(aim_sym_rep_multiplet_check(rep, 2, E, 2, mid, ir, component, energy, weight, rdm1, rdm2, 1e-9, &defect) == AIM_OK,
           "equal-weight E partner ensemble has covariant 1- and 2-RDMs (%.3e)", defect);
     const double unequal[2] = {0.6, 0.4};
