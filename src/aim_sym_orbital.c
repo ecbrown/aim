@@ -29,6 +29,7 @@
  */
 
 #include "aim_internal.h"
+#include "aim_sym_double_group.h"
 
 #include <fenv.h>
 #include <math.h>
@@ -923,68 +924,6 @@ AIM_INTERNAL void aim_sym_spinor_matrix(const double q[4], double ur[4], double 
     ur[1] = -q[2]; ui[1] = -q[1];   /* -y - i x */
     ur[2] = q[2];  ui[2] = -q[1];   /* y - i x */
     ur[3] = q[0];  ui[3] = q[3];    /* w + i z */
-}
-
-static void sym_orb_quat_mul(const double a[4], const double b[4], double c[4])
-{
-    c[0] = a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3];
-    c[1] = a[0] * b[1] + b[0] * a[1] + a[2] * b[3] - a[3] * b[2];
-    c[2] = a[0] * b[2] + b[0] * a[2] + a[3] * b[1] - a[1] * b[3];
-    c[3] = a[0] * b[3] + b[0] * a[3] + a[1] * b[2] - a[2] * b[1];
-}
-
-/* The double group over grp: product[i * n + j] is the operation R_i R_j and sign[i * n + j] = +-1 in
- * q_i q_j = sign q_product, for the lifts of aim_sym_spinor_quaternion. The table is a valid cocycle when
- * sign(i, j) sign(ij, l) = sign(j, l) sign(i, jl) for every triple (the lifts then form a group of order 2n).
- * AIM_ERR_CONVERGE when the operations do not close or the table is not a cocycle. *worst_dev is the largest
- * ||q_i q_j| - 1| of the matching. */
-AIM_INTERNAL int32_t aim_sym_double_group_signs(const aim_sym_group *grp, int8_t *sign, int32_t *product, double *worst_dev)
-{
-    if (!grp || !sign || !product || grp->n_ops <= 0) return AIM_ERR_ARG;
-    const int32_t n = grp->n_ops;
-    double *q = (double *)malloc((size_t)n * 4u * sizeof(double));
-    if (!q) return AIM_ERR_NOMEM;
-    for (int32_t k = 0; k < n; ++k) aim_sym_spinor_quaternion(&grp->ops[k], q + 4 * k);
-    double worst = 0.0;
-    int32_t rc = AIM_OK;
-    for (int32_t i = 0; i < n && rc == AIM_OK; ++i) {
-        for (int32_t j = 0; j < n; ++j) {
-            double Rij[9];
-            for (int a = 0; a < 3; ++a)
-                for (int b = 0; b < 3; ++b)
-                    Rij[3 * a + b] = grp->ops[i].R[3 * a] * grp->ops[j].R[b] + grp->ops[i].R[3 * a + 1] * grp->ops[j].R[3 + b] +
-                                     grp->ops[i].R[3 * a + 2] * grp->ops[j].R[6 + b];
-            int32_t k = -1;
-            double best = 1e-5;
-            for (int32_t m = 0; m < n; ++m) {
-                double d = 0.0;
-                for (int e = 0; e < 9; ++e) d = fmax(d, fabs(Rij[e] - grp->ops[m].R[e]));
-                if (d < best) { best = d; k = m; }
-            }
-            if (k < 0) { rc = AIM_ERR_CONVERGE; break; }
-            double qq[4];
-            sym_orb_quat_mul(q + 4 * i, q + 4 * j, qq);
-            const double dot = qq[0] * q[4 * k] + qq[1] * q[4 * k + 1] + qq[2] * q[4 * k + 2] + qq[3] * q[4 * k + 3];
-            if (fabs(fabs(dot) - 1.0) > worst) worst = fabs(fabs(dot) - 1.0);
-            product[(size_t)i * (size_t)n + (size_t)j] = k;
-            sign[(size_t)i * (size_t)n + (size_t)j] = (int8_t)(dot >= 0.0 ? 1 : -1);
-        }
-    }
-    if (worst_dev) *worst_dev = worst;
-    if (rc == AIM_OK && worst > 1e-8) rc = AIM_ERR_CONVERGE;
-    for (int32_t i = 0; i < n && rc == AIM_OK; ++i) {
-        for (int32_t j = 0; j < n && rc == AIM_OK; ++j) {
-            const int32_t ij = product[(size_t)i * (size_t)n + (size_t)j];
-            for (int32_t l = 0; l < n; ++l) {
-                const int32_t jl = product[(size_t)j * (size_t)n + (size_t)l];
-                const int lhs = sign[(size_t)i * (size_t)n + (size_t)j] * sign[(size_t)ij * (size_t)n + (size_t)l];
-                const int rhs = sign[(size_t)j * (size_t)n + (size_t)l] * sign[(size_t)i * (size_t)n + (size_t)jl];
-                if (lhs != rhs) { rc = AIM_ERR_CONVERGE; break; }
-            }
-        }
-    }
-    free(q);
-    return rc;
 }
 
 /* ---- the Kramers spinors of a four-component state ---- */

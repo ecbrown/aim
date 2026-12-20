@@ -880,6 +880,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_sym_state.c"
   "src/aim_wfx_4c_partner.c"
   "src/aim_sym_orbital.c"
+  "src/aim_sym_double_group.c"
   "src/aim_sym_pairs.c"
 )
 
@@ -1493,6 +1494,12 @@ target_include_directories(test_sym_inversion_c PRIVATE src)
 target_compile_definitions(test_sym_inversion_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 aim_apply_c_flags(test_sym_inversion_c FALSE)
 add_test(NAME c_sym_inversion COMMAND test_sym_inversion_c)
+
+add_executable(test_sym_double_group_c tests/test_sym_double_group.c)
+target_link_libraries(test_sym_double_group_c PRIVATE aim_static)
+target_include_directories(test_sym_double_group_c PRIVATE src)
+aim_apply_c_flags(test_sym_double_group_c FALSE)
+add_test(NAME c_sym_double_group COMMAND test_sym_double_group_c)
 
 # 14. Hermitian and quaternion eigensolvers on matrices with repeated eigenvalues (three of them crystal overlap
 #     matrices that the selection of 1.7.0 decomposed wrongly with AIM_OK)
