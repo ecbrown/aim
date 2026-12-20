@@ -855,6 +855,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_xyz.c"
   "src/aim_gasscf.c"
   "src/aim_gasscf_multiroot.c"
+  "src/aim_atomic_spectrum.c"
   "src/aim_gasscf_sym.c"
   "src/aim_gasscf_spin_projector.c"
   "src/aim_ints_inventory.c"
@@ -1189,6 +1190,8 @@ function(aim_add_c_test_pair name stem)
     set_tests_properties(${tests} PROPERTIES RESOURCE_LOCK ${ARG_LOCK})
   endif()
 endfunction()
+
+aim_add_c_test_pair(c_atomic_spectrum atomic_spectrum)
 
 aim_add_c_test_pair(c_linalg linalg)
 aim_add_c_test_pair(c_lp64_ilp64 lp64_ilp64)
