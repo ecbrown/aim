@@ -223,6 +223,25 @@ int main(void)
                 "build complete AIM scene with CPs, bond paths, flow lines, IAS mesh & contours")) {
         return 1;
     }
+    int32_t n_contours = 0, max_contour_pts = 0;
+    double max_contour_step = 0.0;
+    for (int32_t i = 0; i < sc.n_lines; ++i) {
+        const aim_scene_polyline *line = &sc.lines[i];
+        if (line->kind != AIM_SCENE_LINE_CONTOUR) continue;
+        ++n_contours;
+        if (line->n_pts > max_contour_pts) max_contour_pts = line->n_pts;
+        for (int32_t k = 1; k < line->n_pts; ++k) {
+            const double *a = sc.line_pts_xyz + 3 * (line->pt_offset + k - 1);
+            const double *b = a + 3;
+            const double step = hypot(hypot(b[0] - a[0], b[1] - a[1]), b[2] - a[2]);
+            if (step > max_contour_step) max_contour_step = step;
+        }
+    }
+    if (!expect(n_contours > 0 && max_contour_pts > 20 && max_contour_step < 0.08,
+                "scene contours are stitched and resolve the 193-point plane grid")) {
+        aim_scene_free(&sc);
+        return 1;
+    }
     const int pid = AIM_T_PID();
     char p_js[512], p_json[512], p_svg[512], p_u3d[512];
     snprintf(p_js, sizeof(p_js), "%s/scene_%d.js", AIM_BINARY_DIR, pid);

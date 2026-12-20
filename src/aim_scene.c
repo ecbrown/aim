@@ -293,110 +293,249 @@ static double aim_scene_contour_span(const aim_scene *sc, const double org[3],
     return span;
 }
 
-enum { AIM_SCENE_CONTOUR_GRID = 49 };
+enum { AIM_SCENE_CONTOUR_GRID = 193 };
+
+typedef struct aim_scene_contour_node {
+    double xyz[3];
+    int32_t incident[2];
+    int32_t degree;
+} aim_scene_contour_node;
+
+typedef struct aim_scene_contour_segment {
+    int32_t node_a;
+    int32_t node_b;
+    uint8_t visited;
+} aim_scene_contour_segment;
+
+/* Each lattice edge owns one crossing. Adjacent cells then refer to the same
+ * point and segment stitching cannot leave cracks from recomputed rounding. */
+static int32_t aim_scene_contour_edge_node(int32_t *edge_nodes, size_t edge_idx, double f0, double f1,
+                                           double u0, double v0, double u1, double v1,
+                                           const double org[3], const double u_ax[3], const double v_ax[3],
+                                           aim_scene_contour_node *nodes, int32_t *n_nodes, int32_t max_nodes,
+                                           int32_t *node_out)
+{
+    *node_out = -1;
+    if ((f0 < 0.0) == (f1 < 0.0)) return AIM_OK;
+    if (edge_nodes[edge_idx] >= 0) {
+        *node_out = edge_nodes[edge_idx];
+        return AIM_OK;
+    }
+    if (*n_nodes >= max_nodes) return AIM_ERR_RANGE;
+
+    /* Opposite signs make this the exact linear edge crossing. Scaling avoids
+     * overflow in |f0| + |f1| without moving the crossing geometrically. */
+    const double scale = fmax(fabs(f0), fabs(f1));
+    const double a = fabs(f0) / scale;
+    const double b = fabs(f1) / scale;
+    const double t = a / (a + b);
+    const double u = u0 + t * (u1 - u0);
+    const double v = v0 + t * (v1 - v0);
+    const int32_t id = (*n_nodes)++;
+    for (int k = 0; k < 3; ++k) {
+        nodes[id].xyz[k] = org[k] + u * u_ax[k] + v * v_ax[k];
+    }
+    nodes[id].degree = 0;
+    edge_nodes[edge_idx] = id;
+    *node_out = id;
+    return AIM_OK;
+}
+
+static int32_t aim_scene_contour_add_segment(aim_scene_contour_node *nodes, aim_scene_contour_segment *segments,
+                                             int32_t *n_segments, int32_t max_segments, int32_t a, int32_t b)
+{
+    if (a < 0 || b < 0 || a == b || *n_segments >= max_segments ||
+        nodes[a].degree >= 2 || nodes[b].degree >= 2) {
+        return AIM_ERR_RANGE;
+    }
+    const int32_t id = (*n_segments)++;
+    segments[id].node_a = a;
+    segments[id].node_b = b;
+    segments[id].visited = 0;
+    nodes[a].incident[nodes[a].degree++] = id;
+    nodes[b].incident[nodes[b].degree++] = id;
+    return AIM_OK;
+}
+
+static int32_t aim_scene_contour_emit_path(aim_scene *sc, double level,
+                                           aim_scene_contour_node *nodes, aim_scene_contour_segment *segments,
+                                           int32_t start_node, int32_t first_segment, double *path_xyz,
+                                           int32_t max_path_pts)
+{
+    int32_t n_pts = 1;
+    int32_t node = start_node;
+    int32_t segment = first_segment;
+    memcpy(path_xyz, nodes[node].xyz, 3u * sizeof(double));
+    while (segment >= 0 && !segments[segment].visited) {
+        if (n_pts >= max_path_pts) return AIM_ERR_RANGE;
+        segments[segment].visited = 1;
+        node = (segments[segment].node_a == node) ? segments[segment].node_b : segments[segment].node_a;
+        memcpy(path_xyz + 3u * (size_t)n_pts, nodes[node].xyz, 3u * sizeof(double));
+        ++n_pts;
+        segment = -1;
+        for (int32_t j = 0; j < nodes[node].degree; ++j) {
+            const int32_t candidate = nodes[node].incident[j];
+            if (!segments[candidate].visited) {
+                segment = candidate;
+                break;
+            }
+        }
+    }
+    if (n_pts < 2) return AIM_OK;
+    return aim_scene_append_line(sc, AIM_SCENE_LINE_CONTOUR, -1, -1, level, n_pts, path_xyz)
+        ? AIM_OK : AIM_ERR_NOMEM;
+}
 
 static int32_t aim_scene_trace_plane_contours(aim_scene *sc, const double *grid,
                                               const double org[3], const double u_ax[3], const double v_ax[3],
                                               double span, const double *levels, size_t n_levels)
 {
     enum { NG = AIM_SCENE_CONTOUR_GRID };
-    const double h = (2.0 * span) / (double)(NG - 1);
+    const size_t edge_count = (size_t)NG * (size_t)(NG - 1);
+    const size_t max_nodes_sz = 2u * edge_count;
+    const size_t max_segments_sz = 2u * (size_t)(NG - 1) * (size_t)(NG - 1);
+    if (max_nodes_sz > (size_t)INT32_MAX || max_segments_sz > (size_t)INT32_MAX) return AIM_ERR_RANGE;
+    const int32_t max_nodes = (int32_t)max_nodes_sz;
+    const int32_t max_segments = (int32_t)max_segments_sz;
+    const double range = 2.0 * span;
+    double axis[NG];
+    for (int i = 0; i < NG; ++i) axis[i] = -span + (range * (double)i) / (double)(NG - 1);
+
     for (size_t il = 0; il < n_levels; ++il) {
-        double lv = levels[il];
-        for (int iy = 0; iy < NG - 1; ++iy) {
-            double y0 = -span + h * (double)iy;
-            double y1 = y0 + h;
-            for (int ix = 0; ix < NG - 1; ++ix) {
-                double x0 = -span + h * (double)ix;
-                double x1 = x0 + h;
-                double f00 = grid[iy * NG + ix] - lv;
-                double f10 = grid[iy * NG + (ix + 1)] - lv;
-                double f11 = grid[(iy + 1) * NG + (ix + 1)] - lv;
-                double f01 = grid[(iy + 1) * NG + ix] - lv;
-                double ex[4][2];
+        const double lv = levels[il];
+        int32_t *horizontal = (int32_t *)malloc(edge_count * sizeof(int32_t));
+        int32_t *vertical = (int32_t *)malloc(edge_count * sizeof(int32_t));
+        aim_scene_contour_node *nodes = (aim_scene_contour_node *)calloc(max_nodes_sz, sizeof(*nodes));
+        aim_scene_contour_segment *segments = (aim_scene_contour_segment *)malloc(max_segments_sz * sizeof(*segments));
+        double *path_xyz = (double *)malloc((max_segments_sz + 1u) * 3u * sizeof(double));
+        if (!horizontal || !vertical || !nodes || !segments || !path_xyz) {
+            free(horizontal); free(vertical); free(nodes); free(segments); free(path_xyz);
+            return AIM_ERR_NOMEM;
+        }
+        for (size_t e = 0; e < edge_count; ++e) horizontal[e] = vertical[e] = -1;
+        int32_t n_nodes = 0, n_segments = 0, rc = AIM_OK;
+        for (int iy = 0; iy < NG - 1 && rc == AIM_OK; ++iy) {
+            const double y0 = axis[iy], y1 = axis[iy + 1];
+            for (int ix = 0; ix < NG - 1 && rc == AIM_OK; ++ix) {
+                const double x0 = axis[ix], x1 = axis[ix + 1];
+                const double f00 = grid[(size_t)iy * NG + ix] - lv;
+                const double f10 = grid[(size_t)iy * NG + ix + 1] - lv;
+                const double f11 = grid[(size_t)(iy + 1) * NG + ix + 1] - lv;
+                const double f01 = grid[(size_t)(iy + 1) * NG + ix] - lv;
+                int32_t crossing[4] = {-1, -1, -1, -1};
+                rc = aim_scene_contour_edge_node(horizontal, (size_t)iy * (NG - 1) + ix,
+                    f00, f10, x0, y0, x1, y0, org, u_ax, v_ax, nodes, &n_nodes, max_nodes, &crossing[0]);
+                if (rc == AIM_OK) rc = aim_scene_contour_edge_node(vertical, (size_t)iy * NG + ix + 1u,
+                    f10, f11, x1, y0, x1, y1, org, u_ax, v_ax, nodes, &n_nodes, max_nodes, &crossing[1]);
+                if (rc == AIM_OK) rc = aim_scene_contour_edge_node(horizontal, (size_t)(iy + 1) * (NG - 1) + ix,
+                    f01, f11, x0, y1, x1, y1, org, u_ax, v_ax, nodes, &n_nodes, max_nodes, &crossing[2]);
+                if (rc == AIM_OK) rc = aim_scene_contour_edge_node(vertical, (size_t)iy * NG + ix,
+                    f00, f01, x0, y0, x0, y1, org, u_ax, v_ax, nodes, &n_nodes, max_nodes, &crossing[3]);
+                if (rc != AIM_OK) break;
+
                 int ncross = 0;
-                double edges[4][4] = {{x0, y0, x1, y0}, {x1, y0, x1, y1}, {x1, y1, x0, y1}, {x0, y1, x0, y0}};
-                double fv[4][2] = {{f00, f10}, {f10, f11}, {f11, f01}, {f01, f00}};
-                for (int e = 0; e < 4; ++e) {
-                    if ((fv[e][0] < 0.0) != (fv[e][1] < 0.0)) {
-                        double t = fv[e][0] / (fv[e][0] - fv[e][1]);
-                        ex[ncross][0] = edges[e][0] + t * (edges[e][2] - edges[e][0]);
-                        ex[ncross][1] = edges[e][1] + t * (edges[e][3] - edges[e][1]);
-                        ++ncross;
-                        if (ncross == 4) {
-                            break;
-                        }
+                for (int e = 0; e < 4; ++e) if (crossing[e] >= 0) ++ncross;
+                if (ncross == 2) {
+                    int32_t a = -1, b = -1;
+                    for (int e = 0; e < 4; ++e) if (crossing[e] >= 0) { if (a < 0) a = crossing[e]; else b = crossing[e]; }
+                    rc = aim_scene_contour_add_segment(nodes, segments, &n_segments, max_segments, a, b);
+                } else if (ncross == 4) {
+                    /* The normalized bilinear determinant is the asymptotic
+                     * decider. Its strict tie rule matches the zero-saddle case. */
+                    const double scale = fmax(fmax(fabs(f00), fabs(f10)), fmax(fabs(f11), fabs(f01)));
+                    const long double q = ((long double)f00 / scale) * ((long double)f11 / scale) -
+                                          ((long double)f10 / scale) * ((long double)f01 / scale);
+                    if (q < 0.0L) {
+                        rc = aim_scene_contour_add_segment(nodes, segments, &n_segments, max_segments,
+                                                           crossing[0], crossing[3]);
+                        if (rc == AIM_OK) rc = aim_scene_contour_add_segment(nodes, segments, &n_segments,
+                                                                             max_segments, crossing[1], crossing[2]);
+                    } else {
+                        rc = aim_scene_contour_add_segment(nodes, segments, &n_segments, max_segments,
+                                                           crossing[0], crossing[1]);
+                        if (rc == AIM_OK) rc = aim_scene_contour_add_segment(nodes, segments, &n_segments,
+                                                                             max_segments, crossing[2], crossing[3]);
                     }
-                }
-                /* Bilinear saddle: the sign of the determinant selects which
-                 * opposite corners connect through the cell interior. */
-                if (ncross == 4 && f00 * f11 < f10 * f01) {
-                    double temp[2] = {ex[1][0], ex[1][1]};
-                    memcpy(ex[1], ex[3], sizeof(temp));
-                    memcpy(ex[3], temp, sizeof(temp));
-                }
-                for (int e = 0; e + 1 < ncross; e += 2) {
-                    double seg[6] = {org[0] + ex[e][0] * u_ax[0] + ex[e][1] * v_ax[0],
-                                     org[1] + ex[e][0] * u_ax[1] + ex[e][1] * v_ax[1],
-                                     org[2] + ex[e][0] * u_ax[2] + ex[e][1] * v_ax[2],
-                                     org[0] + ex[e + 1][0] * u_ax[0] + ex[e + 1][1] * v_ax[0],
-                                     org[1] + ex[e + 1][0] * u_ax[1] + ex[e + 1][1] * v_ax[1],
-                                     org[2] + ex[e + 1][0] * u_ax[2] + ex[e + 1][1] * v_ax[2]};
-                    if (!aim_scene_append_line(sc, AIM_SCENE_LINE_CONTOUR, -1, -1, lv, 2, seg)) {
-                        return AIM_ERR_NOMEM;
-                    }
+                } else if (ncross != 0) {
+                    rc = AIM_ERR_RANGE;
                 }
             }
         }
+        if (rc == AIM_OK) {
+            for (int32_t n = 0; n < n_nodes && rc == AIM_OK; ++n) {
+                if (nodes[n].degree == 1) {
+                    rc = aim_scene_contour_emit_path(sc, lv, nodes, segments, n,
+                                                     nodes[n].incident[0], path_xyz, max_segments + 1);
+                }
+            }
+        }
+        for (int32_t s = 0; s < n_segments && rc == AIM_OK; ++s) {
+            if (!segments[s].visited) {
+                rc = aim_scene_contour_emit_path(sc, lv, nodes, segments, segments[s].node_a,
+                                                 s, path_xyz, max_segments + 1);
+            }
+        }
+        free(horizontal); free(vertical); free(nodes); free(segments); free(path_xyz);
+        if (rc != AIM_OK) return rc;
     }
     return AIM_OK;
 }
 
-static int32_t aim_scene_add_plane_contours(aim_scene *sc, aim_scene *negative_laplacian,
+static int32_t aim_scene_add_plane_contours(aim_ctx *ctx, aim_scene *sc, aim_scene *negative_laplacian,
                                             const aim_wfn *wfn, const double org[3],
                                             const double u_ax[3], const double v_ax[3], double span,
                                             const double *levels, size_t n_levels)
 {
-    if (!isfinite(span) || span > DBL_MAX / 100.0) {
-        return AIM_ERR_RANGE;
-    }
+    if (!isfinite(span) || span > DBL_MAX / 100.0) return AIM_ERR_RANGE;
 
     enum { NG = AIM_SCENE_CONTOUR_GRID };
     static const double laplacian_levels[] = {-10, -3, -1, -.3, -.1, -.03, -.01,
                                               0, .01, .03, .1, .3, 1, 3, 10};
-    double points[3 * NG * NG], grid[NG * NG], laplacian_grid[NG * NG];
+    const size_t n_grid = (size_t)NG * (size_t)NG;
+    double *points = (double *)malloc(3u * n_grid * sizeof(double));
+    double *grid = (double *)malloc(n_grid * sizeof(double));
+    double *laplacian_grid = negative_laplacian ? (double *)malloc(n_grid * sizeof(double)) : NULL;
+    if (!points || !grid || (negative_laplacian && !laplacian_grid)) {
+        free(points); free(grid); free(laplacian_grid);
+        return AIM_ERR_NOMEM;
+    }
     for (int iy = 0; iy < NG; ++iy) {
-        double vv = -span + (2.0 * span * (double)iy) / (double)(NG - 1);
+        const double vv = -span + (2.0 * span * (double)iy) / (double)(NG - 1);
         for (int ix = 0; ix < NG; ++ix) {
-            double uu = -span + (2.0 * span * (double)ix) / (double)(NG - 1);
-            double *r = points + 3 * (iy * NG + ix);
-            for (int k = 0; k < 3; ++k) {
-                r[k] = org[k] + uu * u_ax[k] + vv * v_ax[k];
-            }
+            const double uu = -span + (2.0 * span * (double)ix) / (double)(NG - 1);
+            double *r = points + 3u * ((size_t)iy * NG + ix);
+            for (int k = 0; k < 3; ++k) r[k] = org[k] + uu * u_ax[k] + vv * v_ax[k];
         }
     }
-    int32_t rc = aim_eval_density_batch(NULL, wfn, NG * NG, points, negative_laplacian ? 2 : 0, 0,
-                                       grid, NULL, NULL, negative_laplacian ? laplacian_grid : NULL, NULL, NULL);
-    if (rc != AIM_OK) return rc;
-    for (int i = 0; i < NG * NG; ++i) {
-        if (!isfinite(grid[i])) return AIM_ERR_RANGE;
+    int32_t rc = aim_eval_density_batch(ctx, wfn, (aim_int)n_grid, points, negative_laplacian ? 2 : 0, 0,
+                                       grid, NULL, NULL, laplacian_grid, NULL, NULL);
+    if (rc == AIM_OK) {
+        for (size_t i = 0; i < n_grid; ++i) {
+            if (!isfinite(grid[i])) { rc = AIM_ERR_RANGE; break; }
+        }
     }
-    rc = aim_scene_trace_plane_contours(sc, grid, org, u_ax, v_ax, span, levels, n_levels);
-    if (rc != AIM_OK || !negative_laplacian) return rc;
-    for (int i = 0; i < NG * NG; ++i) {
-        if (!isfinite(laplacian_grid[i])) return AIM_ERR_RANGE;
-        laplacian_grid[i] = -laplacian_grid[i];
+    if (rc == AIM_OK) rc = aim_scene_trace_plane_contours(sc, grid, org, u_ax, v_ax, span, levels, n_levels);
+    if (rc == AIM_OK && negative_laplacian) {
+        for (size_t i = 0; i < n_grid; ++i) {
+            if (!isfinite(laplacian_grid[i])) { rc = AIM_ERR_RANGE; break; }
+            laplacian_grid[i] = -laplacian_grid[i];
+        }
+        if (rc == AIM_OK) {
+            rc = aim_scene_trace_plane_contours(negative_laplacian, laplacian_grid, org, u_ax, v_ax, span,
+                laplacian_levels, sizeof(laplacian_levels) / sizeof(laplacian_levels[0]));
+        }
     }
-    return aim_scene_trace_plane_contours(negative_laplacian, laplacian_grid, org, u_ax, v_ax, span,
-                                         laplacian_levels, sizeof(laplacian_levels) / sizeof(laplacian_levels[0]));
+    free(points); free(grid); free(laplacian_grid);
+    return rc;
 }
 
-static int32_t aim_scene_add_contours(aim_scene *sc, const aim_wfn *wfn)
+static int32_t aim_scene_add_contours(aim_ctx *ctx, aim_scene *sc, const aim_wfn *wfn)
 {
     double org[3], u_ax[3], v_ax[3];
     aim_scene_pick_plane(sc, org, u_ax, v_ax);
-    return aim_scene_add_plane_contours(sc, NULL, wfn, org, u_ax, v_ax, aim_scene_contour_span(sc, org, u_ax, v_ax),
-                       aim_scene_contour_levels, sizeof(aim_scene_contour_levels) / sizeof(aim_scene_contour_levels[0]));
+    return aim_scene_add_plane_contours(ctx, sc, NULL, wfn, org, u_ax, v_ax,
+        aim_scene_contour_span(sc, org, u_ax, v_ax), aim_scene_contour_levels,
+        sizeof(aim_scene_contour_levels) / sizeof(aim_scene_contour_levels[0]));
 }
 
 static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, const char *title_opt,
@@ -581,8 +720,8 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
     int32_t *bcp_b = (int32_t *)calloc((size_t)max_pairs, sizeof(int32_t));
     int32_t *bcp_idx = (int32_t *)calloc((size_t)max_pairs, sizeof(int32_t));
     int32_t n_bonds = 0;
-    const double path_max_step = aim_ctx_param_f64_or(ctx, "scene.path_max_step", 0.04);
-    int32_t path_max_steps = (int32_t)aim_ctx_param_i64_or(ctx, "scene.path_max_steps", 512);
+    const double path_max_step = aim_ctx_param_f64_or(ctx, "scene.path_max_step", 0.02);
+    int32_t path_max_steps = (int32_t)aim_ctx_param_i64_or(ctx, "scene.path_max_steps", 1024);
     if (path_max_steps < 16) path_max_steps = 16;
     if (path_max_steps > 100000) path_max_steps = 100000;
     double *pts_p = (double *)calloc((size_t)path_max_steps * 3u, sizeof(double));
