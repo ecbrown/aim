@@ -4697,6 +4697,88 @@ static int aim_h5_wfn_is_hollow_ecp(const aim_wfn *wfn)
     return hollow;
 }
 
+/* A full ray BIE is a whole-molecule route only when the project search on the exact WFN density reports one tested
+ * rank-3 maximum for each real nuclear centre and no other maximum. This sampled CP check is not a completeness proof;
+ * the ray integrator also repeats a local nuclear ascent and its own basin-capture checks. Reuse the completed project
+ * search so the route decision does not start a second CP search. An incomplete search is convergence-limited evidence,
+ * while a complete but non-bijective map is a known unsupported topology for this narrow route. */
+static int32_t aim_h5_p2_ray_attractor_map(
+    const aim_wfn *wfn,
+    const aim_cp_search_report *cp_rep,
+    const aim_cp *cps,
+    int32_t cp_status,
+    int32_t expected_euler,
+    const aim_ctx *ctx,
+    int32_t *eligible_out)
+{
+    if (!wfn || !cp_rep || !cps || !eligible_out) return AIM_ERR_ARG;
+    *eligible_out = 0;
+    if (cp_status != AIM_OK) return AIM_ERR_CONVERGE;
+    const int32_t incomplete_flags = AIM_CPS_PH_MISMATCH | AIM_CPS_TRUNCATED | AIM_CPS_DEGENERATE_POINTS |
+                                     AIM_CPS_LOCAL_TEST_FAILED | AIM_CPS_STILL_FINDING | AIM_CPS_DENSITY_AT_BOX |
+                                     AIM_CPS_SOURCE_FAILED | AIM_CPS_SEPARATE_REGIONS;
+    if (cp_rep->euler != 1 || expected_euler >= 2 || cp_rep->n_degenerate != 0 ||
+        (cp_rep->status_flags & incomplete_flags) != 0 || cp_rep->n_written != cp_rep->n_found) {
+        return AIM_ERR_CONVERGE;
+    }
+    if (wfn->n_atoms < 1 || !wfn->atomic_Z || !wfn->atom_xyz || wfn->nelec <= 1e-14 || wfn->pair_unavailable ||
+        wfn->wfx_is_spinor || wfn->n_edf != 0 || wfn->xc_trunc_residual != 0.0) {
+        return AIM_ERR_UNSUPPORTED;
+    }
+    int32_t n_real = 0;
+    for (int32_t a = 0; a < wfn->n_atoms; ++a) {
+        if (!(wfn->atomic_Z[a] > 0.0) ||
+            (wfn->center_role && wfn->center_role[a] != AIM_CENTER_NUCLEUS)) {
+            return AIM_ERR_UNSUPPORTED; /* ghosts and external point charges are not nuclear basin targets */
+        }
+        ++n_real;
+    }
+    if (cp_rep->counts_nbrc[0] != n_real) return AIM_ERR_UNSUPPORTED;
+
+    double capture = aim_ctx_param_f64_or(ctx, "cp.atom_capture_bohr", 0.30);
+    if (!(capture > 0.0)) capture = 0.30;
+    if (!isfinite(capture)) return AIM_ERR_ARG;
+    const double capture2 = capture * capture;
+    if (!isfinite(capture2)) return AIM_ERR_ARG;
+    uint8_t *seen = (uint8_t *)calloc((size_t)n_real, sizeof(uint8_t));
+    if (!seen) return AIM_ERR_NOMEM;
+    int32_t n_attractors = 0;
+    int32_t status = AIM_OK;
+    for (int32_t j = 0; j < cp_rep->n_written; ++j) {
+        if (cps[j].type != AIM_CP_ATTRACTOR) continue;
+        ++n_attractors;
+        if (!cps[j].local_test_passed || cps[j].rank != 3 || !isfinite(cps[j].xyz[0]) ||
+            !isfinite(cps[j].xyz[1]) || !isfinite(cps[j].xyz[2])) {
+            status = AIM_ERR_CONVERGE;
+            break;
+        }
+        int32_t only_candidate = -1;
+        int32_t n_candidates = 0;
+        for (int32_t a = 0; a < n_real; ++a) {
+            const double dx = cps[j].xyz[0] - wfn->atom_xyz[3 * (size_t)a];
+            const double dy = cps[j].xyz[1] - wfn->atom_xyz[3 * (size_t)a + 1];
+            const double dz = cps[j].xyz[2] - wfn->atom_xyz[3 * (size_t)a + 2];
+            const double d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < capture2) {
+                only_candidate = a;
+                ++n_candidates;
+            }
+        }
+        if (n_candidates != 1 || only_candidate < 0 || seen[only_candidate]) {
+            status = AIM_ERR_UNSUPPORTED;
+            break;
+        }
+        seen[only_candidate] = 1;
+    }
+    if (status == AIM_OK && n_attractors != n_real) status = AIM_ERR_UNSUPPORTED;
+    for (int32_t a = 0; status == AIM_OK && a < n_real; ++a) {
+        if (!seen[a]) status = AIM_ERR_UNSUPPORTED;
+    }
+    free(seen);
+    if (status == AIM_OK) *eligible_out = 1;
+    return status;
+}
+
 /* Half of the repulsion of centre a with every other charged centre, without the repulsion between two external point
  * charges (CONVENTIONS.md 4.2): the sum over centres is the nuclear repulsion of the host's energy. */
 static double aim_h5_vnn_half_wfn(const aim_wfn *wfn, int32_t a)
@@ -8547,20 +8629,50 @@ static int32_t aim_h5_run_project_selected_core_impl(
         if (eval_wfn->atomic_Z[a] > 0.0) ++n_real_atoms;
     }
     const int32_t has_nna = (cp_rep.counts_nbrc[0] > n_real_atoms) ? 1 : 0;
+    const int32_t hollow_ecp = aim_h5_wfn_is_hollow_ecp(eval_wfn);
     const int topological_route_required =
         eval_wfn->nelec <= 1e-14 || gdf_only || opt.density_cutoff > 0.0 ||
-        ((!aim_h5_wfn_is_hollow_ecp(eval_wfn)) &&
+        ((!hollow_ecp) &&
          (((cp_rep.euler == 1 || expected_euler >= 2) &&
            (cp_rep.counts_nbrc[0] != nat || n_real_atoms != nat)) ||
           ((cp_rep.euler == 1 || expected_euler >= 2) && (nat > 2 || eval_wfn->n_hcenters >= 64)))) ||
-        (aim_h5_wfn_is_hollow_ecp(eval_wfn) && try_bie && (nat > 2 || eval_wfn->n_hcenters >= 64) &&
+        (hollow_ecp && try_bie && (nat > 2 || eval_wfn->n_hcenters >= 64) &&
          (cp_rep.euler == 1 || expected_euler >= 2) && cp_rep.n_degenerate == 0);
-    if (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_TOPOLOGICAL_COMPONENT_SUM &&
+    int32_t p2_ray_eligible = 0;
+    int32_t p2_ray_gate_status = AIM_OK;
+    if (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_RAY &&
+        opt.n_selected_basins <= 0) {
+        if (eval_wfn->nelec <= 1e-14 || gdf_only || opt.density_cutoff > 0.0 || eval_wfn->pair_unavailable ||
+            eval_wfn->n_edf != 0 || eval_wfn->wfx_is_spinor || eval_wfn->xc_trunc_residual != 0.0 ||
+            aim_h5_h5_has_ecp_pseudopotential(h5_path)) {
+            p2_ray_gate_status = AIM_ERR_UNSUPPORTED;
+        } else if (!topological_route_required) {
+            /* Preserve the already-supported explicit diatomic/low-centre route. The exact ray evaluator and its
+             * own basin preflight retain the existing refusals for unavailable pair fields and NNA/capture failures. */
+            p2_ray_eligible = 1;
+            for (int32_t a = 0; a < nat; ++a) {
+                if (!(eval_wfn->atomic_Z[a] > 0.0) || aim_wfn_center_role(eval_wfn, a) != AIM_CENTER_NUCLEUS) {
+                    p2_ray_eligible = 0;
+                    p2_ray_gate_status = AIM_ERR_UNSUPPORTED;
+                    break;
+                }
+            }
+        } else if (hollow_ecp) {
+            p2_ray_gate_status = AIM_ERR_UNSUPPORTED;
+        } else {
+            p2_ray_gate_status = aim_h5_p2_ray_attractor_map(
+                eval_wfn, &cp_rep, cps, rc_cp, expected_euler, use_ctx, &p2_ray_eligible);
+        }
+    }
+    if (p2_ray_gate_status != AIM_OK && p2_ray_gate_status != AIM_ERR_UNSUPPORTED &&
+        p2_ray_gate_status != AIM_ERR_CONVERGE) {
+        rc_bas = p2_ray_gate_status;
+    } else if (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_TOPOLOGICAL_COMPONENT_SUM &&
         opt.n_selected_basins > 0) {
         rc_bas = AIM_ERR_UNSUPPORTED;
     } else if (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_RAY &&
-               opt.n_selected_basins <= 0 && topological_route_required) {
-        rc_bas = AIM_ERR_UNSUPPORTED;
+               opt.n_selected_basins <= 0 && !p2_ray_eligible) {
+        rc_bas = p2_ray_gate_status == AIM_ERR_CONVERGE ? AIM_ERR_CONVERGE : AIM_ERR_UNSUPPORTED;
     } else if (opt.n_selected_basins > 0 && opt.selected_basins != NULL) {
         if (opt.n_selected_basins > max_basins) {
             if (ap) aim_multipole_approx_density_destroy(ap);
@@ -8698,7 +8810,7 @@ static int32_t aim_h5_run_project_selected_core_impl(
             atoms[a].lambda_loc = NAN;
         }
     } else if (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_TOPOLOGICAL_COMPONENT_SUM ||
-               topological_route_required) {
+               (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_AUTO && topological_route_required)) {
         bie_partition = AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM;
         int32_t mode_flag = (compute_bie == AIM_H5_BIE_ON ||
                              bie_partition_selection != AIM_H5_BIE_PARTITION_SELECT_AUTO) ? -1 : got_bie;
@@ -8741,7 +8853,7 @@ static int32_t aim_h5_run_project_selected_core_impl(
         use_ctx->guide = saved_guide;
         if (rc_bas == AIM_ERR_CONVERGE && bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_AUTO &&
             (cp_rep.euler == 1 || expected_euler >= 2) &&
-            (!aim_h5_wfn_is_hollow_ecp(eval_wfn) || (try_bie && cp_rep.n_degenerate == 0))) {
+            (!hollow_ecp || (try_bie && cp_rep.n_degenerate == 0))) {
             for (int32_t a = 0; a < max_basins; ++a) {
                 radial_error_E_estimate[a] = NAN;
                 angular_error_E_estimate[a] = NAN;

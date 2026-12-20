@@ -12,8 +12,8 @@
  *   2. aim refine --basins gives punctured_maxwell_ray, whatever the table it replaces was;
  *   3. a file without energies has no partition; a name that is not one is refused; removing the attribute leaves
  *      the partition that the datasets imply, marked inferred;
- *   4. an explicit component-sum request forces the labeled flow route, and an explicit ray request refuses a case
- *      that currently requires the flow route;
+ *   4. an explicit component-sum request forces the labeled flow route; explicit ray requests on polyatomics require
+ *      a complete one-to-one nuclear-maximum map and refuse unsupported or incomplete cases;
  *   5. the WFX and JSON containers keep it, and an explicit four-component comparison run records topological_component_sum.
  *
  * Copyright (C) 2026 Eric C. Brown
@@ -53,6 +53,42 @@ static int partition_is(const char *h5, const char *expected, int32_t expected_i
     int32_t inferred = -1;
     return aim_h5_read_bie_partition(h5, name, sizeof(name), &inferred) == AIM_OK && strcmp(name, expected) == 0 &&
            inferred == expected_inferred;
+}
+
+typedef struct route_trace {
+    int ray_started;
+} route_trace;
+
+static void trace_basin_route(const aim_progress_event *event, void *user_data)
+{
+    route_trace *trace = (route_trace *)user_data;
+    if (trace && event && event->phase && event->detail && strcmp(event->phase, "basins") == 0 &&
+        strcmp(event->detail, "starting ray integration") == 0) trace->ray_started = 1;
+}
+
+static void water_explicit_ray_route_is_bounded(void)
+{
+    char h5[1024], wfx[1024];
+    scratch(h5, sizeof(h5), "water_explicit_ray.aimh5");
+    (void)remove(h5);
+    (void)snprintf(wfx, sizeof(wfx), "%s/tests/data/h2o_rhf_631gs.wfx", AIM_SOURCE_DIR);
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OPENMP, AIM_TEST_THREAD_COUNT);
+    CHECK(ctx != NULL, "water route context");
+    if (!ctx) return;
+    route_trace trace = {0};
+    CHECK(aim_ctx_set_progress(ctx, trace_basin_route, &trace) == AIM_OK &&
+          aim_ctx_set_param_str(ctx, "basin.bie_partition", "punctured_maxwell_ray", NULL, 0) == AIM_OK &&
+          aim_ctx_set_param_f64(ctx, "basin.population_tolerance", 1e-4) == AIM_OK &&
+          aim_ctx_set_param_f64(ctx, "basin.energy_tol", 3e-3) == AIM_OK &&
+          aim_ctx_set_param_i64(ctx, "basin.max_rays", 1) == AIM_OK && aim_wfx_to_h5(wfx, h5) == AIM_OK,
+          "prepare a bounded explicit H2O ray request");
+    int32_t n_cps = 0, n_rows = 0;
+    const int32_t rc = aim_h5_run_project(ctx, h5, AIM_H5_BIE_ON, 1, &n_cps, &n_rows);
+    CHECK(rc == AIM_ERR_CONVERGE && trace.ray_started,
+          "the one-to-one H2O maximum map enters the bounded ray path and fails its deliberately tight budget, "
+          "not route refusal");
+    aim_ctx_destroy(ctx);
+    (void)remove(h5);
 }
 
 static void helium_and_hydride(aim_ctx *ctx)
@@ -276,6 +312,7 @@ int main(void)
     }
     helium_and_hydride(ctx);
     molecule_of_three_atoms_and_containers(ctx);
+    water_explicit_ray_route_is_bounded();
     aim_ctx_destroy(ctx);
 
     /* The scalar cases can own the configured workers. The four-component
