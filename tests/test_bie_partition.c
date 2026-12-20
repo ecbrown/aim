@@ -130,6 +130,15 @@ static void water_auto_ray_route_is_bounded(void)
 
 static void h4_tetrahedral_non_nuclear_attractor(int force_c1)
 {
+    const double population_tol = 5e-3;
+    const double energy_tol = 1e-2;
+    /* Independent full-sphere GL128 x periodic192 angular and GL24 radial owner integration.
+     * Two rotated angular rules differed by 3.88e-4 electrons; radial refinement differed by 1.91e-5.
+     * Use the existing per-region population allowance, population_tol / 5, for this comparison. */
+    const double reference_nna = 0.0377701005713821;
+    const double reference_nuclear[4] = {
+        0.240595792101973, 0.240584644426380, 0.240538764290784, 0.240510698609347
+    };
     char wfx[1024], h5[1024];
     scratch(wfx, sizeof(wfx), "h4_tetra_nna.wfx");
     scratch(h5, sizeof(h5), force_c1 ? "h4_tetra_nna_unfolded.aimh5" : "h4_tetra_nna.aimh5");
@@ -139,8 +148,8 @@ static void h4_tetrahedral_non_nuclear_attractor(int force_c1)
     CHECK(ctx != NULL, "H4 NNA regional context");
     if (!ctx) return;
     CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0) == AIM_OK &&
-          aim_ctx_set_param_f64(ctx, "basin.population_tolerance", 5e-3) == AIM_OK &&
-          aim_ctx_set_param_f64(ctx, "basin.energy_tol", 1e-2) == AIM_OK &&
+          aim_ctx_set_param_f64(ctx, "basin.population_tolerance", population_tol) == AIM_OK &&
+          aim_ctx_set_param_f64(ctx, "basin.energy_tol", energy_tol) == AIM_OK &&
           aim_ctx_set_param_i64(ctx, "basin.max_rays", 400000) == AIM_OK &&
           (!force_c1 || aim_ctx_set_param_i64(ctx, "basin.c1_symmetry", 1) == AIM_OK) &&
           bp_write_h4_tetra_nna(wfx) && aim_wfx_to_h5(wfx, h5) == AIM_OK,
@@ -182,6 +191,8 @@ static void h4_tetrahedral_non_nuclear_attractor(int force_c1)
             ++n_nna;
             CHECK(rows[i].N > 0.0 && rows[i].nuclear_charge == 0.0,
                   "the central NNA has its own electron population and no nuclear charge");
+            CHECK(fabs(rows[i].N - reference_nna) <= population_tol / 5.0,
+                  "the raw NNA population agrees with independent full-sphere owner integration");
             if (!force_c1) {
                 CHECK(fabs(rows[i].dipole[0]) < 1e-10 && fabs(rows[i].dipole[1]) < 1e-10 &&
                       fabs(rows[i].dipole[2]) < 1e-10,
@@ -191,16 +202,20 @@ static void h4_tetrahedral_non_nuclear_attractor(int force_c1)
             ++n_nuclear;
             CHECK(rows[i].atom_index >= 0 && rows[i].atom_index < 4 && rows[i].N > 0.0,
                   "each hydrogen has one populated nuclear basin row");
+            if (rows[i].atom_index >= 0 && rows[i].atom_index < 4) {
+                CHECK(fabs(rows[i].N - reference_nuclear[rows[i].atom_index]) <= population_tol / 5.0,
+                      "the raw nuclear population agrees with independent full-sphere owner integration");
+            }
         }
     }
-    CHECK(n_nna == 1 && n_nuclear == 4 && fabs(sum_Z - 4.0) < 1e-12 && fabs(sum_N - 1.0) < 2e-2,
+    CHECK(n_nna == 1 && n_nuclear == 4 && fabs(sum_Z - 4.0) < 1e-12 && fabs(sum_N - 1.0) <= population_tol,
           "the fifth NNA row does not drop or rescale the one-electron population");
     int32_t fmt = 0, st = AIM_OK;
     aim_wfn *wfn = aim_wfn_load_file(h5, &fmt, NULL, NULL, &st);
     aim_energy_breakdown molecular;
     memset(&molecular, 0, sizeof(molecular));
     CHECK(wfn && aim_recompute_total_energy(ctx, wfn, NULL, &molecular) == AIM_OK &&
-          fabs(sum_N - aim_wfn_nelec(wfn)) < 2e-2 && fabs(sum_E - molecular.e_total) < 2e-2,
+          fabs(sum_N - aim_wfn_nelec(wfn)) <= population_tol && fabs(sum_E - molecular.e_total) <= energy_tol,
           "the raw NNA and nuclear regional field energies close to the independent molecular energy");
     if (wfn) aim_wfn_destroy(wfn);
     aim_ctx_destroy(ctx);
