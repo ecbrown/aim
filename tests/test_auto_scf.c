@@ -21,6 +21,7 @@ static int test_seed_refinement(aim_ctx *ctx, aim_wfn *seed, double reference_en
     aim_scf_solve_report exact_report;
     aim_wfn *exact = aim_wfn_run_scf(ctx, seed, 0, &exact_report);
     const int exact_ok = exact && exact_report.status == AIM_OK && exact_report.converged && exact_report.stationary &&
+                         exact_report.iterations == 0 &&
                          exact_report.orbital_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL &&
                          exact_report.overlap_defect <= 1e-9 && fabs(exact_report.energy_ha - reference_energy) < 1e-9 &&
                          exact_report.hvp_linearity_error <= 1e-10 &&
@@ -30,8 +31,8 @@ static int test_seed_refinement(aim_ctx *ctx, aim_wfn *seed, double reference_en
                          exact_report.symmetry_quartets_equivalent > exact_report.symmetry_quartets_computed &&
                          memcmp(saved, seed->no_C, ncoeff * sizeof(double)) == 0 &&
                          exact_report.stability_status != AIM_SCF_STABILITY_UNSTABLE;
-    if (!exact_ok) fprintf(stderr, "FAIL: exact imported HF seed was not accepted as stationary (status %d, grad %.3e, linearity %.3e)\n",
-                           (int)exact_report.status, exact_report.orbital_gradient_max, exact_report.hvp_linearity_error);
+    if (!exact_ok) fprintf(stderr, "FAIL: exact imported HF seed was not accepted as stationary (status %d, grad %.3e, linearity %.3e): %s\n",
+                           (int)exact_report.status, exact_report.orbital_gradient_max, exact_report.hvp_linearity_error, exact_report.detail);
     aim_wfn_destroy(exact);
 
     /* A gauge sign change must not change the determinant, energy, or reported stationarity. */
@@ -39,6 +40,7 @@ static int test_seed_refinement(aim_ctx *ctx, aim_wfn *seed, double reference_en
     aim_scf_solve_report gauge_report;
     aim_wfn *gauge = aim_wfn_run_scf(ctx, seed, 0, &gauge_report);
     const int gauge_ok = gauge && gauge_report.stationary && gauge_report.status == AIM_OK &&
+                         gauge_report.iterations == 0 &&
                          fabs(gauge_report.energy_ha - reference_energy) < 1e-9;
     if (!gauge_ok) fprintf(stderr, "FAIL: gauge-rotated imported seed changed the HF stationary state\n");
     aim_wfn_destroy(gauge);
@@ -78,11 +80,12 @@ static int test_seed_refinement(aim_ctx *ctx, aim_wfn *seed, double reference_en
     aim_scf_solve_report near_report = {0};
     aim_wfn *near = perturbed ? aim_wfn_run_scf(ctx, seed, 0, &near_report) : NULL;
     const int near_ok = near && near_report.status == AIM_OK && near_report.converged && near_report.stationary &&
+                        near_report.iterations > 0 &&
                         near_report.orbital_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL &&
                         near_report.overlap_defect <= 1e-9 && fabs(near_report.energy_ha - reference_energy) < 1e-7 &&
                         near_report.hvp_linearity_error <= 1e-10 && near_report.hessian_symmetry_error <= 1e-7;
-    if (!near_ok) fprintf(stderr, "FAIL: nearly stationary imported HF seed did not refine (status %d, grad %.3e)\n",
-                          (int)near_report.status, near_report.orbital_gradient_max);
+    if (!near_ok) fprintf(stderr, "FAIL: nearly stationary imported HF seed did not refine (status %d, grad %.3e): %s\n",
+                          (int)near_report.status, near_report.orbital_gradient_max, near_report.detail);
     aim_wfn_destroy(near);
     memcpy(seed->no_C, saved, ncoeff * sizeof(double));
     free(saved); free(S); free(T); free(V); free(virt); free(SC);

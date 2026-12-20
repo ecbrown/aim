@@ -156,7 +156,7 @@ static int32_t aim_gas_spin_u64_cmp(const void *a_ptr, const void *b_ptr)
 }
 
 static int32_t aim_gas_spin_ranks(
-    const aim_gas_spin_projector *projector, int32_t *rank_out)
+    aim_gas_spin_projector *projector, int32_t *rank_out)
 {
     const int32_t n_total = projector->n_alpha + projector->n_beta;
     const int32_t min_two_spin = abs(projector->n_alpha - projector->n_beta);

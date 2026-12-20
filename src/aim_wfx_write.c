@@ -1526,25 +1526,6 @@ static int32_t aim_scf_block_extrema(
     return rc;
 }
 
-static int32_t aim_scf_check_aufbau(
-    int32_t m, int32_t n_closed, int32_t n_open, const double *Feff, aim_scf_quality *quality)
-{
-    if (!Feff || !quality) return AIM_ERR_ARG;
-    const int32_t n_occ = n_closed + n_open;
-    double lo_closed = INFINITY, hi_closed = -INFINITY;
-    double lo_open = INFINITY, hi_open = -INFINITY;
-    double lo_virt = INFINITY, hi_virt = -INFINITY;
-    int32_t rc = aim_scf_block_extrema(m, Feff, 0, n_closed, &lo_closed, &hi_closed);
-    if (rc == AIM_OK) rc = aim_scf_block_extrema(m, Feff, n_closed, n_open, &lo_open, &hi_open);
-    if (rc == AIM_OK) rc = aim_scf_block_extrema(m, Feff, n_occ, m - n_occ, &lo_virt, &hi_virt);
-    if (rc != AIM_OK) return rc;
-    double gap = -INFINITY;
-    if (n_closed > 0 && isfinite(fmin(lo_open, lo_virt))) gap = fmax(gap, hi_closed - fmin(lo_open, lo_virt));
-    if (n_open > 0 && isfinite(lo_virt)) gap = fmax(gap, hi_open - lo_virt);
-    quality->aufbau_gap = gap;
-    quality->aufbau_ok = !(gap > AIM_SCF_AUFBAU_TOL);
-    return AIM_OK;
-}
 
 /* A degenerate set of orbitals that the aufbau cutoff of a closed shell splits has no density that the group of the molecule
  * leaves invariant when some of its members are occupied and the others are not; the core Hamiltonian, whose orbitals are
@@ -1582,6 +1563,26 @@ typedef struct aim_scf_quality {
     int32_t split_members, split_occupied;
     double *split_V;    /* [nao x split_members] the core-Hamiltonian orbitals of the most split level, owned by whoever holds the struct */
 } aim_scf_quality;
+
+static int32_t aim_scf_check_aufbau(
+    int32_t m, int32_t n_closed, int32_t n_open, const double *Feff, aim_scf_quality *quality)
+{
+    if (!Feff || !quality) return AIM_ERR_ARG;
+    const int32_t n_occ = n_closed + n_open;
+    double lo_closed = INFINITY, hi_closed = -INFINITY;
+    double lo_open = INFINITY, hi_open = -INFINITY;
+    double lo_virt = INFINITY, hi_virt = -INFINITY;
+    int32_t rc = aim_scf_block_extrema(m, Feff, 0, n_closed, &lo_closed, &hi_closed);
+    if (rc == AIM_OK) rc = aim_scf_block_extrema(m, Feff, n_closed, n_open, &lo_open, &hi_open);
+    if (rc == AIM_OK) rc = aim_scf_block_extrema(m, Feff, n_occ, m - n_occ, &lo_virt, &hi_virt);
+    if (rc != AIM_OK) return rc;
+    double gap = -INFINITY;
+    if (n_closed > 0 && isfinite(fmin(lo_open, lo_virt))) gap = fmax(gap, hi_closed - fmin(lo_open, lo_virt));
+    if (n_open > 0 && isfinite(lo_virt)) gap = fmax(gap, hi_open - lo_virt);
+    quality->aufbau_gap = gap;
+    quality->aufbau_ok = !(gap > AIM_SCF_AUFBAU_TOL);
+    return AIM_OK;
+}
 
 /* The symmetric configurations are converged with the split level held occupied (sign +1: the shell completed) or empty (-1: the
  * shell emptied), whatever its energy: the two states that the broken one is a symmetry-broken form of. V [nao x d] is the level. */
@@ -1988,7 +1989,6 @@ static int aim_geometry_scf_newton(
 
     double radius = initial_radius;
     for (int32_t iter = 0; iter < max_iter; ++iter) {
-        if (solve_report) solve_report->iterations = iter + 1;
         rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, U, 0.0, C);
         if (rc != AIM_OK) goto out;
         for (int32_t k = 0; k < n_occ; ++k)
@@ -2103,6 +2103,7 @@ static int aim_geometry_scf_newton(
                                            &hessian_symmetry_error, physical_step);
             if (rc != AIM_OK) goto out;
             if (stability == AIM_SCF_STABILITY_UNSTABLE) {
+                if (solve_report) ++solve_report->iterations;
                 const double amplitude = 0.05;
                 for (int32_t k = 0; k < nrot; ++k) physical_step[k] *= amplitude;
                 rc = aim_scf_apply_cayley_step(m, nrot, pair_p, pair_q, physical_step, U, Utrial);
@@ -2163,6 +2164,7 @@ static int aim_geometry_scf_newton(
         options.curvature_tol = 1e-12;
         options.max_iterations = (nrot < 80) ? nrot : 80;
         aim_newton_trust_report report;
+        if (solve_report) ++solve_report->iterations;
         rc = aim_newton_trust_step(nrot, gradient, aim_scf_hvp_callback, NULL, &state,
                                    &options, step, &report);
         if (rc != AIM_OK || report.stationary_candidate || !(report.predicted_reduction > 0.0)) {
@@ -2872,9 +2874,14 @@ static aim_wfn *aim_wfn_run_scf_core(
         report->stability_status = AIM_SCF_STABILITY_UNCLASSIFIED;
     }
     aim_error_detail_clear();
+    /* Native determinants carry exact exchange modes. One-electron seeds may also carry the exact self-cancellation
+     * mode. Rebuild those from the trial orbitals; other cumulants do not certify a determinant seed. */
+    const int non_determinant_modes = seed && seed->n_xc_modes > 0 &&
+        !(seed->xc_tier == AIM_XC_HF_EXCHANGE && seed->xc_is_det_exchange) &&
+        !(seed->xc_tier == AIM_XC_NONE && seed->nelec <= 1.0 + 1e-6);
     if (!seed || multiplicity < 0 || seed->nao < 1 || seed->n_atoms < 1 || seed->n_no < 1 ||
         !seed->no_occ || !seed->no_C || !seed->ao_term_off || !seed->terms || seed->wfx_is_spinor ||
-        seed->mo_C_im || seed->n_edf > 0 || seed->no_exchange || seed->n_xc_modes > 0 || seed->rdm_archive ||
+        seed->mo_C_im || seed->n_edf > 0 || seed->no_exchange || non_determinant_modes || seed->rdm_archive ||
         seed->nuclear_vel || seed->em_has_vec_potential || seed->em_london_giao ||
         seed->em_n_pulse_modes > 0 || seed->em_time_au != 0.0 || seed->em_time_step_index != 0 ||
         seed->ext_bfield[0] != 0.0 || seed->ext_bfield[1] != 0.0 || seed->ext_bfield[2] != 0.0) {
@@ -3016,7 +3023,7 @@ static aim_wfn *aim_wfn_run_scf_core(
                 rc = aim_daxpy(nn_i, seed->ext_efield[axis], dip + (size_t)axis * (size_t)nn_i, H);
         }
     }
-    rc = aim_dgemm(0, 0, seed->nao, n_occ, seed->nao, 1.0, S, C_initial, 0.0, SC);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, seed->nao, n_occ, seed->nao, 1.0, S, C_initial, 0.0, SC);
     if (rc == AIM_OK) rc = aim_dgemm(1, 0, n_occ, n_occ, seed->nao, 1.0, C_initial, SC, 0.0, ov);
     if (rc != AIM_OK) goto seed_fail;
     double seed_defect = 0.0;
