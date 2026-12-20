@@ -289,7 +289,26 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      stretched N$_2$ in the compact basis of the library lies below the cylindrical one). The two symmetric states it is a
      broken form of, the shell filled and the shell emptied, are converged with whole levels occupied and their energies are in
      the flag; if one is lower and aufbau, the iteration landed in the wrong state and it is the state returned.
-   - **GASSCF** (`src/aim_gasscf_sym.c`, `src/aim_gasscf.c`). aim's own GASSCF uses the group of the native SCF in four places,
+   - **Joint scalar GASSCF.** `aim_wfn_run_gasscf` uses a one-state request to the same joint CI and orbital
+     Newton solver as `aim_wfn_run_gasscf_ensemble`. At fixed nuclear geometry the solver recomputes the transformed
+     integrals and their analytic derivatives in the current orbital frame. The orbital variables mix distinct spaces.
+     The CI variables preserve exact spin and the requested zero-field representation, with orthonormality and the
+     equal-weight rotation gauge handled in the root space. The initial and final multiroot solves establish and
+     check the requested sector ordinals. A zero-weight request contributes no objective weight and retains a
+     separately checked eigenvector. A pure-state export has its own selected identity and RDMs. The aggregate
+     carries the normalized weighted sums of the one- and two-particle RDMs under a separate ensemble identity.
+     A restriction on GAS occupations defines a model within the chosen finite basis. The automatic space uses
+     all orthonormal orbitals when the full CI space fits. The dense reference supports up to 12 active orbitals
+     and 4096 determinants in a spin block. A single lowest-root minimization also requires a projected stability
+     certificate, currently limited to 128 joint coordinates before projection. State-average and excited-state
+     requests use stationarity checks. The defaults are 200 joint steps and a projected gradient norm of
+     $10^{-5}$ hartree. A failed solve returns no converged result.
+     For finite groups the exact CI sectors are defined by the certified orbital action. Linear molecules use
+     continuous axial symmetry with $|\Lambda|$, inversion parity where applicable, and a reflection row.
+     Certifying restored symmetry requires complete equal-weight partners and covariance of the averaged active
+     one- and two-particle RDMs. A symmetry-constrained stationary point can differ from an unconstrained one.
+   - **Earlier GASSCF symmetry benchmarks.** The following measurements and iteration settings describe the earlier
+     single-state implementation in `src/aim_gasscf_sym.c` and `src/aim_gasscf.c`. It used the native SCF group in four places,
      each verified at run time and each falling back to $C_1$ (`aim_gasscf_state.sym` reports them; `--symmetry off` and
      `report` run the $C_1$ code bit for bit). (1) The Coulomb and exchange matrices of the inactive and the active density and
      of the seed come from one shell quartet per orbit of the largest subgroup under which their densities are invariant
