@@ -378,7 +378,7 @@ static int32_t aim_kr_complex_minor_determinant(
     return AIM_OK;
 }
 
-static int32_t aim_kr_group_build_determinant_actions(
+int32_t aim_kr_group_build_determinant_actions(
     int32_t n_spinors, int32_t n_determinants, const uint64_t *determinants,
     const aim_gasscf_kr_group_action *group, int32_t n_electrons, double tolerance,
     double **action_re_out, double **action_im_out)
@@ -645,7 +645,7 @@ int32_t aim_gasscf_kr_build_orbital_tangent_basis(
     return rc;
 }
 
-static int32_t aim_kr_group_project_orbital_basis(
+int32_t aim_kr_group_project_orbital_basis(
     int32_t n_spinors, const aim_gasscf_kr_group_action *group, int32_t n_basis_in,
     const double *basis_re_in, const double *basis_im_in, int32_t max_basis,
     const int32_t *time_reverse_partner, const double *time_reverse_phase_re,
@@ -2169,7 +2169,7 @@ int32_t aim_gasscf_kr_ci_response(
         const int32_t root = model_roots[m];
         const int32_t partner = time_reverse_partner[root];
         const int32_t partner_index = model_index[partner];
-        if (partner_index < 0 || fabs(model_weights[m] - model_weights[partner_index]) > 1e-12) {
+        if (partner_index < 0 || model_weights[m] != model_weights[partner_index]) {
             free(model_index); free(mat_re); free(mat_im); free(response_re); free(response_im); free(derivative);
             free(vc_re); free(vc_im);
             return AIM_ERR_UNSUPPORTED;
@@ -2264,7 +2264,7 @@ int32_t aim_gasscf_kr_ci_response(
                 if (hypot(rr, ri) > residual_max) residual_max = hypot(rr, ri);
             } else {
                 const int32_t other_model = model_index[state];
-                if (other_model < 0 || fabs(model_weights[m] - model_weights[other_model]) > 1e-12 ||
+                if (other_model < 0 || model_weights[m] != model_weights[other_model] ||
                     fabs(derivative[m] - derivative[other_model]) > degenerate_matrix_tol ||
                     hypot(mat_re[ix], mat_im[ix]) > degenerate_matrix_tol) {
                     free(model_index); free(mat_re); free(mat_im); free(response_re); free(response_im); free(derivative);
@@ -2523,7 +2523,7 @@ static int32_t aim_kr_joint_newton_core(
         const double phase_norm = hypot(root_time_reverse_phase_re[root], root_time_reverse_phase_im[root]);
         if (partner < 0 || partner >= n_states || root_time_reverse_partner[partner] != root ||
             (time_reversal_square == -1 && partner == root) || fabs(phase_norm - 1.0) > tolerance ||
-            fabs(weights[root] - weights[partner]) > tolerance) return AIM_ERR_UNSUPPORTED;
+            weights[root] != weights[partner]) return AIM_ERR_UNSUPPORTED;
         const double square_re = root_time_reverse_phase_re[root] * root_time_reverse_phase_re[partner] +
                                  root_time_reverse_phase_im[root] * root_time_reverse_phase_im[partner];
         const double square_im = root_time_reverse_phase_re[root] * root_time_reverse_phase_im[partner] -
@@ -2622,7 +2622,7 @@ static int32_t aim_kr_joint_newton_core(
         for (int32_t j = i + 1; j < n_states; ++j)
             if (aim_kr_ci_degenerate(lambda_re[(size_t)i * nr + (size_t)i],
                                      lambda_re[(size_t)j * nr + (size_t)j], degeneracy_tolerance) &&
-                fabs(weights[i] - weights[j]) > tolerance) {
+                weights[i] != weights[j]) {
                 free(hc_re); free(hc_im); free(hd_re); free(hd_im); free(lambda_re); free(lambda_im);
                 free(gradient); free(hessian); free(eigval); free(eigvec); free(step);
                 return AIM_ERR_UNSUPPORTED;
@@ -3066,7 +3066,7 @@ int32_t aim_gasscf_kr_ci_tangent_basis(
     return rc;
 }
 
-static int32_t aim_kr_group_ci_root_representations(
+int32_t aim_kr_group_ci_root_representations(
     int32_t dimension, int32_t n_states, int32_t n_elements,
     const double *det_action_re, const double *det_action_im,
     const double *ci_re, const double *ci_im, const double *weights, double tolerance,
@@ -3125,7 +3125,8 @@ static int32_t aim_kr_group_ci_root_representations(
         for (int32_t i = 0; i < n_states; ++i)
             for (int32_t j = 0; j < n_states; ++j) {
                 const size_t ij = (size_t)i * nr + (size_t)j;
-                if (fabs(weights[i] - weights[j]) * hypot(root_rep_re_out[roff + ij], root_rep_im_out[roff + ij]) > tolerance)
+                if (weights[i] != weights[j] &&
+                    hypot(root_rep_re_out[roff + ij], root_rep_im_out[roff + ij]) > tolerance)
                     { free(rotated_re); free(rotated_im); return AIM_ERR_UNSUPPORTED; }
             }
     }
@@ -3133,7 +3134,7 @@ static int32_t aim_kr_group_ci_root_representations(
     return AIM_OK;
 }
 
-static int32_t aim_kr_group_ci_tangent_basis(
+int32_t aim_kr_group_ci_tangent_basis(
     int32_t dimension, int32_t n_states, int32_t time_reversal_square,
     const int32_t *det_partner, const double *det_phase_re, const double *det_phase_im,
     const int32_t *root_partner, const double *root_phase_re, const double *root_phase_im,
@@ -3239,7 +3240,7 @@ static int32_t aim_kr_group_ci_tangent_basis(
                                         -ci_im[(size_t)row * nr + (size_t)i],
                                         projected_re[(size_t)row * nr + (size_t)j],
                                         projected_im[(size_t)row * nr + (size_t)j], &rr, &ri);
-                if (i == j || fabs(weights[i] - weights[j]) <= tolerance) { rr = 0.0; ri = 0.0; }
+                if (i == j || weights[i] == weights[j]) { rr = 0.0; ri = 0.0; }
                 matrix_re[(size_t)i * nr + (size_t)j] = rr;
                 matrix_im[(size_t)i * nr + (size_t)j] = ri;
             }
@@ -3916,7 +3917,7 @@ static int32_t aim_kr_ci_orthogonalize_vector(
     return AIM_OK;
 }
 
-static int32_t aim_kr_ci_initial_roots(
+int32_t aim_gasscf_kr_ci_lowest_bundle(
     int32_t dimension,
     int32_t n_states,
     int32_t time_reversal_square,
@@ -3932,13 +3933,21 @@ static int32_t aim_kr_ci_initial_roots(
     double *ci_im_out,
     int32_t *root_partner_out,
     double *root_phase_re_out,
-    double *root_phase_im_out)
+    double *root_phase_im_out,
+    double *root_energy_out,
+    double *root_residual_norm_out,
+    double *cutoff_gap_out)
 {
     if (dimension < 1 || n_states < 1 || n_states > dimension ||
         (time_reversal_square != 1 && time_reversal_square != -1) || !det_partner || !det_phase_re ||
         !det_phase_im || !hamiltonian_re || !hamiltonian_im || !weights || !ci_re_out || !ci_im_out ||
         !root_partner_out || !root_phase_re_out || !root_phase_im_out ||
         (time_reversal_square == -1 && (n_states & 1) != 0)) return AIM_ERR_ARG;
+    if (cutoff_gap_out) *cutoff_gap_out = NAN;
+    if (root_energy_out)
+        for (int32_t root = 0; root < n_states; ++root) root_energy_out[root] = NAN;
+    if (root_residual_norm_out)
+        for (int32_t root = 0; root < n_states; ++root) root_residual_norm_out[root] = NAN;
     const size_t nd = (size_t)dimension, nr = (size_t)n_states;
     if (nd > SIZE_MAX / nd / sizeof(double) || nd > SIZE_MAX / nr / sizeof(double)) return AIM_ERR_RANGE;
     const size_t nd2 = nd * nd, nvec = nd * nr;
@@ -3960,6 +3969,8 @@ static int32_t aim_kr_ci_initial_roots(
     int32_t rc = aim_hermitian_eig(dimension, hamiltonian_re, hamiltonian_im,
                                     eigenvalues, eigen_re, eigen_im);
     if (rc == AIM_OK) {
+        if (cutoff_gap_out && dimension > n_states)
+            *cutoff_gap_out = eigenvalues[n_states] - eigenvalues[n_states - 1];
         memset(ci_re_out, 0, nvec * sizeof(double));
         memset(ci_im_out, 0, nvec * sizeof(double));
         for (int32_t root = 0; root < n_states; ++root) {
@@ -3986,8 +3997,7 @@ static int32_t aim_kr_ci_initial_roots(
                                                     reverse_re, reverse_im, tolerance);
                 if (rc == AIM_ERR_CONVERGE) { rc = AIM_OK; continue; }
                 if (rc != AIM_OK) break;
-                if (selected + 1 >= n_states ||
-                    fabs(weights[selected] - weights[selected + 1]) > tolerance) {
+                if (selected + 1 >= n_states || weights[selected] != weights[selected + 1]) {
                     rc = AIM_ERR_UNSUPPORTED;
                     break;
                 }
@@ -4064,12 +4074,28 @@ static int32_t aim_kr_ci_initial_roots(
                     double rr = 0.0, ri = 0.0;
                     aim_kr_ci_dot(dimension, n_states, ci_re_out, ci_im_out, root,
                                   hc_re, hc_im, root, &rr, &ri);
+                    if (!isfinite(rr) || !isfinite(ri) ||
+                        fabs(ri) > 100.0 * tolerance * fmax(1.0, fabs(rr))) {
+                        rc = AIM_ERR_PRECISION;
+                        break;
+                    }
                     root_energy[root] = rr;
+                    if (root_energy_out) root_energy_out[root] = rr;
+                    if (root_residual_norm_out) {
+                        double residual2 = 0.0;
+                        for (int32_t row = 0; row < dimension; ++row) {
+                            const size_t ix = (size_t)row * nr + (size_t)root;
+                            const double dr = hc_re[ix] - rr * ci_re_out[ix];
+                            const double di = hc_im[ix] - rr * ci_im_out[ix];
+                            residual2 += dr * dr + di * di;
+                        }
+                        root_residual_norm_out[root] = sqrt(residual2);
+                    }
                 }
                 for (int32_t i = 0; i < n_states && rc == AIM_OK; ++i)
                     for (int32_t j = i + 1; j < n_states; ++j)
                         if (aim_kr_ci_degenerate(root_energy[i], root_energy[j], degeneracy_tolerance) &&
-                            fabs(weights[i] - weights[j]) > tolerance) {
+                            weights[i] != weights[j]) {
                             rc = AIM_ERR_UNSUPPORTED;
                             break;
                         }
@@ -4081,6 +4107,75 @@ static int32_t aim_kr_ci_initial_roots(
     free(eigenvalues); free(eigen_re); free(eigen_im); free(candidate_re); free(candidate_im);
     free(reverse_re); free(reverse_im); free(alternate_re); free(alternate_im);
     return rc;
+}
+
+int32_t aim_gasscf_kr_ci_bundle_gauge_check(
+    int32_t dimension,
+    int32_t n_states,
+    const double *weights,
+    const double *reference_ci_re,
+    const double *reference_ci_im,
+    const double *candidate_ci_re,
+    const double *candidate_ci_im,
+    double tolerance,
+    double *weighted_projector_defect_out,
+    double *cross_weight_overlap_norm_out)
+{
+    if (dimension < 1 || n_states < 1 || n_states > dimension || !weights || !reference_ci_re ||
+        !reference_ci_im || !candidate_ci_re || !candidate_ci_im ||
+        !isfinite(tolerance) || !(tolerance > 0.0) || !weighted_projector_defect_out ||
+        !cross_weight_overlap_norm_out || weighted_projector_defect_out == cross_weight_overlap_norm_out ||
+        (size_t)dimension > SIZE_MAX / (size_t)n_states / sizeof(double))
+        return AIM_ERR_ARG;
+    const size_t nd = (size_t)dimension, nr = (size_t)n_states, nvec = nd * nr;
+    if (!aim_kr_complex_arrays_finite(nvec, reference_ci_re, reference_ci_im) ||
+        !aim_kr_complex_arrays_finite(nvec, candidate_ci_re, candidate_ci_im)) return AIM_ERR_ARG;
+    for (int32_t root = 0; root < n_states; ++root)
+        if (!isfinite(weights[root]) || weights[root] < 0.0) return AIM_ERR_ARG;
+    double projector_difference2 = 0.0, projector_reference2 = 0.0;
+    double cross_weight_overlap2 = 0.0;
+    for (int32_t left = 0; left < dimension; ++left)
+        for (int32_t right = 0; right < dimension; ++right) {
+            double reference_re = 0.0, reference_im = 0.0;
+            double candidate_re = 0.0, candidate_im = 0.0;
+            for (int32_t root = 0; root < n_states; ++root) {
+                const size_t li = (size_t)left * nr + (size_t)root;
+                const size_t ri = (size_t)right * nr + (size_t)root;
+                reference_re += weights[root] * (reference_ci_re[li] * reference_ci_re[ri] +
+                                                   reference_ci_im[li] * reference_ci_im[ri]);
+                reference_im += weights[root] * (reference_ci_im[li] * reference_ci_re[ri] -
+                                                   reference_ci_re[li] * reference_ci_im[ri]);
+                candidate_re += weights[root] * (candidate_ci_re[li] * candidate_ci_re[ri] +
+                                                   candidate_ci_im[li] * candidate_ci_im[ri]);
+                candidate_im += weights[root] * (candidate_ci_im[li] * candidate_ci_re[ri] -
+                                                   candidate_ci_re[li] * candidate_ci_im[ri]);
+            }
+            const double dr = reference_re - candidate_re, di = reference_im - candidate_im;
+            projector_difference2 += dr * dr + di * di;
+            projector_reference2 += reference_re * reference_re + reference_im * reference_im;
+        }
+    for (int32_t reference_root = 0; reference_root < n_states; ++reference_root)
+        for (int32_t candidate_root = 0; candidate_root < n_states; ++candidate_root) {
+            if (weights[reference_root] == weights[candidate_root]) continue;
+            double overlap_re = 0.0, overlap_im = 0.0;
+            for (int32_t det = 0; det < dimension; ++det) {
+                const size_t reference_ix = (size_t)det * nr + (size_t)reference_root;
+                const size_t candidate_ix = (size_t)det * nr + (size_t)candidate_root;
+                overlap_re += reference_ci_re[reference_ix] * candidate_ci_re[candidate_ix] +
+                              reference_ci_im[reference_ix] * candidate_ci_im[candidate_ix];
+                overlap_im += reference_ci_re[reference_ix] * candidate_ci_im[candidate_ix] -
+                              reference_ci_im[reference_ix] * candidate_ci_re[candidate_ix];
+            }
+            cross_weight_overlap2 += overlap_re * overlap_re + overlap_im * overlap_im;
+        }
+    const double projector_defect = sqrt(projector_difference2) / fmax(1.0, sqrt(projector_reference2));
+    const double cross_weight_norm = sqrt(cross_weight_overlap2);
+    *weighted_projector_defect_out = projector_defect;
+    *cross_weight_overlap_norm_out = cross_weight_norm;
+    if (!isfinite(projector_defect) || !isfinite(cross_weight_norm) ||
+        projector_defect > tolerance || cross_weight_norm > tolerance * (double)(n_states + 1))
+        return AIM_ERR_UNSUPPORTED;
+    return AIM_OK;
 }
 
 static int32_t aim_kr_ci_energy_residual(
@@ -4466,10 +4561,12 @@ static int32_t aim_kr_solve_operator_group_impl(
         snprintf(report_out->detail, sizeof(report_out->detail), "%s", "CI Hamiltonian is not time-reversal stationary");
         goto solve_done;
     }
-    rc = aim_kr_ci_initial_roots(n_determinants, spec->n_states, time_reversal_square,
-                                 det_partner, det_phase_re, det_phase_im, hamiltonian_re, hamiltonian_im,
-                                 numerical_tol, degeneracy_tol, weights, ci_re, ci_im,
-                                 root_partner, root_phase_re, root_phase_im);
+    rc = aim_gasscf_kr_ci_lowest_bundle(n_determinants, spec->n_states, time_reversal_square,
+                                        det_partner, det_phase_re, det_phase_im,
+                                        hamiltonian_re, hamiltonian_im, numerical_tol,
+                                        degeneracy_tol, weights, ci_re, ci_im,
+                                        root_partner, root_phase_re, root_phase_im,
+                                        NULL, NULL, NULL);
     if (rc != AIM_OK) {
         snprintf(report_out->detail, sizeof(report_out->detail), "%s", "fixed-span Hermitian eigensolve could not form a time-reversal-closed root bundle");
         goto solve_done;

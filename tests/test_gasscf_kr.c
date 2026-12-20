@@ -168,8 +168,8 @@ int main(void)
                          &joint_gradient, &joint_prediction, &joint_shift) == AIM_OK,
                      "joint Newton proposal accepts a nonstationary CI state with paired tangent data");
         ok &= expect(joint_gradient > 1e-6 && joint_prediction > 0.0 &&
-                         fabs(orbital_step[0]) > 1e-8 && fabs(ci_step_re[0]) + fabs(ci_step_re[1]) > 1e-8,
-                     "joint Newton proposal updates orbital and CI coordinates in one coupled step");
+                         fabs(orbital_step[0]) < 1e-8 && fabs(ci_step_re[0]) + fabs(ci_step_re[1]) > 1e-8,
+                     "one-electron two-determinant fixture resolves the redundant orbital motion through its CI tangent");
         ok &= expect(fabs(ci_step_re[0] * joint_ci_re[0] + ci_step_re[1] * joint_ci_re[1]) < 1e-10,
                      "joint CI proposal stays tangent to the Stiefel normalization constraint");
         double ci_trial_re[2] = {0.0, 0.0}, ci_trial_im[2] = {0.0, 0.0};
@@ -320,10 +320,76 @@ int main(void)
     }
 
     {
+        const int32_t det_partner[3] = {0, 1, 2};
+        const double det_phase_re[3] = {1.0, 1.0, 1.0};
+        const double det_phase_im[3] = {0.0, 0.0, 0.0};
+        const double h_re[9] = {0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0};
+        const double h_im[9] = {0.0};
+        const double weights[2] = {0.5, 0.5};
+        double ci_re[6] = {0.0}, ci_im[6] = {0.0};
+        double energy[2] = {NAN, NAN}, residual[2] = {NAN, NAN}, gap = NAN;
+        int32_t root_partner[2] = {-1, -1};
+        double root_phase_re[2] = {0.0, 0.0}, root_phase_im[2] = {0.0, 0.0};
+        ok &= expect(aim_gasscf_kr_ci_lowest_bundle(
+                         3, 2, 1, det_partner, det_phase_re, det_phase_im,
+                         h_re, h_im, 1e-12, 1e-10, weights, ci_re, ci_im,
+                         root_partner, root_phase_re, root_phase_im, energy, residual, &gap) == AIM_OK,
+                     "full finite-CI spectrum selects the global lowest KR-compatible root bundle");
+        ok &= expect(fabs(energy[0]) < 1e-12 && fabs(energy[1] - 1.0) < 1e-12 &&
+                         residual[0] < 1e-12 && residual[1] < 1e-12 && fabs(gap - 1.0) < 1e-12,
+                     "lowest-root certificate reports per-root eigen residuals and the excluded-complement gap");
+        const double cutoff_h_re[9] = {0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
+        ok &= expect(aim_gasscf_kr_ci_lowest_bundle(
+                         3, 2, 1, det_partner, det_phase_re, det_phase_im,
+                         cutoff_h_re, h_im, 1e-12, 1e-8, weights, ci_re, ci_im,
+                         root_partner, root_phase_re, root_phase_im, energy, residual, &gap) == AIM_OK &&
+                         fabs(gap) < 1e-12,
+                     "final full-spectrum oracle exposes a degeneracy crossing the requested root cutoff");
+        const int32_t kramers_partner[2] = {1, 0};
+        const double kramers_phase_re[2] = {1.0, -1.0};
+        const double kramers_phase_im[2] = {0.0, 0.0};
+        const double kramers_h_re[4] = {0.0, 0.0, 0.0, 0.0};
+        const double kramers_h_im[4] = {0.0};
+        const double unequal_weights[2] = {0.5, nextafter(0.5, 1.0)};
+        double kramers_ci_re[4] = {0.0}, kramers_ci_im[4] = {0.0};
+        double kramers_energy[2] = {NAN, NAN}, kramers_residual[2] = {NAN, NAN};
+        double kramers_gap = NAN;
+        ok &= expect(aim_gasscf_kr_ci_lowest_bundle(
+                         2, 2, -1, kramers_partner, kramers_phase_re, kramers_phase_im,
+                         kramers_h_re, kramers_h_im, 1e-12, 1e-10, unequal_weights,
+                         kramers_ci_re, kramers_ci_im, root_partner, root_phase_re,
+                         root_phase_im, kramers_energy, kramers_residual, &kramers_gap) == AIM_ERR_UNSUPPORTED,
+                     "a one-ULP weight difference is not treated as an equal-weight Kramers gauge block");
+        const double reference_ci_re[4] = {1.0, 0.0, 0.0, 1.0};
+        const double reference_ci_im[4] = {0.0};
+        const double inv_sqrt_two = 0.70710678118654752440;
+        const double rotated_ci_re[4] = {
+            inv_sqrt_two, -inv_sqrt_two, inv_sqrt_two, inv_sqrt_two
+        };
+        const double rotated_ci_im[4] = {0.0};
+        const double equal_weights[2] = {0.5, 0.5};
+        const double unequal_weights_for_rotation[2] = {0.25, 0.75};
+        double projector_defect = INFINITY, cross_weight_norm = INFINITY;
+        ok &= expect(aim_gasscf_kr_ci_bundle_gauge_check(
+                         2, 2, equal_weights, reference_ci_re, reference_ci_im,
+                         rotated_ci_re, rotated_ci_im, 1e-12,
+                         &projector_defect, &cross_weight_norm) == AIM_OK &&
+                         projector_defect < 1e-12 && cross_weight_norm == 0.0,
+                     "a gauge rotation within an exactly equal-weight bundle leaves the weighted projector unchanged");
+        ok &= expect(aim_gasscf_kr_ci_bundle_gauge_check(
+                         2, 2, unequal_weights_for_rotation, reference_ci_re, reference_ci_im,
+                         rotated_ci_re, rotated_ci_im, 1e-12,
+                         &projector_defect, &cross_weight_norm) == AIM_ERR_UNSUPPORTED,
+                     "a rotation between unequal-weight roots changes the weighted projector and is refused");
+    }
+
+    {
         const int32_t pair_space[1] = {0};
         const aim_gasscf_state_request requests[2] = {
-            {.raw_weight = 1.0, .selected = 1},
-            {.raw_weight = 0.0, .selected = 0}
+            {.ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 0, .ordinal_index_base = 0,
+             .raw_weight = 1.0, .selected = 1},
+            {.ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 1, .ordinal_index_base = 0,
+             .raw_weight = 0.0, .selected = 0}
         };
         aim_gasscf_ensemble_spec *states = NULL;
         const int32_t states_status = aim_gasscf_ensemble_spec_create(NULL, 2u, requests, NULL, &states);
@@ -347,6 +413,20 @@ int main(void)
                          public_report.ensemble.status == AIM_ERR_UNSUPPORTED &&
                          strstr(public_report.detail, "zero-weight") != NULL,
                      "native KR public slice explicitly refuses a zero-weight root without eigen-residual CP constraints");
+        aim_kr_gasscf_result_destroy(public_result);
+        aim_gasscf_ensemble_spec_destroy(states);
+
+        const aim_gasscf_state_request unnamed = {.raw_weight = 1.0, .selected = 1};
+        states = NULL;
+        const int32_t unnamed_status = aim_gasscf_ensemble_spec_create(NULL, 1u, &unnamed, NULL, &states);
+        public_result = NULL;
+        if (unnamed_status == AIM_OK)
+            public_result = aim_kr_gasscf_from_geometry(NULL, 0, NULL, NULL, &public_spec,
+                                                        states, &public_report);
+        ok &= expect(unnamed_status == AIM_OK && public_result == NULL &&
+                         public_report.ensemble.status == AIM_ERR_UNSUPPORTED &&
+                         strstr(public_report.detail, "sector-local") != NULL,
+                     "native KR requires an explicit zero-based full-GAS sector ordinal for each root");
         aim_kr_gasscf_result_destroy(public_result);
         aim_gasscf_ensemble_spec_destroy(states);
     }

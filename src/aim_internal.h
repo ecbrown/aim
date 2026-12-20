@@ -3136,6 +3136,42 @@ AIM_INTERNAL int32_t aim_gasscf_kr_ci_build_time_reverse_map(
     int32_t *det_time_reverse_partner_out,
     double *det_time_reverse_phase_re_out,
     double *det_time_reverse_phase_im_out);
+/* Diagonalize the complete finite CI Hamiltonian once and return its
+ * time-reversal-closed lowest root bundle. Optional outputs report each
+ * returned root's Rayleigh energy and direct Hamiltonian residual, plus the
+ * full-spectrum gap immediately above the requested bundle when a complement
+ * exists. */
+AIM_INTERNAL int32_t aim_gasscf_kr_ci_lowest_bundle(
+    int32_t dimension,
+    int32_t n_states,
+    int32_t time_reversal_square,
+    const int32_t *det_time_reverse_partner,
+    const double *det_time_reverse_phase_re,
+    const double *det_time_reverse_phase_im,
+    const double *hamiltonian_re,
+    const double *hamiltonian_im,
+    double tolerance,
+    double degeneracy_tolerance,
+    const double *weights,
+    double *ci_re_out,
+    double *ci_im_out,
+    int32_t *root_time_reverse_partner_out,
+    double *root_time_reverse_phase_re_out,
+    double *root_time_reverse_phase_im_out,
+    double *root_energy_out,
+    double *root_residual_norm_out,
+    double *cutoff_gap_out);
+AIM_INTERNAL int32_t aim_gasscf_kr_ci_bundle_gauge_check(
+    int32_t dimension,
+    int32_t n_states,
+    const double *weights,
+    const double *reference_ci_re,
+    const double *reference_ci_im,
+    const double *candidate_ci_re,
+    const double *candidate_ci_im,
+    double tolerance,
+    double *weighted_projector_defect_out,
+    double *cross_weight_overlap_norm_out);
 AIM_INTERNAL int32_t aim_gasscf_kr_gas_enumerate(
     int32_t n_kramers_pairs,
     int32_t n_electrons_total,
@@ -3159,6 +3195,30 @@ typedef struct aim_gasscf_kr_group_action {
     const double *matrix_re; /* [n_elements][n_spinors][n_spinors] */
     const double *matrix_im;
 } aim_gasscf_kr_group_action;
+/* Shared exact finite-group tangent builders used by the stationary KR solve
+ * and its analytic fixed-span response path. */
+AIM_INTERNAL int32_t aim_kr_group_build_determinant_actions(
+    int32_t n_spinors, int32_t n_determinants, const uint64_t *determinants,
+    const aim_gasscf_kr_group_action *group, int32_t n_electrons, double tolerance,
+    double **action_re_out, double **action_im_out);
+AIM_INTERNAL int32_t aim_kr_group_ci_root_representations(
+    int32_t dimension, int32_t n_states, int32_t n_elements,
+    const double *determinant_action_re, const double *determinant_action_im,
+    const double *ci_re, const double *ci_im, const double *weights, double tolerance,
+    double *root_representation_re_out, double *root_representation_im_out);
+AIM_INTERNAL int32_t aim_kr_group_project_orbital_basis(
+    int32_t n_spinors, const aim_gasscf_kr_group_action *group, int32_t n_basis_in,
+    const double *basis_re_in, const double *basis_im_in, int32_t max_basis,
+    const int32_t *time_reverse_partner, const double *time_reverse_phase_re,
+    const double *time_reverse_phase_im, double tolerance,
+    double *basis_re_out, double *basis_im_out, int32_t *n_basis_out);
+AIM_INTERNAL int32_t aim_kr_group_ci_tangent_basis(
+    int32_t dimension, int32_t n_states, int32_t time_reversal_square,
+    const int32_t *det_partner, const double *det_phase_re, const double *det_phase_im,
+    const int32_t *root_partner, const double *root_phase_re, const double *root_phase_im,
+    int32_t n_elements, const double *det_action_re, const double *det_action_im,
+    const double *weights, const double *ci_re, const double *ci_im, int32_t max_tangents,
+    double tolerance, double *tangent_re_out, double *tangent_im_out, int32_t *n_tangents_out);
 /* Exact second-order state-averaged joint tangent step. orbital_h1 is
  * [n_orbital_coordinates][dimension][dimension], orbital_hessian_fixed is
  * the symmetric fixed-CI orbital Hessian in those projected coordinates,
@@ -3172,7 +3232,7 @@ typedef struct aim_gasscf_kr_group_action {
  * polar Stiefel retractions, then accepts it only after the actual trial
  * Hamiltonian energy/residual trust check. No inner CI diagonalization is
  * performed by this routine. */
-AIM_INTERNAL int32_t aim_gasscf_kr_joint_newton_step(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_kr_joint_newton_step(
     int32_t dimension,
     int32_t n_states,
     int32_t n_orbital_coordinates,

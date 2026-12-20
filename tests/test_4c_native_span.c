@@ -289,7 +289,10 @@ static int run_case(const char *label, int32_t n_atoms, const double *Z, const d
         spec.cum_min[0] = spec.cum_max[0] = 2;
         spec.basis_name = "sto-3g";
         spec.max_determinants = 16;
-        const aim_gasscf_state_request request = {.raw_weight = 1.0};
+        const aim_gasscf_state_request request = {
+            .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 0,
+            .ordinal_index_base = 0, .raw_weight = 1.0
+        };
         aim_gasscf_ensemble_spec *states = NULL;
         aim_kr_gasscf_report report = {0};
         const int32_t init = aim_gasscf_ensemble_spec_create(NULL, 1u, &request, NULL, &states);

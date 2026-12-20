@@ -76,6 +76,7 @@ static int check_rdms(const aim_kr_gasscf_result *result, double one, double dir
     CHECK(archive && aim_rdm_archive_state_count(archive) == 1u);
     CHECK(aim_rdm_archive_state_info(archive, 0u, &state) == AIM_OK);
     CHECK(state.state_id == 37 && state.solved && state.converged && state.selected);
+    CHECK(!state.has_native_root && !state.root_resolved);
     CHECK(state.has_ensemble_weight && state.ensemble_weight == 3.0);
     CHECK(state.has_energy && fabs(state.energy - (2.0 * one + direct)) < 5e-8);
     CHECK(!state.has_multiplicity && !state.has_spin_projection);
@@ -155,6 +156,7 @@ static int check_spinors(const aim_kr_gasscf_result *result, int32_t nprim)
 static int check_result(const aim_kr_gasscf_result *result, const aim_kr_gasscf_report *output)
 {
     aim_kr_gasscf_certificate cert;
+    aim_kr_gasscf_root_certificate root;
     aim_kr_gasscf_report report;
     aim_gasscf_state_request request;
     aim_gasscf_ensemble_state_info info;
@@ -180,11 +182,22 @@ static int check_result(const aim_kr_gasscf_result *result, const aim_kr_gasscf_
     CHECK(aim_kr_gasscf_result_state_count(result) == 1u);
     CHECK(aim_kr_gasscf_result_state_request(result, 0u, &request) == AIM_OK);
     CHECK(request.has_state_id && request.state_id == 37 && request.selected && request.raw_weight == 3.0);
+    CHECK(request.ordinal_kind == AIM_GASSCF_ORDINAL_SECTOR_LOCAL && request.ordinal_index_base == 0 &&
+          request.ordinal == 0);
     CHECK(aim_kr_gasscf_result_state_info(result, 0u, &info) == AIM_OK);
     CHECK(info.solved && info.converged && info.status == AIM_OK && info.state_id == 37 && info.selected);
     CHECK(info.raw_weight == 3.0 && info.normalized_weight == 1.0 && !info.has_multiplicity);
     CHECK(info.has_physical_energy && fabs(info.physical_energy_hartree - total) < 5e-8);
     CHECK(info.has_solver_root_value && fabs(info.solver_root_value_hartree - total) < 5e-8);
+    CHECK(info.has_resolved_sector_ordinal && info.resolved_sector_ordinal == 0);
+    CHECK(aim_kr_gasscf_result_root_certificate(result, 0u, &root) == AIM_OK);
+    CHECK(root.has_resolved_sector_ordinal && root.resolved_sector_ordinal == 0);
+    CHECK(!root.has_cutoff_gap && isnan(root.cutoff_gap_hartree));
+    CHECK(fabs(root.eigenvalue_hartree - total) < 5e-8);
+    CHECK(root.eigen_residual_norm_hartree >= 0.0 && root.eigen_residual_norm_hartree < 1e-11);
+    CHECK(root.root_follow_overlap > 1.0 - 1e-11 && root.root_follow_overlap <= 1.0);
+    CHECK(info.has_root_follow_overlap && info.root_follow_overlap == root.root_follow_overlap);
+    CHECK(aim_kr_gasscf_result_root_certificate(result, 1u, &root) == AIM_ERR_RANGE);
     CHECK(check_spinors(result, cert.n_primitives));
     CHECK(check_rdms(result, one, direct));
     return 1;
@@ -201,8 +214,9 @@ int main(void)
         .basis_name = "sto-3g", .c_light = AIM_C_AU, .max_determinants = 1
     };
     const aim_gasscf_state_request request = {
-        .has_state_id = 1, .state_id = 37, .irrep_component = -1, .ordinal = -1,
-        .ordinal_index_base = -1, .raw_weight = 3.0, .selected = 1
+        .has_state_id = 1, .state_id = 37, .irrep_component = -1,
+        .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 0,
+        .ordinal_index_base = 0, .raw_weight = 3.0, .selected = 1
     };
     aim_gasscf_ensemble_spec *states = NULL;
     const int32_t rc = aim_gasscf_ensemble_spec_create(NULL, 1u, &request, NULL, &states);

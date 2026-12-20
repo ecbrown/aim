@@ -19,8 +19,15 @@ struct aim_kr_gasscf_result {
     aim_4c_spinor_integrals integrals;
     int32_t n_determinants;
     int32_t n_electrons;
+    int32_t n_gas;
     double numerical_tolerance;
+    double degeneracy_tolerance;
+    double residual_tolerance;
+    int32_t has_root_spectrum_certificate;
+    int32_t has_root_cutoff_gap;
+    double root_cutoff_gap_hartree;
     uint64_t *determinants;
+    int32_t *pair_space;
     double *orbital_unitary_re;
     double *orbital_unitary_im;
     double *ci_re;
@@ -28,6 +35,9 @@ struct aim_kr_gasscf_result {
     int32_t *root_time_reverse_partner;
     double *root_time_reverse_phase_re;
     double *root_time_reverse_phase_im;
+    double *root_eigenvalue_hartree;
+    double *root_eigen_residual_hartree;
+    double *root_follow_overlap;
     double *state_electronic_energy;
     double *state_total_energy;
     double *ensemble_rdm1_re;
@@ -158,7 +168,8 @@ static int32_t aim_kr_public_request_supported(const aim_gasscf_ensemble_spec *s
         if (request.raw_weight == 0.0) return AIM_ERR_UNSUPPORTED;
         if (request.has_multiplicity || request.symmetry_group || request.symmetry_fingerprint || request.irrep ||
             request.irrep_dimension != 0 || request.irrep_component != -1 || request.spin_sector ||
-            request.ordinal_kind != AIM_GASSCF_ORDINAL_UNSPECIFIED)
+            request.ordinal_kind != AIM_GASSCF_ORDINAL_SECTOR_LOCAL ||
+            request.ordinal_index_base != 0 || request.ordinal != (int64_t)i)
             return AIM_ERR_UNSUPPORTED;
     }
     return AIM_OK;
@@ -178,8 +189,9 @@ static const char *aim_kr_public_request_refusal_detail(const aim_gasscf_ensembl
             return "native KR refuses exact zero-weight roots until zero-root eigen-residual and external-root CP constraints are in the joint solve";
         if (request.has_multiplicity || request.symmetry_group || request.symmetry_fingerprint || request.irrep ||
             request.irrep_dimension != 0 || request.irrep_component != -1 || request.spin_sector ||
-            request.ordinal_kind != AIM_GASSCF_ORDINAL_UNSPECIFIED)
-            return "native KR currently accepts only an unlabeled lowest-root bundle in one fixed GAS sector";
+            request.ordinal_kind != AIM_GASSCF_ORDINAL_SECTOR_LOCAL ||
+            request.ordinal_index_base != 0 || request.ordinal != (int64_t)i)
+            return "native KR accepts only consecutive zero-based sector-local ordinals in one fixed full-GAS Hilbert space";
     }
     return "native KR request is outside the bounded supported root bundle";
 }
@@ -352,6 +364,194 @@ static int32_t aim_kr_public_transform_operator(
     return AIM_OK;
 }
 
+static void aim_kr_public_transform_matrix(
+    int32_t n,
+    const double *unitary_re,
+    const double *unitary_im,
+    const double *matrix_re,
+    const double *matrix_im,
+    double *out_re,
+    double *out_im)
+{
+    const size_t ns = (size_t)n;
+    for (int32_t p = 0; p < n; ++p)
+        for (int32_t q = 0; q < n; ++q) {
+            double rr = 0.0, ri = 0.0;
+            for (int32_t a = 0; a < n; ++a)
+                for (int32_t b = 0; b < n; ++b) {
+                    double tr = 0.0, ti = 0.0;
+                    aim_kr_public_zadd(unitary_re[(size_t)a * ns + (size_t)p],
+                                       -unitary_im[(size_t)a * ns + (size_t)p],
+                                       matrix_re[(size_t)a * ns + (size_t)b],
+                                       matrix_im[(size_t)a * ns + (size_t)b], &tr, &ti);
+                    aim_kr_public_zadd(tr, ti, unitary_re[(size_t)b * ns + (size_t)q],
+                                       unitary_im[(size_t)b * ns + (size_t)q], &rr, &ri);
+                }
+            out_re[(size_t)p * ns + (size_t)q] = rr;
+            out_im[(size_t)p * ns + (size_t)q] = ri;
+        }
+}
+
+static int32_t aim_kr_public_certify_lowest_bundle(aim_kr_gasscf_result *result)
+{
+    if (!result || !result->report.ensemble.converged) return AIM_ERR_ARG;
+    const int32_t n = result->native.span.n_spinors;
+    const int32_t nd = result->n_determinants;
+    const int32_t nr = (int32_t)aim_gasscf_ensemble_spec_state_count(result->states);
+    const int32_t ng = result->native.double_group.n_elements;
+    if (n < 2 || n > AIM_KR_PUBLIC_MAX_SPINORS || nd < 1 || nd > AIM_KR_PUBLIC_MAX_DETERMINANTS ||
+        nr < 1 || nr > nd || ng < 1 || !result->determinants || !result->ci_re || !result->ci_im ||
+        !result->native.time_reverse_partner || !result->native.time_reverse_phase_re ||
+        !result->native.time_reverse_phase_im || !result->native.double_group.product ||
+        !result->native.span.n_spinors) return AIM_ERR_UNSUPPORTED;
+    const size_t ns = (size_t)n, nds = (size_t)nd, nrs = (size_t)nr;
+    const size_t n2 = ns * ns, n4 = n2 * n2, nd2 = nds * nds, nvec = nds * nrs;
+    if ((size_t)ng > SIZE_MAX / n2 / sizeof(double) ||
+        (size_t)ng > SIZE_MAX / nd2 / sizeof(double) ||
+        (size_t)ng > SIZE_MAX / nrs / nrs / sizeof(double) ||
+        nd2 > SIZE_MAX / sizeof(double) || nvec > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    const size_t group_matrix_count = (size_t)ng * n2;
+    const size_t root_rep_count = (size_t)ng * nrs * nrs;
+    double *weights = (double *)malloc(nrs * sizeof(double));
+    double *h_re = (double *)malloc(n2 * sizeof(double));
+    double *h_im = (double *)malloc(n2 * sizeof(double));
+    double *g_re = (double *)malloc(n4 * sizeof(double));
+    double *g_im = (double *)malloc(n4 * sizeof(double));
+    double *hamiltonian_re = (double *)malloc(nd2 * sizeof(double));
+    double *hamiltonian_im = (double *)malloc(nd2 * sizeof(double));
+    double *candidate_re = (double *)malloc(nvec * sizeof(double));
+    double *candidate_im = (double *)malloc(nvec * sizeof(double));
+    int32_t *det_partner = (int32_t *)malloc(nds * sizeof(int32_t));
+    double *det_phase_re = (double *)malloc(nds * sizeof(double));
+    double *det_phase_im = (double *)malloc(nds * sizeof(double));
+    int32_t *root_partner = (int32_t *)malloc(nrs * sizeof(int32_t));
+    double *root_phase_re = (double *)malloc(nrs * sizeof(double));
+    double *root_phase_im = (double *)malloc(nrs * sizeof(double));
+    double *root_energy = (double *)malloc(nrs * sizeof(double));
+    double *root_residual = (double *)malloc(nrs * sizeof(double));
+    double *root_overlap = (double *)malloc(nrs * sizeof(double));
+    double *group_re = (double *)malloc(group_matrix_count * sizeof(double));
+    double *group_im = (double *)malloc(group_matrix_count * sizeof(double));
+    double *native_group_re = (double *)malloc(n2 * sizeof(double));
+    double *native_group_im = (double *)malloc(n2 * sizeof(double));
+    double *det_group_re = NULL, *det_group_im = NULL;
+    double *root_rep_re = (double *)malloc(root_rep_count * sizeof(double));
+    double *root_rep_im = (double *)malloc(root_rep_count * sizeof(double));
+    int32_t rc = AIM_ERR_NOMEM;
+    if (!weights || !h_re || !h_im || !g_re || !g_im || !hamiltonian_re || !hamiltonian_im ||
+        !candidate_re || !candidate_im || !det_partner || !det_phase_re || !det_phase_im ||
+        !root_partner || !root_phase_re || !root_phase_im || !root_energy || !root_residual ||
+        !root_overlap || !group_re || !group_im || !native_group_re || !native_group_im ||
+        !root_rep_re || !root_rep_im) goto certify_cleanup;
+    for (int32_t root = 0; root < nr; ++root)
+        weights[root] = aim_gasscf_ensemble_spec_normalized_weight(result->states, (size_t)root);
+    rc = aim_kr_public_transform_operator(
+        n, result->orbital_unitary_re, result->orbital_unitary_im,
+        result->integrals.h_re, result->integrals.h_im, result->integrals.g_re, result->integrals.g_im,
+        h_re, h_im, g_re, g_im);
+    if (rc != AIM_OK) goto certify_cleanup;
+    rc = aim_gasscf_kr_ci_build_hamiltonian(
+        n, nd, result->determinants, h_re, h_im, g_re, g_im,
+        result->numerical_tolerance, hamiltonian_re, hamiltonian_im);
+    if (rc != AIM_OK) goto certify_cleanup;
+    rc = aim_gasscf_kr_ci_build_time_reverse_map(
+        n, nd, result->determinants,
+        result->native.time_reverse_partner, result->native.time_reverse_phase_re,
+        result->native.time_reverse_phase_im, det_partner, det_phase_re, det_phase_im);
+    if (rc != AIM_OK) goto certify_cleanup;
+    const int32_t tr_square = (result->n_electrons & 1) ? -1 : 1;
+    double cutoff_gap = NAN;
+    rc = aim_gasscf_kr_ci_lowest_bundle(
+        nd, nr, tr_square, det_partner, det_phase_re, det_phase_im,
+        hamiltonian_re, hamiltonian_im, result->numerical_tolerance,
+        result->degeneracy_tolerance, weights, candidate_re, candidate_im,
+        root_partner, root_phase_re, root_phase_im, root_energy, root_residual, &cutoff_gap);
+    if (rc != AIM_OK) goto certify_cleanup;
+    const double cert_tolerance = fmax(100.0 * result->numerical_tolerance,
+                                       10.0 * result->residual_tolerance);
+    for (int32_t root = 0; root < nr; ++root) {
+        if (!isfinite(root_energy[root]) || !isfinite(root_residual[root]) ||
+            root_residual[root] > result->residual_tolerance + 100.0 * result->numerical_tolerance) {
+            rc = AIM_ERR_PRECISION;
+            goto certify_cleanup;
+        }
+        if (root > 0 && root_energy[root] < root_energy[root - 1] - cert_tolerance) {
+            rc = AIM_ERR_PRECISION;
+            goto certify_cleanup;
+        }
+        double overlap_re = 0.0, overlap_im = 0.0;
+        for (int32_t det = 0; det < nd; ++det) {
+            const size_t ix = (size_t)det * nrs + (size_t)root;
+            overlap_re += result->ci_re[ix] * candidate_re[ix] + result->ci_im[ix] * candidate_im[ix];
+            overlap_im += result->ci_re[ix] * candidate_im[ix] - result->ci_im[ix] * candidate_re[ix];
+        }
+        root_overlap[root] = hypot(overlap_re, overlap_im);
+        if (!isfinite(root_overlap[root]) || root_overlap[root] > 1.0 + cert_tolerance) {
+            rc = AIM_ERR_PRECISION;
+            goto certify_cleanup;
+        }
+        if (root_overlap[root] > 1.0) root_overlap[root] = 1.0;
+    }
+    if (nd > nr) {
+        const double next_energy = root_energy[nr - 1] + cutoff_gap;
+        const double gap_scale = fmax(1.0, fmax(fabs(root_energy[nr - 1]), fabs(next_energy)));
+        if (!isfinite(cutoff_gap) || cutoff_gap <= result->degeneracy_tolerance * gap_scale) {
+            rc = AIM_ERR_UNSUPPORTED;
+            goto certify_cleanup;
+        }
+    }
+    double projector_defect = INFINITY, cross_weight_overlap_norm = INFINITY;
+    rc = aim_gasscf_kr_ci_bundle_gauge_check(
+        nd, nr, weights, result->ci_re, result->ci_im, candidate_re, candidate_im,
+        cert_tolerance, &projector_defect, &cross_weight_overlap_norm);
+    if (rc != AIM_OK) goto certify_cleanup;
+    for (int32_t element = 0; element < ng; ++element) {
+        double leakage = INFINITY;
+        rc = aim_4c_native_span_double_group_matrix(
+            &result->native, element, native_group_re, native_group_im, &leakage);
+        if (rc != AIM_OK || !isfinite(leakage) || leakage > 16.0 * result->integrals.normalization_tolerance) {
+            rc = rc == AIM_OK ? AIM_ERR_UNSUPPORTED : rc;
+            goto certify_cleanup;
+        }
+        aim_kr_public_transform_matrix(
+            n, result->orbital_unitary_re, result->orbital_unitary_im,
+            native_group_re, native_group_im,
+            group_re + (size_t)element * n2, group_im + (size_t)element * n2);
+    }
+    const aim_gasscf_kr_group_action group = {
+        ng, result->native.double_group.product, group_re, group_im
+    };
+    rc = aim_kr_group_build_determinant_actions(
+        n, nd, result->determinants, &group, result->n_electrons,
+        result->numerical_tolerance, &det_group_re, &det_group_im);
+    if (rc != AIM_OK) goto certify_cleanup;
+    rc = aim_kr_group_ci_root_representations(
+        nd, nr, ng, det_group_re, det_group_im, candidate_re, candidate_im, weights,
+        result->numerical_tolerance, root_rep_re, root_rep_im);
+    if (rc != AIM_OK) goto certify_cleanup;
+    memcpy(result->ci_re, candidate_re, nvec * sizeof(double));
+    memcpy(result->ci_im, candidate_im, nvec * sizeof(double));
+    memcpy(result->root_time_reverse_partner, root_partner, nrs * sizeof(int32_t));
+    memcpy(result->root_time_reverse_phase_re, root_phase_re, nrs * sizeof(double));
+    memcpy(result->root_time_reverse_phase_im, root_phase_im, nrs * sizeof(double));
+    memcpy(result->root_eigenvalue_hartree, root_energy, nrs * sizeof(double));
+    memcpy(result->root_eigen_residual_hartree, root_residual, nrs * sizeof(double));
+    memcpy(result->root_follow_overlap, root_overlap, nrs * sizeof(double));
+    result->has_root_spectrum_certificate = 1;
+    result->has_root_cutoff_gap = nd > nr;
+    result->root_cutoff_gap_hartree = nd > nr ? cutoff_gap : NAN;
+    rc = AIM_OK;
+certify_cleanup:
+    free(weights); free(h_re); free(h_im); free(g_re); free(g_im);
+    free(hamiltonian_re); free(hamiltonian_im); free(candidate_re); free(candidate_im);
+    free(det_partner); free(det_phase_re); free(det_phase_im);
+    free(root_partner); free(root_phase_re); free(root_phase_im);
+    free(root_energy); free(root_residual); free(root_overlap);
+    free(group_re); free(group_im); free(native_group_re); free(native_group_im);
+    free(det_group_re); free(det_group_im); free(root_rep_re); free(root_rep_im);
+    return rc;
+}
+
 static void aim_kr_public_contract(
     size_t count,
     const double *op_re,
@@ -423,9 +623,11 @@ static int32_t aim_kr_public_add_state_record(
     state.solved = 1;
     state.converged = converged;
     state.selected = request->selected;
-    state.data_status = operator_kind == AIM_KR_GASSCF_DC
-        ? "energy-ordered native root; exact spin and symmetry-sector identity unresolved"
-        : "SOC-mixed energy-ordered native root; exact spin and symmetry-sector identity unresolved";
+    state.data_status = converged
+        ? "certified fixed-GAS sector-local CI ordinal; exact spin and symmetry-sector identity unresolved"
+        : (operator_kind == AIM_KR_GASSCF_DC
+            ? "unconverged requested sector-local root; exact spin and symmetry-sector identity unresolved"
+            : "unconverged SOC-mixed requested sector-local root; exact spin and symmetry-sector identity unresolved");
     return aim_rdm_archive_add_state(archive, &state);
 }
 
@@ -721,8 +923,12 @@ aim_kr_gasscf_result *aim_kr_gasscf_from_geometry(
     }
     result->states = aim_kr_public_clone_state_spec(states);
     result->n_electrons = spec->n_electrons;
+    result->n_gas = spec->n_gas;
     result->numerical_tolerance = spec->numerical_tolerance > 0.0 ? spec->numerical_tolerance : 1e-9;
+    result->degeneracy_tolerance = spec->degeneracy_tolerance > 0.0 ? spec->degeneracy_tolerance : 1e-8;
+    result->residual_tolerance = spec->residual_tolerance > 0.0 ? spec->residual_tolerance : 1e-7;
     result->determinants = (uint64_t *)malloc((size_t)spec->max_determinants * sizeof(uint64_t));
+    result->pair_space = (int32_t *)malloc((size_t)spec->n_kramers_pairs * sizeof(int32_t));
     result->orbital_unitary_re = (double *)malloc((size_t)AIM_KR_PUBLIC_MAX_SPINORS *
                                                   (size_t)AIM_KR_PUBLIC_MAX_SPINORS * sizeof(double));
     result->orbital_unitary_im = (double *)malloc((size_t)AIM_KR_PUBLIC_MAX_SPINORS *
@@ -732,10 +938,16 @@ aim_kr_gasscf_result *aim_kr_gasscf_from_geometry(
     result->root_time_reverse_partner = (int32_t *)malloc(n_states * sizeof(int32_t));
     result->root_time_reverse_phase_re = (double *)malloc(n_states * sizeof(double));
     result->root_time_reverse_phase_im = (double *)malloc(n_states * sizeof(double));
-    if (!result->states || !result->determinants || !result->orbital_unitary_re ||
+    result->root_eigenvalue_hartree = (double *)malloc(n_states * sizeof(double));
+    result->root_eigen_residual_hartree = (double *)malloc(n_states * sizeof(double));
+    result->root_follow_overlap = (double *)malloc(n_states * sizeof(double));
+    if (!result->states || !result->determinants || !result->pair_space || !result->orbital_unitary_re ||
         !result->orbital_unitary_im || !result->ci_re || !result->ci_im ||
         !result->root_time_reverse_partner || !result->root_time_reverse_phase_re ||
-        !result->root_time_reverse_phase_im) rc = AIM_ERR_NOMEM;
+        !result->root_time_reverse_phase_im || !result->root_eigenvalue_hartree ||
+        !result->root_eigen_residual_hartree || !result->root_follow_overlap) rc = AIM_ERR_NOMEM;
+    if (rc == AIM_OK)
+        memcpy(result->pair_space, spec->pair_space, (size_t)spec->n_kramers_pairs * sizeof(int32_t));
     aim_gasscf_kr_operator_spec op_spec;
     aim_kr_public_operator_spec(spec, (int32_t)n_states, &op_spec);
     aim_4c_native_span_options native_options = {
@@ -825,9 +1037,20 @@ aim_kr_gasscf_result *aim_kr_gasscf_from_geometry(
         result = NULL;
     } else if (result) {
         result->report = local_report;
-        rc = aim_rdm_archive_create(&result->rdm_archive);
-        if (rc == AIM_OK) rc = aim_kr_public_build_rdms_and_catalog(result);
-        if (rc != AIM_OK) {
+        if (result->report.ensemble.converged) {
+            rc = aim_kr_public_certify_lowest_bundle(result);
+            if (rc != AIM_OK) {
+                aim_kr_public_set_failure(
+                    &local_report, rc,
+                    "final exact CI spectrum failed the lowest sector-ordinal, residual, cutoff-gap, weighted-projector, or group certificate");
+                aim_error_detail_set("%s", local_report.detail);
+                aim_kr_gasscf_result_destroy(result);
+                result = NULL;
+            }
+        }
+        if (result && (rc == AIM_OK || rc == AIM_ERR_CONVERGE)) rc = aim_rdm_archive_create(&result->rdm_archive);
+        if (result && rc == AIM_OK) rc = aim_kr_public_build_rdms_and_catalog(result);
+        if (result && rc != AIM_OK) {
             aim_kr_public_set_failure(&local_report, rc, "complex KR RDM catalog construction failed");
             aim_error_detail_set("%s", local_report.detail);
             aim_kr_gasscf_result_destroy(result);
@@ -855,11 +1078,15 @@ void aim_kr_gasscf_result_destroy(aim_kr_gasscf_result *result)
     aim_4c_spinor_integrals_free(&result->integrals);
     aim_rdm_archive_destroy(result->rdm_archive);
     free(result->determinants);
+    free(result->pair_space);
     free(result->orbital_unitary_re); free(result->orbital_unitary_im);
     free(result->ci_re); free(result->ci_im);
     free(result->root_time_reverse_partner);
     free(result->root_time_reverse_phase_re);
     free(result->root_time_reverse_phase_im);
+    free(result->root_eigenvalue_hartree);
+    free(result->root_eigen_residual_hartree);
+    free(result->root_follow_overlap);
     free(result->state_electronic_energy); free(result->state_total_energy);
     free(result->ensemble_rdm1_re); free(result->ensemble_rdm1_im);
     free(result->ensemble_rdm2_re); free(result->ensemble_rdm2_im);
@@ -900,11 +1127,11 @@ int32_t aim_kr_gasscf_result_state_info(
     info_out->requested_symmetry_fingerprint = request.symmetry_fingerprint;
     info_out->requested_irrep = request.irrep;
     info_out->requested_spin_sector = request.spin_sector;
-    info_out->ordinal_kind = AIM_GASSCF_ORDINAL_UNSPECIFIED;
-    info_out->ordinal = -1;
-    info_out->ordinal_index_base = -1;
-    info_out->has_resolved_sector_ordinal = 0;
-    info_out->resolved_sector_ordinal = -1;
+    info_out->ordinal_kind = request.ordinal_kind;
+    info_out->ordinal = request.ordinal;
+    info_out->ordinal_index_base = request.ordinal_index_base;
+    info_out->has_resolved_sector_ordinal = result->has_root_spectrum_certificate;
+    info_out->resolved_sector_ordinal = result->has_root_spectrum_certificate ? request.ordinal : -1;
     info_out->raw_weight = request.raw_weight;
     info_out->normalized_weight = aim_gasscf_ensemble_spec_normalized_weight(result->states, index);
     info_out->selected = request.selected;
@@ -917,10 +1144,45 @@ int32_t aim_kr_gasscf_result_state_info(
     info_out->solver_root_value_hartree = result->state_electronic_energy[index];
     info_out->has_s2_expectation = 0;
     info_out->s2_expectation = NAN;
-    info_out->has_root_follow_overlap = 0;
-    info_out->root_follow_overlap = NAN;
-    snprintf(info_out->detail, sizeof(info_out->detail),
-             "%s", "energy-ordered root; exact spin and symmetry-sector labels unresolved");
+    info_out->has_root_follow_overlap = result->has_root_spectrum_certificate;
+    info_out->root_follow_overlap = result->has_root_spectrum_certificate
+        ? result->root_follow_overlap[index] : NAN;
+    if (result->has_root_spectrum_certificate)
+        snprintf(info_out->detail, sizeof(info_out->detail),
+                 "certified full-GAS sector-local ordinal %lld; exact spin and symmetry-sector labels unresolved",
+                 (long long)request.ordinal);
+    else
+        snprintf(info_out->detail, sizeof(info_out->detail),
+                 "unconverged root; requested sector-local ordinal %lld remains unresolved",
+                 (long long)request.ordinal);
+    return AIM_OK;
+}
+
+int32_t aim_kr_gasscf_result_root_certificate(
+    const aim_kr_gasscf_result *result,
+    size_t index,
+    aim_kr_gasscf_root_certificate *certificate_out)
+{
+    if (!result || !certificate_out) return AIM_ERR_ARG;
+    const size_t n_states = aim_gasscf_ensemble_spec_state_count(result->states);
+    if (index >= n_states) return AIM_ERR_RANGE;
+    memset(certificate_out, 0, sizeof(*certificate_out));
+    certificate_out->resolved_sector_ordinal = -1;
+    certificate_out->cutoff_gap_hartree = NAN;
+    certificate_out->eigenvalue_hartree = NAN;
+    certificate_out->eigen_residual_norm_hartree = NAN;
+    certificate_out->root_follow_overlap = NAN;
+    if (!result->has_root_spectrum_certificate) return AIM_OK;
+    aim_gasscf_state_request request;
+    int32_t rc = aim_gasscf_ensemble_spec_state_request(result->states, index, &request);
+    if (rc != AIM_OK) return rc;
+    certificate_out->has_resolved_sector_ordinal = 1;
+    certificate_out->resolved_sector_ordinal = request.ordinal;
+    certificate_out->has_cutoff_gap = result->has_root_cutoff_gap;
+    certificate_out->cutoff_gap_hartree = result->root_cutoff_gap_hartree;
+    certificate_out->eigenvalue_hartree = result->root_eigenvalue_hartree[index];
+    certificate_out->eigen_residual_norm_hartree = result->root_eigen_residual_hartree[index];
+    certificate_out->root_follow_overlap = result->root_follow_overlap[index];
     return AIM_OK;
 }
 
@@ -960,6 +1222,285 @@ int32_t aim_kr_gasscf_result_copy_state_time_reverse_map(
     memcpy(phase_real_out, result->root_time_reverse_phase_re, n_states * sizeof(double));
     memcpy(phase_imag_out, result->root_time_reverse_phase_im, n_states * sizeof(double));
     return AIM_OK;
+}
+
+int32_t aim_kr_gasscf_result_operator_response(
+    const aim_kr_gasscf_result *result,
+    const double *dh_real_native,
+    const double *dh_imag_native,
+    const double *dg_real_native,
+    const double *dg_imag_native,
+    double response_tolerance,
+    size_t orbital_capacity,
+    double *orbital_generator_real_out,
+    double *orbital_generator_imag_out,
+    size_t ci_capacity,
+    double *ci_response_real_out,
+    double *ci_response_imag_out,
+    aim_kr_gasscf_response_report *report_out)
+{
+    if (!report_out) return AIM_ERR_ARG;
+    memset(report_out, 0, sizeof(*report_out));
+    report_out->status = AIM_ERR_ARG;
+    report_out->gradient_rhs_norm = NAN;
+    report_out->linear_residual_norm = NAN;
+    report_out->electronic_energy_derivative_hartree = NAN;
+    if (!result || !dh_real_native || !dh_imag_native || !dg_real_native || !dg_imag_native ||
+        !isfinite(response_tolerance)) {
+        snprintf(report_out->detail, sizeof(report_out->detail), "%s", "invalid KR operator-response input");
+        return report_out->status;
+    }
+    if (!result->report.ensemble.converged) {
+        report_out->status = AIM_ERR_UNSUPPORTED;
+        snprintf(report_out->detail, sizeof(report_out->detail), "%s",
+                 "analytic KR response requires a converged field-free stationary result");
+        return report_out->status;
+    }
+    const int32_t n = result->certificate.n_spinors;
+    const int32_t nd = result->n_determinants;
+    const int32_t n_states = (int32_t)aim_gasscf_ensemble_spec_state_count(result->states);
+    const int32_t n_group = result->native.double_group.n_elements;
+    if (n < 2 || n > AIM_KR_PUBLIC_MAX_SPINORS || nd < 1 || nd > AIM_KR_PUBLIC_MAX_DETERMINANTS ||
+        n_states < 1 || n_states > nd || n_group < 1 || !result->determinants || !result->pair_space ||
+        !result->root_time_reverse_partner || !result->root_time_reverse_phase_re ||
+        !result->root_time_reverse_phase_im) {
+        report_out->status = AIM_ERR_UNSUPPORTED;
+        snprintf(report_out->detail, sizeof(report_out->detail), "%s", "stored KR result lacks a bounded response certificate");
+        return report_out->status;
+    }
+    const size_t ns = (size_t)n, nds = (size_t)nd, nrs = (size_t)n_states;
+    const size_t n2 = ns * ns, n4 = n2 * n2, nvec = nds * nrs;
+    report_out->orbital_generator_count = n2;
+    report_out->ci_coefficient_count = nvec;
+    if (orbital_capacity < n2 || ci_capacity < nvec) {
+        report_out->status = AIM_ERR_RANGE;
+        snprintf(report_out->detail, sizeof(report_out->detail), "%s", "KR response output capacity is too small");
+        return report_out->status;
+    }
+    if (!orbital_generator_real_out || !orbital_generator_imag_out ||
+        !ci_response_real_out || !ci_response_imag_out ||
+        orbital_generator_real_out == orbital_generator_imag_out || ci_response_real_out == ci_response_imag_out ||
+        orbital_generator_real_out == ci_response_real_out || orbital_generator_real_out == ci_response_imag_out ||
+        orbital_generator_imag_out == ci_response_real_out || orbital_generator_imag_out == ci_response_imag_out) {
+        snprintf(report_out->detail, sizeof(report_out->detail), "%s", "KR response output arrays are null or alias");
+        return report_out->status;
+    }
+    const double tolerance = response_tolerance > 0.0 ? response_tolerance : result->numerical_tolerance;
+    if (!isfinite(tolerance) || !(tolerance > 0.0)) {
+        snprintf(report_out->detail, sizeof(report_out->detail), "%s", "invalid KR response tolerance");
+        return report_out->status;
+    }
+    if ((size_t)n_group > SIZE_MAX / n2 / sizeof(double) || n4 > SIZE_MAX / sizeof(double) ||
+        n2 > SIZE_MAX / n2 / sizeof(double) || nvec > SIZE_MAX / sizeof(double)) {
+        report_out->status = AIM_ERR_RANGE;
+        snprintf(report_out->detail, sizeof(report_out->detail), "%s", "KR response dimensions overflow addressable memory");
+        return report_out->status;
+    }
+    const size_t group_count = (size_t)n_group * n2;
+    double *h_re = (double *)malloc(n2 * sizeof(double));
+    double *h_im = (double *)malloc(n2 * sizeof(double));
+    double *g_re = (double *)malloc(n4 * sizeof(double));
+    double *g_im = (double *)malloc(n4 * sizeof(double));
+    double *dh_re = (double *)malloc(n2 * sizeof(double));
+    double *dh_im = (double *)malloc(n2 * sizeof(double));
+    double *dg_re = (double *)malloc(n4 * sizeof(double));
+    double *dg_im = (double *)malloc(n4 * sizeof(double));
+    double *group_re = (double *)malloc(group_count * sizeof(double));
+    double *group_im = (double *)malloc(group_count * sizeof(double));
+    double *native_group_re = (double *)malloc(n2 * sizeof(double));
+    double *native_group_im = (double *)malloc(n2 * sizeof(double));
+    double *orbital_basis_re = (double *)malloc(n4 * sizeof(double));
+    double *orbital_basis_im = (double *)malloc(n4 * sizeof(double));
+    int32_t *space_by_spinor = (int32_t *)malloc(ns * sizeof(int32_t));
+    double *orbital_coordinates = (double *)calloc(n2, sizeof(double));
+    double *generator_re = (double *)calloc(n2, sizeof(double));
+    double *generator_im = (double *)calloc(n2, sizeof(double));
+    double *ci_response_re = (double *)calloc(nvec, sizeof(double));
+    double *ci_response_im = (double *)calloc(nvec, sizeof(double));
+    int32_t *det_partner = (int32_t *)malloc(nds * sizeof(int32_t));
+    double *det_phase_re = (double *)malloc(nds * sizeof(double));
+    double *det_phase_im = (double *)malloc(nds * sizeof(double));
+    double *weights = (double *)malloc(nrs * sizeof(double));
+    double *det_group_re = NULL, *det_group_im = NULL;
+    double *ci_tangent_re = NULL, *ci_tangent_im = NULL;
+    int32_t n_orbital = 0, n_ci_tangents = 0;
+    int32_t rc = AIM_ERR_NOMEM;
+    if (!h_re || !h_im || !g_re || !g_im || !dh_re || !dh_im || !dg_re || !dg_im ||
+        !group_re || !group_im || !native_group_re || !native_group_im ||
+        !orbital_basis_re || !orbital_basis_im || !space_by_spinor || !orbital_coordinates ||
+        !generator_re || !generator_im || !ci_response_re || !ci_response_im ||
+        !det_partner || !det_phase_re || !det_phase_im || !weights) goto response_cleanup;
+    rc = aim_kr_public_transform_operator(
+        n, result->orbital_unitary_re, result->orbital_unitary_im,
+        result->integrals.h_re, result->integrals.h_im, result->integrals.g_re, result->integrals.g_im,
+        h_re, h_im, g_re, g_im);
+    if (rc != AIM_OK) goto response_cleanup;
+    rc = aim_kr_public_transform_operator(
+        n, result->orbital_unitary_re, result->orbital_unitary_im,
+        dh_real_native, dh_imag_native, dg_real_native, dg_imag_native,
+        dh_re, dh_im, dg_re, dg_im);
+    if (rc != AIM_OK) goto response_cleanup;
+    for (int32_t element = 0; element < n_group; ++element) {
+        double leakage = INFINITY;
+        rc = aim_4c_native_span_double_group_matrix(
+            &result->native, element, native_group_re, native_group_im, &leakage);
+        if (rc != AIM_OK || !isfinite(leakage) ||
+            leakage > result->integrals.normalization_tolerance * 16.0) {
+            rc = rc == AIM_OK ? AIM_ERR_UNSUPPORTED : rc;
+            goto response_cleanup;
+        }
+        aim_kr_public_transform_matrix(
+            n, result->orbital_unitary_re, result->orbital_unitary_im,
+            native_group_re, native_group_im,
+            group_re + (size_t)element * n2, group_im + (size_t)element * n2);
+    }
+    const aim_gasscf_kr_group_action group = {
+        n_group, result->native.double_group.product, group_re, group_im
+    };
+    int32_t pair = 0;
+    for (int32_t p = 0; p < n; ++p) space_by_spinor[p] = result->n_gas;
+    for (int32_t p = 0; p < n; ++p) {
+        const int32_t q = result->native.time_reverse_partner[p];
+        if (q < 0 || q >= n || result->native.time_reverse_partner[q] != p || q == p) {
+            rc = AIM_ERR_UNSUPPORTED;
+            goto response_cleanup;
+        }
+        if (q > p) {
+            if (pair >= result->certificate.n_kramers_pairs) {
+                rc = AIM_ERR_PRECISION;
+                goto response_cleanup;
+            }
+            space_by_spinor[p] = result->pair_space[pair];
+            space_by_spinor[q] = result->pair_space[pair];
+            ++pair;
+        }
+    }
+    if (pair != result->certificate.n_kramers_pairs) {
+        rc = AIM_ERR_PRECISION;
+        goto response_cleanup;
+    }
+    rc = aim_gasscf_kr_build_orbital_tangent_basis(
+        n, result->native.time_reverse_partner, result->native.time_reverse_phase_re,
+        result->native.time_reverse_phase_im, space_by_spinor, (int32_t)n2, tolerance,
+        orbital_basis_re, orbital_basis_im, &n_orbital);
+    if (rc != AIM_OK) goto response_cleanup;
+    rc = aim_kr_group_project_orbital_basis(
+        n, &group, n_orbital, orbital_basis_re, orbital_basis_im, (int32_t)n2,
+        result->native.time_reverse_partner, result->native.time_reverse_phase_re,
+        result->native.time_reverse_phase_im, tolerance,
+        orbital_basis_re, orbital_basis_im, &n_orbital);
+    if (rc != AIM_OK || n_orbital >= 512) {
+        rc = rc == AIM_OK ? AIM_ERR_UNSUPPORTED : rc;
+        goto response_cleanup;
+    }
+    rc = aim_gasscf_kr_ci_build_time_reverse_map(
+        n, nd, result->determinants, result->native.time_reverse_partner,
+        result->native.time_reverse_phase_re, result->native.time_reverse_phase_im,
+        det_partner, det_phase_re, det_phase_im);
+    if (rc != AIM_OK) goto response_cleanup;
+    rc = aim_kr_group_build_determinant_actions(
+        n, nd, result->determinants, &group, result->n_electrons, tolerance,
+        &det_group_re, &det_group_im);
+    if (rc != AIM_OK) goto response_cleanup;
+    const size_t bytes_per_ci_tangent = 2u * nvec * sizeof(double);
+    int32_t max_ci_tangents = 512 - n_orbital;
+    if (bytes_per_ci_tangent > 0u && (size_t)max_ci_tangents > (size_t)(64u * 1024u * 1024u) / bytes_per_ci_tangent)
+        max_ci_tangents = (int32_t)((size_t)(64u * 1024u * 1024u) / bytes_per_ci_tangent);
+    if (max_ci_tangents < 1) {
+        rc = AIM_ERR_RANGE;
+        goto response_cleanup;
+    }
+    const size_t ci_tangent_count = (size_t)max_ci_tangents * nvec;
+    ci_tangent_re = (double *)malloc(ci_tangent_count * sizeof(double));
+    ci_tangent_im = (double *)malloc(ci_tangent_count * sizeof(double));
+    if (!ci_tangent_re || !ci_tangent_im) {
+        rc = AIM_ERR_NOMEM;
+        goto response_cleanup;
+    }
+    for (int32_t root = 0; root < n_states; ++root)
+        weights[root] = aim_gasscf_ensemble_spec_normalized_weight(result->states, (size_t)root);
+    rc = aim_kr_group_ci_tangent_basis(
+        nd, n_states, (result->n_electrons & 1) ? -1 : 1,
+        det_partner, det_phase_re, det_phase_im,
+        result->root_time_reverse_partner, result->root_time_reverse_phase_re,
+        result->root_time_reverse_phase_im, n_group, det_group_re, det_group_im,
+        weights, result->ci_re, result->ci_im, max_ci_tangents, tolerance,
+        ci_tangent_re, ci_tangent_im, &n_ci_tangents);
+    if (rc != AIM_OK) goto response_cleanup;
+    report_out->n_orbital_coordinates = n_orbital;
+    report_out->n_ci_tangents = n_ci_tangents;
+    if (n_orbital + n_ci_tangents == 0) {
+        rc = AIM_ERR_UNSUPPORTED;
+        goto response_cleanup;
+    } else {
+        double rhs_norm = NAN, linear_residual = NAN;
+        rc = aim_gasscf_kr_joint_response_from_operator(
+            n, nd, n_states, n_orbital, n_ci_tangents,
+            result->native.time_reverse_partner, result->native.time_reverse_phase_re,
+            result->native.time_reverse_phase_im, result->determinants,
+            h_re, h_im, g_re, g_im, dh_re, dh_im, dg_re, dg_im,
+            orbital_basis_re, orbital_basis_im,
+            result->root_time_reverse_partner, result->root_time_reverse_phase_re,
+            result->root_time_reverse_phase_im, result->ci_re, result->ci_im, weights,
+            ci_tangent_re, ci_tangent_im, &group,
+            result->degeneracy_tolerance, tolerance,
+            orbital_coordinates, n_ci_tangents > 0 ? ci_response_re : NULL,
+            n_ci_tangents > 0 ? ci_response_im : NULL, &rhs_norm, &linear_residual);
+        if (rc == AIM_OK) {
+            for (int32_t coordinate = 0; coordinate < n_orbital; ++coordinate) {
+                const size_t offset = (size_t)coordinate * n2;
+                for (size_t ix = 0u; ix < n2; ++ix) {
+                    generator_re[ix] += orbital_coordinates[coordinate] * orbital_basis_re[offset + ix];
+                    generator_im[ix] += orbital_coordinates[coordinate] * orbital_basis_im[offset + ix];
+                }
+            }
+            report_out->gradient_rhs_norm = rhs_norm;
+            report_out->linear_residual_norm = linear_residual;
+        }
+        if (rc != AIM_OK) goto response_cleanup;
+    }
+    if (n_ci_tangents == 0) {
+        memset(ci_response_re, 0, nvec * sizeof(double));
+        memset(ci_response_im, 0, nvec * sizeof(double));
+    }
+    double energy_derivative_re = 0.0, energy_derivative_im = 0.0;
+    aim_kr_public_contract(n2, dh_re, dh_im, result->ensemble_rdm1_re, result->ensemble_rdm1_im,
+                           1.0, &energy_derivative_re, &energy_derivative_im);
+    aim_kr_public_contract(n4, dg_re, dg_im, result->ensemble_rdm2_re, result->ensemble_rdm2_im,
+                           0.25, &energy_derivative_re, &energy_derivative_im);
+    if (!isfinite(energy_derivative_re) || !isfinite(energy_derivative_im) ||
+        fabs(energy_derivative_im) > tolerance * fmax(1.0, fabs(energy_derivative_re))) {
+        rc = AIM_ERR_PRECISION;
+        goto response_cleanup;
+    }
+    report_out->electronic_energy_derivative_hartree = energy_derivative_re;
+    memcpy(orbital_generator_real_out, generator_re, n2 * sizeof(double));
+    memcpy(orbital_generator_imag_out, generator_im, n2 * sizeof(double));
+    memcpy(ci_response_real_out, ci_response_re, nvec * sizeof(double));
+    memcpy(ci_response_imag_out, ci_response_im, nvec * sizeof(double));
+    rc = AIM_OK;
+
+response_cleanup:
+    free(h_re); free(h_im); free(g_re); free(g_im);
+    free(dh_re); free(dh_im); free(dg_re); free(dg_im);
+    free(group_re); free(group_im); free(native_group_re); free(native_group_im);
+    free(orbital_basis_re); free(orbital_basis_im); free(space_by_spinor);
+    free(orbital_coordinates); free(generator_re); free(generator_im);
+    free(ci_response_re); free(ci_response_im);
+    free(det_partner); free(det_phase_re); free(det_phase_im);
+    free(weights);
+    free(det_group_re); free(det_group_im); free(ci_tangent_re); free(ci_tangent_im);
+    report_out->status = rc;
+    if (rc == AIM_OK) {
+        snprintf(report_out->detail, sizeof(report_out->detail), "%s",
+                 "analytic fixed-span KR operator response solved in the projected T-even full-group tangent");
+        aim_error_detail_clear();
+    } else {
+        snprintf(report_out->detail, sizeof(report_out->detail), "%s",
+                 "analytic fixed-span KR operator response failed T, group, stationarity or Hessian validation");
+        aim_error_detail_set("%s", report_out->detail);
+    }
+    return rc;
 }
 
 const aim_rdm_archive *aim_kr_gasscf_result_rdm_archive(const aim_kr_gasscf_result *result)

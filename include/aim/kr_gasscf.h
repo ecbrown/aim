@@ -122,6 +122,28 @@ typedef struct aim_kr_gasscf_report {
     char detail[200];
 } aim_kr_gasscf_report;
 
+typedef struct aim_kr_gasscf_response_report {
+    int32_t status;
+    int32_t n_orbital_coordinates;
+    int32_t n_ci_tangents;
+    size_t orbital_generator_count; /* n_spinors squared */
+    size_t ci_coefficient_count;    /* n_determinants times n_states */
+    double gradient_rhs_norm;
+    double linear_residual_norm;
+    double electronic_energy_derivative_hartree;
+    char detail[200];
+} aim_kr_gasscf_response_report;
+
+typedef struct aim_kr_gasscf_root_certificate {
+    int32_t has_resolved_sector_ordinal;
+    int64_t resolved_sector_ordinal; /* zero-based rank in the complete fixed-GAS CI spectrum */
+    int32_t has_cutoff_gap;           /* false when the requested bundle spans the full CI space */
+    double cutoff_gap_hartree;        /* full-spectrum gap to the first excluded determinant-space root */
+    double eigenvalue_hartree;
+    double eigen_residual_norm_hartree;
+    double root_follow_overlap;       /* overlap with the accepted pre-certification root */
+} aim_kr_gasscf_root_certificate;
+
 /* A primitive in the native four-component restricted-kinetic-balance basis.
  * Coefficients are returned as [primitive][L-alpha,L-beta,S-alpha,S-beta][spinor]. */
 typedef struct aim_kr_spinor_primitive {
@@ -134,11 +156,16 @@ typedef struct aim_kr_spinor_primitive {
 /* The request order is the solver-root order. The bounded native path starts
  * from the lowest n requested roots of one fixed N-electron GAS Hamiltonian
  * and tracks that complete bundle during the joint orbital/CI optimization.
- * It retains caller IDs, weights and the selected flag. Until exact zero-root
- * eigen-residual/CP constraints are in the joint solve, a zero-weight request
- * is explicitly refused. This path also refuses requested multiplicities,
- * spin sectors, irreps and root ordinals because it does not select or certify
- * those labels. A nonconverged but finite last state is returned only when
+ * The only accepted ordinals are consecutive zero-based sector-local values
+ * 0..n-1; for this slice they mean ranks in the complete fixed-GAS CI
+ * Hilbert-space spectrum. A final nonmutating full-spectrum eigensolve checks
+ * per-root residuals and the gap above the requested bundle, then permits only
+ * a Kramers/group-valid equal-weight gauge rotation that leaves the weighted
+ * CI projector unchanged. It retains caller IDs, weights and the selected
+ * flag. Until exact zero-root eigen-residual/CP constraints are in the joint
+ * solve, a zero-weight request is explicitly refused. This path also refuses
+ * requested multiplicities, spin sectors, irreps, native-root ordinals, and
+ * nonconsecutive sector-local ordinals. A nonconverged but finite last state is returned only when
  * accept_unconverged is nonzero. State RDMs remain complex and are available
  * through the result's `aim_rdm_archive`; the weighted ensemble RDM is
  * separate. */
@@ -156,6 +183,10 @@ AIM_API int32_t aim_kr_gasscf_result_state_info(
     const aim_kr_gasscf_result *result,
     size_t index,
     aim_gasscf_ensemble_state_info *info_out);
+AIM_API int32_t aim_kr_gasscf_result_root_certificate(
+    const aim_kr_gasscf_result *result,
+    size_t index,
+    aim_kr_gasscf_root_certificate *certificate_out);
 AIM_API int32_t aim_kr_gasscf_result_state_request(
     const aim_kr_gasscf_result *result,
     size_t index,
@@ -174,6 +205,30 @@ AIM_API int32_t aim_kr_gasscf_result_copy_state_time_reverse_map(
     int32_t *partner_out,
     double *phase_real_out,
     double *phase_imag_out);
+/* Solve the analytic coupled orbital/CI response to supplied operator
+ * derivatives in the fixed native positive-energy spinor span. dh/dlambda and
+ * dg/dlambda are split-complex tensors in native spinor basis order, with
+ * dg[p,r,q,s] antisymmetrized. This path requires a converged KR result and a
+ * T-even perturbation preserving the certified full finite group; it refuses
+ * singular tangent Hessians. It does not include dP+/dlambda, basis, metric,
+ * or nuclear-geometry derivatives. On success, orbital_generator is the
+ * anti-Hermitian dK/dlambda matrix [p,q] in the optimized spinor basis and
+ * ci_response is dC/dlambda [determinant,root]. Required output counts are
+ * written to report_out before an insufficient-capacity AIM_ERR_RANGE. */
+AIM_API int32_t aim_kr_gasscf_result_operator_response(
+    const aim_kr_gasscf_result *result,
+    const double *dh_real_native,
+    const double *dh_imag_native,
+    const double *dg_real_native,
+    const double *dg_imag_native,
+    double response_tolerance,
+    size_t orbital_capacity,
+    double *orbital_generator_real_out,
+    double *orbital_generator_imag_out,
+    size_t ci_capacity,
+    double *ci_response_real_out,
+    double *ci_response_imag_out,
+    aim_kr_gasscf_response_report *report_out);
 /* Borrowed immutable archive containing every accepted and solved request
  * with its complex state-specific 1-/2-RDM records. */
 AIM_API const aim_rdm_archive *aim_kr_gasscf_result_rdm_archive(
