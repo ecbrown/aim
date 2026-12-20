@@ -1035,16 +1035,22 @@ int32_t aim_h4_scale_estimate_error(const aim_h4_scale_operator *op, int32_t mod
     double maxerr = 0.0, quaderr = 0.0;
     for (size_t e = 0; e < ne; ++e) {
         const size_t p = (size_t)op->mesh->orders[e];
+        double splits[AIM_H4_SCALE_MAX_ORDER];
+        const double left = op->mesh->edges[e], right = op->mesh->edges[e + 1u];
+        const double half = 0.5 * (right - left), center = 0.5 * (right + left);
+        for (size_t j = 1; j < p; ++j) splits[j - 1u] = center + half * cheb_node(j, p);
         aim_h4_scale_integrand_context ictx = {op, e, mode, energy_shift_ha, state_re, state_im,
                                                time_derivative_re, time_derivative_im};
-        const aim_quad_1d_opts qopts = {1e-13 * total_norm * total_norm, 1e-9, 256, 12, 0, 0, NULL};
+        const aim_quad_1d_opts qopts = {1e-13 * total_norm * total_norm, 1e-9, 512, 20,
+                                         1, (int32_t)(p - 1u), splits};
         double integral[2] = {0.0, 0.0};
         aim_quad_1d_report qreport = {0};
         const int32_t qrc = aim_quad_1d_vec(NULL, op->mesh->edges[e], op->mesh->edges[e + 1u], 2,
                                              scale_residual_integrand, &ictx, &qopts, integral, &qreport);
         if (qrc != AIM_OK || qreport.unconverged) {
-            aim_error_detail_set("scaled H4 residual quadrature failed on element %d (status %d, unconverged %d, error %.9g)",
-                                 (int)e, (int)qrc, (int)qreport.unconverged, qreport.err_est);
+            aim_error_detail_set("scaled H4 residual quadrature failed on element %d (status %d, unconverged %d, panels %d, error %.9g, residual integral %.9g)",
+                                 (int)e, (int)qrc, (int)qreport.unconverged, (int)qreport.n_panels,
+                                 qreport.err_est, integral[0]);
             free(work);
             return qrc == AIM_OK ? AIM_ERR_CONVERGE : qrc;
         }
@@ -1080,16 +1086,23 @@ int32_t aim_h4_scale_estimate_error(const aim_h4_scale_operator *op, int32_t mod
     double left_pop = 0.0, right_pop = 0.0;
     for (size_t edge = 0; edge < 2u; ++edge) {
         const size_t e = edge == 0 ? 0 : ne - 1u;
+        const size_t p = (size_t)op->mesh->orders[e];
+        double splits[AIM_H4_SCALE_MAX_ORDER];
+        const double left = op->mesh->edges[e], right = op->mesh->edges[e + 1u];
+        const double half = 0.5 * (right - left), center = 0.5 * (right + left);
+        for (size_t j = 1; j < p; ++j) splits[j - 1u] = center + half * cheb_node(j, p);
         aim_h4_scale_integrand_context ictx = {op, e, mode, energy_shift_ha, state_re, state_im,
                                                time_derivative_re, time_derivative_im};
-        const aim_quad_1d_opts qopts = {1e-13 * total_norm * total_norm, 1e-9, 256, 12, 0, 0, NULL};
+        const aim_quad_1d_opts qopts = {1e-13 * total_norm * total_norm, 1e-9, 512, 20,
+                                         1, (int32_t)(p - 1u), splits};
         double integral[2] = {0.0, 0.0};
         aim_quad_1d_report qreport = {0};
         const int32_t qrc = aim_quad_1d_vec(NULL, op->mesh->edges[e], op->mesh->edges[e + 1u], 2,
                                              scale_residual_integrand, &ictx, &qopts, integral, &qreport);
         if (qrc != AIM_OK || qreport.unconverged) {
-            aim_error_detail_set("scaled H4 edge-population quadrature failed on element %d (status %d, unconverged %d, error %.9g)",
-                                 (int)e, (int)qrc, (int)qreport.unconverged, qreport.err_est);
+            aim_error_detail_set("scaled H4 edge-population quadrature failed on element %d (status %d, unconverged %d, panels %d, error %.9g, population integral %.9g)",
+                                 (int)e, (int)qrc, (int)qreport.unconverged, (int)qreport.n_panels,
+                                 qreport.err_est, integral[1]);
             free(work);
             return qrc == AIM_OK ? AIM_ERR_CONVERGE : qrc;
         }
