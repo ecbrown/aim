@@ -3431,7 +3431,7 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_kr_joint_response_step(
     double *ci_response_im_out,
     double *rhs_norm_out,
     double *linear_residual_out);
-AIM_INTERNAL int32_t aim_gasscf_kr_ci_tangent_basis(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_kr_ci_tangent_basis(
     int32_t dimension,
     int32_t n_states,
     int32_t time_reversal_square,
