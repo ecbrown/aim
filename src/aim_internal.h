@@ -989,6 +989,7 @@ typedef struct aim_newton_trust_options {
 } aim_newton_trust_options;
 typedef struct aim_newton_trust_report {
     int32_t status;                 /* same status returned by aim_newton_trust_step */
+    const char *failure_stage;      /* static diagnostic label for a failed internal operation; NULL on success */
     int32_t iterations;             /* HVP applications made */
     int32_t stationary_candidate;   /* projected gradient was within tolerance; no Hessian was probed */
     int32_t linear_converged;       /* projected Newton equation residual reached gradient_tol */

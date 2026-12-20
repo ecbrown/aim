@@ -201,6 +201,7 @@ int32_t aim_newton_trust_step(
     double gamma = rnorm * rnorm;
     int32_t iterations = 0, linear_converged = 0, boundary_hit = 0;
     int32_t negative_curvature = 0, near_null_curvature = 0, finished = 0, iteration_limited = 0;
+    const char *failure_stage = "initial CG residual construction";
     if (rc != AIM_OK || !isfinite(gamma) || !(gamma > 0.0)) {
         rc = rc != AIM_OK ? rc : AIM_ERR_PRECISION;
         goto done;
@@ -208,33 +209,52 @@ int32_t aim_newton_trust_step(
 
     for (int32_t it = 0; it < options->max_iterations; ++it) {
         double dnorm = 0.0, dnorm2 = 0.0;
+        failure_stage = "CG search-direction norm";
         rc = aim_newton_norm(n, d, &dnorm);
         if (rc != AIM_OK || !(dnorm > 0.0)) {
             if (rc == AIM_OK) rc = AIM_ERR_PRECISION;
             goto done;
         }
         dnorm2 = dnorm * dnorm;
-        if (!isfinite(dnorm2) || !(dnorm2 > 0.0)) { rc = AIM_ERR_PRECISION; goto done; }
+        if (!isfinite(dnorm2) || !(dnorm2 > 0.0)) {
+            failure_stage = "CG search-direction squared norm";
+            rc = AIM_ERR_PRECISION;
+            goto done;
+        }
 
         memset(Hd, 0, nn * sizeof(double));
+        failure_stage = "Hessian-vector product";
         rc = hvp(user, n, d, Hd);
         ++iterations;
-        if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, Hd);
+        if (rc == AIM_OK) {
+            failure_stage = "projected Hessian-vector product";
+            rc = aim_newton_project_checked(n, project, user, Hd);
+        }
         if (rc != AIM_OK) goto done;
 
         double curvature = 0.0;
+        failure_stage = "CG directional curvature";
         rc = aim_newton_dot(n, d, Hd, &curvature);
         if (rc != AIM_OK) goto done;
         const double curvature_floor = options->curvature_tol * dnorm2;
-        if (!isfinite(curvature_floor)) { rc = AIM_ERR_PRECISION; goto done; }
+        if (!isfinite(curvature_floor)) {
+            failure_stage = "CG curvature threshold";
+            rc = AIM_ERR_PRECISION;
+            goto done;
+        }
 
         if (curvature <= curvature_floor) {
             double tau_a = 0.0, tau_b = 0.0, model_a = 0.0, model_b = 0.0;
+            failure_stage = "near-null curvature boundary intersection";
             rc = aim_newton_boundary_roots(n, step, d, options->radius, &tau_a, &tau_b);
-            if (rc == AIM_OK) rc = aim_newton_model_at_tau(n, g, step, Hstep, d, Hd, tau_a, &model_a);
+            if (rc == AIM_OK) {
+                failure_stage = "near-null curvature endpoint model";
+                rc = aim_newton_model_at_tau(n, g, step, Hstep, d, Hd, tau_a, &model_a);
+            }
             if (rc == AIM_OK) rc = aim_newton_model_at_tau(n, g, step, Hstep, d, Hd, tau_b, &model_b);
             if (rc != AIM_OK) goto done;
             const double tau = (model_a <= model_b) ? tau_a : tau_b;
+            failure_stage = "near-null curvature trust step update";
             rc = aim_daxpy(n, tau, d, step);
             if (rc == AIM_OK) rc = aim_daxpy(n, tau, Hd, Hstep);
             if (rc != AIM_OK) goto done;
@@ -246,19 +266,34 @@ int32_t aim_newton_trust_step(
         }
 
         const double alpha = gamma / curvature;
-        if (!(alpha > 0.0) || !isfinite(alpha)) { rc = AIM_ERR_PRECISION; goto done; }
+        if (!(alpha > 0.0) || !isfinite(alpha)) {
+            failure_stage = "CG step-length division";
+            rc = AIM_ERR_PRECISION;
+            goto done;
+        }
         double sd = 0.0, ss = 0.0;
+        failure_stage = "CG trust-boundary norm products";
         rc = aim_newton_dot(n, step, d, &sd);
         if (rc == AIM_OK) rc = aim_newton_dot(n, step, step, &ss);
         if (rc != AIM_OK) goto done;
         const double trial_n2 = ss + 2.0 * alpha * sd + alpha * alpha * dnorm2;
-        if (!isfinite(trial_n2)) { rc = AIM_ERR_PRECISION; goto done; }
+        if (!isfinite(trial_n2)) {
+            failure_stage = "CG trust-boundary trial norm";
+            rc = AIM_ERR_PRECISION;
+            goto done;
+        }
         if (trial_n2 >= radius2) {
             double tau_a = 0.0, tau_b = 0.0;
+            failure_stage = "positive-curvature trust-boundary intersection";
             rc = aim_newton_boundary_roots(n, step, d, options->radius, &tau_a, &tau_b);
             if (rc != AIM_OK) goto done;
             const double tau = fmax(tau_a, tau_b);
-            if (!(tau >= 0.0) || !isfinite(tau)) { rc = AIM_ERR_PRECISION; goto done; }
+            if (!(tau >= 0.0) || !isfinite(tau)) {
+                failure_stage = "positive-curvature boundary root validation";
+                rc = AIM_ERR_PRECISION;
+                goto done;
+            }
+            failure_stage = "positive-curvature trust step update";
             rc = aim_daxpy(n, tau, d, step);
             if (rc == AIM_OK) rc = aim_daxpy(n, tau, Hd, Hstep);
             if (rc != AIM_OK) goto done;
@@ -267,11 +302,16 @@ int32_t aim_newton_trust_step(
             break;
         }
 
+        failure_stage = "CG iterate and residual update";
         rc = aim_daxpy(n, alpha, d, step);
         if (rc == AIM_OK) rc = aim_daxpy(n, alpha, Hd, Hstep);
         if (rc == AIM_OK) rc = aim_daxpy(n, alpha, Hd, r);
-        if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, r);
+        if (rc == AIM_OK) {
+            failure_stage = "projected CG residual update";
+            rc = aim_newton_project_checked(n, project, user, r);
+        }
         if (rc != AIM_OK) goto done;
+        failure_stage = "CG residual norm";
         rc = aim_newton_norm(n, r, &rnorm);
         if (rc != AIM_OK) goto done;
         if (rnorm <= options->gradient_tol) {
@@ -281,12 +321,24 @@ int32_t aim_newton_trust_step(
         }
 
         const double gamma_new = rnorm * rnorm;
-        if (!(gamma_new > 0.0) || !isfinite(gamma_new)) { rc = AIM_ERR_PRECISION; goto done; }
+        if (!(gamma_new > 0.0) || !isfinite(gamma_new)) {
+            failure_stage = "CG residual-squared breakdown";
+            rc = AIM_ERR_PRECISION;
+            goto done;
+        }
         const double beta = gamma_new / gamma;
-        if (!(beta >= 0.0) || !isfinite(beta)) { rc = AIM_ERR_PRECISION; goto done; }
+        if (!(beta >= 0.0) || !isfinite(beta)) {
+            failure_stage = "CG recurrence coefficient";
+            rc = AIM_ERR_PRECISION;
+            goto done;
+        }
+        failure_stage = "CG search-direction update";
         rc = aim_dscal(n, beta, d);
         if (rc == AIM_OK) rc = aim_daxpy(n, -1.0, r, d);
-        if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, d);
+        if (rc == AIM_OK) {
+            failure_stage = "projected CG search-direction update";
+            rc = aim_newton_project_checked(n, project, user, d);
+        }
         if (rc != AIM_OK) goto done;
         gamma = gamma_new;
     }
@@ -297,6 +349,7 @@ int32_t aim_newton_trust_step(
 
 done:
     if (rc == AIM_OK) {
+        failure_stage = "trust-step predicted model validation";
         rc = aim_newton_set_report(rc, iterations, 0, linear_converged, boundary_hit,
                                    negative_curvature, near_null_curvature, gnorm, rnorm,
                                    n, step, g, Hstep, report_out);
@@ -304,6 +357,7 @@ done:
             memset(step, 0, nn * sizeof(double));
             if (report_out) {
                 report_out->status = rc;
+                report_out->failure_stage = failure_stage;
                 report_out->step_norm = 0.0;
                 report_out->predicted_reduction = 0.0;
             }
@@ -319,12 +373,14 @@ done:
         if (report_out) {
             report_out->status = rc;
             report_out->iteration_limited = (model_rc == AIM_OK);
+            if (model_rc != AIM_OK) report_out->failure_stage = "iteration-limited trust model validation";
         }
     } else {
         memset(step, 0, nn * sizeof(double));
         if (report_out) {
             memset(report_out, 0, sizeof(*report_out));
             report_out->status = rc;
+            report_out->failure_stage = failure_stage;
             report_out->iterations = iterations;
             report_out->gradient_norm = gnorm;
             report_out->residual_norm = rnorm;

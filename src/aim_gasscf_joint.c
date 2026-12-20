@@ -127,6 +127,7 @@ int32_t aim_gasscf_joint_optimize(
                 rc = aim_newton_trust_step(n, gradient, hessian_vector, project, user,
                                            &trust, step, &newton);
                 report_out->last_inner_status = newton.status;
+                report_out->last_inner_failure_stage = newton.failure_stage;
                 report_out->last_inner_iterations = newton.iterations;
                 report_out->last_inner_candidate = newton.iteration_limited ||
                     (newton.status == AIM_OK && !newton.stationary_candidate);

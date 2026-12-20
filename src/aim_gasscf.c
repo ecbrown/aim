@@ -4130,6 +4130,7 @@ typedef struct aim_gas_ensemble_ci_sector {
     size_t root_offset;
     size_t tangent_offset;
     aim_gas_ci_multiroot_report solve_report;
+    const char *setup_failure_stage;
 } aim_gas_ensemble_ci_sector;
 
 static int32_t aim_gas_ensemble_ci_h_apply(
@@ -4926,21 +4927,30 @@ static int32_t aim_gas_ensemble_ci_sector_solve(
     if (sector->n_alpha < 0 || sector->n_beta < 0 || sector->n_alpha > n_act || sector->n_beta > n_act)
         return AIM_ERR_UNSUPPORTED;
 
+    sector->setup_failure_stage = "GAS determinant enumeration";
     int32_t rc = aim_gas_enumerate_dets(n_act, n_gas, gas_norb, cum_min, cum_max,
                                         sector->n_alpha, sector->n_beta, AIM_GAS_MAX_DETS,
                                         &sector->det_a, &sector->det_b, &sector->n_det);
-    if (rc == AIM_OK) rc = aim_gas_build_ci_topo(n_act, sector->n_det, sector->det_a, sector->det_b,
-                                                 two_spin_S, sector->n_beta, &sector->topo);
-    if (rc == AIM_OK) rc = aim_gas_spin_projector_create(
-        n_act, sector->n_det, sector->det_a, sector->det_b, sector->n_alpha, sector->n_beta,
-        two_spin_S, 0.0, &sector->spin_projector);
+    if (rc == AIM_OK) {
+        sector->setup_failure_stage = "CI excitation topology construction";
+        rc = aim_gas_build_ci_topo(n_act, sector->n_det, sector->det_a, sector->det_b,
+                                   two_spin_S, sector->n_beta, &sector->topo);
+    }
+    if (rc == AIM_OK) {
+        sector->setup_failure_stage = "exact total-spin projector construction";
+        rc = aim_gas_spin_projector_create(
+            n_act, sector->n_det, sector->det_a, sector->det_b, sector->n_alpha, sector->n_beta,
+            two_spin_S, 0.0, &sector->spin_projector);
+    }
     if (rc == AIM_OK && axial && axial_lambda >= 0) {
+        sector->setup_failure_stage = "exact axial CI projector construction";
         if (irrep >= 0 || first_active < 0) rc = AIM_ERR_ARG;
         else rc = aim_axial_ci_create(
             axial, first_active, n_act, sector->n_det, sector->det_a, sector->det_b,
             sector->n_alpha, sector->n_beta, two_spin_S, axial_lambda, axial_parity,
             axial_reflection, &sector->axial_projector);
     } else if (rc == AIM_OK && irrep >= 0) {
+        sector->setup_failure_stage = "exact spatial CI projector construction";
         if (!rep || !orb_space_active || !U_all_ops) rc = AIM_ERR_ARG;
         else if (irrep_component >= 0) rc = aim_sym_rep_ci_component_projector_plan_create(
             rep, irrep, irrep_component, n_act, sector->n_det, sector->det_a, sector->det_b,
@@ -4955,6 +4965,7 @@ static int32_t aim_gas_ensemble_ci_sector_solve(
     else if (rc == AIM_OK) root_count = (size_t)n_roots * (size_t)sector->n_det;
     if (rc == AIM_OK && root_count > SIZE_MAX / sizeof(double)) rc = AIM_ERR_RANGE;
     if (rc == AIM_OK) {
+        sector->setup_failure_stage = "CI root storage allocation";
         sector->diagonal = (double *)malloc((size_t)sector->n_det * sizeof(double));
         sector->energies = (double *)calloc((size_t)n_roots, sizeof(double));
         sector->vectors = (double *)calloc(root_count, sizeof(double));
@@ -4966,6 +4977,7 @@ static int32_t aim_gas_ensemble_ci_sector_solve(
             !sector->ordinals || !sector->labels || !sector->overlaps) rc = AIM_ERR_NOMEM;
     }
     if (rc == AIM_OK) {
+        sector->setup_failure_stage = "exact-sector multiroot CI solve";
         aim_gas_ci_build_diag(&sector->topo, sector->det_a, sector->det_b, h_eff, eri, 0.0, 0.0,
                               sector->diagonal);
         int32_t imported_label = 0;
@@ -5003,7 +5015,7 @@ static int32_t aim_gas_ensemble_ci_sector_solve(
             sector, &options, sector->energies, sector->vectors, sector->residuals,
             sector->ordinals, sector->labels, sector->overlaps, &sector->solve_report);
     }
-    if (rc != AIM_OK) aim_gas_ensemble_ci_sector_free(sector);
+    if (rc == AIM_OK) sector->setup_failure_stage = NULL;
     return rc;
 }
 
@@ -6436,7 +6448,7 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
             ((shared.n_active_electrons - resolved[i].two_spin_S) & 1) != 0)) rc = AIM_ERR_UNSUPPORTED;
     }
     size_t n_sector = 0u;
-    failure_stage = "CI sector construction";
+    failure_stage = "CI request grouping";
     if (rc == AIM_OK) rc = aim_gas_ensemble_group_requests(n_state, resolved, &n_sector,
         keys, request_sector, request_root);
     if (rc == AIM_OK && (n_sector < 1u || n_sector > (size_t)INT32_MAX ||
@@ -6449,6 +6461,7 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
     const double root_tol = fmax(1e-10, fmin(1e-7, 0.1 * grad_tol));
     for (size_t b = 0u; b < n_sector && rc == AIM_OK; ++b) {
         if (keys[b].n_roots < 1) { rc = AIM_ERR_ARG; break; }
+        failure_stage = "CI sector determinant, spin projector and root setup";
         rc = aim_gas_ensemble_ci_sector_solve(&sectors[b], seed_wfn->gasscf_state,
             shared.n_active, shared.n_gas,
             shared.gas_norb, shared.cum_min, shared.cum_max, shared.n_active_electrons,
@@ -6457,7 +6470,10 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
             shared.n_inactive, keys[b].axial_lambda, keys[b].axial_parity,
             keys[b].axial_reflection, 0, NULL, NULL, shared.orb_space_active,
             shared.U_all_ops, shared.h_eff_active, shared.eri_active, root_tol);
+        if (rc != AIM_OK && sectors[b].setup_failure_stage)
+            failure_stage = sectors[b].setup_failure_stage;
         if (rc != AIM_OK) break;
+        failure_stage = "CI sector weight storage";
         sectors[b].global_weights = (double *)calloc((size_t)sectors[b].n_roots, sizeof(double));
         sectors[b].block_weights = (double *)calloc((size_t)sectors[b].n_roots, sizeof(double));
         if (!sectors[b].global_weights || !sectors[b].block_weights) rc = AIM_ERR_NOMEM;
@@ -6553,8 +6569,8 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
     }
     aim_gasscf_joint_report joint_report;
     memset(&joint_report, 0, sizeof(joint_report));
-    failure_stage = "coupled Newton optimization";
     if (rc == AIM_OK) {
+        failure_stage = "coupled Newton optimization";
         aim_gasscf_joint_callbacks callbacks;
         callbacks.evaluate = aim_gas_ensemble_evaluate;
         callbacks.retract = aim_gas_ensemble_retract;
@@ -6760,6 +6776,13 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
                 work.diagnostic_stage, (int)work.diagnostic_status,
                 joint_report.last_inner_status, joint_report.last_inner_iterations,
                 joint_report.last_inner_candidate, joint_report.projected_gradient_norm);
+        else if (strcmp(failure_stage, "coupled Newton optimization") == 0 &&
+                 joint_report.last_inner_failure_stage)
+            snprintf(detail, sizeof(detail),
+                "joint GASSCF trust kernel failed at %.80s (status %d; inner %d/%d; residual %.2e; g %.2e)",
+                joint_report.last_inner_failure_stage, joint_report.last_inner_status,
+                joint_report.last_inner_status, joint_report.last_inner_iterations,
+                joint_report.last_inner_residual_norm, joint_report.projected_gradient_norm);
         else if (strcmp(failure_stage, "coupled Newton optimization") == 0)
             snprintf(detail, sizeof(detail),
                 "joint GASSCF Newton failed (status %d; inner %d/%d; candidate %d; projected gradient %.2e)",

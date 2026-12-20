@@ -60,6 +60,7 @@ typedef struct aim_gasscf_joint_report {
     int32_t last_negative_curvature;
     int32_t last_linear_converged;
     int32_t last_inner_status;
+    const char *last_inner_failure_stage; /* borrowed static trust-kernel diagnostic label, NULL for ordinary convergence */
     int32_t last_inner_iterations;
     int32_t last_inner_candidate;
     int32_t last_retract_status;
