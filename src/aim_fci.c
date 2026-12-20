@@ -571,6 +571,142 @@ static const aim_fci_basis_range *aim_fci_basis_find(const char *name, double z)
     return NULL;
 }
 
+aim_wfn *aim_wfn_from_geometry_basis_target_field(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *Z,
+    const double *xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    aim_scf_state_target target,
+    const char *basis_name,
+    const double electric_field_xyz[3],
+    double *scf_energy_out)
+{
+    if (n_atoms < 1 || n_atoms > AIM_MAX_SQUARE / 7 || !Z || !xyz || !basis_name || !*basis_name ||
+        (target != AIM_SCF_TARGET_LOWEST && target != AIM_SCF_TARGET_FULL_GROUP) ||
+        (electric_field_xyz && !aim_all_finite(electric_field_xyz, 3))) {
+        aim_error_detail_set("named-basis geometry HF requires a supported SCF target, geometry and explicit basis name");
+        return NULL;
+    }
+
+    int64_t n_shells64 = 0, n_primitives64 = 0, nao64 = 0;
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        const aim_fci_basis_range *range = aim_fci_basis_find(basis_name, Z[a]);
+        if (!range) {
+            aim_error_detail_set("named Gaussian basis '%s' has no embedded element record for atom %d (Z=%.8g)",
+                                 basis_name, (int)a + 1, Z[a]);
+            return NULL;
+        }
+        n_shells64 += range->count;
+        for (int32_t i = 0; i < range->count; ++i) {
+            const aim_fci_basis_shell *shell = &aim_fci_shells[range->first + (size_t)i];
+            n_primitives64 += shell->np;
+            nao64 += 2 * (int64_t)shell->l + 1;
+        }
+        if (n_shells64 > AIM_MAX_SQUARE || n_primitives64 > AIM_MAX_SQUARE || nao64 > AIM_MAX_SQUARE) {
+            aim_error_detail_set("named Gaussian basis '%s' exceeds the native analytic HF basis limit", basis_name);
+            return NULL;
+        }
+    }
+    if (n_shells64 < 1 || n_primitives64 < 1 || n_shells64 > INT32_MAX || n_primitives64 > INT32_MAX) {
+        aim_error_detail_set("named Gaussian basis '%s' has unsupported dimensions", basis_name);
+        return NULL;
+    }
+
+    const int32_t n_shells = (int32_t)n_shells64;
+    const int32_t n_primitives = (int32_t)n_primitives64;
+    int32_t *center = (int32_t *)calloc((size_t)n_shells, sizeof(*center));
+    int32_t *angular = (int32_t *)calloc((size_t)n_shells, sizeof(*angular));
+    int32_t *cart = (int32_t *)calloc((size_t)n_shells, sizeof(*cart));
+    int32_t *group = (int32_t *)calloc((size_t)n_shells, sizeof(*group));
+    int32_t *normalized = (int32_t *)calloc((size_t)n_shells, sizeof(*normalized));
+    int32_t *offsets = (int32_t *)calloc((size_t)n_shells + 1u, sizeof(*offsets));
+    double *exponents = (double *)calloc((size_t)n_primitives, sizeof(*exponents));
+    double *coefficients = (double *)calloc((size_t)n_primitives, sizeof(*coefficients));
+    if (!center || !angular || !cart || !group || !normalized || !offsets || !exponents || !coefficients) {
+        free(center); free(angular); free(cart); free(group); free(normalized); free(offsets);
+        free(exponents); free(coefficients);
+        aim_error_detail_set("could not allocate named Gaussian basis '%s'", basis_name);
+        return NULL;
+    }
+
+    int32_t shell_index = 0, primitive_index = 0;
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        const aim_fci_basis_range *range = aim_fci_basis_find(basis_name, Z[a]);
+        for (int32_t i = 0; i < range->count; ++i) {
+            const aim_fci_basis_shell *shell = &aim_fci_shells[range->first + (size_t)i];
+            center[shell_index] = a;
+            angular[shell_index] = (int32_t)shell->l;
+            cart[shell_index] = 0;
+            group[shell_index] = shell_index;
+            normalized[shell_index] = 1;
+            offsets[shell_index] = primitive_index;
+            for (int32_t p = 0; p < (int32_t)shell->np; ++p) {
+                exponents[primitive_index] = shell->exp[p];
+                coefficients[primitive_index] = shell->coef[p];
+                ++primitive_index;
+            }
+            ++shell_index;
+        }
+    }
+    offsets[n_shells] = n_primitives;
+    const aim_wfn_basis_shells basis = {
+        n_shells, n_primitives, center, angular, cart, group, normalized, offsets, exponents, coefficients
+    };
+    aim_wfn *result = aim_wfn_from_geometry_shells_target_field(
+        ctx, n_atoms, Z, xyz, net_charge, multiplicity, target, &basis, electric_field_xyz, scf_energy_out);
+    free(center); free(angular); free(cart); free(group); free(normalized); free(offsets);
+    free(exponents); free(coefficients);
+    return result;
+}
+
+aim_wfn *aim_wfn_from_geometry_basis_field(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *Z,
+    const double *xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    const char *basis_name,
+    const double electric_field_xyz[3],
+    double *scf_energy_out)
+{
+    return aim_wfn_from_geometry_basis_target_field(
+        ctx, n_atoms, Z, xyz, net_charge, multiplicity,
+        AIM_SCF_TARGET_LOWEST, basis_name, electric_field_xyz, scf_energy_out);
+}
+
+aim_wfn *aim_wfn_from_geometry_basis_target(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *Z,
+    const double *xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    aim_scf_state_target target,
+    const char *basis_name,
+    double *scf_energy_out)
+{
+    return aim_wfn_from_geometry_basis_target_field(
+        ctx, n_atoms, Z, xyz, net_charge, multiplicity,
+        target, basis_name, NULL, scf_energy_out);
+}
+
+aim_wfn *aim_wfn_from_geometry_basis(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *Z,
+    const double *xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    const char *basis_name,
+    double *scf_energy_out)
+{
+    return aim_wfn_from_geometry_basis_field(
+        ctx, n_atoms, Z, xyz, net_charge, multiplicity, basis_name, NULL, scf_energy_out);
+}
+
 static int32_t aim_fci_add_electronic_shells(aim_fci_shell_list *sl, int32_t n_atoms,
                                               const double *Z, const char *basis_name)
 {

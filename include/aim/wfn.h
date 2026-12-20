@@ -207,7 +207,9 @@ typedef struct aim_scf_solve_report {
  * reconstructed and checked against every stored orbital; a missing or inconsistent archive is refused.
  * The solver recomputes overlap, one-electron Hamiltonian, direct J/K, total energy, orbital stationarity
  * and overlap orthonormality. Unsupported operators, complex, correlated, magnetic, or time-dependent
- * states are refused. WFX field or response metadata that the refinement route cannot preserve is also refused. */
+ * states are refused. An attached state/RDM archive is refused until refinement can emit a freshly bound
+ * archive for the reoptimized determinant. WFX field or response metadata that the refinement route cannot
+ * preserve is also refused. */
 AIM_API aim_wfn *aim_wfn_run_scf(
     aim_ctx *ctx,
     const aim_wfn *seed_wfn,
@@ -226,17 +228,122 @@ AIM_API aim_wfn *aim_wfn_from_geometry_field(
     const double electric_field_xyz[3],
     double *scf_energy_out);
 
-/* Explicit target for native geometry/basis SCF entry points. LOWEST retains
- * the ordinary lowest-Aufbau stationary-state policy. FULL_GROUP requests a
- * stationary determinant whose alpha and beta densities each preserve the
- * certified full finite or continuous axial group; it returns NULL when that
- * state cannot be initialized, converged, or certified. The target may lie
- * above a separate lower symmetry-broken stationary state, and its unrestricted
- * stability is reported independently from symmetry-preserving tangent stability. */
+/* Explicit target for named- and explicit-basis native geometry SCF entry
+ * points below. LOWEST retains the ordinary lowest-Aufbau stationary-state
+ * policy. FULL_GROUP requests a stationary determinant whose alpha and beta
+ * densities each preserve the certified full finite or continuous axial group;
+ * it returns NULL when that state cannot be initialized, converged, or
+ * certified, without falling back to LOWEST. The target may lie above a
+ * separate lower symmetry-broken stationary state. Its unrestricted stability
+ * and symmetry-preserving tangent stability are reported independently. */
 typedef enum aim_scf_state_target {
     AIM_SCF_TARGET_LOWEST = 0,
     AIM_SCF_TARGET_FULL_GROUP = 1
 } aim_scf_state_target;
+
+/* Native nonrelativistic point-nucleus scalar RHF/ROHF from a named contracted Gaussian basis. The
+ * built-in names are sto-3g, cc-pvdz, aug-cc-pvdz, 6-31g**, epr-ii, and
+ * epr-iii, with catalog-specific element coverage. Unlike
+ * aim_wfn_from_geometry[_field], this entry does not select the compact
+ * code-test basis. The exact contracted shell data and determinant are
+ * retained on the returned wavefunction; multiplicity zero selects the
+ * lowest-spin value compatible with the electron count. */
+AIM_API aim_wfn *aim_wfn_from_geometry_basis_field(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *nuclear_charges,
+    const double *atom_xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    const char *basis_name,
+    const double electric_field_xyz[3],
+    double *scf_energy_out);
+
+AIM_API aim_wfn *aim_wfn_from_geometry_basis(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *nuclear_charges,
+    const double *atom_xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    const char *basis_name,
+    double *scf_energy_out);
+
+AIM_API aim_wfn *aim_wfn_from_geometry_basis_target_field(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *nuclear_charges,
+    const double *atom_xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    aim_scf_state_target target,
+    const char *basis_name,
+    const double electric_field_xyz[3],
+    double *scf_energy_out);
+
+/* Field-free convenience for the same strict target policy. */
+AIM_API aim_wfn *aim_wfn_from_geometry_basis_target(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *nuclear_charges,
+    const double *atom_xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    aim_scf_state_target target,
+    const char *basis_name,
+    double *scf_energy_out);
+
+/* Native nonrelativistic point-nucleus scalar RHF/ROHF from explicit contracted Gaussian shells. Shell
+ * records must use one common spherical/Cartesian convention and one common
+ * primitive-normalization convention, as required by the current analytic
+ * integral core. The input is copied and retained as the exact source-basis
+ * archive; group_index may bind multiple contractions of one native shell.
+ * Multiplicity zero selects the lowest-spin value compatible with the
+ * electron count. */
+AIM_API aim_wfn *aim_wfn_from_geometry_shells_field(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *nuclear_charges,
+    const double *atom_xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    const aim_wfn_basis_shells *basis,
+    const double electric_field_xyz[3],
+    double *scf_energy_out);
+
+AIM_API aim_wfn *aim_wfn_from_geometry_shells(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *nuclear_charges,
+    const double *atom_xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    const aim_wfn_basis_shells *basis,
+    double *scf_energy_out);
+
+AIM_API aim_wfn *aim_wfn_from_geometry_shells_target_field(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *nuclear_charges,
+    const double *atom_xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    aim_scf_state_target target,
+    const aim_wfn_basis_shells *basis,
+    const double electric_field_xyz[3],
+    double *scf_energy_out);
+
+/* Field-free convenience for the same strict target policy. */
+AIM_API aim_wfn *aim_wfn_from_geometry_shells_target(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *nuclear_charges,
+    const double *atom_xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    aim_scf_state_target target,
+    const aim_wfn_basis_shells *basis,
+    double *scf_energy_out);
 
 /* Attach AIMAll / ECP <EDF> core electron density primitives:
  * rho_EDF(r) = sum_k edf_coeff[k] * |r - R_{edf_atom[k]}|^0 * x^lx y^ly z^lz exp(-edf_exp[k] |r - R|^2) */

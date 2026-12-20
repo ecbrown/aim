@@ -3984,6 +3984,135 @@ aim_wfn *aim_wfn_from_geometry(
         ctx, n_atoms, atomic_Z, atom_xyz, net_charge, multiplicity, NULL, scf_energy_out);
 }
 
+aim_wfn *aim_wfn_from_geometry_shells_target_field(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *atomic_Z,
+    const double *atom_xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    aim_scf_state_target target,
+    const aim_wfn_basis_shells *basis,
+    const double electric_field_xyz[3],
+    double *scf_energy_out)
+{
+    if (!basis || n_atoms < 1 || n_atoms > AIM_MAX_SQUARE / 7 || !atomic_Z || !atom_xyz ||
+        (target != AIM_SCF_TARGET_LOWEST && target != AIM_SCF_TARGET_FULL_GROUP) ||
+        (electric_field_xyz && !aim_all_finite(electric_field_xyz, 3))) {
+        aim_error_detail_set("native geometry HF requires a supported SCF target, geometry and nonempty explicit Gaussian shell basis");
+        return NULL;
+    }
+    if (basis->n_shells < 1 || basis->n_primitives < 1 || basis->n_shells > AIM_MAX_SQUARE ||
+        basis->n_primitives > AIM_MAX_SQUARE ||
+        (size_t)basis->n_shells > SIZE_MAX / sizeof(int32_t) ||
+        (size_t)basis->n_primitives > SIZE_MAX / sizeof(double)) {
+        aim_error_detail_set("explicit Gaussian shell basis has invalid or unsupported dimensions");
+        return NULL;
+    }
+
+    /* Reuse the basis-archive validator before spending time in the SCF.
+     * This also checks group identity and every primitive exponent/value. */
+    aim_wfn *basis_probe = (aim_wfn *)calloc(1, sizeof(*basis_probe));
+    if (!basis_probe) {
+        aim_error_detail_set("could not allocate explicit Gaussian basis validation storage");
+        return NULL;
+    }
+    basis_probe->n_atoms = n_atoms;
+    int32_t basis_status = aim_wfn_set_basis_shells(basis_probe, basis);
+    aim_wfn_destroy(basis_probe);
+    if (basis_status != AIM_OK) {
+        aim_error_detail_set("explicit Gaussian shell basis failed validation (status %d)", (int)basis_status);
+        return NULL;
+    }
+
+    const int32_t cart = basis->is_cartesian[0];
+    const int32_t normalized = basis->coefficients_are_normalized[0];
+    for (int32_t s = 1; s < basis->n_shells; ++s) {
+        if (basis->is_cartesian[s] != cart || basis->coefficients_are_normalized[s] != normalized) {
+            aim_error_detail_set("explicit Gaussian basis mixes spherical/Cartesian shells or primitive-normalization conventions unsupported by the analytic HF core");
+            return NULL;
+        }
+    }
+
+    int32_t *shell_nprim = (int32_t *)malloc((size_t)basis->n_shells * sizeof(*shell_nprim));
+    if (!shell_nprim) {
+        aim_error_detail_set("could not allocate explicit Gaussian shell dimensions");
+        return NULL;
+    }
+    for (int32_t s = 0; s < basis->n_shells; ++s)
+        shell_nprim[s] = basis->primitive_offsets[s + 1] - basis->primitive_offsets[s];
+
+    double energy_ha = 0.0;
+    aim_wfn *result = aim_wfn_scf_shells_target_field(
+        ctx, n_atoms, atomic_Z, atom_xyz, basis->n_shells, basis->center_index, basis->angular_momentum,
+        shell_nprim, basis->exponents, basis->contraction_coefficients, cart, normalized, net_charge,
+        multiplicity, target, electric_field_xyz, &energy_ha);
+    free(shell_nprim);
+    if (!result) return NULL;
+
+    basis_status = aim_wfn_set_basis_shells(result, basis);
+    if (basis_status != AIM_OK) {
+        aim_error_detail_set("native HF completed but could not retain its exact Gaussian shell archive (status %d)",
+                             (int)basis_status);
+        aim_wfn_destroy(result);
+        return NULL;
+    }
+
+    double electron_count = -(double)net_charge;
+    for (int32_t a = 0; a < n_atoms; ++a) electron_count += atomic_Z[a];
+    const int32_t resolved_mult = multiplicity > 0 ? multiplicity :
+                                  ((((int32_t)llround(electron_count)) & 1) ? 2 : 1);
+    (void)snprintf(result->model, sizeof(result->model), "%s", resolved_mult > 1 ? "ROHF" : "RHF");
+    if (scf_energy_out) *scf_energy_out = energy_ha;
+    return result;
+}
+
+aim_wfn *aim_wfn_from_geometry_shells_field(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *atomic_Z,
+    const double *atom_xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    const aim_wfn_basis_shells *basis,
+    const double electric_field_xyz[3],
+    double *scf_energy_out)
+{
+    return aim_wfn_from_geometry_shells_target_field(
+        ctx, n_atoms, atomic_Z, atom_xyz, net_charge, multiplicity,
+        AIM_SCF_TARGET_LOWEST, basis, electric_field_xyz, scf_energy_out);
+}
+
+aim_wfn *aim_wfn_from_geometry_shells_target(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *atomic_Z,
+    const double *atom_xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    aim_scf_state_target target,
+    const aim_wfn_basis_shells *basis,
+    double *scf_energy_out)
+{
+    return aim_wfn_from_geometry_shells_target_field(
+        ctx, n_atoms, atomic_Z, atom_xyz, net_charge, multiplicity,
+        target, basis, NULL, scf_energy_out);
+}
+
+aim_wfn *aim_wfn_from_geometry_shells(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *atomic_Z,
+    const double *atom_xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    const aim_wfn_basis_shells *basis,
+    double *scf_energy_out)
+{
+    return aim_wfn_from_geometry_shells_field(
+        ctx, n_atoms, atomic_Z, atom_xyz, net_charge, multiplicity, basis, NULL, scf_energy_out);
+}
+
 static int32_t aim_scf_copy_seed_basis(const aim_wfn *seed, int32_t n_closed, int32_t n_occ,
                                        const double *C_occ, aim_wfn **out)
 {
@@ -4124,9 +4253,18 @@ static aim_wfn *aim_wfn_run_scf_core(
     const int non_determinant_modes = seed && seed->n_xc_modes > 0 &&
         !(seed->xc_tier == AIM_XC_HF_EXCHANGE && seed->xc_is_det_exchange) &&
         !(seed->xc_tier == AIM_XC_NONE && seed->nelec <= 1.0 + 1e-6);
+    if (seed && seed->rdm_archive) {
+        (void)aim_error_detail_set("native RHF/ROHF refinement refuses an attached state/RDM archive because the reoptimized "
+                                   "determinant does not yet carry a freshly bound archive");
+        if (report) {
+            report->status = AIM_ERR_UNSUPPORTED;
+            snprintf(report->detail, sizeof(report->detail), "%s", aim_last_error_detail());
+        }
+        return NULL;
+    }
     if (!seed || multiplicity < 0 || seed->nao < 1 || seed->n_atoms < 1 || seed->n_no < 1 ||
         !seed->no_occ || !seed->no_C || !seed->ao_term_off || !seed->terms || seed->wfx_is_spinor ||
-        seed->mo_C_im || seed->n_edf > 0 || seed->no_exchange || non_determinant_modes || seed->rdm_archive ||
+        seed->mo_C_im || seed->n_edf > 0 || seed->no_exchange || non_determinant_modes ||
         seed->nuclear_vel || seed->em_has_vec_potential || seed->em_london_giao ||
         seed->em_has_gauge_origin || seed->has_ext_field_frame || seed->n_freq1 > 0 || seed->n_freq2 > 0 ||
         seed->em_n_pulse_modes > 0 || seed->em_time_au != 0.0 || seed->em_time_step_index != 0 ||

@@ -1383,6 +1383,7 @@ target_link_libraries(test_scf_hvp_dense_c PRIVATE aim_static)
 aim_apply_c_flags(test_scf_hvp_dense_c FALSE)
 add_test(NAME c_scf_hvp_dense COMMAND test_scf_hvp_dense_c)
 set_tests_properties(c_scf_hvp_dense PROPERTIES TIMEOUT 120)
+aim_add_c_test_pair(c_geometry_basis geometry_basis CASES hydrogen h2 methane c20-sto3g)
 aim_add_c_test_pair(c_state_checks state_checks CASES accessor rdm spectral scf scf_gauge scf_ties scf_input)
 set_tests_properties(c_state_checks_accessor c_state_checks_accessor_hosted PROPERTIES RESOURCE_LOCK state_checks_wfx)
 aim_add_c_test_pair(c_selector selector)
@@ -2674,7 +2675,8 @@ set(AIM_SLOW_TESTS c_warning_levels c_sym_state c_sym_cli c_bie_sector manual_se
     c_density_basins_tail_lih_631gs c_density_basins_tail_lih_def2tzvp
     c_basin_exact_planar_pitchfork_0.001 c_basin_exact_pitchfork_3e-5
     c_basin_exact_pitchfork_3e-6_x10)
-set(_aim_worker_tests c_warning_levels c_angular_bounds c_auto_scf c_nuclear_model c_external_charges c_basin_flow_reflections c_basin_flow_signed_permutations
+set(_aim_worker_tests c_warning_levels c_angular_bounds c_auto_scf c_geometry_basis_hydrogen c_geometry_basis_h2
+    c_geometry_basis_methane c_geometry_basis_c20-sto3g c_nuclear_model c_external_charges c_basin_flow_reflections c_basin_flow_signed_permutations
     c_basin_flow_source c_basin_flow_symmetry c_basins_h2o c_basins_h2p c_basins_he c_basins_li2 c_basins_lih
     c_basis c_batch_alloc c_conventions c_cps_regions_scale c_critical_points c_crystals
     c_ga44 c_gaussian_df c_h5_workflows c_hyperfine_layout c_integrals c_integrals_h2p c_integrals_provider_libcint
@@ -2735,7 +2737,7 @@ list(APPEND _aim_worker_tests c_sym_pairs)
 # comparisons and the aromaticity cases are long as well (their timeouts, set below, are 6 hours for the corpus and 12 hours
 # for c_observables_aromaticity).
 set(AIM_LONG_TESTS c_keith_bader_oviedo_corpus c_observables_aromaticity c_example_annulene_aromaticity
-    c_example_keith_bader_revisited c_basin_exact_no_maximum)
+    c_example_keith_bader_revisited c_basin_exact_no_maximum c_geometry_basis_c20-sto3g)
 # Experimental in 0.0.2: the periodic crystal route (B27, B18/B19). c_crystals ran more than 380 s (it was stopped at 6 min 22 s,
 # and did not finish in 12 min in an earlier run) and c_crystal_ias_grid more than 347 s
 # (not finished when it was stopped). The programs say why they are Skipped (aim_test_experimental_skipped).

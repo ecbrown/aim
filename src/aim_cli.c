@@ -1,7 +1,7 @@
 /*
  * aim_cli.c — Command-line, Rich Terminal / Notcurses, MCP JSON-RPC 2.0, & HTTP Property Server
  *
- * Implements: aim run, bundle, compute, inspect, graph, refine, grid, scene, convert, verify,
+ * Implements: aim run, scf, bundle, compute, inspect, graph, refine, grid, scene, convert, verify,
  *             drivers, selectors, integrals, energy, gasscf, mcp, serve
  * Formats:    .aimh5 / .h5, .wfx / .wfn, .json (AIM container v1), .xyz (0/1/2/N comment lines)
  *
@@ -422,6 +422,7 @@ static void print_usage(FILE *fp)
             "     [--diagnostic <noether_current|ehrenfest_force|ias_current_flux>] [--diagnostic-boundary <stationary|moving>]\n"
             "     [--legacy <bader-virial|oviedo-iqa|keith-response|all>]\n"
             "     [--bie off|on|auto] [--bie-partition auto|punctured_maxwell_ray|punctured_maxwell_field|topological_component_sum] [--ints 0|1|2] [--cpus N|--threads N|-j N] [-q|--quiet] [--json <summary.json>]\n"
+            "  %s scf <mol.xyz> --basis <sto-3g|cc-pvdz|aug-cc-pvdz|6-31g**|epr-ii|epr-iii> --wfx <out.wfx> [--charge Q] [--mult M] [--state-target lowest|full-group] [--field Fx,Fy,Fz] [--cpus N]\n"
             "  %s compute <seed.wfx|mol.xyz> [--driver internal] [--cpus N] [--graph-only] [--aimh5|--h5|--wfx|--json <out>]\n"
             "  %s inspect <path.aimh5|path.wfx|path.json|mol.xyz>\n"
             "  %s graph <path.aimh5|path.h5> [--df ...] [--df-* ...] [--cpus N]\n"
@@ -446,7 +447,7 @@ static void print_usage(FILE *fp)
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
-            AIM_CLI_NAME, AIM_CLI_NAME);
+            AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME);
     fprintf(fp, "  %s fci atom --Z Z --electrons N --basis NAME [--isotope A] [--nuclear-mass-me M] [--gas norb:min:max,...]\n"
                 "     [--spectrum-state STATE_ID [--response-frequency AU]]\n"
                 "     Field-free spin-free LS multiplets in full spherical shells; point nucleus, clamped by default.\n",
@@ -5703,6 +5704,127 @@ static int cmd_nmr_j(int argc, char **argv)
     return (rc == AIM_OK) ? 0 : 1;
 }
 
+static int cmd_scf(int argc, char **argv)
+{
+    for (int i = 2; i < argc; ++i)
+        if (cli_reject_iqa_flag(argv[i])) return 2;
+    if (argc < 4 || !ends_with_ci(argv[2], ".xyz")) {
+        fprintf(stderr, "ERROR: usage: %s scf <mol.xyz> --basis <name> --wfx <out.wfx> [--charge Q] [--mult M] [--state-target lowest|full-group] [--field Fx,Fy,Fz] [--cpus N]\n",
+                AIM_CLI_NAME);
+        return 2;
+    }
+    const char *basis_name = NULL, *wfx_path = NULL;
+    int32_t charge = 0, multiplicity = 0, cpus = 0;
+    int has_charge = 0, has_multiplicity = 0, explicit_threads = 0;
+    aim_scf_state_target state_target = AIM_SCF_TARGET_LOWEST;
+    double electric_field[3] = {0.0, 0.0, 0.0};
+    int has_electric_field = 0;
+    aim_cli_env_caps caps;
+    aim_cli_probe_env(&caps);
+    cpus = caps.default_cpus;
+
+    for (int i = 3; i < argc; ++i) {
+        if (strcmp(argv[i], "--basis") == 0 && i + 1 < argc) {
+            basis_name = argv[++i];
+        } else if ((strcmp(argv[i], "--wfx") == 0 || strcmp(argv[i], "--out") == 0) && i + 1 < argc) {
+            wfx_path = argv[++i];
+        } else if (strcmp(argv[i], "--charge") == 0 && i + 1 < argc) {
+            if (!cli_parse_int_range(argv[++i], -32, 32, &charge)) return 2;
+            has_charge = 1;
+        } else if (strcmp(argv[i], "--mult") == 0 && i + 1 < argc) {
+            if (!cli_parse_int_range(argv[++i], 1, 16, &multiplicity)) return 2;
+            has_multiplicity = 1;
+        } else if (strcmp(argv[i], "--state-target") == 0 && i + 1 < argc) {
+            const char *target = argv[++i];
+            if (strcmp(target, "lowest") == 0) state_target = AIM_SCF_TARGET_LOWEST;
+            else if (strcmp(target, "full-group") == 0) state_target = AIM_SCF_TARGET_FULL_GROUP;
+            else {
+                fprintf(stderr, "ERROR: --state-target must be lowest or full-group\n");
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--field") == 0 && i + 1 < argc) {
+            if (!cli_parse_vector(argv[++i], electric_field)) return 2;
+            has_electric_field = 1;
+        } else if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "--threads") == 0 || strcmp(argv[i], "-j") == 0) &&
+                   i + 1 < argc) {
+            if (!cli_parse_count(argv[++i], &cpus)) return 2;
+            explicit_threads = 1;
+        } else if (strcmp(argv[i], "-q") == 0 || strcmp(argv[i], "--quiet") == 0) {
+            /* This SCF-only command has no AIM integration phase or cost notice. */
+        } else {
+            fprintf(stderr, "ERROR: unknown or incomplete scf option %s\n", argv[i]);
+            return 2;
+        }
+    }
+    if (!basis_name || !*basis_name || !wfx_path || !*wfx_path) {
+        fprintf(stderr, "ERROR: scf requires --basis and --wfx\n");
+        return 2;
+    }
+    if (!ends_with_ci(wfx_path, ".wfx") || !cli_reserve_file(wfx_path)) {
+        fprintf(stderr, "ERROR: --wfx must name a new .wfx output path\n");
+        return 1;
+    }
+
+    aim_xyz_geometry geometry = {0};
+    int32_t rc = aim_xyz_parse_file(argv[2], 0, &geometry);
+    if (rc != AIM_OK) {
+        (void)remove(wfx_path);
+        fprintf(stderr, "ERROR: failed to parse geometry %s (rc=%d)\n", argv[2], (int)rc);
+        cli_print_error_detail();
+        return 1;
+    }
+    const int32_t net_charge = has_charge ? charge : geometry.net_charge;
+    const int32_t spin = has_multiplicity ? multiplicity : geometry.multiplicity;
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, explicit_threads ? cpus : 0);
+    if (!ctx) {
+        aim_xyz_geometry_free(&geometry);
+        (void)remove(wfx_path);
+        fprintf(stderr, "ERROR: could not create the native HF execution context\n");
+        return 1;
+    }
+    double energy_ha = 0.0;
+    aim_wfn *wfn = aim_wfn_from_geometry_basis_target_field(
+        ctx, geometry.n_atoms, geometry.atomic_Z, geometry.atom_xyz_bohr,
+        net_charge, spin, state_target, basis_name,
+        has_electric_field ? electric_field : NULL, &energy_ha);
+    aim_xyz_geometry_free(&geometry);
+    if (!wfn) {
+        aim_ctx_destroy(ctx);
+        (void)remove(wfx_path);
+        fprintf(stderr, "ERROR: native HF failed for basis %s: ", basis_name);
+        cli_print_error_detail();
+        return 1;
+    }
+    rc = aim_wfn_write_wfx3(wfn, wfx_path);
+    if (rc != AIM_OK) {
+        (void)remove(wfx_path);
+        fprintf(stderr, "ERROR: could not write %s (rc=%d)\n", wfx_path, (int)rc);
+        cli_print_error_detail();
+        aim_wfn_destroy(wfn);
+        aim_ctx_destroy(ctx);
+        return 1;
+    }
+    aim_wfn_basis_shells basis;
+    int32_t n_shells = -1, n_primitives = -1;
+    if (aim_wfn_get_basis_shells(wfn, &basis) == AIM_OK) {
+        n_shells = basis.n_shells;
+        n_primitives = basis.n_primitives;
+    }
+    const double nelec = aim_wfn_nelec(wfn);
+    const int32_t resolved_multiplicity = spin > 0 ? spin : (((int32_t)llround(nelec) & 1) ? 2 : 1);
+    printf("SCF %s -> %s (basis=%s state-target=%s model=%s charge=%d multiplicity=%d field=(%.8g,%.8g,%.8g) Ha/bohr electrons=%.0f shells=%d primitives=%d E=%.12f Ha)\n",
+           argv[2], wfx_path, basis_name,
+           state_target == AIM_SCF_TARGET_FULL_GROUP ? "full-group" : "lowest",
+           resolved_multiplicity > 1 ? "ROHF" : "RHF",
+           (int)net_charge, (int)resolved_multiplicity,
+           electric_field[0], electric_field[1], electric_field[2],
+           nelec, (int)n_shells, (int)n_primitives, energy_ha);
+    if (aim_wfn_scf_flag(wfn)[0]) fprintf(stderr, "SCF_STATE %s\n", aim_wfn_scf_flag(wfn));
+    aim_wfn_destroy(wfn);
+    aim_ctx_destroy(ctx);
+    return 0;
+}
+
 static int cmd_compute(int argc, char **argv)
 {
     if (argc < 3) {
@@ -8423,6 +8545,7 @@ int main(int argc, char **argv)
     }
 
     if (strcmp(argv[1], "run") == 0) return cmd_run(argc, argv);
+    if (strcmp(argv[1], "scf") == 0) return cmd_scf(argc, argv);
     if (strcmp(argv[1], "bundle") == 0) return cmd_bundle(argc, argv);
     if (strcmp(argv[1], "convert") == 0) return cmd_convert(argc, argv);
     if (strcmp(argv[1], "verify") == 0) return cmd_verify(argc, argv);

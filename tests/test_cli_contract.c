@@ -158,7 +158,8 @@ static const char *const RUN_SUMMARY_KEYS[] = {
 int main(void)
 {
     const char *aim_bin = AIM_CLI_BIN_PATH;
-    char dir[512], seed[PATH_CAP], container[PATH_CAP], summary[PATH_CAP], missing[PATH_CAP], cmd[8192], out[65536];
+    char dir[512], seed[PATH_CAP], container[PATH_CAP], summary[PATH_CAP], missing[PATH_CAP];
+    char xyz[PATH_CAP], scf_wfx[PATH_CAP], cmd[8192], out[65536];
     const int pid = (int)getpid();
     fmt(dir, sizeof(dir), "%s/cli_contract_%d", AIM_BINARY_DIR, pid);
     if (mkdir(dir, 0777) != 0) {
@@ -169,6 +170,8 @@ int main(void)
     fmt(container, sizeof(container), "%s/h.aimh5", dir);
     fmt(summary, sizeof(summary), "%s/h.json", dir);
     fmt(missing, sizeof(missing), "%s/absent.wfx", dir);
+    fmt(xyz, sizeof(xyz), "%s/h2.xyz", dir);
+    fmt(scf_wfx, sizeof(scf_wfx), "%s/h2_cc-pvdz.wfx", dir);
     CHECK(write_text(seed, H_ATOM_WFX), "write the seed wavefunction");
 
     /* ---- exit status: 0 success, 2 usage ---- */
@@ -187,7 +190,7 @@ int main(void)
 
     /* ---- --iqa and its relatives: exit 2, "use --bie", before any work, in every subcommand ---- */
     static const char *const old_flags[] = {"--iqa on", "--iqa=on", "--no-iqa", "--iqa-curvature"};
-    static const char *const commands[] = {"run", "compute", "refine", "grid", "graph", "verify", "energy", "scene"};
+    static const char *const commands[] = {"run", "scf", "compute", "refine", "grid", "graph", "verify", "energy", "scene"};
     for (size_t c = 0; c < sizeof(commands) / sizeof(commands[0]); ++c) {
         for (size_t f = 0; f < sizeof(old_flags) / sizeof(old_flags[0]); ++f) {
             char msg[160];
@@ -205,6 +208,21 @@ int main(void)
     fmt(cmd, sizeof(cmd), "\"%s\" run \"%s\" --bie off 2>&1", aim_bin, missing);
     (void)run_capture(cmd, out, sizeof(out));
     CHECK(strstr(out, "use --bie") == NULL, "--bie is not refused");
+
+    /* A named-basis scalar SCF writes a lossless contracted-basis archive in WFX. */
+    static const char H2_XYZ[] = "2\nunits=bohr\nH 0 0 -0.7\nH 0 0 0.7\n";
+    CHECK(write_text(xyz, H2_XYZ), "write H2 geometry for the named-basis SCF CLI");
+    fmt(cmd, sizeof(cmd), "\"%s\" scf \"%s\" --basis cc-pvdz --charge 0 --mult 1 --state-target full-group --wfx \"%s\" --cpus 1 2>&1",
+        aim_bin, xyz, scf_wfx);
+    int scf_rc = run_capture(cmd, out, sizeof(out));
+    CHECK(scf_rc == 0 && exists(scf_wfx) && strstr(out, "basis=cc-pvdz") &&
+          strstr(out, "state-target=full-group") && strstr(out, "E="),
+          "aim scf solves the named-basis full-group H2 target and reports its native energy");
+    char *scf_text = read_text(scf_wfx);
+    CHECK(scf_text && strstr(scf_text, "<Model>\n RHF\n</Model>") &&
+          strstr(scf_text, "<AIM Basis Shell Record Count>"),
+          "aim scf exports determinant model and the exact contracted shell archive");
+    free(scf_text);
 
     if (aim_has_hdf5()) {
         /* ---- exit status 1: the command ran and failed ---- */
@@ -255,6 +273,8 @@ int main(void)
     (void)remove(container);
     (void)remove(summary);
     (void)remove(seed);
+    (void)remove(scf_wfx);
+    (void)remove(xyz);
     (void)rmdir(dir);
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
