@@ -2259,7 +2259,9 @@ static int32_t aim_wfx_parse_state_records(const char *body, const char *end, ai
         state.ensemble_label = present ? ensemble_label : NULL;
         if (!aim_wfx_single_text(begin, close, "AIM State Data Status", 0, data_status, sizeof(data_status), &present)) return AIM_ERR_PARSE;
         state.data_status = present ? data_status : NULL;
-        if (state.has_native_root && state.root_resolved && (!state.symmetry || !state.symmetry[0])) return AIM_ERR_PARSE;
+        /* Native-root resolution records the source ordinal and its index base. A solver can resolve that identity
+         * without assigning a spatial irrep; symmetry remains optional metadata and is required separately by the
+         * native-root selector API when that selection mode is used. */
         int32_t status = aim_rdm_archive_add_state(archive, &state);
         if (status != AIM_OK) return status == AIM_ERR_NOMEM ? status : AIM_ERR_PARSE;
         scan = close + sizeof(record_close) - 1u;

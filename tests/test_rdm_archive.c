@@ -82,7 +82,7 @@ static int str_is(const char *s, const char *want)
     } while (0)
 
 /* A one-atom helium WFX with a one-state RDM catalog: state 42 with a primary-orbital link (the file of c_mcp_run). */
-static int write_archive_wfx(const char *path)
+static int write_archive_wfx(const char *path, int include_symmetry)
 {
     const double coefficient = pow(1.0 / 3.14159265358979323846, 0.75);
     char text[10000];
@@ -105,7 +105,7 @@ static int write_archive_wfx(const char *path)
         "<AIM RDM State Catalog>\n<AIM State Identity Record>\n<AIM State ID>\n 42\n</AIM State ID>\n"
         "<AIM Has Native Root>\n 1\n</AIM Has Native Root>\n<AIM Native Root>\n 0\n</AIM Native Root>\n"
         "<AIM Native Root Index Base>\n 0\n</AIM Native Root Index Base>\n"
-        "<AIM Native Root Resolved>\n 1\n</AIM Native Root Resolved>\n<AIM State Symmetry>\n A1\n</AIM State Symmetry>\n"
+        "<AIM Native Root Resolved>\n 1\n</AIM Native Root Resolved>\n%s"
         "<AIM State Spin Sector>\n closed_shell\n</AIM State Spin Sector>\n"
         "<AIM Has State Multiplicity>\n 1\n</AIM Has State Multiplicity>\n<AIM State Multiplicity>\n 1\n</AIM State Multiplicity>\n"
         "<AIM Has State Spin Projection>\n 1\n</AIM Has State Spin Projection>\n<AIM State Spin Projection>\n 0.0\n</AIM State Spin Projection>\n"
@@ -120,7 +120,7 @@ static int write_archive_wfx(const char *path)
         "<AIM WFX State Ordinal>\n 1\n</AIM WFX State Ordinal>\n<AIM Density Kind>\n PRIMARY_ORBITALS\n</AIM Density Kind>\n"
         "<AIM RDM Storage>\n PRIMARY_ORBITALS\n</AIM RDM Storage>\n</AIM RDM Block Link>\n"
         "</AIM State Identity Record>\n</AIM RDM State Catalog>\n<End of WFX File>\n",
-        coefficient, coefficient);
+        include_symmetry ? "<AIM State Symmetry>\n A1\n</AIM State Symmetry>\n" : "", coefficient, coefficient);
     if (n < 0 || (size_t)n >= sizeof(text)) return 0;
     FILE *fp = fopen(path, "wb");
     if (!fp) return 0;
@@ -419,7 +419,7 @@ static int check_archive_accessors(void)
         char path[512];
         aim_rdm_archive *l = NULL, *copy = NULL;
         snprintf(path, sizeof(path), "%s/rdm_archive_load_%d.wfx", AIM_BINARY_DIR, AIM_TEST_PID());
-        CHECKA(write_archive_wfx(path), "write the one-state WFX");
+        CHECKA(write_archive_wfx(path, 1), "write the one-state WFX");
         CHECKA(aim_rdm_archive_load(path, &l) == AIM_OK && l != NULL && aim_rdm_archive_state_count(l) == 1u &&
                aim_rdm_archive_record_count(l) == 0u && aim_rdm_archive_wfx_link_count(l) == 1u &&
                aim_rdm_archive_state_info(l, 0u, &st) == AIM_OK && st.state_id == 42 && st.selected && st.solved && st.converged &&
@@ -459,6 +459,16 @@ static int check_archive_accessors(void)
                    "a wavefunction built in memory has no archive to copy");
             aim_wfn_destroy(plain);
         }
+        remove(path);
+        snprintf(path, sizeof(path), "%s/rdm_archive_load_unknown_symmetry_%d.wfx", AIM_BINARY_DIR, AIM_TEST_PID());
+        CHECKA(write_archive_wfx(path, 0), "write a resolved native root without a spatial symmetry label");
+        w = aim_wfn_load_wfx(path, &wst);
+        CHECKA(w != NULL && wst == AIM_OK && aim_wfn_rdm_archive_copy(w, &copy) == AIM_OK && copy != NULL &&
+               aim_rdm_archive_state_info(copy, 0u, &st) == AIM_OK && st.has_native_root && st.root_resolved &&
+               st.native_root == 0 && st.symmetry == NULL,
+               "load a resolved native root when the solver did not assign a spatial symmetry label");
+        aim_wfn_destroy(w);
+        aim_rdm_archive_destroy(copy);
         remove(path);
     }
     return 1;
