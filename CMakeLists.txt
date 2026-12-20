@@ -856,6 +856,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_gasscf.c"
   "src/aim_gasscf_multiroot.c"
   "src/aim_gasscf_ensemble.c"
+  "src/aim_gasscf_export.c"
   "src/aim_atomic_spectrum.c"
   "src/aim_gasscf_sym.c"
   "src/aim_gasscf_spin_projector.c"
@@ -1916,6 +1917,12 @@ target_link_libraries(test_gasscf_multiroot_c PRIVATE aim_static)
 target_include_directories(test_gasscf_multiroot_c PRIVATE src)
 aim_apply_c_flags(test_gasscf_multiroot_c FALSE)
 add_test(NAME c_gasscf_multiroot COMMAND test_gasscf_multiroot_c)
+
+add_executable(test_gasscf_export_c tests/test_gasscf_export.c)
+target_link_libraries(test_gasscf_export_c PRIVATE aim_static)
+target_include_directories(test_gasscf_export_c PRIVATE src)
+aim_apply_c_flags(test_gasscf_export_c FALSE)
+add_test(NAME c_gasscf_export COMMAND test_gasscf_export_c)
 
 add_executable(test_gasscf_ci_manifold_c tests/test_gasscf_ci_manifold.c)
 target_link_libraries(test_gasscf_ci_manifold_c PRIVATE aim_static)
