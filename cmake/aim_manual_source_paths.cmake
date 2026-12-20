@@ -5,7 +5,7 @@ function(aim_manual_source_paths output root)
   file(GLOB_RECURSE paths LIST_DIRECTORIES FALSE RELATIVE "${root}" ${ARGN}
        "${root}/src/*.c" "${root}/src/*.h" "${root}/include/*.h"
        "${root}/manual/*.c" "${root}/manual/*.h" "${root}/manual/*.adoc"
-       "${root}/manual/*.lua" "${root}/manual/*.tex" "${root}/manual/*.css"
+       "${root}/manual/*.lua" "${root}/manual/*.tex" "${root}/manual/*.svg" "${root}/manual/*.css"
        "${root}/schemas/*.json" "${root}/cmake/*.cmake"
        "${root}/tests/*.c" "${root}/tests/*.h" "${root}/tests/cmake/*.cmake"
        "${root}/tests/data/*" "${root}/examples/*.c" "${root}/examples/*.h")

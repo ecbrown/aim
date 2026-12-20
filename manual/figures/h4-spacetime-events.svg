@@ -1,0 +1,157 @@
+<!--
+  Copyright (C) 2026 Eric C. Brown
+  SPDX-License-Identifier: MIT
+
+  Adapted event and critical-point data from the QTAIM H4 scene below under
+  CC BY 4.0. The file is a 2D symmetry-expanded schematic. Gradient paths
+  are unavailable in the source scene.
+  Scene SHA-256: 9b8848065277174b5f567b1e8d6dccc6170b35fe95c2e4c5d8867dd41f7f927a
+  AIM anchor source: tests/test_h4_coulomb_explosion.c at 8275d5cb0a6044b3174a0de8b3fd50624b67b940
+  AIM anchor source SHA-256: 54a35c9c2e461d6f2202b1bf183a6cec614017e02ae474900aee8ef3a67374ae
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="690" viewBox="0 0 1500 690" role="img" aria-labelledby="title desc">
+  <title id="title">H4 three plus Coulomb-explosion spatial graphs and spacetime events</title>
+  <desc id="desc">Three schematic tetrahedral graph snapshots at t zero, 93.096, and 166.293 atomic units. Spatial critical-point counts and four-dimensional event rank and signature are shown separately. Interpolated positions and untraced graph connectors are explicitly marked.</desc>
+  <metadata>
+    Source scene: https://ericcbrown.com/QTAIM/h4-explode/scene-tetra.json
+    Source scene SHA-256: 9b8848065277174b5f567b1e8d6dccc6170b35fe95c2e4c5d8867dd41f7f927a
+    Source content licence: CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+    Changes: selected three event orbits, symmetry-expanded schematic node placement, translated labels, and explicit interpolation/provenance notes.
+    AIM reference: 8275d5cb0a6044b3174a0de8b3fd50624b67b940, tests/test_h4_coulomb_explosion.c
+    The exact source scene bytes are content-addressed. The historical QTAIM commit f8eb7db does not contain this file hash.
+  </metadata>
+  <defs>
+    <style>
+      .bg { fill: #f4f2ec; }
+      .card { fill: #fffefa; stroke: #c9d0cc; stroke-width: 1.5; }
+      .head { fill: #183943; font: 700 26px sans-serif; }
+      .sub { fill: #3d555a; font: 16px sans-serif; }
+      .panelhead { fill: #183943; font: 700 21px sans-serif; }
+      .body { fill: #263e42; font: 16px sans-serif; }
+      .small { fill: #53676a; font: 13px sans-serif; }
+      .tiny { fill: #53676a; font: 12px sans-serif; }
+      .count { fill: #183943; font: 700 17px sans-serif; }
+      .event { fill: #8f352b; font: 700 18px sans-serif; }
+      .guide { fill: none; stroke: #839294; stroke-width: 2; stroke-dasharray: 6 6; }
+      .edge { fill: none; stroke: #425b5c; stroke-width: 2.1; stroke-dasharray: 7 5; }
+      .lightedge { fill: none; stroke: #aab6b5; stroke-width: 1.5; stroke-dasharray: 4 5; }
+      .attractor { fill: #276b86; stroke: #fffefa; stroke-width: 2; }
+      .bond { fill: #df8a28; stroke: #784a12; stroke-width: 1.4; }
+      .ring { fill: #55a878; stroke: #22563b; stroke-width: 1.3; }
+      .cage { fill: #183943; stroke: #fffefa; stroke-width: 1.8; }
+      .badge { fill: #f6e9e4; stroke: #c88e80; stroke-width: 1.2; }
+      .legend { fill: #fffefa; stroke: #c9d0cc; stroke-width: 1; }
+    </style>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="4" refY="4" orient="auto">
+      <path d="M0,0 L8,4 L0,8 z" fill="#839294"/>
+    </marker>
+  </defs>
+  <rect class="bg" width="1500" height="690"/>
+  <text class="head" x="32" y="40">H₄³⁺ Coulomb-explosion anchor</text>
+  <text class="sub" x="32" y="68">Spatial critical-point graphs and four-dimensional event inertia are different labels</text>
+  <text class="tiny" x="1465" y="40" text-anchor="end">scene SHA-256 9b884806…f7f927a</text>
+
+  <!-- t = 0 -->
+  <g transform="translate(24,92)">
+    <rect class="card" width="470" height="505" rx="12"/>
+    <text class="panelhead" x="20" y="34">t = 0 au · centre event</text>
+    <text class="count" x="20" y="61">3D: (n,b,r,c) = (1,0,0,0)</text>
+    <g transform="translate(235,190)">
+      <path class="guide" d="M0,0 L0,-80 M0,0 L-78,42 M0,0 L78,42 M0,0 L0,93"/>
+      <circle class="attractor" cx="0" cy="0" r="12"/>
+      <text class="small" x="15" y="-8">centre attractor</text>
+      <text class="tiny" x="15" y="12">3D type (3,−3)</text>
+      <text class="tiny" x="0" y="122" text-anchor="middle">four Td nuclear rays shown as guides</text>
+    </g>
+    <rect class="badge" x="20" y="340" width="430" height="125" rx="8"/>
+    <text class="event" x="38" y="372">4D event: rank₄ = 4, signature₄ = −4</text>
+    <text class="body" x="38" y="402">Inertia: 0 positive, 4 negative</text>
+    <text class="small" x="38" y="428">Finite smooth 4×4 Hessian; eigenvalues include</text>
+    <text class="small" x="38" y="449">−7.1090, −7.1090, −7.1090, −0.0094506.</text>
+    <text class="small" x="20" y="488">No other spatial critical points at this frame.</text>
+  </g>
+
+  <!-- t = 93.096 -->
+  <g transform="translate(515,92)">
+    <rect class="card" width="470" height="505" rx="12"/>
+    <text class="panelhead" x="20" y="34">t = 93.0960876 au · vertex event</text>
+    <text class="count" x="20" y="61">3D: (n,b,r,c) = (5,4,0,0)</text>
+    <g transform="translate(235,190)">
+      <!-- A symmetry-expanded star. Dashed connectors are a graph guide, not traced paths. -->
+      <path class="edge" d="M0,0 L0,-79 M0,0 L-78,40 M0,0 L78,40 M0,0 L0,92"/>
+      <circle class="bond" cx="0" cy="-11" r="5.5"/>
+      <circle class="bond" cx="-12" cy="6" r="5.5"/>
+      <circle class="bond" cx="12" cy="6" r="5.5"/>
+      <circle class="bond" cx="0" cy="14" r="5.5"/>
+      <circle class="attractor" cx="0" cy="-79" r="9"/>
+      <circle class="attractor" cx="-78" cy="40" r="9"/>
+      <circle class="attractor" cx="78" cy="40" r="9"/>
+      <circle class="attractor" cx="0" cy="92" r="9"/>
+      <circle class="attractor" cx="0" cy="0" r="11"/>
+      <text class="tiny" x="103" y="-62">4 vertex maxima</text>
+      <text class="tiny" x="103" y="-43">(3,−3), one orbit</text>
+      <text class="tiny" x="103" y="-21">centre NNA (3,−3)</text>
+      <text class="tiny" x="103" y="1">4 bond CPs (3,−1)</text>
+    </g>
+    <text class="small" x="20" y="315">vertex event radius z = 3.040951 bohr (source)</text>
+    <text class="small" x="20" y="337">bond-CP radius ≈ 0.421585 bohr (linear interpolation)</text>
+    <rect class="badge" x="20" y="355" width="430" height="110" rx="8"/>
+    <text class="event" x="38" y="385">4D event orbit: rank₄ = 4, signature₄ = −2</text>
+    <text class="body" x="38" y="414">Inertia: 1 positive, 3 negative</text>
+    <text class="small" x="38" y="441">Transverse cusp limits: −∞, −∞; finite z/t</text>
+    <text class="small" x="38" y="458">eigenvalues: −0.4229245, +1.5379×10⁻⁵.</text>
+    <text class="tiny" x="20" y="489">Four symmetry-related spacetime events in this orbit.</text>
+  </g>
+
+  <!-- t = 166.293 -->
+  <g transform="translate(1006,92)">
+    <rect class="card" width="470" height="505" rx="12"/>
+    <text class="panelhead" x="20" y="34">t = 166.292973 au · vertex event</text>
+    <text class="count" x="20" y="61">3D: (n,b,r,c) = (4,6,4,1)</text>
+    <g transform="translate(125,190)">
+      <!-- Orthographic projection of a tetrahedron; edge and face CPs are symmetry-expanded representatives. -->
+      <path class="edge" d="M-25,56 L74,-56 M-25,56 L-74,-56 M-25,56 L25,56
+                             M74,-56 L-74,-56 M74,-56 L25,56 M-74,-56 L25,56"/>
+      <!-- six edge critical points -->
+      <circle class="bond" cx="24.5" cy="0" r="5.5"/>
+      <circle class="bond" cx="-49.5" cy="0" r="5.5"/>
+      <circle class="bond" cx="0" cy="56" r="5.5"/>
+      <circle class="bond" cx="0" cy="-56" r="5.5"/>
+      <circle class="bond" cx="49.5" cy="0" r="5.5"/>
+      <circle class="bond" cx="-24.5" cy="0" r="5.5"/>
+      <!-- four face ring points -->
+      <path class="ring" d="M-8,-26 l7,7 -7,7 -7,-7 z M25,12 l7,7 -7,7 -7,-7 z
+                            M-25,12 l7,7 -7,7 -7,-7 z M8,-26 l7,7 -7,7 -7,-7 z"/>
+      <!-- centre cage and four vertex attractors -->
+      <rect class="cage" x="-7" y="-7" width="14" height="14" rx="1"/>
+      <circle class="attractor" cx="-25" cy="56" r="9"/>
+      <circle class="attractor" cx="74" cy="-56" r="9"/>
+      <circle class="attractor" cx="-74" cy="-56" r="9"/>
+      <circle class="attractor" cx="25" cy="56" r="9"/>
+      <text class="tiny" x="215" y="-62">4 vertex maxima</text>
+      <text class="tiny" x="215" y="-43">(3,−3)</text>
+      <text class="tiny" x="215" y="-21">6 edge BCPs (3,−1)</text>
+      <text class="tiny" x="215" y="1">4 face RCPs (3,+1)</text>
+      <text class="tiny" x="215" y="23">centre cage (3,+3)</text>
+    </g>
+    <text class="small" x="20" y="315">vertex z = 5.546394 bohr (source)</text>
+    <text class="small" x="20" y="337">edge / face radii ≈ 2.152167 / 0.823863 bohr (interpolated)</text>
+    <rect class="badge" x="20" y="355" width="430" height="110" rx="8"/>
+    <text class="event" x="38" y="385">4D event orbit: rank₄ = 4, signature₄ = −4</text>
+    <text class="body" x="38" y="414">Inertia: 0 positive, 4 negative</text>
+    <text class="small" x="38" y="441">Transverse cusp limits: −∞, −∞; finite z/t</text>
+    <text class="small" x="38" y="458">eigenvalues: −0.2665003, −3.5402×10⁻⁶.</text>
+    <text class="tiny" x="20" y="489">Four symmetry-related spacetime events in this orbit.</text>
+  </g>
+
+  <g transform="translate(30,620)">
+    <circle class="attractor" cx="9" cy="0" r="7"/><text class="small" x="22" y="5">3D attractor</text>
+    <circle class="bond" cx="147" cy="0" r="5.5"/><text class="small" x="160" y="5">bond CP</text>
+    <path class="ring" d="M279,-7 l7,7 -7,7 -7,-7 z"/><text class="small" x="294" y="5">ring CP</text>
+    <rect class="cage" x="410" y="-7" width="14" height="14"/><text class="small" x="433" y="5">cage CP</text>
+    <path class="edge" d="M540,0 h55"/><text class="small" x="605" y="5">symmetry-derived schematic connector</text>
+    <rect class="badge" x="930" y="-15" width="500" height="34" rx="7"/>
+    <text class="small" x="945" y="7">3D CP type/count ≠ 4D Hessian rank/signature</text>
+  </g>
+  <text class="tiny" x="30" y="665">Gradient paths are unavailable in the source scene. Proton positions are ray-smeared in the Born–Huang density. Intermediate radii are linear interpolations of sampled timeline frames.</text>
+</svg>

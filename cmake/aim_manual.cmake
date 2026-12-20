@@ -305,6 +305,22 @@ if(AIM_RSVG_CONVERT)
   set(_test_graph_attribute "figures/h2o-test-graph.pdf")
   set(_test_graph_attribute_option --attribute "aim-test-graph=${_test_graph_attribute}")
 endif()
+if(AIM_RSVG_CONVERT)
+  set(_h4_event_graph_source "${_manual}/figures/h4-spacetime-events.svg")
+  set(_h4_event_graph_svg "${_figures}/h4-spacetime-events.svg")
+  set(_h4_event_graph_pdf "${_figures}/h4-spacetime-events.pdf")
+  add_custom_command(
+    OUTPUT "${_h4_event_graph_svg}" "${_h4_event_graph_pdf}"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_h4_event_graph_source}" "${_h4_event_graph_svg}"
+    COMMAND "${AIM_RSVG_CONVERT}" -f pdf -o "${_h4_event_graph_pdf}" "${_h4_event_graph_svg}"
+    DEPENDS "${_h4_event_graph_source}" "${AIM_RSVG_CONVERT}"
+    COMMENT "Staging the source-bound H4 spatial and spacetime event graph"
+    VERBATIM)
+  list(APPEND _figure_svgs "${_h4_event_graph_svg}")
+  list(APPEND _figure_pdfs "${_h4_event_graph_pdf}")
+  list(APPEND _test_graph_dependencies "${_h4_event_graph_svg}" "${_h4_event_graph_pdf}")
+  set(_h4_event_graph_attribute_option --attribute "aim-h4-spacetime-graph=figures/h4-spacetime-events.pdf")
+endif()
 if(AIM_HDF5_FOUND AND AIM_RSVG_CONVERT)
   set(_quickstart_svg "${_figures}/h2o-quickstart.svg")
   set(_quickstart_pdf "${_figures}/h2o-quickstart.pdf")
@@ -330,7 +346,8 @@ add_custom_command(
           --attribute "aim-series-table=${_series_table}"
           --attribute "aim-qc-appendices=${_qc_appendices}"
           --attribute "aim-cli-parameters=${_cli_params}"
-          ${_intro_graph_attribute_option} ${_test_graph_attribute_option} ${_quickstart_attribute}
+          ${_intro_graph_attribute_option} ${_test_graph_attribute_option} ${_h4_event_graph_attribute_option}
+          ${_quickstart_attribute}
           --out-file "${_docbook}.unchecked" "${_manual}/index.adoc"
   COMMAND "$<TARGET_FILE:aim_check_equations>" "${_docbook}.unchecked"
           ${_manual_sources}
