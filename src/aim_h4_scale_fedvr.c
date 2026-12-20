@@ -1196,7 +1196,7 @@ int32_t aim_h4_scale_initial_gaussian(const aim_h4_scale_operator *op, double a0
     if (!op || !channel_re || !channel_im || !state_re || !state_im || !(a0 > 0.0) ||
         !(sigma > 0.0) || !isfinite(a0) || !isfinite(sigma) ||
         !finite_array(channel_re, op->n_channel) || !finite_array(channel_im, op->n_channel)) return AIM_ERR_ARG;
-    const size_t nc = op->n_channel, ns = op->mesh->n_dof;
+    const size_t nc = op->n_channel;
     for (size_t e = 0; e < op->mesh->n_elements; ++e) {
         const size_t p = (size_t)op->mesh->orders[e];
         const double left = op->mesh->edges[e], right = op->mesh->edges[e + 1u];
