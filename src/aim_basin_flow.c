@@ -5259,10 +5259,10 @@ static void aim_flow_prepare_superbasin_launch(
  * completed: they do not see a part of the angular domain that no node of either rule samples, so a flow can claim every basin
  * to within its tolerance and miss 6e-5 electrons (lithium hydride with a maximum in its tail: the basin of the hydrogen, at the
  * default tolerance, claimed 5e-7 and lacked 5.3e-5). The deficit of the sum is a measurement that the estimates do not make.
- * When a loader knows the integral of the density (norm_known), a sum that misses it by more than the reported errors, the
+ * When the wavefunction has a known integral of the density (norm_known), a sum that misses it by more than the reported errors, the
  * tolerance, and the density below the cutoff (about 1e4 electrons for each unit of it, a molecule of a few hundred bohr^3 of
  * tail) cannot be right whatever the estimates say, and no basin may be reported converged: the deficit cannot be given to one.
- * A wavefunction that no loader checked (raw primitives, a cartoon, a native SCF), one with core densities, and a source have no
+ * A wavefunction with no checked overlap norm (raw primitives, a cartoon), one with core densities, and a source have no
  * integral to close to. Returns 1 when the closure fails. */
 static int aim_flow_closure_fails(const aim_wfn *wfn, const aim_basin_flow_result *basins, int32_t n,
                                   const aim_basin_flow_options *options, double sum_N)
@@ -5347,6 +5347,8 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
     }
     aim_basin_flow_options options = {1e-12, 2e-8, 5e-5, 1024, default_radial_panels};
     int32_t step_tol_set = 0;
+    int32_t angular_cap_explicit = 0;
+    int32_t ctx_angular_cap_explicit = 0;
     if (flow_options) {
         if (flow_options->density_cutoff > 0.0) options.density_cutoff = flow_options->density_cutoff;
         if (flow_options->flow_step_tolerance > 0.0) {
@@ -5354,7 +5356,10 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
             step_tol_set = 1;
         }
         if (flow_options->population_tolerance > 0.0) options.population_tolerance = flow_options->population_tolerance;
-        if (flow_options->max_angular_patches > 0) options.max_angular_patches = flow_options->max_angular_patches;
+        if (flow_options->max_angular_patches > 0) {
+            options.max_angular_patches = flow_options->max_angular_patches;
+            angular_cap_explicit = 1;
+        }
         if (flow_options->max_radial_panels > 0) options.max_radial_panels = flow_options->max_radial_panels;
     }
     if (ctx && aim_ctx_param_is_set_key(ctx, "basin.density_cutoff")) {
@@ -5369,6 +5374,8 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
     }
     if (ctx && aim_ctx_param_is_set_key(ctx, "basin.max_angular_patches")) {
         options.max_angular_patches = (int32_t)aim_ctx_param_i64_or(ctx, "basin.max_angular_patches", options.max_angular_patches);
+        angular_cap_explicit = 1;
+        ctx_angular_cap_explicit = 1;
     }
     if (ctx && aim_ctx_param_is_set_key(ctx, "basin.max_radial_panels")) {
         options.max_radial_panels = (int32_t)aim_ctx_param_i64_or(ctx, "basin.max_radial_panels", options.max_radial_panels);
@@ -5396,6 +5403,10 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
     }
     if (!(options.density_cutoff > 0.0) || !(options.flow_step_tolerance > 0.0) ||
         !(options.population_tolerance > 0.0)) return AIM_ERR_ARG;
+    const aim_basin_flow_options closure_options = options;
+    const int normal_retry_available = (wfn != NULL || source != NULL) && !ctx_angular_cap_explicit &&
+                                       options.max_angular_patches > 0 && options.max_angular_patches < 2048;
+    int32_t max_angular_cap_used = options.max_angular_patches;
     if (n_centers > (INT32_MAX - 4096) / 64) return AIM_ERR_RANGE;
     int32_t max_cps = 4096 + 64 * n_centers;
     if (ctx && aim_ctx_param_is_set_key(ctx, "cp.max_cps")) {
@@ -5697,26 +5708,85 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
             }
         }
     }
-    if (!use_becke_super && (wfn != NULL || source != NULL) && fatal_status == AIM_OK &&
-        (!ctx || !aim_ctx_param_is_set_key(ctx, "basin.max_angular_patches")) &&
-        options.max_angular_patches > 0 && options.max_angular_patches < 2048) {
+    /* A certified closure deficit can remain after every representative passes its local estimate. Retry all complete
+     * representatives together: the global residual does not identify which basin needs more angular or flow accuracy. */
+    if (!use_becke_super && fatal_status == AIM_OK) {
         static const int32_t retry_caps[2] = {1024, 2048};
-        for (int ri = 0; ri < 2; ++ri) {
-            const int32_t retry_patches = retry_caps[ri];
-            if (retry_patches <= options.max_angular_patches) continue;
+        static const int32_t closure_caps[2] = {2048, 4096};
+        static const double closure_factors[2] = {0.2, 0.04};
+        int32_t retry_stage = 0;
+        int32_t closure_stage = 0;
+        int32_t closure_refinement_started = 0;
+        for (;;) {
+            if (fatal_status != AIM_OK) break;
             int32_t any_unconv_rep = 0;
+            int32_t closure_inputs_complete = 1;
+            int32_t explicit_cap_room = 0;
+            double retry_sum_N = 0.0;
             for (int32_t a = 0; a < n_attractors; ++a) {
+                retry_sum_N += basins_out[a].N;
+                if (representative[a] != a) continue;
                 const int need_bie_retry = scalar_bie_enabled && !scalar_bie->basins[a].finite_converged;
-                if (representative[a] == a && (!basins_out[a].converged || need_bie_retry) &&
+                if ((!basins_out[a].converged || need_bie_retry) &&
                     basins_out[a].launch_samples_passed && basins_out[a].n_failed_streams == 0) {
                     any_unconv_rep = 1;
                 }
+                if (!basins_out[a].launch_samples_passed || basins_out[a].n_failed_streams != 0 ||
+                    basins_out[a].n_angular_patches <= 0) {
+                    closure_inputs_complete = 0;
+                }
+                if (basins_out[a].n_angular_patches > 0 &&
+                    basins_out[a].n_angular_patches < max_angular_cap_used) {
+                    explicit_cap_room = 1;
+                }
             }
-            /* Global electron-count closure can hide opposite basin errors. Retry every unresolved basin. */
-            if (!any_unconv_rep) break;
+            const int closure_failed = aim_flow_closure_fails(
+                source ? NULL : wfn, basins_out, n_attractors, &closure_options, retry_sum_N);
+            int closure_refine = closure_failed && closure_inputs_complete && wfn != NULL && source == NULL &&
+                                 !scalar_bie_enabled && (!sample_sink || sbuf.buckets != NULL);
+            if (angular_cap_explicit && !explicit_cap_room && !(options.flow_step_tolerance > 1e-12)) {
+                closure_refine = 0;
+            }
+            if (!angular_cap_explicit && options.max_angular_patches > 4096) closure_refine = 0;
+            if (closure_stage >= 2) closure_refine = 0;
+            if (closure_refinement_started && !closure_refine) break;
+            /* Preserve the ordinary local-error retry sequence before introducing closure-driven refinement. */
+            if (!closure_refinement_started && any_unconv_rep && normal_retry_available && retry_stage < 2) {
+                closure_refine = 0;
+            }
+
+            aim_basin_flow_options retry_options = options;
+            int32_t retry_patches = 0;
+            int32_t retry_all_representatives = 0;
+            if (closure_refine && closure_stage < 2) {
+                const double factor = closure_factors[closure_stage];
+                retry_options.population_tolerance = fmax(1e-10, options.population_tolerance * factor);
+                retry_options.flow_step_tolerance = fmax(1e-12, options.flow_step_tolerance * factor);
+                if (!(retry_options.population_tolerance < options.population_tolerance) &&
+                    !(retry_options.flow_step_tolerance < options.flow_step_tolerance)) {
+                    closure_refine = 0;
+                } else {
+                    retry_patches = angular_cap_explicit
+                        ? max_angular_cap_used
+                        : (max_angular_cap_used > closure_caps[closure_stage]
+                               ? max_angular_cap_used : closure_caps[closure_stage]);
+                    retry_all_representatives = 1;
+                    ++closure_stage;
+                    closure_refinement_started = 1;
+                }
+            }
+            if (!closure_refine) {
+                if (closure_refinement_started || !any_unconv_rep || !normal_retry_available || retry_stage >= 2) break;
+                retry_patches = retry_caps[retry_stage++];
+                if (retry_patches <= options.max_angular_patches) continue;
+                if (retry_patches > max_angular_cap_used) max_angular_cap_used = retry_patches;
+            }
+            retry_options.max_angular_patches = retry_patches;
+
             for (int32_t a = 0; a < n_attractors; ++a) {
                 const int need_bie_retry = scalar_bie_enabled && !scalar_bie->basins[a].finite_converged;
-                if (representative[a] != a || (basins_out[a].converged && !need_bie_retry) ||
+                if (representative[a] != a ||
+                    (!retry_all_representatives && basins_out[a].converged && !need_bie_retry) ||
                     !basins_out[a].launch_samples_passed || basins_out[a].n_failed_streams != 0) {
                     continue;
                 }
@@ -5739,9 +5809,9 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
                 const int32_t rc = aim_flow_integrate_one(
                     ctx, wfn, source, cps[order[a]].xyz, basins_out[a].moment_origin_xyz,
                     basins_out[a].beta_radius, &direction[3 * (size_t)a],
-                    options.density_cutoff, options.flow_step_tolerance,
-                    options.population_tolerance, retry_patches,
-                    options.max_radial_panels, &site,
+                    retry_options.density_cutoff, retry_options.flow_step_tolerance,
+                    retry_options.population_tolerance, retry_options.max_angular_patches,
+                    retry_options.max_radial_panels, &site,
                     a, n_attractors, stream_sink, stream_sink_user, fold_enabled && symmetry_enabled,
                     &fold_used[a], &basins_out[a], scalar_bie,
                     scalar_bie_enabled ? &scalar_bie->basins[a] : NULL);
@@ -5847,7 +5917,7 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
     report->sum_L = sum_L;
     report->max_abs_L = max_abs_L;
     if (fatal_status == AIM_OK && search_status == AIM_OK &&
-        aim_flow_closure_fails(source ? NULL : wfn, basins_out, n_attractors, &options, sum_N)) {
+        aim_flow_closure_fails(source ? NULL : wfn, basins_out, n_attractors, &closure_options, sum_N)) {
         for (int32_t a = 0; a < n_attractors; ++a) {
             basins_out[a].converged = 0;
             basins_out[a].status = AIM_ERR_CONVERGE;

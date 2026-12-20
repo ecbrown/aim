@@ -1930,11 +1930,11 @@ aim_wfn *aim_wfn_scf_shells_field(
         aim_ints_sym_destroy(sym);
         aim_ints_destroy(ints);
     }
-    free(S); free(H); free(V);
+    free(H); free(V);
     e_scf += v_nn;
     if (!converged || !isfinite(e_scf)) {
         aim_wfn_destroy(seed);
-        free(C_orb);
+        free(S); free(C_orb);
         return NULL;
     }
     srep.aufbau_checked = (nelec >= 2) ? 1 : 0;
@@ -1949,7 +1949,7 @@ aim_wfn *aim_wfn_scf_shells_field(
         aim_error_detail_set("native SCF refused a non-aufbau state: an occupied orbital lies %.3e Ha above a virtual one "
                              "(or above the open-shell orbitals) in the effective Fock operator of the converged density", q_best.aufbau_gap);
         aim_wfn_destroy(seed);
-        free(C_orb);
+        free(S); free(C_orb);
         return NULL;
     }
     if (srep.symmetric_tried) {
@@ -1988,6 +1988,7 @@ aim_wfn *aim_wfn_scf_shells_field(
     double *no_C    = (double *)calloc((size_t)(n_occ * nao), sizeof(double));
     if (!occ_out || !no_C) {
         free(occ_out); free(no_C); free(C_orb);
+        free(S);
         aim_wfn_destroy(seed);
         return NULL;
     }
@@ -2019,11 +2020,44 @@ aim_wfn *aim_wfn_scf_shells_field(
     }
     /* a wavefunction that came out of the SCF loop declares how far it was converged; one electron is exact */
     if (res && nelec >= 2) res->scf_conv = AIM_NATIVE_SCF_DENSITY_TOL;
+    /* The density norm is the integral of the final represented orbitals
+     * against their AO overlap. Occupation counts alone do not establish it. */
+    double represented_density_norm = NAN;
+    if (res && S && res->nao == nao && nao > 0) {
+        represented_density_norm = 0.0;
+        for (int32_t p = 0; p < res->n_no; ++p) {
+            double orbital_norm = 0.0;
+            for (int32_t mu = 0; mu < res->nao; ++mu) {
+                const double c_mu = res->no_C[(size_t)p * (size_t)res->nao + (size_t)mu];
+                double overlap_c = 0.0;
+                for (int32_t nu = 0; nu < res->nao; ++nu) {
+                    overlap_c += S[(size_t)mu * (size_t)res->nao + (size_t)nu] *
+                                 res->no_C[(size_t)p * (size_t)res->nao + (size_t)nu];
+                }
+                orbital_norm += c_mu * overlap_c;
+            }
+            represented_density_norm += res->no_occ[p] * orbital_norm;
+        }
+        const double norm_scale = fmax(1.0, fabs(res->nelec));
+        if (isfinite(represented_density_norm) && represented_density_norm > 0.0 &&
+            isfinite(res->nelec) && res->nelec > 0.0 &&
+            fabs(represented_density_norm - res->nelec) <= 1e-8 * norm_scale) {
+            res->norm_n = represented_density_norm;
+            res->norm_nelec = res->nelec;
+            res->norm_known = 1;
+        }
+    }
+    if (res && !res->norm_known) {
+        aim_error_detail_set("native SCF density norm %.16g disagrees with %.16g declared electrons",
+                             represented_density_norm, res->nelec);
+        aim_wfn_destroy(res);
+        res = NULL;
+    }
     if (res) res->scf_sym = srep;
     if (res && scf_energy_out) *scf_energy_out = e_scf;
 
     aim_wfn_destroy(seed);
-    free(occ_out); free(no_C); free(C_orb);
+    free(S); free(occ_out); free(no_C); free(C_orb);
     return res;
 }
 

@@ -405,10 +405,9 @@ struct aim_wfn {
     double  *no_C;         /* [n_no * nao] */
     double  *dm1_ao;       /* [nao * nao] */
     double   nelec;
-    /* The integral of the density, from the overlap of the orbitals, that a loader computed when it checked them (nelec at that
-     * time in norm_nelec): the number of electrons that the populations of the basins must add up to. norm_known is 0 for a
-     * wavefunction that no loader checked (built from raw primitives, a cartoon, a native SCF), whose nelec may not be that
-     * integral, and the flow then has no closure to test. */
+    /* The integral of the density from the represented orbitals' AO overlap, computed by a loader or native SCF when it
+     * checked the state (nelec at that time in norm_nelec): the value the basin populations must add up to. norm_known is 0
+     * when no such overlap integral was computed, including raw primitive and density-fitted cartoon wavefunctions. */
     int32_t  norm_known;
     double   norm_n;
     double   norm_nelec;
