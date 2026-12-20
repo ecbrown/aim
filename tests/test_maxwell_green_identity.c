@@ -81,6 +81,28 @@ static int check_gaussian_one_basin(void)
         !close_enough("one-basin transverse Green flux y", flux[1], 0.0, 2e-14, 0.0)) return 0;
     const double radial_flux_at_radius = flux[2];
 
+    double checked_u = -91.0, legacy_u = NAN;
+    aim_eval_maxwell_point(&wfn, pt, -1, mode_scratch, NULL, NULL, NULL, NULL, &legacy_u);
+    if (aim_eval_maxwell_bie_energy_point(&wfn, pt, 0, mode_scratch, &checked_u) != AIM_OK ||
+        !close_enough("checked field energy agrees with point evaluator", checked_u, legacy_u, 2e-14, 2e-13)) return 0;
+
+    const double near_radius = 1e-6;
+    const double near_pt[3] = {0.0, 0.0, near_radius};
+    const double x = root_alpha * near_radius;
+    double enclosed_series = 0.0, term_power = 1.0;
+    for (int k = 0; k < 8; ++k) {
+        enclosed_series += (k & 1 ? -1.0 : 1.0) * term_power / (double)(2 * k + 3);
+        term_power *= x * x / (double)(k + 1);
+    }
+    const double enclosed_near = (4.0 / AIM_SQRT_PI) * x * x * x * enclosed_series;
+    const double electron_field = -electron_count * enclosed_near / (near_radius * near_radius);
+    const double nuclear_field = Z / (near_radius * near_radius);
+    const double near_expected = (2.0 * nuclear_field * electron_field + electron_field * electron_field) /
+                                 AIM_MAXWELL_ENERGY_DIV;
+    checked_u = NAN;
+    if (aim_eval_maxwell_bie_energy_point(&wfn, near_pt, 0, mode_scratch, &checked_u) != AIM_OK ||
+        !close_enough("stable near-nucleus field energy", checked_u, near_expected, 1e-8, 2e-10)) return 0;
+
     /* Reciprocity for a point nucleus and a normalized spherical Gaussian density gives A = B exactly. */
     const double signed_vne = -2.0 * Z * electron_count * root_alpha / AIM_SQRT_PI;
     const double correction = aim_bie_signed_ownership_delta(signed_vne, signed_vne);
@@ -122,8 +144,14 @@ static int check_gaussian_one_basin(void)
         fprintf(stderr, "nonfinite point was not refused with flux output preserved (rc=%d)\n", (int)rc);
         return 0;
     }
+    checked_u = -91.0;
+    if (aim_eval_maxwell_bie_energy_point(&wfn, bad_pt, 0, mode_scratch, &checked_u) != AIM_ERR_ARG ||
+        checked_u != -91.0) return 0;
 
     const double charge_center[3] = {0.0, 0.0, 0.0};
+    checked_u = -91.0;
+    if (aim_eval_maxwell_bie_energy_point(&wfn, charge_center, 0, mode_scratch, &checked_u) != AIM_ERR_RANGE ||
+        checked_u != -91.0) return 0;
     memcpy(flux, sentinel, sizeof(sentinel));
     rc = aim_eval_maxwell_green_flux_point(&wfn, charge_center, mode_scratch, flux);
     if (rc != AIM_ERR_RANGE || memcmp(flux, sentinel, sizeof(sentinel)) != 0) {
@@ -132,6 +160,12 @@ static int check_gaussian_one_basin(void)
     }
 
     hermite_coeff[0] = NAN;
+    checked_u = -91.0;
+    if (aim_eval_maxwell_bie_energy_point(&wfn, pt, 0, mode_scratch, &checked_u) != AIM_ERR_RANGE ||
+        checked_u != -91.0) {
+        hermite_coeff[0] = gaussian_density;
+        return 0;
+    }
     memcpy(flux, sentinel, sizeof(sentinel));
     rc = aim_eval_maxwell_green_flux_point(&wfn, pt, mode_scratch, flux);
     hermite_coeff[0] = gaussian_density;

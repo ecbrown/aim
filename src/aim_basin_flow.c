@@ -13,7 +13,7 @@
 
 #include "aim_internal.h"
 
-enum { AIM_FLOW_DIM = 10, AIM_FLOW_PROPERTIES = 6, AIM_BECKE_BATCH = 64,
+enum { AIM_FLOW_BASE_PROPERTIES = 6, AIM_FLOW_DIM = 11, AIM_FLOW_PROPERTIES = 7, AIM_BECKE_BATCH = 64,
        AIM_FLOW_ANGULAR_ORDER = 7, AIM_FLOW_REFINE_BATCH = 8, AIM_FLOW_DENSE_MAX_SEGMENTS = 128,
        AIM_FLOW_DENSE_MAX_SAMPLES = 3 * AIM_FLOW_DENSE_MAX_SEGMENTS + 1 };
 
@@ -25,7 +25,19 @@ typedef struct aim_flow_state {
     double *kinetic_scratch;
     const double *origin;
     double *scratch;
+    double *maxwell_scratch;
+    int32_t scalar_bie_enabled;
 } aim_flow_state;
+
+static int32_t aim_flow_property_count(const aim_flow_state *state)
+{
+    return (state && state->scalar_bie_enabled) ? AIM_FLOW_PROPERTIES : AIM_FLOW_BASE_PROPERTIES;
+}
+
+static int32_t aim_flow_state_dimension(const aim_flow_state *state)
+{
+    return 4 + aim_flow_property_count(state);
+}
 
 typedef struct aim_flow_sample_vec {
     double *xyz;
@@ -37,6 +49,7 @@ typedef struct aim_flow_sample_vec {
 typedef struct aim_flow_stream {
     double value[AIM_FLOW_PROPERTIES];
     double radial_error[AIM_FLOW_PROPERTIES];
+    double trajectory_error[AIM_FLOW_PROPERTIES];
     double launch_outward;
     double parameter;
     int32_t status;
@@ -51,6 +64,7 @@ typedef struct aim_flow_patch {
     double value[AIM_FLOW_PROPERTIES];
     double error[2][AIM_FLOW_PROPERTIES];
     double radial_error[AIM_FLOW_PROPERTIES];
+    double trajectory_error[AIM_FLOW_PROPERTIES];
     double radial_tolerance;
     int32_t failed;
     uint8_t samples_cached;
@@ -97,6 +111,7 @@ typedef struct aim_flow_eval_job {
     void *sample_user;
     int32_t collect_samples;
     int32_t fold_samples;      /* 1: a sector sample is pushed once with the weight of its mirror images, which are not pushed */
+    int32_t scalar_bie_enabled;
     const aim_flow_patch *patches;
     const size_t *indices;
     size_t patch_count;
@@ -183,6 +198,22 @@ static double aim_flow_density(const aim_flow_state *state, const double xyz[3])
     return rho;
 }
 
+static int32_t aim_flow_nearest_point_charge(const aim_wfn *wfn, const double xyz[3])
+{
+    if (!wfn || !xyz || !wfn->atomic_Z || !wfn->atom_xyz || !aim_all_finite(xyz, 3)) return -1;
+    int32_t best = -1;
+    double best_distance = INFINITY;
+    for (int32_t c = 0; c < wfn->n_atoms; ++c) {
+        if (wfn->atomic_Z[c] == 0.0 || aim_wfn_nuclear_zeta(wfn, c) != 0.0) continue;
+        const double dx = xyz[0] - wfn->atom_xyz[3u * (size_t)c + 0u];
+        const double dy = xyz[1] - wfn->atom_xyz[3u * (size_t)c + 1u];
+        const double dz = xyz[2] - wfn->atom_xyz[3u * (size_t)c + 2u];
+        const double distance = hypot(hypot(dx, dy), dz);
+        if (isfinite(distance) && distance < best_distance) { best_distance = distance; best = c; }
+    }
+    return best;
+}
+
 static void aim_flow_properties(const aim_flow_state *state, const double xyz[3],
                                   double rho, double G, double K, double out[AIM_FLOW_PROPERTIES])
 {
@@ -190,6 +221,17 @@ static void aim_flow_properties(const aim_flow_state *state, const double xyz[3]
     for (int32_t axis = 0; axis < 3; ++axis) out[1 + axis] = -(xyz[axis] - state->origin[axis]) * rho;
     out[4] = G;
     out[5] = K;
+    out[6] = 0.0;
+    if (state->scalar_bie_enabled) {
+        double value = NAN;
+        const int32_t puncture = aim_flow_nearest_point_charge(state->wfn, xyz);
+        if (aim_eval_maxwell_bie_energy_point(
+                state->wfn, xyz, puncture, state->maxwell_scratch, &value) == AIM_OK) {
+            out[6] = value;
+        } else {
+            out[6] = NAN;
+        }
+    }
 }
 
 /* v = -grad(rho)/(|grad(rho)| + eps rho) follows the reverse gradient
@@ -223,7 +265,8 @@ static int aim_flow_rhs_with_rho_jac(const void *data, const double y[AIM_FLOW_D
     const double tube_jacobian = exp(y[3]);
     double local[AIM_FLOW_PROPERTIES];
     aim_flow_properties(state, y, rho, G, K, local);
-    for (int32_t i = 0; i < AIM_FLOW_PROPERTIES; ++i) derivative[4 + i] = tube_jacobian * local[i];
+    const int32_t n_props = aim_flow_property_count(state);
+    for (int32_t i = 0; i < n_props; ++i) derivative[4 + i] = tube_jacobian * local[i];
     if (jacobian) {
         for (int32_t col = 0; col < 3; ++col) {
             double scale_gradient = epsilon * gradient[col];
@@ -238,9 +281,9 @@ static int aim_flow_rhs_with_rho_jac(const void *data, const double y[AIM_FLOW_D
         /* The integrated properties depend on the log tube Jacobian through exp(y[3]).
          * The omitted x-derivatives are strictly lower-block couplings; the spatial
          * eigenvalues, which control explicit stability, remain in the exact block above. */
-        for (int32_t i = 0; i < AIM_FLOW_PROPERTIES; ++i) jacobian[4 + i][3] = derivative[4 + i];
+        for (int32_t i = 0; i < n_props; ++i) jacobian[4 + i][3] = derivative[4 + i];
     }
-    for (int32_t i = 0; i < AIM_FLOW_DIM; ++i) if (!isfinite(derivative[i])) return 0;
+    for (int32_t i = 0; i < aim_flow_state_dimension(state); ++i) if (!isfinite(derivative[i])) return 0;
     return 1;
 }
 
@@ -291,7 +334,7 @@ static int aim_flow_tsit5_rho(const aim_flow_state *state, const double y[AIM_FL
 {
     aim_flow_oden_ctx octx = {state};
     return aim_oden_tsit5_step(
-        AIM_FLOW_DIM, aim_flow_oden_rhs, &octx, y, start_derivative, h,
+        aim_flow_state_dimension(state), aim_flow_oden_rhs, &octx, y, start_derivative, h,
         fine, coarse, end_derivative, end_rho_out, 4, delta_rho_weighted_out) == AIM_OK;
 }
 
@@ -326,6 +369,7 @@ static void aim_flow_core_rule(const aim_flow_state *state, const double center[
     memset(panel->value, 0, sizeof(panel->value));
     panel->lo = lo;
     panel->hi = hi;
+    int valid = 1;
     for (int32_t i = 0; i < 8; ++i) {
         const int32_t n_sign = i == 7 ? 1 : 2;
         for (int32_t side = 0; side < n_sign; ++side) {
@@ -334,14 +378,28 @@ static void aim_flow_core_rule(const aim_flow_state *state, const double center[
             for (int32_t axis = 0; axis < 3; ++axis) xyz[axis] = center[axis] + r * normal[axis];
             aim_flow_fields(state, xyz, &rho, NULL, NULL, NULL, &G, &K);
             aim_flow_properties(state, xyz, rho, G, K, value);
+            if (!aim_all_finite(value, (size_t)aim_flow_property_count(state))) {
+                valid = 0;
+                break;
+            }
             const double radial_measure = halfwidth * r * r;
-            for (int32_t k = 0; k < AIM_FLOW_PROPERTIES; ++k) {
+            for (int32_t k = 0; k < aim_flow_property_count(state); ++k) {
                 panel->value[k] += radial_measure * aim_flow_core_kweight[i] * value[k];
                 if (gauss_weight[i] > 0.0) gauss[k] += radial_measure * gauss_weight[i] * value[k];
             }
         }
+        if (!valid) break;
     }
-    for (int32_t k = 0; k < AIM_FLOW_PROPERTIES; ++k) panel->error[k] = fabs(panel->value[k] - gauss[k]);
+    if (!valid) {
+        for (int32_t k = 0; k < AIM_FLOW_PROPERTIES; ++k) {
+            panel->value[k] = NAN;
+            panel->error[k] = NAN;
+        }
+        return;
+    }
+    for (int32_t k = 0; k < aim_flow_property_count(state); ++k) {
+        panel->error[k] = fabs(panel->value[k] - gauss[k]);
+    }
 }
 
 static void aim_flow_push_trace_step(const aim_flow_state *state, const double y[AIM_FLOW_DIM],
@@ -413,7 +471,7 @@ static void aim_flow_push_trace_step(const aim_flow_state *state, const double y
 
 /* Generic density sources expose at most Hessians, so the Rodas W-Jacobian
  * cannot contain the third-derivative couplings into log(J) and the auxiliary
- * integrals. Check those six increments independently along the accepted
+ * integrals. Check the active increments independently along the accepted
  * Hermite dense path. Successive composite GL3 rules must agree within one
  * quarter of the controller's local component scale, as must the refined rule
  * and Rodas increment; this budgets at most half a local ODE tolerance for the
@@ -486,13 +544,13 @@ static void aim_flow_rodas_source_auxiliary_check(
                     valid = 0;
                     break;
                 }
-                for (int32_t j = 0; j < AIM_FLOW_PROPERTIES; ++j) {
+                for (int32_t j = 0; j < aim_flow_property_count(state); ++j) {
                     integral[j] += point_weight[npoint] * property[j];
                 }
                 ++npoint;
             }
         }
-        for (int32_t j = 0; j < AIM_FLOW_PROPERTIES && valid; ++j) {
+        for (int32_t j = 0; j < aim_flow_property_count(state) && valid; ++j) {
             if (!isfinite(integral[j])) valid = 0;
         }
         if (valid) {
@@ -507,7 +565,7 @@ static void aim_flow_rodas_source_auxiliary_check(
                     fabs(state_population_increment - delta_rho_weighted) > quad_fraction * population_state_scale) {
                     converged = 0;
                 }
-                for (int32_t j = 1; j < AIM_FLOW_PROPERTIES && converged; ++j) {
+                for (int32_t j = 1; j < aim_flow_property_count(state) && converged; ++j) {
                     const double increment = y1[4 + j] - y[4 + j];
                     const double scale = 1.0 + fmax(fabs(y[4 + j]), fabs(y1[4 + j]));
                     const double allowed = quad_fraction * scale;
@@ -646,14 +704,17 @@ static int aim_flow_integrate_core(const aim_flow_state *state, const double cen
         memset(total, 0, sizeof(total));
         memset(error, 0, sizeof(error));
         for (size_t i = 0; i < n_panel; ++i) {
-            for (int32_t k = 0; k < AIM_FLOW_PROPERTIES; ++k) {
+            for (int32_t k = 0; k < aim_flow_property_count(state); ++k) {
                 total[k] += panel[i].value[k];
                 error[k] += panel[i].error[k];
             }
         }
+        if (!aim_all_finite(total, (size_t)aim_flow_property_count(state)) ||
+            !aim_all_finite(error, (size_t)aim_flow_property_count(state))) return 9;
         double max_scaled_error = 0.0;
-        for (int32_t k = 0; k < AIM_FLOW_PROPERTIES; ++k) {
-            const double scale = k == 0 ? 1.0 : fmax(1.0, fabs(total[k]));
+        for (int32_t k = 0; k < aim_flow_property_count(state); ++k) {
+            const double scale = (k == 0 || (k == 6 && state->scalar_bie_enabled))
+                ? 1.0 : fmax(1.0, fabs(total[k]));
             max_scaled_error = fmax(max_scaled_error, error[k] / scale);
         }
         if (max_scaled_error <= tolerance) break;
@@ -662,8 +723,9 @@ static int aim_flow_integrate_core(const aim_flow_state *state, const double cen
         double worst_score = -1.0;
         for (size_t i = 0; i < n_panel; ++i) {
             double score = 0.0;
-            for (int32_t k = 0; k < AIM_FLOW_PROPERTIES; ++k) {
-                const double scale = k == 0 ? 1.0 : fmax(1.0, fabs(total[k]));
+            for (int32_t k = 0; k < aim_flow_property_count(state); ++k) {
+                const double scale = (k == 0 || (k == 6 && state->scalar_bie_enabled))
+                    ? 1.0 : fmax(1.0, fabs(total[k]));
                 score = fmax(score, panel[i].error[k] / scale);
             }
             if (score > worst_score) { worst_score = score; worst = i; }
@@ -684,8 +746,9 @@ static int aim_flow_integrate_core(const aim_flow_state *state, const double cen
         const double panel_share = 0.1 * tolerance / (double)(n_panel > 0 ? n_panel : 1u);
         for (size_t ip = 0; ip < n_panel; ++ip) {
             double p_scaled = 0.0;
-            for (int32_t k = 0; k < AIM_FLOW_PROPERTIES; ++k) {
-                const double scale = k == 0 ? 1.0 : fmax(1.0, fabs(total[k]));
+            for (int32_t k = 0; k < aim_flow_property_count(state); ++k) {
+                const double scale = (k == 0 || (k == 6 && state->scalar_bie_enabled))
+                    ? 1.0 : fmax(1.0, fabs(total[k]));
                 p_scaled = fmax(p_scaled, panel[ip].error[k] / scale);
             }
             const double midpoint = 0.5 * (panel[ip].lo + panel[ip].hi);
@@ -731,7 +794,7 @@ static int aim_flow_integrate_core(const aim_flow_state *state, const double cen
             }
         }
     }
-    for (int32_t k = 0; k < AIM_FLOW_PROPERTIES; ++k) {
+    for (int32_t k = 0; k < aim_flow_property_count(state); ++k) {
         stream->value[k] += total[k];
         stream->radial_error[k] = error[k];
     }
@@ -757,7 +820,7 @@ static int aim_flow_outward_speed(const aim_flow_state *state, const double xyz[
  * derivatives do not change the eigenvalues that limit explicit stability. */
 static int aim_flow_spatial_jacobian(const aim_flow_state *state, const double y[AIM_FLOW_DIM],
                                      const double derivative[AIM_FLOW_DIM],
-                                     double jacobian[AIM_FLOW_DIM][AIM_FLOW_DIM], double *norm_out)
+                                     double jacobian[AIM_FLOW_DIM * AIM_FLOW_DIM], double *norm_out)
 {
     double rho = NAN, gradient[3], hessian[9];
     aim_flow_fields(state, y, &rho, gradient, hessian, NULL, NULL, NULL);
@@ -766,40 +829,45 @@ static int aim_flow_spatial_jacobian(const aim_flow_state *state, const double y
     const double scale = norm + epsilon * rho;
     if (!(rho > 0.0) || !(norm > 0.0) || !(scale > 0.0) || !isfinite(rho) ||
         !isfinite(norm) || !isfinite(scale) || y[3] > 90.0) return 0;
-    memset(jacobian, 0, AIM_FLOW_DIM * AIM_FLOW_DIM * sizeof(double));
+    const int32_t dimension = aim_flow_state_dimension(state);
+    memset(jacobian, 0, (size_t)dimension * (size_t)dimension * sizeof(double));
     for (int32_t col = 0; col < 3; ++col) {
         double scale_gradient = epsilon * gradient[col];
         for (int32_t row = 0; row < 3; ++row) {
             scale_gradient += gradient[row] * hessian[3 * row + col] / norm;
         }
         for (int32_t row = 0; row < 3; ++row) {
-            jacobian[row][col] = -hessian[3 * row + col] / scale +
-                                 gradient[row] * scale_gradient / (scale * scale);
-            if (!isfinite(jacobian[row][col])) return 0;
+            jacobian[(size_t)row * (size_t)dimension + (size_t)col] =
+                -hessian[3 * row + col] / scale + gradient[row] * scale_gradient / (scale * scale);
+            if (!isfinite(jacobian[(size_t)row * (size_t)dimension + (size_t)col])) return 0;
         }
     }
-    for (int32_t i = 0; i < AIM_FLOW_PROPERTIES; ++i) jacobian[4 + i][3] = derivative[4 + i];
+    for (int32_t i = 0; i < aim_flow_property_count(state); ++i) {
+        jacobian[(size_t)(4 + i) * (size_t)dimension + 3u] = derivative[4 + i];
+    }
     double norm_inf = 0.0;
     for (int32_t row = 0; row < 3; ++row) {
         double row_sum = 0.0;
-        for (int32_t col = 0; col < 3; ++col) row_sum += fabs(jacobian[row][col]);
+        for (int32_t col = 0; col < 3; ++col) {
+            row_sum += fabs(jacobian[(size_t)row * (size_t)dimension + (size_t)col]);
+        }
         norm_inf = fmax(norm_inf, row_sum);
     }
     if (norm_out) *norm_out = norm_inf;
     return isfinite(norm_inf);
 }
 
-/* Rodas5P, 5(4), delegating tableau and 10x10 factorization to src/aim_ode.c. */
+/* Rodas5P, 5(4), delegating tableau and active-size factorization to src/aim_ode.c. */
 static int aim_flow_rodas5p_step(const aim_flow_state *state, const double y[AIM_FLOW_DIM],
                                 const double start_derivative[AIM_FLOW_DIM],
-                                double jacobian[AIM_FLOW_DIM][AIM_FLOW_DIM], double h,
+                                double jacobian[AIM_FLOW_DIM * AIM_FLOW_DIM], double h,
                                 double fine[AIM_FLOW_DIM], double coarse[AIM_FLOW_DIM],
                                 double end_derivative[AIM_FLOW_DIM], double *end_rho_out,
                                 double *delta_rho_weighted_out)
 {
     aim_flow_oden_ctx octx = {state};
     return aim_oden_rodas5p_step(
-        AIM_FLOW_DIM, aim_flow_oden_rhs, &octx, y, start_derivative, &jacobian[0][0], h,
+        aim_flow_state_dimension(state), aim_flow_oden_rhs, &octx, y, start_derivative, jacobian, h,
         fine, coarse, end_derivative, end_rho_out, 4, delta_rho_weighted_out) == AIM_OK;
 }
 
@@ -814,7 +882,7 @@ static int aim_flow_trace(const aim_flow_state *state, double y[AIM_FLOW_DIM], d
     int32_t stalls = 0, explicit_rejections = 0, rodas_steps_left = 0, dense_hold_steps = 0;
     for (int32_t attempt = 0; attempt < 12000 && stream->parameter < 1000.0; ++attempt) {
         if (y[3] <= -200.0 && start_derivative[3] <= 0.0) {
-            for (int32_t i = 0; i < AIM_FLOW_PROPERTIES; ++i) stream->value[i] += y[4 + i];
+            for (int32_t i = 0; i < aim_flow_property_count(state); ++i) stream->value[i] += y[4 + i];
             return 0;
         }
         const double flow_speed = hypot(hypot(start_derivative[0], start_derivative[1]), start_derivative[2]);
@@ -823,10 +891,11 @@ static int aim_flow_trace(const aim_flow_state *state, double y[AIM_FLOW_DIM], d
              * Mark it unresolved so the default wrapper can use its compatibility ray path. */
             return 8;
         }
-        double fine[AIM_FLOW_DIM], coarse[AIM_FLOW_DIM], end_derivative[AIM_FLOW_DIM];
+        double fine[AIM_FLOW_DIM] = {0.0}, coarse[AIM_FLOW_DIM] = {0.0};
+        double end_derivative[AIM_FLOW_DIM] = {0.0};
         double end_rho = rho;
         double delta_rho_weighted = 0.0;
-        double jacobian[AIM_FLOW_DIM][AIM_FLOW_DIM];
+        double jacobian[AIM_FLOW_DIM * AIM_FLOW_DIM];
         double error = INFINITY;
         int used_rodas = rodas_steps_left > 0;
         if (used_rodas) {
@@ -848,7 +917,7 @@ static int aim_flow_trace(const aim_flow_state *state, double y[AIM_FLOW_DIM], d
         }
 
         error = 0.0;
-        for (int32_t i = 0; i < AIM_FLOW_DIM; ++i) {
+        for (int32_t i = 0; i < aim_flow_state_dimension(state); ++i) {
             const double scale = tolerance * (1.0 + fmax(fabs(y[i]), fabs(fine[i])));
             error = fmax(error, fabs(coarse[i] - fine[i]) / scale);
         }
@@ -870,7 +939,7 @@ static int aim_flow_trace(const aim_flow_state *state, double y[AIM_FLOW_DIM], d
                         continue;
                     }
                     error = 0.0;
-                    for (int32_t i = 0; i < AIM_FLOW_DIM; ++i) {
+                    for (int32_t i = 0; i < aim_flow_state_dimension(state); ++i) {
                         const double scale = tolerance * (1.0 + fmax(fabs(y[i]), fabs(fine[i])));
                         error = fmax(error, fabs(coarse[i] - fine[i]) / scale);
                     }
@@ -909,7 +978,7 @@ static int aim_flow_trace(const aim_flow_state *state, double y[AIM_FLOW_DIM], d
                     continue;
                 }
                 error = 0.0;
-                for (int32_t i = 0; i < AIM_FLOW_DIM; ++i) {
+                for (int32_t i = 0; i < aim_flow_state_dimension(state); ++i) {
                     const double scale = tolerance * (1.0 + fmax(fabs(y[i]), fabs(fine[i])));
                     error = fmax(error, fabs(coarse[i] - fine[i]) / scale);
                 }
@@ -940,7 +1009,12 @@ static int aim_flow_trace(const aim_flow_state *state, double y[AIM_FLOW_DIM], d
                     }
                     if (push_rc != 0) return push_rc;
                 }
-                for (int32_t i = 0; i < AIM_FLOW_PROPERTIES; ++i) stream->value[i] += fine[4 + i];
+                for (int32_t i = 0; i < aim_flow_property_count(state); ++i) {
+                    stream->value[i] += fine[4 + i];
+                    if (state->scalar_bie_enabled) {
+                        stream->trajectory_error[i] += fabs(fine[4 + i] - coarse[4 + i]);
+                    }
+                }
                 stream->parameter += h_end;
                 ++stream->steps;
                 return 0;
@@ -955,8 +1029,17 @@ static int aim_flow_trace(const aim_flow_state *state, double y[AIM_FLOW_DIM], d
                     else hi = mid;
                 }
                 const double h_end = 0.5 * (lo + hi);
-                if (!aim_flow_tsit5(state, y, start_derivative, h_end, fine, NULL, end_derivative,
+                if (!aim_flow_tsit5(state, y, start_derivative, h_end, fine, coarse, end_derivative,
                                     &delta_rho_weighted)) return 6;
+                error = 0.0;
+                for (int32_t i = 0; i < aim_flow_state_dimension(state); ++i) {
+                    const double scale = tolerance * (1.0 + fmax(fabs(y[i]), fabs(fine[i])));
+                    error = fmax(error, fabs(coarse[i] - fine[i]) / scale);
+                }
+                if (!isfinite(error) || error > 1.0) {
+                    if (!aim_flow_halve_step(&h)) return 4;
+                    continue;
+                }
                 if (sample_vec) {
                     int push_rc = 0;
                     aim_flow_push_trace_step(state, y, start_derivative, fine, end_derivative,
@@ -969,7 +1052,12 @@ static int aim_flow_trace(const aim_flow_state *state, double y[AIM_FLOW_DIM], d
                     }
                     if (push_rc != 0) return push_rc;
                 }
-                for (int32_t i = 0; i < AIM_FLOW_PROPERTIES; ++i) stream->value[i] += fine[4 + i];
+                for (int32_t i = 0; i < aim_flow_property_count(state); ++i) {
+                    stream->value[i] += fine[4 + i];
+                    if (state->scalar_bie_enabled) {
+                        stream->trajectory_error[i] += fabs(fine[4 + i] - coarse[4 + i]);
+                    }
+                }
                 stream->parameter += h_end;
                 ++stream->steps;
                 return 0;
@@ -999,6 +1087,11 @@ static int aim_flow_trace(const aim_flow_state *state, double y[AIM_FLOW_DIM], d
             }
             if (end >= rho && ++stalls > 30) return 5;
             if (end < rho) stalls = 0;
+            if (state->scalar_bie_enabled) {
+                for (int32_t i = 0; i < aim_flow_property_count(state); ++i) {
+                    stream->trajectory_error[i] += fabs(fine[4 + i] - coarse[4 + i]);
+                }
+            }
             rho = end;
             stream->parameter += h;
             ++stream->steps;
@@ -1068,7 +1161,7 @@ static int aim_flow_integrate_spherical(const aim_wfn *wfn, const double center[
         return AIM_ERR_NOMEM;
     }
 
-    aim_flow_state state = {wfn, NULL, NULL, NULL, NULL, origin, scratch};
+    aim_flow_state state = {wfn, NULL, NULL, NULL, NULL, origin, scratch, NULL, 0};
     aim_flow_stream stream = {0};
     const double normal[3] = {0.0, 0.0, 1.0};
     double y[AIM_FLOW_DIM] = {center[0], center[1], center[2] + beta};
@@ -1115,7 +1208,7 @@ static int aim_flow_integrate_spherical(const aim_wfn *wfn, const double center[
     result->n_failed_streams = status ? 1 : 0;
     result->n_angular_patches = 1;
     double max_scaled_error = 0.0;
-    for (int32_t i = 0; i < AIM_FLOW_PROPERTIES; ++i) {
+    for (int32_t i = 0; i < AIM_FLOW_BASE_PROPERTIES; ++i) {
         const double value = i == 0 ? result->N : i == 4 ? result->G : i == 5 ? result->K : 0.0;
         const double error = result->estimated_error[i];
         const double scale = i == 0 ? 1.0 : fmax(1.0, fabs(value));
@@ -1214,22 +1307,46 @@ static void aim_flow_eval_range(aim_int begin, aim_int end, int32_t tid, void *a
             return;
         }
     }
+    double *maxwell_scratch = NULL;
+    if (job->scalar_bie_enabled) {
+        if (!job->wfn || job->wfn->n_xc_modes < 0 || job->wfn->n_xc_modes > INT32_MAX / 3 - 1 ||
+            (size_t)job->wfn->n_xc_modes + 1u > SIZE_MAX / (4u * sizeof(double))) {
+            free(kinetic_scratch); free(scratch);
+            for (aim_int i = begin; i < end; ++i) job->streams[i].status = 1;
+            return;
+        }
+        maxwell_scratch = (double *)malloc(4u * ((size_t)job->wfn->n_xc_modes + 1u) * sizeof(double));
+        if (!maxwell_scratch) {
+            free(kinetic_scratch); free(scratch);
+            for (aim_int i = begin; i < end; ++i) job->streams[i].status = 1;
+            return;
+        }
+    }
     if ((size_t)job->max_radial_panels > SIZE_MAX / sizeof(aim_flow_radial_panel)) {
-        free(kinetic_scratch);
-        free(scratch);
+        free(maxwell_scratch); free(kinetic_scratch); free(scratch);
         for (aim_int i = begin; i < end; ++i) job->streams[i].status = 1;
         return;
     }
     aim_flow_radial_panel *radial_panels = (aim_flow_radial_panel *)malloc(
         (size_t)job->max_radial_panels * sizeof(*radial_panels));
     if (!radial_panels) {
+        free(maxwell_scratch);
         free(kinetic_scratch);
         free(scratch);
         for (aim_int i = begin; i < end; ++i) job->streams[i].status = 1;
         return;
     }
-    aim_flow_state state = {job->wfn, job->source, job->kinetic_eval, job->kinetic_user, kinetic_scratch,
-                              job->origin, scratch};
+    aim_flow_state state = {
+        .wfn = job->wfn,
+        .source = job->source,
+        .kinetic_eval = job->kinetic_eval,
+        .kinetic_user = job->kinetic_user,
+        .kinetic_scratch = kinetic_scratch,
+        .origin = job->origin,
+        .scratch = scratch,
+        .maxwell_scratch = maxwell_scratch,
+        .scalar_bie_enabled = job->scalar_bie_enabled
+    };
     aim_flow_sample_vec ray_vec = {NULL, NULL, 0, 0};
     aim_flow_sample_vec sym_vec = {NULL, NULL, 0, 0};
     const aim_flow_sector *sector = job->sector;
@@ -1280,6 +1397,7 @@ static void aim_flow_eval_range(aim_int begin, aim_int end, int32_t tid, void *a
             for (int32_t m = 0; m < AIM_FLOW_PROPERTIES; ++m) {
                 stream->value[m] *= angular_jacobian;
                 stream->radial_error[m] *= angular_jacobian;
+                stream->trajectory_error[m] *= angular_jacobian;
             }
             if (do_collect && stream->samples.len > 0) {
                 const double base_measure = 0.25 * (patch->hi[0] - patch->lo[0]) * (patch->hi[1] - patch->lo[1]);
@@ -1323,6 +1441,7 @@ static void aim_flow_eval_range(aim_int begin, aim_int end, int32_t tid, void *a
     free(sym_vec.wts);
     free(ray_vec.xyz);
     free(ray_vec.wts);
+    free(maxwell_scratch);
     free(radial_panels);
     free(kinetic_scratch);
     free(scratch);
@@ -1336,6 +1455,7 @@ static int aim_flow_evaluate_patches_ext(aim_ctx *ctx, const aim_wfn *wfn,
                                            int32_t basin_idx, int32_t atom_idx,
                                            aim_flow_sample_sink_fn sample_sink, void *sample_user,
                                            int32_t collect_samples, int32_t fold_samples,
+                                           int32_t scalar_bie_enabled,
                                            aim_flow_patch *patches, size_t patch_count, const size_t *indices,
                                            double counts[4])
 {
@@ -1363,6 +1483,7 @@ static int aim_flow_evaluate_patches_ext(aim_ctx *ctx, const aim_wfn *wfn,
     job.sample_user = sample_user;
     job.collect_samples = collect_samples;
     job.fold_samples = fold_samples;
+    job.scalar_bie_enabled = scalar_bie_enabled;
     job.max_radial_panels = max_radial_panels;
     job.patches = patches; job.indices = indices; job.patch_count = patch_count; job.streams = streams;
     /* the chart of the wedge: pole e3, azimuth from e1 towards e2 */
@@ -1409,6 +1530,7 @@ static int aim_flow_evaluate_patches_ext(aim_ctx *ctx, const aim_wfn *wfn,
         patch->failed = 0;
         memset(patch->value, 0, sizeof(patch->value));
         memset(patch->radial_error, 0, sizeof(patch->radial_error));
+        memset(patch->trajectory_error, 0, sizeof(patch->trajectory_error));
         size_t tot_cached = 0;
         for (int32_t j = 0; j < AIM_FLOW_ANGULAR_ORDER; ++j) {
             for (int32_t k = 0; k < AIM_FLOW_ANGULAR_ORDER; ++k) {
@@ -1425,6 +1547,7 @@ static int aim_flow_evaluate_patches_ext(aim_ctx *ctx, const aim_wfn *wfn,
                 for (int32_t m = 0; m < AIM_FLOW_PROPERTIES; ++m) {
                     patch->value[m] += measure * kw_j * kw_k * stream->value[m];
                     patch->radial_error[m] += measure * kw_j * kw_k * stream->radial_error[m];
+                    patch->trajectory_error[m] += measure * kw_j * kw_k * stream->trajectory_error[m];
                     embedded[0][m] += measure * aim_flow_angular_g[j] * kw_k * stream->value[m];
                     embedded[1][m] += measure * kw_j * aim_flow_angular_g[k] * stream->value[m];
                 }
@@ -1496,13 +1619,15 @@ static int aim_flow_evaluate_patches(aim_ctx *ctx, const aim_wfn *wfn,
                                        double step_tolerance, double radial_tolerance, int32_t max_radial_panels,
                                        int32_t basin_idx, int32_t atom_idx,
                                        aim_flow_sample_sink_fn sample_sink, void *sample_user, int32_t fold_samples,
+                                      int32_t scalar_bie_enabled,
                                        aim_flow_patch *patches, size_t patch_count, const size_t *indices,
                                        double counts[4])
 {
     return aim_flow_evaluate_patches_ext(ctx, wfn, source, center, origin, beta, rotation, sector,
                                            cutoff, step_tolerance, radial_tolerance, max_radial_panels,
                                            basin_idx, atom_idx,
-                                           sample_sink, sample_user, 0, fold_samples, patches, patch_count, indices,
+                                           sample_sink, sample_user, 0, fold_samples, scalar_bie_enabled,
+                                           patches, patch_count, indices,
                                            counts);
 }
 
@@ -1581,6 +1706,7 @@ static void aim_flow_tally_patches(const aim_flow_patch *patches, size_t patch_c
                                      double value[AIM_FLOW_PROPERTIES], double error[AIM_FLOW_PROPERTIES],
                                      double angular_error[AIM_FLOW_PROPERTIES],
                                      double radial_error[AIM_FLOW_PROPERTIES],
+                                     double trajectory_error[AIM_FLOW_PROPERTIES],
                                      int32_t *failed_out, double *max_scaled_error_out,
                                      double *max_scaled_radial_error_out)
 {
@@ -1588,6 +1714,7 @@ static void aim_flow_tally_patches(const aim_flow_patch *patches, size_t patch_c
     memset(error, 0, AIM_FLOW_PROPERTIES * sizeof(double));
     memset(angular_error, 0, AIM_FLOW_PROPERTIES * sizeof(double));
     memset(radial_error, 0, AIM_FLOW_PROPERTIES * sizeof(double));
+    memset(trajectory_error, 0, AIM_FLOW_PROPERTIES * sizeof(double));
     int32_t failed = 0;
     for (size_t i = 0; i < patch_count; ++i) {
         const aim_flow_patch *patch = &patches[i];
@@ -1596,23 +1723,30 @@ static void aim_flow_tally_patches(const aim_flow_patch *patches, size_t patch_c
             value[m] += patch->value[m];
             angular_error[m] += patch->error[0][m] + patch->error[1][m];
             radial_error[m] += patch->radial_error[m];
-            error[m] += patch->error[0][m] + patch->error[1][m] + patch->radial_error[m];
+            trajectory_error[m] += patch->trajectory_error[m];
+            error[m] += patch->error[0][m] + patch->error[1][m] + patch->radial_error[m] +
+                        patch->trajectory_error[m];
         }
     }
     for (size_t i = 0; i < patch_count; ++i) {
         const aim_flow_patch *patch = &patches[i];
         double pe[AIM_FLOW_PROPERTIES];
-        for (int32_t m = 0; m < AIM_FLOW_PROPERTIES; ++m) pe[m] = patch->error[0][m] + patch->error[1][m] + patch->radial_error[m];
+        for (int32_t m = 0; m < AIM_FLOW_PROPERTIES; ++m) {
+            pe[m] = patch->error[0][m] + patch->error[1][m] + patch->radial_error[m] +
+                    patch->trajectory_error[m];
+        }
         double score = 0.0;
         for (int32_t m = 0; m < n_props; ++m) {
-            const double scale = m == 0 ? 1.0 : fmax(1.0, fabs(value[m]));
+            const double scale = (m == 0 || (m == 6 && n_props > AIM_FLOW_BASE_PROPERTIES))
+                ? 1.0 : fmax(1.0, fabs(value[m]));
             score = fmax(score, pe[m] / scale);
         }
         rank[i] = (aim_flow_patch_rank){patch->failed ? DBL_MAX : score, i};
     }
     double max_err = 0.0, max_rad = 0.0;
     for (int32_t m = 0; m < n_props; ++m) {
-        const double scale = m == 0 ? 1.0 : fmax(1.0, fabs(value[m]));
+        const double scale = (m == 0 || (m == 6 && n_props > AIM_FLOW_BASE_PROPERTIES))
+            ? 1.0 : fmax(1.0, fabs(value[m]));
         max_err = fmax(max_err, error[m] / scale);
         max_rad = fmax(max_rad, radial_error[m] / scale);
     }
@@ -1633,7 +1767,8 @@ static size_t aim_flow_select_radial_patches(aim_flow_patch *patches, size_t pat
     double selected[AIM_FLOW_PROPERTIES] = {0.0};
     int32_t any_need = 0;
     for (int32_t m = 0; m < n_props; ++m) {
-        const double scale = m == 0 ? 1.0 : fmax(1.0, fabs(value[m]));
+        const double scale = (m == 0 || (m == 6 && n_props > AIM_FLOW_BASE_PROPERTIES))
+            ? 1.0 : fmax(1.0, fabs(value[m]));
         const double total = radial_error[m] / scale;
         /* Leave a margin because a fivefold tighter tolerance is an estimate-based target, not an error identity. */
         need[m] = total > 0.8 * target ? (total - 0.8 * target) / 0.8 : 0.0;
@@ -1649,7 +1784,8 @@ static size_t aim_flow_select_radial_patches(aim_flow_patch *patches, size_t pat
         if (current_tolerance > DBL_MIN * 16.0) {
             for (int32_t m = 0; m < n_props; ++m) {
                 if (!(need[m] > 0.0)) continue;
-                const double scale = m == 0 ? 1.0 : fmax(1.0, fabs(value[m]));
+                const double scale = (m == 0 || (m == 6 && n_props > AIM_FLOW_BASE_PROPERTIES))
+                    ? 1.0 : fmax(1.0, fabs(value[m]));
                 score += (patch->radial_error[m] / scale) / need[m];
             }
         }
@@ -1670,7 +1806,8 @@ static size_t aim_flow_select_radial_patches(aim_flow_patch *patches, size_t pat
         indices[count++] = index;
         for (int32_t m = 0; m < n_props; ++m) {
             if (!(need[m] > 0.0)) continue;
-            const double scale = m == 0 ? 1.0 : fmax(1.0, fabs(value[m]));
+            const double scale = (m == 0 || (m == 6 && n_props > AIM_FLOW_BASE_PROPERTIES))
+                ? 1.0 : fmax(1.0, fabs(value[m]));
             selected[m] += patch->radial_error[m] / scale;
         }
         int32_t covered = 1;
@@ -1701,7 +1838,8 @@ static int aim_flow_split_patches(aim_flow_patch *patches, aim_flow_patch_rank *
         if (!patch->failed && rank[r].score <= 0.0) continue;
         double axis_score[2] = {0.0, 0.0};
         for (int32_t m = 0; m < n_props; ++m) {
-            const double scale = m == 0 ? 1.0 : fmax(1.0, fabs(value[m]));
+            const double scale = (m == 0 || (m == 6 && n_props > AIM_FLOW_BASE_PROPERTIES))
+                ? 1.0 : fmax(1.0, fabs(value[m]));
             axis_score[0] = fmax(axis_score[0], patch->error[0][m] / scale);
             axis_score[1] = fmax(axis_score[1], patch->error[1][m] / scale);
         }
@@ -1772,15 +1910,17 @@ static void aim_flow_guide_prerefine(aim_ctx *ctx, const double center[3], const
     int status = aim_flow_evaluate_patches(ctx, NULL, &ctx->guide, center, origin, beta, 0.0, sector,
                                              cutoff, guide_step, guide_radial, guide_radial_panels,
                                              0, -1, NULL, NULL, 0,
+                                             0,
                                              patches, *patch_count_io, init_indices, gcounts);
     free(init_indices);
     while (status == AIM_OK) {
         double value[AIM_FLOW_PROPERTIES], error[AIM_FLOW_PROPERTIES];
         double angular_error[AIM_FLOW_PROPERTIES], radial_error[AIM_FLOW_PROPERTIES];
+        double trajectory_error[AIM_FLOW_PROPERTIES];
         int32_t failed = 0;
         double max_err = 0.0, max_rad = 0.0;
         aim_flow_tally_patches(patches, *patch_count_io, 4, rank, value, error, angular_error,
-                                 radial_error, &failed, &max_err, &max_rad);
+                                 radial_error, trajectory_error, &failed, &max_err, &max_rad);
         if (failed || max_err <= guide_tol || *patch_count_io >= cap) {
             if (failed) aim_flow_init_grid_patches(grid, patches, patch_count_io);
             return;
@@ -1792,6 +1932,7 @@ static void aim_flow_guide_prerefine(aim_ctx *ctx, const double center[3], const
         status = aim_flow_evaluate_patches(ctx, NULL, &ctx->guide, center, origin, beta, 0.0, sector,
                                              cutoff, guide_step, guide_radial, guide_radial_panels,
                                              0, -1, NULL, NULL, 0,
+                                             0,
                                              patches, 2u * batch, indices, gcounts);
     }
     aim_flow_init_grid_patches(grid, patches, patch_count_io);
@@ -1820,10 +1961,11 @@ static int aim_flow_single_stream(const aim_flow_state *state, const double cent
  * subgroup carry the same radial integrals of the density and of the kinetic densities. Eight directions inside the
  * wedge, every operation: the operations whose images disagree by more than `tolerance` (relative) are flagged in
  * bad[position in the stabilizer list]. Returns 1 if all agree, 0 if some do not, -1 if the check could not run. */
-AIM_INTERNAL int aim_flow_sector_spot_check(aim_ctx *ctx, const aim_wfn *wfn, const aim_density_source *source,
+static int aim_flow_sector_spot_check_impl(aim_ctx *ctx, const aim_wfn *wfn, const aim_density_source *source,
                                         const double center[3], const double origin[3], double beta, double cutoff,
                                         double step_tolerance, double radial_tolerance, int32_t max_radial_panels,
-                                        double tolerance, const aim_flow_sector *sector, uint8_t *bad, double *worst_out)
+                                        double tolerance, const aim_flow_sector *sector, uint8_t *bad, double *worst_out,
+                                        int32_t scalar_bie_enabled)
 {
     const size_t scratch_elems = source ? (source->n_scratch > 0 ? (size_t)source->n_scratch : 1u)
                                         : (wfn && wfn->nao > 0 ? 10u * (size_t)wfn->nao : 0u);
@@ -1835,12 +1977,26 @@ AIM_INTERNAL int aim_flow_sector_spot_check(aim_ctx *ctx, const aim_wfn *wfn, co
         const size_t k_elems = ctx->kinetic_n_scratch > 0 ? (size_t)ctx->kinetic_n_scratch : 1u;
         kinetic_scratch = (double *)malloc(k_elems * sizeof(double));
     }
+    double *maxwell_scratch = NULL;
+    if (scalar_bie_enabled) {
+        if (!wfn || wfn->n_xc_modes < 0 || wfn->n_xc_modes > INT32_MAX / 3 - 1 ||
+            (size_t)wfn->n_xc_modes + 1u > SIZE_MAX / (4u * sizeof(double))) {
+            free(scratch); free(kinetic_scratch);
+            return -1;
+        }
+        maxwell_scratch = (double *)malloc(4u * ((size_t)wfn->n_xc_modes + 1u) * sizeof(double));
+    }
     aim_flow_radial_panel *panels = (aim_flow_radial_panel *)malloc((size_t)max_radial_panels * sizeof(*panels));
-    if (!scratch || (kinetic_eval && !kinetic_scratch) || !panels) {
-        free(scratch); free(kinetic_scratch); free(panels);
+    if (!scratch || (kinetic_eval && !kinetic_scratch) || (scalar_bie_enabled && !maxwell_scratch) || !panels) {
+        free(scratch); free(kinetic_scratch); free(maxwell_scratch); free(panels);
         return -1;
     }
-    aim_flow_state state = {wfn, source, kinetic_eval, ctx ? ctx->kinetic_user : NULL, kinetic_scratch, origin, scratch};
+    aim_flow_state state = {
+        .wfn = wfn, .source = source, .kinetic_eval = kinetic_eval,
+        .kinetic_user = ctx ? ctx->kinetic_user : NULL, .kinetic_scratch = kinetic_scratch,
+        .origin = origin, .scratch = scratch, .maxwell_scratch = maxwell_scratch,
+        .scalar_bie_enabled = scalar_bie_enabled
+    };
     static const double frac[8][2] = {{0.31, 0.27}, {0.73, 0.61}, {0.52, 0.83}, {0.17, 0.44},
                                       {0.88, 0.12}, {0.43, 0.67}, {0.64, 0.35}, {0.27, 0.91}};
     double worst = 0.0;
@@ -1884,9 +2040,18 @@ AIM_INTERNAL int aim_flow_sector_spot_check(aim_ctx *ctx, const aim_wfn *wfn, co
             }
         }
     }
-    free(scratch); free(kinetic_scratch); free(panels);
+    free(scratch); free(kinetic_scratch); free(maxwell_scratch); free(panels);
     if (worst_out) *worst_out = worst;
     return ran ? ok : -1;
+}
+
+AIM_INTERNAL AIM_MAYBE_UNUSED int aim_flow_sector_spot_check(aim_ctx *ctx, const aim_wfn *wfn, const aim_density_source *source,
+                                        const double center[3], const double origin[3], double beta, double cutoff,
+                                        double step_tolerance, double radial_tolerance, int32_t max_radial_panels,
+                                        double tolerance, const aim_flow_sector *sector, uint8_t *bad, double *worst_out)
+{
+    return aim_flow_sector_spot_check_impl(ctx, wfn, source, center, origin, beta, cutoff, step_tolerance,
+        radial_tolerance, max_radial_panels, tolerance, sector, bad, worst_out, 0);
 }
 
 static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
@@ -1897,21 +2062,26 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
                                     const aim_flow_site *site,
                                     int32_t basin_idx, int32_t n_attractors,
                                     aim_flow_sample_sink_fn sample_sink, void *sample_user, int32_t fold_samples,
-                                    int32_t *fold_used, aim_basin_flow_result *result)
+                                    int32_t *fold_used, aim_basin_flow_result *result,
+                                    const aim_flow_scalar_bie_control *scalar_bie,
+                                    aim_flow_scalar_bie_result *bie_out)
 {
+    const int32_t scalar_bie_enabled = scalar_bie && scalar_bie->enabled;
+    const double target_tolerance = scalar_bie_enabled
+        ? fmin(population_tolerance, scalar_bie->absolute_tolerance) : population_tolerance;
     if (fold_used) *fold_used = 1;
     int32_t initial_polar_patches = (result->atom_index < 0)
         ? (population_tolerance >= 5e-3 ? 16 : 32)
         : (population_tolerance >= 5e-4 ? 2 : 4);
     int32_t base_azimuth_patches = (result->atom_index < 0 || population_tolerance < 5e-4) ? 8 : 4;
     if (max_patches < 1 || max_patches > 1048576 || !(beta > 0.0) || !(cutoff > 0.0) ||
-        !(step_tolerance > 0.0) || !(population_tolerance > 0.0)) return AIM_ERR_ARG;
-    if (!source && !sample_sink && result->atom_index == 0 && aim_flow_has_spherical_density(wfn, center) &&
+        !(step_tolerance > 0.0) || !(population_tolerance > 0.0) || !(target_tolerance > 0.0)) return AIM_ERR_ARG;
+    if (!source && !scalar_bie_enabled && !sample_sink && result->atom_index == 0 && aim_flow_has_spherical_density(wfn, center) &&
         origin[0] == center[0] && origin[1] == center[1] && origin[2] == center[2]) {
         return aim_flow_integrate_spherical(wfn, center, origin, beta, cutoff, step_tolerance,
                                                population_tolerance, max_radial_panels, result);
     }
-    double radial_tolerance = population_tolerance / (16.0 * AIM_PI);
+    double radial_tolerance = target_tolerance / (16.0 * AIM_PI);
     /* The wedge of the stabilizer of this attractor, proved on streams before it is used: a subgroup whose images
      * disagree is reduced by the operations that disagree (and closed) until it holds, down to the whole sphere. */
     aim_flow_sector sec = {0};
@@ -1931,9 +2101,10 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
             uint8_t bad[AIM_SYM_MAX_OPS];
             memset(bad, 0, sizeof(bad));
             double w = 0.0;
-            const int ok = aim_flow_sector_spot_check(ctx, wfn, source, center, origin, beta, cutoff, step_tolerance,
+            const int ok = aim_flow_sector_spot_check_impl(ctx, wfn, source, center, origin, beta, cutoff, step_tolerance,
                                                         radial_tolerance, max_radial_panels,
-                                                        fmax(10.0 * population_tolerance, 1e-6), &sec, bad, &w);
+                                                        fmax(10.0 * target_tolerance, 1e-6), &sec, bad, &w,
+                                                        scalar_bie_enabled);
             if (ok == 1) { proved = 1; break; }
             if (ok < 0) break; /* the check could not run: the wedge is not used */
             worst_rel = fmax(worst_rel, w);
@@ -1993,19 +2164,23 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
     int status = aim_flow_evaluate_patches_ext(ctx, wfn, source, center, origin, beta, 0.0, &sec,
                                                    cutoff, step_tolerance, radial_tolerance, max_radial_panels,
                                                    basin_idx, result->atom_index,
-                                                   NULL, NULL, do_cache, fold_samples, patches, patch_count, work_indices, counts);
+                                                   NULL, NULL, do_cache, fold_samples, scalar_bie_enabled,
+                                                   patches, patch_count, work_indices, counts);
     const int32_t has_kinetic = !source || (ctx && ctx->kinetic_eval);
-    const int32_t n_props = has_kinetic ? AIM_FLOW_PROPERTIES : 4;
+    const int32_t n_props = scalar_bie_enabled ? AIM_FLOW_PROPERTIES
+                                                  : (has_kinetic ? AIM_FLOW_BASE_PROPERTIES : 4);
     double value[AIM_FLOW_PROPERTIES] = {0.0};
     double error[AIM_FLOW_PROPERTIES] = {0.0};
     double angular_error[AIM_FLOW_PROPERTIES] = {0.0};
     double radial_error[AIM_FLOW_PROPERTIES] = {0.0};
+    double trajectory_error[AIM_FLOW_PROPERTIES] = {0.0};
     int32_t failed = 0;
     while (status == AIM_OK) {
         double max_scaled_error = 0.0;
         double max_scaled_radial_error = 0.0;
         aim_flow_tally_patches(patches, patch_count, n_props, rank, value, error, angular_error,
-                                 radial_error, &failed, &max_scaled_error, &max_scaled_radial_error);
+                                 radial_error, trajectory_error, &failed,
+                                 &max_scaled_error, &max_scaled_radial_error);
         if (ctx && ctx->progress_fn) {
             char dbuf[96];
             double in_f = 0.08 + 0.88 * ((double)patch_count / (double)max_patches);
@@ -2026,20 +2201,21 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
         }
         /* Tighten only angular patches that account for the radial-error budget, carrying each patch's tighter
          * GK15/G7 target forward if it is later split. */
-        if (!failed && max_scaled_radial_error > 0.25 * population_tolerance) {
+        if (!failed && max_scaled_radial_error > 0.25 * target_tolerance) {
             const size_t radial_batch = aim_flow_select_radial_patches(
-                patches, patch_count, n_props, value, radial_error, population_tolerance,
+                patches, patch_count, n_props, value, radial_error, target_tolerance,
                 radial_tolerance, rank, work_indices);
             if (radial_batch > 0u) {
                 status = aim_flow_evaluate_patches_ext(ctx, wfn, source, center, origin, beta, 0.0, &sec,
                                                            cutoff, step_tolerance, radial_tolerance, max_radial_panels,
                                                            basin_idx, result->atom_index,
-                                                           NULL, NULL, do_cache, fold_samples, patches, radial_batch,
+                                                           NULL, NULL, do_cache, fold_samples, scalar_bie_enabled,
+                                                           patches, radial_batch,
                                                            work_indices, counts);
                 continue;
             }
         }
-        if (!failed && max_scaled_error <= population_tolerance) break;
+        if (!failed && max_scaled_error <= target_tolerance) break;
         if (patch_count == (size_t)max_patches) { status = AIM_ERR_CONVERGE; break; }
         size_t indices[2 * AIM_FLOW_REFINE_BATCH];
         size_t batch = 0;
@@ -2049,7 +2225,8 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
         status = aim_flow_evaluate_patches_ext(ctx, wfn, source, center, origin, beta, 0.0, &sec,
                                                    cutoff, step_tolerance, radial_tolerance, max_radial_panels,
                                                    basin_idx, result->atom_index,
-                                                   NULL, NULL, do_cache, fold_samples, patches, 2 * batch, indices, counts);
+                                                   NULL, NULL, do_cache, fold_samples, scalar_bie_enabled,
+                                                   patches, 2 * batch, indices, counts);
     }
     if (sample_sink && (status == AIM_OK || status == AIM_ERR_CONVERGE)) {
         int all_cached = do_cache;
@@ -2084,7 +2261,8 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
             int sink_rc = aim_flow_evaluate_patches(ctx, wfn, source, center, origin, beta, 0.0, &sec,
                                                       cutoff, step_tolerance, radial_tolerance, max_radial_panels,
                                                       basin_idx, result->atom_index,
-                                                      sample_sink, sample_user, fold_samples, patches, patch_count,
+                                                      sample_sink, sample_user, fold_samples, scalar_bie_enabled,
+                                                      patches, patch_count,
                                                       work_indices, leaf_counts);
             if (sink_rc != AIM_OK) {
                 for (size_t i = 0; i < patch_count; ++i) {
@@ -2101,9 +2279,9 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
     memset(result->estimated_error, 0, sizeof(result->estimated_error));
     memset(result->estimated_angular_error, 0, sizeof(result->estimated_angular_error));
     memset(result->estimated_radial_error, 0, sizeof(result->estimated_radial_error));
-    memcpy(result->estimated_error, error, sizeof(error));
-    memcpy(result->estimated_angular_error, angular_error, sizeof(angular_error));
-    memcpy(result->estimated_radial_error, radial_error, sizeof(radial_error));
+    memcpy(result->estimated_error, error, sizeof(result->estimated_error));
+    memcpy(result->estimated_angular_error, angular_error, sizeof(result->estimated_angular_error));
+    memcpy(result->estimated_radial_error, radial_error, sizeof(result->estimated_radial_error));
     result->N = value[0];
     for (int32_t i = 0; i < 3; ++i) result->dipole[i] = value[1 + i];
     result->G = value[4];
@@ -2116,13 +2294,36 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
     result->n_flow_steps = (int64_t)counts[1];
     result->n_failed_streams = failed;
     result->n_angular_patches = (int32_t)patch_count;
-    double max_scaled_error = 0.0;
+    double base_max_scaled_error = 0.0;
     for (int32_t m = 0; m < n_props; ++m) {
-        const double scale = m == 0 ? 1.0 : fmax(1.0, fabs(value[m]));
-        if (!isfinite(value[m]) || !isfinite(error[m])) max_scaled_error = INFINITY;
-        else max_scaled_error = fmax(max_scaled_error, error[m] / scale);
+        const double scale = (m == 0 || (m == 6 && n_props > AIM_FLOW_BASE_PROPERTIES))
+            ? 1.0 : fmax(1.0, fabs(value[m]));
+        if (m < AIM_FLOW_BASE_PROPERTIES) {
+            if (!isfinite(value[m]) || !isfinite(error[m])) base_max_scaled_error = INFINITY;
+            else base_max_scaled_error = fmax(base_max_scaled_error, error[m] / scale);
+        }
     }
-    result->converged = status == AIM_OK && failed == 0 && max_scaled_error <= population_tolerance;
+    if (bie_out) {
+        bie_out->finite_volume = scalar_bie_enabled ? value[6] : NAN;
+        if (scalar_bie) memcpy(bie_out->tail_origin, scalar_bie->tail_origin, sizeof(bie_out->tail_origin));
+        else memset(bie_out->tail_origin, 0, sizeof(bie_out->tail_origin));
+        bie_out->tail_radius = scalar_bie ? scalar_bie->tail_radius : NAN;
+        bie_out->radial_error_estimate = scalar_bie_enabled ? radial_error[6] : NAN;
+        bie_out->angular_error_estimate = scalar_bie_enabled ? angular_error[6] : NAN;
+        bie_out->trajectory_error_estimate = scalar_bie_enabled ? trajectory_error[6] : NAN;
+        bie_out->tail_abs_bound = (scalar_bie && isfinite(scalar_bie->outer_field_abs_bound) &&
+                                   scalar_bie->outer_field_abs_bound >= 0.0)
+            ? scalar_bie->outer_field_abs_bound : INFINITY;
+        bie_out->total_error_estimate = INFINITY; /* no full-domain estimate without a covered tail */
+        bie_out->finite_converged = scalar_bie_enabled && isfinite(value[6]) && isfinite(error[6]) &&
+            error[6] <= scalar_bie->absolute_tolerance &&
+            (status == AIM_OK || status == AIM_ERR_CONVERGE) && failed == 0;
+        bie_out->tail_covered = 0; /* the current flow stops at density_cutoff, not a certified common sphere */
+        bie_out->converged = 0;
+        bie_out->status = AIM_ERR_CONVERGE;
+    }
+    result->converged = (status == AIM_OK || status == AIM_ERR_CONVERGE) && failed == 0 &&
+                        base_max_scaled_error <= population_tolerance;
     result->status = result->converged ? AIM_OK
                                       : (status != AIM_OK && status != AIM_ERR_CONVERGE
                                              ? status : AIM_ERR_CONVERGE);
@@ -2468,7 +2669,7 @@ static int aim_flow_check_launch_sphere(const aim_wfn *wfn, const aim_density_so
     if (scratch_elems == 0 || scratch_elems > SIZE_MAX / sizeof(double)) return 0;
     double *scratch = (double *)malloc(scratch_elems * sizeof(double));
     if (!scratch) return 0;
-    aim_flow_state state = {wfn, source, NULL, NULL, NULL, center, scratch};
+    aim_flow_state state = {wfn, source, NULL, NULL, NULL, center, scratch, NULL, 0};
     const double golden_angle = AIM_PI * (3.0 - sqrt(5.0));
     const int spherical = source ? 0 : aim_flow_has_spherical_density(wfn, center);
     const int32_t n_sample = spherical ? 1 : N_SAMPLE;
@@ -2933,7 +3134,7 @@ static void aim_flow_sink_buf_free(aim_flow_sink_buf *sb)
 
 /* A zero-flux basin has integral Laplacian(rho) = 0 by the divergence theorem,
  * for a scalar density and for the time component of a four-current alike. */
-enum { AIM_BECKE_FLUX = AIM_FLOW_PROPERTIES, AIM_BECKE_FLUX_NORM, AIM_BECKE_PROPERTIES,
+enum { AIM_BECKE_FLUX = AIM_FLOW_BASE_PROPERTIES, AIM_BECKE_FLUX_NORM, AIM_BECKE_PROPERTIES,
        AIM_BECKE_PANEL_NODES = 15 };
 
 typedef struct aim_flow_becke_job {
@@ -3328,7 +3529,7 @@ static void aim_flow_becke_worker(aim_int begin, aim_int end, int32_t tid, void 
     }
     aim_flow_state state = {
         job->wfn, job->source, job->kinetic_eval, job->kinetic_user, kinetic_scratch,
-        NULL, scratch
+        NULL, scratch, NULL, 0
     };
     const int32_t need_kin = (!job->source || job->kinetic_eval) ? 1 : 0;
     int64_t *pts_cnt = &job->thr_pts[(size_t)utid * (size_t)nb];
@@ -3762,7 +3963,7 @@ static void aim_flow_becke_ray_worker(aim_int begin, aim_int end, int32_t tid, v
     }
     aim_flow_state state = {
         job->wfn, job->source, job->kinetic_eval, job->kinetic_user, kinetic_scratch,
-        NULL, scratch
+        NULL, scratch, NULL, 0
     };
     const int32_t need_kin = (!job->source || job->kinetic_eval) ? 1 : 0;
     int64_t *pts_cnt = &job->thr_pts[(size_t)utid * (size_t)nb];
@@ -4312,7 +4513,7 @@ static int32_t aim_flow_becke_score_basins(
     const double *vf_all, const int64_t *pts_f, const int64_t *steps_f,
     int64_t failed_f)
 {
-    const int32_t n_props = has_kinetic ? AIM_FLOW_PROPERTIES : 4;
+    const int32_t n_props = has_kinetic ? AIM_FLOW_BASE_PROPERTIES : 4;
     int32_t n_unconv = 0;
     for (int32_t b = 0; b < n_attractors; ++b) {
         aim_basin_flow_result *r = &basins_out[b];
@@ -4329,7 +4530,7 @@ static int32_t aim_flow_becke_score_basins(
             const double ratio = (pts_prev[p][b] > 0 && pts_f[b] > 0)
                 ? ((double)pts_f[b] / (double)pts_prev[p][b]) : 0.0;
             const double inv_var_scale = 1.0 / sqrt(1.0 + ratio);
-            for (int32_t m = 0; m < AIM_FLOW_PROPERTIES; ++m) {
+            for (int32_t m = 0; m < AIM_FLOW_BASE_PROPERTIES; ++m) {
                 const double delta = fabs(vf[m] - vc[m]) * inv_var_scale;
                 r->estimated_error[m] = isfinite(delta) ? fmax(r->estimated_error[m], delta) : INFINITY;
             }
@@ -5087,7 +5288,8 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
                                                         aim_flow_sample_sink_fn sample_sink,
                                                         void *sample_user,
                                                         double becke_scale_factor,
-                                                        aim_flow_sink_contract *contract)
+                                                        aim_flow_sink_contract *contract,
+                                                        aim_flow_scalar_bie_control *scalar_bie)
 {
     if (n_unique_computed_out) *n_unique_computed_out = 0;
     if (contract) {
@@ -5103,12 +5305,38 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
         !isfinite(use_becke_scale) || !(use_becke_scale > 0.0)) return AIM_ERR_ARG;
     const int32_t sym_mode_use = (aim_sym_mode(ctx) != AIM_SYM_MODE_AUTO) ? AIM_SYM_C1 : sym_mode;
     if ((!wfn && !source) || (wfn && source) || max_basins < 1 || !basins_out || !report) return AIM_ERR_ARG;
+    const int32_t scalar_bie_enabled = scalar_bie && scalar_bie->enabled;
+    if (scalar_bie && (scalar_bie->enabled < 0 || scalar_bie->enabled > 1)) return AIM_ERR_ARG;
+    if (scalar_bie_enabled && (!wfn || source || !scalar_bie->basins || scalar_bie->capacity < max_basins ||
+        !(scalar_bie->absolute_tolerance > 0.0) || !isfinite(scalar_bie->absolute_tolerance) ||
+        !aim_all_finite(scalar_bie->tail_origin, 3) ||
+        !(scalar_bie->tail_radius > 0.0) || !isfinite(scalar_bie->tail_radius) ||
+        scalar_bie->outer_field_abs_bound < 0.0)) {
+        return AIM_ERR_ARG;
+    }
+    if (scalar_bie_enabled && (wfn->pair_unavailable || wfn->wfx_is_spinor || wfn->herm_dirty ||
+        wfn->n_edf != 0 || wfn->xc_trunc_residual != 0.0 || wfn->n_hcenters < 0 ||
+        (wfn->n_hcenters > 0 && (!wfn->hcenters || !wfn->herm_coeffs)) ||
+        (wfn->nelec != 0.0 && wfn->n_hcenters == 0))) return AIM_ERR_UNSUPPORTED;
     const int32_t n_centers = source ? source->n_centers : wfn->n_atoms;
     if (n_centers < 1) return AIM_ERR_ARG;
     if (source && (!source->eval || !source->center_xyz || source->n_scratch < 0)) return AIM_ERR_ARG;
     if (source && (uint64_t)source->n_scratch > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
     memset(report, 0, sizeof(*report));
     report->n_electrons = source ? NAN : wfn->nelec;
+    if (scalar_bie_enabled) {
+        for (int32_t a = 0; a < max_basins; ++a) {
+            scalar_bie->basins[a] = (aim_flow_scalar_bie_result){
+                .finite_volume = NAN, .tail_radius = scalar_bie->tail_radius,
+                .radial_error_estimate = NAN, .angular_error_estimate = NAN,
+                .trajectory_error_estimate = NAN, .tail_abs_bound = INFINITY,
+                .total_error_estimate = INFINITY, .finite_converged = 0,
+                .tail_covered = 0, .converged = 0, .status = AIM_ERR_CONVERGE
+            };
+            memcpy(scalar_bie->basins[a].tail_origin, scalar_bie->tail_origin,
+                   sizeof(scalar_bie->basins[a].tail_origin));
+        }
+    }
     int32_t default_radial_panels = 1024;
     if (wfn && wfn->atomic_Z) {
         double max_z = 0.0;
@@ -5371,6 +5599,7 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
                              (has_degen_surface && !nuclear_pair)) &&
                             report->search.euler == 1)) &&
                            (report->status_flags & non_conv_fatal) == 0);
+    if (scalar_bie_enabled) use_becke_super = 0;
     const double search_rho_floor = (report->search.rho_floor > 0.0)
         ? report->search.rho_floor
         : ((cp_options && cp_options->rho_floor > 0.0) ? cp_options->rho_floor : 1e-5);
@@ -5442,7 +5671,8 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
                                                    options.population_tolerance, options.max_angular_patches,
                                                    options.max_radial_panels, &site,
                                                    a, n_attractors, stream_sink, stream_sink_user,
-                                                   fold_enabled && symmetry_enabled, &fold_used[a], result);
+                                                   fold_enabled && symmetry_enabled, &fold_used[a], result,
+                                                   scalar_bie, scalar_bie_enabled ? &scalar_bie->basins[a] : NULL);
         aim_report_progress(ctx, "basins", (double)(a + 1) / (double)(n_attractors > 0 ? n_attractors : 1),
                             a + 1, n_attractors, "basin finished");
         if (rc != AIM_OK) {
@@ -5457,6 +5687,7 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
             aim_flow_project_result(wfn, source, cps, order, nucleus,
                                     &sym_grp.ops[operation_index[a]], a,
                                     &basins_out[representative[a]], &basins_out[a]);
+            if (scalar_bie_enabled) scalar_bie->basins[a] = scalar_bie->basins[representative[a]];
             if (sbuf.buckets && fatal_status == AIM_OK && !fold_enabled) {
                 const int32_t urc = aim_flow_sink_buf_unfold_partner(
                     &sbuf, representative[a], a, nucleus[a],
@@ -5475,7 +5706,8 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
             if (retry_patches <= options.max_angular_patches) continue;
             int32_t any_unconv_rep = 0;
             for (int32_t a = 0; a < n_attractors; ++a) {
-                if (representative[a] == a && !basins_out[a].converged &&
+                const int need_bie_retry = scalar_bie_enabled && !scalar_bie->basins[a].finite_converged;
+                if (representative[a] == a && (!basins_out[a].converged || need_bie_retry) &&
                     basins_out[a].launch_samples_passed && basins_out[a].n_failed_streams == 0) {
                     any_unconv_rep = 1;
                 }
@@ -5483,7 +5715,8 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
             /* Global electron-count closure can hide opposite basin errors. Retry every unresolved basin. */
             if (!any_unconv_rep) break;
             for (int32_t a = 0; a < n_attractors; ++a) {
-                if (representative[a] != a || basins_out[a].converged ||
+                const int need_bie_retry = scalar_bie_enabled && !scalar_bie->basins[a].finite_converged;
+                if (representative[a] != a || (basins_out[a].converged && !need_bie_retry) ||
                     !basins_out[a].launch_samples_passed || basins_out[a].n_failed_streams != 0) {
                     continue;
                 }
@@ -5510,7 +5743,8 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
                     options.population_tolerance, retry_patches,
                     options.max_radial_panels, &site,
                     a, n_attractors, stream_sink, stream_sink_user, fold_enabled && symmetry_enabled,
-                    &fold_used[a], &basins_out[a]);
+                    &fold_used[a], &basins_out[a], scalar_bie,
+                    scalar_bie_enabled ? &scalar_bie->basins[a] : NULL);
                 if (rc != AIM_OK) {
                     basins_out[a].status = rc;
                     basins_out[a].converged = 0;
@@ -5522,6 +5756,7 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
                             aim_flow_project_result(wfn, source, cps, order, nucleus,
                                                     &sym_grp.ops[operation_index[p]], p,
                                                     &basins_out[a], &basins_out[p]);
+                            if (scalar_bie_enabled) scalar_bie->basins[p] = scalar_bie->basins[a];
                             if (sbuf.buckets && fatal_status == AIM_OK && !fold_enabled) {
                                 const int32_t urc = aim_flow_sink_buf_unfold_partner(
                                     &sbuf, a, p, nucleus[p],
@@ -5625,7 +5860,27 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
     free(representative); free(operation_index); free(fold_used);
     free(cps); free(order); free(nucleus); free(beta); free(direction);
     if (fatal_status != AIM_OK) return fatal_status;
+    if (scalar_bie_enabled) {
+        for (int32_t a = 0; a < n_attractors; ++a) {
+            if (!scalar_bie->basins[a].converged) return AIM_ERR_CONVERGE;
+        }
+    }
     return (report->status_flags != 0 || any_unconverged || search_status != AIM_OK) ? AIM_ERR_CONVERGE : AIM_OK;
+}
+
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_integrate_wfn_basins_flow_scalar_bie(
+    aim_ctx *ctx, const aim_wfn *wfn,
+    const aim_cp_search_options *cp_options,
+    const aim_basin_flow_options *flow_options,
+    int32_t max_basins,
+    aim_basin_flow_result *basins_out,
+    aim_density_basins_report *report,
+    aim_flow_scalar_bie_control *scalar_bie)
+{
+    if (!wfn || !scalar_bie) return AIM_ERR_ARG;
+    return aim_integrate_density_basins_flow_mode(
+        ctx, wfn, NULL, cp_options, flow_options, AIM_SYM_MAXIMAL,
+        max_basins, basins_out, report, NULL, NULL, NULL, 1.0, NULL, scalar_bie);
 }
 
 int32_t aim_integrate_density_basins_flow(aim_ctx *ctx, const aim_wfn *wfn,
@@ -5635,7 +5890,7 @@ int32_t aim_integrate_density_basins_flow(aim_ctx *ctx, const aim_wfn *wfn,
                                             aim_density_basins_report *report)
 {
     return aim_integrate_density_basins_flow_mode(ctx, wfn, NULL, cp_options, flow_options, AIM_SYM_MAXIMAL,
-                                                    max_basins, basins_out, report, NULL, NULL, NULL, 1.0, NULL);
+                                                    max_basins, basins_out, report, NULL, NULL, NULL, 1.0, NULL, NULL);
 }
 
 #ifdef AIM_HAVE_HDF5
@@ -5647,7 +5902,7 @@ AIM_INTERNAL int32_t aim_integrate_density_basins_flow_scaled(
 {
     if (!wfn) return AIM_ERR_ARG;
     return aim_integrate_density_basins_flow_mode(ctx, wfn, NULL, cp_options, flow_options, AIM_SYM_MAXIMAL,
-        max_basins, basins_out, report, NULL, NULL, NULL, becke_scale_factor, NULL);
+        max_basins, basins_out, report, NULL, NULL, NULL, becke_scale_factor, NULL, NULL);
 }
 #endif
 
@@ -5658,7 +5913,7 @@ int32_t aim_integrate_density_basins_flow_source(aim_ctx *ctx, const aim_density
                                                    aim_density_basins_report *report)
 {
     return aim_integrate_density_basins_flow_mode(ctx, NULL, source, cp_options, flow_options, AIM_SYM_MAXIMAL,
-                                                    max_basins, basins_out, report, NULL, NULL, NULL, 1.0, NULL);
+                                                    max_basins, basins_out, report, NULL, NULL, NULL, 1.0, NULL, NULL);
 }
 
 #ifdef AIM_HAVE_HDF5
@@ -5670,7 +5925,7 @@ AIM_INTERNAL int32_t aim_integrate_density_basins_flow_source_scaled(
 {
     if (!source) return AIM_ERR_ARG;
     return aim_integrate_density_basins_flow_mode(ctx, NULL, source, cp_options, flow_options, AIM_SYM_MAXIMAL,
-        max_basins, basins_out, report, NULL, NULL, NULL, becke_scale_factor, NULL);
+        max_basins, basins_out, report, NULL, NULL, NULL, becke_scale_factor, NULL, NULL);
 }
 #endif
 
@@ -5683,7 +5938,7 @@ int32_t aim_integrate_density_basins_flow_sym(aim_ctx *ctx, const aim_wfn *wfn,
                                                 int32_t *n_unique_computed_out)
 {
     return aim_integrate_density_basins_flow_mode(ctx, wfn, NULL, cp_options, flow_options, sym_mode, max_basins,
-                                                    basins_out, report, n_unique_computed_out, NULL, NULL, 1.0, NULL);
+                                                    basins_out, report, n_unique_computed_out, NULL, NULL, 1.0, NULL, NULL);
 }
 
 AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled(
@@ -5699,7 +5954,7 @@ AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled(
 {
     if (!source || !sample_sink) return AIM_ERR_ARG;
     return aim_integrate_density_basins_flow_mode(ctx, NULL, source, cp_options, flow_options, AIM_SYM_MAXIMAL,
-                                                    max_basins, basins_out, report, NULL, sample_sink, sample_user, 1.0, NULL);
+                                                    max_basins, basins_out, report, NULL, sample_sink, sample_user, 1.0, NULL, NULL);
 }
 
 AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled_sym(
@@ -5716,7 +5971,7 @@ AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled_sym(
 {
     if (!source || !sample_sink) return AIM_ERR_ARG;
     return aim_integrate_density_basins_flow_mode(ctx, NULL, source, cp_options, flow_options, sym_mode,
-                                                    max_basins, basins_out, report, NULL, sample_sink, sample_user, 1.0, NULL);
+                                                    max_basins, basins_out, report, NULL, sample_sink, sample_user, 1.0, NULL, NULL);
 }
 
 #ifdef AIM_HAVE_HDF5
@@ -5729,7 +5984,7 @@ AIM_INTERNAL int32_t aim_integrate_wfn_basins_flow_sampled_contract(
 {
     if (!wfn || !sample_sink) return AIM_ERR_ARG;
     return aim_integrate_density_basins_flow_mode(ctx, wfn, NULL, cp_options, flow_options, AIM_SYM_MAXIMAL,
-        max_basins, basins_out, report, NULL, sample_sink, sample_user, becke_scale_factor, contract);
+        max_basins, basins_out, report, NULL, sample_sink, sample_user, becke_scale_factor, contract, NULL);
 }
 #endif
 

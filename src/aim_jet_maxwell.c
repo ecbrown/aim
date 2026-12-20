@@ -1493,6 +1493,89 @@ AIM_INTERNAL void aim_eval_maxwell_point(
     }
 }
 
+AIM_INTERNAL int32_t aim_eval_maxwell_bie_energy_point(
+    const aim_wfn *wfn,
+    const double pt[3],
+    int32_t punctured_atom_A,
+    double *mode_scratch,
+    double *u_bie_out)
+{
+    if (!wfn || !pt || !mode_scratch || !u_bie_out || wfn->n_atoms < 0 || wfn->n_xc_modes < 0 ||
+        wfn->n_hcenters < 0 || wfn->n_edf < 0 || !aim_all_finite(pt, 3) ||
+        (wfn->n_atoms > 0 && (!wfn->atomic_Z || !wfn->atom_xyz)) ||
+        (wfn->n_hcenters > 0 && (!wfn->hcenters || !wfn->herm_coeffs)) ||
+        (wfn->n_xc_modes > 0 && !wfn->xc_lambdas) ||
+        punctured_atom_A < -1 || punctured_atom_A >= wfn->n_atoms) return AIM_ERR_ARG;
+    if (wfn->pair_unavailable) return AIM_ERR_UNSUPPORTED;
+    if (wfn->wfx_is_spinor || wfn->herm_dirty || wfn->n_edf != 0 || wfn->xc_trunc_residual != 0.0 ||
+        (wfn->nelec != 0.0 && wfn->n_hcenters == 0)) return AIM_ERR_UNSUPPORTED;
+    if (wfn->n_xc_modes > INT32_MAX / 3 - 1) return AIM_ERR_RANGE;
+    const size_t n_tot_size = (size_t)wfn->n_xc_modes + 1u;
+    if (n_tot_size > SIZE_MAX / (4u * sizeof(double))) return AIM_ERR_RANGE;
+
+    for (int32_t c = 0; c < wfn->n_atoms; ++c) {
+        if (!isfinite(wfn->atomic_Z[c]) || !aim_all_finite(&wfn->atom_xyz[3u * (size_t)c], 3) ||
+            !isfinite(aim_wfn_nuclear_zeta(wfn, c)) || aim_wfn_nuclear_zeta(wfn, c) < 0.0) return AIM_ERR_ARG;
+    }
+    for (int32_t im = 0; im < wfn->n_xc_modes; ++im) {
+        if (!isfinite(wfn->xc_lambdas[im])) return AIM_ERR_ARG;
+    }
+
+    const int32_t rc = aim_eval_hermite_potentials_core(wfn, pt, 1, mode_scratch);
+    if (rc != AIM_OK) return rc;
+    if (!aim_all_finite(mode_scratch, 4u * n_tot_size)) return AIM_ERR_RANGE;
+
+    const int32_t n_tot = 1 + wfn->n_xc_modes;
+    const double *ex_loc = mode_scratch + n_tot;
+    const double *ey_loc = mode_scratch + 2 * n_tot;
+    const double *ez_loc = mode_scratch + 3 * n_tot;
+    const double E_e[3] = {-ex_loc[0], -ey_loc[0], -ez_loc[0]};
+    double E_A[3] = {0.0, 0.0, 0.0};
+    double E_other[3] = {0.0, 0.0, 0.0};
+    double sum_other_sq = 0.0;
+    double ext_x = 0.0, ext_y = 0.0, ext_z = 0.0, ext_pair_cross = 0.0;
+
+    for (int32_t c = 0; c < wfn->n_atoms; ++c) {
+        const double dx = pt[0] - wfn->atom_xyz[3u * (size_t)c + 0u];
+        const double dy = pt[1] - wfn->atom_xyz[3u * (size_t)c + 1u];
+        const double dz = pt[2] - wfn->atom_xyz[3u * (size_t)c + 2u];
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        if (!isfinite(r2)) return AIM_ERR_RANGE;
+        const double r = sqrt(r2);
+        if (r2 == 0.0 && wfn->atomic_Z[c] != 0.0 && aim_wfn_nuclear_zeta(wfn, c) == 0.0) {
+            return AIM_ERR_RANGE; /* a point-charge centre has no pointwise field-energy value */
+        }
+        const double inv_r3 = aim_wfn_nuclear_field_factor(wfn, c, r2, r);
+        const double ec[3] = {dx * inv_r3, dy * inv_r3, dz * inv_r3};
+        if (!aim_all_finite(ec, 3)) return AIM_ERR_RANGE;
+        if (c == punctured_atom_A) {
+            memcpy(E_A, ec, sizeof(E_A));
+        } else {
+            for (int32_t k = 0; k < 3; ++k) E_other[k] += ec[k];
+            sum_other_sq += ec[0] * ec[0] + ec[1] * ec[1] + ec[2] * ec[2];
+        }
+        if (aim_wfn_is_external_charge(wfn, c)) {
+            ext_pair_cross += 2.0 * (ext_x * ec[0] + ext_y * ec[1] + ext_z * ec[2]);
+            ext_x += ec[0]; ext_y += ec[1]; ext_z += ec[2];
+        }
+    }
+
+    double E_reg[3];
+    for (int32_t k = 0; k < 3; ++k) E_reg[k] = E_other[k] + E_e[k];
+    const double u_cl = 2.0 * (E_A[0] * E_reg[0] + E_A[1] * E_reg[1] + E_A[2] * E_reg[2])
+                      + E_reg[0] * E_reg[0] + E_reg[1] * E_reg[1] + E_reg[2] * E_reg[2]
+                      - sum_other_sq - ext_pair_cross;
+    double u_xc = 0.0;
+    for (int32_t im = 0; im < wfn->n_xc_modes; ++im) {
+        const double exm = ex_loc[1 + im], eym = ey_loc[1 + im], ezm = ez_loc[1 + im];
+        u_xc += wfn->xc_lambdas[im] * (exm * exm + eym * eym + ezm * ezm);
+    }
+    const double value = (u_cl + u_xc) / AIM_MAXWELL_ENERGY_DIV;
+    if (!isfinite(value)) return AIM_ERR_RANGE;
+    *u_bie_out = value;
+    return AIM_OK;
+}
+
 AIM_INTERNAL AIM_MAYBE_UNUSED double aim_bie_signed_ownership_delta(
     double signed_vne_electron, double signed_vne_nuclear)
 {

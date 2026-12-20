@@ -1754,7 +1754,7 @@ AIM_INTERNAL void aim_flow_sector_cuts(const aim_flow_sector *sec, const double 
  * operation of it carry the same radial integrals; the operations whose images disagree by more than `tolerance`
  * (relative) are marked in bad[position in the stabilizer list given to aim_flow_sector_build]. Returns 1 if all agree,
  * 0 if some do not, -1 if the check could not run; *worst_out is the largest relative disagreement. */
-AIM_INTERNAL int aim_flow_sector_spot_check(aim_ctx *ctx, const aim_wfn *wfn, const aim_density_source *source,
+AIM_INTERNAL AIM_MAYBE_UNUSED int aim_flow_sector_spot_check(aim_ctx *ctx, const aim_wfn *wfn, const aim_density_source *source,
                                             const double center[3], const double origin[3], double beta, double cutoff,
                                             double step_tolerance, double radial_tolerance, int32_t max_radial_panels,
                                             double tolerance, const aim_flow_sector *sector, uint8_t *bad,
@@ -1806,6 +1806,44 @@ typedef struct aim_flow_sink_contract {
     int32_t  map_valid;          /* out: 1 once the arrays are written */
     int32_t  n_computed;         /* out: representatives that the flow integrated */
 } aim_flow_sink_contract;
+
+/* Optional finite-domain scalar punctured-Maxwell field observable carried by the existing flow property vector.
+ * The current density-cutoff trace cannot prove the omitted domain lies outside tail_radius, so it always reports
+ * tail_covered = 0. A supplied bound alone is not a coverage certificate. */
+typedef struct aim_flow_scalar_bie_result {
+    double finite_volume;                 /* integrated (8 pi)^-1 field volume on the sampled flow domain */
+    double tail_origin[3];                 /* common origin associated with the reported outer bound */
+    double tail_radius;                   /* radius associated with the supplied outer bound */
+    double radial_error_estimate;         /* embedded GK15/G7 difference */
+    double angular_error_estimate;        /* sum of embedded angular-rule differences */
+    double trajectory_error_estimate;     /* accumulated accepted ODE fine/coarse difference */
+    double tail_abs_bound;                /* caller's absolute field bound outside tail_radius */
+    double total_error_estimate;          /* finite estimates plus covered tail bound; INFINITY when coverage is unproved */
+    int32_t finite_converged;             /* radial/angular/trajectory estimates fit the requested tolerance */
+    int32_t tail_covered;                 /* caller established the omitted flow domain is outside tail_radius */
+    int32_t converged;                    /* finite convergence and a complete tail contract */
+    int32_t status;                       /* AIM_OK only when converged; otherwise AIM_ERR_CONVERGE */
+} aim_flow_scalar_bie_result;
+
+typedef struct aim_flow_scalar_bie_control {
+    int32_t enabled;                      /* in: add the scalar field volume to adaptive flow properties */
+    double absolute_tolerance;            /* in: Hartree error allocation for one basin row */
+    double tail_origin[3];                /* in: common origin associated with the supplied outer bound */
+    double tail_radius;                   /* in: common origin-centered radius associated with the supplied bound */
+    double outer_field_abs_bound;         /* in: absolute bound outside tail_radius; NaN means unavailable */
+    int32_t capacity;                     /* in: number of basin results available */
+    aim_flow_scalar_bie_result *basins;    /* out [capacity] */
+} aim_flow_scalar_bie_control;
+
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_integrate_wfn_basins_flow_scalar_bie(
+    aim_ctx *ctx,
+    const aim_wfn *wfn,
+    const aim_cp_search_options *cp_options,
+    const aim_basin_flow_options *flow_options,
+    int32_t max_basins,
+    aim_basin_flow_result *basins_out,
+    aim_density_basins_report *report,
+    aim_flow_scalar_bie_control *scalar_bie);
 
 AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled(
     aim_ctx *ctx,
@@ -2320,6 +2358,12 @@ AIM_INTERNAL void aim_eval_maxwell_point(
     double *phi_e_p,
     double *E_e_p,
     double *u_bie_p);
+AIM_INTERNAL int32_t aim_eval_maxwell_bie_energy_point(
+    const aim_wfn *wfn,
+    const double pt[3],
+    int32_t punctured_atom_A,
+    double *mode_scratch,
+    double *u_bie_out);
 /* Exact pointwise vector in the scalar Green identity for the regional P2 potential. Its geometric IAS-plus-outer-cap
  * integral divided by 8 pi is the signed surface contribution; the analytic point-charge puncture limit is represented
  * once in the source term. mode_scratch has 4 * (1 + n_xc_modes) doubles. External point-charge mutual repulsion is
