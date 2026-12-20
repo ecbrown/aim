@@ -1321,7 +1321,12 @@ All intentional exceptions to repository defaults are recorded explicitly here a
     a test uses its designated parallel pool and clamps nested/inactive pools to one, subject to documented serial
     and fixed-count test cases. The test launcher schedules one CTest case by default (`AIM_CTEST_JOBS` may override
     it for an intentional independent-case run). Validate positive integer overrides up to `INT32_MAX`. CTest
-    `PROCESSORS` reservations are fixed when configuring the build. Sequential execution can use larger runtime
+    starts the FCI batches and H2+ summit parity tests with a serial OpenMP default when OpenBLAS is selected,
+    and the tests explicitly set their AIM/OpenMP team sizes. These test processes also set the selected
+    OpenBLAS thread count to one through its detected C API where available. On FreeBSD, OpenMP-built OpenBLAS
+    0.3.34 used two BLAS workers despite `OPENBLAS_NUM_THREADS=1`; setting the provider count to one restored
+    bitwise H2+ serial/OpenMP parity. The scientific comparisons and full-result equality remain unchanged.
+    CTest `PROCESSORS` reservations are fixed when configuring the build. Sequential execution can use larger runtime
     overrides; when explicitly scheduling tests in parallel, configure reservations sufficient for those overrides.
     The eight-core Linux Gitea runner uses eight-worker
     budgets, one case at a time, and a curated automatic short push/PR gate. Every medium (`quick`), slow, long,

@@ -1790,6 +1790,43 @@ aim_add_c_test_pair(c_fci_stark fci_stark)
 add_test(NAME c_fci_joint_shielding COMMAND test_fci_stark_c --require-joint-shielding)
 add_test(NAME c_fci_joint_shielding_hosted COMMAND test_fci_stark_hosted_c --require-joint-shielding)
 
+# Some OpenMP-built OpenBLAS providers ignore the ordinary BLAS environment
+# count. The FCI batches and the H2+ thread-parity test own the AIM pool, so
+# give those test processes the selected provider's explicit serial control.
+if(AIM_LINALG_PROVIDER MATCHES "OpenBLAS")
+  include(CMakePushCheckState)
+  cmake_push_check_state(RESET)
+  set(CMAKE_REQUIRED_LIBRARIES "${AIM_LINALG_LIBS}")
+  set(_aim_test_openblas_suffixes plain)
+  if(_aim_blas_suffix AND NOT _aim_blas_suffix STREQUAL "_")
+    list(APPEND _aim_test_openblas_suffixes "${_aim_blas_suffix}")
+    string(REGEX REPLACE "^_" "" _aim_test_openblas_c_suffix "${_aim_blas_suffix}")
+    if(NOT "${_aim_test_openblas_c_suffix}" STREQUAL "${_aim_blas_suffix}")
+      list(APPEND _aim_test_openblas_suffixes "${_aim_test_openblas_c_suffix}")
+    endif()
+  endif()
+  foreach(_suffix IN LISTS _aim_test_openblas_suffixes)
+    if(_suffix STREQUAL "plain")
+      set(_suffix "")
+    endif()
+    unset(AIM_TEST_OPENBLAS_THREAD_CONTROL CACHE)
+    check_c_source_compiles("extern void openblas_set_num_threads${_suffix}(int);
+      extern int openblas_get_num_threads${_suffix}(void);
+      int main(void) { openblas_set_num_threads${_suffix}(1); return openblas_get_num_threads${_suffix}() != 1; }"
+      AIM_TEST_OPENBLAS_THREAD_CONTROL)
+    if(AIM_TEST_OPENBLAS_THREAD_CONTROL)
+      foreach(tgt test_h2p_lchem_c test_h2p_lchem_hosted_c test_fci_stark_c test_fci_stark_hosted_c)
+        target_link_libraries(${tgt} PRIVATE ${AIM_LINALG_LIBS})
+        target_compile_definitions(${tgt} PRIVATE
+          AIM_TEST_OPENBLAS_SET_THREADS=openblas_set_num_threads${_suffix}
+          AIM_TEST_OPENBLAS_GET_THREADS=openblas_get_num_threads${_suffix})
+      endforeach()
+      break()
+    endif()
+  endforeach()
+  cmake_pop_check_state()
+endif()
+
 add_executable(test_ion_nr_fundamental_c tests/test_ion_nr_fundamental.c)
 target_include_directories(test_ion_nr_fundamental_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(test_ion_nr_fundamental_c PRIVATE aim_static)
@@ -2522,6 +2559,11 @@ foreach(t IN LISTS AIM_ALL_TESTS)
   if(t_pair STREQUAL "c_example_keith_bader_revisited")
     # The example owns the configured AIM pool; nested OpenMP and BLAS stay
     # serial so 32/256-worker runs do not multiply into oversized thread teams.
+    set(_omp_serial TRUE)
+  endif()
+  if(AIM_LINALG_PROVIDER MATCHES "OpenBLAS" AND t_pair MATCHES "^(c_fci_stark|c_fci_joint_shielding|c_h2p_lchem)$")
+    # These tests select their AIM/OpenMP workers explicitly. Initialize the
+    # default OpenMP team to one for providers that use it as the BLAS count.
     set(_omp_serial TRUE)
   endif()
   set_tests_properties(${t} PROPERTIES PROCESSORS "${_workers}")

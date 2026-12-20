@@ -135,6 +135,7 @@ static int require_joint_pauli_shielding(void)
 
 int main(int argc, char **argv)
 {
+    CHECK(aim_test_serial_openblas(), "serial OpenBLAS test budget");
     if (argc == 2 && strcmp(argv[1], "--require-joint-shielding") == 0)
         return require_joint_pauli_shielding();
 

@@ -8,6 +8,7 @@
  */
 #include "aim.h"
 #include "aim_test_skip.h"
+#include "aim_test_threads.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -18,6 +19,10 @@
 
 int main(void)
 {
+    if (!aim_test_serial_openblas()) return 1;
+#ifdef _OPENMP
+    omp_set_num_threads(AIM_TEST_THREAD_COUNT);
+#endif
     /* 10. v1.5.0 15-Rung L_chem Summit Model (H2+ & HD+) */
     {
         aim_h2p_lchem_params ph2 = {0}, phd = {0};

@@ -59,6 +59,25 @@ static inline int32_t aim_test_blas_thread_count(void)
 #define AIM_TEST_BLAS_THREAD_COUNT (aim_test_blas_thread_count())
 #define AIM_TEST_THREAD_COUNT_ALT  (aim_test_thread_count() > 1 ? 1 : 2)
 
+/* OpenMP-built OpenBLAS can take its worker count from OMP_NUM_THREADS even
+ * when OPENBLAS_NUM_THREADS is one. These outer-worker tests explicitly cap
+ * the selected provider before launching any AIM or OpenMP work. */
+#ifdef AIM_TEST_OPENBLAS_SET_THREADS
+extern void AIM_TEST_OPENBLAS_SET_THREADS(int);
+extern int AIM_TEST_OPENBLAS_GET_THREADS(void);
+#endif
+static inline int aim_test_serial_openblas(void)
+{
+#ifdef AIM_TEST_OPENBLAS_SET_THREADS
+    AIM_TEST_OPENBLAS_SET_THREADS(1);
+    if (AIM_TEST_OPENBLAS_GET_THREADS() != 1) {
+        fprintf(stderr, "FAIL: OpenBLAS did not accept the serial BLAS worker count\n");
+        return 0;
+    }
+#endif
+    return 1;
+}
+
 /* A callback that counts its calls runs on several threads at once, so it counts with an atomic increment of a long. */
 #if defined(_MSC_VER) && !defined(__clang__)
 #include <intrin.h>
