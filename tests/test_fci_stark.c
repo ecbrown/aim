@@ -113,16 +113,19 @@ static int check_native_fci_pair_archive(const aim_wfn *source, int32_t n_electr
     aim_rdm_record one, pair, original_pair;
     size_t n = 0u;
     double purity = 0.0;
+    const char *stage = "path setup";
     int32_t status = AIM_OK;
     int ok = 0;
     int path_len = file_stem ? snprintf(path, sizeof(path), "%s/%s.wfx", AIM_BINARY_DIR, file_stem) : -1;
     if (!source || !file_stem || !isfinite(expected_energy) || path_len < 0 ||
         (size_t)path_len >= sizeof(path)) goto done;
+    stage = "source archive availability and counts";
     if (aim_wfn_pair_density_unavailable(source, reason, sizeof(reason)) != 0 ||
         aim_wfn_rdm_archive_copy(source, &archive) != AIM_OK || !archive ||
         aim_rdm_archive_state_count(archive) != 1u || aim_rdm_archive_record_count(archive) != 2u ||
         aim_rdm_archive_basis_root_count(archive) != 1u || aim_rdm_archive_basis_map_count(archive) != 1u ||
         aim_rdm_archive_coverage_count(archive) != 2u || aim_rdm_archive_wfx_link_count(archive) != 1u) goto done;
+    stage = "source state, spin and record metadata";
     if (aim_rdm_archive_state_info(archive, 0u, &state) != AIM_OK || state.state_id != 0 || !state.selected ||
         !state.solved || !state.converged || !state.has_energy || !state.has_spin_projection ||
         !state.has_native_root || !state.root_resolved || state.native_root != 0 || state.root_index_base != 0 ||
@@ -144,10 +147,12 @@ static int check_native_fci_pair_archive(const aim_wfn *source, int32_t n_electr
         pair.source_axis_permutation[3] != 3u || !pair.label || !strstr(pair.label, "E1=") ||
         !strstr(pair.label, "E2=") || !strstr(pair.label, "Ecore=") ||
         !strstr(pair.label, "Econtract-EFCI") || !strstr(pair.label, "contraction sum_r")) goto done;
+    stage = "source tensor dimensions";
     n = (size_t)one.dimensions[0];
     if (one.dimensions[1] != (uint64_t)n || pair.dimensions[0] != (uint64_t)n ||
         pair.dimensions[1] != (uint64_t)n || pair.dimensions[2] != (uint64_t)n ||
         pair.dimensions[3] != (uint64_t)n) goto done;
+    stage = "source tensor contraction";
     for (size_t p = 0u; p < n; ++p) {
         for (size_t q = 0u; q < n; ++q) {
             purity += one.real_values[p * n + q] * one.real_values[q * n + p];
@@ -158,8 +163,11 @@ static int check_native_fci_pair_archive(const aim_wfn *source, int32_t n_electr
             if (fabs(contraction - expected) > 1e-8 * fmax(1.0, fabs(expected))) goto done;
         }
     }
+    stage = "correlated one-RDM witness";
     if (correlated && !(purity < (double)n_electrons * (double)n_electrons - 1e-8)) goto done;
+    stage = "WFX export";
     if (aim_wfn_write_wfx3(source, path) != AIM_OK) goto done;
+    stage = "WFX import and pair rehydration";
     roundtrip = aim_wfn_load_wfx(path, &status);
     if (!roundtrip || status != AIM_OK || aim_wfn_pair_density_unavailable(roundtrip, reason, sizeof(reason)) != 0 ||
         aim_wfn_rdm_archive_copy(roundtrip, &roundtrip_archive) != AIM_OK || !roundtrip_archive ||
@@ -168,11 +176,13 @@ static int check_native_fci_pair_archive(const aim_wfn *source, int32_t n_electr
         !state.selected || !state.has_native_root || !state.root_resolved || state.native_root != 0 ||
         aim_rdm_archive_record_info(roundtrip_archive, 1u, &pair) != AIM_OK || pair.rank != 2u ||
         pair.value_count == 0u) goto done;
+    stage = "WFX pair archive value comparison";
     if (aim_rdm_archive_record_info(archive, 1u, &original_pair) != AIM_OK ||
         original_pair.value_count != pair.value_count) goto done;
     for (size_t i = 0u; i < pair.value_count; ++i)
         if (fabs(pair.real_values[i] - original_pair.real_values[i]) > 1e-15) goto done;
     if (aim_has_hdf5()) {
+        stage = "HDF5 conversion";
         int h5_len = snprintf(h5_path, sizeof(h5_path), "%s/%s.aimh5", AIM_BINARY_DIR, file_stem);
         int h5_wfx_len = snprintf(h5_wfx_path, sizeof(h5_wfx_path), "%s/%s_h5_roundtrip.wfx",
                                   AIM_BINARY_DIR, file_stem);
@@ -180,6 +190,7 @@ static int check_native_fci_pair_archive(const aim_wfn *source, int32_t n_electr
             h5_wfx_len < 0 || (size_t)h5_wfx_len >= sizeof(h5_wfx_path) ||
             aim_wfx_to_h5(path, h5_path) != AIM_OK || aim_h5_to_wfx(h5_path, h5_wfx_path) != AIM_OK) goto done;
         h5_roundtrip = aim_wfn_load_wfx(h5_wfx_path, &status);
+        stage = "HDF5 reimport and pair rehydration";
         if (!h5_roundtrip || status != AIM_OK ||
             aim_wfn_pair_density_unavailable(h5_roundtrip, reason, sizeof(reason)) != 0 ||
             aim_wfn_rdm_archive_copy(h5_roundtrip, &h5_archive) != AIM_OK || !h5_archive ||
@@ -188,13 +199,14 @@ static int check_native_fci_pair_archive(const aim_wfn *source, int32_t n_electr
             !state.selected || !state.has_native_root || !state.root_resolved || state.native_root != 0 ||
             aim_rdm_archive_record_info(h5_archive, 1u, &pair) != AIM_OK || pair.rank != 2u ||
             pair.value_count != original_pair.value_count) goto done;
+        stage = "HDF5 pair archive value comparison";
         for (size_t i = 0u; i < pair.value_count; ++i)
             if (fabs(pair.real_values[i] - original_pair.real_values[i]) > 1e-15) goto done;
     }
     ok = 1;
 done:
-    if (!ok) fprintf(stderr, "FAIL [%s:%d]: exact native FCI pair archive (%s)\n", __FILE__, __LINE__,
-                     file_stem ? file_stem : "null");
+    if (!ok) fprintf(stderr, "FAIL [%s:%d]: exact native FCI pair archive (%s), stage: %s\n", __FILE__, __LINE__,
+                     file_stem ? file_stem : "null", stage);
     if (path[0]) remove(path);
     if (h5_wfx_path[0]) remove(h5_wfx_path);
     if (h5_path[0]) remove(h5_path);
