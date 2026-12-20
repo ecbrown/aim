@@ -1010,6 +1010,30 @@ static inline double aim_md_1d_val(const double *E, int lb, int nt, int i, int j
 
 AIM_INTERNAL void    aim_md_1d_gen_dyn(int la, int lb, double p, double PA, double PB, double kab, double *E);
 AIM_INTERNAL int     aim_ints_matches_wfn(const aim_ints *ints, const aim_wfn *wfn);
+/* Direct exchange on a fixed sparse real AO-pair support. Pair indices are
+ * canonical lower triangle (mu >= nu), sorted lexicographically by (mu,nu).
+ * The action is exact on the projected pair-product mask; it does not certify
+ * the omitted-support tail, which belongs to the support builder. D/K are one
+ * raw, unweighted value per pair, so both directed off-diagonal D terms are
+ * included by the precomputed action. */
+typedef struct aim_ints_sparse_exchange_plan aim_ints_sparse_exchange_plan;
+typedef struct aim_ints_sparse_exchange_report {
+    int64_t n_support_pair, n_terms, n_shell_quartets;
+    int32_t max_neighbors;
+    int32_t projected_support_only;
+    int32_t full_support_bound_available;
+    double  projected_action_abs_bound; /* 0 within the projected pair-product mask, excludes roundoff */
+    double  full_support_abs_bound;     /* NAN until supplied by a certified support owner */
+} aim_ints_sparse_exchange_report;
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_ints_sparse_exchange_plan_create(
+    int32_t nao, int32_t n_atoms, const int32_t *ao_term_off, const aim_prim_term *terms,
+    const double *Z, const double *xyz, const double *zeta, int64_t n_pair,
+    const int32_t *mu, const int32_t *nu, aim_ints_sparse_exchange_plan **out,
+    aim_ints_sparse_exchange_report *report);
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_ints_sparse_exchange_plan_destroy(aim_ints_sparse_exchange_plan *plan);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_ints_sparse_exchange_apply(
+    aim_ctx *ctx, const aim_ints_sparse_exchange_plan *plan, const double *D_pair, double *K_pair,
+    aim_ints_sparse_exchange_report *report);
 AIM_INTERNAL void    aim_hermite_seeded_R(
     int L_top, double X_PC, double Y_PC, double Z_PC, const double *seed_n, double *R0_out);
 AIM_INTERNAL void    aim_hermite_seeded_quartet_R(

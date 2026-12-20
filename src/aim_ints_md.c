@@ -219,11 +219,13 @@ static void qints_aoinfo_free(qints_aoinfo *info)
     info->nalpha = 0;
 }
 
-static int qints_ao_info(const aim_wfn *w, int32_t mu, qints_aoinfo *info)
+static int qints_ao_info(int32_t nao, const int32_t *ao_term_off, const aim_prim_term *terms,
+                         int32_t mu, qints_aoinfo *info)
 {
-    int32_t i0 = w->ao_term_off[mu], i1 = w->ao_term_off[mu + 1];
+    if (!ao_term_off || !terms || mu < 0 || mu >= nao) return 0;
+    int32_t i0 = ao_term_off[mu], i1 = ao_term_off[mu + 1];
     if (i1 <= i0) return 0;
-    const aim_prim_term *t0 = &w->terms[i0];
+    const aim_prim_term *t0 = &terms[i0];
     info->l = t0->exp_xyz[0] + t0->exp_xyz[1] + t0->exp_xyz[2];
     info->nalpha = 0;
     if (info->l < 0 || info->l > QINTS_LMAX_MAX) return 0;
@@ -235,7 +237,7 @@ static int qints_ao_info(const aim_wfn *w, int32_t mu, qints_aoinfo *info)
         info->cap = max_terms;
     }
     for (int32_t i = i0; i < i1; ++i) {
-        const aim_prim_term *t = &w->terms[i];
+        const aim_prim_term *t = &terms[i];
         if (t->exp_xyz[0] + t->exp_xyz[1] + t->exp_xyz[2] != info->l || t->center[0] != t0->center[0] ||
             t->center[1] != t0->center[1] || t->center[2] != t0->center[2]) {
             return 0;
@@ -285,30 +287,35 @@ void aim_ints_destroy(aim_ints *in)
 }
 
 /* Shells only (enough for one-electron integrals) */
-static aim_ints *qints_create_shells(const aim_wfn *w)
+static aim_ints *qints_create_shells_raw(int32_t n_atoms, int32_t nao, const int32_t *ao_term_off,
+                                         const aim_prim_term *terms, const double *atomic_Z,
+                                         const double *atom_xyz, const double *nuclear_zeta)
 {
-    if (!w || w->nao <= 0) return NULL;
+    if (n_atoms <= 0 || (size_t)n_atoms > SIZE_MAX / (3u * sizeof(double)) || nao <= 0 ||
+        !ao_term_off || !terms || !atomic_Z || !atom_xyz || ao_term_off[0] != 0 || ao_term_off[nao] <= 0) return NULL;
+    for (int32_t mu = 0; mu < nao; ++mu) {
+        if (ao_term_off[mu] < 0 || ao_term_off[mu + 1] <= ao_term_off[mu]) return NULL;
+    }
     aim_ints *in = (aim_ints *)calloc(1, sizeof(aim_ints));
-    int32_t nao = w->nao;
     int32_t *owner = (int32_t *)malloc((size_t)nao * sizeof(int32_t));
     int32_t *first = (int32_t *)malloc((size_t)nao * sizeof(int32_t));
     int32_t *count = (int32_t *)calloc((size_t)nao, sizeof(int32_t));
     qints_aoinfo a = {0}, b = {0};
     if (!in || !owner || !first || !count) goto fail;
     in->nao = nao;
-    in->natom = w->n_atoms;
+    in->natom = n_atoms;
     snprintf(in->provider, sizeof(in->provider), "internal");
     for (int32_t mu = 0; mu < nao; ++mu) {
-        if (!qints_ao_info(w, mu, &a)) goto fail;
-        const aim_prim_term *ta = &w->terms[w->ao_term_off[mu]];
+        if (!qints_ao_info(nao, ao_term_off, terms, mu, &a)) goto fail;
+        const aim_prim_term *ta = &terms[ao_term_off[mu]];
         int32_t found = -1;
         for (int32_t s = in->nsh - 1; s >= 0 && found < 0; --s) {
-            const aim_prim_term *tb = &w->terms[w->ao_term_off[first[s]]];
+            const aim_prim_term *tb = &terms[ao_term_off[first[s]]];
             if (tb->center[0] != ta->center[0] || tb->center[1] != ta->center[1] ||
                 tb->center[2] != ta->center[2]) {
                 continue;
             }
-            if (!qints_ao_info(w, first[s], &b) || b.l != a.l || b.nalpha != a.nalpha) continue;
+            if (!qints_ao_info(nao, ao_term_off, terms, first[s], &b) || b.l != a.l || b.nalpha != a.nalpha) continue;
             int same = 1;
             for (int i = 0; i < a.nalpha && same; ++i) {
                 int k = 0;
@@ -328,11 +335,11 @@ static aim_ints *qints_create_shells(const aim_wfn *w)
     if (!in->sh) goto fail;
     for (int32_t s = 0; s < in->nsh; ++s) {
         qints_shell *sh = &in->sh[s];
-        if (!qints_ao_info(w, first[s], &a)) goto fail;
+        if (!qints_ao_info(nao, ao_term_off, terms, first[s], &a)) goto fail;
         sh->l = a.l;
         sh->ncart = (a.l + 1) * (a.l + 2) / 2;
         sh->nprim = a.nalpha;
-        memcpy(sh->center, w->terms[w->ao_term_off[first[s]]].center, sizeof(sh->center));
+        memcpy(sh->center, terms[ao_term_off[first[s]]].center, sizeof(sh->center));
         sh->ao = (int32_t *)malloc((size_t)count[s] * sizeof(int32_t));
         sh->alpha = (double *)malloc((size_t)a.nalpha * sizeof(double));
         sh->W = (double *)calloc((size_t)a.nalpha * (size_t)count[s] * (size_t)sh->ncart, sizeof(double));
@@ -349,23 +356,23 @@ static aim_ints *qints_create_shells(const aim_wfn *w)
         qints_shell *sh = &in->sh[s];
         for (int32_t f = 0; f < sh->nfunc; ++f) {
             int32_t mu = sh->ao[f];
-            for (int32_t i = w->ao_term_off[mu]; i < w->ao_term_off[mu + 1]; ++i) {
-                const aim_prim_term *t = &w->terms[i];
+            for (int32_t i = ao_term_off[mu]; i < ao_term_off[mu + 1]; ++i) {
+                const aim_prim_term *t = &terms[i];
                 int k = 0;
                 while (sh->alpha[k] != t->alpha) ++k;
                 sh->W[((size_t)k * sh->nfunc + f) * sh->ncart + qints_cart_index(sh->l, t->exp_xyz)] += t->weight;
             }
         }
     }
-    in->Z = (double *)malloc((size_t)w->n_atoms * sizeof(double));
-    in->xyz = (double *)malloc((size_t)w->n_atoms * 3 * sizeof(double));
+    in->Z = (double *)malloc((size_t)n_atoms * sizeof(double));
+    in->xyz = (double *)malloc((size_t)n_atoms * 3 * sizeof(double));
     if (!in->Z || !in->xyz) goto fail;
-    memcpy(in->Z, w->atomic_Z, (size_t)w->n_atoms * sizeof(double));
-    memcpy(in->xyz, w->atom_xyz, (size_t)w->n_atoms * 3 * sizeof(double));
-    if (w->nuclear_zeta) {
-        in->zeta = (double *)malloc((size_t)w->n_atoms * sizeof(double));
+    memcpy(in->Z, atomic_Z, (size_t)n_atoms * sizeof(double));
+    memcpy(in->xyz, atom_xyz, (size_t)n_atoms * 3 * sizeof(double));
+    if (nuclear_zeta) {
+        in->zeta = (double *)malloc((size_t)n_atoms * sizeof(double));
         if (!in->zeta) goto fail;
-        memcpy(in->zeta, w->nuclear_zeta, (size_t)w->n_atoms * sizeof(double));
+        memcpy(in->zeta, nuclear_zeta, (size_t)n_atoms * sizeof(double));
     }
     qints_aoinfo_free(&a); qints_aoinfo_free(&b);
     free(owner); free(first); free(count);
@@ -375,6 +382,76 @@ fail:
     free(owner); free(first); free(count);
     aim_ints_destroy(in);
     return NULL;
+}
+
+/* One AO per shell for the local sparse route. This keeps the shell core O(nao + nterm) and avoids searching a dense
+ * shell-pair grid just to identify the small set of AO pairs supplied by the fixed support mask. */
+static aim_ints *qints_create_ao_shells_raw(int32_t n_atoms, int32_t nao, const int32_t *ao_term_off,
+                                            const aim_prim_term *terms, const double *atomic_Z,
+                                            const double *atom_xyz, const double *nuclear_zeta)
+{
+    if (n_atoms <= 0 || (size_t)n_atoms > SIZE_MAX / (3u * sizeof(double)) || nao <= 0 ||
+        !ao_term_off || !terms || !atomic_Z || !atom_xyz ||
+        ao_term_off[0] != 0 || ao_term_off[nao] <= 0 ||
+        (size_t)nao > SIZE_MAX / sizeof(qints_shell)) return NULL;
+    for (int32_t mu = 0; mu < nao; ++mu) {
+        if (ao_term_off[mu] < 0 || ao_term_off[mu + 1] <= ao_term_off[mu]) return NULL;
+    }
+    aim_ints *in = (aim_ints *)calloc(1, sizeof(*in));
+    qints_aoinfo info = {0};
+    if (!in) return NULL;
+    in->nao = nao;
+    in->natom = n_atoms;
+    in->nsh = nao;
+    snprintf(in->provider, sizeof(in->provider), "internal");
+    in->sh = (qints_shell *)calloc((size_t)nao, sizeof(*in->sh));
+    in->Z = (double *)malloc((size_t)n_atoms * sizeof(*in->Z));
+    in->xyz = (double *)malloc((size_t)n_atoms * 3u * sizeof(*in->xyz));
+    if (!in->sh || !in->Z || !in->xyz) goto fail;
+    memcpy(in->Z, atomic_Z, (size_t)n_atoms * sizeof(*in->Z));
+    memcpy(in->xyz, atom_xyz, (size_t)n_atoms * 3u * sizeof(*in->xyz));
+    if (nuclear_zeta) {
+        in->zeta = (double *)malloc((size_t)n_atoms * sizeof(*in->zeta));
+        if (!in->zeta) goto fail;
+        memcpy(in->zeta, nuclear_zeta, (size_t)n_atoms * sizeof(*in->zeta));
+    }
+    for (int32_t mu = 0; mu < nao; ++mu) {
+        qints_shell *sh = &in->sh[mu];
+        if (!qints_ao_info(nao, ao_term_off, terms, mu, &info)) goto fail;
+        sh->l = info.l;
+        sh->ncart = (info.l + 1) * (info.l + 2) / 2;
+        sh->nfunc = 1;
+        sh->nprim = info.nalpha;
+        sh->ao = (int32_t *)malloc(sizeof(*sh->ao));
+        sh->alpha = (double *)malloc((size_t)sh->nprim * sizeof(*sh->alpha));
+        sh->W = (double *)calloc((size_t)sh->nprim * (size_t)sh->ncart, sizeof(*sh->W));
+        if (!sh->ao || !sh->alpha || !sh->W) goto fail;
+        sh->ao[0] = mu;
+        memcpy(sh->center, terms[ao_term_off[mu]].center, sizeof(sh->center));
+        memcpy(sh->alpha, info.alpha, (size_t)sh->nprim * sizeof(*sh->alpha));
+        for (int32_t t = ao_term_off[mu]; t < ao_term_off[mu + 1]; ++t) {
+            int32_t k = 0;
+            while (k < sh->nprim && sh->alpha[k] != terms[t].alpha) ++k;
+            if (k == sh->nprim) goto fail;
+            sh->W[(size_t)k * (size_t)sh->ncart +
+                  (size_t)qints_cart_index(sh->l, terms[t].exp_xyz)] += terms[t].weight;
+        }
+        if (sh->l > in->lmax) in->lmax = sh->l;
+    }
+    qints_aoinfo_free(&info);
+    return in;
+fail:
+    qints_aoinfo_free(&info);
+    aim_ints_destroy(in);
+    return NULL;
+}
+
+/* The local sparse route consumes the same primitive-term view as aim_wfn without requiring the dense all-pair grid. */
+static aim_ints *qints_create_shells(const aim_wfn *w)
+{
+    if (!w) return NULL;
+    return qints_create_shells_raw(w->n_atoms, w->nao, w->ao_term_off, w->terms,
+                                   w->atomic_Z, w->atom_xyz, w->nuclear_zeta);
 }
 
 /* A cached handle owns its basis independently of the wavefunction from
@@ -467,6 +544,11 @@ static int qints_build_tables(aim_ints *in, int Ltab, int Lpair)
     }
     free(tuv);
     return qints_boys_table(in);
+}
+
+static int qints_prepare_core(aim_ints *in)
+{
+    return in && qints_build_tables(in, 4 * in->lmax, 2 * in->lmax);
 }
 
 /* -------------------------------------------------------------------------
@@ -756,7 +838,7 @@ static int32_t qints_finish(aim_ints *in)
     in->npair = in->nsh * (in->nsh + 1) / 2;
     in->pair = (qints_pair *)calloc((size_t)in->npair, sizeof(qints_pair));
     /* Provider handles keep shell-pair metadata and provider-built Schwarz factors, not native Hermite tables. */
-    if (!in->pair || (!in->pstate && !qints_build_tables(in, 4 * in->lmax, 2 * in->lmax))) return AIM_ERR_NOMEM;
+    if (!in->pair || (!in->pstate && !qints_prepare_core(in))) return AIM_ERR_NOMEM;
     qints_work w = {0};
     int32_t rc = qints_work_alloc(in, qints_nab_max(in), &w) ? AIM_OK : AIM_ERR_NOMEM;
     for (int32_t A = 0; A < in->nsh && rc == AIM_OK; ++A) {
@@ -2079,6 +2161,323 @@ int32_t aim_df_jk(aim_ctx *ctx, const aim_df *df, int32_t n_dm, const double *D,
     free(gamma);
     free(fail);
     return rc;
+}
+
+/* -------------------------------------------------------------------------
+ * Fixed-support sparse exchange action
+ * ------------------------------------------------------------------------- */
+
+typedef struct qints_sparse_neighbor {
+    int32_t ao;
+    int64_t pair;
+} qints_sparse_neighbor;
+
+typedef struct qints_sparse_k_candidate {
+    int64_t out_pair, density_pair;
+    int64_t bra_pair, ket_pair;
+    double eri;
+} qints_sparse_k_candidate;
+
+struct aim_ints_sparse_exchange_plan {
+    int64_t n_pair, n_terms, n_shell_quartets;
+    int32_t max_neighbors;
+    int64_t *out_offset;     /* [n_pair + 1] */
+    int64_t *density_pair;   /* [n_terms] */
+    double *eri;             /* [n_terms] */
+};
+
+static int qints_sparse_neighbor_order(const void *va, const void *vb)
+{
+    const qints_sparse_neighbor *a = (const qints_sparse_neighbor *)va;
+    const qints_sparse_neighbor *b = (const qints_sparse_neighbor *)vb;
+    if (a->ao != b->ao) return (a->ao > b->ao) - (a->ao < b->ao);
+    return (a->pair > b->pair) - (a->pair < b->pair);
+}
+
+static int qints_sparse_candidate_quartet_order(const void *va, const void *vb)
+{
+    const qints_sparse_k_candidate *a = (const qints_sparse_k_candidate *)va;
+    const qints_sparse_k_candidate *b = (const qints_sparse_k_candidate *)vb;
+    if (a->bra_pair != b->bra_pair) return (a->bra_pair > b->bra_pair) - (a->bra_pair < b->bra_pair);
+    if (a->ket_pair != b->ket_pair) return (a->ket_pair > b->ket_pair) - (a->ket_pair < b->ket_pair);
+    if (a->out_pair != b->out_pair) return (a->out_pair > b->out_pair) - (a->out_pair < b->out_pair);
+    if (a->density_pair != b->density_pair)
+        return (a->density_pair > b->density_pair) - (a->density_pair < b->density_pair);
+    return 0;
+}
+
+static int qints_sparse_candidate_output_order(const void *va, const void *vb)
+{
+    const qints_sparse_k_candidate *a = (const qints_sparse_k_candidate *)va;
+    const qints_sparse_k_candidate *b = (const qints_sparse_k_candidate *)vb;
+    if (a->out_pair != b->out_pair) return (a->out_pair > b->out_pair) - (a->out_pair < b->out_pair);
+    if (a->density_pair != b->density_pair)
+        return (a->density_pair > b->density_pair) - (a->density_pair < b->density_pair);
+    if (a->bra_pair != b->bra_pair) return (a->bra_pair > b->bra_pair) - (a->bra_pair < b->bra_pair);
+    if (a->ket_pair != b->ket_pair) return (a->ket_pair > b->ket_pair) - (a->ket_pair < b->ket_pair);
+    return 0;
+}
+
+static int64_t qints_sparse_neighbor_find(const qints_sparse_neighbor *neighbors, const int64_t *offset,
+                                           int32_t row, int32_t col)
+{
+    int64_t lo = offset[row], hi = offset[row + 1];
+    while (lo < hi) {
+        int64_t mid = lo + (hi - lo) / 2;
+        if (neighbors[mid].ao < col) lo = mid + 1;
+        else hi = mid;
+    }
+    return (lo < offset[row + 1] && neighbors[lo].ao == col) ? neighbors[lo].pair : -1;
+}
+
+static int qints_sparse_candidate_append(qints_sparse_k_candidate **items, size_t *count, size_t *capacity,
+                                         const qints_sparse_k_candidate *candidate)
+{
+    if (*count >= (size_t)INT64_MAX) return -2;
+    if (*count == *capacity) {
+        if (*capacity > SIZE_MAX / 2u) return -2;
+        size_t next = (*capacity == 0) ? 256u : 2u * *capacity;
+        if (next <= *capacity || next > SIZE_MAX / sizeof(**items)) return -2;
+        qints_sparse_k_candidate *grown = (qints_sparse_k_candidate *)realloc(*items, next * sizeof(**items));
+        if (!grown) return -1;
+        *items = grown;
+        *capacity = next;
+    }
+    (*items)[(*count)++] = *candidate;
+    return 1;
+}
+
+static void qints_sparse_pair_arrays_free(qints_pair *pairs, size_t n_pair)
+{
+    if (pairs) for (size_t p = 0; p < n_pair; ++p) qints_pair_free(&pairs[p]);
+    free(pairs);
+}
+
+int32_t aim_ints_sparse_exchange_plan_create(
+    int32_t nao, int32_t n_atoms, const int32_t *ao_term_off, const aim_prim_term *terms,
+    const double *Z, const double *xyz, const double *zeta, int64_t n_pair,
+    const int32_t *mu, const int32_t *nu, aim_ints_sparse_exchange_plan **out,
+    aim_ints_sparse_exchange_report *report)
+{
+    if (!out) return AIM_ERR_ARG;
+    *out = NULL;
+    if (report) {
+        memset(report, 0, sizeof(*report));
+        report->full_support_abs_bound = NAN;
+    }
+    if (nao <= 0 || (size_t)nao > SIZE_MAX / sizeof(int64_t) - 1u || n_atoms <= 0 || !ao_term_off || !terms ||
+        !Z || !xyz || n_pair <= 0 || !mu || !nu ||
+        (uint64_t)n_pair > SIZE_MAX / sizeof(int64_t) || (uint64_t)n_pair > (uint64_t)INT64_MAX - 1u) return AIM_ERR_ARG;
+    if (report) report->n_support_pair = n_pair;
+
+    int32_t prev_mu = -1, prev_nu = -1;
+    int64_t n_adj = n_pair;
+    for (int64_t p = 0; p < n_pair; ++p) {
+        if (mu[p] < nu[p] || nu[p] < 0 || mu[p] >= nao ||
+            (p > 0 && (mu[p] < prev_mu || (mu[p] == prev_mu && nu[p] <= prev_nu)))) return AIM_ERR_ARG;
+        prev_mu = mu[p];
+        prev_nu = nu[p];
+        if (mu[p] != nu[p]) {
+            if (n_adj == INT64_MAX) return AIM_ERR_RANGE;
+            ++n_adj;
+        }
+    }
+    if ((uint64_t)n_adj > SIZE_MAX / sizeof(qints_sparse_neighbor) ||
+        (uint64_t)n_pair > SIZE_MAX / sizeof(qints_pair) ||
+        (uint64_t)n_pair + 1u > SIZE_MAX / sizeof(int64_t)) return AIM_ERR_RANGE;
+
+    aim_ints *core = NULL;
+    int64_t *offset = NULL, *degree = NULL;
+    qints_sparse_neighbor *neighbors = NULL;
+    qints_pair *pair_cache = NULL;
+    qints_sparse_k_candidate *candidate = NULL;
+    size_t n_candidate = 0, candidate_capacity = 0;
+    aim_ints_sparse_exchange_plan *plan = NULL;
+    int32_t max_neighbors = 0;
+    int64_t n_quartets = 0;
+    int32_t rc = AIM_ERR_NOMEM;
+
+    core = qints_create_ao_shells_raw(n_atoms, nao, ao_term_off, terms, Z, xyz, zeta);
+    if (!core || !qints_prepare_core(core)) goto done;
+    offset = (int64_t *)calloc((size_t)nao + 1u, sizeof(*offset));
+    degree = (int64_t *)calloc((size_t)nao, sizeof(*degree));
+    if (!offset || !degree) goto done;
+    for (int64_t p = 0; p < n_pair; ++p) {
+        ++degree[mu[p]];
+        if (mu[p] != nu[p]) ++degree[nu[p]];
+    }
+    for (int32_t ao = 0; ao < nao; ++ao) {
+        if (degree[ao] > INT32_MAX) { rc = AIM_ERR_RANGE; goto done; }
+        if (degree[ao] > max_neighbors) max_neighbors = (int32_t)degree[ao];
+        offset[ao + 1] = offset[ao] + degree[ao];
+    }
+    if (report) report->max_neighbors = max_neighbors;
+    neighbors = (qints_sparse_neighbor *)malloc((size_t)n_adj * sizeof(*neighbors));
+    pair_cache = (qints_pair *)calloc((size_t)n_pair, sizeof(*pair_cache));
+    if (!neighbors || !pair_cache) goto done;
+    int64_t *cursor = (int64_t *)malloc((size_t)nao * sizeof(*cursor));
+    if (!cursor) goto done;
+    memcpy(cursor, offset, (size_t)nao * sizeof(*cursor));
+    for (int64_t p = 0; p < n_pair; ++p) {
+        neighbors[cursor[mu[p]]++] = (qints_sparse_neighbor){nu[p], p};
+        if (mu[p] != nu[p]) neighbors[cursor[nu[p]]++] = (qints_sparse_neighbor){mu[p], p};
+    }
+    free(cursor);
+    for (int32_t ao = 0; ao < nao; ++ao) {
+        qsort(neighbors + offset[ao], (size_t)degree[ao], sizeof(*neighbors), qints_sparse_neighbor_order);
+    }
+    for (int64_t p = 0; p < n_pair; ++p) {
+        if (!qints_pair_build(&core->sh[mu[p]], &core->sh[nu[p]], &pair_cache[p])) goto done;
+    }
+
+    for (int64_t p = 0; p < n_pair; ++p) {
+        const int32_t out_mu = mu[p], out_nu = nu[p];
+        for (int64_t km = offset[out_mu]; km < offset[out_mu + 1]; ++km) {
+            const int32_t k = neighbors[km].ao;
+            for (int64_t ln = offset[out_nu]; ln < offset[out_nu + 1]; ++ln) {
+                const int32_t l = neighbors[ln].ao;
+                int32_t row = (k >= l) ? k : l;
+                int32_t col = (k >= l) ? l : k;
+                int64_t d_pair = qints_sparse_neighbor_find(neighbors, offset, row, col);
+                if (d_pair < 0) continue;
+                qints_sparse_k_candidate c;
+                c.out_pair = p;
+                c.density_pair = d_pair;
+                c.bra_pair = neighbors[km].pair;
+                c.ket_pair = neighbors[ln].pair;
+                if (c.bra_pair > c.ket_pair) {
+                    int64_t temp = c.bra_pair;
+                    c.bra_pair = c.ket_pair;
+                    c.ket_pair = temp;
+                }
+                c.eri = 0.0;
+                int append_rc = qints_sparse_candidate_append(&candidate, &n_candidate, &candidate_capacity, &c);
+                if (append_rc != 1) {
+                    rc = (append_rc == -1) ? AIM_ERR_NOMEM : AIM_ERR_RANGE;
+                    goto done;
+                }
+            }
+        }
+    }
+    if (n_candidate == 0) { rc = AIM_ERR_UNSUPPORTED; goto done; }
+    qsort(candidate, n_candidate, sizeof(*candidate), qints_sparse_candidate_quartet_order);
+    qints_work work = {0};
+    if (!qints_work_alloc(core, qints_nab_max(core), &work)) {
+        qints_work_free(&work);
+        goto done;
+    }
+    size_t first = 0;
+    while (first < n_candidate) {
+        size_t end = first + 1u;
+        while (end < n_candidate && candidate[end].bra_pair == candidate[first].bra_pair &&
+               candidate[end].ket_pair == candidate[first].ket_pair) ++end;
+        qints_quartet(core, &pair_cache[candidate[first].bra_pair],
+                      &pair_cache[candidate[first].ket_pair], 0.0, &work, work.out);
+        for (size_t t = first; t < end; ++t) candidate[t].eri = work.out[0];
+        ++n_quartets;
+        first = end;
+    }
+    qints_work_free(&work);
+    qsort(candidate, n_candidate, sizeof(*candidate), qints_sparse_candidate_output_order);
+
+    plan = (aim_ints_sparse_exchange_plan *)calloc(1, sizeof(*plan));
+    if (!plan) goto done;
+    plan->n_pair = n_pair;
+    plan->n_terms = (int64_t)n_candidate;
+    plan->n_shell_quartets = n_quartets;
+    plan->max_neighbors = max_neighbors;
+    plan->out_offset = (int64_t *)calloc((size_t)n_pair + 1u, sizeof(*plan->out_offset));
+    plan->density_pair = (int64_t *)malloc(n_candidate * sizeof(*plan->density_pair));
+    plan->eri = (double *)malloc(n_candidate * sizeof(*plan->eri));
+    if (!plan->out_offset || !plan->density_pair || !plan->eri) goto done;
+    for (size_t t = 0; t < n_candidate; ++t) ++plan->out_offset[(size_t)candidate[t].out_pair + 1u];
+    for (int64_t p = 0; p < n_pair; ++p) plan->out_offset[p + 1] += plan->out_offset[p];
+    for (size_t t = 0; t < n_candidate; ++t) {
+        plan->density_pair[t] = candidate[t].density_pair;
+        plan->eri[t] = candidate[t].eri;
+    }
+    if (report) {
+        report->n_support_pair = n_pair;
+        report->n_terms = (int64_t)n_candidate;
+        report->n_shell_quartets = n_quartets;
+        report->max_neighbors = max_neighbors;
+        report->projected_support_only = 1;
+        report->full_support_bound_available = 0;
+        report->projected_action_abs_bound = 0.0;
+        report->full_support_abs_bound = NAN;
+    }
+    *out = plan;
+    plan = NULL;
+    rc = AIM_OK;
+
+done:
+    if (report) {
+        report->n_support_pair = n_pair;
+        report->n_terms = (int64_t)n_candidate;
+        report->n_shell_quartets = n_quartets;
+        report->max_neighbors = max_neighbors;
+        report->projected_support_only = 1;
+        report->full_support_bound_available = 0;
+        report->projected_action_abs_bound = 0.0;
+        report->full_support_abs_bound = NAN;
+    }
+    if (plan) aim_ints_sparse_exchange_plan_destroy(plan);
+    qints_sparse_pair_arrays_free(pair_cache, (size_t)n_pair);
+    free(candidate);
+    free(neighbors); free(offset); free(degree);
+    aim_ints_destroy(core);
+    return rc;
+}
+
+void aim_ints_sparse_exchange_plan_destroy(aim_ints_sparse_exchange_plan *plan)
+{
+    if (!plan) return;
+    free(plan->out_offset);
+    free(plan->density_pair);
+    free(plan->eri);
+    free(plan);
+}
+
+typedef struct qints_sparse_apply_job {
+    const aim_ints_sparse_exchange_plan *plan;
+    const double *D_pair;
+    double *K_pair;
+} qints_sparse_apply_job;
+
+static void qints_sparse_apply_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    qints_sparse_apply_job *job = (qints_sparse_apply_job *)arg;
+    for (aim_int ip = begin; ip < end; ++ip) {
+        int64_t p = (int64_t)ip;
+        double sum = 0.0;
+        for (int64_t t = job->plan->out_offset[p]; t < job->plan->out_offset[p + 1]; ++t)
+            sum += job->plan->eri[t] * job->D_pair[job->plan->density_pair[t]];
+        job->K_pair[p] = sum;
+    }
+}
+
+int32_t aim_ints_sparse_exchange_apply(aim_ctx *ctx, const aim_ints_sparse_exchange_plan *plan,
+                                       const double *D_pair, double *K_pair,
+                                       aim_ints_sparse_exchange_report *report)
+{
+    if (!plan || !D_pair || !K_pair || D_pair == K_pair) return AIM_ERR_ARG;
+    if (report) {
+        report->n_support_pair = plan->n_pair;
+        report->n_terms = plan->n_terms;
+        report->n_shell_quartets = plan->n_shell_quartets;
+        report->max_neighbors = plan->max_neighbors;
+        report->projected_support_only = 1;
+        report->full_support_bound_available = 0;
+        report->projected_action_abs_bound = 0.0;
+        report->full_support_abs_bound = NAN;
+    }
+    for (int64_t p = 0; p < plan->n_pair; ++p) {
+        if (!isfinite(D_pair[p])) return AIM_ERR_ARG;
+    }
+    qints_sparse_apply_job job = {plan, D_pair, K_pair};
+    aim_parallel_for(ctx, (aim_int)plan->n_pair, qints_sparse_apply_worker, &job);
+    return AIM_OK;
 }
 
 /* -------------------------------------------------------------------------
