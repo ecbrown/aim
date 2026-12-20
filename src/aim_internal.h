@@ -780,6 +780,9 @@ AIM_INTERNAL int32_t aim_center_roles_from_terms(
     int32_t n_atoms, const double *Z, const double *xyz,
     size_t n_terms, const aim_prim_term *terms, int32_t n_edf, const aim_edf_term *edf, uint8_t *roles_out);
 AIM_INTERNAL int32_t aim_wfn_assign_center_roles(aim_wfn *wfn);
+/* Stable algebraic puncture for the pointwise punctured-Maxwell evaluator: nearest point nucleus or external point
+ * charge, excluding finite Gaussian nuclei and ghost centres. */
+AIM_INTERNAL int32_t aim_wfn_nearest_point_charge(const aim_wfn *wfn, const double xyz[3]);
 static inline int aim_wfn_is_external_charge(const aim_wfn *wfn, int32_t a)
 {
     return wfn && wfn->center_role && a >= 0 && a < wfn->n_atoms && wfn->center_role[a] == AIM_CENTER_EXTERNAL_CHARGE;
@@ -853,7 +856,13 @@ typedef struct aim_basin_field {
     const struct aim_basin_channel_field *channels; /* optional strict vector-valued regional field sampling */
 } aim_basin_field;
 
-#define AIM_BASIN_MAX_CHANNELS 15
+#define AIM_BASIN_MAX_CHANNELS 64 /* per cubature call; regional callers may batch output rows */
+
+typedef struct aim_basin_channel_work {
+    int64_t n_point_samples;       /* successful callback entry points, including boundary samples */
+    int64_t n_density_evaluations; /* analytic point-density evaluations made by the callback */
+    int64_t n_bie_evaluations;     /* analytic punctured-Maxwell point evaluations made by the callback */
+} aim_basin_channel_work;
 
 /* Optional vector-valued field integral layered on the ray basin cubature. `shared` is immutable for the duration of
  * the cubature call. Each ray worker creates one private workspace and reuses it for all point evaluations assigned to
@@ -868,12 +877,42 @@ typedef struct aim_basin_channel_field {
     void (*workspace_destroy)(const void *shared, void *workspace);
     int32_t (*sample)(const void *shared, void *workspace, const double x[3],
                       double channel_values[AIM_BASIN_MAX_CHANNELS], double *rho_out);
-    int32_t phi_fold; /* 0 or 1: full sphere; >1: caller-certified finite axial sectors */
-    int32_t symmetry_certified; /* field, basin target, and ray origin share this exact stabilizer */
-    int32_t channels_invariant; /* sample returns each channel already averaged over the stabilizer */
+    /* Optional all-owner mode: owner is the exact basin attractor for x, or -1 at a stationary boundary. A callback
+     * may scatter a certified symmetry orbit into several owner-row channels and return their density sum in rho_out. */
+    int32_t (*sample_owner)(const void *shared, void *workspace, int32_t owner,
+                            const double x[3], double channel_values[AIM_BASIN_MAX_CHANNELS], double *rho_out);
+    void (*workspace_work)(const void *shared, const void *workspace, aim_basin_channel_work *work_out);
+    int32_t phi_fold; /* 0 or 1: full sphere; >1: certified finite axial sectors */
+    int32_t symmetry_certified; /* field, ray origin, owners, and output-row permutation share this stabilizer */
+    int32_t channels_invariant; /* ordinary sample returns each channel already averaged over the stabilizer */
+    int32_t diagnostic_group_width; /* test-only grouping for per-owner progress output; zero outside diagnostics */
     double ray_frame[9]; /* orthonormal rows: e1, e2, e3; e3 is the certified axis, phi=0 is e1 */
     double dipole_projector[9]; /* group-average projector applied to the density-derived dipole */
 } aim_basin_channel_field;
+
+enum {
+    AIM_RAY_PROBE_COARSE = 0,
+    AIM_RAY_PROBE_SEARCH,
+    AIM_RAY_PROBE_SETTLE,
+    AIM_RAY_PROBE_COMPLEMENT,
+    AIM_RAY_PROBE_STAGE_COUNT
+};
+
+typedef struct aim_ray_work {
+    int64_t n_integrated_ray_calls;
+    int64_t n_signature_ray_calls;
+    int64_t n_owner_probe_calls[AIM_RAY_PROBE_STAGE_COUNT];
+    int64_t n_owner_probe_failures[AIM_RAY_PROBE_STAGE_COUNT];
+    int64_t n_integrated_owner_probe_calls[AIM_RAY_PROBE_STAGE_COUNT];
+    int64_t n_integrated_owner_probe_failures[AIM_RAY_PROBE_STAGE_COUNT];
+    int64_t n_signature_owner_probe_calls[AIM_RAY_PROBE_STAGE_COUNT];
+    int64_t n_signature_owner_probe_failures[AIM_RAY_PROBE_STAGE_COUNT];
+    int64_t n_radial_owner_calls;
+    int64_t n_radial_owner_failures;
+    int64_t n_channel_point_samples;
+    int64_t n_density_evaluations;
+    int64_t n_bie_evaluations;
+} aim_ray_work;
 
 typedef struct aim_ray_tol {
     double N; /* electrons per basin */
@@ -892,6 +931,7 @@ enum {
     AIM_RAY_CAUSE_PROBE_LIST_OVERFLOW,
     AIM_RAY_CAUSE_CROSSING_LIMIT,
     AIM_RAY_CAUSE_SEGMENT_LIMIT,
+    AIM_RAY_CAUSE_COMPLEMENT_LIMIT,
     AIM_RAY_CAUSE_COUNT
 };
 
@@ -906,25 +946,39 @@ typedef struct aim_ray_accum {
     double err_L;
     double err_V;
     double angular_error_N; /* angular absolute embedded-rule estimate, separate from err_N */
+    double theta_error_N;
+    double phi_error_N;
     int64_t n_points;
     int32_t n_unconverged;
     int32_t n_channels;
     double channel[AIM_BASIN_MAX_CHANNELS];
     double err_channel[AIM_BASIN_MAX_CHANNELS]; /* radial absolute embedded-rule estimates */
     double angular_error_channel[AIM_BASIN_MAX_CHANNELS]; /* angular absolute estimates, separate from err_channel */
+    double theta_error_channel[AIM_BASIN_MAX_CHANNELS];
+    double phi_error_channel[AIM_BASIN_MAX_CHANNELS];
     int64_t n_unresolved_nodes;
     int64_t n_unresolved_rays; /* current line mesh ray/meridian ownership failures */
+    int64_t n_unresolved_signature_rays; /* non-integrating rays that failed to certify an angular signature */
     int64_t n_unresolved_probe_evaluations; /* unresolved ray probes, including replaced placement probes */
     int64_t n_coordinate_limit_nodes;
     int64_t n_unlisted_max_nodes; /* verified missing maxima, persistent hard topology failures */
     int64_t n_coordinate_limit_events; /* coordinate-domain failures, including compactified tail splits */
     int64_t n_surface_break_limits; /* meridian surface-signature changes beyond its configured panel budget */
+    int64_t n_complement_probe_checks; /* staggered strict probes inside equal-owner radial intervals */
+    int64_t n_complement_pockets; /* additional owner changes discovered by those probes */
+    int64_t n_meridian_signature_checks; /* staggered probes inside equal-signature theta intervals */
+    int64_t n_meridian_hidden_changes; /* additional surface changes found by those probes */
+    int64_t n_stationary_boundary_nodes; /* resolved measure-zero stationary nodes omitted from the basin */
+    double stationary_boundary_weight; /* diagnostic density quadrature weight at omitted stationary nodes */
     int64_t n_ray_cause[AIM_RAY_CAUSE_COUNT]; /* distinct ray status causes; a ray can carry more than one cause */
+    aim_ray_work work; /* cumulative work over the cubature call, including replaced adaptive panels */
 } aim_ray_accum; /* sums over rays */
 
 typedef struct aim_crossing {
     double  r;
-    int32_t neighbor; /* the other basin */
+    int32_t neighbor; /* the other basin for the target-only path */
+    int32_t owner_before;
+    int32_t owner_after;
 } aim_crossing;
 
 #define AIM_RAY_NSEG 16
@@ -953,6 +1007,10 @@ AIM_INTERNAL int  aim_basin_stats_on(void);
 AIM_INTERNAL void aim_basin_stats_reset(void);
 AIM_INTERNAL void aim_basin_stats_add(int which, int64_t n);
 AIM_INTERNAL int64_t aim_basin_stats_get(int which);
+/* Test-only bounded profiles for the exact shared-owner regional field: modes 1/2 stop after one ray/meridian; mode 3 runs
+ * the full regional route and prints angular parent/child progress. These symbols are private to test diagnostics. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfn_regional_cost_profile_set(int32_t enable);
+AIM_INTERNAL int32_t aim_wfn_regional_cost_profile_get(void);
 AIM_INTERNAL double aim_basin_effective_population_tolerance(const aim_ctx *ctx, double requested_tolerance);
 AIM_INTERNAL int aim_basin_flow_ray_populations_disagree(const aim_ctx *ctx, double requested_tolerance,
                                                          double flow_population, double ray_population);
@@ -984,6 +1042,9 @@ AIM_INTERNAL int32_t aim_basin_ray(const aim_basin_field *fd, const aim_ray_tol 
 /* the whole basin: adaptive meridian scan & azimuthal sector cubature */
 AIM_INTERNAL int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ray_tol *tol,
                                             int64_t max_rays, aim_ray_accum *total, aim_basin_report *report /* may be NULL */);
+AIM_INTERNAL int32_t aim_basin_cubature_profile_meridian(
+    const aim_basin_field *fd, const aim_ray_tol *tol, double phi,
+    aim_ray_accum *total_out, aim_basin_report *report_out /* required */);
 
 AIM_INTERNAL int32_t aim_dgetrf(int32_t n, double *A_lu, int32_t *pivots, int32_t *bad_pivot_out);
 AIM_INTERNAL int32_t aim_dgetrs(int32_t n, int32_t nrhs, const double *A_lu, const int32_t *pivots,
@@ -2290,6 +2351,10 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int aim_flow_sector_spot_check(aim_ctx *ctx, const
 AIM_INTERNAL int32_t aim_flow_sector_build(
     const aim_sym_group *grp, const int32_t *stab, int32_t n_stab, const double center[3], const double prefer[3],
     const double *sing, int32_t n_sing, aim_flow_sector *out);
+/* A second exact chart for a sector subgroup: full z in [-1,1] and phi in [0,2*pi/fold]. This succeeds only when
+ * the subgroup acts faithfully on azimuth, every operation preserves the z-axis line, and reflective interval edges are
+ * actual reflection boundaries in the supplied frame. The caller uses the sector's fold as the angular multiplicity. */
+AIM_INTERNAL int32_t aim_flow_sector_phi_only_fold(const aim_flow_sector *sec, int32_t *fold_out);
 /* A product rule on the wedge (Gauss-Legendre in z, midpoints in phi), exact for the polynomials of the given degree that the
  * group of the wedge leaves invariant when its images are summed; variant 1 is a second rule with other nodes for the error
  * estimate. Directions (3 n), weights (n, summing to the solid angle of the wedge): the caller frees them. */

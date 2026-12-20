@@ -2367,6 +2367,12 @@ if(AIM_HDF5_FOUND)
   aim_add_c_test_pair(c_basins_k3 basins_k3)
   aim_add_c_test_pair(c_basins_k3_4c basins_k3_4c)
   aim_add_c_test_pair(c_bie_partition bie_partition)
+  # Internal bounded profile for the shared-owner regional route; build only when requested.
+  add_executable(test_bie_shared_owner_cost_c EXCLUDE_FROM_ALL tests/diagnostic_bie_shared_owner_cost.c)
+  target_link_libraries(test_bie_shared_owner_cost_c PRIVATE aim_static)
+  target_include_directories(test_bie_shared_owner_cost_c PRIVATE src tests)
+  target_compile_definitions(test_bie_shared_owner_cost_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+  aim_apply_c_flags(test_bie_shared_owner_cost_c FALSE)
   add_executable(test_basins_k3_cli_c tests/test_basins_k3_cli.c)
   target_link_libraries(test_basins_k3_cli_c PRIVATE aim)
   target_compile_definitions(test_basins_k3_cli_c PRIVATE

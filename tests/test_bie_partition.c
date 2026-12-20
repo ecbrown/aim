@@ -141,7 +141,7 @@ static void h4_tetrahedral_non_nuclear_attractor(int force_c1)
     CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0) == AIM_OK &&
           aim_ctx_set_param_f64(ctx, "basin.population_tolerance", 5e-3) == AIM_OK &&
           aim_ctx_set_param_f64(ctx, "basin.energy_tol", 1e-2) == AIM_OK &&
-          aim_ctx_set_param_i64(ctx, "basin.max_rays", 512) == AIM_OK &&
+          aim_ctx_set_param_i64(ctx, "basin.max_rays", 400000) == AIM_OK &&
           (!force_c1 || aim_ctx_set_param_i64(ctx, "basin.c1_symmetry", 1) == AIM_OK) &&
           bp_write_h4_tetra_nna(wfx) && aim_wfx_to_h5(wfx, h5) == AIM_OK,
           "write the tetrahedral H4^3+ one-electron NNA fixture and set bounded regional tolerances");
@@ -163,9 +163,13 @@ static void h4_tetrahedral_non_nuclear_attractor(int force_c1)
     memset(rows, 0, sizeof(rows));
     CHECK(aim_h5_read_basins(h5, &count, &has_bie, 5, rows, NULL) == AIM_OK && count == 5 && has_bie == 1,
           "read four nuclear basin rows and one NNA basin row");
-    if (aim_h5_read_basins(h5, &count, &has_bie, 5, rows, NULL) == AIM_OK && count == 5) {
+    aim_basin_error row_errors[5];
+    memset(row_errors, 0, sizeof(row_errors));
+    if (aim_h5_read_basins(h5, &count, &has_bie, 5, rows, row_errors) == AIM_OK && count == 5) {
         fprintf(stderr, "H4 %s row populations:", force_c1 ? "unfolded" : "folded");
-        for (int32_t i = 0; i < count; ++i) fprintf(stderr, " %d:%+.9g", (int)i, rows[i].N);
+        for (int32_t i = 0; i < count; ++i)
+            fprintf(stderr, " %d:%+.9g(radN=%.3g,panels=%d)", (int)i, rows[i].N,
+                    row_errors[i].radial_error_N, (int)row_errors[i].n_unconverged_panels);
         fputc('\n', stderr);
     }
     double sum_N = 0.0, sum_E = 0.0, sum_Z = 0.0;
