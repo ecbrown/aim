@@ -1562,6 +1562,7 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         !angular_error_E_out || !n_basins_out || wfn->n_atoms <= 0 || max_basins < wfn->n_atoms ||
         !(tol_N > 0.0) || !isfinite(tol_N) || !(tol_E > 0.0) || !isfinite(tol_E) || max_rays < 0)
         return AIM_ERR_ARG;
+    double *population_error_by_row = NULL;
     if (wfn->pair_unavailable || wfn->wfx_is_spinor || wfn->n_edf != 0 || wfn->xc_trunc_residual != 0.0)
         return AIM_ERR_UNSUPPORTED;
     const double use_tol_N = aim_basin_effective_population_tolerance(ctx, tol_N);
@@ -1688,6 +1689,15 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         memset(&errors_out[n_rows], 0, sizeof(errors_out[n_rows]));
         radial_error_E_out[n_rows] = angular_error_E_out[n_rows] = 0.0;
         ++n_rows;
+    }
+    if ((size_t)n_rows > SIZE_MAX / sizeof(*population_error_by_row)) {
+        status = AIM_ERR_RANGE;
+        goto regional_done;
+    }
+    population_error_by_row = (double *)calloc((size_t)n_rows, sizeof(*population_error_by_row));
+    if (!population_error_by_row) {
+        status = AIM_ERR_NOMEM;
+        goto regional_done;
     }
     /* A nucleus that has no nearby owned nuclear maximum is a held centre. Its six surrounding points must agree with
      * the exact owner before its charge is attached to the active nucleus or NNA row. */
@@ -1824,6 +1834,8 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
             report.n_rays += measured.n_rays;
             if (part.n_unresolved_nodes < 0 || part.n_unresolved_nodes > INT64_MAX - total.n_unresolved_nodes ||
                 part.n_unresolved_rays < 0 || part.n_unresolved_rays > INT64_MAX - total.n_unresolved_rays ||
+                part.n_unresolved_probe_evaluations < 0 ||
+                part.n_unresolved_probe_evaluations > INT64_MAX - total.n_unresolved_probe_evaluations ||
                 part.n_unlisted_max_nodes < 0 || part.n_unlisted_max_nodes > INT64_MAX - total.n_unlisted_max_nodes ||
                 part.n_coordinate_limit_events < 0 ||
                 part.n_coordinate_limit_events > INT64_MAX - total.n_coordinate_limit_events ||
@@ -1831,6 +1843,11 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
                 part.n_surface_break_limits > INT64_MAX - total.n_surface_break_limits ||
                 part.n_unconverged < 0 || part.n_unconverged > INT32_MAX - total.n_unconverged) {
                 free(origins); status = AIM_ERR_RANGE; goto regional_done;
+            }
+            for (int32_t q = 0; q < AIM_RAY_CAUSE_COUNT; ++q) {
+                if (part.n_ray_cause[q] < 0 || part.n_ray_cause[q] > INT64_MAX - total.n_ray_cause[q]) {
+                    free(origins); status = AIM_ERR_RANGE; goto regional_done;
+                }
             }
             report.n_unconverged_panels += measured.n_unconverged_panels;
             report.radial_error_N += measured.radial_error_N;
@@ -1841,9 +1858,11 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
             total.vol += part.vol;
             total.n_unresolved_nodes += part.n_unresolved_nodes;
             total.n_unresolved_rays += part.n_unresolved_rays;
+            total.n_unresolved_probe_evaluations += part.n_unresolved_probe_evaluations;
             total.n_unlisted_max_nodes += part.n_unlisted_max_nodes;
             total.n_coordinate_limit_events += part.n_coordinate_limit_events;
             total.n_surface_break_limits += part.n_surface_break_limits;
+            for (int32_t q = 0; q < AIM_RAY_CAUSE_COUNT; ++q) total.n_ray_cause[q] += part.n_ray_cause[q];
             total.n_unconverged += part.n_unconverged;
             for (int32_t ch = 0; ch < AIM_WFN_REGIONAL_N_CHANNELS; ++ch) {
                 total.channel[ch] += part.channel[ch];
@@ -1853,6 +1872,7 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         }
         free(origins);
         const double population_error = total.err_N + total.angular_error_N;
+        population_error_by_row[row] = population_error;
         if (!isfinite(total.N) || !isfinite(population_error) || population_error > region_tol_N ||
             total.n_unresolved_nodes || total.n_unresolved_rays || total.n_unlisted_max_nodes ||
             total.n_coordinate_limit_events || (n_origins == 1 && !isfinite(total.vol))) region_converged = 0;
@@ -1901,12 +1921,21 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         sum_population_error += population_error;
         sum_energy_error += radial_error_E_out[row] + angular_error_E_out[row];
         if (!region_converged) {
-            aim_error_detail_set("scalar regional basin %d unresolved: origins=%d rays=%lld points=%lld panels=%d owner_nodes=%lld owner_rays=%lld surface_break_limits=%lld unlisted_maxima=%lld coordinate_events=%lld population_error=%.9g/%.9g worst_channel=%s error=%.9g/%.9g energy_error=%.9g/%.9g",
-                (int)row, (int)n_origins, (long long)report.n_rays, (long long)report.n_points,
-                (int)report.n_unconverged_panels, (long long)total.n_unresolved_nodes,
-                (long long)total.n_unresolved_rays, (long long)total.n_surface_break_limits,
-                (long long)total.n_unlisted_max_nodes,
-                (long long)total.n_coordinate_limit_events, population_error, region_tol_N,
+            aim_error_detail_set("regional basin %d unresolved: origins=%d rays=%lld final_rays=%lld probes=%lld "
+                "nodes=%lld panels=%d breaks=%lld "
+                "causes=[origin=%lld,capture=%lld,unlisted=%lld,scan=%lld,coord=%lld,probe=%lld,cross=%lld,segment=%lld] "
+                "population=%.6g/%.6g channel=%s %.6g/%.6g energy=%.6g/%.6g",
+                (int)row, (int)n_origins, (long long)report.n_rays, (long long)total.n_unresolved_rays,
+                (long long)total.n_unresolved_probe_evaluations, (long long)total.n_unresolved_nodes,
+                (int)report.n_unconverged_panels, (long long)total.n_surface_break_limits,
+                (long long)total.n_ray_cause[AIM_RAY_CAUSE_ORIGIN_OWNER],
+                (long long)total.n_ray_cause[AIM_RAY_CAUSE_CAPTURE_UNRESOLVED],
+                (long long)total.n_ray_cause[AIM_RAY_CAUSE_UNLISTED_MAXIMUM],
+                (long long)total.n_ray_cause[AIM_RAY_CAUSE_SCAN_LIMIT],
+                (long long)total.n_ray_cause[AIM_RAY_CAUSE_COORDINATE_LIMIT],
+                (long long)total.n_ray_cause[AIM_RAY_CAUSE_PROBE_LIST_OVERFLOW],
+                (long long)total.n_ray_cause[AIM_RAY_CAUSE_CROSSING_LIMIT],
+                (long long)total.n_ray_cause[AIM_RAY_CAUSE_SEGMENT_LIMIT], population_error, region_tol_N,
                 channel_names[worst_channel], total.err_channel[worst_channel] +
                 total.angular_error_channel[worst_channel], tolerance.channel_abs[worst_channel],
                 radial_error_E_out[row] + angular_error_E_out[row], region_tol_E);
@@ -1924,8 +1953,19 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         const double population_residual = sum_population - wfn->nelec;
         const double population_roundoff = 1e-9 + 64.0 * DBL_EPSILON * fmax(1.0, fabs(wfn->nelec));
         if (!isfinite(population_residual) || fabs(population_residual) > sum_population_error + population_roundoff) {
-            aim_error_detail_set("scalar regional population closure %.9g exceeds summed estimate %.9g",
-                                 population_residual, sum_population_error);
+            char rows[256] = {0};
+            size_t used = 0;
+            for (int32_t r = 0; r < n_rows && r < 5; ++r) {
+                const int wrote = snprintf(rows + used, sizeof(rows) - used,
+                    "%s%d/%d/%d=%.6g/%.3g", r ? ";" : "", (int)r,
+                    (int)atoms_out[r].atom_index, (int)atoms_out[r].host_basin,
+                    atoms_out[r].N, population_error_by_row ? population_error_by_row[r] : NAN);
+                if (wrote < 0 || (size_t)wrote >= sizeof(rows) - used) break;
+                used += (size_t)wrote;
+            }
+            aim_error_detail_set("scalar regional population closure %.9g exceeds summed estimate %.9g; "
+                                 "rows(row/atom/host=N/error) %s",
+                                 population_residual, sum_population_error, rows);
             status = AIM_ERR_CONVERGE;
         } else {
             aim_energy_breakdown molecular;
@@ -1947,6 +1987,7 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
     }
 
 regional_done:
+    free(population_error_by_row);
     free(nucleus_owner);
     free(row_of_attr);
     free(primary_nucleus);
