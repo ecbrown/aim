@@ -1907,8 +1907,8 @@ aim_apply_c_flags(test_gasscf_ci_manifold_c FALSE)
 add_test(NAME c_gasscf_ci_manifold COMMAND test_gasscf_ci_manifold_c)
 
 # Some OpenMP-built OpenBLAS providers ignore the ordinary BLAS environment
-# count. The FCI and parameter batches and the H2+ thread-parity test own the AIM pool, so
-# give those test processes the selected provider's explicit serial control.
+# count. H2+, FCI, parameter, and 4c pair checks use AIM workers; response,
+# V_xc, and symmetry-pair batches use outer OpenMP workers. Keep BLAS serial.
 if(AIM_LINALG_PROVIDER MATCHES "OpenBLAS")
   include(CMakePushCheckState)
   cmake_push_check_state(RESET)
@@ -1931,8 +1931,11 @@ if(AIM_LINALG_PROVIDER MATCHES "OpenBLAS")
       int main(void) { openblas_set_num_threads${_suffix}(1); return openblas_get_num_threads${_suffix}() != 1; }"
       AIM_TEST_OPENBLAS_THREAD_CONTROL)
     if(AIM_TEST_OPENBLAS_THREAD_CONTROL)
+      set(_aim_test_openblas_set_threads "openblas_set_num_threads${_suffix}")
+      set(_aim_test_openblas_get_threads "openblas_get_num_threads${_suffix}")
       foreach(tgt test_h2p_lchem_c test_h2p_lchem_hosted_c test_fci_stark_c test_fci_stark_hosted_c
-                  test_params_c test_params_hosted_c)
+                  test_params_c test_params_hosted_c test_response_si_c test_response_si_hosted_c
+                  test_vxc_pair_c test_vxc_pair_hosted_c)
         target_link_libraries(${tgt} PRIVATE ${AIM_LINALG_LIBS})
         target_compile_definitions(${tgt} PRIVATE
           AIM_TEST_OPENBLAS_SET_THREADS=openblas_set_num_threads${_suffix}
@@ -2208,6 +2211,12 @@ target_link_libraries(test_sym_pairs_c PRIVATE aim_static)
 target_include_directories(test_sym_pairs_c PRIVATE src tests)
 target_compile_definitions(test_sym_pairs_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 aim_apply_c_flags(test_sym_pairs_c FALSE)
+if(AIM_LINALG_PROVIDER MATCHES "OpenBLAS" AND AIM_TEST_OPENBLAS_THREAD_CONTROL)
+  target_link_libraries(test_sym_pairs_c PRIVATE ${AIM_LINALG_LIBS})
+  target_compile_definitions(test_sym_pairs_c PRIVATE
+    AIM_TEST_OPENBLAS_SET_THREADS=${_aim_test_openblas_set_threads}
+    AIM_TEST_OPENBLAS_GET_THREADS=${_aim_test_openblas_get_threads})
+endif()
 add_test(NAME c_sym_pairs COMMAND test_sym_pairs_c)
 
 # A density with no isolated attractor is refused with a named reason, CONVENTIONS.md K3 (blocker B25).
@@ -2646,6 +2655,8 @@ list(APPEND AIM_SLOW_TESTS c_conventions c_cli_modes c_multipole_approx_density_
 list(APPEND AIM_SLOW_TESTS c_vxc_pair c_spin_coupling_abx c_basin_flow_source
      c_hyperfine_layout c_aom_status c_sym_orbital c_sym_pairs c_bie_partition
      c_bie_partition_cli c_basin_entries c_wasm_node c_verify_scratch)
+# This test selects its outer worker count at runtime; reserve the configured cap.
+list(APPEND _aim_worker_tests c_sym_pairs)
 # With their AIM pools enabled, repeated eight-worker Gaussian DF and K3
 # measurements in both library forms are below ten seconds per case.
 # Long (more than about 15 minutes): c_example_keith_bader_revisited 3969 s; c_basin_exact_no_maximum 1007 s (modular and hosted)
@@ -2795,6 +2806,10 @@ foreach(t IN LISTS AIM_ALL_TESTS)
   if(t_pair STREQUAL "c_params_subsystems" AND _workers GREATER 4)
     set(_workers 4)
   endif()
+  if(t_pair MATCHES "^(c_response_si|c_vxc_pair|c_sym_pairs)$")
+    # Each test selects its outer worker count explicitly; nested OpenMP and BLAS stay serial.
+    set(_omp_serial TRUE)
+  endif()
   set_tests_properties(${t} PROPERTIES PROCESSORS "${_workers}")
   if(_blas_serial)
     set_property(TEST ${t} APPEND PROPERTY ENVIRONMENT "OPENBLAS_NUM_THREADS=1"
@@ -2831,3 +2846,9 @@ foreach(t IN LISTS AIM_ALL_TESTS)
     set_property(TEST ${t} APPEND PROPERTY ENVIRONMENT "LLVM_PROFILE_FILE=${CMAKE_CURRENT_BINARY_DIR}/coverage/${t}.%p.profraw")
   endif()
 endforeach()
+
+# The OpenMP V_xc batch runs at most two task-private serial AIM contexts.
+# Reserve that maximum for both modular and hosted cases.
+if(AIM_ENABLE_OPENMP AND OpenMP_C_FOUND)
+  set_tests_properties(c_vxc_pair c_vxc_pair_hosted PROPERTIES PROCESSORS 2)
+endif()

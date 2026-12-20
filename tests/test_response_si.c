@@ -30,6 +30,19 @@ static int expect(int cond, const char *msg)
     return 1;
 }
 
+static int32_t response_test_workers(void)
+{
+    int32_t workers = AIM_TEST_THREAD_COUNT;
+    if (workers > AIM_TEST_THREAD_RESERVATION) workers = AIM_TEST_THREAD_RESERVATION;
+    return workers;
+}
+
+static int32_t response_test_outer_workers(int32_t task_count)
+{
+    const int32_t workers = response_test_workers();
+    return workers < task_count ? workers : task_count;
+}
+
 static int copy_wfx_without_basis_shell_archive(const char *input_path, const char *output_path)
 {
     static const char *const tags[] = {
@@ -82,12 +95,13 @@ static int copy_wfx_without_basis_shell_archive(const char *input_path, const ch
 int main(int argc, char **argv)
 {
     if (argc != 1 && (argc != 3 || strcmp(argv[1], "--fixture-wfx") != 0)) return 2;
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
-    if (!expect(ctx != NULL, "create context")) return 1;
+    if (!expect(aim_test_serial_openblas(), "serial OpenBLAS test budget")) return 1;
 
     const double z_w[3] = {8.0, 1.0, 1.0};
     const double x_w[9] = {0.0, 0.0, 0.0, 0.0, 1.43, 1.11, 0.0, -1.43, 1.11};
     if (argc == 3) {
+        aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, response_test_workers());
+        if (!expect(ctx != NULL, "create context")) return 1;
         aim_wfn *fixture = aim_wfn_from_geometry(ctx, 3, z_w, x_w, 0, 0, NULL);
         int ok = fixture && aim_wfn_write_wfx3(fixture, argv[2]) == AIM_OK;
         aim_wfn_destroy(fixture);
@@ -98,6 +112,8 @@ int main(int argc, char **argv)
     /* Normalized co-centered exp(-r^2) s and Cartesian p orbitals have a
      * dipole magnitude of 1/2 bohr and a derivative matrix element of 1. */
     {
+        aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, response_test_workers());
+        if (!expect(ctx != NULL, "create context")) return 1;
         const double z[] = {1.0}, xyz[3] = {0.0, 0.0, 0.0};
         const int32_t at[] = {0, 0}, l[] = {0, 1}, np[] = {1, 1};
         const double alpha[] = {1.0, 1.0}, cf[] = {1.0, 1.0}, occ[] = {1.0}, mo[] = {1.0, 0.0, 0.0, 0.0};
@@ -120,6 +136,7 @@ int main(int argc, char **argv)
                     fabs(mag.nmr_sigma_iso_ppm - sigma_ppm) < 1e-8,
                     "one-orbital atom has no frontier transition and has analytic diamagnetic shielding")) return 1;
         aim_wfn_destroy(atom);
+        aim_ctx_destroy(ctx);
     }
     /* The electric response refuses a determinant whose orbital-rotation Hessian has a null mode, the same way at every bond
      * length. In the compact built-in basis OH- cannot bind its extra electron in the pi shell (the cylindrical
@@ -132,24 +149,47 @@ int main(int argc, char **argv)
      * basis binds the electron in pi and restores the closed-shell 1Sigma+ state. */
     {
         static const double bond[7] = {1.60, 1.70, 1.80, 1.83, 1.86, 1.90, 2.00};
-        const double z_oh[2] = {8.0, 1.0};
-        for (int b = 0; b < 7; ++b) {
+        static const double z_oh[2] = {8.0, 1.0};
+        aim_electric_response_report oh_rep[7];
+        int32_t oh_rc[7];
+        const int32_t workers = response_test_outer_workers(7);
+#ifdef _OPENMP
+        const int32_t oh_backend = AIM_EXEC_SERIAL;
+        const int32_t oh_threads = 1;
+#else
+        const int32_t oh_backend = AIM_EXEC_OSTHREAD;
+        const int32_t oh_threads = workers;
+#endif
+        int32_t b;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(workers)
+#else
+        (void)workers;
+#endif
+        for (b = 0; b < 7; ++b) {
             const double x_oh[6] = {0.0, 0.0, 0.0, 0.0, 0.0, bond[b]};
-            aim_wfn *oh = aim_wfn_from_geometry(ctx, 2, z_oh, x_oh, -1, 1, NULL);
+            aim_ctx *oh_ctx = aim_ctx_create(oh_backend, oh_threads);
+            aim_wfn *oh = oh_ctx ? aim_wfn_from_geometry(oh_ctx, 2, z_oh, x_oh, -1, 1, NULL) : NULL;
             aim_electric_basin_result oh_basins[8];
-            aim_electric_response_report oh_rep;
             memset(oh_basins, 0, sizeof(oh_basins));
-            memset(&oh_rep, 0, sizeof(oh_rep));
-            const int32_t oh_rc = oh ? aim_eval_electric_response(ctx, oh, 8, oh_basins, NULL, &oh_rep) : AIM_ERR_ARG;
-            if (!expect(oh_rc == AIM_ERR_PRECISION && oh_rep.null_mode_occupied == 4 && oh_rep.null_mode_virtual == 0 &&
-                        oh_rep.null_mode_ratio > 0.0 && oh_rep.null_mode_ratio < 1e-8 &&
-                        fabs(oh_rep.null_mode_eigenvalue_ha) < 1e-8 * 224.0,
+            memset(&oh_rep[b], 0, sizeof(oh_rep[b]));
+            oh_rc[b] = !oh_ctx ? AIM_ERR_NOMEM :
+                       (oh ? aim_eval_electric_response(oh_ctx, oh, 8, oh_basins, NULL, &oh_rep[b]) : AIM_ERR_ARG);
+            if (oh) aim_wfn_destroy(oh);
+            if (oh_ctx) aim_ctx_destroy(oh_ctx);
+        }
+        for (b = 0; b < 7; ++b) {
+            const aim_electric_response_report *rep = &oh_rep[b];
+            if (!expect(oh_rc[b] == AIM_ERR_PRECISION && rep->null_mode_occupied == 4 && rep->null_mode_virtual == 0 &&
+                        rep->null_mode_ratio > 0.0 && rep->null_mode_ratio < 1e-8 &&
+                        fabs(rep->null_mode_eigenvalue_ha) < 1e-8 * 224.0,
                         "OH- in the compact basis: the response is refused, with the HOMO-to-LUMO null mode named, at every bond length"))
                 return 1;
-            aim_wfn_destroy(oh);
         }
     }
     /* 1. H2O State Interaction <Psi_0|Op|Psi_1> over state-averaged selector basins */
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, response_test_workers());
+    if (!expect(ctx != NULL, "create context")) return 1;
     double e0 = 0.0;
     aim_wfn *w_h2o = aim_wfn_from_geometry(ctx, 3, z_w, x_w, 0, 0, &e0);
     if (!expect(w_h2o != NULL, "SCF H2O")) return 1;

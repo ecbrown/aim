@@ -52,32 +52,101 @@ static double max_diff(const double *a, const double *b, int n)
     return m;
 }
 
-static int test_j_pairs(const mol *m)
+typedef enum {
+    SYM_PAIR_MODE_OK = 0,
+    SYM_PAIR_MODE_CONTEXT,
+    SYM_PAIR_MODE_WFN,
+    SYM_PAIR_MODE_QUAD_PARAM,
+    SYM_PAIR_MODE_PARAM,
+    SYM_PAIR_MODE_MEMORY,
+    SYM_PAIR_MODE_CALL
+} sym_pair_mode_error;
+
+typedef struct {
+    sym_pair_mode_error error;
+    int32_t rc;
+    int32_t n_pairs;
+    int64_t computed;
+    aim_nmr_j_pair_result *pairs;
+    double *basin_iso;
+} sym_pair_mode_result;
+
+typedef struct {
+    sym_pair_mode_result modes[3];
+} sym_pair_molecule_result;
+
+static void compute_j_pair_mode(const mol *m, int mode, int32_t backend, int32_t n_threads,
+                                sym_pair_mode_result *result)
 {
-    /* every run gets its own wavefunction: aim_eval_nmr_j_coupling changes the object it is given (a second call on the same
-     * wavefunction does not return the first call's values) */
+    const int32_t nat = m->n, n_pairs = nat * (nat - 1) / 2, max_b = nat + 4;
+    aim_ctx *ctx = aim_ctx_create(backend, n_threads);
+    if (!ctx) {
+        result->error = SYM_PAIR_MODE_CONTEXT;
+        return;
+    }
+    double e = 0.0;
+    aim_wfn *w = aim_wfn_from_geometry(ctx, m->n, m->Z, m->xyz, 0, 1, &e);
+    if (!w) {
+        result->error = SYM_PAIR_MODE_WFN;
+        aim_ctx_destroy(ctx);
+        return;
+    }
+    if (aim_ctx_set_param_f64(ctx, "quad.tol", 1e-3) != AIM_OK) {
+        result->error = SYM_PAIR_MODE_QUAD_PARAM;
+        goto done;
+    }
+    if (mode == 1 && aim_ctx_set_param_str(ctx, "obs.partner_rotation", "off", NULL, 0) != AIM_OK) {
+        result->error = SYM_PAIR_MODE_PARAM;
+        goto done;
+    }
+    if (mode == 2 && aim_ctx_set_param_str(ctx, "sym.mode", "off", NULL, 0) != AIM_OK) {
+        result->error = SYM_PAIR_MODE_PARAM;
+        goto done;
+    }
+    result->pairs = (aim_nmr_j_pair_result *)calloc((size_t)n_pairs, sizeof(*result->pairs));
+    result->basin_iso = (double *)calloc((size_t)n_pairs * (size_t)max_b, sizeof(*result->basin_iso));
+    if (!result->pairs || !result->basin_iso) {
+        result->error = SYM_PAIR_MODE_MEMORY;
+        free(result->pairs);
+        free(result->basin_iso);
+        result->pairs = NULL;
+        result->basin_iso = NULL;
+        goto done;
+    }
+    aim_nmr_j_report rep = {0};
+    result->rc = aim_eval_nmr_j_coupling(ctx, w, NULL, n_pairs, max_b, result->pairs, result->basin_iso, &rep);
+    result->n_pairs = rep.n_pairs;
+    if (result->rc != AIM_OK || rep.n_pairs != n_pairs) {
+        result->error = SYM_PAIR_MODE_CALL;
+        goto done;
+    }
+    result->computed = aim_sym_work_count(ctx, AIM_SYM_WORK_PAIRS);
+
+done:
+    aim_wfn_destroy(w);
+    aim_ctx_destroy(ctx);
+}
+
+static int test_j_pairs(const mol *m, sym_pair_molecule_result *runs)
+{
+    /* Every mode owns a separate context and wavefunction: aim_eval_nmr_j_coupling changes its wavefunction argument. */
     const int32_t nat = m->n, n_pairs = nat * (nat - 1) / 2, max_b = nat + 4;
     aim_nmr_j_pair_result *pr[3];
     double *pb[3];
     int64_t computed[3];
     static const char *const labels[3] = {"pair orbits", "every pair", "--symmetry off"};
     for (int mode = 0; mode < 3; ++mode) {
-        aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
-        CHECK(ctx != NULL, "context");
-        double e = 0.0;
-        aim_wfn *w = aim_wfn_from_geometry(ctx, m->n, m->Z, m->xyz, 0, 1, &e);
-        CHECK(w != NULL, "%s: native RHF", m->name);
-        CHECK(aim_ctx_set_param_f64(ctx, "quad.tol", 1e-3) == AIM_OK, "quad.tol");
-        if (mode == 1) CHECK(aim_ctx_set_param_str(ctx, "obs.partner_rotation", "off", NULL, 0) == AIM_OK, "param");
-        if (mode == 2) CHECK(aim_ctx_set_param_str(ctx, "sym.mode", "off", NULL, 0) == AIM_OK, "param");
-        pr[mode] = (aim_nmr_j_pair_result *)calloc((size_t)n_pairs, sizeof(**pr));
-        pb[mode] = (double *)calloc((size_t)n_pairs * (size_t)max_b, sizeof(double));
-        aim_nmr_j_report rep;
-        const int32_t rc = aim_eval_nmr_j_coupling(ctx, w, NULL, n_pairs, max_b, pr[mode], pb[mode], &rep);
-        CHECK(rc == AIM_OK && rep.n_pairs == n_pairs, "%s, %s: J coupling rc %d", m->name, labels[mode], (int)rc);
-        computed[mode] = aim_sym_work_count(ctx, AIM_SYM_WORK_PAIRS);
-        aim_wfn_destroy(w);
-        aim_ctx_destroy(ctx);
+        const sym_pair_mode_result *run = &runs->modes[mode];
+        if (run->error == SYM_PAIR_MODE_CONTEXT) CHECK(0, "context");
+        if (run->error == SYM_PAIR_MODE_WFN) CHECK(0, "%s: native RHF", m->name);
+        if (run->error == SYM_PAIR_MODE_QUAD_PARAM) CHECK(0, "quad.tol");
+        if (run->error == SYM_PAIR_MODE_PARAM) CHECK(0, "param");
+        if (run->error == SYM_PAIR_MODE_MEMORY)
+            CHECK(0, "%s, %s: allocate pair results", m->name, labels[mode]);
+        CHECK(run->rc == AIM_OK && run->n_pairs == n_pairs, "%s, %s: J coupling rc %d", m->name, labels[mode], (int)run->rc);
+        pr[mode] = run->pairs;
+        pb[mode] = run->basin_iso;
+        computed[mode] = run->computed;
     }
     /* The tensors that come from the response and no grid (FC, SD, FC x SD, PSO) are copied exactly: the pair orbits, every pair
      * and the run without symmetry agree to rounding. The DSO tensor and the terms of each basin are sums over the quadrature
@@ -123,11 +192,28 @@ static int test_j_pairs(const mol *m)
           d_grid, d_grid_c1, d_basin, d_basin_c1);
     CHECK(computed[0] == m->n_unique_pairs && computed[1] == n_pairs && computed[2] == n_pairs,
           "%s: pairs computed %lld (expected %d unique of %d)", m->name, (long long)computed[0], (int)m->n_unique_pairs, (int)n_pairs);
-    for (int mode = 0; mode < 3; ++mode) { free(pr[mode]); free(pb[mode]); }
     return 0;
 }
 
-static int test_4c_delta(void)
+static void compute_j_pair_modes(sym_pair_molecule_result results[3], int32_t workers)
+{
+#ifdef _OPENMP
+    const int32_t outer_workers = workers < 9 ? workers : 9;
+    int task;
+#pragma omp parallel for schedule(dynamic, 1) num_threads(outer_workers)
+    for (task = 0; task < 9; ++task) {
+        const int32_t im = task / 3;
+        const int mode = task % 3;
+        compute_j_pair_mode(&MOLS[im], mode, AIM_EXEC_SERIAL, 1, &results[im].modes[mode]);
+    }
+#else
+    for (int32_t im = 0; im < 3; ++im)
+        for (int mode = 0; mode < 3; ++mode)
+            compute_j_pair_mode(&MOLS[im], mode, AIM_EXEC_OSTHREAD, workers, &results[im].modes[mode]);
+#endif
+}
+
+static int test_4c_delta(int32_t n_threads)
 {
     char path[512];
     snprintf(path, sizeof(path), "%s/test_sym_pairs_c2v_closed.wfx", AIM_BINARY_DIR);
@@ -143,7 +229,7 @@ static int test_4c_delta(void)
     aim_4c_bie_report rep[2];
     int64_t sums[2];
     for (int mode = 0; mode < 2; ++mode) { /* the pair orbits, and every pair */
-        aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+        aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, n_threads);
         CHECK(ctx != NULL, "context");
         if (mode == 1) CHECK(aim_ctx_set_param_str(ctx, "obs.partner_rotation", "off", NULL, 0) == AIM_OK, "param");
         aim_4c_bie_options iopt = {AIM_4C_BIE_COULOMB | AIM_4C_BIE_AOM, 0, AIM_SYM_MAXIMAL, NULL, &copt, &fopt};
@@ -170,9 +256,26 @@ static int test_4c_delta(void)
 
 int main(void)
 {
-    if (test_4c_delta()) return 1;
-    for (size_t i = 0; i < sizeof(MOLS) / sizeof(MOLS[0]); ++i)
-        if (test_j_pairs(&MOLS[i])) return 1;
+    if (!aim_test_serial_openblas()) return 1;
+    int32_t workers = AIM_TEST_THREAD_COUNT;
+    if (workers > AIM_TEST_THREAD_RESERVATION) workers = AIM_TEST_THREAD_RESERVATION;
+    if (test_4c_delta(workers)) return 1;
+    sym_pair_molecule_result results[3] = {0};
+    compute_j_pair_modes(results, workers);
+    int failed = 0;
+    for (size_t i = 0; i < sizeof(MOLS) / sizeof(MOLS[0]); ++i) {
+        if (test_j_pairs(&MOLS[i], &results[i])) {
+            failed = 1;
+            break;
+        }
+    }
+    for (size_t im = 0; im < sizeof(MOLS) / sizeof(MOLS[0]); ++im) {
+        for (size_t mode = 0; mode < 3; ++mode) {
+            free(results[im].modes[mode].pairs);
+            free(results[im].modes[mode].basin_iso);
+        }
+    }
+    if (failed) return 1;
     printf("test_sym_pairs: ok\n");
     return 0;
 }
