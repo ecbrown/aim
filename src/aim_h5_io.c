@@ -442,6 +442,18 @@ int32_t aim_h5_read_4c_field_record(const char *h5_path, aim_h5_4c_field_record 
     return AIM_ERR_UNSUPPORTED;
 }
 
+int32_t aim_h5_read_4c_field_regions(
+    const char *h5_path, int32_t capacity, aim_h5_4c_adaptive_region *regions_out,
+    int32_t *n_regions_out)
+{
+    if (!h5_path || !*h5_path || capacity < 0 || !n_regions_out ||
+        (capacity > 0 && !regions_out) || (capacity == 0 && regions_out)) return AIM_ERR_ARG;
+    *n_regions_out = 0;
+    if (regions_out && (size_t)capacity > SIZE_MAX / sizeof(*regions_out)) return AIM_ERR_RANGE;
+    if (regions_out && capacity > 0) memset(regions_out, 0, (size_t)capacity * sizeof(*regions_out));
+    return AIM_ERR_UNSUPPORTED;
+}
+
 int32_t aim_h5_read_4c_native(const char *h5_path, aim_h5_4c_native_record *out)
 {
     if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;

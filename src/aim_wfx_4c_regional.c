@@ -1,0 +1,941 @@
+/*
+ * aim_wfx_4c_regional.c -- adaptive canonical four-component basin fields
+ *
+ * Copyright (C) 2026 Eric C. Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim_4c_internal.h"
+
+#include <float.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum {
+    AIM_4C_REGIONAL_VNN = AIM_4C_ALLSPACE_N_VALUES - 1,
+    AIM_4C_REGIONAL_DIPOLE_X,
+    AIM_4C_REGIONAL_DIPOLE_Y,
+    AIM_4C_REGIONAL_DIPOLE_Z,
+    AIM_4C_REGIONAL_CHANNELS
+};
+
+_Static_assert((int)AIM_4C_ALLSPACE_N_VALUES == (int)AIM_H5_4C_FIELD_VALUE_COUNT,
+               "regional field channel count must match the molecular record");
+
+typedef struct aim_4c_regional_sampler {
+    const aim_4c_field_plan *plan;
+    const aim_atom_result *atoms;
+    const int32_t *origin_rows;
+    int32_t n_origins;
+    int32_t origin_slot;
+    double dipole_origin[3];
+    int32_t project_dipole;
+    double dipole_projector[9];
+} aim_4c_regional_sampler;
+
+static void aim_4c_regional_log_density(
+    const void *user, const double xyz[3], double *scratch, double *log_density, double grad[3])
+{
+    const aim_4c_field_plan *plan = (const aim_4c_field_plan *)user;
+    if (aim_wfx_4c_log_density_jet(plan->density, xyz, 1, scratch, log_density, grad, NULL) != AIM_OK) {
+        *log_density = NAN;
+        grad[0] = grad[1] = grad[2] = NAN;
+    }
+}
+
+static int32_t aim_4c_regional_log_hessian(
+    const void *user, const double xyz[3], double *scratch, double hessian[9])
+{
+    const aim_4c_field_plan *plan = (const aim_4c_field_plan *)user;
+    double log_density, grad[3];
+    return aim_wfx_4c_log_density_jet(plan->density, xyz, 2, scratch, &log_density, grad, hessian);
+}
+
+static double aim_4c_regional_density(const void *user, const double xyz[3], double *scratch)
+{
+    const aim_4c_field_plan *plan = (const aim_4c_field_plan *)user;
+    double rho = NAN;
+    if (plan->source.eval(plan->source.user, xyz, 0, scratch, &rho, NULL, NULL) != AIM_OK)
+        return NAN;
+    return rho;
+}
+
+static int32_t aim_4c_regional_workspace_create(const void *shared, void **out)
+{
+    const aim_4c_regional_sampler *sampler = (const aim_4c_regional_sampler *)shared;
+    aim_4c_field_workspace *work = (aim_4c_field_workspace *)calloc(1, sizeof(*work));
+    if (!work) return AIM_ERR_NOMEM;
+    const int32_t rc = aim_4c_field_workspace_init(work, sampler->plan);
+    if (rc != AIM_OK) {
+        aim_4c_field_workspace_free(work);
+        free(work);
+        return rc;
+    }
+    *out = work;
+    return AIM_OK;
+}
+
+static void aim_4c_regional_workspace_destroy(const void *shared, void *workspace)
+{
+    (void)shared;
+    aim_4c_field_workspace *work = (aim_4c_field_workspace *)workspace;
+    aim_4c_field_workspace_free(work);
+    free(work);
+}
+
+/* A basin can hold more than one point nucleus. Use a smooth partition of
+ * unity over its ray origins, proportional to |x - R_i|^-4. The other
+ * weights vanish to fourth order at each puncture; only the ray system
+ * centred on that puncture sees its singular field. All origins belong
+ * to this same basin, and every sample still uses its exact J0 ownership. */
+static double aim_4c_regional_origin_distance2(
+    const aim_4c_regional_sampler *sampler, int32_t slot, const double xyz[3])
+{
+    const double *center = sampler->atoms[sampler->origin_rows[slot]].center;
+    double distance2 = 0.0;
+    for (int32_t q = 0; q < 3; ++q) {
+        const double d = xyz[q] - center[q];
+        distance2 += d * d;
+    }
+    return distance2;
+}
+
+static double aim_4c_regional_origin_weight(const aim_4c_regional_sampler *sampler, const double xyz[3])
+{
+    if (sampler->n_origins == 1) return 1.0;
+    double nearest2 = DBL_MAX;
+    for (int32_t i = 0; i < sampler->n_origins; ++i) {
+        const double r2 = aim_4c_regional_origin_distance2(sampler, i, xyz);
+        if (r2 == 0.0) return i == sampler->origin_slot ? 1.0 : 0.0;
+        nearest2 = fmin(nearest2, r2);
+    }
+    double sum = 0.0, weight = 0.0;
+    for (int32_t i = 0; i < sampler->n_origins; ++i) {
+        const double ratio = nearest2 / aim_4c_regional_origin_distance2(sampler, i, xyz);
+        const double w = ratio * ratio;
+        sum += w;
+        if (i == sampler->origin_slot) weight = w;
+    }
+    return weight / sum;
+}
+
+static int32_t aim_4c_regional_sample(
+    const void *shared, void *workspace, const double xyz[3], double *channels, double *rho)
+{
+    const aim_4c_regional_sampler *sampler = (const aim_4c_regional_sampler *)shared;
+    aim_4c_field_workspace *work = (aim_4c_field_workspace *)workspace;
+    const double weight = aim_4c_regional_origin_weight(sampler, xyz);
+    if (!isfinite(weight) || weight < 0.0 || weight > 1.0) return AIM_ERR_RANGE;
+    if (weight == 0.0) {
+        *rho = 0.0;
+        memset(channels, 0, AIM_4C_REGIONAL_CHANNELS * sizeof(*channels));
+        return AIM_OK;
+    }
+    double point[AIM_4C_ALLSPACE_N_VALUES], nn;
+    const int32_t rc = aim_4c_field_point(sampler->plan, work, xyz, point, &nn);
+    if (rc != AIM_OK) return rc;
+    *rho = weight * point[AIM_4C_ALLSPACE_N];
+    for (int32_t k = 1; k < AIM_4C_ALLSPACE_N_VALUES; ++k)
+        channels[k - 1] = weight * point[k];
+    channels[AIM_4C_REGIONAL_VNN] = weight * nn;
+    double dipole[3];
+    for (int32_t k = 0; k < 3; ++k) dipole[k] = -*rho * (xyz[k] - sampler->dipole_origin[k]);
+    for (int32_t k = 0; k < 3; ++k) {
+        double v = dipole[k];
+        if (sampler->project_dipole) {
+            v = 0.0;
+            for (int32_t j = 0; j < 3; ++j) v += sampler->dipole_projector[3 * k + j] * dipole[j];
+        }
+        channels[AIM_4C_REGIONAL_DIPOLE_X + k] = v;
+    }
+    return *rho >= 0.0 && aim_all_finite(channels, AIM_4C_REGIONAL_CHANNELS) ? AIM_OK : AIM_ERR_RANGE;
+}
+
+static int32_t aim_4c_regional_owner(
+    const aim_basin_field *field, const double xyz[3], double *scratch, int32_t *owner)
+{
+    int unlisted = 0, captured = 0;
+    const double unit = field->unit > 0.0 ? field->unit : 1.0;
+    const double scaled[3] = {xyz[0] / unit, xyz[1] / unit, xyz[2] / unit};
+    const int32_t a = aim_basin_owner(field, scaled, 3e-7, scratch, NULL, &unlisted, &captured);
+    if (!captured || unlisted || a < 0 || a >= field->n_attr) return AIM_ERR_CONVERGE;
+    *owner = a;
+    return AIM_OK;
+}
+
+static void aim_4c_regional_field_params(aim_ctx *ctx, aim_basin_field *field)
+{
+    field->ray_nprobe = (int32_t)aim_ctx_param_i64_or(ctx, "basin.ray_nprobe", 512);
+    field->ray_max_segments = (int32_t)aim_ctx_param_i64_or(ctx, "basin.ray_max_segments", 16);
+    field->ray_max_depth = (int32_t)aim_ctx_param_i64_or(ctx, "basin.ray_max_depth", 14);
+    field->line_npanel = (int32_t)aim_ctx_param_i64_or(ctx, "basin.line_npanel", 64);
+    field->ascent_max_steps = (int32_t)aim_ctx_param_i64_or(ctx, "basin.ascent_max_steps", 6000);
+    field->stiff_max_steps = (int32_t)aim_ctx_param_i64_or(ctx, "basin.stiff_max_steps", 3000);
+}
+
+/* Physical coordinates, fitted capture balls, and the completed topology.  No
+ * minimum/maximum of a model fit is substituted for a listed J0 attractor. */
+static int32_t aim_4c_regional_attractors(
+    const aim_cp *cps, const aim_cp_search_report *search, double *xyz, double *cap)
+{
+    int32_t n = 0;
+    for (int32_t k = 0; k < search->n_written; ++k) {
+        const aim_cp *cp = &cps[k];
+        if (cp->type != AIM_CP_ATTRACTOR) continue;
+        if (!cp->local_test_passed || cp->rank != 3 || cp->signature != -3 ||
+            !aim_coords_ok(cp->xyz, 3) || n >= search->counts_nbrc[0])
+            return AIM_ERR_CONVERGE;
+        memcpy(xyz + 3u * (size_t)n, cp->xyz, 3u * sizeof(double));
+        ++n;
+    }
+    if (n != search->counts_nbrc[0]) return AIM_ERR_CONVERGE;
+    for (int32_t a = 0; a < n; ++a) {
+        double nearest = DBL_MAX;
+        for (int32_t b = 0; b < n; ++b) {
+            if (a == b) continue;
+            double r2 = 0.0;
+            for (int32_t q = 0; q < 3; ++q) {
+                const double x = xyz[3u * (size_t)a + (size_t)q] -
+                                 xyz[3u * (size_t)b + (size_t)q];
+                r2 += x * x;
+            }
+            if (!(r2 > 1e-12) || !isfinite(r2)) return AIM_ERR_CONVERGE;
+            nearest = fmin(nearest, sqrt(r2));
+        }
+        cap[a] = fmin(0.04, 0.12 * nearest);
+        /* Keep the trial ball away from the listed non-attractor critical
+         * points as well, particularly the saddle of a close pitchfork. */
+        for (int32_t b = 0; b < search->n_written; ++b) {
+            if (cps[b].type == AIM_CP_ATTRACTOR) continue;
+            if (!aim_coords_ok(cps[b].xyz, 3)) return AIM_ERR_CONVERGE;
+            double r2 = 0.0;
+            for (int32_t q = 0; q < 3; ++q) {
+                const double x = xyz[3u * (size_t)a + (size_t)q] - cps[b].xyz[q];
+                r2 += x * x;
+            }
+            if (!(r2 > 0.0) || !isfinite(r2)) return AIM_ERR_CONVERGE;
+            cap[a] = fmin(cap[a], 0.1 * sqrt(r2));
+        }
+        if (!(cap[a] > 0.0) || !isfinite(cap[a])) return AIM_ERR_CONVERGE;
+    }
+    return AIM_OK;
+}
+
+static double aim_4c_regional_length_unit(const aim_basin_field *field)
+{
+    double nearest2 = 1.0;
+    for (int32_t kind = 0; kind < 2; ++kind) {
+        const double *xyz = kind == 0 ? field->center_xyz : field->attr_xyz;
+        const int32_t n = kind == 0 ? field->n_center : field->n_attr;
+        for (int32_t i = 0; i < n; ++i) {
+            for (int32_t j = 0; j < i; ++j) {
+                double distance2 = 0.0;
+                for (int32_t q = 0; q < 3; ++q) {
+                    const double d = xyz[3u * (size_t)i + (size_t)q] - xyz[3u * (size_t)j + (size_t)q];
+                    distance2 += d * d;
+                }
+                if (distance2 > 1e-8 && distance2 < nearest2) nearest2 = distance2;
+            }
+        }
+    }
+    return sqrt(nearest2);
+}
+
+static int32_t aim_4c_regional_fit_capture(const aim_basin_field *field, double *cap, double unit)
+{
+    for (int32_t k = 0; k < field->n_attr; ++k) {
+        cap[k] = fmin(cap[k], 0.04 * unit);
+        if (!(cap[k] >= 1e-5 * unit)) return AIM_ERR_CONVERGE;
+    }
+    if (unit >= 1.0) return aim_basin_fit_capture(field, cap);
+    aim_basin_view *view = aim_basin_view_create(field, unit);
+    if (!view) return AIM_ERR_NOMEM;
+    const aim_basin_field *scaled = aim_basin_view_field(view);
+    double *scaled_cap = (double *)scaled->attr_cap;
+    const int32_t rc = aim_basin_fit_capture(scaled, scaled_cap);
+    for (int32_t k = 0; rc >= 0 && k < field->n_attr; ++k) cap[k] = scaled_cap[k] * unit;
+    aim_basin_view_destroy(view);
+    return rc;
+}
+
+void aim_4c_regional_field_result_free(aim_4c_regional_field_result *result)
+{
+    if (!result) return;
+    free(result->regions);
+    free(result->atoms);
+    free(result->errors);
+    memset(result, 0, sizeof(*result));
+}
+
+static void aim_4c_regional_init_row(
+    aim_4c_regional_field_result *result, int32_t row, int32_t atom, const double origin[3], double charge)
+{
+    aim_atom_result *a = &result->atoms[row];
+    aim_h5_4c_adaptive_region *r = &result->regions[row];
+    a->atom_index = atom;
+    memcpy(a->center, origin, sizeof(a->center));
+    a->nuclear_charge = charge;
+    a->q = charge;
+    a->volume = a->G = a->K = a->L = a->lambda_loc = a->dV_surf = a->reserved_energy = NAN;
+    r->field.atom_index = atom;
+    r->basin_row_index = row;
+    r->representative_region_index = row;
+    r->symmetry_operation_index = -1;
+    r->convergence_status = AIM_H5_4C_FIELD_REGION_INACTIVE;
+    r->radial_order = r->angular_points = 0;
+    memcpy(r->dipole_origin, origin, sizeof(r->dipole_origin));
+    for (int32_t q = 0; q < 3; ++q) r->symmetry_R[3 * q + q] = 1.0;
+    r->metadata_flags = AIM_H5_4C_FIELD_REGION_HAS_BASIN_ROW |
+                        AIM_H5_4C_FIELD_REGION_HAS_DIPOLE_ORIGIN |
+                        AIM_H5_4C_FIELD_REGION_HAS_CONVERGENCE;
+    for (int32_t e = 0; e < AIM_H5_4C_FIELD_ESTIMATE_COUNT; ++e) {
+        for (int32_t k = 0; k < AIM_H5_4C_FIELD_VALUE_COUNT; ++k)
+            r->estimator_error[e][k] = NAN;
+        r->estimator_V_nn_error[e] = NAN;
+        for (int32_t q = 0; q < 3; ++q) r->estimator_dipole_error[e][q] = NAN;
+    }
+    result->errors[row].radial_error_L = NAN;
+}
+
+/* A nuclear row owns an attractor only when the exact ascent from that
+ * nucleus reaches the associated maximum. Additional maxima become NNA
+ * rows; a held nucleus must have the same owner on all seven probes. */
+static int32_t aim_4c_regional_rows(
+    const aim_4c_field_plan *plan, const aim_basin_field *field,
+    double unit, aim_4c_regional_field_result *result, int32_t *row_of_attr)
+{
+    const aim_wfx_4c_density *density = plan->density;
+    const int32_t nat = density->n_atoms, nattr = field->n_attr;
+    if (nat <= 0 || nattr <= 0 || nat > INT32_MAX - nattr) return AIM_ERR_RANGE;
+    const int32_t capacity = nat + nattr;
+    result->atoms = (aim_atom_result *)calloc((size_t)capacity, sizeof(*result->atoms));
+    result->regions = (aim_h5_4c_adaptive_region *)calloc((size_t)capacity, sizeof(*result->regions));
+    result->errors = (aim_basin_error *)calloc((size_t)capacity, sizeof(*result->errors));
+    int32_t *owner = (int32_t *)malloc((size_t)nat * sizeof(*owner));
+    double *scratch = (double *)malloc((size_t)field->n_scratch * sizeof(double));
+    aim_basin_view *view = unit < 1.0 ? aim_basin_view_create(field, unit) : NULL;
+    const aim_basin_field *ownership = view ? aim_basin_view_field(view) : field;
+    int32_t rc = AIM_OK;
+    if (!result->atoms || !result->regions || !result->errors || !owner || !scratch || (unit < 1.0 && !view)) {
+        rc = AIM_ERR_NOMEM;
+        goto done;
+    }
+    result->n_rows = nat;
+    for (int32_t a = 0; a < nat; ++a) {
+        const double *center = density->atom_xyz + 3u * (size_t)a;
+        aim_4c_regional_init_row(result, a, a, center, density->atomic_Z[a]);
+        rc = aim_4c_regional_owner(ownership, center, scratch, &owner[a]);
+        if (rc != AIM_OK) {
+            aim_error_detail_set("four-component nuclear owner unresolved at nucleus %d", (int)a);
+            goto done;
+        }
+    }
+    for (int32_t k = 0; k < nattr; ++k) {
+        const double *maximum = field->attr_xyz + 3u * (size_t)k;
+        const int32_t nucleus = aim_flow_center_for_attractor(&plan->source, maximum);
+        int32_t row = -1;
+        if (nucleus >= 0 && owner[nucleus] == k && !result->regions[nucleus].active_region)
+            row = nucleus;
+        if (row < 0) {
+            row = result->n_rows++;
+            aim_4c_regional_init_row(result, row, -1, maximum, 0.0);
+        }
+        row_of_attr[k] = row;
+        result->regions[row].active_region = 1;
+        result->regions[row].radial_order = result->regions[row].angular_points = -1;
+        result->regions[row].convergence_status = AIM_H5_4C_FIELD_REGION_UNAVAILABLE;
+    }
+    for (int32_t a = 0; a < nat; ++a) {
+        if (result->regions[a].active_region) continue;
+        const double *center = density->atom_xyz + 3u * (size_t)a;
+        for (int32_t q = 0; q < 3; ++q) {
+            for (int32_t sign = -1; sign <= 1; sign += 2) {
+                double point[3] = {center[0], center[1], center[2]};
+                int32_t nearby = -1;
+                point[q] += sign * 1e-3 * unit;
+                rc = aim_4c_regional_owner(ownership, point, scratch, &nearby);
+                if (rc != AIM_OK || nearby != owner[a]) {
+                    aim_error_detail_set("four-component held nucleus %d has unresolved surrounding ownership", (int)a);
+                    rc = AIM_ERR_CONVERGE;
+                    goto done;
+                }
+            }
+        }
+        const int32_t host = row_of_attr[owner[a]];
+        result->atoms[host].nuclear_charge += result->atoms[a].nuclear_charge;
+        result->atoms[a].nuclear_charge = result->atoms[a].q = 0.0;
+        result->atoms[a].host_basin = host + 1;
+        result->regions[a].host_basin = host + 1;
+    }
+done:
+    aim_basin_view_destroy(view);
+    free(scratch);
+    free(owner);
+    return rc;
+}
+
+/* The orbital certificate proves the state representation; this additional
+ * local sentinel checks that the operator field channels carry through the
+ * same spatial operation.  A failed sentinel leaves that basin independent. */
+static int aim_4c_regional_field_symmetry(
+    const aim_4c_field_plan *plan, aim_4c_field_workspace *work,
+    const aim_sym_group *group, int32_t op_index,
+    const double rep_origin[3], const double target_origin[3])
+{
+    const aim_sym_op *op = &group->ops[op_index];
+    double transformed_origin[3];
+    aim_sym_apply_point(op, group->com, rep_origin, transformed_origin);
+    double distance2 = 0.0;
+    for (int32_t q = 0; q < 3; ++q) {
+        const double d = transformed_origin[q] - target_origin[q];
+        distance2 += d * d;
+    }
+    if (sqrt(distance2) > group->site_tol) return 0;
+    static const double probes[7][3] = {
+        {0.17, 0.08, 0.04}, {-0.11, 0.19, 0.06}, {0.09, -0.07, 0.23},
+        {0.71, 0.24, -0.18}, {-0.43, -0.53, 0.42}, {1.17, -0.85, 1.54},
+        {3.17, 4.71, -2.33}
+    };
+    const double tol = 2e-8;
+    for (size_t i = 0; i < sizeof(probes) / sizeof(probes[0]); ++i) {
+        double x[3], y[3], a[AIM_4C_ALLSPACE_N_VALUES], b[AIM_4C_ALLSPACE_N_VALUES], nn_a, nn_b;
+        for (int32_t q = 0; q < 3; ++q) x[q] = rep_origin[q] + probes[i][q];
+        aim_sym_apply_point(op, group->com, x, y);
+        if (aim_4c_field_point(plan, work, x, a, &nn_a) != AIM_OK ||
+            aim_4c_field_point(plan, work, y, b, &nn_b) != AIM_OK) return 0;
+        for (int32_t k = 0; k < AIM_4C_ALLSPACE_N_VALUES; ++k) {
+            if (fabs(a[k] - b[k]) > tol * fmax(1.0, fmax(fabs(a[k]), fabs(b[k])))) return 0;
+        }
+        if (fabs(nn_a - nn_b) > tol * fmax(1.0, fmax(fabs(nn_a), fabs(nn_b)))) return 0;
+    }
+    return 1;
+}
+
+static int aim_4c_regional_nuclear_symmetry(
+    const aim_4c_regional_field_result *result, const aim_sym_group *group,
+    int32_t op_index, int32_t from, int32_t to, int32_t n_atoms)
+{
+    const int32_t *permutation = group->ops[op_index].atom_perm;
+    if (!permutation || group->n_atoms != n_atoms) return 0;
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        const int32_t b = permutation[a];
+        if (b < 0 || b >= n_atoms) return 0;
+        const int belongs_from = a == from || result->regions[a].host_basin == from + 1;
+        const int belongs_to = b == to || result->regions[b].host_basin == to + 1;
+        if (belongs_from != belongs_to) return 0;
+    }
+    return 1;
+}
+
+static int aim_4c_regional_fixes_point(const aim_sym_group *group, const aim_sym_op *op, const double point[3])
+{
+    double image[3], r2 = 0.0;
+    aim_sym_apply_point(op, group->com, point, image);
+    for (int32_t q = 0; q < 3; ++q) {
+        const double d = image[q] - point[q];
+        r2 += d * d;
+    }
+    return isfinite(r2) && r2 <= 4e-16;
+}
+
+/* The finite proper rotations about an axis form an equally spaced cyclic
+ * subgroup. Check the actual basin's attractor, every partition origin and
+ * the operator field before using that subgroup to reduce its meridians. */
+static int32_t aim_4c_regional_prepare_fold(
+    const aim_sym_group *group, const aim_basin_field *field, aim_4c_regional_sampler *sampler,
+    aim_basin_channel_field *channels)
+{
+    channels->phi_fold = 1;
+    channels->symmetry_certified = channels->channels_invariant = 0;
+    sampler->project_dipole = 0;
+    if (!group || group->n_ops < 2 || group->n_ops > AIM_SYM_MAX_OPS) return 1;
+    const aim_atom_result *origin = &sampler->atoms[sampler->origin_rows[sampler->origin_slot]];
+    aim_sym_site_wedge wedge = {0};
+    if (aim_sym_build_site_wedge(group, origin->atom_index, origin->center, &wedge) != AIM_OK) {
+        aim_sym_site_wedge_free(&wedge);
+        return 1;
+    }
+    const double *e1 = &wedge.frame[0], *e2 = &wedge.frame[3], *pole = &wedge.frame[6];
+    int32_t op_index[AIM_SYM_MAX_OPS], n_ops = 0;
+    for (int32_t k = 0; k < wedge.n_stab_ops; ++k) {
+        const int32_t i = wedge.stab_op_indices[k];
+        const aim_sym_op *op = &group->ops[i];
+        double image[3], axis_error = 0.0, translation2 = 0.0;
+        aim_sym_apply_vec(op, pole, image);
+        for (int32_t q = 0; q < 3; ++q) {
+            const double d = image[q] - pole[q];
+            axis_error += d * d;
+            translation2 += op->t[q] * op->t[q];
+        }
+        if (!(op->det > 0.0) || axis_error > 4e-16 || translation2 > 1e-20 ||
+            !aim_4c_regional_fixes_point(group, op, field->attr_xyz + 3u * (size_t)field->target)) continue;
+        int fixes = 1;
+        for (int32_t q = 0; q < sampler->n_origins; ++q) {
+            const double *point = sampler->atoms[sampler->origin_rows[q]].center;
+            if (!aim_4c_regional_fixes_point(group, op, point)) { fixes = 0; break; }
+        }
+        if (fixes) op_index[n_ops++] = i;
+    }
+    int32_t fold = 1;
+    if (n_ops < 2) goto done;
+    uint8_t used[AIM_SYM_MAX_OPS] = {0};
+    double average[9] = {0.0};
+    for (int32_t k = 0; k < n_ops; ++k) {
+        const aim_sym_op *op = &group->ops[op_index[k]];
+        double image[3], c = 0.0, s = 0.0;
+        aim_sym_apply_vec(op, e1, image);
+        for (int32_t q = 0; q < 3; ++q) { c += image[q] * e1[q]; s += image[q] * e2[q]; }
+        if (!isfinite(c) || !isfinite(s) || fabs(c * c + s * s - 1.0) > 2e-8) goto done;
+        double angle = atan2(s, c);
+        if (angle < 0.0) angle += 2.0 * AIM_PI;
+        const int32_t slot = (int32_t)lround(angle * n_ops / (2.0 * AIM_PI)) % n_ops;
+        if (slot < 0 || used[slot] || fabs(remainder(angle - 2.0 * AIM_PI * slot / n_ops, 2.0 * AIM_PI)) > 2e-8)
+            goto done;
+        used[slot] = 1;
+        for (int32_t q = 0; q < 9; ++q) average[q] += op->R[q] / n_ops;
+    }
+    for (int32_t i = 0; i < 3; ++i) for (int32_t j = 0; j < 3; ++j) {
+        const double expected = pole[i] * pole[j];
+        if (!isfinite(average[3 * i + j]) || fabs(average[3 * i + j] - expected) > 2e-8) goto done;
+        sampler->dipole_projector[3 * i + j] = expected;
+    }
+    aim_4c_field_workspace work = {0};
+    const int32_t workspace_rc = aim_4c_field_workspace_init(&work, sampler->plan);
+    int invariant = workspace_rc == AIM_OK;
+    for (int32_t k = 0; invariant && k < n_ops; ++k) {
+        if (!group->ops[op_index[k]].is_identity &&
+            !aim_4c_regional_field_symmetry(sampler->plan, &work, group, op_index[k], origin->center, origin->center))
+            invariant = 0;
+    }
+    aim_4c_field_workspace_free(&work);
+    if (invariant) {
+        fold = n_ops;
+        channels->phi_fold = fold;
+        channels->symmetry_certified = channels->channels_invariant = 1;
+        sampler->project_dipole = 1;
+        memcpy(channels->ray_frame, wedge.frame, sizeof(channels->ray_frame));
+        memcpy(channels->dipole_projector, sampler->dipole_projector, sizeof(channels->dipole_projector));
+    }
+done:
+    aim_sym_site_wedge_free(&wedge);
+    return fold;
+}
+
+static void aim_4c_regional_set_atom(
+    aim_atom_result *atom, const aim_h5_4c_field_region *field)
+{
+    atom->N = field->value[AIM_H5_4C_FIELD_N];
+    atom->q = atom->nuclear_charge - atom->N;
+    atom->V_BIE = field->V_BIE;
+    atom->E_BIE = field->E_BIE;
+    memcpy(atom->dipole, field->dipole, sizeof(atom->dipole));
+}
+
+static int32_t aim_4c_regional_integrate_one(
+    aim_ctx *ctx, const aim_4c_field_plan *plan, const aim_basin_field *ownership,
+    const aim_sym_group *group, double unit, int32_t target, uint32_t operator_flag, double population_tolerance,
+    double energy_tolerance, int64_t max_rays, aim_4c_regional_field_result *result, int32_t row)
+{
+    aim_h5_4c_adaptive_region *region = &result->regions[row];
+    aim_atom_result *atom = &result->atoms[row];
+    aim_4c_regional_sampler sampler = {0};
+    sampler.plan = plan;
+    sampler.atoms = result->atoms;
+    memcpy(sampler.dipole_origin, atom->center, sizeof(sampler.dipole_origin));
+
+    aim_basin_channel_field channels = {0};
+    channels.shared = &sampler;
+    channels.n_channels = AIM_4C_REGIONAL_CHANNELS;
+    channels.workspace_create = aim_4c_regional_workspace_create;
+    channels.workspace_destroy = aim_4c_regional_workspace_destroy;
+    channels.sample = aim_4c_regional_sample;
+
+    aim_basin_field field = *ownership;
+    field.target = target;
+    field.channels = &channels;
+
+    aim_ray_tol tolerance = {0};
+    tolerance.N = population_tolerance;
+    tolerance.E = energy_tolerance;
+    tolerance.L = fmin(1e-5, population_tolerance);
+    tolerance.n_channels = AIM_4C_REGIONAL_CHANNELS;
+    /* Five channels enter the selected total: T, Vne, Vnn, C and G/B.
+     * Check every diagnostic endpoint and volume channel at that same budget. */
+    for (int32_t k = 0; k <= AIM_4C_REGIONAL_VNN; ++k)
+        tolerance.channel_abs[k] = energy_tolerance / 5.0;
+    double extent = 1.0;
+    for (int32_t a = 0; a < field.n_center; ++a) {
+        double r2 = 0.0;
+        for (int32_t q = 0; q < 3; ++q) {
+            const double d = field.center_xyz[3u * (size_t)a + (size_t)q] - sampler.dipole_origin[q];
+            r2 += d * d;
+        }
+        extent = fmax(extent, sqrt(r2));
+    }
+    for (int32_t q = 0; q < 3; ++q)
+        tolerance.channel_abs[AIM_4C_REGIONAL_DIPOLE_X + q] = population_tolerance * extent;
+
+    int32_t *origins = (int32_t *)malloc((size_t)result->n_rows * sizeof(*origins));
+    if (!origins) return AIM_ERR_NOMEM;
+    origins[0] = row;
+    int32_t n_origins = 1;
+    for (int32_t i = 0; i < result->n_rows; ++i) {
+        if (!result->regions[i].active_region && result->regions[i].host_basin == row + 1)
+            origins[n_origins++] = i;
+    }
+    sampler.origin_rows = origins;
+    sampler.n_origins = n_origins;
+    aim_ray_tol part_tolerance = tolerance;
+    part_tolerance.N /= n_origins;
+    part_tolerance.E /= n_origins;
+    part_tolerance.L /= n_origins;
+    for (int32_t k = 0; k < AIM_4C_REGIONAL_CHANNELS; ++k)
+        part_tolerance.channel_abs[k] /= n_origins;
+
+    aim_ray_accum total = {0};
+    aim_basin_report report = {0};
+    total.n_channels = AIM_4C_REGIONAL_CHANNELS;
+    report.converged = 1;
+    int32_t rc = AIM_OK;
+    /* Each quadrature is over the same exact basin with its partition weight.
+     * The per-origin errors share the region budget and are added absolutely. */
+    for (int32_t i = 0; i < n_origins; ++i) {
+        sampler.origin_slot = i;
+        const aim_atom_result *ray_origin = &result->atoms[origins[i]];
+        memcpy(field.origin, ray_origin->center, sizeof(field.origin));
+        field.origin_Z = ray_origin->atom_index >= 0 ? plan->density->atomic_Z[ray_origin->atom_index] : 0.0;
+        const int32_t fold = aim_4c_regional_prepare_fold(group, &field, &sampler, &channels);
+        aim_ray_accum part = {0};
+        aim_basin_report measured = {0};
+        aim_basin_view *view = unit < 1.0 ? aim_basin_view_create(&field, unit) : NULL;
+        if (unit < 1.0 && !view) { rc = AIM_ERR_NOMEM; break; }
+        const aim_basin_field *scaled = view ? aim_basin_view_field(view) : &field;
+        rc = aim_basin_cubature(ctx, scaled, &part_tolerance, max_rays / n_origins, &part, &measured);
+        aim_basin_view_destroy(view);
+        if (rc != AIM_OK) break;
+        if (!measured.converged || part.n_unresolved_nodes || part.n_unresolved_rays || part.n_unlisted_max_nodes ||
+            part.n_coordinate_limit_events || part.n_channels != AIM_4C_REGIONAL_CHANNELS) {
+            int32_t worst = -1;
+            double ratio = (measured.radial_error_N + measured.angular_error_N) / part_tolerance.N;
+            for (int32_t k = 0; k < AIM_4C_REGIONAL_CHANNELS; ++k) {
+                const double e = (part.err_channel[k] + part.angular_error_channel[k]) / part_tolerance.channel_abs[k];
+                if (e > ratio) { ratio = e; worst = k; }
+            }
+            aim_error_detail_set("4c region %d origin %d unresolved: rays=%lld points=%lld panels=%d final_radial_panels=%d owner_nodes=%lld owner_rays=%lld unlisted_maxima=%lld coordinate_events=%lld worst_channel=%d error_over_budget=%.9g",
+                (int)row, (int)origins[i], (long long)measured.n_rays, (long long)measured.n_points,
+                (int)measured.n_unconverged_panels, (int)part.n_unconverged,
+                (long long)part.n_unresolved_nodes, (long long)part.n_unresolved_rays,
+                (long long)part.n_unlisted_max_nodes, (long long)part.n_coordinate_limit_events, (int)worst, ratio);
+            rc = AIM_ERR_CONVERGE;
+            break;
+        }
+        if (measured.n_points < 0 || measured.n_points > INT64_MAX - report.n_points ||
+            measured.n_unconverged_panels < 0 || measured.n_unconverged_panels > INT32_MAX - report.n_unconverged_panels) {
+            rc = AIM_ERR_RANGE;
+            break;
+        }
+        report.n_points += measured.n_points;
+        if (fold > 1) {
+            ++result->n_folded_origins;
+            if (fold > result->max_phi_fold) result->max_phi_fold = fold;
+        }
+        report.n_unconverged_panels += measured.n_unconverged_panels;
+        report.radial_error_N += measured.radial_error_N;
+        report.angular_error_N += measured.angular_error_N;
+        total.N += part.N;
+        total.vol += part.vol;
+        for (int32_t k = 0; k < AIM_4C_REGIONAL_CHANNELS; ++k) {
+            total.channel[k] += part.channel[k];
+            total.err_channel[k] += part.err_channel[k];
+            total.angular_error_channel[k] += part.angular_error_channel[k];
+        }
+    }
+    free(origins);
+    if (rc != AIM_OK) return rc;
+    if (total.n_channels != AIM_4C_REGIONAL_CHANNELS) return AIM_ERR_CONVERGE;
+    const int32_t radial = AIM_H5_4C_FIELD_ESTIMATE_RADIAL;
+    const int32_t angular = AIM_H5_4C_FIELD_ESTIMATE_ANGULAR;
+    region->field.value[AIM_H5_4C_FIELD_N] = total.N;
+    region->estimator_error[radial][AIM_H5_4C_FIELD_N] = report.radial_error_N;
+    region->estimator_error[angular][AIM_H5_4C_FIELD_N] = report.angular_error_N;
+    int converged = report.converged && !total.n_unresolved_nodes &&
+                    isfinite(total.N) && total.N >= 0.0;
+    for (int32_t k = 1; k < AIM_H5_4C_FIELD_VALUE_COUNT; ++k) {
+        region->field.value[k] = total.channel[k - 1];
+        region->estimator_error[radial][k] = total.err_channel[k - 1];
+        region->estimator_error[angular][k] = total.angular_error_channel[k - 1];
+    }
+    for (int32_t k = 0; k < AIM_H5_4C_FIELD_VALUE_COUNT; ++k) {
+        const double r = region->estimator_error[radial][k], a = region->estimator_error[angular][k];
+        const double limit = k == AIM_H5_4C_FIELD_N ? tolerance.N : tolerance.channel_abs[k - 1];
+        region->field.error[k] = r + a;
+        if (!isfinite(region->field.value[k]) || !isfinite(r) || !isfinite(a) ||
+            r < 0.0 || a < 0.0 || r + a > limit) converged = 0;
+    }
+    region->field.V_nn_field = total.channel[AIM_4C_REGIONAL_VNN];
+    region->estimator_V_nn_error[radial] = total.err_channel[AIM_4C_REGIONAL_VNN];
+    region->estimator_V_nn_error[angular] = total.angular_error_channel[AIM_4C_REGIONAL_VNN];
+    region->field.V_nn_error = region->estimator_V_nn_error[radial] + region->estimator_V_nn_error[angular];
+    if (!isfinite(region->field.V_nn_field) || !isfinite(region->field.V_nn_error) ||
+        region->estimator_V_nn_error[radial] < 0.0 || region->estimator_V_nn_error[angular] < 0.0 ||
+        region->field.V_nn_error > tolerance.channel_abs[AIM_4C_REGIONAL_VNN]) converged = 0;
+    for (int32_t q = 0; q < 3; ++q) {
+        const int32_t k = AIM_4C_REGIONAL_DIPOLE_X + q;
+        region->field.dipole[q] = total.channel[k];
+        region->estimator_dipole_error[radial][q] = total.err_channel[k];
+        region->estimator_dipole_error[angular][q] = total.angular_error_channel[k];
+        region->field.dipole_error[q] = total.err_channel[k] + total.angular_error_channel[k];
+        if (!isfinite(region->field.dipole[q]) || !isfinite(region->field.dipole_error[q]) ||
+            total.err_channel[k] < 0.0 || total.angular_error_channel[k] < 0.0 ||
+            region->field.dipole_error[q] > tolerance.channel_abs[k]) converged = 0;
+    }
+
+    const double *value = region->field.value;
+    region->field.V_BIE = value[AIM_H5_4C_FIELD_VNE_FIELD] + region->field.V_nn_field +
+                         value[AIM_H5_4C_FIELD_C_VOLUME];
+    if (operator_flag == AIM_4C_BIE_GAUNT) region->field.V_BIE += value[AIM_H5_4C_FIELD_G_VOLUME];
+    if (operator_flag == AIM_4C_BIE_BREIT) region->field.V_BIE += value[AIM_H5_4C_FIELD_B_VOLUME];
+    region->field.E_BIE = value[AIM_H5_4C_FIELD_T_DIRAC_SIGNED] + region->field.V_BIE;
+    if (!isfinite(region->field.E_BIE) || !isfinite(region->field.V_BIE)) converged = 0;
+    region->n_points = report.n_points;
+    region->n_unconverged = report.n_unconverged_panels;
+    region->metadata_flags |= AIM_H5_4C_FIELD_REGION_HAS_RADIAL_ERROR | AIM_H5_4C_FIELD_REGION_HAS_ANGULAR_ERROR;
+    region->convergence_status = converged ? AIM_H5_4C_FIELD_REGION_CONVERGED : AIM_H5_4C_FIELD_REGION_UNCONVERGED;
+
+    aim_4c_regional_set_atom(atom, &region->field);
+    /* The legacy isodensity volume threshold cannot be taken on weighted
+     * densities. It remains unavailable for a multi-origin region. */
+    atom->volume = n_origins == 1 ? total.vol : NAN;
+    result->errors[row].radial_error_N = report.radial_error_N;
+    result->errors[row].n_points = report.n_points;
+    result->errors[row].n_unconverged_panels = report.n_unconverged_panels;
+    return converged ? AIM_OK : AIM_ERR_CONVERGE;
+}
+
+static void aim_4c_regional_copy(
+    aim_4c_regional_field_result *result, int32_t from, int32_t to, const aim_sym_op *op, int32_t op_index)
+{
+    const aim_h5_4c_adaptive_region *source = &result->regions[from];
+    aim_h5_4c_adaptive_region *target = &result->regions[to];
+    const int32_t atom_index = target->field.atom_index;
+    double origin[3];
+    memcpy(origin, target->dipole_origin, sizeof(origin));
+    *target = *source;
+    target->field.atom_index = atom_index;
+    target->basin_row_index = to;
+    target->representative_region_index = from;
+    target->symmetry_operation_index = op_index;
+    target->metadata_flags |= AIM_H5_4C_FIELD_REGION_HAS_SYMMETRY_MAP;
+    target->n_points = 0;
+    memcpy(target->dipole_origin, origin, sizeof(origin));
+    memcpy(target->symmetry_R, op->R, sizeof(target->symmetry_R));
+    aim_sym_apply_vec(op, source->field.dipole, target->field.dipole);
+    for (int32_t q = 0; q < 3; ++q) {
+        target->field.dipole_error[q] = 0.0;
+        for (int32_t j = 0; j < 3; ++j)
+            target->field.dipole_error[q] += fabs(op->R[3 * q + j]) * source->field.dipole_error[j];
+        for (int32_t e = 0; e < AIM_H5_4C_FIELD_ESTIMATE_COUNT; ++e) {
+            if (!isfinite(source->estimator_dipole_error[e][0])) continue;
+            target->estimator_dipole_error[e][q] = 0.0;
+            for (int32_t j = 0; j < 3; ++j)
+                target->estimator_dipole_error[e][q] += fabs(op->R[3 * q + j]) *
+                                                        source->estimator_dipole_error[e][j];
+        }
+    }
+    aim_4c_regional_set_atom(&result->atoms[to], &target->field);
+    result->atoms[to].volume = result->atoms[from].volume;
+    result->errors[to] = result->errors[from];
+    result->errors[to].n_points = 0;
+}
+
+static int32_t aim_4c_regional_sum(
+    const aim_wfx_4c_density *density, aim_4c_regional_field_result *result,
+    double population_tolerance, double energy_tolerance, uint32_t operator_flag)
+{
+    aim_4c_allspace_field_result *aggregate = &result->aggregate;
+    aggregate->n_regions = result->n_rows;
+    aggregate->radial_order = aggregate->angular_points = -1;
+    aggregate->plane_max_abs_grad = aggregate->plane_max_abs_flux = aggregate->orbital_tolerance = NAN;
+    aggregate->exterior_V_nn = aggregate->symmetric_V_ne = NAN;
+    double omitted_repulsion;
+    int32_t n_external;
+    int32_t rc = aim_center_repulsion(density->n_atoms, density->atomic_Z, density->atom_xyz, density->center_role,
+                                     &aggregate->reference_V_nn, &omitted_repulsion, &n_external);
+    if (rc != AIM_OK) return rc;
+    if (n_external != 0 || omitted_repulsion != 0.0) return AIM_ERR_UNSUPPORTED;
+    for (int32_t i = 0; i < result->n_rows; ++i) {
+        const aim_h5_4c_adaptive_region *r = &result->regions[i];
+        if (!r->active_region) continue;
+        if (r->convergence_status != AIM_H5_4C_FIELD_REGION_CONVERGED) return AIM_ERR_CONVERGE;
+        for (int32_t k = 0; k < AIM_4C_ALLSPACE_N_VALUES; ++k) {
+            aggregate->value[k] += r->field.value[k];
+            aggregate->error[k] += r->field.error[k];
+        }
+        aggregate->V_nn_field += r->field.V_nn_field;
+        aggregate->V_nn_error += r->field.V_nn_error;
+        if (r->n_points < 0 || r->n_points > INT64_MAX - aggregate->n_points) return AIM_ERR_RANGE;
+        aggregate->n_points += r->n_points;
+    }
+    const double *error = aggregate->error;
+    const double total_error = error[AIM_4C_ALLSPACE_T_DIRAC_SIGNED] + error[AIM_4C_ALLSPACE_VNE_FIELD] +
+                               error[AIM_4C_ALLSPACE_C_VOLUME] + aggregate->V_nn_error +
+                               (operator_flag == AIM_4C_BIE_GAUNT ? error[AIM_4C_ALLSPACE_G_VOLUME] :
+                                operator_flag == AIM_4C_BIE_BREIT ? error[AIM_4C_ALLSPACE_B_VOLUME] : 0.0);
+    if (!aim_all_finite(aggregate->value, AIM_4C_ALLSPACE_N_VALUES) ||
+        !aim_all_finite(error, AIM_4C_ALLSPACE_N_VALUES) || !isfinite(aggregate->V_nn_field) ||
+        !isfinite(aggregate->V_nn_error) || !isfinite(total_error) || total_error > energy_tolerance ||
+        error[AIM_4C_ALLSPACE_N] > population_tolerance) return AIM_ERR_CONVERGE;
+    return AIM_OK;
+}
+
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
+    aim_ctx *ctx, const aim_wfx_4c_density *density, const aim_cp *cps,
+    const aim_cp_search_report *search, uint32_t operator_flag,
+    double population_tolerance, double energy_tolerance, int64_t max_rays,
+    aim_4c_regional_field_result *result)
+{
+    aim_error_detail_clear();
+    if (!result) return AIM_ERR_ARG;
+    memset(result, 0, sizeof(*result));
+    if (!ctx || !density || !cps || !search || !isfinite(population_tolerance) ||
+        population_tolerance <= 0.0 || !isfinite(energy_tolerance) || energy_tolerance <= 0.0 || max_rays < 0)
+        return AIM_ERR_ARG;
+    if (operator_flag != AIM_4C_BIE_COULOMB && operator_flag != AIM_4C_BIE_GAUNT &&
+        operator_flag != AIM_4C_BIE_BREIT) return AIM_ERR_UNSUPPORTED;
+    const int32_t nattr = search->counts_nbrc[0];
+    if (nattr <= 0 || nattr > search->n_written || nattr > INT32_MAX / 3 ||
+        search->n_written != search->n_found || search->n_degenerate || search->n_local_test_failed ||
+        (search->status_flags & ~AIM_CPS_BELOW_FLOOR_ZEROS)) return AIM_ERR_CONVERGE;
+
+    aim_4c_field_plan plan = {0};
+    aim_4c_field_workspace symmetry_workspace = {0};
+    aim_sym_group group = {0};
+    aim_sym_orbits orbits = {0};
+    double *attr_xyz = NULL, *cap = NULL;
+    int32_t *rows = NULL, *rep = NULL, *operations = NULL;
+    int32_t rc = aim_4c_field_plan_init(&plan, density);
+    if (rc != AIM_OK) goto done;
+    attr_xyz = (double *)malloc(3u * (size_t)nattr * sizeof(double));
+    cap = (double *)malloc((size_t)nattr * sizeof(double));
+    rows = (int32_t *)malloc((size_t)nattr * sizeof(int32_t));
+    rep = (int32_t *)malloc((size_t)nattr * sizeof(int32_t));
+    operations = (int32_t *)malloc((size_t)nattr * sizeof(int32_t));
+    if (!attr_xyz || !cap || !rows || !rep || !operations) {
+        rc = AIM_ERR_NOMEM;
+        goto done;
+    }
+    rc = aim_4c_regional_attractors(cps, search, attr_xyz, cap);
+    if (rc != AIM_OK) goto done;
+
+    aim_basin_field field = {0};
+    field.user = &plan;
+    field.n_scratch = plan.source.n_scratch;
+    field.log_density = aim_4c_regional_log_density;
+    field.log_hessian = aim_4c_regional_log_hessian;
+    field.density = aim_4c_regional_density;
+    field.n_attr = nattr;
+    field.attr_xyz = attr_xyz;
+    field.attr_cap = cap;
+    field.n_center = density->n_atoms;
+    field.center_xyz = density->atom_xyz;
+    field.unit = 1.0;
+    aim_4c_regional_field_params(ctx, &field);
+    const double unit = aim_4c_regional_length_unit(&field);
+    rc = aim_4c_regional_fit_capture(&field, cap, unit);
+    if (rc != 0) {
+        if (rc > 0) {
+            aim_error_detail_set("four-component capture-ball verification failed for %d attractors", (int)rc);
+            rc = AIM_ERR_CONVERGE;
+        }
+        goto done;
+    }
+    rc = aim_4c_regional_rows(&plan, &field, unit, result, rows);
+    if (rc != AIM_OK) goto done;
+    for (int32_t k = 0; k < nattr; ++k) {
+        rep[k] = k;
+        operations[k] = -1;
+    }
+
+    const aim_sym_state *state = aim_sym_state_installed(ctx);
+    if (aim_sym_mode(ctx) == AIM_SYM_MODE_AUTO && state && state->kind == AIM_SYM_KIND_4C &&
+        state->object == density && state->certificate_kind == AIM_SYM_CERT_ORBITAL &&
+        state->tols.state_tol > 0.0 && isfinite(state->tols.state_tol) &&
+        state->worst_kept_ratio * state->tols.state_tol <= 1e-8) {
+        rc = aim_sym_get_4c(ctx, density, &group);
+        if (rc != AIM_OK) goto done;
+        if (group.n_ops > 1) {
+            rc = aim_sym_group_filter_sites(ctx, &group, nattr, attr_xyz, "4c canonical adaptive attractors");
+            if (rc != AIM_OK) goto done;
+            rc = aim_sym_build_orbits(&group, nattr, attr_xyz, 0.0, &orbits);
+            if (rc != AIM_OK) goto done;
+            rc = aim_4c_field_workspace_init(&symmetry_workspace, &plan);
+            if (rc != AIM_OK) goto done;
+            int32_t independent = 0;
+            for (int32_t k = 0; k < nattr; ++k) {
+                const int32_t r = orbits.site_rep[k];
+                if (r == k) continue;
+                const int32_t op_index = orbits.site_rep_op[k];
+                const aim_atom_result *a = &result->atoms[rows[r]], *b = &result->atoms[rows[k]];
+                if (a->nuclear_charge != b->nuclear_charge || (a->atom_index < 0) != (b->atom_index < 0) ||
+                    !aim_4c_regional_nuclear_symmetry(result, &group, op_index, rows[r], rows[k], density->n_atoms) ||
+                    !aim_4c_regional_field_symmetry(&plan, &symmetry_workspace, &group, op_index,
+                                                    a->center, b->center)) {
+                    ++independent;
+                    continue;
+                }
+                rep[k] = r;
+                operations[k] = op_index;
+            }
+            if (independent > 0)
+                aim_sym_state_note_text(ctx, "4c canonical adaptive fields",
+                    "Independent basin cubature for origins or operator fields failing the partner sentinel");
+        }
+    } else if (aim_sym_mode(ctx) == AIM_SYM_MODE_AUTO && state && state->kind == AIM_SYM_KIND_4C &&
+               state->object == density && state->used.n_ops > 1) {
+        aim_sym_state_note_text(ctx, "4c canonical adaptive fields",
+            "Independent basin cubature because the occupied-space certificate did not meet the field reuse tolerance");
+    }
+    /* Budget all physical regions, including correlated symmetry copies. */
+    for (int32_t k = 0; k < nattr; ++k) {
+        if (rep[k] != k) continue;
+        rc = aim_4c_regional_integrate_one(ctx, &plan, &field, &group, unit, k, operator_flag, population_tolerance / nattr,
+                                          energy_tolerance / nattr, max_rays, result, rows[k]);
+        if (rc != AIM_OK) goto done;
+    }
+    for (int32_t k = 0; k < nattr; ++k) {
+        if (rep[k] == k) continue;
+        const aim_sym_op *op = &group.ops[operations[k]];
+        /* The stored index names the installed certificate, even after a site
+         * subgroup was selected. The rotation in the region record is explicit. */
+        int32_t original = -1;
+        for (int32_t i = 0; i < state->used.n_ops; ++i) {
+            if (memcmp(state->used.ops[i].R, op->R, sizeof(op->R)) == 0 &&
+                memcmp(state->used.ops[i].t, op->t, sizeof(op->t)) == 0) {
+                original = i;
+                break;
+            }
+        }
+        if (original < 0) { rc = AIM_ERR_CONVERGE; goto done; }
+        aim_4c_regional_copy(result, rows[rep[k]], rows[k], op, original);
+    }
+    rc = aim_4c_regional_sum(density, result, population_tolerance, energy_tolerance, operator_flag);
+    if (rc == AIM_OK && result->n_folded_origins > 0) {
+        char report[160];
+        (void)snprintf(report, sizeof(report), "Certified finite axial sectors for %d ray origins, maximum fold %d",
+                       (int)result->n_folded_origins, (int)result->max_phi_fold);
+        aim_sym_state_note_text(ctx, "4c canonical angular symmetry", report);
+    }
+done:
+    aim_4c_field_workspace_free(&symmetry_workspace);
+    aim_sym_orbits_free(&orbits);
+    aim_sym_group_free(&group);
+    free(attr_xyz);
+    free(cap);
+    free(rows);
+    free(rep);
+    free(operations);
+    aim_4c_field_plan_free(&plan);
+    if (rc != AIM_OK) aim_4c_regional_field_result_free(result);
+    return rc;
+}

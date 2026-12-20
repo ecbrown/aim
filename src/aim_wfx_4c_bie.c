@@ -2351,6 +2351,23 @@ static void aim_4c_native_plan_make(const aim_wfx_4c_density *d, uint32_t flags,
                    pl->lvcorr ? "+LVCORR_TABULATED" : "");
 }
 
+/* The field kernel contracts unmasked instantaneous operators. Private mathematical controls
+ * may have no host metadata. If operator classes are supplied, use the same scope and DCB
+ * state checks as the independent reference. The project checks the actual energy manifest. */
+AIM_INTERNAL int32_t aim_4c_field_operator_supported(const aim_wfx_4c_density *d)
+{
+    if (!d || !aim_4c_native_hamiltonian_operator(d->hamiltonian) ||
+        d->native_two_electron_approximation_present ||
+        (d->native_ss_model[0] && strcmp(d->native_ss_model, "NONE") != 0) ||
+        (d->native_has_ss_model_energy && d->native_ss_model_energy != 0.0)) return 0;
+    if (!d->native_op_has_classes) return !d->native_4c_operator.present;
+    if (d->native_op_classes[0] != 1 || d->native_op_classes[1] != 1 || d->native_op_classes[2] != 1 ||
+        (d->native_op_classes[3] != 0 && d->native_op_classes[3] != 1)) return 0;
+    aim_4c_native_plan scope;
+    aim_4c_native_plan_make(d, AIM_4C_BIE_COULOMB | AIM_4C_BIE_GAUNT | AIM_4C_BIE_BREIT, &scope);
+    return scope.status == 1 && !scope.need_ll && !scope.need_ss && !scope.lvcorr;
+}
+
 /* Half of atom a's pair terms q_a q_b / R_ab of the host small-small model. */
 static double aim_4c_ss_model_half_atom(const aim_wfx_4c_density *d, int32_t a)
 {

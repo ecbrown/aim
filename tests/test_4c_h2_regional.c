@@ -310,6 +310,22 @@ static void check_project(aim_ctx *ctx, const char *wfx, int has_manifest, const
               strcmp(record.regional_K2_status, "open") == 0 && strcmp(record.J0_selector_M1_status, "open") == 0 &&
               record.operator_flag == AIM_4C_BIE_BREIT, "read back named regional DCB record (%d)", rc);
         if (rc == AIM_OK) {
+            int32_t region_count = 0;
+            aim_h5_4c_adaptive_region regions[2];
+            CHECK(aim_h5_read_4c_field_regions(path, 0, NULL, &region_count) == AIM_OK && region_count == 2,
+                  "query the fixed mirror region table through the dynamic accessor");
+            regions[0].basin_row_index = -777;
+            CHECK(aim_h5_read_4c_field_regions(path, 1, regions, &region_count) == AIM_ERR_RANGE &&
+                  region_count == 2 && regions[0].basin_row_index == -777,
+                  "short dynamic region capacity reports the required count without writing");
+            CHECK(aim_h5_read_4c_field_regions(path, 2, regions, &region_count) == AIM_OK &&
+                  region_count == 2 && regions[0].basin_row_index == 0 &&
+                  regions[1].basin_row_index == 1 && regions[0].field.atom_index == 0 &&
+                  regions[1].field.atom_index == 1 &&
+                  (regions[0].metadata_flags & AIM_H5_4C_FIELD_REGION_HAS_BASIN_ROW) != 0 &&
+                  (regions[0].metadata_flags & AIM_H5_4C_FIELD_REGION_HAS_RADIAL_ERROR) == 0 &&
+                  isnan(regions[0].estimator_error[AIM_H5_4C_FIELD_ESTIMATE_RADIAL][AIM_H5_4C_FIELD_N]),
+                  "legacy mirror rows keep unavailable estimator metadata explicit");
             if (ref) check_synthetic_project(path, &record, ref);
             CHECK(close_scaled(record.region[0].E_BIE + record.region[1].E_BIE, record.reference_E_dcb, 8e-8, 0.0) &&
                   close_scaled(record.field_E_dcb, record.native_host_total, 1e-7, 0.0) &&

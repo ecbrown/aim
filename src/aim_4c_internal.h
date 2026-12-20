@@ -247,7 +247,8 @@ enum {
 };
 
 /* Reusable point workspace. `values` and `correction` each store 18 row-major complex n x n
- * transition matrices in the order above. One workspace belongs to one caller/thread. */
+ * transition matrices in the order above. After accumulation the contract reuses correction
+ * as scratch. One workspace belongs to one caller/thread. */
 typedef struct aim_4c_pair_transition_fields {
     const aim_wfx_4c_density *density;
     int32_t n_spinors;
@@ -303,6 +304,38 @@ enum {
     AIM_4C_ALLSPACE_N_VALUES
 };
 
+/* Immutable after initialization. The borrowed density must outlive the plan and all workspaces.
+ * A private determinant control can omit host records. A project must separately validate the
+ * state-bound native manifest, selected operator and independent molecular closure. */
+typedef struct aim_4c_field_plan {
+    const aim_wfx_4c_density *density;
+    aim_density_source source;
+    aim_4c_bie_engine engine;
+    aim_4c_pair_transition_basis basis;
+    aim_kinetic_eval_fn kinetic_eval;
+    aim_int kinetic_scratch;
+} aim_4c_field_plan;
+
+typedef struct aim_4c_field_workspace {
+    const aim_4c_field_plan *plan;
+    aim_4c_pair_transition_fields fields;
+    double *source_scratch;
+    double *kinetic_scratch;
+} aim_4c_field_workspace;
+
+/* Zero-initialize before first use. Share the plan, with a separate workspace for each worker. */
+AIM_INTERNAL int32_t aim_4c_field_operator_supported(const aim_wfx_4c_density *density);
+AIM_INTERNAL int32_t aim_4c_field_plan_init(aim_4c_field_plan *plan, const aim_wfx_4c_density *density);
+AIM_INTERNAL void aim_4c_field_plan_free(aim_4c_field_plan *plan);
+AIM_INTERNAL int32_t aim_4c_field_workspace_init(aim_4c_field_workspace *work, const aim_4c_field_plan *plan);
+AIM_INTERNAL void aim_4c_field_workspace_free(aim_4c_field_workspace *work);
+/* The Vne endpoint is the full signed electronic-source term. The Vne volume uses the declared
+ * charge distribution. nn_out, if requested, is the volume of distinct point-nuclear cross
+ * fields for the host's Z_i Z_j/R_ij kernel. No self fields or point endpoints are added. */
+AIM_INTERNAL int32_t aim_4c_field_point(
+    const aim_4c_field_plan *plan, aim_4c_field_workspace *work, const double xyz[3],
+    double values[AIM_4C_ALLSPACE_N_VALUES], double *nn_out);
+
 typedef struct aim_4c_allspace_field_result {
     double value[AIM_4C_ALLSPACE_N_VALUES];
     double error[AIM_4C_ALLSPACE_N_VALUES];
@@ -316,6 +349,25 @@ typedef struct aim_4c_allspace_field_result {
     double exterior_V_nn, symmetric_V_ne;
     aim_h5_4c_field_region region[2];
 } aim_4c_allspace_field_result;
+
+/* A general adaptive calculation owns the variable-length basin tables. Its
+ * aggregate uses the same molecular channel order as the reference methods. */
+typedef struct aim_4c_regional_field_result {
+    aim_4c_allspace_field_result aggregate;
+    aim_h5_4c_adaptive_region *regions;
+    aim_atom_result *atoms;
+    aim_basin_error *errors;
+    int32_t n_rows;
+    int32_t n_folded_origins;
+    int32_t max_phi_fold;
+} aim_4c_regional_field_result;
+
+AIM_INTERNAL void aim_4c_regional_field_result_free(aim_4c_regional_field_result *result);
+AIM_INTERNAL int32_t aim_wfx_4c_bie_regional_field(
+    aim_ctx *ctx, const aim_wfx_4c_density *density, const aim_cp *cps,
+    const aim_cp_search_report *search, uint32_t operator_flag,
+    double population_tolerance, double energy_tolerance, int64_t max_rays,
+    aim_4c_regional_field_result *result);
 
 AIM_INTERNAL int32_t aim_wfx_4c_bie_allspace_field(
     const aim_wfx_4c_density *density, aim_4c_allspace_field_result *result_out);

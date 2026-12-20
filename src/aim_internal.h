@@ -764,6 +764,8 @@ AIM_INTERNAL void    aim_find_basin_attractors_sel(const aim_wfn *wfn, const uin
  * concurrently, each caller with its own scratch of n_scratch doubles, and must be deterministic. The attractors are
  * a list of its own, of any length: the maxima of the density, nuclear or not. An ascent that reaches none of them
  * is assigned to the nearest. */
+struct aim_basin_channel_field;
+
 typedef struct aim_basin_field {
     const void    *user;
     aim_int      n_scratch;
@@ -799,12 +801,37 @@ typedef struct aim_basin_field {
     int32_t        line_npanel;      /* 0 uses default 64 */
     int32_t        ascent_max_steps; /* 0 uses default 6000 (Tsit5 explicit step budget) */
     int32_t        stiff_max_steps;  /* 0 uses default 3000 (Rodas5P stiff-step budget) */
+    const struct aim_basin_channel_field *channels; /* optional strict vector-valued regional field sampling */
 } aim_basin_field;
+
+#define AIM_BASIN_MAX_CHANNELS 15
+
+/* Optional vector-valued field integral layered on the ray basin cubature. `shared` is immutable for the duration of
+ * the cubature call. Each ray worker creates one private workspace and reuses it for all point evaluations assigned to
+ * that worker. The callback returns pointwise channels and electron density separately; it must return finite values in
+ * the units used by `aim_basin_field`. Ownership always uses the independent exact log_density callback. A caller may
+ * request finite axial azimuth folding only with a certified stabilizer, an orthonormal adapted ray frame, and channels
+ * already averaged over that stabilizer. */
+typedef struct aim_basin_channel_field {
+    const void *shared;
+    int32_t n_channels;
+    int32_t (*workspace_create)(const void *shared, void **workspace_out);
+    void (*workspace_destroy)(const void *shared, void *workspace);
+    int32_t (*sample)(const void *shared, void *workspace, const double x[3],
+                      double channel_values[AIM_BASIN_MAX_CHANNELS], double *rho_out);
+    int32_t phi_fold; /* 0 or 1: full sphere; >1: caller-certified finite axial sectors */
+    int32_t symmetry_certified; /* field, basin target, and ray origin share this exact stabilizer */
+    int32_t channels_invariant; /* sample returns each channel already averaged over the stabilizer */
+    double ray_frame[9]; /* orthonormal rows: e1, e2, e3; e3 is the certified axis, phi=0 is e1 */
+    double dipole_projector[9]; /* group-average projector applied to the density-derived dipole */
+} aim_basin_channel_field;
 
 typedef struct aim_ray_tol {
     double N; /* electrons per basin */
     double L; /* hartree, for int (K - G) */
     double E; /* hartree, for G + V_BIE */
+    int32_t n_channels;
+    double channel_abs[AIM_BASIN_MAX_CHANNELS]; /* independent absolute tolerances */
 } aim_ray_tol;
 
 typedef struct aim_ray_accum {
@@ -817,8 +844,18 @@ typedef struct aim_ray_accum {
     double err_N;      /* radial error estimates: sum of |Kronrod - Gauss| over accepted panels */
     double err_L;
     double err_V;
+    double angular_error_N; /* angular absolute embedded-rule estimate, separate from err_N */
     int64_t n_points;
     int32_t n_unconverged;
+    int32_t n_channels;
+    double channel[AIM_BASIN_MAX_CHANNELS];
+    double err_channel[AIM_BASIN_MAX_CHANNELS]; /* radial absolute embedded-rule estimates */
+    double angular_error_channel[AIM_BASIN_MAX_CHANNELS]; /* angular absolute estimates, separate from err_channel */
+    int64_t n_unresolved_nodes;
+    int64_t n_unresolved_rays; /* current line mesh ray/meridian ownership failures */
+    int64_t n_coordinate_limit_nodes;
+    int64_t n_unlisted_max_nodes; /* verified missing maxima, persistent hard topology failures */
+    int64_t n_coordinate_limit_events; /* coordinate-domain failures, including compactified tail splits */
 } aim_ray_accum; /* sums over rays */
 
 typedef struct aim_crossing {
@@ -868,8 +905,10 @@ AIM_INTERNAL int32_t aim_basin_owner(const aim_basin_field *fd, const double pt[
  * ball that cannot be verified. A sampled test, not a proof. Returns the number of balls and entries that still fail at
  * 1e-5 bohr, or a negative status. */
 AIM_INTERNAL int32_t aim_basin_fit_capture(const aim_basin_field *fd, double *cap);
-/* The same field measured in another unit of length (bohr): densities times unit^3, so that N, int G, int K and the
- * BIE energy are the same numbers, and dipoles and volumes come back as unit and unit^3 times those of the view.
+/* The same field measured in another unit of length (bohr): points map back to bohr before callback evaluation, and
+ * density plus vector point channels scale by unit^3 so their integrals keep physical values. Scalar N, int G, int K
+ * and BIE energy keep their values; dipoles and volumes come back as unit and unit^3 times those in the view. The
+ * coordinate guard remains 1e6 bohr. Vector workspace lifecycle callbacks delegate to the source field.
  * Returns NULL when out of memory; free with aim_basin_view_destroy. */
 typedef struct aim_basin_view aim_basin_view;
 AIM_INTERNAL aim_basin_view *aim_basin_view_create(const aim_basin_field *fd, double unit);
@@ -2091,6 +2130,19 @@ AIM_INTERNAL int32_t aim_wfx_4c_eval_amplitudes(
     double *psi_re_out,
     double *psi_im_out,
     double *chi_buf);
+/* Strict-owner J0 log jet. scratch has 80 * max(n_active_spinors, 1) doubles. Primitive Gaussian
+ * amplitudes are accumulated with one pointwise common logarithmic scale and without radius, row or
+ * chunk cutoffs; the returned gradient and Hessian are those of ln(J0), not scaled-density derivatives.
+ * AIM_ERR_RANGE covers nonfinite arithmetic and points where the represented J0 is nonpositive or unresolved;
+ * caller outputs are unchanged on failure. */
+AIM_INTERNAL int32_t aim_wfx_4c_log_density_jet(
+    const aim_wfx_4c_density *density,
+    const double xyz_bohr[3],
+    int32_t deriv_order,
+    double *scratch,
+    double *ln_rho_out,
+    double grad_ln_rho_out[3],
+    double hess_ln_rho_out[9]);
 
 #ifdef AIM_HAVE_HDF5
 AIM_INTERNAL uint32_t aim_wfx_4c_operator(const char *hamiltonian);

@@ -449,6 +449,10 @@ AIM_API aim_wfx_4c_density *aim_wfx_4c_density_load_state_identity(
  * then state 1 CI_UNRELAXED, then the first block or explicit DHF occupations. */
 AIM_API aim_wfx_4c_density *aim_wfx_4c_density_load_project_state(const char *path, int32_t *status_out);
 AIM_API void aim_wfx_4c_density_destroy(aim_wfx_4c_density *density);
+/* Borrow the charges of the real nuclear centres, in the same order as
+ * aim_wfx_4c_density_as_source(). The array is valid for the handle lifetime. */
+AIM_API int32_t aim_wfx_4c_density_get_real_nuclear_charges(
+    const aim_wfx_4c_density *density, int32_t *n_centers_out, const double **charges_out);
 /* The omitted repulsion among external point charges of a four-component density: as
  * aim_wfn_external_charge_self_energy (the roles are those of aim_wfn_center_role). */
 AIM_API int32_t aim_wfx_4c_density_external_charge_self_energy(

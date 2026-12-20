@@ -923,7 +923,7 @@ static int32_t aim_basin_integrate(aim_ctx *ctx, const aim_wfn *wfn, aim_basin_f
         status = dir3 ? aim_basin_ray(&in_unit, tol, dir3, tot)
                       : aim_basin_cubature(ctx, &in_unit, tol, max_rays, tot, rep);
     }
-    if (status == AIM_OK && unit < 1.0) {
+    if (status == AIM_OK && unit < 1.0 && !fd->channels) {
         for (int q = 0; q < 3; ++q) tot->dip[q] *= unit;
         tot->vol *= unit * unit * unit;
     }
@@ -981,7 +981,7 @@ static int32_t aim_integrate_atom_tol(
         fd.mirror_normals = NULL;
         fd.mirror_point = NULL;
     }
-    aim_ray_tol tol = {tol_N, tol_L, tol_E};
+    aim_ray_tol tol = {.N = tol_N, .L = tol_L, .E = tol_E};
     aim_ray_accum tot;
     int32_t bad_balls = 0;
     if (status == AIM_OK) {
@@ -1196,7 +1196,7 @@ static int32_t aim_integrate_prepared_attractor_ext(
         : (tol_N < AIM_BASIN_TOL_L ? tol_N : AIM_BASIN_TOL_L);
     const double use_tol_e = aim_ctx_param_is_set_key(ctx, "basin.energy_tol")
         ? aim_ctx_param_f64_or(ctx, "basin.energy_tol", tol_E) : tol_E;
-    aim_ray_tol tol = {tol_N, tol_l, use_tol_e};
+    aim_ray_tol tol = {.N = tol_N, .L = tol_l, .E = use_tol_e};
     aim_ray_accum tot;
     int32_t status = aim_basin_integrate(ctx, wfn, &fd, nucleus >= 0 ? &wfn->atom_xyz[3 * nucleus] : NULL,
                                          nucleus >= 0 ? wfn->atomic_Z[nucleus] : 0.0, &tol,
@@ -1761,7 +1761,7 @@ int32_t aim_ray_basin_integrals(
     if (!att || !u) { free(att); free(u); return AIM_ERR_NOMEM; }
     aim_basin_field fd;
     int32_t rc = aim_wfn_basin_field(wfn, atom, compute_bie, att, u, &fd);
-    aim_ray_tol tol = {tol_N, tol_N < AIM_BASIN_TOL_L ? tol_N : AIM_BASIN_TOL_L, tol_E};
+    aim_ray_tol tol = {.N = tol_N, .L = tol_N < AIM_BASIN_TOL_L ? tol_N : AIM_BASIN_TOL_L, .E = tol_E};
     aim_ray_accum a;
     memset(&a, 0, sizeof(a));
     if (rc == AIM_OK) {
@@ -1837,7 +1837,7 @@ int32_t aim_ray_basin_source(
     int32_t rc = AIM_OK;
     int32_t bad_balls = aim_basin_fit(NULL, &fd, cap);
     if (bad_balls < 0) rc = bad_balls;
-    aim_ray_tol tol = {tol_N, tol_N < AIM_BASIN_TOL_L ? tol_N : AIM_BASIN_TOL_L, 1.0};
+    aim_ray_tol tol = {.N = tol_N, .L = tol_N < AIM_BASIN_TOL_L ? tol_N : AIM_BASIN_TOL_L, .E = 1.0};
     aim_ray_accum a;
     memset(&a, 0, sizeof(a));
     if (rc == AIM_OK) rc = aim_basin_integrate(ctx, NULL, &fd, NULL, 0.0, &tol, 0, dir3, &a, NULL);

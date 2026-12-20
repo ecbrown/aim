@@ -3,13 +3,14 @@
 #endif
 
 /*
- * test_4c_allspace_reference.c — One-center, all-space 4c field-energy reference
+ * test_4c_allspace_reference.c — Pointwise and one-center all-space 4c field references
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 
 #include "aim_4c_internal.h"
+#include "aim_test_4c_fixture.h"
 #include "aim_test_4c_field_cli.h"
 #include "aim_test_4c_he_2e_fixture.h"
 #include "aim_test_spinor.h"
@@ -58,6 +59,132 @@ static int close_scaled(double got, double want, double abs_tol, double rel_tol)
         }                                                                       \
     } while (0)
 
+/* For the balanced one-electron control f = (2a/pi)^(3/4) exp(-a r^2),
+ * S = i (a/c) sigma.r f. The derivative part is 3a f^2 and the rest
+ * subtraction is -2a^2 r^2 f^2. The signed density changes sign. */
+static void check_signed_point(const aim_wfx_4c_density *one, double a)
+{
+    aim_4c_field_plan plan = {0};
+    aim_4c_field_workspace work = {0};
+    int32_t rc = aim_4c_field_plan_init(&plan, one);
+    if (rc == AIM_OK) rc = aim_4c_field_workspace_init(&work, &plan);
+    const double xyz[3] = {1.0, 1.0, 1.0};
+    double point[REF_COUNT], nn = NAN;
+    if (rc == AIM_OK) rc = aim_4c_field_point(&plan, &work, xyz, point, &nn);
+    CHECK(rc == AIM_OK, "one-electron signed point (%d)", rc);
+    if (rc == AIM_OK) {
+        const double f2 = pow(2.0 * a / AIM_PI, 1.5) * exp(-6.0 * a);
+        const double k = a / one->c_light;
+        CHECK(close_scaled(point[REF_N], f2 * (1.0 + 3.0 * k * k), 1e-14, 1e-12),
+              "density includes the small component");
+        CHECK(point[REF_T] < 0.0 && close_scaled(point[REF_T], (3.0 * a - 6.0 * a * a) * f2, 1e-14, 1e-12),
+              "signed rest-subtracted kinetic point is negative");
+        CHECK(nn == 0.0, "single nucleus has no cross field");
+        for (int kch = REF_C_ENDPOINT; kch < REF_COUNT; ++kch)
+            CHECK(point[kch] == 0.0, "single electron has zero pair channel %d", kch);
+    }
+    aim_4c_field_workspace_free(&work);
+    aim_4c_field_plan_free(&plan);
+}
+
+static void check_three_center_point(const char *path)
+{
+    if (aim_test_write_4c_c2v(path, 0) != 0) {
+        CHECK(0, "write the three-center Kramers determinant");
+        return;
+    }
+    int32_t rc = AIM_OK;
+    aim_wfx_4c_density *loaded = aim_wfx_4c_density_load_state(path, 1, "CI_UNRELAXED", &rc);
+    (void)remove(path);
+    CHECK(loaded && rc == AIM_OK, "load the three-center Kramers determinant (%d)", rc);
+    if (!loaded) return;
+
+    /* Deliberately broad test nuclei make the two kernels distinguishable at ordinary
+     * radii. The synthetic determinant has D = I in the occupied Kramers pair. */
+    aim_wfx_4c_density d = *loaded;
+    double zeta[3] = {0.2, 0.7, 0.0};
+    d.nuclear_zeta = zeta;
+    aim_4c_field_plan plan = {0};
+    aim_4c_field_workspace first = {0}, second = {0};
+    aim_4c_pair_mode_basis basis = {0};
+    const double x[3] = {0.25, 0.1, 0.4}, far_point[3] = {0.0, 0.0, 40.0};
+    double p[REF_COUNT], q[REF_COUNT], nn = NAN, nn2 = NAN;
+    aim_4c_pair_field_mode modes[4];
+    aim_4c_pair_field_result pair;
+    rc = aim_4c_field_plan_init(&plan, &d);
+    if (rc == AIM_OK) rc = aim_4c_field_workspace_init(&first, &plan);
+    if (rc == AIM_OK) rc = aim_4c_field_workspace_init(&second, &plan);
+    if (rc == AIM_OK) rc = aim_4c_field_point(&plan, &first, x, p, &nn);
+    if (rc == AIM_OK) rc = aim_4c_pair_mode_basis_build(&d, &basis);
+    if (rc == AIM_OK) rc = aim_4c_pair_mode_fields_at(&d, &basis, x, 4, modes);
+    if (rc == AIM_OK) rc = aim_4c_pair_field_contract(4, basis.ordered_pair_weights, modes, &pair);
+    CHECK(rc == AIM_OK, "three-center field and signed reference modes (%d)", rc);
+    if (rc == AIM_OK) {
+        double f[3][3], phi = 0.0, cross = 0.0, repulsion = 0.0;
+        for (int i = 0; i < 3; ++i) {
+            const double *y = d.atom_xyz + 3 * i;
+            const double r = hypot(hypot(x[0] - y[0], x[1] - y[1]), x[2] - y[2]);
+            const double t = sqrt(zeta[i]) * r;
+            const double m = zeta[i] > 0.0 ? erf(t) - 2.0 * t * exp(-t * t) / sqrt(AIM_PI) : 1.0;
+            phi += d.atomic_Z[i] * (zeta[i] > 0.0 ? erf(t) : 1.0) / r;
+            for (int k = 0; k < 3; ++k) {
+                f[i][k] = d.atomic_Z[i] * (x[k] - y[k]) / (r * r * r);
+                cross += m * f[i][k] * (modes[0].electric_field[k] + modes[1].electric_field[k]);
+            }
+        }
+        for (int k = 0; k < 3; ++k)
+            repulsion += f[0][k] * f[1][k] + f[0][k] * f[2][k] + f[1][k] * f[2][k];
+        const double rho = -(modes[0].charge_source + modes[1].charge_source);
+        CHECK(close_scaled(p[REF_N], rho, 2e-12, 2e-12) &&
+              close_scaled(p[REF_VNE_ENDPOINT], -rho * phi, 2e-12, 2e-12) &&
+              close_scaled(p[REF_VNE_FIELD], cross / (4.0 * AIM_PI), 2e-12, 2e-12),
+              "Gaussian and point attraction uses the declared source distribution");
+        CHECK(close_scaled(nn, repulsion / (4.0 * AIM_PI), 2e-13, 2e-13),
+              "point NN volume includes all three distinct pairs, including the H-H cross term");
+        const double expected[] = {pair.coulomb.endpoint, pair.coulomb.volume, pair.gaunt.endpoint,
+            pair.gaunt.volume, pair.retardation.endpoint, pair.retardation.volume, pair.breit.endpoint,
+            pair.breit.volume};
+        for (int k = REF_C_ENDPOINT; k < REF_COUNT; ++k)
+            CHECK(close_scaled(p[k], expected[k - REF_C_ENDPOINT], 2e-13, 2e-12),
+                  "direct three-center point channel %d vs signed dense modes", k);
+        CHECK(first.fields.values != second.fields.values && first.fields.correction != second.fields.correction &&
+              first.source_scratch != second.source_scratch && first.kinetic_scratch != second.kinetic_scratch,
+              "two field workers have disjoint scratch");
+        rc = aim_4c_field_point(&plan, &second, far_point, q, &nn2);
+        CHECK(rc == AIM_OK && q[REF_N] == 0.0 && q[REF_VNE_FIELD] < 0.0 && q[REF_C_VOLUME] > 0.0 && nn2 > 0.0,
+              "nonzero exterior fields survive screened local density (%d)", rc);
+        rc = aim_4c_field_point(&plan, &second, x, q, &nn2);
+        CHECK(rc == AIM_OK && nn == nn2 && memcmp(p, q, sizeof(p)) == 0, "reused worker reproduces all channels");
+        rc = aim_4c_field_point(&plan, &second, d.atom_xyz + 6, q, &nn2);
+        CHECK(rc == AIM_ERR_RANGE && nn == nn2 && memcmp(p, q, sizeof(p)) == 0,
+              "a nuclear puncture refuses evaluation and preserves the outputs");
+    }
+    aim_4c_pair_mode_basis_free(&basis);
+    aim_4c_field_workspace_free(&second);
+    aim_4c_field_workspace_free(&first);
+    aim_4c_field_plan_free(&plan);
+    d.em_efield[0] = 1e-3;
+    CHECK(aim_4c_field_plan_init(&plan, &d) == AIM_ERR_UNSUPPORTED, "applied electric field refused");
+    aim_4c_field_plan_free(&plan);
+    d = *loaded;
+    d.has_active_2rdm = 1;
+    CHECK(aim_4c_field_plan_init(&plan, &d) == AIM_ERR_UNSUPPORTED, "active cumulant outside the field plan");
+    aim_4c_field_plan_free(&plan);
+    d = *loaded;
+    uint8_t roles[3] = {AIM_CENTER_NUCLEUS, AIM_CENTER_NUCLEUS, AIM_CENTER_EXTERNAL_CHARGE};
+    d.center_role = roles;
+    CHECK(aim_4c_field_plan_init(&plan, &d) == AIM_ERR_UNSUPPORTED, "external charge refused");
+    aim_4c_field_plan_free(&plan);
+    d = *loaded;
+    d.native_op_has_classes = 1;
+    d.native_op_classes[0] = d.native_op_classes[1] = 1;
+    d.native_op_classes[2] = d.native_op_classes[3] = 0;
+    memcpy(d.native_ss_model, "NONE", sizeof("NONE"));
+    CHECK(aim_4c_field_plan_init(&plan, &d) == AIM_ERR_UNSUPPORTED, "missing SS operator class refused");
+    aim_4c_field_plan_free(&plan);
+    aim_wfx_4c_density_destroy(loaded);
+}
+
 static int verify_single_basin(aim_ctx *ctx, const aim_wfx_4c_density *density)
 {
     aim_density_source source;
@@ -74,6 +201,110 @@ static int verify_single_basin(aim_ctx *ctx, const aim_wfx_4c_density *density)
     CHECK(one, "stationary J0 has one isolated attractor and (n,b,r,c)=(1,0,0,0), rc=%d counts=%d,%d,%d,%d",
           rc, report.counts_nbrc[0], report.counts_nbrc[1], report.counts_nbrc[2], report.counts_nbrc[3]);
     return one;
+}
+
+static void check_log_density_jet(const aim_wfx_4c_density *density)
+{
+    if (!density || density->n_active_spinors <= 0) return;
+    const size_t scratch_count = (size_t)density->n_active_spinors * 80u;
+    double *scratch = (double *)malloc(scratch_count * sizeof(double));
+    CHECK(scratch != NULL, "allocate strict 4c log-density jet workspace");
+    if (!scratch) return;
+
+    const double near_xyz[3] = {0.37, -0.21, 0.44};
+    double rho = NAN, grad[3] = {NAN, NAN, NAN}, hess[9] = {NAN};
+    int32_t rc = aim_wfx_4c_density_eval_point(density, near_xyz, 2, &rho, grad, hess);
+    CHECK(rc == AIM_OK && rho > 0.0, "ordinary near-field 4c density evaluates for log-jet parity (%d)", rc);
+    if (rc == AIM_OK && rho > 0.0) {
+        double ln_rho = NAN, grad_ln[3] = {NAN, NAN, NAN}, hess_ln[9] = {NAN};
+        rc = aim_wfx_4c_log_density_jet(density, near_xyz, 2, scratch, &ln_rho, grad_ln, hess_ln);
+        CHECK(rc == AIM_OK, "strict 4c log-density jet evaluates near the basis centre (%d)", rc);
+        if (rc == AIM_OK) {
+            CHECK(close_scaled(ln_rho, log(rho), 2e-13, 0.0),
+                  "near-field log-density matches the ordinary density evaluation");
+            for (int32_t i = 0; i < 3; ++i) {
+                const double expected = grad[i] / rho;
+                CHECK(close_scaled(grad_ln[i], expected, 2e-12, 0.0),
+                      "near-field log-gradient component %d matches ordinary jets", (int)i);
+                for (int32_t j = 0; j < 3; ++j) {
+                    const double expected_h = hess[3 * i + j] / rho -
+                                              (grad[i] / rho) * (grad[j] / rho);
+                    CHECK(close_scaled(hess_ln[3 * i + j], expected_h, 3e-11, 0.0),
+                          "near-field log-Hessian component %d,%d matches ordinary jets", (int)i, (int)j);
+                }
+            }
+        }
+    }
+
+    const double alpha = 0.73;
+    const double radius = 40.0;
+    const double tail_xyz[3] = {radius, 0.0, 0.0};
+    double raw_tail = NAN, raw_grad[3] = {NAN, NAN, NAN}, raw_hess[9] = {NAN};
+    rc = aim_wfx_4c_density_eval_point(density, tail_xyz, 2, &raw_tail, raw_grad, raw_hess);
+    CHECK(rc == AIM_OK && raw_tail == 0.0,
+          "ordinary screened 4c density retains its established zero result in the remote tail (%d, %.3e)",
+          rc, raw_tail);
+    double tail_ln = NAN, tail_grad[3] = {NAN, NAN, NAN}, tail_hess[9] = {NAN};
+    rc = aim_wfx_4c_log_density_jet(density, tail_xyz, 2, scratch, &tail_ln, tail_grad, tail_hess);
+    CHECK(rc == AIM_OK, "unscreened scaled log-jet evaluates the remote Gaussian tail (%d)", rc);
+    if (rc == AIM_OK) {
+        const double b = (alpha / AIM_C_AU) * (alpha / AIM_C_AU);
+        const double r2 = radius * radius;
+        const double denom = 1.0 + b * r2;
+        const double expected_ln = 1.5 * log(2.0 * alpha / AIM_PI) - 2.0 * alpha * r2 + log(denom);
+        const double expected_grad[3] = {
+            -4.0 * alpha * radius + 2.0 * b * radius / denom, 0.0, 0.0};
+        double expected_hess[9] = {0.0};
+        for (int32_t i = 0; i < 3; ++i) {
+            expected_hess[3 * i + i] = -4.0 * alpha + 2.0 * b / denom;
+            for (int32_t j = 0; j < 3; ++j)
+                expected_hess[3 * i + j] -=
+                    4.0 * b * b * tail_xyz[i] * tail_xyz[j] / (denom * denom);
+        }
+        CHECK(close_scaled(tail_ln, expected_ln, 2e-11, 0.0),
+              "remote log-density matches the independent Gaussian-polynomial formula");
+        for (int32_t i = 0; i < 3; ++i) {
+            CHECK(close_scaled(tail_grad[i], expected_grad[i], 2e-11, 0.0),
+                  "remote log-gradient component %d matches the independent formula", (int)i);
+            for (int32_t j = 0; j < 3; ++j)
+                CHECK(close_scaled(tail_hess[3 * i + j], expected_hess[3 * i + j], 3e-11, 0.0),
+                      "remote log-Hessian component %d,%d matches the independent formula", (int)i, (int)j);
+        }
+    }
+
+    /* Turning the occupied large s primitive into p_x makes every occupied component vanish at the origin. */
+    int32_t node_primitive = -1;
+    for (int32_t mu = 0; mu < density->n_prim_l; ++mu) {
+        if (density->terms[mu].exp_xyz[0] == 0 && density->terms[mu].exp_xyz[1] == 0 &&
+            density->terms[mu].exp_xyz[2] == 0 && density->prim_cmax[mu] > 0.0) {
+            node_primitive = mu;
+            break;
+        }
+    }
+    CHECK(node_primitive >= 0, "one-electron fixture exposes a nonzero large-component s primitive");
+    if (node_primitive >= 0) {
+        const int32_t saved_lx = density->terms[node_primitive].exp_xyz[0];
+        density->terms[node_primitive].exp_xyz[0] = 1;
+        const double node_xyz[3] = {0.0, 0.0, 0.0};
+        double node_ln = 31.0, node_grad[3] = {32.0, 33.0, 34.0}, node_hess[9];
+        for (int32_t i = 0; i < 9; ++i) node_hess[i] = 35.0 + i;
+        rc = aim_wfx_4c_log_density_jet(
+            density, node_xyz, 2, scratch, &node_ln, node_grad, node_hess);
+        density->terms[node_primitive].exp_xyz[0] = saved_lx;
+        CHECK(rc == AIM_ERR_RANGE && node_ln == 31.0 && node_grad[0] == 32.0 && node_grad[2] == 34.0 &&
+                  node_hess[0] == 35.0 && node_hess[8] == 43.0,
+              "an exact synthetic J0 node is refused without modifying outputs (%d)", rc);
+    }
+
+    const double bad_xyz[3] = {NAN, 0.0, 0.0};
+    double unchanged_ln = 17.0, unchanged_grad[3] = {18.0, 19.0, 20.0}, unchanged_hess[9];
+    for (int32_t i = 0; i < 9; ++i) unchanged_hess[i] = 21.0 + i;
+    rc = aim_wfx_4c_log_density_jet(
+        density, bad_xyz, 2, scratch, &unchanged_ln, unchanged_grad, unchanged_hess);
+    CHECK(rc == AIM_ERR_RANGE && unchanged_ln == 17.0 && unchanged_grad[0] == 18.0 &&
+              unchanged_grad[2] == 20.0 && unchanged_hess[0] == 21.0 && unchanged_hess[8] == 29.0,
+          "nonfinite input is refused without modifying caller outputs (%d)", rc);
+    free(scratch);
 }
 
 static int compare_integrals(aim_ctx *ctx, const aim_wfx_4c_density *density, const char *label,
@@ -271,6 +502,18 @@ static int project_field_route(aim_ctx *ctx, const char *source_wfx, double expe
               "field record exposes the bound operator, source state and actual J0 selector marks (%d)",
               field_record_rc);
         if (field_record_rc == AIM_OK) {
+            int32_t field_regions = 0;
+            aim_h5_4c_adaptive_region field_region;
+            CHECK(aim_h5_read_4c_field_regions(field_h5, 0, NULL, &field_regions) == AIM_OK &&
+                      field_regions == 1,
+                  "query a legacy one-centre field row through the dynamic accessor");
+            CHECK(aim_h5_read_4c_field_regions(field_h5, 1, &field_region, &field_regions) == AIM_OK &&
+                      field_regions == 1 && field_region.basin_row_index == 0 &&
+                      field_region.field.atom_index == 0 && field_region.active_region == 1 &&
+                      (field_region.metadata_flags & AIM_H5_4C_FIELD_REGION_HAS_DIPOLE_ORIGIN) != 0 &&
+                      (field_region.metadata_flags & AIM_H5_4C_FIELD_REGION_HAS_ANGULAR_ERROR) == 0 &&
+                      isnan(field_region.estimator_error[AIM_H5_4C_FIELD_ESTIMATE_ANGULAR][AIM_H5_4C_FIELD_N]),
+                  "legacy one-centre rows expose translated dipole origin and unavailable estimator metadata");
             CHECK(close_scaled(field_record.value[AIM_H5_4C_FIELD_N], field_record.reference_N, 2e-8, 0.0) &&
                       close_scaled(field_record.value[AIM_H5_4C_FIELD_T_DIRAC_SIGNED],
                                    field_record.reference_T_dirac, 2e-8, 2e-10) &&
@@ -473,10 +716,13 @@ int main(void)
     CHECK(ctx != NULL, "create a serial context");
     if (!ctx) return 1;
 
+    check_three_center_point(AIM_BINARY_DIR "/test_4c_field_c2v.wfx");
     (void)snprintf(path, sizeof(path), "%s/test_4c_allspace_one.wfx", AIM_BINARY_DIR);
     CHECK(aim_test_write_hydrogenic_spinor(path, 0.73, 1, 0.0), "write the existing one-electron spinor generator fixture");
     aim_wfx_4c_density *one = load_synthetic_state(path, 0);
     if (one) {
+        check_log_density_jet(one);
+        check_signed_point(one, 0.73);
         (void)compare_integrals(ctx, one, "synthetic_1e_point_nucleus", 0);
         aim_wfx_4c_density_destroy(one);
     }

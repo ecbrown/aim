@@ -266,6 +266,50 @@ typedef struct aim_h5_4c_field_region {
     double V_BIE, E_BIE;
     double dipole[3], dipole_error[3];
 } aim_h5_4c_field_region;
+enum aim_h5_4c_field_estimator {
+    AIM_H5_4C_FIELD_ESTIMATE_RADIAL = 0,
+    AIM_H5_4C_FIELD_ESTIMATE_ANGULAR,
+    AIM_H5_4C_FIELD_ESTIMATE_TRAJECTORY,
+    AIM_H5_4C_FIELD_ESTIMATE_OUTER,
+    AIM_H5_4C_FIELD_ESTIMATE_COUNT
+};
+enum aim_h5_4c_field_region_metadata {
+    AIM_H5_4C_FIELD_REGION_HAS_BASIN_ROW = 1u << 0,
+    AIM_H5_4C_FIELD_REGION_HAS_DIPOLE_ORIGIN = 1u << 1,
+    AIM_H5_4C_FIELD_REGION_HAS_SYMMETRY_MAP = 1u << 2,
+    AIM_H5_4C_FIELD_REGION_HAS_RADIAL_ERROR = 1u << 3,
+    AIM_H5_4C_FIELD_REGION_HAS_ANGULAR_ERROR = 1u << 4,
+    AIM_H5_4C_FIELD_REGION_HAS_TRAJECTORY_ERROR = 1u << 5,
+    AIM_H5_4C_FIELD_REGION_HAS_OUTER_ERROR = 1u << 6,
+    AIM_H5_4C_FIELD_REGION_HAS_CONVERGENCE = 1u << 7
+};
+enum aim_h5_4c_field_region_convergence {
+    AIM_H5_4C_FIELD_REGION_UNAVAILABLE = 0,
+    AIM_H5_4C_FIELD_REGION_CONVERGED,
+    AIM_H5_4C_FIELD_REGION_UNCONVERGED,
+    AIM_H5_4C_FIELD_REGION_INACTIVE,
+    AIM_H5_4C_FIELD_REGION_FAILED
+};
+/* The fixed-region v0.0.4 reader can synthesize the embedded `field` row and
+ * basin-row/origin fields for older one- and two-region records. Fields whose
+ * metadata was not stored there are marked absent and filled with NaN or -1.
+ * General adaptive records store one detail per basin-table row. The four
+ * estimator arrays are raw numerical estimates; they are not certified bounds.
+ * For a converged adaptive region, n_unconverged counts local radial panels
+ * that reached their local depth budget while the summed estimates met the
+ * region tolerance. Unresolved accepted ownership forbids convergence. */
+typedef struct aim_h5_4c_adaptive_region {
+    aim_h5_4c_field_region field;
+    int32_t basin_row_index, host_basin, active_region;
+    int32_t representative_region_index, symmetry_operation_index;
+    int32_t convergence_status, n_unconverged, radial_order, angular_points;
+    int64_t n_points;
+    uint32_t metadata_flags;
+    double dipole_origin[3], symmetry_R[9];
+    double estimator_error[AIM_H5_4C_FIELD_ESTIMATE_COUNT][AIM_H5_4C_FIELD_VALUE_COUNT];
+    double estimator_V_nn_error[AIM_H5_4C_FIELD_ESTIMATE_COUNT];
+    double estimator_dipole_error[AIM_H5_4C_FIELD_ESTIMATE_COUNT][3];
+} aim_h5_4c_adaptive_region;
 typedef struct aim_h5_4c_field_record {
     uint32_t operator_flag;
     char operator_name[32];
@@ -295,8 +339,8 @@ typedef struct aim_h5_4c_field_record {
     double error[AIM_H5_4C_FIELD_VALUE_COUNT];
     /* Term order: one-electron, nuclear repulsion, two-electron, small-small model. No-manifest records are NaN. */
     double native_host_terms[4], native_aim_terms[4], native_host_minus_aim[4];
-    /* One region uses the molecular reference dipole translated to the nucleus (dipole_integrated=0).
-     * For two regions the first is integrated and the second is its certified reflection.
+    /* The legacy one-region method uses the molecular reference dipole translated to the nucleus (dipole_integrated=0).
+     * For two legacy regions the first is integrated and the second is its reflection.
      * The plane residuals are sampled diagnostics, not global bounds.
      * The plane, exterior, reciprocal-endpoint and manifest-total fields
      * are NaN when reading the original single-centre method. */
@@ -305,9 +349,21 @@ typedef struct aim_h5_4c_field_record {
     double plane_max_abs_grad, plane_max_abs_flux, orbital_tolerance;
     double representative_V_nn_beyond_8_bohr, representative_V_ne_symmetric_endpoint;
     double native_host_total;
+    /* The inline pair is a complete region payload only when n_regions <= 2.
+     * For a general adaptive record, n_regions is authoritative, this legacy
+     * pair is NaN, and aim_h5_read_4c_field_regions returns the full table. */
     aim_h5_4c_field_region region[2];
 } aim_h5_4c_field_record;
 AIM_API int32_t aim_h5_read_4c_field_record(const char *h5_path, aim_h5_4c_field_record *out);
+/* Pass regions_out == NULL and capacity == 0 to query n_regions_out. If the
+ * supplied capacity is short, return AIM_ERR_RANGE and report the required
+ * count without writing the output array. One- and two-region legacy records
+ * are exposed with unavailable modern estimator/symmetry metadata. Returns
+ * AIM_ERR_UNSUPPORTED when the named field subgroup is absent and AIM_ERR_PARSE
+ * when its schema or basin-row mapping is incomplete or inconsistent. */
+AIM_API int32_t aim_h5_read_4c_field_regions(
+    const char *h5_path, int32_t capacity, aim_h5_4c_adaptive_region *regions_out,
+    int32_t *n_regions_out);
 /* Native host operator record of a 4c BIE project (/aim/bie/4c_native_*, 4c_*_E_native). status 1:
  * AIM evaluated the operator the host SCF used; 0: the host gave no operator description; -1: its
  * model cannot be reproduced (reason names the cause). term_* follow aim_4c_bie_report.native_term_*.

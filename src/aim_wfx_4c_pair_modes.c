@@ -123,8 +123,8 @@ static void aim_4c_pair_bilinear_kahan_add(
 /* Contract transition matrices directly with the state pair density. Unlike the small reference
  * mode matrix, this uses O(n^2) workspace: D's determinant term is a pair of traces plus two
  * matrix contractions for exchange, and the active cumulant is streamed from the engine's list. */
-AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_density_bilinear(
-    const aim_4c_bie_engine *eng,
+static int32_t aim_4c_pair_density_bilinear_work(
+    const aim_4c_bie_engine *eng, aim_4c_pair_complex *scratch,
     const aim_4c_pair_complex *left,
     const aim_4c_pair_complex *right,
     aim_4c_pair_complex *out)
@@ -187,7 +187,8 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_density_bilinear(
         return AIM_OK;
     }
 
-    aim_4c_pair_complex *left_density = (aim_4c_pair_complex *)malloc(n2 * sizeof(*left_density));
+    aim_4c_pair_complex *left_density = scratch ? scratch :
+        (aim_4c_pair_complex *)malloc(n2 * sizeof(*left_density));
     if (!left_density) return AIM_ERR_NOMEM;
 
     aim_4c_pair_complex sum_left = {0.0, 0.0}, corr_left = {0.0, 0.0};
@@ -236,7 +237,7 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_density_bilinear(
         if ((size_t)knz->u >= (size_t)d->n_k2_act || (size_t)knz->v >= (size_t)d->n_k2_act ||
             (size_t)knz->x >= (size_t)d->n_k2_act || (size_t)knz->y >= (size_t)d->n_k2_act ||
             !isfinite(knz->lr) || !isfinite(knz->li)) {
-            free(left_density);
+            if (!scratch) free(left_density);
             return AIM_ERR_PARSE;
         }
         const size_t p = (size_t)d->k2_act_spinors[knz->u];
@@ -249,12 +250,19 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_density_bilinear(
         aim_4c_pair_bilinear_kahan_add(term, &cumulant, &corr_cumulant);
     }
 
-    free(left_density);
+    if (!scratch) free(left_density);
     const aim_4c_pair_complex result = aim_4c_pair_complex_add(
         aim_4c_pair_complex_sub(aim_4c_pair_complex_mul(sum_left, sum_right), exchange), cumulant);
     if (!isfinite(result.re) || !isfinite(result.im)) return AIM_ERR_RANGE;
     *out = result;
     return AIM_OK;
+}
+
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_density_bilinear(
+    const aim_4c_bie_engine *eng, const aim_4c_pair_complex *left,
+    const aim_4c_pair_complex *right, aim_4c_pair_complex *out)
+{
+    return aim_4c_pair_density_bilinear_work(eng, NULL, left, right, out);
 }
 
 static void aim_4c_pair_mode_kahan_add(double value, double *sum, double *correction)
@@ -992,14 +1000,14 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_fields_at(
 }
 
 static int32_t aim_4c_pair_transition_real_bilinear(
-    const aim_4c_bie_engine *eng,
+    const aim_4c_bie_engine *eng, aim_4c_pair_complex *scratch,
     const aim_4c_pair_complex *left,
     const aim_4c_pair_complex *right,
     double *value_out)
 {
     if (!value_out) return AIM_ERR_ARG;
     aim_4c_pair_complex result;
-    int32_t rc = aim_4c_pair_density_bilinear(eng, left, right, &result);
+    int32_t rc = aim_4c_pair_density_bilinear_work(eng, scratch, left, right, &result);
     if (rc != AIM_OK) return rc;
     const double tolerance = 512.0 * DBL_EPSILON * fmax(1.0, fabs(result.re));
     if (!isfinite(result.re) || !isfinite(result.im)) return AIM_ERR_RANGE;
@@ -1032,9 +1040,10 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_field_contract(
     if (n2 > SIZE_MAX / (size_t)AIM_4C_PAIR_TRANSITION_FIELD_COUNT ||
         n2 * (size_t)AIM_4C_PAIR_TRANSITION_FIELD_COUNT > SIZE_MAX / sizeof(aim_4c_pair_complex))
         return AIM_ERR_RANGE;
-    if (n2 > SIZE_MAX / (3u * sizeof(aim_4c_pair_complex))) return AIM_ERR_RANGE;
-    aim_4c_pair_complex *transverse = (aim_4c_pair_complex *)malloc(3u * n2 * sizeof(*transverse));
-    if (!transverse) return AIM_ERR_NOMEM;
+    /* The completed transition values no longer need their summation corrections. Reuse
+     * four of the worker's 18 n-by-n matrices for w = u - ell and D^T A. */
+    aim_4c_pair_complex *transverse = fields->correction;
+    aim_4c_pair_complex *scratch = transverse + 3u * n2;
     const aim_4c_pair_complex *charge_source = aim_4c_pair_transition_matrix(
         fields, AIM_4C_PAIR_TRANSITION_CHARGE_SOURCE, n2);
     const aim_4c_pair_complex *charge_potential = aim_4c_pair_transition_matrix(
@@ -1065,14 +1074,14 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_field_contract(
     double totals[4][5] = {{0.0}};
     double corrections[4][5] = {{0.0}};
     double value = 0.0;
-    int32_t rc = aim_4c_pair_transition_real_bilinear(eng, charge_source, charge_potential, &value);
+    int32_t rc = aim_4c_pair_transition_real_bilinear(eng, scratch, charge_source, charge_potential, &value);
     if (rc != AIM_OK) goto done;
     aim_4c_pair_mode_kahan_add(0.5 * value, &totals[0][0], &corrections[0][0]);
     for (int32_t axis = 0; axis < 3; ++axis) {
-        rc = aim_4c_pair_transition_real_bilinear(eng, electric[axis], electric[axis], &value);
+        rc = aim_4c_pair_transition_real_bilinear(eng, scratch, electric[axis], electric[axis], &value);
         if (rc != AIM_OK) goto done;
         aim_4c_pair_mode_kahan_add(value / (8.0 * AIM_PI), &totals[0][1], &corrections[0][1]);
-        rc = aim_4c_pair_transition_real_bilinear(eng, charge_potential, electric[axis], &value);
+        rc = aim_4c_pair_transition_real_bilinear(eng, scratch, charge_potential, electric[axis], &value);
         if (rc != AIM_OK) goto done;
         aim_4c_pair_mode_kahan_add(value, &totals[0][2 + axis], &corrections[0][2 + axis]);
     }
@@ -1082,21 +1091,21 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_field_contract(
     double sum_sell = 0.0, corr_sell = 0.0;
     double sum_w = 0.0, corr_w = 0.0;
     for (int32_t axis = 0; axis < 3; ++axis) {
-        rc = aim_4c_pair_transition_real_bilinear(eng, current_source[axis], current_potential[axis], &value);
+        rc = aim_4c_pair_transition_real_bilinear(eng, scratch, current_source[axis], current_potential[axis], &value);
         if (rc != AIM_OK) goto done;
         aim_4c_pair_mode_kahan_add(value, &sum_gu, &corr_gu);
-        rc = aim_4c_pair_transition_real_bilinear(eng, current_curl[axis], current_curl[axis], &value);
+        rc = aim_4c_pair_transition_real_bilinear(eng, scratch, current_curl[axis], current_curl[axis], &value);
         if (rc != AIM_OK) goto done;
         aim_4c_pair_mode_kahan_add(value, &sum_bb, &corr_bb);
-        rc = aim_4c_pair_transition_real_bilinear(eng, current_source[axis], retardation[axis], &value);
+        rc = aim_4c_pair_transition_real_bilinear(eng, scratch, current_source[axis], retardation[axis], &value);
         if (rc != AIM_OK) goto done;
         aim_4c_pair_mode_kahan_add(value, &sum_sell, &corr_sell);
-        rc = aim_4c_pair_transition_real_bilinear(eng, current_source[axis],
+        rc = aim_4c_pair_transition_real_bilinear(eng, scratch, current_source[axis],
                                                    transverse + (size_t)axis * n2, &value);
         if (rc != AIM_OK) goto done;
         aim_4c_pair_mode_kahan_add(value, &sum_w, &corr_w);
     }
-    rc = aim_4c_pair_transition_real_bilinear(eng, divergence, divergence, &value);
+    rc = aim_4c_pair_transition_real_bilinear(eng, scratch, divergence, divergence, &value);
     if (rc != AIM_OK) goto done;
     const double div2 = value;
     aim_4c_pair_mode_kahan_add(-0.5 * sum_gu, &totals[1][0], &corrections[1][0]);
@@ -1110,31 +1119,31 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_field_contract(
         const int32_t y = (axis + 1) % 3;
         const int32_t z = (axis + 2) % 3;
         double g_cross_a = 0.0, g_cross_b = 0.0;
-        rc = aim_4c_pair_transition_real_bilinear(eng, current_curl[z], current_potential[y], &g_cross_a);
+        rc = aim_4c_pair_transition_real_bilinear(eng, scratch, current_curl[z], current_potential[y], &g_cross_a);
         if (rc != AIM_OK) goto done;
-        rc = aim_4c_pair_transition_real_bilinear(eng, current_curl[y], current_potential[z], &g_cross_b);
+        rc = aim_4c_pair_transition_real_bilinear(eng, scratch, current_curl[y], current_potential[z], &g_cross_b);
         if (rc != AIM_OK) goto done;
-        rc = aim_4c_pair_transition_real_bilinear(eng, divergence, current_potential[axis], &value);
+        rc = aim_4c_pair_transition_real_bilinear(eng, scratch, divergence, current_potential[axis], &value);
         if (rc != AIM_OK) goto done;
         aim_4c_pair_mode_kahan_add(value + g_cross_a - g_cross_b,
                                   &totals[1][2 + axis], &corrections[1][2 + axis]);
 
         double r_cross_a = 0.0, r_cross_b = 0.0;
-        rc = aim_4c_pair_transition_real_bilinear(eng, current_curl[z], retardation[y], &r_cross_a);
+        rc = aim_4c_pair_transition_real_bilinear(eng, scratch, current_curl[z], retardation[y], &r_cross_a);
         if (rc != AIM_OK) goto done;
-        rc = aim_4c_pair_transition_real_bilinear(eng, current_curl[y], retardation[z], &r_cross_b);
+        rc = aim_4c_pair_transition_real_bilinear(eng, scratch, current_curl[y], retardation[z], &r_cross_b);
         if (rc != AIM_OK) goto done;
-        rc = aim_4c_pair_transition_real_bilinear(eng, divergence, retardation[axis], &value);
+        rc = aim_4c_pair_transition_real_bilinear(eng, scratch, divergence, retardation[axis], &value);
         if (rc != AIM_OK) goto done;
         aim_4c_pair_mode_kahan_add(-value - r_cross_a + r_cross_b,
                                   &totals[2][2 + axis], &corrections[2][2 + axis]);
 
         double b_cross_a = 0.0, b_cross_b = 0.0;
-        rc = aim_4c_pair_transition_real_bilinear(eng, current_curl[z], transverse + (size_t)y * n2, &b_cross_a);
+        rc = aim_4c_pair_transition_real_bilinear(eng, scratch, current_curl[z], transverse + (size_t)y * n2, &b_cross_a);
         if (rc != AIM_OK) goto done;
-        rc = aim_4c_pair_transition_real_bilinear(eng, current_curl[y], transverse + (size_t)z * n2, &b_cross_b);
+        rc = aim_4c_pair_transition_real_bilinear(eng, scratch, current_curl[y], transverse + (size_t)z * n2, &b_cross_b);
         if (rc != AIM_OK) goto done;
-        rc = aim_4c_pair_transition_real_bilinear(eng, divergence, transverse + (size_t)axis * n2, &value);
+        rc = aim_4c_pair_transition_real_bilinear(eng, scratch, divergence, transverse + (size_t)axis * n2, &value);
         if (rc != AIM_OK) goto done;
         aim_4c_pair_mode_kahan_add(value + b_cross_a - b_cross_b,
                                   &totals[3][2 + axis], &corrections[3][2 + axis]);
@@ -1167,6 +1176,5 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_field_contract(
     rc = AIM_OK;
 
 done:
-    free(transverse);
     return rc;
 }

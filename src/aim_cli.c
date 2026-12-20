@@ -626,6 +626,7 @@ typedef struct aim_cli_summary {
     int32_t field_record_status;        /* the typed all-space field record reader result */
     int     field_claimed;              /* a field partition token is present, whether or not diagnostics are present */
     int     has_field;                  /* the named all-space field diagnostics record was read and validated */
+    const char *field_path;             /* source path for dynamically sized adaptive region readback */
     aim_h5_4c_field_record field;
     int32_t n_field_atoms;              /* geometry labels for a validated two-region field record */
     aim_atom_result field_atoms[2];
@@ -1185,6 +1186,7 @@ static int cli_parse_project_opt_arg(
 static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *sum)
 {
     memset(sum, 0, sizeof(*sum));
+    sum->field_path = spec;
     sum->run_rc = run_rc;
     sum->sum_E_BIE = NAN;
     sum->external_charge_self_energy = NAN;
@@ -1516,10 +1518,48 @@ static void print_mol_line(const char *label, const aim_cli_summary *s)
                f->value[AIM_H5_4C_FIELD_R_VOLUME], f->error[AIM_H5_4C_FIELD_R_VOLUME],
                f->value[AIM_H5_4C_FIELD_B_ENDPOINT], f->error[AIM_H5_4C_FIELD_B_ENDPOINT],
                f->value[AIM_H5_4C_FIELD_B_VOLUME], f->error[AIM_H5_4C_FIELD_B_VOLUME]);
-        printf("  FIELD %-19s | E_DC=%.12g E_DCG=%.12g E_DCB=%.12g error_estimate=successive_uncertified native_term_record=%s\n",
+        printf("  FIELD %-19s | E_DC=%.12g E_DCG=%.12g E_DCB=%.12g error_estimate=%s native_term_record=%s\n",
                label, f->field_E_coulomb, f->field_E_dcg, f->field_E_dcb,
+               strcmp(f->method, "adaptive_vector_ray_v2") == 0
+                   ? "embedded_radial_angular_difference_uncertified" : "successive_uncertified",
                f->native_status == 1 ? "matched" : "not_applicable_single_electron");
-        if (f->n_regions == 2) {
+        if (strcmp(f->method, "adaptive_vector_ray_v2") == 0) {
+            printf("  FIELD %-19s | method=%s regions=%d dipole_integrated=yes V_nn=%.12g(%.3e)"
+                   " reference_V_nn=%.12g error_estimate=embedded_radial_angular_difference_uncertified"
+                   " K2=%s J0_selector_M1=%s\n",
+                   label, f->method, (int)f->n_regions, f->V_nn_field, f->V_nn_error,
+                   f->reference_V_nn, f->regional_K2_status, f->J0_selector_M1_status);
+            int32_t n_regions = 0;
+            if (aim_h5_read_4c_field_regions(s->field_path, 0, NULL, &n_regions) == AIM_OK && n_regions > 0 &&
+                (size_t)n_regions <= SIZE_MAX / sizeof(aim_h5_4c_adaptive_region)) {
+                aim_h5_4c_adaptive_region *regions =
+                    (aim_h5_4c_adaptive_region *)calloc((size_t)n_regions, sizeof(*regions));
+                if (regions && aim_h5_read_4c_field_regions(s->field_path, n_regions, regions, &n_regions) == AIM_OK) {
+                    for (int32_t i = 0; i < n_regions; ++i) {
+                        const aim_h5_4c_adaptive_region *r = &regions[i];
+                        printf("  FIELD %-19s | region%d atom=%d host=%d active=%d convergence=%d"
+                               " N=%.12g T_signed=%.12g Vne=%.12g Vnn=%.12g V=%.12g E=%.12g"
+                               " dipole=(%.9g,%.9g,%.9g) radial_order=%d angular_points=%d"
+                               " points=%lld unconverged=%d representative=%d operation=%d\n",
+                               label, (int)i, (int)r->field.atom_index, (int)r->host_basin,
+                               (int)r->active_region, (int)r->convergence_status,
+                               r->field.value[AIM_H5_4C_FIELD_N],
+                               r->field.value[AIM_H5_4C_FIELD_T_DIRAC_SIGNED],
+                               r->field.value[AIM_H5_4C_FIELD_VNE_FIELD], r->field.V_nn_field,
+                               r->field.V_BIE, r->field.E_BIE,
+                               r->field.dipole[0], r->field.dipole[1], r->field.dipole[2],
+                               (int)r->radial_order, (int)r->angular_points, (long long)r->n_points,
+                               (int)r->n_unconverged, (int)r->representative_region_index,
+                               (int)r->symmetry_operation_index);
+                    }
+                } else {
+                    printf("  FIELD %-19s | region_diagnostics=unavailable\n", label);
+                }
+                free(regions);
+            } else {
+                printf("  FIELD %-19s | region_diagnostics=unavailable\n", label);
+            }
+        } else if (f->n_regions == 2) {
             const aim_atom_result *a = s->field_atoms;
             const double distance = s->n_field_atoms == 2
                 ? hypot(hypot(a[1].center[0] - a[0].center[0], a[1].center[1] - a[0].center[1]),
@@ -3615,12 +3655,423 @@ static int cli_audit_4c_field_mirror(
     return ok;
 }
 
+static int cli_field_adaptive_matches(double value, double reference, double error)
+{
+    return isfinite(value) && isfinite(reference) && isfinite(error) && error >= 0.0 &&
+        fabs(value - reference) <= 5e-8 + error;
+}
+
+static int cli_audit_4c_field_adaptive(
+    const char *spec, const aim_h5_4c_field_record *field, const aim_wfx_4c_density *d,
+    int32_t nat, int has_bie, double basin_count, double basin_potential, double basin_energy,
+    double electrons, double trace, double *molecular_out, double *regional_out,
+    char *unresolved, size_t unresolved_cap, int audit_native_manifest)
+{
+    static const char *const channel_names[AIM_H5_4C_FIELD_VALUE_COUNT] = {
+        "N", "T_signed", "Vne_endpoint", "Vne_field", "C_endpoint", "C_volume",
+        "G_endpoint", "G_volume", "R_endpoint", "R_volume", "B_endpoint", "B_volume"
+    };
+    if (!spec || !field || !d || strcmp(field->method, "adaptive_vector_ray_v2") != 0 ||
+        field->n_regions <= 0 || (size_t)field->n_regions > SIZE_MAX / sizeof(aim_atom_result) ||
+        (size_t)field->n_regions > SIZE_MAX / sizeof(aim_h5_4c_adaptive_region)) return 0;
+    int ok = 1;
+    aim_atom_result *basins = (aim_atom_result *)calloc((size_t)field->n_regions, sizeof(*basins));
+    aim_h5_4c_adaptive_region *regions =
+        (aim_h5_4c_adaptive_region *)calloc((size_t)field->n_regions, sizeof(*regions));
+    if (!basins || !regions) { free(basins); free(regions); return 0; }
+    int32_t row_count = 0, row_has_bie = 0, detail_count = 0;
+    const int32_t basin_rc = aim_h5_read_basins(spec, &row_count, &row_has_bie,
+                                                field->n_regions, basins, NULL);
+    const int32_t detail_rc = aim_h5_read_4c_field_regions(spec, field->n_regions,
+                                                           regions, &detail_count);
+    const int rows_available = basin_rc == AIM_OK && detail_rc == AIM_OK && row_has_bie == 1 &&
+        row_count == field->n_regions && detail_count == field->n_regions && nat == field->n_regions && has_bie;
+    if (!rows_available) {
+        printf(" field_region_rows=failed");
+        ok = 0;
+    }
+
+    cli_spinor_state info;
+    memset(&info, 0, sizeof(info));
+    const int32_t info_rc = cli_spinor_state_info(d, &info);
+    const int state_matches = info_rc == AIM_OK && info.state == field->selected_wfx_state &&
+        info.source_root == field->source_root && info.source_symmetry == field->source_symmetry &&
+        strcmp(info.kind, field->density_kind) == 0 &&
+        fabs(info.electrons - field->electron_count) <= 1e-6 &&
+        fabs(info.trace - field->rdm_trace) <= 1e-6 && fabs(info.electrons - info.trace) <= 1e-6 &&
+        isfinite(electrons) && isfinite(trace) &&
+        fabs(electrons - info.electrons) <= 1e-6 && fabs(trace - info.trace) <= 1e-6;
+    const int32_t expected_marks[5] = {
+        AIM_MARK_OPEN, AIM_MARK_YES, AIM_MARK_YES, AIM_MARK_YES, AIM_MARK_YES
+    };
+    const int selector_matches = strcmp(field->selector_effective_id, "J0_space") == 0 &&
+        strcmp(field->selector_representation_id, "dirac_4c") == 0 && field->selector_marks_met == 4 &&
+        memcmp(field->selector_registry_marks, expected_marks, sizeof(expected_marks)) == 0 &&
+        strcmp(field->regional_K2_status, "open") == 0 && strcmp(field->J0_selector_M1_status, "open") == 0;
+    uint32_t stored_operator = 0;
+    const int32_t operator_rc = aim_h5_read_4c_energy_operator(spec, &stored_operator);
+    const int operator_matches = operator_rc == AIM_OK && stored_operator == field->operator_flag &&
+        cli_spinor_energy_operator_name(field->operator_flag) != NULL;
+    const int method_matches = strcmp(field->error_estimate_method,
+        "embedded_gauss_kronrod_radial_angular_difference") == 0 && field->error_estimate_certified == 0;
+    printf(" field_partition=punctured_maxwell_field operator=%s operator_metadata=%s closure=%s"
+           " kinetic=%s K2=%s selector=%s representation=%s actual_selector_M1=%s selector_marks_met=%d"
+           " J0_selector_M1=%s state=%d kind=%s root=%d symmetry=%d trace=%.12g state_match=%s"
+           " regions=%d method=%s error_estimate=embedded_radial_angular_difference_uncertified"
+           " trajectory_outer_estimates=unavailable",
+           field->operator_name, operator_matches ? "matched" : "failed",
+           field->closure_verified == 1 ? "stored_verified" : "failed", field->kinetic,
+           field->regional_K2_status, field->selector_effective_id, field->selector_representation_id,
+           field->selector_registry_marks[0] == AIM_MARK_OPEN ? "open" :
+               field->selector_registry_marks[0] == AIM_MARK_YES ? "yes" : "other",
+           (int)field->selector_marks_met, field->J0_selector_M1_status,
+           (int)field->selected_wfx_state, field->density_kind, (int)field->source_root,
+           (int)field->source_symmetry, field->rdm_trace, state_matches ? "passed" : "failed",
+           (int)field->n_regions, field->method);
+    if (!operator_matches || !selector_matches || !state_matches || !method_matches ||
+        field->closure_verified != 1 || strcmp(field->kinetic, "signed_rest_subtracted_Dirac") != 0 ||
+        strcmp(field->kinetic_convention, "signed_rest_subtracted_Dirac") != 0) ok = 0;
+
+    aim_density_source source;
+    memset(&source, 0, sizeof(source));
+    const int32_t source_rc = aim_wfx_4c_density_as_source(d, &source);
+    const double *nuclear_z = NULL;
+    int32_t n_nuclei = 0;
+    const int32_t charge_rc = aim_wfx_4c_density_get_real_nuclear_charges(d, &n_nuclei, &nuclear_z);
+    uint8_t *nuclear_seen = NULL;
+    double *region_charge = NULL;
+    double reference_nn = 0.0;
+    int geometry_matches = source_rc == AIM_OK && charge_rc == AIM_OK && source.n_centers > 0 &&
+        source.n_centers == n_nuclei && source.center_xyz && nuclear_z && rows_available;
+    if (geometry_matches) {
+        nuclear_seen = (uint8_t *)calloc((size_t)source.n_centers, sizeof(*nuclear_seen));
+        region_charge = (double *)calloc((size_t)field->n_regions, sizeof(*region_charge));
+        geometry_matches = nuclear_seen && region_charge;
+    }
+    for (int32_t i = 0; geometry_matches && i < field->n_regions; ++i) {
+        const aim_atom_result *a = &basins[i];
+        const aim_h5_4c_adaptive_region *r = &regions[i];
+        if (r->basin_row_index != i || r->field.atom_index != a->atom_index ||
+            r->host_basin != a->host_basin) geometry_matches = 0;
+        if (a->atom_index >= 0) {
+            const int32_t atom = a->atom_index;
+            const int32_t owner = a->host_basin > 0 ? a->host_basin - 1 : i;
+            if (atom >= source.n_centers || nuclear_seen[atom] || !isfinite(nuclear_z[atom]) ||
+                !(nuclear_z[atom] > 0.0) || owner < 0 || owner >= field->n_regions ||
+                !regions[owner].active_region || a->host_basin < 0) {
+                geometry_matches = 0;
+                continue;
+            }
+            nuclear_seen[atom] = 1;
+            region_charge[owner] += nuclear_z[atom];
+            for (int32_t k = 0; k < 3; ++k) {
+                const double source_coord = source.center_xyz[3 * (size_t)atom + (size_t)k];
+                if (!cli_field_exact_close(a->center[k], source_coord) ||
+                    !cli_field_exact_close(r->dipole_origin[k], a->center[k])) geometry_matches = 0;
+            }
+        } else if (a->atom_index != -1 || a->host_basin != 0 || !r->active_region) {
+            geometry_matches = 0;
+        }
+    }
+    for (int32_t i = 0; geometry_matches && i < field->n_regions; ++i)
+        if (!cli_field_exact_close(basins[i].nuclear_charge, region_charge[i])) geometry_matches = 0;
+    for (int32_t i = 0; geometry_matches && i < source.n_centers; ++i) {
+        if (!nuclear_seen[i]) geometry_matches = 0;
+        for (int32_t j = 0; geometry_matches && j < i; ++j) {
+            const double dx = source.center_xyz[3 * (size_t)i] - source.center_xyz[3 * (size_t)j];
+            const double dy = source.center_xyz[3 * (size_t)i + 1u] - source.center_xyz[3 * (size_t)j + 1u];
+            const double dz = source.center_xyz[3 * (size_t)i + 2u] - source.center_xyz[3 * (size_t)j + 2u];
+            const double distance = hypot(hypot(dx, dy), dz);
+            if (!(distance > 0.0) || !isfinite(distance)) geometry_matches = 0;
+            else reference_nn += nuclear_z[i] * nuclear_z[j] / distance;
+        }
+    }
+    geometry_matches = geometry_matches && isfinite(field->reference_V_nn) &&
+        cli_field_exact_close(reference_nn, field->reference_V_nn);
+    printf(" field_geometry=%s n_centers=%d reference_V_nn=%.12g field_V_nn=%.12g",
+           geometry_matches ? "passed" : "failed", source.n_centers,
+           field->reference_V_nn, field->V_nn_field);
+    if (!geometry_matches) {
+        cli_note_unresolved(unresolved, unresolved_cap, "field_nuclear_geometry_unavailable_or_mismatched");
+        ok = 0;
+    }
+
+    double ref_n = NAN, ref_t = NAN, ref_vne = NAN, ref_dipole[3] = {NAN, NAN, NAN};
+    const int32_t ref1_rc = aim_4c_mol_ref_1e(NULL, d, &ref_n, &ref_t, &ref_vne, ref_dipole);
+    double ref_dc = NAN, ref_dcg = NAN, ref_dcb = NAN;
+    const int32_t dc_rc = aim_4c_mol_ref_energy(NULL, d, AIM_4C_BIE_COULOMB, &ref_dc);
+    const int32_t dcg_rc = aim_4c_mol_ref_energy(NULL, d, AIM_4C_BIE_GAUNT, &ref_dcg);
+    const int32_t dcb_rc = aim_4c_mol_ref_energy(NULL, d, AIM_4C_BIE_BREIT, &ref_dcb);
+    const int refs_ok = ref1_rc == AIM_OK && dc_rc == AIM_OK && dcg_rc == AIM_OK && dcb_rc == AIM_OK &&
+        isfinite(ref_n) && isfinite(ref_t) && isfinite(ref_vne) && isfinite(ref_dc) &&
+        isfinite(ref_dcg) && isfinite(ref_dcb) && isfinite(reference_nn) && geometry_matches &&
+        fabs(ref_n - field->reference_N) <= 5e-8 &&
+        fabs(ref_t - field->reference_T_dirac) <= 5e-8 &&
+        fabs(ref_vne - field->reference_V_ne) <= 5e-8 &&
+        fabs(ref_dc - field->reference_E_coulomb) <= 5e-8 &&
+        fabs(ref_dcg - field->reference_E_dcg) <= 5e-8 &&
+        fabs(ref_dcb - field->reference_E_dcb) <= 5e-8;
+    if (!refs_ok) {
+        printf(" field_reference=unavailable");
+        cli_note_unresolved(unresolved, unresolved_cap, "field_analytic_reference_unavailable");
+        ok = 0;
+    }
+    double expected[AIM_H5_4C_FIELD_VALUE_COUNT];
+    for (int32_t k = 0; k < AIM_H5_4C_FIELD_VALUE_COUNT; ++k) expected[k] = NAN;
+    if (refs_ok) {
+        const double c = ref_dc - ref_t - ref_vne - reference_nn;
+        const double g = ref_dcg - ref_dc, r = ref_dcb - ref_dcg, b = ref_dcb - ref_dc;
+        expected[AIM_H5_4C_FIELD_N] = ref_n;
+        expected[AIM_H5_4C_FIELD_T_DIRAC_SIGNED] = ref_t;
+        expected[AIM_H5_4C_FIELD_VNE_ENDPOINT] = expected[AIM_H5_4C_FIELD_VNE_FIELD] = ref_vne;
+        expected[AIM_H5_4C_FIELD_C_ENDPOINT] = expected[AIM_H5_4C_FIELD_C_VOLUME] = c;
+        expected[AIM_H5_4C_FIELD_G_ENDPOINT] = expected[AIM_H5_4C_FIELD_G_VOLUME] = g;
+        expected[AIM_H5_4C_FIELD_R_ENDPOINT] = expected[AIM_H5_4C_FIELD_R_VOLUME] = r;
+        expected[AIM_H5_4C_FIELD_B_ENDPOINT] = expected[AIM_H5_4C_FIELD_B_VOLUME] = b;
+    }
+
+    double sum_value[AIM_H5_4C_FIELD_VALUE_COUNT] = {0.0};
+    double sum_n = 0.0, sum_vnn = 0.0, sum_v = 0.0, sum_e = 0.0;
+    double sum_dipole[3] = {0.0, 0.0, 0.0}, dipole_error[3] = {0.0, 0.0, 0.0};
+    int row_mapping_matches = rows_available;
+    int regional_closure = rows_available;
+    int symmetry_matches = rows_available;
+    for (int32_t i = 0; rows_available && i < field->n_regions; ++i) {
+        const aim_h5_4c_adaptive_region *region = &regions[i];
+        const aim_atom_result *atom = &basins[i];
+        int mapping = region->basin_row_index == i && region->field.atom_index == atom->atom_index &&
+            region->host_basin == atom->host_basin &&
+            cli_field_exact_close(region->field.value[AIM_H5_4C_FIELD_N], atom->N) &&
+            cli_field_exact_close(region->field.V_BIE, atom->V_BIE) &&
+            cli_field_exact_close(region->field.E_BIE, atom->E_BIE);
+        for (int32_t k = 0; k < 3; ++k) {
+            mapping = mapping && cli_field_exact_close(region->field.dipole[k], atom->dipole[k]) &&
+                cli_field_exact_close(region->dipole_origin[k], atom->center[k]);
+        }
+        if (!mapping) row_mapping_matches = 0;
+        printf(" field_region%d_atom=%d host=%d active=%d convergence=%d representative=%d operation=%d"
+               " N=%.12g T_signed=%.12g Vnn=%.12g V=%.12g E=%.12g row_mapping=%s",
+               (int)i, (int)region->field.atom_index, (int)region->host_basin, (int)region->active_region,
+               (int)region->convergence_status, (int)region->representative_region_index,
+               (int)region->symmetry_operation_index,
+               region->field.value[AIM_H5_4C_FIELD_N],
+               region->field.value[AIM_H5_4C_FIELD_T_DIRAC_SIGNED], region->field.V_nn_field,
+               region->field.V_BIE, region->field.E_BIE, mapping ? "passed" : "failed");
+        const int row_converged = region->active_region
+            ? region->convergence_status == AIM_H5_4C_FIELD_REGION_CONVERGED && region->n_unconverged >= 0
+            : region->convergence_status == AIM_H5_4C_FIELD_REGION_INACTIVE && region->n_unconverged == 0;
+        printf(" field_region%d_convergence=%s", (int)i, row_converged ? "passed" : "failed");
+        if (!row_converged) regional_closure = 0;
+        printf(" field_region%d_n_points=%lld field_region%d_n_unconverged=%d"
+               " field_region%d_metadata=0x%x field_region%d_Vnn_error=%.3e"
+               " field_region%d_radial_Vnn_error=%.3e field_region%d_angular_Vnn_error=%.3e",
+               (int)i, (long long)region->n_points, (int)i, (int)region->n_unconverged,
+               (int)i, (unsigned)region->metadata_flags, (int)i, region->field.V_nn_error,
+               (int)i, region->estimator_V_nn_error[AIM_H5_4C_FIELD_ESTIMATE_RADIAL],
+               (int)i, region->estimator_V_nn_error[AIM_H5_4C_FIELD_ESTIMATE_ANGULAR]);
+        for (int32_t k = 0; k < AIM_H5_4C_FIELD_VALUE_COUNT; ++k) {
+            printf(" field_region%d_error_%s=%.3e field_region%d_radial_%s=%.3e"
+                   " field_region%d_angular_%s=%.3e",
+                   (int)i, channel_names[k], region->field.error[k],
+                   (int)i, channel_names[k],
+                   region->estimator_error[AIM_H5_4C_FIELD_ESTIMATE_RADIAL][k],
+                   (int)i, channel_names[k],
+                   region->estimator_error[AIM_H5_4C_FIELD_ESTIMATE_ANGULAR][k]);
+        }
+        for (int32_t k = 0; k < 3; ++k) {
+            printf(" field_region%d_dipole_error_%d=%.3e field_region%d_radial_dipole_error_%d=%.3e"
+                   " field_region%d_angular_dipole_error_%d=%.3e",
+                   (int)i, (int)k, region->field.dipole_error[k],
+                   (int)i, (int)k, region->estimator_dipole_error[AIM_H5_4C_FIELD_ESTIMATE_RADIAL][k],
+                   (int)i, (int)k, region->estimator_dipole_error[AIM_H5_4C_FIELD_ESTIMATE_ANGULAR][k]);
+        }
+        if (!mapping) regional_closure = 0;
+        if (!region->active_region) continue;
+        sum_n += region->field.value[AIM_H5_4C_FIELD_N];
+        sum_vnn += region->field.V_nn_field;
+        sum_v += region->field.V_BIE;
+        sum_e += region->field.E_BIE;
+        for (int32_t k = 0; k < AIM_H5_4C_FIELD_VALUE_COUNT; ++k) sum_value[k] += region->field.value[k];
+        for (int32_t k = 0; k < 3; ++k) {
+            sum_dipole[k] += region->field.dipole[k] - region->field.value[AIM_H5_4C_FIELD_N] *
+                region->dipole_origin[k];
+            dipole_error[k] += region->field.dipole_error[k] + region->field.error[AIM_H5_4C_FIELD_N] *
+                fabs(region->dipole_origin[k]);
+        }
+        const double row_v = region->field.value[AIM_H5_4C_FIELD_VNE_FIELD] + region->field.V_nn_field +
+            region->field.value[AIM_H5_4C_FIELD_C_VOLUME] +
+            (field->operator_flag == AIM_4C_BIE_GAUNT ? region->field.value[AIM_H5_4C_FIELD_G_VOLUME] :
+             field->operator_flag == AIM_4C_BIE_BREIT ? region->field.value[AIM_H5_4C_FIELD_B_VOLUME] : 0.0);
+        const double row_e = region->field.value[AIM_H5_4C_FIELD_T_DIRAC_SIGNED] + region->field.V_BIE;
+        if (!cli_field_exact_close(row_v, region->field.V_BIE) ||
+            !cli_field_exact_close(row_e, region->field.E_BIE)) regional_closure = 0;
+        const double breit_residual = region->field.value[AIM_H5_4C_FIELD_B_VOLUME] -
+            region->field.value[AIM_H5_4C_FIELD_G_VOLUME] - region->field.value[AIM_H5_4C_FIELD_R_VOLUME];
+        const double breit_error = region->field.error[AIM_H5_4C_FIELD_B_VOLUME] +
+            region->field.error[AIM_H5_4C_FIELD_G_VOLUME] + region->field.error[AIM_H5_4C_FIELD_R_VOLUME];
+        if (!isfinite(breit_residual) || !isfinite(breit_error) ||
+            fabs(breit_residual) > 5e-8 + breit_error) regional_closure = 0;
+        if (region->metadata_flags & AIM_H5_4C_FIELD_REGION_HAS_SYMMETRY_MAP) {
+            const int32_t representative = region->representative_region_index;
+            if (representative < 0 || representative >= field->n_regions ||
+                representative == i || region->symmetry_operation_index < 0) {
+                symmetry_matches = 0;
+            } else {
+                const aim_h5_4c_adaptive_region *rep = &regions[representative];
+                for (int32_t k = 0; k < AIM_H5_4C_FIELD_VALUE_COUNT; ++k) {
+                    if (!cli_field_exact_close(region->field.value[k], rep->field.value[k])) symmetry_matches = 0;
+                }
+                for (int32_t k = 0; k < 3; ++k) {
+                    double rotated = 0.0;
+                    for (int32_t j = 0; j < 3; ++j) rotated += region->symmetry_R[3 * k + j] * rep->field.dipole[j];
+                    if (!cli_field_exact_close(region->field.dipole[k], rotated)) symmetry_matches = 0;
+                }
+            }
+        } else if (region->representative_region_index != i || region->symmetry_operation_index != -1) {
+            symmetry_matches = 0;
+        }
+    }
+    if (rows_available) {
+        for (int32_t k = 0; k < AIM_H5_4C_FIELD_VALUE_COUNT; ++k) {
+            if (!cli_field_exact_close(sum_value[k], field->value[k])) regional_closure = 0;
+            if (refs_ok) {
+                const int matched = cli_field_adaptive_matches(field->value[k], expected[k], field->error[k]);
+                printf(" field_d%s=%+.3e field_err_%s=%.3e", channel_names[k],
+                       field->value[k] - expected[k], channel_names[k], field->error[k]);
+                if (!matched) regional_closure = 0;
+            }
+        }
+    }
+    const double selected_energy = cli_field_energy(field, field->operator_flag);
+    const int aggregate_closure = rows_available && cli_field_exact_close(sum_n, field->value[AIM_H5_4C_FIELD_N]) &&
+        cli_field_exact_close(sum_vnn, field->V_nn_field) && cli_field_exact_close(sum_e, selected_energy) &&
+        cli_field_exact_close(sum_v, selected_energy - field->value[AIM_H5_4C_FIELD_T_DIRAC_SIGNED]) &&
+        cli_field_exact_close(sum_n, basin_count) && cli_field_exact_close(sum_v, basin_potential) &&
+        cli_field_exact_close(sum_e, basin_energy);
+    printf(" field_region_mapping=%s field_symmetry_mapping=%s field_regional_closure=%s"
+           " field_energy_closure=%s signed_T_plus_V=%.12g V_field=%.12g E=%.12g",
+           row_mapping_matches ? "passed" : "failed", symmetry_matches ? "passed" : "failed",
+           regional_closure ? "passed" : "failed", aggregate_closure ? "passed" : "failed",
+           field->value[AIM_H5_4C_FIELD_T_DIRAC_SIGNED] + sum_v, sum_v, sum_e);
+    if (!row_mapping_matches || !symmetry_matches || !regional_closure || !aggregate_closure) ok = 0;
+
+    const double field_dc = field->value[AIM_H5_4C_FIELD_T_DIRAC_SIGNED] +
+        field->value[AIM_H5_4C_FIELD_VNE_FIELD] + field->value[AIM_H5_4C_FIELD_C_VOLUME] + field->V_nn_field;
+    const double field_dcg = field_dc + field->value[AIM_H5_4C_FIELD_G_VOLUME];
+    const double field_dcb = field_dc + field->value[AIM_H5_4C_FIELD_B_VOLUME];
+    const double dc_err = field->error[AIM_H5_4C_FIELD_T_DIRAC_SIGNED] +
+        field->error[AIM_H5_4C_FIELD_VNE_FIELD] + field->error[AIM_H5_4C_FIELD_C_VOLUME] + field->V_nn_error;
+    const double dcg_err = dc_err + field->error[AIM_H5_4C_FIELD_G_VOLUME];
+    const double dcb_err = dc_err + field->error[AIM_H5_4C_FIELD_B_VOLUME];
+    const int energy_matches = refs_ok && cli_field_exact_close(field->field_E_coulomb, field_dc) &&
+        cli_field_exact_close(field->field_E_dcg, field_dcg) && cli_field_exact_close(field->field_E_dcb, field_dcb) &&
+        cli_field_adaptive_matches(field_dc, ref_dc, dc_err) && cli_field_adaptive_matches(field_dcg, ref_dcg, dcg_err) &&
+        cli_field_adaptive_matches(field_dcb, ref_dcb, dcb_err);
+    if (!energy_matches) ok = 0;
+    printf(" field_energy_operators=%s E_DC=%.12g E_DCG=%.12g E_DCB=%.12g",
+           energy_matches ? "passed" : "failed", field_dc, field_dcg, field_dcb);
+
+    int dipole_matches = rows_available && refs_ok;
+    for (int32_t k = 0; k < 3; ++k) {
+        if (!isfinite(ref_dipole[k]) || !isfinite(field->reference_dipole[k]) ||
+            fabs(ref_dipole[k] - field->reference_dipole[k]) > 5e-8 ||
+            !cli_field_adaptive_matches(sum_dipole[k], ref_dipole[k], dipole_error[k])) dipole_matches = 0;
+    }
+    printf(" field_dipole_origin=stored_region_origins dipole_reference=%s",
+           dipole_matches ? "passed" : "failed");
+    if (!dipole_matches) ok = 0;
+
+    double native_terms[4] = {NAN, NAN, NAN, NAN};
+    const int32_t native_rc = aim_4c_mol_ref_native_terms(NULL, d, native_terms);
+    const int native_analytic = native_rc == AIM_OK;
+    const int no_pair_native_unavailable = field->native_status == 0 && field->native_state_matches == -1 &&
+        field->electron_count <= 1.0 + 1e-6 && isnan(field->native_host_total);
+    int native_matches = no_pair_native_unavailable ||
+        (field->native_status == 1 && field->native_state_matches == 1 && native_analytic);
+    const double field_terms[4] = {
+        field->value[AIM_H5_4C_FIELD_T_DIRAC_SIGNED] + field->value[AIM_H5_4C_FIELD_VNE_FIELD],
+        field->V_nn_field, field->value[AIM_H5_4C_FIELD_C_VOLUME] +
+            (field->operator_flag == AIM_4C_BIE_GAUNT ? field->value[AIM_H5_4C_FIELD_G_VOLUME] :
+             field->operator_flag == AIM_4C_BIE_BREIT ? field->value[AIM_H5_4C_FIELD_B_VOLUME] : 0.0), 0.0
+    };
+    const double field_term_errors[4] = {
+        field->error[AIM_H5_4C_FIELD_T_DIRAC_SIGNED] + field->error[AIM_H5_4C_FIELD_VNE_FIELD],
+        field->V_nn_error, field->error[AIM_H5_4C_FIELD_C_VOLUME] +
+            (field->operator_flag == AIM_4C_BIE_GAUNT ? field->error[AIM_H5_4C_FIELD_G_VOLUME] :
+             field->operator_flag == AIM_4C_BIE_BREIT ? field->error[AIM_H5_4C_FIELD_B_VOLUME] : 0.0), 0.0
+    };
+    const char *const native_names[4] = {"one_electron", "nuclear_repulsion", "two_electron", "small_small_model"};
+    double native_host_sum = 0.0, native_aim_sum = 0.0, native_residual_sum = 0.0;
+    double field_term_error_sum = 0.0;
+    if (field->native_status == 1 && native_matches) {
+        for (int32_t k = 0; k < 4; ++k) {
+            const double scale = fmax(1.0, fmax(fabs(field->native_host_terms[k]), fabs(field->native_aim_terms[k])));
+            const int term = isfinite(native_terms[k]) && isfinite(field->native_host_terms[k]) &&
+                isfinite(field->native_aim_terms[k]) && isfinite(field->native_host_minus_aim[k]) &&
+                fabs(native_terms[k] - field->native_aim_terms[k]) <= 1e-6 &&
+                fabs(field->native_host_terms[k] - field->native_aim_terms[k]) <= 1e-6 &&
+                fabs(field->native_host_minus_aim[k] -
+                     (field->native_host_terms[k] - field->native_aim_terms[k])) <=
+                    1e-12 + 64.0 * DBL_EPSILON * scale && fabs(field->native_host_minus_aim[k]) <= 1e-6 &&
+                cli_field_adaptive_matches(field->native_aim_terms[k], field_terms[k], field_term_errors[k]);
+            printf(" field_native_%s_aim=%.12g field_native_%s_host=%.12g field_native_%s_residual=%+.3e",
+                   native_names[k], field->native_aim_terms[k], native_names[k], field->native_host_terms[k],
+                   native_names[k], field->native_host_minus_aim[k]);
+            if (!term) native_matches = 0;
+            native_host_sum += field->native_host_terms[k];
+            native_aim_sum += field->native_aim_terms[k];
+            native_residual_sum += field->native_host_minus_aim[k];
+            field_term_error_sum += field_term_errors[k];
+        }
+    }
+    const double manifest_arithmetic_residual = field->native_status == 1
+        ? field->native_host_total - native_host_sum : NAN;
+    const double host_total_closure_residual = field->native_status == 1
+        ? field->native_host_total - selected_energy - native_residual_sum : NAN;
+    const int native_total_matches = no_pair_native_unavailable ||
+        (field->native_status == 1 && isfinite(field->native_host_total) &&
+         fabs(manifest_arithmetic_residual) <= 1e-6 &&
+         fabs(native_aim_sum - selected_energy) <= 5e-8 + field_term_error_sum &&
+         fabs(host_total_closure_residual) <= fabs(manifest_arithmetic_residual) + 5e-8 + field_term_error_sum);
+    const char *native_record_label = no_pair_native_unavailable ? "not_applicable_single_electron" :
+        native_matches && native_total_matches ? "matched" : "failed";
+    printf(" field_native_record=%s native_analytic_terms=%s native_host_total=%.12g"
+           " native_term_sum=%.12g native_manifest_arithmetic_residual=%+.3e"
+           " host_total_minus_field_minus_term_residuals=%+.3e native_total=%s",
+           native_record_label,
+           native_analytic ? "available" : "unavailable", field->native_host_total, native_host_sum,
+           manifest_arithmetic_residual, host_total_closure_residual,
+           no_pair_native_unavailable ? "not_applicable" : native_total_matches ? "matched" : "failed");
+    if (!native_matches || !native_total_matches) ok = 0;
+    if (audit_native_manifest) {
+        if (no_pair_native_unavailable) {
+            printf(" native_terms=unresolved native_terms_reason=no_pair_manifest");
+            cli_note_unresolved(unresolved, unresolved_cap, "native_terms_unavailable_single_electron");
+        } else if (native_analytic) {
+            if (!cli_native_term_audit(spec, native_terms, "analytic_4c_field", NULL,
+                                       unresolved, unresolved_cap)) ok = 0;
+        }
+    }
+    if (molecular_out) *molecular_out = refs_ok ?
+        (field->operator_flag == AIM_4C_BIE_COULOMB ? ref_dc :
+         field->operator_flag == AIM_4C_BIE_GAUNT ? ref_dcg : ref_dcb) : NAN;
+    if (regional_out) *regional_out = selected_energy;
+    free(nuclear_seen); free(region_charge); free(basins); free(regions);
+    return ok;
+}
+
 static int cli_audit_4c_field_partition(
     const char *spec, const aim_h5_4c_field_record *field, const aim_wfx_4c_density *d,
     int32_t nat, int has_bie, double basin_count, double basin_potential, double basin_energy,
     double electrons, double trace, double *molecular_out, double *regional_out,
     char *unresolved, size_t unresolved_cap, int audit_native_manifest)
 {
+    if (strcmp(field->method, "adaptive_vector_ray_v2") == 0) {
+        return cli_audit_4c_field_adaptive(spec, field, d, nat, has_bie, basin_count,
+                                           basin_potential, basin_energy, electrons, trace,
+                                           molecular_out, regional_out, unresolved, unresolved_cap,
+                                           audit_native_manifest);
+    }
     if (field->n_regions == 2) {
         return cli_audit_4c_field_mirror(spec, field, d, nat, has_bie, basin_count,
                                          basin_potential, basin_energy, electrons, trace,
@@ -3963,7 +4414,9 @@ static int cli_verify_one(
     printf(" chi=%d cp_flags=%d", (int)sum.euler, (int)sum.cp_flags);
     if (!sum.topology_consistent) printf(" topology_counts=failed");
     if (sum.invalid_population) printf(" basin_population=invalid");
-    if (sum.has_field) printf(" field_error_estimate=successive_uncertified");
+    if (sum.has_field && strcmp(sum.field.method, "adaptive_vector_ray_v2") == 0)
+        printf(" field_error_estimate=embedded_radial_angular_difference_uncertified trajectory_outer_estimates=unavailable");
+    else if (sum.has_field) printf(" field_error_estimate=successive_uncertified");
     else if (sum.field_claimed) printf(" field_diagnostics=unavailable");
     else if (have_errors) printf(" unconverged=%d", (int)sum.n_unconverged_basins);
     else printf(" unconverged=unavailable");

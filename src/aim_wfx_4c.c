@@ -46,6 +46,16 @@ int32_t aim_wfx_4c_density_external_charge_self_energy(
                                 energy_out, n_external_out);
 }
 
+int32_t aim_wfx_4c_density_get_real_nuclear_charges(
+    const aim_wfx_4c_density *density, int32_t *n_centers_out, const double **charges_out)
+{
+    if (!density || !n_centers_out || !charges_out) return AIM_ERR_ARG;
+    if (density->real_n_atoms <= 0 || !density->real_atomic_Z) return AIM_ERR_UNSUPPORTED;
+    *n_centers_out = density->real_n_atoms;
+    *charges_out = density->real_atomic_Z;
+    return AIM_OK;
+}
+
 static void aim_wfx_4c_destroy_members(aim_wfx_4c_density *density)
 {
     if (!density) return;
@@ -2795,6 +2805,262 @@ int32_t aim_wfx_4c_density_eval_point(
         density, xyz_bohr, deriv_order, scratch, rho_out, grad_out, hess_out);
     free(scratch);
     return status;
+}
+
+static int32_t aim_wfx_4c_log_jet_primitive(
+    const aim_prim_term *term, const double xyz[3], int32_t deriv_order, double jet[10])
+{
+    double tx[AIM_MAX_PRIM_L + 1][3], ty[AIM_MAX_PRIM_L + 1][3], tz[AIM_MAX_PRIM_L + 1][3];
+    double jx[3], jy[3], jz[3];
+    const double dx = xyz[0] - term->center[0];
+    const double dy = xyz[1] - term->center[1];
+    const double dz = xyz[2] - term->center[2];
+    const int32_t lx = term->exp_xyz[0], ly = term->exp_xyz[1], lz = term->exp_xyz[2];
+    if (lx < 0 || ly < 0 || lz < 0 || !(term->alpha > 0.0) || !isfinite(term->alpha) ||
+        !isfinite(dx) || !isfinite(dy) || !isfinite(dz)) return AIM_ERR_RANGE;
+    const double *px, *py, *pz;
+    if (lx <= AIM_MAX_PRIM_L && ly <= AIM_MAX_PRIM_L && lz <= AIM_MAX_PRIM_L) {
+        aim_wfx_4c_fill_poly1d(dx, term->alpha, deriv_order, tx);
+        aim_wfx_4c_fill_poly1d(dy, term->alpha, deriv_order, ty);
+        aim_wfx_4c_fill_poly1d(dz, term->alpha, deriv_order, tz);
+        px = tx[lx]; py = ty[ly]; pz = tz[lz];
+    } else {
+        aim_wfx_4c_monom_poly1d(lx, term->alpha, dx, deriv_order, jx);
+        aim_wfx_4c_monom_poly1d(ly, term->alpha, dy, deriv_order, jy);
+        aim_wfx_4c_monom_poly1d(lz, term->alpha, dz, deriv_order, jz);
+        px = jx; py = jy; pz = jz;
+    }
+    jet[0] = px[0] * py[0] * pz[0];
+    if (deriv_order >= 1) {
+        jet[1] = px[1] * py[0] * pz[0];
+        jet[2] = px[0] * py[1] * pz[0];
+        jet[3] = px[0] * py[0] * pz[1];
+    }
+    if (deriv_order >= 2) {
+        jet[4] = px[2] * py[0] * pz[0];
+        jet[5] = px[1] * py[1] * pz[0];
+        jet[6] = px[1] * py[0] * pz[1];
+        jet[7] = px[0] * py[2] * pz[0];
+        jet[8] = px[0] * py[1] * pz[1];
+        jet[9] = px[0] * py[0] * pz[2];
+    }
+    const int32_t n_jets = deriv_order == 0 ? 1 : (deriv_order == 1 ? 4 : 10);
+    return aim_all_finite(jet, (size_t)n_jets) ? AIM_OK : AIM_ERR_RANGE;
+}
+
+static int32_t aim_wfx_4c_log_jet_scale(
+    const aim_wfx_4c_density *density, const double xyz[3], int32_t deriv_order, double *scale_out)
+{
+    double log_scale = -INFINITY;
+    for (int32_t mu = 0; mu < density->n_prims; ++mu) {
+        const double coefficient_scale = density->prim_cmax[mu];
+        if (!isfinite(coefficient_scale)) return AIM_ERR_RANGE;
+        if (!(coefficient_scale > 0.0)) continue;
+        const aim_prim_term *term = &density->terms[mu];
+        const double dx = xyz[0] - term->center[0];
+        const double dy = xyz[1] - term->center[1];
+        const double dz = xyz[2] - term->center[2];
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        const double exponent = term->alpha * r2;
+        if (!isfinite(r2) || !isfinite(exponent)) return AIM_ERR_RANGE;
+        double polynomial[10] = {0.0};
+        const int32_t status = aim_wfx_4c_log_jet_primitive(term, xyz, deriv_order, polynomial);
+        if (status != AIM_OK) return status;
+        double polynomial_max = 0.0;
+        const int32_t n_jets = deriv_order == 0 ? 1 : (deriv_order == 1 ? 4 : 10);
+        for (int32_t q = 0; q < n_jets; ++q) {
+            const double magnitude = fabs(polynomial[q]);
+            if (magnitude > polynomial_max) polynomial_max = magnitude;
+        }
+        if (polynomial_max == 0.0) continue;
+        const double candidate = log(coefficient_scale) + log(polynomial_max) - exponent;
+        if (!isfinite(candidate)) return AIM_ERR_RANGE;
+        if (candidate > log_scale) log_scale = candidate;
+    }
+    if (!isfinite(log_scale)) return AIM_ERR_RANGE;
+    *scale_out = log_scale;
+    return AIM_OK;
+}
+
+static double aim_wfx_4c_log_jet_scaled_value(double log_factor, double value)
+{
+    if (value == 0.0) return 0.0;
+    const double log_magnitude = log_factor + log(fabs(value));
+    return copysign(exp(log_magnitude), value);
+}
+
+static int32_t aim_wfx_4c_accum_log_scaled_jets(
+    const aim_wfx_4c_density *density, const double xyz[3], int32_t deriv_order, double log_scale,
+    double *psi_re, double *psi_im)
+{
+    const int32_t n_act = density->n_active_spinors;
+    const int32_t n_jets = deriv_order == 0 ? 1 : (deriv_order == 1 ? 4 : 10);
+    const size_t spinor_stride = (size_t)n_act * 4u * (size_t)n_jets;
+    memset(psi_re, 0, spinor_stride * sizeof(double));
+    memset(psi_im, 0, spinor_stride * sizeof(double));
+
+    for (int32_t c = 0; c < density->n_acc_chunks; ++c) {
+        const size_t pb = density->chunk_prim_off[c];
+        const size_t pe = density->chunk_prim_off[c + 1u];
+        const size_t k = pe - pb;
+        if (k == 0 || k > 32u) return AIM_ERR_RANGE;
+        double scaled_basis[32][10] = {{0.0}};
+        double coeff_scale[32] = {0.0};
+        for (size_t j = 0; j < k; ++j) {
+            const size_t mu = pb + j;
+            const aim_prim_term *term = &density->terms[mu];
+            const double coefficient_scale = density->prim_cmax[mu];
+            if (!isfinite(coefficient_scale)) return AIM_ERR_RANGE;
+            if (!(coefficient_scale > 0.0)) continue;
+            const double dx = xyz[0] - term->center[0];
+            const double dy = xyz[1] - term->center[1];
+            const double dz = xyz[2] - term->center[2];
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            const double exponent = term->alpha * r2;
+            if (!isfinite(r2) || !isfinite(exponent)) return AIM_ERR_RANGE;
+            double polynomial[10] = {0.0};
+            const int32_t status = aim_wfx_4c_log_jet_primitive(term, xyz, deriv_order, polynomial);
+            if (status != AIM_OK) return status;
+            const double log_factor = log(coefficient_scale) - exponent - log_scale;
+            if (!isfinite(log_factor)) return AIM_ERR_RANGE;
+            for (int32_t q = 0; q < n_jets; ++q) {
+                scaled_basis[j][q] = aim_wfx_4c_log_jet_scaled_value(log_factor, polynomial[q]);
+                if (!isfinite(scaled_basis[j][q])) return AIM_ERR_RANGE;
+            }
+            coeff_scale[j] = coefficient_scale;
+        }
+
+        const int32_t component_base = (int32_t)density->chunk_comp_base[c];
+        for (int32_t sp = 0; sp < 2; ++sp) {
+            const size_t cs = (size_t)c * 2u + (size_t)sp;
+            const size_t rb = density->chunk_act_off[cs];
+            const size_t re_idx = density->chunk_act_off[cs + 1u];
+            const size_t db = density->chunk_data_off[cs];
+            const size_t component_offset = (size_t)(component_base + sp) * (size_t)n_jets;
+            const double *coefficient_re = density->chunk_c_re + db;
+            const double *coefficient_im = density->chunk_c_im + db;
+            for (size_t r = rb; r < re_idx; ++r) {
+                const int32_t active = density->chunk_ai[r];
+                if (active < 0 || active >= n_act) return AIM_ERR_RANGE;
+                const size_t base = (size_t)active * 4u * (size_t)n_jets + component_offset;
+                const size_t row = r - rb;
+                const double *cr = coefficient_re + row * k;
+                const double *ci = coefficient_im + row * k;
+                for (size_t j = 0; j < k; ++j) {
+                    const double norm = coeff_scale[j];
+                    if (!(norm > 0.0)) continue;
+                    const double crj = cr[j] / norm;
+                    const double cij = ci[j] / norm;
+                    if (!isfinite(crj) || !isfinite(cij)) return AIM_ERR_RANGE;
+                    for (int32_t q = 0; q < n_jets; ++q) {
+                        psi_re[base + (size_t)q] += crj * scaled_basis[j][q];
+                        psi_im[base + (size_t)q] += cij * scaled_basis[j][q];
+                    }
+                }
+            }
+        }
+    }
+    if (!aim_all_finite(psi_re, spinor_stride) || !aim_all_finite(psi_im, spinor_stride)) return AIM_ERR_RANGE;
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_wfx_4c_log_density_jet(
+    const aim_wfx_4c_density *density, const double xyz_bohr[3], int32_t deriv_order, double *scratch,
+    double *ln_rho_out, double grad_ln_rho_out[3], double hess_ln_rho_out[9])
+{
+    if (!density || !xyz_bohr || !scratch || !ln_rho_out || deriv_order < 0 || deriv_order > 2 ||
+        (deriv_order >= 1 && !grad_ln_rho_out) || (deriv_order >= 2 && !hess_ln_rho_out)) return AIM_ERR_ARG;
+    if (!aim_coords_ok(xyz_bohr, 3) || density->n_active_spinors <= 0 || density->n_nz == 0) return AIM_ERR_RANGE;
+
+    double log_scale = 0.0;
+    int32_t status = aim_wfx_4c_log_jet_scale(density, xyz_bohr, deriv_order, &log_scale);
+    if (status != AIM_OK) return status;
+    const int32_t n_act = density->n_active_spinors;
+    const int32_t n_jets = deriv_order == 0 ? 1 : (deriv_order == 1 ? 4 : 10);
+    const size_t spinor_stride = (size_t)n_act * 4u * (size_t)n_jets;
+    double *psi_re = scratch;
+    double *psi_im = scratch + spinor_stride;
+    status = aim_wfx_4c_accum_log_scaled_jets(
+        density, xyz_bohr, deriv_order, log_scale, psi_re, psi_im);
+    if (status != AIM_OK) return status;
+
+    static const int32_t second_comp[3][3] = {{4, 5, 6}, {5, 7, 8}, {6, 8, 9}};
+    double rho_scaled = 0.0;
+    double grad_scaled[3] = {0.0, 0.0, 0.0};
+    double hess_scaled[9] = {0.0};
+    for (size_t k = 0; k < density->n_nz; ++k) {
+        const int32_t p = density->nz_ai_p[k];
+        const int32_t q = density->nz_ai_q[k];
+        const double d_re = density->nz_re[k];
+        const double d_im = density->nz_im[k];
+        if (p < 0 || p >= n_act || q < 0 || q >= n_act || !isfinite(d_re) || !isfinite(d_im))
+            return AIM_ERR_RANGE;
+        for (int32_t component = 0; component < 4; ++component) {
+            const size_t p0 = aim_wfx_4c_act_jet_index(p, component, 0, n_jets);
+            const size_t q0 = aim_wfx_4c_act_jet_index(q, component, 0, n_jets);
+            rho_scaled += aim_wfx_4c_density_product(
+                d_re, d_im, psi_re[p0], psi_im[p0], psi_re[q0], psi_im[q0]);
+            if (deriv_order >= 1) {
+                for (int32_t axis = 0; axis < 3; ++axis) {
+                    const size_t pi = aim_wfx_4c_act_jet_index(p, component, axis + 1, n_jets);
+                    const size_t qi = aim_wfx_4c_act_jet_index(q, component, axis + 1, n_jets);
+                    grad_scaled[axis] +=
+                        aim_wfx_4c_density_product(d_re, d_im,
+                            psi_re[pi], psi_im[pi], psi_re[q0], psi_im[q0]) +
+                        aim_wfx_4c_density_product(d_re, d_im,
+                            psi_re[p0], psi_im[p0], psi_re[qi], psi_im[qi]);
+                }
+            }
+            if (deriv_order >= 2) {
+                for (int32_t i = 0; i < 3; ++i) {
+                    for (int32_t j = i; j < 3; ++j) {
+                        const size_t pij = aim_wfx_4c_act_jet_index(p, component, second_comp[i][j], n_jets);
+                        const size_t qij = aim_wfx_4c_act_jet_index(q, component, second_comp[i][j], n_jets);
+                        const size_t pi = aim_wfx_4c_act_jet_index(p, component, i + 1, n_jets);
+                        const size_t qi = aim_wfx_4c_act_jet_index(q, component, i + 1, n_jets);
+                        const size_t pj = aim_wfx_4c_act_jet_index(p, component, j + 1, n_jets);
+                        const size_t qj = aim_wfx_4c_act_jet_index(q, component, j + 1, n_jets);
+                        const double contribution =
+                            aim_wfx_4c_density_product(d_re, d_im,
+                                psi_re[pij], psi_im[pij], psi_re[q0], psi_im[q0]) +
+                            aim_wfx_4c_density_product(d_re, d_im,
+                                psi_re[pi], psi_im[pi], psi_re[qj], psi_im[qj]) +
+                            aim_wfx_4c_density_product(d_re, d_im,
+                                psi_re[pj], psi_im[pj], psi_re[qi], psi_im[qi]) +
+                            aim_wfx_4c_density_product(d_re, d_im,
+                                psi_re[p0], psi_im[p0], psi_re[qij], psi_im[qij]);
+                        hess_scaled[3 * i + j] += contribution;
+                        if (i != j) hess_scaled[3 * j + i] += contribution;
+                    }
+                }
+            }
+        }
+    }
+    if (!isfinite(rho_scaled) || !(rho_scaled > 0.0) ||
+        (deriv_order >= 1 && !aim_all_finite(grad_scaled, 3)) ||
+        (deriv_order >= 2 && !aim_all_finite(hess_scaled, 9))) return AIM_ERR_RANGE;
+
+    const double ln_rho = 2.0 * log_scale + log(rho_scaled);
+    if (!isfinite(ln_rho)) return AIM_ERR_RANGE;
+    double grad_ln_rho[3] = {0.0, 0.0, 0.0};
+    double hess_ln_rho[9] = {0.0};
+    if (deriv_order >= 1) {
+        for (int32_t i = 0; i < 3; ++i) grad_ln_rho[i] = grad_scaled[i] / rho_scaled;
+        if (!aim_all_finite(grad_ln_rho, 3)) return AIM_ERR_RANGE;
+    }
+    if (deriv_order >= 2) {
+        for (int32_t i = 0; i < 3; ++i) {
+            for (int32_t j = 0; j < 3; ++j) {
+                hess_ln_rho[3 * i + j] = hess_scaled[3 * i + j] / rho_scaled -
+                                         grad_ln_rho[i] * grad_ln_rho[j];
+            }
+        }
+        if (!aim_all_finite(hess_ln_rho, 9)) return AIM_ERR_RANGE;
+    }
+    *ln_rho_out = ln_rho;
+    if (deriv_order >= 1) memcpy(grad_ln_rho_out, grad_ln_rho, sizeof(grad_ln_rho));
+    if (deriv_order >= 2) memcpy(hess_ln_rho_out, hess_ln_rho, sizeof(hess_ln_rho));
+    return AIM_OK;
 }
 
 static int32_t aim_wfx_4c_density_source_eval(
