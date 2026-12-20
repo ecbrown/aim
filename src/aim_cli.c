@@ -7645,7 +7645,7 @@ static int cmd_scene(int argc, char **argv)
         return 1;
     }
     aim_scene sc;
-    int32_t rc = aim_scene_build(ctx, eval_wfn, in_path, AIM_SCENE_ALL, &sc);
+    int32_t rc = aim_scene_build(ctx, eval_wfn, in_path, AIM_SCENE_ALL_WITH_BASINS_AND_SYMMETRY, &sc);
     aim_gaussian_df_destroy(gdf);
     aim_wfn_destroy(wfn);
     aim_ctx_destroy(ctx);

@@ -22,7 +22,12 @@ enum aim_scene_flags {
     AIM_SCENE_INCLUDE_GRADFLOW = 4,
     AIM_SCENE_INCLUDE_IAS      = 8,
     AIM_SCENE_INCLUDE_CONTOURS = 16,
-    AIM_SCENE_ALL              = 31
+    AIM_SCENE_INCLUDE_BASIN_SECTIONS = 32,
+    AIM_SCENE_INCLUDE_SYMMETRY_PLANES = 64,
+    AIM_SCENE_CLASSIC_ALL      = 31,
+    AIM_SCENE_ALL              = 95,
+    AIM_SCENE_ALL_WITH_BASINS  = 63,
+    AIM_SCENE_ALL_WITH_BASINS_AND_SYMMETRY = 127
 };
 
 enum aim_scene_line_kind {
@@ -58,6 +63,34 @@ typedef struct aim_scene_mesh {
     int32_t *tris_idx;  /* [3 * n_tris] */
 } aim_scene_mesh;
 
+typedef struct aim_scene_basin_attractor {
+    int32_t atom_index; /* matching nuclear attractor, or -1 for a nonnuclear attractor */
+    double  xyz[3];
+} aim_scene_basin_attractor;
+
+typedef struct aim_scene_basin_section {
+    char    label[40];
+    double  origin[3];
+    double  u[3];
+    double  v[3];
+    double  u_min;
+    double  u_max;
+    double  v_min;
+    double  v_max;
+    int32_t columns;
+    int32_t rows;
+    int32_t *owners; /* [columns * rows], v-major; -1 means that ascent did not resolve to a listed attractor */
+} aim_scene_basin_section;
+
+typedef struct aim_scene_symmetry_plane {
+    int32_t operation_index;
+    int32_t axial_family_representative;
+    char    label[128];
+    double  origin[3];
+    double  normal[3];
+    double  vertices_xyz[12]; /* four corners of the finite display quad */
+} aim_scene_symmetry_plane;
+
 typedef struct aim_scene {
     char                title[128];
     double              bounds_min[3];
@@ -74,6 +107,14 @@ typedef struct aim_scene {
     int32_t             n_meshes;
     aim_scene_mesh     *meshes;
     int32_t             eval_mode;      /* enum aim_df_mode (0=df_polish, 1=exact, 2=df_only) */
+    int32_t                      n_basin_attractors;
+    aim_scene_basin_attractor   *basin_attractors;
+    int32_t                      n_basin_sections;
+    aim_scene_basin_section     *basin_sections;
+    int32_t                      symmetry_operations;
+    char                         symmetry_group[16];
+    int32_t                      n_symmetry_planes;
+    aim_scene_symmetry_plane    *symmetry_planes;
 } aim_scene;
 
 AIM_API int32_t aim_scene_build(

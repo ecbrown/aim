@@ -466,9 +466,9 @@ static const aim_param_spec aim_param_registry[] = {
     /* scene */
     AIM_PARAM_INT("scene.layers", "--scene-layers", "scene",
                   AIM_PARAM_MIN_CLOSED | AIM_PARAM_MAX_CLOSED,
-                  31, 1, 31, "31", "bitmask",
-                  "Bitmask enabling 3D scene layers (1=atoms,2=paths,4=CPs,8=IAS,16=VSCC)",
-                  "Combine bits freely (31 exports all layers; 7 omits IAS and VSCC lone-pair candidates)."),
+                  95, 1, 127, "95", "bitmask",
+                  "Bitmask enabling scene layers (1=CPs,2=bond paths,4=gradient lines,8=IAS,16=density contours,32=basin sections,64=certified symmetry planes)",
+                  "Combine bits freely; 95 exports the established layers plus symmetry planes, while 127 also traces the bounded basin ownership section."),
     AIM_PARAM_FLT("scene.path_max_step", "--scene-path-max-step", "scene",
                   AIM_PARAM_MIN_CLOSED | AIM_PARAM_MAX_CLOSED,
                   0.02, 1e-4, 1.0, "0.02", "bohr",

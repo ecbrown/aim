@@ -139,6 +139,11 @@ static const char *aim_cp_signature_label(int32_t sig)
     }
 }
 
+static int32_t aim_scene_add_symmetry_planes(const aim_sym_group *grp, aim_scene *sc);
+static int32_t aim_scene_add_basin_sections(
+    const aim_ctx *ctx, const aim_wfn *wfn, const aim_cp *cps, int32_t n_cps,
+    const aim_sym_group *grp, aim_scene *sc);
+
 void aim_scene_free(aim_scene *sc)
 {
     if (!sc) {
@@ -156,6 +161,14 @@ void aim_scene_free(aim_scene *sc)
         }
         free(sc->meshes);
     }
+    free(sc->basin_attractors);
+    if (sc->basin_sections) {
+        for (int32_t i = 0; i < sc->n_basin_sections; ++i) {
+            free(sc->basin_sections[i].owners);
+        }
+        free(sc->basin_sections);
+    }
+    free(sc->symmetry_planes);
     memset(sc, 0, sizeof(*sc));
 }
 
@@ -980,10 +993,11 @@ static int32_t aim_scene_add_gradflow(aim_scene *sc, const aim_wfn *wfn,
 static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, const char *title_opt,
                                             uint32_t flags, const aim_cp *cps, int32_t n_cps, aim_scene *out)
 {
-    if (!wfn || !out || (flags & ~((uint32_t)AIM_SCENE_ALL))) {
+    if (!wfn || !out || (flags & ~((uint32_t)AIM_SCENE_ALL_WITH_BASINS_AND_SYMMETRY))) {
         return AIM_ERR_ARG;
     }
-    if (flags == AIM_SCENE_ALL && ctx && aim_ctx_param_is_set_key(ctx, "scene.layers")) {
+    if ((flags & AIM_SCENE_CLASSIC_ALL) == AIM_SCENE_CLASSIC_ALL && ctx &&
+        aim_ctx_param_is_set_key(ctx, "scene.layers")) {
         flags = (uint32_t)aim_ctx_param_i64_or(ctx, "scene.layers", flags);
     }
     memset(out, 0, sizeof(*out));
@@ -1069,7 +1083,7 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
         return AIM_OK;
     }
     if (!cps && (flags & (AIM_SCENE_INCLUDE_CPS | AIM_SCENE_INCLUDE_BONDS | AIM_SCENE_INCLUDE_IAS |
-                          AIM_SCENE_INCLUDE_GRADFLOW))) {
+                          AIM_SCENE_INCLUDE_GRADFLOW | AIM_SCENE_INCLUDE_BASIN_SECTIONS))) {
         int32_t max_cps = (nat * 16 > 64) ? (nat * 16) : 64;
         if (ctx && aim_ctx_param_is_set_key(ctx, "cp.max_cps")) {
             int32_t pcap = (int32_t)aim_ctx_param_i64_or(ctx, "cp.max_cps", 0);
@@ -1458,6 +1472,19 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
         }
     }
 
+    if (flags & AIM_SCENE_INCLUDE_SYMMETRY_PLANES) {
+        status = aim_scene_add_symmetry_planes(have_sc_sym ? &sc_grp : NULL, out);
+        if (status != AIM_OK) {
+            goto finish_scene;
+        }
+    }
+    if (flags & AIM_SCENE_INCLUDE_BASIN_SECTIONS) {
+        status = aim_scene_add_basin_sections(ctx, eval_wfn, cps, n_cps, have_sc_sym ? &sc_grp : NULL, out);
+        if (status != AIM_OK) {
+            goto finish_scene;
+        }
+    }
+
     if (out->bounds_min[0] > out->bounds_max[0]) {
         out->bounds_min[0] = out->bounds_min[1] = out->bounds_min[2] = -2.0;
         out->bounds_max[0] = out->bounds_max[1] = out->bounds_max[2] = 2.0;
@@ -1480,6 +1507,475 @@ finish_scene:
 int32_t aim_scene_build(aim_ctx *ctx, const aim_wfn *wfn, const char *title_opt, uint32_t flags, aim_scene *out)
 {
     return aim_scene_build_with_points(ctx, wfn, title_opt, flags, NULL, 0, out);
+}
+
+static int aim_scene_normalize(double v[3])
+{
+    const double n = hypot(hypot(v[0], v[1]), v[2]);
+    if (!(n > 0.0) || !isfinite(n)) return 0;
+    for (int i = 0; i < 3; ++i) v[i] /= n;
+    return 1;
+}
+
+static double aim_scene_distance3(const double a[3], const double b[3])
+{
+    return hypot(hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2]);
+}
+
+static double aim_scene_scene_radius(const aim_scene *sc, const double origin[3])
+{
+    double radius = 0.0;
+#define AIM_SCENE_RADIUS_SCAN(POINTS, COUNT) \
+    do { \
+        for (int32_t i_ = 0; i_ < (COUNT); ++i_) { \
+            const double r_ = aim_scene_distance3((POINTS) + 3 * (size_t)i_, origin); \
+            if (isfinite(r_) && r_ > radius) radius = r_; \
+        } \
+    } while (0)
+    AIM_SCENE_RADIUS_SCAN(sc->atom_xyz, sc->n_atoms);
+    AIM_SCENE_RADIUS_SCAN(sc->line_pts_xyz, sc->total_line_pts);
+    for (int32_t i = 0; i < sc->n_cps; ++i) {
+        const double r = aim_scene_distance3(sc->cps[i].xyz, origin);
+        if (isfinite(r) && r > radius) radius = r;
+    }
+    for (int32_t i = 0; i < sc->n_meshes; ++i) {
+        AIM_SCENE_RADIUS_SCAN(sc->meshes[i].verts_xyz, sc->meshes[i].n_verts);
+    }
+#undef AIM_SCENE_RADIUS_SCAN
+    return fmax(4.0, radius + 2.0);
+}
+
+static int aim_scene_reflection_normal(const aim_sym_op *op, double normal[3], double tol)
+{
+    if (!op || !op->is_mirror || !isfinite(op->det) || fabs(op->det + 1.0) > 1e-6 ||
+        !aim_all_finite(op->R, 9)) return 0;
+    memcpy(normal, op->mirror_n, 3 * sizeof(double));
+    if (!aim_scene_normalize(normal)) return 0;
+    double worst = 0.0;
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            const double expected = (i == j ? 1.0 : 0.0) - 2.0 * normal[i] * normal[j];
+            const double d = fabs(op->R[3 * i + j] - expected);
+            if (d > worst) worst = d;
+        }
+    }
+    if (worst > tol) return 0;
+    for (int i = 0; i < 3; ++i) {
+        if (fabs(normal[i]) <= 1e-12) continue;
+        if (normal[i] < 0.0) for (int j = 0; j < 3; ++j) normal[j] = -normal[j];
+        break;
+    }
+    return 1;
+}
+
+static int aim_scene_same_plane_normal(const double a[3], const double b[3])
+{
+    const double dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    return fabs(dot) >= 1.0 - 1e-7;
+}
+
+static void aim_scene_symmetry_plane_frame(
+    const double origin[3], const double normal[3], double halfspan, aim_scene_symmetry_plane *plane)
+{
+    double ref[3] = {1.0, 0.0, 0.0};
+    if (fabs(normal[0]) > 0.8) {
+        ref[0] = 0.0;
+        ref[1] = 1.0;
+    }
+    double u[3] = {normal[1] * ref[2] - normal[2] * ref[1],
+                   normal[2] * ref[0] - normal[0] * ref[2],
+                   normal[0] * ref[1] - normal[1] * ref[0]};
+    (void)aim_scene_normalize(u);
+    double v[3] = {normal[1] * u[2] - normal[2] * u[1],
+                   normal[2] * u[0] - normal[0] * u[2],
+                   normal[0] * u[1] - normal[1] * u[0]};
+    const double signs[4][2] = {{-1.0, -1.0}, {1.0, -1.0}, {1.0, 1.0}, {-1.0, 1.0}};
+    memcpy(plane->origin, origin, 3 * sizeof(double));
+    memcpy(plane->normal, normal, 3 * sizeof(double));
+    for (int c = 0; c < 4; ++c) {
+        for (int k = 0; k < 3; ++k) {
+            plane->vertices_xyz[3 * c + k] = origin[k] + halfspan * (signs[c][0] * u[k] + signs[c][1] * v[k]);
+        }
+    }
+}
+
+static int32_t aim_scene_add_symmetry_planes(const aim_sym_group *grp, aim_scene *sc)
+{
+    if (!grp || grp->n_ops <= 1 || !grp->ops || !sc || !aim_all_finite(grp->com, 3)) return AIM_OK;
+    if (grp->n_ops > INT32_MAX - 1 || (size_t)(grp->n_ops + 1) > SIZE_MAX / sizeof(aim_scene_symmetry_plane)) {
+        return AIM_ERR_RANGE;
+    }
+    aim_scene_symmetry_plane *planes = calloc((size_t)grp->n_ops + 1u, sizeof(*planes));
+    if (!planes) return AIM_ERR_NOMEM;
+    const double halfspan = aim_scene_scene_radius(sc, grp->com);
+    const double op_tol = fmax(1e-8, 4.0 * (grp->op_tol > 0.0 ? grp->op_tol : 1e-5));
+    int32_t n_planes = 0;
+    for (int32_t g = 0; g < grp->n_ops; ++g) {
+        double normal[3];
+        if (!aim_scene_reflection_normal(&grp->ops[g], normal, op_tol)) continue;
+        int duplicate = 0;
+        for (int32_t p = 0; p < n_planes; ++p) {
+            if (aim_scene_same_plane_normal(planes[p].normal, normal)) {
+                duplicate = 1;
+                break;
+            }
+        }
+        if (duplicate) continue;
+        aim_scene_symmetry_plane *plane = &planes[n_planes];
+        plane->operation_index = g;
+        snprintf(plane->label, sizeof(plane->label), "certified reflection plane %d", (int)(n_planes + 1));
+        aim_scene_symmetry_plane_frame(grp->com, normal, halfspan, plane);
+        ++n_planes;
+    }
+
+    if (grp->is_axial_exact && grp->is_linear && aim_all_finite(grp->linear_dir, 3)) {
+        double axis[3] = {grp->linear_dir[0], grp->linear_dir[1], grp->linear_dir[2]};
+        if (aim_scene_normalize(axis)) {
+            double ref[3] = {1.0, 0.0, 0.0};
+            if (fabs(axis[0]) > 0.8) {
+                ref[0] = 0.0;
+                ref[1] = 1.0;
+            }
+            double normal[3] = {axis[1] * ref[2] - axis[2] * ref[1],
+                                axis[2] * ref[0] - axis[0] * ref[2],
+                                axis[0] * ref[1] - axis[1] * ref[0]};
+            if (aim_scene_normalize(normal)) {
+                int duplicate = 0;
+                for (int32_t p = 0; p < n_planes; ++p) {
+                    if (aim_scene_same_plane_normal(planes[p].normal, normal)) {
+                        duplicate = 1;
+                        break;
+                    }
+                }
+                if (!duplicate) {
+                    aim_scene_symmetry_plane *plane = &planes[n_planes++];
+                    plane->operation_index = -1;
+                    plane->axial_family_representative = 1;
+                    snprintf(plane->label, sizeof(plane->label), "representative meridional plane of the continuous axial family");
+                    aim_scene_symmetry_plane_frame(grp->com, normal, halfspan, plane);
+                }
+            }
+        }
+    }
+    if (n_planes == 0) {
+        free(planes);
+        return AIM_OK;
+    }
+    sc->symmetry_operations = grp->n_ops;
+    snprintf(sc->symmetry_group, sizeof(sc->symmetry_group), "%s", grp->schoenflies);
+    sc->n_symmetry_planes = n_planes;
+    sc->symmetry_planes = planes;
+    for (int32_t p = 0; p < n_planes; ++p) {
+        for (int32_t v = 0; v < 4; ++v) aim_scene_expand_bounds(sc, planes[p].vertices_xyz + 3 * v);
+    }
+    return AIM_OK;
+}
+
+typedef struct aim_scene_basin_density_ctx {
+    const aim_wfn *wfn;
+} aim_scene_basin_density_ctx;
+
+static void aim_scene_basin_log_density(
+    const void *user, const double xyz[3], double *scratch, double *ln_rho, double grad[3])
+{
+    const aim_scene_basin_density_ctx *ctx = (const aim_scene_basin_density_ctx *)user;
+    double rho = NAN, g[3] = {NAN, NAN, NAN};
+    aim_eval_density_point_buf(ctx->wfn, xyz, 1, scratch, &rho, g, NULL, NULL, NULL, NULL);
+    if (!(rho > 1e-280) || !isfinite(rho) || !aim_all_finite(g, 3)) {
+        *ln_rho = log(1e-300);
+        grad[0] = grad[1] = grad[2] = 0.0;
+        return;
+    }
+    *ln_rho = log(rho);
+    for (int i = 0; i < 3; ++i) grad[i] = g[i] / rho;
+}
+
+static int32_t aim_scene_basin_log_hessian(const void *user, const double xyz[3], double *scratch, double hessian[9])
+{
+    const aim_scene_basin_density_ctx *ctx = (const aim_scene_basin_density_ctx *)user;
+    double rho = NAN, grad[3] = {NAN, NAN, NAN}, hess[9] = {0.0};
+    aim_eval_density_point_buf(ctx->wfn, xyz, 2, scratch, &rho, grad, hess, NULL, NULL, NULL);
+    if (!(rho > 1e-280) || !isfinite(rho) || !aim_all_finite(grad, 3) || !aim_all_finite(hess, 9)) return AIM_ERR_RANGE;
+    for (int i = 0; i < 3; ++i) {
+        const double gi = grad[i] / rho;
+        for (int j = 0; j < 3; ++j) hessian[3 * i + j] = hess[3 * i + j] / rho - gi * (grad[j] / rho);
+    }
+    return aim_all_finite(hessian, 9) ? AIM_OK : AIM_ERR_RANGE;
+}
+
+static void aim_scene_basin_verify_atom_map(
+    const aim_sym_group *grp, int32_t n_atoms, int32_t n_attr,
+    aim_scene_basin_attractor *attrs, const int32_t *attr_of_atom)
+{
+    if (!grp || grp->n_ops <= 1 || !grp->ops || !attrs || !attr_of_atom) return;
+    uint8_t *bad = calloc((size_t)n_attr, sizeof(*bad));
+    if (!bad) return;
+    for (int32_t g = 0; g < grp->n_ops; ++g) {
+        const aim_sym_op *op = &grp->ops[g];
+        if (!op->atom_perm) continue;
+        for (int32_t a = 0; a < n_atoms; ++a) {
+            const int32_t b = op->atom_perm[a];
+            if (b < 0 || b >= n_atoms || b == a) continue;
+            const int32_t ia = attr_of_atom[a], ib = attr_of_atom[b];
+            if (ia < 0 && ib < 0) continue;
+            if (ia < 0 || ib < 0) {
+                if (ia >= 0) bad[ia] = 1;
+                if (ib >= 0) bad[ib] = 1;
+                continue;
+            }
+            double image[3];
+            aim_sym_apply_point(op, grp->com, attrs[ia].xyz, image);
+            if (aim_scene_distance3(image, attrs[ib].xyz) > 1e-3) {
+                bad[ia] = 1;
+                bad[ib] = 1;
+            }
+        }
+    }
+    for (int32_t i = 0; i < n_attr; ++i) if (bad[i]) attrs[i].atom_index = -1;
+    free(bad);
+}
+
+static int32_t aim_scene_basin_align_to_reflection(
+    const aim_sym_group *grp, double origin[3], double u[3], double v[3])
+{
+    if (!grp || grp->n_ops <= 1 || !grp->ops) return -1;
+    double plane_normal[3] = {u[1] * v[2] - u[2] * v[1],
+                              u[2] * v[0] - u[0] * v[2],
+                              u[0] * v[1] - u[1] * v[0]};
+    if (!aim_scene_normalize(plane_normal)) return -1;
+    const double tol = fmax(1e-8, 4.0 * (grp->op_tol > 0.0 ? grp->op_tol : 1e-5));
+    for (int32_t g = 0; g < grp->n_ops; ++g) {
+        double normal[3];
+        if (!aim_scene_reflection_normal(&grp->ops[g], normal, tol)) continue;
+        const double out_of_plane = normal[0] * plane_normal[0] + normal[1] * plane_normal[1] + normal[2] * plane_normal[2];
+        if (fabs(out_of_plane) > 1e-6) continue;
+        /* v = normal of the molecular plane crossed with the reflection normal. */
+        v[0] = plane_normal[1] * normal[2] - plane_normal[2] * normal[1];
+        v[1] = plane_normal[2] * normal[0] - plane_normal[0] * normal[2];
+        v[2] = plane_normal[0] * normal[1] - plane_normal[1] * normal[0];
+        if (!aim_scene_normalize(v)) continue;
+        memcpy(u, normal, 3 * sizeof(double));
+        const double offset = (origin[0] - grp->com[0]) * normal[0] +
+                              (origin[1] - grp->com[1]) * normal[1] +
+                              (origin[2] - grp->com[2]) * normal[2];
+        for (int k = 0; k < 3; ++k) origin[k] -= offset * normal[k];
+        return g;
+    }
+    return -1;
+}
+
+static int32_t *aim_scene_basin_image_map(
+    const aim_sym_group *grp, int32_t operation_index, int32_t n_attr,
+    const aim_scene_basin_attractor *attrs)
+{
+    if (!grp || operation_index < 0 || operation_index >= grp->n_ops || n_attr <= 0 || !attrs) return NULL;
+    int32_t *image = malloc((size_t)n_attr * sizeof(*image));
+    if (!image) return NULL;
+    const aim_sym_op *op = &grp->ops[operation_index];
+    const double tol = fmax(1e-3, grp->site_tol > 0.0 ? 2.0 * grp->site_tol : 0.0);
+    for (int32_t i = 0; i < n_attr; ++i) {
+        double transformed[3];
+        aim_sym_apply_point(op, grp->com, attrs[i].xyz, transformed);
+        int32_t best = -1;
+        double best_d = DBL_MAX;
+        for (int32_t j = 0; j < n_attr; ++j) {
+            const double d = aim_scene_distance3(transformed, attrs[j].xyz);
+            if (d < best_d) { best = j; best_d = d; }
+        }
+        image[i] = best_d <= tol ? best : -1;
+    }
+    return image;
+}
+
+typedef struct aim_scene_basin_owner_job {
+    const aim_basin_field *field;
+    aim_scene_basin_section *section;
+    double *scratch_by_worker;
+    size_t scratch_per_worker;
+    int32_t n_workers;
+    int32_t grid;
+} aim_scene_basin_owner_job;
+
+static void aim_scene_basin_owner_range(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    aim_scene_basin_owner_job *job = (aim_scene_basin_owner_job *)arg;
+    if (!job || tid < 0 || tid >= job->n_workers) return;
+    double *scratch = job->scratch_by_worker + (size_t)tid * job->scratch_per_worker;
+    const int32_t grid = job->grid;
+    for (aim_int k = begin; k < end; ++k) {
+        const int32_t row = (int32_t)(k / grid), col = (int32_t)(k % grid);
+        const double vv = job->section->v_min + (job->section->v_max - job->section->v_min) *
+                          (double)row / (double)(grid - 1);
+        const double uu = job->section->u_min + (job->section->u_max - job->section->u_min) *
+                          (double)col / (double)(grid - 1);
+        double point[3];
+        for (int i = 0; i < 3; ++i) {
+            point[i] = job->section->origin[i] + uu * job->section->u[i] + vv * job->section->v[i];
+        }
+        int unlisted = 0, captured = 0;
+        const int32_t owner = aim_basin_owner(job->field, point, 3e-7, scratch, NULL, &unlisted, &captured);
+        job->section->owners[(size_t)k] =
+            (captured && !unlisted && owner >= 0 && owner < job->field->n_attr) ? owner : -1;
+    }
+}
+
+static int32_t aim_scene_add_basin_sections(
+    const aim_ctx *ctx, const aim_wfn *wfn, const aim_cp *cps, int32_t n_cps,
+    const aim_sym_group *grp, aim_scene *sc)
+{
+    enum { GRID = 97 };
+    if (!sc || !wfn || n_cps < 0 || (n_cps > 0 && !cps) || wfn->nao <= 0 ||
+        (uint64_t)wfn->nao > SIZE_MAX / (10u * sizeof(double))) return AIM_ERR_ARG;
+    int32_t n_attr = 0;
+    for (int32_t i = 0; i < n_cps; ++i) {
+        if (cps[i].rank == 3 && cps[i].signature == -3) ++n_attr;
+    }
+    if (n_attr < 0 || (size_t)n_attr > SIZE_MAX / sizeof(*sc->basin_attractors)) return AIM_ERR_RANGE;
+    aim_scene_basin_attractor *attrs = n_attr ? calloc((size_t)n_attr, sizeof(*attrs)) : NULL;
+    double *caps = n_attr ? calloc((size_t)n_attr, sizeof(*caps)) : NULL;
+    double *attr_xyz = n_attr ? calloc(3u * (size_t)n_attr, sizeof(*attr_xyz)) : NULL;
+    int32_t *attr_of_atom = wfn->n_atoms > 0 ? malloc((size_t)wfn->n_atoms * sizeof(*attr_of_atom)) : NULL;
+    if ((n_attr && (!attrs || !caps || !attr_xyz)) || (wfn->n_atoms > 0 && !attr_of_atom)) {
+        free(attrs); free(caps); free(attr_xyz); free(attr_of_atom);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t a = 0; a < wfn->n_atoms; ++a) attr_of_atom[a] = -1;
+    int32_t ai = 0;
+    for (int32_t i = 0; i < n_cps; ++i) {
+        if (cps[i].rank != 3 || cps[i].signature != -3) continue;
+        memcpy(attrs[ai].xyz, cps[i].xyz, 3 * sizeof(double));
+        memcpy(attr_xyz + 3 * (size_t)ai, cps[i].xyz, 3 * sizeof(double));
+        attrs[ai].atom_index = -1;
+        caps[ai] = 0.04;
+        ++ai;
+    }
+
+    if (n_attr > 0 && wfn->n_atoms > 0) {
+        double *nuclear_xyz = calloc(3u * (size_t)wfn->n_atoms, sizeof(double));
+        double *nuclear_cap = calloc((size_t)wfn->n_atoms, sizeof(double));
+        if (!nuclear_xyz || !nuclear_cap) {
+            free(nuclear_xyz); free(nuclear_cap); free(attrs); free(caps); free(attr_xyz); free(attr_of_atom);
+            return AIM_ERR_NOMEM;
+        }
+        aim_find_basin_attractors(wfn, nuclear_xyz, nuclear_cap);
+        for (int32_t a = 0; a < wfn->n_atoms; ++a) {
+            if (!(wfn->atomic_Z[a] > 0.0)) continue;
+            int32_t best = -1;
+            double best_d = DBL_MAX;
+            for (int32_t i = 0; i < n_attr; ++i) {
+                if (attrs[i].atom_index >= 0) continue;
+                const double d = aim_scene_distance3(attrs[i].xyz, nuclear_xyz + 3 * (size_t)a);
+                const double tol = fmax(1e-4, 0.5 * fmax(0.0, nuclear_cap[a]));
+                if (d <= tol && d < best_d) { best = i; best_d = d; }
+            }
+            if (best >= 0) {
+                attrs[best].atom_index = a;
+                caps[best] = fmax(1e-5, nuclear_cap[a]);
+                attr_of_atom[a] = best;
+            }
+        }
+        free(nuclear_xyz);
+        free(nuclear_cap);
+        aim_scene_basin_verify_atom_map(grp, wfn->n_atoms, n_attr, attrs, attr_of_atom);
+    }
+
+    sc->n_basin_attractors = n_attr;
+    sc->basin_attractors = attrs;
+    sc->n_basin_sections = 1;
+    sc->basin_sections = calloc(1u, sizeof(*sc->basin_sections));
+    if (!sc->basin_sections) {
+        free(caps); free(attr_xyz); free(attr_of_atom);
+        return AIM_ERR_NOMEM;
+    }
+    aim_scene_basin_section *section = &sc->basin_sections[0];
+    snprintf(section->label, sizeof(section->label), "Molecular plane");
+    aim_scene_pick_plane(sc, section->origin, section->u, section->v);
+    const int32_t plane_reflection = aim_scene_basin_align_to_reflection(
+        grp, section->origin, section->u, section->v);
+    const double halfspan = aim_scene_contour_span(sc, section->origin, section->u, section->v) + 2.0;
+    section->u_min = -halfspan;
+    section->u_max = halfspan;
+    section->v_min = -halfspan;
+    section->v_max = halfspan;
+    section->columns = GRID;
+    section->rows = GRID;
+    const size_t n_samples = (size_t)GRID * (size_t)GRID;
+    section->owners = malloc(n_samples * sizeof(*section->owners));
+    if (!section->owners) {
+        free(caps); free(attr_xyz); free(attr_of_atom);
+        return AIM_ERR_NOMEM;
+    }
+
+    if (n_attr > 0) {
+        const aim_scene_basin_density_ctx density_ctx = {wfn};
+        aim_basin_field field;
+        memset(&field, 0, sizeof(field));
+        field.user = &density_ctx;
+        field.n_scratch = 10 * (aim_int)wfn->nao;
+        field.log_density = aim_scene_basin_log_density;
+        field.log_hessian = aim_scene_basin_log_hessian;
+        field.n_attr = n_attr;
+        field.attr_xyz = attr_xyz;
+        field.attr_cap = caps;
+        field.n_center = wfn->n_atoms;
+        field.center_xyz = wfn->atom_xyz;
+        field.unit = 1.0;
+        field.ascent_max_steps = (int32_t)aim_ctx_param_i64_or(ctx, "basin.ascent_max_steps", 6000);
+        const int32_t fit_bad = aim_basin_fit_capture(&field, caps);
+        if (fit_bad < 0) {
+            free(caps); free(attr_xyz); free(attr_of_atom);
+            return fit_bad;
+        }
+        if (fit_bad > 0) {
+            free(caps); free(attr_xyz); free(attr_of_atom);
+            return AIM_ERR_CONVERGE;
+        }
+        int32_t n_workers = ctx ? aim_ctx_num_threads(ctx) : 1;
+        if (n_workers < 1) n_workers = 1;
+        if ((size_t)n_workers > SIZE_MAX / (size_t)field.n_scratch ||
+            (size_t)n_workers * (size_t)field.n_scratch > SIZE_MAX / sizeof(double)) {
+            free(caps); free(attr_xyz); free(attr_of_atom);
+            return AIM_ERR_RANGE;
+        }
+        const size_t scratch_per_worker = (size_t)field.n_scratch;
+        double *scratch = calloc((size_t)n_workers * scratch_per_worker, sizeof(*scratch));
+        if (!scratch) {
+            free(caps); free(attr_xyz); free(attr_of_atom);
+            return AIM_ERR_NOMEM;
+        }
+        aim_scene_basin_owner_job job = {&field, section, scratch, scratch_per_worker, n_workers, GRID};
+        aim_parallel_for(ctx, (aim_int)n_samples, aim_scene_basin_owner_range, &job);
+        free(scratch);
+        int32_t *image = aim_scene_basin_image_map(grp, plane_reflection, n_attr, attrs);
+        if (image) {
+            for (int32_t row = 0; row < GRID; ++row) {
+                for (int32_t col = 0; col < GRID / 2; ++col) {
+                    const size_t left = (size_t)row * GRID + (size_t)col;
+                    const size_t right = (size_t)row * GRID + (size_t)(GRID - 1 - col);
+                    const int32_t owner = section->owners[left];
+                    const int32_t mirror_owner = section->owners[right];
+                    if (owner >= 0 && mirror_owner >= 0 && image[owner] != mirror_owner) {
+                        section->owners[left] = -1;
+                        section->owners[right] = -1;
+                    }
+                }
+            }
+        }
+        free(image);
+    } else {
+        for (size_t i = 0; i < n_samples; ++i) section->owners[i] = -1;
+    }
+    free(caps);
+    free(attr_xyz);
+    free(attr_of_atom);
+    for (int corner = 0; corner < 4; ++corner) {
+        const double su = (corner == 0 || corner == 3) ? section->u_min : section->u_max;
+        const double sv = (corner == 0 || corner == 1) ? section->v_min : section->v_max;
+        double point[3];
+        for (int k = 0; k < 3; ++k) point[k] = section->origin[k] + su * section->u[k] + sv * section->v[k];
+        aim_scene_expand_bounds(sc, point);
+    }
+    return AIM_OK;
 }
 
 /* The public scene can also be constructed by a caller. Check all dimensions
@@ -1506,13 +2002,18 @@ static int aim_scene_valid(const aim_scene *sc)
         sc->eval_mode < AIM_DF_MODE_POLISH || sc->eval_mode > AIM_DF_MODE_ONLY ||
         !aim_all_finite(sc->bounds_min, 3) || !aim_all_finite(sc->bounds_max, 3) || sc->n_atoms < 0 ||
         sc->n_atoms > INT32_MAX / 3 || sc->n_cps < 0 || sc->n_lines < 0 || sc->n_meshes < 0 ||
+        sc->n_basin_attractors < 0 || sc->n_basin_sections < 0 || sc->n_symmetry_planes < 0 ||
         sc->total_line_pts < 0 || sc->total_line_pts > INT32_MAX / 3 ||
         (size_t)sc->n_lines > SIZE_MAX / sizeof(*sc->lines) ||
         (size_t)sc->n_cps > SIZE_MAX / sizeof(*sc->cps) ||
         (size_t)sc->n_meshes > SIZE_MAX / sizeof(*sc->meshes) ||
+        (size_t)sc->n_basin_attractors > SIZE_MAX / sizeof(*sc->basin_attractors) ||
+        (size_t)sc->n_basin_sections > SIZE_MAX / sizeof(*sc->basin_sections) ||
+        (size_t)sc->n_symmetry_planes > SIZE_MAX / sizeof(*sc->symmetry_planes) ||
         (sc->n_atoms && (!sc->atom_Z || !sc->atom_xyz)) || (sc->n_cps && !sc->cps) ||
         (sc->n_lines && !sc->lines) || (sc->total_line_pts && !sc->line_pts_xyz) ||
-        (sc->n_meshes && !sc->meshes)) {
+        (sc->n_meshes && !sc->meshes) || (sc->n_basin_attractors && !sc->basin_attractors) ||
+        (sc->n_basin_sections && !sc->basin_sections) || (sc->n_symmetry_planes && !sc->symmetry_planes)) {
         return 0;
     }
     for (int j = 0; j < 3; ++j) {
@@ -1553,6 +2054,34 @@ static int aim_scene_valid(const aim_scene *sc)
                 return 0;
             }
         }
+    }
+    for (int32_t i = 0; i < sc->n_basin_attractors; ++i) {
+        const aim_scene_basin_attractor *a = &sc->basin_attractors[i];
+        if (a->atom_index < -1 || a->atom_index >= sc->n_atoms || !aim_scene_xyz_in_bounds(sc, a->xyz, 1)) return 0;
+    }
+    for (int32_t i = 0; i < sc->n_basin_sections; ++i) {
+        const aim_scene_basin_section *section = &sc->basin_sections[i];
+        if (!memchr(section->label, 0, sizeof(section->label)) || !aim_scene_utf8(section->label) ||
+            section->columns < 2 || section->rows < 2 || !section->owners ||
+            (size_t)section->columns > SIZE_MAX / (size_t)section->rows ||
+            !aim_all_finite(section->origin, 3) || !aim_all_finite(section->u, 3) || !aim_all_finite(section->v, 3) ||
+            !isfinite(section->u_min) || !isfinite(section->u_max) || !isfinite(section->v_min) || !isfinite(section->v_max) ||
+            !(section->u_min < section->u_max) || !(section->v_min < section->v_max)) return 0;
+        const size_t n = (size_t)section->columns * (size_t)section->rows;
+        for (size_t k = 0; k < n; ++k) if (section->owners[k] < -1 || section->owners[k] >= sc->n_basin_attractors) return 0;
+    }
+    if (sc->n_symmetry_planes > 0 &&
+        (sc->symmetry_operations <= 0 || !memchr(sc->symmetry_group, 0, sizeof(sc->symmetry_group)) ||
+         !aim_scene_utf8(sc->symmetry_group) || !sc->symmetry_group[0])) return 0;
+    for (int32_t i = 0; i < sc->n_symmetry_planes; ++i) {
+        const aim_scene_symmetry_plane *plane = &sc->symmetry_planes[i];
+        if (!memchr(plane->label, 0, sizeof(plane->label)) || !aim_scene_utf8(plane->label) || !plane->label[0] ||
+            plane->operation_index < -1 || plane->operation_index >= sc->symmetry_operations ||
+            (plane->axial_family_representative && plane->operation_index != -1) ||
+            !aim_scene_xyz_in_bounds(sc, plane->origin, 1) || !aim_all_finite(plane->normal, 3) ||
+            !aim_all_finite(plane->vertices_xyz, 12)) return 0;
+        const double nn = hypot(hypot(plane->normal[0], plane->normal[1]), plane->normal[2]);
+        if (fabs(nn - 1.0) > 1e-6 || !aim_scene_xyz_in_bounds(sc, plane->vertices_xyz, 4)) return 0;
     }
     return 1;
 }
@@ -1704,7 +2233,81 @@ static void aim_write_scene_json_body(FILE *fp, const aim_scene *sc, int web_cam
         }
         fputs("]}", fp);
     }
-    fputs("]\n}", fp);
+    fputc(']', fp);
+    if (sc->n_symmetry_planes > 0) {
+        fputs(",\n  \"symmetry_planes\":{\"source\":\"certified_spatial_reflections\",\"group\":", fp);
+        aim_scene_write_json_string(fp, sc->symmetry_group);
+        fputs(",\"certified_operations\":", fp);
+        fprintf(fp, "%d,\"center\":", (int)sc->symmetry_operations);
+        aim_scene_vec_json(fp, sc->symmetry_planes[0].origin);
+        fputs(",\"planes\":[", fp);
+        for (int32_t i = 0; i < sc->n_symmetry_planes; ++i) {
+            if (i) fputc(',', fp);
+            const aim_scene_symmetry_plane *plane = &sc->symmetry_planes[i];
+            fprintf(fp, "{\"id\":%d,\"operation_index\":%d,\"kind\":", (int)i, (int)plane->operation_index);
+            aim_scene_write_json_string(fp, plane->axial_family_representative
+                                                ? "axial_family_representative"
+                                                : "certified_reflection");
+            fputs(",\"label\":", fp);
+            aim_scene_write_json_string(fp, plane->label);
+            fputs(",\"origin\":", fp);
+            aim_scene_vec_json(fp, plane->origin);
+            fputs(",\"normal\":", fp);
+            aim_scene_vec_json(fp, plane->normal);
+            fputs(",\"vertices\":[", fp);
+            for (int32_t v = 0; v < 4; ++v) {
+                if (v) fputc(',', fp);
+                aim_scene_vec_json(fp, plane->vertices_xyz + 3 * v);
+            }
+            fputc(']', fp);
+            if (plane->axial_family_representative) fputs(",\"family_count\":\"continuous\"", fp);
+            fputc('}', fp);
+        }
+        fputs("]}", fp);
+    }
+    if (sc->n_basin_sections > 0) {
+        fputs(",\n  \"basin_sections\":{\"schema_version\":1,\"method\":\"adaptive_density_gradient_ascent\",\"status\":", fp);
+        aim_scene_write_json_string(fp, sc->n_basin_attractors ? "owners_sampled" : "no_listed_attractors");
+        fputs(",\"boundary_note\":\"Density-gradient basins extend beyond these plane cuts. Only the declared finite rectangular sampling windows are coloured; these cuts are not closed basin surfaces.\",\"unassigned\":null,\"attractors\":[", fp);
+        for (int32_t i = 0; i < sc->n_basin_attractors; ++i) {
+            if (i) fputc(',', fp);
+            const aim_scene_basin_attractor *a = &sc->basin_attractors[i];
+            fprintf(fp, "{\"id\":%d,\"atom_index\":", (int)i);
+            if (a->atom_index < 0) fputs("null", fp);
+            else fprintf(fp, "%d", (int)a->atom_index);
+            fputs(",\"xyz\":", fp);
+            aim_scene_vec_json(fp, a->xyz);
+            fputc('}', fp);
+        }
+        fputs("],\"sections\":[", fp);
+        for (int32_t i = 0; i < sc->n_basin_sections; ++i) {
+            if (i) fputc(',', fp);
+            const aim_scene_basin_section *section = &sc->basin_sections[i];
+            fputs("{\"label\":", fp);
+            aim_scene_write_json_string(fp, section->label);
+            fputs(",\"origin\":", fp);
+            aim_scene_vec_json(fp, section->origin);
+            fputs(",\"u\":", fp);
+            aim_scene_vec_json(fp, section->u);
+            fputs(",\"v\":", fp);
+            aim_scene_vec_json(fp, section->v);
+            fputs(",\"u_min\":", fp); aim_scene_number(fp, section->u_min);
+            fputs(",\"u_max\":", fp); aim_scene_number(fp, section->u_max);
+            fputs(",\"v_min\":", fp); aim_scene_number(fp, section->v_min);
+            fputs(",\"v_max\":", fp); aim_scene_number(fp, section->v_max);
+            fprintf(fp, ",\"columns\":%d,\"rows\":%d,\"order\":\"v-major\",\"owners\":[",
+                    (int)section->columns, (int)section->rows);
+            const size_t n = (size_t)section->columns * (size_t)section->rows;
+            for (size_t k = 0; k < n; ++k) {
+                if (k) fputc(',', fp);
+                if (section->owners[k] < 0) fputs("null", fp);
+                else fprintf(fp, "%d", (int)section->owners[k]);
+            }
+            fputs("]}", fp);
+        }
+        fputs("]}", fp);
+    }
+    fputs("\n}", fp);
 }
 
 int32_t aim_scene_export_json(const aim_scene *sc, const char *out_path)

@@ -1064,6 +1064,12 @@ $$
 
 All automated verifiers (`tests/test_conventions.c`, `wolfram/AIM.wl`, and `tools/build_site.py`) parse the JSON block between the sentinel markers below directly from this file.
 
+### 7.1 Molecular Scene Basin Sections & Certified Symmetry Planes
+
+The optional `basin_sections` scene JSON field records finite planar cuts through open density-gradient basins. Each grid sample is classified by adaptive ascent with `aim_basin_owner` against the listed density attractors. The owner value is an integer ID into that scene's attractor table; JSON `null` means that the ascent did not certify capture by a listed attractor, including a path that reached an unlisted maximum. A nonnuclear attractor has `atom_index: null`. Do not replace unknown samples by nearest-attractor guesses or interpolate ownership across them. Each section declares its orthonormal in-plane frame, finite coordinate bounds, dimensions, and v-major owner order. The rectangle is only the sampled plotting window; a basin extends beyond its visible cut and is not represented as a closed surface.
+
+When present, `symmetry_planes` comes from the certified spatial symmetry group of the evaluated state. Each finite reflection plane must correspond to a certified determinant-negative involution whose matrix agrees with $I-2\mathbf n\mathbf n^T$; planes with normals $±\mathbf n$ are one geometric plane. A continuous exact axial group may add one representative meridional plane, explicitly labeled as a representative of an infinite family. Every finite display quad records the operation provenance, plane origin, unit normal, and four vertices, and remains visually distinct from IAS meshes and basin section cuts.
+
 <!-- AIM_CONVENTIONS_JSON_BEGIN -->
 ```json
 {
