@@ -3992,11 +3992,14 @@ aim_wfn *aim_wfn_run_gasscf(
             report_out->n_inactive = ensemble_report.n_inactive;
             report_out->n_active_orb = ensemble_report.n_active_orbitals;
             report_out->n_active_elec = ensemble_report.n_active_electrons;
+            report_out->orbital_grad_max = ensemble_report.has_orbital_grad_max
+                ? ensemble_report.orbital_grad_max : NAN;
+            report_out->total_energy_ha = ensemble_report.has_aggregate_energy
+                ? ensemble_report.aggregate_energy_hartree : NAN;
         }
-        aim_gasscf_not_run(report_out, rc, spec_opt && spec_opt->accept_unconverged
-            ? "joint GASSCF failed; no valid last accepted trial was available for partial return"
-            : (ensemble_report.detail[0] ? ensemble_report.detail :
-               "joint GASSCF did not converge or the requested sector is unsupported"));
+        const char *why = ensemble_report.detail[0] ? ensemble_report.detail :
+            "joint GASSCF did not converge or the requested sector is unsupported";
+        aim_gasscf_not_run(report_out, rc, why);
         aim_gasscf_ensemble_result_destroy(ensemble_result);
         return NULL;
     }
@@ -5054,7 +5057,22 @@ typedef struct aim_gas_ensemble_joint_work {
     double gradient_tolerance;
     double residual_tolerance;
     int32_t max_iterations;
+    char diagnostic_stage[72];
+    int32_t diagnostic_status;
+    double diagnostic_value;
+    double diagnostic_scale;
 } aim_gas_ensemble_joint_work;
+
+static void aim_gas_ensemble_note_failure(
+    aim_gas_ensemble_joint_work *work, const char *stage, int32_t status,
+    double value, double scale)
+{
+    if (!work || status == AIM_OK) return;
+    snprintf(work->diagnostic_stage, sizeof(work->diagnostic_stage), "%s", stage ? stage : "unknown stage");
+    work->diagnostic_status = status;
+    work->diagnostic_value = value;
+    work->diagnostic_scale = scale;
+}
 
 static void aim_gas_ensemble_point_free(aim_gas_ensemble_point *point)
 {
@@ -5343,6 +5361,7 @@ static int32_t aim_gas_ensemble_project(void *user, int32_t n, double *vector)
     if (point->project_orbitals) {
         rc = work->shared->exact_axial ? aim_axial_orbitals_project(work->shared->axial, K)
                                        : aim_gas_sym_proj_apply(work->shared->sym, K);
+        if (rc != AIM_OK) aim_gas_ensemble_note_failure(work, "orbital tangent symmetry projection", rc, 0.0, 0.0);
     }
     if (rc == AIM_OK) for (size_t k = 0u; k < work->n_pair; ++k)
         vector[k] = AIM_GAS_SQRT2 * K[(size_t)work->pair_p[k] * (size_t)n_mo + (size_t)work->pair_q[k]];
@@ -5362,7 +5381,10 @@ static int32_t aim_gas_ensemble_project(void *user, int32_t n, double *vector)
         if (rc == AIM_OK) memcpy(vector + work->n_pair + sector->tangent_offset,
                                  projected, count * sizeof(double));
         free(projected);
-        if (rc != AIM_OK) return rc;
+        if (rc != AIM_OK) {
+            aim_gas_ensemble_note_failure(work, "state-averaged CI Stiefel tangent projection", rc, 0.0, 0.0);
+            return rc;
+        }
     }
     return AIM_OK;
 }
@@ -5394,11 +5416,14 @@ static int32_t aim_gas_ensemble_hvp(void *user, int32_t n, const double *v, doub
     int32_t rc = AIM_OK;
     if (point->project_orbitals) rc = shared->exact_axial ? aim_axial_orbitals_project(shared->axial, K)
                                                           : aim_gas_sym_proj_apply(shared->sym, K);
+    if (rc != AIM_OK) aim_gas_ensemble_note_failure(work, "orbital HVP symmetry projection", rc, 0.0, 0.0);
     if (rc == AIM_OK && work->n_pair > 0u) rc = aim_gas_orbital_directional_derivatives(
         work->ctx, aim_gas_ensemble_hamiltonian_ints(shared), shared->sym,
         nao, n_mo, n_inact, n_act, point->C_mo,
         point->F_inact_ao, point->F_act_ao, point->gamma1, point->gamma2, point->J_active_pairs,
         K, dh, deri, dF);
+    if (rc != AIM_OK && work->diagnostic_status == AIM_OK)
+        aim_gas_ensemble_note_failure(work, "analytic orbital directional derivatives", rc, 0.0, 0.0);
     if (rc == AIM_OK && work->n_pair > 0u) {
         for (size_t k = 0u; k < work->n_pair; ++k) {
             const int32_t p = work->pair_p[k], q = work->pair_q[k];
@@ -5434,10 +5459,14 @@ static int32_t aim_gas_ensemble_hvp(void *user, int32_t n, const double *v, doub
             rc = aim_gas_ci_integral_derivative_apply(&sector->topo, sector->det_a, sector->det_b,
                 dh, deri, roots + (size_t)r * (size_t)sector->n_det,
                 dH_roots + (size_t)r * (size_t)sector->n_det);
+        if (rc != AIM_OK && work->diagnostic_status == AIM_OK)
+            aim_gas_ensemble_note_failure(work, "CI Hamiltonian orbital derivative action", rc, 0.0, 0.0);
         if (rc == AIM_OK) rc = aim_gasscf_ci_weighted_hvp(sector->n_det, sector->n_roots,
             roots, sector->block_weights, v + work->n_pair + sector->tangent_offset, dH_roots,
             AIM_GASSCF_CI_TANGENT_PROJECTIVE, aim_gas_ensemble_ci_h_apply,
             aim_gas_ensemble_ci_exact_project, sector, 1e-9, ci_hv);
+        if (rc != AIM_OK && work->diagnostic_status == AIM_OK)
+            aim_gas_ensemble_note_failure(work, "weighted CI Stiefel Hessian action", rc, 0.0, 0.0);
         if (rc == AIM_OK) for (size_t i = 0u; i < count; ++i)
             Hv[work->n_pair + sector->tangent_offset + i] = sector->block_weight * ci_hv[i];
         for (int32_t r = 0; r < sector->n_roots && rc == AIM_OK; ++r) {
@@ -5451,13 +5480,20 @@ static int32_t aim_gas_ensemble_hvp(void *user, int32_t n, const double *v, doub
                 roots + (size_t)r * (size_t)sector->n_det,
                 v + work->n_pair + sector->tangent_offset + (size_t)r * (size_t)sector->n_det,
                 point->J_active_pairs, work->n_pair, work->pair_p, work->pair_q, mixed);
+            if (rc != AIM_OK && work->diagnostic_status == AIM_OK)
+                aim_gas_ensemble_note_failure(work, "mixed CI-orbital Hessian block", rc, 0.0, 0.0);
             if (rc == AIM_OK) for (size_t k = 0u; k < work->n_pair; ++k)
                 Hv[k] += weight * mixed[k] / AIM_GAS_SQRT2;
         }
         free(dH_roots); free(ci_hv); free(mixed);
     }
     free(K); free(dh); free(deri); free(dF);
-    return rc == AIM_OK ? aim_gas_ensemble_project(user, n, Hv) : rc;
+    if (rc == AIM_OK) {
+        rc = aim_gas_ensemble_project(user, n, Hv);
+        if (rc != AIM_OK && work->diagnostic_status == AIM_OK)
+            aim_gas_ensemble_note_failure(work, "projected joint Hessian output", rc, 0.0, 0.0);
+    }
+    return rc;
 }
 
 typedef struct aim_gas_ensemble_ci_response_work {
@@ -5727,7 +5763,11 @@ static int32_t aim_gas_ensemble_evaluate(void *user, double *objective_out, doub
 {
     aim_gas_ensemble_joint_work *work = (aim_gas_ensemble_joint_work *)user;
     aim_gas_ensemble_point *point = aim_gas_ensemble_current_point(work);
-    return point ? aim_gas_ensemble_point_evaluate(work, point, objective_out, gradient_out) : AIM_ERR_ARG;
+    if (!point) return AIM_ERR_ARG;
+    const int32_t rc = aim_gas_ensemble_point_evaluate(work, point, objective_out, gradient_out);
+    if (rc != AIM_OK)
+        aim_gas_ensemble_note_failure(work, "current-point analytic energy/gradient evaluation", rc, 0.0, 0.0);
+    return rc;
 }
 
 static int32_t aim_gas_ensemble_commit(void *user)
@@ -5839,9 +5879,16 @@ static int32_t aim_gas_ensemble_minimum_certificate(aim_gas_ensemble_joint_work 
             scale = fmax(scale, fmax(fabs(a), fabs(b)));
             defect = fmax(defect, fabs(a - b));
         }
-        if (defect > 1e-7 * scale) rc = AIM_ERR_PRECISION;
+        if (defect > 1e-7 * scale) {
+            rc = AIM_ERR_PRECISION;
+            aim_gas_ensemble_note_failure(work, "projected joint Hessian symmetry certificate", rc, defect, scale);
+        }
     }
-    if (rc == AIM_OK) rc = aim_dsyev(n, matrix, eigenvalues, eigenvectors);
+    if (rc == AIM_OK) {
+        rc = aim_dsyev(n, matrix, eigenvalues, eigenvectors);
+        if (rc != AIM_OK)
+            aim_gas_ensemble_note_failure(work, "projected joint Hessian eigensolve", rc, 0.0, 0.0);
+    }
     if (rc == AIM_OK && eigenvalues[0] < -1e-8 * fmax(1.0, fabs(eigenvalues[n - 1]))) rc = AIM_ERR_CONVERGE;
     free(matrix); free(eigenvalues); free(eigenvectors); free(basis); free(column);
     return rc;
@@ -6110,15 +6157,32 @@ static int32_t aim_gas_ensemble_validate_stationary(void *user, double objective
 {
     aim_gas_ensemble_joint_work *work = (aim_gas_ensemble_joint_work *)user;
     if (!work || !work->current || !isfinite(objective) || !isfinite(gradient_norm)) return AIM_ERR_ARG;
+    work->diagnostic_stage[0] = '\0';
+    work->diagnostic_status = AIM_OK;
+    work->diagnostic_value = 0.0;
+    work->diagnostic_scale = 0.0;
     double residual_max = 0.0;
     for (size_t r = 0u; r < work->n_root_total; ++r)
         residual_max = fmax(residual_max, work->current->root_residual[r]);
-    if (residual_max > fmax(work->residual_tolerance, 0.1 * work->gradient_tolerance))
+    if (residual_max > fmax(work->residual_tolerance, 0.1 * work->gradient_tolerance)) {
+        aim_gas_ensemble_note_failure(work, "tracked CI root residual check", AIM_ERR_CONVERGE,
+            residual_max, fmax(work->residual_tolerance, 0.1 * work->gradient_tolerance));
         return AIM_ERR_CONVERGE;
+    }
     int32_t restored = 0;
     int32_t rc = aim_gas_ensemble_symmetry_restoration_check(work, &restored);
-    if (rc == AIM_OK) rc = aim_gas_ensemble_final_root_check(work, 1);
-    if (rc == AIM_OK) rc = aim_gas_ensemble_minimum_certificate(work);
+    if (rc != AIM_OK)
+        aim_gas_ensemble_note_failure(work, "weighted state symmetry restoration check", rc, 0.0, 0.0);
+    if (rc == AIM_OK) {
+        rc = aim_gas_ensemble_final_root_check(work, 1);
+        if (rc != AIM_OK)
+            aim_gas_ensemble_note_failure(work, "tracked CI root eigenpair check", rc, 0.0, 0.0);
+    }
+    if (rc == AIM_OK) {
+        rc = aim_gas_ensemble_minimum_certificate(work);
+        if (rc != AIM_OK && work->diagnostic_status == AIM_OK)
+            aim_gas_ensemble_note_failure(work, "stationary joint minimum certificate", rc, 0.0, 0.0);
+    }
     return rc;
 }
 
@@ -6674,14 +6738,33 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
     if (rc != AIM_OK) {
         char detail[200];
         const char *cause = aim_last_error_detail();
-        if (rc == AIM_ERR_CONVERGE && strcmp(failure_stage, "coupled Newton optimization") == 0)
+        if (strcmp(failure_stage, "coupled Newton optimization") == 0 && rc == AIM_ERR_CONVERGE)
             snprintf(detail, sizeof(detail),
-                "joint Newton stalled: it/accept/reject %d/%d/%d g %.1e radius %.1e inner %d/%d cand %d pred/actual %.1e/%.1e ret %d",
+                "joint GASSCF did not converge: Newton it/accept/reject %d/%d/%d; g %.1e; radius %.1e; inner %d/%d; cand %d; pred/actual %.1e/%.1e; ret %d",
                 joint_report.iterations, joint_report.accepted_steps, joint_report.rejected_trials,
                 joint_report.projected_gradient_norm, joint_report.trust_radius,
                 joint_report.last_inner_status, joint_report.last_inner_iterations,
                 joint_report.last_inner_candidate, joint_report.last_predicted_reduction,
                 joint_report.last_actual_reduction, joint_report.last_retract_status);
+        else if (strcmp(failure_stage, "coupled Newton optimization") == 0 && work.diagnostic_stage[0] &&
+                 work.diagnostic_value != 0.0)
+            snprintf(detail, sizeof(detail),
+                "joint GASSCF Newton failed at %.68s (status %d; defect/scale %.2e/%.2e; inner %d/%d; g %.2e)",
+                work.diagnostic_stage, (int)work.diagnostic_status,
+                work.diagnostic_value, work.diagnostic_scale,
+                joint_report.last_inner_status, joint_report.last_inner_iterations,
+                joint_report.projected_gradient_norm);
+        else if (strcmp(failure_stage, "coupled Newton optimization") == 0 && work.diagnostic_stage[0])
+            snprintf(detail, sizeof(detail),
+                "joint GASSCF Newton failed at %.82s (status %d; inner %d/%d; candidate %d; g %.2e)",
+                work.diagnostic_stage, (int)work.diagnostic_status,
+                joint_report.last_inner_status, joint_report.last_inner_iterations,
+                joint_report.last_inner_candidate, joint_report.projected_gradient_norm);
+        else if (strcmp(failure_stage, "coupled Newton optimization") == 0)
+            snprintf(detail, sizeof(detail),
+                "joint GASSCF Newton failed (status %d; inner %d/%d; candidate %d; projected gradient %.2e)",
+                (int)rc, joint_report.last_inner_status, joint_report.last_inner_iterations,
+                joint_report.last_inner_candidate, joint_report.projected_gradient_norm);
         else if (rc == AIM_ERR_CONVERGE)
             snprintf(detail, sizeof(detail),
                 "joint GASSCF did not converge: %s was inconclusive (status %d)", failure_stage, (int)rc);
