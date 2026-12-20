@@ -852,6 +852,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_gasscf.c"
   "src/aim_gasscf_multiroot.c"
   "src/aim_gasscf_sym.c"
+  "src/aim_gasscf_spin_projector.c"
   "src/aim_ints_inventory.c"
   "src/aim_legacy.c"
   "src/aim_wfx_4c_engine.c"
@@ -2397,6 +2398,13 @@ target_link_libraries(test_sym_rep_c PRIVATE aim_static)
 target_include_directories(test_sym_rep_c PRIVATE src)
 aim_apply_c_flags(test_sym_rep_c FALSE)
 add_test(NAME c_sym_rep COMMAND test_sym_rep_c)
+
+# Exact total-spin projectors for scalar fixed-Nalpha/Nbeta GAS-CI sectors.
+add_executable(test_gasscf_spin_projector_c tests/test_gasscf_spin_projector.c)
+target_link_libraries(test_gasscf_spin_projector_c PRIVATE aim_static)
+target_include_directories(test_gasscf_spin_projector_c PRIVATE src)
+aim_apply_c_flags(test_gasscf_spin_projector_c FALSE)
+add_test(NAME c_gasscf_spin_projector COMMAND test_gasscf_spin_projector_c)
 
 # 9e. The state that the native SCF converged to (src/aim_wfx_write.c): aufbau, and the shells that the density splits between
 #     occupied and virtual orbitals (internal report: static library, no hosted twin).
