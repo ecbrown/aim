@@ -84,7 +84,7 @@ static int rohf_full_group_case(aim_ctx *ctx)
         printf("Full-group start status %d, seed status %d, seed defects %.3e/%.3e\n"
                "Normalized start checks %d, failures %d, defects %.3e/%.3e\n"
                "Cayley steps %d, defects %.3e/%.3e, failure step %d status %d defects %.3e/%.3e\n"
-               "Start detail: %s\nSolver status %d: %s\n",
+               "Unit map: %s\nStart detail: %s\nSolver status %d: %s\n",
                (int)r->rohf_target_irrep_start_status, (int)r->rohf_target_seed_certificate_status,
                r->rohf_target_seed_alpha_defect, r->rohf_target_seed_beta_defect,
                (int)r->rohf_target_solver_start_checks, (int)r->rohf_target_solver_start_failures,
@@ -93,6 +93,7 @@ static int rohf_full_group_case(aim_ctx *ctx)
                r->rohf_target_cayley_alpha_defect, r->rohf_target_cayley_beta_defect,
                (int)r->rohf_target_covariance_failure_step, (int)r->rohf_target_covariance_failure_status,
                r->rohf_target_covariance_failure_alpha_defect, r->rohf_target_covariance_failure_beta_defect,
+               r->rohf_target_unit_map,
                r->rohf_target_start_detail, (int)r->rohf_target_last_solver_status,
                r->rohf_target_last_solver_detail);
     }

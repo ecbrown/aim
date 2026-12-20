@@ -1985,7 +1985,7 @@ static int32_t aim_scf_whole_rohf_choose(int32_t m, int32_t n_closed, int32_t n_
  * [0,m); unit_energy is the sum of the core-H eigenvalues in each unit. */
 static int32_t aim_scf_rohf_irrep_pick(
     int32_t m, int32_t n_closed, int32_t n_open, int32_t n_unit,
-    const int32_t *unit_start, const double *unit_energy, int32_t *perm)
+    const int32_t *unit_start, const double *unit_energy, int32_t *perm, uint8_t *role_out)
 {
     if (m < 1 || n_closed < 0 || n_open < 0 || n_closed > m - n_open || n_unit < 1 ||
         !unit_start || !unit_energy || !perm || unit_start[0] != 0 || unit_start[n_unit] != m)
@@ -2057,6 +2057,7 @@ static int32_t aim_scf_rohf_irrep_pick(
         for (int32_t u = 0; u < n_unit && rc == AIM_OK; ++u) if (role[u] == 0u)
             for (int32_t i = unit_start[u]; i < unit_start[u + 1]; ++i) perm[k++] = i;
         if (rc == AIM_OK && k != m) rc = AIM_ERR_PRECISION;
+        if (rc == AIM_OK && role_out) memcpy(role_out, role, (size_t)n_unit * sizeof(uint8_t));
     }
     free(choice); free(prev); free(next); free(role);
     return rc;
@@ -3039,10 +3040,11 @@ static int32_t aim_scf_retained_rank(int32_t nao, const double *S, int32_t *rank
 static int32_t aim_scf_rohf_full_group_start(
     const aim_wfn *basis, const aim_ints_sym *sym, int axial_exact, int32_t nao,
     const double *S, const double *H, int32_t n_closed, int32_t n_open,
-    double **C_out, int32_t *pattern_out)
+    double **C_out, int32_t *pattern_out, char *unit_map_out, size_t unit_map_cap)
 {
     if (C_out) *C_out = NULL;
     if (pattern_out) *pattern_out = -1;
+    if (unit_map_out && unit_map_cap) unit_map_out[0] = '\0';
     if (!basis || !sym || !S || !H || !C_out || !pattern_out || nao < 1 || n_closed < 0 || n_open < 0)
         return AIM_ERR_ARG;
     int32_t m = 0;
@@ -3070,13 +3072,14 @@ static int32_t aim_scf_rohf_full_group_start(
     int32_t *unit_start = (int32_t *)malloc(((size_t)m + 1u) * sizeof(int32_t));
     double *unit_energy = (double *)calloc((size_t)m, sizeof(double));
     int32_t *perm = (int32_t *)malloc((size_t)m * sizeof(int32_t));
+    uint8_t *unit_role = (uint8_t *)calloc((size_t)m, sizeof(uint8_t));
     int32_t *space = axial_exact ? (int32_t *)calloc((size_t)m, sizeof(int32_t)) : NULL;
     if (!Swork || !Se || !SV || !X || !T || !Fcore || !Ucore || !Ccore || !Ccore_mo ||
         !Uadapt || !Uordered || !Cfull || !core_ev || !level_start || !unit_start || !unit_energy ||
-        !perm || (axial_exact && !space)) {
+        !perm || !unit_role || (axial_exact && !space)) {
         free(Swork); free(Se); free(SV); free(X); free(T); free(Fcore); free(Ucore);
         free(Ccore); free(Ccore_mo); free(Uadapt); free(Uordered); free(Cfull); free(core_ev);
-        free(level_start); free(unit_start); free(unit_energy); free(perm); free(space);
+        free(level_start); free(unit_start); free(unit_energy); free(perm); free(unit_role); free(space);
         return AIM_ERR_NOMEM;
     }
     memcpy(Swork, S, nn * sizeof(double));
@@ -3228,9 +3231,23 @@ static int32_t aim_scf_rohf_full_group_start(
         if (n_unit < 1) rc = AIM_ERR_UNSUPPORTED;
     }
     if (rc == AIM_OK) rc = aim_scf_rohf_irrep_pick(m, n_closed, n_open, n_unit,
-                                                    unit_start, unit_energy, perm);
+                                                    unit_start, unit_energy, perm, unit_role);
     if (rc == AIM_ERR_UNSUPPORTED) *pattern_out = 0;
     else if (rc == AIM_OK) *pattern_out = 1;
+    if (rc == AIM_OK && unit_map_out && unit_map_cap) {
+        size_t used = 0;
+        for (int32_t u = 0; u < n_unit; ++u) {
+            const int32_t d = unit_start[u + 1] - unit_start[u];
+            const char role = unit_role[u] == 1u ? 'C' : unit_role[u] == 2u ? 'O' : 'V';
+            const int wrote = snprintf(unit_map_out + used, unit_map_cap - used, "%s%c%d",
+                                       u ? "," : "", role, (int)d);
+            if (wrote < 0 || (size_t)wrote >= unit_map_cap - used) {
+                if (unit_map_cap > 4u) memcpy(unit_map_out + unit_map_cap - 4u, "...", 4u);
+                break;
+            }
+            used += (size_t)wrote;
+        }
+    }
     if (rc == AIM_OK) {
         for (int32_t col = 0; col < m; ++col)
             for (int32_t r = 0; r < m; ++r)
@@ -3244,7 +3261,7 @@ static int32_t aim_scf_rohf_full_group_start(
     }
     free(Swork); free(Se); free(SV); free(X); free(T); free(Fcore); free(Ucore);
     free(Ccore); free(Ccore_mo); free(Uadapt); free(Uordered); free(Cfull); free(core_ev);
-    free(level_start); free(unit_start); free(unit_energy); free(perm); free(space);
+    free(level_start); free(unit_start); free(unit_energy); free(perm); free(unit_role); free(space);
     return rc;
 }
 
@@ -3470,6 +3487,8 @@ aim_wfn *aim_wfn_scf_shells_target_field(
     srep.rohf_target_covariance_failure_alpha_defect = srep.rohf_target_covariance_failure_beta_defect = NAN;
     srep.rohf_target_unrestricted_hessian_min = NAN;
     srep.rohf_target_constrained_hessian_min = NAN;
+    srep.rohf_target_group_detection_status = AIM_ERR_UNSUPPORTED;
+    srep.rohf_target_symmetry_build_status = AIM_ERR_UNSUPPORTED;
     srep.mode = aim_sym_mode(ctx);
     snprintf(srep.label, sizeof(srep.label), "%s", "C1");
     int axial_exact = 0;
@@ -3482,17 +3501,26 @@ aim_wfn *aim_wfn_scf_shells_target_field(
         if (ints && srep.mode == AIM_SYM_MODE_AUTO) {
             aim_sym_tols tols;
             aim_sym_group grp;
-            if (aim_sym_tolerances(ctx, AIM_NATIVE_SCF_DENSITY_TOL, &tols) == AIM_OK &&
-                aim_sym_detect_atoms(atomic_Z, NULL, electric_field_xyz, NULL, n_atoms, atom_xyz, tols.geom_tol,
-                                     tols.field_tol, &grp) == AIM_OK) {
+            const int32_t tol_status = aim_sym_tolerances(ctx, AIM_NATIVE_SCF_DENSITY_TOL, &tols);
+            if (tol_status == AIM_OK) {
+                srep.rohf_target_group_detection_status = aim_sym_detect_atoms(
+                    atomic_Z, NULL, electric_field_xyz, NULL, n_atoms, atom_xyz, tols.geom_tol, tols.field_tol, &grp);
+            } else {
+                srep.rohf_target_group_detection_status = tol_status;
+            }
+            if (srep.rohf_target_group_detection_status == AIM_OK) {
                 axial_exact = grp.is_linear && grp.is_axial_exact;
-                if (aim_ints_sym_create(ints, &grp, atom_xyz, S, H, 1e-10, &sym, &srep) != AIM_OK) {
+                srep.rohf_target_symmetry_build_status = aim_ints_sym_create(
+                    ints, &grp, atom_xyz, S, H, 1e-10, &sym, &srep);
+                if (srep.rohf_target_symmetry_build_status != AIM_OK) {
                     aim_ints_sym_destroy(sym);
                     sym = NULL;
                 }
                 aim_sym_group_free(&grp);
             }
         }
+        if (target == AIM_SCF_TARGET_FULL_GROUP && (!sym || aim_ints_sym_n_ops(sym) <= 1))
+            srep.rohf_target_status = 4;
         if (nelec < 2 || ints) {
             /* Explore multiple trust radii from the same one-electron guess. Each accepted iterate is an
              * analytic Newton step; the lowest aufbau stationary state is retained. */
@@ -3623,7 +3651,8 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                 int32_t pattern = -1;
                 aim_error_detail_clear();
                 const int32_t start_rc = aim_scf_rohf_full_group_start(
-                    seed, sym, axial_exact, nao, S, H, n_closed, n_open, &C_start, &pattern);
+                    seed, sym, axial_exact, nao, S, H, n_closed, n_open, &C_start, &pattern,
+                    srep.rohf_target_unit_map, sizeof(srep.rohf_target_unit_map));
                 srep.rohf_target_irrep_start_status = start_rc;
                 if (start_rc != AIM_OK && aim_last_error_detail()[0])
                     snprintf(srep.rohf_target_start_detail, sizeof(srep.rohf_target_start_detail), "%.*s",
@@ -3737,6 +3766,14 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                 srep.rohf_target_covariance_failure_alpha_defect, srep.rohf_target_covariance_failure_beta_defect,
                 (int)srep.rohf_target_last_solver_status,
                 srep.rohf_target_last_solver_detail);
+        else if (srep.rohf_target_status == 4)
+            aim_error_detail_set(
+                "full-group target has no nontrivial verified symmetry object: mode %d, frame status %d, "
+                "integral-symmetry status %d, operations found/basis/verified %d/%d/%d, group %s: %.180s",
+                (int)srep.mode, (int)srep.rohf_target_group_detection_status,
+                (int)srep.rohf_target_symmetry_build_status,
+                (int)srep.n_found, (int)srep.n_basis, (int)srep.n_verified,
+                srep.label[0] ? srep.label : "C1", srep.note);
         else
             aim_error_detail_set("the requested full-group target could not be formed because no certified nontrivial full symmetry group is available");
         aim_wfn_destroy(seed);

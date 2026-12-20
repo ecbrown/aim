@@ -372,7 +372,7 @@ typedef struct aim_scf_sym_report {
     int32_t rohf_reference_symmetry;  /* -1 unverified, 0 broken, 1 full group */
     double  rohf_reference_energy;    /* ordinary candidate before full-group starts, Ha; NaN if it did not converge */
     double  rohf_reference_alpha_defect, rohf_reference_beta_defect;
-    int32_t rohf_target_status;       /* 0 not tried, 1 no complete-irrep occupation, 2 no certified candidate, 3 certified */
+    int32_t rohf_target_status;       /* 0 not tried, 1 no complete-irrep occupation, 2 no candidate, 3 certified, 4 no verified group */
     int32_t rohf_target_aufbau_ok;    /* 1 if the certified candidate is aufbau */
     int32_t rohf_target_unrestricted_stability; /* full unrestricted orbital-Hessian classification */
     double  rohf_target_unrestricted_hessian_min; /* smallest checked unrestricted eigenvalue, Ha */
@@ -391,12 +391,15 @@ typedef struct aim_scf_sym_report {
     int32_t rohf_target_covariance_failure_step; /* cumulative candidate index, zero when none */
     int32_t rohf_target_covariance_failure_status;
     int32_t rohf_target_last_solver_status;
+    int32_t rohf_target_group_detection_status;
+    int32_t rohf_target_symmetry_build_status;
     double  rohf_target_seed_alpha_defect, rohf_target_seed_beta_defect;
     double  rohf_target_solver_start_alpha_defect, rohf_target_solver_start_beta_defect;
     double  rohf_target_cayley_alpha_defect, rohf_target_cayley_beta_defect;
     double  rohf_target_covariance_failure_alpha_defect, rohf_target_covariance_failure_beta_defect;
     char    rohf_target_last_solver_detail[192];
     char    rohf_target_start_detail[192];
+    char    rohf_target_unit_map[128]; /* e.g. C1,C2,O2,V1: complete closed, open-only and virtual axial units */
     char    flag[512];          /* "" or the words of the flag; aim_last_error_detail() returns them after the call that made them */
 } aim_scf_sym_report;
 
