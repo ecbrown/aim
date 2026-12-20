@@ -3063,9 +3063,9 @@ static void aim_basin_cubature_progress(
     int64_t n_coordinate_limit_events)
 {
     if (!c || !cells || !phase || aim_wfn_regional_cost_profile_get() != 3) return;
-    double embedded_N = 0.0, parent_N = 0.0, radial_N = 0.0;
-    double embedded_L = 0.0, parent_L = 0.0, radial_L = 0.0;
-    double embedded_E = 0.0, parent_E = 0.0, radial_E = 0.0;
+    double inner_population_error = 0.0, outer_population_error = 0.0;
+    double inner_laplacian_error = 0.0, outer_laplacian_error = 0.0;
+    double inner_energy_error = 0.0, outer_energy_error = 0.0;
     double channel_error[AIM_BASIN_MAX_CHANNELS] = {0.0};
     double raw_channel[AIM_BASIN_MAX_CHANNELS] = {0.0};
     double radial_channel[AIM_BASIN_MAX_CHANNELS] = {0.0};
@@ -3088,15 +3088,12 @@ static void aim_basin_cubature_progress(
         const int32_t cell_at = cell_idx ? cell_idx[k] : k;
         if (cell_at < 0) continue;
         const aim_pcell *cell = &cells[cell_at];
-        embedded_N += cell->in_N + cell->val.err_N;
-        parent_N += cell->out_N;
-        radial_N += cell->in_N + cell->val.err_N;
-        embedded_L += cell->in_L + cell->val.err_L;
-        parent_L += cell->out_L;
-        radial_L += cell->in_L + cell->val.err_L;
-        embedded_E += cell->in_E + cell->val.err_V;
-        parent_E += cell->out_E;
-        radial_E += cell->in_E + cell->val.err_V;
+        inner_population_error += cell->in_N + cell->val.err_N;
+        outer_population_error += cell->out_N;
+        inner_laplacian_error += cell->in_L + cell->val.err_L;
+        outer_laplacian_error += cell->out_L;
+        inner_energy_error += cell->in_E + cell->val.err_V;
+        outer_energy_error += cell->out_E;
         unresolved_nodes += cell->val.n_unresolved_nodes;
         unresolved_rays += cell->val.n_unresolved_rays;
         unresolved_signature_rays += cell->val.n_unresolved_signature_rays;
@@ -3129,16 +3126,18 @@ static void aim_basin_cubature_progress(
             max_channel_index = ch;
         }
     }
-    const double total_N = embedded_N + parent_N;
-    const double total_L = embedded_L + parent_L;
-    const double total_E = embedded_E + parent_E;
+    const double total_N = inner_population_error + outer_population_error;
+    const double total_L = inner_laplacian_error + outer_laplacian_error;
+    const double total_E = inner_energy_error + outer_energy_error;
     fprintf(stderr,
             "shared-owner progress phase=%s status=%d angular_cells=%d rays=%lld points=%lld "
-            "N_error=%.6g/%.6g(radial=%.6g) L_error=%.6g/%.6g(radial=%.6g) "
-            "E_error=%.6g/%.6g(radial=%.6g) channel_max=%d:%.6g/%.6g "
+            "N_error=%.6g/%.6g(inner=%.6g) L_error=%.6g/%.6g(inner=%.6g) "
+            "E_error=%.6g/%.6g(inner=%.6g) channel_max=%d:%.6g/%.6g "
             "hard=%d unresolved=%lld nodes=%lld rays=%lld signature=%lld breaks=%lld missing=%lld coord=%lld rows=",
             phase, (int)status, (int)n_cells, (long long)n_rays, (long long)n_points,
-            total_N, c->tol_N, radial_N, total_L, c->tol_L, radial_L, total_E, c->tol_E, radial_E,
+            total_N, c->tol_N, inner_population_error,
+            total_L, c->tol_L, inner_laplacian_error,
+            total_E, c->tol_E, inner_energy_error,
             (int)max_channel_index,
             max_channel, c->n_channels > 0 ? max_channel_ratio : 0.0, hard_panels_ok,
             (long long)n_unresolved, (long long)unresolved_nodes, (long long)unresolved_rays,
