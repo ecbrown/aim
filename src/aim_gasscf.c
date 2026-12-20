@@ -2888,8 +2888,12 @@ aim_wfn *aim_wfn_gasscf_from_geometry(
     aim_wfn *seed = aim_wfn_from_geometry(ctx, n_atoms, nuclear_charges, atom_xyz, net_charge, multiplicity, &e_seed);
     if (!seed) {
         char why[sizeof(report_out->detail)];
-        snprintf(why, sizeof(why), "%s", aim_last_error_detail()[0] ? aim_last_error_detail()
-                 : "GASSCF did not run: the Hartree-Fock seed of the geometry did not converge");
+        const char *detail = aim_last_error_detail();
+        if (!detail[0]) detail = "GASSCF did not run: the Hartree-Fock seed of the geometry did not converge";
+        size_t why_len = strlen(detail);
+        if (why_len >= sizeof(why)) why_len = sizeof(why) - 1u;
+        memcpy(why, detail, why_len);
+        why[why_len] = '\0';
         aim_gasscf_not_run(report_out, AIM_ERR_CONVERGE, why);
         return NULL;
     }

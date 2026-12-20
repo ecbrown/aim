@@ -2429,7 +2429,7 @@ int32_t aim_cps_search_wfn_ext(
     uint8_t *only = NULL;
     memset(&orb, 0, sizeof(orb));
     if (grp.n_ops > 1 && aim_sym_build_orbits(&grp, wfn->n_atoms, wfn->atom_xyz, 0.0, &orb) == AIM_OK) {
-        only = (uint8_t *)malloc((size_t)wfn->n_atoms);
+        only = (uint8_t *)calloc((size_t)wfn->n_atoms, sizeof(uint8_t));
         if (only) {
             for (int32_t a = 0; a < wfn->n_atoms; ++a) only[a] = (uint8_t)(orb.site_rep[a] == a);
         }

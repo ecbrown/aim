@@ -10,6 +10,8 @@
 # _MINOR and _PATCH macros, drops the tweak. This script finds them in the library, the CLI, the manual generator and the tools.
 # Allowed: the accessors themselves (aim_ctx.c) and the Quantum ESPRESSO layout, whose application version is three integers.
 
+cmake_minimum_required(VERSION 3.20)
+
 if(NOT DEFINED SRC_DIR)
   message(FATAL_ERROR "aim_check_version_sites.cmake: -DSRC_DIR= is required")
 endif()

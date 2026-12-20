@@ -664,7 +664,7 @@ static int run_ci_model(void)
     for (size_t c = 0; c < sizeof(cfg) / sizeof(cfg[0]); ++c) {
         for (int trial = 0; trial < 12; ++trial) {
             const int32_t na = cfg[c].na;
-            int32_t label[AIM_GASSCF_MAX_ACT_ORBITALS];
+            int32_t label[AIM_GASSCF_MAX_ACT_ORBITALS] = {0};
             int distinct = 0;
             for (int32_t t = 0; t < na; ++t) { label[t] = (int32_t)(((rng_unit() + 0.5) * 0.999999) * (double)cfg[c].nirr); distinct |= (label[t] != label[0]); }
             if (!distinct) label[na - 1] = (label[0] + 1) % cfg[c].nirr;

@@ -86,7 +86,7 @@ if run "vendor a current bundle" 0 vendor "$dest"; then
         grep -q -- "^$want  $name\$" "$dest/aim.manifest" || fail "the manifest has no line '$want  $name'"
     done
     grep -q '^aim_version=[0-9][0-9.]*$' "$dest/aim.manifest" || fail "the manifest names no aim_version"
-    grep -q '^aim_int_model=\(ILP64\|LP64\)$' "$dest/aim.manifest" || fail "the manifest names no integer model"
+    grep -E -q '^aim_int_model=(ILP64|LP64)$' "$dest/aim.manifest" || fail "the manifest names no integer model"
     for left in "$dest"/.aim_vendor.*; do
         [ ! -e "$left" ] || fail "a temporary file was left in the destination: $left"
     done
