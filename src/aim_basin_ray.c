@@ -9,7 +9,7 @@
 
 static int32_t aim_wfn_regional_cost_profile_requested = 0;
 
-AIM_INTERNAL int32_t aim_wfn_regional_cost_profile_set(int32_t enable)
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfn_regional_cost_profile_set(int32_t enable)
 {
     if (enable < 0 || enable > 2) return AIM_ERR_ARG;
     aim_wfn_regional_cost_profile_requested = enable;
@@ -2321,7 +2321,7 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
                                                          max_rays, NULL, &total, &report);
         if (call_status != AIM_OK && call_status != AIM_ERR_CONVERGE) {
             char detail[384] = {0};
-            (void)snprintf(detail, sizeof(detail), "%s", aim_last_error_detail());
+            (void)snprintf(detail, sizeof(detail), "%.*s", (int)(sizeof(detail) - 1u), aim_last_error_detail());
             aim_error_detail_set("shared-owner regional batch %d..%d failed with status %d: %s",
                                  (int)batch_start, (int)(batch_start + batch_rows - 1),
                                  (int)call_status, detail);
@@ -2336,7 +2336,7 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
             report.n_unconverged_panels < 0 || !isfinite(total.N) || !aim_all_finite(total.channel, n_channels) ||
             !aim_all_finite(total.err_channel, n_channels) || !aim_all_finite(total.angular_error_channel, n_channels)) {
             char detail[384] = {0};
-            (void)snprintf(detail, sizeof(detail), "%s", aim_last_error_detail());
+            (void)snprintf(detail, sizeof(detail), "%.*s", (int)(sizeof(detail) - 1u), aim_last_error_detail());
             aim_error_detail_set("shared-owner regional batch %d..%d returned no finite channel estimate: %s",
                                  (int)batch_start, (int)(batch_start + batch_rows - 1), detail);
             status = AIM_ERR_CONVERGE;

@@ -983,7 +983,7 @@ AIM_INTERNAL void aim_basin_stats_add(int which, int64_t n);
 AIM_INTERNAL int64_t aim_basin_stats_get(int which);
 /* Test-only bounded profiles for the exact shared-owner regional field: mode 1 is one ray, mode 2 one completed
  * meridian. The regional wrapper returns AIM_ERR_CONVERGE after emitting diagnostics and never publishes a basin. */
-AIM_INTERNAL int32_t aim_wfn_regional_cost_profile_set(int32_t enable);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfn_regional_cost_profile_set(int32_t enable);
 AIM_INTERNAL double aim_basin_effective_population_tolerance(const aim_ctx *ctx, double requested_tolerance);
 AIM_INTERNAL int aim_basin_flow_ray_populations_disagree(const aim_ctx *ctx, double requested_tolerance,
                                                          double flow_population, double ray_population);
