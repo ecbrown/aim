@@ -2448,7 +2448,7 @@ set(_aim_worker_tests c_warning_levels c_angular_bounds c_auto_scf c_nuclear_mod
     c_lchem_comprehensive c_loader c_mc_aim c_observables_aromaticity c_pool c_signed_occupation_support c_vxc_pair
     c_symmetry_off c_sym_inversion c_sym_state c_bie_sector c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid
     c_basins_k3)
-list(APPEND _aim_worker_tests c_cps_orbit)
+list(APPEND _aim_worker_tests c_cps_orbit c_bie_partition)
 set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
 list(APPEND AIM_SLOW_TESTS c_flow_wedge c_flow_determinism)

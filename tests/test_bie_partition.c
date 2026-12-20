@@ -276,6 +276,15 @@ int main(void)
     }
     helium_and_hydride(ctx);
     molecule_of_three_atoms_and_containers(ctx);
+    aim_ctx_destroy(ctx);
+
+    /* The scalar cases can own the configured workers. The four-component
+     * component-sum reference retains its serial accumulation order. */
+    ctx = aim_ctx_create(AIM_EXEC_OPENMP, 1);
+    if (!ctx) {
+        fprintf(stderr, "FAIL: serial four-component context\n");
+        return 1;
+    }
     four_component(ctx);
     aim_ctx_destroy(ctx);
     if (g_failures) {
