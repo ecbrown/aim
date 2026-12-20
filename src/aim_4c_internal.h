@@ -474,6 +474,9 @@ typedef struct aim_4c_native_span_certificate {
     int32_t kinetic_balance;
     int32_t normalization_verified;
     int32_t finite_nucleus_mode;
+    int32_t n_geometry_operations;           /* Before any span projection or fallback. Zero if detection failed. */
+    int32_t n_certified_spatial_operations;  /* Retained operations that passed the positive-span checks. */
+    int32_t geometry_is_axial;
     int32_t n_spatial_operations;
     int32_t n_double_group_elements;
     double c_light;
@@ -525,6 +528,8 @@ AIM_INTERNAL void aim_4c_native_span_free(aim_4c_native_span *span);
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_native_span_double_group_matrix(
     const aim_4c_native_span *span, int32_t element, double *real_out,
     double *imag_out, double *leakage_out);
+/* Require every detected geometry operation before a native KR solve. */
+AIM_INTERNAL int32_t aim_gasscf_kr_native_group_check(const aim_4c_native_span *span);
 /* Geometry-native KR-SA-GASSCF route. This owns a native RKB P+ span, exact
  * DC/DCG/DCB no-pair integrals, and every certified positive-energy double-
  * group action. `pair_space` is in the canonical Kramers pair order derived

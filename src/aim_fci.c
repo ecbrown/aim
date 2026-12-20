@@ -5711,6 +5711,11 @@ static int32_t aim_fci_native_span_symmetry(const aim_ctx *ctx, aim_4c_native_sp
     rc = aim_sym_detect_atoms(native->molecule->atomic_Z, native->molecule->nuclear_zeta, NULL, NULL,
                               native->molecule->n_atoms, native->molecule->atom_xyz,
                               tols.geom_tol, tols.field_tol, &group);
+    /* Record detection independently of the subset used by the span. This
+     * preserves the existing span API's fallback for callers that allow it. */
+    native->certificate.n_geometry_operations = rc == AIM_OK ? group.n_ops : 0;
+    native->certificate.geometry_is_axial = rc == AIM_OK && group.is_axial_exact && group.is_linear;
+    native->certificate.n_certified_spatial_operations = 0;
     if (rc != AIM_OK) {
         aim_sym_group_free(&group);
         rc = aim_sym_group_trivial(native->molecule->n_atoms, native->molecule->atom_xyz,
@@ -5720,6 +5725,8 @@ static int32_t aim_fci_native_span_symmetry(const aim_ctx *ctx, aim_4c_native_sp
     aim_sym_spinor *spinor = NULL;
     rc = aim_fci_native_sym_spinor_create(native, &spinor);
     if (rc == AIM_ERR_NOMEM) { aim_sym_group_free(&group); return rc; }
+    if (rc == AIM_OK && spinor && native->certificate.n_geometry_operations == 1)
+        native->certificate.n_certified_spatial_operations = 1;
     if (rc == AIM_OK && spinor && group.n_ops > 1) {
         const size_t n2 = (size_t)native->span.n_spinors * (size_t)native->span.n_spinors;
         if (n2 > SIZE_MAX / sizeof(double)) { aim_sym_spinor_destroy(spinor); aim_sym_group_free(&group); return AIM_ERR_RANGE; }
@@ -5747,6 +5754,7 @@ static int32_t aim_fci_native_span_symmetry(const aim_ctx *ctx, aim_4c_native_sp
                 keep[op] = 0;
             }
         }
+        const int32_t identity_passed = keep[0] != 0;
         keep[0] = 1;
         (void)aim_sym_keep_closure(&group, keep, badness);
         aim_sym_group subset;
@@ -5760,6 +5768,7 @@ static int32_t aim_fci_native_span_symmetry(const aim_ctx *ctx, aim_4c_native_sp
         if (rc == AIM_OK) {
             aim_sym_group_free(&group);
             group = subset;
+            native->certificate.n_certified_spatial_operations = group.n_ops - (identity_passed ? 0 : 1);
         } else {
             aim_sym_group_free(&subset);
         }

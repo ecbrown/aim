@@ -24,6 +24,15 @@ enum aim_kr_gasscf_operator_kind {
     AIM_KR_GASSCF_DCB = 3
 };
 
+/* The operation counts always refer to a finite set. An atomic or axial
+ * subgroup certificate does not resolve continuous J or Omega sectors. */
+enum aim_kr_gasscf_symmetry_scope {
+    AIM_KR_GASSCF_SYMMETRY_UNKNOWN = 0,
+    AIM_KR_GASSCF_FINITE_POINT_GROUP = 1,
+    AIM_KR_GASSCF_ATOMIC_FINITE_SUBGROUP = 2,
+    AIM_KR_GASSCF_AXIAL_FINITE_SUBGROUP = 3
+};
+
 /* Native geometry and solver controls. The primitive pair list is in the
  * canonical order of the complete native positive-energy span: one entry per
  * Kramers pair, ordered by the smaller spinor index. `pair_space` entries are
@@ -67,7 +76,9 @@ typedef struct aim_kr_gasscf_certificate {
     int32_t kinetic_balance;
     int32_t normalization_verified;
     int32_t finite_nucleus_mode;
-    int32_t n_spatial_operations;
+    int32_t n_geometry_operations;   /* Geometry operations before testing spinor closure. */
+    int32_t n_spatial_operations;    /* Certified span operations, equal to n_geometry_operations. */
+    int32_t symmetry_scope;          /* enum aim_kr_gasscf_symmetry_scope */
     int32_t n_double_group_elements;
     double c_light;
     double overlap_cutoff;
@@ -86,7 +97,7 @@ typedef struct aim_kr_gasscf_certificate {
     char nuclear_model[32];
     char projector_convention[64];
     char one_body_operator[64];
-    char spatial_group[16];
+    char spatial_group[16];          /* Finite group actually tested. */
 } aim_kr_gasscf_certificate;
 
 typedef struct aim_kr_gasscf_report {
@@ -94,6 +105,9 @@ typedef struct aim_kr_gasscf_report {
     int32_t n_spinors;
     int32_t n_kramers_pairs;
     int32_t n_determinants;
+    int32_t n_geometry_operations;   /* Zero if detection was unavailable. */
+    int32_t n_certified_spatial_operations;
+    int32_t symmetry_scope;          /* enum aim_kr_gasscf_symmetry_scope */
     int32_t n_double_group_elements;
     int32_t operator_kind;
     int32_t kinetic_balance;

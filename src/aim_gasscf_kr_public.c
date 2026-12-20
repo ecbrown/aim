@@ -73,6 +73,14 @@ static void aim_kr_public_set_failure(aim_kr_gasscf_report *report, int32_t stat
     }
 }
 
+static int32_t aim_kr_public_symmetry_scope(const aim_4c_native_span_certificate *source)
+{
+    if (source->n_geometry_operations <= 0) return AIM_KR_GASSCF_SYMMETRY_UNKNOWN;
+    if (source->n_atoms == 1) return AIM_KR_GASSCF_ATOMIC_FINITE_SUBGROUP;
+    if (source->geometry_is_axial) return AIM_KR_GASSCF_AXIAL_FINITE_SUBGROUP;
+    return AIM_KR_GASSCF_FINITE_POINT_GROUP;
+}
+
 static void aim_kr_public_copy_certificate(
     const aim_4c_native_span_certificate *source,
     const aim_sym_group *group,
@@ -88,6 +96,8 @@ static void aim_kr_public_copy_certificate(
     target->kinetic_balance = source->kinetic_balance;
     target->normalization_verified = source->normalization_verified;
     target->finite_nucleus_mode = source->finite_nucleus_mode;
+    target->n_geometry_operations = source->n_geometry_operations;
+    target->symmetry_scope = aim_kr_public_symmetry_scope(source);
     target->n_spatial_operations = source->n_spatial_operations;
     target->n_double_group_elements = source->n_double_group_elements;
     target->c_light = source->c_light;
@@ -107,7 +117,14 @@ static void aim_kr_public_copy_certificate(
     memcpy(target->nuclear_model, source->nuclear_model, sizeof(target->nuclear_model));
     memcpy(target->projector_convention, source->projector_convention, sizeof(target->projector_convention));
     memcpy(target->one_body_operator, source->one_body_operator, sizeof(target->one_body_operator));
-    if (group) memcpy(target->spatial_group, group->schoenflies, sizeof(target->spatial_group));
+    if (group) {
+        /* Name the finite matrices actually tested. The geometry can have
+         * a continuous axis, whose generators are outside this certificate. */
+        aim_sym_group finite_group = *group;
+        finite_group.is_axial_exact = 0;
+        aim_sym_assign_label(&finite_group);
+        memcpy(target->spatial_group, finite_group.schoenflies, sizeof(target->spatial_group));
+    }
 }
 
 static aim_gasscf_ensemble_spec *aim_kr_public_clone_state_spec(const aim_gasscf_ensemble_spec *source)
@@ -748,7 +765,8 @@ aim_kr_gasscf_result *aim_kr_gasscf_from_geometry(
             result->root_time_reverse_phase_re, result->root_time_reverse_phase_im,
             &certificate, &result->native, &integrals, &op_report);
     free(weights);
-    if (rc == AIM_OK || rc == AIM_ERR_CONVERGE) {
+    if (rc == AIM_OK || (rc == AIM_ERR_CONVERGE && op_report.n_determinants > 0 &&
+                         result->native.span.n_spinors > 0 && integrals.n_spinors > 0)) {
         result->integrals = integrals;
         memset(&integrals, 0, sizeof(integrals));
         result->n_determinants = op_report.n_determinants;
@@ -756,7 +774,8 @@ aim_kr_gasscf_result *aim_kr_gasscf_from_geometry(
         result->certificate.n_primitives = result->native.span.n_primitives;
         memset(&local_report, 0, sizeof(local_report));
         local_report.ensemble.converged = op_report.converged;
-        local_report.ensemble.symmetry_restored = 1;
+        local_report.ensemble.symmetry_restored =
+            result->certificate.symmetry_scope == AIM_KR_GASSCF_FINITE_POINT_GROUP;
         local_report.ensemble.iterations = op_report.iterations;
         local_report.ensemble.n_states = n_states;
         int32_t inactive_pairs = 0, active_pairs = 0;
@@ -790,7 +809,7 @@ aim_kr_gasscf_result *aim_kr_gasscf_from_geometry(
         local_report.ci_stiefel_residual_norm = op_report.ci_stiefel_residual_norm;
         local_report.accepted_trust_radius = op_report.accepted_trust_radius;
         local_report.regularization_shift = op_report.regularization_shift;
-        memcpy(local_report.spatial_group, result->native.spatial_group.schoenflies,
+        memcpy(local_report.spatial_group, result->certificate.spatial_group,
                sizeof(local_report.spatial_group));
         snprintf(local_report.detail, sizeof(local_report.detail), "%s", op_report.detail);
     } else {
@@ -798,7 +817,7 @@ aim_kr_gasscf_result *aim_kr_gasscf_from_geometry(
                                   op_report.detail[0] ? op_report.detail : "native KR-SA-GASSCF failed");
     }
     aim_4c_spinor_integrals_free(&integrals);
-    if (rc == AIM_ERR_CONVERGE && !spec->accept_unconverged) {
+    if (rc == AIM_ERR_CONVERGE && (!spec->accept_unconverged || result->n_determinants <= 0)) {
         aim_kr_gasscf_result_destroy(result);
         result = NULL;
     } else if (rc != AIM_OK && rc != AIM_ERR_CONVERGE) {
@@ -815,10 +834,13 @@ aim_kr_gasscf_result *aim_kr_gasscf_from_geometry(
             result = NULL;
         }
     }
+    local_report.n_geometry_operations = certificate.n_geometry_operations;
+    local_report.n_certified_spatial_operations = certificate.n_certified_spatial_operations;
+    local_report.symmetry_scope = aim_kr_public_symmetry_scope(&certificate);
     if (result) {
         result->report = local_report;
         aim_error_detail_clear();
-    } else if (rc == AIM_ERR_CONVERGE && !spec->accept_unconverged) {
+    } else {
         aim_error_detail_set("%s", local_report.detail);
     }
     if (report_out) *report_out = local_report;

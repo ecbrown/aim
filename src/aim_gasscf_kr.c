@@ -4930,6 +4930,24 @@ static int32_t aim_kr_spinor_integrals_output_is_empty(const aim_4c_spinor_integ
            integrals->g_im == NULL;
 }
 
+int32_t aim_gasscf_kr_native_group_check(const aim_4c_native_span *span)
+{
+    if (!span) return AIM_ERR_ARG;
+    const aim_4c_native_span_certificate *cert = &span->certificate;
+    const int32_t n = cert->n_geometry_operations;
+    /* The span retains a subset of geometry operations. Equality of the
+     * cardinalities therefore requires every detected operation to survive.
+     * A manufactured identity after a failed detection has count zero. */
+    if (n < 1 || n > AIM_SYM_MAX_OPS || cert->n_certified_spatial_operations != n ||
+        cert->n_spatial_operations != n || span->spatial_group.n_ops != n ||
+        !span->spatial_group.ops || !isfinite(cert->symmetry_leakage) ||
+        span->double_group.n_spatial != n || span->double_group.n_elements != 2 * n ||
+        cert->n_double_group_elements != 2 * n || !span->double_group.product ||
+        !span->double_group.spatial_index || !span->double_group.central_sign)
+        return AIM_ERR_UNSUPPORTED;
+    return AIM_OK;
+}
+
 int32_t aim_gasscf_kr_native_solve(
     const aim_ctx *ctx, int32_t n_atoms, const double *nuclear_charges,
     const double *atom_xyz_bohr, const aim_4c_native_span_options *span_options,
@@ -4962,11 +4980,10 @@ int32_t aim_gasscf_kr_native_solve(
         aim_kr_solve_report_error(report_out, rc, "native RKB positive-energy span construction failed");
         goto native_cleanup;
     }
+    if (certificate_out) *certificate_out = native.certificate;
     if (native.certificate.n_spinors < 2 || native.certificate.n_kramers_pairs != native.certificate.n_spinors / 2 ||
         !native.time_reverse_partner || !native.time_reverse_phase_re || !native.time_reverse_phase_im ||
-        native.double_group.n_elements < 1 || !native.double_group.product || !native.double_group.spatial_index ||
-        !native.double_group.central_sign || native.certificate.n_double_group_elements != native.double_group.n_elements ||
-        native.certificate.n_spatial_operations != native.spatial_group.n_ops) {
+        aim_gasscf_kr_native_group_check(&native) != AIM_OK) {
         rc = AIM_ERR_UNSUPPORTED;
         aim_kr_solve_report_error(report_out, rc, "native RKB owner lacks a complete finite double-group/Kramers certificate");
         goto native_cleanup;
@@ -4976,20 +4993,20 @@ int32_t aim_gasscf_kr_native_solve(
         aim_kr_solve_report_error(report_out, rc, "native positive span exceeds the bounded coupled KR determinant slice");
         goto native_cleanup;
     }
+    const int32_t npair = native.certificate.n_kramers_pairs;
+    if (pair_space_count != npair) {
+        rc = AIM_ERR_ARG;
+        aim_kr_solve_report_error(report_out, rc, "pair-space length does not match the native Kramers pair count");
+        goto native_cleanup;
+    }
     rc = aim_4c_spinor_integrals_build(native.molecule, &native.span, operator_kind, &integrals);
     if (rc != AIM_OK) {
         aim_kr_solve_report_error(report_out, rc, "exact no-pair DC/DCG/DCB spinor integral construction failed");
         goto native_cleanup;
     }
     const int32_t n = integrals.n_spinors;
-    const int32_t npair = native.certificate.n_kramers_pairs;
     const int32_t ng = native.double_group.n_elements;
     const size_t n2 = (size_t)n * (size_t)n;
-    if (pair_space_count != npair) {
-        rc = AIM_ERR_ARG;
-        aim_kr_solve_report_error(report_out, rc, "pair-space length does not match the native Kramers pair count");
-        goto native_cleanup;
-    }
     if (n != native.certificate.n_spinors || integrals.fixed_projector_rank != n ||
         integrals.positive_energy_asserted != 1 || integrals.kinetic_balance != AIM_4C_KB_RKB ||
         integrals.normalization_verified != 1 || integrals.n_kramers_pairs != npair ||
@@ -5040,6 +5057,7 @@ int32_t aim_gasscf_kr_native_solve(
             aim_kr_solve_report_error(report_out, rc, "native positive-span double-group action leakage exceeds its certificate");
             goto native_cleanup;
         }
+        native.certificate.symmetry_leakage = fmax(native.certificate.symmetry_leakage, leakage);
     }
     const aim_gasscf_kr_group_action group = {
         ng, native.double_group.product, group_re, group_im
