@@ -1561,6 +1561,46 @@ AIM_INTERNAL int32_t aim_ints_jk_sym_chi(
 AIM_INTERNAL int32_t aim_ints_sym_check_blocks(
     const aim_ints *in, int32_t n_dm, const double *D, const double *J_sym, const double *K_sym, double *max_err_out);
 
+/* ---- Real irreducible representations of a certified finite molecular point group (src/aim_sym_rep.c) ----
+ * The input multiplication table and the faithful spatial-vector action R(g) generate the complete real irrep set.
+ * Tensor powers of the faithful O(3) action are decomposed by the symmetric commutant; this includes partner dimensions
+ * (E/T/etc.), rather than replacing them by characters of an Abelian subgroup. Real irreps of complex type are represented
+ * by their real partner space; `schur_dim` is 1, 2 or 4 and the character projector factor is d/(|G| schur_dim).
+ * Callers must refuse this finite algebra for `aim_sym_group.is_linear` or `is_axial_exact`; their sampled operation
+ * lists are not the continuous axial representation. Spinor double groups are deliberately outside this interface. */
+typedef struct aim_sym_rep aim_sym_rep;
+AIM_INTERNAL int32_t aim_sym_rep_create(
+    int32_t n_ops, const int32_t *mul, const double *R, double tol, aim_sym_rep **out);
+AIM_INTERNAL void    aim_sym_rep_destroy(aim_sym_rep *rep);
+AIM_INTERNAL int32_t aim_sym_rep_n_irrep(const aim_sym_rep *rep);
+AIM_INTERNAL int32_t aim_sym_rep_irrep_dim(const aim_sym_rep *rep, int32_t irrep);
+AIM_INTERNAL int32_t aim_sym_rep_irrep_schur_dim(const aim_sym_rep *rep, int32_t irrep);
+AIM_INTERNAL int32_t aim_sym_rep_character(const aim_sym_rep *rep, int32_t irrep, int32_t op, double *out);
+/* Central projector P_irrep = d/(|G| nu) sum_g chi(g) U(g), on a checked real orthogonal representation U. */
+AIM_INTERNAL int32_t aim_sym_rep_project(
+    const aim_sym_rep *rep, int32_t irrep, int32_t n, const double *U, const double *x, double *y);
+/* Full d-dimensional partner copies spanning the isotypic subspace; basis is [max_copies][d][n]. */
+AIM_INTERNAL int32_t aim_sym_rep_partner_bases(
+    const aim_sym_rep *rep, int32_t irrep, int32_t n, const double *U, int32_t max_copies,
+    double *basis, int32_t *n_copies_out, double *residual_out);
+/* Stream the induced alpha/beta determinant action from signed minors; no CI representation matrix is materialized.
+ * This exact reference path is intentionally capped at 256 determinants; larger production CI actions need the
+ * Givens/exterior-power solver path and are refused here. */
+AIM_INTERNAL int32_t aim_sym_rep_ci_action(
+    int32_t n_orb, int32_t n_det, const uint32_t *det_a, const uint32_t *det_b,
+    const double *U, const double *c_in, double *c_out);
+/* Root-major exact central CI projector, composed from the streaming action above. */
+AIM_INTERNAL int32_t aim_sym_rep_ci_project_batch(
+    const aim_sym_rep *rep, int32_t irrep, int32_t n_orb, int32_t n_det, const uint32_t *det_a,
+    const uint32_t *det_b, int32_t n_vec, const double *U, const double *in, double *out);
+/* Certify complete, equally weighted and energy-degenerate real-irrep partner multiplets, then check covariance of the
+ * weighted spin-free 1- and 2-RDMs under a generating set of the finite group. RDM layouts are [state][n][n] and
+ * [state][n][n][n][n], respectively. */
+AIM_INTERNAL int32_t aim_sym_rep_multiplet_check(
+    const aim_sym_rep *rep, int32_t n, const double *U, int32_t n_state, const int32_t *multiplet_id,
+    const int32_t *irrep_id, const int32_t *partner_id, const double *energy, const double *weight,
+    const double *rdm1, const double *rdm2, double tol, double *defect_out);
+
 AIM_INTERNAL void    aim_density_contract_mo_batch(
     int32_t n_mo, int32_t n_ao, int32_t n_comp,
     const double *coeff, const double *ao, double *mo_jet);

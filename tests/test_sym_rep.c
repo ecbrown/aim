@@ -1,0 +1,153 @@
+/*
+ * test_sym_rep.c -- generated non-Abelian point-group irreps, partner spaces and induced CI action
+ *
+ * A D3 group is supplied only as its exact multiplication table and faithful 3D vector action. The test checks the
+ * generated complete real irrep set, its multidimensional E partner space, two equivalent orbital partner copies,
+ * central CI projector idempotence and the group law of the streamed signed-minor determinant action. A synthetic
+ * equal-weight E ensemble also exercises covariance of both averaged 1- and 2-RDMs.
+ *
+ * Copyright (C) 2026 Eric C. Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim_internal.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); return 1; } } while (0)
+
+static void d3_group(int32_t mul[36], double R[54], double E[24])
+{
+    const double c120 = -0.5;
+    const double s120 = 0.86602540378443864676372317075294;
+    for (int32_t f = 0; f < 2; ++f) {
+        for (int32_t k = 0; k < 3; ++k) {
+            const int32_t g = 3 * f + k;
+            const double c = k == 0 ? 1.0 : (k == 1 ? c120 : c120);
+            const double s = k == 0 ? 0.0 : (k == 1 ? s120 : -s120);
+            double *G = E + (size_t)g * 4u;
+            if (!f) {
+                G[0] = c; G[1] = -s; G[2] = s; G[3] = c;
+            } else {
+                G[0] = c; G[1] = s; G[2] = s; G[3] = -c;
+            }
+            double *Q = R + (size_t)g * 9u;
+            memset(Q, 0, 9u * sizeof(double));
+            Q[0] = G[0]; Q[1] = G[1]; Q[3] = G[2]; Q[4] = G[3]; Q[8] = 1.0;
+        }
+    }
+    for (int32_t g = 0; g < 6; ++g) {
+        const int32_t k = g % 3, f = g / 3;
+        for (int32_t h = 0; h < 6; ++h) {
+            const int32_t l = h % 3, hf = h / 3;
+            int32_t kp = (k + (f ? -l : l)) % 3;
+            if (kp < 0) kp += 3;
+            mul[6 * g + h] = 3 * (f ^ hf) + kp;
+        }
+    }
+}
+
+static double max_error(const double *a, const double *b, size_t n)
+{
+    double e = 0.0;
+    for (size_t i = 0; i < n; ++i) e = fmax(e, fabs(a[i] - b[i]));
+    return e;
+}
+
+int main(void)
+{
+    int32_t mul[36];
+    double R[54], E[24];
+    d3_group(mul, R, E);
+    aim_sym_rep *rep = NULL;
+    CHECK(aim_sym_rep_create(6, mul, R, 1e-10, &rep) == AIM_OK, "generate complete D3 real irreps");
+    CHECK(aim_sym_rep_n_irrep(rep) == 3, "D3 has three real irreps, got %d", (int)aim_sym_rep_n_irrep(rep));
+    int32_t e_irrep = -1, a1_irrep = -1, a2_irrep = -1;
+    double dims2 = 0.0;
+    for (int32_t ir = 0; ir < aim_sym_rep_n_irrep(rep); ++ir) {
+        const int32_t d = aim_sym_rep_irrep_dim(rep, ir);
+        double chi = 0.0;
+        CHECK(aim_sym_rep_character(rep, ir, 3, &chi) == AIM_OK, "read D3 character");
+        dims2 += (double)d * (double)d / (double)aim_sym_rep_irrep_schur_dim(rep, ir);
+        if (d == 2) e_irrep = ir;
+        else if (chi > 0.5) a1_irrep = ir;
+        else a2_irrep = ir;
+    }
+    CHECK(e_irrep >= 0 && a1_irrep >= 0 && a2_irrep >= 0 && dims2 == 6.0, "D3 dimensions and completeness");
+    CHECK(aim_sym_rep_irrep_schur_dim(rep, e_irrep) == 1, "D3 E is a real two-dimensional irrep");
+
+    /* Two independent E partner copies inside A1 + A2 + E + E. */
+    double U6[6 * 6 * 6];
+    memset(U6, 0, sizeof(U6));
+    for (int32_t g = 0; g < 6; ++g) {
+        double chi_a2 = 0.0;
+        (void)aim_sym_rep_character(rep, a2_irrep, g, &chi_a2);
+        double *Ug = U6 + (size_t)g * 36u;
+        Ug[0] = 1.0; Ug[7] = chi_a2;
+        for (int32_t i = 0; i < 2; ++i)
+            for (int32_t j = 0; j < 2; ++j) {
+                Ug[(size_t)(2 + i) * 6u + (size_t)(2 + j)] = E[(size_t)g * 4u + (size_t)i * 2u + (size_t)j];
+                Ug[(size_t)(4 + i) * 6u + (size_t)(4 + j)] = E[(size_t)g * 4u + (size_t)i * 2u + (size_t)j];
+            }
+    }
+    double partner[2 * 2 * 6], defect = 0.0;
+    int32_t n_copy = 0;
+    CHECK(aim_sym_rep_partner_bases(rep, e_irrep, 6, U6, 2, partner, &n_copy, &defect) == AIM_OK,
+          "extract full E partner copies");
+    CHECK(n_copy == 2 && defect < 1e-8, "two complete E copies, count=%d defect=%.3e", (int)n_copy, defect);
+    double x[6] = {0.0, 1.0, 0.0, 0.0, 0.0, 0.0}, y[6] = {0.0};
+    CHECK(aim_sym_rep_project(rep, a2_irrep, 6, U6, x, y) == AIM_OK, "project onto A2");
+    CHECK(max_error(y, x, 6) < 1e-10, "central A2 projector preserves the A2 vector");
+
+    /* D3 acts on two spin channels through exact alpha/beta minors. */
+    const uint32_t det_a[4] = {1u, 1u, 2u, 2u};
+    const uint32_t det_b[4] = {1u, 2u, 1u, 2u};
+    double c0[4] = {0.2, -0.3, 0.4, 0.5}, c1[4], c2[4], c3[4];
+    for (int32_t g = 0; g < 6; ++g) {
+        for (int32_t h = 0; h < 6; ++h) {
+            CHECK(aim_sym_rep_ci_action(2, 4, det_a, det_b, E + (size_t)h * 4u, c0, c1) == AIM_OK,
+                  "apply first determinant action");
+            CHECK(aim_sym_rep_ci_action(2, 4, det_a, det_b, E + (size_t)g * 4u, c1, c2) == AIM_OK,
+                  "apply second determinant action");
+            const int32_t gh = mul[6 * g + h];
+            CHECK(aim_sym_rep_ci_action(2, 4, det_a, det_b, E + (size_t)gh * 4u, c0, c3) == AIM_OK,
+                  "apply product determinant action");
+            CHECK(max_error(c2, c3, 4) < 2e-12, "determinant action closure at %d,%d", (int)g, (int)h);
+        }
+    }
+    double projected[4], projected_twice[4];
+    CHECK(aim_sym_rep_ci_project_batch(rep, e_irrep, 2, 4, det_a, det_b, 1, E, c0, projected) == AIM_OK,
+          "stream central E projector over determinant actions");
+    CHECK(aim_sym_rep_ci_project_batch(rep, e_irrep, 2, 4, det_a, det_b, 1, E, projected, projected_twice) == AIM_OK,
+          "repeat central E projector");
+    CHECK(max_error(projected, projected_twice, 4) < 2e-12, "CI central projector is idempotent");
+
+    /* A partner pair in the traceless quadratic representation; its equal average is invariant at ranks one and two. */
+    const int32_t mid[2] = {7, 7}, ir[2] = {e_irrep, e_irrep}, component[2] = {0, 1};
+    const double energy[2] = {-1.25, -1.25}, weight[2] = {0.5, 0.5};
+    double rdm1[8] = {1.0, 0.0, 0.0, -1.0, 0.0, 1.0, 1.0, 0.0};
+    double rdm2[32];
+    const double Q[2][4] = {{1.0, 0.0, 0.0, -1.0}, {0.0, 1.0, 1.0, 0.0}};
+    for (int32_t s = 0; s < 2; ++s)
+        for (int32_t p = 0; p < 2; ++p)
+            for (int32_t q = 0; q < 2; ++q)
+                for (int32_t r = 0; r < 2; ++r)
+                    for (int32_t t = 0; t < 2; ++t)
+                        rdm2[(size_t)s * 16u + (size_t)(((p * 2 + q) * 2 + r) * 2 + t)] = Q[s][2 * p + q] * Q[s][2 * r + t];
+    CHECK(aim_sym_rep_multiplet_check(rep, 2, E, 2, mid, ir, component, energy, weight, rdm1, rdm2, 1e-9, &defect) == AIM_OK,
+          "equal-weight E partner ensemble has covariant 1- and 2-RDMs (%.3e)", defect);
+    const double unequal[2] = {0.6, 0.4};
+    CHECK(aim_sym_rep_multiplet_check(rep, 2, E, 2, mid, ir, component, energy, unequal, rdm1, rdm2, 1e-9, NULL) == AIM_ERR_PRECISION,
+          "unbalanced partner weights are rejected");
+    const int32_t bad_mul[36] = {0};
+    aim_sym_rep *bad = NULL;
+    CHECK(aim_sym_rep_create(6, bad_mul, R, 1e-10, &bad) == AIM_ERR_UNSUPPORTED && bad == NULL,
+          "invalid multiplication table is rejected");
+
+    aim_sym_rep_destroy(rep);
+    puts("PASS: generated finite-group irreps, partner projectors, determinant action and multiplet covariance");
+    return 0;
+}

@@ -1,0 +1,1115 @@
+/*
+ * aim_sym_rep.c -- complete real irreducible representations of finite molecular point groups
+ *
+ * A certified finite point group is supplied by its exact multiplication table and its faithful real action on
+ * Cartesian vectors. The real irreps are generated from tensor powers of that faithful representation. Each tensor
+ * power is decomposed with the symmetric commutant: Reynolds averages of symmetric matrices commute with every group
+ * operation, and a generic symmetric commutant element separates irreducible partner spaces without splitting their
+ * multidimensional rows. The character norm records the real Schur dimension (1, 2 or 4), so realifications of complex
+ * irreps retain their full partner dimension and use the correct central-projector normalization.
+ *
+ * This is the geometry/spin-free finite-group seam. Continuous axial groups use the finite certified representation
+ * supplied by their current sampler and must preserve their axial m labels in the caller. Spinor double groups and
+ * Kramers projectors are not represented here.
+ *
+ * Copyright (C) 2026 Eric C. Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim_internal.h"
+
+#include <float.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { SYM_REP_MAX_DIM = 32, SYM_REP_CI_MAX_DET = 256, SYM_REP_MAX_SPLIT_TRIALS = 48 };
+
+typedef struct aim_sym_irrep_data {
+    int32_t dim;
+    int32_t schur_dim;
+    double *gamma; /* [n_ops][dim][dim], real orthogonal partner matrices */
+    double *chi;   /* [n_ops], the real character */
+} aim_sym_irrep_data;
+
+struct aim_sym_rep {
+    int32_t n_ops;
+    int32_t n_irrep;
+    int32_t *mul; /* [n_ops][n_ops] */
+    double tol;
+    aim_sym_irrep_data *irrep;
+};
+
+typedef struct sym_rep_piece_list {
+    int32_t n_ops;
+    int32_t n_piece;
+    int32_t cap;
+    int32_t *dim;
+    double **gamma;
+} sym_rep_piece_list;
+
+static int sym_rep_size_mul(size_t a, size_t b, size_t *out)
+{
+    if (!out || (a != 0u && b > SIZE_MAX / a)) return 0;
+    *out = a * b;
+    return 1;
+}
+
+static double sym_rep_max_abs(const double *a, size_t n)
+{
+    double m = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        double v = fabs(a[i]);
+        if (v > m) m = v;
+    }
+    return m;
+}
+
+static double sym_rep_frob(const double *a, size_t n)
+{
+    double s = 0.0;
+    for (size_t i = 0; i < n; ++i) s += a[i] * a[i];
+    return sqrt(s);
+}
+
+static void sym_rep_matmul(int32_t n, const double *a, const double *b, double *c)
+{
+    for (int32_t i = 0; i < n; ++i) {
+        for (int32_t j = 0; j < n; ++j) {
+            double s = 0.0;
+            for (int32_t k = 0; k < n; ++k) s += a[(size_t)i * (size_t)n + (size_t)k] * b[(size_t)k * (size_t)n + (size_t)j];
+            c[(size_t)i * (size_t)n + (size_t)j] = s;
+        }
+    }
+}
+
+static void sym_rep_matmul_at(int32_t n, const double *a, const double *b, double *c)
+{
+    /* C = A B^T. */
+    for (int32_t i = 0; i < n; ++i) {
+        for (int32_t j = 0; j < n; ++j) {
+            double s = 0.0;
+            for (int32_t k = 0; k < n; ++k) s += a[(size_t)i * (size_t)n + (size_t)k] * b[(size_t)j * (size_t)n + (size_t)k];
+            c[(size_t)i * (size_t)n + (size_t)j] = s;
+        }
+    }
+}
+
+static double sym_rep_mat_error(int32_t n, const double *a, const double *b)
+{
+    double e = 0.0;
+    for (int32_t i = 0; i < n * n; ++i) {
+        double d = fabs(a[i] - b[i]);
+        if (d > e) e = d;
+    }
+    return e;
+}
+
+static int32_t sym_rep_table_validate(int32_t n_ops, const int32_t *mul)
+{
+    if (n_ops < 1 || n_ops > AIM_SYM_MAX_OPS || !mul) return AIM_ERR_ARG;
+    for (int32_t g = 0; g < n_ops; ++g) {
+        if (mul[g] != g || mul[(size_t)g * (size_t)n_ops] != g) return AIM_ERR_UNSUPPORTED;
+    }
+    for (size_t k = 0; k < (size_t)n_ops * (size_t)n_ops; ++k) {
+        if (mul[k] < 0 || mul[k] >= n_ops) return AIM_ERR_UNSUPPORTED;
+    }
+    for (int32_t g = 0; g < n_ops; ++g) {
+        int32_t n_inv = 0;
+        for (int32_t h = 0; h < n_ops; ++h) {
+            n_inv += (mul[(size_t)g * (size_t)n_ops + (size_t)h] == 0 &&
+                      mul[(size_t)h * (size_t)n_ops + (size_t)g] == 0) ? 1 : 0;
+        }
+        if (n_inv != 1) return AIM_ERR_UNSUPPORTED;
+    }
+    for (int32_t g = 0; g < n_ops; ++g) {
+        for (int32_t h = 0; h < n_ops; ++h) {
+            const int32_t gh = mul[(size_t)g * (size_t)n_ops + (size_t)h];
+            for (int32_t k = 0; k < n_ops; ++k) {
+                const int32_t hk = mul[(size_t)h * (size_t)n_ops + (size_t)k];
+                if (mul[(size_t)gh * (size_t)n_ops + (size_t)k] != mul[(size_t)g * (size_t)n_ops + (size_t)hk]) {
+                    return AIM_ERR_UNSUPPORTED;
+                }
+            }
+        }
+    }
+    return AIM_OK;
+}
+
+static int32_t sym_rep_table_generators(int32_t n_ops, const int32_t *mul, int32_t *generator, int32_t *n_generator_out)
+{
+    if (!mul || !generator || !n_generator_out || n_ops < 1 || n_ops > AIM_SYM_MAX_OPS) return AIM_ERR_ARG;
+    *n_generator_out = 0;
+    uint8_t *known = (uint8_t *)calloc((size_t)n_ops, sizeof(uint8_t));
+    if (!known) return AIM_ERR_NOMEM;
+    int32_t n_known = 1;
+    known[0] = 1u;
+    while (n_known < n_ops) {
+        int32_t g = 1;
+        while (g < n_ops && known[g]) ++g;
+        if (g >= n_ops) break;
+        generator[(*n_generator_out)++] = g;
+        known[g] = 1u;
+        ++n_known;
+        int changed = 1;
+        while (changed) {
+            changed = 0;
+            for (int32_t a = 0; a < n_ops; ++a) {
+                if (!known[a]) continue;
+                for (int32_t b = 0; b < n_ops; ++b) {
+                    if (!known[b]) continue;
+                    const int32_t ab = mul[(size_t)a * (size_t)n_ops + (size_t)b];
+                    if (!known[ab]) { known[ab] = 1u; ++n_known; changed = 1; }
+                }
+            }
+        }
+    }
+    free(known);
+    return n_known == n_ops ? AIM_OK : AIM_ERR_UNSUPPORTED;
+}
+
+static int32_t sym_rep_gamma_validate(int32_t n_ops, const int32_t *mul, int32_t n, const double *G, double tol)
+{
+    if (!mul || !G || n < 1 || n > SYM_REP_MAX_DIM) return AIM_ERR_ARG;
+    const size_t nn = (size_t)n * (size_t)n;
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t j = 0; j < n; ++j)
+            if (fabs(G[(size_t)i * (size_t)n + (size_t)j] - (i == j ? 1.0 : 0.0)) > tol) return AIM_ERR_PRECISION;
+    for (int32_t g = 0; g < n_ops; ++g) {
+        const double *Gg = G + (size_t)g * nn;
+        for (int32_t i = 0; i < n; ++i)
+            for (int32_t j = 0; j < n; ++j) {
+                double s = 0.0;
+                for (int32_t k = 0; k < n; ++k) s += Gg[(size_t)k * (size_t)n + (size_t)i] * Gg[(size_t)k * (size_t)n + (size_t)j];
+                if (!isfinite(s) || fabs(s - (i == j ? 1.0 : 0.0)) > tol) return AIM_ERR_PRECISION;
+            }
+    }
+    int32_t generator[AIM_SYM_MAX_OPS], n_generator = 0;
+    int32_t rc = sym_rep_table_generators(n_ops, mul, generator, &n_generator);
+    if (rc != AIM_OK) return rc;
+    double *work = (double *)calloc(nn, sizeof(double));
+    uint8_t *seen = (uint8_t *)calloc((size_t)n_ops, sizeof(uint8_t));
+    int32_t *queue = (int32_t *)calloc((size_t)n_ops, sizeof(int32_t));
+    if (!work || !seen || !queue) { free(work); free(seen); free(queue); return AIM_ERR_NOMEM; }
+    int32_t head = 0, tail = 0;
+    seen[0] = 1u; queue[tail++] = 0;
+    while (head < tail && rc == AIM_OK) {
+        const int32_t h = queue[head++];
+        const double *Gh = G + (size_t)h * nn;
+        for (int32_t j = 0; j < n_generator; ++j) {
+            const int32_t s = generator[j];
+            const int32_t hs = mul[(size_t)h * (size_t)n_ops + (size_t)s];
+            sym_rep_matmul(n, Gh, G + (size_t)s * nn, work);
+            if (sym_rep_mat_error(n, work, G + (size_t)hs * nn) > tol) { rc = AIM_ERR_PRECISION; break; }
+            if (!seen[hs]) { seen[hs] = 1u; queue[tail++] = hs; }
+        }
+    }
+    if (rc == AIM_OK && tail != n_ops) rc = AIM_ERR_UNSUPPORTED;
+    free(work); free(seen); free(queue);
+    return rc;
+}
+
+static int32_t sym_rep_spatial_validate(int32_t n_ops, const int32_t *mul, const double *R, double tol)
+{
+    if (!R || !(tol > 0.0) || !isfinite(tol)) return AIM_ERR_ARG;
+    double work[9];
+    for (int32_t g = 0; g < n_ops; ++g) {
+        const double *Rg = R + 9u * (size_t)g;
+        for (int32_t k = 0; k < 9; ++k) if (!isfinite(Rg[k])) return AIM_ERR_ARG;
+        for (int32_t i = 0; i < 3; ++i) {
+            for (int32_t j = 0; j < 3; ++j) {
+                double s = 0.0;
+                for (int32_t k = 0; k < 3; ++k) s += Rg[3 * k + i] * Rg[3 * k + j];
+                if (fabs(s - (i == j ? 1.0 : 0.0)) > tol) return AIM_ERR_PRECISION;
+            }
+        }
+    }
+    static const double I[9] = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
+    if (sym_rep_mat_error(3, R, I) > tol) return AIM_ERR_PRECISION;
+    for (int32_t g = 0; g < n_ops; ++g) {
+        for (int32_t h = 0; h < n_ops; ++h) {
+            sym_rep_matmul(3, R + 9u * (size_t)g, R + 9u * (size_t)h, work);
+            const int32_t gh = mul[(size_t)g * (size_t)n_ops + (size_t)h];
+            if (sym_rep_mat_error(3, work, R + 9u * (size_t)gh) > tol) return AIM_ERR_PRECISION;
+        }
+    }
+    return AIM_OK;
+}
+
+static void sym_rep_pieces_free(sym_rep_piece_list *p)
+{
+    if (!p) return;
+    for (int32_t i = 0; i < p->n_piece; ++i) free(p->gamma[i]);
+    free(p->gamma);
+    free(p->dim);
+    memset(p, 0, sizeof(*p));
+}
+
+static int32_t sym_rep_piece_add(sym_rep_piece_list *p, int32_t dim, const double *gamma)
+{
+    if (!p || dim < 1 || dim > SYM_REP_MAX_DIM || !gamma || p->n_piece >= p->cap) return AIM_ERR_UNSUPPORTED;
+    size_t count = 0;
+    if (!sym_rep_size_mul((size_t)p->n_ops, (size_t)dim * (size_t)dim, &count)) return AIM_ERR_ARG;
+    double *copy = (double *)malloc(count * sizeof(double));
+    if (!copy) return AIM_ERR_NOMEM;
+    memcpy(copy, gamma, count * sizeof(double));
+    p->dim[p->n_piece] = dim;
+    p->gamma[p->n_piece] = copy;
+    ++p->n_piece;
+    return AIM_OK;
+}
+
+static int32_t sym_rep_commutant_basis(
+    int32_t n_ops, int32_t n, const double *V, double tol, double **basis_out, int32_t *count_out)
+{
+    *basis_out = NULL;
+    *count_out = 0;
+    if (n < 1 || n > SYM_REP_MAX_DIM) return AIM_ERR_UNSUPPORTED;
+    const size_t nn = (size_t)n * (size_t)n;
+    const int32_t max_basis = n * (n + 1) / 2;
+    size_t all_count = 0;
+    if (!sym_rep_size_mul((size_t)max_basis, nn, &all_count)) return AIM_ERR_ARG;
+    double *basis = (double *)calloc(all_count, sizeof(double));
+    double *x = (double *)calloc(nn, sizeof(double));
+    double *wx = (double *)calloc(nn, sizeof(double));
+    double *avg = (double *)calloc(nn, sizeof(double));
+    double *tmp = (double *)calloc(nn, sizeof(double));
+    if (!basis || !x || !wx || !avg || !tmp) {
+        free(basis); free(x); free(wx); free(avg); free(tmp);
+        return AIM_ERR_NOMEM;
+    }
+    int32_t n_basis = 0;
+    for (int32_t i = 0; i < n; ++i) {
+        for (int32_t j = i; j < n; ++j) {
+            memset(x, 0, nn * sizeof(double));
+            x[(size_t)i * (size_t)n + (size_t)j] = 1.0;
+            x[(size_t)j * (size_t)n + (size_t)i] = 1.0;
+            memset(avg, 0, nn * sizeof(double));
+            for (int32_t g = 0; g < n_ops; ++g) {
+                const double *Qg = V + (size_t)g * nn;
+                sym_rep_matmul(n, Qg, x, wx);
+                sym_rep_matmul_at(n, wx, Qg, tmp);
+                for (size_t k = 0; k < nn; ++k) avg[k] += tmp[k] / (double)n_ops;
+            }
+            for (int32_t b = 0; b < n_basis; ++b) {
+                const double *q = basis + (size_t)b * nn;
+                double dot = 0.0;
+                for (size_t k = 0; k < nn; ++k) dot += avg[k] * q[k];
+                for (size_t k = 0; k < nn; ++k) avg[k] -= dot * q[k];
+            }
+            double norm = sym_rep_frob(avg, nn);
+            if (norm > 100.0 * tol) {
+                for (size_t k = 0; k < nn; ++k) basis[(size_t)n_basis * nn + k] = avg[k] / norm;
+                ++n_basis;
+            }
+        }
+    }
+    free(x); free(wx); free(avg); free(tmp);
+    if (n_basis < 1) { free(basis); return AIM_ERR_PRECISION; }
+    *basis_out = basis;
+    *count_out = n_basis;
+    return AIM_OK;
+}
+
+static uint32_t sym_rep_hash(uint32_t x)
+{
+    x ^= x >> 16;
+    x *= UINT32_C(0x7feb352d);
+    x ^= x >> 15;
+    x *= UINT32_C(0x846ca68b);
+    x ^= x >> 16;
+    return x;
+}
+
+static double sym_rep_probe_coefficient(int32_t trial, int32_t index)
+{
+    uint32_t x = UINT32_C(0x9e3779b9) ^ ((uint32_t)trial + UINT32_C(1)) * UINT32_C(0x85ebca6b);
+    x ^= ((uint32_t)index + UINT32_C(1)) * UINT32_C(0xc2b2ae35);
+    x = sym_rep_hash(x);
+    return ((double)(x & UINT32_C(0x00ffffff)) / 8388607.5) - 1.0;
+}
+
+static int32_t sym_rep_decompose_rec(
+    int32_t n_ops, int32_t n, const double *V, double tol, int32_t depth, sym_rep_piece_list *pieces)
+{
+    if (depth > SYM_REP_MAX_DIM || n < 1 || n > SYM_REP_MAX_DIM) return AIM_ERR_UNSUPPORTED;
+    double *comm = NULL;
+    int32_t n_comm = 0;
+    int32_t rc = sym_rep_commutant_basis(n_ops, n, V, tol, &comm, &n_comm);
+    if (rc != AIM_OK) return rc;
+    if (n_comm == 1) {
+        rc = sym_rep_piece_add(pieces, n, V);
+        free(comm);
+        return rc;
+    }
+    const size_t nn = (size_t)n * (size_t)n;
+    double *A = (double *)calloc(nn, sizeof(double));
+    double *eval = (double *)calloc((size_t)n, sizeof(double));
+    double *evec = (double *)calloc(nn, sizeof(double));
+    double *B = (double *)calloc(nn, sizeof(double));
+    if (!A || !eval || !evec || !B) {
+        free(comm); free(A); free(eval); free(evec); free(B);
+        return AIM_ERR_NOMEM;
+    }
+    int32_t n_cluster = 1;
+    int found = 0;
+    for (int32_t trial = 0; trial < SYM_REP_MAX_SPLIT_TRIALS && !found; ++trial) {
+        memset(A, 0, nn * sizeof(double));
+        for (int32_t b = 0; b < n_comm; ++b) {
+            double c = sym_rep_probe_coefficient(trial, b);
+            const double *C = comm + (size_t)b * nn;
+            for (size_t k = 0; k < nn; ++k) A[k] += c * C[k];
+        }
+        aim_jacobi_sym(n, A, eval, evec);
+        int finite = 1;
+        for (int32_t k = 0; k < n; ++k) finite = finite && isfinite(eval[k]);
+        for (size_t k = 0; k < nn; ++k) finite = finite && isfinite(evec[k]);
+        if (!finite) continue;
+        double scale = sym_rep_max_abs(eval, (size_t)n);
+        if (!(scale > 0.0)) continue;
+        const double split_tol = fmax(100.0 * tol * scale, 1e-12 * scale);
+        n_cluster = 1;
+        for (int32_t k = 1; k < n; ++k) if (fabs(eval[k] - eval[k - 1]) > split_tol) ++n_cluster;
+        found = n_cluster > 1;
+    }
+    if (!found) {
+        free(comm); free(A); free(eval); free(evec); free(B);
+        return AIM_ERR_CONVERGE;
+    }
+    int32_t begin = 0;
+    while (begin < n && rc == AIM_OK) {
+        int32_t end = begin + 1;
+        const double scale = fmax(sym_rep_max_abs(eval, (size_t)n), 1e-300);
+        const double split_tol = fmax(100.0 * tol * scale, 1e-12 * scale);
+        while (end < n && fabs(eval[end] - eval[end - 1]) <= split_tol) ++end;
+        const int32_t k = end - begin;
+        for (int32_t i = 0; i < n; ++i)
+            for (int32_t j = 0; j < k; ++j)
+                B[(size_t)i * (size_t)k + (size_t)j] = evec[(size_t)i * (size_t)n + (size_t)(begin + j)];
+        size_t block_count = 0;
+        if (!sym_rep_size_mul((size_t)n_ops, (size_t)k * (size_t)k, &block_count)) { rc = AIM_ERR_ARG; break; }
+        double *Vb = (double *)calloc(block_count, sizeof(double));
+        if (!Vb) { rc = AIM_ERR_NOMEM; break; }
+        for (int32_t g = 0; g < n_ops; ++g) {
+            const double *Vg = V + (size_t)g * nn;
+            double *Vbg = Vb + (size_t)g * (size_t)k * (size_t)k;
+            for (int32_t i = 0; i < k; ++i) {
+                for (int32_t j = 0; j < k; ++j) {
+                    double s = 0.0;
+                    for (int32_t p = 0; p < n; ++p)
+                        for (int32_t q = 0; q < n; ++q)
+                            s += B[(size_t)p * (size_t)k + (size_t)i] * Vg[(size_t)p * (size_t)n + (size_t)q] *
+                                 B[(size_t)q * (size_t)k + (size_t)j];
+                    Vbg[(size_t)i * (size_t)k + (size_t)j] = s;
+                }
+            }
+        }
+        rc = sym_rep_decompose_rec(n_ops, k, Vb, tol, depth + 1, pieces);
+        free(Vb);
+        begin = end;
+    }
+    free(comm); free(A); free(eval); free(evec); free(B);
+    return rc;
+}
+
+static double sym_rep_character_norm(int32_t n_ops, int32_t dim, const double *gamma, double *chi)
+{
+    double norm = 0.0;
+    for (int32_t g = 0; g < n_ops; ++g) {
+        const double *G = gamma + (size_t)g * (size_t)dim * (size_t)dim;
+        double tr = 0.0;
+        for (int32_t i = 0; i < dim; ++i) tr += G[(size_t)i * (size_t)dim + (size_t)i];
+        chi[g] = tr;
+        norm += tr * tr;
+    }
+    return norm / (double)n_ops;
+}
+
+static int32_t sym_rep_schur_dim(double norm, double tol)
+{
+    const int32_t choices[3] = {1, 2, 4};
+    for (int32_t i = 0; i < 3; ++i) if (fabs(norm - (double)choices[i]) <= 1000.0 * tol) return choices[i];
+    return 0;
+}
+
+static int32_t sym_rep_add_irrep(aim_sym_rep *rep, int32_t dim, const double *gamma)
+{
+    if (!rep || dim < 1 || dim > SYM_REP_MAX_DIM || rep->n_irrep >= rep->n_ops || !gamma) return AIM_ERR_UNSUPPORTED;
+    int32_t rc = sym_rep_gamma_validate(rep->n_ops, rep->mul, dim, gamma, 100.0 * rep->tol);
+    if (rc != AIM_OK) return rc;
+    double *chi = (double *)calloc((size_t)rep->n_ops, sizeof(double));
+    if (!chi) return AIM_ERR_NOMEM;
+    const double norm = sym_rep_character_norm(rep->n_ops, dim, gamma, chi);
+    const int32_t nu = sym_rep_schur_dim(norm, rep->tol);
+    if (nu == 0) { free(chi); return AIM_ERR_PRECISION; }
+    for (int32_t a = 0; a < rep->n_irrep; ++a) {
+        double e = 0.0;
+        for (int32_t g = 0; g < rep->n_ops; ++g) e = fmax(e, fabs(chi[g] - rep->irrep[a].chi[g]));
+        if (dim == rep->irrep[a].dim && e <= 1000.0 * rep->tol) { free(chi); return AIM_OK; }
+    }
+    for (int32_t a = 0; a < rep->n_irrep; ++a) {
+        double dot = 0.0;
+        for (int32_t g = 0; g < rep->n_ops; ++g) dot += chi[g] * rep->irrep[a].chi[g] / (double)rep->n_ops;
+        if (fabs(dot) > 1000.0 * rep->tol) { free(chi); return AIM_ERR_PRECISION; }
+    }
+    size_t count = 0;
+    if (!sym_rep_size_mul((size_t)rep->n_ops, (size_t)dim * (size_t)dim, &count)) { free(chi); return AIM_ERR_ARG; }
+    double *copy = (double *)malloc(count * sizeof(double));
+    if (!copy) { free(chi); return AIM_ERR_NOMEM; }
+    memcpy(copy, gamma, count * sizeof(double));
+    aim_sym_irrep_data *d = &rep->irrep[rep->n_irrep++];
+    d->dim = dim;
+    d->schur_dim = nu;
+    d->gamma = copy;
+    d->chi = chi;
+    return AIM_OK;
+}
+
+static int32_t sym_rep_pieces_from_rep(int32_t n_ops, int32_t n, const double *V, double tol, sym_rep_piece_list *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->n_ops = n_ops;
+    out->cap = n;
+    out->dim = (int32_t *)calloc((size_t)n, sizeof(int32_t));
+    out->gamma = (double **)calloc((size_t)n, sizeof(double *));
+    if (!out->dim || !out->gamma) { sym_rep_pieces_free(out); return AIM_ERR_NOMEM; }
+    int32_t rc = sym_rep_decompose_rec(n_ops, n, V, tol, 0, out);
+    if (rc != AIM_OK) sym_rep_pieces_free(out);
+    return rc;
+}
+
+static int32_t sym_rep_complete(const aim_sym_rep *rep)
+{
+    double sum = 0.0;
+    for (int32_t i = 0; i < rep->n_irrep; ++i) {
+        const double d = (double)rep->irrep[i].dim;
+        sum += d * d / (double)rep->irrep[i].schur_dim;
+    }
+    return fabs(sum - (double)rep->n_ops) <= 1000.0 * rep->tol * (double)rep->n_ops;
+}
+
+static int32_t sym_rep_tensor_vector(
+    int32_t n_ops, int32_t dim, const double *gamma, const double *R, double **out)
+{
+    *out = NULL;
+    const int32_t n = 3 * dim;
+    if (n > SYM_REP_MAX_DIM) return AIM_ERR_UNSUPPORTED;
+    size_t count = 0;
+    if (!sym_rep_size_mul((size_t)n_ops, (size_t)n * (size_t)n, &count)) return AIM_ERR_ARG;
+    double *T = (double *)calloc(count, sizeof(double));
+    if (!T) return AIM_ERR_NOMEM;
+    for (int32_t g = 0; g < n_ops; ++g) {
+        const double *G = gamma + (size_t)g * (size_t)dim * (size_t)dim;
+        const double *Rg = R + 9u * (size_t)g;
+        double *Tg = T + (size_t)g * (size_t)n * (size_t)n;
+        for (int32_t i = 0; i < dim; ++i)
+            for (int32_t a = 0; a < 3; ++a)
+                for (int32_t j = 0; j < dim; ++j)
+                    for (int32_t b = 0; b < 3; ++b)
+                        Tg[(size_t)(3 * i + a) * (size_t)n + (size_t)(3 * j + b)] =
+                            G[(size_t)i * (size_t)dim + (size_t)j] * Rg[3 * a + b];
+    }
+    *out = T;
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_sym_rep_create(int32_t n_ops, const int32_t *mul, const double *R, double tol, aim_sym_rep **out)
+{
+    if (!out) return AIM_ERR_ARG;
+    *out = NULL;
+    if (!(tol > 0.0) || !isfinite(tol)) return AIM_ERR_ARG;
+    int32_t rc = sym_rep_table_validate(n_ops, mul);
+    if (rc != AIM_OK) return rc;
+    rc = sym_rep_spatial_validate(n_ops, mul, R, tol);
+    if (rc != AIM_OK) return rc;
+    aim_sym_rep *rep = (aim_sym_rep *)calloc(1u, sizeof(*rep));
+    if (!rep) return AIM_ERR_NOMEM;
+    rep->n_ops = n_ops;
+    rep->tol = tol;
+    rep->mul = (int32_t *)malloc((size_t)n_ops * (size_t)n_ops * sizeof(int32_t));
+    rep->irrep = (aim_sym_irrep_data *)calloc((size_t)n_ops, sizeof(aim_sym_irrep_data));
+    if (!rep->mul || !rep->irrep) { aim_sym_rep_destroy(rep); return AIM_ERR_NOMEM; }
+    memcpy(rep->mul, mul, (size_t)n_ops * (size_t)n_ops * sizeof(int32_t));
+    /* The identity representation is always the first real irrep. */
+    double *trivial = (double *)calloc((size_t)n_ops, sizeof(double));
+    if (!trivial) { aim_sym_rep_destroy(rep); return AIM_ERR_NOMEM; }
+    for (int32_t g = 0; g < n_ops; ++g) trivial[g] = 1.0;
+    rc = sym_rep_add_irrep(rep, 1, trivial);
+    free(trivial);
+    if (rc != AIM_OK) { aim_sym_rep_destroy(rep); return rc; }
+    sym_rep_piece_list pieces;
+    rc = sym_rep_pieces_from_rep(n_ops, 3, R, tol, &pieces);
+    if (rc != AIM_OK) { aim_sym_rep_destroy(rep); return rc; }
+    for (int32_t p = 0; p < pieces.n_piece && rc == AIM_OK; ++p) rc = sym_rep_add_irrep(rep, pieces.dim[p], pieces.gamma[p]);
+    sym_rep_pieces_free(&pieces);
+    if (rc != AIM_OK) { aim_sym_rep_destroy(rep); return rc; }
+    for (int32_t next = 0; next < rep->n_irrep && !sym_rep_complete(rep); ++next) {
+        const int32_t dim = rep->irrep[next].dim;
+        double *tensor = NULL;
+        rc = sym_rep_tensor_vector(n_ops, dim, rep->irrep[next].gamma, R, &tensor);
+        if (rc != AIM_OK) break;
+        sym_rep_piece_list product;
+        rc = sym_rep_pieces_from_rep(n_ops, 3 * dim, tensor, tol, &product);
+        free(tensor);
+        if (rc != AIM_OK) break;
+        const int32_t before = rep->n_irrep;
+        for (int32_t p = 0; p < product.n_piece && rc == AIM_OK; ++p)
+            rc = sym_rep_add_irrep(rep, product.dim[p], product.gamma[p]);
+        sym_rep_pieces_free(&product);
+        if (rc != AIM_OK) break;
+        if (rep->n_irrep == before && next + 1 >= rep->n_irrep && !sym_rep_complete(rep)) rc = AIM_ERR_UNSUPPORTED;
+    }
+    if (rc == AIM_OK && !sym_rep_complete(rep)) rc = AIM_ERR_UNSUPPORTED;
+    if (rc != AIM_OK) { aim_sym_rep_destroy(rep); return rc; }
+    *out = rep;
+    return AIM_OK;
+}
+
+AIM_INTERNAL void aim_sym_rep_destroy(aim_sym_rep *rep)
+{
+    if (!rep) return;
+    for (int32_t i = 0; i < rep->n_irrep; ++i) { free(rep->irrep[i].gamma); free(rep->irrep[i].chi); }
+    free(rep->irrep); free(rep->mul); free(rep);
+}
+
+AIM_INTERNAL int32_t aim_sym_rep_n_irrep(const aim_sym_rep *rep) { return rep ? rep->n_irrep : 0; }
+
+AIM_INTERNAL int32_t aim_sym_rep_irrep_dim(const aim_sym_rep *rep, int32_t irrep)
+{
+    return rep && irrep >= 0 && irrep < rep->n_irrep ? rep->irrep[irrep].dim : 0;
+}
+
+AIM_INTERNAL int32_t aim_sym_rep_irrep_schur_dim(const aim_sym_rep *rep, int32_t irrep)
+{
+    return rep && irrep >= 0 && irrep < rep->n_irrep ? rep->irrep[irrep].schur_dim : 0;
+}
+
+AIM_INTERNAL int32_t aim_sym_rep_character(const aim_sym_rep *rep, int32_t irrep, int32_t op, double *out)
+{
+    if (!rep || !out || irrep < 0 || irrep >= rep->n_irrep || op < 0 || op >= rep->n_ops) return AIM_ERR_ARG;
+    *out = rep->irrep[irrep].chi[op];
+    return AIM_OK;
+}
+
+static int32_t sym_rep_generators(const aim_sym_rep *rep, int32_t *generator, int32_t *n_generator_out)
+{
+    if (!rep) return AIM_ERR_ARG;
+    return sym_rep_table_generators(rep->n_ops, rep->mul, generator, n_generator_out);
+}
+
+static int32_t sym_rep_action_check(const aim_sym_rep *rep, int32_t n, const double *U)
+{
+    if (!rep || !U || n < 1 || n > 256) return AIM_ERR_ARG;
+    size_t nn = 0, count = 0;
+    if (!sym_rep_size_mul((size_t)n, (size_t)n, &nn) || !sym_rep_size_mul((size_t)rep->n_ops, nn, &count)) return AIM_ERR_ARG;
+    (void)count;
+    double *work = (double *)calloc(nn, sizeof(double));
+    if (!work) return AIM_ERR_NOMEM;
+    const double *U0 = U;
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t j = 0; j < n; ++j)
+            if (!isfinite(U0[(size_t)i * (size_t)n + (size_t)j]) ||
+                fabs(U0[(size_t)i * (size_t)n + (size_t)j] - (i == j ? 1.0 : 0.0)) > rep->tol) {
+                free(work); return AIM_ERR_PRECISION;
+            }
+    for (int32_t g = 0; g < rep->n_ops; ++g) {
+        const double *Ug = U + (size_t)g * nn;
+        for (int32_t i = 0; i < n; ++i) {
+            for (int32_t j = 0; j < n; ++j) {
+                double s = 0.0;
+                for (int32_t k = 0; k < n; ++k) s += Ug[(size_t)k * (size_t)n + (size_t)i] * Ug[(size_t)k * (size_t)n + (size_t)j];
+                if (!isfinite(s) || fabs(s - (i == j ? 1.0 : 0.0)) > rep->tol) { free(work); return AIM_ERR_PRECISION; }
+            }
+        }
+    }
+    int32_t generators[AIM_SYM_MAX_OPS], n_generator = 0;
+    int32_t rc = sym_rep_generators(rep, generators, &n_generator);
+    if (rc != AIM_OK) { free(work); return rc; }
+    uint8_t *seen = (uint8_t *)calloc((size_t)rep->n_ops, sizeof(uint8_t));
+    int32_t *queue = (int32_t *)calloc((size_t)rep->n_ops, sizeof(int32_t));
+    if (!seen || !queue) { free(work); free(seen); free(queue); return AIM_ERR_NOMEM; }
+    int32_t head = 0, tail = 0;
+    seen[0] = 1u; queue[tail++] = 0;
+    while (head < tail && rc == AIM_OK) {
+        const int32_t h = queue[head++];
+        const double *Uh = U + (size_t)h * nn;
+        for (int32_t s = 0; s < n_generator; ++s) {
+            const int32_t g = generators[s];
+            const int32_t hg = rep->mul[(size_t)h * (size_t)rep->n_ops + (size_t)g];
+            sym_rep_matmul(n, Uh, U + (size_t)g * nn, work);
+            if (sym_rep_mat_error(n, work, U + (size_t)hg * nn) > rep->tol) { rc = AIM_ERR_PRECISION; break; }
+            if (!seen[hg]) { seen[hg] = 1u; queue[tail++] = hg; }
+        }
+    }
+    if (rc == AIM_OK && tail != rep->n_ops) rc = AIM_ERR_UNSUPPORTED;
+    free(work); free(seen); free(queue);
+    return rc;
+}
+
+static int32_t sym_rep_projector_matrix(const aim_sym_rep *rep, int32_t irrep, int32_t n, const double *U, double *P)
+{
+    if (!rep || !P || irrep < 0 || irrep >= rep->n_irrep || n < 1) return AIM_ERR_ARG;
+    const size_t nn = (size_t)n * (size_t)n;
+    const double factor = (double)rep->irrep[irrep].dim /
+                          ((double)rep->n_ops * (double)rep->irrep[irrep].schur_dim);
+    memset(P, 0, nn * sizeof(double));
+    for (int32_t g = 0; g < rep->n_ops; ++g) {
+        const double c = factor * rep->irrep[irrep].chi[g];
+        const double *Ug = U + (size_t)g * nn;
+        for (size_t k = 0; k < nn; ++k) P[k] += c * Ug[k];
+    }
+    return AIM_OK;
+}
+
+static int32_t sym_rep_projector_check(int32_t n, const double *P, double tol, double *defect_out)
+{
+    const size_t nn = (size_t)n * (size_t)n;
+    double *P2 = (double *)calloc(nn, sizeof(double));
+    if (!P2) return AIM_ERR_NOMEM;
+    sym_rep_matmul(n, P, P, P2);
+    double defect = 0.0;
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t j = 0; j < n; ++j) {
+            defect = fmax(defect, fabs(P[(size_t)i * (size_t)n + (size_t)j] - P[(size_t)j * (size_t)n + (size_t)i]));
+            defect = fmax(defect, fabs(P2[(size_t)i * (size_t)n + (size_t)j] - P[(size_t)i * (size_t)n + (size_t)j]));
+        }
+    free(P2);
+    if (defect_out) *defect_out = defect;
+    return defect <= 1000.0 * tol ? AIM_OK : AIM_ERR_PRECISION;
+}
+
+AIM_INTERNAL int32_t aim_sym_rep_project(
+    const aim_sym_rep *rep, int32_t irrep, int32_t n, const double *U, const double *x, double *y)
+{
+    if (!rep || !x || !y || !U || x == y || n < 1 || n > 256 || irrep < 0 || irrep >= rep->n_irrep) return AIM_ERR_ARG;
+    for (int32_t i = 0; i < n; ++i) if (!isfinite(x[i])) return AIM_ERR_ARG;
+    int32_t rc = sym_rep_action_check(rep, n, U);
+    if (rc != AIM_OK) return rc;
+    size_t nn = 0;
+    if (!sym_rep_size_mul((size_t)n, (size_t)n, &nn)) return AIM_ERR_ARG;
+    double *P = (double *)calloc(nn, sizeof(double));
+    if (!P) return AIM_ERR_NOMEM;
+    rc = sym_rep_projector_matrix(rep, irrep, n, U, P);
+    if (rc == AIM_OK) rc = sym_rep_projector_check(n, P, rep->tol, NULL);
+    if (rc == AIM_OK) {
+        for (int32_t i = 0; i < n; ++i) {
+            double s = 0.0;
+            for (int32_t j = 0; j < n; ++j) s += P[(size_t)i * (size_t)n + (size_t)j] * x[j];
+            y[i] = s;
+        }
+    }
+    free(P);
+    return rc;
+}
+
+static void sym_rep_orthogonalize(int32_t n, double *v, const double *basis, int32_t n_basis)
+{
+    for (int32_t b = 0; b < n_basis; ++b) {
+        const double *q = basis + (size_t)b * (size_t)n;
+        double dot = 0.0;
+        for (int32_t i = 0; i < n; ++i) dot += q[i] * v[i];
+        for (int32_t i = 0; i < n; ++i) v[i] -= dot * q[i];
+    }
+}
+
+AIM_INTERNAL int32_t aim_sym_rep_partner_bases(
+    const aim_sym_rep *rep, int32_t irrep, int32_t n, const double *U, int32_t max_copies,
+    double *basis, int32_t *n_copies_out, double *residual_out)
+{
+    if (n_copies_out) *n_copies_out = 0;
+    if (residual_out) *residual_out = 0.0;
+    if (!rep || !basis || !n_copies_out || max_copies < 1 || irrep < 0 || irrep >= rep->n_irrep) return AIM_ERR_ARG;
+    int32_t rc = sym_rep_action_check(rep, n, U);
+    if (rc != AIM_OK) return rc;
+    const int32_t d = rep->irrep[irrep].dim;
+    const size_t nn = (size_t)n * (size_t)n;
+    double *P = (double *)calloc(nn, sizeof(double));
+    double *v = (double *)calloc((size_t)n, sizeof(double));
+    double *w = (double *)calloc((size_t)n, sizeof(double));
+    if (!P || !v || !w) { free(P); free(v); free(w); return AIM_ERR_NOMEM; }
+    rc = sym_rep_projector_matrix(rep, irrep, n, U, P);
+    if (rc != AIM_OK) { free(P); free(v); free(w); return rc; }
+    rc = sym_rep_projector_check(n, P, rep->tol, residual_out);
+    if (rc != AIM_OK) { free(P); free(v); free(w); return rc; }
+    double trace = 0.0;
+    for (int32_t i = 0; i < n; ++i) trace += P[(size_t)i * (size_t)n + (size_t)i];
+    const double rank_near = nearbyint(trace);
+    if (fabs(trace - rank_near) > 1000.0 * rep->tol || rank_near < 0.0 || rank_near > (double)n ||
+        (int32_t)rank_near % d != 0) {
+        free(P); free(v); free(w); return AIM_ERR_PRECISION;
+    }
+    const int32_t expected = (int32_t)rank_near / d;
+    if (expected > max_copies) { free(P); free(v); free(w); return AIM_ERR_RANGE; }
+    memset(basis, 0, (size_t)expected * (size_t)d * (size_t)n * sizeof(double));
+    int32_t copies = 0;
+    double defect = fabs(trace - rank_near);
+    for (int32_t seed = 0; seed < n && copies < expected && rc == AIM_OK; ++seed) {
+        for (int32_t i = 0; i < n; ++i) v[i] = P[(size_t)i * (size_t)n + (size_t)seed];
+        const int32_t n_global = copies * d;
+        sym_rep_orthogonalize(n, v, basis, n_global);
+        double vn = sym_rep_frob(v, (size_t)n);
+        if (vn <= 100.0 * rep->tol) continue;
+        for (int32_t i = 0; i < n; ++i) v[i] /= vn;
+        double *local = basis + (size_t)copies * (size_t)d * (size_t)n;
+        memcpy(local, v, (size_t)n * sizeof(double));
+        int32_t n_local = 1;
+        for (int32_t g = 0; g < rep->n_ops; ++g) {
+            const double *Ug = U + (size_t)g * nn;
+            for (int32_t i = 0; i < n; ++i) {
+                double s = 0.0;
+                for (int32_t j = 0; j < n; ++j) s += Ug[(size_t)i * (size_t)n + (size_t)j] * v[j];
+                w[i] = s;
+            }
+            sym_rep_orthogonalize(n, w, basis, n_global + n_local);
+            const double wn = sym_rep_frob(w, (size_t)n);
+            if (wn > 100.0 * rep->tol) {
+                if (n_local >= d) { rc = AIM_ERR_PRECISION; break; }
+                for (int32_t i = 0; i < n; ++i) local[(size_t)n_local * (size_t)n + (size_t)i] = w[i] / wn;
+                ++n_local;
+            }
+        }
+        if (rc != AIM_OK) break;
+        if (n_local != d) { rc = AIM_ERR_PRECISION; break; }
+        for (int32_t g = 0; g < rep->n_ops && rc == AIM_OK; ++g) {
+            double tr = 0.0;
+            const double *Ug = U + (size_t)g * nn;
+            for (int32_t a = 0; a < d; ++a) {
+                const double *ba = local + (size_t)a * (size_t)n;
+                for (int32_t i = 0; i < n; ++i) {
+                    double s = 0.0;
+                    for (int32_t j = 0; j < n; ++j) s += Ug[(size_t)i * (size_t)n + (size_t)j] * ba[j];
+                    w[i] = s;
+                }
+                double proj_norm = 0.0;
+                for (int32_t b = 0; b < d; ++b) {
+                    const double *bb = local + (size_t)b * (size_t)n;
+                    double dot = 0.0;
+                    for (int32_t i = 0; i < n; ++i) dot += bb[i] * w[i];
+                    if (a == b) tr += dot;
+                    proj_norm += dot * dot;
+                }
+                const double leak2 = fmax(0.0, sym_rep_frob(w, (size_t)n) * sym_rep_frob(w, (size_t)n) - proj_norm);
+                defect = fmax(defect, sqrt(leak2));
+            }
+            defect = fmax(defect, fabs(tr - rep->irrep[irrep].chi[g]));
+            if (defect > 1000.0 * rep->tol) rc = AIM_ERR_PRECISION;
+        }
+        if (rc == AIM_OK) ++copies;
+    }
+    if (rc == AIM_OK && copies != expected) rc = AIM_ERR_PRECISION;
+    if (rc == AIM_OK) {
+        *n_copies_out = copies;
+        if (residual_out) *residual_out = defect;
+    }
+    free(P); free(v); free(w);
+    return rc;
+}
+
+static int32_t sym_rep_mask_indices(uint32_t mask, int32_t n_orb, int32_t idx[32])
+{
+    int32_t n = 0;
+    for (int32_t i = 0; i < n_orb; ++i) if ((mask >> i) & 1u) idx[n++] = i;
+    return n;
+}
+
+static double sym_rep_det_minor(int32_t n_orb, int32_t n_occ, const int32_t *out_idx, const int32_t *in_idx, const double *U)
+{
+    if (n_occ == 0) return 1.0;
+    double A[32 * 32];
+    double det = 1.0;
+    for (int32_t i = 0; i < n_occ; ++i)
+        for (int32_t j = 0; j < n_occ; ++j)
+            A[(size_t)i * (size_t)n_occ + (size_t)j] = U[(size_t)out_idx[i] * (size_t)n_orb + (size_t)in_idx[j]];
+    for (int32_t k = 0; k < n_occ; ++k) {
+        int32_t pivot = k;
+        for (int32_t i = k + 1; i < n_occ; ++i)
+            if (fabs(A[(size_t)i * (size_t)n_occ + (size_t)k]) > fabs(A[(size_t)pivot * (size_t)n_occ + (size_t)k])) pivot = i;
+        const double p = A[(size_t)pivot * (size_t)n_occ + (size_t)k];
+        if (fabs(p) <= DBL_MIN) return 0.0;
+        if (pivot != k) {
+            for (int32_t j = k; j < n_occ; ++j) {
+                const double x = A[(size_t)k * (size_t)n_occ + (size_t)j];
+                A[(size_t)k * (size_t)n_occ + (size_t)j] = A[(size_t)pivot * (size_t)n_occ + (size_t)j];
+                A[(size_t)pivot * (size_t)n_occ + (size_t)j] = x;
+            }
+            det = -det;
+        }
+        const double diag = A[(size_t)k * (size_t)n_occ + (size_t)k];
+        det *= diag;
+        for (int32_t i = k + 1; i < n_occ; ++i) {
+            const double f = A[(size_t)i * (size_t)n_occ + (size_t)k] / diag;
+            for (int32_t j = k + 1; j < n_occ; ++j) A[(size_t)i * (size_t)n_occ + (size_t)j] -= f * A[(size_t)k * (size_t)n_occ + (size_t)j];
+        }
+    }
+    return det;
+}
+
+static int32_t sym_rep_matrix_orthogonal(int32_t n, const double *U, double tol)
+{
+    if (n < 1 || n > 32 || !U) return AIM_ERR_ARG;
+    for (int32_t i = 0; i < n; ++i) {
+        for (int32_t j = 0; j < n; ++j) {
+            double s = 0.0;
+            for (int32_t k = 0; k < n; ++k) s += U[(size_t)k * (size_t)n + (size_t)i] * U[(size_t)k * (size_t)n + (size_t)j];
+            if (!isfinite(s) || fabs(s - (i == j ? 1.0 : 0.0)) > tol) return AIM_ERR_PRECISION;
+        }
+    }
+    return AIM_OK;
+}
+
+static int32_t sym_rep_ci_action_impl(
+    int32_t n_orb, int32_t n_det, const uint32_t *det_a, const uint32_t *det_b,
+    const double *U, const double *c_in, double *c_out)
+{
+    int32_t aidx[32], bidx[32], aj[32], bj[32];
+    if (n_orb < 32) {
+        const uint32_t allowed = (UINT32_C(1) << (uint32_t)n_orb) - UINT32_C(1);
+        for (int32_t i = 0; i < n_det; ++i) if ((det_a[i] & ~allowed) || (det_b[i] & ~allowed)) return AIM_ERR_ARG;
+    }
+    int32_t na = sym_rep_mask_indices(det_a[0], n_orb, aidx);
+    int32_t nb = sym_rep_mask_indices(det_b[0], n_orb, bidx);
+    for (int32_t i = 0; i < n_det; ++i) {
+        if (sym_rep_mask_indices(det_a[i], n_orb, aj) != na || sym_rep_mask_indices(det_b[i], n_orb, bj) != nb) return AIM_ERR_UNSUPPORTED;
+        for (int32_t j = 0; j < i; ++j) if (det_a[i] == det_a[j] && det_b[i] == det_b[j]) return AIM_ERR_ARG;
+        if (!isfinite(c_in[i])) return AIM_ERR_ARG;
+    }
+    memset(c_out, 0, (size_t)n_det * sizeof(double));
+    for (int32_t jout = 0; jout < n_det; ++jout) {
+        const int32_t nja = sym_rep_mask_indices(det_a[jout], n_orb, aj);
+        const int32_t njb = sym_rep_mask_indices(det_b[jout], n_orb, bj);
+        double sum = 0.0;
+        for (int32_t iin = 0; iin < n_det; ++iin) {
+            const int32_t nia = sym_rep_mask_indices(det_a[iin], n_orb, aidx);
+            const int32_t nib = sym_rep_mask_indices(det_b[iin], n_orb, bidx);
+            const double da = sym_rep_det_minor(n_orb, nia, aj, aidx, U);
+            if (da == 0.0) continue;
+            const double db = sym_rep_det_minor(n_orb, nib, bj, bidx, U);
+            sum += da * db * c_in[iin];
+        }
+        c_out[jout] = sum;
+        if (!isfinite(sum)) return AIM_ERR_PRECISION;
+    }
+    return AIM_OK;
+}
+
+static int32_t sym_rep_ci_space_closed(
+    const aim_sym_rep *rep, int32_t n_orb, int32_t n_det, const uint32_t *det_a,
+    const uint32_t *det_b, const double *U)
+{
+    int32_t generator[AIM_SYM_MAX_OPS], n_generator = 0;
+    int32_t rc = sym_rep_generators(rep, generator, &n_generator);
+    if (rc != AIM_OK) return rc;
+    int32_t in_a[32], in_b[32], out_a[32], out_b[32];
+    const double close_tol = fmax(1e-12, 100.0 * rep->tol * rep->tol);
+    int32_t n_alpha = -1, n_beta = -1;
+    if (n_orb < 32) {
+        const uint32_t allowed = (UINT32_C(1) << (uint32_t)n_orb) - UINT32_C(1);
+        for (int32_t i = 0; i < n_det; ++i)
+            if ((det_a[i] & ~allowed) || (det_b[i] & ~allowed)) return AIM_ERR_ARG;
+    }
+    for (int32_t i = 0; i < n_det; ++i) {
+        const int32_t na = sym_rep_mask_indices(det_a[i], n_orb, in_a);
+        const int32_t nb = sym_rep_mask_indices(det_b[i], n_orb, in_b);
+        if (i == 0) { n_alpha = na; n_beta = nb; }
+        else if (na != n_alpha || nb != n_beta) return AIM_ERR_UNSUPPORTED;
+        for (int32_t j = 0; j < i; ++j) if (det_a[i] == det_a[j] && det_b[i] == det_b[j]) return AIM_ERR_ARG;
+    }
+    for (int32_t gs = 0; gs < n_generator; ++gs) {
+        const double *Ug = U + (size_t)generator[gs] * (size_t)n_orb * (size_t)n_orb;
+        for (int32_t i = 0; i < n_det; ++i) {
+            const int32_t nia = sym_rep_mask_indices(det_a[i], n_orb, in_a);
+            const int32_t nib = sym_rep_mask_indices(det_b[i], n_orb, in_b);
+            double norm2 = 0.0;
+            for (int32_t j = 0; j < n_det; ++j) {
+                const int32_t nja = sym_rep_mask_indices(det_a[j], n_orb, out_a);
+                const int32_t njb = sym_rep_mask_indices(det_b[j], n_orb, out_b);
+                if (nia != nja || nib != njb) continue;
+                const double da = sym_rep_det_minor(n_orb, nia, out_a, in_a, Ug);
+                const double db = sym_rep_det_minor(n_orb, nib, out_b, in_b, Ug);
+                norm2 += da * da * db * db;
+            }
+            if (!isfinite(norm2) || fabs(norm2 - 1.0) > close_tol) return AIM_ERR_UNSUPPORTED;
+        }
+    }
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_sym_rep_ci_action(
+    int32_t n_orb, int32_t n_det, const uint32_t *det_a, const uint32_t *det_b,
+    const double *U, const double *c_in, double *c_out)
+{
+    if (n_orb < 1 || n_orb > 32 || n_det < 1 || n_det > SYM_REP_CI_MAX_DET || !det_a || !det_b || !U ||
+        !c_in || !c_out || c_in == c_out) return AIM_ERR_ARG;
+    int32_t rc = sym_rep_matrix_orthogonal(n_orb, U, 1e-9);
+    if (rc != AIM_OK) return rc;
+    return sym_rep_ci_action_impl(n_orb, n_det, det_a, det_b, U, c_in, c_out);
+}
+
+AIM_INTERNAL int32_t aim_sym_rep_ci_project_batch(
+    const aim_sym_rep *rep, int32_t irrep, int32_t n_orb, int32_t n_det, const uint32_t *det_a,
+    const uint32_t *det_b, int32_t n_vec, const double *U, const double *in, double *out)
+{
+    if (!rep || irrep < 0 || irrep >= rep->n_irrep || n_orb < 1 || n_orb > 32 || n_det < 1 ||
+        n_det > SYM_REP_CI_MAX_DET || n_vec < 1 || !det_a || !det_b || !U || !in || !out || in == out) return AIM_ERR_ARG;
+    int32_t rc = sym_rep_action_check(rep, n_orb, U);
+    if (rc != AIM_OK) return rc;
+    rc = sym_rep_ci_space_closed(rep, n_orb, n_det, det_a, det_b, U);
+    if (rc != AIM_OK) return rc;
+    size_t batch = 0;
+    size_t batch_bytes = 0;
+    if (!sym_rep_size_mul((size_t)n_vec, (size_t)n_det, &batch) || !sym_rep_size_mul(batch, sizeof(double), &batch_bytes)) return AIM_ERR_ARG;
+    memset(out, 0, batch_bytes);
+    double *tmp = (double *)calloc((size_t)n_det, sizeof(double));
+    if (!tmp) return AIM_ERR_NOMEM;
+    const double factor = (double)rep->irrep[irrep].dim /
+                          ((double)rep->n_ops * (double)rep->irrep[irrep].schur_dim);
+    for (int32_t g = 0; g < rep->n_ops && rc == AIM_OK; ++g) {
+        const double c = factor * rep->irrep[irrep].chi[g];
+        const double *Ug = U + (size_t)g * (size_t)n_orb * (size_t)n_orb;
+        for (int32_t v = 0; v < n_vec; ++v) {
+            const double *cin = in + (size_t)v * (size_t)n_det;
+            double *cout = out + (size_t)v * (size_t)n_det;
+            rc = sym_rep_ci_action_impl(n_orb, n_det, det_a, det_b, Ug, cin, tmp);
+            if (rc != AIM_OK) break;
+            for (int32_t i = 0; i < n_det; ++i) cout[i] += c * tmp[i];
+        }
+    }
+    free(tmp);
+    return rc;
+}
+
+static size_t sym_rep_rdm4_index(int32_t n, int32_t p, int32_t q, int32_t r, int32_t s)
+{
+    return (((size_t)p * (size_t)n + (size_t)q) * (size_t)n + (size_t)r) * (size_t)n + (size_t)s;
+}
+
+static void sym_rep_transform_rdm1(int32_t n, const double *U, const double *in, double *out)
+{
+    for (int32_t p = 0; p < n; ++p)
+        for (int32_t q = 0; q < n; ++q) {
+            double s = 0.0;
+            for (int32_t a = 0; a < n; ++a)
+                for (int32_t b = 0; b < n; ++b)
+                    s += U[(size_t)p * (size_t)n + (size_t)a] * U[(size_t)q * (size_t)n + (size_t)b] * in[(size_t)a * (size_t)n + (size_t)b];
+            out[(size_t)p * (size_t)n + (size_t)q] = s;
+        }
+}
+
+static void sym_rep_transform_rdm2(int32_t n, const double *U, const double *in, double *out, double *work)
+{
+    const size_t n4 = (size_t)n * (size_t)n * (size_t)n * (size_t)n;
+    double *a = work;
+    double *b = work + n4;
+    for (int32_t p = 0; p < n; ++p)
+        for (int32_t q = 0; q < n; ++q)
+            for (int32_t r = 0; r < n; ++r)
+                for (int32_t s = 0; s < n; ++s) {
+                    double v = 0.0;
+                    for (int32_t i = 0; i < n; ++i) v += U[(size_t)p * (size_t)n + (size_t)i] * in[sym_rep_rdm4_index(n, i, q, r, s)];
+                    a[sym_rep_rdm4_index(n, p, q, r, s)] = v;
+                }
+    for (int32_t p = 0; p < n; ++p)
+        for (int32_t q = 0; q < n; ++q)
+            for (int32_t r = 0; r < n; ++r)
+                for (int32_t s = 0; s < n; ++s) {
+                    double v = 0.0;
+                    for (int32_t i = 0; i < n; ++i) v += U[(size_t)q * (size_t)n + (size_t)i] * a[sym_rep_rdm4_index(n, p, i, r, s)];
+                    b[sym_rep_rdm4_index(n, p, q, r, s)] = v;
+                }
+    for (int32_t p = 0; p < n; ++p)
+        for (int32_t q = 0; q < n; ++q)
+            for (int32_t r = 0; r < n; ++r)
+                for (int32_t s = 0; s < n; ++s) {
+                    double v = 0.0;
+                    for (int32_t i = 0; i < n; ++i) v += U[(size_t)r * (size_t)n + (size_t)i] * b[sym_rep_rdm4_index(n, p, q, i, s)];
+                    a[sym_rep_rdm4_index(n, p, q, r, s)] = v;
+                }
+    for (int32_t p = 0; p < n; ++p)
+        for (int32_t q = 0; q < n; ++q)
+            for (int32_t r = 0; r < n; ++r)
+                for (int32_t s = 0; s < n; ++s) {
+                    double v = 0.0;
+                    for (int32_t i = 0; i < n; ++i) v += U[(size_t)s * (size_t)n + (size_t)i] * a[sym_rep_rdm4_index(n, p, q, r, i)];
+                    out[sym_rep_rdm4_index(n, p, q, r, s)] = v;
+                }
+}
+
+AIM_INTERNAL int32_t aim_sym_rep_multiplet_check(
+    const aim_sym_rep *rep, int32_t n, const double *U, int32_t n_state, const int32_t *multiplet_id,
+    const int32_t *irrep_id, const int32_t *partner_id, const double *energy, const double *weight,
+    const double *rdm1, const double *rdm2, double tol, double *defect_out)
+{
+    if (defect_out) *defect_out = 0.0;
+    if (!rep || n < 1 || n > 16 || n_state < 1 || n_state > 256 || !multiplet_id || !irrep_id || !partner_id ||
+        !energy || !weight || !rdm1 || !rdm2 || !(tol > 0.0) || !isfinite(tol)) return AIM_ERR_ARG;
+    int32_t rc = sym_rep_action_check(rep, n, U);
+    if (rc != AIM_OK) return rc;
+    double defect = 0.0, wsum = 0.0;
+    for (int32_t s = 0; s < n_state; ++s) {
+        if (multiplet_id[s] < 0 || irrep_id[s] < 0 || irrep_id[s] >= rep->n_irrep || partner_id[s] < 0 ||
+            !isfinite(energy[s]) || !isfinite(weight[s]) || !(weight[s] > 0.0)) return AIM_ERR_ARG;
+        wsum += weight[s];
+        int32_t count = 0;
+        double e_min = energy[s], e_max = energy[s], w_min = weight[s], w_max = weight[s];
+        for (int32_t t = 0; t < n_state; ++t) {
+            if (multiplet_id[t] != multiplet_id[s]) continue;
+            if (irrep_id[t] != irrep_id[s]) return AIM_ERR_PRECISION;
+            ++count;
+            e_min = fmin(e_min, energy[t]); e_max = fmax(e_max, energy[t]);
+            w_min = fmin(w_min, weight[t]); w_max = fmax(w_max, weight[t]);
+            if (t != s && partner_id[t] == partner_id[s]) return AIM_ERR_PRECISION;
+        }
+        if (count != rep->irrep[irrep_id[s]].dim || partner_id[s] >= count) return AIM_ERR_PRECISION;
+        const double escale = fmax(1.0, fmax(fabs(e_min), fabs(e_max)));
+        const double wscale = fmax(fabs(w_min), fabs(w_max));
+        defect = fmax(defect, (e_max - e_min) / escale);
+        defect = fmax(defect, wscale > 0.0 ? (w_max - w_min) / wscale : 0.0);
+        if (e_max - e_min > tol * escale || w_max - w_min > tol * wscale) return AIM_ERR_PRECISION;
+    }
+    if (fabs(wsum - 1.0) > tol) return AIM_ERR_PRECISION;
+    const size_t n2 = (size_t)n * (size_t)n;
+    size_t n4 = 0, all1 = 0, all2 = 0;
+    if (!sym_rep_size_mul(n2, n2, &n4) || !sym_rep_size_mul((size_t)n_state, n2, &all1) ||
+        !sym_rep_size_mul((size_t)n_state, n4, &all2)) return AIM_ERR_ARG;
+    (void)all1; (void)all2;
+    for (size_t k = 0; k < all1; ++k) if (!isfinite(rdm1[k])) return AIM_ERR_ARG;
+    for (size_t k = 0; k < all2; ++k) if (!isfinite(rdm2[k])) return AIM_ERR_ARG;
+    double *avg1 = (double *)calloc(n2, sizeof(double));
+    double *trans1 = (double *)calloc(n2, sizeof(double));
+    double *avg2 = (double *)calloc(n4, sizeof(double));
+    double *trans2 = (double *)calloc(n4, sizeof(double));
+    size_t work_n = 0;
+    if (!sym_rep_size_mul(n4, 2u, &work_n)) { free(avg1); free(trans1); free(avg2); free(trans2); return AIM_ERR_ARG; }
+    double *work = (double *)calloc(work_n, sizeof(double));
+    if (!avg1 || !trans1 || !avg2 || !trans2 || !work) {
+        free(avg1); free(trans1); free(avg2); free(trans2); free(work); return AIM_ERR_NOMEM;
+    }
+    for (int32_t s = 0; s < n_state; ++s) {
+        for (size_t k = 0; k < n2; ++k) avg1[k] += weight[s] * rdm1[(size_t)s * n2 + k];
+        for (size_t k = 0; k < n4; ++k) avg2[k] += weight[s] * rdm2[(size_t)s * n4 + k];
+    }
+    const double scale1 = sym_rep_max_abs(avg1, n2);
+    const double scale2 = sym_rep_max_abs(avg2, n4);
+    int32_t generators[AIM_SYM_MAX_OPS], n_generator = 0;
+    rc = sym_rep_generators(rep, generators, &n_generator);
+    for (int32_t gi = 0; gi < n_generator && rc == AIM_OK; ++gi) {
+        const double *Ug = U + (size_t)generators[gi] * n2;
+        sym_rep_transform_rdm1(n, Ug, avg1, trans1);
+        for (size_t k = 0; k < n2; ++k) {
+            const double d = fabs(trans1[k] - avg1[k]);
+            const double rel = scale1 > 0.0 ? d / scale1 : d;
+            defect = fmax(defect, rel);
+            if (rel > tol) rc = AIM_ERR_PRECISION;
+        }
+        sym_rep_transform_rdm2(n, Ug, avg2, trans2, work);
+        for (size_t k = 0; k < n4; ++k) {
+            const double d = fabs(trans2[k] - avg2[k]);
+            const double rel = scale2 > 0.0 ? d / scale2 : d;
+            defect = fmax(defect, rel);
+            if (rel > tol) rc = AIM_ERR_PRECISION;
+        }
+    }
+    if (defect_out) *defect_out = defect;
+    free(avg1); free(trans1); free(avg2); free(trans2); free(work);
+    return rc;
+}

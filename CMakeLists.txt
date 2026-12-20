@@ -827,6 +827,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_flow_wedge.c"
   "src/aim_ints_md.c"
   "src/aim_ints_sym.c"
+  "src/aim_sym_rep.c"
   "src/aim_wfx_parse.c"
   "src/aim_wfx_4c.c"
   "src/aim_wfx_write.c"
@@ -2362,6 +2363,15 @@ foreach(_aim_gasscf_sym_case water ethylene ethylene_noisy n2 n2_66 o2 ch2 oh_pi
   list(APPEND AIM_GASSCF_SYM_TESTS c_gasscf_sym_${_aim_gasscf_sym_case})
 endforeach()
 unset(_aim_gasscf_sym_case)
+
+# 9d1. Full finite point-group representation algebra (src/aim_sym_rep.c): generate all real irreps from the certified
+#      multiplication table and faithful spatial-vector action; exercise partner projectors, streamed CI action and RDM
+#      covariance without an Abelian relabeling or a large C1 comparison.
+add_executable(test_sym_rep_c tests/test_sym_rep.c)
+target_link_libraries(test_sym_rep_c PRIVATE aim_static)
+target_include_directories(test_sym_rep_c PRIVATE src)
+aim_apply_c_flags(test_sym_rep_c FALSE)
+add_test(NAME c_sym_rep COMMAND test_sym_rep_c)
 
 # 9e. The state that the native SCF converged to (src/aim_wfx_write.c): aufbau, and the shells that the density splits between
 #     occupied and virtual orbitals (internal report: static library, no hosted twin).
