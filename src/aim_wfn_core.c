@@ -1954,6 +1954,9 @@ int32_t aim_wfn_set_active_2rdm(
     aim_wfn candidate = *wfn;
     candidate.dm1_ao = dm1;
     candidate.nelec = ne_tot + n_act_e;
+    /* An exact supplied 2-RDM resolves occupation-only spin ambiguity. Keep explicit WFX unavailable declarations
+     * outside this setter, before it is called. */
+    candidate.no_exchange = 0;
     candidate.xc_tier = AIM_XC_EXACT_2RDM;
     candidate.xc_trunc_residual = 0.0;
     candidate.pair_unavailable = 0;

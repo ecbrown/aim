@@ -2891,11 +2891,67 @@ static int32_t aim_wfx_archive_mo_basis_count(const aim_rdm_archive *archive,
     return AIM_OK;
 }
 
+static int aim_wfx_current_primitive_basis_matches(const char *buf, const aim_wfn *wfn, int32_t n_prim)
+{
+    if (!buf || !wfn || n_prim <= 0 || wfn->nao != n_prim || wfn->n_atoms <= 0 ||
+        !wfn->terms || !wfn->ao_term_off) return 0;
+    const size_t np = (size_t)n_prim, na = (size_t)wfn->n_atoms;
+    if (na > SIZE_MAX / 3u || np > SIZE_MAX / 3u ||
+        na * 3u > SIZE_MAX / sizeof(double) || np > SIZE_MAX / sizeof(int32_t) ||
+        np * 3u > SIZE_MAX / sizeof(int32_t) || np > SIZE_MAX / sizeof(double)) return 0;
+    int32_t *centers = (int32_t *)calloc(np, sizeof(*centers));
+    int32_t *types = (int32_t *)calloc(np, sizeof(*types));
+    int32_t *powers = (int32_t *)calloc(3u * np, sizeof(*powers));
+    double *xyz = (double *)calloc(3u * na, sizeof(*xyz));
+    double *exponents = (double *)calloc(np, sizeof(*exponents));
+    if (!centers || !types || !powers || !xyz || !exponents) {
+        free(centers); free(types); free(powers); free(xyz); free(exponents);
+        return 0;
+    }
+    int ok = aim_block_ints(buf, "<Primitive Centers>", "</Primitive Centers>", np, centers) &&
+             aim_block_ints(buf, "<Primitive Types>", "</Primitive Types>", np, types) &&
+             aim_block_reals(buf, "<Primitive Exponents>", "</Primitive Exponents>", np, exponents) &&
+             aim_block_reals(buf, "<Nuclear Cartesian Coordinates>", "</Nuclear Cartesian Coordinates>",
+                             3u * na, xyz);
+    if (ok && strstr(buf, "<Primitive Exponents Lx Ly Lz>")) {
+        ok = aim_block_ints(buf, "<Primitive Exponents Lx Ly Lz>", "</Primitive Exponents Lx Ly Lz>",
+                            3u * np, powers);
+    } else if (ok) {
+        for (size_t primitive = 0u; primitive < np; ++primitive) {
+            if (aim_keith_type_to_lxyz(types[primitive], powers + 3u * primitive) != AIM_OK) {
+                ok = 0;
+                break;
+            }
+        }
+    }
+    for (size_t primitive = 0u; ok && primitive < np; ++primitive) {
+        const int32_t atom = centers[primitive] - 1;
+        const aim_prim_term *term = &wfn->terms[primitive];
+        if (atom < 0 || (size_t)atom >= na || wfn->ao_term_off[primitive] != (int32_t)primitive ||
+            wfn->ao_term_off[primitive + 1u] != (int32_t)(primitive + 1u) || term->weight != 1.0 ||
+            term->alpha != exponents[primitive] || term->exp_xyz[0] != powers[3u * primitive] ||
+            term->exp_xyz[1] != powers[3u * primitive + 1u] || term->exp_xyz[2] != powers[3u * primitive + 2u]) {
+            ok = 0;
+            break;
+        }
+        for (size_t axis = 0u; axis < 3u; ++axis) {
+            double center = xyz[3u * (size_t)atom + axis];
+            if (fabs(term->center[axis] - center) > 1e-14 * fmax(1.0, fabs(center))) {
+                ok = 0;
+                break;
+            }
+        }
+    }
+    free(centers); free(types); free(powers); free(xyz); free(exponents);
+    return ok;
+}
+
 static int32_t aim_wfx_validate_orbital_basis_binding(const char *buf, const aim_rdm_archive *archive,
                                                        const char *basis_id, int64_t state_id,
-                                                       int32_t n_mo)
+                                                       int32_t n_mo, const aim_wfn *wfn)
 {
-    if (!buf || !archive || !basis_id || state_id < 0 || n_mo <= 0) return AIM_ERR_ARG;
+    if (!buf || !archive || !basis_id || state_id < 0 || n_mo <= 0 ||
+        (wfn && (wfn->n_no != n_mo || wfn->nao <= 0 || !wfn->no_C))) return AIM_ERR_ARG;
     int valid = 1;
     size_t n_count_tags = aim_wfx_tag_count(buf, buf + strlen(buf), "Extended MO Count", &valid);
     size_t n_coeff_tags = aim_wfx_tag_count(buf, buf + strlen(buf),
@@ -2906,8 +2962,10 @@ static int32_t aim_wfx_validate_orbital_basis_binding(const char *buf, const aim
     const char *p_coeff = aim_find_xml_tag(buf, "<Extended MO Primitive Coefficients>");
     int32_t n_prim = 0, n_ext = 0;
     if (!p_nprim || !aim_read_ints(&p_nprim, 1u, &n_prim) || n_prim <= 0 ||
+        (wfn && wfn->nao != n_prim) ||
         !p_nmo || !aim_read_ints(&p_nmo, 1u, &n_ext) || n_ext != n_mo || !p_coeff)
         return AIM_ERR_UNSUPPORTED;
+    if (wfn && !aim_wfx_current_primitive_basis_matches(buf, wfn, n_prim)) return AIM_ERR_UNSUPPORTED;
     const char *coeff_end = strstr(p_coeff, "</Extended MO Primitive Coefficients>");
     if (!coeff_end || (size_t)(coeff_end - p_coeff) > strlen(buf)) return AIM_ERR_PARSE;
     size_t n_coefficients = 0u;
@@ -2943,7 +3001,9 @@ static int32_t aim_wfx_validate_orbital_basis_binding(const char *buf, const aim
                 size_t map_i = (size_t)prim * (size_t)n_mo + (size_t)mo;
                 size_t wfx_i = (size_t)mo * (size_t)n_prim + (size_t)prim;
                 if (map.coefficients_real[map_i] != coefficients[wfx_i] ||
-                    (map.coefficients_imag && map.coefficients_imag[map_i] != 0.0)) {
+                    (map.coefficients_imag && map.coefficients_imag[map_i] != 0.0) ||
+                    (wfn && fabs(wfn->no_C[(size_t)mo * (size_t)wfn->nao + (size_t)prim] - coefficients[wfx_i]) >
+                        1e-12 * fmax(1.0, fabs(coefficients[wfx_i])))) {
                     status = AIM_ERR_UNSUPPORTED;
                     break;
                 }
@@ -2985,7 +3045,7 @@ static int32_t aim_wfx_archive_selected_1rdm(const char *buf, int32_t wfx_state,
     }
     if (status == AIM_OK && matches != 1u) status = matches == 0u ? AIM_ERR_UNSUPPORTED : AIM_ERR_PARSE;
     if (status == AIM_OK)
-        status = aim_wfx_validate_orbital_basis_binding(buf, archive, orbital_basis_id, state_id, n_mo);
+        status = aim_wfx_validate_orbital_basis_binding(buf, archive, orbital_basis_id, state_id, n_mo, NULL);
     aim_rdm_record record;
     memset(&record, 0, sizeof(record));
     int found_record = 0;
@@ -3276,15 +3336,25 @@ static int aim_wfx_apply_active_2rdm(aim_wfn *wfn, const char *buf, const double
     return ok;
 }
 
-/* Rehydrate only the exact real native-FCI pair representation whose full 1-/2-RDMs and primary orbital map agree. */
-static int aim_wfx_apply_exact_fci_pair_archive(aim_wfn *wfn, const char *buf)
+/* Rehydrate an exact full real scalar pair only when its selected state, full 1-/2-RDMs, and primary orbital map
+ * establish the same orthonormal spatial basis. A determinant failure alone is not a refusal: the supplied exact pair
+ * may be what resolves it. Explicit host unavailability and relaxed response densities remain authoritative. */
+static int aim_wfx_apply_exact_real_scalar_pair_archive(aim_wfn *wfn, const char *buf)
 {
-    static const char native_fci_method[] = "native_real_FCI";
     static const char density_kind[] = "CI_UNRELAXED";
     static const char source_order[] = "chemist_spin_summed_spatial_pqrs.v1";
     static const uint64_t source_axis_permutation[4] = {0u, 2u, 1u, 3u};
-    if (!wfn || !buf || !wfn->rdm_archive || wfn->wfx_is_spinor || wfn->no_exchange ||
-        wfn->n_no <= 0 || !wfn->no_C) return 0;
+    if (!wfn || !buf || !wfn->rdm_archive || wfn->wfx_is_spinor || wfn->n_no <= 0 || !wfn->no_C ||
+        wfn->wfx_density_kind == AIM_WFX_ZVEC_RELAXED ||
+        (wfn->wfx_identity.identity_record_present &&
+         wfn->wfx_identity.density_kind == AIM_WFX_ZVEC_RELAXED) ||
+        strstr(buf, "<AIM Pair Density Unavailable>")) return 0;
+    if (wfn->mo_C_im) {
+        if (wfn->nao <= 0 || (size_t)wfn->n_no > SIZE_MAX / (size_t)wfn->nao) return 0;
+        size_t coefficient_count = (size_t)wfn->n_no * (size_t)wfn->nao;
+        for (size_t i = 0u; i < coefficient_count; ++i)
+            if (wfn->mo_C_im[i] != 0.0) return 0;
+    }
     if (wfn->xc_tier == AIM_XC_EXACT_2RDM && !wfn->pair_unavailable) return 1;
     const aim_rdm_archive *archive = wfn->rdm_archive;
     const char *orbital_basis_id = NULL;
@@ -3299,11 +3369,7 @@ static int aim_wfx_apply_exact_fci_pair_archive(aim_wfn *wfn, const char *buf)
         selected = state;
         ++n_selected;
     }
-    if (n_selected != 1u || !selected.solved || !selected.converged || !selected.has_energy ||
-        !selected.has_spin_projection ||
-        !selected.method || strcmp(selected.method, native_fci_method) != 0 ||
-        !selected.has_native_root || !selected.root_resolved || selected.root_index_base != 0 ||
-        selected.native_root < 0 || selected.native_root != selected.state_id ||
+    if (n_selected != 1u || !selected.solved || !selected.converged ||
         (wfn->wfx_identity.identity_record_present && wfn->wfx_identity.state_id != selected.state_id)) return 0;
     size_t primary_links = 0u;
     for (size_t i = 0u; i < aim_rdm_archive_wfx_link_count(archive); ++i) {
@@ -3319,12 +3385,12 @@ static int aim_wfx_apply_exact_fci_pair_archive(aim_wfn *wfn, const char *buf)
         aim_rdm_basis_map map;
         if (aim_rdm_archive_basis_map_info(archive, i, &map) != AIM_OK) return 0;
         if (strcmp(map.basis_id, orbital_basis_id) != 0) continue;
-        if (map.state_id != selected.state_id) return 0;
+        if (map.state_id >= 0 && map.state_id != selected.state_id) return 0;
         ++root_basis_maps;
     }
     if (root_basis_maps != 1u) return 0;
     if (aim_wfx_validate_orbital_basis_binding(buf, archive, orbital_basis_id,
-                                               selected.state_id, wfn->n_no) != AIM_OK) return 0;
+                                               selected.state_id, wfn->n_no, wfn) != AIM_OK) return 0;
     aim_rdm_record record1, record2;
     memset(&record1, 0, sizeof(record1));
     memset(&record2, 0, sizeof(record2));
@@ -4430,7 +4496,7 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
             /* Exact full-state CI tensors are installed only after the file's operator declarations and pair rule
              * have been checked. Unsupported or mismatched archives remain available through the archive API and
              * do not replace an unavailable pair density with an orbital-exchange estimate. */
-            (void)aim_wfx_apply_exact_fci_pair_archive(wfn, buf);
+            (void)aim_wfx_apply_exact_real_scalar_pair_archive(wfn, buf);
         }
         if (fail == AIM_OK && meta_out) {
             aim_wfn_get_frame_meta(wfn, meta_out, NULL);

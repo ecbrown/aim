@@ -130,6 +130,253 @@ static int write_archive_wfx(const char *path, int include_symmetry)
     return !write_error && !close_error;
 }
 
+enum {
+    EXACT_PAIR_MATCH = 0,
+    EXACT_PAIR_WRONG_STATE = 1,
+    EXACT_PAIR_WRONG_BASIS = 2,
+    EXACT_PAIR_WRONG_1RDM = 3,
+    EXACT_PAIR_RELAXED = 4,
+    EXACT_PAIR_HOST_UNAVAILABLE = 5,
+    EXACT_PAIR_NONORTHOGONAL = 6,
+    EXACT_PAIR_ACTIVE_SCOPE = 7,
+    EXACT_PAIR_COMPLEX = 8
+};
+
+static int write_exact_pair_record(FILE *fp, int64_t record_id, int64_t state_id, uint64_t rank,
+                                   const char *basis_id, const double *values, const char *basis_scope,
+                                   const char *metric, int complex_values)
+{
+    const size_t n_axes = (size_t)(2u * rank);
+    const size_t count = rank == 1u ? 4u : 16u;
+    if (fprintf(fp, "<AIM RDM Tensor Block>\n<AIM RDM Record ID>\n %lld\n</AIM RDM Record ID>\n"
+                    "<AIM Bra State ID>\n %lld\n</AIM Bra State ID>\n"
+                    "<AIM Ket State ID>\n %lld\n</AIM Ket State ID>\n<AIM RDM Rank>\n %llu\n</AIM RDM Rank>\n",
+                (long long)record_id, (long long)state_id, (long long)state_id,
+                (unsigned long long)rank) < 0) return 0;
+    for (size_t axis = 0u; axis < n_axes; ++axis) {
+        if (fprintf(fp, "<AIM RDM Species Axis>\n electron\n</AIM RDM Species Axis>\n"
+                        "<AIM RDM Basis Axis>\n %s\n</AIM RDM Basis Axis>\n"
+                        "<AIM RDM Axis Dimension>\n 2\n</AIM RDM Axis Dimension>\n", basis_id) < 0) return 0;
+    }
+    if (fprintf(fp, "<AIM RDM Density Kind>\n CI_UNRELAXED\n</AIM RDM Density Kind>\n"
+                    "<AIM RDM Normalization>\n particle_number\n</AIM RDM Normalization>\n"
+                    "<AIM RDM Basis Scope>\n %s\n</AIM RDM Basis Scope>\n"
+                    "<AIM RDM Representation>\n real_spin_summed_spatial\n</AIM RDM Representation>\n"
+                    "<AIM RDM Index Convention>\n %s\n</AIM RDM Index Convention>\n",
+                basis_scope, AIM_RDM_INDEX_CANONICAL_V1) < 0) return 0;
+    if (rank == 2u && fprintf(fp, "<AIM RDM Source Index Convention>\n chemist_spin_summed_spatial_pqrs.v1\n"
+                                "</AIM RDM Source Index Convention>\n"
+                                "<AIM RDM Source Axis Permutation>\n 0 2 1 3\n"
+                                "</AIM RDM Source Axis Permutation>\n") < 0) return 0;
+    if (fprintf(fp, "<AIM RDM Metric Convention>\n %s\n</AIM RDM Metric Convention>\n"
+                    "<AIM RDM Has Trace>\n 1\n</AIM RDM Has Trace>\n"
+                    "<AIM RDM Trace>\n 2 0\n</AIM RDM Trace>\n"
+                    "<AIM RDM Has Expected Trace>\n 1\n</AIM RDM Has Expected Trace>\n"
+                    "<AIM RDM Expected Trace>\n 2 0\n</AIM RDM Expected Trace>\n"
+                    "<AIM RDM Trace Tolerance>\n 1e-10\n</AIM RDM Trace Tolerance>\n"
+                    "<AIM RDM Trace Verified>\n 1\n</AIM RDM Trace Verified>\n",
+                metric) < 0) return 0;
+    if (fprintf(fp, "<AIM RDM Real Values>\n") < 0) return 0;
+    for (size_t value = 0u; value < count; ++value)
+        if (fprintf(fp, " %.17e%s", values[value], value % 4u == 3u || value + 1u == count ? "\n" : "") < 0)
+            return 0;
+    if (complex_values) {
+        if (fprintf(fp, "</AIM RDM Real Values>\n<AIM RDM Imag Values>\n") < 0) return 0;
+        for (size_t value = 0u; value < count; ++value)
+            if (fprintf(fp, " %.17e%s", value == 4u ? 1e-5 : 0.0,
+                        value % 4u == 3u || value + 1u == count ? "\n" : "") < 0) return 0;
+    }
+    return fprintf(fp, "%s</AIM RDM Tensor Block>\n",
+                   complex_values ? "</AIM RDM Imag Values>\n" : "</AIM RDM Real Values>\n") >= 0;
+}
+
+/* A producer-agnostic two-orbital real scalar triplet archive. The canonical rank-2 block is the exact determinant
+ * pair density; variants deliberately break only the selected-state, basis, 1-RDM, or density-kind correspondence. */
+static int write_exact_pair_wfx(const char *path, int variant)
+{
+    const double norm_s = pow(2.0 / 3.14159265358979323846, 0.75);
+    const double c = 0.8, s = 0.6;
+    const double one[4] = {1.0, 0.0, 0.0, 1.0};
+    const double one_wrong[4] = {2.0, 0.0, 0.0, 0.0};
+    double pair[16] = {0.0};
+    pair[offset4(0u, 1u, 0u, 1u)] = 1.0;
+    pair[offset4(1u, 0u, 1u, 0u)] = 1.0;
+    pair[offset4(0u, 1u, 1u, 0u)] = -1.0;
+    pair[offset4(1u, 0u, 0u, 1u)] = -1.0;
+    const int64_t pair_state = variant == EXACT_PAIR_WRONG_STATE ? 43 : 42;
+    const char *pair_basis = variant == EXACT_PAIR_WRONG_BASIS ? "other" : "mo";
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return 0;
+    int ok = fprintf(fp,
+        "<Title>\n External exact pair fixture\n</Title>\n<Keywords>\n GTO\n</Keywords>\n"
+        "<Number of Nuclei>\n 1\n</Number of Nuclei>\n<Number of Primitives>\n 2\n</Number of Primitives>\n"
+        "<Number of Occupied Molecular Orbitals>\n 2\n</Number of Occupied Molecular Orbitals>\n"
+        "<Net Charge>\n 0\n</Net Charge>\n<Number of Electrons>\n 2\n</Number of Electrons>\n"
+        "<Nuclear Charges>\n 2\n</Nuclear Charges>\n"
+        "<Nuclear Cartesian Coordinates>\n 0 0 0\n</Nuclear Cartesian Coordinates>\n"
+        "<Primitive Centers>\n 1 1\n</Primitive Centers>\n<Primitive Types>\n 1 1\n</Primitive Types>\n"
+        "<Primitive Exponents>\n 1 1\n</Primitive Exponents>\n"
+        "<Primitive Exponents Lx Ly Lz>\n 0 0 0\n 1 0 0\n</Primitive Exponents Lx Ly Lz>\n"
+        "<Molecular Orbital Occupation Numbers>\n 1 1\n</Molecular Orbital Occupation Numbers>\n"
+        "<Molecular Orbital Primitive Coefficients>\n"
+        "<MO Number>\n 1\n</MO Number>\n %.17e %.17e\n"
+        "<MO Number>\n 2\n</MO Number>\n %.17e %.17e\n"
+        "</Molecular Orbital Primitive Coefficients>\n"
+        "<AIM Extended WFX Version>\n AIM-WFX-3.0 external RDM fixture\n</AIM Extended WFX Version>\n"
+        "<Extended MO Count>\n 2\n</Extended MO Count>\n"
+        "<Extended MO Primitive Coefficients>\n"
+        "<MO Number>\n 1\n</MO Number>\n %.17e %.17e\n"
+        "<MO Number>\n 2\n</MO Number>\n %.17e %.17e\n"
+        "</Extended MO Primitive Coefficients>\n"
+        "<AIM RDM WFX Orbital Basis ID>\n mo\n</AIM RDM WFX Orbital Basis ID>\n"
+        "<AIM RDM State Catalog>\n",
+        c * norm_s, 2.0 * s * norm_s, -s * norm_s, 2.0 * c * norm_s,
+        c * norm_s, 2.0 * s * norm_s, -s * norm_s, 2.0 * c * norm_s) >= 0;
+    if (ok) {
+        for (int state_index = 0; state_index < (variant == EXACT_PAIR_WRONG_STATE ? 2 : 1); ++state_index) {
+            int64_t id = state_index == 0 ? 42 : 43;
+            int selected = state_index == 0;
+            ok = fprintf(fp,
+                "<AIM State Identity Record>\n<AIM State ID>\n %lld\n</AIM State ID>\n"
+                "<AIM State Solved>\n 1\n</AIM State Solved>\n<AIM State Converged>\n 1\n</AIM State Converged>\n"
+                "<AIM State Selected>\n %d\n</AIM State Selected>\n<AIM Has Native Root>\n 0\n</AIM Has Native Root>\n"
+                "<AIM State Spin Sector>\n triplet\n</AIM State Spin Sector>\n"
+                "<AIM Has State Multiplicity>\n 1\n</AIM Has State Multiplicity>\n<AIM State Multiplicity>\n 3\n</AIM State Multiplicity>\n"
+                "<AIM Has State Spin Projection>\n 1\n</AIM Has State Spin Projection>\n<AIM State Spin Projection>\n 1\n</AIM State Spin Projection>\n"
+                "<AIM Has State Energy>\n 0\n</AIM Has State Energy>\n"
+                "<AIM Has Ensemble ID>\n 0\n</AIM Has Ensemble ID>\n"
+                "<AIM Has Ensemble Member>\n 0\n</AIM Has Ensemble Member>\n"
+                "<AIM Has Ensemble Weight>\n 0\n</AIM Has Ensemble Weight>\n"
+                "<AIM Producer>\n external_qc_fixture\n</AIM Producer>\n"
+                "<AIM Method>\n external_ci_fixture\n</AIM Method>\n",
+                (long long)id, selected) >= 0;
+            if (!ok) break;
+            if (selected) {
+                ok = fprintf(fp,
+                    "<AIM RDM Block Link>\n<AIM RDM Record ID>\n -1\n</AIM RDM Record ID>\n"
+                    "<AIM RDM Rank>\n 1\n</AIM RDM Rank>\n<AIM Density Kind>\n PRIMARY_ORBITALS\n</AIM Density Kind>\n"
+                    "<AIM WFX State Ordinal>\n 1\n</AIM WFX State Ordinal>\n"
+                    "<AIM RDM Storage>\n PRIMARY_ORBITALS\n</AIM RDM Storage>\n</AIM RDM Block Link>\n") >= 0;
+            }
+            if (ok) ok = fprintf(fp, "</AIM State Identity Record>\n") >= 0;
+        }
+    }
+    if (ok) {
+        ok = fprintf(fp,
+            "</AIM RDM State Catalog>\n<AIM RDM Basis Maps>\n"
+            "<AIM RDM Basis Root>\n<AIM RDM Basis ID>\n primitive\n</AIM RDM Basis ID>\n"
+            "<AIM RDM Basis Function Count>\n 2\n</AIM RDM Basis Function Count>\n</AIM RDM Basis Root>\n"
+            "<AIM RDM Basis Map>\n<AIM RDM Basis ID>\n mo\n</AIM RDM Basis ID>\n"
+            "<AIM RDM Parent Basis ID>\n primitive\n</AIM RDM Parent Basis ID>\n<AIM State ID>\n -1\n</AIM State ID>\n"
+            "<AIM RDM Parent Function Count>\n 2\n</AIM RDM Parent Function Count>\n"
+            "<AIM RDM Function Count>\n 2\n</AIM RDM Function Count>\n"
+            "<AIM RDM Coefficients Real>\n %.17e %.17e %.17e %.17e\n"
+            "</AIM RDM Coefficients Real>\n</AIM RDM Basis Map>\n",
+            c * norm_s, -s * norm_s, 2.0 * s * norm_s, 2.0 * c * norm_s) >= 0;
+        if (variant == EXACT_PAIR_WRONG_BASIS && ok)
+            ok = fprintf(fp,
+                "<AIM RDM Basis Map>\n<AIM RDM Basis ID>\n other\n</AIM RDM Basis ID>\n"
+                "<AIM RDM Parent Basis ID>\n primitive\n</AIM RDM Parent Basis ID>\n<AIM State ID>\n -1\n</AIM State ID>\n"
+                "<AIM RDM Parent Function Count>\n 2\n</AIM RDM Parent Function Count>\n"
+                "<AIM RDM Function Count>\n 2\n</AIM RDM Function Count>\n"
+                "<AIM RDM Coefficients Real>\n %.17e %.17e %.17e %.17e\n"
+                "</AIM RDM Coefficients Real>\n</AIM RDM Basis Map>\n",
+                c * norm_s, -s * norm_s, 2.0 * s * norm_s, 2.0 * c * norm_s) >= 0;
+        if (ok) ok = fprintf(fp, "</AIM RDM Basis Maps>\n<AIM RDM Tensor Blocks>\n") >= 0;
+    }
+    if (ok) ok = write_exact_pair_record(fp, 10, 42, 1u, "mo",
+                                          variant == EXACT_PAIR_WRONG_1RDM ? one_wrong : one,
+                                          "full", AIM_RDM_METRIC_ORTHONORMAL_DELTA, 0);
+    if (ok) ok = write_exact_pair_record(fp, 11, pair_state, 2u, pair_basis, pair,
+                                          variant == EXACT_PAIR_ACTIVE_SCOPE ? "active" : "full",
+                                          variant == EXACT_PAIR_NONORTHOGONAL ? "externally_verified_nonorthogonal" :
+                                              AIM_RDM_METRIC_ORTHONORMAL_DELTA,
+                                          variant == EXACT_PAIR_COMPLEX);
+    if (ok) {
+        ok = fprintf(fp,
+            "</AIM RDM Tensor Blocks>\n<AIM RDM Coverage>\n"
+            "<AIM RDM Coverage Record>\n<AIM State ID>\n 42\n</AIM State ID>\n<AIM RDM Rank>\n 1\n</AIM RDM Rank>\n"
+            "<AIM RDM Species Leg>\n electron\n</AIM RDM Species Leg>\n<AIM Density Kind>\n CI_UNRELAXED\n</AIM Density Kind>\n"
+            "<AIM RDM Coverage Status>\n AVAILABLE\n</AIM RDM Coverage Status>\n</AIM RDM Coverage Record>\n"
+            "<AIM RDM Coverage Record>\n<AIM State ID>\n %lld\n</AIM State ID>\n<AIM RDM Rank>\n 2\n</AIM RDM Rank>\n"
+            "<AIM RDM Species Leg>\n electron\n</AIM RDM Species Leg>\n<AIM RDM Species Leg>\n electron\n</AIM RDM Species Leg>\n"
+            "<AIM Density Kind>\n CI_UNRELAXED\n</AIM Density Kind>\n<AIM RDM Coverage Status>\n AVAILABLE\n</AIM RDM Coverage Status>\n"
+            "</AIM RDM Coverage Record>\n</AIM RDM Coverage>\n",
+            (long long)pair_state) >= 0;
+    }
+    if (ok && variant == EXACT_PAIR_RELAXED)
+        ok = fprintf(fp, "<State Specific 1-RDMs>\n<RDM Block>\n 1 ZVEC_RELAXED\n 1 0 0 1\n</RDM Block>\n"
+                         "</State Specific 1-RDMs>\n") >= 0;
+    if (ok && variant == EXACT_PAIR_HOST_UNAVAILABLE)
+        ok = fprintf(fp, "<AIM Pair Density Unavailable>\n 1\n</AIM Pair Density Unavailable>\n") >= 0;
+    if (ok) ok = fprintf(fp, "<End of WFX File>\n") >= 0;
+    const int close_error = fclose(fp) != 0;
+    return ok && !close_error;
+}
+
+static int check_exact_pair_rehydration(void)
+{
+    int ok = 1;
+    for (int variant = EXACT_PAIR_MATCH; variant <= EXACT_PAIR_COMPLEX; ++variant) {
+        char source[512], roundtrip[512];
+        int n_source = snprintf(source, sizeof(source), "%s/rdm_exact_pair_%d_%d.wfx", AIM_BINARY_DIR,
+                                AIM_TEST_PID(), variant);
+        int n_roundtrip = snprintf(roundtrip, sizeof(roundtrip), "%s/rdm_exact_pair_roundtrip_%d.wfx",
+                                   AIM_BINARY_DIR, AIM_TEST_PID());
+        if (n_source < 0 || (size_t)n_source >= sizeof(source) || n_roundtrip < 0 ||
+            (size_t)n_roundtrip >= sizeof(roundtrip) || !write_exact_pair_wfx(source, variant)) {
+            fprintf(stderr, "FAIL: write producer-agnostic exact pair fixture %d\n", variant);
+            return 0;
+        }
+        int32_t status = AIM_OK;
+        aim_wfn *wfn = variant == EXACT_PAIR_RELAXED
+            ? aim_wfn_load_wfx_state(source, 1, AIM_WFX_ZVEC_RELAXED, &status)
+            : aim_wfn_load_wfx(source, &status);
+        const char *labels[] = {"external selected-state pair", "wrong-state pair", "wrong-basis pair",
+                                "unmatched 1-RDM", "relaxed density pair", "host-declared unavailable pair",
+                                "nonorthogonal pair", "active-space-only pair", "complex pair"};
+        if (!expect(wfn != NULL && status == AIM_OK, labels[variant])) {
+            aim_wfn_destroy(wfn);
+            remove(source);
+            return 0;
+        }
+        int unavailable = aim_wfn_pair_density_unavailable(wfn, NULL, 0u) != 0;
+        if (variant == EXACT_PAIR_MATCH) {
+            int32_t tier = AIM_XC_NONE;
+            int exact = aim_wfn_xc_info(wfn, &tier, NULL, NULL) == AIM_OK && tier == AIM_XC_EXACT_2RDM;
+            ok = expect(exact && !unavailable, "accept a non-native producer's matching exact full pair") && ok;
+            if (ok) {
+                int32_t write_status = aim_wfn_write_wfx3(wfn, roundtrip);
+                int32_t load_status = AIM_OK;
+                aim_wfn *copy = write_status == AIM_OK ? aim_wfn_load_wfx(roundtrip, &load_status) : NULL;
+                int32_t copy_tier = AIM_XC_NONE;
+                int copy_exact = copy && load_status == AIM_OK &&
+                    aim_wfn_xc_info(copy, &copy_tier, NULL, NULL) == AIM_OK && copy_tier == AIM_XC_EXACT_2RDM &&
+                    aim_wfn_pair_density_unavailable(copy, NULL, 0u) == 0;
+                ok = expect(copy_exact, "preserve a rehydrated external exact pair through WFX rewrite") && ok;
+                aim_wfn_destroy(copy);
+            }
+        } else {
+            ok = expect(unavailable, labels[variant]) && ok;
+            if (variant == EXACT_PAIR_HOST_UNAVAILABLE && ok) {
+                int32_t write_status = aim_wfn_write_wfx3(wfn, roundtrip);
+                int32_t load_status = AIM_OK;
+                aim_wfn *copy = write_status == AIM_OK ? aim_wfn_load_wfx(roundtrip, &load_status) : NULL;
+                ok = expect(copy && load_status == AIM_OK &&
+                            aim_wfn_pair_density_unavailable(copy, NULL, 0u) != 0,
+                            "preserve host-declared pair unavailability through WFX rewrite") && ok;
+                aim_wfn_destroy(copy);
+                remove(roundtrip);
+            }
+        }
+        aim_wfn_destroy(wfn);
+        remove(source);
+        if (variant == EXACT_PAIR_MATCH) remove(roundtrip);
+        if (!ok) return 0;
+    }
+    return ok;
+}
+
 static int check_archive_accessors(void)
 {
     aim_rdm_archive *a = NULL, *b = NULL;
@@ -477,6 +724,7 @@ static int check_archive_accessors(void)
 int main(void)
 {
     if (!check_active_pair()) return 1;
+    if (!check_exact_pair_rehydration()) return 1;
     aim_rdm_archive *archive = NULL;
     aim_rdm_state state;
     aim_rdm_basis_root root;
