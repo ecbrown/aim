@@ -2091,7 +2091,7 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
     const aim_basin_field *base_field, const double *attr_xyz, const int32_t *row_of_attr,
     const int32_t *primary_nucleus, int32_t nattr, int32_t n_rows, int32_t origin_owner,
     double region_tol_N, double region_tol_E, int64_t max_rays,
-    aim_atom_result *atoms_out, aim_basin_error *errors_out,
+    aim_atom_result *atoms_out, aim_basin_report *reports_out, aim_basin_error *errors_out,
     double *radial_error_E_out, double *angular_error_E_out,
     double *theta_population_error_by_row, double *phi_population_error_by_row,
     aim_ray_accum *diagnostics_out, double *sum_population_out, double *sum_energy_out,
@@ -2386,6 +2386,9 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
                 if (row_of_attr[owner] == row) { active_row = 1; break; }
             }
             if (!active_row) continue; /* held nuclear rows remain empty K3 rows */
+            int32_t row_converged = total.n_unresolved_nodes == 0 && total.n_unresolved_rays == 0 &&
+                total.n_unresolved_signature_rays == 0 && total.n_unlisted_max_nodes == 0 &&
+                total.n_coordinate_limit_events == 0 && total.n_surface_break_limits == 0;
             aim_atom_result *result = &atoms_out[row];
             result->N = total.channel[off + AIM_WFN_OWNER_N];
             result->volume = total.channel[off + AIM_WFN_OWNER_VOLUME];
@@ -2401,6 +2404,10 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
             const double error_N = total.err_channel[off + AIM_WFN_OWNER_N];
             const double angular_N = total.angular_error_channel[off + AIM_WFN_OWNER_N];
             const double population_error = error_N + angular_N;
+            const double error_L = total.err_channel[off + AIM_WFN_OWNER_G] +
+                total.err_channel[off + AIM_WFN_OWNER_K] +
+                total.angular_error_channel[off + AIM_WFN_OWNER_G] +
+                total.angular_error_channel[off + AIM_WFN_OWNER_K];
             theta_population_error_by_row[row] = total.theta_error_channel[off + AIM_WFN_OWNER_N];
             phi_population_error_by_row[row] = total.phi_error_channel[off + AIM_WFN_OWNER_N];
             errors_out[row].radial_error_N = error_N;
@@ -2415,10 +2422,13 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
 
             if (!isfinite(result->N) || !isfinite(result->volume) || !isfinite(result->E_BIE) ||
                 !isfinite(population_error) || population_error > region_tol_N ||
+                !isfinite(error_L) || error_L > region_tol_E ||
                 !isfinite(radial_error_E_out[row]) || !isfinite(angular_error_E_out[row]) ||
                 radial_error_E_out[row] + angular_error_E_out[row] > region_tol_E ||
-                !isfinite(theta_population_error_by_row[row]) || !isfinite(phi_population_error_by_row[row]))
+                !isfinite(theta_population_error_by_row[row]) || !isfinite(phi_population_error_by_row[row])) {
                 batch_converged = 0;
+                row_converged = 0;
+            }
             for (int32_t channel = 0; channel < AIM_WFN_OWNER_CHANNELS; ++channel) {
                 const int32_t index = off + channel;
                 const double error = total.err_channel[index] + total.angular_error_channel[index];
@@ -2430,7 +2440,23 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
                     worst_channel = channel;
                 }
                 if (!isfinite(total.channel[index]) || !isfinite(error) ||
-                    error > tolerance.channel_abs[index]) batch_converged = 0;
+                    error > tolerance.channel_abs[index]) {
+                    batch_converged = 0;
+                    row_converged = 0;
+                }
+            }
+            if (reports_out) {
+                aim_basin_report *row_report = &reports_out[row];
+                memset(row_report, 0, sizeof(*row_report));
+                row_report->radial_error_N = error_N;
+                row_report->radial_error_L = errors_out[row].radial_error_L;
+                row_report->radial_error_E = radial_error_E_out[row];
+                row_report->angular_error_N = angular_N;
+                row_report->angular_error_E = angular_error_E_out[row];
+                row_report->n_rays = report.n_rays;       /* common shared-owner batch work, not divided by rows */
+                row_report->n_points = report.n_points;   /* common shared-owner batch work, not divided by rows */
+                row_report->n_unconverged_panels = report.n_unconverged_panels;
+                row_report->converged = row_converged;
             }
             sum_population += result->N;
             sum_energy += result->E_BIE;
@@ -2502,12 +2528,16 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
     aim_ctx *ctx, const aim_wfn *wfn, const aim_sym_group *symmetry,
     const aim_cp *cps, const aim_cp_search_report *search,
     double tol_N, double tol_E, int64_t max_rays, int32_t max_basins,
-    aim_atom_result *atoms_out, aim_basin_error *errors_out,
-    double *radial_error_E_out, double *angular_error_E_out, int32_t *n_basins_out)
+    int32_t tolerance_scope, aim_atom_result *atoms_out, aim_basin_report *reports_out,
+    aim_basin_error *errors_out, double *radial_error_E_out,
+    double *angular_error_E_out, int32_t *n_basins_out, int32_t *required_rows_out)
 {
     if (n_basins_out) *n_basins_out = 0;
-    if (!ctx || !wfn || !cps || !search || !atoms_out || !errors_out || !radial_error_E_out ||
-        !angular_error_E_out || !n_basins_out || wfn->n_atoms <= 0 || max_basins < wfn->n_atoms ||
+    if (required_rows_out) *required_rows_out = 0;
+    if (!wfn || !cps || !search || !atoms_out || !errors_out || !radial_error_E_out ||
+        !angular_error_E_out || !n_basins_out || wfn->n_atoms <= 0 || max_basins < 1 ||
+        (tolerance_scope != AIM_WFN_REGIONAL_TOL_PER_REGION &&
+         tolerance_scope != AIM_WFN_REGIONAL_TOL_TOTAL_BUDGET) ||
         !(tol_N > 0.0) || !isfinite(tol_N) || !(tol_E > 0.0) || !isfinite(tol_E) || max_rays < 0)
         return AIM_ERR_ARG;
     double *theta_population_error_by_row = NULL;
@@ -2525,7 +2555,6 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
     if (nattr <= 0 || nattr > search->n_written || search->n_written != search->n_found ||
         search->n_degenerate != 0 || (search->status_flags & incomplete) != 0 || search->euler != 1)
         return AIM_ERR_CONVERGE;
-    if (nattr > max_basins - wfn->n_atoms) return AIM_ERR_RANGE;
     if ((size_t)nattr > SIZE_MAX / (4u * sizeof(double))) return AIM_ERR_RANGE;
 
     double *storage = (double *)malloc((size_t)4 * (size_t)nattr * sizeof(*storage));
@@ -2623,11 +2652,26 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
             row_of_attr[k] = nat + k; /* compacted below after the nuclear rows */
         }
     }
+    int32_t n_nna_rows = 0;
+    for (int32_t k = 0; k < nattr; ++k) if (primary_nucleus[k] < 0) ++n_nna_rows;
+    if (n_nna_rows > INT32_MAX - nat) { status = AIM_ERR_RANGE; goto regional_done; }
+    const int32_t required_rows = nat + n_nna_rows;
+    if (required_rows_out) *required_rows_out = required_rows;
+    if (required_rows > max_basins) {
+        aim_error_detail_set("scalar regional output needs %d rows, max_basins is %d",
+                             (int)required_rows, (int)max_basins);
+        status = AIM_ERR_RANGE;
+        goto regional_done;
+    }
     int32_t n_rows = nat;
     for (int32_t a = 0; a < nat; ++a) {
         aim_wfn_regional_empty_row(a, wfn, 1, &atoms_out[a]);
         memset(&errors_out[a], 0, sizeof(errors_out[a]));
         radial_error_E_out[a] = angular_error_E_out[a] = 0.0;
+        if (reports_out) {
+            memset(&reports_out[a], 0, sizeof(reports_out[a]));
+            reports_out[a].converged = 1; /* held rows are intentionally empty and carry no quadrature work */
+        }
     }
     for (int32_t k = 0; k < nattr; ++k) {
         if (primary_nucleus[k] >= 0) continue;
@@ -2637,7 +2681,11 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         memcpy(atoms_out[n_rows].center, attr_xyz + 3u * (size_t)k, 3u * sizeof(double));
         memset(&errors_out[n_rows], 0, sizeof(errors_out[n_rows]));
         radial_error_E_out[n_rows] = angular_error_E_out[n_rows] = 0.0;
+        if (reports_out) memset(&reports_out[n_rows], 0, sizeof(reports_out[n_rows]));
         ++n_rows;
+    }
+    if (reports_out) {
+        for (int32_t k = 0; k < nattr; ++k) reports_out[row_of_attr[k]].converged = 0;
     }
     if ((size_t)n_rows > SIZE_MAX / sizeof(*theta_population_error_by_row) ||
         (size_t)n_rows > SIZE_MAX / sizeof(*phi_population_error_by_row)) {
@@ -2682,8 +2730,14 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         atoms_out[a].host_basin = host + 1;
     }
 
-    const double region_tol_N = use_tol_N / (double)nattr;
-    const double region_tol_E = use_tol_E / (double)nattr;
+    const double tolerance_divisor = tolerance_scope == AIM_WFN_REGIONAL_TOL_TOTAL_BUDGET ? (double)nattr : 1.0;
+    const double region_tol_N = use_tol_N / tolerance_divisor;
+    const double region_tol_E = use_tol_E / tolerance_divisor;
+    if (!(region_tol_N > 0.0) || !isfinite(region_tol_N) ||
+        !(region_tol_E > 0.0) || !isfinite(region_tol_E)) {
+        status = AIM_ERR_ARG;
+        goto regional_done;
+    }
     double sum_population = 0.0, sum_energy = 0.0;
     double sum_population_error = 0.0, sum_energy_error = 0.0;
     aim_ray_accum diagnostics = {0};
@@ -2700,7 +2754,7 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
     if (shared_origin_owner >= 0) {
         status = aim_wfn_regional_integrate_shared_owners(
             ctx, wfn, symmetry, &partition.field, attr_xyz, row_of_attr, primary_nucleus, nattr, n_rows,
-            shared_origin_owner, region_tol_N, region_tol_E, max_rays, atoms_out, errors_out,
+            shared_origin_owner, region_tol_N, region_tol_E, max_rays, atoms_out, reports_out, errors_out,
             radial_error_E_out, angular_error_E_out, theta_population_error_by_row,
             phi_population_error_by_row, &diagnostics, &sum_population, &sum_energy,
             &sum_population_error, &sum_energy_error, n_basins_out);
@@ -2898,9 +2952,23 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         radial_error_E_out[row] = total.err_channel[AIM_WFN_REGIONAL_G] + total.err_channel[AIM_WFN_REGIONAL_V_BIE];
         angular_error_E_out[row] = total.angular_error_channel[AIM_WFN_REGIONAL_G] +
                                    total.angular_error_channel[AIM_WFN_REGIONAL_V_BIE];
+        if (reports_out) {
+            aim_basin_report *row_report = &reports_out[row];
+            memset(row_report, 0, sizeof(*row_report));
+            row_report->radial_error_N = total.err_N;
+            row_report->radial_error_L = errors_out[row].radial_error_L;
+            row_report->radial_error_E = radial_error_E_out[row];
+            row_report->angular_error_N = total.angular_error_N;
+            row_report->angular_error_E = angular_error_E_out[row];
+            row_report->n_rays = report.n_rays;
+            row_report->n_points = report.n_points;
+            row_report->n_unconverged_panels = report.n_unconverged_panels;
+            row_report->converged = region_converged;
+        }
         if (!isfinite(row_result->E_BIE) || !isfinite(radial_error_E_out[row]) ||
             !isfinite(angular_error_E_out[row]) ||
             radial_error_E_out[row] + angular_error_E_out[row] > region_tol_E) region_converged = 0;
+        if (reports_out) reports_out[row].converged = region_converged;
         static const char *const channel_names[AIM_WFN_REGIONAL_N_CHANNELS] = {
             "G", "K", "V_BIE", "dipole_x", "dipole_y", "dipole_z"
         };
@@ -3153,6 +3221,97 @@ static int32_t aim_order_attractors(const aim_wfn *wfn, const aim_cp *cps, int32
     return flags;
 }
 
+static int32_t aim_integrate_density_basins_regional_bie(
+    aim_ctx *ctx, const aim_wfn *wfn, const aim_cp *cps, const aim_cp_search_report *search,
+    double tol_N, double tol_E, int64_t max_rays, int32_t max_basins,
+    aim_atom_result *basins_out, aim_basin_report *reports_out, double *ordered_xyz,
+    aim_density_basins_report *report)
+{
+    if (!wfn || !cps || !search || !basins_out || !report || !ordered_xyz || max_basins < 1)
+        return AIM_ERR_ARG;
+    const double capture_bohr = aim_ctx_param_f64_or(ctx, "cp.atom_capture_bohr", AIM_NUCLEAR_MAXIMUM_RADIUS);
+    report->status_flags = aim_order_attractors(wfn, cps, search->n_written, capture_bohr, ordered_xyz, report);
+    report->search = *search;
+    report->n_electrons = wfn->nelec;
+    if (search->euler != 1) report->status_flags |= AIM_DBAS_PH_MISMATCH;
+    size_t n_rows = (size_t)max_basins;
+    if (n_rows > SIZE_MAX / sizeof(aim_basin_error) || n_rows > SIZE_MAX / (2u * sizeof(double)))
+        return AIM_ERR_RANGE;
+    aim_basin_error *errors = (aim_basin_error *)calloc(n_rows, sizeof(*errors));
+    double *energy_errors = (double *)calloc(2u * n_rows, sizeof(*energy_errors));
+    aim_basin_report *regional_reports = reports_out;
+    int32_t owns_regional_reports = 0;
+    if (!regional_reports) {
+        if (n_rows > SIZE_MAX / sizeof(*regional_reports)) {
+            free(errors);
+            free(energy_errors);
+            return AIM_ERR_RANGE;
+        }
+        regional_reports = (aim_basin_report *)calloc(n_rows, sizeof(*regional_reports));
+        owns_regional_reports = 1;
+    }
+    if (!errors || !energy_errors || !regional_reports) {
+        free(errors);
+        free(energy_errors);
+        if (owns_regional_reports) free(regional_reports);
+        return AIM_ERR_NOMEM;
+    }
+
+    const aim_sym_group *symmetry = NULL;
+    const aim_sym_state *sym_state = ctx ? aim_sym_state_installed(ctx) : NULL;
+    if (sym_state && sym_state->kind == AIM_SYM_KIND_WFN && sym_state->object == wfn &&
+        sym_state->certificate_kind >= AIM_SYM_CERT_SAMPLING && sym_state->n_used > 1)
+        symmetry = &sym_state->used;
+
+    int32_t n_basins = 0, required_rows = 0;
+    int32_t status = aim_integrate_wfn_regional_adaptive(
+        ctx, wfn, symmetry, cps, search, tol_N, tol_E, max_rays, max_basins,
+        AIM_WFN_REGIONAL_TOL_PER_REGION, basins_out, regional_reports, errors,
+        energy_errors, energy_errors + n_rows, &n_basins, &required_rows);
+    if (status == AIM_ERR_RANGE && required_rows > max_basins) {
+        report->status_flags |= AIM_DBAS_NO_ROOM;
+        report->n_basins = 0;
+    }
+    if (status != AIM_OK && status != AIM_ERR_CONVERGE) {
+        free(errors);
+        free(energy_errors);
+        if (owns_regional_reports) free(regional_reports);
+        return status;
+    }
+    if (n_basins < 1 || n_basins > max_basins || (required_rows > 0 && n_basins != required_rows)) {
+        report->n_basins = 0;
+        free(errors);
+        free(energy_errors);
+        if (owns_regional_reports) free(regional_reports);
+        aim_error_detail_set("scalar regional helper returned %d rows for a required %d-row result",
+                             (int)n_basins, (int)required_rows);
+        return AIM_ERR_CONVERGE;
+    }
+
+    report->n_basins = n_basins;
+    report->sum_N = 0.0;
+    report->sum_L = 0.0;
+    report->max_abs_L = 0.0;
+    report->n_unconverged_basins = 0;
+    for (int32_t row = 0; row < n_basins; ++row) {
+        const aim_atom_result *result = &basins_out[row];
+        report->sum_N += result->N;
+        report->sum_L += result->L;
+        report->max_abs_L = fmax(report->max_abs_L, fabs(result->L));
+        if (!regional_reports[row].converged) ++report->n_unconverged_basins;
+    }
+    report->closure_residual = report->sum_N - wfn->nelec;
+    if (report->n_unconverged_basins > 0) report->status_flags |= AIM_DBAS_UNCONVERGED_BASIN;
+    if (!isfinite(report->sum_N) || !isfinite(report->sum_L) || !isfinite(report->max_abs_L) ||
+        !isfinite(report->closure_residual)) status = AIM_ERR_CONVERGE;
+    else if (status == AIM_OK && report->n_unconverged_basins > 0) status = AIM_ERR_CONVERGE;
+
+    free(errors);
+    free(energy_errors);
+    if (owns_regional_reports) free(regional_reports);
+    return status;
+}
+
 static int32_t aim_integrate_density_basins_ray_core(
     aim_ctx *ctx,
     const aim_wfn *wfn,
@@ -3192,6 +3351,26 @@ static int32_t aim_integrate_density_basins_ray_core(
     double *limit = xyz + 3 * (size_t)max_cps;
     int32_t search_rc = aim_search_critical_points(ctx, wfn, options, max_cps, cps, &report->search);
     int32_t rc = AIM_OK;
+    int32_t regional_supported = compute_bie && !wfn->pair_unavailable && !wfn->wfx_is_spinor &&
+        wfn->n_edf == 0 && wfn->xc_trunc_residual == 0.0;
+    for (int32_t a = 0; regional_supported && a < wfn->n_atoms; ++a) {
+        if (!(wfn->atomic_Z[a] > 0.0) ||
+            (wfn->center_role && wfn->center_role[a] != AIM_CENTER_NUCLEUS)) regional_supported = 0;
+    }
+    const int32_t regional_incomplete = AIM_CPS_PH_MISMATCH | AIM_CPS_TRUNCATED | AIM_CPS_DEGENERATE_POINTS |
+        AIM_CPS_LOCAL_TEST_FAILED | AIM_CPS_STILL_FINDING | AIM_CPS_DENSITY_AT_BOX |
+        AIM_CPS_SOURCE_FAILED | AIM_CPS_SEPARATE_REGIONS;
+    const int32_t regional_search_complete = search_rc == AIM_OK && report->search.counts_nbrc[0] > 0 &&
+        report->search.n_written == report->search.n_found && report->search.n_degenerate == 0 &&
+        (report->search.status_flags & regional_incomplete) == 0 && report->search.euler == 1;
+    if (regional_supported && regional_search_complete) {
+        rc = aim_integrate_density_basins_regional_bie(
+            ctx, wfn, cps, &report->search, tol_N, tol_E, use_max_rays, max_basins,
+            basins_out, reports_out, xyz, report);
+        free(cps);
+        free(xyz);
+        return rc;
+    }
     if (search_rc != AIM_OK && search_rc != AIM_ERR_CONVERGE) {
         rc = search_rc; /* includes AIM_ERR_RANGE: a truncated list is not integrated */
     } else {

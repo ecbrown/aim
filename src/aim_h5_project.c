@@ -9957,7 +9957,8 @@ static int32_t aim_h5_run_project_selected_core_impl(
             regional_group = &regional_state->used;
         rc_bas = aim_integrate_wfn_regional_adaptive(
             use_ctx, eval_wfn, regional_group, cps, &cp_rep, eff_population_tolerance, 1e-2, mr, max_basins,
-            atoms, errs, radial_error_E_estimate, angular_error_E_estimate, &regional_rows);
+            AIM_WFN_REGIONAL_TOL_TOTAL_BUDGET, atoms, NULL, errs, radial_error_E_estimate,
+            angular_error_E_estimate, &regional_rows, NULL);
         n_out_basins = regional_rows;
         got_bie = try_bie;
         if (got_bie) bie_partition = AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY;

@@ -81,6 +81,25 @@ static aim_wfn *make_he_without_pair_density(void)
                                     &repaired, &st);
 }
 
+/* Two positive centres but a single occupied s Gaussian on He. The proton is held by the verified He basin, so the
+ * canonical row set has two nuclear rows although only one attractor was found. */
+static aim_wfn *make_held_heh(void)
+{
+    const double z[2] = {2.0, 1.0}, xyz[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.8};
+    const int32_t centers[1] = {0}, powers[3] = {0, 0, 0};
+    const double exponents[1] = {2.0}, occupations[1] = {2.0};
+    const double coefficients[1] = {pow(4.0 / 3.14159265358979323846, 0.75)};
+    double ortho = 0.0;
+    int32_t repaired = 0, status = AIM_ERR_ARG;
+    aim_wfn *w = aim_wfn_create_raw_prims(2, z, xyz, 1, centers, NULL, powers, exponents, 1,
+                                           occupations, coefficients, NULL, 0, &ortho, &repaired, &status);
+    if (w && (status != AIM_OK || aim_wfn_set_rhf_exchange_cumulant(w) != AIM_OK)) {
+        aim_wfn_destroy(w);
+        return NULL;
+    }
+    return w;
+}
+
 static int test_attractor_and_density_bie(aim_ctx *ctx)
 {
     const double tol_n = 5e-3, tol_e = 1e-2;
@@ -144,10 +163,10 @@ static int test_attractor_and_density_bie(aim_ctx *ctx)
 
     /* the whole molecule: both nuclear attractors, in atom order, closing on the electron count and the energy */
     memset(&drep, 0, sizeof(drep));
-    if (!expect(aim_integrate_density_basins_bie(ctx, w, NULL, tol_n, tol_e, max_rays, 1, 4, basins, reps, &drep) == AIM_OK &&
+    if (!expect(aim_integrate_density_basins_bie(ctx, w, NULL, tol_n, tol_e, max_rays, 1, 2, basins, reps, &drep) == AIM_OK &&
                 drep.n_attractors == 2 && drep.n_nuclear == 2 && drep.n_non_nuclear == 0 && drep.n_basins == 2 &&
                 drep.n_unconverged_basins == 0 && drep.status_flags == 0 && drep.search.euler == 1,
-                "density BIE: two nuclear basins, converged, Poincare-Hopf 1")) goto done;
+                "density BIE: exact two-row capacity for two nuclear basins, converged, Poincare-Hopf 1")) goto done;
     double sum_n = 0.0, sum_e = 0.0;
     for (int a = 0; a < 2; ++a) {
         if (!expect(basins[a].atom_index == a && fabs(basins[a].nuclear_charge - (a == 0 ? 3.0 : 1.0)) < 1e-12 &&
@@ -200,6 +219,41 @@ static int test_without_pair_density(aim_ctx *ctx)
                 drep.n_attractors == 1 && drep.n_nuclear == 1 && fabs(drep.sum_N - 2.0) < 5e-3 &&
                 fabs(basin[0].N - 2.0) < 5e-3,
                 "the whole-molecule run without a BIE finds the one basin and its two electrons")) goto done;
+    ok = 1;
+done:
+    aim_wfn_destroy(w);
+    return ok;
+}
+
+static int test_held_nucleus_capacity(aim_ctx *ctx)
+{
+    aim_wfn *w = make_held_heh();
+    aim_atom_result basins[2];
+    aim_basin_report reports[2];
+    aim_density_basins_report drep;
+    if (!expect(w != NULL, "build the two-centre HeH+ held-nucleus fixture")) return 0;
+    int ok = 0;
+    memset(&drep, 0, sizeof(drep));
+    basins[0].N = -17.0;
+    reports[0].n_rays = -19;
+    if (!expect(aim_integrate_density_basins_bie(ctx, w, NULL, 1e-2, 1e-2, 200, 1, 1,
+                                                 basins, reports, &drep) == AIM_ERR_RANGE &&
+                (drep.status_flags & AIM_DBAS_NO_ROOM) && drep.n_basins == 0 && drep.n_attractors == 1 &&
+                basins[0].N == -17.0 && reports[0].n_rays == -19,
+                "one row is insufficient for the held two-centre result, reports NO_ROOM, and leaves output arrays untouched")) goto done;
+    memset(&drep, 0, sizeof(drep));
+    if (!expect(aim_integrate_density_basins_bie(ctx, w, NULL, 1e-2, 1e-2, 400000, 1, 2,
+                                                 basins, reports, &drep) == AIM_OK &&
+                drep.n_attractors == 1 && drep.n_nuclear == 1 && drep.n_non_nuclear == 0 && drep.n_basins == 2 &&
+                drep.n_nuclei_without_attractor == 1 &&
+                drep.status_flags == AIM_DBAS_NUCLEUS_WITHOUT_ATTRACTOR &&
+                basins[0].atom_index == 0 && basins[0].host_basin == 0 &&
+                fabs(basins[0].nuclear_charge - 3.0) < 1e-12 && fabs(basins[0].N - 2.0) < 1e-2 &&
+                basins[1].atom_index == 1 && basins[1].host_basin == 1 && basins[1].nuclear_charge == 0.0 &&
+                basins[1].N == 0.0 && basins[1].q == 0.0 && reports[0].converged && reports[0].n_rays > 0 &&
+                reports[1].converged && reports[1].n_rays == 0,
+                "the exact two-row result reports the held charge, owner mapping, informational flag, and honest work counts"))
+        goto done;
     ok = 1;
 done:
     aim_wfn_destroy(w);
@@ -276,6 +330,7 @@ int main(void)
     if (!expect(ctx != NULL, "context")) return 1;
     if (!test_attractor_and_density_bie(ctx)) goto done;
     if (!test_without_pair_density(ctx)) goto done;
+    if (!test_held_nucleus_capacity(ctx)) goto done;
     if (!test_sym_tol(ctx)) goto done;
     printf("PASS: BIE basin entry points and the symmetry-aware tolerance entry point agree with the atom integrations\n");
     rc = 0;

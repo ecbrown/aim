@@ -134,8 +134,8 @@ typedef struct aim_basin_report {
     double  radial_error_E;       /* hartree, for G + V_BIE; 0 without compute_bie */
     double  angular_error_N;      /* electrons */
     double  angular_error_E;      /* hartree */
-    int64_t n_rays;
-    int64_t n_points;
+    int64_t n_rays;                    /* ray work; a shared-owner row carries the common batch count, not an apportioned count */
+    int64_t n_points;                  /* point work; a shared-owner row carries the common batch count, not an apportioned count */
     int32_t n_unconverged_panels; /* includes rays with more than 16 segments and rays left unresolved */
     int32_t converged;            /* 1: the angular and radial estimates met tol_N, the bound on int (K - G) above (and
                                    * tol_E) within max_rays, no ray was left unresolved (an ascent that could not be
@@ -315,9 +315,9 @@ AIM_API int32_t aim_integrate_attractor_basin_ray_flat(
  * ------------------------------------------------------------------------- */
 enum aim_density_basins_flag {
     AIM_DBAS_PH_MISMATCH               = 1,  /* the search's n - b + r - c != 1: points are missing */
-    AIM_DBAS_NUCLEUS_WITHOUT_ATTRACTOR = 2,  /* a nucleus of positive charge has no listed maximum within 0.3 bohr */
-    AIM_DBAS_NUCLEUS_WITH_SEVERAL      = 4,  /* a nucleus has more than one listed maximum within 0.3 bohr */
-    AIM_DBAS_NO_ROOM                   = 8,  /* more maxima than max_basins */
+    AIM_DBAS_NUCLEUS_WITHOUT_ATTRACTOR = 2,  /* positive nucleus lacks a nearby maximum; informational for a verified scalar BIE held row */
+    AIM_DBAS_NUCLEUS_WITH_SEVERAL      = 4,  /* several maxima lie near a nucleus; informational after verified scalar BIE ownership */
+    AIM_DBAS_NO_ROOM                   = 8,  /* required output rows exceed max_basins */
     AIM_DBAS_UNCONVERGED_BASIN         = 16, /* some basin misses its requested numerical tolerance */
     AIM_DBAS_FLOW_FALLBACK              = 32  /* BK did not converge; ray fallback supplied output; informational on success */
 };
@@ -327,7 +327,7 @@ typedef struct aim_density_basins_report {
     int32_t n_attractors;               /* maxima listed by the search */
     int32_t n_nuclear;                  /* of those, within 0.3 bohr of a nucleus */
     int32_t n_non_nuclear;
-    int32_t n_basins;                   /* results written to basins_out: n_attractors, or 0 on refusal */
+    int32_t n_basins;                   /* result rows written, including held nuclei; may exceed n_attractors; 0 on refusal */
     int32_t n_nuclei_without_attractor;
     int32_t n_nuclei_with_several;
     int32_t n_unconverged_basins;
@@ -415,8 +415,13 @@ AIM_API int32_t aim_integrate_density_basins_ray(
     aim_basin_report *reports_out,
     aim_density_basins_report *report);
 
-/* Whole-molecule critical-point-ordered attractor ray integration including optional
- * unforced Punctured-Maxwell BIE on both nuclear and non-nuclear (NNA) basins. */
+/* Whole-molecule critical-point-ordered ray integration including optional unforced Punctured-Maxwell BIE on nuclear
+ * and non-nuclear basins. For a complete supported scalar BIE topology, verified held nuclei are written as empty
+ * nuclear rows whose charge is carried by the verified owner basin. Thus n_basins can exceed n_attractors, and
+ * max_basins is checked against the exact output-row count. In this route AIM_DBAS_NUCLEUS_WITHOUT_ATTRACTOR and
+ * AIM_DBAS_NUCLEUS_WITH_SEVERAL are informational when the regional owner mapping verifies every nucleus and maximum;
+ * unresolved ownership still returns AIM_ERR_CONVERGE.
+ * With compute_bie == 0, the compatibility path and its existing status behavior are unchanged. */
 AIM_API int32_t aim_integrate_density_basins_bie(
     aim_ctx *ctx,
     const aim_wfn *wfn,
