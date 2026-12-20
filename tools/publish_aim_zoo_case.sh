@@ -31,6 +31,7 @@ while IFS= read -r record; do
     asset=${record#*  }
     case "$digest" in *[!0123456789abcdef]*|'') exit 2 ;; esac
     [ "${#digest}" -eq 64 ] && [ "${#record}" -ge 67 ] || exit 2
+    case "$asset" in ./*) asset=${asset#./} ;; esac
     case "$asset" in ''|/*|*[!a-zA-Z0-9._/-]*) exit 2 ;; esac
     case "/$asset/" in *'/../'*|*'/./'*|*'//'*) exit 2 ;; esac
     [ "$asset" != SHA256SUMS ] || exit 2
@@ -38,8 +39,8 @@ while IFS= read -r record; do
     set -- "$@" "$asset"
 done < "$manifest"
 [ "$#" -gt 2 ]
-grep -q '  publication[.]json$' "$manifest"
-grep -q '  index[.]html$' "$manifest"
+grep -Eq '  (\./)?publication[.]json$' "$manifest"
+grep -Eq '  (\./)?index[.]html$' "$manifest"
 [ -z "$(find "$source_root" -type l -print)" ] || exit 2
 (cd "$source_root" && sha256sum -c --strict SHA256SUMS >/dev/null)
 
