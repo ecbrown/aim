@@ -1865,6 +1865,11 @@ target_include_directories(test_maxwell_green_identity_c PRIVATE "${CMAKE_CURREN
 target_link_libraries(test_maxwell_green_identity_c PRIVATE aim_static)
 aim_apply_c_flags(test_maxwell_green_identity_c FALSE)
 add_test(NAME c_maxwell_green_identity COMMAND test_maxwell_green_identity_c)
+add_executable(test_hehp_tail_diagnostic_c tests/test_hehp_tail_diagnostic.c)
+target_include_directories(test_hehp_tail_diagnostic_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_hehp_tail_diagnostic_c PRIVATE aim_static)
+aim_apply_c_flags(test_hehp_tail_diagnostic_c FALSE)
+add_test(NAME c_hehp_tail_diagnostic COMMAND test_hehp_tail_diagnostic_c)
 add_executable(test_regional_green_h2p_c tests/test_regional_green_h2p.c)
 target_include_directories(test_regional_green_h2p_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(test_regional_green_h2p_c PRIVATE aim_static)
@@ -2495,8 +2500,8 @@ set(AIM_LONG_TESTS c_keith_bader_oviedo_corpus c_observables_aromaticity c_examp
 # Experimental in 0.0.2: the periodic crystal route (B27, B18/B19). c_crystals ran more than 380 s (it was stopped at 6 min 22 s,
 # and did not finish in 12 min in an earlier run) and c_crystal_ias_grid more than 347 s
 # (not finished when it was stopped). The programs say why they are Skipped (aim_test_experimental_skipped).
-set(AIM_EXPERIMENTAL_TESTS c_crystals c_crystal_ias_grid)
-list(APPEND _aim_worker_tests c_h2p_lchem c_loader_4c_li2 c_basin_entries c_test_threads
+set(AIM_EXPERIMENTAL_TESTS c_crystals c_crystal_ias_grid c_hehp_tail_diagnostic)
+list(APPEND _aim_worker_tests c_hehp_tail_diagnostic c_h2p_lchem c_loader_4c_li2 c_basin_entries c_test_threads
      c_basin_flow_cancellation c_basin_population_tolerance c_params_subsystems
      c_sym_cli c_sym_orbital c_sym_pairs c_sym_spinor)
 set(_aim_cli_two_processor_tests c_basins_k3_cli c_basins_refusal_cli c_bie_partition_cli c_cli_contract c_cli_defaults
