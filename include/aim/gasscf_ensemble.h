@@ -176,6 +176,54 @@ AIM_API aim_gasscf_ensemble_result *aim_wfn_run_gasscf_ensemble(
     const aim_wfn *seed_wfn,
     const aim_gasscf_ensemble_spec *spec,
     aim_gasscf_ensemble_report *report_out);
+
+/* Static electric response of a clamped-nucleus, spin-free scalar ensemble.
+ * The Hamiltonian is H(0) - F.mu. Dipoles include the nuclei and refer to
+ * the Cartesian origin. Tensor entry 3*a+b is d<mu_a>/dF_b in atomic units.
+ * Each root follows its own CI eigenvector and the common stationary
+ * orbitals. A root's expectation derivative along this path can differ
+ * from its relaxed energy curvature and need not be symmetric. */
+typedef struct aim_gasscf_electric_state {
+    int64_t state_id;
+    double normalized_weight;
+    double dipole_au[3];
+    double energy_derivative_au[3];   /* dE_i/dF, including motion of the shared orbitals */
+    double dipole_derivative_au[9];
+    int32_t ci_tangent_dimension;       /* other states of the same exact spin */
+    int32_t negative_ci_gaps;           /* states lower in that spin space */
+    double minimum_abs_ci_gap_hartree;  /* NaN when the tangent is empty */
+} aim_gasscf_electric_state;
+
+typedef struct aim_gasscf_electric_report {
+    int32_t status;
+    size_t n_states;
+    int32_t n_orbital_pairs;
+    int32_t negative_orbital_curvatures; /* negative modes of the reduced response Hessian */
+    double dipole_au[3];
+    double polarizability_au[9];       /* normalized sum, -d^2 E_ens / dF_a dF_b */
+    double minimum_abs_orbital_curvature; /* reduced Hessian, NaN without pairs */
+    double orbital_gradient_max;        /* all pairs, including non-scalar irreps */
+    double max_gradient_defect;         /* weighted root gradients vs generalized Fock */
+    double max_mixed_defect;            /* integral derivative vs transition RDM contraction */
+    double max_equation_residual;       /* largest absolute CP equation residual */
+    double max_reciprocity_defect;      /* largest absolute ensemble alpha_ab - alpha_ba */
+} aim_gasscf_electric_report;
+
+/* Run the same optimization once and solve the joint linear response
+ * before releasing the converged integral and determinant workspaces.
+ * states_out must hold the request count, in request order, including
+ * zero-weight roots. Both electric outputs are required. Only a non-NULL
+ * result makes the moments and their derivatives available. The optional
+ * report_out describes the optimization. If only the response fails,
+ * report_out still records convergence and electric_out->status gives
+ * the response failure. Unresolved same-spin degeneracy or singular
+ * physical response sets that status to AIM_ERR_PRECISION.
+ * This dense reference route is bounded to 256 determinants per spin
+ * block and 256 nonredundant orbital rotations. */
+AIM_API aim_gasscf_ensemble_result *aim_wfn_run_gasscf_ensemble_electric(
+    aim_ctx *ctx, const aim_wfn *seed_wfn, const aim_gasscf_ensemble_spec *spec,
+    size_t state_capacity, aim_gasscf_electric_state *states_out,
+    aim_gasscf_electric_report *electric_out, aim_gasscf_ensemble_report *report_out);
 AIM_API void aim_gasscf_ensemble_result_destroy(aim_gasscf_ensemble_result *result);
 AIM_API size_t aim_gasscf_ensemble_result_state_count(const aim_gasscf_ensemble_result *result);
 AIM_API int32_t aim_gasscf_ensemble_result_state_info(

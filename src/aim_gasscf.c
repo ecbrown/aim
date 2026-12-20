@@ -15,6 +15,7 @@
 #include "aim/gasscf_ensemble.h"
 #include "aim_gasscf_ensemble_internal.h"
 #include "aim_gasscf_export_internal.h"
+#include "aim_gasscf_electric.h"
 #include "aim_gasscf_multiroot.h"
 #include "aim_gasscf_spin_projector.h"
 #include "aim_gasscf_joint.h"
@@ -5901,15 +5902,113 @@ static void aim_gas_ensemble_report_failure(
     aim_error_detail_set("%s", detail);
 }
 
-/* Public normal entry: one shared orbital frame, dynamic exact spin/symmetry
+/* Borrow the exact CI Hamiltonian and accepted integrals while the common
+ * orbital frame is still live. X acts only in the active determinant space.
+ * Inactive and nuclear identity terms enter the permanent moment separately. */
+static int32_t aim_gas_cp_one_body(void *ptr, const double *X, const double *ci, double *out)
+{
+    aim_gas_ensemble_ci_sector *sector = ptr;
+    size_t na = (size_t)sector->topo.n_act;
+    double *zero = calloc(na*na*na*na, sizeof(double));
+    if (!zero) return AIM_ERR_NOMEM;
+    int32_t rc = aim_gas_ci_integral_derivative_apply(&sector->topo, sector->det_a,
+                                                       sector->det_b, X, zero, ci, out);
+    free(zero);
+    return rc;
+}
+
+static int32_t aim_gas_cp_orbital_column(void *ptr, const double *K, double *dF, double *dH_ci)
+{
+    aim_gas_ensemble_joint_work *w = ptr;
+    const aim_gas_ensemble_shared *s = w->shared;
+    const aim_gas_ensemble_point *point = w->current;
+    size_t na = (size_t)s->n_active, count = aim_gasscf_ensemble_spec_state_count(w->ensemble_spec);
+    double *dh = calloc(na*na, sizeof(double)), *deri = calloc(na*na*na*na, sizeof(double));
+    if (!dh || !deri) { free(dh); free(deri); return AIM_ERR_NOMEM; }
+    /* Same derivative engine as the joint HVP. NULL disables the
+     * unperturbed irrep masks for perturbations in other irreps. */
+    int32_t rc = aim_gas_orbital_directional_derivatives(w->ctx, aim_gas_ensemble_hamiltonian_ints(s), NULL,
+        s->nao, s->n_mo, s->n_inactive, s->n_active, point->C_mo, point->F_inact_ao,
+        point->F_act_ao, point->gamma1, point->gamma2, point->J_active_pairs, K, dh, deri, dF);
+    for (size_t i = 0; i < count && rc == AIM_OK; ++i) {
+        const aim_gas_ensemble_ci_sector *sector = w->sectors + w->request_sector[i];
+        size_t n = (size_t)sector->n_det;
+        const double *ci = point->ci_roots + sector->ci_offset + (size_t)w->request_root[i]*n;
+        rc = aim_gas_ci_integral_derivative_apply(&sector->topo, sector->det_a, sector->det_b,
+                                                   dh, deri, ci, dH_ci);
+        dH_ci += n;
+    }
+    free(dh); free(deri);
+    return rc;
+}
+
+static int32_t aim_gas_cp_mixed_column(void *ptr, size_t i, const double *dc, size_t n, double *gradient)
+{
+    aim_gas_ensemble_joint_work *w = ptr;
+    const aim_gas_ensemble_shared *s = w->shared;
+    const aim_gas_ensemble_point *point = w->current;
+    const aim_gas_ensemble_ci_sector *sector = w->sectors + w->request_sector[i];
+    const double *ci = point->ci_roots + sector->ci_offset + (size_t)w->request_root[i]*(size_t)sector->n_det;
+    if (w->n_pair != n) return AIM_ERR_PRECISION;
+    int32_t rc = aim_gas_ci_mixed_orbital_gradient(w->ctx, aim_gas_ensemble_hamiltonian_ints(s), NULL,
+        s->nao, s->n_mo, s->n_inactive, s->n_active, point->C_mo, point->F_inact_ao, &sector->topo,
+        sector->det_a, sector->det_b, ci, dc, point->J_active_pairs, n, w->pair_p, w->pair_q, gradient);
+    if (rc == AIM_OK) for (size_t k = 0; k < n; ++k) gradient[k] /= AIM_GAS_SQRT2;
+    return rc;
+}
+
+static int32_t aim_gas_ensemble_electric(
+    aim_gas_ensemble_joint_work *w, aim_wfn *const *state_wfns,
+    aim_gasscf_electric_state *states, aim_gasscf_electric_report *report)
+{
+    const aim_gas_ensemble_shared *s = w->shared;
+    const aim_gas_ensemble_point *point = w->current;
+    const size_t count = aim_gasscf_ensemble_spec_state_count(w->ensemble_spec);
+    if (count > SIZE_MAX / sizeof(aim_gas_cp_root)) return AIM_ERR_RANGE;
+    aim_gas_cp_root *roots = calloc(count, sizeof(*roots));
+    if (!roots) return AIM_ERR_NOMEM;
+    int32_t rc = AIM_OK;
+    for (size_t i = 0; i < count; ++i) {
+        aim_gas_ensemble_ci_sector *sector = w->sectors + w->request_sector[i];
+        const size_t r = (size_t)w->request_root[i];
+        const int64_t id = w->requests[i].has_state_id ? w->requests[i].state_id : (int64_t)i;
+        aim_rdm_record one;
+        rc = aim_rdm_archive_record_info(state_wfns[i]->rdm_archive, 0, &one);
+        if (rc != AIM_OK) break;
+        if (one.rank != 1 || one.bra_state_id != id || one.ket_state_id != id ||
+            one.value_count != (size_t)s->n_active*(size_t)s->n_active ||
+            !one.density_kind || !one.real_values || strcmp(one.density_kind, "state_expectation")) { rc = AIM_ERR_UNSUPPORTED; break; }
+        roots[i] = (aim_gas_cp_root){
+            .state_id = id, .weight = sector->global_weights[r],
+            .energy = point->root_energy[sector->root_offset+r],
+            .two_S = sector->two_spin_S, .n_det = sector->n_det,
+            .ci = point->ci_roots + sector->ci_offset + r*(size_t)sector->n_det,
+            .gamma = one.real_values, .sector = sector, .spin = aim_gas_ensemble_ci_spin_project,
+            .hamiltonian = aim_gas_ensemble_ci_h_apply, .one_body = aim_gas_cp_one_body
+        };
+    }
+    aim_gas_cp_view view = {
+        .proto = w->proto, .n_mo = s->n_mo, .n_inactive = s->n_inactive, .n_active = s->n_active,
+        .C = point->C_mo, .space = s->orb_space, .n_states = count, .roots = roots,
+        .F_gen = point->F_generalized_mo, .F_core = point->F_inact_ao,
+        .work = w, .orbital = aim_gas_cp_orbital_column, .mixed = aim_gas_cp_mixed_column
+    };
+    if (rc == AIM_OK) rc = aim_gas_cp_electric(&view, states, report);
+    free(roots);
+    return rc;
+}
+
+/* Shared normal entry: one shared orbital frame, dynamic exact spin/symmetry
  * CI blocks, and one simultaneous CI/orbital stationarity solve. Initial
  * multiroot diagonalizations define the root identities at the starting frame;
  * no CI re-solve occurs on orbital trials. A final non-mutating multiroot
  * check verifies the requested root ordinals against the accepted Hamiltonian. */
-aim_gasscf_ensemble_result *aim_wfn_run_gasscf_ensemble(
+static aim_gasscf_ensemble_result *aim_gas_run_ensemble(
     aim_ctx *ctx,
     const aim_wfn *seed_wfn,
     const aim_gasscf_ensemble_spec *spec,
+    aim_gasscf_electric_state *electric_states,
+    aim_gasscf_electric_report *electric,
     aim_gasscf_ensemble_report *report_out)
 {
     aim_error_detail_clear();
@@ -6188,7 +6287,16 @@ aim_gasscf_ensemble_result *aim_wfn_run_gasscf_ensemble(
     if (rc == AIM_OK) {
         rc = aim_gasscf_export_check_average(spec, state_wfns, aggregate_wfn);
     }
-    if (rc == AIM_OK) {
+    if (rc == AIM_OK && electric) {
+        const int32_t cp_rc = aim_gas_ensemble_electric(&work, state_wfns, electric_states, electric);
+        electric->status = cp_rc;
+        if (cp_rc != AIM_OK) {
+            snprintf(report.detail, sizeof(report.detail),
+                     "GASSCF converged but the static electric response was unavailable (status %d)", (int)cp_rc);
+            aim_error_detail_set("%s", report.detail);
+        }
+    }
+    if (rc == AIM_OK && (!electric || electric->status == AIM_OK)) {
         result = aim_gasscf_ensemble_result_create_owned(spec, state_outputs, state_wfns,
             aggregate_wfn, &report);
         if (!result) rc = AIM_ERR_PRECISION;
@@ -6217,5 +6325,34 @@ aim_gasscf_ensemble_result *aim_wfn_run_gasscf_ensemble(
         return NULL;
     }
     if (report_out) *report_out = report;
+    return result;
+}
+
+
+aim_gasscf_ensemble_result *aim_wfn_run_gasscf_ensemble(
+    aim_ctx *ctx, const aim_wfn *seed_wfn, const aim_gasscf_ensemble_spec *spec,
+    aim_gasscf_ensemble_report *report_out)
+{
+    return aim_gas_run_ensemble(ctx, seed_wfn, spec, NULL, NULL, report_out);
+}
+
+aim_gasscf_ensemble_result *aim_wfn_run_gasscf_ensemble_electric(
+    aim_ctx *ctx, const aim_wfn *seed_wfn, const aim_gasscf_ensemble_spec *spec,
+    size_t state_capacity, aim_gasscf_electric_state *states_out,
+    aim_gasscf_electric_report *electric_out, aim_gasscf_ensemble_report *report_out)
+{
+    size_t count = aim_gasscf_ensemble_spec_state_count(spec);
+    if (!electric_out || !states_out || state_capacity < count) {
+        int32_t status = state_capacity < count ? AIM_ERR_RANGE : AIM_ERR_ARG;
+        if (report_out) *report_out = (aim_gasscf_ensemble_report){.status = status, .n_states = count};
+        if (electric_out) *electric_out = (aim_gasscf_electric_report){.status = status, .n_states = count};
+        aim_error_detail_set("The electric response requires output storage for all requested states");
+        return NULL;
+    }
+    *electric_out = (aim_gasscf_electric_report){.status = AIM_ERR_ARG, .n_states = count};
+    aim_gasscf_ensemble_report solve = {0};
+    aim_gasscf_ensemble_result *result = aim_gas_run_ensemble(ctx, seed_wfn, spec, states_out, electric_out, &solve);
+    if (!result && solve.status != AIM_OK) electric_out->status = solve.status;
+    if (report_out) *report_out = solve;
     return result;
 }

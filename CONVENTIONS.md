@@ -363,6 +363,23 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      NULL with `status = AIM_ERR_CONVERGE` and the gradient they stopped at in `detail`, which `aim_last_error_detail()` returns
      as well (the thread's last refusal or flag), unless the specification sets `accept_unconverged`, which returns the last state
      with the same status. The command line prints the `GASSCF_SOLVE converged=0` line and the reason, and exits with 1.
+   - **Static electric response of a scalar GASSCF ensemble.** `aim_wfn_run_gasscf_ensemble_electric` uses a clamped,
+     field-free real Gaussian reference and $H(F)=H(0)-F\cdot\mu$, with nuclear and electronic moments about the
+     Cartesian origin in atomic units. After one common optimization, differentiate the analytic integrals in the
+     orbital frame $dC=K C$, $x_{pq}=\sqrt{2}K_{pq}$ for $p<q$. The response retains every cross-space rotation and
+     all spatial irreps of the same exact spin in the specified GAS. A solution stationary only within a zero-field
+     symmetry constraint fails the full gradient check. For each normalized CI root $c_i$, invert $H-E_i$ on
+     the range of $Q_i=P_{S_i}-c_ic_i^t$ and extend this inverse $R_i$ by zero on the complement. With
+     $B_{ik}=(\partial H/\partial x_k)c_i$, $b_{ia}=(\partial H/\partial F_a)c_i$, the fixed-CI orbital Hessian $A$
+     and mixed orbital-field gradient $g_{ia}$, the reduced system is
+     $(A-2\sum_i w_iB_i^t R_i B_i)x'_a=\sum_i w_i(2B_i^tR_i b_{ia}-g_{ia})$.
+     Recover $c'_{ia}=-R_i(b_{ia}+B_i x'_a)$ for every request. Distinct equal-weight roots cancel their mutual
+     rotation in the ensemble and keep it in the individual eigenvectors. A zero-weight root still follows the
+     shared orbitals. The signed inverses retain negative modes. Unresolved same-spin degeneracies and singular
+     physical modes refuse the state-resolved response. This dense implementation allows up to 256 determinants
+     per spin block and 256 cross-space rotations. The state outputs distinguish
+     $dE_i/dF_a=-\langle\mu_a\rangle_i+(\nabla_x E_i)^t x'_a$ from $d\langle\mu_a\rangle_i/dF_b$.
+     Only the stationary weighted sum of the latter is identified here with $-d^2 E_{\rm ens}/dF_a dF_b$.
    - **Density grids: periodic cells and isolated boxes** (`src/aim_grid_sym.c`, `aim_solid_h5.c`, `aim_uniform_grid.c`). The
      group is the space group of the lattice and the nuclei (`aim_sym_crystal_space_group`) for a cell and the point group of the
      nuclei for a box, cut to the operations that the grid admits and certified on the density array. The cell-wise rule of two
