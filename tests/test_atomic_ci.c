@@ -114,6 +114,9 @@ static int analytic_pair(aim_ctx *ctx)
     aim_atomic_ci_result result = {0};
     REQUIRE(aim_run_atomic_ci(ctx, &cfg, &result) == AIM_OK);
     REQUIRE(!check_resolution(&result, 1));
+    REQUIRE(result.nuclear_mass_me == 0.0 &&
+            !strcmp(result.nuclear_mass_source, "clamped_point_nucleus") &&
+            !strcmp(result.hamiltonian, "nonrelativistic_coulomb_point_clamped"));
     const double hs = 1.5*a - 2.0*cfg.atomic_number*sqrt(2.0*a/pi);
     REQUIRE(fabs(result.state[0].energy_hartree - (2.0*hs + js)) < 2e-12);
     REQUIRE(result.state[0].l == 0 && result.state[0].two_s == 0);
@@ -160,17 +163,59 @@ static int dipoles(aim_ctx *ctx)
     aim_atomic_ci_result r = {0};
     REQUIRE(aim_run_atomic_ci(ctx, &cfg, &r) == AIM_OK);
     REQUIRE(!check_resolution(&r, 8));
+    REQUIRE(!strcmp(r.m1_status, "clamped_electronic_relative"));
     REQUIRE(r.n_multiplets == 2 && r.state[0].l == 0 && r.state[2].l == 1 && r.state[2].parity == -1);
     const double amp = 0.5 / sqrt(a[0]); /* <p_x|x|s> */
     for (int t = 0; t < 3; ++t) {
         const aim_atomic_operator_component *op = r.e1 + t;
         REQUIRE(op->rank == 1 && op->q == t-1 && op->parity == -1 && op->n_basis == 8);
         REQUIRE(op->kind == AIM_ATOMIC_OPERATOR_ELECTRIC && !strcmp(op->units, "e_bohr"));
+        REQUIRE(!strcmp(op->normalization, "Condon_Shortley_spherical_vector"));
+        REQUIRE(!strcmp(op->coordinate_frame, "electron_nucleus_relative_origin_at_point_nucleus"));
         REQUIRE(!strcmp(op->basis_id, r.basis_id) && !strcmp(op->operator_id, r.e1[0].operator_id));
         for (int m = 0; m < 3; ++m) {
             const int k = (2+2*m)*8;
             REQUIRE(fabs(op->real_matrix[k] + (m == t ? amp : 0.0)) < 2e-12 && fabs(op->imag_matrix[k]) < 2e-12);
         }
+    }
+    for (int t = 0; t < 3; ++t) {
+        const aim_atomic_operator_component *op = r.m1 + t;
+        REQUIRE(op->rank == 1 && op->q == t-1 && op->parity == 1 && op->n_basis == 8);
+        REQUIRE(op->kind == AIM_ATOMIC_OPERATOR_MAGNETIC && !strcmp(op->units, "mu_B"));
+        REQUIRE(!strcmp(op->operator_id, "electronic_magnetic_dipole_minus_L_gS"));
+        REQUIRE(!strcmp(op->normalization, "Condon_Shortley_spherical_vector"));
+        REQUIRE(!strcmp(op->coordinate_frame, "electron_nucleus_relative_origin_at_point_nucleus"));
+    }
+    REQUIRE(fabs(r.m1[1].real_matrix[2*8+2] - (1.0 - 0.5*AIM_G_ELECTRON)) < 2e-12);
+    REQUIRE(fabs(r.m1[1].imag_matrix[2*8+2]) < 2e-12);
+    REQUIRE(fabs(r.m1[2].real_matrix[1] - AIM_G_ELECTRON/sqrt(2.0)) < 2e-12);
+    REQUIRE(fabs(r.m1[0].real_matrix[8] + AIM_G_ELECTRON/sqrt(2.0)) < 2e-12);
+    for (int i = 0; i < 64; ++i) {
+        const int ti = 8*(i%8) + i/8;
+        REQUIRE(fabs(r.m1[2].real_matrix[i] + r.m1[0].real_matrix[ti]) < 2e-12);
+        REQUIRE(fabs(r.m1[2].imag_matrix[i] - r.m1[0].imag_matrix[ti]) < 2e-12);
+    }
+    REQUIRE(r.r2[0].rank == 0 && r.r2[0].q == 0 && r.r2[0].parity == 1);
+    REQUIRE(!strcmp(r.r2[0].operator_id, "position_r2_scalar") && !strcmp(r.r2[0].units, "bohr2"));
+    REQUIRE(!strcmp(r.r2[0].normalization, "scalar_r_squared"));
+    REQUIRE(fabs(r.r2[0].real_matrix[0] - 3.0/(4.0*a[0])) < 2e-12);
+    REQUIRE(fabs(r.r2[3].real_matrix[0]) < 2e-12);
+    REQUIRE(fabs(r.r2[3].real_matrix[4*8+4] - 1.0/(a[1]*sqrt(6.0))) < 2e-12);
+    REQUIRE(fabs(r.r2[3].real_matrix[2*8+2] + 1.0/(2.0*a[1]*sqrt(6.0))) < 2e-12);
+    for (int q = -2; q <= 2; ++q) {
+        const aim_atomic_operator_component *op = r.r2 + q + 3;
+        REQUIRE(op->rank == 2 && op->q == q && op->parity == 1);
+        REQUIRE(!strcmp(op->operator_id, "position_r2_quadrupole"));
+        REQUIRE(!strcmp(op->normalization, "Condon_Shortley_r_tensor_r_rank2"));
+        REQUIRE(!strcmp(op->units, "bohr2"));
+    }
+    REQUIRE(fabs(r.r2[0].real_matrix[2*8+2] - 5.0/(4.0*a[1])) < 2e-12);
+    for (int i = 0; i < 64; ++i) {
+        const int ti = 8*(i%8) + i/8;
+        REQUIRE(fabs(r.r2[5].real_matrix[i] - r.r2[1].real_matrix[ti]) < 2e-12);
+        REQUIRE(fabs(r.r2[5].imag_matrix[i] + r.r2[1].imag_matrix[ti]) < 2e-12);
+        REQUIRE(fabs(r.r2[4].real_matrix[i] + r.r2[2].real_matrix[ti]) < 2e-12);
+        REQUIRE(fabs(r.r2[4].imag_matrix[i] - r.r2[2].imag_matrix[ti]) < 2e-12);
     }
     aim_rdm_archive *archive = NULL;
     const int64_t bad_ids[2] = {2, 2}, subset[2] = {5, 1};
@@ -225,6 +270,112 @@ static int dipoles(aim_ctx *ctx)
     }
     aim_rdm_archive_destroy(archive);
     aim_atomic_ci_result_free(&r);
+    return 0;
+}
+
+static int hydrogen_isotope_scaling(aim_ctx *ctx)
+{
+    const int32_t isotope[3] = {1, 2, 3};
+    const double alpha0 = 0.71, coeff = 1.0, pi = acos(-1.0);
+    int32_t l = 0, np = 1;
+    double reference = 0.0;
+    for (int k = 0; k < 3; ++k) {
+        aim_nuclear_mass_info mass;
+        REQUIRE(aim_nuclear_mass_lookup(1, isotope[k], &mass) == AIM_OK);
+        const double reduced = mass.nuclear_mass_me / (mass.nuclear_mass_me + 1.0);
+        const double alpha = alpha0 * reduced * reduced;
+        aim_atomic_ci_config cfg = {
+            .atomic_number = 1, .n_electrons = 1, .mass_number = isotope[k],
+            .n_shells = 1, .n_primitives = 1, .shell_l = &l, .shell_nprim = &np,
+            .prim_exponents = &alpha, .prim_coeffs = &coeff
+        };
+        aim_atomic_ci_result result = {0};
+        REQUIRE(aim_run_atomic_ci(ctx, &cfg, &result) == AIM_OK);
+        REQUIRE(!check_resolution(&result, 2));
+        const double clamped = 1.5*alpha0 - 2.0*sqrt(2.0*alpha0/pi);
+        REQUIRE(fabs(result.state[0].energy_hartree - reduced*clamped) < 3e-12);
+        REQUIRE(fabs(result.state[0].recoil_kinetic_hartree - 1.5*alpha/mass.nuclear_mass_me) < 3e-12);
+        REQUIRE(fabs(result.state[0].recoil_mass_polarization_hartree) < 1e-14);
+        REQUIRE(result.mass_number == isotope[k] && result.nuclear_mass_me == mass.nuclear_mass_me);
+        REQUIRE(result.nuclear_mass_source && strcmp(result.nuclear_mass_source, "clamped_point_nucleus"));
+        REQUIRE(!strcmp(result.m1_status, "finite_mass_magnetic_operator_unsupported"));
+        REQUIRE(!result.m1[0].real_matrix && !result.m1[1].real_matrix && !result.m1[2].real_matrix);
+        REQUIRE(!strcmp(result.e1[0].coordinate_frame,
+                        "electron_nucleus_relative_origin_at_point_nucleus"));
+        if (k == 0) reference = result.state[0].energy_hartree / reduced;
+        else REQUIRE(fabs(result.state[0].energy_hartree / reduced - reference) < 3e-12);
+        aim_atomic_ci_result_free(&result);
+    }
+    const int32_t no_isotope = 0;
+    const double alpha = alpha0;
+    aim_atomic_ci_config cfg = {
+        .atomic_number = 1, .n_electrons = 1, .n_shells = 1, .n_primitives = 1,
+        .shell_l = &l, .shell_nprim = &np, .prim_exponents = &alpha, .prim_coeffs = &coeff,
+        .nuclear_mass_me = 1836.0
+    };
+    aim_atomic_ci_result explicit_mass = {0};
+    REQUIRE(aim_run_atomic_ci(ctx, &cfg, &explicit_mass) == AIM_OK);
+    REQUIRE(explicit_mass.mass_number == no_isotope &&
+            !strcmp(explicit_mass.nuclear_mass_source, "explicit_input"));
+    REQUIRE(explicit_mass.nuclear_mass_uncertainty_me == 0.0 && isnan(explicit_mass.atomic_mass_u));
+    aim_atomic_ci_result_free(&explicit_mass);
+    cfg.atomic_number = 1;
+    cfg.n_electrons = 1;
+    cfg.mass_number = 999;
+    cfg.nuclear_mass_me = 0.0;
+    REQUIRE(aim_run_atomic_ci(ctx, &cfg, &explicit_mass) == AIM_ERR_UNSUPPORTED && !explicit_mass.data);
+    cfg.atomic_number = 6;
+    cfg.n_electrons = 1;
+    cfg.mass_number = 12;
+    REQUIRE(aim_run_atomic_ci(ctx, &cfg, &explicit_mass) == AIM_OK);
+    REQUIRE(!strcmp(explicit_mass.nuclear_mass_source,
+                    aim_nuclear_mass_source_name(AIM_NUCLEAR_MASS_SOURCE_AME2020_CONVERTED)));
+    REQUIRE(explicit_mass.atomic_mass_u == 12.0 && explicit_mass.atomic_mass_uncertainty_u == 0.0);
+    REQUIRE(explicit_mass.electron_binding_ha > 0.0 &&
+            explicit_mass.electron_binding_model_rms_ha > 0.0 &&
+            (explicit_mass.nuclear_mass_flags & AIM_NUCLEAR_MASS_FLAG_ELECTRON_BINDING_APPROX) != 0u);
+    aim_atomic_ci_result_free(&explicit_mass);
+    return 0;
+}
+
+static int helium_recoil_mixing(aim_ctx *ctx)
+{
+    const int32_t isotope[2] = {3, 4}, l[2] = {0, 1}, np[2] = {1, 1};
+    const double alpha = 0.8, coeff[2] = {1.0, 1.0}, pi = acos(-1.0);
+    const double z = 2.0, js = 2.0*sqrt(alpha/pi);
+    for (int k = 0; k < 2; ++k) {
+        aim_nuclear_mass_info mass;
+        REQUIRE(aim_nuclear_mass_lookup(2, isotope[k], &mass) == AIM_OK);
+        aim_atomic_ci_config cfg = {
+            .atomic_number = 2, .n_electrons = 2, .mass_number = isotope[k],
+            .n_shells = 2, .n_primitives = 2, .shell_l = l, .shell_nprim = np,
+            .prim_exponents = (const double[2]){alpha, alpha}, .prim_coeffs = coeff
+        };
+        aim_atomic_ci_result result = {0};
+        REQUIRE(aim_run_atomic_ci(ctx, &cfg, &result) == AIM_OK);
+        REQUIRE(!check_resolution(&result, 28));
+        REQUIRE(result.state[0].l == 0 && result.state[0].two_s == 0);
+        const double hs = 1.5*alpha - 2.0*z*sqrt(2.0*alpha/pi);
+        const double hp = 2.5*alpha - (4.0/3.0)*z*sqrt(2.0*alpha/pi);
+        const double es = 2.0*hs + js + 3.0*alpha/mass.nuclear_mass_me;
+        const double ep = 2.0*hp + 55.0*js/60.0 + 5.0*alpha/mass.nuclear_mass_me;
+        const double v_coul = sqrt(alpha/pi)/sqrt(3.0);
+        const double v_mass = -sqrt(3.0)*alpha/mass.nuclear_mass_me;
+        const double v = v_coul + v_mass;
+        const double gap = hypot(es - ep, 2.0*v);
+        const double expected = 0.5*(es + ep - gap);
+        const double weight_s = 0.5*(1.0 + (ep - es)/gap);
+        const double expected_kinetic = weight_s*(3.0*alpha/mass.nuclear_mass_me) +
+                                        (1.0-weight_s)*(5.0*alpha/mass.nuclear_mass_me);
+        const double expected_pair = (-2.0*v/gap)*v_mass;
+        REQUIRE(fabs(result.state[0].energy_hartree - expected) < 3e-11);
+        REQUIRE(fabs(result.state[0].recoil_kinetic_hartree - expected_kinetic) < 3e-11);
+        REQUIRE(fabs(result.state[0].recoil_mass_polarization_hartree - expected_pair) < 3e-11);
+        REQUIRE(fabs(result.state[0].energy_hartree -
+                     (2.0*hs + js + result.state[0].recoil_kinetic_hartree +
+                      result.state[0].recoil_mass_polarization_hartree)) > 1e-5);
+        aim_atomic_ci_result_free(&result);
+    }
     return 0;
 }
 
@@ -351,11 +502,13 @@ int main(void)
     REQUIRE(ctx);
     REQUIRE(!analytic_pair(ctx));
     REQUIRE(!dipoles(ctx));
+    REQUIRE(!hydrogen_isotope_scaling(ctx));
+    REQUIRE(!helium_recoil_mixing(ctx));
     REQUIRE(!named_basis(ctx, 2, "cc-pvdz", 45, 25));
     REQUIRE(!named_basis(ctx, 6, "sto-3g", 210, 100));
     REQUIRE(!oxygen_ladder(ctx));
     REQUIRE(!refusals(ctx));
     aim_ctx_destroy(ctx);
-    puts("Native atomic LS FCI, shell-preserving GAS-CI and ordered E1 transition densities passed.");
+    puts("Native atomic LS FCI, isotope recoil, analytic operator tensors and ordered transition densities passed.");
     return 0;
 }

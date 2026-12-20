@@ -2202,6 +2202,12 @@ aim_add_c_test_pair(c_atomic_ci atomic_ci)
 add_test(NAME c_atomic_ci_cli COMMAND aim_cli fci atom --Z 2 --electrons 2 --basis cc-pvdz)
 set_tests_properties(c_atomic_ci_cli PROPERTIES PASS_REGULAR_EXPRESSION
   "parent=45 retained=45 states=45 multiplets=[0-9]+ complete_roots=1")
+add_test(NAME c_atomic_ci_cli_isotope COMMAND aim_cli fci atom --Z 1 --electrons 1 --basis sto-3g --isotope 2)
+set_tests_properties(c_atomic_ci_cli_isotope PROPERTIES PASS_REGULAR_EXPRESSION
+  "isotope_A=2 nuclear_mass_me=3670")
+add_test(NAME c_atomic_ci_cli_explicit_mass COMMAND aim_cli fci atom --Z 1 --electrons 1 --basis sto-3g --nuclear-mass-me 1836.152673426)
+set_tests_properties(c_atomic_ci_cli_explicit_mass PROPERTIES PASS_REGULAR_EXPRESSION
+  "mass_source=\"explicit_input\"")
 add_test(NAME c_atomic_ci_cli_gas COMMAND aim_cli fci atom --Z 6 --electrons 6 --basis sto-3g --gas 2:4:4,3:6:6)
 set_tests_properties(c_atomic_ci_cli_gas PROPERTIES PASS_REGULAR_EXPRESSION
   "parent=210 retained=15 states=15 multiplets=3 complete_roots=1")

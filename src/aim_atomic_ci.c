@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "aim_internal.h"
+#include "aim/observables.h"
 
 enum { AIM_ACI_N = AIM_ATOMIC_CI_MAX_SPATIAL, AIM_ACI_NS = 2 * AIM_ACI_N };
 #define AIM_ACI_BIT(p) (UINT64_C(1) << (p))
@@ -19,6 +20,7 @@ typedef struct aim_aci_root {
     const aim_atomic_block *block;
     int32_t root;
     double energy;
+    double recoil_kinetic, recoil_mass_polarization;
 } aim_aci_root;
 
 struct aim_atomic_ci_data {
@@ -30,7 +32,8 @@ struct aim_atomic_ci_data {
     aim_atomic_resolution resolution;
     aim_aci_root *root;
     aim_atomic_spectrum_state *state;
-    double *map, *dipole;
+    double *map, *dipole, *magnetic, *position2;
+    double *recoil_kinetic_ham, *recoil_mass_polarization_ham;
 };
 
 void aim_atomic_ci_result_free(aim_atomic_ci_result *result)
@@ -44,6 +47,10 @@ void aim_atomic_ci_result_free(aim_atomic_ci_result *result)
         free(d->state);
         free(d->map);
         free(d->dipole);
+        free(d->magnetic);
+        free(d->position2);
+        free(d->recoil_kinetic_ham);
+        free(d->recoil_mass_polarization_ham);
         free(d);
     }
     memset(result, 0, sizeof(*result));
@@ -219,28 +226,121 @@ static int32_t aim_aci_transform(int n, int rank, const double *c, double *x, do
     return aim_all_finite(x, 2u * (size_t)count) ? AIM_OK : AIM_ERR_RANGE;
 }
 
-/* Promote spatial columns and electric length moments to interleaved
- * spin orbitals. For an electron D_0=-z, D_+1=(x+i y)/sqrt(2),
- * D_-1=-(x-i y)/sqrt(2). The atomic nucleus lies at the origin. */
-static int32_t aim_aci_operators(aim_atomic_ci_result *result, const double *c, const double *mom)
+/* Add the mass-polarization tensor in the same chemist ordering as the Coulomb ERIs:
+ * g[p,q,r,s] = -sum_k <p|d_k|q><r|d_k|s>/M, where the momentum operator is
+ * -i d_k and the two factors act on different electrons. The spin deltas and
+ * the 1/2 antisymmetrized determinant contraction are supplied by aim_aci_slater. */
+static int32_t aim_aci_mass_polarization(int n, double mass_me, const double *momentum, double *g)
+{
+    if (n < 1 || !(mass_me > 0.0) || !isfinite(mass_me) || !momentum || !g) return AIM_ERR_ARG;
+    const int n2 = n * n;
+    const size_t n4 = (size_t)n2 * (size_t)n2;
+    const double inv_mass = 1.0 / mass_me;
+    if (!isfinite(inv_mass)) return AIM_ERR_RANGE;
+    for (int p = 0; p < n; ++p)
+        for (int q = 0; q < n; ++q)
+            for (int r = 0; r < n; ++r)
+                for (int s = 0; s < n; ++s) {
+                    const size_t pq = (size_t)p * (size_t)n + (size_t)q;
+                    const size_t rs = (size_t)r * (size_t)n + (size_t)s;
+                    const size_t k4 = pq * n2 + rs;
+                    double real = 0.0, imag = 0.0;
+                    for (int axis = 0; axis < 3; ++axis) {
+                        const size_t base = (size_t)2 * (size_t)axis * (size_t)n2;
+                        const double ar = momentum[base + pq], ai = momentum[base + (size_t)n2 + pq];
+                        const double br = momentum[base + rs], bi = momentum[base + (size_t)n2 + rs];
+                        real -= inv_mass * (ar * br - ai * bi);
+                        imag -= inv_mass * (ar * bi + ai * br);
+                    }
+                    g[k4] += real;
+                    g[n4 + k4] += imag;
+                }
+    return aim_all_finite(g, 2u * n4) ? AIM_OK : AIM_ERR_RANGE;
+}
+
+/* Native real one-body moments are packed component-first. Expand them to
+ * complex storage, then transform each component into the orthonormal MO basis. */
+static int32_t aim_aci_transform_real_blocks(int n, int nblock, const double *c,
+                                              double *blocks, double *scratch)
+{
+    const int n2 = n*n;
+    for (int a = nblock - 1; a > 0; --a) {
+        memcpy(blocks + (size_t)2 * (size_t)a * (size_t)n2,
+               blocks + (size_t)a * (size_t)n2, (size_t)n2 * sizeof(double));
+        memset(blocks + (size_t)a * (size_t)n2, 0, (size_t)n2 * sizeof(double));
+    }
+    memset(blocks + (size_t)n2, 0, (size_t)n2 * sizeof(double));
+    for (int a = 0; a < nblock; ++a) {
+        const int32_t rc = aim_aci_transform(n, 2, c,
+                                              blocks + (size_t)2 * (size_t)a * (size_t)n2,
+                                              scratch);
+        if (rc != AIM_OK) return rc;
+    }
+    return AIM_OK;
+}
+
+/* Publish one-body electronic moments in interleaved spin orbitals. The E1
+ * convention is the Condon-Shortley spherical vector convention and origin at
+ * the point nucleus. Rank 2 is [r tensor r]^2_q in the same convention. */
+static int32_t aim_aci_operators(aim_atomic_ci_result *result, const double *c,
+                                  const double *dip, const double *ang,
+                                  const double *quad)
 {
     aim_atomic_ci_data *d = result->data;
     const int n = d->n, n2 = n*n, ns = 2*n, ns2 = ns*ns;
     d->map = (double *)calloc(2u * (size_t)ns2, sizeof(double));
     d->dipole = (double *)calloc(6u * (size_t)ns2, sizeof(double));
-    if (!d->map || !d->dipole) return AIM_ERR_NOMEM;
+    d->position2 = (double *)calloc(12u * (size_t)ns2, sizeof(double));
+    if (result->nuclear_mass_me == 0.0) d->magnetic = (double *)calloc(6u * (size_t)ns2, sizeof(double));
+    if (!d->map || !d->dipole || !d->position2 ||
+        (result->nuclear_mass_me == 0.0 && !d->magnetic)) return AIM_ERR_NOMEM;
+    result->m1_status = result->nuclear_mass_me == 0.0 ?
+                        "clamped_electronic_relative" : "finite_mass_magnetic_operator_unsupported";
     for (int j = 0; j < 3; ++j) {
         const double *v = d->dipole + 2*j*ns2;
         result->e1[j] = (aim_atomic_operator_component){
-            .operator_id = "electric_dipole_length", .kind = AIM_ATOMIC_OPERATOR_ELECTRIC,
-            .rank = 1, .q = j-1, .parity = -1, .units = "e_bohr", .basis_id = AIM_ACI_BASIS,
+            .operator_id = "electronic_dipole_length_electron_nucleus_relative",
+            .kind = AIM_ATOMIC_OPERATOR_ELECTRIC,
+            .rank = 1, .q = j-1, .parity = -1, .units = "e_bohr",
+            .normalization = "Condon_Shortley_spherical_vector",
+            .coordinate_frame = "electron_nucleus_relative_origin_at_point_nucleus",
+            .basis_id = AIM_ACI_BASIS,
+            .n_basis = (uint64_t)ns, .real_matrix = v, .imag_matrix = v + ns2
+        };
+        if (d->magnetic) {
+            const double *m = d->magnetic + 2*j*ns2;
+            result->m1[j] = (aim_atomic_operator_component){
+                .operator_id = "electronic_magnetic_dipole_minus_L_gS",
+                .kind = AIM_ATOMIC_OPERATOR_MAGNETIC,
+                .rank = 1, .q = j-1, .parity = 1, .units = "mu_B",
+                .normalization = "Condon_Shortley_spherical_vector",
+                .coordinate_frame = "electron_nucleus_relative_origin_at_point_nucleus",
+                .basis_id = AIM_ACI_BASIS,
+                .n_basis = (uint64_t)ns, .real_matrix = m, .imag_matrix = m + ns2
+            };
+        }
+    }
+    for (int j = 0; j < 6; ++j) {
+        const int rank = j == 0 ? 0 : 2;
+        const int q = j == 0 ? 0 : j - 3;
+        const double *v = d->position2 + 2*j*ns2;
+        result->r2[j] = (aim_atomic_operator_component){
+            .operator_id = rank == 0 ? "position_r2_scalar" : "position_r2_quadrupole",
+            .kind = AIM_ATOMIC_OPERATOR_POSITION,
+            .rank = rank, .q = q, .parity = 1, .units = "bohr2",
+            .normalization = rank == 0 ? "scalar_r_squared" : "Condon_Shortley_r_tensor_r_rank2",
+            .coordinate_frame = "electron_nucleus_relative_origin_at_point_nucleus",
+            .basis_id = AIM_ACI_BASIS,
             .n_basis = (uint64_t)ns, .real_matrix = v, .imag_matrix = v + ns2
         };
     }
     for (int p = 0; p < n; ++p)
         for (int q = 0; q < n; ++q) {
             const int i = p*n + q;
-            const double *x = mom + i, *y = x + 2*n2, *z = y + 2*n2;
+            const double *x = dip + i, *y = x + 2*n2, *z = y + 2*n2;
+            const double *xx = quad + i, *xy = xx + 2*n2, *xz = xy + 2*n2;
+            const double *yy = xz + 2*n2, *yz = yy + 2*n2, *zz = yz + 2*n2;
+            const double sq2 = sqrt(2.0), sq6 = sqrt(6.0);
             for (int spin = 0; spin < 2; ++spin) {
                 const int a = (2*p+spin)*ns + 2*q + spin;
                 d->map[a] = c[i];
@@ -252,9 +352,57 @@ static int32_t aim_aci_operators(aim_atomic_ci_result *result, const double *c, 
                 op[3*ns2] = -z[n2];
                 op[4*ns2] = (x[0] - y[n2]) / sqrt(2.0);
                 op[5*ns2] = (x[n2] + y[0]) / sqrt(2.0);
+
+                double *r2 = d->position2 + a;
+                r2[0] = xx[0] + yy[0] + zz[0];
+                r2[ns2] = xx[n2] + yy[n2] + zz[n2];
+                r2[2*ns2] = 0.5 * (xx[0] - yy[0]);
+                r2[3*ns2] = -xy[n2];
+                r2[4*ns2] = xz[0];
+                r2[5*ns2] = -yz[n2];
+                r2[6*ns2] = (2.0*zz[0] - xx[0] - yy[0]) / sq6;
+                r2[7*ns2] = (2.0*zz[n2] - xx[n2] - yy[n2]) / sq6;
+                r2[8*ns2] = -xz[0];
+                r2[9*ns2] = -yz[0];
+                r2[10*ns2] = 0.5 * (xx[0] - yy[0]);
+                r2[11*ns2] = xy[n2];
+
+                if (d->magnetic) {
+                    /* aim_md_int1e_momentum returns <p|r x grad|q>; L=-i r x grad. */
+                    const double *lx = ang + i, *ly = lx + 2*n2, *lz = ly + 2*n2;
+                    const double lxr = lx[n2], lxi = -lx[0];
+                    const double lyr = ly[n2], lyi = -ly[0];
+                    const double lzr = lz[n2], lzi = -lz[0];
+                    const size_t k = (size_t)a;
+                    const double inv = 1.0 / sq2;
+                    d->magnetic[k] -= (lxr + lyi) * inv;
+                    d->magnetic[(size_t)ns2 + k] -= (lxi - lyr) * inv;
+                    d->magnetic[(size_t)4 * (size_t)ns2 + k] += (lxr - lyi) * inv;
+                    d->magnetic[(size_t)5 * (size_t)ns2 + k] += (lxi + lyr) * inv;
+                    d->magnetic[(size_t)2 * (size_t)ns2 + k] -= lzr;
+                    d->magnetic[(size_t)3 * (size_t)ns2 + k] -= lzi;
+                    if (p == q) {
+                        const double spin_z = spin == 0 ? 0.5 : -0.5;
+                        d->magnetic[(size_t)2 * (size_t)ns2 + k] -= AIM_G_ELECTRON * spin_z;
+                    }
+                }
+            }
+            if (d->magnetic && p == q) {
+                for (int bra_spin = 0; bra_spin < 2; ++bra_spin)
+                    for (int ket_spin = 0; ket_spin < 2; ++ket_spin) {
+                        if (bra_spin == ket_spin) continue;
+                        const int a = (2*p+bra_spin)*ns + 2*q + ket_spin;
+                        const double sy_im = bra_spin == 0 ? -0.5 : 0.5;
+                        const double sx_re = 0.5;
+                        d->magnetic[a] -= AIM_G_ELECTRON * (sx_re + sy_im) / sqrt(2.0);
+                        d->magnetic[4*ns2 + a] += AIM_G_ELECTRON * (sx_re - sy_im) / sqrt(2.0);
+                    }
             }
         }
-    return aim_all_finite(d->dipole, 6u * (size_t)ns2) ? AIM_OK : AIM_ERR_RANGE;
+    if (d->magnetic && !aim_all_finite(d->magnetic, 6u * (size_t)ns2)) return AIM_ERR_RANGE;
+    if (!aim_all_finite(d->dipole, 6u * (size_t)ns2) ||
+        !aim_all_finite(d->position2, 12u * (size_t)ns2)) return AIM_ERR_RANGE;
+    return AIM_OK;
 }
 
 /* The toggled orbital is occupied before annihilation and empty before
@@ -290,14 +438,17 @@ static void aim_aci_slater(const aim_atomic_ci_data *d, const double *h, const d
             if (!(ket & AIM_ACI_BIT(q))) continue;
             const int sq = aim_aci_sign(ket, q);
             const uint64_t a = ket ^ AIM_ACI_BIT(q);
-            for (int p = q % 2; p < ns; p += 2) {
-                if (a & AIM_ACI_BIT(p)) continue;
-                const int i = aim_aci_index(d, a | AIM_ACI_BIT(p));
-                if (i < 0) continue;
-                const int sign = sq * aim_aci_sign(a, p), k = (p/2)*n + q/2;
-                hr[i*nd+j] += sign * h[k];
-                hi[i*nd+j] += sign * h[n2+k];
+            if (h) {
+                for (int p = q % 2; p < ns; p += 2) {
+                    if (a & AIM_ACI_BIT(p)) continue;
+                    const int i = aim_aci_index(d, a | AIM_ACI_BIT(p));
+                    if (i < 0) continue;
+                    const int sign = sq * aim_aci_sign(a, p), k = (p/2)*n + q/2;
+                    hr[i*nd+j] += sign * h[k];
+                    hi[i*nd+j] += sign * h[n2+k];
+                }
             }
+            if (!g) continue;
             for (int s = 0; s < ns; ++s) {
                 if (!(a & AIM_ACI_BIT(s))) continue;
                 const int ss = sq * aim_aci_sign(a, s);
@@ -326,18 +477,23 @@ static int32_t aim_aci_solve(aim_ctx *ctx, const aim_wfn *w, aim_atomic_ci_resul
 {
     aim_atomic_ci_data *d = result->data;
     const int n = d->n, n2 = n*n, n4 = n2*n2, nd = d->nd;
+    const double mass_me = result->nuclear_mass_me;
     aim_atomic_orbital orb[AIM_ACI_NS];
     aim_atomic_space *space = NULL;
     aim_ints *ints = aim_ints_create(w);
-    double *work = (double *)calloc(16u * (size_t)n2, sizeof(double));
-    double *eri = NULL, *ham = NULL;
+    double *work = (double *)calloc(18u * (size_t)n2, sizeof(double));
+    double *operator_moments = (double *)calloc(18u * (size_t)n2, sizeof(double));
+    double *eri = NULL, *mass_eri = NULL, *ham = NULL;
     int32_t rc = AIM_ERR_NOMEM;
-    if (!ints || !work) goto done;
+    if (!ints || !work || !operator_moments) goto done;
     double *s = work, *h = s + 2*n2, *v = h + 2*n2, *xyz = v + n2;
-    double *c = xyz + 6*n2, *scratch = c + 3*n2;
+    double *c = xyz + 6*n2, *scratch = c + 3*n2, *h_recoil = scratch + 2*n2;
     rc = aim_ints_int1e(ints, s, h, v);
     if (rc != AIM_OK) goto done;
-    for (int i = 0; i < n2; ++i) h[i] += v[i];
+    for (int i = 0; i < n2; ++i) {
+        if (mass_me > 0.0) h_recoil[i] = h[i] / mass_me;
+        h[i] += v[i] + h_recoil[i];
+    }
     rc = aim_aci_columns(w, s, orb, c, c + n2, &result->overlap_min_ratio);
     if (rc != AIM_OK) goto done;
     for (int i = 0; i < n2; ++i) c[2*n2+i] = -c[n2+i];
@@ -350,32 +506,67 @@ static int32_t aim_aci_solve(aim_ctx *ctx, const aim_wfn *w, aim_atomic_ci_resul
     if (result->overlap_defect > 1e-10) { rc = AIM_ERR_PRECISION; goto done; }
     rc = aim_atomic_space_create(2*n, orb, nd, d->mask, &space);
     if (rc == AIM_OK) rc = aim_aci_transform(n, 2, c, h, scratch);
-    if (rc == AIM_OK) rc = aim_md_int1e_multipole(w, NULL, 1, xyz, NULL);
+    if (rc == AIM_OK && mass_me > 0.0) rc = aim_aci_transform(n, 2, c, h_recoil, scratch);
+    if (rc == AIM_OK && mass_me > 0.0) rc = aim_md_int1e_momentum(w, NULL, xyz, NULL);
     if (rc != AIM_OK) goto done;
-    /* Native moments arrive as three real matrices, packed consecutively. */
-    for (int a = 2; a > 0; --a) {
-        memcpy(xyz + 2*a*n2, xyz + a*n2, (size_t)n2 * sizeof(double));
-        memset(xyz + a*n2, 0, (size_t)n2 * sizeof(double));
+    if (mass_me > 0.0) {
+        /* Momentum derivatives arrive as three real matrices, packed consecutively. */
+        for (int a = 2; a > 0; --a) {
+            memcpy(xyz + 2*a*n2, xyz + a*n2, (size_t)n2 * sizeof(double));
+            memset(xyz + a*n2, 0, (size_t)n2 * sizeof(double));
+        }
+        for (int a = 0; a < 3 && rc == AIM_OK; ++a)
+            rc = aim_aci_transform(n, 2, c, xyz + 2*a*n2, scratch);
     }
-    for (int a = 0; a < 3 && rc == AIM_OK; ++a)
-        rc = aim_aci_transform(n, 2, c, xyz + 2*a*n2, scratch);
-    if (rc == AIM_OK) rc = aim_aci_operators(result, c, xyz);
     if (rc != AIM_OK) goto done;
     ham = (double *)calloc(2u * (size_t)nd * (size_t)nd, sizeof(double));
     if (d->ne > 1) eri = (double *)calloc(4u * (size_t)n4, sizeof(double));
+    if (mass_me > 0.0 && d->ne > 1) mass_eri = (double *)calloc(2u * (size_t)n4, sizeof(double));
     if (!ham || (d->ne > 1 && !eri)) { rc = AIM_ERR_NOMEM; goto done; }
+    if (mass_me > 0.0 && d->ne > 1 && !mass_eri) { rc = AIM_ERR_NOMEM; goto done; }
     if (d->ne > 1) {
         rc = aim_ints_eri_dense(ctx, ints, 0.0, eri, NULL);
         if (rc == AIM_OK) rc = aim_aci_transform(n, 4, c, eri, eri + 2*n4);
         if (rc != AIM_OK) goto done;
     }
+    if (mass_me > 0.0) {
+        d->recoil_kinetic_ham = (double *)calloc(2u * (size_t)nd * (size_t)nd, sizeof(double));
+        if (!d->recoil_kinetic_ham) { rc = AIM_ERR_NOMEM; goto done; }
+        aim_aci_slater(d, h_recoil, NULL, d->recoil_kinetic_ham, d->recoil_kinetic_ham + (size_t)nd * (size_t)nd);
+        if (d->ne > 1) {
+            rc = aim_aci_mass_polarization(n, mass_me, xyz, mass_eri);
+            if (rc != AIM_OK) goto done;
+            for (size_t i = 0; i < 2u * (size_t)n4; ++i) eri[i] += mass_eri[i];
+            d->recoil_mass_polarization_ham = (double *)calloc(2u * (size_t)nd * (size_t)nd, sizeof(double));
+            if (!d->recoil_mass_polarization_ham) { rc = AIM_ERR_NOMEM; goto done; }
+            aim_aci_slater(d, NULL, mass_eri, d->recoil_mass_polarization_ham,
+                           d->recoil_mass_polarization_ham + (size_t)nd * (size_t)nd);
+        }
+    }
     aim_aci_slater(d, h, eri, ham, ham + nd*nd);
+    rc = aim_md_int1e_multipole(w, NULL, 2, operator_moments,
+                                 operator_moments + 6*n2);
+    if (rc != AIM_OK) goto done;
+    rc = aim_aci_transform_real_blocks(n, 3, c, operator_moments, scratch);
+    if (rc == AIM_OK) rc = aim_aci_transform_real_blocks(n, 6, c, operator_moments + 6*n2, scratch);
+    const double *angular_momentum = NULL;
+    if (rc == AIM_OK && mass_me == 0.0) {
+        rc = aim_md_int1e_momentum(w, NULL, NULL, xyz);
+        if (rc == AIM_OK) rc = aim_aci_transform_real_blocks(n, 3, c, xyz, scratch);
+        angular_momentum = xyz;
+    }
+    if (rc == AIM_OK)
+        rc = aim_aci_operators(result, c, operator_moments, angular_momentum,
+                               operator_moments + 6*n2);
+    if (rc != AIM_OK) goto done;
     rc = aim_atomic_resolution_build(space, ham, ham + nd*nd, 1e-9, 1e-10, &d->resolution);
 done:
     aim_atomic_space_destroy(space);
     aim_ints_destroy(ints);
     free(work);
+    free(operator_moments);
     free(eri);
+    free(mass_eri);
     free(ham);
     return rc;
 }
@@ -389,6 +580,26 @@ static int aim_aci_root_cmp(const void *aa, const void *bb)
     if (x.two_s != y.two_s) return x.two_s - y.two_s;
     if (x.parity != y.parity) return y.parity - x.parity;
     return a->root - b->root;
+}
+
+static double aim_aci_root_expectation(const aim_atomic_block *block, int root, int n_det, const double *h)
+{
+    if (!h) return 0.0;
+    const int n_member = block->sector.n_member;
+    const size_t off = (size_t)root * (size_t)n_det * (size_t)n_member;
+    const size_t nn = (size_t)n_det * (size_t)n_det;
+    double value = 0.0;
+    for (int i = 0; i < n_det; ++i) {
+        const double xir = block->ci_re[off + (size_t)i * (size_t)n_member];
+        const double xii = block->ci_im[off + (size_t)i * (size_t)n_member];
+        for (int j = 0; j < n_det; ++j) {
+            const double xjr = block->ci_re[off + (size_t)j * (size_t)n_member];
+            const double xji = block->ci_im[off + (size_t)j * (size_t)n_member];
+            const size_t ij = (size_t)i * (size_t)n_det + (size_t)j;
+            value += h[ij] * (xir * xjr + xii * xji) + h[nn + ij] * (xii * xjr - xir * xji);
+        }
+    }
+    return value;
 }
 
 static int32_t aim_aci_states(aim_atomic_ci_result *result)
@@ -406,7 +617,10 @@ static int32_t aim_aci_states(aim_atomic_ci_result *result)
             b->sector.n_member != (2*t.l+1)*(t.two_s+1)) return AIM_ERR_CONVERGE;
         for (int k = 0; k < b->sector.n_copy; ++k) {
             if (nr >= d->nd || !isfinite(b->energy[k])) return AIM_ERR_CONVERGE;
-            d->root[nr++] = (aim_aci_root){b, k, b->energy[k]};
+            const double recoil_kinetic = aim_aci_root_expectation(b, k, d->nd, d->recoil_kinetic_ham);
+            const double recoil_pair = aim_aci_root_expectation(b, k, d->nd, d->recoil_mass_polarization_ham);
+            if (!isfinite(recoil_kinetic) || !isfinite(recoil_pair)) return AIM_ERR_PRECISION;
+            d->root[nr++] = (aim_aci_root){b, k, b->energy[k], recoil_kinetic, recoil_pair};
         }
     }
     qsort(d->root, (size_t)nr, sizeof(*d->root), aim_aci_root_cmp);
@@ -415,8 +629,13 @@ static int32_t aim_aci_states(aim_atomic_ci_result *result)
         const aim_atomic_term t = r->block->sector.term;
         for (int m = 0; m < r->block->sector.n_member; ++m) {
             if (count >= d->nd) return AIM_ERR_CONVERGE;
-            d->state[count] = (aim_atomic_spectrum_state){count, a, m, t.l, t.two_s, t.two_j,
-                                                   t.parity, 1, 1, r->energy};
+            d->state[count] = (aim_atomic_spectrum_state){
+                .state_id = count, .multiplet_id = a, .member_index = m, .l = t.l,
+                .two_s = t.two_s, .two_j = t.two_j, .parity = t.parity,
+                .solved = 1, .converged = 1, .energy_hartree = r->energy,
+                .recoil_kinetic_hartree = r->recoil_kinetic,
+                .recoil_mass_polarization_hartree = r->recoil_mass_polarization
+            };
             ++count;
         }
     }
@@ -429,11 +648,69 @@ static int32_t aim_aci_states(aim_atomic_ci_result *result)
     result->n_spin_orbitals = 2*d->n;
     result->n_electrons = d->ne;
     result->basis_id = AIM_ACI_BASIS;
-    result->hamiltonian = "nonrelativistic_coulomb_point_clamped";
+    result->hamiltonian = (result->nuclear_mass_me > 0.0) ?
+                          "nonrelativistic_point_finite_mass_com_separated" :
+                          "nonrelativistic_coulomb_point_clamped";
     result->scalar_defect = res->scalar_defect;
     result->reconstruction_defect = res->reconstruction_defect;
     result->identity_defect = res->identity_defect;
     return AIM_OK;
+}
+
+static int32_t aim_aci_mass_resolve(const aim_atomic_ci_config *cfg, aim_atomic_ci_result *result)
+{
+    if (!cfg || !result || cfg->atomic_number < 1 || cfg->mass_number < 0 ||
+        !isfinite(cfg->nuclear_mass_me) || cfg->nuclear_mass_me < 0.0 ||
+        (cfg->mass_number > 0 && cfg->mass_number < cfg->atomic_number)) return AIM_ERR_ARG;
+    result->mass_number = cfg->mass_number;
+    result->atomic_mass_u = NAN;
+    result->atomic_mass_uncertainty_u = NAN;
+    result->electron_binding_ha = NAN;
+    result->electron_binding_model_rms_ha = NAN;
+    if (cfg->nuclear_mass_me > 0.0) {
+        if (!isfinite(1.0 / cfg->nuclear_mass_me)) return AIM_ERR_RANGE;
+        result->nuclear_mass_me = cfg->nuclear_mass_me;
+        result->nuclear_mass_uncertainty_me = 0.0;
+        result->nuclear_mass_systematic_rms_me = 0.0;
+        result->nuclear_mass_source = "explicit_input";
+        result->nuclear_mass_flags = 0;
+        return AIM_OK;
+    }
+    if (cfg->mass_number == 0) {
+        result->nuclear_mass_me = 0.0;
+        result->nuclear_mass_uncertainty_me = 0.0;
+        result->nuclear_mass_systematic_rms_me = 0.0;
+        result->nuclear_mass_source = "clamped_point_nucleus";
+        result->nuclear_mass_flags = 0;
+        return AIM_OK;
+    }
+    aim_nuclear_mass_info info;
+    memset(&info, 0, sizeof(info));
+    const int32_t rc = aim_nuclear_mass_lookup(cfg->atomic_number, cfg->mass_number, &info);
+    if (rc != AIM_OK) return rc;
+    const char *mass_source = aim_nuclear_mass_source_name(info.source);
+    if (info.atomic_number != cfg->atomic_number || info.mass_number != cfg->mass_number ||
+        !(info.nuclear_mass_me > 0.0) || !isfinite(info.nuclear_mass_me) ||
+        !isfinite(info.nuclear_mass_uncertainty_me) || info.nuclear_mass_uncertainty_me < 0.0 ||
+        !(info.atomic_mass_u > 0.0) || !isfinite(info.atomic_mass_u) ||
+        !isfinite(info.atomic_mass_uncertainty_u) || info.atomic_mass_uncertainty_u < 0.0 ||
+        !isfinite(info.electron_binding_ha) || info.electron_binding_ha < 0.0 ||
+        (!isnan(info.electron_binding_model_rms_ha) &&
+         (!isfinite(info.electron_binding_model_rms_ha) || info.electron_binding_model_rms_ha < 0.0)) ||
+        (!isnan(info.nuclear_mass_systematic_rms_me) &&
+         (!isfinite(info.nuclear_mass_systematic_rms_me) || info.nuclear_mass_systematic_rms_me < 0.0)) ||
+        !mass_source || strcmp(mass_source, "unknown nuclear-mass source") == 0)
+        return AIM_ERR_PRECISION;
+    result->nuclear_mass_me = info.nuclear_mass_me;
+    result->nuclear_mass_uncertainty_me = info.nuclear_mass_uncertainty_me;
+    result->nuclear_mass_systematic_rms_me = info.nuclear_mass_systematic_rms_me;
+    result->atomic_mass_u = info.atomic_mass_u;
+    result->atomic_mass_uncertainty_u = info.atomic_mass_uncertainty_u;
+    result->electron_binding_ha = info.electron_binding_ha;
+    result->electron_binding_model_rms_ha = info.electron_binding_model_rms_ha;
+    result->nuclear_mass_source = mass_source;
+    result->nuclear_mass_flags = info.flags;
+    return result->nuclear_mass_source ? AIM_OK : AIM_ERR_PRECISION;
 }
 
 int32_t aim_run_atomic_ci(aim_ctx *ctx, const aim_atomic_ci_config *cfg, aim_atomic_ci_result *out)
@@ -441,9 +718,10 @@ int32_t aim_run_atomic_ci(aim_ctx *ctx, const aim_atomic_ci_config *cfg, aim_ato
     if (!ctx || !cfg || !out || out->data) return AIM_ERR_ARG;
     aim_atomic_ci_result result = {0};
     result.atomic_number = cfg->atomic_number;
+    int32_t rc = aim_aci_mass_resolve(cfg, &result);
     result.data = (aim_atomic_ci_data *)calloc(1, sizeof(*result.data));
     if (!result.data) return AIM_ERR_NOMEM;
-    int32_t rc = aim_aci_basis(cfg, &result.data->basis);
+    if (rc == AIM_OK) rc = aim_aci_basis(cfg, &result.data->basis);
     const aim_wfn *w = result.data->basis;
     if (rc == AIM_OK && (w->nao > AIM_ACI_N || w->n_basis_shells < 1 ||
                          w->n_basis_shells > w->nao || !w->basis_shell_l)) rc = AIM_ERR_RANGE;

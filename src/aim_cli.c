@@ -447,8 +447,8 @@ static void print_usage(FILE *fp)
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
             AIM_CLI_NAME, AIM_CLI_NAME);
-    fprintf(fp, "  %s fci atom --Z Z --electrons N --basis NAME [--gas norb:min:max,...]\n"
-                "     Field-free LS multiplets in full spherical shells, fixed orbitals and a point nucleus.\n",
+    fprintf(fp, "  %s fci atom --Z Z --electrons N --basis NAME [--isotope A] [--nuclear-mass-me M] [--gas norb:min:max,...]\n"
+                "     Field-free spin-free LS multiplets in full spherical shells; point nucleus, clamped by default.\n",
             AIM_CLI_NAME);
 }
 
@@ -6350,6 +6350,10 @@ static int cli_fci_atom(int argc, char **argv, cli_param_bag *bag)
             if (!cli_parse_int_range(argv[++i], 1, INT32_MAX, &cfg.atomic_number)) goto usage;
         } else if (strcmp(argv[i], "--electrons") == 0 && i+1 < argc && !cfg.n_electrons) {
             if (!cli_parse_int_range(argv[++i], 1, 2*AIM_ATOMIC_CI_MAX_SPATIAL, &cfg.n_electrons)) goto usage;
+        } else if (strcmp(argv[i], "--isotope") == 0 && i+1 < argc && !cfg.mass_number) {
+            if (!cli_parse_int_range(argv[++i], 1, INT32_MAX, &cfg.mass_number)) goto usage;
+        } else if (strcmp(argv[i], "--nuclear-mass-me") == 0 && i+1 < argc && cfg.nuclear_mass_me == 0.0) {
+            if (!cli_parse_positive_real(argv[++i], &cfg.nuclear_mass_me)) goto usage;
         } else if (strcmp(argv[i], "--basis") == 0 && i+1 < argc && !cfg.basis_name) {
             cfg.basis_name = argv[++i];
         } else if (strcmp(argv[i], "--gas") == 0 && i+1 < argc && !gas) {
@@ -6376,9 +6380,15 @@ static int cli_fci_atom(int argc, char **argv, cli_param_bag *bag)
                 (int)rc, AIM_ATOMIC_CI_MAX_SPATIAL, AIM_ATOMIC_CI_MAX_DETERMINANTS);
         return 1;
     }
-    printf("Atomic LS %s Z=%d N=%d basis=%s Hamiltonian=%s\n",
+    printf("Atomic LS %s Z=%d N=%d basis=%s Hamiltonian=%s isotope_A=%d nuclear_mass_me=%.12g\n"
+           "  mass_source=\"%s\" mass_uncertainty_me=%.6g mass_systematic_rms_me=%.6g flags=0x%08" PRIx32 "\n"
+           "  atomic_mass_u=%.12g atomic_mass_uncertainty_u=%.6g electron_binding_Ha=%.12g "
+           "electron_binding_model_rms_Ha=%.6g spin_model=spin_free\n",
            r.gas_restricted ? "GAS-CI" : "FCI", (int)r.atomic_number, (int)r.n_electrons,
-           cfg.basis_name, r.hamiltonian);
+           cfg.basis_name, r.hamiltonian, (int)r.mass_number, r.nuclear_mass_me,
+           r.nuclear_mass_source, r.nuclear_mass_uncertainty_me, r.nuclear_mass_systematic_rms_me,
+           r.nuclear_mass_flags, r.atomic_mass_u, r.atomic_mass_uncertainty_u,
+           r.electron_binding_ha, r.electron_binding_model_rms_ha);
     printf("Fixed orthonormal orbitals, gas=%s spatial=%d parent=%" PRIu64
            " retained=%d states=%d multiplets=%d complete_roots=%d\n",
            gas ? gas : "none", (int)(r.n_spin_orbitals/2), r.full_dimension, (int)r.n_det,
@@ -6389,14 +6399,16 @@ static int cli_fci_atom(int argc, char **argv, cli_param_bag *bag)
         const aim_atomic_spectrum_state *s = r.state + i;
         const int mult = s->two_s + 1;
         printf("state=%" PRId64 " multiplet=%" PRId64 " member=%d L=%d 2S=%d parity=%+d "
-               "M_L=%d 2M_S=%d E_Ha=%.16g\n", s->state_id, s->multiplet_id, (int)s->member_index,
+               "M_L=%d 2M_S=%d E_Ha=%.16g E_recoil_kinetic=%.12g E_mass_polarization=%.12g\n",
+               s->state_id, s->multiplet_id, (int)s->member_index,
                (int)s->l, (int)s->two_s, (int)s->parity, (int)(s->member_index/mult - s->l),
-               (int)(2*(s->member_index % mult) - s->two_s), s->energy_hartree);
+               (int)(2*(s->member_index % mult) - s->two_s), s->energy_hartree,
+               s->recoil_kinetic_hartree, s->recoil_mass_polarization_hartree);
     }
     aim_atomic_ci_result_free(&r);
     return 0;
 usage:
-    fprintf(stderr, "Usage: %s fci atom --Z Z --electrons N --basis NAME [--gas norb:min:max,...]\n",
+    fprintf(stderr, "Usage: %s fci atom --Z Z --electrons N --basis NAME [--isotope A] [--nuclear-mass-me M] [--gas norb:min:max,...]\n",
             AIM_CLI_NAME);
     return 2;
 }
