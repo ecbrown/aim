@@ -1292,6 +1292,146 @@ typedef struct aim_eto_j2 {
     double v[6]; /* f, f_u, f_th, f_uu, f_uth, f_thth */
 } aim_eto_j2;
 
+/* Bivariate Taylor coefficients through total degree three, in (R, E).
+ * c[i][j] is the coefficient of dR^i dE^j (derivative divided by i! j!). */
+typedef struct aim_eto_bijet3 {
+    double c[4][4];
+} aim_eto_bijet3;
+
+static aim_eto_bijet3 aim_eto_bijet3_const(double value)
+{
+    aim_eto_bijet3 r = {0};
+    r.c[0][0] = value;
+    return r;
+}
+
+static aim_eto_bijet3 aim_eto_bijet3_R(double value)
+{
+    aim_eto_bijet3 r = aim_eto_bijet3_const(value);
+    r.c[1][0] = 1.0;
+    return r;
+}
+
+static aim_eto_bijet3 aim_eto_bijet3_E(double value)
+{
+    aim_eto_bijet3 r = aim_eto_bijet3_const(value);
+    r.c[0][1] = 1.0;
+    return r;
+}
+
+static aim_eto_bijet3 aim_eto_bijet3_add(aim_eto_bijet3 a, aim_eto_bijet3 b)
+{
+    aim_eto_bijet3 r = {0};
+    for (int i = 0; i <= 3; ++i)
+        for (int j = 0; i + j <= 3; ++j)
+            r.c[i][j] = a.c[i][j] + b.c[i][j];
+    return r;
+}
+
+static aim_eto_bijet3 aim_eto_bijet3_scale(double scale, aim_eto_bijet3 a)
+{
+    aim_eto_bijet3 r = {0};
+    for (int i = 0; i <= 3; ++i)
+        for (int j = 0; i + j <= 3; ++j)
+            r.c[i][j] = scale * a.c[i][j];
+    return r;
+}
+
+static aim_eto_bijet3 aim_eto_bijet3_mul(aim_eto_bijet3 a, aim_eto_bijet3 b)
+{
+    aim_eto_bijet3 r = {0};
+    for (int i = 0; i <= 3; ++i) {
+        for (int j = 0; i + j <= 3; ++j) {
+            double sum = 0.0;
+            for (int p = 0; p <= i; ++p) {
+                for (int q = 0; q <= j && p + q <= 3; ++q)
+                    sum += a.c[p][q] * b.c[i - p][j - q];
+            }
+            r.c[i][j] = sum;
+        }
+    }
+    return r;
+}
+
+static aim_eto_bijet3 aim_eto_bijet3_inv(aim_eto_bijet3 a)
+{
+    aim_eto_bijet3 r = {0};
+    if (a.c[0][0] == 0.0 || !isfinite(a.c[0][0])) return r;
+    r.c[0][0] = 1.0 / a.c[0][0];
+    for (int degree = 1; degree <= 3; ++degree) {
+        for (int i = 0; i <= degree; ++i) {
+            const int j = degree - i;
+            double sum = 0.0;
+            for (int p = 0; p <= i; ++p) {
+                for (int q = 0; q <= j && p + q <= 3; ++q) {
+                    if (p == 0 && q == 0) continue;
+                    sum += a.c[p][q] * r.c[i - p][j - q];
+                }
+            }
+            r.c[i][j] = -sum / a.c[0][0];
+        }
+    }
+    return r;
+}
+
+static aim_eto_bijet3 aim_eto_bijet3_exp(aim_eto_bijet3 a)
+{
+    const double base = a.c[0][0];
+    aim_eto_bijet3 delta = a;
+    delta.c[0][0] = 0.0;
+    const aim_eto_bijet3 d2 = aim_eto_bijet3_mul(delta, delta);
+    const aim_eto_bijet3 d3 = aim_eto_bijet3_mul(d2, delta);
+    aim_eto_bijet3 r = aim_eto_bijet3_const(1.0);
+    r = aim_eto_bijet3_add(r, delta);
+    r = aim_eto_bijet3_add(r, aim_eto_bijet3_scale(0.5, d2));
+    r = aim_eto_bijet3_add(r, aim_eto_bijet3_scale(1.0 / 6.0, d3));
+    return aim_eto_bijet3_scale(exp(base), r);
+}
+
+static aim_eto_bijet3 aim_eto_bijet3_erf(aim_eto_bijet3 a)
+{
+    const double x = a.c[0][0];
+    const double ex = exp(-x * x);
+    const double f1 = 2.0 / sqrt(AIM_ETO_PI) * ex;
+    const double f2 = -2.0 * x * f1;
+    const double f3 = (4.0 * x * x - 2.0) * f1;
+    aim_eto_bijet3 delta = a;
+    delta.c[0][0] = 0.0;
+    const aim_eto_bijet3 d2 = aim_eto_bijet3_mul(delta, delta);
+    const aim_eto_bijet3 d3 = aim_eto_bijet3_mul(d2, delta);
+    aim_eto_bijet3 r = aim_eto_bijet3_const(erf(x));
+    r = aim_eto_bijet3_add(r, aim_eto_bijet3_scale(f1, delta));
+    r = aim_eto_bijet3_add(r, aim_eto_bijet3_scale(0.5 * f2, d2));
+    r = aim_eto_bijet3_add(r, aim_eto_bijet3_scale((1.0 / 6.0) * f3, d3));
+    return r;
+}
+
+static aim_eto_bijet3 aim_eto_bijet3_laguerre(int n, double alpha, aim_eto_bijet3 x)
+{
+    if (n <= 0) return aim_eto_bijet3_const(1.0);
+    aim_eto_bijet3 l0 = aim_eto_bijet3_const(1.0);
+    aim_eto_bijet3 l1 = aim_eto_bijet3_add(aim_eto_bijet3_const(1.0 + alpha),
+                                           aim_eto_bijet3_scale(-1.0, x));
+    if (n == 1) return l1;
+    for (int k = 2; k <= n; ++k) {
+        aim_eto_bijet3 factor = aim_eto_bijet3_add(
+            aim_eto_bijet3_const(2.0 * (double)k - 1.0 + alpha),
+            aim_eto_bijet3_scale(-1.0, x));
+        aim_eto_bijet3 lk = aim_eto_bijet3_scale(1.0 / (double)k,
+            aim_eto_bijet3_add(aim_eto_bijet3_mul(factor, l1),
+                aim_eto_bijet3_scale(-((double)k - 1.0 + alpha), l0)));
+        l0 = l1;
+        l1 = lk;
+    }
+    return l1;
+}
+
+static double aim_eto_bijet3_derivative(aim_eto_bijet3 a, int r_order, int e_order)
+{
+    static const double factorial[4] = {1.0, 1.0, 2.0, 6.0};
+    return a.c[r_order][e_order] * factorial[r_order] * factorial[e_order];
+}
+
 static aim_eto_j2 aim_eto_j2_const(double c)
 {
     aim_eto_j2 r = {{c, 0.0, 0.0, 0.0, 0.0, 0.0}};
@@ -4083,13 +4223,17 @@ static int32_t aim_eto_vib_spectral_comparator(
     return AIM_OK;
 }
 
-/* The equilibrium path below uses the analytic first geometry derivative of the
- * clamped generalized eigenproblem. The finite R fit retained in this routine
- * is a separate local comparator for quantities requiring E''' and response
- * R-derivatives through order two; those higher derivative jets are not yet
- * implemented for the energy-dependent Dirac ETO operator. */
+/* The equilibrium and separate energy-jet paths below use stationary analytic
+ * geometry response of the clamped generalized eigenproblem. The finite R fit
+ * retained in this routine remains a separate comparator for the published
+ * harmonic/cubic and v=0 response outputs; its replacements are unqualified
+ * until the energy jets and second R response of electric/magnetic properties
+ * pass independent numerical validation. */
 static int32_t aim_eto_vib_analytic_equilibrium(
     aim_ctx *ctx, const aim_eto_dm_config *cfg, double *R_eq_out);
+static int32_t aim_eto_vib_energy_jets_at(
+    aim_ctx *ctx, const aim_eto_dm_config *cfg, double R,
+    double *E2_total_out, double *E3_total_out);
 
 int32_t aim_eval_eto_vibrational_isotope(aim_ctx *ctx, double mass_A_me, double mass_B_me, double c_au,
                                          int32_t finite_nucleus, aim_eto_vib_result *out)
@@ -4145,6 +4289,9 @@ int32_t aim_eval_eto_vibrational_isotope(aim_ctx *ctx, double mass_A_me, double 
 
     aim_eto_dm_config eq_cfg = base_cfg;
     eq_cfg.R_bohr = R_eq;
+    double E2_total = 0.0, E3_total = 0.0;
+    rc = aim_eto_vib_energy_jets_at(ctx, &base_cfg, R_eq, &E2_total, &E3_total);
+    if (rc != AIM_OK) return rc;
     eq_cfg.m_max = 1;
     aim_eto_dm_result zero_eq;
     rc = aim_eto_run_dm_internal(ctx, &eq_cfg, 1, &zero_eq);
@@ -4161,6 +4308,8 @@ int32_t aim_eval_eto_vibrational_isotope(aim_ctx *ctx, double mass_A_me, double 
     out->alpha_perp_bo = stark_eq.alpha_au;
     out->sigma_A_bo_ppm = zero_eq.sigma_iso_A_ppm;
     out->sigma_B_bo_ppm = zero_eq.sigma_iso_B_ppm;
+    out->d2E_dR2_ha_bohr2 = E2_total;
+    out->d3E_dR3_ha_bohr3 = E3_total;
     rc = aim_eto_vib_spectral_comparator(energy, axial, transverse, shield_A, shield_B,
                                          center, half, R_eq, mu, out);
     if (rc != AIM_OK) return rc;
@@ -4678,6 +4827,253 @@ static int32_t aim_joint_states(aim_eto_state_ctx *s, aim_eto_rknot *k)
     aim_eto_eigenspace_free(&eig[0]);
     aim_eto_eigenspace_free(&eig[1]);
     return AIM_OK;
+}
+
+static aim_eto_bijet3 aim_eto_vib_zeta_jet(const aim_eto_state_ctx *s, aim_eto_bijet3 a)
+{
+    if (s->cfg.zeta_scale > 0.0) return aim_eto_bijet3_const(s->cfg.zeta_scale);
+    if (s->cfg.Z_B <= 0.0) return aim_eto_bijet3_scale(s->cfg.Z_A, a);
+    const double za = fmax(s->cfg.Z_A, s->cfg.Z_B);
+    const double zb = fmin(s->cfg.Z_A, s->cfg.Z_B);
+    const double zsum = za + zb;
+    const aim_eto_bijet3 decay = aim_eto_bijet3_exp(
+        aim_eto_bijet3_scale(-0.5 * zsum, a));
+    return aim_eto_bijet3_mul(a, aim_eto_bijet3_add(
+        aim_eto_bijet3_const(za), aim_eto_bijet3_scale(zb, decay)));
+}
+
+static aim_eto_bijet3 aim_eto_vib_nuclear_term_jet(
+    double charge, int finite_nucleus, double r_rms, aim_eto_bijet3 r)
+{
+    if (!(charge > 0.0)) return aim_eto_bijet3_const(0.0);
+    if (finite_nucleus && r_rms > 0.0) {
+        const double scale = sqrt(1.5) / r_rms;
+        const aim_eto_bijet3 x = aim_eto_bijet3_scale(scale, r);
+        aim_eto_bijet3 radial;
+        if (x.c[0][0] < 1e-6) {
+            const aim_eto_bijet3 x2 = aim_eto_bijet3_mul(x, x);
+            radial = aim_eto_bijet3_scale(2.0 * scale / sqrt(AIM_ETO_PI),
+                aim_eto_bijet3_add(aim_eto_bijet3_const(1.0),
+                                   aim_eto_bijet3_scale(-1.0 / 3.0, x2)));
+        } else {
+            radial = aim_eto_bijet3_mul(aim_eto_bijet3_erf(x), aim_eto_bijet3_inv(r));
+        }
+        return aim_eto_bijet3_scale(-charge, radial);
+    }
+    return aim_eto_bijet3_scale(-charge, aim_eto_bijet3_inv(r));
+}
+
+/* Integrate three scalar contractions of F(E,R): c^T F c, c_R^T F c_R,
+ * and c_R^T F c. The R/E jets differentiate the prolate integrands at fixed
+ * (u,theta); quadrature is only the numerical integration rule. */
+static int32_t aim_eto_vib_pencil_contractions(
+    const aim_eto_state_ctx *s, const aim_eto_rknot *k, aim_eto_bijet3 contractions[3])
+{
+    if (!s || !k || !contractions || s->nb_spatial <= 0 || s->nb_spatial > AIM_ETO_COEFS)
+        return AIM_ERR_ARG;
+    for (int pair = 0; pair < 3; ++pair) contractions[pair] = aim_eto_bijet3_const(0.0);
+
+    const double electronic_energy = k->Eg - 1.0 / k->R;
+    const aim_eto_bijet3 Rj = aim_eto_bijet3_R(s->R);
+    const aim_eto_bijet3 Ej = aim_eto_bijet3_E(electronic_energy);
+    const aim_eto_bijet3 a_j = aim_eto_bijet3_scale(0.5, Rj);
+    const aim_eto_bijet3 zeta_j = aim_eto_vib_zeta_jet(s, a_j);
+    const double inv_sqrt_2pi = 1.0 / sqrt(2.0 * AIM_ETO_PI);
+    const double rt_kin = sqrt(s->kin_scale);
+
+    for (int32_t iu = 0; iu < s->nu_q; ++iu) {
+        const double u = s->u_q[iu];
+        const double cu = cosh(u), su = sinh(u);
+        const aim_eto_bijet3 y_factor = aim_eto_bijet3_scale(2.0 * (cu - 1.0), zeta_j);
+        const aim_eto_bijet3 yu_factor = aim_eto_bijet3_scale(2.0 * su, zeta_j);
+        for (int32_t it = 0; it < s->nt_q; ++it) {
+            const double th = s->th_q[it];
+            const double ct = cos(th), st = sin(th);
+            const double angular_jac = (cu * cu - ct * ct) * su * st *
+                                       s->w_u[iu] * s->w_th[it];
+            const aim_eto_bijet3 a2 = aim_eto_bijet3_mul(a_j, a_j);
+            const aim_eto_bijet3 measure = aim_eto_bijet3_scale(
+                2.0 * AIM_ETO_PI * angular_jac, aim_eto_bijet3_mul(a2, a_j));
+            const aim_eto_bijet3 rA_j = aim_eto_bijet3_scale(cu + ct, a_j);
+            const aim_eto_bijet3 rB_j = aim_eto_bijet3_scale(cu - ct, a_j);
+            const aim_eto_bijet3 Vj = aim_eto_bijet3_add(
+                aim_eto_vib_nuclear_term_jet(s->cfg.Z_A, s->cfg.finite_nucleus, s->r_rms_A, rA_j),
+                aim_eto_vib_nuclear_term_jet(s->cfg.Z_B, s->cfg.finite_nucleus, s->r_rms_B, rB_j));
+            const aim_eto_bijet3 denom = aim_eto_bijet3_add(
+                aim_eto_bijet3_add(Ej, aim_eto_bijet3_const(2.0 * s->c_eff * s->c_eff)),
+                aim_eto_bijet3_scale(-1.0, Vj));
+            if (!s->is_nr && (!(denom.c[0][0] > 0.0) || !isfinite(denom.c[0][0])))
+                return AIM_ERR_RANGE;
+            const aim_eto_bijet3 kinetic_factor = s->is_nr
+                ? aim_eto_bijet3_const(0.5)
+                : aim_eto_bijet3_scale(s->c_eff * s->c_eff, aim_eto_bijet3_inv(denom));
+            const aim_eto_bijet3 D = aim_eto_bijet3_scale(cu * cu - ct * ct, a_j);
+            const aim_eto_bijet3 inv_D = aim_eto_bijet3_inv(D);
+            double angular[AIM_ETO_MAX_ETA], angular_t[AIM_ETO_MAX_ETA];
+            aim_eto_prolate_angular(s->n_eta, 0, th, angular, angular_t);
+
+            aim_eto_bijet3 p_c = aim_eto_bijet3_const(0.0);
+            aim_eto_bijet3 p_d = aim_eto_bijet3_const(0.0);
+            aim_eto_bijet3 sx_c = aim_eto_bijet3_const(0.0);
+            aim_eto_bijet3 sx_d = aim_eto_bijet3_const(0.0);
+            aim_eto_bijet3 sz_c = aim_eto_bijet3_const(0.0);
+            aim_eto_bijet3 sz_d = aim_eto_bijet3_const(0.0);
+            for (int32_t p = 0; p < s->n_xi; ++p) {
+                const aim_eto_bijet3 y = y_factor;
+                const aim_eto_bijet3 ex = aim_eto_bijet3_exp(aim_eto_bijet3_scale(-0.5, y));
+                const aim_eto_bijet3 lag = aim_eto_bijet3_laguerre(p, 0.0, y);
+                const aim_eto_bijet3 radial = aim_eto_bijet3_mul(ex, lag);
+                aim_eto_bijet3 radial_y = aim_eto_bijet3_scale(-0.5, lag);
+                if (p > 0) {
+                    radial_y = aim_eto_bijet3_add(radial_y,
+                        aim_eto_bijet3_scale(-1.0,
+                            aim_eto_bijet3_laguerre(p - 1, 1.0, y)));
+                }
+                radial_y = aim_eto_bijet3_mul(ex, radial_y);
+                const aim_eto_bijet3 radial_u = aim_eto_bijet3_mul(radial_y, yu_factor);
+                for (int32_t q = 0; q < s->n_eta; ++q) {
+                    const int32_t idx = p * s->n_eta + q;
+                    const aim_eto_bijet3 g = aim_eto_bijet3_scale(angular[q], radial);
+                    const aim_eto_bijet3 gu = aim_eto_bijet3_scale(angular[q], radial_u);
+                    const aim_eto_bijet3 gt = aim_eto_bijet3_scale(angular_t[q], radial);
+                    const aim_eto_bijet3 gx = aim_eto_bijet3_mul(inv_D,
+                        aim_eto_bijet3_add(aim_eto_bijet3_scale(cu * st, gu),
+                                           aim_eto_bijet3_scale(su * ct, gt)));
+                    const aim_eto_bijet3 gz = aim_eto_bijet3_mul(inv_D,
+                        aim_eto_bijet3_add(aim_eto_bijet3_scale(su * ct, gu),
+                                           aim_eto_bijet3_scale(-cu * st, gt)));
+                    const aim_eto_bijet3 Pj = aim_eto_bijet3_scale(inv_sqrt_2pi, g);
+                    const aim_eto_bijet3 Sxj = aim_eto_bijet3_scale(-rt_kin * inv_sqrt_2pi, gx);
+                    const aim_eto_bijet3 Szj = aim_eto_bijet3_scale(-rt_kin * inv_sqrt_2pi, gz);
+                    p_c = aim_eto_bijet3_add(p_c,
+                        aim_eto_bijet3_scale(k->coeff[0][idx], Pj));
+                    p_d = aim_eto_bijet3_add(p_d,
+                        aim_eto_bijet3_scale(k->dcoeff_dR[0][idx], Pj));
+                    sx_c = aim_eto_bijet3_add(sx_c,
+                        aim_eto_bijet3_scale(k->coeff[0][idx], Sxj));
+                    sx_d = aim_eto_bijet3_add(sx_d,
+                        aim_eto_bijet3_scale(k->dcoeff_dR[0][idx], Sxj));
+                    sz_c = aim_eto_bijet3_add(sz_c,
+                        aim_eto_bijet3_scale(k->coeff[0][idx], Szj));
+                    sz_d = aim_eto_bijet3_add(sz_d,
+                        aim_eto_bijet3_scale(k->dcoeff_dR[0][idx], Szj));
+                }
+            }
+
+            const aim_eto_bijet3 left_p[3] = {p_c, p_d, p_d};
+            const aim_eto_bijet3 right_p[3] = {p_c, p_d, p_c};
+            const aim_eto_bijet3 left_x[3] = {sx_c, sx_d, sx_d};
+            const aim_eto_bijet3 right_x[3] = {sx_c, sx_d, sx_c};
+            const aim_eto_bijet3 left_z[3] = {sz_c, sz_d, sz_d};
+            const aim_eto_bijet3 right_z[3] = {sz_c, sz_d, sz_c};
+            for (int pair = 0; pair < 3; ++pair) {
+                const aim_eto_bijet3 upper = aim_eto_bijet3_mul(left_p[pair], right_p[pair]);
+                const aim_eto_bijet3 lower = aim_eto_bijet3_add(
+                    aim_eto_bijet3_mul(left_x[pair], right_x[pair]),
+                    aim_eto_bijet3_mul(left_z[pair], right_z[pair]));
+                const aim_eto_bijet3 electronic = aim_eto_bijet3_add(
+                    aim_eto_bijet3_mul(aim_eto_bijet3_add(Vj,
+                        aim_eto_bijet3_scale(-1.0, Ej)), upper),
+                    aim_eto_bijet3_mul(kinetic_factor, lower));
+                contractions[pair] = aim_eto_bijet3_add(contractions[pair],
+                    aim_eto_bijet3_mul(measure, electronic));
+            }
+        }
+    }
+    return AIM_OK;
+}
+
+/* Stationary derivatives of F(E,R)c=0. Eliminating c_RR from the third
+ * derivative is the response identity in Helgaker and Jørgensen (1988),
+ * Advances in Quantum Chemistry 19, Eqs. (117)-(118). */
+static int32_t aim_eto_vib_energy_jets_at(
+    aim_ctx *ctx, const aim_eto_dm_config *cfg_in, double R,
+    double *E2_total_out, double *E3_total_out)
+{
+    if (!cfg_in || !E2_total_out || !E3_total_out || !isfinite(R) || !(R > 0.0))
+        return AIM_ERR_ARG;
+    aim_eto_dm_config cfg = *cfg_in;
+    cfg.R_bohr = R;
+    cfg.m_max = 0;
+    aim_eto_state_ctx state;
+    int32_t rc = aim_eto_setup_ctx(ctx, &cfg, &state);
+    if (rc != AIM_OK) return rc;
+
+    aim_eto_eigenspace ground = {0};
+    rc = aim_eto_solve_system_eig(&state, 0, &ground);
+    if (rc == AIM_OK) {
+        double min_gap = INFINITY;
+        for (int32_t m = 0; m < ground.nk; ++m) {
+            if (m == ground.sel_idx) continue;
+            const double gap = fabs(ground.evals[m] - ground.E0);
+            if (gap < min_gap) min_gap = gap;
+        }
+        const double gap_floor = 1e-10 * (1.0 + fabs(ground.E0));
+        if (ground.sel_idx != 0 || !ground.scalar || !(ground.nk > 0) ||
+            (isfinite(min_gap) && !(min_gap > gap_floor))) rc = AIM_ERR_PRECISION;
+    }
+    aim_eto_eigenspace_free(&ground);
+    if (rc != AIM_OK) {
+        aim_eto_free_ctx(&state);
+        return rc;
+    }
+
+    aim_eto_rknot knot;
+    memset(&knot, 0, sizeof(knot));
+    rc = aim_joint_states(&state, &knot);
+    if (rc != AIM_OK) {
+        aim_eto_free_ctx(&state);
+        return rc;
+    }
+    aim_eto_bijet3 contraction[3];
+    rc = aim_eto_vib_pencil_contractions(&state, &knot, contraction);
+    if (rc == AIM_OK) {
+        const double denominator = -aim_eto_bijet3_derivative(contraction[0], 0, 1);
+        const double E1 = knot.dE_elec_dR[0];
+        if (!(denominator > 0.0) || !isfinite(denominator)) {
+            rc = AIM_ERR_PRECISION;
+        } else {
+            const double E1_check = aim_eto_bijet3_derivative(contraction[0], 1, 0) / denominator;
+            if (!isfinite(E1_check) || fabs(E1_check - E1) > 2e-8 * (1.0 + fabs(E1))) {
+                rc = AIM_ERR_PRECISION;
+            } else {
+            const double F_RR = aim_eto_bijet3_derivative(contraction[0], 2, 0);
+            const double F_RE = aim_eto_bijet3_derivative(contraction[0], 1, 1);
+            const double F_EE = aim_eto_bijet3_derivative(contraction[0], 0, 2);
+            const double A2_cc = F_RR + 2.0 * E1 * F_RE + E1 * E1 * F_EE;
+            const double F0_dd = aim_eto_bijet3_derivative(contraction[1], 0, 0);
+            const double E2 = (A2_cc - 2.0 * F0_dd) / denominator;
+
+            const double F_RRR = aim_eto_bijet3_derivative(contraction[0], 3, 0);
+            const double F_RRE = aim_eto_bijet3_derivative(contraction[0], 2, 1);
+            const double F_REE = aim_eto_bijet3_derivative(contraction[0], 1, 2);
+            const double F_EEE = aim_eto_bijet3_derivative(contraction[0], 0, 3);
+            /* Keep the unsimplified stationary formula: the explicit E2 terms
+             * cancel only after the physical normalization response identity
+             * c_R^T F_E c = -1/2 c^T(F_RE + E1 F_EE)c is established. */
+            const double A3_cc = F_RRR + 3.0 * E1 * F_RRE +
+                3.0 * E1 * E1 * F_REE + E1 * E1 * E1 * F_EEE +
+                3.0 * E2 * (F_RE + E1 * F_EE);
+            const double F1_dd = aim_eto_bijet3_derivative(contraction[1], 1, 0) +
+                E1 * aim_eto_bijet3_derivative(contraction[1], 0, 1);
+            const double A2_dc = aim_eto_bijet3_derivative(contraction[2], 2, 0) +
+                2.0 * E1 * aim_eto_bijet3_derivative(contraction[2], 1, 1) +
+                E1 * E1 * aim_eto_bijet3_derivative(contraction[2], 0, 2);
+            const double F_E_dc = aim_eto_bijet3_derivative(contraction[2], 0, 1);
+            const double E3 = (A3_cc + 6.0 * F1_dd + 6.0 * A2_dc +
+                               6.0 * E2 * F_E_dc) / denominator;
+            const double E2_total = E2 + 2.0 / (R * R * R);
+            const double E3_total = E3 - 6.0 / (R * R * R * R);
+            if (!isfinite(E2_total) || !isfinite(E3_total)) rc = AIM_ERR_RANGE;
+            else {
+                *E2_total_out = E2_total;
+                *E3_total_out = E3_total;
+            }
+            }
+        }
+    }
+    aim_eto_free_ctx(&state);
+    return rc;
 }
 
 static int32_t aim_eto_vib_total_gradient_at(

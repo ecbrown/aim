@@ -523,6 +523,13 @@ int main(int argc, char **argv)
         aim_eto_vib_result v_h2p = vibrational[0];
         aim_eto_vib_result v_d2p = vibrational[1];
         aim_eto_vib_result v_hdp = vibrational[2];
+        CHECK(isfinite(v_h2p.d2E_dR2_ha_bohr2) && v_h2p.d2E_dR2_ha_bohr2 > 0.0 &&
+              isfinite(v_h2p.d3E_dR3_ha_bohr3) &&
+              isfinite(v_d2p.d2E_dR2_ha_bohr2) && v_d2p.d2E_dR2_ha_bohr2 > 0.0 &&
+              isfinite(v_d2p.d3E_dR3_ha_bohr3) &&
+              isfinite(v_hdp.d2E_dR2_ha_bohr2) && v_hdp.d2E_dR2_ha_bohr2 > 0.0 &&
+              isfinite(v_hdp.d3E_dR3_ha_bohr3),
+              "analytic finite-nucleus stationary ETO energy R jets for H2+, D2+, and HD+");
         printf("Isotope ETO+vib: H2+(v=0 E=%.7f a_par=%.4f sig=%.4f) | D2+(E=%.7f a_par=%.4f sig=%.4f) | HD+(E=%.7f a_par=%.4f sigH=%.4f sigD=%.4f)\n",
                v_h2p.E_v0_ha, v_h2p.alpha_par_v0, v_h2p.sigma_A_v0_ppm,
                v_d2p.E_v0_ha, v_d2p.alpha_par_v0, v_d2p.sigma_A_v0_ppm,

@@ -153,6 +153,8 @@ typedef struct aim_eto_vib_result {
     double  sigma_A_v0_ppm;      /* Seven-node response-curve comparator. */
     double  sigma_B_bo_ppm;      /* Analytic magnetic response at analytic R_eq. */
     double  sigma_B_v0_ppm;      /* Seven-node response-curve comparator. */
+    double  d2E_dR2_ha_bohr2;    /* Stationary analytic clamped-energy R jet, including 1/R. */
+    double  d3E_dR3_ha_bohr3;    /* Stationary analytic clamped-energy R jet, including 1/R. */
 } aim_eto_vib_result;
 
 typedef struct aim_stark_closure_report {
@@ -244,11 +246,12 @@ AIM_API int32_t aim_run_eto_2e_fci(
     double *E0_ha_out,
     double *cusp_ratio_A_out);
 
-/* Clamped-ion isotope model. R_eq is obtained from the analytic first R
- * derivative of the stationary ETO generalized eigenproblem. Harmonic/cubic
- * vibrational quantities and v=0 response averages remain a seven-node
- * Chebyshev comparator because the required higher R-response jets are not
- * yet qualified. */
+/* Clamped-ion isotope model. R_eq and the appended second/third total-energy
+ * R derivatives come from analytic stationary response of the energy-dependent
+ * ETO generalized eigenproblem, including the selected point or finite-nucleus
+ * potential and explicit 1/R repulsion. Harmonic/cubic vibrational quantities
+ * and v=0 response averages remain a seven-node Chebyshev comparator pending numerical
+ * qualification of the analytic energy and response jets. */
 AIM_API int32_t aim_eval_eto_vibrational_isotope(
     aim_ctx *ctx,
     double mass_A_me,
