@@ -55,9 +55,9 @@ static int32_t gaussian_channels_sample(const void *shared, void *workspace, con
     (void)workspace;
     *rho_out = rho;
     values[0] = 2.0 * rho;
-    values[1] = 0.0;
+    values[1] = -rho * x[0];
     values[2] = 0.0;
-    values[3] = -rho * x[2];
+    values[3] = 0.0;
     return AIM_OK;
 }
 
@@ -92,10 +92,13 @@ int main(void)
     folded_channels.phi_fold = 4;
     folded_channels.symmetry_certified = 1;
     folded_channels.channels_invariant = 1;
-    folded_channels.ray_frame[0] = 1.0;
-    folded_channels.ray_frame[4] = 1.0;
-    folded_channels.ray_frame[8] = 1.0;
-    folded_channels.dipole_projector[8] = 1.0;
+    /* The certified C4 axis is x with frame (y,z,x). The single-attractor
+     * fallback frame (x,y,z) would integrate only x >= 0 in this wedge
+     * and unfold the axial channel to -pi/alpha^2 instead of zero. */
+    folded_channels.ray_frame[1] = 1.0;
+    folded_channels.ray_frame[5] = 1.0;
+    folded_channels.ray_frame[6] = 1.0;
+    folded_channels.dipole_projector[0] = 1.0;
     aim_basin_field folded_fd = fd;
     folded_fd.channels = &folded_channels;
 
@@ -107,6 +110,17 @@ int main(void)
     aim_basin_report full_report, folded_report;
     int32_t status = aim_basin_cubature(ctx, &fd, &tol, 50000, &full_total, &full_report);
     CHECK(status == AIM_OK && full_report.converged, "full sphere status %d, converged %d", status, full_report.converged);
+
+    /* At fixed phi the axial moment is odd in cos(theta). The population
+     * per radian is 2 times the radial integral of r^2 exp(-alpha r^2). */
+    aim_ray_accum meridian;
+    aim_basin_report meridian_report;
+    status = aim_basin_cubature_profile_meridian(&folded_fd, &tol, 0.0, &meridian, &meridian_report);
+    CHECK(status == AIM_OK && !meridian_report.converged && meridian_report.n_points > 0,
+          "diagnostic meridian status %d", status);
+    CHECK(fabs(meridian.N - sqrt(AIM_PI / alpha) / (2.0 * alpha)) <= tol.N &&
+          fabs(meridian.channel[1]) <= tol.channel_abs[1],
+          "rotated meridian population %.12g, axial moment %.12g", meridian.N, meridian.channel[1]);
 
     aim_basin_view *view = aim_basin_view_create(&folded_fd, 0.5);
     CHECK(view != NULL, "create compressed folded view");

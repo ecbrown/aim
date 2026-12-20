@@ -2781,6 +2781,16 @@ typedef struct aim_line_job {
 
 static void aim_basin_frame(const aim_basin_field *fd, double e[3][3]);
 
+/* A folded domain is defined in the certified frame. The all-owner sampler
+ * can also supply a certified frame for an identity (full-sphere) orbit. */
+static void aim_cub_set_frame(aim_cub *c)
+{
+    const aim_basin_channel_field *channels = c->fd->channels;
+    if (channels && channels->symmetry_certified && (channels->sample_owner || c->phi_fold > 1))
+        memcpy(c->frame, channels->ray_frame, sizeof(c->frame));
+    else aim_basin_frame(c->fd, c->frame);
+}
+
 static void aim_line_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
 {
     (void)tid;
@@ -2872,9 +2882,7 @@ int32_t aim_basin_cubature_profile_meridian(const aim_basin_field *fd, const aim
         c.line_channel[ch] = (t->channel_abs[ch] / (4.0 * AIM_PI)) * line_fold;
     }
     c.n_scan = 8;
-    if (owner_channels && fd->channels->symmetry_certified)
-        memcpy(c.frame, fd->channels->ray_frame, sizeof(c.frame));
-    else aim_basin_frame(fd, c.frame);
+    aim_cub_set_frame(&c);
 
     aim_line line;
     memset(&line, 0, sizeof(line));
@@ -3445,9 +3453,7 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
         c.line_channel[ch] = (t->channel_abs[ch] / (4.0 * AIM_PI)) * line_fold;
     }
     c.n_scan = 8;
-    if (owner_channels && fd->channels->symmetry_certified)
-        memcpy(c.frame, fd->channels->ray_frame, sizeof(c.frame));
-    else aim_basin_frame(fd, c.frame);
+    aim_cub_set_frame(&c);
 
     int32_t n0 = c.phi_fold > 1 ? 2 / c.phi_fold : 2;
     if (n0 < 1) n0 = 1;
