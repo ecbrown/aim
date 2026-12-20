@@ -814,6 +814,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_linalg.c"
   "src/aim_newton.c"
   "src/aim_gasscf_joint.c"
+  "src/aim_gasscf_ci_manifold.c"
   "src/aim_lebedev.c"
   "src/aim_ode.c"
   "src/aim_quad.c"
@@ -1884,6 +1885,12 @@ target_link_libraries(test_gasscf_multiroot_c PRIVATE aim_static)
 target_include_directories(test_gasscf_multiroot_c PRIVATE src)
 aim_apply_c_flags(test_gasscf_multiroot_c FALSE)
 add_test(NAME c_gasscf_multiroot COMMAND test_gasscf_multiroot_c)
+
+add_executable(test_gasscf_ci_manifold_c tests/test_gasscf_ci_manifold.c)
+target_link_libraries(test_gasscf_ci_manifold_c PRIVATE aim_static)
+target_include_directories(test_gasscf_ci_manifold_c PRIVATE src)
+aim_apply_c_flags(test_gasscf_ci_manifold_c FALSE)
+add_test(NAME c_gasscf_ci_manifold COMMAND test_gasscf_ci_manifold_c)
 
 # Some OpenMP-built OpenBLAS providers ignore the ordinary BLAS environment
 # count. The FCI and parameter batches and the H2+ thread-parity test own the AIM pool, so
