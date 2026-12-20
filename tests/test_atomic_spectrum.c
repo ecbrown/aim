@@ -211,6 +211,16 @@ static int hydrogen_e1(aim_ctx *ctx)
     REQUIRE(aim_atomic_spectrum_response(spectrum, ground, 0u, 0.0, 1e-12, &response) == AIM_OK);
     REQUIRE(response.complete_within_declared_space && response.n_terms == 6u && response.response > 0.0);
     REQUIRE(fabs(response.response - 1.0 / (2.0 * exponent * gap)) < 2e-10);
+    const double probe_frequency = 0.2;
+    const double dynamic_factor = gap * gap / (gap * gap - probe_frequency * probe_frequency);
+    REQUIRE(aim_atomic_spectrum_response(spectrum, ground, 0u, probe_frequency, 1e-12, &response) == AIM_OK);
+    REQUIRE(fabs(response.response - dynamic_factor / (2.0 * exponent * gap)) < 2e-10 &&
+            fabs(response.response_tensor_real[0] - dynamic_factor / (2.0 * exponent * gap)) < 2e-10 &&
+            fabs(response.response_tensor_real[4] - dynamic_factor / (2.0 * exponent * gap)) < 2e-10 &&
+            fabs(response.response_tensor_real[8] - dynamic_factor / (2.0 * exponent * gap)) < 2e-10 &&
+            fabs(response.response_imag) < 2e-12 &&
+            fabs(response.response_tensor_imag[1]) < 2e-12 &&
+            fabs(response.response_tensor_imag[3]) < 2e-12);
     REQUIRE(aim_atomic_spectrum_response(spectrum, ground, 0u, gap, 1e-10, &response) == AIM_ERR_UNSUPPORTED);
     aim_atomic_spectrum_destroy(spectrum);
     spectrum = NULL;

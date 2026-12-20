@@ -229,8 +229,12 @@ AIM_API int32_t aim_atomic_spectrum_multiplet_line_info(
     size_t operator_index,
     aim_atomic_multiplet_line_info *info_out);
 
-/* Undamped rank-1 response tensor, averaged over every member of the initial
- * atomic multiplet. It refuses incomplete roots and resonant transitions.
+/* Undamped retarded rank-1 response tensor for perturbations proportional to
+ * exp(-i omega t), averaged over every member of the initial atomic multiplet.
+ * For M_a=<f|O_a|i> and P_ab=conj(M_a) M_b, each nonresonant transition
+ * contributes [2*Delta*Re(P_ab) + i*2*omega*Im(P_ab)] /
+ * [N_i*(Delta^2-omega^2)] to the tensor, where N_i is the initial multiplet
+ * size. It refuses incomplete roots and resonant transitions.
  * Static M1 response also refuses a nonzero transition inside a degenerate
  * manifold because no temperature or field-selected state was specified.
  * M1 components use the standard Condon–Shortley spherical vector convention

@@ -1397,15 +1397,21 @@ int32_t aim_atomic_spectrum_response(
         double delta;
         double denominator;
         double scale;
-        double coefficient;
+        double coefficient_even;
+        double coefficient_odd;
         if (transition->initial_multiplet_id != initial_multiplet_id ||
             transition->operator_index != operator_index || transition->line_strength == 0.0) continue;
         delta = transition->delta_energy_hartree;
         denominator = delta * delta - frequency_hartree * frequency_hartree;
         scale = fmax(1.0, fmax(delta * delta, frequency_hartree * frequency_hartree));
         if (!isfinite(denominator) || fabs(denominator) <= resonance_tolerance * scale) return AIM_ERR_UNSUPPORTED;
-        coefficient = 2.0 * delta / denominator / (double)initial_group->n_members;
-        if (!isfinite(coefficient)) return AIM_ERR_RANGE;
+        /* The e^{-i omega t} retarded pair is P_ab/(Delta-omega) +
+         * P_ba/(Delta+omega). Its even/odd tensor parts use Delta/omega
+         * separately; applying the even coefficient to Im(P_ab) is only
+         * harmless after a full time-reversal-symmetric multiplet average. */
+        coefficient_even = 2.0 * delta / denominator / (double)initial_group->n_members;
+        coefficient_odd = 2.0 * frequency_hartree / denominator / (double)initial_group->n_members;
+        if (!isfinite(coefficient_even) || !isfinite(coefficient_odd)) return AIM_ERR_RANGE;
         const double *sr = transition->matrix_element_real;
         const double *si = transition->matrix_element_imag;
         const double root2 = sqrt(2.0);
@@ -1414,8 +1420,10 @@ int32_t aim_atomic_spectrum_response(
         for (size_t a = 0u; a < 3u; ++a) {
             for (size_t b = 0u; b < 3u; ++b) {
                 size_t ab = 3u * a + b;
-                double value_re = coefficient * (cartesian_re[a] * cartesian_re[b] + cartesian_im[a] * cartesian_im[b]);
-                double value_im = coefficient * (cartesian_re[a] * cartesian_im[b] - cartesian_im[a] * cartesian_re[b]);
+                double product_re = cartesian_re[a] * cartesian_re[b] + cartesian_im[a] * cartesian_im[b];
+                double product_im = cartesian_re[a] * cartesian_im[b] - cartesian_im[a] * cartesian_re[b];
+                double value_re = coefficient_even * product_re;
+                double value_im = coefficient_odd * product_im;
                 double y_re = value_re - para_re_correction[ab];
                 double t_re = para_re[ab] + y_re;
                 para_re_correction[ab] = (t_re - para_re[ab]) - y_re;
