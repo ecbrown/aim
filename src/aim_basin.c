@@ -1613,6 +1613,7 @@ static double aim_ray_channel_far_radius(const aim_basin_field *fd, double reach
  * maximum missing from the list, or the probes ran out before the ray had left every centre behind. Returns the
  * number of segments, or -1 when the probe list cannot be allocated (the ray is then not traced at all). */
 static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int32_t to_infinity,
+                              int32_t integrate,
                               double *scratch,
                               double theta, const aim_ray_hint hint[2], int32_t max_seg, double *seg,
                               aim_crossing *cross, int *n_cross, int *overflow, int *unresolved,
@@ -1743,7 +1744,12 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
         }
     }
     free(scan);
-    if (strict_channels) aim_ray_settle_complements(s, theta, hint);
+    /* All-owner signature-only rays place angular surface breaks but contribute no volume. Their exact coarse scan
+     * and observed crossing settlement remain; integrated rays retain strict complementary probes. Actual radial
+     * quadrature nodes classify their owner independently, and nested angular value comparisons control contribution
+     * errors. The scout signature is not accepted as a basin coverage certificate. */
+    if (strict_channels && all_owner_channels && !integrate) aim_ray_settle(s, theta, hint);
+    else if (strict_channels) aim_ray_settle_complements(s, theta, hint);
     else aim_ray_settle(s, theta, hint);
     int nc = 0, ov = s->overflow;
     const int probe_list_overflow = s->overflow;
@@ -2291,7 +2297,7 @@ static void aim_ray_eval(const aim_basin_field *fd, const aim_ray_tol *tol, cons
     int complement_checks = 0, complement_pockets = 0;
     double r_far = 0.0;
     memset(out, 0, sizeof(*out));
-    int ns = aim_ray_segments(fd, dir, fd->channels ? 0 : fd->compute_bie, scratch, theta, hint, max_seg,
+    int ns = aim_ray_segments(fd, dir, fd->channels ? 0 : fd->compute_bie, integrate, scratch, theta, hint, max_seg,
                               seg, cross, &n_cross, &overflow, &unresolved, &r_far,
                               &missing_topology, &coordinate_limit, &unresolved_causes,
                               &complement_checks, &complement_pockets, &out->a.work);

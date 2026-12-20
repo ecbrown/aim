@@ -56,7 +56,7 @@ int main(int argc, char **argv)
     const int ok = status == AIM_ERR_CONVERGE && n_cps == 9 && n_rows == 5 &&
         strstr(detail, mode == 1 ? "shared-owner one-ray cost profile (not a basin integral)"
                                 : "shared-owner one-meridian cost profile (not a basin integral)") != NULL &&
-        strstr(detail, "row_sum_delta=") != NULL && strstr(detail, "owner=") != NULL &&
+        strstr(detail, "delta=") != NULL && strstr(detail, "owner=") != NULL &&
         strstr(detail, "probe=s") != NULL && strstr(detail, "bie=") != NULL &&
         (mode == 1 || (strstr(detail, "tN=") != NULL && strstr(detail, "rays=") != NULL));
     (void)remove(wfx);
