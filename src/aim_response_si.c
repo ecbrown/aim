@@ -43,9 +43,14 @@ typedef struct aim_rsp_null_mode {
 
 typedef struct aim_rsp_grid {
     int32_t  n_atoms;
+    int32_t  n_radial;
+    int32_t  n_angular;
+    aim_int  n_per_center;
     aim_int  n_pts;
     double  *pts_xyz;
     double  *pts_w;
+    double  *pts_raw_w;
+    double  *pts_offset_xyz;
     int32_t *pts_owner;
 } aim_rsp_grid;
 
@@ -207,6 +212,8 @@ typedef struct aim_rsp_grid_job {
     aim_basin_field      *bf;
     double               *pts_xyz;
     double               *pts_w;
+    double               *pts_raw_w;
+    double               *pts_offset_xyz;
     int32_t              *pts_owner;
     const aim_sym_orbits *sym_orb;
 } aim_rsp_grid_job;
@@ -231,11 +238,18 @@ static void aim_rsp_grid_worker(aim_int begin, aim_int end, int32_t tid, void *a
             jb->at_xyz[3 * a + 1] + r_val * d3[1],
             jb->at_xyz[3 * a + 2] + r_val * d3[2]
         };
+        double raw_weight = w_r * jb->ang_w[ia];
         double w_bk = aim_rsp_becke_weight(jb->nat, jb->at_xyz, a, pt);
         jb->pts_xyz[3 * k + 0] = pt[0];
         jb->pts_xyz[3 * k + 1] = pt[1];
         jb->pts_xyz[3 * k + 2] = pt[2];
-        jb->pts_w[k] = w_r * jb->ang_w[ia] * w_bk;
+        if (jb->pts_raw_w) jb->pts_raw_w[k] = raw_weight;
+        if (jb->pts_offset_xyz) {
+            jb->pts_offset_xyz[3 * k + 0] = r_val * d3[0];
+            jb->pts_offset_xyz[3 * k + 1] = r_val * d3[1];
+            jb->pts_offset_xyz[3 * k + 2] = r_val * d3[2];
+        }
+        jb->pts_w[k] = raw_weight * w_bk;
         int32_t own = a;
         if (jb->nat > 1 && !scr) own = AIM_ERR_NOMEM;
         else if (jb->nat > 1) {
@@ -294,7 +308,7 @@ static int32_t aim_rsp_find_attractors(const aim_wfn *w0, const aim_wfn *w1,
 }
 
 static int32_t aim_rsp_build_grid(
-    aim_ctx *ctx, const aim_wfn *w0, const aim_wfn *w1, aim_rsp_grid *out)
+    aim_ctx *ctx, const aim_wfn *w0, const aim_wfn *w1, int store_nmr_offsets, aim_rsp_grid *out)
 {
     memset(out, 0, sizeof(*out));
     int32_t nat = w0->n_atoms;
@@ -358,12 +372,14 @@ static int32_t aim_rsp_build_grid(
     aim_int tot_pts = (aim_int)nat * (aim_int)n_r * (aim_int)n_ang;
     double *pts_xyz = (double *)malloc(3u * (size_t)tot_pts * sizeof(double));
     double *pts_w = (double *)malloc((size_t)tot_pts * sizeof(double));
+    double *pts_raw_w = store_nmr_offsets ? (double *)malloc((size_t)tot_pts * sizeof(double)) : NULL;
+    double *pts_offset_xyz = store_nmr_offsets ? (double *)malloc(3u * (size_t)tot_pts * sizeof(double)) : NULL;
     int32_t *pts_owner = (int32_t *)malloc((size_t)tot_pts * sizeof(int32_t));
-    if (!pts_xyz || !pts_w || !pts_owner) {
+    if (!pts_xyz || !pts_w || (store_nmr_offsets && (!pts_raw_w || !pts_offset_xyz)) || !pts_owner) {
         aim_sym_orbits_free(&sym_orb);
         aim_sym_group_free(&sym_grp);
         free(rad_r); free(rad_w); free(ang_d3); free(ang_w);
-        free(att_cap); free(pts_xyz); free(pts_w); free(pts_owner);
+        free(att_cap); free(pts_xyz); free(pts_w); free(pts_raw_w); free(pts_offset_xyz); free(pts_owner);
         return AIM_ERR_NOMEM;
     }
 
@@ -373,7 +389,8 @@ static int32_t aim_rsp_build_grid(
     jb.rad_r = rad_r; jb.rad_w = rad_w;
     jb.ang_dir3 = ang_d3; jb.ang_w = ang_w;
     jb.bf = &bf;
-    jb.pts_xyz = pts_xyz; jb.pts_w = pts_w; jb.pts_owner = pts_owner;
+    jb.pts_xyz = pts_xyz; jb.pts_w = pts_w; jb.pts_raw_w = pts_raw_w;
+    jb.pts_offset_xyz = pts_offset_xyz; jb.pts_owner = pts_owner;
     jb.sym_orb = have_sym ? &sym_orb : NULL;
     aim_parallel_for(ctx, tot_pts, aim_rsp_grid_worker, &jb);
 
@@ -383,7 +400,7 @@ static int32_t aim_rsp_build_grid(
     if (status != AIM_OK) {
         aim_sym_orbits_free(&sym_orb);
         aim_sym_group_free(&sym_grp);
-        free(pts_xyz); free(pts_w); free(pts_owner);
+        free(pts_xyz); free(pts_w); free(pts_raw_w); free(pts_offset_xyz); free(pts_owner);
         return status;
     }
     const aim_int n_per_atom = (aim_int)n_r * (aim_int)n_ang;
@@ -394,7 +411,7 @@ static int32_t aim_rsp_build_grid(
             status = pts_owner[k] < 0 ? pts_owner[k] : AIM_ERR_NOMEM;
             aim_sym_orbits_free(&sym_orb);
             aim_sym_group_free(&sym_grp);
-            free(pts_xyz); free(pts_w); free(pts_owner);
+            free(pts_xyz); free(pts_w); free(pts_raw_w); free(pts_offset_xyz); free(pts_owner);
             return status;
         }
     }
@@ -408,6 +425,9 @@ static int32_t aim_rsp_build_grid(
                 aim_int k_rep = (aim_int)rep * n_per_atom + q;
                 aim_sym_apply_point(op, sym_grp.com, pts_xyz + 3 * k_rep, pts_xyz + 3 * k);
                 pts_w[k] = pts_w[k_rep];
+                if (pts_raw_w) pts_raw_w[k] = pts_raw_w[k_rep];
+                if (pts_offset_xyz)
+                    aim_sym_apply_vec(op, pts_offset_xyz + 3 * k_rep, pts_offset_xyz + 3 * k);
                 int32_t own_rep = pts_owner[k_rep];
                 int32_t own = (op->atom_perm && own_rep >= 0 && own_rep < nat) ? op->atom_perm[own_rep] : own_rep;
                 if (own < 0 || own >= nat) own = AIM_ERR_CONVERGE;
@@ -419,7 +439,7 @@ static int32_t aim_rsp_build_grid(
                 status = pts_owner[k] < 0 ? pts_owner[k] : AIM_ERR_NOMEM;
                 aim_sym_orbits_free(&sym_orb);
                 aim_sym_group_free(&sym_grp);
-                free(pts_xyz); free(pts_w); free(pts_owner);
+                free(pts_xyz); free(pts_w); free(pts_raw_w); free(pts_offset_xyz); free(pts_owner);
                 return status;
             }
         }
@@ -427,9 +447,14 @@ static int32_t aim_rsp_build_grid(
     aim_sym_orbits_free(&sym_orb);
     aim_sym_group_free(&sym_grp);
     out->n_atoms = nat;
+    out->n_radial = n_r;
+    out->n_angular = n_ang;
+    out->n_per_center = n_per_atom;
     out->n_pts = tot_pts;
     out->pts_xyz = pts_xyz;
     out->pts_w = pts_w;
+    out->pts_raw_w = pts_raw_w;
+    out->pts_offset_xyz = pts_offset_xyz;
     out->pts_owner = pts_owner;
     return AIM_OK;
 }
@@ -439,6 +464,8 @@ static void aim_rsp_free_grid(aim_rsp_grid *g)
     if (!g) return;
     free(g->pts_xyz);
     free(g->pts_w);
+    free(g->pts_raw_w);
+    free(g->pts_offset_xyz);
     free(g->pts_owner);
     memset(g, 0, sizeof(*g));
 }
@@ -672,7 +699,7 @@ int32_t aim_eval_state_interaction(
     }
 
     aim_rsp_grid grid;
-    rc = aim_rsp_build_grid(ctx, wfn_0, w1, &grid);
+    rc = aim_rsp_build_grid(ctx, wfn_0, w1, 0, &grid);
     if (rc != AIM_OK) {
         free(S); free(gamma01); free(dip); free(lin); free(ang);
         return rc;
@@ -1656,7 +1683,8 @@ int32_t aim_eval_magnetic_response(
     const aim_wfn *calculation_wfn = &centered.view;
     int32_t nat = calculation_wfn->n_atoms, n = calculation_wfn->nao;
     if (n > (INT32_MAX-1)/4 || (size_t)n > SIZE_MAX/48u/(size_t)n/sizeof(double) ||
-        (size_t)nat > SIZE_MAX/(size_t)nat/sizeof(double)) {
+        (size_t)nat > SIZE_MAX/(size_t)nat/sizeof(double) ||
+        (size_t)nat > SIZE_MAX / (9u * sizeof(double))) {
         aim_rsp_centered_wfn_view_destroy(&centered);
         aim_wfn_destroy(owned_response);
         return AIM_ERR_RANGE;
@@ -1686,7 +1714,7 @@ int32_t aim_eval_magnetic_response(
     }
 
     aim_rsp_grid grid;
-    rc = aim_rsp_build_grid(ctx, calculation_wfn, calculation_wfn, &grid);
+    rc = aim_rsp_build_grid(ctx, calculation_wfn, calculation_wfn, 1, &grid);
     if (rc != AIM_OK) {
         free(ext.terms); free(ext.ao_term_off); free(D1);
         aim_rsp_centered_wfn_view_destroy(&centered);
@@ -1698,13 +1726,82 @@ int32_t aim_eval_magnetic_response(
     double *chi_loc = (double *)calloc((size_t)nat * 9u, sizeof(double));
     double *F_flux = (double *)calloc((size_t)nat * 9u, sizeof(double));
     double *sig_mat = (double *)calloc((size_t)nat * (size_t)nat, sizeof(double));
-    if (!ao_j || !chi_loc || !F_flux || !sig_mat) {
-        free(ao_j); free(chi_loc); free(F_flux); free(sig_mat);
+    double *target_current = (double *)calloc((size_t)nat * 9u, sizeof(double));
+    int32_t *target_owned_shells = (int32_t *)calloc((size_t)nat, sizeof(int32_t));
+    if (!ao_j || !chi_loc || !F_flux || !sig_mat || !target_current || !target_owned_shells) {
+        free(ao_j); free(chi_loc); free(F_flux); free(sig_mat); free(target_current); free(target_owned_shells);
         aim_rsp_free_grid(&grid);
         free(ext.terms); free(ext.ao_term_off); free(D1);
         aim_rsp_centered_wfn_view_destroy(&centered);
         aim_wfn_destroy(owned_response);
         return AIM_ERR_NOMEM;
+    }
+
+    /* The NMR kernel has a removable angular singularity at each target nucleus.
+     * Store the constant Taylor coefficient of the induced current there, and
+     * identify complete atom-centered shells lying wholly in the target basin.
+     * On those shells the unpartitioned constant-current kernel integrates to
+     * zero exactly, so subtracting it leaves an O(1/r) integrand before volume
+     * weighting instead of a cancellation-sensitive O(1/r^2) angular term. */
+    for (int32_t nuc = 0; nuc < nat; ++nuc) {
+        const double *center = calculation_wfn->atom_xyz + 3u * (size_t)nuc;
+        double *J0 = target_current + 9u * (size_t)nuc;
+        rc = aim_eval_ao_jet(&ext, center, 1, ao_j);
+        if (rc != AIM_OK) goto finish_response;
+        double rho0 = 0.0;
+        for (int mu = 0; mu < m; ++mu) {
+            if (ao_j[mu] == 0.0) continue;
+            const int nket = mu < n ? m : n;
+            for (int nu = 0; nu < nket; ++nu) {
+                if (mu < n && nu < n)
+                    rho0 += ao_j[mu] * ao_j[nu] * calculation_wfn->dm1_ao[(size_t)mu * (size_t)n + (size_t)nu];
+                for (int b = 0; b < 3; ++b) {
+                    const double v = ao_j[mu] * D1[(size_t)b * mm + (size_t)mu * (size_t)m + (size_t)nu];
+                    for (int d = 0; d < 3; ++d)
+                        J0[3 * d + b] += v * ao_j[(size_t)(d + 1) * (size_t)m + (size_t)nu];
+                }
+            }
+        }
+        for (int b = 0; b < 3; ++b) {
+            const int j = (b + 1) % 3, l = (b + 2) % 3;
+            const double coeff = rho0 / (2.0 * c_au);
+            J0[3 * j + b] += coeff * (center[l] - coc[l]);
+            J0[3 * l + b] -= coeff * (center[j] - coc[j]);
+        }
+        if (!isfinite(rho0) || !aim_all_finite(J0, 9)) {
+            rc = AIM_ERR_RANGE;
+            goto finish_response;
+        }
+        double nearest2 = INFINITY;
+        for (int32_t other = 0; other < nat; ++other) {
+            if (other == nuc) continue;
+            double d2 = 0.0;
+            for (int d = 0; d < 3; ++d) {
+                const double delta = center[d] - calculation_wfn->atom_xyz[3 * other + d];
+                d2 += delta * delta;
+            }
+            nearest2 = fmin(nearest2, d2);
+        }
+        const double local_radius = isfinite(nearest2) ? 0.25 * sqrt(nearest2) : 1.0;
+        const double local_radius2 = local_radius * local_radius;
+        for (int32_t ir = 0; ir < grid.n_radial; ++ir) {
+            const aim_int first = (aim_int)nuc * grid.n_per_center +
+                                  (aim_int)ir * (aim_int)grid.n_angular;
+            const double *offset = grid.pts_offset_xyz + 3 * first;
+            const double radial2 = offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2];
+            if (!(radial2 <= local_radius2)) break;
+            int all_owned = 1;
+            for (int32_t ia = 0; ia < grid.n_angular; ++ia) {
+                const aim_int k = (aim_int)nuc * grid.n_per_center +
+                                  (aim_int)ir * (aim_int)grid.n_angular + (aim_int)ia;
+                if (grid.pts_owner[k] != nuc) {
+                    all_owned = 0;
+                    break;
+                }
+            }
+            if (!all_owned) break;
+            ++target_owned_shells[nuc];
+        }
     }
 
     for (aim_int k = 0; k < grid.n_pts; ++k) {
@@ -1759,6 +1856,12 @@ int32_t aim_eval_magnetic_response(
                 pt[1] - calculation_wfn->atom_xyz[3 * nuc + 1],
                 pt[2] - calculation_wfn->atom_xyz[3 * nuc + 2]
             };
+            const int32_t generator = (int32_t)(k / grid.n_per_center);
+            const aim_int local_point = k % grid.n_per_center;
+            const int32_t radial_shell = (int32_t)(local_point / grid.n_angular);
+            if (generator == nuc) {
+                memcpy(drn, grid.pts_offset_xyz + 3 * k, 3u * sizeof(double));
+            }
             double r2 = drn[0] * drn[0] + drn[1] * drn[1] + drn[2] * drn[2];
             double r = sqrt(r2);
             if (r == 0.0) continue;
@@ -1767,6 +1870,14 @@ int32_t aim_eval_magnetic_response(
                 (drn[1] * J[2 * 3 + 0] - drn[2] * J[1 * 3 + 0]) +
                 (drn[2] * J[0 * 3 + 1] - drn[0] * J[2 * 3 + 1]) +
                 (drn[0] * J[1 * 3 + 2] - drn[1] * J[0 * 3 + 2]);
+            if (a == nuc && generator == nuc && radial_shell < target_owned_shells[nuc]) {
+                const double *J0 = target_current + 9u * (size_t)nuc;
+                const double constant_trace =
+                    (drn[1] * J0[2 * 3 + 0] - drn[2] * J0[1 * 3 + 0]) +
+                    (drn[2] * J0[0 * 3 + 1] - drn[0] * J0[2 * 3 + 1]) +
+                    (drn[0] * J0[1 * 3 + 2] - drn[1] * J0[0 * 3 + 2]);
+                trace_bs -= grid.pts_raw_w[k] * constant_trace;
+            }
             /* Convert induced B_ind(N)/B_0 to ppm shielding tensor trace/3 (sign: opposing B_0 is +) */
             sig_mat[(size_t)nuc * (size_t)nat + (size_t)a] -=
                 (AIM_RSP_PPM / (3.0 * c_au * r3)) * trace_bs;
@@ -1840,6 +1951,7 @@ int32_t aim_eval_magnetic_response(
 
 finish_response:
     free(ao_j); free(chi_loc); free(F_flux); free(sig_mat);
+    free(target_current); free(target_owned_shells);
     aim_rsp_free_grid(&grid);
     free(ext.terms); free(ext.ao_term_off); free(D1);
     aim_rsp_centered_wfn_view_destroy(&centered);
