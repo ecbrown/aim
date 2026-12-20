@@ -869,6 +869,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_ga44_plugin.c"
   "src/aim_zero_ode.c"
   "src/aim_h2p_lchem.c"
+  "src/aim_nuclear_mass.c"
   "src/aim_cps.c"
   "src/aim_approx_density_build.c"
   "src/aim_approx_density_persistence.c"
@@ -935,6 +936,7 @@ string(REPLACE ";" "," AIM_MODS_CSV "${AIM_MODULE_RELPATHS}")
 
 file(GLOB AIM_PUBLIC_SUBHEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/aim/*.h")
 file(GLOB AIM_PRIVATE_HEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h")
+list(APPEND AIM_PRIVATE_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_nuclear_mass_ame2020.inc")
 
 set(AIM_HOSTED_STAMP "${AIM_HOSTED_DIR}/aim_bundle_inputs.txt")
 add_custom_command(
@@ -1271,6 +1273,7 @@ aim_add_c_test_pair(c_h5 h5 LOCK h5_scratch)
 aim_add_c_test_pair(c_solid_h5 solid_h5 LOCK solid_h5_scratch)
 aim_add_c_test_pair(c_legacy_wall legacy_wall)
 aim_add_c_test_pair(c_observables_aromaticity observables_aromaticity)
+aim_add_c_test_pair(c_nuclear_mass nuclear_mass)
 aim_add_c_test_pair(c_vxc_pair vxc_pair)
 aim_add_c_test_pair(c_keith_bader_oviedo_corpus keith_bader_oviedo_corpus)
 aim_add_c_test_pair(c_spin_coupling_abx spin_coupling_abx)

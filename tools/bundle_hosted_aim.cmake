@@ -104,7 +104,7 @@ foreach(MOD_REL IN LISTS MODULE_LIST)
   file(READ "${SRC_DIR}/${MOD_REL}" MOD_TEXT)
   foreach(PRIVATE_HEADER aim_fci_basis.h aim_json_internal.h aim_sparse_ao.h aim_gasscf_ci_manifold.h
                          aim_gasscf_multiroot.h aim_gasscf_joint.h aim_gasscf_spin_projector.h
-                         aim_sym_double_group.h aim_sym_det_action.h aim_sym_axial.h)
+                         aim_sym_double_group.h aim_sym_det_action.h aim_sym_axial.h aim_nuclear_mass_ame2020.inc)
     set(DIRECTIVE "#include \"${PRIVATE_HEADER}\"")
     string(FIND "${MOD_TEXT}" "${DIRECTIVE}" POSITION)
     if(NOT POSITION EQUAL -1)

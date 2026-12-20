@@ -59,8 +59,14 @@
 #define AIM_M_TRITON_AU           5496.92153551
 #define AIM_M_HELION_AU           5495.88527984
 #define AIM_M_ALPHA_AU            7294.29954171
+#define AIM_U_M_PROTON_AU         3.2e-8
+#define AIM_U_M_DEUTERON_AU       6.3e-8
+#define AIM_U_M_TRITON_AU         2.1e-7
+#define AIM_U_M_HELION_AU         1.6e-7
+#define AIM_U_M_ALPHA_AU          1.7e-7
 #define AIM_M_MUON_AU             206.7682827
 #define AIM_ME_U                  5.485799090441e-4       /* electron mass in atomic mass units */
+#define AIM_U_ME_U                9.7e-15                /* standard uncertainty of electron mass in u */
 #define AIM_AMU_AU                (1.0 / AIM_ME_U)        /* atomic mass unit in electron masses */
 
 /* g-factors; the electron value is the magnitude |g_e| (CODATA lists it negative) */
@@ -126,13 +132,13 @@
     X(AIM_AU_TIME_S,          "hbar/E_h",                       "s",             1, 2.6e-29)                \
     X(AIM_AU_DIPOLE_CM,       "e a_0",                          "C m",           1, 1.3e-39)                \
     X(AIM_AU_BFIELD_T,        "hbar/(e a_0^2)",                 "T",             1, 7.3e-5)                 \
-    X(AIM_M_PROTON_AU,        "m_p/m_e",                        "1",             1, 3.2e-8)                 \
-    X(AIM_M_DEUTERON_AU,      "m_d/m_e",                        "1",             1, 6.3e-8)                 \
-    X(AIM_M_TRITON_AU,        "m_t/m_e",                        "1",             1, 2.1e-7)                 \
-    X(AIM_M_HELION_AU,        "m_h/m_e (helion)",               "1",             1, 1.6e-7)                 \
-    X(AIM_M_ALPHA_AU,         "m_alpha/m_e",                    "1",             1, 1.7e-7)                 \
+    X(AIM_M_PROTON_AU,        "m_p/m_e",                        "1",             1, AIM_U_M_PROTON_AU)       \
+    X(AIM_M_DEUTERON_AU,      "m_d/m_e",                        "1",             1, AIM_U_M_DEUTERON_AU)     \
+    X(AIM_M_TRITON_AU,        "m_t/m_e",                        "1",             1, AIM_U_M_TRITON_AU)       \
+    X(AIM_M_HELION_AU,        "m_h/m_e (helion)",               "1",             1, AIM_U_M_HELION_AU)        \
+    X(AIM_M_ALPHA_AU,         "m_alpha/m_e",                    "1",             1, AIM_U_M_ALPHA_AU)         \
     X(AIM_M_MUON_AU,          "m_mu/m_e",                       "1",             1, 4.6e-6)                 \
-    X(AIM_ME_U,               "m_e in u",                       "u",             1, 9.7e-15)                \
+    X(AIM_ME_U,               "m_e in u",                       "u",             1, AIM_U_ME_U)              \
     X(AIM_AMU_AU,             "u/m_e",                          "1",             2, 0.0)                    \
     X(AIM_G_ELECTRON,         "g_e, magnitude",                 "1",             1, 3.6e-13)                \
     X(AIM_G_PROTON,           "g_p",                            "1",             1, 1.6e-9)                 \

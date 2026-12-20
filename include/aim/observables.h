@@ -523,6 +523,44 @@ AIM_API int32_t aim_nuclear_isotope_lookup(
     int32_t mass_number_opt, /* <= 0 selects default NMR/EPR-active isotope */
     aim_nuclear_isotope_info *info_out);
 
+/* Nuclear masses are keyed by an explicit nuclide (Z,A); this lookup never chooses a default isotope. AME2020
+ * supplies neutral-atom masses and standard uncertainties. For nuclides without a direct CODATA bare-nucleus mass,
+ * AIM converts the AME atomic mass with the published approximate total-electron-binding correction. The returned
+ * mass and its standard uncertainty are in electron masses; the electronic-binding RMS field is a separate model
+ * diagnostic and is not folded into that standard uncertainty. The AME and CODATA m_e/u uncertainty components are
+ * combined in quadrature; no cross-source covariance is supplied. */
+enum aim_nuclear_mass_source {
+    AIM_NUCLEAR_MASS_SOURCE_CODATA_2022_BARE = 1,
+    AIM_NUCLEAR_MASS_SOURCE_AME2020_CONVERTED = 2
+};
+
+enum aim_nuclear_mass_flags {
+    AIM_NUCLEAR_MASS_FLAG_AME_ESTIMATED = 1u << 0, /* AME '#' marker: estimated, non-experimental mass value */
+    AIM_NUCLEAR_MASS_FLAG_ELECTRON_BINDING_APPROX = 1u << 1,
+    AIM_NUCLEAR_MASS_FLAG_ELECTRON_BINDING_MODEL_OUTSIDE_RANGE = 1u << 2
+};
+
+typedef struct aim_nuclear_mass_info {
+    int32_t atomic_number;
+    int32_t mass_number;
+    uint32_t source; /* enum aim_nuclear_mass_source */
+    uint32_t flags;  /* enum aim_nuclear_mass_flags bit set */
+    double nuclear_mass_me; /* nominal bare nuclear mass in electron masses */
+    double nuclear_mass_uncertainty_me; /* propagated CODATA/AME standard uncertainty; excludes binding-model RMS */
+    double nuclear_mass_systematic_rms_me; /* mass-equivalent of electron_binding_model_rms_ha; NAN outside fit range */
+    double atomic_mass_u; /* AME2020 neutral-atom mass in unified atomic mass units */
+    double atomic_mass_uncertainty_u; /* AME2020 standard uncertainty in unified atomic mass units */
+    double electron_binding_ha; /* approximate total neutral-atom electron binding energy */
+    double electron_binding_model_rms_ha; /* 150 eV global RMS through Z=106; NAN above */
+} aim_nuclear_mass_info;
+
+AIM_API int32_t aim_nuclear_mass_lookup(
+    int32_t atomic_number,
+    int32_t mass_number,
+    aim_nuclear_mass_info *info_out);
+
+AIM_API const char *aim_nuclear_mass_source_name(uint32_t source);
+
 typedef struct aim_epr_nucleus_result {
     int32_t atom_index;
     int32_t mass_number;
