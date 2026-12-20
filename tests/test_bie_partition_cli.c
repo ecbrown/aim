@@ -72,10 +72,12 @@ int main(void)
     }
     const char *bin = AIM_CLI_BIN_PATH;
     const int pid = (int)getpid();
-    char wfx[1024], ray[1024], top[1024], off[1024], js_ray[1024], js_off[1024], cmd[4096], out[65536], file[65536];
+    char wfx[1024], ray[1024], top[1024], selected[1024], off[1024], js_ray[1024], js_off[1024];
+    char cmd[4096], out[65536], file[65536];
     snprintf(wfx, sizeof(wfx), "%s/bpcli_%d.wfx", AIM_BINARY_DIR, pid);
     snprintf(ray, sizeof(ray), "%s/bpcli_%d_ray.aimh5", AIM_BINARY_DIR, pid);
     snprintf(top, sizeof(top), "%s/bpcli_%d_top.aimh5", AIM_BINARY_DIR, pid);
+    snprintf(selected, sizeof(selected), "%s/bpcli_%d_selected_top.aimh5", AIM_BINARY_DIR, pid);
     snprintf(off, sizeof(off), "%s/bpcli_%d_off.aimh5", AIM_BINARY_DIR, pid);
     snprintf(js_ray, sizeof(js_ray), "%s/bpcli_%d_ray.json", AIM_BINARY_DIR, pid);
     snprintf(js_off, sizeof(js_off), "%s/bpcli_%d_off.json", AIM_BINARY_DIR, pid);
@@ -97,6 +99,12 @@ int main(void)
     CHECK(strstr(out, " bie_partition=punctured_maxwell_ray ") != NULL && strstr(out, "energy_closure=passed") != NULL,
           "the audit names the partition; the closure of the sum is that of every partition");
 
+    snprintf(cmd, sizeof(cmd), "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --bie on --bie-partition "
+                               "topological_component_sum --ints 1 --cpus 2 -q 2>&1",
+             bin, wfx, selected);
+    CHECK(run_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "partition=topological_component_sum") != NULL,
+          "aim run honors an explicit component-sum partition request");
+
     /* a density cutoff selects the topological integrator; refining its table gives the ray integrator's */
     snprintf(cmd, sizeof(cmd), "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --bie on --ints 1 --cpus 2 -q "
                                "--density-cutoff 1e-12 2>&1", bin, wfx, top);
@@ -117,7 +125,8 @@ int main(void)
     CHECK(read_file(js_off, file, sizeof(file)) && strstr(file, "\"bie_partition\": null") != NULL,
           "and the JSON summary says null");
 
-    (void)remove(wfx); (void)remove(ray); (void)remove(top); (void)remove(off); (void)remove(js_ray); (void)remove(js_off);
+    (void)remove(wfx); (void)remove(ray); (void)remove(top); (void)remove(selected); (void)remove(off);
+    (void)remove(js_ray); (void)remove(js_off);
     if (g_failures) {
         fprintf(stderr, "bie_partition_cli: %d check(s) failed\n", g_failures);
         return 1;

@@ -12,7 +12,9 @@
  *   2. aim refine --basins gives punctured_maxwell_ray, whatever the table it replaces was;
  *   3. a file without energies has no partition; a name that is not one is refused; removing the attribute leaves
  *      the partition that the datasets imply, marked inferred;
- *   4. the WFX and JSON containers keep it, and the four-component rows are topological_component_sum.
+ *   4. an explicit component-sum request forces the labeled flow route, and an explicit ray request refuses a case
+ *      that currently requires the flow route;
+ *   5. the WFX and JSON containers keep it, and the four-component rows are topological_component_sum.
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -55,12 +57,14 @@ static int partition_is(const char *h5, const char *expected, int32_t expected_i
 
 static void helium_and_hydride(aim_ctx *ctx)
 {
-    char wfx[1024], h5_ray[1024], h5_top[1024];
+    char wfx[1024], h5_ray[1024], h5_top[1024], h5_selected[1024];
     scratch(wfx, sizeof(wfx), "hehyd.wfx");
     scratch(h5_ray, sizeof(h5_ray), "hehyd_ray.aimh5");
     scratch(h5_top, sizeof(h5_top), "hehyd_top.aimh5");
-    (void)remove(h5_ray); (void)remove(h5_top);
-    CHECK(bp_write_he_hydride(wfx) && aim_wfx_to_h5(wfx, h5_ray) == AIM_OK && aim_wfx_to_h5(wfx, h5_top) == AIM_OK,
+    scratch(h5_selected, sizeof(h5_selected), "hehyd_selected_top.aimh5");
+    (void)remove(h5_ray); (void)remove(h5_top); (void)remove(h5_selected);
+    CHECK(bp_write_he_hydride(wfx) && aim_wfx_to_h5(wfx, h5_ray) == AIM_OK && aim_wfx_to_h5(wfx, h5_top) == AIM_OK &&
+          aim_wfx_to_h5(wfx, h5_selected) == AIM_OK,
           "write the helium and hydride fixture");
 
     int32_t n_cps = 0, n_rows = 0;
@@ -79,6 +83,23 @@ static void helium_and_hydride(aim_ctx *ctx)
           "the run with a density cutoff");
     CHECK(partition_is(h5_top, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM, 0),
           "a density cutoff: the topological integrator, the component sum");
+
+    CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "topological_component_sum", NULL, 0) == AIM_OK,
+          "set the explicit component-sum partition selector");
+    CHECK(aim_h5_run_project(ctx, h5_selected, AIM_H5_BIE_OFF, 1, &n_cps, &n_rows) == AIM_ERR_ARG,
+          "an explicit partition conflicts with disabled BIE");
+    aim_h5_project_options graph;
+    memset(&graph, 0, sizeof(graph));
+    graph.compute_bie = AIM_H5_BIE_AUTO;
+    graph.graph_only = 1;
+    graph.scale_factor = 1.0;
+    CHECK(aim_h5_run_project_ext(ctx, h5_selected, &graph, &n_cps, &n_rows) == AIM_ERR_ARG,
+          "an explicit partition conflicts with a graph-only run");
+    CHECK(aim_h5_run_project(ctx, h5_selected, AIM_H5_BIE_AUTO, 1, &n_cps, &n_rows) == AIM_OK && n_rows == 2 &&
+          partition_is(h5_selected, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM, 0),
+          "an explicit component-sum request requires BIE and chooses the labeled flow route without a density cutoff");
+    CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0) == AIM_OK,
+          "restore automatic partition routing");
 
     aim_atom_result ray[2], top[2];
     int32_t n = 0, has_bie = 0;
@@ -155,18 +176,19 @@ static void helium_and_hydride(aim_ctx *ctx)
     CHECK(aim_h5_read_bie_partition(h5_off, name, sizeof(name), NULL) == AIM_ERR_UNSUPPORTED && name[0] == '\0',
           "a project without energies has no partition");
 
-    (void)remove(wfx); (void)remove(h5_ray); (void)remove(h5_top); (void)remove(h5_off);
+    (void)remove(wfx); (void)remove(h5_ray); (void)remove(h5_top); (void)remove(h5_selected); (void)remove(h5_off);
 }
 
 static void molecule_of_three_atoms_and_containers(aim_ctx *ctx)
 {
-    char wfx[1024], h5[1024], wfx2[1024], h5b[1024], js[1024], h5c[1024];
+    char wfx[1024], h5[1024], wfx2[1024], h5b[1024], js[1024], h5c[1024], h5_ray_reject[1024];
     scratch(wfx, sizeof(wfx), "pair.wfx");
     scratch(h5, sizeof(h5), "pair.aimh5");
     scratch(wfx2, sizeof(wfx2), "pair_back.wfx");
     scratch(h5b, sizeof(h5b), "pair_back.aimh5");
     scratch(js, sizeof(js), "pair.json");
     scratch(h5c, sizeof(h5c), "pair_json.aimh5");
+    scratch(h5_ray_reject, sizeof(h5_ray_reject), "pair_ray_reject.aimh5");
     (void)remove(h5); (void)remove(h5b); (void)remove(h5c);
     CHECK(k3_write_shoulder_pair(wfx) && aim_wfx_to_h5(wfx, h5) == AIM_OK, "write the three-nucleus fixture");
     int32_t n_cps = 0, n_rows = 0;
@@ -174,6 +196,16 @@ static void molecule_of_three_atoms_and_containers(aim_ctx *ctx)
           "the default run of three atoms");
     CHECK(partition_is(h5, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM, 0),
           "a molecule of more than two atoms: the topological integrator, the component sum");
+
+    CHECK(aim_wfx_to_h5(wfx, h5_ray_reject) == AIM_OK &&
+          aim_ctx_set_param_str(ctx, "basin.bie_partition", "punctured_maxwell_ray", NULL, 0) == AIM_OK,
+          "prepare an explicit ray request for the current multi-centre flow case");
+    char rejected_partition[64] = {0};
+    CHECK(aim_h5_run_project(ctx, h5_ray_reject, AIM_H5_BIE_ON, 1, &n_cps, &n_rows) == AIM_ERR_UNSUPPORTED &&
+          aim_h5_read_bie_partition(h5_ray_reject, rejected_partition, sizeof(rejected_partition), NULL) == AIM_ERR_UNSUPPORTED,
+          "an explicit ray request refuses a case requiring flow without mislabeling its rows");
+    CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0) == AIM_OK,
+          "restore automatic partition routing after the explicit refusal");
 
     CHECK(aim_h5_to_wfx(h5, wfx2) == AIM_OK && aim_wfx_to_h5(wfx2, h5b) == AIM_OK &&
           partition_is(h5b, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM, 0), "the WFX container keeps the partition");
@@ -203,6 +235,7 @@ static void molecule_of_three_atoms_and_containers(aim_ctx *ctx)
           partition_is(h5b, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY, 0), "refine of a molecule of three atoms");
 
     (void)remove(wfx); (void)remove(wfx2); (void)remove(h5); (void)remove(h5b); (void)remove(js); (void)remove(h5c);
+    (void)remove(h5_ray_reject);
 }
 
 static void four_component(aim_ctx *ctx)

@@ -9,6 +9,17 @@
 
 #ifdef AIM_HAVE_HDF5
 
+enum {
+    AIM_H5_BIE_PARTITION_SELECT_AUTO = 0,
+    AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_RAY = 1,
+    AIM_H5_BIE_PARTITION_SELECT_TOPOLOGICAL_COMPONENT_SUM = 2
+};
+
+static int32_t aim_h5_bie_partition_selection(const aim_ctx *ctx)
+{
+    return (int32_t)aim_ctx_param_i64_or(ctx, "basin.bie_partition", AIM_H5_BIE_PARTITION_SELECT_AUTO);
+}
+
 static int aim_h5_size_mul(size_t a, size_t b, size_t *product_out)
 {
     if (!product_out || (a != 0 && b > SIZE_MAX / a)) return 0;
@@ -6156,6 +6167,9 @@ static int32_t aim_h5_run_project_4c(
     aim_ctx *use_ctx, const char *h5_path, const aim_h5_project_options *opt,
     int32_t *n_cps_out, int32_t *n_atoms_out, const struct timespec *t0_total)
 {
+    if (!opt->graph_only &&
+        aim_h5_bie_partition_selection(use_ctx) == AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_RAY)
+        return AIM_ERR_UNSUPPORTED;
     int32_t compute_bie = opt->compute_bie;
     if (!opt->graph_only && opt->n_selected_basins) return AIM_ERR_UNSUPPORTED;
     int32_t st = AIM_OK;
@@ -7248,6 +7262,7 @@ static int32_t aim_h5_run_project_selected_core_impl(
     if (n_atoms_out) *n_atoms_out = 0;
     if (!aim_is_h5_file(h5_path)) return AIM_ERR_IO;
     const int32_t caller_has_df_opts = ctx ? aim_ctx_has_df_options(ctx) : 0;
+    const int32_t caller_has_bie_partition = ctx ? aim_ctx_param_is_set_key(ctx, "basin.bie_partition") : 0;
     if (ctx) aim_h5_load_explicit_parameters(ctx, h5_path);
 
     struct timespec t0, tc0, tc1, ta0, ta1, tp0, tp1, tb0, tb1, t1;
@@ -7285,6 +7300,19 @@ static int32_t aim_h5_run_project_selected_core_impl(
         int64_t im = aim_ctx_param_i64_or(use_ctx, "basin.bie_mode", 0);
         compute_bie = (im == 1) ? AIM_H5_BIE_ON : ((im == 2) ? AIM_H5_BIE_OFF : AIM_H5_BIE_AUTO);
         opt.compute_bie = compute_bie;
+    }
+    int32_t bie_partition_selection = aim_h5_bie_partition_selection(use_ctx);
+    if (opt.graph_only && !caller_has_bie_partition) {
+        /* An energy partition saved in the input project does not constrain a graph-only run. */
+        bie_partition_selection = AIM_H5_BIE_PARTITION_SELECT_AUTO;
+    }
+    if (bie_partition_selection != AIM_H5_BIE_PARTITION_SELECT_AUTO) {
+        if (compute_bie == AIM_H5_BIE_OFF || opt.graph_only) {
+            if (own_ctx) aim_ctx_destroy(own_ctx);
+            return AIM_ERR_ARG;
+        }
+        compute_bie = AIM_H5_BIE_ON;
+        opt.compute_bie = AIM_H5_BIE_ON;
     }
     const int32_t store_ias = aim_ctx_param_is_set_key(use_ctx, "ias.store")
         ? (aim_ctx_param_i64_or(use_ctx, "ias.store", 1) != 0) : (opt.store_cartesian_ias != 0);
@@ -7359,6 +7387,10 @@ static int32_t aim_h5_run_project_selected_core_impl(
     }
     if (!wfn) {
         if (aim_h5_periodic_grid_info(h5_path, NULL, NULL) == AIM_OK) {
+            if (bie_partition_selection != AIM_H5_BIE_PARTITION_SELECT_AUTO) {
+                if (own_ctx) aim_ctx_destroy(own_ctx);
+                return AIM_ERR_UNSUPPORTED;
+            }
             int32_t select_rc = aim_h5_selector_report_set(
                 requested_selector, "periodic_scalar", selector_report);
             if (populate_integrals_auto) populate_integrals = 0;
@@ -7428,6 +7460,10 @@ static int32_t aim_h5_run_project_selected_core_impl(
             }
         }
         if (aim_h5_uniform_grid_info(h5_path, NULL, NULL, NULL) == AIM_OK) {
+            if (bie_partition_selection != AIM_H5_BIE_PARTITION_SELECT_AUTO) {
+                if (own_ctx) aim_ctx_destroy(own_ctx);
+                return AIM_ERR_UNSUPPORTED;
+            }
             int32_t select_rc = aim_h5_selector_report_set(
                 requested_selector, "uniform_grid_scalar", selector_report);
             if (populate_integrals_auto) populate_integrals = 0;
@@ -7756,7 +7792,21 @@ static int32_t aim_h5_run_project_selected_core_impl(
         if (eval_wfn->atomic_Z[a] > 0.0) ++n_real_atoms;
     }
     const int32_t has_nna = (cp_rep.counts_nbrc[0] > n_real_atoms) ? 1 : 0;
-    if (opt.n_selected_basins > 0 && opt.selected_basins != NULL) {
+    const int topological_route_required =
+        eval_wfn->nelec <= 1e-14 || gdf_only || opt.density_cutoff > 0.0 ||
+        ((!aim_h5_wfn_is_hollow_ecp(eval_wfn)) &&
+         (((cp_rep.euler == 1 || expected_euler >= 2) &&
+           (cp_rep.counts_nbrc[0] != nat || n_real_atoms != nat)) ||
+          ((cp_rep.euler == 1 || expected_euler >= 2) && (nat > 2 || eval_wfn->n_hcenters >= 64)))) ||
+        (aim_h5_wfn_is_hollow_ecp(eval_wfn) && try_bie && (nat > 2 || eval_wfn->n_hcenters >= 64) &&
+         (cp_rep.euler == 1 || expected_euler >= 2) && cp_rep.n_degenerate == 0);
+    if (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_TOPOLOGICAL_COMPONENT_SUM &&
+        opt.n_selected_basins > 0) {
+        rc_bas = AIM_ERR_UNSUPPORTED;
+    } else if (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_RAY &&
+               opt.n_selected_basins <= 0 && topological_route_required) {
+        rc_bas = AIM_ERR_UNSUPPORTED;
+    } else if (opt.n_selected_basins > 0 && opt.selected_basins != NULL) {
         if (opt.n_selected_basins > max_basins) {
             if (ap) aim_multipole_approx_density_destroy(ap);
             free(cps); free(atoms); free(errs); free(energy_error_estimates);
@@ -7849,7 +7899,8 @@ static int32_t aim_h5_run_project_selected_core_impl(
             aim_basin_report rep;
             memset(&rep, 0, sizeof(rep));
             int32_t rca = aim_integrate_atom_adaptive(use_ctx, eval_wfn, a0, eff_population_tolerance, 1e-2, mr, try_bie, &atoms[si], &rep);
-            if (rca == AIM_ERR_UNSUPPORTED && compute_bie == AIM_H5_BIE_AUTO) {
+            if (rca == AIM_ERR_UNSUPPORTED && compute_bie == AIM_H5_BIE_AUTO &&
+                bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_AUTO) {
                 got_bie = 0;
                 rca = aim_integrate_atom_adaptive(use_ctx, eval_wfn, a0, eff_population_tolerance, 1e-2, mr, 0, &atoms[si], &rep);
             }
@@ -7891,15 +7942,11 @@ static int32_t aim_h5_run_project_selected_core_impl(
             atoms[a].E_BIE = got_bie ? vnn_a : NAN;
             atoms[a].lambda_loc = NAN;
         }
-    } else if (gdf_only || opt.density_cutoff > 0.0 ||
-               ((!aim_h5_wfn_is_hollow_ecp(eval_wfn)) &&
-                (((cp_rep.euler == 1 || expected_euler >= 2) &&
-                  (cp_rep.counts_nbrc[0] != nat || n_real_atoms != nat)) ||
-                 ((cp_rep.euler == 1 || expected_euler >= 2) && (nat > 2 || eval_wfn->n_hcenters >= 64)))) ||
-               (aim_h5_wfn_is_hollow_ecp(eval_wfn) && try_bie && (nat > 2 || eval_wfn->n_hcenters >= 64) &&
-                (cp_rep.euler == 1 || expected_euler >= 2) && cp_rep.n_degenerate == 0)) {
+    } else if (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_TOPOLOGICAL_COMPONENT_SUM ||
+               topological_route_required) {
         bie_partition = AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM;
-        int32_t mode_flag = (compute_bie == AIM_H5_BIE_ON) ? -1 : got_bie;
+        int32_t mode_flag = (compute_bie == AIM_H5_BIE_ON ||
+                             bie_partition_selection != AIM_H5_BIE_PARTITION_SELECT_AUTO) ? -1 : got_bie;
         int32_t saved_has_guide = use_ctx->has_guide;
         aim_density_source saved_guide = use_ctx->guide;
         aim_density_source ap_gsrc;
@@ -7928,7 +7975,8 @@ static int32_t aim_h5_run_project_selected_core_impl(
         rc_bas = aim_integrate_basins_tol_estimates(
             use_ctx, eval_wfn, eff_population_tolerance, 1e-4, try_bie, atoms, errs,
             radial_error_E_estimate, angular_error_E_estimate);
-        if (rc_bas == AIM_ERR_UNSUPPORTED && compute_bie == AIM_H5_BIE_AUTO) {
+        if (rc_bas == AIM_ERR_UNSUPPORTED && compute_bie == AIM_H5_BIE_AUTO &&
+            bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_AUTO) {
             got_bie = 0;
             rc_bas = aim_integrate_basins_tol_estimates(
                 use_ctx, eval_wfn, eff_population_tolerance, 1e-4, 0, atoms, errs,
@@ -7936,7 +7984,8 @@ static int32_t aim_h5_run_project_selected_core_impl(
         }
         use_ctx->has_guide = saved_has_guide;
         use_ctx->guide = saved_guide;
-        if (rc_bas == AIM_ERR_CONVERGE && (cp_rep.euler == 1 || expected_euler >= 2) &&
+        if (rc_bas == AIM_ERR_CONVERGE && bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_AUTO &&
+            (cp_rep.euler == 1 || expected_euler >= 2) &&
             (!aim_h5_wfn_is_hollow_ecp(eval_wfn) || (try_bie && cp_rep.n_degenerate == 0))) {
             for (int32_t a = 0; a < max_basins; ++a) {
                 radial_error_E_estimate[a] = NAN;
