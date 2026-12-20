@@ -534,7 +534,11 @@ static int test_h5_three_modes_and_stripped(aim_ctx *ctx, const aim_gaussian_df 
     CHECK(aim_ctx_set_df_mode(ctx, AIM_DF_MODE_POLISH) == AIM_OK, "set mode polish");
     CHECK(aim_h5_run_project_selected(ctx, p_polish, &popt, NULL, NULL, &nc_p, &na_p) == AIM_OK, "run polish project");
     CHECK(aim_ctx_set_df_mode(ctx, AIM_DF_MODE_ONLY) == AIM_OK, "set mode only");
+    CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "topological_component_sum", NULL, 0) == AIM_OK,
+          "select the component sum for the DF-only comparison");
     CHECK(aim_h5_run_project_selected(ctx, p_only, &popt, NULL, NULL, &nc_o, &na_o) == AIM_OK, "run df_only project");
+    CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0) == AIM_OK,
+          "restore automatic routing after the DF-only comparison");
 
     int32_t m_e = -1, r_e = -1, m_p = -1, r_p = -1, m_o = -1, r_o = -1;
     CHECK(aim_h5_read_eval_mode(p_exact, &m_e, &r_e) == AIM_OK &&
@@ -591,8 +595,12 @@ static int test_h5_three_modes_and_stripped(aim_ctx *ctx, const aim_gaussian_df 
     aim_ctx *ctx_def = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     CHECK(ctx_def != NULL, "fresh default ctx");
     int32_t nc_s = 0, na_s = 0, m_s = -1, r_s = -1;
+    CHECK(aim_ctx_set_param_str(ctx_def, "basin.bie_partition", "topological_component_sum", NULL, 0) == AIM_OK,
+          "select the component sum for the stripped DF-only comparison");
     CHECK(aim_h5_run_project_selected(ctx_def, p_strip, &popt, NULL, NULL, &nc_s, &na_s) == AIM_OK,
           "run project on standalone stripped .aimh5");
+    CHECK(aim_ctx_set_param_str(ctx_def, "basin.bie_partition", "auto", NULL, 0) == AIM_OK,
+          "restore automatic routing after the stripped DF-only comparison");
     CHECK(aim_h5_read_eval_mode(p_strip, &m_s, &r_s) == AIM_OK &&
           m_s == AIM_DF_MODE_ONLY && r_s == 0, "stripped project stamped df_only/research=0");
 

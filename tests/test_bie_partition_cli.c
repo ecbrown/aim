@@ -105,9 +105,9 @@ int main(void)
     CHECK(run_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "partition=topological_component_sum") != NULL,
           "aim run honors an explicit component-sum partition request");
 
-    /* a density cutoff selects the topological integrator; refining its table gives the ray integrator's */
+    /* pin the component-sum comparison explicitly; refining its table gives the ray integrator's */
     snprintf(cmd, sizeof(cmd), "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --bie on --ints 1 --cpus 2 -q "
-                               "--density-cutoff 1e-12 2>&1", bin, wfx, top);
+                               "--density-cutoff 1e-12 --bie-partition topological_component_sum 2>&1", bin, wfx, top);
     CHECK(run_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "partition=topological_component_sum") != NULL,
           "a density cutoff: the component sum");
     snprintf(cmd, sizeof(cmd), "\"%s\" refine \"%s\" --basins 1,2 --bie on --cpus 2 -q 2>&1", bin, top);

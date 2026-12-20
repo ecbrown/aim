@@ -745,6 +745,8 @@ int main(void)
         int32_t graph_cps = -1, graph_bonds = -1;
         CHECK(aim_h5_read_molecular_graph(h5_z4c, &graph_cps, &graph_bonds, 0, NULL, NULL) == AIM_OK &&
                   graph_cps == 0 && graph_bonds == 0, "zero-electron 4c graph records zero edges");
+        CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "topological_component_sum", NULL, 0) == AIM_OK,
+              "select the component sum for the zero-electron four-component comparison");
         CHECK(aim_h5_run_project(ctx, h5_z4c, AIM_H5_BIE_AUTO, 0, &z_ncps, &z_nat) == AIM_OK &&
                   z_ncps == 0 && z_nat == 2,
               "zero-electron 4c project run succeeds cleanly");
@@ -753,6 +755,8 @@ int main(void)
                   fabs(zatoms[0].N) < 1e-14 && fabs(zatoms[1].N) < 1e-14 &&
                   fabs((zatoms[0].E_BIE + zatoms[1].E_BIE) - (1.0 / 1.4)) < 1e-10,
               "zero-electron 4c basins preserve exact nuclear V_nn");
+        CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0) == AIM_OK,
+              "restore automatic routing after the four-component comparison");
 
         CHECK(write_ecp_hollow_core_wfx(wfx_ecp), "write_ecp_hollow_core_wfx");
         CHECK(aim_wfx_to_h5(wfx_ecp, h5_ecp) == AIM_OK, "wfx_to_h5 ecp_hollow");

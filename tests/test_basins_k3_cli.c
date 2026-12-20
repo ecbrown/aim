@@ -84,7 +84,8 @@ int main(void)
     snprintf(h5, sizeof(h5), "%s/k3cli_%d_shoulder.aimh5", AIM_BINARY_DIR, pid);
     snprintf(js, sizeof(js), "%s/k3cli_%d_shoulder.json", AIM_BINARY_DIR, pid);
     CHECK(k3_write_shoulder_proton(wfx), "write the shoulder-proton fixture");
-    snprintf(cmd, sizeof(cmd), "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --bie on --ints 1 --cpus 2 -q --json \"%s\" 2>&1",
+    snprintf(cmd, sizeof(cmd), "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --bie on --bie-partition "
+                               "topological_component_sum --ints 1 --cpus 2 -q --json \"%s\" 2>&1",
              bin, wfx, h5, js);
     CHECK(run_capture(cmd, out, sizeof(out)) == 0, "aim run completes");
     CHECK(strstr(out, "MULTINUCLEAR basin 1 (He1+H2)") != NULL, "the terminal names the multi-nuclear basin");
@@ -141,7 +142,8 @@ int main(void)
         snprintf(js_s, sizeof(js_s), "%s/k3cli_%d_surface.json", AIM_BINARY_DIR, pid);
         CHECK(k3_write_surface_proton(wfx_s), "write the surface-proton fixture");
         snprintf(cmd, sizeof(cmd),
-                 "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --bie on --ints 1 --cpus 2 -q --json \"%s\" 2>&1",
+                 "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --bie on --bie-partition "
+                 "topological_component_sum --ints 1 --cpus 2 -q --json \"%s\" 2>&1",
                  bin, wfx_s, h5_s, js_s);
         (void)run_capture(cmd, out, sizeof(out));
         CHECK(strstr(out, "UNASSIGNED nucleus 3 lies on a zero-flux surface") != NULL &&
@@ -159,7 +161,8 @@ int main(void)
         snprintf(wfx_b, sizeof(wfx_b), "%s/k3cli_%d_bare.wfx", AIM_BINARY_DIR, pid);
         snprintf(h5_b, sizeof(h5_b), "%s/k3cli_%d_bare.aimh5", AIM_BINARY_DIR, pid);
         CHECK(k3_write_bare_protons(wfx_b), "write the bare-proton fixture");
-        snprintf(cmd, sizeof(cmd), "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --bie on --ints 1 --cpus 2 -q 2>&1",
+        snprintf(cmd, sizeof(cmd), "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --bie on --bie-partition "
+                                   "topological_component_sum --ints 1 --cpus 2 -q 2>&1",
                  bin, wfx_b, h5_b);
         (void)run_capture(cmd, out, sizeof(out));
         snprintf(cmd, sizeof(cmd), "\"%s\" verify --audit \"%s\" 2>&1", bin, h5_b);
@@ -175,7 +178,8 @@ int main(void)
         snprintf(wfx_p, sizeof(wfx_p), "%s/k3cli_%d_pair.wfx", AIM_BINARY_DIR, pid);
         snprintf(h5_p, sizeof(h5_p), "%s/k3cli_%d_pair.aimh5", AIM_BINARY_DIR, pid);
         CHECK(k3_write_shoulder_pair(wfx_p), "write the shoulder-pair fixture");
-        snprintf(cmd, sizeof(cmd), "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --bie on --ints 1 --cpus 2 -q 2>&1",
+        snprintf(cmd, sizeof(cmd), "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --bie on --bie-partition "
+                                   "topological_component_sum --ints 1 --cpus 2 -q 2>&1",
                  bin, wfx_p, h5_p);
         CHECK(run_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "MULTINUCLEAR basin 1 (He1+H2)") != NULL,
               "aim run on the pair names the multi-nuclear basin");

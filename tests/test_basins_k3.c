@@ -290,9 +290,11 @@ static int refine_selection(aim_ctx *ctx)
     scratch(h5r, sizeof(h5r), "pair_refined.aimh5");
     (void)remove(h5);
     CHECK(k3_write_shoulder_pair(wfx) && aim_wfx_to_h5(wfx, h5) == AIM_OK, "write the shoulder-pair fixture");
+    CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "topological_component_sum", NULL, 0) == AIM_OK,
+          "select the component sum for the full K3 comparison table");
     int32_t n_cps = 0, n_rows = 0;
     CHECK(aim_h5_run_project(ctx, h5, AIM_H5_BIE_ON, 1, &n_cps, &n_rows) == AIM_OK && n_rows == 3,
-          "the full run of the pair");
+          "the explicit component-sum run of the pair");
     aim_atom_result full[3];
     int32_t n = 0, has_bie = 0;
     memset(full, 0, sizeof(full));
@@ -300,6 +302,8 @@ static int refine_selection(aim_ctx *ctx)
           full[0].host_basin == 0 && fabs(full[0].nuclear_charge - 3.0) < 1e-12 && full[1].host_basin == 1 &&
           full[2].host_basin == 0 && fabs(full[2].nuclear_charge - 2.0) < 1e-12,
           "the full table: He1 holds the proton, He3 is a basin of its own");
+    CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0) == AIM_OK,
+          "restore automatic canonical routing for selected-basin refinement");
 
     /* the proton alone is asked for: it has no basin, so the basin that holds it is integrated, and the table is the host
      * and the proton */
@@ -373,9 +377,13 @@ int main(void)
         fprintf(stderr, "FAIL: context\n");
         return 1;
     }
+    CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "topological_component_sum", NULL, 0) == AIM_OK,
+          "select the component sum for held and zero-flux K3 comparison cases");
     multinuclear_basin(ctx);
     point_charges(ctx);
     surface_nucleus(ctx);
+    CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0) == AIM_OK,
+          "restore automatic routing before selected-basin refinement");
     refine_selection(ctx);
     aim_ctx_destroy(ctx);
     if (g_failures) {

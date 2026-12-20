@@ -7306,6 +7306,17 @@ static int32_t aim_h5_run_project_selected_core_impl(
         /* An energy partition saved in the input project does not constrain a graph-only run. */
         bie_partition_selection = AIM_H5_BIE_PARTITION_SELECT_AUTO;
     }
+    if (opt.n_selected_basins > 0 && !caller_has_bie_partition &&
+        bie_partition_selection != AIM_H5_BIE_PARTITION_SELECT_AUTO) {
+        /* Selected refinement uses the ray route. A partition inherited from the input
+         * table does not select the method of the new refinement. */
+        const int32_t reset_rc = aim_ctx_set_param_str(use_ctx, "basin.bie_partition", "auto", NULL, 0);
+        if (reset_rc != AIM_OK) {
+            if (own_ctx) aim_ctx_destroy(own_ctx);
+            return reset_rc;
+        }
+        bie_partition_selection = AIM_H5_BIE_PARTITION_SELECT_AUTO;
+    }
     if (bie_partition_selection != AIM_H5_BIE_PARTITION_SELECT_AUTO) {
         if (compute_bie == AIM_H5_BIE_OFF || opt.graph_only) {
             if (own_ctx) aim_ctx_destroy(own_ctx);

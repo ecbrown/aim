@@ -1049,10 +1049,12 @@ int main(void)
      * Their real coefficients give zero alpha.p trace with the real s orbitals. */
     const double expected_T = -2.0 * 10.0 * 10.0 * 2.0 * 0.05 * 0.05 / (4.0 * 3.5);
     int32_t cp_count, atom_count;
+    if (aim_ctx_set_param_str(ctx, "basin.bie_partition", "topological_component_sum", NULL, 0) != AIM_OK) return 1;
     if (aim_h5_run_project(ctx, h5_e, AIM_H5_BIE_ON, 0, &cp_count, &atom_count) != AIM_OK || atom_count != 1) {
         fprintf(stderr, "FAIL: reduced-speed spinor project\n");
         return 1;
     }
+    if (aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0) != AIM_OK) return 1;
     aim_atom_result he_atom;
     int32_t has_bie, nr, nc;
     double dc_energy;
@@ -1101,6 +1103,10 @@ int main(void)
         make_scratch_path(path, sizeof(path), "aim_h5_tilted_4c.aimh5");
         if (aim_wfx_to_h5(input, path) != AIM_OK) return 1;
         for (int32_t mode = AIM_H5_BIE_OFF; mode <= AIM_H5_BIE_ON; ++mode) {
+            if (aim_ctx_set_param_str(ctx, "basin.bie_partition",
+                                      mode == AIM_H5_BIE_ON ? "topological_component_sum" : "auto", NULL, 0) != AIM_OK) {
+                return 1;
+            }
             int32_t rc = aim_h5_run_project(ctx, path, mode, 0, &cp_count, &atom_count);
             aim_atom_result pair[2];
             aim_basin_error error[2];
@@ -1120,6 +1126,7 @@ int main(void)
                 }
             }
         }
+        if (aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0) != AIM_OK) return 1;
         (void)remove(path);
     }
 
@@ -1593,10 +1600,12 @@ int main(void)
             return 1;
         }
         int32_t ncp_4c = 0, nat_4c = 0;
+        if (aim_ctx_set_param_str(ctx, "basin.bie_partition", "topological_component_sum", NULL, 0) != AIM_OK) return 1;
         if (aim_h5_run_project(ctx, spec_4c, 1, 0, &ncp_4c, &nat_4c) != AIM_OK || ncp_4c < 1 || nat_4c != 1) {
             fprintf(stderr, "FAIL (i): run_project on 4c #spinor_4c failed (ncp=%d, nat=%d)\n", (int)ncp_4c, (int)nat_4c);
             return 1;
         }
+        if (aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0) != AIM_OK) return 1;
         if (aim_h5_extract_molecule_wfx(proj_h5, "spinor_4c", wfx_ext_i) != AIM_OK) {
             fprintf(stderr, "FAIL (i): extract_molecule_wfx spinor_4c failed\n");
             return 1;

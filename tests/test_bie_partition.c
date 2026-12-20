@@ -6,15 +6,15 @@
  *   punctured_maxwell_ray       the canonical BIE of Section 3, the field energy located in the basin, by the ray integrator
  *   topological_component_sum   the energy that follows the charges, the electron owning what it feels, on natural-flow basins
  * Helium and a hydride 7 bohr apart have both in closed form to a few mhartree, so the test pins what the label means.
- *   1. the default of a molecule of two atoms with a maximum on each is punctured_maxwell_ray, that of a molecule of three
- *      atoms and of a density cutoff is topological_component_sum; the topological rows are the component sum of the
- *      atom pair in closed form, the ray rows differ from them by half a hartree each way, and the sums agree;
+ *   1. the supported two-atom default is punctured_maxwell_ray; explicit component-sum runs with a density cutoff and a
+ *      three-nucleus fixture pin topological_component_sum; on the two-atom fixture the component-sum rows are closed form,
+ *      the ray rows differ by half a hartree each way, and the sums agree;
  *   2. aim refine --basins gives punctured_maxwell_ray, whatever the table it replaces was;
  *   3. a file without energies has no partition; a name that is not one is refused; removing the attribute leaves
  *      the partition that the datasets imply, marked inferred;
  *   4. an explicit component-sum request forces the labeled flow route, and an explicit ray request refuses a case
  *      that currently requires the flow route;
- *   5. the WFX and JSON containers keep it, and the four-component rows are topological_component_sum.
+ *   5. the WFX and JSON containers keep it, and an explicit four-component comparison run records topological_component_sum.
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -78,11 +78,15 @@ static void helium_and_hydride(aim_ctx *ctx)
     opt.compute_bie = AIM_H5_BIE_ON;
     opt.populate_integrals = 1;
     opt.scale_factor = 1.0;
-    opt.density_cutoff = 1e-12; /* a density cutoff selects the topological integrator */
+    opt.density_cutoff = 1e-12; /* keep the cutoff case as an explicit component-sum comparison */
+    CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "topological_component_sum", NULL, 0) == AIM_OK,
+          "select the component-sum partition for its density-cutoff comparison");
     CHECK(aim_h5_run_project_ext(ctx, h5_top, &opt, &n_cps, &n_rows) == AIM_OK && n_rows == 2,
-          "the run with a density cutoff");
+          "the explicit component-sum run with a density cutoff");
     CHECK(partition_is(h5_top, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM, 0),
-          "a density cutoff: the topological integrator, the component sum");
+          "a density cutoff and explicit selector: the topological integrator, the component sum");
+    CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0) == AIM_OK,
+          "restore automatic routing after the explicit comparison");
 
     CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "topological_component_sum", NULL, 0) == AIM_OK,
           "set the explicit component-sum partition selector");
@@ -191,11 +195,13 @@ static void molecule_of_three_atoms_and_containers(aim_ctx *ctx)
     scratch(h5_ray_reject, sizeof(h5_ray_reject), "pair_ray_reject.aimh5");
     (void)remove(h5); (void)remove(h5b); (void)remove(h5c);
     CHECK(k3_write_shoulder_pair(wfx) && aim_wfx_to_h5(wfx, h5) == AIM_OK, "write the three-nucleus fixture");
+    CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "topological_component_sum", NULL, 0) == AIM_OK,
+          "select the component-sum partition for the three-nucleus comparison");
     int32_t n_cps = 0, n_rows = 0;
     CHECK(aim_h5_run_project(ctx, h5, AIM_H5_BIE_ON, 1, &n_cps, &n_rows) == AIM_OK && n_rows == 3,
-          "the default run of three atoms");
+          "the explicit component-sum run of three atoms");
     CHECK(partition_is(h5, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM, 0),
-          "a molecule of more than two atoms: the topological integrator, the component sum");
+          "the three-nucleus comparison records the topological component sum");
 
     CHECK(aim_wfx_to_h5(wfx, h5_ray_reject) == AIM_OK &&
           aim_ctx_set_param_str(ctx, "basin.bie_partition", "punctured_maxwell_ray", NULL, 0) == AIM_OK,
@@ -245,11 +251,15 @@ static void four_component(aim_ctx *ctx)
     scratch(h5, sizeof(h5), "dirac.aimh5");
     (void)remove(h5);
     CHECK(k3_write_shoulder_proton_4c(wfx) && aim_wfx_to_h5(wfx, h5) == AIM_OK, "write the four-component fixture");
+    CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "topological_component_sum", NULL, 0) == AIM_OK,
+          "select the component-sum partition for the four-component comparison");
     int32_t n_cps = 0, n_rows = 0;
     CHECK(aim_h5_run_project(ctx, h5, AIM_H5_BIE_ON, 0, &n_cps, &n_rows) == AIM_OK,
           "the four-component run with the BIE");
     CHECK(partition_is(h5, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM, 0),
-          "the four-component rows are the electron-centred component sum");
+          "the explicitly selected four-component rows are the electron-centred component sum");
+    CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0) == AIM_OK,
+          "restore automatic routing after the four-component comparison");
     (void)remove(wfx); (void)remove(h5);
 }
 

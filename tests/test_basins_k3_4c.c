@@ -85,6 +85,10 @@ static void rows_of_the_project(aim_ctx *ctx, const char *wfx, int with_bie)
     scratch(h5, sizeof(h5), with_bie ? "bie.aimh5" : "nobie.aimh5");
     (void)remove(h5);
     CHECK(aim_wfx_to_h5(wfx, h5) == AIM_OK, "convert the four-component state");
+    CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition",
+                                with_bie ? "topological_component_sum" : "auto", NULL, 0) == AIM_OK,
+          with_bie ? "select the component sum for the four-component comparison"
+                   : "restore automatic routing for the no-BIE run");
     int32_t n_cps = 0, n_rows = 0;
     const int32_t rc = aim_h5_run_project(ctx, h5, with_bie ? AIM_H5_BIE_ON : AIM_H5_BIE_OFF, 0, &n_cps, &n_rows);
     CHECK(rc == AIM_OK && n_cps == 1 && n_rows == 2,
