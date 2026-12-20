@@ -599,6 +599,14 @@ AIM_INTERNAL int32_t aim_sym_rep_character(const aim_sym_rep *rep, int32_t irrep
     return AIM_OK;
 }
 
+AIM_INTERNAL int32_t aim_sym_rep_irrep_matrix(const aim_sym_rep *rep, int32_t irrep, int32_t op, double *out)
+{
+    if (!rep || !out || irrep < 0 || irrep >= rep->n_irrep || op < 0 || op >= rep->n_ops) return AIM_ERR_ARG;
+    const size_t d = (size_t)rep->irrep[irrep].dim;
+    memcpy(out, rep->irrep[irrep].gamma + (size_t)op * d * d, d * d * sizeof(double));
+    return AIM_OK;
+}
+
 static int32_t sym_rep_generators(const aim_sym_rep *rep, int32_t *generator, int32_t *n_generator_out)
 {
     if (!rep) return AIM_ERR_ARG;
@@ -1068,6 +1076,89 @@ static void sym_rep_transform_rdm2(int32_t n, const double *U, const double *in,
                     for (int32_t i = 0; i < n; ++i) v += U[(size_t)s * (size_t)n + (size_t)i] * a[sym_rep_rdm4_index(n, p, q, r, i)];
                     out[sym_rep_rdm4_index(n, p, q, r, s)] = v;
                 }
+}
+
+AIM_INTERNAL int32_t aim_sym_rep_ci_multiplet_check(
+    const aim_sym_rep *rep, int32_t n_orb, int32_t n_det, const uint32_t *det_a, const uint32_t *det_b,
+    const int32_t *orb_space, const double *U, int32_t n_state, const int32_t *multiplet_id,
+    const int32_t *irrep_id, const int32_t *partner_id, const double *ci, double tol, double *defect_out)
+{
+    if (defect_out) *defect_out = 0.0;
+    if (!rep || n_orb < 1 || n_orb > 32 || n_det < 1 || !det_a || !det_b || !U || n_state < 1 || n_state > 256 ||
+        !multiplet_id || !irrep_id || !partner_id || !ci || !(tol > 0.0) || !isfinite(tol)) return AIM_ERR_ARG;
+    int32_t rc = sym_rep_action_check(rep, n_orb, U);
+    if (rc != AIM_OK) return rc;
+    size_t batch = 0, batch_bytes = 0;
+    if (!sym_rep_size_mul((size_t)n_state, (size_t)n_det, &batch) ||
+        !sym_rep_size_mul(batch, sizeof(double), &batch_bytes)) return AIM_ERR_RANGE;
+    for (size_t k = 0; k < batch; ++k) if (!isfinite(ci[k])) return AIM_ERR_ARG;
+    for (int32_t s = 0; s < n_state; ++s) {
+        const int32_t ir = irrep_id[s];
+        if (multiplet_id[s] < 0 || ir < 0 || ir >= rep->n_irrep || partner_id[s] < 0 ||
+            partner_id[s] >= rep->irrep[ir].dim) return AIM_ERR_ARG;
+        uint8_t seen[SYM_REP_MAX_DIM] = {0};
+        int32_t count = 0;
+        for (int32_t t = 0; t < n_state; ++t) {
+            if (multiplet_id[t] != multiplet_id[s]) continue;
+            if (irrep_id[t] != ir || partner_id[t] < 0 || partner_id[t] >= rep->irrep[ir].dim ||
+                seen[partner_id[t]]) return AIM_ERR_PRECISION;
+            seen[partner_id[t]] = 1u;
+            ++count;
+        }
+        const int32_t d = rep->irrep[ir].dim;
+        if (count != d) return AIM_ERR_PRECISION;
+        double norm = 0.0;
+        const double *v = ci + (size_t)s * (size_t)n_det;
+        for (int32_t k = 0; k < n_det; ++k) norm += v[k] * v[k];
+        if (!isfinite(norm) || fabs(sqrt(norm) - 1.0) > tol) return AIM_ERR_PRECISION;
+        for (int32_t t = 0; t < s; ++t) {
+            if (multiplet_id[t] != multiplet_id[s]) continue;
+            double dot = 0.0;
+            const double *w = ci + (size_t)t * (size_t)n_det;
+            for (int32_t k = 0; k < n_det; ++k) dot += v[k] * w[k];
+            if (!isfinite(dot) || fabs(dot) > tol) return AIM_ERR_PRECISION;
+        }
+    }
+    double *transformed = (double *)malloc(batch_bytes);
+    if (!transformed) return AIM_ERR_NOMEM;
+    int32_t generators[AIM_SYM_MAX_OPS], n_generator = 0;
+    rc = sym_rep_generators(rep, generators, &n_generator);
+    double defect = 0.0;
+    for (int32_t gi = 0; gi < n_generator && rc == AIM_OK; ++gi) {
+        const int32_t g = generators[gi];
+        aim_sym_det_action_plan *action = NULL;
+        rc = aim_sym_det_action_plan_create(n_orb, n_det, det_a, det_b, orb_space,
+                                            U + (size_t)g * (size_t)n_orb * (size_t)n_orb, rep->tol, &action);
+        if (rc == AIM_OK) rc = aim_sym_det_action_plan_apply(action, n_state, ci, transformed);
+        if (rc == AIM_OK) {
+            for (int32_t s = 0; s < n_state && rc == AIM_OK; ++s) {
+                const int32_t ir = irrep_id[s];
+                const int32_t d = rep->irrep[ir].dim;
+                const int32_t c = partner_id[s];
+                double residual2 = 0.0, target2 = 0.0;
+                for (int32_t k = 0; k < n_det; ++k) {
+                    double target = 0.0;
+                    for (int32_t t = 0; t < n_state; ++t) {
+                        if (multiplet_id[t] != multiplet_id[s]) continue;
+                        const int32_t r = partner_id[t];
+                        const double gamma = rep->irrep[ir].gamma[
+                            ((size_t)g * (size_t)d + (size_t)r) * (size_t)d + (size_t)c];
+                        target += gamma * ci[(size_t)t * (size_t)n_det + (size_t)k];
+                    }
+                    const double delta = transformed[(size_t)s * (size_t)n_det + (size_t)k] - target;
+                    residual2 += delta * delta;
+                    target2 += target * target;
+                }
+                const double rel = sqrt(residual2) / fmax(1.0, sqrt(target2));
+                defect = fmax(defect, rel);
+                if (!isfinite(rel) || rel > tol) rc = AIM_ERR_PRECISION;
+            }
+        }
+        aim_sym_det_action_plan_destroy(action);
+    }
+    if (defect_out) *defect_out = defect;
+    free(transformed);
+    return rc;
 }
 
 AIM_INTERNAL int32_t aim_sym_rep_multiplet_check(

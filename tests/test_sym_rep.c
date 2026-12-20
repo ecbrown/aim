@@ -164,6 +164,22 @@ int main(void)
     CHECK(short_out[0] == 0.0 && short_out[1] == 0.0 && short_out[2] == 0.0,
           "a refused projector leaves no partial symmetry result");
 
+    /* The induced one-electron CI representation must carry each E component with the exact generated Gamma matrices. */
+    double generated_E[24];
+    for (int32_t g = 0; g < 6; ++g)
+        CHECK(aim_sym_rep_irrep_matrix(rep, e_irrep, g, generated_E + (size_t)g * 4u) == AIM_OK,
+              "read generated E partner matrix");
+    const uint32_t one_e_a[2] = {1u, 2u}, one_e_b[2] = {0u, 0u};
+    const int32_t e_mid[2] = {19, 19}, e_ir[2] = {e_irrep, e_irrep}, e_component[2] = {0, 1};
+    const double e_ci[4] = {1.0, 0.0, 0.0, 1.0};
+    CHECK(aim_sym_rep_ci_multiplet_check(rep, 2, 2, one_e_a, one_e_b, NULL, generated_E, 2,
+                                         e_mid, e_ir, e_component, e_ci, 1e-10, &defect) == AIM_OK,
+          "the induced determinant action matches every E partner transformation (%.3e)", defect);
+    const int32_t swapped_component[2] = {1, 0};
+    CHECK(aim_sym_rep_ci_multiplet_check(rep, 2, 2, one_e_a, one_e_b, NULL, generated_E, 2,
+                                         e_mid, e_ir, swapped_component, e_ci, 1e-10, NULL) == AIM_ERR_PRECISION,
+          "a partner label inconsistent with the actual CI action is rejected");
+
     /* A partner pair in the traceless quadratic representation; its equal average is invariant at ranks one and two. */
     const int32_t mid[2] = {7, 7}, ir[2] = {e_irrep, e_irrep}, component[2] = {0, 1};
     const double energy[2] = {-1.25, -1.25}, weight[2] = {0.5, 0.5};

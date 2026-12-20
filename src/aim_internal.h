@@ -1576,6 +1576,8 @@ AIM_INTERNAL int32_t aim_sym_rep_n_irrep(const aim_sym_rep *rep);
 AIM_INTERNAL int32_t aim_sym_rep_irrep_dim(const aim_sym_rep *rep, int32_t irrep);
 AIM_INTERNAL int32_t aim_sym_rep_irrep_schur_dim(const aim_sym_rep *rep, int32_t irrep);
 AIM_INTERNAL int32_t aim_sym_rep_character(const aim_sym_rep *rep, int32_t irrep, int32_t op, double *out);
+AIM_INTERNAL int32_t aim_sym_rep_irrep_matrix(
+    const aim_sym_rep *rep, int32_t irrep, int32_t op, double *gamma_out);
 /* Central projector P_irrep = d/(|G| nu) sum_g chi(g) U(g), on a checked real orthogonal representation U. */
 AIM_INTERNAL int32_t aim_sym_rep_project(
     const aim_sym_rep *rep, int32_t irrep, int32_t n, const double *U, const double *x, double *y);
@@ -1616,6 +1618,13 @@ AIM_INTERNAL int32_t aim_sym_rep_multiplet_check(
     const aim_sym_rep *rep, int32_t n, const double *U, int32_t n_state, const int32_t *multiplet_id,
     const int32_t *irrep_id, const int32_t *partner_id, const double *energy, const double *weight,
     const double *rdm1, const double *rdm2, double tol, double *defect_out);
+/* Verify that every normalized, complete CI partner family transforms componentwise as its generated Gamma(g), using
+ * the exact induced determinant action. ci_root_major is [n_state][n_det]; every family uses the same determinant basis. */
+AIM_INTERNAL int32_t aim_sym_rep_ci_multiplet_check(
+    const aim_sym_rep *rep, int32_t n_orb, int32_t n_det, const uint32_t *det_a, const uint32_t *det_b,
+    const int32_t *orb_space, const double *U_all_ops, int32_t n_state, const int32_t *multiplet_id,
+    const int32_t *irrep_id, const int32_t *partner_id, const double *ci_root_major,
+    double tol, double *defect_out);
 
 AIM_INTERNAL void    aim_density_contract_mo_batch(
     int32_t n_mo, int32_t n_ao, int32_t n_comp,
