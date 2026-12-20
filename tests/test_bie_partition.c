@@ -223,6 +223,129 @@ static void h4_tetrahedral_non_nuclear_attractor(int force_c1)
     (void)remove(h5);
 }
 
+static void asymmetric_single_nna_with_held_nuclei(void)
+{
+    char wfx[1024], h5[1024];
+    scratch(wfx, sizeof(wfx), "asymmetric_nna.wfx");
+    scratch(h5, sizeof(h5), "asymmetric_nna.aimh5");
+    (void)remove(wfx);
+    (void)remove(h5);
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OPENMP, AIM_TEST_THREAD_COUNT);
+    CHECK(ctx != NULL, "asymmetric single-NNA regional context");
+    if (!ctx) return;
+
+    int32_t create_status = AIM_ERR_ARG;
+    aim_wfn *source = bp_create_single_nna_c1(&create_status);
+    CHECK(source && create_status == AIM_OK && fabs(aim_wfn_nelec(source) - 1.0) < 1e-14,
+          "build a normalized four-centre one-electron state");
+    if (!source || create_status != AIM_OK) {
+        if (source) aim_wfn_destroy(source);
+        aim_ctx_destroy(ctx);
+        return;
+    }
+
+    aim_cp cps[16];
+    aim_cp_search_report search;
+    memset(cps, 0, sizeof(cps));
+    memset(&search, 0, sizeof(search));
+    const int32_t cp_status = aim_search_critical_points(ctx, source, NULL, 16, cps, &search);
+    const int topology_ok = cp_status == AIM_OK && search.n_found == 1 && search.n_written == 1 &&
+        search.counts_nbrc[0] == 1 && search.euler == 1 && search.n_degenerate == 0 && search.status_flags == 0 &&
+        cps[0].type == AIM_CP_ATTRACTOR && cps[0].rank == 3 && cps[0].signature == -3 &&
+        cps[0].local_test_passed && hypot(hypot(cps[0].xyz[0], cps[0].xyz[1]), cps[0].xyz[2]) < 1e-8;
+    CHECK(topology_ok, "the analytic two-Gaussian density has exactly one non-nuclear maximum");
+    if (!topology_ok) {
+        aim_wfn_destroy(source);
+        aim_ctx_destroy(ctx);
+        return;
+    }
+
+    const double exact_energy = bp_single_nna_c1_reference_energy();
+    aim_energy_breakdown independent;
+    memset(&independent, 0, sizeof(independent));
+    const int32_t energy_status = aim_recompute_total_energy(ctx, source, NULL, &independent);
+    const int energy_ok = energy_status == AIM_OK && isfinite(exact_energy) &&
+        fabs(independent.e_total - exact_energy) < 1e-9;
+    CHECK(energy_ok, "the analytic one-electron Gaussian integrals match the molecular energy");
+    if (!energy_ok) {
+        aim_wfn_destroy(source);
+        aim_ctx_destroy(ctx);
+        return;
+    }
+
+    const int setup_ok = aim_wfn_write_wfx3(source, wfx) == AIM_OK && aim_wfx_to_h5(wfx, h5) == AIM_OK &&
+        aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0) == AIM_OK &&
+        aim_ctx_set_param_i64(ctx, "basin.max_rays", 100000) == AIM_OK;
+    CHECK(setup_ok, "write the naturally C1 one-NNA state with default strict regional tolerances");
+    if (!setup_ok) {
+        aim_wfn_destroy(source);
+        aim_ctx_destroy(ctx);
+        (void)remove(wfx);
+        (void)remove(h5);
+        return;
+    }
+    int32_t n_cps = 0, n_rows = 0;
+    const int32_t regional_status = aim_h5_run_project(ctx, h5, AIM_H5_BIE_ON, 1, &n_cps, &n_rows);
+    if (regional_status != AIM_OK || n_cps != 1 || n_rows != 5 ||
+        !partition_is(h5, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY, 0) ||
+        !bie_status_is(h5, "available", "", 1, 0)) {
+        print_regional_failure("asymmetric-NNA", h5, regional_status, n_cps, n_rows);
+    }
+    CHECK(regional_status == AIM_OK && n_cps == 1 && n_rows == 5 &&
+          partition_is(h5, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY, 0) &&
+          bie_status_is(h5, "available", "", 1, 0),
+          "the automatic symmetry path integrates one NNA plus four held nuclear sites");
+
+    aim_h5_symmetry_report symmetry;
+    memset(&symmetry, 0, sizeof(symmetry));
+    CHECK(aim_h5_read_symmetry(h5, &symmetry) == AIM_OK && strcmp(symmetry.label_found, "C1") == 0 &&
+          strcmp(symmetry.label_used, "C1") == 0,
+          "the generic four-nucleus geometry certifies and uses C1 without a forced override");
+
+    aim_atom_result rows[5];
+    aim_basin_error row_errors[5];
+    int32_t count = 0, has_bie = 0;
+    memset(rows, 0, sizeof(rows));
+    memset(row_errors, 0, sizeof(row_errors));
+    const int32_t rows_status = aim_h5_read_basins(h5, &count, &has_bie, 5, rows, row_errors);
+    CHECK(rows_status == AIM_OK && count == 5 && has_bie == 1, "read the four held rows and their NNA host");
+    if (rows_status == AIM_OK && count == 5) {
+        fprintf(stderr, "asymmetric-NNA raw rows: analytic E=%.12g, molecular E=%.12g\n", exact_energy,
+                independent.e_total);
+        double sum_N = 0.0, sum_E = 0.0, sum_Z = 0.0;
+        for (int32_t a = 0; a < 4; ++a) {
+            sum_N += rows[a].N;
+            sum_E += rows[a].E_BIE;
+            fprintf(stderr, "  row %d held_by=%d N=%.12g E_BIE=%.12g radial_N=%.3g radial_L=%.3g points=%lld "
+                            "panels=%d\n",
+                    (int)a, (int)rows[a].host_basin, rows[a].N, rows[a].E_BIE, row_errors[a].radial_error_N,
+                    row_errors[a].radial_error_L, (long long)row_errors[a].n_points,
+                    (int)row_errors[a].n_unconverged_panels);
+            CHECK(rows[a].atom_index == a && rows[a].host_basin == 5 && rows[a].N == 0.0 &&
+                  rows[a].nuclear_charge == 0.0 && rows[a].q == 0.0 && rows[a].E_BIE == 0.0,
+                  "each positive nuclear site is held by the sole NNA row");
+        }
+        CHECK(rows[4].atom_index == -1 && rows[4].nuclear_charge == 4.0 && rows[4].N > 0.0 &&
+              row_errors[4].n_points > 0,
+              "the non-nuclear maximum owns all four charges and the full one-electron density");
+        fprintf(stderr, "  row 4 NNA N=%.12g E_BIE=%.12g radial_N=%.3g radial_L=%.3g points=%lld panels=%d\n",
+                rows[4].N, rows[4].E_BIE, row_errors[4].radial_error_N, row_errors[4].radial_error_L,
+                (long long)row_errors[4].n_points, (int)row_errors[4].n_unconverged_panels);
+        sum_N += rows[4].N;
+        sum_E += rows[4].E_BIE;
+        sum_Z += rows[4].nuclear_charge;
+        CHECK(fabs(sum_N - 1.0) < 1e-3 && fabs(sum_Z - 4.0) < 1e-12,
+              "raw regional populations close to the normalized overlap without a correction");
+        CHECK(fabs(sum_E - independent.e_total) < 1e-2 && fabs(sum_E - exact_energy) < 1e-2,
+              "the canonical raw regional field energy closes against independent molecular integrals");
+    }
+
+    aim_wfn_destroy(source);
+    aim_ctx_destroy(ctx);
+    (void)remove(wfx);
+    (void)remove(h5);
+}
+
 static void helium_and_hydride(aim_ctx *ctx)
 {
     char wfx[1024], h5_ray[1024], h5_top[1024], h5_selected[1024];
@@ -505,10 +628,11 @@ int main(int argc, char **argv)
 {
     const char *selection = argc > 1 ? argv[1] : "all";
     if (argc > 2 || (strcmp(selection, "all") != 0 && strcmp(selection, "held") != 0 &&
+                     strcmp(selection, "asymmetric_nna") != 0 &&
                      strcmp(selection, "h4") != 0 && strcmp(selection, "h4-unfolded") != 0 &&
                      strcmp(selection, "water") != 0 &&
                      strcmp(selection, "hehyd") != 0 && strcmp(selection, "four") != 0)) {
-        fprintf(stderr, "usage: %s [all|held|h4|h4-unfolded|water|hehyd|four]\n", argv[0]);
+        fprintf(stderr, "usage: %s [all|held|asymmetric_nna|h4|h4-unfolded|water|hehyd|four]\n", argv[0]);
         return 2;
     }
     if (!aim_has_hdf5()) {
@@ -526,6 +650,8 @@ int main(int argc, char **argv)
             molecule_of_three_atoms_and_containers(ctx);
         aim_ctx_destroy(ctx);
     }
+    if (strcmp(selection, "all") == 0 || strcmp(selection, "asymmetric_nna") == 0)
+        asymmetric_single_nna_with_held_nuclei();
     if (strcmp(selection, "all") == 0 || strcmp(selection, "h4") == 0)
         h4_tetrahedral_non_nuclear_attractor(0);
     if (strcmp(selection, "h4-unfolded") == 0)
