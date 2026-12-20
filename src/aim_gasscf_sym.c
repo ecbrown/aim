@@ -305,7 +305,7 @@ static void gas_irrep_name(const gas_abel *ab, int32_t gamma, char *out, size_t 
     const int ci = ab->e_i ? gas_chi(gamma, ab->e_i) : 1;
     const int cs = ab->e_sxz ? gas_chi(gamma, ab->e_sxz) : 1, cv = ab->e_syz ? gas_chi(gamma, ab->e_syz) : 1;
     const char *nm = NULL;
-    char buf[8];
+    char buf[3];
     switch (ab->kind) {
     case GAS_C1: nm = "A"; break;
     case GAS_CI: nm = ci > 0 ? "Ag" : "Au"; break;
@@ -329,7 +329,13 @@ static void gas_irrep_name(const gas_abel *ab, int32_t gamma, char *out, size_t 
     default: break;
     }
     (void)cx; (void)cv;
-    if (!nm) { snprintf(buf, sizeof(buf), "G%d", (int)gamma); nm = buf; }
+    if (!nm) {
+        /* The Abelian subgroup has at most eight irreps, indexed 0 through 7. */
+        buf[0] = 'G';
+        buf[1] = gamma >= 0 && gamma < 8 ? (char)('0' + gamma) : '?';
+        buf[2] = '\0';
+        nm = buf;
+    }
     snprintf(out, cap, "%s", nm);
 }
 
@@ -807,7 +813,7 @@ AIM_INTERNAL int32_t aim_gas_sym_adapt(
     rep->orth_residual = orth;
     for (int32_t t = 0; t < n_act && t < AIM_GASSCF_MAX_ACT_ORBITALS; ++t) {
         rep->active_irrep[t] = irrep[n_inact + t];
-        snprintf(rep->active_label[t], sizeof(rep->active_label[t]), "%s", rep->irrep_name[irrep[n_inact + t]]);
+        memmove(rep->active_label[t], rep->irrep_name[irrep[n_inact + t]], sizeof(rep->active_label[t]));
     }
     gas_ws_free(&ws);
     free(C0); free(w); free(idx); free(imp); free(mix); free(z);
