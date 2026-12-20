@@ -11,7 +11,7 @@ static int32_t aim_wfn_regional_cost_profile_requested = 0;
 
 AIM_INTERNAL int32_t aim_wfn_regional_cost_profile_set(int32_t enable)
 {
-    if (enable != 0 && enable != 1) return AIM_ERR_ARG;
+    if (enable < 0 || enable > 2) return AIM_ERR_ARG;
     aim_wfn_regional_cost_profile_requested = enable;
     return AIM_OK;
 }
@@ -1997,7 +1997,15 @@ static int32_t aim_wfn_regional_add_work(aim_ray_work *total, const aim_ray_work
     for (int32_t stage = 0; stage < AIM_RAY_PROBE_STAGE_COUNT; ++stage) {
         if (aim_wfn_regional_add_count(&total->n_owner_probe_calls[stage], part->n_owner_probe_calls[stage]) != AIM_OK ||
             aim_wfn_regional_add_count(&total->n_owner_probe_failures[stage],
-                                       part->n_owner_probe_failures[stage]) != AIM_OK) return AIM_ERR_RANGE;
+                                       part->n_owner_probe_failures[stage]) != AIM_OK ||
+            aim_wfn_regional_add_count(&total->n_integrated_owner_probe_calls[stage],
+                                       part->n_integrated_owner_probe_calls[stage]) != AIM_OK ||
+            aim_wfn_regional_add_count(&total->n_integrated_owner_probe_failures[stage],
+                                       part->n_integrated_owner_probe_failures[stage]) != AIM_OK ||
+            aim_wfn_regional_add_count(&total->n_signature_owner_probe_calls[stage],
+                                       part->n_signature_owner_probe_calls[stage]) != AIM_OK ||
+            aim_wfn_regional_add_count(&total->n_signature_owner_probe_failures[stage],
+                                       part->n_signature_owner_probe_failures[stage]) != AIM_OK) return AIM_ERR_RANGE;
     }
     return AIM_OK;
 }
@@ -2020,7 +2028,7 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
         !theta_population_error_by_row || !phi_population_error_by_row || !diagnostics_out ||
         !sum_population_out || !sum_energy_out || !sum_population_error_out || !sum_energy_error_out ||
         !n_basins_out) return AIM_ERR_ARG;
-    const int32_t single_ray_profile = aim_wfn_regional_cost_profile_requested;
+    const int32_t cost_profile_mode = aim_wfn_regional_cost_profile_requested;
 
     aim_basin_field field = *base_field;
     field.target = origin_owner;
@@ -2135,7 +2143,7 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
                 tolerance.channel_abs[off + AIM_WFN_OWNER_DIPOLE_X + q] = dipole_tolerance;
         }
 
-        if (single_ray_profile) {
+        if (cost_profile_mode > 0) {
             aim_wfn_regional_cost_profile_requested = 0;
             double direction[3], norm = 0.0;
             for (int32_t q = 0; q < 3; ++q) {
@@ -2150,11 +2158,15 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
             }
             norm = sqrt(norm);
             for (int32_t q = 0; q < 3; ++q) direction[q] /= norm;
-            aim_ray_accum ray = {0};
+            aim_ray_accum profile = {0};
+            aim_basin_report profile_report = {0};
             const int stats_was_enabled = aim_basin_stats_on();
             aim_basin_stats_reset();
             aim_basin_stats_enable(1);
-            const int32_t ray_status = aim_basin_ray(&field, &tolerance, direction, &ray);
+            const double phi = 0.371 * (2.0 * AIM_PI / (double)fold);
+            const int32_t profile_status = cost_profile_mode == 1
+                ? aim_basin_ray(&field, &tolerance, direction, &profile)
+                : aim_basin_cubature_profile_meridian(&field, &tolerance, phi, &profile, &profile_report);
             const int64_t log_rho_calls = aim_basin_stats_get(AIM_STAT_EXACT_LOGRHO);
             const int64_t density_calls = aim_basin_stats_get(AIM_STAT_EXACT_DENSITY);
             const int64_t probe_calls = aim_basin_stats_get(AIM_STAT_PROBES);
@@ -2164,38 +2176,53 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
             size_t row_used = 0;
             for (int32_t local_row = 0; local_row < batch_rows; ++local_row) {
                 const int32_t off = local_row * AIM_WFN_OWNER_CHANNELS;
-                const double value = ray.channel[off + AIM_WFN_OWNER_N];
+                const double value = profile.channel[off + AIM_WFN_OWNER_N];
                 row_sum += value;
                 const int nwrite = snprintf(row_summary + row_used, sizeof(row_summary) - row_used,
-                                            "%s%d:%.8g+/-%.3g", local_row ? "," : "",
+                                            "%s%d:%.8g+/-%.3g/%.3g", local_row ? "," : "",
                                             (int)(batch_start + local_row), value,
-                                            ray.err_channel[off + AIM_WFN_OWNER_N]);
+                                            profile.err_channel[off + AIM_WFN_OWNER_N],
+                                            profile.angular_error_channel[off + AIM_WFN_OWNER_N]);
                 if (nwrite < 0 || (size_t)nwrite >= sizeof(row_summary) - row_used) {
                     row_summary[sizeof(row_summary) - 1] = '\0';
                     break;
                 }
                 row_used += (size_t)nwrite;
             }
+            char probe_summary[256] = {0};
+            size_t probe_used = 0;
+            for (int32_t stage = 0; stage < AIM_RAY_PROBE_STAGE_COUNT; ++stage) {
+                const int nwrite = snprintf(
+                    probe_summary + probe_used, sizeof(probe_summary) - probe_used,
+                    "%s%d:s%lld/%lld,i%lld/%lld", stage ? ";" : "", (int)stage,
+                    (long long)profile.work.n_signature_owner_probe_calls[stage],
+                    (long long)profile.work.n_signature_owner_probe_failures[stage],
+                    (long long)profile.work.n_integrated_owner_probe_calls[stage],
+                    (long long)profile.work.n_integrated_owner_probe_failures[stage]);
+                if (nwrite < 0 || (size_t)nwrite >= sizeof(probe_summary) - probe_used) {
+                    probe_summary[sizeof(probe_summary) - 1] = '\0';
+                    break;
+                }
+                probe_used += (size_t)nwrite;
+            }
             aim_error_detail_set(
-                "shared-owner one-ray cost profile (not a basin integral): origin=%d fold=%d rows=%d status=%d "
-                "direction=(%.5g,%.5g,%.5g) rowN=[%s] rayN=%.9g row_sum_delta=%.3g radial_errN=%.3g "
-                "unresolved=%lld/%lld unlisted=%lld stationary=%lld work=[owner_probe=%lld/%lld,%lld/%lld,%lld/%lld,%lld/%lld "
+                "shared-owner %s cost profile (not a basin integral): origin=%d fold=%d rows=%d status=%d "
+                "direction=(%.5g,%.5g,%.5g) phi=%.5g rowN=[%s] %sN=%.9g row_sum_delta=%.3g radial_errN=%.3g "
+                "theta_errN=%.3g rays=%lld points=%lld "
+                "unresolved=%lld/%lld unlisted=%lld stationary=%lld work=[probe(stage:sig_calls/fails,int_calls/fails)=%s "
                 "radial_owner=%lld/%lld samples=%lld rho_eval=%lld bie_eval=%lld probes=%lld log_rho=%lld density=%lld]",
-                (int)origin_owner, (int)fold, (int)batch_rows, (int)ray_status,
-                direction[0], direction[1], direction[2], row_summary, ray.N, row_sum - ray.N, ray.err_N,
-                (long long)ray.n_unresolved_nodes, (long long)ray.n_unresolved_rays,
-                (long long)ray.n_unlisted_max_nodes, (long long)ray.n_stationary_boundary_nodes,
-                (long long)ray.work.n_owner_probe_calls[AIM_RAY_PROBE_COARSE],
-                (long long)ray.work.n_owner_probe_failures[AIM_RAY_PROBE_COARSE],
-                (long long)ray.work.n_owner_probe_calls[AIM_RAY_PROBE_SEARCH],
-                (long long)ray.work.n_owner_probe_failures[AIM_RAY_PROBE_SEARCH],
-                (long long)ray.work.n_owner_probe_calls[AIM_RAY_PROBE_SETTLE],
-                (long long)ray.work.n_owner_probe_failures[AIM_RAY_PROBE_SETTLE],
-                (long long)ray.work.n_owner_probe_calls[AIM_RAY_PROBE_COMPLEMENT],
-                (long long)ray.work.n_owner_probe_failures[AIM_RAY_PROBE_COMPLEMENT],
-                (long long)ray.work.n_radial_owner_calls, (long long)ray.work.n_radial_owner_failures,
-                (long long)ray.work.n_channel_point_samples, (long long)ray.work.n_density_evaluations,
-                (long long)ray.work.n_bie_evaluations, (long long)probe_calls,
+                cost_profile_mode == 1 ? "one-ray" : "one-meridian",
+                (int)origin_owner, (int)fold, (int)batch_rows, (int)profile_status,
+                direction[0], direction[1], direction[2], phi, row_summary,
+                cost_profile_mode == 1 ? "ray" : "line", profile.N, row_sum - profile.N,
+                profile.err_N, profile_report.angular_error_N,
+                (long long)profile_report.n_rays, (long long)profile_report.n_points,
+                (long long)profile.n_unresolved_nodes, (long long)profile.n_unresolved_rays,
+                (long long)profile.n_unlisted_max_nodes, (long long)profile.n_stationary_boundary_nodes,
+                probe_summary,
+                (long long)profile.work.n_radial_owner_calls, (long long)profile.work.n_radial_owner_failures,
+                (long long)profile.work.n_channel_point_samples, (long long)profile.work.n_density_evaluations,
+                (long long)profile.work.n_bie_evaluations, (long long)probe_calls,
                 (long long)log_rho_calls, (long long)density_calls);
             free(owner_dipole_projector);
             free(owner_permutation);

@@ -1612,7 +1612,8 @@ static double aim_ray_channel_far_radius(const aim_basin_field *fd, double reach
  * order of increasing radius. unresolved is set when the segments cannot be vouched for: an ascent ended on a
  * maximum missing from the list, or the probes ran out before the ray had left every centre behind. Returns the
  * number of segments, or -1 when the probe list cannot be allocated (the ray is then not traced at all). */
-static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int32_t to_infinity, double *scratch,
+static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int32_t to_infinity,
+                              double *scratch,
                               double theta, const aim_ray_hint hint[2], int32_t max_seg, double *seg,
                               aim_crossing *cross, int *n_cross, int *overflow, int *unresolved,
                               double *r_far_out, int *missing_topology_out, int *coordinate_limit_out,
@@ -1916,6 +1917,10 @@ static void aim_ray_work_add(aim_ray_work *t, const aim_ray_work *k)
     for (int32_t stage = 0; stage < AIM_RAY_PROBE_STAGE_COUNT; ++stage) {
         t->n_owner_probe_calls[stage] += k->n_owner_probe_calls[stage];
         t->n_owner_probe_failures[stage] += k->n_owner_probe_failures[stage];
+        t->n_integrated_owner_probe_calls[stage] += k->n_integrated_owner_probe_calls[stage];
+        t->n_integrated_owner_probe_failures[stage] += k->n_integrated_owner_probe_failures[stage];
+        t->n_signature_owner_probe_calls[stage] += k->n_signature_owner_probe_calls[stage];
+        t->n_signature_owner_probe_failures[stage] += k->n_signature_owner_probe_failures[stage];
     }
     t->n_radial_owner_calls += k->n_radial_owner_calls;
     t->n_radial_owner_failures += k->n_radial_owner_failures;
@@ -2290,6 +2295,15 @@ static void aim_ray_eval(const aim_basin_field *fd, const aim_ray_tol *tol, cons
                               seg, cross, &n_cross, &overflow, &unresolved, &r_far,
                               &missing_topology, &coordinate_limit, &unresolved_causes,
                               &complement_checks, &complement_pockets, &out->a.work);
+    for (int32_t stage = 0; stage < AIM_RAY_PROBE_STAGE_COUNT; ++stage) {
+        if (integrate) {
+            out->a.work.n_integrated_owner_probe_calls[stage] = out->a.work.n_owner_probe_calls[stage];
+            out->a.work.n_integrated_owner_probe_failures[stage] = out->a.work.n_owner_probe_failures[stage];
+        } else {
+            out->a.work.n_signature_owner_probe_calls[stage] = out->a.work.n_owner_probe_calls[stage];
+            out->a.work.n_signature_owner_probe_failures[stage] = out->a.work.n_owner_probe_failures[stage];
+        }
+    }
     if (ns < 0) { /* no ray at all: the caller returns AIM_ERR_NOMEM */
         if (seg != seg_stack) free(seg);
         if (cross != cross_stack) free(cross);
@@ -2800,6 +2814,74 @@ static void aim_line_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
     free(brk);
     free(cut);
     free(isb);
+}
+
+int32_t aim_basin_cubature_profile_meridian(const aim_basin_field *fd, const aim_ray_tol *t, double phi,
+                                               aim_ray_accum *total, aim_basin_report *rep)
+{
+    if (!fd || !t || !total || !rep || !isfinite(phi) ||
+        (fd->channels && (fd->channels->n_channels <= 0 || fd->channels->n_channels > AIM_BASIN_MAX_CHANNELS ||
+                          (!fd->channels->sample && !fd->channels->sample_owner) ||
+                          t->n_channels != fd->channels->n_channels))) return AIM_ERR_ARG;
+    const int owner_channels = fd->channels && fd->channels->sample_owner;
+    if (owner_channels && fd->channels->phi_fold > 1 &&
+        (fd->channels->phi_fold > AIM_FLOW_WEDGE_MAX_OPS || !fd->channels->symmetry_certified ||
+         !aim_basin_channel_frame_ok(fd->channels))) return AIM_ERR_ARG;
+    if (fd->channels && !owner_channels && !aim_basin_channel_symmetry_ok(fd->channels)) return AIM_ERR_ARG;
+    if (fd->channels) {
+        if (!(t->N > 0.0) || !isfinite(t->N)) return AIM_ERR_ARG;
+        for (int32_t ch = 0; ch < t->n_channels; ++ch)
+            if (!(t->channel_abs[ch] > 0.0) || !isfinite(t->channel_abs[ch])) return AIM_ERR_ARG;
+    }
+
+    aim_cub c;
+    memset(&c, 0, sizeof(c));
+    c.fd = fd;
+    c.ray_tol = *t;
+    c.n_channels = fd->channels ? fd->channels->n_channels : 0;
+    c.phi_fold = fd->channels && fd->channels->phi_fold > 1 ? fd->channels->phi_fold : 1;
+    const double fold = (double)c.phi_fold;
+    const double line_fold = owner_channels ? fold : 1.0;
+    c.tol_N = owner_channels ? t->N : t->N / fold;
+    c.tol_E = owner_channels ? t->E : t->E / fold;
+    c.line_N = (t->N / (4.0 * AIM_PI)) * line_fold;
+    c.line_E = (t->E / (4.0 * AIM_PI)) * line_fold;
+    c.tol_L = AIM_L_SLACK * t->L / fold;
+    c.line_L = (AIM_L_SLACK * t->L / (4.0 * AIM_PI)) * line_fold;
+    for (int32_t ch = 0; ch < c.n_channels; ++ch) {
+        c.tol_channel[ch] = owner_channels ? t->channel_abs[ch] : t->channel_abs[ch] / fold;
+        c.line_channel[ch] = (t->channel_abs[ch] / (4.0 * AIM_PI)) * line_fold;
+    }
+    c.n_scan = 8;
+    if (c.phi_fold > 1) memcpy(c.frame, fd->channels->ray_frame, sizeof(c.frame));
+    else aim_basin_frame(fd, c.frame);
+
+    aim_line line;
+    memset(&line, 0, sizeof(line));
+    line.phi = phi;
+    aim_line_job job = {.c = &c, .lines = &line};
+    aim_line_worker(0, 1, 0, &job);
+    if (line.status != AIM_OK) return line.status;
+    *total = line.val;
+    if (fd->channels && aim_unit(fd) < 1.0) {
+        const double unit = aim_unit(fd);
+        for (int q = 0; q < 3; ++q) total->dip[q] *= unit;
+        total->vol *= unit * unit * unit;
+    }
+    memset(rep, 0, sizeof(*rep));
+    rep->radial_error_N = total->err_N;
+    rep->radial_error_L = total->err_L;
+    rep->radial_error_E = total->err_V;
+    rep->angular_error_N = total->angular_error_N;
+    rep->angular_error_E = line.err_E;
+    rep->n_rays = line.n_rays;
+    rep->n_points = total->n_points;
+    int64_t bad = line.n_unresolved + total->n_unconverged + total->n_unresolved_nodes +
+                  total->n_unresolved_rays + total->n_unresolved_signature_rays + total->n_surface_break_limits +
+                  total->n_unlisted_max_nodes + total->n_coordinate_limit_events;
+    rep->n_unconverged_panels = bad > INT32_MAX ? INT32_MAX : (int32_t)bad;
+    rep->converged = 0; /* a single meridian has no azimuthal closure and is diagnostic only */
+    return AIM_OK;
 }
 
 typedef struct aim_rank {

@@ -874,6 +874,10 @@ typedef struct aim_ray_work {
     int64_t n_signature_ray_calls;
     int64_t n_owner_probe_calls[AIM_RAY_PROBE_STAGE_COUNT];
     int64_t n_owner_probe_failures[AIM_RAY_PROBE_STAGE_COUNT];
+    int64_t n_integrated_owner_probe_calls[AIM_RAY_PROBE_STAGE_COUNT];
+    int64_t n_integrated_owner_probe_failures[AIM_RAY_PROBE_STAGE_COUNT];
+    int64_t n_signature_owner_probe_calls[AIM_RAY_PROBE_STAGE_COUNT];
+    int64_t n_signature_owner_probe_failures[AIM_RAY_PROBE_STAGE_COUNT];
     int64_t n_radial_owner_calls;
     int64_t n_radial_owner_failures;
     int64_t n_channel_point_samples;
@@ -974,8 +978,8 @@ AIM_INTERNAL int  aim_basin_stats_on(void);
 AIM_INTERNAL void aim_basin_stats_reset(void);
 AIM_INTERNAL void aim_basin_stats_add(int which, int64_t n);
 AIM_INTERNAL int64_t aim_basin_stats_get(int which);
-/* Test-only one-ray profile for the exact shared-owner regional field. It returns AIM_ERR_CONVERGE after emitting
- * radial/owner/field-evaluation counts and never produces a basin result or changes production tolerances. */
+/* Test-only bounded profiles for the exact shared-owner regional field: mode 1 is one ray, mode 2 one completed
+ * meridian. The regional wrapper returns AIM_ERR_CONVERGE after emitting diagnostics and never publishes a basin. */
 AIM_INTERNAL int32_t aim_wfn_regional_cost_profile_set(int32_t enable);
 AIM_INTERNAL double aim_basin_effective_population_tolerance(const aim_ctx *ctx, double requested_tolerance);
 AIM_INTERNAL int aim_basin_flow_ray_populations_disagree(const aim_ctx *ctx, double requested_tolerance,
@@ -1008,6 +1012,9 @@ AIM_INTERNAL int32_t aim_basin_ray(const aim_basin_field *fd, const aim_ray_tol 
 /* the whole basin: adaptive meridian scan & azimuthal sector cubature */
 AIM_INTERNAL int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ray_tol *tol,
                                             int64_t max_rays, aim_ray_accum *total, aim_basin_report *report /* may be NULL */);
+AIM_INTERNAL int32_t aim_basin_cubature_profile_meridian(
+    const aim_basin_field *fd, const aim_ray_tol *tol, double phi,
+    aim_ray_accum *total_out, aim_basin_report *report_out /* required */);
 
 AIM_INTERNAL int32_t aim_dgetrf(int32_t n, double *A_lu, int32_t *pivots, int32_t *bad_pivot_out);
 AIM_INTERNAL int32_t aim_dgetrs(int32_t n, int32_t nrhs, const double *A_lu, const int32_t *pivots,
