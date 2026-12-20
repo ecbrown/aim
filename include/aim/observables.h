@@ -203,10 +203,10 @@ typedef struct aim_gasscf_spec {
     int32_t gas_norb[AIM_GASSCF_MAX_SPACES]; /* active MOs in each GAS shell */
     int32_t cum_min[AIM_GASSCF_MAX_SPACES];  /* cumulative minimum electrons in GAS 0..g */
     int32_t cum_max[AIM_GASSCF_MAX_SPACES];  /* cumulative maximum electrons in GAS 0..g */
-    int32_t max_iterations;                  /* <= 0 selects the default joint-Newton step limit */
-    double  grad_tol;                        /* <= 0 selects the default projected joint tangent-gradient tolerance */
-    int32_t accept_unconverged;              /* 0: a nonconverged joint solve returns NULL; nonzero: return a valid last accepted
-                                              * joint trial when available, with report.converged = 0 and status = AIM_ERR_CONVERGE */
+    int32_t max_iterations;                  /* <= 0 selects 200 macroiterations */
+    double  grad_tol;                        /* <= 0 selects 1e-5 Ha: the largest element of the orbital gradient */
+    int32_t accept_unconverged;              /* 0: a solve whose orbital gradient is still above grad_tol after max_iterations returns
+                                              * NULL; nonzero: return the last wavefunction, with converged = 0 and AIM_ERR_CONVERGE */
 } aim_gasscf_spec;
 
 typedef struct aim_gasscf_solve_report {
@@ -237,13 +237,14 @@ typedef struct aim_gasscf_solve_report {
     char    sym_group[16];                   /* the group of the integrals ("C1": none) */
     char    sym_subgroup[16];                /* the Abelian subgroup whose irreps label the orbitals ("": they are not labelled) */
     int32_t sym_ops_projected;               /* operations that the orbital step was projected on beyond the labels (0: none) */
-    int32_t sym_ci_dim;                      /* exact symmetry-sector determinant rank (-1 if matrix-free rank is not materialized) */
+    int32_t sym_ci_dim;                      /* determinants in the solved sector (n_det when not reduced) */
     char    sym_constraint[256];             /* the same in words, e.g. "constrained to D3h (full group projection of the orbital step on 12
                                               * operations; ...)" or "unconstrained: --symmetry off, a C1 optimization" */
 } aim_gasscf_solve_report;
 
-/* aim_wfn_run_gasscf and aim_wfn_gasscf_from_geometry return NULL when the joint solve did not converge and no valid last accepted
- * trial is available or accepted, or when it could not be set up; the report says which. */
+/* aim_wfn_run_gasscf and aim_wfn_gasscf_from_geometry return NULL when the scalar solve did not converge (unless the specification
+ * accepts the last step) or when it could not be set up; the report says which. The state-averaged joint solver is the separate
+ * experimental-preview API aim_wfn_run_gasscf_ensemble. */
 AIM_API aim_wfn *aim_wfn_run_gasscf(
     aim_ctx *ctx,
     const aim_wfn *seed_wfn,

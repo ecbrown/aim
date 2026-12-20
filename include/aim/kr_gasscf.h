@@ -157,7 +157,7 @@ typedef struct aim_kr_spinor_primitive {
     int32_t powers[3];
 } aim_kr_spinor_primitive;
 
-/* The request order is the solver-root order. The bounded native path starts
+/* Experimental preview for 0.0.4. The request order is the solver-root order. The bounded native path starts
  * from the lowest n requested roots of one fixed N-electron GAS Hamiltonian
  * and tracks that complete bundle during the joint orbital/CI optimization.
  * The only accepted ordinals are consecutive zero-based sector-local values
@@ -173,7 +173,8 @@ typedef struct aim_kr_spinor_primitive {
  * nonconsecutive sector-local ordinals. A nonconverged but finite last state is returned only when
  * accept_unconverged is nonzero. State RDMs remain complex and are available
  * through the result's `aim_rdm_archive`; the weighted ensemble RDM is
- * separate. */
+ * separate. This relativistic coupled solver is outside the 0.0.4 solver
+ * qualification. */
 AIM_API aim_kr_gasscf_result *aim_kr_gasscf_from_geometry(
     aim_ctx *ctx,
     int32_t n_atoms,

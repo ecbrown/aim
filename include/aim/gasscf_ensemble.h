@@ -157,7 +157,7 @@ typedef struct aim_gasscf_ensemble_report {
     char detail[200];
 } aim_gasscf_ensemble_report;
 
-/* Run a joint state-averaged GASSCF optimization. A successful result owns one
+/* Experimental preview for 0.0.4: run a joint state-averaged GASSCF optimization. A successful result owns one
  * state-specific WFN per solved request, including that root's own RDMs, plus
  * a separate aggregate WFN. Zero-weight roots remain in the result and retain
  * their own WFN/RDM; their normalized weight is exactly zero.
@@ -170,7 +170,8 @@ typedef struct aim_gasscf_ensemble_report {
  *
  * Each result accessor below returns borrowed data valid until result destroy.
  * A NULL result means the solve failed or was not accepted; report_out still
- * records the status and detail when supplied. */
+ * records the status and detail when supplied. This joint state-averaged
+ * Newton route is outside the stable scalar GASSCF qualification. */
 AIM_API aim_gasscf_ensemble_result *aim_wfn_run_gasscf_ensemble(
     aim_ctx *ctx,
     const aim_wfn *seed_wfn,

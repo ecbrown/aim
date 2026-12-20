@@ -3620,6 +3620,323 @@ static int32_t aim_scf_rohf_density_certificate(
 
 /* The normal RHF/ROHF path is the analytic Newton solver above. */
 
+#define QCAVE_DIIS 8
+
+/* Gaussian elimination with partial pivoting; returns 0 for a numerically singular system */
+static int qcave_solve(int n, double *A, double *b)
+{
+    if (n <= 0 || n > QCAVE_DIIS + 1) return 0;
+    int32_t piv[QCAVE_DIIS + 1];
+    return aim_dgetrf(n, A, piv, NULL) == AIM_OK && aim_dgetrs(n, 1, A, piv, b, b) == AIM_OK;
+}
+
+/* out = op(A) B op(C) for square m x m matrices */
+static int32_t qcave_triple(int m, int ta, const double *A, const double *B, int tc, const double *C, double *tmp,
+                            double *out)
+{
+    int32_t rc = aim_dgemm(0, tc, m, m, m, 1.0, B, C, 0.0, tmp);
+    if (rc == AIM_OK) rc = aim_dgemm(ta, 0, m, m, m, 1.0, A, tmp, 0.0, out);
+    return rc;
+}
+/* The rotation of the occupied space that the next step would make: the matrix K_ab = Feff_ab / (e_b - e_a) between each occupied
+ * orbital a (closed, then open) and the orbitals b of a higher class (open, virtual), the denominator not below
+ * AIM_SCF_GAP_MIN, and its largest singular value, sqrt of the largest eigenvalue of K K^t. To first order it is the sine of the
+ * largest principal angle between the occupied space of the iterate and that of the solution: the error of the density. */
+#define AIM_SCF_GAP_MIN 0.05
+
+static int32_t aim_scf_rotation(int32_t m, int32_t n_closed, int32_t n_occ, const double *Feff, double *kappa_out)
+{
+    *kappa_out = 0.0;
+    if (n_occ < 1 || n_occ >= m) return AIM_OK;
+    const size_t mo = (size_t)m, no = (size_t)n_occ;
+    double *K = (double *)calloc(no * mo, sizeof(double));
+    double *Gm = (double *)malloc(no * no * sizeof(double));
+    double *w = (double *)malloc(no * sizeof(double));
+    double *V = (double *)malloc(no * no * sizeof(double));
+    if (!K || !Gm || !w || !V) { free(K); free(Gm); free(w); free(V); return AIM_ERR_NOMEM; }
+    for (int32_t a = 0; a < n_occ; ++a) {
+        for (int32_t b = (a < n_closed) ? n_closed : n_occ; b < m; ++b) {
+            double den = Feff[(size_t)b * mo + (size_t)b] - Feff[(size_t)a * mo + (size_t)a];
+            if (!(den > AIM_SCF_GAP_MIN)) den = AIM_SCF_GAP_MIN;
+            K[(size_t)a * mo + (size_t)b] = Feff[(size_t)a * mo + (size_t)b] / den;
+        }
+    }
+    int32_t rc = aim_dgemm(0, 1, n_occ, n_occ, m, 1.0, K, K, 0.0, Gm);
+    if (rc == AIM_OK) rc = aim_dsyev(n_occ, Gm, w, V);
+    if (rc == AIM_OK) *kappa_out = sqrt(fabs(w[n_occ - 1]));
+    free(K); free(Gm); free(w); free(V);
+    return rc;
+}
+/* RHF / ROHF (Roothaan effective Fock operator) with direct J and K and DIIS. ints may be NULL for one electron.
+ * C_out[nao * nao]: orbitals in columns, occupied first. e_out: electronic energy. Returns 1 only if the orbital
+ * gradient fell below AIM_NATIVE_SCF_GRADIENT_TOL (1e-7), the energy change below 1e-10 and the rotation of the occupied
+ * space (aim_scf_rotation) below AIM_NATIVE_SCF_DENSITY_TOL. */
+static int aim_geometry_scf_legacy(
+    aim_ctx *ctx,
+    const aim_ints *ints,
+    const aim_ints_sym *sym,
+    aim_scf_sym_report *rep,
+    int32_t nao,
+    int32_t n_closed,
+    int32_t n_open,
+    const double *S,
+    const double *H,
+    double level_shift,
+    int damped_start,
+    int max_iter,
+    double *C_out,
+    double *e_out,
+    int whole_levels,
+    const aim_scf_force *force,
+    aim_scf_quality *quality)
+{
+    size_t n = (size_t)nao, nn = n * n;
+    int32_t n_occ = n_closed + n_open, n_dm = (n_open > 0) ? 2 : 1;
+    if (nn > (SIZE_MAX / sizeof(double) - 2 * n) / (20 + 2 * QCAVE_DIIS)) return 0;
+    double *work = (double *)calloc((size_t)(20 + 2 * QCAVE_DIIS) * nn + 2 * n, sizeof(double));
+    if (!work) return 0;
+    double *Us = work, *X = Us + nn, *U = X + nn, *C = U + nn, *D = C + nn, *J = D + 2 * nn, *K = J + 2 * nn;
+    double *Fa = K + 2 * nn, *Fb = Fa + nn, *fa = Fb + nn, *fb = fa + nn, *Feff = fb + nn, *G = Feff + nn;
+    double *T1 = G + nn, *T2 = T1 + nn, *Fx = T2 + nn, *hist_F = Fx + nn, *hist_e = hist_F + QCAVE_DIIS * nn;
+    double *Fdamp = hist_e + QCAVE_DIIS * nn, *ev = Fdamp + nn, *s_ev = ev + n;
+    int done = 0;
+    int32_t rc = AIM_OK;
+    double *ev0 = NULL, *C0 = NULL; /* the levels and orbitals of the core-Hamiltonian guess, for the split-shell analysis */
+    if (quality) quality->aufbau_ok = 1; /* until the converged operator says otherwise (one electron has nothing to compare) */
+
+    /* canonical orthogonalisation, dropping eigenvalues below 1e-9 of the largest (Principle 6) */
+    rc = aim_dsyev(nao, S, s_ev, Us);
+    if (rc != AIM_OK) goto out;
+    double s_max = (s_ev[nao - 1] > 0.0) ? s_ev[nao - 1] : 1.0;
+    int m = 0;
+    for (int32_t i = 0; i < nao; ++i) m += (s_ev[i] > 1e-9 * s_max);
+    if (m < n_occ) goto out;
+    if ((size_t)m * (size_t)m > INT32_MAX) goto out;
+    int32_t mm = (int32_t)((size_t)m * (size_t)m);
+    for (int32_t i = 0, k = 0; i < nao; ++i) {
+        if (!(s_ev[i] > 1e-9 * s_max)) continue;
+        for (int32_t mu = 0; mu < nao; ++mu) X[(size_t)mu * m + k] = Us[(size_t)mu * n + i] / sqrt(s_ev[i]);
+        ++k;
+    }
+    /* core-Hamiltonian guess */
+    rc = aim_dgemm(0, 0, nao, m, nao, 1.0, H, X, 0.0, T1);
+    if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, nao, 1.0, X, T1, 0.0, Fx);
+    if (rc == AIM_OK) rc = aim_dsyev(m, Fx, ev, U);
+    if (rc == AIM_OK && quality && n_open == 0 && ints) {
+        ev0 = (double *)malloc((size_t)m * sizeof(double));
+        C0 = (double *)malloc((size_t)nao * (size_t)m * sizeof(double));
+        if (!ev0 || !C0) rc = AIM_ERR_NOMEM;
+        if (rc == AIM_OK) {
+            memcpy(ev0, ev, (size_t)m * sizeof(double));
+            rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, U, 0.0, C0);
+        }
+    }
+    if (rc == AIM_OK && whole_levels && n_open == 0) aim_scf_whole_level_choose(nao, m, n_closed, X, S, NULL, force, ev, U);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, U, 0.0, C);
+    if (rc != AIM_OK) goto out;
+    if (!ints) {
+        *e_out = ev[0];
+        for (int32_t mu = 0; mu < nao; ++mu) {
+            rc = aim_dcopy(m, C + (size_t)mu * (size_t)m, C_out + (size_t)mu * n);
+            if (rc != AIM_OK) goto out;
+        }
+        done = 1;
+        goto out;
+    }
+
+    double e_prev = 0.0, g_prev = INFINITY;
+    int n_hist = 0, next = 0;
+    for (int iter = 0; iter < max_iter; ++iter) {
+        rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, U, 0.0, C);
+        if (rc != AIM_OK) goto out;
+        /* the degenerate set that the cutoff of a closed shell splits: [f_lo, f_hi), occupied alike (an equal share) */
+        int32_t f_lo = 0, f_hi = 0;
+        double f_w = 1.0;
+        if (!whole_levels && n_open == 0 && n_closed > 0 && n_closed < m && g_prev > AIM_SCF_FRAC_GRADIENT &&
+            ev[n_closed] - ev[n_closed - 1] <= AIM_SCF_DEGENERACY_TOL) {
+            f_lo = n_closed - 1;
+            f_hi = n_closed + 1;
+            while (f_lo > 0 && ev[f_lo] - ev[f_lo - 1] <= AIM_SCF_DEGENERACY_TOL) --f_lo;
+            while (f_hi < m && ev[f_hi] - ev[f_hi - 1] <= AIM_SCF_DEGENERACY_TOL) ++f_hi;
+            f_w = (double)(n_closed - f_lo) / (double)(f_hi - f_lo);
+        }
+        const int32_t n_rows = (f_hi > f_lo) ? f_hi : n_occ;
+        for (int32_t k = 0; k < n_rows; ++k) {
+            const double sc = (k >= f_lo && k < f_hi) ? sqrt(f_w) : 1.0;
+            for (int32_t mu = 0; mu < nao; ++mu)
+                T2[(size_t)k * n + (size_t)mu] = sc * C[(size_t)mu * (size_t)m + (size_t)k];
+        }
+        rc = aim_dgemm(1, 0, nao, nao, n_rows, 1.0, T2, T2, 0.0, D);
+        if (rc == AIM_OK && n_dm == 2)
+            rc = aim_dgemm(1, 0, nao, nao, n_closed, 1.0, T2, T2, 0.0, D + nn);
+        if (rc != AIM_OK) goto out;
+        rc = aim_scf_build_jk(ctx, ints, sym, rep, n_dm, nn, D, AIM_INTS_TAU_DEFAULT, J, K);
+        if (rc != AIM_OK) goto out;
+        const double *Db = (n_dm == 2) ? D + nn : D;
+        int32_t nn_i = (int32_t)nn;
+        rc = aim_dcopy(nn_i, H, Fa);
+        if (rc == AIM_OK) rc = aim_dcopy(nn_i, H, Fb);
+        if (rc == AIM_OK) rc = aim_daxpy(nn_i, 1.0, J, Fa);
+        if (rc == AIM_OK && n_dm == 2) rc = aim_daxpy(nn_i, 1.0, J + nn, Fa);
+        if (rc == AIM_OK && n_dm == 1) rc = aim_daxpy(nn_i, 1.0, J, Fa);
+        if (rc == AIM_OK) rc = aim_daxpy(nn_i, -1.0, K, Fa);
+        if (rc == AIM_OK) rc = aim_daxpy(nn_i, 1.0, J, Fb);
+        if (rc == AIM_OK && n_dm == 2) rc = aim_daxpy(nn_i, 1.0, J + nn, Fb);
+        if (rc == AIM_OK && n_dm == 1) rc = aim_daxpy(nn_i, 1.0, J, Fb);
+        if (rc == AIM_OK) rc = aim_daxpy(nn_i, -1.0, (n_dm == 2) ? K + nn : K, Fb);
+        if (rc != AIM_OK) goto out;
+        rc = aim_dcopy(nn_i, H, T2);
+        if (rc == AIM_OK) rc = aim_daxpy(nn_i, 1.0, Fa, T2);
+        if (rc == AIM_OK) rc = aim_dcopy(nn_i, H, T1);
+        if (rc == AIM_OK) rc = aim_daxpy(nn_i, 1.0, Fb, T1);
+        double e_a = 0.0, e_b = 0.0;
+        if (rc == AIM_OK) rc = aim_ddot(nn_i, D, T2, &e_a);
+        if (rc == AIM_OK) rc = aim_ddot(nn_i, Db, T1, &e_b);
+        if (rc != AIM_OK) goto out;
+        double e = 0.5 * (e_a + e_b);
+        rc = aim_dgemm(0, 0, nao, m, nao, 1.0, Fa, C, 0.0, T1);
+        if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, nao, 1.0, C, T1, 0.0, fa);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, nao, m, nao, 1.0, Fb, C, 0.0, T1);
+        if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, nao, 1.0, C, T1, 0.0, fb);
+        if (rc != AIM_OK) goto out;
+        double g_max = 0.0;
+        for (int a = 0; a < m; ++a) {
+            int ca = (a < n_closed) ? 0 : ((a < n_occ) ? 1 : 2);
+            for (int b = 0; b < m; ++b) {
+                int cb = (b < n_closed) ? 0 : ((b < n_occ) ? 1 : 2);
+                double avg = 0.5 * (fa[a * m + b] + fb[a * m + b]);
+                double v = avg;
+                if (ca + cb == 1) v = fb[a * m + b];        /* closed-open */
+                else if (ca + cb == 3) v = fa[a * m + b];   /* open-virtual */
+                Feff[a * m + b] = v;
+                /* members of the set that the cutoff splits share their electrons: no rotation among them */
+                const int shared = (a >= f_lo && a < f_hi && b >= f_lo && b < f_hi);
+                G[a * m + b] = (ca == cb || shared) ? 0.0 : ((ca < cb) ? v : -v);
+                if (ca != cb && !shared) g_max = fmax(g_max, fabs(v));
+            }
+        }
+        g_prev = g_max;
+        if (iter > 0 && f_hi == f_lo && g_max < AIM_NATIVE_SCF_GRADIENT_TOL && fabs(e - e_prev) < 1e-10) {
+            /* the gradient is small; the density is when the rotation that the gradient asks for is */
+            double kappa = 0.0;
+            rc = aim_scf_rotation(m, n_closed, n_occ, Feff, &kappa);
+            if (rc != AIM_OK) goto out;
+            if (kappa < AIM_NATIVE_SCF_DENSITY_TOL) {
+                if (quality) {
+                    /* the energies of the effective Fock operator: closed below open below virtual */
+                    double hi_closed = -INFINITY, lo_open = INFINITY, hi_open = -INFINITY, lo_virt = INFINITY;
+                    for (int a = 0; a < m; ++a) {
+                        const double e_diag = Feff[(size_t)a * (size_t)m + (size_t)a];
+                        if (a < n_closed) hi_closed = fmax(hi_closed, e_diag);
+                        else if (a < n_occ) { lo_open = fmin(lo_open, e_diag); hi_open = fmax(hi_open, e_diag); }
+                        else lo_virt = fmin(lo_virt, e_diag);
+                    }
+                    double gap = -INFINITY;
+                    if (n_closed > 0 && isfinite(fmin(lo_open, lo_virt))) gap = fmax(gap, hi_closed - fmin(lo_open, lo_virt));
+                    if (n_open > 0 && isfinite(lo_virt)) gap = fmax(gap, hi_open - lo_virt);
+                    quality->aufbau_gap = gap;
+                    quality->aufbau_ok = !(gap > AIM_SCF_AUFBAU_TOL);
+                    if (ev0 && C0 && sym) {
+                        /* only a density that the group of the molecule does not leave invariant is a broken symmetry: two orbitals of
+                         * different irreps that the core Hamiltonian has within AIM_SCF_LEVEL_TOL (the 2s combinations of two atoms far
+                         * apart) are a level of it and not a shell, and their occupations are the business of the aufbau principle */
+                        uint8_t act_ops[AIM_SYM_MAX_OPS];
+                        double dfx = 0.0;
+                        const int32_t n_act_ops = aim_ints_sym_select(sym, 1, D, AIM_SCF_SPLIT_DENSITY_TOL, act_ops, &dfx);
+                        if (n_act_ops >= 0 && n_act_ops < aim_ints_sym_n_ops(sym)) {
+                            rc = aim_scf_split_analysis(nao, m, S, D, ev0, C0, quality);
+                            if (rc != AIM_OK) goto out;
+                        }
+                    }
+                }
+                *e_out = e;
+                for (int32_t mu = 0; mu < nao; ++mu) {
+                    rc = aim_dcopy(m, C + (size_t)mu * (size_t)m, C_out + (size_t)mu * n);
+                    if (rc != AIM_OK) goto out;
+                }
+                done = 1;
+                goto out;
+            }
+        }
+        e_prev = e;
+        rc = qcave_triple(m, 0, U, Feff, 1, U, T1, Fx);
+        if (rc != AIM_OK) goto out;
+        if (damped_start && g_max > 0.1 && iter < 40 && n_hist == 0) {
+            /* average with the previous operator until the gradient is small enough for extrapolation */
+            if (iter > 0) {
+                rc = aim_dscal(mm, 0.7, Fx);
+                if (rc == AIM_OK) rc = aim_daxpy(mm, 0.3, Fdamp, Fx);
+                if (rc != AIM_OK) goto out;
+            }
+            rc = aim_dcopy(mm, Fx, Fdamp);
+            if (rc == AIM_OK) rc = aim_dcopy(mm, Fx, T2);
+            if (rc != AIM_OK) goto out;
+            rc = aim_dsyev(m, T2, ev, U);
+            if (rc != AIM_OK) goto out;
+            if (whole_levels && n_open == 0) aim_scf_whole_level_choose(nao, m, n_closed, X, S, C, force, ev, U);
+            continue;
+        }
+        /* DIIS in the orthonormal basis X */
+        rc = aim_dcopy(mm, Fx, hist_F + (size_t)next * nn);
+        if (rc == AIM_OK)
+            rc = qcave_triple(m, 0, U, G, 1, U, T1, hist_e + (size_t)next * nn);
+        if (rc != AIM_OK) goto out;
+        next = (next + 1) % QCAVE_DIIS;
+        if (n_hist < QCAVE_DIIS) ++n_hist;
+        int last = (next + QCAVE_DIIS - 1) % QCAVE_DIIS;
+        rc = aim_dcopy(mm, hist_F + (size_t)last * nn, Fx);
+        if (rc != AIM_OK) goto out;
+        for (int used = n_hist; used >= 2; --used) {
+            double B[(QCAVE_DIIS + 1) * (QCAVE_DIIS + 1)], rhs[QCAVE_DIIS + 1];
+            int dim = used + 1, slot[QCAVE_DIIS];
+            for (int i = 0; i < used; ++i) slot[i] = (next + QCAVE_DIIS - 1 - i) % QCAVE_DIIS;
+            double scale = 0.0;
+            for (int i = 0; i < used; ++i) {
+                for (int j = 0; j < used; ++j) {
+                    double v = 0.0;
+                    rc = aim_ddot(mm, hist_e + (size_t)slot[i] * nn,
+                                  hist_e + (size_t)slot[j] * nn, &v);
+                    if (rc != AIM_OK) goto out;
+                    B[i * dim + j] = v;
+                    scale = fmax(scale, fabs(v));
+                }
+            }
+            if (!(scale > 0.0)) break;
+            for (int i = 0; i < used; ++i) {
+                for (int j = 0; j < used; ++j) B[i * dim + j] /= scale;
+                B[i * dim + used] = B[used * dim + i] = 1.0;
+                rhs[i] = 0.0;
+            }
+            B[used * dim + used] = 0.0;
+            rhs[used] = 1.0;
+            if (!qcave_solve(dim, B, rhs)) continue;
+            memset(Fx, 0, (size_t)m * m * sizeof(double));
+            for (int i = 0; i < used; ++i) {
+                rc = aim_daxpy(mm, rhs[i], hist_F + (size_t)slot[i] * nn, Fx);
+                if (rc != AIM_OK) goto out;
+            }
+            break;
+        }
+        if (level_shift > 0.0) {
+            for (int a = 0; a < m; ++a)
+                for (int k = 0; k < m; ++k)
+                    T2[(size_t)a * (size_t)m + (size_t)k] = U[(size_t)a * (size_t)m + (size_t)k] *
+                        ((k < n_closed) ? 0.0 : ((k < n_occ) ? 0.5 : 1.0));
+            rc = aim_dgemm(0, 1, m, m, m, level_shift, T2, U, 1.0, Fx);
+            if (rc != AIM_OK) goto out;
+        }
+        rc = aim_dcopy(mm, Fx, T2);
+        if (rc != AIM_OK) goto out;
+        rc = aim_dsyev(m, T2, ev, U);
+        if (rc != AIM_OK) goto out;
+        if (whole_levels && n_open == 0) aim_scf_whole_level_choose(nao, m, n_closed, X, S, C, force, ev, U);
+    }
+out:
+    free(work);
+    free(ev0); free(C0);
+    return done;
+}
+
 aim_wfn *aim_wfn_scf_shells_target_field(
     aim_ctx *ctx,
     int32_t n_atoms,
@@ -4406,12 +4723,338 @@ aim_wfn *aim_wfn_scf_shells_field(
     const double electric_field_xyz[3],
     double *scf_energy_out)
 {
-    return aim_wfn_scf_shells_target_field(
-        ctx, n_atoms, atomic_Z, atom_xyz, n_sh, sh_a, sh_l, sh_n, exps, cfs,
-        is_cartesian, coeffs_are_norm, net_charge, multiplicity,
-        AIM_SCF_TARGET_LOWEST, electric_field_xyz, scf_energy_out);
-}
+    if (!atomic_Z || !atom_xyz || n_atoms < 1 || n_atoms > AIM_MAX_SQUARE / 7 || multiplicity < 0 ||
+        n_sh < 1 || !sh_a || !sh_l || !sh_n || !exps || !cfs ||
+        !aim_coords_ok(atom_xyz, 3 * (size_t)n_atoms) ||
+        (electric_field_xyz && !aim_all_finite(electric_field_xyz, 3))) return NULL;
+    double electrons = -(double)net_charge;
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        if (!(atomic_Z[a] > 0.0 && atomic_Z[a] <= INT32_MAX)) return NULL;
+        electrons += atomic_Z[a];
+    }
+    double integer_electrons = round(electrons);
+    if (integer_electrons < 1 || integer_electrons > INT32_MAX || fabs(electrons - integer_electrons) > 1e-9) return NULL;
+    int32_t nelec = (int32_t)integer_electrons;
+    int32_t mult = (multiplicity >= 1) ? multiplicity : ((nelec & 1) ? 2 : 1);
+    int32_t n_open = mult - 1;
+    if (n_open < 0 || n_open > nelec || ((nelec - n_open) & 1) != 0) {
+        return NULL;
+    }
+    int32_t n_closed = (nelec - n_open) / 2;
+    int32_t n_occ = n_closed + n_open;
 
+    int64_t nao64 = 0;
+    for (int32_t s = 0; s < n_sh; ++s) {
+        if (sh_a[s] < 0 || sh_a[s] >= n_atoms || sh_n[s] <= 0) return NULL;
+        int32_t ncomp = aim_shell_ncomp(sh_l[s], is_cartesian ? 1 : 0);
+        if (ncomp <= 0) return NULL;
+        nao64 += ncomp;
+        if (nao64 > AIM_MAX_SQUARE) return NULL;
+    }
+    int32_t nao = (int32_t)nao64;
+
+    double dummy_occ[1] = {1.0};
+    double *dummy_C = (double *)calloc((size_t)nao, sizeof(double));
+    if (!dummy_C) return NULL;
+    dummy_C[0] = 1.0;
+    aim_wfn *seed = aim_wfn_create_gto(
+        n_atoms, atomic_Z, atom_xyz, n_sh, sh_a, sh_l, sh_n, exps, cfs,
+        is_cartesian ? 1 : 0, coeffs_are_norm ? 1 : 0, 1, dummy_occ, dummy_C);
+    free(dummy_C);
+    if (!seed || n_occ > nao) {
+        aim_wfn_destroy(seed);
+        return NULL;
+    }
+
+    size_t nn = (size_t)nao * (size_t)nao;
+    double *S = (double *)calloc(nn, sizeof(double));
+    double *H = (double *)calloc(nn, sizeof(double));
+    double *V = (double *)calloc(nn, sizeof(double));
+    double *C_orb = (double *)calloc(nn, sizeof(double));
+
+    double v_nn = 0.0;
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        for (int32_t b = a + 1; b < n_atoms; ++b) {
+            double dx = atom_xyz[3*a+0] - atom_xyz[3*b+0];
+            double dy = atom_xyz[3*a+1] - atom_xyz[3*b+1];
+            double dz = atom_xyz[3*a+2] - atom_xyz[3*b+2];
+            double r = sqrt(dx*dx + dy*dy + dz*dz);
+            if (r == 0.0) {
+                v_nn = INFINITY;
+                break;
+            }
+            v_nn += atomic_Z[a] * atomic_Z[b] / r;
+        }
+    }
+
+    double e_scf = 0.0;
+    int converged = 0;
+    aim_scf_quality q_best;
+    memset(&q_best, 0, sizeof(q_best));
+    q_best.aufbau_ok = 1;
+    aim_error_detail_clear();
+    int integrals_ok = isfinite(v_nn) && S && H && V && C_orb && aim_md_int1e(seed, S, H, V) == AIM_OK;
+    int32_t nn_i = (int32_t)nn;
+    if (integrals_ok) {
+        integrals_ok = aim_daxpy(nn_i, 1.0, V, H) == AIM_OK;
+    }
+    if (integrals_ok && electric_field_xyz) {
+        /* -mu.E gives +E.r for an electron and -Z E.R for a fixed nucleus. */
+        double *r = (double *)calloc(nn, 3 * sizeof(double));
+        integrals_ok = r && aim_md_int1e_multipole(seed, NULL, 1, r, NULL) == AIM_OK;
+        if (integrals_ok) {
+            for (int axis = 0; axis < 3; ++axis) {
+                double field = electric_field_xyz[axis];
+                if (aim_daxpy(nn_i, field, r + (size_t)axis * nn, H) != AIM_OK) {
+                    integrals_ok = 0;
+                    break;
+                }
+                for (int32_t a = 0; a < n_atoms; ++a) v_nn -= field * atomic_Z[a] * atom_xyz[3*a + axis];
+            }
+        }
+        free(r);
+    }
+    aim_scf_sym_report srep;
+    memset(&srep, 0, sizeof(srep));
+    srep.block_check = -1;
+    srep.mode = aim_sym_mode(ctx);
+    snprintf(srep.label, sizeof(srep.label), "%s", "C1");
+    if (integrals_ok) {
+        aim_ints *ints = (nelec >= 2) ? aim_ints_create(seed) : NULL;
+        /* The point group of the integrals: the nuclear frame and the field (the engine of the symmetry state), then the
+         * basis, S and the core Hamiltonian, which must be invariant, so that the Fock builds below evaluate one shell
+         * quartet per orbit (aim_ints_sym.c). --symmetry report and off, and --c1, build in C1. */
+        aim_ints_sym *sym = NULL;
+        if (ints && srep.mode == AIM_SYM_MODE_AUTO) {
+            aim_sym_tols tols;
+            aim_sym_group grp;
+            if (aim_sym_tolerances(ctx, AIM_NATIVE_SCF_DENSITY_TOL, &tols) == AIM_OK &&
+                aim_sym_detect_atoms(atomic_Z, NULL, electric_field_xyz, NULL, n_atoms, atom_xyz, tols.geom_tol,
+                                     tols.field_tol, &grp) == AIM_OK) {
+                if (aim_ints_sym_create(ints, &grp, atom_xyz, S, H, 1e-10, &sym, &srep) != AIM_OK) {
+                    aim_ints_sym_destroy(sym);
+                    sym = NULL;
+                }
+                aim_sym_group_free(&grp);
+            }
+        }
+        if (nelec < 2 || ints) {
+            /* Hartree-Fock has several stationary points: DIIS is started both from damped iterations and
+             * directly, and the lowest converged energy is kept; level shifts only if neither converges */
+            static const double shift[4] = {0.0, 0.0, 0.3, 1.0};
+            static const int damped[4] = {1, 0, 1, 1};
+            static const int max_iter[4] = {120, 60, 200, 400};
+            double *C_try = (double *)malloc(nn * sizeof(double));
+            for (int attempt = 0; C_try && attempt < 4 && !(converged && (attempt >= 2 || !ints)); ++attempt) {
+                double e_try = 0.0;
+                aim_scf_quality q_try;
+                memset(&q_try, 0, sizeof(q_try));
+                if (!aim_geometry_scf_legacy(ctx, ints, sym, &srep, nao, n_closed, n_open, S, H, shift[attempt], damped[attempt],
+                                       max_iter[attempt], C_try, &e_try, 0, NULL, &q_try)) {
+                    free(q_try.split_V);
+                    continue;
+                }
+                /* of two converged states the aufbau one, then the lower */
+                if (!converged || (q_try.aufbau_ok && !q_best.aufbau_ok) ||
+                    (q_try.aufbau_ok == q_best.aufbau_ok && e_try < e_scf - 1e-9)) {
+                    e_scf = e_try;
+                    memcpy(C_orb, C_try, nn * sizeof(double));
+                    free(q_best.split_V);
+                    q_best = q_try;
+                } else {
+                    free(q_try.split_V);
+                }
+                converged = 1;
+            }
+            /* A shell that the density splits between occupied and virtual orbitals is flagged. The two symmetric states that it is a
+             * broken form of, the shell completed (every member occupied) and the shell emptied, are converged as well, with the
+             * levels of the core Hamiltonian occupied whole: if the lower of them is lower than the state the iteration found, it landed in
+             * the wrong state and the symmetric one is returned; if it is higher the broken symmetry is the answer. */
+            if (converged && ints && n_open == 0 && q_best.n_split > 0 && q_best.split_V && C_try) {
+                srep.symmetric_tried = 1;
+                srep.e_broken = e_scf + v_nn;
+                static const int sign_of[2] = {1, -1};
+                static const int sym_attempt[2] = {0, 3};
+                double e_any = 0.0, e_ok = 0.0;
+                int have_any = 0, have_ok = 0, any_filled = 0;
+                srep.e_sym_filled = srep.e_sym_emptied = 0.0;
+                double *C_sym = (double *)malloc(nn * sizeof(double));
+                for (int v = 0; C_sym && v < 2; ++v) {
+                    aim_scf_force force;
+                    force.V = q_best.split_V;
+                    force.d = q_best.split_members;
+                    force.sign = sign_of[v];
+                    for (int k = 0; k < 2; ++k) {
+                        const int a = sym_attempt[k];
+                        double e_sym = 0.0;
+                        aim_scf_quality q_sym;
+                        memset(&q_sym, 0, sizeof(q_sym));
+                        const int conv_sym = aim_geometry_scf_legacy(ctx, ints, sym, &srep, nao, n_closed, n_open, S, H, shift[a], damped[a],
+                                                              max_iter[a], C_try, &e_sym, 1, &force, &q_sym);
+                        free(q_sym.split_V);
+                        if (!conv_sym) continue;
+                        if (sign_of[v] > 0) srep.e_sym_filled = e_sym + v_nn;
+                        else srep.e_sym_emptied = e_sym + v_nn;
+                        /* a symmetric configuration need not be aufbau (the shell may lie above orbitals that stay empty): its energy
+                         * is what is compared, and only an aufbau one can be the state that is returned */
+                        if (!have_any || e_sym < e_any) { e_any = e_sym; any_filled = (sign_of[v] > 0); have_any = 1; }
+                        if (q_sym.aufbau_ok && (!have_ok || e_sym < e_ok)) {
+                            e_ok = e_sym;
+                            memcpy(C_sym, C_try, nn * sizeof(double));
+                            have_ok = 1;
+                        }
+                        break;
+                    }
+                }
+                if (have_any) {
+                    srep.e_symmetric = e_any + v_nn;
+                    srep.symmetric_filled = any_filled;
+                }
+                if (have_ok && e_ok < e_scf - 1e-9) {
+                    e_scf = e_ok;
+                    memcpy(C_orb, C_sym, nn * sizeof(double));
+                    srep.symmetric_used = 1;
+                    srep.e_symmetric = e_ok + v_nn;
+                }
+                free(C_sym);
+            }
+            free(C_try);
+            free(q_best.split_V);
+            q_best.split_V = NULL;
+        }
+        aim_ints_sym_destroy(sym);
+        aim_ints_destroy(ints);
+    }
+    free(H); free(V);
+    e_scf += v_nn;
+    if (!converged || !isfinite(e_scf)) {
+        aim_wfn_destroy(seed);
+        free(S); free(C_orb);
+        return NULL;
+    }
+    srep.aufbau_checked = (nelec >= 2) ? 1 : 0;
+    srep.aufbau_ok = q_best.aufbau_ok;
+    srep.aufbau_gap = q_best.aufbau_gap;
+    srep.n_split = q_best.n_split;
+    srep.split_spread = q_best.split_spread;
+    srep.split_energy = q_best.split_energy;
+    srep.split_members = q_best.split_members;
+    srep.split_occupied = q_best.split_occupied;
+    if (!q_best.aufbau_ok) {
+        aim_error_detail_set("native SCF refused a non-aufbau state: an occupied orbital lies %.3e Ha above a virtual one "
+                             "(or above the open-shell orbitals) in the effective Fock operator of the converged density", q_best.aufbau_gap);
+        aim_wfn_destroy(seed);
+        free(S); free(C_orb);
+        return NULL;
+    }
+    if (srep.symmetric_tried) {
+        /* "higher by x Ha", "lower by x Ha" or "did not converge" for each of the two symmetric configurations */
+        char fill_txt[40], empty_txt[40];
+        if (srep.e_sym_filled == 0.0) snprintf(fill_txt, sizeof(fill_txt), "did not converge");
+        else snprintf(fill_txt, sizeof(fill_txt), "%s by %.6g Ha", srep.e_sym_filled >= srep.e_broken ? "higher" : "lower",
+                      fabs(srep.e_sym_filled - srep.e_broken));
+        if (srep.e_sym_emptied == 0.0) snprintf(empty_txt, sizeof(empty_txt), "did not converge");
+        else snprintf(empty_txt, sizeof(empty_txt), "%s by %.6g Ha", srep.e_sym_emptied >= srep.e_broken ? "higher" : "lower",
+                      fabs(srep.e_sym_emptied - srep.e_broken));
+        const int any_lower = (srep.e_symmetric != 0.0 && srep.e_symmetric < srep.e_broken);
+        if (srep.symmetric_used) {
+            snprintf(srep.flag, sizeof(srep.flag),
+                     "the first state had a shell of %d degenerate orbitals (core-Hamiltonian energy %.6g Ha) split across occupied and virtual "
+                     "orbitals; a symmetric configuration is lower and is the state returned (the shell filled: %s; the shell emptied: %s)",
+                     (int)srep.split_members, srep.split_energy, fill_txt, empty_txt);
+        } else if (any_lower) {
+            snprintf(srep.flag, sizeof(srep.flag),
+                     "symmetry-broken solution: the shell of %d degenerate orbitals (core-Hamiltonian energy %.6g Ha) is split across occupied "
+                     "and virtual orbitals (%d occupied, occupation spread %.3g); a symmetric configuration is lower but not aufbau, so the "
+                     "state returned is not the lowest (the shell filled: %s; the shell emptied: %s)",
+                     (int)srep.split_members, srep.split_energy, (int)srep.split_occupied, srep.split_spread, fill_txt, empty_txt);
+        } else {
+            snprintf(srep.flag, sizeof(srep.flag),
+                     "symmetry-broken solution: the shell of %d degenerate orbitals (core-Hamiltonian energy %.6g Ha) is split across occupied "
+                     "and virtual orbitals (%d occupied, occupation spread %.3g); the symmetric configurations are not lower (the shell "
+                     "filled: %s; the shell emptied: %s)%s",
+                     (int)srep.split_members, srep.split_energy, (int)srep.split_occupied, srep.split_spread, fill_txt, empty_txt,
+                     (srep.e_sym_filled != 0.0 && srep.e_sym_emptied != 0.0) ? ": genuine broken symmetry" : "");
+        }
+        aim_error_detail_set("%s", srep.flag);
+    }
+
+    double *occ_out = (double *)calloc((size_t)n_occ, sizeof(double));
+    double *no_C    = (double *)calloc((size_t)(n_occ * nao), sizeof(double));
+    if (!occ_out || !no_C) {
+        free(occ_out); free(no_C); free(C_orb);
+        free(S);
+        aim_wfn_destroy(seed);
+        return NULL;
+    }
+    for (int32_t k = 0; k < n_occ; ++k) {
+        occ_out[k] = (k < n_closed) ? 2.0 : 1.0;
+        for (int32_t mu = 0; mu < nao; ++mu) {
+            no_C[k * nao + mu] = C_orb[mu * nao + k];
+        }
+    }
+    aim_wfn *res = aim_wfn_create_gto(
+        n_atoms, atomic_Z, atom_xyz, n_sh, sh_a, sh_l, sh_n, exps, cfs,
+        is_cartesian ? 1 : 0, coeffs_are_norm ? 1 : 0, n_occ, occ_out, no_C);
+    if (res && nelec >= 2) {
+        if (n_open > 0) {
+            /* high-spin restricted open shell: every singly occupied orbital is alpha */
+            res->no_spin = (uint8_t *)calloc((size_t)n_occ, sizeof(uint8_t));
+            for (int32_t k = n_closed; res->no_spin && k < n_occ; ++k) res->no_spin[k] = AIM_SPIN_ALPHA;
+        }
+        res->pair_unavailable = 1;
+        if ((n_open > 0 && !res->no_spin) || aim_wfn_set_rhf_exchange_cumulant(res) != AIM_OK) {
+            aim_wfn_destroy(res);
+            res = NULL;
+        }
+    }
+    if (res && electric_field_xyz) {
+        aim_em_field_spec spec = {0};
+        memcpy(spec.efield, electric_field_xyz, sizeof(spec.efield));
+        aim_wfn_set_em_field(res, &spec);
+    }
+    /* a wavefunction that came out of the SCF loop declares how far it was converged; one electron is exact */
+    if (res && nelec >= 2) res->scf_conv = AIM_NATIVE_SCF_DENSITY_TOL;
+    /* The density norm is the integral of the final represented orbitals
+     * against their AO overlap. Occupation counts alone do not establish it. */
+    double represented_density_norm = NAN;
+    if (res && S && res->nao == nao && nao > 0) {
+        represented_density_norm = 0.0;
+        for (int32_t p = 0; p < res->n_no; ++p) {
+            double orbital_norm = 0.0;
+            for (int32_t mu = 0; mu < res->nao; ++mu) {
+                const double c_mu = res->no_C[(size_t)p * (size_t)res->nao + (size_t)mu];
+                double overlap_c = 0.0;
+                for (int32_t nu = 0; nu < res->nao; ++nu) {
+                    overlap_c += S[(size_t)mu * (size_t)res->nao + (size_t)nu] *
+                                 res->no_C[(size_t)p * (size_t)res->nao + (size_t)nu];
+                }
+                orbital_norm += c_mu * overlap_c;
+            }
+            represented_density_norm += res->no_occ[p] * orbital_norm;
+        }
+        const double norm_scale = fmax(1.0, fabs(res->nelec));
+        if (isfinite(represented_density_norm) && represented_density_norm > 0.0 &&
+            isfinite(res->nelec) && res->nelec > 0.0 &&
+            fabs(represented_density_norm - res->nelec) <= 1e-8 * norm_scale) {
+            res->norm_n = represented_density_norm;
+            res->norm_nelec = res->nelec;
+            res->norm_known = 1;
+        }
+    }
+    if (res && !res->norm_known) {
+        aim_error_detail_set("native SCF density norm %.16g disagrees with %.16g declared electrons",
+                             represented_density_norm, res->nelec);
+        aim_wfn_destroy(res);
+        res = NULL;
+    }
+    if (res) res->scf_sym = srep;
+    if (res && scf_energy_out) *scf_energy_out = e_scf;
+
+    aim_wfn_destroy(seed);
+    free(S); free(occ_out); free(no_C); free(C_orb);
+    return res;
+}
 const char *aim_wfn_scf_flag(const aim_wfn *wfn)
 {
     return wfn ? wfn->scf_sym.flag : "";
@@ -4640,10 +5283,18 @@ aim_wfn *aim_wfn_from_geometry_shells_target_field(
         shell_nprim[s] = basis->primitive_offsets[s + 1] - basis->primitive_offsets[s];
 
     double energy_ha = 0.0;
-    aim_wfn *result = aim_wfn_scf_shells_target_field(
-        ctx, n_atoms, atomic_Z, atom_xyz, basis->n_shells, basis->center_index, basis->angular_momentum,
-        shell_nprim, basis->exponents, basis->contraction_coefficients, cart, normalized, net_charge,
-        multiplicity, target, electric_field_xyz, &energy_ha);
+    aim_wfn *result = NULL;
+    if (target == AIM_SCF_TARGET_LOWEST) {
+        result = aim_wfn_scf_shells_field(
+            ctx, n_atoms, atomic_Z, atom_xyz, basis->n_shells, basis->center_index, basis->angular_momentum,
+            shell_nprim, basis->exponents, basis->contraction_coefficients, cart, normalized, net_charge,
+            multiplicity, electric_field_xyz, &energy_ha);
+    } else {
+        result = aim_wfn_scf_shells_target_field(
+            ctx, n_atoms, atomic_Z, atom_xyz, basis->n_shells, basis->center_index, basis->angular_momentum,
+            shell_nprim, basis->exponents, basis->contraction_coefficients, cart, normalized, net_charge,
+            multiplicity, target, electric_field_xyz, &energy_ha);
+    }
     free(shell_nprim);
     if (!result) return NULL;
 

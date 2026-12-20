@@ -200,7 +200,7 @@ typedef struct aim_scf_solve_report {
     char    detail[200];            /* empty on success, otherwise the reason in words */
 } aim_scf_solve_report;
 
-/* Refine a supported scalar determinant in the Hamiltonian and exact AO basis carried by seed_wfn.
+/* Experimental preview for 0.0.4: refine a supported scalar determinant in the Hamiltonian and exact AO basis carried by seed_wfn.
  * The seed is immutable; the returned wavefunction is independently owned. multiplicity = 0 infers
  * the seed's high-spin ROHF target (or closed-shell RHF); positive values select that target and must
  * match the seed's integer occupations. For an unrolled WFX basis, the exact archived shell basis is
@@ -209,7 +209,8 @@ typedef struct aim_scf_solve_report {
  * and overlap orthonormality. Unsupported operators, complex, correlated, magnetic, or time-dependent
  * states are refused. An attached state/RDM archive is refused until refinement can emit a freshly bound
  * archive for the reoptimized determinant. WFX field or response metadata that the refinement route cannot
- * preserve is also refused. */
+ * preserve is also refused. This Newton route is outside the stable normal-entry qualification;
+ * aim_wfn_from_geometry[_field] retains the legacy DIIS path. */
 AIM_API aim_wfn *aim_wfn_run_scf(
     aim_ctx *ctx,
     const aim_wfn *seed_wfn,
@@ -235,7 +236,9 @@ AIM_API aim_wfn *aim_wfn_from_geometry_field(
  * it returns NULL when that state cannot be initialized, converged, or
  * certified, without falling back to LOWEST. The target may lie above a
  * separate lower symmetry-broken stationary state. Its unrestricted stability
- * and symmetry-preserving tangent stability are reported independently. */
+ * and symmetry-preserving tangent stability are reported independently. The
+ * FULL_GROUP Newton route is an experimental preview outside the 0.0.4 solver
+ * qualification; LOWEST uses the stable normal SCF route. */
 typedef enum aim_scf_state_target {
     AIM_SCF_TARGET_LOWEST = 0,
     AIM_SCF_TARGET_FULL_GROUP = 1
