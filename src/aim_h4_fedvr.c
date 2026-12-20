@@ -46,7 +46,7 @@ typedef struct aim_h4_cell_quad {
     const int32_t *raw_slot;
     const double *raw_coefficient;
     const aim_h4_local_cell *cell;
-    const double *shape_coeff;
+    const double (*shape_coeff)[AIM_H4_FEDVR_MAX_ORDER + 1];
     int32_t element[3];
     double lo[3], hi[3];
     int32_t mode;              /* 0 Cartesian, 1 singular-cusp Duffy pyramid */
@@ -561,12 +561,12 @@ static int32_t aim_h4_cell_create(
 }
 
 static int32_t aim_h4_cell_eval_phi(
-    const aim_h4_fedvr_space *space, const double *shape_coeff,
+    const aim_h4_fedvr_space *space,
+    const double shape_coeff[][AIM_H4_FEDVR_MAX_ORDER + 1],
     const aim_h4_local_cell *cell, const double xyz[3], double *phi)
 {
     if (!space || !shape_coeff || !cell || !xyz || !phi) return AIM_ERR_ARG;
     const int32_t p = space->polynomial_degree;
-    const int32_t width = p + 1;
     double shape[3][AIM_H4_FEDVR_MAX_ORDER + 1];
     for (int32_t axis = 0; axis < 3; ++axis) {
         const double half = 0.5 * (cell->hi[axis] - cell->lo[axis]);
@@ -576,7 +576,7 @@ static int32_t aim_h4_cell_eval_phi(
         for (int32_t a = 0; a <= p; ++a) {
             double v = 0.0;
             for (int32_t d = p; d >= 0; --d)
-                v = v * t + shape_coeff[(size_t)a * (size_t)width + (size_t)d];
+                v = v * t + shape_coeff[a][d];
             shape[axis][a] = v;
         }
     }
@@ -670,7 +670,8 @@ static int32_t aim_h4_cell_outer_integrand(double u, double v, double *out, void
 
 static int32_t aim_h4_cell_integrate(
     const aim_ctx *ctx, const aim_h4_fedvr_space *space, const aim_h4_fedvr_options *options,
-    const double *charges, const double *centres, int32_t n_centres, const double *shape_coeff,
+    const double *charges, const double *centres, int32_t n_centres,
+    const double shape_coeff[][AIM_H4_FEDVR_MAX_ORDER + 1],
     const aim_h4_local_cell *cell, int32_t mode, int32_t centre_index, int32_t pivot_axis,
     const double corner[3], const double direction[3], double *integral,
     double *error_out, int64_t *evals_out)
@@ -786,7 +787,7 @@ static int32_t aim_h4_assemble_potential(
                 int64_t evals = 0;
                 if (rc == AIM_OK && (cusp < 0 || n_centres > 1)) {
                     rc = aim_h4_cell_integrate(ctx, space, &local_options, charges, centres, n_centres,
-                                               &shape[0][0], &cell, 0, cusp, 0, NULL, NULL,
+                                               shape, &cell, 0, cusp, 0, NULL, NULL,
                                                values, &error, &evals);
                 }
                 space->report.potential_error_estimate += error;
@@ -796,7 +797,7 @@ static int32_t aim_h4_assemble_potential(
                         double singular_error = 0.0;
                         int64_t singular_evals = 0;
                         rc = aim_h4_cell_integrate(ctx, space, &local_options, charges, centres, n_centres,
-                                                   &shape[0][0], &cell, 1, cusp, pivot, corner, direction,
+                                                   shape, &cell, 1, cusp, pivot, corner, direction,
                                                    values, &singular_error, &singular_evals);
                         space->report.potential_error_estimate += singular_error;
                         space->report.potential_n_evals += singular_evals;
