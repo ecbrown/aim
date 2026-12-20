@@ -80,6 +80,136 @@ AIM_INTERNAL void aim_4c_bie_engine_free(aim_4c_bie_engine *eng)
     memset(eng, 0, sizeof(*eng));
 }
 
+static void aim_4c_pair_field_kahan_add(double value, double *sum, double *correction)
+{
+    const double y = value - *correction;
+    const double t = *sum + y;
+    *correction = (t - *sum) - y;
+    *sum = t;
+}
+
+/* Contract the full real ordered-pair coefficient matrix against exact per-mode fields. This is
+ * the common local bilinear core for the regional Coulomb, Gaunt, and frequency-independent
+ * Breit kernels; it does not construct modes, choose a native operator, or integrate a basin. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_field_contract(
+    aim_int n_modes,
+    const double *ordered_pair_weights,
+    const aim_4c_pair_field_mode *modes,
+    aim_4c_pair_field_result *out)
+{
+    if (n_modes <= 0 || !ordered_pair_weights || !modes || !out) return AIM_ERR_ARG;
+    const size_t n = (size_t)n_modes;
+    if ((uintmax_t)n != (uintmax_t)n_modes) return AIM_ERR_RANGE;
+    if (n > SIZE_MAX / n || n * n > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+
+    for (size_t a = 0; a < n; ++a) {
+        const aim_4c_pair_field_mode *ma = &modes[a];
+        if (!isfinite(ma->charge_source) || !isfinite(ma->charge_potential) ||
+            !isfinite(ma->current_divergence)) return AIM_ERR_RANGE;
+        for (int k = 0; k < 3; ++k) {
+            if (!isfinite(ma->electric_field[k]) || !isfinite(ma->current_source_over_c[k]) ||
+                !isfinite(ma->current_potential[k]) || !isfinite(ma->current_curl[k]) ||
+                !isfinite(ma->retardation_potential[k])) return AIM_ERR_RANGE;
+        }
+    }
+    for (size_t ab = 0; ab < n * n; ++ab) {
+        if (!isfinite(ordered_pair_weights[ab])) return AIM_ERR_RANGE;
+    }
+    for (size_t a = 0; a < n; ++a) {
+        for (size_t b = 0; b < n; ++b) {
+            if (ordered_pair_weights[a * n + b] != ordered_pair_weights[b * n + a]) return AIM_ERR_ARG;
+        }
+    }
+    double corr[4][5] = {{0.0}};
+    double totals[4][5] = {{0.0}};
+    /* channels: C, G, retardation, full Breit; entries: Q, U, F_x, F_y, F_z */
+    const double inv_8pi = 1.0 / (8.0 * AIM_PI);
+    for (size_t a = 0; a < n; ++a) {
+        const aim_4c_pair_field_mode *ma = &modes[a];
+        for (size_t b = 0; b < n; ++b) {
+            const size_t ab = a * n + b;
+            const double weight = ordered_pair_weights[ab];
+            const aim_4c_pair_field_mode *mb = &modes[b];
+            double dot_E = 0.0, dot_su = 0.0, dot_sell = 0.0, dot_sw = 0.0;
+            double dot_bb = 0.0;
+            double w_b[3];
+            for (int k = 0; k < 3; ++k) {
+                w_b[k] = mb->current_potential[k] - mb->retardation_potential[k];
+                dot_E += ma->electric_field[k] * mb->electric_field[k];
+                dot_su += ma->current_source_over_c[k] * mb->current_potential[k];
+                dot_sell += ma->current_source_over_c[k] * mb->retardation_potential[k];
+                dot_sw += ma->current_source_over_c[k] * w_b[k];
+                dot_bb += ma->current_curl[k] * mb->current_curl[k];
+            }
+            const double q_c = 0.5 * weight * ma->charge_source * mb->charge_potential;
+            const double u_c = weight * inv_8pi * dot_E;
+            aim_4c_pair_field_kahan_add(q_c, &totals[0][0], &corr[0][0]);
+            aim_4c_pair_field_kahan_add(u_c, &totals[0][1], &corr[0][1]);
+            for (int k = 0; k < 3; ++k) {
+                aim_4c_pair_field_kahan_add(weight * ma->charge_potential * mb->electric_field[k],
+                                            &totals[0][2 + k], &corr[0][2 + k]);
+            }
+
+            const double cross_u_b[3] = {
+                mb->current_potential[1] * ma->current_curl[2] - mb->current_potential[2] * ma->current_curl[1],
+                mb->current_potential[2] * ma->current_curl[0] - mb->current_potential[0] * ma->current_curl[2],
+                mb->current_potential[0] * ma->current_curl[1] - mb->current_potential[1] * ma->current_curl[0]
+            };
+            const double cross_l_b[3] = {
+                mb->retardation_potential[1] * ma->current_curl[2] - mb->retardation_potential[2] * ma->current_curl[1],
+                mb->retardation_potential[2] * ma->current_curl[0] - mb->retardation_potential[0] * ma->current_curl[2],
+                mb->retardation_potential[0] * ma->current_curl[1] - mb->retardation_potential[1] * ma->current_curl[0]
+            };
+            const double cross_w_b[3] = {
+                w_b[1] * ma->current_curl[2] - w_b[2] * ma->current_curl[1],
+                w_b[2] * ma->current_curl[0] - w_b[0] * ma->current_curl[2],
+                w_b[0] * ma->current_curl[1] - w_b[1] * ma->current_curl[0]
+            };
+            const double q_g = -0.5 * weight * dot_su;
+            const double u_g = -weight * inv_8pi * (dot_bb + ma->current_divergence * mb->current_divergence);
+            const double q_r = 0.5 * weight * dot_sell;
+            const double u_r = weight * inv_8pi * ma->current_divergence * mb->current_divergence;
+            const double q_b = -0.5 * weight * dot_sw;
+            const double u_b = -weight * inv_8pi * dot_bb;
+            aim_4c_pair_field_kahan_add(q_g, &totals[1][0], &corr[1][0]);
+            aim_4c_pair_field_kahan_add(u_g, &totals[1][1], &corr[1][1]);
+            aim_4c_pair_field_kahan_add(q_r, &totals[2][0], &corr[2][0]);
+            aim_4c_pair_field_kahan_add(u_r, &totals[2][1], &corr[2][1]);
+            aim_4c_pair_field_kahan_add(q_b, &totals[3][0], &corr[3][0]);
+            aim_4c_pair_field_kahan_add(u_b, &totals[3][1], &corr[3][1]);
+            for (int k = 0; k < 3; ++k) {
+                const double f_g = weight * (ma->current_divergence * mb->current_potential[k] + cross_u_b[k]);
+                const double f_r = -weight * (ma->current_divergence * mb->retardation_potential[k] + cross_l_b[k]);
+                const double f_b = weight * (ma->current_divergence * w_b[k] + cross_w_b[k]);
+                aim_4c_pair_field_kahan_add(f_g, &totals[1][2 + k], &corr[1][2 + k]);
+                aim_4c_pair_field_kahan_add(f_r, &totals[2][2 + k], &corr[2][2 + k]);
+                aim_4c_pair_field_kahan_add(f_b, &totals[3][2 + k], &corr[3][2 + k]);
+            }
+        }
+    }
+
+    for (int ch = 0; ch < 4; ++ch) {
+        for (int k = 0; k < 5; ++k) {
+            if (!isfinite(totals[ch][k])) return AIM_ERR_RANGE;
+        }
+    }
+    out->coulomb.endpoint = totals[0][0];
+    out->coulomb.volume = totals[0][1];
+    out->gaunt.endpoint = totals[1][0];
+    out->gaunt.volume = totals[1][1];
+    out->retardation.endpoint = totals[2][0];
+    out->retardation.volume = totals[2][1];
+    for (int k = 0; k < 3; ++k) {
+        out->coulomb.flux[k] = totals[0][2 + k];
+        out->gaunt.flux[k] = totals[1][2 + k];
+        out->retardation.flux[k] = totals[2][2 + k];
+        out->breit.flux[k] = totals[3][2 + k];
+    }
+    out->breit.endpoint = totals[3][0];
+    out->breit.volume = totals[3][1];
+    return AIM_OK;
+}
+
 AIM_INTERNAL size_t aim_4c_bie_e1d_stride(int32_t la, int32_t lb)
 {
     return (size_t)(la + 1) * (size_t)(lb + 1) * (size_t)(la + lb + 1);

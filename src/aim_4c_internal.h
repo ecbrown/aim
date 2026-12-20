@@ -188,6 +188,38 @@ typedef struct aim_4c_bie_worker_ctx {
     double *thread_aom_im;         /* [n_threads * n_act * n_act] */
 } aim_4c_bie_worker_ctx;
 
+/* One real source mode and its exact free-space Coulomb convolutions at a point. The electric
+ * source is a signed charge density. The current source is s = j_charge / c = -psi^dagger alpha psi,
+ * without a factor of c; the pair kernels use s twice. `retardation_potential` is ell = (H/2)*s,
+ * H_ij = d_i d_j |r|, and the transverse potential is formed as w = u - ell. */
+typedef struct aim_4c_pair_field_mode {
+    double charge_source;
+    double charge_potential;
+    double electric_field[3];
+    double current_source_over_c[3];
+    double current_potential[3];
+    double current_curl[3];
+    double current_divergence;
+    double retardation_potential[3];
+} aim_4c_pair_field_mode;
+
+/* Pointwise Q (symmetric endpoint source), U (chosen field density), and F (Green-identity flux)
+ * for each interaction channel. The endpoint and volume values are in Hartree/bohr^3; flux is in
+ * Hartree/bohr^2. Breit is the algebraic Gaunt + retardation channel, accumulated directly to
+ * preserve a small transverse term when the longitudinal parts nearly cancel. */
+typedef struct aim_4c_pair_field_channel {
+    double endpoint;
+    double volume;
+    double flux[3];
+} aim_4c_pair_field_channel;
+
+typedef struct aim_4c_pair_field_result {
+    aim_4c_pair_field_channel coulomb;
+    aim_4c_pair_field_channel gaunt;
+    aim_4c_pair_field_channel retardation;
+    aim_4c_pair_field_channel breit;
+} aim_4c_pair_field_result;
+
 
 AIM_INTERNAL int32_t aim_4c_bie_sample_sink(
     int32_t basin_idx,
@@ -202,6 +234,11 @@ AIM_INTERNAL size_t aim_4c_bie_e1d_stride(int32_t la, int32_t lb);
 AIM_INTERNAL int32_t aim_4c_bie_engine_build(
     const aim_wfx_4c_density *d, uint32_t flags, aim_4c_bie_engine *eng);
 AIM_INTERNAL void aim_4c_bie_worker(aim_int begin, aim_int end, int32_t tid, void *arg);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_field_contract(
+    aim_int n_modes,
+    const double *ordered_pair_weights,
+    const aim_4c_pair_field_mode *modes,
+    aim_4c_pair_field_result *out);
 
 /* ---- Partner basins of a four-component run (src/aim_wfx_4c_partner.c) -------------------------------------------
  * A basin that is the image of another under the certified group has the values of its representative: V_ne, V_ee and

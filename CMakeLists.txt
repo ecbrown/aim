@@ -1263,6 +1263,13 @@ aim_add_c_test_pair(c_spin_coupling_abx spin_coupling_abx)
 aim_add_c_test_pair(c_params params LOCK params_scratch)
 aim_add_c_test_pair(c_h5_workflows h5_workflows LOCK h5_workflows_scratch)
 aim_add_c_test_pair(c_4c_native_operator 4c_native_operator LOCK 4c_native_operator_scratch)
+# The local 4c pair-field contraction is an internal kernel; link a modular static test so no
+# public symbol or hosted test-only route is introduced.
+add_executable(test_4c_pair_field_c tests/test_4c_pair_field.c)
+target_include_directories(test_4c_pair_field_c PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_4c_pair_field_c PRIVATE aim_static)
+aim_apply_c_flags(test_4c_pair_field_c FALSE)
+add_test(NAME c_4c_pair_field_internal COMMAND test_4c_pair_field_c)
 aim_add_c_test_pair(c_nuclear_model nuclear_model LOCK nuclear_model_scratch)
 aim_add_c_test_pair(c_external_charges external_charges LOCK external_charges_scratch)
 # the audit test also drives the CLI (aim run, aim verify --audit) in its modular build
