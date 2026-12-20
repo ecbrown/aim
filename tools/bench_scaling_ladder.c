@@ -20,6 +20,10 @@
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #  define _POSIX_C_SOURCE 200809L
 #endif
+/* Apple hides ru_maxrss in sys/resource.h below __DARWIN_C_FULL. */
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#  define _DARWIN_C_SOURCE 1
+#endif
 
 #include "aim.h"
 
