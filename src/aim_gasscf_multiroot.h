@@ -55,7 +55,7 @@ typedef struct aim_gas_ci_multiroot_report {
  * overlap after degenerate-subspace alignment. AIM_ERR_CONVERGE means at least
  * one requested root missed tolerance at the iteration cap or search stagnated;
  * report and best Ritz outputs still describe the final iteration. */
-AIM_INTERNAL int32_t aim_gas_ci_multiroot_solve(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gas_ci_multiroot_solve(
     int32_t n_det,
     aim_gas_ci_batch_op_fn h_apply,
     aim_gas_ci_batch_op_fn sector_project,
