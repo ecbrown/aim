@@ -39,11 +39,27 @@ static int aim_basin_physical_coords_ok(const aim_basin_field *fd, const double 
     return 1;
 }
 
+static int aim_basin_channel_frame_ok(const aim_basin_channel_field *channels)
+{
+    if (!channels || !aim_all_finite(channels->ray_frame, 9)) return 0;
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            double dot = 0.0;
+            for (int k = 0; k < 3; ++k) dot += channels->ray_frame[3 * i + k] * channels->ray_frame[3 * j + k];
+            if (fabs(dot - (i == j ? 1.0 : 0.0)) > 1e-10) return 0;
+        }
+    }
+    const double *f = channels->ray_frame;
+    const double det = f[0] * (f[4] * f[8] - f[5] * f[7]) - f[1] * (f[3] * f[8] - f[5] * f[6]) +
+                       f[2] * (f[3] * f[7] - f[4] * f[6]);
+    return fabs(det - 1.0) <= 1e-10;
+}
+
 static int aim_basin_channel_symmetry_ok(const aim_basin_channel_field *channels)
 {
     if (!channels || channels->phi_fold <= 1) return channels && channels->phi_fold >= 0;
     if (channels->phi_fold > AIM_FLOW_WEDGE_MAX_OPS || !channels->symmetry_certified ||
-        !channels->channels_invariant || !aim_all_finite(channels->ray_frame, 9) ||
+        !channels->channels_invariant || !aim_basin_channel_frame_ok(channels) ||
         !aim_all_finite(channels->dipole_projector, 9)) return 0;
     for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < 3; ++j) {
@@ -58,10 +74,7 @@ static int aim_basin_channel_symmetry_ok(const aim_basin_channel_field *channels
                 fabs(projected - channels->dipole_projector[3 * i + j]) > 1e-10) return 0;
         }
     }
-    const double *f = channels->ray_frame;
-    const double det = f[0] * (f[4] * f[8] - f[5] * f[7]) - f[1] * (f[3] * f[8] - f[5] * f[6]) +
-                       f[2] * (f[3] * f[7] - f[4] * f[6]);
-    return fabs(det - 1.0) <= 1e-10;
+    return 1;
 }
 
 static double aim_unlisted_rho(const aim_basin_field *fd)
@@ -943,6 +956,23 @@ static int32_t aim_view_channels_sample(const void *shared, void *workspace, con
     return AIM_OK;
 }
 
+static int32_t aim_view_channels_sample_owner(const void *shared, void *workspace, int32_t owner,
+                                              const double x[3],
+                                              double values[AIM_BASIN_MAX_CHANNELS], double *rho_out)
+{
+    const aim_basin_view *v = (const aim_basin_view *)shared;
+    const aim_basin_channel_field *in = v->in->channels;
+    if (!in || !in->sample_owner || in->n_channels <= 0 || in->n_channels > AIM_BASIN_MAX_CHANNELS)
+        return AIM_ERR_ARG;
+    double y[3] = {v->unit * x[0], v->unit * x[1], v->unit * x[2]};
+    const int32_t rc = in->sample_owner(in->shared, workspace, owner, y, values, rho_out);
+    if (rc != AIM_OK) return rc;
+    const double jacobian = v->unit * v->unit * v->unit;
+    *rho_out *= jacobian;
+    for (int32_t ch = 0; ch < in->n_channels; ++ch) values[ch] *= jacobian;
+    return AIM_OK;
+}
+
 AIM_INTERNAL aim_basin_view *aim_basin_view_create(const aim_basin_field *fd, double unit)
 {
     size_t na = (size_t)fd->n_attr, nc = (size_t)fd->n_center;
@@ -974,6 +1004,7 @@ AIM_INTERNAL aim_basin_view *aim_basin_view_create(const aim_basin_field *fd, do
         v->channels.workspace_create = aim_view_channel_workspace_create;
         v->channels.workspace_destroy = aim_view_channel_workspace_destroy;
         v->channels.sample = aim_view_channels_sample;
+        v->channels.sample_owner = fd->channels->sample_owner ? aim_view_channels_sample_owner : NULL;
         v->f.channels = &v->channels;
     }
     v->f.attr_xyz = attr;
@@ -1578,6 +1609,7 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
     if (complement_pockets_out) *complement_pockets_out = 0;
     double reach = aim_basin_reach(fd);
     const int strict_channels = fd->channels != NULL;
+    const int all_owner_channels = strict_channels && fd->channels->sample_owner != NULL;
     const double unit = aim_unit(fd), unit_small = unit < 1.0 ? unit : 1.0;
     int far_limited = 0;
     if (fd->n_attr <= 1 && reach == 0.0) {
@@ -1619,7 +1651,8 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
     double beyond = 4.0 / u_small, thin = u_small * u_small * u_small;
     if (strict_channels) {
         s->p[0] = aim_ray_probe(s, 0.0, AIM_BOUNDARY_TOL);
-        if (!s->p[0].captured || s->p[0].owner != fd->target) {
+        if (!s->p[0].captured || s->p[0].owner < 0 || s->p[0].owner >= fd->n_attr ||
+            (!all_owner_channels && s->p[0].owner != fd->target)) {
             s->ownership_unresolved = 1;
             *unresolved = 1;
             if (missing_topology_out) *missing_topology_out = s->missing_topology;
@@ -1688,10 +1721,13 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
     int crossing_limit = 0, segment_limit = 0;
     for (int i = 0; i + 1 < s->n; ++i) {
         const aim_probe *a = &s->p[i], *b = &s->p[i + 1];
-        if ((a->owner == fd->target) == (b->owner == fd->target)) continue;
+        if (all_owner_channels ? a->owner == b->owner
+                               : (a->owner == fd->target) == (b->owner == fd->target)) continue;
         if (nc < max_cross) {
             cross[nc].r = 0.5 * (a->r + b->r);
             cross[nc].neighbor = a->owner == fd->target ? b->owner : a->owner;
+            cross[nc].owner_before = a->owner;
+            cross[nc].owner_after = b->owner;
             ++nc;
         } else {
             ov = 1;
@@ -1722,25 +1758,41 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
     free(s);
     *n_cross = nc;
     int n = 0;
-    for (int k = 0; k < nc; k += 2) {
-        if (n < max_seg) {
-            seg[2 * n] = k ? cross[k - 1].r : 0.0;
-            seg[2 * n + 1] = cross[k].r;
-            ++n;
-        } else {
+    if (all_owner_channels) {
+        const int n_owner_segments = nc + 1;
+        n = n_owner_segments < max_seg ? n_owner_segments : max_seg;
+        if (n_owner_segments > max_seg) {
             ov = 1;
             segment_limit = 1;
         }
-    }
-    /* an even number of crossings leaves the ray inside beyond the last one */
-    if (nc % 2 == 0) {
-        if (n < max_seg) {
-            seg[2 * n] = nc ? cross[nc - 1].r : 0.0;
-            seg[2 * n + 1] = (to_infinity && ended) ? -1.0 : r_last;
-            ++n;
-        } else {
-            ov = 1;
-            segment_limit = 1;
+        for (int k = 0; k < n; ++k) {
+            seg[2 * k] = k ? cross[k - 1].r : 0.0;
+            /* If the segment cap is reached, the last radial interval still spans the remaining ray;
+             * actual owner dispatch at each quadrature node keeps the raw estimate useful. */
+            seg[2 * k + 1] = (k + 1 < n || n_owner_segments <= max_seg) ?
+                             (k < nc ? cross[k].r : r_last) : r_last;
+        }
+    } else {
+        for (int k = 0; k < nc; k += 2) {
+            if (n < max_seg) {
+                seg[2 * n] = k ? cross[k - 1].r : 0.0;
+                seg[2 * n + 1] = cross[k].r;
+                ++n;
+            } else {
+                ov = 1;
+                segment_limit = 1;
+            }
+        }
+        /* an even number of crossings leaves the ray inside beyond the last one */
+        if (nc % 2 == 0) {
+            if (n < max_seg) {
+                seg[2 * n] = nc ? cross[nc - 1].r : 0.0;
+                seg[2 * n + 1] = (to_infinity && ended) ? -1.0 : r_last;
+                ++n;
+            } else {
+                ov = 1;
+                segment_limit = 1;
+            }
         }
     }
     *overflow = ov;
@@ -2036,7 +2088,9 @@ static void aim_ray_channel_panel(const aim_basin_field *fd, void *workspace, co
         }
         double values[AIM_BASIN_MAX_CHANNELS] = {0.0}, rho = NAN;
         if (boundary) {
-            const int32_t sample_status = fd->channels->sample(fd->channels->shared, workspace, pt, values, &rho);
+            const int32_t sample_status = fd->channels->sample_owner
+                ? fd->channels->sample_owner(fd->channels->shared, workspace, owner, pt, values, &rho)
+                : fd->channels->sample(fd->channels->shared, workspace, pt, values, &rho);
             if (sample_status != AIM_OK || !isfinite(rho) || rho < 0.0) {
                 ++acc.n_unresolved_nodes;
                 continue;
@@ -2045,8 +2099,10 @@ static void aim_ray_channel_panel(const aim_basin_field *fd, void *workspace, co
             acc.stationary_boundary_weight += wk * jac * rho;
             continue;
         }
-        if (owner != fd->target) continue;
-        const int32_t sample_status = fd->channels->sample(fd->channels->shared, workspace, pt, values, &rho);
+        if (!fd->channels->sample_owner && owner != fd->target) continue;
+        const int32_t sample_status = fd->channels->sample_owner
+            ? fd->channels->sample_owner(fd->channels->shared, workspace, owner, pt, values, &rho)
+            : fd->channels->sample(fd->channels->shared, workspace, pt, values, &rho);
         if (sample_status != AIM_OK || !isfinite(rho) || rho < 0.0 || !aim_all_finite(values, n_channels)) {
             ++acc.n_unresolved_nodes;
             continue;
@@ -2221,12 +2277,19 @@ static void aim_ray_eval(const aim_basin_field *fd, const aim_ray_tol *tol, cons
     out->a.n_unconverged += overflow;
     /* crossings of negligible density do not shape the integrand */
     uint64_t sig = 1;
+    const int all_owner_channels = fd->channels && fd->channels->sample_owner;
     double feature = AIM_RAY_FEATURE * (aim_unit(fd) < 1.0 ? aim_unit(fd) : 1.0);
     for (int k = 0; k < n_cross; ++k) {
         double r = cross[k].r;
         double pt[3] = {fd->origin[0] + r * dir[0], fd->origin[1] + r * dir[1], fd->origin[2] + r * dir[2]};
         if (!fd->channels && fd->density(fd->user, pt, scratch) * r * r < feature) continue;
-        sig = sig * 1000003u + (uint64_t)(2 * cross[k].neighbor + (k & 1) + 1);
+        if (all_owner_channels) {
+            const uint64_t before = (uint64_t)(cross[k].owner_before + 1);
+            const uint64_t after = (uint64_t)(cross[k].owner_after + 1);
+            sig = sig * UINT64_C(1000003) + before * UINT64_C(65537) + after;
+        } else {
+            sig = sig * UINT64_C(1000003) + (uint64_t)(2 * cross[k].neighbor + (k & 1) + 1);
+        }
     }
     if (seg != seg_stack) free(seg);
     if (cross != cross_stack) free(cross);
@@ -2896,14 +2959,19 @@ static void aim_basin_frame(const aim_basin_field *fd, double e[3][3])
 int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ray_tol *t, int64_t max_rays,
                              aim_ray_accum *total, aim_basin_report *rep)
 {
-    /* Vector mode reuses the exact ray ownership and meridian crossing machinery. A certified finite axial subgroup may
-     * fold only azimuth; callers must return channels already averaged over that subgroup. */
+    /* Vector mode reuses exact ray ownership and meridian crossing machinery. Ordinary channel callbacks return
+     * stabilizer-averaged channels; all-owner callbacks explicitly scatter each folded sample through its owner map. */
     aim_cub c;
     memset(&c, 0, sizeof(c));
+    const int owner_channels = fd && fd->channels && fd->channels->sample_owner;
     if (!fd || !t || !total || (fd->channels &&
         (fd->channels->n_channels <= 0 || fd->channels->n_channels > AIM_BASIN_MAX_CHANNELS ||
-         !fd->channels->sample || t->n_channels != fd->channels->n_channels ||
-         !aim_basin_channel_symmetry_ok(fd->channels)))) return AIM_ERR_ARG;
+         (!fd->channels->sample && !fd->channels->sample_owner) ||
+         t->n_channels != fd->channels->n_channels ||
+         (owner_channels && fd->channels->phi_fold > 1 &&
+          (fd->channels->phi_fold > AIM_FLOW_WEDGE_MAX_OPS || !fd->channels->symmetry_certified ||
+           !aim_basin_channel_frame_ok(fd->channels))) ||
+         (!owner_channels && !aim_basin_channel_symmetry_ok(fd->channels)))) return AIM_ERR_ARG;
     if (fd->channels) {
         if (!(t->N > 0.0) || !isfinite(t->N)) return AIM_ERR_ARG;
         for (int32_t ch = 0; ch < t->n_channels; ++ch) {
@@ -2915,15 +2983,16 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
     c.n_channels = fd->channels ? fd->channels->n_channels : 0;
     c.phi_fold = fd->channels && fd->channels->phi_fold > 1 ? fd->channels->phi_fold : 1;
     const double fold = (double)c.phi_fold;
-    c.tol_N = t->N / fold;
-    c.tol_E = t->E / fold;
-    c.line_N = t->N / (4.0 * AIM_PI); /* the meridians together then use at most half of the tolerance */
-    c.line_E = t->E / (4.0 * AIM_PI);
+    const double line_fold = owner_channels ? fold : 1.0;
+    c.tol_N = owner_channels ? t->N : t->N / fold;
+    c.tol_E = owner_channels ? t->E : t->E / fold;
+    c.line_N = (t->N / (4.0 * AIM_PI)) * line_fold; /* wedge measure cancels the owner callback's orbit sum */
+    c.line_E = (t->E / (4.0 * AIM_PI)) * line_fold;
     c.tol_L = AIM_L_SLACK * t->L / fold;
-    c.line_L = AIM_L_SLACK * t->L / (4.0 * AIM_PI);
+    c.line_L = (AIM_L_SLACK * t->L / (4.0 * AIM_PI)) * line_fold;
     for (int32_t ch = 0; ch < c.n_channels; ++ch) {
-        c.tol_channel[ch] = t->channel_abs[ch] / fold;
-        c.line_channel[ch] = t->channel_abs[ch] / (4.0 * AIM_PI);
+        c.tol_channel[ch] = owner_channels ? t->channel_abs[ch] : t->channel_abs[ch] / fold;
+        c.line_channel[ch] = (t->channel_abs[ch] / (4.0 * AIM_PI)) * line_fold;
     }
     c.n_scan = 8;
     if (c.phi_fold > 1) memcpy(c.frame, fd->channels->ray_frame, sizeof(c.frame));
@@ -3066,7 +3135,7 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
             }
         }
         total->n_points = n_points;
-        if (c.n_channels > 0 && c.phi_fold > 1) {
+        if (c.n_channels > 0 && c.phi_fold > 1 && !owner_channels) {
             aim_basin_channel_unfold(total, fd->channels);
             ang_N *= fold;
             ang_E *= fold;

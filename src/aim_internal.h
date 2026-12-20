@@ -828,7 +828,7 @@ typedef struct aim_basin_field {
     const struct aim_basin_channel_field *channels; /* optional strict vector-valued regional field sampling */
 } aim_basin_field;
 
-#define AIM_BASIN_MAX_CHANNELS 15
+#define AIM_BASIN_MAX_CHANNELS 64 /* per cubature call; regional callers may batch output rows */
 
 /* Optional vector-valued field integral layered on the ray basin cubature. `shared` is immutable for the duration of
  * the cubature call. Each ray worker creates one private workspace and reuses it for all point evaluations assigned to
@@ -843,9 +843,13 @@ typedef struct aim_basin_channel_field {
     void (*workspace_destroy)(const void *shared, void *workspace);
     int32_t (*sample)(const void *shared, void *workspace, const double x[3],
                       double channel_values[AIM_BASIN_MAX_CHANNELS], double *rho_out);
-    int32_t phi_fold; /* 0 or 1: full sphere; >1: caller-certified finite axial sectors */
-    int32_t symmetry_certified; /* field, basin target, and ray origin share this exact stabilizer */
-    int32_t channels_invariant; /* sample returns each channel already averaged over the stabilizer */
+    /* Optional all-owner mode: owner is the exact basin attractor for x, or -1 at a stationary boundary. A callback
+     * may scatter a certified symmetry orbit into several owner-row channels and return their density sum in rho_out. */
+    int32_t (*sample_owner)(const void *shared, void *workspace, int32_t owner,
+                            const double x[3], double channel_values[AIM_BASIN_MAX_CHANNELS], double *rho_out);
+    int32_t phi_fold; /* 0 or 1: full sphere; >1: certified finite axial sectors */
+    int32_t symmetry_certified; /* field, ray origin, owners, and output-row permutation share the stabilizer */
+    int32_t channels_invariant; /* ordinary sample returns each channel already averaged over the stabilizer */
     double ray_frame[9]; /* orthonormal rows: e1, e2, e3; e3 is the certified axis, phi=0 is e1 */
     double dipole_projector[9]; /* group-average projector applied to the density-derived dipole */
 } aim_basin_channel_field;
@@ -911,7 +915,9 @@ typedef struct aim_ray_accum {
 
 typedef struct aim_crossing {
     double  r;
-    int32_t neighbor; /* the other basin */
+    int32_t neighbor; /* the other basin for the target-only path */
+    int32_t owner_before;
+    int32_t owner_after;
 } aim_crossing;
 
 #define AIM_RAY_NSEG 16
