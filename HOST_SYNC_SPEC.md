@@ -16,6 +16,8 @@ Coordinate changes in AIM and the QC program through three separately reviewable
 
 Maintain separate commits or reviewable patch series, tests and acceptance receipts for these deliverables, with exact host and AIM revisions. A host's WFX exporter and binary handoff may be released independently of the in-process integration. Keep AIM core changes in the AIM repository and host-specific changes in the host repository under its applicable terms. When carrying MIT-licensed AIM code into a host, retain AIM's license and copyright notice alongside the host's existing notices. Check the terms for the exact mixed distribution and any redistributed dependencies or assets before mirroring or packaging it. Restricted host materials remain local unless their terms permit the destination.
 
+Credit the original program and its scientific methods in the host documentation, AIM manual and relevant benchmark records, using the program's recommended citations and the original method and basis references. Preserve upstream authorship in source history and acknowledge independently obtained reference data. Design exporter and analysis contributions so upstream maintainers and users of other analysis programs can benefit from the independently useful functionality. Offer reviewable host-specific contributions through the upstream project's normal contribution process when authorized.
+
 ## Features and data handoffs, 2026-12-10
 
 | Program | Electronic-structure role | What it supplies to AIM | Verified scope and open work |
