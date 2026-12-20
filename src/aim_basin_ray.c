@@ -1229,6 +1229,8 @@ typedef struct aim_wfn_regional_sampler {
     int32_t origin_slot;
     aim_int n_scratch;
     double dipole_origin[3];
+    int32_t project_dipole;
+    double dipole_projector[9];
 } aim_wfn_regional_sampler;
 
 typedef struct aim_wfn_regional_workspace {
@@ -1322,8 +1324,15 @@ static int32_t aim_wfn_regional_sample(
     channel_values[AIM_WFN_REGIONAL_G] = weight * G;
     channel_values[AIM_WFN_REGIONAL_K] = weight * K;
     channel_values[AIM_WFN_REGIONAL_V_BIE] = weight * V;
+    double dipole[3];
+    for (int32_t q = 0; q < 3; ++q) dipole[q] = -*rho_out * (xyz[q] - sampler->dipole_origin[q]);
     for (int32_t q = 0; q < 3; ++q) {
-        channel_values[AIM_WFN_REGIONAL_DIPOLE_X + q] = -*rho_out * (xyz[q] - sampler->dipole_origin[q]);
+        double value = dipole[q];
+        if (sampler->project_dipole) {
+            value = 0.0;
+            for (int32_t j = 0; j < 3; ++j) value += sampler->dipole_projector[3 * q + j] * dipole[j];
+        }
+        channel_values[AIM_WFN_REGIONAL_DIPOLE_X + q] = value;
     }
     return aim_all_finite(channel_values, AIM_WFN_REGIONAL_N_CHANNELS) ? AIM_OK : AIM_ERR_RANGE;
 }
@@ -1352,11 +1361,198 @@ static void aim_wfn_regional_empty_row(int32_t atom, const aim_wfn *wfn, int32_t
     }
 }
 
+static int aim_wfn_regional_op_fixes_point(
+    const aim_sym_group *group, const aim_sym_op *op, const double point[3])
+{
+    double image[3], distance2 = 0.0;
+    aim_sym_apply_point(op, group->com, point, image);
+    for (int32_t q = 0; q < 3; ++q) {
+        const double d = image[q] - point[q];
+        distance2 += d * d;
+    }
+    const double tol = group->site_tol > 0.0 ? group->site_tol : fmax(1e-6, 10.0 * group->geom_tol);
+    return isfinite(distance2) && distance2 <= tol * tol;
+}
+
+static int aim_wfn_regional_op_preserves_partition(
+    const aim_sym_group *group, const aim_basin_field *field, const aim_wfn_regional_sampler *sampler,
+    int32_t op_index)
+{
+    if (!group || !field || !sampler || op_index < 0 || op_index >= group->n_ops) return 0;
+    const aim_sym_op *op = &group->ops[op_index];
+    double translation2 = 0.0;
+    for (int32_t q = 0; q < 3; ++q) translation2 += op->t[q] * op->t[q];
+    if (!isfinite(translation2) || translation2 > 1e-20 ||
+        !aim_wfn_regional_op_fixes_point(group, op, field->attr_xyz + 3u * (size_t)field->target)) return 0;
+    for (int32_t i = 0; i < sampler->n_origins; ++i) {
+        const aim_wfn_regional_origin *origin = &sampler->origins[i];
+        const aim_atom_result *row = &sampler->rows[origin->row];
+        if (!aim_wfn_regional_op_fixes_point(group, op, row->center)) return 0;
+        if (origin->atom >= 0 && (group->n_atoms != sampler->wfn->n_atoms || !op->atom_perm ||
+                                  op->atom_perm[origin->atom] != origin->atom)) return 0;
+    }
+    return 1;
+}
+
+static int32_t aim_wfn_regional_field_point(
+    const aim_wfn_regional_sampler *sampler, int32_t puncture_atom, const double xyz[3],
+    double *scratch, double values[4])
+{
+    double rho = NAN, G = NAN, K = NAN, V = NAN;
+    aim_eval_density_point_buf(sampler->wfn, xyz, 2, scratch, &rho, NULL, NULL, NULL, &G, &K);
+    const int32_t rc = aim_eval_maxwell_bie_energy_point(sampler->wfn, xyz, puncture_atom, scratch, &V);
+    if (rc != AIM_OK || !(rho >= 0.0) || !isfinite(rho) || !isfinite(G) || !isfinite(K) || !isfinite(V))
+        return rc == AIM_OK ? AIM_ERR_RANGE : rc;
+    values[0] = rho;
+    values[1] = G;
+    values[2] = K;
+    values[3] = V;
+    return AIM_OK;
+}
+
+/* The state certificate supplies candidate spatial operations. This local sentinel additionally checks exact scalar
+ * regional fields and basin membership before either dipole projection or azimuthal folding is enabled. */
+static int aim_wfn_regional_op_sentinel(
+    const aim_sym_group *group, const aim_basin_field *field, const aim_wfn_regional_sampler *sampler,
+    int32_t op_index, double *scratch)
+{
+    static const double probes[7][3] = {
+        {0.17, 0.08, 0.04}, {-0.11, 0.19, 0.06}, {0.09, -0.07, 0.23},
+        {0.71, 0.24, -0.18}, {-0.43, -0.53, 0.42}, {1.17, -0.85, 1.54}, {3.17, 4.71, -2.33}
+    };
+    const aim_sym_op *op = &group->ops[op_index];
+    const int32_t puncture_atom = sampler->origins[sampler->origin_slot].atom;
+    for (size_t i = 0; i < sizeof(probes) / sizeof(probes[0]); ++i) {
+        double x[3], y[3], a[4], b[4];
+        for (int32_t q = 0; q < 3; ++q) x[q] = field->origin[q] + probes[i][q];
+        aim_sym_apply_point(op, group->com, x, y);
+        if (aim_wfn_regional_field_point(sampler, puncture_atom, x, scratch, a) != AIM_OK ||
+            aim_wfn_regional_field_point(sampler, puncture_atom, y, scratch, b) != AIM_OK) return 0;
+        for (int32_t k = 0; k < 4; ++k) {
+            if (fabs(a[k] - b[k]) > 2e-8 * fmax(1.0, fmax(fabs(a[k]), fabs(b[k])))) return 0;
+        }
+        if (i < 4) {
+            int32_t owner_x = -1, owner_y = -1;
+            if (aim_wfn_regional_owner(field, x, scratch, &owner_x) != AIM_OK ||
+                aim_wfn_regional_owner(field, y, scratch, &owner_y) != AIM_OK ||
+                (owner_x == field->target) != (owner_y == field->target)) return 0;
+        }
+    }
+    return 1;
+}
+
+static int32_t aim_wfn_regional_prepare_fold(
+    const aim_sym_group *group, const aim_basin_field *field, aim_wfn_regional_sampler *sampler,
+    aim_basin_channel_field *channels)
+{
+    channels->phi_fold = 1;
+    channels->symmetry_certified = channels->channels_invariant = 0;
+    sampler->project_dipole = 0;
+    memset(sampler->dipole_projector, 0, sizeof(sampler->dipole_projector));
+    memset(channels->dipole_projector, 0, sizeof(channels->dipole_projector));
+    if (!group || group->n_ops < 2 || !group->ops) return 1;
+    const aim_wfn_regional_origin *origin = &sampler->origins[sampler->origin_slot];
+    const double *origin_xyz = sampler->rows[origin->row].center;
+    aim_sym_site_wedge wedge = {0};
+    if (aim_sym_build_site_wedge(group, origin->atom, origin_xyz, &wedge) != AIM_OK) {
+        aim_sym_site_wedge_free(&wedge);
+        return 1;
+    }
+    double *scratch = (double *)malloc((size_t)sampler->n_scratch * sizeof(*scratch));
+    if (!scratch) {
+        aim_sym_site_wedge_free(&wedge);
+        return 1;
+    }
+
+    int32_t n_stabilizer = 0;
+    double projector[9] = {0.0};
+    int all_sentinels_pass = 1;
+    for (int32_t k = 0; k < wedge.n_stab_ops; ++k) {
+        const int32_t op_index = wedge.stab_op_indices[k];
+        if (!aim_wfn_regional_op_preserves_partition(group, field, sampler, op_index)) continue;
+        if (!group->ops[op_index].is_identity &&
+            !aim_wfn_regional_op_sentinel(group, field, sampler, op_index, scratch)) {
+            all_sentinels_pass = 0;
+            break;
+        }
+        for (int32_t q = 0; q < 9; ++q) projector[q] += group->ops[op_index].R[q];
+        ++n_stabilizer;
+    }
+    free(scratch);
+    if (!all_sentinels_pass || n_stabilizer <= 1) {
+        aim_sym_site_wedge_free(&wedge);
+        return 1;
+    }
+    for (int32_t q = 0; q < 9; ++q) projector[q] /= (double)n_stabilizer;
+    for (int32_t i = 0; i < 3; ++i) {
+        for (int32_t j = 0; j < 3; ++j) {
+            double square = 0.0;
+            for (int32_t q = 0; q < 3; ++q) square += projector[3 * i + q] * projector[3 * q + j];
+            if (!isfinite(projector[3 * i + j]) ||
+                fabs(projector[3 * i + j] - projector[3 * j + i]) > 2e-8 ||
+                fabs(square - projector[3 * i + j]) > 2e-8) {
+                aim_sym_site_wedge_free(&wedge);
+                return 1;
+            }
+        }
+    }
+
+    sampler->project_dipole = 1;
+    memcpy(sampler->dipole_projector, projector, sizeof(projector));
+    memcpy(channels->dipole_projector, projector, sizeof(projector));
+    const int32_t n_rot = wedge.n_fold_phi;
+    if (n_rot > 1 && n_rot <= AIM_FLOW_WEDGE_MAX_OPS) {
+        uint8_t rot_used[AIM_FLOW_WEDGE_MAX_OPS] = {0};
+        int32_t n_rot_ops = 0;
+        for (int32_t k = 0; k < wedge.n_stab_ops; ++k) {
+            const int32_t op_index = wedge.stab_op_indices[k];
+            if (!aim_wfn_regional_op_preserves_partition(group, field, sampler, op_index)) continue;
+            const aim_sym_op *op = &group->ops[op_index];
+            if (op->det <= 0.0) continue;
+            const double *frame[3] = {&wedge.frame[0], &wedge.frame[3], &wedge.frame[6]};
+            double local[9];
+            for (int32_t a = 0; a < 3; ++a) {
+                for (int32_t b = 0; b < 3; ++b) {
+                    double image[3], dot = 0.0;
+                    aim_sym_apply_vec(op, frame[b], image);
+                    for (int32_t q = 0; q < 3; ++q) dot += frame[a][q] * image[q];
+                    local[3 * a + b] = dot;
+                }
+            }
+            if (fabs(local[2]) > 2e-8 || fabs(local[5]) > 2e-8 || fabs(local[6]) > 2e-8 ||
+                fabs(local[7]) > 2e-8 || fabs(local[8] - 1.0) > 2e-8) continue;
+            const double det2 = local[0] * local[4] - local[1] * local[3];
+            if (fabs(det2 - 1.0) > 2e-8 || fabs(local[0] - local[4]) > 2e-8 ||
+                fabs(local[1] + local[3]) > 2e-8) continue;
+            double angle = atan2(local[3], local[0]);
+            if (angle < 0.0) angle += 2.0 * AIM_PI;
+            const int32_t slot = (int32_t)lround(angle * (double)n_rot / (2.0 * AIM_PI)) % n_rot;
+            if (slot < 0 || slot >= n_rot ||
+                fabs(remainder(angle - 2.0 * AIM_PI * slot / n_rot, 2.0 * AIM_PI)) > 2e-8 || rot_used[slot]) {
+                n_rot_ops = -1;
+                break;
+            }
+            rot_used[slot] = 1;
+            ++n_rot_ops;
+        }
+        int complete = n_rot_ops == n_rot;
+        for (int32_t slot = 0; complete && slot < n_rot; ++slot) if (!rot_used[slot]) complete = 0;
+        if (complete) {
+            channels->phi_fold = n_rot;
+            channels->symmetry_certified = channels->channels_invariant = 1;
+            memcpy(channels->ray_frame, wedge.frame, sizeof(channels->ray_frame));
+        }
+    }
+    aim_sym_site_wedge_free(&wedge);
+    return channels->phi_fold;
+}
+
 /* General scalar canonical regional route. Every listed attractor gets one active basin row. Nuclear attractors are
  * placed on their nuclear row only when that nucleus actually ascends to them; other maxima get NNA rows. A held
  * nucleus remains an empty K3 row and its charge is carried by the verified owner row. */
 AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
-    aim_ctx *ctx, const aim_wfn *wfn, const aim_cp *cps, const aim_cp_search_report *search,
+    aim_ctx *ctx, const aim_wfn *wfn, const aim_sym_group *symmetry,
+    const aim_cp *cps, const aim_cp_search_report *search,
     double tol_N, double tol_E, int64_t max_rays, int32_t max_basins,
     aim_atom_result *atoms_out, aim_basin_error *errors_out,
     double *radial_error_E_out, double *angular_error_E_out, int32_t *n_basins_out)
@@ -1564,6 +1760,7 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         field.channels = &channels;
         field.target = k;
         field.compute_bie = 0; /* the vector sampler carries the exact Maxwell field without the legacy sample callback */
+        (void)aim_wfn_regional_prepare_fold(symmetry, &field, &sampler, &channels);
         /* V_BIE already contains the nuclear cross-field energy. No V_nn half or component-sum term is added here. */
         double full_extent = 1.0;
         for (int32_t a = 0; a < nat; ++a) {

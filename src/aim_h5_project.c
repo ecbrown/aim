@@ -9949,8 +9949,13 @@ static int32_t aim_h5_run_project_selected_core_impl(
     } else if (p2_general_regional) {
         const int64_t mr = aim_h5_scaled_count(96, opt.scale_factor, 32, 512);
         int32_t regional_rows = 0;
+        const aim_sym_state *regional_state = aim_sym_state_installed(use_ctx);
+        const aim_sym_group *regional_group = NULL;
+        if (regional_state && regional_state->kind == AIM_SYM_KIND_WFN && regional_state->object == eval_wfn &&
+            regional_state->certificate_kind >= AIM_SYM_CERT_SAMPLING && regional_state->n_used > 1)
+            regional_group = &regional_state->used;
         rc_bas = aim_integrate_wfn_regional_adaptive(
-            use_ctx, eval_wfn, cps, &cp_rep, eff_population_tolerance, 1e-2, mr, max_basins,
+            use_ctx, eval_wfn, regional_group, cps, &cp_rep, eff_population_tolerance, 1e-2, mr, max_basins,
             atoms, errs, radial_error_E_estimate, angular_error_E_estimate, &regional_rows);
         n_out_basins = regional_rows;
         got_bie = try_bie;
