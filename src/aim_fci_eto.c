@@ -5120,7 +5120,7 @@ static int32_t aim_eto_vib_mixed_pencil_partials(
                 2.0 * AIM_ETO_PI * angular_jac, a3);
             const aim_eto_rjet4 rA = aim_eto_rjet4_scale(cu + ct, a);
             const aim_eto_rjet4 rB = aim_eto_rjet4_scale(cu - ct, a);
-            aim_eto_rjet4 va, vb;
+            aim_eto_rjet4 va = {0}, vb = {0};
             rc = aim_eto_rjet4_nuclear_term(s->cfg.Z_A, s->cfg.finite_nucleus, s->r_rms_A, rA, &va);
             if (rc == AIM_OK)
                 rc = aim_eto_rjet4_nuclear_term(s->cfg.Z_B, s->cfg.finite_nucleus, s->r_rms_B, rB, &vb);
