@@ -2376,7 +2376,7 @@ if(AIM_HDF5_FOUND)
   aim_add_c_test_pair(c_basins_k3_4c basins_k3_4c)
   # Run each independent fixture once per library form. The expensive H4
   # region has its own gate; the diagnostic C1 run remains a direct invocation.
-  aim_add_c_test_pair(c_bie_partition bie_partition CASES hehyd held h4 water four)
+  aim_add_c_test_pair(c_bie_partition bie_partition CASES hehyd held h4 water four asymmetric_nna)
   # Internal bounded profile; built only on request and intentionally not registered with CTest.
   add_executable(test_bie_shared_owner_cost_c EXCLUDE_FROM_ALL tests/diagnostic_bie_shared_owner_cost.c)
   target_link_libraries(test_bie_shared_owner_cost_c PRIVATE aim_static)
@@ -2805,7 +2805,7 @@ set(_aim_worker_tests c_warning_levels c_angular_bounds c_auto_scf c_geometry_ba
     c_symmetry_off c_sym_inversion c_sym_state c_bie_sector c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid
     c_basins_k3)
 list(APPEND _aim_worker_tests c_cps_orbit c_bie_partition_hehyd c_bie_partition_held
-     c_bie_partition_h4 c_bie_partition_water)
+     c_bie_partition_h4 c_bie_partition_water c_bie_partition_asymmetric_nna)
 set(_aim_configurable_worker_tests c_fci_stark c_fci_eto_jets c_fci_eto_jets_cli c_fci_pair_archive c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
 list(APPEND AIM_SLOW_TESTS c_flow_wedge c_flow_determinism)
@@ -2853,8 +2853,10 @@ list(APPEND AIM_SLOW_TESTS c_vxc_pair c_spin_coupling_abx c_basin_flow_source
 # Representative eight-worker measurements after splitting the BIE partition fixtures:
 # hehyd 7.48 s in both forms, water 25.84/26.10 s, and the serial four-component
 # reference 0.18/0.17 s. The automatic H4 shared-owner diagnostic completed in
-# under five minutes; held retains its prior slow label pending its own completion.
-list(APPEND AIM_SLOW_TESTS c_bie_partition_held c_bie_partition_water c_bie_partition_h4)
+# under five minutes. The held fixtures and naturally asymmetric NNA require
+# dedicated slow runs; refresh the latter's measured cost after qualification.
+list(APPEND AIM_SLOW_TESTS c_bie_partition_held c_bie_partition_water c_bie_partition_h4
+     c_bie_partition_asymmetric_nna)
 # This test selects its outer worker count at runtime; reserve the configured cap.
 list(APPEND _aim_worker_tests c_sym_pairs)
 # With their AIM pools enabled, repeated eight-worker Gaussian DF and K3
