@@ -3274,6 +3274,153 @@ static int aim_wfx_apply_active_2rdm(aim_wfn *wfn, const char *buf, const double
     return ok;
 }
 
+/* Rehydrate only the exact real native-FCI pair representation whose full 1-/2-RDMs and primary orbital map agree. */
+static int aim_wfx_apply_exact_fci_pair_archive(aim_wfn *wfn, const char *buf)
+{
+    static const char native_fci_method[] = "native_real_FCI";
+    static const char density_kind[] = "CI_UNRELAXED";
+    static const char source_order[] = "chemist_spin_summed_spatial_pqrs.v1";
+    static const uint64_t source_axis_permutation[4] = {0u, 2u, 1u, 3u};
+    if (!wfn || !buf || !wfn->rdm_archive || wfn->wfx_is_spinor || wfn->no_exchange ||
+        wfn->n_no <= 0 || !wfn->no_C) return 0;
+    if (wfn->xc_tier == AIM_XC_EXACT_2RDM && !wfn->pair_unavailable) return 1;
+    const aim_rdm_archive *archive = wfn->rdm_archive;
+    const char *orbital_basis_id = NULL;
+    if (aim_rdm_archive_get_wfx_orbital_basis_id(archive, &orbital_basis_id) != AIM_OK || !orbital_basis_id)
+        return 0;
+    aim_rdm_state selected;
+    size_t n_selected = 0u;
+    for (size_t i = 0u; i < aim_rdm_archive_state_count(archive); ++i) {
+        aim_rdm_state state;
+        if (aim_rdm_archive_state_info(archive, i, &state) != AIM_OK) return 0;
+        if (!state.selected) continue;
+        selected = state;
+        ++n_selected;
+    }
+    if (n_selected != 1u || !selected.solved || !selected.converged || !selected.has_energy ||
+        !selected.has_spin_projection ||
+        !selected.method || strcmp(selected.method, native_fci_method) != 0 ||
+        !selected.has_native_root || !selected.root_resolved || selected.root_index_base != 0 ||
+        selected.native_root < 0 || selected.native_root != selected.state_id ||
+        (wfn->wfx_identity.identity_record_present && wfn->wfx_identity.state_id != selected.state_id)) return 0;
+    size_t primary_links = 0u;
+    for (size_t i = 0u; i < aim_rdm_archive_wfx_link_count(archive); ++i) {
+        aim_rdm_wfx_link link;
+        if (aim_rdm_archive_wfx_link_info(archive, i, &link) != AIM_OK) return 0;
+        if (link.state_id == selected.state_id && link.record_id == -1 && link.rank == 1u &&
+            link.wfx_ordinal == 1 && strcmp(link.density_kind, "PRIMARY_ORBITALS") == 0 &&
+            strcmp(link.storage, "PRIMARY_ORBITALS") == 0) ++primary_links;
+    }
+    if (primary_links != 1u) return 0;
+    size_t root_basis_maps = 0u;
+    for (size_t i = 0u; i < aim_rdm_archive_basis_map_count(archive); ++i) {
+        aim_rdm_basis_map map;
+        if (aim_rdm_archive_basis_map_info(archive, i, &map) != AIM_OK) return 0;
+        if (strcmp(map.basis_id, orbital_basis_id) != 0) continue;
+        if (map.state_id != selected.state_id) return 0;
+        ++root_basis_maps;
+    }
+    if (root_basis_maps != 1u) return 0;
+    if (aim_wfx_validate_orbital_basis_binding(buf, archive, orbital_basis_id,
+                                               selected.state_id, wfn->n_no) != AIM_OK) return 0;
+    aim_rdm_record record1, record2;
+    memset(&record1, 0, sizeof(record1));
+    memset(&record2, 0, sizeof(record2));
+    int32_t found1 = 0, found2 = 0;
+    for (size_t i = 0u; i < aim_rdm_archive_record_count(archive); ++i) {
+        aim_rdm_record record;
+        if (aim_rdm_archive_record_info(archive, i, &record) != AIM_OK) return 0;
+        if (record.bra_state_id != selected.state_id || record.ket_state_id != selected.state_id ||
+            strcmp(record.density_kind, density_kind) != 0 || strcmp(record.basis_scope, "full") != 0) continue;
+        if (record.rank == 1u) {
+            if (found1) return 0;
+            record1 = record;
+            found1 = 1;
+        } else if (record.rank == 2u) {
+            if (found2) return 0;
+            record2 = record;
+            found2 = 1;
+        }
+    }
+    if (!found1 || !found2 || record1.n_axes != 2u || record2.n_axes != 4u ||
+        strcmp(record1.representation, "real_spin_summed_spatial") != 0 ||
+        strcmp(record2.representation, "real_spin_summed_spatial") != 0 ||
+        strcmp(record1.normalization, "particle_number") != 0 ||
+        strcmp(record2.normalization, "particle_number") != 0 ||
+        strcmp(record1.index_convention, AIM_RDM_INDEX_CANONICAL_V1) != 0 ||
+        strcmp(record2.index_convention, AIM_RDM_INDEX_CANONICAL_V1) != 0 ||
+        strcmp(record1.metric_convention, AIM_RDM_METRIC_ORTHONORMAL_DELTA) != 0 ||
+        strcmp(record2.metric_convention, AIM_RDM_METRIC_ORTHONORMAL_DELTA) != 0 ||
+        !record1.has_trace || !record2.has_trace || !record1.trace_verified || !record2.trace_verified ||
+        !record1.has_expected_trace || !record2.has_expected_trace ||
+        !record2.source_index_convention || strcmp(record2.source_index_convention, source_order) != 0 ||
+        !record2.source_axis_permutation ||
+        memcmp(record2.source_axis_permutation, source_axis_permutation, sizeof(source_axis_permutation)) != 0)
+        return 0;
+    const size_t n = (size_t)wfn->n_no;
+    if (n > SIZE_MAX / n || n * n > SIZE_MAX / (n * n) || n * n * n * n > SIZE_MAX / sizeof(double)) return 0;
+    const size_t n2 = n * n, n4 = n2 * n2;
+    if (record1.value_count != n2 || record2.value_count != n4) return 0;
+    if (fabs(record1.trace_real - wfn->nelec) > 1e-8 ||
+        fabs(record1.expected_trace_real - wfn->nelec) > 1e-8 ||
+        fabs(record2.trace_real - wfn->nelec * (wfn->nelec - 1.0)) > 1e-8 ||
+        fabs(record2.expected_trace_real - wfn->nelec * (wfn->nelec - 1.0)) > 1e-8) return 0;
+    int coverage1 = 0, coverage2 = 0;
+    for (size_t i = 0u; i < aim_rdm_archive_coverage_count(archive); ++i) {
+        aim_rdm_coverage coverage;
+        if (aim_rdm_archive_coverage_info(archive, i, &coverage) != AIM_OK) return 0;
+        if (coverage.state_id != selected.state_id || strcmp(coverage.density_kind, density_kind) != 0 ||
+            strcmp(coverage.status, AIM_RDM_COVERAGE_AVAILABLE) != 0) continue;
+        if (coverage.species_count == 1u && coverage.species_by_leg &&
+            strcmp(coverage.species_by_leg[0], "electron") == 0 && coverage.rank == 1u) coverage1 = 1;
+        if (coverage.species_count == 2u && coverage.species_by_leg &&
+            strcmp(coverage.species_by_leg[0], "electron") == 0 &&
+            strcmp(coverage.species_by_leg[1], "electron") == 0 && coverage.rank == 2u) coverage2 = 1;
+    }
+    if (!coverage1 || !coverage2) return 0;
+    for (size_t axis = 0u; axis < 2u; ++axis) {
+        if (record1.dimensions[axis] != (uint64_t)n ||
+            strcmp(record1.species_by_axis[axis], "electron") != 0 ||
+            strcmp(record1.basis_by_axis[axis], orbital_basis_id) != 0) return 0;
+    }
+    for (size_t axis = 0u; axis < 4u; ++axis) {
+        if (record2.dimensions[axis] != (uint64_t)n ||
+            strcmp(record2.species_by_axis[axis], "electron") != 0 ||
+            strcmp(record2.basis_by_axis[axis], orbital_basis_id) != 0) return 0;
+    }
+    for (size_t p = 0u; p < n; ++p) {
+        for (size_t q = 0u; q < n; ++q) {
+            double expected = p == q ? wfn->no_occ[p] : 0.0;
+            if (fabs(record1.real_values[p * n + q] - expected) > 1e-8 ||
+                fabs(record1.real_values[p * n + q] - record1.real_values[q * n + p]) > 1e-8) return 0;
+        }
+    }
+    if (record1.imag_values || record2.imag_values) {
+        for (size_t i = 0u; record1.imag_values && i < n2; ++i)
+            if (record1.imag_values[i] != 0.0) return 0;
+        for (size_t i = 0u; record2.imag_values && i < n4; ++i)
+            if (record2.imag_values[i] != 0.0) return 0;
+    }
+    double *g2_chemist = (double *)malloc(n4 * sizeof(*g2_chemist));
+    if (!g2_chemist) return 0;
+    for (size_t p = 0u; p < n; ++p)
+        for (size_t q = 0u; q < n; ++q)
+            for (size_t r = 0u; r < n; ++r)
+                for (size_t s = 0u; s < n; ++s) {
+                    size_t chemist = ((p * n + q) * n + r) * n + s;
+                    size_t canonical = ((p * n + r) * n + q) * n + s;
+                    g2_chemist[chemist] = record2.real_values[canonical];
+                }
+    int32_t status = aim_wfn_set_active_2rdm(wfn, 0, NULL, wfn->n_no, NULL,
+                                             wfn->no_C, record1.real_values, g2_chemist);
+    free(g2_chemist);
+    if (status != AIM_OK) {
+        aim_wfn_mark_pair_unavailable_reason(wfn, "exact_rdm_archive_not_rehydratable");
+        return 0;
+    }
+    return 1;
+}
+
 /* The .wfn is read by position: the header gives the counts, then the atom lines, the CENTRE ASSIGNMENTS, the TYPE
  * ASSIGNMENTS and the EXPONENTS follow in that order. A line that is repeated, missing or out of place would shift
  * everything after it and the file would load as another molecule (two atoms at the origin, the centres of the wrong
@@ -4276,7 +4423,13 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
             double ne = 0.0;
             if (!aim_read_reals(&s_ne, 1, &ne) || !(fabs(wfn->nelec - ne) <= AIM_NELEC_TOL)) fail = AIM_ERR_PARSE;
         }
-        if (fail == AIM_OK) aim_wfx_apply_pair_rule(wfn, buf);
+        if (fail == AIM_OK) {
+            aim_wfx_apply_pair_rule(wfn, buf);
+            /* Exact full-state CI tensors are installed only after the file's operator declarations and pair rule
+             * have been checked. Unsupported or mismatched archives remain available through the archive API and
+             * do not replace an unavailable pair density with an orbital-exchange estimate. */
+            (void)aim_wfx_apply_exact_fci_pair_archive(wfn, buf);
+        }
         if (fail == AIM_OK && meta_out) {
             aim_wfn_get_frame_meta(wfn, meta_out, NULL);
         }

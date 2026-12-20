@@ -99,6 +99,111 @@ static void run_h2p_series_jobs(aim_h2p_series_report results[2], int32_t status
     }
 }
 
+static int check_native_fci_pair_archive(const aim_wfn *source, int32_t n_electrons,
+                                         int32_t expected_multiplicity, double expected_ms,
+                                         double expected_energy, int correlated,
+                                         const char *file_stem)
+{
+    aim_rdm_archive *archive = NULL, *roundtrip_archive = NULL;
+    aim_rdm_archive *h5_archive = NULL;
+    aim_wfn *roundtrip = NULL, *h5_roundtrip = NULL;
+    char path[512] = {0}, h5_path[512] = {0}, h5_wfx_path[512] = {0}, reason[128];
+    aim_rdm_state state;
+    aim_rdm_record one, pair, original_pair;
+    size_t n = 0u;
+    double purity = 0.0;
+    int32_t status = AIM_OK;
+    int ok = 0;
+    int path_len = file_stem ? snprintf(path, sizeof(path), "%s/%s.wfx", AIM_BINARY_DIR, file_stem) : -1;
+    if (!source || !file_stem || path_len < 0 || (size_t)path_len >= sizeof(path)) goto done;
+    if (aim_wfn_pair_density_unavailable(source, reason, sizeof(reason)) != 0 ||
+        aim_wfn_rdm_archive_copy(source, &archive) != AIM_OK || !archive ||
+        aim_rdm_archive_state_count(archive) != 1u || aim_rdm_archive_record_count(archive) != 2u ||
+        aim_rdm_archive_basis_root_count(archive) != 1u || aim_rdm_archive_basis_map_count(archive) != 1u ||
+        aim_rdm_archive_coverage_count(archive) != 2u || aim_rdm_archive_wfx_link_count(archive) != 1u) goto done;
+    if (aim_rdm_archive_state_info(archive, 0u, &state) != AIM_OK || state.state_id != 0 || !state.selected ||
+        !state.solved || !state.converged || !state.has_energy || !state.has_spin_projection ||
+        !state.has_native_root || !state.root_resolved || state.native_root != 0 || state.root_index_base != 0 ||
+        !state.method || strcmp(state.method, "native_real_FCI") != 0 ||
+        fabs(state.spin_projection - expected_ms) > 1e-12 ||
+        fabs(state.energy - expected_energy) > 1e-12 ||
+        (expected_multiplicity > 0 && (!state.has_multiplicity || state.multiplicity != expected_multiplicity)) ||
+        (expected_multiplicity == 0 && state.has_multiplicity) ||
+        aim_rdm_archive_record_info(archive, 0u, &one) != AIM_OK ||
+        aim_rdm_archive_record_info(archive, 1u, &pair) != AIM_OK || one.rank != 1u || pair.rank != 2u ||
+        one.n_axes != 2u || pair.n_axes != 4u || one.value_count == 0u ||
+        pair.value_count != one.value_count * one.value_count || !one.has_trace || !pair.has_trace ||
+        !one.trace_verified || !pair.trace_verified || fabs(one.trace_real - n_electrons) > 1e-8 ||
+        fabs(pair.trace_real - (double)n_electrons * (double)(n_electrons - 1)) > 1e-8 ||
+        !pair.source_index_convention || strcmp(pair.source_index_convention,
+                                                "chemist_spin_summed_spatial_pqrs.v1") != 0 ||
+        !pair.source_axis_permutation || pair.source_axis_permutation[0] != 0u ||
+        pair.source_axis_permutation[1] != 2u || pair.source_axis_permutation[2] != 1u ||
+        pair.source_axis_permutation[3] != 3u || !pair.label || !strstr(pair.label, "E1=") ||
+        !strstr(pair.label, "E2=") || !strstr(pair.label, "Ecore=") ||
+        !strstr(pair.label, "Econtract-EFCI") || !strstr(pair.label, "contraction sum_r")) goto done;
+    n = (size_t)one.dimensions[0];
+    if (one.dimensions[1] != (uint64_t)n || pair.dimensions[0] != (uint64_t)n ||
+        pair.dimensions[1] != (uint64_t)n || pair.dimensions[2] != (uint64_t)n ||
+        pair.dimensions[3] != (uint64_t)n) goto done;
+    for (size_t p = 0u; p < n; ++p) {
+        for (size_t q = 0u; q < n; ++q) {
+            purity += one.real_values[p * n + q] * one.real_values[q * n + p];
+            double contraction = 0.0;
+            for (size_t r = 0u; r < n; ++r)
+                contraction += pair.real_values[((p * n + r) * n + q) * n + r];
+            double expected = (double)(n_electrons - 1) * one.real_values[p * n + q];
+            if (fabs(contraction - expected) > 1e-8 * fmax(1.0, fabs(expected))) goto done;
+        }
+    }
+    if (correlated && !(purity < (double)n_electrons * (double)n_electrons - 1e-8)) goto done;
+    if (aim_wfn_write_wfx3(source, path) != AIM_OK) goto done;
+    roundtrip = aim_wfn_load_wfx(path, &status);
+    if (!roundtrip || status != AIM_OK || aim_wfn_pair_density_unavailable(roundtrip, reason, sizeof(reason)) != 0 ||
+        aim_wfn_rdm_archive_copy(roundtrip, &roundtrip_archive) != AIM_OK || !roundtrip_archive ||
+        aim_rdm_archive_state_count(roundtrip_archive) != 1u || aim_rdm_archive_record_count(roundtrip_archive) != 2u ||
+        aim_rdm_archive_state_info(roundtrip_archive, 0u, &state) != AIM_OK || state.state_id != 0 ||
+        !state.selected || !state.has_native_root || !state.root_resolved || state.native_root != 0 ||
+        aim_rdm_archive_record_info(roundtrip_archive, 1u, &pair) != AIM_OK || pair.rank != 2u ||
+        pair.value_count == 0u) goto done;
+    if (aim_rdm_archive_record_info(archive, 1u, &original_pair) != AIM_OK ||
+        original_pair.value_count != pair.value_count) goto done;
+    for (size_t i = 0u; i < pair.value_count; ++i)
+        if (fabs(pair.real_values[i] - original_pair.real_values[i]) > 1e-15) goto done;
+    if (aim_has_hdf5()) {
+        int h5_len = snprintf(h5_path, sizeof(h5_path), "%s/%s.aimh5", AIM_BINARY_DIR, file_stem);
+        int h5_wfx_len = snprintf(h5_wfx_path, sizeof(h5_wfx_path), "%s/%s_h5_roundtrip.wfx",
+                                  AIM_BINARY_DIR, file_stem);
+        if (h5_len < 0 || (size_t)h5_len >= sizeof(h5_path) ||
+            h5_wfx_len < 0 || (size_t)h5_wfx_len >= sizeof(h5_wfx_path) ||
+            aim_wfx_to_h5(path, h5_path) != AIM_OK || aim_h5_to_wfx(h5_path, h5_wfx_path) != AIM_OK) goto done;
+        h5_roundtrip = aim_wfn_load_wfx(h5_wfx_path, &status);
+        if (!h5_roundtrip || status != AIM_OK ||
+            aim_wfn_pair_density_unavailable(h5_roundtrip, reason, sizeof(reason)) != 0 ||
+            aim_wfn_rdm_archive_copy(h5_roundtrip, &h5_archive) != AIM_OK || !h5_archive ||
+            aim_rdm_archive_state_count(h5_archive) != 1u || aim_rdm_archive_record_count(h5_archive) != 2u ||
+            aim_rdm_archive_state_info(h5_archive, 0u, &state) != AIM_OK || state.state_id != 0 ||
+            !state.selected || !state.has_native_root || !state.root_resolved || state.native_root != 0 ||
+            aim_rdm_archive_record_info(h5_archive, 1u, &pair) != AIM_OK || pair.rank != 2u ||
+            pair.value_count != original_pair.value_count) goto done;
+        for (size_t i = 0u; i < pair.value_count; ++i)
+            if (fabs(pair.real_values[i] - original_pair.real_values[i]) > 1e-15) goto done;
+    }
+    ok = 1;
+done:
+    if (!ok) fprintf(stderr, "FAIL [%s:%d]: exact native FCI pair archive (%s)\n", __FILE__, __LINE__,
+                     file_stem ? file_stem : "null");
+    if (path[0]) remove(path);
+    if (h5_wfx_path[0]) remove(h5_wfx_path);
+    if (h5_path[0]) remove(h5_path);
+    aim_wfn_destroy(roundtrip);
+    aim_wfn_destroy(h5_roundtrip);
+    aim_rdm_archive_destroy(h5_archive);
+    aim_rdm_archive_destroy(roundtrip_archive);
+    aim_rdm_archive_destroy(archive);
+    return ok ? 0 : 1;
+}
+
 static int require_joint_pauli_shielding(void)
 {
     int failed = 0;
@@ -374,6 +479,9 @@ int main(int argc, char **argv)
         CHECK(res.energies_ha[0] < -1.145, "H2 cc-pVDZ FCI below RHF");
         CHECK(fabs(res.two_rdm_energy_err_ha) < 1e-11, "H2 exact 2-RDM energy reconstruction");
         CHECK(res.root_wfn[0] != NULL && res.root_wfn[1] != NULL, "FCI root wavefunctions built");
+        CHECK(check_native_fci_pair_archive(res.root_wfn[0], 2, 0, 0.0, res.energies_ha[0], 1,
+                                            "fci_pair_archive_h2_correlated") == 0,
+              "correlated H2 full-state pair archive, contraction, and WFX roundtrip");
 
         aim_state_interaction_atom si_at[2];
         aim_state_interaction_report si_rep;
@@ -389,6 +497,37 @@ int main(int argc, char **argv)
         CHECK(fabs(si_rep.overlap_01) < 1e-10, "orthogonal FCI root transition density trace");
         CHECK(fabs(si_rep.closure_error_mu) < 1e-10, "FCI transition dipole closes over the raw basin integrals");
         aim_fci_result_free(&res);
+
+        /* The He triplet has a seven-function real basis and the maximum-Ms CI sector is spin-pure S=1. */
+        {
+            const double Z_he[1] = {2.0}, xyz_he[3] = {0.0, 0.0, 0.0};
+            const int32_t shell_atom[5] = {0, 0, 0, 0, 0};
+            const int32_t shell_l[5] = {0, 0, 0, 0, 1};
+            const int32_t shell_nprim[5] = {1, 1, 1, 1, 1};
+            const double exponents[5] = {8.0, 2.2, 0.65, 0.18, 1.1};
+            const double coefficients[5] = {1.0, 1.0, 1.0, 1.0, 1.0};
+            const double seed_occ[1] = {1.0};
+            const double seed_mo[7] = {1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+            aim_wfn *he_basis = aim_wfn_create_gto(1, Z_he, xyz_he, 5, shell_atom, shell_l,
+                                                   shell_nprim, exponents, coefficients, 0, 0,
+                                                   1, seed_occ, seed_mo);
+            aim_fci_config he_cfg;
+            aim_fci_config_default(&he_cfg);
+            he_cfg.template_basis_wfn = he_basis;
+            he_cfg.multiplicity = 3;
+            he_cfg.n_roots = 1;
+            aim_fci_result he = {0};
+            CHECK(he_basis != NULL && aim_run_fci(ctx, 1, Z_he, NULL, xyz_he, &he_cfg, &he) == AIM_OK,
+                  "He triplet seven-AO real FCI");
+            CHECK(he.n_mo == 7 && he.n_alpha == 2 && he.n_beta == 0 && he.n_det == 21 &&
+                  he.root_wfn[0] != NULL && fabs(he.two_rdm_energy_err_ha) < 1e-11,
+                  "He triplet is the exact maximal-Ms seven-AO CI state");
+            CHECK(check_native_fci_pair_archive(he.root_wfn[0], 2, 3, 1.0, he.energies_ha[0], 0,
+                                                "fci_pair_archive_he_triplet") == 0,
+                  "He triplet full-state pair archive, spin identity, and WFX rehydration");
+            aim_fci_result_free(&he);
+            aim_wfn_destroy(he_basis);
+        }
 
         /* The first neutral transition can be spin-forbidden. For the ion,
          * direct one-electron diagonalization in cc-pVDZ (PySCF/libcint)

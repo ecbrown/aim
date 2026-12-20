@@ -55,6 +55,268 @@ static int32_t aim_fci_no_to_ao(int32_t n, int32_t nao, const double *X,
     return aim_dgemm(1, 1, n, nao, n, 1.0, U, X, 0.0, C_ao);
 }
 
+/* Transform the exact FCI one-particle density into the descending natural-orbital basis. */
+static int32_t aim_fci_transform_rdm1(int32_t n, const double *U, const double *gamma,
+                                      double *gamma_no)
+{
+    if (n <= 0 || !U || !gamma || !gamma_no) return AIM_ERR_ARG;
+    for (int32_t i = 0; i < n; ++i) {
+        for (int32_t j = 0; j < n; ++j) {
+            double value = 0.0;
+            for (int32_t p = 0; p < n; ++p) {
+                for (int32_t q = 0; q < n; ++q) {
+                    value += U[(size_t)p * (size_t)n + (size_t)i] *
+                             gamma[(size_t)p * (size_t)n + (size_t)q] *
+                             U[(size_t)q * (size_t)n + (size_t)j];
+                }
+            }
+            gamma_no[(size_t)i * (size_t)n + (size_t)j] = value;
+        }
+    }
+    return AIM_OK;
+}
+
+/* Four successive exact one-index contractions avoid an O(n^8) pair-density transform. */
+static int32_t aim_fci_transform_rdm2(int32_t n, const double *U, const double *gamma2,
+                                      double *gamma2_no)
+{
+    if (n <= 0 || !U || !gamma2 || !gamma2_no) return AIM_ERR_ARG;
+    size_t n_size = (size_t)n;
+    if (n_size > SIZE_MAX / n_size) return AIM_ERR_RANGE;
+    size_t n2 = n_size * n_size;
+    if (n2 > SIZE_MAX / n2 || n2 * n2 > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    size_t n4 = n2 * n2;
+    double *stage1 = (double *)malloc(n4 * sizeof(*stage1));
+    double *stage2 = (double *)malloc(n4 * sizeof(*stage2));
+    double *stage3 = (double *)malloc(n4 * sizeof(*stage3));
+    if (!stage1 || !stage2 || !stage3) {
+        free(stage1); free(stage2); free(stage3);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t q = 0; q < n; ++q)
+            for (int32_t r = 0; r < n; ++r)
+                for (int32_t s = 0; s < n; ++s) {
+                    double value = 0.0;
+                    for (int32_t p = 0; p < n; ++p)
+                        value += U[(size_t)p * n_size + (size_t)i] *
+                                 gamma2[((size_t)p * n_size + (size_t)q) * n2 +
+                                        (size_t)r * n_size + (size_t)s];
+                    stage1[((size_t)i * n_size + (size_t)q) * n2 +
+                           (size_t)r * n_size + (size_t)s] = value;
+                }
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t j = 0; j < n; ++j)
+            for (int32_t r = 0; r < n; ++r)
+                for (int32_t s = 0; s < n; ++s) {
+                    double value = 0.0;
+                    for (int32_t q = 0; q < n; ++q)
+                        value += U[(size_t)q * n_size + (size_t)j] *
+                                 stage1[((size_t)i * n_size + (size_t)q) * n2 +
+                                        (size_t)r * n_size + (size_t)s];
+                    stage2[((size_t)i * n_size + (size_t)j) * n2 +
+                           (size_t)r * n_size + (size_t)s] = value;
+                }
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t j = 0; j < n; ++j)
+            for (int32_t k = 0; k < n; ++k)
+                for (int32_t s = 0; s < n; ++s) {
+                    double value = 0.0;
+                    for (int32_t r = 0; r < n; ++r)
+                        value += U[(size_t)r * n_size + (size_t)k] *
+                                 stage2[((size_t)i * n_size + (size_t)j) * n2 +
+                                        (size_t)r * n_size + (size_t)s];
+                    stage3[((size_t)i * n_size + (size_t)j) * n2 +
+                           (size_t)k * n_size + (size_t)s] = value;
+                }
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t j = 0; j < n; ++j)
+            for (int32_t k = 0; k < n; ++k)
+                for (int32_t l = 0; l < n; ++l) {
+                    double value = 0.0;
+                    for (int32_t s = 0; s < n; ++s)
+                        value += U[(size_t)s * n_size + (size_t)l] *
+                                 stage3[((size_t)i * n_size + (size_t)j) * n2 +
+                                        (size_t)k * n_size + (size_t)s];
+                    gamma2_no[((size_t)i * n_size + (size_t)j) * n2 +
+                              (size_t)k * n_size + (size_t)l] = value;
+                }
+    free(stage1); free(stage2); free(stage3);
+    return AIM_OK;
+}
+
+/* Store the exact full-state FCI pair density in the same natural-orbital basis as the WFX payload. */
+static int32_t aim_fci_attach_rdm_archive(aim_wfn *wfn, int32_t root, int32_t n_mo,
+                                          int32_t n_alpha, int32_t n_beta,
+                                          double energy, double e_one, double e_two, double e_core,
+                                          const double *no_U, const double *gamma_mo,
+                                          const double *g2_chemist)
+{
+    static const char primitive_basis_id[] = "AIM_FCI_WFX_PRIMITIVES";
+    static const char orbital_basis_id[] = "AIM_FCI_NATURAL_ORBITALS";
+    static const char electron_species[] = "electron";
+    static const char density_kind[] = "CI_UNRELAXED";
+    static const char source_order[] = "chemist_spin_summed_spatial_pqrs.v1";
+    static const uint64_t source_axis_permutation[4] = {0u, 2u, 1u, 3u};
+    const char *const species1[2] = {electron_species, electron_species};
+    const char *const species2[4] = {electron_species, electron_species, electron_species, electron_species};
+    const char *const spin1[2] = {NULL, NULL};
+    const char *const spin2[4] = {NULL, NULL, NULL, NULL};
+    const char *const basis1[2] = {orbital_basis_id, orbital_basis_id};
+    const char *const basis2[4] = {orbital_basis_id, orbital_basis_id, orbital_basis_id, orbital_basis_id};
+    const char *const species_leg1[1] = {electron_species};
+    const char *const species_leg2[2] = {electron_species, electron_species};
+    uint64_t dimensions1[2] = {0u, 0u};
+    uint64_t dimensions2[4] = {0u, 0u, 0u, 0u};
+    int32_t *primitive_center = NULL, *primitive_type = NULL, *primitive_lxyz = NULL;
+    double *primitive_exponent = NULL, *mo_primitive = NULL;
+    double *gamma_no = NULL, *g2_no_chemist = NULL, *g2_no_canonical = NULL, *map_coefficients = NULL;
+    aim_rdm_archive *archive = NULL;
+    int32_t n_primitive = 0, status = AIM_OK, max_spin = 0, multiplicity = 0;
+    size_t n = 0u, n2 = 0u, n4 = 0u, n_raw = 0u;
+    double trace1 = 0.0, trace2 = 0.0, spin_projection = 0.0;
+    char state_label[96] = {0}, spin_sector[96] = {0}, energy_label[256] = {0};
+    aim_rdm_state state = {0};
+    aim_rdm_basis_root primitive_root = {0};
+    aim_rdm_basis_map orbital_map = {0};
+    aim_rdm_record record1 = {0}, record2 = {0};
+    aim_rdm_coverage coverage1 = {0}, coverage2 = {0};
+    aim_rdm_wfx_link primary = {0};
+    if (!wfn || root < 0 || n_mo <= 0 || !no_U || !gamma_mo || !g2_chemist || wfn->rdm_archive)
+        return AIM_ERR_ARG;
+    n = (size_t)n_mo;
+    if (n > SIZE_MAX / n || n * n > SIZE_MAX / (n * n) || n * n * n * n > SIZE_MAX / sizeof(double))
+        return AIM_ERR_RANGE;
+    n2 = n * n;
+    n4 = n2 * n2;
+    n_primitive = aim_unfold_raw_primitives_ex(wfn, &primitive_center, &primitive_type,
+                                               &primitive_lxyz, &primitive_exponent,
+                                               &mo_primitive, NULL);
+    if (n_primitive <= 0) { status = (n_primitive < 0) ? n_primitive : AIM_ERR_RANGE; goto done; }
+    n_raw = (size_t)n_primitive;
+    if (n_raw > SIZE_MAX / n || n_raw * n > SIZE_MAX / sizeof(double)) { status = AIM_ERR_RANGE; goto done; }
+    gamma_no = (double *)malloc(n2 * sizeof(*gamma_no));
+    g2_no_chemist = (double *)malloc(n4 * sizeof(*g2_no_chemist));
+    g2_no_canonical = (double *)malloc(n4 * sizeof(*g2_no_canonical));
+    map_coefficients = (double *)malloc(n_raw * n * sizeof(*map_coefficients));
+    if (!gamma_no || !g2_no_chemist || !g2_no_canonical || !map_coefficients) {
+        status = AIM_ERR_NOMEM;
+        goto done;
+    }
+    status = aim_fci_transform_rdm1(n_mo, no_U, gamma_mo, gamma_no);
+    if (status == AIM_OK) status = aim_fci_transform_rdm2(n_mo, no_U, g2_chemist, g2_no_chemist);
+    if (status != AIM_OK) goto done;
+
+    for (int32_t p = 0; p < n_mo; ++p) {
+        trace1 += gamma_no[(size_t)p * n + (size_t)p];
+        for (int32_t r = 0; r < n_mo; ++r)
+            trace2 += g2_no_chemist[((size_t)p * n + (size_t)p) * n2 + (size_t)r * n + (size_t)r];
+        for (int32_t q = 0; q < n_mo; ++q) {
+            double contraction = 0.0;
+            for (int32_t r = 0; r < n_mo; ++r)
+                contraction += g2_no_chemist[((size_t)p * n + (size_t)q) * n2 +
+                                             (size_t)r * n + (size_t)r];
+            const double expected = (double)(n_alpha + n_beta - 1) *
+                                    gamma_no[(size_t)p * n + (size_t)q];
+            if (!(fabs(contraction - expected) <= 1e-8 * fmax(1.0, fabs(expected)))) {
+                status = AIM_ERR_CONVERGE;
+                goto done;
+            }
+        }
+    }
+    if (!(fabs(trace1 - (double)(n_alpha + n_beta)) <= 1e-8) ||
+        !(fabs(trace2 - (double)(n_alpha + n_beta) * (double)(n_alpha + n_beta - 1)) <=
+          1e-8 * fmax(1.0, (double)(n_alpha + n_beta) * (double)(n_alpha + n_beta - 1)))) {
+        status = AIM_ERR_CONVERGE;
+        goto done;
+    }
+    for (int32_t p = 0; p < n_mo; ++p)
+        for (int32_t r = 0; r < n_mo; ++r)
+            for (int32_t q = 0; q < n_mo; ++q)
+                for (int32_t s = 0; s < n_mo; ++s) {
+                    size_t canonical = ((size_t)p * n + (size_t)r) * n2 + (size_t)q * n + (size_t)s;
+                    size_t chemist = ((size_t)p * n + (size_t)q) * n2 + (size_t)r * n + (size_t)s;
+                    g2_no_canonical[canonical] = g2_no_chemist[chemist];
+                }
+    for (size_t prim = 0u; prim < n_raw; ++prim)
+        for (size_t mo = 0u; mo < n; ++mo)
+            map_coefficients[prim * n + mo] = mo_primitive[mo * n_raw + prim];
+
+    for (size_t axis = 0u; axis < 2u; ++axis) dimensions1[axis] = (uint64_t)n_mo;
+    for (size_t axis = 0u; axis < 4u; ++axis) dimensions2[axis] = (uint64_t)n_mo;
+    status = aim_rdm_archive_create(&archive);
+    if (status != AIM_OK) goto done;
+    max_spin = (n_alpha == 0 || n_beta == 0);
+    multiplicity = (n_alpha > n_beta ? n_alpha - n_beta : n_beta - n_alpha) + 1;
+    spin_projection = 0.5 * (double)(n_alpha - n_beta);
+    (void)snprintf(state_label, sizeof(state_label), "native real FCI root %d", (int)root);
+    (void)snprintf(spin_sector, sizeof(spin_sector), "Nalpha=%d Nbeta=%d Ms=%+.1f%s",
+                   (int)n_alpha, (int)n_beta, spin_projection, max_spin ? " maximum-spin" : " fixed-Ms");
+    (void)snprintf(energy_label, sizeof(energy_label),
+                   "exact full-state pair density; E1=%.17g Ha; E2=%.17g Ha; Ecore=%.17g Ha; "
+                   "|Econtract-EFCI|=%.17g Ha; contraction sum_r P2[p,q,r,r]=(N-1)P1[p,q] verified",
+                   e_one, e_two, e_core, fabs(e_one + e_two + e_core - energy));
+    state = (aim_rdm_state){
+        .state_id = (int64_t)root, .producer = "aim", .method = "native_real_FCI",
+        .has_native_root = 1, .native_root = root, .root_index_base = 0, .root_resolved = 1,
+        .spin_sector = spin_sector, .has_multiplicity = max_spin, .multiplicity = max_spin ? multiplicity : 0,
+        .has_spin_projection = 1, .spin_projection = spin_projection, .label = state_label,
+        .has_energy = 1, .energy = energy, .solved = 1, .converged = 1, .selected = 1
+    };
+    status = aim_rdm_archive_add_state(archive, &state);
+    primitive_root = (aim_rdm_basis_root){primitive_basis_id, (uint64_t)n_primitive};
+    orbital_map = (aim_rdm_basis_map){
+        .basis_id = orbital_basis_id, .parent_basis_id = primitive_basis_id, .state_id = root,
+        .n_parent_functions = (uint64_t)n_primitive, .n_functions = (uint64_t)n_mo,
+        .coefficients_real = map_coefficients
+    };
+    if (status == AIM_OK) status = aim_rdm_archive_add_basis_root(archive, &primitive_root);
+    if (status == AIM_OK) status = aim_rdm_archive_add_basis_map(archive, &orbital_map);
+    if (status == AIM_OK) status = aim_rdm_archive_set_wfx_orbital_basis_id(archive, orbital_basis_id);
+    record1 = (aim_rdm_record){
+        .record_id = 1, .bra_state_id = root, .ket_state_id = root, .rank = 1u, .n_axes = 2u,
+        .species_by_axis = species1, .basis_by_axis = basis1, .spin_component_by_axis = spin1,
+        .dimensions = dimensions1, .value_count = n2, .real_values = gamma_no,
+        .density_kind = density_kind, .normalization = "particle_number", .basis_scope = "full",
+        .representation = "real_spin_summed_spatial", .index_convention = AIM_RDM_INDEX_CANONICAL_V1,
+        .metric_convention = AIM_RDM_METRIC_ORTHONORMAL_DELTA, .label = "exact native FCI spin-summed spatial 1-RDM",
+        .has_trace = 1, .trace_real = trace1, .trace_tolerance = 1e-8,
+        .has_expected_trace = 1, .expected_trace_real = (double)(n_alpha + n_beta), .trace_verified = 1
+    };
+    record2 = (aim_rdm_record){
+        .record_id = 2, .bra_state_id = root, .ket_state_id = root, .rank = 2u, .n_axes = 4u,
+        .species_by_axis = species2, .basis_by_axis = basis2, .spin_component_by_axis = spin2,
+        .dimensions = dimensions2, .value_count = n4, .real_values = g2_no_canonical,
+        .density_kind = density_kind, .normalization = "particle_number", .basis_scope = "full",
+        .representation = "real_spin_summed_spatial", .index_convention = AIM_RDM_INDEX_CANONICAL_V1,
+        .source_index_convention = source_order, .source_axis_permutation = source_axis_permutation,
+        .metric_convention = AIM_RDM_METRIC_ORTHONORMAL_DELTA, .label = energy_label,
+        .has_trace = 1, .trace_real = trace2, .trace_tolerance = 1e-8,
+        .has_expected_trace = 1,
+        .expected_trace_real = (double)(n_alpha + n_beta) * (double)(n_alpha + n_beta - 1),
+        .trace_verified = 1
+    };
+    if (status == AIM_OK) status = aim_rdm_archive_add_record(archive, &record1);
+    if (status == AIM_OK) status = aim_rdm_archive_add_record(archive, &record2);
+    coverage1 = (aim_rdm_coverage){root, 1u, 1u, species_leg1, density_kind,
+                                   AIM_RDM_COVERAGE_AVAILABLE, NULL};
+    coverage2 = (aim_rdm_coverage){root, 2u, 2u, species_leg2, density_kind,
+                                   AIM_RDM_COVERAGE_AVAILABLE, NULL};
+    if (status == AIM_OK) status = aim_rdm_archive_add_coverage(archive, &coverage1);
+    if (status == AIM_OK) status = aim_rdm_archive_add_coverage(archive, &coverage2);
+    primary = (aim_rdm_wfx_link){root, -1, 1u, 1, "PRIMARY_ORBITALS", "PRIMARY_ORBITALS"};
+    if (status == AIM_OK) status = aim_rdm_archive_add_wfx_link(archive, &primary);
+    if (status == AIM_OK) {
+        wfn->rdm_archive = archive;
+        archive = NULL;
+    }
+done:
+    free(primitive_center); free(primitive_type); free(primitive_lxyz); free(primitive_exponent);
+    free(mo_primitive); free(gamma_no); free(g2_no_chemist); free(g2_no_canonical);
+    free(map_coefficients); aim_rdm_archive_destroy(archive);
+    return status;
+}
+
 /* Transform all four AO indices through Level-3 operations. The three large
  * contractions are grouped by a common AO index so a provider with grouped
  * GEMM can schedule each independent panel together. */
@@ -2160,7 +2422,7 @@ static int32_t aim_run_fci_with_rspt(
                     out->cusp_slope_ratio = aim_fci_measure_cusp_ratio(out->root_wfn[0], atom_xyz_bohr, nuclear_charges[0]);
                 }
 
-                /* Attach exact 2-RDM for small active spaces for energy reconstruction check */
+                /* Build and retain the exact full-state pair density for the small real spatial CI space. */
                 if (eri_mo && n_elec >= 2 && n_mo <= 16) {
                     double *g2 = (double *)calloc(m2 * m2, sizeof(double));
                     if (!g2) { rc = AIM_ERR_NOMEM; break; }
@@ -2275,6 +2537,11 @@ static int32_t aim_run_fci_with_rspt(
                             for (int32_t mu = 0; mu < nao; ++mu)
                                 C_no_ao[(size_t)p*nao+mu] = X[(size_t)mu*n_mo+p];
                         rc = aim_wfn_set_active_2rdm(out->root_wfn[root], 0, NULL, n_mo, NULL, C_no_ao, gamma_mo, g2);
+                        if (rc == AIM_OK) {
+                            rc = aim_fci_attach_rdm_archive(out->root_wfn[root], root, n_mo,
+                                                           n_alpha, n_beta, out->energies_ha[root],
+                                                           e_1e, e_2e, E_core, no_U, gamma_mo, g2);
+                        }
                         free(g2);
                         if (rc != AIM_OK) break;
                     }

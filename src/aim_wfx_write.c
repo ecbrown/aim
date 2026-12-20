@@ -550,6 +550,75 @@ static int aim_wfx_rdm_map_matches_primary(const aim_rdm_archive *archive,
     return 1;
 }
 
+static int aim_wfx_has_exact_native_fci_pair(const aim_wfn *wfn, int32_t n_prim,
+                                              const double *mo_prim, const double *mo_prim_im)
+{
+    if (!wfn || !wfn->rdm_archive || wfn->pair_unavailable || wfn->no_exchange ||
+        wfn->xc_tier != AIM_XC_EXACT_2RDM) return 0;
+    const aim_rdm_archive *archive = wfn->rdm_archive;
+    const char *orbital_basis_id = NULL;
+    if (aim_rdm_archive_get_wfx_orbital_basis_id(archive, &orbital_basis_id) != AIM_OK || !orbital_basis_id)
+        return 0;
+    int64_t selected_id = -1;
+    size_t selected_count = 0u;
+    for (size_t i = 0u; i < aim_rdm_archive_state_count(archive); ++i) {
+        aim_rdm_state state;
+        if (aim_rdm_archive_state_info(archive, i, &state) != AIM_OK) return 0;
+        if (!state.selected) continue;
+        if (!state.solved || !state.converged || !state.method || strcmp(state.method, "native_real_FCI") != 0 ||
+            !state.has_native_root || !state.root_resolved || state.root_index_base != 0 ||
+            state.native_root < 0 || state.native_root != state.state_id) return 0;
+        selected_id = state.state_id;
+        ++selected_count;
+    }
+    if (selected_count != 1u) return 0;
+    size_t primary_links = 0u;
+    for (size_t i = 0u; i < aim_rdm_archive_wfx_link_count(archive); ++i) {
+        aim_rdm_wfx_link link;
+        if (aim_rdm_archive_wfx_link_info(archive, i, &link) != AIM_OK) return 0;
+        if (link.state_id == selected_id && link.record_id == -1 && link.rank == 1u && link.wfx_ordinal == 1 &&
+            strcmp(link.density_kind, "PRIMARY_ORBITALS") == 0 && strcmp(link.storage, "PRIMARY_ORBITALS") == 0)
+            ++primary_links;
+    }
+    if (primary_links != 1u) return 0;
+    size_t map_count = 0u;
+    for (size_t i = 0u; i < aim_rdm_archive_basis_map_count(archive); ++i) {
+        aim_rdm_basis_map map;
+        if (aim_rdm_archive_basis_map_info(archive, i, &map) != AIM_OK) return 0;
+        if (strcmp(map.basis_id, orbital_basis_id) != 0 || map.state_id != selected_id) continue;
+        if (aim_wfx_rdm_map_matches_primary(archive, &map, n_prim, wfn->n_no,
+                                            mo_prim, mo_prim_im)) ++map_count;
+    }
+    if (map_count != 1u) return 0;
+    int rank1 = 0, rank2 = 0;
+    for (size_t i = 0u; i < aim_rdm_archive_record_count(archive); ++i) {
+        aim_rdm_record record;
+        if (aim_rdm_archive_record_info(archive, i, &record) != AIM_OK) return 0;
+        if (record.bra_state_id != selected_id || record.ket_state_id != selected_id ||
+            strcmp(record.density_kind, "CI_UNRELAXED") != 0 || strcmp(record.basis_scope, "full") != 0 ||
+            strcmp(record.representation, "real_spin_summed_spatial") != 0) continue;
+        int shape_ok = 1;
+        if (record.rank != 1u && record.rank != 2u) continue;
+        if (record.n_axes != (size_t)(2u * record.rank)) return 0;
+        for (size_t axis = 0u; axis < record.n_axes; ++axis)
+            if (record.dimensions[axis] != (uint64_t)wfn->n_no ||
+                strcmp(record.species_by_axis[axis], "electron") != 0 ||
+                strcmp(record.basis_by_axis[axis], orbital_basis_id) != 0) shape_ok = 0;
+        for (size_t value = 0u; shape_ok && record.imag_values && value < record.value_count; ++value)
+            if (record.imag_values[value] != 0.0) shape_ok = 0;
+        if (record.rank == 2u &&
+            (!record.source_index_convention ||
+             strcmp(record.source_index_convention, "chemist_spin_summed_spatial_pqrs.v1") != 0 ||
+             !record.source_axis_permutation || record.source_axis_permutation[0] != 0u ||
+             record.source_axis_permutation[1] != 2u || record.source_axis_permutation[2] != 1u ||
+             record.source_axis_permutation[3] != 3u)) shape_ok = 0;
+        if (!shape_ok) return 0;
+        if (record.rank == 1u) ++rank1;
+        else ++rank2;
+    }
+    return rank1 == 1 && rank2 == 1;
+}
+
 static int32_t aim_wfx_write_rdm_archive(aim_wfx_output *out, const aim_wfn *wfn,
                                          int32_t n_prim, const double *mo_prim,
                                          const double *mo_prim_im)
@@ -901,7 +970,8 @@ static int32_t aim_wfx_write(const aim_wfn *wfn, const char *path, char **buffer
         out->status = rdm_status;
         goto done;
     }
-    if (aim_pair_density_is_lost(wfn)) {
+    if (aim_pair_density_is_lost(wfn) &&
+        !aim_wfx_has_exact_native_fci_pair(wfn, n_raw, mo_p, mo_p_im)) {
         aim_wfx_output_printf(out, "<AIM Pair Density Unavailable>\n 1\n</AIM Pair Density Unavailable>\n");
     }
     aim_wfx_output_printf(out, "<End of WFX File>\n");

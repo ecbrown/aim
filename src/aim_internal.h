@@ -2813,6 +2813,14 @@ AIM_INTERNAL aim_wfn *aim_wfx_load_wfn_buffer_internal(
     const char *buf,
     size_t len,
     int32_t *status_out);
+AIM_INTERNAL int32_t aim_unfold_raw_primitives_ex(
+    const aim_wfn *wfn,
+    int32_t **ctr_out,
+    int32_t **typ_out,
+    int32_t **lxyz_out,
+    double **exp_out,
+    double **mo_prim_out,
+    double **mo_prim_im_out);
 #if defined(AIM_HAVE_HDF5) || defined(__wasm__)
 AIM_INTERNAL size_t aim_wfx_strip_result_sections(char *buf, size_t len);
 #endif
