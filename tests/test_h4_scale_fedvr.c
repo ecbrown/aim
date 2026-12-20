@@ -172,7 +172,7 @@ static void check_propagation_refinement(void)
     /* A smooth, high-residual element raises p; the edge indicator extends the
      * finite Dirichlet box.  A rough element instead bisects h. */
     double fake_error[3] = {1.0, 0.0, 0.0}, fake_tail[3] = {0.0, 0.0, 0.0};
-    aim_h4_scale_error_report fake = {3, fake_error, fake_tail, 0.0, 0.2, 1.0, 0.0};
+    aim_h4_scale_error_report fake = {3, fake_error, fake_tail, 0.0, 0.2, 1.0, 0.0, 0.0, 0.0};
     aim_h4_scale_refine_options ro = {0.1, 0.05, 0.2, 1.0, 8, 32, 64};
     aim_h4_scale_mesh *refined = NULL;
     aim_h4_scale_refine_report rr;
@@ -209,7 +209,7 @@ static void check_propagation_refinement(void)
     }
 
     double rough_error[3] = {1.0, 0.0, 0.0}, rough_tail[3] = {0.8, 0.0, 0.0};
-    aim_h4_scale_error_report rough = {3, rough_error, rough_tail, 0.0, 0.0, 1.0, 0.0};
+    aim_h4_scale_error_report rough = {3, rough_error, rough_tail, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0};
     aim_h4_scale_mesh *bisected = NULL;
     rc = aim_h4_scale_refine_mesh(mesh, &rough, &ro, &bisected, &rr);
     check(rc == AIM_OK && rr.h_refinements == 1 && aim_h4_scale_mesh_n_elements(bisected) == 4,
