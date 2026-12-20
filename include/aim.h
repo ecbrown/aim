@@ -42,6 +42,7 @@
 #include "aim/ga_lchem.h"
 #include "aim/fci.h"
 #include "aim/rdm.h"
+#include "aim/kr_gasscf.h"
 #include "aim/atomic.h"
 #include "aim/atomic_spectrum.h"
 

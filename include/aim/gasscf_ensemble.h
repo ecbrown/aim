@@ -119,7 +119,7 @@ typedef struct aim_gasscf_ensemble_state_info {
     int64_t ordinal;
     int32_t ordinal_index_base;
     int32_t has_resolved_sector_ordinal;
-    int64_t resolved_sector_ordinal;  /* zero-based ordinal within (spin, irrep, GAS) sector */
+    int64_t resolved_sector_ordinal;  /* zero-based rank in the sector defined by the selected solver */
     double raw_weight;
     double normalized_weight;
     int32_t selected;

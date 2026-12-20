@@ -256,6 +256,58 @@ static int run_case(const char *label, int32_t n_atoms, const double *Z, const d
     CHECK(native.certificate.kinetic_balance == AIM_4C_KB_RKB && check_kramers(&native),
           "%s RKB normalization and canonical Kramers map/phases", label);
     CHECK(native.certificate.finite_nucleus_mode == (zeta != NULL), "%s explicit nuclear model provenance", label);
+    /* The unperturbed atom and homonuclear axis have finite Oh and D8h
+     * control groups. Continuous angular labels require separate proofs. */
+    const int32_t geometry_ops = n_atoms == 1 ? 48 : 32;
+    CHECK(native.certificate.n_geometry_operations == geometry_ops &&
+          native.certificate.geometry_is_axial == (n_atoms == 2),
+          "%s finite geometry count and axial provenance", label);
+    const int32_t full = native.certificate.n_certified_spatial_operations == geometry_ops &&
+                         native.spatial_group.n_ops == geometry_ops;
+    CHECK(aim_gasscf_kr_native_group_check(&native) == (full ? AIM_OK : AIM_ERR_UNSUPPORTED),
+          "%s KR requires all %d operations, span certified %d", label, geometry_ops,
+          native.certificate.n_certified_spatial_operations);
+    aim_4c_native_span incomplete = native;
+    incomplete.certificate.n_certified_spatial_operations = geometry_ops - 1;
+    CHECK(aim_gasscf_kr_native_group_check(&incomplete) == AIM_ERR_UNSUPPORTED,
+          "%s a dropped operation cannot certify the full KR group", label);
+    incomplete.certificate.n_geometry_operations = 0;
+    incomplete.certificate.n_certified_spatial_operations = 0;
+    CHECK(aim_gasscf_kr_native_group_check(&incomplete) == AIM_ERR_UNSUPPORTED,
+          "%s unknown geometry cannot certify a fallback identity", label);
+    /* The public pair count is intentionally wrong, so this checks the
+     * diagnostics on an early refusal without constructing a second ERI. */
+    if (!zeta) {
+        const int32_t spaces[3] = {0, 0, 0};
+        aim_kr_gasscf_spec spec = {0};
+        spec.operator_kind = AIM_KR_GASSCF_DC;
+        spec.n_electrons = 2;
+        spec.n_kramers_pairs = n_atoms + 1;
+        spec.pair_space = spaces;
+        spec.n_gas = 1;
+        spec.gas_norb[0] = n_atoms + 1;
+        spec.cum_min[0] = spec.cum_max[0] = 2;
+        spec.basis_name = "sto-3g";
+        spec.max_determinants = 16;
+        const aim_gasscf_state_request request = {
+            .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 0,
+            .ordinal_index_base = 0, .raw_weight = 1.0
+        };
+        aim_gasscf_ensemble_spec *states = NULL;
+        aim_kr_gasscf_report report = {0};
+        const int32_t init = aim_gasscf_ensemble_spec_create(NULL, 1u, &request, NULL, &states);
+        aim_kr_gasscf_result *result = init == AIM_OK
+            ? aim_kr_gasscf_from_geometry(NULL, n_atoms, Z, xyz, &spec, states, &report) : NULL;
+        CHECK(init == AIM_OK && !result && !report.ensemble.symmetry_restored &&
+              report.ensemble.status == (full ? AIM_ERR_ARG : AIM_ERR_UNSUPPORTED) &&
+              report.n_geometry_operations == geometry_ops &&
+              report.n_certified_spatial_operations == native.certificate.n_certified_spatial_operations &&
+              report.symmetry_scope == (n_atoms == 1 ? AIM_KR_GASSCF_ATOMIC_FINITE_SUBGROUP :
+                                                       AIM_KR_GASSCF_AXIAL_FINITE_SUBGROUP),
+              "%s KR refusal retains geometry count and finite subgroup scope", label);
+        aim_kr_gasscf_result_destroy(result);
+        aim_gasscf_ensemble_spec_destroy(states);
+    }
     if (native.double_group.n_elements >= 2) {
         const int32_t n = native.span.n_spinors;
         const size_t n2 = (size_t)n * (size_t)n;
