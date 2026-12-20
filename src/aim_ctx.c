@@ -803,7 +803,15 @@ int32_t aim_boys_batch(int32_t m_max, aim_int n_pts, const double *T_arr, double
 AIM_INTERNAL void aim_hermite_seeded_R(
     int L_top, double X_PC, double Y_PC, double Z_PC, const double *seed_n, double *R0_out)
 {
-    if (L_top < 0 || L_top > AIM_MAX_LPAIR + 1 || !seed_n || !R0_out) return;
+    if (L_top > AIM_MAX_LPAIR + 1) return;
+    aim_hermite_seeded_quartet_R(L_top, X_PC, Y_PC, Z_PC, seed_n, R0_out);
+}
+
+/* Quartet callers supply their own seed[4*lmax+1] and tetrahedral output. */
+AIM_INTERNAL void aim_hermite_seeded_quartet_R(
+    int L_top, double X_PC, double Y_PC, double Z_PC, const double *seed_n, double *R0_out)
+{
+    if (L_top < 0 || L_top > 4 * AIM_MAX_PRIM_L || !seed_n || !R0_out) return;
     R0_out[0] = seed_n[L_top];
     for (int n = L_top - 1; n >= 0; --n) {
         for (int s = L_top - n; s >= 1; --s) {

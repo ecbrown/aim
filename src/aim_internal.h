@@ -1004,6 +1004,54 @@ AIM_INTERNAL void    aim_md_1d_gen_dyn(int la, int lb, double p, double PA, doub
 AIM_INTERNAL int     aim_ints_matches_wfn(const aim_ints *ints, const aim_wfn *wfn);
 AIM_INTERNAL void    aim_hermite_seeded_R(
     int L_top, double X_PC, double Y_PC, double Z_PC, const double *seed_n, double *R0_out);
+AIM_INTERNAL void    aim_hermite_seeded_quartet_R(
+    int L_top, double X_PC, double Y_PC, double Z_PC, const double *seed_n, double *R0_out);
+
+/* Sparse scalar Coulomb plan. The borrowed inputs use the unrolled
+ * primitive convention of aim_wfn, without constructing a dense density
+ * or all shell pairs. Z are signed nuclear charges. A positive zeta
+ * changes Vne only. Vnn uses point cross terms, no external-only sites.
+ * mu>=nu pairs in strictly increasing (mu,nu) order. D is one symmetric
+ * matrix entry per pair. The plan supplies the off-diagonal factor 2.
+ * All geometry and primitive data needed by apply are owned by the plan. */
+typedef struct aim_sparse_coulomb_basis {
+    int32_t nao, n_atoms;
+    const int32_t *ao_term_off;
+    const aim_prim_term *terms;
+    const double *Z, *xyz, *zeta;
+} aim_sparse_coulomb_basis;
+typedef struct aim_sparse_coulomb_plan aim_sparse_coulomb_plan;
+typedef struct aim_sparse_coulomb_report {
+    uint64_t n_sources, n_nodes, n_visits, n_near, n_far;
+    double ee, en, nn, en_reciprocal;
+    double near_ee, near_en, near_nn, far_ee, far_en, far_nn;
+    double ee_error, en_error, nn_error, max_j_error, max_vne_error;
+    double max_penetration, max_taylor, max_primitive_loss;
+} aim_sparse_coulomb_report;
+/* Total Cartesian order 0..16. kernel_tol is a dimensionless absolute
+ * kernel budget relative to the positive 1/d majorant (bohr units).
+ * Zero requests all near interactions. The estimates cover the supplied
+ * pair mask only and exclude floating point roundoff. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sparse_coulomb_build(
+    const aim_sparse_coulomb_basis *basis, int64_t n_pair, const int32_t *mu, const int32_t *nu,
+    int32_t order, double kernel_tol, aim_sparse_coulomb_plan **out);
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_sparse_coulomb_destroy(aim_sparse_coulomb_plan *plan);
+/* Call again with delta D for the analytic electronic action at fixed
+ * geometry. J is linear, Vne and Vnn remain the fixed nuclear terms.
+ * Optional error arrays bound each J and Vne entry in Hartree. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sparse_coulomb_apply(
+    const aim_sparse_coulomb_plan *plan, const double *D, double *J, double *Vne_opt,
+    double *J_error_opt, double *Vne_error_opt, aim_sparse_coulomb_report *report);
+typedef struct aim_sparse_coulomb_variation {
+    double d_ee, d_en, d2_ee, d2_en;
+    double d_error, d2_error;
+} aim_sparse_coulomb_variation;
+/* Full chain rule for analytic density variations at fixed AO basis and
+ * nuclei. Supply D_x, D_y and D_xy on the same mask, including orbital
+ * response and curvature. J_y is the electronic Hessian action. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sparse_coulomb_response(
+    const aim_sparse_coulomb_plan *plan, const double *D, const double *Dx, const double *Dy,
+    const double *Dxy, double *Jy_opt, aim_sparse_coulomb_variation *out);
 AIM_INTERNAL void    aim_hermite_coulomb_R0(int L_top, double p, double X_PC, double Y_PC, double Z_PC, double *R0_out);
 AIM_INTERNAL int32_t aim_wfn_rebuild_hermite(aim_wfn *wfn);
 /* Cumulant mode m in factorized (rank-1 pair) form: g_m = fac * v_a v_b with fac = 1 (a == b) or sqrt(2).

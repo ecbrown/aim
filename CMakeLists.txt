@@ -828,6 +828,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_basin_flow.c"
   "src/aim_flow_wedge.c"
   "src/aim_ints_md.c"
+  "src/aim_sparse_coulomb.c"
   "src/aim_ints_sym.c"
   "src/aim_sym_rep.c"
   "src/aim_wfx_parse.c"
@@ -1282,6 +1283,11 @@ target_include_directories(test_4c_pair_field_c PRIVATE ${CMAKE_CURRENT_SOURCE_D
 target_link_libraries(test_4c_pair_field_c PRIVATE aim_static)
 aim_apply_c_flags(test_4c_pair_field_c FALSE)
 add_test(NAME c_4c_pair_field_internal COMMAND test_4c_pair_field_c)
+add_executable(test_sparse_coulomb_c tests/test_sparse_coulomb.c)
+target_include_directories(test_sparse_coulomb_c PRIVATE src)
+target_link_libraries(test_sparse_coulomb_c PRIVATE aim_static)
+aim_apply_c_flags(test_sparse_coulomb_c FALSE)
+add_test(NAME c_sparse_coulomb_internal COMMAND test_sparse_coulomb_c)
 add_executable(test_4c_pair_modes_c tests/test_4c_pair_modes.c)
 target_include_directories(test_4c_pair_modes_c PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(test_4c_pair_modes_c PRIVATE aim_static)
