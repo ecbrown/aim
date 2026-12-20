@@ -813,6 +813,7 @@ endfunction()
 set(AIM_MODULE_RELPATHS
   "src/aim_linalg.c"
   "src/aim_newton.c"
+  "src/aim_gasscf_joint.c"
   "src/aim_lebedev.c"
   "src/aim_ode.c"
   "src/aim_quad.c"

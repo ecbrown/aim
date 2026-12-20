@@ -1,0 +1,82 @@
+/*
+ * aim_gasscf_joint.h — Shared manifold Newton driver for GASSCF state layouts
+ * Copyright (C) 2026 Eric C. Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#ifndef AIM_GASSCF_JOINT_H
+#define AIM_GASSCF_JOINT_H
+
+#include "aim_internal.h"
+
+enum aim_gasscf_joint_mode {
+    AIM_GASSCF_JOINT_MINIMIZE = 1,
+    AIM_GASSCF_JOINT_STATIONARY_ROOT = 2
+};
+
+/* The caller owns the physical state and tangent packing. `evaluate` returns
+ * the current physical objective and its exact tangent gradient (or the
+ * stationarity residual for STATIONARY_ROOT). `retract` starts a trial from
+ * the current state without changing the accepted state. The caller's
+ * `commit` makes that candidate current; `rollback` discards it. The Hessian
+ * callback is the exact symmetric derivative of the returned tangent field,
+ * including mixed CI/orbital terms and chart curvature. State-dependent
+ * Hamiltonians and transformed integrals are caller-owned and must be updated
+ * analytically for each state; this driver caches none of them. A zero-weight
+ * root must remain an exact tracked eigenvector through a separate CP response
+ * in the caller's retraction and must be checked by `validate_stationary`; it
+ * must never be assigned an artificial positive weight. */
+typedef struct aim_gasscf_joint_callbacks {
+    int32_t (*evaluate)(void *user, double *objective_out, double *gradient_out);
+    int32_t (*retract)(void *user, int32_t n, const double *step);
+    int32_t (*commit)(void *user);
+    void (*rollback)(void *user);
+    /* Required even for n==0. Check actual Hamiltonian energies, requested
+     * root identities, spin/symmetry, and any caller-certified stability. */
+    int32_t (*validate_stationary)(void *user, double objective, double tangent_gradient_norm);
+} aim_gasscf_joint_callbacks;
+
+typedef struct aim_gasscf_joint_options {
+    int32_t mode;                 /* enum aim_gasscf_joint_mode */
+    int32_t max_iterations;       /* accepted-step attempts */
+    int32_t max_backtracks;       /* trial retractions per Newton model */
+    double initial_radius;        /* positive radius in caller-whitened coordinates */
+    double maximum_radius;        /* positive cap for accepted trust-region growth */
+    double minimum_radius;        /* positive refusal threshold after rejected trials */
+    double gradient_tolerance;    /* projected gradient or stationarity-residual norm */
+    double curvature_tolerance;   /* minimizer Steihaug near-null threshold */
+    double acceptance_ratio;      /* actual/predicted reduction threshold, in [0,1) */
+    int32_t krylov_iterations;    /* positive matrix-free HVP budget per model */
+} aim_gasscf_joint_options;
+
+typedef struct aim_gasscf_joint_report {
+    int32_t status;
+    int32_t converged;
+    int32_t stationary_candidate;
+    int32_t iterations;
+    int32_t accepted_steps;
+    int32_t rejected_trials;
+    int32_t last_boundary_hit;
+    int32_t last_negative_curvature;
+    int32_t last_linear_converged;
+    double initial_objective;
+    double final_objective;
+    double projected_gradient_norm;
+    double trust_radius;
+    double last_actual_reduction;
+    double last_predicted_reduction;
+    double last_acceptance_ratio;
+} aim_gasscf_joint_report;
+
+/* `n == 0` is a valid zero-dimensional physical tangent. The caller must
+ * still validate its requested root/state identity and spin/symmetry. */
+AIM_INTERNAL int32_t aim_gasscf_joint_optimize(
+    int32_t n,
+    aim_newton_hvp_fn hessian_vector,
+    aim_newton_project_fn project,
+    void *user,
+    const aim_gasscf_joint_callbacks *callbacks,
+    const aim_gasscf_joint_options *options,
+    aim_gasscf_joint_report *report_out);
+
+#endif /* AIM_GASSCF_JOINT_H */

@@ -1,0 +1,248 @@
+/*
+ * aim_gasscf_joint.c — Shared manifold Newton driver for GASSCF state layouts
+ * Copyright (C) 2026 Eric C. Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim_gasscf_joint.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int32_t aim_gasscf_joint_finite_vector(int32_t n, const double *v)
+{
+    for (int32_t i = 0; i < n; ++i) if (!isfinite(v[i])) return 0;
+    return 1;
+}
+
+static int32_t aim_gasscf_joint_norm(int32_t n, const double *v, double *norm_out)
+{
+    if (n == 0) { *norm_out = 0.0; return AIM_OK; }
+    int32_t rc = aim_dnrm2(n, v, norm_out);
+    if (rc != AIM_OK) return rc;
+    return isfinite(*norm_out) ? AIM_OK : AIM_ERR_PRECISION;
+}
+
+static int32_t aim_gasscf_joint_project(
+    int32_t n, aim_newton_project_fn project, void *user, double *v)
+{
+    int32_t rc = project ? project(user, n, v) : AIM_OK;
+    if (rc != AIM_OK) return rc;
+    return aim_gasscf_joint_finite_vector(n, v) ? AIM_OK : AIM_ERR_PRECISION;
+}
+
+int32_t aim_gasscf_joint_optimize(
+    int32_t n,
+    aim_newton_hvp_fn hessian_vector,
+    aim_newton_project_fn project,
+    void *user,
+    const aim_gasscf_joint_callbacks *callbacks,
+    const aim_gasscf_joint_options *options,
+    aim_gasscf_joint_report *report_out)
+{
+    if (report_out) memset(report_out, 0, sizeof(*report_out));
+    if (n < 0 || !callbacks || !callbacks->evaluate || !callbacks->retract ||
+        !callbacks->commit || !callbacks->rollback || !callbacks->validate_stationary ||
+        !options || !report_out ||
+        (options->mode != AIM_GASSCF_JOINT_MINIMIZE &&
+         options->mode != AIM_GASSCF_JOINT_STATIONARY_ROOT) ||
+        options->max_iterations < 1 || options->max_backtracks < 1 ||
+        options->krylov_iterations < 1 || !(options->initial_radius > 0.0) ||
+        !(options->maximum_radius >= options->initial_radius) ||
+        !(options->minimum_radius > 0.0) || options->minimum_radius > options->initial_radius ||
+        !isfinite(options->initial_radius) || !isfinite(options->maximum_radius) ||
+        !isfinite(options->minimum_radius) || options->gradient_tolerance < 0.0 ||
+        !isfinite(options->gradient_tolerance) || options->curvature_tolerance < 0.0 ||
+        !isfinite(options->curvature_tolerance) || options->acceptance_ratio < 0.0 ||
+        options->acceptance_ratio >= 1.0 || !isfinite(options->acceptance_ratio) ||
+        (n > 0 && !hessian_vector)) {
+        if (report_out) report_out->status = AIM_ERR_ARG;
+        return AIM_ERR_ARG;
+    }
+    if ((size_t)n > SIZE_MAX / (3u * sizeof(double))) {
+        report_out->status = AIM_ERR_RANGE;
+        return AIM_ERR_RANGE;
+    }
+
+    double objective = 0.0;
+    double *work = n > 0 ? (double *)calloc(3u * (size_t)n, sizeof(double)) : NULL;
+    if (n > 0 && !work) {
+        report_out->status = AIM_ERR_NOMEM;
+        return AIM_ERR_NOMEM;
+    }
+    double *gradient = work;
+    double *trial_gradient = work ? work + n : NULL;
+    double *step = work ? work + 2 * (size_t)n : NULL;
+    int32_t rc = callbacks->evaluate(user, &objective, gradient);
+    if (rc != AIM_OK || !isfinite(objective) ||
+        (n > 0 && !aim_gasscf_joint_finite_vector(n, gradient))) {
+        if (rc == AIM_OK) rc = AIM_ERR_PRECISION;
+        report_out->status = rc;
+        free(work);
+        return rc;
+    }
+    const double initial_objective = objective;
+    int32_t project_rc = n > 0 ? aim_gasscf_joint_project(n, project, user, gradient) : AIM_OK;
+    double gradient_norm = 0.0;
+    if (project_rc == AIM_OK) project_rc = aim_gasscf_joint_norm(n, gradient, &gradient_norm);
+    if (project_rc != AIM_OK) {
+        report_out->status = project_rc;
+        free(work);
+        return project_rc;
+    }
+    report_out->initial_objective = initial_objective;
+    report_out->final_objective = objective;
+    report_out->projected_gradient_norm = gradient_norm;
+    report_out->trust_radius = options->initial_radius;
+    if (gradient_norm <= options->gradient_tolerance) {
+        report_out->stationary_candidate = 1;
+        rc = callbacks->validate_stationary(user, objective, gradient_norm);
+        report_out->status = rc;
+        report_out->converged = (rc == AIM_OK);
+        free(work);
+        return rc;
+    }
+    if (n == 0) {
+        report_out->status = AIM_ERR_CONVERGE;
+        free(work);
+        return AIM_ERR_CONVERGE;
+    }
+
+    double radius = options->initial_radius;
+    for (int32_t iteration = 0; iteration < options->max_iterations; ++iteration) {
+        report_out->iterations = iteration + 1;
+        int32_t accepted = 0;
+        for (int32_t attempt = 0; attempt < options->max_backtracks; ++attempt) {
+            memset(step, 0, (size_t)n * sizeof(double));
+            double predicted = 0.0;
+            int32_t boundary_hit = 0, negative_curvature = 0, linear_converged = 0;
+            if (options->mode == AIM_GASSCF_JOINT_MINIMIZE) {
+                aim_newton_trust_options trust;
+                aim_newton_trust_report newton;
+                trust.radius = radius;
+                trust.gradient_tol = options->gradient_tolerance;
+                trust.curvature_tol = options->curvature_tolerance;
+                trust.max_iterations = options->krylov_iterations;
+                rc = aim_newton_trust_step(n, gradient, hessian_vector, project, user,
+                                           &trust, step, &newton);
+                if (rc != AIM_OK) goto done;
+                if (newton.stationary_candidate) {
+                    report_out->stationary_candidate = 1;
+                    rc = callbacks->validate_stationary(user, objective, gradient_norm);
+                    report_out->converged = (rc == AIM_OK);
+                    goto done;
+                }
+                predicted = newton.predicted_reduction;
+                boundary_hit = newton.boundary_hit;
+                negative_curvature = newton.negative_curvature;
+                linear_converged = newton.linear_converged;
+            } else {
+                aim_newton_root_options root;
+                aim_newton_root_report newton;
+                root.radius = radius;
+                root.stationarity_tol = options->gradient_tolerance;
+                root.max_iterations = options->krylov_iterations;
+                rc = aim_newton_root_step(n, gradient, hessian_vector, project, user,
+                                          &root, step, &newton);
+                if (rc != AIM_OK || !newton.candidate_available) goto done;
+                if (newton.stationary_candidate) {
+                    report_out->stationary_candidate = 1;
+                    rc = callbacks->validate_stationary(user, objective, gradient_norm);
+                    report_out->converged = (rc == AIM_OK);
+                    goto done;
+                }
+                predicted = newton.predicted_residual_reduction;
+                boundary_hit = newton.radius_limited;
+                linear_converged = newton.linear_converged;
+            }
+            report_out->last_boundary_hit = boundary_hit;
+            report_out->last_negative_curvature = negative_curvature;
+            report_out->last_linear_converged = linear_converged;
+            report_out->last_predicted_reduction = predicted;
+            if (!(predicted > 0.0) || !isfinite(predicted)) {
+                radius *= 0.25;
+                ++report_out->rejected_trials;
+                if (radius < options->minimum_radius) { rc = AIM_ERR_CONVERGE; goto done; }
+                continue;
+            }
+
+            rc = callbacks->retract(user, n, step);
+            if (rc != AIM_OK) {
+                callbacks->rollback(user);
+                if (rc == AIM_ERR_CONVERGE || rc == AIM_ERR_PRECISION) {
+                    radius *= 0.25;
+                    ++report_out->rejected_trials;
+                    if (radius < options->minimum_radius) { rc = AIM_ERR_CONVERGE; goto done; }
+                    continue;
+                }
+                goto done;
+            }
+            double trial_objective = 0.0;
+            rc = callbacks->evaluate(user, &trial_objective, trial_gradient);
+            if (rc != AIM_OK || !isfinite(trial_objective) ||
+                !aim_gasscf_joint_finite_vector(n, trial_gradient)) {
+                callbacks->rollback(user);
+                if (rc != AIM_OK && rc != AIM_ERR_CONVERGE && rc != AIM_ERR_PRECISION) goto done;
+                radius *= 0.25;
+                ++report_out->rejected_trials;
+                rc = AIM_OK;
+                if (radius < options->minimum_radius) { rc = AIM_ERR_CONVERGE; goto done; }
+                continue;
+            }
+            rc = aim_gasscf_joint_project(n, project, user, trial_gradient);
+            double trial_norm = 0.0;
+            if (rc == AIM_OK) rc = aim_gasscf_joint_norm(n, trial_gradient, &trial_norm);
+            if (rc != AIM_OK) {
+                callbacks->rollback(user);
+                goto done;
+            }
+            const double actual = options->mode == AIM_GASSCF_JOINT_MINIMIZE
+                ? objective - trial_objective : gradient_norm - trial_norm;
+            const double ratio = actual / predicted;
+            report_out->last_actual_reduction = actual;
+            report_out->last_acceptance_ratio = ratio;
+            if (isfinite(ratio) && actual > 0.0 && ratio > options->acceptance_ratio) {
+                rc = callbacks->commit(user);
+                if (rc != AIM_OK) {
+                    callbacks->rollback(user);
+                    goto done;
+                }
+                objective = trial_objective;
+                gradient_norm = trial_norm;
+                memcpy(gradient, trial_gradient, (size_t)n * sizeof(double));
+                ++report_out->accepted_steps;
+                accepted = 1;
+                if (ratio > 0.75 && boundary_hit)
+                    radius = fmin(options->maximum_radius, 2.0 * radius);
+                else if (ratio < 0.25) radius = fmax(options->minimum_radius, 0.25 * radius);
+                report_out->final_objective = objective;
+                report_out->projected_gradient_norm = gradient_norm;
+                report_out->trust_radius = radius;
+                if (gradient_norm <= options->gradient_tolerance) {
+                    report_out->stationary_candidate = 1;
+                    rc = callbacks->validate_stationary(user, objective, gradient_norm);
+                    report_out->converged = (rc == AIM_OK);
+                    goto done;
+                }
+                break;
+            }
+            callbacks->rollback(user);
+            radius *= 0.25;
+            ++report_out->rejected_trials;
+            if (radius < options->minimum_radius) { rc = AIM_ERR_CONVERGE; goto done; }
+        }
+        if (!accepted) { rc = AIM_ERR_CONVERGE; goto done; }
+    }
+    rc = report_out->converged ? AIM_OK : AIM_ERR_CONVERGE;
+
+done:
+    report_out->status = rc;
+    report_out->final_objective = objective;
+    report_out->projected_gradient_norm = gradient_norm;
+    report_out->trust_radius = radius;
+    if (rc == AIM_OK && !report_out->converged) rc = AIM_ERR_CONVERGE;
+    report_out->status = rc;
+    free(work);
+    return rc;
+}
