@@ -361,6 +361,22 @@ typedef struct aim_scf_sym_report {
     int32_t symmetric_used;     /* 1: the symmetric configuration was the lower one, and is the state of the wavefunction */
     int32_t symmetric_filled;   /* the lower symmetric configuration has the split shell completed (1) or emptied (0) */
     double  e_sym_filled, e_sym_emptied; /* the total energies of the two symmetric configurations, the shell filled and emptied (0: did not converge) */
+    /* High-spin ROHF comparison. `reference` is the lowest ordinary candidate before the complete-level start; its
+     * symmetry is checked separately for alpha and beta. A target status of 1 means no nested integer occupation of
+     * complete core-H eigenspaces matched these counts; it does not establish that no full-group determinant exists.
+     * Status 2 means a target start was available but no full-group candidate was certified; status 3 means one was. */
+    int32_t rohf_symmetry_group_kind; /* 0 none, 1 certified finite group, 2 continuous axial group */
+    int32_t rohf_reference_symmetry;  /* -1 unverified, 0 broken, 1 full group */
+    double  rohf_reference_energy;    /* ordinary candidate before full-group starts, Ha */
+    double  rohf_reference_alpha_defect, rohf_reference_beta_defect;
+    int32_t rohf_target_status;       /* 0 not tried, 1 no complete-level occupation, 2 no certified candidate, 3 certified */
+    int32_t rohf_target_aufbau_ok;    /* 1 if the certified candidate is aufbau */
+    int32_t rohf_target_unrestricted_stability; /* full unrestricted orbital-Hessian classification */
+    double  rohf_target_unrestricted_hessian_min; /* smallest checked unrestricted eigenvalue, Ha */
+    int32_t rohf_target_constrained_stability; /* symmetry-preserving tangent classification; unclassified if not built */
+    double  rohf_target_energy;       /* certified full-group candidate, Ha (0 if none) */
+    double  rohf_target_alpha_defect, rohf_target_beta_defect;
+    int32_t rohf_target_used;         /* the certified target is the returned state */
     char    flag[512];          /* "" or the words of the flag; aim_last_error_detail() returns them after the call that made them */
 } aim_scf_sym_report;
 

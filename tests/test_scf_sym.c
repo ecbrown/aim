@@ -413,7 +413,8 @@ int main(int argc, char **argv)
          * builds in the largest group under which it is, in C1 when that is the identity */
         mol m = build_mol("methane+");
         if (run_case(&m, "", 0, 0.0, 1.0, 0, 0)) return 1;
-        /* triplet O2: ROHF with two densities, both invariant under the finite subgroup of D_inf_h */
+        /* triplet O2: the state report checks alpha and beta under continuous axial symmetry separately; this path retains
+         * the integral-group and total-density J/K parity check. */
         mol o2 = build_mol("o2");
         if (run_case(&o2, "Dinfh", 32, 1.8, 1.8, 1, 1)) return 1;
     }

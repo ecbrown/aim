@@ -13,6 +13,8 @@
  *           RHF ground state there (the basis does not bind the pi shell), below the cylindrical sigma^6 pi^4 (1.09 Ha for OH-).
  *           The shell of the pi pair is flagged, the symmetric configuration is converged and higher, and the words, in the report,
  *           in aim_wfn_scf_flag() and in aim_last_error_detail(), say so.
+ *   ROHF    triplet O2: alpha and beta are checked independently under the continuous axial group. The ordinary lower broken root
+ *           remains the returned state; the complete-eigenspace start is reported as a separate full-group stationary state.
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -66,6 +68,44 @@ static int broken_case(aim_ctx *ctx, const char *name, int32_t n, const double *
     return 0;
 }
 
+static int rohf_full_group_case(aim_ctx *ctx)
+{
+    const double Z[2] = {8.0, 8.0};
+    const double xyz[6] = {0.0, 0.0, -1.14, 0.0, 0.0, 1.14};
+    double e = 0.0;
+    aim_wfn *w = aim_wfn_from_geometry(ctx, 2, Z, xyz, 0, 3, &e);
+    CHECK(w != NULL, "O2 triplet: native SCF failed: %s", aim_last_error_detail());
+    const aim_scf_sym_report *r = &w->scf_sym;
+    printf("O2 triplet E %.12f  reference %.12f (sym %d, alpha/beta %.2e/%.2e)  target %.12f (status %d, used %d)\n"
+           "         flag: %s\n", e, r->rohf_reference_energy, (int)r->rohf_reference_symmetry,
+           r->rohf_reference_alpha_defect, r->rohf_reference_beta_defect, r->rohf_target_energy,
+           (int)r->rohf_target_status, (int)r->rohf_target_used, r->flag);
+    CHECK(r->rohf_symmetry_group_kind == 2, "O2 triplet: the continuous axial full-group plan was not used");
+    CHECK(r->rohf_reference_symmetry == 0 && isfinite(r->rohf_reference_alpha_defect) &&
+          isfinite(r->rohf_reference_beta_defect) &&
+          (r->rohf_reference_alpha_defect > 1e-7 || r->rohf_reference_beta_defect > 1e-7),
+          "O2 triplet: the ordinary ROHF reference was not independently identified as broken");
+    CHECK(r->rohf_target_status == 3 && r->rohf_target_aufbau_ok == 1 && r->rohf_target_used == 0,
+          "O2 triplet: the separate full-group target was not certified as a higher aufbau state");
+    CHECK(r->rohf_target_constrained_stability == AIM_SCF_STABILITY_UNCLASSIFIED,
+          "O2 triplet: unrestricted and symmetry-preserving tangent stability were conflated");
+    CHECK(r->rohf_target_alpha_defect <= 1e-7 && r->rohf_target_beta_defect <= 1e-7,
+          "O2 triplet: the target's alpha or beta density does not pass continuous axial covariance");
+    CHECK(fabs(r->rohf_reference_energy - (-138.93568829403137)) <= 1e-8 &&
+          fabs(r->rohf_target_energy - (-138.67650305900065)) <= 1e-8,
+          "O2 triplet: native roots differ from the independently matched energies (reference %.12f, target %.12f)",
+          r->rohf_reference_energy, r->rohf_target_energy);
+    CHECK(fabs(e - r->rohf_reference_energy) <= 1e-10 && r->rohf_target_energy > r->rohf_reference_energy,
+          "O2 triplet: the lower broken reference was not retained separately from the higher full-group target");
+    CHECK(strstr(r->flag, "symmetry-broken ROHF reference") != NULL &&
+          strstr(r->flag, "full-group") != NULL && strstr(r->flag, "candidate") != NULL &&
+          strstr(r->flag, "constrained tangent stability unclassified") != NULL &&
+          strcmp(aim_last_error_detail(), r->flag) == 0 && strcmp(aim_wfn_scf_flag(w), r->flag) == 0,
+          "O2 triplet: the public flag does not distinguish the two states: %s", r->flag);
+    aim_wfn_destroy(w);
+    return 0;
+}
+
 int main(void)
 {
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
@@ -90,6 +130,7 @@ int main(void)
         const double Z[2] = {7, 7}, X[6] = {0, 0, 0, 0, 0, 2.074};
         rc |= clean_case(ctx, "N2", 2, Z, X, 0);
     }
+    rc |= rohf_full_group_case(ctx);
     {
         /* two atoms far apart: the 2s combinations are a level of the core Hamiltonian to 1e-9, a level and not a shell of the
          * group (sigma_g and sigma_u are of different irreps), and the density that occupies the first is symmetric */

@@ -6,6 +6,7 @@
  */
 
 #include "aim_wfx_internal.h"
+#include "aim_sym_axial.h"
 
 #include <inttypes.h>
 #include <stdarg.h>
@@ -1556,6 +1557,7 @@ static int32_t aim_scf_block_extrema(
 typedef struct aim_scf_quality {
     int32_t aufbau_ok;
     double  aufbau_gap;
+    int32_t whole_rohf_pattern; /* -1 not requested/unavailable, 0 no whole-eigenspace pattern, 1 pattern found */
     int32_t stability_status;
     double  hessian_min_eigenvalue;
     int32_t n_split;
@@ -1563,6 +1565,12 @@ typedef struct aim_scf_quality {
     int32_t split_members, split_occupied;
     double *split_V;    /* [nao x split_members] the core-Hamiltonian orbitals of the most split level, owned by whoever holds the struct */
 } aim_scf_quality;
+
+enum {
+    AIM_SCF_WHOLE_LEVELS_NONE = 0,
+    AIM_SCF_WHOLE_LEVELS_CLOSED = 1,
+    AIM_SCF_WHOLE_LEVELS_ROHF = 2
+};
 
 static int32_t aim_scf_check_aufbau(
     int32_t m, int32_t n_closed, int32_t n_open, const double *Feff, aim_scf_quality *quality)
@@ -1642,6 +1650,127 @@ static int aim_scf_whole_level_pick(int32_t m, int32_t n_occ, const double *ev, 
     }
     free(start); free(best); free(take); free(sel);
     return ok;
+}
+
+/* A high-spin ROHF start is full-group only when both nested spin occupation spaces are sums of complete degenerate
+ * core-H eigenspaces. Assign each complete level one of three roles: empty, doubly occupied, or alpha-only. This
+ * joint dynamic program avoids choosing incompatible alpha and beta level sets independently. The energy objective
+ * is the one-electron energy of those occupations (2 E for a closed block, E for an alpha-only block). */
+static int32_t aim_scf_whole_rohf_pick(
+    int32_t m, int32_t n_closed, int32_t n_open, const double *ev, int32_t *perm)
+{
+    if (m < 1 || n_closed < 0 || n_open < 1 || n_open > m || n_closed > m - n_open || !ev || !perm)
+        return AIM_ERR_ARG;
+    if ((size_t)m + 1u > SIZE_MAX / sizeof(int32_t)) return AIM_ERR_RANGE;
+    int32_t *start = (int32_t *)malloc(((size_t)m + 1u) * sizeof(int32_t));
+    if (!start) return AIM_ERR_NOMEM;
+    int32_t n_level = 0;
+    start[0] = 0;
+    for (int32_t i = 1; i < m; ++i) {
+        if (fabs(ev[i] - ev[i - 1]) > AIM_SCF_LEVEL_TOL * fmax(1.0, fabs(ev[i])))
+            start[++n_level] = i;
+    }
+    ++n_level;
+    start[n_level] = m;
+
+    const size_t n_closed_states = (size_t)n_closed + 1u;
+    const size_t n_open_states = (size_t)n_open + 1u;
+    if (n_closed_states > SIZE_MAX / n_open_states) { free(start); return AIM_ERR_RANGE; }
+    const size_t n_state = n_closed_states * n_open_states;
+    if ((size_t)n_level > SIZE_MAX / n_state) { free(start); return AIM_ERR_RANGE; }
+    const size_t n_choice = (size_t)n_level * n_state;
+    if (n_state > SIZE_MAX / sizeof(double)) {
+        free(start);
+        return AIM_ERR_RANGE;
+    }
+    uint8_t *choice = (uint8_t *)calloc(n_choice, sizeof(uint8_t));
+    double *prev = (double *)malloc(n_state * sizeof(double));
+    double *next = (double *)malloc(n_state * sizeof(double));
+    uint8_t *role = (uint8_t *)calloc((size_t)n_level, sizeof(uint8_t));
+    if (!choice || !prev || !next || !role) {
+        free(start); free(choice); free(prev); free(next); free(role);
+        return AIM_ERR_NOMEM;
+    }
+    for (size_t s = 0; s < n_state; ++s) prev[s] = INFINITY;
+    prev[0] = 0.0;
+    const size_t open_stride = n_open_states;
+    for (int32_t level = 0; level < n_level; ++level) {
+        const int32_t first = start[level], last = start[level + 1];
+        const int32_t d = last - first;
+        double level_energy = 0.0;
+        for (int32_t i = first; i < last; ++i) level_energy += ev[i];
+        for (size_t s = 0; s < n_state; ++s) next[s] = INFINITY;
+        uint8_t *take = choice + (size_t)level * n_state;
+        for (int32_t closed = 0; closed <= n_closed; ++closed) {
+            for (int32_t open = 0; open <= n_open; ++open) {
+                const size_t from = (size_t)closed * open_stride + (size_t)open;
+                const double base = prev[from];
+                if (!isfinite(base)) continue;
+                if (base < next[from]) { next[from] = base; take[from] = 0u; }
+                if (closed <= n_closed - d) {
+                    const size_t to = (size_t)(closed + d) * open_stride + (size_t)open;
+                    const double value = base + 2.0 * level_energy;
+                    if (value < next[to]) { next[to] = value; take[to] = 1u; }
+                }
+                if (open <= n_open - d) {
+                    const size_t to = (size_t)closed * open_stride + (size_t)(open + d);
+                    const double value = base + level_energy;
+                    if (value < next[to]) { next[to] = value; take[to] = 2u; }
+                }
+            }
+        }
+        double *swap = prev; prev = next; next = swap;
+    }
+    const size_t target = (size_t)n_closed * open_stride + (size_t)n_open;
+    int32_t rc = isfinite(prev[target]) ? AIM_OK : AIM_ERR_UNSUPPORTED;
+    int32_t closed = n_closed, open = n_open;
+    if (rc == AIM_OK) {
+        for (int32_t level = n_level; level-- > 0;) {
+            const size_t state = (size_t)closed * open_stride + (size_t)open;
+            const uint8_t selected = choice[(size_t)level * n_state + state];
+            const int32_t d = start[level + 1] - start[level];
+            role[level] = selected;
+            if (selected == 1u) closed -= d;
+            else if (selected == 2u) open -= d;
+        }
+        if (closed != 0 || open != 0) rc = AIM_ERR_PRECISION;
+    }
+    if (rc == AIM_OK) {
+        int32_t k = 0;
+        for (int32_t level = 0; level < n_level; ++level) if (role[level] == 1u)
+            for (int32_t i = start[level]; i < start[level + 1]; ++i) perm[k++] = i;
+        if (k != n_closed) rc = AIM_ERR_PRECISION;
+        for (int32_t level = 0; level < n_level && rc == AIM_OK; ++level) if (role[level] == 2u)
+            for (int32_t i = start[level]; i < start[level + 1]; ++i) perm[k++] = i;
+        if (rc == AIM_OK && k != n_closed + n_open) rc = AIM_ERR_PRECISION;
+        for (int32_t level = 0; level < n_level && rc == AIM_OK; ++level) if (role[level] == 0u)
+            for (int32_t i = start[level]; i < start[level + 1]; ++i) perm[k++] = i;
+        if (rc == AIM_OK && k != m) rc = AIM_ERR_PRECISION;
+    }
+    free(start); free(choice); free(prev); free(next); free(role);
+    return rc;
+}
+
+static int32_t aim_scf_whole_rohf_choose(int32_t m, int32_t n_closed, int32_t n_open, double *ev, double *U)
+{
+    if (!ev || !U || m < 1) return AIM_ERR_ARG;
+    if ((size_t)m > SIZE_MAX / (size_t)m / sizeof(double)) return AIM_ERR_RANGE;
+    int32_t *perm = (int32_t *)malloc((size_t)m * sizeof(int32_t));
+    double *ev2 = (double *)malloc((size_t)m * sizeof(double));
+    double *U2 = (double *)malloc((size_t)m * (size_t)m * sizeof(double));
+    if (!perm || !ev2 || !U2) { free(perm); free(ev2); free(U2); return AIM_ERR_NOMEM; }
+    int32_t rc = aim_scf_whole_rohf_pick(m, n_closed, n_open, ev, perm);
+    if (rc == AIM_OK) {
+        for (int32_t j = 0; j < m; ++j) {
+            ev2[j] = ev[perm[j]];
+            for (int32_t i = 0; i < m; ++i)
+                U2[(size_t)i * (size_t)m + (size_t)j] = U[(size_t)i * (size_t)m + (size_t)perm[j]];
+        }
+        memcpy(ev, ev2, (size_t)m * sizeof(double));
+        memcpy(U, U2, (size_t)m * (size_t)m * sizeof(double));
+    }
+    free(perm); free(ev2); free(U2);
+    return rc;
 }
 
 static void aim_scf_apply_perm(int32_t m, const int32_t *perm, double *ev, double *U)
@@ -1846,6 +1975,7 @@ static int aim_geometry_scf_newton(
     if (quality) {
         quality->aufbau_ok = 1;
         quality->aufbau_gap = -INFINITY;
+        quality->whole_rohf_pattern = -1;
         quality->stability_status = AIM_SCF_STABILITY_UNCLASSIFIED;
         quality->hessian_min_eigenvalue = NAN;
     }
@@ -1917,7 +2047,14 @@ static int aim_geometry_scf_newton(
             if (rc == AIM_OK && next != m) rc = AIM_ERR_PRECISION;
         }
     }
-    if (rc == AIM_OK && !C_initial && whole_levels && n_open == 0)
+    if (rc == AIM_OK && !C_initial && whole_levels == AIM_SCF_WHOLE_LEVELS_ROHF && n_open > 0) {
+        rc = aim_scf_whole_rohf_choose(m, n_closed, n_open, evals, U);
+        if (quality) quality->whole_rohf_pattern = (rc == AIM_OK) ? 1 : (rc == AIM_ERR_UNSUPPORTED) ? 0 : -1;
+        if (rc == AIM_ERR_UNSUPPORTED)
+            (void)aim_error_detail_set("no nested integer occupation of complete core-H eigenspaces matches the requested ROHF closed and open counts; this does not establish that no full-group determinant exists");
+        if (rc != AIM_OK) goto out;
+    }
+    if (rc == AIM_OK && !C_initial && whole_levels == AIM_SCF_WHOLE_LEVELS_CLOSED && n_open == 0)
         aim_scf_whole_level_choose(nao, m, n_closed, X, S, NULL, force, evals, U);
     if (rc == AIM_OK) rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, U, 0.0, C);
     if (rc != AIM_OK) goto out;
@@ -2102,7 +2239,7 @@ static int aim_geometry_scf_newton(
                                            pair_p, pair_q, nrot, &stability, &hessian_min,
                                            &hessian_symmetry_error, physical_step);
             if (rc != AIM_OK) goto out;
-            if (stability == AIM_SCF_STABILITY_UNSTABLE) {
+            if (stability == AIM_SCF_STABILITY_UNSTABLE && whole_levels != AIM_SCF_WHOLE_LEVELS_ROHF) {
                 if (solve_report) ++solve_report->iterations;
                 const double amplitude = 0.05;
                 for (int32_t k = 0; k < nrot; ++k) physical_step[k] *= amplitude;
@@ -2215,6 +2352,110 @@ out:
     return done;
 }
 
+/* Certify alpha and beta separately. Finite groups use the exact group-average projector retained by the verified
+ * integral symmetry object; linear molecules use the continuous axial orbital plan, never its sampled operations. */
+static int32_t aim_scf_retained_rank(int32_t nao, const double *S, int32_t *rank_out)
+{
+    if (rank_out) *rank_out = 0;
+    if (nao < 1 || !S || !rank_out || (size_t)nao > SIZE_MAX / (size_t)nao / sizeof(double)) return AIM_ERR_ARG;
+    const size_t nn = (size_t)nao * (size_t)nao;
+    double *A = (double *)malloc(nn * sizeof(double));
+    double *V = (double *)malloc(nn * sizeof(double));
+    double *e = (double *)malloc((size_t)nao * sizeof(double));
+    if (!A || !V || !e) { free(A); free(V); free(e); return AIM_ERR_NOMEM; }
+    memcpy(A, S, nn * sizeof(double));
+    int32_t rc = aim_dsyev(nao, A, e, V);
+    if (rc == AIM_OK) {
+        const double s_max = (e[nao - 1] > 0.0) ? e[nao - 1] : 1.0;
+        for (int32_t i = 0; i < nao; ++i) *rank_out += (e[i] > 1e-9 * s_max);
+    }
+    free(A); free(V); free(e);
+    return rc;
+}
+
+static int32_t aim_scf_rohf_density_certificate(
+    const aim_wfn *basis, const aim_ints_sym *sym, int axial_exact, int32_t nao, int32_t m,
+    const double *S, const double *H,
+    int32_t n_closed, int32_t n_open, const double *C_ao_major,
+    double *alpha_defect_out, double *beta_defect_out)
+{
+    if (alpha_defect_out) *alpha_defect_out = NAN;
+    if (beta_defect_out) *beta_defect_out = NAN;
+    if (nao < 1 || m < 1 || m > nao || n_closed < 0 || n_open < 0 || n_open > m ||
+        n_closed > m - n_open || !C_ao_major)
+        return AIM_ERR_ARG;
+    const int32_t n_occ = n_closed + n_open;
+    if (axial_exact) {
+        if (!basis || !S || !H || (size_t)nao > SIZE_MAX / (size_t)m / sizeof(double) ||
+            (size_t)m > SIZE_MAX / (size_t)m / (2u * sizeof(double))) return AIM_ERR_RANGE;
+        double *C_mo_major = (double *)malloc((size_t)nao * (size_t)m * sizeof(double));
+        double *D = (double *)calloc(2u * (size_t)m * (size_t)m, sizeof(double));
+        double *P = (double *)malloc((size_t)m * (size_t)m * sizeof(double));
+        if (!C_mo_major || !D || !P) { free(C_mo_major); free(D); free(P); return AIM_ERR_NOMEM; }
+        for (int32_t p = 0; p < m; ++p) {
+            for (int32_t mu = 0; mu < nao; ++mu)
+                C_mo_major[(size_t)p * (size_t)nao + (size_t)mu] = C_ao_major[(size_t)mu * (size_t)nao + (size_t)p];
+            if (p < n_occ) D[(size_t)p * (size_t)m + (size_t)p] = 1.0;
+            if (p < n_closed) D[(size_t)m * (size_t)m + (size_t)p * (size_t)m + (size_t)p] = 1.0;
+        }
+        aim_axial_orbitals *plan = NULL;
+        int32_t rc = aim_axial_orbitals_create(basis, S, H, m, C_mo_major, NULL, 1e-7, &plan);
+        double *defect_out[2] = {alpha_defect_out, beta_defect_out};
+        const size_t mm = (size_t)m * (size_t)m;
+        for (int spin = 0; spin < 2 && rc == AIM_OK; ++spin) {
+            const double *original = D + (size_t)spin * mm;
+            memcpy(P, original, mm * sizeof(double));
+            rc = aim_axial_orbitals_project(plan, P);
+            if (rc != AIM_OK) break;
+            double defect = 0.0, scale = 1.0;
+            for (size_t k = 0; k < mm; ++k) {
+                scale = fmax(scale, fabs(original[k]));
+                defect = fmax(defect, fabs(original[k] - P[k]));
+            }
+            defect /= scale;
+            if (defect_out[spin]) *defect_out[spin] = defect;
+            if (defect > AIM_NATIVE_SCF_DENSITY_TOL) rc = AIM_ERR_UNSUPPORTED;
+        }
+        aim_axial_orbitals_destroy(plan);
+        free(C_mo_major); free(D); free(P);
+        return rc;
+    }
+    if (!sym || aim_ints_sym_n_ops(sym) <= 1 ||
+        (size_t)nao > SIZE_MAX / (size_t)nao / (4u * sizeof(double)) ||
+        (size_t)n_occ > SIZE_MAX / (size_t)nao / sizeof(double)) return AIM_ERR_UNSUPPORTED;
+    const size_t nn = (size_t)nao * (size_t)nao;
+    double *rows = (double *)calloc((size_t)(n_occ > 0 ? n_occ : 1) * (size_t)nao, sizeof(double));
+    double *D = (double *)calloc(4u * nn, sizeof(double));
+    if (!rows || !D) { free(rows); free(D); return AIM_ERR_NOMEM; }
+    for (int32_t p = 0; p < n_occ; ++p)
+        for (int32_t mu = 0; mu < nao; ++mu)
+            rows[(size_t)p * (size_t)nao + (size_t)mu] = C_ao_major[(size_t)mu * (size_t)nao + (size_t)p];
+    int32_t rc = AIM_OK;
+    if (n_occ > 0) rc = aim_dgemm(1, 0, nao, nao, n_occ, 1.0, rows, rows, 0.0, D);
+    if (rc == AIM_OK && n_closed > 0)
+        rc = aim_dgemm(1, 0, nao, nao, n_closed, 1.0, rows, rows, 0.0, D + nn);
+    if (rc == AIM_OK) {
+        memcpy(D + 2u * nn, D, 2u * nn * sizeof(double));
+        rc = aim_ints_sym_project_density(sym, NULL, 2, D, NULL);
+    }
+    if (rc == AIM_OK) {
+        double da = 0.0, db = 0.0, scale_a = 1.0, scale_b = 1.0;
+        for (size_t k = 0; k < nn; ++k) {
+            scale_a = fmax(scale_a, fabs(D[2u * nn + k]));
+            scale_b = fmax(scale_b, fabs(D[3u * nn + k]));
+            da = fmax(da, fabs(D[2u * nn + k] - D[k]));
+            db = fmax(db, fabs(D[3u * nn + k] - D[nn + k]));
+        }
+        da /= scale_a;
+        db /= scale_b;
+        if (alpha_defect_out) *alpha_defect_out = da;
+        if (beta_defect_out) *beta_defect_out = db;
+        if (da > AIM_NATIVE_SCF_DENSITY_TOL || db > AIM_NATIVE_SCF_DENSITY_TOL) rc = AIM_ERR_UNSUPPORTED;
+    }
+    free(rows); free(D);
+    return rc;
+}
+
 /* The normal RHF/ROHF path is the analytic Newton solver above. */
 
 aim_wfn *aim_wfn_scf_shells_field(
@@ -2273,6 +2514,14 @@ aim_wfn *aim_wfn_scf_shells_field(
         n_atoms, atomic_Z, atom_xyz, n_sh, sh_a, sh_l, sh_n, exps, cfs,
         is_cartesian ? 1 : 0, coeffs_are_norm ? 1 : 0, 1, dummy_occ, dummy_C);
     free(dummy_C);
+    if (seed && electric_field_xyz) {
+        aim_em_field_spec spec = {0};
+        memcpy(spec.efield, electric_field_xyz, sizeof(spec.efield));
+        if (aim_wfn_set_em_field(seed, &spec) != AIM_OK) {
+            aim_wfn_destroy(seed);
+            seed = NULL;
+        }
+    }
     if (!seed || n_occ > nao) {
         aim_wfn_destroy(seed);
         return NULL;
@@ -2329,8 +2578,12 @@ aim_wfn *aim_wfn_scf_shells_field(
     aim_scf_sym_report srep;
     memset(&srep, 0, sizeof(srep));
     srep.block_check = -1;
+    srep.rohf_reference_symmetry = -1;
+    srep.rohf_reference_alpha_defect = srep.rohf_reference_beta_defect = NAN;
+    srep.rohf_target_alpha_defect = srep.rohf_target_beta_defect = NAN;
     srep.mode = aim_sym_mode(ctx);
     snprintf(srep.label, sizeof(srep.label), "%s", "C1");
+    int axial_exact = 0;
     if (integrals_ok) {
         aim_ints *ints = (nelec >= 2) ? aim_ints_create(seed) : NULL;
         /* The point group of the integrals: the nuclear frame and the field (the engine of the symmetry state), then the
@@ -2343,6 +2596,7 @@ aim_wfn *aim_wfn_scf_shells_field(
             if (aim_sym_tolerances(ctx, AIM_NATIVE_SCF_DENSITY_TOL, &tols) == AIM_OK &&
                 aim_sym_detect_atoms(atomic_Z, NULL, electric_field_xyz, NULL, n_atoms, atom_xyz, tols.geom_tol,
                                      tols.field_tol, &grp) == AIM_OK) {
+                axial_exact = grp.is_linear && grp.is_axial_exact;
                 if (aim_ints_sym_create(ints, &grp, atom_xyz, S, H, 1e-10, &sym, &srep) != AIM_OK) {
                     aim_ints_sym_destroy(sym);
                     sym = NULL;
@@ -2432,6 +2686,91 @@ aim_wfn *aim_wfn_scf_shells_field(
                 }
                 free(C_sym);
             }
+            /* A high-spin state is only called full-group when alpha and beta pass the finite full-group projector or
+             * the actual continuous axial projector. Keep the ordinary stationary state and its energy as a separate
+             * reference; a complete-eigenspace count miss is not a proof that the target state does not exist. */
+            if (converged && ints && n_open > 0 && sym && aim_ints_sym_n_ops(sym) > 1 && C_try) {
+                srep.rohf_symmetry_group_kind = axial_exact ? 2 : 1;
+                srep.rohf_reference_energy = e_scf + v_nn;
+                int32_t scf_rank = 0;
+                const int32_t rank_rc = aim_scf_retained_rank(nao, S, &scf_rank);
+                if (rank_rc == AIM_OK) {
+                    const int32_t ref_rc = aim_scf_rohf_density_certificate(
+                        seed, sym, axial_exact, nao, scf_rank, S, H, n_closed, n_open, C_orb,
+                        &srep.rohf_reference_alpha_defect, &srep.rohf_reference_beta_defect);
+                    if (ref_rc == AIM_OK) srep.rohf_reference_symmetry = 1;
+                    else if (ref_rc == AIM_ERR_UNSUPPORTED) srep.rohf_reference_symmetry = 0;
+                }
+
+                double *C_sym = (double *)malloc(nn * sizeof(double));
+                double *C_full = (double *)malloc(nn * sizeof(double));
+                double e_full = 0.0, attempt_alpha_defect = NAN, attempt_beta_defect = NAN;
+                int have_full = 0, have_pattern = 0, no_pattern = 0;
+                aim_scf_quality q_full;
+                memset(&q_full, 0, sizeof(q_full));
+                q_full.aufbau_ok = 0;
+                if (C_sym && C_full) {
+                    static const int sym_attempt[2] = {0, 3};
+                    for (int attempt = 0; attempt < 2; ++attempt) {
+                        aim_scf_quality q_sym;
+                        memset(&q_sym, 0, sizeof(q_sym));
+                        double e_sym = 0.0;
+                        const int a = sym_attempt[attempt];
+                        const int conv_sym = aim_geometry_scf_newton(
+                            ctx, ints, sym, &srep, nao, n_closed, n_open, S, H,
+                            radius[a], max_iter[a], C_sym, &e_sym,
+                            AIM_SCF_WHOLE_LEVELS_ROHF, NULL, &q_sym, NULL, 0, NULL);
+                        if (q_sym.whole_rohf_pattern == 1) have_pattern = 1;
+                        else if (q_sym.whole_rohf_pattern == 0) no_pattern = 1;
+                        if (conv_sym) {
+                            double da = NAN, db = NAN;
+                            const int32_t cert_rc = (rank_rc == AIM_OK)
+                                ? aim_scf_rohf_density_certificate(seed, sym, axial_exact, nao, scf_rank, S, H,
+                                                                   n_closed, n_open, C_sym, &da, &db)
+                                : AIM_ERR_PRECISION;
+                            if (isfinite(da) && isfinite(db) &&
+                                (!isfinite(attempt_alpha_defect) || fmax(da, db) < fmax(attempt_alpha_defect, attempt_beta_defect))) {
+                                attempt_alpha_defect = da;
+                                attempt_beta_defect = db;
+                            }
+                            if (cert_rc == AIM_OK && (!have_full || e_sym < e_full)) {
+                                e_full = e_sym;
+                                memcpy(C_full, C_sym, nn * sizeof(double));
+                                q_full = q_sym;
+                                q_full.split_V = NULL;
+                                srep.rohf_target_alpha_defect = da;
+                                srep.rohf_target_beta_defect = db;
+                                have_full = 1;
+                            }
+                        }
+                        free(q_sym.split_V);
+                    }
+                }
+                if (!have_pattern && no_pattern) srep.rohf_target_status = 1;
+                else if (have_full) {
+                    srep.rohf_target_status = 3;
+                    srep.rohf_target_energy = e_full + v_nn;
+                    srep.rohf_target_aufbau_ok = q_full.aufbau_ok;
+                    srep.rohf_target_unrestricted_stability = q_full.stability_status;
+                    srep.rohf_target_unrestricted_hessian_min = q_full.hessian_min_eigenvalue;
+                    srep.rohf_target_constrained_stability = AIM_SCF_STABILITY_UNCLASSIFIED;
+                    if (q_full.aufbau_ok && q_full.stability_status != AIM_SCF_STABILITY_UNSTABLE &&
+                        e_full < e_scf - 1e-9) {
+                        e_scf = e_full;
+                        memcpy(C_orb, C_full, nn * sizeof(double));
+                        free(q_best.split_V);
+                        q_best = q_full;
+                        q_best.split_V = NULL;
+                        srep.rohf_target_used = 1;
+                    }
+                } else {
+                    srep.rohf_target_status = 2;
+                    srep.rohf_target_alpha_defect = attempt_alpha_defect;
+                    srep.rohf_target_beta_defect = attempt_beta_defect;
+                }
+                free(C_sym);
+                free(C_full);
+            }
             free(C_try);
             if (converged) aim_error_detail_clear();
             free(q_best.split_V);
@@ -2492,6 +2831,53 @@ aim_wfn *aim_wfn_scf_shells_field(
                      (srep.e_sym_filled != 0.0 && srep.e_sym_emptied != 0.0) ? ": genuine broken symmetry" : "");
         }
         aim_error_detail_set("%s", srep.flag);
+    }
+    if (srep.rohf_symmetry_group_kind != 0 && n_open > 0) {
+        const char *group_kind = (srep.rohf_symmetry_group_kind == 2) ? "continuous axial group" : "finite full group";
+        const char *reference = (srep.rohf_reference_symmetry == 1) ? "full-group" :
+                                (srep.rohf_reference_symmetry == 0) ? "symmetry-broken" : "unverified";
+        const char *unrestricted_stability =
+            (srep.rohf_target_unrestricted_stability == AIM_SCF_STABILITY_STABLE) ? "stable" :
+            (srep.rohf_target_unrestricted_stability == AIM_SCF_STABILITY_UNSTABLE) ? "unstable" : "unclassified";
+        if (srep.rohf_target_status == 1) {
+            snprintf(srep.flag, sizeof(srep.flag),
+                     "%s ROHF reference (E %.9f Ha, alpha/beta defects %.3g/%.3g); no nested integer occupation of complete core-H eigenspaces matched the requested spin counts, so a separate target was not tested and this does not establish that no full-group determinant exists",
+                     reference, srep.rohf_reference_energy, srep.rohf_reference_alpha_defect,
+                     srep.rohf_reference_beta_defect);
+        } else if (srep.rohf_target_status == 2) {
+            snprintf(srep.flag, sizeof(srep.flag),
+                     "%s ROHF reference (E %.9f Ha, alpha/beta defects %.3g/%.3g); the complete-eigenspace target was not certified under the %s",
+                     reference, srep.rohf_reference_energy, srep.rohf_reference_alpha_defect,
+                     srep.rohf_reference_beta_defect, group_kind);
+        } else if (srep.rohf_target_status == 3 && srep.rohf_target_used) {
+            snprintf(srep.flag, sizeof(srep.flag),
+                     "full-group ROHF candidate returned (E %.9f Ha, alpha/beta defects %.3g/%.3g); the ordinary %s reference was E %.9f Ha; unrestricted stability %s, constrained tangent stability unclassified",
+                     srep.rohf_target_energy, srep.rohf_target_alpha_defect, srep.rohf_target_beta_defect,
+                     reference, srep.rohf_reference_energy, unrestricted_stability);
+        } else if (srep.rohf_target_status == 3 &&
+                   srep.rohf_target_unrestricted_stability == AIM_SCF_STABILITY_UNSTABLE) {
+            snprintf(srep.flag, sizeof(srep.flag),
+                     "%s ROHF reference returned (E %.9f Ha); a full-group stationary candidate at E %.9f Ha has a negative unrestricted orbital-Hessian mode (minimum %.3g Ha); constrained tangent stability is unclassified",
+                     reference, srep.rohf_reference_energy, srep.rohf_target_energy,
+                     srep.rohf_target_unrestricted_hessian_min);
+        } else if (srep.rohf_target_status == 3 && !srep.rohf_target_aufbau_ok) {
+            snprintf(srep.flag, sizeof(srep.flag),
+                     "%s ROHF reference returned (E %.9f Ha); a full-group stationary candidate at E %.9f Ha was certified but is not aufbau (alpha/beta defects %.3g/%.3g); constrained tangent stability is unclassified",
+                     reference, srep.rohf_reference_energy, srep.rohf_target_energy,
+                     srep.rohf_target_alpha_defect, srep.rohf_target_beta_defect);
+        } else if (srep.rohf_target_status == 3) {
+            snprintf(srep.flag, sizeof(srep.flag),
+                     "%s ROHF reference returned (E %.9f Ha); the certified full-group candidate is E %.9f Ha (alpha/beta defects %.3g/%.3g); unrestricted stability %s, constrained tangent stability unclassified",
+                     reference, srep.rohf_reference_energy, srep.rohf_target_energy,
+                     srep.rohf_target_alpha_defect, srep.rohf_target_beta_defect,
+                     unrestricted_stability);
+        } else if (srep.rohf_reference_symmetry == 1) {
+            snprintf(srep.flag, sizeof(srep.flag),
+                     "full-group ROHF state returned (E %.9f Ha, alpha/beta defects %.3g/%.3g)",
+                     srep.rohf_reference_energy, srep.rohf_reference_alpha_defect,
+                     srep.rohf_reference_beta_defect);
+        }
+        if (srep.flag[0]) aim_error_detail_set("%s", srep.flag);
     }
 
     double *occ_out = (double *)calloc((size_t)n_occ, sizeof(double));
@@ -3049,6 +3435,9 @@ static aim_wfn *aim_wfn_run_scf_core(
     aim_scf_sym_report sym_report;
     memset(&sym_report, 0, sizeof(sym_report));
     sym_report.block_check = -1;
+    sym_report.rohf_reference_symmetry = -1;
+    sym_report.rohf_reference_alpha_defect = sym_report.rohf_reference_beta_defect = NAN;
+    sym_report.rohf_target_alpha_defect = sym_report.rohf_target_beta_defect = NAN;
     sym_report.mode = aim_sym_mode(ctx);
     snprintf(sym_report.label, sizeof(sym_report.label), "%s", "C1");
     aim_ints_sym *sym = NULL;
