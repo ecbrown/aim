@@ -131,6 +131,72 @@ static int check_zero_root_cp(void)
     return ok;
 }
 
+/* Two real T-even roots in a rotated determinant frame. The identity and
+ * central sheet both act as +I on these even-electron determinants. Compare
+ * the entire tangent projector, independently of the numerical basis order. */
+static int check_weighted_tangents(void)
+{
+    const int32_t partner[3] = {0, 1, 2};
+    const double phase[3] = {1.0, 1.0, 1.0}, zero[18] = {0.0};
+    const double action[18] = {1,0,0, 0,1,0, 0,0,1, 1,0,0, 0,1,0, 0,0,1};
+    const double a = 1.0 / sqrt(2.0), b = 1.0 / sqrt(6.0), c = 1.0 / sqrt(3.0);
+    const double ci[6] = {a, -b, a, b, 0.0, 2.0 * b};
+    const double q[3] = {c, -c, c};
+    const double weights[4][2] = {{0.5, 0.5}, {0.75, 0.25}, {1.0, 0.0}, {0.0, 1.0}};
+    double rotation[6], h[9];
+    for (int i = 0; i < 3; ++i) {
+        rotation[2 * i] = -a * ci[2 * i + 1];
+        rotation[2 * i + 1] = a * ci[2 * i];
+        for (int j = 0; j < 3; ++j)
+            h[3 * i + j] = ci[2 * i + 1] * ci[2 * j + 1] + 3.0 * q[i] * q[j];
+    }
+    int ok = 1;
+    for (int trial = 0; trial < 4; ++trial) {
+        const double *w = weights[trial];
+        double tr[18], ti[18];
+        int32_t nt = 0;
+        const int32_t rc = aim_kr_group_ci_tangent_basis(
+            3, 2, 1, partner, phase, zero, partner, phase, zero, 2, action, zero,
+            w, ci, zero, 3, 1e-11, tr, ti, &nt);
+        const int32_t count = (w[0] > 0.0) + (w[1] > 0.0) + (w[0] != w[1]);
+        if (!expect(rc == AIM_OK && nt == count, "only unequal-weight rotations and positive external modes survive"))
+            return 0;
+        double defect = 0.0;
+        for (int i = 0; i < 6; ++i)
+            for (int j = 0; j < 6; ++j) {
+                double expected = w[0] == w[1] ? 0.0 : rotation[i] * rotation[j];
+                if (i % 2 == j % 2 && w[i % 2] > 0.0) expected += q[i / 2] * q[j / 2];
+                double projected = 0.0;
+                for (int k = 0; k < nt; ++k) {
+                    projected += tr[6 * k + i] * tr[6 * k + j];
+                    defect += fabs(ti[6 * k + i]);
+                }
+                defect += fabs(projected - expected);
+            }
+        ok &= expect(defect < 1e-10, "the weighted CI projector retains both sides of physical root rotations");
+        if (w[0] == w[1]) continue;
+
+        /* dH_01 = 1/2 and E1-E0 = 1, so Cdot = (-C1/2,C0/2).
+         * Differentiate both normalized root expectations in each tangent. */
+        double rhs[3] = {0.0}, re[6], im[6], norm = NAN, residual = NAN;
+        for (int k = 0; k < nt; ++k)
+            for (int i = 0; i < 3; ++i)
+                rhs[k] += w[0] * tr[6 * k + 2 * i] * ci[2 * i + 1] +
+                          w[1] * tr[6 * k + 2 * i + 1] * ci[2 * i];
+        const int32_t response = aim_gasscf_kr_joint_response_step(
+            3, 2, 0, nt, 1, partner, phase, zero, partner, phase, zero, h, zero,
+            NULL, NULL, NULL, ci, zero, w, tr, ti, rhs, 1e-10, 1e-10,
+            NULL, re, im, &norm, &residual);
+        ok &= expect(response == AIM_OK && residual < 1e-10 && fabs(norm - a * fabs(w[0] - w[1])) < 1e-10,
+                     "the projected response solves the unequal-weight root coupling");
+        if (response == AIM_OK)
+            for (int i = 0; i < 6; ++i)
+                ok &= expect(hypot(re[i] - a * rotation[i], im[i]) < 1e-10,
+                             "the physical rotation includes a zero-weight partner in either request position");
+    }
+    return ok;
+}
+
 int main(void)
 {
     const int32_t n_spinors = 2;
@@ -148,6 +214,7 @@ int main(void)
     const double pair_phase_re[2] = {1.0, -1.0}, pair_phase_im[2] = {0.0, 0.0};
     int ok = check_pair_transfer();
     ok &= check_zero_root_cp();
+    ok &= check_weighted_tangents();
 
     ok &= expect(aim_gasscf_kr_ci_transition_rdm1(n_spinors, n_det, det, one_re, one_im, one_re, one_im,
                                                    gamma1_re, gamma1_im) == AIM_OK,

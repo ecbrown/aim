@@ -2920,6 +2920,37 @@ int32_t aim_gasscf_kr_joint_response_step(
         rhs_norm_out, &prediction, &shift, linear_residual_out);
 }
 
+/* For an orthonormal CI frame C and a Stiefel tangent D, K = C^dagger D
+ * is skew-Hermitian. Retain C K_unequal + (I-C C^dagger) D P_positive.
+ * A positive column loses only its equal-weight rotations. A zero column
+ * keeps just the rotations against positive roots. Its external response
+ * is supplied independently by the projected eigen-equation. */
+static void aim_kr_ci_weighted_tangent(
+    int32_t dimension, int32_t n_states, const double *ci_re, const double *ci_im,
+    const double *weights, double *d_re, double *d_im, double *k_re, double *k_im)
+{
+    const size_t nr = (size_t)n_states;
+    for (int32_t i = 0; i < n_states; ++i)
+        for (int32_t j = 0; j < n_states; ++j) {
+            const size_t ij = (size_t)i * nr + (size_t)j;
+            aim_kr_ci_dot(dimension, n_states, ci_re, ci_im, i, d_re, d_im, j, &k_re[ij], &k_im[ij]);
+        }
+    for (int32_t row = 0; row < dimension; ++row)
+        for (int32_t j = 0; j < n_states; ++j) {
+            const size_t out = (size_t)row * nr + (size_t)j;
+            const int positive = weights[j] > 0.0;
+            double rr = 0.0, ri = 0.0;
+            for (int32_t i = 0; i < n_states; ++i) {
+                if (positive ? weights[i] != weights[j] : weights[i] == 0.0) continue;
+                const size_t ix = (size_t)row * nr + (size_t)i;
+                const size_t ij = (size_t)i * nr + (size_t)j;
+                aim_kr_zadd_product(ci_re[ix], ci_im[ix], k_re[ij], k_im[ij], &rr, &ri);
+            }
+            d_re[out] = positive ? d_re[out] - rr : rr;
+            d_im[out] = positive ? d_im[out] - ri : ri;
+        }
+}
+
 static int32_t aim_kr_ci_tangent_basis_impl(
     int32_t dimension,
     int32_t n_states,
@@ -2963,6 +2994,9 @@ static int32_t aim_kr_ci_tangent_basis_impl(
                                       det_time_reverse_phase_im, root_time_reverse_partner,
                                       root_time_reverse_phase_re, root_time_reverse_phase_im) > tolerance)
         return AIM_ERR_UNSUPPORTED;
+    if (weights)
+        for (int32_t root = 0; root < n_states; ++root)
+            if (weights[root] != weights[root_time_reverse_partner[root]]) return AIM_ERR_UNSUPPORTED;
     for (int32_t i = 0; i < n_states; ++i)
         for (int32_t j = 0; j < n_states; ++j) {
             double rr = 0.0, ri = 0.0;
@@ -3042,6 +3076,8 @@ static int32_t aim_kr_ci_tangent_basis_impl(
                     candidate_im[ix] = projected_im[ix] - ri;
                 }
             if (weights) {
+                aim_kr_ci_weighted_tangent(dimension, n_states, ci_re, ci_im, weights,
+                                           candidate_re, candidate_im, a_re, a_im);
                 double total_norm2 = 0.0;
                 double positive_norm2 = 0.0;
                 for (int32_t row = 0; row < dimension; ++row)
@@ -3187,6 +3223,7 @@ int32_t aim_kr_group_ci_tangent_basis(
     const double *weights, const double *ci_re, const double *ci_im, int32_t max_tangents,
     double tolerance, double *tangent_re_out, double *tangent_im_out, int32_t *n_tangents_out)
 {
+    if (!weights || !n_tangents_out || n_elements < 1 || !det_action_re || !det_action_im) return AIM_ERR_ARG;
     int32_t n_tangents = 0;
     int32_t rc = aim_kr_ci_tangent_basis_impl(
         dimension, n_states, time_reversal_square, det_partner, det_phase_re, det_phase_im,
@@ -3273,34 +3310,8 @@ int32_t aim_kr_group_ci_tangent_basis(
                 projected_re[ix] -= rr;
                 projected_im[ix] -= ri;
             }
-        /* Quotient the CI frame gauge. Individual root phases are always
-         * redundant; rotations inside an equal-weight ensemble block leave
-         * its state-average density and energy unchanged. Unequal-weight
-         * inter-root rotations remain physical coordinates. */
-        for (int32_t i = 0; i < n_states; ++i)
-            for (int32_t j = 0; j < n_states; ++j) {
-                double rr = 0.0, ri = 0.0;
-                for (int32_t row = 0; row < dimension; ++row)
-                    aim_kr_zadd_product(ci_re[(size_t)row * nr + (size_t)i],
-                                        -ci_im[(size_t)row * nr + (size_t)i],
-                                        projected_re[(size_t)row * nr + (size_t)j],
-                                        projected_im[(size_t)row * nr + (size_t)j], &rr, &ri);
-                if (i == j || weights[i] == weights[j]) { rr = 0.0; ri = 0.0; }
-                matrix_re[(size_t)i * nr + (size_t)j] = rr;
-                matrix_im[(size_t)i * nr + (size_t)j] = ri;
-            }
-        for (int32_t row = 0; row < dimension; ++row)
-            for (int32_t root = 0; root < n_states; ++root) {
-                double rr = 0.0, ri = 0.0;
-                for (int32_t k = 0; k < n_states; ++k)
-                    aim_kr_zadd_product(ci_re[(size_t)row * nr + (size_t)k],
-                                        ci_im[(size_t)row * nr + (size_t)k],
-                                        matrix_re[(size_t)k * nr + (size_t)root],
-                                        matrix_im[(size_t)k * nr + (size_t)root], &rr, &ri);
-                const size_t ix = (size_t)row * nr + (size_t)root;
-                projected_re[ix] -= rr;
-                projected_im[ix] -= ri;
-            }
+        aim_kr_ci_weighted_tangent(dimension, n_states, ci_re, ci_im, weights,
+                                   projected_re, projected_im, matrix_re, matrix_im);
         for (int pass = 0; pass < 2; ++pass)
             for (int32_t prior = 0; prior < kept; ++prior) {
                 const size_t prior_off = (size_t)prior * nvec;
