@@ -126,7 +126,20 @@ int32_t aim_gasscf_joint_optimize(
                 trust.max_iterations = options->krylov_iterations;
                 rc = aim_newton_trust_step(n, gradient, hessian_vector, project, user,
                                            &trust, step, &newton);
-                if (rc != AIM_OK) goto done;
+                report_out->last_inner_status = newton.status;
+                report_out->last_inner_iterations = newton.iterations;
+                report_out->last_inner_candidate = newton.iteration_limited ||
+                    (newton.status == AIM_OK && !newton.stationary_candidate);
+                report_out->last_inner_residual_norm = newton.residual_norm;
+                report_out->last_inner_step_norm = newton.step_norm;
+                report_out->last_inner_predicted_reduction = newton.predicted_reduction;
+                /* The trust kernel explicitly validates a finite bounded step
+                 * and positive model decrease when it reaches its Krylov cap.
+                 * Use that step only as a trial; the actual objective and
+                 * acceptance ratio below remain the authority. */
+                if (rc != AIM_OK && !(rc == AIM_ERR_CONVERGE && newton.iteration_limited &&
+                    newton.step_norm > 0.0 && newton.predicted_reduction > 0.0)) goto done;
+                if (rc != AIM_OK) rc = AIM_OK;
                 if (newton.stationary_candidate) {
                     report_out->stationary_candidate = 1;
                     rc = callbacks->validate_stationary(user, objective, gradient_norm);
@@ -145,7 +158,16 @@ int32_t aim_gasscf_joint_optimize(
                 root.max_iterations = options->krylov_iterations;
                 rc = aim_newton_root_step(n, gradient, hessian_vector, project, user,
                                           &root, step, &newton);
-                if (rc != AIM_OK || !newton.candidate_available) goto done;
+                report_out->last_inner_status = newton.status;
+                report_out->last_inner_iterations = newton.iterations;
+                report_out->last_inner_candidate = newton.candidate_available;
+                report_out->last_inner_residual_norm = newton.linearized_residual_norm;
+                report_out->last_inner_step_norm = newton.step_norm;
+                report_out->last_inner_predicted_reduction = newton.predicted_residual_reduction;
+                if (rc != AIM_OK && !(rc == AIM_ERR_CONVERGE && newton.candidate_available &&
+                    newton.step_norm > 0.0 && newton.predicted_residual_reduction > 0.0)) goto done;
+                if (rc != AIM_OK) rc = AIM_OK;
+                if (!newton.candidate_available) goto done;
                 if (newton.stationary_candidate) {
                     report_out->stationary_candidate = 1;
                     rc = callbacks->validate_stationary(user, objective, gradient_norm);
@@ -168,6 +190,7 @@ int32_t aim_gasscf_joint_optimize(
             }
 
             rc = callbacks->retract(user, n, step);
+            report_out->last_retract_status = rc;
             if (rc != AIM_OK) {
                 callbacks->rollback(user);
                 if (rc == AIM_ERR_CONVERGE || rc == AIM_ERR_PRECISION) {

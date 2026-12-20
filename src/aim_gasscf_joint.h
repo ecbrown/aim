@@ -59,6 +59,10 @@ typedef struct aim_gasscf_joint_report {
     int32_t last_boundary_hit;
     int32_t last_negative_curvature;
     int32_t last_linear_converged;
+    int32_t last_inner_status;
+    int32_t last_inner_iterations;
+    int32_t last_inner_candidate;
+    int32_t last_retract_status;
     double initial_objective;
     double final_objective;
     double projected_gradient_norm;
@@ -66,6 +70,9 @@ typedef struct aim_gasscf_joint_report {
     double last_actual_reduction;
     double last_predicted_reduction;
     double last_acceptance_ratio;
+    double last_inner_residual_norm;
+    double last_inner_step_norm;
+    double last_inner_predicted_reduction;
 } aim_gasscf_joint_report;
 
 /* `n == 0` is a valid zero-dimensional physical tangent. The caller must

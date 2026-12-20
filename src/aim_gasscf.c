@@ -6550,6 +6550,30 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
             rc = partial_rc;
         }
     }
+    if (rc == AIM_ERR_CONVERGE && work.current) {
+        report.iterations = joint_report.iterations;
+        double *last_gradient = (double *)calloc(work.n_variable ? (size_t)work.n_variable : 1u,
+            sizeof(double));
+        if (last_gradient) {
+            double last_objective = 0.0;
+            int32_t diagnostic_rc = aim_gas_ensemble_point_evaluate(&work, work.current,
+                &last_objective, last_gradient);
+            if (diagnostic_rc == AIM_OK && work.n_variable > 0)
+                diagnostic_rc = aim_gas_ensemble_project(&work, work.n_variable, last_gradient);
+            if (diagnostic_rc == AIM_OK) {
+                double orbital_max = 0.0;
+                for (size_t k = 0u; k < work.n_pair; ++k)
+                    orbital_max = fmax(orbital_max, fabs(last_gradient[k]));
+                report.has_aggregate_energy = 1;
+                report.aggregate_energy_hartree = last_objective;
+                report.has_orbital_objective = 1;
+                report.orbital_objective_hartree = last_objective;
+                report.has_orbital_grad_max = 1;
+                report.orbital_grad_max = orbital_max;
+            }
+            free(last_gradient);
+        }
+    }
     if (rc == AIM_OK) failure_stage = "state and aggregate RDM export";
     for (size_t i = 0u; i < n_state && rc == AIM_OK; ++i) {
         const int32_t b = request_sector[i], r = request_root[i];
@@ -6650,7 +6674,15 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
     if (rc != AIM_OK) {
         char detail[200];
         const char *cause = aim_last_error_detail();
-        if (rc == AIM_ERR_CONVERGE)
+        if (rc == AIM_ERR_CONVERGE && strcmp(failure_stage, "coupled Newton optimization") == 0)
+            snprintf(detail, sizeof(detail),
+                "joint GASSCF did not converge: Newton stalled after %d iterations (%d accepted, %d rejected; residual %.2e, radius %.2e, inner status %d/%d, candidate %d, predicted %.2e, actual %.2e, retraction %d)",
+                joint_report.iterations, joint_report.accepted_steps, joint_report.rejected_trials,
+                joint_report.projected_gradient_norm, joint_report.trust_radius,
+                joint_report.last_inner_status, joint_report.last_inner_iterations,
+                joint_report.last_inner_candidate, joint_report.last_predicted_reduction,
+                joint_report.last_actual_reduction, joint_report.last_retract_status);
+        else if (rc == AIM_ERR_CONVERGE)
             snprintf(detail, sizeof(detail),
                 "joint GASSCF did not converge: %s was inconclusive (status %d)", failure_stage, (int)rc);
         else if (cause && cause[0])
