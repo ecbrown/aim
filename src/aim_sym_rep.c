@@ -1024,15 +1024,18 @@ static int32_t sym_rep_is_generator(const int32_t *generators, int32_t n_generat
     return 0;
 }
 
-AIM_INTERNAL int32_t aim_sym_rep_ci_projector_plan_create(
+static int32_t sym_rep_ci_projector_plan_create_mode(
     const aim_sym_rep *rep, int32_t irrep, int32_t n_orb, int32_t n_det,
     const uint32_t *det_a, const uint32_t *det_b, const int32_t *orb_space,
-    const double *U, aim_sym_rep_ci_projector_plan **plan_out)
+    const double *U, int32_t component, aim_sym_rep_ci_projector_plan **plan_out)
 {
     if (!plan_out) return AIM_ERR_ARG;
     *plan_out = NULL;
     if (!rep || irrep < 0 || irrep >= rep->n_irrep || n_orb < 1 || n_orb > 32 || n_det < 1 ||
-        !det_a || !det_b || !U) return AIM_ERR_ARG;
+        !det_a || !det_b || !U || component < -1) return AIM_ERR_ARG;
+    const aim_sym_irrep_data *target = &rep->irrep[irrep];
+    if (component >= target->dim) return AIM_ERR_ARG;
+    if (component >= 0 && target->schur_dim != 1) return AIM_ERR_UNSUPPORTED;
     int32_t rc = sym_rep_action_check(rep, n_orb, U);
     if (rc != AIM_OK) return rc;
     aim_sym_rep_ci_projector_plan *plan = (aim_sym_rep_ci_projector_plan *)calloc(1u, sizeof(*plan));
@@ -1047,12 +1050,14 @@ AIM_INTERNAL int32_t aim_sym_rep_ci_projector_plan_create(
     }
     int32_t generators[AIM_SYM_MAX_OPS], n_generator = 0;
     rc = sym_rep_generators(rep, generators, &n_generator);
-    const double factor = (double)rep->irrep[irrep].dim /
-                          ((double)rep->n_ops * (double)rep->irrep[irrep].schur_dim);
+    const double factor = (double)target->dim /
+                          ((double)rep->n_ops * (double)(component < 0 ? target->schur_dim : 1));
     for (int32_t g = 0; g < rep->n_ops && rc == AIM_OK; ++g) {
-        const double chi = rep->irrep[irrep].chi[g];
-        plan->coefficient[g] = factor * chi;
-        if (chi == 0.0 && !sym_rep_is_generator(generators, n_generator, g)) continue;
+        const double weight = (component < 0)
+            ? target->chi[g]
+            : target->gamma[((size_t)g * (size_t)target->dim + (size_t)component) * (size_t)target->dim + (size_t)component];
+        plan->coefficient[g] = factor * weight;
+        if (weight == 0.0 && !sym_rep_is_generator(generators, n_generator, g)) continue;
         rc = aim_sym_det_action_plan_create(n_orb, n_det, det_a, det_b, orb_space,
                                             U + (size_t)g * (size_t)n_orb * (size_t)n_orb, rep->tol,
                                             &plan->action[g]);
@@ -1063,6 +1068,28 @@ AIM_INTERNAL int32_t aim_sym_rep_ci_projector_plan_create(
     }
     *plan_out = plan;
     return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_sym_rep_ci_projector_plan_create(
+    const aim_sym_rep *rep, int32_t irrep, int32_t n_orb, int32_t n_det,
+    const uint32_t *det_a, const uint32_t *det_b, const int32_t *orb_space,
+    const double *U, aim_sym_rep_ci_projector_plan **plan_out)
+{
+    return sym_rep_ci_projector_plan_create_mode(rep, irrep, n_orb, n_det, det_a, det_b,
+                                                  orb_space, U, -1, plan_out);
+}
+
+AIM_INTERNAL int32_t aim_sym_rep_ci_component_projector_plan_create(
+    const aim_sym_rep *rep, int32_t irrep, int32_t component, int32_t n_orb, int32_t n_det,
+    const uint32_t *det_a, const uint32_t *det_b, const int32_t *orb_space,
+    const double *U, aim_sym_rep_ci_projector_plan **plan_out)
+{
+    if (component < 0) {
+        if (plan_out) *plan_out = NULL;
+        return AIM_ERR_ARG;
+    }
+    return sym_rep_ci_projector_plan_create_mode(rep, irrep, n_orb, n_det, det_a, det_b,
+                                                  orb_space, U, component, plan_out);
 }
 
 AIM_INTERNAL int32_t aim_sym_rep_ci_projector_plan_apply(

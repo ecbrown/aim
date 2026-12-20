@@ -236,6 +236,19 @@ int main(void)
     CHECK(aim_sym_rep_ci_multiplet_check(rep, 2, 4, det_a, det_b, NULL, E, 2,
                                          mid, ir, component, pair_ci, 1e-10, &defect) == AIM_OK,
           "two-electron CI partners transform componentwise as E (%.3e)", defect);
+    const double mixed_ci[4] = {0.31, -0.27, 0.48, 0.63};
+    double component_ci[4], component_ref[4];
+    double component_overlap = 0.0;
+    for (int32_t k = 0; k < 4; ++k) component_overlap += pair_ci[k] * mixed_ci[k];
+    for (int32_t k = 0; k < 4; ++k) component_ref[k] = component_overlap * pair_ci[k];
+    aim_sym_rep_ci_projector_plan *component_plan = NULL;
+    CHECK(aim_sym_rep_ci_component_projector_plan_create(rep, e_irrep, 0, 2, 4, det_a, det_b, NULL,
+                                                          E, &component_plan) == AIM_OK,
+          "prepare exact E partner-component matrix-unit projector");
+    CHECK(aim_sym_rep_ci_projector_plan_apply(component_plan, 1, mixed_ci, component_ci) == AIM_OK &&
+          max_error(component_ci, component_ref, 4) < 2e-11,
+          "matrix-unit projector equals the exact partner-basis outer product");
+    aim_sym_rep_ci_projector_plan_destroy(component_plan);
     double rdm1[8] = {0.0};
     double rdm2[32];
     for (int32_t s = 0; s < 2; ++s) {
@@ -262,6 +275,36 @@ int main(void)
     const double unequal[2] = {0.6, 0.4};
     CHECK(aim_sym_rep_multiplet_check(rep, 2, E, 2, mid, ir, component, energy, unequal, rdm1, rdm2, 1e-9, NULL) == AIM_ERR_PRECISION,
           "unbalanced partner weights are rejected");
+
+    /* C3's real two-dimensional irrep has Schur type C; a scalar real matrix-unit component is undefined without a
+     * separately anchored partner basis, so this API must refuse it instead of returning a non-projector. */
+    int32_t c3_mul[9];
+    double c3_R[27];
+    const double c3_cos[3] = {1.0, -0.5, -0.5};
+    const double c3_sin[3] = {0.0, 0.86602540378443864676, -0.86602540378443864676};
+    for (int32_t g = 0; g < 3; ++g) {
+        for (int32_t h = 0; h < 3; ++h) c3_mul[3 * g + h] = (g + h) % 3;
+        double *R3 = c3_R + (size_t)g * 9u;
+        memset(R3, 0, 9u * sizeof(double));
+        R3[0] = c3_cos[g]; R3[1] = -c3_sin[g]; R3[3] = c3_sin[g]; R3[4] = c3_cos[g]; R3[8] = 1.0;
+    }
+    aim_sym_rep *c3_rep = NULL;
+    CHECK(aim_sym_rep_create(3, c3_mul, c3_R, 1e-10, &c3_rep) == AIM_OK, "generate the real C3 representation");
+    int32_t c3_ir = -1;
+    for (int32_t ir = 0; ir < aim_sym_rep_n_irrep(c3_rep); ++ir)
+        if (aim_sym_rep_irrep_dim(c3_rep, ir) == 2) c3_ir = ir;
+    CHECK(c3_ir >= 0 && aim_sym_rep_irrep_schur_dim(c3_rep, c3_ir) == 2,
+          "C3's real E representation is of complex Schur type");
+    double c3_U[12];
+    for (int32_t g = 0; g < 3; ++g)
+        CHECK(aim_sym_rep_irrep_matrix(c3_rep, c3_ir, g, c3_U + (size_t)g * 4u) == AIM_OK,
+              "read C3 partner matrices");
+    aim_sym_rep_ci_projector_plan *unsupported_component = NULL;
+    CHECK(aim_sym_rep_ci_component_projector_plan_create(c3_rep, c3_ir, 0, 2, 2, one_e_a, one_e_b, NULL,
+                                                           c3_U, &unsupported_component) == AIM_ERR_UNSUPPORTED &&
+          unsupported_component == NULL,
+          "complex-type real partner component is refused without an anchored basis");
+    aim_sym_rep_destroy(c3_rep);
     const int32_t bad_mul[36] = {0};
     aim_sym_rep *bad = NULL;
     CHECK(aim_sym_rep_create(6, bad_mul, R, 1e-10, &bad) == AIM_ERR_UNSUPPORTED && bad == NULL,

@@ -1693,6 +1693,12 @@ AIM_INTERNAL int32_t aim_sym_rep_ci_projector_plan_create(
     const aim_sym_rep *rep, int32_t irrep, int32_t n_orb, int32_t n_det,
     const uint32_t *det_a, const uint32_t *det_b, const int32_t *orb_space,
     const double *U_all_ops, aim_sym_rep_ci_projector_plan **plan_out);
+/* Exact matrix-unit P^Gamma_aa plan for a real-type irrep (Schur type 1). Non-real Schur types need an explicit partner
+ * basis identity and return AIM_ERR_UNSUPPORTED through this scalar real API. */
+AIM_INTERNAL int32_t aim_sym_rep_ci_component_projector_plan_create(
+    const aim_sym_rep *rep, int32_t irrep, int32_t component, int32_t n_orb, int32_t n_det,
+    const uint32_t *det_a, const uint32_t *det_b, const int32_t *orb_space,
+    const double *U_all_ops, aim_sym_rep_ci_projector_plan **plan_out);
 AIM_INTERNAL int32_t aim_sym_rep_ci_projector_plan_apply(
     const aim_sym_rep_ci_projector_plan *plan, int32_t n_vec, const double *in_root_major, double *out_root_major);
 AIM_INTERNAL void    aim_sym_rep_ci_projector_plan_destroy(aim_sym_rep_ci_projector_plan *plan);
