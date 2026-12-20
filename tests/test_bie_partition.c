@@ -163,9 +163,13 @@ static void h4_tetrahedral_non_nuclear_attractor(int force_c1)
     memset(rows, 0, sizeof(rows));
     CHECK(aim_h5_read_basins(h5, &count, &has_bie, 5, rows, NULL) == AIM_OK && count == 5 && has_bie == 1,
           "read four nuclear basin rows and one NNA basin row");
-    if (aim_h5_read_basins(h5, &count, &has_bie, 5, rows, NULL) == AIM_OK && count == 5) {
+    aim_basin_error row_errors[5];
+    memset(row_errors, 0, sizeof(row_errors));
+    if (aim_h5_read_basins(h5, &count, &has_bie, 5, rows, row_errors) == AIM_OK && count == 5) {
         fprintf(stderr, "H4 %s row populations:", force_c1 ? "unfolded" : "folded");
-        for (int32_t i = 0; i < count; ++i) fprintf(stderr, " %d:%+.9g", (int)i, rows[i].N);
+        for (int32_t i = 0; i < count; ++i)
+            fprintf(stderr, " %d:%+.9g(radN=%.3g,panels=%d)", (int)i, rows[i].N,
+                    row_errors[i].radial_error_N, (int)row_errors[i].n_unconverged_panels);
         fputc('\n', stderr);
     }
     double sum_N = 0.0, sum_E = 0.0, sum_Z = 0.0;

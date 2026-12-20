@@ -259,7 +259,7 @@ static const aim_param_spec aim_param_registry[] = {
                   AIM_PARAM_MIN_CLOSED | AIM_PARAM_MAX_CLOSED,
                   14, 2, 30, "14", "levels",
                   "Maximum adaptive bisection / panel subdivision depth in ray cubature",
-                  "Depth D allows up to 2^D subintervals; 14 is ~6e-5 relative subdivision resolution."),
+                  "Depth D allows up to 2^D subintervals; 14 is the general default and the scalar regional route uses 18 unless explicitly set."),
     AIM_PARAM_INT("basin.line_npanel", "--line-npanel", "basin",
                   AIM_PARAM_MIN_CLOSED | AIM_PARAM_MAX_CLOSED,
                   64, 8, 4096, "64", "panels",

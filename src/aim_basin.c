@@ -2020,13 +2020,8 @@ static void aim_ray_radial_channels(const aim_basin_field *fd, const aim_ray_tol
     int32_t max_depth = fd->ray_max_depth > 0 ? fd->ray_max_depth : AIM_RAY_DEPTH;
     if (max_depth < 2) max_depth = 2;
     if (max_depth > 30) max_depth = 30;
-    aim_rpanel work_stack[32];
-    aim_rpanel *work = max_depth <= AIM_RAY_DEPTH ? work_stack : (aim_rpanel *)malloc((size_t)(max_depth + 2) * sizeof(*work));
-    if (!work) {
-        ++tot->n_unconverged;
-        ++tot->n_unresolved_nodes;
-        return;
-    }
+    /* Depth-first bisection retains at most max_depth + 1 pending panels. */
+    aim_rpanel work[32];
     const double per = 1.0 / (4.0 * AIM_PI) / 8.0;
     const double share_N = tol->N * per;
     for (int ip = 0; ip < n_initial; ++ip) {
@@ -2058,7 +2053,6 @@ static void aim_ray_radial_channels(const aim_basin_field *fd, const aim_ray_tol
             aim_ray_accum_add(tot, &k, 1.0);
         }
     }
-    if (work != work_stack) free(work);
 }
 
 

@@ -774,7 +774,10 @@ static void aim_apply_ctx_basin_field_params(aim_ctx *ctx, aim_basin_field *fd)
     if (!ctx || !fd) return;
     fd->ray_nprobe = (int32_t)aim_ctx_param_i64_or(ctx, "basin.ray_nprobe", 512);
     fd->ray_max_segments = (int32_t)aim_ctx_param_i64_or(ctx, "basin.ray_max_segments", 16);
-    fd->ray_max_depth = (int32_t)aim_ctx_param_i64_or(ctx, "basin.ray_max_depth", 14);
+    if (aim_ctx_param_is_set_key(ctx, "basin.ray_max_depth"))
+        fd->ray_max_depth = (int32_t)aim_ctx_param_i64_or(ctx, "basin.ray_max_depth", 14);
+    else if (fd->ray_max_depth <= 0)
+        fd->ray_max_depth = 14;
     fd->line_npanel = (int32_t)aim_ctx_param_i64_or(ctx, "basin.line_npanel", 64);
     fd->ascent_max_steps = (int32_t)aim_ctx_param_i64_or(ctx, "basin.ascent_max_steps", 6000);
     fd->stiff_max_steps = (int32_t)aim_ctx_param_i64_or(ctx, "basin.stiff_max_steps", 3000);
@@ -1215,6 +1218,8 @@ enum {
     AIM_WFN_REGIONAL_DIPOLE_Z,
     AIM_WFN_REGIONAL_N_CHANNELS
 };
+
+#define AIM_WFN_REGIONAL_RAY_DEPTH_DEFAULT 18
 
 typedef struct aim_wfn_regional_origin {
     int32_t row;
@@ -1767,6 +1772,8 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         channels.workspace_destroy = aim_wfn_regional_workspace_destroy;
         channels.sample = aim_wfn_regional_sample;
         aim_basin_field field = partition.field;
+        if (!aim_ctx_param_is_set_key(ctx, "basin.ray_max_depth") && field.ray_max_depth <= 0)
+            field.ray_max_depth = AIM_WFN_REGIONAL_RAY_DEPTH_DEFAULT;
         field.channels = &channels;
         field.target = k;
         field.compute_bie = 0; /* the vector sampler carries the exact Maxwell field without the legacy sample callback */
@@ -1921,11 +1928,12 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         sum_population_error += population_error;
         sum_energy_error += radial_error_E_out[row] + angular_error_E_out[row];
         if (!region_converged) {
-            aim_error_detail_set("regional basin %d unresolved: origins=%d rays=%lld final_rays=%lld probes=%lld "
+            aim_error_detail_set("regional basin %d unresolved: origins=%d radial_depth=%d rays=%lld final_rays=%lld probes=%lld "
                 "nodes=%lld panels=%d breaks=%lld "
                 "causes=[origin=%lld,capture=%lld,unlisted=%lld,scan=%lld,coord=%lld,probe=%lld,cross=%lld,segment=%lld] "
                 "population=%.6g/%.6g channel=%s %.6g/%.6g energy=%.6g/%.6g",
-                (int)row, (int)n_origins, (long long)report.n_rays, (long long)total.n_unresolved_rays,
+                (int)row, (int)n_origins, (int)field.ray_max_depth,
+                (long long)report.n_rays, (long long)total.n_unresolved_rays,
                 (long long)total.n_unresolved_probe_evaluations, (long long)total.n_unresolved_nodes,
                 (int)report.n_unconverged_panels, (long long)total.n_surface_break_limits,
                 (long long)total.n_ray_cause[AIM_RAY_CAUSE_ORIGIN_OWNER],
@@ -1957,14 +1965,15 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
             size_t used = 0;
             for (int32_t r = 0; r < n_rows && r < 5; ++r) {
                 const int wrote = snprintf(rows + used, sizeof(rows) - used,
-                    "%s%d/%d/%d=%.6g/%.3g", r ? ";" : "", (int)r,
+                    "%s%d/%d/%d=%.6g/%.3g/%d", r ? ";" : "", (int)r,
                     (int)atoms_out[r].atom_index, (int)atoms_out[r].host_basin,
-                    atoms_out[r].N, population_error_by_row ? population_error_by_row[r] : NAN);
+                    atoms_out[r].N, population_error_by_row ? population_error_by_row[r] : NAN,
+                    (int)errors_out[r].n_unconverged_panels);
                 if (wrote < 0 || (size_t)wrote >= sizeof(rows) - used) break;
                 used += (size_t)wrote;
             }
             aim_error_detail_set("scalar regional population closure %.9g exceeds summed estimate %.9g; "
-                                 "rows(row/atom/host=N/error) %s",
+                                 "rows(row/atom/host=N/error/panels) %s",
                                  population_residual, sum_population_error, rows);
             status = AIM_ERR_CONVERGE;
         } else {
