@@ -2388,6 +2388,12 @@ endif()
 # run). c_params_subsystems is slow as well (its times are in the commit that names it).
 list(APPEND AIM_SLOW_TESTS c_conventions c_cli_modes c_multipole_approx_density_superbasin_pair_op
      c_params_subsystems c_symmetry_off c_response_si)
+# Gitea medium run 22, RelWithDebInfo with an eight-worker active pool and automatic symmetry where applicable:
+# the following quick cases exceeded ten seconds (test time 926.22 s overall, no failures). Keep each hosted pair
+# in the same gate as its modular case.
+list(APPEND AIM_SLOW_TESTS c_vxc_pair c_spin_coupling_abx c_gaussian_df c_basin_flow_source
+     c_hyperfine_layout c_aom_status c_sym_orbital c_sym_pairs c_basins_k3 c_bie_partition
+     c_bie_partition_cli c_basin_entries c_wasm_node)
 # Long (more than about 15 minutes): c_example_keith_bader_revisited 3969 s; c_basin_exact_no_maximum 1007 s (modular and hosted)
 # before B45 (the stiff leg takes its steps with Rodas5P from the first), 2069 s after it. The corpus of Keith-Bader/Oviedo
 # comparisons and the aromaticity cases are long as well (their timeouts, set below, are 6 hours for the corpus and 12 hours

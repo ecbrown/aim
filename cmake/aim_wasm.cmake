@@ -307,7 +307,7 @@ if (k3Path) {
                     "${PROJECT_SOURCE_DIR}/tests/data/h2o_rhf_631gs.wfn"
                     "${PROJECT_SOURCE_DIR}/tests/data/k3_shoulder_proton.wfx"
         )
-        set_tests_properties(c_wasm_node PROPERTIES LABELS "quick;c;wasm" TIMEOUT 240)
+        set_tests_properties(c_wasm_node PROPERTIES LABELS "c;wasm" TIMEOUT 240)
     endif()
 else()
     message(STATUS "AIM WebAssembly (wasm32-wasi): disabled (zig=${AIM_ZIG_EXECUTABLE})")
