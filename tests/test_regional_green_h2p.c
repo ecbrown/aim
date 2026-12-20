@@ -119,14 +119,15 @@ static int check_h2p_finite_ball_ledger_and_ray(void)
     memset(ray, 0, sizeof(ray));
     memset(ray_rep, 0, sizeof(ray_rep));
     int32_t n_unique = 0;
-    double delta_pair = 0.0, summary[4] = {0.0};
+    double summary[4] = {0.0};
     const int32_t ray_rc = aim_integrate_basins_sym_tol(
         ctx, wfn, 5e-5, 3e-4, 400000, 1, AIM_SYM_MAXIMAL, 1,
-        ray, ray_rep, &n_unique, &delta_pair, summary);
+        ray, ray_rep, &n_unique, NULL, summary);
     if (ray_rc != AIM_OK || ray_rep[0].converged != 1 || ray_rep[1].converged != 1 ||
         n_unique != 1 || fabs(ray[0].E_BIE - ray[1].E_BIE) > 1e-12) {
-        fprintf(stderr, "H2+ ray reference failed (rc=%d, converged=%d/%d)\n",
-                (int)ray_rc, (int)ray_rep[0].converged, (int)ray_rep[1].converged);
+        fprintf(stderr, "H2+ ray reference failed (rc=%d, converged=%d/%d, unique=%d, energies=%.17g/%.17g)\n",
+                (int)ray_rc, (int)ray_rep[0].converged, (int)ray_rep[1].converged, (int)n_unique,
+                ray[0].E_BIE, ray[1].E_BIE);
         aim_wfn_destroy(wfn); aim_ctx_destroy(ctx); return 0;
     }
 
