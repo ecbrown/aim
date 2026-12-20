@@ -1669,6 +1669,7 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_rep_irrep_matrix(
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_rep_identity(
     const aim_sym_rep *rep, int32_t irrep, char *fingerprint_out, size_t fingerprint_cap,
     char *irrep_token_out, size_t token_cap, int32_t *dimension_out, int32_t *partner_count_out);
+/* Zero requested dimensions/counts are inferred only from an exact canonical token; positive values are checked. */
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_rep_resolve_identity(
     const aim_sym_rep *rep, const char *fingerprint, const char *irrep_token,
     int32_t requested_dimension, int32_t requested_partner_count, int32_t *irrep_out);

@@ -682,7 +682,7 @@ AIM_INTERNAL int32_t aim_sym_rep_resolve_identity(
     int32_t requested_dimension, int32_t requested_partner_count, int32_t *irrep_out)
 {
     if (irrep_out) *irrep_out = -1;
-    if (!rep || !fingerprint || !token || !irrep_out || requested_dimension < 1 || requested_partner_count < 1)
+    if (!rep || !fingerprint || !token || !irrep_out || requested_dimension < 0 || requested_partner_count < 0)
         return AIM_ERR_ARG;
     char own_fingerprint[AIM_SYM_REP_FINGERPRINT_CAP];
     int32_t rc = sym_rep_fingerprint_text(rep, own_fingerprint, sizeof(own_fingerprint));
@@ -697,7 +697,8 @@ AIM_INTERNAL int32_t aim_sym_rep_resolve_identity(
                                   expected_token, sizeof(expected_token), &dimension, &partner_count);
         if (rc != AIM_OK) return rc;
         if (strcmp(token, expected_token) != 0) continue;
-        if (dimension != requested_dimension || partner_count != requested_partner_count || found >= 0)
+        if ((requested_dimension > 0 && dimension != requested_dimension) ||
+            (requested_partner_count > 0 && partner_count != requested_partner_count) || found >= 0)
             return AIM_ERR_UNSUPPORTED;
         found = ir;
     }

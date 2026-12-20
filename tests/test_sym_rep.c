@@ -106,6 +106,14 @@ int main(void)
           "identity with a different group fingerprint is refused");
     CHECK(aim_sym_rep_resolve_identity(rep, group_fingerprint, irrep_identity[e_irrep], 1, 2, &unresolved) == AIM_ERR_UNSUPPORTED,
           "identity with a wrong dimension is refused");
+    CHECK(aim_sym_rep_resolve_identity(rep, group_fingerprint, irrep_identity[e_irrep], 0, 0, &unresolved) == AIM_OK &&
+          unresolved == e_irrep, "zero dimension and partner count infer from the exact identity token");
+    CHECK(aim_sym_rep_resolve_identity(rep, group_fingerprint, irrep_identity[e_irrep], 2, 0, &unresolved) == AIM_OK &&
+          unresolved == e_irrep, "unknown partner count is inferred when dimension is explicit");
+    CHECK(aim_sym_rep_resolve_identity(rep, group_fingerprint, irrep_identity[e_irrep], 0, 2, &unresolved) == AIM_OK &&
+          unresolved == e_irrep, "unknown dimension is inferred when partner count is explicit");
+    CHECK(aim_sym_rep_resolve_identity(rep, group_fingerprint, irrep_identity[e_irrep], -1, 0, &unresolved) == AIM_ERR_ARG &&
+          unresolved == -1, "negative requested dimension is invalid");
     aim_sym_rep *rep_again = NULL;
     CHECK(aim_sym_rep_create(6, mul, R, 1e-10, &rep_again) == AIM_OK, "regenerate the same exact D3 table");
     for (int32_t ir = 0; ir < aim_sym_rep_n_irrep(rep); ++ir) {
