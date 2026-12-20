@@ -66,65 +66,65 @@ typedef struct aim_sparse_ao_report {
  * unique, undirected, omit self edges, and have degree <= max_atom_neighbors. The shell-block pattern includes all shell
  * pairs on one atom and between neighboring atoms. `max_blocks_per_row` is a hard cap including the diagonal block.
  * This graph is caller-supplied symbolic support: construction does not prove that operator entries outside it vanish. */
-AIM_INTERNAL int32_t aim_sparse_ao_pattern_from_atoms(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sparse_ao_pattern_from_atoms(
     int32_t n_atoms, int32_t n_shells, int32_t nao,
     const int32_t *shell_atom, const int32_t *shell_nfunc,
     const int64_t *shell_ao_ptr, const int32_t *shell_ao,
     const int64_t *atom_row_ptr, const int32_t *atom_col,
     int64_t n_atom_edges, int32_t max_atom_neighbors, int64_t max_blocks_per_row,
     aim_sparse_ao_pattern **out, aim_sparse_ao_report *report_out);
-AIM_INTERNAL int32_t aim_sparse_ao_pattern_product(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sparse_ao_pattern_product(
     const aim_sparse_ao_pattern *a, const aim_sparse_ao_pattern *b,
     int32_t hermitian_storage, int64_t max_row_work,
     aim_sparse_ao_pattern **out, aim_sparse_ao_report *report_out);
-AIM_INTERNAL int32_t aim_sparse_ao_pattern_union(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sparse_ao_pattern_union(
     const aim_sparse_ao_pattern *a, const aim_sparse_ao_pattern *b,
     int32_t hermitian_storage, int64_t max_blocks_per_row,
     aim_sparse_ao_pattern **out, aim_sparse_ao_report *report_out);
-AIM_INTERNAL void aim_sparse_ao_pattern_destroy(aim_sparse_ao_pattern *pattern);
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_sparse_ao_pattern_destroy(aim_sparse_ao_pattern *pattern);
 
 /* A caller-created matrix borrows its pattern, which must outlive the matrix. Matrices returned by add/multiply and the
  * density step own their internally constructed patterns and release them when destroyed. Hermitian matrices use one
  * canonical shell-pair block; general matrices keep every directed block. Missing scalar entries read as exact zero. */
-AIM_INTERNAL int32_t aim_sparse_ao_matrix_create(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sparse_ao_matrix_create(
     const aim_sparse_ao_pattern *pattern, int32_t is_complex, int32_t is_hermitian, aim_sparse_ao_matrix **out);
-AIM_INTERNAL void aim_sparse_ao_matrix_destroy(aim_sparse_ao_matrix *matrix);
-AIM_INTERNAL int32_t aim_sparse_ao_matrix_set(
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_sparse_ao_matrix_destroy(aim_sparse_ao_matrix *matrix);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sparse_ao_matrix_set(
     aim_sparse_ao_matrix *matrix, int32_t mu, int32_t nu, double value_re, double value_im);
-AIM_INTERNAL int32_t aim_sparse_ao_matrix_get(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sparse_ao_matrix_get(
     const aim_sparse_ao_matrix *matrix, int32_t mu, int32_t nu, double *value_re, double *value_im);
 typedef int32_t (*aim_sparse_ao_row_fn)(int32_t col, double value_re, double value_im, void *user);
-AIM_INTERNAL int32_t aim_sparse_ao_matrix_visit_row(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sparse_ao_matrix_visit_row(
     const aim_sparse_ao_matrix *matrix, int32_t row, aim_sparse_ao_row_fn visit, void *user);
-AIM_INTERNAL int32_t aim_sparse_ao_matrix_apply(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sparse_ao_matrix_apply(
     const aim_sparse_ao_matrix *matrix, const double *x_re, const double *x_im, double *y_re, double *y_im);
-AIM_INTERNAL int32_t aim_sparse_ao_matrix_add(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sparse_ao_matrix_add(
     const aim_sparse_ao_matrix *a, double alpha, const aim_sparse_ao_matrix *b, double beta,
     int64_t max_blocks_per_row, double block_drop_tol, double max_error,
     aim_sparse_ao_matrix **out, aim_sparse_ao_report *report_out);
-AIM_INTERNAL int32_t aim_sparse_ao_matrix_multiply(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sparse_ao_matrix_multiply(
     const aim_sparse_ao_matrix *a, const aim_sparse_ao_matrix *b,
     int32_t hermitian_out, int64_t max_row_work, double hermitian_tol,
     double block_drop_tol, double max_error,
     aim_sparse_ao_matrix **out, aim_sparse_ao_report *report_out);
-AIM_INTERNAL int32_t aim_sparse_ao_matrix_trace(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sparse_ao_matrix_trace(
     const aim_sparse_ao_matrix *matrix, double *trace_re, double *trace_im);
-AIM_INTERNAL int32_t aim_sparse_ao_matrix_frobenius(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sparse_ao_matrix_frobenius(
     const aim_sparse_ao_matrix *matrix, double *norm_out);
-AIM_INTERNAL int32_t aim_sparse_ao_matrix_trace_product(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sparse_ao_matrix_trace_product(
     const aim_sparse_ao_matrix *a, const aim_sparse_ao_matrix *b, double *trace_re, double *trace_im);
-AIM_INTERNAL int32_t aim_sparse_ao_matrix_pair_view(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sparse_ao_matrix_pair_view(
     const aim_sparse_ao_matrix *matrix, aim_sparse_ao_pair_view *out);
-AIM_INTERNAL void aim_sparse_ao_pair_view_destroy(aim_sparse_ao_pair_view *view);
-AIM_INTERNAL int32_t aim_sparse_ao_matrix_csr_export(
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_sparse_ao_pair_view_destroy(aim_sparse_ao_pair_view *view);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sparse_ao_matrix_csr_export(
     const aim_sparse_ao_matrix *matrix, aim_sparse_csr_data *out);
-AIM_INTERNAL void aim_sparse_csr_data_destroy(aim_sparse_csr_data *data);
-AIM_INTERNAL aim_sparse_csr_view aim_sparse_csr_data_view(const aim_sparse_csr_data *data);
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_sparse_csr_data_destroy(aim_sparse_csr_data *data);
+AIM_INTERNAL AIM_MAYBE_UNUSED aim_sparse_csr_view aim_sparse_csr_data_view(const aim_sparse_csr_data *data);
 
 /* Generalized McWeeny step for a Hermitian one-spin density with metric occupations in [0,1] and positive-definite overlap:
  * D' = 3 D S D - 2 D S D S D. No trace rescaling is done. Fill-in is bounded by max_row_work, and every intermediate
  * carries its truncation bound. The caller supplies a Hermitian overlap and density in the same AO pattern family. */
-AIM_INTERNAL int32_t aim_sparse_ao_density_mcweeny_step(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sparse_ao_density_mcweeny_step(
     const aim_sparse_ao_matrix *overlap, const aim_sparse_ao_matrix *density,
     int64_t max_row_work, double hermitian_tol, double block_drop_tol, double max_error,
     aim_sparse_ao_matrix **out, aim_sparse_ao_report *report_out);
