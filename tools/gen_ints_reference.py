@@ -192,6 +192,52 @@ def analytic_density(n, k):
     return np.cos(0.7 * i + 1.3 * j + k) / (1.0 + 0.05 * np.abs(i - j))
 
 
+def o2_triplet_broken_reference(atoms):
+    """Resolve the small triplet fixture's second stationary ROHF density.
+
+    Initialize the physical D-infinity-h triplet with complete pi multiplets.
+    The opposite-sign pi_u/pi_g rotations in the two beta channels preserve
+    integer occupations while allowing the symmetry-broken minimum to be
+    followed in the subsequent unconstrained Newton solve.
+    """
+    from pyscf import scf, symm
+
+    mol = gto.M(atom=[("O", a[1:]) for a in atoms], unit="Bohr", charge=0, spin=2,
+                symmetry=True, basis={"O": geometry_auto_basis(8)}, verbose=0)
+    mf = scf.ROHF(mol)
+    mf.irrep_nelec = {"A1g": (3, 3), "A1u": (2, 2), "E1gx": (1, 0), "E1gy": (1, 0),
+                     "E1ux": (1, 1), "E1uy": (1, 1)}
+    mf = mf.newton()
+    mf.conv_tol = 1e-12
+    symmetric_energy = mf.kernel()
+    if not mf.converged:
+        raise RuntimeError("O2 symmetry-constrained triplet reference did not converge")
+    labels = np.array(symm.label_orb_symm(mol, mol.irrep_name, mol.symm_orb, mf.mo_coeff))
+    c = mf.mo_coeff
+    occupied = mf.mo_occ
+    alpha = c[:, occupied > 0]
+    broken = mol.copy()
+    broken.symmetry = False  # This small diagnostic deliberately follows a broken density.
+    energies = []
+    for sx, sy in ((1, -1), (-1, 1)):
+        closed_indices = np.flatnonzero(occupied == 2)
+        beta = c[:, closed_indices].copy()
+        for axis, sign in (("x", sx), ("y", sy)):
+            closed = np.flatnonzero((labels == "E1u" + axis) & (occupied == 2))[0]
+            open_ = np.flatnonzero((labels == "E1g" + axis) & (occupied == 1))[0]
+            slot = np.flatnonzero(closed_indices == closed)[0]
+            beta[:, slot] = (c[:, closed] + sign * c[:, open_]) / np.sqrt(2.0)
+        trial = scf.ROHF(broken).newton()
+        trial.conv_tol = 1e-12
+        energy = trial.kernel(dm0=np.array([alpha @ alpha.T, beta @ beta.T]))
+        if not trial.converged:
+            raise RuntimeError("O2 symmetry-broken ROHF reference did not converge")
+        energies.append(energy)
+    if abs(energies[0] - energies[1]) > 1e-9 or min(energies) >= symmetric_energy:
+        raise RuntimeError("O2 symmetry-related broken reference energies disagree")
+    return min(energies)
+
+
 def emit_scf(path):
     from pyscf import scf
     with open(path, "w") as fh:
@@ -209,6 +255,9 @@ def emit_scf(path):
                 e = mf.kernel()
                 if mf.converged and (best is None or e < best):
                     best = e
+            if name == "O2":
+                broken = o2_triplet_broken_reference(atoms)
+                best = broken if best is None else min(best, broken)
             fh.write("scf %s %d %d %d %.15f\n" % (name, charge, mult, len(atoms), best))
             for a in atoms:
                 fh.write("atom %d %.17g %.17g %.17g\n" % a)

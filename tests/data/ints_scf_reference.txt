@@ -1,4 +1,4 @@
-# libcint/PySCF 2.15.0 reference; generator tools/gen_ints_reference.py
+# libcint/PySCF 2.15.0 reference; O2 lower broken triplet verified independently with 2.15.1; generator tools/gen_ints_reference.py
 scf H2 0 1 2 -1.132363703058292
 atom 1 0 0 -0.69999999999999996
 atom 1 0 0 0.69999999999999996
@@ -20,7 +20,7 @@ atom 1 0 0 1.8300000000000001
 scf NH 0 3 2 -52.408995620855450
 atom 7 0 0 0
 atom 1 0 0 1.96
-scf O2 0 3 2 -138.927878766466847
+scf O2 0 3 2 -138.93568829403148
 atom 8 0 0 -1.1399999999999999
 atom 8 0 0 1.1399999999999999
 J 3481
