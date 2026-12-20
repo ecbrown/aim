@@ -2835,9 +2835,9 @@ int32_t aim_basin_cubature_profile_meridian(const aim_basin_field *fd, const aim
                           (!fd->channels->sample && !fd->channels->sample_owner) ||
                           t->n_channels != fd->channels->n_channels))) return AIM_ERR_ARG;
     const int owner_channels = fd->channels && fd->channels->sample_owner;
-    if (owner_channels && fd->channels->phi_fold > 1 &&
-        (fd->channels->phi_fold > AIM_FLOW_WEDGE_MAX_OPS || !fd->channels->symmetry_certified ||
-         !aim_basin_channel_frame_ok(fd->channels))) return AIM_ERR_ARG;
+    if (owner_channels && fd->channels->phi_fold > AIM_FLOW_WEDGE_MAX_OPS) return AIM_ERR_ARG;
+    if (owner_channels && fd->channels->symmetry_certified && !aim_basin_channel_frame_ok(fd->channels))
+        return AIM_ERR_ARG;
     if (fd->channels && !owner_channels && !aim_basin_channel_symmetry_ok(fd->channels)) return AIM_ERR_ARG;
     if (fd->channels) {
         if (!(t->N > 0.0) || !isfinite(t->N)) return AIM_ERR_ARG;
@@ -2864,7 +2864,8 @@ int32_t aim_basin_cubature_profile_meridian(const aim_basin_field *fd, const aim
         c.line_channel[ch] = (t->channel_abs[ch] / (4.0 * AIM_PI)) * line_fold;
     }
     c.n_scan = 8;
-    if (c.phi_fold > 1) memcpy(c.frame, fd->channels->ray_frame, sizeof(c.frame));
+    if (owner_channels && fd->channels->symmetry_certified)
+        memcpy(c.frame, fd->channels->ray_frame, sizeof(c.frame));
     else aim_basin_frame(fd, c.frame);
 
     aim_line line;
@@ -3136,9 +3137,8 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
         (fd->channels->n_channels <= 0 || fd->channels->n_channels > AIM_BASIN_MAX_CHANNELS ||
          (!fd->channels->sample && !fd->channels->sample_owner) ||
          t->n_channels != fd->channels->n_channels ||
-         (owner_channels && fd->channels->phi_fold > 1 &&
-          (fd->channels->phi_fold > AIM_FLOW_WEDGE_MAX_OPS || !fd->channels->symmetry_certified ||
-           !aim_basin_channel_frame_ok(fd->channels))) ||
+         (owner_channels && fd->channels->phi_fold > AIM_FLOW_WEDGE_MAX_OPS) ||
+         (owner_channels && fd->channels->symmetry_certified && !aim_basin_channel_frame_ok(fd->channels)) ||
          (!owner_channels && !aim_basin_channel_symmetry_ok(fd->channels))))) return AIM_ERR_ARG;
     if (fd->channels) {
         if (!(t->N > 0.0) || !isfinite(t->N)) return AIM_ERR_ARG;
@@ -3163,7 +3163,8 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
         c.line_channel[ch] = (t->channel_abs[ch] / (4.0 * AIM_PI)) * line_fold;
     }
     c.n_scan = 8;
-    if (c.phi_fold > 1) memcpy(c.frame, fd->channels->ray_frame, sizeof(c.frame));
+    if (owner_channels && fd->channels->symmetry_certified)
+        memcpy(c.frame, fd->channels->ray_frame, sizeof(c.frame));
     else aim_basin_frame(fd, c.frame);
 
     int32_t n0 = c.phi_fold > 1 ? 2 / c.phi_fold : 2;

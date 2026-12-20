@@ -1439,7 +1439,7 @@ static int32_t aim_wfn_regional_sample_owner(
         aim_wfn_regional_work_increment(&workspace->work.n_bie_evaluations) != AIM_OK) return AIM_ERR_RANGE;
     aim_eval_density_point_buf(sampler->wfn, xyz, 2, workspace->scratch, &rho, NULL, NULL, NULL, &G, &K);
     const int32_t rc = aim_eval_maxwell_bie_energy_point(
-        sampler->wfn, xyz, sampler->owner_origin_atom, workspace->scratch, &V);
+        sampler->wfn, xyz, aim_wfn_nearest_point_charge(sampler->wfn, xyz), workspace->scratch, &V);
     if (rc != AIM_OK || !(rho >= 0.0) || !isfinite(rho) || !isfinite(G) || !isfinite(K) || !isfinite(V))
         return rc == AIM_OK ? AIM_ERR_RANGE : rc;
 
@@ -1528,12 +1528,12 @@ static int aim_wfn_regional_op_preserves_partition(
 }
 
 static int32_t aim_wfn_regional_field_point(
-    const aim_wfn_regional_sampler *sampler, int32_t puncture_atom, const double xyz[3],
-    double *scratch, double values[4])
+    const aim_wfn_regional_sampler *sampler, const double xyz[3], double *scratch, double values[4])
 {
     double rho = NAN, G = NAN, K = NAN, V = NAN;
     aim_eval_density_point_buf(sampler->wfn, xyz, 2, scratch, &rho, NULL, NULL, NULL, &G, &K);
-    const int32_t rc = aim_eval_maxwell_bie_energy_point(sampler->wfn, xyz, puncture_atom, scratch, &V);
+    const int32_t rc = aim_eval_maxwell_bie_energy_point(
+        sampler->wfn, xyz, aim_wfn_nearest_point_charge(sampler->wfn, xyz), scratch, &V);
     if (rc != AIM_OK || !(rho >= 0.0) || !isfinite(rho) || !isfinite(G) || !isfinite(K) || !isfinite(V))
         return rc == AIM_OK ? AIM_ERR_RANGE : rc;
     values[0] = rho;
@@ -1554,13 +1554,12 @@ static int aim_wfn_regional_op_sentinel(
         {0.71, 0.24, -0.18}, {-0.43, -0.53, 0.42}, {1.17, -0.85, 1.54}, {3.17, 4.71, -2.33}
     };
     const aim_sym_op *op = &group->ops[op_index];
-    const int32_t puncture_atom = sampler->origins[sampler->origin_slot].atom;
     for (size_t i = 0; i < sizeof(probes) / sizeof(probes[0]); ++i) {
         double x[3], y[3], a[4], b[4];
         for (int32_t q = 0; q < 3; ++q) x[q] = field->origin[q] + probes[i][q];
         aim_sym_apply_point(op, group->com, x, y);
-        if (aim_wfn_regional_field_point(sampler, puncture_atom, x, scratch, a) != AIM_OK ||
-            aim_wfn_regional_field_point(sampler, puncture_atom, y, scratch, b) != AIM_OK) return 0;
+        if (aim_wfn_regional_field_point(sampler, x, scratch, a) != AIM_OK ||
+            aim_wfn_regional_field_point(sampler, y, scratch, b) != AIM_OK) return 0;
         for (int32_t k = 0; k < 4; ++k) {
             if (fabs(a[k] - b[k]) > 2e-8 * fmax(1.0, fmax(fabs(a[k]), fabs(b[k])))) return 0;
         }
@@ -1682,6 +1681,43 @@ static int32_t aim_wfn_regional_prepare_fold(
 
 /* Build a finite cyclic stabilizer for a shared owner-labelled ray origin. Each operation maps attractor owners and
  * output rows explicitly; this is not the scalar-channel invariance contract used by aim_wfn_regional_prepare_fold. */
+static int32_t aim_wfn_regional_prepare_owner_identity(
+    const aim_wfn_regional_sampler *sampler, const int32_t *owner_to_row, int32_t n_rows,
+    int32_t *fold_out, int32_t **permutation_out, double **rotation_out, double frame_out[9])
+{
+    if (!sampler || !owner_to_row || sampler->n_owner_attrs <= 0 || !sampler->rows || n_rows <= 0 ||
+        !fold_out || !permutation_out || !rotation_out || !frame_out) return AIM_ERR_ARG;
+    *fold_out = 0;
+    *permutation_out = NULL;
+    *rotation_out = NULL;
+    memset(frame_out, 0, 9u * sizeof(*frame_out));
+    const int32_t nattr = sampler->n_owner_attrs;
+    if ((size_t)nattr > SIZE_MAX / sizeof(int32_t)) return AIM_ERR_RANGE;
+    int32_t *permutation = (int32_t *)malloc((size_t)nattr * sizeof(*permutation));
+    double *rotation = (double *)malloc(9u * sizeof(*rotation));
+    if (!permutation || !rotation) {
+        free(permutation);
+        free(rotation);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t owner = 0; owner < nattr; ++owner) {
+        const int32_t row = owner_to_row[owner];
+        if (row < 0 || row >= n_rows || !isfinite(sampler->rows[row].nuclear_charge) ||
+            !aim_all_finite(sampler->rows[row].center, 3)) {
+            free(permutation);
+            free(rotation);
+            return AIM_ERR_CONVERGE;
+        }
+        permutation[owner] = owner;
+    }
+    rotation[0] = rotation[4] = rotation[8] = 1.0;
+    frame_out[0] = frame_out[4] = frame_out[8] = 1.0;
+    *fold_out = 1;
+    *permutation_out = permutation;
+    *rotation_out = rotation;
+    return AIM_OK;
+}
+
 static int32_t aim_wfn_regional_prepare_owner_fold(
     const aim_sym_group *group, const aim_basin_field *field, const aim_wfn_regional_sampler *sampler,
     const double *attr_xyz, const int32_t *owner_to_row, int32_t n_rows,
@@ -1694,12 +1730,17 @@ static int32_t aim_wfn_regional_prepare_owner_fold(
     *rotation_out = NULL;
     memset(frame_out, 0, 9u * sizeof(*frame_out));
     const int32_t nattr = sampler->n_owner_attrs;
-    if (!group || group->n_ops < 2 || !group->ops) return AIM_ERR_UNSUPPORTED;
+    if (!group || group->n_ops < 2 || !group->ops)
+        return aim_wfn_regional_prepare_owner_identity(sampler, owner_to_row, n_rows,
+                                                       fold_out, permutation_out, rotation_out, frame_out);
 
     aim_sym_site_wedge wedge = {0};
-    if (aim_sym_build_site_wedge(group, -1, field->origin, &wedge) != AIM_OK) {
+    int32_t wedge_status = aim_sym_build_site_wedge(group, -1, field->origin, &wedge);
+    if (wedge_status != AIM_OK) {
         aim_sym_site_wedge_free(&wedge);
-        return AIM_ERR_CONVERGE;
+        if (wedge_status == AIM_ERR_NOMEM) return wedge_status;
+        return aim_wfn_regional_prepare_owner_identity(sampler, owner_to_row, n_rows,
+                                                       fold_out, permutation_out, rotation_out, frame_out);
     }
     const int32_t n_rot = wedge.n_fold_phi;
     if (n_rot <= 1 || n_rot > AIM_FLOW_WEDGE_MAX_OPS || n_rot > wedge.n_stab_ops ||
@@ -1707,7 +1748,8 @@ static int32_t aim_wfn_regional_prepare_owner_fold(
         (size_t)n_rot * (size_t)nattr > SIZE_MAX / sizeof(int32_t) ||
         (size_t)n_rot > SIZE_MAX / (9u * sizeof(double))) {
         aim_sym_site_wedge_free(&wedge);
-        return AIM_ERR_UNSUPPORTED;
+        return aim_wfn_regional_prepare_owner_identity(sampler, owner_to_row, n_rows,
+                                                       fold_out, permutation_out, rotation_out, frame_out);
     }
     int32_t *candidate_perm = (int32_t *)malloc((size_t)n_rot * (size_t)nattr * sizeof(*candidate_perm));
     double *candidate_rot = (double *)malloc((size_t)n_rot * 9u * sizeof(*candidate_rot));
@@ -1794,8 +1836,8 @@ static int32_t aim_wfn_regional_prepare_owner_fold(
             double x[3], y[3], a[4], b[4];
             for (int32_t q = 0; q < 3; ++q) x[q] = field->origin[q] + probes[p][q];
             aim_sym_apply_point(op, group->com, x, y);
-            if (aim_wfn_regional_field_point(sampler, sampler->owner_origin_atom, x, scratch, a) != AIM_OK ||
-                aim_wfn_regional_field_point(sampler, sampler->owner_origin_atom, y, scratch, b) != AIM_OK) {
+            if (aim_wfn_regional_field_point(sampler, x, scratch, a) != AIM_OK ||
+                aim_wfn_regional_field_point(sampler, y, scratch, b) != AIM_OK) {
                 certified = 0;
                 break;
             }
@@ -1819,7 +1861,8 @@ static int32_t aim_wfn_regional_prepare_owner_fold(
     if (!certified) {
         free(candidate_perm);
         free(candidate_rot);
-        return AIM_ERR_CONVERGE;
+        return aim_wfn_regional_prepare_owner_identity(sampler, owner_to_row, n_rows,
+                                                       fold_out, permutation_out, rotation_out, frame_out);
     }
     *fold_out = n_rot;
     *permutation_out = candidate_perm;
@@ -1855,6 +1898,39 @@ static int32_t aim_wfn_regional_shared_origin_attr(
     const int32_t fold = status == AIM_OK ? wedge.n_fold_phi : 0;
     aim_sym_site_wedge_free(&wedge);
     return fold > 1 && fold <= AIM_FLOW_WEDGE_MAX_OPS ? center_attr : -1;
+}
+
+static int32_t aim_wfn_regional_robust_owner_origin(const aim_basin_field *field)
+{
+    if (!field || field->n_attr <= 0 || !field->attr_cap) return -1;
+    /* Choose the actual maximum with the largest already verified capture ball. Each strict ray independently
+     * verifies that its r=0 endpoint belongs to this owner before integrating any radial nodes. */
+    int32_t best_owner = -1;
+    double best_cap = 0.0;
+    for (int32_t owner = 0; owner < field->n_attr; ++owner) {
+        const double cap = field->attr_cap[owner];
+        if (isfinite(cap) && cap > best_cap) {
+            best_cap = cap;
+            best_owner = owner;
+        }
+    }
+    return best_cap > 0.0 ? best_owner : -1;
+}
+
+static int aim_wfn_regional_non_bijective_nuclear_attractors(
+    int32_t nat, int32_t nattr, const int32_t *primary_nucleus)
+{
+    if (nat <= 0 || nattr <= 0 || !primary_nucleus || nattr != nat) return 1;
+    for (int32_t atom = 0; atom < nat; ++atom) {
+        int32_t count = 0;
+        for (int32_t owner = 0; owner < nattr; ++owner) {
+            if (primary_nucleus[owner] == atom) ++count;
+            else if (primary_nucleus[owner] < -1 || primary_nucleus[owner] >= nat) return 1;
+        }
+        if (count != 1) return 1;
+    }
+    for (int32_t owner = 0; owner < nattr; ++owner) if (primary_nucleus[owner] < 0) return 1;
+    return 0;
 }
 
 static int32_t aim_wfn_regional_prepare_owner_dipole_projectors(
@@ -2053,14 +2129,26 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
         symmetry, &field, &sampler, attr_xyz, row_of_attr, n_rows,
         &fold, &owner_permutation, &owner_rotation, frame);
     if (status != AIM_OK) return status;
-    if (fold <= 1 || !owner_permutation || !owner_rotation) {
+    if (fold < 1 || !owner_permutation || !owner_rotation) {
         free(owner_permutation);
         free(owner_rotation);
         return AIM_ERR_CONVERGE;
     }
     double *owner_dipole_projector = NULL;
-    status = aim_wfn_regional_prepare_owner_dipole_projectors(
-        symmetry, &field, atoms_out, attr_xyz, row_of_attr, nattr, n_rows, &owner_dipole_projector);
+    if (fold > 1) {
+        status = aim_wfn_regional_prepare_owner_dipole_projectors(
+            symmetry, &field, atoms_out, attr_xyz, row_of_attr, nattr, n_rows, &owner_dipole_projector);
+    } else if ((size_t)n_rows > SIZE_MAX / (9u * sizeof(*owner_dipole_projector))) {
+        status = AIM_ERR_RANGE;
+    } else {
+        owner_dipole_projector = (double *)calloc((size_t)n_rows * 9u, sizeof(*owner_dipole_projector));
+        if (!owner_dipole_projector) status = AIM_ERR_NOMEM;
+        else for (int32_t row = 0; row < n_rows; ++row) {
+            owner_dipole_projector[9u * (size_t)row] = 1.0;
+            owner_dipole_projector[9u * (size_t)row + 4u] = 1.0;
+            owner_dipole_projector[9u * (size_t)row + 8u] = 1.0;
+        }
+    }
     if (status != AIM_OK) {
         free(owner_permutation);
         free(owner_rotation);
@@ -2599,7 +2687,9 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
     double sum_population = 0.0, sum_energy = 0.0;
     double sum_population_error = 0.0, sum_energy_error = 0.0;
     aim_ray_accum diagnostics = {0};
-    const int32_t shared_origin_owner = aim_wfn_regional_shared_origin_attr(symmetry, attr_xyz, nattr);
+    int32_t shared_origin_owner = aim_wfn_regional_shared_origin_attr(symmetry, attr_xyz, nattr);
+    if (shared_origin_owner < 0 && aim_wfn_regional_non_bijective_nuclear_attractors(nat, nattr, primary_nucleus))
+        shared_origin_owner = aim_wfn_regional_robust_owner_origin(&partition.field);
     if (shared_origin_owner >= 0) {
         status = aim_wfn_regional_integrate_shared_owners(
             ctx, wfn, symmetry, &partition.field, attr_xyz, row_of_attr, primary_nucleus, nattr, n_rows,

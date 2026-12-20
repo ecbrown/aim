@@ -198,7 +198,7 @@ static double aim_flow_density(const aim_flow_state *state, const double xyz[3])
     return rho;
 }
 
-static int32_t aim_flow_nearest_point_charge(const aim_wfn *wfn, const double xyz[3])
+int32_t aim_wfn_nearest_point_charge(const aim_wfn *wfn, const double xyz[3])
 {
     if (!wfn || !xyz || !wfn->atomic_Z || !wfn->atom_xyz || !aim_all_finite(xyz, 3)) return -1;
     int32_t best = -1;
@@ -224,7 +224,7 @@ static void aim_flow_properties(const aim_flow_state *state, const double xyz[3]
     out[6] = 0.0;
     if (state->scalar_bie_enabled) {
         double value = NAN;
-        const int32_t puncture = aim_flow_nearest_point_charge(state->wfn, xyz);
+        const int32_t puncture = aim_wfn_nearest_point_charge(state->wfn, xyz);
         if (aim_eval_maxwell_bie_energy_point(
                 state->wfn, xyz, puncture, state->maxwell_scratch, &value) == AIM_OK) {
             out[6] = value;

@@ -755,6 +755,9 @@ AIM_INTERNAL int32_t aim_center_roles_from_terms(
     int32_t n_atoms, const double *Z, const double *xyz,
     size_t n_terms, const aim_prim_term *terms, int32_t n_edf, const aim_edf_term *edf, uint8_t *roles_out);
 AIM_INTERNAL int32_t aim_wfn_assign_center_roles(aim_wfn *wfn);
+/* Stable algebraic puncture for the pointwise punctured-Maxwell evaluator: nearest point nucleus or external point
+ * charge, excluding finite Gaussian nuclei and ghost centres. */
+AIM_INTERNAL int32_t aim_wfn_nearest_point_charge(const aim_wfn *wfn, const double xyz[3]);
 static inline int aim_wfn_is_external_charge(const aim_wfn *wfn, int32_t a)
 {
     return wfn && wfn->center_role && a >= 0 && a < wfn->n_atoms && wfn->center_role[a] == AIM_CENTER_EXTERNAL_CHARGE;
