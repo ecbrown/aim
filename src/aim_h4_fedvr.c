@@ -950,3 +950,129 @@ AIM_MAYBE_UNUSED int32_t aim_h4_fedvr_build_td_a1(
     aim_error_detail_clear();
     return AIM_OK;
 }
+
+AIM_MAYBE_UNUSED int32_t aim_h4_fedvr_ground_a1(
+    const aim_h4_fedvr_space *space,
+    double scale_a,
+    double *energy_out,
+    double *coefficients_out,
+    double *residual_out)
+{
+    if (energy_out) *energy_out = NAN;
+    if (residual_out) *residual_out = INFINITY;
+    if (!space || !energy_out || space->n_basis < 1 || !space->S || !space->T_y || !space->V_y ||
+        !(scale_a > 0.0) || !isfinite(scale_a)) return AIM_ERR_ARG;
+    const int32_t n = space->n_basis;
+    if ((size_t)n > SIZE_MAX / (size_t)n / sizeof(double)) return AIM_ERR_RANGE;
+    const size_t nn = (size_t)n * (size_t)n;
+    if (nn > SIZE_MAX / sizeof(double) || (size_t)n > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    double *chol = (double *)malloc(nn * sizeof(double));
+    double *h = (double *)malloc(nn * sizeof(double));
+    double *white = (double *)malloc(nn * sizeof(double));
+    double *vectors = (double *)malloc(nn * sizeof(double));
+    double *evals = (double *)malloc((size_t)n * sizeof(double));
+    double *coeff = (double *)calloc((size_t)n, sizeof(double));
+    double *hc = (double *)calloc((size_t)n, sizeof(double));
+    double *sc = (double *)calloc((size_t)n, sizeof(double));
+    if (!chol || !h || !white || !vectors || !evals || !coeff || !hc || !sc) {
+        free(chol); free(h); free(white); free(vectors); free(evals); free(coeff); free(hc); free(sc);
+        return AIM_ERR_NOMEM;
+    }
+    const double inv_a = 1.0 / scale_a;
+    const double inv_a2 = inv_a * inv_a;
+    for (int32_t i = 0; i < n; ++i) {
+        for (int32_t j = 0; j < n; ++j) {
+            const size_t ij = (size_t)i * (size_t)n + (size_t)j;
+            const size_t ji = (size_t)j * (size_t)n + (size_t)i;
+            const double sij = 0.5 * (space->S[ij] + space->S[ji]);
+            const double hij = 0.5 * ((inv_a2 * space->T_y[ij] + inv_a * space->V_y[ij]) +
+                                      (inv_a2 * space->T_y[ji] + inv_a * space->V_y[ji]));
+            if (!isfinite(sij) || !isfinite(hij)) {
+                free(chol); free(h); free(white); free(vectors); free(evals); free(coeff); free(hc); free(sc);
+                return AIM_ERR_RANGE;
+            }
+            chol[ij] = sij;
+            h[ij] = hij;
+        }
+    }
+    int32_t rc = aim_dpotrf(n, chol, NULL);
+    if (rc != AIM_OK) {
+        free(chol); free(h); free(white); free(vectors); free(evals); free(coeff); free(hc); free(sc);
+        return rc;
+    }
+    /* First apply L^{-1} from the left, with S = L L^T. */
+    for (int32_t i = 0; i < n; ++i) {
+        const double diagonal = chol[(size_t)i * (size_t)n + (size_t)i];
+        if (!(diagonal > DBL_MIN) || !isfinite(diagonal)) { rc = AIM_ERR_PRECISION; break; }
+        for (int32_t j = 0; j < n; ++j) {
+            double value = h[(size_t)i * (size_t)n + (size_t)j];
+            for (int32_t k = 0; k < i; ++k)
+                value -= chol[(size_t)i * (size_t)n + (size_t)k] * h[(size_t)k * (size_t)n + (size_t)j];
+            h[(size_t)i * (size_t)n + (size_t)j] = value / diagonal;
+        }
+        if (rc != AIM_OK) break;
+    }
+    /* Then apply L^{-T} from the right to form a symmetric standard problem. */
+    if (rc == AIM_OK) {
+        for (int32_t i = 0; i < n; ++i) {
+            for (int32_t j = 0; j < n; ++j) {
+                const double diagonal = chol[(size_t)j * (size_t)n + (size_t)j];
+                if (!(diagonal > DBL_MIN) || !isfinite(diagonal)) { rc = AIM_ERR_PRECISION; break; }
+                double value = h[(size_t)i * (size_t)n + (size_t)j];
+                for (int32_t k = 0; k < j; ++k)
+                    value -= chol[(size_t)j * (size_t)n + (size_t)k] * white[(size_t)i * (size_t)n + (size_t)k];
+                white[(size_t)i * (size_t)n + (size_t)j] = value / diagonal;
+            }
+            if (rc != AIM_OK) break;
+        }
+    }
+    if (rc == AIM_OK) {
+        for (int32_t i = 0; i < n; ++i) for (int32_t j = i + 1; j < n; ++j) {
+            const size_t ij = (size_t)i * (size_t)n + (size_t)j;
+            const size_t ji = (size_t)j * (size_t)n + (size_t)i;
+            const double average = 0.5 * (white[ij] + white[ji]);
+            white[ij] = average;
+            white[ji] = average;
+        }
+        rc = aim_dsyev(n, white, evals, vectors);
+    }
+    if (rc == AIM_OK) {
+        /* c = L^{-T} v_0; the eigenvectors of the whitened problem are Euclidean normalized. */
+        for (int32_t i = n; i-- > 0;) {
+            double value = vectors[(size_t)i * (size_t)n];
+            for (int32_t k = i + 1; k < n; ++k)
+                value -= chol[(size_t)k * (size_t)n + (size_t)i] * coeff[k];
+            coeff[i] = value / chol[(size_t)i * (size_t)n + (size_t)i];
+        }
+        double snorm = 0.0;
+        for (int32_t i = 0; i < n; ++i) for (int32_t j = 0; j < n; ++j)
+            snorm += coeff[i] * space->S[(size_t)i * (size_t)n + (size_t)j] * coeff[j];
+        if (!(snorm > 0.0) || !isfinite(snorm)) rc = AIM_ERR_PRECISION;
+        else {
+            const double norm_factor = 1.0 / sqrt(snorm);
+            for (int32_t i = 0; i < n; ++i) coeff[i] *= norm_factor;
+            double hnorm2 = 0.0, snorm2 = 0.0, rnorm2 = 0.0;
+            for (int32_t i = 0; i < n; ++i) {
+                for (int32_t j = 0; j < n; ++j) {
+                    const size_t ij = (size_t)i * (size_t)n + (size_t)j;
+                    hc[i] += (inv_a2 * space->T_y[ij] + inv_a * space->V_y[ij]) * coeff[j];
+                    sc[i] += space->S[ij] * coeff[j];
+                }
+                const double residual = hc[i] - evals[0] * sc[i];
+                hnorm2 += hc[i] * hc[i];
+                snorm2 += sc[i] * sc[i];
+                rnorm2 += residual * residual;
+            }
+            const double denom = sqrt(hnorm2) + fabs(evals[0]) * sqrt(snorm2);
+            const double relative_residual = sqrt(rnorm2) / fmax(1.0, denom);
+            if (!isfinite(relative_residual) || relative_residual > 1e-8) rc = AIM_ERR_PRECISION;
+            else {
+                *energy_out = evals[0];
+                if (coefficients_out) memcpy(coefficients_out, coeff, (size_t)n * sizeof(double));
+                if (residual_out) *residual_out = relative_residual;
+            }
+        }
+    }
+    free(chol); free(h); free(white); free(vectors); free(evals); free(coeff); free(hc); free(sc);
+    return rc;
+}

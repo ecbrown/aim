@@ -2859,6 +2859,15 @@ AIM_INTERNAL int32_t aim_h4_fedvr_build_td_a1(
     const double *centres_y,
     aim_h4_fedvr_space **space_out);
 AIM_INTERNAL void aim_h4_fedvr_space_destroy(aim_h4_fedvr_space *space);
+/* Lowest generalized A1 Ritz pair for H(a)=T_y/a^2+V_y/a. coefficients_out may
+ * be NULL; otherwise it receives an S-normalized vector. residual_out may be
+ * NULL; otherwise it receives ||Hc-ESc|| / max(1, ||Hc||+|E| ||Sc||). */
+AIM_INTERNAL int32_t aim_h4_fedvr_ground_a1(
+    const aim_h4_fedvr_space *space,
+    double scale_a,
+    double *energy_out,
+    double *coefficients_out,
+    double *residual_out);
 
 AIM_INTERNAL int32_t aim_quad_s2_next_level(int32_t current_n, int32_t max_n);
 

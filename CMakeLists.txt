@@ -2466,6 +2466,9 @@ target_link_libraries(test_h4_fedvr_c PRIVATE aim_static)
 aim_apply_c_flags(test_h4_fedvr_c FALSE)
 add_test(NAME c_h4_fedvr_internal COMMAND test_h4_fedvr_c)
 set_tests_properties(c_h4_fedvr_internal PROPERTIES TIMEOUT 300)
+# The nested spatial h/p convergence ladder is larger and requires a second explicit opt-in.
+add_test(NAME c_h4_fedvr_ladder_internal COMMAND test_h4_fedvr_c ladder)
+set_tests_properties(c_h4_fedvr_ladder_internal PROPERTIES TIMEOUT 1800)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_bsd_vms.cmake")
 
@@ -2783,7 +2786,7 @@ set(AIM_LONG_TESTS c_keith_bader_oviedo_corpus c_observables_aromaticity c_examp
 # and did not finish in 12 min in an earlier run) and c_crystal_ias_grid more than 347 s
 # (not finished when it was stopped). The programs say why they are Skipped (aim_test_experimental_skipped).
 set(AIM_EXPERIMENTAL_TESTS c_crystals c_crystal_ias_grid c_hehp_tail_diagnostic c_h4_coulomb_explosion
-    c_h4_fedvr_internal)
+    c_h4_fedvr_internal c_h4_fedvr_ladder_internal)
 list(APPEND _aim_worker_tests c_hehp_tail_diagnostic c_h2p_lchem c_loader_4c_li2 c_basin_entries c_test_threads
      c_h4_coulomb_explosion
      c_4c_adaptive_two_internal c_4c_adaptive_three_internal c_4c_adaptive_held_internal c_4c_adaptive_regional_d3h_internal
