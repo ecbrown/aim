@@ -78,7 +78,7 @@ typedef struct mol {
 static double wall_s(void)
 {
     struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
+    if (timespec_get(&t, TIME_UTC) != TIME_UTC) return 0.0;
     return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec;
 }
 
