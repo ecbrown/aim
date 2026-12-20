@@ -3262,17 +3262,27 @@ static int32_t aim_integrate_density_basins_regional_bie(
         return AIM_ERR_NOMEM;
     }
 
+    aim_sym_group regional_symmetry = {0};
     const aim_sym_group *symmetry = NULL;
-    const aim_sym_state *sym_state = ctx ? aim_sym_state_installed(ctx) : NULL;
-    if (sym_state && sym_state->kind == AIM_SYM_KIND_WFN && sym_state->object == wfn &&
-        sym_state->certificate_kind >= AIM_SYM_CERT_SAMPLING && sym_state->n_used > 1)
-        symmetry = &sym_state->used;
+    if (aim_sym_mode(ctx) != AIM_SYM_MODE_OFF) {
+        const int32_t symmetry_status = aim_sym_get_wfn(ctx, wfn, &regional_symmetry);
+        if (symmetry_status == AIM_OK) {
+            if (regional_symmetry.n_ops > 1) symmetry = &regional_symmetry;
+        } else if (symmetry_status != AIM_ERR_CONVERGE && symmetry_status != AIM_ERR_UNSUPPORTED) {
+            aim_sym_group_free(&regional_symmetry);
+            free(errors);
+            free(energy_errors);
+            if (owns_regional_reports) free(regional_reports);
+            return symmetry_status;
+        }
+    }
 
     int32_t n_basins = 0, required_rows = 0;
     int32_t status = aim_integrate_wfn_regional_adaptive(
         ctx, wfn, symmetry, cps, search, tol_N, tol_E, max_rays, max_basins,
         AIM_WFN_REGIONAL_TOL_PER_REGION, basins_out, regional_reports, errors,
         energy_errors, energy_errors + n_rows, &n_basins, &required_rows);
+    aim_sym_group_free(&regional_symmetry);
     if (status == AIM_ERR_RANGE && required_rows > max_basins) {
         report->status_flags |= AIM_DBAS_NO_ROOM;
         report->n_basins = 0;
