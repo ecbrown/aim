@@ -2558,7 +2558,8 @@ AIM_INTERNAL int32_t aim_integrate_basins_tol_estimates(
     aim_atom_result *atoms_out, aim_basin_error *errors_out,
     double *radial_error_E_estimate_out, double *angular_error_E_estimate_out);
 AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
-    aim_ctx *ctx, const aim_wfn *wfn, const aim_cp *cps, const aim_cp_search_report *search,
+    aim_ctx *ctx, const aim_wfn *wfn, const aim_sym_group *symmetry,
+    const aim_cp *cps, const aim_cp_search_report *search,
     double tol_N, double tol_E, int64_t max_rays, int32_t max_basins,
     aim_atom_result *atoms_out, aim_basin_error *errors_out,
     double *radial_error_E_estimate_out, double *angular_error_E_estimate_out,

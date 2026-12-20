@@ -170,6 +170,9 @@ static void h4_tetrahedral_non_nuclear_attractor(void)
             ++n_nna;
             CHECK(rows[i].N > 0.0 && rows[i].nuclear_charge == 0.0,
                   "the central NNA has its own electron population and no nuclear charge");
+            CHECK(fabs(rows[i].dipole[0]) < 1e-10 && fabs(rows[i].dipole[1]) < 1e-10 &&
+                  fabs(rows[i].dipole[2]) < 1e-10,
+                  "the certified tetrahedral NNA stabilizer projects its basin dipole to zero");
         } else {
             ++n_nuclear;
             CHECK(rows[i].atom_index >= 0 && rows[i].atom_index < 4 && rows[i].N > 0.0,
