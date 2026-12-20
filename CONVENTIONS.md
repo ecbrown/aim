@@ -978,7 +978,7 @@ All automated verifiers (`tests/test_conventions.c`, `wolfram/AIM.wl`, and `tool
   "version": {
     "major": 0,
     "minor": 0,
-    "patch": 3,
+    "patch": 4,
     "tweak": 0
   },
   "wfx_standard_version": "AIM-WFX-3.0",
