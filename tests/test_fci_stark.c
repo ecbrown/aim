@@ -30,19 +30,88 @@
         }                                                                                \
     } while (0)
 
-static int require_joint_pauli_shielding(aim_ctx *ctx)
+/* CTest keeps BLAS serial; these independent jobs use a task-count-capped outer OpenMP pool.
+ * Without OpenMP, the same loops run serially. */
+static int32_t fci_test_outer_workers(int32_t task_count)
+{
+    int32_t workers = AIM_TEST_THREAD_COUNT;
+    return workers < task_count ? workers : task_count;
+}
+
+static void run_eto_dm_jobs(const aim_eto_dm_config *configs, int32_t task_count,
+                            aim_eto_dm_result *results, int32_t *statuses)
+{
+    int32_t workers = fci_test_outer_workers(task_count);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(workers)
+#else
+    (void)workers;
+#endif
+    for (int32_t i = 0; i < task_count; ++i) {
+        memset(&results[i], 0, sizeof(results[i]));
+        aim_ctx *task_ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+        statuses[i] = task_ctx ? aim_run_eto_dirac_maxwell(task_ctx, &configs[i], &results[i]) : AIM_ERR_NOMEM;
+        aim_ctx_destroy(task_ctx);
+    }
+}
+
+static void run_vibrational_isotope_jobs(aim_eto_vib_result results[3], int32_t statuses[3])
+{
+    static const double masses[3][2] = {
+        {AIM_M_PROTON_AU, AIM_M_PROTON_AU},
+        {AIM_M_DEUTERON_AU, AIM_M_DEUTERON_AU},
+        {AIM_M_PROTON_AU, AIM_M_DEUTERON_AU}
+    };
+    int32_t workers = fci_test_outer_workers(3);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(workers)
+#else
+    (void)workers;
+#endif
+    for (int i = 0; i < 3; ++i) {
+        memset(&results[i], 0, sizeof(results[i]));
+        aim_ctx *task_ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+        statuses[i] = task_ctx ? aim_eval_eto_vibrational_isotope(
+                                     task_ctx, masses[i][0], masses[i][1], AIM_C_AU, 1, &results[i])
+                               : AIM_ERR_NOMEM;
+        aim_ctx_destroy(task_ctx);
+    }
+}
+
+static void run_h2p_series_jobs(aim_h2p_series_report results[2], int32_t statuses[2])
+{
+    int32_t workers = fci_test_outer_workers(2);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(workers)
+#else
+    (void)workers;
+#endif
+    for (int is_hd = 0; is_hd <= 1; ++is_hd) {
+        memset(&results[is_hd], 0, sizeof(results[is_hd]));
+        aim_ctx *task_ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+        statuses[is_hd] = task_ctx ? aim_eval_h2p_hd_series(
+                                         task_ctx, is_hd, 2.0, "cc-pvdz", "prot-sp-iso", &results[is_hd])
+                                   : AIM_ERR_NOMEM;
+        aim_ctx_destroy(task_ctx);
+    }
+}
+
+static int require_joint_pauli_shielding(void)
 {
     int failed = 0;
+    aim_h2p_series_report reports[2];
+    int32_t statuses[2];
+    run_h2p_series_jobs(reports, statuses);
     for (int hd = 0; hd <= 1; ++hd) {
-        aim_h2p_series_report rep;
         const char *ion = hd ? "HD+" : "H2+";
-        int32_t rc = aim_eval_h2p_hd_series(ctx, hd, 2.0, "cc-pvdz", "prot-sp-iso", &rep);
+        int32_t rc = statuses[hd];
         if (rc != AIM_OK) {
             fprintf(stderr, "%s joint Pauli shielding: series failed (%d)\n", ion, (int)rc);
             failed = 1;
             continue;
         }
-        const double a = rep.sigma_pauli_ppm[0], b = rep.sigma_pauli_ppm[1];
+        const aim_h2p_series_report *rep = &reports[hd];
+        const double a = rep->sigma_pauli_ppm[0], b = rep->sigma_pauli_ppm[1];
         const double ref_a = hd ? 11.31454756 : 11.302970325;
         const double ref_b = hd ? 11.33019821 : 11.302970325;
         const double ref_energy = hd ? -0.597897968608955 : -0.597139063079175;
@@ -51,11 +120,11 @@ static int require_joint_pauli_shielding(aim_ctx *ctx)
          * The finite-c relativistic DVR rungs intentionally leave their
          * NMR operators unavailable until that response is implemented. */
         if (!isfinite(a) || !isfinite(b) ||
-            rep.sigma_pauli_modes_radial <= 0 || rep.sigma_pauli_nxi <= 0 || rep.sigma_pauli_neta <= 0 ||
-            fabs(rep.sigma_pauli_ground_energy_ha - ref_energy) > 1e-9 ||
+            rep->sigma_pauli_modes_radial <= 0 || rep->sigma_pauli_nxi <= 0 || rep->sigma_pauli_neta <= 0 ||
+            fabs(rep->sigma_pauli_ground_energy_ha - ref_energy) > 1e-9 ||
             fabs(a - ref_a) > 1e-5 || fabs(b - ref_b) > 1e-5 ||
-            !isnan(rep.rungs[AIM_H2P_RUNG_AIM_QUANTUM_REL].nmr_sigma_A_ppm) ||
-            !isnan(rep.rungs[AIM_H2P_RUNG_AIM_QUANTUM_REL].nmr_sigma_B_ppm) ||
+            !isnan(rep->rungs[AIM_H2P_RUNG_AIM_QUANTUM_REL].nmr_sigma_A_ppm) ||
+            !isnan(rep->rungs[AIM_H2P_RUNG_AIM_QUANTUM_REL].nmr_sigma_B_ppm) ||
             (hd ? b - a < 1e-4 : fabs(b - a) > 1e-6)) {
             fprintf(stderr, "%s joint Pauli shielding reference/isotope qualification failed\n", ion);
             failed = 1;
@@ -66,14 +135,12 @@ static int require_joint_pauli_shielding(aim_ctx *ctx)
 
 int main(int argc, char **argv)
 {
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
-    CHECK(ctx != NULL, "aim_ctx_create");
-    if (argc == 2 && strcmp(argv[1], "--require-joint-shielding") == 0) {
-        int status = require_joint_pauli_shielding(ctx);
-        aim_ctx_destroy(ctx);
-        return status;
-    }
+    if (argc == 2 && strcmp(argv[1], "--require-joint-shielding") == 0)
+        return require_joint_pauli_shielding();
+
     CHECK(argc == 1, "unexpected argument");
+
+    aim_ctx *ctx = NULL;
 
     /* 1. Hydrogen atom ETO benchmark: Pauli limit vs 4c Dirac-Maxwell */
     {
@@ -88,8 +155,29 @@ int main(int argc, char **argv)
         cfg.n_xi = 10;
         cfg.n_eta = 7;
 
-        aim_eto_dm_result r_nr0, r_nrF, r_nrMinusF;
-        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &r_nr0) == AIM_OK, "H atom NR ETO");
+        aim_eto_dm_config jobs[6];
+        aim_eto_dm_result results[6];
+        int32_t statuses[6];
+        jobs[0] = cfg;
+        cfg.e_field_au[2] = 0.005;
+        jobs[1] = cfg;
+        cfg.e_field_au[2] = -0.005;
+        jobs[2] = cfg;
+        cfg.gauge_origin_bohr[2] = 10.0;
+        jobs[3] = cfg;
+        cfg.gauge_origin_bohr[2] = 0.0;
+        cfg.e_field_au[2] = 0.0;
+        cfg.c_au = AIM_C_AU;
+        cfg.finite_nucleus = 0;
+        jobs[4] = cfg;
+        cfg.finite_nucleus = 1;
+        jobs[5] = cfg;
+
+        /* The six independent H(1s) configurations own the configured AIM worker budget. */
+        run_eto_dm_jobs(jobs, 6, results, statuses);
+        aim_eto_dm_result r_nr0 = results[0], r_nrF = results[1], r_nrMinusF = results[2];
+        aim_eto_dm_result moved = results[3], point = results[4], r_4c = results[5];
+        CHECK(statuses[0] == AIM_OK, "H atom NR ETO");
         CHECK(fabs(r_nr0.E_total_ha - (-0.5)) < 1e-6, "H(1s) NR energy == -0.5 Ha");
         CHECK(fabs(r_nr0.T_beta_ha - 0.5) < 1e-5, "H(1s) NR virial T == +0.5 Ha");
         CHECK(fabs(r_nr0.cusp_slope_ratio_A - 1.0) < 0.05, "H(1s) ETO Kato cusp ratio ~ 1.0");
@@ -97,16 +185,11 @@ int main(int argc, char **argv)
                r_nr0.E_total_ha, r_nr0.T_beta_ha, r_nr0.sigma_iso_A_ppm, r_nr0.cusp_slope_ratio_A);
         CHECK(fabs(r_nr0.sigma_iso_A_ppm - 17.75045) < 0.25, "H(1s) Lamb NMR shielding ~ 17.75 ppm");
 
-        cfg.e_field_au[2] = 0.005;
-        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &r_nrF) == AIM_OK, "H atom NR Stark F=0.005");
-        cfg.e_field_au[2] = -0.005;
-        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &r_nrMinusF) == AIM_OK, "H atom NR Stark F=-0.005");
-        aim_eto_dm_result moved;
-        cfg.gauge_origin_bohr[2] = 10.0;
-        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &moved) == AIM_OK &&
+        CHECK(statuses[1] == AIM_OK, "H atom NR Stark F=0.005");
+        CHECK(statuses[2] == AIM_OK, "H atom NR Stark F=-0.005");
+        CHECK(statuses[3] == AIM_OK &&
               fabs(moved.E_total_ha - r_nrMinusF.E_total_ha) < 1e-10,
               "neutral hydrogen field energy is invariant under an origin displacement");
-        cfg.gauge_origin_bohr[2] = 0.0;
         /* The even coefficient is independent of the ion/dipole origin. */
         double S_E = (0.5 * (r_nrF.E_total_ha + r_nrMinusF.E_total_ha) - r_nr0.E_total_ha) / (0.005 * 0.005);
         double S_B = -(0.5 * (r_nrF.T_beta_ha + r_nrMinusF.T_beta_ha) - r_nr0.T_beta_ha) / (0.005 * 0.005);
@@ -114,13 +197,9 @@ int main(int argc, char **argv)
         CHECK(fabs(S_E - (-2.25)) < 0.03, "H(1s) Stark S_E == -2.25");
         CHECK(fabs(S_B - 6.75) < 0.15 && S_B > 0.0, "H(1s) Bader -T S_B == +6.75 wrong sign");
 
-        cfg.e_field_au[2] = 0.0;
-        cfg.c_au = AIM_C_AU;
-        cfg.finite_nucleus = 0;
-        aim_eto_dm_result point;
-        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &point) == AIM_OK, "H atom point-nucleus Dirac");
+        CHECK(statuses[4] == AIM_OK, "H atom point-nucleus Dirac");
         /* Rationalized c^2 (sqrt(1 - 1/c^2) - 1), with rest energy removed. */
-        const double e_point = -1.0 / (1.0 + sqrt(1.0 - 1.0 / (cfg.c_au * cfg.c_au)));
+        const double e_point = -1.0 / (1.0 + sqrt(1.0 - 1.0 / (jobs[4].c_au * jobs[4].c_au)));
         CHECK(fabs(point.E_total_ha - e_point) < 1e-6, "point Dirac H(1s) analytical energy");
         /* Compare finite-c and Pauli energies with the same point nucleus,
          * basis, geometry, and masses. The two independently checked energy
@@ -131,9 +210,7 @@ int main(int argc, char **argv)
         CHECK(fabs(point_rel_shift - point_rel_shift_exact) < 2e-6,
               "matched point-nucleus ETO finite-c to Pauli energy shift");
 
-        cfg.finite_nucleus = 1;
-        aim_eto_dm_result r_4c;
-        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &r_4c) == AIM_OK, "H atom 4c Dirac-Maxwell");
+        CHECK(statuses[5] == AIM_OK, "H atom 4c Dirac-Maxwell");
         double finite_size_shift = r_4c.E_total_ha - point.E_total_ha;
         printf("H(1s) 4c finite-nucleus E=%.9f | point finite-c shift=%.4e Ha | finite-size shift=%.4e Ha | sigma=%.5f ppm\n",
                r_4c.E_total_ha, point_rel_shift, finite_size_shift, r_4c.sigma_iso_A_ppm);
@@ -152,13 +229,41 @@ int main(int argc, char **argv)
         cfg.n_xi = 9;
         cfg.n_eta = 6;
 
-        aim_eto_dm_result r0, rfz, rfx;
-        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &r0) == AIM_OK, "H2+ 4c ETO F=0");
+        aim_eto_dm_config jobs[9];
+        aim_eto_dm_result results[9];
+        int32_t statuses[9];
+        jobs[0] = cfg;
         cfg.e_field_au[2] = 0.002;
-        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &rfz) == AIM_OK, "H2+ 4c ETO Fz");
+        jobs[1] = cfg;
         cfg.e_field_au[2] = 0.0;
         cfg.e_field_au[0] = 0.002;
-        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &rfx) == AIM_OK, "H2+ 4c ETO Fx");
+        jobs[2] = cfg;
+        cfg.c_au = 1e9;
+        cfg.finite_nucleus = 0;
+        cfg.e_field_au[0] = 0.0;
+        cfg.R_bohr = 0.7985;
+        cfg.m_max = 0;
+        jobs[3] = cfg;
+        cfg.m_max = 1;
+        jobs[4] = cfg;
+        cfg.R_bohr = 2.0;
+        cfg.m_max = 0;
+        jobs[5] = cfg;
+        cfg.e_field_au[2] = 0.002;
+        jobs[6] = cfg;
+        cfg.e_field_au[2] = -0.002;
+        jobs[7] = cfg;
+        cfg.gauge_origin_bohr[2] = 10.0;
+        jobs[8] = cfg;
+
+        /* The nine independent H2+ configurations share one task-count-capped outer pool. */
+        run_eto_dm_jobs(jobs, 9, results, statuses);
+        aim_eto_dm_result r0 = results[0], rfz = results[1], rfx = results[2];
+        aim_eto_dm_result short0 = results[3], short1 = results[4];
+        aim_eto_dm_result axis0 = results[5], axisP = results[6], axisM = results[7], shifted_ion = results[8];
+        CHECK(statuses[0] == AIM_OK, "H2+ 4c ETO F=0");
+        CHECK(statuses[1] == AIM_OK, "H2+ 4c ETO Fz");
+        CHECK(statuses[2] == AIM_OK, "H2+ 4c ETO Fx");
 
         double SE_par = (rfz.E_total_ha - r0.E_total_ha) / (0.002 * 0.002);
         double SB_par = -(rfz.T_beta_ha - r0.T_beta_ha) / (0.002 * 0.002);
@@ -178,46 +283,38 @@ int main(int argc, char **argv)
         /* On the axially symmetric ground state the |m|=1 sectors decouple.
          * At short R, splitting T equally between the two unit charges
          * gives H_e >= -2 Ha by the one-center Coulomb ground-state bound. */
-        cfg.c_au = 1e9;
-        cfg.finite_nucleus = 0;
-        cfg.e_field_au[0] = 0.0;
-        cfg.R_bohr = 0.7985;
-        cfg.m_max = 0;
-        aim_eto_dm_result short0, short1;
-        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &short0) == AIM_OK, "short-R axial ground state");
-        cfg.m_max = 1;
-        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &short1) == AIM_OK, "short-R full angular basis");
+        CHECK(statuses[3] == AIM_OK, "short-R axial ground state");
+        CHECK(statuses[4] == AIM_OK, "short-R full angular basis");
         /* Independent Laguerre/Legendre Rayleigh-Ritz reference, converged
          * from (20,10) through (28,12) polynomials at two radial scales. */
-        CHECK(short0.E_total_ha >= 1.0 / cfg.R_bohr - 2.0 &&
+        CHECK(short0.E_total_ha >= 1.0 / jobs[3].R_bohr - 2.0 &&
               fabs(short0.E_total_ha + 0.302955819510) < 1e-6 &&
               fabs(short0.E_total_ha - short1.E_total_ha) < 1e-7,
               "short-R clamped energy, Coulomb lower bound and magnetic-sector parity");
 
-        cfg.R_bohr = 2.0;
-        cfg.m_max = 0;
-        aim_eto_dm_result axis0, axisP, axisM;
-        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &axis0) == AIM_OK, "R=2 axial zero field");
-        cfg.e_field_au[2] = 0.002;
-        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &axisP) == AIM_OK, "R=2 positive axial field");
-        cfg.e_field_au[2] = -0.002;
-        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &axisM) == AIM_OK, "R=2 negative axial field");
+        CHECK(statuses[5] == AIM_OK, "R=2 axial zero field");
+        CHECK(statuses[6] == AIM_OK, "R=2 positive axial field");
+        CHECK(statuses[7] == AIM_OK, "R=2 negative axial field");
         double axial_c2 = ((axisP.E_total_ha - axis0.E_total_ha) +
                            (axisM.E_total_ha - axis0.E_total_ha)) / (2.0 * 0.002 * 0.002);
         CHECK(fabs(axial_c2 + 0.5 * 5.07765) < 0.025 &&
               fabs(axisP.E_total_ha - axisM.E_total_ha) < 1e-9 &&
               axisP.N_A > 0.5 && fabs(axisP.N_A - axisM.N_B) < 1e-6,
               "axial Stark curvature and raw basin populations under field reversal");
-        cfg.gauge_origin_bohr[2] = 10.0;
-        aim_eto_dm_result shifted_ion;
-        CHECK(aim_run_eto_dirac_maxwell(ctx, &cfg, &shifted_ion) == AIM_OK &&
+        CHECK(statuses[8] == AIM_OK &&
               fabs((shifted_ion.E_total_ha - axisM.E_total_ha) + 0.02) < 1e-10,
               "cation field energy changes by Q times F dot displacement of the origin");
 
-        aim_eto_vib_result v_h2p, v_d2p, v_hdp;
-        CHECK(aim_eval_eto_vibrational_isotope(ctx, AIM_M_PROTON_AU, AIM_M_PROTON_AU, AIM_C_AU, 1, &v_h2p) == AIM_OK, "vib H2+");
-        CHECK(aim_eval_eto_vibrational_isotope(ctx, AIM_M_DEUTERON_AU, AIM_M_DEUTERON_AU, AIM_C_AU, 1, &v_d2p) == AIM_OK, "vib D2+");
-        CHECK(aim_eval_eto_vibrational_isotope(ctx, AIM_M_PROTON_AU, AIM_M_DEUTERON_AU, AIM_C_AU, 1, &v_hdp) == AIM_OK, "vib HD+");
+        aim_eto_vib_result vibrational[3];
+        int32_t vib_status[3];
+        /* The jobs own the configured AIM worker budget; each child context stays serial. */
+        run_vibrational_isotope_jobs(vibrational, vib_status);
+        CHECK(vib_status[0] == AIM_OK, "vib H2+");
+        CHECK(vib_status[1] == AIM_OK, "vib D2+");
+        CHECK(vib_status[2] == AIM_OK, "vib HD+");
+        aim_eto_vib_result v_h2p = vibrational[0];
+        aim_eto_vib_result v_d2p = vibrational[1];
+        aim_eto_vib_result v_hdp = vibrational[2];
         printf("Isotope ETO+vib: H2+(v=0 E=%.7f a_par=%.4f sig=%.4f) | D2+(E=%.7f a_par=%.4f sig=%.4f) | HD+(E=%.7f a_par=%.4f sigH=%.4f sigD=%.4f)\n",
                v_h2p.E_v0_ha, v_h2p.alpha_par_v0, v_h2p.sigma_A_v0_ppm,
                v_d2p.E_v0_ha, v_d2p.alpha_par_v0, v_d2p.sigma_A_v0_ppm,
@@ -225,6 +322,9 @@ int main(int argc, char **argv)
         CHECK(v_d2p.E_v0_ha < v_hdp.E_v0_ha && v_hdp.E_v0_ha < v_h2p.E_v0_ha, "Isotope ZPE ordering E(D2+) < E(HD+) < E(H2+)");
         CHECK(v_d2p.alpha_par_v0 < v_h2p.alpha_par_v0, "Isotope polarizability shift alpha(D2+) < alpha(H2+)");
     }
+
+    ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    CHECK(ctx != NULL, "aim_ctx_create");
 
     /* 3. Two-electron ETO FCI on H2 (R=1.4 bohr) */
     {
@@ -436,10 +536,15 @@ int main(int argc, char **argv)
               "HD+ correlated diamagnetic terms reported separately from unavailable total shielding");
         aim_fci_result_free(&r_nr); aim_fci_result_free(&r_inf); aim_fci_result_free(&r_4c);
 
+        aim_h2p_series_report series[2];
+        int32_t series_status[2];
+        /* The two isotope series own the AIM worker budget; their child contexts stay serial. */
+        aim_ctx_destroy(ctx);
+        ctx = NULL;
+        run_h2p_series_jobs(series, series_status);
         for (int is_hd = 0; is_hd <= 1; ++is_hd) {
-            aim_h2p_series_report rep;
-            CHECK(aim_eval_h2p_hd_series(ctx, is_hd, 2.0, "cc-pvdz", "prot-sp-iso", &rep) == AIM_OK,
-                  "aim_eval_h2p_hd_series");
+            CHECK(series_status[is_hd] == AIM_OK, "aim_eval_h2p_hd_series");
+            aim_h2p_series_report rep = series[is_hd];
             const aim_h2p_series_rung *r0 = &rep.rungs[0];
             const aim_h2p_series_rung *r1 = &rep.rungs[1];
             const aim_h2p_series_rung *r2 = &rep.rungs[2];
@@ -525,6 +630,8 @@ int main(int argc, char **argv)
                       "HD+ g/u symmetry breaking on classical comparator line and T_D < T_H");
             }
         }
+        ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+        CHECK(ctx != NULL, "aim_ctx_create after H2+/HD+ series jobs");
         c_inf.enable_relativistic = AIM_FCI_REL_DIRAC_COULOMB_GAUNT;
         aim_fci_result gaunt = {0};
         CHECK(aim_run_fci(ctx, 2, Z_ion, m_hdp, xyz_ion, &c_inf, &gaunt) == AIM_OK,

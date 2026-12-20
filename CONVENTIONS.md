@@ -1306,9 +1306,15 @@ All intentional exceptions to repository defaults are recorded explicitly here a
     (`--symmetry off` or `--c1`) is reserved for small correctness-parity fixtures or targeted diagnosis of a
     suspected symmetry defect. Expensive fixtures with an expected nontrivial group check the certified group or
     work reduction early where the API exposes it, and an unexpected reduction to C1 calls for diagnosis before
-    proceeding. A genuinely asymmetric state may certify C1. The direct FCI test has no symmetry-mode switch;
-    `c_fci_stark` and its hosted copy stay slow while the previously reported timing difference is investigated under
-    matched conditions.
+    proceeding. A genuinely asymmetric state may certify C1. The direct FCI test has no symmetry-mode switch.
+    In 0.0.3, `c_fci_stark` and its hosted copy evaluate the independent hydrogen and H2+ clamped configurations,
+    three vibrational isotopes, and two joint molecular series in bounded test-level OpenMP batches. Each task owns
+    a serial AIM context and BLAS stays serial. The pool size is the smaller of the runtime AIM worker budget and
+    the number of independent tasks; without OpenMP the same jobs run sequentially. The original numerical
+    configurations, assertions, and ordered reporting are retained. The joint-shielding test uses the same series
+    batch. Measured on Linux in RelWithDebInfo with eight AIM workers and serial BLAS, the original candidate
+    took 668 s and the batched modular and hosted tests took 283 s and 280 s, with identical printed results.
+    Both remain slow tests.
 
     Runtime `AIM_TEST_THREAD_COUNT` and `AIM_TEST_BLAS_THREAD_COUNT` control the separate AIM/OpenMP and BLAS
     worker budgets. The default budget is the smaller of eight and the detected logical CPU count for each pool;
