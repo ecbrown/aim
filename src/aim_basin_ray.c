@@ -2209,8 +2209,8 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
                 "shared-owner %s cost profile (not a basin integral): origin=%d fold=%d rows=%d status=%d "
                 "direction=(%.5g,%.5g,%.5g) phi=%.5g rowN=[%s] %sN=%.9g row_sum_delta=%.3g radial_errN=%.3g "
                 "theta_errN=%.3g rays=%lld points=%lld "
-                "unresolved=%lld/%lld unlisted=%lld stationary=%lld work=[probe(stage:sig_calls/fails,int_calls/fails)=%s "
-                "radial_owner=%lld/%lld samples=%lld rho_eval=%lld bie_eval=%lld probes=%lld log_rho=%lld density=%lld]",
+                "unresolved=%lld/%lld unlisted=%lld stationary=%lld work=[probe=%s "
+                "owner=%lld/%lld sample=%lld rho=%lld bie=%lld eval=%lld log_rho=%lld density=%lld]",
                 cost_profile_mode == 1 ? "one-ray" : "one-meridian",
                 (int)origin_owner, (int)fold, (int)batch_rows, (int)profile_status,
                 direction[0], direction[1], direction[2], phi, row_summary,
