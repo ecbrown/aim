@@ -254,12 +254,13 @@ static int test_held_nucleus_capacity(aim_ctx *ctx)
     memset(&drep, 0, sizeof(drep));
     const int32_t full_status = aim_integrate_density_basins_bie(ctx, w, NULL, 1e-2, 1e-2, 512, 1, 3,
                                                                   basins, reports, &drep);
-    if (full_status != AIM_OK || drep.n_unconverged_basins != 0) {
+    {
         fprintf(stderr,
                 "held full status=%d detail=%s flags=%d rows=%d unconverged=%d sum_N=%.12g closure=%.3g "
                 "N=[%.12g,%.12g,%.12g] charges=[%.8g,%.8g,%.8g] "
                 "reports=[%d:%lld:%.3g:%.3g:%d,%d:%lld:%.3g:%.3g:%d,%d:%lld:%.3g:%.3g:%d]\n",
-                (int)full_status, aim_last_error_detail(), (int)drep.status_flags, (int)drep.n_basins,
+                (int)full_status, full_status == AIM_OK ? "" : aim_last_error_detail(),
+                (int)drep.status_flags, (int)drep.n_basins,
                 (int)drep.n_unconverged_basins, drep.sum_N, drep.closure_residual,
                 basins[0].N, basins[1].N, basins[2].N, basins[0].nuclear_charge, basins[1].nuclear_charge,
                 basins[2].nuclear_charge, reports[0].converged, (long long)reports[0].n_rays,
@@ -285,6 +286,14 @@ static int test_held_nucleus_capacity(aim_ctx *ctx)
                 reports[2].converged && reports[2].n_rays > 0,
                 "three rows preserve the held charge, owner mapping, raw N=4 closure, and work counts"))
         goto done;
+    aim_energy_breakdown molecular = {0};
+    const int32_t energy_status = aim_recompute_total_energy(ctx, w, NULL, &molecular);
+    const double sum_E = basins[0].E_BIE + basins[1].E_BIE + basins[2].E_BIE;
+    fprintf(stderr, "held direct raw E_BIE=%.12g molecular=%.12g residual=%+.6g\n",
+            sum_E, molecular.e_total, sum_E - molecular.e_total);
+    if (!expect(energy_status == AIM_OK && basins[1].E_BIE == 0.0 &&
+                fabs(sum_E - molecular.e_total) <= 2e-2,
+                "held direct API preserves molecular energy within the sum of the two regional budgets")) goto done;
     ok = 1;
 done:
     (void)aim_ctx_set_param_i64(ctx, "basin.max_rays", 400000);

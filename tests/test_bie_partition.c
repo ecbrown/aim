@@ -357,6 +357,9 @@ static void helium_and_hydride(aim_ctx *ctx)
 
 static void molecule_of_three_atoms_and_containers(aim_ctx *ctx)
 {
+    const double population_tol = 1e-3;
+    const double energy_tol = 1e-2;
+    double reference_energy = NAN;
     char wfx[1024], h5[1024], wfx2[1024], h5b[1024], js[1024], h5c[1024], h5_ray_reject[1024], h5_auto[1024];
     scratch(wfx, sizeof(wfx), "pair.wfx");
     scratch(h5, sizeof(h5), "pair.aimh5");
@@ -376,8 +379,8 @@ static void molecule_of_three_atoms_and_containers(aim_ctx *ctx)
     CHECK(partition_is(h5, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM, 0),
           "the three-nucleus comparison records the topological component sum");
 
-    CHECK(aim_ctx_set_param_f64(ctx, "basin.population_tolerance", 1e-3) == AIM_OK &&
-          aim_ctx_set_param_f64(ctx, "basin.energy_tol", 1e-2) == AIM_OK &&
+    CHECK(aim_ctx_set_param_f64(ctx, "basin.population_tolerance", population_tol) == AIM_OK &&
+          aim_ctx_set_param_f64(ctx, "basin.energy_tol", energy_tol) == AIM_OK &&
           aim_ctx_set_param_i64(ctx, "basin.max_rays", 512) == AIM_OK &&
           aim_wfx_to_h5(wfx, h5_ray_reject) == AIM_OK &&
           aim_ctx_set_param_str(ctx, "basin.bie_partition", "punctured_maxwell_ray", NULL, 0) == AIM_OK,
@@ -393,7 +396,7 @@ static void molecule_of_three_atoms_and_containers(aim_ctx *ctx)
           bie_status_is(h5_ray_reject, "available", "", 1, 0),
           "the general ray route integrates the active basins and preserves the held nuclear row");
     {
-        aim_atom_result regional[3];
+        aim_atom_result regional[3] = {0};
         int32_t regional_n = 0, has_bie = 0;
         CHECK(aim_h5_read_basins(h5_ray_reject, &regional_n, &has_bie, 3, regional, NULL) == AIM_OK &&
               regional_n == 3 && has_bie == 1 && regional[1].atom_index == 1 && regional[1].host_basin == 1 &&
@@ -404,9 +407,17 @@ static void molecule_of_three_atoms_and_containers(aim_ctx *ctx)
         aim_wfn *regional_wfn = aim_wfn_load_file(h5_ray_reject, &fmt, NULL, NULL, &st);
         aim_energy_breakdown molecular;
         memset(&molecular, 0, sizeof(molecular));
-        CHECK(regional_wfn && aim_recompute_total_energy(ctx, regional_wfn, NULL, &molecular) == AIM_OK &&
-              fabs(regional[0].N + regional[1].N + regional[2].N - aim_wfn_nelec(regional_wfn)) < 1e-2 &&
-              fabs(regional[0].E_BIE + regional[1].E_BIE + regional[2].E_BIE - molecular.e_total) < 2e-2,
+        const int32_t energy_status = regional_wfn ? aim_recompute_total_energy(ctx, regional_wfn, NULL, &molecular)
+                                                    : AIM_ERR_ARG;
+        const double sum_N = regional[0].N + regional[1].N + regional[2].N;
+        const double sum_E = regional[0].E_BIE + regional[1].E_BIE + regional[2].E_BIE;
+        if (energy_status == AIM_OK) reference_energy = molecular.e_total;
+        if (regional_n == 3 && has_bie)
+            fprintf(stderr, "held explicit raw N=[%.12g,%.12g,%.12g] sum=%.12g E_BIE=%.12g reference=%.12g\n",
+                    regional[0].N, regional[1].N, regional[2].N, sum_N, sum_E, reference_energy);
+        CHECK(regional_wfn && energy_status == AIM_OK &&
+              fabs(sum_N - aim_wfn_nelec(regional_wfn)) <= population_tol &&
+              fabs(sum_E - reference_energy) <= energy_tol,
               "the held-nucleus rows preserve raw electron count and canonical molecular energy closure");
         if (regional_wfn) aim_wfn_destroy(regional_wfn);
     }
@@ -425,6 +436,17 @@ static void molecule_of_three_atoms_and_containers(aim_ctx *ctx)
               strcmp(auto_partition, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY) == 0 &&
               bie_status_is(h5_auto, "available", "", 1, 0),
               "automatic BIE records the canonical field partition for a held-nucleus molecule");
+        aim_atom_result regional[3] = {0};
+        CHECK(aim_h5_read_basins(h5_auto, &auto_nat, &auto_has_bie, 3, regional, NULL) == AIM_OK &&
+              auto_nat == 3 && auto_has_bie == 1 && regional[1].host_basin == 1 &&
+              regional[1].N == 0.0 && regional[1].E_BIE == 0.0,
+              "automatic BIE preserves the empty held nuclear row");
+        const double sum_N = regional[0].N + regional[1].N + regional[2].N;
+        const double sum_E = regional[0].E_BIE + regional[1].E_BIE + regional[2].E_BIE;
+        fprintf(stderr, "held auto raw N=[%.12g,%.12g,%.12g] sum=%.12g E_BIE=%.12g reference=%.12g\n",
+                regional[0].N, regional[1].N, regional[2].N, sum_N, sum_E, reference_energy);
+        CHECK(fabs(sum_N - 4.0) <= population_tol && fabs(sum_E - reference_energy) <= energy_tol,
+              "automatic BIE preserves raw population and independent molecular energy closure");
     }
 
     CHECK(aim_h5_to_wfx(h5, wfx2) == AIM_OK && aim_wfx_to_h5(wfx2, h5b) == AIM_OK &&
