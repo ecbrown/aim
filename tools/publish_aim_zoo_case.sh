@@ -8,8 +8,8 @@ if [ "$#" -ne 2 ]; then
     printf 'Usage: %s REVIEWED_CASE_DIRECTORY DOWNLOAD_ROOT\n' "$0" >&2
     exit 2
 fi
-source_root=$(CDPATH= cd -- "$1" && pwd)
-download_root=$(CDPATH= cd -- "$2" && pwd)
+source_root=$(CDPATH='' cd -- "$1" && pwd)
+download_root=$(CDPATH='' cd -- "$2" && pwd)
 metadata="$source_root/publication.json"
 manifest="$source_root/SHA256SUMS"
 
