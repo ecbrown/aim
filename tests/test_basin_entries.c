@@ -250,8 +250,24 @@ static int test_held_nucleus_capacity(aim_ctx *ctx)
                 basins[0].N == -17.0 && reports[0].n_rays == -19,
                 "two rows are insufficient for the held three-centre result and leave outputs untouched")) goto done;
     memset(&drep, 0, sizeof(drep));
-    if (!expect(aim_integrate_density_basins_bie(ctx, w, NULL, 1e-2, 1e-2, 512, 1, 3,
-                                                 basins, reports, &drep) == AIM_OK &&
+    const int32_t full_status = aim_integrate_density_basins_bie(ctx, w, NULL, 1e-2, 1e-2, 512, 1, 3,
+                                                                  basins, reports, &drep);
+    if (full_status != AIM_OK || drep.n_unconverged_basins != 0) {
+        fprintf(stderr,
+                "held full status=%d detail=%s flags=%d rows=%d unconverged=%d sum_N=%.12g closure=%.3g "
+                "N=[%.12g,%.12g,%.12g] charges=[%.8g,%.8g,%.8g] "
+                "reports=[%d:%lld:%.3g:%.3g:%d,%d:%lld:%.3g:%.3g:%d,%d:%lld:%.3g:%.3g:%d]\n",
+                (int)full_status, aim_last_error_detail(), (int)drep.status_flags, (int)drep.n_basins,
+                (int)drep.n_unconverged_basins, drep.sum_N, drep.closure_residual,
+                basins[0].N, basins[1].N, basins[2].N, basins[0].nuclear_charge, basins[1].nuclear_charge,
+                basins[2].nuclear_charge, reports[0].converged, (long long)reports[0].n_rays,
+                reports[0].radial_error_N, reports[0].angular_error_N, reports[0].n_unconverged_panels,
+                reports[1].converged, (long long)reports[1].n_rays, reports[1].radial_error_N,
+                reports[1].angular_error_N, reports[1].n_unconverged_panels,
+                reports[2].converged, (long long)reports[2].n_rays, reports[2].radial_error_N,
+                reports[2].angular_error_N, reports[2].n_unconverged_panels);
+    }
+    if (!expect(full_status == AIM_OK &&
                 drep.n_attractors == 2 && drep.n_nuclear == 2 && drep.n_non_nuclear == 0 && drep.n_basins == 3 &&
                 drep.n_nuclei_without_attractor == 1 &&
                 drep.status_flags == AIM_DBAS_NUCLEUS_WITHOUT_ATTRACTOR &&
