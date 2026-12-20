@@ -2710,7 +2710,9 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
         c.tol_channel[ch] = t->channel_abs[ch] / fold;
         c.line_channel[ch] = t->channel_abs[ch] / (4.0 * AIM_PI);
     }
-    c.n_scan = 8;
+    /* Strict regional ownership needs a denser independent polar signature scan: a narrow owner wedge can be absent
+     * from both embedded rules when only eight intervals seed each meridian. Keep the legacy scalar path unchanged. */
+    c.n_scan = c.n_channels > 0 ? AIM_LINE_NSCAN : 8;
     if (c.phi_fold > 1) memcpy(c.frame, fd->channels->ray_frame, sizeof(c.frame));
     else aim_basin_frame(fd, c.frame);
 
