@@ -1286,7 +1286,7 @@ All intentional exceptions to repository defaults are recorded explicitly here a
     `include/aim/constants.h`, and nowhere else (Section 3.1; `c_constants` scans for second copies). The recorded
     exceptions are the CODATA 2014 and 2018 literature presets of the H2+/HD+ precision benchmark, the numbers that
     are not CODATA quantities, the values that a state declares, and `toy/`.
-15. **Test labels, the cases outside the quick gate, and the known failure (0.0.2):** every CTest case has exactly one of
+15. **Test labels, the cases outside the quick gate, and the resolved B45 failure (0.0.2):** every CTest case has exactly one of
     four labels (`CMakeLists.txt`, section 10, holds the lists; a hosted copy also carries `hosted`). `quick` is every
     case that is not listed: the gate `ctest -L quick`. `slow` is the C tests that take more than 10 s at the
     configured worker count: `ctest -L slow`. `long` is the cases that take more than about 15 minutes
@@ -1299,8 +1299,18 @@ All intentional exceptions to repository defaults are recorded explicitly here a
     (`tests/aim_test_skip.h`, exit 77); with it set it runs as it did, and `AIM_RUN_EXPERIMENTAL=1 ctest -L
     experimental` runs all of them. Two more recorded states of 0.0.2. `c_loader_4c_li2` is Skipped wherever it runs:
     the DIRAC export of Li2 that it needs (`AIM_TEST_4C_LI2_WFX`) is not in `tests/data`; a later release supplies the file or
-    deletes the case. `c_sym_parity_atoms` and `c_sym_parity_atoms_hosted` (label `slow`) FAIL in 0.0.2, on the rotated
-    H2 in either symmetry mode: since B45 (the stiff natural-time leg takes its steps with Rodas5P from the first)
-    `aim_integrate_basins_tol` flags 30 panels per atom unconverged and returns status -6, with the populations and the
-    error estimates of a run that returns 0 (N = 0.999999981); the default `aim run` of the same molecule is not
-    affected. The assertion is not relaxed; the fix is planned for a later release.
+    deletes the case. In 0.0.2, `c_sym_parity_atoms` and `c_sym_parity_atoms_hosted` (label `slow`) failed for rotated H2
+    in either symmetry mode: B45 started Rodas5P on the stiff natural-time leg immediately, leaving 30 panels per atom
+    unconverged and returning status -6 even though the population and error estimates matched a successful run
+    ($N = 0.999999981$). In 0.0.3, persistent Rodas arming requires eight consecutive accepted explicit steps with
+    $h_{\mathrm{accepted}}/h_{\max,\tau} < 0.05$, where $h_{\max,\tau}$ is the local natural-time cap derived from spatial
+    travel. These step ratios, the spectral ratio, and $h_{\max,\tau}|\lambda_{\mathrm{fast}}|$ are dimensionless. The
+    exact signed log-Hessian must show a contracting mode separated from a resolvably excited slow mode by at least 32,
+    with $h_{\max,\tau}|\lambda_{\mathrm{fast}}| \ge 10$. Eigenmodes with $|\lambda| \le 10^{-12}|\lambda_{\mathrm{fast}}|$
+    do not enter the ratio. A mode projection must exceed $64\epsilon_{\mathrm{mach}}|\nabla\ln\rho|$; a positive slow
+    eigenvalue is treated as unstable, while a negative one must imply a displacement at least the capture radius or
+    greater than the path tolerance. Once armed, Rodas stays active for that natural-time leg unless the existing
+    high-gradient resume rule ends it. The centralized ODE stepper retains its existing rejection-triggered rescue burst
+    on unarmed steps. The same spectral check precedes tiny-step and folded-anchor stationary returns and defers those
+    returns only for an active separated slow mode. The gradient floor, capture radii, and basin assertions remain
+    unchanged.

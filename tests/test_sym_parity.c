@@ -388,14 +388,11 @@ static int case_atoms(void)
             aim_ctx *ctx = context(mode, 0.0);
             CHECK(ctx != NULL, "context");
             const int32_t rc = aim_integrate_basins_tol(ctx, w, 1e-3, 1e-3, 0, at[mode], er[mode]);
-            /* KNOWN FAILURE of 0.0.2 for the rotated H2 (both modes, symmetry on and off), cause B45 (the stiff natural-time
-             * leg of aim_basin_trace_stiff_tau takes Rodas5P from its first step): aim_integrate_basins_tol leaves 30 panels
-             * per atom flagged unconverged and returns status -6. The populations (N = 0.999999981), the error estimates
-             * (radial 7.3e-8) and every other number are those of a run that returns 0; only the converged flag differs, and
-             * taking B45 out alone restores status 0 with no unconverged panel.
-             * The default `aim run` of the same molecule is not affected. The case stays slow (not quick, and not
-             * experimental: it tests a shipping path) and the assertion is not relaxed, so it fails until the flag is
-             * fixed, which is planned for a later release (CONVENTIONS.md, Section 9, item 15). */
+            /* B45 regression: 0.0.2 failed for rotated H2 in both modes after the stiff natural-time leg started with
+             * Rodas5P, leaving 30 panels per atom unconverged although the population and error estimates matched a run
+             * that returned success. The adaptive path now delays Rodas until accepted-step and signed-Hessian evidence
+             * agree that a slow mode is active. This case covers both geometries and symmetry modes; keep its assertion
+             * unchanged (CONVENTIONS.md, Section 9, item 15). */
             CHECK(rc == AIM_OK, "H2 %s (%s): atoms status %d", rotated ? "rotated" : "along z", MODE_NAME[mode], (int)rc);
             aim_ctx_destroy(ctx);
         }

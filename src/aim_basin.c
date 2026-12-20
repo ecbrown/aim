@@ -191,6 +191,45 @@ static int32_t aim_basin_tau_jac(
     return AIM_OK;
 }
 
+/* Local natural-time stiffness from the signed log-density Hessian spectrum. Stable slow modes require projected
+ * displacement beyond path tolerance or the capture radius; a resolvably excited weak positive mode also counts because
+ * it grows over time. */
+static int aim_basin_tau_stiffness(
+    const aim_basin_ode_ctx *ode_ctx, const double x[3], const double g[3], double tol_tau,
+    double capture_cap, double *kappa_out, double *lambda_fast_out)
+{
+    double H[9], lambda[3], vectors[9];
+    if (aim_basin_eval_hessian_raw(ode_ctx->fd, x, ode_ctx->scratch, H) != AIM_OK) return 0;
+    aim_jacobi_sym(3, H, lambda, vectors);
+    if (!aim_all_finite(lambda, 3) || !aim_all_finite(vectors, 9)) return 0;
+
+    double lambda_fast = 0.0;
+    for (int i = 0; i < 3; ++i) {
+        if (lambda[i] < 0.0 && -lambda[i] > lambda_fast) lambda_fast = -lambda[i];
+    }
+    if (!(lambda_fast > 0.0) || !isfinite(lambda_fast)) return 0;
+
+    double lambda_soft = INFINITY;
+    const double gradient_norm = hypot(hypot(g[0], g[1]), g[2]);
+    const double projection_floor = 64.0 * DBL_EPSILON * gradient_norm;
+    for (int i = 0; i < 3; ++i) {
+        const double rate = fabs(lambda[i]);
+        const double projection = fabs(vectors[i] * g[0] + vectors[3 + i] * g[1] + vectors[6 + i] * g[2]);
+        const double displacement = (rate > 0.0) ? projection / rate : INFINITY;
+        if (!(rate > 1e-12 * lambda_fast) || !(projection > projection_floor)) continue;
+        const int relevant = lambda[i] > 0.0 ||
+            (isfinite(displacement) &&
+             (displacement > tol_tau || (capture_cap > 0.0 && displacement >= capture_cap)));
+        if (relevant && rate < lambda_soft) lambda_soft = rate;
+    }
+    if (!isfinite(lambda_soft) || !(lambda_soft > 0.0)) return 0;
+    const double kappa = lambda_fast / lambda_soft;
+    if (!isfinite(kappa)) return 0;
+    if (kappa_out) *kappa_out = kappa;
+    if (lambda_fast_out) *lambda_fast_out = lambda_fast;
+    return 1;
+}
+
 static void aim_basin_project_active_mirrors(const aim_basin_ode_ctx *ode_ctx, double cur[3])
 {
     const aim_basin_field *fd = ode_ctx->fd;
@@ -238,6 +277,8 @@ static int32_t aim_basin_trace_stiff_tau(
     double  t_still = 0.0;     /* the natural time they covered */
     double  path_still = 0.0;  /* the length they covered */
     double  anchor[3] = {cur[0], cur[1], cur[2]};
+    int32_t crawl_steps = 0;
+    int rodas_armed = 0;
 
     for (int32_t st = 0; st < max_steps_rem; ++st) {
         double d1 = 1e30;
@@ -269,25 +310,19 @@ static int32_t aim_basin_trace_stiff_tau(
         double y_prev[3] = {cur[0], cur[1], cur[2]};
         double g_prev[3] = {g_io[0], g_io[1], g_io[2]};
         const double ln_prev = *ln_io;
-        const double h_used = h_tau;
-        /* This leg is the stiff regime by construction: it is entered where the unit-speed rule cannot finish. Its steps are
-         * taken with Rodas5P, which is L-stable, from the first, and again after any step it failed. The explicit Tsit5 that
-         * the stepper starts with is stable only for h times the largest curvature of ln rho below 3.3, and ln rho curves
-         * by -0.8 across a path (a Gaussian density), so it crawls at about 4 units of natural time per step whatever the
-         * flow along the path asks: its rejections are single, each followed by an accepted smaller step, and the stepper,
-         * which turns to Rodas5P after two in a row, never did. In a region where |grad ln rho| is 1e-6 (the flat top of a
-         * maximum just after a pitchfork, whose axial curvature is 7e-4) the 3000 steps of the leg covered 15000 units, the
-         * time that a probe 1e-8 from the surface takes to leave the saddle there is 3e4, and 21624 ascents ended unfinished. */
-        rleft_tau = 1 << 20;
+        double accepted_tau = 0.0;
+        int32_t used_rodas = 0;
+        if (rodas_armed) rleft_tau = 1 << 20;
         const int32_t rc = aim_oden_advance_step(
             3, aim_basin_tau_rhs, aim_basin_tau_jac, (void *)ode_ctx,
             tol_tau, 1e-4, 1e-9, fmax(1e-8, h_max_tau), 2, 2.0, 4,
-            cur, g_io, &h_tau, &rej_tau, &rleft_tau, NULL, NULL, NULL);
+            cur, g_io, &h_tau, &rej_tau, &rleft_tau, NULL, &accepted_tau, &used_rodas);
         if (steps_taken_io) ++(*steps_taken_io);
         if (rc != AIM_OK) {
             *gn_io = hypot(hypot(g_io[0], g_io[1]), g_io[2]);
             return (isfinite(*gn_io) && !(*gn_io > 2e-15)) ? -1 : -3;
         }
+        const double h_ratio = (h_max_tau > 0.0) ? accepted_tau / h_max_tau : INFINITY;
         if (!aim_basin_ode_guard((void *)ode_ctx, y_prev, cur)) {
             memcpy(cur, y_prev, sizeof(y_prev));
             memcpy(g_io, g_prev, sizeof(g_prev));
@@ -309,27 +344,55 @@ static int32_t aim_basin_trace_stiff_tau(
         *gn_io = hypot(hypot(g_io[0], g_io[1]), g_io[2]);
         if (gmin_out) aim_gradient_minimum(g_prev, g_io, gmin_out);
         const double disp = hypot(hypot(cur[0] - y_prev[0], cur[1] - y_prev[1]), cur[2] - y_prev[2]);
-        if (disp < 1e-12 && *gn_io < 1e-10) return -1;
-        /* A path that stays within the lateral tolerance of an anchor through eight accepted steps that cover a natural time
-         * of sixteen or more, and that folds back on itself (its length is at least four times its distance from the
-         * anchor), is at an equilibrium of the flow to the working tolerance: the steps go back and forth across it at
-         * the tolerance, accepted every time. A creeping path in a flat region is not that: it drifts one way, so its
-         * length is its distance, and its steps are long (up to 1e6 units), far more than tol_tau. Such an equilibrium
-         * is the saddle on a mirror plane that is an interatomic surface: the plane holds the path to it, in the plane
-         * the saddle is a maximum, and the gradient of 1e-8 there is the asymmetry of the data. It is a critical point
-         * and gets the owner of one. */
+        const int32_t post_min_a = aim_nearest_attractor(fd, cur, &d1);
+        *d1_out = d1;
+        *min_a_out = post_min_a;
+        if (d1 < att_cap[post_min_a]) {
+            if (captured_out) *captured_out = 1;
+            return post_min_a;
+        }
+
+        const int tiny_candidate = disp < 1e-12 && *gn_io < 1e-10;
+        /* Eight accepted steps near an anchor, covering natural time 16 or more and folding back by four times their
+         * distance from it, mark a stationary candidate. On a mirrored interatomic surface the candidate is the saddle
+         * whose in-plane gradient is only rounding asymmetry. A flat region can also make small steps; the signed-Hessian
+         * check below defers this declaration when a separated, excited slow mode is still active. */
         const double d_anchor = hypot(hypot(cur[0] - anchor[0], cur[1] - anchor[1]), cur[2] - anchor[2]);
+        int folded_candidate = 0;
         if (d_anchor <= tol_tau) {
             ++n_still;
-            t_still += h_used;
+            t_still += accepted_tau;
             path_still += disp;
-            if (n_still >= 8 && t_still >= 16.0 && path_still >= 4.0 * d_anchor) return -1;
+            folded_candidate = n_still >= 8 && t_still >= 16.0 && path_still >= 4.0 * d_anchor;
         } else {
             anchor[0] = cur[0]; anchor[1] = cur[1]; anchor[2] = cur[2];
             n_still = 0;
             t_still = 0.0;
             path_still = 0.0;
         }
+
+        /* Arm only after eight accepted explicit steps use <5% of the local cap and the exact Hessian resolves a slow
+         * mode against a contracting mode (ratio >=32, cap times fast rate >=10). The existing high-gradient resume rule
+         * can still end this natural-time leg. */
+        const int crawl = !rodas_armed && !used_rodas && h_ratio < 0.05;
+        if (crawl) ++crawl_steps;
+        else if (!rodas_armed) crawl_steps = 0;
+        const int crawl_candidate = !rodas_armed && crawl_steps >= 8;
+        double kappa = 0.0, lambda_fast = 0.0;
+        int active_stiff_slow = 0;
+        if (crawl_candidate || tiny_candidate || folded_candidate) {
+            const int separated_slow = aim_basin_tau_stiffness(
+                ode_ctx, cur, g_io, tol_tau, att_cap[post_min_a], &kappa, &lambda_fast);
+            const double cap_curvature = separated_slow ? h_max_tau * lambda_fast : 0.0;
+            active_stiff_slow = separated_slow && kappa >= 32.0 && cap_curvature >= 10.0;
+            if (crawl_candidate && active_stiff_slow) {
+                rodas_armed = 1;
+                rleft_tau = 1 << 20;
+            }
+            if (crawl_candidate) crawl_steps = 0;
+        }
+        if (tiny_candidate && !active_stiff_slow) return -1;
+        if (folded_candidate && !active_stiff_slow) return -1;
     }
     return -3;
 }
