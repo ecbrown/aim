@@ -112,6 +112,16 @@ body{max-width:55rem;margin:2.5rem auto;padding:0 1rem;color:#192d35;font:1rem/1
 h1{font:2.4rem Georgia,serif}a{color:#126055}article{border-top:1px solid #c9d7d5;padding:1rem 0}
 h2{font-size:1.18rem;margin:0 0 .45rem}p{margin:.4rem 0}code{overflow-wrap:anywhere;font-size:.85em}
 article img{display:block;width:min(100%,240px);height:auto;margin:.8rem 0;border:1px solid #e0e0db}
+.entry-viewer{margin:1rem 0 .65rem}
+.entry-viewer a{display:inline-flex;align-items:center;gap:.55rem;padding:.72rem 1rem;border-radius:7px;background:#126055;color:#fff;text-decoration:none;font-weight:700;box-shadow:0 2px 5px #173c3526}
+.entry-viewer a:hover{background:#0d4c44}
+.entry-viewer a:focus-visible{outline:3px solid #d88b35;outline-offset:3px}
+.viewer-tag{display:inline-block;margin-left:.45rem;padding:.12rem .45rem;border:1px solid #9ab9b2;border-radius:999px;color:#315c54;font-size:.72rem;font-weight:700;vertical-align:middle}
+.entry-embed{margin:.65rem 0 1rem;border:1px solid #c9d7d5;border-radius:8px;background:#f7faf9}
+.entry-embed summary{padding:.7rem .85rem;color:#126055;font-weight:700;cursor:pointer}
+.entry-embed iframe{display:block;width:100%;height:650px;border:0;border-top:1px solid #c9d7d5;background:#fff}
+.entry-embed p{padding:0 .85rem .65rem}
+@media (max-width: 34rem){body{margin:1.25rem auto}h1{font-size:2rem}.entry-viewer a{width:100%;justify-content:center}}
 </style>
 </head>
 <body>
@@ -120,14 +130,29 @@ article img{display:block;width:min(100%,240px);height:auto;margin:.8rem 0;borde
 <p><a href="catalog.json">Machine-readable catalog</a> · <a href="SHA256SUMS">Catalog checksums</a> · <a href="../../latest/zoo/aim/tests/">Release test Zoo</a> · <a href="../../">AIM downloads</a></p>
 HTML
 jq -r '.entries | group_by([.host,.case_id])[] | sort_by([(.publication_sequence // 0),.manifest_sha256]) as $versions | $versions[-1] as $case |
-    "<article><h2><a href=\"\($case.path | @html)index.html\">\($case.title | @html)</a></h2>" +
-    (if ($case.thumbnail // "" | length) > 0 then "<a href=\"\($case.path | @html)index.html\"><img src=\"\(($case.path + $case.thumbnail) | @html)\" alt=\"\($case.thumbnail_alt | @html)\"></a>" else "" end) +
-    (if ($case.viewer // "" | length) > 0 then "<p><a href=\"\(($case.path + $case.viewer) | @html)\">Interactive 3D molecular graph</a></p>" else "" end) +
+    "<article><h2><a href=\"\($case.path | @html)index.html\">\($case.title | @html)</a>" +
+    (if ($case.viewer // "" | length) > 0 then "<span class=\"viewer-tag\">3D scene</span>" else "" end) + "</h2>" +
+    (if ($case.viewer // "" | length) > 0 then "<p class=\"entry-viewer\"><a href=\"\(($case.path + $case.viewer) | @html)\" aria-label=\"Open the interactive 3D scene for \($case.title | @html)\">Open interactive 3D view <span aria-hidden=\"true\">&#8599;</span></a></p>" +
+       "<details class=\"entry-embed\"><summary>Rotate the 3D scene here</summary><iframe title=\"Interactive 3D scene for \($case.title | @html)\" data-src=\"\(($case.path + $case.viewer) | @html)\" loading=\"lazy\"></iframe><p><a href=\"\(($case.path + $case.viewer) | @html)\">Open the full-page 3D viewer</a></p></details>" else "" end) +
+    (if ($case.thumbnail // "" | length) > 0 then "<a href=\"\(($case.path + ($case.viewer // "index.html")) | @html)\"><img src=\"\(($case.path + $case.thumbnail) | @html)\" alt=\"\($case.thumbnail_alt | @html)\"></a>" else "" end) +
     "<p>\($case.scope | @html)</p><p>\($case.summary | @html)</p>" +
     "<p>Host <code>\($case.host_commit | @html)</code> · AIM <code>\($case.aim_commit | @html)</code> · <a href=\"\($case.path | @html)SHA256SUMS\">Entry manifest</a></p>" +
     (if ($versions | length) > 1 then "<details><summary>Earlier revisions</summary><ul>" +
          ($versions[0:-1] | reverse | map("<li><a href=\"\(.path | @html)index.html\">\(.manifest_sha256[0:12] | @html)</a></li>") | join("")) + "</ul></details>" else "" end) + "</article>"
 ' "$lock/catalog.json" >> "$lock/index.html"
+cat >> "$lock/index.html" <<'HTML'
+<script>
+document.querySelectorAll(".entry-embed").forEach((details) => {
+  details.addEventListener("toggle", () => {
+    if (!details.open) return;
+    const frame = details.querySelector("iframe[data-src]");
+    if (!frame) return;
+    frame.src = frame.dataset.src;
+    frame.removeAttribute("data-src");
+  });
+});
+</script>
+HTML
 printf '%s\n' '</body>' '</html>' >> "$lock/index.html"
 (cd "$lock" && sha256sum catalog.json index.html > SHA256SUMS)
 mv "$lock/catalog.json" "$catalog"
