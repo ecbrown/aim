@@ -439,9 +439,11 @@ static int aim_4c_regional_fixes_point(const aim_sym_group *group, const aim_sym
     return isfinite(r2) && r2 <= 4e-16;
 }
 
-/* The finite proper rotations about an axis form an equally spaced cyclic
- * subgroup. Check the actual basin's attractor, every partition origin and
- * the operator field before using that subgroup to reduce its meridians. */
+/* A site wedge can expose a cyclic rotation subgroup and, when present, its
+ * phi-reflection coset. Use only operations which fix this basin attractor
+ * and every point-nucleus partition origin individually. The latter keeps
+ * the puncture partition unity pointwise invariant; basin and scalar field
+ * invariance are checked before any reduced angular measure is accepted. */
 static int32_t aim_4c_regional_prepare_fold(
     const aim_sym_group *group, const aim_basin_field *field, aim_4c_regional_sampler *sampler,
     aim_basin_channel_field *channels)
@@ -457,48 +459,86 @@ static int32_t aim_4c_regional_prepare_fold(
         return 1;
     }
     const double *e1 = &wedge.frame[0], *e2 = &wedge.frame[3], *pole = &wedge.frame[6];
-    int32_t op_index[AIM_SYM_MAX_OPS], n_ops = 0;
+    const int32_t n_rot = wedge.n_fold_phi > 0 ? wedge.n_fold_phi : 1;
+    const int32_t use_phi_mirror = wedge.mirror_phi != 0;
+    const int32_t fold = n_rot * (use_phi_mirror ? 2 : 1);
+    if (!wedge.has_wedge_sector || fold < 2 || fold > AIM_FLOW_WEDGE_MAX_OPS || fabs(wedge.phi_min) > 2e-8 ||
+        fabs((wedge.phi_max - wedge.phi_min) - 2.0 * AIM_PI / (double)fold) > 2e-8) goto done;
+
+    int32_t op_index[AIM_SYM_MAX_OPS], n_ops = 0, n_rot_ops = 0, n_mirror_ops = 0;
+    uint8_t rot_used[AIM_SYM_MAX_OPS] = {0};
+    uint8_t mirror_used[AIM_SYM_MAX_OPS] = {0};
     for (int32_t k = 0; k < wedge.n_stab_ops; ++k) {
         const int32_t i = wedge.stab_op_indices[k];
         const aim_sym_op *op = &group->ops[i];
-        double image[3], axis_error = 0.0, translation2 = 0.0;
-        aim_sym_apply_vec(op, pole, image);
-        for (int32_t q = 0; q < 3; ++q) {
-            const double d = image[q] - pole[q];
-            axis_error += d * d;
-            translation2 += op->t[q] * op->t[q];
+        double local[9], translation2 = 0.0;
+        for (int32_t q = 0; q < 3; ++q) translation2 += op->t[q] * op->t[q];
+        if (translation2 > 1e-20) continue;
+        const double *frame[3] = {e1, e2, pole};
+        for (int32_t a = 0; a < 3; ++a) {
+            for (int32_t b = 0; b < 3; ++b) {
+                double image[3], dot = 0.0;
+                aim_sym_apply_vec(op, frame[b], image);
+                for (int32_t q = 0; q < 3; ++q) dot += frame[a][q] * image[q];
+                local[3 * a + b] = dot;
+            }
         }
-        if (!(op->det > 0.0) || axis_error > 4e-16 || translation2 > 1e-20 ||
-            !aim_4c_regional_fixes_point(group, op, field->attr_xyz + 3u * (size_t)field->target)) continue;
+        if (fabs(local[2]) > 2e-8 || fabs(local[5]) > 2e-8 || fabs(local[6]) > 2e-8 ||
+            fabs(local[7]) > 2e-8 || fabs(local[8] - 1.0) > 2e-8) continue;
+
+        const double det2 = local[0] * local[4] - local[1] * local[3];
+        int32_t is_rotation = op->det > 0.0 && fabs(det2 - 1.0) <= 2e-8 &&
+                              fabs(local[0] - local[4]) <= 2e-8 && fabs(local[1] + local[3]) <= 2e-8;
+        int32_t is_phi_mirror = use_phi_mirror && op->det < 0.0 && fabs(det2 + 1.0) <= 2e-8 &&
+                                fabs(local[0] + local[4]) <= 2e-8 && fabs(local[1] - local[3]) <= 2e-8;
+        if (!is_rotation && !is_phi_mirror) continue;
+        if (!aim_4c_regional_fixes_point(group, op, field->attr_xyz + 3u * (size_t)field->target)) continue;
         int fixes = 1;
         for (int32_t q = 0; q < sampler->n_origins; ++q) {
             const double *point = sampler->atoms[sampler->origin_rows[q]].center;
             if (!aim_4c_regional_fixes_point(group, op, point)) { fixes = 0; break; }
         }
-        if (fixes) op_index[n_ops++] = i;
+        if (!fixes) continue;
+
+        double angle = atan2(local[3], local[0]);
+        if (angle < 0.0) angle += 2.0 * AIM_PI;
+        const int32_t slot = (int32_t)lround(angle * n_rot / (2.0 * AIM_PI)) % n_rot;
+        if (slot < 0 || slot >= n_rot ||
+            fabs(remainder(angle - 2.0 * AIM_PI * slot / n_rot, 2.0 * AIM_PI)) > 2e-8) goto done;
+        if (is_rotation) {
+            if (rot_used[slot]) goto done;
+            rot_used[slot] = 1;
+            ++n_rot_ops;
+        } else {
+            if (mirror_used[slot]) goto done;
+            mirror_used[slot] = 1;
+            ++n_mirror_ops;
+        }
+        if (n_ops >= AIM_SYM_MAX_OPS) goto done;
+        op_index[n_ops++] = i;
     }
-    int32_t fold = 1;
-    if (n_ops < 2) goto done;
-    uint8_t used[AIM_SYM_MAX_OPS] = {0};
+    if (n_rot_ops != n_rot || n_mirror_ops != (use_phi_mirror ? n_rot : 0) || n_ops != fold ||
+        (use_phi_mirror && !mirror_used[0])) goto done;
+    for (int32_t k = 0; k < n_rot; ++k)
+        if (!rot_used[k] || (use_phi_mirror && !mirror_used[k])) goto done;
+
     double average[9] = {0.0};
     for (int32_t k = 0; k < n_ops; ++k) {
-        const aim_sym_op *op = &group->ops[op_index[k]];
-        double image[3], c = 0.0, s = 0.0;
-        aim_sym_apply_vec(op, e1, image);
-        for (int32_t q = 0; q < 3; ++q) { c += image[q] * e1[q]; s += image[q] * e2[q]; }
-        if (!isfinite(c) || !isfinite(s) || fabs(c * c + s * s - 1.0) > 2e-8) goto done;
-        double angle = atan2(s, c);
-        if (angle < 0.0) angle += 2.0 * AIM_PI;
-        const int32_t slot = (int32_t)lround(angle * n_ops / (2.0 * AIM_PI)) % n_ops;
-        if (slot < 0 || used[slot] || fabs(remainder(angle - 2.0 * AIM_PI * slot / n_ops, 2.0 * AIM_PI)) > 2e-8)
-            goto done;
-        used[slot] = 1;
-        for (int32_t q = 0; q < 9; ++q) average[q] += op->R[q] / n_ops;
+        const double *rotation = group->ops[op_index[k]].R;
+        for (int32_t q = 0; q < 9; ++q) average[q] += rotation[q] / fold;
     }
-    for (int32_t i = 0; i < 3; ++i) for (int32_t j = 0; j < 3; ++j) {
-        const double expected = pole[i] * pole[j];
-        if (!isfinite(average[3 * i + j]) || fabs(average[3 * i + j] - expected) > 2e-8) goto done;
-        sampler->dipole_projector[3 * i + j] = expected;
+    for (int32_t i = 0; i < 3; ++i) {
+        double pole_image = 0.0;
+        for (int32_t j = 0; j < 3; ++j) pole_image += average[3 * i + j] * pole[j];
+        if (!isfinite(pole_image) || fabs(pole_image - pole[i]) > 2e-8) goto done;
+        for (int32_t j = 0; j < 3; ++j) {
+            double projected = 0.0;
+            for (int32_t q = 0; q < 3; ++q) projected += average[3 * i + q] * average[3 * q + j];
+            if (!isfinite(average[3 * i + j]) ||
+                fabs(average[3 * i + j] - average[3 * j + i]) > 2e-8 ||
+                fabs(projected - average[3 * i + j]) > 2e-8) goto done;
+            sampler->dipole_projector[3 * i + j] = average[3 * i + j];
+        }
     }
     aim_4c_field_workspace work = {0};
     const int32_t workspace_rc = aim_4c_field_workspace_init(&work, sampler->plan);
@@ -510,7 +550,6 @@ static int32_t aim_4c_regional_prepare_fold(
     }
     aim_4c_field_workspace_free(&work);
     if (invariant) {
-        fold = n_ops;
         channels->phi_fold = fold;
         channels->symmetry_certified = channels->channels_invariant = 1;
         sampler->project_dipole = 1;
@@ -519,7 +558,7 @@ static int32_t aim_4c_regional_prepare_fold(
     }
 done:
     aim_sym_site_wedge_free(&wedge);
-    return fold;
+    return channels->phi_fold;
 }
 
 static void aim_4c_regional_set_atom(
@@ -922,7 +961,7 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
     rc = aim_4c_regional_sum(density, result, population_tolerance, energy_tolerance, operator_flag);
     if (rc == AIM_OK && result->n_folded_origins > 0) {
         char report[160];
-        (void)snprintf(report, sizeof(report), "Certified finite axial sectors for %d ray origins, maximum fold %d",
+        (void)snprintf(report, sizeof(report), "Certified finite site-stabilizer sectors for %d ray origins, maximum fold %d",
                        (int)result->n_folded_origins, (int)result->max_phi_fold);
         aim_sym_state_note_text(ctx, "4c canonical angular symmetry", report);
     }

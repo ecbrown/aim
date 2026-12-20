@@ -1331,6 +1331,16 @@ add_test(NAME c_4c_adaptive_held_internal COMMAND test_4c_adaptive_regional_c he
 set_tests_properties(c_4c_adaptive_held_internal PROPERTIES
   TIMEOUT 180
   ENVIRONMENT "AIM_SCRATCH_DIR=${CMAKE_CURRENT_BINARY_DIR}")
+add_executable(test_4c_adaptive_regional_d3h_c tests/test_4c_adaptive_regional_d3h.c)
+target_include_directories(test_4c_adaptive_regional_d3h_c PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_4c_adaptive_regional_d3h_c PRIVATE aim_static)
+target_compile_definitions(test_4c_adaptive_regional_d3h_c PRIVATE
+  AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+aim_apply_c_flags(test_4c_adaptive_regional_d3h_c FALSE)
+add_test(NAME c_4c_adaptive_regional_d3h_internal COMMAND test_4c_adaptive_regional_d3h_c)
+set_tests_properties(c_4c_adaptive_regional_d3h_internal PROPERTIES
+  TIMEOUT 240
+  ENVIRONMENT "AIM_SCRATCH_DIR=${CMAKE_CURRENT_BINARY_DIR}")
 aim_add_c_test_pair(c_nuclear_model nuclear_model LOCK nuclear_model_scratch)
 aim_add_c_test_pair(c_external_charges external_charges LOCK external_charges_scratch)
 # the audit test also drives the CLI (aim run, aim verify --audit) in its modular build
@@ -2563,7 +2573,8 @@ list(APPEND _aim_worker_tests c_cps_orbit c_bie_partition)
 set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
 list(APPEND AIM_SLOW_TESTS c_flow_wedge c_flow_determinism)
-list(APPEND AIM_SLOW_TESTS c_4c_adaptive_two_internal c_4c_adaptive_three_internal c_4c_adaptive_held_internal)
+list(APPEND AIM_SLOW_TESTS c_4c_adaptive_two_internal c_4c_adaptive_three_internal c_4c_adaptive_held_internal
+     c_4c_adaptive_regional_d3h_internal)
 list(APPEND _aim_worker_tests c_flow_wedge c_flow_determinism)
 # the four-component partner test runs the BIE of a four-centre state six times
 list(APPEND AIM_SLOW_TESTS c_sym_4c_partner)
@@ -2614,7 +2625,7 @@ set(AIM_LONG_TESTS c_keith_bader_oviedo_corpus c_observables_aromaticity c_examp
 # (not finished when it was stopped). The programs say why they are Skipped (aim_test_experimental_skipped).
 set(AIM_EXPERIMENTAL_TESTS c_crystals c_crystal_ias_grid c_hehp_tail_diagnostic)
 list(APPEND _aim_worker_tests c_hehp_tail_diagnostic c_h2p_lchem c_loader_4c_li2 c_basin_entries c_test_threads
-     c_4c_adaptive_two_internal c_4c_adaptive_three_internal c_4c_adaptive_held_internal
+     c_4c_adaptive_two_internal c_4c_adaptive_three_internal c_4c_adaptive_held_internal c_4c_adaptive_regional_d3h_internal
      c_basin_flow_cancellation c_basin_population_tolerance c_params_subsystems c_verify_scratch
      c_sym_cli c_sym_orbital c_sym_pairs c_sym_spinor)
 set(_aim_cli_two_processor_tests c_basins_k3_cli c_basins_refusal_cli c_bie_partition_cli c_cli_contract c_cli_defaults
