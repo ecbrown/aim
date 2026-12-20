@@ -956,7 +956,9 @@ AIM_INTERNAL void    aim_jacobi_sym(int n, const double *A_in, double *evals, do
  * exact symmetric Hessian-vector product, including any chart-curvature terms. The optional projection is a fixed,
  * linear, idempotent, self-adjoint tangent projector; callers with another metric whiten their coordinates first. A
  * zero projected gradient returns a zero step and stationary_candidate=1 without probing the Hessian. That reports
- * stationarity only: callers decide whether their root/sector is a minimum, saddle, or acceptable stationary target. */
+ * stationarity only: callers decide whether their root/sector is a minimum, saddle, or acceptable stationary target.
+ * AIM_ERR_CONVERGE with iteration_limited=1 means the Krylov budget ended with a finite in-ball step and validated
+ * positive model decrease; callers may use it only as a trust candidate and must still check the actual trial. */
 typedef int32_t (*aim_newton_hvp_fn)(void *user, int32_t n, const double *v, double *Hv);
 typedef int32_t (*aim_newton_project_fn)(void *user, int32_t n, double *v);
 typedef struct aim_newton_trust_options {
@@ -970,6 +972,7 @@ typedef struct aim_newton_trust_report {
     int32_t iterations;             /* HVP applications made */
     int32_t stationary_candidate;   /* projected gradient was within tolerance; no Hessian was probed */
     int32_t linear_converged;       /* projected Newton equation residual reached gradient_tol */
+    int32_t iteration_limited;      /* a validated bounded trust step remains after the Krylov iteration cap */
     int32_t boundary_hit;           /* step lies on the trust boundary */
     int32_t negative_curvature;     /* an encountered search direction had negative curvature */
     int32_t near_null_curvature;    /* an encountered direction was within curvature_tol of zero */

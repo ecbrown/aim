@@ -200,7 +200,7 @@ int32_t aim_newton_trust_step(
     double rnorm = gnorm;
     double gamma = rnorm * rnorm;
     int32_t iterations = 0, linear_converged = 0, boundary_hit = 0;
-    int32_t negative_curvature = 0, near_null_curvature = 0, finished = 0;
+    int32_t negative_curvature = 0, near_null_curvature = 0, finished = 0, iteration_limited = 0;
     if (rc != AIM_OK || !isfinite(gamma) || !(gamma > 0.0)) {
         rc = rc != AIM_OK ? rc : AIM_ERR_PRECISION;
         goto done;
@@ -290,7 +290,10 @@ int32_t aim_newton_trust_step(
         if (rc != AIM_OK) goto done;
         gamma = gamma_new;
     }
-    if (!finished) rc = AIM_ERR_CONVERGE;
+    if (!finished) {
+        rc = AIM_ERR_CONVERGE;
+        iteration_limited = 1;
+    }
 
 done:
     if (rc == AIM_OK) {
@@ -305,15 +308,18 @@ done:
                 report_out->predicted_reduction = 0.0;
             }
         }
-    } else if (rc == AIM_ERR_CONVERGE) {
-        /* The truncated iterate and its model decrease are available for diagnostics, but the caller must not mistake
+    } else if (rc == AIM_ERR_CONVERGE && iteration_limited) {
+        /* The truncated iterate and its model decrease are valid trust candidates, but the caller must not mistake
          * an iteration-limited Krylov solve for the trust-region minimizer. */
         const int32_t saved_rc = rc;
         const int32_t model_rc = aim_newton_set_report(AIM_OK, iterations, 0, 0, boundary_hit,
                                                        negative_curvature, near_null_curvature, gnorm, rnorm,
                                                        n, step, g, Hstep, report_out);
         rc = (model_rc == AIM_OK) ? saved_rc : model_rc;
-        if (report_out) report_out->status = rc;
+        if (report_out) {
+            report_out->status = rc;
+            report_out->iteration_limited = (model_rc == AIM_OK);
+        }
     } else {
         memset(step, 0, nn * sizeof(double));
         if (report_out) {

@@ -2372,12 +2372,18 @@ static int aim_geometry_scf_newton(
         options.max_iterations = (nrot < 80) ? nrot : 80;
         aim_newton_trust_report report;
         if (solve_report) ++solve_report->iterations;
-        rc = aim_newton_trust_step(nrot, gradient, aim_scf_hvp_callback, NULL, &state,
-                                   &options, step, &report);
-        if (rc != AIM_OK || report.stationary_candidate || !(report.predicted_reduction > 0.0)) {
-            rc = (rc != AIM_OK) ? rc : AIM_ERR_PRECISION;
+        const int32_t trust_rc = aim_newton_trust_step(nrot, gradient, aim_scf_hvp_callback, NULL, &state,
+                                                       &options, step, &report);
+        const int32_t bounded_iteration_limited =
+            (trust_rc == AIM_ERR_CONVERGE && report.iteration_limited);
+        if ((trust_rc != AIM_OK && !bounded_iteration_limited) || report.stationary_candidate ||
+            !(report.predicted_reduction > 0.0)) {
+            rc = (trust_rc != AIM_OK && !bounded_iteration_limited) ? trust_rc : AIM_ERR_PRECISION;
             goto out;
         }
+        /* A validated Krylov-budget step is still only a model candidate. It goes through the same exact
+         * retracted-state energy recomputation and trust-ratio acceptance test as a fully converged inner solve. */
+        rc = AIM_OK;
         for (int32_t k = 0; k < nrot; ++k) physical_step[k] = step[k] / coordinate_scale[k];
         rc = aim_scf_apply_cayley_step(m, nrot, pair_p, pair_q, physical_step, U, Utrial);
         if (rc == AIM_OK) rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, Utrial, 0.0, Ctrial);

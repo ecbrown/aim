@@ -93,6 +93,24 @@ int main(void)
     ok &= check(close_to(rep.predicted_reduction, 15.0 / 22.0, 1e-12),
                 "off-diagonal SPD predicted reduction");
 
+    /* Krylov budget exhaustion retains a validated in-ball model step for an outer trust-ratio test. */
+    memset(&model.H, 0, sizeof(model.H));
+    model.H[0] = 1.0;
+    model.H[3] = 3.0;
+    model.fail_status = AIM_OK;
+    opts.radius = 2.0;
+    opts.max_iterations = 1;
+    g2[0] = -1.0;
+    g2[1] = -1.0;
+    ok &= check(aim_newton_trust_step(2, g2, model_hvp, NULL, &model, &opts, step, &rep) == AIM_ERR_CONVERGE,
+                "iteration-limited trust-step status remains explicit");
+    ok &= check(rep.iteration_limited && !rep.linear_converged && rep.iterations == 1 &&
+                rep.status == AIM_ERR_CONVERGE, "iteration-limit classification");
+    ok &= check(close_to(step[0], 0.5, 1e-13) && close_to(step[1], 0.5, 1e-13) &&
+                close_to(rep.step_norm, sqrt(0.5), 1e-13) &&
+                close_to(rep.predicted_reduction, 0.5, 1e-13),
+                "iteration-limited trust step retains a bounded positive model decrease");
+
     /* Exact stationarity is a no-HVP early return, not an implicit minimum/inertia claim. */
     const int32_t before_zero = model.calls;
     g2[0] = 0.0;
@@ -156,6 +174,13 @@ int main(void)
                 "HVP failure status");
     ok &= check(rep.status == AIM_ERR_PRECISION && step[0] == 0.0 && step[1] == 0.0,
                 "HVP failure clears step");
+
+    model.fail_status = AIM_ERR_CONVERGE;
+    step[0] = step[1] = 9.0;
+    ok &= check(aim_newton_trust_step(2, g2, model_hvp, model_project, &model, &opts, step, &rep) == AIM_ERR_CONVERGE,
+                "callback convergence status propagates");
+    ok &= check(!rep.iteration_limited && step[0] == 0.0 && step[1] == 0.0,
+                "callback convergence error is not mistaken for an iteration-limited step");
 
     if (!ok) return 1;
     printf("PASS: analytic projected trust-region Newton step cases\n");
