@@ -70,7 +70,7 @@ typedef struct aim_gasscf_joint_report {
 
 /* `n == 0` is a valid zero-dimensional physical tangent. The caller must
  * still validate its requested root/state identity and spin/symmetry. */
-AIM_INTERNAL int32_t aim_gasscf_joint_optimize(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_joint_optimize(
     int32_t n,
     aim_newton_hvp_fn hessian_vector,
     aim_newton_project_fn project,

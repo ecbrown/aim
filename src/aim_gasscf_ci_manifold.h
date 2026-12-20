@@ -17,7 +17,7 @@ enum aim_gasscf_ci_tangent_mode {
 /* All C and tangent arrays use the multi-root solver's root-major layout
  * [n_roots][n_det]. The sector projector must be the exact commuting spin,
  * spatial-irrep, and GAS projector used by the caller's CI solve. */
-AIM_INTERNAL int32_t aim_gasscf_ci_manifold_validate(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_ci_manifold_validate(
     int32_t n_det,
     int32_t n_roots,
     const double *roots_root_major,
@@ -30,7 +30,7 @@ AIM_INTERNAL int32_t aim_gasscf_ci_manifold_validate(
  * PROJECTIVE additionally removes vertical root rotations within each block of
  * exactly equal positive weights. Zero-weight roots retain their eigenvector
  * identity and are never quotiented by this operation. */
-AIM_INTERNAL int32_t aim_gasscf_ci_stiefel_project(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_ci_stiefel_project(
     int32_t n_det,
     int32_t n_roots,
     const double *roots_root_major,
@@ -44,7 +44,7 @@ AIM_INTERNAL int32_t aim_gasscf_ci_stiefel_project(
 
 /* E = sum_r w_r <C_r|H|C_r>; gradient is the embedded-metric Riemannian
  * Stiefel gradient, including all physical unequal-weight root rotations. */
-AIM_INTERNAL int32_t aim_gasscf_ci_weighted_gradient(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_ci_weighted_gradient(
     int32_t n_det,
     int32_t n_roots,
     const double *roots_root_major,
@@ -60,7 +60,7 @@ AIM_INTERNAL int32_t aim_gasscf_ci_weighted_gradient(
  * caller's analytic H' C contraction at the actual trial (zero for a pure CI
  * direction); H eta is obtained from h_apply. The kernel adds Stiefel
  * normalization curvature and projects into the requested tangent gauge. */
-AIM_INTERNAL int32_t aim_gasscf_ci_weighted_hvp(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_ci_weighted_hvp(
     int32_t n_det,
     int32_t n_roots,
     const double *roots_root_major,
@@ -76,7 +76,7 @@ AIM_INTERNAL int32_t aim_gasscf_ci_weighted_hvp(
 
 /* Residual H C_r - E_r C_r for zero-weight roots only. Positive-weight rows
  * are returned as zero and remain governed solely by the weighted objective. */
-AIM_INTERNAL int32_t aim_gasscf_ci_zero_weight_residual(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_ci_zero_weight_residual(
     int32_t n_det,
     int32_t n_roots,
     const double *roots_root_major,
@@ -91,7 +91,7 @@ AIM_INTERNAL int32_t aim_gasscf_ci_zero_weight_residual(
 /* Analytic Jacobian action of the zero-weight eigenvector constraints. The
  * input direction is first projected into the exact Stiefel tangent. dH_roots
  * is H' C from the actual trial. Only zero-weight root rows are returned. */
-AIM_INTERNAL int32_t aim_gasscf_ci_zero_weight_response_jvp(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_ci_zero_weight_response_jvp(
     int32_t n_det,
     int32_t n_roots,
     const double *roots_root_major,
