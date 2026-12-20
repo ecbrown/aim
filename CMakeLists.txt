@@ -2850,9 +2850,11 @@ list(APPEND AIM_SLOW_TESTS c_conventions c_cli_modes c_multipole_approx_density_
 list(APPEND AIM_SLOW_TESTS c_vxc_pair c_spin_coupling_abx c_basin_flow_source
      c_hyperfine_layout c_aom_status c_sym_orbital c_sym_pairs
      c_bie_partition_cli c_basin_entries c_wasm_node c_verify_scratch)
-# Retain the measured aggregate's slow label provisionally for its separated fixtures.
-list(APPEND AIM_SLOW_TESTS c_bie_partition_hehyd c_bie_partition_held
-     c_bie_partition_water c_bie_partition_four)
+# Representative eight-worker measurements after splitting the BIE partition fixtures:
+# hehyd 7.48 s in both forms, water 25.84/26.10 s, and the serial four-component
+# reference 0.18/0.17 s. The automatic H4 shared-owner diagnostic completed in
+# under five minutes; held retains its prior slow label pending its own completion.
+list(APPEND AIM_SLOW_TESTS c_bie_partition_held c_bie_partition_water c_bie_partition_h4)
 # This test selects its outer worker count at runtime; reserve the configured cap.
 list(APPEND _aim_worker_tests c_sym_pairs)
 # With their AIM pools enabled, repeated eight-worker Gaussian DF and K3
@@ -2861,11 +2863,8 @@ list(APPEND _aim_worker_tests c_sym_pairs)
 # before B45 (the stiff leg takes its steps with Rodas5P from the first), 2069 s after it. The corpus of Keith-Bader/Oviedo
 # comparisons and the aromaticity cases are long as well (their timeouts, set below, are 6 hours for the corpus and 12 hours
 # for c_observables_aromaticity).
-# The symmetry-enabled H4 regional diagnostic reached a 900 s wall cap at
-# eight workers. Keep its standalone gate long until a completed run establishes its cost.
 set(AIM_LONG_TESTS c_keith_bader_oviedo_corpus c_observables_aromaticity c_example_annulene_aromaticity
-    c_example_keith_bader_revisited c_basin_exact_no_maximum c_geometry_basis_c20-sto3g
-    c_bie_partition_h4)
+    c_example_keith_bader_revisited c_basin_exact_no_maximum c_geometry_basis_c20-sto3g)
 # Experimental in 0.0.2: the periodic crystal route (B27, B18/B19). c_crystals ran more than 380 s (it was stopped at 6 min 22 s,
 # and did not finish in 12 min in an earlier run) and c_crystal_ias_grid more than 347 s
 # (not finished when it was stopped). The programs say why they are Skipped (aim_test_experimental_skipped).
