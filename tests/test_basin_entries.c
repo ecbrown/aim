@@ -249,6 +249,8 @@ static int test_held_nucleus_capacity(aim_ctx *ctx)
                 drep.n_nuclear == 2 && drep.n_nuclei_without_attractor == 1 &&
                 basins[0].N == -17.0 && reports[0].n_rays == -19,
                 "two rows are insufficient for the held three-centre result and leave outputs untouched")) goto done;
+    /* This held-nucleus field exercises a near-axis saddle trace whose rejected Rodas trial can overshoot the
+     * coordinate box. The smaller retry must finish ownership so the public rows remain converged. */
     memset(&drep, 0, sizeof(drep));
     const int32_t full_status = aim_integrate_density_basins_bie(ctx, w, NULL, 1e-2, 1e-2, 512, 1, 3,
                                                                   basins, reports, &drep);
@@ -269,6 +271,7 @@ static int test_held_nucleus_capacity(aim_ctx *ctx)
     }
     if (!expect(full_status == AIM_OK &&
                 drep.n_attractors == 2 && drep.n_nuclear == 2 && drep.n_non_nuclear == 0 && drep.n_basins == 3 &&
+                drep.n_unconverged_basins == 0 &&
                 drep.n_nuclei_without_attractor == 1 &&
                 drep.status_flags == AIM_DBAS_NUCLEUS_WITHOUT_ATTRACTOR &&
                 basins[0].atom_index == 0 && basins[0].host_basin == 0 &&

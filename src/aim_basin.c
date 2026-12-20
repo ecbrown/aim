@@ -222,7 +222,12 @@ static int32_t aim_basin_ode_guard(void *user, const double x_start[3], const do
 
 static int32_t aim_basin_tau_rhs(void *user, const double *y, double *dy_out, double *ln_out)
 {
-    return aim_basin_ode_jet(user, y, 1, ln_out, dy_out, NULL);
+    const aim_basin_ode_ctx *ctx = (const aim_basin_ode_ctx *)user;
+    const int32_t rc = aim_basin_ode_jet(user, y, 1, ln_out, dy_out, NULL);
+    /* A Tsit/Rodas trial can leave the coordinate box while the controller resolves local curvature. Treat that RHS
+     * sample as a rejected trial so the existing controller shrinks h. Current and accepted states still pass the
+     * strict check below and the raw post-step jet validation in aim_basin_trace_stiff_tau. */
+    return rc == AIM_ERR_RANGE && ctx->strict_coords ? AIM_ERR_CONVERGE : rc;
 }
 
 static int32_t aim_basin_tau_jac(
@@ -342,6 +347,9 @@ static int32_t aim_basin_trace_stiff_tau(
     int rodas_armed = 0;
 
     for (int32_t st = 0; st < max_steps_rem; ++st) {
+        /* Only transient trial stages may be converted to adaptive rejection in the RHS wrapper. The state carried
+         * between calls must already satisfy the strict coordinate bound. */
+        if (ode_ctx->strict_coords && !aim_basin_physical_coords_ok(fd, cur)) return -3;
         double d1 = 1e30;
         int32_t min_a = 0;
         for (int32_t a = 0; a < fd->n_attr; ++a) {
