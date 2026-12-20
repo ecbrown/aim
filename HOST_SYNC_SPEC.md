@@ -81,7 +81,10 @@ geometries. For a degenerate block, preserve the block and record the state, pro
 For every `AIM_QC_<PROG>` integration, the qualification record enumerates native RDM ranks and species sectors as
 `exact full`, `exact with explicit reconstruction`, `active-space only`, `model-derived`, or `unavailable`. Bind each
 record to a stable file-local state ID and the native solver root, symmetry/irrep, spin sector, energy and ensemble
-weight where supplied. Keep the WFX block ordinal as a separate file-local selector. A missing root-to-block map,
+weight where supplied. Keep the WFX block ordinal separate from the solver root: a selector ordinal addresses a block in
+its current file, while `<AIM WFX 1-RDM Provenance>` may retain the source-file ordinal for the primary orbital payload
+after a rewrite stores the same density there. Provenance never selects an absent block, and a selector that chooses a
+different valid legacy/archive RDM reports that current block's identity. A missing root-to-block map,
 1-RDM/2-RDM state mismatch, unsupported species-pair sector, or unchecked contraction marks that observable
 unresolved; it must not silently fall back to another root, state average, determinant exchange, or product of
 marginals.

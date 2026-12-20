@@ -684,6 +684,17 @@ static int32_t aim_wfx_write_rdm_archive(aim_wfx_output *out, const aim_wfn *wfn
     return out->status;
 }
 
+static int32_t aim_wfx_write_1rdm_provenance(aim_wfx_output *out, const aim_wfn *wfn)
+{
+    if (wfn->wfx_state == 0 && wfn->wfx_density_kind == AIM_WFX_DEFAULT_ORBITALS) return AIM_OK;
+    if (wfn->wfx_state <= 0 || (wfn->wfx_density_kind != AIM_WFX_CI_UNRELAXED &&
+                                wfn->wfx_density_kind != AIM_WFX_ZVEC_RELAXED)) return AIM_ERR_ARG;
+    const char *kind = wfn->wfx_density_kind == AIM_WFX_CI_UNRELAXED ? "CI_UNRELAXED" : "ZVEC_RELAXED";
+    aim_wfx_output_printf(out, "<AIM WFX 1-RDM Provenance>\n %d %s\n</AIM WFX 1-RDM Provenance>\n",
+                          (int)wfn->wfx_state, kind);
+    return out->status;
+}
+
 static int aim_wfx_basis_shell_archive_valid(const aim_wfn *wfn)
 {
     if (wfn->n_basis_shells == 0) return 1;
@@ -879,6 +890,11 @@ static int32_t aim_wfx_write(const aim_wfn *wfn, const char *path, char **buffer
         aim_wfx_output_printf(out, "</EDF Primitive Exponents Lx Ly Lz>\n");
     }
     aim_wfx_write_em_and_meta(out, wfn);
+    int32_t provenance_status = aim_wfx_write_1rdm_provenance(out, wfn);
+    if (provenance_status != AIM_OK) {
+        out->status = provenance_status;
+        goto done;
+    }
     int32_t rdm_status = aim_wfx_write_rdm_archive(out, wfn, n_raw, mo_p, mo_p_im);
     if (rdm_status != AIM_OK) {
         out->status = rdm_status;

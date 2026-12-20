@@ -1053,7 +1053,7 @@ AIM_INTERNAL int32_t aim_wfx_check_unique_blocks(const char *buf, const char *en
         "Molecular Orbital Primitive Coefficients Imag", "Extended MO Count", "Extended MO Primitive Coefficients",
         "Number of EDF Primitives", "EDF Primitive Centers", "EDF Primitive Types", "EDF Primitive Exponents",
         "EDF Primitive Coefficients", "EDF Primitive Exponents Lx Ly Lz", "Nuclear Charge Distribution",
-        "Nuclear Gaussian Exponents"};
+        "Nuclear Gaussian Exponents", "AIM WFX 1-RDM Provenance"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
         if (aim_wfx_unique_block(buf, end, names[i], NULL, NULL) < 0) return AIM_ERR_PARSE;
     }
@@ -1543,6 +1543,76 @@ static int32_t aim_wfx_select_rdm(const char *section, int32_t want_state, int32
         open = next;
     }
     return want_state && !*data ? AIM_ERR_UNSUPPORTED : AIM_OK;
+}
+
+/* Provenance of a selected state-specific 1-RDM whose numerical density may now be carried by the primary orbitals.
+ * The ordinal names the source WFX block; it does not instruct this document's loader to select that block. */
+static int32_t aim_wfx_parse_1rdm_provenance(const char *buf, int *present_out,
+                                              int32_t *state_out, int32_t *kind_out)
+{
+    static const char open_tag[] = "<AIM WFX 1-RDM Provenance>";
+    static const char close_tag[] = "</AIM WFX 1-RDM Provenance>";
+    const char *body = NULL, *end = NULL;
+    int found = aim_wfx_unique_block(buf, NULL, "AIM WFX 1-RDM Provenance", &body, &end);
+    if (found < 0) return AIM_ERR_PARSE;
+    *present_out = found;
+    *state_out = 0;
+    *kind_out = AIM_WFX_DEFAULT_ORBITALS;
+    const char *document_end = buf + strlen(buf);
+    if (!found) {
+        if (aim_wfx_find_span(buf, document_end, close_tag)) {
+            aim_error_detail_set("<AIM WFX 1-RDM Provenance>: closing tag has no opening tag");
+            return AIM_ERR_PARSE;
+        }
+        return AIM_OK;
+    }
+    const char *open = body - (sizeof(open_tag) - 1u);
+    const char *after_close = end + sizeof(close_tag) - 1u;
+    if (aim_wfx_find_span(buf, open, close_tag) ||
+        aim_wfx_find_span(after_close, document_end, open_tag) ||
+        aim_wfx_find_span(after_close, document_end, close_tag)) {
+        aim_error_detail_set("<AIM WFX 1-RDM Provenance>: repeated or unmatched tag");
+        return AIM_ERR_PARSE;
+    }
+
+    const char *p = body;
+    while (p < end && isspace((unsigned char)*p)) ++p;
+    uint32_t ordinal = 0u;
+    const char *digits = p;
+    while (p < end && *p >= '0' && *p <= '9') {
+        uint32_t digit = (uint32_t)(*p - '0');
+        if (ordinal > ((uint32_t)INT32_MAX - digit) / 10u) {
+            aim_error_detail_set("<AIM WFX 1-RDM Provenance>: source ordinal is outside the positive 32-bit range");
+            return AIM_ERR_PARSE;
+        }
+        ordinal = ordinal * 10u + digit;
+        ++p;
+    }
+    if (p == digits || ordinal == 0u || p == end || !isspace((unsigned char)*p)) {
+        aim_error_detail_set("<AIM WFX 1-RDM Provenance>: expected a positive source ordinal and density kind");
+        return AIM_ERR_PARSE;
+    }
+    while (p < end && isspace((unsigned char)*p)) ++p;
+    const char *kind_begin = p;
+    while (p < end && !isspace((unsigned char)*p)) ++p;
+    size_t kind_len = (size_t)(p - kind_begin);
+    int32_t kind = AIM_WFX_DEFAULT_ORBITALS;
+    if (kind_len == sizeof("CI_UNRELAXED") - 1u &&
+        memcmp(kind_begin, "CI_UNRELAXED", kind_len) == 0) kind = AIM_WFX_CI_UNRELAXED;
+    else if (kind_len == sizeof("ZVEC_RELAXED") - 1u &&
+             memcmp(kind_begin, "ZVEC_RELAXED", kind_len) == 0) kind = AIM_WFX_ZVEC_RELAXED;
+    else {
+        aim_error_detail_set("<AIM WFX 1-RDM Provenance>: density kind must be CI_UNRELAXED or ZVEC_RELAXED");
+        return AIM_ERR_PARSE;
+    }
+    while (p < end && isspace((unsigned char)*p)) ++p;
+    if (p != end) {
+        aim_error_detail_set("<AIM WFX 1-RDM Provenance>: expected exactly two values with no trailing text");
+        return AIM_ERR_PARSE;
+    }
+    *state_out = (int32_t)ordinal;
+    *kind_out = kind;
+    return AIM_OK;
 }
 
 static int aim_wfx_identity_read_i64(const char *begin, const char *end, const char *tag,
@@ -3524,6 +3594,16 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
         }
     }
 
+    int has_1rdm_provenance = 0;
+    int32_t provenance_state = 0, provenance_kind = AIM_WFX_DEFAULT_ORBITALS;
+    int32_t provenance_rc = aim_wfx_parse_1rdm_provenance(
+        buf, &has_1rdm_provenance, &provenance_state, &provenance_kind);
+    if (provenance_rc != AIM_OK) {
+        free(mat_buf);
+        if (status_out) *status_out = provenance_rc;
+        return NULL;
+    }
+
     int spinor = aim_wfx_is_spinor(buf);
     int spin_free = spinor && aim_wfx_is_spin_free(buf);
     double c_light;
@@ -3818,9 +3898,14 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
         aim_wfx_tag_text(buf, "<Model>", wfn->model, sizeof(wfn->model));
         wfn->wfx_state = wfx_state;
         wfn->wfx_density_kind = density_kind;
+        if (has_1rdm_provenance && wfx_state == 0) {
+            /* The tag belongs to the primary orbitals. A selected current-file RDM remains authoritative and coexists. */
+            wfn->wfx_state = provenance_state;
+            wfn->wfx_density_kind = provenance_kind;
+        }
         wfn->em_frame_index = has_frames ? frame_index : 0;
         aim_rdm_archive *rdm_archive = NULL;
-        fail = aim_wfx_parse_rdm_archive(buf, &rdm_archive);
+        if (fail == AIM_OK) fail = aim_wfx_parse_rdm_archive(buf, &rdm_archive);
         if (fail == AIM_OK && rdm_archive) {
             wfn->rdm_archive = rdm_archive;
             int32_t identity_status = aim_wfx_identity_from_archive(
@@ -4194,10 +4279,8 @@ aim_wfn *aim_wfn_load_wfx_state_identity(
         if (status_out) *status_out = status;
         return NULL;
     }
-    if (selector->density_kind == AIM_WFX_DEFAULT_ORBITALS) {
-        wfn->wfx_state = 0;
-        wfn->wfx_density_kind = AIM_WFX_DEFAULT_ORBITALS;
-    } else if (wfn->wfx_state != selected_ordinal || wfn->wfx_density_kind != selector->density_kind) {
+    if (selector->density_kind != AIM_WFX_DEFAULT_ORBITALS &&
+        (wfn->wfx_state != selected_ordinal || wfn->wfx_density_kind != selector->density_kind)) {
         aim_wfn_destroy(wfn);
         if (status_out) *status_out = AIM_ERR_PARSE;
         return NULL;

@@ -358,8 +358,9 @@ typedef struct aim_wfx_state_selector {
 } aim_wfx_state_selector;
 
 /* Identity of the selected WFX or AIM-H5 state. state_id and native_root are -1 when unavailable; native_root_resolved
- * is then zero and native_root_index_base is -1. wfx_state is the independent, one-based catalog ordinal;
- * density_kind identifies whether that state uses primary orbitals or a state-specific 1-RDM block. */
+ * is then zero and native_root_index_base is -1. wfx_state and density_kind retain the selected source 1-RDM identity.
+ * In a rewritten WFX, that source ordinal can refer to a block in the input file which is absent from the output; it is
+ * provenance and does not select an RDM block in the output file. */
 typedef struct aim_wfx_state_identity {
     int64_t state_id;
     int64_t native_root;
@@ -401,8 +402,10 @@ typedef struct aim_wfx_state_identity {
 AIM_API aim_wfn *aim_wfn_load_wfx_state(const char *path, int32_t wfx_state, int32_t density_kind,
                                              int32_t *status_out);
 
-/* Report the 1-RDM source selected during loading. Both outputs are required. When the original file did not
- * supply a selected 1-RDM, both outputs are zero and the function returns AIM_ERR_UNSUPPORTED. */
+/* Report the selected 1-RDM source. Both outputs are required. A rewritten WFX can retain this source as provenance
+ * while carrying its numerical density in primary orbitals; the reported source ordinal need not name a block in that
+ * rewritten file and never causes a missing block to be selected. When neither a selected source nor its provenance is
+ * present, both outputs are zero and the function returns AIM_ERR_UNSUPPORTED. */
 AIM_API int32_t aim_wfn_get_wfx_state(const aim_wfn *wfn, int32_t *wfx_state_out, int32_t *density_kind_out);
 
 /* Select by `<AIM RDM State Catalog>` identity. The returned handle retains native identity and reports the

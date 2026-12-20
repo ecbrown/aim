@@ -3,10 +3,9 @@
  *
  * The HeH+ file is a DIRAC export (Levy-Leblond RHF, PGA-WFX-2.0) with Kramers spinor blocks and a state catalog whose
  * one-particle record is the spinor 1-RDM. The scalar handle keeps that archive, and the writer writes it back without
- * the spinor blocks, which a scalar handle cannot hold. The loader refused the rewritten file (AIM_ERR_PARSE): with
- * no spinor block to say otherwise it asked the selected state for a primary-orbitals link or a CI density, and the
- * state has neither, only its SCF density as a spinor tensor. The scalar payload is that state's scalar orbitals, as it
- * already is in the original file, so the rewritten file reads the same way.
+ * the spinor blocks, which a scalar handle cannot hold. The scalar payload is that state's scalar orbitals, as it already
+ * is in the original file. For a selected legacy state-specific 1-RDM, the writer carries its source ordinal and kind as
+ * provenance while the primary orbitals continue to carry the numerical density.
  *
  * Checked on the rewritten file: it loads; it has the atoms, basis and electrons of the original and its density at
  * eight points; the pair-density tier and the state identity are the same; every record of the archive (states, links,
@@ -222,15 +221,13 @@ static int archive_differences(const aim_rdm_archive *a, const aim_rdm_archive *
     return bad;
 }
 
-/* Who the state is: every field of its catalog identity. wfx_state and density_kind are left out on purpose: they say which
- * legacy <State Specific 1-RDMs> block the first load took the density from (state 1, CI_UNRELAXED here), and the
- * rewritten file carries the natural orbitals of that block, not the block, so a reload reports 0 and the default. The
- * density is the same either way (compared above). */
+/* The catalog identity and selected-source provenance both survive a WFX rewrite. */
 static int same_identity(const aim_wfn *a, const aim_wfn *b)
 {
     aim_wfx_state_identity x, y;
     if (aim_wfn_get_wfx_state_identity(a, &x) != AIM_OK || aim_wfn_get_wfx_state_identity(b, &y) != AIM_OK) return 0;
-    return x.state_id == y.state_id && x.native_root == y.native_root && x.native_root_index_base == y.native_root_index_base &&
+    return x.wfx_state == y.wfx_state && x.density_kind == y.density_kind &&
+           x.state_id == y.state_id && x.native_root == y.native_root && x.native_root_index_base == y.native_root_index_base &&
            x.native_root_resolved == y.native_root_resolved &&
            x.identity_record_present == y.identity_record_present && x.solved == y.solved && x.converged == y.converged &&
            x.selected == y.selected && x.has_native_root == y.has_native_root && x.has_energy == y.has_energy &&
@@ -242,6 +239,19 @@ static int same_identity(const aim_wfn *a, const aim_wfn *b)
            str_eq(x.producer, y.producer) && str_eq(x.method, y.method) && str_eq(x.symmetry, y.symmetry) &&
            str_eq(x.spin_sector, y.spin_sector) && str_eq(x.state_label, y.state_label) &&
            str_eq(x.ensemble_label, y.ensemble_label) && str_eq(x.data_status, y.data_status);
+}
+
+static int selected_source_is(const char *label, const aim_wfn *wfn, int32_t expected_state, int32_t expected_kind,
+                              const char *which)
+{
+    int32_t state = -1, kind = -1;
+    int32_t status = aim_wfn_get_wfx_state(wfn, &state, &kind);
+    char msg[256];
+    (void)snprintf(msg, sizeof(msg), "%s: %s selected-source status/state/kind (%d/%d/%d)", label, which,
+                   (int)status, (int)state, (int)kind);
+    if (expected_state > 0)
+        return expect(status == AIM_OK && state == expected_state && kind == expected_kind, msg);
+    return expect(status == AIM_ERR_UNSUPPORTED && state == 0 && kind == AIM_WFX_DEFAULT_ORBITALS, msg);
 }
 
 /* ---- the round trips --------------------------------------------------------------------------------------- */
@@ -261,7 +271,8 @@ static void hamiltonian_of(const aim_wfn *w, char *label, size_t cap, char *mode
 /* Loads `source`, writes it, reloads it and compares: the handle, the density, the archive and the second write.
  * `with_archive` says whether the file carries a state catalog to compare; `hamiltonian` and `model` are the words the
  * original declares ("" for none), which the rewritten file declares as well. */
-static int round_trip(const char *label, const char *source, int with_archive, const char *hamiltonian, const char *model)
+static int round_trip(const char *label, const char *source, int with_archive, const char *hamiltonian, const char *model,
+                      int32_t expected_wfx_state, int32_t expected_density_kind)
 {
     const char *first = AIM_BINARY_DIR "/wfx_roundtrip_first.wfx";
     const char *second = AIM_BINARY_DIR "/wfx_roundtrip_second.wfx";
@@ -270,15 +281,41 @@ static int round_trip(const char *label, const char *source, int with_archive, c
     aim_wfn *w0 = aim_wfn_load_file(source, NULL, NULL, NULL, &status);
     (void)snprintf(msg, sizeof(msg), "%s: load the original (status %d)", label, (int)status);
     if (!expect(w0 != NULL && status == AIM_OK, msg)) return 0;
+    int ok = 1;
+    ok = selected_source_is(label, w0, expected_wfx_state, expected_density_kind, "original") && ok;
+    if (expected_wfx_state > 0) {
+        int32_t selected_status = AIM_OK;
+        aim_wfn *explicit_source = aim_wfn_load_wfx_state(source, expected_wfx_state, expected_density_kind,
+                                                          &selected_status);
+        (void)snprintf(msg, sizeof(msg), "%s: explicit selector chooses the current source block (status %d)", label,
+                       (int)selected_status);
+        ok = expect(explicit_source != NULL && selected_status == AIM_OK, msg) && ok;
+        if (explicit_source) {
+            ok = selected_source_is(label, explicit_source, expected_wfx_state, expected_density_kind,
+                                    "explicit selector") && ok;
+            ok = same_density(w0, explicit_source) && ok;
+        }
+        aim_wfn_destroy(explicit_source);
+    }
 
     (void)remove(first);
     (void)remove(second);
     (void)snprintf(msg, sizeof(msg), "%s: aim_wfn_write_wfx3", label);
-    int ok = expect(aim_wfn_write_wfx3(w0, first) == AIM_OK, msg);
-    aim_wfn *w1 = ok ? aim_wfn_load_file(first, NULL, NULL, NULL, &status) : NULL;
+    int write_ok = expect(aim_wfn_write_wfx3(w0, first) == AIM_OK, msg);
+    ok = write_ok && ok;
+    if (write_ok && expected_wfx_state > 0) {
+        int32_t selected_status = AIM_OK;
+        aim_wfn *selected = aim_wfn_load_wfx_state(first, expected_wfx_state, expected_density_kind, &selected_status);
+        (void)snprintf(msg, sizeof(msg), "%s: provenance does not select an absent source block (status %d)", label,
+                       (int)selected_status);
+        ok = expect(selected == NULL && selected_status == AIM_ERR_UNSUPPORTED, msg) && ok;
+        aim_wfn_destroy(selected);
+    }
+    aim_wfn *w1 = write_ok ? aim_wfn_load_file(first, NULL, NULL, NULL, &status) : NULL;
     (void)snprintf(msg, sizeof(msg), "%s: the rewritten file loads (status %d)", label, (int)status);
     ok = expect(w1 != NULL && status == AIM_OK, msg) && ok;
     if (w1) {
+        ok = selected_source_is(label, w1, expected_wfx_state, expected_density_kind, "rewritten") && ok;
         (void)snprintf(msg, sizeof(msg), "%s: atoms, basis and electrons are those of the original", label);
         ok = expect(aim_wfn_natoms(w0) == aim_wfn_natoms(w1) && aim_wfn_nao(w0) == aim_wfn_nao(w1) &&
                     fabs(aim_wfn_nelec(w0) - aim_wfn_nelec(w1)) <= 1e-12, msg) && ok;
@@ -463,18 +500,76 @@ static int model_survives(const char *water, const char *scratch, const char *re
     return ok;
 }
 
+static int provenance_refusal(const char *label, const char *scratch, const char *text)
+{
+    char msg[256];
+    int32_t status = AIM_OK;
+    int made = text && write_file(scratch, text, strlen(text));
+    (void)snprintf(msg, sizeof(msg), "%s: write the metadata variant", label);
+    int ok = expect(made, msg);
+    aim_wfn *wfn = made ? aim_wfn_load_file(scratch, NULL, NULL, NULL, &status) : NULL;
+    (void)snprintf(msg, sizeof(msg), "%s: malformed or conflicting provenance is refused (status %d)", label, (int)status);
+    ok = expect(wfn == NULL && status == AIM_ERR_PARSE, msg) && ok;
+    aim_wfn_destroy(wfn);
+    (void)remove(scratch);
+    return ok;
+}
+
+static int provenance_refusals(const char *heh, const char *scratch)
+{
+    static const char malformed_block[] = "<AIM WFX 1-RDM Provenance>\n 1 UNKNOWN\n</AIM WFX 1-RDM Provenance>\n";
+    static const char zero_ordinal_block[] = "<AIM WFX 1-RDM Provenance>\n 0 CI_UNRELAXED\n</AIM WFX 1-RDM Provenance>\n";
+    static const char valid_block[] = "<AIM WFX 1-RDM Provenance>\n 1 CI_UNRELAXED\n</AIM WFX 1-RDM Provenance>\n";
+    char *source = read_file(heh, NULL);
+    char *malformed = source ? insert_before(source, "<AIM Native Energy Terms>", malformed_block) : NULL;
+    char *zero_ordinal = source ? insert_before(source, "<AIM Native Energy Terms>", zero_ordinal_block) : NULL;
+    char *one_valid = source ? insert_before(source, "<AIM Native Energy Terms>", valid_block) : NULL;
+    char *duplicate = one_valid ? insert_before(one_valid, "<AIM Native Energy Terms>", valid_block) : NULL;
+    int ok = 1;
+    ok = provenance_refusal("unknown source density kind", scratch, malformed) && ok;
+    ok = provenance_refusal("zero source ordinal", scratch, zero_ordinal) && ok;
+    ok = provenance_refusal("duplicate source provenance", scratch, duplicate) && ok;
+    free(source);
+    free(malformed);
+    free(zero_ordinal);
+    free(one_valid);
+    free(duplicate);
+    return ok;
+}
+
 int main(void)
 {
+    static const char second_zvec_block[] = "<RDM Block>\n 2 ZVEC_RELAXED\n"
+                                            " 2.000000000000000E+00 0.000000000000000E+00\n"
+                                            " 0.000000000000000E+00 1.387778780781446E-17\n</RDM Block>\n";
+    static const char primary_provenance[] = "<AIM WFX 1-RDM Provenance>\n 1 CI_UNRELAXED\n"
+                                              "</AIM WFX 1-RDM Provenance>\n";
     const char *heh = AIM_SOURCE_DIR "/tests/data/heh_dirac_ll_rhf.wfx";
     const char *scratch = AIM_BINARY_DIR "/wfx_roundtrip_variant.wfx";
+    const char *zvec_source = AIM_BINARY_DIR "/wfx_roundtrip_zvec_source.wfx";
     char msg[256];
 
     /* the DIRAC HeH+ export: spinor blocks, a catalog, the Kramers 1-RDM tensor */
-    (void)round_trip("HeH+ (DIRAC, spinor blocks and catalog)", heh, 1, "LEVY-LEBLOND", "LEVY-LEBLOND-RHF");
+    (void)round_trip("HeH+ (DIRAC, spinor blocks and catalog)", heh, 1, "LEVY-LEBLOND", "LEVY-LEBLOND-RHF",
+                     1, AIM_WFX_CI_UNRELAXED);
     (void)round_trip("HeH+ (DIRAC, Levy-Leblond RHF)", AIM_SOURCE_DIR "/tests/data/heh_dirac_levy_leblond_rhf.wfx", 1, "LEVY-LEBLOND",
-                     "LEVY-LEBLOND-RHF");
+                     "LEVY-LEBLOND-RHF", 1, AIM_WFX_CI_UNRELAXED);
+    char *heh_text = read_file(heh, NULL);
+    char *two_rdms = heh_text ? insert_before(heh_text, "</State Specific 1-RDMs>", second_zvec_block) : NULL;
+    char *zvec_text = two_rdms ? insert_before(two_rdms, "<AIM Native Energy Terms>", primary_provenance) : NULL;
+    int zvec_made = zvec_text && write_file(zvec_source, zvec_text, strlen(zvec_text));
+    (void)expect(zvec_made, "make a two-state ZVEC_RELAXED fixture with distinct primary provenance");
+    if (zvec_made)
+        (void)round_trip("HeH+ (alternate ZVEC_RELAXED selection)", zvec_source, 1, "LEVY-LEBLOND", "LEVY-LEBLOND-RHF",
+                         2, AIM_WFX_ZVEC_RELAXED);
+    free(heh_text);
+    free(two_rdms);
+    free(zvec_text);
+    (void)remove(zvec_source);
     /* a scalar file: nothing changes for it, and it declares no Hamiltonian */
-    (void)round_trip("water (scalar)", AIM_SOURCE_DIR "/tests/data/h2o_rhf_631gs.wfx", 0, "", "");
+    (void)round_trip("water (scalar)", AIM_SOURCE_DIR "/tests/data/h2o_rhf_631gs.wfx", 0, "", "", 0,
+                     AIM_WFX_DEFAULT_ORBITALS);
+    (void)provenance_refusals(heh, scratch);
 
     /* a Hamiltonian that AIM does not evaluate is still declared after a rewrite */
     (void)hamiltonian_survives(heh, AIM_BINARY_DIR "/wfx_roundtrip_x2c.wfx", AIM_BINARY_DIR "/wfx_roundtrip_x2c_out.wfx");
