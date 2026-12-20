@@ -170,6 +170,48 @@ AIM_API aim_wfn *aim_wfn_from_geometry(
  * come from the native SCF. The string belongs to the wavefunction. */
 AIM_API const char *aim_wfn_scf_flag(const aim_wfn *wfn);
 
+/* Native real RHF/ROHF refinement report. Stability is classified only when the exact orbital Hessian
+ * inertia was checked; a large space may be stationary with stability left unclassified. */
+#define AIM_SCF_STABILITY_UNCLASSIFIED 0
+#define AIM_SCF_STABILITY_STABLE       1
+#define AIM_SCF_STABILITY_UNSTABLE     2
+typedef struct aim_scf_solve_report {
+    int32_t status;                 /* AIM_OK, AIM_ERR_CONVERGE, or setup/integral error */
+    int32_t converged;              /* the recomputed current-Hamiltonian orbital gradient met tolerance */
+    int32_t stationary;             /* 1 only after energy, S-orthogonality, and projected gradient checks */
+    int32_t stability_status;       /* AIM_SCF_STABILITY_*; stable means positive exact Hessian on this tangent */
+    int32_t iterations;             /* accepted or rejected trust-region trials */
+    int32_t n_rotations;            /* nonredundant occupation-changing orbital rotations */
+    int32_t symmetry_ops_used;      /* operations that survived the final exact J/K density stabilizer check */
+    int32_t symmetry_builds;        /* all base/trial J/K builds in this solve */
+    int32_t symmetry_builds_reduced;/* builds that used a certified non-C1 group */
+    int32_t symmetry_builds_full;   /* builds that used every verified operation */
+    int64_t symmetry_quartets_computed;
+    int64_t symmetry_quartets_equivalent;
+    double  energy_ha;              /* total electronic plus nuclear energy for the Hamiltonian actually solved */
+    double  orbital_gradient_max;   /* largest absolute unscaled nonredundant gradient component, hartree */
+    double  overlap_defect;         /* largest |C^T S C - I| of the returned occupied orbitals */
+    double  seed_overlap_defect;    /* same check on the incoming occupied orbitals; NaN for geometry guesses */
+    double  hessian_min_eigenvalue; /* hartree; NaN when stability_status is unclassified */
+    double  hessian_symmetry_error; /* relative dense HVP transpose mismatch; NaN when inertia was not checked */
+    double  hvp_linearity_error;    /* relative H(a + 2b) - H(a) - 2H(b) residual from the exact integral handle */
+    char    symmetry_group[16];     /* final certified integral group, or C1 */
+    char    integral_provider[40];  /* "internal" or the explicit provider name/version */
+    char    detail[200];            /* empty on success, otherwise the reason in words */
+} aim_scf_solve_report;
+
+/* Refine a supported scalar determinant in the Hamiltonian and exact AO basis carried by seed_wfn.
+ * The seed is immutable; the returned wavefunction is independently owned. multiplicity = 0 infers
+ * the seed's high-spin ROHF target (or closed-shell RHF); positive values select that target and must
+ * match the seed's integer occupations. The solver recomputes overlap, one-electron Hamiltonian,
+ * direct J/K, total energy, orbital stationarity and overlap orthonormality. Unsupported complex,
+ * correlated, magnetic, or time-dependent states are refused. */
+AIM_API aim_wfn *aim_wfn_run_scf(
+    aim_ctx *ctx,
+    const aim_wfn *seed_wfn,
+    int32_t multiplicity,
+    aim_scf_solve_report *report_out);
+
 /* Uniform electric field in atomic units (NULL for zero). The total SCF energy includes the
  * electronic +E.r and nuclear -sum_A Z_A E.R_A terms about the coordinate origin. */
 AIM_API aim_wfn *aim_wfn_from_geometry_field(

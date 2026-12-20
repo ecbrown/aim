@@ -270,6 +270,32 @@ int main(int argc, char **argv)
     test_gaussian_nucleus_refusal(&prov);
     test_primitive_limit_refusal(&prov);
     test_angular_momentum_limit_refusal(&prov);
+
+    /* The seed-refinement route must carry one explicit provider handle through S/H and every J/K build. */
+    {
+        aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+        const double z[2] = {1.0, 1.0};
+        const double xyz[6] = {0.0, 0.0, -0.7005, 0.0, 0.0, 0.7005};
+        aim_wfn *seed = aim_wfn_from_geometry(ctx, 2, z, xyz, 0, 1, NULL);
+        aim_scf_solve_report native_report = {0}, external_report = {0};
+        aim_wfn *native = seed ? aim_wfn_run_scf(ctx, seed, 0, &native_report) : NULL;
+        aim_wfn *external = seed ? aim_wfn_run_scf_with_provider(ctx, seed, 0, &prov, &external_report) : NULL;
+        const int provider_ok = native && external && native_report.stationary && external_report.stationary &&
+                                native_report.status == AIM_OK && external_report.status == AIM_OK &&
+                                fabs(native_report.energy_ha - external_report.energy_ha) < 1e-9 &&
+                                strncmp(external_report.integral_provider, prov.name, strlen(prov.name)) == 0 &&
+                                external_report.hvp_linearity_error <= 1e-10 &&
+                                external_report.hessian_symmetry_error <= 1e-7;
+        if (!provider_ok) {
+            fprintf(stderr, "FAIL: provider-backed HF refinement parity (native %.12g, provider %.12g, provider %s)\n",
+                    native_report.energy_ha, external_report.energy_ha, external_report.integral_provider);
+            ++n_fail;
+        }
+        aim_wfn_destroy(external);
+        aim_wfn_destroy(native);
+        aim_wfn_destroy(seed);
+        aim_ctx_destroy(ctx);
+    }
     aim_ints_provider_unload(dso);
     printf(n_fail ? "test_ints_provider: %d FAILURES\n" : "test_ints_provider: all gates passed\n", n_fail);
     return n_fail ? 1 : 0;

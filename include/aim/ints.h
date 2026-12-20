@@ -190,6 +190,16 @@ AIM_API aim_ints *aim_ints_create_with_provider(
     int32_t *status_out /* nullable */);
 AIM_API const char *aim_ints_provider_name(const aim_ints *ints);
 
+/* As aim_wfn_run_scf, with one explicit provider handle used for overlap, core integrals, and every
+ * direct J/K build in the same solve. The provider ABI supports point nuclei only. No global provider
+ * state or implicit fallback is used; the returned wavefunction owns its ordinary native basis data. */
+AIM_API aim_wfn *aim_wfn_run_scf_with_provider(
+    aim_ctx *ctx,
+    const aim_wfn *seed_wfn,
+    int32_t multiplicity,
+    const aim_ints_provider *provider,
+    aim_scf_solve_report *report_out);
+
 /* (ab|cd) of one shell quartet, row-major out[na * nb * nc * nd] in the AO order of aim_ints_shell */
 AIM_API int32_t aim_ints_eri_shells(
     const aim_ints *ints,

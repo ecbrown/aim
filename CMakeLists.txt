@@ -1336,6 +1336,8 @@ target_compile_definitions(test_native_terms_audit_c PRIVATE AIM_CLI_BIN_PATH="$
 add_dependencies(test_native_terms_audit_c aim_cli)
 aim_add_c_test_pair(c_gaussian_df gaussian_df LOCK gaussian_df_scratch)
 aim_add_c_test_pair(c_auto_scf auto_scf)
+target_include_directories(test_auto_scf_c PRIVATE src)
+target_include_directories(test_auto_scf_hosted_c PRIVATE src)
 aim_add_c_test_pair(c_state_checks state_checks CASES accessor rdm spectral scf scf_gauge scf_ties scf_input)
 set_tests_properties(c_state_checks_accessor c_state_checks_accessor_hosted PROPERTIES RESOURCE_LOCK state_checks_wfx)
 aim_add_c_test_pair(c_selector selector)
