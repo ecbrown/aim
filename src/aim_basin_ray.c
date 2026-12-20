@@ -1219,8 +1219,6 @@ enum {
     AIM_WFN_REGIONAL_N_CHANNELS
 };
 
-#define AIM_WFN_REGIONAL_RAY_DEPTH_DEFAULT 18
-
 typedef struct aim_wfn_regional_origin {
     int32_t row;
     int32_t atom;
@@ -1567,7 +1565,7 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         !angular_error_E_out || !n_basins_out || wfn->n_atoms <= 0 || max_basins < wfn->n_atoms ||
         !(tol_N > 0.0) || !isfinite(tol_N) || !(tol_E > 0.0) || !isfinite(tol_E) || max_rays < 0)
         return AIM_ERR_ARG;
-    double *population_error_by_row = NULL;
+    double *angular_population_error_by_row = NULL;
     if (wfn->pair_unavailable || wfn->wfx_is_spinor || wfn->n_edf != 0 || wfn->xc_trunc_residual != 0.0)
         return AIM_ERR_UNSUPPORTED;
     const double use_tol_N = aim_basin_effective_population_tolerance(ctx, tol_N);
@@ -1695,12 +1693,12 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         radial_error_E_out[n_rows] = angular_error_E_out[n_rows] = 0.0;
         ++n_rows;
     }
-    if ((size_t)n_rows > SIZE_MAX / sizeof(*population_error_by_row)) {
+    if ((size_t)n_rows > SIZE_MAX / sizeof(*angular_population_error_by_row)) {
         status = AIM_ERR_RANGE;
         goto regional_done;
     }
-    population_error_by_row = (double *)calloc((size_t)n_rows, sizeof(*population_error_by_row));
-    if (!population_error_by_row) {
+    angular_population_error_by_row = (double *)calloc((size_t)n_rows, sizeof(*angular_population_error_by_row));
+    if (!angular_population_error_by_row) {
         status = AIM_ERR_NOMEM;
         goto regional_done;
     }
@@ -1772,8 +1770,6 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         channels.workspace_destroy = aim_wfn_regional_workspace_destroy;
         channels.sample = aim_wfn_regional_sample;
         aim_basin_field field = partition.field;
-        if (!aim_ctx_param_is_set_key(ctx, "basin.ray_max_depth") && field.ray_max_depth <= 0)
-            field.ray_max_depth = AIM_WFN_REGIONAL_RAY_DEPTH_DEFAULT;
         field.channels = &channels;
         field.target = k;
         field.compute_bie = 0; /* the vector sampler carries the exact Maxwell field without the legacy sample callback */
@@ -1879,7 +1875,7 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         }
         free(origins);
         const double population_error = total.err_N + total.angular_error_N;
-        population_error_by_row[row] = population_error;
+        angular_population_error_by_row[row] = total.angular_error_N;
         if (!isfinite(total.N) || !isfinite(population_error) || population_error > region_tol_N ||
             total.n_unresolved_nodes || total.n_unresolved_rays || total.n_unlisted_max_nodes ||
             total.n_coordinate_limit_events || (n_origins == 1 && !isfinite(total.vol))) region_converged = 0;
@@ -1965,15 +1961,16 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
             size_t used = 0;
             for (int32_t r = 0; r < n_rows && r < 5; ++r) {
                 const int wrote = snprintf(rows + used, sizeof(rows) - used,
-                    "%s%d/%d/%d=%.6g/%.3g/%d", r ? ";" : "", (int)r,
+                    "%s%d/%d/%d=%.6g/%.3g/%.3g/%d", r ? ";" : "", (int)r,
                     (int)atoms_out[r].atom_index, (int)atoms_out[r].host_basin,
-                    atoms_out[r].N, population_error_by_row ? population_error_by_row[r] : NAN,
+                    atoms_out[r].N, errors_out[r].radial_error_N,
+                    angular_population_error_by_row ? angular_population_error_by_row[r] : NAN,
                     (int)errors_out[r].n_unconverged_panels);
                 if (wrote < 0 || (size_t)wrote >= sizeof(rows) - used) break;
                 used += (size_t)wrote;
             }
             aim_error_detail_set("scalar regional population closure %.9g exceeds summed estimate %.9g; "
-                                 "rows(row/atom/host=N/error/panels) %s",
+                                 "rows(row/atom/host=N/radial/angular/panels) %s",
                                  population_residual, sum_population_error, rows);
             status = AIM_ERR_CONVERGE;
         } else {
@@ -1996,7 +1993,7 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
     }
 
 regional_done:
-    free(population_error_by_row);
+    free(angular_population_error_by_row);
     free(nucleus_owner);
     free(row_of_attr);
     free(primary_nucleus);
