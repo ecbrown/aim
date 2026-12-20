@@ -40,8 +40,8 @@ foreach(_case_dir IN ITEMS "${_aim_test_zoo_h2}" "${_aim_test_zoo_water}" "${_ai
     COMMAND "${CMAKE_COMMAND}" -E rm -f "${_topology}"
     COMMAND $<TARGET_FILE:aim_cli> convert "${_case_dir}/input.wfx" "${_topology}"
     COMMAND $<TARGET_FILE:aim_cli> graph "${_topology}" --cpus "${AIM_TEST_THREAD_COUNT}"
-    COMMAND $<TARGET_FILE:aim_cli> scene "${_topology}" --format svg --out "${_graph}" --title "${_scene_title}"
-    COMMAND $<TARGET_FILE:aim_cli> scene "${_topology}" --format json --out "${_scene}" --title "${_scene_title}"
+    COMMAND $<TARGET_FILE:aim_cli> scene "${_topology}" --scene-layers 127 --format svg --out "${_graph}" --title "${_scene_title}"
+    COMMAND $<TARGET_FILE:aim_cli> scene "${_topology}" --scene-layers 127 --format json --out "${_scene}" --title "${_scene_title}"
     DEPENDS aim_cli "${_case_dir}/input.wfx"
     VERBATIM)
   add_custom_command(OUTPUT "${_viewer}"
