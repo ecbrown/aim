@@ -2204,15 +2204,16 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
                 (long long)signature_failures, (long long)integrated_failures);
             aim_error_detail_set(
                 "shared-owner %s cost profile (not a basin integral): origin=%d fold=%d rows=%d status=%d "
-                "direction=(%.3g,%.3g,%.3g) phi=%.3g rowN=[%s] %sN=%.9g delta=%.3g rN=%.2g tN=%.2g "
-                "rays=%lld points=%lld unres=%lld/%lld missing=%lld stationary=%lld "
+                "d=(%.3g,%.3g,%.3g) phi=%.3g rowN=[%s] %sN=%.9g delta=%.3g rN=%.2g tN=%.2g "
+                "rays=%lld[%lld,%lld] points=%lld unres=%lld/%lld missing=%lld stationary=%lld "
                 "work=[probe=%s owner=%lld/%lld sample=%lld rho=%lld bie=%lld]",
                 cost_profile_mode == 1 ? "one-ray" : "one-meridian",
                 (int)origin_owner, (int)fold, (int)batch_rows, (int)profile_status,
                 direction[0], direction[1], direction[2], phi, row_summary,
                 cost_profile_mode == 1 ? "ray" : "line", profile.N, row_sum - profile.N,
                 profile.err_N, profile_report.angular_error_N,
-                (long long)profile_report.n_rays, (long long)profile_report.n_points,
+                (long long)profile_report.n_rays, (long long)profile.work.n_signature_ray_calls,
+                (long long)profile.work.n_integrated_ray_calls, (long long)profile_report.n_points,
                 (long long)profile.n_unresolved_nodes, (long long)profile.n_unresolved_rays,
                 (long long)profile.n_unlisted_max_nodes, (long long)profile.n_stationary_boundary_nodes,
                 probe_summary,
