@@ -1,0 +1,721 @@
+<!doctype html>
+<!-- Copyright (C) 2026 Eric C. Brown. SPDX-License-Identifier: MIT. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>AIM Zoo scene viewer</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --page: #f2f5f7;
+      --paper: #ffffff;
+      --inset: #f7f9fb;
+      --ink: #18202a;
+      --muted: #56626e;
+      --line: #d5dce3;
+      --accent: #2459a6;
+      --teal: #0d7a83;
+      --warm: #b3680d;
+      --chip: #e7ecf1;
+      --focus: #a64c23;
+      --canvas: #101b26;
+      --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        color-scheme: dark;
+        --page: #0f1419;
+        --paper: #161d24;
+        --inset: #121920;
+        --ink: #e3e9ef;
+        --muted: #98a3ae;
+        --line: #2a333c;
+        --accent: #78a8ef;
+        --teal: #47bcc5;
+        --warm: #e9a24a;
+        --chip: #1f2830;
+        --focus: #f0a873;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px max(16px, env(safe-area-inset-left, 0px)) 30px max(16px, env(safe-area-inset-right, 0px));
+      color: var(--ink);
+      background: var(--page);
+      font: 15px/1.55 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    main { width: min(100%, 1220px); margin: 0 auto; display: grid; gap: 16px; }
+    header { display: grid; gap: 7px; padding: 2px 2px 8px; }
+    .eyebrow { color: var(--muted); font: 600 11px/1.4 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: clamp(23px, 4vw, 35px); line-height: 1.16; letter-spacing: -.025em; text-wrap: balance; }
+    h2 { font-size: 15px; line-height: 1.3; }
+    .lede { max-width: 72ch; color: var(--muted); }
+    .status, .error {
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      padding: 11px 14px;
+      background: var(--paper);
+      color: var(--muted);
+    }
+    .error { border-color: color-mix(in srgb, #b8342a 45%, var(--line)); color: var(--ink); }
+    .error strong { color: #b8342a; }
+    .viewer {
+      display: grid;
+      grid-template-columns: minmax(0, 1.65fr) minmax(270px, .8fr);
+      gap: 14px;
+      align-items: start;
+    }
+    .visual, .details {
+      min-width: 0;
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      background: var(--paper);
+      box-shadow: 0 8px 24px rgb(23 38 52 / .055);
+    }
+    .visual { padding: 10px; display: grid; gap: 11px; }
+    .canvas-wrap { position: relative; overflow: hidden; border-radius: 9px; background: var(--canvas); }
+    canvas {
+      display: block;
+      width: 100%;
+      height: clamp(330px, 52vw, 590px);
+      min-height: 300px;
+      touch-action: none;
+      cursor: grab;
+      outline: none;
+    }
+    canvas:active { cursor: grabbing; }
+    canvas:focus-visible { outline: 3px solid var(--focus); outline-offset: -4px; border-radius: 9px; }
+    .gesture {
+      position: absolute;
+      left: 10px;
+      bottom: 9px;
+      max-width: calc(100% - 20px);
+      padding: 4px 8px;
+      border: 1px solid rgb(255 255 255 / .14);
+      border-radius: 6px;
+      background: rgb(10 18 25 / .78);
+      color: #e5edf4;
+      font-size: 11px;
+      pointer-events: none;
+    }
+    .actions, .layers, .legend, .badges { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+    button, select {
+      min-height: 36px;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      padding: 6px 10px;
+      color: var(--ink);
+      background: var(--paper);
+      font: inherit;
+    }
+    button { cursor: pointer; font-weight: 650; }
+    button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+    button:disabled { cursor: not-allowed; opacity: .56; }
+    :is(button, select, input, canvas, a):focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+    .layers {
+      gap: 7px 13px;
+      padding: 8px 10px 10px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+    }
+    .layers legend { padding: 0 5px; color: var(--muted); font-size: 12px; font-weight: 700; }
+    .layers label { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; color: var(--ink); font-size: 12px; }
+    .layers input { margin: 0; accent-color: var(--accent); }
+    .legend { gap: 6px 14px; color: var(--muted); font-size: 11px; }
+    .key { display: inline-flex; align-items: center; gap: 6px; }
+    .swatch { width: 17px; height: 3px; border-radius: 3px; background: currentColor; }
+    .swatch.bond { color: #f1c66d; }
+    .swatch.gradient { color: #52d8c6; }
+    .swatch.contour { color: #86a7c8; }
+    .swatch.ias { height: 10px; border: 1px solid #67c9c1; background: rgb(67 185 176 / .22); }
+    .details { padding: 16px; display: grid; gap: 14px; }
+    .scene-heading { display: grid; gap: 9px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+    .scene-heading h2 { font-size: 19px; line-height: 1.25; overflow-wrap: anywhere; }
+    .badge { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 999px; padding: 3px 8px; color: var(--muted); background: var(--inset); font: 600 10px/1.35 var(--mono); }
+    .stats { display: grid; grid-template-columns: minmax(105px, .8fr) minmax(0, 1.2fr); gap: 5px 10px; margin: 0; }
+    .stats dt { color: var(--muted); font-size: 12px; }
+    .stats dd { margin: 0; overflow-wrap: anywhere; font: 600 12px/1.5 var(--mono); }
+    .cp-card { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--inset); }
+    .cp-card label { font-size: 12px; font-weight: 700; }
+    .cp-card select { width: 100%; min-width: 0; }
+    .cp-readout { min-height: 91px; padding-top: 2px; color: var(--ink); font: 11px/1.65 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+    .help, .source-note { color: var(--muted); font-size: 11px; }
+    .source-note a { color: var(--accent); }
+    footer { width: min(100%, 1220px); margin: 0 auto; padding: 3px 2px 0; color: var(--muted); font-size: 10px; }
+    [hidden] { display: none !important; }
+    @media (max-width: 790px) {
+      body { padding-top: 14px; }
+      .viewer { grid-template-columns: minmax(0, 1fr); }
+      canvas { height: min(67vh, 510px); min-height: 300px; }
+      .details { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+      .scene-heading, .cp-card { grid-column: 1 / -1; }
+      .scene-heading { grid-row: 1; }
+      .details > .help { grid-column: 1 / -1; }
+    }
+    @media (max-width: 480px) {
+      body { padding-right: 10px; padding-left: 10px; }
+      .visual { padding: 7px; }
+      canvas { height: 64vh; min-height: 280px; }
+      .details { padding: 12px; grid-template-columns: minmax(0, 1fr); }
+      .scene-heading, .cp-card, .details > .help { grid-column: auto; }
+      .actions button { flex: 1 1 auto; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="eyebrow">AIM Zoo · scene viewer</div>
+      <h1>Interactive molecular scene</h1>
+      <p class="lede">Rotate the recorded atoms, critical points, paths, contours, and interatomic surfaces. Geometry and point properties are read from the sibling <code>scene.json</code>.</p>
+    </header>
+
+    <p id="load-status" class="status" role="status">Loading scene.json…</p>
+    <p id="load-error" class="error" role="alert" hidden><strong>Scene unavailable.</strong> <span id="error-detail"></span></p>
+
+    <section id="viewer" class="viewer" aria-label="Interactive AIM molecular scene" hidden>
+      <div class="visual">
+        <div class="canvas-wrap">
+          <canvas id="scene-canvas" tabindex="0" role="img" aria-label="Rotatable three-dimensional molecular scene" aria-describedby="scene-help">Your browser cannot draw this molecular scene. The recorded statistics and critical-point selector are shown beside the canvas.</canvas>
+          <div class="gesture" aria-hidden="true">Drag or touch to rotate · scroll or pinch to zoom</div>
+        </div>
+        <div class="legend" aria-label="Scene line and surface key">
+          <span class="key"><i class="swatch bond"></i>Bond paths</span>
+          <span class="key"><i class="swatch gradient"></i>Density-gradient direction</span>
+          <span class="key"><i class="swatch contour"></i>Density contours</span>
+          <span class="key"><i class="swatch ias"></i>IAS mesh</span>
+        </div>
+        <div class="actions" aria-label="View controls">
+          <button id="zoom-out" type="button" aria-label="Zoom out">− Zoom</button>
+          <button id="zoom-in" type="button" aria-label="Zoom in">+ Zoom</button>
+          <button id="reset-view" type="button">Reset view</button>
+          <button id="spin-view" type="button" aria-pressed="false">Spin</button>
+        </div>
+        <fieldset class="layers">
+          <legend>Scene layers</legend>
+          <label><input id="layer-atoms" type="checkbox" checked> Atoms</label>
+          <label><input id="layer-bonds" type="checkbox" checked> Bond paths</label>
+          <label><input id="layer-gradients" type="checkbox" checked> Density-gradient paths</label>
+          <label><input id="layer-cps" type="checkbox" checked> Critical points</label>
+          <label><input id="layer-contours" type="checkbox"> Density contours</label>
+          <label><input id="layer-ias" type="checkbox"> IAS surfaces</label>
+          <label><input id="layer-labels" type="checkbox" checked> Labels</label>
+        </fieldset>
+      </div>
+
+      <aside class="details">
+        <div class="scene-heading">
+          <h2 id="scene-title">Scene</h2>
+          <div id="scene-badges" class="badges"></div>
+        </div>
+        <dl id="scene-stats" class="stats"></dl>
+        <div class="cp-card">
+          <label for="cp-select">Critical point details</label>
+          <select id="cp-select" aria-label="Select a critical point"></select>
+          <output id="cp-readout" class="cp-readout" aria-live="polite">Point to a critical point, click it, or choose one here to read its recorded values.</output>
+        </div>
+        <p id="scene-help" class="help">Mouse or one finger: drag to rotate. Two fingers: pinch to zoom. Focus the scene and use arrow keys to rotate, + or − to zoom, and 0 to reset. Hover or click a critical point for its rank, signature, density, and coordinates.</p>
+        <p class="source-note">Geometry, paths and surfaces are read from the source <code>scene.json</code>. <a id="scene-json-link" href="scene.json">Open the scene data</a>.</p>
+      </aside>
+    </section>
+    <noscript><p class="error"><strong>JavaScript is required to draw the interactive scene.</strong> The source data is available in the sibling <code>scene.json</code> file.</p></noscript>
+  </main>
+  <footer>Copyright (C) 2026 Eric C. Brown · AIM Zoo scene viewer · MIT License</footer>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const ELEMENTS = ["", "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne", "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar", "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As", "Se", "Br", "Kr", "Rb", "Sr", "Y", "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn", "Sb", "Te", "I", "Xe", "Cs", "Ba", "La", "Ce", "Pr", "Nd", "Pm", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb", "Lu", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg", "Tl", "Pb", "Bi", "Po", "At", "Rn", "Fr", "Ra", "Ac", "Th", "Pa", "U", "Np", "Pu", "Am", "Cm", "Bk", "Cf", "Es", "Fm", "Md", "No", "Lr", "Rf", "Db", "Sg", "Bh", "Hs", "Mt", "Ds", "Rg", "Cn", "Nh", "Fl", "Mc", "Lv", "Ts", "Og"];
+      const KIND = { 1: "bond", 2: "gradient", 3: "contour" };
+      const SYMBOL_COLORS = {
+        H: ["#f6fbff", "#a9c0d1"], He: ["#e8d7ff", "#805cb4"], C: ["#c7d0db", "#4b5968"],
+        N: ["#9bbdff", "#355ca3"], O: ["#ff9b91", "#a83331"], F: ["#9be2a5", "#387b48"],
+        P: ["#ffc36d", "#a75b13"], S: ["#f4df76", "#96730e"], Cl: ["#a6e28d", "#4b7d31"]
+      };
+      const ui = {
+        status: document.getElementById("load-status"), error: document.getElementById("load-error"),
+        errorDetail: document.getElementById("error-detail"), viewer: document.getElementById("viewer"),
+        canvas: document.getElementById("scene-canvas"), title: document.getElementById("scene-title"),
+        badges: document.getElementById("scene-badges"), stats: document.getElementById("scene-stats"),
+        select: document.getElementById("cp-select"), readout: document.getElementById("cp-readout"),
+        spin: document.getElementById("spin-view")
+      };
+      const ctx = ui.canvas.getContext("2d");
+      const reducedMotion = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : { matches: false };
+      const layers = {
+        atoms: document.getElementById("layer-atoms"), bonds: document.getElementById("layer-bonds"),
+        gradients: document.getElementById("layer-gradients"), cps: document.getElementById("layer-cps"),
+        contours: document.getElementById("layer-contours"), ias: document.getElementById("layer-ias"),
+        labels: document.getElementById("layer-labels")
+      };
+      let scene = null;
+      let center = [0, 0, 0];
+      let radius = 1;
+      let yaw = -0.52;
+      let pitch = 0.38;
+      let zoom = 1;
+      let spin = false;
+      let spinFrame = 0;
+      let lastFrame = 0;
+      let pointsOnScreen = [];
+      let selectedPoint = -1;
+      let hoveredPoint = -1;
+      let activePointers = new Map();
+      let drag = null;
+      let pinchDistance = 0;
+
+      function validPoint(point) {
+        return Array.isArray(point) && point.length >= 3 && point.slice(0, 3).every((n) => typeof n === "number" && Number.isFinite(n));
+      }
+
+      function validateScene(data) {
+        if (!data || typeof data !== "object") throw new Error("scene.json must contain a scene object.");
+        for (const key of ["atoms", "cps", "lines", "meshes"]) {
+          if (!Array.isArray(data[key])) throw new Error(`scene.json has no valid ${key} array.`);
+        }
+        if (!validPoint(data.bounds_min) || !validPoint(data.bounds_max)) throw new Error("scene bounds are missing or invalid.");
+        for (const atom of data.atoms) if (!Number.isFinite(atom.Z) || !validPoint(atom.xyz)) throw new Error("scene contains an invalid atom record.");
+        for (const cp of data.cps) {
+          if (!Number.isInteger(cp.rank) || !Number.isInteger(cp.sig) || !Number.isFinite(cp.rho) || !validPoint(cp.xyz)) throw new Error("scene contains an invalid critical-point record.");
+        }
+        for (const line of data.lines) {
+          if (!KIND[line.kind]) throw new Error(`scene contains unsupported line kind ${String(line.kind)}.`);
+          if (!Array.isArray(line.pts) || line.pts.length < 2 || line.pts.some((point) => !validPoint(point))) throw new Error("scene contains an invalid recorded line.");
+        }
+        for (const mesh of data.meshes) {
+          if (!Array.isArray(mesh.verts) || !Array.isArray(mesh.tris) || mesh.verts.some((point) => !validPoint(point))) throw new Error("scene contains an invalid interatomic surface mesh.");
+          for (const tri of mesh.tris) if (!Array.isArray(tri) || tri.length !== 3 || tri.some((index) => !Number.isInteger(index) || index < 0 || index >= mesh.verts.length)) throw new Error("scene contains an invalid surface triangle.");
+        }
+      }
+
+      function text(tag, value, className) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        node.textContent = value;
+        return node;
+      }
+
+      function number(value, digits = 10) {
+        if (typeof value !== "number" || !Number.isFinite(value)) return "not recorded";
+        return value === 0 ? "0" : value.toPrecision(digits);
+      }
+
+      function lineCount(kind) { return scene.lines.reduce((n, line) => n + (line.kind === kind ? 1 : 0), 0); }
+
+      function showSceneSummary() {
+        ui.title.textContent = typeof scene.title === "string" && scene.title.trim() ? scene.title : "AIM molecular scene";
+        const availableLayers = {
+          atoms: scene.atoms.length, cps: scene.cps.length,
+          bonds: lineCount(1), gradients: lineCount(2), contours: lineCount(3),
+          ias: scene.meshes.length, labels: scene.atoms.length + scene.cps.length
+        };
+        for (const [name, count] of Object.entries(availableLayers)) {
+          layers[name].disabled = count === 0;
+          if (count === 0) layers[name].checked = false;
+        }
+        ui.badges.replaceChildren();
+        const evalMode = text("span", `eval_mode: ${String(scene.eval_mode ?? "not recorded")}`, "badge");
+        ui.badges.appendChild(evalMode);
+        ui.badges.appendChild(text("span", `research_grade: ${String(scene.research_grade ?? "not recorded")}`, "badge"));
+        const rows = [
+          ["Atoms", scene.atoms.length], ["Critical points", scene.cps.length],
+          ["Bond paths", lineCount(1)], ["Gradient trajectories", lineCount(2)],
+          ["Contour segments", lineCount(3)], ["IAS meshes", scene.meshes.length],
+          ["IAS triangles", scene.meshes.reduce((sum, mesh) => sum + mesh.tris.length, 0)]
+        ];
+        ui.stats.replaceChildren();
+        for (const [label, value] of rows) {
+          ui.stats.appendChild(text("dt", label));
+          ui.stats.appendChild(text("dd", String(value)));
+        }
+        ui.select.replaceChildren();
+        const first = document.createElement("option");
+        first.value = "";
+        first.textContent = scene.cps.length ? "Choose a critical point…" : "No critical points recorded";
+        ui.select.appendChild(first);
+        scene.cps.forEach((cp, index) => {
+          const option = document.createElement("option");
+          option.value = String(index);
+          option.textContent = `CP ${index + 1} · rank ${cp.rank}, signature ${cp.sig}${cp.label ? ` · ${cp.label}` : ""}`;
+          ui.select.appendChild(option);
+        });
+        ui.select.disabled = scene.cps.length === 0;
+        if (!scene.cps.length) ui.readout.textContent = "No critical points are recorded in this scene.";
+      }
+
+      function cpColor(sig) {
+        return ({ "-3": "#f3b24f", "-1": "#4fe0b9", "1": "#ef9b4d", "3": "#ba9aff" })[String(sig)] || "#e6edf4";
+      }
+
+      function projected(point, width, height, scale) {
+        const x = point[0] - center[0], y = point[1] - center[1], z = point[2] - center[2];
+        const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+        const xr = x * cy - y * sy;
+        const yr = x * sy + y * cy;
+        const yp = yr * cp - z * sp;
+        const depth = yr * sp + z * cp;
+        const camera = Math.max(radius * 4.2, 4);
+        const perspective = camera / Math.max(camera * 0.55, camera - depth);
+        return [width / 2 + xr * scale * zoom * perspective, height / 2 - yp * scale * zoom * perspective, depth, perspective];
+      }
+
+      function drawPolyline(line, projectedPoints) {
+        if (projectedPoints.length < 2) return;
+        const style = line.kind === 1
+          ? { color: "#f1c66d", width: 2.5, alpha: 0.98 }
+          : line.kind === 2
+            ? { color: "#52d8c6", width: 1.65, alpha: 0.93 }
+            : { color: "#86a7c8", width: 0.82, alpha: 0.58 };
+        ctx.beginPath();
+        projectedPoints.forEach((point, index) => {
+          if (index === 0) ctx.moveTo(point[0], point[1]);
+          else ctx.lineTo(point[0], point[1]);
+        });
+        ctx.strokeStyle = style.color;
+        ctx.lineWidth = style.width;
+        ctx.globalAlpha = style.alpha;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+
+        if (line.kind === 2 && projectedPoints.length >= 3) {
+          const index = Math.max(1, Math.min(projectedPoints.length - 1, Math.floor(projectedPoints.length * 0.58)));
+          const from = projectedPoints[index - 1], tip = projectedPoints[index];
+          const dx = tip[0] - from[0], dy = tip[1] - from[1];
+          const length = Math.hypot(dx, dy);
+          if (length > 1.2) {
+            const ux = dx / length, uy = dy / length, size = 7.2, wing = 3.8;
+            const bx = tip[0] - ux * size, by = tip[1] - uy * size;
+            ctx.beginPath();
+            ctx.moveTo(tip[0], tip[1]);
+            ctx.lineTo(bx - uy * wing, by + ux * wing);
+            ctx.lineTo(bx + uy * wing, by - ux * wing);
+            ctx.closePath();
+            ctx.fillStyle = style.color;
+            ctx.fill();
+          }
+        }
+      }
+
+      function drawMesh(mesh, width, height, scale) {
+        const vertices = mesh.verts.map((point) => projected(point, width, height, scale));
+        const faces = mesh.tris.map((tri) => {
+          const p = tri.map((index) => vertices[index]);
+          return { p, depth: (p[0][2] + p[1][2] + p[2][2]) / 3 };
+        }).sort((a, b) => a.depth - b.depth);
+        for (const face of faces) {
+          const [a, b, c] = face.p;
+          ctx.beginPath();
+          ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.lineTo(c[0], c[1]); ctx.closePath();
+          ctx.fillStyle = "rgba(67, 185, 176, .15)";
+          ctx.strokeStyle = "rgba(106, 221, 207, .26)";
+          ctx.lineWidth = .48;
+          ctx.fill(); ctx.stroke();
+        }
+      }
+
+      function drawAtom(atom, index, width, height, scale) {
+        const p = projected(atom.xyz, width, height, scale);
+        const symbol = ELEMENTS[Math.round(atom.Z)] || `Z${atom.Z}`;
+        const colors = SYMBOL_COLORS[symbol] || ["#d5e2ec", "#617587"];
+        const r = Math.max(7, Math.min(17, scale * (atom.Z > 2 ? .17 : .12)));
+        const glow = ctx.createRadialGradient(p[0] - r * .34, p[1] - r * .38, 1, p[0], p[1], r * 1.15);
+        glow.addColorStop(0, colors[0]); glow.addColorStop(1, colors[1]);
+        ctx.beginPath(); ctx.arc(p[0], p[1], r, 0, Math.PI * 2);
+        ctx.fillStyle = glow; ctx.fill();
+        ctx.lineWidth = 1.25; ctx.strokeStyle = "rgba(4, 13, 21, .88)"; ctx.stroke();
+        if (layers.labels.checked) {
+          const label = scene.atoms.filter((item) => item.Z === atom.Z).length > 1 ? `${symbol}${index + 1}` : symbol;
+          drawLabel(label, p[0] + r + 3, p[1] - r - 2, "#f2f6fa");
+        }
+      }
+
+      function drawLabel(label, x, y, color) {
+        ctx.font = "600 11px system-ui, sans-serif";
+        ctx.textBaseline = "middle";
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = "rgba(10, 17, 23, .92)";
+        ctx.strokeText(label, x, y);
+        ctx.fillStyle = color;
+        ctx.fillText(label, x, y);
+      }
+
+      function drawCriticalPoint(cp, index, width, height, scale) {
+        const p = projected(cp.xyz, width, height, scale);
+        const r = index === selectedPoint ? 8 : 6;
+        const color = cpColor(cp.sig);
+        ctx.beginPath(); ctx.arc(p[0], p[1], r + (index === selectedPoint ? 3 : 0), 0, Math.PI * 2);
+        if (index === selectedPoint) { ctx.strokeStyle = "#f7fbff"; ctx.lineWidth = 1.5; ctx.stroke(); }
+        ctx.beginPath(); ctx.arc(p[0], p[1], r, 0, Math.PI * 2);
+        ctx.fillStyle = color; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = "#101b26"; ctx.stroke();
+        pointsOnScreen.push({ index, x: p[0], y: p[1], hit: Math.max(13, r + 5), depth: p[2] });
+        if (layers.labels.checked) drawLabel(`CP ${index + 1}`, p[0] + 9, p[1] - 10, color);
+      }
+
+      function render() {
+        if (!scene || !ctx) return;
+        const bounds = ui.canvas.getBoundingClientRect();
+        const width = bounds.width, height = bounds.height;
+        if (!width || !height) return;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const pixelWidth = Math.round(width * dpr), pixelHeight = Math.round(height * dpr);
+        if (ui.canvas.width !== pixelWidth || ui.canvas.height !== pixelHeight) {
+          ui.canvas.width = pixelWidth; ui.canvas.height = pixelHeight;
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, width, height);
+        ctx.fillStyle = "#101b26";
+        ctx.fillRect(0, 0, width, height);
+        const scale = .62 * Math.min(width, height) / radius;
+
+        if (layers.ias.checked) for (const mesh of scene.meshes) drawMesh(mesh, width, height, scale);
+
+        const orderedLines = scene.lines.map((line) => ({
+          line,
+          points: line.pts.map((point) => projected(point, width, height, scale))
+        })).filter(({ line }) => {
+          if (line.kind === 1) return layers.bonds.checked;
+          if (line.kind === 2) return layers.gradients.checked;
+          return layers.contours.checked;
+        }).sort((a, b) => {
+          const depth = (entry) => entry.points.reduce((sum, point) => sum + point[2], 0) / entry.points.length;
+          return depth(a) - depth(b);
+        });
+        for (const entry of orderedLines) drawPolyline(entry.line, entry.points);
+
+        if (layers.atoms.checked) {
+          scene.atoms.map((atom, index) => ({ atom, index, depth: projected(atom.xyz, width, height, scale)[2] }))
+            .sort((a, b) => a.depth - b.depth)
+            .forEach(({ atom, index }) => drawAtom(atom, index, width, height, scale));
+        }
+        pointsOnScreen = [];
+        if (layers.cps.checked) {
+          scene.cps.map((cp, index) => ({ cp, index, depth: projected(cp.xyz, width, height, scale)[2] }))
+            .sort((a, b) => a.depth - b.depth)
+            .forEach(({ cp, index }) => drawCriticalPoint(cp, index, width, height, scale));
+        }
+        pointsOnScreen.sort((a, b) => b.depth - a.depth);
+      }
+
+      function readout(index, source) {
+        if (index < 0 || index >= scene.cps.length) return "Point to a critical point, click it, or choose one here to read its recorded values.";
+        const cp = scene.cps[index];
+        const prefix = source === "hover" ? "Hover · " : "Selected · ";
+        const label = cp.label ? ` · ${cp.label}` : "";
+        return `${prefix}CP ${index + 1}${label}\nrank ${cp.rank} · signature ${cp.sig} · ρ ${number(cp.rho)} a.u.\nx ${number(cp.xyz[0])} · y ${number(cp.xyz[1])} · z ${number(cp.xyz[2])} bohr`;
+      }
+
+      function updatePointReadout(index, source) {
+        const active = index >= 0 ? index : selectedPoint;
+        ui.readout.textContent = readout(active, index >= 0 ? source : "selected");
+        if (index >= 0 && source === "selected") ui.select.value = String(index);
+        else if (index < 0 && selectedPoint < 0) ui.select.value = "";
+        render();
+      }
+
+      function pick(x, y) {
+        let best = null;
+        for (const point of pointsOnScreen) {
+          const distance = Math.hypot(x - point.x, y - point.y);
+          if (distance <= point.hit && (!best || distance < best.distance)) best = { index: point.index, distance };
+        }
+        return best ? best.index : -1;
+      }
+
+      function stopSpin() {
+        spin = false;
+        lastFrame = 0;
+        if (spinFrame) cancelAnimationFrame(spinFrame);
+        spinFrame = 0;
+        ui.spin.setAttribute("aria-pressed", "false");
+        ui.spin.textContent = "Spin";
+      }
+
+      function animate(now) {
+        if (!spin) return;
+        if (lastFrame) yaw += Math.min(.05, (now - lastFrame) / 1000) * .22;
+        lastFrame = now;
+        render();
+        spinFrame = requestAnimationFrame(animate);
+      }
+
+      function setZoom(value) {
+        zoom = Math.max(.45, Math.min(4.5, value));
+        stopSpin();
+        render();
+      }
+
+      function home() {
+        yaw = -.52; pitch = .38; zoom = 1; selectedPoint = -1; hoveredPoint = -1;
+        ui.select.value = "";
+        ui.readout.textContent = scene.cps.length ? "Point to a critical point, click it, or choose one here to read its recorded values." : "No critical points are recorded in this scene.";
+        stopSpin();
+        render();
+      }
+
+      function localPoint(event) {
+        const box = ui.canvas.getBoundingClientRect();
+        return [event.clientX - box.left, event.clientY - box.top];
+      }
+
+      function distanceBetweenPointers() {
+        const values = Array.from(activePointers.values());
+        return values.length < 2 ? 0 : Math.hypot(values[0].x - values[1].x, values[0].y - values[1].y);
+      }
+
+      ui.canvas.addEventListener("pointerdown", (event) => {
+        if (event.pointerType === "mouse" && event.button !== 0) return;
+        activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        ui.canvas.setPointerCapture(event.pointerId);
+        stopSpin();
+        if (activePointers.size === 1) {
+          drag = { id: event.pointerId, x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY, moved: 0 };
+        } else {
+          drag = null;
+          pinchDistance = distanceBetweenPointers();
+        }
+      });
+
+      ui.canvas.addEventListener("pointermove", (event) => {
+        if (!activePointers.has(event.pointerId)) {
+          if (event.pointerType === "mouse") {
+            const [x, y] = localPoint(event);
+            const found = pick(x, y);
+            if (found !== hoveredPoint) {
+              hoveredPoint = found;
+              if (found >= 0) updatePointReadout(found, "hover");
+              else if (selectedPoint < 0) updatePointReadout(-1, "selected");
+            }
+          }
+          return;
+        }
+        activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        if (activePointers.size >= 2) {
+          const next = distanceBetweenPointers();
+          if (pinchDistance > 0 && next > 0) setZoom(zoom * next / pinchDistance);
+          pinchDistance = next;
+          return;
+        }
+        if (!drag || drag.id !== event.pointerId) return;
+        const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+        drag.moved = Math.max(drag.moved, Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY));
+        if (drag.moved > 2) {
+          yaw += dx * .009;
+          pitch = Math.max(-1.48, Math.min(1.48, pitch + dy * .009));
+          render();
+        }
+        drag.x = event.clientX; drag.y = event.clientY;
+      });
+
+      function releasePointer(event, cancelled) {
+        const wasSingle = activePointers.size === 1;
+        const wasDrag = drag && drag.id === event.pointerId ? drag : null;
+        if (!cancelled && wasSingle && wasDrag && wasDrag.moved < 6) {
+          const [x, y] = localPoint(event);
+          const found = pick(x, y);
+          if (found >= 0) {
+            selectedPoint = found; hoveredPoint = found;
+            ui.select.value = String(found);
+            updatePointReadout(found, "selected");
+          }
+        }
+        activePointers.delete(event.pointerId);
+        if (wasDrag) drag = null;
+        pinchDistance = activePointers.size >= 2 ? distanceBetweenPointers() : 0;
+      }
+      ui.canvas.addEventListener("pointerup", (event) => releasePointer(event, false));
+      ui.canvas.addEventListener("pointercancel", (event) => releasePointer(event, true));
+      ui.canvas.addEventListener("pointerleave", () => {
+        if (activePointers.size === 0 && hoveredPoint >= 0) {
+          hoveredPoint = -1;
+          if (selectedPoint < 0) updatePointReadout(-1, "selected");
+        }
+      });
+      ui.canvas.addEventListener("wheel", (event) => {
+        event.preventDefault();
+        setZoom(zoom * Math.exp(-event.deltaY * .001));
+      }, { passive: false });
+      ui.canvas.addEventListener("keydown", (event) => {
+        const rotations = { ArrowLeft: [-.12, 0], ArrowRight: [.12, 0], ArrowUp: [0, -.12], ArrowDown: [0, .12] };
+        if (rotations[event.key]) {
+          stopSpin(); yaw += rotations[event.key][0]; pitch = Math.max(-1.48, Math.min(1.48, pitch + rotations[event.key][1])); render(); event.preventDefault();
+        } else if (event.key === "+" || event.key === "=") {
+          setZoom(zoom * 1.2); event.preventDefault();
+        } else if (event.key === "-" || event.key === "_") {
+          setZoom(zoom / 1.2); event.preventDefault();
+        } else if (event.key === "0") {
+          home(); event.preventDefault();
+        }
+      });
+
+      ui.select.addEventListener("change", () => {
+        selectedPoint = ui.select.value === "" ? -1 : Number(ui.select.value);
+        hoveredPoint = -1;
+        ui.readout.textContent = readout(selectedPoint, "selected");
+        render();
+      });
+      for (const [name, control] of Object.entries(layers)) control.addEventListener("change", () => render());
+      document.getElementById("zoom-in").addEventListener("click", () => setZoom(zoom * 1.2));
+      document.getElementById("zoom-out").addEventListener("click", () => setZoom(zoom / 1.2));
+      document.getElementById("reset-view").addEventListener("click", home);
+      ui.spin.addEventListener("click", () => {
+        if (reducedMotion.matches) return;
+        spin = !spin;
+        ui.spin.setAttribute("aria-pressed", String(spin));
+        ui.spin.textContent = spin ? "Stop spin" : "Spin";
+        if (spin) { lastFrame = 0; spinFrame = requestAnimationFrame(animate); }
+      });
+      if (reducedMotion.matches) {
+        ui.spin.disabled = true;
+        ui.spin.title = "Spin is disabled by your reduced-motion preference.";
+      }
+      if (reducedMotion.addEventListener) reducedMotion.addEventListener("change", (event) => {
+        if (event.matches) {
+          stopSpin(); ui.spin.disabled = true;
+          ui.spin.title = "Spin is disabled by your reduced-motion preference.";
+        } else {
+          ui.spin.disabled = false; ui.spin.title = "Start or stop slow scene rotation.";
+        }
+      });
+
+      function fail(error) {
+        ui.status.hidden = true;
+        ui.error.hidden = false;
+        ui.errorDetail.textContent = error instanceof Error ? error.message : String(error);
+        ui.canvas.setAttribute("aria-label", "Scene viewer unavailable. Error details are shown above.");
+      }
+
+      async function load() {
+        if (!ctx) throw new Error("This browser does not provide a 2D canvas context.");
+        const source = new URL("scene.json", window.location.href);
+        document.getElementById("scene-json-link").href = source.href;
+        const response = await fetch(source, { cache: "no-store" });
+        if (!response.ok) throw new Error(`Could not fetch sibling scene.json (HTTP ${response.status}).`);
+        const data = await response.json();
+        validateScene(data);
+        scene = data;
+        center = data.bounds_min.map((lo, index) => (lo + data.bounds_max[index]) / 2);
+        radius = Math.hypot(...data.bounds_max.map((hi, index) => (hi - data.bounds_min[index]) / 2));
+        if (!(radius > 0) || !Number.isFinite(radius)) radius = 1;
+        showSceneSummary();
+        ui.status.hidden = true;
+        ui.viewer.hidden = false;
+        render();
+        if (window.ResizeObserver) new ResizeObserver(render).observe(ui.canvas);
+        else window.addEventListener("resize", render);
+      }
+
+      load().catch(fail);
+    })();
+  </script>
+</body>
+</html>
