@@ -265,7 +265,13 @@ static int32_t aim_h4_assemble_1d(
                 K[(size_t)ia * (size_t)n + (size_t)ib] += (1.0 / half) * aim_h4_poly_integral_symmetric(dda + ddb, poly);
                 double product[AIM_H4_FEDVR_MAX_ORDER * 2 + 3] = {0.0};
                 aim_h4_poly_multiply(degree, L[a], ddb, dLb, product);
-                for (int32_t i = 0; i <= degree + ddb; ++i) poly[i] = mid * product[i] + half * (i > 0 ? product[i - 1] : 0.0);
+                const int32_t product_degree = degree + ddb;
+                for (int32_t i = 0; i <= product_degree + 1; ++i) {
+                    double value = 0.0;
+                    if (i <= product_degree) value += mid * product[i];
+                    if (i > 0) value += half * product[i - 1];
+                    poly[i] = value;
+                }
                 B[(size_t)ia * (size_t)n + (size_t)ib] += aim_h4_poly_integral_symmetric(degree + ddb + 1, poly);
                 aim_h4_poly_multiply(dda, dLa, ddb, dLb, product);
                 double xpoly[AIM_H4_FEDVR_MAX_ORDER * 2 + 3] = {mid * mid, 2.0 * mid * half, half * half};
