@@ -5,6 +5,7 @@ set(_aim_test_zoo_h2 "${_aim_test_zoo_cases}/c_example_h2_bie")
 set(_aim_test_zoo_water "${_aim_test_zoo_cases}/c_basins_h2o")
 set(_aim_test_zoo_response "${_aim_test_zoo_cases}/c_response_si")
 set(_aim_test_zoo_water_input "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/h2o_rhf_631gs.wfx")
+set(_aim_test_zoo_viewer "${CMAKE_CURRENT_SOURCE_DIR}/docs/zoo-viewer.html")
 
 add_custom_command(OUTPUT "${_aim_test_zoo_h2}/input.wfx"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${_aim_test_zoo_h2}"
@@ -34,6 +35,7 @@ foreach(_case_dir IN ITEMS "${_aim_test_zoo_h2}" "${_aim_test_zoo_water}" "${_ai
   set(_topology "${_case_dir}/topology.aimh5")
   set(_graph "${_case_dir}/molecular-graph.svg")
   set(_scene "${_case_dir}/scene.json")
+  set(_viewer "${_case_dir}/zoo-viewer.html")
   add_custom_command(OUTPUT "${_topology}" "${_graph}" "${_scene}"
     COMMAND "${CMAKE_COMMAND}" -E rm -f "${_topology}"
     COMMAND $<TARGET_FILE:aim_cli> convert "${_case_dir}/input.wfx" "${_topology}"
@@ -42,7 +44,13 @@ foreach(_case_dir IN ITEMS "${_aim_test_zoo_h2}" "${_aim_test_zoo_water}" "${_ai
     COMMAND $<TARGET_FILE:aim_cli> scene "${_topology}" --format json --out "${_scene}" --title "${_scene_title}"
     DEPENDS aim_cli "${_case_dir}/input.wfx"
     VERBATIM)
-  list(APPEND _aim_test_zoo_fixture_outputs "${_topology}" "${_graph}" "${_scene}" "${_case_dir}/input.wfx")
+  add_custom_command(OUTPUT "${_viewer}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${_case_dir}"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_aim_test_zoo_viewer}" "${_viewer}"
+    DEPENDS "${_aim_test_zoo_viewer}"
+    VERBATIM)
+  list(APPEND _aim_test_zoo_fixture_outputs "${_topology}" "${_graph}" "${_scene}"
+       "${_viewer}" "${_case_dir}/input.wfx")
 endforeach()
 
 add_custom_target(aim_test_zoo_fixtures DEPENDS ${_aim_test_zoo_fixture_outputs})

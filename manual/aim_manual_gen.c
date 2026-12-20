@@ -1191,22 +1191,24 @@ static size_t test_fixture_names(const char *test_id, const char *const **names,
                                  const char **owner_id)
 {
     static const char *const h2_files[] = {
-        "input.wfx", "topology.aimh5", "molecular-graph.svg", "scene.json"
+        "input.wfx", "topology.aimh5", "molecular-graph.svg", "scene.json", "zoo-viewer.html"
     };
     static const char *const water_files[] = {
-        "input.wfx", "topology.aimh5", "molecular-graph.svg", "scene.json"
+        "input.wfx", "topology.aimh5", "molecular-graph.svg", "scene.json", "zoo-viewer.html"
     };
     if (strcmp(test_id, "c_example_h2_bie") == 0) {
         *names = h2_files;
         *owner_id = "c_example_h2_bie";
         return sizeof(h2_files) / sizeof(h2_files[0]);
     }
-    if (strcmp(test_id, "c_basins_h2o") == 0 || strcmp(test_id, "c_basins_h2o_hosted") == 0) {
+    if (strcmp(test_id, "c_basins_h2o") == 0 || strcmp(test_id, "c_basins_h2o_hosted") == 0 ||
+        strcmp(test_id, "c_basins_h2o_hosted_internal") == 0) {
         *names = water_files;
         *owner_id = "c_basins_h2o";
         return sizeof(water_files) / sizeof(water_files[0]);
     }
-    if (strcmp(test_id, "c_response_si") == 0 || strcmp(test_id, "c_response_si_hosted") == 0) {
+    if (strcmp(test_id, "c_response_si") == 0 || strcmp(test_id, "c_response_si_hosted") == 0 ||
+        strcmp(test_id, "c_response_si_hosted_internal") == 0) {
         *names = water_files;
         *owner_id = "c_response_si";
         return sizeof(water_files) / sizeof(water_files[0]);
@@ -1214,6 +1216,33 @@ static size_t test_fixture_names(const char *test_id, const char *const **names,
     *names = NULL;
     *owner_id = NULL;
     return 0;
+}
+
+static int test_fixture_viewer_path(const char *zoo_root, const char *test_id,
+                                    int from_case_entry,
+                                    char *relative, size_t relative_cap)
+{
+    const char *const *files = NULL;
+    const char *owner_id = NULL;
+    size_t n_files = test_fixture_names(test_id, &files, &owner_id);
+    int has_scene = 0, has_viewer = 0;
+    char owner_path[4096], digest[65];
+    for (size_t i = 0; i < n_files; ++i) {
+        has_scene |= strcmp(files[i], "scene.json") == 0;
+        has_viewer |= strcmp(files[i], "zoo-viewer.html") == 0;
+    }
+    if (!has_scene || !has_viewer || !owner_id ||
+        !join_test_path(owner_path, sizeof(owner_path), zoo_root, owner_id, "scene.json") ||
+        aim_sha256_file_hex(owner_path, digest) != 0 ||
+        !join_test_path(owner_path, sizeof(owner_path), zoo_root, owner_id, "zoo-viewer.html") ||
+        aim_sha256_file_hex(owner_path, digest) != 0) return 0;
+    int n;
+    if (!from_case_entry)
+        n = snprintf(relative, relative_cap, "%s/zoo-viewer.html", owner_id);
+    else if (strcmp(owner_id, test_id) == 0)
+        n = snprintf(relative, relative_cap, "zoo-viewer.html");
+    else n = snprintf(relative, relative_cap, "../%s/zoo-viewer.html", owner_id);
+    return n >= 0 && (size_t)n < relative_cap;
 }
 
 static int test_has_hosted_pair(const manual_test_info *test,
@@ -1436,6 +1465,11 @@ static int write_zoo_case_entry(const char *zoo_root, const manual_test_info *te
             fprintf(out, "\n.Case-specific molecular graph.\nimage::%s[]\n", relative);
             break;
         }
+        char viewer_relative[1024];
+        if (test_fixture_viewer_path(zoo_root, test->name, 1,
+                                     viewer_relative, sizeof(viewer_relative)))
+            fprintf(out, "\n.Interactive molecular scene and field paths.\n"
+                         "link:%s[Open the interactive viewer]\n", viewer_relative);
         if (!fixture_written)
             fputs("No staged fixture assets were configured for this test. Its source and registered CTest metadata are included in the source-manifest file above.\n", out);
         fputc('\n', out);
@@ -1509,7 +1543,12 @@ static int write_zoo_index(const char *zoo_root, const manual_test_info *tests,
     fputs("[cols=\"3,3,1,2\",options=\"header\"]\n|===\n"
           "| Exact CTest ID | Measurement | Implementation | Labels\n", out);
     for (size_t i = 0; i < n_tests; ++i) {
-        fprintf(out, "| link:%s/README.adoc[`%s`] | ", tests[i].name, tests[i].name);
+        fprintf(out, "| link:%s/README.adoc[`%s`]", tests[i].name, tests[i].name);
+        char viewer_relative[1024];
+        if (test_fixture_viewer_path(zoo_root, tests[i].name, 0,
+                                     viewer_relative, sizeof(viewer_relative)))
+            fprintf(out, " · link:%s[interactive molecular scene]", viewer_relative);
+        fputs(" | ", out);
         write_adoc_cell(out, manual_test_measure(tests[i].name));
         fprintf(out, " | %s | `%s`\n", manual_test_lane(&tests[i]), tests[i].labels);
     }
