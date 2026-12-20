@@ -311,6 +311,7 @@ static uint64_t sym_fingerprint_4c(const aim_wfx_4c_density *d)
     h = sym_fp_mix(h, &d->n_spinors, sizeof(d->n_spinors));
     h = sym_fp_mix(h, &d->n_prims, sizeof(d->n_prims));
     h = sym_fp_mix(h, &d->electron_count, sizeof(d->electron_count));
+    h = sym_fp_mix(h, &d->scf_conv, sizeof(d->scf_conv));
     h = sym_fp_mix(h, d->em_efield, sizeof(d->em_efield));
     h = sym_fp_mix(h, d->em_bfield, sizeof(d->em_bfield));
     if (d->n_atoms > 0 && d->atom_xyz) {
@@ -981,7 +982,7 @@ AIM_INTERNAL int32_t aim_sym_state_build_4c(const aim_ctx *ctx, const aim_wfx_4c
     st->kind = AIM_SYM_KIND_4C;
     st->object = density;
     st->n_atoms = density->n_atoms;
-    (void)aim_sym_tolerances(ctx, 0.0, &st->tols);
+    (void)aim_sym_tolerances(ctx, density->scf_conv, &st->tols);
     st->fingerprint = sym_fingerprint_4c(density);
     st->certificate_kind = AIM_SYM_CERT_SAMPLING;
     st->residuals = 0;
@@ -1174,7 +1175,7 @@ static int32_t sym_get_source_impl(const aim_ctx *ctx, const aim_density_source 
         } else if (st->kind == AIM_SYM_KIND_4C) {
             const aim_wfx_4c_density *d = (const aim_wfx_4c_density *)src->user;
             if (src->center_xyz == d->real_atom_xyz && src->n_centers == d->real_n_atoms &&
-                sym_state_matches(ctx, st, AIM_SYM_KIND_4C, d, sym_fingerprint_4c(d), 0.0)) {
+                sym_state_matches(ctx, st, AIM_SYM_KIND_4C, d, sym_fingerprint_4c(d), d->scf_conv)) {
                 /* the groups of a four-component state are built on its n_atoms centres, the source's on the real ones */
                 if (d->n_atoms == d->real_n_atoms) return aim_sym_group_copy(&st->used, out);
                 if (sym_group_restrict_real(&st->used, d, out) == AIM_OK) return AIM_OK;
@@ -1218,11 +1219,11 @@ AIM_INTERNAL int32_t aim_sym_get_4c(const aim_ctx *ctx, const aim_wfx_4c_density
     if (!density) return AIM_ERR_ARG;
     const int32_t mode = aim_sym_mode(ctx);
     if (mode != AIM_SYM_MODE_AUTO) {
-        return sym_group_for_mode(ctx, NULL, density->n_atoms, density->atom_xyz, 0.0, out);
+        return sym_group_for_mode(ctx, NULL, density->n_atoms, density->atom_xyz, density->scf_conv, out);
     }
     const aim_sym_state *st = aim_sym_state_installed(ctx);
     if (st && st->kind == AIM_SYM_KIND_4C && st->object == (const void *)density &&
-        sym_state_matches(ctx, st, AIM_SYM_KIND_4C, density, sym_fingerprint_4c(density), 0.0)) {
+        sym_state_matches(ctx, st, AIM_SYM_KIND_4C, density, sym_fingerprint_4c(density), density->scf_conv)) {
         return aim_sym_group_copy(&st->used, out);
     }
     return aim_sym_detect_4c(ctx, density, out);

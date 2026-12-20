@@ -4186,14 +4186,15 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
             aim_em_target em = aim_wfx_bind_wfn_em(wfn);
             fail = aim_wfx_parse_em_extensions(buf, buf_len, &em);
         }
-        /* Optional <AIM SCF Density Convergence>: the bound the producer declares on the residual of its converged
-         * density matrix (a.u.); the symmetry certificate is held to ten times it (aim_sym_tolerances) */
+        /* Optional <AIM SCF Density Convergence>: the producer's declared density-convergence criterion or threshold
+         * (a.u.); it is not an observed residual or guaranteed a posteriori error bound. The symmetry certificate is
+         * held to ten times it (aim_sym_tolerances). */
         if (fail == AIM_OK) {
             const char *s_scf = aim_find_xml_tag(buf, "<AIM SCF Density Convergence>");
             if (s_scf) {
                 double v = 0.0;
                 if (!aim_read_reals(&s_scf, 1, &v) || !aim_expect(&s_scf, "</AIM SCF Density Convergence>") ||
-                    !isfinite(v) || v < 0.0) {
+                    !isfinite(v) || !(v > 0.0)) {
                     fail = AIM_ERR_PARSE;
                 } else {
                     wfn->scf_conv = v;

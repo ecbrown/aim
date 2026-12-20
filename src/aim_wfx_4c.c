@@ -110,6 +110,19 @@ static int aim_wfx_4c_read_int_tag(const char *buf, const char *open, const char
     return 1;
 }
 
+static int aim_wfx_4c_read_optional_scf_convergence(const char *buf, double *value)
+{
+    static const char open[] = "<AIM SCF Density Convergence>";
+    static const char close[] = "</AIM SCF Density Convergence>";
+    if (!buf || !value) return 0;
+    *value = 0.0;
+    const char *p = aim_find_xml_tag(buf, open);
+    if (!p) return 1;
+    if (!aim_read_reals(&p, 1, value) || !aim_expect(&p, close) || !isfinite(*value) || !(*value > 0.0) ||
+        strstr(p, open)) return 0;
+    return 1;
+}
+
 static int aim_wfx_4c_skip_reals(const char **pp, size_t n)
 {
     const char *p = pp ? *pp : NULL;
@@ -1136,6 +1149,7 @@ static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, in
     size_t n_xyz = 0, n_basis_values = 0, n_rdm_values = 0;
     double trace = 0.0;
     int32_t source_root = 0, source_symmetry = 0;
+    double scf_conv = 0.0;
 
     if (!aim_wfx_is_four_component(buf) &&
         !(strstr(buf, "<Quaternion Kramers Spinor Basis>") != NULL &&
@@ -1144,6 +1158,10 @@ static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, in
         goto cleanup;
     }
     if (!aim_wfx_is_complete(buf)) {
+        status = AIM_ERR_PARSE;
+        goto cleanup;
+    }
+    if (!aim_wfx_4c_read_optional_scf_convergence(buf, &scf_conv)) {
         status = AIM_ERR_PARSE;
         goto cleanup;
     }
@@ -1328,6 +1346,7 @@ static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, in
     density->n_prim_s = n_prim_s;
     density->n_spinors = n_spinors;
     density->wfx_state = wfx_state;
+    density->scf_conv = scf_conv;
     density->electron_count = (double)n_electrons;
     density->rdm_trace = trace;
     status = aim_wfx_hamiltonian_c_light(buf, &density->c_light);

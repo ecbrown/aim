@@ -424,9 +424,8 @@ struct aim_wfn {
     int32_t  xc_tier;
     double   xc_trunc_residual;
     double   horizon_lambda_c;
-    double   scf_conv;         /* the SCF convergence the producer declares for the density, a.u.: the bound on the largest
-                                * residual of the one-particle density matrix at exit (a host that converges on the orbital
-                                * gradient gives its gradient threshold; the native RHF declares AIM_NATIVE_SCF_DENSITY_TOL, the rotation of its occupied space).
+    double   scf_conv;         /* the producer-declared density-convergence criterion or threshold, in its atomic-unit
+                                * convention; it is not necessarily an observed residual or a posteriori error bound.
                                 * 0: none declared. The symmetry certificate tolerance is derived from it (aim_sym_state.c). */
     int32_t  pair_unavailable; /* 1: the data do not determine the pair density (AIM_XC_UNAVAILABLE) */
     char     pair_unavailable_reason[48]; /* why, when the loader knows: kohn_sham_functional, pseudopotential, ... */
@@ -1946,6 +1945,7 @@ struct aim_wfx_4c_density {
     char density_kind[64];
     char hamiltonian[64];
     aim_wfx_state_identity state_identity;
+    double scf_conv;         /* declared density-convergence criterion, 0 when absent */
     double electron_count;
     double rdm_trace;
     double c_light;

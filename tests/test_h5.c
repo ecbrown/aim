@@ -56,6 +56,17 @@ static int set_h5_i32_scalar(const char *path, const char *dataset_path, int32_t
     return ok;
 }
 
+static int get_h5_f64_scalar(const char *path, const char *dataset_path, double *value)
+{
+    hid_t file = H5Fopen(path, H5F_ACC_RDONLY, H5P_DEFAULT);
+    hid_t dataset = file >= 0 ? H5Dopen2(file, dataset_path, H5P_DEFAULT) : -1;
+    int ok = dataset >= 0 && value &&
+        H5Dread(dataset, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, value) >= 0;
+    if (dataset >= 0) H5Dclose(dataset);
+    if (file >= 0) H5Fclose(file);
+    return ok;
+}
+
 static int file_contains_text(const char *path, const char *needle)
 {
     FILE *fp = fopen(path, "rb");
@@ -1530,7 +1541,9 @@ int main(void)
                 "<Kramers State Specific Spinor 1-RDMs>\n<KRDM Block>\n 1 CI_UNRELAXED 2\n"
                 "<Real Part>\n 1 0 0 1\n</Real Part>\n<Imag Part>\n 0 0 0 0\n</Imag Part>\n</KRDM Block>\n"
                 "</Kramers State Specific Spinor 1-RDMs>\n"
-                "</Relativistic 4c and X2C Spinor Blocks>\n<End of WFX File>\n",
+                "</Relativistic 4c and X2C Spinor Blocks>\n"
+                "<AIM SCF Density Convergence>\n 1.0e-7\n</AIM SCF Density Convergence>\n"
+                "<End of WFX File>\n",
                 norm4c * 0.99 * nl, norm4c * 0.05 * ns,
                 norm4c * 0.99 * nl, -norm4c * 0.05 * ns);
             if (!write_text_file(wfx_4c_i, txt)) return 1;
@@ -1564,6 +1577,12 @@ int main(void)
         if (aim_h5_add_wfx_molecule(proj_h5, "spinor_4c", wfx_4c_i) != AIM_OK ||
             aim_h5_molecule_count(proj_h5, &mcnt) != AIM_OK || mcnt != 4) {
             fprintf(stderr, "FAIL (i): adding 4c spinor molecule failed\n");
+            return 1;
+        }
+        double scf_conv_h5 = 0.0;
+        if (!get_h5_f64_scalar(proj_h5, "/molecules/spinor_4c/system/scf_density_convergence", &scf_conv_h5) ||
+            fabs(scf_conv_h5 - 1.0e-7) > 1.0e-21) {
+            fprintf(stderr, "FAIL (i): 4c WFX-to-H5 lost the declared SCF density convergence\n");
             return 1;
         }
         char spec_h2[1400], spec_4c[1400];
@@ -1606,8 +1625,19 @@ int main(void)
             return 1;
         }
         if (aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0) != AIM_OK) return 1;
+        aim_h5_symmetry_report sym4c;
+        if (aim_h5_read_symmetry(spec_4c, &sym4c) != AIM_OK ||
+            fabs(sym4c.declared_scf_convergence - 1.0e-7) > 1.0e-21 ||
+            fabs(sym4c.state_tol - 1.0e-6) > 1.0e-15) {
+            fprintf(stderr, "FAIL (i): 4c symmetry certificate ignored the declared density convergence\n");
+            return 1;
+        }
         if (aim_h5_extract_molecule_wfx(proj_h5, "spinor_4c", wfx_ext_i) != AIM_OK) {
             fprintf(stderr, "FAIL (i): extract_molecule_wfx spinor_4c failed\n");
+            return 1;
+        }
+        if (file_contains_text(wfx_ext_i, "<AIM SCF Density Convergence>") != 1) {
+            fprintf(stderr, "FAIL (i): spinor H5-to-WFX lost the SCF density convergence tag\n");
             return 1;
         }
 

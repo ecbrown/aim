@@ -1845,7 +1845,7 @@ static int aim_h5_write_four_component(
     if (ok) {
         char title[256] = "AIM 4c Wavefunction", kw[128] = "GTO", model[128] = "Dirac-Coulomb";
         char ham[64] = {0}, ksm[32] = {0}, pga_ver[128] = {0}, aim_ver[128] = {0};
-        double net_chg = 0.0, etot = NAN, vir = NAN;
+        double net_chg = 0.0, etot = NAN, vir = NAN, scf_conv = 0.0;
         int32_t na = 0, nb = 0, mult = 1, npert = 0;
         (void)aim_h5_copy_trimmed_tag(buf, end, "Title", title, sizeof(title));
         (void)aim_h5_copy_trimmed_tag(buf, end, "Keywords", kw, sizeof(kw));
@@ -1859,6 +1859,7 @@ static int aim_h5_write_four_component(
         const char *virial_tag = "Virial Ratio (-V/T)";
         int has_energy = aim_h5_find_tag_span(buf, end, energy_tag, NULL) != NULL;
         int has_virial = aim_h5_find_tag_span(buf, end, virial_tag, NULL) != NULL;
+        int has_scf_conv = strstr(buf, "<AIM SCF Density Convergence>") != NULL;
 
         (void)aim_h5_h5_put_str_attr(fid, "title", title);
         ok = aim_h5_h5_put_str_scalar(g_sys, "title", title) &&
@@ -1870,6 +1871,9 @@ static int aim_h5_write_four_component(
                               isfinite(etot) && aim_h5_h5_put_f64_scalar(g_sys, "energy_hartree", etot))) &&
              (!has_virial || (aim_h5_block_reals_span(buf, end, virial_tag, 1, &vir) &&
                               isfinite(vir) && aim_h5_h5_put_f64_scalar(g_sys, "virial_ratio", vir))) &&
+             (!has_scf_conv || (aim_h5_block_reals_span(buf, end, "AIM SCF Density Convergence", 1, &scf_conv) &&
+                                isfinite(scf_conv) && scf_conv > 0.0)) &&
+             aim_h5_h5_put_f64_scalar(g_sys, "scf_density_convergence", scf_conv) &&
              aim_h5_h5_put_i32_scalar(g_sys, "is_four_component", aim_wfx_is_four_component(buf)) &&
              aim_h5_h5_put_i32_scalar(g_sys, "is_spinor", 1) &&
              aim_h5_h5_put_i32_scalar(g_sys, "is_spin_free", 0) &&
@@ -5144,7 +5148,7 @@ static char *aim_h5_read_as_wfx_buf_ex(
         if (aim_h5_h5_get_f64_scalar(g_sys, "horizon_lambda_c", &tmp_r) && tmp_r > 0.0) {
             aim_h5_sbuf_printf(&sb, "<AIM Horizon Lambda C>\n %.17e\n</AIM Horizon Lambda C>\n", tmp_r);
         }
-        if (!is_spinor && aim_h5_h5_get_f64_scalar(g_sys, "scf_density_convergence", &tmp_r) && tmp_r > 0.0) {
+        if (aim_h5_h5_get_f64_scalar(g_sys, "scf_density_convergence", &tmp_r) && tmp_r > 0.0) {
             aim_h5_sbuf_printf(&sb, "<AIM SCF Density Convergence>\n %.17e\n</AIM SCF Density Convergence>\n", tmp_r);
         }
         if (!is_spinor && aim_h5_h5_link_exists(g_sys, "gasscf_constraint")) {

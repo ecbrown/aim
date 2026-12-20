@@ -1670,15 +1670,13 @@ AIM_INTERNAL int32_t aim_sym_detect_wfn(
     memset(out, 0, sizeof(*out));
     if (!wfn) return AIM_ERR_ARG;
 
-    double geom_tol = 1e-7, state_tol = 1e-8;
-    if (ctx) {
-        (void)aim_ctx_get_param_f64(ctx, "sym.geom_tol", &geom_tol);
-        (void)aim_ctx_get_param_f64(ctx, "sym.state_tol", &state_tol);
-    }
+    aim_sym_tols tols;
+    if (aim_sym_tolerances(ctx, wfn->scf_conv, &tols) != AIM_OK) return AIM_ERR_ARG;
+    const double geom_tol = tols.geom_tol, field_tol = tols.field_tol, state_tol = tols.state_tol;
     aim_sym_group found;
     aim_sym_op_report *reports = (aim_sym_op_report *)calloc(AIM_SYM_MAX_OPS, sizeof(*reports));
     if (!reports) return AIM_ERR_NOMEM;
-    int32_t rc = aim_sym_certify_wfn(wfn, geom_tol, state_tol, state_tol, &found, reports);
+    int32_t rc = aim_sym_certify_wfn(wfn, geom_tol, field_tol, state_tol, &found, reports);
     if (rc == AIM_OK) {
         aim_sym_count_certificate(ctx);
         uint8_t keep[AIM_SYM_MAX_OPS];
@@ -1843,15 +1841,13 @@ AIM_INTERNAL int32_t aim_sym_detect_4c(
     memset(out, 0, sizeof(*out));
     if (!density) return AIM_ERR_ARG;
 
-    double geom_tol = 1e-7, state_tol = 1e-8;
-    if (ctx) {
-        (void)aim_ctx_get_param_f64(ctx, "sym.geom_tol", &geom_tol);
-        (void)aim_ctx_get_param_f64(ctx, "sym.state_tol", &state_tol);
-    }
+    aim_sym_tols tols;
+    if (aim_sym_tolerances(ctx, density->scf_conv, &tols) != AIM_OK) return AIM_ERR_ARG;
+    const double geom_tol = tols.geom_tol, field_tol = tols.field_tol, state_tol = tols.state_tol;
 
     int32_t rc = aim_sym_detect_atoms(
         density->atomic_Z, density->nuclear_zeta, density->em_efield, density->em_bfield,
-        density->n_atoms, density->atom_xyz, geom_tol, state_tol, out);
+        density->n_atoms, density->atom_xyz, geom_tol, field_tol, out);
     if (rc != AIM_OK || out->n_ops <= 1) return rc;
 #ifdef FE_TONEAREST
     if (fegetround() != FE_TONEAREST) {
