@@ -18,11 +18,15 @@
 #include "../src/aim_json_internal.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 /* CMake creates output directories. All paths accepted here must fit
  * completely: hashing or writing a truncated path could bind another file. */
@@ -2066,6 +2070,40 @@ static const char *thread_setting(const char *name)
     return strlen(value) <= 20 && value[strspn(value, "0123456789")] == 0 ? value : "non-numeric";
 }
 
+static int series_outer_worker_budget(int *budget_out)
+{
+    if (!budget_out) return 0;
+    int budget = 1;
+#ifdef _OPENMP
+    budget = omp_get_max_threads();
+    if (budget < 1) budget = 1;
+#endif
+    const char *runtime_budget = getenv("AIM_TEST_THREAD_COUNT");
+    if (runtime_budget && *runtime_budget) {
+        for (const unsigned char *p = (const unsigned char *)runtime_budget; *p; ++p) {
+            if (*p < (unsigned char)'0' || *p > (unsigned char)'9') {
+                fprintf(stderr, "Invalid AIM_TEST_THREAD_COUNT='%s': expected a positive integer\n", runtime_budget);
+                return 0;
+            }
+        }
+        errno = 0;
+        char *end = NULL;
+        long parsed = strtol(runtime_budget, &end, 10);
+        if (errno != 0 || end == runtime_budget || *end != '\0' || parsed < 1L || parsed > (long)INT32_MAX) {
+            fprintf(stderr, "Invalid AIM_TEST_THREAD_COUNT='%s': expected a positive integer <= INT32_MAX\n",
+                    runtime_budget);
+            return 0;
+        }
+        if (parsed < (long)budget) budget = (int)parsed;
+    }
+#ifndef _OPENMP
+    budget = 1;
+#endif
+    if (budget > 2) budget = 2;
+    *budget_out = budget;
+    return 1;
+}
+
 static void series_row(FILE *table, FILE *raw, const char *species, const char *quantity,
                        const char *unit, const double values[4])
 {
@@ -2089,20 +2127,53 @@ static int generate_series(const char *out_dir, int require_both)
     if (!join_path(table_path, sizeof(table_path), out_dir, "series-tables.adoc") ||
         !join_path(records_path, sizeof(records_path), out_dir, "series-data.tsv")) return 1;
     aim_h2p_series_report reports[2];
+    memset(reports, 0, sizeof(reports));
     const char *species[] = {"H2+", "HD+"};
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 2);
-    if (!ctx) return 1;
-    int32_t status[2];
+    aim_ctx *contexts[2] = {NULL, NULL};
+    for (int i = 0; i < 2; ++i) {
+        contexts[i] = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+        if (!contexts[i]) {
+            fprintf(stderr, "Could not create the private serial AIM context for %s; series outputs were not opened\n",
+                    species[i]);
+            for (int j = 0; j < 2; ++j) aim_ctx_destroy(contexts[j]);
+            return 1;
+        }
+    }
+    int32_t status[2] = {AIM_ERR_ARG, AIM_ERR_ARG};
+    int outer_worker_budget = 1;
+    if (!series_outer_worker_budget(&outer_worker_budget)) {
+        for (int i = 0; i < 2; ++i) aim_ctx_destroy(contexts[i]);
+        return 1;
+    }
+    int outer_concurrency = 1;
+    int i;
+#ifdef _OPENMP
+#pragma omp parallel num_threads(outer_worker_budget) shared(outer_concurrency)
+    {
+#pragma omp single
+        {
+            outer_concurrency = omp_get_num_threads();
+        }
+#pragma omp for schedule(static)
+        for (i = 0; i < 2; ++i)
+            status[i] = aim_eval_h2p_hd_series(contexts[i], i, 2.0, "cc-pvdz", "prot-sp-iso", reports + i);
+    }
+#else
+    (void)outer_worker_budget;
+    for (i = 0; i < 2; ++i) {
+        status[i] = aim_eval_h2p_hd_series(contexts[i], i, 2.0, "cc-pvdz", "prot-sp-iso", reports + i);
+    }
+#endif
+    for (int j = 0; j < 2; ++j) aim_ctx_destroy(contexts[j]);
+
     int pauli_missing = 0;
-    for (int i = 0; i < 2; ++i)
-        status[i] = aim_eval_h2p_hd_series(ctx, i, 2.0, "cc-pvdz", "prot-sp-iso", reports+i);
-    aim_ctx_destroy(ctx);
     FILE *ft = fopen(table_path, "wb");
     if (!ft) { perror(table_path); return 1; }
     FILE *fr = fopen(records_path, "wb");
     if (!fr) { perror(records_path); fclose(ft); return 1; }
     fputs("species\trung\tquantity\tunit\tvalue\n", fr);
-    fputs("all\tsetup\tAIM context workers\tthreads\t2\n", fr);
+    fputs("all\tsetup\tAIM context workers per species\tthreads\t1\n", fr);
+    fprintf(fr, "all\tsetup\tActual outer species concurrency\tjobs\t%d\n", outer_concurrency);
     for (size_t i = 0; i < sizeof(thread_controls)/sizeof(thread_controls[0]); ++i)
         fprintf(fr, "all\tsetup\t%s\trequested threads\t%s\n", thread_controls[i], thread_setting(thread_controls[i]));
     fputs("=== Molecular-ion comparison\n\n"
