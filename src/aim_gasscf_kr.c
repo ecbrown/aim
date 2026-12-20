@@ -28,7 +28,7 @@ static void aim_kr_zadd_product(double ar, double ai, double br, double bi, doub
     *si += ar * bi + ai * br;
 }
 
-static int aim_kr_complex_arrays_finite(size_t count, const double *re, const double *im)
+int aim_kr_complex_arrays_finite(size_t count, const double *re, const double *im)
 {
     if (!re || !im) return 0;
     for (size_t i = 0u; i < count; ++i)
@@ -2497,7 +2497,6 @@ static int32_t aim_kr_joint_newton_core(
     const size_t nvec = nd * nr;
     const size_t n_orb = (size_t)n_orbital_coordinates;
     const size_t n_ci = (size_t)n_ci_tangents;
-    const size_t n_coordinates = n_orb + n_ci;
     const size_t n_coord_s = n_orb + n_ci;
     if (n_coord_s == 0u) return AIM_ERR_ARG;
     if (n_coord_s > (size_t)INT32_MAX || n_coord_s > SIZE_MAX / n_coord_s / sizeof(double)) return AIM_ERR_RANGE;
@@ -3362,6 +3361,7 @@ static int32_t aim_kr_joint_operator_core(
     const size_t nvec = nd * nr;
     const size_t n_orb = (size_t)n_orbital_coordinates;
     const size_t n_ci = (size_t)n_ci_tangents;
+    const size_t n_coordinates = n_orb + n_ci;
     if (n_orb > SIZE_MAX / n2 / sizeof(double) || n_orb > SIZE_MAX / nd2 / sizeof(double) ||
         (n_orb > 0u && n_orb > SIZE_MAX / n_orb / sizeof(double)) || n_ci > SIZE_MAX / nvec / sizeof(double) ||
         nr > SIZE_MAX / n2 / sizeof(double) || (g_re && nr > SIZE_MAX / n4 / sizeof(double)))

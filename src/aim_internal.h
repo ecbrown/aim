@@ -3015,6 +3015,7 @@ AIM_INTERNAL int32_t aim_gasscf_ci_solve_linear(
  * acceptance. Exact S and multiplicity labels are valid only for a spin-free
  * Hamiltonian that commutes with S^2. With SOC, report spin character or
  * expectation values. */
+AIM_INTERNAL int aim_kr_complex_arrays_finite(size_t count, const double *re, const double *im);
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_kr_project_tangent(
     int32_t n_kramers_pairs,
     const double *generator_re,
