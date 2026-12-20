@@ -1493,6 +1493,101 @@ AIM_INTERNAL void aim_eval_maxwell_point(
     }
 }
 
+AIM_INTERNAL AIM_MAYBE_UNUSED double aim_bie_signed_ownership_delta(
+    double signed_vne_electron, double signed_vne_nuclear)
+{
+    return 0.5 * (signed_vne_electron - signed_vne_nuclear);
+}
+
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_eval_maxwell_green_flux_point(
+    const aim_wfn *wfn,
+    const double pt[3],
+    double *mode_scratch,
+    double flux_out[3])
+{
+    if (!wfn || !pt || !mode_scratch || !flux_out || wfn->n_atoms < 0 || wfn->n_xc_modes < 0 ||
+        wfn->n_hcenters < 0 || !aim_all_finite(pt, 3) ||
+        (wfn->n_atoms > 0 && (!wfn->atomic_Z || !wfn->atom_xyz)) ||
+        (wfn->n_hcenters > 0 && (!wfn->hcenters || !wfn->herm_coeffs)) ||
+        (wfn->n_xc_modes > 0 && !wfn->xc_lambdas)) return AIM_ERR_ARG;
+    if (wfn->n_xc_modes > INT32_MAX / 3 - 1) return AIM_ERR_RANGE;
+
+    const size_t n_tot_size = (size_t)wfn->n_xc_modes + 1u;
+    if (n_tot_size > SIZE_MAX / (4u * sizeof(double))) return AIM_ERR_RANGE;
+    const size_t n_scratch = 4u * n_tot_size;
+    for (int32_t c = 0; c < wfn->n_atoms; ++c) {
+        if (!isfinite(wfn->atomic_Z[c]) || !aim_all_finite(&wfn->atom_xyz[3 * (size_t)c], 3) ||
+            !isfinite(aim_wfn_nuclear_zeta(wfn, c)) || aim_wfn_nuclear_zeta(wfn, c) < 0.0) return AIM_ERR_ARG;
+    }
+    for (int32_t im = 0; im < wfn->n_xc_modes; ++im) {
+        if (!isfinite(wfn->xc_lambdas[im])) return AIM_ERR_ARG;
+    }
+
+    int32_t rc = aim_eval_hermite_potentials_core(wfn, pt, 1, mode_scratch);
+    if (rc != AIM_OK) return rc;
+    for (size_t k = 0; k < n_scratch; ++k) {
+        if (!isfinite(mode_scratch[k])) return AIM_ERR_RANGE;
+    }
+
+    const int32_t n_tot = 1 + wfn->n_xc_modes;
+    const double *p_loc = mode_scratch;
+    const double *ex_loc = mode_scratch + n_tot;
+    const double *ey_loc = mode_scratch + 2 * n_tot;
+    const double *ez_loc = mode_scratch + 3 * n_tot;
+    const double phi_e = -p_loc[0];
+    const double E_e[3] = {-ex_loc[0], -ey_loc[0], -ez_loc[0]};
+
+    double phi_nuc = 0.0;
+    double E_nuc[3] = {0.0, 0.0, 0.0};
+    double source_pair_cross[3] = {0.0, 0.0, 0.0};
+    double phi_external = 0.0;
+    double E_external[3] = {0.0, 0.0, 0.0};
+    double external_pair_cross[3] = {0.0, 0.0, 0.0};
+    for (int32_t c = 0; c < wfn->n_atoms; ++c) {
+        const double dx = pt[0] - wfn->atom_xyz[3 * c + 0];
+        const double dy = pt[1] - wfn->atom_xyz[3 * c + 1];
+        const double dz = pt[2] - wfn->atom_xyz[3 * c + 2];
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        const double r = sqrt(r2);
+        if (wfn->atomic_Z[c] != 0.0 && aim_wfn_nuclear_zeta(wfn, c) == 0.0 && r <= 1e-15)
+            return AIM_ERR_RANGE;
+        const double factor = aim_wfn_nuclear_field_factor(wfn, c, r2, r);
+        const double ec[3] = {dx * factor, dy * factor, dz * factor};
+        const double phi_c = aim_wfn_nuclear_phi(wfn, c, r);
+        for (int k = 0; k < 3; ++k) {
+            source_pair_cross[k] += phi_c * E_nuc[k] + phi_nuc * ec[k];
+        }
+        if (aim_wfn_is_external_charge(wfn, c)) {
+            for (int k = 0; k < 3; ++k) {
+                external_pair_cross[k] += phi_c * E_external[k] + phi_external * ec[k];
+            }
+            phi_external += phi_c;
+            for (int k = 0; k < 3; ++k) {
+                E_external[k] += ec[k];
+            }
+        }
+        phi_nuc += phi_c;
+        for (int k = 0; k < 3; ++k) E_nuc[k] += ec[k];
+    }
+
+    double mode_flux[3] = {0.0, 0.0, 0.0};
+    for (int32_t im = 0; im < wfn->n_xc_modes; ++im) {
+        const double scale = wfn->xc_lambdas[im] * p_loc[1 + im];
+        mode_flux[0] += scale * ex_loc[1 + im];
+        mode_flux[1] += scale * ey_loc[1 + im];
+        mode_flux[2] += scale * ez_loc[1 + im];
+    }
+
+    double flux_local[3];
+    for (int k = 0; k < 3; ++k) {
+        flux_local[k] = phi_e * E_e[k] + phi_e * E_nuc[k] + phi_nuc * E_e[k] +
+                        source_pair_cross[k] - external_pair_cross[k] + mode_flux[k];
+        if (!isfinite(flux_local[k])) return AIM_ERR_RANGE;
+    }
+    memcpy(flux_out, flux_local, sizeof(flux_local));
+    return AIM_OK;
+}
+
 #ifdef AIM_HAVE_HDF5
 /* The single-term jet of one Cartesian factor: only the HDF5 jets below use it, so it is defined with them (a file-scope
  * static that no function of the build calls is an error under clang -Wunused-function, as in the macOS hosted bundle) */

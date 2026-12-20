@@ -2287,6 +2287,19 @@ AIM_INTERNAL void aim_eval_maxwell_point(
     double *phi_e_p,
     double *E_e_p,
     double *u_bie_p);
+/* Exact pointwise vector in the scalar Green identity for the regional P2 potential. Its geometric IAS-plus-outer-cap
+ * integral divided by 8 pi is the signed surface contribution; the analytic point-charge puncture limit is represented
+ * once in the source term. mode_scratch has 4 * (1 + n_xc_modes) doubles. External point-charge mutual repulsion is
+ * excluded, matching aim_eval_maxwell_point and CONVENTIONS.md §3. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_eval_maxwell_green_flux_point(
+    const aim_wfn *wfn,
+    const double pt[3],
+    double *mode_scratch,
+    double flux_out[3]);
+/* For signed A = V_ne,electron and B = sum_C Z_C phi_e(R_C) conventions, return the confirmed half-difference
+ * (A - B)/2 used to connect the electron-owned and symmetric ownership terms. */
+AIM_INTERNAL AIM_MAYBE_UNUSED double aim_bie_signed_ownership_delta(
+    double signed_vne_electron, double signed_vne_nuclear);
 AIM_INTERNAL aim_wfn *aim_wfn_scf_shells_field(
     aim_ctx *ctx,
     int32_t n_atoms,
