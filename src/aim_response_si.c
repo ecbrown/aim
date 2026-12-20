@@ -1526,6 +1526,22 @@ AIM_INTERNAL int32_t aim_rsp_recontract_wfx_basis_ext(
         free(spin_sh);
         if (src_rc != AIM_OK) { status = src_rc; goto done; }
     }
+    recontracted->wfx_state = source->wfx_state;
+    recontracted->wfx_density_kind = source->wfx_density_kind;
+    recontracted->wfx_identity = source->wfx_identity;
+    memcpy(recontracted->model, source->model, sizeof(recontracted->model));
+    memcpy(recontracted->hamiltonian, source->hamiltonian, sizeof(recontracted->hamiltonian));
+    if (source->nuclear_zeta) {
+        status = aim_wfn_set_nuclear_gaussian_exponents(recontracted, source->nuclear_zeta);
+        if (status != AIM_OK) goto done;
+    }
+    if (source->center_role) {
+        free(recontracted->center_role);
+        recontracted->center_role = (uint8_t *)malloc((size_t)source->n_atoms * sizeof(*recontracted->center_role));
+        if (!recontracted->center_role) { status = AIM_ERR_NOMEM; goto done; }
+        memcpy(recontracted->center_role, source->center_role,
+               (size_t)source->n_atoms * sizeof(*recontracted->center_role));
+    }
     recontracted->pair_unavailable = source->pair_unavailable;
     recontracted->c_light = source->c_light; /* the recontracted basis is the same state, with the same speed of light */
     *owned_out = recontracted;

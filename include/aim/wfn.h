@@ -203,9 +203,11 @@ typedef struct aim_scf_solve_report {
 /* Refine a supported scalar determinant in the Hamiltonian and exact AO basis carried by seed_wfn.
  * The seed is immutable; the returned wavefunction is independently owned. multiplicity = 0 infers
  * the seed's high-spin ROHF target (or closed-shell RHF); positive values select that target and must
- * match the seed's integer occupations. The solver recomputes overlap, one-electron Hamiltonian,
- * direct J/K, total energy, orbital stationarity and overlap orthonormality. Unsupported complex,
- * correlated, magnetic, or time-dependent states are refused. */
+ * match the seed's integer occupations. For an unrolled WFX basis, the exact archived shell basis is
+ * reconstructed and checked against every stored orbital; a missing or inconsistent archive is refused.
+ * The solver recomputes overlap, one-electron Hamiltonian, direct J/K, total energy, orbital stationarity
+ * and overlap orthonormality. Unsupported operators, complex, correlated, magnetic, or time-dependent
+ * states are refused. WFX field or response metadata that the refinement route cannot preserve is also refused. */
 AIM_API aim_wfn *aim_wfn_run_scf(
     aim_ctx *ctx,
     const aim_wfn *seed_wfn,

@@ -9,6 +9,159 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static char *read_test_file(const char *path, size_t *length_out)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file) return NULL;
+    if (fseek(file, 0, SEEK_END) != 0) { fclose(file); return NULL; }
+    long length = ftell(file);
+    if (length < 0 || fseek(file, 0, SEEK_SET) != 0) { fclose(file); return NULL; }
+    char *text = (char *)malloc((size_t)length + 1u);
+    if (!text) { fclose(file); return NULL; }
+    size_t nread = fread(text, 1, (size_t)length, file);
+    fclose(file);
+    if (nread != (size_t)length) { free(text); return NULL; }
+    text[nread] = '\0';
+    if (length_out) *length_out = nread;
+    return text;
+}
+
+static int write_test_file(const char *path, const char *text, size_t length)
+{
+    FILE *file = fopen(path, "wb");
+    if (!file) return 0;
+    int ok = fwrite(text, 1, length, file) == length;
+    if (fclose(file) != 0) ok = 0;
+    return ok;
+}
+
+static char *without_basis_shell_archive(const char *text, size_t length, size_t *length_out)
+{
+    static const char open_tag[] = "<AIM Basis Shell Record Count>";
+    static const char close_tag[] = "</AIM Basis Shell Contraction Coefficients>";
+    const char *begin = strstr(text, open_tag);
+    const char *close = begin ? strstr(begin, close_tag) : NULL;
+    if (!begin || !close) return NULL;
+    const char *end = close + sizeof(close_tag) - 1u;
+    const size_t prefix = (size_t)(begin - text), suffix = length - (size_t)(end - text);
+    char *copy = (char *)malloc(prefix + suffix + 1u);
+    if (!copy) return NULL;
+    memcpy(copy, text, prefix);
+    memcpy(copy + prefix, end, suffix);
+    copy[prefix + suffix] = '\0';
+    if (length_out) *length_out = prefix + suffix;
+    return copy;
+}
+
+static int same_basis_shell_archive(const aim_wfn_basis_shells *a, const aim_wfn_basis_shells *b)
+{
+    if (a->n_shells != b->n_shells || a->n_primitives != b->n_primitives) return 0;
+    const size_t ns = (size_t)a->n_shells, np = (size_t)a->n_primitives;
+    return memcmp(a->center_index, b->center_index, ns * sizeof(*a->center_index)) == 0 &&
+           memcmp(a->angular_momentum, b->angular_momentum, ns * sizeof(*a->angular_momentum)) == 0 &&
+           memcmp(a->is_cartesian, b->is_cartesian, ns * sizeof(*a->is_cartesian)) == 0 &&
+           memcmp(a->coefficients_are_normalized, b->coefficients_are_normalized,
+                  ns * sizeof(*a->coefficients_are_normalized)) == 0 &&
+           memcmp(a->primitive_offsets, b->primitive_offsets, (ns + 1u) * sizeof(*a->primitive_offsets)) == 0 &&
+           memcmp(a->exponents, b->exponents, np * sizeof(*a->exponents)) == 0 &&
+           memcmp(a->contraction_coefficients, b->contraction_coefficients,
+                  np * sizeof(*a->contraction_coefficients)) == 0;
+}
+
+static int test_wfx_seed_recontraction(aim_ctx *ctx, aim_wfn *seed, double reference_energy)
+{
+    const char *wfx_path = AIM_BINARY_DIR "/test_auto_scf_basis_archive.wfx";
+    const char *missing_path = AIM_BINARY_DIR "/test_auto_scf_missing_basis_archive.wfx";
+    const char *operator_path = AIM_BINARY_DIR "/test_auto_scf_unsupported_operator.wfx";
+    aim_wfn_basis_shells seed_shells;
+    int ok = aim_wfn_get_basis_shells(seed, &seed_shells) == AIM_OK && seed_shells.n_shells > 0;
+    if (!ok) {
+        fprintf(stderr, "FAIL: native HF seed exposes its contracted basis archive\n");
+        return 1;
+    }
+
+    char saved_model[sizeof(seed->model)];
+    memcpy(saved_model, seed->model, sizeof(saved_model));
+    (void)snprintf(seed->model, sizeof(seed->model), "%s", "RHF");
+    int32_t status = aim_wfn_write_wfx3(seed, wfx_path);
+    memcpy(seed->model, saved_model, sizeof(saved_model));
+    aim_wfn *raw = status == AIM_OK ? aim_wfn_load_wfx(wfx_path, &status) : NULL;
+    ok = raw && status == AIM_OK && !raw->wfx_basis_archive_missing &&
+         raw->n_basis_shells == seed_shells.n_shells && raw->nao > seed->nao;
+    if (!ok) fprintf(stderr, "FAIL: WFX reload retains the contracted basis archive (status %d)\n", (int)status);
+
+    aim_scf_solve_report report = {0};
+    aim_wfn *refined = ok ? aim_wfn_run_scf(ctx, raw, 0, &report) : NULL;
+    aim_wfn_basis_shells refined_shells;
+    const int basis_ok = refined && refined->nao == seed->nao &&
+                         aim_wfn_get_basis_shells(refined, &refined_shells) == AIM_OK &&
+                         same_basis_shell_archive(&seed_shells, &refined_shells);
+    const int exact_ok = refined && report.status == AIM_OK && report.converged && report.stationary &&
+                         report.iterations == 0 && fabs(report.energy_ha - reference_energy) < 1e-9 &&
+                         report.seed_overlap_defect <= 1e-9 &&
+                         report.orbital_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL &&
+                         strcmp(refined->model, "RHF") == 0;
+    if (ok && !basis_ok) fprintf(stderr, "FAIL: WFX refinement restores the exact contracted native basis\n");
+    if (ok && !exact_ok)
+        fprintf(stderr, "FAIL: WFX refinement preserves the same stationary HF determinant (status %d, iterations %d, E %.12f)\n",
+                (int)report.status, report.iterations, report.energy_ha);
+
+    const double finite_zeta[2] = {64.0, 96.0};
+    aim_wfn *finite_owned = NULL;
+    const aim_wfn *finite_basis = NULL;
+    const int finite_status = raw ? aim_wfn_set_nuclear_gaussian_exponents(raw, finite_zeta) : AIM_ERR_ARG;
+    const int recontract_status = finite_status == AIM_OK
+        ? aim_rsp_recontract_wfx_basis_ext(raw, 1, &finite_owned, &finite_basis) : finite_status;
+    const int nuclear_model_ok = recontract_status == AIM_OK && finite_basis && finite_basis != raw &&
+                                 finite_basis->nuclear_zeta && finite_basis->nuclear_zeta[0] == finite_zeta[0] &&
+                                 finite_basis->nuclear_zeta[1] == finite_zeta[1];
+    if (ok && !nuclear_model_ok)
+        fprintf(stderr, "FAIL: exact basis recontraction preserves the finite nuclear model (status %d)\n",
+                (int)recontract_status);
+    aim_wfn_destroy(finite_owned);
+
+    size_t text_length = 0, missing_length = 0;
+    char *text = ok ? read_test_file(wfx_path, &text_length) : NULL;
+    char *missing_text = text ? without_basis_shell_archive(text, text_length, &missing_length) : NULL;
+    int missing_written = missing_text && write_test_file(missing_path, missing_text, missing_length);
+    aim_wfn *missing = missing_written ? aim_wfn_load_wfx(missing_path, &status) : NULL;
+    aim_scf_solve_report missing_report = {0};
+    aim_wfn *missing_refined = missing ? aim_wfn_run_scf(ctx, missing, 0, &missing_report) : NULL;
+    const int missing_ok = missing && missing->wfx_basis_archive_missing && !missing_refined &&
+                           missing_report.status == AIM_ERR_UNSUPPORTED;
+    if (ok && !missing_ok)
+        fprintf(stderr, "FAIL: raw-primitive WFX without its basis archive is refused (status %d)\n",
+                (int)missing_report.status);
+
+    memcpy(seed->model, saved_model, sizeof(saved_model));
+    (void)snprintf(seed->model, sizeof(seed->model), "%s", "SF-X2C-RHF");
+    int32_t operator_status = aim_wfn_write_wfx3(seed, operator_path);
+    memcpy(seed->model, saved_model, sizeof(saved_model));
+    aim_wfn *unsupported = operator_status == AIM_OK ? aim_wfn_load_wfx(operator_path, &operator_status) : NULL;
+    aim_scf_solve_report operator_report = {0};
+    aim_wfn *operator_refined = unsupported ? aim_wfn_run_scf(ctx, unsupported, 0, &operator_report) : NULL;
+    const int operator_ok = unsupported && !operator_refined && operator_report.status == AIM_ERR_UNSUPPORTED &&
+                            strstr(operator_report.detail, "x2c") != NULL;
+    if (ok && !operator_ok)
+        fprintf(stderr, "FAIL: a scalar WFX declaring an unevaluated X2C operator is refused (status %d)\n",
+                (int)operator_report.status);
+
+    free(text);
+    free(missing_text);
+    aim_wfn_destroy(operator_refined);
+    aim_wfn_destroy(unsupported);
+    aim_wfn_destroy(missing_refined);
+    aim_wfn_destroy(missing);
+    aim_wfn_destroy(refined);
+    aim_wfn_destroy(raw);
+    (void)remove(wfx_path);
+    (void)remove(missing_path);
+    (void)remove(operator_path);
+    return (ok && basis_ok && exact_ok && nuclear_model_ok && missing_ok && operator_ok) ? 0 : 1;
+}
 
 static int test_seed_refinement(aim_ctx *ctx, aim_wfn *seed, double reference_energy)
 {
@@ -105,6 +258,11 @@ int main(void)
             return 1;
         }
         if (test_seed_refinement(ctx, w_auto, e_auto)) {
+            aim_wfn_destroy(w_auto);
+            aim_ctx_destroy(ctx);
+            return 1;
+        }
+        if (test_wfx_seed_recontraction(ctx, w_auto, e_auto)) {
             aim_wfn_destroy(w_auto);
             aim_ctx_destroy(ctx);
             return 1;

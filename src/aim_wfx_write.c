@@ -2756,6 +2756,7 @@ static int32_t aim_scf_copy_seed_basis(const aim_wfn *seed, int32_t n_closed, in
     res->n_no = n_occ;
     res->wfx_state = seed->wfx_state;
     res->wfx_density_kind = seed->wfx_density_kind;
+    res->wfx_identity = seed->wfx_identity;
     res->wfx_is_spinor = 0;
     memcpy(res->model, seed->model, sizeof(res->model));
     memcpy(res->hamiltonian, seed->hamiltonian, sizeof(res->hamiltonian));
@@ -2883,9 +2884,17 @@ static aim_wfn *aim_wfn_run_scf_core(
         !seed->no_occ || !seed->no_C || !seed->ao_term_off || !seed->terms || seed->wfx_is_spinor ||
         seed->mo_C_im || seed->n_edf > 0 || seed->no_exchange || non_determinant_modes || seed->rdm_archive ||
         seed->nuclear_vel || seed->em_has_vec_potential || seed->em_london_giao ||
+        seed->em_has_gauge_origin || seed->has_ext_field_frame || seed->n_freq1 > 0 || seed->n_freq2 > 0 ||
         seed->em_n_pulse_modes > 0 || seed->em_time_au != 0.0 || seed->em_time_step_index != 0 ||
         seed->ext_bfield[0] != 0.0 || seed->ext_bfield[1] != 0.0 || seed->ext_bfield[2] != 0.0) {
-        (void)aim_error_detail_set("native RHF/ROHF refinement requires a real, time-independent scalar determinant in a Gaussian basis with no EDF or magnetic/vector field");
+        (void)aim_error_detail_set("native RHF/ROHF refinement requires a real, supported scalar determinant in a Gaussian basis with no EDF, magnetic/vector potential, external-field frame, or time-dependent response data");
+        if (report) { report->status = AIM_ERR_UNSUPPORTED; snprintf(report->detail, sizeof(report->detail), "%.*s", (int)sizeof(report->detail) - 1, aim_last_error_detail()); }
+        return NULL;
+    }
+    char operator_reason[128];
+    if (!aim_wfn_one_electron_operator_evaluated(seed, operator_reason, sizeof(operator_reason))) {
+        (void)aim_error_detail_set("native RHF/ROHF refinement refuses a declared one-electron operator it does not evaluate (%s)",
+                                   operator_reason[0] ? operator_reason : "unsupported_operator");
         if (report) { report->status = AIM_ERR_UNSUPPORTED; snprintf(report->detail, sizeof(report->detail), "%.*s", (int)sizeof(report->detail) - 1, aim_last_error_detail()); }
         return NULL;
     }
@@ -3146,16 +3155,79 @@ seed_fail:
     return NULL;
 }
 
+static int aim_scf_seed_has_non_determinant_modes(const aim_wfn *seed)
+{
+    return seed && seed->n_xc_modes > 0 &&
+           !(seed->xc_tier == AIM_XC_HF_EXCHANGE && seed->xc_is_det_exchange) &&
+           !(seed->xc_tier == AIM_XC_NONE && seed->nelec <= 1.0 + 1e-6);
+}
+
+static int aim_scf_seed_has_unsupported_scalar_metadata(const aim_wfn *seed)
+{
+    return seed && (seed->wfx_is_spinor || seed->mo_C_im || seed->n_edf > 0 || seed->no_exchange ||
+                    seed->nuclear_vel || seed->em_has_vec_potential || seed->em_london_giao ||
+                    seed->em_has_gauge_origin || seed->has_ext_field_frame || seed->n_freq1 > 0 ||
+                    seed->n_freq2 > 0 || seed->em_n_pulse_modes > 0 || seed->em_time_au != 0.0 ||
+                    seed->em_time_step_index != 0 || seed->ext_bfield[0] != 0.0 ||
+                    seed->ext_bfield[1] != 0.0 || seed->ext_bfield[2] != 0.0);
+}
+
+static void aim_scf_seed_archive_refusal_report(aim_scf_solve_report *report, int32_t status)
+{
+    if (!report) return;
+    memset(report, 0, sizeof(*report));
+    report->status = status;
+    report->hessian_min_eigenvalue = NAN;
+    report->hessian_symmetry_error = NAN;
+    report->hvp_linearity_error = NAN;
+    report->seed_overlap_defect = NAN;
+    report->stability_status = AIM_SCF_STABILITY_UNCLASSIFIED;
+    snprintf(report->detail, sizeof(report->detail), "%.*s", (int)sizeof(report->detail) - 1, aim_last_error_detail());
+}
+
+static aim_wfn *aim_wfn_run_scf_entry(aim_ctx *ctx, const aim_wfn *seed, int32_t multiplicity,
+                                      const aim_ints_provider *provider, int use_provider,
+                                      aim_scf_solve_report *report)
+{
+    if (!ctx || !seed || (use_provider && !provider) || seed->rdm_archive ||
+        aim_scf_seed_has_non_determinant_modes(seed) || aim_scf_seed_has_unsupported_scalar_metadata(seed))
+        return aim_wfn_run_scf_core(ctx, seed, multiplicity, provider, use_provider, report);
+
+    aim_error_detail_clear();
+    aim_wfn *owned_seed = NULL;
+    const aim_wfn *basis_seed = seed;
+    int32_t rc = aim_rsp_recontract_wfx_basis_ext(seed, 1, &owned_seed, &basis_seed);
+    if (rc != AIM_OK) {
+        const int field_or_response_metadata = seed->has_ext_field_frame || seed->em_has_gauge_origin ||
+            seed->n_freq1 > 0 || seed->n_freq2 > 0 || seed->em_n_pulse_modes > 0 ||
+            seed->em_has_vec_potential || seed->em_london_giao || seed->ext_efield[0] != 0.0 ||
+            seed->ext_efield[1] != 0.0 || seed->ext_efield[2] != 0.0 ||
+            seed->ext_bfield[0] != 0.0 || seed->ext_bfield[1] != 0.0 || seed->ext_bfield[2] != 0.0;
+        const char *reason = seed->wfx_basis_archive_missing
+            ? "the raw-primitive WFX seed is missing its contracted-basis archive"
+            : field_or_response_metadata
+                ? "the archived raw-primitive basis cannot be re-contracted without losing field or response metadata"
+                : "the raw-primitive WFX seed has an unsupported or inconsistent contracted-basis archive";
+        (void)aim_error_detail_set("native RHF/ROHF refinement refused: %s (status %d)", reason, (int)rc);
+        aim_scf_seed_archive_refusal_report(report, rc);
+        return NULL;
+    }
+
+    aim_wfn *result = aim_wfn_run_scf_core(ctx, basis_seed, multiplicity, provider, use_provider, report);
+    aim_wfn_destroy(owned_seed);
+    return result;
+}
+
 aim_wfn *aim_wfn_run_scf(aim_ctx *ctx, const aim_wfn *seed_wfn, int32_t multiplicity,
                          aim_scf_solve_report *report_out)
 {
-    return aim_wfn_run_scf_core(ctx, seed_wfn, multiplicity, NULL, 0, report_out);
+    return aim_wfn_run_scf_entry(ctx, seed_wfn, multiplicity, NULL, 0, report_out);
 }
 
 aim_wfn *aim_wfn_run_scf_with_provider(aim_ctx *ctx, const aim_wfn *seed_wfn, int32_t multiplicity,
                                        const aim_ints_provider *provider, aim_scf_solve_report *report_out)
 {
-    return aim_wfn_run_scf_core(ctx, seed_wfn, multiplicity, provider, 1, report_out);
+    return aim_wfn_run_scf_entry(ctx, seed_wfn, multiplicity, provider, 1, report_out);
 }
 
 
