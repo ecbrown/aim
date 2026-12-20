@@ -43,6 +43,8 @@
 struct aim_gas_sym {
     int32_t               nao;
     aim_ints_sym         *sy;   /* the verified group of the integrals; NULL: C1 */
+    int32_t               is_linear;
+    int32_t               is_axial_exact;
     aim_gasscf_sym_report rep;
     double                state_tol;   /* the state tolerance of the run: closure, purity, block diagonality */
     /* the Abelian subgroup A of the labels */
@@ -82,6 +84,8 @@ AIM_INTERNAL aim_gas_sym *aim_gas_sym_create(
                              tols.geom_tol, tols.field_tol, &grp) != AIM_OK) {
         return gs;
     }
+    gs->is_linear = grp.is_linear;
+    gs->is_axial_exact = grp.is_axial_exact;
     gs->state_tol = tols.state_tol;
     aim_scf_sym_report srep;
     memset(&srep, 0, sizeof(srep));
@@ -98,6 +102,84 @@ AIM_INTERNAL aim_gas_sym *aim_gas_sym_create(
     snprintf(rep->label, sizeof(rep->label), "%s", srep.label[0] ? srep.label : "C1");
     snprintf(rep->note, sizeof(rep->note), "%s", srep.note);
     return gs;
+}
+
+AIM_INTERNAL int32_t aim_gas_sym_rep_create(const aim_gas_sym *gs, aim_sym_rep **rep_out)
+{
+    if (!gs || !rep_out) return AIM_ERR_ARG;
+    *rep_out = NULL;
+    if (gs->is_linear || gs->is_axial_exact) return AIM_ERR_UNSUPPORTED;
+    const int32_t n_ops = gs->sy ? aim_ints_sym_n_ops(gs->sy) : 1;
+    if (n_ops < 1 || n_ops > AIM_SYM_MAX_OPS) return AIM_ERR_UNSUPPORTED;
+    const size_t n_table = (size_t)n_ops * (size_t)n_ops;
+    int32_t *mul = (int32_t *)malloc(n_table * sizeof(int32_t));
+    double *R = (double *)malloc((size_t)n_ops * 9u * sizeof(double));
+    if (!mul || !R) { free(mul); free(R); return AIM_ERR_NOMEM; }
+    int32_t rc = AIM_OK;
+    if (gs->sy) {
+        for (int32_t i = 0; i < n_ops && rc == AIM_OK; ++i) {
+            rc = aim_ints_sym_op_matrix(gs->sy, i, R + 9u * (size_t)i);
+            for (int32_t j = 0; j < n_ops && rc == AIM_OK; ++j) {
+                const int32_t product = aim_ints_sym_mul(gs->sy, i, j);
+                if (product < 0 || product >= n_ops) rc = AIM_ERR_UNSUPPORTED;
+                else mul[(size_t)i * (size_t)n_ops + (size_t)j] = product;
+            }
+        }
+    } else {
+        memset(mul, 0, sizeof(int32_t));
+        memset(R, 0, 9u * sizeof(double));
+        R[0] = R[4] = R[8] = 1.0;
+    }
+    if (rc == AIM_OK) rc = aim_sym_rep_create(n_ops, mul, R, 1e-10, rep_out);
+    free(mul);
+    free(R);
+    return rc;
+}
+
+AIM_INTERNAL int32_t aim_gas_sym_active_rep_actions(
+    const aim_gas_sym *gs, int32_t n_active, int32_t nao, const double *S_ao,
+    const double *C_active, double **U_all_ops_out, int32_t *n_ops_out)
+{
+    if (!gs || !S_ao || !C_active || !U_all_ops_out || !n_ops_out || n_active < 1 || nao < 1 || gs->nao != nao)
+        return AIM_ERR_ARG;
+    *U_all_ops_out = NULL;
+    *n_ops_out = 0;
+    if (gs->is_linear || gs->is_axial_exact) return AIM_ERR_UNSUPPORTED;
+    const int32_t n_ops = gs->sy ? aim_ints_sym_n_ops(gs->sy) : 1;
+    const size_t n2 = (size_t)n_active * (size_t)n_active;
+    if ((size_t)n_ops > SIZE_MAX / n2 / sizeof(double) ||
+        (size_t)n_active > SIZE_MAX / (size_t)nao / sizeof(double)) return AIM_ERR_RANGE;
+    double *U = (double *)calloc((size_t)n_ops * n2, sizeof(double));
+    double *image = (double *)calloc((size_t)n_active * (size_t)nao, sizeof(double));
+    double *CS = (double *)calloc((size_t)n_active * (size_t)nao, sizeof(double));
+    if (!U || !image || !CS) { free(U); free(image); free(CS); return AIM_ERR_NOMEM; }
+    int32_t rc = aim_dgemm(0, 0, n_active, nao, nao, 1.0, C_active, S_ao, 0.0, CS);
+    const double tol = (gs->state_tol > 0.0) ? fmax(1e-10, 100.0 * gs->state_tol) : 1e-8;
+    for (int32_t g = 0; g < n_ops && rc == AIM_OK; ++g) {
+        double *Ug = U + (size_t)g * n2;
+        if (gs->sy) rc = aim_ints_sym_ao_image(gs->sy, g, n_active, C_active, image);
+        else memcpy(image, C_active, (size_t)n_active * (size_t)nao * sizeof(double));
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_active, n_active, nao, 1.0, CS, image, 0.0, Ug);
+        if (rc != AIM_OK) break;
+        double max_residual = 0.0, max_image = 0.0;
+        for (int32_t i = 0; i < n_active; ++i) {
+            for (int32_t mu = 0; mu < nao; ++mu) {
+                double projected = 0.0;
+                for (int32_t j = 0; j < n_active; ++j)
+                    projected += Ug[(size_t)j * (size_t)n_active + (size_t)i] * C_active[(size_t)j * (size_t)nao + (size_t)mu];
+                const double value = image[(size_t)i * (size_t)nao + (size_t)mu];
+                max_residual = fmax(max_residual, fabs(value - projected));
+                max_image = fmax(max_image, fabs(value));
+            }
+        }
+        if (max_residual > tol * fmax(1.0, max_image)) rc = AIM_ERR_UNSUPPORTED;
+    }
+    free(image);
+    free(CS);
+    if (rc != AIM_OK) { free(U); return rc; }
+    *U_all_ops_out = U;
+    *n_ops_out = n_ops;
+    return AIM_OK;
 }
 
 static void gas_proj_release(aim_gas_sym *gs)

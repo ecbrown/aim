@@ -2926,6 +2926,10 @@ AIM_INTERNAL aim_gas_sym *aim_gas_sym_create(
     aim_ctx *ctx, const aim_wfn *rw, const aim_ints *ints, const double *S, const double *h_ao);
 AIM_INTERNAL void aim_gas_sym_destroy(aim_gas_sym *gs);
 AIM_INTERNAL const aim_gasscf_sym_report *aim_gas_sym_report_get(const aim_gas_sym *gs);
+AIM_INTERNAL int32_t aim_gas_sym_rep_create(const aim_gas_sym *gs, aim_sym_rep **rep_out);
+AIM_INTERNAL int32_t aim_gas_sym_active_rep_actions(
+    const aim_gas_sym *gs, int32_t n_active, int32_t nao, const double *S_ao,
+    const double *C_active, double **U_all_ops_out, int32_t *n_ops_out);
 /* The orbitals C [m * nao] of the orbital spaces orb_space[m] (-1 inactive, 0.. each GAS space, then the secondary orbitals)
  * adapted to the irreps of the largest Abelian subgroup of D2h under which the spaces are closed, and labelled; C is replaced by
  * the adapted orbitals (restored if the adaptation does not verify). The labels make the active integrals (tu|vw) vanish
