@@ -1763,6 +1763,7 @@ static void aim_ray_accum_add(aim_ray_accum *t, const aim_ray_accum *k, double w
     t->n_coordinate_limit_nodes += k->n_coordinate_limit_nodes;
     t->n_unlisted_max_nodes += k->n_unlisted_max_nodes;
     t->n_coordinate_limit_events += k->n_coordinate_limit_events;
+    t->n_surface_break_limits += k->n_surface_break_limits;
 }
 
 /* The channel callback has already averaged point channels over the certified finite stabilizer. Therefore the wedge
@@ -2163,7 +2164,6 @@ int32_t aim_basin_ray(const aim_basin_field *fd, const aim_ray_tol *t, const dou
  * phi of these meridian integrals is adaptive in the same way, one meridian per node; meridians run in parallel.
  * Every decision and sum follows a fixed order, so the result does not depend on the schedule. */
 #define AIM_LINE_NSCAN   64
-#define AIM_LINE_NBREAK  24
 #define AIM_LINE_NPANEL  64
 #define AIM_BREAK_TOL    1e-6 /* placement of a change of surfaces, radians */
 #define AIM_THETA_END    1e-6
@@ -2188,6 +2188,7 @@ typedef struct aim_line {
     int64_t         n_rays;
     int64_t         n_unresolved; /* rays, placing rays included, whose segments cannot be vouched for */
     int64_t         n_unresolved_nodes;
+    int64_t         n_surface_break_limits;
     int64_t         n_unlisted_max_nodes;
     int64_t         n_coordinate_limit_events;
     int32_t         nomem;        /* some ray of the meridian could not be traced */
@@ -2226,9 +2227,9 @@ static void aim_line_ray(const aim_cub *c, aim_line *ln, double theta, int integ
 
 /* the polar angles in (a, b) at which the signature changes */
 static void aim_line_breaks(const aim_cub *c, aim_line *ln, double a, uint64_t sa, double b, uint64_t sb,
-                              double *scratch, void *channel_workspace, double *brk, int *n)
+                              double *scratch, void *channel_workspace, double *brk, int *n, int n_break_cap)
 {
-    while (sa != sb && *n < AIM_LINE_NBREAK) {
+    while (sa != sb && *n < n_break_cap) {
         if (b - a <= AIM_BREAK_TOL) {
             brk[(*n)++] = 0.5 * (a + b);
             return;
@@ -2236,11 +2237,14 @@ static void aim_line_breaks(const aim_cub *c, aim_line *ln, double a, uint64_t s
         double m = 0.5 * (a + b);
         aim_ray_out o;
         aim_line_ray(c, ln, m, 0, scratch, channel_workspace, &o);
-        aim_line_breaks(c, ln, a, sa, m, o.sig, scratch, channel_workspace, brk, n);
+        aim_line_breaks(c, ln, a, sa, m, o.sig, scratch, channel_workspace, brk, n, n_break_cap);
         a = m;
         sa = o.sig;
     }
-    if (sa != sb && *n >= AIM_LINE_NBREAK) ln->n_unresolved += 1; /* changes left over: do not vouch for them */
+    if (sa != sb && *n >= n_break_cap) {
+        ln->n_unresolved += 1; /* changes left over: do not vouch for them */
+        ++ln->n_surface_break_limits;
+    }
 }
 
 /* t in [0, 1] to h in [0, 1], quadratically towards an end that is a change of surfaces: a square-root onset there
@@ -2293,9 +2297,9 @@ static void aim_line_panel(const aim_cub *c, aim_line *ln, aim_tpanel *p, double
 }
 
 static void aim_line_integrate(const aim_cub *c, aim_line *ln, double *scratch, void *channel_workspace,
-                               aim_tpanel *pan, int32_t max_npanel)
+                               aim_tpanel *pan, int32_t max_npanel, double *brk, double *cut, int *isb,
+                               int n_break_cap)
 {
-    double brk[AIM_LINE_NBREAK];
     int nb = 0, ns = c->n_scan;
     aim_ray_out prev, now;
     double tp = AIM_THETA_END;
@@ -2304,19 +2308,19 @@ static void aim_line_integrate(const aim_cub *c, aim_line *ln, double *scratch, 
     ln->n_rays = 0;
     ln->n_unresolved = 0;
     ln->n_unresolved_nodes = 0;
+    ln->n_surface_break_limits = 0;
     ln->n_unlisted_max_nodes = 0;
     ln->n_coordinate_limit_events = 0;
     aim_line_ray(c, ln, tp, 0, scratch, channel_workspace, &prev);
     for (int i = 1; i <= ns; ++i) {
         double t = i == ns ? AIM_PI - AIM_THETA_END : AIM_PI * i / ns;
         aim_line_ray(c, ln, t, 0, scratch, channel_workspace, &now);
-        aim_line_breaks(c, ln, tp, prev.sig, t, now.sig, scratch, channel_workspace, brk, &nb);
+        aim_line_breaks(c, ln, tp, prev.sig, t, now.sig, scratch, channel_workspace, brk, &nb, n_break_cap);
         tp = t;
         prev = now;
     }
     /* panel ends: the changes, and the thirds of the meridian where no change is near */
-    double cut[AIM_LINE_NBREAK + 3];
-    int isb[AIM_LINE_NBREAK + 3], nc = 0, j = 0;
+    int nc = 0, j = 0;
     for (int k = 1; k <= 2; ++k) {
         double u = AIM_PI * k / 3.0;
         while (j < nb && brk[j] < u - 0.05) { cut[nc] = brk[j++]; isb[nc++] = 1; }
@@ -2368,13 +2372,13 @@ static void aim_line_integrate(const aim_cub *c, aim_line *ln, double *scratch, 
         int at_change = 0;
         if (p.n_change) {
             /* a change that the scan stepped over: place it and end the halves on it */
-            double inner[AIM_LINE_NBREAK];
             int ni = 0;
             aim_ray_out hi;
             aim_line_ray(c, ln, p.ch_t[1], 0, scratch, channel_workspace, &hi);
-            aim_line_breaks(c, ln, p.ch_t[0], p.ch_sig, p.ch_t[1], hi.sig, scratch, channel_workspace, inner, &ni);
-            if (ni && inner[0] - p.a > 4.0 * AIM_BREAK_TOL && p.b - inner[0] > 4.0 * AIM_BREAK_TOL) {
-                m = inner[0];
+            aim_line_breaks(c, ln, p.ch_t[0], p.ch_sig, p.ch_t[1], hi.sig, scratch, channel_workspace,
+                            brk, &ni, n_break_cap);
+            if (ni && brk[0] - p.a > 4.0 * AIM_BREAK_TOL && p.b - brk[0] > 4.0 * AIM_BREAK_TOL) {
+                m = brk[0];
                 at_change = 1;
             }
         }
@@ -2398,6 +2402,7 @@ static void aim_line_integrate(const aim_cub *c, aim_line *ln, double *scratch, 
     }
     ln->val.n_points = points;
     ln->val.n_unresolved_rays = ln->n_unresolved;
+    ln->val.n_surface_break_limits = ln->n_surface_break_limits;
     ln->val.angular_error_N = ln->err_N;
     for (int32_t ch = 0; ch < c->n_channels; ++ch) {
         ln->val.angular_error_channel[ch] = ln->err_channel[ch];
@@ -2421,11 +2426,17 @@ static void aim_line_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
     int32_t line_npanel = (lj->c->fd->line_npanel > 0) ? lj->c->fd->line_npanel : AIM_LINE_NPANEL;
     if (line_npanel < 8) line_npanel = 8;
     if (line_npanel > 4096) line_npanel = 4096;
-    const size_t pan_cap = (size_t)line_npanel + (size_t)AIM_LINE_NBREAK + 4u;
+    /* Share the configured meridian work budget between surface breaks and adaptive panels. */
+    const size_t break_cap = (size_t)(line_npanel - 3);
+    const size_t cut_cap = break_cap + 3u;
+    const size_t pan_cap = (size_t)line_npanel + 4u;
     double *scratch = (double *)malloc((size_t)lj->c->fd->n_scratch * sizeof(double));
     aim_tpanel *pan = (aim_tpanel *)malloc(pan_cap * sizeof(aim_tpanel));
+    double *brk = (double *)malloc(break_cap * sizeof(*brk));
+    double *cut = (double *)malloc(cut_cap * sizeof(*cut));
+    int *isb = (int *)malloc(cut_cap * sizeof(*isb));
     void *channel_workspace = NULL;
-    int32_t worker_status = scratch && pan ? AIM_OK : AIM_ERR_NOMEM;
+    int32_t worker_status = scratch && pan && brk && cut && isb ? AIM_OK : AIM_ERR_NOMEM;
     if (worker_status == AIM_OK && lj->c->fd->channels && lj->c->fd->channels->workspace_create) {
         worker_status = lj->c->fd->channels->workspace_create(lj->c->fd->channels->shared, &channel_workspace);
     }
@@ -2444,7 +2455,8 @@ static void aim_line_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
 #endif
             if (i >= end) break;
             if (worker_status == AIM_OK) {
-                aim_line_integrate(lj->c, &lj->lines[i], scratch, channel_workspace, pan, line_npanel);
+                aim_line_integrate(lj->c, &lj->lines[i], scratch, channel_workspace, pan, line_npanel,
+                                   brk, cut, isb, (int)break_cap);
                 lj->lines[i].status = lj->lines[i].nomem ? AIM_ERR_NOMEM : AIM_OK;
             } else {
                 lj->lines[i].status = worker_status;
@@ -2456,6 +2468,9 @@ static void aim_line_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
     }
     free(scratch);
     free(pan);
+    free(brk);
+    free(cut);
+    free(isb);
 }
 
 typedef struct aim_rank {

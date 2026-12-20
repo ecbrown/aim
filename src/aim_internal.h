@@ -900,6 +900,7 @@ typedef struct aim_ray_accum {
     int64_t n_coordinate_limit_nodes;
     int64_t n_unlisted_max_nodes; /* verified missing maxima, persistent hard topology failures */
     int64_t n_coordinate_limit_events; /* coordinate-domain failures, including compactified tail splits */
+    int64_t n_surface_break_limits; /* meridian surface-signature changes beyond its configured panel budget */
 } aim_ray_accum; /* sums over rays */
 
 typedef struct aim_crossing {

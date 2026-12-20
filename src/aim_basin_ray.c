@@ -1630,6 +1630,8 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
                 part.n_unlisted_max_nodes < 0 || part.n_unlisted_max_nodes > INT64_MAX - total.n_unlisted_max_nodes ||
                 part.n_coordinate_limit_events < 0 ||
                 part.n_coordinate_limit_events > INT64_MAX - total.n_coordinate_limit_events ||
+                part.n_surface_break_limits < 0 ||
+                part.n_surface_break_limits > INT64_MAX - total.n_surface_break_limits ||
                 part.n_unconverged < 0 || part.n_unconverged > INT32_MAX - total.n_unconverged) {
                 free(origins); status = AIM_ERR_RANGE; goto regional_done;
             }
@@ -1642,6 +1644,7 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
             total.n_unresolved_rays += part.n_unresolved_rays;
             total.n_unlisted_max_nodes += part.n_unlisted_max_nodes;
             total.n_coordinate_limit_events += part.n_coordinate_limit_events;
+            total.n_surface_break_limits += part.n_surface_break_limits;
             total.n_unconverged += part.n_unconverged;
             for (int32_t ch = 0; ch < AIM_WFN_REGIONAL_N_CHANNELS; ++ch) {
                 total.channel[ch] += part.channel[ch];
@@ -1699,10 +1702,11 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         sum_population_error += population_error;
         sum_energy_error += radial_error_E_out[row] + angular_error_E_out[row];
         if (!region_converged) {
-            aim_error_detail_set("scalar regional basin %d unresolved: origins=%d rays=%lld points=%lld panels=%d owner_nodes=%lld owner_rays=%lld unlisted_maxima=%lld coordinate_events=%lld population_error=%.9g/%.9g worst_channel=%s error=%.9g/%.9g energy_error=%.9g/%.9g",
+            aim_error_detail_set("scalar regional basin %d unresolved: origins=%d rays=%lld points=%lld panels=%d owner_nodes=%lld owner_rays=%lld surface_break_limits=%lld unlisted_maxima=%lld coordinate_events=%lld population_error=%.9g/%.9g worst_channel=%s error=%.9g/%.9g energy_error=%.9g/%.9g",
                 (int)row, (int)n_origins, (long long)report.n_rays, (long long)report.n_points,
                 (int)report.n_unconverged_panels, (long long)total.n_unresolved_nodes,
-                (long long)total.n_unresolved_rays, (long long)total.n_unlisted_max_nodes,
+                (long long)total.n_unresolved_rays, (long long)total.n_surface_break_limits,
+                (long long)total.n_unlisted_max_nodes,
                 (long long)total.n_coordinate_limit_events, population_error, region_tol_N,
                 channel_names[worst_channel], total.err_channel[worst_channel] +
                 total.angular_error_channel[worst_channel], tolerance.channel_abs[worst_channel],
