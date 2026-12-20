@@ -2923,6 +2923,85 @@ typedef struct aim_pcell_child_cache {
     int32_t capacity;
 } aim_pcell_child_cache;
 
+static void aim_basin_cubature_progress(
+    const aim_cub *c, const aim_pcell *cells, int32_t n_cells, const char *phase, int32_t status,
+    int64_t n_rays, int64_t n_points, int64_t n_unresolved, int64_t n_unlisted_max_nodes,
+    int64_t n_coordinate_limit_events)
+{
+    if (!c || !cells || !phase || aim_wfn_regional_cost_profile_get() != 3) return;
+    double embedded_N = 0.0, parent_N = 0.0, radial_N = 0.0;
+    double embedded_L = 0.0, parent_L = 0.0, radial_L = 0.0;
+    double embedded_E = 0.0, parent_E = 0.0, radial_E = 0.0;
+    double channel_error[AIM_BASIN_MAX_CHANNELS] = {0.0};
+    double row_max[AIM_BASIN_MAX_CHANNELS] = {0.0};
+    double row_ratio[AIM_BASIN_MAX_CHANNELS] = {0.0};
+    int32_t group_width = c->fd->channels ? c->fd->channels->diagnostic_group_width : 0;
+    int32_t n_groups = group_width > 0 && c->n_channels > 0 && c->n_channels % group_width == 0
+        ? c->n_channels / group_width : (c->n_channels > 0 ? 1 : 0);
+    if (n_groups > AIM_BASIN_MAX_CHANNELS) n_groups = AIM_BASIN_MAX_CHANNELS;
+    if (group_width <= 0 || c->n_channels % group_width != 0) group_width = c->n_channels;
+    double max_channel = 0.0, max_channel_ratio = 0.0;
+    int32_t max_channel_index = -1;
+    int32_t hard_panels_ok = n_unlisted_max_nodes == 0 && n_coordinate_limit_events == 0;
+    int64_t unresolved_nodes = 0, unresolved_rays = 0, unresolved_signature_rays = 0, break_limits = 0;
+    for (int32_t k = 0; k < n_cells; ++k) {
+        const aim_pcell *cell = &cells[k];
+        embedded_N += cell->in_N + cell->val.err_N;
+        parent_N += cell->out_N;
+        radial_N += cell->in_N + cell->val.err_N;
+        embedded_L += cell->in_L + cell->val.err_L;
+        parent_L += cell->out_L;
+        radial_L += cell->in_L + cell->val.err_L;
+        embedded_E += cell->in_E + cell->val.err_V;
+        parent_E += cell->out_E;
+        radial_E += cell->in_E + cell->val.err_V;
+        unresolved_nodes += cell->val.n_unresolved_nodes;
+        unresolved_rays += cell->val.n_unresolved_rays;
+        unresolved_signature_rays += cell->val.n_unresolved_signature_rays;
+        break_limits += cell->val.n_surface_break_limits;
+        if (cell->val.n_unresolved_nodes || cell->val.n_unresolved_rays ||
+            cell->val.n_unresolved_signature_rays || cell->val.n_surface_break_limits) hard_panels_ok = 0;
+        for (int32_t ch = 0; ch < c->n_channels; ++ch) {
+            const double error = cell->val.err_channel[ch] + cell->in_channel[ch] + cell->out_channel[ch];
+            if (!isfinite(error)) hard_panels_ok = 0;
+            channel_error[ch] += error;
+        }
+    }
+    for (int32_t ch = 0; ch < c->n_channels; ++ch) {
+        const double ratio = c->tol_channel[ch] > 0.0 ? channel_error[ch] / c->tol_channel[ch] : INFINITY;
+        const int32_t group = n_groups > 0 ? ch / group_width : 0;
+        if (!isfinite(channel_error[ch]) || !isfinite(ratio)) hard_panels_ok = 0;
+        if (group >= 0 && group < n_groups) {
+            row_max[group] = fmax(row_max[group], channel_error[ch]);
+            row_ratio[group] = fmax(row_ratio[group], ratio);
+        }
+        if (ratio > max_channel_ratio || ch == 0) {
+            max_channel = channel_error[ch];
+            max_channel_ratio = ratio;
+            max_channel_index = ch;
+        }
+    }
+    const double total_N = embedded_N + parent_N;
+    const double total_L = embedded_L + parent_L;
+    const double total_E = embedded_E + parent_E;
+    fprintf(stderr,
+            "shared-owner progress phase=%s status=%d angular_cells=%d rays=%lld points=%lld "
+            "N_error=%.6g/%.6g(radial=%.6g) L_error=%.6g/%.6g(radial=%.6g) "
+            "E_error=%.6g/%.6g(radial=%.6g) channel_max=%d:%.6g/%.6g "
+            "hard=%d unresolved=%lld nodes=%lld rays=%lld signature=%lld breaks=%lld missing=%lld coord=%lld rows=",
+            phase, (int)status, (int)n_cells, (long long)n_rays, (long long)n_points,
+            total_N, c->tol_N, radial_N, total_L, c->tol_L, radial_L, total_E, c->tol_E, radial_E,
+            (int)max_channel_index,
+            max_channel, c->n_channels > 0 ? max_channel_ratio : 0.0, hard_panels_ok,
+            (long long)n_unresolved, (long long)unresolved_nodes, (long long)unresolved_rays,
+            (long long)unresolved_signature_rays, (long long)break_limits,
+            (long long)n_unlisted_max_nodes, (long long)n_coordinate_limit_events);
+    for (int32_t group = 0; group < n_groups; ++group)
+        fprintf(stderr, "%s%d:%.6g/%.6g", group ? "," : "", (int)group, row_max[group], row_ratio[group]);
+    fputc('\n', stderr);
+    fflush(stderr);
+}
+
 static void aim_pcell_child_cache_free(aim_pcell_child_cache *cache)
 {
     if (!cache) return;
@@ -3068,6 +3147,9 @@ static int32_t aim_pcell_compare_children(
     const int32_t status = aim_pcells_evaluate(ctx, c, children, child_idx, n_child, n_rays, n_points,
                                                 n_unresolved, n_unlisted_max_nodes, n_coordinate_limit_events,
                                                 work_total);
+    aim_basin_cubature_progress(c, children, n_child, "child-evaluate", status,
+                                *n_rays, *n_points, *n_unresolved,
+                                *n_unlisted_max_nodes, *n_coordinate_limit_events);
     if (status == AIM_OK) {
         for (int32_t k = 0; k < n; ++k) {
             aim_pcell *parent = &cells[idx[k]];
@@ -3112,6 +3194,9 @@ static int32_t aim_pcell_compare_children(
             }
         }
     }
+    aim_basin_cubature_progress(c, cells, n, "child-compare", status,
+                                *n_rays, *n_points, *n_unresolved,
+                                *n_unlisted_max_nodes, *n_coordinate_limit_events);
     free(children);
     free(child_idx);
     return status;
@@ -3232,6 +3317,9 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
         }
         status = aim_pcells_evaluate(ctx, &c, cells, idx, n, &n_rays, &n_points, &n_unresolved,
                                      &n_unlisted_max_nodes, &n_coordinate_limit_events, &work_total);
+        aim_basin_cubature_progress(&c, cells, n, "initial-parent", status,
+                                    n_rays, n_points, n_unresolved,
+                                    n_unlisted_max_nodes, n_coordinate_limit_events);
         if (status == AIM_OK)
             status = aim_pcell_compare_children(ctx, &c, cells, idx, n, &n_rays, &n_points, &n_unresolved,
                                                 &n_unlisted_max_nodes, &n_coordinate_limit_events, &work_total,

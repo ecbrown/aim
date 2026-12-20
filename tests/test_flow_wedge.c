@@ -237,6 +237,48 @@ static int check_tiling(const aim_flow_sector *sec, int32_t *tested_out)
     return wrong;
 }
 
+/* aim_basin's scalar chart integrates full theta and only folds phi. Check the exact subgroup selected by the wedge helper
+ * on that second chart: every generic full-sphere direction has one image in phi=[0,2*pi/fold]. */
+static int check_phi_only_tiling(const aim_flow_sector *sec, int32_t fold, int32_t *tested_out)
+{
+    enum { N = 4096 };
+    const double golden = 2.399963229728653;
+    const double twopi = 2.0 * PI;
+    const double width = twopi / (double)fold;
+    int32_t tested = 0;
+    for (int32_t i = 0; i < N; ++i) {
+        const double z = 1.0 - (2.0 * (double)i + 1.0) / (double)N;
+        const double r = sqrt(fmax(0.0, 1.0 - z * z));
+        const double phi = golden * (double)i + 0.271;
+        const double *e1 = &sec->frame[0], *e2 = &sec->frame[3], *e3 = &sec->frame[6];
+        const double u[3] = {r * cos(phi) * e1[0] + r * sin(phi) * e2[0] + z * e3[0],
+                             r * cos(phi) * e1[1] + r * sin(phi) * e2[1] + z * e3[1],
+                             r * cos(phi) * e1[2] + r * sin(phi) * e2[2] + z * e3[2]};
+        int32_t count = 0, near_boundary = 0;
+        for (int32_t op = 0; op < sec->n_ops; ++op) {
+            const double *Q = &sec->ops[9 * op];
+            const double v[3] = {Q[0] * u[0] + Q[1] * u[1] + Q[2] * u[2],
+                                 Q[3] * u[0] + Q[4] * u[1] + Q[5] * u[2],
+                                 Q[6] * u[0] + Q[7] * u[1] + Q[8] * u[2]};
+            const double zl = v[0] * e3[0] + v[1] * e3[1] + v[2] * e3[2];
+            double ph = atan2(v[0] * e2[0] + v[1] * e2[1] + v[2] * e2[2],
+                              v[0] * e1[0] + v[1] * e1[1] + v[2] * e1[2]);
+            if (ph < 0.0) ph += twopi;
+            if (1.0 - zl * zl < 1e-10) continue;
+            if (ph < 1e-6 || fabs(ph - width) < 1e-6 || fabs(ph - twopi) < 1e-6) near_boundary = 1;
+            if (ph > 0.0 && ph < width) ++count;
+        }
+        if (near_boundary) continue;
+        ++tested;
+        if (count != 1) {
+            if (tested_out) *tested_out = tested;
+            return count == 0 ? -1 : count;
+        }
+    }
+    if (tested_out) *tested_out = tested;
+    return 0;
+}
+
 /* the integral over the sphere of x^i y^j z^k */
 static double sphere_monomial(int i, int j, int k)
 {
@@ -334,6 +376,19 @@ static int geometry_zoo(void)
             fold[rot] = sec.fold;
             CHECK(sec.fold == k_zoo[i].fold, "%s (%s): fold %d, expected %d", k_zoo[i].name, rot ? "rotated" : "aligned",
                   (int)sec.fold, (int)k_zoo[i].fold);
+            if (strcmp(k_zoo[i].name, "Td") == 0) {
+                int32_t phi_fold = 0, phi_tested = 0;
+                const int32_t phi_status = aim_flow_sector_phi_only_fold(&sec, &phi_fold);
+                CHECK(g.n_ops == 24 && sec.fold == 8 && phi_status == AIM_OK && phi_fold == 8,
+                      "Td (%s): the D2d order-8 subgroup has a certified full-theta azimuth fold in G24",
+                      rot ? "rotated" : "aligned");
+                if (phi_status == AIM_OK && phi_fold == 8) {
+                    const int32_t phi_wrong = check_phi_only_tiling(&sec, phi_fold, &phi_tested);
+                    CHECK(phi_wrong == 0 && phi_tested > 4000,
+                          "Td (%s): %d of %d generic full-theta directions have other than one azimuth image",
+                          rot ? "rotated" : "aligned", (int)phi_wrong, (int)phi_tested);
+                }
+            }
             int32_t tested = 0;
             const int32_t wrong = check_tiling(&sec, &tested);
             CHECK(wrong == 0 && tested > 10000, "%s (%s): %d of %d directions without exactly one image in the wedge",

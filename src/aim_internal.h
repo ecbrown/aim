@@ -860,6 +860,7 @@ typedef struct aim_basin_channel_field {
     int32_t phi_fold; /* 0 or 1: full sphere; >1: certified finite axial sectors */
     int32_t symmetry_certified; /* field, ray origin, owners, and output-row permutation share the stabilizer */
     int32_t channels_invariant; /* ordinary sample returns each channel already averaged over the stabilizer */
+    int32_t diagnostic_group_width; /* test-only grouping for per-owner progress output; zero outside diagnostics */
     double ray_frame[9]; /* orthonormal rows: e1, e2, e3; e3 is the certified axis, phi=0 is e1 */
     double dipole_projector[9]; /* group-average projector applied to the density-derived dipole */
 } aim_basin_channel_field;
@@ -981,9 +982,10 @@ AIM_INTERNAL int  aim_basin_stats_on(void);
 AIM_INTERNAL void aim_basin_stats_reset(void);
 AIM_INTERNAL void aim_basin_stats_add(int which, int64_t n);
 AIM_INTERNAL int64_t aim_basin_stats_get(int which);
-/* Test-only bounded profiles for the exact shared-owner regional field: mode 1 is one ray, mode 2 one completed
- * meridian. The regional wrapper returns AIM_ERR_CONVERGE after emitting diagnostics and never publishes a basin. */
-AIM_INTERNAL int32_t aim_wfn_regional_cost_profile_set(int32_t enable);
+/* Test-only bounded profiles for the exact shared-owner regional field: modes 1/2 stop after one ray/meridian; mode 3 runs
+ * the full regional route and prints angular parent/child progress. These symbols are private to test diagnostics. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfn_regional_cost_profile_set(int32_t enable);
+AIM_INTERNAL int32_t aim_wfn_regional_cost_profile_get(void);
 AIM_INTERNAL double aim_basin_effective_population_tolerance(const aim_ctx *ctx, double requested_tolerance);
 AIM_INTERNAL int aim_basin_flow_ray_populations_disagree(const aim_ctx *ctx, double requested_tolerance,
                                                          double flow_population, double ray_population);
@@ -2314,6 +2316,10 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int aim_flow_sector_spot_check(aim_ctx *ctx, const
 AIM_INTERNAL int32_t aim_flow_sector_build(
     const aim_sym_group *grp, const int32_t *stab, int32_t n_stab, const double center[3], const double prefer[3],
     const double *sing, int32_t n_sing, aim_flow_sector *out);
+/* A second exact chart for a sector subgroup: full z in [-1,1] and phi in [0,2*pi/fold]. This succeeds only when
+ * the subgroup acts faithfully on azimuth, every operation preserves the z-axis line, and reflective interval edges are
+ * actual reflection boundaries in the supplied frame. The caller uses the sector's `fold` as the angular multiplicity. */
+AIM_INTERNAL int32_t aim_flow_sector_phi_only_fold(const aim_flow_sector *sec, int32_t *fold_out);
 /* A product rule on the wedge (Gauss-Legendre in z, midpoints in phi), exact for the polynomials of the given degree that the
  * group of the wedge leaves invariant when its images are summed; variant 1 is a second rule with other nodes for the error
  * estimate. Directions (3 n), weights (n, summing to the solid angle of the wedge): the caller frees them. */

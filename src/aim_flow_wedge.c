@@ -453,6 +453,112 @@ AIM_INTERNAL int32_t aim_flow_sector_build(
     return AIM_OK;
 }
 
+static double fw_angle_distance(double a, double b)
+{
+    return fabs(atan2(sin(a - b), cos(a - b)));
+}
+
+/* Prove that the same subgroup can be integrated by aim_basin's full-theta, phi-only chart. In a frame that preserves the
+ * z-axis line, each operation induces an O(2) action on azimuth. A faithful finite subgroup of O(2) has one orbit point per
+ * operation at generic phi; its fundamental interval has width 2*pi/|H|. For a dihedral action, prove that both ends of this
+ * exact interval are reflection axes in the supplied frame. */
+AIM_INTERNAL int32_t aim_flow_sector_phi_only_fold(const aim_flow_sector *sec, int32_t *fold_out)
+{
+    if (!sec || !fold_out || sec->fold <= 0 || sec->fold > AIM_FLOW_WEDGE_MAX_OPS || sec->n_ops != sec->fold ||
+        !aim_all_finite(sec->frame, 9) || !aim_all_finite(sec->ops, 9u * (size_t)sec->n_ops)) return AIM_ERR_ARG;
+    *fold_out = 0;
+    const double tol = 2e-8;
+    const double twopi = 2.0 * 3.14159265358979323846;
+    const double width = twopi / (double)sec->fold;
+    for (int32_t a = 0; a < 3; ++a) {
+        for (int32_t b = 0; b < 3; ++b) {
+            double dot = 0.0;
+            for (int32_t q = 0; q < 3; ++q) dot += sec->frame[3 * a + q] * sec->frame[3 * b + q];
+            if (fabs(dot - (a == b ? 1.0 : 0.0)) > tol) return AIM_ERR_UNSUPPORTED;
+        }
+    }
+    for (int32_t q = 0; q < 9; ++q)
+        if (fabs(sec->ops[q] - (q == 0 || q == 4 || q == 8 ? 1.0 : 0.0)) > tol)
+            return AIM_ERR_UNSUPPORTED;
+    for (int32_t left = 0; left < sec->n_ops; ++left) {
+        for (int32_t right = 0; right < sec->n_ops; ++right) {
+            double product[9];
+            for (int32_t a = 0; a < 3; ++a) {
+                for (int32_t b = 0; b < 3; ++b) {
+                    product[3 * a + b] = 0.0;
+                    for (int32_t q = 0; q < 3; ++q)
+                        product[3 * a + b] += sec->ops[9u * (size_t)left + (size_t)(3 * a + q)] *
+                                              sec->ops[9u * (size_t)right + (size_t)(3 * q + b)];
+                }
+            }
+            int closed = 0;
+            for (int32_t image = 0; image < sec->n_ops && !closed; ++image) {
+                double defect = 0.0;
+                for (int32_t q = 0; q < 9; ++q)
+                    defect = fmax(defect, fabs(product[q] - sec->ops[9u * (size_t)image + (size_t)q]));
+                if (defect <= tol) closed = 1;
+            }
+            if (!closed) return AIM_ERR_UNSUPPORTED;
+        }
+    }
+    int has_reflection = 0, has_left_boundary = 0, has_right_boundary = 0;
+    int has_cyclic_generator = sec->fold == 1;
+    int has_dihedral_generator = sec->fold == 2;
+    for (int32_t op = 0; op < sec->n_ops; ++op) {
+        double local[9];
+        for (int32_t a = 0; a < 3; ++a) {
+            for (int32_t b = 0; b < 3; ++b) {
+                const double *ea = &sec->frame[3 * a];
+                const double *eb = &sec->frame[3 * b];
+                double image[3];
+                fw_matvec(&sec->ops[9 * op], eb, image);
+                local[3 * a + b] = fw_dot(ea, image);
+            }
+        }
+        if (fabs(local[2]) > tol || fabs(local[5]) > tol || fabs(local[6]) > tol || fabs(local[7]) > tol ||
+            fabs(fabs(local[8]) - 1.0) > tol) return AIM_ERR_UNSUPPORTED;
+        const double a00 = local[0], a01 = local[1], a10 = local[3], a11 = local[4];
+        const double det2 = a00 * a11 - a01 * a10;
+        if (fabs(fabs(det2) - 1.0) > tol ||
+            fabs(a00 * a00 + a10 * a10 - 1.0) > tol ||
+            fabs(a01 * a01 + a11 * a11 - 1.0) > tol ||
+            fabs(a00 * a01 + a10 * a11) > tol) return AIM_ERR_UNSUPPORTED;
+        for (int32_t previous = 0; previous < op; ++previous) {
+            double prior[9];
+            for (int32_t a = 0; a < 3; ++a) {
+                for (int32_t b = 0; b < 3; ++b) {
+                    const double *ea = &sec->frame[3 * a];
+                    const double *eb = &sec->frame[3 * b];
+                    double image[3];
+                    fw_matvec(&sec->ops[9 * previous], eb, image);
+                    prior[3 * a + b] = fw_dot(ea, image);
+                }
+            }
+            if (fabs(a00 - prior[0]) <= tol && fabs(a01 - prior[1]) <= tol &&
+                fabs(a10 - prior[3]) <= tol && fabs(a11 - prior[4]) <= tol) return AIM_ERR_UNSUPPORTED;
+        }
+        if (det2 > 0.0) {
+            const double angle = atan2(a10, a00);
+            if (sec->fold > 1 &&
+                (fw_angle_distance(angle, width) <= tol || fw_angle_distance(angle, -width) <= tol))
+                has_cyclic_generator = 1;
+            if (sec->fold > 2 &&
+                (fw_angle_distance(angle, 2.0 * width) <= tol || fw_angle_distance(angle, -2.0 * width) <= tol))
+                has_dihedral_generator = 1;
+        } else {
+            has_reflection = 1;
+            const double delta = atan2(a10, a00); /* phi -> delta - phi */
+            if (fw_angle_distance(delta, 0.0) <= tol) has_left_boundary = 1;
+            if (fw_angle_distance(delta, 2.0 * width) <= tol) has_right_boundary = 1;
+        }
+    }
+    if ((!has_reflection && !has_cyclic_generator) ||
+        (has_reflection && (!has_dihedral_generator || !has_left_boundary || !has_right_boundary)))
+        return AIM_ERR_UNSUPPORTED;
+    *fold_out = sec->fold;
+    return AIM_OK;
+}
+
 /* The coordinates (t, phi) of the images, inside the wedge, of the directions `dirs` (n of them, unit vectors): the lines of
  * the chart that run through them. A direction towards another attractor is a singular direction of the flow (the streams
  * that run along the bond path to its critical point carry a density per unit solid angle that diverges like a power of
