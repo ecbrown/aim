@@ -1351,26 +1351,35 @@ static void aim_ray_settle(aim_ray_scan *s, double theta, const aim_ray_hint hin
  * finish, strict channel integration refuses the ray instead of treating an unchecked complement as empty. */
 static int aim_ray_complement_pass(aim_ray_scan *s)
 {
-    for (int i = 0; i + 1 < s->n; ++i) {
-        if (s->p[i].owner != s->p[i + 1].owner) continue;
-        const double lo = s->p[i].r, hi = s->p[i + 1].r;
-        for (int part = 1; part <= 2; ++part) {
-            if (s->complement_checks >= AIM_RAY_COMPLEMENT_CHECK_CAP) {
-                s->complement_limit = 1;
-                return -1;
+    int found_any = 0;
+    int i = 0;
+    while (i + 1 < s->n) {
+        const aim_probe left = s->p[i], right = s->p[i + 1];
+        int inserted = 0;
+        if (left.owner == right.owner) {
+            const double lo = left.r, hi = right.r;
+            for (int part = 1; part <= 2; ++part) {
+                if (s->complement_checks >= AIM_RAY_COMPLEMENT_CHECK_CAP) {
+                    s->complement_limit = 1;
+                    return -1;
+                }
+                ++s->complement_checks;
+                aim_probe probe = aim_ray_probe(s, lo + (hi - lo) * ((double)part / 3.0), AIM_BOUNDARY_TOL);
+                if (!probe.captured || probe.owner == left.owner) continue;
+                if (!aim_ray_insert(s, probe)) {
+                    s->complement_limit = 1;
+                    return -1;
+                }
+                ++s->complement_pockets;
+                ++inserted;
+                found_any = 1;
             }
-            ++s->complement_checks;
-            aim_probe probe = aim_ray_probe(s, lo + (hi - lo) * ((double)part / 3.0), AIM_BOUNDARY_TOL);
-            if (!probe.captured || probe.owner == s->p[i].owner) continue;
-            if (!aim_ray_insert(s, probe)) {
-                s->complement_limit = 1;
-                return -1;
-            }
-            ++s->complement_pockets;
-            return 1;
         }
+        /* Insertions split the original interval. Skip those new subintervals; the next
+         * complete pass checks them after settlement while retaining all other checks. */
+        i += inserted + 1;
     }
-    return 0;
+    return found_any;
 }
 
 static void aim_ray_settle_complements(aim_ray_scan *s, double theta, const aim_ray_hint hint[2])
