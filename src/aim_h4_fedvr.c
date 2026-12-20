@@ -844,7 +844,7 @@ void aim_h4_fedvr_space_destroy(aim_h4_fedvr_space *space)
     free(space);
 }
 
-int32_t aim_h4_fedvr_build_td_a1(
+AIM_MAYBE_UNUSED int32_t aim_h4_fedvr_build_td_a1(
     const aim_ctx *ctx,
     const aim_h4_fedvr_options *options,
     int32_t n_centres,
