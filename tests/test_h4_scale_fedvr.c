@@ -276,6 +276,46 @@ static void check_propagation_refinement(void)
               adaptive_result.time_levels >= 2 && observable_calls >= 4u &&
               adaptive_result.error.element_error && adaptive_result.error.modal_tail_ratio,
           "top-level driver repeats the projected initial state, tightens time resolution, and certifies callback observables across h/p meshes");
+    if (rc == AIM_OK && adaptive_result.converged && adaptive_result.op &&
+        adaptive_result.error.element_error && adaptive_result.error.modal_tail_ratio) {
+        const aim_h4_scale_mesh *final_mesh = aim_h4_scale_operator_mesh(adaptive_result.op);
+        const size_t final_elements = aim_h4_scale_mesh_n_elements(final_mesh);
+        const size_t final_dof = aim_h4_scale_mesh_n_dof(final_mesh);
+        const int32_t *final_orders = aim_h4_scale_mesh_orders(final_mesh);
+        int32_t min_order = INT32_MAX, max_order = 0;
+        double max_tail = 0.0, max_element_error = 0.0;
+        for (size_t e = 0; e < final_elements; ++e) {
+            min_order = final_orders[e] < min_order ? final_orders[e] : min_order;
+            max_order = final_orders[e] > max_order ? final_orders[e] : max_order;
+            max_tail = fmax(max_tail, adaptive_result.modal_tail_ratio[e]);
+            max_element_error = fmax(max_element_error, adaptive_result.element_error[e]);
+        }
+        printf("scaled FE-DVR adaptive diagnostic: mesh/time levels=%d/%d, final elements/dof=%zu/%zu, "
+               "p=%d..%d, norm=%.12g, energy=%.12g Ha, observable(E)=%.12g Ha, calls=%zu; "
+               "time state/phase/norm/E/observable errors=%.3g/%.3g/%.3g/%.3g/%.3g, "
+               "mesh state/phase/norm/E/observable errors=%.3g/%.3g/%.3g/%.3g/%.3g; "
+               "residual=%.3g element=%.3g tail=%.3g edge=%.3g/%.3g quad=%.3g, "
+               "initial reprojection=%.3g\n",
+               (int)adaptive_result.mesh_levels, (int)adaptive_result.time_levels,
+               final_elements, final_dof, (int)min_order, (int)max_order,
+               adaptive_result.error.total_norm, adaptive_result.error.energy_ha,
+               adaptive_result.observables[0], observable_calls,
+               adaptive_result.time_convergence.state_error,
+               adaptive_result.time_convergence.phase_error_rad,
+               adaptive_result.time_convergence.norm_error,
+               adaptive_result.time_convergence.energy_error_ha,
+               adaptive_result.time_convergence.observable_max_error,
+               adaptive_result.mesh_convergence.state_error,
+               adaptive_result.mesh_convergence.phase_error_rad,
+               adaptive_result.mesh_convergence.norm_error,
+               adaptive_result.mesh_convergence.energy_error_ha,
+               adaptive_result.mesh_convergence.observable_max_error,
+               adaptive_result.error.max_residual, max_element_error, max_tail,
+               adaptive_result.error.left_boundary_population,
+               adaptive_result.error.right_boundary_population,
+               adaptive_result.error.quadrature_error_estimate,
+               adaptive_result.initial_projection.orthogonal_projection_error);
+    }
     aim_h4_scale_adaptive_result_free(&adaptive_result);
 
     aim_h4_scale_mesh_free(refined);

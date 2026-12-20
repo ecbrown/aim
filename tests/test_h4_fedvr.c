@@ -6,7 +6,9 @@
  */
 
 #include "aim_internal.h"
+#include "aim_h4_scale_fedvr_internal.h"
 #include "aim_test_skip.h"
+#include "aim/constants.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -36,6 +38,122 @@ static int check_matrix(const aim_h4_fedvr_space *space, const double *matrix,
     }
     CHECK(defect <= 2e-9 * scale, "%s has the requested transpose symmetry (defect %.3g)", name, defect / scale);
     return defect <= 2e-9 * scale;
+}
+
+static double scale_unit_moment(size_t power)
+{
+    return (power & 1u) ? 0.0 : 2.0 / ((double)power + 1.0);
+}
+
+static double scale_coordinate_moment(double center, double half, size_t x_power, int power)
+{
+    const double m0 = scale_unit_moment(x_power);
+    const double m1 = scale_unit_moment(x_power + 1u);
+    if (power == 1) return center * m0 + half * m1;
+    const double m2 = scale_unit_moment(x_power + 2u);
+    return center * center * m0 + 2.0 * center * half * m1 + half * half * m2;
+}
+
+static double scale_chebyshev_node(size_t j, size_t p)
+{
+    return -cos(acos(-1.0) * (double)j / (double)p);
+}
+
+static void scale_lagrange_polynomial(size_t p, size_t at, double *coef)
+{
+    for (size_t k = 0; k <= p; ++k) coef[k] = 0.0;
+    coef[0] = 1.0;
+    size_t degree = 0u;
+    double denominator = 1.0;
+    const double xat = scale_chebyshev_node(at, p);
+    for (size_t j = 0; j <= p; ++j) {
+        if (j == at) continue;
+        const double xj = scale_chebyshev_node(j, p);
+        for (size_t k = degree + 1u; k > 0u; --k)
+            coef[k] = coef[k - 1u] - xj * coef[k];
+        coef[0] *= -xj;
+        denominator *= xat - xj;
+        ++degree;
+    }
+    for (size_t k = 0; k <= p; ++k) coef[k] /= denominator;
+}
+
+typedef struct physical_scale_context {
+    const aim_h4_fedvr_space *space;
+    size_t calls;
+} physical_scale_context;
+
+static int32_t physical_scale_observables(const aim_h4_scale_operator *op,
+                                          const double *state_re, const double *state_im,
+                                          size_t n_observables, double *values, void *user_data)
+{
+    if (!op || !state_re || !state_im || n_observables != 2u || !values || !user_data)
+        return AIM_ERR_ARG;
+    physical_scale_context *context = (physical_scale_context *)user_data;
+    const aim_h4_fedvr_space *space = context ? context->space : NULL;
+    const aim_h4_scale_mesh *mesh = aim_h4_scale_operator_mesh(op);
+    const size_t n_channel = aim_h4_scale_operator_n_channel(op);
+    const size_t n_elements = aim_h4_scale_mesh_n_elements(mesh);
+    const double *edges = aim_h4_scale_mesh_edges(mesh);
+    const int32_t *orders = aim_h4_scale_mesh_orders(mesh);
+    size_t full_nodes = 1u;
+    if (!space || !mesh || !edges || !orders || n_channel != (size_t)space->n_basis ||
+        !space->S || aim_h4_scale_operator_dimension(op) !=
+                         aim_h4_scale_mesh_n_dof(mesh) * n_channel)
+        return AIM_ERR_ARG;
+    for (size_t e = 0; e < n_elements; ++e) {
+        if (orders[e] < 1 || orders[e] > 16) return AIM_ERR_RANGE;
+        full_nodes += (size_t)orders[e];
+    }
+    double first = 0.0, second = 0.0;
+    size_t node_offset = 0u;
+    for (size_t e = 0; e < n_elements; ++e) {
+        const size_t p = (size_t)orders[e];
+        const double left = edges[e], right = edges[e + 1u];
+        const double center = 0.5 * (left + right), half = 0.5 * (right - left);
+        double lagrange[17][17] = {{0.0}};
+        for (size_t i = 0; i <= p; ++i) scale_lagrange_polynomial(p, i, lagrange[i]);
+        for (size_t i = 0; i <= p; ++i) {
+            const size_t full_i = node_offset + i;
+            if (full_i == 0u || full_i + 1u == full_nodes) continue;
+            const size_t scale_i = full_i - 1u;
+            for (size_t j = 0; j <= p; ++j) {
+                const size_t full_j = node_offset + j;
+                if (full_j == 0u || full_j + 1u == full_nodes) continue;
+                const size_t scale_j = full_j - 1u;
+                double first_ij = 0.0, second_ij = 0.0;
+                for (size_t k = 0; k <= p; ++k)
+                    for (size_t l = 0; l <= p; ++l) {
+                        const size_t degree = k + l;
+                        const double product = lagrange[i][k] * lagrange[j][l];
+                        first_ij += product * scale_coordinate_moment(center, half, degree, 1);
+                        second_ij += product * scale_coordinate_moment(center, half, degree, 2);
+                    }
+                first_ij *= half;
+                second_ij *= half;
+                for (size_t c = 0; c < n_channel; ++c)
+                    for (size_t d = 0; d < n_channel; ++d) {
+                        const size_t ij = scale_i * n_channel + c;
+                        const size_t kl = scale_j * n_channel + d;
+                        const double pair = state_re[ij] * state_re[kl] +
+                                            state_im[ij] * state_im[kl];
+                        const double weight = pair * space->S[c * n_channel + d];
+                        first += first_ij * weight;
+                        second += second_ij * weight;
+                    }
+            }
+        }
+        node_offset += p;
+    }
+    double norm = 0.0;
+    const int32_t rc = aim_h4_scale_state_metrics(op, state_re, state_im, &norm, NULL);
+    if (rc != AIM_OK || !(norm > 0.0) || !isfinite(first) || !isfinite(second))
+        return rc == AIM_OK ? AIM_ERR_RANGE : rc;
+    const double norm2 = norm * norm;
+    values[0] = first / norm2;
+    values[1] = second / norm2;
+    ++context->calls;
+    return AIM_OK;
 }
 
 static int32_t raw_node_coordinate(const aim_h4_fedvr_space *space, int32_t global,
@@ -267,6 +385,154 @@ static void check_hydrogenic_ritz_ladder(aim_ctx *ctx)
           energy[2], fabs(energy[2] + 0.5));
 }
 
+static void check_physical_scaled_packet(const aim_h4_fedvr_space *space)
+{
+    if (!space || space->n_basis <= 0) {
+        CHECK(0, "physical scaled packet receives the verified Td A1 spatial space");
+        return;
+    }
+    const size_t n = (size_t)space->n_basis;
+    double *channel_re = (double *)malloc(n * sizeof(*channel_re));
+    double *channel_im = (double *)calloc(n, sizeof(*channel_im));
+    CHECK(channel_re && channel_im, "physical packet allocates its native A1 channel vector");
+    if (!channel_re || !channel_im) {
+        free(channel_re);
+        free(channel_im);
+        return;
+    }
+    /* Archived Td breathing initializer values; sigma is the Gaussian exponent width,
+     * so the initial probability standard deviation is sigma/sqrt(2). */
+    const double a0 = 0.7;
+    const double sigma = 0.04132855;
+    double electronic_energy = NAN, electronic_residual = INFINITY;
+    int32_t rc = aim_h4_fedvr_ground_a1(space, a0, &electronic_energy,
+                                        channel_re, &electronic_residual);
+    CHECK(rc == AIM_OK, "physical packet obtains the a0 Ritz channel (%d): %s",
+          (int)rc, aim_last_error_detail());
+    if (rc != AIM_OK) {
+        free(channel_re);
+        free(channel_im);
+        return;
+    }
+    double channel_norm = 0.0;
+    if (rc == AIM_OK) {
+        for (size_t i = 0; i < n; ++i)
+            for (size_t j = 0; j < n; ++j)
+                channel_norm += channel_re[i] * space->S[i * n + j] * channel_re[j];
+        CHECK(fabs(channel_norm - 1.0) <= 2e-10 && isfinite(electronic_energy) &&
+                  isfinite(electronic_residual) && electronic_residual <= 1e-8,
+              "physical packet uses the S-normalized converged Ritz channel (norm %.12g residual %.3g)",
+              channel_norm, electronic_residual);
+    }
+
+    const double edges[3] = {0.4, 0.7, 1.0};
+    const int32_t orders[2] = {4, 4};
+    aim_h4_scale_mesh *mesh = NULL;
+    rc = aim_h4_scale_mesh_create(edges, orders, 2u, AIM_H4_SCALE_CONTINUUM_LIMIT, &mesh);
+    CHECK(rc == AIM_OK, "physical packet creates a finite Dirichlet scale box around the initial packet");
+    physical_scale_context observable_context = {space, 0u};
+    aim_h4_scale_adaptive_result result;
+    memset(&result, 0, sizeof(result));
+    if (rc == AIM_OK) {
+        aim_h4_scale_td_a1_options options = {
+            .initial_mesh = mesh,
+            .nuclear_mass_me = 1.5 * AIM_M_PROTON_AU,
+            .initial_scale_bohr = a0,
+            .initial_sigma_bohr = sigma, /* Gaussian parameter; initial probability SD is sigma/sqrt(2). */
+            .initial_channel_re = channel_re,
+            .initial_channel_im = channel_im,
+            .propagation = {
+                AIM_H4_SCALE_REAL_TIME, 0.02, 0.005, 1e-7, 0.005,
+                1e-8, 1e-6, NAN, 256, 64
+            },
+            .refinement = {0.2, 1e-8, 0.2, 1.5, 6, 4u, 15u},
+            .convergence = {1e-7, 5e-4, 5e-4, 5e-3, 5e-3},
+            .quadrature_error_tolerance = 1e-5,
+            .max_mesh_levels = 3,
+            .max_time_refinements = 1,
+            .n_observables = 2u,
+            .observable = physical_scale_observables,
+            .observable_user_data = &observable_context
+        };
+        rc = aim_h4_scale_adaptive_solve_td_a1(space, &options, &result);
+        if (rc != AIM_OK || !result.converged || !result.mesh_converged || !result.time_converged ||
+            result.mesh_levels < 2 || result.time_levels < 2 || observable_context.calls < 4u ||
+            !result.error.element_error || !result.error.modal_tail_ratio) {
+            fprintf(stderr,
+                    "physical H4 packet diagnostic: rc=%d mesh_levels=%d time_levels=%d "
+                    "converged=%d mesh=%d time=%d calls=%zu norm=%.9g energy=%.12g "
+                    "<a>=%.9g <a2>=%.9g residual=%.9g left=%.9g right=%.9g quad=%.9g "
+                    "time_state=%.9g time_phase=%.9g mesh_state=%.9g mesh_phase=%.9g "
+                    "initial_projection=%.9g detail=%s\n",
+                    (int)rc, (int)result.mesh_levels, (int)result.time_levels,
+                    (int)result.converged, (int)result.mesh_converged,
+                    (int)result.time_converged, observable_context.calls,
+                    result.error.total_norm, result.error.energy_ha,
+                    result.n_observables > 0u ? result.observables[0] : NAN,
+                    result.n_observables > 1u ? result.observables[1] : NAN,
+                    result.error.max_residual, result.error.left_boundary_population,
+                    result.error.right_boundary_population, result.error.quadrature_error_estimate,
+                    result.time_convergence.state_error, result.time_convergence.phase_error_rad,
+                    result.mesh_convergence.state_error, result.mesh_convergence.phase_error_rad,
+                    result.initial_projection.orthogonal_projection_error,
+                    aim_last_error_detail() ? aim_last_error_detail() : "(none)");
+        }
+        CHECK(rc == AIM_OK && result.converged && result.mesh_converged && result.time_converged &&
+                  result.mesh_levels >= 2 && result.time_levels >= 2 && observable_context.calls >= 4u &&
+                  result.n_observables == 2u && result.error.element_error && result.error.modal_tail_ratio,
+              "physical Ritz channel passes bounded h/p, time, projection and residual refinement");
+        if (rc == AIM_OK && result.converged) {
+            const aim_h4_scale_mesh *final_mesh = aim_h4_scale_operator_mesh(result.op);
+            const size_t n_final_elements = aim_h4_scale_mesh_n_elements(final_mesh);
+            const size_t n_final_dof = aim_h4_scale_mesh_n_dof(final_mesh);
+            const double *final_edges = aim_h4_scale_mesh_edges(final_mesh);
+            const int32_t *final_orders = aim_h4_scale_mesh_orders(final_mesh);
+            int32_t min_order = INT32_MAX, max_order = 0;
+            double max_tail = 0.0;
+            for (size_t e = 0; e < n_final_elements; ++e) {
+                max_tail = fmax(max_tail, result.modal_tail_ratio[e]);
+                min_order = final_orders[e] < min_order ? final_orders[e] : min_order;
+                max_order = final_orders[e] > max_order ? final_orders[e] : max_order;
+            }
+            CHECK(isfinite(result.observables[0]) && result.observables[0] > edges[0] &&
+                      result.observables[0] < edges[2] && isfinite(result.observables[1]) &&
+                      result.observables[1] + 1e-10 >= result.observables[0] * result.observables[0],
+                  "exact FE polynomial moments give physical finite <a> and nonnegative variance");
+            CHECK(fabs(result.observables[0] - a0) <= 0.01,
+                  "short constrained packet remains localized near its archived scale (%.9g vs %.9g)",
+                  result.observables[0], a0);
+            CHECK(fabs(result.propagation.final_norm - result.propagation.initial_norm) <= 2e-8 &&
+                      result.propagation.max_real_time_energy_drift_ha <= 2e-7,
+                  "real-time global continuity and Hermitian energy drift remain bounded");
+            printf("H4^3+ constrained Td packet: model=fixed-shape Born-Huang, M=3mp/2, "
+                   "initial/final Dirichlet a=[%.2f,%.2f]/[%.2f,%.2f], a0=%.8g sigma_parameter=%.8g, "
+                   "A1=%d E_elec=%.12g residual=%.3g; t=%.3g au, mesh/time levels=%d/%d, "
+                   "elements/dof=%zu/%zu p=%d..%d, norm=%.12g, E=%.12g -> %.12g Ha, "
+                   "<a>=%.12g <a2>=%.12g, time state/phase=%.3g/%.3g mesh state/phase=%.3g/%.3g, "
+                   "residual=%.3g tail=%.3g edges=%.3g/%.3g quad=%.3g reprojection=%.3g, "
+                   "D-skew=%.3g Q-sym=%.3g; constrained short-time control, not a full explosion solution\n",
+                   edges[0], edges[2], final_edges[0], final_edges[n_final_elements],
+                   a0, sigma, (int)space->n_basis,
+                   electronic_energy, electronic_residual,
+                   result.propagation.reached_time_au, (int)result.mesh_levels,
+                   (int)result.time_levels, n_final_elements, n_final_dof,
+                   (int)min_order, (int)max_order,
+                   result.propagation.initial_norm, result.propagation.initial_energy_ha,
+                   result.propagation.final_energy_ha, result.observables[0], result.observables[1],
+                   result.time_convergence.state_error, result.time_convergence.phase_error_rad,
+                   result.mesh_convergence.state_error, result.mesh_convergence.phase_error_rad,
+                   result.error.max_residual, max_tail, result.error.left_boundary_population,
+                   result.error.right_boundary_population, result.error.quadrature_error_estimate,
+                   result.initial_projection.orthogonal_projection_error,
+                   space->report.dilation_antisymmetry_defect, space->report.q_symmetry_defect);
+        }
+        aim_h4_scale_adaptive_result_free(&result);
+    }
+    aim_h4_scale_mesh_free(mesh);
+    free(channel_re);
+    free(channel_im);
+}
+
 static void check_tetrahedral_projection(aim_ctx *ctx)
 {
     const double compact_scale_a = 2.0;
@@ -323,6 +589,7 @@ static void check_tetrahedral_projection(aim_ctx *ctx)
            "independent STO-3G variational upper bound E_elec=%.12g E_total=%.12g Ha\n",
            compact_scale_a, electronic, nuclear_repulsion, total,
            sto3g_electronic_reference, sto3g_total_reference);
+    check_physical_scaled_packet(space);
     aim_h4_fedvr_space_destroy(space);
     double broken[12];
     memcpy(broken, centre, sizeof(broken));
