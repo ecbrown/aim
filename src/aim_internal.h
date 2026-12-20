@@ -3148,6 +3148,16 @@ AIM_INTERNAL int32_t aim_gasscf_kr_gas_enumerate(
     int32_t max_determinants,
     uint64_t **determinants_out,
     int32_t *n_determinants_out);
+/* A certified finite unitary group acting in the current positive-energy
+ * spinor span. `product[a*n_elements+b]` is the exact finite multiplication
+ * table; matrices are split-complex, row-major, and form its unitary
+ * representation. */
+typedef struct aim_gasscf_kr_group_action {
+    int32_t n_elements;
+    const int32_t *product;
+    const double *matrix_re; /* [n_elements][n_spinors][n_spinors] */
+    const double *matrix_im;
+} aim_gasscf_kr_group_action;
 /* Exact second-order state-averaged joint tangent step. orbital_h1 is
  * [n_orbital_coordinates][dimension][dimension], orbital_hessian_fixed is
  * the symmetric fixed-CI orbital Hessian in those projected coordinates,
@@ -3192,6 +3202,41 @@ AIM_INTERNAL int32_t aim_gasscf_kr_joint_newton_step(
     double *gradient_norm_out,
     double *predicted_reduction_out,
     double *regularization_shift_out);
+/* Exact coupled-perturbed solve in the same projected orbital/CI Hessian.
+ * gradient_rhs is the analytical derivative of the stationarity gradient
+ * with respect to an external parameter; the routine solves H x = -rhs
+ * without trust clipping or finite differences and refuses singular tangent
+ * modes. The tangent bases must already satisfy the requested symmetry. */
+AIM_INTERNAL int32_t aim_gasscf_kr_joint_response_step(
+    int32_t dimension,
+    int32_t n_states,
+    int32_t n_orbital_coordinates,
+    int32_t n_ci_tangents,
+    int32_t time_reversal_square,
+    const int32_t *det_time_reverse_partner,
+    const double *det_time_reverse_phase_re,
+    const double *det_time_reverse_phase_im,
+    const int32_t *root_time_reverse_partner,
+    const double *root_time_reverse_phase_re,
+    const double *root_time_reverse_phase_im,
+    const double *hamiltonian_re,
+    const double *hamiltonian_im,
+    const double *orbital_h1_re,
+    const double *orbital_h1_im,
+    const double *orbital_hessian_fixed,
+    const double *ci_re,
+    const double *ci_im,
+    const double *weights,
+    const double *ci_tangent_re,
+    const double *ci_tangent_im,
+    const double *gradient_rhs,
+    double degeneracy_tolerance,
+    double tolerance,
+    double *orbital_response_out,
+    double *ci_response_re_out,
+    double *ci_response_im_out,
+    double *rhs_norm_out,
+    double *linear_residual_out);
 AIM_INTERNAL int32_t aim_gasscf_kr_ci_tangent_basis(
     int32_t dimension,
     int32_t n_states,
@@ -3242,6 +3287,49 @@ AIM_INTERNAL int32_t aim_gasscf_kr_joint_step_from_operator(
     double *gradient_norm_out,
     double *predicted_reduction_out,
     double *regularization_shift_out);
+/* Analytical coupled response for an externally supplied T-even operator
+ * derivative (d h/dlambda, d g/dlambda) in the same certified fixed span.
+ * The operator derivative and all supplied tangents must preserve the full
+ * supplied unitary group; perturbations in other spatial irreps and T-odd
+ * directions are refused by this slice. The caller supplies a converged joint
+ * stationary point (including its actual gradient/residual check) and the
+ * complete projected orbital/CI tangent bases. */
+AIM_INTERNAL int32_t aim_gasscf_kr_joint_response_from_operator(
+    int32_t n_spinors,
+    int32_t n_determinants,
+    int32_t n_states,
+    int32_t n_orbital_coordinates,
+    int32_t n_ci_tangents,
+    const int32_t *spinor_time_reverse_partner,
+    const double *spinor_time_reverse_phase_re,
+    const double *spinor_time_reverse_phase_im,
+    const uint64_t *determinants,
+    const double *h_re,
+    const double *h_im,
+    const double *g_re,
+    const double *g_im,
+    const double *perturbation_h_re,
+    const double *perturbation_h_im,
+    const double *perturbation_g_re,
+    const double *perturbation_g_im,
+    const double *orbital_basis_re,
+    const double *orbital_basis_im,
+    const int32_t *root_time_reverse_partner,
+    const double *root_time_reverse_phase_re,
+    const double *root_time_reverse_phase_im,
+    const double *ci_re,
+    const double *ci_im,
+    const double *weights,
+    const double *ci_tangent_re,
+    const double *ci_tangent_im,
+    const aim_gasscf_kr_group_action *group,
+    double degeneracy_tolerance,
+    double tolerance,
+    double *orbital_response_out,
+    double *ci_response_re_out,
+    double *ci_response_im_out,
+    double *rhs_norm_out,
+    double *linear_residual_out);
 typedef struct aim_gasscf_kr_operator_spec {
     int32_t n_electrons;
     int32_t n_gas;
@@ -3267,6 +3355,7 @@ typedef struct aim_gasscf_kr_operator_report {
     int32_t n_kramers_pairs;
     int32_t n_determinants;
     int32_t n_states;
+    int32_t n_group_elements;
     int32_t n_orbital_coordinates;
     int32_t n_ci_tangents;
     int32_t operator_kind; /* 4c DC, DCG, or DCB; exact spin is not asserted */
@@ -3287,6 +3376,42 @@ typedef struct aim_gasscf_kr_operator_report {
     double last_ci_step_norm;
     char detail[192];
 } aim_gasscf_kr_operator_report;
+/* Exact coupled KR-SA-GASSCF with the complete supplied finite spatial
+ * double-group action. Incomplete state sectors or determinant-action work
+ * beyond the bounded dense source slice are refused. */
+AIM_INTERNAL int32_t aim_gasscf_kr_solve_operator_group(
+    int32_t operator_kind,
+    int32_t positive_energy_asserted,
+    int32_t fixed_projector_rank,
+    int32_t kinetic_balance,
+    int32_t normalization_verified,
+    double overlap_defect,
+    double normalization_tolerance,
+    double nuclear_repulsion_ha,
+    int32_t n_spinors,
+    const int32_t *spinor_time_reverse_partner,
+    const double *spinor_time_reverse_phase_re,
+    const double *spinor_time_reverse_phase_im,
+    int32_t n_kramers_pairs,
+    const int32_t *pair_first_spinor,
+    const int32_t *pair_second_spinor,
+    const int32_t *pair_space,
+    const aim_gasscf_kr_group_action *group,
+    const double *h_re,
+    const double *h_im,
+    const double *g_re,
+    const double *g_im,
+    const aim_gasscf_kr_operator_spec *spec,
+    const double *weights,
+    uint64_t *determinants_out,
+    double *orbital_unitary_re_out,
+    double *orbital_unitary_im_out,
+    double *ci_re_out,
+    double *ci_im_out,
+    int32_t *root_time_reverse_partner_out,
+    double *root_time_reverse_phase_re_out,
+    double *root_time_reverse_phase_im_out,
+    aim_gasscf_kr_operator_report *report_out);
 /* Transactional coupled KR-SA-GASSCF over a certified, field-free, positive-energy
  * no-pair operator in one fixed span. `pair_space` is one entry per complete
  * Kramers pair: -1 means doubly occupied inactive, [0,n_gas) means GAS, and

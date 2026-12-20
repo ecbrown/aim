@@ -258,11 +258,18 @@ int main(void)
         double optimized_ci_re[MAX_DET], optimized_ci_im[MAX_DET];
         int32_t root_tr_partner[1];
         double root_tr_phase_re[1], root_tr_phase_im[1];
+        const int32_t group_product[4] = {0, 1, 1, 0};
+        double group_re[2 * N2] = {0.0}, group_im[2 * N2] = {0.0};
+        for (int32_t p = 0; p < N_SPINORS; ++p) {
+            group_re[(size_t)p * N_SPINORS + (size_t)p] = 1.0;
+            group_re[N2 + (size_t)p * N_SPINORS + (size_t)p] = -1.0;
+        }
+        const aim_gasscf_kr_group_action group = {2, group_product, group_re, group_im};
         aim_gasscf_kr_operator_report report;
-        const int32_t solve_status = aim_gasscf_kr_solve_operator(
+        const int32_t solve_status = aim_gasscf_kr_solve_operator_group(
             1, 1, N_SPINORS, 1, 1, 1e-12, 1e-10, 0.0, N_SPINORS,
             spinor_partner, spinor_phase_re, spinor_phase_im, 3,
-            pair_first, pair_second, pair_space, h1_re, h1_im, eri_re, eri_im,
+            pair_first, pair_second, pair_space, &group, h1_re, h1_im, eri_re, eri_im,
             &spec, weights, optimized_determinants, unitary_re, unitary_im,
             optimized_ci_re, optimized_ci_im, root_tr_partner,
             root_tr_phase_re, root_tr_phase_im, &report);
@@ -275,6 +282,8 @@ int main(void)
                      "accepted KR step changes orbital and CI coordinates simultaneously");
         ok &= expect(report.spin_label_valid == 0 && report.time_reversal_defect < 1e-8,
                      "relativistic state reports no exact spin label and preserves time reversal");
+        ok &= expect(report.n_group_elements == 2,
+                     "accepted orbital and CI updates preserve the supplied full central double-group action");
     }
 
     {
@@ -297,6 +306,18 @@ int main(void)
                      "state-averaged KR kernel handles a rectangular determinant-by-root CI matrix");
         ok &= expect(fabs(gradient) < 1e-12 && fabs(orbital_step[0]) < 1e-12 && prediction == 0.0,
                      "multi-root orthogonality and stationary residual use the root stride, not determinant stride");
+        const double response_rhs[1] = {1.0};
+        double orbital_response[1] = {0.0}, rhs_norm = 0.0, response_residual = INFINITY;
+        ok &= expect(aim_gasscf_kr_joint_response_step(
+                         3, 2, 1, 0, 1, det_partner, det_phase_re, det_phase_im,
+                         root_partner, root_phase_re, root_phase_im, h_re, h_im,
+                         h1_re, h1_im, fixed_hessian, ci_re, ci_im, weights,
+                         NULL, NULL, response_rhs, 1e-10, 1e-10,
+                         orbital_response, NULL, NULL, &rhs_norm, &response_residual) == AIM_OK,
+                     "coupled CP linear solve uses the analytic projected Hessian without trust clipping");
+        ok &= expect(fabs(orbital_response[0] + 1.0) < 1e-12 && fabs(rhs_norm - 1.0) < 1e-12 &&
+                         response_residual < 1e-12,
+                     "analytical joint response satisfies H x = -d(gradient)/d(parameter)");
     }
 
     if (!ok) return 1;

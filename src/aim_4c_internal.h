@@ -525,6 +525,22 @@ AIM_INTERNAL void aim_4c_native_span_free(aim_4c_native_span *span);
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_native_span_double_group_matrix(
     const aim_4c_native_span *span, int32_t element, double *real_out,
     double *imag_out, double *leakage_out);
+/* Geometry-native KR-SA-GASSCF route. This owns a native RKB P+ span, exact
+ * DC/DCG/DCB no-pair integrals, and every certified positive-energy double-
+ * group action. `pair_space` is in the canonical Kramers pair order derived
+ * from the owner; an uncertified symmetry, incomplete root sector, or bounded
+ * determinant-action overflow is returned as a strict refusal. */
+AIM_INTERNAL int32_t aim_gasscf_kr_native_solve(
+    const aim_ctx *ctx, int32_t n_atoms, const double *nuclear_charges,
+    const double *atom_xyz_bohr, const aim_4c_native_span_options *span_options,
+    int32_t operator_kind, const int32_t *pair_space,
+    const aim_gasscf_kr_operator_spec *spec, const double *weights,
+    uint64_t *determinants_out, double *orbital_unitary_re_out,
+    double *orbital_unitary_im_out, double *ci_re_out, double *ci_im_out,
+    int32_t *root_time_reverse_partner_out, double *root_time_reverse_phase_re_out,
+    double *root_time_reverse_phase_im_out, aim_4c_native_span_certificate *certificate_out,
+    aim_4c_native_span *native_span_out, aim_4c_spinor_integrals *integrals_out,
+    aim_gasscf_kr_operator_report *report_out);
 /* Exact primitive quartet integrals of H_ij = d_i d_j |r_12|, returned as
  * {xx, xy, xz, yy, yz, zz}; the Breit operator contributes one half of this
  * tensor contracted with alpha_i(1) alpha_j(2). */
