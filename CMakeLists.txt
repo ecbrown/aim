@@ -2833,9 +2833,10 @@ set(AIM_LONG_TESTS c_keith_bader_oviedo_corpus c_observables_aromaticity c_examp
 # Experimental in 0.0.2: the periodic crystal route (B27, B18/B19). c_crystals ran more than 380 s (it was stopped at 6 min 22 s,
 # and did not finish in 12 min in an earlier run) and c_crystal_ias_grid more than 347 s
 # (not finished when it was stopped). The programs say why they are Skipped (aim_test_experimental_skipped).
+# The explicit axial ROHF full-group target remains a 0.0.5 preview; keep its exact assertion in opt-in c_scf_state_rohf.
 set(AIM_EXPERIMENTAL_TESTS c_crystals c_crystal_ias_grid c_hehp_tail_diagnostic c_h4_coulomb_explosion
     c_h4_fedvr_internal c_h4_fedvr_packet_internal c_h4_fedvr_ladder_internal
-    c_h4_fedvr_physical_ladder_internal c_h4_scale_fedvr)
+    c_h4_fedvr_physical_ladder_internal c_h4_scale_fedvr c_scf_state_rohf)
 list(APPEND _aim_worker_tests c_hehp_tail_diagnostic c_h2p_lchem c_loader_4c_li2 c_basin_entries c_test_threads
      c_h4_coulomb_explosion c_h4_fedvr_internal c_h4_fedvr_packet_internal c_h4_fedvr_ladder_internal
      c_h4_fedvr_physical_ladder_internal
