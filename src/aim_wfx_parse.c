@@ -3288,7 +3288,7 @@ static int aim_wfx_apply_exact_fci_pair_archive(aim_wfn *wfn, const char *buf)
     const char *orbital_basis_id = NULL;
     if (aim_rdm_archive_get_wfx_orbital_basis_id(archive, &orbital_basis_id) != AIM_OK || !orbital_basis_id)
         return 0;
-    aim_rdm_state selected;
+    aim_rdm_state selected = {0};
     size_t n_selected = 0u;
     for (size_t i = 0u; i < aim_rdm_archive_state_count(archive); ++i) {
         aim_rdm_state state;
