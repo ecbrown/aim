@@ -11,6 +11,7 @@
 
 #include "aim.h"
 #include "aim_internal.h"
+#include "aim_test_threads.h"
 #include "bie_partition_fixtures.h"
 
 #include <math.h>
@@ -34,7 +35,8 @@ int main(int argc, char **argv)
     (void)remove(wfx);
     (void)remove(h5);
 
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+    aim_ctx *ctx = aim_ctx_create(full ? AIM_EXEC_OPENMP : AIM_EXEC_SERIAL,
+                                  full ? AIM_TEST_THREAD_COUNT : 1);
     if (!ctx) return 1;
     if (aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0) != AIM_OK ||
         aim_ctx_set_param_f64(ctx, "basin.population_tolerance", 5e-3) != AIM_OK ||
