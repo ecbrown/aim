@@ -59,12 +59,15 @@ int main(void)
                 "12C preserves the AME2020 atomic mass and names the modeled correction")) return 1;
     const double be_c12_ev = 14.4381 * pow(6.0, 2.39) + 1.55468e-6 * pow(6.0, 5.35);
     const double expected_c12_me = 12.0 * AIM_AMU_AU - 6.0 +
-                                   (2.0 * be_c12_ev / AIM_HARTREE_TO_EV) /
+                                   (be_c12_ev / AIM_HARTREE_TO_EV) /
                                        (AIM_C_AU * AIM_C_AU);
     if (!expect(close_relative(mass.nuclear_mass_me, expected_c12_me, 2e-15) &&
                 close_relative(mass.electron_binding_model_rms_ha,
                                150.0 / AIM_HARTREE_TO_EV, 2e-15),
                 "12C conversion applies the published binding formula and separate 150 eV RMS diagnostic")) return 1;
+    if (!expect(close_relative(mass.nuclear_mass_systematic_rms_me,
+                               (150.0 / AIM_HARTREE_TO_EV) / (AIM_C_AU * AIM_C_AU), 2e-15),
+                "12C binding-model RMS converts to electron masses with one c-squared factor")) return 1;
 
     if (!expect(aim_nuclear_mass_lookup(92, 238, &mass) == AIM_OK &&
                 mass.atomic_mass_u == 238.050786936 && mass.atomic_mass_uncertainty_u == 0.000001601 &&
@@ -74,7 +77,7 @@ int main(void)
                 "238U retains the selected AME2020 value and standard uncertainty")) return 1;
     const double be_u_ev = 14.4381 * pow(92.0, 2.39) + 1.55468e-6 * pow(92.0, 5.35);
     const double expected_u_me = 238.050786936 * AIM_AMU_AU - 92.0 +
-                                 (2.0 * be_u_ev / AIM_HARTREE_TO_EV) / (AIM_C_AU * AIM_C_AU);
+                                 (be_u_ev / AIM_HARTREE_TO_EV) / (AIM_C_AU * AIM_C_AU);
     if (!expect(close_relative(mass.nuclear_mass_me, expected_u_me, 2e-15),
                 "238U nuclear mass follows the AME atomic-to-nuclear conversion")) return 1;
 

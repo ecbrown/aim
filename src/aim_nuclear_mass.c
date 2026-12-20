@@ -99,14 +99,14 @@ int32_t aim_nuclear_mass_lookup(
     info_out->source = AIM_NUCLEAR_MASS_SOURCE_AME2020_CONVERTED;
     info_out->flags = entry->flags | AIM_NUCLEAR_MASS_FLAG_ELECTRON_BINDING_APPROX;
     info_out->nuclear_mass_me = entry->atomic_mass_u * AIM_AMU_AU - z +
-                                (2.0 * electron_binding_ha) / (AIM_C_AU * AIM_C_AU);
+                                electron_binding_ha / (AIM_C_AU * AIM_C_AU);
     info_out->nuclear_mass_uncertainty_me = hypot(atomic_mass_component_uncertainty,
                                                   mass_ratio_component_uncertainty);
     info_out->electron_binding_ha = electron_binding_ha;
     if (atomic_number <= 106) {
         info_out->electron_binding_model_rms_ha = 150.0 / AIM_HARTREE_TO_EV;
         info_out->nuclear_mass_systematic_rms_me =
-            (2.0 * info_out->electron_binding_model_rms_ha) / (AIM_C_AU * AIM_C_AU);
+            info_out->electron_binding_model_rms_ha / (AIM_C_AU * AIM_C_AU);
     } else {
         info_out->electron_binding_model_rms_ha = NAN;
         info_out->nuclear_mass_systematic_rms_me = NAN;
