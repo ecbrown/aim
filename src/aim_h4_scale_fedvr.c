@@ -1042,7 +1042,12 @@ int32_t aim_h4_scale_estimate_error(const aim_h4_scale_operator *op, int32_t mod
         aim_quad_1d_report qreport = {0};
         const int32_t qrc = aim_quad_1d_vec(NULL, op->mesh->edges[e], op->mesh->edges[e + 1u], 2,
                                              scale_residual_integrand, &ictx, &qopts, integral, &qreport);
-        if (qrc != AIM_OK || qreport.unconverged) { free(work); return qrc == AIM_OK ? AIM_ERR_CONVERGE : qrc; }
+        if (qrc != AIM_OK || qreport.unconverged) {
+            aim_error_detail_set("scaled H4 residual quadrature failed on element %d (status %d, unconverged %d, error %.9g)",
+                                 (int)e, (int)qrc, (int)qreport.unconverged, qreport.err_est);
+            free(work);
+            return qrc == AIM_OK ? AIM_ERR_CONVERGE : qrc;
+        }
         quaderr += qreport.err_est;
         const double h = op->mesh->edges[e + 1u] - op->mesh->edges[e];
         const double scale = h / (double)(p + 1u);
@@ -1082,7 +1087,12 @@ int32_t aim_h4_scale_estimate_error(const aim_h4_scale_operator *op, int32_t mod
         aim_quad_1d_report qreport = {0};
         const int32_t qrc = aim_quad_1d_vec(NULL, op->mesh->edges[e], op->mesh->edges[e + 1u], 2,
                                              scale_residual_integrand, &ictx, &qopts, integral, &qreport);
-        if (qrc != AIM_OK || qreport.unconverged) { free(work); return qrc == AIM_OK ? AIM_ERR_CONVERGE : qrc; }
+        if (qrc != AIM_OK || qreport.unconverged) {
+            aim_error_detail_set("scaled H4 edge-population quadrature failed on element %d (status %d, unconverged %d, error %.9g)",
+                                 (int)e, (int)qrc, (int)qreport.unconverged, qreport.err_est);
+            free(work);
+            return qrc == AIM_OK ? AIM_ERR_CONVERGE : qrc;
+        }
         quaderr += qreport.err_est;
         if (edge == 0) left_pop = integral[1];
         else right_pop = integral[1];
@@ -1530,9 +1540,17 @@ static int32_t converge_time_levels(const aim_h4_scale_adaptive_options *options
         memcpy(current_im, initial_im, n * sizeof(*current_im));
         aim_h4_scale_propagation_report propagation;
         rc = aim_h4_scale_propagate(op, &time_options, current_re, current_im, &propagation);
-        if (rc != AIM_OK) break;
+        if (rc != AIM_OK) {
+            aim_error_detail_set("scaled H4 adaptive time level %d propagation failed with status %d",
+                                 (int)level, (int)rc);
+            break;
+        }
         rc = evaluate_adaptive_observables(options, op, current_re, current_im, current_observables);
-        if (rc != AIM_OK) break;
+        if (rc != AIM_OK) {
+            aim_error_detail_set("scaled H4 adaptive time level %d observable callback failed with status %d",
+                                 (int)level, (int)rc);
+            break;
+        }
         *levels_out = level + 1;
         if (options->propagation.final_time_au == 0.0) {
             memcpy(final_re, current_re, n * sizeof(*final_re));
@@ -1548,7 +1566,11 @@ static int32_t converge_time_levels(const aim_h4_scale_adaptive_options *options
             rc = aim_h4_scale_compare(op, previous_re, previous_im, previous_observables,
                                       op, current_re, current_im, current_observables, no,
                                       &options->convergence, &comparison);
-            if (rc != AIM_OK) break;
+            if (rc != AIM_OK) {
+                aim_error_detail_set("scaled H4 adaptive time level %d comparison failed with status %d",
+                                     (int)level, (int)rc);
+                break;
+            }
             if (comparison.converged) {
                 memcpy(final_re, current_re, n * sizeof(*final_re));
                 memcpy(final_im, current_im, n * sizeof(*final_im));
@@ -1565,6 +1587,9 @@ static int32_t converge_time_levels(const aim_h4_scale_adaptive_options *options
         have_previous = 1;
         rc = AIM_ERR_CONVERGE;
     }
+    if (rc == AIM_ERR_CONVERGE && have_previous && options->propagation.final_time_au > 0.0)
+        aim_error_detail_set("scaled H4 time solution did not converge across %d bounded levels",
+                             (int)(*levels_out));
     free(work); free(previous_re); free(previous_im); free(previous_observables); free(current_observables);
     return rc;
 }

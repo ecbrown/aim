@@ -6,6 +6,7 @@
  */
 #include "aim_h4_scale_fedvr_internal.h"
 #include "aim_test_skip.h"
+#include "aim.h"
 
 #include "aim/constants.h"
 #include "aim/export.h"
@@ -255,7 +256,7 @@ static void check_propagation_refinement(void)
                 "adaptive driver diagnostic: rc=%d mesh_levels=%d time_levels=%d "
                 "converged=%d mesh=%d time=%d observable_calls=%zu residual=%.9g "
                 "left=%.9g right=%.9g quad=%.9g time_state=%.9g time_phase=%.9g "
-                "mesh_state=%.9g mesh_phase=%.9g initial_projection=%.9g\n",
+                "mesh_state=%.9g mesh_phase=%.9g initial_projection=%.9g detail=%s\n",
                 (int)rc, (int)adaptive_result.mesh_levels,
                 (int)adaptive_result.time_levels, (int)adaptive_result.converged,
                 (int)adaptive_result.mesh_converged, (int)adaptive_result.time_converged,
@@ -267,7 +268,8 @@ static void check_propagation_refinement(void)
                 adaptive_result.time_convergence.phase_error_rad,
                 adaptive_result.mesh_convergence.state_error,
                 adaptive_result.mesh_convergence.phase_error_rad,
-                adaptive_result.initial_projection.orthogonal_projection_error);
+                adaptive_result.initial_projection.orthogonal_projection_error,
+                aim_last_error_detail() ? aim_last_error_detail() : "(none)");
     }
     check(rc == AIM_OK && adaptive_result.converged && adaptive_result.mesh_converged &&
               adaptive_result.time_converged && adaptive_result.mesh_levels >= 2 &&
