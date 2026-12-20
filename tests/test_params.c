@@ -24,101 +24,214 @@ static int expect(int cond, const char *msg)
     return 1;
 }
 
-/* 4. Subsystem runtime wiring smoke checks: ETO, FCI, and Ion Precision. These run the three engines at the tolerances
- * the overrides ask for (quad.tol 1e-7 and 1e-8, ion.ias_tol 1e-8), which takes minutes: they are the case
- * c_params_subsystems (labelled slow), run as `test_params subsystems`; the registry, context and persistence checks
- * above and below are c_params. */
+/* The four subsystem jobs have no result dependency. Run them on separate serial contexts under one bounded outer
+ * OpenMP pool; BLAS stays serial. Without OpenMP, the loop below is the original serial execution order. */
+enum {
+    SUBSYSTEM_ETO_DYNAMIC = 0,
+    SUBSYSTEM_ETO_HEAP_FALLBACK,
+    SUBSYSTEM_FCI,
+    SUBSYSTEM_ION_PRECISION,
+    SUBSYSTEM_JOB_COUNT
+};
+
+#define SUBSYSTEM_RESET_PARAM_COUNT 9
+
+typedef struct subsystem_results {
+    int32_t status[SUBSYSTEM_JOB_COUNT];
+    aim_eto_dm_result eto_dynamic;
+    aim_eto_dm_result eto_heap_fallback;
+    aim_fci_result fci;
+    aim_ion_precision_report ion;
+} subsystem_results;
+
+static const char *const k_subsystem_reset_params[SUBSYSTEM_RESET_PARAM_COUNT] = {
+    "eto.n_xi", "eto.n_eta", "eto.m_max", "quad.tol", "eto.zeta_scale",
+    "fci.n_roots", "ion.nr_grid", "quad.max_radial_panels", "ion.ias_tol"
+};
+
+static int32_t set_dynamic_eto_overrides(aim_ctx *ctx)
+{
+    int32_t rc = aim_ctx_set_param_i64(ctx, "eto.n_xi", 4);
+    if (rc == AIM_OK) rc = aim_ctx_set_param_i64(ctx, "eto.n_eta", 2);
+    if (rc == AIM_OK) rc = aim_ctx_set_param_i64(ctx, "eto.m_max", 3);
+    if (rc == AIM_OK) rc = aim_ctx_set_param_f64(ctx, "quad.tol", 1e-7);
+    if (rc == AIM_OK) rc = aim_ctx_set_param_f64(ctx, "eto.zeta_scale", 1.2);
+    return rc;
+}
+
+static int32_t set_heap_fallback_eto_overrides(aim_ctx *ctx)
+{
+    int32_t rc = aim_ctx_set_param_i64(ctx, "eto.n_xi", 11);
+    if (rc == AIM_OK) rc = aim_ctx_set_param_i64(ctx, "eto.n_eta", 6);
+    if (rc == AIM_OK) rc = aim_ctx_set_param_i64(ctx, "eto.m_max", 0);
+    if (rc == AIM_OK) rc = aim_ctx_set_param_f64(ctx, "quad.tol", 1e-7);
+    return rc;
+}
+
+static int32_t set_ion_precision_overrides(aim_ctx *ctx)
+{
+    int32_t rc = aim_ctx_set_param_i64(ctx, "ion.nr_grid", 26);
+    if (rc == AIM_OK) rc = aim_ctx_set_param_f64(ctx, "quad.tol", 1e-8);
+    if (rc == AIM_OK) rc = aim_ctx_set_param_i64(ctx, "quad.max_radial_panels", 128);
+    if (rc == AIM_OK) rc = aim_ctx_set_param_f64(ctx, "ion.ias_tol", 1e-8);
+    return rc;
+}
+
+static int subsystem_params_match_defaults(aim_ctx *ctx, char defaults[SUBSYSTEM_RESET_PARAM_COUNT][128])
+{
+    for (int32_t i = 0; i < SUBSYSTEM_RESET_PARAM_COUNT; ++i) {
+        char current[128];
+        int32_t index = aim_param_find(k_subsystem_reset_params[i]);
+        if (index < 0 || aim_ctx_param_is_set(ctx, index) != 0 ||
+            aim_ctx_get_param_str(ctx, k_subsystem_reset_params[i], current, (int32_t)sizeof(current)) != AIM_OK ||
+            strcmp(current, defaults[i]) != 0) {
+            fprintf(stderr, "FAIL: subsystem reset restores %s to its fresh-context value\n",
+                    k_subsystem_reset_params[i]);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Retain coverage of the reset sequence formerly surrounding the subsystem calculations. The expensive calculations now
+ * have private contexts, so this serial check verifies that each previous parameter group clears before the next one. */
+static int test_subsystem_parameter_resets(void)
+{
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+    if (!expect(ctx != NULL, "create subsystem reset context")) return 0;
+
+    char defaults[SUBSYSTEM_RESET_PARAM_COUNT][128];
+    int okay = 1;
+    for (int32_t i = 0; i < SUBSYSTEM_RESET_PARAM_COUNT; ++i) {
+        int32_t index = aim_param_find(k_subsystem_reset_params[i]);
+        if (index < 0 || aim_ctx_param_is_set(ctx, index) != 0 ||
+            aim_ctx_get_param_str(ctx, k_subsystem_reset_params[i], defaults[i], (int32_t)sizeof(defaults[i])) != AIM_OK) {
+            fprintf(stderr, "FAIL: capture fresh subsystem parameter %s\n", k_subsystem_reset_params[i]);
+            okay = 0;
+            goto done;
+        }
+    }
+
+    if (!expect(set_dynamic_eto_overrides(ctx) == AIM_OK, "configure dynamic ETO parameters including |m|=3") ||
+        !expect(aim_ctx_reset_params(ctx) == AIM_OK, "reset after dynamic ETO parameters") ||
+        !subsystem_params_match_defaults(ctx, defaults)) {
+        okay = 0;
+        goto done;
+    }
+    if (!expect(set_heap_fallback_eto_overrides(ctx) == AIM_OK,
+                "configure heap-fallback ETO parameters (sb n2d=132 > 128)") ||
+        !expect(aim_ctx_reset_params(ctx) == AIM_OK, "reset after heap-fallback ETO parameters") ||
+        !subsystem_params_match_defaults(ctx, defaults)) {
+        okay = 0;
+        goto done;
+    }
+    if (!expect(aim_ctx_set_param_i64(ctx, "fci.n_roots", 2) == AIM_OK, "set fci.n_roots=2") ||
+        !expect(aim_ctx_reset_params(ctx) == AIM_OK, "reset after FCI parameters") ||
+        !subsystem_params_match_defaults(ctx, defaults)) {
+        okay = 0;
+        goto done;
+    }
+    if (!expect(set_ion_precision_overrides(ctx) == AIM_OK, "configure ion.* and quad.* overrides") ||
+        !expect(aim_ctx_reset_params(ctx) == AIM_OK, "reset after ion precision parameters") ||
+        !subsystem_params_match_defaults(ctx, defaults)) {
+        okay = 0;
+    }
+
+done:
+    aim_ctx_destroy(ctx);
+    return okay;
+}
+
+static void run_subsystem_job(int32_t job, subsystem_results *results)
+{
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+    results->status[job] = ctx ? AIM_OK : AIM_ERR_NOMEM;
+    if (!ctx) return;
+
+    if (job == SUBSYSTEM_ETO_DYNAMIC) {
+        aim_eto_dm_config config;
+        aim_eto_dm_config_default(&config);
+        config.R_bohr = 2.0;
+        config.Z_A = 1.0;
+        config.Z_B = 0.0;
+        config.c_au = 1e8;
+        config.clamped_bo = 1;
+        results->status[job] = set_dynamic_eto_overrides(ctx);
+        if (results->status[job] == AIM_OK)
+            results->status[job] = aim_run_eto_dirac_maxwell(ctx, &config, &results->eto_dynamic);
+    } else if (job == SUBSYSTEM_ETO_HEAP_FALLBACK) {
+        aim_eto_dm_config config;
+        aim_eto_dm_config_default(&config);
+        config.R_bohr = 2.0;
+        config.Z_A = 1.0;
+        config.Z_B = 0.0;
+        config.c_au = 1e8;
+        config.clamped_bo = 1;
+        results->status[job] = set_heap_fallback_eto_overrides(ctx);
+        if (results->status[job] == AIM_OK)
+            results->status[job] = aim_run_eto_dirac_maxwell(ctx, &config, &results->eto_heap_fallback);
+    } else if (job == SUBSYSTEM_FCI) {
+        const double z_h2[2] = {1.0, 1.0};
+        const double m_h2[2] = {AIM_M_PROTON_AU, AIM_M_PROTON_AU};
+        const double xyz_h2[6] = {0.0, 0.0, -0.7, 0.0, 0.0, 0.7};
+        results->status[job] = aim_ctx_set_param_i64(ctx, "fci.n_roots", 2);
+        if (results->status[job] == AIM_OK)
+            results->status[job] = aim_run_fci(ctx, 2, z_h2, m_h2, xyz_h2, NULL, &results->fci);
+    } else if (job == SUBSYSTEM_ION_PRECISION) {
+        aim_ion_precision_config config;
+        aim_ion_precision_config_default(&config, 1);
+        config.n_quad_bethe = 4;
+        config.n_j1_cusp = 4;
+        results->status[job] = set_ion_precision_overrides(ctx);
+        if (results->status[job] == AIM_OK)
+            results->status[job] = aim_eval_ion_precision_benchmark(ctx, &config, &results->ion);
+    } else {
+        results->status[job] = AIM_ERR_ARG;
+    }
+    aim_ctx_destroy(ctx);
+}
+
 static int test_subsystems(void)
 {
-    aim_ctx *wctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
-    if (!expect(wctx != NULL, "create subsystem test context")) {
-        return 1;
-    }
-    if (!expect(aim_ctx_set_param_i64(wctx, "eto.n_xi", 4) == AIM_OK &&
-                aim_ctx_set_param_i64(wctx, "eto.n_eta", 2) == AIM_OK &&
-                aim_ctx_set_param_i64(wctx, "eto.m_max", 3) == AIM_OK &&
-                aim_ctx_set_param_f64(wctx, "quad.tol", 1e-7) == AIM_OK &&
-                aim_ctx_set_param_f64(wctx, "eto.zeta_scale", 1.2) == AIM_OK,
-                "configure dynamic ETO parameters including |m|=3")) {
-        aim_ctx_destroy(wctx);
-        return 1;
-    }
-    aim_eto_dm_config ecfg;
-    aim_eto_dm_config_default(&ecfg);
-    ecfg.R_bohr = 2.0;
-    ecfg.Z_A = 1.0;
-    ecfg.Z_B = 0.0;
-    ecfg.c_au = 1e8;
-    ecfg.clamped_bo = 1;
-    aim_eto_dm_result eres;
-    int32_t erc = aim_run_eto_dirac_maxwell(wctx, &ecfg, &eres);
-    if (!expect(erc == AIM_OK && isfinite(eres.E_total_ha) && fabs(eres.E_total_ha - (-0.5)) < 5e-2,
-                "ETO H-atom with overridden n_xi=4, n_eta=2, m_max=3, quad.tol=1e-7")) {
-        aim_ctx_destroy(wctx);
-        return 1;
-    }
-    (void)aim_ctx_reset_params(wctx);
-    if (!expect(aim_ctx_set_param_i64(wctx, "eto.n_xi", 11) == AIM_OK &&
-                aim_ctx_set_param_i64(wctx, "eto.n_eta", 6) == AIM_OK &&
-                aim_ctx_set_param_i64(wctx, "eto.m_max", 0) == AIM_OK &&
-                aim_ctx_set_param_f64(wctx, "quad.tol", 1e-7) == AIM_OK,
-                "configure heap-fallback ETO parameters (sb n2d=132 > 128)")) {
-        aim_ctx_destroy(wctx);
-        return 1;
-    }
-    erc = aim_run_eto_dirac_maxwell(wctx, &ecfg, &eres);
-    if (!expect(erc == AIM_OK && isfinite(eres.E_total_ha) && fabs(eres.E_total_ha - (-0.5)) < 2e-2,
-                "ETO H-atom heap fallback n_xi=11, n_eta=6, m_max=0")) {
-        aim_ctx_destroy(wctx);
-        return 1;
-    }
-    (void)aim_ctx_reset_params(wctx);
+    if (!aim_test_serial_openblas()) return 1;
+    if (!test_subsystem_parameter_resets()) return 1;
 
-    if (!expect(aim_ctx_set_param_i64(wctx, "fci.n_roots", 2) == AIM_OK, "set fci.n_roots=2")) {
-        aim_ctx_destroy(wctx);
-        return 1;
-    }
-    const double z_h2[2] = {1.0, 1.0};
-    const double m_h2[2] = {AIM_M_PROTON_AU, AIM_M_PROTON_AU};
-    const double xyz_h2[6] = {0.0, 0.0, -0.7, 0.0, 0.0, 0.7};
-    aim_fci_result fres;
-    memset(&fres, 0, sizeof(fres));
-    int32_t frc = aim_run_fci(wctx, 2, z_h2, m_h2, xyz_h2, NULL, &fres);
-    if (!expect(frc == AIM_OK && fres.n_roots == 2 && fres.roots_cap >= 2 &&
-                fres.energies_ha != NULL && isfinite(fres.energies_ha[1]) &&
-                fres.energies_ha[1] > fres.energies_ha[0],
-                "aim_run_fci with cfg==NULL obeys fci.n_roots and allocates roots cleanly")) {
-        aim_fci_result_free(&fres);
-        aim_ctx_destroy(wctx);
-        return 1;
-    }
-    aim_fci_result_free(&fres);
-    (void)aim_ctx_reset_params(wctx);
+    subsystem_results results;
+    memset(&results, 0, sizeof(results));
+    int32_t workers = AIM_TEST_THREAD_COUNT;
+    if (workers > SUBSYSTEM_JOB_COUNT) workers = SUBSYSTEM_JOB_COUNT;
+    int32_t job = 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(workers)
+#else
+    (void)workers;
+#endif
+    for (job = 0; job < SUBSYSTEM_JOB_COUNT; ++job) run_subsystem_job(job, &results);
 
-    if (!expect(aim_ctx_set_param_i64(wctx, "ion.nr_grid", 26) == AIM_OK &&
-                aim_ctx_set_param_f64(wctx, "quad.tol", 1e-8) == AIM_OK &&
-                aim_ctx_set_param_i64(wctx, "quad.max_radial_panels", 128) == AIM_OK &&
-                aim_ctx_set_param_f64(wctx, "ion.ias_tol", 1e-8) == AIM_OK,
-                "configure ion.* and quad.* overrides")) {
-        aim_ctx_destroy(wctx);
-        return 1;
-    }
-    aim_ion_precision_config pcfg;
-    aim_ion_precision_report prep;
-    aim_ion_precision_config_default(&pcfg, 1);
-    pcfg.n_quad_bethe = 4;
-    pcfg.n_j1_cusp = 4;
-    int32_t prc = aim_eval_ion_precision_benchmark(wctx, &pcfg, &prep);
-    if (!expect(prc == AIM_OK && isfinite(prep.levels[0].energy_nr_au) &&
-                isfinite(prep.ias_max_flux_residual) &&
-                fabs(prep.levels[0].electron_norm_sum - 1.0) < 1e-6,
-                "ion precision HD+ runs cleanly with ctx ion.* overrides")) {
-        aim_ctx_destroy(wctx);
-        return 1;
-    }
-    aim_ctx_destroy(wctx);
+    int rc = 1;
+    if (!expect(results.status[SUBSYSTEM_ETO_DYNAMIC] == AIM_OK &&
+                isfinite(results.eto_dynamic.E_total_ha) &&
+                fabs(results.eto_dynamic.E_total_ha - (-0.5)) < 5e-2,
+                "ETO H-atom with overridden n_xi=4, n_eta=2, m_max=3, quad.tol=1e-7")) goto done;
+    if (!expect(results.status[SUBSYSTEM_ETO_HEAP_FALLBACK] == AIM_OK &&
+                isfinite(results.eto_heap_fallback.E_total_ha) &&
+                fabs(results.eto_heap_fallback.E_total_ha - (-0.5)) < 2e-2,
+                "ETO H-atom heap fallback n_xi=11, n_eta=6, m_max=0")) goto done;
+    if (!expect(results.status[SUBSYSTEM_FCI] == AIM_OK && results.fci.n_roots == 2 &&
+                results.fci.roots_cap >= 2 && results.fci.energies_ha != NULL &&
+                isfinite(results.fci.energies_ha[1]) && results.fci.energies_ha[1] > results.fci.energies_ha[0],
+                "aim_run_fci with cfg==NULL obeys fci.n_roots and allocates roots cleanly")) goto done;
+    if (!expect(results.status[SUBSYSTEM_ION_PRECISION] == AIM_OK &&
+                isfinite(results.ion.levels[0].energy_nr_au) &&
+                isfinite(results.ion.ias_max_flux_residual) &&
+                fabs(results.ion.levels[0].electron_norm_sum - 1.0) < 1e-6,
+                "ion precision HD+ runs cleanly with ctx ion.* overrides")) goto done;
+    rc = 0;
     printf("test_params subsystems: PASS\n");
-    return 0;
+
+done:
+    aim_fci_result_free(&results.fci);
+    return rc;
 }
 
 int main(int argc, char **argv)

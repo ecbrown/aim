@@ -68,6 +68,7 @@ static const char *summary_of(const char *log_text, char *line, size_t cap)
 int main(void)
 {
     const char *bin = AIM_CLI_BIN_PATH;
+    const int cpus = (int)AIM_TEST_THREAD_COUNT;
     char wfx[512], h5[512], log[512], cmd[2048], text[16384], line[2048];
     snprintf(wfx, sizeof(wfx), "%s", AIM_BINARY_DIR "/test_sym_cli_water.wfx");
     snprintf(log, sizeof(log), "%s", AIM_BINARY_DIR "/test_sym_cli.log");
@@ -94,7 +95,7 @@ int main(void)
         snprintf(h5, sizeof(h5), "%s/test_sym_cli_%zu.aimh5", AIM_BINARY_DIR, c);
         snprintf(cmd, sizeof(cmd),
                  "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --bie off --ints 0 --population-tolerance 1e-2 "
-                 "--cpus 16 -q %s", bin, wfx, h5, cases[c].flags);
+                 "--cpus %d -q %s", bin, wfx, h5, cpus, cases[c].flags);
         const int rc = run_to_log(cmd, log);
         CHECK(rc == cases[c].expect_rc, "aim run %s: exit code %d", cases[c].flags, rc);
         CHECK(read_log(log, text, sizeof(text)), "read the log");
@@ -115,13 +116,13 @@ int main(void)
     }
     /* contradictory flags are refused before any work */
     snprintf(h5, sizeof(h5), "%s", AIM_BINARY_DIR "/test_sym_cli_conflict.aimh5");
-    snprintf(cmd, sizeof(cmd), "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --bie off --ints 0 --cpus 16 -q --c1 --symmetry auto",
-             bin, wfx, h5);
+    snprintf(cmd, sizeof(cmd), "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --bie off --ints 0 --cpus %d -q --c1 --symmetry auto",
+             bin, wfx, h5, cpus);
     CHECK(run_to_log(cmd, log) == 2, "--c1 with --symmetry auto is refused");
     CHECK(read_log(log, text, sizeof(text)) && strstr(text, "contradicts") != NULL, "the refusal says why:\n%s", text);
     /* refine prints the line too, in the mode it was given */
     snprintf(h5, sizeof(h5), "%s/test_sym_cli_%d.aimh5", AIM_BINARY_DIR, 1);
-    snprintf(cmd, sizeof(cmd), "\"%s\" refine \"%s\" --coarser --bie off --cpus 16 -q --symmetry report", bin, h5);
+    snprintf(cmd, sizeof(cmd), "\"%s\" refine \"%s\" --coarser --bie off --cpus %d -q --symmetry report", bin, h5, cpus);
     CHECK(run_to_log(cmd, log) == 0, "aim refine --symmetry report");
     CHECK(read_log(log, text, sizeof(text)) && summary_of(text, line, sizeof(line)) &&
               strstr(line, "reported only") != NULL, "aim refine prints the summary line:\n%s", text);
@@ -165,7 +166,7 @@ int main(void)
         CHECK(fp != NULL && fwrite(file, 1u, strlen(file), fp) == strlen(file) && fclose(fp) == 0, "write the benzene WFX");
         CHECK(aim_wfx_to_h5(bwfx, bh5) == AIM_OK, "benzene AIM-H5");
 
-        snprintf(cmd, sizeof(cmd), "\"%s\" graph \"%s\" --cpus 16 --sym-geom-tol 2e-6", bin, bh5);
+        snprintf(cmd, sizeof(cmd), "\"%s\" graph \"%s\" --cpus %d --sym-geom-tol 2e-6", bin, bh5, cpus);
         CHECK(run_to_log(cmd, log) == 0, "aim graph of benzene");
         CHECK(read_log(log, text, sizeof(text)) && summary_of(text, line, sizeof(line)) != NULL, "the summary line:\n%s", text);
         CHECK(strstr(line, "(the frame has D6h)") != NULL && strstr(line, "default, no SCF convergence declared") != NULL,
@@ -183,7 +184,7 @@ int main(void)
         char tolbuf[32];
         snprintf(tolbuf, sizeof(tolbuf), "%.1e", sr.notice_tol);
         CHECK(strstr(note, tolbuf) != NULL, "the notice prints the tolerance %s", tolbuf);
-        snprintf(cmd, sizeof(cmd), "\"%s\" graph \"%s\" --cpus 16 --sym-geom-tol 2e-6 --sym-state-tol %s", bin, bh5, tolbuf);
+        snprintf(cmd, sizeof(cmd), "\"%s\" graph \"%s\" --cpus %d --sym-geom-tol 2e-6 --sym-state-tol %s", bin, bh5, cpus, tolbuf);
         CHECK(run_to_log(cmd, log) == 0, "aim graph of benzene with the tolerance of the notice");
         CHECK(read_log(log, text, sizeof(text)) && summary_of(text, line, sizeof(line)) != NULL &&
                   strstr(line, "D6h, 24 of 24 operations used") != NULL && strstr(text, "NOTICE [SYMMETRY]") == NULL,

@@ -1262,7 +1262,7 @@ aim_add_c_test_pair(c_keith_bader_oviedo_corpus keith_bader_oviedo_corpus)
 aim_add_c_test_pair(c_spin_coupling_abx spin_coupling_abx)
 aim_add_c_test_pair(c_params params LOCK params_scratch)
 aim_add_c_test_pair(c_h5_workflows h5_workflows LOCK h5_workflows_scratch)
-aim_add_c_test_pair(c_4c_native_operator 4c_native_operator)
+aim_add_c_test_pair(c_4c_native_operator 4c_native_operator LOCK 4c_native_operator_scratch)
 aim_add_c_test_pair(c_nuclear_model nuclear_model LOCK nuclear_model_scratch)
 aim_add_c_test_pair(c_external_charges external_charges LOCK external_charges_scratch)
 # the audit test also drives the CLI (aim run, aim verify --audit) in its modular build
@@ -1791,7 +1791,7 @@ add_test(NAME c_fci_joint_shielding COMMAND test_fci_stark_c --require-joint-shi
 add_test(NAME c_fci_joint_shielding_hosted COMMAND test_fci_stark_hosted_c --require-joint-shielding)
 
 # Some OpenMP-built OpenBLAS providers ignore the ordinary BLAS environment
-# count. The FCI batches and the H2+ thread-parity test own the AIM pool, so
+# count. The FCI and parameter batches and the H2+ thread-parity test own the AIM pool, so
 # give those test processes the selected provider's explicit serial control.
 if(AIM_LINALG_PROVIDER MATCHES "OpenBLAS")
   include(CMakePushCheckState)
@@ -1815,7 +1815,8 @@ if(AIM_LINALG_PROVIDER MATCHES "OpenBLAS")
       int main(void) { openblas_set_num_threads${_suffix}(1); return openblas_get_num_threads${_suffix}() != 1; }"
       AIM_TEST_OPENBLAS_THREAD_CONTROL)
     if(AIM_TEST_OPENBLAS_THREAD_CONTROL)
-      foreach(tgt test_h2p_lchem_c test_h2p_lchem_hosted_c test_fci_stark_c test_fci_stark_hosted_c)
+      foreach(tgt test_h2p_lchem_c test_h2p_lchem_hosted_c test_fci_stark_c test_fci_stark_hosted_c
+                  test_params_c test_params_hosted_c)
         target_link_libraries(${tgt} PRIVATE ${AIM_LINALG_LIBS})
         target_compile_definitions(${tgt} PRIVATE
           AIM_TEST_OPENBLAS_SET_THREADS=openblas_set_num_threads${_suffix}
@@ -1952,7 +1953,7 @@ target_include_directories(test_flow_wedge_c PRIVATE src)
 target_compile_definitions(test_flow_wedge_c PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 aim_apply_c_flags(test_flow_wedge_c FALSE)
 add_test(NAME c_flow_wedge COMMAND test_flow_wedge_c)
-aim_add_c_test_pair(c_flow_determinism flow_determinism)
+aim_add_c_test_pair(c_flow_determinism flow_determinism LOCK flow_determinism_scratch)
 
 # the run with the symmetry of the molecule against the run without it (sym.mode off), one case for each module that reuses
 # the work of equivalent atoms; the public interface only, so every case has a hosted twin
@@ -2391,9 +2392,10 @@ list(APPEND AIM_SLOW_TESTS c_cps_orbit)
 set(_aim_worker_tests c_warning_levels c_angular_bounds c_auto_scf c_nuclear_model c_external_charges c_basin_flow_reflections c_basin_flow_signed_permutations
     c_basin_flow_source c_basin_flow_symmetry c_basins_h2o c_basins_h2p c_basins_he c_basins_li2 c_basins_lih
     c_basis c_batch_alloc c_conventions c_cps_regions_scale c_critical_points c_crystals
-    c_density_jet_occupation c_ga44 c_h5_workflows c_integrals c_integrals_h2p c_integrals_provider_libcint
+    c_ga44 c_gaussian_df c_h5_workflows c_hyperfine_layout c_integrals c_integrals_h2p c_integrals_provider_libcint
     c_lchem_comprehensive c_loader c_mc_aim c_observables_aromaticity c_pool c_signed_occupation_support c_vxc_pair
-    c_symmetry_off c_sym_inversion c_sym_state c_bie_sector c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid)
+    c_symmetry_off c_sym_inversion c_sym_state c_bie_sector c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid
+    c_basins_k3)
 list(APPEND _aim_worker_tests c_cps_orbit)
 set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
@@ -2432,9 +2434,11 @@ list(APPEND AIM_SLOW_TESTS c_conventions c_cli_modes c_multipole_approx_density_
 # Gitea medium run 22, RelWithDebInfo with an eight-worker active pool and automatic symmetry where applicable:
 # the following quick cases exceeded ten seconds (test time 926.22 s overall, no failures). Keep each hosted pair
 # in the same gate as its modular case.
-list(APPEND AIM_SLOW_TESTS c_vxc_pair c_spin_coupling_abx c_gaussian_df c_basin_flow_source
-     c_hyperfine_layout c_aom_status c_sym_orbital c_sym_pairs c_basins_k3 c_bie_partition
+list(APPEND AIM_SLOW_TESTS c_vxc_pair c_spin_coupling_abx c_basin_flow_source
+     c_hyperfine_layout c_aom_status c_sym_orbital c_sym_pairs c_bie_partition
      c_bie_partition_cli c_basin_entries c_wasm_node)
+# With their AIM pools enabled, repeated eight-worker Gaussian DF and K3
+# measurements in both library forms are below ten seconds per case.
 # Long (more than about 15 minutes): c_example_keith_bader_revisited 3969 s; c_basin_exact_no_maximum 1007 s (modular and hosted)
 # before B45 (the stiff leg takes its steps with Rodas5P from the first), 2069 s after it. The corpus of Keith-Bader/Oviedo
 # comparisons and the aromaticity cases are long as well (their timeouts, set below, are 6 hours for the corpus and 12 hours
@@ -2448,6 +2452,8 @@ set(AIM_EXPERIMENTAL_TESTS c_crystals c_crystal_ias_grid)
 list(APPEND _aim_worker_tests c_h2p_lchem c_loader_4c_li2 c_basin_entries c_test_threads
      c_basin_flow_cancellation c_basin_population_tolerance c_params_subsystems
      c_sym_cli c_sym_orbital c_sym_pairs c_sym_spinor)
+set(_aim_cli_two_processor_tests c_basins_k3_cli c_basins_refusal_cli c_bie_partition_cli c_cli_contract c_cli_defaults
+    c_verify_scratch c_native_terms_audit c_one_electron_pair)
 set_tests_properties(c_observables_aromaticity c_observables_aromaticity_hosted PROPERTIES TIMEOUT 43200)
 set_tests_properties(c_keith_bader_oviedo_corpus c_keith_bader_oviedo_corpus_hosted PROPERTIES TIMEOUT 21600)
 
@@ -2565,10 +2571,19 @@ foreach(t IN LISTS AIM_ALL_TESTS)
     # serial so 32/256-worker runs do not multiply into oversized thread teams.
     set(_omp_serial TRUE)
   endif()
-  if(AIM_LINALG_PROVIDER MATCHES "OpenBLAS" AND t_pair MATCHES "^(c_fci_stark|c_fci_joint_shielding|c_h2p_lchem)$")
+  if(AIM_LINALG_PROVIDER MATCHES "OpenBLAS" AND
+     t_pair MATCHES "^(c_fci_stark|c_fci_joint_shielding|c_h2p_lchem|c_params_subsystems)$")
     # These tests select their AIM/OpenMP workers explicitly. Initialize the
     # default OpenMP team to one for providers that use it as the BLAS count.
     set(_omp_serial TRUE)
+  endif()
+  # These modular CLI tests start a child with --cpus 2; reserve the same two
+  # processors even when the enclosing CTest invocation is scheduled in parallel.
+  if(t IN_LIST _aim_cli_two_processor_tests)
+    set(_workers 2)
+  endif()
+  if(t_pair STREQUAL "c_params_subsystems" AND _workers GREATER 4)
+    set(_workers 4)
   endif()
   set_tests_properties(${t} PROPERTIES PROCESSORS "${_workers}")
   if(_blas_serial)
