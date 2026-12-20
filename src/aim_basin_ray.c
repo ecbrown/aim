@@ -7,6 +7,15 @@
 
 #include "aim_internal.h"
 
+static int32_t aim_wfn_regional_cost_profile_requested = 0;
+
+AIM_INTERNAL int32_t aim_wfn_regional_cost_profile_set(int32_t enable)
+{
+    if (enable != 0 && enable != 1) return AIM_ERR_ARG;
+    aim_wfn_regional_cost_profile_requested = enable;
+    return AIM_OK;
+}
+
 AIM_INTERNAL double aim_basin_effective_population_tolerance(const aim_ctx *ctx, double requested_tolerance)
 {
     return aim_ctx_param_is_set_key(ctx, "basin.population_tolerance")
@@ -1260,7 +1269,15 @@ typedef struct aim_wfn_regional_sampler {
 
 typedef struct aim_wfn_regional_workspace {
     double *scratch;
+    aim_basin_channel_work work;
 } aim_wfn_regional_workspace;
+
+static int32_t aim_wfn_regional_work_increment(int64_t *count)
+{
+    if (!count || *count < 0 || *count == INT64_MAX) return AIM_ERR_RANGE;
+    ++*count;
+    return AIM_OK;
+}
 
 static int32_t aim_wfn_regional_workspace_create(const void *shared, void **workspace_out)
 {
@@ -1285,6 +1302,16 @@ static void aim_wfn_regional_workspace_destroy(const void *shared, void *workspa
     if (!workspace) return;
     free(workspace->scratch);
     free(workspace);
+}
+
+static void aim_wfn_regional_workspace_work(
+    const void *shared, const void *workspace_ptr, aim_basin_channel_work *work_out)
+{
+    (void)shared;
+    const aim_wfn_regional_workspace *workspace = (const aim_wfn_regional_workspace *)workspace_ptr;
+    if (!work_out) return;
+    if (workspace) *work_out = workspace->work;
+    else memset(work_out, 0, sizeof(*work_out));
 }
 
 static double aim_wfn_regional_origin_weight(
@@ -1331,6 +1358,7 @@ static int32_t aim_wfn_regional_sample(
     aim_wfn_regional_workspace *workspace = (aim_wfn_regional_workspace *)workspace_ptr;
     if (!sampler || !workspace || !workspace->scratch || !rho_out || !aim_all_finite(xyz, 3) ||
         sampler->origin_slot < 0 || sampler->origin_slot >= sampler->n_origins) return AIM_ERR_ARG;
+    if (aim_wfn_regional_work_increment(&workspace->work.n_point_samples) != AIM_OK) return AIM_ERR_RANGE;
     const double weight = aim_wfn_regional_origin_weight(sampler, xyz);
     if (!isfinite(weight) || weight < 0.0 || weight > 1.0) return AIM_ERR_RANGE;
     if (weight == 0.0) {
@@ -1339,6 +1367,8 @@ static int32_t aim_wfn_regional_sample(
         return AIM_OK;
     }
     double rho = 0.0, G = 0.0, K = 0.0, V = 0.0;
+    if (aim_wfn_regional_work_increment(&workspace->work.n_density_evaluations) != AIM_OK ||
+        aim_wfn_regional_work_increment(&workspace->work.n_bie_evaluations) != AIM_OK) return AIM_ERR_RANGE;
     aim_eval_density_point_buf(sampler->wfn, xyz, 2, workspace->scratch, &rho, NULL, NULL, NULL, &G, &K);
     const int32_t atom = sampler->origins[sampler->origin_slot].atom;
     const int32_t rc = aim_eval_maxwell_bie_energy_point(
@@ -1376,11 +1406,13 @@ static int32_t aim_wfn_regional_sample_owner(
         sampler->owner_fold <= 0 || !sampler->owner_to_row || !sampler->owner_permutation ||
         !sampler->owner_rotation || !sampler->owner_dipole_projector ||
         (owner < -1 || owner >= sampler->n_owner_attrs)) return AIM_ERR_ARG;
+    if (aim_wfn_regional_work_increment(&workspace->work.n_point_samples) != AIM_OK) return AIM_ERR_RANGE;
     const int32_t n_channels = sampler->owner_batch_rows * AIM_WFN_OWNER_CHANNELS;
     for (int32_t ch = 0; ch < n_channels; ++ch) channel_values[ch] = 0.0;
     *rho_out = 0.0;
     if (owner == -1) {
         double rho = NAN;
+        if (aim_wfn_regional_work_increment(&workspace->work.n_density_evaluations) != AIM_OK) return AIM_ERR_RANGE;
         aim_eval_density_point_buf(sampler->wfn, xyz, 0, workspace->scratch, &rho, NULL, NULL, NULL, NULL, NULL);
         if (!(rho >= 0.0) || !isfinite(rho)) return AIM_ERR_RANGE;
         *rho_out = sampler->owner_batch_start == 0 ? (double)sampler->owner_fold * rho : 0.0;
@@ -1403,6 +1435,8 @@ static int32_t aim_wfn_regional_sample_owner(
     if (!any_active) return AIM_OK;
 
     double rho = 0.0, G = 0.0, K = 0.0, V = 0.0;
+    if (aim_wfn_regional_work_increment(&workspace->work.n_density_evaluations) != AIM_OK ||
+        aim_wfn_regional_work_increment(&workspace->work.n_bie_evaluations) != AIM_OK) return AIM_ERR_RANGE;
     aim_eval_density_point_buf(sampler->wfn, xyz, 2, workspace->scratch, &rho, NULL, NULL, NULL, &G, &K);
     const int32_t rc = aim_eval_maxwell_bie_energy_point(
         sampler->wfn, xyz, sampler->owner_origin_atom, workspace->scratch, &V);
@@ -1950,6 +1984,24 @@ static int32_t aim_wfn_regional_add_count(int64_t *total, int64_t value)
     return AIM_OK;
 }
 
+static int32_t aim_wfn_regional_add_work(aim_ray_work *total, const aim_ray_work *part)
+{
+    if (!total || !part ||
+        aim_wfn_regional_add_count(&total->n_integrated_ray_calls, part->n_integrated_ray_calls) != AIM_OK ||
+        aim_wfn_regional_add_count(&total->n_signature_ray_calls, part->n_signature_ray_calls) != AIM_OK ||
+        aim_wfn_regional_add_count(&total->n_radial_owner_calls, part->n_radial_owner_calls) != AIM_OK ||
+        aim_wfn_regional_add_count(&total->n_radial_owner_failures, part->n_radial_owner_failures) != AIM_OK ||
+        aim_wfn_regional_add_count(&total->n_channel_point_samples, part->n_channel_point_samples) != AIM_OK ||
+        aim_wfn_regional_add_count(&total->n_density_evaluations, part->n_density_evaluations) != AIM_OK ||
+        aim_wfn_regional_add_count(&total->n_bie_evaluations, part->n_bie_evaluations) != AIM_OK) return AIM_ERR_RANGE;
+    for (int32_t stage = 0; stage < AIM_RAY_PROBE_STAGE_COUNT; ++stage) {
+        if (aim_wfn_regional_add_count(&total->n_owner_probe_calls[stage], part->n_owner_probe_calls[stage]) != AIM_OK ||
+            aim_wfn_regional_add_count(&total->n_owner_probe_failures[stage],
+                                       part->n_owner_probe_failures[stage]) != AIM_OK) return AIM_ERR_RANGE;
+    }
+    return AIM_OK;
+}
+
 static int32_t aim_wfn_regional_integrate_shared_owners(
     aim_ctx *ctx, const aim_wfn *wfn, const aim_sym_group *symmetry,
     const aim_basin_field *base_field, const double *attr_xyz, const int32_t *row_of_attr,
@@ -1968,6 +2020,7 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
         !theta_population_error_by_row || !phi_population_error_by_row || !diagnostics_out ||
         !sum_population_out || !sum_energy_out || !sum_population_error_out || !sum_energy_error_out ||
         !n_basins_out) return AIM_ERR_ARG;
+    const int32_t single_ray_profile = aim_wfn_regional_cost_profile_requested;
 
     aim_basin_field field = *base_field;
     field.target = origin_owner;
@@ -2014,6 +2067,7 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
     channels.shared = &sampler;
     channels.workspace_create = aim_wfn_regional_workspace_create;
     channels.workspace_destroy = aim_wfn_regional_workspace_destroy;
+    channels.workspace_work = aim_wfn_regional_workspace_work;
     channels.sample_owner = aim_wfn_regional_sample_owner;
     channels.phi_fold = fold;
     channels.symmetry_certified = 1;
@@ -2081,6 +2135,74 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
                 tolerance.channel_abs[off + AIM_WFN_OWNER_DIPOLE_X + q] = dipole_tolerance;
         }
 
+        if (single_ray_profile) {
+            aim_wfn_regional_cost_profile_requested = 0;
+            double direction[3], norm = 0.0;
+            for (int32_t q = 0; q < 3; ++q) {
+                direction[q] = frame[q] + 0.371 * frame[3 + q] + 0.211 * frame[6 + q];
+                norm += direction[q] * direction[q];
+            }
+            if (!(norm > 0.0) || !isfinite(norm)) {
+                free(owner_dipole_projector);
+                free(owner_permutation);
+                free(owner_rotation);
+                return AIM_ERR_RANGE;
+            }
+            norm = sqrt(norm);
+            for (int32_t q = 0; q < 3; ++q) direction[q] /= norm;
+            aim_ray_accum ray = {0};
+            const int stats_was_enabled = aim_basin_stats_on();
+            aim_basin_stats_reset();
+            aim_basin_stats_enable(1);
+            const int32_t ray_status = aim_basin_ray(&field, &tolerance, direction, &ray);
+            const int64_t log_rho_calls = aim_basin_stats_get(AIM_STAT_EXACT_LOGRHO);
+            const int64_t density_calls = aim_basin_stats_get(AIM_STAT_EXACT_DENSITY);
+            const int64_t probe_calls = aim_basin_stats_get(AIM_STAT_PROBES);
+            aim_basin_stats_enable(stats_was_enabled);
+            double row_sum = 0.0;
+            char row_summary[384] = {0};
+            size_t row_used = 0;
+            for (int32_t local_row = 0; local_row < batch_rows; ++local_row) {
+                const int32_t off = local_row * AIM_WFN_OWNER_CHANNELS;
+                const double value = ray.channel[off + AIM_WFN_OWNER_N];
+                row_sum += value;
+                const int nwrite = snprintf(row_summary + row_used, sizeof(row_summary) - row_used,
+                                            "%s%d:%.8g+/-%.3g", local_row ? "," : "",
+                                            (int)(batch_start + local_row), value,
+                                            ray.err_channel[off + AIM_WFN_OWNER_N]);
+                if (nwrite < 0 || (size_t)nwrite >= sizeof(row_summary) - row_used) {
+                    row_summary[sizeof(row_summary) - 1] = '\0';
+                    break;
+                }
+                row_used += (size_t)nwrite;
+            }
+            aim_error_detail_set(
+                "shared-owner one-ray cost profile (not a basin integral): origin=%d fold=%d rows=%d status=%d "
+                "direction=(%.5g,%.5g,%.5g) rowN=[%s] rayN=%.9g row_sum_delta=%.3g radial_errN=%.3g "
+                "unresolved=%lld/%lld unlisted=%lld stationary=%lld work=[owner_probe=%lld/%lld,%lld/%lld,%lld/%lld,%lld/%lld "
+                "radial_owner=%lld/%lld samples=%lld rho_eval=%lld bie_eval=%lld probes=%lld log_rho=%lld density=%lld]",
+                (int)origin_owner, (int)fold, (int)batch_rows, (int)ray_status,
+                direction[0], direction[1], direction[2], row_summary, ray.N, row_sum - ray.N, ray.err_N,
+                (long long)ray.n_unresolved_nodes, (long long)ray.n_unresolved_rays,
+                (long long)ray.n_unlisted_max_nodes, (long long)ray.n_stationary_boundary_nodes,
+                (long long)ray.work.n_owner_probe_calls[AIM_RAY_PROBE_COARSE],
+                (long long)ray.work.n_owner_probe_failures[AIM_RAY_PROBE_COARSE],
+                (long long)ray.work.n_owner_probe_calls[AIM_RAY_PROBE_SEARCH],
+                (long long)ray.work.n_owner_probe_failures[AIM_RAY_PROBE_SEARCH],
+                (long long)ray.work.n_owner_probe_calls[AIM_RAY_PROBE_SETTLE],
+                (long long)ray.work.n_owner_probe_failures[AIM_RAY_PROBE_SETTLE],
+                (long long)ray.work.n_owner_probe_calls[AIM_RAY_PROBE_COMPLEMENT],
+                (long long)ray.work.n_owner_probe_failures[AIM_RAY_PROBE_COMPLEMENT],
+                (long long)ray.work.n_radial_owner_calls, (long long)ray.work.n_radial_owner_failures,
+                (long long)ray.work.n_channel_point_samples, (long long)ray.work.n_density_evaluations,
+                (long long)ray.work.n_bie_evaluations, (long long)probe_calls,
+                (long long)log_rho_calls, (long long)density_calls);
+            free(owner_dipole_projector);
+            free(owner_permutation);
+            free(owner_rotation);
+            return AIM_ERR_CONVERGE;
+        }
+
         aim_ray_accum total = {0};
         total.n_channels = n_channels;
         aim_basin_report report = {0};
@@ -2135,6 +2257,7 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
             aim_wfn_regional_add_count(&diagnostics_out->n_points, report.n_points) != AIM_OK ||
             aim_wfn_regional_add_count(&total_rays, report.n_rays) != AIM_OK ||
             aim_wfn_regional_add_count(&total_points, report.n_points) != AIM_OK ||
+            aim_wfn_regional_add_work(&diagnostics_out->work, &total.work) != AIM_OK ||
             !isfinite(total.stationary_boundary_weight) || total.stationary_boundary_weight < 0.0 ||
             !isfinite(diagnostics_out->stationary_boundary_weight + total.stationary_boundary_weight)) {
             free(owner_dipole_projector);
@@ -2225,7 +2348,7 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
     if (status != AIM_OK && status != AIM_ERR_CONVERGE) return status;
     if (status == AIM_ERR_CONVERGE || !all_converged) {
         if (worst_row >= 0 && worst_channel >= 0)
-            aim_error_detail_set("shared-owner regional rows unresolved: fold=%d rows=%d rays=%lld points=%lld worst=%d/%s ratio=%.6g population=%.9g +/- %.6g energy=%.9g +/- %.6g hard=[nodes=%lld,rays=%lld,signature=%lld,unlisted=%lld,coordinate=%lld,breaks=%lld] probes=[radial=%lld/%lld,theta=%lld/%lld] stationary=%lld/%.3g",
+            aim_error_detail_set("shared-owner regional rows unresolved: fold=%d rows=%d rays=%lld points=%lld worst=%d/%s ratio=%.6g population=%.9g +/- %.6g energy=%.9g +/- %.6g hard=[nodes=%lld,rays=%lld,signature=%lld,unlisted=%lld,coordinate=%lld,breaks=%lld] probes=[radial=%lld/%lld,theta=%lld/%lld] stationary=%lld/%.3g work=[signature=%lld,integrated=%lld,owner_probe=%lld/%lld,%lld/%lld,%lld/%lld,%lld/%lld,radial_owner=%lld/%lld,samples=%lld,rho_eval=%lld,bie_eval=%lld]",
                                  (int)fold, (int)n_rows, (long long)total_rays, (long long)total_points,
                                  (int)worst_row, channel_names[worst_channel], worst_ratio,
                                  sum_population, sum_population_error, sum_energy, sum_energy_error,
@@ -2240,7 +2363,22 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
                                  (long long)diagnostics_out->n_meridian_signature_checks,
                                  (long long)diagnostics_out->n_meridian_hidden_changes,
                                  (long long)diagnostics_out->n_stationary_boundary_nodes,
-                                 diagnostics_out->stationary_boundary_weight);
+                                 diagnostics_out->stationary_boundary_weight,
+                                 (long long)diagnostics_out->work.n_signature_ray_calls,
+                                 (long long)diagnostics_out->work.n_integrated_ray_calls,
+                                 (long long)diagnostics_out->work.n_owner_probe_calls[AIM_RAY_PROBE_COARSE],
+                                 (long long)diagnostics_out->work.n_owner_probe_failures[AIM_RAY_PROBE_COARSE],
+                                 (long long)diagnostics_out->work.n_owner_probe_calls[AIM_RAY_PROBE_SEARCH],
+                                 (long long)diagnostics_out->work.n_owner_probe_failures[AIM_RAY_PROBE_SEARCH],
+                                 (long long)diagnostics_out->work.n_owner_probe_calls[AIM_RAY_PROBE_SETTLE],
+                                 (long long)diagnostics_out->work.n_owner_probe_failures[AIM_RAY_PROBE_SETTLE],
+                                 (long long)diagnostics_out->work.n_owner_probe_calls[AIM_RAY_PROBE_COMPLEMENT],
+                                 (long long)diagnostics_out->work.n_owner_probe_failures[AIM_RAY_PROBE_COMPLEMENT],
+                                 (long long)diagnostics_out->work.n_radial_owner_calls,
+                                 (long long)diagnostics_out->work.n_radial_owner_failures,
+                                 (long long)diagnostics_out->work.n_channel_point_samples,
+                                 (long long)diagnostics_out->work.n_density_evaluations,
+                                 (long long)diagnostics_out->work.n_bie_evaluations);
         return AIM_ERR_CONVERGE;
     }
     return AIM_OK;
@@ -2477,6 +2615,7 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         channels.n_channels = AIM_WFN_REGIONAL_N_CHANNELS;
         channels.workspace_create = aim_wfn_regional_workspace_create;
         channels.workspace_destroy = aim_wfn_regional_workspace_destroy;
+        channels.workspace_work = aim_wfn_regional_workspace_work;
         channels.sample = aim_wfn_regional_sample;
         aim_basin_field field = partition.field;
         field.channels = &channels;

@@ -830,6 +830,12 @@ typedef struct aim_basin_field {
 
 #define AIM_BASIN_MAX_CHANNELS 64 /* per cubature call; regional callers may batch output rows */
 
+typedef struct aim_basin_channel_work {
+    int64_t n_point_samples;      /* successful callback entry points, including boundary samples */
+    int64_t n_density_evaluations;/* analytic point-density evaluations made by the callback */
+    int64_t n_bie_evaluations;    /* analytic punctured-Maxwell point evaluations made by the callback */
+} aim_basin_channel_work;
+
 /* Optional vector-valued field integral layered on the ray basin cubature. `shared` is immutable for the duration of
  * the cubature call. Each ray worker creates one private workspace and reuses it for all point evaluations assigned to
  * that worker. The callback returns pointwise channels and electron density separately; it must return finite values in
@@ -847,12 +853,33 @@ typedef struct aim_basin_channel_field {
      * may scatter a certified symmetry orbit into several owner-row channels and return their density sum in rho_out. */
     int32_t (*sample_owner)(const void *shared, void *workspace, int32_t owner,
                             const double x[3], double channel_values[AIM_BASIN_MAX_CHANNELS], double *rho_out);
+    void (*workspace_work)(const void *shared, const void *workspace, aim_basin_channel_work *work_out);
     int32_t phi_fold; /* 0 or 1: full sphere; >1: certified finite axial sectors */
     int32_t symmetry_certified; /* field, ray origin, owners, and output-row permutation share the stabilizer */
     int32_t channels_invariant; /* ordinary sample returns each channel already averaged over the stabilizer */
     double ray_frame[9]; /* orthonormal rows: e1, e2, e3; e3 is the certified axis, phi=0 is e1 */
     double dipole_projector[9]; /* group-average projector applied to the density-derived dipole */
 } aim_basin_channel_field;
+
+enum {
+    AIM_RAY_PROBE_COARSE = 0,
+    AIM_RAY_PROBE_SEARCH,
+    AIM_RAY_PROBE_SETTLE,
+    AIM_RAY_PROBE_COMPLEMENT,
+    AIM_RAY_PROBE_STAGE_COUNT
+};
+
+typedef struct aim_ray_work {
+    int64_t n_integrated_ray_calls;
+    int64_t n_signature_ray_calls;
+    int64_t n_owner_probe_calls[AIM_RAY_PROBE_STAGE_COUNT];
+    int64_t n_owner_probe_failures[AIM_RAY_PROBE_STAGE_COUNT];
+    int64_t n_radial_owner_calls;
+    int64_t n_radial_owner_failures;
+    int64_t n_channel_point_samples;
+    int64_t n_density_evaluations;
+    int64_t n_bie_evaluations;
+} aim_ray_work;
 
 typedef struct aim_ray_tol {
     double N; /* electrons per basin */
@@ -911,6 +938,7 @@ typedef struct aim_ray_accum {
     int64_t n_stationary_boundary_nodes; /* resolved measure-zero stationary nodes omitted from the basin */
     double stationary_boundary_weight; /* diagnostic density quadrature weight at omitted stationary nodes */
     int64_t n_ray_cause[AIM_RAY_CAUSE_COUNT]; /* distinct ray status causes; a ray can carry more than one cause */
+    aim_ray_work work; /* cumulative work over the cubature call, including replaced adaptive panels */
 } aim_ray_accum; /* sums over rays */
 
 typedef struct aim_crossing {
@@ -946,6 +974,9 @@ AIM_INTERNAL int  aim_basin_stats_on(void);
 AIM_INTERNAL void aim_basin_stats_reset(void);
 AIM_INTERNAL void aim_basin_stats_add(int which, int64_t n);
 AIM_INTERNAL int64_t aim_basin_stats_get(int which);
+/* Test-only one-ray profile for the exact shared-owner regional field. It returns AIM_ERR_CONVERGE after emitting
+ * radial/owner/field-evaluation counts and never produces a basin result or changes production tolerances. */
+AIM_INTERNAL int32_t aim_wfn_regional_cost_profile_set(int32_t enable);
 AIM_INTERNAL double aim_basin_effective_population_tolerance(const aim_ctx *ctx, double requested_tolerance);
 AIM_INTERNAL int aim_basin_flow_ray_populations_disagree(const aim_ctx *ctx, double requested_tolerance,
                                                          double flow_population, double ray_population);
