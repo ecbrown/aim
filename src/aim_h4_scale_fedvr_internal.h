@@ -82,7 +82,7 @@ typedef struct aim_h4_scale_error_report {
     double total_norm;
     double energy_ha;
     double max_residual;
-    double quadrature_error_estimate;
+    double quadrature_error_estimate; /* summed componentwise estimates normalized by max(1, |integral|) */
 } aim_h4_scale_error_report;
 
 typedef struct aim_h4_scale_refine_options {

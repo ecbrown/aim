@@ -1054,7 +1054,7 @@ int32_t aim_h4_scale_estimate_error(const aim_h4_scale_operator *op, int32_t mod
             free(work);
             return qrc == AIM_OK ? AIM_ERR_CONVERGE : qrc;
         }
-        quaderr += qreport.err_est;
+        quaderr += qreport.err_est / fmax(1.0, fmax(fabs(integral[0]), fabs(integral[1])));
         const double h = op->mesh->edges[e + 1u] - op->mesh->edges[e];
         const double scale = h / (double)(p + 1u);
         element_error[e] = scale * sqrt(fmax(0.0, integral[0]));
@@ -1106,7 +1106,7 @@ int32_t aim_h4_scale_estimate_error(const aim_h4_scale_operator *op, int32_t mod
             free(work);
             return qrc == AIM_OK ? AIM_ERR_CONVERGE : qrc;
         }
-        quaderr += qreport.err_est;
+        quaderr += qreport.err_est / fmax(1.0, fmax(fabs(integral[0]), fabs(integral[1])));
         if (edge == 0) left_pop = integral[1];
         else right_pop = integral[1];
     }
