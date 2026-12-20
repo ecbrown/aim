@@ -2473,8 +2473,8 @@ set_tests_properties(c_h4_fedvr_ladder_internal PROPERTIES TIMEOUT 1800)
 # Algebraic FE-DVR / scaled-coordinate nuclear operator primitives only.  The
 # synthetic channel fixture verifies the kernel and is not an H4 electronic state.
 aim_add_c_test_pair(c_h4_scale_fedvr h4_scale_fedvr LOCK h4_scale_fedvr)
-target_include_directories(test_h4_scale_fedvr_c PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_include_directories(test_h4_scale_fedvr_hosted_c PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(test_h4_scale_fedvr_c PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_include_directories(test_h4_scale_fedvr_hosted_c PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
 set_tests_properties(c_h4_scale_fedvr c_h4_scale_fedvr_hosted PROPERTIES TIMEOUT 180)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_bsd_vms.cmake")

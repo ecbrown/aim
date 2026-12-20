@@ -109,7 +109,8 @@ foreach(MOD_REL IN LISTS MODULE_LIST)
                          aim_gasscf_export_internal.h aim_gasscf_ensemble_internal.h
                          aim_gasscf_joint.h aim_gasscf_ci_manifold.h aim_gasscf_electric.h
                          aim_gasscf_multiroot.h aim_gasscf_spin_projector.h
-                         aim_sym_double_group.h aim_sym_det_action.h aim_sym_axial.h aim_nuclear_mass_ame2020.inc)
+                         aim_sym_double_group.h aim_sym_det_action.h aim_sym_axial.h aim_nuclear_mass_ame2020.inc
+                         aim_h4_scale_fedvr_internal.h)
     set(DIRECTIVE "#include \"${PRIVATE_HEADER}\"")
     string(FIND "${MOD_TEXT}" "${DIRECTIVE}" POSITION)
     if(NOT POSITION EQUAL -1)
