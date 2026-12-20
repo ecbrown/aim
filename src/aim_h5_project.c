@@ -5689,13 +5689,11 @@ static int32_t aim_h5_p2_ray_attractor_map(
         wfn->wfx_is_spinor || wfn->n_edf != 0 || wfn->xc_trunc_residual != 0.0) {
         return AIM_ERR_UNSUPPORTED;
     }
-    int32_t n_real = 0;
     for (int32_t a = 0; a < wfn->n_atoms; ++a) {
         if (!(wfn->atomic_Z[a] > 0.0) ||
             (wfn->center_role && wfn->center_role[a] != AIM_CENTER_NUCLEUS)) {
             return AIM_ERR_UNSUPPORTED; /* ghosts and external point charges are not nuclear basin targets */
         }
-        ++n_real;
     }
     if (cp_rep->counts_nbrc[0] <= 0 || cp_rep->counts_nbrc[0] > cp_rep->n_written) return AIM_ERR_CONVERGE;
 
