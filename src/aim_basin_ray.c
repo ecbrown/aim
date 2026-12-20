@@ -3366,7 +3366,15 @@ static int32_t aim_integrate_density_basins_ray_core(
     const int32_t regional_search_complete = search_rc == AIM_OK && report->search.counts_nbrc[0] > 0 &&
         report->search.n_written == report->search.n_found && report->search.n_degenerate == 0 &&
         (report->search.status_flags & regional_incomplete) == 0 && report->search.euler == 1;
+    int32_t regional_non_bijective = 0;
     if (regional_supported && regional_search_complete) {
+        (void)aim_order_attractors(wfn, cps, report->search.n_written, capture_bohr, xyz, report);
+        regional_non_bijective = report->n_nuclei_without_attractor > 0 ||
+            report->n_nuclei_with_several > 0 || report->n_non_nuclear > 0;
+    }
+    /* Keep the established per-attractor BIE path for an ordinary one-to-one nuclear topology. The canonical regional
+     * integrator is needed when owner mapping adds an NNA row or a nucleus is held/has several nearby attractors. */
+    if (regional_supported && regional_search_complete && regional_non_bijective) {
         rc = aim_integrate_density_basins_regional_bie(
             ctx, wfn, cps, &report->search, tol_N, tol_E, use_max_rays, max_basins,
             basins_out, reports_out, xyz, report);
