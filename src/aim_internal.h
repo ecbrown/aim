@@ -2087,6 +2087,12 @@ AIM_INTERNAL int32_t aim_eval_logdensity(
     double *scratch,
     double *ln_rho,
     double g[3]);
+/* Set lead[k] to -1 when grouped primitive terms have exactly zero weight in every occupied real/imaginary MO. */
+AIM_INTERNAL int32_t aim_logdensity_mark_active_groups(
+    const aim_wfn *wfn,
+    const int32_t *group,
+    int32_t *lead,
+    int32_t n_group);
 
 /* Steps of the region report (src/aim_cps.c) that tests/test_cps_guards.c calls with synthetic densities. */
 AIM_INTERNAL double  aim_cps_cosine(const double a[3], const double b[3]);

@@ -3342,6 +3342,14 @@ int32_t aim_eval_electric_response(
         if (k == n_group) lead[n_group++] = i;
         group[i] = k;
     }
+    int32_t support_status = aim_logdensity_mark_active_groups(resp_wfn, group, lead, n_group);
+    if (support_status != AIM_OK) {
+        free(group); free(lead);
+        free(attr_xyz); free(basin_centers); free(attr_cap); free(attr_weight);
+        free(basin_atom); free(basin_Z);
+        free(C_mo); free(C1_occ); free(D1); aim_wfn_destroy(owned_response);
+        return support_status;
+    }
 
     aim_rsp_log_ctx lc0 = {resp_wfn, group, lead, n_group};
     aim_basin_field bf0;

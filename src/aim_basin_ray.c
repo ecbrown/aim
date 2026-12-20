@@ -233,9 +233,10 @@ AIM_INTERNAL void aim_find_basin_attractors_sel(
     aim_find_basin_attractors_ext(wfn, 0, NULL, att_xyz, att_cap, only, n_calls);
 }
 
-/* ln(rho) and grad(rho)/rho, finite far into the vacuum where rho itself underflows: every Gaussian is
- * evaluated with the factor exp(+shift), shift = the smallest alpha |r - A|^2 of any primitive, which cancels in
- * the ratio and is subtracted from the logarithm. Returns 0 where the density vanishes (a node). */
+/* ln(rho) and grad(rho)/rho, finite far into the vacuum where rho itself underflows. The scale is the smallest
+ * alpha |r - A|^2 among groups used by an exactly nonzero occupied real/imaginary orbital coefficient, also considering
+ * half the exponent of every nonzero EDF term. It cancels in the gradient ratio and is subtracted from ln(rho).
+ * Returns 0 where the density vanishes (a node). */
 /* One Cartesian factor of a primitive Gaussian: v = d^n and dv = n d^(n-1) - 2 alpha d v. The powers are multiplied in
  * the order of the loop "pm = 1; for (i = 1; i < n; ++i) pm *= d; v = pm * d", so the results are that loop's bit for
  * bit, without its trip count that changes from one primitive to the next. */
@@ -264,6 +265,10 @@ static int32_t aim_eval_logdensity_ext(const aim_wfn *wfn, const int32_t *group,
     double shift = 1e300;
     double *gauss = scratch + 4 * (size_t)nao; /* one exponential per distinct (centre, exponent) */
     for (int32_t k = 0; k < n_group; ++k) {
+        if (lead[k] < 0) {
+            gauss[k] = 0.0;
+            continue;
+        }
         const aim_prim_term *t = &wfn->terms[lead[k]];
         double dx = x[0] - t->center[0], dy = x[1] - t->center[1], dz = x[2] - t->center[2];
         double e = t->alpha * (dx * dx + dy * dy + dz * dz);
@@ -276,23 +281,25 @@ static int32_t aim_eval_logdensity_ext(const aim_wfn *wfn, const int32_t *group,
     if (wfn->n_edf > 0 || n_extra_edf > 0) {
         for (int32_t k = 0; k < wfn->n_edf; ++k) {
             const aim_edf_term *et = &wfn->edf_terms[k];
+            if (et->coeff == 0.0) continue;
             double dx = x[0] - et->center[0], dy = x[1] - et->center[1], dz = x[2] - et->center[2];
             double e = et->alpha * (dx * dx + dy * dy + dz * dz);
             if (0.5 * e < shift) shift = 0.5 * e;
         }
         for (int32_t k = 0; k < n_extra_edf; ++k) {
             const aim_edf_term *et = &extra_edf[k];
+            if (et->coeff == 0.0) continue;
             double dx = x[0] - et->center[0], dy = x[1] - et->center[1], dz = x[2] - et->center[2];
             double e = et->alpha * (dx * dx + dy * dy + dz * dz);
             if (0.5 * e < shift) shift = 0.5 * e;
         }
     }
     for (int32_t k = 0; k < n_group; ++k) {
+        if (lead[k] < 0) continue;
         double ex = gauss[k] - shift;
-        /* A term below e^-60 (9e-27) of the nearest primitive's factor is dropped: with polynomial factors and
-         * coefficients of ordinary size it lies below the last bit of the sum. On the 13 test wavefunctions every basin
-         * result (rc, flags, N, G, K, L) is unchanged bit for bit (A/B against the e^-700 cut, 2026-12-11). */
-        gauss[k] = ex > 60.0 ? 0.0 : exp(-ex);
+        /* The active-group minimum makes ex nonnegative; let exp underflow naturally instead of applying an
+         * exponent-only cutoff that could erase a small-coefficient term before cancellation is known. */
+        gauss[k] = exp(-ex);
     }
     for (int32_t mu = 0; mu < nao; ++mu) {
         /* Keep the four component sums in registers until the AO row is complete. */
@@ -378,10 +385,12 @@ static int32_t aim_eval_logdensity_ext(const aim_wfn *wfn, const int32_t *group,
     }
     for (int32_t k = 0; k < wfn->n_edf; ++k) {
         const aim_edf_term *et = &wfn->edf_terms[k];
+        if (et->coeff == 0.0) continue;
         double d[3] = {x[0] - et->center[0], x[1] - et->center[1], x[2] - et->center[2]};
         double ex = et->alpha * (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) - 2.0 * shift;
-        if (ex > 700.0) continue;
-        double v[3], dv[3], e = et->coeff * exp(-ex);
+        double decay = exp(-ex);
+        if (decay == 0.0) continue;
+        double v[3], dv[3], e = et->coeff * decay;
         for (int q = 0; q < 3; ++q) {
             int n = et->exp_xyz[q];
             double pm = 1.0;
@@ -396,10 +405,12 @@ static int32_t aim_eval_logdensity_ext(const aim_wfn *wfn, const int32_t *group,
     }
     for (int32_t k = 0; k < n_extra_edf; ++k) {
         const aim_edf_term *et = &extra_edf[k];
+        if (et->coeff == 0.0) continue;
         double d[3] = {x[0] - et->center[0], x[1] - et->center[1], x[2] - et->center[2]};
         double ex = et->alpha * (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) - 2.0 * shift;
-        if (ex > 700.0) continue;
-        double e = et->coeff * exp(-ex);
+        double decay = exp(-ex);
+        if (decay == 0.0) continue;
+        double e = et->coeff * decay;
         double f2a = -2.0 * et->alpha * e;
         rho += e;
         gx += f2a * d[0];
@@ -423,6 +434,35 @@ AIM_INTERNAL int32_t aim_eval_logdensity(const aim_wfn *wfn, const int32_t *grou
 {
     return aim_eval_logdensity_ext(wfn, group, lead, n_group, orbital_offsets, orbital_terms,
                                    0, NULL, x, scratch, ln_rho, g);
+}
+
+/* In a shared Gaussian group map, lead[k] is the representative primitive used to set the common log-density scale.
+ * Mark a group inactive when every exactly nonzero occupied real/imaginary MO coefficient multiplies only zero-weight
+ * terms from it. This is done once by the field builder, never once per owner ODE evaluation. */
+AIM_INTERNAL int32_t aim_logdensity_mark_active_groups(
+    const aim_wfn *wfn, const int32_t *group, int32_t *lead, int32_t n_group)
+{
+    if (!wfn || n_group < 0 || (n_group > 0 && (!group || !lead)) || wfn->nao < 0 || wfn->n_no < 0 ||
+        !wfn->ao_term_off || (wfn->n_no > 0 && (!wfn->no_C || !wfn->no_occ))) return AIM_ERR_ARG;
+    const int32_t n_terms = wfn->ao_term_off[wfn->nao];
+    if (n_terms < 0 || (n_terms > 0 && !wfn->terms)) return AIM_ERR_ARG;
+    if (n_group == 0) return n_terms == 0 ? AIM_OK : AIM_ERR_ARG;
+    for (int32_t k = 0; k < n_group; ++k) lead[k] = -1;
+    for (int32_t i = 0; i < wfn->n_no; ++i) {
+        if (wfn->no_occ[i] == 0.0) continue;
+        const double *real = wfn->no_C + (size_t)i * (size_t)wfn->nao;
+        const double *imag = wfn->mo_C_im ? wfn->mo_C_im + (size_t)i * (size_t)wfn->nao : NULL;
+        for (int32_t mu = 0; mu < wfn->nao; ++mu) {
+            if (real[mu] == 0.0 && (!imag || imag[mu] == 0.0)) continue;
+            for (int32_t it = wfn->ao_term_off[mu]; it < wfn->ao_term_off[mu + 1]; ++it) {
+                if (wfn->terms[it].weight == 0.0) continue;
+                const int32_t k = group[it];
+                if (k < 0 || k >= n_group) return AIM_ERR_RANGE;
+                if (lead[k] < 0) lead[k] = it;
+            }
+        }
+    }
+    return AIM_OK;
 }
 
 /* default tolerances per atom of the entry points that take none */
@@ -628,6 +668,8 @@ static int32_t aim_wfn_basin_field(const aim_wfn *wfn, int32_t a_idx, int32_t co
         u->group[i] = k;
     }
     u->wfn = wfn;
+    int32_t support_status = aim_logdensity_mark_active_groups(wfn, u->group, u->lead, u->n_group);
+    if (support_status != AIM_OK) return support_status;
     aim_wfn_field_pack_orbitals(u);
     u->a_idx = a_idx;
     u->compute_bie = compute_bie;

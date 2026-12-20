@@ -736,6 +736,12 @@ static int32_t aim_sc_build_grid_common(
             if (k == n_group) lead[n_group++] = i;
             group[i] = k;
         }
+        int32_t support_status = aim_logdensity_mark_active_groups(wfn_opt, group, lead, n_group);
+        if (support_status != AIM_OK) {
+            free(group); free(lead);
+            free(attr_xyz); free(basin_centers); free(attr_cap); free(attr_weight); free(basin_atom);
+            return support_status;
+        }
         lc.group = group; lc.lead = lead; lc.n_group = n_group;
         aim_int jet_scr = (aim_int)10 * (aim_int)nao + 64;
         aim_int lnr_scr = (aim_int)4 * (aim_int)nao + (aim_int)n_group + 64;

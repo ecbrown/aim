@@ -188,6 +188,13 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      one atom onto an inequivalent one. Before 0.0.2 the inversion was classified as an $x$ mirror (every centrosymmetric
      molecule lost its true $x$ plane, and an atom at an inversion centre had its dipole multiplied by the fold and its BIE
      samples reflected about one plane); a mirror has eigenvalues $(+1,+1,-1)$ and trace $+1$.
+   - **Scalar Gaussian log-density scaling.** The common exponential scale is set by primitive groups with a nonzero
+     primitive weight in an orbital whose occupation and real or imaginary coefficient are exactly nonzero, together with
+     every EDF term whose coefficient is exactly nonzero (including added ECP core terms). Exactly inactive primitive groups
+     and zero-coefficient EDF terms do not set the scale. Active terms are evaluated through representable exponential
+     underflow; an exponent-gap rule must not discard a term without accounting for its coefficient and polynomial. The
+     rescaling does not certify ownership: a genuine density node, unassigned owner, or unfinished adaptive estimate remains
+     unresolved and refuses the affected result; there is no nearest-owner fallback or post-hoc closure rescaling.
    - **Critical points.** In 0.0.2 the search has no group by default (`cp.seed_thinning`, `--cp-seed-thinning`, off): it
      starts every seed of the search without symmetry, and `--symmetry auto` does not shorten it, because the thinned
      search missed a maximum and its bond point in the tail of LiH in the def2-TZVP basis (B48: 2 of the 7787 starts of
