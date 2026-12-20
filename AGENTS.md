@@ -1,4 +1,4 @@
-# Repository Engineering Harness (`aim` 0.0.2)
+# Repository Engineering Harness (`aim` 0.0.3)
 
 ## 1. Scientific Scope, Canonical Specs, & Local Handoff State
 

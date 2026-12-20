@@ -1,4 +1,4 @@
-# aim (0.0.2) — Atoms in Molecules
+# aim (0.0.3) — Atoms in Molecules
 
 Eric C. Brown, Ph.D. (`ecbrown`).
 
@@ -11,7 +11,7 @@ Portable **ISO C17 (`libaim`, `hosted/{aim.h,aim.c}`)** library, CLI (`aim`), an
 | [<img src="https://ftp.ericcbrown.com/pub/aim/latest/gallery/water.svg" width="400" alt="Computed water molecular graph and density contours">](https://ericcbrown.com/aim/gallery/#water) | [<img src="https://ftp.ericcbrown.com/pub/aim/latest/gallery/tetrahedrane.svg" width="400" alt="Computed tetrahedrane molecular graph and critical points">](https://ericcbrown.com/aim/gallery/#tetrahedrane) |
 | Rotate water as it bends, then watch the H–H bond path disappear along a model insertion. | Rotate the computed graph and toggle bond, ring and cage connections and density contours. |
 
-AIM 0.0.2 is the core release of the library and CLI, which read existing wavefunction files; [community feedback](https://github.com/ecbrown/aim/issues) is welcome. The QC program bridges ship as previews: each integration receipt identifies what the host computed and what AIM read and analyzed, but no host is qualified yet, and qualification is planned for a later release. Where a case provides a matching observable, AIM independently computes its molecular value and checks that the regional decomposition closes to the native result. Full host-suite campaigns follow on dedicated AIM integration branches and merge back into `master` as they are verified.
+AIM 0.0.3 is a bugfix update to the 0.0.2 core release of the library and CLI, which read existing wavefunction files; [community feedback](https://github.com/ecbrown/aim/issues) is welcome. The QC program bridges ship as previews: each integration receipt identifies what the host computed and what AIM read and analyzed, but no host is qualified yet, and qualification is planned for a later release. Where a case provides a matching observable, AIM independently computes its molecular value and checks that the regional decomposition closes to the native result. Full host-suite campaigns follow on dedicated AIM integration branches and merge back into `master` as they are verified.
 
 The QC exporters are useful on their own. Take a compatible molecular WFX to AIMAll, critic2, or Multiwfn and run the analysis there. For periodic fields, use a native grid format supported by your chosen analyzer. Keep the native checkpoint or AIM-H5 when the analysis needs state identities, extra RDMs, spinors, currents, or time-dependent data. [AIMAll input formats](https://www.aim.tkgristmill.com/readme.html) · [critic2 input formats](https://aoterodelaroza.github.io/critic2/softwarecompat/) · [Multiwfn input formats](https://www.umsyar.com/multiwfn/overview.html)
 
