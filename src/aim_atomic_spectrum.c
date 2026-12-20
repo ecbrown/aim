@@ -9,7 +9,6 @@
 #include "aim/atomic_spectrum.h"
 #include "aim/constants.h"
 
-#include <complex.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,6 +59,7 @@ struct aim_atomic_spectrum {
     size_t n_transitions;
     size_t transition_capacity;
     double energy_tolerance_hartree;
+    double operator_tolerance;
     int64_t *initial_multiplet_filter;
     size_t n_initial_multiplet_filter;
     int32_t state_space_kind;
@@ -73,6 +73,12 @@ struct aim_atomic_spectrum {
     int32_t has_native_atomic_provenance;
     int32_t atomic_number;
     int32_t n_electrons;
+    int32_t mass_number;
+    double nuclear_mass_me;
+    double nuclear_mass_uncertainty_me;
+    double nuclear_mass_systematic_rms_me;
+    uint32_t nuclear_mass_flags;
+    char *nuclear_mass_source;
     int32_t n_spin_orbitals;
     int32_t n_determinants;
     int32_t gas_restricted;
@@ -756,7 +762,8 @@ static int32_t aim_atomic_spectrum_build_transitions(
                 }
                 if (!isfinite(transition.line_strength)) return AIM_ERR_RANGE;
                 if (family->kind == AIM_ATOMIC_OPERATOR_ELECTRIC && family->rank == 1 && family->parity == -1 &&
-                    strcmp(family->operator_id, "electric_dipole_length") == 0 &&
+                    (strcmp(family->operator_id, "electric_dipole_length") == 0 ||
+                     strcmp(family->operator_id, "electronic_dipole_length_electron_nucleus_relative") == 0) &&
                     strcmp(family->units, "e_bohr") == 0) {
                     transition.has_oscillator_strength = 1;
                     transition.oscillator_strength = (2.0 / 3.0) * transition.delta_energy_hartree *
@@ -883,6 +890,7 @@ static void aim_atomic_spectrum_free_members(aim_atomic_spectrum *spectrum)
     free(spectrum->hamiltonian_id);
     free(spectrum->basis_id);
     free(spectrum->rdm_basis_scope);
+    free(spectrum->nuclear_mass_source);
     free(spectrum->gas_norb);
     free(spectrum->gas_cum_min);
     free(spectrum->gas_cum_max);
@@ -938,6 +946,7 @@ int32_t aim_atomic_spectrum_build(
     spectrum->state_space_kind = spec->state_space_kind;
     spectrum->solver_state_space_dimension = spec->solver_state_space_dimension;
     spectrum->energy_tolerance_hartree = spec->energy_tolerance_hartree;
+    spectrum->operator_tolerance = spec->operator_tolerance;
     spectrum->solver_id = aim_atomic_spectrum_copy_string(spec->solver_id);
     spectrum->method_id = aim_atomic_spectrum_copy_string(spec->method_id);
     spectrum->hamiltonian_id = aim_atomic_spectrum_copy_string(spec->hamiltonian_id);
@@ -1057,6 +1066,13 @@ static int32_t aim_atomic_spectrum_copy_ci_provenance(
         !isfinite(ci_result->identity_defect)) return AIM_ERR_PARSE;
     spectrum->atomic_number = ci_result->atomic_number;
     spectrum->n_electrons = ci_result->n_electrons;
+    spectrum->mass_number = ci_result->mass_number;
+    spectrum->nuclear_mass_me = ci_result->nuclear_mass_me;
+    spectrum->nuclear_mass_uncertainty_me = ci_result->nuclear_mass_uncertainty_me;
+    spectrum->nuclear_mass_systematic_rms_me = ci_result->nuclear_mass_systematic_rms_me;
+    spectrum->nuclear_mass_flags = ci_result->nuclear_mass_flags;
+    spectrum->nuclear_mass_source = aim_atomic_spectrum_copy_string(ci_result->nuclear_mass_source);
+    if (spectrum->nuclear_mass_source == NULL) return AIM_ERR_NOMEM;
     spectrum->n_spin_orbitals = ci_result->n_spin_orbitals;
     spectrum->n_determinants = ci_result->n_det;
     spectrum->gas_restricted = ci_result->gas_restricted;
@@ -1145,7 +1161,8 @@ int32_t aim_atomic_spectrum_build_ci(
     provider.real_values = rdm_values;
     provider.imag_values = rdm_values + matrix_values;
     memcpy(operator_components, ci_result->e1, 3u * sizeof(*operator_components));
-    memcpy(operator_components + 3u, ci_result->m1, 3u * sizeof(*operator_components));
+    const int include_m1 = ci_result->nuclear_mass_me == 0.0;
+    if (include_m1) memcpy(operator_components + 3u, ci_result->m1, 3u * sizeof(*operator_components));
     memset(&spec, 0, sizeof(spec));
     spec.states = ci_result->state;
     spec.n_states = (size_t)ci_result->n_states;
@@ -1153,10 +1170,12 @@ int32_t aim_atomic_spectrum_build_ci(
     spec.transition_rdm_user_data = &provider;
     spec.transition_density_kind = "transition";
     spec.operator_components = operator_components;
-    spec.n_operator_components = 6u;
-    spec.position_moment_components = ci_result->r2;
-    spec.n_position_moment_components = 6u;
-    spec.position_moments_exact = 1;
+    spec.n_operator_components = include_m1 ? 6u : 3u;
+    if (include_m1) {
+        spec.position_moment_components = ci_result->r2;
+        spec.n_position_moment_components = 6u;
+        spec.position_moments_exact = 1;
+    }
     spec.state_space_kind = ci_result->complete_roots ?
         (ci_result->gas_restricted ? AIM_ATOMIC_STATE_SPACE_COMPLETE_ACTIVE : AIM_ATOMIC_STATE_SPACE_COMPLETE_FCI) :
         AIM_ATOMIC_STATE_SPACE_INCOMPLETE_ROOTS;
@@ -1213,6 +1232,12 @@ int32_t aim_atomic_spectrum_get_report(
     report_out->has_native_atomic_provenance = spectrum->has_native_atomic_provenance;
     report_out->atomic_number = spectrum->atomic_number;
     report_out->n_electrons = spectrum->n_electrons;
+    report_out->mass_number = spectrum->mass_number;
+    report_out->nuclear_mass_me = spectrum->nuclear_mass_me;
+    report_out->nuclear_mass_uncertainty_me = spectrum->nuclear_mass_uncertainty_me;
+    report_out->nuclear_mass_systematic_rms_me = spectrum->nuclear_mass_systematic_rms_me;
+    report_out->nuclear_mass_flags = spectrum->nuclear_mass_flags;
+    report_out->nuclear_mass_source = spectrum->nuclear_mass_source;
     report_out->n_spin_orbitals = spectrum->n_spin_orbitals;
     report_out->n_determinants = spectrum->n_determinants;
     report_out->gas_restricted = spectrum->gas_restricted;
@@ -1350,7 +1375,8 @@ int32_t aim_atomic_spectrum_response(
     family = &spectrum->operators[operator_index];
     if (family->rank != 1) return AIM_ERR_UNSUPPORTED;
     if (family->kind == AIM_ATOMIC_OPERATOR_ELECTRIC) {
-        if (family->parity != -1 || strcmp(family->operator_id, "electric_dipole_length") != 0 ||
+        if (family->parity != -1 || (strcmp(family->operator_id, "electric_dipole_length") != 0 &&
+            strcmp(family->operator_id, "electronic_dipole_length_electron_nucleus_relative") != 0) ||
             strcmp(family->units, "e_bohr") != 0) return AIM_ERR_UNSUPPORTED;
     } else if (family->kind == AIM_ATOMIC_OPERATOR_MAGNETIC) {
         if (family->parity != 1 || strcmp(family->operator_id, "electronic_magnetic_dipole_minus_L_gS") != 0 ||
@@ -1372,8 +1398,6 @@ int32_t aim_atomic_spectrum_response(
         double denominator;
         double scale;
         double coefficient;
-        double complex spherical[3];
-        double complex cartesian[3];
         if (transition->initial_multiplet_id != initial_multiplet_id ||
             transition->operator_index != operator_index || transition->line_strength == 0.0) continue;
         delta = transition->delta_energy_hartree;
@@ -1382,21 +1406,21 @@ int32_t aim_atomic_spectrum_response(
         if (!isfinite(denominator) || fabs(denominator) <= resonance_tolerance * scale) return AIM_ERR_UNSUPPORTED;
         coefficient = 2.0 * delta / denominator / (double)initial_group->n_members;
         if (!isfinite(coefficient)) return AIM_ERR_RANGE;
-        for (size_t q = 0u; q < 3u; ++q)
-            spherical[q] = transition->matrix_element_real[q] +
-                           I * transition->matrix_element_imag[q];
-        cartesian[0] = (spherical[0] - spherical[2]) / sqrt(2.0);
-        cartesian[1] = I * (spherical[0] + spherical[2]) / sqrt(2.0);
-        cartesian[2] = spherical[1];
+        const double *sr = transition->matrix_element_real;
+        const double *si = transition->matrix_element_imag;
+        const double root2 = sqrt(2.0);
+        const double cartesian_re[3] = {(sr[0] - sr[2]) / root2, -(si[0] + si[2]) / root2, sr[1]};
+        const double cartesian_im[3] = {(si[0] - si[2]) / root2, (sr[0] + sr[2]) / root2, si[1]};
         for (size_t a = 0u; a < 3u; ++a) {
             for (size_t b = 0u; b < 3u; ++b) {
                 size_t ab = 3u * a + b;
-                double complex value = coefficient * conj(cartesian[a]) * cartesian[b];
-                double y_re = creal(value) - para_re_correction[ab];
+                double value_re = coefficient * (cartesian_re[a] * cartesian_re[b] + cartesian_im[a] * cartesian_im[b]);
+                double value_im = coefficient * (cartesian_re[a] * cartesian_im[b] - cartesian_im[a] * cartesian_re[b]);
+                double y_re = value_re - para_re_correction[ab];
                 double t_re = para_re[ab] + y_re;
                 para_re_correction[ab] = (t_re - para_re[ab]) - y_re;
                 para_re[ab] = t_re;
-                double y_im = cimag(value) - para_im_correction[ab];
+                double y_im = value_im - para_im_correction[ab];
                 double t_im = para_im[ab] + y_im;
                 para_im_correction[ab] = (t_im - para_im[ab]) - y_im;
                 para_im[ab] = t_im;
@@ -1410,7 +1434,8 @@ int32_t aim_atomic_spectrum_response(
          * is <r_a r_b> - delta_ab <r^2>. */
         double r2 = 0.0;
         double r2_correction = 0.0;
-        double complex quadrupole[5] = {0.0};
+        double quadrupole_re[5] = {0.0};
+        double quadrupole_im[5] = {0.0};
         for (size_t member = 0u; member < spectrum->n_states; ++member) {
             const aim_atomic_spectrum_state_internal *state = &spectrum->states[member];
             if (state->info.multiplet_id != initial_multiplet_id) continue;
@@ -1418,33 +1443,34 @@ int32_t aim_atomic_spectrum_response(
             double t = r2 + y;
             r2_correction = (t - r2) - y;
             r2 = t;
-            for (size_t q = 0u; q < 5u; ++q)
-                quadrupole[q] += state->position_q_real[q] + I * state->position_q_imag[q];
+            for (size_t q = 0u; q < 5u; ++q) {
+                quadrupole_re[q] += state->position_q_real[q];
+                quadrupole_im[q] += state->position_q_imag[q];
+            }
         }
         r2 /= (double)initial_group->n_members;
-        for (size_t q = 0u; q < 5u; ++q) quadrupole[q] /= (double)initial_group->n_members;
-        double complex q_minus_1 = quadrupole[1];
-        double complex q_zero = quadrupole[2];
-        double complex q_plus_1 = quadrupole[3];
-        double complex q_minus_2 = quadrupole[0];
-        double complex q_plus_2 = quadrupole[4];
+        for (size_t q = 0u; q < 5u; ++q) {
+            quadrupole_re[q] /= (double)initial_group->n_members;
+            quadrupole_im[q] /= (double)initial_group->n_members;
+        }
         double root_two_thirds = sqrt(2.0 / 3.0);
-        double xx = r2 / 3.0 - 0.5 * root_two_thirds * creal(q_zero) + creal(q_plus_2);
-        double yy = r2 / 3.0 - 0.5 * root_two_thirds * creal(q_zero) - creal(q_plus_2);
-        double zz = r2 / 3.0 + root_two_thirds * creal(q_zero);
-        double xy = cimag(q_plus_2);
-        double complex xz_complex = 0.5 * (q_minus_1 - q_plus_1);
-        double complex yz_complex = 0.5 * I * (q_minus_1 + q_plus_1);
+        double xx = r2 / 3.0 - 0.5 * root_two_thirds * quadrupole_re[2] + quadrupole_re[4];
+        double yy = r2 / 3.0 - 0.5 * root_two_thirds * quadrupole_re[2] - quadrupole_re[4];
+        double zz = r2 / 3.0 + root_two_thirds * quadrupole_re[2];
+        double xy = quadrupole_im[4];
+        double xz = 0.5 * (quadrupole_re[1] - quadrupole_re[3]);
+        double yz = -0.5 * (quadrupole_im[1] + quadrupole_im[3]);
         double tensor_scale = fmax(1.0, fabs(r2));
-        if (fabs(cimag(q_zero)) > spec->operator_tolerance * tensor_scale ||
-            cabs(q_minus_2 - conj(q_plus_2)) > spec->operator_tolerance * tensor_scale ||
-            cabs(q_minus_1 + conj(q_plus_1)) > spec->operator_tolerance * tensor_scale ||
-            fabs(cimag(xz_complex)) > spec->operator_tolerance * tensor_scale ||
-            fabs(cimag(yz_complex)) > spec->operator_tolerance * tensor_scale) return AIM_ERR_PARSE;
+        const double tol = spectrum->operator_tolerance * tensor_scale;
+        if (fabs(quadrupole_im[2]) > tol ||
+            hypot(quadrupole_re[0] - quadrupole_re[4], quadrupole_im[0] + quadrupole_im[4]) > tol ||
+            hypot(quadrupole_re[1] + quadrupole_re[3], quadrupole_im[1] - quadrupole_im[3]) > tol ||
+            fabs(0.5 * (quadrupole_im[1] - quadrupole_im[3])) > tol ||
+            fabs(0.5 * (quadrupole_re[1] + quadrupole_re[3])) > tol) return AIM_ERR_PARSE;
         double xx_xy_xz[9] = {
-            xx - r2, xy, creal(xz_complex),
-            xy, yy - r2, creal(yz_complex),
-            creal(xz_complex), creal(yz_complex), zz - r2
+            xx - r2, xy, xz,
+            xy, yy - r2, yz,
+            xz, yz, zz - r2
         };
         memcpy(dia, xx_xy_xz, sizeof(dia));
     }
@@ -1472,7 +1498,8 @@ int32_t aim_atomic_spectrum_response(
         "mu_B^2/E_h" : "(e_bohr)^2/E_h";
     report_out->hamiltonian_id = spectrum->hamiltonian_id;
     report_out->nuclear_mass_scope = spectrum->has_native_atomic_provenance ?
-        "clamped_infinite_mass_nucleus" : "caller_declared_hamiltonian";
+        (spectrum->nuclear_mass_me > 0.0 ? "finite_mass_com_separated_atom" : "clamped_infinite_mass_nucleus") :
+        "caller_declared_hamiltonian";
     report_out->has_diamagnetic_term = family->kind == AIM_ATOMIC_OPERATOR_MAGNETIC;
     report_out->has_electron_g_factor = family->kind == AIM_ATOMIC_OPERATOR_MAGNETIC;
     report_out->electron_g_factor = family->kind == AIM_ATOMIC_OPERATOR_MAGNETIC ? AIM_G_ELECTRON : 0.0;

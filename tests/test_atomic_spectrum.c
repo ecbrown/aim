@@ -6,7 +6,6 @@
 
 #include "aim.h"
 #include "aim_test_threads.h"
-#include "aim/constants.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -281,7 +280,9 @@ static int hydrogen_e1(aim_ctx *ctx)
 static int hydrogen_m1_diamagnetic(aim_ctx *ctx)
 {
     const double exponent = 0.63;
-    const double r2 = 3.0 / (2.0 * exponent);
+    /* The squared normalized Gaussian has exponent 2a. Its scalar moment
+     * is 3/(4a), and the isotropic diamagnetic response is -2<r^2>/3. */
+    const double r2 = 3.0 / (4.0 * exponent);
     int32_t shell_l[1] = {0};
     int32_t shell_nprim[1] = {1};
     double exponents[1] = {exponent};
@@ -362,11 +363,11 @@ static int hydrogen_m1_diamagnetic(aim_ctx *ctx)
             fabs(response.electron_g_factor - AIM_G_ELECTRON) < 1e-15 &&
             strcmp(response.response_units, "mu_B^2/E_h") == 0 &&
             fabs(response.paramagnetic_response) < 1e-14 &&
-            fabs(response.diamagnetic_response + 1.0 / exponent) < 2e-12 &&
-            fabs(response.response + 1.0 / exponent) < 2e-12);
-    REQUIRE(fabs(response.response_tensor_real[0] + 1.0 / exponent) < 2e-12 &&
-            fabs(response.response_tensor_real[4] + 1.0 / exponent) < 2e-12 &&
-            fabs(response.response_tensor_real[8] + 1.0 / exponent) < 2e-12 &&
+            fabs(response.diamagnetic_response + 1.0 / (2.0 * exponent)) < 2e-12 &&
+            fabs(response.response + 1.0 / (2.0 * exponent)) < 2e-12);
+    REQUIRE(fabs(response.response_tensor_real[0] + 1.0 / (2.0 * exponent)) < 2e-12 &&
+            fabs(response.response_tensor_real[4] + 1.0 / (2.0 * exponent)) < 2e-12 &&
+            fabs(response.response_tensor_real[8] + 1.0 / (2.0 * exponent)) < 2e-12 &&
             fabs(response.response_tensor_real[1]) < 2e-12);
     result = 0;
     aim_atomic_spectrum_destroy(spectrum);
@@ -378,7 +379,7 @@ static int hydrogen_m1_diamagnetic(aim_ctx *ctx)
 static int hydrogen_p_magnetic_tensor(aim_ctx *ctx)
 {
     const double exponent = 0.71;
-    const double isotropic_diamagnetic = -5.0 / (3.0 * exponent);
+    const double isotropic_diamagnetic = -5.0 / (6.0 * exponent);
     const int32_t shell_l[1] = {1};
     const int32_t shell_nprim[1] = {1};
     const double exponents[1] = {exponent};
@@ -484,6 +485,39 @@ static int helium_spin_selection(aim_ctx *ctx)
     return result;
 }
 
+static int deuterium_e1(aim_ctx *ctx)
+{
+    const double exponent = 0.63;
+    int32_t shell_l[2], shell_nprim[2];
+    double exponents[2], coefficients[2];
+    aim_atomic_ci_config config;
+    make_config(1, 1, exponent, shell_l, shell_nprim, exponents, coefficients, &config);
+    config.mass_number = 2;
+    aim_atomic_ci_result ci = {0};
+    aim_atomic_spectrum *spectrum = NULL;
+    aim_atomic_spectrum_report report;
+    aim_atomic_response_report response;
+    REQUIRE(aim_run_atomic_ci(ctx, &config, &ci) == AIM_OK);
+    REQUIRE(aim_atomic_spectrum_build_ci(&ci, 1e-10, 1e-10, &spectrum) == AIM_OK);
+    REQUIRE(aim_atomic_spectrum_get_report(spectrum, &report) == AIM_OK &&
+            report.n_operators == 1u && report.mass_number == 2 &&
+            report.nuclear_mass_me == ci.nuclear_mass_me &&
+            !strcmp(report.nuclear_mass_source, ci.nuclear_mass_source));
+    const double gap = ci.state[2].energy_hartree - ci.state[0].energy_hartree;
+    REQUIRE(fabs(gap - exponent * (1.0 + 1.0 / ci.nuclear_mass_me) -
+                 (2.0 / 3.0) * sqrt(2.0 * exponent / acos(-1.0))) < 2e-12);
+    REQUIRE(aim_atomic_spectrum_response(spectrum, ci.state[0].multiplet_id, 0u, 0.0, 1e-12,
+                                         &response) == AIM_OK);
+    REQUIRE(!strcmp(response.nuclear_mass_scope, "finite_mass_com_separated_atom") &&
+            !response.finite_mass_magnetic_corrections_available &&
+            fabs(response.response - 1.0 / (2.0 * exponent * gap)) < 2e-10);
+    REQUIRE(aim_atomic_spectrum_response(spectrum, ci.state[0].multiplet_id, 1u, 0.0, 1e-12,
+                                         &response) == AIM_ERR_RANGE);
+    aim_atomic_spectrum_destroy(spectrum);
+    aim_atomic_ci_result_free(&ci);
+    return 0;
+}
+
 int main(void)
 {
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
@@ -492,6 +526,7 @@ int main(void)
     if (status == 0) status = hydrogen_m1_diamagnetic(ctx);
     if (status == 0) status = hydrogen_p_magnetic_tensor(ctx);
     if (status == 0) status = helium_spin_selection(ctx);
+    if (status == 0) status = deuterium_e1(ctx);
     aim_ctx_destroy(ctx);
     return status;
 }

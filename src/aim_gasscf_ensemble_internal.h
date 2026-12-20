@@ -10,7 +10,7 @@
 #include "aim_internal.h"
 #include "aim/gasscf_ensemble.h"
 
-AIM_INTERNAL const aim_gasscf_spec *aim_gasscf_ensemble_spec_common_internal(
+AIM_INTERNAL AIM_MAYBE_UNUSED const aim_gasscf_spec *aim_gasscf_ensemble_spec_common_internal(
     const aim_gasscf_ensemble_spec *spec);
 
 typedef struct aim_gasscf_ensemble_state_output {
@@ -54,7 +54,7 @@ typedef struct aim_gasscf_ensemble_state_output {
  * transfers to the result. On failure, the caller retains all handles. Inputs
  * are copied, and the spec may be destroyed immediately after this call. The
  * state array length is the spec's request count. */
-AIM_INTERNAL aim_gasscf_ensemble_result *aim_gasscf_ensemble_result_create_owned(
+AIM_INTERNAL AIM_MAYBE_UNUSED aim_gasscf_ensemble_result *aim_gasscf_ensemble_result_create_owned(
     const aim_gasscf_ensemble_spec *spec,
     const aim_gasscf_ensemble_state_output *states,
     aim_wfn *const *state_wfns,

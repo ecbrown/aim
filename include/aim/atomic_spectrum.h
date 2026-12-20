@@ -61,8 +61,6 @@ typedef struct aim_atomic_spectrum_spec {
     size_t n_initial_multiplets;
     int32_t state_space_kind;         /* enum aim_atomic_state_space_kind */
     uint64_t solver_state_space_dimension;
-    uint64_t pair_rdm_workspace_bytes; /* two split real/imag arrays for the largest operator basis */
-    uint64_t transition_storage_bytes;  /* allocated capacity for retained state-resolved line records */
     int32_t field_free;               /* must be 1 for atomic LS/Jπ selection rules */
     int32_t transition_rdms_exact;    /* 1 only for exact state-pair CI/GAS 1-RDMs */
     int32_t operator_matrices_exact;  /* 1 only for exact declared one-body matrix elements */
@@ -126,6 +124,8 @@ typedef struct aim_atomic_spectrum_report {
     size_t n_initial_multiplets;
     const int64_t *initial_multiplet_ids; /* borrowed; NULL/zero means all initial multiplets */
     uint64_t solver_state_space_dimension;
+    uint64_t pair_rdm_workspace_bytes; /* two split real/imag arrays for the largest operator basis */
+    uint64_t transition_storage_bytes; /* allocated capacity for retained state-resolved line records */
     const char *solver_id;            /* borrowed until spectrum destruction */
     const char *method_id;            /* borrowed until spectrum destruction */
     const char *hamiltonian_id;       /* borrowed until spectrum destruction */
@@ -134,6 +134,12 @@ typedef struct aim_atomic_spectrum_report {
     int32_t has_native_atomic_provenance;
     int32_t atomic_number;
     int32_t n_electrons;
+    int32_t mass_number;
+    double nuclear_mass_me;
+    double nuclear_mass_uncertainty_me;
+    double nuclear_mass_systematic_rms_me;
+    uint32_t nuclear_mass_flags;
+    const char *nuclear_mass_source;  /* borrowed; NULL for caller-supplied spectrum */
     int32_t n_spin_orbitals;
     int32_t n_determinants;
     int32_t gas_restricted;
@@ -169,7 +175,7 @@ typedef struct aim_atomic_response_report {
     double response_tensor_imag[9];
     const char *response_units;       /* borrowed static token */
     const char *hamiltonian_id;       /* borrowed until spectrum destruction */
-    const char *nuclear_mass_scope;   /* borrowed static token; clamped/infinite-mass native atom */
+    const char *nuclear_mass_scope;   /* borrowed static token identifying the native nuclear-motion model */
     int32_t has_diamagnetic_term;
     int32_t has_electron_g_factor;
     double electron_g_factor;
