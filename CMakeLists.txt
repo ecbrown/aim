@@ -890,6 +890,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_eto_mixed_jet.c"
   "src/aim_h4_fedvr.c"
   "src/aim_eto_kramers_jet.c"
+  "src/aim_eto_biot_savart_jet.c"
   "src/aim_fci_eto_magnetic.c"
   "src/aim_ion_precision.c"
   "src/aim_fci.c"
@@ -1948,6 +1949,12 @@ target_include_directories(test_eto_kramers_jet_c PRIVATE src)
 aim_apply_c_flags(test_eto_kramers_jet_c FALSE)
 add_test(NAME c_eto_kramers_jet COMMAND test_eto_kramers_jet_c)
 set_tests_properties(c_eto_kramers_jet PROPERTIES TIMEOUT 60)
+add_executable(test_eto_biot_savart_jet_c tests/test_eto_biot_savart_jet.c)
+target_link_libraries(test_eto_biot_savart_jet_c PRIVATE aim_static)
+target_include_directories(test_eto_biot_savart_jet_c PRIVATE src)
+aim_apply_c_flags(test_eto_biot_savart_jet_c FALSE)
+add_test(NAME c_eto_biot_savart_jet COMMAND test_eto_biot_savart_jet_c)
+set_tests_properties(c_eto_biot_savart_jet PROPERTIES TIMEOUT 60)
 add_test(NAME c_fci_joint_shielding COMMAND test_fci_stark_c --require-joint-shielding)
 add_test(NAME c_fci_joint_shielding_hosted COMMAND test_fci_stark_hosted_c --require-joint-shielding)
 
