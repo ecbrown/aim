@@ -535,7 +535,9 @@
         const rows = [
           ["Atoms", scene.atoms.length], ["Critical points", scene.cps.length],
           ["Bond paths", lineCount(1)], ["Gradient trajectories", lineCount(2)],
-          ["Contour segments", lineCount(3)], ["IAS meshes", scene.meshes.length],
+          ["Contour polylines", lineCount(3)],
+          ["Contour segments", scene.lines.reduce((sum, line) => sum + (line.kind === 3 ? line.pts.length - 1 : 0), 0)],
+          ["IAS meshes", scene.meshes.length],
           ["IAS triangles", scene.meshes.reduce((sum, mesh) => sum + mesh.tris.length, 0)]
         ];
         if (scene.basin_sections?.sections?.length) {
