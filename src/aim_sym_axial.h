@@ -74,6 +74,19 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_axial_ci_apply(
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_axial_ci_partner(
     void *sector, int32_t n_det, int32_t n_vec, const double *in, double *out);
 
+/* One complete, normalized CI family in a common determinant basis,
+ * ordered even then odd for nonzero Lambda. Member phases may differ.
+ * Raw partner weights must match exactly. An all-zero family can be a
+ * requested spectator in a larger ensemble. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_axial_ci_multiplet_check(
+    const aim_axial_ci *s, int32_t n_member, const double *ci, const double *energy,
+    const double *raw_weight, double tolerance, double *defect);
+/* Independent covariance check on caller-supplied real, spin-free,
+ * weighted active 1- and 2-RDMs (dense n^2 and n^4 in input MO order). */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_axial_rdm_check(
+    const aim_axial_orbitals *p, int32_t first_active, int32_t n_active,
+    const double *avg1, const double *avg2, double tolerance, double *defect);
+
 /* Reuse the AO polynomial shell representation. With derivative_axis,
  * return dT/dtheta at zero about that axis (R must be the identity).
  * All centres must already be certified on axis. */

@@ -227,6 +227,32 @@ static int pi_squared(void)
     REQUIRE(aim_axial_ci_create(p,0,2,4,a,b,1,1,0,0,0,-1,&ci) == AIM_ERR_UNSUPPORTED);
     REQUIRE(aim_axial_ci_create(p,0,2,4,a,b,1,1,0,2,0,0,&ci) == AIM_OK);
     REQUIRE(aim_axial_ci_rank(ci) == 2);
+    double roots[8], energy_pair[2] = {46*unit,46*unit}, weights[2] = {0.25,0.25}, defect = 0.0;
+    double avg1[4] = {1,0,0,1}, avg2[16];
+    for (int i = 0; i < 4; ++i) {
+        roots[i] = sqrt(0.5)*rows[2][i];
+        roots[i+4] = -sqrt(0.5)*rows[3][i];
+        for (int j = 0; j < 4; ++j)
+            avg2[4*i+j] = 0.5*(rows[2][i]*rows[2][j]+rows[3][i]*rows[3][j]);
+    }
+    REQUIRE(aim_axial_ci_multiplet_check(ci,2,roots,energy_pair,weights,1e-9,&defect) == AIM_OK);
+    REQUIRE(defect < 1e-10);
+    REQUIRE(aim_axial_ci_multiplet_check(ci,1,roots,energy_pair,weights,1e-9,NULL) == AIM_ERR_UNSUPPORTED);
+    weights[0] = 0.0;
+    REQUIRE(aim_axial_ci_multiplet_check(ci,2,roots,energy_pair,weights,1e-9,NULL) == AIM_ERR_PRECISION);
+    weights[1] = 0.0;
+    REQUIRE(aim_axial_ci_multiplet_check(ci,2,roots,energy_pair,weights,1e-9,NULL) == AIM_OK);
+    energy_pair[1] += 1e-4;
+    REQUIRE(aim_axial_ci_multiplet_check(ci,2,roots,energy_pair,weights,1e-9,NULL) == AIM_ERR_PRECISION);
+    energy_pair[1] = energy_pair[0];
+    roots[6] = -roots[6];
+    REQUIRE(aim_axial_ci_multiplet_check(ci,2,roots,energy_pair,weights,1e-9,NULL) == AIM_ERR_PRECISION);
+    REQUIRE(aim_axial_rdm_check(p,0,2,avg1,avg2,1e-9,&defect) == AIM_OK && defect < 1e-10);
+    avg2[0] += 1e-4;
+    REQUIRE(aim_axial_rdm_check(p,0,2,avg1,avg2,1e-9,NULL) == AIM_ERR_PRECISION);
+    avg2[0] -= 1e-4;
+    avg1[0] -= 0.01;
+    REQUIRE(aim_axial_rdm_check(p,0,2,avg1,avg2,1e-9,NULL) == AIM_ERR_PRECISION);
     REQUIRE(aim_axial_ci_partner(ci,4,1,rows[2],v) == AIM_OK);
     REQUIRE(aim_axial_ci_partner(ci,4,1,v,v) == AIM_OK);
     for (int i = 0; i < 4; ++i) REQUIRE(near(v[i],-rows[2][i]));

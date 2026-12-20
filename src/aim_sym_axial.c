@@ -376,6 +376,8 @@ AIM_INTERNAL int32_t aim_axial_orbitals_create(
     *out = NULL;
     if (!w || !S || !h || !C || m <= 0 || m > w->nao || !w->ao_term_off ||
         !(tolerance > 0.0 && tolerance <= 1e-6)) return AIM_ERR_ARG;
+    if (w->wfx_is_spinor || w->em_london_giao || w->em_has_vec_potential || w->em_n_pulse_modes)
+        return AIM_ERR_UNSUPPORTED;
     const int32_t n = w->nao;
     if ((size_t)n > SIZE_MAX / (4u * sizeof(double)) / (size_t)n) return AIM_ERR_RANGE;
     aim_axial_orbitals *p = (aim_axial_orbitals *)calloc(1u, sizeof(*p));
@@ -913,4 +915,123 @@ AIM_INTERNAL int32_t aim_axial_spinor_ci_project(
     }
     free(zr);
     return rc;
+}
+
+/* A pair of unrelated roots from two radial copies can have identical
+ * energy and pass both component projectors. Compare the partner
+ * itself, allowing the independent overall sign of either eigenvector. */
+AIM_INTERNAL int32_t aim_axial_ci_multiplet_check(
+    const aim_axial_ci *s, int32_t n_member, const double *ci, const double *energy,
+    const double *raw_weight, double tol, double *defect)
+{
+    if (defect) *defect = INFINITY;
+    if (!s || !ci || !energy || !raw_weight || !(tol > 0.0 && tol <= 1e-6)) return AIM_ERR_ARG;
+    if (n_member != (s->lambda ? 2 : 1)) return AIM_ERR_UNSUPPORTED;
+    double worst = 0.0;
+    for (int32_t j = 0; j < n_member; ++j) {
+        if (!isfinite(energy[j]) || !isfinite(raw_weight[j]) || raw_weight[j] < 0.0) return AIM_ERR_ARG;
+        if (raw_weight[j] != raw_weight[0]) return AIM_ERR_PRECISION;
+        axial_residual(&worst,(energy[j]-energy[0])/fmax(1.0,fmax(fabs(energy[j]),fabs(energy[0]))));
+    }
+    const int32_t nd = s->nd;
+    double *v = (double *)malloc((size_t)nd*sizeof(double));
+    if (!v) return AIM_ERR_NOMEM;
+    int32_t rc = AIM_OK;
+    aim_axial_ci row = *s;
+    for (int32_t j = 0; j < n_member && rc == AIM_OK; ++j) {
+        if (s->lambda) row.reflection = j ? -1 : 1;
+        const double *x = ci + (size_t)j*(size_t)nd;
+        rc = aim_axial_ci_apply(&row,nd,1,x,v);
+        if (rc != AIM_OK) break;
+        double norm = 0.0, diff = 0.0, dot = 0.0;
+        for (int32_t k = 0; k < nd; ++k) {
+            norm += x[k]*x[k];
+            diff += (v[k]-x[k])*(v[k]-x[k]);
+            if (j) dot += ci[k]*x[k];
+        }
+        axial_residual(&worst,norm-1.0);
+        axial_residual(&worst,sqrt(diff));
+        axial_residual(&worst,dot);
+    }
+    if (rc == AIM_OK && s->lambda) {
+        row.reflection = 1;
+        rc = aim_axial_ci_partner(&row,nd,1,ci,v);
+        if (rc == AIM_OK) {
+            double minus = 0.0, plus = 0.0;
+            for (int32_t k = 0; k < nd; ++k) {
+                const double odd = ci[(size_t)nd+(size_t)k];
+                minus += (v[k]-odd)*(v[k]-odd);
+                plus += (v[k]+odd)*(v[k]+odd);
+            }
+            axial_residual(&worst,sqrt(fmin(minus,plus)));
+        }
+    }
+    free(v);
+    if (rc != AIM_OK) return rc;
+    if (defect) *defect = worst;
+    return worst <= tol ? AIM_OK : AIM_ERR_PRECISION;
+}
+
+/* Convert every real spatial index with Q, rotating the leading axis
+ * to the end after each contraction. In this basis F and inversion
+ * are diagonal. Each row of G has exactly one possible nonzero entry.
+ * sum_slot G(slot) D = 0 characterizes all SO(2) rotations. */
+static int32_t axial_tensor_check(
+    const aim_axial_orbitals *p, int32_t first, int32_t n, const double *Q,
+    int32_t order, const double *input, double *t, double *worst)
+{
+    int32_t length = 1;
+    for (int32_t j = 0; j < order; ++j) length *= n;
+    for (int32_t k = 0; k < length; ++k) if (!isfinite(input[k])) return AIM_ERR_ARG;
+    const double *D = input;
+    for (int32_t j = 0; j < order; ++j) {
+        double *next = t + (j % 2 ? length : 0);
+        int32_t rc = aim_dgemm(1,0,length/n,n,n,1.0,D,Q,0.0,next);
+        if (rc != AIM_OK) return rc;
+        D = next;
+    }
+    double scale = 0.0, error = 0.0;
+    for (int32_t k = 0; k < length; ++k) {
+        int32_t F = 1, P = 1, stride = 1;
+        double derivative = 0.0;
+        for (int32_t j = 0; j < order; ++j) {
+            const int32_t idx = first + (k/stride)%n;
+            F *= p->reflection[idx];
+            P *= p->parity[idx];
+            derivative -= p->lambda[idx]*p->reflection[idx]*D[k+(p->partner[idx]-idx)*stride];
+            stride *= n;
+        }
+        axial_residual(&scale,D[k]);
+        axial_residual(&error,derivative);
+        if (F < 0 || P < 0) axial_residual(&error,2.0*D[k]);
+    }
+    axial_residual(worst,scale > 0.0 ? error/scale : error);
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_axial_rdm_check(
+    const aim_axial_orbitals *p, int32_t first, int32_t n, const double *avg1, const double *avg2,
+    double tol, double *defect)
+{
+    if (defect) *defect = INFINITY;
+    if (!p || first < 0 || n < 1 || first > p->n_mo-n || !avg1 || !avg2 ||
+        !(tol > 0.0 && tol <= 1e-6)) return AIM_ERR_ARG;
+    if (n > 12) return AIM_ERR_RANGE;
+    double Q[144];
+    for (int32_t i = 0; i < n; ++i) {
+        for (int32_t j = 0; j < p->n_mo; ++j)
+            if ((j < first || j >= first+n) && p->space[first+i] == p->space[j]) return AIM_ERR_UNSUPPORTED;
+        for (int32_t j = 0; j < n; ++j)
+            Q[axial_at(i,j,n)] = p->Q[axial_at(first+i,first+j,p->n_mo)];
+    }
+    const size_t nn = (size_t)n*(size_t)n;
+    double *t = (double *)malloc(2u*nn*nn*sizeof(double));
+    if (!t) return AIM_ERR_NOMEM;
+    double worst = 0.0;
+    int32_t rc = axial_tensor_check(p,first,n,Q,2,avg1,t,&worst);
+    if (rc == AIM_OK) rc = axial_tensor_check(p,first,n,Q,4,avg2,t,&worst);
+    free(t);
+    if (rc != AIM_OK) return rc;
+    if (defect) *defect = worst;
+    return worst <= tol ? AIM_OK : AIM_ERR_PRECISION;
 }
