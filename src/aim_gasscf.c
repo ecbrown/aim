@@ -3802,40 +3802,6 @@ static void aim_gasscf_not_run(aim_gasscf_solve_report *report_out, int32_t stat
     snprintf(report_out->detail, sizeof(report_out->detail), "%s", what);
 }
 
-static int32_t aim_gasscf_legacy_count_determinants(
-    const aim_gasscf_spec *spec, const aim_gasscf_ensemble_report *ensemble_report,
-    int32_t two_spin_S, int32_t *n_det_out)
-{
-    if (!spec || !ensemble_report || !n_det_out || two_spin_S < 0 ||
-        ensemble_report->n_active_orbitals < 1 || ensemble_report->n_active_electrons < 0)
-        return AIM_ERR_ARG;
-    const int32_t n_active = ensemble_report->n_active_orbitals;
-    const int32_t n_elec = ensemble_report->n_active_electrons;
-    const int32_t n_gas = spec->n_gas > 0 ? spec->n_gas : 1;
-    int32_t gas_norb[AIM_GASSCF_MAX_SPACES] = {0};
-    int32_t cum_min[AIM_GASSCF_MAX_SPACES] = {0};
-    int32_t cum_max[AIM_GASSCF_MAX_SPACES] = {0};
-    if (spec->n_gas > 0) {
-        memcpy(gas_norb, spec->gas_norb, sizeof(gas_norb));
-        memcpy(cum_min, spec->cum_min, sizeof(cum_min));
-        memcpy(cum_max, spec->cum_max, sizeof(cum_max));
-    } else {
-        gas_norb[0] = n_active;
-        cum_min[0] = n_elec;
-        cum_max[0] = n_elec;
-    }
-    if (n_elec < two_spin_S || ((n_elec - two_spin_S) & 1) != 0) return AIM_ERR_UNSUPPORTED;
-    const int32_t n_alpha = (n_elec + two_spin_S) / 2;
-    const int32_t n_beta = (n_elec - two_spin_S) / 2;
-    uint32_t *det_a = NULL, *det_b = NULL;
-    int32_t n_det = 0;
-    const int32_t rc = aim_gas_enumerate_dets(n_active, n_gas, gas_norb, cum_min, cum_max,
-        n_alpha, n_beta, AIM_GAS_MAX_DETS, &det_a, &det_b, &n_det);
-    free(det_a); free(det_b);
-    if (rc == AIM_OK) *n_det_out = n_det;
-    return rc;
-}
-
 static int32_t aim_gasscf_legacy_report_from_ensemble(
     const aim_gasscf_spec *spec, const aim_gasscf_ensemble_report *ensemble_report,
     const aim_gasscf_ensemble_state_info *state_info, const aim_wfn *state_wfn,
@@ -3850,7 +3816,9 @@ static int32_t aim_gasscf_legacy_report_from_ensemble(
     report_out->n_active_orb = ensemble_report->n_active_orbitals;
     report_out->n_active_elec = ensemble_report->n_active_electrons;
     report_out->n_gas = spec->n_gas > 0 ? spec->n_gas : 1;
-    report_out->n_mo = report_out->n_inactive + report_out->n_active_orb;
+    report_out->n_mo = state_wfn->gasscf_state ? state_wfn->gasscf_state->n_mo :
+        report_out->n_inactive + report_out->n_active_orb;
+    report_out->n_det = state_wfn->gasscf_state ? state_wfn->gasscf_state->n_det : 0;
     report_out->two_spin_S = state_info->has_multiplicity ? state_info->multiplicity - 1 : -1;
     report_out->total_energy_ha = state_info->has_physical_energy ? state_info->physical_energy_hartree : NAN;
     report_out->s2_expectation = state_info->has_s2_expectation ? state_info->s2_expectation : NAN;
@@ -3866,23 +3834,19 @@ static int32_t aim_gasscf_legacy_report_from_ensemble(
         snprintf(report_out->sym_group, sizeof(report_out->sym_group), "%s", "C1");
     const aim_gasscf_sym_report *sym = state_wfn->gasscf_state ? &state_wfn->gasscf_state->sym : NULL;
     report_out->sym_constrained = sym ? sym->constrained : 0;
-    report_out->sym_ci_dim = -1;
+    report_out->sym_ci_dim = state_wfn->gasscf_state ? state_wfn->gasscf_state->n_det : -1;
     snprintf(report_out->sym_constraint, sizeof(report_out->sym_constraint),
         "joint analytic Newton solve; exact spin sector; group %s; orbital symmetry projection follows weighted RDM covariance",
         report_out->sym_group);
-    int32_t rc = aim_gasscf_legacy_count_determinants(spec, ensemble_report,
-        report_out->two_spin_S, &report_out->n_det);
-    if (rc == AIM_OK) report_out->sym_ci_dim = report_out->n_det;
     if (sym) {
-        report_out->sym_ops_projected = sym->rot_full_ops;
+        report_out->sym_ops_projected = sym->rot_full_iters > 0 ? sym->rot_full_ops : 0;
+        if (sym->ci_blocked) report_out->sym_ci_dim = sym->n_det_ci;
         snprintf(report_out->sym_constraint, sizeof(report_out->sym_constraint), "%s",
             sym->constraint[0] ? sym->constraint : "joint analytic GASSCF orbital symmetry report");
         snprintf(report_out->sym_subgroup, sizeof(report_out->sym_subgroup), "%s", sym->blocks ? sym->abelian : "");
     }
-    if (rc == AIM_OK && ensemble_report->has_aggregate_energy && state_info->has_physical_energy)
-        report_out->correlation_energy_ha = report_out->total_energy_ha - report_out->seed_energy_ha;
-    if (rc == AIM_OK) snprintf(report_out->detail, sizeof(report_out->detail), "%s", "");
-    return rc;
+    snprintf(report_out->detail, sizeof(report_out->detail), "%s", "");
+    return AIM_OK;
 }
 
 static int32_t aim_gasscf_seed_reference_energy(
@@ -4033,10 +3997,19 @@ aim_wfn *aim_wfn_run_gasscf(
     if (rc == AIM_OK && report_out) {
         rc = aim_gasscf_legacy_report_from_ensemble(&common, &ensemble_report, &state_info,
             state_wfn_view, report_out);
-        if (rc == AIM_OK) rc = aim_gasscf_seed_reference_energy(ctx, seed_wfn,
-            report_out->two_spin_S, &report_out->seed_energy_ha);
-        if (rc == AIM_OK) report_out->correlation_energy_ha =
-            report_out->total_energy_ha - report_out->seed_energy_ha;
+        if (rc == AIM_OK) {
+            const int32_t seed_energy_status = aim_gasscf_seed_reference_energy(ctx, seed_wfn,
+                report_out->two_spin_S, &report_out->seed_energy_ha);
+            if (seed_energy_status == AIM_OK) {
+                report_out->correlation_energy_ha = report_out->total_energy_ha - report_out->seed_energy_ha;
+            } else {
+                report_out->seed_energy_ha = NAN;
+                report_out->correlation_energy_ha = NAN;
+                snprintf(report_out->detail, sizeof(report_out->detail),
+                    "joint GASSCF converged; seed-reference energy diagnostic unavailable (status %d)",
+                    (int)seed_energy_status);
+            }
+        }
     }
     if (rc != AIM_OK) {
         aim_gasscf_not_run(report_out, rc,
@@ -5868,8 +5841,10 @@ static int32_t aim_gas_ensemble_attach_private_state(
     state->sym.rot_full_ops = point->project_orbitals && !shared->exact_axial ? shared->n_ops : 0;
     state->sym.rot_full_iters = point->project_orbitals ? 1 : 0;
     state->sym.n_det_full = sector->n_det;
-    state->sym.n_det_ci = sector->n_det;
     state->sym.ci_blocked = sector->spatial_projector || sector->axial_projector;
+    state->sym.n_det_ci = sector->n_det;
+    if (sector->spatial_projector) state->sym.n_det_ci = sector->solve_report.sector_dimension;
+    if (sector->axial_projector) state->sym.n_det_ci = aim_axial_ci_rank(sector->axial_projector);
     snprintf(state->sym.constraint, sizeof(state->sym.constraint),
         "joint analytic Newton; exact spin sector; orbital projection %s after weighted RDM covariance checks",
         point->project_orbitals ? "active" : "inactive");
