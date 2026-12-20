@@ -578,12 +578,44 @@ static int32_t aim_scene_flow_eval(const aim_wfn *wfn, const double xyz[3], doub
 
 /* A normalized-gradient Euler step is accepted only after the analytic density jet proves an actual decrease.
  * At most AIM_SCENE_FLOW_MAX_BACKTRACK additional jet evaluations are made per output segment. */
+static void aim_scene_project_point(const aim_sym_group *grp, const int32_t *ops, int32_t n_ops,
+                                    const double xyz[3], double out[3])
+{
+    if (!grp || !ops || n_ops <= 1) {
+        memcpy(out, xyz, 3u * sizeof(double));
+        return;
+    }
+    out[0] = out[1] = out[2] = 0.0;
+    for (int32_t i = 0; i < n_ops; ++i) {
+        double image[3];
+        aim_sym_apply_point(&grp->ops[ops[i]], grp->com, xyz, image);
+        for (int k = 0; k < 3; ++k) out[k] += image[k] / (double)n_ops;
+    }
+}
+
+static void aim_scene_project_vec(const aim_sym_group *grp, const int32_t *ops, int32_t n_ops,
+                                  const double vec[3], double out[3])
+{
+    if (!grp || !ops || n_ops <= 1) {
+        memcpy(out, vec, 3u * sizeof(double));
+        return;
+    }
+    out[0] = out[1] = out[2] = 0.0;
+    for (int32_t i = 0; i < n_ops; ++i) {
+        double image[3];
+        aim_sym_apply_vec(&grp->ops[ops[i]], vec, image);
+        for (int k = 0; k < 3; ++k) out[k] += image[k] / (double)n_ops;
+    }
+}
+
 static int32_t aim_scene_trace_gradflow(const aim_wfn *wfn, const double start[3],
+                                        const aim_sym_group *grp, const int32_t *stabilizer, int32_t n_stabilizer,
                                         double *pts_xyz, int32_t *n_pts_out)
 {
     if (!wfn || !start || !pts_xyz || !n_pts_out) return AIM_ERR_ARG;
     *n_pts_out = 0;
-    double p[3] = {start[0], start[1], start[2]}, jet[10];
+    double p[3], jet[10];
+    aim_scene_project_point(grp, stabilizer, n_stabilizer, start, p);
     int32_t rc = aim_scene_flow_eval(wfn, p, jet);
     if (rc != AIM_OK) return rc;
     if (jet[0] <= 1e-4) return AIM_OK;
@@ -592,14 +624,18 @@ static int32_t aim_scene_trace_gradflow(const aim_wfn *wfn, const double start[3
     double step = 0.025;
     for (int32_t iter = 1; iter < AIM_SCENE_FLOW_MAX_POINTS; ++iter) {
         const double rho = jet[0];
-        const double grad[3] = {jet[1], jet[2], jet[3]};
+        const double grad_raw[3] = {jet[1], jet[2], jet[3]};
+        double grad[3];
+        aim_scene_project_vec(grp, stabilizer, n_stabilizer, grad_raw, grad);
         const double gn = hypot(hypot(grad[0], grad[1]), grad[2]);
         if (rho <= 1e-4 || !(gn > 1e-9) || !isfinite(gn)) break;
         double h = step;
         int accepted = 0;
         double next[3], next_jet[10];
         for (int32_t bt = 0; bt < AIM_SCENE_FLOW_MAX_BACKTRACK; ++bt) {
-            for (int k = 0; k < 3; ++k) next[k] = p[k] - h * grad[k] / gn;
+            double trial[3];
+            for (int k = 0; k < 3; ++k) trial[k] = p[k] - h * grad[k] / gn;
+            aim_scene_project_point(grp, stabilizer, n_stabilizer, trial, next);
             rc = aim_scene_flow_eval(wfn, next, next_jet);
             if (rc != AIM_OK) return rc;
             if (next_jet[0] < rho && rho - next_jet[0] > 8.0 * DBL_EPSILON * fmax(1.0, fabs(rho))) {
@@ -674,10 +710,13 @@ static int32_t aim_scene_add_gradflow(aim_scene *sc, const aim_wfn *wfn,
 {
     if (!sc || !wfn || sc->n_atoms <= 0) return AIM_ERR_ARG;
     const int32_t nat = sc->n_atoms;
+    if (n_cps < 0 || n_cps > INT32_MAX - nat || (n_cps > 0 && !cps)) return AIM_ERR_RANGE;
+    const size_t source_cap = (size_t)nat + (size_t)n_cps;
+    if (source_cap > SIZE_MAX / sizeof(aim_scene_flow_source)) return AIM_ERR_RANGE;
     int32_t *atom_cp = (int32_t *)malloc((size_t)nat * sizeof(*atom_cp));
     int32_t *cp_owner = (int32_t *)malloc((size_t)(n_cps > 0 ? n_cps : 1) * sizeof(*cp_owner));
     double *atom_cp_dist = (double *)malloc((size_t)nat * sizeof(*atom_cp_dist));
-    aim_scene_flow_source *sources = (aim_scene_flow_source *)calloc((size_t)(nat + (n_cps > 0 ? n_cps : 0)), sizeof(*sources));
+    aim_scene_flow_source *sources = (aim_scene_flow_source *)calloc(source_cap, sizeof(*sources));
     if (!atom_cp || !cp_owner || !atom_cp_dist || !sources) {
         free(atom_cp); free(cp_owner); free(atom_cp_dist); free(sources);
         return AIM_ERR_NOMEM;
@@ -887,8 +926,27 @@ static int32_t aim_scene_add_gradflow(aim_scene *sc, const aim_wfn *wfn,
     int32_t status = AIM_OK;
     for (int32_t i = 0; i < n_seeds; ++i) {
         if (seeds[i].rep != i) continue;
+        int32_t stabilizer[AIM_SYM_MAX_OPS], n_stabilizer = 0;
+        if (have_state_sym && state_grp->is_linear && state_grp->is_axial_exact) {
+            const double state_match = state_grp->site_tol > 0.0 ? state_grp->site_tol : 1e-5;
+            const double scale = 1.0 + fmax(fabs(seeds[i].xyz[0]),
+                                            fmax(fabs(seeds[i].xyz[1]), fabs(seeds[i].xyz[2])));
+            const double fixed_tol = 128.0 * DBL_EPSILON * scale;
+            for (int32_t g = 0; g < state_grp->n_ops && n_stabilizer < AIM_SYM_MAX_OPS; ++g) {
+                int32_t image_source = seeds[i].source;
+                if (aim_scene_flow_source_image(state_grp, have_state_sym, sources, n_sources,
+                                                seeds[i].source, g, state_match, &image_source) != AIM_OK ||
+                    image_source != seeds[i].source) continue;
+                double image_xyz[3];
+                aim_sym_apply_point(&state_grp->ops[g], state_grp->com, seeds[i].xyz, image_xyz);
+                if (aim_scene_dist3(image_xyz, seeds[i].xyz) <= fixed_tol) {
+                    stabilizer[n_stabilizer++] = g;
+                }
+            }
+        }
         int32_t n_pts = 0;
-        status = aim_scene_trace_gradflow(wfn, seeds[i].xyz, path, &n_pts);
+        status = aim_scene_trace_gradflow(wfn, seeds[i].xyz, state_grp, stabilizer,
+                                          n_stabilizer, path, &n_pts);
         if (status != AIM_OK) break;
         if (n_pts < 3) continue;
         for (int32_t j = i; j < n_seeds; ++j) {

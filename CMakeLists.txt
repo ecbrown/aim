@@ -2200,6 +2200,12 @@ aim_add_c_test_pair(c_flow_determinism flow_determinism LOCK flow_determinism_sc
 # the work of equivalent atoms; the public interface only, so every case has a hosted twin
 aim_add_c_test_pair(c_sym_parity sym_parity CASES df zero_ode scene atoms electric magnetic)
 
+add_executable(test_scene_gradflow_c tests/test_scene_gradflow.c)
+target_link_libraries(test_scene_gradflow_c PRIVATE aim_static)
+target_include_directories(test_scene_gradflow_c PRIVATE src)
+aim_apply_c_flags(test_scene_gradflow_c FALSE)
+add_test(NAME c_scene_gradflow COMMAND test_scene_gradflow_c)
+
 add_executable(test_cli_modes_c tests/test_cli_modes.c)
 target_link_libraries(test_cli_modes_c PRIVATE aim)
 target_compile_definitions(test_cli_modes_c PRIVATE
