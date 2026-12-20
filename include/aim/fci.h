@@ -140,23 +140,33 @@ typedef struct aim_eto_dm_result {
     double  bcp_hessian_eig[3];    /* Spatial eigenvalues of the number density at its axial BCP, NaN if unavailable */
 } aim_eto_dm_result;
 
+/* Seven-node Chebyshev comparator, including the fitted equilibrium
+ * and fitted clamped values. Keep this caller-allocated layout stable. */
 typedef struct aim_eto_vib_result {
-    double  R_eq_bohr;           /* Stationary point from analytic dE/dR. */
-    double  omega_vib_au;        /* Seven-node Chebyshev curvature comparator. */
-    double  zpe_ha;              /* Seven-node Chebyshev curvature comparator. */
-    double  E_v0_ha;             /* E(R_eq) plus comparator harmonic ZPE. */
-    double  alpha_par_bo;        /* Analytic field response at analytic R_eq. */
-    double  alpha_par_v0;        /* Seven-node response-curve comparator. */
-    double  alpha_perp_bo;       /* Analytic field response at analytic R_eq. */
-    double  alpha_perp_v0;       /* Seven-node response-curve comparator. */
-    double  sigma_A_bo_ppm;      /* Analytic magnetic response at analytic R_eq. */
-    double  sigma_A_v0_ppm;      /* Seven-node response-curve comparator. */
-    double  sigma_B_bo_ppm;      /* Analytic magnetic response at analytic R_eq. */
-    double  sigma_B_v0_ppm;      /* Seven-node response-curve comparator. */
-    double  d2E_dR2_ha_bohr2;    /* Stationary analytic clamped-energy R jet, including 1/R. */
-    double  d3E_dR3_ha_bohr3;    /* Stationary analytic clamped-energy R jet, including 1/R. */
-    double  d2alpha_par_dR2_au_bohr2; /* Analytic scalar axial -E_RRFF at the clamped equilibrium. */
+    double  R_eq_bohr;
+    double  omega_vib_au;
+    double  zpe_ha;
+    double  E_v0_ha;
+    double  alpha_par_bo;
+    double  alpha_par_v0;
+    double  alpha_perp_bo;
+    double  alpha_perp_v0;
+    double  sigma_A_bo_ppm;
+    double  sigma_A_v0_ppm;
+    double  sigma_B_bo_ppm;
+    double  sigma_B_v0_ppm;
 } aim_eto_vib_result;
+
+typedef struct aim_eto_vib_jets {
+    double  R_eq_bohr;               /* Stationary point from analytic dE/dR. */
+    double  alpha_par_bo;            /* Axial -E_FF at R_eq from the stationary pencil. */
+    double  alpha_par_stark_au;      /* Separate fixed-R axial Stark response at R_eq. */
+    double  d2E_dR2_ha_bohr2;        /* Includes the derivative of the 1/R repulsion. */
+    double  d3E_dR3_ha_bohr3;        /* Includes the derivative of the 1/R repulsion. */
+    double  d2alpha_par_dR2_au_bohr2; /* Axial -E_RRFF at R_eq. */
+    int32_t n_xi;                    /* Spatial m=0 basis orders used for the jets. */
+    int32_t n_eta;
+} aim_eto_vib_jets;
 
 typedef struct aim_stark_closure_report {
     double  R_bohr;
@@ -247,12 +257,7 @@ AIM_API int32_t aim_run_eto_2e_fci(
     double *E0_ha_out,
     double *cusp_ratio_A_out);
 
-/* Clamped-ion isotope model. R_eq and the appended second/third total-energy
- * R derivatives come from analytic stationary response of the energy-dependent
- * ETO generalized eigenproblem, including the selected point or finite-nucleus
- * potential and explicit 1/R repulsion. Harmonic/cubic vibrational quantities
- * and v=0 response averages remain a seven-node Chebyshev comparator pending numerical
- * qualification of the analytic energy and response jets. */
+/* Clamped one-electron isotope comparator with a seven-node Chebyshev fit. */
 AIM_API int32_t aim_eval_eto_vibrational_isotope(
     aim_ctx *ctx,
     double mass_A_me,
@@ -260,6 +265,22 @@ AIM_API int32_t aim_eval_eto_vibrational_isotope(
     double c_au,
     int32_t finite_nucleus,
     aim_eto_vib_result *out);
+
+/* Stationary clamped one-electron ETO derivatives for two unit charges,
+ * with point (0) or finite Gaussian (1) nuclear attraction and 1/R repulsion.
+ * The simple axial root must have an equilibrium within [1.8,2.2] bohr.
+ * Above 128 spatial functions the mixed response returns AIM_ERR_UNSUPPORTED.
+ * jets_out is required. A non-NULL comparator_out_opt also requests the
+ * separate seven-node fit at its own equilibrium. Only success writes outputs.
+ * No spectral fit supplies any jet. Magnetic and transverse R jets are unavailable. */
+AIM_API int32_t aim_eval_eto_vibrational_isotope_jets(
+    aim_ctx *ctx,
+    double mass_A_me,
+    double mass_B_me,
+    double c_au,
+    int32_t finite_nucleus,
+    aim_eto_vib_result *comparator_out_opt,
+    aim_eto_vib_jets *jets_out);
 
 typedef enum aim_h2p_series_rung_id {
     AIM_H2P_RUNG_KEITH_BADER_ETO   = 0, /* Clamped nonrelativistic electronic ETO */

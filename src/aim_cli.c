@@ -448,6 +448,10 @@ static void print_usage(FILE *fp)
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME);
+    fprintf(fp, "  %s fci <h2+|d2+|hd+> --eto-jets [--rel|--c AU] [--clamped]\n"
+                "     Clamped equilibrium, energy derivatives and axial polarizability curvature.\n"
+                "     Finite Gaussian nuclear attraction by default. No vibrational averaging.\n",
+            AIM_CLI_NAME);
     fprintf(fp, "  %s fci atom --Z Z --electrons N --basis NAME [--isotope A] [--nuclear-mass-me M] [--gas norb:min:max,...]\n"
                 "     [--spectrum-state STATE_ID [--response-frequency AU]]\n"
                 "     Field-free spin-free LS multiplets in full spherical shells; point nucleus, clamped by default.\n",
@@ -6669,6 +6673,36 @@ usage:
     return 2;
 }
 
+static int cli_fci_eto_jets(aim_ctx *ctx, const char *isotope, const double mass[2], double c_au)
+{
+    int64_t finite = 1, m_max = 0;
+    if (aim_ctx_param_is_set(ctx, aim_param_find("fci.finite_nucleus")) &&
+        aim_ctx_get_param_i64(ctx, "fci.finite_nucleus", &finite) != AIM_OK) return 2;
+    if (aim_ctx_param_is_set(ctx, aim_param_find("eto.m_max")) &&
+        (aim_ctx_get_param_i64(ctx, "eto.m_max", &m_max) != AIM_OK || m_max != 0)) {
+        fprintf(stderr, "ERROR: --eto-jets requires the axial m=0 basis\n");
+        return 2;
+    }
+    aim_eto_vib_jets jets;
+    int32_t rc = aim_eval_eto_vibrational_isotope_jets(
+        ctx, mass[0], mass[1], c_au, finite ? 1 : 0, NULL, &jets);
+    if (rc != AIM_OK) {
+        fprintf(stderr, "ERROR: analytic clamped ETO derivatives unavailable for %s (status=%d)\n",
+                isotope, (int)rc);
+        return rc == AIM_ERR_UNSUPPORTED ? 2 : 1;
+    }
+    printf("ETO_ANALYTIC_JETS isotope=%s model=clamped_one_electron axial_m=0"
+           " n_xi=%d n_eta=%d nuclear_attraction=%s kinetics=%s requested_c_au=%.16g"
+           " R_eq_bohr=%.16g alpha_par_au=%.16g alpha_par_stark_au=%.16g"
+           " d2E_dR2_ha_bohr2=%.16g d3E_dR3_ha_bohr3=%.16g d2alpha_par_dR2_au_bohr2=%.16g"
+           " transverse_RR=unavailable shielding_RR=unavailable vibration_average=not_evaluated\n",
+           isotope, (int)jets.n_xi, (int)jets.n_eta, finite ? "gaussian" : "point",
+           c_au >= 1e7 ? "nonrelativistic" : "dirac", c_au,
+           jets.R_eq_bohr, jets.alpha_par_bo, jets.alpha_par_stark_au, jets.d2E_dR2_ha_bohr2,
+           jets.d3E_dR3_ha_bohr3, jets.d2alpha_par_dR2_au_bohr2);
+    return 0;
+}
+
 static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
 {
     if (argc < 3) {
@@ -6681,6 +6715,7 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
     const char *neo_basis = "prot-sp-iso";
     const char *out_path = NULL;
     int use_eto = 0, use_neo = 0, use_rel = 0, do_series = 0, do_precision = 0, clamped = 1, clamped_set = 0;
+    int do_eto_jets = 0, codata_set = 0;
     int codata_preset = AIM_ION_CONSTANTS_CODATA2018; /* the set of the published references (Korobov et al.) */
     double c_au = AIM_C_AU;
     double ef[3] = {0.0, 0.0, 0.0}, bf[3] = {0.0, 0.0, 0.0};
@@ -6693,12 +6728,14 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
         if (strcmp(argv[i], "--basis") == 0 && i + 1 < argc) basis = argv[++i];
         else if (strcmp(argv[i], "--neo-basis") == 0 && i + 1 < argc) { neo_basis = argv[++i]; use_neo = 1; }
         else if (strcmp(argv[i], "--eto") == 0) use_eto = 1;
+        else if (strcmp(argv[i], "--eto-jets") == 0) do_eto_jets = 1;
         else if (strcmp(argv[i], "--neo") == 0) use_neo = 1;
         else if (strcmp(argv[i], "--rel") == 0) use_rel = 1;
         else if (strcmp(argv[i], "--series") == 0) do_series = 1;
         else if (strcmp(argv[i], "--precision") == 0) do_precision = 1;
         else if (strcmp(argv[i], "--codata") == 0 && i + 1 < argc) {
             const char *yr = argv[++i];
+            codata_set = 1;
             if (strcmp(yr, "2022") == 0) codata_preset = AIM_ION_CONSTANTS_CODATA2022;
             else if (strcmp(yr, "2018") == 0) codata_preset = AIM_ION_CONSTANTS_CODATA2018;
             else if (strcmp(yr, "2014") == 0) codata_preset = AIM_ION_CONSTANTS_CODATA2014;
@@ -6733,6 +6770,11 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
         }
     }
 
+    if (do_eto_jets && (basis || use_neo || out_path || do_series || do_precision || codata_set ||
+                        r_set || !clamped || ef[0] || ef[1] || ef[2] || bf[0] || bf[1] || bf[2])) {
+        fprintf(stderr, "ERROR: --eto-jets solves a clamped zero-field equilibrium in the ETO basis\n");
+        return 2;
+    }
     if (!basis) basis = do_series ? "cc-pvdz" : "epr-iii";
     if (do_series && (out_path || c_set || use_rel || use_eto || clamped_set ||
                       ef[0] || ef[1] || ef[2] || bf[0] || bf[1] || bf[2])) {
@@ -6953,6 +6995,17 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
     if (!c_set && aim_ctx_param_is_set(ctx, aim_param_find("fci.c_au"))) {
         (void)aim_ctx_get_param_f64(ctx, "fci.c_au", &c_au);
         c_set = 1;
+    }
+
+    if (do_eto_jets) {
+        int status = 2;
+        if (preset && nat == 2 && net_chg == 1)
+            status = cli_fci_eto_jets(ctx, spec, mass, use_rel || c_set ? c_au : 1e8);
+        else
+            fprintf(stderr, "ERROR: --eto-jets supports the H2+, D2+ and HD+ presets\n");
+        aim_ctx_destroy(ctx);
+        free(Z); free(mass); free(xyz);
+        return status;
     }
 
     if (!preset) {

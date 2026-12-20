@@ -10,6 +10,7 @@
  *      exact 2-RDM energy closure, FCI state-interaction <Psi_0|Op|Psi_1>, and
  *      Multicomponent NEO-FCI + EPR-III Stark closure on H2+ / D2+ / HD+
  *   --pair-archive: focused correlated H2 / seven-AO He triplet archive and format roundtrips
+ *   --eto-jets: clamped one-electron analytic isotope jets without spectral averaging
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -19,9 +20,14 @@
 #include "aim_test_threads.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+_Static_assert(sizeof(aim_eto_vib_result) == 12u * sizeof(double) &&
+               offsetof(aim_eto_vib_result, sigma_B_v0_ppm) == 11u * sizeof(double),
+               "Preserve the original caller-allocated isotope comparator ABI");
 
 #define CHECK(cond, msg)                                                                 \
     do {                                                                                 \
@@ -57,13 +63,16 @@ static void run_eto_dm_jobs(const aim_eto_dm_config *configs, int32_t task_count
     }
 }
 
-static void run_vibrational_isotope_jobs(aim_eto_vib_result results[3], int32_t statuses[3])
+static int check_vibrational_isotope_jobs(aim_eto_vib_result *comparator_opt)
 {
+    static const char *const ions[3] = {"H2+", "D2+", "HD+"};
     static const double masses[3][2] = {
         {AIM_M_PROTON_AU, AIM_M_PROTON_AU},
         {AIM_M_DEUTERON_AU, AIM_M_DEUTERON_AU},
         {AIM_M_PROTON_AU, AIM_M_DEUTERON_AU}
     };
+    aim_eto_vib_jets jets[3] = {0};
+    int32_t statuses[3];
     int32_t workers = fci_test_outer_workers(3);
     int i;
 #ifdef _OPENMP
@@ -72,13 +81,52 @@ static void run_vibrational_isotope_jobs(aim_eto_vib_result results[3], int32_t 
     (void)workers;
 #endif
     for (i = 0; i < 3; ++i) {
-        memset(&results[i], 0, sizeof(results[i]));
         aim_ctx *task_ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
-        statuses[i] = task_ctx ? aim_eval_eto_vibrational_isotope(
-                                     task_ctx, masses[i][0], masses[i][1], AIM_C_AU, 1, &results[i])
+        statuses[i] = task_ctx ? aim_eval_eto_vibrational_isotope_jets(
+                                     task_ctx, masses[i][0], masses[i][1], AIM_C_AU, 1,
+                                     comparator_opt ? &comparator_opt[i] : NULL, &jets[i])
                                : AIM_ERR_NOMEM;
         aim_ctx_destroy(task_ctx);
     }
+    for (i = 0; i < 3; ++i) {
+        const aim_eto_vib_jets *j = &jets[i];
+        if (statuses[i] != AIM_OK) {
+            fprintf(stderr, "Clamped %s ETO jet status %d\n", ions[i], (int)statuses[i]);
+            return 1;
+        }
+        printf("Clamped %s ETO R_eq=%.14g E_RR=%.14g E_RRR=%.14g"
+               " alpha_par=%.14g alpha_par_stark=%.14g alpha_par_RR=%.14g\n",
+               ions[i], j->R_eq_bohr, j->d2E_dR2_ha_bohr2, j->d3E_dR3_ha_bohr3,
+               j->alpha_par_bo, j->alpha_par_stark_au, j->d2alpha_par_dR2_au_bohr2);
+        CHECK(j->n_xi == 8 && j->n_eta == 5 && j->R_eq_bohr > 1.8 && j->R_eq_bohr < 2.2 &&
+              isfinite(j->d2E_dR2_ha_bohr2) && j->d2E_dR2_ha_bohr2 > 0.0 &&
+              isfinite(j->d3E_dR3_ha_bohr3) && isfinite(j->d2alpha_par_dR2_au_bohr2),
+              "finite-nucleus analytic ETO equilibrium and energy and axial response derivatives");
+        CHECK(isfinite(j->alpha_par_bo) && j->alpha_par_bo > 0.0 &&
+              isfinite(j->alpha_par_stark_au) &&
+              fabs(j->alpha_par_bo - j->alpha_par_stark_au) <= 2e-6 * (1.0 + fabs(j->alpha_par_stark_au)),
+              "mixed pencil field curvature agrees with independent fixed-R Stark response");
+    }
+    return 0;
+}
+
+static int check_eto_jet_refusals(void)
+{
+    aim_eto_vib_result comparator = {.R_eq_bohr = -1.0};
+    aim_eto_vib_jets jets = {.R_eq_bohr = -2.0};
+    CHECK(aim_eval_eto_vibrational_isotope(NULL, NAN, 0.0, AIM_C_AU, 1, &comparator) == AIM_ERR_ARG,
+          "legacy isotope comparator still rejects invalid masses");
+    CHECK(aim_eval_eto_vibrational_isotope_jets(NULL, 0.0, 0.0, AIM_C_AU, 1, &comparator, NULL) ==
+          AIM_ERR_ARG, "analytic isotope output is mandatory");
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+    CHECK(ctx != NULL, "context for mixed ETO dimension refusal");
+    int32_t rc = aim_ctx_set_param_i64(ctx, "eto.n_xi", 26);
+    if (rc == AIM_OK)
+        rc = aim_eval_eto_vibrational_isotope_jets(ctx, 0.0, 0.0, AIM_C_AU, 1, &comparator, &jets);
+    aim_ctx_destroy(ctx);
+    CHECK(rc == AIM_ERR_UNSUPPORTED && comparator.R_eq_bohr == -1.0 && jets.R_eq_bohr == -2.0,
+          "130 spatial functions refuse before evaluation and leave both outputs untouched");
+    return 0;
 }
 
 static void run_h2p_series_jobs(aim_h2p_series_report results[2], int32_t statuses[2])
@@ -330,6 +378,10 @@ static int require_joint_pauli_shielding(void)
 int main(int argc, char **argv)
 {
     CHECK(aim_test_serial_openblas(), "serial OpenBLAS test budget");
+    if (argc == 2 && strcmp(argv[1], "--eto-jets") == 0) {
+        if (check_eto_jet_refusals() != 0) return 1;
+        return check_vibrational_isotope_jobs(NULL);
+    }
     if (argc == 2 && strcmp(argv[1], "--pair-archive") == 0) {
         aim_ctx *pair_ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
         if (!pair_ctx) {
@@ -514,32 +566,14 @@ int main(int argc, char **argv)
               "cation field energy changes by Q times F dot displacement of the origin");
 
         aim_eto_vib_result vibrational[3];
-        int32_t vib_status[3];
-        /* The jobs own the configured AIM worker budget; each child context stays serial. */
-        run_vibrational_isotope_jobs(vibrational, vib_status);
-        CHECK(vib_status[0] == AIM_OK, "vib H2+");
-        CHECK(vib_status[1] == AIM_OK, "vib D2+");
-        CHECK(vib_status[2] == AIM_OK, "vib HD+");
+        CHECK(check_vibrational_isotope_jobs(vibrational) == 0, "isotope jets and separate comparator");
         aim_eto_vib_result v_h2p = vibrational[0];
         aim_eto_vib_result v_d2p = vibrational[1];
         aim_eto_vib_result v_hdp = vibrational[2];
-        CHECK(isfinite(v_h2p.d2E_dR2_ha_bohr2) && v_h2p.d2E_dR2_ha_bohr2 > 0.0 &&
-              isfinite(v_h2p.d3E_dR3_ha_bohr3) &&
-              isfinite(v_h2p.d2alpha_par_dR2_au_bohr2) &&
-              isfinite(v_d2p.d2E_dR2_ha_bohr2) && v_d2p.d2E_dR2_ha_bohr2 > 0.0 &&
-              isfinite(v_d2p.d3E_dR3_ha_bohr3) &&
-              isfinite(v_d2p.d2alpha_par_dR2_au_bohr2) &&
-              isfinite(v_hdp.d2E_dR2_ha_bohr2) && v_hdp.d2E_dR2_ha_bohr2 > 0.0 &&
-              isfinite(v_hdp.d3E_dR3_ha_bohr3) &&
-              isfinite(v_hdp.d2alpha_par_dR2_au_bohr2),
-              "analytic finite-nucleus stationary ETO energy and axial response R jets for H2+, D2+, and HD+");
-        printf("Isotope ETO+vib: H2+(v=0 E=%.7f a_par=%.4f sig=%.4f) | D2+(E=%.7f a_par=%.4f sig=%.4f) | HD+(E=%.7f a_par=%.4f sigH=%.4f sigD=%.4f)\n",
+        printf("Seven-node Chebyshev comparator H2+(v=0 E=%.7f a_par=%.4f sig=%.4f) | D2+(E=%.7f a_par=%.4f sig=%.4f) | HD+(E=%.7f a_par=%.4f sigH=%.4f sigD=%.4f)\n",
                v_h2p.E_v0_ha, v_h2p.alpha_par_v0, v_h2p.sigma_A_v0_ppm,
                v_d2p.E_v0_ha, v_d2p.alpha_par_v0, v_d2p.sigma_A_v0_ppm,
                v_hdp.E_v0_ha, v_hdp.alpha_par_v0, v_hdp.sigma_A_v0_ppm, v_hdp.sigma_B_v0_ppm);
-        printf("Clamped analytic alpha_par,RR (a.u./bohr^2): H2+=%.9e D2+=%.9e HD+=%.9e\n",
-               v_h2p.d2alpha_par_dR2_au_bohr2, v_d2p.d2alpha_par_dR2_au_bohr2,
-               v_hdp.d2alpha_par_dR2_au_bohr2);
         CHECK(v_d2p.E_v0_ha < v_hdp.E_v0_ha && v_hdp.E_v0_ha < v_h2p.E_v0_ha, "Isotope ZPE ordering E(D2+) < E(HD+) < E(H2+)");
         CHECK(v_d2p.alpha_par_v0 < v_h2p.alpha_par_v0, "Isotope polarizability shift alpha(D2+) < alpha(H2+)");
     }

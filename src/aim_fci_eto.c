@@ -1104,6 +1104,20 @@ static int32_t aim_eto_ctx_i32(const aim_ctx *ctx, const char *key, int32_t *out
     return AIM_OK;
 }
 
+/* Resolve overrides before allocating an eigenspace. The mixed response
+ * has a smaller spatial dimension limit than the ordinary ETO solver. */
+static int32_t aim_eto_basis_orders(const aim_ctx *ctx, const aim_eto_dm_config *cfg,
+                                    int32_t *n_xi, int32_t *n_eta)
+{
+    *n_xi = cfg->n_xi;
+    *n_eta = cfg->n_eta;
+    if (aim_eto_ctx_i32(ctx, "eto.n_xi", n_xi) != AIM_OK ||
+        aim_eto_ctx_i32(ctx, "eto.n_eta", n_eta) != AIM_OK ||
+        *n_xi < 0 || *n_xi > AIM_ETO_MAX_XI ||
+        *n_eta < 0 || *n_eta > AIM_ETO_MAX_ETA) return AIM_ERR_RANGE;
+    return AIM_OK;
+}
+
 static int32_t aim_eto_setup_ctx(const aim_ctx *ctx, const aim_eto_dm_config *cfg, aim_eto_state_ctx *sc)
 {
     if (!cfg || !sc) return AIM_ERR_ARG;
@@ -1112,20 +1126,15 @@ static int32_t aim_eto_setup_ctx(const aim_ctx *ctx, const aim_eto_dm_config *cf
         !isfinite(cfg->Z_A) || cfg->Z_A <= 0.0 || !isfinite(cfg->Z_B) || cfg->Z_B < 0.0 ||
         !isfinite(cfg->mass_A_me) || !isfinite(cfg->mass_B_me) ||
         isnan(cfg->c_au) || cfg->c_au == -INFINITY || !isfinite(cfg->zeta_scale)) return AIM_ERR_ARG;
-    int32_t cfg_n_xi = cfg->n_xi;
-    int32_t cfg_n_eta = cfg->n_eta;
+    int32_t cfg_n_xi, cfg_n_eta;
     double cfg_zeta = cfg->zeta_scale;
-    if (aim_eto_ctx_i32(ctx, "eto.n_xi", &cfg_n_xi) != AIM_OK) return AIM_ERR_RANGE;
-    if (aim_eto_ctx_i32(ctx, "eto.n_eta", &cfg_n_eta) != AIM_OK) return AIM_ERR_RANGE;
+    if (aim_eto_basis_orders(ctx, cfg, &cfg_n_xi, &cfg_n_eta) != AIM_OK) return AIM_ERR_RANGE;
     if (ctx && aim_ctx_param_is_set(ctx, aim_param_find("eto.zeta_scale"))) {
         double zv = 0.0;
         if (aim_ctx_get_param_f64(ctx, "eto.zeta_scale", &zv) != AIM_OK) return AIM_ERR_RANGE;
         cfg_zeta = zv;
     }
-    if (cfg->m_max < 0 || cfg->m_max > AIM_ETO_MAX_M ||
-        cfg_n_xi < 0 || cfg_n_xi > AIM_ETO_MAX_XI ||
-        cfg_n_eta < 0 || cfg_n_eta > AIM_ETO_MAX_ETA)
-        return AIM_ERR_RANGE;
+    if (cfg->m_max < 0 || cfg->m_max > AIM_ETO_MAX_M) return AIM_ERR_RANGE;
     for (int k = 0; k < 3; ++k) {
         if (!isfinite(cfg->e_field_au[k]) || !isfinite(cfg->b_field_au[k]) ||
             !isfinite(cfg->gauge_origin_bohr[k])) return AIM_ERR_ARG;
@@ -4198,51 +4207,8 @@ static void aim_eto_vib_average(int n_nodes, const double *vals, double center, 
     *averaged = v0 + slope * mean_shift + 0.5 * curve * variance;
 }
 
-static int32_t aim_eto_vib_spectral_comparator(
-    const double energy[7], const double axial[7], const double transverse[7],
-    const double shield_A[7], const double shield_B[7], double center, double half,
-    double R_eq, double mu, aim_eto_vib_result *out)
-{
-    if (!energy || !axial || !transverse || !shield_A || !shield_B || !out ||
-        !(half > 0.0) || !(mu > 0.0)) return AIM_ERR_ARG;
-    double ec[7];
-    aim_eto_cheb_fit(7, energy, ec);
-    const double x_eq = (R_eq - center) / half;
-    if (!isfinite(x_eq) || fabs(x_eq) > 1.0) return AIM_ERR_CONVERGE;
-    double e2 = 0.0, e3 = 0.0;
-    aim_eto_cheb_eval3(7, ec, x_eq, NULL, NULL, &e2, &e3);
-    const double k2 = e2 / (half * half);
-    const double k3 = e3 / (half * half * half);
-    if (!(k2 > 0.0) || !isfinite(k3)) return AIM_ERR_CONVERGE;
-    const double omega = sqrt(k2 / mu);
-    const double variance = 0.5 / (mu * omega);
-    const double shift = -0.5 * k3 * variance / k2;
-    if (!isfinite(omega) || !isfinite(variance) || !isfinite(shift)) return AIM_ERR_RANGE;
-
-    out->omega_vib_au = omega;
-    out->zpe_ha = 0.5 * omega;
-    double comparator_clamped = 0.0;
-    aim_eto_vib_average(7, axial, center, half, R_eq, shift, variance, &comparator_clamped, &out->alpha_par_v0);
-    aim_eto_vib_average(7, transverse, center, half, R_eq, shift, variance, &comparator_clamped, &out->alpha_perp_v0);
-    aim_eto_vib_average(7, shield_A, center, half, R_eq, shift, variance, &comparator_clamped, &out->sigma_A_v0_ppm);
-    aim_eto_vib_average(7, shield_B, center, half, R_eq, shift, variance, &comparator_clamped, &out->sigma_B_v0_ppm);
-    return AIM_OK;
-}
-
-/* The equilibrium, energy jets, and axial alpha_RR path below use stationary
- * analytic response of the clamped generalized eigenproblem. The finite R fit
- * retained here remains the comparator for harmonic/cubic and v=0 response
- * outputs; those replacements and the magnetic-current R² path remain pending
- * independent numerical qualification. */
-static int32_t aim_eto_vib_analytic_equilibrium(
-    aim_ctx *ctx, const aim_eto_dm_config *cfg, double *R_eq_out);
-static int32_t aim_eto_vib_energy_jets_at(
-    aim_ctx *ctx, const aim_eto_dm_config *cfg, double R,
-    double *E2_total_out, double *E3_total_out);
-static int32_t aim_eto_vib_axial_mixed_jet_at(
-    aim_ctx *ctx, const aim_eto_dm_config *cfg, double R,
-    double *E_RRFF_out, double *alpha_axial_out);
-
+/* Compatibility comparator. All equilibrium and response quantities here
+ * come from the original seven-node Chebyshev model. */
 int32_t aim_eval_eto_vibrational_isotope(aim_ctx *ctx, double mass_A_me, double mass_B_me, double c_au,
                                          int32_t finite_nucleus, aim_eto_vib_result *out)
 {
@@ -4254,18 +4220,6 @@ int32_t aim_eval_eto_vibrational_isotope(aim_ctx *ctx, double mass_A_me, double 
     double mu = 1.0 / (1.0 / mA + 1.0 / mB);
     enum { N_VIB = 7 };
     const double center = 2.0, half = 0.20;
-    aim_eto_dm_config base_cfg;
-    aim_eto_dm_config_default(&base_cfg);
-    base_cfg.mass_A_me = mA;
-    base_cfg.mass_B_me = mB;
-    base_cfg.c_au = c_au;
-    base_cfg.finite_nucleus = finite_nucleus;
-    base_cfg.clamped_bo = 1;
-    base_cfg.m_max = 0;
-    double R_eq = 0.0;
-    int32_t rc = aim_eto_vib_analytic_equilibrium(ctx, &base_cfg, &R_eq);
-    if (rc != AIM_OK) return rc;
-
     double energy[N_VIB], axial[N_VIB], transverse[N_VIB], shield_A[N_VIB], shield_B[N_VIB];
     for (int m = 0; m < N_VIB; ++m) {
         double x = cos(AIM_ETO_PI * (double)m / (double)(N_VIB - 1));
@@ -4279,7 +4233,7 @@ int32_t aim_eval_eto_vibrational_isotope(aim_ctx *ctx, double mass_A_me, double 
         cfg.clamped_bo = 1;
         cfg.m_max = 1;
         aim_eto_dm_result zero;
-        rc = aim_eto_run_dm_internal(ctx, &cfg, 1, &zero);
+        int32_t rc = aim_eto_run_dm_internal(ctx, &cfg, 1, &zero);
         if (rc != AIM_OK) return rc;
         energy[m] = zero.E_total_ha;
         shield_A[m] = zero.sigma_iso_A_ppm;
@@ -4295,41 +4249,36 @@ int32_t aim_eval_eto_vibrational_isotope(aim_ctx *ctx, double mass_A_me, double 
         transverse[m] = sr.alpha_au;
     }
 
-    aim_eto_dm_config eq_cfg = base_cfg;
-    eq_cfg.R_bohr = R_eq;
-    double E2_total = 0.0, E3_total = 0.0;
-    rc = aim_eto_vib_energy_jets_at(ctx, &base_cfg, R_eq, &E2_total, &E3_total);
-    if (rc != AIM_OK) return rc;
-    eq_cfg.m_max = 1;
-    aim_eto_dm_result zero_eq;
-    rc = aim_eto_run_dm_internal(ctx, &eq_cfg, 1, &zero_eq);
-    if (rc != AIM_OK) return rc;
-    aim_eto_stark_result stark_eq;
-    rc = aim_eto_eval_stark_response(ctx, &eq_cfg, 2, &stark_eq);
-    if (rc != AIM_OK) return rc;
-    const double alpha_par_bo = stark_eq.alpha_au;
-    double E_RRFF = 0.0, alpha_axial_jet = 0.0;
-    rc = aim_eto_vib_axial_mixed_jet_at(
-        ctx, &base_cfg, R_eq, &E_RRFF, &alpha_axial_jet);
-    if (rc != AIM_OK) return rc;
-    if (!isfinite(alpha_axial_jet) || !isfinite(alpha_par_bo) ||
-        fabs(alpha_axial_jet - alpha_par_bo) > 2e-6 * (1.0 + fabs(alpha_par_bo)))
-        return AIM_ERR_PRECISION;
-    rc = aim_eto_eval_stark_response(ctx, &eq_cfg, 0, &stark_eq);
-    if (rc != AIM_OK) return rc;
+    double ec[N_VIB];
+    aim_eto_cheb_fit(N_VIB, energy, ec);
+    double x_eq = 0.0;
+    for (int it = 0; it < 16; ++it) {
+        double f0, f1, f2;
+        aim_eto_cheb_eval3(N_VIB, ec, x_eq, &f0, &f1, &f2, NULL);
+        if (!(fabs(f2) > 1e-12)) return AIM_ERR_CONVERGE;
+        double dx = -f1 / f2;
+        x_eq += dx;
+        if (fabs(dx) < 1e-13) break;
+    }
+    if (!isfinite(x_eq) || fabs(x_eq) > 1.0) return AIM_ERR_CONVERGE;
+    double e0 = 0.0, e1 = 0.0, e2 = 0.0, e3 = 0.0;
+    aim_eto_cheb_eval3(N_VIB, ec, x_eq, &e0, &e1, &e2, &e3);
+    double k2 = e2 / (half * half);
+    double k3 = e3 / (half * half * half);
+    if (!(k2 > 0.0)) return AIM_ERR_CONVERGE;
+    double omega = sqrt(k2 / mu);
+    double variance = 0.5 / (mu * omega);
+    double shift = -0.5 * k3 * variance / k2;
+    if (!isfinite(omega) || !isfinite(shift)) return AIM_ERR_RANGE;
 
-    out->R_eq_bohr = R_eq;
-    out->alpha_par_bo = alpha_par_bo;
-    out->alpha_perp_bo = stark_eq.alpha_au;
-    out->sigma_A_bo_ppm = zero_eq.sigma_iso_A_ppm;
-    out->sigma_B_bo_ppm = zero_eq.sigma_iso_B_ppm;
-    out->d2E_dR2_ha_bohr2 = E2_total;
-    out->d3E_dR3_ha_bohr3 = E3_total;
-    out->d2alpha_par_dR2_au_bohr2 = -E_RRFF;
-    rc = aim_eto_vib_spectral_comparator(energy, axial, transverse, shield_A, shield_B,
-                                         center, half, R_eq, mu, out);
-    if (rc != AIM_OK) return rc;
-    out->E_v0_ha = zero_eq.E_total_ha + out->zpe_ha;
+    out->R_eq_bohr = center + half * x_eq;
+    out->omega_vib_au = omega;
+    out->zpe_ha = 0.5 * omega;
+    out->E_v0_ha = e0 + out->zpe_ha;
+    aim_eto_vib_average(N_VIB, axial, center, half, out->R_eq_bohr, shift, variance, &out->alpha_par_bo, &out->alpha_par_v0);
+    aim_eto_vib_average(N_VIB, transverse, center, half, out->R_eq_bohr, shift, variance, &out->alpha_perp_bo, &out->alpha_perp_v0);
+    aim_eto_vib_average(N_VIB, shield_A, center, half, out->R_eq_bohr, shift, variance, &out->sigma_A_bo_ppm, &out->sigma_A_v0_ppm);
+    aim_eto_vib_average(N_VIB, shield_B, center, half, out->R_eq_bohr, shift, variance, &out->sigma_B_bo_ppm, &out->sigma_B_v0_ppm);
     return AIM_OK;
 }
 
@@ -5640,6 +5589,58 @@ static int32_t aim_eto_vib_analytic_equilibrium(
     }
     *R_eq_out = lo + 0.5 * (hi - lo);
     return isfinite(*R_eq_out) ? AIM_OK : AIM_ERR_RANGE;
+}
+
+int32_t aim_eval_eto_vibrational_isotope_jets(
+    aim_ctx *ctx, double mass_A_me, double mass_B_me, double c_au, int32_t finite_nucleus,
+    aim_eto_vib_result *comparator_out_opt, aim_eto_vib_jets *jets_out)
+{
+    if (!jets_out || !isfinite(mass_A_me) || !isfinite(mass_B_me) ||
+        isnan(c_au) || c_au == -INFINITY || (finite_nucleus != 0 && finite_nucleus != 1))
+        return AIM_ERR_ARG;
+    aim_eto_dm_config cfg;
+    aim_eto_dm_config_default(&cfg);
+    if (mass_A_me > 0.0) cfg.mass_A_me = mass_A_me;
+    if (mass_B_me > 0.0) cfg.mass_B_me = mass_B_me;
+    cfg.c_au = c_au;
+    cfg.finite_nucleus = finite_nucleus;
+    cfg.clamped_bo = 1;
+    cfg.m_max = 0;
+    aim_eto_vib_jets jets = {0};
+    int32_t rc = aim_eto_basis_orders(ctx, &cfg, &jets.n_xi, &jets.n_eta);
+    if (rc != AIM_OK) return rc;
+    if (!jets.n_xi) jets.n_xi = cfg.n_xi;
+    if (!jets.n_eta) jets.n_eta = cfg.n_eta;
+    if (jets.n_xi * jets.n_eta > AIM_ETO_MIXED_MAX_DIM) return AIM_ERR_UNSUPPORTED;
+
+    rc = aim_eto_vib_analytic_equilibrium(ctx, &cfg, &jets.R_eq_bohr);
+    if (rc != AIM_OK) return rc;
+    cfg.R_bohr = jets.R_eq_bohr;
+    rc = aim_eto_vib_energy_jets_at(ctx, &cfg, cfg.R_bohr,
+                                    &jets.d2E_dR2_ha_bohr2, &jets.d3E_dR3_ha_bohr3);
+    if (rc != AIM_OK) return rc;
+    if (!(jets.d2E_dR2_ha_bohr2 > 0.0)) return AIM_ERR_CONVERGE;
+    double E_RRFF = 0.0;
+    rc = aim_eto_vib_axial_mixed_jet_at(ctx, &cfg, cfg.R_bohr, &E_RRFF, &jets.alpha_par_bo);
+    if (rc != AIM_OK) return rc;
+    jets.d2alpha_par_dR2_au_bohr2 = -E_RRFF;
+    aim_eto_stark_result fixed;
+    rc = aim_eto_eval_stark_response(ctx, &cfg, 2, &fixed);
+    if (rc != AIM_OK) return rc;
+    jets.alpha_par_stark_au = fixed.alpha_au;
+    if (!isfinite(jets.alpha_par_bo) || !isfinite(fixed.alpha_au) ||
+        fabs(jets.alpha_par_bo - fixed.alpha_au) > 2e-6 * (1.0 + fabs(fixed.alpha_au)))
+        return AIM_ERR_PRECISION;
+
+    if (comparator_out_opt) {
+        aim_eto_vib_result comparator;
+        rc = aim_eval_eto_vibrational_isotope(ctx, cfg.mass_A_me, cfg.mass_B_me,
+                                              c_au, finite_nucleus, &comparator);
+        if (rc != AIM_OK) return rc;
+        *comparator_out_opt = comparator;
+    }
+    *jets_out = jets;
+    return AIM_OK;
 }
 
 static int32_t aim_joint_probe_response(aim_ctx *ctx, aim_eto_dm_config cfg, double qe, aim_eto_rknot *k)

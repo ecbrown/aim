@@ -1918,6 +1918,13 @@ target_include_directories(test_eto_mixed_jet_c PRIVATE src)
 aim_apply_c_flags(test_eto_mixed_jet_c FALSE)
 add_test(NAME c_eto_mixed_jet COMMAND test_eto_mixed_jet_c)
 set_tests_properties(c_eto_mixed_jet PROPERTIES TIMEOUT 60)
+add_test(NAME c_fci_eto_jets COMMAND test_fci_stark_c --eto-jets)
+add_test(NAME c_fci_eto_jets_hosted COMMAND test_fci_stark_hosted_c --eto-jets)
+add_test(NAME c_fci_eto_jets_cli COMMAND aim_cli fci h2+ --eto-jets --rel)
+set_tests_properties(c_fci_eto_jets_cli PROPERTIES PASS_REGULAR_EXPRESSION
+  "ETO_ANALYTIC_JETS isotope=h2[+] model=clamped_one_electron.*d2alpha_par_dR2_au_bohr2=.*vibration_average=not_evaluated")
+add_test(NAME c_fci_eto_jets_reject_cm COMMAND aim_cli fci hd+ --eto-jets --cm)
+set_tests_properties(c_fci_eto_jets_reject_cm PROPERTIES WILL_FAIL TRUE)
 add_test(NAME c_fci_joint_shielding COMMAND test_fci_stark_c --require-joint-shielding)
 add_test(NAME c_fci_joint_shielding_hosted COMMAND test_fci_stark_hosted_c --require-joint-shielding)
 
@@ -2674,7 +2681,7 @@ aim_add_c_test_pair(c_wfx_roundtrip wfx_roundtrip LOCK wfx_roundtrip_scratch)
 # (CONVENTIONS.md, Section 9, item 15 records the same.)
 set(AIM_SLOW_TESTS c_warning_levels c_sym_state c_sym_cli c_bie_sector manual_series_verify manual_provenance_verify c_manual_provenance
     c_integrals_provider_libcint
-    c_fci_stark c_fci_joint_shielding c_ion_precision c_mc_aim
+    c_fci_stark c_fci_eto_jets c_fci_eto_jets_cli c_fci_joint_shielding c_ion_precision c_mc_aim
     c_basin_guide c_basins_h2o c_basins_lih c_basins_li2 c_zero_ode
     c_zero_ode_h2co_critic2 c_density_basins_li2 c_density_basins_h2o
     c_density_basins_pitchfork_0.0003 c_density_basins_pitchfork_0.002 c_density_basins_pitchfork_near
@@ -2691,7 +2698,7 @@ set(_aim_worker_tests c_warning_levels c_angular_bounds c_auto_scf c_geometry_ba
     c_symmetry_off c_sym_inversion c_sym_state c_bie_sector c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid
     c_basins_k3)
 list(APPEND _aim_worker_tests c_cps_orbit c_bie_partition)
-set(_aim_configurable_worker_tests c_fci_stark c_fci_pair_archive c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
+set(_aim_configurable_worker_tests c_fci_stark c_fci_eto_jets c_fci_eto_jets_cli c_fci_pair_archive c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
 list(APPEND AIM_SLOW_TESTS c_flow_wedge c_flow_determinism)
 list(APPEND AIM_SLOW_TESTS c_4c_adaptive_two_internal c_4c_adaptive_three_internal c_4c_adaptive_held_internal
@@ -2874,7 +2881,7 @@ foreach(t IN LISTS AIM_ALL_TESTS)
     set(_omp_serial TRUE)
   endif()
   if(AIM_LINALG_PROVIDER MATCHES "OpenBLAS" AND
-     t_pair MATCHES "^(c_fci_stark|c_fci_pair_archive|c_fci_joint_shielding|c_h2p_lchem|c_params_subsystems)$")
+     t_pair MATCHES "^(c_fci_stark|c_fci_eto_jets|c_fci_pair_archive|c_fci_joint_shielding|c_h2p_lchem|c_params_subsystems)$")
     # These tests select their AIM/OpenMP workers explicitly. Initialize the
     # default OpenMP team to one for providers that use it as the BLAS count.
     set(_omp_serial TRUE)
