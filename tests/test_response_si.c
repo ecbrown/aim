@@ -291,6 +291,27 @@ int main(int argc, char **argv)
                         nmr_mat[p], nmr_mat_sh[p], nmr_mat_sh[p] - nmr_mat[p]);
             }
         }
+        /* Failure-only C1 comparison isolates point-group folding from the
+         * target-nucleus Biot-Savart quadrature without changing the normal gate. */
+        aim_ctx *c1_ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, response_test_workers());
+        if (c1_ctx && aim_ctx_set_param_str(c1_ctx, "sym.mode", "off", NULL, 0) == AIM_OK &&
+            aim_ctx_set_param_f64(c1_ctx, "quad.tol", 1e-7) == AIM_OK) {
+            aim_magnetic_atom_result c1_at[3], c1_sh[3];
+            double c1_mat[9], c1_mat_sh[9];
+            aim_magnetic_response_report c1_rep, c1_rep_sh;
+            int32_t c1_rc = aim_eval_magnetic_response(c1_ctx, w_h2o, c1_at, c1_mat, &c1_rep);
+            if (c1_rc == AIM_OK)
+                c1_rc = aim_eval_magnetic_response(c1_ctx, w_shift, c1_sh, c1_mat_sh, &c1_rep_sh);
+            fprintf(stderr, "sym.mode=off translation diagnostic: status=%d", (int)c1_rc);
+            if (c1_rc == AIM_OK) {
+                fprintf(stderr, " dSigma(O)=%+.3e ppm; O,O basin delta=%+.3e ppm\n",
+                        c1_sh[0].nmr_sigma_iso_ppm - c1_at[0].nmr_sigma_iso_ppm,
+                        c1_mat_sh[0] - c1_mat[0]);
+            } else {
+                fprintf(stderr, "\n");
+            }
+        }
+        if (c1_ctx) aim_ctx_destroy(c1_ctx);
     }
     if (!expect(response_ref_ok,
                 "independent GIAO shielding, analytic molecular current moment and translation invariance")) {
