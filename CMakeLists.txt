@@ -1891,6 +1891,14 @@ add_test(NAME c_basin_flow_source COMMAND test_basin_flow_source_c)
 add_test(NAME c_basin_flow_cancellation COMMAND test_basin_flow_source_c cancellation)
 add_test(NAME c_basin_population_tolerance COMMAND test_basin_flow_source_c population_tolerance)
 
+# The strict azimuthal cell comparison retains a fine child-sum estimate, separates its error components, and unions
+# hard statuses from every sampled level. This source-only arithmetic regression uses the same internal helper.
+add_executable(test_basin_pcell_fine_c tests/test_basin_pcell_fine.c)
+target_link_libraries(test_basin_pcell_fine_c PRIVATE aim_static)
+target_include_directories(test_basin_pcell_fine_c PRIVATE src)
+aim_apply_c_flags(test_basin_pcell_fine_c FALSE)
+add_test(NAME c_basin_pcell_fine COMMAND test_basin_pcell_fine_c)
+
 if(AIM_HDF5_FOUND)
   add_executable(test_h5_topology_count_c tests/test_h5_topology_count.c)
   target_link_libraries(test_h5_topology_count_c PRIVATE aim_static)

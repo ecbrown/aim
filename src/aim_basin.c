@@ -2915,6 +2915,11 @@ typedef struct aim_pcell {
     double          in_N, in_L, in_E;    /* of the meridians */
     double          out_channel[AIM_BASIN_MAX_CHANNELS];
     double          in_channel[AIM_BASIN_MAX_CHANNELS];
+    /* Keep the base embedded rule and the independent parent/fine difference separate from the accepted error. */
+    double          coarse_embedded_N, coarse_embedded_L, coarse_embedded_E;
+    double          fine_difference_N, fine_difference_L, fine_difference_E;
+    double          coarse_embedded_channel[AIM_BASIN_MAX_CHANNELS];
+    double          fine_difference_channel[AIM_BASIN_MAX_CHANNELS];
 } aim_pcell;
 
 typedef struct aim_pcell_child_cache {
@@ -2923,8 +2928,137 @@ typedef struct aim_pcell_child_cache {
     int32_t capacity;
 } aim_pcell_child_cache;
 
+static void aim_pcell_copy_integrals(aim_ray_accum *dst, const aim_ray_accum *src)
+{
+    dst->N = src->N;
+    memcpy(dst->dip, src->dip, sizeof(dst->dip));
+    dst->vol = src->vol;
+    dst->G = src->G;
+    dst->K = src->K;
+    dst->V_BIE = src->V_BIE;
+    dst->err_N = src->err_N;
+    dst->err_L = src->err_L;
+    dst->err_V = src->err_V;
+    dst->angular_error_N = src->angular_error_N;
+    dst->theta_error_N = src->theta_error_N;
+    dst->phi_error_N = src->phi_error_N;
+    dst->n_channels = src->n_channels;
+    memcpy(dst->channel, src->channel, sizeof(dst->channel));
+    memcpy(dst->err_channel, src->err_channel, sizeof(dst->err_channel));
+    memcpy(dst->angular_error_channel, src->angular_error_channel, sizeof(dst->angular_error_channel));
+    memcpy(dst->theta_error_channel, src->theta_error_channel, sizeof(dst->theta_error_channel));
+    memcpy(dst->phi_error_channel, src->phi_error_channel, sizeof(dst->phi_error_channel));
+}
+
+/* Install the two child Kronrod rules as the cell value. The child accumulators carry radial and theta errors;
+ * the cell's outer error carries the independent parent/fine discrepancy plus the two child phi errors. */
+static void aim_pcell_use_fine_children(aim_pcell *parent, const aim_pcell *left, const aim_pcell *right,
+                                         int32_t n_channels)
+{
+    const aim_ray_accum coarse = parent->val;
+    aim_ray_accum fine = {0};
+    fine.n_channels = n_channels;
+    aim_ray_accum_add(&fine, &left->val, 1.0);
+    aim_ray_accum_add(&fine, &right->val, 1.0);
+
+    /* Preserve the status and work union from every sampled level, then replace only numeric estimates by fine. */
+    aim_ray_accum combined = coarse;
+    aim_ray_accum_add(&combined, &left->val, 1.0);
+    aim_ray_accum_add(&combined, &right->val, 1.0);
+    aim_pcell_copy_integrals(&combined, &fine);
+    parent->val = combined;
+
+    parent->fine_difference_N = fabs(coarse.N - fine.N);
+    parent->fine_difference_L = fabs((coarse.K - coarse.G) - (fine.K - fine.G));
+    parent->fine_difference_E = fabs((coarse.G + coarse.V_BIE) - (fine.G + fine.V_BIE));
+    parent->fine_difference_N = isfinite(parent->fine_difference_N) ? parent->fine_difference_N : INFINITY;
+    parent->fine_difference_L = isfinite(parent->fine_difference_L) ? parent->fine_difference_L : INFINITY;
+    parent->fine_difference_E = isfinite(parent->fine_difference_E) ? parent->fine_difference_E : INFINITY;
+    parent->in_N = left->in_N + right->in_N;
+    parent->in_L = left->in_L + right->in_L;
+    parent->in_E = left->in_E + right->in_E;
+    parent->out_N = parent->fine_difference_N + left->out_N + right->out_N;
+    parent->out_L = parent->fine_difference_L + left->out_L + right->out_L;
+    parent->out_E = parent->fine_difference_E + left->out_E + right->out_E;
+    for (int32_t ch = 0; ch < n_channels; ++ch) {
+        parent->fine_difference_channel[ch] = fabs(coarse.channel[ch] - fine.channel[ch]);
+        if (!isfinite(parent->fine_difference_channel[ch])) parent->fine_difference_channel[ch] = INFINITY;
+        parent->in_channel[ch] = left->in_channel[ch] + right->in_channel[ch];
+        parent->out_channel[ch] = parent->fine_difference_channel[ch] +
+                                  left->out_channel[ch] + right->out_channel[ch];
+    }
+}
+
+/* The internal arithmetic regression calls the same helper as the adaptive path. */
+AIM_INTERNAL int32_t aim_basin_test_pcell_fine_sum(void)
+{
+    aim_pcell parent = {0}, left = {0}, right = {0};
+    parent.val.n_channels = left.val.n_channels = right.val.n_channels = 1;
+    parent.val.N = 10.0;
+    parent.val.err_N = 0.9;
+    parent.val.channel[0] = 10.0;
+    parent.val.err_channel[0] = 0.9;
+    parent.val.n_points = 100;
+    parent.val.n_unresolved_nodes = 1;
+    parent.val.n_unlisted_max_nodes = 1;
+    parent.val.n_unconverged = 1;
+    parent.val.work.n_radial_owner_calls = 10;
+    parent.val.n_ray_cause[AIM_RAY_CAUSE_CAPTURE_UNRESOLVED] = 2;
+    parent.out_N = parent.coarse_embedded_N = 1.5;
+    parent.out_channel[0] = parent.coarse_embedded_channel[0] = 1.5;
+
+    left.val.N = 4.0;
+    left.val.err_N = 0.1;
+    left.val.channel[0] = 4.0;
+    left.val.err_channel[0] = 0.03;
+    left.val.angular_error_channel[0] = 0.02;
+    left.val.n_points = 120;
+    left.val.n_unresolved_nodes = 2;
+    left.val.n_unlisted_max_nodes = 2;
+    left.val.n_unconverged = 1;
+    left.val.work.n_radial_owner_calls = 12;
+    left.val.n_ray_cause[AIM_RAY_CAUSE_CAPTURE_UNRESOLVED] = 3;
+    left.in_N = 0.03;
+    left.out_N = 0.04;
+    left.in_channel[0] = 0.03;
+    left.out_channel[0] = 0.04;
+
+    right.val.N = 5.0;
+    right.val.err_N = 0.2;
+    right.val.channel[0] = 5.0;
+    right.val.err_channel[0] = 0.05;
+    right.val.angular_error_channel[0] = 0.04;
+    right.val.n_points = 140;
+    right.val.n_unresolved_nodes = 3;
+    right.val.n_unlisted_max_nodes = 4;
+    right.val.n_unconverged = 2;
+    right.val.work.n_radial_owner_calls = 14;
+    right.val.n_ray_cause[AIM_RAY_CAUSE_CAPTURE_UNRESOLVED] = 4;
+    right.in_N = 0.05;
+    right.out_N = 0.06;
+    right.in_channel[0] = 0.05;
+    right.out_channel[0] = 0.06;
+
+    aim_pcell_use_fine_children(&parent, &left, &right, 1);
+    const double expected = 1e-14;
+    if (fabs(parent.val.N - 9.0) > expected || fabs(parent.val.channel[0] - 9.0) > expected ||
+        fabs(parent.val.err_N - 0.3) > expected || fabs(parent.val.err_channel[0] - 0.08) > expected ||
+        fabs(parent.in_N - 0.08) > expected || fabs(parent.in_channel[0] - 0.08) > expected ||
+        fabs(parent.fine_difference_N - 1.0) > expected ||
+        fabs(parent.fine_difference_channel[0] - 1.0) > expected ||
+        fabs(parent.out_N - 1.10) > expected || fabs(parent.out_channel[0] - 1.10) > expected ||
+        fabs(parent.coarse_embedded_N - 1.5) > expected ||
+        fabs(parent.coarse_embedded_channel[0] - 1.5) > expected ||
+        parent.val.n_points != 360 || parent.val.n_unconverged != 4 ||
+        parent.val.n_unresolved_nodes != 6 || parent.val.n_unlisted_max_nodes != 7 ||
+        parent.val.n_ray_cause[AIM_RAY_CAUSE_CAPTURE_UNRESOLVED] != 9 ||
+        parent.val.work.n_radial_owner_calls != 36) return AIM_ERR_PRECISION;
+    return AIM_OK;
+}
+
 static void aim_basin_cubature_progress(
-    const aim_cub *c, const aim_pcell *cells, int32_t n_cells, const char *phase, int32_t status,
+    const aim_cub *c, const aim_pcell *cells, const int32_t *cell_idx, int32_t n_cells,
+    const char *phase, int32_t status,
     int64_t n_rays, int64_t n_points, int64_t n_unresolved, int64_t n_unlisted_max_nodes,
     int64_t n_coordinate_limit_events)
 {
@@ -2933,6 +3067,12 @@ static void aim_basin_cubature_progress(
     double embedded_L = 0.0, parent_L = 0.0, radial_L = 0.0;
     double embedded_E = 0.0, parent_E = 0.0, radial_E = 0.0;
     double channel_error[AIM_BASIN_MAX_CHANNELS] = {0.0};
+    double raw_channel[AIM_BASIN_MAX_CHANNELS] = {0.0};
+    double radial_channel[AIM_BASIN_MAX_CHANNELS] = {0.0};
+    double theta_channel[AIM_BASIN_MAX_CHANNELS] = {0.0};
+    double phi_channel[AIM_BASIN_MAX_CHANNELS] = {0.0};
+    double difference_channel[AIM_BASIN_MAX_CHANNELS] = {0.0};
+    double coarse_embedded_channel[AIM_BASIN_MAX_CHANNELS] = {0.0};
     double row_max[AIM_BASIN_MAX_CHANNELS] = {0.0};
     double row_ratio[AIM_BASIN_MAX_CHANNELS] = {0.0};
     int32_t group_width = c->fd->channels ? c->fd->channels->diagnostic_group_width : 0;
@@ -2945,7 +3085,9 @@ static void aim_basin_cubature_progress(
     int32_t hard_panels_ok = n_unlisted_max_nodes == 0 && n_coordinate_limit_events == 0;
     int64_t unresolved_nodes = 0, unresolved_rays = 0, unresolved_signature_rays = 0, break_limits = 0;
     for (int32_t k = 0; k < n_cells; ++k) {
-        const aim_pcell *cell = &cells[k];
+        const int32_t cell_at = cell_idx ? cell_idx[k] : k;
+        if (cell_at < 0) continue;
+        const aim_pcell *cell = &cells[cell_at];
         embedded_N += cell->in_N + cell->val.err_N;
         parent_N += cell->out_N;
         radial_N += cell->in_N + cell->val.err_N;
@@ -2965,6 +3107,12 @@ static void aim_basin_cubature_progress(
             const double error = cell->val.err_channel[ch] + cell->in_channel[ch] + cell->out_channel[ch];
             if (!isfinite(error)) hard_panels_ok = 0;
             channel_error[ch] += error;
+            raw_channel[ch] += cell->val.channel[ch];
+            radial_channel[ch] += cell->val.err_channel[ch];
+            theta_channel[ch] += cell->in_channel[ch];
+            difference_channel[ch] += cell->fine_difference_channel[ch];
+            coarse_embedded_channel[ch] += cell->coarse_embedded_channel[ch];
+            phi_channel[ch] += fmax(0.0, cell->out_channel[ch] - cell->fine_difference_channel[ch]);
         }
     }
     for (int32_t ch = 0; ch < c->n_channels; ++ch) {
@@ -2998,6 +3146,30 @@ static void aim_basin_cubature_progress(
             (long long)n_unlisted_max_nodes, (long long)n_coordinate_limit_events);
     for (int32_t group = 0; group < n_groups; ++group)
         fprintf(stderr, "%s%d:%.6g/%.6g", group ? "," : "", (int)group, row_max[group], row_ratio[group]);
+    if (group_width >= 5 && n_groups > 0) {
+        fputs(" row_raw=", stderr);
+        for (int32_t group = 0; group < n_groups; ++group) {
+            const int32_t base = group * group_width;
+            const int32_t ch_N = base, ch_G = base + 2, ch_K = base + 3, ch_V = base + 4;
+            if (ch_V >= c->n_channels) break;
+            fprintf(stderr,
+                    "%s%d{N=%.12g,G=%.12g,K=%.12g,V=%.12g;"
+                    "Nerr[r=%.4g,t=%.4g,p=%.4g,d=%.4g,c=%.4g/cr=%.4g];"
+                    "Gerr[r=%.4g,t=%.4g,p=%.4g,d=%.4g,c=%.4g/cr=%.4g];"
+                    "Kerr[r=%.4g,t=%.4g,p=%.4g,d=%.4g,c=%.4g/cr=%.4g];"
+                    "Verr[r=%.4g,t=%.4g,p=%.4g,d=%.4g,c=%.4g/cr=%.4g]}",
+                    group ? "," : "", (int)group,
+                    raw_channel[ch_N], raw_channel[ch_G], raw_channel[ch_K], raw_channel[ch_V],
+                    radial_channel[ch_N], theta_channel[ch_N], phi_channel[ch_N], difference_channel[ch_N],
+                    coarse_embedded_channel[ch_N], coarse_embedded_channel[ch_N] / c->tol_channel[ch_N],
+                    radial_channel[ch_G], theta_channel[ch_G], phi_channel[ch_G], difference_channel[ch_G],
+                    coarse_embedded_channel[ch_G], coarse_embedded_channel[ch_G] / c->tol_channel[ch_G],
+                    radial_channel[ch_K], theta_channel[ch_K], phi_channel[ch_K], difference_channel[ch_K],
+                    coarse_embedded_channel[ch_K], coarse_embedded_channel[ch_K] / c->tol_channel[ch_K],
+                    radial_channel[ch_V], theta_channel[ch_V], phi_channel[ch_V], difference_channel[ch_V],
+                    coarse_embedded_channel[ch_V], coarse_embedded_channel[ch_V] / c->tol_channel[ch_V]);
+        }
+    }
     fputc('\n', stderr);
     fflush(stderr);
 }
@@ -3078,6 +3250,8 @@ static int32_t aim_pcells_evaluate(aim_ctx *ctx, const aim_cub *c, aim_pcell *ce
         q->in_N = q->in_L = q->in_E = 0.0;
         memset(q->out_channel, 0, sizeof(q->out_channel));
         memset(q->in_channel, 0, sizeof(q->in_channel));
+        memset(q->coarse_embedded_channel, 0, sizeof(q->coarse_embedded_channel));
+        memset(q->fine_difference_channel, 0, sizeof(q->fine_difference_channel));
         for (int i = 0; i < 15; ++i) {
             const aim_line *ln = &lines[15 * k + i];
             double x, wk, wg;
@@ -3099,9 +3273,14 @@ static int32_t aim_pcells_evaluate(aim_ctx *ctx, const aim_cub *c, aim_pcell *ce
         q->out_N = fabs(q->val.N - gN);
         q->out_L = fabs((q->val.K - q->val.G) - gL);
         q->out_E = c->fd->compute_bie ? fabs((q->val.G + q->val.V_BIE) - gE) : 0.0;
+        q->coarse_embedded_N = q->out_N;
+        q->coarse_embedded_L = q->out_L;
+        q->coarse_embedded_E = q->out_E;
+        q->fine_difference_N = q->fine_difference_L = q->fine_difference_E = 0.0;
         for (int32_t ch = 0; ch < c->n_channels; ++ch) {
             q->out_channel[ch] = fabs(q->val.channel[ch] - g_channel[ch]);
             q->in_channel[ch] = q->val.angular_error_channel[ch];
+            q->coarse_embedded_channel[ch] = q->out_channel[ch];
         }
     }
     free(lines);
@@ -3109,7 +3288,7 @@ static int32_t aim_pcells_evaluate(aim_ctx *ctx, const aim_cub *c, aim_pcell *ce
 }
 
 /* Before a strict-channel azimuthal cell is accepted, compare its Kronrod value with the sum of its two child rules.
- * The independent parent-child difference is retained in the outer-phi estimate even when the embedded pair agrees. */
+ * The child sum becomes the cell estimate; the independent parent-child difference and child outer errors remain. */
 static int32_t aim_pcell_compare_children(
     aim_ctx *ctx, const aim_cub *c, aim_pcell *cells, const int32_t *idx, int32_t n,
     int64_t *n_rays, int64_t *n_points, int64_t *n_unresolved,
@@ -3147,7 +3326,7 @@ static int32_t aim_pcell_compare_children(
     const int32_t status = aim_pcells_evaluate(ctx, c, children, child_idx, n_child, n_rays, n_points,
                                                 n_unresolved, n_unlisted_max_nodes, n_coordinate_limit_events,
                                                 work_total);
-    aim_basin_cubature_progress(c, children, n_child, "child-evaluate", status,
+    aim_basin_cubature_progress(c, children, child_idx, n_child, "child-evaluate", status,
                                 *n_rays, *n_points, *n_unresolved,
                                 *n_unlisted_max_nodes, *n_coordinate_limit_events);
     if (status == AIM_OK) {
@@ -3155,46 +3334,13 @@ static int32_t aim_pcell_compare_children(
             aim_pcell *parent = &cells[idx[k]];
             const aim_pcell *left = &children[2 * k];
             const aim_pcell *right = &children[2 * k + 1];
-            const double child_N = left->val.N + right->val.N;
-            const double child_error_N = left->val.err_N + right->val.err_N +
-                                         left->in_N + right->in_N + left->out_N + right->out_N;
-            parent->out_N = fmax(parent->out_N, fabs(parent->val.N - child_N) + child_error_N);
-            parent->val.n_unresolved_nodes += left->val.n_unresolved_nodes + right->val.n_unresolved_nodes;
-            parent->val.n_unresolved_rays += left->val.n_unresolved_rays + right->val.n_unresolved_rays;
-            parent->val.n_unresolved_signature_rays +=
-                left->val.n_unresolved_signature_rays + right->val.n_unresolved_signature_rays;
-            parent->val.n_surface_break_limits += left->val.n_surface_break_limits + right->val.n_surface_break_limits;
-            parent->val.n_complement_probe_checks +=
-                left->val.n_complement_probe_checks + right->val.n_complement_probe_checks;
-            parent->val.n_complement_pockets += left->val.n_complement_pockets + right->val.n_complement_pockets;
-            parent->val.n_meridian_signature_checks +=
-                left->val.n_meridian_signature_checks + right->val.n_meridian_signature_checks;
-            parent->val.n_meridian_hidden_changes +=
-                left->val.n_meridian_hidden_changes + right->val.n_meridian_hidden_changes;
-            parent->val.n_stationary_boundary_nodes +=
-                left->val.n_stationary_boundary_nodes + right->val.n_stationary_boundary_nodes;
-            parent->val.stationary_boundary_weight +=
-                left->val.stationary_boundary_weight + right->val.stationary_boundary_weight;
-            aim_ray_work_add(&parent->val.work, &left->val.work);
-            aim_ray_work_add(&parent->val.work, &right->val.work);
-            for (int32_t cause = 0; cause < AIM_RAY_CAUSE_COUNT; ++cause) {
-                parent->val.n_ray_cause[cause] +=
-                    left->val.n_ray_cause[cause] + right->val.n_ray_cause[cause];
-            }
+            aim_pcell_use_fine_children(parent, left, right, c->n_channels);
             cache->children[2u * (size_t)idx[k]] = *left;
             cache->children[2u * (size_t)idx[k] + 1u] = *right;
             cache->valid[idx[k]] = 1;
-            for (int32_t ch = 0; ch < c->n_channels; ++ch) {
-                const double child_channel = left->val.channel[ch] + right->val.channel[ch];
-                const double child_error = left->val.err_channel[ch] + right->val.err_channel[ch] +
-                                           left->in_channel[ch] + right->in_channel[ch] +
-                                           left->out_channel[ch] + right->out_channel[ch];
-                parent->out_channel[ch] = fmax(parent->out_channel[ch],
-                                                fabs(parent->val.channel[ch] - child_channel) + child_error);
-            }
         }
     }
-    aim_basin_cubature_progress(c, cells, n, "child-compare", status,
+    aim_basin_cubature_progress(c, cells, idx, n, "child-compare-subset", status,
                                 *n_rays, *n_points, *n_unresolved,
                                 *n_unlisted_max_nodes, *n_coordinate_limit_events);
     free(children);
@@ -3317,7 +3463,7 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
         }
         status = aim_pcells_evaluate(ctx, &c, cells, idx, n, &n_rays, &n_points, &n_unresolved,
                                      &n_unlisted_max_nodes, &n_coordinate_limit_events, &work_total);
-        aim_basin_cubature_progress(&c, cells, n, "initial-parent", status,
+        aim_basin_cubature_progress(&c, cells, idx, n, "initial-parent", status,
                                     n_rays, n_points, n_unresolved,
                                     n_unlisted_max_nodes, n_coordinate_limit_events);
         if (status == AIM_OK)
@@ -3358,6 +3504,9 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
                     cells[k].val.n_surface_break_limits != 0) hard_panels_ok = 0;
             }
         }
+        aim_basin_cubature_progress(&c, cells, NULL, n, "frontier", status,
+                                    n_rays, n_points, n_unresolved,
+                                    n_unlisted_max_nodes, n_coordinate_limit_events);
         converged = hard_panels_ok && isfinite(eN + inN) && eN + inN <= c.tol_N && !over_L &&
                     (!fd->compute_bie || (isfinite(eE + inE) && eE + inE <= c.tol_E)) && channels_met;
         if (converged) break;
