@@ -2775,6 +2775,70 @@ AIM_INTERNAL int32_t aim_quad_2d_vec(
     double *integral_out,
     aim_quad_1d_report *report_out);
 
+/* Experimental one-electron spatial Galerkin channel for the H4^3+ scaled
+ * coordinate y=r/a. The C0 tensor spectral-element basis vanishes on the
+ * cube boundary and is projected exactly onto Td A1 by nodal orbits. All
+ * matrices are dense row-major [n_basis][n_basis]. T_y is
+ * 1/2 <grad_y phi_i|grad_y phi_j>; V_y is the negative point-Coulomb
+ * electron-nuclear matrix; D_y is <phi_i|G|phi_j>, G=y.grad_y+3/2; Q_y is
+ * formed directly as <G phi_i|G phi_j>, not inferred from D_y^T D_y. The
+ * scaled electronic Hamiltonian is h_e(a)=T_y/a^2+V_y/a. */
+typedef struct aim_h4_fedvr_options {
+    int32_t polynomial_degree;        /* 2..6 Chebyshev-Lobatto local nodes */
+    int32_t cusp_refinement_level;    /* 0..2 symmetric local knot refinements */
+    double  half_width_y;             /* Dirichlet cube [-L,L]^3, in y units */
+    double  potential_abs_tol;        /* global embedded-quadrature target */
+    double  potential_rel_tol;
+    int32_t quadrature_max_panels;
+    int32_t quadrature_max_depth;
+} aim_h4_fedvr_options;
+
+typedef struct aim_h4_fedvr_report {
+    int32_t polynomial_degree;
+    int32_t cusp_refinement_level;
+    int32_t n_elements_per_axis;
+    int32_t n_raw_basis;
+    int32_t n_basis;
+    int32_t n_td_operations;
+    int32_t dirichlet_boundary;
+    int32_t potential_unconverged;
+    int64_t potential_n_evals;
+    double  half_width_y;
+    double  td_geometry_residual;
+    double  td_mesh_residual;
+    double  td_projector_residual;
+    double  dilation_antisymmetry_defect;
+    double  potential_symmetry_defect;
+    double  q_symmetry_defect;
+    double  potential_error_estimate; /* nested embedded-rule estimate, not a bound */
+} aim_h4_fedvr_report;
+
+typedef struct aim_h4_fedvr_space {
+    int32_t n_basis;
+    int32_t n_raw_basis;
+    int32_t n_1d;
+    int32_t n_elements_per_axis;
+    int32_t polynomial_degree;
+    double *knots_y;                  /* n_elements_per_axis + 1 shared symmetric knots */
+    int32_t *raw_to_a1;               /* n_raw_basis -> A1 basis index */
+    double *raw_a1_coefficient;       /* 1/sqrt(size of the raw Td orbit) */
+    double *S;
+    double *T_y;
+    double *V_y;
+    double *D_y;
+    double *Q_y;
+    aim_h4_fedvr_report report;
+} aim_h4_fedvr_space;
+
+AIM_INTERNAL int32_t aim_h4_fedvr_build_td_a1(
+    const aim_ctx *ctx,
+    const aim_h4_fedvr_options *options,
+    int32_t n_centres,
+    const double *nuclear_charges,
+    const double *centres_y,
+    aim_h4_fedvr_space **space_out);
+AIM_INTERNAL void aim_h4_fedvr_space_destroy(aim_h4_fedvr_space *space);
+
 AIM_INTERNAL int32_t aim_quad_s2_next_level(int32_t current_n, int32_t max_n);
 
 AIM_INTERNAL int32_t aim_quad_s2_rule(
