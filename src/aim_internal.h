@@ -11,6 +11,13 @@
 #ifndef AIM_INTERNAL_H
 #define AIM_INTERNAL_H
 
+/* MSVC's /sdl treats the standard CRT's portable fopen/getenv interfaces as errors unless this is set before their
+ * declarations are included. The library deliberately uses standard C functions so it remains portable to other C17
+ * implementations. */
+#if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
+#  define _CRT_SECURE_NO_WARNINGS 1
+#endif
+
 /* icx compiles at -fp-model=fast by default, which reassociates and contracts across statements: values then depend,
  * for one, on the derivative order asked for (CONVENTIONS.md Section 4.6). include/aim/export.h refuses that model, and a
  * build says /fp:precise (Windows) or -fp-model=precise (Linux); this keeps the library's own code precise under icx in

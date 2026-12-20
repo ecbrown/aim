@@ -1583,10 +1583,10 @@ static int aim_geometry_scf(
                     /* the energies of the effective Fock operator: closed below open below virtual */
                     double hi_closed = -INFINITY, lo_open = INFINITY, hi_open = -INFINITY, lo_virt = INFINITY;
                     for (int a = 0; a < m; ++a) {
-                        const double e_a = Feff[(size_t)a * (size_t)m + (size_t)a];
-                        if (a < n_closed) hi_closed = fmax(hi_closed, e_a);
-                        else if (a < n_occ) { lo_open = fmin(lo_open, e_a); hi_open = fmax(hi_open, e_a); }
-                        else lo_virt = fmin(lo_virt, e_a);
+                        const double e_diag = Feff[(size_t)a * (size_t)m + (size_t)a];
+                        if (a < n_closed) hi_closed = fmax(hi_closed, e_diag);
+                        else if (a < n_occ) { lo_open = fmin(lo_open, e_diag); hi_open = fmax(hi_open, e_diag); }
+                        else lo_virt = fmin(lo_virt, e_diag);
                     }
                     double gap = -INFINITY;
                     if (n_closed > 0 && isfinite(fmin(lo_open, lo_virt))) gap = fmax(gap, hi_closed - fmin(lo_open, lo_virt));

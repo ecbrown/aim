@@ -1914,7 +1914,7 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
     double radial_tolerance = population_tolerance / (16.0 * AIM_PI);
     /* The wedge of the stabilizer of this attractor, proved on streams before it is used: a subgroup whose images
      * disagree is reduced by the operations that disagree (and closed) until it holds, down to the whole sphere. */
-    aim_flow_sector sec;
+    aim_flow_sector sec = {0};
     {
         int32_t stab[AIM_SYM_MAX_OPS];
         int32_t n_stab = 0;

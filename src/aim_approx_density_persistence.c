@@ -921,9 +921,9 @@ static void aim_sb_mode_eval_worker(aim_int begin, aim_int end, int32_t tid, voi
             for (int32_t k = 0; k < wfn->n_xc_r1_vecs; ++k) {
                 const double *vk = wfn->xc_r1_vecs + (size_t)k * nao;
                 double acc = 0.0;
-                int32_t rc = aim_ddot(wfn->nao, vk, chi, &acc);
-                if (rc != AIM_OK) {
-                    job->point_status[i] = rc;
+                int32_t dot_rc = aim_ddot(wfn->nao, vk, chi, &acc);
+                if (dot_rc != AIM_OK) {
+                    job->point_status[i] = dot_rc;
                     break;
                 }
                 vr[k] = acc;
@@ -1337,12 +1337,12 @@ static void aim_sb_eval_pair_mode_rec(
         const double wa = ca->wts[i] * ca->pair_modes[i * (size_t)ca->n_pair_modes + (size_t)mode];
         const double x1 = ca->xyz[3u * i], y1 = ca->xyz[3u * i + 1u], z1 = ca->xyz[3u * i + 2u];
         for (size_t j = geom_b->begin; j < geom_b->end; ++j) {
-            const double dx = x1 - cb->xyz[3u * j];
-            const double dy = y1 - cb->xyz[3u * j + 1u];
-            const double dz = z1 - cb->xyz[3u * j + 2u];
-            const double r12 = sqrt(dx * dx + dy * dy + dz * dz);
+            const double dx_leaf = x1 - cb->xyz[3u * j];
+            const double dy_leaf = y1 - cb->xyz[3u * j + 1u];
+            const double dz_leaf = z1 - cb->xyz[3u * j + 2u];
+            const double r12_leaf = sqrt(dx_leaf * dx_leaf + dy_leaf * dy_leaf + dz_leaf * dz_leaf);
             const double wb = cb->wts[j] * cb->pair_modes[j * (size_t)cb->n_pair_modes + (size_t)mode];
-            *acc += lambda * mult * wa * wb * aim_sb_pair_kernel(r12, jb->op_kind, jb->op_param);
+            *acc += lambda * mult * wa * wb * aim_sb_pair_kernel(r12_leaf, jb->op_kind, jb->op_param);
         }
     }
 }
@@ -1736,7 +1736,7 @@ int32_t aim_superbasin_pair_operator(
                     for (size_t ti = 0; ti < cur_n && n_tasks + 2u < 256u; ++ti) {
                         const aim_sb_pair_task t = tasks[ti];
                         const aim_sb_kdnode *na = &clouds[a].nodes[t.ia];
-                        const aim_sb_kdnode *nb = &clouds[b].nodes[t.ib];
+                        const aim_sb_kdnode *node_b = &clouds[b].nodes[t.ib];
                         if (a == b && t.ia == t.ib) {
                             if (na->left >= 0 && na->right >= 0 && (na->end - na->begin) > 64u) {
                                 tasks[ti].ia = na->left;
@@ -1754,14 +1754,14 @@ int32_t aim_superbasin_pair_operator(
                             }
                         } else {
                             const int a_int = (na->left >= 0 && na->right >= 0);
-                            const int b_int = (nb->left >= 0 && nb->right >= 0);
+                            const int b_int = (node_b->left >= 0 && node_b->right >= 0);
                             if (a_int || b_int) {
                                 const double ra = compute_pair_nodes ? fmax(na->radius_cart, na->radius_ex) : na->radius_cart;
-                                const double rb = compute_pair_nodes ? fmax(nb->radius_cart, nb->radius_ex) : nb->radius_cart;
+                                const double rb = compute_pair_nodes ? fmax(node_b->radius_cart, node_b->radius_ex) : node_b->radius_cart;
                                 const double min_r = ra + rb;
-                                const double cdx = na->xc_cart[0] - nb->xc_cart[0];
-                                const double cdy = na->xc_cart[1] - nb->xc_cart[1];
-                                const double cdz = na->xc_cart[2] - nb->xc_cart[2];
+                                const double cdx = na->xc_cart[0] - node_b->xc_cart[0];
+                                const double cdy = na->xc_cart[1] - node_b->xc_cart[1];
+                                const double cdz = na->xc_cart[2] - node_b->xc_cart[2];
                                 const double r12 = sqrt(cdx * cdx + cdy * cdy + cdz * cdz);
                                 if (!(r12 > 1e-14 && min_r <= 0.68 * r12)) {
                                     if (a_int && (!b_int || ra >= rb)) {
@@ -1770,9 +1770,9 @@ int32_t aim_superbasin_pair_operator(
                                         tasks[n_tasks].ib = t.ib;
                                         tasks[n_tasks].mult = t.mult;
                                     } else {
-                                        tasks[ti].ib = nb->left;
+                                        tasks[ti].ib = node_b->left;
                                         tasks[n_tasks].ia = t.ia;
-                                        tasks[n_tasks].ib = nb->right;
+                                        tasks[n_tasks].ib = node_b->right;
                                         tasks[n_tasks].mult = t.mult;
                                     }
                                     ++n_tasks;
@@ -1820,10 +1820,10 @@ int32_t aim_superbasin_pair_operator(
                 rc = aim_sb_cloud_build_mode_nodes(&clouds[m], mode);
                 if (rc != AIM_OK) goto cleanup_all;
             }
-            int32_t pidx = 0;
+            int32_t pair_idx_2rdm = 0;
             for (int32_t a = 0; a < n_sb; ++a) {
-                for (int32_t b = a; b < n_sb; ++b, ++pidx) {
-                    if (pidx >= max_pairs) continue;
+                for (int32_t b = a; b < n_sb; ++b, ++pair_idx_2rdm) {
+                    if (pair_idx_2rdm >= max_pairs) continue;
                     if (clouds[a].n_nodes == 0 || clouds[b].n_nodes == 0) continue;
                     mode_job.ca = &clouds[a];
                     mode_job.cb = &clouds[b];
@@ -1831,7 +1831,7 @@ int32_t aim_superbasin_pair_operator(
                     double correction = 0.0;
                     aim_sb_eval_pair_mode_rec(&mode_job, mode, wfn->xc_lambdas[mode],
                                               0, 0, 1.0, a == b, &correction);
-                    pairs_out[pidx].pair_2rdm_val += correction;
+                    pairs_out[pair_idx_2rdm].pair_2rdm_val += correction;
                 }
             }
         }

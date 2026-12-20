@@ -14,7 +14,10 @@
 
 #include "aim_internal.h"
 
-#include <stdatomic.h>
+#if !defined(AIM_FORCE_INTERNAL_MATHLIB) && \
+    (defined(AIM_HAVE_SYSTEM_BLAS_LAPACK) || defined(AIM_HAVE_FETCH_LAPACK))
+#  include <stdatomic.h>
+#endif
 
 #if defined(AIM_HAVE_ACCELERATE) && !defined(AIM_FORCE_INTERNAL_MATHLIB)
 #  include <Accelerate/Accelerate.h>

@@ -283,9 +283,9 @@ AIM_INTERNAL int32_t aim_4c_bie_engine_build(
                         }
                     }
                 }
-                double n2 = 0.0;
-                for (int32_t j = 0; j < 4 * nk; ++j) n2 += pack[j] * pack[j];
-                eng->prim_ck2_l2[kp] = sqrt(n2);
+                double pack_norm_sq = 0.0;
+                for (int32_t j = 0; j < 4 * nk; ++j) pack_norm_sq += pack[j] * pack[j];
+                eng->prim_ck2_l2[kp] = sqrt(pack_norm_sq);
                 if (eng->c_k2_xpack) {
                     double *xpk = eng->c_k2_xpack + (size_t)kp * 4u * (size_t)nk;
                     for (int32_t x = 0; x < nk; ++x) {

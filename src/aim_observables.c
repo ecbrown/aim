@@ -116,12 +116,12 @@ static void aim_obs_batch_worker(aim_int begin, aim_int end, int32_t tid, void *
             for (int a = 0; a < 3; ++a) {
                 for (int b = 0; b < 3; ++b) {
                     int hab = map_h[a][b];
-                    int ia = 1 + a, ib = 1 + b;
+                    int ia = 1 + a, ib_hess = 1 + b;
                     h[a][b] += 2.0 * occ * (q_re[0] * q_re[hab] + q_im[0] * q_im[hab] +
-                                            q_re[ia] * q_re[ib] + q_im[ia] * q_im[ib]);
+                                            q_re[ia] * q_re[ib_hess] + q_im[ia] * q_im[ib_hess]);
                     /* Bader (1990 Eq. 6.26): sigma_{ab} = (1/2) sum n_i Re(psi^* d_ab psi - (d_a psi^*)(d_b psi)) */
                     sig[a][b] += 0.5 * occ * ((q_re[0] * q_re[hab] + q_im[0] * q_im[hab]) -
-                                               (q_re[ia] * q_re[ib] + q_im[ia] * q_im[ib]));
+                                               (q_re[ia] * q_re[ib_hess] + q_im[ia] * q_im[ib_hess]));
                 }
             }
 

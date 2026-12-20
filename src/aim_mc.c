@@ -1841,7 +1841,7 @@ int32_t aim_mc_state_eval_species_ea_pair_density(
         }
         rc = aim_dgemv(0, (int32_t)pair_n, (int32_t)pair_n, 1.0, sp->gamma_ea, pair, 0.0, product);
     }
-    double rho;
+    double rho = NAN;
     if (rc == AIM_OK) rc = aim_ddot((int32_t)pair_n, pair, product, &rho);
     if (rc == AIM_OK) {
         if (!isfinite(rho)) rc = AIM_ERR_RANGE;

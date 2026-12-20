@@ -118,10 +118,10 @@ static void aim_corpus_fill_alkane(int32_t n_c, double Z[16], double xyz[48])
 
 static void aim_corpus_build_catalog_item(int32_t index, aim_corpus_entry_spec *out)
 {
-    static const double ch4_t = 2.05 * 0.57735026918962576;
-    static const double nh4_t = 1.94 * 0.57735026918962576;
-    static const double bz_c = 2.639;
-    static const double bz_h = 2.639 + 2.049;
+#define AIM_CORPUS_CH4_T (2.05 * 0.57735026918962576)
+#define AIM_CORPUS_NH4_T (1.94 * 0.57735026918962576)
+#define AIM_CORPUS_BZ_C 2.639
+#define AIM_CORPUS_BZ_H (2.639 + 2.049)
 
     static const aim_corpus_def defs[36] = {
         /* Class 1 (0..10): Closed-shell diatomics & hydrides */
@@ -201,8 +201,10 @@ static void aim_corpus_build_catalog_item(int32_t index, aim_corpus_entry_spec *
         {AIM_CORPUS_CLASS_CH2_TRANSFER, 5, 0, 1, 0, "CH4", "CH4",
          "Alkane C1 baseline for CH4 -> C2H6 -> C3H8 -> n-C4H10 transferability",
          {6, 1, 1, 1, 1},
-         {0, 0, 0,  ch4_t, ch4_t, ch4_t,  ch4_t, -ch4_t, -ch4_t,
-          -ch4_t, ch4_t, -ch4_t,  -ch4_t, -ch4_t, ch4_t}},
+         {0, 0, 0,  AIM_CORPUS_CH4_T, AIM_CORPUS_CH4_T, AIM_CORPUS_CH4_T,
+          AIM_CORPUS_CH4_T, -AIM_CORPUS_CH4_T, -AIM_CORPUS_CH4_T,
+          -AIM_CORPUS_CH4_T, AIM_CORPUS_CH4_T, -AIM_CORPUS_CH4_T,
+          -AIM_CORPUS_CH4_T, -AIM_CORPUS_CH4_T, AIM_CORPUS_CH4_T}},
         {AIM_CORPUS_CLASS_CH2_TRANSFER, 8, 0, 1, 0, "C2H6", "C2H6",
          "Alkane C2 baseline in CH2 transferability series",
          {6, 6, 1, 1, 1, 1, 1, 1}, {0}},
@@ -215,10 +217,14 @@ static void aim_corpus_build_catalog_item(int32_t index, aim_corpus_entry_spec *
         {AIM_CORPUS_CLASS_CH2_TRANSFER, 12, 0, 1, 0, "C6H6", "C6H6",
          "Benzene D6h aromatic ring (6x CH unit + RCP ring critical point)",
          {6, 6, 6, 6, 6, 6, 1, 1, 1, 1, 1, 1},
-         {bz_c, 0, 0,  0.5 * bz_c, 0.86602540378 * bz_c, 0,  -0.5 * bz_c, 0.86602540378 * bz_c, 0,
-          -bz_c, 0, 0, -0.5 * bz_c, -0.86602540378 * bz_c, 0,  0.5 * bz_c, -0.86602540378 * bz_c, 0,
-          bz_h, 0, 0,  0.5 * bz_h, 0.86602540378 * bz_h, 0,  -0.5 * bz_h, 0.86602540378 * bz_h, 0,
-          -bz_h, 0, 0, -0.5 * bz_h, -0.86602540378 * bz_h, 0,  0.5 * bz_h, -0.86602540378 * bz_h, 0}},
+         {AIM_CORPUS_BZ_C, 0, 0,  0.5 * AIM_CORPUS_BZ_C, 0.86602540378 * AIM_CORPUS_BZ_C, 0,
+          -0.5 * AIM_CORPUS_BZ_C, 0.86602540378 * AIM_CORPUS_BZ_C, 0,  -AIM_CORPUS_BZ_C, 0, 0,
+          -0.5 * AIM_CORPUS_BZ_C, -0.86602540378 * AIM_CORPUS_BZ_C, 0,
+          0.5 * AIM_CORPUS_BZ_C, -0.86602540378 * AIM_CORPUS_BZ_C, 0,
+          AIM_CORPUS_BZ_H, 0, 0,  0.5 * AIM_CORPUS_BZ_H, 0.86602540378 * AIM_CORPUS_BZ_H, 0,
+          -0.5 * AIM_CORPUS_BZ_H, 0.86602540378 * AIM_CORPUS_BZ_H, 0,  -AIM_CORPUS_BZ_H, 0, 0,
+          -0.5 * AIM_CORPUS_BZ_H, -0.86602540378 * AIM_CORPUS_BZ_H, 0,
+          0.5 * AIM_CORPUS_BZ_H, -0.86602540378 * AIM_CORPUS_BZ_H, 0}},
 
         /* Class 4 (26..30): Non-nuclear attractors & ionic/charge-shift classics */
         {AIM_CORPUS_CLASS_NNA_IONIC, 2, 0, 1, 1, "Li2", "Li2",
@@ -244,8 +250,10 @@ static void aim_corpus_build_catalog_item(int32_t index, aim_corpus_entry_spec *
         {AIM_CORPUS_CLASS_CHARGED_IONS, 5, +1, 1, 0, "NH4+", "NH4+",
          "Tetrahedral ammonium cation origin-invariance testbed",
          {7, 1, 1, 1, 1},
-         {0, 0, 0,  nh4_t, nh4_t, nh4_t,  nh4_t, -nh4_t, -nh4_t,
-          -nh4_t, nh4_t, -nh4_t,  -nh4_t, -nh4_t, nh4_t}},
+         {0, 0, 0,  AIM_CORPUS_NH4_T, AIM_CORPUS_NH4_T, AIM_CORPUS_NH4_T,
+          AIM_CORPUS_NH4_T, -AIM_CORPUS_NH4_T, -AIM_CORPUS_NH4_T,
+          -AIM_CORPUS_NH4_T, AIM_CORPUS_NH4_T, -AIM_CORPUS_NH4_T,
+          -AIM_CORPUS_NH4_T, -AIM_CORPUS_NH4_T, AIM_CORPUS_NH4_T}},
         {AIM_CORPUS_CLASS_CHARGED_IONS, 4, +1, 1, 0, "H3O+", "H3O+",
          "Hydronium cation origin-invariance testbed",
          {8, 1, 1, 1},
@@ -257,6 +265,11 @@ static void aim_corpus_build_catalog_item(int32_t index, aim_corpus_entry_spec *
          "Formyl cation 3-center: response refused in the compact basis (RHF breaks the pi symmetry)",
          {1, 6, 8}, {0, 0, -2.06,  0, 0, 0.0,  0, 0, 2.09}}
     };
+
+#undef AIM_CORPUS_CH4_T
+#undef AIM_CORPUS_NH4_T
+#undef AIM_CORPUS_BZ_C
+#undef AIM_CORPUS_BZ_H
 
     memset(out, 0, sizeof(*out));
     const aim_corpus_def *d = &defs[index];

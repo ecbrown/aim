@@ -248,6 +248,9 @@ The hosted `aim.c` sets the same itself where a compiler lets it (`#pragma STDC 
 ("fp-contract=off")` for GCC, `#pragma fp_contract(off)` for cl, `#pragma float_control(precise, on)` for icx, behind the flag), so a host that compiles it with `-std=gnu17 -march=native` still
 gets values that do not depend on the derivative order; the flags above stay the requirement. A host whose build system adds a fast-math option
 to every C file, as some do for Fortran-heavy trees, compiles `aim.c` with a per-file override. The aim CMake build refuses these options in its own flags.
+
+On Win64, WinLibs GCC 16.2.0 crashed during the HeH+ basin run when built with `-mavx2` or `-march=native`: its AVX code stored a 32-byte stack object at an address aligned to 16 bytes. The archived probe ran with `-march=native -mno-avx` and with `-Wa,-muse-unaligned-vector-move`; MSYS2 GCC 15.2.0 did not reproduce the crash on the same path. Until the WinLibs compiler and flags have been requalified, leave AVX disabled in WinLibs GCC host builds. Treat this as a tested compiler/code-generation limitation of that WinLibs configuration, not as a general result for every Windows GCC distribution.
+
 Compiler macros reported for `-ffast-math`: GCC, clang and icx define `__FAST_MATH__` (and `__FINITE_MATH_ONLY__` 1, except icx); MSVC and clang for Windows define
 `_M_FP_FAST` (`/fp:fast`, also clang's `-ffp-model=fast` and `-funsafe-math-optimizations`). The table in `tests/data/fp_model_table.txt` has the macros of
 every measured mode. icx's default model is fast and defines `__NO_MATH_ERRNO__` (and `_M_FP_FAST` on Windows) without `__FAST_MATH__`; none of its

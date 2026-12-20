@@ -1949,7 +1949,7 @@ static aim_wfx_4c_density *aim_wfx_4c_load_buffer_frame_pair(
     aim_wfx_4c_density *density = status == AIM_OK ?
         aim_wfx_4c_parse_file(buf, len, wfx_state, pair_wfx_state, density_kind, one.wfx_ordinal != 0, &status) : NULL;
     if (density && one.wfx_ordinal) {
-        aim_wfx_state_identity identity;
+        aim_wfx_state_identity identity = {0};
         status = aim_wfx_4c_check_catalog_binding(archive, &one, &pair, density);
         if (status == AIM_OK) status = aim_rdm_archive_select_state(archive, one.state_id);
         if (status == AIM_OK) status = aim_wfx_identity_from_archive(
