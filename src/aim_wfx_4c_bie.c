@@ -2177,10 +2177,87 @@ typedef struct aim_4c_native_plan {
     int need_ll;         /* native keeps (LL|LL) only: evaluate the large-only block */
     int need_ss;         /* native drops (SS|SS): evaluate the small-only block */
     int gaunt;           /* native includes the Gaunt interaction */
+    int breit_retardation; /* native includes the independently declared instantaneous Breit term */
     int lvcorr;          /* native adds the tabulated small-small model */
     char reason[64];
     char label[48];
 } aim_4c_native_plan;
+
+static uint32_t aim_4c_native_hamiltonian_operator(const char *h)
+{
+    if (!h) return 0u;
+    if (!strcmp(h, "4C-DC") || !strcmp(h, "4C_DC") || !strcmp(h, "DIRAC-COULOMB"))
+        return AIM_4C_BIE_COULOMB;
+    if (!strcmp(h, "4C-DCG") || !strcmp(h, "4C_DCG") || !strcmp(h, "DIRAC-COULOMB-GAUNT"))
+        return AIM_4C_BIE_GAUNT;
+    if (!strcmp(h, "4C-DCB") || !strcmp(h, "4C_DCB") || !strcmp(h, "DIRAC-COULOMB-BREIT"))
+        return AIM_4C_BIE_BREIT;
+    return 0u;
+}
+
+static const char *aim_4c_native_dcb_manifest_reason(const aim_wfx_4c_density *d)
+{
+    if (!d || d->n_native_terms <= 0) return "native_energy_manifest_absent";
+    if (d->native_two_electron_approximation_present) return "native_energy_manifest_approximation_present";
+    const int lvcorr = strcmp(d->native_ss_model, "LVCORR_TABULATED") == 0;
+    double total = NAN, one_electron = NAN, nuclear_repulsion = NAN, two_electron = NAN, small_small_model = NAN;
+    int has_total = 0, has_one_electron = 0, has_nuclear_repulsion = 0, has_two_electron = 0;
+    int has_small_small_model = 0;
+    for (int32_t k = 0; k < d->n_native_terms; ++k) {
+        const char *name = d->native_term_names + (size_t)k * d->native_term_stride;
+        const double value = d->native_term_values[k];
+        if (strcmp(name, "total") == 0) { total = value; has_total = 1; }
+        else if (strcmp(name, "one_electron") == 0) { one_electron = value; has_one_electron = 1; }
+        else if (strcmp(name, "nuclear_repulsion") == 0) { nuclear_repulsion = value; has_nuclear_repulsion = 1; }
+        else if (strcmp(name, "two_electron") == 0) { two_electron = value; has_two_electron = 1; }
+        else if (strcmp(name, "small_small_model") == 0) {
+            small_small_model = value;
+            has_small_small_model = 1;
+            if (!lvcorr && value != 0.0) return "native_energy_manifest_unresolved_small_small_term";
+        } else if (value != 0.0) {
+            return "native_energy_manifest_unrecognized_nonzero_term";
+        }
+    }
+    if (!has_total || !has_one_electron || !has_nuclear_repulsion || !has_two_electron || (lvcorr && !has_small_small_model))
+        return "native_energy_manifest_required_term_absent";
+    if (!isfinite(total) || !isfinite(one_electron) || !isfinite(nuclear_repulsion) || !isfinite(two_electron) ||
+        (lvcorr && !isfinite(small_small_model))) return "native_energy_manifest_nonfinite_term";
+    const double state_energy = isfinite(d->state_energy) ? d->state_energy : d->total_energy;
+    if (!isfinite(state_energy) || fabs(total - state_energy) > 1e-8 * fmax(1.0, fabs(state_energy)))
+        return "native_energy_manifest_total_state_mismatch";
+    const double included_sum = one_electron + nuclear_repulsion + two_electron + (lvcorr ? small_small_model : 0.0);
+    /* Match the existing native-term audit's absolute per-term tolerance without changing recorded values. */
+    if (!isfinite(included_sum) || fabs(included_sum - total) > 1e-6)
+        return "native_energy_manifest_component_closure_mismatch";
+    return NULL;
+}
+
+static int aim_4c_native_dcb_state_matches(const aim_wfx_4c_density *d,
+                                           const aim_native_4c_operator_metadata *m)
+{
+    if (!d || !m || !m->has_state_id || m->wfx_state != d->wfx_state ||
+        strcmp(m->density_kind, d->density_kind) != 0) return 0;
+    const int metadata_kind = strcmp(m->density_kind, "CI_UNRELAXED") == 0 ? AIM_WFX_CI_UNRELAXED :
+                              strcmp(m->density_kind, "ZVEC_RELAXED") == 0 ? AIM_WFX_ZVEC_RELAXED :
+                              (strcmp(m->density_kind, "DHF") == 0 || strcmp(m->density_kind, "SCF") == 0 ||
+                               strcmp(m->density_kind, "PRIMARY_ORBITALS") == 0) ? AIM_WFX_DEFAULT_ORBITALS : -1;
+    const aim_wfx_state_identity *id = &d->state_identity;
+    if (!id->identity_record_present || !id->selected || !id->solved || !id->converged ||
+        id->state_id != m->state_id || id->wfx_state != d->wfx_state || id->density_kind != metadata_kind ||
+        !id->has_energy ||
+        !id->method[0] || !id->symmetry[0] || !id->spin_sector[0] ||
+        strcmp(id->method, m->method) != 0 || strcmp(id->symmetry, m->symmetry) != 0 ||
+        strcmp(id->spin_sector, m->spin_sector) != 0 ||
+        fabs(id->energy_hartree - m->state_energy_hartree) >
+            1e-8 * fmax(1.0, fabs(id->energy_hartree))) return 0;
+    if (id->has_native_root) {
+        if (!id->native_root_resolved || !m->has_native_root || id->native_root != m->native_root ||
+            id->native_root_index_base != m->root_index_base) return 0;
+    } else if (m->has_native_root || m->root_index_base != -1) {
+        return 0;
+    }
+    return 1;
+}
 
 static void aim_4c_native_plan_make(const aim_wfx_4c_density *d, uint32_t flags, aim_4c_native_plan *pl)
 {
@@ -2199,6 +2276,50 @@ static void aim_4c_native_plan_make(const aim_wfx_4c_density *d, uint32_t flags,
         (void)snprintf(pl->reason, sizeof(pl->reason), "integral_classes_unsupported");
         return;
     }
+    const uint32_t hamiltonian_operator = aim_4c_native_hamiltonian_operator(d->hamiltonian);
+    if (d->native_4c_operator.present && hamiltonian_operator != AIM_4C_BIE_BREIT) {
+        pl->status = 0;
+        (void)snprintf(pl->reason, sizeof(pl->reason), "native_operator_hamiltonian_mismatch");
+        return;
+    }
+    if (hamiltonian_operator == AIM_4C_BIE_BREIT) {
+        const aim_native_4c_operator_metadata *m = &d->native_4c_operator;
+        if (!m->present) {
+            pl->status = 0;
+            (void)snprintf(pl->reason, sizeof(pl->reason), "breit_retardation_metadata_absent");
+            return;
+        }
+        if (strcmp(m->operator, "4C-DCB") != 0 || strcmp(m->kernel, "AIM_4C_BREIT_INSTANTANEOUS_V1") != 0 ||
+            strcmp(m->frequency_model, "INSTANTANEOUS") != 0 || strcmp(m->sign_convention, "AIM_4C_BIE_V1") != 0 ||
+            (strcmp(m->treatment, "VARIATIONAL") != 0 && strcmp(m->treatment, "PERTURBATIVE") != 0) ||
+            strcmp(m->term_source, "AIM_NATIVE_ENERGY_TERMS") != 0 || strcmp(m->operator_match, "EXACT") != 0 ||
+            m->complete != 1 || m->gaunt_included != 1 || m->retardation_included != 1 || m->scale != 1.0 ||
+            strcmp(m->gaunt_current_scope, "FULL_4C") != 0 ||
+            strcmp(m->retardation_current_scope, "FULL_4C") != 0 || c[3] != 1 ||
+            !aim_4c_native_dcb_state_matches(d, m) || !m->has_state_id ||
+            !(isfinite(d->state_energy) || isfinite(d->total_energy)) ||
+            fabs(m->state_energy_hartree - (isfinite(d->state_energy) ? d->state_energy : d->total_energy)) >
+                1e-8 * fmax(1.0, fabs(isfinite(d->state_energy) ? d->state_energy : d->total_energy)) ||
+            fabs(m->c_au - d->c_light) > 64.0 * DBL_EPSILON * fmax(1.0, fabs(d->c_light))) {
+            pl->status = 0;
+            (void)snprintf(pl->reason, sizeof(pl->reason), "dcb_operator_metadata_incomplete_or_inconsistent");
+            return;
+        }
+        const char *manifest_reason = aim_4c_native_dcb_manifest_reason(d);
+        if (manifest_reason) {
+            pl->status = 0;
+            (void)snprintf(pl->reason, sizeof(pl->reason), "%s", manifest_reason);
+            return;
+        }
+        pl->breit_retardation = 1;
+    }
+    const int label_has_gaunt = hamiltonian_operator == AIM_4C_BIE_GAUNT ||
+                                hamiltonian_operator == AIM_4C_BIE_BREIT;
+    if (hamiltonian_operator != 0u && label_has_gaunt != (c[3] == 1)) {
+        pl->status = 0;
+        (void)snprintf(pl->reason, sizeof(pl->reason), "hamiltonian_integral_class_mismatch");
+        return;
+    }
     const int model_none = strcmp(d->native_ss_model, "NONE") == 0;
     const int model_tab = strcmp(d->native_ss_model, "LVCORR_TABULATED") == 0;
     if (!model_none && !model_tab) {
@@ -2215,13 +2336,19 @@ static void aim_4c_native_plan_make(const aim_wfx_4c_density *d, uint32_t flags,
         (void)snprintf(pl->reason, sizeof(pl->reason), "gaunt_not_requested");
         return;
     }
+    if (pl->breit_retardation && !(flags & AIM_4C_BIE_BREIT)) {
+        (void)snprintf(pl->reason, sizeof(pl->reason), "breit_retardation_not_requested");
+        return;
+    }
     pl->need_ll = (c[1] == 0);
     pl->need_ss = (c[1] == 1 && c[2] == 0);
     pl->lvcorr = model_tab;
     pl->status = 1;
-    (void)snprintf(pl->label, sizeof(pl->label), "4C-DC[%s]%s%s",
+    (void)snprintf(pl->label, sizeof(pl->label), "%s[%s]%s%s",
+                   pl->breit_retardation ? "4C-DCB" : "4C-DC",
                    pl->need_ll ? "LL" : (pl->need_ss ? "LL+LS" : "LL+LS+SS"),
-                   pl->gaunt ? "+G" : "", pl->lvcorr ? "+LVCORR_TABULATED" : "");
+                   pl->gaunt && !pl->breit_retardation ? "+G" : "",
+                   pl->lvcorr ? "+LVCORR_TABULATED" : "");
 }
 
 /* Half of atom a's pair terms q_a q_b / R_ab of the host small-small model. */
@@ -2287,6 +2414,7 @@ static void aim_4c_native_finish_atom(const aim_wfx_4c_density *d, const aim_4c_
     }
     double vee = pl->need_ll ? ll : (pl->need_ss ? x->V_ee_coulomb_total - ss : x->V_ee_coulomb_total);
     if (pl->gaunt) vee += x->V_ee_gaunt_total;
+    if (pl->breit_retardation) vee += x->V_ee_breit_retard_total;
     x->V_ee_native = vee;
     x->V_ss_model_half = (pl->lvcorr && x->atom_index >= 0) ? aim_4c_ss_model_half_atom(d, x->atom_index) : 0.0;
     x->E_native = x->T_dirac + x->V_ne_total + x->V_nn_half + x->V_ee_native + x->V_ss_model_half;
@@ -2324,8 +2452,8 @@ static void aim_4c_native_host_terms(const aim_wfx_4c_density *d, aim_4c_bie_rep
 /* Molecular native totals and residuals in the report. */
 static void aim_4c_native_finish_report(const aim_wfx_4c_density *d, const aim_4c_native_plan *pl,
                                         double ref_T, double ref_Vne, double ref_vee_c, double ref_vee_g,
-                                        double ref_ll, double ref_ss, double sum_vee_native, double sum_E_native,
-                                        aim_4c_bie_report *r)
+                                        double ref_vee_b, double ref_ll, double ref_ss, double sum_vee_native,
+                                        double sum_E_native, aim_4c_bie_report *r)
 {
     r->native_status = pl->status;
     (void)snprintf(r->native_reason, sizeof(r->native_reason), "%s", pl->reason);
@@ -2354,6 +2482,7 @@ static void aim_4c_native_finish_report(const aim_wfx_4c_density *d, const aim_4
     if (pl->status == 1) {
         double v2 = pl->need_ll ? ref_ll : (pl->need_ss ? ref_vee_c - ref_ss : ref_vee_c);
         if (pl->gaunt) v2 += ref_vee_g;
+        if (pl->breit_retardation) v2 += ref_vee_b;
         r->native_term_aim[2] = v2;
     }
     if (pl->status != 1) {
@@ -2363,6 +2492,7 @@ static void aim_4c_native_finish_report(const aim_wfx_4c_density *d, const aim_4
     }
     double vee = pl->need_ll ? ref_ll : (pl->need_ss ? ref_vee_c - ref_ss : ref_vee_c);
     if (pl->gaunt) vee += ref_vee_g;
+    if (pl->breit_retardation) vee += ref_vee_b;
     double vnn = 0.0;
     for (int32_t a = 0; a < d->n_atoms; ++a) vnn += aim_4c_vnn_half_atom(d, a);
     r->sum_V_ee_native = sum_vee_native;
@@ -2385,7 +2515,7 @@ int32_t aim_4c_mol_ref_native_terms(aim_ctx *ctx, const aim_wfx_4c_density *d, d
     for (int32_t a = 0; a < d->n_atoms; ++a) vnn += aim_4c_vnn_half_atom(d, a);
     terms_out[1] = vnn;
     aim_4c_native_plan pl;
-    aim_4c_native_plan_make(d, AIM_4C_BIE_COULOMB | AIM_4C_BIE_GAUNT, &pl);
+    aim_4c_native_plan_make(d, AIM_4C_BIE_COULOMB | AIM_4C_BIE_GAUNT | AIM_4C_BIE_BREIT, &pl);
     if (pl.status != 1) return AIM_ERR_UNSUPPORTED;
     double model = 0.0;
     if (pl.lvcorr) for (int32_t a = 0; a < d->n_atoms; ++a) model += aim_4c_ss_model_half_atom(d, a);
@@ -2394,7 +2524,8 @@ int32_t aim_4c_mol_ref_native_terms(aim_ctx *ctx, const aim_wfx_4c_density *d, d
     if (!d->n_prim_s || d->pair_unavailable || d->xc_tier == AIM_XC_UNAVAILABLE) return AIM_ERR_UNSUPPORTED;
     /* Full Coulomb (and Gaunt) contraction, then the masked component block. */
     aim_4c_bie_engine eng;
-    st = aim_4c_bie_engine_build(d, AIM_4C_BIE_COULOMB | (pl.gaunt ? AIM_4C_BIE_GAUNT : 0u), &eng);
+    st = aim_4c_bie_engine_build(d, AIM_4C_BIE_COULOMB | (pl.gaunt ? AIM_4C_BIE_GAUNT : 0u) |
+                                (pl.breit_retardation ? AIM_4C_BIE_BREIT : 0u), &eng);
     if (st != AIM_OK) return st;
     int32_t exact;
     double coul = 0.0, gaunt = 0.0, ret = 0.0;
@@ -2413,6 +2544,7 @@ int32_t aim_4c_mol_ref_native_terms(aim_ctx *ctx, const aim_wfx_4c_density *d, d
     }
     double vee = pl.need_ll ? block : (pl.need_ss ? coul - block : coul);
     if (pl.gaunt) vee += gaunt;
+    if (pl.breit_retardation) vee += ret;
     terms_out[2] = vee;
     return AIM_OK;
 }
@@ -2517,7 +2649,7 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors_work(
             sum_en0 += atoms_out[a].E_native;
         }
         if (report_out) {
-            aim_4c_native_finish_report(density, &nplan, 0.0, 0.0, 0.0, 0.0,
+            aim_4c_native_finish_report(density, &nplan, 0.0, 0.0, 0.0, 0.0, 0.0,
                                         nplan.need_ll ? 0.0 : NAN, nplan.need_ss ? 0.0 : NAN,
                                         nplan.status == 1 ? 0.0 : NAN, sum_en0, report_out);
         }
@@ -2982,7 +3114,7 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors_work(
                 report_out->ref_V_ee_gaunt = ref_vee_g;
                 report_out->ref_V_ee_breit_retard = ref_vee_b;
                 report_out->ref_V_ee_breit_total = ref_vee_g + ref_vee_b;
-                aim_4c_native_finish_report(density, &nplan, ref_T, ref_Vne, ref_vee_c, ref_vee_g,
+                aim_4c_native_finish_report(density, &nplan, ref_T, ref_Vne, ref_vee_c, ref_vee_g, ref_vee_b,
                                             sa_ll_h + sa_ll_xc, sa_ss_h + sa_ss_xc,
                                             sa_sum_vee_native, sa_sum_E_native, report_out);
             }
@@ -3878,7 +4010,7 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors_work(
         report_out->closure_residual_V_ee_coulomb = res_Vee_c;
         report_out->closure_residual_V_ee_gaunt = res_Vee_g;
         report_out->closure_residual_V_ee_breit_retard = res_Vee_b;
-        aim_4c_native_finish_report(density, &nplan, ref_T, ref_Vne, ref_vee_c, ref_vee_g, ref_ll, ref_ss,
+        aim_4c_native_finish_report(density, &nplan, ref_T, ref_Vne, ref_vee_c, ref_vee_g, ref_vee_b, ref_ll, ref_ss,
                                     sum_vee_native, sum_E_native, report_out);
     }
 

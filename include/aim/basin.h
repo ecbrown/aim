@@ -871,7 +871,8 @@ typedef struct aim_4c_bie_report {
     double  host_native_total;          /* host manifest total energy, NAN if absent */
     double  native_minus_host;          /* ref_E_native - host_native_total */
     /* Term-by-term comparison with the host energy manifest, in the order one_electron (T + V_ne),
-     * nuclear_repulsion, two_electron (retained classes, + Gaunt), small_small_model. AIM terms
+     * nuclear_repulsion, two_electron (retained SCF classes, plus independently declared full Gaunt and,
+     * for a qualified DCB record, Breit retardation), small_small_model. AIM terms
      * are analytic molecular values; NAN where AIM cannot evaluate the term or the host omits it.
      * native_unevaluated lists nonzero host terms AIM does not evaluate (comma separated). */
     double  native_term_aim[4];

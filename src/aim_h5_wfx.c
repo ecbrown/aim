@@ -1124,6 +1124,20 @@ static int aim_h5_store_native_operator(hid_t g_sys, const char *buf, const char
         free(qv);
         if (!ok) return 0;
     }
+    found = aim_wfx_unique_block(buf, end, "AIM Native 4C Operator Metadata", &v, &close);
+    if (found < 0) return 0;
+    if (found) {
+        aim_native_4c_operator_metadata metadata;
+        if (aim_wfx_parse_native_4c_operator_metadata(v, close, &metadata) != AIM_OK) return 0;
+        const size_t n = (size_t)(close - v);
+        char *body = (char *)malloc(n + 1u);
+        if (!body) return 0;
+        memcpy(body, v, n);
+        body[n] = '\0';
+        const int ok = aim_h5_h5_put_str_scalar(g_sys, "native_4c_operator_metadata", body);
+        free(body);
+        if (!ok) return 0;
+    }
     found = aim_wfx_unique_block(buf, end, "AIM Native Energy Terms", &v, &close);
     if (found < 0) return 0;
     if (found) {
@@ -1217,6 +1231,17 @@ static int aim_h5_emit_native_operator(hid_t g_sys, int32_t n_atoms, aim_h5_sbuf
                     ? aim_h5_h5_read_f64_all(g_sys, "small_component_atomic_charges", NULL, NULL, &nq) : NULL;
     if (q && nq == (size_t)n_atoms) aim_h5_emit_real_list(sb, "AIM Small Component Atomic Charges", nq, q);
     free(q);
+    if (aim_h5_h5_link_exists(g_sys, "native_4c_operator_metadata")) {
+        char *body = aim_h5_h5_get_str_scalar_alloc(g_sys, "native_4c_operator_metadata");
+        aim_native_4c_operator_metadata metadata;
+        const int ok = body &&
+                       aim_wfx_parse_native_4c_operator_metadata(body, body + strlen(body), &metadata) == AIM_OK;
+        if (ok) {
+            aim_h5_sbuf_printf(sb, "<AIM Native 4C Operator Metadata>\n%s\n</AIM Native 4C Operator Metadata>\n", body);
+        }
+        free(body);
+        if (!ok) return 0;
+    }
     return 1;
 }
 

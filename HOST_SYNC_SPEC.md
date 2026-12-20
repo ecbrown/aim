@@ -78,6 +78,14 @@ geometries. For a degenerate block, preserve the block and record the state, pro
    term by term. A host total that contains terms AIM does not evaluate (exchange-correlation functionals, embedding, solvent)
    is unresolved with those terms named.
 
+For a four-component DCB Hamiltonian, qualify Gaunt and Breit retardation separately. The legacy LL/SL/SS/GT integral-class
+record describes SCF class retention and Gaunt inclusion; GT does not establish a retardation term or full current-kernel
+coverage. Exact AIM DCB energy needs the state-bound `<AIM Native 4C Operator Metadata>` record (CONVENTIONS.md 4.11.13),
+including complete instantaneous G and retardation current kernels and a matching energy manifest. A DCB label without that
+record stays unresolved. ChronusQ's current export contains global Gaunt/Gauge flags and the old four class bits, but no
+independent retardation record or current-kernel coverage fields; do not qualify its existing DCB label as exact until the
+host exporter writes those fields and a native term comparison passes.
+
 For every `AIM_QC_<PROG>` integration, the qualification record enumerates native RDM ranks and species sectors as
 `exact full`, `exact with explicit reconstruction`, `active-space only`, `model-derived`, or `unavailable`. Bind each
 record to a stable file-local state ID and the native solver root, symmetry/irrep, spin sector, energy and ensemble

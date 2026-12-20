@@ -60,9 +60,10 @@ case $gate in
             test_basin_exact_c test_basin_exact_hosted_c test_basin_flow_source_c \
             test_h5_topology_count_c test_diagnostic_current_c test_diagnostic_current_hosted_c \
             test_gasscf_sym_c test_4c_pair_field_c test_4c_pair_modes_c test_maxwell_green_identity_c \
+            test_4c_native_operator_c test_4c_native_operator_hosted_c \
             test_regional_green_h2p_c test_scalar_tail_enclosure_c \
             test_threads_env_c test_wfx_roundtrip_c test_wfx_roundtrip_hosted_c
-        set -- -R '^(c_conventions|c_lint|c_etags|c_header_cxx17(_hosted)?|c_version_sites|c_vendor_hosted_aim|c_linalg(_hosted|_hosted_internal)?|c_h5(_hosted)?|c_basin_exact_attractor_wrapper_count(_hosted)?|c_basin_population_tolerance|c_h5_topology_count|c_diagnostic_current(_hosted)?|c_gasscf_sym_projection_error|c_4c_pair_field_internal|c_4c_pair_modes_internal|c_maxwell_green_identity|c_regional_green_h2p|c_scalar_tail_enclosure|c_test_threads(_blas|_(aim|blas)_leading_zero|_invalid_(aim|blas)_[a-z_]+)?|c_wfx_roundtrip(_hosted)?|c_windows_macro_collision_guard|c_clang_no_hdf5)$'
+        set -- -R '^(c_conventions|c_lint|c_etags|c_header_cxx17(_hosted)?|c_version_sites|c_vendor_hosted_aim|c_linalg(_hosted|_hosted_internal)?|c_h5(_hosted)?|c_basin_exact_attractor_wrapper_count(_hosted)?|c_basin_population_tolerance|c_h5_topology_count|c_diagnostic_current(_hosted)?|c_gasscf_sym_projection_error|c_4c_pair_field_internal|c_4c_pair_modes_internal|c_4c_native_operator(_hosted)?|c_maxwell_green_identity|c_regional_green_h2p|c_scalar_tail_enclosure|c_test_threads(_blas|_(aim|blas)_leading_zero|_invalid_(aim|blas)_[a-z_]+)?|c_wfx_roundtrip(_hosted)?|c_windows_macro_collision_guard|c_clang_no_hdf5)$'
         ;;
     medium)
         cmake --build "$build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"

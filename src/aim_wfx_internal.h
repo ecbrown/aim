@@ -60,6 +60,9 @@ typedef struct aim_native_terms_text {
 } aim_native_terms_text;
 AIM_INTERNAL int32_t aim_wfx_parse_native_terms(const char *begin, const char *end, aim_native_terms_text *out);
 AIM_INTERNAL void aim_native_terms_text_free(aim_native_terms_text *t);
+/* Versioned native four-component DCB operator record (CONVENTIONS.md 4.11.13). */
+AIM_INTERNAL int32_t aim_wfx_parse_native_4c_operator_metadata(
+    const char *begin, const char *end, aim_native_4c_operator_metadata *out);
 
 /* The host operator records (<AIM Two-Electron Integral Classes>, <AIM Small-Small Model>, <AIM Small-Small Model Energy
  * Hartree>, <AIM Small Component Atomic Charges>, <AIM Native Energy Terms>) are read whole or refused: a record that is

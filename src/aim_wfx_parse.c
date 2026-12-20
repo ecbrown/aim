@@ -991,6 +991,238 @@ AIM_INTERNAL int32_t aim_wfx_parse_native_terms(const char *begin, const char *e
     return rc;
 }
 
+static int aim_wfx_native_meta_copy(const char *v0, const char *v1, char *out, size_t cap, int allow_spaces)
+{
+    if (!v0 || !v1 || !out || cap == 0u || v1 < v0) return 0;
+    const size_t n = (size_t)(v1 - v0);
+    if (n == 0u || n >= cap) return 0;
+    if (!allow_spaces) {
+        for (const char *p = v0; p < v1; ++p) if (isspace((unsigned char)*p)) return 0;
+    }
+    memcpy(out, v0, n);
+    out[n] = '\0';
+    return 1;
+}
+
+static int aim_wfx_native_meta_i64(const char *v0, const char *v1, int64_t *out)
+{
+    char token[64];
+    if (!out || !aim_wfx_native_meta_copy(v0, v1, token, sizeof(token), 0)) return 0;
+    errno = 0;
+    char *end = NULL;
+    long long value = strtoll(token, &end, 10);
+    if (errno != 0 || end == token || *end != '\0') return 0;
+    *out = (int64_t)value;
+    return 1;
+}
+
+static int aim_wfx_native_meta_i32(const char *v0, const char *v1, int32_t *out)
+{
+    int64_t value = 0;
+    if (!out || !aim_wfx_native_meta_i64(v0, v1, &value) || value < INT32_MIN || value > INT32_MAX) return 0;
+    *out = (int32_t)value;
+    return 1;
+}
+
+static int aim_wfx_native_meta_real(const char *v0, const char *v1, double *out)
+{
+    if (!v0 || !v1 || !out || v1 < v0) return 0;
+    return aim_wfx_real_token(v0, (size_t)(v1 - v0), out);
+}
+
+static int aim_wfx_native_meta_current_scope_known(const char *scope)
+{
+    return scope && (strcmp(scope, "FULL_4C") == 0 || strcmp(scope, "PARTIAL_4C") == 0 ||
+                     strcmp(scope, "UNKNOWN") == 0 || strcmp(scope, "NOT_INCLUDED") == 0);
+}
+
+AIM_INTERNAL int32_t aim_wfx_parse_native_4c_operator_metadata(
+    const char *begin, const char *end, aim_native_4c_operator_metadata *out)
+{
+    static const char *const fields[] = {
+        "VERSION", "OPERATOR", "KERNEL", "FREQUENCY_MODEL", "SIGN_CONVENTION", "TREATMENT", "TERM_SOURCE",
+        "WFX_STATE", "STATE_ID", "DENSITY_KIND", "MANIFEST_STATE", "NATIVE_ROOT", "ROOT_INDEX_BASE", "METHOD",
+        "SYMMETRY", "SPIN_SECTOR", "STATE_ENERGY_HARTREE", "C_AU", "SCALE", "GAUNT_CURRENT_SCOPE",
+        "RETARDATION_CURRENT_SCOPE", "GAUNT_INCLUDED", "RETARDATION_INCLUDED", "OPERATOR_MATCH", "COMPLETE"
+    };
+    enum { N_FIELDS = (int)(sizeof(fields) / sizeof(fields[0])) };
+    if (!out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    out->root_index_base = -1;
+    aim_error_detail_clear();
+    if (!begin || !end || end < begin) return AIM_ERR_ARG;
+
+    uint32_t seen = 0u;
+    size_t line_no = 0u;
+    int32_t rc = AIM_OK;
+    const char *p = begin;
+    while (p < end && rc == AIM_OK) {
+        const char *le = (const char *)memchr(p, '\n', (size_t)(end - p));
+        const char *next = le ? le + 1 : end;
+        if (!le) le = end;
+        const size_t this_line = line_no++;
+        const char *k0 = p;
+        while (k0 < le && isspace((unsigned char)*k0)) ++k0;
+        p = next;
+        if (k0 >= le) continue;
+        const char *k1 = k0;
+        while (k1 < le && !isspace((unsigned char)*k1)) ++k1;
+        const char *v0 = k1;
+        while (v0 < le && isspace((unsigned char)*v0)) ++v0;
+        const char *v1 = le;
+        while (v1 > v0 && isspace((unsigned char)v1[-1])) --v1;
+        const size_t klen = (size_t)(k1 - k0);
+        int field = -1;
+        for (int i = 0; i < N_FIELDS; ++i) {
+            if (strlen(fields[i]) == klen && memcmp(k0, fields[i], klen) == 0) { field = i; break; }
+        }
+        char excerpt[96];
+        aim_wfx_line_excerpt(k0, le, excerpt, sizeof(excerpt));
+        if (field < 0) {
+            aim_error_detail_set("<AIM Native 4C Operator Metadata>: line %zu \"%s\": unknown key", this_line, excerpt);
+            rc = AIM_ERR_PARSE;
+            break;
+        }
+        const uint32_t bit = (uint32_t)1u << (uint32_t)field;
+        if (seen & bit) {
+            aim_error_detail_set("<AIM Native 4C Operator Metadata>: line %zu \"%s\": %s is given twice",
+                                 this_line, excerpt, fields[field]);
+            rc = AIM_ERR_PARSE;
+            break;
+        }
+        seen |= bit;
+        int64_t i64 = 0;
+        switch (field) {
+            case 0:
+                if (!aim_wfx_native_meta_i32(v0, v1, &out->version)) rc = AIM_ERR_PARSE;
+                break;
+            case 1:
+                if (!aim_wfx_native_meta_copy(v0, v1, out->operator, sizeof(out->operator), 0)) rc = AIM_ERR_PARSE;
+                break;
+            case 2:
+                if (!aim_wfx_native_meta_copy(v0, v1, out->kernel, sizeof(out->kernel), 0)) rc = AIM_ERR_PARSE;
+                break;
+            case 3:
+                if (!aim_wfx_native_meta_copy(v0, v1, out->frequency_model, sizeof(out->frequency_model), 0)) rc = AIM_ERR_PARSE;
+                break;
+            case 4:
+                if (!aim_wfx_native_meta_copy(v0, v1, out->sign_convention, sizeof(out->sign_convention), 0)) rc = AIM_ERR_PARSE;
+                break;
+            case 5:
+                if (!aim_wfx_native_meta_copy(v0, v1, out->treatment, sizeof(out->treatment), 0)) rc = AIM_ERR_PARSE;
+                break;
+            case 6:
+                if (!aim_wfx_native_meta_copy(v0, v1, out->term_source, sizeof(out->term_source), 0)) rc = AIM_ERR_PARSE;
+                break;
+            case 7:
+                if (!aim_wfx_native_meta_i32(v0, v1, &out->wfx_state)) rc = AIM_ERR_PARSE;
+                break;
+            case 8:
+                if (v1 - v0 == 2 && memcmp(v0, "NA", 2) == 0) {
+                    out->has_state_id = 0;
+                } else if (!aim_wfx_native_meta_i64(v0, v1, &i64) || i64 < 0) {
+                    rc = AIM_ERR_PARSE;
+                } else {
+                    out->has_state_id = 1;
+                    out->state_id = i64;
+                }
+                break;
+            case 9:
+                if (!aim_wfx_native_meta_copy(v0, v1, out->density_kind, sizeof(out->density_kind), 0)) rc = AIM_ERR_PARSE;
+                break;
+            case 10:
+                if (!aim_wfx_native_meta_copy(v0, v1, out->manifest_state, sizeof(out->manifest_state), 1)) rc = AIM_ERR_PARSE;
+                break;
+            case 11:
+                if (v1 - v0 == 2 && memcmp(v0, "NA", 2) == 0) {
+                    out->has_native_root = 0;
+                } else if (!aim_wfx_native_meta_i64(v0, v1, &i64) || i64 < 0) {
+                    rc = AIM_ERR_PARSE;
+                } else {
+                    out->has_native_root = 1;
+                    out->native_root = i64;
+                }
+                break;
+            case 12:
+                if (v1 - v0 == 2 && memcmp(v0, "NA", 2) == 0) out->root_index_base = -1;
+                else if (!aim_wfx_native_meta_i32(v0, v1, &out->root_index_base) ||
+                         (out->root_index_base != 0 && out->root_index_base != 1)) rc = AIM_ERR_PARSE;
+                break;
+            case 13:
+                if (!aim_wfx_native_meta_copy(v0, v1, out->method, sizeof(out->method), 0)) rc = AIM_ERR_PARSE;
+                break;
+            case 14:
+                if (!aim_wfx_native_meta_copy(v0, v1, out->symmetry, sizeof(out->symmetry), 0)) rc = AIM_ERR_PARSE;
+                break;
+            case 15:
+                if (!aim_wfx_native_meta_copy(v0, v1, out->spin_sector, sizeof(out->spin_sector), 0)) rc = AIM_ERR_PARSE;
+                break;
+            case 16:
+                if (!aim_wfx_native_meta_real(v0, v1, &out->state_energy_hartree)) rc = AIM_ERR_PARSE;
+                break;
+            case 17:
+                if (!aim_wfx_native_meta_real(v0, v1, &out->c_au)) rc = AIM_ERR_PARSE;
+                break;
+            case 18:
+                if (!aim_wfx_native_meta_real(v0, v1, &out->scale)) rc = AIM_ERR_PARSE;
+                break;
+            case 19:
+                if (!aim_wfx_native_meta_copy(v0, v1, out->gaunt_current_scope,
+                                              sizeof(out->gaunt_current_scope), 0)) rc = AIM_ERR_PARSE;
+                break;
+            case 20:
+                if (!aim_wfx_native_meta_copy(v0, v1, out->retardation_current_scope,
+                                              sizeof(out->retardation_current_scope), 0)) rc = AIM_ERR_PARSE;
+                break;
+            case 21:
+                if (!aim_wfx_native_meta_i32(v0, v1, &out->gaunt_included)) rc = AIM_ERR_PARSE;
+                break;
+            case 22:
+                if (!aim_wfx_native_meta_i32(v0, v1, &out->retardation_included)) rc = AIM_ERR_PARSE;
+                break;
+            case 23:
+                if (!aim_wfx_native_meta_copy(v0, v1, out->operator_match, sizeof(out->operator_match), 0)) rc = AIM_ERR_PARSE;
+                break;
+            case 24:
+                if (!aim_wfx_native_meta_i32(v0, v1, &out->complete)) rc = AIM_ERR_PARSE;
+                break;
+            default:
+                rc = AIM_ERR_PARSE;
+                break;
+        }
+        if (rc != AIM_OK) {
+            aim_error_detail_set("<AIM Native 4C Operator Metadata>: line %zu \"%s\": invalid %s value",
+                                 this_line, excerpt, fields[field]);
+        }
+    }
+    const uint32_t required = ((uint32_t)1u << (uint32_t)N_FIELDS) - 1u;
+    if (rc == AIM_OK && seen != required) {
+        for (int i = 0; i < N_FIELDS; ++i) {
+            if (!(seen & ((uint32_t)1u << (uint32_t)i))) {
+                aim_error_detail_set("<AIM Native 4C Operator Metadata>: required field %s is absent", fields[i]);
+                break;
+            }
+        }
+        rc = AIM_ERR_PARSE;
+    }
+    if (rc == AIM_OK && (out->version != 1 || out->wfx_state < 1 || out->gaunt_included < 0 ||
+                         out->gaunt_included > 1 || out->retardation_included < 0 || out->retardation_included > 1 ||
+                         (out->complete != 0 && out->complete != 1) || out->manifest_state[0] == '\0' ||
+                         out->density_kind[0] == '\0' || out->method[0] == '\0' || out->symmetry[0] == '\0' ||
+                         out->spin_sector[0] == '\0' ||
+                         !aim_wfx_native_meta_current_scope_known(out->gaunt_current_scope) ||
+                         !aim_wfx_native_meta_current_scope_known(out->retardation_current_scope) ||
+                         (out->has_native_root && out->root_index_base < 0) ||
+                         (!out->has_native_root && out->root_index_base != -1) ||
+                         !isfinite(out->state_energy_hartree) ||
+                         !isfinite(out->c_au) || !(out->c_au > 0.0) || !isfinite(out->scale) || !(out->scale > 0.0))) {
+        aim_error_detail_set("<AIM Native 4C Operator Metadata>: required values are empty or outside their ranges");
+        rc = AIM_ERR_PARSE;
+    }
+    if (rc == AIM_OK) out->present = 1;
+    return rc;
+}
+
 /* ---------------------------------------------------------------------------------------------------------------------
  * Host operator records (CONVENTIONS 4.4): a block is given once, and a record is read whole or the file is refused.
  * A malformed record used to be skipped, and a skipped record reads as an operator the host never described (B34).

@@ -1863,6 +1863,37 @@ AIM_INTERNAL int32_t aim_integrate_wfn_basins_flow_sampled_contract(
 #endif
 
 
+typedef struct aim_native_4c_operator_metadata {
+    int32_t present;
+    int32_t version;
+    int32_t wfx_state;
+    int64_t state_id;
+    int32_t has_state_id;
+    int64_t native_root;
+    int32_t has_native_root;
+    int32_t root_index_base; /* -1 when not applicable */
+    char gaunt_current_scope[24];
+    char retardation_current_scope[24];
+    int32_t gaunt_included;
+    int32_t retardation_included;
+    int32_t complete;
+    char operator[16];
+    char kernel[48];
+    char frequency_model[32];
+    char sign_convention[32];
+    char treatment[24];
+    char term_source[32];
+    char manifest_state[128];
+    char density_kind[64];
+    char method[64];
+    char symmetry[64];
+    char spin_sector[32];
+    char operator_match[16];
+    double state_energy_hartree;
+    double c_au;
+    double scale;
+} aim_native_4c_operator_metadata;
+
 struct aim_wfx_4c_density {
     int32_t n_atoms;
     int32_t real_n_atoms;
@@ -1950,6 +1981,8 @@ struct aim_wfx_4c_density {
      * <AIM Small Component Atomic Charges>, <AIM Native Energy Terms>; CONVENTIONS.md 4.4). */
     int32_t native_op_has_classes;
     int32_t native_op_classes[4];       /* LL, SL, SS, Gaunt flags (0/1); -1 when unknown */
+    aim_native_4c_operator_metadata native_4c_operator;
+    int32_t native_two_electron_approximation_present;
     char    native_ss_model[32];        /* NONE, LVCORR_TABULATED, LVCORR_MULLIKEN, ONECAP; "" unknown */
     int32_t native_has_ss_model_energy;
     double  native_ss_model_energy;     /* host value of the small-small model energy (hartree) */

@@ -37,7 +37,8 @@ static const double k_q1 = -0.3, k_q2 = 0.2;
 static const double k_r2[3] = {0.055193870543573664, 0.04139540290768024, 0.04049762057862227};
 
 /* Fixture header up to (not including) the spinor basis, then a spinor basis with S = L. */
-static char *build_wfx(const char *classes, const char *model, int with_charges, int with_terms)
+static char *build_wfx_with_hamiltonian(const char *classes, const char *model, int with_charges, int with_terms,
+                                        const char *hamiltonian)
 {
     FILE *fp = fopen(AIM_SOURCE_DIR "/tests/data/tilted_gaussian_pair_4c.wfx", "rb");
     if (!fp) return NULL;
@@ -46,8 +47,9 @@ static char *build_wfx(const char *classes, const char *model, int with_charges,
     fclose(fp);
     if (!src || n == 0) { free(src); return NULL; }
     const char *cut = strstr(src, "<Quaternion Kramers Spinor Basis>");
+    const char *ham_open = strstr(src, "<Relativistic Hamiltonian>");
     const char *ham_end = strstr(src, "</Relativistic Hamiltonian>");
-    if (!cut || !ham_end) { free(src); return NULL; }
+    if (!cut || !ham_open || !ham_end) { free(src); return NULL; }
     char *out = (char *)calloc(32768, 1);
     if (!out) { free(src); return NULL; }
     size_t pos = 0;
@@ -76,9 +78,20 @@ static char *build_wfx(const char *classes, const char *model, int with_charges,
                                 " total -1.0\n one_electron -2.0x\n nuclear_repulsion 0.5\n"
                                 "</AIM Native Energy Terms>\n");
     }
-    size_t head = (size_t)(ham_end - rel) + strlen("</Relativistic Hamiltonian>\n");
-    memcpy(out + pos, rel, head);
-    pos += head;
+    const char *after_ham = ham_end + strlen("</Relativistic Hamiltonian>\n");
+    if (hamiltonian) {
+        const char *ham_body = strchr(ham_open, '>');
+        if (!ham_body || ham_body >= ham_end) { free(src); free(out); return NULL; }
+        ++ham_body;
+        const size_t prefix = (size_t)(ham_body - rel);
+        memcpy(out + pos, rel, prefix);
+        pos += prefix;
+        pos += (size_t)snprintf(out + pos, 32768 - pos, "\n %s\n</Relativistic Hamiltonian>\n", hamiltonian);
+    } else {
+        size_t head = (size_t)(after_ham - rel);
+        memcpy(out + pos, rel, head);
+        pos += head;
+    }
     if (classes) pos += (size_t)snprintf(out + pos, 32768 - pos,
                                          "<AIM Two-Electron Integral Classes>\n %s\n</AIM Two-Electron Integral Classes>\n", classes);
     if (model) pos += (size_t)snprintf(out + pos, 32768 - pos,
@@ -89,7 +102,6 @@ static char *build_wfx(const char *classes, const char *model, int with_charges,
                                 "<AIM Small Component Atomic Charges>\n %.17g %.17g\n</AIM Small Component Atomic Charges>\n",
                                 k_q1 * k_q2 / r, k_q1, k_q2);
     }
-    const char *after_ham = ham_end + strlen("</Relativistic Hamiltonian>\n");
     memcpy(out + pos, after_ham, (size_t)(cut - after_ham));
     pos += (size_t)(cut - after_ham);
     const double s = 1.0 / sqrt(2.0);
@@ -112,6 +124,11 @@ static char *build_wfx(const char *classes, const char *model, int with_charges,
     return out;
 }
 
+static char *build_wfx(const char *classes, const char *model, int with_charges, int with_terms)
+{
+    return build_wfx_with_hamiltonian(classes, model, with_charges, with_terms, NULL);
+}
+
 static aim_wfx_4c_density *load_variant(const char *tag, const char *classes, const char *model,
                                         int with_charges, int with_terms)
 {
@@ -126,6 +143,42 @@ static aim_wfx_4c_density *load_variant(const char *tag, const char *classes, co
     free(text);
     int32_t st = AIM_OK;
     aim_wfx_4c_density *d = aim_wfx_4c_density_load_state(path, 1, "CI_UNRELAXED", &st);
+    if (!d) fprintf(stderr, "load %s failed: %d\n", tag, (int)st);
+    return d;
+}
+
+static aim_wfx_4c_density *load_variant_with_hamiltonian(const char *tag, const char *classes, const char *model,
+                                                         int with_charges, int with_terms, const char *hamiltonian)
+{
+    char *text = build_wfx_with_hamiltonian(classes, model, with_charges, with_terms, hamiltonian);
+    if (!text) return NULL;
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/test_4c_native_%s.wfx", AIM_BINARY_DIR, tag);
+    FILE *fp = fopen(path, "wb");
+    if (!fp) { free(text); return NULL; }
+    fputs(text, fp);
+    fclose(fp);
+    free(text);
+    int32_t st = AIM_OK;
+    aim_wfx_4c_density *d = aim_wfx_4c_density_load_state(path, 1, "CI_UNRELAXED", &st);
+    if (!d) fprintf(stderr, "load %s failed: %d\n", tag, (int)st);
+    return d;
+}
+
+static aim_wfx_4c_density *load_text_identity_variant(const char *tag, char *text,
+                                                       const aim_wfx_state_selector *selector)
+{
+    if (!text || !selector) { free(text); return NULL; }
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/test_4c_native_%s.wfx", AIM_BINARY_DIR, tag);
+    FILE *fp = fopen(path, "wb");
+    if (!fp) { free(text); return NULL; }
+    fputs(text, fp);
+    fclose(fp);
+    free(text);
+    int32_t st = AIM_OK;
+    aim_wfx_state_identity identity;
+    aim_wfx_4c_density *d = aim_wfx_4c_density_load_state_identity(path, selector, &identity, &st);
     if (!d) fprintf(stderr, "load %s failed: %d\n", tag, (int)st);
     return d;
 }
@@ -159,6 +212,24 @@ static char *set_inner(char *text, const char *tag, const char *inner)
     memcpy(out, text, (size_t)(a - text));
     strcat(out, inner);
     strcat(out, b);
+    free(text);
+    return out;
+}
+
+static char *remove_first_block(char *text, const char *tag)
+{
+    char open[160], close[160];
+    snprintf(open, sizeof(open), "<%s>", tag);
+    snprintf(close, sizeof(close), "</%s>", tag);
+    char *begin = text ? strstr(text, open) : NULL;
+    char *end = begin ? strstr(begin + strlen(open), close) : NULL;
+    if (!end) { free(text); return NULL; }
+    end += strlen(close);
+    size_t prefix = (size_t)(begin - text), suffix = strlen(end);
+    char *out = (char *)malloc(prefix + suffix + 1u);
+    if (!out) { free(text); return NULL; }
+    memcpy(out, text, prefix);
+    memcpy(out + prefix, end, suffix + 1u);
     free(text);
     return out;
 }
@@ -226,6 +297,11 @@ static void test_malformed_records(void)
     expect_record_refused("a second manifest", t, "AIM Native Energy Terms", "twice");
     t = replace_first(build_wfx("1 1 0 0", "LVCORR_TABULATED", 1, 1), "</AIM Native Energy Terms>\n", "");
     expect_record_refused("a manifest never closed", t, "AIM Native Energy Terms", "never closed");
+    t = replace_first(build_wfx("1 1 0 0", "LVCORR_TABULATED", 1, 1),
+                      "<Relativistic 4c and X2C Spinor Blocks>",
+                      "<AIM Native 4C Operator Metadata>\nVERSION 1\n</AIM Native 4C Operator Metadata>\n"
+                      "<Relativistic 4c and X2C Spinor Blocks>");
+    expect_record_refused("an incomplete native DCB record", t, "AIM Native 4C Operator Metadata", "required field");
 
     /* a well-formed name this version does not know is not read as another model: the operator stays unknown */
     {
@@ -255,6 +331,122 @@ static int close_rel(double a, double b, double tol)
     return isfinite(a) && isfinite(b) && fabs(a - b) <= tol * fmax(1.0, fabs(b));
 }
 
+static void test_chronusq_dcb_state(double one_electron, double nuclear_repulsion,
+                                    double two_electron, double total)
+{
+    char prefix[8192];
+    int prefix_len = snprintf(prefix, sizeof(prefix),
+        "<AIM Native Energy Terms>\n STATE SCF\n IDENTITY ChronusQ primary state\n"
+        " total %.17g\n one_electron %.17g\n nuclear_repulsion %.17g\n two_electron %.17g\n"
+        "</AIM Native Energy Terms>\n"
+        "<AIM RDM State Catalog>\n<AIM State Identity Record>\n"
+        "<AIM State ID>\n0\n</AIM State ID>\n<AIM Has Native Root>\n0\n</AIM Has Native Root>\n"
+        "<AIM State Symmetry>\nUNKNOWN\n</AIM State Symmetry>\n"
+        "<AIM State Spin Sector>\nfour_component_spinor\n</AIM State Spin Sector>\n"
+        "<AIM Has State Multiplicity>\n0\n</AIM Has State Multiplicity>\n"
+        "<AIM Has State Spin Projection>\n0\n</AIM Has State Spin Projection>\n"
+        "<AIM Has State Energy>\n1\n</AIM Has State Energy>\n"
+        "<AIM State Energy Hartree>\n%.17g\n</AIM State Energy Hartree>\n"
+        "<AIM Has Ensemble ID>\n0\n</AIM Has Ensemble ID>\n"
+        "<AIM Has Ensemble Member>\n0\n</AIM Has Ensemble Member>\n"
+        "<AIM Has Ensemble Weight>\n0\n</AIM Has Ensemble Weight>\n"
+        "<AIM State Solved>\n1\n</AIM State Solved>\n<AIM State Converged>\n1\n</AIM State Converged>\n"
+        "<AIM State Selected>\n1\n</AIM State Selected>\n<AIM Method>\nDHF\n</AIM Method>\n"
+        "<AIM State Data Status>\nsymmetry/irrep unresolved: unavailable from ChronusQ state metadata\n</AIM State Data Status>\n"
+        "<AIM RDM Block Link>\n<AIM RDM Record ID>\n0\n</AIM RDM Record ID>\n"
+        "<AIM RDM Rank>\n1\n</AIM RDM Rank>\n<AIM WFX State Ordinal>\n1\n</AIM WFX State Ordinal>\n"
+        "<AIM Density Kind>\nSCF\n</AIM Density Kind>\n<AIM RDM Storage>\nRDM_BLOCK\n</AIM RDM Storage>\n</AIM RDM Block Link>\n"
+        "<AIM RDM Block Link>\n<AIM RDM Record ID>\n-1\n</AIM RDM Record ID>\n"
+        "<AIM RDM Rank>\n1\n</AIM RDM Rank>\n<AIM WFX State Ordinal>\n1\n</AIM WFX State Ordinal>\n"
+        "<AIM Density Kind>\nPRIMARY_ORBITALS\n</AIM Density Kind>\n"
+        "<AIM RDM Storage>\nPRIMARY_ORBITALS\n</AIM RDM Storage>\n</AIM RDM Block Link>\n"
+        "</AIM State Identity Record>\n</AIM RDM State Catalog>\n"
+        "<AIM RDM Basis Maps>\n<AIM RDM Basis Root>\n"
+        "<AIM RDM Basis ID>\nchronusq_electron_spinors\n</AIM RDM Basis ID>\n"
+        "<AIM RDM Basis Function Count>\n2\n</AIM RDM Basis Function Count>\n"
+        "</AIM RDM Basis Root>\n</AIM RDM Basis Maps>\n"
+        "<AIM RDM Tensor Blocks>\n<AIM RDM Tensor Block>\n"
+        "<AIM RDM Record ID>\n0\n</AIM RDM Record ID>\n<AIM Bra State ID>\n0\n</AIM Bra State ID>\n"
+        "<AIM Ket State ID>\n0\n</AIM Ket State ID>\n<AIM RDM Rank>\n1\n</AIM RDM Rank>\n"
+        "<AIM RDM Species Axis>\nelectron\n</AIM RDM Species Axis>\n"
+        "<AIM RDM Basis Axis>\nchronusq_electron_spinors\n</AIM RDM Basis Axis>\n"
+        "<AIM RDM Spin Component Axis>\nspinor\n</AIM RDM Spin Component Axis>\n"
+        "<AIM RDM Axis Dimension>\n2\n</AIM RDM Axis Dimension>\n"
+        "<AIM RDM Species Axis>\nelectron\n</AIM RDM Species Axis>\n"
+        "<AIM RDM Basis Axis>\nchronusq_electron_spinors\n</AIM RDM Basis Axis>\n"
+        "<AIM RDM Spin Component Axis>\nspinor\n</AIM RDM Spin Component Axis>\n"
+        "<AIM RDM Axis Dimension>\n2\n</AIM RDM Axis Dimension>\n"
+        "<AIM RDM Density Kind>\nSCF\n</AIM RDM Density Kind>\n"
+        "<AIM RDM Normalization>\nPARTICLE_COUNTING\n</AIM RDM Normalization>\n"
+        "<AIM RDM Basis Scope>\nfull_space\n</AIM RDM Basis Scope>\n"
+        "<AIM RDM Representation>\nCOMPLEX\n</AIM RDM Representation>\n"
+        "<AIM RDM Index Convention>\naim.rdm.normal_ordered.v1\n</AIM RDM Index Convention>\n"
+        "<AIM RDM Metric Convention>\northonormal_delta\n</AIM RDM Metric Convention>\n"
+        "<AIM RDM Label>\nChronusQ state-specific 1-RDM\n</AIM RDM Label>\n"
+        "<AIM RDM Has Trace>\n1\n</AIM RDM Has Trace>\n<AIM RDM Trace>\n2 0\n</AIM RDM Trace>\n"
+        "<AIM RDM Has Expected Trace>\n1\n</AIM RDM Has Expected Trace>\n"
+        "<AIM RDM Expected Trace>\n2 0\n</AIM RDM Expected Trace>\n"
+        "<AIM RDM Trace Tolerance>\n1e-8\n</AIM RDM Trace Tolerance>\n"
+        "<AIM RDM Trace Verified>\n1\n</AIM RDM Trace Verified>\n"
+        "<AIM RDM Real Values>\n1 0 0 1\n</AIM RDM Real Values>\n"
+        "<AIM RDM Imag Values>\n0 0 0 0\n</AIM RDM Imag Values>\n"
+        "</AIM RDM Tensor Block>\n</AIM RDM Tensor Blocks>\n",
+        total, one_electron, nuclear_repulsion, two_electron, total);
+    CHECK(prefix_len > 0 && (size_t)prefix_len < sizeof(prefix),
+          "ChronusQ-shaped primary state fixture prefix fits");
+    if (prefix_len <= 0 || (size_t)prefix_len >= sizeof(prefix)) return;
+    const size_t remaining = sizeof(prefix) - (size_t)prefix_len;
+    const int metadata_len = snprintf(prefix + prefix_len, remaining,
+        "<AIM Native 4C Operator Metadata>\n"
+        "VERSION 1\nOPERATOR 4C-DCB\nKERNEL AIM_4C_BREIT_INSTANTANEOUS_V1\n"
+        "FREQUENCY_MODEL INSTANTANEOUS\nSIGN_CONVENTION AIM_4C_BIE_V1\nTREATMENT VARIATIONAL\n"
+        "TERM_SOURCE AIM_NATIVE_ENERGY_TERMS\nWFX_STATE 1\nSTATE_ID 0\nDENSITY_KIND SCF\n"
+        "MANIFEST_STATE SCF\nNATIVE_ROOT NA\nROOT_INDEX_BASE NA\nMETHOD DHF\nSYMMETRY UNKNOWN\n"
+        "SPIN_SECTOR four_component_spinor\nSTATE_ENERGY_HARTREE %.17g\nC_AU 137.035999084\nSCALE 1.0\n"
+        "GAUNT_CURRENT_SCOPE FULL_4C\nRETARDATION_CURRENT_SCOPE FULL_4C\n"
+        "GAUNT_INCLUDED 1\nRETARDATION_INCLUDED 1\nOPERATOR_MATCH EXACT\nCOMPLETE 1\n"
+        "</AIM Native 4C Operator Metadata>\n<Relativistic 4c and X2C Spinor Blocks>\n",
+        total);
+    CHECK(metadata_len > 0 && (size_t)metadata_len < remaining,
+          "ChronusQ-shaped native operator metadata fits");
+    if (metadata_len <= 0 || (size_t)metadata_len >= remaining) return;
+
+    char *text = build_wfx_with_hamiltonian("1 1 0 1", "NONE", 0, 0, "4C-DCB 137.035999084");
+    text = replace_first(text, "<Relativistic 4c and X2C Spinor Blocks>", prefix);
+    text = replace_first(text, "1 CI_UNRELAXED 2", "1 SCF 2");
+    char *wrong_symmetry_text = NULL;
+    if (text) {
+        wrong_symmetry_text = (char *)malloc(strlen(text) + 1u);
+        if (wrong_symmetry_text) memcpy(wrong_symmetry_text, text, strlen(text) + 1u);
+        wrong_symmetry_text = replace_first(wrong_symmetry_text, "SYMMETRY UNKNOWN\n", "SYMMETRY C1\n");
+    }
+    const aim_wfx_state_selector selector = {
+        AIM_WFX_SELECT_STATE_ID, AIM_WFX_DEFAULT_ORBITALS, 0, -1, -1, NULL
+    };
+    aim_wfx_4c_density *dcb = load_text_identity_variant("chronusq_breit_scf", text, &selector);
+    aim_wfx_4c_density *wrong_symmetry =
+        load_text_identity_variant("chronusq_breit_wrong_symmetry", wrong_symmetry_text, &selector);
+    aim_wfx_state_identity identity;
+    CHECK(dcb && aim_wfx_4c_density_get_state_identity(dcb, &identity) == AIM_OK &&
+              identity.identity_record_present && identity.selected && identity.solved && identity.converged &&
+              identity.state_id == 0 && identity.wfx_state == 1 && !identity.has_native_root &&
+              identity.density_kind == AIM_WFX_DEFAULT_ORBITALS && strcmp(identity.method, "DHF") == 0 &&
+              strcmp(identity.symmetry, "UNKNOWN") == 0 &&
+              strcmp(identity.spin_sector, "four_component_spinor") == 0,
+          "ChronusQ state 0 binds its SCF RDM_BLOCK at WFX ordinal 1 with honest root and symmetry identity");
+    double terms[4] = {NAN, NAN, NAN, NAN};
+    CHECK(dcb && aim_4c_mol_ref_native_terms(NULL, dcb, terms) == AIM_OK &&
+              close_rel(terms[2], two_electron, 1e-12) && terms[3] == 0.0,
+          "ChronusQ-shaped SCF RDM_BLOCK and aggregate two_electron terms qualify the full DCB operator");
+    double wrong_symmetry_terms[4] = {NAN, NAN, NAN, NAN};
+    CHECK(wrong_symmetry &&
+              aim_4c_mol_ref_native_terms(NULL, wrong_symmetry, wrong_symmetry_terms) == AIM_ERR_UNSUPPORTED &&
+              isnan(wrong_symmetry_terms[2]),
+          "metadata symmetry must match the selected SCF RDM_BLOCK identity exactly");
+    aim_wfx_4c_density_destroy(dcb);
+    aim_wfx_4c_density_destroy(wrong_symmetry);
+}
+
 int main(void)
 {
     const double r = sqrt(k_r2[0] * k_r2[0] + k_r2[1] * k_r2[1] + k_r2[2] * k_r2[2]);
@@ -264,10 +456,12 @@ int main(void)
     aim_wfx_4c_density *ll = load_variant("ll", "1 0 0 0", "NONE", 0, 0);
     aim_wfx_4c_density *lls = load_variant("lls", "1 1 0 0", "LVCORR_TABULATED", 1, 1);
     aim_wfx_4c_density *big = load_variant("big_manifest", "1 1 0 0", "LVCORR_TABULATED", 1, 2);
-    aim_wfx_4c_density *gnt = load_variant("gaunt", "1 1 0 1", "NONE", 0, 0);
+    aim_wfx_4c_density *gnt = load_variant_with_hamiltonian("gaunt", "1 1 0 1", "NONE", 0, 0, "4C-DCG");
+    aim_wfx_4c_density *dcb_missing =
+        load_variant_with_hamiltonian("breit_missing_metadata", "1 1 0 1", "NONE", 0, 0, "4C-DCB");
     aim_wfx_4c_density *mull = load_variant("mulliken", "1 1 0 0", "LVCORR_MULLIKEN", 0, 0);
     aim_wfx_4c_density *none = load_variant("absent", NULL, NULL, 0, 0);
-    CHECK(full && ll && lls && big && gnt && mull && none, "variant load");
+    CHECK(full && ll && lls && big && gnt && dcb_missing && mull && none, "variant load");
     if (g_fail) return 1;
 
     double tf[4], tl[4], ts[4], tg[4];
@@ -299,6 +493,198 @@ int main(void)
     CHECK(aim_4c_mol_ref_energy(NULL, gnt, AIM_4C_BIE_GAUNT, &e_dcg) == AIM_OK, "DCG reference");
     CHECK(close_rel(tg[2], 0.75 * e2 + (e_dcg - e_dc), 1e-11), "DCG native %.17g != 3E2/4 + Gaunt %.17g",
           tg[2], 0.75 * e2 + (e_dcg - e_dc));
+
+    /* GT is Gaunt only. Legacy DCB metadata without the retardation record remains unresolved. */
+    double tb[4] = {NAN, NAN, NAN, NAN};
+    CHECK(aim_4c_mol_ref_native_terms(NULL, dcb_missing, tb) == AIM_ERR_UNSUPPORTED && isnan(tb[2]) && isnan(tb[3]),
+          "DCB without a complete retardation record must not be treated as DCG");
+
+    /* An explicitly complete DCB record binds the exact kernel and final state to the manifest and WFX selector. */
+    double e_dcb = NAN, base_terms[4] = {NAN, NAN, NAN, NAN};
+    CHECK(aim_4c_mol_ref_energy(NULL, dcb_missing, AIM_4C_BIE_BREIT, &e_dcb) == AIM_OK &&
+              aim_4c_mol_ref_native_terms(NULL, dcb_missing, base_terms) == AIM_ERR_UNSUPPORTED &&
+              isfinite(base_terms[0]) && isfinite(base_terms[1]),
+          "independent DCB and one-electron reference terms");
+    /* The native fixture drops (SS|SS) in its Coulomb cut but retains full G and retardation kernels. */
+    const double e_two = ts[2] + (e_dcb - e_dc);
+    const double e_dcb_native = base_terms[0] + base_terms[1] + e_two;
+    char prefix[4096];
+    (void)snprintf(prefix, sizeof(prefix),
+        "<AIM Native Energy Terms>\n STATE SCF\n IDENTITY exact DCB operator test\n"
+        " total %.17g\n one_electron %.17g\n nuclear_repulsion %.17g\n two_electron %.17g\n"
+        "</AIM Native Energy Terms>\n"
+        "<AIM RDM State Catalog>\n<AIM State Identity Record>\n"
+        "<AIM State ID>\n1\n</AIM State ID>\n<AIM Has Native Root>\n0\n</AIM Has Native Root>\n"
+        "<AIM State Symmetry>\nC1\n</AIM State Symmetry>\n<AIM State Spin Sector>\nKRAMERS\n</AIM State Spin Sector>\n"
+        "<AIM Has State Multiplicity>\n0\n</AIM Has State Multiplicity>\n"
+        "<AIM Has State Spin Projection>\n0\n</AIM Has State Spin Projection>\n"
+        "<AIM Has State Energy>\n1\n</AIM Has State Energy>\n<AIM State Energy Hartree>\n%.17g\n</AIM State Energy Hartree>\n"
+        "<AIM Has Ensemble ID>\n0\n</AIM Has Ensemble ID>\n"
+        "<AIM Has Ensemble Member>\n0\n</AIM Has Ensemble Member>\n"
+        "<AIM Has Ensemble Weight>\n0\n</AIM Has Ensemble Weight>\n"
+        "<AIM State Solved>\n1\n</AIM State Solved>\n<AIM State Converged>\n1\n</AIM State Converged>\n"
+        "<AIM State Selected>\n1\n</AIM State Selected>\n<AIM Method>\nDHF\n</AIM Method>\n"
+        "<AIM RDM Block Link>\n<AIM RDM Record ID>\n-1\n</AIM RDM Record ID>\n"
+        "<AIM RDM Rank>\n1\n</AIM RDM Rank>\n<AIM WFX State Ordinal>\n1\n</AIM WFX State Ordinal>\n"
+        "<AIM Density Kind>\nPRIMARY_ORBITALS\n</AIM Density Kind>\n"
+        "<AIM RDM Storage>\nPRIMARY_ORBITALS\n</AIM RDM Storage>\n</AIM RDM Block Link>\n"
+        "</AIM State Identity Record>\n</AIM RDM State Catalog>\n"
+        "<AIM Native 4C Operator Metadata>\n"
+        "VERSION 1\nOPERATOR 4C-DCB\nKERNEL AIM_4C_BREIT_INSTANTANEOUS_V1\n"
+        "FREQUENCY_MODEL INSTANTANEOUS\nSIGN_CONVENTION AIM_4C_BIE_V1\nTREATMENT VARIATIONAL\n"
+        "TERM_SOURCE AIM_NATIVE_ENERGY_TERMS\nWFX_STATE 1\nSTATE_ID 1\nDENSITY_KIND DHF\n"
+        "MANIFEST_STATE SCF\nNATIVE_ROOT NA\nROOT_INDEX_BASE NA\nMETHOD DHF\nSYMMETRY C1\nSPIN_SECTOR KRAMERS\n"
+        "STATE_ENERGY_HARTREE %.17g\nC_AU 137.035999084\nSCALE 1.0\n"
+        "GAUNT_CURRENT_SCOPE FULL_4C\nRETARDATION_CURRENT_SCOPE FULL_4C\n"
+        "GAUNT_INCLUDED 1\nRETARDATION_INCLUDED 1\nOPERATOR_MATCH EXACT\nCOMPLETE 1\n"
+        "</AIM Native 4C Operator Metadata>\n<Relativistic 4c and X2C Spinor Blocks>\n",
+        e_dcb_native, base_terms[0], base_terms[1], e_two, e_dcb_native, e_dcb_native);
+    char *dcb_text = build_wfx_with_hamiltonian("1 1 0 1", "NONE", 0, 0, "4C-DCB 137.035999084");
+    dcb_text = remove_first_block(dcb_text, "Kramers State Specific Spinor 1-RDMs");
+    dcb_text = replace_first(dcb_text, "<Relativistic 4c and X2C Spinor Blocks>", prefix);
+    const aim_wfx_state_selector dcb_selector = {
+        AIM_WFX_SELECT_STATE_ID, AIM_WFX_DEFAULT_ORBITALS, 1, -1, -1, NULL
+    };
+    char *dcb_wrong_state_text = NULL;
+    char *dcb_wrong_label_text = NULL;
+    char *dcb_unknown_term_text = NULL;
+    char *dcb_bad_closure_text = NULL;
+    char *dcb_partial_current_text = NULL;
+#ifdef AIM_HAVE_HDF5
+    char *dcb_padded_text = NULL;
+#endif
+    if (dcb_text) {
+        const size_t n_text = strlen(dcb_text) + 1u;
+        dcb_wrong_state_text = (char *)malloc(n_text);
+        dcb_wrong_label_text = (char *)malloc(n_text);
+        dcb_unknown_term_text = (char *)malloc(n_text);
+        dcb_bad_closure_text = (char *)malloc(n_text);
+        dcb_partial_current_text = (char *)malloc(n_text);
+#ifdef AIM_HAVE_HDF5
+        dcb_padded_text = (char *)malloc(n_text);
+#endif
+        if (dcb_wrong_state_text) memcpy(dcb_wrong_state_text, dcb_text, n_text);
+        if (dcb_wrong_label_text) memcpy(dcb_wrong_label_text, dcb_text, n_text);
+        if (dcb_unknown_term_text) memcpy(dcb_unknown_term_text, dcb_text, n_text);
+        if (dcb_bad_closure_text) memcpy(dcb_bad_closure_text, dcb_text, n_text);
+        if (dcb_partial_current_text) memcpy(dcb_partial_current_text, dcb_text, n_text);
+#ifdef AIM_HAVE_HDF5
+        if (dcb_padded_text) memcpy(dcb_padded_text, dcb_text, n_text);
+#endif
+        dcb_wrong_state_text = replace_first(dcb_wrong_state_text, "STATE_ID 1\n", "STATE_ID 2\n");
+        dcb_wrong_label_text = replace_first(dcb_wrong_label_text, "4C-DCB 137.035999084", "4C-DCG 137.035999084");
+        dcb_unknown_term_text = replace_first(dcb_unknown_term_text, "</AIM Native Energy Terms>\n",
+                                              " unmodeled_native_term 0.001\n</AIM Native Energy Terms>\n");
+        char two_electron_old[96], two_electron_new[96];
+        (void)snprintf(two_electron_old, sizeof(two_electron_old), "two_electron %.17g\n", e_two);
+        (void)snprintf(two_electron_new, sizeof(two_electron_new), "two_electron %.17g\n", e_two + 0.01);
+        dcb_bad_closure_text = replace_first(dcb_bad_closure_text, two_electron_old, two_electron_new);
+        dcb_partial_current_text = replace_first(dcb_partial_current_text, "RETARDATION_CURRENT_SCOPE FULL_4C\n",
+                                                 "RETARDATION_CURRENT_SCOPE PARTIAL_4C\n");
+    }
+    aim_wfx_4c_density *dcb = load_text_identity_variant("breit_complete", dcb_text, &dcb_selector);
+    aim_wfx_4c_density *dcb_wrong_state =
+        load_text_identity_variant("breit_wrong_state", dcb_wrong_state_text, &dcb_selector);
+    aim_wfx_4c_density *dcb_wrong_label =
+        load_text_identity_variant("breit_wrong_label", dcb_wrong_label_text, &dcb_selector);
+    aim_wfx_4c_density *dcb_unknown_term =
+        load_text_identity_variant("breit_unknown_term", dcb_unknown_term_text, &dcb_selector);
+    aim_wfx_4c_density *dcb_bad_closure =
+        load_text_identity_variant("breit_bad_closure", dcb_bad_closure_text, &dcb_selector);
+    aim_wfx_4c_density *dcb_partial_current =
+        load_text_identity_variant("breit_partial_current", dcb_partial_current_text, &dcb_selector);
+    aim_wfx_state_identity dcb_identity;
+    CHECK(dcb && aim_wfx_4c_density_get_state_identity(dcb, &dcb_identity) == AIM_OK &&
+              dcb_identity.identity_record_present && dcb_identity.selected && dcb_identity.solved &&
+              dcb_identity.converged && dcb_identity.state_id == 1 && !dcb_identity.has_native_root,
+          "DCB metadata binds a validated selected primary identity without inventing a native root");
+    double dcb_terms[4] = {NAN, NAN, NAN, NAN};
+    CHECK(dcb && aim_4c_mol_ref_native_terms(NULL, dcb, dcb_terms) == AIM_OK &&
+              close_rel(dcb_terms[2], e_two, 1e-12) && dcb_terms[3] == 0.0,
+          "complete DCB metadata evaluates Coulomb + Gaunt + retardation exactly once");
+    test_chronusq_dcb_state(base_terms[0], base_terms[1], e_two, e_dcb_native);
+    double wrong_state_terms[4] = {NAN, NAN, NAN, NAN};
+    CHECK(dcb_wrong_state &&
+              aim_4c_mol_ref_native_terms(NULL, dcb_wrong_state, wrong_state_terms) == AIM_ERR_UNSUPPORTED &&
+              isnan(wrong_state_terms[2]),
+          "a DCB metadata state ID that differs from the selected catalog identity is unresolved");
+    double wrong_label_terms[4] = {NAN, NAN, NAN, NAN};
+    CHECK(dcb_wrong_label &&
+              aim_4c_mol_ref_native_terms(NULL, dcb_wrong_label, wrong_label_terms) == AIM_ERR_UNSUPPORTED &&
+              isnan(wrong_label_terms[2]),
+          "a DCB metadata record with a DCG Hamiltonian label is unresolved");
+    double unknown_term_values[4] = {NAN, NAN, NAN, NAN};
+    CHECK(dcb_unknown_term &&
+              aim_4c_mol_ref_native_terms(NULL, dcb_unknown_term, unknown_term_values) == AIM_ERR_UNSUPPORTED &&
+              isnan(unknown_term_values[2]),
+          "a nonzero native term outside the DCB audit contract keeps native terms unresolved");
+    double bad_closure_values[4] = {NAN, NAN, NAN, NAN};
+    CHECK(dcb_bad_closure &&
+              aim_4c_mol_ref_native_terms(NULL, dcb_bad_closure, bad_closure_values) == AIM_ERR_UNSUPPORTED &&
+              isnan(bad_closure_values[2]),
+          "signed native component terms must close to the manifest total at audit tolerance");
+    double partial_current_values[4] = {NAN, NAN, NAN, NAN};
+    CHECK(dcb_partial_current &&
+              aim_4c_mol_ref_native_terms(NULL, dcb_partial_current, partial_current_values) == AIM_ERR_UNSUPPORTED &&
+              isnan(partial_current_values[2]),
+          "partial retardation-current metadata cannot qualify native DCB terms");
+#ifdef AIM_HAVE_HDF5
+    {
+        char source[1024], h5[1024], roundtrip[1024];
+        snprintf(source, sizeof(source), "%s/test_4c_native_breit_complete.wfx", AIM_BINARY_DIR);
+        snprintf(h5, sizeof(h5), "%s/test_4c_native_breit_complete.aimh5", AIM_BINARY_DIR);
+        snprintf(roundtrip, sizeof(roundtrip), "%s/test_4c_native_breit_roundtrip.wfx", AIM_BINARY_DIR);
+        int32_t h5_rc = aim_wfx_to_h5(source, h5);
+        int32_t wfx_rc = h5_rc == AIM_OK ? aim_h5_to_wfx(h5, roundtrip) : h5_rc;
+        int32_t roundtrip_status = AIM_OK;
+        aim_wfx_4c_density *dcb_roundtrip = wfx_rc == AIM_OK
+            ? aim_wfx_4c_density_load_state_identity(roundtrip, &dcb_selector, NULL, &roundtrip_status) : NULL;
+        double roundtrip_terms[4] = {NAN, NAN, NAN, NAN};
+        CHECK(dcb_roundtrip && roundtrip_status == AIM_OK &&
+                  aim_4c_mol_ref_native_terms(NULL, dcb_roundtrip, roundtrip_terms) == AIM_OK &&
+                  close_rel(roundtrip_terms[2], e_two, 1e-12),
+              "WFX/HDF5 roundtrip preserves the complete DCB operator record (rc=%d status=%d)",
+              (int)wfx_rc, (int)roundtrip_status);
+        aim_wfx_4c_density_destroy(dcb_roundtrip);
+        remove(h5);
+        remove(roundtrip);
+    }
+    {
+        static const char close_tag[] = "</AIM Native 4C Operator Metadata>\n";
+        const size_t pad_lines = 3000u;
+        int padded_metadata = 0;
+        char *padding = (char *)malloc(pad_lines + sizeof(close_tag));
+        if (padding) {
+            memset(padding, '\n', pad_lines);
+            memcpy(padding + pad_lines, close_tag, sizeof(close_tag));
+            dcb_padded_text = replace_first(dcb_padded_text, close_tag, padding);
+            padded_metadata = dcb_padded_text != NULL && strlen(dcb_padded_text) > 2048u;
+            free(padding);
+        }
+        aim_wfx_4c_density *dcb_padded =
+            load_text_identity_variant("breit_padded", dcb_padded_text, &dcb_selector);
+        char source[1024], h5[1024], roundtrip[1024];
+        snprintf(source, sizeof(source), "%s/test_4c_native_breit_padded.wfx", AIM_BINARY_DIR);
+        snprintf(h5, sizeof(h5), "%s/test_4c_native_breit_padded.aimh5", AIM_BINARY_DIR);
+        snprintf(roundtrip, sizeof(roundtrip), "%s/test_4c_native_breit_padded_roundtrip.wfx", AIM_BINARY_DIR);
+        int32_t h5_rc = dcb_padded ? aim_wfx_to_h5(source, h5) : AIM_ERR_PARSE;
+        int32_t wfx_rc = h5_rc == AIM_OK ? aim_h5_to_wfx(h5, roundtrip) : h5_rc;
+        int32_t roundtrip_status = AIM_OK;
+        aim_wfx_4c_density *padded_roundtrip = wfx_rc == AIM_OK
+            ? aim_wfx_4c_density_load_state_identity(roundtrip, &dcb_selector, NULL, &roundtrip_status) : NULL;
+        double padded_terms[4] = {NAN, NAN, NAN, NAN};
+        CHECK(padded_metadata && padded_roundtrip && roundtrip_status == AIM_OK &&
+                  aim_4c_mol_ref_native_terms(NULL, padded_roundtrip, padded_terms) == AIM_OK &&
+                  close_rel(padded_terms[2], e_two, 1e-12),
+              "WFX/HDF5 roundtrip preserves valid DCB metadata over 2 KiB (rc=%d status=%d)",
+              (int)wfx_rc, (int)roundtrip_status);
+        aim_wfx_4c_density_destroy(padded_roundtrip);
+        aim_wfx_4c_density_destroy(dcb_padded);
+        remove(source);
+        remove(h5);
+        remove(roundtrip);
+    }
+#endif
 
     /* Unknown or unreproducible host models are refused, never replaced by full DC. */
     CHECK(aim_4c_mol_ref_energy_native(NULL, mull, &e_nat) == AIM_ERR_UNSUPPORTED && isnan(e_nat),
@@ -370,6 +756,13 @@ int main(void)
     aim_wfx_4c_density_destroy(lls);
     aim_wfx_4c_density_destroy(big);
     aim_wfx_4c_density_destroy(gnt);
+    aim_wfx_4c_density_destroy(dcb_missing);
+    aim_wfx_4c_density_destroy(dcb);
+    aim_wfx_4c_density_destroy(dcb_wrong_state);
+    aim_wfx_4c_density_destroy(dcb_wrong_label);
+    aim_wfx_4c_density_destroy(dcb_unknown_term);
+    aim_wfx_4c_density_destroy(dcb_bad_closure);
+    aim_wfx_4c_density_destroy(dcb_partial_current);
     aim_wfx_4c_density_destroy(mull);
     aim_wfx_4c_density_destroy(none);
     if (!g_fail) printf("PASS: 4c native operator class split, LVCORR channel and refusals\n");

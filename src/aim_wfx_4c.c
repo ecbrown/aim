@@ -521,6 +521,16 @@ static int32_t aim_wfx_4c_parse_native_operator(const char *buf, aim_wfx_4c_dens
         density->native_ss_model_energy = v;
         density->native_has_ss_model_energy = 1;
     }
+    memset(&density->native_4c_operator, 0, sizeof(density->native_4c_operator));
+    density->native_4c_operator.root_index_base = -1;
+    found = aim_wfx_unique_block(buf, NULL, "AIM Native 4C Operator Metadata", &p, &e);
+    if (found < 0) return AIM_ERR_PARSE;
+    if (found) {
+        rc = aim_wfx_parse_native_4c_operator_metadata(p, e, &density->native_4c_operator);
+        if (rc != AIM_OK) return rc;
+    }
+    density->native_two_electron_approximation_present =
+        strstr(buf, "<AIM Two-Electron Approximation>") != NULL;
     free(density->native_sc_charges);
     density->native_sc_charges = NULL;
     found = aim_wfx_unique_block(buf, NULL, "AIM Small Component Atomic Charges", &p, &e);
@@ -560,6 +570,46 @@ static int32_t aim_wfx_4c_parse_native_operator(const char *buf, aim_wfx_4c_dens
         t.names = NULL;
         t.values = NULL;
         aim_native_terms_text_free(&t);
+    }
+    if (density->native_4c_operator.present) {
+        const aim_native_4c_operator_metadata *m = &density->native_4c_operator;
+        if (m->wfx_state != density->wfx_state || strcmp(m->density_kind, density->density_kind) != 0) {
+            aim_error_detail_set("<AIM Native 4C Operator Metadata>: state selector does not match the selected WFX density");
+            return AIM_ERR_PARSE;
+        }
+        if (density->source_root > 0 &&
+            (!m->has_native_root || m->native_root != density->source_root || m->root_index_base != 1)) {
+            aim_error_detail_set("<AIM Native 4C Operator Metadata>: native root does not match the source state record");
+            return AIM_ERR_PARSE;
+        }
+        if (m->has_state_id && density->state_identity.identity_record_present &&
+            density->state_identity.state_id != m->state_id) {
+            aim_error_detail_set("<AIM Native 4C Operator Metadata>: state ID does not match the selected state identity");
+            return AIM_ERR_PARSE;
+        }
+        const double state_energy = isfinite(density->state_energy) ? density->state_energy : density->total_energy;
+        if (isfinite(state_energy) && fabs(m->state_energy_hartree - state_energy) >
+                                      1e-8 * fmax(1.0, fabs(state_energy))) {
+            aim_error_detail_set("<AIM Native 4C Operator Metadata>: state energy does not match the selected WFX state");
+            return AIM_ERR_PARSE;
+        }
+        if (fabs(m->c_au - density->c_light) > 64.0 * DBL_EPSILON * fmax(1.0, fabs(density->c_light))) {
+            aim_error_detail_set("<AIM Native 4C Operator Metadata>: speed of light does not match the WFX Hamiltonian");
+            return AIM_ERR_PARSE;
+        }
+        found = aim_wfx_unique_block(buf, NULL, "AIM Native Energy Terms", &p, &e);
+        if (found < 0) return AIM_ERR_PARSE;
+        if (found) {
+            aim_native_terms_text t;
+            rc = aim_wfx_parse_native_terms(p, e, &t);
+            if (rc != AIM_OK) return rc;
+            const int same_state = t.state && strcmp(t.state, m->manifest_state) == 0;
+            aim_native_terms_text_free(&t);
+            if (!same_state) {
+                aim_error_detail_set("<AIM Native 4C Operator Metadata>: MANIFEST_STATE does not match the native energy manifest");
+                return AIM_ERR_PARSE;
+            }
+        }
     }
     return AIM_OK;
 }
