@@ -12,8 +12,8 @@
  *   2. aim refine --basins gives punctured_maxwell_ray, whatever the table it replaces was;
  *   3. a file without energies has no partition; a name that is not one is refused; removing the attribute leaves
  *      the partition that the datasets imply, marked inferred;
- *   4. an explicit component-sum request forces the labeled flow route; explicit ray requests on polyatomics require
- *      a complete one-to-one nuclear-maximum map and refuse unsupported or incomplete cases;
+ *   4. an explicit component-sum request forces the labeled flow route; complete general ray requests retain NNA and
+ *      held-nucleus rows with exact regional ownership;
  *   5. the WFX and JSON containers keep it, and an explicit four-component comparison run records topological_component_sum.
  *
  * Copyright (C) 2026 Eric C. Brown
@@ -112,6 +112,63 @@ static void water_auto_ray_route_is_bounded(void)
     (void)remove(h5);
     (void)remove(wfx_roundtrip);
     (void)remove(h5_roundtrip);
+}
+
+static void h4_tetrahedral_non_nuclear_attractor(void)
+{
+    char wfx[1024], h5[1024];
+    scratch(wfx, sizeof(wfx), "h4_tetra_nna.wfx");
+    scratch(h5, sizeof(h5), "h4_tetra_nna.aimh5");
+    (void)remove(wfx);
+    (void)remove(h5);
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OPENMP, AIM_TEST_THREAD_COUNT);
+    CHECK(ctx != NULL, "H4 NNA regional context");
+    if (!ctx) return;
+    CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0) == AIM_OK &&
+          aim_ctx_set_param_f64(ctx, "basin.population_tolerance", 5e-3) == AIM_OK &&
+          aim_ctx_set_param_f64(ctx, "basin.energy_tol", 1e-2) == AIM_OK &&
+          aim_ctx_set_param_i64(ctx, "basin.max_rays", 512) == AIM_OK &&
+          bp_write_h4_tetra_nna(wfx) && aim_wfx_to_h5(wfx, h5) == AIM_OK,
+          "write the tetrahedral H4^3+ one-electron NNA fixture and set bounded regional tolerances");
+    int32_t n_cps = 0, n_rows = 0;
+    CHECK(aim_h5_run_project(ctx, h5, AIM_H5_BIE_ON, 1, &n_cps, &n_rows) == AIM_OK &&
+          n_cps == 9 && n_rows == 5 && partition_is(h5, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY, 0) &&
+          bie_status_is(h5, "available", "", 1, 0),
+          "a complete (5,4,0,0) topology with a central NNA uses the canonical regional field route");
+    aim_atom_result rows[5];
+    int32_t count = 0, has_bie = 0;
+    memset(rows, 0, sizeof(rows));
+    CHECK(aim_h5_read_basins(h5, &count, &has_bie, 5, rows, NULL) == AIM_OK && count == 5 && has_bie == 1,
+          "read four nuclear basin rows and one NNA basin row");
+    double sum_N = 0.0, sum_E = 0.0, sum_Z = 0.0;
+    int32_t n_nna = 0, n_nuclear = 0;
+    for (int32_t i = 0; i < count; ++i) {
+        sum_N += rows[i].N;
+        sum_E += rows[i].E_BIE;
+        sum_Z += rows[i].nuclear_charge;
+        if (rows[i].atom_index == -1) {
+            ++n_nna;
+            CHECK(rows[i].N > 0.0 && rows[i].nuclear_charge == 0.0,
+                  "the central NNA has its own electron population and no nuclear charge");
+        } else {
+            ++n_nuclear;
+            CHECK(rows[i].atom_index >= 0 && rows[i].atom_index < 4 && rows[i].N > 0.0,
+                  "each hydrogen has one populated nuclear basin row");
+        }
+    }
+    CHECK(n_nna == 1 && n_nuclear == 4 && fabs(sum_Z - 4.0) < 1e-12 && fabs(sum_N - 1.0) < 2e-2,
+          "the fifth NNA row does not drop or rescale the one-electron population");
+    int32_t fmt = 0, st = AIM_OK;
+    aim_wfn *wfn = aim_wfn_load_file(h5, &fmt, NULL, NULL, &st);
+    aim_energy_breakdown molecular;
+    memset(&molecular, 0, sizeof(molecular));
+    CHECK(wfn && aim_recompute_total_energy(ctx, wfn, NULL, &molecular) == AIM_OK &&
+          fabs(sum_N - aim_wfn_nelec(wfn)) < 2e-2 && fabs(sum_E - molecular.e_total) < 2e-2,
+          "the raw NNA and nuclear regional field energies close to the independent molecular energy");
+    if (wfn) aim_wfn_destroy(wfn);
+    aim_ctx_destroy(ctx);
+    (void)remove(wfx);
+    (void)remove(h5);
 }
 
 static void helium_and_hydride(aim_ctx *ctx)
@@ -267,29 +324,49 @@ static void molecule_of_three_atoms_and_containers(aim_ctx *ctx)
     CHECK(partition_is(h5, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM, 0),
           "the three-nucleus comparison records the topological component sum");
 
-    CHECK(aim_wfx_to_h5(wfx, h5_ray_reject) == AIM_OK &&
+    CHECK(aim_ctx_set_param_f64(ctx, "basin.population_tolerance", 1e-3) == AIM_OK &&
+          aim_ctx_set_param_f64(ctx, "basin.energy_tol", 1e-2) == AIM_OK &&
+          aim_ctx_set_param_i64(ctx, "basin.max_rays", 512) == AIM_OK &&
+          aim_wfx_to_h5(wfx, h5_ray_reject) == AIM_OK &&
           aim_ctx_set_param_str(ctx, "basin.bie_partition", "punctured_maxwell_ray", NULL, 0) == AIM_OK,
-          "prepare an explicit ray request for the current multi-centre flow case");
-    char rejected_partition[64] = {0};
-    CHECK(aim_h5_run_project(ctx, h5_ray_reject, AIM_H5_BIE_ON, 1, &n_cps, &n_rows) == AIM_ERR_UNSUPPORTED &&
-          aim_h5_read_bie_partition(h5_ray_reject, rejected_partition, sizeof(rejected_partition), NULL) == AIM_ERR_UNSUPPORTED,
-          "an explicit ray request refuses a case requiring flow without mislabeling its rows");
-    CHECK(bie_status_is(h5_ray_reject, "unsupported", "nuclear_maxima_not_one_to_one", 1, 0),
-          "strict explicit ray refusal records why canonical topology was unsupported");
+          "prepare an explicit general ray request for the held-nucleus topology");
+    CHECK(aim_h5_run_project(ctx, h5_ray_reject, AIM_H5_BIE_ON, 1, &n_cps, &n_rows) == AIM_OK && n_rows == 3 &&
+          partition_is(h5_ray_reject, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY, 0) &&
+          bie_status_is(h5_ray_reject, "available", "", 1, 0),
+          "the general ray route integrates the active basins and preserves the held nuclear row");
+    {
+        aim_atom_result regional[3];
+        int32_t regional_n = 0, has_bie = 0;
+        CHECK(aim_h5_read_basins(h5_ray_reject, &regional_n, &has_bie, 3, regional, NULL) == AIM_OK &&
+              regional_n == 3 && has_bie == 1 && regional[1].atom_index == 1 && regional[1].host_basin == 1 &&
+              regional[1].N == 0.0 && regional[1].nuclear_charge == 0.0 && regional[1].E_BIE == 0.0 &&
+              regional[0].nuclear_charge == 3.0 && fabs(regional[0].q - (3.0 - regional[0].N)) < 1e-12,
+              "the held proton row is empty and its nuclear charge belongs to the verified He basin row");
+        int32_t fmt = 0, st = AIM_OK;
+        aim_wfn *regional_wfn = aim_wfn_load_file(h5_ray_reject, &fmt, NULL, NULL, &st);
+        aim_energy_breakdown molecular;
+        memset(&molecular, 0, sizeof(molecular));
+        CHECK(regional_wfn && aim_recompute_total_energy(ctx, regional_wfn, NULL, &molecular) == AIM_OK &&
+              fabs(regional[0].N + regional[1].N + regional[2].N - aim_wfn_nelec(regional_wfn)) < 1e-2 &&
+              fabs(regional[0].E_BIE + regional[1].E_BIE + regional[2].E_BIE - molecular.e_total) < 2e-2,
+              "the held-nucleus rows preserve raw electron count and canonical molecular energy closure");
+        if (regional_wfn) aim_wfn_destroy(regional_wfn);
+    }
     CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0) == AIM_OK,
           "restore automatic partition routing after the explicit refusal");
 
     CHECK(aim_wfx_to_h5(wfx, h5_auto) == AIM_OK &&
           aim_h5_run_project(ctx, h5_auto, AIM_H5_BIE_AUTO, 1, &n_cps, &n_rows) == AIM_OK && n_rows == 3,
-          "automatic BIE retains the three-centre topology and populations when nuclear mapping is unsupported");
+          "automatic BIE uses the general regional ray route for the held-nucleus topology");
     {
         int32_t auto_nat = 0, auto_has_bie = 1;
         char auto_partition[64] = {0};
         CHECK(aim_h5_read_basins(h5_auto, &auto_nat, &auto_has_bie, 0, NULL, NULL) == AIM_OK &&
-              auto_nat == 3 && auto_has_bie == 0 &&
-              aim_h5_read_bie_partition(h5_auto, auto_partition, sizeof(auto_partition), NULL) == AIM_ERR_UNSUPPORTED &&
-              bie_status_is(h5_auto, "unavailable", NULL, 1, 0),
-              "unsupported automatic BIE keeps populations, writes no component-sum energies and records a reason");
+              auto_nat == 3 && auto_has_bie == 1 &&
+              aim_h5_read_bie_partition(h5_auto, auto_partition, sizeof(auto_partition), NULL) == AIM_OK &&
+              strcmp(auto_partition, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY) == 0 &&
+              bie_status_is(h5_auto, "available", "", 1, 0),
+              "automatic BIE records the canonical field partition for a held-nucleus molecule");
     }
 
     CHECK(aim_h5_to_wfx(h5, wfx2) == AIM_OK && aim_wfx_to_h5(wfx2, h5b) == AIM_OK &&
@@ -357,8 +434,9 @@ int main(void)
     }
     helium_and_hydride(ctx);
     molecule_of_three_atoms_and_containers(ctx);
-    water_auto_ray_route_is_bounded();
     aim_ctx_destroy(ctx);
+    h4_tetrahedral_non_nuclear_attractor();
+    water_auto_ray_route_is_bounded();
 
     /* The scalar cases can own the configured workers. The four-component
      * component-sum reference retains its serial accumulation order. */

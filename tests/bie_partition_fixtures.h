@@ -42,4 +42,34 @@ static inline int bp_write_he_hydride(const char *wfx_path)
     return ok;
 }
 
+/* The ChronusQ CORE guess for tetrahedral H4^3+ in STO-3G: one occupied real orbital, four nuclear maxima, and a
+ * central non-nuclear attractor. The primitive coefficients are copied from the exported state. */
+static inline int bp_write_h4_tetra_nna(const char *wfx_path)
+{
+    const double z = 0.70710678118654752440;
+    const double charges[4] = {1.0, 1.0, 1.0, 1.0};
+    const double xyz[12] = { z,  z,  z,  z, -z, -z, -z,  z, -z, -z, -z,  z};
+    const int32_t centers[12] = {0,0,0,1,1,1,2,2,2,3,3,3};
+    const int32_t types[12] = {1,1,1,1,1,1,1,1,1,1,1,1};
+    const double alpha[12] = {
+        3.42525091, 0.62391373, 0.16885540,
+        3.42525091, 0.62391373, 0.16885540,
+        3.42525091, 0.62391373, 0.16885540,
+        3.42525091, 0.62391373, 0.16885540
+    };
+    const double mo[12] = {
+        -0.08959822404783653, -0.086655499756281743, -0.027006733749847643,
+        -0.089598224047835753, -0.086655499756280993, -0.027006733749847408,
+        -0.089598224047836614, -0.086655499756281826, -0.027006733749847668,
+        -0.089598224047836433, -0.086655499756281645, -0.027006733749847613
+    };
+    const double occupation[1] = {1.0};
+    int32_t status = AIM_ERR_ARG;
+    aim_wfn *wfn = aim_wfn_create_raw_prims(4, charges, xyz, 12, centers, types, NULL, alpha, 1,
+                                             occupation, mo, NULL, 1, NULL, NULL, &status);
+    const int ok = wfn && status == AIM_OK && aim_wfn_write_wfx3(wfn, wfx_path) == AIM_OK;
+    if (wfn) aim_wfn_destroy(wfn);
+    return ok;
+}
+
 #endif
