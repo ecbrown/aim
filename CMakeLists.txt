@@ -2227,11 +2227,11 @@ set_tests_properties(c_atomic_ci_cli_split_shell PROPERTIES WILL_FAIL TRUE)
 add_test(NAME c_atomic_spectrum_cli COMMAND aim_cli fci atom --Z 1 --electrons 1 --basis cc-pvdz
   --spectrum-state 0)
 set_tests_properties(c_atomic_spectrum_cli PROPERTIES PASS_REGULAR_EXPRESSION
-  "transition operator=electric_dipole_length initial_state_id=0 final_state_id=")
+  "transition operator=electronic_dipole_length_electron_nucleus_relative initial_state_id=0 final_state_id=")
 add_test(NAME c_atomic_response_cli COMMAND aim_cli fci atom --Z 1 --electrons 1 --basis cc-pvdz
   --spectrum-state 0 --response-frequency 0.2)
 set_tests_properties(c_atomic_response_cli PROPERTIES PASS_REGULAR_EXPRESSION
-  "response selected_state_id=0 initial_multiplet_id=[0-9]+ ensemble=multiplet_average operator=electric_dipole_length frequency_hartree=0.2 status=available")
+  "response selected_state_id=0 initial_multiplet_id=[0-9]+ ensemble=multiplet_average operator=electronic_dipole_length_electron_nucleus_relative frequency_hartree=0.2 status=available")
 
 # Symmetry item I: pair terms (J(A, B), the four-component F(A, B)) from the pair orbits of the group
 add_executable(test_sym_pairs_c tests/test_sym_pairs.c)
