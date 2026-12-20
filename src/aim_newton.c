@@ -1,0 +1,329 @@
+/*
+ * aim_newton.c — Matrix-free projected trust-region Newton steps
+ *
+ * Copyright (C) 2026 Eric C. Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim_internal.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int32_t aim_newton_vector_finite(int32_t n, const double *x)
+{
+    for (int32_t i = 0; i < n; ++i) if (!isfinite(x[i])) return 0;
+    return 1;
+}
+
+static int32_t aim_newton_project_checked(
+    int32_t n, aim_newton_project_fn project, void *user, double *x)
+{
+    int32_t rc = project ? project(user, n, x) : AIM_OK;
+    if (rc != AIM_OK) return rc;
+    return aim_newton_vector_finite(n, x) ? AIM_OK : AIM_ERR_PRECISION;
+}
+
+static int32_t aim_newton_dot(int32_t n, const double *x, const double *y, double *dot_out)
+{
+    int32_t rc = aim_ddot(n, x, y, dot_out);
+    if (rc != AIM_OK) return rc;
+    return isfinite(*dot_out) ? AIM_OK : AIM_ERR_PRECISION;
+}
+
+static int32_t aim_newton_norm(int32_t n, const double *x, double *norm_out)
+{
+    int32_t rc = aim_dnrm2(n, x, norm_out);
+    if (rc != AIM_OK) return rc;
+    return isfinite(*norm_out) ? AIM_OK : AIM_ERR_PRECISION;
+}
+
+/* The roots of ||step + tau * direction|| = radius. The first expression avoids subtractive loss in one root; the
+ * second follows from the product of roots. The caller starts strictly inside the ball, so the roots are distinct. */
+static int32_t aim_newton_boundary_roots(
+    int32_t n, const double *step, const double *direction, double radius, double *tau_a_out, double *tau_b_out)
+{
+    double dd = 0.0, sd = 0.0, ss = 0.0;
+    int32_t rc = aim_newton_dot(n, direction, direction, &dd);
+    if (rc == AIM_OK) rc = aim_newton_dot(n, step, direction, &sd);
+    if (rc == AIM_OK) rc = aim_newton_dot(n, step, step, &ss);
+    if (rc != AIM_OK) return rc;
+    if (!(dd > 0.0)) return AIM_ERR_PRECISION;
+
+    const double rr = radius * radius;
+    const double cc = ss - rr;
+    const double b2 = sd * sd;
+    const double ac = dd * cc;
+    double disc = b2 - ac;
+    const double disc_tol = 64.0 * DBL_EPSILON * (fabs(b2) + fabs(ac) + rr * dd);
+    if (disc < -disc_tol || !isfinite(disc)) return AIM_ERR_PRECISION;
+    if (disc < 0.0) disc = 0.0;
+    const double root = sqrt(disc);
+    const double q = -sd - copysign(root, sd);
+    if (q == 0.0) {
+        if (root == 0.0) return AIM_ERR_PRECISION;
+        *tau_a_out = (-sd + root) / dd;
+        *tau_b_out = (-sd - root) / dd;
+    } else {
+        *tau_a_out = q / dd;
+        *tau_b_out = cc / q;
+    }
+    if (!isfinite(*tau_a_out) || !isfinite(*tau_b_out)) return AIM_ERR_PRECISION;
+    return AIM_OK;
+}
+
+static int32_t aim_newton_model_at_tau(
+    int32_t n, const double *gradient, const double *step, const double *Hstep,
+    const double *direction, const double *Hdirection, double tau, double *model_out)
+{
+    double gs = 0.0, sHs = 0.0, gd = 0.0, sHd = 0.0, dHs = 0.0, dHd = 0.0;
+    int32_t rc = aim_newton_dot(n, gradient, step, &gs);
+    if (rc == AIM_OK) rc = aim_newton_dot(n, step, Hstep, &sHs);
+    if (rc == AIM_OK) rc = aim_newton_dot(n, gradient, direction, &gd);
+    if (rc == AIM_OK) rc = aim_newton_dot(n, step, Hdirection, &sHd);
+    if (rc == AIM_OK) rc = aim_newton_dot(n, direction, Hstep, &dHs);
+    if (rc == AIM_OK) rc = aim_newton_dot(n, direction, Hdirection, &dHd);
+    if (rc != AIM_OK) return rc;
+    *model_out = gs + tau * gd + 0.5 * (sHs + tau * (sHd + dHs) + tau * tau * dHd);
+    return isfinite(*model_out) ? AIM_OK : AIM_ERR_PRECISION;
+}
+
+static int32_t aim_newton_set_report(
+    int32_t rc, int32_t iterations, int32_t stationary, int32_t linear_converged,
+    int32_t boundary_hit, int32_t negative_curvature, int32_t near_null_curvature,
+    double gradient_norm, double residual_norm, int32_t n, const double *step,
+    const double *gradient, const double *Hstep, aim_newton_trust_report *report_out)
+{
+    if (!report_out) return rc;
+    report_out->status = rc;
+    report_out->iterations = iterations;
+    report_out->stationary_candidate = stationary;
+    report_out->linear_converged = linear_converged;
+    report_out->boundary_hit = boundary_hit;
+    report_out->negative_curvature = negative_curvature;
+    report_out->near_null_curvature = near_null_curvature;
+    report_out->gradient_norm = gradient_norm;
+    report_out->residual_norm = residual_norm;
+    report_out->step_norm = 0.0;
+    report_out->predicted_reduction = 0.0;
+    if (rc != AIM_OK || !step || !gradient || !Hstep || n < 1) return rc;
+
+    double sn = 0.0, gs = 0.0, sHs = 0.0;
+    int32_t src = aim_newton_norm(n, step, &sn);
+    if (src == AIM_OK) src = aim_newton_dot(n, gradient, step, &gs);
+    if (src == AIM_OK) src = aim_newton_dot(n, step, Hstep, &sHs);
+    if (src != AIM_OK) {
+        report_out->status = src;
+        return src;
+    }
+    report_out->step_norm = sn;
+    report_out->predicted_reduction = -gs - 0.5 * sHs;
+    const double decrease_tol = 64.0 * DBL_EPSILON * (fabs(gs) + fabs(sHs)) + DBL_MIN;
+    if (!isfinite(report_out->predicted_reduction) || report_out->predicted_reduction < -decrease_tol) {
+        report_out->status = AIM_ERR_PRECISION;
+        return AIM_ERR_PRECISION;
+    }
+    if (report_out->predicted_reduction < 0.0) report_out->predicted_reduction = 0.0;
+    if (sn > 0.0 && !(report_out->predicted_reduction > 0.0)) {
+        report_out->status = AIM_ERR_PRECISION;
+        return AIM_ERR_PRECISION;
+    }
+    return AIM_OK;
+}
+
+int32_t aim_newton_trust_step(
+    int32_t n, const double *gradient, aim_newton_hvp_fn hvp, aim_newton_project_fn project, void *user,
+    const aim_newton_trust_options *options, double *step, aim_newton_trust_report *report_out)
+{
+    if (report_out) memset(report_out, 0, sizeof(*report_out));
+    if (n > 0 && step && (size_t)n <= SIZE_MAX / sizeof(double)) memset(step, 0, (size_t)n * sizeof(double));
+    if (n < 1 || !gradient || !hvp || !options || !step || !report_out ||
+        !(options->radius > 0.0) || !isfinite(options->radius) ||
+        options->gradient_tol < 0.0 || !isfinite(options->gradient_tol) ||
+        options->curvature_tol < 0.0 || !isfinite(options->curvature_tol) ||
+        options->max_iterations < 1) {
+        if (report_out) report_out->status = AIM_ERR_ARG;
+        return AIM_ERR_ARG;
+    }
+    const double radius2 = options->radius * options->radius;
+    if (!(radius2 > 0.0) || !isfinite(radius2)) {
+        if (report_out) report_out->status = AIM_ERR_RANGE;
+        return AIM_ERR_RANGE;
+    }
+    if ((size_t)n > SIZE_MAX / (5u * sizeof(double))) {
+        if (report_out) report_out->status = AIM_ERR_RANGE;
+        return AIM_ERR_RANGE;
+    }
+    if (!aim_newton_vector_finite(n, gradient)) {
+        if (report_out) report_out->status = AIM_ERR_PRECISION;
+        return AIM_ERR_PRECISION;
+    }
+
+    const size_t nn = (size_t)n;
+    double *work = (double *)calloc(5u * nn, sizeof(double));
+    if (!work) {
+        if (report_out) report_out->status = AIM_ERR_NOMEM;
+        return AIM_ERR_NOMEM;
+    }
+    double *g = work;
+    double *r = work + nn;
+    double *d = work + 2u * nn;
+    double *Hd = work + 3u * nn;
+    double *Hstep = work + 4u * nn;
+
+    int32_t rc = aim_dcopy(n, gradient, g);
+    if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, g);
+    double gnorm = 0.0;
+    if (rc == AIM_OK) rc = aim_newton_norm(n, g, &gnorm);
+    if (rc != AIM_OK) {
+        if (report_out) report_out->status = rc;
+        free(work);
+        return rc;
+    }
+    if (gnorm <= options->gradient_tol) {
+        if (report_out) {
+            report_out->status = AIM_OK;
+            report_out->stationary_candidate = 1;
+            report_out->linear_converged = 1;
+            report_out->gradient_norm = gnorm;
+            report_out->residual_norm = gnorm;
+        }
+        free(work);
+        return AIM_OK;
+    }
+
+    rc = aim_dcopy(n, g, r);
+    if (rc == AIM_OK) rc = aim_dcopy(n, r, d);
+    if (rc == AIM_OK) rc = aim_dscal(n, -1.0, d);
+    if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, d);
+    double rnorm = gnorm;
+    double gamma = rnorm * rnorm;
+    int32_t iterations = 0, linear_converged = 0, boundary_hit = 0;
+    int32_t negative_curvature = 0, near_null_curvature = 0, finished = 0;
+    if (rc != AIM_OK || !isfinite(gamma) || !(gamma > 0.0)) {
+        rc = rc != AIM_OK ? rc : AIM_ERR_PRECISION;
+        goto done;
+    }
+
+    for (int32_t it = 0; it < options->max_iterations; ++it) {
+        double dnorm = 0.0, dnorm2 = 0.0;
+        rc = aim_newton_norm(n, d, &dnorm);
+        if (rc != AIM_OK || !(dnorm > 0.0)) {
+            if (rc == AIM_OK) rc = AIM_ERR_PRECISION;
+            goto done;
+        }
+        dnorm2 = dnorm * dnorm;
+        if (!isfinite(dnorm2) || !(dnorm2 > 0.0)) { rc = AIM_ERR_PRECISION; goto done; }
+
+        memset(Hd, 0, nn * sizeof(double));
+        rc = hvp(user, n, d, Hd);
+        ++iterations;
+        if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, Hd);
+        if (rc != AIM_OK) goto done;
+
+        double curvature = 0.0;
+        rc = aim_newton_dot(n, d, Hd, &curvature);
+        if (rc != AIM_OK) goto done;
+        const double curvature_floor = options->curvature_tol * dnorm2;
+        if (!isfinite(curvature_floor)) { rc = AIM_ERR_PRECISION; goto done; }
+
+        if (curvature <= curvature_floor) {
+            double tau_a = 0.0, tau_b = 0.0, model_a = 0.0, model_b = 0.0;
+            rc = aim_newton_boundary_roots(n, step, d, options->radius, &tau_a, &tau_b);
+            if (rc == AIM_OK) rc = aim_newton_model_at_tau(n, g, step, Hstep, d, Hd, tau_a, &model_a);
+            if (rc == AIM_OK) rc = aim_newton_model_at_tau(n, g, step, Hstep, d, Hd, tau_b, &model_b);
+            if (rc != AIM_OK) goto done;
+            const double tau = (model_a <= model_b) ? tau_a : tau_b;
+            rc = aim_daxpy(n, tau, d, step);
+            if (rc == AIM_OK) rc = aim_daxpy(n, tau, Hd, Hstep);
+            if (rc != AIM_OK) goto done;
+            boundary_hit = 1;
+            negative_curvature = curvature < 0.0;
+            near_null_curvature = fabs(curvature) <= curvature_floor;
+            finished = 1;
+            break;
+        }
+
+        const double alpha = gamma / curvature;
+        if (!(alpha > 0.0) || !isfinite(alpha)) { rc = AIM_ERR_PRECISION; goto done; }
+        double sd = 0.0, ss = 0.0;
+        rc = aim_newton_dot(n, step, d, &sd);
+        if (rc == AIM_OK) rc = aim_newton_dot(n, step, step, &ss);
+        if (rc != AIM_OK) goto done;
+        const double trial_n2 = ss + 2.0 * alpha * sd + alpha * alpha * dnorm2;
+        if (!isfinite(trial_n2)) { rc = AIM_ERR_PRECISION; goto done; }
+        if (trial_n2 >= radius2) {
+            double tau_a = 0.0, tau_b = 0.0;
+            rc = aim_newton_boundary_roots(n, step, d, options->radius, &tau_a, &tau_b);
+            if (rc != AIM_OK) goto done;
+            const double tau = fmax(tau_a, tau_b);
+            if (!(tau >= 0.0) || !isfinite(tau)) { rc = AIM_ERR_PRECISION; goto done; }
+            rc = aim_daxpy(n, tau, d, step);
+            if (rc == AIM_OK) rc = aim_daxpy(n, tau, Hd, Hstep);
+            if (rc != AIM_OK) goto done;
+            boundary_hit = 1;
+            finished = 1;
+            break;
+        }
+
+        rc = aim_daxpy(n, alpha, d, step);
+        if (rc == AIM_OK) rc = aim_daxpy(n, alpha, Hd, Hstep);
+        if (rc == AIM_OK) rc = aim_daxpy(n, alpha, Hd, r);
+        if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, r);
+        if (rc != AIM_OK) goto done;
+        rc = aim_newton_norm(n, r, &rnorm);
+        if (rc != AIM_OK) goto done;
+        if (rnorm <= options->gradient_tol) {
+            linear_converged = 1;
+            finished = 1;
+            break;
+        }
+
+        const double gamma_new = rnorm * rnorm;
+        if (!(gamma_new > 0.0) || !isfinite(gamma_new)) { rc = AIM_ERR_PRECISION; goto done; }
+        const double beta = gamma_new / gamma;
+        if (!(beta >= 0.0) || !isfinite(beta)) { rc = AIM_ERR_PRECISION; goto done; }
+        rc = aim_dscal(n, beta, d);
+        if (rc == AIM_OK) rc = aim_daxpy(n, -1.0, r, d);
+        if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, d);
+        if (rc != AIM_OK) goto done;
+        gamma = gamma_new;
+    }
+    if (!finished) rc = AIM_ERR_CONVERGE;
+
+done:
+    if (rc == AIM_OK) {
+        rc = aim_newton_set_report(rc, iterations, 0, linear_converged, boundary_hit,
+                                   negative_curvature, near_null_curvature, gnorm, rnorm,
+                                   n, step, g, Hstep, report_out);
+        if (rc != AIM_OK) {
+            memset(step, 0, nn * sizeof(double));
+            if (report_out) {
+                report_out->status = rc;
+                report_out->step_norm = 0.0;
+                report_out->predicted_reduction = 0.0;
+            }
+        }
+    } else if (rc == AIM_ERR_CONVERGE) {
+        /* The truncated iterate and its model decrease are available for diagnostics, but the caller must not mistake
+         * an iteration-limited Krylov solve for the trust-region minimizer. */
+        const int32_t saved_rc = rc;
+        const int32_t model_rc = aim_newton_set_report(AIM_OK, iterations, 0, 0, boundary_hit,
+                                                       negative_curvature, near_null_curvature, gnorm, rnorm,
+                                                       n, step, g, Hstep, report_out);
+        rc = (model_rc == AIM_OK) ? saved_rc : model_rc;
+        if (report_out) report_out->status = rc;
+    } else {
+        memset(step, 0, nn * sizeof(double));
+        if (report_out) {
+            memset(report_out, 0, sizeof(*report_out));
+            report_out->status = rc;
+            report_out->iterations = iterations;
+            report_out->gradient_norm = gnorm;
+            report_out->residual_norm = rnorm;
+        }
+    }
+    free(work);
+    return rc;
+}

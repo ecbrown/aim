@@ -928,6 +928,35 @@ AIM_INTERNAL int32_t aim_dpotrf(int32_t n, double *A_lower, int32_t *bad_pivot_o
 AIM_INTERNAL int32_t aim_dpotrs(int32_t n, int32_t nrhs, const double *A_lower, const double *B_rhs,
                                 double *X_out);
 AIM_INTERNAL void    aim_jacobi_sym(int n, const double *A_in, double *evals, double *evecs);
+/* Matrix-free trust-region Newton step in caller-packed Euclidean tangent coordinates. The HVP callback must apply the
+ * exact symmetric Hessian-vector product, including any chart-curvature terms. The optional projection is a fixed,
+ * linear, idempotent, self-adjoint tangent projector; callers with another metric whiten their coordinates first. A
+ * zero projected gradient returns a zero step and stationary_candidate=1 without probing the Hessian. That reports
+ * stationarity only: callers decide whether their root/sector is a minimum, saddle, or acceptable stationary target. */
+typedef int32_t (*aim_newton_hvp_fn)(void *user, int32_t n, const double *v, double *Hv);
+typedef int32_t (*aim_newton_project_fn)(void *user, int32_t n, double *v);
+typedef struct aim_newton_trust_options {
+    double  radius;          /* positive Euclidean trust radius in the caller's scaled coordinates */
+    double  gradient_tol;    /* nonnegative absolute norm for the stationary early exit and CG residual */
+    double  curvature_tol;   /* nonnegative Rayleigh-quotient threshold for near-null curvature */
+    int32_t max_iterations;  /* positive number of Steihaug iterations */
+} aim_newton_trust_options;
+typedef struct aim_newton_trust_report {
+    int32_t status;                 /* same status returned by aim_newton_trust_step */
+    int32_t iterations;             /* HVP applications made */
+    int32_t stationary_candidate;   /* projected gradient was within tolerance; no Hessian was probed */
+    int32_t linear_converged;       /* projected Newton equation residual reached gradient_tol */
+    int32_t boundary_hit;           /* step lies on the trust boundary */
+    int32_t negative_curvature;     /* an encountered search direction had negative curvature */
+    int32_t near_null_curvature;    /* an encountered direction was within curvature_tol of zero */
+    double  gradient_norm;          /* norm after tangent projection */
+    double  residual_norm;          /* final residual norm for H step = -gradient */
+    double  step_norm;
+    double  predicted_reduction;    /* -gradient^T step - 0.5 step^T H step; zero on stationarity */
+} aim_newton_trust_report;
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_newton_trust_step(
+    int32_t n, const double *gradient, aim_newton_hvp_fn hvp, aim_newton_project_fn project, void *user,
+    const aim_newton_trust_options *options, double *step, aim_newton_trust_report *report_out /* required */);
 AIM_INTERNAL int     aim_inv3x3(const double M[9], double inv[9]);
 /* Newton step -H^{-1} g in the eigenbasis of H, with no absolute threshold on H: returns 0 if H vanishes */
 AIM_INTERNAL int     aim_newton_step3(const double H[9], const double g[3], double step[3]);

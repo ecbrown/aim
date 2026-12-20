@@ -812,6 +812,7 @@ endfunction()
 
 set(AIM_MODULE_RELPATHS
   "src/aim_linalg.c"
+  "src/aim_newton.c"
   "src/aim_lebedev.c"
   "src/aim_ode.c"
   "src/aim_quad.c"
@@ -2256,6 +2257,14 @@ target_link_libraries(test_quad_c PRIVATE aim_static)
 target_include_directories(test_quad_c PRIVATE src)
 aim_apply_c_flags(test_quad_c FALSE)
 add_test(NAME c_quad COMMAND test_quad_c)
+
+# Projected matrix-free Steihaug steps for exact analytic Hessian-vector callbacks (HF / GASSCF Newton tracks).
+add_executable(test_newton_trust_c tests/test_newton_trust.c)
+target_link_libraries(test_newton_trust_c PRIVATE aim_static)
+target_include_directories(test_newton_trust_c PRIVATE src)
+aim_apply_c_flags(test_newton_trust_c FALSE)
+add_test(NAME c_newton_trust COMMAND test_newton_trust_c)
+set_tests_properties(c_newton_trust PROPERTIES LABELS quick)
 
 # B8, the public functions of include/aim/*.h that no test called: one case each of validation and a result
 # that is known independently of the function.
