@@ -155,7 +155,7 @@ static int aim_wasm_write_contour_segments(char **out, size_t *len, size_t *cap,
     return 1;
 }
 
-static int32_t aim_wasm_write_slice(char **out, size_t *len, size_t *cap, const aim_wfn *wfn,
+static int32_t aim_wasm_write_slice(aim_ctx *ctx, char **out, size_t *len, size_t *cap, const aim_wfn *wfn,
                                     const struct aim_wasm_slice *plane, int index)
 {
     aim_scene contours = {0}, negative_laplacian = {0};
@@ -168,8 +168,8 @@ static int32_t aim_wasm_write_slice(char **out, size_t *len, size_t *cap, const 
         for (size_t i = 0; i < n; ++i) levels[i] = relative[i] * plane->reference;
         thresholds = levels;
     }
-    int32_t rc = aim_scene_add_plane_contours(&contours, &negative_laplacian, wfn, plane->origin, plane->u, plane->v,
-                                              plane->span, thresholds, n);
+    int32_t rc = aim_scene_add_plane_contours(ctx, &contours, &negative_laplacian, wfn, plane->origin, plane->u,
+                                              plane->v, plane->span, thresholds, n);
     if (rc != AIM_OK) {
         aim_scene_free(&contours);
         aim_scene_free(&negative_laplacian);
@@ -190,7 +190,7 @@ static int32_t aim_wasm_write_slice(char **out, size_t *len, size_t *cap, const 
     return ok ? AIM_OK : AIM_ERR_NOMEM;
 }
 
-static int aim_wasm_slices(char **out, size_t *len, size_t *cap, const aim_wfn *wfn, const aim_scene *sc,
+static int aim_wasm_slices(aim_ctx *ctx, char **out, size_t *len, size_t *cap, const aim_wfn *wfn, const aim_scene *sc,
                            const aim_cp *cps, int32_t n_cps, struct aim_wasm_progress_state *progress)
 {
     enum { MAX_PLANES = 12 };
@@ -288,7 +288,7 @@ static int aim_wasm_slices(char **out, size_t *len, size_t *cap, const aim_wfn *
     int written = 0;
     int32_t contour_status = AIM_OK;
     for (int i = 0; i < count; ++i) {
-        int32_t rc = aim_wasm_write_slice(out, len, cap, wfn, &planes[i], written);
+        int32_t rc = aim_wasm_write_slice(ctx, out, len, cap, wfn, &planes[i], written);
         if (rc == AIM_ERR_NOMEM) return 0;
         if (rc == AIM_OK) ++written;
         else contour_status = rc;
@@ -747,7 +747,7 @@ static char *aim_wasm_format_result_json(aim_ctx *ctx, const aim_wfn *wfn, int32
         if (rc == AIM_OK || aim_scene_build(ctx, wfn, "WFX molecular graph", 0, &scene) == AIM_OK) {
             int ok = aim_wasm_graph(&out, &len, &cap, &scene) &&
                      aim_wasm_lone_pairs(&out, &len, &cap, wfn, &scene, progress) &&
-                     aim_wasm_slices(&out, &len, &cap, wfn, &scene, cps, rep.n_written, progress) &&
+                     aim_wasm_slices(ctx, &out, &len, &cap, wfn, &scene, cps, rep.n_written, progress) &&
                      aim_wasm_append(&out, &len, &cap, "}");
             aim_scene_free(&scene);
             if (!ok) goto fail;
