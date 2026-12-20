@@ -6448,9 +6448,11 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
             ((shared.n_active_electrons - resolved[i].two_spin_S) & 1) != 0)) rc = AIM_ERR_UNSUPPORTED;
     }
     size_t n_sector = 0u;
-    failure_stage = "CI request grouping";
-    if (rc == AIM_OK) rc = aim_gas_ensemble_group_requests(n_state, resolved, &n_sector,
-        keys, request_sector, request_root);
+    if (rc == AIM_OK) {
+        failure_stage = "CI request grouping";
+        rc = aim_gas_ensemble_group_requests(n_state, resolved, &n_sector,
+            keys, request_sector, request_root);
+    }
     if (rc == AIM_OK && (n_sector < 1u || n_sector > (size_t)INT32_MAX ||
         n_sector > SIZE_MAX / sizeof(*sectors))) rc = AIM_ERR_RANGE;
     if (rc == AIM_OK) {
@@ -6479,6 +6481,7 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
         if (!sectors[b].global_weights || !sectors[b].block_weights) rc = AIM_ERR_NOMEM;
     }
     if (rc == AIM_OK) {
+        failure_stage = "CI state weight map";
         for (size_t i = 0u; i < n_state && rc == AIM_OK; ++i) {
             const int32_t b = request_sector[i], r = request_root[i];
             if (b < 0 || (size_t)b >= n_sector || r < 0 || r >= sectors[b].n_roots ||
@@ -6497,6 +6500,7 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
         }
     }
     if (rc == AIM_OK) {
+        failure_stage = "CI request root uniqueness";
         /* A zero-weight root is still a unique request identity; record its
          * occupancy separately because 0.0 is also the physical weight. */
         for (size_t i = 0u; i < n_state && rc == AIM_OK; ++i) for (size_t j = 0u; j < i; ++j)
@@ -6514,19 +6518,23 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
                 sectors[b].block_weights[r] = sectors[b].global_weights[r] / sectors[b].block_weight;
     }
     size_t n_root_total = 0u, n_ci_total = 0u, n_ci_tangent = 0u;
-    failure_stage = "joint tangent layout";
-    if (rc == AIM_OK) rc = aim_gas_ensemble_layout(sectors, (int32_t)n_sector,
-        &n_root_total, &n_ci_total, &n_ci_tangent);
+    if (rc == AIM_OK) {
+        failure_stage = "joint CI tangent layout";
+        rc = aim_gas_ensemble_layout(sectors, (int32_t)n_sector,
+            &n_root_total, &n_ci_total, &n_ci_tangent);
+    }
     if (rc == AIM_OK && (n_root_total > SIZE_MAX / sizeof(double) ||
         n_ci_total > SIZE_MAX / sizeof(double) || n_ci_tangent > SIZE_MAX / sizeof(double))) rc = AIM_ERR_RANGE;
     size_t n_pair = 0u;
     if (rc == AIM_OK) {
+        failure_stage = "joint orbital and CI tangent dimension";
         for (int32_t p = 0; p < shared.n_mo; ++p) for (int32_t q = p + 1; q < shared.n_mo; ++q)
             if (shared.orb_space[p] != shared.orb_space[q]) ++n_pair;
         if (n_pair > SIZE_MAX - n_ci_tangent || n_pair + n_ci_tangent > (size_t)INT32_MAX)
             rc = AIM_ERR_RANGE;
     }
     if (rc == AIM_OK) {
+        failure_stage = "joint tangent state and point allocation";
         work.ctx = ctx;
         work.proto = seed_wfn;
         work.ensemble_spec = spec;
@@ -6564,6 +6572,7 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
                 memcpy(work.current->ci_roots + sectors[b].ci_offset, sectors[b].vectors,
                        (size_t)sectors[b].n_det * (size_t)sectors[b].n_roots * sizeof(double));
             double objective = 0.0;
+            failure_stage = "initial shared Hamiltonian evaluation";
             rc = aim_gas_ensemble_point_evaluate(&work, work.current, &objective, NULL);
         }
     }
