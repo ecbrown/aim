@@ -2097,7 +2097,7 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
     aim_ray_accum *diagnostics_out, double *sum_population_out, double *sum_energy_out,
     double *sum_population_error_out, double *sum_energy_error_out, int32_t *n_basins_out)
 {
-    if (!ctx || !wfn || !symmetry || !base_field || !attr_xyz || !row_of_attr || !primary_nucleus ||
+    if (!wfn || !base_field || !attr_xyz || !row_of_attr || !primary_nucleus ||
         nattr <= 0 || n_rows <= 0 || origin_owner < 0 || origin_owner >= nattr ||
         !(region_tol_N > 0.0) || !isfinite(region_tol_N) || !(region_tol_E > 0.0) || !isfinite(region_tol_E) ||
         max_rays < 0 || !atoms_out || !errors_out || !radial_error_E_out || !angular_error_E_out ||
@@ -2741,9 +2741,12 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
     double sum_population = 0.0, sum_energy = 0.0;
     double sum_population_error = 0.0, sum_energy_error = 0.0;
     aim_ray_accum diagnostics = {0};
-    int32_t shared_origin_owner = aim_wfn_regional_shared_origin_attr(symmetry, attr_xyz, nattr);
-    const int non_bijective = aim_wfn_regional_non_bijective_nuclear_attractors(nat, nattr, primary_nucleus);
-    if (shared_origin_owner < 0 && non_bijective) {
+    const int32_t has_nna_rows = n_nna_rows > 0;
+    int32_t shared_origin_owner = has_nna_rows
+        ? aim_wfn_regional_shared_origin_attr(symmetry, attr_xyz, nattr) : -1;
+    const int non_bijective = has_nna_rows &&
+        aim_wfn_regional_non_bijective_nuclear_attractors(nat, nattr, primary_nucleus);
+    if (has_nna_rows && shared_origin_owner < 0 && non_bijective) {
         shared_origin_owner = aim_wfn_regional_robust_owner_origin(&partition.field);
         if (shared_origin_owner < 0) {
             aim_error_detail_set("scalar regional non-bijective topology has no verified attractor ray origin");
