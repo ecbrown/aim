@@ -148,23 +148,12 @@ static void compute_water(vxc_case_result *result, int32_t backend, int32_t n_th
 
 static void run_cases(vxc_case_result results[2])
 {
-#ifdef _OPENMP
-    int32_t workers = AIM_TEST_THREAD_COUNT;
-    if (workers > AIM_TEST_THREAD_RESERVATION) workers = AIM_TEST_THREAD_RESERVATION;
-    if (workers > 2) workers = 2;
-    int task;
-#pragma omp parallel for schedule(static) num_threads(workers)
-    for (task = 0; task < 2; ++task) {
-        if (task == 0) compute_li2(&results[0], AIM_EXEC_SERIAL, 1);
-        else compute_water(&results[1], AIM_EXEC_SERIAL, 1);
-    }
-#else
-    /* Without an outer OpenMP pool, run one AIM pool at a time within the CTest reservation. */
+    /* The two cases have unequal integration costs. Each gets the configured
+     * AIM worker pool in sequence, within the single CTest reservation. */
     int32_t workers = AIM_TEST_THREAD_COUNT;
     if (workers > AIM_TEST_THREAD_RESERVATION) workers = AIM_TEST_THREAD_RESERVATION;
     compute_li2(&results[0], AIM_EXEC_OSTHREAD, workers);
     compute_water(&results[1], AIM_EXEC_OSTHREAD, workers);
-#endif
 }
 
 static void report_failure(vxc_case_result *result, const char *name)

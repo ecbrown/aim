@@ -2845,7 +2845,7 @@ foreach(t IN LISTS AIM_ALL_TESTS)
     set(_workers 4)
   endif()
   if(t_pair MATCHES "^(c_response_si|c_vxc_pair|c_sym_pairs)$")
-    # Each test selects its outer worker count explicitly; nested OpenMP and BLAS stay serial.
+    # Each test owns its configured AIM or outer worker pool; nested OpenMP and BLAS stay serial.
     set(_omp_serial TRUE)
   endif()
   set_tests_properties(${t} PROPERTIES PROCESSORS "${_workers}")
@@ -2884,9 +2884,3 @@ foreach(t IN LISTS AIM_ALL_TESTS)
     set_property(TEST ${t} APPEND PROPERTY ENVIRONMENT "LLVM_PROFILE_FILE=${CMAKE_CURRENT_BINARY_DIR}/coverage/${t}.%p.profraw")
   endif()
 endforeach()
-
-# The OpenMP V_xc batch runs at most two task-private serial AIM contexts.
-# Reserve that maximum for both modular and hosted cases.
-if(AIM_ENABLE_OPENMP AND OpenMP_C_FOUND)
-  set_tests_properties(c_vxc_pair c_vxc_pair_hosted PROPERTIES PROCESSORS 2)
-endif()
