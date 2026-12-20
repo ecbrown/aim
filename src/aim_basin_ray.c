@@ -1741,6 +1741,7 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
     const double region_tol_E = use_tol_E / (double)nattr;
     double sum_population = 0.0, sum_energy = 0.0;
     double sum_population_error = 0.0, sum_energy_error = 0.0;
+    aim_ray_accum diagnostics = {0};
     for (int32_t k = 0; k < nattr; ++k) {
         const int32_t row = row_of_attr[k];
         int32_t n_origins = 1;
@@ -1950,6 +1951,30 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
                 worst_channel_ratio = ratio;
             }
         }
+        if (total.n_complement_probe_checks < 0 ||
+            total.n_complement_probe_checks > INT64_MAX - diagnostics.n_complement_probe_checks ||
+            total.n_complement_pockets < 0 ||
+            total.n_complement_pockets > INT64_MAX - diagnostics.n_complement_pockets ||
+            total.n_meridian_signature_checks < 0 ||
+            total.n_meridian_signature_checks > INT64_MAX - diagnostics.n_meridian_signature_checks ||
+            total.n_meridian_hidden_changes < 0 ||
+            total.n_meridian_hidden_changes > INT64_MAX - diagnostics.n_meridian_hidden_changes ||
+            total.n_unresolved_signature_rays < 0 ||
+            total.n_unresolved_signature_rays > INT64_MAX - diagnostics.n_unresolved_signature_rays ||
+            total.n_stationary_boundary_nodes < 0 ||
+            total.n_stationary_boundary_nodes > INT64_MAX - diagnostics.n_stationary_boundary_nodes ||
+            !isfinite(total.stationary_boundary_weight) || total.stationary_boundary_weight < 0.0 ||
+            !isfinite(diagnostics.stationary_boundary_weight + total.stationary_boundary_weight)) {
+            status = AIM_ERR_RANGE;
+            goto regional_done;
+        }
+        diagnostics.n_complement_probe_checks += total.n_complement_probe_checks;
+        diagnostics.n_complement_pockets += total.n_complement_pockets;
+        diagnostics.n_meridian_signature_checks += total.n_meridian_signature_checks;
+        diagnostics.n_meridian_hidden_changes += total.n_meridian_hidden_changes;
+        diagnostics.n_unresolved_signature_rays += total.n_unresolved_signature_rays;
+        diagnostics.n_stationary_boundary_nodes += total.n_stationary_boundary_nodes;
+        diagnostics.stationary_boundary_weight += total.stationary_boundary_weight;
         sum_population += row_result->N;
         sum_energy += row_result->E_BIE;
         sum_population_error += population_error;
@@ -2013,11 +2038,13 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
                                  "signature_unresolved=%lld stationary=%lld/%.3g; "
                                  "rows(row/atom/host=N/radial/theta/phi/panels) %s",
                                  population_residual, sum_population_error,
-                                 (long long)total.n_complement_probe_checks, (long long)total.n_complement_pockets,
-                                 (long long)total.n_meridian_signature_checks,
-                                 (long long)total.n_meridian_hidden_changes,
-                                 (long long)total.n_unresolved_signature_rays,
-                                 (long long)total.n_stationary_boundary_nodes, total.stationary_boundary_weight,
+                                 (long long)diagnostics.n_complement_probe_checks,
+                                 (long long)diagnostics.n_complement_pockets,
+                                 (long long)diagnostics.n_meridian_signature_checks,
+                                 (long long)diagnostics.n_meridian_hidden_changes,
+                                 (long long)diagnostics.n_unresolved_signature_rays,
+                                 (long long)diagnostics.n_stationary_boundary_nodes,
+                                 diagnostics.stationary_boundary_weight,
                                  rows);
             status = AIM_ERR_CONVERGE;
         } else {
