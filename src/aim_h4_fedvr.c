@@ -764,6 +764,8 @@ static int32_t aim_h4_assemble_potential(
     memset(space->V_y, 0, nbb * sizeof(double));
     double shape[AIM_H4_FEDVR_MAX_ORDER + 1][AIM_H4_FEDVR_MAX_ORDER + 1] = {{0.0}};
     aim_h4_lagrange_polynomials(p, shape);
+    const double (*shape_readonly)[AIM_H4_FEDVR_MAX_ORDER + 1] =
+        (const double (*)[AIM_H4_FEDVR_MAX_ORDER + 1])shape;
     const double cell_abs_tol = options->potential_abs_tol /
         ((double)n_elem * (double)n_elem * (double)n_elem);
     aim_h4_fedvr_options local_options = *options;
@@ -787,7 +789,7 @@ static int32_t aim_h4_assemble_potential(
                 int64_t evals = 0;
                 if (rc == AIM_OK && (cusp < 0 || n_centres > 1)) {
                     rc = aim_h4_cell_integrate(ctx, space, &local_options, charges, centres, n_centres,
-                                               shape, &cell, 0, cusp, 0, NULL, NULL,
+                                               shape_readonly, &cell, 0, cusp, 0, NULL, NULL,
                                                values, &error, &evals);
                 }
                 space->report.potential_error_estimate += error;
@@ -797,7 +799,7 @@ static int32_t aim_h4_assemble_potential(
                         double singular_error = 0.0;
                         int64_t singular_evals = 0;
                         rc = aim_h4_cell_integrate(ctx, space, &local_options, charges, centres, n_centres,
-                                                   shape, &cell, 1, cusp, pivot, corner, direction,
+                                                   shape_readonly, &cell, 1, cusp, pivot, corner, direction,
                                                    values, &singular_error, &singular_evals);
                         space->report.potential_error_estimate += singular_error;
                         space->report.potential_n_evals += singular_evals;
