@@ -25,6 +25,7 @@
  */
 #include "aim_internal.h"
 #include "aim_test_planes.h"
+#include "aim_test_threads.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>

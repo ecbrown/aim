@@ -6,11 +6,15 @@ on:
   workflow_dispatch:
     inputs:
       gate:
-        description: Explicit verification tier (short, medium, long, sanitizer)
+        description: Explicit verification tier
         type: choice
-        options: [short, medium, long, sanitizer]
+        options: [short, medium, slow, long, experimental, focused, sanitizer]
         default: short
         required: true
+      test_name:
+        description: Exact CTest name when gate is focused
+        type: string
+        required: false
 
 concurrency:
   group: aim-linux-manual
@@ -19,12 +23,12 @@ concurrency:
 jobs:
   verify:
     runs-on: aim-linux
-    timeout-minutes: 360
+    timeout-minutes: 780
     env:
       CC: clang
       CMAKE_BUILD_PARALLEL_LEVEL: 8
       AIM_TEST_THREAD_COUNT: 8
-      AIM_TEST_BLAS_THREAD_COUNT: 1
+      AIM_TEST_BLAS_THREAD_COUNT: 8
       AIM_CTEST_JOBS: 1
     steps:
       - uses: actions/checkout@v4
@@ -33,7 +37,20 @@ jobs:
       - name: Run requested gate
         env:
           AIM_FORGE_GATE: ${{ github.event.inputs.gate }}
-        run: sh tools/run_gitea_checks.sh "$AIM_FORGE_GATE"
+          AIM_FORGE_TEST_NAME: ${{ github.event.inputs.test_name }}
+        run: |
+          # The medium wrapper caps configure/build/test at 90 minutes; CTest's
+          # 120-second default remains per test and explicit TIMEOUTs are kept.
+          case "$AIM_FORGE_GATE" in
+            short) gate_timeout=20m ;;
+            medium) gate_timeout=90m ;;
+            slow) gate_timeout=240m ;;
+            long|focused) gate_timeout=780m ;;
+            experimental) gate_timeout=420m ;;
+            sanitizer) gate_timeout=360m ;;
+            *) printf '%s\n' 'unsupported verification gate' >&2; exit 2 ;;
+          esac
+          timeout --signal=TERM --kill-after=60s "$gate_timeout" sh tools/run_gitea_checks.sh "$AIM_FORGE_GATE"
       - name: Persistent ccache statistics
         if: always()
         run: ccache --show-stats

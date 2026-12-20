@@ -4,6 +4,7 @@
  */
 
 #include "aim_internal.h"
+#include "aim_test_threads.h"
 
 #define CHECK(cond, ...)                                \
     do {                                                \

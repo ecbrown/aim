@@ -30,8 +30,10 @@ To run a full native test suite and contribute a fix, [pick a host and copy its 
 ```bash
 cmake -S . -B build -G Ninja -DAIM_ENABLE_MANUAL=ON
 cmake --build build -j 8
-ctest --test-dir build -L quick --output-on-failure
+tools/run_ctest.sh build -L '^quick$' --output-on-failure
 ```
+
+- Developer builds automatically select `ccache` as `CMAKE_C_COMPILER_LAUNCHER` when installed (`-DAIM_USE_CCACHE=OFF` to disable). The runtime `AIM_TEST_THREAD_COUNT` and `AIM_TEST_BLAS_THREAD_COUNT` budgets default to `min(8, CPUs)`. Tests use their designated parallel pool and keep the inactive pool serial. The launcher schedules one case at a time by default; `AIM_CTEST_JOBS` overrides scheduling. Normal verification uses automatic symmetry, with explicit C1 reserved for small parity tests and suspected symmetry defects.
 
 - Single-file drop-in ISO C17/C++17 hosted distribution generated out-of-source at `build/hosted/{aim.h,aim.c}` (`tools/bundle_hosted_aim.cmake`).
 - The 59 alphabetical `AIM_QC_<PROGRAM>` CMake toggles are in `cmake/aim_qc_programs.cmake`. For integration development, `tools/run_qc_cmake_queue.sh` defaults to standard **DIRAC**. The queue runs one native test case at a time. `--jobs` sets build parallelism, and `AIM_CTEST_JOBS` can override the CTest and Meson case count. `--all-programs` includes every source-based host. ReSpect is registered for future local-output qualification.

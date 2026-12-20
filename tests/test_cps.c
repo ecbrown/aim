@@ -222,7 +222,7 @@ static void compare(aim_ctx *ctx, const aim_wfn *w, const ref_cp *ref, int32_t n
 static void determinism(const aim_wfn *w, const char *name)
 {
     static const int32_t backend[3] = {AIM_EXEC_SERIAL, AIM_EXEC_OSTHREAD, AIM_EXEC_OPENMP};
-    static const int32_t threads[3] = {1, AIM_TEST_THREAD_COUNT, AIM_TEST_THREAD_COUNT_ALT};
+    const int32_t threads[3] = {1, AIM_TEST_THREAD_COUNT, AIM_TEST_THREAD_COUNT_ALT};
     static aim_cp cps[3][MAXCP];
     aim_cp_search_report rep[3];
     for (int k = 0; k < 3; ++k) {

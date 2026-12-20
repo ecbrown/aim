@@ -13,6 +13,16 @@ if(CMAKE_HOST_APPLE AND NOT DEFINED CMAKE_TOOLCHAIN_FILE AND NOT DEFINED ENV{CMA
 endif()
 project(aim VERSION 0.0.2 LANGUAGES C)
 
+option(AIM_USE_CCACHE "Use ccache as CMAKE_C_COMPILER_LAUNCHER for developer builds when available" ON)
+if(AIM_USE_CCACHE AND NOT MSVC AND NOT DEFINED CMAKE_C_COMPILER_LAUNCHER
+   AND "$ENV{CMAKE_C_COMPILER_LAUNCHER}" STREQUAL "")
+  find_program(AIM_CCACHE_EXE NAMES ccache)
+  if(AIM_CCACHE_EXE)
+    set(CMAKE_C_COMPILER_LAUNCHER "${AIM_CCACHE_EXE}" CACHE STRING "C compiler launcher" FORCE)
+    message(STATUS "AIM: using ccache compiler launcher (${AIM_CCACHE_EXE})")
+  endif()
+endif()
+
 # One version: project(aim VERSION ...) is the version of the public header (AIM_VERSION_* of include/aim/export.h,
 # tested at compile time by host bridges). A fourth part is the number of a 0.0.2.n patch release and is omitted when 0.
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/include/aim/export.h" _aim_version_lines
@@ -108,23 +118,47 @@ if(NOT AIM_MULTI_CONFIG AND NOT CMAKE_BUILD_TYPE)
 endif()
 
 # CTest reserves the declared per-test worker count and schedules independent
-# cases across the configured processor budget. Default each pool to the whole
-# host; callers can choose 1, 4, 8, 32, 256, or another positive count per build.
+# cases across the configured processor budget. Default each pool to min(8, CPUs)
+# so concurrent developer runs do not oversubscribe large hosts; AIM_TEST_THREAD_COUNT
+# and AIM_TEST_BLAS_THREAD_COUNT in the environment override these defaults at test time.
 include(ProcessorCount)
 ProcessorCount(AIM_TEST_PROCESSORS)
 if(NOT AIM_TEST_PROCESSORS OR AIM_TEST_PROCESSORS LESS 1)
   set(AIM_TEST_PROCESSORS 1)
 endif()
-set(AIM_TEST_THREAD_COUNT "${AIM_TEST_PROCESSORS}" CACHE STRING
-    "AIM/OpenMP worker threads per threaded CTest case (override for 1/4/8/32/256+ workers)")
-set(AIM_TEST_BLAS_THREAD_COUNT "${AIM_TEST_PROCESSORS}" CACHE STRING
-    "BLAS worker threads per BLAS-dominated CTest case (override independently of AIM workers)")
+if(AIM_TEST_PROCESSORS GREATER 8)
+  set(AIM_TEST_DEFAULT_THREADS 8)
+else()
+  set(AIM_TEST_DEFAULT_THREADS "${AIM_TEST_PROCESSORS}")
+endif()
+set(AIM_TEST_THREAD_COUNT "${AIM_TEST_DEFAULT_THREADS}" CACHE STRING
+    "Default AIM/OpenMP worker threads per threaded CTest case (overridden at test time by ENV{AIM_TEST_THREAD_COUNT})")
+set(AIM_TEST_BLAS_THREAD_COUNT "${AIM_TEST_DEFAULT_THREADS}" CACHE STRING
+    "Default BLAS worker threads per BLAS-dominated CTest case (overridden at test time by ENV{AIM_TEST_BLAS_THREAD_COUNT})")
 foreach(_aim_thread_setting AIM_TEST_THREAD_COUNT AIM_TEST_BLAS_THREAD_COUNT)
-  if(NOT ${_aim_thread_setting} MATCHES "^[1-9][0-9]*$" OR ${_aim_thread_setting} GREATER 2147483647)
+  if(NOT ${_aim_thread_setting} MATCHES "^[0-9]+$")
     message(FATAL_ERROR "${_aim_thread_setting} must be a positive integer no greater than INT32_MAX")
   endif()
+  string(REGEX REPLACE "^0+" "" _aim_thread_normalized "${${_aim_thread_setting}}")
+  string(LENGTH "${_aim_thread_normalized}" _aim_thread_digits)
+  if(_aim_thread_normalized STREQUAL "")
+    message(FATAL_ERROR "${_aim_thread_setting} must be a positive integer no greater than INT32_MAX")
+  elseif(_aim_thread_digits GREATER 10)
+    message(FATAL_ERROR "${_aim_thread_setting} must be a positive integer no greater than INT32_MAX")
+  elseif(_aim_thread_normalized GREATER 2147483647)
+    message(FATAL_ERROR "${_aim_thread_setting} must be a positive integer no greater than INT32_MAX")
+  endif()
+  set(${_aim_thread_setting} "${_aim_thread_normalized}")
 endforeach()
 unset(_aim_thread_setting)
+unset(_aim_thread_normalized)
+unset(_aim_thread_digits)
+if(AIM_TEST_THREAD_COUNT GREATER 1)
+  set(AIM_TEST_THREAD_RESERVATION "${AIM_TEST_THREAD_COUNT}")
+else()
+  # Some determinism checks use a two-worker comparison when the primary pool is one.
+  set(AIM_TEST_THREAD_RESERVATION 2)
+endif()
 
 option(AIM_ENABLE_OPENMP "Enable OpenMP parallel backend alongside native OS threads" ON)
 option(AIM_USE_SYSTEM_BLAS "Tier 1: Use system BLAS and LAPACK when available" ON)
@@ -2171,13 +2205,45 @@ target_include_directories(test_scf_state_c PRIVATE src)
 aim_apply_c_flags(test_scf_state_c FALSE)
 add_test(NAME c_scf_state COMMAND test_scf_state_c)
 
-# Match each threaded verification executable to its CTest allocation.
-get_property(AIM_ALL_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
-foreach(tgt IN LISTS AIM_ALL_TARGETS)
-  if(tgt MATCHES "^test_")
-    target_compile_definitions(${tgt} PRIVATE AIM_TEST_THREAD_COUNT=${AIM_TEST_THREAD_COUNT})
-  endif()
+add_executable(test_threads_env_c tests/test_threads_env.c)
+target_link_libraries(test_threads_env_c PRIVATE aim)
+aim_apply_c_flags(test_threads_env_c FALSE)
+add_test(NAME c_test_threads COMMAND test_threads_env_c aim)
+add_test(NAME c_test_threads_blas COMMAND test_threads_env_c blas)
+add_test(NAME c_test_threads_aim_leading_zero COMMAND ${CMAKE_COMMAND} -E env
+  AIM_TEST_THREAD_COUNT=0003 $<TARGET_FILE:test_threads_env_c> parse-aim 3)
+add_test(NAME c_test_threads_blas_leading_zero COMMAND ${CMAKE_COMMAND} -E env
+  AIM_TEST_BLAS_THREAD_COUNT=0003 $<TARGET_FILE:test_threads_env_c> parse-blas 3)
+set(_aim_invalid_thread_values zero negative overflow non_digit leading_space plus embedded_space)
+set(_aim_invalid_thread_envs
+  "0" "-1" "2147483648" "bad" " 8" "+8" "8 2")
+list(LENGTH _aim_invalid_thread_values _aim_invalid_thread_count)
+math(EXPR _aim_invalid_thread_last "${_aim_invalid_thread_count} - 1")
+foreach(_aim_invalid_index RANGE 0 ${_aim_invalid_thread_last})
+  list(GET _aim_invalid_thread_values ${_aim_invalid_index} _aim_invalid_case)
+  list(GET _aim_invalid_thread_envs ${_aim_invalid_index} _aim_invalid_value)
+  foreach(_aim_invalid_pool AIM_TEST_THREAD_COUNT AIM_TEST_BLAS_THREAD_COUNT)
+    if(_aim_invalid_pool STREQUAL "AIM_TEST_THREAD_COUNT")
+      set(_aim_invalid_pool_slug aim)
+    else()
+      set(_aim_invalid_pool_slug blas)
+    endif()
+    add_test(NAME c_test_threads_invalid_${_aim_invalid_pool_slug}_${_aim_invalid_case}
+      COMMAND ${CMAKE_COMMAND} -E env "${_aim_invalid_pool}=${_aim_invalid_value}"
+        $<TARGET_FILE:test_threads_env_c> "parse-${_aim_invalid_pool_slug}")
+    set_tests_properties(c_test_threads_invalid_${_aim_invalid_pool_slug}_${_aim_invalid_case}
+      PROPERTIES WILL_FAIL TRUE)
+  endforeach()
 endforeach()
+unset(_aim_invalid_thread_values)
+unset(_aim_invalid_thread_envs)
+unset(_aim_invalid_thread_count)
+unset(_aim_invalid_thread_last)
+unset(_aim_invalid_index)
+unset(_aim_invalid_case)
+unset(_aim_invalid_value)
+unset(_aim_invalid_pool)
+unset(_aim_invalid_pool_slug)
 
 # Tests of the fixes found in the host surveys. B28: the library compiles warning-free under clang without HDF5 (the macOS hosted bundle's
 # configuration), wherever a clang is installed; the lint test rejects the identifiers <mach/error.h> defines as macros.
@@ -2278,8 +2344,8 @@ set(AIM_SLOW_TESTS c_warning_levels c_sym_state c_sym_cli c_bie_sector manual_se
     c_density_basins_pitchfork_0.0003 c_density_basins_pitchfork_0.002 c_density_basins_pitchfork_near
     c_density_basins_tail_lif_631gd
     c_density_basins_tail_lih_631gs c_density_basins_tail_lih_def2tzvp
-    c_basin_exact_planar_pitchfork_0.001 c_basin_exact_pitchfork_2.5e-4_x3.5_tilted
-    c_basin_exact_pitchfork_3e-5 c_basin_exact_pitchfork_3e-6 c_basin_exact_pitchfork_3e-6_x10)
+    c_basin_exact_planar_pitchfork_0.001 c_basin_exact_pitchfork_3e-5
+    c_basin_exact_pitchfork_3e-6_x10)
 list(APPEND AIM_SLOW_TESTS c_cps_orbit)
 set(_aim_worker_tests c_warning_levels c_angular_bounds c_auto_scf c_nuclear_model c_external_charges c_basin_flow_reflections c_basin_flow_signed_permutations
     c_basin_flow_source c_basin_flow_symmetry c_basins_h2o c_basins_h2p c_basins_he c_basins_li2 c_basins_lih
@@ -2308,7 +2374,7 @@ list(APPEND AIM_SLOW_TESTS c_sym_inversion c_symmetry_off)
 list(APPEND _aim_worker_tests ${AIM_GASSCF_SYM_TESTS} c_scf_state)
 list(APPEND AIM_SLOW_TESTS c_gasscf_sym_ethylene c_gasscf_sym_ethylene_noisy c_gasscf_sym_ch3_converged)
 # c_sym_parity: atoms 9 s, electric 17 s, magnetic 23 s (6 workers, BLAS at one thread, light load); the others take under 2 s
-list(APPEND AIM_SLOW_TESTS c_sym_parity_atoms c_sym_parity_electric c_sym_parity_magnetic)
+list(APPEND AIM_SLOW_TESTS c_sym_parity_electric c_sym_parity_magnetic)
 list(APPEND _aim_worker_tests c_sym_parity_df c_sym_parity_zero_ode c_sym_parity_scene c_sym_parity_atoms
      c_sym_parity_electric c_sym_parity_magnetic)
 if(TEST manual_series_verify AND TEST manual_provenance_verify)
@@ -2320,7 +2386,8 @@ endif()
 # A case that takes more than 300 s at the configured pool of 3 workers (measured one by one on a loaded 32-CPU host) is slow: the
 # quick gate has to be quick. Measured: c_symmetry_off 1022 s; c_response_si 503 s, hosted 514 s (342 s and 339 s in a later
 # run). c_params_subsystems is slow as well (its times are in the commit that names it).
-list(APPEND AIM_SLOW_TESTS c_params_subsystems c_symmetry_off c_response_si)
+list(APPEND AIM_SLOW_TESTS c_conventions c_cli_modes c_multipole_approx_density_superbasin_pair_op
+     c_params_subsystems c_symmetry_off c_response_si)
 # Long (more than about 15 minutes): c_example_keith_bader_revisited 3969 s; c_basin_exact_no_maximum 1007 s (modular and hosted)
 # before B45 (the stiff leg takes its steps with Rodas5P from the first), 2069 s after it. The corpus of Keith-Bader/Oviedo
 # comparisons and the aromaticity cases are long as well (their timeouts, set below, are 6 hours for the corpus and 12 hours
@@ -2331,13 +2398,76 @@ set(AIM_LONG_TESTS c_keith_bader_oviedo_corpus c_observables_aromaticity c_examp
 # and did not finish in 12 min in an earlier run) and c_crystal_ias_grid more than 347 s
 # (not finished when it was stopped). The programs say why they are Skipped (aim_test_experimental_skipped).
 set(AIM_EXPERIMENTAL_TESTS c_crystals c_crystal_ias_grid)
-list(APPEND _aim_worker_tests c_h2p_lchem c_loader_4c_li2 c_basin_entries)
+list(APPEND _aim_worker_tests c_h2p_lchem c_loader_4c_li2 c_basin_entries c_test_threads
+     c_basin_flow_cancellation c_basin_population_tolerance c_params_subsystems
+     c_sym_cli c_sym_orbital c_sym_pairs c_sym_spinor)
 set_tests_properties(c_observables_aromaticity c_observables_aromaticity_hosted PROPERTIES TIMEOUT 43200)
 set_tests_properties(c_keith_bader_oviedo_corpus c_keith_bader_oviedo_corpus_hosted PROPERTIES TIMEOUT 21600)
+
+# Match each threaded verification executable to the configured default; runtime
+# AIM_TEST_THREAD_COUNT / AIM_TEST_BLAS_THREAD_COUNT override at test time.
+get_property(AIM_ALL_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(tgt IN LISTS AIM_ALL_TARGETS)
+  if(tgt MATCHES "^test_")
+    target_compile_definitions(${tgt} PRIVATE
+      AIM_TEST_DEFAULT_THREAD_COUNT=${AIM_TEST_THREAD_COUNT}
+      AIM_TEST_DEFAULT_BLAS_THREAD_COUNT=${AIM_TEST_BLAS_THREAD_COUNT}
+      AIM_TEST_THREAD_RESERVATION=${AIM_TEST_THREAD_RESERVATION}
+      AIM_TEST_BLAS_THREAD_RESERVATION=${AIM_TEST_BLAS_THREAD_COUNT})
+  endif()
+endforeach()
+
 get_property(AIM_ALL_TESTS DIRECTORY PROPERTY TESTS)
 # the ISO-only tree compiles the library and the hosted copy a second time, on the workers of the build
 list(APPEND AIM_SLOW_TESTS c_iso_only_build c_iso_only_smoke)
 list(APPEND _aim_worker_tests c_iso_only_build)
+# Read AIM_TEST_THREAD_COUNT and AIM_TEST_BLAS_THREAD_COUNT from the environment at CTest run time,
+# falling back to the configured min(8, CPUs) defaults when unset.
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/CTestCustom.cmake"
+"# Generated by CMakeLists.txt (Copyright (C) 2026 Eric C. Brown)\n"
+"if(\"\$ENV{AIM_TEST_THREAD_COUNT}\" STREQUAL \"\")\n"
+"  set(_aim_rt_threads \"${AIM_TEST_THREAD_COUNT}\")\n"
+"else()\n"
+"  set(_aim_rt_threads \"\$ENV{AIM_TEST_THREAD_COUNT}\")\n"
+"endif()\n"
+"if(NOT _aim_rt_threads MATCHES \"^[0-9]+$\")\n"
+"  message(FATAL_ERROR \"AIM_TEST_THREAD_COUNT must be a positive integer <= INT32_MAX (got '\${_aim_rt_threads}')\")\n"
+"endif()\n"
+"string(REGEX REPLACE \"^0+\" \"\" _aim_rt_threads \"\${_aim_rt_threads}\")\n"
+"string(LENGTH \"\${_aim_rt_threads}\" _aim_rt_threads_digits)\n"
+"if(_aim_rt_threads STREQUAL \"\")\n"
+"  message(FATAL_ERROR \"AIM_TEST_THREAD_COUNT must be a positive integer <= INT32_MAX\")\n"
+"elseif(_aim_rt_threads_digits GREATER 10)\n"
+"  message(FATAL_ERROR \"AIM_TEST_THREAD_COUNT must be a positive integer <= INT32_MAX\")\n"
+"elseif(_aim_rt_threads GREATER 2147483647)\n"
+"  message(FATAL_ERROR \"AIM_TEST_THREAD_COUNT must be a positive integer <= INT32_MAX\")\n"
+"endif()\n"
+"if(\"\$ENV{AIM_TEST_BLAS_THREAD_COUNT}\" STREQUAL \"\")\n"
+"  set(_aim_rt_blas_threads \"${AIM_TEST_BLAS_THREAD_COUNT}\")\n"
+"else()\n"
+"  set(_aim_rt_blas_threads \"\$ENV{AIM_TEST_BLAS_THREAD_COUNT}\")\n"
+"endif()\n"
+"if(NOT _aim_rt_blas_threads MATCHES \"^[0-9]+$\")\n"
+"  message(FATAL_ERROR \"AIM_TEST_BLAS_THREAD_COUNT must be a positive integer <= INT32_MAX (got '\${_aim_rt_blas_threads}')\")\n"
+"endif()\n"
+"string(REGEX REPLACE \"^0+\" \"\" _aim_rt_blas_threads \"\${_aim_rt_blas_threads}\")\n"
+"string(LENGTH \"\${_aim_rt_blas_threads}\" _aim_rt_blas_threads_digits)\n"
+"if(_aim_rt_blas_threads STREQUAL \"\")\n"
+"  message(FATAL_ERROR \"AIM_TEST_BLAS_THREAD_COUNT must be a positive integer <= INT32_MAX\")\n"
+"elseif(_aim_rt_blas_threads_digits GREATER 10)\n"
+"  message(FATAL_ERROR \"AIM_TEST_BLAS_THREAD_COUNT must be a positive integer <= INT32_MAX\")\n"
+"elseif(_aim_rt_blas_threads GREATER 2147483647)\n"
+"  message(FATAL_ERROR \"AIM_TEST_BLAS_THREAD_COUNT must be a positive integer <= INT32_MAX\")\n"
+"endif()\n"
+"set(ENV{AIM_TEST_THREAD_COUNT} \"\${_aim_rt_threads}\")\n"
+"set(ENV{AIM_TEST_BLAS_THREAD_COUNT} \"\${_aim_rt_blas_threads}\")\n"
+"set(ENV{OMP_NUM_THREADS} \"\${_aim_rt_threads}\")\n"
+"set(ENV{OPENBLAS_NUM_THREADS} \"\${_aim_rt_blas_threads}\")\n"
+"set(ENV{MKL_NUM_THREADS} \"\${_aim_rt_blas_threads}\")\n"
+"set(ENV{BLIS_NUM_THREADS} \"\${_aim_rt_blas_threads}\")\n"
+"set(ENV{VECLIB_MAXIMUM_THREADS} \"\${_aim_rt_blas_threads}\")\n"
+)
+
 foreach(t IN LISTS AIM_ALL_TESTS)
   # A case that leaves a check out (no HDF5, a fixture that is not there, one worker where two are compared) says so on
   # stderr and exits 77 (tests/aim_test_skip.h): CTest lists it as Skipped, not Passed, and the release record counts them.
@@ -2347,40 +2477,60 @@ foreach(t IN LISTS AIM_ALL_TESTS)
   endif()
   string(REGEX REPLACE "_hosted$" "" t_pair "${t}")
   set(_workers 1)
-  set(_omp_workers 1)
+  set(_aim_serial TRUE)
+  set(_omp_serial TRUE)
   if(t_pair IN_LIST _aim_worker_tests OR t_pair MATCHES "^c_(basin_exact|density_basins|multipole_approx_density)_")
-    set(_workers "${AIM_TEST_THREAD_COUNT}")
+    set(_workers "${AIM_TEST_THREAD_RESERVATION}")
+    set(_aim_serial FALSE)
+    set(_omp_serial FALSE)
   elseif(t_pair IN_LIST _aim_configurable_worker_tests)
-    set(_workers "${AIM_TEST_THREAD_COUNT}")
+    set(_workers "${AIM_TEST_THREAD_RESERVATION}")
+    set(_aim_serial FALSE)
+    set(_omp_serial FALSE)
   elseif(t_pair MATCHES "^(c_example_h2_bie|c_h5|c_basin_guide)$")
-    set(_workers "${AIM_TEST_PROCESSORS}")
+    set(_workers "${AIM_TEST_THREAD_RESERVATION}")
+    set(_aim_serial FALSE)
+    set(_omp_serial FALSE)
   elseif(t_pair STREQUAL "c_example_keith_bader_revisited")
-    set(_workers "${AIM_TEST_THREAD_COUNT}")
+    set(_workers "${AIM_TEST_THREAD_RESERVATION}")
+    set(_aim_serial FALSE)
+    set(_omp_serial TRUE)
   elseif(t_pair MATCHES "^(manual_series_verify|c_manual_provenance|c_cli_modes)$")
     set(_workers 2)
+    set(_omp_serial FALSE)
   endif()
-  set(_omp_workers "${_workers}")
   # Eigenproblems in the modular solver use BLAS as their parallel kernel.
   # When AIM instead owns the outer worker pool, nested BLAS stays serial.
-  set(_blas_workers 1)
+  set(_blas_serial TRUE)
   if(t MATCHES "^(c_manual_provenance|manual_series_verify|manual_provenance_verify)$")
-    set(_workers "${AIM_TEST_THREAD_COUNT}")
-    set(_omp_workers "${_workers}")
-  elseif(t_pair MATCHES "^(c_linalg|c_lp64_ilp64|c_eigensolvers|c_fci_dirac|c_fci_dirac_shielding|c_ion_nr_fundamental|c_ion_precision)$"
+    set(_workers "${AIM_TEST_THREAD_RESERVATION}")
+    set(_aim_serial FALSE)
+    set(_omp_serial FALSE)
+  elseif(t_pair MATCHES "^(c_linalg|c_lp64_ilp64|c_eigensolvers|c_fci_dirac|c_fci_dirac_shielding|c_ion_nr_fundamental|c_ion_precision|c_test_threads_blas)$"
          AND NOT t STREQUAL "c_linalg_hosted_internal")
     set(_workers "${AIM_TEST_BLAS_THREAD_COUNT}")
-    set(_blas_workers "${AIM_TEST_BLAS_THREAD_COUNT}")
-    set(_omp_workers 1)
+    set(_blas_serial FALSE)
+    set(_omp_serial TRUE)
+    set(_aim_serial TRUE)
   endif()
   if(t_pair STREQUAL "c_example_keith_bader_revisited")
     # The example owns the configured AIM pool; nested OpenMP and BLAS stay
     # serial so 32/256-worker runs do not multiply into oversized thread teams.
-    set(_omp_workers 1)
+    set(_omp_serial TRUE)
   endif()
   set_tests_properties(${t} PROPERTIES PROCESSORS "${_workers}")
-  set_property(TEST ${t} APPEND PROPERTY ENVIRONMENT "OPENBLAS_NUM_THREADS=${_blas_workers}"
-               "MKL_NUM_THREADS=${_blas_workers}" "BLIS_NUM_THREADS=${_blas_workers}"
-               "VECLIB_MAXIMUM_THREADS=${_blas_workers}" "OMP_NUM_THREADS=${_omp_workers}")
+  if(_blas_serial)
+    set_property(TEST ${t} APPEND PROPERTY ENVIRONMENT "OPENBLAS_NUM_THREADS=1"
+                 "MKL_NUM_THREADS=1" "BLIS_NUM_THREADS=1" "VECLIB_MAXIMUM_THREADS=1")
+  endif()
+  if(_aim_serial)
+    set_property(TEST ${t} APPEND PROPERTY ENVIRONMENT "AIM_TEST_THREAD_COUNT=1")
+  endif()
+  if(_omp_serial)
+    set_property(TEST ${t} APPEND PROPERTY ENVIRONMENT "OMP_NUM_THREADS=1")
+  elseif(t_pair STREQUAL "c_cli_modes")
+    set_property(TEST ${t} APPEND PROPERTY ENVIRONMENT "OMP_NUM_THREADS=2")
+  endif()
   # exactly one of the four (the order decides a name that is in two lists)
   set(_aim_label quick)
   if(t_pair IN_LIST AIM_EXPERIMENTAL_TESTS)

@@ -17,6 +17,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"
+#include "aim_test_threads.h"
 
 #include <math.h>
 #include <stdint.h>

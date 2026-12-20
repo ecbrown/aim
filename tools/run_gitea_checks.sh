@@ -7,12 +7,30 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 gate=${1:-short}
 case $gate in
-    short|medium|long) build=${2:-"$root/build-gitea"}; sanitizers=OFF ;;
+    short|medium|slow|long|experimental|focused) build=${2:-"$root/build-gitea"}; sanitizers=OFF ;;
     sanitizer) build=${2:-"$root/build-gitea-sanitizer"}; sanitizers=ON ;;
-    *) printf '%s\n' "usage: $0 [short|medium|long|sanitizer] [BUILD_DIR]" >&2; exit 2 ;;
+    *) printf '%s\n' "usage: $0 [short|medium|slow|long|experimental|focused|sanitizer] [BUILD_DIR]" >&2; exit 2 ;;
 esac
+test_name=${AIM_FORGE_TEST_NAME:-}
+test_regex=
+if [ "$gate" = focused ]; then
+    case $test_name in
+        ''|*[!A-Za-z0-9_.-]*)
+            printf '%s\n' 'focused gate requires AIM_FORGE_TEST_NAME with only letters, digits, underscore, dot, or hyphen' >&2
+            exit 2
+            ;;
+    esac
+    if [ "${#test_name}" -gt 128 ]; then
+        printf '%s\n' 'focused CTest name is too long' >&2
+        exit 2
+    fi
+    test_regex=$(printf '%s' "$test_name" | sed 's/\./\\./g')
+elif [ -n "$test_name" ]; then
+    printf '%s\n' 'AIM_FORGE_TEST_NAME is allowed only with the focused gate' >&2
+    exit 2
+fi
 export OMP_NUM_THREADS="${AIM_TEST_THREAD_COUNT:-8}"
-export MKL_NUM_THREADS="${AIM_TEST_BLAS_THREAD_COUNT:-1}"
+export MKL_NUM_THREADS="${AIM_TEST_BLAS_THREAD_COUNT:-8}"
 export OPENBLAS_NUM_THREADS="$MKL_NUM_THREADS"
 export BLIS_NUM_THREADS="$MKL_NUM_THREADS"
 export VECLIB_MAXIMUM_THREADS="$MKL_NUM_THREADS"
@@ -23,6 +41,16 @@ cmake -S "$root" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
     -DAIM_ENABLE_SANITIZERS="$sanitizers" \
     -DAIM_TEST_THREAD_COUNT="$OMP_NUM_THREADS" -DAIM_TEST_BLAS_THREAD_COUNT="$MKL_NUM_THREADS"
 
+if [ "$gate" = focused ]; then
+    discovery=$(ctest --test-dir "$build" --show-only -R "^${test_regex}$")
+    selected_count=$(printf '%s\n' "$discovery" | sed -n 's/^[[:space:]]*Test #[0-9][0-9]*: //p' | wc -l | tr -d ' ')
+    selected_name=$(printf '%s\n' "$discovery" | sed -n 's/^[[:space:]]*Test #[0-9][0-9]*: //p')
+    if [ "$selected_count" != 1 ] || [ "$selected_name" != "$test_name" ]; then
+        printf '%s\n' "focused selection did not resolve to exactly one test named '$test_name'" >&2
+        exit 2
+    fi
+fi
+
 case $gate in
     short)
         cmake --build "$build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}" --target \
@@ -30,16 +58,32 @@ case $gate in
             test_conventions_c aim_lint aim_etags test_linalg_c test_linalg_hosted_c \
             test_linalg_hosted_internal_c test_h5_c test_h5_hosted_c \
             test_basin_exact_c test_basin_exact_hosted_c test_basin_flow_source_c \
-            test_h5_topology_count_c test_diagnostic_current_c test_diagnostic_current_hosted_c test_gasscf_sym_c
-        set -- -R '^(c_conventions|c_lint|c_etags|c_header_cxx17(_hosted)?|c_version_sites|c_vendor_hosted_aim|c_linalg(_hosted|_hosted_internal)?|c_h5(_hosted)?|c_basin_exact_attractor_wrapper_count(_hosted)?|c_basin_population_tolerance|c_h5_topology_count|c_diagnostic_current(_hosted)?|c_gasscf_sym_projection_error)$'
+            test_h5_topology_count_c test_diagnostic_current_c test_diagnostic_current_hosted_c \
+            test_gasscf_sym_c test_threads_env_c
+        set -- -R '^(c_conventions|c_lint|c_etags|c_header_cxx17(_hosted)?|c_version_sites|c_vendor_hosted_aim|c_linalg(_hosted|_hosted_internal)?|c_h5(_hosted)?|c_basin_exact_attractor_wrapper_count(_hosted)?|c_basin_population_tolerance|c_h5_topology_count|c_diagnostic_current(_hosted)?|c_gasscf_sym_projection_error|c_test_threads(_blas|_(aim|blas)_leading_zero|_invalid_(aim|blas)_[a-z_]+)?|c_windows_macro_collision_guard|c_clang_no_hdf5)$'
         ;;
     medium)
         cmake --build "$build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
-        set -- -L '^quick$'
+        # Bound stale quick labels to two minutes per case; CTest preserves
+        # any explicit TIMEOUT already assigned to an individual test.
+        set -- --timeout 120 -L '^quick$'
+        ;;
+    slow)
+        cmake --build "$build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
+        set -- -L '^slow$'
         ;;
     long)
         cmake --build "$build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
-        set -- -L '^(slow|long)$'
+        set -- -L '^long$'
+        ;;
+    experimental)
+        cmake --build "$build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
+        export AIM_RUN_EXPERIMENTAL=1
+        set -- -L '^experimental$'
+        ;;
+    focused)
+        cmake --build "$build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
+        set -- -R "^${test_regex}$"
         ;;
     sanitizer)
         cmake --build "$build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}" --target \
@@ -47,5 +91,8 @@ case $gate in
         set -- -R '^(c_fci_stark|c_response_si|c_legacy_wall|c_diagnostic_current)$'
         ;;
 esac
+if [ "$gate" != experimental ]; then
+    unset AIM_RUN_EXPERIMENTAL || true
+fi
 ctest --test-dir "$build" --parallel "${AIM_CTEST_JOBS:-1}" --no-tests=error \
     --output-on-failure --output-junit "$build/forge-$gate.xml" "$@"

@@ -12,6 +12,7 @@
  */
 
 #include "aim.h"
+#include "aim_example_threads.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -33,7 +34,9 @@ static int expect(int cond, const char *msg)
 
 int main(void)
 {
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_EXAMPLE_THREAD_COUNT);
+    const int32_t thread_count = aim_example_thread_count(AIM_EXAMPLE_THREAD_COUNT);
+    if (thread_count < 0) return 2;
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, thread_count);
     if (!ctx) return 1;
 
     /* Part 1: Ghost basis center at midpoint of H2 with Z = 0 carrying large fraction of basis weight.

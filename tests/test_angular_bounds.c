@@ -11,6 +11,7 @@
  */
 
 #include "aim.h"
+#include "aim_test_threads.h"
 
 #include <math.h>
 #include <stdio.h>

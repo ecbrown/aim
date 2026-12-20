@@ -1286,20 +1286,45 @@ All intentional exceptions to repository defaults are recorded explicitly here a
     `include/aim/constants.h`, and nowhere else (Section 3.1; `c_constants` scans for second copies). The recorded
     exceptions are the CODATA 2014 and 2018 literature presets of the H2+/HD+ precision benchmark, the numbers that
     are not CODATA quantities, the values that a state declares, and `toy/`.
-15. **Test labels, the cases outside the quick gate, and the resolved B45 failure (0.0.2):** every CTest case has exactly one of
-    four labels (`CMakeLists.txt`, section 10, holds the lists; a hosted copy also carries `hosted`). `quick` is every
-    case that is not listed: the gate `ctest -L quick`. `slow` is the C tests that take more than 10 s at the
-    configured worker count: `ctest -L slow`. `long` is the cases that take more than about 15 minutes
+15. **Test labels, execution policy, and the resolved B45 failure (0.0.2):** every CTest case has exactly one of
+    four labels (`CMakeLists.txt`, section 10, holds the lists; a hosted copy also carries `hosted`). `quick` covers
+    the cases expected to take at most 10 s, with `ctest -L '^quick$'` as the medium verification gate. `slow` covers
+    the cases that take more than 10 s up to about 15 minutes, with `ctest -L '^slow$'` as its own gate.
+    `long` is the cases that take more than about 15 minutes
     (`c_keith_bader_oviedo_corpus`, `c_observables_aromaticity`, `c_example_annulene_aromaticity`,
     `c_example_keith_bader_revisited`, `c_basin_exact_no_maximum`, with their hosted copies where they have one): in
     neither the quick nor the slow gate, never skipped, `ctest -L long` on a quiet machine. `experimental` is the routes
-    that 0.0.2 ships as experimental, built but in no gate: `c_crystals` and `c_crystal_ias_grid` with their hosted
+    that 0.0.2 ships as experimental, built and selected through an independent opt-in gate: `c_crystals` and `c_crystal_ias_grid` with their hosted
     copies (the periodic crystal route, B27 and B18/B19) and `bench_scaling_ladder` (the near-linear gate of the size
     ladder is deferred, B1/B15 and F2). Each reports Skipped, with its reason, unless `AIM_RUN_EXPERIMENTAL=1` is set
     (`tests/aim_test_skip.h`, exit 77); with it set it runs as it did, and `AIM_RUN_EXPERIMENTAL=1 ctest -L
-    experimental` runs all of them. Two more recorded states of 0.0.2. `c_loader_4c_li2` is Skipped wherever it runs:
+    experimental` runs all of them. Classify test duration using representative `RelWithDebInfo` measurements with
+    matching fixtures, library form, certified symmetry, thread controls and quiet-machine conditions. Record those
+    conditions with the elapsed time. Ordinary verification and timing use `sym.mode=auto`; explicit C1
+    (`--symmetry off` or `--c1`) is reserved for small correctness-parity fixtures or targeted diagnosis of a
+    suspected symmetry defect. Expensive fixtures with an expected nontrivial group check the certified group or
+    work reduction early where the API exposes it, and an unexpected reduction to C1 calls for diagnosis before
+    proceeding. A genuinely asymmetric state may certify C1. The direct FCI test has no symmetry-mode switch;
+    `c_fci_stark` and its hosted copy stay slow while the previously reported timing difference is investigated under
+    matched conditions.
+
+    Runtime `AIM_TEST_THREAD_COUNT` and `AIM_TEST_BLAS_THREAD_COUNT` control the separate AIM/OpenMP and BLAS
+    worker budgets. The default budget is the smaller of eight and the detected logical CPU count for each pool;
+    a test uses its designated parallel pool and clamps nested/inactive pools to one, subject to documented serial
+    and fixed-count test cases. The test launcher schedules one CTest case by default (`AIM_CTEST_JOBS` may override
+    it for an intentional independent-case run). Validate positive integer overrides up to `INT32_MAX`. CTest
+    `PROCESSORS` reservations are fixed when configuring the build. Sequential execution can use larger runtime
+    overrides; when explicitly scheduling tests in parallel, configure reservations sufficient for those overrides.
+    The eight-core Linux Gitea runner uses eight-worker
+    budgets, one case at a time, and a curated automatic short push/PR gate. Every medium (`quick`), slow, long,
+    focused named-test, experimental and sanitizer job is explicitly selected. The medium gate has a 90-minute
+    overall limit and a default 120-second per-case timeout, preserving tests with their own explicit timeout.
+    Experimental jobs set
+    `AIM_RUN_EXPERIMENTAL=1`; the four duration/experimental labels remain exclusive.
+
+    Two more recorded states of 0.0.2. `c_loader_4c_li2` is Skipped wherever it runs:
     the DIRAC export of Li2 that it needs (`AIM_TEST_4C_LI2_WFX`) is not in `tests/data`; a later release supplies the file or
-    deletes the case. In 0.0.2, `c_sym_parity_atoms` and `c_sym_parity_atoms_hosted` (label `slow`) failed for rotated H2
+    deletes the case. In 0.0.2, `c_sym_parity_atoms` and `c_sym_parity_atoms_hosted` (then labeled `slow`) failed for rotated H2
     in either symmetry mode: B45 started Rodas5P on the stiff natural-time leg immediately, leaving 30 panels per atom
     unconverged and returning status -6 even though the population and error estimates matched a successful run
     ($N = 0.999999981$). In 0.0.3, persistent Rodas arming requires eight consecutive accepted explicit steps with

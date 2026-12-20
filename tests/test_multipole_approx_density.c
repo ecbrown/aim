@@ -336,7 +336,7 @@ static int test_determinism(void)
     aim_wfn *w = load("h2o_rhf_631gs.wfx");
     CHECK(w, "determinism: no wavefunction");
     static const int32_t backend[3] = {AIM_EXEC_SERIAL, AIM_EXEC_OSTHREAD, AIM_EXEC_OPENMP};
-    static const int32_t threads[3] = {1, AIM_TEST_THREAD_COUNT, AIM_TEST_THREAD_COUNT_ALT};
+    const int32_t threads[3] = {1, AIM_TEST_THREAD_COUNT, AIM_TEST_THREAD_COUNT_ALT};
     static aim_cp cps[3][MAXCP];
     aim_cp_search_report rep[3];
     aim_multipole_approx_density_report crep[3];

@@ -10,6 +10,7 @@
  */
 
 #include "aim.h"
+#include "aim_example_threads.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -47,7 +48,9 @@ static void build_ring(int n_ring, int is_pyridine, double r1, double r2, double
 
 int main(void)
 {
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_EXAMPLE_THREAD_COUNT);
+    const int32_t thread_count = aim_example_thread_count(AIM_EXAMPLE_THREAD_COUNT);
+    if (thread_count < 0) return 2;
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, thread_count);
     if (!ctx) return 1;
 
     static const struct {

@@ -13,6 +13,7 @@
 
 #include "aim_internal.h"
 #include "aim_test_planes.h"
+#include "aim_test_threads.h"
 
 #include <fenv.h>
 #include <float.h>
