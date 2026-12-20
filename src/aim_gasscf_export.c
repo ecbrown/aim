@@ -96,7 +96,7 @@ static int32_t aim_gas_export_maps(const aim_wfn *w, int32_t n_inactive, int32_t
 static int32_t aim_gas_export_catalog(
     aim_rdm_archive *archive, const aim_gasscf_ensemble_spec *spec,
     const aim_gasscf_ensemble_state_output *states, const aim_gasscf_ensemble_report *report,
-    size_t index, int64_t *id)
+    size_t index, int allow_unconverged, int64_t *id)
 {
     const size_t count = report->n_states;
     const char *ensemble = report->symmetry_restored ? "SA-GASSCF symmetry restored" : "SA-GASSCF";
@@ -107,7 +107,9 @@ static int32_t aim_gas_export_catalog(
         if (rc != AIM_OK) return rc;
         const aim_gasscf_ensemble_state_output *s = states + i;
         const int32_t ne = report->n_active_electrons;
-        if (s->request_index != i || s->solved != 1 || s->converged != 1 || s->status != AIM_OK ||
+        const int accepted_status = (s->converged == 1 && s->status == AIM_OK) ||
+            (allow_unconverged && s->converged == 0 && s->status == AIM_ERR_CONVERGE);
+        if (s->request_index != i || s->solved != 1 || !accepted_status ||
             !s->has_physical_energy || !isfinite(s->physical_energy_hartree) ||
             !s->has_s2_expectation || !isfinite(s->s2_expectation) ||
             !s->has_resolved_sector_ordinal || s->resolved_sector_ordinal < 0 ||
@@ -139,9 +141,9 @@ static int32_t aim_gas_export_catalog(
                           group ? group : "unspecified", fp ? fp : "unspecified",
                           s->irrep_dimension, s->irrep_dimension == 1 ? 0 : s->irrep_component,
                           s->resolved_sector_ordinal);
-        int ns = snprintf(status, sizeof(status), "%s requested_selected=%d normalized_weight=%.17g",
+        int ns = snprintf(status, sizeof(status), "%s requested_selected=%d normalized_weight=%.17g solver_status=%d",
                           i == index ? "active RDMs" : "RDMs in separate state WFN",
-                          req.selected, s->normalized_weight);
+                          req.selected, s->normalized_weight, (int)s->status);
         if (nl < 0 || (size_t)nl >= sizeof(label) || ns < 0 || (size_t)ns >= sizeof(status) ||
             (irrep && strlen(irrep) >= AIM_WFX_STATE_TEXT_CAP) ||
             (sector && strlen(sector) >= AIM_WFX_STATE_TEXT_CAP)) return AIM_ERR_RANGE;
@@ -155,7 +157,8 @@ static int32_t aim_gas_export_catalog(
             .has_ensemble_member = 1, .ensemble_member = 1,
             .has_ensemble_weight = 1, .ensemble_weight = s->raw_weight,
             .has_energy = 1, .energy = s->physical_energy_hartree,
-            .solved = 1, .converged = 1, .selected = i == index, .label = label, .data_status = status
+            .solved = s->solved, .converged = s->converged, .selected = i == index,
+            .label = label, .data_status = status
         };
         rc = aim_rdm_archive_add_state(archive, &row);
         if (rc != AIM_OK) return rc;
@@ -297,11 +300,11 @@ static int32_t aim_gas_export_density(
     return rc;
 }
 
-AIM_INTERNAL int32_t aim_gasscf_export_wfn(
+static int32_t aim_gasscf_export_wfn_impl(
     const aim_wfn *proto, const aim_gasscf_ensemble_spec *spec,
     const aim_gasscf_ensemble_state_output *states, const aim_gasscf_ensemble_report *report,
     size_t state_index, const double *C_mo, const double *gamma1_act,
-    const double *gamma_spin_act, const double *gamma2_act, aim_wfn **out)
+    const double *gamma_spin_act, const double *gamma2_act, int allow_unconverged, aim_wfn **out)
 {
     if (!out) return AIM_ERR_ARG;
     *out = NULL;
@@ -309,7 +312,10 @@ AIM_INTERNAL int32_t aim_gasscf_export_wfn(
         report->n_states != aim_gasscf_ensemble_spec_state_count(spec) ||
         (state_index != SIZE_MAX && state_index >= report->n_states) ||
         (state_index == SIZE_MAX) != (gamma_spin_act == NULL)) return AIM_ERR_ARG;
-    if (report->status != AIM_OK || report->converged != 1 ||
+    const int report_converged = report->status == AIM_OK && report->converged == 1;
+    const int report_partial = allow_unconverged && state_index != SIZE_MAX &&
+        report->status == AIM_ERR_CONVERGE && report->converged == 0;
+    if ((!report_converged && !report_partial) ||
         (report->symmetry_restored != 0 && report->symmetry_restored != 1) ||
         (aim_gasscf_ensemble_spec_requires_symmetry_restored(spec) && report->symmetry_restored != 1))
         return AIM_ERR_UNSUPPORTED;
@@ -324,7 +330,8 @@ AIM_INTERNAL int32_t aim_gasscf_export_wfn(
     int32_t rc = aim_gas_export_basis(proto, w);
     if (rc == AIM_OK) rc = aim_rdm_archive_create(&w->rdm_archive);
     int64_t id = -1;
-    if (rc == AIM_OK) rc = aim_gas_export_catalog(w->rdm_archive, spec, states, report, state_index, &id);
+    if (rc == AIM_OK) rc = aim_gas_export_catalog(w->rdm_archive, spec, states, report, state_index,
+                                                   allow_unconverged, &id);
     if (rc == AIM_OK) {
         w->n_no = ni + na;
         w->nelec = 2.0 * ni + ne;
@@ -343,13 +350,35 @@ AIM_INTERNAL int32_t aim_gasscf_export_wfn(
     if (rc == AIM_OK) rc = aim_gas_export_density(w, ni, na, root, C_mo, gamma1_act, gamma_spin_act, gamma2_act);
     if (rc == AIM_OK) rc = aim_wfx_identity_from_archive(w->rdm_archive, 0, 0, &w->wfx_identity);
     if (rc != AIM_OK) { aim_wfn_destroy(w); return rc; }
-    snprintf(w->model, sizeof(w->model), "SA-GASSCF %s", root ? "state" : "ensemble");
+    snprintf(w->model, sizeof(w->model), "SA-GASSCF %s%s", root ? "state" : "ensemble",
+             report->converged ? "" : " (unconverged)");
     snprintf(w->gasscf_constraint, sizeof(w->gasscf_constraint),
-             "SA-GASSCF %s, state ID %" PRId64 ", %d inactive, %d active orbitals, %d active electrons, ensemble symmetry %s",
-             root ? "state expectation" : "normalized weighted mixture", id, ni, na, ne,
+             "SA-GASSCF %s%s, state ID %" PRId64 ", %d inactive, %d active orbitals, %d active electrons, ensemble symmetry %s",
+             root ? "state expectation" : "normalized weighted mixture",
+             report->converged ? "" : " from last accepted trial", id, ni, na, ne,
              report->symmetry_restored ? "restored" : "uncertified");
     *out = w;
     return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_gasscf_export_wfn(
+    const aim_wfn *proto, const aim_gasscf_ensemble_spec *spec,
+    const aim_gasscf_ensemble_state_output *states, const aim_gasscf_ensemble_report *report,
+    size_t state_index, const double *C_mo, const double *gamma1_act,
+    const double *gamma_spin_act, const double *gamma2_act, aim_wfn **out)
+{
+    return aim_gasscf_export_wfn_impl(proto, spec, states, report, state_index, C_mo,
+        gamma1_act, gamma_spin_act, gamma2_act, 0, out);
+}
+
+AIM_INTERNAL int32_t aim_gasscf_export_wfn_partial(
+    const aim_wfn *proto, const aim_gasscf_ensemble_spec *spec,
+    const aim_gasscf_ensemble_state_output *states, const aim_gasscf_ensemble_report *report,
+    size_t state_index, const double *C_mo, const double *gamma1_act,
+    const double *gamma_spin_act, const double *gamma2_act, aim_wfn **out)
+{
+    return aim_gasscf_export_wfn_impl(proto, spec, states, report, state_index, C_mo,
+        gamma1_act, gamma_spin_act, gamma2_act, 1, out);
 }
 
 AIM_INTERNAL int32_t aim_gasscf_export_check_average(

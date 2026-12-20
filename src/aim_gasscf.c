@@ -3846,7 +3846,8 @@ static int32_t aim_gasscf_legacy_report_from_ensemble(
             sym->constraint[0] ? sym->constraint : "joint analytic GASSCF orbital symmetry report");
         snprintf(report_out->sym_subgroup, sizeof(report_out->sym_subgroup), "%s", sym->blocks ? sym->abelian : "");
     }
-    snprintf(report_out->detail, sizeof(report_out->detail), "%s", "");
+    snprintf(report_out->detail, sizeof(report_out->detail), "%s",
+        ensemble_report->converged ? "" : ensemble_report->detail);
     return AIM_OK;
 }
 
@@ -3917,6 +3918,12 @@ static int32_t aim_gasscf_seed_reference_energy(
     return rc;
 }
 
+static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
+    aim_ctx *ctx, const aim_wfn *seed_wfn, const aim_gasscf_ensemble_spec *spec,
+    int allow_unconverged, aim_wfn **unconverged_wfn_out,
+    aim_gasscf_electric_state *electric_states, aim_gasscf_electric_report *electric,
+    aim_gasscf_ensemble_report *report_out);
+
 aim_wfn *aim_wfn_run_gasscf(
     aim_ctx *ctx,
     const aim_wfn *seed_wfn,
@@ -3972,10 +3979,12 @@ aim_wfn *aim_wfn_run_gasscf(
     aim_gasscf_ensemble_report ensemble_report;
     memset(&ensemble_report, 0, sizeof(ensemble_report));
     aim_gasscf_ensemble_result *ensemble_result = NULL;
+    aim_wfn *unconverged_wfn = NULL;
     if (rc == AIM_OK)
-        ensemble_result = aim_wfn_run_gasscf_ensemble(ctx, seed_wfn, ensemble_spec, &ensemble_report);
+        ensemble_result = aim_gas_run_ensemble_internal(ctx, seed_wfn, ensemble_spec,
+            common.accept_unconverged != 0, &unconverged_wfn, NULL, NULL, &ensemble_report);
     aim_gasscf_ensemble_spec_destroy(ensemble_spec);
-    if (rc != AIM_OK || !ensemble_result) {
+    if (rc != AIM_OK || (!ensemble_result && !unconverged_wfn)) {
         if (rc == AIM_OK) rc = ensemble_report.status != AIM_OK ? ensemble_report.status : AIM_ERR_CONVERGE;
         if (report_out) {
             report_out->status = rc;
@@ -3985,7 +3994,7 @@ aim_wfn *aim_wfn_run_gasscf(
             report_out->n_active_elec = ensemble_report.n_active_electrons;
         }
         aim_gasscf_not_run(report_out, rc, spec_opt && spec_opt->accept_unconverged
-            ? "joint GASSCF failed; unconverged state export is unsupported"
+            ? "joint GASSCF failed; no valid last accepted trial was available for partial return"
             : (ensemble_report.detail[0] ? ensemble_report.detail :
                "joint GASSCF did not converge or the requested sector is unsupported"));
         aim_gasscf_ensemble_result_destroy(ensemble_result);
@@ -3993,8 +4002,22 @@ aim_wfn *aim_wfn_run_gasscf(
     }
     aim_gasscf_ensemble_state_info state_info;
     memset(&state_info, 0, sizeof(state_info));
-    rc = aim_gasscf_ensemble_result_state_info(ensemble_result, 0u, &state_info);
-    const aim_wfn *state_wfn_view = aim_gasscf_ensemble_result_state_wfn(ensemble_result, 0u);
+    const aim_wfn *state_wfn_view = unconverged_wfn;
+    if (ensemble_result) {
+        rc = aim_gasscf_ensemble_result_state_info(ensemble_result, 0u, &state_info);
+        state_wfn_view = aim_gasscf_ensemble_result_state_wfn(ensemble_result, 0u);
+    } else if (unconverged_wfn && unconverged_wfn->gasscf_state) {
+        state_info.has_multiplicity = 1;
+        state_info.multiplicity = unconverged_wfn->gasscf_state->two_spin_S + 1;
+        state_info.has_physical_energy = 1;
+        state_info.physical_energy_hartree = unconverged_wfn->gasscf_state->e_inact_plus_vnn +
+            unconverged_wfn->gasscf_state->e_act_0;
+        state_info.has_s2_expectation = 1;
+        state_info.s2_expectation = unconverged_wfn->gasscf_state->s2_val;
+        state_info.resolved_symmetry_group = unconverged_wfn->gasscf_state->sym.label;
+    } else {
+        rc = AIM_ERR_PRECISION;
+    }
     if (rc == AIM_OK && report_out) {
         rc = aim_gasscf_legacy_report_from_ensemble(&common, &ensemble_report, &state_info,
             state_wfn_view, report_out);
@@ -4006,9 +4029,11 @@ aim_wfn *aim_wfn_run_gasscf(
             } else {
                 report_out->seed_energy_ha = NAN;
                 report_out->correlation_energy_ha = NAN;
-                snprintf(report_out->detail, sizeof(report_out->detail),
-                    "joint GASSCF converged; seed-reference energy diagnostic unavailable (status %d)",
-                    (int)seed_energy_status);
+                const size_t used = strlen(report_out->detail);
+                if (used < sizeof(report_out->detail) - 1u)
+                    (void)snprintf(report_out->detail + used, sizeof(report_out->detail) - used,
+                        "%sseed-reference energy diagnostic unavailable (status %d)",
+                        used ? "; " : "", (int)seed_energy_status);
             }
         }
     }
@@ -4016,10 +4041,14 @@ aim_wfn *aim_wfn_run_gasscf(
         aim_gasscf_not_run(report_out, rc,
             "joint GASSCF converged but its legacy report conversion failed");
         aim_gasscf_ensemble_result_destroy(ensemble_result);
+        aim_wfn_destroy(unconverged_wfn);
         return NULL;
     }
-    aim_wfn *res = aim_gasscf_ensemble_result_take_state_wfn(ensemble_result, 0u);
-    aim_gasscf_ensemble_result_destroy(ensemble_result);
+    aim_wfn *res = unconverged_wfn;
+    if (ensemble_result) {
+        res = aim_gasscf_ensemble_result_take_state_wfn(ensemble_result, 0u);
+        aim_gasscf_ensemble_result_destroy(ensemble_result);
+    }
     if (!res) {
         aim_gasscf_not_run(report_out, AIM_ERR_PRECISION,
             "joint GASSCF converged but its state WFN could not be detached");
@@ -5506,7 +5535,8 @@ static int32_t aim_gas_ensemble_commit(void *user)
     return AIM_OK;
 }
 
-static int32_t aim_gas_ensemble_final_root_check(aim_gas_ensemble_joint_work *work)
+static int32_t aim_gas_ensemble_final_root_check(
+    aim_gas_ensemble_joint_work *work, int require_energy_match)
 {
     if (!work || !work->current || !work->sectors) return AIM_ERR_ARG;
     int32_t rc = AIM_OK;
@@ -5553,7 +5583,7 @@ static int32_t aim_gas_ensemble_final_root_check(aim_gas_ensemble_joint_work *wo
             const double energy_tol = 8.0 * work->residual_tolerance *
                 fmax(1.0, fmax(fabs(current_energy), fabs(energies[r])));
             if (ordinals[r] != r || labels[r] != r || overlaps[r] < 0.5 ||
-                fabs(energies[r] - current_energy) > energy_tol) rc = AIM_ERR_CONVERGE;
+                (require_energy_match && fabs(energies[r] - current_energy) > energy_tol)) rc = AIM_ERR_CONVERGE;
             else {
                 sector->labels[r] = labels[r];
                 sector->overlaps[r] = overlaps[r];
@@ -5881,8 +5911,55 @@ static int32_t aim_gas_ensemble_validate_stationary(void *user, double objective
         return AIM_ERR_CONVERGE;
     int32_t restored = 0;
     int32_t rc = aim_gas_ensemble_symmetry_restoration_check(work, &restored);
-    if (rc == AIM_OK) rc = aim_gas_ensemble_final_root_check(work);
+    if (rc == AIM_OK) rc = aim_gas_ensemble_final_root_check(work, 1);
     if (rc == AIM_OK) rc = aim_gas_ensemble_minimum_certificate(work);
+    return rc;
+}
+
+static void aim_gas_ensemble_report_failure(
+    aim_gasscf_ensemble_report *report, int32_t status, const char *detail);
+
+static int32_t aim_gas_ensemble_partial_report(
+    aim_gas_ensemble_joint_work *work, const aim_gasscf_joint_report *joint_report,
+    aim_gasscf_ensemble_report *report)
+{
+    if (!work || !work->current || !joint_report || !report ||
+        (joint_report->accepted_steps <= 0 && !joint_report->stationary_candidate)) return AIM_ERR_CONVERGE;
+    double *gradient = (double *)calloc(work->n_variable ? (size_t)work->n_variable : 1u, sizeof(double));
+    if (!gradient) return AIM_ERR_NOMEM;
+    double objective = 0.0;
+    int32_t rc = aim_gas_ensemble_point_evaluate(work, work->current, &objective, gradient);
+    if (rc == AIM_OK && work->n_variable > 0)
+        rc = aim_gas_ensemble_project(work, work->n_variable, gradient);
+    if (rc == AIM_OK) rc = aim_gas_ensemble_final_root_check(work, 0);
+    if (rc == AIM_OK) {
+        double orbital_max = 0.0;
+        for (size_t k = 0u; k < work->n_pair; ++k) orbital_max = fmax(orbital_max, fabs(gradient[k]));
+        report->iterations = joint_report->iterations;
+        report->has_aggregate_energy = 1;
+        report->aggregate_energy_hartree = objective;
+        report->has_orbital_objective = 1;
+        report->orbital_objective_hartree = objective;
+        report->has_orbital_grad_max = 1;
+        report->orbital_grad_max = orbital_max;
+        int32_t restored = 0;
+        const int32_t symmetry_rc = aim_gas_ensemble_symmetry_restoration_check(work, &restored);
+        if (symmetry_rc == AIM_OK) report->symmetry_restored = restored;
+        else if (work->require_symmetry_restored) rc = symmetry_rc;
+    }
+    free(gradient);
+    if (rc == AIM_OK) {
+        char detail[200];
+        if (joint_report->accepted_steps > 0)
+            snprintf(detail, sizeof(detail),
+                "joint GASSCF returned the last accepted trial after %d accepted steps; projected residual %.3e, status %d",
+                (int)joint_report->accepted_steps, joint_report->projected_gradient_norm, (int)joint_report->status);
+        else
+            snprintf(detail, sizeof(detail),
+                "joint GASSCF retained its valid initial trial; stationarity or stability was inconclusive (residual %.3e, status %d)",
+                joint_report->projected_gradient_norm, (int)joint_report->status);
+        aim_gas_ensemble_report_failure(report, AIM_ERR_CONVERGE, detail);
+    }
     return rc;
 }
 
@@ -6002,21 +6079,25 @@ static int32_t aim_gas_ensemble_electric(
  * multiroot diagonalizations define the root identities at the starting frame;
  * no CI re-solve occurs on orbital trials. A final non-mutating multiroot
  * check verifies the requested root ordinals against the accepted Hamiltonian. */
-static aim_gasscf_ensemble_result *aim_gas_run_ensemble(
+static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
     aim_ctx *ctx,
     const aim_wfn *seed_wfn,
     const aim_gasscf_ensemble_spec *spec,
+    int allow_unconverged,
+    aim_wfn **unconverged_wfn_out,
     aim_gasscf_electric_state *electric_states,
     aim_gasscf_electric_report *electric,
     aim_gasscf_ensemble_report *report_out)
 {
     aim_error_detail_clear();
+    if (unconverged_wfn_out) *unconverged_wfn_out = NULL;
     aim_gasscf_ensemble_report report;
     memset(&report, 0, sizeof(report));
     report.status = AIM_ERR_ARG;
     const aim_gasscf_spec *common = aim_gasscf_ensemble_spec_common_internal(spec);
     const size_t n_state = aim_gasscf_ensemble_spec_state_count(spec);
-    if (!ctx || !seed_wfn || !spec || !common || n_state == 0u || n_state > (size_t)INT32_MAX) {
+    if (!ctx || !seed_wfn || !spec || !common || n_state == 0u || n_state > (size_t)INT32_MAX ||
+        (allow_unconverged != 0 && (allow_unconverged != 1 || !unconverged_wfn_out || n_state != 1u))) {
         aim_gas_ensemble_report_failure(&report, AIM_ERR_ARG,
             "GASSCF ensemble requires a context, seed wavefunction and nonempty state list");
         if (report_out) *report_out = report;
@@ -6033,6 +6114,7 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble(
         (aim_gasscf_ensemble_state_output *)calloc(n_state, sizeof(*state_outputs));
     aim_wfn **state_wfns = (aim_wfn **)calloc(n_state, sizeof(*state_wfns));
     aim_gasscf_ensemble_result *result = NULL;
+    int partial = 0;
     aim_wfn *aggregate_wfn = NULL;
     aim_gas_ensemble_shared shared;
     memset(&shared, 0, sizeof(shared));
@@ -6225,6 +6307,16 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble(
         }
         free(gradient);
     }
+    if (rc == AIM_ERR_CONVERGE && allow_unconverged && unconverged_wfn_out && n_state == 1u &&
+        (joint_report.accepted_steps > 0 || joint_report.stationary_candidate)) {
+        const int32_t partial_rc = aim_gas_ensemble_partial_report(&work, &joint_report, &report);
+        if (partial_rc == AIM_OK) {
+            partial = 1;
+            rc = AIM_OK;
+        } else {
+            rc = partial_rc;
+        }
+    }
     for (size_t i = 0u; i < n_state && rc == AIM_OK; ++i) {
         const int32_t b = request_sector[i], r = request_root[i];
         if (b < 0 || b >= work.n_sector || r < 0 || r >= sectors[b].n_roots) { rc = AIM_ERR_ARG; break; }
@@ -6247,8 +6339,8 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble(
         out->has_resolved_sector_ordinal = 1;
         out->resolved_sector_ordinal = sector->ordinals[r];
         out->solved = 1;
-        out->converged = 1;
-        out->status = AIM_OK;
+        out->converged = partial ? 0 : 1;
+        out->status = partial ? AIM_ERR_CONVERGE : AIM_OK;
         out->has_physical_energy = 1;
         out->physical_energy_hartree = work.current->e_inact_vnn +
             work.current->root_energy[sector->root_offset + (size_t)r];
@@ -6258,7 +6350,8 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble(
         out->s2_expectation = work.current->root_s2[sector->root_offset + (size_t)r];
         out->has_root_follow_overlap = sector->labels[r] == r;
         out->root_follow_overlap = out->has_root_follow_overlap ? sector->overlaps[r] : 0.0;
-        out->detail = "joint coupled CI/orbital Newton solve converged";
+        out->detail = partial ? "last accepted joint CI/orbital Newton trial; unconverged" :
+            "joint coupled CI/orbital Newton solve converged";
     }
     for (size_t i = 0u; i < n_state && rc == AIM_OK; ++i) {
         const int32_t b = request_sector[i], r = request_root[i];
@@ -6275,18 +6368,20 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble(
         }
         aim_gas_ci_build_rdms(&sector->topo, sector->det_a, sector->det_b,
             out->ci_coefficients_real, NULL, gamma1, gamma_spin, gamma2);
-        rc = aim_gasscf_export_wfn(seed_wfn, spec, state_outputs, &report, i,
+        if (partial) rc = aim_gasscf_export_wfn_partial(seed_wfn, spec, state_outputs, &report, i,
+            work.current->C_mo, gamma1, gamma_spin, gamma2, &state_wfns[i]);
+        else rc = aim_gasscf_export_wfn(seed_wfn, spec, state_outputs, &report, i,
             work.current->C_mo, gamma1, gamma_spin, gamma2, &state_wfns[i]);
         if (rc == AIM_OK && n_state == 1u) rc = aim_gas_ensemble_attach_private_state(
             &work, sector, r, gamma1, gamma_spin, gamma2, state_wfns[i]);
         free(gamma1); free(gamma_spin); free(gamma2);
     }
-    if (rc == AIM_OK) rc = aim_gasscf_export_wfn(seed_wfn, spec, state_outputs, &report,
+    if (rc == AIM_OK && !partial) rc = aim_gasscf_export_wfn(seed_wfn, spec, state_outputs, &report,
         SIZE_MAX, work.current->C_mo, work.current->gamma1, NULL, work.current->gamma2, &aggregate_wfn);
-    if (rc == AIM_OK) {
+    if (rc == AIM_OK && !partial) {
         rc = aim_gasscf_export_check_average(spec, state_wfns, aggregate_wfn);
     }
-    if (rc == AIM_OK && electric) {
+    if (rc == AIM_OK && !partial && electric) {
         const int32_t cp_rc = aim_gas_ensemble_electric(&work, state_wfns, electric_states, electric);
         electric->status = cp_rc;
         if (cp_rc != AIM_OK) {
@@ -6295,7 +6390,7 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble(
             aim_error_detail_set("%s", report.detail);
         }
     }
-    if (rc == AIM_OK && (!electric || electric->status == AIM_OK)) {
+    if (rc == AIM_OK && !partial && (!electric || electric->status == AIM_OK)) {
         result = aim_gasscf_ensemble_result_create_owned(spec, state_outputs, state_wfns,
             aggregate_wfn, &report);
         if (!result) rc = AIM_ERR_PRECISION;
@@ -6303,6 +6398,10 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble(
             memset(state_wfns, 0, n_state * sizeof(*state_wfns));
             aggregate_wfn = NULL;
         }
+    }
+    if (rc == AIM_OK && partial && state_wfns && state_wfns[0]) {
+        *unconverged_wfn_out = state_wfns[0];
+        state_wfns[0] = NULL;
     }
     if (aggregate_wfn) aim_wfn_destroy(aggregate_wfn);
     for (size_t i = 0u; i < n_state; ++i) aim_wfn_destroy(state_wfns ? state_wfns[i] : NULL);
@@ -6324,15 +6423,15 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble(
         return NULL;
     }
     if (report_out) *report_out = report;
+    if (partial) return NULL;
     return result;
 }
-
 
 aim_gasscf_ensemble_result *aim_wfn_run_gasscf_ensemble(
     aim_ctx *ctx, const aim_wfn *seed_wfn, const aim_gasscf_ensemble_spec *spec,
     aim_gasscf_ensemble_report *report_out)
 {
-    return aim_gas_run_ensemble(ctx, seed_wfn, spec, NULL, NULL, report_out);
+    return aim_gas_run_ensemble_internal(ctx, seed_wfn, spec, 0, NULL, NULL, NULL, report_out);
 }
 
 aim_gasscf_ensemble_result *aim_wfn_run_gasscf_ensemble_electric(
@@ -6350,7 +6449,8 @@ aim_gasscf_ensemble_result *aim_wfn_run_gasscf_ensemble_electric(
     }
     *electric_out = (aim_gasscf_electric_report){.status = AIM_ERR_ARG, .n_states = count};
     aim_gasscf_ensemble_report solve = {0};
-    aim_gasscf_ensemble_result *result = aim_gas_run_ensemble(ctx, seed_wfn, spec, states_out, electric_out, &solve);
+    aim_gasscf_ensemble_result *result = aim_gas_run_ensemble_internal(ctx, seed_wfn, spec, 0, NULL,
+        states_out, electric_out, &solve);
     if (!result && solve.status != AIM_OK) electric_out->status = solve.status;
     if (report_out) *report_out = solve;
     return result;

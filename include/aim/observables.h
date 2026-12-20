@@ -205,8 +205,8 @@ typedef struct aim_gasscf_spec {
     int32_t cum_max[AIM_GASSCF_MAX_SPACES];  /* cumulative maximum electrons in GAS 0..g */
     int32_t max_iterations;                  /* <= 0 selects the default joint-Newton step limit */
     double  grad_tol;                        /* <= 0 selects the default projected joint tangent-gradient tolerance */
-    int32_t accept_unconverged;              /* 0: a solve whose joint gradient is still above grad_tol after max_iterations returns
-                                              * NULL; nonzero: return the last accepted state with report.converged = 0 and status = AIM_ERR_CONVERGE */
+    int32_t accept_unconverged;              /* 0: a nonconverged joint solve returns NULL; nonzero: return a valid last accepted
+                                              * joint trial when available, with report.converged = 0 and status = AIM_ERR_CONVERGE */
 } aim_gasscf_spec;
 
 typedef struct aim_gasscf_solve_report {
@@ -242,8 +242,8 @@ typedef struct aim_gasscf_solve_report {
                                               * operations; ...)" or "unconstrained: --symmetry off, a C1 optimization" */
 } aim_gasscf_solve_report;
 
-/* aim_wfn_run_gasscf and aim_wfn_gasscf_from_geometry return NULL when the solve did not converge (unless the specification
- * accepts a valid last accepted joint trial) as well as when it could not be set up; the report says which. */
+/* aim_wfn_run_gasscf and aim_wfn_gasscf_from_geometry return NULL when the joint solve did not converge and no valid last accepted
+ * trial is available or accepted, or when it could not be set up; the report says which. */
 AIM_API aim_wfn *aim_wfn_run_gasscf(
     aim_ctx *ctx,
     const aim_wfn *seed_wfn,

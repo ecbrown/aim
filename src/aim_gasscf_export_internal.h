@@ -23,6 +23,14 @@ AIM_INTERNAL int32_t aim_gasscf_export_wfn(
     size_t state_index, const double *C_mo, const double *gamma1_act,
     const double *gamma_spin_act, const double *gamma2_act, aim_wfn **out);
 
+/* Private legacy-API opt-in for exporting one valid last accepted trial. The
+ * archive preserves solved=1, converged=0 and AIM_ERR_CONVERGE explicitly. */
+AIM_INTERNAL int32_t aim_gasscf_export_wfn_partial(
+    const aim_wfn *proto, const aim_gasscf_ensemble_spec *spec,
+    const aim_gasscf_ensemble_state_output *states, const aim_gasscf_ensemble_report *report,
+    size_t state_index, const double *C_mo, const double *gamma1_act,
+    const double *gamma_spin_act, const double *gamma2_act, aim_wfn **out);
+
 /* Check the final products in the common active basis before transferring
  * their ownership. Every requested state, including spectators, is required. */
 AIM_INTERNAL int32_t aim_gasscf_export_check_average(
