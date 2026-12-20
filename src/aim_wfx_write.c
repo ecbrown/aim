@@ -4337,9 +4337,9 @@ static int32_t aim_scf_copy_seed_basis(const aim_wfn *seed, int32_t n_closed, in
     if (n_occ > 0) {
         res->no_spin = (uint8_t *)calloc((size_t)n_occ, sizeof(uint8_t));
         if (!res->no_spin) { aim_wfn_destroy(res); return AIM_ERR_NOMEM; }
-        int32_t n_closed = 0;
-        while (n_closed < n_occ && res->no_occ[n_closed] == 2.0) ++n_closed;
-        for (int32_t i = n_closed; i < n_occ; ++i) res->no_spin[i] = AIM_SPIN_ALPHA;
+        int32_t n_closed_from_occ = 0;
+        while (n_closed_from_occ < n_occ && res->no_occ[n_closed_from_occ] == 2.0) ++n_closed_from_occ;
+        for (int32_t i = n_closed_from_occ; i < n_occ; ++i) res->no_spin[i] = AIM_SPIN_ALPHA;
     }
     int32_t rc = aim_wfn_set_rhf_exchange_cumulant(res);
     if (rc != AIM_OK) { aim_wfn_destroy(res); return rc; }
