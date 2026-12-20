@@ -1,5 +1,5 @@
 /*
- * aim_wfx_4c_allspace.c — One-basin, all-space four-component Maxwell field reference
+ * aim_wfx_4c_allspace.c — All-space and mirror-plane four-component Maxwell fields
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -49,17 +49,26 @@ static void aim_4c_allspace_state_free(aim_4c_allspace_state *state)
 }
 
 static int32_t aim_4c_allspace_state_init(
-    aim_4c_allspace_state *state, const aim_wfx_4c_density *density)
+    aim_4c_allspace_state *state, const aim_wfx_4c_density *density, int32_t centers)
 {
     if (!state || !density) return AIM_ERR_ARG;
     memset(state, 0, sizeof(*state));
-    if (density->n_atoms != 1 || density->real_n_atoms != 1 || !density->atomic_Z || !density->atom_xyz ||
-        !density->center_role || density->center_role[0] != AIM_CENTER_NUCLEUS ||
-        !isfinite(density->atomic_Z[0]) || density->atomic_Z[0] <= 0.0 ||
-        !isfinite(density->atom_xyz[0]) || !isfinite(density->atom_xyz[1]) || !isfinite(density->atom_xyz[2]) ||
-        (density->nuclear_zeta && (!isfinite(density->nuclear_zeta[0]) || density->nuclear_zeta[0] < 0.0)) ||
+    if ((centers != 1 && centers != 2) || density->n_atoms != centers || density->real_n_atoms != centers ||
+        !density->atomic_Z || !density->atom_xyz || !density->center_role ||
         density->has_active_2rdm || density->pair_unavailable || density->xc_tier == AIM_XC_UNAVAILABLE ||
         density->n_active_spinors <= 0) return AIM_ERR_UNSUPPORTED;
+    for (int i = 0; i < centers; ++i) {
+        const double zeta = density->nuclear_zeta ? density->nuclear_zeta[i] : 0.0;
+        if (density->center_role[i] != AIM_CENTER_NUCLEUS || !isfinite(density->atomic_Z[i]) ||
+            density->atomic_Z[i] <= 0.0 || !aim_all_finite(density->atom_xyz + 3 * i, 3) ||
+            !isfinite(zeta) || zeta < 0.0 || (centers == 2 && zeta != 0.0))
+            return AIM_ERR_UNSUPPORTED;
+    }
+    if (centers == 2 && (density->atomic_Z[0] != density->atomic_Z[1] ||
+        density->n_active_spinors != 2 || density->n_prims > 48 || density->n_prim_s <= 0 ||
+        !isfinite(density->c_light) || density->c_light <= 0.0 ||
+        density->xc_tier != AIM_XC_HF_EXCHANGE || strcmp(density->hamiltonian, "4C-DCB") != 0))
+        return AIM_ERR_UNSUPPORTED;
 
     state->density = density;
     int32_t rc = aim_wfx_4c_density_as_source(density, &state->source);
@@ -80,6 +89,13 @@ static int32_t aim_4c_allspace_state_init(
                                  AIM_4C_BIE_COULOMB | AIM_4C_BIE_GAUNT | AIM_4C_BIE_BREIT,
                                  &state->engine);
     if (rc != AIM_OK) return rc;
+    if (centers == 2) {
+        if (!state->engine.d_dense_re || !state->engine.d_dense_im) return AIM_ERR_UNSUPPORTED;
+        for (int i = 0; i < 4; ++i) {
+            if (state->engine.d_dense_re[i] != (i == 0 || i == 3 ? 1.0 : 0.0) ||
+                state->engine.d_dense_im[i] != 0.0) return AIM_ERR_UNSUPPORTED;
+        }
+    }
     rc = aim_4c_pair_transition_basis_build(density, &state->basis);
     if (rc != AIM_OK) return rc;
     return aim_4c_pair_transition_fields_init(density->n_active_spinors, &state->fields);
@@ -109,7 +125,8 @@ static int32_t aim_4c_allspace_onebody_expectation(
 }
 
 static int32_t aim_4c_allspace_point(
-    aim_4c_allspace_state *state, const double xyz[3], double values[AIM_4C_ALLSPACE_N_VALUES])
+    aim_4c_allspace_state *state, const double xyz[3], double values[AIM_4C_ALLSPACE_N_VALUES],
+    double *nn_out)
 {
     if (!state || !xyz || !values) return AIM_ERR_ARG;
     const aim_wfx_4c_density *density = state->density;
@@ -144,21 +161,28 @@ static int32_t aim_4c_allspace_point(
     if (!isfinite(rho) || !isfinite(kinetic) ||
         !aim_4c_allspace_close_scaled(-electron_charge, rho, 2e-12, 2e-11)) return AIM_ERR_PARSE;
 
-    const double dx = xyz[0] - density->atom_xyz[0];
-    const double dy = xyz[1] - density->atom_xyz[1];
-    const double dz = xyz[2] - density->atom_xyz[2];
-    const double r2 = dx * dx + dy * dy + dz * dz;
-    const double r = sqrt(r2);
-    if (!(r > 0.0) || !isfinite(r)) return AIM_ERR_RANGE;
-    const double zeta = density->nuclear_zeta ? density->nuclear_zeta[0] : 0.0;
-    const double charge_nuc = density->atomic_Z[0];
-    const double nuclear_phi = zeta > 0.0 ? aim_nuclear_gaussian_potential(charge_nuc, zeta, r) : charge_nuc / r;
-    const double field_factor = zeta > 0.0 ? aim_nuclear_gaussian_field_factor(charge_nuc, zeta, r) :
-                                charge_nuc / (r2 * r);
-    const double cross = dx * field_factor * electron_field[0] +
-                         dy * field_factor * electron_field[1] +
-                         dz * field_factor * electron_field[2];
-    if (!isfinite(nuclear_phi) || !isfinite(cross)) return AIM_ERR_RANGE;
+    /* Form only cross products. No square of a nuclear self-field is evaluated.
+     * The mirror branch requires point nuclei. Only the one-centre branch accepts a finite nucleus. */
+    double nuclear_phi = 0.0, cross = 0.0, nn = 0.0, first[3] = {0.0};
+    for (int i = 0; i < density->n_atoms; ++i) {
+        const double *center = density->atom_xyz + 3 * i;
+        const double x[3] = {xyz[0] - center[0], xyz[1] - center[1], xyz[2] - center[2]};
+        const double r2 = x[0] * x[0] + x[1] * x[1] + x[2] * x[2];
+        const double r = sqrt(r2);
+        if (!(r > 0.0) || !isfinite(r)) return AIM_ERR_RANGE;
+        const double zeta = density->nuclear_zeta ? density->nuclear_zeta[i] : 0.0;
+        const double z = density->atomic_Z[i];
+        nuclear_phi += zeta > 0.0 ? aim_nuclear_gaussian_potential(z, zeta, r) : z / r;
+        const double factor = zeta > 0.0 ? aim_nuclear_gaussian_field_factor(z, zeta, r) : z / (r2 * r);
+        for (int k = 0; k < 3; ++k) {
+            const double f = x[k] * factor;
+            cross += f * electron_field[k];
+            if (i == 0) first[k] = f;
+            else nn += first[k] * f;
+        }
+    }
+    if (!isfinite(nuclear_phi) || !isfinite(cross) || !isfinite(nn)) return AIM_ERR_RANGE;
+    if (nn_out) *nn_out = nn / (4.0 * AIM_PI);
 
     values[AIM_4C_ALLSPACE_N] = rho;
     values[AIM_4C_ALLSPACE_T_DIRAC_SIGNED] = kinetic;
@@ -211,7 +235,7 @@ static int32_t aim_4c_allspace_panel(
                                    state->density->atom_xyz[1] + r * u[1],
                                    state->density->atom_xyz[2] + r * u[2]};
             double point[AIM_4C_ALLSPACE_N_VALUES];
-            rc = aim_4c_allspace_point(state, xyz, point);
+            rc = aim_4c_allspace_point(state, xyz, point, NULL);
             if (rc != AIM_OK) break;
             for (int32_t k = 0; k < AIM_4C_ALLSPACE_N_VALUES; ++k) {
                 aim_4c_allspace_kahan_add(weight * point[k], &sums[k], &corrections[k]);
@@ -292,7 +316,7 @@ static int32_t aim_4c_allspace_is_radial(aim_4c_allspace_state *state, int32_t *
         const double xyz0[3] = {state->density->atom_xyz[0] + radii[ir] * u0[0],
                                 state->density->atom_xyz[1] + radii[ir] * u0[1],
                                 state->density->atom_xyz[2] + radii[ir] * u0[2]};
-        rc = aim_4c_allspace_point(state, xyz0, reference);
+        rc = aim_4c_allspace_point(state, xyz0, reference, NULL);
         if (rc != AIM_OK) break;
         double angular_weight_sum = 0.0;
         for (int32_t a = 0; a < n_ang; ++a) {
@@ -301,7 +325,7 @@ static int32_t aim_4c_allspace_is_radial(aim_4c_allspace_state *state, int32_t *
                                    state->density->atom_xyz[1] + radii[ir] * u[1],
                                    state->density->atom_xyz[2] + radii[ir] * u[2]};
             double point[AIM_4C_ALLSPACE_N_VALUES];
-            rc = aim_4c_allspace_point(state, xyz, point);
+            rc = aim_4c_allspace_point(state, xyz, point, NULL);
             if (rc != AIM_OK) break;
             angular_weight_sum += weights[a];
             for (int32_t k = 0; k < AIM_4C_ALLSPACE_N_VALUES; ++k) {
@@ -326,7 +350,7 @@ int32_t aim_wfx_4c_bie_allspace_field(
     if (!density || !result_out) return AIM_ERR_ARG;
     aim_4c_allspace_state state;
     memset(&state, 0, sizeof(state));
-    int32_t rc = aim_4c_allspace_state_init(&state, density);
+    int32_t rc = aim_4c_allspace_state_init(&state, density, 1);
     if (rc != AIM_OK) { aim_4c_allspace_state_free(&state); return rc; }
 
     int32_t spherical_radial = 0;
@@ -357,6 +381,13 @@ int32_t aim_wfx_4c_bie_allspace_field(
             }
             if (converged) {
                 memcpy(result.value, current, sizeof(current));
+                result.n_regions = 1;
+                memcpy(result.region[0].value, result.value, sizeof(result.value));
+                memcpy(result.region[0].error, result.error, sizeof(result.error));
+                /* The selected operator and molecular dipole are resolved by the project. */
+                result.region[0].V_BIE = result.region[0].E_BIE = NAN;
+                for (int k = 0; k < 3; ++k)
+                    result.region[0].dipole[k] = result.region[0].dipole_error[k] = NAN;
                 result.radial_order = orders[level];
                 result.angular_points = angular_points;
                 result.spherical_radial = spherical_radial;
@@ -371,4 +402,319 @@ int32_t aim_wfx_4c_bie_allspace_field(
     }
     aim_4c_allspace_state_free(&state);
     return rc == AIM_OK ? AIM_ERR_CONVERGE : rc;
+}
+
+/* A symmetry plane is a conditional geometry for the two-centre route. The
+ * occupied-space certificate, topology search and independent jet checks must
+ * all agree. The project verifies the native operator before reaching here. */
+typedef struct aim_4c_mirror_frame {
+    double mid[3], axis[3], perp[3], a;
+} aim_4c_mirror_frame;
+
+static double aim_4c_mirror_dot(const double *x, const double *y)
+{
+    return x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+}
+
+/* For on-axis s,p primitives, each transition source has azimuthal order <= 2.
+ * Isotropic convolution preserves it. A gradient raises it by at most one and
+ * a Hessian by at most two, so the integrated scalars have order <= 6. An
+ * orbital-certified rotation through pi/4 suffices for the 2*pi factor. */
+static int32_t aim_4c_mirror_frame_init(
+    const aim_ctx *ctx, const aim_4c_allspace_state *state, aim_4c_mirror_frame *frame,
+    aim_4c_allspace_field_result *result)
+{
+    const aim_wfx_4c_density *d = state->density;
+    const aim_sym_state *sym = aim_sym_state_installed(ctx);
+    if (!sym || aim_sym_mode(ctx) != AIM_SYM_MODE_AUTO || sym->kind != AIM_SYM_KIND_4C ||
+        sym->object != d || sym->certificate_kind != AIM_SYM_CERT_ORBITAL ||
+        !(sym->tols.state_tol > 0.0) || !isfinite(sym->tols.state_tol) ||
+        !(sym->worst_kept_ratio * sym->tols.state_tol <= 1e-8) ||
+        !aim_4c_allspace_close_scaled(d->electron_count, 2.0, 1e-11, 0.0) ||
+        !aim_4c_allspace_close_scaled(d->rdm_trace, 2.0, 1e-11, 0.0) ||
+        d->em_london_giao || d->em_has_field_frame || d->em_n_pulse_modes || d->n_freq1 || d->n_freq2 ||
+        d->em_time_au != 0.0 || d->em_time_step_index != 0 || d->em_frame_index != 0)
+        return AIM_ERR_UNSUPPORTED;
+    for (int i = 0; i < 6; ++i)
+        if (d->nuclear_vel && d->nuclear_vel[i] != 0.0) return AIM_ERR_UNSUPPORTED;
+    for (int k = 0; k < 3; ++k)
+        if (d->em_efield[k] != 0.0 || d->em_bfield[k] != 0.0 || d->em_vec_potential[k] != 0.0)
+            return AIM_ERR_UNSUPPORTED;
+    for (int32_t i = 0; i < d->n_prims; ++i) {
+        const aim_prim_term *p = &d->terms[i];
+        int on_left = 1, on_right = 1;
+        for (int k = 0; k < 3; ++k) {
+            if (p->center[k] != d->atom_xyz[k]) on_left = 0;
+            if (p->center[k] != d->atom_xyz[k + 3]) on_right = 0;
+        }
+        if ((!on_left && !on_right) || p->exp_xyz[0] + p->exp_xyz[1] + p->exp_xyz[2] > 1)
+            return AIM_ERR_UNSUPPORTED;
+    }
+
+    aim_sym_group group;
+    int32_t rc = aim_sym_get_source_installed(ctx, &state->source, &group);
+    if (rc != AIM_OK) return rc;
+    double *e = frame->axis;
+    int mirror = 0, axial = 0;
+    if (aim_sym_pair_is_mirror_equivalent(&group, d->atom_xyz, 0, 1, e, frame->mid)) {
+        for (int32_t i = 0; i < group.n_ops; ++i) {
+            const aim_sym_op *op = &group.ops[i];
+            int reflection = op->is_mirror && op->atom_perm && op->atom_perm[0] == 1 && op->atom_perm[1] == 0;
+            int rotation = op->det > 0.0 && fabs(op->R[0] + op->R[4] + op->R[8] - 1.0 - sqrt(2.0)) < 1e-12;
+            for (int j = 0; j < 3; ++j) {
+                if (!(fabs(aim_4c_mirror_dot(op->R + 3 * j, e) - e[j]) < 1e-12)) rotation = 0;
+                for (int k = 0; k < 3; ++k) {
+                    const double expected = (j == k ? 1.0 : 0.0) - 2.0 * e[j] * e[k];
+                    if (!(fabs(op->R[3 * j + k] - expected) < 1e-12)) reflection = 0;
+                }
+            }
+            if (reflection) mirror = 1;
+            if (rotation) axial = 1;
+        }
+    }
+    aim_sym_group_free(&group);
+    if (!mirror || !axial) return AIM_ERR_UNSUPPORTED;
+    result->orbital_tolerance = sym->tols.state_tol;
+    double diff[3];
+    int least = 0;
+    for (int j = 0; j < 3; ++j) {
+        diff[j] = d->atom_xyz[j + 3] - d->atom_xyz[j];
+        if (fabs(e[j]) < fabs(e[least])) least = j;
+    }
+    frame->a = 0.5 * sqrt(aim_4c_mirror_dot(diff, diff));
+    if (!(frame->a > 0.0 && frame->a < 2.0)) return AIM_ERR_UNSUPPORTED;
+    const double len = sqrt(1.0 - e[least] * e[least]);
+    for (int j = 0; j < 3; ++j)
+        frame->perp[j] = ((j == least ? 1.0 : 0.0) - e[least] * e[j]) / len;
+    return AIM_OK;
+}
+
+static void aim_4c_mirror_xyz(const aim_4c_mirror_frame *frame, double z, double s, double *x)
+{
+    for (int k = 0; k < 3; ++k) x[k] = frame->mid[k] + z * frame->axis[k] + s * frame->perp[k];
+}
+
+static int32_t aim_4c_mirror_geometry(
+    aim_4c_allspace_state *state, const aim_4c_mirror_frame *frame, const aim_cp *cp,
+    const aim_cp_search_report *report, aim_4c_allspace_field_result *result)
+{
+    const aim_wfx_4c_density *d = state->density;
+    const double *e = frame->axis;
+    if (report->status_flags || report->n_found != 3 || report->n_written != 3 || report->euler != 1 ||
+        report->n_degenerate || report->n_local_test_failed || report->counts_nbrc[0] != 2 ||
+        report->counts_nbrc[1] != 1 || report->counts_nbrc[2] != 0 || report->counts_nbrc[3] != 0)
+        return AIM_ERR_UNSUPPORTED;
+    double left = NAN, right = NAN, saddle = NAN;
+    for (int i = 0; i < 3; ++i) {
+        double v[3];
+        for (int k = 0; k < 3; ++k) v[k] = cp[i].xyz[k] - frame->mid[k];
+        const double z = aim_4c_mirror_dot(v, e);
+        for (int k = 0; k < 3; ++k) v[k] -= z * e[k];
+        if (cp[i].rank != 3 || !(aim_4c_mirror_dot(v, v) < 1e-14)) return AIM_ERR_UNSUPPORTED;
+        if (cp[i].type == AIM_CP_BOND && fabs(z) < 1e-7) saddle = z;
+        if (cp[i].type == AIM_CP_ATTRACTOR && z < -1e-6) left = z;
+        if (cp[i].type == AIM_CP_ATTRACTOR && z > 1e-6) right = z;
+    }
+    if (!(left < saddle && saddle < right && fabs(left + right) <= 1e-7)) return AIM_ERR_UNSUPPORTED;
+
+    const aim_density_source *src = &state->source;
+    double x[3], rho, grad[3], hess[9], he[3], hp[3];
+    aim_4c_mirror_xyz(frame, saddle, 0.0, x);
+    int32_t rc = src->eval(src->user, x, 2, state->source_scratch, &rho, grad, hess);
+    if (rc != AIM_OK) return rc;
+    for (int k = 0; k < 3; ++k) {
+        he[k] = aim_4c_mirror_dot(hess + 3 * k, e);
+        hp[k] = aim_4c_mirror_dot(hess + 3 * k, frame->perp);
+    }
+    if (!(aim_4c_mirror_dot(e, he) > 0.0 && aim_4c_mirror_dot(frame->perp, hp) < 0.0))
+        return AIM_ERR_UNSUPPORTED;
+
+    /* These numerical guards do not prove absence of undetected critical points. */
+    for (int i = 1; i < 32; ++i) {
+        const double f = (double)i / 32.0;
+        for (int side = 0; side < 2; ++side) {
+            const double z = saddle + f * ((side == 0 ? left : right) - saddle);
+            aim_4c_mirror_xyz(frame, z, 0.0, x);
+            rc = src->eval(src->user, x, 1, state->source_scratch, &rho, grad, NULL);
+            if (rc != AIM_OK) return rc;
+            const double gz = aim_4c_mirror_dot(grad, e);
+            for (int k = 0; k < 3; ++k) grad[k] -= gz * e[k];
+            if (!(rho > 0.0 && gz * (z - saddle) > 0.0 &&
+                  sqrt(aim_4c_mirror_dot(grad, grad)) < 1e-8 * rho)) return AIM_ERR_UNSUPPORTED;
+        }
+        aim_4c_mirror_xyz(frame, 8.0 * f - 4.0, 0.125 + f, x);
+        rc = src->eval(src->user, x, 1, state->source_scratch, &rho, grad, NULL);
+        if (rc != AIM_OK) return rc;
+        if (!(rho > 0.0 && aim_4c_mirror_dot(grad, frame->perp) < 0.0)) return AIM_ERR_UNSUPPORTED;
+    }
+    const double radii[] = {0.0, 0.3, 1.0, 4.0, 16.0};
+    for (size_t i = 0; i < sizeof(radii) / sizeof(radii[0]); ++i) {
+        aim_4c_mirror_xyz(frame, 0.0, radii[i], x);
+        rc = src->eval(src->user, x, 1, state->source_scratch, &rho, grad, NULL);
+        if (rc != AIM_OK) return rc;
+        const double normal_grad = fabs(aim_4c_mirror_dot(grad, e));
+        if (!(normal_grad <= 2e-9)) return AIM_ERR_UNSUPPORTED;
+        result->plane_max_abs_grad = fmax(result->plane_max_abs_grad, normal_grad);
+        aim_4c_pair_field_result pair;
+        rc = aim_4c_pair_transition_fields_at(d, &state->basis, x, &state->fields);
+        if (rc == AIM_OK) rc = aim_4c_pair_transition_field_contract(&state->engine, &state->fields, &pair);
+        if (rc != AIM_OK) return rc;
+        double electronic[3];
+        for (int k = 0; k < 3; ++k) {
+            rc = aim_4c_allspace_onebody_expectation(state, state->fields.values +
+                4u * (size_t)(AIM_4C_PAIR_TRANSITION_ELECTRIC_X + k), &electronic[k]);
+            if (rc != AIM_OK) return rc;
+        }
+        /* Nuclear normal fields cancel exactly on this plane. */
+        const double ne = 2.0 * d->atomic_Z[0] * aim_4c_mirror_dot(electronic, e) / hypot(radii[i], frame->a);
+        const double normal[] = {ne, aim_4c_mirror_dot(pair.coulomb.flux, e), aim_4c_mirror_dot(pair.gaunt.flux, e),
+                                 aim_4c_mirror_dot(pair.retardation.flux, e), aim_4c_mirror_dot(pair.breit.flux, e)};
+        for (size_t j = 0; j < sizeof(normal) / sizeof(normal[0]); ++j) {
+            if (!(fabs(normal[j]) <= 2e-9)) return AIM_ERR_UNSUPPORTED;
+            result->plane_max_abs_flux = fmax(result->plane_max_abs_flux, fabs(normal[j]));
+        }
+    }
+    return AIM_OK;
+}
+
+/* On a shell around nucleus 0 the half-space is mu <= min(1,a/r).
+ * Open Gauss rules avoid both the puncture and the t=1/r endpoint. */
+enum {
+    AIM_4C_MIRROR_NN = AIM_4C_ALLSPACE_N_VALUES,
+    AIM_4C_MIRROR_DIPOLE,
+    AIM_4C_MIRROR_COUNT
+};
+
+static int32_t aim_4c_mirror_order(
+    aim_4c_allspace_state *state, const aim_4c_mirror_frame *frame, int32_t order,
+    double integral[AIM_4C_MIRROR_COUNT], double *exterior_nn)
+{
+    const double a = frame->a;
+    const double edges[] = {0.0, a, 2.0 * a, 4.0 * a, 8.0};
+    double *nodes = NULL, *weights = NULL;
+    int32_t rc = aim_quad_sample_gauss_n(order, &nodes, &weights);
+    if (rc != AIM_OK) return rc;
+    double corr[AIM_4C_MIRROR_COUNT] = {0.0}, tail_corr = 0.0;
+    memset(integral, 0, AIM_4C_MIRROR_COUNT * sizeof(double));
+    *exterior_nn = 0.0;
+    for (size_t k = 0; k < sizeof(edges) / sizeof(edges[0]); ++k) {
+        const int tail = k + 1u == sizeof(edges) / sizeof(edges[0]);
+        const double span = tail ? 1.0 / edges[k] : edges[k + 1u] - edges[k];
+        for (int32_t i = 0; i < order; ++i) {
+            const double t = 0.5 * (1.0 + nodes[i]) * span;
+            const double r = tail ? 1.0 / t : edges[k] + t;
+            const double jac = r * r * (tail ? r * r : 1.0);
+            const double width = 1.0 + fmin(1.0, a / r);
+            const double shell = 0.5 * AIM_PI * width * span * weights[i] * jac;
+            for (int32_t j = 0; j < order; ++j) {
+                const double mu = 0.5 * width * (1.0 + nodes[j]) - 1.0;
+                double xyz[3];
+                aim_4c_mirror_xyz(frame, r * mu - a, r * sqrt(1.0 - mu * mu), xyz);
+                double point[AIM_4C_MIRROR_COUNT];
+                rc = aim_4c_allspace_point(state, xyz, point, &point[AIM_4C_MIRROR_NN]);
+                if (rc != AIM_OK) goto done;
+                point[AIM_4C_MIRROR_DIPOLE] = -r * mu * point[AIM_4C_ALLSPACE_N];
+                const double w = shell * weights[j];
+                for (int l = 0; l < AIM_4C_MIRROR_COUNT; ++l)
+                    aim_4c_allspace_kahan_add(w * point[l], &integral[l], &corr[l]);
+                if (tail) aim_4c_allspace_kahan_add(w * point[AIM_4C_MIRROR_NN], exterior_nn, &tail_corr);
+            }
+        }
+    }
+done:
+    free(nodes);
+    free(weights);
+    return rc;
+}
+
+static int32_t aim_4c_mirror_integrate(
+    aim_4c_allspace_state *state, const aim_4c_mirror_frame *frame, aim_4c_allspace_field_result *result)
+{
+    const aim_wfx_4c_density *d = state->density;
+    const double charge_product = d->atomic_Z[0] * d->atomic_Z[1];
+    double previous[AIM_4C_MIRROR_COUNT] = {0.0};
+    double v[AIM_4C_MIRROR_COUNT], err[AIM_4C_MIRROR_COUNT];
+    for (int32_t order = 8; order <= 64; order *= 2) {
+        double tail = 0.0;
+        int32_t rc = aim_4c_mirror_order(state, frame, order, v, &tail);
+        if (rc != AIM_OK) return rc;
+        result->n_points += 5 * order * order;
+        int converged = order > 8;
+        for (int j = 0; j < AIM_4C_MIRROR_COUNT; ++j) {
+            const double tol = (j >= AIM_4C_ALLSPACE_G_ENDPOINT && j <= AIM_4C_ALLSPACE_B_VOLUME) ? 2e-11 : 2e-9;
+            err[j] = fabs(v[j] - previous[j]);
+            if (!isfinite(v[j]) || !isfinite(err[j])) return AIM_ERR_RANGE;
+            previous[j] = v[j];
+            if (err[j] > tol * (1.0 + fabs(v[j]))) converged = 0;
+        }
+        if (!converged) continue;
+
+        /* The angular integral of the distant unit charge's radial field over
+         * the clipped shell is (1-a/r)/r^2. Azimuthal normalization gives 1/2. */
+        const double exact_tail = charge_product * (0.5 / 8.0 - 0.25 * frame->a / (8.0 * 8.0));
+        const double reference_nn = charge_product / (2.0 * frame->a);
+        if (!aim_4c_allspace_close_scaled(tail, exact_tail, 2e-10, 0.0) ||
+            !aim_4c_allspace_close_scaled(v[AIM_4C_MIRROR_NN], 0.5 * reference_nn,
+                                           2.5e-8 + 8.0 * err[AIM_4C_MIRROR_NN], 0.0)) return AIM_ERR_CONVERGE;
+        /* The reciprocal half of the NE endpoint is evaluated at the owned point
+         * nucleus. Its singular nuclear field is never sampled. */
+        rc = aim_4c_pair_transition_fields_at(d, &state->basis, d->atom_xyz, &state->fields);
+        if (rc != AIM_OK) return rc;
+        double phi_e = NAN;
+        rc = aim_4c_allspace_onebody_expectation(state, state->fields.values +
+            4u * AIM_4C_PAIR_TRANSITION_CHARGE_POTENTIAL, &phi_e);
+        if (rc != AIM_OK) return rc;
+        const double qne = 0.5 * (v[AIM_4C_ALLSPACE_VNE_ENDPOINT] + d->atomic_Z[0] * phi_e);
+        if (!aim_4c_allspace_close_scaled(qne, v[AIM_4C_ALLSPACE_VNE_FIELD], 1e-8, 0.0) ||
+            !aim_4c_allspace_close_scaled(v[AIM_4C_ALLSPACE_B_VOLUME],
+                v[AIM_4C_ALLSPACE_G_VOLUME] + v[AIM_4C_ALLSPACE_R_VOLUME], 2e-11, 2e-10))
+            return AIM_ERR_CONVERGE;
+
+        result->n_regions = 2;
+        result->radial_order = order;
+        result->angular_points = order;
+        result->reference_V_nn = reference_nn;
+        result->exterior_V_nn = tail;
+        result->symmetric_V_ne = qne;
+        for (int i = 0; i < 2; ++i) {
+            aim_h5_4c_field_region *row = &result->region[i];
+            row->atom_index = i;
+            for (int k = 0; k < AIM_4C_ALLSPACE_N_VALUES; ++k) {
+                row->value[k] = v[k];
+                row->error[k] = err[k];
+                result->value[k] += v[k];
+                result->error[k] += err[k];
+            }
+            for (int j = 0; j < 3; ++j) {
+                row->dipole[j] = (i == 0 ? 1.0 : -1.0) * frame->axis[j] * v[AIM_4C_MIRROR_DIPOLE];
+                row->dipole_error[j] = fabs(frame->axis[j]) * err[AIM_4C_MIRROR_DIPOLE];
+            }
+            row->V_nn_field = v[AIM_4C_MIRROR_NN];
+            row->V_nn_error = err[AIM_4C_MIRROR_NN];
+            row->V_BIE = v[AIM_4C_ALLSPACE_VNE_FIELD] + row->V_nn_field +
+                         v[AIM_4C_ALLSPACE_C_VOLUME] + v[AIM_4C_ALLSPACE_B_VOLUME];
+            row->E_BIE = v[AIM_4C_ALLSPACE_T_DIRAC_SIGNED] + row->V_BIE;
+            result->V_nn_field += row->V_nn_field;
+            result->V_nn_error += row->V_nn_error;
+        }
+        return AIM_OK;
+    }
+    return AIM_ERR_CONVERGE;
+}
+
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_mirror_field(
+    const aim_ctx *ctx, const aim_wfx_4c_density *density, const aim_cp *cps,
+    const aim_cp_search_report *report, aim_4c_allspace_field_result *result_out)
+{
+    if (!ctx || !density || !cps || !report || !result_out) return AIM_ERR_ARG;
+    aim_4c_allspace_state state = {0};
+    aim_4c_allspace_field_result result = {0};
+    aim_4c_mirror_frame frame = {0};
+    int32_t rc = aim_4c_allspace_state_init(&state, density, 2);
+    if (rc == AIM_OK) rc = aim_4c_mirror_frame_init(ctx, &state, &frame, &result);
+    if (rc == AIM_OK) rc = aim_4c_mirror_geometry(&state, &frame, cps, report, &result);
+    if (rc == AIM_OK) rc = aim_4c_mirror_integrate(&state, &frame, &result);
+    aim_4c_allspace_state_free(&state);
+    if (rc == AIM_OK) *result_out = result;
+    return rc;
 }

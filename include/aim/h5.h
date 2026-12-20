@@ -237,7 +237,7 @@ AIM_API int32_t aim_h5_read_basin_errors_present(const char *h5_path, int32_t *p
  * Returns exactly one of AIM_4C_BIE_COULOMB, AIM_4C_BIE_GAUNT, AIM_4C_BIE_BREIT.
  * AIM_ERR_UNSUPPORTED indicates that no operator was recorded. */
 AIM_API int32_t aim_h5_read_4c_energy_operator(const char *h5_path, uint32_t *operator_out);
-/* Stored readback for the separately named, one-basin `punctured_maxwell_field` result. Channel values and
+/* Stored readback for the separately named `punctured_maxwell_field` result. Molecular channel sums and
  * successive-rule differences follow the order below; differences are diagnostics, not certified error bounds.
  * `native_status` is 1 when host and AIM term records are bound and compared, 0 when no host record is present.
  * This record is unavailable when only the partition token was roundtripped without the HDF5 field subgroup. */
@@ -256,6 +256,16 @@ enum aim_h5_4c_field_channel {
     AIM_H5_4C_FIELD_B_VOLUME,
     AIM_H5_4C_FIELD_VALUE_COUNT
 };
+/* Region channels follow the molecular order above. Dipoles are electronic and relative to the owning nucleus.
+ * V_ne_endpoint is the electronic source integral. The reciprocal nuclear half is checked separately. */
+typedef struct aim_h5_4c_field_region {
+    int32_t atom_index;
+    double value[AIM_H5_4C_FIELD_VALUE_COUNT];
+    double error[AIM_H5_4C_FIELD_VALUE_COUNT];
+    double V_nn_field, V_nn_error;
+    double V_BIE, E_BIE;
+    double dipole[3], dipole_error[3];
+} aim_h5_4c_field_region;
 typedef struct aim_h5_4c_field_record {
     uint32_t operator_flag;
     char operator_name[32];
@@ -285,6 +295,17 @@ typedef struct aim_h5_4c_field_record {
     double error[AIM_H5_4C_FIELD_VALUE_COUNT];
     /* Term order: one-electron, nuclear repulsion, two-electron, small-small model. No-manifest records are NaN. */
     double native_host_terms[4], native_aim_terms[4], native_host_minus_aim[4];
+    /* One region uses the molecular reference dipole translated to the nucleus (dipole_integrated=0).
+     * For two regions the first is integrated and the second is its certified reflection.
+     * The plane residuals are sampled diagnostics, not global bounds.
+     * The plane, exterior, reciprocal-endpoint and manifest-total fields
+     * are NaN when reading the original single-centre method. */
+    int32_t n_regions, dipole_integrated;
+    double V_nn_field, V_nn_error, reference_V_nn;
+    double plane_max_abs_grad, plane_max_abs_flux, orbital_tolerance;
+    double representative_V_nn_beyond_8_bohr, representative_V_ne_symmetric_endpoint;
+    double native_host_total;
+    aim_h5_4c_field_region region[2];
 } aim_h5_4c_field_record;
 AIM_API int32_t aim_h5_read_4c_field_record(const char *h5_path, aim_h5_4c_field_record *out);
 /* Native host operator record of a 4c BIE project (/aim/bie/4c_native_*, 4c_*_E_native). status 1:

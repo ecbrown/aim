@@ -310,10 +310,20 @@ typedef struct aim_4c_allspace_field_result {
     int32_t angular_points;
     int32_t spherical_radial;
     int64_t n_points;
+    int32_t n_regions;
+    double V_nn_field, V_nn_error, reference_V_nn;
+    double plane_max_abs_grad, plane_max_abs_flux, orbital_tolerance;
+    double exterior_V_nn, symmetric_V_ne;
+    aim_h5_4c_field_region region[2];
 } aim_4c_allspace_field_result;
 
 AIM_INTERNAL int32_t aim_wfx_4c_bie_allspace_field(
     const aim_wfx_4c_density *density, aim_4c_allspace_field_result *result_out);
+/* The caller supplies its installed 4c orbital certificate and exact J0 search results.
+ * A production project also verifies the native operator and molecular references. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_mirror_field(
+    const aim_ctx *ctx, const aim_wfx_4c_density *density, const aim_cp *cps,
+    const aim_cp_search_report *report, aim_4c_allspace_field_result *result_out);
 
 
 AIM_INTERNAL int32_t aim_4c_bie_sample_sink(

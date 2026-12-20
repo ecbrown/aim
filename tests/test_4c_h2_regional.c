@@ -45,289 +45,74 @@ static int g_fail;
         }                                                                       \
     } while (0)
 
-typedef struct h2_state {
-    const aim_wfx_4c_density *density;
-    aim_density_source source;
-    aim_4c_bie_engine engine;
-    aim_4c_pair_transition_basis basis;
-    aim_4c_pair_transition_fields fields;
-    aim_kinetic_eval_fn kinetic_eval;
-    double *kinetic_scratch;
-} h2_state;
-
-static void kahan_add(double x, double *sum, double *correction)
-{
-    const double y = x - *correction;
-    const double t = *sum + y;
-    *correction = (t - *sum) - y;
-    *sum = t;
-}
-
 static int close_scaled(double got, double want, double abs_tol, double rel_tol)
 {
     return isfinite(got) && isfinite(want) && fabs(got - want) <= abs_tol + rel_tol * fmax(fabs(got), fabs(want));
 }
 
-/* A complete pair of occupied spinors, with the active 1-RDM checked to
- * be the identity, makes each one-body contraction a two-by-two trace. */
-static double trace_field(const h2_state *state, int component)
+/* Independent half-line integral of -(z+a) rho for the synthetic determinant.
+ * A normalized half carries one electron. The transverse Gaussian factor
+ * cancels in the ratio. A molecular dipole alone cannot test this moment,
+ * since any opposite pair of erroneous local dipoles would cancel. */
+static double synthetic_axial_dipole(int anisotropic)
 {
-    const aim_4c_pair_complex *m = state->fields.values + 4u * (size_t)component;
-    if (!close_scaled(m[0].im + m[3].im, 0.0, 1e-12, 0.0)) return NAN;
-    return m[0].re + m[3].re;
-}
-
-static void h2_free(h2_state *state)
-{
-    aim_4c_pair_transition_fields_free(&state->fields);
-    aim_4c_pair_transition_basis_free(&state->basis);
-    aim_4c_bie_engine_free(&state->engine);
-    free(state->kinetic_scratch);
-}
-
-static int32_t h2_init(h2_state *state, const aim_wfx_4c_density *d)
-{
-    if (d->n_atoms != 2 || d->real_n_atoms != 2 || !d->atomic_Z || !d->atom_xyz || !d->center_role ||
-        d->has_active_2rdm || d->pair_unavailable || d->n_active_spinors != 2 || d->n_prims > 48 ||
-        d->xc_tier != AIM_XC_HF_EXCHANGE || strcmp(d->hamiltonian, "4C-DCB") != 0)
-        return AIM_ERR_UNSUPPORTED;
-    for (int i = 0; i < 2; ++i)
-        if (d->center_role[i] != AIM_CENTER_NUCLEUS || d->atomic_Z[i] != 1.0 ||
-            (d->nuclear_zeta && d->nuclear_zeta[i] != 0.0)) return AIM_ERR_UNSUPPORTED;
-    state->density = d;
-    aim_int size = 0;
-    int32_t rc = aim_wfx_4c_density_as_source(d, &state->source);
-    if (rc == AIM_OK) rc = aim_wfx_4c_density_as_kinetic_source(d, &state->kinetic_eval, &size);
-    if (rc != AIM_OK) return rc;
-    if (size <= 0 || (uint64_t)size > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
-    state->kinetic_scratch = (double *)calloc((size_t)size, sizeof(double));
-    if (!state->kinetic_scratch) return AIM_ERR_NOMEM;
-    rc = aim_4c_bie_engine_build(d, AIM_4C_BIE_COULOMB | AIM_4C_BIE_GAUNT | AIM_4C_BIE_BREIT, &state->engine);
-    if (rc != AIM_OK) return rc;
-    if (!state->engine.d_dense_re || !state->engine.d_dense_im) return AIM_ERR_UNSUPPORTED;
-    for (int i = 0; i < 4; ++i)
-        if (state->engine.d_dense_re[i] != (i == 0 || i == 3 ? 1.0 : 0.0) ||
-            state->engine.d_dense_im[i] != 0.0) return AIM_ERR_UNSUPPORTED;
-    rc = aim_4c_pair_transition_basis_build(d, &state->basis);
-    if (rc == AIM_OK) rc = aim_4c_pair_transition_fields_init(2, &state->fields);
-    return rc;
-}
-
-static int32_t h2_point(h2_state *state, const double xyz[3], double out[REF_COUNT])
-{
-    const aim_wfx_4c_density *d = state->density;
-    aim_4c_pair_field_result pair;
-    double unused = NAN;
-    int32_t rc = state->kinetic_eval((void *)d, xyz, state->kinetic_scratch, &out[REF_T], &unused);
-    if (rc == AIM_OK) rc = aim_4c_pair_transition_fields_at(d, &state->basis, xyz, &state->fields);
-    if (rc == AIM_OK) rc = aim_4c_pair_transition_field_contract(&state->engine, &state->fields, &pair);
-    if (rc != AIM_OK) return rc;
-    out[REF_N] = -trace_field(state, AIM_4C_PAIR_TRANSITION_CHARGE_SOURCE);
-    /* Direct cross products omit the nuclear self terms everywhere. */
-    double vne = 0.0, nn = 0.0;
-    const double dl[3] = {xyz[0], xyz[1], xyz[2] - d->atom_xyz[2]};
-    const double dr[3] = {xyz[0], xyz[1], xyz[2] - d->atom_xyz[5]};
-    const double il = 1.0 / hypot(hypot(dl[0], dl[1]), dl[2]);
-    const double ir = 1.0 / hypot(hypot(dr[0], dr[1]), dr[2]);
-    for (int k = 0; k < 3; ++k) {
-        const double left = dl[k] * il * il * il, right = dr[k] * ir * ir * ir;
-        vne += (left + right) * trace_field(state, AIM_4C_PAIR_TRANSITION_ELECTRIC_X + k);
-        nn += left * right;
+    const double beta = 3.0, a = 0.8, k = 0.15, kp = anisotropic ? 0.30 : k;
+    double number = 0.0, moment = 0.0;
+    for (int i = -1; i <= 1; ++i) {
+        const double center = i * a, d2 = i == 0 ? a * a : 0.0;
+        const double weight = i == 0 ? 2.0 * exp(-beta * d2) : 1.0;
+        const double u = -center, e = exp(-beta * u * u);
+        const double m0 = 0.5 * sqrt(AIM_PI / beta) * erfc(-u * sqrt(beta));
+        const double m1 = -e / (2.0 * beta);
+        const double m2 = (m0 - u * e) / (2.0 * beta);
+        const double m3 = (2.0 * m1 - u * u * e) / (2.0 * beta);
+        const double b = 1.0 + kp * kp / beta - k * k * d2;
+        const double n = b * m0 + k * k * m2;
+        number += weight * n;
+        moment += weight * ((center + a) * n + b * m1 + k * k * m3);
     }
-    out[REF_VNE_ENDPOINT] = -out[REF_N] * (il + ir);
-    out[REF_VNE_FIELD] = vne / (4.0 * AIM_PI);
-    out[REF_NN_VOLUME] = nn / (4.0 * AIM_PI);
-    out[REF_C_ENDPOINT] = pair.coulomb.endpoint;
-    out[REF_C_VOLUME] = pair.coulomb.volume;
-    out[REF_G_ENDPOINT] = pair.gaunt.endpoint;
-    out[REF_G_VOLUME] = pair.gaunt.volume;
-    out[REF_R_ENDPOINT] = pair.retardation.endpoint;
-    out[REF_R_VOLUME] = pair.retardation.volume;
-    out[REF_B_ENDPOINT] = pair.breit.endpoint;
-    out[REF_B_VOLUME] = pair.breit.volume;
-    for (int i = 0; i < REF_COUNT; ++i) if (!isfinite(out[i])) return AIM_ERR_RANGE;
-    return AIM_OK;
-}
-
-/* The two-centre diagnostic accepts only a z-aligned, field-free point H2 determinant.
- * The orbital proof includes the small-component parity and the spin lift. With axial
- * s,p primitives, a transition density/current has azimuthal order <= 2. Isotropic
- * convolution preserves this bound, differentiation raises it by at most one, and
- * the Hessian kernel for ell raises it by at most two. Every integrated scalar thus
- * has order <= 6. Invariance under pi/4 suffices for the 2*pi reduction. */
-static int verify_h2_geometry(aim_ctx *ctx, h2_state *state)
-{
-    const aim_wfx_4c_density *d = state->density;
-    const double *x = d->atom_xyz;
-    if (d->em_london_giao ||
-        !close_scaled(d->electron_count, 2.0, 1e-11, 0.0) || !close_scaled(d->rdm_trace, 2.0, 1e-11, 0.0) ||
-        x[0] != 0.0 || x[1] != 0.0 || x[3] != 0.0 || x[4] != 0.0 ||
-        !(x[2] < 0.0 && x[5] == -x[2] && x[5] < 2.0)) return 0;
-    for (int j = 0; j < 3; ++j)
-        if (d->em_efield[j] != 0.0 || d->em_bfield[j] != 0.0 || d->em_vec_potential[j] != 0.0) return 0;
-    for (int32_t i = 0; i < d->n_prims; ++i) {
-        const aim_prim_term *p = &d->terms[i];
-        if (p->center[0] != 0.0 || p->center[1] != 0.0 || fabs(p->center[2]) != x[5] ||
-            p->exp_xyz[0] + p->exp_xyz[1] + p->exp_xyz[2] > 1) return 0;
-    }
-    aim_sym_state *sym = NULL;
-    int mirror = 0, rotation = 0;
-    if (aim_sym_state_build_4c(ctx, d, &sym) != AIM_OK || !sym) return 0;
-    if (sym->certificate_kind == AIM_SYM_CERT_ORBITAL) {
-        for (int32_t i = 0; i < sym->used.n_ops; ++i) {
-            const aim_sym_op *op = &sym->used.ops[i];
-            if (op->is_mirror && fabs(fabs(op->mirror_n[2]) - 1.0) < 1e-12) mirror = 1;
-            if (op->det > 0.0 && fabs(op->R[8] - 1.0) < 1e-12 &&
-                fabs(op->R[0] - sqrt(0.5)) < 1e-12) rotation = 1;
-        }
-    }
-    printf("H2 orbital_certificate=%d operations=%d/%d midpoint_mirror=%d pi_over_four=%d\n",
-           sym->certificate_kind == AIM_SYM_CERT_ORBITAL, sym->n_used, sym->n_found, mirror, rotation);
-    if (!mirror || !rotation) { aim_sym_state_free(sym); return 0; }
-    aim_sym_state_install(ctx, sym);
-    const aim_cp_search_options options = {1e-14, 24.0, 6, 0};
-    aim_cp cp[16];
-    aim_cp_search_report report;
-    if (aim_search_critical_points_source(ctx, &state->source, &options, 16, cp, &report) != AIM_OK ||
-        report.n_found != 3 || report.n_written != 3 || report.euler != 1 ||
-        report.counts_nbrc[0] != 2 || report.counts_nbrc[1] != 1) return 0;
-    double left = NAN, right = NAN, bond = NAN;
-    for (int i = 0; i < 3; ++i) {
-        if (cp[i].rank != 3 || !(hypot(cp[i].xyz[0], cp[i].xyz[1]) < 1e-7)) return 0;
-        if (cp[i].type == AIM_CP_BOND && fabs(cp[i].xyz[2]) < 1e-7) bond = cp[i].xyz[2];
-        if (cp[i].type == AIM_CP_ATTRACTOR && cp[i].xyz[2] < -1e-6) left = cp[i].xyz[2];
-        if (cp[i].type == AIM_CP_ATTRACTOR && cp[i].xyz[2] > 1e-6) right = cp[i].xyz[2];
-    }
-    if (!(left < bond && bond < right) || fabs(left + right) > 1e-7) return 0;
-    printf("H2 observed J0 (n,b,r,c)=(2,1,0,0) z=(%.14g,%.14g,%.14g) bohr\n", left, bond, right);
-    /* Check the two ascending bond branches on the symmetry axis. Also probe
-     * inward radial flow away from the axis. These are numerical guards for
-     * a native state, independent of the analytic synthetic topology below. */
-    for (int i = 1; i < 32; ++i) {
-        const double f = (double)i / 32.0;
-        for (int side = 0; side < 2; ++side) {
-            const double z = bond + f * ((side == 0 ? left : right) - bond);
-            const double xyz[3] = {0.0, 0.0, z};
-            double rho, grad[3];
-            if (aim_wfx_4c_density_eval_point(d, xyz, 1, &rho, grad, NULL) != AIM_OK ||
-                !(rho > 0.0) || !(grad[2] * (z - bond) > 0.0) ||
-                !(hypot(grad[0], grad[1]) < 1e-8 * rho)) return 0;
-        }
-        const double probe[3] = {0.125 + f, 0.0, 8.0 * f - 4.0};
-        double rho, grad[3];
-        if (aim_wfx_4c_density_eval_point(d, probe, 1, &rho, grad, NULL) != AIM_OK ||
-            !(rho > 0.0) || !(grad[0] < 0.0)) return 0;
-    }
-    /* A polar Green flux through the fixed plane must vanish. Check the actual
-     * contracted channels as well as the defining spatial density gradient. */
-    double worst_grad = 0.0, worst_flux = 0.0;
-    const double radii[] = {0.0, 0.3, 1.0, 4.0, 16.0};
-    for (size_t i = 0; i < sizeof(radii) / sizeof(radii[0]); ++i) {
-        const double xyz[3] = {radii[i], 0.0, 0.0};
-        double rho, grad[3];
-        aim_4c_pair_field_result pair;
-        if (aim_wfx_4c_density_eval_point(d, xyz, 1, &rho, grad, NULL) != AIM_OK ||
-            aim_4c_pair_transition_fields_at(d, &state->basis, xyz, &state->fields) != AIM_OK ||
-            aim_4c_pair_transition_field_contract(&state->engine, &state->fields, &pair) != AIM_OK) return 0;
-        const double ez = trace_field(state, AIM_4C_PAIR_TRANSITION_ELECTRIC_X + 2);
-        const double ne_flux = 2.0 * ez / hypot(radii[i], x[5]);
-        worst_grad = fmax(worst_grad, fabs(grad[2]));
-        const double normal[] = {ne_flux, pair.coulomb.flux[2], pair.gaunt.flux[2],
-                                 pair.retardation.flux[2], pair.breit.flux[2]};
-        if (!close_scaled(grad[2], 0.0, 2e-9, 0.0)) return 0;
-        for (size_t j = 0; j < sizeof(normal) / sizeof(normal[0]); ++j) {
-            if (!close_scaled(normal[j], 0.0, 2e-9, 0.0)) return 0;
-            worst_flux = fmax(worst_flux, fabs(normal[j]));
-        }
-    }
-    printf("H2 sampled midpoint plane max_abs_grad_z=%.3e max_abs_F_z=%.3e\n", worst_grad, worst_flux);
-    return 1;
-}
-
-/* One representative half-space. The shell origin is the left nucleus, the
- * polar axis points right, and the plane is z = -a + r*mu = 0. Above R = 8 bohr
- * the independent radial variable is 1/r. The open Gauss rule hits neither
- * the own puncture nor infinity. No density threshold enters the integration. */
-static int32_t h2_order(h2_state *state, int32_t order, double integral[REF_COUNT], double *exterior_nn)
-{
-    const double a = state->density->atom_xyz[5];
-    const double edges[] = {0.0, a, 2.0 * a, 4.0 * a, 8.0};
-    double *nodes = NULL, *weights = NULL;
-    int32_t rc = aim_quad_sample_gauss_n(order, &nodes, &weights);
-    if (rc != AIM_OK) return rc;
-    double corr[REF_COUNT] = {0.0}, tail_corr = 0.0;
-    memset(integral, 0, REF_COUNT * sizeof(double));
-    *exterior_nn = 0.0;
-    for (size_t k = 0; k < sizeof(edges) / sizeof(edges[0]); ++k) {
-        const int tail = k + 1u == sizeof(edges) / sizeof(edges[0]);
-        const double span = tail ? 1.0 / edges[k] : edges[k + 1u] - edges[k];
-        for (int32_t i = 0; i < order; ++i) {
-            const double t = 0.5 * (1.0 + nodes[i]) * span;
-            const double r = tail ? 1.0 / t : edges[k] + t;
-            const double jac = r * r * (tail ? r * r : 1.0);
-            const double width = 1.0 + fmin(1.0, a / r);
-            const double shell = 0.5 * AIM_PI * width * span * weights[i] * jac;
-            for (int32_t j = 0; j < order; ++j) {
-                const double mu = 0.5 * width * (1.0 + nodes[j]) - 1.0;
-                const double xyz[3] = {r * sqrt(1.0 - mu * mu), 0.0, r * mu - a};
-                double point[REF_COUNT];
-                rc = h2_point(state, xyz, point);
-                if (rc != AIM_OK) goto done;
-                const double w = shell * weights[j];
-                for (int l = 0; l < REF_COUNT; ++l) kahan_add(w * point[l], &integral[l], &corr[l]);
-                if (tail) kahan_add(w * point[REF_NN_VOLUME], exterior_nn, &tail_corr);
-            }
-        }
-    }
-done:
-    free(nodes);
-    free(weights);
-    return rc;
-}
-
-static int32_t integrate_h2(h2_state *state, double values[REF_COUNT], double errors[REF_COUNT],
-                             int32_t *order_out)
-{
-    double previous[REF_COUNT] = {0.0};
-    for (int32_t order = 8; order <= 64; order *= 2) {
-        double tail = 0.0;
-        const int32_t rc = h2_order(state, order, values, &tail);
-        if (rc != AIM_OK) return rc;
-        int converged = order > 8;
-        for (int j = 0; j < REF_COUNT; ++j) {
-            errors[j] = fabs(values[j] - previous[j]);
-            previous[j] = values[j];
-            const double tol = (j >= REF_G_ENDPOINT && j <= REF_B_VOLUME) ? 2e-11 : 2e-9;
-            if (!(errors[j] <= tol * (1.0 + fabs(values[j])))) converged = 0;
-        }
-        if (converged) {
-            /* On a shell centred on the left proton, E_L.rhat = 1/r^2.
-             * The integral of E_R.rhat over -1 <= mu <= a/r equals
-             * (1-a/r)/r^2 for r >= a. The phi integral leaves a factor 1/2. */
-            const double a = state->density->atom_xyz[5];
-            const double exact_tail = 0.5 / 8.0 - 0.25 * a / (8.0 * 8.0);
-            CHECK(close_scaled(tail, exact_tail, 2e-10, 0.0),
-                  "left H2 exterior NN %.16g vs analytic shell integral %.16g", tail, exact_tail);
-            printf("H2 representative r>8 Vnn_field=%.15g analytic=%.15g\n", tail, exact_tail);
-            *order_out = order;
-            return AIM_OK;
-        }
-    }
-    return AIM_ERR_CONVERGE;
+    return -moment / number;
 }
 
 /* The analytic molecular contractions supply independent targets. The full
  * host manifest only labels its aggregate pair term. */
-static int check_references(aim_ctx *ctx, h2_state *state, int host,
-                             const double v[REF_COUNT], const double err[REF_COUNT])
+static int check_references(aim_ctx *ctx, const aim_wfx_4c_density *d, int host, int anisotropic,
+                             const aim_4c_allspace_field_result *field)
 {
-    const aim_wfx_4c_density *d = state->density;
+    double v[REF_COUNT], err[REF_COUNT];
+    for (int i = 0; i < REF_NN_VOLUME; ++i) {
+        v[i] = field->region[0].value[i];
+        err[i] = field->region[0].error[i];
+        CHECK(field->region[1].value[i] == v[i] && field->value[i] == 2.0 * v[i] &&
+              field->error[i] == 2.0 * err[i], "symmetry multiplicity and error for channel %d", i);
+    }
+    v[REF_NN_VOLUME] = field->region[0].V_nn_field;
+    err[REF_NN_VOLUME] = field->region[0].V_nn_error;
     double n, t, ne, dipole[3], dc, dcg, dcb;
     if (aim_4c_mol_ref_1e(ctx, d, &n, &t, &ne, dipole) != AIM_OK ||
         aim_4c_mol_ref_energy(ctx, d, AIM_4C_BIE_COULOMB, &dc) != AIM_OK ||
         aim_4c_mol_ref_energy(ctx, d, AIM_4C_BIE_GAUNT, &dcg) != AIM_OK ||
         aim_4c_mol_ref_energy(ctx, d, AIM_4C_BIE_BREIT, &dcb) != AIM_OK) return 0;
-    const double nn = 1.0 / (d->atom_xyz[5] - d->atom_xyz[2]);
+    const double *x = d->atom_xyz;
+    const double distance = hypot(hypot(x[3] - x[0], x[4] - x[1]), x[5] - x[2]);
+    const double zz = d->atomic_Z[0] * d->atomic_Z[1];
+    const double nn = zz / distance;
+    const double exact_tail = zz * (1.0 / 16.0 - distance / 512.0);
+    CHECK(close_scaled(field->exterior_V_nn, exact_tail, 2e-10, 0.0),
+          "exterior Vnn %.16g vs exact %.16g", field->exterior_V_nn, exact_tail);
+    printf("representative r>8 Vnn_field=%.15g analytic=%.15g\n", field->exterior_V_nn, exact_tail);
+    for (int k = 0; k < 3; ++k) {
+        double molecular = 0.0;
+        for (int i = 0; i < 2; ++i)
+            molecular += field->region[i].dipole[k] - field->region[i].value[REF_N] * x[3 * i + k];
+        CHECK(close_scaled(molecular, dipole[k], 5e-8, 0.0), "molecular electronic dipole %d", k);
+        if (!host) {
+            const double expected = synthetic_axial_dipole(anisotropic) * (x[3 + k] - x[k]) / distance;
+            CHECK(close_scaled(field->region[0].dipole[k], expected, 2e-9, 0.0) &&
+                  close_scaled(field->region[1].dipole[k], -expected, 2e-9, 0.0),
+                  "synthetic local dipole %d vs analytic half-space moment %.15g", k, expected);
+        }
+    }
     const double c = dc - t - ne - nn, g = dcg - dc, r = dcb - dcg, b = dcb - dc;
     const double target[REF_COUNT] = {n, t, ne, ne, c, c, g, g, r, r, b, b, nn};
     const char *const name[REF_COUNT] = {"N", "signed_T", "Vne_electron_endpoint", "Vne_field",
@@ -342,8 +127,12 @@ static int check_references(aim_ctx *ctx, h2_state *state, int host,
         CHECK(close_scaled(v[k], 0.5 * target[k], tol, 0.0), "regional %s vs independent half-reference", name[k]);
     }
     /* Symmetric NE source includes the reciprocal half at the own puncture. */
-    if (aim_4c_pair_transition_fields_at(d, &state->basis, d->atom_xyz, &state->fields) != AIM_OK) return 0;
-    const double qne = 0.5 * (v[REF_VNE_ENDPOINT] + trace_field(state, AIM_4C_PAIR_TRANSITION_CHARGE_POTENTIAL));
+    const double qne = field->symmetric_V_ne;
+    if (anisotropic) {
+        CHECK(r < -1e-9 && v[REF_R_VOLUME] < -1e-9 &&
+              fabs(v[REF_R_VOLUME]) > 100.0 * err[REF_R_VOLUME],
+              "anisotropic exchange has resolved negative retardation %.15g", v[REF_R_VOLUME]);
+    }
     CHECK(close_scaled(qne, v[REF_VNE_FIELD], 1e-8, 0.0), "half-electron plus half-puncture Vne vs field");
     CHECK(close_scaled(v[REF_B_VOLUME], v[REF_G_VOLUME] + v[REF_R_VOLUME], 2e-11, 2e-10),
           "direct Breit vs Gaunt plus retardation");
@@ -351,7 +140,7 @@ static int check_references(aim_ctx *ctx, h2_state *state, int host,
     const double two = v[REF_C_VOLUME] + v[REF_B_VOLUME];
     const double regional = one + two + v[REF_NN_VOLUME];
     CHECK(close_scaled(2.0 * regional, dcb, 8e-8, 0.0), "symmetry sum vs full DCB molecular reference");
-    printf("H2 representative=z<0 partner=mirror multiplicity=2 E_region=%.15g Qne=%.15g "
+    printf("representative=atom0 partner=mirror multiplicity=2 E_region=%.15g Qne=%.15g "
            "E_region_minus_half_DCB=%+.3e E_sum_minus_DCB=%+.3e\n",
            regional, qne, regional - 0.5 * dcb, 2.0 * regional - dcb);
     if (host) {
@@ -377,55 +166,185 @@ static int check_references(aim_ctx *ctx, h2_state *state, int host,
     return 1;
 }
 
-static void compare_integrals(aim_ctx *ctx, const aim_wfx_4c_density *d, int host)
+static void compare_integrals(aim_ctx *ctx, const aim_wfx_4c_density *d, int host, int anisotropic)
 {
-    h2_state state = {0};
-    int32_t rc = h2_init(&state, d);
-    CHECK(rc == AIM_OK, "requires a tiny two-spinor, point H2, full DCB determinant (%d)", rc);
-    if (rc != AIM_OK) goto done;
     if (host) {
         double ref[4];
         const int complete = d->native_op_has_classes && d->native_op_classes[0] == 1 &&
             d->native_op_classes[1] == 1 && d->native_op_classes[2] == 1 && d->native_op_classes[3] == 1 &&
             strcmp(d->native_ss_model, "NONE") == 0 && aim_4c_mol_ref_native_terms(ctx, d, ref) == AIM_OK;
         CHECK(complete, "requires a state-bound full DCB operator and complete manifest");
-        if (!complete) goto done;
+        if (!complete) return;
     }
-    printf("H2 input=%s wfx_state=%d density_kind=%s trace=%.15g c_au=%.15g basis_L=%d basis_S=%d\n",
-           host ? "ChronusQ" : "synthetic", d->wfx_state, d->density_kind, d->rdm_trace, d->c_light,
-           d->n_prim_l, d->n_prim_s);
-    if (!verify_h2_geometry(ctx, &state)) {
-        CHECK(0, "requires axial orbital certificate, mirror, two maxima and a midpoint bond saddle");
-        goto done;
+    printf("input=%s wfx_state=%d density_kind=%s trace=%.15g c_au=%.15g basis_L=%d basis_S=%d\n",
+           host ? "ChronusQ" : anisotropic ? "anisotropic" : "synthetic", d->wfx_state,
+           d->density_kind, d->rdm_trace, d->c_light, d->n_prim_l, d->n_prim_s);
+    aim_sym_state *sym = NULL;
+    aim_density_source src;
+    const aim_cp_search_options options = {1e-14, 24.0, 6, 0};
+    aim_cp cp[16];
+    aim_cp_search_report report = {0};
+    int32_t rc = aim_wfx_4c_density_as_source(d, &src);
+    if (rc == AIM_OK) rc = aim_sym_state_build_4c(ctx, d, &sym);
+    if (rc == AIM_OK && sym) {
+        printf("orbital_certificate=%d operations=%d/%d\n",
+               sym->certificate_kind == AIM_SYM_CERT_ORBITAL, sym->n_used, sym->n_found);
+        aim_sym_state_install(ctx, sym);
+        rc = aim_search_critical_points_source(ctx, &src, &options, 16, cp, &report);
+    } else {
+        CHECK(0, "construct first-class orbital symmetry state (%d)", rc);
+        return;
     }
-    double values[REF_COUNT], errors[REF_COUNT];
-    int32_t order = 0;
-    rc = integrate_h2(&state, values, errors, &order);
-    CHECK(rc == AIM_OK, "compactified H2 quadrature convergence (%d)", rc);
-    if (rc == AIM_OK) {
-        printf("H2 order=%d selector=stationary_3D_J0 M1=open kinetic=signed_rest_subtracted_Dirac "
-               "K2=open nuclear_model=clamped_point joint=not_applicable worldtube=not_applicable\n", order);
-        CHECK(check_references(ctx, &state, host, values, errors), "H2 independent reference evaluation");
+    CHECK(rc == AIM_OK && report.n_written == 3 && report.counts_nbrc[0] == 2 && report.counts_nbrc[1] == 1,
+          "two isolated maxima and one bond saddle (%d, flags=%d)", rc, report.status_flags);
+    if (rc == AIM_OK && report.n_written == 3) {
+        aim_4c_allspace_field_result field;
+        rc = aim_wfx_4c_bie_mirror_field(ctx, d, cp, &report, &field);
+        CHECK(rc == AIM_OK, "compactified mirror quadrature (%d, CP flags=%d)", rc, report.status_flags);
+        if (rc == AIM_OK) {
+            printf("order=%d selector=stationary_3D_J0 M1=open kinetic=signed_rest_subtracted_Dirac "
+                   "K2=open nuclear_model=clamped_point joint=not_applicable worldtube=not_applicable "
+                   "sampled_plane_max_abs_grad=%.3e sampled_plane_max_abs_flux=%.3e\n",
+                   field.radial_order, field.plane_max_abs_grad, field.plane_max_abs_flux);
+            CHECK(field.n_regions == 2 && check_references(ctx, d, host, anisotropic, &field),
+                  "independent molecular and regional reference evaluation");
+            aim_cp_search_report bad = report;
+            bad.n_written = 2;
+            CHECK(aim_wfx_4c_bie_mirror_field(ctx, d, cp, &bad, &field) == AIM_ERR_UNSUPPORTED,
+                  "refuse a truncated topology");
+            aim_cp displaced[3];
+            memcpy(displaced, cp, sizeof(displaced));
+            for (int i = 0; i < 3; ++i)
+                if (displaced[i].type == AIM_CP_BOND) displaced[i].xyz[1] += 1e-4;
+            CHECK(aim_wfx_4c_bie_mirror_field(ctx, d, displaced, &report, &field) == AIM_ERR_UNSUPPORTED,
+                  "refuse an off-plane or off-axis saddle with unchanged CP counts");
+            aim_sym_state_clear(ctx);
+            CHECK(aim_wfx_4c_bie_mirror_field(ctx, d, cp, &report, &field) == AIM_ERR_UNSUPPORTED,
+                  "refuse without an installed orbital certificate");
+        }
     }
-done:
     aim_sym_state_clear(ctx);
-    h2_free(&state);
 }
 
-/* One pair of occupied Kramers spinors with large component sum_i g_i chi and
- * small component i*k sum_i sigma.(x-R_i) g_i chi, g_i=exp(-alpha |x-R_i|^2).
- * The overlap includes both centres and both components. With s^2 = x^2+y^2,
- * D = z-a*tanh(2 alpha a z), rho is proportional to
- *   exp(-2 alpha (s^2+z^2)) cosh(2 alpha a z)^2 [1+k^2(s^2+D^2)].
- * k^2 < 2 alpha and D' <= 1 give strict radial decrease and sign(d_z rho) =
- * -sign(D). Since 2 alpha a^2 > 1, only the midpoint saddle and two axial
- * maxima occur. This exact argument applies to the synthetic fixture only. */
-static int write_h2(const char *path)
+/* Work only on a new copy. No production field project may bypass the native
+ * operator gate, even when the internal quadrature accepts an analytic fixture. */
+static void check_project(aim_ctx *ctx, const char *wfx, int host)
+{
+    if (!aim_has_hdf5()) return;
+    char path[1024];
+    const int n = snprintf(path, sizeof(path), "%s/test_4c_h2_project.aimh5", AIM_BINARY_DIR);
+    if (n < 0 || (size_t)n >= sizeof(path)) { CHECK(0, "test project path"); return; }
+    (void)remove(path);
+    int32_t rc = aim_wfx_to_h5(wfx, path);
+    if (rc == AIM_OK)
+        rc = aim_ctx_set_param_str(ctx, "basin.bie_partition", AIM_BIE_PARTITION_PUNCTURED_MAXWELL_FIELD, NULL, 0);
+    CHECK(rc == AIM_OK, "import and select two-centre field project (%d)", rc);
+    int32_t n_cps = 0, n_atoms = 0;
+    if (rc == AIM_OK) {
+        rc = aim_h5_run_project(ctx, path, 1, 0, &n_cps, &n_atoms);
+        if (!host) {
+            char code[128], reason[256];
+            CHECK(rc == AIM_ERR_UNSUPPORTED &&
+                  aim_h5_read_project_refusal(path, code, sizeof(code), reason, sizeof(reason), NULL) == AIM_OK &&
+                  strcmp(code, "field_dcb_operator_not_state_bound") == 0,
+                  "synthetic project must refuse missing native DCB metadata (%d)", rc);
+        } else {
+            CHECK(rc == AIM_OK && n_atoms == 2 && n_cps == 3, "native mirror field project (%d)", rc);
+        }
+    }
+    if (host && rc == AIM_OK) {
+        aim_h5_4c_field_record record;
+        rc = aim_h5_read_4c_field_record(path, &record);
+        CHECK(rc == AIM_OK && record.n_regions == 2 && record.dipole_integrated == 1 &&
+              record.native_status == 1 && record.native_state_matches == 1 &&
+              strcmp(record.method, "compactified_mirror_halfspace_gauss_v1") == 0 &&
+              strcmp(record.regional_K2_status, "open") == 0 && strcmp(record.J0_selector_M1_status, "open") == 0 &&
+              record.operator_flag == AIM_4C_BIE_BREIT, "read back named regional DCB record (%d)", rc);
+        if (rc == AIM_OK) {
+            CHECK(close_scaled(record.region[0].E_BIE + record.region[1].E_BIE, record.reference_E_dcb, 8e-8, 0.0) &&
+                  close_scaled(record.field_E_dcb, record.native_host_total, 1e-7, 0.0) &&
+                  close_scaled(record.V_nn_field, record.native_host_terms[1], 1e-7, 0.0),
+                  "stored regional sum and nuclear cross field");
+            aim_atom_result rows[2];
+            int32_t has_bie = 0;
+            rc = aim_h5_read_basins(path, &n_atoms, &has_bie, 2, rows, NULL);
+            CHECK(rc == AIM_OK && has_bie && n_atoms == 2, "stored generic basin rows");
+            if (rc == AIM_OK && n_atoms == 2) {
+                rows[0].E_BIE += 1e-4;
+                rows[1].E_BIE -= 1e-4;
+                CHECK(aim_h5_write_basins(path, 2, rows, NULL, 1) == AIM_OK &&
+                      aim_h5_read_4c_field_record(path, &record) != AIM_OK,
+                      "reject a cancelling alteration of the basin energies");
+            }
+        }
+    }
+    (void)aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0);
+    (void)remove(path);
+}
+
+/* Offset the two native electronic aggregates in opposite directions. The
+ * manifest identity and state energy still hold. Never write the source. */
+static void check_manifest_refusal(aim_ctx *ctx, const char *source)
+{
+    if (!aim_has_hdf5()) return;
+    const char *copy = AIM_BINARY_DIR "/test_4c_h2_shifted.wfx";
+    const char *project = AIM_BINARY_DIR "/test_4c_h2_shifted.aimh5";
+    FILE *in = fopen(source, "rb");
+    FILE *out = in ? fopen(copy, "wbx") : NULL;
+    CHECK(in && out, "open scratch copy of the external manifest");
+    if (!out) { if (in) fclose(in); return; }
+    int inside = 0, changed = 0, ok = 1;
+    char line[4096];
+    while (ok && fgets(line, sizeof(line), in)) {
+        if (strstr(line, "<AIM Native Energy Terms>")) inside = 1;
+        if (strstr(line, "</AIM Native Energy Terms>")) inside = 0;
+        char name[64];
+        double value;
+        if (inside && sscanf(line, "%63s %lf", name, &value) == 2 &&
+            (!strcmp(name, "one_electron") || !strcmp(name, "two_electron"))) {
+            const double shift = !strcmp(name, "one_electron") ? 1e-4 : -1e-4;
+            ok = fprintf(out, " %s %.17g\n", name, value + shift) > 0;
+            ++changed;
+        } else {
+            ok = fputs(line, out) >= 0;
+        }
+    }
+    if (ferror(in)) ok = 0;
+    if (fclose(in)) ok = 0;
+    if (fclose(out)) ok = 0;
+    (void)remove(project);
+    int32_t rc = ok && changed == 2 ? aim_wfx_to_h5(copy, project) : AIM_ERR_IO;
+    if (rc == AIM_OK)
+        rc = aim_ctx_set_param_str(ctx, "basin.bie_partition", AIM_BIE_PARTITION_PUNCTURED_MAXWELL_FIELD, NULL, 0);
+    int32_t n_cps = 0, n_atoms = 0;
+    if (rc == AIM_OK) rc = aim_h5_run_project(ctx, project, 1, 0, &n_cps, &n_atoms);
+    char code[128] = {0}, reason[256] = {0};
+    CHECK(rc == AIM_ERR_UNSUPPORTED &&
+          aim_h5_read_project_refusal(project, code, sizeof(code), reason, sizeof(reason), NULL) == AIM_OK &&
+          !strcmp(code, "field_native_terms_mismatch"),
+          "refuse opposing manifest shifts with unchanged total (%d, %s)", rc, code);
+    (void)aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0);
+    (void)remove(project);
+    (void)remove(copy);
+}
+
+/* L is the normalized bonding s sum. The small block is i sigma.m, with
+ * m_j = -k_j d_j L/(2 alpha). In bond coordinates D=z-a*tanh(2 alpha a z),
+ * rho=2 L^2 (1+k_perp^2 s^2+k_parallel^2 D^2). Both k_j^2 < 2 alpha, D' <= 1
+ * and 2 alpha a^2 > 1 give two maxima and a midpoint saddle. With unequal k,
+ * curl(L m) is nonzero, so the traceless current divergence produces negative
+ * retardation through exchange. This second synthetic control also reverses
+ * and rotates the bond, translates the midpoint and uses equal charges Z=2. */
+static int write_h2(const char *path, int anisotropic)
 {
     const double alpha = 1.5, a = 0.8, c = 10.0, k = alpha / c;
+    const double kp = anisotropic ? 2.0 * k : k;
+    const double kx = k, ky = kp, kz = anisotropic ? kp : k;
+    const double z = anisotropic ? 2.0 : 1.0;
+    const double offset = anisotropic ? 0.25 : 0.0;
     const double overlap = exp(-2.0 * alpha * a * a);
     const double s0 = pow(AIM_PI / (2.0 * alpha), 1.5);
-    const double norm = 1.0 / sqrt(2.0 * s0 * ((1.0 + overlap) * (1.0 + k * k * 0.75 / alpha) -
+    const double norm = 1.0 / sqrt(2.0 * s0 * ((1.0 + overlap) * (1.0 + (2.0 * kp * kp + k * k) / (4.0 * alpha)) -
                                            k * k * a * a * overlap));
     FILE *fp = fopen(path, "wb");
     if (!fp) return 0;
@@ -433,9 +352,9 @@ static int write_h2(const char *path)
         "<Number of Nuclei>\n2\n</Number of Nuclei>\n"
         "<Number of Primitives>\n2\n</Number of Primitives>\n"
         "<Number of Electrons>\n2\n</Number of Electrons>\n"
-        "<Nuclear Charges>\n1 1\n</Nuclear Charges>\n"
+        "<Nuclear Charges>\n%.17g %.17g\n</Nuclear Charges>\n"
         "<Nuclear Charge Distribution>\nPOINT\n</Nuclear Charge Distribution>\n"
-        "<Nuclear Cartesian Coordinates>\n0 0 %.17g\n0 0 %.17g\n</Nuclear Cartesian Coordinates>\n"
+        "<Nuclear Cartesian Coordinates>\n%.17g %.17g %.17g\n%.17g %.17g %.17g\n</Nuclear Cartesian Coordinates>\n"
         "<Primitive Centers>\n1 2\n</Primitive Centers>\n"
         "<Primitive Types>\n1 1\n</Primitive Types>\n"
         "<Primitive Exponents>\n%.17g %.17g\n</Primitive Exponents>\n"
@@ -450,7 +369,9 @@ static int write_h2(const char *path)
         "</Small Component Primitive Exponents>\n"
         "<Kramers Spinor Count>\n2\n</Kramers Spinor Count>\n"
         "<Quaternion Kramers Spinor Basis>\n",
-        -a, a, alpha, alpha, c, alpha, alpha, alpha, alpha, alpha, alpha) > 0;
+        z, z, anisotropic ? a : 0.0, offset, anisotropic ? 0.0 : -a,
+        anisotropic ? -a : 0.0, offset, anisotropic ? 0.0 : a,
+        alpha, alpha, c, alpha, alpha, alpha, alpha, alpha, alpha) > 0;
     for (int spin = 0; spin < 2 && ok; ++spin) {
         const double up = spin == 0 ? norm : 0.0, down = spin == 1 ? norm : 0.0;
         ok = fprintf(fp,
@@ -462,7 +383,7 @@ static int write_h2(const char *path)
             spin + 1, 1 - 2 * spin, up, down, up, down) > 0;
         for (int i = 0; i < 2 && ok; ++i)
             ok = fprintf(fp, "0 %.17g 0 %.17g\n%.17g 0 %.17g 0\n0 %.17g 0 %.17g\n",
-                         k * down, k * up, k * down, -k * up, k * up, -k * down) > 0;
+                         kx * down, kx * up, ky * down, -ky * up, kz * up, -kz * down) > 0;
         if (ok) ok = fputs("</Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n", fp) >= 0;
     }
     if (ok) ok = fputs("</Quaternion Kramers Spinor Basis>\n", fp) >= 0;
@@ -473,21 +394,28 @@ int main(void)
 {
     char path[1024];
     const int n = snprintf(path, sizeof(path), "%s/test_4c_h2_regional.wfx", AIM_BINARY_DIR);
-    if (n < 0 || (size_t)n >= sizeof(path) || !write_h2(path)) return 1;
+    if (n < 0 || (size_t)n >= sizeof(path)) return 1;
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
-    int32_t status = AIM_OK;
-    aim_wfx_4c_density *d = aim_wfx_4c_density_load_state(path, 1, "DHF", &status);
-    (void)remove(path);
-    CHECK(ctx && d && status == AIM_OK, "load synthetic H2 determinant (%d)", status);
-    if (ctx && d) compare_integrals(ctx, d, 0);
-    aim_wfx_4c_density_destroy(d);
-
-    const char *host_path = getenv("AIM_TEST_4C_H2_WFX");
-    if (ctx && host_path && host_path[0]) {
-        d = aim_wfx_4c_density_load_project_state(host_path, &status);
-        CHECK(d && status == AIM_OK, "load selected ChronusQ H2 DCB state (%d)", status);
-        if (d) compare_integrals(ctx, d, 1);
+    if (!ctx) return 1;
+    for (int anisotropic = 0; anisotropic < 2; ++anisotropic) {
+        if (!write_h2(path, anisotropic)) { CHECK(0, "write synthetic determinant"); break; }
+        int32_t status = AIM_OK;
+        aim_wfx_4c_density *d = aim_wfx_4c_density_load_state(path, 1, "DHF", &status);
+        CHECK(d && status == AIM_OK, "load synthetic determinant (%d)", status);
+        if (d) compare_integrals(ctx, d, 0, anisotropic);
         aim_wfx_4c_density_destroy(d);
+        if (!anisotropic) check_project(ctx, path, 0);
+        (void)remove(path);
+    }
+    const char *host_path = getenv("AIM_TEST_4C_H2_WFX");
+    if (host_path && host_path[0]) {
+        int32_t status = AIM_OK;
+        aim_wfx_4c_density *d = aim_wfx_4c_density_load_project_state(host_path, &status);
+        CHECK(d && status == AIM_OK, "load selected ChronusQ H2 DCB state (%d)", status);
+        if (d) compare_integrals(ctx, d, 1, 0);
+        aim_wfx_4c_density_destroy(d);
+        check_project(ctx, host_path, 1);
+        check_manifest_refusal(ctx, host_path);
     } else {
         puts("No external ChronusQ H2 state checked.");
     }
