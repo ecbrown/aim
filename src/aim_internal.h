@@ -1589,10 +1589,26 @@ AIM_INTERNAL int32_t aim_sym_rep_partner_bases(
 AIM_INTERNAL int32_t aim_sym_rep_ci_action(
     int32_t n_orb, int32_t n_det, const uint32_t *det_a, const uint32_t *det_b,
     const double *U, const double *c_in, double *c_out);
-/* Root-major exact central CI projector, composed from the streaming action above. */
+typedef struct aim_sym_rep_ci_projector_plan aim_sym_rep_ci_projector_plan;
+/* Reusable root-major central CI projector. orb_space optionally labels closed GAS spaces; a group action that does not
+ * preserve the supplied determinant manifold is refused rather than truncated. Generator actions are retained to certify
+ * closure; only operations with nonzero character are applied during projection. */
+AIM_INTERNAL int32_t aim_sym_rep_ci_projector_plan_create(
+    const aim_sym_rep *rep, int32_t irrep, int32_t n_orb, int32_t n_det,
+    const uint32_t *det_a, const uint32_t *det_b, const int32_t *orb_space,
+    const double *U_all_ops, aim_sym_rep_ci_projector_plan **plan_out);
+AIM_INTERNAL int32_t aim_sym_rep_ci_projector_plan_apply(
+    const aim_sym_rep_ci_projector_plan *plan, int32_t n_vec, const double *in_root_major, double *out_root_major);
+AIM_INTERNAL void    aim_sym_rep_ci_projector_plan_destroy(aim_sym_rep_ci_projector_plan *plan);
+/* Direct adapter for the callback contract used by the multi-root CI solver. context is a projector plan; n_det must
+ * equal the determinant dimension certified at plan creation. */
+AIM_INTERNAL int32_t aim_sym_rep_ci_projector_callback(
+    void *context, int32_t n_det, int32_t n_vec, const double *in_root_major, double *out_root_major);
+/* One-shot convenience wrapper for the reusable plan. */
 AIM_INTERNAL int32_t aim_sym_rep_ci_project_batch(
     const aim_sym_rep *rep, int32_t irrep, int32_t n_orb, int32_t n_det, const uint32_t *det_a,
-    const uint32_t *det_b, int32_t n_vec, const double *U, const double *in, double *out);
+    const uint32_t *det_b, const int32_t *orb_space, int32_t n_vec, const double *U,
+    const double *in, double *out);
 /* Certify complete, equally weighted and energy-degenerate real-irrep partner multiplets, then check covariance of the
  * weighted spin-free 1- and 2-RDMs under a generating set of the finite group. RDM layouts are [state][n][n] and
  * [state][n][n][n][n], respectively. */

@@ -17,6 +17,7 @@
  */
 
 #include "aim_internal.h"
+#include "aim_sym_det_action.h"
 
 #include <float.h>
 #include <math.h>
@@ -38,6 +39,13 @@ struct aim_sym_rep {
     int32_t *mul; /* [n_ops][n_ops] */
     double tol;
     aim_sym_irrep_data *irrep;
+};
+
+struct aim_sym_rep_ci_projector_plan {
+    int32_t n_ops;
+    int32_t n_det;
+    double *coefficient; /* [n_ops], includes the character and central-projector normalization */
+    aim_sym_det_action_plan **action; /* generator actions certify closure; nonzero-character actions are applied */
 };
 
 typedef struct sym_rep_piece_list {
@@ -892,48 +900,6 @@ static int32_t sym_rep_ci_action_impl(
     return AIM_OK;
 }
 
-static int32_t sym_rep_ci_space_closed(
-    const aim_sym_rep *rep, int32_t n_orb, int32_t n_det, const uint32_t *det_a,
-    const uint32_t *det_b, const double *U)
-{
-    int32_t generator[AIM_SYM_MAX_OPS], n_generator = 0;
-    int32_t rc = sym_rep_generators(rep, generator, &n_generator);
-    if (rc != AIM_OK) return rc;
-    int32_t in_a[32], in_b[32], out_a[32], out_b[32];
-    const double close_tol = fmax(1e-12, 100.0 * rep->tol * rep->tol);
-    int32_t n_alpha = -1, n_beta = -1;
-    if (n_orb < 32) {
-        const uint32_t allowed = (UINT32_C(1) << (uint32_t)n_orb) - UINT32_C(1);
-        for (int32_t i = 0; i < n_det; ++i)
-            if ((det_a[i] & ~allowed) || (det_b[i] & ~allowed)) return AIM_ERR_ARG;
-    }
-    for (int32_t i = 0; i < n_det; ++i) {
-        const int32_t na = sym_rep_mask_indices(det_a[i], n_orb, in_a);
-        const int32_t nb = sym_rep_mask_indices(det_b[i], n_orb, in_b);
-        if (i == 0) { n_alpha = na; n_beta = nb; }
-        else if (na != n_alpha || nb != n_beta) return AIM_ERR_UNSUPPORTED;
-        for (int32_t j = 0; j < i; ++j) if (det_a[i] == det_a[j] && det_b[i] == det_b[j]) return AIM_ERR_ARG;
-    }
-    for (int32_t gs = 0; gs < n_generator; ++gs) {
-        const double *Ug = U + (size_t)generator[gs] * (size_t)n_orb * (size_t)n_orb;
-        for (int32_t i = 0; i < n_det; ++i) {
-            const int32_t nia = sym_rep_mask_indices(det_a[i], n_orb, in_a);
-            const int32_t nib = sym_rep_mask_indices(det_b[i], n_orb, in_b);
-            double norm2 = 0.0;
-            for (int32_t j = 0; j < n_det; ++j) {
-                const int32_t nja = sym_rep_mask_indices(det_a[j], n_orb, out_a);
-                const int32_t njb = sym_rep_mask_indices(det_b[j], n_orb, out_b);
-                if (nia != nja || nib != njb) continue;
-                const double da = sym_rep_det_minor(n_orb, nia, out_a, in_a, Ug);
-                const double db = sym_rep_det_minor(n_orb, nib, out_b, in_b, Ug);
-                norm2 += da * da * db * db;
-            }
-            if (!isfinite(norm2) || fabs(norm2 - 1.0) > close_tol) return AIM_ERR_UNSUPPORTED;
-        }
-    }
-    return AIM_OK;
-}
-
 AIM_INTERNAL int32_t aim_sym_rep_ci_action(
     int32_t n_orb, int32_t n_det, const uint32_t *det_a, const uint32_t *det_b,
     const double *U, const double *c_in, double *c_out)
@@ -945,36 +911,106 @@ AIM_INTERNAL int32_t aim_sym_rep_ci_action(
     return sym_rep_ci_action_impl(n_orb, n_det, det_a, det_b, U, c_in, c_out);
 }
 
-AIM_INTERNAL int32_t aim_sym_rep_ci_project_batch(
-    const aim_sym_rep *rep, int32_t irrep, int32_t n_orb, int32_t n_det, const uint32_t *det_a,
-    const uint32_t *det_b, int32_t n_vec, const double *U, const double *in, double *out)
+static int32_t sym_rep_is_generator(const int32_t *generators, int32_t n_generator, int32_t op)
 {
+    for (int32_t i = 0; i < n_generator; ++i) if (generators[i] == op) return 1;
+    return 0;
+}
+
+AIM_INTERNAL int32_t aim_sym_rep_ci_projector_plan_create(
+    const aim_sym_rep *rep, int32_t irrep, int32_t n_orb, int32_t n_det,
+    const uint32_t *det_a, const uint32_t *det_b, const int32_t *orb_space,
+    const double *U, aim_sym_rep_ci_projector_plan **plan_out)
+{
+    if (!plan_out) return AIM_ERR_ARG;
+    *plan_out = NULL;
     if (!rep || irrep < 0 || irrep >= rep->n_irrep || n_orb < 1 || n_orb > 32 || n_det < 1 ||
-        n_det > SYM_REP_CI_MAX_DET || n_vec < 1 || !det_a || !det_b || !U || !in || !out || in == out) return AIM_ERR_ARG;
+        !det_a || !det_b || !U) return AIM_ERR_ARG;
     int32_t rc = sym_rep_action_check(rep, n_orb, U);
     if (rc != AIM_OK) return rc;
-    rc = sym_rep_ci_space_closed(rep, n_orb, n_det, det_a, det_b, U);
-    if (rc != AIM_OK) return rc;
-    size_t batch = 0;
-    size_t batch_bytes = 0;
-    if (!sym_rep_size_mul((size_t)n_vec, (size_t)n_det, &batch) || !sym_rep_size_mul(batch, sizeof(double), &batch_bytes)) return AIM_ERR_ARG;
-    memset(out, 0, batch_bytes);
-    double *tmp = (double *)calloc((size_t)n_det, sizeof(double));
-    if (!tmp) return AIM_ERR_NOMEM;
+    aim_sym_rep_ci_projector_plan *plan = (aim_sym_rep_ci_projector_plan *)calloc(1u, sizeof(*plan));
+    if (!plan) return AIM_ERR_NOMEM;
+    plan->n_ops = rep->n_ops;
+    plan->n_det = n_det;
+    plan->coefficient = (double *)calloc((size_t)rep->n_ops, sizeof(double));
+    plan->action = (aim_sym_det_action_plan **)calloc((size_t)rep->n_ops, sizeof(aim_sym_det_action_plan *));
+    if (!plan->coefficient || !plan->action) {
+        aim_sym_rep_ci_projector_plan_destroy(plan);
+        return AIM_ERR_NOMEM;
+    }
+    int32_t generators[AIM_SYM_MAX_OPS], n_generator = 0;
+    rc = sym_rep_generators(rep, generators, &n_generator);
     const double factor = (double)rep->irrep[irrep].dim /
                           ((double)rep->n_ops * (double)rep->irrep[irrep].schur_dim);
     for (int32_t g = 0; g < rep->n_ops && rc == AIM_OK; ++g) {
-        const double c = factor * rep->irrep[irrep].chi[g];
-        const double *Ug = U + (size_t)g * (size_t)n_orb * (size_t)n_orb;
-        for (int32_t v = 0; v < n_vec; ++v) {
-            const double *cin = in + (size_t)v * (size_t)n_det;
-            double *cout = out + (size_t)v * (size_t)n_det;
-            rc = sym_rep_ci_action_impl(n_orb, n_det, det_a, det_b, Ug, cin, tmp);
-            if (rc != AIM_OK) break;
-            for (int32_t i = 0; i < n_det; ++i) cout[i] += c * tmp[i];
-        }
+        const double chi = rep->irrep[irrep].chi[g];
+        plan->coefficient[g] = factor * chi;
+        if (chi == 0.0 && !sym_rep_is_generator(generators, n_generator, g)) continue;
+        rc = aim_sym_det_action_plan_create(n_orb, n_det, det_a, det_b, orb_space,
+                                            U + (size_t)g * (size_t)n_orb * (size_t)n_orb, rep->tol,
+                                            &plan->action[g]);
     }
+    if (rc != AIM_OK) {
+        aim_sym_rep_ci_projector_plan_destroy(plan);
+        return rc;
+    }
+    *plan_out = plan;
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_sym_rep_ci_projector_plan_apply(
+    const aim_sym_rep_ci_projector_plan *plan, int32_t n_vec, const double *in, double *out)
+{
+    if (!plan || n_vec < 1 || !in || !out || in == out) return AIM_ERR_ARG;
+    size_t batch = 0;
+    size_t batch_bytes = 0;
+    if (!sym_rep_size_mul((size_t)n_vec, (size_t)plan->n_det, &batch) || !sym_rep_size_mul(batch, sizeof(double), &batch_bytes)) return AIM_ERR_ARG;
+    memset(out, 0, batch_bytes);
+    double *tmp = (double *)calloc(batch, sizeof(double));
+    if (!tmp) return AIM_ERR_NOMEM;
+    int32_t rc = AIM_OK;
+    for (int32_t g = 0; g < plan->n_ops && rc == AIM_OK; ++g) {
+        const double c = plan->coefficient[g];
+        if (c == 0.0) continue;
+        if (!plan->action[g]) { rc = AIM_ERR_PRECISION; break; }
+        rc = aim_sym_det_action_plan_apply(plan->action[g], n_vec, in, tmp);
+        if (rc == AIM_OK) for (size_t i = 0; i < batch; ++i) out[i] += c * tmp[i];
+    }
+    if (rc != AIM_OK) memset(out, 0, batch_bytes);
     free(tmp);
+    return rc;
+}
+
+AIM_INTERNAL void aim_sym_rep_ci_projector_plan_destroy(aim_sym_rep_ci_projector_plan *plan)
+{
+    if (!plan) return;
+    if (plan->action) for (int32_t g = 0; g < plan->n_ops; ++g) aim_sym_det_action_plan_destroy(plan->action[g]);
+    free(plan->action); free(plan->coefficient); free(plan);
+}
+
+AIM_INTERNAL int32_t aim_sym_rep_ci_projector_callback(
+    void *context, int32_t n_det, int32_t n_vec, const double *in, double *out)
+{
+    const aim_sym_rep_ci_projector_plan *plan = (const aim_sym_rep_ci_projector_plan *)context;
+    if (!plan || n_det != plan->n_det) return AIM_ERR_ARG;
+    return aim_sym_rep_ci_projector_plan_apply(plan, n_vec, in, out);
+}
+
+AIM_INTERNAL int32_t aim_sym_rep_ci_project_batch(
+    const aim_sym_rep *rep, int32_t irrep, int32_t n_orb, int32_t n_det, const uint32_t *det_a,
+    const uint32_t *det_b, const int32_t *orb_space, int32_t n_vec, const double *U,
+    const double *in, double *out)
+{
+    if (!out || n_det < 1 || n_vec < 1 || n_det > INT32_MAX / n_vec) return AIM_ERR_ARG;
+    size_t count = 0;
+    size_t bytes = 0;
+    if (!sym_rep_size_mul((size_t)n_det, (size_t)n_vec, &count) ||
+        !sym_rep_size_mul(count, sizeof(double), &bytes)) return AIM_ERR_RANGE;
+    aim_sym_rep_ci_projector_plan *plan = NULL;
+    int32_t rc = aim_sym_rep_ci_projector_plan_create(rep, irrep, n_orb, n_det, det_a, det_b, orb_space, U, &plan);
+    if (rc == AIM_OK) rc = aim_sym_rep_ci_projector_plan_apply(plan, n_vec, in, out);
+    else memset(out, 0, bytes);
+    aim_sym_rep_ci_projector_plan_destroy(plan);
     return rc;
 }
 

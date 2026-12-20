@@ -11,6 +11,7 @@
  */
 
 #include "aim_internal.h"
+#include "aim_sym_det_action.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -18,6 +19,8 @@
 #include <string.h>
 
 #define CHECK(c, ...) do { if (!(c)) { fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); return 1; } } while (0)
+
+typedef int32_t (*sym_ci_batch_op_fn)(void *, int32_t, int32_t, const double *, double *);
 
 static void d3_group(int32_t mul[36], double R[54], double E[24])
 {
@@ -107,6 +110,15 @@ int main(void)
     const uint32_t det_b[4] = {1u, 2u, 1u, 2u};
     double c0[4] = {0.2, -0.3, 0.4, 0.5}, c1[4], c2[4], c3[4];
     for (int32_t g = 0; g < 6; ++g) {
+        aim_sym_det_action_plan *plan = NULL;
+        double fast[4];
+        CHECK(aim_sym_det_action_plan_create(2, 4, det_a, det_b, NULL, E + (size_t)g * 4u, 1e-10, &plan) == AIM_OK,
+              "prepare matrix-free determinant action");
+        CHECK(aim_sym_det_action_plan_apply(plan, 1, c0, fast) == AIM_OK, "apply matrix-free determinant action");
+        CHECK(aim_sym_rep_ci_action(2, 4, det_a, det_b, E + (size_t)g * 4u, c0, c1) == AIM_OK,
+              "apply signed-minor reference action");
+        CHECK(max_error(fast, c1, 4) < 2e-12, "Givens and signed-minor actions agree for operation %d", (int)g);
+        aim_sym_det_action_plan_destroy(plan);
         for (int32_t h = 0; h < 6; ++h) {
             CHECK(aim_sym_rep_ci_action(2, 4, det_a, det_b, E + (size_t)h * 4u, c0, c1) == AIM_OK,
                   "apply first determinant action");
@@ -119,11 +131,38 @@ int main(void)
         }
     }
     double projected[4], projected_twice[4];
-    CHECK(aim_sym_rep_ci_project_batch(rep, e_irrep, 2, 4, det_a, det_b, 1, E, c0, projected) == AIM_OK,
+    CHECK(aim_sym_rep_ci_project_batch(rep, e_irrep, 2, 4, det_a, det_b, NULL, 1, E, c0, projected) == AIM_OK,
           "stream central E projector over determinant actions");
-    CHECK(aim_sym_rep_ci_project_batch(rep, e_irrep, 2, 4, det_a, det_b, 1, E, projected, projected_twice) == AIM_OK,
+    CHECK(aim_sym_rep_ci_project_batch(rep, e_irrep, 2, 4, det_a, det_b, NULL, 1, E, projected, projected_twice) == AIM_OK,
           "repeat central E projector");
     CHECK(max_error(projected, projected_twice, 4) < 2e-12, "CI central projector is idempotent");
+    aim_sym_rep_ci_projector_plan *projector_plan = NULL;
+    const double batch_in[8] = {0.2, -0.3, 0.4, 0.5, -0.1, 0.6, 0.25, -0.4};
+    double batch_out[8], batch_ref[4];
+    CHECK(aim_sym_rep_ci_projector_plan_create(rep, e_irrep, 2, 4, det_a, det_b, NULL, E,
+                                               &projector_plan) == AIM_OK,
+          "prepare reusable central CI projector plan");
+    CHECK(aim_sym_rep_ci_projector_plan_apply(projector_plan, 2, batch_in, batch_out) == AIM_OK,
+          "apply reusable projector to a root-major batch");
+    sym_ci_batch_op_fn solver_projector = aim_sym_rep_ci_projector_callback;
+    CHECK(solver_projector(projector_plan, 4, 2, batch_in, batch_out) == AIM_OK,
+          "call the exact multi-root solver projector callback");
+    CHECK(solver_projector(projector_plan, 3, 2, batch_in, batch_out) == AIM_ERR_ARG,
+          "callback rejects a determinant count different from its certified plan");
+    for (int32_t root = 0; root < 2; ++root) {
+        CHECK(aim_sym_rep_ci_project_batch(rep, e_irrep, 2, 4, det_a, det_b, NULL, 1, E,
+                                           batch_in + (size_t)root * 4u, batch_ref) == AIM_OK,
+              "form one-root projector reference");
+        CHECK(max_error(batch_out + (size_t)root * 4u, batch_ref, 4) < 2e-12,
+              "reusable root-major projector agrees for root %d", (int)root);
+    }
+    aim_sym_rep_ci_projector_plan_destroy(projector_plan);
+    const uint32_t short_a[3] = {1u, 1u, 2u}, short_b[3] = {1u, 2u, 1u};
+    double short_in[3] = {1.0, 0.0, 0.0}, short_out[3] = {9.0, 9.0, 9.0};
+    CHECK(aim_sym_rep_ci_project_batch(rep, e_irrep, 2, 3, short_a, short_b, NULL, 1, E, short_in, short_out) == AIM_ERR_UNSUPPORTED,
+          "a non-closed truncated determinant set is refused");
+    CHECK(short_out[0] == 0.0 && short_out[1] == 0.0 && short_out[2] == 0.0,
+          "a refused projector leaves no partial symmetry result");
 
     /* A partner pair in the traceless quadratic representation; its equal average is invariant at ranks one and two. */
     const int32_t mid[2] = {7, 7}, ir[2] = {e_irrep, e_irrep}, component[2] = {0, 1};
