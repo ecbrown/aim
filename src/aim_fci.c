@@ -4825,7 +4825,7 @@ static int32_t aim_4c_spinor_span_check_time_reversal(const aim_4c_spinor_span *
     return defect <= 1e-9 * scale ? AIM_OK : AIM_ERR_PRECISION;
 }
 
-static int32_t aim_4c_spinor_one_electron(const aim_wfn *molecule, const aim_4c_spinor_span *span,
+AIM_INTERNAL int32_t aim_4c_spinor_one_electron(const aim_wfn *molecule, const aim_4c_spinor_span *span,
                                            double *h_re, double *h_im, double *overlap_defect_out)
 {
     const int32_t nprim = span->n_primitives, n = span->n_spinors;

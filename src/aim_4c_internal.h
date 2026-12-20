@@ -434,6 +434,10 @@ typedef struct aim_4c_spinor_integrals {
     char span_source[64];
 } aim_4c_spinor_integrals;
 
+/* Independent one-electron projection in the supplied spinor span. */
+AIM_INTERNAL int32_t aim_4c_spinor_one_electron(const aim_wfn *molecule, const aim_4c_spinor_span *span,
+                                               double *h_re, double *h_im, double *overlap_defect_out);
+
 /* Build h and the requested exact no-pair DC, DCG or DCB operator in the
  * supplied span. `integrals_out` must be zero-initialized. The molecular
  * object contributes nuclear charges, positions, and the declared point/

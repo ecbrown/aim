@@ -2436,7 +2436,7 @@ static int32_t aim_scf_rohf_density_certificate(
         rc = aim_dgemm(1, 0, nao, nao, n_closed, 1.0, rows, rows, 0.0, D + nn);
     if (rc == AIM_OK) {
         memcpy(D + 2u * nn, D, 2u * nn * sizeof(double));
-        rc = aim_ints_sym_project_density(sym, NULL, 2, D, NULL);
+        rc = aim_ints_sym_project_density(sym, NULL, 2, D);
     }
     if (rc == AIM_OK) {
         double da = 0.0, db = 0.0, scale_a = 1.0, scale_b = 1.0;

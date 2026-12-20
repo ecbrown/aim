@@ -126,13 +126,6 @@ static int aim_local_sym_size_mul(size_t a, size_t b, size_t *out)
     return 1;
 }
 
-static int aim_local_sym_size_add(size_t a, size_t b, size_t *out)
-{
-    if (!out || a > SIZE_MAX - b) return 0;
-    *out = a + b;
-    return 1;
-}
-
 static double aim_local_sym_radius_with_slack(double radius, double tolerance)
 {
     return radius + 2.0 * sqrt(3.0) * tolerance;
