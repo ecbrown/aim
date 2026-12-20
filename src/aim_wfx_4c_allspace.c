@@ -243,7 +243,7 @@ static int32_t aim_4c_allspace_order(
     int32_t n_ang = 0, rc = AIM_OK;
     int64_t n_points = 0;
     if (angular_order > 0) {
-        rc = aim_lebedev_sphere(angular_order, 1, &directions, &angular_weights, &n_ang);
+        rc = aim_quad_s2_rule(NULL, angular_order, 1, &n_ang, &directions, &angular_weights);
         if (rc != AIM_OK) return rc;
     }
     for (size_t panel = 0; panel + 1u < sizeof(edges) / sizeof(edges[0]); ++panel) {
@@ -282,7 +282,7 @@ static int32_t aim_4c_allspace_is_radial(aim_4c_allspace_state *state, int32_t *
     static const double radii[] = {0.03, 0.2, 1.0, 4.0};
     double *directions = NULL, *weights = NULL;
     int32_t n_ang = 0;
-    int32_t rc = aim_lebedev_sphere(86, 1, &directions, &weights, &n_ang);
+    int32_t rc = aim_quad_s2_rule(NULL, 86, 1, &n_ang, &directions, &weights);
     if (rc != AIM_OK) { free(directions); free(weights); return rc; }
     if (n_ang <= 0) { free(directions); free(weights); return AIM_ERR_RANGE; }
     int radial = 1;
