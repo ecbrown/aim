@@ -119,7 +119,7 @@ int main(void)
     model.H[8] = 1e12;
     model.keep[0] = model.keep[1] = model.keep[2] = 1;
     const double g3[3] = {1.0, 1.0, 1.0};
-    opts.radius = 0.2;
+    opts.radius = 4.0;
     opts.gradient_tol = 1e-16;
     opts.curvature_tol = 1e-14;
     opts.max_iterations = 2;

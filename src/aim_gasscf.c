@@ -4525,11 +4525,13 @@ static int32_t aim_gas_ensemble_auto_space(
 
 static int32_t aim_gas_ensemble_shared_create(
     aim_ctx *ctx, const aim_wfn *seed, const aim_gasscf_spec *spec,
-    int32_t auto_two_spin_S, aim_gas_ensemble_shared *shared)
+    int32_t auto_two_spin_S, aim_gas_ensemble_shared *shared, const char **failure_stage_out)
 {
     if (shared) memset(shared, 0, sizeof(*shared));
+    if (failure_stage_out) *failure_stage_out = "seed validation";
     if (!ctx || !seed || !spec || !shared || seed->n_atoms < 1 || seed->nao < 1 ||
         !seed->no_C || !seed->no_occ) return AIM_ERR_UNSUPPORTED;
+    if (failure_stage_out) *failure_stage_out = "seed Hamiltonian and external-field validation";
     if (seed->wfx_is_spinor || seed->mo_C_im || seed->n_edf || seed->em_has_gauge_origin ||
         seed->em_has_vec_potential || seed->em_london_giao || seed->em_n_pulse_modes > 0 ||
         seed->nuclear_vel || seed->hamiltonian[0] != '\0') {
@@ -4550,6 +4552,7 @@ static int32_t aim_gas_ensemble_shared_create(
         if (!isfinite(seed->nuclear_zeta[a]) || seed->nuclear_zeta[a] > 0.0) return AIM_ERR_UNSUPPORTED;
     memset(shared, 0, sizeof(*shared));
     const int32_t nao = seed->nao;
+    if (failure_stage_out) *failure_stage_out = "electron count validation";
     if (!isfinite(seed->nelec) || seed->nelec < 1.0 || seed->nelec > 2.0 * (double)nao + 1e-8)
         return AIM_ERR_UNSUPPORTED;
     const int32_t n_elec = (int32_t)llround(seed->nelec);
@@ -4570,9 +4573,11 @@ static int32_t aim_gas_ensemble_shared_create(
         aim_gas_ensemble_shared_free(shared);
         return AIM_ERR_NOMEM;
     }
+    if (failure_stage_out) *failure_stage_out = "one-electron AO integral construction";
     int32_t rc = aim_md_int1e(seed, shared->S_ao, T_ao, V_ao);
     for (size_t i = 0u; i < nn && rc == AIM_OK; ++i) shared->h_ao[i] = T_ao[i] + V_ao[i];
     if (rc == AIM_OK) {
+        if (failure_stage_out) *failure_stage_out = "overlap rank determination";
         memcpy(S_eig, shared->S_ao, nn * sizeof(double));
         rc = aim_dsyev(nao, S_eig, s_eval, s_vec);
     }
@@ -4592,15 +4597,19 @@ static int32_t aim_gas_ensemble_shared_create(
     shared->n_mo = n_mo;
     shared->C_mo = (double *)calloc((size_t)n_mo * (size_t)nao, sizeof(double));
     if (!shared->C_mo) { aim_gas_ensemble_shared_free(shared); return AIM_ERR_NOMEM; }
+    if (failure_stage_out) *failure_stage_out = "orthonormal orbital frame construction";
     rc = aim_gas_build_full_orthonormal_orbitals(seed, n_mo, shared->S_ao, shared->C_mo);
     if (rc != AIM_OK) { aim_gas_ensemble_shared_free(shared); return rc; }
 
+    if (failure_stage_out) *failure_stage_out = "two-electron integral plan construction";
     shared->ints = aim_ints_create(seed);
     if (!shared->ints) { aim_gas_ensemble_shared_free(shared); return AIM_ERR_NOMEM; }
+    if (failure_stage_out) *failure_stage_out = "point-group integral plan construction";
     shared->sym = aim_gas_sym_create(ctx, seed, shared->ints, shared->S_ao, shared->h_ao);
     if (!shared->sym) { aim_gas_ensemble_shared_free(shared); return AIM_ERR_NOMEM; }
 
     if (spec->n_gas > 0) {
+        if (failure_stage_out) *failure_stage_out = "explicit GAS space validation";
         shared->n_gas = spec->n_gas;
         for (int32_t g = 0; g < shared->n_gas; ++g) {
             if (spec->gas_norb[g] < 1 || spec->cum_min[g] < 0 || spec->cum_max[g] < spec->cum_min[g] ||
@@ -4622,12 +4631,14 @@ static int32_t aim_gas_ensemble_shared_create(
             ((n_elec >= shared->n_active_electrons && ((n_elec - shared->n_active_electrons) & 1) == 0)
                 ? (n_elec - shared->n_active_electrons) / 2 : -1);
     } else {
+        if (failure_stage_out) *failure_stage_out = "automatic GAS space construction";
         rc = aim_gas_ensemble_auto_space(ctx, shared, auto_two_spin_S);
         if (rc != AIM_OK) {
             aim_gas_ensemble_shared_free(shared);
             return rc;
         }
     }
+    if (failure_stage_out) *failure_stage_out = "GAS orbital and electron consistency validation";
     if (shared->n_active < 1 || shared->n_active > AIM_GASSCF_MAX_ACT_ORBITALS ||
         shared->n_inactive < 0 || shared->n_inactive + shared->n_active > n_mo ||
         2 * shared->n_inactive + shared->n_active_electrons != n_elec ||
@@ -4635,6 +4646,7 @@ static int32_t aim_gas_ensemble_shared_create(
         aim_gas_ensemble_shared_free(shared);
         return AIM_ERR_UNSUPPORTED;
     }
+    if (failure_stage_out) *failure_stage_out = "orbital space label allocation";
     shared->orb_space = (int32_t *)malloc((size_t)n_mo * sizeof(int32_t));
     shared->orb_space_active = (int32_t *)malloc((size_t)shared->n_active * sizeof(int32_t));
     if (!shared->orb_space || !shared->orb_space_active) {
@@ -4669,13 +4681,16 @@ static int32_t aim_gas_ensemble_shared_create(
         (imported->sym.constrained || strcmp(new_sym_report->label, "C1") == 0);
     if (preserve_imported_frame)
         memcpy(shared->C_mo, imported->C_mo, (size_t)n_mo * (size_t)nao * sizeof(double));
-    else
+    else {
+        if (failure_stage_out) *failure_stage_out = "symmetry adaptation of the shared orbital frame";
         rc = aim_gas_sym_adapt(shared->sym, shared->S_ao, n_mo, shared->n_inactive,
                                shared->n_active, shared->orb_space, shared->C_mo);
+    }
     if (rc != AIM_OK) { aim_gas_ensemble_shared_free(shared); return rc; }
 
     double nuc_self = 0.0;
     int32_t external_centers = 0;
+    if (failure_stage_out) *failure_stage_out = "nuclear repulsion construction";
     rc = aim_center_repulsion(seed->n_atoms, seed->atomic_Z, seed->atom_xyz,
         seed->center_role, &shared->v_nn, &nuc_self, &external_centers);
     if (rc != AIM_OK || external_centers || !isfinite(shared->v_nn)) {
@@ -4697,13 +4712,18 @@ static int32_t aim_gas_ensemble_shared_create(
         aim_gas_ensemble_shared_free(shared);
         return AIM_ERR_NOMEM;
     }
+    if (failure_stage_out) *failure_stage_out = "active Hamiltonian transform and integral evaluation";
     rc = aim_gas_eval_ao_and_eri(ctx, aim_gas_ensemble_hamiltonian_ints(shared), shared->sym, nao, n_mo,
         shared->n_inactive, shared->n_active, shared->C_mo, shared->h_ao, shared->v_nn,
         shared->gamma1_zero, shared->F_inactive_ao, shared->F_active_ao, shared->h_eff_active,
         shared->eri_active, shared->J_active_pairs, &shared->e_inactive_vnn);
-    if (rc == AIM_OK) rc = aim_gas_sym_rep_create(shared->sym, &shared->rep);
+    if (rc == AIM_OK) {
+        if (failure_stage_out) *failure_stage_out = "finite-group representation construction";
+        rc = aim_gas_sym_rep_create(shared->sym, &shared->rep);
+    }
     if (rc == AIM_ERR_UNSUPPORTED && shared->sym &&
         aim_gas_sym_report_get(shared->sym)->mode == AIM_SYM_MODE_AUTO) {
+        if (failure_stage_out) *failure_stage_out = "exact axial symmetry construction";
         rc = aim_axial_orbitals_create(seed, shared->S_ao, shared->h_ao, n_mo,
                                        shared->C_mo, shared->orb_space, 1e-10, &shared->axial);
         if (rc == AIM_OK) {
@@ -4720,10 +4740,12 @@ static int32_t aim_gas_ensemble_shared_create(
             }
         }
     }
-    if (rc == AIM_OK && !shared->exact_axial) rc = aim_gas_sym_active_rep_actions(
-        shared->sym, shared->n_active, nao, shared->S_ao,
-        shared->C_mo + (size_t)shared->n_inactive * (size_t)nao,
-        &shared->U_all_ops, &shared->n_ops);
+    if (rc == AIM_OK && !shared->exact_axial) {
+        if (failure_stage_out) *failure_stage_out = "active-space spatial representation construction";
+        rc = aim_gas_sym_active_rep_actions(shared->sym, shared->n_active, nao, shared->S_ao,
+            shared->C_mo + (size_t)shared->n_inactive * (size_t)nao,
+            &shared->U_all_ops, &shared->n_ops);
+    }
     if (rc == AIM_OK) snprintf(shared->symmetry_group, sizeof(shared->symmetry_group), "%s",
         shared->exact_axial ? shared->axial_group : aim_gas_sym_report_get(shared->sym)->label);
     if (rc != AIM_OK) { aim_gas_ensemble_shared_free(shared); return rc; }
@@ -6405,6 +6427,7 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
     memset(&work, 0, sizeof(work));
     int32_t rc = AIM_OK;
     const char *failure_stage = "ensemble request validation";
+    char failure_context[128] = "";
     if (!requests || !resolved || !keys || !request_sector || !request_root || !state_outputs || !state_wfns)
         rc = AIM_ERR_NOMEM;
     for (size_t i = 0u; i < n_state && rc == AIM_OK; ++i) {
@@ -6430,9 +6453,10 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
         for (size_t i = 0u; i < n_state; ++i) if (requests[i].has_multiplicity &&
             requests[i].multiplicity > 0 && requests[i].multiplicity - 1 > auto_two_spin_S)
             auto_two_spin_S = requests[i].multiplicity - 1;
-        failure_stage = "orbital and automatic GAS setup";
+        const char *shared_failure_stage = NULL;
         rc = aim_gas_ensemble_shared_create(ctx, seed_wfn, common,
-            auto_two_spin_S, &shared);
+            auto_two_spin_S, &shared, &shared_failure_stage);
+        if (rc != AIM_OK && shared_failure_stage) failure_stage = shared_failure_stage;
     }
     if (rc == AIM_OK) {
         report.n_inactive = shared.n_inactive;
@@ -6474,7 +6498,17 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
             shared.U_all_ops, shared.h_eff_active, shared.eri_active, root_tol);
         if (rc != AIM_OK && sectors[b].setup_failure_stage)
             failure_stage = sectors[b].setup_failure_stage;
-        if (rc != AIM_OK) break;
+        if (rc != AIM_OK) {
+            if (strcmp(failure_stage, "exact-sector multiroot CI solve") == 0) {
+                const aim_gas_ci_multiroot_report *sr = &sectors[b].solve_report;
+                snprintf(failure_context, sizeof(failure_context),
+                    "sector %zu det %d rank %d dense %d it %d roots %d/%d residual %.3e stagnated %d",
+                    b, (int)sectors[b].n_det, (int)sr->sector_dimension, (int)sr->used_dense,
+                    (int)sr->iterations, (int)sr->converged_roots, (int)sectors[b].n_roots,
+                    sr->max_residual, (int)sr->stagnated);
+            }
+            break;
+        }
         failure_stage = "CI sector weight storage";
         sectors[b].global_weights = (double *)calloc((size_t)sectors[b].n_roots, sizeof(double));
         sectors[b].block_weights = (double *)calloc((size_t)sectors[b].n_roots, sizeof(double));
@@ -6792,6 +6826,9 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
                 joint_report.last_inner_failure_stage, joint_report.last_inner_status,
                 joint_report.last_inner_status, joint_report.last_inner_iterations,
                 joint_report.last_inner_residual_norm, joint_report.projected_gradient_norm);
+        else if (failure_context[0])
+            snprintf(detail, sizeof(detail), "joint GASSCF %s failed: %.120s",
+                failure_stage, failure_context);
         else if (strcmp(failure_stage, "coupled Newton optimization") == 0)
             snprintf(detail, sizeof(detail),
                 "joint GASSCF Newton failed (status %d; inner %d/%d; candidate %d; projected gradient %.2e)",
