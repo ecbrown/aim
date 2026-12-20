@@ -361,19 +361,23 @@ typedef struct aim_scf_sym_report {
     int32_t symmetric_used;     /* 1: the symmetric configuration was the lower one, and is the state of the wavefunction */
     int32_t symmetric_filled;   /* the lower symmetric configuration has the split shell completed (1) or emptied (0) */
     double  e_sym_filled, e_sym_emptied; /* the total energies of the two symmetric configurations, the shell filled and emptied (0: did not converge) */
-    /* High-spin ROHF comparison. `reference` is the lowest ordinary candidate before the complete-level start; its
+    int32_t symmetric_unrestricted_stability; /* unrestricted Hessian status of the lowest converged symmetric comparator */
+    int32_t symmetric_constrained_stability;  /* full-group tangent Hessian status of that comparator */
+    /* Full-group ROHF/HF comparison. `reference` is the ordinary candidate before the irrep-multiplet start; its
      * symmetry is checked separately for alpha and beta. A target status of 1 means no nested integer occupation of
-     * complete core-H eigenspaces matched these counts; it does not establish that no full-group determinant exists.
-     * Status 2 means a target start was available but no full-group candidate was certified; status 3 means one was. */
+     * complete finite/axial core-H irrep multiplets matched these counts; it does not establish that no full-group
+     * determinant exists. Status 2 means a target start was available but no full-group candidate was certified;
+     * status 3 means one was. */
     int32_t rohf_symmetry_group_kind; /* 0 none, 1 certified finite group, 2 continuous axial group */
     int32_t rohf_reference_symmetry;  /* -1 unverified, 0 broken, 1 full group */
-    double  rohf_reference_energy;    /* ordinary candidate before full-group starts, Ha */
+    double  rohf_reference_energy;    /* ordinary candidate before full-group starts, Ha; NaN if it did not converge */
     double  rohf_reference_alpha_defect, rohf_reference_beta_defect;
-    int32_t rohf_target_status;       /* 0 not tried, 1 no complete-level occupation, 2 no certified candidate, 3 certified */
+    int32_t rohf_target_status;       /* 0 not tried, 1 no complete-irrep occupation, 2 no certified candidate, 3 certified */
     int32_t rohf_target_aufbau_ok;    /* 1 if the certified candidate is aufbau */
     int32_t rohf_target_unrestricted_stability; /* full unrestricted orbital-Hessian classification */
     double  rohf_target_unrestricted_hessian_min; /* smallest checked unrestricted eigenvalue, Ha */
     int32_t rohf_target_constrained_stability; /* symmetry-preserving tangent classification; unclassified if not built */
+    double  rohf_target_constrained_hessian_min; /* smallest checked invariant-tangent eigenvalue, Ha */
     double  rohf_target_energy;       /* certified full-group candidate, Ha (0 if none) */
     double  rohf_target_alpha_defect, rohf_target_beta_defect;
     int32_t rohf_target_used;         /* the certified target is the returned state */
@@ -2909,6 +2913,24 @@ AIM_INTERNAL aim_wfn *aim_wfn_scf_shells_field(
     int32_t coeffs_are_norm,
     int32_t net_charge,
     int32_t multiplicity,
+    const double electric_field_xyz[3],
+    double *scf_energy_out);
+AIM_INTERNAL aim_wfn *aim_wfn_scf_shells_target_field(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *atomic_Z,
+    const double *atom_xyz,
+    int32_t n_sh,
+    const int32_t *sh_a,
+    const int32_t *sh_l,
+    const int32_t *sh_n,
+    const double *exps,
+    const double *cfs,
+    int32_t is_cartesian,
+    int32_t coeffs_are_norm,
+    int32_t net_charge,
+    int32_t multiplicity,
+    aim_scf_state_target target,
     const double electric_field_xyz[3],
     double *scf_energy_out);
 AIM_INTERNAL void aim_gasscf_state_destroy(aim_gasscf_state *st);

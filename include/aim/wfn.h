@@ -226,6 +226,18 @@ AIM_API aim_wfn *aim_wfn_from_geometry_field(
     const double electric_field_xyz[3],
     double *scf_energy_out);
 
+/* Explicit target for native geometry/basis SCF entry points. LOWEST retains
+ * the ordinary lowest-Aufbau stationary-state policy. FULL_GROUP requests a
+ * stationary determinant whose alpha and beta densities each preserve the
+ * certified full finite or continuous axial group; it returns NULL when that
+ * state cannot be initialized, converged, or certified. The target may lie
+ * above a separate lower symmetry-broken stationary state, and its unrestricted
+ * stability is reported independently from symmetry-preserving tangent stability. */
+typedef enum aim_scf_state_target {
+    AIM_SCF_TARGET_LOWEST = 0,
+    AIM_SCF_TARGET_FULL_GROUP = 1
+} aim_scf_state_target;
+
 /* Attach AIMAll / ECP <EDF> core electron density primitives:
  * rho_EDF(r) = sum_k edf_coeff[k] * |r - R_{edf_atom[k]}|^0 * x^lx y^ly z^lz exp(-edf_exp[k] |r - R|^2) */
 AIM_API int32_t aim_wfn_set_edf_primitives(
