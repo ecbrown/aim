@@ -1255,6 +1255,7 @@ typedef struct aim_wfn_regional_sampler {
     int32_t owner_fold;
     const int32_t *owner_permutation; /* [owner_fold * n_owner_attrs] */
     const double *owner_rotation; /* [owner_fold * 9], world-frame row-major */
+    const double *owner_dipole_projector; /* [n_output_rows * 9], row-stabilizer polar-vector projectors */
 } aim_wfn_regional_sampler;
 
 typedef struct aim_wfn_regional_workspace {
@@ -1373,7 +1374,8 @@ static int32_t aim_wfn_regional_sample_owner(
         sampler->owner_batch_rows > sampler->n_output_rows - sampler->owner_batch_start ||
         sampler->owner_batch_rows > AIM_BASIN_MAX_CHANNELS / AIM_WFN_OWNER_CHANNELS ||
         sampler->owner_fold <= 0 || !sampler->owner_to_row || !sampler->owner_permutation ||
-        !sampler->owner_rotation || (owner < -1 || owner >= sampler->n_owner_attrs)) return AIM_ERR_ARG;
+        !sampler->owner_rotation || !sampler->owner_dipole_projector ||
+        (owner < -1 || owner >= sampler->n_owner_attrs)) return AIM_ERR_ARG;
     const int32_t n_channels = sampler->owner_batch_rows * AIM_WFN_OWNER_CHANNELS;
     for (int32_t ch = 0; ch < n_channels; ++ch) channel_values[ch] = 0.0;
     *rho_out = 0.0;
@@ -1422,8 +1424,12 @@ static int32_t aim_wfn_regional_sample_owner(
         double dipole[3], image_dipole[3] = {0.0, 0.0, 0.0};
         for (int32_t q = 0; q < 3; ++q) dipole[q] = -rho * (xyz[q] - sampler->rows[source_row].center[q]);
         const double *rotation = &sampler->owner_rotation[(size_t)op * 9u];
+        double rotated_dipole[3] = {0.0, 0.0, 0.0};
         for (int32_t q = 0; q < 3; ++q)
-            for (int32_t p = 0; p < 3; ++p) image_dipole[q] += rotation[3 * q + p] * dipole[p];
+            for (int32_t p = 0; p < 3; ++p) rotated_dipole[q] += rotation[3 * q + p] * dipole[p];
+        const double *projector = &sampler->owner_dipole_projector[9u * (size_t)row];
+        for (int32_t q = 0; q < 3; ++q)
+            for (int32_t p = 0; p < 3; ++p) image_dipole[q] += projector[3 * q + p] * rotated_dipole[p];
         for (int32_t q = 0; q < 3; ++q) channel_values[block + AIM_WFN_OWNER_DIPOLE_X + q] += image_dipole[q];
         *rho_out += rho;
     }
@@ -1817,6 +1823,126 @@ static int32_t aim_wfn_regional_shared_origin_attr(
     return fold > 1 && fold <= AIM_FLOW_WEDGE_MAX_OPS ? center_attr : -1;
 }
 
+static int32_t aim_wfn_regional_prepare_owner_dipole_projectors(
+    const aim_sym_group *group, const aim_basin_field *field, const aim_atom_result *rows,
+    const double *attr_xyz, const int32_t *owner_to_row, int32_t nattr, int32_t n_rows,
+    double **projector_out)
+{
+    if (!group || !field || !rows || !attr_xyz || !owner_to_row || nattr <= 0 || n_rows <= 0 || !projector_out)
+        return AIM_ERR_ARG;
+    *projector_out = NULL;
+    if (group->n_ops <= 0 || !group->ops || !aim_all_finite(field->origin, 3) ||
+        (size_t)n_rows > SIZE_MAX / (9u * sizeof(double)) ||
+        (size_t)n_rows > SIZE_MAX / sizeof(int32_t) ||
+        (size_t)nattr > SIZE_MAX / sizeof(uint8_t)) return AIM_ERR_RANGE;
+    double *projectors = (double *)calloc((size_t)n_rows * 9u, sizeof(*projectors));
+    int32_t *counts = (int32_t *)calloc((size_t)n_rows, sizeof(*counts));
+    uint8_t *used = (uint8_t *)malloc((size_t)nattr * sizeof(*used));
+    uint8_t *seen_rows = (uint8_t *)malloc((size_t)n_rows * sizeof(*seen_rows));
+    if (!projectors || !counts || !used || !seen_rows) {
+        free(projectors); free(counts); free(used); free(seen_rows);
+        return AIM_ERR_NOMEM;
+    }
+    aim_sym_site_wedge wedge = {0};
+    const int32_t wedge_status = aim_sym_build_site_wedge(group, -1, field->origin, &wedge);
+    if (wedge_status != AIM_OK || wedge.n_stab_ops <= 0 || !wedge.stab_op_indices) {
+        aim_sym_site_wedge_free(&wedge);
+        free(projectors); free(counts); free(used); free(seen_rows);
+        return wedge_status != AIM_OK ? wedge_status : AIM_ERR_CONVERGE;
+    }
+    const double tolerance = group->site_tol > 0.0 ? group->site_tol : fmax(1e-6, 10.0 * group->geom_tol);
+    if (!(tolerance > 0.0) || !isfinite(tolerance) || !isfinite(tolerance * tolerance)) {
+        aim_sym_site_wedge_free(&wedge);
+        free(projectors); free(counts); free(used); free(seen_rows);
+        return AIM_ERR_CONVERGE;
+    }
+    int32_t certified = 1;
+    for (int32_t op_slot = 0; op_slot < wedge.n_stab_ops && certified; ++op_slot) {
+        const int32_t op_index = wedge.stab_op_indices[op_slot];
+        if (op_index < 0 || op_index >= group->n_ops) { certified = 0; break; }
+        const aim_sym_op *op = &group->ops[op_index];
+        memset(used, 0, (size_t)nattr * sizeof(*used));
+        memset(seen_rows, 0, (size_t)n_rows * sizeof(*seen_rows));
+        for (int32_t owner = 0; owner < nattr; ++owner) {
+            double image[3];
+            aim_sym_apply_point(op, group->com, attr_xyz + 3u * (size_t)owner, image);
+            int32_t best_owner = -1;
+            double best2 = tolerance * tolerance;
+            for (int32_t candidate = 0; candidate < nattr; ++candidate) {
+                double d2 = 0.0;
+                for (int32_t q = 0; q < 3; ++q) {
+                    const double d = image[q] - attr_xyz[3u * (size_t)candidate + (size_t)q];
+                    d2 += d * d;
+                }
+                if (isfinite(d2) && d2 < best2) { best2 = d2; best_owner = candidate; }
+            }
+            if (best_owner < 0 || used[best_owner]) { certified = 0; break; }
+            const int32_t row = owner_to_row[owner], image_row = owner_to_row[best_owner];
+            if (row < 0 || row >= n_rows || image_row < 0 || image_row >= n_rows ||
+                !isfinite(rows[row].nuclear_charge) || !isfinite(rows[image_row].nuclear_charge) ||
+                fabs(rows[row].nuclear_charge - rows[image_row].nuclear_charge) > 1e-10) {
+                certified = 0;
+                break;
+            }
+            used[best_owner] = 1;
+            double row_image[3], row_error2 = 0.0;
+            aim_sym_apply_point(op, group->com, rows[row].center, row_image);
+            for (int32_t q = 0; q < 3; ++q) {
+                const double d = row_image[q] - rows[image_row].center[q];
+                row_error2 += d * d;
+            }
+            if (!isfinite(row_error2) || row_error2 > tolerance * tolerance) {
+                certified = 0;
+                break;
+            }
+            if (image_row == row && !seen_rows[row]) {
+                if (counts[row] == INT32_MAX) { certified = 0; break; }
+                const double *rotation = op->R;
+                for (int32_t q = 0; q < 9; ++q)
+                    projectors[9u * (size_t)row + (size_t)q] += rotation[q];
+                ++counts[row];
+                seen_rows[row] = 1;
+            }
+        }
+    }
+    aim_sym_site_wedge_free(&wedge);
+    free(used);
+    free(seen_rows);
+    if (!certified) {
+        free(counts);
+        free(projectors);
+        return AIM_ERR_CONVERGE;
+    }
+    for (int32_t row = 0; row < n_rows; ++row) {
+        int32_t active = 0;
+        for (int32_t owner = 0; owner < nattr; ++owner) if (owner_to_row[owner] == row) active = 1;
+        if (!active) {
+            projectors[9u * (size_t)row] = 1.0;
+            projectors[9u * (size_t)row + 4u] = 1.0;
+            projectors[9u * (size_t)row + 8u] = 1.0;
+            continue;
+        }
+        if (counts[row] <= 0) { free(counts); free(projectors); return AIM_ERR_CONVERGE; }
+        double *projector = &projectors[9u * (size_t)row];
+        for (int32_t q = 0; q < 9; ++q) projector[q] /= (double)counts[row];
+        for (int32_t a = 0; a < 3; ++a) {
+            for (int32_t b = 0; b < 3; ++b) {
+                double square = 0.0;
+                for (int32_t q = 0; q < 3; ++q) square += projector[3 * a + q] * projector[3 * q + b];
+                if (!isfinite(projector[3 * a + b]) ||
+                    fabs(projector[3 * a + b] - projector[3 * b + a]) > 2e-8 ||
+                    fabs(square - projector[3 * a + b]) > 2e-8) {
+                    free(counts); free(projectors);
+                    return AIM_ERR_CONVERGE;
+                }
+            }
+        }
+    }
+    free(counts);
+    *projector_out = projectors;
+    return AIM_OK;
+}
+
 static int32_t aim_wfn_regional_add_count(int64_t *total, int64_t value)
 {
     if (!total || *total < 0 || value < 0 || value > INT64_MAX - *total) return AIM_ERR_RANGE;
@@ -1871,9 +1997,18 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
         free(owner_rotation);
         return AIM_ERR_CONVERGE;
     }
+    double *owner_dipole_projector = NULL;
+    status = aim_wfn_regional_prepare_owner_dipole_projectors(
+        symmetry, &field, atoms_out, attr_xyz, row_of_attr, nattr, n_rows, &owner_dipole_projector);
+    if (status != AIM_OK) {
+        free(owner_permutation);
+        free(owner_rotation);
+        return status;
+    }
     sampler.owner_fold = fold;
     sampler.owner_permutation = owner_permutation;
     sampler.owner_rotation = owner_rotation;
+    sampler.owner_dipole_projector = owner_dipole_projector;
 
     aim_basin_channel_field channels = {0};
     channels.shared = &sampler;
@@ -1895,6 +2030,7 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
                 r2 += d * d;
             }
             if (!isfinite(r2) || r2 < 0.0) {
+                free(owner_dipole_projector);
                 free(owner_permutation);
                 free(owner_rotation);
                 return AIM_ERR_RANGE;
@@ -1905,6 +2041,7 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
     const double dipole_tolerance = fmax(1e-12, region_tol_N * full_extent);
     const int32_t max_rows_per_batch = AIM_BASIN_MAX_CHANNELS / AIM_WFN_OWNER_CHANNELS;
     if (max_rows_per_batch <= 0) {
+        free(owner_dipole_projector);
         free(owner_permutation);
         free(owner_rotation);
         return AIM_ERR_RANGE;
@@ -2000,6 +2137,7 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
             aim_wfn_regional_add_count(&total_points, report.n_points) != AIM_OK ||
             !isfinite(total.stationary_boundary_weight) || total.stationary_boundary_weight < 0.0 ||
             !isfinite(diagnostics_out->stationary_boundary_weight + total.stationary_boundary_weight)) {
+            free(owner_dipole_projector);
             free(owner_permutation);
             free(owner_rotation);
             return AIM_ERR_RANGE;
@@ -2066,6 +2204,7 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
             sum_energy_error += radial_error_E_out[row] + angular_error_E_out[row];
             if (!isfinite(sum_population) || !isfinite(sum_energy) || !isfinite(sum_population_error) ||
                 !isfinite(sum_energy_error)) {
+                free(owner_dipole_projector);
                 free(owner_permutation);
                 free(owner_rotation);
                 return AIM_ERR_RANGE;
@@ -2080,6 +2219,7 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
     *sum_population_error_out = sum_population_error;
     *sum_energy_error_out = sum_energy_error;
     *n_basins_out = n_rows;
+    free(owner_dipole_projector);
     free(owner_permutation);
     free(owner_rotation);
     if (status != AIM_OK && status != AIM_ERR_CONVERGE) return status;
