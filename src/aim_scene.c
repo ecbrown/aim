@@ -1040,7 +1040,7 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
     }
 
     if (flags & AIM_SCENE_INCLUDE_CONTOURS) {
-        status = aim_scene_add_contours(out, eval_wfn);
+        status = aim_scene_add_contours(ctx, out, eval_wfn);
         if (status != AIM_OK) {
             goto finish_scene;
         }
