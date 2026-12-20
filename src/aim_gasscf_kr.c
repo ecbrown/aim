@@ -2761,7 +2761,10 @@ static int32_t aim_kr_joint_newton_core(
         gnorm2 += gradient[i] * gradient[i];
     }
     const double gnorm = sqrt(gnorm2);
-    if (gnorm <= tolerance) {
+    /* Only optimization may stop on a small gradient. In response mode the
+     * Hessian must be invertible even for a homogeneous right-hand side,
+     * and a soft mode can amplify a small perturbation. */
+    if (!exact_response_mode && gnorm <= tolerance) {
         if (n_orb > 0u) memset(orbital_step_out, 0, n_orb * sizeof(double));
         if (n_ci > 0u) {
             memset(ci_step_re_out, 0, nvec * sizeof(double));
@@ -2770,7 +2773,6 @@ static int32_t aim_kr_joint_newton_core(
         *gradient_norm_out = gnorm;
         *predicted_reduction_out = 0.0;
         *regularization_shift_out = 0.0;
-        if (exact_response_mode) *linear_residual_out = gnorm;
         free(hc_re); free(hc_im); free(hd_re); free(hd_im); free(lambda_re); free(lambda_im);
         free(gradient); free(hessian); free(eigval); free(eigvec); free(step);
         return AIM_OK;

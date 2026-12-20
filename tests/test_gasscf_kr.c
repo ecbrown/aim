@@ -376,6 +376,24 @@ int main(void)
         ok &= expect(fabs(orbital_response[0] + 1.0) < 1e-12 && fabs(rhs_norm - 1.0) < 1e-12 &&
                          response_residual < 1e-12,
                      "analytical joint response satisfies H x = -d(gradient)/d(parameter)");
+        /* A small CP forcing is still physical. The same homogeneous
+         * equation has no unique response when its tangent is singular. */
+        for (int singular = 0; singular <= 1; ++singular) {
+            const double curvature[1] = {singular ? 0.0 : 1e-6};
+            const double forcing[1] = {singular ? 0.0 : 1e-12};
+            const int32_t rc = aim_gasscf_kr_joint_response_step(
+                3, 2, 1, 0, 1, det_partner, det_phase_re, det_phase_im,
+                root_partner, root_phase_re, root_phase_im, h_re, h_im,
+                h1_re, h1_im, curvature, ci_re, ci_im, weights,
+                NULL, NULL, forcing, 1e-10, 1e-10, orbital_response, NULL, NULL,
+                &rhs_norm, &response_residual);
+            if (singular)
+                ok &= expect(rc == AIM_ERR_PRECISION, "singular homogeneous KR response is refused");
+            else
+                ok &= expect(rc == AIM_OK && fabs(orbital_response[0] + 1e-6) < 1e-17 &&
+                                 fabs(rhs_norm - 1e-12) < 1e-23 && response_residual < 1e-23,
+                             "a soft mode amplifies a forcing smaller than the stationarity tolerance");
+        }
     }
 
     {
