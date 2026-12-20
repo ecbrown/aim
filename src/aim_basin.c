@@ -1527,10 +1527,10 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
     int far_limited = 0;
     if (fd->n_attr <= 1 && reach == 0.0) {
         if (!strict_channels) return 1; /* one centre: all of space */
-        const double far = aim_ray_channel_far_radius(fd, reach, unit_small, &far_limited);
+        const double far_radius = aim_ray_channel_far_radius(fd, reach, unit_small, &far_limited);
         seg[0] = 0.0;
-        seg[1] = far;
-        if (r_far_out) *r_far_out = far;
+        seg[1] = far_radius;
+        if (r_far_out) *r_far_out = far_radius;
         *unresolved = far_limited;
         if (coordinate_limit_out) *coordinate_limit_out = far_limited;
         return 1;
