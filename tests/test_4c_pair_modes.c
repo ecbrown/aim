@@ -26,10 +26,7 @@ static int g_fail;
         }                                                                       \
     } while (0)
 
-typedef struct test_complex {
-    double re;
-    double im;
-} test_complex;
+typedef aim_4c_pair_complex test_complex;
 
 static test_complex z_add(test_complex a, test_complex b)
 {
@@ -144,6 +141,19 @@ static void test_one_electron_analytic_fields(void)
         check_close("one-electron Coulomb endpoint vanishes", pair.coulomb.endpoint, 0.0, 0.0);
         check_close("one-electron Gaunt endpoint vanishes", pair.gaunt.endpoint, 0.0, 0.0);
         check_close("one-electron retardation endpoint vanishes", pair.retardation.endpoint, 0.0, 0.0);
+
+        double density_re[1] = {1.0}, density_im[1] = {0.0};
+        aim_4c_bie_engine eng;
+        memset(&eng, 0, sizeof(eng));
+        eng.d = &d;
+        eng.d_dense_re = density_re;
+        eng.d_dense_im = density_im;
+        const test_complex left = {0.37, -0.21}, right = {-0.14, 0.63};
+        test_complex direct = {NAN, NAN};
+        CHECK(aim_4c_pair_density_bilinear(&eng, &left, &right, &direct) == AIM_OK,
+              "one-electron direct pair contraction succeeds");
+        check_close("one-electron direct pair contraction is exactly zero", direct.re, 0.0, 0.0);
+        check_close("one-electron direct pair contraction has zero imaginary part", direct.im, 0.0, 0.0);
     }
     aim_4c_pair_mode_basis_free(&basis);
 }
@@ -308,6 +318,23 @@ static double mode_field_value(const aim_4c_pair_field_mode *mode, int32_t kind,
     return mode->retardation_potential[axis];
 }
 
+static double mode_pair_value(const aim_4c_pair_mode_basis *basis,
+                              const aim_4c_pair_field_mode *left,
+                              int32_t left_kind, int32_t left_axis,
+                              const aim_4c_pair_field_mode *right,
+                              int32_t right_kind, int32_t right_axis)
+{
+    double sum = 0.0;
+    for (size_t a = 0; a < basis->n_modes; ++a) {
+        const double av = mode_field_value(&left[a], left_kind, left_axis);
+        for (size_t b = 0; b < basis->n_modes; ++b) {
+            const double bv = mode_field_value(&right[b], right_kind, right_axis);
+            sum += basis->ordered_pair_weights[a * basis->n_modes + b] * av * bv;
+        }
+    }
+    return sum;
+}
+
 static size_t find_mode(const aim_4c_pair_mode_basis *basis, int32_t p, int32_t q, int32_t imaginary)
 {
     for (size_t m = 0; m < basis->n_modes; ++m) {
@@ -354,11 +381,21 @@ static void test_two_electron_state(void)
         AIM_SOURCE_DIR "/tests/data/tilted_gaussian_pair_4c.wfx", 1, "CI_UNRELAXED", &status);
     CHECK(d != NULL && status == AIM_OK, "two-electron fixture loads (%d)", status);
     if (!d) return;
+    aim_4c_bie_engine eng;
+    memset(&eng, 0, sizeof(eng));
+    int engine_ready = 0;
     aim_4c_pair_mode_basis basis = {0};
+    aim_4c_pair_field_mode *mx = NULL, *my = NULL;
+    test_complex *tx = NULL, *ty = NULL, *left = NULL, *right = NULL;
+    size_t n2 = 0u;
     int32_t rc = aim_4c_pair_mode_basis_build(d, &basis);
     CHECK(rc == AIM_OK && basis.n_modes == (size_t)d->n_active_spinors * (size_t)d->n_active_spinors,
           "two-electron real mode basis builds (%d)", rc);
     if (rc != AIM_OK) { aim_wfx_4c_density_destroy(d); return; }
+    rc = aim_4c_bie_engine_build(d, AIM_4C_BIE_COULOMB, &eng);
+    CHECK(rc == AIM_OK, "direct pair contraction engine builds (%d)", rc);
+    if (rc != AIM_OK) goto done;
+    engine_ready = 1;
     CHECK(d->n_active_spinors == 2, "two-electron reference has two active spinors");
     if (d->n_active_spinors == 2) {
         check_close("determinant direct cross-mode weight", basis.ordered_pair_weights[1], 1.0, 0.0);
@@ -374,8 +411,8 @@ static void test_two_electron_state(void)
     }
     const double x[3] = {0.013, -0.021, 0.034};
     const double y[3] = {-0.009, 0.027, 0.018};
-    aim_4c_pair_field_mode *mx = (aim_4c_pair_field_mode *)calloc(basis.n_modes, sizeof(*mx));
-    aim_4c_pair_field_mode *my = (aim_4c_pair_field_mode *)calloc(basis.n_modes, sizeof(*my));
+    mx = (aim_4c_pair_field_mode *)calloc(basis.n_modes, sizeof(*mx));
+    my = (aim_4c_pair_field_mode *)calloc(basis.n_modes, sizeof(*my));
     CHECK(mx && my, "two-electron field workspace allocates");
     if (!mx || !my) goto done;
     rc = aim_4c_pair_mode_fields_at(d, &basis, x, (aim_int)basis.n_modes, mx);
@@ -396,25 +433,19 @@ static void test_two_electron_state(void)
     }
     check_close("real-mode pair density equals independent 4c pair-density path", pair_modes, pair_expected, 2e-10);
 
-    const size_t n2 = (size_t)d->n_active_spinors * (size_t)d->n_active_spinors;
-    test_complex *tx = (test_complex *)calloc(n2 * 4u, sizeof(*tx));
-    test_complex *ty = (test_complex *)calloc(n2 * 4u, sizeof(*ty));
-    test_complex *left = (test_complex *)calloc(n2, sizeof(*left));
-    test_complex *right = (test_complex *)calloc(n2, sizeof(*right));
+    n2 = (size_t)d->n_active_spinors * (size_t)d->n_active_spinors;
+    tx = (test_complex *)calloc(n2 * 4u, sizeof(*tx));
+    ty = (test_complex *)calloc(n2 * 4u, sizeof(*ty));
+    left = (test_complex *)calloc(n2, sizeof(*left));
+    right = (test_complex *)calloc(n2, sizeof(*right));
     CHECK(tx && ty && left && right, "direct ordered-transition workspaces allocate");
-    if (!tx || !ty || !left || !right) { free(tx); free(ty); free(left); free(right); goto done; }
+    if (!tx || !ty || !left || !right) goto done;
     direct_transition_matrix(d, x, tx);
     direct_transition_matrix(d, y, ty);
 
     for (int32_t i = 0; i < 3; ++i) {
         for (int32_t j = 0; j < 3; ++j) {
-            double mode_pair = 0.0;
-            for (size_t a = 0; a < basis.n_modes; ++a) {
-                for (size_t b = 0; b < basis.n_modes; ++b) {
-                    mode_pair += basis.ordered_pair_weights[a * basis.n_modes + b] *
-                                 mx[a].current_source_over_c[i] * my[b].current_source_over_c[j];
-                }
-            }
+            const double mode_pair = mode_pair_value(&basis, mx, 2, i, my, 2, j);
             for (size_t pq = 0; pq < n2; ++pq) {
                 left[pq] = tx[4u * pq + 1u + (size_t)i];
                 right[pq] = ty[4u * pq + 1u + (size_t)j];
@@ -422,6 +453,13 @@ static void test_two_electron_state(void)
             const test_complex direct = direct_pair_contract(d, left, right);
             check_close("current pair tensor from modes equals direct Gamma contraction", mode_pair, direct.re, 3e-10);
             CHECK(fabs(direct.im) < 3e-10, "current pair tensor is real (%d,%d)", i, j);
+            test_complex fast = {NAN, NAN};
+            const int32_t fast_rc = aim_4c_pair_density_bilinear(&eng, left, right, &fast);
+            CHECK(fast_rc == AIM_OK, "direct matrix current pair contraction succeeds (%d,%d): %d", i, j, fast_rc);
+            if (fast_rc == AIM_OK) {
+                check_close("direct matrix current pair real part", fast.re, direct.re, 3e-10);
+                check_close("direct matrix current pair imaginary part", fast.im, direct.im, 3e-10);
+            }
         }
     }
 
@@ -434,6 +472,13 @@ static void test_two_electron_state(void)
         const test_complex direct = direct_pair_contract(d, left, right);
         check_close("Coulomb endpoint equals direct Gamma contraction", field.coulomb.endpoint, 0.5 * direct.re, 3e-10);
         CHECK(fabs(direct.im) < 3e-10, "Coulomb endpoint contraction is real");
+        test_complex fast = {NAN, NAN};
+        const int32_t fast_rc = aim_4c_pair_density_bilinear(&eng, left, right, &fast);
+        CHECK(fast_rc == AIM_OK, "direct matrix Coulomb contraction succeeds (%d)", fast_rc);
+        if (fast_rc == AIM_OK) {
+            check_close("direct matrix Coulomb endpoint", field.coulomb.endpoint, 0.5 * fast.re, 3e-10);
+            check_close("direct matrix Coulomb imaginary part", fast.im, 0.0, 3e-10);
+        }
     } else CHECK(0, "Coulomb transition potential reconstruction succeeds");
     double direct_gaunt = 0.0, direct_retardation = 0.0;
     for (int32_t axis = 0; axis < 3; ++axis) {
@@ -445,6 +490,14 @@ static void test_two_electron_state(void)
         test_complex direct = direct_pair_contract(d, left, right);
         direct_gaunt -= 0.5 * direct.re;
         CHECK(fabs(direct.im) < 3e-10, "Gaunt endpoint contraction is real");
+        test_complex fast = {NAN, NAN};
+        int32_t fast_rc = aim_4c_pair_density_bilinear(&eng, left, right, &fast);
+        CHECK(fast_rc == AIM_OK, "direct matrix Gaunt contraction succeeds (%d)", fast_rc);
+        if (fast_rc == AIM_OK) {
+            check_close("direct matrix Gaunt endpoint component", -0.5 * fast.re,
+                        -0.5 * direct.re, 3e-10);
+            check_close("direct matrix Gaunt imaginary part", fast.im, 0.0, 3e-10);
+        }
         if (!mode_transition_matrix(&basis, mx, 2, axis, left) ||
             !mode_transition_matrix(&basis, mx, 4, axis, right)) {
             CHECK(0, "retardation transition-potential reconstruction succeeds");
@@ -453,16 +506,219 @@ static void test_two_electron_state(void)
         direct = direct_pair_contract(d, left, right);
         direct_retardation += 0.5 * direct.re;
         CHECK(fabs(direct.im) < 3e-10, "retardation endpoint contraction is real");
+        fast_rc = aim_4c_pair_density_bilinear(&eng, left, right, &fast);
+        CHECK(fast_rc == AIM_OK, "direct matrix retardation contraction succeeds (%d)", fast_rc);
+        if (fast_rc == AIM_OK) {
+            check_close("direct matrix retardation endpoint component", 0.5 * fast.re,
+                        0.5 * direct.re, 3e-10);
+            check_close("direct matrix retardation imaginary part", fast.im, 0.0, 3e-10);
+        }
     }
     check_close("Gaunt endpoint equals direct Gamma contraction", field.gaunt.endpoint, direct_gaunt, 3e-10);
     check_close("retardation endpoint equals direct Gamma contraction", field.retardation.endpoint,
                 direct_retardation, 3e-10);
 
-    free(tx); free(ty); free(left); free(right);
+    for (int32_t p = 0; p < d->n_active_spinors; ++p) {
+        for (int32_t q = 0; q < d->n_active_spinors; ++q) {
+            const size_t pq = (size_t)p * (size_t)d->n_active_spinors + (size_t)q;
+            left[pq].re = 0.17 + 0.19 * (double)(p + 1) - 0.08 * (double)q;
+            left[pq].im = -0.11 + 0.07 * (double)(q + 1) + 0.03 * (double)p;
+            right[pq].re = -0.23 + 0.05 * (double)(p + 2) + 0.16 * (double)q;
+            right[pq].im = 0.29 - 0.04 * (double)p + 0.09 * (double)(q + 1);
+        }
+    }
+    const test_complex arbitrary_reference = direct_pair_contract(d, left, right);
+    test_complex arbitrary_fast = {NAN, NAN};
+    rc = aim_4c_pair_density_bilinear(&eng, left, right, &arbitrary_fast);
+    CHECK(rc == AIM_OK, "arbitrary complex bilinear contraction succeeds (%d)", rc);
+    if (rc == AIM_OK) {
+        check_close("arbitrary complex bilinear real parity", arbitrary_fast.re, arbitrary_reference.re, 3e-10);
+        check_close("arbitrary complex bilinear imaginary parity", arbitrary_fast.im, arbitrary_reference.im, 3e-10);
+    }
+
+    for (size_t pq = 0; pq < n2; ++pq) tx[pq] = (test_complex){left[pq].re, -left[pq].im};
+    const test_complex conjugated_reference = direct_pair_contract(d, tx, right);
+    CHECK(hypot(conjugated_reference.re - arbitrary_reference.re,
+                conjugated_reference.im - arbitrary_reference.im) > 1e-9,
+          "complex control distinguishes bilinear contraction from left conjugation");
+    for (int32_t p = 0; p < d->n_active_spinors; ++p) {
+        for (int32_t q = 0; q < d->n_active_spinors; ++q) {
+            tx[(size_t)p * (size_t)d->n_active_spinors + (size_t)q] =
+                left[(size_t)q * (size_t)d->n_active_spinors + (size_t)p];
+        }
+    }
+    const test_complex transposed_reference = direct_pair_contract(d, tx, right);
+    CHECK(hypot(transposed_reference.re - arbitrary_reference.re,
+                transposed_reference.im - arbitrary_reference.im) > 1e-9,
+          "complex control distinguishes ordered p,q indices from a transposed field");
+
 done:
+    if (engine_ready) aim_4c_bie_engine_free(&eng);
     free(mx); free(my);
+    free(tx); free(ty); free(left); free(right);
     aim_4c_pair_mode_basis_free(&basis);
     aim_wfx_4c_density_destroy(d);
+}
+
+static void test_pair_bilinear_active_map_and_refusals(void)
+{
+    enum { n_spinors = 3, n2 = n_spinors * n_spinors, n_k2 = 2, n_k2_4 = n_k2 * n_k2 * n_k2 * n_k2 };
+    double d_re[n2], d_im[n2];
+    int32_t nz_p[n2], nz_q[n2];
+    double nz_re[n2], nz_im[n2];
+    double k2_re[n_k2_4], k2_im[n_k2_4];
+    int32_t active_map[n_k2] = {2, 0};
+    aim_4c_k2_nz k2_nz[n_k2_4];
+    test_complex left[n2], right[n2];
+
+    for (int32_t p = 0; p < n_spinors; ++p) {
+        for (int32_t q = 0; q < n_spinors; ++q) {
+            const size_t pq = (size_t)p * n_spinors + (size_t)q;
+            double re, im;
+            if (p == q) {
+                static const double diagonal[3] = {0.42, 0.63, 0.95};
+                re = diagonal[p];
+                im = 0.0;
+            } else if (p < q) {
+                re = 0.025 * (double)(p + q + 1);
+                im = 0.031 * (double)(2 * p - q + 1);
+            } else {
+                re = d_re[(size_t)q * n_spinors + (size_t)p];
+                im = -d_im[(size_t)q * n_spinors + (size_t)p];
+            }
+            d_re[pq] = re;
+            d_im[pq] = im;
+            nz_p[pq] = p;
+            nz_q[pq] = q;
+            nz_re[pq] = re;
+            nz_im[pq] = im;
+            left[pq] = (test_complex){0.16 + 0.11 * (double)p - 0.04 * (double)q,
+                                      -0.12 + 0.03 * (double)p + 0.08 * (double)q};
+            right[pq] = (test_complex){-0.19 + 0.07 * (double)p + 0.14 * (double)q,
+                                       0.21 - 0.05 * (double)p + 0.06 * (double)q};
+        }
+    }
+
+    static const double kappa_by_pair_class[3][3] = {
+        {0.031, -0.017, 0.009},
+        {-0.017, 0.043, 0.022},
+        {0.009, 0.022, -0.028}
+    };
+    size_t knz_count = 0u;
+    for (int32_t u = 0; u < n_k2; ++u) {
+        for (int32_t v = 0; v < n_k2; ++v) {
+            const int32_t uv_class = (u == v) ? u * 2 : 1;
+            for (int32_t x = 0; x < n_k2; ++x) {
+                for (int32_t y = 0; y < n_k2; ++y) {
+                    const int32_t xy_class = (x == y) ? x * 2 : 1;
+                    const size_t k = (((size_t)u * n_k2 + (size_t)v) * n_k2 + (size_t)x) * n_k2 + (size_t)y;
+                    k2_re[k] = kappa_by_pair_class[uv_class][xy_class];
+                    k2_im[k] = 0.0;
+                    k2_nz[knz_count].u = (uint16_t)u;
+                    k2_nz[knz_count].v = (uint16_t)v;
+                    k2_nz[knz_count].x = (uint16_t)x;
+                    k2_nz[knz_count].y = (uint16_t)y;
+                    k2_nz[knz_count].lr = k2_re[k];
+                    k2_nz[knz_count].li = k2_im[k];
+                    ++knz_count;
+                }
+            }
+        }
+    }
+
+    aim_wfx_4c_density d;
+    memset(&d, 0, sizeof(d));
+    d.n_active_spinors = n_spinors;
+    d.electron_count = 2.0;
+    d.xc_tier = AIM_XC_EXACT_2RDM;
+    d.has_active_2rdm = 1;
+    d.n_k2_act = n_k2;
+    d.k2_act_spinors = active_map;
+    d.k2_cum_re = k2_re;
+    d.k2_cum_im = k2_im;
+    d.n_nz = n2;
+    d.nz_ai_p = nz_p;
+    d.nz_ai_q = nz_q;
+    d.nz_re = nz_re;
+    d.nz_im = nz_im;
+    aim_4c_bie_engine eng;
+    memset(&eng, 0, sizeof(eng));
+    eng.d = &d;
+    eng.d_dense_re = d_re;
+    eng.d_dense_im = d_im;
+    eng.n_k2_act = n_k2;
+    eng.k2_nz = k2_nz;
+    eng.n_k2_nz = knz_count;
+
+    const test_complex reference = direct_pair_contract(&d, left, right);
+    test_complex got = {NAN, NAN};
+    int32_t rc = aim_4c_pair_density_bilinear(&eng, left, right, &got);
+    CHECK(rc == AIM_OK, "active-map direct pair contraction succeeds (%d)", rc);
+    if (rc == AIM_OK) {
+        check_close("active-map pair contraction real parity", got.re, reference.re, 3e-12);
+        check_close("active-map pair contraction imaginary parity", got.im, reference.im, 3e-12);
+    }
+
+    aim_wfx_4c_density unit_count_d = d;
+    unit_count_d.electron_count = 1.0;
+    aim_4c_bie_engine unit_count_eng = eng;
+    unit_count_eng.d = &unit_count_d;
+    const test_complex unit_count_reference = direct_pair_contract(&unit_count_d, left, right);
+    CHECK(hypot(unit_count_reference.re, unit_count_reference.im) > 1e-9,
+          "active cumulant control at unit electron count has a nonzero pair contraction");
+    test_complex unit_count_got = {NAN, NAN};
+    rc = aim_4c_pair_density_bilinear(&unit_count_eng, left, right, &unit_count_got);
+    CHECK(rc == AIM_OK, "unit-count active-cumulant contraction succeeds (%d)", rc);
+    if (rc == AIM_OK) {
+        check_close("unit-count active-cumulant real parity", unit_count_got.re,
+                    unit_count_reference.re, 3e-12);
+        check_close("unit-count active-cumulant imaginary parity", unit_count_got.im,
+                    unit_count_reference.im, 3e-12);
+    }
+
+    int32_t swapped_map[n_k2] = {0, 2};
+    aim_wfx_4c_density swapped_d = d;
+    swapped_d.k2_act_spinors = swapped_map;
+    aim_4c_bie_engine swapped_eng = eng;
+    swapped_eng.d = &swapped_d;
+    const test_complex swapped_reference = direct_pair_contract(&swapped_d, left, right);
+    CHECK(hypot(swapped_reference.re - reference.re, swapped_reference.im - reference.im) > 1e-9,
+          "active-map control distinguishes state-local K2 indices from global spinor indices");
+    got = (test_complex){NAN, NAN};
+    rc = aim_4c_pair_density_bilinear(&swapped_eng, left, right, &got);
+    CHECK(rc == AIM_OK, "permuted active-map contraction succeeds (%d)", rc);
+    if (rc == AIM_OK) {
+        check_close("permuted active-map real parity", got.re, swapped_reference.re, 3e-12);
+        check_close("permuted active-map imaginary parity", got.im, swapped_reference.im, 3e-12);
+    }
+
+    test_complex sentinel = {17.25, -8.5};
+    aim_wfx_4c_density unavailable_d = d;
+    unavailable_d.pair_unavailable = 1;
+    aim_4c_bie_engine unavailable_eng = eng;
+    unavailable_eng.d = &unavailable_d;
+    rc = aim_4c_pair_density_bilinear(&unavailable_eng, left, right, &sentinel);
+    CHECK(rc == AIM_ERR_UNSUPPORTED, "unavailable exact pair data are refused");
+    check_close("pair-data refusal preserves real output", sentinel.re, 17.25, 0.0);
+    check_close("pair-data refusal preserves imaginary output", sentinel.im, -8.5, 0.0);
+
+    test_complex invalid_left[n2];
+    memcpy(invalid_left, left, sizeof(invalid_left));
+    invalid_left[0].re = NAN;
+    rc = aim_4c_pair_density_bilinear(&eng, invalid_left, right, &sentinel);
+    CHECK(rc == AIM_ERR_RANGE, "non-finite transition value is refused");
+    check_close("non-finite input refusal preserves real output", sentinel.re, 17.25, 0.0);
+    check_close("non-finite input refusal preserves imaginary output", sentinel.im, -8.5, 0.0);
+
+    aim_4c_k2_nz invalid_k2[n_k2_4];
+    memcpy(invalid_k2, k2_nz, sizeof(invalid_k2));
+    invalid_k2[0].u = (uint16_t)n_k2;
+    aim_4c_bie_engine invalid_eng = eng;
+    invalid_eng.k2_nz = invalid_k2;
+    rc = aim_4c_pair_density_bilinear(&invalid_eng, left, right, &sentinel);
+    CHECK(rc == AIM_ERR_PARSE, "out-of-range active cumulant index is refused");
+    check_close("malformed cumulant refusal preserves real output", sentinel.re, 17.25, 0.0);
+    check_close("malformed cumulant refusal preserves imaginary output", sentinel.im, -8.5, 0.0);
 }
 
 static void test_mode_builder_refusals(void)
@@ -496,6 +752,7 @@ int main(void)
     test_one_electron_analytic_fields();
     test_loaded_one_electron_zero_pair();
     test_two_electron_state();
+    test_pair_bilinear_active_map_and_refusals();
     test_mode_builder_refusals();
     if (g_fail) return 1;
     puts("4c pair transition modes passed");

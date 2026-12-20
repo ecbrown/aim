@@ -15,11 +15,6 @@
 #define AIM_4C_PAIR_E_CAP ((AIM_MAX_PRIM_L + 1) * (AIM_MAX_PRIM_L + 1) * (2 * AIM_MAX_PRIM_L + 2))
 #define AIM_4C_PAIR_MODE_MAX_DENSE_BYTES (64u * 1024u * 1024u)
 
-typedef struct aim_4c_pair_complex {
-    double re;
-    double im;
-} aim_4c_pair_complex;
-
 typedef struct aim_4c_pair_kernel {
     double coulomb;
     double coulomb_source_derivative[3];
@@ -110,6 +105,156 @@ static int32_t aim_4c_pair_mode_transitions_build(
         }
     }
     return pos == n_modes ? AIM_OK : AIM_ERR_RANGE;
+}
+
+static void aim_4c_pair_bilinear_kahan_add(
+    aim_4c_pair_complex value, aim_4c_pair_complex *sum, aim_4c_pair_complex *correction)
+{
+    const double yr = value.re - correction->re;
+    const double tr = sum->re + yr;
+    correction->re = (tr - sum->re) - yr;
+    sum->re = tr;
+    const double yi = value.im - correction->im;
+    const double ti = sum->im + yi;
+    correction->im = (ti - sum->im) - yi;
+    sum->im = ti;
+}
+
+/* Contract transition matrices directly with the state pair density. Unlike the small reference
+ * mode matrix, this uses O(n^2) workspace: D's determinant term is a pair of traces plus two
+ * matrix contractions for exchange, and the active cumulant is streamed from the engine's list. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_density_bilinear(
+    const aim_4c_bie_engine *eng,
+    const aim_4c_pair_complex *left,
+    const aim_4c_pair_complex *right,
+    aim_4c_pair_complex *out)
+{
+    if (!eng || !eng->d || !left || !right || !out) return AIM_ERR_ARG;
+    const aim_wfx_4c_density *d = eng->d;
+    if (d->pair_unavailable || d->xc_tier == AIM_XC_UNAVAILABLE) return AIM_ERR_UNSUPPORTED;
+    if (d->n_active_spinors <= 0 || !isfinite(d->electron_count) || d->electron_count < 0.0 ||
+        !eng->d_dense_re || !eng->d_dense_im) return AIM_ERR_RANGE;
+    if ((d->has_active_2rdm && d->xc_tier != AIM_XC_EXACT_2RDM) ||
+        (!d->has_active_2rdm && d->xc_tier != AIM_XC_NONE && d->xc_tier != AIM_XC_HF_EXCHANGE))
+        return AIM_ERR_UNSUPPORTED;
+    if (!d->has_active_2rdm && d->xc_tier == AIM_XC_NONE && d->electron_count > 1.0 + 1e-12)
+        return AIM_ERR_UNSUPPORTED;
+
+    const size_t n = (size_t)d->n_active_spinors;
+    if (n > SIZE_MAX / n) return AIM_ERR_RANGE;
+    const size_t n2 = n * n;
+    if (n2 > SIZE_MAX / sizeof(aim_4c_pair_complex)) return AIM_ERR_RANGE;
+
+    if (d->has_active_2rdm) {
+        if (d->n_k2_act <= 0 || d->n_k2_act > (int32_t)UINT16_MAX + 1 ||
+            !d->k2_act_spinors || !d->k2_cum_re || !d->k2_cum_im ||
+            eng->n_k2_act != d->n_k2_act || (eng->n_k2_nz > 0u && !eng->k2_nz)) return AIM_ERR_PARSE;
+        for (int32_t u = 0; u < d->n_k2_act; ++u) {
+            const int32_t p = d->k2_act_spinors[u];
+            if (p < 0 || p >= d->n_active_spinors) return AIM_ERR_PARSE;
+            for (int32_t v = 0; v < u; ++v) {
+                if (d->k2_act_spinors[v] == p) return AIM_ERR_PARSE;
+            }
+        }
+    } else if (d->n_k2_act != 0 || d->k2_act_spinors != NULL || d->k2_cum_re != NULL ||
+               d->k2_cum_im != NULL || eng->n_k2_act != 0 || eng->n_k2_nz != 0u || eng->k2_nz != NULL) {
+        return AIM_ERR_PARSE;
+    }
+
+    for (size_t p = 0; p < n; ++p) {
+        for (size_t q = 0; q < n; ++q) {
+            const size_t pq = p * n + q;
+            const size_t qp = q * n + p;
+            const double dr = eng->d_dense_re[pq];
+            const double di = eng->d_dense_im[pq];
+            const double tr = eng->d_dense_re[qp];
+            const double ti = eng->d_dense_im[qp];
+            if (!isfinite(dr) || !isfinite(di) || !isfinite(tr) || !isfinite(ti) ||
+                !isfinite(left[pq].re) || !isfinite(left[pq].im) ||
+                !isfinite(right[pq].re) || !isfinite(right[pq].im)) return AIM_ERR_RANGE;
+            const double scale = fmax(1.0, fmax(fmax(fabs(dr), fabs(di)), fmax(fabs(tr), fabs(ti))));
+            if (fabs(dr - tr) > 128.0 * DBL_EPSILON * scale ||
+                fabs(di + ti) > 128.0 * DBL_EPSILON * scale) return AIM_ERR_PARSE;
+        }
+    }
+
+    /* A validated fixed one-electron state has no ordered pair, so avoid numerical D wedge D
+     * cancellation and preserve the exact zero pair channel. */
+    if (d->fixed_number_zero_pair || (!d->has_active_2rdm && d->xc_tier == AIM_XC_NONE &&
+                                     fabs(d->electron_count - 1.0) <= 1e-12)) {
+        const aim_4c_pair_complex zero = {0.0, 0.0};
+        *out = zero;
+        return AIM_OK;
+    }
+
+    aim_4c_pair_complex *left_density = (aim_4c_pair_complex *)malloc(n2 * sizeof(*left_density));
+    if (!left_density) return AIM_ERR_NOMEM;
+
+    aim_4c_pair_complex sum_left = {0.0, 0.0}, corr_left = {0.0, 0.0};
+    aim_4c_pair_complex sum_right = {0.0, 0.0}, corr_right = {0.0, 0.0};
+    for (size_t pq = 0; pq < n2; ++pq) {
+        const aim_4c_pair_complex density = {eng->d_dense_re[pq], eng->d_dense_im[pq]};
+        aim_4c_pair_bilinear_kahan_add(aim_4c_pair_complex_mul(density, left[pq]),
+                                       &sum_left, &corr_left);
+        aim_4c_pair_bilinear_kahan_add(aim_4c_pair_complex_mul(density, right[pq]),
+                                       &sum_right, &corr_right);
+    }
+
+    /* left_density[s,q] = sum_p D[p,s] A[p,q] = (D^T A)[s,q]. */
+    for (size_t s = 0; s < n; ++s) {
+        for (size_t q = 0; q < n; ++q) {
+            aim_4c_pair_complex sum = {0.0, 0.0}, correction = {0.0, 0.0};
+            for (size_t p = 0; p < n; ++p) {
+                const size_t ps = p * n + s;
+                const size_t pq = p * n + q;
+                const aim_4c_pair_complex density = {eng->d_dense_re[ps], eng->d_dense_im[ps]};
+                aim_4c_pair_bilinear_kahan_add(aim_4c_pair_complex_mul(density, left[pq]),
+                                               &sum, &correction);
+            }
+            left_density[s * n + q] = sum;
+        }
+    }
+
+    aim_4c_pair_complex exchange = {0.0, 0.0}, corr_exchange = {0.0, 0.0};
+    for (size_t s = 0; s < n; ++s) {
+        for (size_t r = 0; r < n; ++r) {
+            aim_4c_pair_complex x = {0.0, 0.0}, corr_x = {0.0, 0.0};
+            for (size_t q = 0; q < n; ++q) {
+                const size_t rq = r * n + q;
+                const aim_4c_pair_complex density = {eng->d_dense_re[rq], eng->d_dense_im[rq]};
+                aim_4c_pair_bilinear_kahan_add(aim_4c_pair_complex_mul(left_density[s * n + q], density),
+                                               &x, &corr_x);
+            }
+            aim_4c_pair_bilinear_kahan_add(
+                aim_4c_pair_complex_mul(x, right[r * n + s]), &exchange, &corr_exchange);
+        }
+    }
+
+    aim_4c_pair_complex cumulant = {0.0, 0.0}, corr_cumulant = {0.0, 0.0};
+    for (size_t nz = 0; nz < eng->n_k2_nz; ++nz) {
+        const aim_4c_k2_nz *knz = &eng->k2_nz[nz];
+        if ((size_t)knz->u >= (size_t)d->n_k2_act || (size_t)knz->v >= (size_t)d->n_k2_act ||
+            (size_t)knz->x >= (size_t)d->n_k2_act || (size_t)knz->y >= (size_t)d->n_k2_act ||
+            !isfinite(knz->lr) || !isfinite(knz->li)) {
+            free(left_density);
+            return AIM_ERR_PARSE;
+        }
+        const size_t p = (size_t)d->k2_act_spinors[knz->u];
+        const size_t q = (size_t)d->k2_act_spinors[knz->v];
+        const size_t r = (size_t)d->k2_act_spinors[knz->x];
+        const size_t s = (size_t)d->k2_act_spinors[knz->y];
+        const aim_4c_pair_complex kappa = {knz->lr, knz->li};
+        const aim_4c_pair_complex term = aim_4c_pair_complex_mul(
+            kappa, aim_4c_pair_complex_mul(left[p * n + q], right[r * n + s]));
+        aim_4c_pair_bilinear_kahan_add(term, &cumulant, &corr_cumulant);
+    }
+
+    free(left_density);
+    const aim_4c_pair_complex result = aim_4c_pair_complex_add(
+        aim_4c_pair_complex_sub(aim_4c_pair_complex_mul(sum_left, sum_right), exchange), cumulant);
+    if (!isfinite(result.re) || !isfinite(result.im)) return AIM_ERR_RANGE;
+    *out = result;
+    return AIM_OK;
 }
 
 static void aim_4c_pair_mode_kahan_add(double value, double *sum, double *correction)

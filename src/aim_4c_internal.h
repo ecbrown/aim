@@ -203,6 +203,13 @@ typedef struct aim_4c_pair_mode_transition {
     uint8_t n_terms;
 } aim_4c_pair_mode_transition;
 
+/* Complex value used for ordered spinor-transition matrices and their bilinear pair-density
+ * contraction. The contraction is bilinear (no complex conjugation). */
+typedef struct aim_4c_pair_complex {
+    double re;
+    double im;
+} aim_4c_pair_complex;
+
 /* Full small-reference representation. `ordered_pair_weights` is W = Re(U^T Gamma U),
  * row-major [n_modes * n_modes]. Primitive coefficients are copied once in the four-component
  * order L-alpha, L-beta, S-alpha, S-beta, packed as [primitive][component][spinor]. This object
@@ -268,6 +275,13 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_field_contract(
     const double *ordered_pair_weights,
     const aim_4c_pair_field_mode *modes,
     aim_4c_pair_field_result *out);
+/* Contract two row-major complex transition matrices A[p,q] and B[r,s] against
+ * D[p,q]D[r,s] - D[p,s]D[r,q] + kappa[p,q,r,s], using the engine's validated state. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_density_bilinear(
+    const aim_4c_bie_engine *eng,
+    const aim_4c_pair_complex *left,
+    const aim_4c_pair_complex *right,
+    aim_4c_pair_complex *out);
 /* `basis_out` must be zero-initialized and is unchanged on failure. */
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_mode_basis_build(
     const aim_wfx_4c_density *density, aim_4c_pair_mode_basis *basis_out);
