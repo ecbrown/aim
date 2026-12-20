@@ -981,7 +981,10 @@ static int32_t axial_tensor_check(
     int32_t order, const double *input, double *t, double *worst)
 {
     int32_t length = 1;
-    for (int32_t j = 0; j < order; ++j) length *= n;
+    for (int32_t j = 0; j < order; ++j) {
+        if (length > INT32_MAX / n) return AIM_ERR_RANGE;
+        length *= n;
+    }
     for (int32_t k = 0; k < length; ++k) if (!isfinite(input[k])) return AIM_ERR_ARG;
     const double *D = input;
     for (int32_t j = 0; j < order; ++j) {
@@ -1025,6 +1028,7 @@ AIM_INTERNAL int32_t aim_axial_rdm_check(
             Q[axial_at(i,j,n)] = p->Q[axial_at(first+i,first+j,p->n_mo)];
     }
     const size_t nn = (size_t)n*(size_t)n;
+    if (nn > SIZE_MAX / (2u * nn * sizeof(double))) return AIM_ERR_RANGE;
     double *t = (double *)malloc(2u*nn*nn*sizeof(double));
     if (!t) return AIM_ERR_NOMEM;
     double worst = 0.0;
