@@ -17,6 +17,7 @@
 
 #include "aim.h"
 #include "aim_test_threads.h"
+#include "basins_k3_fixtures.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -81,20 +82,17 @@ static aim_wfn *make_he_without_pair_density(void)
                                     &repaired, &st);
 }
 
-/* Two positive centres but a single occupied s Gaussian on He. The proton is held by the verified He basin, so the
- * canonical row set has two nuclear rows although only one attractor was found. */
-static aim_wfn *make_held_heh(void)
+/* Reuse the established shoulder-pair state: three nuclei, two maxima, and a held proton in the first basin. */
+static aim_wfn *make_held_shoulder_pair(void)
 {
-    const double z[2] = {2.0, 1.0}, xyz[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.8};
-    const int32_t shell_atom[1] = {0}, shell_l[1] = {0}, shell_n[1] = {1};
-    const double exponents[1] = {2.0}, coefficients[1] = {1.0};
-    const double occupations[1] = {2.0}, orbital_coefficients[1] = {1.0};
-    aim_wfn *w = aim_wfn_create_gto(2, z, xyz, 1, shell_atom, shell_l, shell_n, exponents, coefficients,
-                                    0, 1, 1, occupations, orbital_coefficients);
-    if (w && aim_wfn_set_rhf_exchange_cumulant(w) != AIM_OK) {
-        aim_wfn_destroy(w);
-        return NULL;
-    }
+    char path[1024];
+    (void)snprintf(path, sizeof(path), "%s/test_basin_entries_held_pair.wfx", AIM_BINARY_DIR);
+    (void)remove(path);
+    if (!k3_write_shoulder_pair(path)) return NULL;
+    int32_t format = 0, status = AIM_ERR_ARG;
+    aim_wfn *w = aim_wfn_load_file(path, &format, NULL, NULL, &status);
+    (void)remove(path);
+    if (status != AIM_OK) { aim_wfn_destroy(w); return NULL; }
     return w;
 }
 
@@ -225,32 +223,37 @@ done:
 
 static int test_held_nucleus_capacity(aim_ctx *ctx)
 {
-    aim_wfn *w = make_held_heh();
-    aim_atom_result basins[2];
-    aim_basin_report reports[2];
+    aim_wfn *w = make_held_shoulder_pair();
+    aim_atom_result basins[3];
+    aim_basin_report reports[3];
     aim_density_basins_report drep;
-    if (!expect(w != NULL, "build the two-centre HeH+ held-nucleus fixture")) return 0;
+    if (!expect(w != NULL, "build the established three-centre held-nucleus fixture")) return 0;
     int ok = 0;
     memset(&drep, 0, sizeof(drep));
     basins[0].N = -17.0;
     reports[0].n_rays = -19;
-    if (!expect(aim_integrate_density_basins_bie(ctx, w, NULL, 1e-2, 1e-2, 200, 1, 1,
+    if (!expect(aim_integrate_density_basins_bie(ctx, w, NULL, 1e-2, 1e-2, 200, 1, 2,
                                                  basins, reports, &drep) == AIM_ERR_RANGE &&
-                (drep.status_flags & AIM_DBAS_NO_ROOM) && drep.n_basins == 0 && drep.n_attractors == 1 &&
+                (drep.status_flags & AIM_DBAS_NO_ROOM) && drep.n_basins == 0 && drep.n_attractors == 2 &&
+                drep.n_nuclear == 2 && drep.n_nuclei_without_attractor == 1 &&
                 basins[0].N == -17.0 && reports[0].n_rays == -19,
-                "one row is insufficient for the held two-centre result, reports NO_ROOM, and leaves output arrays untouched")) goto done;
+                "two rows are insufficient for the held three-centre result and leave outputs untouched")) goto done;
     memset(&drep, 0, sizeof(drep));
-    if (!expect(aim_integrate_density_basins_bie(ctx, w, NULL, 1e-2, 1e-2, 400000, 1, 2,
+    if (!expect(aim_integrate_density_basins_bie(ctx, w, NULL, 1e-2, 1e-2, 400000, 1, 3,
                                                  basins, reports, &drep) == AIM_OK &&
-                drep.n_attractors == 1 && drep.n_nuclear == 1 && drep.n_non_nuclear == 0 && drep.n_basins == 2 &&
+                drep.n_attractors == 2 && drep.n_nuclear == 2 && drep.n_non_nuclear == 0 && drep.n_basins == 3 &&
                 drep.n_nuclei_without_attractor == 1 &&
                 drep.status_flags == AIM_DBAS_NUCLEUS_WITHOUT_ATTRACTOR &&
                 basins[0].atom_index == 0 && basins[0].host_basin == 0 &&
                 fabs(basins[0].nuclear_charge - 3.0) < 1e-12 && fabs(basins[0].N - 2.0) < 1e-2 &&
                 basins[1].atom_index == 1 && basins[1].host_basin == 1 && basins[1].nuclear_charge == 0.0 &&
-                basins[1].N == 0.0 && basins[1].q == 0.0 && reports[0].converged && reports[0].n_rays > 0 &&
-                reports[1].converged && reports[1].n_rays == 0,
-                "the exact two-row result reports the held charge, owner mapping, informational flag, and honest work counts"))
+                basins[1].N == 0.0 && basins[1].q == 0.0 && basins[2].atom_index == 2 &&
+                basins[2].host_basin == 0 && fabs(basins[2].nuclear_charge - 2.0) < 1e-12 && basins[2].N > 0.0 &&
+                fabs(basins[0].N + basins[1].N + basins[2].N - 4.0) < 1e-2 &&
+                fabs(drep.sum_N - 4.0) < 1e-2 && fabs(drep.closure_residual - (drep.sum_N - 4.0)) < 1e-12 &&
+                reports[0].converged && reports[0].n_rays > 0 && reports[1].converged && reports[1].n_rays == 0 &&
+                reports[2].converged && reports[2].n_rays > 0,
+                "three rows preserve the held charge, owner mapping, raw N=4 closure, and work counts"))
         goto done;
     ok = 1;
 done:
