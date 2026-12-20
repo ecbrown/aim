@@ -57,7 +57,7 @@ The figure separates the three-dimensional critical-point graph from the four-di
 
 ifdef::aim-h4-spacetime-graph[]
 .H~4~^3&#43;^ event graph snapshots. Spatial CP counts and types are shown separately from the four-dimensional Hessian inertia. Blue circles are attractors, orange circles bond CPs, green diamonds ring CPs, and the dark square is a cage CP. Dashed connectors are symmetry-derived schematics; gradient paths are unavailable in the source scene.
-image::{aim-h4-spacetime-graph}[Three H4 spatial graph snapshots with event time, spatial topology, and four-dimensional critical-point rank and signature]
+image::{aim-h4-spacetime-graph}[H4 graph snapshots at three event times showing spatial counts and four dimensional signatures]
 endif::[]
 
 At `t=0`, the source has one centre spatial attractor and a finite smooth four-dimensional Hessian. At `t=93.09608755428849` au, a fourfold vertex event has two transverse negative cusp limits; the finite longitudinal/time block contributes one positive and one negative direction, giving `(rank,signature)=(4,-2)`. At `t=166.2929727281521` au, the fourfold vertex event contributes four negative directions, `(4,-4)`. The test computes direct inertia for the finite centre Hessian and the finite 2×2 blocks, then adds the documented negative cusp-limit directions for the vertex events. It does not pass infinities to the finite-matrix inertia routine.
@@ -74,7 +74,7 @@ The internal adaptive scaled-coordinate tests are separate. `c_h4_fedvr_internal
 
 A separate analytic comparator gives a compact smooth density with tetrahedral critical-point branches. It is a dimensionless model, independent of the historical H~4~^3&#43;^ packet and its cusp. For four unit vertex vectors latexmath:[\mathbf v_i] with latexmath:[\sum_i\mathbf v_i=0] and latexmath:[\sum_i\mathbf v_i\mathbf v_i^{\mathsf T}=\tfrac43 I], define
 
-[latexmath]
+[stem]
 ++++
 \rho(\mathbf r,t)=\frac{1}{4}\left(\frac{\alpha(t)}{\pi}\right)^{3/2}
 \sum_{i=1}^4 \exp\!\left[-\alpha(t)\left|\mathbf r-R(t)\mathbf v_i\right|^2\right],
@@ -83,7 +83,7 @@ A separate analytic comparator gives a compact smooth density with tetrahedral c
 
 Along a vertex-axis stationary branch, let latexmath:[q>1] be the ratio of the large Gaussian weight to each of the other three. The stationarity equation is latexmath:[K=(q+3)\ln(q)/(q-1)]. Its fold occurs at latexmath:[q\simeq5.115660866489], latexmath:[K_\ast\simeq3.218741088337]; the central spatial Hessian changes sign at latexmath:[K=4]. The symmetric spatial census is `(1,0,0,0)` at latexmath:[K=2], `(5,4,0,0)` at latexmath:[K=3.8], and `(4,6,4,1)` at latexmath:[K=5].
 
-Choose latexmath:[K(t)=2+t^2], latexmath:[\alpha(t)=1+0.03t^2e^{-(t-3)^2}], and latexmath:[R(t)=\sqrt{3K(t)/(8\alpha(t))}]. At a spatial critical point with latexmath:[\mathbf s=\mathbf r/R], the temporal stationarity equation is latexmath:[\partial_t\ln\rho|_{\rm CP}=\tfrac32\alpha'/\alpha-\tfrac38K'(1-|\mathbf s|^2)=0]. Its vertex branch has temporal extrema at latexmath:[t\simeq1.695989273177] and latexmath:[t\simeq3.302710409885], in addition to the centre event at latexmath:[t=0]. The smooth full-Hessian classifications are `(4,-4)`, `(4,-2)`, and `(4,-4)`: the first vertex event has a positive temporal Schur direction, and the second has a negative one. Both vertex events lie in the latexmath:[K>4] cage regime, so this comparator reproduces the event inertia pattern while its spatial sequence differs from the historical scene. It is an analytic comparator, not a physical dynamics calculation or a replacement for the source anchor.
+Choose latexmath:[K(t)=2+t^2], latexmath:[\alpha(t)=1+0.03t^2e^{-(t-3)^2}], and latexmath:[R(t)=\sqrt{3K(t)/(8\alpha(t))}]. At a spatial critical point with latexmath:[\mathbf s=\mathbf r/R], the temporal stationarity equation is latexmath:[\partial_t\ln\rho|_{\mathrm{CP}}=\tfrac32\alpha'/\alpha-\tfrac38K'(1-|\mathbf s|^2)=0]. Its vertex branch has temporal extrema at latexmath:[t\simeq1.695989273177] and latexmath:[t\simeq3.302710409885], in addition to the centre event at latexmath:[t=0]. The smooth full-Hessian classifications are `(4,-4)`, `(4,-2)`, and `(4,-4)`: the first vertex event has a positive temporal Schur direction, and the second has a negative one. Both vertex events lie in the latexmath:[K>4] cage regime, so this comparator reproduces the event inertia pattern while its spatial sequence differs from the historical scene. It is an analytic comparator, not a physical dynamics calculation or a replacement for the source anchor.
 
 [source,sh]
 ----
