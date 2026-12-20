@@ -141,7 +141,7 @@ static void h4_tetrahedral_non_nuclear_attractor(int force_c1)
     CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0) == AIM_OK &&
           aim_ctx_set_param_f64(ctx, "basin.population_tolerance", 5e-3) == AIM_OK &&
           aim_ctx_set_param_f64(ctx, "basin.energy_tol", 1e-2) == AIM_OK &&
-          aim_ctx_set_param_i64(ctx, "basin.max_rays", 512) == AIM_OK &&
+          aim_ctx_set_param_i64(ctx, "basin.max_rays", 400000) == AIM_OK &&
           (!force_c1 || aim_ctx_set_param_i64(ctx, "basin.c1_symmetry", 1) == AIM_OK) &&
           bp_write_h4_tetra_nna(wfx) && aim_wfx_to_h5(wfx, h5) == AIM_OK,
           "write the tetrahedral H4^3+ one-electron NNA fixture and set bounded regional tolerances");

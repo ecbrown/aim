@@ -9947,7 +9947,8 @@ static int32_t aim_h5_run_project_selected_core_impl(
         free(host_nuc);
         free(row_atom);
     } else if (p2_general_regional) {
-        const int64_t mr = aim_h5_scaled_count(96, opt.scale_factor, 32, 512);
+        /* The regional ray cubature counts traced rays, including angular refinement. */
+        const int64_t mr = aim_ctx_param_i64_or(use_ctx, "basin.max_rays", 400000);
         int32_t regional_rows = 0;
         const aim_sym_state *regional_state = aim_sym_state_installed(use_ctx);
         const aim_sym_group *regional_group = NULL;
