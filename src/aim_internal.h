@@ -957,6 +957,37 @@ typedef struct aim_newton_trust_report {
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_newton_trust_step(
     int32_t n, const double *gradient, aim_newton_hvp_fn hvp, aim_newton_project_fn project, void *user,
     const aim_newton_trust_options *options, double *step, aim_newton_trust_report *report_out /* required */);
+/* Root-targeted stationarity solve for symmetric indefinite Hessians. CGLS minimizes the linearized residual
+ * ||gradient + H step|| in the caller's projected Euclidean tangent space, with an explicit step-norm bound. It is
+ * intended for excited/state-specific and saddle stationary targets, not energy minimization. The exact HVP and
+ * projector contracts above apply. The caller must preserve root identity and accept/reject a trial using the actual
+ * projected stationarity residual. A bounded step may be returned with AIM_OK while linear_converged is false;
+ * AIM_ERR_CONVERGE means Krylov budget exhaustion or a least-squares stationary but inconsistent root equation, and
+ * candidate_available says whether the diagnostic Krylov step remains valid. CGLS squares the Hessian condition number;
+ * near-singular/breakdown cases are reported rather than resolved by an unguarded small pivot. */
+typedef struct aim_newton_root_options {
+    double  radius;             /* positive Euclidean trust radius in caller-scaled coordinates */
+    double  stationarity_tol;   /* nonnegative absolute tolerance for ||gradient + H step|| */
+    int32_t max_iterations;     /* positive CGLS iteration bound */
+} aim_newton_root_options;
+typedef struct aim_newton_root_report {
+    int32_t status;                    /* same status returned by aim_newton_root_step */
+    int32_t iterations;                /* CGLS Krylov iterations */
+    int32_t hvp_applications;          /* exact Hessian-vector callbacks, including initialization */
+    int32_t candidate_available;       /* step is a valid diagnostic/bounded Krylov candidate */
+    int32_t stationary_candidate;      /* initial projected gradient met tolerance; no HVP was probed */
+    int32_t linear_converged;          /* ||gradient + H step|| met stationarity_tol */
+    int32_t least_squares_stationary;  /* normal residual H(gradient + H step) reached roundoff scale */
+    int32_t radius_limited;            /* the unconstrained CGLS line minimizer lay outside the trust ball */
+    int32_t rank_deficient;            /* least-squares stationarity with a nonzero root residual */
+    double  initial_residual_norm;     /* norm of projected gradient */
+    double  linearized_residual_norm;  /* norm of projected gradient + H step */
+    double  predicted_residual_reduction; /* initial_residual_norm - linearized_residual_norm */
+    double  step_norm;
+} aim_newton_root_report;
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_newton_root_step(
+    int32_t n, const double *gradient, aim_newton_hvp_fn hvp, aim_newton_project_fn project, void *user,
+    const aim_newton_root_options *options, double *step, aim_newton_root_report *report_out /* required */);
 AIM_INTERNAL int     aim_inv3x3(const double M[9], double inv[9]);
 /* Newton step -H^{-1} g in the eigenbasis of H, with no absolute threshold on H: returns 0 if H vanishes */
 AIM_INTERNAL int     aim_newton_step3(const double H[9], const double g[3], double step[3]);

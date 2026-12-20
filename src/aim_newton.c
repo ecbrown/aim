@@ -327,3 +327,233 @@ done:
     free(work);
     return rc;
 }
+
+static int32_t aim_newton_root_apply(
+    int32_t n, aim_newton_hvp_fn hvp, aim_newton_project_fn project, void *user,
+    const double *v, double *Hv, int32_t *hvp_applications)
+{
+    memset(Hv, 0, (size_t)n * sizeof(double));
+    int32_t rc = hvp(user, n, v, Hv);
+    ++*hvp_applications;
+    if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, Hv);
+    return rc;
+}
+
+static int32_t aim_newton_root_finish(
+    int32_t status, int32_t n, const double *step, const double *residual,
+    double initial_norm, int32_t iterations, int32_t hvp_applications,
+    int32_t stationary_candidate, int32_t linear_converged, int32_t least_squares_stationary,
+    int32_t radius_limited, int32_t rank_deficient, aim_newton_root_report *report_out)
+{
+    double residual_norm = 0.0, step_norm = 0.0;
+    int32_t rc = aim_newton_norm(n, residual, &residual_norm);
+    if (rc == AIM_OK) rc = aim_newton_norm(n, step, &step_norm);
+    if (rc != AIM_OK) {
+        memset(step, 0, (size_t)n * sizeof(double));
+        memset(report_out, 0, sizeof(*report_out));
+        report_out->status = rc;
+        return rc;
+    }
+    report_out->status = status;
+    report_out->iterations = iterations;
+    report_out->hvp_applications = hvp_applications;
+    report_out->candidate_available = 1;
+    report_out->stationary_candidate = stationary_candidate;
+    report_out->linear_converged = linear_converged;
+    report_out->least_squares_stationary = least_squares_stationary;
+    report_out->radius_limited = radius_limited;
+    report_out->rank_deficient = rank_deficient;
+    report_out->initial_residual_norm = initial_norm;
+    report_out->linearized_residual_norm = residual_norm;
+    report_out->predicted_residual_reduction = initial_norm - residual_norm;
+    report_out->step_norm = step_norm;
+    return status;
+}
+
+int32_t aim_newton_root_step(
+    int32_t n, const double *gradient, aim_newton_hvp_fn hvp, aim_newton_project_fn project, void *user,
+    const aim_newton_root_options *options, double *step, aim_newton_root_report *report_out)
+{
+    if (report_out) memset(report_out, 0, sizeof(*report_out));
+    if (n > 0 && step && (size_t)n <= SIZE_MAX / sizeof(double)) memset(step, 0, (size_t)n * sizeof(double));
+    if (n < 1 || !gradient || !hvp || !options || !step || !report_out ||
+        !(options->radius > 0.0) || !isfinite(options->radius) ||
+        options->stationarity_tol < 0.0 || !isfinite(options->stationarity_tol) ||
+        options->max_iterations < 1) {
+        if (report_out) report_out->status = AIM_ERR_ARG;
+        return AIM_ERR_ARG;
+    }
+    const double radius2 = options->radius * options->radius;
+    if (options->max_iterations > (INT32_MAX - 1) / 2 || !(radius2 > 0.0) || !isfinite(radius2) ||
+        (size_t)n > SIZE_MAX / (5u * sizeof(double))) {
+        report_out->status = AIM_ERR_RANGE;
+        return AIM_ERR_RANGE;
+    }
+    if (!aim_newton_vector_finite(n, gradient)) {
+        report_out->status = AIM_ERR_PRECISION;
+        return AIM_ERR_PRECISION;
+    }
+
+    const size_t nn = (size_t)n;
+    double *work = (double *)calloc(5u * nn, sizeof(double));
+    if (!work) {
+        report_out->status = AIM_ERR_NOMEM;
+        return AIM_ERR_NOMEM;
+    }
+    double *g = work;
+    double *residual = work + nn;
+    double *normal_residual = work + 2u * nn;
+    double *direction = work + 3u * nn;
+    double *Hdirection = work + 4u * nn;
+
+    int32_t rc = aim_dcopy(n, gradient, g);
+    if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, g);
+    double initial_norm = 0.0;
+    if (rc == AIM_OK) rc = aim_newton_norm(n, g, &initial_norm);
+    if (rc != AIM_OK) goto root_fail;
+    rc = aim_dcopy(n, g, residual);
+    if (rc != AIM_OK) goto root_fail;
+    if (initial_norm <= options->stationarity_tol) {
+        rc = aim_newton_root_finish(AIM_OK, n, step, residual, initial_norm, 0, 0,
+                                    1, 1, 0, 0, 0, report_out);
+        free(work);
+        return rc;
+    }
+
+    int32_t iterations = 0, hvp_applications = 0;
+    rc = aim_newton_root_apply(n, hvp, project, user, residual, normal_residual, &hvp_applications);
+    if (rc != AIM_OK) goto root_fail_with_counts;
+    double normal_norm = 0.0;
+    rc = aim_newton_norm(n, normal_residual, &normal_norm);
+    if (rc != AIM_OK) goto root_fail_with_counts;
+    if (normal_norm == 0.0) {
+        rc = aim_newton_root_finish(AIM_ERR_CONVERGE, n, step, residual, initial_norm, 0, hvp_applications,
+                                    0, 0, 1, 0, 1, report_out);
+        free(work);
+        return rc;
+    }
+    rc = aim_dcopy(n, normal_residual, direction);
+    if (rc == AIM_OK) rc = aim_dscal(n, -1.0, direction);
+    if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, direction);
+    if (rc != AIM_OK) goto root_fail_with_counts;
+    const double initial_normal_norm = normal_norm;
+    const double normal_roundoff_tol = 64.0 * DBL_EPSILON * initial_normal_norm;
+    if (!isfinite(normal_roundoff_tol)) { rc = AIM_ERR_PRECISION; goto root_fail_with_counts; }
+
+    int32_t radius_limited = 0, least_squares_stationary = 0, rank_deficient = 0, finished = 0;
+    for (int32_t it = 0; it < options->max_iterations; ++it) {
+        double direction_norm = 0.0;
+        rc = aim_newton_norm(n, direction, &direction_norm);
+        if (rc != AIM_OK) goto root_fail_with_counts;
+        if (!(direction_norm > 0.0)) {
+            least_squares_stationary = 1;
+            rank_deficient = 1;
+            rc = AIM_ERR_CONVERGE;
+            finished = 1;
+            break;
+        }
+
+        rc = aim_newton_root_apply(n, hvp, project, user, direction, Hdirection, &hvp_applications);
+        ++iterations;
+        if (rc != AIM_OK) goto root_fail_with_counts;
+        double Hdirection_norm = 0.0;
+        rc = aim_newton_norm(n, Hdirection, &Hdirection_norm);
+        if (rc != AIM_OK) goto root_fail_with_counts;
+        if (Hdirection_norm == 0.0) {
+            least_squares_stationary = 1;
+            rank_deficient = 1;
+            rc = AIM_ERR_CONVERGE;
+            finished = 1;
+            break;
+        }
+
+        double tau_a = 0.0, tau_b = 0.0;
+        rc = aim_newton_boundary_roots(n, step, direction, options->radius, &tau_a, &tau_b);
+        if (rc != AIM_OK) goto root_fail_with_counts;
+        const double tau = fmax(tau_a, tau_b);
+        if (!(tau > 0.0) || !isfinite(tau)) { rc = AIM_ERR_PRECISION; goto root_fail_with_counts; }
+        const double boundary_compare = sqrt(tau) * Hdirection_norm;
+        if (normal_norm >= boundary_compare) {
+            rc = aim_daxpy(n, tau, direction, step);
+            if (rc == AIM_OK) rc = aim_daxpy(n, tau, Hdirection, residual);
+            if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, step);
+            if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, residual);
+            if (rc != AIM_OK) goto root_fail_with_counts;
+            radius_limited = 1;
+            finished = 1;
+            rc = aim_newton_norm(n, residual, &normal_norm);
+            if (rc != AIM_OK) goto root_fail_with_counts;
+            const int32_t linear_converged = normal_norm <= options->stationarity_tol;
+            rc = aim_newton_root_finish(AIM_OK, n, step, residual, initial_norm, iterations, hvp_applications,
+                                        0, linear_converged, 0, radius_limited, 0, report_out);
+            free(work);
+            return rc;
+        }
+
+        const double ratio = normal_norm / Hdirection_norm;
+        const double alpha = ratio * ratio;
+        if (!(alpha > 0.0) || !isfinite(alpha)) { rc = AIM_ERR_PRECISION; goto root_fail_with_counts; }
+        rc = aim_daxpy(n, alpha, direction, step);
+        if (rc == AIM_OK) rc = aim_daxpy(n, alpha, Hdirection, residual);
+        if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, step);
+        if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, residual);
+        if (rc != AIM_OK) goto root_fail_with_counts;
+
+        double residual_norm = 0.0;
+        rc = aim_newton_norm(n, residual, &residual_norm);
+        if (rc != AIM_OK) goto root_fail_with_counts;
+        if (residual_norm <= options->stationarity_tol) {
+            rc = aim_newton_root_finish(AIM_OK, n, step, residual, initial_norm, iterations, hvp_applications,
+                                        0, 1, 0, 0, 0, report_out);
+            free(work);
+            return rc;
+        }
+
+        rc = aim_newton_root_apply(n, hvp, project, user, residual, normal_residual, &hvp_applications);
+        if (rc != AIM_OK) goto root_fail_with_counts;
+        double new_normal_norm = 0.0;
+        rc = aim_newton_norm(n, normal_residual, &new_normal_norm);
+        if (rc != AIM_OK) goto root_fail_with_counts;
+        if (new_normal_norm <= normal_roundoff_tol) {
+            least_squares_stationary = 1;
+            rank_deficient = 1;
+            finished = 1;
+            rc = aim_newton_root_finish(AIM_ERR_CONVERGE, n, step, residual, initial_norm,
+                                        iterations, hvp_applications, 0, 0,
+                                        least_squares_stationary, 0, rank_deficient, report_out);
+            free(work);
+            return rc;
+        }
+        const double beta_ratio = new_normal_norm / normal_norm;
+        const double beta = beta_ratio * beta_ratio;
+        if (!(beta >= 0.0) || !isfinite(beta)) { rc = AIM_ERR_PRECISION; goto root_fail_with_counts; }
+        rc = aim_dscal(n, beta, direction);
+        if (rc == AIM_OK) rc = aim_daxpy(n, -1.0, normal_residual, direction);
+        if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, direction);
+        if (rc != AIM_OK) goto root_fail_with_counts;
+        normal_norm = new_normal_norm;
+    }
+    if (!finished) rc = AIM_ERR_CONVERGE;
+    if (rc == AIM_ERR_CONVERGE) {
+        rc = aim_newton_root_finish(AIM_ERR_CONVERGE, n, step, residual, initial_norm,
+                                    iterations, hvp_applications, 0, 0,
+                                    least_squares_stationary, radius_limited, rank_deficient, report_out);
+    }
+    free(work);
+    return rc;
+
+root_fail_with_counts:
+    memset(step, 0, nn * sizeof(double));
+    memset(report_out, 0, sizeof(*report_out));
+    report_out->status = rc;
+    report_out->iterations = iterations;
+    report_out->hvp_applications = hvp_applications;
+    free(work);
+    return rc;
+root_fail:
+    memset(step, 0, nn * sizeof(double));
+    memset(report_out, 0, sizeof(*report_out));
+    report_out->status = rc;
+    free(work);
+    return rc;
+}

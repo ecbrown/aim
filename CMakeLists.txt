@@ -2266,6 +2266,14 @@ aim_apply_c_flags(test_newton_trust_c FALSE)
 add_test(NAME c_newton_trust COMMAND test_newton_trust_c)
 set_tests_properties(c_newton_trust PROPERTIES LABELS quick)
 
+# Matrix-free CGLS root-target steps for symmetric-indefinite stationary equations (excited/state-specific roots).
+add_executable(test_newton_root_c tests/test_newton_root.c)
+target_link_libraries(test_newton_root_c PRIVATE aim_static)
+target_include_directories(test_newton_root_c PRIVATE src)
+aim_apply_c_flags(test_newton_root_c FALSE)
+add_test(NAME c_newton_root COMMAND test_newton_root_c)
+set_tests_properties(c_newton_root PROPERTIES LABELS quick)
+
 # B8, the public functions of include/aim/*.h that no test called: one case each of validation and a result
 # that is known independently of the function.
 aim_add_c_test_pair(c_hyperfine_4c hyperfine_4c)
