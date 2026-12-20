@@ -369,7 +369,7 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_regional_field(
     double population_tolerance, double energy_tolerance, int64_t max_rays,
     aim_4c_regional_field_result *result);
 
-AIM_INTERNAL int32_t aim_wfx_4c_bie_allspace_field(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_allspace_field(
     const aim_wfx_4c_density *density, aim_4c_allspace_field_result *result_out);
 /* The caller supplies its installed 4c orbital certificate and exact J0 search results.
  * A production project also verifies the native operator and molecular references. */

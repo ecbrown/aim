@@ -4,6 +4,10 @@
 
 option(AIM_ENABLE_LIBCINT_PROVIDER "Build the libcint integral provider plugin" OFF)
 if(AIM_ENABLE_LIBCINT_PROVIDER)
+  if(AIM_ISO_ONLY)
+    message(FATAL_ERROR
+      "AIM_ENABLE_LIBCINT_PROVIDER requires AIM's dynamic loader; configure with AIM_ISO_ONLY=OFF")
+  endif()
   include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_libcint_provider.cmake")
 endif()
 

@@ -18,6 +18,7 @@
 
 #define QINTS_LMAX_MAX AIM_MAX_ANGULAR_MOMENTUM /* max angular momentum per shell */
 #define QINTS_LTOT_MAX (4 * QINTS_LMAX_MAX)
+#define QINTS_NCART_MAX (((QINTS_LMAX_MAX + 1) * (QINTS_LMAX_MAX + 2)) / 2)
 #define QINTS_PAIR_EXP_MAX 120.0             /* primitive pairs with exp(-more) vanish in double precision */
 #define QINTS_BOYS_STEP 0.1                  /* grid of the tabulated Boys function */
 #define QINTS_BOYS_TAYLOR 8                  /* terms: remainder <= (STEP/2)^8 / 8! = 9.7e-16 relative */
@@ -476,6 +477,11 @@ static int qints_build_tables(aim_ints *in, int Ltab, int Lpair)
 static int qints_pair_build(const qints_shell *sa, const qints_shell *sb, qints_pair *pr)
 {
     static const double unit_w = 1.0, unit_alpha = 0.0;
+    /* Callers free a partially built pair even when a range check fails before allocation. */
+    pr->p = NULL;
+    pr->P = NULL;
+    pr->H = NULL;
+    pr->qp = NULL;
     qints_shell unit;
     if (!sb) {
         memset(&unit, 0, sizeof(unit));
@@ -486,18 +492,27 @@ static int qints_pair_build(const qints_shell *sa, const qints_shell *sb, qints_
         sb = &unit;
     }
     int la = sa->l, lb = sb->l, L = la + lb;
+    /* These exponent triples depend only on l and Cartesian component. Build them once per shell pair instead of
+     * re-enumerating them for every primitive pair in the contracted shell. */
+    int ea_table[QINTS_NCART_MAX][3], eb_table[QINTS_NCART_MAX][3];
+    for (int ca = 0; ca < sa->ncart; ++ca) qints_cart_exps(la, ca, ea_table[ca]);
+    for (int cb = 0; cb < sb->ncart; ++cb) qints_cart_exps(lb, cb, eb_table[cb]);
     pr->L = L;
     pr->nh = QINTS_NH(L);
     pr->na = sa->nfunc;
     pr->nb = sb->nfunc;
     pr->nab = sa->nfunc * sb->nfunc;
     pr->npp = 0;
-    int nmax = sa->nprim * sb->nprim;
+    /* npp and its loop indices are int32_t; reject an unrepresentable primitive-pair capacity before multiplying. */
+    if (sa->nprim <= 0 || sb->nprim <= 0 ||
+        (int64_t)sa->nprim * (int64_t)sb->nprim > INT32_MAX) return 0;
+    size_t nmax = (size_t)sa->nprim * (size_t)sb->nprim;
     size_t blk = (size_t)pr->nh * (size_t)pr->nab;
+    if (blk == 0 || nmax > SIZE_MAX / sizeof(double) / 3u || nmax > SIZE_MAX / blk / sizeof(double)) return 0;
     size_t e1d_doubles = (size_t)(la + 1) * (size_t)(lb + 1) * (size_t)(L + 2);
-    pr->p = (double *)malloc((size_t)nmax * sizeof(double));
-    pr->P = (double *)malloc((size_t)nmax * 3 * sizeof(double));
-    pr->H = (double *)calloc((size_t)nmax * blk, sizeof(double));
+    pr->p = (double *)malloc(nmax * sizeof(double));
+    pr->P = (double *)malloc(nmax * 3u * sizeof(double));
+    pr->H = (double *)calloc(nmax * blk, sizeof(double));
     double *E = (double *)malloc(3u * e1d_doubles * sizeof(double));
     double *g = (double *)malloc((size_t)pr->nh * (size_t)sb->nfunc * sizeof(double));
     if (!pr->p || !pr->P || !pr->H || !E || !g) {
@@ -525,13 +540,11 @@ static int qints_pair_build(const qints_shell *sa, const qints_shell *sb, qints_
                 int used = 0;
                 for (int i = 0; i < sa->nfunc; ++i) used |= (Wa[i * sa->ncart + ca] != 0.0);
                 if (!used) continue;
-                int ea[3];
-                qints_cart_exps(la, ca, ea);
+                const int *ea = ea_table[ca];
                 memset(g, 0, (size_t)pr->nh * (size_t)sb->nfunc * sizeof(double));
                 for (int cb = 0; cb < sb->ncart; ++cb) {
                     const double *Wb = sb->W + (size_t)b * sb->nfunc * sb->ncart;
-                    int eb[3];
-                    qints_cart_exps(lb, cb, eb);
+                    const int *eb = eb_table[cb];
                     for (int j = 0; j < sb->nfunc; ++j) {
                         double wb = Wb[j * sb->ncart + cb];
                         if (wb == 0.0) continue;
@@ -581,6 +594,11 @@ static void qints_work_free(qints_work *w)
 /* nab_max: largest AO-pair count of a shell pair */
 static int qints_work_alloc(const aim_ints *in, size_t nab_max, qints_work *w)
 {
+    if (in->pstate) {
+        /* The provider owns primitive/quartet work; AIM only needs one returned shell block. */
+        w->out = (double *)malloc(nab_max * nab_max * sizeof(double));
+        return w->out != NULL;
+    }
     w->R = (double *)malloc((size_t)QINTS_NH(in->Ltab) * sizeof(double));
     w->I = (double *)malloc((size_t)in->nhp * nab_max * sizeof(double));
     w->out = (double *)malloc(nab_max * nab_max * sizeof(double));
@@ -737,7 +755,8 @@ static int32_t qints_finish(aim_ints *in)
 {
     in->npair = in->nsh * (in->nsh + 1) / 2;
     in->pair = (qints_pair *)calloc((size_t)in->npair, sizeof(qints_pair));
-    if (!in->pair || !qints_build_tables(in, 4 * in->lmax, 2 * in->lmax)) return AIM_ERR_NOMEM;
+    /* Provider handles keep shell-pair metadata and provider-built Schwarz factors, not native Hermite tables. */
+    if (!in->pair || (!in->pstate && !qints_build_tables(in, 4 * in->lmax, 2 * in->lmax))) return AIM_ERR_NOMEM;
     qints_work w = {0};
     int32_t rc = qints_work_alloc(in, qints_nab_max(in), &w) ? AIM_OK : AIM_ERR_NOMEM;
     for (int32_t A = 0; A < in->nsh && rc == AIM_OK; ++A) {
@@ -858,7 +877,9 @@ int32_t aim_ints_schwarz(const aim_ints *in, double *Q_out)
 
 int32_t aim_ints_boys(const aim_ints *in, int32_t m_max, double T, double *F_out)
 {
-    if (!in || !F_out || m_max < 0 || m_max > in->Ltab || !(T >= 0.0) || !isfinite(T)) return AIM_ERR_ARG;
+    if (!in || !F_out || m_max < 0 || !(T >= 0.0) || !isfinite(T)) return AIM_ERR_ARG;
+    if (in->pstate) return AIM_ERR_UNSUPPORTED;
+    if (m_max > in->Ltab) return AIM_ERR_ARG;
     qints_boys(in, m_max, T, F_out);
     return AIM_OK;
 }
@@ -1569,7 +1590,7 @@ static void qints_aux_free(qints_aux *x)
     free(x->tab.sumidx); free(x->tab.sgn); free(x->tab.boys);
 }
 
-static int qints_aux_init(const aim_ints *orb, const aim_ints *aux, qints_aux *x)
+static int qints_aux_init(const aim_ints *orb, const aim_ints *aux, int need_contracted_bound, qints_aux *x)
 {
     memset(x, 0, sizeof(*x));
     int lo = orb ? orb->lmax : 0, la = aux->lmax;
@@ -1583,11 +1604,13 @@ static int qints_aux_init(const aim_ints *orb, const aim_ints *aux, qints_aux *x
     x->pair = (qints_pair *)calloc((size_t)aux->nsh, sizeof(qints_pair));
     if (!x->pair || !qints_build_tables(&x->tab, Ltab, Lpair)) return 0;
     qints_work w = {0};
-    int ok = qints_work_alloc(&x->tab, x->nab_max, &w);
+    int ok = !need_contracted_bound || qints_work_alloc(&x->tab, x->nab_max, &w);
     for (int32_t s = 0; s < aux->nsh && ok; ++s) {
         x->pair[s].A = s;
         x->pair[s].B = -1;
-        ok = qints_pair_build(&aux->sh[s], NULL, &x->pair[s]) && qints_pair_schwarz(&x->tab, &x->pair[s], &w);
+        ok = qints_pair_build(&aux->sh[s], NULL, &x->pair[s]);
+        /* The contracted 3c density path uses Q for its shell-pair pre-screen, not primitive qp factors. */
+        if (ok && need_contracted_bound) x->pair[s].Q = sqrt(qints_diag_max(&x->tab, &x->pair[s], &w));
     }
     qints_work_free(&w);
     return ok;
@@ -1598,7 +1621,7 @@ int32_t aim_ints_2c(const aim_ints *aux, double *V_out)
     if (!aux || !V_out || aux->pstate) return AIM_ERR_ARG;
     qints_aux x;
     qints_work w = {0};
-    if (!qints_aux_init(NULL, aux, &x) || !qints_work_alloc(&x.tab, x.nab_max, &w)) {
+    if (!qints_aux_init(NULL, aux, 0, &x) || !qints_work_alloc(&x.tab, x.nab_max, &w)) {
         qints_work_free(&w);
         qints_aux_free(&x);
         return AIM_ERR_NOMEM;
@@ -1684,7 +1707,7 @@ static int32_t qints_3c(aim_ctx *ctx, const aim_ints *orb, const aim_ints *aux, 
     int32_t nbin = (ctx && ctx->n_threads > 1) ? ctx->n_threads : 1;
     int *fail = (int *)calloc((size_t)nbin, sizeof(int));
     int32_t rc = AIM_ERR_NOMEM;
-    if (qints_aux_init(orb, aux, &x) && fail) {
+    if (qints_aux_init(orb, aux, 0, &x) && fail) {
         qints_3c_job jb = {orb, aux, &x, out, diag, nbin, fail};
         aim_parallel_for(ctx, (aim_int)nbin, qints_3c_worker, &jb);
         rc = AIM_OK;
@@ -1810,7 +1833,7 @@ AIM_INTERNAL int32_t aim_ints_3c_contract_dms(
     double *dmax_bin = max_pair_diag_out ? (double *)calloc((size_t)nbin, sizeof(double)) : NULL;
     int *fail = (int *)calloc((size_t)nbin, sizeof(int));
     int32_t rc = AIM_ERR_NOMEM;
-    if (b_bins && (!max_pair_diag_out || dmax_bin) && fail && qints_aux_init(orb, aux, &x)) {
+    if (b_bins && (!max_pair_diag_out || dmax_bin) && fail && qints_aux_init(orb, aux, 1, &x)) {
         qints_3c_dms_job jb = {orb, aux, &x, n_dms, dms_sym, b_bins, dmax_bin, nbin, fail};
         aim_parallel_for(ctx, (aim_int)nbin, qints_3c_dms_worker, &jb);
         rc = AIM_OK;

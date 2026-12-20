@@ -140,12 +140,14 @@ AIM_API int32_t aim_ints_int1e(const aim_ints *ints, double *S_out, double *T_ou
  * provider is used only by a handle created with aim_ints_create_with_provider, and never as a fallback. The
  * library links none: a provider is a table of functions, filled by the caller or by the init symbol of a shared
  * library loaded explicitly with aim_ints_provider_load. Handles with a provider serve int1e, eri_shells,
- * schwarz, eri_dense and jk (shell-level screening only); two-/three-centre integrals and density fitting are
- * internal and refuse such handles.
+ * schwarz, eri_dense and jk (shell-level screening only). Boys tables, two-/three-centre integrals and density fitting
+ * are internal and refuse such handles.
  *
  * Contract. Function f of a shell is sum_k sum_c weights[(k * nfunc + f) * ncart + c] x^lx y^ly z^lz
  * exp(-exponents[k] r^2), r from center, ncart = (l+1)(l+2)/2 monomials with lx descending, then ly descending; all
- * normalisation is in the weights. Integral blocks are row-major in shell function order: pair_1e writes [na * nb]
+ * normalisation is in the weights. A libcint shell must have l <= 8, nfunc <= 64, and nprim <= libcint's NPRIM_MAX;
+ * it refuses a function whose weights cannot be factored into one radial contraction and one angular combination.
+ * Integral blocks are row-major in shell function order: pair_1e writes [na * nb]
  * blocks (nullable), eri_shells writes (ab|cd) into [na * nb * nc * nd]. Both must be callable concurrently on one
  * state and deterministic, and return AIM_OK or an error code. create returns NULL and sets *status on failure;
  * the views are valid only during the call. The ABI carries point nuclear charges only, so a wavefunction that

@@ -1381,10 +1381,7 @@ if(AIM_POSIX_SH)
 endif()
 
 # 8. Native integrals engine against stored libcint reference data
-add_executable(test_ints_c tests/test_ints.c)
-target_link_libraries(test_ints_c PRIVATE aim)
-target_compile_definitions(test_ints_c PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
-aim_apply_c_flags(test_ints_c FALSE)
+aim_add_c_test_pair(c_integrals ints)
 # The loop vectorizers in Apple Clang and upstream Clang 21.1.8
 # crash on the reference contractions in this single test at -O2.
 if(CMAKE_C_COMPILER_ID STREQUAL "AppleClang" OR
@@ -1392,7 +1389,6 @@ if(CMAKE_C_COMPILER_ID STREQUAL "AppleClang" OR
     CMAKE_C_COMPILER_VERSION VERSION_EQUAL "21.1.8"))
   set_source_files_properties(tests/test_ints.c PROPERTIES COMPILE_OPTIONS "-fno-vectorize")
 endif()
-add_test(NAME c_integrals COMMAND test_ints_c)
 
 # 10. Critical-point search against independently computed point sets (C17 modules and the hosted copy)
 add_executable(test_cps_c tests/test_cps.c)
@@ -2469,6 +2465,7 @@ aim_add_c_test_pair(c_wfx_roundtrip wfx_roundtrip LOCK wfx_roundtrip_scratch)
 #                 AIM_RUN_EXPERIMENTAL=1 is set; AIM_RUN_EXPERIMENTAL=1 ctest -L experimental runs them.
 # (CONVENTIONS.md, Section 9, item 15 records the same.)
 set(AIM_SLOW_TESTS c_warning_levels c_sym_state c_sym_cli c_bie_sector manual_series_verify manual_provenance_verify c_manual_provenance
+    c_integrals_provider_libcint
     c_fci_stark c_fci_joint_shielding c_ion_precision c_mc_aim
     c_basin_guide c_basins_h2o c_basins_lih c_basins_li2 c_zero_ode
     c_zero_ode_h2co_critic2 c_density_basins_li2 c_density_basins_h2o

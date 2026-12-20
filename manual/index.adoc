@@ -346,7 +346,7 @@ Most of `aim`'s numerical functionality is available with a C17 compiler and the
 
 `aim` is free software under the MIT License. The hosted files carry the MIT notice. Each host program retains its own license and notices.
 
-Build out of source using a C17 compiler (`-std=c17 -Werror=vla -ffp-contract=off`), CMake 3.20 or newer, and the platform's native threads (`ILP64` default `aim_int`). CMake detects OpenMP and system BLAS/LAPACK by default (with built-in C linear algebra fallback), the optional libcint integral adapter, build switches for Libint2 and Gen1Int, optional terminal-library detection (`AIM_ENABLE_NOTCURSES`), and 59 alphabetical `AIM_QC_<PROGRAM>` registry toggles (`cmake/aim_qc_programs.cmake`). On macOS (`APPLE`), CMake defaults cleanly to Apple Clang (`/usr/bin/clang`) unless explicitly overridden.
+Build out of source using a C17 compiler (`-std=c17 -Werror=vla -ffp-contract=off`), CMake 3.20 or newer, and the platform's native threads (`ILP64` default `aim_int`). The internal McMurchie–Davidson engine is the default and reference. `-DAIM_ENABLE_LIBCINT_PROVIDER=ON` builds a separate optional C module; the application loads it explicitly and supplies its handle to integral calls, with no automatic provider selection or fallback. It covers ordinary point-nucleus S/T/V and Coulomb ERI/J/K calls. Provider handles refuse Gaussian nuclear models and density fitting; applications use native handles for those cases. Libint2 and Gen1Int switches only locate or stage dependencies and do not provide AIM adapters. CMake also detects OpenMP and system BLAS/LAPACK by default (with built-in C linear algebra fallback), supports optional terminal-library detection (`AIM_ENABLE_NOTCURSES`), and exposes 59 alphabetical `AIM_QC_<PROGRAM>` registry toggles (`cmake/aim_qc_programs.cmake`). On macOS (`APPLE`), CMake defaults cleanly to Apple Clang (`/usr/bin/clang`) unless explicitly overridden.
 
 [source,sh]
 ----
@@ -354,6 +354,32 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
 ctest --test-dir build -C Release -L quick --output-on-failure
 ----
+
+To build the optional libcint module, configure a separate tree with `-DAIM_ENABLE_LIBCINT_PROVIDER=ON` and either
+`-DAIM_LIBCINT_SOURCE_DIR=/path/to/libcint` or both `AIM_LIBCINT_LIBRARY` and `AIM_LIBCINT_INCLUDE_DIR`. An application
+loads the resulting module by path with `aim_ints_provider_load`, creates an explicit handle with
+`aim_ints_create_with_provider`, and can pass it to `aim_recompute_total_energy`. Destroy provider-backed integral
+handles before calling `aim_ints_provider_unload`. The optional slow CTest cases `c_integrals_provider_libcint` and
+`c_integrals_provider_libcint_hosted` check one- and two-electron parity, high-level energy recomputation, threaded
+direct J/K, and refusals for unsupported basis and nuclear models against the internal engine. Timing is measured
+separately with the manual benchmark.
+
+For manual timing, build the non-CTest `bench_ints_provider_c` target and run it with the module path, worker count,
+setup repetitions, and integral-call repetitions. For example, on Linux:
+
+[source,sh]
+----
+cmake --build build-libcint-6.1.3 --target bench_ints_provider_c
+for workers in 1 8; do
+  for run in 1 2 3; do
+    build-libcint-6.1.3/bench_ints_provider_c build-libcint-6.1.3/libaim_provider_libcint.so "$workers" 20 200
+  done
+done
+----
+
+The harness times native and provider handle construction, one-electron integrals, full direct J/K, and symmetry-reduced
+direct J/K for water (C2v) and methane (Td). It checks J/K parity before timing and reports timings without a threshold;
+repeat sequentially on an otherwise idle host and compare the median of the three runs for each worker count.
 
 [cols="1,2",options="header"]
 |===

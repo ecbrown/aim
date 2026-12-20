@@ -64,10 +64,21 @@ if(UNIX)
   target_link_libraries(aim_provider_libcint PRIVATE m)
 endif()
 
-add_executable(test_ints_provider_c "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ints_provider.c")
+foreach(_target IN ITEMS test_ints_provider_c test_ints_provider_hosted_c)
+  add_executable(${_target} "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ints_provider.c")
+  target_compile_definitions(${_target} PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+  aim_apply_c_flags(${_target} FALSE)
+  add_dependencies(${_target} aim_provider_libcint)
+endforeach()
 target_link_libraries(test_ints_provider_c PRIVATE aim)
-target_compile_definitions(test_ints_provider_c PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
-aim_apply_c_flags(test_ints_provider_c FALSE)
-add_dependencies(test_ints_provider_c aim_provider_libcint)
-add_test(NAME c_integrals_provider_libcint
-         COMMAND test_ints_provider_c "$<TARGET_FILE:aim_provider_libcint>")
+target_link_libraries(test_ints_provider_hosted_c PRIVATE aim_hosted)
+add_test(NAME c_integrals_provider_libcint COMMAND test_ints_provider_c "$<TARGET_FILE:aim_provider_libcint>")
+add_test(NAME c_integrals_provider_libcint_hosted COMMAND test_ints_provider_hosted_c "$<TARGET_FILE:aim_provider_libcint>")
+
+# Manual timing only: no CTest registration or speed gate. Uses internal symmetry-aware direct J/K to compare the
+# native reference with this provider on compact symmetric fixtures.
+add_executable(bench_ints_provider_c EXCLUDE_FROM_ALL "${CMAKE_CURRENT_SOURCE_DIR}/tests/bench_ints_provider.c")
+target_include_directories(bench_ints_provider_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(bench_ints_provider_c PRIVATE aim_static)
+aim_apply_c_flags(bench_ints_provider_c FALSE)
+add_dependencies(bench_ints_provider_c aim_provider_libcint)

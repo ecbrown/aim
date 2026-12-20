@@ -112,6 +112,18 @@ static void compare_builds(aim_wfn *w, const aim_ints_provider *prov, const char
     aim_ints_jk(NULL, in, 2, D, 0.0, J, K, NULL);
     aim_ints_jk(NULL, ex, 2, D, 0.0, J6, K6, NULL);
     check("J, K against internal", fmax(max_ref_err(J6, J, 2 * nn), max_ref_err(K6, K, 2 * nn)), GATE);
+    aim_energy_breakdown e_in, e_ex;
+    int32_t rc_in = aim_recompute_total_energy(NULL, w, in, &e_in);
+    int32_t rc_ex = aim_recompute_total_energy(NULL, w, ex, &e_ex);
+    check("energy recompute status against internal", rc_in == rc_ex ? 0.0 : 1.0, 0.0);
+    check("energy recompute records provider", strncmp(e_ex.provider, prov->name, strlen(prov->name)) ? 1.0 : 0.0, 0.0);
+    if (rc_in == AIM_OK && rc_ex == AIM_OK) {
+        const double e_terms[6] = {e_in.e_kinetic, e_in.e_Vnuc, e_in.e_coulomb_J,
+                                   e_in.e_xc_or_K, e_in.e_Vnn, e_in.e_total};
+        const double p_terms[6] = {e_ex.e_kinetic, e_ex.e_Vnuc, e_ex.e_coulomb_J,
+                                   e_ex.e_xc_or_K, e_ex.e_Vnn, e_ex.e_total};
+        check("high-level energy terms against internal", max_ref_err(p_terms, e_terms, 6), GATE);
+    }
     aim_ints_eri_dense(NULL, ex, 1e-10, E6, &st);
     double e = 0.0;
     for (size_t i = 0; i < n4; ++i) e = fmax(e, fabs(E6[i] - E1[i]));
@@ -129,6 +141,11 @@ static void compare_builds(aim_wfn *w, const aim_ints_provider *prov, const char
     }
     double *V = (double *)malloc(nn * sizeof(double));
     check("internal-only 2c integrals refuse the handle", aim_ints_2c(ex, V) == AIM_ERR_ARG ? 0 : 1, 0);
+    check("internal-only 3c integrals refuse the handle", aim_ints_3c(NULL, ex, in, V) == AIM_ERR_ARG ? 0 : 1, 0);
+    check("internal-only density fitting refuses the handle",
+          aim_df_create(NULL, ex, in, 1e-10, NULL) == NULL ? 0 : 1, 0);
+    double F[1] = {0.0};
+    check("internal Boys table refuses the handle", aim_ints_boys(ex, 0, 0.5, F) == AIM_ERR_UNSUPPORTED ? 0 : 1, 0);
     free(V); free(E); free(D);
     aim_ints_destroy(in);
     aim_ints_destroy(ex);
@@ -155,6 +172,79 @@ static aim_wfn *raw_high_l(void)
     return aim_wfn_create_raw_prims(2, Z, X, 6, cen, NULL, lxyz, e, 1, occ, C, NULL, 0, NULL, NULL, NULL);
 }
 
+static aim_wfn *raw_too_many_primitives(void)
+{
+    double Z[1] = {1.0}, X[3] = {0.0, 0.0, 0.0}, exponent[65], coefficient[65];
+    int32_t shell_atom[1] = {0}, shell_l[1] = {0}, shell_nprim[1] = {65};
+    double occ[1] = {2.0}, C[1] = {1.0};
+    for (int32_t k = 0; k < 65; ++k) {
+        exponent[k] = 0.5 + 0.1 * (double)k;
+        coefficient[k] = 1.0 / (double)(k + 1);
+    }
+    return aim_wfn_create_gto(1, Z, X, 1, shell_atom, shell_l, shell_nprim, exponent, coefficient,
+                              1, 1, 1, occ, C);
+}
+
+static aim_wfn *raw_too_high_angular_momentum(void)
+{
+    double Z[1] = {1.0}, X[3] = {0.0, 0.0, 0.0}, exponent[1] = {0.7};
+    int32_t center[1] = {0}, lxyz[3] = {9, 0, 0};
+    double occ[1] = {2.0}, C[1] = {1.0};
+    return aim_wfn_create_raw_prims(1, Z, X, 1, center, NULL, lxyz, exponent, 1, occ, C,
+                                    NULL, 0, NULL, NULL, NULL);
+}
+
+static void test_gaussian_nucleus_refusal(const aim_ints_provider *prov)
+{
+    aim_wfn *w = raw_molecule();
+    const double zeta[2] = {25.0, 0.0};
+    if (!w || aim_wfn_set_nuclear_gaussian_exponents(w, zeta) != AIM_OK) {
+        fprintf(stderr, "FAIL: build Gaussian-nucleus provider refusal case\n");
+        exit(2);
+    }
+    int32_t rc = AIM_OK;
+    aim_ints *external = aim_ints_create_with_provider(w, prov, &rc);
+    check("Gaussian nuclear model is refused", external == NULL && rc == AIM_ERR_UNSUPPORTED ? 0.0 : 1.0, 0.0);
+    aim_ints_destroy(external);
+
+    aim_ints *native = aim_ints_create(w);
+    double S[81], T[81], V[81];
+    check("native engine remains available for Gaussian nuclei",
+          native && aim_ints_int1e(native, S, T, V) == AIM_OK ? 0.0 : 1.0, 0.0);
+    aim_ints_destroy(native);
+    aim_wfn_destroy(w);
+}
+
+static void test_primitive_limit_refusal(const aim_ints_provider *prov)
+{
+    aim_wfn *w = raw_too_many_primitives();
+    if (!w) {
+        fprintf(stderr, "FAIL: build libcint primitive-limit case\n");
+        exit(2);
+    }
+    int32_t rc = AIM_OK;
+    aim_ints *external = aim_ints_create_with_provider(w, prov, &rc);
+    check("contraction above libcint primitive limit is refused",
+          external == NULL && rc == AIM_ERR_RANGE ? 0.0 : 1.0, 0.0);
+    aim_ints_destroy(external);
+    aim_wfn_destroy(w);
+}
+
+static void test_angular_momentum_limit_refusal(const aim_ints_provider *prov)
+{
+    aim_wfn *w = raw_too_high_angular_momentum();
+    if (!w) {
+        fprintf(stderr, "FAIL: build libcint angular-momentum-limit case\n");
+        exit(2);
+    }
+    int32_t rc = AIM_OK;
+    aim_ints *external = aim_ints_create_with_provider(w, prov, &rc);
+    check("shell above libcint adapter l limit is refused",
+          external == NULL && rc == AIM_ERR_RANGE ? 0.0 : 1.0, 0.0);
+    aim_ints_destroy(external);
+    aim_wfn_destroy(w);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: %s provider-library\n", argv[0]); return 2; }
@@ -177,6 +267,9 @@ int main(int argc, char **argv)
     if (!w) { fprintf(stderr, "FAIL: raw l = 8 wfn\n"); return 2; }
     compare_builds(w, &prov, "raw primitives l = 0, 7, 8");
     aim_wfn_destroy(w);
+    test_gaussian_nucleus_refusal(&prov);
+    test_primitive_limit_refusal(&prov);
+    test_angular_momentum_limit_refusal(&prov);
     aim_ints_provider_unload(dso);
     printf(n_fail ? "test_ints_provider: %d FAILURES\n" : "test_ints_provider: all gates passed\n", n_fail);
     return n_fail ? 1 : 0;

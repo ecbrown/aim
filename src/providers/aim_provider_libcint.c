@@ -17,12 +17,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* declared here because the headers of an installed libcint differ in what they expose */
+/* This helper is not declared consistently by installed libcint headers. */
 extern double CINTcommon_fac_sp(FINT l);
-extern FINT int1e_ovlp_cart(double *, FINT *, FINT *, FINT *, FINT, FINT *, FINT, double *, CINTOpt *, double *);
-extern FINT int1e_kin_cart(double *, FINT *, FINT *, FINT *, FINT, FINT *, FINT, double *, CINTOpt *, double *);
-extern FINT int1e_nuc_cart(double *, FINT *, FINT *, FINT *, FINT, FINT *, FINT, double *, CINTOpt *, double *);
-extern FINT int2e_cart(double *, FINT *, FINT *, FINT *, FINT, FINT *, FINT, double *, CINTOpt *, double *);
+extern CACHE_SIZE_T int1e_ovlp_cart(double *, FINT *, FINT *, FINT *, FINT, FINT *, FINT, double *, CINTOpt *, double *);
+extern CACHE_SIZE_T int1e_kin_cart(double *, FINT *, FINT *, FINT *, FINT, FINT *, FINT, double *, CINTOpt *, double *);
+extern CACHE_SIZE_T int1e_nuc_cart(double *, FINT *, FINT *, FINT *, FINT, FINT *, FINT, double *, CINTOpt *, double *);
+extern CACHE_SIZE_T int2e_cart(double *, FINT *, FINT *, FINT *, FINT, FINT *, FINT, double *, CINTOpt *, double *);
 extern void int2e_optimizer(CINTOpt **, FINT *, FINT, FINT *, FINT, double *);
 
 #define PC_MAXFUNC 64
@@ -69,7 +69,8 @@ static void *pc_create(int32_t n_shells, const aim_ints_shell_view *view, int32_
     if (!st) goto fail;
     st->nsh = n_shells;
     for (int32_t i = 0; i < n_shells; ++i) {
-        if (view[i].nfunc > PC_MAXFUNC || view[i].l > 8 || view[i].nprim < 1) {
+        if (view[i].nfunc < 1 || view[i].nfunc > PC_MAXFUNC || view[i].l < 0 || view[i].l > 8 ||
+            view[i].nprim < 1 || view[i].nprim > NPRIM_MAX) {
             rc = AIM_ERR_RANGE;
             goto fail;
         }
