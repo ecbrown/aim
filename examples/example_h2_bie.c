@@ -8,10 +8,15 @@
  */
 
 #include "aim.h"
+#include "aim_example_threads.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+
+#ifndef AIM_EXAMPLE_THREAD_COUNT
+#define AIM_EXAMPLE_THREAD_COUNT 0
+#endif
 
 int main(int argc, char **argv)
 {
@@ -40,7 +45,12 @@ int main(int argc, char **argv)
         return status == AIM_OK ? 0 : 1;
     }
 
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 0); /* 0: every processor */
+    int32_t thread_count = aim_example_thread_count(AIM_EXAMPLE_THREAD_COUNT);
+    if (thread_count < 0) {
+        aim_wfn_destroy(wfn);
+        return 2;
+    }
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, thread_count);
     if (!ctx || !wfn) {
         aim_wfn_destroy(wfn);
         if (ctx) aim_ctx_destroy(ctx);

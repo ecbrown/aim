@@ -459,13 +459,21 @@ endif()
 
 add_executable(aim_manual_example EXCLUDE_FROM_ALL "${_example}")
 target_link_libraries(aim_manual_example PRIVATE aim)
+target_compile_definitions(aim_manual_example PRIVATE
+  AIM_MANUAL_EXAMPLE_THREAD_COUNT=${AIM_TEST_THREAD_COUNT})
 aim_apply_c_flags(aim_manual_example FALSE)
 add_executable(aim_manual_example_jet EXCLUDE_FROM_ALL "${_example_jet}")
 target_link_libraries(aim_manual_example_jet PRIVATE aim)
 aim_apply_c_flags(aim_manual_example_jet FALSE)
 add_custom_target(aim_manual_check
-  COMMAND "$<TARGET_FILE:aim_manual_example>"
-  COMMAND "$<TARGET_FILE:aim_manual_example_jet>"
+  COMMAND "${CMAKE_COMMAND}" -E env
+          "OMP_NUM_THREADS=1" "OPENBLAS_NUM_THREADS=1" "MKL_NUM_THREADS=1"
+          "BLIS_NUM_THREADS=1" "VECLIB_MAXIMUM_THREADS=1"
+          "$<TARGET_FILE:aim_manual_example>"
+  COMMAND "${CMAKE_COMMAND}" -E env
+          "OMP_NUM_THREADS=1" "OPENBLAS_NUM_THREADS=1" "MKL_NUM_THREADS=1"
+          "BLIS_NUM_THREADS=1" "VECLIB_MAXIMUM_THREADS=1"
+          "$<TARGET_FILE:aim_manual_example_jet>"
   DEPENDS aim_manual aim_manual_example aim_manual_example_jet
   COMMENT "Checking the C callers documented in the manual"
   VERBATIM)

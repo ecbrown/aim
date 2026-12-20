@@ -950,6 +950,7 @@ add_custom_target(aim_hosted_bundle ALL DEPENDS "${AIM_HOSTED_H}" "${AIM_HOSTED_
 # 4. Standalone C17 Example & First-Class CLI Binary (build/bin/aim)
 add_executable(example_h2_bie_c examples/example_h2_bie.c)
 target_link_libraries(example_h2_bie_c PRIVATE aim)
+target_compile_definitions(example_h2_bie_c PRIVATE AIM_EXAMPLE_THREAD_COUNT=${AIM_TEST_THREAD_COUNT})
 aim_apply_c_flags(example_h2_bie_c FALSE)
 
 add_executable(example_annulene_aromaticity_c examples/example_annulene_aromaticity.c)

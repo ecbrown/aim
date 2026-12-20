@@ -7,6 +7,10 @@
 #include <inttypes.h>
 #include <stdio.h>
 
+#ifndef AIM_MANUAL_EXAMPLE_THREAD_COUNT
+#define AIM_MANUAL_EXAMPLE_THREAD_COUNT 0
+#endif
+
 int main(void)
 {
     const double nuclear_charge[] = {1.0};
@@ -19,7 +23,7 @@ int main(void)
     const double occupation[] = {1.0};
     const double orbital_coefficient[] = {1.0};
 
-    aim_ctx *context = aim_ctx_create(AIM_EXEC_OSTHREAD, 0); /* 0: every processor */
+    aim_ctx *context = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_MANUAL_EXAMPLE_THREAD_COUNT);
     if (context == NULL) {
         fprintf(stderr, "Could not create a AIM context.\n");
         return 1;
