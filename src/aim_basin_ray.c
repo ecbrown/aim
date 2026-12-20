@@ -1206,6 +1206,529 @@ static int32_t aim_integrate_prepared_attractor_ext(
     return status;
 }
 
+enum {
+    AIM_WFN_REGIONAL_G = 0,
+    AIM_WFN_REGIONAL_K,
+    AIM_WFN_REGIONAL_V_BIE,
+    AIM_WFN_REGIONAL_DIPOLE_X,
+    AIM_WFN_REGIONAL_DIPOLE_Y,
+    AIM_WFN_REGIONAL_DIPOLE_Z,
+    AIM_WFN_REGIONAL_N_CHANNELS
+};
+
+typedef struct aim_wfn_regional_origin {
+    int32_t row;
+    int32_t atom;
+} aim_wfn_regional_origin;
+
+typedef struct aim_wfn_regional_sampler {
+    const aim_wfn *wfn;
+    const aim_atom_result *rows;
+    const aim_wfn_regional_origin *origins;
+    int32_t n_origins;
+    int32_t origin_slot;
+    aim_int n_scratch;
+    double dipole_origin[3];
+} aim_wfn_regional_sampler;
+
+typedef struct aim_wfn_regional_workspace {
+    double *scratch;
+} aim_wfn_regional_workspace;
+
+static int32_t aim_wfn_regional_workspace_create(const void *shared, void **workspace_out)
+{
+    const aim_wfn_regional_sampler *sampler = (const aim_wfn_regional_sampler *)shared;
+    if (!sampler || !workspace_out || sampler->n_scratch <= 0) return AIM_ERR_ARG;
+    *workspace_out = NULL;
+    aim_wfn_regional_workspace *workspace = (aim_wfn_regional_workspace *)calloc(1, sizeof(*workspace));
+    if (!workspace) return AIM_ERR_NOMEM;
+    workspace->scratch = (double *)calloc((size_t)sampler->n_scratch, sizeof(*workspace->scratch));
+    if (!workspace->scratch) {
+        free(workspace);
+        return AIM_ERR_NOMEM;
+    }
+    *workspace_out = workspace;
+    return AIM_OK;
+}
+
+static void aim_wfn_regional_workspace_destroy(const void *shared, void *workspace_ptr)
+{
+    (void)shared;
+    aim_wfn_regional_workspace *workspace = (aim_wfn_regional_workspace *)workspace_ptr;
+    if (!workspace) return;
+    free(workspace->scratch);
+    free(workspace);
+}
+
+static double aim_wfn_regional_origin_weight(
+    const aim_wfn_regional_sampler *sampler, const double xyz[3])
+{
+    if (sampler->n_origins <= 1) return 1.0;
+    double nearest2 = DBL_MAX;
+    for (int32_t i = 0; i < sampler->n_origins; ++i) {
+        const double *center = sampler->rows[sampler->origins[i].row].center;
+        double r2 = 0.0;
+        for (int32_t q = 0; q < 3; ++q) {
+            const double d = xyz[q] - center[q];
+            r2 += d * d;
+        }
+        if (r2 == 0.0) return i == sampler->origin_slot ? 1.0 : 0.0;
+        if (!isfinite(r2) || r2 < 0.0) return NAN;
+        nearest2 = fmin(nearest2, r2);
+    }
+    double sum = 0.0, selected = 0.0;
+    for (int32_t i = 0; i < sampler->n_origins; ++i) {
+        const double *center = sampler->rows[sampler->origins[i].row].center;
+        double r2 = 0.0;
+        for (int32_t q = 0; q < 3; ++q) {
+            const double d = xyz[q] - center[q];
+            r2 += d * d;
+        }
+        if (!(r2 > 0.0) || !isfinite(r2)) return NAN;
+        const double ratio = nearest2 / r2;
+        const double weight = ratio * ratio;
+        sum += weight;
+        if (i == sampler->origin_slot) selected = weight;
+    }
+    return sum > 0.0 && isfinite(sum) ? selected / sum : NAN;
+}
+
+/* The Maxwell point expression expands to |E_total|^2 minus the individual point-charge self fields, independent of
+ * which nucleus is chosen as the puncture. Using the ray origin's nucleus as A makes each singular neighbourhood
+ * regular on its own ray family; a non-nuclear origin uses A = -1. The smooth origin weights sum to one. */
+static int32_t aim_wfn_regional_sample(
+    const void *shared, void *workspace_ptr, const double xyz[3],
+    double channel_values[AIM_BASIN_MAX_CHANNELS], double *rho_out)
+{
+    const aim_wfn_regional_sampler *sampler = (const aim_wfn_regional_sampler *)shared;
+    aim_wfn_regional_workspace *workspace = (aim_wfn_regional_workspace *)workspace_ptr;
+    if (!sampler || !workspace || !workspace->scratch || !rho_out || !aim_all_finite(xyz, 3) ||
+        sampler->origin_slot < 0 || sampler->origin_slot >= sampler->n_origins) return AIM_ERR_ARG;
+    const double weight = aim_wfn_regional_origin_weight(sampler, xyz);
+    if (!isfinite(weight) || weight < 0.0 || weight > 1.0) return AIM_ERR_RANGE;
+    if (weight == 0.0) {
+        *rho_out = 0.0;
+        for (int32_t k = 0; k < AIM_WFN_REGIONAL_N_CHANNELS; ++k) channel_values[k] = 0.0;
+        return AIM_OK;
+    }
+    double rho = 0.0, G = 0.0, K = 0.0, V = 0.0;
+    aim_eval_density_point_buf(sampler->wfn, xyz, 2, workspace->scratch, &rho, NULL, NULL, NULL, &G, &K);
+    const int32_t atom = sampler->origins[sampler->origin_slot].atom;
+    const int32_t rc = aim_eval_maxwell_bie_energy_point(
+        sampler->wfn, xyz, atom, workspace->scratch, &V);
+    if (rc != AIM_OK || !(rho >= 0.0) || !isfinite(rho) || !isfinite(G) || !isfinite(K) || !isfinite(V))
+        return rc == AIM_OK ? AIM_ERR_RANGE : rc;
+    *rho_out = weight * rho;
+    channel_values[AIM_WFN_REGIONAL_G] = weight * G;
+    channel_values[AIM_WFN_REGIONAL_K] = weight * K;
+    channel_values[AIM_WFN_REGIONAL_V_BIE] = weight * V;
+    for (int32_t q = 0; q < 3; ++q) {
+        channel_values[AIM_WFN_REGIONAL_DIPOLE_X + q] = -*rho_out * (xyz[q] - sampler->dipole_origin[q]);
+    }
+    return aim_all_finite(channel_values, AIM_WFN_REGIONAL_N_CHANNELS) ? AIM_OK : AIM_ERR_RANGE;
+}
+
+static int32_t aim_wfn_regional_owner(
+    const aim_basin_field *field, const double xyz[3], double *scratch, int32_t *owner_out)
+{
+    int unlisted = 0, captured = 0;
+    const int32_t owner = aim_basin_owner(field, xyz, 3e-7, scratch, NULL, &unlisted, &captured);
+    if (!captured || unlisted || owner < 0 || owner >= field->n_attr) return AIM_ERR_CONVERGE;
+    *owner_out = owner;
+    return AIM_OK;
+}
+
+static void aim_wfn_regional_empty_row(int32_t atom, const aim_wfn *wfn, int32_t has_bie, aim_atom_result *row)
+{
+    if (atom >= 0) {
+        aim_k3_empty_nucleus_row(atom, wfn->atomic_Z[atom], &wfn->atom_xyz[3u * (size_t)atom], has_bie, row);
+    } else {
+        memset(row, 0, sizeof(*row));
+        row->atom_index = -1;
+        row->center[0] = row->center[1] = row->center[2] = NAN;
+        row->nuclear_charge = row->q = 0.0;
+        row->volume = row->G = row->K = row->L = row->lambda_loc = row->reserved_energy = NAN;
+        row->V_BIE = row->E_BIE = has_bie ? 0.0 : NAN;
+    }
+}
+
+/* General scalar canonical regional route. Every listed attractor gets one active basin row. Nuclear attractors are
+ * placed on their nuclear row only when that nucleus actually ascends to them; other maxima get NNA rows. A held
+ * nucleus remains an empty K3 row and its charge is carried by the verified owner row. */
+AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
+    aim_ctx *ctx, const aim_wfn *wfn, const aim_cp *cps, const aim_cp_search_report *search,
+    double tol_N, double tol_E, int64_t max_rays, int32_t max_basins,
+    aim_atom_result *atoms_out, aim_basin_error *errors_out,
+    double *radial_error_E_out, double *angular_error_E_out, int32_t *n_basins_out)
+{
+    if (n_basins_out) *n_basins_out = 0;
+    if (!ctx || !wfn || !cps || !search || !atoms_out || !errors_out || !radial_error_E_out ||
+        !angular_error_E_out || !n_basins_out || wfn->n_atoms <= 0 || max_basins < wfn->n_atoms ||
+        !(tol_N > 0.0) || !isfinite(tol_N) || !(tol_E > 0.0) || !isfinite(tol_E) || max_rays < 0)
+        return AIM_ERR_ARG;
+    if (wfn->pair_unavailable || wfn->wfx_is_spinor || wfn->n_edf != 0 || wfn->xc_trunc_residual != 0.0)
+        return AIM_ERR_UNSUPPORTED;
+    const double use_tol_N = aim_basin_effective_population_tolerance(ctx, tol_N);
+    const double use_tol_E = aim_ctx_param_f64_or(ctx, "basin.energy_tol", tol_E);
+    if (!(use_tol_N > 0.0) || !isfinite(use_tol_N) || !(use_tol_E > 0.0) || !isfinite(use_tol_E))
+        return AIM_ERR_ARG;
+    const int32_t nattr = search->counts_nbrc[0];
+    const int32_t incomplete = AIM_CPS_PH_MISMATCH | AIM_CPS_TRUNCATED | AIM_CPS_DEGENERATE_POINTS |
+        AIM_CPS_LOCAL_TEST_FAILED | AIM_CPS_STILL_FINDING | AIM_CPS_DENSITY_AT_BOX |
+        AIM_CPS_SOURCE_FAILED | AIM_CPS_SEPARATE_REGIONS;
+    if (nattr <= 0 || nattr > search->n_written || search->n_written != search->n_found ||
+        search->n_degenerate != 0 || (search->status_flags & incomplete) != 0 || search->euler != 1)
+        return AIM_ERR_CONVERGE;
+    if (nattr > max_basins - wfn->n_atoms) return AIM_ERR_RANGE;
+    if ((size_t)nattr > SIZE_MAX / (4u * sizeof(double))) return AIM_ERR_RANGE;
+
+    double *storage = (double *)malloc((size_t)4 * (size_t)nattr * sizeof(*storage));
+    if (!storage) return AIM_ERR_NOMEM;
+    double *attr_xyz = storage;
+    double *cap_limit = storage + 3u * (size_t)nattr;
+    int32_t n_found = 0;
+    for (int32_t j = 0; j < search->n_written; ++j) {
+        if (cps[j].type == AIM_CP_ATTRACTOR) {
+            if (n_found >= nattr || cps[j].rank != 3 || cps[j].signature != -3 ||
+                !cps[j].local_test_passed || !aim_all_finite(cps[j].xyz, 3)) {
+                free(storage);
+                return AIM_ERR_CONVERGE;
+            }
+            memcpy(attr_xyz + 3u * (size_t)n_found, cps[j].xyz, 3u * sizeof(double));
+            ++n_found;
+        } else if (!aim_all_finite(cps[j].xyz, 3)) {
+            free(storage);
+            return AIM_ERR_CONVERGE;
+        }
+    }
+    if (n_found != nattr) { free(storage); return AIM_ERR_CONVERGE; }
+    for (int32_t a = 0; a < nattr; ++a) {
+        double nearest_nonmaximum = DBL_MAX;
+        for (int32_t j = 0; j < search->n_written; ++j) {
+            if (cps[j].type == AIM_CP_ATTRACTOR) continue;
+            double r2 = 0.0;
+            for (int32_t q = 0; q < 3; ++q) {
+                const double d = attr_xyz[3u * (size_t)a + (size_t)q] - cps[j].xyz[q];
+                r2 += d * d;
+            }
+            if (!(r2 > 0.0) || !isfinite(r2)) { free(storage); return AIM_ERR_CONVERGE; }
+            nearest_nonmaximum = fmin(nearest_nonmaximum, sqrt(r2));
+        }
+        cap_limit[a] = nearest_nonmaximum < DBL_MAX ? 0.1 * nearest_nonmaximum : DBL_MAX;
+    }
+
+    aim_attractor_partition partition = {0};
+    int32_t status = aim_attractor_partition_prepare(wfn, nattr, attr_xyz, cap_limit, &partition);
+    if (status != AIM_OK) {
+        free(storage);
+        aim_attractor_partition_free(&partition);
+        return status;
+    }
+    if (partition.unverified_balls != 0) {
+        aim_error_detail_set("scalar regional field has %d unverified attractor capture ball(s)",
+                             (int)partition.unverified_balls);
+        free(storage);
+        aim_attractor_partition_free(&partition);
+        return AIM_ERR_CONVERGE;
+    }
+
+    const int32_t nat = wfn->n_atoms;
+    int32_t *nucleus_owner = (int32_t *)malloc((size_t)nat * sizeof(*nucleus_owner));
+    int32_t *row_of_attr = (int32_t *)malloc((size_t)nattr * sizeof(*row_of_attr));
+    int32_t *primary_nucleus = (int32_t *)malloc((size_t)nattr * sizeof(*primary_nucleus));
+    double *owner_scratch = (double *)calloc((size_t)partition.field.n_scratch, sizeof(*owner_scratch));
+    if (!nucleus_owner || !row_of_attr || !primary_nucleus || !owner_scratch) {
+        free(nucleus_owner); free(row_of_attr); free(primary_nucleus); free(owner_scratch);
+        free(storage);
+        aim_attractor_partition_free(&partition);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t a = 0; a < nat; ++a) {
+        if (!(wfn->atomic_Z[a] > 0.0) ||
+            (wfn->center_role && wfn->center_role[a] != AIM_CENTER_NUCLEUS) ||
+            aim_wfn_regional_owner(&partition.field, &wfn->atom_xyz[3u * (size_t)a], owner_scratch,
+                                   &nucleus_owner[a]) != AIM_OK) {
+            aim_error_detail_set("scalar regional nuclear owner is unresolved at nucleus %d", (int)a);
+            status = AIM_ERR_CONVERGE;
+            goto regional_done;
+        }
+    }
+    const double capture = aim_ctx_param_f64_or(ctx, "cp.atom_capture_bohr", AIM_NUCLEAR_MAXIMUM_RADIUS);
+    if (!(capture > 0.0) || !isfinite(capture) || !isfinite(capture * capture)) {
+        status = AIM_ERR_ARG;
+        goto regional_done;
+    }
+    for (int32_t k = 0; k < nattr; ++k) {
+        int32_t chosen = -1;
+        double best = capture * capture;
+        for (int32_t a = 0; a < nat; ++a) {
+            if (nucleus_owner[a] != k) continue;
+            double r2 = 0.0;
+            for (int32_t q = 0; q < 3; ++q) {
+                const double d = attr_xyz[3u * (size_t)k + (size_t)q] - wfn->atom_xyz[3u * (size_t)a + (size_t)q];
+                r2 += d * d;
+            }
+            if (r2 < best) { best = r2; chosen = a; }
+        }
+        primary_nucleus[k] = chosen;
+        row_of_attr[k] = chosen;
+        if (chosen < 0) {
+            if (nat > INT32_MAX - k) { status = AIM_ERR_RANGE; goto regional_done; }
+            row_of_attr[k] = nat + k; /* compacted below after the nuclear rows */
+        }
+    }
+    int32_t n_rows = nat;
+    for (int32_t a = 0; a < nat; ++a) {
+        aim_wfn_regional_empty_row(a, wfn, 1, &atoms_out[a]);
+        memset(&errors_out[a], 0, sizeof(errors_out[a]));
+        radial_error_E_out[a] = angular_error_E_out[a] = 0.0;
+    }
+    for (int32_t k = 0; k < nattr; ++k) {
+        if (primary_nucleus[k] >= 0) continue;
+        if (n_rows >= max_basins) { status = AIM_ERR_RANGE; goto regional_done; }
+        row_of_attr[k] = n_rows;
+        aim_wfn_regional_empty_row(-1, wfn, 1, &atoms_out[n_rows]);
+        memcpy(atoms_out[n_rows].center, attr_xyz + 3u * (size_t)k, 3u * sizeof(double));
+        memset(&errors_out[n_rows], 0, sizeof(errors_out[n_rows]));
+        radial_error_E_out[n_rows] = angular_error_E_out[n_rows] = 0.0;
+        ++n_rows;
+    }
+    /* A nucleus that has no nearby owned nuclear maximum is a held centre. Its six surrounding points must agree with
+     * the exact owner before its charge is attached to the active nucleus or NNA row. */
+    static const double axis[6][3] = {
+        {1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1}
+    };
+    for (int32_t a = 0; a < nat; ++a) {
+        int32_t owns_row = 0;
+        for (int32_t k = 0; k < nattr; ++k) if (primary_nucleus[k] == a) owns_row = 1;
+        if (owns_row) continue;
+        for (int32_t q = 0; q < 6; ++q) {
+            const double point[3] = {
+                wfn->atom_xyz[3u * (size_t)a] + 1e-3 * axis[q][0],
+                wfn->atom_xyz[3u * (size_t)a + 1u] + 1e-3 * axis[q][1],
+                wfn->atom_xyz[3u * (size_t)a + 2u] + 1e-3 * axis[q][2]
+            };
+            int32_t nearby = -1;
+            if (aim_wfn_regional_owner(&partition.field, point, owner_scratch, &nearby) != AIM_OK ||
+                nearby != nucleus_owner[a]) {
+                aim_error_detail_set("scalar regional held nucleus %d has unresolved surrounding ownership", (int)a);
+                status = AIM_ERR_CONVERGE;
+                goto regional_done;
+            }
+        }
+        const int32_t host = row_of_attr[nucleus_owner[a]];
+        if (host < 0 || host >= n_rows) { status = AIM_ERR_CONVERGE; goto regional_done; }
+        atoms_out[host].nuclear_charge += wfn->atomic_Z[a];
+        atoms_out[host].host_basin = 0;
+        atoms_out[a].nuclear_charge = atoms_out[a].q = 0.0;
+        atoms_out[a].V_BIE = atoms_out[a].E_BIE = 0.0;
+        atoms_out[a].host_basin = host + 1;
+    }
+
+    const double region_tol_N = use_tol_N / (double)nattr;
+    const double region_tol_E = use_tol_E / (double)nattr;
+    double sum_population = 0.0, sum_energy = 0.0;
+    double sum_population_error = 0.0, sum_energy_error = 0.0;
+    for (int32_t k = 0; k < nattr; ++k) {
+        const int32_t row = row_of_attr[k];
+        int32_t n_origins = 1;
+        for (int32_t a = 0; a < nat; ++a) if (atoms_out[a].host_basin == row + 1) ++n_origins;
+        aim_wfn_regional_origin *origins = (aim_wfn_regional_origin *)malloc((size_t)n_origins * sizeof(*origins));
+        if (!origins) { status = AIM_ERR_NOMEM; goto regional_done; }
+        origins[0].row = row;
+        origins[0].atom = atoms_out[row].atom_index;
+        int32_t next = 1;
+        for (int32_t a = 0; a < nat; ++a) {
+            if (atoms_out[a].host_basin == row + 1) {
+                origins[next].row = a;
+                origins[next].atom = a;
+                ++next;
+            }
+        }
+        if (next != n_origins) { free(origins); status = AIM_ERR_CONVERGE; goto regional_done; }
+        aim_wfn_regional_sampler sampler = {0};
+        sampler.wfn = wfn;
+        sampler.rows = atoms_out;
+        sampler.origins = origins;
+        sampler.n_origins = n_origins;
+        sampler.n_scratch = partition.field.n_scratch > 0 ? partition.field.n_scratch : 1;
+        memcpy(sampler.dipole_origin, atoms_out[row].center, sizeof(sampler.dipole_origin));
+
+        aim_basin_channel_field channels = {0};
+        channels.shared = &sampler;
+        channels.n_channels = AIM_WFN_REGIONAL_N_CHANNELS;
+        channels.workspace_create = aim_wfn_regional_workspace_create;
+        channels.workspace_destroy = aim_wfn_regional_workspace_destroy;
+        channels.sample = aim_wfn_regional_sample;
+        aim_basin_field field = partition.field;
+        field.channels = &channels;
+        field.target = k;
+        field.compute_bie = 0; /* the vector sampler carries the exact Maxwell field without the legacy sample callback */
+        /* V_BIE already contains the nuclear cross-field energy. No V_nn half or component-sum term is added here. */
+        double full_extent = 1.0;
+        for (int32_t a = 0; a < nat; ++a) {
+            double r2 = 0.0;
+            for (int32_t q = 0; q < 3; ++q) {
+                const double d = wfn->atom_xyz[3u * (size_t)a + (size_t)q] - atoms_out[row].center[q];
+                r2 += d * d;
+            }
+            full_extent = fmax(full_extent, sqrt(r2));
+        }
+        aim_ray_tol tolerance = {0};
+        tolerance.N = region_tol_N;
+        tolerance.L = region_tol_E;
+        tolerance.E = region_tol_E;
+        tolerance.n_channels = AIM_WFN_REGIONAL_N_CHANNELS;
+        tolerance.channel_abs[AIM_WFN_REGIONAL_G] = 0.5 * region_tol_E;
+        tolerance.channel_abs[AIM_WFN_REGIONAL_K] = region_tol_E;
+        tolerance.channel_abs[AIM_WFN_REGIONAL_V_BIE] = 0.5 * region_tol_E;
+        for (int32_t q = 0; q < 3; ++q)
+            tolerance.channel_abs[AIM_WFN_REGIONAL_DIPOLE_X + q] = fmax(1e-12, region_tol_N * full_extent);
+        aim_ray_tol origin_tol = tolerance;
+        origin_tol.N /= n_origins;
+        origin_tol.L /= n_origins;
+        origin_tol.E /= n_origins;
+        for (int32_t ch = 0; ch < AIM_WFN_REGIONAL_N_CHANNELS; ++ch) origin_tol.channel_abs[ch] /= n_origins;
+        aim_ray_accum total = {0};
+        total.n_channels = AIM_WFN_REGIONAL_N_CHANNELS;
+        aim_basin_report report = {0};
+        report.converged = 1;
+        int32_t region_converged = 1;
+        for (int32_t i = 0; i < n_origins; ++i) {
+            sampler.origin_slot = i;
+            const aim_atom_result *origin = &atoms_out[origins[i].row];
+            memcpy(field.origin, origin->center, sizeof(field.origin));
+            field.origin_Z = origins[i].atom >= 0 ? wfn->atomic_Z[origins[i].atom] : 0.0;
+            aim_ray_accum part = {0};
+            aim_basin_report measured = {0};
+            const int32_t call_status = aim_basin_integrate(ctx, wfn, &field, NULL, 0.0, &origin_tol,
+                                                             max_rays / n_origins, NULL, &part, &measured);
+            if (call_status != AIM_OK) { free(origins); status = call_status; goto regional_done; }
+            if (!measured.converged || part.n_unresolved_nodes || part.n_unresolved_rays ||
+                part.n_unlisted_max_nodes || part.n_coordinate_limit_events ||
+                part.n_channels != AIM_WFN_REGIONAL_N_CHANNELS) region_converged = 0;
+            if (measured.n_points < 0 || measured.n_points > INT64_MAX - report.n_points ||
+                measured.n_unconverged_panels < 0 ||
+                measured.n_unconverged_panels > INT32_MAX - report.n_unconverged_panels) {
+                free(origins); status = AIM_ERR_RANGE; goto regional_done;
+            }
+            report.n_points += measured.n_points;
+            if (measured.n_rays < 0 || measured.n_rays > INT64_MAX - report.n_rays) {
+                free(origins); status = AIM_ERR_RANGE; goto regional_done;
+            }
+            report.n_rays += measured.n_rays;
+            if (part.n_unresolved_nodes < 0 || part.n_unresolved_nodes > INT64_MAX - total.n_unresolved_nodes ||
+                part.n_unresolved_rays < 0 || part.n_unresolved_rays > INT64_MAX - total.n_unresolved_rays ||
+                part.n_unlisted_max_nodes < 0 || part.n_unlisted_max_nodes > INT64_MAX - total.n_unlisted_max_nodes ||
+                part.n_coordinate_limit_events < 0 ||
+                part.n_coordinate_limit_events > INT64_MAX - total.n_coordinate_limit_events ||
+                part.n_unconverged < 0 || part.n_unconverged > INT32_MAX - total.n_unconverged) {
+                free(origins); status = AIM_ERR_RANGE; goto regional_done;
+            }
+            report.n_unconverged_panels += measured.n_unconverged_panels;
+            report.radial_error_N += measured.radial_error_N;
+            report.angular_error_N += measured.angular_error_N;
+            total.N += part.N;
+            total.vol += part.vol;
+            total.n_unresolved_nodes += part.n_unresolved_nodes;
+            total.n_unresolved_rays += part.n_unresolved_rays;
+            total.n_unlisted_max_nodes += part.n_unlisted_max_nodes;
+            total.n_coordinate_limit_events += part.n_coordinate_limit_events;
+            total.n_unconverged += part.n_unconverged;
+            for (int32_t ch = 0; ch < AIM_WFN_REGIONAL_N_CHANNELS; ++ch) {
+                total.channel[ch] += part.channel[ch];
+                total.err_channel[ch] += part.err_channel[ch];
+                total.angular_error_channel[ch] += part.angular_error_channel[ch];
+            }
+        }
+        free(origins);
+        const double population_error = total.err_N + total.angular_error_N;
+        if (!isfinite(total.N) || !isfinite(population_error) || population_error > region_tol_N ||
+            total.n_unresolved_nodes || total.n_unresolved_rays || total.n_unlisted_max_nodes ||
+            total.n_coordinate_limit_events || (n_origins == 1 && !isfinite(total.vol))) region_converged = 0;
+        for (int32_t ch = 0; ch < AIM_WFN_REGIONAL_N_CHANNELS; ++ch) {
+            const double error = total.err_channel[ch] + total.angular_error_channel[ch];
+            if (!isfinite(total.channel[ch]) || !isfinite(error) || error > tolerance.channel_abs[ch])
+                region_converged = 0;
+        }
+        aim_atom_result *row_result = &atoms_out[row];
+        row_result->N = total.N;
+        row_result->G = total.channel[AIM_WFN_REGIONAL_G];
+        row_result->K = total.channel[AIM_WFN_REGIONAL_K];
+        row_result->L = row_result->K - row_result->G;
+        row_result->V_BIE = total.channel[AIM_WFN_REGIONAL_V_BIE];
+        row_result->E_BIE = row_result->G + row_result->V_BIE;
+        for (int32_t q = 0; q < 3; ++q)
+            row_result->dipole[q] = total.channel[AIM_WFN_REGIONAL_DIPOLE_X + q];
+        row_result->q = row_result->nuclear_charge - row_result->N;
+        row_result->volume = n_origins == 1 ? total.vol : NAN;
+        errors_out[row].radial_error_N = total.err_N;
+        errors_out[row].radial_error_L = total.err_channel[AIM_WFN_REGIONAL_G] + total.err_channel[AIM_WFN_REGIONAL_K];
+        errors_out[row].n_points = report.n_points;
+        errors_out[row].n_unconverged_panels = report.n_unconverged_panels;
+        radial_error_E_out[row] = total.err_channel[AIM_WFN_REGIONAL_G] + total.err_channel[AIM_WFN_REGIONAL_V_BIE];
+        angular_error_E_out[row] = total.angular_error_channel[AIM_WFN_REGIONAL_G] +
+                                   total.angular_error_channel[AIM_WFN_REGIONAL_V_BIE];
+        if (!isfinite(row_result->E_BIE) || !isfinite(radial_error_E_out[row]) ||
+            !isfinite(angular_error_E_out[row]) ||
+            radial_error_E_out[row] + angular_error_E_out[row] > region_tol_E) region_converged = 0;
+        sum_population += row_result->N;
+        sum_energy += row_result->E_BIE;
+        sum_population_error += population_error;
+        sum_energy_error += radial_error_E_out[row] + angular_error_E_out[row];
+        if (!region_converged) {
+            aim_error_detail_set("scalar regional basin %d unresolved: rays=%lld points=%lld panels=%d owner_nodes=%lld owner_rays=%lld unlisted_maxima=%lld coordinate_events=%lld population_error=%.9g energy_error=%.9g",
+                (int)row, (long long)report.n_rays, (long long)report.n_points,
+                (int)report.n_unconverged_panels, (long long)total.n_unresolved_nodes,
+                (long long)total.n_unresolved_rays, (long long)total.n_unlisted_max_nodes,
+                (long long)total.n_coordinate_limit_events, population_error,
+                radial_error_E_out[row] + angular_error_E_out[row]);
+            status = AIM_ERR_CONVERGE;
+        }
+        *n_basins_out = n_rows;
+        if (status != AIM_OK && status != AIM_ERR_CONVERGE) goto regional_done;
+    }
+    *n_basins_out = n_rows;
+    if (status == AIM_OK) {
+        for (int32_t r = 0; r < n_rows; ++r) {
+            if (atoms_out[r].atom_index >= 0 && atoms_out[r].host_basin == 0)
+                atoms_out[r].q = atoms_out[r].nuclear_charge - atoms_out[r].N;
+        }
+        const double population_residual = sum_population - wfn->nelec;
+        const double population_roundoff = 1e-9 + 64.0 * DBL_EPSILON * fmax(1.0, fabs(wfn->nelec));
+        if (!isfinite(population_residual) || fabs(population_residual) > sum_population_error + population_roundoff) {
+            aim_error_detail_set("scalar regional population closure %.9g exceeds summed estimate %.9g",
+                                 population_residual, sum_population_error);
+            status = AIM_ERR_CONVERGE;
+        } else {
+            aim_energy_breakdown molecular;
+            memset(&molecular, 0, sizeof(molecular));
+            const int32_t energy_status = aim_recompute_total_energy(ctx, wfn, NULL, &molecular);
+            if (energy_status != AIM_OK) {
+                status = energy_status;
+            } else {
+                const double energy_residual = sum_energy - molecular.e_total;
+                const double energy_roundoff = 1e-9 + 64.0 * DBL_EPSILON *
+                    fmax(1.0, fmax(fabs(sum_energy), fabs(molecular.e_total)));
+                if (!isfinite(energy_residual) || fabs(energy_residual) > sum_energy_error + energy_roundoff) {
+                    aim_error_detail_set("scalar regional energy closure %.9g exceeds summed estimate %.9g",
+                                         energy_residual, sum_energy_error);
+                    status = AIM_ERR_CONVERGE;
+                }
+            }
+        }
+    }
+
+regional_done:
+    free(nucleus_owner);
+    free(row_of_attr);
+    free(primary_nucleus);
+    free(owner_scratch);
+    free(storage);
+    aim_attractor_partition_free(&partition);
+    return status;
+}
+
 static int32_t aim_integrate_prepared_attractor(
     aim_ctx *ctx, const aim_attractor_partition *partition, int32_t target,
     double tol_N, int64_t max_rays, aim_atom_result *atom_out, aim_basin_report *report_out)

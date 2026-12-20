@@ -5623,11 +5623,47 @@ static int aim_h5_wfn_is_hollow_ecp(const aim_wfn *wfn)
     return hollow;
 }
 
-/* A full ray BIE is a whole-molecule route only when the project search on the exact WFN density reports one tested
- * rank-3 maximum for each real nuclear centre and no other maximum. This sampled CP check is not a completeness proof;
- * the ray integrator also repeats a local nuclear ascent and its own basin-capture checks. Reuse the completed project
- * search so the route decision does not start a second CP search. An incomplete search is convergence-limited evidence,
- * while a complete but non-bijective map is a known unsupported topology for this narrow route. */
+static int32_t aim_h5_p2_legacy_map_is_one_to_one(
+    const aim_wfn *wfn, const aim_cp_search_report *cp_rep, const aim_cp *cps,
+    const aim_ctx *ctx, int32_t *one_to_one_out)
+{
+    if (!wfn || !cp_rep || !cps || !one_to_one_out) return AIM_ERR_ARG;
+    *one_to_one_out = 0;
+    int32_t n_real = 0;
+    for (int32_t a = 0; a < wfn->n_atoms; ++a) if (wfn->atomic_Z[a] > 0.0) ++n_real;
+    if (cp_rep->counts_nbrc[0] != n_real || n_real <= 0) return AIM_OK;
+    double capture = aim_ctx_param_f64_or(ctx, "cp.atom_capture_bohr", 0.30);
+    if (!(capture > 0.0) || !isfinite(capture)) return AIM_ERR_ARG;
+    const double capture2 = capture * capture;
+    if (!isfinite(capture2)) return AIM_ERR_ARG;
+    uint8_t *seen = (uint8_t *)calloc((size_t)n_real, sizeof(*seen));
+    if (!seen) return AIM_ERR_NOMEM;
+    int one_to_one = 1;
+    int32_t n_attr = 0;
+    for (int32_t j = 0; j < cp_rep->n_written && one_to_one; ++j) {
+        if (cps[j].type != AIM_CP_ATTRACTOR) continue;
+        ++n_attr;
+        if (!cps[j].local_test_passed || cps[j].rank != 3 || cps[j].signature != -3 ||
+            !aim_coords_ok(cps[j].xyz, 3)) { one_to_one = 0; break; }
+        int32_t match = -1, n_match = 0;
+        for (int32_t a = 0; a < n_real; ++a) {
+            const double dx = cps[j].xyz[0] - wfn->atom_xyz[3u * (size_t)a];
+            const double dy = cps[j].xyz[1] - wfn->atom_xyz[3u * (size_t)a + 1u];
+            const double dz = cps[j].xyz[2] - wfn->atom_xyz[3u * (size_t)a + 2u];
+            if (dx * dx + dy * dy + dz * dz < capture2) { match = a; ++n_match; }
+        }
+        if (n_match != 1 || match < 0 || seen[match]) one_to_one = 0;
+        else seen[match] = 1;
+    }
+    if (n_attr != cp_rep->counts_nbrc[0]) one_to_one = 0;
+    if (one_to_one) *one_to_one_out = 1;
+    free(seen);
+    return AIM_OK;
+}
+
+/* The general regional ray route accepts any complete list of tested rank-3 attractors. Exact nuclear ownership and held
+ * centre neighbourhoods are verified again by the regional integrator. This sampled CP check is not a completeness proof;
+ * reuse the completed project search so the route decision does not start a second CP search. */
 static int32_t aim_h5_p2_ray_attractor_map(
     const aim_wfn *wfn,
     const aim_cp_search_report *cp_rep,
@@ -5635,10 +5671,12 @@ static int32_t aim_h5_p2_ray_attractor_map(
     int32_t cp_status,
     int32_t expected_euler,
     const aim_ctx *ctx,
-    int32_t *eligible_out)
+    int32_t *eligible_out,
+    int32_t *legacy_one_to_one_out)
 {
-    if (!wfn || !cp_rep || !cps || !eligible_out) return AIM_ERR_ARG;
+    if (!wfn || !cp_rep || !cps || !eligible_out || !legacy_one_to_one_out) return AIM_ERR_ARG;
     *eligible_out = 0;
+    *legacy_one_to_one_out = 0;
     if (cp_status != AIM_OK) return AIM_ERR_CONVERGE;
     const int32_t incomplete_flags = AIM_CPS_PH_MISMATCH | AIM_CPS_TRUNCATED | AIM_CPS_DEGENERATE_POINTS |
                                      AIM_CPS_LOCAL_TEST_FAILED | AIM_CPS_STILL_FINDING | AIM_CPS_DENSITY_AT_BOX |
@@ -5659,15 +5697,8 @@ static int32_t aim_h5_p2_ray_attractor_map(
         }
         ++n_real;
     }
-    if (cp_rep->counts_nbrc[0] != n_real) return AIM_ERR_UNSUPPORTED;
+    if (cp_rep->counts_nbrc[0] <= 0 || cp_rep->counts_nbrc[0] > cp_rep->n_written) return AIM_ERR_CONVERGE;
 
-    double capture = aim_ctx_param_f64_or(ctx, "cp.atom_capture_bohr", 0.30);
-    if (!(capture > 0.0)) capture = 0.30;
-    if (!isfinite(capture)) return AIM_ERR_ARG;
-    const double capture2 = capture * capture;
-    if (!isfinite(capture2)) return AIM_ERR_ARG;
-    uint8_t *seen = (uint8_t *)calloc((size_t)n_real, sizeof(uint8_t));
-    if (!seen) return AIM_ERR_NOMEM;
     int32_t n_attractors = 0;
     int32_t status = AIM_OK;
     for (int32_t j = 0; j < cp_rep->n_written; ++j) {
@@ -5678,30 +5709,14 @@ static int32_t aim_h5_p2_ray_attractor_map(
             status = AIM_ERR_CONVERGE;
             break;
         }
-        int32_t only_candidate = -1;
-        int32_t n_candidates = 0;
-        for (int32_t a = 0; a < n_real; ++a) {
-            const double dx = cps[j].xyz[0] - wfn->atom_xyz[3 * (size_t)a];
-            const double dy = cps[j].xyz[1] - wfn->atom_xyz[3 * (size_t)a + 1];
-            const double dz = cps[j].xyz[2] - wfn->atom_xyz[3 * (size_t)a + 2];
-            const double d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 < capture2) {
-                only_candidate = a;
-                ++n_candidates;
-            }
-        }
-        if (n_candidates != 1 || only_candidate < 0 || seen[only_candidate]) {
-            status = AIM_ERR_UNSUPPORTED;
-            break;
-        }
-        seen[only_candidate] = 1;
     }
-    if (status == AIM_OK && n_attractors != n_real) status = AIM_ERR_UNSUPPORTED;
-    for (int32_t a = 0; status == AIM_OK && a < n_real; ++a) {
-        if (!seen[a]) status = AIM_ERR_UNSUPPORTED;
+    if (status == AIM_OK && n_attractors != cp_rep->counts_nbrc[0]) status = AIM_ERR_CONVERGE;
+    if (status == AIM_OK) {
+        *eligible_out = 1;
+        const int32_t map_status = aim_h5_p2_legacy_map_is_one_to_one(wfn, cp_rep, cps, ctx,
+                                                                      legacy_one_to_one_out);
+        if (map_status != AIM_OK) return map_status;
     }
-    free(seen);
-    if (status == AIM_OK) *eligible_out = 1;
     return status;
 }
 
@@ -5711,7 +5726,7 @@ static void aim_h5_p2_ray_gate_reason(
 {
     char pair_reason[64] = {0};
     const char *value = gate_status == AIM_ERR_UNSUPPORTED
-        ? "nuclear_maxima_not_one_to_one" : "canonical_topology_unverified";
+        ? "regional_field_state_unsupported" : "canonical_topology_unverified";
     if (gate_status == AIM_ERR_CONVERGE) {
         value = "canonical_topology_unverified";
     } else if (!wfn) {
@@ -9739,6 +9754,7 @@ static int32_t aim_h5_run_project_selected_core_impl(
         (hollow_ecp && try_bie && (nat > 2 || eval_wfn->n_hcenters >= 64) &&
          (cp_rep.euler == 1 || expected_euler >= 2) && cp_rep.n_degenerate == 0);
     int32_t p2_ray_eligible = 0;
+    int32_t p2_legacy_one_to_one = 0;
     int32_t p2_ray_gate_status = AIM_OK;
     const int p2_route_requested = bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_RAY ||
         (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_AUTO && compute_bie != AIM_H5_BIE_OFF);
@@ -9751,6 +9767,7 @@ static int32_t aim_h5_run_project_selected_core_impl(
             /* Preserve the existing supported low-centre route. Its direct ray evaluator retains the established
              * local basin-capture checks; the complete project map is required for the newly admitted polyatomic route. */
             p2_ray_eligible = 1;
+            p2_legacy_one_to_one = 1;
             for (int32_t a = 0; a < nat; ++a) {
                 if (!(eval_wfn->atomic_Z[a] > 0.0) || aim_wfn_center_role(eval_wfn, a) != AIM_CENTER_NUCLEUS) {
                     p2_ray_eligible = 0;
@@ -9758,11 +9775,24 @@ static int32_t aim_h5_run_project_selected_core_impl(
                     break;
                 }
             }
+            if (p2_ray_eligible && cp_rep.euler == 1 && cp_rep.n_written == cp_rep.n_found &&
+                cp_rep.n_degenerate == 0) {
+                int32_t legacy_map = 0;
+                const int32_t map_status = aim_h5_p2_legacy_map_is_one_to_one(
+                    eval_wfn, &cp_rep, cps, use_ctx, &legacy_map);
+                if (map_status != AIM_OK) {
+                    p2_ray_gate_status = map_status;
+                    p2_ray_eligible = 0;
+                } else {
+                    p2_legacy_one_to_one = legacy_map;
+                }
+            }
         } else if (hollow_ecp) {
             p2_ray_gate_status = AIM_ERR_UNSUPPORTED;
         } else {
             p2_ray_gate_status = aim_h5_p2_ray_attractor_map(
-                eval_wfn, &cp_rep, cps, rc_cp, expected_euler, use_ctx, &p2_ray_eligible);
+                eval_wfn, &cp_rep, cps, rc_cp, expected_euler, use_ctx,
+                &p2_ray_eligible, &p2_legacy_one_to_one);
         }
     }
     int32_t bie_status_code = compute_bie == AIM_H5_BIE_OFF ? 0 : 1; /* 0: not requested; 1: pending; 2: unavailable */
@@ -9783,6 +9813,7 @@ static int32_t aim_h5_run_project_selected_core_impl(
         p2_route_requested && opt.n_selected_basins <= 0 && !p2_ray_eligible &&
         (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_RAY ||
          compute_bie == AIM_H5_BIE_ON);
+    const int p2_general_regional = p2_ray_eligible && !p2_legacy_one_to_one && opt.n_selected_basins <= 0;
     if (p2_ray_gate_status != AIM_OK && p2_ray_gate_status != AIM_ERR_UNSUPPORTED &&
         p2_ray_gate_status != AIM_ERR_CONVERGE) {
         rc_bas = p2_ray_gate_status;
@@ -9917,6 +9948,15 @@ static int32_t aim_h5_run_project_selected_core_impl(
         }
         free(host_nuc);
         free(row_atom);
+    } else if (p2_general_regional) {
+        const int64_t mr = aim_h5_scaled_count(96, opt.scale_factor, 32, 512);
+        int32_t regional_rows = 0;
+        rc_bas = aim_integrate_wfn_regional_adaptive(
+            use_ctx, eval_wfn, cps, &cp_rep, eff_population_tolerance, 1e-2, mr, max_basins,
+            atoms, errs, radial_error_E_estimate, angular_error_E_estimate, &regional_rows);
+        n_out_basins = regional_rows;
+        got_bie = try_bie;
+        if (got_bie) bie_partition = AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY;
     } else if (eval_wfn->nelec <= 1e-14) {
         bie_partition = AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM; /* only the nuclear halves are there */
         for (int32_t a = 0; a < nat; ++a) {
