@@ -8,6 +8,7 @@
 #include "aim_internal.h"
 #include "aim_h4_scale_fedvr_internal.h"
 #include "aim_test_skip.h"
+#include "aim_test_threads.h"
 #include "aim/constants.h"
 
 #include <math.h>
@@ -752,9 +753,10 @@ int main(int argc, char **argv)
             return aim_test_status(0);
         }
     }
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+    if (!aim_test_serial_openblas()) return 1;
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     if (!ctx) {
-        fprintf(stderr, "FAIL: cannot create serial quadrature context\n");
+        fprintf(stderr, "FAIL: cannot create quadrature context\n");
         return 1;
     }
     if (ladder) check_hydrogenic_ritz_ladder(ctx);

@@ -2833,7 +2833,7 @@ set(AIM_LONG_TESTS c_keith_bader_oviedo_corpus c_observables_aromaticity c_examp
 set(AIM_EXPERIMENTAL_TESTS c_crystals c_crystal_ias_grid c_hehp_tail_diagnostic c_h4_coulomb_explosion
     c_h4_fedvr_internal c_h4_fedvr_ladder_internal c_h4_fedvr_physical_ladder_internal c_h4_scale_fedvr)
 list(APPEND _aim_worker_tests c_hehp_tail_diagnostic c_h2p_lchem c_loader_4c_li2 c_basin_entries c_test_threads
-     c_h4_coulomb_explosion
+     c_h4_coulomb_explosion c_h4_fedvr_internal c_h4_fedvr_ladder_internal c_h4_fedvr_physical_ladder_internal
      c_4c_adaptive_two_internal c_4c_adaptive_three_internal c_4c_adaptive_held_internal c_4c_adaptive_regional_d3h_internal
      c_basin_flow_cancellation c_basin_population_tolerance c_params_subsystems c_verify_scratch
      c_sym_cli c_sym_orbital c_sym_pairs c_sym_spinor)
