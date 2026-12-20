@@ -6498,9 +6498,14 @@ static int cli_fci_atom(int argc, char **argv, cli_param_bag *bag)
                 if (response_rc != AIM_OK) {
                     printf("response selected_state_id=%d initial_multiplet_id=%" PRId64
                            " ensemble=multiplet_average operator=%s frequency_hartree=%.16g"
-                           " status=refused rc=%d\n",
+                           " status=%s rc=%d\n",
                            (int)spectrum_state_id, selected_multiplet_id, operator_info.operator_id,
-                           response_frequency, (int)response_rc);
+                           response_frequency, response_rc == AIM_ERR_UNSUPPORTED ? "refused" : "error",
+                           (int)response_rc);
+                    if (response_rc != AIM_ERR_UNSUPPORTED) {
+                        spectrum_rc = response_rc;
+                        break;
+                    }
                     continue;
                 }
                 printf("response selected_state_id=%d initial_multiplet_id=%" PRId64
@@ -6518,8 +6523,12 @@ static int cli_fci_atom(int argc, char **argv, cli_param_bag *bag)
                 printf("] response_tensor_imag=[");
                 for (size_t component = 0u; component < 9u; ++component)
                     printf("%s%+.12e", component == 0u ? "" : ",", response.response_tensor_imag[component]);
-                printf("] diamagnetic_isotropic=%+.12e finite_mass_M1_corrections=%d\n",
-                       response.diamagnetic_response, (int)response.finite_mass_magnetic_corrections_available);
+                printf("] has_diamagnetic_term=%d diamagnetic_isotropic=%+.12e",
+                       (int)response.has_diamagnetic_term, response.diamagnetic_response);
+                if (response.has_electron_g_factor)
+                    printf(" finite_mass_M1_corrections_available=%d",
+                           (int)response.finite_mass_magnetic_corrections_available);
+                putchar('\n');
             }
         }
         aim_atomic_spectrum_destroy(spectrum);
