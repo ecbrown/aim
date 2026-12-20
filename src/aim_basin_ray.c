@@ -1565,7 +1565,8 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         !angular_error_E_out || !n_basins_out || wfn->n_atoms <= 0 || max_basins < wfn->n_atoms ||
         !(tol_N > 0.0) || !isfinite(tol_N) || !(tol_E > 0.0) || !isfinite(tol_E) || max_rays < 0)
         return AIM_ERR_ARG;
-    double *angular_population_error_by_row = NULL;
+    double *theta_population_error_by_row = NULL;
+    double *phi_population_error_by_row = NULL;
     if (wfn->pair_unavailable || wfn->wfx_is_spinor || wfn->n_edf != 0 || wfn->xc_trunc_residual != 0.0)
         return AIM_ERR_UNSUPPORTED;
     const double use_tol_N = aim_basin_effective_population_tolerance(ctx, tol_N);
@@ -1693,12 +1694,14 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         radial_error_E_out[n_rows] = angular_error_E_out[n_rows] = 0.0;
         ++n_rows;
     }
-    if ((size_t)n_rows > SIZE_MAX / sizeof(*angular_population_error_by_row)) {
+    if ((size_t)n_rows > SIZE_MAX / sizeof(*theta_population_error_by_row) ||
+        (size_t)n_rows > SIZE_MAX / sizeof(*phi_population_error_by_row)) {
         status = AIM_ERR_RANGE;
         goto regional_done;
     }
-    angular_population_error_by_row = (double *)calloc((size_t)n_rows, sizeof(*angular_population_error_by_row));
-    if (!angular_population_error_by_row) {
+    theta_population_error_by_row = (double *)calloc((size_t)n_rows, sizeof(*theta_population_error_by_row));
+    phi_population_error_by_row = (double *)calloc((size_t)n_rows, sizeof(*phi_population_error_by_row));
+    if (!theta_population_error_by_row || !phi_population_error_by_row) {
         status = AIM_ERR_NOMEM;
         goto regional_done;
     }
@@ -1773,7 +1776,6 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         field.channels = &channels;
         field.target = k;
         field.compute_bie = 0; /* the vector sampler carries the exact Maxwell field without the legacy sample callback */
-        (void)aim_wfn_regional_prepare_fold(symmetry, &field, &sampler, &channels);
         /* V_BIE already contains the nuclear cross-field energy. No V_nn half or component-sum term is added here. */
         double full_extent = 1.0;
         for (int32_t a = 0; a < nat; ++a) {
@@ -1809,6 +1811,7 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
             const aim_atom_result *origin = &atoms_out[origins[i].row];
             memcpy(field.origin, origin->center, sizeof(field.origin));
             field.origin_Z = origins[i].atom >= 0 ? wfn->atomic_Z[origins[i].atom] : 0.0;
+            (void)aim_wfn_regional_prepare_fold(symmetry, &field, &sampler, &channels);
             aim_ray_accum part = {0};
             aim_basin_report measured = {0};
             const int32_t call_status = aim_basin_integrate(ctx, wfn, &field, NULL, 0.0, &origin_tol,
@@ -1823,6 +1826,7 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
                 goto regional_done;
             }
             if (!measured.converged || part.n_unresolved_nodes || part.n_unresolved_rays ||
+                part.n_unresolved_signature_rays ||
                 part.n_unlisted_max_nodes || part.n_coordinate_limit_events ||
                 part.n_channels != AIM_WFN_REGIONAL_N_CHANNELS) region_converged = 0;
             if (measured.n_points < 0 || measured.n_points > INT64_MAX - report.n_points ||
@@ -1837,6 +1841,8 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
             report.n_rays += measured.n_rays;
             if (part.n_unresolved_nodes < 0 || part.n_unresolved_nodes > INT64_MAX - total.n_unresolved_nodes ||
                 part.n_unresolved_rays < 0 || part.n_unresolved_rays > INT64_MAX - total.n_unresolved_rays ||
+                part.n_unresolved_signature_rays < 0 ||
+                part.n_unresolved_signature_rays > INT64_MAX - total.n_unresolved_signature_rays ||
                 part.n_unresolved_probe_evaluations < 0 ||
                 part.n_unresolved_probe_evaluations > INT64_MAX - total.n_unresolved_probe_evaluations ||
                 part.n_unlisted_max_nodes < 0 || part.n_unlisted_max_nodes > INT64_MAX - total.n_unlisted_max_nodes ||
@@ -1844,6 +1850,17 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
                 part.n_coordinate_limit_events > INT64_MAX - total.n_coordinate_limit_events ||
                 part.n_surface_break_limits < 0 ||
                 part.n_surface_break_limits > INT64_MAX - total.n_surface_break_limits ||
+                part.n_complement_probe_checks < 0 ||
+                part.n_complement_probe_checks > INT64_MAX - total.n_complement_probe_checks ||
+                part.n_complement_pockets < 0 ||
+                part.n_complement_pockets > INT64_MAX - total.n_complement_pockets ||
+                part.n_meridian_signature_checks < 0 ||
+                part.n_meridian_signature_checks > INT64_MAX - total.n_meridian_signature_checks ||
+                part.n_meridian_hidden_changes < 0 ||
+                part.n_meridian_hidden_changes > INT64_MAX - total.n_meridian_hidden_changes ||
+                part.n_stationary_boundary_nodes < 0 ||
+                part.n_stationary_boundary_nodes > INT64_MAX - total.n_stationary_boundary_nodes ||
+                !isfinite(part.stationary_boundary_weight) || part.stationary_boundary_weight < 0.0 ||
                 part.n_unconverged < 0 || part.n_unconverged > INT32_MAX - total.n_unconverged) {
                 free(origins); status = AIM_ERR_RANGE; goto regional_done;
             }
@@ -1858,27 +1875,41 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
             total.N += part.N;
             total.err_N += part.err_N;
             total.angular_error_N += part.angular_error_N;
+            total.theta_error_N += part.theta_error_N;
+            total.phi_error_N += part.phi_error_N;
             total.vol += part.vol;
             total.n_unresolved_nodes += part.n_unresolved_nodes;
             total.n_unresolved_rays += part.n_unresolved_rays;
+            total.n_unresolved_signature_rays += part.n_unresolved_signature_rays;
             total.n_unresolved_probe_evaluations += part.n_unresolved_probe_evaluations;
             total.n_unlisted_max_nodes += part.n_unlisted_max_nodes;
             total.n_coordinate_limit_events += part.n_coordinate_limit_events;
             total.n_surface_break_limits += part.n_surface_break_limits;
+            total.n_complement_probe_checks += part.n_complement_probe_checks;
+            total.n_complement_pockets += part.n_complement_pockets;
+            total.n_meridian_signature_checks += part.n_meridian_signature_checks;
+            total.n_meridian_hidden_changes += part.n_meridian_hidden_changes;
+            total.n_stationary_boundary_nodes += part.n_stationary_boundary_nodes;
+            total.stationary_boundary_weight += part.stationary_boundary_weight;
             for (int32_t q = 0; q < AIM_RAY_CAUSE_COUNT; ++q) total.n_ray_cause[q] += part.n_ray_cause[q];
             total.n_unconverged += part.n_unconverged;
             for (int32_t ch = 0; ch < AIM_WFN_REGIONAL_N_CHANNELS; ++ch) {
                 total.channel[ch] += part.channel[ch];
                 total.err_channel[ch] += part.err_channel[ch];
                 total.angular_error_channel[ch] += part.angular_error_channel[ch];
+                total.theta_error_channel[ch] += part.theta_error_channel[ch];
+                total.phi_error_channel[ch] += part.phi_error_channel[ch];
             }
         }
         free(origins);
         const double population_error = total.err_N + total.angular_error_N;
-        angular_population_error_by_row[row] = total.angular_error_N;
+        theta_population_error_by_row[row] = total.theta_error_N;
+        phi_population_error_by_row[row] = total.phi_error_N;
         if (!isfinite(total.N) || !isfinite(population_error) || population_error > region_tol_N ||
-            total.n_unresolved_nodes || total.n_unresolved_rays || total.n_unlisted_max_nodes ||
-            total.n_coordinate_limit_events || (n_origins == 1 && !isfinite(total.vol))) region_converged = 0;
+            total.n_unresolved_nodes || total.n_unresolved_rays || total.n_unresolved_signature_rays ||
+            total.n_unlisted_max_nodes ||
+            total.n_coordinate_limit_events || !isfinite(total.stationary_boundary_weight) ||
+            (n_origins == 1 && !isfinite(total.vol))) region_converged = 0;
         for (int32_t ch = 0; ch < AIM_WFN_REGIONAL_N_CHANNELS; ++ch) {
             const double error = total.err_channel[ch] + total.angular_error_channel[ch];
             if (!isfinite(total.channel[ch]) || !isfinite(error) || error > tolerance.channel_abs[ch])
@@ -1924,12 +1955,14 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         sum_population_error += population_error;
         sum_energy_error += radial_error_E_out[row] + angular_error_E_out[row];
         if (!region_converged) {
-            aim_error_detail_set("regional basin %d unresolved: origins=%d radial_depth=%d rays=%lld final_rays=%lld probes=%lld "
-                "nodes=%lld panels=%d breaks=%lld "
-                "causes=[origin=%lld,capture=%lld,unlisted=%lld,scan=%lld,coord=%lld,probe=%lld,cross=%lld,segment=%lld] "
-                "population=%.6g/%.6g channel=%s %.6g/%.6g energy=%.6g/%.6g",
+            aim_error_detail_set("regional basin %d unresolved: origins=%d radial_depth=%d rays=%lld final_rays=%lld "
+                "signature_unresolved=%lld probes=%lld nodes=%lld panels=%d breaks=%lld "
+                "causes=[origin=%lld,capture=%lld,unlisted=%lld,scan=%lld,coord=%lld,probe=%lld,cross=%lld,segment=%lld,complement=%lld] "
+                "complement_checks=%lld pockets=%lld theta_checks=%lld theta_hidden=%lld stationary=%lld/%.3g "
+                "population=%.6g/%.6g(radial=%.3g,theta=%.3g,phi=%.3g) channel=%s %.6g/%.6g energy=%.6g/%.6g",
                 (int)row, (int)n_origins, (int)field.ray_max_depth,
                 (long long)report.n_rays, (long long)total.n_unresolved_rays,
+                (long long)total.n_unresolved_signature_rays,
                 (long long)total.n_unresolved_probe_evaluations, (long long)total.n_unresolved_nodes,
                 (int)report.n_unconverged_panels, (long long)total.n_surface_break_limits,
                 (long long)total.n_ray_cause[AIM_RAY_CAUSE_ORIGIN_OWNER],
@@ -1939,7 +1972,12 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
                 (long long)total.n_ray_cause[AIM_RAY_CAUSE_COORDINATE_LIMIT],
                 (long long)total.n_ray_cause[AIM_RAY_CAUSE_PROBE_LIST_OVERFLOW],
                 (long long)total.n_ray_cause[AIM_RAY_CAUSE_CROSSING_LIMIT],
-                (long long)total.n_ray_cause[AIM_RAY_CAUSE_SEGMENT_LIMIT], population_error, region_tol_N,
+                (long long)total.n_ray_cause[AIM_RAY_CAUSE_SEGMENT_LIMIT],
+                (long long)total.n_ray_cause[AIM_RAY_CAUSE_COMPLEMENT_LIMIT],
+                (long long)total.n_complement_probe_checks, (long long)total.n_complement_pockets,
+                (long long)total.n_meridian_signature_checks, (long long)total.n_meridian_hidden_changes,
+                (long long)total.n_stationary_boundary_nodes, total.stationary_boundary_weight,
+                population_error, region_tol_N, total.err_N, total.theta_error_N, total.phi_error_N,
                 channel_names[worst_channel], total.err_channel[worst_channel] +
                 total.angular_error_channel[worst_channel], tolerance.channel_abs[worst_channel],
                 radial_error_E_out[row] + angular_error_E_out[row], region_tol_E);
@@ -1961,17 +1999,26 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
             size_t used = 0;
             for (int32_t r = 0; r < n_rows && r < 5; ++r) {
                 const int wrote = snprintf(rows + used, sizeof(rows) - used,
-                    "%s%d/%d/%d=%.6g/%.3g/%.3g/%d", r ? ";" : "", (int)r,
+                    "%s%d/%d/%d=%.6g/%.3g/%.3g/%.3g/%d", r ? ";" : "", (int)r,
                     (int)atoms_out[r].atom_index, (int)atoms_out[r].host_basin,
                     atoms_out[r].N, errors_out[r].radial_error_N,
-                    angular_population_error_by_row ? angular_population_error_by_row[r] : NAN,
+                    theta_population_error_by_row ? theta_population_error_by_row[r] : NAN,
+                    phi_population_error_by_row ? phi_population_error_by_row[r] : NAN,
                     (int)errors_out[r].n_unconverged_panels);
                 if (wrote < 0 || (size_t)wrote >= sizeof(rows) - used) break;
                 used += (size_t)wrote;
             }
             aim_error_detail_set("scalar regional population closure %.9g exceeds summed estimate %.9g; "
-                                 "rows(row/atom/host=N/radial/angular/panels) %s",
-                                 population_residual, sum_population_error, rows);
+                                 "complement_checks=%lld pockets=%lld theta_checks=%lld theta_hidden=%lld "
+                                 "signature_unresolved=%lld stationary=%lld/%.3g; "
+                                 "rows(row/atom/host=N/radial/theta/phi/panels) %s",
+                                 population_residual, sum_population_error,
+                                 (long long)total.n_complement_probe_checks, (long long)total.n_complement_pockets,
+                                 (long long)total.n_meridian_signature_checks,
+                                 (long long)total.n_meridian_hidden_changes,
+                                 (long long)total.n_unresolved_signature_rays,
+                                 (long long)total.n_stationary_boundary_nodes, total.stationary_boundary_weight,
+                                 rows);
             status = AIM_ERR_CONVERGE;
         } else {
             aim_energy_breakdown molecular;
@@ -1993,7 +2040,8 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
     }
 
 regional_done:
-    free(angular_population_error_by_row);
+    free(theta_population_error_by_row);
+    free(phi_population_error_by_row);
     free(nucleus_owner);
     free(row_of_attr);
     free(primary_nucleus);

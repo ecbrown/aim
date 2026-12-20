@@ -867,6 +867,7 @@ enum {
     AIM_RAY_CAUSE_PROBE_LIST_OVERFLOW,
     AIM_RAY_CAUSE_CROSSING_LIMIT,
     AIM_RAY_CAUSE_SEGMENT_LIMIT,
+    AIM_RAY_CAUSE_COMPLEMENT_LIMIT,
     AIM_RAY_CAUSE_COUNT
 };
 
@@ -881,19 +882,30 @@ typedef struct aim_ray_accum {
     double err_L;
     double err_V;
     double angular_error_N; /* angular absolute embedded-rule estimate, separate from err_N */
+    double theta_error_N;
+    double phi_error_N;
     int64_t n_points;
     int32_t n_unconverged;
     int32_t n_channels;
     double channel[AIM_BASIN_MAX_CHANNELS];
     double err_channel[AIM_BASIN_MAX_CHANNELS]; /* radial absolute embedded-rule estimates */
     double angular_error_channel[AIM_BASIN_MAX_CHANNELS]; /* angular absolute estimates, separate from err_channel */
+    double theta_error_channel[AIM_BASIN_MAX_CHANNELS];
+    double phi_error_channel[AIM_BASIN_MAX_CHANNELS];
     int64_t n_unresolved_nodes;
     int64_t n_unresolved_rays; /* current line mesh ray/meridian ownership failures */
+    int64_t n_unresolved_signature_rays; /* non-integrating rays that failed to certify an angular signature */
     int64_t n_unresolved_probe_evaluations; /* unresolved ray probes, including replaced placement probes */
     int64_t n_coordinate_limit_nodes;
     int64_t n_unlisted_max_nodes; /* verified missing maxima, persistent hard topology failures */
     int64_t n_coordinate_limit_events; /* coordinate-domain failures, including compactified tail splits */
     int64_t n_surface_break_limits; /* meridian surface-signature changes beyond its configured panel budget */
+    int64_t n_complement_probe_checks; /* staggered strict probes inside equal-owner radial intervals */
+    int64_t n_complement_pockets; /* additional owner changes discovered by those probes */
+    int64_t n_meridian_signature_checks; /* staggered probes inside equal-signature theta intervals */
+    int64_t n_meridian_hidden_changes; /* additional surface changes found by those probes */
+    int64_t n_stationary_boundary_nodes; /* resolved measure-zero stationary nodes omitted from the basin */
+    double stationary_boundary_weight; /* diagnostic density quadrature weight at omitted stationary nodes */
     int64_t n_ray_cause[AIM_RAY_CAUSE_COUNT]; /* distinct ray status causes; a ray can carry more than one cause */
 } aim_ray_accum; /* sums over rays */
 
