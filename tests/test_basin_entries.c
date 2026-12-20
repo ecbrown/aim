@@ -86,14 +86,12 @@ static aim_wfn *make_he_without_pair_density(void)
 static aim_wfn *make_held_heh(void)
 {
     const double z[2] = {2.0, 1.0}, xyz[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.8};
-    const int32_t centers[1] = {0}, powers[3] = {0, 0, 0};
-    const double exponents[1] = {2.0}, occupations[1] = {2.0};
-    const double coefficients[1] = {pow(4.0 / 3.14159265358979323846, 0.75)};
-    double ortho = 0.0;
-    int32_t repaired = 0, status = AIM_ERR_ARG;
-    aim_wfn *w = aim_wfn_create_raw_prims(2, z, xyz, 1, centers, NULL, powers, exponents, 1,
-                                           occupations, coefficients, NULL, 0, &ortho, &repaired, &status);
-    if (w && (status != AIM_OK || aim_wfn_set_rhf_exchange_cumulant(w) != AIM_OK)) {
+    const int32_t shell_atom[1] = {0}, shell_l[1] = {0}, shell_n[1] = {1};
+    const double exponents[1] = {2.0}, coefficients[1] = {1.0};
+    const double occupations[1] = {2.0}, orbital_coefficients[1] = {1.0};
+    aim_wfn *w = aim_wfn_create_gto(2, z, xyz, 1, shell_atom, shell_l, shell_n, exponents, coefficients,
+                                    0, 1, 1, occupations, orbital_coefficients);
+    if (w && aim_wfn_set_rhf_exchange_cumulant(w) != AIM_OK) {
         aim_wfn_destroy(w);
         return NULL;
     }
