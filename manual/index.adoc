@@ -311,7 +311,9 @@ Each core quantity below links directly to its formal concept (`<<sym-selector,s
 | Intra-atomic net energy and inter-atomic Coulomb + Exchange–Correlation + Gaunt/Breit interaction energy.
 | Ionic bond stabilization latexmath:[V_{\mathrm{cl}}(\mathrm{Li},\mathrm{H}) < 0] in LiH.
 
-| [[sym-aom]]latexmath:[\lambda(A), \delta(A,B), \mathrm{MCI}]
+| [[sym-aom]]latexmath:[\lambda(A)], +
+latexmath:[\delta(A,B)], +
+latexmath:[\mathrm{MCI}]
 | Yes (`aim run`)
 | Basin localization, delocalization (shared electron pairs), and multicenter aromaticity ring index. Approximate in 0.0.2: no error estimate (labelled in every output).
 | C–C delocalization and cyclic `MCI` across 4n+2 vs 4n annulenes.

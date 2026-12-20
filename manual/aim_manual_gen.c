@@ -65,6 +65,15 @@ static void fputs_adoc_cell(FILE *fp, const char *s)
     }
 }
 
+static void fputs_adoc_choices(FILE *fp, const char *s)
+{
+    if (!s) return;
+    for (const char *c = s; *c; ++c) {
+        if (*c == '|') fputs(" \\| ", fp);
+        else fputc(*c, fp);
+    }
+}
+
 /* The physical constants of include/aim/constants.h, as the table of record AIM_CONSTANTS_TABLE lists them */
 typedef struct manual_constant {
     const char *macro;
@@ -91,7 +100,7 @@ static void write_constants_table(FILE *ft)
 {
     static const char *const kinds[3] = {"exact (SI)", "CODATA", "derived"};
     fprintf(ft, "\n[[tbl-physical-constants]]\n.Physical constants of `aim` (CODATA %d, `include/aim/constants.h`)\n"
-                "[cols=\"3,3,3,2,2,2\",options=\"header\"]\n"
+                "[cols=\"2,2,4,2,2,2\",options=\"header\"]\n"
                 "|===\n"
                 "| Macro | Quantity | Value | Unit | Standard uncertainty | Kind\n",
             (int)AIM_CODATA_EDITION);
@@ -2753,7 +2762,7 @@ int main(int argc, char **argv)
         for (int d = 0; d < n_dom; ++d) {
             fprintf(fpar, "[[app-params-%s]]\n"
                           "=== Domain `%s`\n\n"
-                          "[cols=\"2,1,1,2,1,4\",options=\"header\"]\n"
+                          "[cols=\"4,2,3,5,2,8\",options=\"header\"]\n"
                           "|===\n"
                           "| Key / CLI Flag | Type | Default | Bounds / Choices | Units | Summary & Tuning Guidance\n",
                     domains[d], domains[d]);
@@ -2794,10 +2803,13 @@ int main(int argc, char **argv)
                 fprintf(fpar, "` | `%s` | `", tname);
                 fputs_adoc_cell(fpar, sp.default_str ? sp.default_str : "");
                 fprintf(fpar, "` | `");
-                fputs_adoc_cell(fpar, bbuf);
-                fprintf(fpar, "` | `");
+                if (sp.type == AIM_PARAM_BOOL || sp.type == AIM_PARAM_ENUM)
+                    fputs_adoc_choices(fpar, bbuf);
+                else
+                    fputs_adoc_cell(fpar, bbuf);
+                fprintf(fpar, "` | ");
                 fputs_adoc_cell(fpar, sp.units ? sp.units : "");
-                fprintf(fpar, "` | *");
+                fprintf(fpar, " | *");
                 fputs_adoc_cell(fpar, sp.summary ? sp.summary : "");
                 fprintf(fpar, "* — ");
                 fputs_adoc_cell(fpar, sp.advice ? sp.advice : "");
