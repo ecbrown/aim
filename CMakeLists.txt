@@ -2383,6 +2383,12 @@ if(AIM_HDF5_FOUND)
   target_include_directories(test_bie_shared_owner_cost_c PRIVATE src tests)
   target_compile_definitions(test_bie_shared_owner_cost_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
   aim_apply_c_flags(test_bie_shared_owner_cost_c FALSE)
+  # The exact-support seam is internal and is exercised directly at a far-tail point that underflows rho.
+  add_executable(test_logdensity_active_support_c tests/test_logdensity_active_support.c)
+  target_link_libraries(test_logdensity_active_support_c PRIVATE aim_static)
+  target_include_directories(test_logdensity_active_support_c PRIVATE src tests)
+  aim_apply_c_flags(test_logdensity_active_support_c FALSE)
+  add_test(NAME c_logdensity_active_support COMMAND test_logdensity_active_support_c)
   add_executable(test_basins_k3_cli_c tests/test_basins_k3_cli.c)
   target_link_libraries(test_basins_k3_cli_c PRIVATE aim)
   target_compile_definitions(test_basins_k3_cli_c PRIVATE
