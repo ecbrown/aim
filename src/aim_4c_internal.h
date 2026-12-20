@@ -438,7 +438,7 @@ typedef struct aim_4c_spinor_integrals {
  * object contributes nuclear charges, positions, and the declared point/
  * Gaussian charge radii only. This is an integral builder; it does not
  * generate molecular orbitals or run SCF. */
-AIM_INTERNAL int32_t aim_4c_spinor_integrals_build(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_spinor_integrals_build(
     const aim_wfn *molecule,
     const aim_4c_spinor_span *span,
     int32_t operator_kind,

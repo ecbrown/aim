@@ -2205,7 +2205,7 @@ out:
             solve_report->status = (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
             solve_report->converged = 0;
             solve_report->stationary = 0;
-            snprintf(solve_report->detail, sizeof(solve_report->detail), "%s", aim_last_error_detail());
+            snprintf(solve_report->detail, sizeof(solve_report->detail), "%.*s", (int)sizeof(solve_report->detail) - 1, aim_last_error_detail());
         }
     }
     free(Us); free(X); free(U); free(Utrial); free(C); free(Ctrial); free(D); free(J); free(K);
@@ -2886,7 +2886,7 @@ static aim_wfn *aim_wfn_run_scf_core(
         seed->em_n_pulse_modes > 0 || seed->em_time_au != 0.0 || seed->em_time_step_index != 0 ||
         seed->ext_bfield[0] != 0.0 || seed->ext_bfield[1] != 0.0 || seed->ext_bfield[2] != 0.0) {
         (void)aim_error_detail_set("native RHF/ROHF refinement requires a real, time-independent scalar determinant in a Gaussian basis with no EDF or magnetic/vector field");
-        if (report) { report->status = AIM_ERR_UNSUPPORTED; snprintf(report->detail, sizeof(report->detail), "%s", aim_last_error_detail()); }
+        if (report) { report->status = AIM_ERR_UNSUPPORTED; snprintf(report->detail, sizeof(report->detail), "%.*s", (int)sizeof(report->detail) - 1, aim_last_error_detail()); }
         return NULL;
     }
     if (!aim_coords_ok(seed->atom_xyz, (size_t)3 * (size_t)seed->n_atoms) ||
@@ -2894,12 +2894,12 @@ static aim_wfn *aim_wfn_run_scf_core(
         !aim_all_finite(seed->no_C, (size_t)seed->n_no * (size_t)seed->nao) ||
         !aim_all_finite(seed->ext_efield, 3)) {
         (void)aim_error_detail_set("the incoming HF seed contains invalid geometry, occupations, orbitals, or field values");
-        if (report) { report->status = AIM_ERR_ARG; snprintf(report->detail, sizeof(report->detail), "%s", aim_last_error_detail()); }
+        if (report) { report->status = AIM_ERR_ARG; snprintf(report->detail, sizeof(report->detail), "%.*s", (int)sizeof(report->detail) - 1, aim_last_error_detail()); }
         return NULL;
     }
     if (use_provider && !provider) {
         (void)aim_error_detail_set("an explicit integral provider is required for provider-aware RHF/ROHF refinement");
-        if (report) { report->status = AIM_ERR_ARG; snprintf(report->detail, sizeof(report->detail), "%s", aim_last_error_detail()); }
+        if (report) { report->status = AIM_ERR_ARG; snprintf(report->detail, sizeof(report->detail), "%.*s", (int)sizeof(report->detail) - 1, aim_last_error_detail()); }
         return NULL;
     }
 
@@ -2923,29 +2923,29 @@ static aim_wfn *aim_wfn_run_scf_core(
             continue;
         } else {
             (void)aim_error_detail_set("native RHF/ROHF refinement requires integer closed-shell or singly occupied seed orbitals");
-            if (report) { report->status = AIM_ERR_UNSUPPORTED; snprintf(report->detail, sizeof(report->detail), "%s", aim_last_error_detail()); }
+            if (report) { report->status = AIM_ERR_UNSUPPORTED; snprintf(report->detail, sizeof(report->detail), "%.*s", (int)sizeof(report->detail) - 1, aim_last_error_detail()); }
             return NULL;
         }
     }
     if (spin_conflict || (n_open > 0 && n_open + 1 > AIM_MAX_SQUARE)) {
         (void)aim_error_detail_set("native ROHF refinement supports a single high-spin open-shell block; the imported spin labels are incompatible");
-        if (report) { report->status = AIM_ERR_UNSUPPORTED; snprintf(report->detail, sizeof(report->detail), "%s", aim_last_error_detail()); }
+        if (report) { report->status = AIM_ERR_UNSUPPORTED; snprintf(report->detail, sizeof(report->detail), "%.*s", (int)sizeof(report->detail) - 1, aim_last_error_detail()); }
         return NULL;
     }
     const int32_t target_mult = (multiplicity == 0) ? (n_open + 1) : multiplicity;
     if (target_mult < 1 || target_mult - 1 != n_open) {
         (void)aim_error_detail_set("requested multiplicity %d does not match the imported integer occupation pattern", (int)target_mult);
-        if (report) { report->status = AIM_ERR_ARG; snprintf(report->detail, sizeof(report->detail), "%s", aim_last_error_detail()); }
+        if (report) { report->status = AIM_ERR_ARG; snprintf(report->detail, sizeof(report->detail), "%.*s", (int)sizeof(report->detail) - 1, aim_last_error_detail()); }
         return NULL;
     }
     if (n_closed + n_open > seed->nao || nelec < 1.0 || fabs(nelec - round(nelec)) > 1e-9) {
         (void)aim_error_detail_set("the imported determinant has an invalid electron count for its AO basis");
-        if (report) { report->status = AIM_ERR_ARG; snprintf(report->detail, sizeof(report->detail), "%s", aim_last_error_detail()); }
+        if (report) { report->status = AIM_ERR_ARG; snprintf(report->detail, sizeof(report->detail), "%.*s", (int)sizeof(report->detail) - 1, aim_last_error_detail()); }
         return NULL;
     }
     if (!isfinite(seed->nelec) || fabs(seed->nelec - nelec) > 1e-6) {
         (void)aim_error_detail_set("the imported electron count disagrees with its integer orbital occupations");
-        if (report) { report->status = AIM_ERR_ARG; snprintf(report->detail, sizeof(report->detail), "%s", aim_last_error_detail()); }
+        if (report) { report->status = AIM_ERR_ARG; snprintf(report->detail, sizeof(report->detail), "%.*s", (int)sizeof(report->detail) - 1, aim_last_error_detail()); }
         return NULL;
     }
     aim_wfn provider_view;
@@ -2955,12 +2955,12 @@ static aim_wfn *aim_wfn_run_scf_core(
             const double zeta = aim_wfn_nuclear_zeta(seed, a);
             if (!isfinite(zeta) || zeta < 0.0) {
                 (void)aim_error_detail_set("the incoming nuclear Gaussian exponents are invalid");
-                if (report) { report->status = AIM_ERR_ARG; snprintf(report->detail, sizeof(report->detail), "%s", aim_last_error_detail()); }
+                if (report) { report->status = AIM_ERR_ARG; snprintf(report->detail, sizeof(report->detail), "%.*s", (int)sizeof(report->detail) - 1, aim_last_error_detail()); }
                 return NULL;
             }
             if (use_provider && zeta > 0.0) {
                 (void)aim_error_detail_set("the selected integral-provider ABI supports point nuclei only");
-                if (report) { report->status = AIM_ERR_UNSUPPORTED; snprintf(report->detail, sizeof(report->detail), "%s", aim_last_error_detail()); }
+                if (report) { report->status = AIM_ERR_UNSUPPORTED; snprintf(report->detail, sizeof(report->detail), "%.*s", (int)sizeof(report->detail) - 1, aim_last_error_detail()); }
                 return NULL;
             }
         }
@@ -2982,7 +2982,7 @@ static aim_wfn *aim_wfn_run_scf_core(
     if (!C_initial || !S || !H || !V || !ov || !SC) {
         free(C_initial); free(S); free(H); free(V); free(ov); free(SC);
         (void)aim_error_detail_set("not enough memory to recompute the incoming seed Hamiltonian");
-        if (report) { report->status = AIM_ERR_NOMEM; snprintf(report->detail, sizeof(report->detail), "%s", aim_last_error_detail()); }
+        if (report) { report->status = AIM_ERR_NOMEM; snprintf(report->detail, sizeof(report->detail), "%.*s", (int)sizeof(report->detail) - 1, aim_last_error_detail()); }
         return NULL;
     }
     int32_t k = 0;
@@ -3127,7 +3127,7 @@ static aim_wfn *aim_wfn_run_scf_core(
         report->status = rc;
         if (!aim_last_error_detail()[0])
             (void)aim_error_detail_set("native RHF/ROHF seed refinement failed while evaluating the current Hamiltonian (status %d)", (int)rc);
-        if (!report->detail[0]) snprintf(report->detail, sizeof(report->detail), "%s", aim_last_error_detail());
+        if (!report->detail[0]) snprintf(report->detail, sizeof(report->detail), "%.*s", (int)sizeof(report->detail) - 1, aim_last_error_detail());
     }
     free(C_out); free(C_initial); free(S); free(H); free(V); free(dip); free(ov); free(SC);
     aim_ints_sym_destroy(sym);
@@ -3139,7 +3139,7 @@ seed_fail:
         (void)aim_error_detail_set("native RHF/ROHF seed refinement failed while recomputing the seed metric or Hamiltonian (status %d)", (int)rc);
     if (report) {
         report->status = rc;
-        snprintf(report->detail, sizeof(report->detail), "%s", aim_last_error_detail());
+        snprintf(report->detail, sizeof(report->detail), "%.*s", (int)sizeof(report->detail) - 1, aim_last_error_detail());
     }
     free(C_initial); free(S); free(H); free(V); free(dip); free(ov); free(SC);
     aim_ints_destroy(ints);
