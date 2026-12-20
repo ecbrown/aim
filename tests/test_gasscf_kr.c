@@ -1,0 +1,305 @@
+/*
+ * test_gasscf_kr.c — Kramers spinor transition RDM and antisymmetrized energy contract
+ * Copyright (C) 2026 Eric C. Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim_internal.h"
+
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+static int expect(int condition, const char *message)
+{
+    if (!condition) fprintf(stderr, "FAIL: %s\n", message);
+    return condition;
+}
+
+static size_t i4(size_t n, size_t p, size_t r, size_t q, size_t s)
+{
+    return (((p * n + r) * n + q) * n + s);
+}
+
+int main(void)
+{
+    const int32_t n_pair = 1;
+    const int32_t n_spinors = 2;
+    const int32_t n_det = 1;
+    const uint64_t det[1] = {UINT64_C(3)};
+    const double one_re[1] = {1.0}, one_im[1] = {0.0};
+    double gamma1_re[4] = {0.0}, gamma1_im[4] = {0.0};
+    double gamma2_re[16] = {0.0}, gamma2_im[16] = {0.0};
+    double h_re[4] = {0.0}, h_im[4] = {0.0};
+    double g_re[16] = {0.0}, g_im[16] = {0.0};
+    double tangent_re[4] = {0.0}, tangent_im[4] = {0.0};
+    double energy = -1.0, first = -1.0, second = -1.0;
+    const double pair_coulomb = 0.375;
+    const int32_t pair_partner[2] = {1, 0};
+    const double pair_phase_re[2] = {1.0, -1.0}, pair_phase_im[2] = {0.0, 0.0};
+    int ok = 1;
+
+    ok &= expect(aim_gasscf_kr_ci_transition_rdm1(n_spinors, n_det, det, one_re, one_im, one_re, one_im,
+                                                   gamma1_re, gamma1_im) == AIM_OK,
+                 "closed Kramers pair transition 1-RDM builds");
+    ok &= expect(aim_gasscf_kr_ci_transition_rdm2(n_spinors, n_det, det, one_re, one_im, one_re, one_im,
+                                                   gamma2_re, gamma2_im) == AIM_OK,
+                 "closed Kramers pair transition 2-RDM builds");
+    ok &= expect(fabs(gamma1_re[0] - 1.0) < 1e-14 && fabs(gamma1_re[3] - 1.0) < 1e-14 &&
+                     fabs(gamma1_re[1]) < 1e-14 && fabs(gamma1_re[2]) < 1e-14,
+                 "transition 1-RDM is the occupied spinor projector");
+
+    g_re[i4(2u, 0u, 1u, 0u, 1u)] = pair_coulomb;
+    g_re[i4(2u, 1u, 0u, 0u, 1u)] = -pair_coulomb;
+    g_re[i4(2u, 0u, 1u, 1u, 0u)] = -pair_coulomb;
+    g_re[i4(2u, 1u, 0u, 1u, 0u)] = pair_coulomb;
+    ok &= expect(fabs(gamma2_re[i4(2u, 0u, 1u, 0u, 1u)] - 1.0) < 1e-14 &&
+                     fabs(gamma2_re[i4(2u, 1u, 0u, 0u, 1u)] + 1.0) < 1e-14 &&
+                     fabs(gamma2_re[i4(2u, 0u, 1u, 1u, 0u)] + 1.0) < 1e-14 &&
+                     fabs(gamma2_re[i4(2u, 1u, 0u, 1u, 0u)] - 1.0) < 1e-14,
+                 "transition 2-RDM has the canonical antisymmetric index signs");
+
+    ok &= expect(aim_gasscf_kr_rdm_directional_hessian(n_spinors, pair_partner, pair_phase_re, pair_phase_im,
+                                                        h_re, h_im, g_re, g_im,
+                                                        gamma1_re, gamma1_im, gamma2_re, gamma2_im,
+                                                        tangent_re, tangent_im, 1e-12,
+                                                        &energy, &first, &second) == AIM_OK,
+                 "Kramers directional energy accepts antisymmetrized integrals");
+    ok &= expect(fabs(energy - pair_coulomb) < 1e-13 && fabs(first) < 1e-13 && fabs(second) < 1e-13,
+                 "one occupied Kramers pair contracts four antisymmetric terms with the one-quarter factor");
+
+    double ci_h_re[1] = {0.0}, ci_h_im[1] = {0.0};
+    ok &= expect(aim_gasscf_kr_ci_build_hamiltonian(n_spinors, n_det, det, h_re, h_im, g_re, g_im,
+                                                     1e-12, ci_h_re, ci_h_im) == AIM_OK,
+                 "Slater determinant Hamiltonian builds from the antisymmetrized tensor");
+    ok &= expect(fabs(ci_h_re[0] - pair_coulomb) < 1e-13 && fabs(ci_h_im[0]) < 1e-13,
+                 "determinant Hamiltonian uses the same one-quarter tensor contract");
+
+    {
+        const int32_t spinor_partner[2] = {1, 0};
+        const double spinor_phase_re[2] = {1.0, -1.0}, spinor_phase_im[2] = {0.0, 0.0};
+        const double generator_re[4] = {0.0, 0.2, -0.2, 0.0};
+        const double generator_im[4] = {0.0, 0.0, 0.0, 0.0};
+        double dh_re[4] = {0.0}, dh_im[4] = {0.0}, dg_re[16] = {0.0}, dg_im[16] = {0.0};
+        double unitary_re[4] = {0.0}, unitary_im[4] = {0.0};
+        double rotated_h_re[4] = {0.0}, rotated_h_im[4] = {0.0};
+        double rotated_g_re[16] = {0.0}, rotated_g_im[16] = {0.0};
+        ok &= expect(aim_gasscf_kr_operator_direction(
+                         n_spinors, spinor_partner, spinor_phase_re, spinor_phase_im,
+                         h_re, h_im, g_re, g_im, generator_re, generator_im, 1e-11,
+                         dh_re, dh_im, dg_re, dg_im) == AIM_OK,
+                     "complex operator derivative preserves Hermiticity, antisymmetry, and time reversal");
+        ok &= expect(aim_gasscf_kr_orbital_retract_transform(
+                         n_spinors, spinor_partner, spinor_phase_re, spinor_phase_im,
+                         generator_re, generator_im, h_re, h_im, g_re, g_im, 1e-11,
+                         unitary_re, unitary_im, rotated_h_re, rotated_h_im, rotated_g_re, rotated_g_im) == AIM_OK,
+                     "Cayley orbital retraction transforms the exact spinor Hamiltonian");
+        ok &= expect(fabs(unitary_re[1]) > 1e-3 && fabs(rotated_g_re[i4(2u, 0u, 1u, 0u, 1u)] - pair_coulomb) < 1e-12,
+                     "nonzero Kramers rotation is unitary and preserves the filled-pair interaction energy");
+    }
+
+    const int32_t pair_first[2] = {0, 2}, pair_second[2] = {1, 3}, pair_space[2] = {0, 0};
+    const int32_t gas_norb[1] = {2}, cum_min[1] = {2}, cum_max[1] = {2};
+    uint64_t *gas_determinants = NULL;
+    int32_t n_gas_det = 0;
+    ok &= expect(aim_gasscf_kr_gas_enumerate(2, 2, 1, pair_first, pair_second, pair_space,
+                                              gas_norb, cum_min, cum_max, 16,
+                                              &gas_determinants, &n_gas_det) == AIM_OK && n_gas_det == 6,
+                 "bounded GAS enumeration includes the complete two-electron Kramers-pair configuration space");
+    if (gas_determinants && n_gas_det == 6) {
+        const int32_t spinor_tr_partner[4] = {1, 0, 3, 2};
+        const double spinor_tr_re[4] = {1.0, -1.0, 1.0, -1.0};
+        const double spinor_tr_im[4] = {0.0, 0.0, 0.0, 0.0};
+        int32_t det_tr_partner[6];
+        double det_tr_re[6], det_tr_im[6];
+        const int map_ok = aim_gasscf_kr_ci_build_time_reverse_map(
+                               4, n_gas_det, gas_determinants, spinor_tr_partner, spinor_tr_re, spinor_tr_im,
+                               det_tr_partner, det_tr_re, det_tr_im) == AIM_OK;
+        ok &= expect(map_ok, "GAS configurations produce a complete many-electron time-reversal map");
+        if (map_ok)
+            for (int32_t i = 0; i < n_gas_det; ++i)
+                ok &= expect(det_tr_partner[det_tr_partner[i]] == i, "many-electron Kramers map is an involution");
+    }
+    free(gas_determinants);
+
+    {
+        const int32_t spinor_partner[4] = {1, 0, 3, 2};
+        const double spinor_phase_re[4] = {1.0, -1.0, 1.0, -1.0};
+        const double spinor_phase_im[4] = {0.0, 0.0, 0.0, 0.0};
+        const int32_t spaces[4] = {0, 0, 1, 1};
+        double basis_re[8u * 16u], basis_im[8u * 16u];
+        int32_t n_basis = 0;
+        ok &= expect(aim_gasscf_kr_build_orbital_tangent_basis(
+                         4, spinor_partner, spinor_phase_re, spinor_phase_im, spaces,
+                         8, 1e-10, basis_re, basis_im, &n_basis) == AIM_OK && n_basis == 4,
+                     "projected orbital coordinates are the four real Kramers-paired interspace rotations");
+    }
+
+    {
+        const int32_t tr_partner[2] = {0, 1}, root_partner[1] = {0};
+        const double tr_phase_re[2] = {1.0, 1.0}, tr_phase_im[2] = {0.0, 0.0};
+        const double root_phase_re[1] = {1.0}, root_phase_im[1] = {0.0};
+        const double joint_h_re[4] = {0.0, 0.0, 0.0, 2.0};
+        const double joint_h_im[4] = {0.0, 0.0, 0.0, 0.0};
+        const double joint_h1_re[4] = {0.0, 0.5, 0.5, 0.0};
+        const double joint_h1_im[4] = {0.0, 0.0, 0.0, 0.0};
+        const double joint_fixed_hess[1] = {2.0};
+        const double theta = 0.2;
+        const double joint_ci_re[2] = {cos(theta), sin(theta)};
+        const double joint_ci_im[2] = {0.0, 0.0};
+        double joint_tangent_re[8] = {0.0}, joint_tangent_im[8] = {0.0};
+        int32_t n_joint_tangents = 0;
+        const double joint_weights[1] = {1.0};
+        double orbital_step[1] = {0.0}, ci_step_re[2] = {0.0, 0.0}, ci_step_im[2] = {0.0, 0.0};
+        double joint_gradient = 0.0, joint_prediction = 0.0, joint_shift = 0.0;
+        const int tangent_basis_ok = aim_gasscf_kr_ci_tangent_basis(
+                                         2, 1, 1, tr_partner, tr_phase_re, tr_phase_im,
+                                         root_partner, root_phase_re, root_phase_im,
+                                         joint_ci_re, joint_ci_im, 4, 1e-10,
+                                         joint_tangent_re, joint_tangent_im, &n_joint_tangents) == AIM_OK;
+        ok &= expect(tangent_basis_ok && n_joint_tangents == 1,
+                     "automatic CI tangent basis spans the normalized time-reversal-even root tangent");
+        ok &= expect(aim_gasscf_kr_joint_newton_step(
+                         2, 1, 1, n_joint_tangents, 1, tr_partner, tr_phase_re, tr_phase_im,
+                         root_partner, root_phase_re, root_phase_im,
+                         joint_h_re, joint_h_im, joint_h1_re, joint_h1_im, joint_fixed_hess,
+                         joint_ci_re, joint_ci_im, joint_weights, joint_tangent_re, joint_tangent_im,
+                         1e-10, 1e-10, 0.25, orbital_step, ci_step_re, ci_step_im,
+                         &joint_gradient, &joint_prediction, &joint_shift) == AIM_OK,
+                     "joint Newton proposal accepts a nonstationary CI state with paired tangent data");
+        ok &= expect(joint_gradient > 1e-6 && joint_prediction > 0.0 &&
+                         fabs(orbital_step[0]) > 1e-8 && fabs(ci_step_re[0]) + fabs(ci_step_re[1]) > 1e-8,
+                     "joint Newton proposal updates orbital and CI coordinates in one coupled step");
+        ok &= expect(fabs(ci_step_re[0] * joint_ci_re[0] + ci_step_re[1] * joint_ci_re[1]) < 1e-10,
+                     "joint CI proposal stays tangent to the Stiefel normalization constraint");
+        double ci_trial_re[2] = {0.0, 0.0}, ci_trial_im[2] = {0.0, 0.0};
+        const int retract_ok = aim_gasscf_kr_ci_stiefel_retract(
+                                   2, 1, 1, tr_partner, tr_phase_re, tr_phase_im,
+                                   root_partner, root_phase_re, root_phase_im,
+                                   joint_ci_re, joint_ci_im, ci_step_re, ci_step_im,
+                                   1.0, 1e-10, ci_trial_re, ci_trial_im) == AIM_OK;
+        ok &= expect(retract_ok, "simultaneous CI trial uses a time-reversal preserving polar retraction");
+        if (retract_ok)
+            ok &= expect(fabs(ci_trial_re[0] * ci_trial_re[0] + ci_trial_re[1] * ci_trial_re[1] - 1.0) < 1e-10,
+                         "polar CI trial remains normalized after a finite step");
+    }
+
+    {
+        const int32_t spinor_partner[2] = {1, 0}, root_partner[1] = {0};
+        const double spinor_phase_re[2] = {1.0, -1.0}, spinor_phase_im[2] = {0.0, 0.0};
+        const double root_phase_re[1] = {1.0}, root_phase_im[1] = {0.0};
+        const double orbital_basis_re[4] = {0.0, 0.7071067811865475, -0.7071067811865475, 0.0};
+        const double orbital_basis_im[4] = {0.0, 0.0, 0.0, 0.0};
+        const double ci_re[1] = {1.0}, ci_im[1] = {0.0}, weights[1] = {1.0};
+        double orbital_step[1] = {1.0}, gradient = 1.0, prediction = 1.0, shift = 1.0;
+        ok &= expect(aim_gasscf_kr_joint_step_from_operator(
+                         2, 1, 1, 1, 0, spinor_partner, spinor_phase_re, spinor_phase_im, det,
+                         h_re, h_im, g_re, g_im, orbital_basis_re, orbital_basis_im,
+                         root_partner, root_phase_re, root_phase_im, ci_re, ci_im, weights,
+                         NULL, NULL, 1e-10, 1e-10, 0.2, orbital_step, NULL, NULL,
+                         &gradient, &prediction, &shift) == AIM_OK,
+                     "operator-to-joint step assembles exact determinant and projected orbital Hessians");
+        ok &= expect(gradient < 1e-10 && prediction == 0.0 && fabs(orbital_step[0]) < 1e-12,
+                     "a stationary filled Kramers pair gives a zero joint Newton proposal");
+    }
+
+    {
+        enum { N_SPINORS = 6, N2 = 36, N4 = 1296, MAX_DET = 64 };
+        const int32_t spinor_partner[N_SPINORS] = {1, 0, 3, 2, 5, 4};
+        const double spinor_phase_re[N_SPINORS] = {1.0, -1.0, 1.0, -1.0, 1.0, -1.0};
+        const double spinor_phase_im[N_SPINORS] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        const int32_t pair_first[3] = {0, 2, 4}, pair_second[3] = {1, 3, 5};
+        const int32_t pair_space[3] = {0, 0, 1};
+        const double orbital_energy[3] = {-1.1, -0.45, 0.2};
+        const double hopping[3][3] = {{0.0, 0.13, 0.21}, {0.13, 0.0, 0.09}, {0.21, 0.09, 0.0}};
+        const double coulomb[3][3] = {{0.48, 0.21, 0.13}, {0.21, 0.39, 0.16}, {0.13, 0.16, 0.34}};
+        double h1_re[N2] = {0.0}, h1_im[N2] = {0.0};
+        double eri_re[N4] = {0.0}, eri_im[N4] = {0.0};
+        for (int32_t p = 0; p < 3; ++p)
+            for (int spin = 0; spin < 2; ++spin)
+                h1_re[(size_t)(2 * p + spin) * N_SPINORS + (size_t)(2 * p + spin)] = orbital_energy[p];
+        for (int32_t p = 0; p < 3; ++p)
+            for (int32_t q = p + 1; q < 3; ++q)
+                for (int spin = 0; spin < 2; ++spin) {
+                    const size_t pq = (size_t)(2 * p + spin) * N_SPINORS + (size_t)(2 * q + spin);
+                    const size_t qp = (size_t)(2 * q + spin) * N_SPINORS + (size_t)(2 * p + spin);
+                    h1_re[pq] = hopping[p][q];
+                    h1_re[qp] = hopping[p][q];
+                }
+        for (int32_t p = 0; p < N_SPINORS; ++p)
+            for (int32_t r = 0; r < N_SPINORS; ++r)
+                for (int32_t q = 0; q < N_SPINORS; ++q)
+                    for (int32_t s = 0; s < N_SPINORS; ++s) {
+                        double value = 0.0;
+                        if (p == q && r == s) value += coulomb[p / 2][r / 2];
+                        if (p == s && r == q) value -= coulomb[p / 2][r / 2];
+                        eri_re[i4(N_SPINORS, (size_t)p, (size_t)r, (size_t)q, (size_t)s)] = value;
+                    }
+        aim_gasscf_kr_operator_spec spec;
+        memset(&spec, 0, sizeof(spec));
+        spec.n_electrons = 2;
+        spec.n_gas = 1;
+        spec.gas_norb[0] = 2;
+        spec.cum_min[0] = 2;
+        spec.cum_max[0] = 2;
+        spec.n_states = 1;
+        spec.max_determinants = MAX_DET;
+        spec.max_iterations = 1;
+        spec.max_backtracks = 12;
+        spec.grad_tolerance = 1e-8;
+        spec.residual_tolerance = 1e-8;
+        spec.degeneracy_tolerance = 1e-8;
+        spec.numerical_tolerance = 1e-9;
+        spec.initial_trust_radius = 0.1;
+        const double weights[1] = {1.0};
+        uint64_t optimized_determinants[MAX_DET];
+        double unitary_re[N2], unitary_im[N2];
+        double optimized_ci_re[MAX_DET], optimized_ci_im[MAX_DET];
+        int32_t root_tr_partner[1];
+        double root_tr_phase_re[1], root_tr_phase_im[1];
+        aim_gasscf_kr_operator_report report;
+        const int32_t solve_status = aim_gasscf_kr_solve_operator(
+            1, 1, N_SPINORS, 1, 1, 1e-12, 1e-10, 0.0, N_SPINORS,
+            spinor_partner, spinor_phase_re, spinor_phase_im, 3,
+            pair_first, pair_second, pair_space, h1_re, h1_im, eri_re, eri_im,
+            &spec, weights, optimized_determinants, unitary_re, unitary_im,
+            optimized_ci_re, optimized_ci_im, root_tr_partner,
+            root_tr_phase_re, root_tr_phase_im, &report);
+        ok &= expect((solve_status == AIM_OK || solve_status == AIM_ERR_CONVERGE) &&
+                         report.iterations > 0 && report.n_determinants == 6,
+                     "certified small DC no-pair model executes an accepted native KR-SA-GASSCF macro step");
+        ok &= expect(report.weighted_energy_ha < report.initial_weighted_energy_ha - 1e-9,
+                     "transactional exact-operator trial reduces the actual state-average energy");
+        ok &= expect(report.last_orbital_step_norm > 1e-8 && report.last_ci_step_norm > 1e-8,
+                     "accepted KR step changes orbital and CI coordinates simultaneously");
+        ok &= expect(report.spin_label_valid == 0 && report.time_reversal_defect < 1e-8,
+                     "relativistic state reports no exact spin label and preserves time reversal");
+    }
+
+    {
+        const int32_t det_partner[3] = {0, 1, 2}, root_partner[2] = {0, 1};
+        const double det_phase_re[3] = {1.0, 1.0, 1.0}, det_phase_im[3] = {0.0, 0.0, 0.0};
+        const double root_phase_re[2] = {1.0, 1.0}, root_phase_im[2] = {0.0, 0.0};
+        const double h_re[9] = {0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0};
+        const double h_im[9] = {0.0};
+        const double h1_re[9] = {0.0}, h1_im[9] = {0.0}, fixed_hessian[1] = {1.0};
+        const double ci_re[6] = {1.0, 0.0, 0.0, 1.0, 0.0, 0.0};
+        const double ci_im[6] = {0.0};
+        const double weights[2] = {0.5, 0.5};
+        double orbital_step[1] = {1.0}, gradient = -1.0, prediction = -1.0, shift = -1.0;
+        ok &= expect(aim_gasscf_kr_joint_newton_step(
+                         3, 2, 1, 0, 1, det_partner, det_phase_re, det_phase_im,
+                         root_partner, root_phase_re, root_phase_im, h_re, h_im,
+                         h1_re, h1_im, fixed_hessian, ci_re, ci_im, weights,
+                         NULL, NULL, 1e-10, 1e-10, 0.2, orbital_step, NULL, NULL,
+                         &gradient, &prediction, &shift) == AIM_OK,
+                     "state-averaged KR kernel handles a rectangular determinant-by-root CI matrix");
+        ok &= expect(fabs(gradient) < 1e-12 && fabs(orbital_step[0]) < 1e-12 && prediction == 0.0,
+                     "multi-root orthogonality and stationary residual use the root stride, not determinant stride");
+    }
+
+    if (!ok) return 1;
+    puts("Kramers GASSCF source contract checks passed.");
+    return 0;
+}

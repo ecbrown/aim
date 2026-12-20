@@ -854,6 +854,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_selector_eval.c"
   "src/aim_xyz.c"
   "src/aim_gasscf.c"
+  "src/aim_gasscf_kr.c"
   "src/aim_gasscf_multiroot.c"
   "src/aim_gasscf_ensemble.c"
   "src/aim_gasscf_export.c"
@@ -1906,6 +1907,11 @@ if(AIM_HDF5_FOUND)
   target_compile_definitions(test_diagnostic_current_hosted_c PRIVATE AIM_HAVE_HDF5=1)
 endif()
 aim_add_c_test_pair(c_gasscf_xyz_ints gasscf_xyz_ints)
+add_executable(test_gasscf_kr_c tests/test_gasscf_kr.c)
+target_link_libraries(test_gasscf_kr_c PRIVATE aim_static)
+target_include_directories(test_gasscf_kr_c PRIVATE src)
+aim_apply_c_flags(test_gasscf_kr_c FALSE)
+add_test(NAME c_gasscf_kr COMMAND test_gasscf_kr_c)
 aim_add_c_test_pair(c_response_si response_si)
 aim_add_c_test_pair(c_fci_stark fci_stark LOCK fci_pair_archive_scratch)
 add_test(NAME c_fci_pair_archive COMMAND test_fci_stark_c --pair-archive)
