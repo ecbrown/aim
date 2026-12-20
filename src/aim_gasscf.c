@@ -3238,7 +3238,7 @@ static aim_wfn *aim_gasscf_run_impl(
         }
         if (seed_sector >= 0) {
             blk->cur = seed_sector;
-            aim_gas_blk_gather(&blk->sec[seed_sector], n_det, c0);
+            aim_gas_blk_gather(&blk->sec[seed_sector], c0);
         } else {
             blk->off = 1;
         }
@@ -5140,7 +5140,6 @@ static int32_t aim_gas_ensemble_hvp(void *user, int32_t n, const double *v, doub
     if (!point) return AIM_ERR_ARG;
     aim_gas_ensemble_shared *shared = work->shared;
     const int32_t nao = shared->nao, n_mo = shared->n_mo, n_inact = shared->n_inactive, n_act = shared->n_active;
-    const size_t nn = (size_t)nao * (size_t)nao;
     const size_t mm = (size_t)n_mo * (size_t)n_mo;
     const size_t na = (size_t)n_act, na2 = na * na, na4 = na2 * na2;
     memset(Hv, 0, (size_t)n * sizeof(double));
