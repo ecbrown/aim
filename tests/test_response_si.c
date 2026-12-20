@@ -283,6 +283,14 @@ int main(int argc, char **argv)
                 mrep_sh.chi_zz_mol_au - mrep.chi_zz_mol_au,
                 mag_sh[0].nmr_sigma_iso_ppm - mag_at[0].nmr_sigma_iso_ppm,
                 mag_sh[1].nmr_sigma_iso_ppm - mag_at[1].nmr_sigma_iso_ppm);
+        fprintf(stderr, "NMR basin-matrix translation diagnostics (target row, source-basin column; ppm):\n");
+        for (int target = 0; target < 3; ++target) {
+            for (int source = 0; source < 3; ++source) {
+                size_t p = (size_t)target * 3u + (size_t)source;
+                fprintf(stderr, "  (%d,%d): %.12g -> %.12g  delta=%+.3e\n", target, source,
+                        nmr_mat[p], nmr_mat_sh[p], nmr_mat_sh[p] - nmr_mat[p]);
+            }
+        }
     }
     if (!expect(response_ref_ok,
                 "independent GIAO shielding, analytic molecular current moment and translation invariance")) {

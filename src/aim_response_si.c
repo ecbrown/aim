@@ -1562,6 +1562,78 @@ static int32_t aim_rsp_recontract_wfx_response_basis(
     return aim_rsp_recontract_wfx_basis_ext(source, 0, owned_out, basis_out);
 }
 
+/* Magnetic response contains near-nuclear Biot-Savart kernels. Evaluate it in
+ * a temporary molecule-centered coordinate frame so a large common translation
+ * does not subtract two large absolute coordinates at every grid point. The
+ * copied WFN view retains the exact response state and all non-geometric data;
+ * only nuclear and primitive centers move by one common origin. */
+typedef struct aim_rsp_centered_wfn_view {
+    aim_wfn view;
+    double *atom_xyz;
+    aim_prim_term *terms;
+} aim_rsp_centered_wfn_view;
+
+static void aim_rsp_centered_wfn_view_destroy(aim_rsp_centered_wfn_view *centered)
+{
+    if (!centered) return;
+    free(centered->atom_xyz);
+    free(centered->terms);
+    memset(centered, 0, sizeof(*centered));
+}
+
+static int32_t aim_rsp_center_wfn_view(const aim_wfn *source, aim_rsp_centered_wfn_view *centered)
+{
+    if (!centered) return AIM_ERR_ARG;
+    memset(centered, 0, sizeof(*centered));
+    if (!source || source->n_atoms <= 0 || source->nao <= 0 || !source->atom_xyz ||
+        !source->ao_term_off || !source->terms ||
+        (size_t)source->n_atoms > SIZE_MAX / (3u * sizeof(double))) return AIM_ERR_ARG;
+    const int32_t n_term = source->ao_term_off[source->nao];
+    if (n_term <= 0 || (size_t)n_term > SIZE_MAX / sizeof(*centered->terms) ||
+        !aim_all_finite(source->atom_xyz, 3u * (size_t)source->n_atoms)) return AIM_ERR_RANGE;
+    for (int32_t ao = 0; ao < source->nao; ++ao) {
+        const int32_t begin = source->ao_term_off[ao], end = source->ao_term_off[ao + 1];
+        if (begin < 0 || end <= begin || end > n_term) return AIM_ERR_ARG;
+    }
+    const double anchor[3] = {
+        source->atom_xyz[0], source->atom_xyz[1], source->atom_xyz[2]
+    };
+    centered->atom_xyz = (double *)malloc(3u * (size_t)source->n_atoms * sizeof(double));
+    centered->terms = (aim_prim_term *)malloc((size_t)n_term * sizeof(*centered->terms));
+    if (!centered->atom_xyz || !centered->terms) {
+        aim_rsp_centered_wfn_view_destroy(centered);
+        return AIM_ERR_NOMEM;
+    }
+    for (size_t p = 0; p < 3u * (size_t)source->n_atoms; ++p) {
+        const double value = source->atom_xyz[p] - anchor[p % 3u];
+        if (!isfinite(value)) {
+            aim_rsp_centered_wfn_view_destroy(centered);
+            return AIM_ERR_RANGE;
+        }
+        centered->atom_xyz[p] = value;
+    }
+    for (int32_t t = 0; t < n_term; ++t) {
+        centered->terms[t] = source->terms[t];
+        for (int d = 0; d < 3; ++d) {
+            const double value = source->terms[t].center[d] - anchor[d];
+            if (!isfinite(value)) {
+                aim_rsp_centered_wfn_view_destroy(centered);
+                return AIM_ERR_RANGE;
+            }
+            centered->terms[t].center[d] = value;
+        }
+    }
+    centered->view = *source;
+    centered->view.atom_xyz = centered->atom_xyz;
+    centered->view.terms = centered->terms;
+    /* Any jet grouping may contain absolute center boxes from the source. Force
+     * the existing direct evaluator to rebuild its values from centered terms. */
+    centered->view.jet_group_count = 0;
+    centered->view.jet_group_rep = NULL;
+    centered->view.jet_term_group = NULL;
+    return AIM_OK;
+}
+
 int32_t aim_eval_magnetic_response(
     aim_ctx *ctx,
     const aim_wfn *wfn,
@@ -1575,17 +1647,27 @@ int32_t aim_eval_magnetic_response(
     const aim_wfn *response_wfn = wfn;
     int32_t rc = aim_rsp_recontract_wfx_response_basis(wfn, &owned_response, &response_wfn);
     if (rc != AIM_OK) return rc;
-    int32_t nat = response_wfn->n_atoms, n = response_wfn->nao;
+    aim_rsp_centered_wfn_view centered;
+    rc = aim_rsp_center_wfn_view(response_wfn, &centered);
+    if (rc != AIM_OK) {
+        aim_wfn_destroy(owned_response);
+        return rc;
+    }
+    const aim_wfn *calculation_wfn = &centered.view;
+    int32_t nat = calculation_wfn->n_atoms, n = calculation_wfn->nao;
     if (n > (INT32_MAX-1)/4 || (size_t)n > SIZE_MAX/48u/(size_t)n/sizeof(double) ||
         (size_t)nat > SIZE_MAX/(size_t)nat/sizeof(double)) {
+        aim_rsp_centered_wfn_view_destroy(&centered);
         aim_wfn_destroy(owned_response);
         return AIM_ERR_RANGE;
     }
     aim_wfn ext;
     memset(&ext, 0, sizeof(ext));
-    rc = aim_rsp_london_basis(response_wfn, &ext);
+    rc = aim_rsp_london_basis(calculation_wfn, &ext);
     if (rc != AIM_OK) {
-        free(ext.terms); free(ext.ao_term_off); aim_wfn_destroy(owned_response);
+        free(ext.terms); free(ext.ao_term_off);
+        aim_rsp_centered_wfn_view_destroy(&centered);
+        aim_wfn_destroy(owned_response);
         return rc;
     }
     int32_t m = ext.nao;
@@ -1593,17 +1675,22 @@ int32_t aim_eval_magnetic_response(
     double *D1 = calloc(3u*mm, sizeof(double));
     double chi_mol[9] = {0.0}, coc[3], min_curvature = NAN;
     int32_t n_negative = 0;
-    aim_rsp_center_of_charge(response_wfn, coc);
-    rc = D1 ? aim_rsp_london_cphf(ctx, response_wfn, &ext, coc, D1, chi_mol, &min_curvature, &n_negative) : AIM_ERR_NOMEM;
+    aim_rsp_center_of_charge(calculation_wfn, coc);
+    rc = D1 ? aim_rsp_london_cphf(ctx, calculation_wfn, &ext, coc, D1, chi_mol,
+                                  &min_curvature, &n_negative) : AIM_ERR_NOMEM;
     if (rc != AIM_OK) {
-        free(ext.terms); free(ext.ao_term_off); free(D1); aim_wfn_destroy(owned_response);
+        free(ext.terms); free(ext.ao_term_off); free(D1);
+        aim_rsp_centered_wfn_view_destroy(&centered);
+        aim_wfn_destroy(owned_response);
         return rc;
     }
 
     aim_rsp_grid grid;
-    rc = aim_rsp_build_grid(ctx, response_wfn, response_wfn, &grid);
+    rc = aim_rsp_build_grid(ctx, calculation_wfn, calculation_wfn, &grid);
     if (rc != AIM_OK) {
-        free(ext.terms); free(ext.ao_term_off); free(D1); aim_wfn_destroy(owned_response);
+        free(ext.terms); free(ext.ao_term_off); free(D1);
+        aim_rsp_centered_wfn_view_destroy(&centered);
+        aim_wfn_destroy(owned_response);
         return rc;
     }
 
@@ -1615,6 +1702,7 @@ int32_t aim_eval_magnetic_response(
         free(ao_j); free(chi_loc); free(F_flux); free(sig_mat);
         aim_rsp_free_grid(&grid);
         free(ext.terms); free(ext.ao_term_off); free(D1);
+        aim_rsp_centered_wfn_view_destroy(&centered);
         aim_wfn_destroy(owned_response);
         return AIM_ERR_NOMEM;
     }
@@ -1634,7 +1722,7 @@ int32_t aim_eval_magnetic_response(
             if (ao_j[mu] == 0.0) continue;
             int nket = mu<n ? m : n;
             for (int nu=0; nu<nket; ++nu) {
-                if (mu<n && nu<n) rho += ao_j[mu]*ao_j[nu]*response_wfn->dm1_ao[(size_t)mu*n+nu];
+                if (mu<n && nu<n) rho += ao_j[mu]*ao_j[nu]*calculation_wfn->dm1_ao[(size_t)mu*n+nu];
                 for (int b=0; b<3; ++b) {
                     double v=weight*ao_j[mu]*D1[(size_t)b*mm+(size_t)mu*m+nu];
                     for (int d=0; d<3; ++d) J[3*d+b]+=v*ao_j[(size_t)(d+1)*m+nu];
@@ -1648,9 +1736,9 @@ int32_t aim_eval_magnetic_response(
             J[3*l+b]-=coeff*(pt[j]-coc[j]);
         }
         double dra[3] = {
-            pt[0] - response_wfn->atom_xyz[3*a],
-            pt[1] - response_wfn->atom_xyz[3*a+1],
-            pt[2] - response_wfn->atom_xyz[3*a+2]
+            pt[0] - calculation_wfn->atom_xyz[3*a],
+            pt[1] - calculation_wfn->atom_xyz[3*a+1],
+            pt[2] - calculation_wfn->atom_xyz[3*a+2]
         };
         double inv_2c = 1.0 / (2.0 * c_au);
         for (int b = 0; b < 3; ++b) {
@@ -1667,9 +1755,9 @@ int32_t aim_eval_magnetic_response(
         /* Biot-Savart NMR isotropic shielding at every target nucleus N from basin A */
         for (int32_t nuc = 0; nuc < nat; ++nuc) {
             double drn[3] = {
-                pt[0] - response_wfn->atom_xyz[3 * nuc + 0],
-                pt[1] - response_wfn->atom_xyz[3 * nuc + 1],
-                pt[2] - response_wfn->atom_xyz[3 * nuc + 2]
+                pt[0] - calculation_wfn->atom_xyz[3 * nuc + 0],
+                pt[1] - calculation_wfn->atom_xyz[3 * nuc + 1],
+                pt[2] - calculation_wfn->atom_xyz[3 * nuc + 2]
             };
             double r2 = drn[0] * drn[0] + drn[1] * drn[1] + drn[2] * drn[2];
             double r = sqrt(r2);
@@ -1690,9 +1778,9 @@ int32_t aim_eval_magnetic_response(
     double inv_2c = 1.0 / (2.0 * c_au);
     for (int32_t a = 0; a < nat; ++a) {
         double ra[3] = {
-            response_wfn->atom_xyz[3 * a + 0] - coc[0],
-            response_wfn->atom_xyz[3 * a + 1] - coc[1],
-            response_wfn->atom_xyz[3 * a + 2] - coc[2]
+            calculation_wfn->atom_xyz[3 * a + 0] - coc[0],
+            calculation_wfn->atom_xyz[3 * a + 1] - coc[1],
+            calculation_wfn->atom_xyz[3 * a + 2] - coc[2]
         };
         const double *Fa = F_flux + (size_t)a * 9u;
         const double *La = chi_loc + (size_t)a * 9u;
@@ -1754,6 +1842,7 @@ finish_response:
     free(ao_j); free(chi_loc); free(F_flux); free(sig_mat);
     aim_rsp_free_grid(&grid);
     free(ext.terms); free(ext.ao_term_off); free(D1);
+    aim_rsp_centered_wfn_view_destroy(&centered);
     aim_wfn_destroy(owned_response);
     return rc;
 }
