@@ -479,7 +479,7 @@ static int32_t sym_rep_schur_dim(double norm, double tol)
 
 static int32_t sym_rep_add_irrep(aim_sym_rep *rep, int32_t dim, const double *gamma)
 {
-    if (!rep || dim < 1 || dim > SYM_REP_MAX_DIM || rep->n_irrep >= rep->n_ops || !gamma) return AIM_ERR_UNSUPPORTED;
+    if (!rep || dim < 1 || dim > SYM_REP_MAX_DIM || !gamma) return AIM_ERR_UNSUPPORTED;
     int32_t rc = sym_rep_gamma_validate(rep->n_ops, rep->mul, dim, gamma, 100.0 * rep->tol);
     if (rc != AIM_OK) return rc;
     double *chi = (double *)calloc((size_t)rep->n_ops, sizeof(double));
@@ -492,6 +492,9 @@ static int32_t sym_rep_add_irrep(aim_sym_rep *rep, int32_t dim, const double *ga
         for (int32_t g = 0; g < rep->n_ops; ++g) e = fmax(e, fabs(chi[g] - rep->irrep[a].chi[g]));
         if (dim == rep->irrep[a].dim && e <= 1000.0 * rep->tol) { free(chi); return AIM_OK; }
     }
+    /* The generated spatial representation may contain a known irrep even
+     * after the complete irrep set has been collected. Check duplicates first. */
+    if (rep->n_irrep >= rep->n_ops) { free(chi); return AIM_ERR_UNSUPPORTED; }
     for (int32_t a = 0; a < rep->n_irrep; ++a) {
         double dot = 0.0;
         for (int32_t g = 0; g < rep->n_ops; ++g) dot += chi[g] * rep->irrep[a].chi[g] / (double)rep->n_ops;

@@ -204,6 +204,11 @@ AIM_INTERNAL const aim_gasscf_sym_report *aim_gas_sym_report_get(const aim_gas_s
     return gs ? &gs->rep : NULL;
 }
 
+AIM_INTERNAL int32_t aim_gas_sym_is_exact_axial(const aim_gas_sym *gs)
+{
+    return gs && gs->is_linear && gs->is_axial_exact;
+}
+
 /* The Coulomb and exchange matrices of n_dm densities, at tau = 0 as the GASSCF has always built them. With the group
  * the pass evaluates one quartet per orbit of the operations under which every density is invariant (measured here, in
  * every call) and projects the matrices onto the invariant ones; the first reduced pass of each group is checked on

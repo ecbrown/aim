@@ -3058,6 +3058,7 @@ AIM_INTERNAL aim_gas_sym *aim_gas_sym_create(
     aim_ctx *ctx, const aim_wfn *rw, const aim_ints *ints, const double *S, const double *h_ao);
 AIM_INTERNAL void aim_gas_sym_destroy(aim_gas_sym *gs);
 AIM_INTERNAL const aim_gasscf_sym_report *aim_gas_sym_report_get(const aim_gas_sym *gs);
+AIM_INTERNAL int32_t aim_gas_sym_is_exact_axial(const aim_gas_sym *gs);
 AIM_INTERNAL int32_t aim_gas_sym_rep_create(const aim_gas_sym *gs, aim_sym_rep **rep_out);
 AIM_INTERNAL int32_t aim_gas_sym_active_rep_actions(
     const aim_gas_sym *gs, int32_t n_active, int32_t nao, const double *S_ao,

@@ -62,6 +62,37 @@ static double max_error(const double *a, const double *b, size_t n)
 
 int main(void)
 {
+    const int32_t c1_mul[1] = {0};
+    const double c1_R[9] = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
+    aim_sym_rep *c1_rep = NULL;
+    CHECK(aim_sym_rep_create(1, c1_mul, c1_R, 1e-10, &c1_rep) == AIM_OK,
+          "generate the complete C1 representation");
+    CHECK(aim_sym_rep_n_irrep(c1_rep) == 1 && aim_sym_rep_irrep_dim(c1_rep, 0) == 1,
+          "C1 has one trivial irrep");
+    aim_sym_rep_destroy(c1_rep);
+
+    /* C2v is the water point group. Its Cartesian representation contains A1,
+     * B1 and B2; tensor products then complete A2, and duplicate candidates
+     * must remain acceptable once all four irreps are present. */
+    const int32_t c2v_mul[16] = {
+        0, 1, 2, 3,
+        1, 0, 3, 2,
+        2, 3, 0, 1,
+        3, 2, 1, 0
+    };
+    const double c2v_R[36] = {
+        1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0,
+       -1.0, 0.0, 0.0, 0.0,-1.0, 0.0, 0.0, 0.0, 1.0,
+        1.0, 0.0, 0.0, 0.0,-1.0, 0.0, 0.0, 0.0, 1.0,
+       -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0
+    };
+    aim_sym_rep *c2v_rep = NULL;
+    CHECK(aim_sym_rep_create(4, c2v_mul, c2v_R, 1e-10, &c2v_rep) == AIM_OK,
+          "generate the complete C2v representation");
+    CHECK(aim_sym_rep_n_irrep(c2v_rep) == 4,
+          "C2v has four irreps, got %d", (int)aim_sym_rep_n_irrep(c2v_rep));
+    aim_sym_rep_destroy(c2v_rep);
+
     int32_t mul[36];
     double R[54], E[24];
     d3_group(mul, R, E);

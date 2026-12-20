@@ -28,6 +28,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Exact projected diagonalization is inexpensive for the small determinant
+ * spaces used by normal GAS controls. Larger spaces remain matrix-free. */
+enum { AIM_GASSCF_CI_DENSE_DETERMINANT_LIMIT = 512 };
+
 static int aim_gas_is_selected(int32_t atom_idx, int32_t n_sel, const int32_t *sel_1based)
 {
     if (n_sel <= 0 || !sel_1based) return 1;
@@ -4737,7 +4741,7 @@ static int32_t aim_gas_ensemble_shared_create(
         if (failure_stage_out) *failure_stage_out = "finite-group representation construction";
         rc = aim_gas_sym_rep_create(shared->sym, &shared->rep);
     }
-    if (rc == AIM_ERR_UNSUPPORTED && shared->sym &&
+    if (rc == AIM_ERR_UNSUPPORTED && shared->sym && aim_gas_sym_is_exact_axial(shared->sym) &&
         aim_gas_sym_report_get(shared->sym)->mode == AIM_SYM_MODE_AUTO) {
         if (failure_stage_out) *failure_stage_out = "exact axial symmetry construction";
         rc = aim_axial_orbitals_create(seed, shared->S_ao, shared->h_ao, n_mo,
@@ -5045,7 +5049,7 @@ static int32_t aim_gas_ensemble_ci_sector_solve(
         options.spin_project = aim_gas_ensemble_ci_spin_project;
         options.diagonal_preconditioner = sector->diagonal;
         options.max_iterations = 80;
-        options.dense_limit = 128;
+        options.dense_limit = AIM_GASSCF_CI_DENSE_DETERMINANT_LIMIT;
         options.residual_tolerance = residual_tolerance;
         options.projector_tolerance = 1e-9;
         rc = aim_gas_ci_multiroot_solve(
@@ -5865,7 +5869,7 @@ static int32_t aim_gas_ensemble_final_root_check(
         options.spin_project = aim_gas_ensemble_ci_spin_project;
         options.diagonal_preconditioner = sector->diagonal;
         options.max_iterations = 80;
-        options.dense_limit = 128;
+        options.dense_limit = AIM_GASSCF_CI_DENSE_DETERMINANT_LIMIT;
         options.residual_tolerance = work->residual_tolerance;
         options.projector_tolerance = 1e-9;
         aim_gas_ci_multiroot_report solve_report;
