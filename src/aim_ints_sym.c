@@ -42,15 +42,12 @@
 struct aim_ints_sym {
     int32_t   n_ops;      /* operations, the identity first */
     int32_t   nsh, nao;
-    int32_t   n_types;    /* distinct angular function tables (l, nfunc, S) */
     int32_t   max_nf;
     int32_t  *sperm;      /* [n_ops * nsh]: the image of shell s under operation k */
-    int32_t  *sh_type;    /* [nsh] */
     int32_t  *sh_nf;      /* [nsh] */
     int32_t  *ao_off;     /* [nsh + 1] */
     int32_t  *ao_flat;    /* [nao]: the AO indices of the shells, in shell order */
-    int32_t  *type_nf;    /* [n_types] */
-    double  **dmat;       /* [n_ops * n_types]: nf x nf, row f (source function), column f' (image function) */
+    double  **dmat;       /* [n_ops * nsh]: full shell blocks, row f (source), column f' (image) */
     double   *dm_store;
     int32_t  *mul;        /* [n_ops * n_ops]: index of the product g_i g_j, or -1 */
     double   *R;          /* [9 n_ops] the operation matrices, row-major */
@@ -64,7 +61,7 @@ AIM_INTERNAL int32_t aim_ints_sym_n_ops(const aim_ints_sym *sy)
 AIM_INTERNAL void aim_ints_sym_destroy(aim_ints_sym *sy)
 {
     if (!sy) return;
-    free(sy->sperm); free(sy->sh_type); free(sy->sh_nf); free(sy->ao_off); free(sy->ao_flat); free(sy->type_nf);
+    free(sy->sperm); free(sy->sh_nf); free(sy->ao_off); free(sy->ao_flat);
     free(sy->dmat); free(sy->dm_store); free(sy->mul); free(sy->R);
     free(sy);
 }
@@ -215,14 +212,20 @@ static double qsym_shell_rotation(int nf, int nc, const double *S, const double 
  * shells: contraction = radial part x angular table
  * ------------------------------------------------------------------------------------------------------------ */
 
+typedef struct qsym_family {
+    int32_t  type;       /* index of this radial family's angular table */
+    int32_t  nf;
+    int32_t *local;      /* [nf] function offsets in the original integral shell */
+    double  *r;          /* [nprim] radial weights */
+} qsym_family;
+
 typedef struct qsym_shell {
-    int32_t  l, nf, nc, nprim;
-    int32_t  type;       /* index of the angular table */
+    int32_t  l, nf, nc, nprim, n_family;
     int32_t  ctr;        /* index of the centre */
     double   center[3];
-    double  *alpha;      /* [nprim] */
-    double  *r;          /* [nprim] radial weights, W[p] = r[p] S */
-    const int32_t *ao;   /* [nf] */
+    const double  *alpha; /* [nprim], owned by aim_ints */
+    const int32_t *ao;    /* [nf], owned by aim_ints */
+    qsym_family *family;
 } qsym_shell;
 
 typedef struct qsym_table {
@@ -242,7 +245,15 @@ static void qsym_analysis_free(qsym_analysis *an)
 {
     if (!an) return;
     if (an->sh) {
-        for (int32_t s = 0; s < an->nsh; ++s) { free(an->sh[s].alpha); free(an->sh[s].r); }
+        for (int32_t s = 0; s < an->nsh; ++s) {
+            if (an->sh[s].family) {
+                for (int32_t f = 0; f < an->sh[s].n_family; ++f) {
+                    free(an->sh[s].family[f].local);
+                    free(an->sh[s].family[f].r);
+                }
+            }
+            free(an->sh[s].family);
+        }
     }
     if (an->tab) {
         for (int32_t t = 0; t < an->n_types; ++t) free(an->tab[t].S);
@@ -256,83 +267,195 @@ static int qsym_rel_equal(double a, double b, double tol)
     return fabs(a - b) <= tol * fmax(fabs(a), fabs(b));
 }
 
-/* the shells of a handle as radial weights times angular tables; 0 when a contraction does not factorise */
-static int qsym_analyse(const aim_ints *in, qsym_analysis *an)
+/* Keep one symmetry shell per integral-engine shell, but analyze each function's radial profile separately. Functions
+ * with equal radial profiles form one angular family. Their rotation matrices are assembled as disjoint blocks in the
+ * original shell function order, so a symmetry operation never mixes distinct radial contractions. */
+static int qsym_analyse(const aim_ints *in, qsym_analysis *an,
+                        int32_t *bad_shell_out, int32_t *bad_primitive_out, double *bad_residual_out)
 {
+    if (bad_shell_out) *bad_shell_out = -1;
+    if (bad_primitive_out) *bad_primitive_out = -1;
+    if (bad_residual_out) *bad_residual_out = NAN;
     memset(an, 0, sizeof(*an));
-    const int32_t nsh = aim_ints_nshells(in);
-    an->nsh = nsh;
     an->nao = aim_ints_nao(in);
-    an->sh = (qsym_shell *)calloc((size_t)nsh, sizeof(qsym_shell));
-    an->tab = (qsym_table *)calloc((size_t)nsh, sizeof(qsym_table));
-    an->ctr = (double *)calloc((size_t)nsh * 3u, sizeof(double));
+    const int32_t max_shells = aim_ints_nshells(in);
+    if (max_shells < 1 || an->nao < 1) return 0;
+    an->sh = (qsym_shell *)calloc((size_t)max_shells, sizeof(qsym_shell));
+    an->tab = (qsym_table *)calloc((size_t)an->nao, sizeof(qsym_table));
+    an->ctr = (double *)calloc((size_t)max_shells * 3u, sizeof(double));
     if (!an->sh || !an->tab || !an->ctr) return 0;
-    for (int32_t s = 0; s < nsh; ++s) {
+    for (int32_t s = 0; s < max_shells; ++s) {
         aim_ints_shell_data sd;
-        if (aim_ints_shell_data_get(in, s, &sd) != AIM_OK) return 0;
-        qsym_shell *sh = &an->sh[s];
-        sh->l = sd.l; sh->nf = sd.nfunc; sh->nc = sd.ncart; sh->nprim = sd.nprim; sh->ao = sd.ao;
-        memcpy(sh->center, sd.center, sizeof(sh->center));
-        sh->alpha = (double *)malloc((size_t)sd.nprim * sizeof(double));
-        sh->r = (double *)calloc((size_t)sd.nprim, sizeof(double));
-        double *Sn = (double *)malloc((size_t)sd.nfunc * (size_t)sd.ncart * sizeof(double));
-        if (!sh->alpha || !sh->r || !Sn) { free(Sn); return 0; }
-        memcpy(sh->alpha, sd.alpha, (size_t)sd.nprim * sizeof(double));
-        const size_t blk = (size_t)sd.nfunc * (size_t)sd.ncart;
-        /* the primitive with the largest weight gives the angular table */
-        int32_t pstar = 0;
-        double wmax = 0.0;
-        for (int32_t p = 0; p < sd.nprim; ++p) {
-            for (size_t i = 0; i < blk; ++i) {
-                const double v = fabs(sd.W[(size_t)p * blk + i]);
-                if (v > wmax) { wmax = v; pstar = p; }
+        if (aim_ints_shell_data_get(in, s, &sd) != AIM_OK) {
+            if (bad_shell_out) *bad_shell_out = s;
+            return 0;
+        }
+        if (sd.nfunc < 1 || sd.ncart < 1 || sd.nprim < 1 ||
+            (size_t)sd.nfunc > SIZE_MAX / (size_t)sd.ncart / sizeof(double) ||
+            (size_t)sd.nfunc > SIZE_MAX / (size_t)sd.nprim / sizeof(double) ||
+            (size_t)sd.nfunc > SIZE_MAX / (size_t)sd.nfunc / (size_t)sd.ncart / sizeof(double)) {
+            if (bad_shell_out) *bad_shell_out = s;
+            return 0;
+        }
+        const size_t nf = (size_t)sd.nfunc, nc = (size_t)sd.ncart, np = (size_t)sd.nprim;
+        if (nf > SIZE_MAX / nf / nc / sizeof(double) || nf > SIZE_MAX / nf / sizeof(int32_t)) {
+            if (bad_shell_out) *bad_shell_out = s;
+            return 0;
+        }
+        double *radial = (double *)calloc(nf * np, sizeof(double));
+        double *angular = (double *)calloc(nf * nc, sizeof(double));
+        double *profile = (double *)malloc(np * sizeof(double));
+        double *cluster_profile = (double *)calloc(nf * np, sizeof(double));
+        double *cluster_angular = (double *)calloc(nf * nf * nc, sizeof(double));
+        int32_t *cluster_ao = (int32_t *)malloc(nf * nf * sizeof(int32_t));
+        int32_t *cluster_count = (int32_t *)calloc(nf, sizeof(int32_t));
+        if (!radial || !angular || !profile || !cluster_profile || !cluster_angular || !cluster_ao ||
+            !cluster_count) {
+            free(radial); free(angular); free(profile); free(cluster_profile); free(cluster_angular);
+            free(cluster_ao); free(cluster_count);
+            if (bad_shell_out) *bad_shell_out = s;
+            return 0;
+        }
+        int32_t n_cluster = 0;
+        int factored = 1;
+        for (int32_t f = 0; f < sd.nfunc && factored; ++f) {
+            int32_t pstar = 0;
+            double wmax = 0.0;
+            for (int32_t p = 0; p < sd.nprim; ++p)
+                for (int32_t c = 0; c < sd.ncart; ++c) {
+                    const double v = fabs(sd.W[((size_t)p * nf + (size_t)f) * nc + (size_t)c]);
+                    if (v > wmax) { wmax = v; pstar = p; }
+                }
+            if (!(wmax > 0.0)) {
+                if (bad_shell_out) *bad_shell_out = s;
+                if (bad_primitive_out) *bad_primitive_out = pstar;
+                factored = 0;
+                break;
+            }
+            double sign = 1.0;
+            for (int32_t c = 0; c < sd.ncart; ++c) {
+                const double v = sd.W[((size_t)pstar * nf + (size_t)f) * nc + (size_t)c];
+                if (v != 0.0) { sign = v > 0.0 ? 1.0 : -1.0; break; }
+            }
+            double ss = 0.0;
+            for (int32_t c = 0; c < sd.ncart; ++c) {
+                const double v = sign * sd.W[((size_t)pstar * nf + (size_t)f) * nc + (size_t)c] / wmax;
+                angular[(size_t)f * nc + (size_t)c] = v;
+                ss += v * v;
+            }
+            if (!(ss > 0.0)) { factored = 0; break; }
+            for (int32_t p = 0; p < sd.nprim; ++p) {
+                double dot = 0.0, residual = 0.0;
+                for (int32_t c = 0; c < sd.ncart; ++c) {
+                    const double v = sd.W[((size_t)p * nf + (size_t)f) * nc + (size_t)c];
+                    dot += v * angular[(size_t)f * nc + (size_t)c];
+                }
+                const double rp = dot / ss;
+                radial[(size_t)f * np + (size_t)p] = rp;
+                for (int32_t c = 0; c < sd.ncart; ++c) {
+                    const double v = sd.W[((size_t)p * nf + (size_t)f) * nc + (size_t)c];
+                    residual = fmax(residual,
+                        fabs(v - rp * angular[(size_t)f * nc + (size_t)c]) / wmax);
+                }
+                if (residual > 1e-12) {
+                    if (bad_shell_out) *bad_shell_out = s;
+                    if (bad_primitive_out) *bad_primitive_out = p;
+                    if (bad_residual_out) *bad_residual_out = residual;
+                    factored = 0;
+                    break;
+                }
+            }
+            if (!factored) break;
+            int32_t pmax = 0;
+            for (int32_t p = 1; p < sd.nprim; ++p)
+                if (fabs(radial[(size_t)f * np + (size_t)p]) >
+                    fabs(radial[(size_t)f * np + (size_t)pmax])) pmax = p;
+            const double radial_scale = radial[(size_t)f * np + (size_t)pmax];
+            if (!(fabs(radial_scale) > 0.0) || !isfinite(radial_scale)) { factored = 0; break; }
+            for (int32_t p = 0; p < sd.nprim; ++p)
+                profile[p] = radial[(size_t)f * np + (size_t)p] / radial_scale;
+            int32_t cluster = -1;
+            for (int32_t k = 0; k < n_cluster && cluster < 0; ++k) {
+                int same = 1;
+                for (int32_t p = 0; p < sd.nprim; ++p)
+                    if (fabs(profile[p] - cluster_profile[(size_t)k * np + (size_t)p]) > 1e-11) same = 0;
+                if (same) cluster = k;
+            }
+            if (cluster < 0) {
+                cluster = n_cluster++;
+                memcpy(cluster_profile + (size_t)cluster * np, profile, np * sizeof(double));
+            }
+            const int32_t row = cluster_count[cluster]++;
+            cluster_ao[(size_t)cluster * nf + (size_t)row] = f;
+            for (int32_t c = 0; c < sd.ncart; ++c)
+                cluster_angular[((size_t)cluster * nf + (size_t)row) * nc + (size_t)c] =
+                    radial_scale * angular[(size_t)f * nc + (size_t)c];
+        }
+        if (factored) {
+            qsym_shell *sh = &an->sh[an->nsh];
+            ++an->nsh;
+            sh->l = sd.l;
+            sh->nf = sd.nfunc;
+            sh->nc = sd.ncart;
+            sh->nprim = sd.nprim;
+            sh->n_family = n_cluster;
+            sh->ao = sd.ao;
+            sh->alpha = sd.alpha;
+            sh->family = (qsym_family *)calloc((size_t)n_cluster, sizeof(qsym_family));
+            if (!sh->family) factored = 0;
+            memcpy(sh->center, sd.center, sizeof(sh->center));
+            for (int32_t k = 0; k < n_cluster && factored; ++k) {
+                qsym_family *family = &sh->family[k];
+                family->nf = cluster_count[k];
+                family->local = (int32_t *)malloc((size_t)family->nf * sizeof(int32_t));
+                family->r = (double *)malloc(np * sizeof(double));
+                double *table = (double *)malloc((size_t)family->nf * nc * sizeof(double));
+                if (!family->local || !family->r || !table) {
+                    free(table);
+                    factored = 0;
+                    break;
+                }
+                memcpy(family->local, cluster_ao + (size_t)k * nf, (size_t)family->nf * sizeof(int32_t));
+                memcpy(family->r, cluster_profile + (size_t)k * np, np * sizeof(double));
+                memcpy(table, cluster_angular + (size_t)k * nf * nc,
+                       (size_t)family->nf * nc * sizeof(double));
+                int32_t type = -1;
+                for (int32_t t = 0; t < an->n_types && type < 0; ++t) {
+                    const qsym_table *tb = &an->tab[t];
+                    if (tb->l != sh->l || tb->nf != family->nf || tb->nc != sh->nc) continue;
+                    int same = 1;
+                    const size_t blk = (size_t)family->nf * (size_t)sh->nc;
+                    for (size_t i = 0; i < blk && same; ++i) same = fabs(tb->S[i] - table[i]) <= 1e-11;
+                    if (same) type = t;
+                }
+                if (type < 0) {
+                    type = an->n_types++;
+                    an->tab[type].l = sh->l;
+                    an->tab[type].nf = family->nf;
+                    an->tab[type].nc = sh->nc;
+                    an->tab[type].S = table;
+                } else {
+                    free(table);
+                }
+                family->type = type;
+            }
+            if (factored) {
+                int32_t c = -1;
+                for (int32_t j = 0; j < an->n_ctr && c < 0; ++j)
+                    if (fabs(an->ctr[3 * j] - sd.center[0]) <= 1e-10 &&
+                        fabs(an->ctr[3 * j + 1] - sd.center[1]) <= 1e-10 &&
+                        fabs(an->ctr[3 * j + 2] - sd.center[2]) <= 1e-10) c = j;
+                if (c < 0) {
+                    c = an->n_ctr++;
+                    memcpy(an->ctr + 3 * c, sd.center, 3u * sizeof(double));
+                }
+                sh->ctr = c;
             }
         }
-        if (!(wmax > 0.0)) { free(Sn); return 0; }
-        double sg = 1.0;
-        for (size_t i = 0; i < blk; ++i) {
-            if (sd.W[(size_t)pstar * blk + i] != 0.0) { sg = sd.W[(size_t)pstar * blk + i] > 0.0 ? 1.0 : -1.0; break; }
-        }
-        for (size_t i = 0; i < blk; ++i) Sn[i] = sg * sd.W[(size_t)pstar * blk + i] / wmax;
-        double ss = 0.0;
-        for (size_t i = 0; i < blk; ++i) ss += Sn[i] * Sn[i];
-        for (int32_t p = 0; p < sd.nprim; ++p) {
-            double dot = 0.0;
-            for (size_t i = 0; i < blk; ++i) dot += sd.W[(size_t)p * blk + i] * Sn[i];
-            const double rp = dot / ss;
-            sh->r[p] = rp;
-            for (size_t i = 0; i < blk; ++i) {
-                if (fabs(sd.W[(size_t)p * blk + i] - rp * Sn[i]) > 1e-12 * wmax) { free(Sn); return 0; }
-            }
-        }
-        /* angular table: a new type unless an earlier one is the same */
-        int32_t type = -1;
-        for (int32_t t = 0; t < an->n_types && type < 0; ++t) {
-            const qsym_table *tb = &an->tab[t];
-            if (tb->l != sd.l || tb->nf != sd.nfunc || tb->nc != sd.ncart) continue;
-            int same = 1;
-            for (size_t i = 0; i < blk && same; ++i) same = fabs(tb->S[i] - Sn[i]) <= 1e-11;
-            if (same) type = t;
-        }
-        if (type < 0) {
-            type = an->n_types++;
-            an->tab[type].l = sd.l; an->tab[type].nf = sd.nfunc; an->tab[type].nc = sd.ncart;
-            an->tab[type].S = Sn;
-        } else {
-            free(Sn);
-        }
-        sh->type = type;
-        /* the centre: shells at the same point share an index */
-        int32_t c = -1;
-        for (int32_t k = 0; k < an->n_ctr && c < 0; ++k) {
-            if (fabs(an->ctr[3 * k] - sd.center[0]) <= 1e-10 && fabs(an->ctr[3 * k + 1] - sd.center[1]) <= 1e-10 &&
-                fabs(an->ctr[3 * k + 2] - sd.center[2]) <= 1e-10) c = k;
-        }
-        if (c < 0) {
-            c = an->n_ctr++;
-            memcpy(an->ctr + 3 * c, sd.center, 3u * sizeof(double));
-        }
-        sh->ctr = c;
+        if (!factored && bad_shell_out && *bad_shell_out < 0) *bad_shell_out = s;
+        free(radial); free(angular); free(profile); free(cluster_profile); free(cluster_angular);
+        free(cluster_ao); free(cluster_count);
+        if (!factored) return 0;
     }
     return 1;
 }
@@ -340,10 +463,17 @@ static int qsym_analyse(const aim_ints *in, qsym_analysis *an)
 /* the same function up to the centre: same angular table, exponents and radial weights */
 static int qsym_same_shell(const qsym_shell *a, const qsym_shell *b)
 {
-    if (a->type != b->type || a->nprim != b->nprim) return 0;
+    if (a->l != b->l || a->nf != b->nf || a->nc != b->nc || a->nprim != b->nprim ||
+        a->n_family != b->n_family) return 0;
     for (int32_t p = 0; p < a->nprim; ++p) {
         if (!qsym_rel_equal(a->alpha[p], b->alpha[p], 1e-13)) return 0;
-        if (fabs(a->r[p] - b->r[p]) > 1e-10 * fmax(fabs(a->r[p]), fabs(b->r[p]))) return 0;
+    }
+    for (int32_t k = 0; k < a->n_family; ++k) {
+        const qsym_family *af = &a->family[k], *bf = &b->family[k];
+        if (af->type != bf->type || af->nf != bf->nf) return 0;
+        for (int32_t i = 0; i < af->nf; ++i) if (af->local[i] != bf->local[i]) return 0;
+        for (int32_t p = 0; p < a->nprim; ++p)
+            if (fabs(af->r[p] - bf->r[p]) > 1e-10 * fmax(fabs(af->r[p]), fabs(bf->r[p]))) return 0;
     }
     return 1;
 }
@@ -361,11 +491,11 @@ static void qsym_cov_apply(const aim_ints_sym *sy, int32_t op, const double *X, 
     const int32_t *sp = sy->sperm + (size_t)op * (size_t)nsh;
     for (int32_t s = 0; s < nsh; ++s) {
         const int32_t nfs = sy->sh_nf[s], is = sp[s];
-        const double *Ds = sy->dmat[(size_t)op * (size_t)sy->n_types + (size_t)sy->sh_type[s]];
+        const double *Ds = sy->dmat[(size_t)op * (size_t)nsh + (size_t)s];
         const int32_t *aos = sy->ao_flat + sy->ao_off[s], *aoi = sy->ao_flat + sy->ao_off[is];
         for (int32_t t = 0; t < nsh; ++t) {
             const int32_t nft = sy->sh_nf[t], it = sp[t];
-            const double *Dt = sy->dmat[(size_t)op * (size_t)sy->n_types + (size_t)sy->sh_type[t]];
+            const double *Dt = sy->dmat[(size_t)op * (size_t)nsh + (size_t)t];
             const int32_t *aot = sy->ao_flat + sy->ao_off[t], *aoj = sy->ao_flat + sy->ao_off[it];
             /* w1[f][h'] = sum_f' Dmat_s[f][f'] X[img s f'][img t h'] */
             for (int32_t f = 0; f < nfs; ++f) {
@@ -399,11 +529,11 @@ static void qsym_contra_apply(const aim_ints_sym *sy, int32_t op, const double *
     const int32_t *sp = sy->sperm + (size_t)op * (size_t)nsh;
     for (int32_t s = 0; s < nsh; ++s) {
         const int32_t nfs = sy->sh_nf[s], is = sp[s];
-        const double *Ds = sy->dmat[(size_t)op * (size_t)sy->n_types + (size_t)sy->sh_type[s]];
+        const double *Ds = sy->dmat[(size_t)op * (size_t)nsh + (size_t)s];
         const int32_t *aos = sy->ao_flat + sy->ao_off[s], *aoi = sy->ao_flat + sy->ao_off[is];
         for (int32_t t = 0; t < nsh; ++t) {
             const int32_t nft = sy->sh_nf[t], it = sp[t];
-            const double *Dt = sy->dmat[(size_t)op * (size_t)sy->n_types + (size_t)sy->sh_type[t]];
+            const double *Dt = sy->dmat[(size_t)op * (size_t)nsh + (size_t)t];
             const int32_t *aot = sy->ao_flat + sy->ao_off[t], *aoj = sy->ao_flat + sy->ao_off[it];
             for (int32_t f2 = 0; f2 < nfs; ++f2) {
                 for (int32_t h = 0; h < nft; ++h) {
@@ -434,11 +564,11 @@ static double qsym_contra_defect(const aim_ints_sym *sy, int32_t op, const doubl
     double worst = 0.0;
     for (int32_t s = 0; s < nsh; ++s) {
         const int32_t nfs = sy->sh_nf[s], is = sp[s];
-        const double *Ds = sy->dmat[(size_t)op * (size_t)sy->n_types + (size_t)sy->sh_type[s]];
+        const double *Ds = sy->dmat[(size_t)op * (size_t)nsh + (size_t)s];
         const int32_t *aos = sy->ao_flat + sy->ao_off[s], *aoi = sy->ao_flat + sy->ao_off[is];
         for (int32_t t = 0; t < nsh; ++t) {
             const int32_t nft = sy->sh_nf[t], it = sp[t];
-            const double *Dt = sy->dmat[(size_t)op * (size_t)sy->n_types + (size_t)sy->sh_type[t]];
+            const double *Dt = sy->dmat[(size_t)op * (size_t)nsh + (size_t)t];
             const int32_t *aot = sy->ao_flat + sy->ao_off[t], *aoj = sy->ao_flat + sy->ao_off[it];
             /* w1[f'][h] = sum_f Dmat_s[f][f'] D[s f][t h] */
             for (int32_t f2 = 0; f2 < nfs; ++f2) {
@@ -661,51 +791,93 @@ static aim_ints_sym *qsym_build(const qsym_analysis *an, const aim_sym_group *gr
     sy->n_ops = n_ops;
     sy->nsh = an->nsh;
     sy->nao = an->nao;
-    sy->n_types = an->n_types;
     sy->sperm = (int32_t *)malloc((size_t)n_ops * (size_t)an->nsh * sizeof(int32_t));
-    sy->sh_type = (int32_t *)malloc((size_t)an->nsh * sizeof(int32_t));
     sy->sh_nf = (int32_t *)malloc((size_t)an->nsh * sizeof(int32_t));
     sy->ao_off = (int32_t *)calloc((size_t)an->nsh + 1u, sizeof(int32_t));
     sy->ao_flat = (int32_t *)malloc((size_t)an->nao * sizeof(int32_t));
-    sy->type_nf = (int32_t *)malloc((size_t)an->n_types * sizeof(int32_t));
-    sy->dmat = (double **)calloc((size_t)n_ops * (size_t)an->n_types, sizeof(double *));
+    sy->dmat = (double **)calloc((size_t)n_ops * (size_t)an->nsh, sizeof(double *));
     sy->mul = (int32_t *)malloc((size_t)n_ops * (size_t)n_ops * sizeof(int32_t));
     sy->R = (double *)malloc(9u * (size_t)n_ops * sizeof(double));
-    size_t dm_total = 0;
-    for (int32_t t = 0; t < an->n_types; ++t) dm_total += (size_t)an->tab[t].nf * (size_t)an->tab[t].nf;
-    sy->dm_store = (double *)calloc((size_t)n_ops * (dm_total ? dm_total : 1u), sizeof(double));
-    if (!sy->sperm || !sy->sh_type || !sy->sh_nf || !sy->ao_off || !sy->ao_flat || !sy->type_nf || !sy->dmat ||
-        !sy->mul || !sy->R || !sy->dm_store) {
+    if (!sy->sperm || !sy->sh_nf || !sy->ao_off || !sy->ao_flat || !sy->dmat || !sy->mul || !sy->R) {
         aim_ints_sym_destroy(sy);
         return NULL;
     }
+    size_t shell_block = 0;
     for (int32_t s = 0; s < an->nsh; ++s) {
-        sy->sh_type[s] = an->sh[s].type;
         sy->sh_nf[s] = an->sh[s].nf;
+        if ((size_t)an->sh[s].nf > SIZE_MAX / (size_t)an->sh[s].nf ||
+            shell_block > SIZE_MAX - (size_t)an->sh[s].nf * (size_t)an->sh[s].nf) {
+            aim_ints_sym_destroy(sy);
+            return NULL;
+        }
+        shell_block += (size_t)an->sh[s].nf * (size_t)an->sh[s].nf;
         sy->ao_off[s + 1] = sy->ao_off[s] + an->sh[s].nf;
         if (an->sh[s].nf > sy->max_nf) sy->max_nf = an->sh[s].nf;
         if (sy->ao_off[s + 1] > an->nao) { aim_ints_sym_destroy(sy); return NULL; }
         for (int32_t f = 0; f < an->sh[s].nf; ++f) sy->ao_flat[sy->ao_off[s] + f] = an->sh[s].ao[f];
     }
     if (sy->ao_off[an->nsh] != an->nao) { aim_ints_sym_destroy(sy); return NULL; }
-    for (int32_t t = 0; t < an->n_types; ++t) sy->type_nf[t] = an->tab[t].nf;
+    if (shell_block == 0 || (size_t)n_ops > SIZE_MAX / shell_block / sizeof(double)) {
+        aim_ints_sym_destroy(sy);
+        return NULL;
+    }
+    sy->dm_store = (double *)calloc((size_t)n_ops * shell_block, sizeof(double));
+    size_t type_block = 0;
+    for (int32_t t = 0; t < an->n_types; ++t) {
+        const size_t nf = (size_t)an->tab[t].nf;
+        if (nf > SIZE_MAX / nf || type_block > SIZE_MAX - nf * nf) {
+            aim_ints_sym_destroy(sy);
+            return NULL;
+        }
+        type_block += nf * nf;
+    }
+    if (type_block == 0 || type_block > SIZE_MAX / sizeof(double)) {
+        aim_ints_sym_destroy(sy);
+        return NULL;
+    }
+    double **type_dm = (double **)calloc((size_t)an->n_types, sizeof(double *));
+    double *type_store = (double *)calloc(type_block, sizeof(double));
+    if (!sy->dm_store || !type_dm || !type_store) {
+        free(type_dm); free(type_store);
+        aim_ints_sym_destroy(sy);
+        return NULL;
+    }
+    size_t type_off = 0;
+    for (int32_t t = 0; t < an->n_types; ++t) {
+        type_dm[t] = type_store + type_off;
+        type_off += (size_t)an->tab[t].nf * (size_t)an->tab[t].nf;
+    }
     int32_t w = 0;
     for (int32_t k = 0; k < grp->n_ops; ++k) {
         if (k != 0 && !keep[k]) continue;
         memcpy(sy->sperm + (size_t)w * (size_t)an->nsh, image + (size_t)k * (size_t)an->nsh,
                (size_t)an->nsh * sizeof(int32_t));
         memcpy(sy->R + 9 * (size_t)w, grp->ops[k].R, 9u * sizeof(double));
-        size_t off = (size_t)w * dm_total;
-        for (int32_t t = 0; t < an->n_types; ++t) {
-            sy->dmat[(size_t)w * (size_t)an->n_types + (size_t)t] = sy->dm_store + off;
-            off += (size_t)an->tab[t].nf * (size_t)an->tab[t].nf;
-        }
-        if (!qsym_table_rotations(an, grp->ops[k].R, sy->dmat + (size_t)w * (size_t)an->n_types)) {
+        if (!qsym_table_rotations(an, grp->ops[k].R, type_dm)) {
+            free(type_dm); free(type_store);
             aim_ints_sym_destroy(sy);
             return NULL;
         }
+        size_t off = (size_t)w * shell_block;
+        for (int32_t s = 0; s < an->nsh; ++s) {
+            const qsym_shell *sh = &an->sh[s];
+            const size_t nf = (size_t)sh->nf;
+            double *D = sy->dm_store + off;
+            sy->dmat[(size_t)w * (size_t)an->nsh + (size_t)s] = D;
+            for (int32_t f = 0; f < sh->n_family; ++f) {
+                const qsym_family *family = &sh->family[f];
+                const qsym_table *tb = &an->tab[family->type];
+                const double *Df = type_dm[family->type];
+                for (int32_t i = 0; i < family->nf; ++i)
+                    for (int32_t j = 0; j < family->nf; ++j)
+                        D[(size_t)family->local[i] * nf + (size_t)family->local[j]] =
+                            Df[(size_t)i * (size_t)tb->nf + (size_t)j];
+            }
+            off += nf * nf;
+        }
         ++w;
     }
+    free(type_dm); free(type_store);
     for (int32_t i = 0; i < n_ops; ++i) {
         for (int32_t j = 0; j < n_ops; ++j) {
             double P[9];
@@ -771,9 +943,22 @@ AIM_INTERNAL int32_t aim_ints_sym_create(
     const int32_t nops = grp->n_ops;
 
     qsym_analysis an;
-    if (!qsym_analyse(in, &an)) {
+    int32_t bad_shell = -1, bad_primitive = -1;
+    double bad_residual = NAN;
+    if (!qsym_analyse(in, &an, &bad_shell, &bad_primitive, &bad_residual)) {
         qsym_analysis_free(&an);
-        if (rep) snprintf(rep->note, sizeof(rep->note), "a shell is not a radial function times a table of angular functions");
+        if (rep) {
+            aim_ints_shell_data bad_data;
+            if (bad_shell >= 0 && bad_primitive >= 0 && isfinite(bad_residual) &&
+                aim_ints_shell_data_get(in, bad_shell, &bad_data) == AIM_OK)
+                snprintf(rep->note, sizeof(rep->note),
+                         "shell %d l=%d nfunc=%d ncart=%d nprim=%d primitive %d factorization residual %.3e exceeds %.1e",
+                         (int)bad_shell, (int)bad_data.l, (int)bad_data.nfunc, (int)bad_data.ncart,
+                         (int)bad_data.nprim, (int)bad_primitive, bad_residual, 1e-12);
+            else
+                snprintf(rep->note, sizeof(rep->note),
+                         "shell-integral symmetry representation construction failed at shell %d", (int)bad_shell);
+        }
         return AIM_OK;
     }
     const int32_t n_ctr = an.n_ctr > 0 ? an.n_ctr : 1;
@@ -933,7 +1118,7 @@ AIM_INTERNAL int32_t aim_ints_sym_ao_image(const aim_ints_sym *sy, int32_t op, i
     const int32_t *sp = sy->sperm + (size_t)op * (size_t)nsh;
     for (int32_t s = 0; s < nsh; ++s) {
         const int32_t nf = sy->sh_nf[s], is = sp[s];
-        const double *D = sy->dmat[(size_t)op * (size_t)sy->n_types + (size_t)sy->sh_type[s]];
+        const double *D = sy->dmat[(size_t)op * (size_t)nsh + (size_t)s];
         const int32_t *aos = sy->ao_flat + sy->ao_off[s], *aoi = sy->ao_flat + sy->ao_off[is];
         for (int32_t v = 0; v < n_vec; ++v) {
             const double *ci = C_in + (size_t)v * n;
@@ -957,11 +1142,11 @@ static double qsym_contra_defect_chi(const aim_ints_sym *sy, int32_t op, double 
     double worst = 0.0;
     for (int32_t s = 0; s < nsh; ++s) {
         const int32_t nfs = sy->sh_nf[s], is = sp[s];
-        const double *Ds = sy->dmat[(size_t)op * (size_t)sy->n_types + (size_t)sy->sh_type[s]];
+        const double *Ds = sy->dmat[(size_t)op * (size_t)nsh + (size_t)s];
         const int32_t *aos = sy->ao_flat + sy->ao_off[s], *aoi = sy->ao_flat + sy->ao_off[is];
         for (int32_t t = 0; t < nsh; ++t) {
             const int32_t nft = sy->sh_nf[t], it = sp[t];
-            const double *Dt = sy->dmat[(size_t)op * (size_t)sy->n_types + (size_t)sy->sh_type[t]];
+            const double *Dt = sy->dmat[(size_t)op * (size_t)nsh + (size_t)t];
             const int32_t *aot = sy->ao_flat + sy->ao_off[t], *aoj = sy->ao_flat + sy->ao_off[it];
             for (int32_t f2 = 0; f2 < nfs; ++f2) {
                 for (int32_t h = 0; h < nft; ++h) {
