@@ -141,18 +141,18 @@ typedef struct aim_eto_dm_result {
 } aim_eto_dm_result;
 
 typedef struct aim_eto_vib_result {
-    double  R_eq_bohr;
-    double  omega_vib_au;
-    double  zpe_ha;
-    double  E_v0_ha;
-    double  alpha_par_bo;
-    double  alpha_par_v0;
-    double  alpha_perp_bo;
-    double  alpha_perp_v0;
-    double  sigma_A_bo_ppm;
-    double  sigma_A_v0_ppm;
-    double  sigma_B_bo_ppm;
-    double  sigma_B_v0_ppm;
+    double  R_eq_bohr;           /* Stationary point from analytic dE/dR. */
+    double  omega_vib_au;        /* Seven-node Chebyshev curvature comparator. */
+    double  zpe_ha;              /* Seven-node Chebyshev curvature comparator. */
+    double  E_v0_ha;             /* E(R_eq) plus comparator harmonic ZPE. */
+    double  alpha_par_bo;        /* Analytic field response at analytic R_eq. */
+    double  alpha_par_v0;        /* Seven-node response-curve comparator. */
+    double  alpha_perp_bo;       /* Analytic field response at analytic R_eq. */
+    double  alpha_perp_v0;       /* Seven-node response-curve comparator. */
+    double  sigma_A_bo_ppm;      /* Analytic magnetic response at analytic R_eq. */
+    double  sigma_A_v0_ppm;      /* Seven-node response-curve comparator. */
+    double  sigma_B_bo_ppm;      /* Analytic magnetic response at analytic R_eq. */
+    double  sigma_B_v0_ppm;      /* Seven-node response-curve comparator. */
 } aim_eto_vib_result;
 
 typedef struct aim_stark_closure_report {
@@ -244,8 +244,11 @@ AIM_API int32_t aim_run_eto_2e_fci(
     double *E0_ha_out,
     double *cusp_ratio_A_out);
 
-/* Clamped-ion R scan with harmonic zero-point energy, leading cubic bond
- * displacement and quadratic response averaging. */
+/* Clamped-ion isotope model. R_eq is obtained from the analytic first R
+ * derivative of the stationary ETO generalized eigenproblem. Harmonic/cubic
+ * vibrational quantities and v=0 response averages remain a seven-node
+ * Chebyshev comparator because the required higher R-response jets are not
+ * yet qualified. */
 AIM_API int32_t aim_eval_eto_vibrational_isotope(
     aim_ctx *ctx,
     double mass_A_me,
