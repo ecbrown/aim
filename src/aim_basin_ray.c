@@ -2189,28 +2189,29 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
                 }
                 row_used += (size_t)nwrite;
             }
-            char probe_summary[256] = {0};
-            size_t probe_used = 0;
+            int64_t signature_failures = 0, integrated_failures = 0;
             for (int32_t stage = 0; stage < AIM_RAY_PROBE_STAGE_COUNT; ++stage) {
-                const int nwrite = snprintf(
-                    probe_summary + probe_used, sizeof(probe_summary) - probe_used,
-                    "%s%d:s%lld/%lld,i%lld/%lld", stage ? ";" : "", (int)stage,
-                    (long long)profile.work.n_signature_owner_probe_calls[stage],
-                    (long long)profile.work.n_signature_owner_probe_failures[stage],
-                    (long long)profile.work.n_integrated_owner_probe_calls[stage],
-                    (long long)profile.work.n_integrated_owner_probe_failures[stage]);
-                if (nwrite < 0 || (size_t)nwrite >= sizeof(probe_summary) - probe_used) {
-                    probe_summary[sizeof(probe_summary) - 1] = '\0';
-                    break;
-                }
-                probe_used += (size_t)nwrite;
+                signature_failures += profile.work.n_signature_owner_probe_failures[stage];
+                integrated_failures += profile.work.n_integrated_owner_probe_failures[stage];
             }
+            char probe_summary[256] = {0};
+            (void)snprintf(
+                probe_summary, sizeof(probe_summary),
+                "s(%lld,%lld,%lld,%lld)i(%lld,%lld,%lld,%lld)f(%lld,%lld)",
+                (long long)profile.work.n_signature_owner_probe_calls[AIM_RAY_PROBE_COARSE],
+                (long long)profile.work.n_signature_owner_probe_calls[AIM_RAY_PROBE_SEARCH],
+                (long long)profile.work.n_signature_owner_probe_calls[AIM_RAY_PROBE_SETTLE],
+                (long long)profile.work.n_signature_owner_probe_calls[AIM_RAY_PROBE_COMPLEMENT],
+                (long long)profile.work.n_integrated_owner_probe_calls[AIM_RAY_PROBE_COARSE],
+                (long long)profile.work.n_integrated_owner_probe_calls[AIM_RAY_PROBE_SEARCH],
+                (long long)profile.work.n_integrated_owner_probe_calls[AIM_RAY_PROBE_SETTLE],
+                (long long)profile.work.n_integrated_owner_probe_calls[AIM_RAY_PROBE_COMPLEMENT],
+                (long long)signature_failures, (long long)integrated_failures);
             aim_error_detail_set(
                 "shared-owner %s cost profile (not a basin integral): origin=%d fold=%d rows=%d status=%d "
-                "direction=(%.5g,%.5g,%.5g) phi=%.5g rowN=[%s] %sN=%.9g row_sum_delta=%.3g radial_errN=%.3g "
-                "theta_errN=%.3g rays=%lld points=%lld "
-                "unresolved=%lld/%lld unlisted=%lld stationary=%lld work=[probe=%s "
-                "owner=%lld/%lld sample=%lld rho=%lld bie=%lld eval=%lld log_rho=%lld density=%lld]",
+                "direction=(%.3g,%.3g,%.3g) phi=%.3g rowN=[%s] %sN=%.9g delta=%.3g rN=%.2g tN=%.2g "
+                "rays=%lld points=%lld unres=%lld/%lld missing=%lld stationary=%lld "
+                "work=[probe=%s owner=%lld/%lld sample=%lld rho=%lld bie=%lld eval=%lld log_rho=%lld density=%lld]",
                 cost_profile_mode == 1 ? "one-ray" : "one-meridian",
                 (int)origin_owner, (int)fold, (int)batch_rows, (int)profile_status,
                 direction[0], direction[1], direction[2], phi, row_summary,

@@ -58,7 +58,7 @@ int main(int argc, char **argv)
                                 : "shared-owner one-meridian cost profile (not a basin integral)") != NULL &&
         strstr(detail, "row_sum_delta=") != NULL && strstr(detail, "owner=") != NULL &&
         strstr(detail, "log_rho=") != NULL &&
-        (mode == 1 || (strstr(detail, "theta_errN=") != NULL && strstr(detail, "rays=") != NULL));
+        (mode == 1 || (strstr(detail, "tN=") != NULL && strstr(detail, "rays=") != NULL));
     (void)remove(wfx);
     (void)remove(h5);
     aim_ctx_destroy(ctx);
