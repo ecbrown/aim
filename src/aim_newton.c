@@ -132,6 +132,40 @@ static int32_t aim_newton_set_report(
     return AIM_OK;
 }
 
+/* Keep the best explicitly checked model-decreasing iterate seen during CG.
+ * The recurrence can lose conjugacy in an ill-conditioned tangent even when
+ * each analytic HVP is finite. The outer trust ratio remains responsible for
+ * accepting the corresponding physical trial. */
+static int32_t aim_newton_consider_candidate(
+    int32_t n, double radius, int32_t boundary_hit, int32_t negative_curvature,
+    int32_t near_null_curvature, double gradient_norm, double residual_norm,
+    const double *step, const double *gradient, const double *Hstep,
+    double *best_step, double *best_Hstep, double *best_reduction,
+    double *best_residual_norm,
+    int32_t *best_boundary_hit, int32_t *best_negative_curvature,
+    int32_t *best_near_null_curvature)
+{
+    aim_newton_trust_report candidate;
+    memset(&candidate, 0, sizeof(candidate));
+    int32_t rc = aim_newton_set_report(AIM_OK, 0, 0, 0, boundary_hit,
+        negative_curvature, near_null_curvature, gradient_norm, residual_norm,
+        n, step, gradient, Hstep, &candidate);
+    if (rc == AIM_ERR_PRECISION) return AIM_OK;
+    if (rc != AIM_OK) return rc;
+    const double radius_tol = 128.0 * DBL_EPSILON * fmax(1.0, radius);
+    if (candidate.step_norm > radius + radius_tol) return AIM_OK;
+    if (candidate.predicted_reduction > *best_reduction) {
+        memcpy(best_step, step, (size_t)n * sizeof(double));
+        memcpy(best_Hstep, Hstep, (size_t)n * sizeof(double));
+        *best_reduction = candidate.predicted_reduction;
+        *best_residual_norm = residual_norm;
+        *best_boundary_hit = boundary_hit;
+        *best_negative_curvature = negative_curvature;
+        *best_near_null_curvature = near_null_curvature;
+    }
+    return AIM_OK;
+}
+
 int32_t aim_newton_trust_step(
     int32_t n, const double *gradient, aim_newton_hvp_fn hvp, aim_newton_project_fn project, void *user,
     const aim_newton_trust_options *options, double *step, aim_newton_trust_report *report_out)
@@ -151,7 +185,7 @@ int32_t aim_newton_trust_step(
         if (report_out) report_out->status = AIM_ERR_RANGE;
         return AIM_ERR_RANGE;
     }
-    if ((size_t)n > SIZE_MAX / (5u * sizeof(double))) {
+    if ((size_t)n > SIZE_MAX / (7u * sizeof(double))) {
         if (report_out) report_out->status = AIM_ERR_RANGE;
         return AIM_ERR_RANGE;
     }
@@ -161,7 +195,7 @@ int32_t aim_newton_trust_step(
     }
 
     const size_t nn = (size_t)n;
-    double *work = (double *)calloc(5u * nn, sizeof(double));
+    double *work = (double *)calloc(7u * nn, sizeof(double));
     if (!work) {
         if (report_out) report_out->status = AIM_ERR_NOMEM;
         return AIM_ERR_NOMEM;
@@ -171,6 +205,8 @@ int32_t aim_newton_trust_step(
     double *d = work + 2u * nn;
     double *Hd = work + 3u * nn;
     double *Hstep = work + 4u * nn;
+    double *best_step = work + 5u * nn;
+    double *best_Hstep = work + 6u * nn;
 
     int32_t rc = aim_dcopy(n, gradient, g);
     if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, g);
@@ -201,13 +237,15 @@ int32_t aim_newton_trust_step(
     double gamma = rnorm * rnorm;
     int32_t iterations = 0, linear_converged = 0, boundary_hit = 0;
     int32_t negative_curvature = 0, near_null_curvature = 0, finished = 0, iteration_limited = 0;
+    double best_reduction = 0.0, best_residual_norm = gnorm;
+    int32_t best_boundary_hit = 0, best_negative_curvature = 0, best_near_null_curvature = 0;
     const char *failure_stage = "initial CG residual construction";
     if (rc != AIM_OK || !isfinite(gamma) || !(gamma > 0.0)) {
         rc = rc != AIM_OK ? rc : AIM_ERR_PRECISION;
         goto done;
     }
 
-    for (int32_t it = 0; it < options->max_iterations; ++it) {
+    for (int32_t it = 0; it < options->max_iterations && iterations < options->max_iterations; ++it) {
         double dnorm = 0.0, dnorm2 = 0.0;
         failure_stage = "CG search-direction norm";
         rc = aim_newton_norm(n, d, &dnorm);
@@ -257,6 +295,14 @@ int32_t aim_newton_trust_step(
             failure_stage = "near-null curvature trust step update";
             rc = aim_daxpy(n, tau, d, step);
             if (rc == AIM_OK) rc = aim_daxpy(n, tau, Hd, Hstep);
+            if (rc == AIM_OK) rc = aim_daxpy(n, tau, Hd, r);
+            if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, r);
+            if (rc == AIM_OK) rc = aim_newton_norm(n, r, &rnorm);
+            if (rc == AIM_OK) rc = aim_newton_consider_candidate(
+                n, options->radius, 1, curvature < 0.0,
+                fabs(curvature) <= curvature_floor, gnorm, rnorm, step, g, Hstep,
+                best_step, best_Hstep, &best_reduction, &best_residual_norm,
+                &best_boundary_hit, &best_negative_curvature, &best_near_null_curvature);
             if (rc != AIM_OK) goto done;
             boundary_hit = 1;
             negative_curvature = curvature < 0.0;
@@ -296,6 +342,13 @@ int32_t aim_newton_trust_step(
             failure_stage = "positive-curvature trust step update";
             rc = aim_daxpy(n, tau, d, step);
             if (rc == AIM_OK) rc = aim_daxpy(n, tau, Hd, Hstep);
+            if (rc == AIM_OK) rc = aim_daxpy(n, tau, Hd, r);
+            if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, r);
+            if (rc == AIM_OK) rc = aim_newton_norm(n, r, &rnorm);
+            if (rc == AIM_OK) rc = aim_newton_consider_candidate(
+                n, options->radius, 1, 0, 0, gnorm, rnorm, step, g, Hstep,
+                best_step, best_Hstep, &best_reduction, &best_residual_norm,
+                &best_boundary_hit, &best_negative_curvature, &best_near_null_curvature);
             if (rc != AIM_OK) goto done;
             boundary_hit = 1;
             finished = 1;
@@ -313,6 +366,12 @@ int32_t aim_newton_trust_step(
         if (rc != AIM_OK) goto done;
         failure_stage = "CG residual norm";
         rc = aim_newton_norm(n, r, &rnorm);
+        if (rc != AIM_OK) goto done;
+        rc = aim_newton_consider_candidate(
+            n, options->radius, 0, negative_curvature, near_null_curvature,
+            gnorm, rnorm, step, g, Hstep, best_step, best_Hstep,
+            &best_reduction, &best_residual_norm, &best_boundary_hit,
+            &best_negative_curvature, &best_near_null_curvature);
         if (rc != AIM_OK) goto done;
         if (rnorm <= options->gradient_tol) {
             linear_converged = 1;
@@ -341,6 +400,50 @@ int32_t aim_newton_trust_step(
         }
         if (rc != AIM_OK) goto done;
         gamma = gamma_new;
+
+        /* Periodically refresh the accumulated product and restart CG from
+         * the explicit residual. This limits recurrence drift in ill-
+         * conditioned tangents while preserving one coupled trust solve. */
+        if (((it + 1) % 16) == 0 && iterations < options->max_iterations) {
+            memset(Hstep, 0, nn * sizeof(double));
+            failure_stage = "periodic trust-step Hessian-vector product";
+            rc = hvp(user, n, step, Hstep);
+            ++iterations;
+            if (rc == AIM_OK) {
+                failure_stage = "periodic projected trust-step Hessian-vector product";
+                rc = aim_newton_project_checked(n, project, user, Hstep);
+            }
+            if (rc != AIM_OK) goto done;
+            rc = aim_dcopy(n, g, r);
+            if (rc == AIM_OK) rc = aim_daxpy(n, 1.0, Hstep, r);
+            if (rc == AIM_OK) {
+                failure_stage = "periodic projected trust-step residual";
+                rc = aim_newton_project_checked(n, project, user, r);
+            }
+            if (rc == AIM_OK) rc = aim_newton_norm(n, r, &rnorm);
+            if (rc != AIM_OK) goto done;
+            rc = aim_newton_consider_candidate(
+                n, options->radius, boundary_hit, negative_curvature,
+                near_null_curvature, gnorm, rnorm, step, g, Hstep,
+                best_step, best_Hstep, &best_reduction, &best_residual_norm,
+                &best_boundary_hit, &best_negative_curvature, &best_near_null_curvature);
+            if (rc != AIM_OK) goto done;
+            if (rnorm <= options->gradient_tol) {
+                linear_converged = 1;
+                finished = 1;
+                break;
+            }
+            rc = aim_dcopy(n, r, d);
+            if (rc == AIM_OK) rc = aim_dscal(n, -1.0, d);
+            if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, d);
+            if (rc != AIM_OK) goto done;
+            gamma = rnorm * rnorm;
+            if (!(gamma > 0.0) || !isfinite(gamma)) {
+                failure_stage = "periodic restarted CG residual square";
+                rc = AIM_ERR_PRECISION;
+                goto done;
+            }
+        }
     }
     if (!finished) {
         rc = AIM_ERR_CONVERGE;
@@ -363,17 +466,33 @@ done:
             }
         }
     } else if (rc == AIM_ERR_CONVERGE && iteration_limited) {
-        /* The truncated iterate and its model decrease are valid trust candidates, but the caller must not mistake
-         * an iteration-limited Krylov solve for the trust-region minimizer. */
-        const int32_t saved_rc = rc;
-        const int32_t model_rc = aim_newton_set_report(AIM_OK, iterations, 0, 0, boundary_hit,
-                                                       negative_curvature, near_null_curvature, gnorm, rnorm,
-                                                       n, step, g, Hstep, report_out);
-        rc = (model_rc == AIM_OK) ? saved_rc : model_rc;
-        if (report_out) {
-            report_out->status = rc;
-            report_out->iteration_limited = (model_rc == AIM_OK);
-            if (model_rc != AIM_OK) report_out->failure_stage = "iteration-limited trust model validation";
+        /* Return the best independently model-validated iterate. A later
+         * ill-conditioned CG recurrence can lose conjugacy and corrupt the
+         * final model value even though an earlier bounded iterate was sound. */
+        if (best_reduction > 0.0) {
+            memcpy(step, best_step, nn * sizeof(double));
+            memcpy(Hstep, best_Hstep, nn * sizeof(double));
+            const int32_t saved_rc = rc;
+            const int32_t model_rc = aim_newton_set_report(
+                AIM_OK, iterations, 0, 0, best_boundary_hit,
+                best_negative_curvature, best_near_null_curvature, gnorm,
+                best_residual_norm, n, step, g, Hstep, report_out);
+            rc = (model_rc == AIM_OK) ? saved_rc : model_rc;
+            if (report_out) {
+                report_out->status = rc;
+                report_out->iteration_limited = (model_rc == AIM_OK);
+                if (model_rc != AIM_OK) report_out->failure_stage = "iteration-limited trust model validation";
+            }
+        } else {
+            memset(step, 0, nn * sizeof(double));
+            if (report_out) {
+                memset(report_out, 0, sizeof(*report_out));
+                report_out->status = AIM_ERR_CONVERGE;
+                report_out->iterations = iterations;
+                report_out->gradient_norm = gnorm;
+                report_out->residual_norm = rnorm;
+                report_out->failure_stage = "iteration-limited trust model validation";
+            }
         }
     } else {
         memset(step, 0, nn * sizeof(double));

@@ -111,8 +111,37 @@ int main(void)
                 close_to(rep.predicted_reduction, 0.5, 1e-13),
                 "iteration-limited trust step retains a bounded positive model decrease");
 
+    /* Strong scale separation still returns a directly checkable in-ball model iterate at the HVP budget. */
+    model.n = 3;
+    memset(&model.H, 0, sizeof(model.H));
+    model.H[0] = 1e-12;
+    model.H[4] = 1.0;
+    model.H[8] = 1e12;
+    model.keep[0] = model.keep[1] = model.keep[2] = 1;
+    const double g3[3] = {1.0, 1.0, 1.0};
+    opts.radius = 0.2;
+    opts.gradient_tol = 1e-16;
+    opts.curvature_tol = 1e-14;
+    opts.max_iterations = 2;
+    ok &= check(aim_newton_trust_step(3, g3, model_hvp, NULL, &model, &opts, step, &rep) == AIM_ERR_CONVERGE,
+                "ill-conditioned trust solve keeps iteration-limit status");
+    double Hstep3[3] = {0.0, 0.0, 0.0};
+    for (int32_t i = 0; i < 3; ++i) {
+        for (int32_t j = 0; j < 3; ++j) Hstep3[i] += model.H[(size_t)i * 3u + (size_t)j] * step[j];
+    }
+    double direct_reduction = 0.0;
+    for (int32_t i = 0; i < 3; ++i) direct_reduction -= g3[i] * step[i] + 0.5 * step[i] * Hstep3[i];
+    ok &= check(rep.iteration_limited && rep.iterations == 2 && rep.step_norm <= opts.radius &&
+                rep.predicted_reduction > 0.0,
+                "ill-conditioned trust solve exposes a bounded model-decreasing iterate");
+    ok &= check(fabs(rep.predicted_reduction - direct_reduction) <=
+                1e-12 * fabs(direct_reduction) + 1e-25,
+                "ill-conditioned trust model decrease matches independent HVP contraction");
+
     /* Exact stationarity is a no-HVP early return, not an implicit minimum/inertia claim. */
     const int32_t before_zero = model.calls;
+    model.n = 2;
+    opts.max_iterations = 1;
     g2[0] = 0.0;
     g2[1] = 0.0;
     step[0] = step[1] = 7.0;

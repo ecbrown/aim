@@ -978,15 +978,16 @@ AIM_INTERNAL void    aim_jacobi_sym(int n, const double *A_in, double *evals, do
  * linear, idempotent, self-adjoint tangent projector; callers with another metric whiten their coordinates first. A
  * zero projected gradient returns a zero step and stationary_candidate=1 without probing the Hessian. That reports
  * stationarity only: callers decide whether their root/sector is a minimum, saddle, or acceptable stationary target.
- * AIM_ERR_CONVERGE with iteration_limited=1 means the Krylov budget ended with a finite in-ball step and validated
- * positive model decrease; callers may use it only as a trust candidate and must still check the actual trial. */
+ * AIM_ERR_CONVERGE with iteration_limited=1 means the HVP budget ended with the best finite in-ball iterate having
+ * validated positive model decrease; callers may use it only as a trust candidate and must still check the actual
+ * trial. The HVP budget includes periodic product/residual refreshes. */
 typedef int32_t (*aim_newton_hvp_fn)(void *user, int32_t n, const double *v, double *Hv);
 typedef int32_t (*aim_newton_project_fn)(void *user, int32_t n, double *v);
 typedef struct aim_newton_trust_options {
     double  radius;          /* positive Euclidean trust radius in the caller's scaled coordinates */
     double  gradient_tol;    /* nonnegative absolute norm for the stationary early exit and CG residual */
     double  curvature_tol;   /* nonnegative Rayleigh-quotient threshold for near-null curvature */
-    int32_t max_iterations;  /* positive number of Steihaug iterations */
+    int32_t max_iterations;  /* positive budget for all Hessian-vector products */
 } aim_newton_trust_options;
 typedef struct aim_newton_trust_report {
     int32_t status;                 /* same status returned by aim_newton_trust_step */
