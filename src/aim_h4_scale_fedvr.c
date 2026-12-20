@@ -1838,3 +1838,79 @@ success:
     free(element_error); free(modal_tail); free(derivative_re); free(derivative_im);
     return AIM_OK;
 }
+
+int32_t aim_h4_scale_adaptive_solve_td_a1(const struct aim_h4_fedvr_space *space,
+                                          const aim_h4_scale_td_a1_options *options,
+                                          aim_h4_scale_adaptive_result *result_out)
+{
+    if (result_out) memset(result_out, 0, sizeof(*result_out));
+    if (!space || !options || !result_out) return AIM_ERR_ARG;
+    if (!options->initial_mesh ||
+        space->n_basis <= 0 || space->report.n_basis != space->n_basis ||
+        !space->S || !space->T_y || !space->V_y || !space->D_y || !space->Q_y ||
+        space->report.n_td_operations != 24 || space->report.dirichlet_boundary != 1 ||
+        space->report.potential_unconverged != 0 ||
+        !isfinite(space->report.td_geometry_residual) || space->report.td_geometry_residual > 1e-12 ||
+        !isfinite(space->report.td_mesh_residual) || space->report.td_mesh_residual > 1e-12 ||
+        !isfinite(space->report.td_projector_residual) || space->report.td_projector_residual > 1e-12 ||
+        !isfinite(space->report.potential_error_estimate) || space->report.potential_error_estimate < 0.0 ||
+        !isfinite(space->report.dilation_antisymmetry_defect) ||
+        space->report.dilation_antisymmetry_defect > 5e-9 ||
+        !isfinite(space->report.potential_symmetry_defect) || space->report.potential_symmetry_defect > 5e-9 ||
+        !isfinite(space->report.q_symmetry_defect) || space->report.q_symmetry_defect > 5e-9) {
+        aim_error_detail_set("scaled H4 Td A1 adapter refused an absent, unconverged, or uncertified spatial Galerkin result");
+        return AIM_ERR_UNSUPPORTED;
+    }
+    aim_h4_scale_operator *initial_op = NULL;
+    int32_t rc = aim_h4_scale_operator_create(options->initial_mesh, (size_t)space->n_basis,
+                                              space->S, space->T_y, space->V_y, space->D_y,
+                                              space->Q_y, options->nuclear_mass_me,
+                                              AIM_H4_SCALE_BO_BORN_HUANG, &initial_op, NULL);
+    if (rc != AIM_OK) {
+        aim_error_detail_set("scaled H4 Td A1 operator assembly failed with status %d", (int)rc);
+        return rc;
+    }
+    const size_t dim = initial_op->dimension;
+    double *state = (double *)malloc(2u * dim * sizeof(*state));
+    if (!state) {
+        aim_h4_scale_operator_free(initial_op);
+        return AIM_ERR_NOMEM;
+    }
+    double *state_re = state, *state_im = state + dim;
+    rc = aim_h4_scale_initial_gaussian(initial_op, options->initial_scale_bohr,
+                                       options->initial_sigma_bohr,
+                                       options->initial_channel_re, options->initial_channel_im,
+                                       state_re, state_im, NULL);
+    if (rc != AIM_OK) {
+        aim_error_detail_set("scaled H4 Td A1 initial packet construction failed with status %d", (int)rc);
+        free(state);
+        aim_h4_scale_operator_free(initial_op);
+        return rc;
+    }
+    aim_h4_scale_adaptive_options adaptive;
+    memset(&adaptive, 0, sizeof(adaptive));
+    adaptive.initial_mesh = options->initial_mesh;
+    adaptive.n_channel = (size_t)space->n_basis;
+    adaptive.channel_s = space->S;
+    adaptive.channel_t_y = space->T_y;
+    adaptive.channel_v_y = space->V_y;
+    adaptive.channel_d = space->D_y;
+    adaptive.channel_q = space->Q_y;
+    adaptive.nuclear_mass_me = options->nuclear_mass_me;
+    adaptive.electronic_model = AIM_H4_SCALE_BO_BORN_HUANG;
+    adaptive.initial_state_re = state_re;
+    adaptive.initial_state_im = state_im;
+    adaptive.propagation = options->propagation;
+    adaptive.refinement = options->refinement;
+    adaptive.convergence = options->convergence;
+    adaptive.quadrature_error_tolerance = options->quadrature_error_tolerance;
+    adaptive.max_mesh_levels = options->max_mesh_levels;
+    adaptive.max_time_refinements = options->max_time_refinements;
+    adaptive.n_observables = options->n_observables;
+    adaptive.observable = options->observable;
+    adaptive.observable_user_data = options->observable_user_data;
+    rc = aim_h4_scale_adaptive_solve(&adaptive, result_out);
+    free(state);
+    aim_h4_scale_operator_free(initial_op);
+    return rc;
+}

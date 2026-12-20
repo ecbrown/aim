@@ -33,6 +33,7 @@ enum aim_h4_scale_time_mode {
 
 typedef struct aim_h4_scale_mesh aim_h4_scale_mesh;
 typedef struct aim_h4_scale_operator aim_h4_scale_operator;
+struct aim_h4_fedvr_space;
 
 typedef struct aim_h4_scale_assembly_report {
     size_t n_scale_dof;
@@ -182,6 +183,24 @@ typedef struct aim_h4_scale_adaptive_result {
     int32_t converged;
 } aim_h4_scale_adaptive_result;
 
+typedef struct aim_h4_scale_td_a1_options {
+    const aim_h4_scale_mesh *initial_mesh;
+    double nuclear_mass_me;
+    double initial_scale_bohr;
+    double initial_sigma_bohr;
+    const double *initial_channel_re;
+    const double *initial_channel_im;
+    aim_h4_scale_propagation_options propagation;
+    aim_h4_scale_refine_options refinement;
+    aim_h4_scale_convergence_options convergence;
+    double quadrature_error_tolerance;
+    int32_t max_mesh_levels;
+    int32_t max_time_refinements;
+    size_t n_observables;
+    aim_h4_scale_observable_callback observable;
+    void *observable_user_data;
+} aim_h4_scale_td_a1_options;
+
 /* p is the polynomial degree on each element, 1 <= p <= 16.  The nodal basis
  * is Chebyshev-Lobatto and elements are C0-conforming.  Both physical endpoints
  * are Dirichlet and removed from the active basis.  edges must be strictly
@@ -294,6 +313,14 @@ int32_t aim_h4_scale_compare(const aim_h4_scale_operator *old_op,
  * channel model. At least one physical observable callback is required. */
 int32_t aim_h4_scale_adaptive_solve(const aim_h4_scale_adaptive_options *options,
                                     aim_h4_scale_adaptive_result *result_out);
+/* Thin typed adapter from the verified spatial Td A1 Galerkin result. It checks
+ * the builder's 24-operation geometry/mesh/projector certificate and adaptive
+ * Coulomb status, uses its exact S/T_y/V_y/D_y/Q_y matrices, builds the initial
+ * collective-scale Gaussian from the caller's S-positive A1 electronic vector,
+ * and delegates all time/mesh comparisons to the generic adaptive driver. */
+int32_t aim_h4_scale_adaptive_solve_td_a1(const struct aim_h4_fedvr_space *space,
+                                          const aim_h4_scale_td_a1_options *options,
+                                          aim_h4_scale_adaptive_result *result_out);
 void aim_h4_scale_adaptive_result_free(aim_h4_scale_adaptive_result *result);
 
 #endif
