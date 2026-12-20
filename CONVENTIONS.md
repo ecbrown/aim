@@ -228,8 +228,14 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      stabilizer leaves invariant (the angular rule of the build is invariant under the signed permutations of the axes and
      under no other operation) and so is invariant under the group to rounding; the seeded search refines one candidate of
      each orbit on the density, checks one image as above, and starts the zone search from the representatives.
-     `--symmetry off`, the `report` mode and the default run the search as it was, and `c_cps_orbit` gives the work of the
-     two for six molecules and compares their points for the wavefunctions of `tests/data`.
+     `--symmetry off`, the `report` mode and the default run the search as it was. In 0.0.4 `c_cps_orbit` retains
+     small-fixture C1 parity and the explicit LiH tail regression. Larger ordinary fixtures use automatic symmetry,
+     independent topology inventories where available, and exact pointwise density and Hessian checks at the returned
+     points and their symmetry images. The stored PySCF ethane certifies four of the twelve nuclear-frame operations;
+     the test uses that certified group. Where a complete independent inventory is absent, the pointwise check does not
+     certify completeness of the search. The historical ethane and benzene C1 comparisons remain available via the
+     explicit `AIM_RUN_CPS_ORBIT_C1_DIAGNOSTIC=1` diagnostic. Independent test jobs use one bounded worker pool with
+     serial private contexts, or sequential jobs using the native thread backend when OpenMP is absent.
    - **Four-component runs.** A four-component run takes its group from one four-component certificate for the flow, the
      orbits of its basins and its molecular reference. A library call certifies once, installs the state for the call and
      removes it; with ghost centres the group of the state acts on the real centres, which are those the flow sees. A basin

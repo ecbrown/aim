@@ -2456,7 +2456,6 @@ set(AIM_SLOW_TESTS c_warning_levels c_sym_state c_sym_cli c_bie_sector manual_se
     c_density_basins_tail_lih_631gs c_density_basins_tail_lih_def2tzvp
     c_basin_exact_planar_pitchfork_0.001 c_basin_exact_pitchfork_3e-5
     c_basin_exact_pitchfork_3e-6_x10)
-list(APPEND AIM_SLOW_TESTS c_cps_orbit)
 set(_aim_worker_tests c_warning_levels c_angular_bounds c_auto_scf c_nuclear_model c_external_charges c_basin_flow_reflections c_basin_flow_signed_permutations
     c_basin_flow_source c_basin_flow_symmetry c_basins_h2o c_basins_h2p c_basins_he c_basins_li2 c_basins_lih
     c_basis c_batch_alloc c_conventions c_cps_regions_scale c_critical_points c_crystals

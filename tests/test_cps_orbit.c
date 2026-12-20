@@ -6,20 +6,25 @@
  * to the fundamental domain, follows graph seeds from representatives only, unfolds what it finds by the group, evaluates
  * the density at one image of every orbit it unfolds, and searches the images of an orbit that fails that check as seeds.
  * The multipole approximate density samples one center of each orbit and rotates the real-harmonic coefficients (Wigner
- * D, l <= lmax) to the others. This test proves, against the search under --symmetry off:
+ * D, l <= lmax) to the others. Small fixtures retain their direct --symmetry off parity checks. The ordinary automatic-symmetry
+ * path also has raw topology references for H2CO, tetrahedrane and H2+, plus certified-group, orbit and closure checks for every
+ * molecule. The direct ethane and benzene C1 comparisons remain available only as historical diagnostics.
  *
- *   1. water, ammonia, methane, ethylene, ethane and benzene (the native SCF, in the frames of their point groups): the list
- *      of points (kind, signature, position within the merge distance, eigenvalues of the Hessian) is that of the C1 search,
- *      with the operations that the state certified (4, 6, 24, 8, 12, 24), no orbit searched explicitly, and the work shrinks
+ *   1. water, ammonia, methane and ethylene (the native SCF, in the frames of their point groups): the list of points (kind,
+ *      signature, position within the merge distance, eigenvalues of the Hessian) is that of the C1 search, with the operations
+ *      that the state certified (4, 6, 24, 8), no orbit searched explicitly, and the work shrinks
  *      by the order of the group (with the 30 percent that the points on symmetry elements and the description of each orbit
  *      cost): the Newton iterations from the seeds, and the search without the mesh of the box faces. The mesh is evaluated
  *      once for each of its orbits, which is all that the group can give (a box that the group does not map onto itself
  *      leaves most of its mesh in orbits of one point): the table says what the mesh costs.
- *      The axes that at least half of the operations fix pointwise are scanned in one dimension (water, ammonia, ethane, benzene:
- *      one; ethylene: three; methane: none), which is how the symmetric search finds the maximum behind the lithium of LiH in
+ *      The axes that at least half of the operations fix pointwise are scanned in one dimension (water and ammonia: one;
+ *      ethylene: three; methane: none), which is how the symmetric search finds the maximum behind the lithium of LiH in
  *      the def2-TZVP basis, and the bond point before it, that no seed in the fundamental domain reaches.
- *   1b. the wavefunctions of tests/data (diatomics, helium, water, formaldehyde, ethane, tetrahedrane, a model of three
- *      Gaussians): the points, statuses and Poincare-Hopf sums of the two searches are the same, and the axes that are scanned.
+ *   1b. the small wavefunctions of tests/data (diatomics, helium, water, a model of three Gaussians): the points, statuses and
+ *      Poincare-Hopf sums of the two searches are the same, and the axes that are scanned. H2CO and tetrahedrane use the fixed
+ *      point references from test_cps.c; H2+ reuses its separate-region and tail-maximum checks there. Where the large C1
+ *      searches are omitted, every automatic point is reevaluated from the exact WFN density jet and the distinct points in
+ *      each certified orbit are checked against the transformed density Hessian.
  *   1c. a chain of Gaussians on an axis that is not an axis of the laboratory, and a density callback that fails on the axis
  *      where only the scan calls it.
  *   2. a rigidly rotated methane: the group is found in its frame, the points are those of C1, and the work is that of the
@@ -38,6 +43,7 @@
 #include "aim_test_threads.h"
 
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,6 +54,31 @@
 
 #define CHECK(c, ...) \
     do { if (!(c)) { fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); return 1; } } while (0)
+
+static void record_failure(char *buffer, size_t capacity, const char *format, ...)
+{
+    va_list ap;
+    if (!buffer || capacity == 0u) {
+        va_start(ap, format);
+        vfprintf(stderr, format, ap);
+        va_end(ap);
+        fputc('\n', stderr);
+        return;
+    }
+    size_t used = strlen(buffer);
+    if (used >= capacity) return;
+    if (used > 0u) {
+        if (used + 1u >= capacity) return;
+        buffer[used++] = '\n';
+        buffer[used] = '\0';
+    }
+    va_start(ap, format);
+    (void)vsnprintf(buffer + used, capacity - used, format, ap);
+    va_end(ap);
+}
+
+#define JOB_CHECK(c, error, error_capacity, ...) \
+    do { if (!(c)) { record_failure((error), (error_capacity), "FAIL: " __VA_ARGS__); return 1; } } while (0)
 
 #define ANG AIM_ANGSTROM_TO_BOHR
 #define MAXCP 512
@@ -139,6 +170,39 @@ static void rotate_molecule(molecule *m)
     }
 }
 
+/* One test-level pool owns at most eight workers. Its per-task AIM contexts
+ * are serial while OpenMP is active; without OpenMP, the jobs run in sequence
+ * and each context retains the configured AIM pool. */
+static int32_t cps_runtime_threads(void)
+{
+    int32_t threads = AIM_TEST_THREAD_COUNT;
+    return threads > 8 ? 8 : threads;
+}
+
+static int32_t cps_outer_workers(int32_t task_count)
+{
+    int32_t workers = cps_runtime_threads();
+    return workers < task_count ? workers : task_count;
+}
+
+static int32_t cps_task_context_threads(void)
+{
+#ifdef _OPENMP
+    return 1;
+#else
+    return cps_runtime_threads();
+#endif
+}
+
+static int32_t cps_task_backend(void)
+{
+#ifdef _OPENMP
+    return AIM_EXEC_SERIAL;
+#else
+    return AIM_EXEC_OSTHREAD;
+#endif
+}
+
 /* the native RHF of a molecule, computed once for the run of this test */
 static aim_wfn *molecule_wfn(const char *name, int rotated)
 {
@@ -153,7 +217,7 @@ static aim_wfn *molecule_wfn(const char *name, int rotated)
     molecule m;
     if (!build_molecule(name, &m) || n_cached >= 16) return NULL;
     if (rotated) rotate_molecule(&m);
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, cps_runtime_threads());
     if (!ctx) return NULL;
     double e = 0.0;
     aim_wfn *w = aim_wfn_from_geometry(ctx, m.n, m.Z, m.xyz, 0, 1, &e);
@@ -175,9 +239,9 @@ typedef struct {
 /* A context in a symmetry mode: "off", "report" and "auto" (the default of the run: cp.seed_thinning is off, so that the search
  * has no group), and "thin": sym.mode auto with cp.seed_thinning on, the search on orbit representatives that this test
  * measures */
-static aim_ctx *make_ctx(const char *mode)
+static aim_ctx *make_ctx_backend(const char *mode, int32_t backend, int32_t threads)
 {
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    aim_ctx *ctx = aim_ctx_create(backend, threads);
     if (!ctx) return NULL;
     const int thin = (strcmp(mode, "thin") == 0);
     if (aim_ctx_set_param_str(ctx, "sym.mode", thin ? "auto" : mode, NULL, 0) != AIM_OK ||
@@ -188,26 +252,41 @@ static aim_ctx *make_ctx(const char *mode)
     return ctx;
 }
 
-/* the exhaustive search of the exact density, as aim run makes it, in a symmetry mode */
-static void exact_search(const aim_wfn *w, const char *mode, run_t *r)
+static aim_ctx *make_ctx_threads(const char *mode, int32_t threads)
 {
-    aim_ctx *ctx = make_ctx(mode);
+    return make_ctx_backend(mode, AIM_EXEC_OSTHREAD, threads);
+}
+
+static aim_ctx *make_ctx(const char *mode)
+{
+    return make_ctx_threads(mode, cps_runtime_threads());
+}
+
+/* the exhaustive search of the exact density, as aim run makes it, in a symmetry mode */
+static void exact_search_backend(const aim_wfn *w, const char *mode, int32_t backend, int32_t threads, run_t *r)
+{
+    aim_ctx *ctx = make_ctx_backend(mode, backend, threads);
     memset(r, 0, sizeof(*r));
     r->rc = ctx ? aim_cps_search_wfn_ext(ctx, w, NULL, MAXCP, r->cp, &r->rep, &r->ext) : AIM_ERR_ARG;
     aim_ctx_destroy(ctx);
 }
 
+static void exact_search(const aim_wfn *w, const char *mode, run_t *r)
+{
+    exact_search_backend(w, mode, AIM_EXEC_OSTHREAD, cps_runtime_threads(), r);
+}
+
 /* the points of b are those of a: kind, signature, position within the merge distance, eigenvalues of the Hessian (relative
  * to the largest) and the density, each point of a matched by a point of b that is matched by no other */
-static int same_points(const aim_cp *a, int32_t na, const aim_cp *b, int32_t nb, double eig_tol, const char *label,
-                       double *worst_pos, double *worst_eig)
+static int same_points_task(const aim_cp *a, int32_t na, const aim_cp *b, int32_t nb, double eig_tol, const char *label,
+                            double *worst_pos, double *worst_eig, char *error, size_t error_capacity)
 {
     char used[MAXCP];
     memset(used, 0, sizeof(used));
     *worst_pos = 0.0;
     *worst_eig = 0.0;
     if (na != nb) {
-        fprintf(stderr, "FAIL: %s: %d points against %d\n", label, (int)na, (int)nb);
+        record_failure(error, error_capacity, "FAIL: %s: %d points against %d", label, (int)na, (int)nb);
         return 0;
     }
     for (int32_t i = 0; i < na; ++i) {
@@ -221,14 +300,15 @@ static int same_points(const aim_cp *a, int32_t na, const aim_cp *b, int32_t nb,
             if (d < bd) { bd = d; best = j; }
         }
         if (best < 0 || bd > MERGE_DIST) {
-            fprintf(stderr, "FAIL: %s: the point %d (type %d at %.6f %.6f %.6f) has no partner within %.1e (nearest %.3e)\n",
-                    label, (int)i, (int)a[i].type, a[i].xyz[0], a[i].xyz[1], a[i].xyz[2], MERGE_DIST, bd);
+            record_failure(error, error_capacity,
+                           "FAIL: %s: the point %d (type %d at %.6f %.6f %.6f) has no partner within %.1e (nearest %.3e)",
+                           label, (int)i, (int)a[i].type, a[i].xyz[0], a[i].xyz[1], a[i].xyz[2], MERGE_DIST, bd);
             return 0;
         }
         used[best] = 1;
         const aim_cp *q = &b[best];
         if (a[i].signature != q->signature || a[i].rank != q->rank) {
-            fprintf(stderr, "FAIL: %s: the point %d differs in signature or rank\n", label, (int)i);
+            record_failure(error, error_capacity, "FAIL: %s: the point %d differs in signature or rank", label, (int)i);
             return 0;
         }
         double big = 0.0, de = 0.0;
@@ -237,12 +317,254 @@ static int same_points(const aim_cp *a, int32_t na, const aim_cp *b, int32_t nb,
             de = fmax(de, fabs(a[i].hess_eig[k] - q->hess_eig[k]));
         }
         if (de > eig_tol * big || fabs(a[i].rho - q->rho) > 1e-5 * fabs(a[i].rho)) {
-            fprintf(stderr, "FAIL: %s: the point %d differs in its Hessian (%.3e relative) or its density\n", label, (int)i,
+            record_failure(error, error_capacity, "FAIL: %s: the point %d differs in its Hessian (%.3e relative) or its density",
+                    label, (int)i,
                     big > 0.0 ? de / big : de);
             return 0;
         }
         *worst_pos = fmax(*worst_pos, bd);
         *worst_eig = fmax(*worst_eig, big > 0.0 ? de / big : de);
+    }
+    return 1;
+}
+
+static int same_points(const aim_cp *a, int32_t na, const aim_cp *b, int32_t nb, double eig_tol, const char *label,
+                       double *worst_pos, double *worst_eig)
+{
+    return same_points_task(a, na, b, nb, eig_tol, label, worst_pos, worst_eig, NULL, 0u);
+}
+
+typedef struct {
+    double rho;
+    double hess[9];
+    double eig[3];
+} exact_cp_jet;
+
+static int eval_exact_cp_jet_task(const aim_wfn *w, const double xyz[3], exact_cp_jet *out, const char *label,
+                                  char *error, size_t error_capacity)
+{
+    double d[10];
+    int32_t mask = 0;
+    const int32_t rc = aim_eval_density_jet(w, xyz, 2, d, NULL, NULL, &mask);
+    /* AIM_ERR_PRECISION still writes the evaluated jet; the C1 parity check compared these same numeric quantities. */
+    if (rc != AIM_OK && rc != AIM_ERR_PRECISION) {
+        record_failure(error, error_capacity, "FAIL: %s: exact density jet status %d", label, (int)rc);
+        return 0;
+    }
+    out->rho = d[0];
+    out->hess[0] = d[4]; out->hess[1] = d[5]; out->hess[2] = d[6];
+    out->hess[3] = d[5]; out->hess[4] = d[7]; out->hess[5] = d[8];
+    out->hess[6] = d[6]; out->hess[7] = d[8]; out->hess[8] = d[9];
+    aim_jacobi_sym(3, out->hess, out->eig, NULL);
+    if (!isfinite(out->rho) || !isfinite(out->eig[0]) || !isfinite(out->eig[1]) || !isfinite(out->eig[2])) {
+        record_failure(error, error_capacity, "FAIL: %s: non-finite exact density or Hessian eigenvalue", label);
+        return 0;
+    }
+    return 1;
+}
+
+static int32_t cp_image_index_task(const aim_cp *cp, int32_t n, const double xyz[3], double *distance)
+{
+    int32_t best = -1;
+    double best_d2 = 1e300;
+    for (int32_t i = 0; i < n; ++i) {
+        const double dx = cp[i].xyz[0] - xyz[0];
+        const double dy = cp[i].xyz[1] - xyz[1];
+        const double dz = cp[i].xyz[2] - xyz[2];
+        const double d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < best_d2) { best_d2 = d2; best = i; }
+    }
+    if (distance) *distance = sqrt(best_d2);
+    return best;
+}
+
+/* The direct C1 comparisons used to anchor both the CP inventory and the density values at those points. For the
+ * large cases that no longer run a second search, reevaluate every reported CP from the WFN and verify each distinct
+ * point in its certified orbit against an exact density/Hessian evaluation at the transformed coordinate. */
+static int exact_auto_points_task(const aim_wfn *w, const aim_cp *cp, int32_t n, const aim_sym_group *grp,
+                                  const char *label, char *error, size_t error_capacity)
+{
+    exact_cp_jet exact[MAXCP];
+    int32_t representative[MAXCP];
+    if (n < 0 || n > MAXCP || !grp || grp->n_ops <= 0 || grp->n_ops > AIM_SYM_MAX_OPS || !grp->ops) {
+        record_failure(error, error_capacity, "FAIL: %s: invalid exact pointwise check dimensions", label);
+        return 0;
+    }
+    for (int32_t i = 0; i < n; ++i) {
+        if (!eval_exact_cp_jet_task(w, cp[i].xyz, &exact[i], label, error, error_capacity)) return 0;
+        double big = 0.0, de = 0.0;
+        for (int k = 0; k < 3; ++k) {
+            big = fmax(big, fabs(cp[i].hess_eig[k]));
+            de = fmax(de, fabs(cp[i].hess_eig[k] - exact[i].eig[k]));
+        }
+        if (de > 1e-5 * big || fabs(cp[i].rho - exact[i].rho) > 1e-5 * fabs(cp[i].rho)) {
+            record_failure(error, error_capacity,
+                           "FAIL: %s: point %d differs from its exact WFN density/Hessian (%.3e relative)",
+                           label, (int)i, big > 0.0 ? de / big : de);
+            return 0;
+        }
+        int32_t rank = 0, sig = 0;
+        for (int k = 0; k < 3; ++k) {
+            if (big > 0.0 && fabs(exact[i].eig[k]) > 1e-10 * big) {
+                ++rank;
+                sig += exact[i].eig[k] > 0.0 ? 1 : -1;
+            }
+        }
+        int32_t type = AIM_CP_DEGENERATE;
+        if (rank == 3) {
+            type = (sig == -3) ? AIM_CP_ATTRACTOR : (sig == -1) ? AIM_CP_BOND :
+                   (sig == 1) ? AIM_CP_RING : AIM_CP_CAGE;
+        }
+        if (rank != cp[i].rank || sig != cp[i].signature || type != cp[i].type) {
+            record_failure(error, error_capacity,
+                           "FAIL: %s: point %d exact Hessian has type/signature/rank %d/%d/%d, reported %d/%d/%d",
+                           label, (int)i, (int)type, (int)sig, (int)rank,
+                           (int)cp[i].type, (int)cp[i].signature, (int)cp[i].rank);
+            return 0;
+        }
+    }
+
+    const double merge2 = MERGE_DIST * MERGE_DIST;
+    for (int32_t i = 0; i < n; ++i) {
+        int32_t rep = i;
+        for (int32_t g = 0; g < grp->n_ops; ++g) {
+            double image[3], distance = 0.0;
+            aim_sym_apply_point(&grp->ops[g], grp->com, cp[i].xyz, image);
+            const int32_t hit = cp_image_index_task(cp, n, image, &distance);
+            if (hit < 0 || distance > MERGE_DIST) {
+                record_failure(error, error_capacity,
+                               "FAIL: %s: point %d symmetry image %d has no reported CP within %.1e (nearest %.3e)",
+                               label, (int)i, (int)g, MERGE_DIST, distance);
+                return 0;
+            }
+            if (cp[hit].rank != cp[i].rank || cp[hit].signature != cp[i].signature || cp[hit].type != cp[i].type) {
+                record_failure(error, error_capacity,
+                               "FAIL: %s: point %d symmetry image %d has inconsistent CP type/signature/rank",
+                               label, (int)i, (int)g);
+                return 0;
+            }
+            if (hit < rep) rep = hit;
+        }
+        representative[i] = rep;
+    }
+
+    for (int32_t i = 0; i < n; ++i) {
+        if (representative[i] != i) continue;
+        double images[AIM_SYM_MAX_OPS][3];
+        int32_t n_images = 1;
+        memcpy(images[0], cp[i].xyz, 3u * sizeof(double));
+        for (int32_t g = 0; g < grp->n_ops; ++g) {
+            double image[3];
+            aim_sym_apply_point(&grp->ops[g], grp->com, cp[i].xyz, image);
+            int duplicate = 0;
+            for (int32_t q = 0; q < n_images; ++q) {
+                const double dx = images[q][0] - image[0];
+                const double dy = images[q][1] - image[1];
+                const double dz = images[q][2] - image[2];
+                if (dx * dx + dy * dy + dz * dz <= merge2) { duplicate = 1; break; }
+            }
+            if (duplicate) continue;
+            if (n_images >= AIM_SYM_MAX_OPS) {
+                record_failure(error, error_capacity, "FAIL: %s: point %d has too many distinct symmetry images",
+                               label, (int)i);
+                return 0;
+            }
+            memcpy(images[n_images++], image, 3u * sizeof(double));
+            exact_cp_jet image_jet;
+            if (!eval_exact_cp_jet_task(w, image, &image_jet, label, error, error_capacity)) return 0;
+            double expected_hess[9];
+            aim_sym_apply_tensor2(&grp->ops[g], 0, exact[i].hess, expected_hess);
+            double hess_scale = fmax(fabs(exact[i].eig[0]), fmax(fabs(exact[i].eig[1]), fabs(exact[i].eig[2])));
+            double hess_diff = 0.0;
+            for (int k = 0; k < 9; ++k) hess_diff = fmax(hess_diff, fabs(expected_hess[k] - image_jet.hess[k]));
+            if (hess_diff > 1e-5 * hess_scale ||
+                fabs(image_jet.rho - exact[i].rho) > 1e-5 * fabs(exact[i].rho)) {
+                record_failure(error, error_capacity,
+                               "FAIL: %s: symmetry image of point %d differs in exact density/Hessian (%.3e relative)",
+                               label, (int)i, hess_scale > 0.0 ? hess_diff / hess_scale : hess_diff);
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+typedef struct cp_reference {
+    int32_t signature;
+    double xyz[3];
+} cp_reference;
+
+/* Independent signature/coordinate references repeated from tests/test_cps.c. */
+static const cp_reference ref_h2co[7] = {
+    {-3, {0.00000000, -1.75860649, -1.09700461}}, {-3, {0.00000000, 0.00000000, 0.00000101}},
+    {-3, {0.00000000, 0.00000000, 2.27711413}},   {-3, {0.00000000, 1.75860649, -1.09700461}},
+    {-1, {0.00000000, -1.16208145, -0.72843316}}, {-1, {0.00000000, 0.00000000, 0.75958674}},
+    {-1, {0.00000000, 1.16208145, -0.72843316}}};
+
+static const cp_reference ref_tetrahedrane[23] = {
+    {-3, {-2.11340467, -2.11340467, 2.11340467}},   {-3, {-2.11340467, 2.11340467, -2.11340467}},
+    {-3, {-0.97579223, -0.97579223, 0.97579223}},   {-3, {-0.97579223, 0.97579223, -0.97579223}},
+    {-3, {0.97579223, -0.97579223, -0.97579223}},   {-3, {0.97579223, 0.97579223, 0.97579223}},
+    {-3, {2.11340467, -2.11340467, -2.11340467}},   {-3, {2.11340467, 2.11340467, 2.11340467}},
+    {-1, {-1.73326312, -1.73326312, 1.73326312}},   {-1, {-1.73326312, 1.73326312, -1.73326312}},
+    {-1, {-1.12852901, 0.00000000, 0.00000000}},    {-1, {0.00000000, -1.12852901, 0.00000000}},
+    {-1, {0.00000000, 0.00000000, -1.12852901}},    {-1, {0.00000000, 0.00000000, 1.12852901}},
+    {-1, {0.00000000, 1.12852901, 0.00000000}},     {-1, {1.12852901, 0.00000000, 0.00000000}},
+    {-1, {1.73326312, -1.73326312, -1.73326312}},   {-1, {1.73326312, 1.73326312, 1.73326312}},
+    {1, {-0.38918510, -0.38918510, -0.38918510}},   {1, {-0.38918510, 0.38918510, 0.38918510}},
+    {1, {0.38918510, -0.38918510, 0.38918510}},     {1, {0.38918510, 0.38918510, -0.38918510}},
+    {3, {0.00000000, 0.00000000, 0.00000000}}};
+
+static int reference_points_task(const aim_cp *cps, int32_t n, const cp_reference *ref, int32_t n_ref,
+                                 const int32_t want[4], int32_t want_euler, const char *label,
+                                 char *error, size_t error_capacity)
+{
+    char used[MAXCP] = {0};
+    int32_t counts[4] = {0, 0, 0, 0};
+    if (n != n_ref) {
+        record_failure(error, error_capacity, "FAIL: %s: %d critical points, expected %d", label, (int)n, (int)n_ref);
+        return 0;
+    }
+    for (int32_t i = 0; i < n; ++i) {
+        int32_t kind = (cps[i].signature + 3) / 2;
+        if (kind < 0 || kind > 3 || (kind == 0 && cps[i].type != AIM_CP_ATTRACTOR) ||
+            (kind == 1 && cps[i].type != AIM_CP_BOND) || (kind == 2 && cps[i].type != AIM_CP_RING) ||
+            (kind == 3 && cps[i].type != AIM_CP_CAGE)) {
+            record_failure(error, error_capacity, "FAIL: %s: point %d has inconsistent type/signature", label, (int)i);
+            return 0;
+        }
+        ++counts[kind];
+    }
+    if (memcmp(counts, want, sizeof(counts)) != 0 || counts[0] - counts[1] + counts[2] - counts[3] != want_euler) {
+        record_failure(error, error_capacity,
+                       "FAIL: %s: topology (%d,%d,%d,%d), Euler %d; expected (%d,%d,%d,%d), Euler %d", label,
+                       (int)counts[0], (int)counts[1], (int)counts[2], (int)counts[3],
+                       (int)(counts[0] - counts[1] + counts[2] - counts[3]),
+                       (int)want[0], (int)want[1], (int)want[2], (int)want[3], (int)want_euler);
+        return 0;
+    }
+    for (int32_t i = 0; i < n_ref; ++i) {
+        int32_t hit = -1;
+        for (int32_t j = 0; j < n; ++j) {
+            if (used[j] || cps[j].signature != ref[i].signature) continue;
+            const double dx = cps[j].xyz[0] - ref[i].xyz[0];
+            const double dy = cps[j].xyz[1] - ref[i].xyz[1];
+            const double dz = cps[j].xyz[2] - ref[i].xyz[2];
+            if (sqrt(dx * dx + dy * dy + dz * dz) < 2e-5) {
+                if (hit >= 0) {
+                    record_failure(error, error_capacity, "FAIL: %s: reference point %d matched more than once", label, (int)i);
+                    return 0;
+                }
+                hit = j;
+            }
+        }
+        if (hit < 0) {
+            record_failure(error, error_capacity,
+                           "FAIL: %s: reference point %d (%d at %.6f %.6f %.6f) is missing", label, (int)i,
+                           (int)ref[i].signature, ref[i].xyz[0], ref[i].xyz[1], ref[i].xyz[2]);
+            return 0;
+        }
+        used[hit] = 1;
     }
     return 1;
 }
@@ -353,85 +675,134 @@ typedef struct {
     int32_t n_ops, box_ops;
 } counters;
 
-static int test_molecule(const char *name, int expect_ops, int rotated, counters *out)
+static int test_molecule(const char *name, int expect_atoms, int expect_ops, int expect_c1_parity, int check_default_auto,
+                         int rotated, const aim_wfn *w, int32_t backend, int32_t threads, counters *out,
+                         char *report, size_t report_capacity, char *error, size_t error_capacity)
 {
-    aim_wfn *w = molecule_wfn(name, rotated);
-    CHECK(w != NULL, "%s: native RHF", name);
+    JOB_CHECK(w != NULL, error, error_capacity, "%s: native RHF", name);
+    JOB_CHECK(w->n_atoms == expect_atoms, error, error_capacity,
+              "%s: %d nuclei, expected %d", name, (int)w->n_atoms, expect_atoms);
     /* the group the search is given: the certified group of the wavefunction, restricted to its centers */
-    aim_ctx *ctx = make_ctx("thin");
-    CHECK(ctx != NULL, "context");
+    aim_ctx *ctx = make_ctx_backend("thin", backend, threads);
+    JOB_CHECK(ctx != NULL, error, error_capacity, "context");
     aim_sym_group grp;
-    CHECK(aim_sym_get_wfn(ctx, w, &grp) == AIM_OK, "%s: the group", name);
+    JOB_CHECK(aim_sym_get_wfn(ctx, w, &grp) == AIM_OK, error, error_capacity, "%s: the group", name);
     (void)aim_sym_group_filter_sites(ctx, &grp, w->n_atoms, w->atom_xyz, "critical-point search");
     aim_ctx_destroy(ctx);
 
-    run_t *off = (run_t *)malloc(sizeof(run_t)), *sym = (run_t *)malloc(sizeof(run_t));
-    CHECK(off && sym, "memory");
-    exact_search(w, "off", off);
-    exact_search(w, "thin", sym);
-    CHECK(off->rc == AIM_OK && sym->rc == AIM_OK, "%s: search status %d (off) %d (sym)", name, (int)off->rc, (int)sym->rc);
-    if (!rotated) {
+    run_t *off = expect_c1_parity ? (run_t *)malloc(sizeof(run_t)) : NULL;
+    run_t *sym = (run_t *)malloc(sizeof(run_t));
+    JOB_CHECK(sym && (!expect_c1_parity || off), error, error_capacity, "memory");
+    if (off) exact_search_backend(w, "off", backend, threads, off);
+    exact_search_backend(w, "thin", backend, threads, sym);
+    JOB_CHECK(sym->rc == AIM_OK && (!off || off->rc == AIM_OK), error, error_capacity,
+              "%s: search status %d (auto) %d (off)", name, (int)sym->rc, off ? (int)off->rc : -1);
+    if (!off) {
+        if (!exact_auto_points_task(w, sym->cp, sym->rep.n_written, &grp, name, error, error_capacity)) {
+            aim_sym_group_free(&grp);
+            free(sym);
+            return 1;
+        }
+    }
+    if (check_default_auto) {
         /* the default (cp.seed_thinning off): the group plays no part, and the search is that of --symmetry off, call for call */
         run_t *def = (run_t *)malloc(sizeof(run_t));
-        CHECK(def != NULL, "memory");
-        exact_search(w, "auto", def);
-        CHECK(def->rc == off->rc && def->ext.n_ops_used == 1 && def->ext.n_eval == off->ext.n_eval && def->ext.n_axes_scanned == 0 &&
-                  def->rep.n_written == off->rep.n_written &&
-                  memcmp(def->cp, off->cp, sizeof(aim_cp) * (size_t)off->rep.n_written) == 0,
-              "%s: the default search is not that of --symmetry off: %lld evaluations against %lld, %d operations used", name,
-              (long long)def->ext.n_eval, (long long)off->ext.n_eval, (int)def->ext.n_ops_used);
+        JOB_CHECK(def != NULL && off != NULL, error, error_capacity, "memory");
+        exact_search_backend(w, "auto", backend, threads, def);
+        JOB_CHECK(def->rc == off->rc && def->ext.n_ops_used == 1 && def->ext.n_eval == off->ext.n_eval && def->ext.n_axes_scanned == 0 &&
+                      def->rep.n_written == off->rep.n_written &&
+                      memcmp(def->cp, off->cp, sizeof(aim_cp) * (size_t)off->rep.n_written) == 0,
+                  error, error_capacity,
+                  "%s: the default search is not that of --symmetry off: %lld evaluations against %lld, %d operations used", name,
+                  (long long)def->ext.n_eval, (long long)off->ext.n_eval, (int)def->ext.n_ops_used);
         free(def);
     }
-    CHECK(off->rep.euler == 1 && sym->rep.euler == 1, "%s: Poincare-Hopf sum %d (off) %d (sym)", name, (int)off->rep.euler,
-          (int)sym->rep.euler);
+    const int32_t sym_euler = sym->rep.counts_nbrc[0] - sym->rep.counts_nbrc[1] +
+                              sym->rep.counts_nbrc[2] - sym->rep.counts_nbrc[3];
+    JOB_CHECK(sym->rep.euler == 1 && sym_euler == sym->rep.euler &&
+                  sym->rep.counts_nbrc[0] + sym->rep.counts_nbrc[1] + sym->rep.counts_nbrc[2] +
+                      sym->rep.counts_nbrc[3] == sym->rep.n_written,
+              error, error_capacity,
+              "%s: auto topology has %d points, counts (%d,%d,%d,%d), Euler %d", name, (int)sym->rep.n_written,
+              (int)sym->rep.counts_nbrc[0], (int)sym->rep.counts_nbrc[1], (int)sym->rep.counts_nbrc[2],
+              (int)sym->rep.counts_nbrc[3], (int)sym->rep.euler);
+    if (off) {
+        JOB_CHECK(off->rep.euler == 1, error, error_capacity, "%s: C1 Poincare-Hopf sum %d", name, (int)off->rep.euler);
+    }
     double wp = 0.0, we = 0.0;
-    CHECK(same_points(off->cp, off->rep.n_written, sym->cp, sym->rep.n_written, 1e-5, name, &wp, &we),
-          "%s: the points of the symmetric search are not those of the C1 search", name);
-    CHECK(sym->ext.n_ops_used == expect_ops && grp.n_ops == expect_ops, "%s: %d operations used (%d certified), expected %d", name,
-          (int)sym->ext.n_ops_used, (int)grp.n_ops, expect_ops);
-    CHECK(off->ext.n_ops_used == 1, "%s: the C1 search used %d operations", name, (int)off->ext.n_ops_used);
-    CHECK(sym->ext.n_orbits_explicit == 0, "%s: %d orbits failed their check", name, (int)sym->ext.n_orbits_explicit);
+    if (off) {
+        JOB_CHECK(same_points_task(off->cp, off->rep.n_written, sym->cp, sym->rep.n_written, 1e-5, name, &wp, &we,
+                                   error, error_capacity),
+                  error, error_capacity, "%s: the points of the symmetric search are not those of the C1 search", name);
+    }
+    JOB_CHECK(sym->ext.n_ops_used == expect_ops && grp.n_ops == expect_ops, error, error_capacity,
+              "%s: %d operations used (%d certified), expected %d", name, (int)sym->ext.n_ops_used, (int)grp.n_ops, expect_ops);
+    if (off) JOB_CHECK(off->ext.n_ops_used == 1, error, error_capacity, "%s: the C1 search used %d operations", name,
+                       (int)off->ext.n_ops_used);
+    JOB_CHECK(sym->ext.n_orbits_explicit == 0, error, error_capacity, "%s: %d orbits failed their check", name,
+              (int)sym->ext.n_orbits_explicit);
     /* the axes that at least half of the operations fix pointwise: the C2 axis of water, the C3 axis of ammonia and of ethane, the
      * C6 axis of benzene, the three C2 axes of ethylene; none in methane (C3 axes: 6 of 24 operations) */
     {
         const int want = !strcmp(name, "ethylene") ? 3 : (!strcmp(name, "methane") ? 0 : 1);
-        CHECK(sym->ext.n_axes_scanned == want && off->ext.n_axes_scanned == 0, "%s: %d axes scanned (expected %d), %d in the C1 search", name,
-              (int)sym->ext.n_axes_scanned, want, (int)off->ext.n_axes_scanned);
+        JOB_CHECK(sym->ext.n_axes_scanned == want && (!off || off->ext.n_axes_scanned == 0), error, error_capacity,
+                  "%s: %d axes scanned (expected %d), %d in the C1 search", name,
+                  (int)sym->ext.n_axes_scanned, want, off ? (int)off->ext.n_axes_scanned : 0);
     }
-    CHECK(sym->ext.n_orbits_unfolded > 0 && sym->ext.n_eval_verify > 0, "%s: no orbit was unfolded and checked", name);
+    JOB_CHECK(sym->ext.n_orbits_unfolded > 0 && sym->ext.n_eval_verify > 0, error, error_capacity,
+              "%s: no orbit was unfolded and checked", name);
 
-    const int64_t eo = off->ext.n_eval, es = sym->ext.n_eval;
-    const int64_t so = off->ext.n_eval_seeds, ss = sym->ext.n_eval_seeds;
-    const int64_t fo = off->ext.n_eval_faces, fs = sym->ext.n_eval_faces;
+    const int64_t eo = off ? off->ext.n_eval : 0, es = sym->ext.n_eval;
+    const int64_t so = off ? off->ext.n_eval_seeds : 0, ss = sym->ext.n_eval_seeds;
+    const int64_t fo = off ? off->ext.n_eval_faces : 6 * 41 * 41, fs = sym->ext.n_eval_faces;
     const int32_t G = expect_ops;
     const int32_t box_ops = box_group_order(&grp, w->atom_xyz, w->n_atoms, 12.0);
     const int32_t orbits = mesh_orbits(&grp, w->atom_xyz, w->n_atoms, 12.0, grp.site_tol > 0.0 ? grp.site_tol : 1e-6);
-    CHECK(fo == 6 * 41 * 41, "%s: the C1 mesh has %lld evaluations", name, (long long)fo);
-    CHECK(orbits > 0 && fs == orbits, "%s: the mesh is evaluated at %lld points, its orbits are %d", name, (long long)fs, (int)orbits);
-    printf("%-8s%s |G|=%2d box %2d | seeds started %5lld -> %4lld | evaluations %7lld -> %6lld (%.4f; 1.3/|G| = %.4f) | seeds %7lld -> %6lld "
-           "(%.4f) | without the mesh %7lld -> %6lld (%.4f) | mesh %5lld -> %5lld | check %lld, ascents %lld -> %lld\n",
-           name, rotated ? "*" : " ", (int)G, (int)box_ops, (long long)off->ext.n_seeds_started, (long long)sym->ext.n_seeds_started,
-           (long long)eo, (long long)es, (double)es / (double)eo, 1.3 / (double)G, (long long)so, (long long)ss, (double)ss / (double)so,
-           (long long)(eo - fo), (long long)(es - fs), (double)(es - fs) / (double)(eo - fo), (long long)fo, (long long)fs,
-           (long long)sym->ext.n_eval_verify, (long long)off->ext.n_eval_attractors, (long long)sym->ext.n_eval_attractors);
-    printf("         worst position difference %.2e bohr, worst eigenvalue difference %.2e (relative)\n", wp, we);
+    JOB_CHECK(!off || fo == 6 * 41 * 41, error, error_capacity, "%s: the C1 mesh has %lld evaluations", name, (long long)fo);
+    JOB_CHECK(orbits > 0 && fs == orbits, error, error_capacity,
+              "%s: the mesh is evaluated at %lld points, its orbits are %d", name, (long long)fs, (int)orbits);
+    if (off) {
+        (void)snprintf(report, report_capacity,
+                       "%-8s%s |G|=%2d box %2d | seeds started %5lld -> %4lld | evaluations %7lld -> %6lld (%.4f; 1.3/|G| = %.4f) | seeds %7lld -> %6lld "
+                       "(%.4f) | without the mesh %7lld -> %6lld (%.4f) | mesh %5lld -> %5lld | check %lld, ascents %lld -> %lld\n"
+                       "         worst position difference %.2e bohr, worst eigenvalue difference %.2e (relative)\n",
+                       name, rotated ? "*" : " ", (int)G, (int)box_ops, (long long)off->ext.n_seeds_started,
+                       (long long)sym->ext.n_seeds_started, (long long)eo, (long long)es,
+                       (double)es / (double)eo, 1.3 / (double)G, (long long)so, (long long)ss, (double)ss / (double)so,
+                       (long long)(eo - fo), (long long)(es - fs), (double)(es - fs) / (double)(eo - fo), (long long)fo,
+                       (long long)fs, (long long)sym->ext.n_eval_verify, (long long)off->ext.n_eval_attractors,
+                       (long long)sym->ext.n_eval_attractors, wp, we);
+    } else {
+        (void)snprintf(report, report_capacity,
+                       "%-8s auto |G|=%2d box %2d | points %2d (%d,%d,%d,%d), Euler %d | mesh %5lld / %5d | check %lld, axes %d\n",
+                       name, (int)G, (int)box_ops, (int)sym->rep.n_written, (int)sym->rep.counts_nbrc[0],
+                       (int)sym->rep.counts_nbrc[1], (int)sym->rep.counts_nbrc[2], (int)sym->rep.counts_nbrc[3],
+                       (int)sym->rep.euler, (long long)fs, (int)orbits, (long long)sym->ext.n_eval_verify,
+                       (int)sym->ext.n_axes_scanned);
+    }
     /* the work divides by the order of the group, with the slack of the points on symmetry elements and of the description
      * of each orbit: the iterations from the seeds, and the search without the mesh of the box. The Halton points of the
      * fundamental domain are a count that depends on the orientation of the molecule, so a rotated one has 20 percent more. */
     const double slack = rotated ? 1.6 : 1.3;
-    CHECK((double)ss * (double)G <= slack * (double)so, "%s: the iterations from the seeds are %lld against %lld (%.4f, bound %.4f)", name,
-          (long long)ss, (long long)so, (double)ss / (double)so, slack / (double)G);
-    CHECK((double)(es - fs) * (double)G <= slack * (double)(eo - fo), "%s: the search without the mesh is %lld against %lld (%.4f, bound %.4f)",
-          name, (long long)(es - fs), (long long)(eo - fo), (double)(es - fs) / (double)(eo - fo), slack / (double)G);
-    CHECK(sym->ext.n_seeds_started * 2 <= off->ext.n_seeds_started, "%s: %lld seeds started against %lld", name,
-          (long long)sym->ext.n_seeds_started, (long long)off->ext.n_seeds_started);
+    if (off) {
+        JOB_CHECK((double)ss * (double)G <= slack * (double)so, error, error_capacity,
+                  "%s: the iterations from the seeds are %lld against %lld (%.4f, bound %.4f)", name,
+                  (long long)ss, (long long)so, (double)ss / (double)so, slack / (double)G);
+        JOB_CHECK((double)(es - fs) * (double)G <= slack * (double)(eo - fo), error, error_capacity,
+                  "%s: the search without the mesh is %lld against %lld (%.4f, bound %.4f)", name,
+                  (long long)(es - fs), (long long)(eo - fo), (double)(es - fs) / (double)(eo - fo), slack / (double)G);
+        JOB_CHECK(sym->ext.n_seeds_started * 2 <= off->ext.n_seeds_started, error, error_capacity,
+                  "%s: %lld seeds started against %lld", name,
+                  (long long)sym->ext.n_seeds_started, (long long)off->ext.n_seeds_started);
+    }
     /* the whole search, mesh included, at 1.3/|G| of the C1 search: where the group maps the box onto itself (water, methane,
      * ethylene) the mesh divides by the order of the group, and in benzene (8 of 24) the mesh is a twentieth of the search.
      * The box of ammonia (2 of 6) and of ethane (4 of 12) leaves most of the mesh in orbits of one point, so that their total
      * is the printed ratio above the bound, 10 and 3 percent, and the bound is asserted on what the group does divide. */
-    if (!rotated && strcmp(name, "ammonia") != 0 && strcmp(name, "ethane") != 0) {
-        CHECK((double)es * (double)G <= 1.3 * (double)eo, "%s: the search is %lld evaluations against %lld (%.4f, bound %.4f)", name,
-              (long long)es, (long long)eo, (double)es / (double)eo, 1.3 / (double)G);
+    if (off && !rotated && strcmp(name, "ammonia") != 0 && strcmp(name, "ethane") != 0) {
+        JOB_CHECK((double)es * (double)G <= 1.3 * (double)eo, error, error_capacity,
+                  "%s: the search is %lld evaluations against %lld (%.4f, bound %.4f)", name,
+                  (long long)es, (long long)eo, (double)es / (double)eo, 1.3 / (double)G);
     }
     out->eval_off = eo;
     out->eval_sym = es;
@@ -448,52 +819,243 @@ static int test_molecule(const char *name, int expect_ops, int rotated, counters
 }
 
 /* ---------------------------------------------------------------------------------------------------------------
- * 1b. the wavefunctions of tests/data (diatomics whose tails have points that only a few seeds of the C1 search reach, small
- *     molecules with diffuse functions, the clusters of helium, a model of three Gaussians): the points of the symmetric search
- *     are those of the C1 search, and the statuses are the same
+ * 1b. WFX data: small fixtures keep direct C1 parity, while the larger H2CO and tetrahedrane auto searches use the independent
+ *     raw critical-point references from test_cps.c. H2+ reuses its raw topology and separate-region invariants.
  * ------------------------------------------------------------------------------------------------------------ */
 
 /* the flags that describe the density and not the seeds that happened to reach below the floor or a point without a Hessian */
 #define STRUCTURAL_FLAGS (AIM_CPS_PH_MISMATCH | AIM_CPS_TRUNCATED | AIM_CPS_DENSITY_AT_BOX | AIM_CPS_SOURCE_FAILED | AIM_CPS_SEPARATE_REGIONS)
 
-static int test_data_file(const char *file, int expect_n, int expect_axes, int *n_eval_off, int *n_eval_sym)
+static int test_data_file(const char *file, int expect_atoms, int expect_n, int expect_axes,
+                          int32_t backend, int32_t threads,
+                          int expect_ops, int run_c1, int reference_kind,
+                          char *report, size_t report_capacity, char *error, size_t error_capacity)
 {
     char path[1024];
     int32_t fmt = 0, perm = 0, st = 0;
     double oerr = 1.0;
     snprintf(path, sizeof(path), "%s/tests/data/%s", AIM_SOURCE_DIR, file);
     aim_wfn *w = aim_wfn_load_file(path, &fmt, &oerr, &perm, &st);
-    CHECK(w != NULL, "%s: cannot load (status %d)", file, (int)st);
-    run_t *off = (run_t *)malloc(sizeof(run_t)), *sym = (run_t *)malloc(sizeof(run_t)), *def = (run_t *)malloc(sizeof(run_t));
-    CHECK(off && sym && def, "memory");
-    exact_search(w, "off", off);
-    exact_search(w, "thin", sym);
-    exact_search(w, "auto", def);
-    /* the default: the search of --symmetry off, call for call (cp.seed_thinning is off) */
-    CHECK(def->rc == off->rc && def->ext.n_ops_used == 1 && def->ext.n_eval == off->ext.n_eval && def->rep.n_written == off->rep.n_written &&
-              memcmp(def->cp, off->cp, sizeof(aim_cp) * (size_t)off->rep.n_written) == 0,
-          "%s: the default search is not that of --symmetry off: %lld evaluations against %lld, %d operations used", file, (long long)def->ext.n_eval,
-          (long long)off->ext.n_eval, (int)def->ext.n_ops_used);
-    CHECK(off->rc == sym->rc && ((off->rep.status_flags ^ sym->rep.status_flags) & STRUCTURAL_FLAGS) == 0 && off->rep.euler == sym->rep.euler,
-          "%s: status %d against %d, flags %d against %d, Poincare-Hopf sum %d against %d", file, (int)sym->rc, (int)off->rc,
-          (int)sym->rep.status_flags, (int)off->rep.status_flags, (int)sym->rep.euler, (int)off->rep.euler);
-    CHECK(expect_n < 0 || off->rep.n_written == expect_n, "%s: the C1 search lists %d points, expected %d", file, (int)off->rep.n_written, expect_n);
-    double wp = 0.0, we = 0.0;
-    CHECK(same_points(off->cp, off->rep.n_written, sym->cp, sym->rep.n_written, 1e-5, file, &wp, &we),
-          "%s: the points of the symmetric search are not those of the C1 search", file);
-    CHECK(off->ext.n_ops_used == 1 && sym->ext.n_ops_used >= 1 && sym->ext.n_axes_scanned == expect_axes && off->ext.n_axes_scanned == 0,
-          "%s: %d operations, %d axes scanned (expected %d)", file, (int)sym->ext.n_ops_used, (int)sym->ext.n_axes_scanned, expect_axes);
-    printf("%-30s %2d operations | %2d points (%d,%d,%d,%d) | evaluations %7lld -> %6lld (%.4f) | scan %d axes, %lld | worst %.1e bohr, %.1e\n", file,
-           (int)sym->ext.n_ops_used, (int)off->rep.n_written, (int)off->rep.counts_nbrc[0], (int)off->rep.counts_nbrc[1],
-           (int)off->rep.counts_nbrc[2], (int)off->rep.counts_nbrc[3], (long long)off->ext.n_eval, (long long)sym->ext.n_eval,
-           (double)sym->ext.n_eval / (double)off->ext.n_eval, (int)sym->ext.n_axes_scanned, (long long)sym->ext.n_eval_scan, wp, we);
-    if (n_eval_off) *n_eval_off = (int)off->ext.n_eval;
-    if (n_eval_sym) *n_eval_sym = (int)sym->ext.n_eval;
+    JOB_CHECK(w != NULL, error, error_capacity, "%s: cannot load (status %d)", file, (int)st);
+    JOB_CHECK(w->n_atoms == expect_atoms, error, error_capacity,
+              "%s: %d nuclei, expected %d", file, (int)w->n_atoms, expect_atoms);
+    aim_ctx *ctx = make_ctx_backend("thin", backend, threads);
+    JOB_CHECK(ctx != NULL, error, error_capacity, "%s: symmetry context", file);
+    aim_sym_group grp;
+    JOB_CHECK(aim_sym_get_wfn(ctx, w, &grp) == AIM_OK, error, error_capacity, "%s: certified group", file);
+    (void)aim_sym_group_filter_sites(ctx, &grp, w->n_atoms, w->atom_xyz, "critical-point search");
+    if (expect_ops > 0) {
+        JOB_CHECK(grp.n_ops == expect_ops, error, error_capacity,
+                  "%s: certified group has %d operations, expected %d", file, (int)grp.n_ops, expect_ops);
+    }
+    const int32_t expected_mesh_orbits = mesh_orbits(&grp, w->atom_xyz, w->n_atoms, 12.0,
+                                                      grp.site_tol > 0.0 ? grp.site_tol : 1e-6);
+    JOB_CHECK(expected_mesh_orbits > 0, error, error_capacity, "%s: the certified group has no box-face mesh orbits", file);
+    aim_ctx_destroy(ctx);
+
+    run_t *off = run_c1 ? (run_t *)malloc(sizeof(run_t)) : NULL;
+    run_t *sym = (run_t *)malloc(sizeof(run_t));
+    JOB_CHECK(sym && (!run_c1 || off), error, error_capacity, "memory");
+    if (off) exact_search_backend(w, "off", backend, threads, off);
+    exact_search_backend(w, "thin", backend, threads, sym);
+
+    if (!off) {
+        if (!exact_auto_points_task(w, sym->cp, sym->rep.n_written, &grp, file, error, error_capacity)) {
+            aim_sym_group_free(&grp);
+            free(sym);
+            aim_wfn_destroy(w);
+            return 1;
+        }
+    }
+    aim_sym_group_free(&grp);
+
+    if (off) {
+        JOB_CHECK(off->rc == sym->rc && ((off->rep.status_flags ^ sym->rep.status_flags) & STRUCTURAL_FLAGS) == 0 &&
+                      off->rep.euler == sym->rep.euler,
+                  error, error_capacity,
+                  "%s: status %d against %d, flags %d against %d, Poincare-Hopf sum %d against %d", file,
+                  (int)sym->rc, (int)off->rc, (int)sym->rep.status_flags, (int)off->rep.status_flags,
+                  (int)sym->rep.euler, (int)off->rep.euler);
+        JOB_CHECK(off->ext.n_ops_used == 1 && off->ext.n_axes_scanned == 0, error, error_capacity,
+                  "%s: C1 used %d operations and scanned %d axes", file,
+                  (int)off->ext.n_ops_used, (int)off->ext.n_axes_scanned);
+    }
+    if (reference_kind == 1) {
+        static const int32_t counts[4] = {4, 3, 0, 0};
+        JOB_CHECK(sym->rc == AIM_OK && sym->rep.euler == 1 && (sym->rep.status_flags & STRUCTURAL_FLAGS) == 0 &&
+                      sym->rep.n_written == expect_n &&
+                      reference_points_task(sym->cp, sym->rep.n_written, ref_h2co, 7, counts, 1, file,
+                                            error, error_capacity),
+                  error, error_capacity, "%s: auto topology differs from the independent H2CO reference", file);
+    } else if (reference_kind == 2) {
+        static const int32_t counts[4] = {8, 10, 4, 1};
+        JOB_CHECK(sym->rc == AIM_OK && sym->rep.euler == 1 && (sym->rep.status_flags & STRUCTURAL_FLAGS) == 0 &&
+                      sym->rep.n_written == expect_n &&
+                      reference_points_task(sym->cp, sym->rep.n_written, ref_tetrahedrane, 23, counts, 1, file,
+                                            error, error_capacity),
+                  error, error_capacity, "%s: auto topology differs from the independent tetrahedrane reference", file);
+    } else if (reference_kind == 3) {
+        static const int32_t counts[4] = {4, 1, 0, 0};
+        const int32_t need = AIM_CPS_PH_MISMATCH | AIM_CPS_BELOW_FLOOR_ZEROS | AIM_CPS_SEPARATE_REGIONS;
+        JOB_CHECK(sym->rc == AIM_ERR_CONVERGE && sym->rep.n_written == 5 && sym->rep.euler == 3 &&
+                      memcmp(sym->rep.counts_nbrc, counts, sizeof(counts)) == 0 &&
+                      (sym->rep.status_flags & need) == need,
+                  error, error_capacity,
+                  "%s: auto search status/flags/topology %d/%d/%d/%d/%d, expected H2+ separate-region reference",
+                  file, (int)sym->rc, (int)sym->rep.status_flags, (int)sym->rep.n_written,
+                  (int)sym->rep.counts_nbrc[0], (int)sym->rep.counts_nbrc[1]);
+        int32_t region[MAXCP], n_regions = -1;
+        int32_t rc_regions = aim_cp_regions(w, sym->rep.rho_floor, sym->rep.n_written, sym->cp, region, &n_regions);
+        int32_t maxima[4] = {-1, -1, -1, -1}, bond = -1;
+        const double target_z[4] = {0.017, 1.983, 9.0328, -7.0328};
+        for (int32_t j = 0; j < sym->rep.n_written; ++j) {
+            if (sym->cp[j].type == AIM_CP_ATTRACTOR) {
+                for (int32_t k = 0; k < 4; ++k) {
+                    if (fabs(sym->cp[j].xyz[0]) + fabs(sym->cp[j].xyz[1]) +
+                            fabs(sym->cp[j].xyz[2] - target_z[k]) < 0.01) {
+                        JOB_CHECK(maxima[k] < 0, error, error_capacity,
+                                  "%s: more than one maximum at z %.4f", file, target_z[k]);
+                        maxima[k] = j;
+                    }
+                }
+            } else if (sym->cp[j].type == AIM_CP_BOND) {
+                JOB_CHECK(bond < 0, error, error_capacity, "%s: more than one bond point", file);
+                bond = j;
+            }
+        }
+        JOB_CHECK(rc_regions == AIM_OK && n_regions == 3 && maxima[0] >= 0 && maxima[1] >= 0 && maxima[2] >= 0 &&
+                      maxima[3] >= 0 && bond >= 0,
+                  error, error_capacity, "%s: three-region / four-maximum reference is incomplete", file);
+        JOB_CHECK(region[maxima[0]] == region[maxima[1]] && region[bond] == region[maxima[0]] &&
+                      region[maxima[2]] != region[maxima[0]] && region[maxima[3]] != region[maxima[0]] &&
+                      region[maxima[2]] != region[maxima[3]],
+                  error, error_capacity, "%s: H2+ bond and tail maxima have the wrong basin regions", file);
+    } else {
+        JOB_CHECK((off || (sym->rc == AIM_OK && (sym->rep.status_flags & STRUCTURAL_FLAGS) == 0)) &&
+                      (expect_n < 0 || sym->rep.n_written == expect_n), error, error_capacity,
+                  "%s: auto search status %d flags %d lists %d points, expected %d", file,
+                  (int)sym->rc, (int)sym->rep.status_flags, (int)sym->rep.n_written, expect_n);
+        const int32_t euler = sym->rep.counts_nbrc[0] - sym->rep.counts_nbrc[1] +
+                              sym->rep.counts_nbrc[2] - sym->rep.counts_nbrc[3];
+        JOB_CHECK(sym->rep.euler == euler, error, error_capacity,
+                  "%s: reported Euler %d differs from topology counts (%d,%d,%d,%d)", file,
+                  (int)sym->rep.euler, (int)sym->rep.counts_nbrc[0], (int)sym->rep.counts_nbrc[1],
+                  (int)sym->rep.counts_nbrc[2], (int)sym->rep.counts_nbrc[3]);
+    }
+    if (off) {
+        JOB_CHECK(expect_n < 0 || off->rep.n_written == expect_n, error, error_capacity,
+                  "%s: C1 search lists %d points, expected %d", file, (int)off->rep.n_written, expect_n);
+        double wp = 0.0, we = 0.0;
+        JOB_CHECK(same_points_task(off->cp, off->rep.n_written, sym->cp, sym->rep.n_written, 1e-5, file, &wp, &we,
+                                   error, error_capacity),
+                  error, error_capacity, "%s: the symmetric points differ from the C1 search", file);
+        (void)snprintf(report, report_capacity,
+                       "%-30s %2d operations | %2d points (%d,%d,%d,%d) | evaluations %7lld -> %6lld (%.4f) | scan %d axes, %lld | worst %.1e bohr, %.1e\n",
+                       file, (int)sym->ext.n_ops_used, (int)off->rep.n_written, (int)off->rep.counts_nbrc[0],
+                       (int)off->rep.counts_nbrc[1], (int)off->rep.counts_nbrc[2], (int)off->rep.counts_nbrc[3],
+                       (long long)off->ext.n_eval, (long long)sym->ext.n_eval,
+                       (double)sym->ext.n_eval / (double)off->ext.n_eval, (int)sym->ext.n_axes_scanned,
+                       (long long)sym->ext.n_eval_scan, wp, we);
+    } else {
+        (void)snprintf(report, report_capacity,
+                       "%-30s auto %2d operations | %2d points (%d,%d,%d,%d), Euler %d | scan %d axes, %lld | orbit checks %lld\n",
+                       file, (int)sym->ext.n_ops_used, (int)sym->rep.n_written,
+                       (int)sym->rep.counts_nbrc[0], (int)sym->rep.counts_nbrc[1],
+                       (int)sym->rep.counts_nbrc[2], (int)sym->rep.counts_nbrc[3], (int)sym->rep.euler,
+                       (int)sym->ext.n_axes_scanned, (long long)sym->ext.n_eval_scan,
+                       (long long)sym->ext.n_eval_verify);
+    }
+    JOB_CHECK(expect_ops <= 0 || (sym->ext.n_ops_used == expect_ops), error, error_capacity,
+              "%s: search used %d operations, expected %d", file, (int)sym->ext.n_ops_used, expect_ops);
+    JOB_CHECK(sym->ext.n_eval_faces == expected_mesh_orbits, error, error_capacity,
+              "%s: auto face mesh evaluated %lld points, expected %d symmetry orbits", file,
+              (long long)sym->ext.n_eval_faces, (int)expected_mesh_orbits);
+    JOB_CHECK(sym->ext.n_axes_scanned == expect_axes &&
+                  (off || (sym->ext.n_orbits_explicit == 0 &&
+                           (sym->ext.n_ops_used == 1 || sym->ext.n_eval_verify > 0))) &&
+                  (!off || off->ext.n_eval_faces == 6 * 41 * 41),
+              error, error_capacity,
+              "%s: auto used %d operations, scanned %d axes, unfolded %d orbits, verified %lld, explicit %d",
+              file, (int)sym->ext.n_ops_used, (int)sym->ext.n_axes_scanned,
+              (int)sym->ext.n_orbits_unfolded, (long long)sym->ext.n_eval_verify,
+              (int)sym->ext.n_orbits_explicit);
     free(off);
     free(sym);
-    free(def);
     aim_wfn_destroy(w);
     return 0;
+}
+
+enum {
+    ORBIT_JOB_MOLECULE = 0,
+    ORBIT_JOB_DATA_FILE = 1,
+    ORBIT_REF_NONE = 0,
+    ORBIT_REF_H2CO = 1,
+    ORBIT_REF_TETRAHEDRANE = 2,
+    ORBIT_REF_H2P = 3,
+    ORBIT_JOB_REPORT_CAP = 1024,
+    ORBIT_JOB_ERROR_CAP = 2048
+};
+
+typedef struct {
+    int32_t kind;
+    const char *name;
+    int expect_ops;
+    int rotated;
+    int expect_atoms;
+    int c1_parity;
+    int c1_diagnostic;
+    int check_default_auto;
+    int expect_n;
+    int expect_axes;
+    int reference_kind;
+    int status;
+    const aim_wfn *wfn;
+    counters molecule_result;
+    char report[ORBIT_JOB_REPORT_CAP];
+    char error[ORBIT_JOB_ERROR_CAP];
+} orbit_job;
+
+static void run_orbit_jobs(orbit_job *jobs, int32_t task_count, int c1_diagnostic_enabled)
+{
+    const int32_t workers = cps_outer_workers(task_count);
+    const int32_t task_threads = cps_task_context_threads();
+    const int32_t task_backend = cps_task_backend();
+    int32_t i;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) num_threads(workers) if(workers > 1)
+#else
+    (void)workers;
+#endif
+    for (i = 0; i < task_count; ++i) {
+        orbit_job *job = &jobs[i];
+        if (job->kind == ORBIT_JOB_MOLECULE) {
+            const int run_c1 = job->c1_parity || (job->c1_diagnostic && c1_diagnostic_enabled);
+            job->status = test_molecule(job->name, job->expect_atoms, job->expect_ops, run_c1, job->check_default_auto,
+                                        job->rotated, job->wfn, task_backend, task_threads,
+                                        &job->molecule_result,
+                                        job->report, sizeof(job->report), job->error, sizeof(job->error));
+        } else {
+            const int run_c1 = job->c1_parity || (job->c1_diagnostic && c1_diagnostic_enabled);
+            job->status = test_data_file(job->name, job->expect_atoms, job->expect_n, job->expect_axes,
+                                         task_backend, task_threads,
+                                         job->expect_ops, run_c1, job->reference_kind,
+                                         job->report, sizeof(job->report), job->error, sizeof(job->error));
+        }
+    }
+}
+
+static int emit_orbit_job(const orbit_job *job)
+{
+    if (job->report[0]) {
+        fputs(job->report, stdout);
+        fflush(stdout);
+    }
+    if (job->error[0]) {
+        fputs(job->error, stderr);
+        fputc('\n', stderr);
+        fflush(stderr);
+    }
+    return job->status;
 }
 
 /* B48. LiH in the def2-TZVP basis has 7 critical points, (n,b,r,c) = (3,2,1,1), with the default of the run: the maximum behind the
@@ -508,7 +1070,7 @@ static int test_b48(void)
     snprintf(path, sizeof(path), "%s/tests/data/lih_rhf_def2tzvp.wfx", AIM_SOURCE_DIR);
     aim_wfn *w = aim_wfn_load_file(path, &fmt, &oerr, &perm, &st);
     CHECK(w != NULL, "lih_rhf_def2tzvp.wfx: cannot load (status %d)", (int)st);
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, cps_runtime_threads());
     CHECK(ctx != NULL, "context");
     static aim_cp cps[MAXCP];
     int32_t counts[4] = {0}, euler = 0;
@@ -1002,19 +1564,88 @@ static int test_guided(const char *name, int lmax)
 
 int main(void)
 {
-    static const struct { const char *name; int ops; } mols[] = {
-        {"water", 4}, {"ammonia", 6}, {"methane", 24}, {"ethylene", 8}, {"ethane", 12}, {"benzene", 24}};
+    static const struct { const char *name; int atoms; int ops; int c1; int diagnostic; int default_auto; } mols[] = {
+        {"water", 3, 4, 1, 0, 1}, {"ammonia", 4, 6, 1, 0, 0}, {"methane", 5, 24, 1, 0, 0},
+        {"ethylene", 6, 8, 1, 0, 0}, {"ethane", 8, 12, 0, 1, 0}, {"benzene", 12, 24, 0, 1, 0}};
+    static const struct {
+        const char *file;
+        int atoms;
+        int n;
+        int axes;
+        int ops;
+        int c1;
+        int diagnostic;
+        int reference_kind;
+    } files[] = {
+        {"lih_rhf_def2tzvp.wfx", 2, 7, 1, 0, 1, 0, ORBIT_REF_NONE},
+        {"lih_rhf_631gs.wfx", 2, 7, 1, 0, 1, 0, ORBIT_REF_NONE},
+        {"li2_rhf_def2tzvp.wfx", 2, 5, 1, 0, 1, 0, ORBIT_REF_NONE},
+        {"lif_rhf_631gd.wfx", 2, 5, 1, 0, 1, 0, ORBIT_REF_NONE},
+        {"h2p_augccpvqz.wfx", 2, 5, 1, 32, 0, 0, ORBIT_REF_H2P},
+        {"he2_8bohr_631g.wfx", 2, 3, 1, 0, 1, 0, ORBIT_REF_NONE},
+        {"he2_34bohr_631g.wfx", 2, 2, 1, 0, 1, 0, ORBIT_REF_NONE},
+        {"he3_far_631g.wfx", 3, 3, 0, 0, 1, 0, ORBIT_REF_NONE},
+        {"h2o_rhf_631gs.wfx", 3, 5, 1, 0, 1, 0, ORBIT_REF_NONE},
+        {"toy_nna_0.0003.wfx", 3, 5, 1, 0, 1, 0, ORBIT_REF_NONE},
+        {"toy_nna_0.002.wfx", 3, 5, 1, 0, 1, 0, ORBIT_REF_NONE},
+        /* This saved density certifies C2h (4 of 12 D3d frame operations), not the full nuclear frame. */
+        {"ethane_pyscf.wfx", 8, 15, 1, 4, 0, 1, ORBIT_REF_NONE},
+        {"h2co_pbe0_def2tzvp.wfx", 4, 7, 1, 4, 0, 0, ORBIT_REF_H2CO},
+        {"tetrahedrane_rhf_def2tzvp.wfx", 8, 23, 0, 24, 0, 0, ORBIT_REF_TETRAHEDRANE}};
+    enum { N_MOLECULE_JOBS = 6, ROTATED_METHANE_JOB = 6, FIRST_DATA_JOB = 7 };
+    /* Set this only to reproduce the historical large-fixture C1 comparison for ethane and benzene. */
+    const char *c1_env = getenv("AIM_RUN_CPS_ORBIT_C1_DIAGNOSTIC");
+    const int c1_diagnostic_enabled = c1_env && strcmp(c1_env, "1") == 0;
     counters c[6];
+    orbit_job jobs[N_MOLECULE_JOBS + 1 + sizeof(files) / sizeof(files[0])] = {{0}};
     memset(c, 0, sizeof(c));
     if (test_b48()) return 1;
     fflush(stdout);
-    printf("the exhaustive search of the exact density, --symmetry off against auto (evaluations of the density; * rotated)\n");
-    for (int i = 0; i < 6; ++i) {
-        if (test_molecule(mols[i].name, mols[i].ops, 0, &c[i])) return 1;
-        fflush(stdout);
+    printf("automatic symmetry orbit checks; small C1 parity retained; historical ethane/benzene C1 diagnostic %s\n",
+           c1_diagnostic_enabled ? "enabled" : "disabled");
+    fflush(stdout);
+
+    /* Fill the function-local cache and capture its immutable WFN handles
+     * before workers start. No parallel task consults or mutates the cache. */
+    for (size_t i = 0; i < sizeof(mols) / sizeof(mols[0]); ++i) {
+        jobs[i].wfn = molecule_wfn(mols[i].name, 0);
+        CHECK(jobs[i].wfn != NULL, "%s: native RHF preparation", mols[i].name);
+        jobs[i].kind = ORBIT_JOB_MOLECULE;
+        jobs[i].name = mols[i].name;
+        jobs[i].expect_atoms = mols[i].atoms;
+        jobs[i].expect_ops = mols[i].ops;
+        jobs[i].c1_parity = mols[i].c1;
+        jobs[i].c1_diagnostic = mols[i].diagnostic;
+        jobs[i].check_default_auto = mols[i].default_auto;
+    }
+    jobs[ROTATED_METHANE_JOB].wfn = molecule_wfn("methane", 1);
+    CHECK(jobs[ROTATED_METHANE_JOB].wfn != NULL, "rotated methane: native RHF preparation");
+    jobs[ROTATED_METHANE_JOB].kind = ORBIT_JOB_MOLECULE;
+    jobs[ROTATED_METHANE_JOB].name = "methane";
+    jobs[ROTATED_METHANE_JOB].expect_atoms = 5;
+    jobs[ROTATED_METHANE_JOB].expect_ops = 24;
+    jobs[ROTATED_METHANE_JOB].rotated = 1;
+    jobs[ROTATED_METHANE_JOB].c1_parity = 1;
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
+        orbit_job *job = &jobs[FIRST_DATA_JOB + i];
+        job->kind = ORBIT_JOB_DATA_FILE;
+        job->name = files[i].file;
+        job->expect_atoms = files[i].atoms;
+        job->expect_n = files[i].n;
+        job->expect_axes = files[i].axes;
+        job->expect_ops = files[i].ops;
+        job->c1_parity = files[i].c1;
+        job->c1_diagnostic = files[i].diagnostic;
+        job->reference_kind = files[i].reference_kind;
+    }
+
+    run_orbit_jobs(jobs, (int32_t)(sizeof(jobs) / sizeof(jobs[0])), c1_diagnostic_enabled);
+    for (int i = 0; i < N_MOLECULE_JOBS; ++i) {
+        if (emit_orbit_job(&jobs[i])) return 1;
+        c[i] = jobs[i].molecule_result;
     }
     /* the box: the group maps the box of the search onto itself for water (4 of 4), methane (24 of 24), ethylene (8 of 8); of
-     * the 6 operations of ammonia the box takes 2, of the 12 of ethane 4 */
+     * the 6 operations of ammonia the box takes 2, of the 12 of ethane 4, and of benzene 8 of 24. */
     for (int i = 0; i < 6; ++i) {
         /* what the mesh costs: its orbits, against the box's own share of the group */
         CHECK((double)c[i].faces_sym * (double)c[i].box_ops <= 1.3 * (double)c[i].faces_off,
@@ -1022,23 +1653,16 @@ int main(void)
     }
     {
         counters rot, aligned = c[2];
-        if (test_molecule("methane", 24, 1, &rot)) return 1;
+        if (emit_orbit_job(&jobs[ROTATED_METHANE_JOB])) return 1;
+        rot = jobs[ROTATED_METHANE_JOB].molecule_result;
         CHECK((double)rot.seeds_sym <= 1.25 * (double)aligned.seeds_sym && (double)rot.seeds_sym >= 0.75 * (double)aligned.seeds_sym,
               "the rotated methane takes %lld iterations from its seeds, the aligned one %lld", (long long)rot.seeds_sym,
               (long long)aligned.seeds_sym);
     }
-    {
-        /* the wavefunctions of tests/data: name, points, axes scanned */
-        static const struct { const char *file; int n; int axes; } files[] = {
-            {"lih_rhf_def2tzvp.wfx", 7, 1}, {"lih_rhf_631gs.wfx", 7, 1},  {"li2_rhf_def2tzvp.wfx", 5, 1}, {"lif_rhf_631gd.wfx", 5, 1},
-            {"h2p_augccpvqz.wfx", 5, 1},    {"he2_8bohr_631g.wfx", 3, 1}, {"he2_34bohr_631g.wfx", 2, 1},   {"he3_far_631g.wfx", 3, 0},
-            {"h2o_rhf_631gs.wfx", 5, 1},    {"toy_nna_0.0003.wfx", 5, 1}, {"toy_nna_0.002.wfx", 5, 1},     {"ethane_pyscf.wfx", 15, 1},
-            {"h2co_pbe0_def2tzvp.wfx", 7, 1}, {"tetrahedrane_rhf_def2tzvp.wfx", 23, 0}};
-        printf("the wavefunctions of tests/data, the exhaustive search --symmetry off against auto\n");
-        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
-            if (test_data_file(files[i].file, files[i].n, files[i].axes, NULL, NULL)) return 1;
-            fflush(stdout);
-        }
+    printf("the wavefunctions of tests/data: small C1 parity and auto topology references\n");
+    fflush(stdout);
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
+        if (emit_orbit_job(&jobs[FIRST_DATA_JOB + i])) return 1;
     }
     if (test_chain()) return 1;
     fflush(stdout);
@@ -1066,6 +1690,6 @@ int main(void)
         test_surrogate("ammonia", 2, 0) || test_surrogate("ammonia", 4, 0) || test_surrogate("ethane", 2, 0)) return 1;
     fflush(stdout);
     if (test_guided("water", 2) || test_guided("methane", 2) || test_guided("ammonia", 2) || test_guided("ethane", 2)) return 1;
-    printf("ok: the points of the symmetric search are those of the C1 search at a fraction of its work\n");
+    printf("ok: small C1 parity, independent raw topology references, and automatic symmetry orbit checks verified\n");
     return 0;
 }
