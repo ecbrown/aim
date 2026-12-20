@@ -829,6 +829,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_flow_wedge.c"
   "src/aim_ints_md.c"
   "src/aim_sparse_coulomb.c"
+  "src/aim_sparse_ao.c"
   "src/aim_ints_sym.c"
   "src/aim_sym_rep.c"
   "src/aim_wfx_parse.c"
@@ -2368,6 +2369,12 @@ aim_add_c_test_pair(c_multipole_center multipole_center)
 aim_add_c_test_pair(c_mc_state_source mc_state_source)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_bsd_vms.cmake")
+
+add_executable(test_sparse_ao_c tests/test_sparse_ao.c)
+target_link_libraries(test_sparse_ao_c PRIVATE aim_static)
+target_include_directories(test_sparse_ao_c PRIVATE src)
+aim_apply_c_flags(test_sparse_ao_c FALSE)
+add_test(NAME c_sparse_ao COMMAND test_sparse_ao_c)
 
 # 9b. Symmetry item J. The point group in the native SCF (src/aim_ints_sym.c): one shell quartet per orbit of the group
 #     in the direct Fock build, verified at run time, against the same SCF in C1 (the test calls internal functions, so it
