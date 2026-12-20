@@ -230,20 +230,25 @@ static int project_field_route(aim_ctx *ctx, const char *source_wfx, double expe
     CHECK(rc == AIM_OK, "import one-electron 4c state for field project route (%d)", rc);
     int32_t n_cps = 0, n_atoms = 0;
     if (rc == AIM_OK) {
-        rc = aim_ctx_set_param_str(ctx, "basin.bie_partition", AIM_BIE_PARTITION_PUNCTURED_MAXWELL_FIELD, NULL, 0);
-        CHECK(rc == AIM_OK, "select the distinct four-component field partition (%d)", rc);
+        rc = aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0);
+        CHECK(rc == AIM_OK, "select automatic four-component partition routing (%d)", rc);
     }
     if (rc == AIM_OK) {
-        rc = aim_h5_run_project(ctx, field_h5, 1, 0, &n_cps, &n_atoms);
+        rc = aim_h5_run_project(ctx, field_h5, AIM_H5_BIE_AUTO, 0, &n_cps, &n_atoms);
         CHECK(rc == AIM_OK && n_cps >= 1 && n_atoms == 1,
-              "normal project entry writes the verified one-basin field route (rc=%d cps=%d atoms=%d)",
+              "automatic project entry writes the verified one-basin field route (rc=%d cps=%d atoms=%d)",
               rc, n_cps, n_atoms);
     }
     char partition[64] = {0};
     if (rc == AIM_OK) {
         CHECK(aim_h5_read_bie_partition(field_h5, partition, sizeof(partition), NULL) == AIM_OK &&
                   strcmp(partition, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_FIELD) == 0,
-              "project result records the distinct field partition token");
+              "automatic project records the canonical one-basin field partition token");
+        aim_h5_bie_status_record bie_status;
+        CHECK(aim_h5_read_bie_status(field_h5, &bie_status) == AIM_OK &&
+                  strcmp(bie_status.status, "available") == 0 && bie_status.recorded == 1 &&
+                  bie_status.inferred == 0,
+              "automatic four-component field route records BIE availability");
         int32_t rows = 0, has_bie = 0;
         aim_atom_result field_row;
         aim_basin_error field_error;
@@ -292,6 +297,11 @@ static int project_field_route(aim_ctx *ctx, const char *source_wfx, double expe
         rc = aim_wfx_to_h5(source_wfx, bie_off_h5);
         CHECK(rc == AIM_OK, "import a fresh source for the BIE-off field selector check (%d)", rc);
         if (rc == AIM_OK) {
+            rc = aim_ctx_set_param_str(ctx, "basin.bie_partition",
+                                       AIM_BIE_PARTITION_PUNCTURED_MAXWELL_FIELD, NULL, 0);
+            CHECK(rc == AIM_OK, "select explicit field partition for the BIE-off refusal (%d)", rc);
+        }
+        if (rc == AIM_OK) {
             rc = aim_h5_run_project(ctx, bie_off_h5, 0, 0, &n_cps, &n_atoms);
             CHECK(rc == AIM_ERR_ARG,
                   "a named field partition cannot be selected when compute_bie is off (%d)", rc);
@@ -301,6 +311,20 @@ static int project_field_route(aim_ctx *ctx, const char *source_wfx, double expe
                   "the BIE-off refusal does not write an energy token or field diagnostics");
         }
 
+        rc = aim_ctx_set_param_str(ctx, "basin.bie_partition",
+                                   AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY, NULL, 0);
+        CHECK(rc == AIM_OK, "select incompatible scalar partition on an existing 4c project (%d)", rc);
+        if (rc == AIM_OK) {
+            rc = aim_h5_run_project(ctx, field_h5, AIM_H5_BIE_ON, 0, &n_cps, &n_atoms);
+            CHECK(rc == AIM_ERR_UNSUPPORTED, "reject unsupported scalar route before changing field data (%d)", rc);
+            CHECK(aim_h5_read_bie_status(field_h5, &bie_status) == AIM_OK &&
+                      strcmp(bie_status.status, "available") == 0 && bie_status.recorded == 1 &&
+                      bie_status.inferred == 0 &&
+                      aim_h5_read_bie_partition(field_h5, partition, sizeof(partition), NULL) == AIM_OK &&
+                      strcmp(partition, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_FIELD) == 0,
+                  "an incompatible rerun leaves the earlier recorded field result intact");
+        }
+        (void)aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0);
         rc = aim_h5_to_wfx(field_h5, roundtrip_wfx);
         CHECK(rc == AIM_OK, "write field partition through the WFX summary (%d)", rc);
         if (rc == AIM_OK) rc = aim_wfx_to_h5(roundtrip_wfx, roundtrip_h5);
@@ -359,6 +383,10 @@ static int project_field_route(aim_ctx *ctx, const char *source_wfx, double expe
         CHECK(aim_h5_read_bie_partition(component_h5, partition, sizeof(partition), NULL) == AIM_OK &&
                   strcmp(partition, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM) == 0,
               "component project records its own partition token");
+        aim_h5_bie_status_record component_status;
+        CHECK(aim_h5_read_bie_status(component_h5, &component_status) == AIM_OK &&
+                  strcmp(component_status.status, "available") == 0,
+              "the explicit component-sum comparison records BIE availability");
         int32_t rows = 0, has_bie = 0;
         aim_atom_result component_row;
         memset(&component_row, 0, sizeof(component_row));
@@ -376,9 +404,11 @@ static int project_field_route(aim_ctx *ctx, const char *source_wfx, double expe
 static int project_dcb_refusal(aim_ctx *ctx, const char *source_wfx)
 {
     if (!aim_has_hdf5()) return 1;
-    char h5[1024];
+    char h5[1024], auto_on_h5[1024], auto_h5[1024];
     (void)snprintf(h5, sizeof(h5), "%s/test_4c_dcb_field_refusal.aimh5", AIM_BINARY_DIR);
-    (void)remove(h5);
+    (void)snprintf(auto_on_h5, sizeof(auto_on_h5), "%s/test_4c_dcb_auto_on_refusal.aimh5", AIM_BINARY_DIR);
+    (void)snprintf(auto_h5, sizeof(auto_h5), "%s/test_4c_dcb_auto_unavailable.aimh5", AIM_BINARY_DIR);
+    (void)remove(h5); (void)remove(auto_on_h5); (void)remove(auto_h5);
     int32_t rc = aim_wfx_to_h5(source_wfx, h5);
     CHECK(rc == AIM_OK, "import DCB state for the unsupported native-manifest refusal (%d)", rc);
     if (rc == AIM_OK) {
@@ -395,7 +425,44 @@ static int project_dcb_refusal(aim_ctx *ctx, const char *source_wfx)
               "unsupported DCB field route records its precise refusal (%s: %s)", code, reason);
     }
     (void)aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0);
+
+    int32_t strict_rc = aim_wfx_to_h5(source_wfx, auto_on_h5);
+    CHECK(strict_rc == AIM_OK, "import DCB state for strict AUTO BIE request (%d)", strict_rc);
+    if (strict_rc == AIM_OK) {
+        strict_rc = aim_h5_run_project(ctx, auto_on_h5, AIM_H5_BIE_ON, 0, &n_cps, &n_atoms);
+        CHECK(strict_rc == AIM_ERR_UNSUPPORTED,
+              "BIE_ON with automatic partition selection strictly refuses unsupported DCB provenance (%d)", strict_rc);
+        aim_h5_bie_status_record bie_status;
+        CHECK(aim_h5_read_bie_status(auto_on_h5, &bie_status) == AIM_OK &&
+                  strcmp(bie_status.status, "unsupported") == 0 &&
+                  strcmp(bie_status.reason, "field_dcb_operator_not_state_bound") == 0,
+              "strict automatic DCB refusal records unsupported status and exact reason");
+    }
+
+    int32_t auto_rc = aim_wfx_to_h5(source_wfx, auto_h5);
+    CHECK(auto_rc == AIM_OK, "import DCB state for automatic field unavailability (%d)", auto_rc);
+    if (auto_rc == AIM_OK) {
+        auto_rc = aim_h5_run_project(ctx, auto_h5, AIM_H5_BIE_AUTO, 0, &n_cps, &n_atoms);
+        CHECK(auto_rc == AIM_OK && n_cps >= 1 && n_atoms == 1,
+              "automatic unsupported field route retains the population project without P3 fallback (rc=%d cps=%d atoms=%d)",
+              auto_rc, n_cps, n_atoms);
+        aim_h5_bie_status_record bie_status;
+        CHECK(aim_h5_read_bie_status(auto_h5, &bie_status) == AIM_OK &&
+                  strcmp(bie_status.status, "unavailable") == 0 && bie_status.recorded == 1 &&
+                  strcmp(bie_status.reason, "field_dcb_operator_not_state_bound") == 0,
+              "automatic unsupported field route records its exact metadata reason");
+        char partition[64] = {0};
+        int32_t rows = 0, has_bie = 1;
+        aim_atom_result population_row;
+        memset(&population_row, 0, sizeof(population_row));
+        CHECK(aim_h5_read_basins(auto_h5, &rows, &has_bie, 1, &population_row, NULL) == AIM_OK &&
+                  rows == 1 && has_bie == 0 && isfinite(population_row.N) && isnan(population_row.E_BIE) &&
+                  aim_h5_read_bie_partition(auto_h5, partition, sizeof(partition), NULL) == AIM_ERR_UNSUPPORTED,
+              "unsupported automatic field routing writes population only and no component-sum energy");
+    }
     (void)remove(h5);
+    (void)remove(auto_on_h5);
+    (void)remove(auto_h5);
     return !g_fail;
 }
 

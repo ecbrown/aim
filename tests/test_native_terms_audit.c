@@ -969,13 +969,16 @@ static void test_cli_statuses(void)
     double kept = 0.0, ext = 0.0;
     charge_energies(&kept, &ext);
 
+    /* The compact HeH+ fixture has a held nucleus. Preserve the component-sum comparison for native term audits. */
+    const char *comparison_args = "--bie-partition topological_component_sum";
+
     /* passed: the real export, every term checked and nothing unresolved (and the DIRAC manifest to rounding) */
     char *text = fixture(&k_real_host, NULL, 0, NULL, NULL, 0);
-    rc = cli_audit("passed", text, NULL, out, sizeof(out));
+    rc = cli_audit("passed", text, comparison_args, out, sizeof(out));
     free(text);
     line = strstr(out, "AUDIT");
     CHECK(line && rc == 0 && strstr(line, "native_terms=passed") && strstr(line, "status=passed") &&
-              !strstr(line, "unresolved="), "passed: %s", out);
+              strstr(line, "bie_partition=topological_component_sum") && !strstr(line, "unresolved="), "passed: %s", out);
     CHECK(line && fabs(value_after(line, "dE_one_electron=")) < 1e-11, "the one-electron residual of the Gaussian nuclei");
 
     /* partial: declared X2C with external point charges: unresolved one-electron operator, named; the charges'
@@ -990,7 +993,7 @@ static void test_cli_statuses(void)
     h.two_electron = nr.terms[2];
     h.total = h.nuclear_repulsion + h.one_electron + h.two_electron;
     text = fixture(&h, "X2C-SCF", 1, k_xyz, k_q, 3);
-    rc = cli_audit("x2c", text, NULL, out, sizeof(out));
+    rc = cli_audit("x2c", text, comparison_args, out, sizeof(out));
     free(text);
     line = strstr(out, "AUDIT");
     CHECK(line != NULL && rc == 0, "an AUDIT line and exit 0: %s", out);
@@ -1013,7 +1016,7 @@ static void test_cli_statuses(void)
     dkh.extra = -0.0123;
     dkh.total += dkh.extra;
     text = fixture(&dkh, NULL, 0, NULL, NULL, 0);
-    rc = cli_audit("dkh", text, NULL, out, sizeof(out));
+    rc = cli_audit("dkh", text, comparison_args, out, sizeof(out));
     free(text);
     line = strstr(out, "AUDIT");
     CHECK(line && rc == 0 && strstr(line, "native_terms_unevaluated=dkh_one_electron_correction") &&
@@ -1041,7 +1044,7 @@ static void test_cli_statuses(void)
     host_terms nostate = k_real_host;
     nostate.omit_state_energy = 1;
     text = fixture(&nostate, NULL, 0, NULL, NULL, 0);
-    rc = cli_audit("state_energy", text, NULL, out, sizeof(out));
+    rc = cli_audit("state_energy", text, comparison_args, out, sizeof(out));
     free(text);
     line = strstr(out, "AUDIT");
     CHECK(line && rc == 0 && strstr(line, "native_terms_reason=state_energy_absent") &&
@@ -1050,7 +1053,7 @@ static void test_cli_statuses(void)
     host_terms nomanifest = k_real_host;
     nomanifest.omit_manifest = 1;
     text = fixture(&nomanifest, NULL, 0, NULL, NULL, 0);
-    rc = cli_audit("no_manifest", text, NULL, out, sizeof(out));
+    rc = cli_audit("no_manifest", text, comparison_args, out, sizeof(out));
     free(text);
     line = strstr(out, "AUDIT");
     CHECK(line && rc == 0 && strstr(line, "native_terms_reason=host_energy_manifest_absent") &&
@@ -1061,7 +1064,7 @@ static void test_cli_statuses(void)
     bad.two_electron += 1.0e-3;
     bad.total += 1.0e-3;
     text = fixture(&bad, NULL, 0, NULL, NULL, 0);
-    rc = cli_audit("failed", text, NULL, out, sizeof(out));
+    rc = cli_audit("failed", text, comparison_args, out, sizeof(out));
     free(text);
     line = strstr(out, "AUDIT");
     CHECK(line && rc != 0 && rc != -1 && strstr(line, "native_terms=failed") && strstr(line, "status=failed"),
@@ -1069,7 +1072,7 @@ static void test_cli_statuses(void)
     bad.one_electron += 0.0704;
     bad.total += 0.0704;
     text = fixture(&bad, "X2C-SCF", 0, NULL, NULL, 0);
-    rc = cli_audit("failed_x2c", text, NULL, out, sizeof(out));
+    rc = cli_audit("failed_x2c", text, comparison_args, out, sizeof(out));
     free(text);
     line = strstr(out, "AUDIT");
     CHECK(line && rc != 0 && rc != -1 && strstr(line, "native_terms=failed") && strstr(line, "status=failed") &&
@@ -1096,7 +1099,7 @@ static void test_cli_statuses(void)
                   strstr(line, "native_terms_unevaluated=two_electron,exchange_correlation") != NULL &&
                   strstr(line, "native_terms=unresolved") != NULL,
               "the host's terms that are not evaluated are named: %s", line);
-        CHECK(strstr(line, "unresolved=energy_closure,two_electron,exchange_correlation status=partial") != NULL,
+        CHECK(strstr(line, "unresolved=exchange_correlation_functional,energy_closure,two_electron,exchange_correlation status=partial") != NULL,
               "partial, with the items named: %s", line);
     }
 
@@ -1108,7 +1111,7 @@ static void test_cli_statuses(void)
     df.approx = k_approx_lsdalton_coulomb;
     for (int from_h5 = 0; from_h5 < 2; ++from_h5) {
         text = fixture(&df, NULL, 0, NULL, NULL, 0);
-        rc = cli_verify(from_h5 ? "df_h5" : "df_wfx", text, from_h5, NULL, "verify --audit", out, sizeof(out));
+        rc = cli_verify(from_h5 ? "df_h5" : "df_wfx", text, from_h5, comparison_args, "verify --audit", out, sizeof(out));
         free(text);
         line = strstr(out, "AUDIT");
         CHECK(line != NULL && rc == 0, "%s: exit %d: %s", from_h5 ? "AIM-H5 input" : "WFX input", rc, out);
@@ -1126,7 +1129,7 @@ static void test_cli_statuses(void)
     /* the same displaced two-electron term from an exact export fails */
     df.approx = NULL;
     text = fixture(&df, NULL, 0, NULL, NULL, 0);
-    rc = cli_audit("df_undeclared", text, NULL, out, sizeof(out));
+    rc = cli_audit("df_undeclared", text, comparison_args, out, sizeof(out));
     free(text);
     line = strstr(out, "AUDIT");
     CHECK(line && rc != 0 && rc != -1 && strstr(line, "native_terms=failed") && strstr(line, "status=failed"),
@@ -1177,7 +1180,7 @@ static void test_cli_statuses(void)
     text = fixture(&df, NULL, 0, NULL, NULL, 0);
     char verify_qc[256];
     snprintf(verify_qc, sizeof(verify_qc), "verify --qc-energy nonrelativistic_coulomb %.17g 1e-8 1e-8 1e-8", df.total);
-    rc = cli_verify("df_qc", text, 0, NULL, verify_qc, out, sizeof(out));
+    rc = cli_verify("df_qc", text, 0, comparison_args, verify_qc, out, sizeof(out));
     free(text);
     CHECK(rc != 0 && rc != -1 && strstr(out, "qc_energy=unresolved") != NULL &&
               strstr(out, "reason=two_electron_approximation_not_evaluated") != NULL,

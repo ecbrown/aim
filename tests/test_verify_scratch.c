@@ -12,7 +12,7 @@
  * The case: a result-bearing WFX written by aim run, in a directory made read-only; aim verify --audit of it must
  * print its audit with the directory untouched, leave nothing in the scratch directory, and say so when the scratch
  * directory cannot be created. The run is converged on purpose (--pop-tol 1e-3), so that the exit status of the audit
- * says something about the scratch handling and not about the integration; a second run, at the default tolerance, is
+ * says something about the scratch handling and not about the integration; a second, budget-limited run is
  * unconverged, and pins that its audit says failed (B47).
  */
 
@@ -22,6 +22,7 @@
 
 #include "aim.h"
 #include "aim_test_skip.h"
+#include "aim_test_threads.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -145,10 +146,11 @@ int main(void)
     snprintf(cmd, sizeof(cmd), "mkdir -p \"%s\" \"%s\" \"%s\"", input, scratch, work);
     CHECK(system(cmd) == 0, "create the case directories");
 
-    /* a result-bearing WFX: aim run writes the input's results back into one. The run is converged: LiH leaves a
-     * population deficit of 1.4e-4 electrons, which the default tolerance 1e-4 does not accept (the closure verdict of B47)
-     * and 1e-3 does, and the audit of an unconverged run does not exit 0 (checked below, on its own run). */
-    snprintf(cmd, sizeof(cmd), "\"%s\" run \"%s/tests/data/lih_rhf_631gs.wfx\" --pop-tol 1e-3 --aimh5 \"%s\" --wfx \"%s\" --cpus 2 -q 2>&1",
+    /* A result-bearing WFX: use the component-sum comparison for the LiH fixture with a non-nuclear attractor.
+     * aim run writes the input's results back into one. The run is converged: LiH leaves a
+     * small raw population deficit that the requested 1e-3 tolerance accepts. The audit of a separately budget-limited
+     * run must fail (B47). */
+    snprintf(cmd, sizeof(cmd), "\"%s\" run \"%s/tests/data/lih_rhf_631gs.wfx\" --pop-tol 1e-3 --bie-partition topological_component_sum --aimh5 \"%s\" --wfx \"%s\" --cpus 2 -q 2>&1",
              AIM_CLI_BIN_PATH, AIM_SOURCE_DIR, h5, wfx);
     (void)run_capture(cmd, out, sizeof(out));
     struct stat st;
@@ -210,24 +212,26 @@ int main(void)
         (void)remove(plain);
     }
 
-    /* B47: a run whose basin populations do not close on the electron count is unconverged, and the audit of its result
-     * says failed and exits non-zero, never passed. At the default tolerance 1e-4 the population deficit of LiH, 1.49e-4,
-     * is outside the tolerance: the run ends run_rc=-6 with three unconverged basins. (The run of the case above, at
-     * --pop-tol 1e-3, has none and its audit exits 0.) If a later change closes this deficit, pick a tighter
-     * tolerance here, not a looser audit. */
+    /* B47: audit a real budget-limited result and check that failure also cleans scratch.
+     * The certified C2v water route retains raw estimates after the angular cap is reached. */
     {
         char wfx_unconv[1200], h5_unconv[1200];
-        snprintf(wfx_unconv, sizeof(wfx_unconv), "%s/lih.unconverged.wfx", work);
-        snprintf(h5_unconv, sizeof(h5_unconv), "%s/lih.unconverged.aimh5", work);
-        snprintf(cmd, sizeof(cmd), "\"%s\" run \"%s/tests/data/lih_rhf_631gs.wfx\" --aimh5 \"%s\" --wfx \"%s\" --cpus 2 -q 2>&1",
-                 AIM_CLI_BIN_PATH, AIM_SOURCE_DIR, h5_unconv, wfx_unconv);
+        snprintf(wfx_unconv, sizeof(wfx_unconv), "%s/water.unconverged.wfx", work);
+        snprintf(h5_unconv, sizeof(h5_unconv), "%s/water.unconverged.aimh5", work);
+        snprintf(cmd, sizeof(cmd), "\"%s\" run \"%s/tests/data/h2o_rhf_631gs.wfx\" --bie on --symmetry auto "
+                 "--max-rays 1 --pop-tol 1e-4 --energy-tol 3e-3 --ints 0 --aimh5 \"%s\" --wfx \"%s\" --cpus %d -q 2>&1",
+                 AIM_CLI_BIN_PATH, AIM_SOURCE_DIR, h5_unconv, wfx_unconv, AIM_TEST_THREAD_COUNT);
         (void)run_capture(cmd, out, sizeof(out));
+        aim_h5_bie_status_record unresolved_status;
+        CHECK(aim_h5_read_bie_status(h5_unconv, &unresolved_status) == AIM_OK &&
+                  strcmp(unresolved_status.status, "convergence_unresolved") == 0 && unresolved_status.recorded == 1,
+              "the capped run records its unresolved convergence");
         CHECK(stat(wfx_unconv, &st) == 0 && st.st_size > 0, "aim run wrote the WFX of the unconverged case: %s", out);
         snprintf(cmd, sizeof(cmd), "AIM_SCRATCH_DIR=\"%s\" \"%s\" verify --audit \"%s\" 2>&1", scratch, AIM_CLI_BIN_PATH, wfx_unconv);
         rc = run_capture(cmd, out, sizeof(out));
         listing(scratch, left, sizeof(left));
-        const char *nuc = strstr(out, " unconverged=");
-        CHECK(rc != 0 && rc != -1 && strstr(out, "AUDIT") != NULL && nuc != NULL && nuc[13] >= '1' && nuc[13] <= '9' &&
+        CHECK(rc != 0 && rc != -1 && strstr(out, "AUDIT") != NULL &&
+                  strstr(out, "bie_status=convergence_unresolved") != NULL &&
                   strstr(out, "status=failed") != NULL,
               "the audit of an unconverged run says failed and exits non-zero: exit %d: %s", rc, out);
         CHECK(left[0] == '\0', "the scratch directory is left empty after a failing audit as well ('%s')", left);

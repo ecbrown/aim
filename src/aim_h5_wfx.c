@@ -3240,6 +3240,26 @@ static int aim_h5_read_aim_bie_block_data(
     return valid ? found_bie : -1;
 }
 
+static int aim_h5_wfx_bie_status_known(const char *status)
+{
+    return status && (strcmp(status, "available") == 0 || strcmp(status, "unavailable") == 0 ||
+                      strcmp(status, "unsupported") == 0 ||
+                      strcmp(status, "convergence_unresolved") == 0 ||
+                      strcmp(status, "not_requested") == 0);
+}
+
+static int aim_h5_wfx_bie_token_valid(const char *token, size_t capacity, int allow_empty)
+{
+    if (!token || capacity < 2u) return 0;
+    size_t n = strlen(token);
+    if (n >= capacity || (!allow_empty && n == 0u)) return 0;
+    for (size_t i = 0; i < n; ++i) {
+        const unsigned char c = (unsigned char)token[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.')) return 0;
+    }
+    return 1;
+}
+
 static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *sb)
 {
     char status_str[64] = {0}, ver_str[64] = {0};
@@ -3253,6 +3273,9 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
     int32_t native_status = 0, has_native = 0;
     char native_op[48] = {0}, basin_op[16] = {0};
     double native_sum = NAN, native_ref = NAN, native_host = NAN;
+    aim_h5_bie_status_record bie_status;
+    memset(&bie_status, 0, sizeof(bie_status));
+    int has_aim_group = 0;
 
     aim_h5_io_lock();
     H5E_auto2_t old_func = NULL; void *old_client = NULL;
@@ -3260,6 +3283,7 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
     hid_t fid = -1, mol = -1; int close_mol = 0; int32_t open_rc = AIM_ERR_IO;
     hid_t g_aim = aim_h5_open_mol_subgroup_ro_locked(h5_path, "aim", &fid, &mol, &close_mol, &open_rc);
     if (g_aim >= 0) {
+        has_aim_group = 1;
         (void)aim_h5_h5_get_str_scalar(g_aim, "status", status_str, sizeof(status_str));
         (void)aim_h5_h5_get_str_scalar(g_aim, "engine_version", ver_str, sizeof(ver_str));
         (void)aim_h5_h5_get_f64_scalar(g_aim, "wall_time_sec", &wall_s);
@@ -3327,7 +3351,14 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
     aim_h5_io_unlock();
     if (!metadata_ok) return 0;
 
-    if (!has_top && !has_bas && !has_bie && !has_ap && !has_tp && !status_str[0]) {
+    const int32_t bie_status_rc = has_aim_group ? aim_h5_read_bie_status(h5_path, &bie_status) : AIM_ERR_UNSUPPORTED;
+    if (bie_status_rc != AIM_OK && bie_status_rc != AIM_ERR_UNSUPPORTED) return 0;
+    if (bie_status_rc == AIM_OK &&
+        (!aim_h5_wfx_bie_status_known(bie_status.status) ||
+         !aim_h5_wfx_bie_token_valid(bie_status.status, sizeof(bie_status.status), 0) ||
+         !aim_h5_wfx_bie_token_valid(bie_status.reason, 64u, 1))) return 0;
+
+    if (!has_top && !has_bas && !has_bie && !has_ap && !has_tp && !status_str[0] && bie_status_rc != AIM_OK) {
         return 1;
     }
 
@@ -3370,6 +3401,10 @@ static int aim_h5_append_aim_results_to_sbuf(const char *h5_path, aim_h5_sbuf *s
         int32_t inferred = 0;
         if (aim_h5_read_bie_partition(h5_path, part, sizeof(part), &inferred) == AIM_OK && !inferred && part[0])
             aim_h5_sbuf_printf(sb, "bie_partition %s\n", part);
+    }
+    if (bie_status_rc == AIM_OK && bie_status.recorded) {
+        aim_h5_sbuf_printf(sb, "bie_status %s\n", bie_status.status);
+        if (bie_status.reason[0]) aim_h5_sbuf_printf(sb, "bie_reason %s\n", bie_status.reason);
     }
     if (has_bie && is_4c_bie && energy_operator[0])
         aim_h5_sbuf_printf(sb, "4c_energy_operator %s\n", energy_operator);
@@ -3754,6 +3789,12 @@ static int32_t aim_h5_parse_wfx_result_sections(
                 int32_t rc = aim_h5_write_basins(h5_spec, nat, atoms, epres ? errs : NULL, parsed_has_bie);
                 free(atoms); free(errs);
                 if (rc != AIM_OK) return rc;
+                /* Legacy result summaries lack an explicit route outcome. Restore the recorded status
+                 * below if present; otherwise the reader infers availability from the imported rows. */
+                if (parsed_has_bie) {
+                    rc = aim_h5_write_bie_status(h5_spec, NULL, NULL);
+                    if (rc != AIM_OK) return rc;
+                }
             } else {
                 free(atoms); free(errs);
                 return AIM_ERR_PARSE;
@@ -4043,22 +4084,37 @@ static int32_t aim_h5_parse_wfx_result_sections(
     if (sum_span && c_end) {
         char st_tok[64] = {0}, ver_tok[64] = {0};
         char sum_partition[64] = {0};
+        char sum_bie_status[32] = {0}, sum_bie_reason[64] = {0};
         char energy_operator[64] = {0};
         int32_t spinor_basins = -1;
         double wall_s = NAN;
         int32_t sum_native_status = 0, sum_has_native = 0;
+        int32_t sum_has_bie_status = 0, sum_has_bie_reason = 0;
         char sum_native_op[64] = {0}, sum_basin_op[64] = {0};
         double sum_native_e = NAN, sum_native_ref = NAN, sum_native_host = NAN;
         const char *p = sum_span;
         char kbuf[64], vbuf[64];
         while (aim_h5_read_token_cur(&p, c_end, kbuf, sizeof(kbuf))) {
-            if (!aim_h5_read_token_cur(&p, c_end, vbuf, sizeof(vbuf))) break;
+            if (!aim_h5_read_token_cur(&p, c_end, vbuf, sizeof(vbuf))) {
+                if (strcmp(kbuf, "bie_status") == 0 || strcmp(kbuf, "bie_reason") == 0) return AIM_ERR_PARSE;
+                break;
+            }
             if (strcmp(kbuf, "status") == 0) {
                 (void)snprintf(st_tok, sizeof(st_tok), "%s", vbuf);
             } else if (strcmp(kbuf, "engine_version") == 0) {
                 (void)snprintf(ver_tok, sizeof(ver_tok), "%s", vbuf);
             } else if (strcmp(kbuf, "bie_partition") == 0) {
                 (void)snprintf(sum_partition, sizeof(sum_partition), "%s", vbuf);
+            } else if (strcmp(kbuf, "bie_status") == 0) {
+                if (sum_has_bie_status || !aim_h5_wfx_bie_status_known(vbuf) ||
+                    !aim_h5_wfx_bie_token_valid(vbuf, sizeof(sum_bie_status), 0)) return AIM_ERR_PARSE;
+                memcpy(sum_bie_status, vbuf, strlen(vbuf) + 1u);
+                sum_has_bie_status = 1;
+            } else if (strcmp(kbuf, "bie_reason") == 0) {
+                if (sum_has_bie_reason || !aim_h5_wfx_bie_token_valid(vbuf, sizeof(sum_bie_reason), 0))
+                    return AIM_ERR_PARSE;
+                memcpy(sum_bie_reason, vbuf, strlen(vbuf) + 1u);
+                sum_has_bie_reason = 1;
             } else if (strcmp(kbuf, "wall_time_sec") == 0) {
                 const char *vp = vbuf;
                 (void)aim_h5_read_reals_allow_nan_cur(&vp, vbuf + strlen(vbuf), 1, &wall_s);
@@ -4090,8 +4146,9 @@ static int32_t aim_h5_parse_wfx_result_sections(
                 else sum_native_host = x;
             }
         }
-        if (st_tok[0] || ver_tok[0] || sum_partition[0] || isfinite(wall_s) || spinor_basins >= 0 || energy_operator[0] ||
-            sum_has_native) {
+        if (sum_has_bie_reason && !sum_has_bie_status) return AIM_ERR_PARSE;
+        if (st_tok[0] || ver_tok[0] || sum_partition[0] || sum_has_bie_status || isfinite(wall_s) ||
+            spinor_basins >= 0 || energy_operator[0] || sum_has_native) {
             aim_h5_io_lock();
             H5E_auto2_t old_func = NULL; void *old_client = NULL;
             aim_h5_silence_h5_errors_begin(&old_func, &old_client);
@@ -4134,6 +4191,11 @@ static int32_t aim_h5_parse_wfx_result_sections(
             if (orc != AIM_OK) return orc;
             /* a partition name this version does not know is left unrecorded: the file then infers it */
             if (sum_partition[0] && parsed_has_bie) (void)aim_h5_write_bie_partition(h5_spec, sum_partition);
+            if (sum_has_bie_status) {
+                orc = aim_h5_write_bie_status(
+                    h5_spec, sum_bie_status, sum_has_bie_reason ? sum_bie_reason : "");
+                if (orc != AIM_OK) return orc;
+            }
         }
     }
     (void)parsed_nat;

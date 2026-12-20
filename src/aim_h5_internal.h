@@ -165,6 +165,8 @@ AIM_INTERNAL hid_t   aim_h5_open_mol_subgroup_rw_locked(
     hid_t *fid_out, hid_t *mol_out, int *close_mol_out, int32_t *status_out);
 AIM_INTERNAL void    aim_h5_close_mol_handles(
     hid_t fid, hid_t mol, int close_mol, hid_t sub);
+AIM_INTERNAL int32_t aim_h5_write_bie_status(
+    const char *h5_path, const char *status, const char *reason);
 /* Label the AOM-derived datasets below /aim (g_aim, may be -1) and the molecule group (mol) with AIM_AOM_STATUS: the string
  * attribute "status" and the attribute "quantity_group" of each that exists and, for the columns that are NaN where the AOM
  * was not computed, holds a finite value. Called by every writer of such a dataset, with the file locked and open. */

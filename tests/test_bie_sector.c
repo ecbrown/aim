@@ -262,6 +262,8 @@ int main(void)
                 aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
                 CHECK(aim_ctx_set_param_f64(ctx, "basin.population_tolerance", 1e-2) == AIM_OK, "tolerance");
                 CHECK(aim_ctx_set_param_str(ctx, "basin.bie_sector_fold", fold ? "on" : "off", NULL, 0) == AIM_OK, "fold param");
+                CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "topological_component_sum", NULL, 0) == AIM_OK,
+                      "select the component sum for sector-fold parity");
                 if (sym_off) CHECK(aim_ctx_set_param_str(ctx, "sym.mode", "off", NULL, 0) == AIM_OK, "sym.mode off");
                 aim_h5_project_options po;
                 memset(&po, 0, sizeof(po));

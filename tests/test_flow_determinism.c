@@ -191,6 +191,8 @@ static int bie_run(const char *wfx, const char *tag, int32_t df_only, int32_t n_
     aim_ctx *ctx = make_ctx(n_threads);
     CHECK(ctx != NULL, "context");
     CHECK(aim_ctx_set_param_str(ctx, "obs.aom_mode", "off", NULL, 0) == AIM_OK, "no AOM");
+    CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "topological_component_sum", NULL, 0) == AIM_OK,
+          "select the component sum for flow determinism");
     if (df_only) CHECK(aim_ctx_set_df_mode(ctx, AIM_DF_MODE_ONLY) == AIM_OK, "the density fit only");
     aim_h5_project_options po;
     memset(&po, 0, sizeof(po));

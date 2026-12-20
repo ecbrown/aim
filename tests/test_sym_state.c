@@ -108,6 +108,8 @@ int main(void)
         aim_ctx *run = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
         CHECK(run != NULL && aim_sym_certificate_count(run) == 0, "fresh context counts nothing");
         CHECK(aim_ctx_set_param_f64(run, "basin.population_tolerance", 1e-2) == AIM_OK, "coarse tolerance");
+        CHECK(aim_ctx_set_param_str(run, "basin.bie_partition", "topological_component_sum", NULL, 0) == AIM_OK,
+              "select the component sum for the polyatomic symmetry run");
         aim_h5_project_options po;
         memset(&po, 0, sizeof(po));
         po.compute_bie = AIM_H5_BIE_ON;

@@ -290,7 +290,8 @@ static int test_cli(void)
     }
 
     /* a four-component run: the lambda and delta of the BIE */
-    snprintf(cmd, sizeof(cmd), "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --bie on --ints 0 --cpus %d -q 2>&1", aim, f4c, h5_4c,
+    snprintf(cmd, sizeof(cmd), "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --bie on --bie-partition "
+                               "topological_component_sum --ints 0 --cpus %d -q 2>&1", aim, f4c, h5_4c,
              (int)AIM_TEST_THREAD_COUNT);
     CHECK(run_capture(cmd, out, sizeof(out)) == 0, "aim run four-component");
     line = strstr(out, "  AOM ");

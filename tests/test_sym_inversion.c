@@ -238,6 +238,8 @@ int main(void)
         CHECK(aim_wfn_write_wfx3(w, wfx) == AIM_OK, "write the WFX");
         CHECK(aim_wfx_to_h5(wfx, h5_sym) == AIM_OK && aim_wfx_to_h5(wfx, h5_c1) == AIM_OK, "WFX to AIM-H5");
         CHECK(aim_ctx_set_param_str(ctx, "obs.aom_mode", "off", NULL, 0) == AIM_OK, "no AOM");
+        CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "topological_component_sum", NULL, 0) == AIM_OK,
+              "select the component sum for inversion parity");
         aim_h5_project_options po;
         memset(&po, 0, sizeof(po));
         po.compute_bie = AIM_H5_BIE_ON;

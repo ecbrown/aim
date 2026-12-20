@@ -55,6 +55,16 @@ static int partition_is(const char *h5, const char *expected, int32_t expected_i
            inferred == expected_inferred;
 }
 
+static int bie_status_is(const char *h5, const char *expected_status, const char *expected_reason,
+                         int32_t expected_recorded, int32_t expected_inferred)
+{
+    aim_h5_bie_status_record rec;
+    memset(&rec, 0, sizeof(rec));
+    return aim_h5_read_bie_status(h5, &rec) == AIM_OK && strcmp(rec.status, expected_status) == 0 &&
+           (!expected_reason || strcmp(rec.reason, expected_reason) == 0) &&
+           rec.recorded == expected_recorded && rec.inferred == expected_inferred;
+}
+
 typedef struct route_trace {
     int ray_started;
 } route_trace;
@@ -66,29 +76,42 @@ static void trace_basin_route(const aim_progress_event *event, void *user_data)
         strcmp(event->detail, "starting ray integration") == 0) trace->ray_started = 1;
 }
 
-static void water_explicit_ray_route_is_bounded(void)
+static void water_auto_ray_route_is_bounded(void)
 {
-    char h5[1024], wfx[1024];
-    scratch(h5, sizeof(h5), "water_explicit_ray.aimh5");
+    char h5[1024], wfx[1024], wfx_roundtrip[1024], h5_roundtrip[1024];
+    scratch(h5, sizeof(h5), "water_auto_ray.aimh5");
+    scratch(wfx_roundtrip, sizeof(wfx_roundtrip), "water_auto_ray_status.wfx");
+    scratch(h5_roundtrip, sizeof(h5_roundtrip), "water_auto_ray_status.aimh5");
     (void)remove(h5);
+    (void)remove(wfx_roundtrip);
+    (void)remove(h5_roundtrip);
     (void)snprintf(wfx, sizeof(wfx), "%s/tests/data/h2o_rhf_631gs.wfx", AIM_SOURCE_DIR);
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OPENMP, AIM_TEST_THREAD_COUNT);
     CHECK(ctx != NULL, "water route context");
     if (!ctx) return;
     route_trace trace = {0};
     CHECK(aim_ctx_set_progress(ctx, trace_basin_route, &trace) == AIM_OK &&
-          aim_ctx_set_param_str(ctx, "basin.bie_partition", "punctured_maxwell_ray", NULL, 0) == AIM_OK &&
+          aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0) == AIM_OK &&
           aim_ctx_set_param_f64(ctx, "basin.population_tolerance", 1e-4) == AIM_OK &&
           aim_ctx_set_param_f64(ctx, "basin.energy_tol", 3e-3) == AIM_OK &&
           aim_ctx_set_param_i64(ctx, "basin.max_rays", 1) == AIM_OK && aim_wfx_to_h5(wfx, h5) == AIM_OK,
-          "prepare a bounded explicit H2O ray request");
+          "prepare a bounded automatic H2O ray request");
     int32_t n_cps = 0, n_rows = 0;
-    const int32_t rc = aim_h5_run_project(ctx, h5, AIM_H5_BIE_ON, 1, &n_cps, &n_rows);
+    const int32_t rc = aim_h5_run_project(ctx, h5, AIM_H5_BIE_AUTO, 1, &n_cps, &n_rows);
     CHECK(rc == AIM_ERR_CONVERGE && trace.ray_started,
-          "the one-to-one H2O maximum map enters the bounded ray path and fails its deliberately tight budget, "
-          "not route refusal");
+          "the one-to-one H2O map enters the bounded canonical ray path and reports its limited quadrature, "
+          "not a component-sum fallback");
+    CHECK(bie_status_is(h5, "convergence_unresolved", "basin_quadrature_unconverged", 1, 0) &&
+          partition_is(h5, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY, 0),
+          "automatic BIE keeps the raw ray result and records unresolved convergence");
+    CHECK(aim_h5_to_wfx(h5, wfx_roundtrip) == AIM_OK &&
+          aim_wfx_to_h5(wfx_roundtrip, h5_roundtrip) == AIM_OK &&
+          bie_status_is(h5_roundtrip, "convergence_unresolved", "basin_quadrature_unconverged", 1, 0),
+          "the WFX summary preserves unresolved canonical BIE status across import");
     aim_ctx_destroy(ctx);
     (void)remove(h5);
+    (void)remove(wfx_roundtrip);
+    (void)remove(h5_roundtrip);
 }
 
 static void helium_and_hydride(aim_ctx *ctx)
@@ -108,6 +131,8 @@ static void helium_and_hydride(aim_ctx *ctx)
           "the default run of two atoms, a maximum on each");
     CHECK(partition_is(h5_ray, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY, 0),
           "two atoms with a maximum on each: the ray integrator, the punctured-Maxwell partition");
+    CHECK(bie_status_is(h5_ray, "available", "", 1, 0),
+          "the automatic route records an available canonical ray result");
 
     aim_h5_project_options opt;
     memset(&opt, 0, sizeof(opt));
@@ -215,13 +240,15 @@ static void helium_and_hydride(aim_ctx *ctx)
           aim_h5_run_project(ctx, h5_off, AIM_H5_BIE_OFF, 0, &n_cps, &n_rows) == AIM_OK, "a run without the BIE");
     CHECK(aim_h5_read_bie_partition(h5_off, name, sizeof(name), NULL) == AIM_ERR_UNSUPPORTED && name[0] == '\0',
           "a project without energies has no partition");
+    CHECK(bie_status_is(h5_off, "not_requested", "bie_disabled", 1, 0),
+          "an explicitly disabled BIE clears stale state and records not_requested");
 
     (void)remove(wfx); (void)remove(h5_ray); (void)remove(h5_top); (void)remove(h5_selected); (void)remove(h5_off);
 }
 
 static void molecule_of_three_atoms_and_containers(aim_ctx *ctx)
 {
-    char wfx[1024], h5[1024], wfx2[1024], h5b[1024], js[1024], h5c[1024], h5_ray_reject[1024];
+    char wfx[1024], h5[1024], wfx2[1024], h5b[1024], js[1024], h5c[1024], h5_ray_reject[1024], h5_auto[1024];
     scratch(wfx, sizeof(wfx), "pair.wfx");
     scratch(h5, sizeof(h5), "pair.aimh5");
     scratch(wfx2, sizeof(wfx2), "pair_back.wfx");
@@ -229,7 +256,8 @@ static void molecule_of_three_atoms_and_containers(aim_ctx *ctx)
     scratch(js, sizeof(js), "pair.json");
     scratch(h5c, sizeof(h5c), "pair_json.aimh5");
     scratch(h5_ray_reject, sizeof(h5_ray_reject), "pair_ray_reject.aimh5");
-    (void)remove(h5); (void)remove(h5b); (void)remove(h5c);
+    scratch(h5_auto, sizeof(h5_auto), "pair_auto.aimh5");
+    (void)remove(h5); (void)remove(h5b); (void)remove(h5c); (void)remove(h5_auto);
     CHECK(k3_write_shoulder_pair(wfx) && aim_wfx_to_h5(wfx, h5) == AIM_OK, "write the three-nucleus fixture");
     CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "topological_component_sum", NULL, 0) == AIM_OK,
           "select the component-sum partition for the three-nucleus comparison");
@@ -246,11 +274,28 @@ static void molecule_of_three_atoms_and_containers(aim_ctx *ctx)
     CHECK(aim_h5_run_project(ctx, h5_ray_reject, AIM_H5_BIE_ON, 1, &n_cps, &n_rows) == AIM_ERR_UNSUPPORTED &&
           aim_h5_read_bie_partition(h5_ray_reject, rejected_partition, sizeof(rejected_partition), NULL) == AIM_ERR_UNSUPPORTED,
           "an explicit ray request refuses a case requiring flow without mislabeling its rows");
+    CHECK(bie_status_is(h5_ray_reject, "unsupported", "nuclear_maxima_not_one_to_one", 1, 0),
+          "strict explicit ray refusal records why canonical topology was unsupported");
     CHECK(aim_ctx_set_param_str(ctx, "basin.bie_partition", "auto", NULL, 0) == AIM_OK,
           "restore automatic partition routing after the explicit refusal");
 
+    CHECK(aim_wfx_to_h5(wfx, h5_auto) == AIM_OK &&
+          aim_h5_run_project(ctx, h5_auto, AIM_H5_BIE_AUTO, 1, &n_cps, &n_rows) == AIM_OK && n_rows == 3,
+          "automatic BIE retains the three-centre topology and populations when nuclear mapping is unsupported");
+    {
+        int32_t auto_nat = 0, auto_has_bie = 1;
+        char auto_partition[64] = {0};
+        CHECK(aim_h5_read_basins(h5_auto, &auto_nat, &auto_has_bie, 0, NULL, NULL) == AIM_OK &&
+              auto_nat == 3 && auto_has_bie == 0 &&
+              aim_h5_read_bie_partition(h5_auto, auto_partition, sizeof(auto_partition), NULL) == AIM_ERR_UNSUPPORTED &&
+              bie_status_is(h5_auto, "unavailable", NULL, 1, 0),
+              "unsupported automatic BIE keeps populations, writes no component-sum energies and records a reason");
+    }
+
     CHECK(aim_h5_to_wfx(h5, wfx2) == AIM_OK && aim_wfx_to_h5(wfx2, h5b) == AIM_OK &&
           partition_is(h5b, AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM, 0), "the WFX container keeps the partition");
+    CHECK(bie_status_is(h5b, "available", "", 1, 0),
+          "a WFX round-trip with BIE energies records available status");
     FILE *fp = fopen(wfx2, "rb");
     char text[65536] = {0};
     if (fp) { (void)fread(text, 1, sizeof(text) - 1, fp); fclose(fp); }
@@ -277,7 +322,7 @@ static void molecule_of_three_atoms_and_containers(aim_ctx *ctx)
           partition_is(h5b, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY, 0), "refine of a molecule of three atoms");
 
     (void)remove(wfx); (void)remove(wfx2); (void)remove(h5); (void)remove(h5b); (void)remove(js); (void)remove(h5c);
-    (void)remove(h5_ray_reject);
+    (void)remove(h5_ray_reject); (void)remove(h5_auto);
 }
 
 static void four_component(aim_ctx *ctx)
@@ -312,7 +357,7 @@ int main(void)
     }
     helium_and_hydride(ctx);
     molecule_of_three_atoms_and_containers(ctx);
-    water_explicit_ray_route_is_bounded();
+    water_auto_ray_route_is_bounded();
     aim_ctx_destroy(ctx);
 
     /* The scalar cases can own the configured workers. The four-component

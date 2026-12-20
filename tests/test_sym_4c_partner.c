@@ -750,6 +750,8 @@ int main(void)
         CHECK(aim_wfx_to_h5(g_wfx_path, h5) == AIM_OK, "WFX to AIM-H5");
         aim_ctx *run = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
         CHECK(run != NULL && aim_sym_certificate_count(run) == 0, "fresh context");
+        CHECK(aim_ctx_set_param_str(run, "basin.bie_partition", "topological_component_sum", NULL, 0) == AIM_OK,
+              "select the component sum for the four-component symmetry run");
         aim_h5_project_options po;
         memset(&po, 0, sizeof(po));
         po.compute_bie = AIM_H5_BIE_ON;
@@ -780,6 +782,8 @@ int main(void)
         CHECK(aim_wfx_to_h5(g_wfx_path, h5p) == AIM_OK, "WFX to AIM-H5 (pinned)");
         aim_ctx *runp = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
         CHECK(runp != NULL, "context");
+        CHECK(aim_ctx_set_param_str(runp, "basin.bie_partition", "topological_component_sum", NULL, 0) == AIM_OK,
+              "select the component sum for the pinned four-component run");
         const int32_t rcp = aim_h5_run_project_ext(runp, h5p, &po, &ncp, &nat);
         CHECK(rcp == AIM_OK || rcp == AIM_ERR_CONVERGE, "project run (pinned): rc %d", (int)rcp);
         CHECK(aim_sym_certificate_count(runp) == 1, "one certificate: %lld", (long long)aim_sym_certificate_count(runp));

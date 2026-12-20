@@ -484,7 +484,8 @@ int main(void)
         (void)remove(cartoon_h5); (void)remove(stripped_h5); (void)remove(cartoon_scene);
 
         snprintf(cmd, sizeof(cmd),
-                 "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --cartoon --bie on --cpus 2 2>\"%s\"",
+                 "\"%s\" run --in-wfx \"%s\" --out-aimh5 \"%s\" --cartoon --bie on --bie-partition "
+                 "topological_component_sum --cpus 2 2>\"%s\"",
                  aim_bin, AIM_SOURCE_DIR "/tests/data/lih_rhf_631gs.wfx", cartoon_h5, err_log);
         int32_t c_mode = -1, c_rg = -1;
         if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0 &&
@@ -705,6 +706,19 @@ int main(void)
                      aim_bin, df_opt_h5);
             if (!expect(run_cmd_capture(cmd, out, sizeof(out)) == 0,
                         "aim refine --cartoon --df-no-tier2 --bie auto succeeds")) {
+                return 1;
+            }
+            int32_t df_n_basins = 0, df_has_bie = -1;
+            char df_partition[48] = {0};
+            aim_h5_bie_status_record df_bie_status;
+            if (!expect(aim_h5_read_basins(df_opt_h5, &df_n_basins, &df_has_bie, 0, NULL, NULL) == AIM_OK &&
+                        df_n_basins > 0 && df_has_bie == 0 &&
+                        aim_h5_read_bie_partition(df_opt_h5, df_partition, sizeof(df_partition), NULL) ==
+                            AIM_ERR_UNSUPPORTED &&
+                        aim_h5_read_bie_status(df_opt_h5, &df_bie_status) == AIM_OK &&
+                        strcmp(df_bie_status.status, "unavailable") == 0 &&
+                        strcmp(df_bie_status.reason, "density_fit_only") == 0,
+                        "DF-only AUTO records unavailable canonical BIE without comparison rows")) {
                 return 1;
             }
             aim_gaussian_df *gdf_nt = aim_h5_load_gaussian_df(df_opt_h5, NULL);

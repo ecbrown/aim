@@ -288,12 +288,13 @@ static const aim_param_spec aim_param_registry[] = {
     AIM_PARAM_ENM("basin.bie_mode", "--bie", "basin",
                   0, 2, "auto", "auto|on|off",
                   "Regional BIE energy decomposition control",
-                  "auto computes 6D Coulomb/XC terms when supported; off computes 3D topology, populations, and kinetic integrals only."),
+                  "auto computes canonical BIE when supported, or keeps populations with the unavailable reason; "
+                  "on requires the requested route; off omits BIE."),
     AIM_PARAM_ENM("basin.bie_partition", "--bie-partition", "basin",
                   0, 3, "auto", "auto|punctured_maxwell_ray|topological_component_sum|punctured_maxwell_field",
                   "Regional BIE energy partition selection",
-                  "auto uses the current supported-case routing; explicit selections require BIE in the named partition "
-                  "and refuse cases that cannot currently provide it."),
+                  "auto selects the supported scalar ray or four-component punctured-Maxwell field route; "
+                  "topological_component_sum is an explicit comparison. A named route requires BIE."),
     AIM_PARAM_BLN("basin.c1_symmetry", "--c1", "basin",
                   0, "off",
                   "Force explicit C1 integration bypassing mirror/permutation symmetry (the alias of --symmetry off)",

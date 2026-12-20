@@ -481,8 +481,11 @@ AIM_API int32_t aim_h5_read_bie_matrix(
 
 /* BIE mode for aim_h5_run_project / aim_h5_run_all_molecules:
  *   AIM_H5_BIE_OFF  (0): skip BIE; compute topology, basins, approx_density & traced paths
- *   AIM_H5_BIE_ON   (1): require BIE; return AIM_ERR_UNSUPPORTED if pair density is unavailable
- *   AIM_H5_BIE_AUTO (2): compute 3D/4c BIE whenever supported; fall back to has_bie=0 on AIM_ERR_UNSUPPORTED */
+ *   AIM_H5_BIE_ON   (1): require the selected/canonical BIE route; return AIM_ERR_UNSUPPORTED when its operator or
+ *     exact topology is unsupported, and AIM_ERR_CONVERGE when its required convergence evidence is unresolved
+ *   AIM_H5_BIE_AUTO (2): compute the canonical punctured-Maxwell BIE when the scalar or four-component route is
+ *     supported; otherwise keep topology/populations and record why BIE was unavailable, never substituting the
+ *     component-sum comparison partition. AIM_H5_BIE_ON requires the requested route and refuses unsupported input. */
 enum aim_h5_bie_mode {
     AIM_H5_BIE_OFF  = 0,
     AIM_H5_BIE_ON   = 1,
@@ -616,6 +619,18 @@ AIM_API int32_t aim_h5_write_bie_partition(const char *h5_path, const char *part
  * energies. inferred_out may be NULL. */
 AIM_API int32_t aim_h5_read_bie_partition(
     const char *h5_path, char *out, size_t capacity, int32_t *inferred_out);
+
+/* Route outcome for BIE in /aim/bie_status and /aim/bie_reason. status is one of
+ * "available", "unavailable", "unsupported", "convergence_unresolved" or "not_requested". A file written before this
+ * record existed returns "available" with inferred=1 when its stored basin/BIE data contain energies. Old files without
+ * a BIE record return AIM_ERR_UNSUPPORTED; this leaves the separate pair-density reason query unchanged. */
+typedef struct aim_h5_bie_status_record {
+    char status[32];
+    char reason[128];
+    int32_t recorded;
+    int32_t inferred;
+} aim_h5_bie_status_record;
+AIM_API int32_t aim_h5_read_bie_status(const char *h5_path, aim_h5_bie_status_record *out);
 
 /* A density with no isolated attractor has no basin: CONVENTIONS.md K3 asks a basin to contain exactly one attractor, and
  * a continuum of maxima, as the spherical shell around a cage at the nucleus of a one-electron ion in a p-only basis, is

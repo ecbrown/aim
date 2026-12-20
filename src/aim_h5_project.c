@@ -17,6 +17,8 @@ enum {
     AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_FIELD = 3
 };
 
+static int aim_h5_h5_has_ecp_pseudopotential(const char *h5_path);
+
 static int32_t aim_h5_bie_partition_selection(const aim_ctx *ctx)
 {
     return (int32_t)aim_ctx_param_i64_or(ctx, "basin.bie_partition", AIM_H5_BIE_PARTITION_SELECT_AUTO);
@@ -1803,6 +1805,10 @@ static int32_t aim_h5_write_basins_with_energy_errors(
     aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();
     if (!ok && rc == AIM_OK) rc = AIM_ERR_IO;
+    if (rc == AIM_OK) {
+        rc = has_bie ? aim_h5_write_bie_status(h5_path, "available", "")
+                     : aim_h5_write_bie_status(h5_path, NULL, NULL);
+    }
     return rc;
 }
 
@@ -4862,6 +4868,65 @@ int32_t aim_h5_read_bie_partition(
     return rc;
 }
 
+int32_t aim_h5_read_bie_status(const char *h5_path, aim_h5_bie_status_record *out)
+{
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    if (!aim_is_h5_file(h5_path)) return AIM_ERR_IO;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1; int close_mol = 0; int32_t open_rc = AIM_ERR_IO;
+    hid_t g = aim_h5_open_mol_subgroup_ro_locked(h5_path, "aim", &fid, &mol, &close_mol, &open_rc);
+    int32_t rc = AIM_ERR_UNSUPPORTED;
+    if (g >= 0) {
+        char status[32] = {0}, reason[128] = {0};
+        if (aim_h5_h5_link_exists(g, "bie_status")) {
+            if (!aim_h5_h5_get_str_scalar(g, "bie_status", status, sizeof(status))) {
+                rc = AIM_ERR_PARSE;
+            } else if (strcmp(status, "available") != 0 && strcmp(status, "unavailable") != 0 &&
+                       strcmp(status, "unsupported") != 0 && strcmp(status, "convergence_unresolved") != 0 &&
+                       strcmp(status, "not_requested") != 0) {
+                rc = AIM_ERR_PARSE;
+            } else if (aim_h5_h5_link_exists(g, "bie_reason") &&
+                       !aim_h5_h5_get_str_scalar(g, "bie_reason", reason, sizeof(reason))) {
+                rc = AIM_ERR_PARSE;
+            } else {
+                memcpy(out->status, status, strlen(status) + 1u);
+                memcpy(out->reason, reason, strlen(reason) + 1u);
+                out->recorded = 1;
+                rc = AIM_OK;
+            }
+        } else {
+            int32_t has_bie = 0;
+            const int have_flag = aim_h5_h5_get_i32_scalar(g, "has_bie", &has_bie);
+            char cnb_grp[8];
+            hid_t gbie = aim_h5_h5_group_open_opt(g, aim_h5_compat_name(g, "bie", cnb_grp, sizeof(cnb_grp)));
+            hid_t gbas = aim_h5_h5_group_open_opt(g, "basins");
+            char cnb_energy[16];
+            const int has_energy = (gbie >= 0 && (aim_h5_h5_link_exists(gbie, "e_intra") ||
+                                                   aim_h5_h5_link_exists(gbie, "E_BIE"))) ||
+                (gbas >= 0 && aim_h5_h5_link_exists(gbas,
+                    aim_h5_compat_name(gbas, "E_BIE", cnb_energy, sizeof(cnb_energy))));
+            if (have_flag && has_bie != 0 && has_bie != 1) {
+                rc = AIM_ERR_PARSE;
+            } else if (has_energy && (!have_flag || has_bie != 0)) {
+                memcpy(out->status, "available", sizeof("available"));
+                out->inferred = 1;
+                rc = AIM_OK;
+            }
+            if (gbie >= 0) H5Gclose(gbie);
+            if (gbas >= 0) H5Gclose(gbas);
+        }
+    } else {
+        rc = open_rc != AIM_OK ? open_rc : AIM_ERR_UNSUPPORTED;
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, g);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    return rc;
+}
+
 int32_t aim_h5_read_project_refusal(
     const char *h5_path, char *code_out, size_t code_capacity,
     char *reason_out, size_t reason_capacity, int32_t *n_degenerate_out)
@@ -5048,6 +5113,49 @@ static int32_t aim_h5_p2_ray_attractor_map(
     free(seen);
     if (status == AIM_OK) *eligible_out = 1;
     return status;
+}
+
+static void aim_h5_p2_ray_gate_reason(
+    const aim_wfn *wfn, const char *h5_path, int gdf_only, double density_cutoff,
+    int32_t gate_status, char *reason, size_t reason_capacity)
+{
+    char pair_reason[64] = {0};
+    const char *value = gate_status == AIM_ERR_UNSUPPORTED
+        ? "nuclear_maxima_not_one_to_one" : "canonical_topology_unverified";
+    if (gate_status == AIM_ERR_CONVERGE) {
+        value = "canonical_topology_unverified";
+    } else if (!wfn) {
+        value = "wavefunction_unavailable";
+    } else if (wfn->nelec <= 1e-14) {
+        value = "zero_electron_state";
+    } else if (gdf_only) {
+        value = "density_fit_only";
+    } else if (density_cutoff > 0.0) {
+        value = "density_cutoff";
+    } else if (wfn->pair_unavailable) {
+        if (aim_wfn_pair_density_unavailable(wfn, pair_reason, sizeof(pair_reason)) == 1 && pair_reason[0])
+            value = pair_reason;
+        else
+            value = "pair_density_unavailable";
+    } else if (wfn->n_edf != 0) {
+        value = "edf_density";
+    } else if (wfn->wfx_is_spinor) {
+        value = "spinor_density";
+    } else if (wfn->xc_trunc_residual != 0.0) {
+        value = "xc_truncation_residual";
+    } else if (aim_h5_h5_has_ecp_pseudopotential(h5_path)) {
+        value = "ecp_or_pseudopotential";
+    } else {
+        for (int32_t a = 0; a < wfn->n_atoms; ++a) {
+            if (!(wfn->atomic_Z[a] > 0.0) || aim_wfn_center_role(wfn, a) != AIM_CENTER_NUCLEUS) {
+                value = "non_nuclear_center";
+                break;
+            }
+        }
+    }
+    if (reason && reason_capacity > 0) {
+        (void)snprintf(reason, reason_capacity, "%s", value);
+    }
 }
 
 /* Half of the repulsion of centre a with every other charged centre, without the repulsion between two external point
@@ -6830,6 +6938,32 @@ static int32_t aim_h5_write_project_status(
     return rc;
 }
 
+AIM_INTERNAL int32_t aim_h5_write_bie_status(const char *h5_path, const char *status, const char *reason)
+{
+    if (!h5_path || !*h5_path) return AIM_ERR_ARG;
+    if (!aim_is_h5_file(h5_path)) return AIM_ERR_IO;
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1; int close_mol = 0; int32_t rc = AIM_OK;
+    hid_t g = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
+    if (g >= 0) {
+        int ok = 1;
+        if (status && *status) {
+            ok = aim_h5_h5_replace_str_scalar(g, "bie_status", status) &&
+                 aim_h5_h5_replace_str_scalar(g, "bie_reason", (reason && *reason) ? reason : "");
+        } else {
+            aim_h5_h5_delete_if_exists(g, "bie_status");
+            aim_h5_h5_delete_if_exists(g, "bie_reason");
+        }
+        if (!ok) rc = AIM_ERR_IO;
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, g);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    return rc;
+}
+
 /* CONVENTIONS.md K3: a basin contains exactly one attractor of the density. A search that finds no isolated maximum
  * leaves nothing to partition. The run is then refused after the critical-point graph is written: /aim/status
  * "refused" with the code, the sentence and the count of degenerate points that explain it, and no basin table.
@@ -6867,10 +7001,17 @@ static int32_t aim_h5_refuse_without_attractor(
     hid_t fid = -1, mol = -1; int close_mol = 0;
     hid_t g = aim_h5_open_mol_subgroup_rw_locked(h5_path, "aim", &fid, &mol, &close_mol, &rc);
     if (g >= 0) {
+        aim_h5_h5_delete_if_exists(g, "basins");
+        aim_h5_h5_delete_if_exists(g, "bie");
+        aim_h5_h5_delete_if_exists(g, "iqa");
+        const int bie_requested = options->compute_bie != AIM_H5_BIE_OFF;
         const int ok = aim_h5_h5_replace_str_scalar(g, "refusal_code", "no_isolated_attractor") &&
                        aim_h5_h5_replace_str_scalar(g, "refusal_reason", reason) &&
                        aim_h5_h5_replace_i32_scalar(g, "refusal_degenerate_points", (int32_t)rep->n_degenerate) &&
-                       aim_h5_h5_replace_i32_scalar(g, "has_basins", 0);
+                       aim_h5_h5_replace_i32_scalar(g, "has_basins", 0) &&
+                       aim_h5_h5_replace_i32_scalar(g, "has_bie", 0) &&
+                       aim_h5_h5_replace_str_scalar(g, "bie_status", bie_requested ? "unsupported" : "not_requested") &&
+                       aim_h5_h5_replace_str_scalar(g, "bie_reason", bie_requested ? "no_isolated_attractor" : "bie_disabled");
         if (!ok) rc = AIM_ERR_IO;
     }
     aim_h5_close_mol_handles(fid, mol, close_mol, g);
@@ -6897,6 +7038,7 @@ static int32_t aim_h5_refuse_partition(
     if (g >= 0) {
         aim_h5_h5_delete_if_exists(g, "basins");
         aim_h5_h5_delete_if_exists(g, "bie");
+        aim_h5_h5_delete_if_exists(g, "iqa");
         const int ok = aim_h5_h5_replace_i32_scalar(g, "has_basins", 0) &&
                        aim_h5_h5_replace_i32_scalar(g, "has_bie", 0) &&
                        aim_h5_h5_replace_str_scalar(g, "refusal_code", code) &&
@@ -7118,11 +7260,17 @@ static int32_t aim_h5_run_project_4c(
     int32_t *n_cps_out, int32_t *n_atoms_out, const struct timespec *t0_total)
 {
     const int32_t bie_partition_selection = aim_h5_bie_partition_selection(use_ctx);
-    const int field_partition_requested = !opt->graph_only &&
+    int32_t compute_bie = opt->compute_bie;
+    const int explicit_field_partition = !opt->graph_only &&
         bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_FIELD;
+    const int automatic_field_candidate = !opt->graph_only &&
+        bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_AUTO && compute_bie != AIM_H5_BIE_OFF;
+    const int automatic_field_optional = automatic_field_candidate && compute_bie == AIM_H5_BIE_AUTO;
+    int field_partition_requested = explicit_field_partition || automatic_field_candidate;
+    const char *bie_status_result = !opt->graph_only && compute_bie == AIM_H5_BIE_OFF ? "not_requested" : NULL;
+    const char *bie_status_reason = bie_status_result ? "bie_disabled" : NULL;
     if (!opt->graph_only && bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_RAY)
         return AIM_ERR_UNSUPPORTED;
-    int32_t compute_bie = opt->compute_bie;
     if (!opt->graph_only && opt->n_selected_basins) return AIM_ERR_UNSUPPORTED;
     int32_t st = AIM_OK;
     aim_wfx_4c_density *d4 = aim_wfx_4c_density_load_project_state(h5_path, &st);
@@ -7401,7 +7549,11 @@ static int32_t aim_h5_run_project_4c(
                                        source_op == AIM_4C_BIE_GAUNT || source_op == AIM_4C_BIE_BREIT;
         const char *code = NULL;
         const char *reason = NULL;
-        if (full_nat == 1 && !one_isolated_basin) {
+        const int topology_unresolved = rc_cp != AIM_OK;
+        if (topology_unresolved) {
+            code = "field_topology_unresolved";
+            reason = "critical-point search did not establish topology required by punctured_maxwell_field";
+        } else if (full_nat == 1 && !one_isolated_basin) {
             code = "field_requires_one_isolated_basin";
             reason = "punctured_maxwell_field requires one real nucleus and exactly one isolated stationary J0 attractor";
         } else if (!one_isolated_basin && !mirror_candidate) {
@@ -7439,14 +7591,29 @@ static int32_t aim_h5_run_project_4c(
         }
         if (reason) {
             aim_error_detail_set("%s", reason);
-            const int32_t refuse_rc = aim_h5_refuse_partition(
-                use_ctx, h5_path, code, reason, t0_total, opt, eff_df_mode,
-                eff_density_cutoff, eff_population_tolerance);
-            free(cps); free(a4c); free(delta_ab); free(atoms); free(errs);
-            if (ap) aim_multipole_approx_density_destroy(ap);
-            aim_gaussian_df_destroy(gdf4);
-            aim_wfx_4c_density_destroy(d4);
-            return refuse_rc == AIM_OK ? AIM_ERR_UNSUPPORTED : refuse_rc;
+            const int native_terms_mismatch = strcmp(code, "field_native_terms_mismatch") == 0;
+            if (automatic_field_optional && !native_terms_mismatch) {
+                field_partition_requested = 0;
+                compute_bie = AIM_H5_BIE_OFF;
+                bie_status_result = topology_unresolved ? "convergence_unresolved" : "unavailable";
+                bie_status_reason = topology_unresolved ? "field_topology_unresolved" : code;
+            } else {
+                const char *status = topology_unresolved ? "convergence_unresolved" : "unsupported";
+                const char *status_reason = topology_unresolved ? "field_topology_unresolved" : code;
+                const int32_t status_rc = aim_h5_write_bie_status(h5_path, status, status_reason);
+                const int32_t refuse_rc = aim_h5_refuse_partition(
+                    use_ctx, h5_path, code, reason, t0_total, opt, eff_df_mode,
+                    eff_density_cutoff, eff_population_tolerance);
+                free(cps); free(a4c); free(delta_ab); free(atoms); free(errs);
+                if (ap) aim_multipole_approx_density_destroy(ap);
+                aim_gaussian_df_destroy(gdf4);
+                aim_wfx_4c_density_destroy(d4);
+                if (status_rc != AIM_OK) return status_rc;
+                if (native_terms_mismatch) return refuse_rc == AIM_OK ? AIM_ERR_UNSUPPORTED : refuse_rc;
+                if (topology_unresolved && rc_cp == AIM_ERR_CONVERGE)
+                    return refuse_rc == AIM_OK ? AIM_ERR_CONVERGE : refuse_rc;
+                return refuse_rc == AIM_OK ? AIM_ERR_UNSUPPORTED : refuse_rc;
+            }
         }
     }
 
@@ -7522,15 +7689,29 @@ static int32_t aim_h5_run_project_4c(
                     reason = "two-centre field integration requires equivalent point nuclei, a field-free two-spinor DCB determinant and an orbital-certified axial mirror with two maxima and a midpoint bond saddle";
                 }
                 aim_error_detail_set("%s", reason);
-                const int32_t refuse_rc = aim_h5_refuse_partition(
-                    use_ctx, h5_path, code, reason, t0_total, opt, eff_df_mode,
-                    eff_density_cutoff, eff_population_tolerance);
-                if (refuse_rc != AIM_OK) rc = refuse_rc;
-                else rc = result_rc;
-                goto cleanup_4c;
+                if (automatic_field_optional && field_rc == AIM_ERR_UNSUPPORTED) {
+                    field_partition_requested = 0;
+                    rc_bas = AIM_ERR_UNSUPPORTED;
+                    bie_status_result = "unavailable";
+                    bie_status_reason = code;
+                } else {
+                    const char *status = field_rc == AIM_ERR_CONVERGE
+                        ? "convergence_unresolved" : "unsupported";
+                    const int32_t status_rc = aim_h5_write_bie_status(
+                        h5_path, status, code);
+                    const int32_t refuse_rc = aim_h5_refuse_partition(
+                        use_ctx, h5_path, code, reason, t0_total, opt, eff_df_mode,
+                        eff_density_cutoff, eff_population_tolerance);
+                    if (status_rc != AIM_OK) rc = status_rc;
+                    else if (refuse_rc != AIM_OK) rc = refuse_rc;
+                    else rc = result_rc;
+                    goto cleanup_4c;
+                }
             }
-            field_closure_ok = field_diag.closure_verified != 0;
-            rc_bas = AIM_OK;
+            if (field_partition_requested) {
+                field_closure_ok = field_diag.closure_verified != 0;
+                rc_bas = AIM_OK;
+            }
         }
         aim_now_ts(&tb1);
         if (field_partition_requested || rc_bas == AIM_OK ||
@@ -7851,6 +8032,25 @@ static int32_t aim_h5_run_project_4c(
         aim_h5_elapsed_sec(&tc0, &tc1), aim_h5_elapsed_sec(&ta0, &ta1),
         aim_h5_elapsed_sec(&tp0, &tp1), aim_h5_elapsed_sec(&tb0, &tb1), wall_s,
         field_partition_requested ? NULL : &rep4c);
+
+    if (rc == AIM_OK && !opt->graph_only) {
+        if (!bie_status_result) {
+            if (compute_bie == AIM_H5_BIE_OFF) {
+                bie_status_result = "not_requested";
+                bie_status_reason = "bie_disabled";
+            } else if (rc_bas == AIM_ERR_CONVERGE) {
+                bie_status_result = "convergence_unresolved";
+                bie_status_reason = "basin_quadrature_unconverged";
+            } else if (rc_bas == AIM_ERR_UNSUPPORTED) {
+                bie_status_result = "unsupported";
+                bie_status_reason = "operator_or_pair_density_unsupported";
+            } else if (rc_bas == AIM_OK && (!field_partition_requested || field_closure_ok)) {
+                bie_status_result = "available";
+                bie_status_reason = "";
+            }
+        }
+        if (bie_status_result) rc = aim_h5_write_bie_status(h5_path, bie_status_result, bie_status_reason);
+    }
 
     if (rc == AIM_OK) {
         int complete = rc_cp == AIM_OK && ias_status == AIM_OK && population_closure_ok &&
@@ -8931,15 +9131,16 @@ static int32_t aim_h5_run_project_selected_core_impl(
          (cp_rep.euler == 1 || expected_euler >= 2) && cp_rep.n_degenerate == 0);
     int32_t p2_ray_eligible = 0;
     int32_t p2_ray_gate_status = AIM_OK;
-    if (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_RAY &&
-        opt.n_selected_basins <= 0) {
+    const int p2_route_requested = bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_RAY ||
+        (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_AUTO && compute_bie != AIM_H5_BIE_OFF);
+    if (p2_route_requested && opt.n_selected_basins <= 0) {
         if (eval_wfn->nelec <= 1e-14 || gdf_only || opt.density_cutoff > 0.0 || eval_wfn->pair_unavailable ||
             eval_wfn->n_edf != 0 || eval_wfn->wfx_is_spinor || eval_wfn->xc_trunc_residual != 0.0 ||
             aim_h5_h5_has_ecp_pseudopotential(h5_path)) {
             p2_ray_gate_status = AIM_ERR_UNSUPPORTED;
         } else if (!topological_route_required) {
-            /* Preserve the already-supported explicit diatomic/low-centre route. The exact ray evaluator and its
-             * own basin preflight retain the existing refusals for unavailable pair fields and NNA/capture failures. */
+            /* Preserve the existing supported low-centre route. Its direct ray evaluator retains the established
+             * local basin-capture checks; the complete project map is required for the newly admitted polyatomic route. */
             p2_ray_eligible = 1;
             for (int32_t a = 0; a < nat; ++a) {
                 if (!(eval_wfn->atomic_Z[a] > 0.0) || aim_wfn_center_role(eval_wfn, a) != AIM_CENTER_NUCLEUS) {
@@ -8955,15 +9156,32 @@ static int32_t aim_h5_run_project_selected_core_impl(
                 eval_wfn, &cp_rep, cps, rc_cp, expected_euler, use_ctx, &p2_ray_eligible);
         }
     }
+    int32_t bie_status_code = compute_bie == AIM_H5_BIE_OFF ? 0 : 1; /* 0: not requested; 1: pending; 2: unavailable */
+    char bie_status_reason[128] = {0};
+    if (p2_route_requested && opt.n_selected_basins <= 0 && !p2_ray_eligible &&
+        (p2_ray_gate_status == AIM_ERR_UNSUPPORTED || p2_ray_gate_status == AIM_ERR_CONVERGE)) {
+        aim_h5_p2_ray_gate_reason(eval_wfn, h5_path, gdf_only != NULL, opt.density_cutoff,
+                                        p2_ray_gate_status, bie_status_reason, sizeof(bie_status_reason));
+        if (compute_bie == AIM_H5_BIE_AUTO && bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_AUTO) {
+            /* BIE_AUTO keeps the valid topology/population route, but it does not silently switch to the historical
+             * component-sum energy partition when the canonical route cannot be established. */
+            bie_status_code = 2; /* unavailable */
+            try_bie = 0;
+            got_bie = 0;
+        }
+    }
+    const int strict_p2_gate_refusal =
+        p2_route_requested && opt.n_selected_basins <= 0 && !p2_ray_eligible &&
+        (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_RAY ||
+         compute_bie == AIM_H5_BIE_ON);
     if (p2_ray_gate_status != AIM_OK && p2_ray_gate_status != AIM_ERR_UNSUPPORTED &&
         p2_ray_gate_status != AIM_ERR_CONVERGE) {
         rc_bas = p2_ray_gate_status;
     } else if (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_TOPOLOGICAL_COMPONENT_SUM &&
         opt.n_selected_basins > 0) {
         rc_bas = AIM_ERR_UNSUPPORTED;
-    } else if (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_RAY &&
-               opt.n_selected_basins <= 0 && !p2_ray_eligible) {
-        rc_bas = p2_ray_gate_status == AIM_ERR_CONVERGE ? AIM_ERR_CONVERGE : AIM_ERR_UNSUPPORTED;
+    } else if (strict_p2_gate_refusal) {
+        rc_bas = AIM_ERR_UNSUPPORTED;
     } else if (opt.n_selected_basins > 0 && opt.selected_basins != NULL) {
         if (opt.n_selected_basins > max_basins) {
             if (ap) aim_multipole_approx_density_destroy(ap);
@@ -9060,6 +9278,10 @@ static int32_t aim_h5_run_project_selected_core_impl(
             if (rca == AIM_ERR_UNSUPPORTED && compute_bie == AIM_H5_BIE_AUTO &&
                 bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_AUTO) {
                 got_bie = 0;
+                try_bie = 0;
+                bie_status_code = 2;
+                aim_h5_p2_ray_gate_reason(eval_wfn, h5_path, gdf_only != NULL, opt.density_cutoff,
+                                                AIM_ERR_UNSUPPORTED, bie_status_reason, sizeof(bie_status_reason));
                 rca = aim_integrate_atom_adaptive(use_ctx, eval_wfn, a0, eff_population_tolerance, 1e-2, mr, 0, &atoms[si], &rep);
             }
             if (rca != AIM_OK && rca != AIM_ERR_CONVERGE) {
@@ -9101,7 +9323,8 @@ static int32_t aim_h5_run_project_selected_core_impl(
             atoms[a].lambda_loc = NAN;
         }
     } else if (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_TOPOLOGICAL_COMPONENT_SUM ||
-               (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_AUTO && topological_route_required)) {
+               (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_AUTO && topological_route_required &&
+                !p2_ray_eligible)) {
         bie_partition = AIM_BIE_PARTITION_TOPOLOGICAL_COMPONENT_SUM;
         int32_t mode_flag = (compute_bie == AIM_H5_BIE_ON ||
                              bie_partition_selection != AIM_H5_BIE_PARTITION_SELECT_AUTO) ? -1 : got_bie;
@@ -9136,6 +9359,10 @@ static int32_t aim_h5_run_project_selected_core_impl(
         if (rc_bas == AIM_ERR_UNSUPPORTED && compute_bie == AIM_H5_BIE_AUTO &&
             bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_AUTO) {
             got_bie = 0;
+            try_bie = 0;
+            bie_status_code = 2;
+            aim_h5_p2_ray_gate_reason(eval_wfn, h5_path, gdf_only != NULL, opt.density_cutoff,
+                                            AIM_ERR_UNSUPPORTED, bie_status_reason, sizeof(bie_status_reason));
             rc_bas = aim_integrate_basins_tol_estimates(
                 use_ctx, eval_wfn, eff_population_tolerance, 1e-4, 0, atoms, errs,
                 radial_error_E_estimate, angular_error_E_estimate);
@@ -9143,6 +9370,7 @@ static int32_t aim_h5_run_project_selected_core_impl(
         use_ctx->has_guide = saved_has_guide;
         use_ctx->guide = saved_guide;
         if (rc_bas == AIM_ERR_CONVERGE && bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_AUTO &&
+            !p2_ray_eligible &&
             (cp_rep.euler == 1 || expected_euler >= 2) &&
             (!hollow_ecp || (try_bie && cp_rep.n_degenerate == 0))) {
             for (int32_t a = 0; a < max_basins; ++a) {
@@ -9172,6 +9400,26 @@ static int32_t aim_h5_run_project_selected_core_impl(
     if (ap) aim_multipole_approx_density_destroy(ap);
     aim_now_ts(&tb1);
     if (rc_bas != AIM_OK && rc_bas != AIM_ERR_CONVERGE) {
+        if (strict_p2_gate_refusal) {
+            char refusal[256];
+            const char *code = p2_ray_gate_status == AIM_ERR_CONVERGE
+                ? "canonical_bie_topology_unverified" : "canonical_bie_unsupported";
+            (void)snprintf(refusal, sizeof(refusal),
+                           "canonical punctured-Maxwell BIE route refused: %s",
+                           bie_status_reason[0] ? bie_status_reason : "route_not_supported");
+            const int32_t refuse_rc = aim_h5_refuse_partition(
+                use_ctx, h5_path, code, refusal, &t0, &opt, eff_df_mode,
+                eff_density_cutoff, eff_population_tolerance);
+            if (refuse_rc == AIM_OK) {
+                const char *status = p2_ray_gate_status == AIM_ERR_CONVERGE
+                    ? "convergence_unresolved" : "unsupported";
+                const int32_t status_rc = aim_h5_write_bie_status(h5_path, status, bie_status_reason);
+                if (status_rc != AIM_OK) rc_bas = status_rc;
+                else rc_bas = (p2_ray_gate_status == AIM_ERR_CONVERGE) ? AIM_ERR_CONVERGE : AIM_ERR_UNSUPPORTED;
+            } else {
+                rc_bas = refuse_rc;
+            }
+        }
         free(cps); free(atoms); free(errs); free(energy_error_estimates);
         aim_h5_1c_bie_components_free(&bie_components);
         if (own_ctx) aim_ctx_destroy(own_ctx);
@@ -9235,6 +9483,30 @@ static int32_t aim_h5_run_project_selected_core_impl(
     /* every table of energies names its partition; a project without them has none */
     if (rc == AIM_OK) rc = aim_h5_write_bie_partition(h5_path, got_bie ? bie_partition : NULL) == AIM_ERR_IO
                                 ? AIM_ERR_IO : AIM_OK;
+
+    if (rc == AIM_OK) {
+        const char *stored_bie_status = "not_requested";
+        const char *stored_bie_reason = "bie_disabled";
+        if (compute_bie != AIM_H5_BIE_OFF) {
+            if (got_bie && rc_bas == AIM_ERR_CONVERGE) {
+                stored_bie_status = "convergence_unresolved";
+                stored_bie_reason = "basin_quadrature_unconverged";
+            } else if (got_bie) {
+                stored_bie_status = "available";
+                stored_bie_reason = "";
+            } else if (bie_status_code == 2) {
+                stored_bie_status = p2_ray_gate_status == AIM_ERR_CONVERGE
+                    ? "convergence_unresolved" : "unavailable";
+                stored_bie_reason = bie_status_reason[0] ? bie_status_reason : "canonical_route_unavailable";
+            } else {
+                stored_bie_status = "unavailable";
+                aim_h5_p2_ray_gate_reason(eval_wfn, h5_path, gdf_only != NULL, opt.density_cutoff,
+                                                AIM_ERR_UNSUPPORTED, bie_status_reason, sizeof(bie_status_reason));
+                stored_bie_reason = bie_status_reason[0] ? bie_status_reason : "canonical_route_unavailable";
+            }
+        }
+        rc = aim_h5_write_bie_status(h5_path, stored_bie_status, stored_bie_reason);
+    }
 
     if (rc == AIM_OK && wfn && !gdf_only && populate_integrals > 0) {
         aim_ctx_set_progress_phase(use_ctx, n_phases, n_phases);
@@ -9692,6 +9964,13 @@ int32_t aim_h5_generate_cartesian_ias(aim_ctx *ctx, const char *h5_path)
 {
     (void)ctx;
     if (!h5_path || !*h5_path) return AIM_ERR_ARG;
+    return AIM_ERR_UNSUPPORTED;
+}
+
+int32_t aim_h5_read_bie_status(const char *h5_path, aim_h5_bie_status_record *out)
+{
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
     return AIM_ERR_UNSUPPORTED;
 }
 

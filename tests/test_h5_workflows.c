@@ -533,6 +533,16 @@ int main(void)
     int32_t ncps = 0, nat = 0;
     CHECK(aim_h5_run_project(ctx, h5_he2, 1, 2, &ncps, &nat) == AIM_OK && ncps >= 3 && nat == 2,
           "run standalone .h5 project");
+    {
+        char partition[48] = {0};
+        aim_h5_bie_status_record bie_status;
+        memset(&bie_status, 0, sizeof(bie_status));
+        CHECK(aim_h5_read_bie_partition(h5_he2, partition, sizeof(partition), NULL) == AIM_OK &&
+              strcmp(partition, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY) == 0 &&
+              aim_h5_read_bie_status(h5_he2, &bie_status) == AIM_OK &&
+              strcmp(bie_status.status, "available") == 0 && bie_status.recorded == 1,
+              "the default supported two-centre route records canonical ray BIE");
+    }
     CHECK(aim_h5_run_project(ctx, h5_hehp, 1, 2, &ncps, &nat) == AIM_OK && ncps >= 3 && nat == 2,
           "run standalone .aimh5 project");
 
@@ -677,9 +687,23 @@ int main(void)
           "AIM_H5_BIE_AUTO succeeds cleanly");
     {
         int32_t u_nat = 0, u_bie = 1;
+        char partition[48] = {0};
+        aim_h5_bie_status_record bie_status;
+        int32_t pair_fmt = 0, pair_perm = 0, pair_status = AIM_OK;
+        double pair_ortho_err = 0.0;
+        char pair_reason[64] = {0};
+        aim_wfn *pair_wfn = aim_wfn_load_file(unavail_h5, &pair_fmt, &pair_ortho_err, &pair_perm, &pair_status);
+        const int has_pair_reason = pair_wfn &&
+            aim_wfn_pair_density_unavailable(pair_wfn, pair_reason, sizeof(pair_reason)) == 1;
+        memset(&bie_status, 0, sizeof(bie_status));
         CHECK(aim_h5_read_basins(unavail_h5, &u_nat, &u_bie, 0, NULL, NULL) == AIM_OK &&
-                  u_nat == 2 && u_bie == 0,
-              "AIM_H5_BIE_AUTO records has_bie == 0");
+                  u_nat == 2 && u_bie == 0 &&
+                  aim_h5_read_bie_partition(unavail_h5, partition, sizeof(partition), NULL) == AIM_ERR_UNSUPPORTED &&
+                  aim_h5_read_bie_status(unavail_h5, &bie_status) == AIM_OK &&
+                  strcmp(bie_status.status, "unavailable") == 0 && bie_status.recorded == 1 &&
+                  has_pair_reason && strcmp(bie_status.reason, pair_reason) == 0,
+              "AIM_H5_BIE_AUTO keeps populations, writes no component-sum partition, and preserves the pair reason");
+        aim_wfn_destroy(pair_wfn);
     }
 
     /* Missing attractors and zero-charge centers do not have basin panels. The proton lies inside the He basin, which

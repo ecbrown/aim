@@ -574,6 +574,8 @@ typedef struct aim_cli_summary {
     int32_t euler;
     int32_t nat;
     int32_t has_bie;
+    int32_t bie_status_rc;
+    aim_h5_bie_status_record bie_status;
     int32_t is_4c;
     int32_t periodic_count_reported;
     int     periodic;
@@ -1198,6 +1200,8 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
         sum->lv_lo != AIM_H5_LIBVER_V110 || sum->lv_hi != AIM_H5_LIBVER_V110) {
         return AIM_ERR_PARSE;
     }
+    sum->bie_status_rc = aim_h5_read_bie_status(spec, &sum->bie_status);
+    if (sum->bie_status_rc != AIM_OK && sum->bie_status_rc != AIM_ERR_UNSUPPORTED) return AIM_ERR_PARSE;
 
     int32_t ncps_q = 0, nat_q = 0, has_bie_q = 0, np_q = 0, npts_q = 0;
     if (aim_h5_read_topology(spec, &ncps_q, 0, NULL, NULL) != AIM_OK) return AIM_ERR_PARSE;
@@ -1395,6 +1399,7 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
 static int collect_refusal_summary(const char *spec, int32_t run_rc, aim_cli_summary *sum)
 {
     memset(sum, 0, sizeof(*sum));
+    sum->bie_status_rc = aim_h5_read_bie_status(spec, &sum->bie_status);
     sum->run_rc = run_rc;
     sum->sum_N = sum->sum_L = sum->sum_G = sum->sum_K = sum->sum_E_BIE = NAN;
     sum->wall_sec = NAN;
@@ -1467,6 +1472,12 @@ static void print_mol_line(const char *label, const aim_cli_summary *s)
                isfinite(s->sum_E_BIE) ? s->sum_E_BIE : NAN,
                (int)s->n_paths, (int)s->n_path_points,
                (int)s->has_approx_density, (int)s->has_integrals);
+    }
+    if (s->bie_status_rc == AIM_OK) {
+        printf("  BIE_STATUS %-17s | status=%s", label, s->bie_status.status);
+        if (s->bie_status.reason[0]) printf(" reason=%s", s->bie_status.reason);
+        if (s->bie_status.inferred) printf(" inferred=1");
+        putchar('\n');
     }
     if (s->n_aom > 0) { /* the AOM-derived outputs of the file are approximations with no error estimate in 0.0.2 */
         printf("  AOM %-20s | %s | groups=", label, s->aom[0].status);
@@ -1756,6 +1767,12 @@ static int write_run_json(
         fprintf(fp, "  \"has_bie\": %d,\n", (int)s->has_bie);
         fprintf(fp, "  \"is_4c\": %d,\n", (int)s->is_4c);
     }
+    fputs("  \"bie_status\": ", fp);
+    write_json_str(fp, s->bie_status_rc == AIM_OK ? s->bie_status.status : NULL);
+    fputs(",\n  \"bie_reason\": ", fp);
+    write_json_str(fp, s->bie_status_rc == AIM_OK && s->bie_status.reason[0] ? s->bie_status.reason : NULL);
+    fprintf(fp, ",\n  \"bie_status_inferred\": %d,\n",
+            (int)(s->bie_status_rc == AIM_OK && s->bie_status.inferred));
     fputs("  \"sum_E_BIE\": ", fp); write_json_f64(fp, s->sum_E_BIE); fputs(",\n", fp);
     /* the AOM-derived outputs of the file, one field per quantity group (AIM_AOM_STATUS) */
     fputs("  \"approximation\": {", fp);
@@ -2580,6 +2597,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
              * file status, and do not read the absence of a basin table as a molecule of N = 0. */
             refusal.wall_sec = (double)(t1.tv_sec - t0.tv_sec) + 1e-9 * (double)(t1.tv_nsec - t0.tv_nsec);
             fprintf(stderr, "REFUSED [%s]: %s\n", refusal.refusal_code, refusal.refusal_reason);
+            if (strcmp(refusal.refusal_code, "canonical_bie_unsupported") == 0) cli_print_pair_reason(out_h5);
             printf("REFUSED %s (run_rc=%d code=%s degenerate_points=%d CPs=%d (%d,%d,%d,%d chi=%d) basins=none)\n",
                    cleanup_temp_h5 ? out_wfx : out_h5, (int)run_rc, refusal.refusal_code,
                    (int)refusal.refusal_degenerate_points, (int)refusal.ncps,
@@ -3882,6 +3900,17 @@ static int cli_verify_one(
      * passed: the route is an unresolved item (experimental_grid_route), as is the electron count of the isolated box. */
     int count_unresolved = 0;
     printf("  AUDIT %s", label);
+    if (sum.bie_status_rc == AIM_OK) {
+        printf(" bie_status=%s", sum.bie_status.status);
+        if (sum.bie_status.reason[0]) printf(" bie_reason=%s", sum.bie_status.reason);
+        if (strcmp(sum.bie_status.status, "convergence_unresolved") == 0) ok = 0;
+        if (strcmp(sum.bie_status.status, "unsupported") == 0 ||
+            strcmp(sum.bie_status.status, "unavailable") == 0 ||
+            strcmp(sum.bie_status.status, "convergence_unresolved") == 0) {
+            cli_note_unresolved(unresolved, sizeof(unresolved),
+                                sum.bie_status.reason[0] ? sum.bie_status.reason : sum.bie_status.status);
+        }
+    }
     if (sum.has_route) {
         printf(" route=%s route_status=%s release=%s blockers=%s", sum.route.route,
                sum.route.status[0] ? sum.route.status : "experimental", sum.route.release[0] ? sum.route.release : "0.0.2",
