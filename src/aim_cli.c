@@ -448,6 +448,7 @@ static void print_usage(FILE *fp)
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
             AIM_CLI_NAME, AIM_CLI_NAME);
     fprintf(fp, "  %s fci atom --Z Z --electrons N --basis NAME [--isotope A] [--nuclear-mass-me M] [--gas norb:min:max,...]\n"
+                "     [--spectrum-state STATE_ID [--response-frequency AU]]\n"
                 "     Field-free spin-free LS multiplets in full spherical shells; point nucleus, clamped by default.\n",
             AIM_CLI_NAME);
 }
@@ -6344,6 +6345,9 @@ static int cli_fci_atom(int argc, char **argv, cli_param_bag *bag)
 {
     aim_atomic_ci_config cfg = {0};
     int32_t norb[AIM_ATOMIC_CI_MAX_SPATIAL], lo[AIM_ATOMIC_CI_MAX_SPATIAL], hi[AIM_ATOMIC_CI_MAX_SPATIAL];
+    int32_t spectrum_state_id = -1;
+    double response_frequency = 0.0;
+    int have_response_frequency = 0;
     const char *gas = NULL;
     for (int i = 3; i < argc; ++i) {
         if (strcmp(argv[i], "--Z") == 0 && i+1 < argc && !cfg.atomic_number) {
@@ -6363,12 +6367,18 @@ static int cli_fci_atom(int argc, char **argv, cli_param_bag *bag)
             cfg.gas_norb = norb;
             cfg.cum_min = lo;
             cfg.cum_max = hi;
+        } else if (strcmp(argv[i], "--spectrum-state") == 0 && i+1 < argc && spectrum_state_id < 0) {
+            if (!cli_parse_int_range(argv[++i], 0, INT32_MAX, &spectrum_state_id)) goto usage;
+        } else if (strcmp(argv[i], "--response-frequency") == 0 && i+1 < argc && !have_response_frequency) {
+            if (!cli_parse_real(argv[++i], &response_frequency) || response_frequency < 0.0) goto usage;
+            have_response_frequency = 1;
         } else {
             if (cli_param_bag_try_parse(bag, CLI_DOM_EXEC, argc, argv, &i) <= 0) goto usage;
             if (!bag->n || strncmp(bag->items[bag->n-1].key, "exec.", 5) != 0) goto usage;
         }
     }
-    if (!cfg.atomic_number || !cfg.n_electrons || !cfg.basis_name || !*cfg.basis_name) goto usage;
+    if (!cfg.atomic_number || !cfg.n_electrons || !cfg.basis_name || !*cfg.basis_name ||
+        (have_response_frequency && spectrum_state_id < 0)) goto usage;
     aim_ctx *ctx = cli_ctx_create_with_bag(0, 0, bag);
     if (!ctx) return 1;
     aim_atomic_ci_result r = {0};
@@ -6405,10 +6415,125 @@ static int cli_fci_atom(int argc, char **argv, cli_param_bag *bag)
                (int)(2*(s->member_index % mult) - s->two_s), s->energy_hartree,
                s->recoil_kinetic_hartree, s->recoil_mass_polarization_hartree);
     }
+    if (spectrum_state_id >= 0) {
+        int64_t selected_multiplet_id = -1;
+        for (int i = 0; i < r.n_states; ++i) {
+            if (r.state[i].state_id == (int64_t)spectrum_state_id) {
+                selected_multiplet_id = r.state[i].multiplet_id;
+                break;
+            }
+        }
+        if (selected_multiplet_id < 0) {
+            fprintf(stderr, "ERROR: atomic spectrum state ID %d is absent from this solver result\n",
+                    (int)spectrum_state_id);
+            aim_atomic_ci_result_free(&r);
+            return 2;
+        }
+        aim_atomic_spectrum *spectrum = NULL;
+        int32_t spectrum_rc = aim_atomic_spectrum_build_ci(&r, 1e-10, 1e-10, &spectrum);
+        if (spectrum_rc != AIM_OK) {
+            fprintf(stderr, "ERROR: atomic spectrum construction failed (rc=%d)\n", (int)spectrum_rc);
+            aim_atomic_ci_result_free(&r);
+            return 1;
+        }
+        aim_atomic_spectrum_report spectrum_report;
+        spectrum_rc = aim_atomic_spectrum_get_report(spectrum, &spectrum_report);
+        if (spectrum_rc != AIM_OK) {
+            fprintf(stderr, "ERROR: atomic spectrum report failed (rc=%d)\n", (int)spectrum_rc);
+            aim_atomic_spectrum_destroy(spectrum);
+            aim_atomic_ci_result_free(&r);
+            return 1;
+        }
+        printf("spectrum selected_state_id=%d initial_multiplet_id=%" PRId64
+               " solver=%s method=%s Hamiltonian=%s basis=%s state_space_kind=%d"
+               " complete_within_declared_space=%d rdm_basis_scope=%s solver_space_dimension=%" PRIu64
+               " states=%zu transitions=%zu operators=%zu\n",
+               (int)spectrum_state_id, selected_multiplet_id, spectrum_report.solver_id,
+               spectrum_report.method_id, spectrum_report.hamiltonian_id, spectrum_report.basis_id,
+               (int)spectrum_report.state_space_kind, (int)spectrum_report.state_space_complete,
+               spectrum_report.rdm_basis_scope, spectrum_report.solver_state_space_dimension,
+               spectrum_report.n_states, spectrum_report.n_transitions, spectrum_report.n_operators);
+        for (size_t operator_index = 0u; operator_index < spectrum_report.n_operators; ++operator_index) {
+            aim_atomic_operator_info operator_info;
+            spectrum_rc = aim_atomic_spectrum_operator_info(spectrum, operator_index, &operator_info);
+            if (spectrum_rc != AIM_OK) break;
+            printf("spectrum_operator index=%zu id=%s units=%s rank=%d parity=%+d basis=%s\n",
+                   operator_index, operator_info.operator_id, operator_info.units, (int)operator_info.rank,
+                   (int)operator_info.parity, operator_info.basis_id);
+            size_t selected_transition_count = 0u;
+            for (size_t transition_index = 0u; transition_index < spectrum_report.n_transitions;
+                 ++transition_index) {
+                aim_atomic_transition_info transition;
+                spectrum_rc = aim_atomic_spectrum_transition_info(spectrum, transition_index, &transition);
+                if (spectrum_rc != AIM_OK) break;
+                if (transition.operator_index != operator_index ||
+                    transition.initial_state_id != (int64_t)spectrum_state_id) continue;
+                printf("transition operator=%s initial_state_id=%" PRId64 " final_state_id=%" PRId64
+                       " initial_multiplet_id=%" PRId64 " final_multiplet_id=%" PRId64
+                       " delta_energy_hartree=%+.16e line_strength=%.16e",
+                       operator_info.operator_id, transition.initial_state_id, transition.final_state_id,
+                       transition.initial_multiplet_id, transition.final_multiplet_id,
+                       transition.delta_energy_hartree, transition.line_strength);
+                for (int q = -transition.rank; q <= transition.rank; ++q) {
+                    size_t component = (size_t)(q + transition.rank);
+                    printf(" M_q%d=(%+.12e,%+.12e)", q,
+                           transition.matrix_element_real[component], transition.matrix_element_imag[component]);
+                }
+                if (transition.has_oscillator_strength)
+                    printf(" oscillator_strength=%.16e", transition.oscillator_strength);
+                else
+                    printf(" oscillator_strength=unavailable");
+                putchar('\n');
+                ++selected_transition_count;
+            }
+            if (spectrum_rc != AIM_OK) break;
+            if (selected_transition_count == 0u)
+                printf("transition operator=%s initial_state_id=%d status=no_allowed_lines\n",
+                       operator_info.operator_id, (int)spectrum_state_id);
+            if (have_response_frequency) {
+                aim_atomic_response_report response;
+                int32_t response_rc = aim_atomic_spectrum_response(spectrum, selected_multiplet_id,
+                                                                   operator_index, response_frequency,
+                                                                   1e-10, &response);
+                if (response_rc != AIM_OK) {
+                    printf("response selected_state_id=%d initial_multiplet_id=%" PRId64
+                           " ensemble=multiplet_average operator=%s frequency_hartree=%.16g"
+                           " status=refused rc=%d\n",
+                           (int)spectrum_state_id, selected_multiplet_id, operator_info.operator_id,
+                           response_frequency, (int)response_rc);
+                    continue;
+                }
+                printf("response selected_state_id=%d initial_multiplet_id=%" PRId64
+                       " ensemble=multiplet_average operator=%s frequency_hartree=%.16g"
+                       " status=available response_isotropic=(%+.12e,%+.12e)"
+                       " paramagnetic_isotropic=(%+.12e,%+.12e) units=%s"
+                       " complete_within_declared_space=%d n_terms=%zu nuclear_mass_scope=%s\n",
+                       (int)spectrum_state_id, selected_multiplet_id, operator_info.operator_id,
+                       response_frequency, response.response, response.response_imag,
+                       response.paramagnetic_response, response.paramagnetic_response_imag, response.response_units,
+                       (int)response.complete_within_declared_space, response.n_terms, response.nuclear_mass_scope);
+                printf("response_tensor_real=[");
+                for (size_t component = 0u; component < 9u; ++component)
+                    printf("%s%+.12e", component == 0u ? "" : ",", response.response_tensor_real[component]);
+                printf("] response_tensor_imag=[");
+                for (size_t component = 0u; component < 9u; ++component)
+                    printf("%s%+.12e", component == 0u ? "" : ",", response.response_tensor_imag[component]);
+                printf("] diamagnetic_isotropic=%+.12e finite_mass_M1_corrections=%d\n",
+                       response.diamagnetic_response, (int)response.finite_mass_magnetic_corrections_available);
+            }
+        }
+        aim_atomic_spectrum_destroy(spectrum);
+        if (spectrum_rc != AIM_OK) {
+            fprintf(stderr, "ERROR: atomic spectrum record lookup failed (rc=%d)\n", (int)spectrum_rc);
+            aim_atomic_ci_result_free(&r);
+            return 1;
+        }
+    }
     aim_atomic_ci_result_free(&r);
     return 0;
 usage:
-    fprintf(stderr, "Usage: %s fci atom --Z Z --electrons N --basis NAME [--isotope A] [--nuclear-mass-me M] [--gas norb:min:max,...]\n",
+    fprintf(stderr, "Usage: %s fci atom --Z Z --electrons N --basis NAME [--isotope A] [--nuclear-mass-me M] [--gas norb:min:max,...]\n"
+                    "       [--spectrum-state STATE_ID [--response-frequency AU]]\n",
             AIM_CLI_NAME);
     return 2;
 }
