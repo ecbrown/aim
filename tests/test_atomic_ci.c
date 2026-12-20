@@ -1,0 +1,294 @@
+/*
+ * Native spherical Gaussian CI controls, independent of an imported Hamiltonian.
+ * Copyright (C) 2026 Eric C. Brown
+ * SPDX-License-Identifier: MIT
+ */
+#include "aim.h"
+#include "aim_test_threads.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#define REQUIRE(c) do { if (!(c)) { \
+    fprintf(stderr, "atomic CI failed at %s:%d (%s)\n", __FILE__, __LINE__, #c); \
+    return 1; \
+} } while (0)
+
+static int check_resolution(const aim_atomic_ci_result *r, int count)
+{
+    REQUIRE(r->n_det == count && r->n_states == count && r->complete_roots);
+    REQUIRE(r->overlap_min_ratio > 0.0 && r->overlap_defect < 1e-11);
+    REQUIRE(r->scalar_defect < 1e-10 && r->reconstruction_defect < 1e-10);
+    REQUIRE(r->identity_defect < 1e-11);
+    int nr = 0, i = 0;
+    while (i < count) {
+        const aim_atomic_spectrum_state *s = r->state + i;
+        const int n = (2*s->l+1)*(s->two_s+1);
+        REQUIRE(s->l >= 0 && s->two_s >= 0 && s->two_j == -1 && n <= count-i);
+        REQUIRE(s->parity == 1 || s->parity == -1);
+        REQUIRE(isfinite(s->energy_hartree) && (!i || s->energy_hartree >= r->state[i-1].energy_hartree));
+        for (int k = 0; k < n; ++k) {
+            REQUIRE(s[k].multiplet_id == nr && s[k].member_index == k && s[k].state_id == i+k);
+            REQUIRE(s[k].energy_hartree == s->energy_hartree && s[k].converged && s[k].solved);
+            REQUIRE(s[k].l == s->l && s[k].two_s == s->two_s && s[k].parity == s->parity);
+        }
+        ++nr;
+        i += n;
+    }
+    REQUIRE(nr == r->n_multiplets);
+    return 0;
+}
+
+static int analytic_pair(aim_ctx *ctx)
+{
+    const double a = 0.8, c = 1.0, pi = acos(-1.0), js = 2.0*sqrt(a/pi);
+    const int32_t np = 1;
+    int32_t l = 0;
+    aim_atomic_ci_config cfg = {
+        .atomic_number = 2, .n_electrons = 2, .n_shells = 1, .n_primitives = 1,
+        .shell_l = &l, .shell_nprim = &np, .prim_exponents = &a, .prim_coeffs = &c
+    };
+    aim_atomic_ci_result result = {0};
+    REQUIRE(aim_run_atomic_ci(ctx, &cfg, &result) == AIM_OK);
+    REQUIRE(!check_resolution(&result, 1));
+    const double hs = 1.5*a - 2.0*cfg.atomic_number*sqrt(2.0*a/pi);
+    REQUIRE(fabs(result.state[0].energy_hartree - (2.0*hs + js)) < 2e-12);
+    REQUIRE(result.state[0].l == 0 && result.state[0].two_s == 0);
+    aim_rdm_archive *archive = NULL;
+    REQUIRE(aim_atomic_ci_archive(&result, 0, NULL, &archive) == AIM_OK);
+    aim_atomic_ci_result_free(&result);
+    aim_rdm_record rec;
+    REQUIRE(aim_rdm_archive_record_info(archive, 0, &rec) == AIM_OK);
+    REQUIRE(rec.value_count == 4 && rec.trace_verified && fabs(rec.trace_real - 2.0) < 1e-12);
+    for (int i = 0; i < 4; ++i) {
+        REQUIRE(fabs(rec.real_values[i] - (i % 3 == 0 ? 1.0 : 0.0)) < 1e-12);
+        REQUIRE(fabs(rec.imag_values[i]) < 1e-12);
+    }
+    aim_rdm_archive_destroy(archive);
+
+    /* Pure p^2. Fourier transforming p_x^2 gives
+     * (1-k_x^2/(4a)) exp(-k^2/(8a)). The angular factors 1/3,1/5,1/15
+     * give Jxx=49 Js/60, Jxy=43 Js/60, Kxy=3 Js/60. Antisymmetric,
+     * traceless symmetric and trace states have interaction Jxy-Kxy,
+     * Jxy+Kxy and Jxx+2Kxy, respectively. */
+    l = 1;
+    REQUIRE(aim_run_atomic_ci(ctx, &cfg, &result) == AIM_OK);
+    REQUIRE(!check_resolution(&result, 15));
+    REQUIRE(result.n_multiplets == 3 && result.full_dimension == 15 && !result.gas_restricted);
+    const double hp = 2.5*a - (4.0/3.0)*cfg.atomic_number*sqrt(2.0*a/pi);
+    for (int i = 0; i < result.n_states; ++i) {
+        const aim_atomic_spectrum_state *s = result.state + i;
+        const double f = i < 9 ? 40.0 : (i < 14 ? 46.0 : 55.0);
+        REQUIRE(s->l == (i < 9 ? 1 : (i < 14 ? 2 : 0)) && s->two_s == (i < 9 ? 2 : 0));
+        REQUIRE(s->parity == 1 && fabs(s->energy_hartree - (2.0*hp + f*js/60.0)) < 2e-11);
+    }
+    aim_atomic_ci_result_free(&result);
+    return 0;
+}
+
+static int dipoles(aim_ctx *ctx)
+{
+    const int32_t l[2] = {0, 1}, np[2] = {1, 1};
+    const double a[2] = {0.63, 0.63}, c[2] = {1.0, 1.0};
+    const aim_atomic_ci_config cfg = {
+        .atomic_number = 1, .n_electrons = 1, .n_shells = 2, .n_primitives = 2,
+        .shell_l = l, .shell_nprim = np, .prim_exponents = a, .prim_coeffs = c
+    };
+    aim_atomic_ci_result r = {0};
+    REQUIRE(aim_run_atomic_ci(ctx, &cfg, &r) == AIM_OK);
+    REQUIRE(!check_resolution(&r, 8));
+    REQUIRE(r.n_multiplets == 2 && r.state[0].l == 0 && r.state[2].l == 1 && r.state[2].parity == -1);
+    const double amp = 0.5 / sqrt(a[0]); /* <p_x|x|s> */
+    for (int t = 0; t < 3; ++t) {
+        const aim_atomic_operator_component *op = r.e1 + t;
+        REQUIRE(op->rank == 1 && op->q == t-1 && op->parity == -1 && op->n_basis == 8);
+        REQUIRE(op->kind == AIM_ATOMIC_OPERATOR_ELECTRIC && !strcmp(op->units, "e_bohr"));
+        REQUIRE(!strcmp(op->basis_id, r.basis_id) && !strcmp(op->operator_id, r.e1[0].operator_id));
+        for (int m = 0; m < 3; ++m) {
+            const int k = (2+2*m)*8;
+            REQUIRE(fabs(op->real_matrix[k] + (m == t ? amp : 0.0)) < 2e-12 && fabs(op->imag_matrix[k]) < 2e-12);
+        }
+    }
+    aim_rdm_archive *archive = NULL;
+    const int64_t bad_ids[2] = {2, 2}, subset[2] = {5, 1};
+    REQUIRE(aim_atomic_ci_archive(&r, 2, bad_ids, &archive) == AIM_ERR_ARG && !archive);
+    REQUIRE(aim_atomic_ci_archive(&r, 2, subset, &archive) == AIM_OK);
+    REQUIRE(aim_rdm_archive_state_count(archive) == 8 && aim_rdm_archive_record_count(archive) == 4);
+    aim_rdm_state excluded;
+    REQUIRE(aim_rdm_archive_state_info(archive, 0, &excluded) == AIM_OK && excluded.state_id == 0);
+    REQUIRE(excluded.solved && excluded.converged && excluded.data_status);
+    aim_rdm_record sub;
+    REQUIRE(aim_rdm_archive_record_info(archive, 1, &sub) == AIM_OK);
+    REQUIRE(sub.bra_state_id == 5 && sub.ket_state_id == 1 && sub.record_id == 41);
+    aim_rdm_archive_destroy(archive);
+    archive = NULL;
+    REQUIRE(aim_atomic_ci_archive(&r, 0, NULL, &archive) == AIM_OK);
+    REQUIRE(aim_rdm_archive_state_count(archive) == 8 && aim_rdm_archive_record_count(archive) == 64);
+    aim_rdm_basis_map map;
+    REQUIRE(aim_rdm_archive_basis_map_info(archive, 0, &map) == AIM_OK);
+    REQUIRE(map.n_parent_functions == 8 && map.n_functions == 8 && !strcmp(map.basis_id, r.basis_id));
+    REQUIRE(fabs(map.coefficients_imag[4*8+2] + 1.0/sqrt(2.0)) < 1e-12);
+    for (int i = 0; i < 8; ++i) {
+        aim_rdm_state state;
+        REQUIRE(aim_rdm_archive_state_info(archive, (size_t)i, &state) == AIM_OK);
+        REQUIRE(state.state_id == i && state.solved && state.converged && state.energy == r.state[i].energy_hartree);
+        for (int j = 0; j < 8; ++j) {
+            aim_rdm_record ab, ba;
+            REQUIRE(aim_rdm_archive_record_info(archive, (size_t)(i*8+j), &ab) == AIM_OK);
+            REQUIRE(aim_rdm_archive_record_info(archive, (size_t)(j*8+i), &ba) == AIM_OK);
+            REQUIRE(ab.bra_state_id == i && ab.ket_state_id == j && ab.trace_verified);
+            REQUIRE(!strcmp(ab.density_kind, "transition") && !strcmp(ab.basis_by_axis[0], r.basis_id));
+            REQUIRE(fabs(ab.trace_real - (i == j ? 1.0 : 0.0)) < 1e-12 && fabs(ab.trace_imag) < 1e-12);
+            double norm2 = 0.0;
+            for (int k = 0; k < 64; ++k) {
+                const int kt = 8*(k%8) + k/8;
+                REQUIRE(fabs(ab.real_values[k] - ba.real_values[kt]) < 1e-12);
+                REQUIRE(fabs(ab.imag_values[k] + ba.imag_values[kt]) < 1e-12);
+                norm2 += ab.real_values[k]*ab.real_values[k] + ab.imag_values[k]*ab.imag_values[k];
+            }
+            REQUIRE(fabs(norm2 - 1.0) < 2e-12);
+            if (i < 2 || j >= 2) continue;
+            for (int t = 0; t < 3; ++t) {
+                double re = 0.0, im = 0.0;
+                for (int k = 0; k < 64; ++k) {
+                    re += ab.real_values[k]*r.e1[t].real_matrix[k] - ab.imag_values[k]*r.e1[t].imag_matrix[k];
+                    im += ab.real_values[k]*r.e1[t].imag_matrix[k] + ab.imag_values[k]*r.e1[t].real_matrix[k];
+                }
+                const int allowed = (i-2)/2 == t && i%2 == j;
+                REQUIRE(fabs(hypot(re, im) - (allowed ? amp : 0.0)) < 2e-12);
+            }
+        }
+    }
+    aim_rdm_archive_destroy(archive);
+    aim_atomic_ci_result_free(&r);
+    return 0;
+}
+
+/* A separate real-AO, fixed M_S implementation diagonalizes a different
+ * determinant representation. Compare its lowest states with that slice
+ * of the complete LS resolution in the same finite radial basis. */
+static int named_basis(aim_ctx *ctx, int z, const char *name, int dim, int ms0_dim)
+{
+    aim_atomic_ci_config cfg = {.atomic_number = z, .n_electrons = z, .basis_name = name};
+    aim_atomic_ci_result r = {0};
+    REQUIRE(aim_run_atomic_ci(ctx, &cfg, &r) == AIM_OK);
+    REQUIRE(!check_resolution(&r, dim));
+    REQUIRE(!r.gas_restricted && r.full_dimension == (uint64_t)dim && r.basis.n_shells == 3);
+    REQUIRE(r.basis.angular_momentum[2] == 1 && r.basis.n_primitives >= 3);
+    REQUIRE(r.n_spin_orbitals == 10 && r.overlap_min_ratio < 1.0);
+    const double ground = r.state[0].energy_hartree;
+    aim_fci_config ref;
+    aim_fci_config_default(&ref);
+    ref.basis_name = name;
+    ref.multiplicity = 1;
+    ref.n_roots = 5;
+    ref.finite_nucleus = 0;
+    const double charge = z, origin[3] = {0};
+    aim_fci_result fci = {0};
+    REQUIRE(aim_run_fci(ctx, 1, &charge, NULL, origin, &ref, &fci) == AIM_OK);
+    REQUIRE(fci.n_det == ms0_dim && fci.n_roots == 5 && fci.n_mo == 5);
+    int seen = 0;
+    for (int i = 0; i < r.n_states; ++i) {
+        const aim_atomic_spectrum_state *s = r.state + i;
+        if (2*(s->member_index % (s->two_s+1)) != s->two_s) continue;
+        if (seen < fci.n_roots) REQUIRE(fabs(fci.energies_ha[seen] - s->energy_hartree) < 2e-10);
+        ++seen;
+    }
+    REQUIRE(seen == ms0_dim);
+    aim_fci_result_free(&fci);
+    aim_atomic_ci_result_free(&r);
+
+    const int32_t groups[2] = {2, 3}, bound[2] = {z == 2 ? 2 : 4, z};
+    cfg.n_gas = 2;
+    cfg.gas_norb = groups;
+    cfg.cum_min = cfg.cum_max = bound;
+    REQUIRE(aim_run_atomic_ci(ctx, &cfg, &r) == AIM_OK);
+    /* He has 2 electrons in 4 spin-s orbitals. C has a closed s core
+     * and 2 electrons in the complete p shell. */
+    REQUIRE(!check_resolution(&r, z == 2 ? 6 : 15));
+    REQUIRE(r.gas_restricted && r.full_dimension == (uint64_t)dim && r.n_gas == 2);
+    REQUIRE(r.gas_norb[1] == 3 && r.cum_min[0] == bound[0] && r.cum_max[1] == z);
+    REQUIRE(r.state[0].energy_hartree >= ground - 1e-11);
+    if (z == 6) REQUIRE(r.n_multiplets == 3 && r.state[0].l == 1 && r.state[0].two_s == 2);
+    aim_atomic_ci_result_free(&r);
+
+    const int32_t partial[2] = {3, 2};
+    cfg.gas_norb = partial;
+    REQUIRE(aim_run_atomic_ci(ctx, &cfg, &r) == AIM_ERR_ARG && !r.data);
+    const int32_t all[1] = {5}, electrons[1] = {z};
+    cfg.gas_norb = all;
+    cfg.n_gas = 1;
+    cfg.cum_min = cfg.cum_max = electrons;
+    REQUIRE(aim_run_atomic_ci(ctx, &cfg, &r) == AIM_OK);
+    REQUIRE(!r.gas_restricted && r.n_det == dim && fabs(r.state[0].energy_hartree - ground) < 1e-11);
+    aim_atomic_ci_result_free(&r);
+    return 0;
+}
+
+/* A small oxygen model with four s contractions and one p shell. The
+ * full parent has C(14,8) states. Keep four electrons in the first two
+ * orthonormal s shells, then admit one excitation from p to either extra s.
+ * These nested approximations must use exactly the same radial transform. */
+static int oxygen_ladder(aim_ctx *ctx)
+{
+    const int32_t l[5] = {0, 0, 1, 0, 0}, np[5] = {1, 1, 1, 1, 1};
+    const double a[5] = {12.0, 2.1, 0.8, 0.4, 0.16}, c[5] = {1, 1, 1, 1, 1};
+    aim_atomic_ci_config cfg = {
+        .atomic_number = 8, .n_electrons = 8, .n_shells = 5, .n_primitives = 5,
+        .shell_l = l, .shell_nprim = np, .prim_exponents = a, .prim_coeffs = c
+    };
+    aim_atomic_ci_result r = {0};
+    REQUIRE(aim_run_atomic_ci(ctx, &cfg, &r) == AIM_ERR_RANGE && !r.data);
+    const int32_t group[3] = {2, 3, 2}, hi[3] = {4, 8, 8};
+    int32_t lo[3] = {4, 8, 8};
+    cfg.n_gas = 3;
+    cfg.gas_norb = group;
+    cfg.cum_min = lo;
+    cfg.cum_max = hi;
+    REQUIRE(aim_run_atomic_ci(ctx, &cfg, &r) == AIM_OK);
+    REQUIRE(!check_resolution(&r, 15) && r.gas_restricted && r.full_dimension == 3003);
+    const double e0 = r.state[0].energy_hartree;
+    lo[1] = 7;
+    REQUIRE(r.cum_min[1] == 8);
+    aim_atomic_ci_result_free(&r);
+    REQUIRE(aim_run_atomic_ci(ctx, &cfg, &r) == AIM_OK);
+    REQUIRE(!check_resolution(&r, 95) && r.gas_restricted && r.full_dimension == 3003);
+    REQUIRE(r.state[0].energy_hartree <= e0 + 2e-11);
+    aim_atomic_ci_result_free(&r);
+    return 0;
+}
+
+static int refusals(aim_ctx *ctx)
+{
+    aim_atomic_ci_result result = {0};
+    aim_atomic_ci_config cfg = {.atomic_number = 6, .n_electrons = 6, .basis_name = "cc-pvdz"};
+    REQUIRE(aim_run_atomic_ci(ctx, &cfg, &result) == AIM_ERR_RANGE && !result.data);
+    cfg.basis_name = "unavailable";
+    REQUIRE(aim_run_atomic_ci(ctx, &cfg, &result) == AIM_ERR_UNSUPPORTED && !result.data);
+    const int32_t l[2] = {0, 0}, np[2] = {1, 1};
+    const double a[2] = {1.0, 1.0}, c[2] = {1.0, 1.0};
+    cfg = (aim_atomic_ci_config){
+        .atomic_number = 2, .n_electrons = 2, .n_shells = 2, .n_primitives = 2,
+        .shell_l = l, .shell_nprim = np, .prim_exponents = a, .prim_coeffs = c
+    };
+    REQUIRE(aim_run_atomic_ci(ctx, &cfg, &result) == AIM_ERR_PRECISION && !result.data);
+    cfg.n_primitives = 1;
+    REQUIRE(aim_run_atomic_ci(ctx, &cfg, &result) == AIM_ERR_ARG && !result.data);
+    return 0;
+}
+
+int main(void)
+{
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    REQUIRE(ctx);
+    REQUIRE(!analytic_pair(ctx));
+    REQUIRE(!dipoles(ctx));
+    REQUIRE(!named_basis(ctx, 2, "cc-pvdz", 45, 25));
+    REQUIRE(!named_basis(ctx, 6, "sto-3g", 210, 100));
+    REQUIRE(!oxygen_ladder(ctx));
+    REQUIRE(!refusals(ctx));
+    aim_ctx_destroy(ctx);
+    puts("Native atomic LS FCI, shell-preserving GAS-CI and ordered E1 transition densities passed.");
+    return 0;
+}

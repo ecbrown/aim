@@ -884,6 +884,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_sym_orbital.c"
   "src/aim_sym_double_group.c"
   "src/aim_atomic_angular.c"
+  "src/aim_atomic_ci.c"
   "src/aim_sym_pairs.c"
   "src/aim_sym_det_action.c"
 )
@@ -2148,6 +2149,15 @@ target_include_directories(test_atomic_angular_c PRIVATE src)
 target_link_libraries(test_atomic_angular_c PRIVATE aim_static)
 aim_apply_c_flags(test_atomic_angular_c FALSE)
 add_test(NAME c_atomic_angular_internal COMMAND test_atomic_angular_c)
+aim_add_c_test_pair(c_atomic_ci atomic_ci)
+add_test(NAME c_atomic_ci_cli COMMAND aim_cli fci atom --Z 2 --electrons 2 --basis cc-pvdz)
+set_tests_properties(c_atomic_ci_cli PROPERTIES PASS_REGULAR_EXPRESSION
+  "parent=45 retained=45 states=45 multiplets=[0-9]+ complete_roots=1")
+add_test(NAME c_atomic_ci_cli_gas COMMAND aim_cli fci atom --Z 6 --electrons 6 --basis sto-3g --gas 2:4:4,3:6:6)
+set_tests_properties(c_atomic_ci_cli_gas PROPERTIES PASS_REGULAR_EXPRESSION
+  "parent=210 retained=15 states=15 multiplets=3 complete_roots=1")
+add_test(NAME c_atomic_ci_cli_split_shell COMMAND aim_cli fci atom --Z 2 --electrons 2 --basis cc-pvdz --gas 3:2:2,2:2:2)
+set_tests_properties(c_atomic_ci_cli_split_shell PROPERTIES WILL_FAIL TRUE)
 
 # Symmetry item I: pair terms (J(A, B), the four-component F(A, B)) from the pair orbits of the group
 add_executable(test_sym_pairs_c tests/test_sym_pairs.c)

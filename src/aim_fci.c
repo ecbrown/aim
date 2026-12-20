@@ -430,6 +430,19 @@ static aim_wfn *aim_fci_build_basis_shells(
     return w;
 }
 
+AIM_INTERNAL int32_t aim_fci_atomic_basis(int32_t z, const char *name, aim_wfn **out)
+{
+    if (!out || !name || !*name) return AIM_ERR_ARG;
+    if (!aim_fci_basis_find(name, z)) return AIM_ERR_UNSUPPORTED;
+    const double charge = z, origin[3] = {0};
+    aim_fci_shell_list shells = {0};
+    aim_wfn *basis = aim_fci_build_basis_shells(1, &charge, origin, name, NULL, &shells);
+    if (!basis) return AIM_ERR_NOMEM;
+    aim_fci_sl_free(&shells);
+    *out = basis;
+    return AIM_OK;
+}
+
 static void aim_fci_add_neo_shells(aim_fci_shell_list *sl, int32_t atom, const char *neo_basis, double mass_me)
 {
     if (aim_fci_streq_ci(neo_basis, "prot-pb4-d")) {

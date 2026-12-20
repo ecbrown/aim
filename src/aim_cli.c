@@ -447,6 +447,9 @@ static void print_usage(FILE *fp)
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
             AIM_CLI_NAME, AIM_CLI_NAME);
+    fprintf(fp, "  %s fci atom --Z Z --electrons N --basis NAME [--gas norb:min:max,...]\n"
+                "     Field-free LS multiplets in full spherical shells, fixed orbitals and a point nucleus.\n",
+            AIM_CLI_NAME);
 }
 
 static int file_exists_nonempty(const char *path)
@@ -5126,32 +5129,39 @@ static int parse_basin_csv_alloc(const char *csv, int32_t *n_out, int32_t **out_
     return 1;
 }
 
-static int cli_parse_gas_spec(const char *arg, aim_gasscf_spec *spec)
+static int cli_parse_gas_groups(const char *arg, int32_t max_spaces, int32_t max_orbitals,
+                                int32_t *n_gas, int32_t *gas_norb, int32_t *cum_min, int32_t *cum_max)
 {
-    if (!arg || !*arg || !spec) return 0;
+    if (!arg || !*arg) return 0;
     const char *p = arg;
     int32_t ng = 0;
     while (*p) {
-        if (ng >= AIM_GASSCF_MAX_SPACES) return 0;
+        if (ng >= max_spaces) return 0;
         char *e1 = NULL, *e2 = NULL, *e3 = NULL;
         errno = 0;
         long norb = strtol(p, &e1, 10);
-        if (errno == ERANGE || e1 == p || *e1 != ':' || norb < 1 || norb > AIM_GASSCF_MAX_ACT_ORBITALS) return 0;
+        if (errno == ERANGE || e1 == p || *e1 != ':' || norb < 1 || norb > max_orbitals) return 0;
         long cmin = strtol(e1 + 1, &e2, 10);
         if (errno == ERANGE || e2 == e1 + 1 || *e2 != ':' || cmin < 0 || cmin > 64) return 0;
         long cmax = strtol(e2 + 1, &e3, 10);
         if (errno == ERANGE || e3 == e2 + 1 || cmax < cmin || cmax > 64) return 0;
-        spec->gas_norb[ng] = (int32_t)norb;
-        spec->cum_min[ng] = (int32_t)cmin;
-        spec->cum_max[ng] = (int32_t)cmax;
+        gas_norb[ng] = (int32_t)norb;
+        cum_min[ng] = (int32_t)cmin;
+        cum_max[ng] = (int32_t)cmax;
         ++ng;
         if (*e3 == ',') p = e3 + 1;
         else if (*e3 == '\0') p = e3;
         else return 0;
     }
     if (ng <= 0) return 0;
-    spec->n_gas = ng;
+    *n_gas = ng;
     return 1;
+}
+
+static int cli_parse_gas_spec(const char *arg, aim_gasscf_spec *spec)
+{
+    return spec && cli_parse_gas_groups(arg, AIM_GASSCF_MAX_SPACES, AIM_GASSCF_MAX_ACT_ORBITALS,
+                                        &spec->n_gas, spec->gas_norb, spec->cum_min, spec->cum_max);
 }
 
 static int cli_parse_int_list_alloc(
@@ -6330,12 +6340,74 @@ static void cli_codata_shift_print(int preset, const cli_codata_shift *s)
            cli_val_unc(s->nr_khz, s->unc_khz), s->alpha2_khz);
 }
 
+static int cli_fci_atom(int argc, char **argv, cli_param_bag *bag)
+{
+    aim_atomic_ci_config cfg = {0};
+    int32_t norb[AIM_ATOMIC_CI_MAX_SPATIAL], lo[AIM_ATOMIC_CI_MAX_SPATIAL], hi[AIM_ATOMIC_CI_MAX_SPATIAL];
+    const char *gas = NULL;
+    for (int i = 3; i < argc; ++i) {
+        if (strcmp(argv[i], "--Z") == 0 && i+1 < argc && !cfg.atomic_number) {
+            if (!cli_parse_int_range(argv[++i], 1, INT32_MAX, &cfg.atomic_number)) goto usage;
+        } else if (strcmp(argv[i], "--electrons") == 0 && i+1 < argc && !cfg.n_electrons) {
+            if (!cli_parse_int_range(argv[++i], 1, 2*AIM_ATOMIC_CI_MAX_SPATIAL, &cfg.n_electrons)) goto usage;
+        } else if (strcmp(argv[i], "--basis") == 0 && i+1 < argc && !cfg.basis_name) {
+            cfg.basis_name = argv[++i];
+        } else if (strcmp(argv[i], "--gas") == 0 && i+1 < argc && !gas) {
+            gas = argv[++i];
+            if (!cli_parse_gas_groups(gas, AIM_ATOMIC_CI_MAX_SPATIAL, AIM_ATOMIC_CI_MAX_SPATIAL,
+                                      &cfg.n_gas, norb, lo, hi) || gas[strlen(gas)-1] == ',') goto usage;
+            cfg.gas_norb = norb;
+            cfg.cum_min = lo;
+            cfg.cum_max = hi;
+        } else {
+            if (cli_param_bag_try_parse(bag, CLI_DOM_EXEC, argc, argv, &i) <= 0) goto usage;
+            if (!bag->n || strncmp(bag->items[bag->n-1].key, "exec.", 5) != 0) goto usage;
+        }
+    }
+    if (!cfg.atomic_number || !cfg.n_electrons || !cfg.basis_name || !*cfg.basis_name) goto usage;
+    aim_ctx *ctx = cli_ctx_create_with_bag(0, 0, bag);
+    if (!ctx) return 1;
+    aim_atomic_ci_result r = {0};
+    const int32_t rc = aim_run_atomic_ci(ctx, &cfg, &r);
+    aim_ctx_destroy(ctx);
+    if (rc != AIM_OK) {
+        fprintf(stderr, "ERROR: atomic LS CI failed (rc=%d). Require an embedded basis, whole-shell GAS "
+                        "groups, at most %d spatial orbitals and %d retained determinants.\n",
+                (int)rc, AIM_ATOMIC_CI_MAX_SPATIAL, AIM_ATOMIC_CI_MAX_DETERMINANTS);
+        return 1;
+    }
+    printf("Atomic LS %s Z=%d N=%d basis=%s Hamiltonian=%s\n",
+           r.gas_restricted ? "GAS-CI" : "FCI", (int)r.atomic_number, (int)r.n_electrons,
+           cfg.basis_name, r.hamiltonian);
+    printf("Fixed orthonormal orbitals, gas=%s spatial=%d parent=%" PRIu64
+           " retained=%d states=%d multiplets=%d complete_roots=%d\n",
+           gas ? gas : "none", (int)(r.n_spin_orbitals/2), r.full_dimension, (int)r.n_det,
+           (int)r.n_states, (int)r.n_multiplets, (int)r.complete_roots);
+    printf("Defects overlap=%.3e scalar_Ha=%.3e reconstruction_Ha=%.3e identity=%.3e\n",
+           r.overlap_defect, r.scalar_defect, r.reconstruction_defect, r.identity_defect);
+    for (int i = 0; i < r.n_states; ++i) {
+        const aim_atomic_spectrum_state *s = r.state + i;
+        const int mult = s->two_s + 1;
+        printf("state=%" PRId64 " multiplet=%" PRId64 " member=%d L=%d 2S=%d parity=%+d "
+               "M_L=%d 2M_S=%d E_Ha=%.16g\n", s->state_id, s->multiplet_id, (int)s->member_index,
+               (int)s->l, (int)s->two_s, (int)s->parity, (int)(s->member_index/mult - s->l),
+               (int)(2*(s->member_index % mult) - s->two_s), s->energy_hartree);
+    }
+    aim_atomic_ci_result_free(&r);
+    return 0;
+usage:
+    fprintf(stderr, "Usage: %s fci atom --Z Z --electrons N --basis NAME [--gas norb:min:max,...]\n",
+            AIM_CLI_NAME);
+    return 2;
+}
+
 static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
 {
     if (argc < 3) {
         fprintf(stderr, "ERROR: usage: %s fci <mol.xyz|h|h2+|d2+|hd+|h2> [options]\n", AIM_CLI_NAME);
         return 2;
     }
+    if (strcmp(argv[2], "atom") == 0) return cli_fci_atom(argc, argv, bag);
     const char *spec = argv[2];
     const char *basis = NULL;
     const char *neo_basis = "prot-sp-iso";

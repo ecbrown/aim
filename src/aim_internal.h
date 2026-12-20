@@ -1455,6 +1455,7 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_atomic_resolution_build(
     const aim_atomic_space *space, const double *h_re, const double *h_im,
     double energy_tol, double state_tol, aim_atomic_resolution *out);
 AIM_INTERNAL AIM_MAYBE_UNUSED void aim_atomic_resolution_free(aim_atomic_resolution *resolution);
+AIM_INTERNAL int32_t aim_fci_atomic_basis(int32_t z, const char *name, aim_wfn **out);
 
 /* ---- The representation of the group on the orbitals (src/aim_sym_orbital.c) ----
  * U_mn = <phi_m | g phi_n> on the n_no orbitals of a wavefunction, for real spherical and Cartesian Gaussian shells: a

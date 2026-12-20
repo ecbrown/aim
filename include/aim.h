@@ -41,6 +41,7 @@
 #include "aim/ga_lchem.h"
 #include "aim/fci.h"
 #include "aim/rdm.h"
+#include "aim/atomic.h"
 
 #ifdef AIM_ENABLE_LEGACY_LITERATURE
 #  include "aim/legacy.h"
