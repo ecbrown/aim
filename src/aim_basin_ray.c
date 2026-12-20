@@ -2847,9 +2847,10 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
                 status = call_status;
                 goto regional_done;
             }
-            if (!measured.converged || part.n_unresolved_nodes || part.n_unresolved_rays ||
+            /* Local panel-limit warnings remain in the report; the full row's summed embedded errors decide acceptance below. */
+            if (part.n_unresolved_nodes || part.n_unresolved_rays ||
                 part.n_unresolved_signature_rays ||
-                part.n_unlisted_max_nodes || part.n_coordinate_limit_events ||
+                part.n_unlisted_max_nodes || part.n_coordinate_limit_events || part.n_surface_break_limits ||
                 part.n_channels != AIM_WFN_REGIONAL_N_CHANNELS) region_converged = 0;
             if (measured.n_points < 0 || measured.n_points > INT64_MAX - report.n_points ||
                 measured.n_unconverged_panels < 0 ||
@@ -2930,7 +2931,8 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         if (!isfinite(total.N) || !isfinite(population_error) || population_error > region_tol_N ||
             total.n_unresolved_nodes || total.n_unresolved_rays || total.n_unresolved_signature_rays ||
             total.n_unlisted_max_nodes ||
-            total.n_coordinate_limit_events || !isfinite(total.stationary_boundary_weight) ||
+            total.n_coordinate_limit_events || total.n_surface_break_limits ||
+            !isfinite(total.stationary_boundary_weight) ||
             (n_origins == 1 && !isfinite(total.vol))) region_converged = 0;
         for (int32_t ch = 0; ch < AIM_WFN_REGIONAL_N_CHANNELS; ++ch) {
             const double error = total.err_channel[ch] + total.angular_error_channel[ch];
