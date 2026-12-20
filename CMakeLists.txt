@@ -890,6 +890,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_atomic_ci.c"
   "src/aim_sym_pairs.c"
   "src/aim_sym_det_action.c"
+  "src/aim_sym_axial.c"
 )
 
 # 1. Shared library (linked by external QC codes)
@@ -2157,6 +2158,12 @@ target_link_libraries(test_sym_det_action_c PRIVATE aim_static)
 target_include_directories(test_sym_det_action_c PRIVATE src)
 aim_apply_c_flags(test_sym_det_action_c FALSE)
 add_test(NAME c_sym_det_action COMMAND test_sym_det_action_c)
+
+add_executable(test_sym_axial_c tests/test_sym_axial.c)
+target_link_libraries(test_sym_axial_c PRIVATE aim_static)
+target_include_directories(test_sym_axial_c PRIVATE src)
+aim_apply_c_flags(test_sym_axial_c FALSE)
+add_test(NAME c_sym_axial COMMAND test_sym_axial_c)
 
 # Symmetry item H, spinors: the double group and the representation of the point group on the Kramers spinors
 add_executable(test_sym_spinor_c tests/test_sym_spinor.c)

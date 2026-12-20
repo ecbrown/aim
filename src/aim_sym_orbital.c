@@ -29,6 +29,7 @@
  */
 
 #include "aim_internal.h"
+#include "aim_sym_axial.h"
 #include "aim_sym_double_group.h"
 
 #include <fenv.h>
@@ -129,6 +130,31 @@ static void sym_orb_cart_rot(int32_t l, const double R[9], double *D)
 /* ---------------------------------------------------------------------------------------------------------------
  * the shells of the AO basis: centre, l, exponent list, and the polynomial weights of each function
  * ------------------------------------------------------------------------------------------------------------ */
+
+/* Differentiate p(R^T x) analytically at theta=0 for an on-axis
+ * Gaussian. The generator maps x to y about z. The translated radial
+ * factor is invariant since R fixes the centre. */
+static void sym_orb_cart_generator(int32_t l, const double u[3], double *D)
+{
+    const double K[9] = {0.0, -u[2], u[1], u[2], 0.0, -u[0], -u[1], u[0], 0.0};
+    const int32_t n = sym_orb_ncart(l);
+    memset(D, 0, (size_t)n * (size_t)n * sizeof(double));
+    for (int32_t c = 0; c < n; ++c) {
+        int32_t e[3];
+        sym_orb_cexp(l, c, e);
+        for (int i = 0; i < 3; ++i) {
+            const int32_t k = e[i];
+            if (!k) continue;
+            --e[i];
+            for (int j = 0; j < 3; ++j) {
+                ++e[j];
+                D[(size_t)sym_orb_cidx(l, e) * (size_t)n + (size_t)c] += k * K[3 * j + i];
+                --e[j];
+            }
+            ++e[i];
+        }
+    }
+}
 
 static int sym_orb_alpha_eq(double a, double b)
 {
@@ -267,7 +293,7 @@ static void sym_orb_blocks_free(sym_orb_blocks *b)
  * inverted on the span of its eigenvectors above 1e-10 of the largest, so repeated functions are harmless). The
  * residual of the fit says how far the image shell is from spanning the rotated functions. */
 static int32_t sym_orb_blocks_build(const aim_sym_orbital *o, const double R[9], const double com[3], const double t[3],
-                                    double match_tol, sym_orb_blocks *B)
+                                    double match_tol, const double *derivative_axis, sym_orb_blocks *B)
 {
     memset(B, 0, sizeof(*B));
     const int32_t n = o->n_shell;
@@ -309,7 +335,8 @@ static int32_t sym_orb_blocks_build(const aim_sym_orbital *o, const double R[9],
         if (!dl[a->l]) {
             dl[a->l] = (double *)malloc((size_t)nc * (size_t)nc * sizeof(double));
             if (!dl[a->l]) { rc = AIM_ERR_NOMEM; break; }
-            sym_orb_cart_rot(a->l, R, dl[a->l]);
+            if (derivative_axis) sym_orb_cart_generator(a->l, derivative_axis, dl[a->l]);
+            else sym_orb_cart_rot(a->l, R, dl[a->l]);
         }
         const double *D = dl[a->l];
         const size_t wn = (size_t)np * (size_t)nf * (size_t)nc;
@@ -387,6 +414,34 @@ done:
     for (int32_t l = 0; l <= SYM_ORB_LMAX; ++l) free(dl[l]);
     free(hit);
     if (rc == AIM_ERR_NOMEM) sym_orb_blocks_free(B);
+    return rc;
+}
+
+AIM_INTERNAL int32_t aim_sym_axial_ao_matrix(
+    const aim_wfn *w, const double R[9], const double pivot[3], const double *derivative_axis,
+    double match_tol, double *T, double *closure)
+{
+    if (!w || !R || !pivot || !T || !closure || w->nao <= 0 || !(match_tol > 0.0)) return AIM_ERR_ARG;
+    if ((size_t)w->nao > SIZE_MAX / sizeof(double) / (size_t)w->nao) return AIM_ERR_RANGE;
+    aim_sym_orbital o = {0};
+    sym_orb_blocks blocks = {0};
+    const double zero[3] = {0.0, 0.0, 0.0};
+    int32_t rc = sym_orb_shells_build(w, &o.sh, &o.n_shell);
+    if (rc == AIM_OK) rc = sym_orb_blocks_build(&o, R, pivot, zero, match_tol, derivative_axis, &blocks);
+    *closure = blocks.closure;
+    if (rc == AIM_OK) {
+        memset(T, 0, (size_t)w->nao * (size_t)w->nao * sizeof(double));
+        for (int32_t s = 0; s < o.n_shell; ++s) {
+            const sym_orb_shell *a = &o.sh[s], *b = &o.sh[blocks.tgt[s]];
+            const double *t = blocks.blk + blocks.off[s];
+            for (int32_t i = 0; i < b->nfunc; ++i)
+                for (int32_t j = 0; j < a->nfunc; ++j)
+                    T[(size_t)b->ao[i] * (size_t)w->nao + (size_t)a->ao[j]] =
+                        t[(size_t)i * (size_t)a->nfunc + (size_t)j];
+        }
+    }
+    sym_orb_blocks_free(&blocks);
+    sym_orb_shells_free(o.sh, o.n_shell);
     return rc;
 }
 
@@ -669,7 +724,7 @@ AIM_INTERNAL int32_t aim_sym_orbital_matrix(
     memset(rep, 0, sizeof(*rep));
     if (set_leak) *set_leak = 0.0;
     sym_orb_blocks B;
-    int32_t rc = sym_orb_blocks_build(o, R, com, t, match_tol, &B);
+    int32_t rc = sym_orb_blocks_build(o, R, com, t, match_tol, NULL, &B);
     rep->res_closure = B.closure;
     if (rc != AIM_OK) {
         sym_orb_blocks_free(&B);
@@ -1099,7 +1154,7 @@ static int32_t sym_spinor_matrix(const aim_sym_spinor *sp, const double R[9], co
     for (int x = 0; x < 2 && rc == AIM_OK; ++x) {
         const size_t n = (size_t)sp->n[x];
         if (n == 0) continue;
-        rc = sym_orb_blocks_build(&sp->bas[x], R, com, t, match_tol, &Bl[x]);
+        rc = sym_orb_blocks_build(&sp->bas[x], R, com, t, match_tol, NULL, &Bl[x]);
         if (Bl[x].closure > rep->res_closure) rep->res_closure = Bl[x].closure;
         if (rc != AIM_OK) break;
         TCre = (double *)malloc(2u * (size_t)m * n * sizeof(double));

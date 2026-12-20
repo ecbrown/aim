@@ -27,4 +27,16 @@ AIM_INTERNAL int32_t aim_sym_det_action_plan_apply(
 
 AIM_INTERNAL void aim_sym_det_action_plan_destroy(aim_sym_det_action_plan *plan);
 
+/* Both spin strings must be closed under either direction of p <-> q.
+ * This uses the same determinant hash as the real orbital action. */
+AIM_INTERNAL int32_t aim_sym_det_action_check_pair(
+    const aim_sym_det_action_plan *plan, int32_t p, int32_t q);
+
+/* Convert real orbital modes (p,q) to (p +/- i q)/sqrt(2) in place on
+ * root-major complex determinant coefficients, or apply the inverse.
+ * Requires p < q and a prior successful check_pair. */
+AIM_INTERNAL int32_t aim_sym_det_action_circular_pair(
+    const aim_sym_det_action_plan *plan, int32_t p, int32_t q, int32_t inverse,
+    int32_t n_vec, double *re, double *im);
+
 #endif /* AIM_SYM_DET_ACTION_H */

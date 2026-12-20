@@ -102,8 +102,9 @@ string(REPLACE "," ";" MODULE_LIST "${MODULE_FILES}")
 foreach(MOD_REL IN LISTS MODULE_LIST)
   aim_bundle_note("${MOD_REL}")
   file(READ "${SRC_DIR}/${MOD_REL}" MOD_TEXT)
-  foreach(PRIVATE_HEADER aim_fci_basis.h aim_json_internal.h aim_gasscf_multiroot.h aim_gasscf_spin_projector.h
-                         aim_sym_double_group.h aim_sym_det_action.h)
+  foreach(PRIVATE_HEADER aim_fci_basis.h aim_json_internal.h aim_gasscf_ci_manifold.h aim_gasscf_multiroot.h
+                         aim_gasscf_joint.h aim_gasscf_spin_projector.h aim_sym_double_group.h
+                         aim_sym_det_action.h aim_sym_axial.h)
     set(DIRECTIVE "#include \"${PRIVATE_HEADER}\"")
     string(FIND "${MOD_TEXT}" "${DIRECTIVE}" POSITION)
     if(NOT POSITION EQUAL -1)

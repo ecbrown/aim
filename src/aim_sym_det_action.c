@@ -215,22 +215,28 @@ static int32_t aim_sym_det_factorize(aim_sym_det_action_plan *plan, const int32_
     return AIM_OK;
 }
 
+AIM_INTERNAL int32_t aim_sym_det_action_check_pair(
+    const aim_sym_det_action_plan *plan, int32_t p, int32_t q)
+{
+    if (!plan || p < 0 || p >= q || q >= plan->n_orb) return AIM_ERR_ARG;
+    const uint32_t bp = UINT32_C(1) << (uint32_t)p;
+    const uint32_t bq = UINT32_C(1) << (uint32_t)q;
+    for (int32_t i = 0; i < plan->n_det; ++i) {
+        const uint32_t a = plan->det_a[i], b = plan->det_b[i];
+        if (((a & bp) != 0u) != ((a & bq) != 0u) &&
+            aim_sym_det_lookup(plan, a ^ bp ^ bq, b) < 0) return AIM_ERR_UNSUPPORTED;
+        if (((b & bp) != 0u) != ((b & bq) != 0u) &&
+            aim_sym_det_lookup(plan, a, b ^ bp ^ bq) < 0) return AIM_ERR_UNSUPPORTED;
+    }
+    return AIM_OK;
+}
+
 static int32_t aim_sym_det_validate_partners(const aim_sym_det_action_plan *plan)
 {
     for (int32_t f = 0; f < plan->n_givens; ++f) {
         const aim_sym_det_givens *g = &plan->givens[f];
-        const uint32_t bp = UINT32_C(1) << (uint32_t)g->p;
-        const uint32_t bq = UINT32_C(1) << (uint32_t)g->q;
-        for (int32_t i = 0; i < plan->n_det; ++i) {
-            const uint32_t a = plan->det_a[i];
-            const uint32_t b = plan->det_b[i];
-            if ((a & bp) != 0u && (a & bq) == 0u) {
-                if (aim_sym_det_lookup(plan, a ^ bp ^ bq, b) < 0) return AIM_ERR_UNSUPPORTED;
-            }
-            if ((b & bp) != 0u && (b & bq) == 0u) {
-                if (aim_sym_det_lookup(plan, a, b ^ bp ^ bq) < 0) return AIM_ERR_UNSUPPORTED;
-            }
-        }
+        int32_t rc = aim_sym_det_action_check_pair(plan, g->p, g->q);
+        if (rc != AIM_OK) return rc;
     }
     return AIM_OK;
 }
@@ -275,6 +281,56 @@ static uint32_t aim_sym_det_between_mask(int32_t p, int32_t q)
     const uint32_t high = (UINT32_C(1) << (uint32_t)q) - UINT32_C(1);
     const uint32_t low = (UINT32_C(1) << (uint32_t)(p + 1)) - UINT32_C(1);
     return high & ~low;
+}
+
+AIM_INTERNAL int32_t aim_sym_det_action_circular_pair(
+    const aim_sym_det_action_plan *plan, int32_t p, int32_t q, int32_t inverse,
+    int32_t n_vec, double *re, double *im)
+{
+    if (!plan || !re || !im || p < 0 || p >= q || q >= plan->n_orb ||
+        n_vec <= 0 || (inverse != 0 && inverse != 1)) return AIM_ERR_ARG;
+    if ((size_t)n_vec > SIZE_MAX / sizeof(double) / (size_t)plan->n_det) return AIM_ERR_RANGE;
+    const uint32_t bp = UINT32_C(1) << (uint32_t)p;
+    const uint32_t bq = UINT32_C(1) << (uint32_t)q;
+    const uint32_t between = aim_sym_det_between_mask(p, q);
+    const double c = sqrt(0.5);
+    for (int32_t spin = 0; spin < 2; ++spin) {
+        for (int32_t i = 0; i < plan->n_det; ++i) {
+            const uint32_t a = plan->det_a[i], b = plan->det_b[i], occ = spin ? b : a;
+            if (!(occ & bp)) continue;
+            if (occ & bq) {
+                /* Both modes occupied. det(U) = -i for U = [+, -]. */
+                for (int32_t v = 0; v < n_vec; ++v) {
+                    const size_t r = (size_t)v * (size_t)plan->n_det + (size_t)i;
+                    const double x = re[r];
+                    re[r] = inverse ? im[r] : -im[r];
+                    im[r] = inverse ? -x : x;
+                }
+                continue;
+            }
+            const int32_t j = spin ? aim_sym_det_lookup(plan, a, b ^ bp ^ bq)
+                                   : aim_sym_det_lookup(plan, a ^ bp ^ bq, b);
+            if (j < 0) return AIM_ERR_UNSUPPORTED;
+            const double s = (aim_sym_det_popcount(occ & between) & 1u) ? -1.0 : 1.0;
+            for (int32_t v = 0; v < n_vec; ++v) {
+                const size_t r = (size_t)v * (size_t)plan->n_det + (size_t)i;
+                const size_t t = (size_t)v * (size_t)plan->n_det + (size_t)j;
+                const double xr = re[r], xi = im[r], yr = re[t], yi = im[t];
+                if (inverse) {
+                    re[r] = c * (xr + s * yr);
+                    im[r] = c * (xi + s * yi);
+                    re[t] = c * (yi - s * xi);
+                    im[t] = c * (s * xr - yr);
+                } else {
+                    re[r] = c * (xr + s * yi);
+                    im[r] = c * (xi - s * yr);
+                    re[t] = c * (s * xr - yi);
+                    im[t] = c * (s * xi + yr);
+                }
+            }
+        }
+    }
+    return AIM_OK;
 }
 
 static void aim_sym_det_build_partner_map(

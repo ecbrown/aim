@@ -1,0 +1,243 @@
+/*
+ * test_sym_axial.c -- continuous linear molecular orbital and CI representations
+ *
+ * Copyright (C) 2026 Eric C. Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim_sym_axial.h"
+#include "aim_sym_det_action.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define REQUIRE(c) do { if (!(c)) { fprintf(stderr, "line %d failed: %s\n", __LINE__, #c); return 1; } } while (0)
+
+static int near(double x, double y) { return fabs(x - y) < 3e-10; }
+
+/* A general orientation and two full s,p,d centres. Compare with two
+ * independent routes: angular-momentum Gaussian integrals and a finite
+ * polynomial rotation at angles unrelated to the sampled point group. */
+static int shells(int cart, int homonuclear)
+{
+    enum { MAX_N = 20, MAX_NN = MAX_N * MAX_N };
+    const double Z[2] = {1, homonuclear ? 1 : 2};
+    const double xyz[6] = {-0.1, -0.6, 0.2, 0.7, 0.9, 1.4};
+    const int32_t at[6] = {0,0,0,1,1,1}, l[6] = {0,1,2,0,1,2}, np[6] = {1,1,1,1,1,1};
+    const double expn[6] = {1.3,0.8,0.5,1.3,0.8,0.5}, co[6] = {1,1,1,1,1,1};
+    const int32_t n = cart ? 20 : 18;
+    const int32_t nn = n * n;
+    double S[MAX_NN], h[MAX_NN], T[MAX_NN], V[MAX_NN], ev[MAX_N], C[MAX_NN] = {0}, occ[MAX_N] = {0};
+    for (int i = 0; i < n; ++i) C[i*n+i] = occ[i] = 1.0;
+    aim_wfn *w = aim_wfn_create_gto(2, Z, xyz, 6, at, l, np, expn, co, cart, 0, n, occ, C);
+    REQUIRE(w && w->nao == n);
+    REQUIRE(aim_md_int1e(w, S, T, h) == AIM_OK);
+    for (int i = 0; i < nn; ++i) h[i] += T[i];
+    REQUIRE(aim_dsyev(n, S, ev, V) == AIM_OK && ev[0] > 1e-6);
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) C[i*n+j] = V[j*n+i] / sqrt(ev[i]);
+    aim_axial_orbitals *p = NULL;
+    REQUIRE(aim_axial_orbitals_create(w, S, h, n, C, NULL, 1e-9, &p) == AIM_OK);
+    REQUIRE(p && p->defect < 1e-9 && p->frame.centrosymmetric == homonuclear);
+    int count[3] = {0}, even[3] = {0};
+    for (int i = 0; i < n; ++i) {
+        const int m = p->lambda[i], j = p->partner[i];
+        REQUIRE(m >= 0 && m <= 2 && j >= 0 && j < n);
+        REQUIRE(p->partner[j] == i && p->lambda[j] == m);
+        REQUIRE((m == 0 && j == i && p->reflection[i] == 1) || (m && p->reflection[j] == -p->reflection[i]));
+        REQUIRE(abs(p->parity[i]) == homonuclear && p->parity[i] == p->parity[j]);
+        ++count[m];
+        if (p->parity[i] == 1) ++even[m];
+    }
+    REQUIRE(count[0] == 6 + 2*cart && count[1] == 8 && count[2] == 4);
+    if (homonuclear) for (int m = 0; m < 3; ++m) REQUIRE(even[m] * 2 == count[m]);
+    double ang[3 * MAX_NN], A[MAX_NN], U[MAX_NN], tmp[MAX_NN];
+    REQUIRE(aim_md_int1e_momentum(w, p->frame.pivot, NULL, ang) == AIM_OK);
+    const double *u = p->frame.axis;
+    for (int k = 0; k < nn; ++k)
+        A[k] = -(u[0]*ang[k] + u[1]*ang[nn+k] + u[2]*ang[2*nn+k]);
+    REQUIRE(aim_dgemm(0,0,n,n,n,1,C,A,0,tmp) == AIM_OK);
+    REQUIRE(aim_dgemm(0,1,n,n,n,1,tmp,C,0,V) == AIM_OK);
+    for (int k = 0; k < nn; ++k) REQUIRE(near(V[k], p->generator[k]));
+    const double theta[2] = {0.39127, -2.18117};
+    for (int t = 0; t < 2; ++t) {
+        const double c = cos(theta[t]), s = sin(theta[t]);
+        const double K[9] = {0,-u[2],u[1], u[2],0,-u[0], -u[1],u[0],0};
+        double R[9], closure;
+        for (int i = 0; i < 9; ++i) R[i] = (i%4 == 0 ? c : 0) + (1-c)*u[i/3]*u[i%3] + s*K[i];
+        REQUIRE(aim_sym_axial_ao_matrix(w, R, p->frame.pivot, NULL, p->frame.match_tol, T, &closure) == AIM_OK);
+        REQUIRE(closure < 1e-10);
+        REQUIRE(aim_dgemm(0,0,n,n,n,1,S,T,0,A) == AIM_OK);
+        REQUIRE(aim_dgemm(0,0,n,n,n,1,C,A,0,tmp) == AIM_OK);
+        REQUIRE(aim_dgemm(0,1,n,n,n,1,tmp,C,0,V) == AIM_OK);
+        REQUIRE(aim_axial_orbitals_rotate(p, theta[t], U) == AIM_OK);
+        for (int k = 0; k < nn; ++k) REQUIRE(near(V[k], U[k]));
+    }
+
+    for (int k = 0; k < nn; ++k) A[k] = sin((double)(k+1));
+    REQUIRE(aim_axial_orbitals_project(p, A) == AIM_OK);
+    memcpy(V, A, (size_t)nn * sizeof(double));
+    REQUIRE(aim_axial_orbitals_project(p, V) == AIM_OK);
+    for (int k = 0; k < nn; ++k) REQUIRE(near(A[k], V[k]));
+    const double *rep[3] = {U, p->mirror_mo, p->inversion_mo};
+    for (int k = 0; k < 2 + homonuclear; ++k) {
+        REQUIRE(aim_dgemm(0,0,n,n,n,1,A,rep[k],0,tmp) == AIM_OK);
+        REQUIRE(aim_dgemm(0,0,n,n,n,1,rep[k],A,0,T) == AIM_OK);
+        for (int j = 0; j < nn; ++j) REQUIRE(near(tmp[j], T[j]));
+    }
+
+    /* One-electron projection must resolve both g and u on homonuclear
+     * centres. Use the complete p pair on one parity and project twice. */
+    int32_t use = -1;
+    for (int i = 0; i < n; ++i)
+        if (p->lambda[i] == 1 && p->reflection[i] == 1 && p->parity[i] == -homonuclear) use = i;
+    REQUIRE(use >= 0);
+    memcpy(V, C, (size_t)nn * sizeof(double));
+    memset(C, 0, 2u * (size_t)n * sizeof(double));
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) {
+            C[i] += p->Q[j*n+use] * V[j*n+i];
+            C[n+i] += p->Q[j*n+p->partner[use]] * V[j*n+i];
+        }
+    aim_axial_orbitals_destroy(p);
+    REQUIRE(aim_axial_orbitals_create(w, S, h, 2, C, NULL, 1e-9, &p) == AIM_OK);
+    const uint32_t a[2] = {1,2}, b[2] = {0,0};
+    aim_axial_ci *ci = NULL;
+    REQUIRE(aim_axial_ci_create(p,0,2,2,a,b,1,0,1,1,-homonuclear,1,&ci) == AIM_OK);
+    REQUIRE(aim_axial_ci_rank(ci) == 1);
+    const double seed[2] = {1,2};
+    double r[2];
+    REQUIRE(aim_axial_ci_apply(ci,2,1,seed,r) == AIM_OK && near(r[0],1) && near(r[1],0));
+    REQUIRE(aim_axial_ci_partner(ci,2,1,seed,r) == AIM_OK && near(r[0],0) && near(r[1],1));
+    aim_axial_ci_destroy(ci);
+    if (homonuclear)
+        REQUIRE(aim_axial_ci_create(p,0,2,2,a,b,1,0,1,1,1,1,&ci) == AIM_ERR_UNSUPPORTED);
+    REQUIRE(aim_axial_ci_create(p,0,2,1,a+1,b+1,1,0,1,1,-homonuclear,1,&ci) == AIM_ERR_UNSUPPORTED);
+    aim_axial_orbitals_destroy(p);
+    const int32_t split[2] = {2,4};
+    REQUIRE(aim_axial_orbitals_create(w,S,h,2,C,split,1e-9,&p) == AIM_ERR_UNSUPPORTED && !p);
+    REQUIRE(aim_axial_orbitals_create(w,S,h,1,C,NULL,1e-9,&p) == AIM_ERR_UNSUPPORTED && !p);
+    w->terms[0].center[0] += 1e-8;
+    REQUIRE(aim_axial_orbitals_create(w,S,h,2,C,NULL,1e-9,&p) == AIM_ERR_UNSUPPORTED && !p);
+    aim_wfn_destroy(w);
+    return 0;
+}
+
+/* Two equivalent transverse p orbitals. For exponent a the normalized
+ * density transforms are (1-k_x^2/(4a)) exp(-k^2/(8a)) and
+ * -k_x k_y/(4a) exp(-k^2/(8a)). Angular and radial moments give
+ * (xx|xx),(xx|yy),(xy|xy) = (49,43,3) * 2 sqrt(a/pi) / 60. */
+static int pi_squared(void)
+{
+    const double Z[2] = {2,1}, xyz[6] = {0,0,-0.8, 0,0,0.8};
+    const int32_t at = 0, l = 1, np = 1;
+    const double exponent = 0.73, coef = 1.0, occ[3] = {1,1,0};
+    const double eye[9] = {1,0,0, 0,1,0, 0,0,1};
+    aim_wfn *w = aim_wfn_create_gto(2,Z,xyz,1,&at,&l,&np,&exponent,&coef,1,0,3,occ,eye);
+    REQUIRE(w && w->nao == 3);
+    double S[9], h[9], T[9], eri[81];
+    REQUIRE(aim_md_int1e(w,S,T,h) == AIM_OK);
+    for (int k = 0; k < 9; ++k) h[k] += T[k];
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+    REQUIRE(ctx && aim_md_int2e_full(ctx,w,eri) == AIM_OK);
+    aim_ctx_destroy(ctx);
+    int ao[3] = {-1,-1,-1};
+    for (int i = 0; i < 3; ++i)
+        for (int k = 0; k < 3; ++k)
+            if (w->terms[w->ao_term_off[i]].exp_xyz[k] == 1) ao[k] = i;
+    REQUIRE(ao[0] >= 0 && ao[1] >= 0 && ao[2] >= 0);
+    double C[6] = {0};
+    for (int i = 0; i < 2; ++i) C[3*i+ao[i]] = 1.0/sqrt(S[4*ao[i]]);
+    aim_axial_orbitals *p = NULL;
+    REQUIRE(aim_axial_orbitals_create(w,S,h,2,C,NULL,1e-10,&p) == AIM_OK);
+    REQUIRE(!p->frame.centrosymmetric && near(p->generator[2],1) && near(p->generator[1],-1));
+    double H[16];
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) {
+            const int a = ao[i/2], b = ao[i%2], c = ao[j/2], d = ao[j%2];
+            H[4*i+j] = eri[((a*3+c)*3+b)*3+d] / sqrt(S[4*a]*S[4*b]*S[4*c]*S[4*d]);
+        }
+    const double unit = 2.0*sqrt(exponent/AIM_PI)/60.0;
+    REQUIRE(near(H[0],49*unit) && near(H[5],43*unit) && near(H[3],3*unit));
+    const uint32_t a[4] = {1,1,2,2}, b[4] = {1,2,1,2};
+    const int spin[4] = {0,2,0,0}, lambda[4] = {0,0,2,2}, sign[4] = {1,-1,1,-1};
+    const double rows[4][4] = {{1,0,0,1},{0,1,-1,0},{1,0,0,-1},{0,1,1,0}};
+    const double energy[4] = {52,40,46,46};
+    double id[16] = {0}, sum[16] = {0}, P[16], v[4];
+    for (int i = 0; i < 4; ++i) id[5*i] = 1;
+    aim_axial_ci *ci = NULL;
+    for (int k = 0; k < 4; ++k) {
+        REQUIRE(aim_axial_ci_create(p,0,2,4,a,b,1,1,spin[k],lambda[k],0,sign[k],&ci) == AIM_OK);
+        REQUIRE(aim_axial_ci_rank(ci) == 1);
+        REQUIRE(aim_axial_ci_apply(ci,4,4,id,P) == AIM_OK);
+        for (int i = 0; i < 4; ++i) {
+            double y = 0.0;
+            for (int j = 0; j < 4; ++j) {
+                REQUIRE(near(P[4*i+j],0.5*rows[k][i]*rows[k][j]));
+                sum[4*i+j] += P[4*i+j];
+                y += H[4*i+j]*rows[k][j];
+            }
+            REQUIRE(near(y,energy[k]*unit*rows[k][i]));
+        }
+        if (k == 2) {
+            REQUIRE(aim_axial_ci_partner(ci,4,1,rows[2],v) == AIM_OK);
+            for (int i = 0; i < 4; ++i) REQUIRE(near(v[i],rows[3][i]));
+        }
+        aim_axial_ci_destroy(ci);
+    }
+    for (int i = 0; i < 16; ++i) REQUIRE(near(sum[i],id[i]));
+    REQUIRE(aim_axial_ci_create(p,0,2,4,a,b,1,1,0,0,0,-1,&ci) == AIM_ERR_UNSUPPORTED);
+    REQUIRE(aim_axial_ci_create(p,0,2,4,a,b,1,1,0,2,0,0,&ci) == AIM_OK);
+    REQUIRE(aim_axial_ci_rank(ci) == 2);
+    REQUIRE(aim_axial_ci_partner(ci,4,1,rows[2],v) == AIM_OK);
+    REQUIRE(aim_axial_ci_partner(ci,4,1,v,v) == AIM_OK);
+    for (int i = 0; i < 4; ++i) REQUIRE(near(v[i],-rows[2][i]));
+    aim_axial_ci_destroy(ci);
+    double U[4];
+    const double angle = 0.26819;
+    aim_sym_det_action_plan *action = NULL;
+    REQUIRE(aim_axial_orbitals_rotate(p, angle, U) == AIM_OK);
+    REQUIRE(aim_sym_det_action_plan_create(2,4,a,b,NULL,U,1e-10,&action) == AIM_OK);
+    REQUIRE(aim_sym_det_action_plan_apply(action,1,rows[2],v) == AIM_OK);
+    for (int i = 0; i < 4; ++i)
+        REQUIRE(near(v[i],cos(2*angle)*rows[2][i] + sin(2*angle)*rows[3][i]));
+    aim_sym_det_action_plan_destroy(action);
+    aim_axial_orbitals_destroy(p);
+    w->ext_bfield[2] = 0.01;
+    REQUIRE(aim_axial_orbitals_create(w,S,h,2,C,NULL,1e-10,&p) == AIM_ERR_UNSUPPORTED);
+    w->ext_bfield[2] = 0.0;
+    h[4*ao[0]] += 1e-4;
+    REQUIRE(aim_axial_orbitals_create(w,S,h,2,C,NULL,1e-10,&p) == AIM_ERR_UNSUPPORTED);
+    aim_wfn_destroy(w);
+    return 0;
+}
+
+static int nonadjacent_pair(void)
+{
+    const uint32_t a[3] = {3,6,5}, b[3] = {0,0,0};
+    const double eye[9] = {1,0,0, 0,1,0, 0,0,1};
+    double re[3] = {1,2,3}, im[3] = {0,0,0};
+    aim_sym_det_action_plan *p = NULL;
+    REQUIRE(aim_sym_det_action_plan_create(3,3,a,b,NULL,eye,1e-10,&p) == AIM_OK);
+    REQUIRE(aim_sym_det_action_check_pair(p,0,2) == AIM_OK);
+    REQUIRE(aim_sym_det_action_circular_pair(p,0,2,0,1,re,im) == AIM_OK);
+    REQUIRE(near(re[0],sqrt(0.5)) && near(im[0],sqrt(2.0)));
+    REQUIRE(near(re[1],-sqrt(0.5)) && near(im[1],sqrt(2.0)));
+    REQUIRE(near(re[2],0) && near(im[2],3));
+    REQUIRE(aim_sym_det_action_circular_pair(p,0,2,1,1,re,im) == AIM_OK);
+    for (int i = 0; i < 3; ++i) REQUIRE(near(re[i],1+i) && near(im[i],0));
+    aim_sym_det_action_plan_destroy(p);
+    return 0;
+}
+
+int main(void)
+{
+    REQUIRE(shells(0, 1) == 0);
+    REQUIRE(shells(1, 0) == 0);
+    REQUIRE(pi_squared() == 0);
+    REQUIRE(nonadjacent_pair() == 0);
+    puts("continuous Gaussian axial symmetry and spin-resolved CI projectors");
+    return 0;
+}

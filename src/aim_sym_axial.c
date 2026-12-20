@@ -1,0 +1,572 @@
+/*
+ * aim_sym_axial.c -- continuous Cinfv and Dinfh symmetry in a Gaussian CI basis
+ *
+ * Copyright (C) 2026 Eric C. Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "aim_sym_axial.h"
+#include "aim_sym_det_action.h"
+#include "aim_gasscf_spin_projector.h"
+
+#include <float.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const double axial_identity[9] = {1,0,0, 0,1,0, 0,0,1};
+static const double axial_inversion[9] = {-1,0,0, 0,-1,0, 0,0,-1};
+
+static double axial_norm(const double x[3])
+{
+    return hypot(hypot(x[0], x[1]), x[2]);
+}
+
+static int axial_on_line(const aim_axial_frame *f, const double x[3])
+{
+    double d[3], dot = 0.0;
+    for (int k = 0; k < 3; ++k) {
+        d[k] = x[k] - f->pivot[k];
+        dot += d[k] * f->axis[k];
+    }
+    for (int k = 0; k < 3; ++k) d[k] -= dot * f->axis[k];
+    return axial_norm(d) <= f->match_tol;
+}
+
+/* The axis comes from two distinct sites. A loose point-group detection
+ * tolerance is insufficient here. Require every nucleus and every
+ * Gaussian centre to lie on the same line to coordinate roundoff. */
+static int32_t axial_frame_build(
+    int32_t n, const double *xyz, const double *Z, const double *zeta, const double E[3], const double B[3],
+    int32_t n_term, const aim_prim_term *terms, aim_axial_frame *f)
+{
+    if (n < 2 || !xyz || !Z || n_term < 1 || !terms) return AIM_ERR_UNSUPPORTED;
+    double scale = 1.0, longest = 0.0;
+    memset(f, 0, sizeof(*f));
+    for (int k = 0; k < 3; ++k)
+        if (E[k] != 0.0 || B[k] != 0.0) return AIM_ERR_UNSUPPORTED;
+    for (int32_t i = 0; i < n; ++i) {
+        const double *r = xyz + 3u * (size_t)i;
+        if (!isfinite(Z[i]) || (zeta && !isfinite(zeta[i]))) return AIM_ERR_ARG;
+        double d[3];
+        for (int k = 0; k < 3; ++k) {
+            if (!isfinite(r[k])) return AIM_ERR_ARG;
+            scale = fmax(scale, fabs(r[k]));
+            d[k] = r[k] - xyz[k];
+            f->pivot[k] += d[k] / n;
+        }
+        const double len = axial_norm(d);
+        if (len > longest) {
+            longest = len;
+            for (int k = 0; k < 3; ++k) f->axis[k] = d[k] / len;
+        }
+    }
+    f->match_tol = 128.0 * DBL_EPSILON * scale;
+    if (!isfinite(longest) || longest <= f->match_tol) return AIM_ERR_UNSUPPORTED;
+    for (int k = 0; k < 3; ++k) f->pivot[k] += xyz[k];
+    f->centrosymmetric = 1;
+    for (int32_t i = 0; i < n; ++i) {
+        const double *r = xyz + 3u * (size_t)i;
+        if (!axial_on_line(f, r)) return AIM_ERR_UNSUPPORTED;
+        int found = 0;
+        for (int32_t j = 0; j < n; ++j) {
+            const double *s = xyz + 3u * (size_t)j;
+            double d[3], sum[3];
+            for (int k = 0; k < 3; ++k) {
+                d[k] = s[k] - r[k];
+                sum[k] = (s[k] - f->pivot[k]) + (r[k] - f->pivot[k]);
+            }
+            if (j != i && axial_norm(d) <= 2.0 * f->match_tol) return AIM_ERR_UNSUPPORTED;
+            if (Z[i] == Z[j] && (!zeta || zeta[i] == zeta[j]) && axial_norm(sum) <= f->match_tol) found = 1;
+        }
+        if (!found) f->centrosymmetric = 0;
+    }
+    for (int32_t i = 0; i < n_term; ++i)
+        if (!axial_on_line(f, terms[i].center) || !isfinite(terms[i].alpha) ||
+            !isfinite(terms[i].weight)) return AIM_ERR_UNSUPPORTED;
+
+    /* Vertical mirror. For the positive z axis take the xz plane. */
+    int j = 0;
+    for (int k = 1; k < 3; ++k) if (fabs(f->axis[k]) < fabs(f->axis[j])) j = k;
+    f->normal[(j + 1) % 3] = f->axis[(j + 2) % 3];
+    f->normal[(j + 2) % 3] = -f->axis[(j + 1) % 3];
+    const double normal = axial_norm(f->normal);
+    for (int k = 0; k < 3; ++k) f->normal[k] /= normal;
+    for (int k = 0; k < 9; ++k)
+        f->mirror[k] = axial_identity[k] - 2.0 * f->normal[k / 3] * f->normal[k % 3];
+    return AIM_OK;
+}
+
+static void axial_residual(double *worst, double error)
+{
+    if (!isfinite(error)) *worst = INFINITY;
+    else *worst = fmax(*worst, fabs(error));
+}
+
+static size_t axial_at(int32_t i, int32_t j, int32_t n)
+{
+    return (size_t)i * (size_t)n + (size_t)j;
+}
+
+/* Test G^T A + A G = 0 or U^T A U = A for each of S and h. */
+static int32_t axial_covariant(
+    int32_t n, const double *A, const double *T, int generator, double *t1, double *t2, double *defect)
+{
+    int32_t rc = aim_dgemm(0, 0, n, n, n, 1.0, A, T, 0.0, t1);
+    if (rc == AIM_OK) rc = aim_dgemm(1, 0, n, n, n, 1.0, T, generator ? A : t1, 0.0, t2);
+    if (rc != AIM_OK) return rc;
+    double scale = 1.0, worst = 0.0;
+    for (size_t i = 0; i < (size_t)n * (size_t)n; ++i) {
+        scale = fmax(scale, fabs(A[i]));
+        axial_residual(&worst, generator ? t2[i] + t1[i] : t2[i] - A[i]);
+        axial_residual(&worst, A[i] - A[(i % (size_t)n) * (size_t)n + i / (size_t)n]);
+    }
+    axial_residual(defect, worst / scale);
+    return AIM_OK;
+}
+
+/* C rows are S-orthonormal. A projected matrix alone cannot certify a
+ * generator. Form the omitted vectors T c_q - sum_(p in space q) c_p U_pq
+ * and test their metric norms, including leakage outside the MO span. */
+static int32_t axial_ao_to_mo(
+    aim_axial_orbitals *p, const aim_wfn *w, const double *S, const double *h, const double *C,
+    int generator, const double *R, double *U, double *T, double *t1, double *t2)
+{
+    const int32_t a = w->nao, m = p->n_mo;
+    const aim_axial_frame *f = &p->frame;
+    double closure = 0.0;
+    int32_t rc = aim_sym_axial_ao_matrix(w, R, f->pivot, generator ? f->axis : NULL, f->match_tol, T, &closure);
+    axial_residual(&p->defect, closure);
+    if (rc == AIM_OK) rc = axial_covariant(a, S, T, generator, t1, t2, &p->defect);
+    if (rc == AIM_OK) rc = axial_covariant(a, h, T, generator, t1, t2, &p->defect);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, a, a, 1.0, C, T, 0.0, t1);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, m, a, a, 1.0, C, S, 0.0, t2);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, m, a, 1.0, t2, t1, 0.0, U);
+    if (rc != AIM_OK) return rc;
+    for (int32_t i = 0; i < m; ++i)
+        for (int32_t j = 0; j < m; ++j) {
+            const size_t k = axial_at(i, j, m);
+            if (p->space[i] != p->space[j]) {
+                axial_residual(&p->defect, U[k]);
+                U[k] = 0.0;
+            } else {
+                const double v = U[axial_at(j, i, m)];
+                axial_residual(&p->defect, generator ? U[k] + v : U[k] - v);
+            }
+        }
+    rc = aim_dgemm(1, 0, m, a, m, -1.0, U, C, 1.0, t1);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, m, a, a, 1.0, t1, S, 0.0, t2);
+    if (rc != AIM_OK) return rc;
+    for (int32_t i = 0; i < m; ++i) {
+        double d = 0.0;
+        for (int32_t j = 0; j < a; ++j) {
+            const size_t k = axial_at(i, j, a);
+            d += t1[k] * t2[k];
+        }
+        axial_residual(&p->defect, sqrt(fabs(d)));
+    }
+    return p->defect <= p->tolerance ? AIM_OK : AIM_ERR_UNSUPPORTED;
+}
+
+/* The commuting real symmetric operators -G^2, F and inversion have
+ * joint eigenvalues (m^2, f, i). The integer 8 m^2 + 2 f + i separates
+ * all such triples, including i = 0 when inversion is absent. Construct
+ * every odd member by G e / m, which fixes the relative gauge even for
+ * degenerate radial copies. Verify the actual operators afterwards. */
+static int32_t axial_real_basis(aim_axial_orbitals *p, double *H, double *V, double *G2)
+{
+    const int32_t m = p->n_mo;
+    const double *G = p->generator;
+    int32_t rc = aim_dgemm(1, 0, m, m, m, 1.0, G, G, 0.0, G2);
+    if (rc != AIM_OK) return rc;
+    double *ev = (double *)malloc((size_t)m * sizeof(double));
+    int32_t *idx = (int32_t *)malloc((size_t)m * sizeof(int32_t));
+    if (!ev || !idx) { free(ev); free(idx); return AIM_ERR_NOMEM; }
+    for (int32_t first = 0; first < m && rc == AIM_OK; ++first) {
+        if (p->reflection[first] != 0) continue;
+        int32_t n = 0, used = 0;
+        for (int32_t j = first; j < m; ++j) if (p->space[j] == p->space[first]) idx[n++] = j;
+        for (int32_t i = 0; i < n; ++i)
+            for (int32_t j = 0; j < n; ++j) {
+                const size_t k = axial_at(idx[i], idx[j], m);
+                H[axial_at(i, j, n)] = 8.0 * G2[k] + 2.0 * p->mirror_mo[k] + p->inversion_mo[k];
+            }
+        rc = aim_dsyev(n, H, ev, V);
+        for (int32_t b = 0; b < n && rc == AIM_OK; ++b) {
+            int32_t l = -1, f = 0, g = 0;
+            if (!isfinite(ev[b])) { rc = AIM_ERR_UNSUPPORTED; break; }
+            for (int32_t k = 0; k <= AIM_MAX_ANGULAR_MOMENTUM; ++k) {
+                const double d = ev[b] - 8.0 * k * k;
+                if (fabs(d) >= 3.5) continue;
+                l = k;
+                f = d > 0.0 ? 1 : -1;
+                if (p->frame.centrosymmetric) g = d > 2.0 * f ? 1 : -1;
+            }
+            if (l < 0 || (l == 0 && f < 0)) { rc = AIM_ERR_UNSUPPORTED; break; }
+            if (f < 0) continue;
+            if (used + (l > 0 ? 2 : 1) > n) { rc = AIM_ERR_UNSUPPORTED; break; }
+            const int32_t even = idx[used++], odd = l > 0 ? idx[used++] : even;
+            p->partner[even] = odd;
+            p->partner[odd] = even;
+            p->lambda[even] = l;
+            p->lambda[odd] = l;
+            p->parity[even] = g;
+            p->parity[odd] = g;
+            p->reflection[even] = 1;
+            if (l > 0) p->reflection[odd] = -1;
+            for (int32_t i = 0; i < n; ++i) {
+                p->Q[axial_at(idx[i], even, m)] = V[axial_at(i, b, n)];
+                if (l == 0) continue;
+                double x = 0.0;
+                for (int32_t j = 0; j < n; ++j)
+                    x += G[axial_at(idx[i], idx[j], m)] * V[axial_at(j, b, n)];
+                p->Q[axial_at(idx[i], odd, m)] = x / l;
+            }
+        }
+        if (rc == AIM_OK && used != n) rc = AIM_ERR_UNSUPPORTED;
+    }
+    free(ev); free(idx);
+    if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, m, 1.0, p->Q, p->Q, 0.0, H);
+    if (rc != AIM_OK) return rc;
+    for (int32_t i = 0; i < m; ++i)
+        for (int32_t j = 0; j < m; ++j)
+            axial_residual(&p->defect, H[axial_at(i, j, m)] - (i == j ? 1.0 : 0.0));
+    const double *ops[3] = {G, p->mirror_mo, p->inversion_mo};
+    for (int op = 0; op < 3; ++op) {
+        rc = aim_dgemm(0, 0, m, m, m, 1.0, ops[op], p->Q, 0.0, H);
+        if (rc != AIM_OK) return rc;
+        for (int32_t j = 0; j < m; ++j) {
+            const int32_t target = op == 0 ? p->partner[j] : j;
+            const int32_t scale = op == 0 ? p->reflection[j] * p->lambda[j]
+                                          : op == 1 ? p->reflection[j] : p->parity[j];
+            for (int32_t i = 0; i < m; ++i)
+                axial_residual(&p->defect, H[axial_at(i, j, m)] - scale * p->Q[axial_at(i, target, m)]);
+        }
+    }
+    return p->defect <= p->tolerance ? AIM_OK : AIM_ERR_UNSUPPORTED;
+}
+
+AIM_INTERNAL void aim_axial_orbitals_destroy(aim_axial_orbitals *p)
+{
+    if (!p) return;
+    free(p->space);
+    free(p->Q);
+    free(p);
+}
+
+AIM_INTERNAL int32_t aim_axial_orbitals_create(
+    const aim_wfn *w, const double *S, const double *h, int32_t m, const double *C,
+    const int32_t *orb_space, double tolerance, aim_axial_orbitals **out)
+{
+    if (!out) return AIM_ERR_ARG;
+    *out = NULL;
+    if (!w || !S || !h || !C || m <= 0 || m > w->nao || !w->ao_term_off ||
+        !(tolerance > 0.0 && tolerance <= 1e-6)) return AIM_ERR_ARG;
+    const int32_t n = w->nao;
+    if ((size_t)n > SIZE_MAX / (4u * sizeof(double)) / (size_t)n) return AIM_ERR_RANGE;
+    aim_axial_orbitals *p = (aim_axial_orbitals *)calloc(1u, sizeof(*p));
+    if (!p) return AIM_ERR_NOMEM;
+    int32_t rc = axial_frame_build(w->n_atoms, w->atom_xyz, w->atomic_Z, w->nuclear_zeta,
+                                   w->ext_efield, w->ext_bfield, w->ao_term_off[n], w->terms, &p->frame);
+    if (rc != AIM_OK) { aim_axial_orbitals_destroy(p); return rc; }
+    const size_t mm = (size_t)m * (size_t)m, nn = (size_t)n * (size_t)n;
+    double *T = (double *)malloc(3u * nn * sizeof(double));
+    p->space = (int32_t *)calloc(5u * (size_t)m, sizeof(int32_t));
+    p->Q = (double *)calloc(4u * mm, sizeof(double));
+    if (!T || !p->space || !p->Q) {
+        free(T); aim_axial_orbitals_destroy(p); return AIM_ERR_NOMEM;
+    }
+    double *t1 = T + nn, *t2 = t1 + nn;
+    p->n_mo = m;
+    p->tolerance = tolerance;
+    p->lambda = p->space + m;
+    p->reflection = p->lambda + m;
+    p->parity = p->reflection + m;
+    p->partner = p->parity + m;
+    p->generator = p->Q + mm;
+    p->mirror_mo = p->generator + mm;
+    p->inversion_mo = p->mirror_mo + mm;
+    if (orb_space) memcpy(p->space, orb_space, (size_t)m * sizeof(int32_t));
+    rc = aim_dgemm(0, 0, m, n, n, 1.0, C, S, 0.0, t1);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, m, n, 1.0, t1, C, 0.0, T);
+    if (rc == AIM_OK) {
+        for (int32_t i = 0; i < m; ++i)
+            for (int32_t j = 0; j < m; ++j)
+                axial_residual(&p->defect, T[axial_at(i, j, m)] - (i == j ? 1.0 : 0.0));
+        if (p->defect > tolerance) rc = AIM_ERR_UNSUPPORTED;
+    }
+    if (rc == AIM_OK) rc = axial_ao_to_mo(p, w, S, h, C, 1, axial_identity, p->generator, T, t1, t2);
+    if (rc == AIM_OK) rc = axial_ao_to_mo(p, w, S, h, C, 0, p->frame.mirror, p->mirror_mo, T, t1, t2);
+    if (rc == AIM_OK && p->frame.centrosymmetric)
+        rc = axial_ao_to_mo(p, w, S, h, C, 0, axial_inversion, p->inversion_mo, T, t1, t2);
+    if (rc == AIM_OK) rc = axial_real_basis(p, T, t1, t2);
+    free(T);
+    if (rc != AIM_OK) { aim_axial_orbitals_destroy(p); return rc; }
+    *out = p;
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_axial_orbitals_rotate(const aim_axial_orbitals *p, double theta, double *U)
+{
+    if (!p || !U || !isfinite(theta)) return AIM_ERR_ARG;
+    const int32_t n = p->n_mo;
+    double *t = (double *)malloc((size_t)n * (size_t)n * sizeof(double));
+    if (!t) return AIM_ERR_NOMEM;
+    for (int32_t j = 0; j < n; ++j) {
+        const double angle = theta * p->lambda[j];
+        if (!isfinite(angle)) { free(t); return AIM_ERR_RANGE; }
+        const double c = cos(angle), s = p->reflection[j] * sin(angle);
+        for (int32_t i = 0; i < n; ++i)
+            t[axial_at(i, j, n)] = c * p->Q[axial_at(i, j, n)] + s * p->Q[axial_at(i, p->partner[j], n)];
+    }
+    const int32_t rc = aim_dgemm(0, 1, n, n, n, 1.0, t, p->Q, 0.0, U);
+    free(t);
+    return rc;
+}
+
+AIM_INTERNAL int32_t aim_axial_orbitals_project(const aim_axial_orbitals *p, double *K)
+{
+    if (!p || !K) return AIM_ERR_ARG;
+    const int32_t n = p->n_mo;
+    const size_t nn = (size_t)n * (size_t)n;
+    for (size_t i = 0; i < nn; ++i) if (!isfinite(K[i])) return AIM_ERR_RANGE;
+    double *t = (double *)malloc(2u * nn * sizeof(double));
+    if (!t) return AIM_ERR_NOMEM;
+    double *b = t + nn;
+    int32_t rc = aim_dgemm(1, 0, n, n, n, 1.0, p->Q, K, 0.0, t);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, n, n, n, 1.0, t, p->Q, 0.0, b);
+    if (rc == AIM_OK) {
+        /* Average the equal diagonal rows of equivalent copies. Vertical
+         * reflection kills the antisymmetric intertwiner of SO(2). */
+        for (int32_t i = 0; i < n; ++i) {
+            for (int32_t j = 0; j < n; ++j) {
+                const size_t k = axial_at(i, j, n);
+                if (p->lambda[i] != p->lambda[j] || p->parity[i] != p->parity[j] ||
+                    p->reflection[i] != p->reflection[j]) b[k] = 0.0;
+                else if (p->lambda[i] && p->reflection[i] > 0) {
+                    const size_t o = axial_at(p->partner[i], p->partner[j], n);
+                    b[o] = b[k] = 0.5 * (b[k] + b[o]);
+                }
+            }
+        }
+        rc = aim_dgemm(0, 0, n, n, n, 1.0, p->Q, b, 0.0, t);
+    }
+    if (rc == AIM_OK) rc = aim_dgemm(0, 1, n, n, n, 1.0, t, p->Q, 0.0, K);
+    free(t);
+    return rc;
+}
+
+struct aim_axial_ci {
+    int32_t nd, lambda, reflection, n_pair, rank;
+    int32_t even[6], odd[6]; /* at most twelve active spatial MOs */
+    int32_t *M, *F;
+    double tolerance;
+    aim_gas_spin_projector *spin;
+    aim_sym_det_action_plan *to_real, *from_real;
+};
+
+AIM_INTERNAL void aim_axial_ci_destroy(aim_axial_ci *s)
+{
+    if (!s) return;
+    aim_gas_spin_projector_destroy(s->spin);
+    aim_sym_det_action_plan_destroy(s->to_real);
+    aim_sym_det_action_plan_destroy(s->from_real);
+    free(s->M);
+    free(s);
+}
+
+AIM_INTERNAL int32_t aim_axial_ci_rank(const aim_axial_ci *s)
+{
+    return s ? s->rank : 0;
+}
+
+/* At most 12 singly occupied spatial orbitals. */
+static int32_t axial_choose(int32_t n, int32_t k)
+{
+    if (k < 0 || k > n) return 0;
+    int32_t v = 1;
+    for (int32_t j = 1; j <= k; ++j) v = v * (n - j + 1) / j;
+    return v;
+}
+
+/* Trace of F at fixed M_s on a single F-invariant spatial occupation
+ * pattern in the circular basis. Every singly occupied (+m,-m) pair
+ * must have equal spins to contribute and contributes a fermion sign
+ * -1. A doubly occupied pair exchanges both spin strings, sign +1. */
+static int32_t axial_mirror_trace(int32_t single, int32_t pairs, int32_t beta)
+{
+    int32_t t = 0;
+    for (int32_t i = 0; i <= pairs; ++i)
+        t += axial_choose(pairs, i) * axial_choose(single - 2 * pairs, beta - 2 * i);
+    return (pairs & 1) ? -t : t;
+}
+
+/* Spin closure supplies all assignments for each spatial occupation.
+ * Count it once by requiring all alpha singles before all beta singles.
+ * Tr_S(X) = Tr_(M_s=S)(X) - Tr_(M_s=S+1)(X) for spin scalars X.
+ * For nonzero Lambda the reflection trace vanishes identically. */
+static int32_t axial_ci_dimension(
+    const aim_axial_ci *s, int32_t n, const uint32_t *a, const uint32_t *b, int32_t two_S)
+{
+    int64_t dim = 0, trace = 0;
+    for (int32_t d = 0; d < s->nd; ++d) {
+        if (!s->F[d] || abs(s->M[d]) != s->lambda) continue;
+        int32_t occ[12], single = 0, beta_seen = 0, canonical = 1;
+        for (int32_t i = 0; i < n; ++i) {
+            const uint32_t bit = UINT32_C(1) << i;
+            occ[i] = ((a[d] & bit) != 0) + ((b[d] & bit) != 0);
+            if (occ[i] == 1) {
+                ++single;
+                if (b[d] & bit) beta_seen = 1;
+                else if (beta_seen) canonical = 0;
+            }
+        }
+        if (!canonical || single < two_S) continue;
+        const int32_t beta = (single - two_S) / 2;
+        dim += axial_choose(single, beta) - axial_choose(single, beta - 1);
+        if (s->lambda) continue;
+        int32_t pairs = 0, invariant = 1;
+        for (int32_t i = 0; i < s->n_pair; ++i) {
+            const int32_t x = occ[s->even[i]], y = occ[s->odd[i]];
+            if (x != y) { invariant = 0; break; }
+            if (x == 1) ++pairs;
+        }
+        if (invariant) trace += axial_mirror_trace(single, pairs, beta) - axial_mirror_trace(single, pairs, beta - 1);
+    }
+    if (s->reflection) {
+        dim += s->reflection * trace;
+        if (dim % 2 != 0) return -1;
+        dim /= 2;
+    }
+    return (dim < 0 || dim > s->nd) ? -1 : (int32_t)dim;
+}
+
+AIM_INTERNAL int32_t aim_axial_ci_create(
+    const aim_axial_orbitals *p, int32_t first, int32_t n, int32_t nd, const uint32_t *a, const uint32_t *b,
+    int32_t na, int32_t nb, int32_t two_S, int32_t lambda, int32_t parity, int32_t reflection, aim_axial_ci **out)
+{
+    if (!out) return AIM_ERR_ARG;
+    *out = NULL;
+    if (!p || first < 0 || n < 1 || first > p->n_mo - n || nd < 1 || !a || !b ||
+        lambda < 0 || reflection < -1 || reflection > 1 || (!lambda && !reflection) ||
+        (p->frame.centrosymmetric ? (parity != 1 && parity != -1) : parity != 0)) return AIM_ERR_ARG;
+    if (n > 12 || (size_t)nd > SIZE_MAX / (2u * sizeof(int32_t))) return AIM_ERR_RANGE;
+    const int32_t *space = p->space + first;
+    for (int32_t i = 0; i < first; ++i)
+        for (int32_t j = first + n; j < p->n_mo; ++j)
+            if (p->space[i] == p->space[j]) return AIM_ERR_UNSUPPORTED;
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t j = 0; j < p->n_mo; ++j)
+            if ((j < first || j >= first + n) && space[i] == p->space[j]) return AIM_ERR_UNSUPPORTED;
+    aim_axial_ci *s = (aim_axial_ci *)calloc(1u, sizeof(*s));
+    if (!s) return AIM_ERR_NOMEM;
+    s->nd = nd;
+    s->lambda = lambda;
+    s->reflection = reflection;
+    s->tolerance = p->tolerance;
+    s->M = (int32_t *)malloc(2u * (size_t)nd * sizeof(int32_t));
+    if (!s->M) { aim_axial_ci_destroy(s); return AIM_ERR_NOMEM; }
+    s->F = s->M + nd;
+    int32_t rc = aim_gas_spin_projector_create(n, nd, a, b, na, nb, two_S, p->tolerance, &s->spin);
+    if (rc == AIM_OK && aim_gas_spin_projector_target_two_spin_S(s->spin) != two_S)
+        rc = AIM_ERR_PRECISION;
+    double U[144], V[144];
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t j = 0; j < n; ++j) {
+            U[axial_at(i, j, n)] = p->Q[axial_at(first + i, first + j, p->n_mo)];
+            V[axial_at(j, i, n)] = U[axial_at(i, j, n)];
+        }
+    if (rc == AIM_OK) rc = aim_sym_det_action_plan_create(n, nd, a, b, space, V, p->tolerance, &s->to_real);
+    if (rc == AIM_OK) rc = aim_sym_det_action_plan_create(n, nd, a, b, space, U, p->tolerance, &s->from_real);
+    for (int32_t i = 0; i < n && rc == AIM_OK; ++i) {
+        const int32_t j = p->partner[first + i] - first;
+        if (j <= i) continue;
+        rc = aim_sym_det_action_check_pair(s->to_real, i, j);
+        s->even[s->n_pair] = i;
+        s->odd[s->n_pair++] = j;
+    }
+    if (rc != AIM_OK) { aim_axial_ci_destroy(s); return rc; }
+
+    /* F is diagonal in the real basis. M is diagonal in the circular
+     * basis, whose two slots have signed m = +/- lambda. Inversion is
+     * diagonal in both bases. Inactive closed shells contribute +1. */
+    for (int32_t d = 0; d < nd; ++d) {
+        int32_t M = 0, F = 1, P = 1;
+        for (int32_t i = 0; i < n; ++i) {
+            const int32_t j = first + i;
+            const int32_t occ = (int32_t)(((a[d] >> i) & 1u) + ((b[d] >> i) & 1u));
+            M += occ * p->lambda[j] * p->reflection[j];
+            if (occ == 1) {
+                F *= p->reflection[j];
+                P *= p->parity[j];
+            }
+        }
+        s->M[d] = M;
+        s->F[d] = (parity && P != parity) ? 0 : F;
+    }
+    s->rank = axial_ci_dimension(s, n, a, b, two_S);
+    if (s->rank < 0 || s->rank > aim_gas_spin_projector_rank(s->spin)) {
+        aim_axial_ci_destroy(s); return AIM_ERR_PRECISION;
+    }
+    if (!s->rank) { aim_axial_ci_destroy(s); return AIM_ERR_UNSUPPORTED; }
+    *out = s;
+    return AIM_OK;
+}
+
+static int32_t axial_ci_action(
+    const aim_axial_ci *s, int32_t nd, int32_t nv, const double *in, double *out, int partner)
+{
+    if (!s || nd != s->nd || nv <= 0 || !in || !out || (partner && !s->lambda)) return AIM_ERR_ARG;
+    if ((size_t)nv > SIZE_MAX / sizeof(double) / (size_t)nd) return AIM_ERR_RANGE;
+    const size_t length = (size_t)nv * (size_t)nd;
+    double *im = (double *)calloc(length, sizeof(double));
+    if (!im) return AIM_ERR_NOMEM;
+    int32_t rc = aim_gas_spin_projector_apply(s->spin, nd, nv, in, out);
+    if (rc == AIM_OK) rc = aim_sym_det_action_plan_apply(s->to_real, nv, out, out);
+    if (rc == AIM_OK)
+        for (size_t k = 0; k < length; ++k) {
+            const int32_t sign = s->F[k % (size_t)nd];
+            if (!sign || (s->reflection && sign != s->reflection)) out[k] = 0.0;
+        }
+    for (int32_t k = 0; k < s->n_pair && rc == AIM_OK; ++k)
+        rc = aim_sym_det_action_circular_pair(s->to_real, s->even[k], s->odd[k], 0, nv, out, im);
+    if (rc == AIM_OK) {
+        for (size_t k = 0; k < length; ++k) {
+            const int32_t M = s->M[k % (size_t)nd];
+            if (abs(M) != s->lambda) out[k] = im[k] = 0.0;
+            else if (partner) {
+                const double phase = M > 0 ? 1.0 : -1.0;
+                const double re = out[k];
+                out[k] = phase * im[k];
+                im[k] = -phase * re;
+            }
+        }
+    }
+    for (int32_t k = s->n_pair - 1; k >= 0 && rc == AIM_OK; --k)
+        rc = aim_sym_det_action_circular_pair(s->to_real, s->even[k], s->odd[k], 1, nv, out, im);
+    for (int32_t v = 0; v < nv && rc == AIM_OK; ++v) {
+        double norm = 1.0, residual = 0.0;
+        for (int32_t d = 0; d < nd; ++d) {
+            const size_t k = axial_at(v, d, nd);
+            axial_residual(&residual, im[k]);
+            if (!isfinite(out[k])) { rc = AIM_ERR_RANGE; break; }
+            norm = fmax(norm, fabs(out[k]));
+        }
+        if (residual > s->tolerance * norm) rc = AIM_ERR_UNSUPPORTED;
+    }
+    if (rc == AIM_OK) rc = aim_sym_det_action_plan_apply(s->from_real, nv, out, out);
+    free(im);
+    return rc;
+}
+
+AIM_INTERNAL int32_t aim_axial_ci_apply(
+    void *sector, int32_t n_det, int32_t n_vec, const double *in, double *out)
+{
+    return axial_ci_action((const aim_axial_ci *)sector, n_det, n_vec, in, out, 0);
+}
+
+AIM_INTERNAL int32_t aim_axial_ci_partner(
+    void *sector, int32_t n_det, int32_t n_vec, const double *in, double *out)
+{
+    return axial_ci_action((const aim_axial_ci *)sector, n_det, n_vec, in, out, 1);
+}
