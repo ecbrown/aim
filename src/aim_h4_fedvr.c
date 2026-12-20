@@ -753,9 +753,171 @@ static int32_t aim_h4_cell_cusp(
     return AIM_OK;
 }
 
+typedef struct aim_h4_cell_task_result {
+    int32_t rc;
+    int32_t n_local;
+    double error;
+    int64_t evaluations;
+    char detail[512];
+} aim_h4_cell_task_result;
+
+typedef struct aim_h4_cell_batch {
+    const aim_ctx *ctx;
+    const aim_h4_fedvr_space *space;
+    const aim_h4_fedvr_options *options;
+    const double *charges;
+    const double *centres;
+    int32_t n_centres;
+    const double (*shape)[AIM_H4_FEDVR_MAX_ORDER + 1];
+    const int32_t *orbit_cell;
+    int32_t first_orbit;
+    size_t max_local;
+    size_t max_components;
+    double *values;
+    int32_t *basis;
+    aim_h4_cell_task_result *result;
+} aim_h4_cell_batch;
+
+static void aim_h4_cell_batch_range(aim_int begin, aim_int end, int32_t worker, void *arg)
+{
+    (void)worker;
+    aim_h4_cell_batch *batch = (aim_h4_cell_batch *)arg;
+    const int32_t n_elem = batch->space->n_elements_per_axis;
+    const size_t n_elem_sz = (size_t)n_elem;
+    for (aim_int task = begin; task < end; ++task) {
+        const size_t slot = (size_t)task;
+        const size_t flat = (size_t)batch->orbit_cell[(size_t)batch->first_orbit + slot];
+        const size_t n2 = n_elem_sz * n_elem_sz;
+        const int32_t element[3] = {
+            (int32_t)(flat / n2), (int32_t)((flat / n_elem_sz) % n_elem_sz),
+            (int32_t)(flat % n_elem_sz)
+        };
+        aim_h4_cell_task_result *result = &batch->result[slot];
+        result->rc = AIM_OK;
+        result->n_local = 0;
+        result->error = 0.0;
+        result->evaluations = 0;
+        result->detail[0] = '\0';
+        aim_error_detail_clear();
+        double *values = batch->values + slot * batch->max_components;
+        int32_t *basis = batch->basis + slot * batch->max_local;
+        memset(values, 0, batch->max_components * sizeof(double));
+        aim_h4_local_cell cell;
+        int32_t rc = aim_h4_cell_create(batch->space, element, &cell);
+        if (rc == AIM_OK && cell.n_local > 0) {
+            int32_t cusp = -1;
+            double corner[3] = {0.0, 0.0, 0.0}, direction[3] = {0.0, 0.0, 0.0};
+            rc = aim_h4_cell_cusp(&cell, batch->n_centres, batch->centres, &cusp, corner, direction);
+            if (rc == AIM_OK && (cusp < 0 || batch->n_centres > 1)) {
+                double error = 0.0;
+                int64_t evaluations = 0;
+                rc = aim_h4_cell_integrate(batch->ctx, batch->space, batch->options,
+                                           batch->charges, batch->centres, batch->n_centres,
+                                           batch->shape, &cell, 0, cusp, 0, NULL, NULL,
+                                           values, &error, &evaluations);
+                result->error += error;
+                result->evaluations += evaluations;
+            }
+            if (rc == AIM_OK && cusp >= 0) {
+                for (int32_t pivot = 0; pivot < 3 && rc == AIM_OK; ++pivot) {
+                    double error = 0.0;
+                    int64_t evaluations = 0;
+                    rc = aim_h4_cell_integrate(batch->ctx, batch->space, batch->options,
+                                               batch->charges, batch->centres, batch->n_centres,
+                                               batch->shape, &cell, 1, cusp, pivot, corner, direction,
+                                               values, &error, &evaluations);
+                    result->error += error;
+                    result->evaluations += evaluations;
+                }
+            }
+            if (rc == AIM_OK) {
+                result->n_local = cell.n_local;
+                memcpy(basis, cell.local_basis, (size_t)cell.n_local * sizeof(int32_t));
+            }
+            aim_h4_cell_destroy(&cell);
+        } else if (rc == AIM_OK) {
+            aim_h4_cell_destroy(&cell);
+        }
+        result->rc = rc;
+        if (rc != AIM_OK) {
+            const char *detail = aim_last_error_detail();
+            if (detail && detail[0]) (void)snprintf(result->detail, sizeof(result->detail), "%s", detail);
+        }
+    }
+}
+
+static int32_t aim_h4_cell_orbit_list(
+    int32_t n_elem, const aim_h4_td_operation ops[AIM_H4_FEDVR_NOPS], int32_t use_orbits,
+    int32_t *n_orbits_out, int32_t **cell_out, int32_t **multiplicity_out)
+{
+    if (n_orbits_out) *n_orbits_out = 0;
+    if (cell_out) *cell_out = NULL;
+    if (multiplicity_out) *multiplicity_out = NULL;
+    if (n_elem < 1 || !n_orbits_out || !cell_out || !multiplicity_out || (use_orbits && !ops))
+        return AIM_ERR_ARG;
+    const size_t n = (size_t)n_elem;
+    if (n > SIZE_MAX / n || n * n > SIZE_MAX / n) return AIM_ERR_RANGE;
+    const size_t n_cells = n * n * n;
+    if (n_cells > (size_t)INT32_MAX || n_cells > SIZE_MAX / sizeof(int32_t)) return AIM_ERR_RANGE;
+    int32_t *cell = (int32_t *)malloc(n_cells * sizeof(int32_t));
+    int32_t *multiplicity = (int32_t *)malloc(n_cells * sizeof(int32_t));
+    unsigned char *visited = use_orbits ? (unsigned char *)calloc(n_cells, sizeof(unsigned char)) : NULL;
+    if (!cell || !multiplicity || (use_orbits && !visited)) {
+        free(cell); free(multiplicity); free(visited);
+        return AIM_ERR_NOMEM;
+    }
+    int32_t n_orbits = 0;
+    if (!use_orbits) {
+        for (size_t id = 0; id < n_cells; ++id) {
+            cell[n_orbits] = (int32_t)id;
+            multiplicity[n_orbits] = 1;
+            ++n_orbits;
+        }
+    } else {
+        for (size_t id = 0; id < n_cells; ++id) {
+            if (visited[id]) continue;
+            const int32_t input[3] = {
+                (int32_t)(id / (n * n)), (int32_t)((id / n) % n), (int32_t)(id % n)
+            };
+            size_t orbit_ids[AIM_H4_FEDVR_NOPS];
+            int32_t orbit_size = 0;
+            for (int32_t g = 0; g < AIM_H4_FEDVR_NOPS; ++g) {
+                int32_t image[3];
+                for (int32_t axis = 0; axis < 3; ++axis) {
+                    const int32_t source = input[(int32_t)ops[g].permutation[axis]];
+                    image[axis] = (ops[g].sign[axis] > 0) ? source : n_elem - 1 - source;
+                }
+                const size_t image_id = ((size_t)image[0] * n + (size_t)image[1]) * n + (size_t)image[2];
+                int32_t seen = 0;
+                for (int32_t k = 0; k < orbit_size; ++k) if (orbit_ids[k] == image_id) { seen = 1; break; }
+                if (!seen) orbit_ids[orbit_size++] = image_id;
+            }
+            if (orbit_size < 1 || orbit_size > AIM_H4_FEDVR_NOPS || n_orbits >= (int32_t)n_cells) {
+                free(cell); free(multiplicity); free(visited);
+                return AIM_ERR_PRECISION;
+            }
+            for (int32_t k = 0; k < orbit_size; ++k) {
+                if (visited[orbit_ids[k]]) {
+                    free(cell); free(multiplicity); free(visited);
+                    return AIM_ERR_PRECISION;
+                }
+                visited[orbit_ids[k]] = 1u;
+            }
+            cell[n_orbits] = (int32_t)id;
+            multiplicity[n_orbits] = orbit_size;
+            ++n_orbits;
+        }
+    }
+    free(visited);
+    *n_orbits_out = n_orbits;
+    *cell_out = cell;
+    *multiplicity_out = multiplicity;
+    return AIM_OK;
+}
+
 static int32_t aim_h4_assemble_potential(
     const aim_ctx *ctx, aim_h4_fedvr_space *space, const aim_h4_fedvr_options *options,
-    int32_t n_centres, const double *charges, const double *centres)
+    int32_t n_centres, const double *charges, const double *centres, int32_t use_cell_orbits)
 {
     const int32_t n_elem = space->n_elements_per_axis;
     const int32_t p = space->polynomial_degree;
@@ -770,52 +932,91 @@ static int32_t aim_h4_assemble_potential(
         ((double)n_elem * (double)n_elem * (double)n_elem);
     aim_h4_fedvr_options local_options = *options;
     local_options.potential_abs_tol = cell_abs_tol;
-    int32_t rc = AIM_OK;
-    for (int32_t ex = 0; ex < n_elem && rc == AIM_OK; ++ex) {
-        for (int32_t ey = 0; ey < n_elem && rc == AIM_OK; ++ey) {
-            for (int32_t ez = 0; ez < n_elem && rc == AIM_OK; ++ez) {
-                const int32_t e[3] = {ex, ey, ez};
-                aim_h4_local_cell cell;
-                rc = aim_h4_cell_create(space, e, &cell);
-                if (rc != AIM_OK) break;
-                if (cell.n_local == 0) { aim_h4_cell_destroy(&cell); continue; }
-                const size_t ncomp = (size_t)cell.n_local * (size_t)cell.n_local;
-                double *values = (double *)calloc(ncomp, sizeof(double));
-                if (!values) { aim_h4_cell_destroy(&cell); rc = AIM_ERR_NOMEM; break; }
-                int32_t cusp = -1;
-                double corner[3] = {0.0, 0.0, 0.0}, direction[3] = {0.0, 0.0, 0.0};
-                rc = aim_h4_cell_cusp(&cell, n_centres, centres, &cusp, corner, direction);
-                double error = 0.0;
-                int64_t evals = 0;
-                if (rc == AIM_OK && (cusp < 0 || n_centres > 1)) {
-                    rc = aim_h4_cell_integrate(ctx, space, &local_options, charges, centres, n_centres,
-                                               shape_readonly, &cell, 0, cusp, 0, NULL, NULL,
-                                               values, &error, &evals);
-                }
-                space->report.potential_error_estimate += error;
-                space->report.potential_n_evals += evals;
-                if (rc == AIM_OK && cusp >= 0) {
-                    for (int32_t pivot = 0; pivot < 3 && rc == AIM_OK; ++pivot) {
-                        double singular_error = 0.0;
-                        int64_t singular_evals = 0;
-                        rc = aim_h4_cell_integrate(ctx, space, &local_options, charges, centres, n_centres,
-                                                   shape_readonly, &cell, 1, cusp, pivot, corner, direction,
-                                                   values, &singular_error, &singular_evals);
-                        space->report.potential_error_estimate += singular_error;
-                        space->report.potential_n_evals += singular_evals;
-                    }
-                }
-                if (rc == AIM_OK) {
-                    for (int32_t i = 0; i < cell.n_local; ++i)
-                        for (int32_t j = 0; j < cell.n_local; ++j)
-                            space->V_y[(size_t)cell.local_basis[i] * nb + (size_t)cell.local_basis[j]] +=
-                                values[(size_t)i * (size_t)cell.n_local + (size_t)j];
-                } else if (rc == AIM_ERR_CONVERGE) space->report.potential_unconverged = 1;
-                free(values);
-                aim_h4_cell_destroy(&cell);
-            }
-        }
+    aim_h4_td_operation ops[AIM_H4_FEDVR_NOPS] = {0};
+    /* Reuse is exact only when both the supplied centres and shared mesh have zero residual. */
+    const int32_t exact_cell_symmetry = use_cell_orbits &&
+        space->report.td_geometry_residual == 0.0 && space->report.td_mesh_residual == 0.0;
+    if (exact_cell_symmetry && aim_h4_td_operations(ops) != AIM_H4_FEDVR_NOPS) return AIM_ERR_PRECISION;
+    int32_t n_orbits = 0, *orbit_cell = NULL, *orbit_size = NULL;
+    int32_t rc = aim_h4_cell_orbit_list(n_elem, ops, exact_cell_symmetry,
+                                        &n_orbits, &orbit_cell, &orbit_size);
+    if (rc != AIM_OK) return rc;
+    const size_t width = (size_t)p + 1u;
+    const size_t max_local = width * width * width;
+    if (max_local > SIZE_MAX / max_local) { free(orbit_cell); free(orbit_size); return AIM_ERR_RANGE; }
+    const size_t max_components = max_local * max_local;
+    if (max_components > SIZE_MAX / sizeof(double)) { free(orbit_cell); free(orbit_size); return AIM_ERR_RANGE; }
+    const size_t panel_count = (size_t)options->quadrature_max_panels;
+    if (max_components > SIZE_MAX / (2u * sizeof(double)) / panel_count) {
+        free(orbit_cell); free(orbit_size); return AIM_ERR_RANGE;
     }
+    const size_t per_rule_bytes = max_components * 2u * panel_count * sizeof(double);
+    if (max_local > SIZE_MAX / sizeof(int32_t) ||
+        max_components * sizeof(double) > SIZE_MAX - max_local * sizeof(int32_t) - sizeof(aim_h4_cell_task_result) ||
+        per_rule_bytes > (SIZE_MAX - max_components * sizeof(double) -
+                          max_local * sizeof(int32_t) - sizeof(aim_h4_cell_task_result)) / 2u) {
+        free(orbit_cell); free(orbit_size); return AIM_ERR_RANGE;
+    }
+    const size_t per_task_bytes = max_components * sizeof(double) + max_local * sizeof(int32_t) +
+                                  sizeof(aim_h4_cell_task_result) + 2u * per_rule_bytes;
+    const size_t parallel_workspace_budget = (size_t)256u * 1024u * 1024u;
+    size_t batch_capacity = (size_t)(ctx ? aim_ctx_num_threads(ctx) : 1);
+    if (batch_capacity < 1u) batch_capacity = 1u;
+    if (batch_capacity > (size_t)n_orbits) batch_capacity = (size_t)n_orbits;
+    const size_t memory_capacity = parallel_workspace_budget / per_task_bytes;
+    if (memory_capacity > 0u && batch_capacity > memory_capacity) batch_capacity = memory_capacity;
+    if (batch_capacity < 1u) batch_capacity = 1u;
+    if (batch_capacity > SIZE_MAX / (max_components * sizeof(double)) ||
+        batch_capacity > SIZE_MAX / (max_local * sizeof(int32_t)) ||
+        batch_capacity > SIZE_MAX / sizeof(aim_h4_cell_task_result)) {
+        free(orbit_cell); free(orbit_size); return AIM_ERR_RANGE;
+    }
+    double *batch_values = (double *)calloc(batch_capacity * max_components, sizeof(double));
+    int32_t *batch_basis = (int32_t *)malloc(batch_capacity * max_local * sizeof(int32_t));
+    aim_h4_cell_task_result *batch_result =
+        (aim_h4_cell_task_result *)calloc(batch_capacity, sizeof(aim_h4_cell_task_result));
+    if (!batch_values || !batch_basis || !batch_result) {
+        free(orbit_cell); free(orbit_size); free(batch_values); free(batch_basis); free(batch_result);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t first = 0; first < n_orbits && rc == AIM_OK; ) {
+        const int32_t count = (size_t)(n_orbits - first) < batch_capacity ? n_orbits - first : (int32_t)batch_capacity;
+        aim_h4_cell_batch batch = {
+            ctx, space, &local_options, charges, centres, n_centres, shape_readonly,
+            orbit_cell, first, max_local, max_components, batch_values, batch_basis, batch_result
+        };
+        aim_parallel_for(ctx, (aim_int)count, aim_h4_cell_batch_range, &batch);
+        for (int32_t slot = 0; slot < count; ++slot) {
+            const aim_h4_cell_task_result *result = &batch_result[slot];
+            if (result->rc != AIM_OK) {
+                rc = result->rc;
+                if (rc == AIM_ERR_CONVERGE) space->report.potential_unconverged = 1;
+                if (result->detail[0]) aim_error_detail_set("%s", result->detail);
+                else aim_error_detail_set("adaptive Coulomb integration failed for cell orbit representative %d with status %d",
+                                          (int)orbit_cell[first + slot], (int)rc);
+                break;
+            }
+            const int32_t multiplicity = orbit_size[first + slot];
+            const size_t local_n = (size_t)result->n_local;
+            const int32_t *basis = batch_basis + (size_t)slot * max_local;
+            const double *values = batch_values + (size_t)slot * max_components;
+            /* A1 basis functions and the accepted Coulomb operator are invariant on each cell orbit.
+             * Weight the embedded error for the full orbit, but retain the actual work count. */
+            space->report.potential_error_estimate += (double)multiplicity * result->error;
+            if (result->evaluations > INT64_MAX - space->report.potential_n_evals) {
+                rc = AIM_ERR_RANGE;
+                aim_error_detail_set("adaptive Coulomb cell evaluation count exceeds the report range");
+                break;
+            }
+            space->report.potential_n_evals += result->evaluations;
+            for (size_t i = 0; i < local_n; ++i)
+                for (size_t j = 0; j < local_n; ++j)
+                    space->V_y[(size_t)basis[i] * nb + (size_t)basis[j]] +=
+                        (double)multiplicity * values[i * local_n + j];
+        }
+        first += count;
+    }
+    free(orbit_cell); free(orbit_size); free(batch_values); free(batch_basis); free(batch_result);
     if (rc != AIM_OK) return rc;
     double scale = 1.0, defect = 0.0;
     for (int32_t i = 0; i < space->n_basis; ++i) {
@@ -847,13 +1048,14 @@ void aim_h4_fedvr_space_destroy(aim_h4_fedvr_space *space)
     free(space);
 }
 
-AIM_MAYBE_UNUSED int32_t aim_h4_fedvr_build_td_a1(
+static int32_t aim_h4_fedvr_build_td_a1_mode(
     const aim_ctx *ctx,
     const aim_h4_fedvr_options *options,
     int32_t n_centres,
     const double *nuclear_charges,
     const double *centres_y,
-    aim_h4_fedvr_space **space_out)
+    aim_h4_fedvr_space **space_out,
+    int32_t use_cell_orbits)
 {
     if (space_out) *space_out = NULL;
     if (!space_out || !options || n_centres < 1 || !nuclear_charges || !centres_y ||
@@ -937,7 +1139,9 @@ AIM_MAYBE_UNUSED int32_t aim_h4_fedvr_build_td_a1(
     rc = aim_h4_assemble_1d(space->polynomial_degree, n_elements, space->knots_y, &M, &K, &B, &C);
     if (rc == AIM_OK) rc = aim_h4_assemble_tensor_matrices(space, M, K, B, C);
     free(M); free(K); free(B); free(C);
-    if (rc == AIM_OK) rc = aim_h4_assemble_potential(ctx, space, options, n_centres, nuclear_charges, centres_y);
+    if (rc == AIM_OK)
+        rc = aim_h4_assemble_potential(ctx, space, options, n_centres,
+                                       nuclear_charges, centres_y, use_cell_orbits);
     if (rc != AIM_OK) {
         if (rc == AIM_ERR_CONVERGE) {
             space->report.potential_unconverged = 1;
@@ -949,6 +1153,30 @@ AIM_MAYBE_UNUSED int32_t aim_h4_fedvr_build_td_a1(
     *space_out = space;
     aim_error_detail_clear();
     return AIM_OK;
+}
+
+AIM_MAYBE_UNUSED int32_t aim_h4_fedvr_build_td_a1(
+    const aim_ctx *ctx,
+    const aim_h4_fedvr_options *options,
+    int32_t n_centres,
+    const double *nuclear_charges,
+    const double *centres_y,
+    aim_h4_fedvr_space **space_out)
+{
+    return aim_h4_fedvr_build_td_a1_mode(ctx, options, n_centres,
+                                         nuclear_charges, centres_y, space_out, 1);
+}
+
+AIM_MAYBE_UNUSED int32_t aim_h4_fedvr_build_td_a1_direct_cells(
+    const aim_ctx *ctx,
+    const aim_h4_fedvr_options *options,
+    int32_t n_centres,
+    const double *nuclear_charges,
+    const double *centres_y,
+    aim_h4_fedvr_space **space_out)
+{
+    return aim_h4_fedvr_build_td_a1_mode(ctx, options, n_centres,
+                                         nuclear_charges, centres_y, space_out, 0);
 }
 
 AIM_MAYBE_UNUSED int32_t aim_h4_fedvr_ground_a1(

@@ -2872,6 +2872,14 @@ AIM_INTERNAL int32_t aim_h4_fedvr_build_td_a1(
     const double *nuclear_charges,
     const double *centres_y,
     aim_h4_fedvr_space **space_out);
+/* Small direct-cell quadrature reference used to audit Td cell-orbit reuse. */
+AIM_INTERNAL int32_t aim_h4_fedvr_build_td_a1_direct_cells(
+    const aim_ctx *ctx,
+    const aim_h4_fedvr_options *options,
+    int32_t n_centres,
+    const double *nuclear_charges,
+    const double *centres_y,
+    aim_h4_fedvr_space **space_out);
 AIM_INTERNAL void aim_h4_fedvr_space_destroy(aim_h4_fedvr_space *space);
 /* Lowest generalized A1 Ritz pair for H(a)=T_y/a^2+V_y/a. coefficients_out may
  * be NULL; otherwise it receives an S-normalized vector. residual_out may be

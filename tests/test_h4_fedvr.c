@@ -228,8 +228,11 @@ static int matrix_bilinears(const aim_h4_fedvr_space *space, const double *coeff
            isfinite(*dilation_gram) && *overlap > 0.0;
 }
 
-static double check_ground_ritz(const aim_h4_fedvr_space *space, double scale_a, const char *label)
+static double check_ground_ritz(const aim_h4_fedvr_space *space, double scale_a, const char *label,
+                                double *derivative_out, double *dilation_gram_out)
 {
+    if (derivative_out) *derivative_out = NAN;
+    if (dilation_gram_out) *dilation_gram_out = NAN;
     const size_t n = (size_t)space->n_basis;
     double *coeff = (double *)malloc(n * sizeof(double));
     if (!coeff) {
@@ -251,6 +254,10 @@ static double check_ground_ritz(const aim_h4_fedvr_space *space, double scale_a,
         CHECK(isfinite(residual) && residual <= 1e-8,
               "%s generalized Ritz residual is certified (%.3g)", label, residual);
         CHECK(q >= -1e-10, "%s direct dilation Gram is nonnegative (%.9g)", label, q);
+        if (derivative_out)
+            *derivative_out = -2.0 * kinetic * scale_inv * scale_inv * scale_inv -
+                              potential * scale_inv * scale_inv;
+        if (dilation_gram_out) *dilation_gram_out = q;
     }
     free(coeff);
     return energy;
@@ -283,7 +290,7 @@ static void check_single_coulomb(aim_ctx *ctx)
     (void)check_matrix(space, space->V_y, 0, "single-center Coulomb matrix");
     (void)check_matrix(space, space->D_y, 1, "single-center dilation matrix");
     (void)check_matrix(space, space->Q_y, 0, "single-center dilation Gram matrix");
-    const double ground_small = check_ground_ritz(space, 1.0, "single-Coulomb H 1s");
+    const double ground_small = check_ground_ritz(space, 1.0, "single-Coulomb H 1s", NULL, NULL);
     CHECK(isfinite(ground_small) && ground_small > -0.5001 && ground_small < -0.40,
           "single-Coulomb generalized ground Ritz value approaches the exact -1/2 Ha limit (got %.9g)",
           ground_small);
@@ -329,7 +336,7 @@ static void check_single_coulomb(aim_ctx *ctx)
         }
         CHECK(space->report.dirichlet_boundary == 1 && space->report.half_width_y == 7.0,
               "wider calculation reports the expanded Dirichlet domain");
-        const double ground_wide = check_ground_ritz(space, 1.0, "wider single-Coulomb H 1s");
+        const double ground_wide = check_ground_ritz(space, 1.0, "wider single-Coulomb H 1s", NULL, NULL);
         CHECK(isfinite(energy_wide) && fabs(energy_wide - energy_small) < 0.08,
               "single-Coulomb Slater quotient is stable when the open-domain box expands (%.9g -> %.9g)",
               energy_small, energy_wide);
@@ -360,7 +367,7 @@ static void check_hydrogenic_ritz_ladder(aim_ctx *ctx)
         CHECK(rc == AIM_OK, "hydrogenic h/p ladder level %d build (%d): %s",
               (int)level, (int)rc, aim_last_error_detail());
         if (rc != AIM_OK) return;
-        energy[level] = check_ground_ritz(space, 1.0, "hydrogenic h/p ladder");
+        energy[level] = check_ground_ritz(space, 1.0, "hydrogenic h/p ladder", NULL, NULL);
         n_basis[level] = space->n_basis;
         CHECK(space->report.n_td_operations == 24 && space->report.td_projector_residual == 0.0,
               "hydrogenic h/p ladder level %d remains Td A1", (int)level);
@@ -533,6 +540,90 @@ static void check_physical_scaled_packet(const aim_h4_fedvr_space *space)
     free(channel_im);
 }
 
+static double ground_energy_at_scale(const aim_h4_fedvr_space *space, double scale_a, const char *label)
+{
+    double energy = NAN;
+    const int32_t rc = aim_h4_fedvr_ground_a1(space, scale_a, &energy, NULL, NULL);
+    CHECK(rc == AIM_OK, "%s generalized Ritz solve at a=%.6g (%d): %s",
+          label, scale_a, (int)rc, aim_last_error_detail());
+    return energy;
+}
+
+static void check_compact_h4_physical_ladder(aim_ctx *ctx)
+{
+    static const int32_t degree[] = {2, 2, 3, 2};
+    static const int32_t refinement[] = {0, 1, 1, 1};
+    static const double half_width[] = {2.0, 2.0, 2.0, 3.0};
+    const double scale_a = 2.0;
+    const double step = 2e-3;
+    const double s = 1.0 / (2.0 * sqrt(2.0));
+    const double charge[4] = {1.0, 1.0, 1.0, 1.0};
+    const double centre[12] = {
+         s,  s,  s,
+         s, -s, -s,
+        -s,  s, -s,
+        -s, -s,  s
+    };
+    printf("compact Td ladder: scaled y vertices are ±1/(2√2), physical edge a=%.1f bohr\n", scale_a);
+    double energy[4] = {NAN, NAN, NAN, NAN};
+    double derivative[4] = {NAN, NAN, NAN, NAN};
+    double q_expectation[4] = {NAN, NAN, NAN, NAN};
+    int32_t n_basis[4] = {0, 0, 0, 0};
+    for (int32_t level = 0; level < 4; ++level) {
+        const aim_h4_fedvr_options options = {
+            degree[level], refinement[level], half_width[level], 2e-5, 2e-5, 64, 16
+        };
+        aim_h4_fedvr_space *space = NULL;
+        const int32_t rc = aim_h4_fedvr_build_td_a1(ctx, &options, 4, charge, centre, &space);
+        CHECK(rc == AIM_OK, "compact Td h/p/domain level %d build (%d): %s",
+              (int)level, (int)rc, aim_last_error_detail());
+        if (rc != AIM_OK) return;
+        CHECK(space->report.n_td_operations == 24 && space->report.td_projector_residual == 0.0 &&
+                  space->report.td_mesh_residual <= 1e-12,
+              "compact Td level %d certifies the full group and symmetry-closed mesh", (int)level);
+        energy[level] = check_ground_ritz(space, scale_a, "compact physical Td H4^3+",
+                                          &derivative[level], &q_expectation[level]);
+        n_basis[level] = space->n_basis;
+        const double nuclear_repulsion = 6.0 / scale_a;
+        const double total = energy[level] + nuclear_repulsion;
+        const double total_derivative = derivative[level] - 6.0 / (scale_a * scale_a);
+        const double e_plus = ground_energy_at_scale(space, scale_a + step, "compact physical Td H4^3+ plus step");
+        const double e_minus = ground_energy_at_scale(space, scale_a - step, "compact physical Td H4^3+ minus step");
+        const double total_plus = e_plus + 6.0 / (scale_a + step);
+        const double total_minus = e_minus + 6.0 / (scale_a - step);
+        const double finite_difference = (total_plus - total_minus) / (2.0 * step);
+        CHECK(isfinite(total) && fabs((total - energy[level]) - 3.0) <= 1e-14,
+              "compact level %d includes Vnn=6/a=3 in physical total energy", (int)level);
+        CHECK(isfinite(total_derivative) && isfinite(finite_difference) &&
+                  fabs(total_derivative - finite_difference) <= 5e-5 * fmax(1.0, fabs(total_derivative)),
+              "compact level %d Hellmann-Feynman dE_total/da matches centered scale difference "
+              "(%.9g vs %.9g Ha/bohr)",
+              (int)level, total_derivative, finite_difference);
+        CHECK(isfinite(q_expectation[level]) && q_expectation[level] >= -1e-10,
+              "compact level %d has a finite nonnegative direct dilation Gram expectation", (int)level);
+        if (level == 1) {
+            CHECK(n_basis[level] > n_basis[0] && energy[level] <= energy[0] + 5e-5,
+                  "compact cusp h refinement lowers or preserves the nested Ritz value");
+        } else if (level == 2) {
+            CHECK(n_basis[level] > n_basis[1] && energy[level] <= energy[1] + 5e-5,
+                  "compact p refinement lowers or preserves the nested Ritz value");
+        } else if (level == 3) {
+            CHECK(fabs(energy[level] - energy[1]) < 0.2,
+                  "compact Dirichlet-domain expansion gives a bounded physical energy change "
+                  "(L=2 %.9g -> L=3 %.9g Ha)", energy[1], energy[level]);
+        }
+        printf("compact Td Ritz level %d: a=%.1f L=%.1f p=%d cusp_refinement=%d elements/axis=%d A1=%d "
+               "E_elec=%.12g E_nn=%.12g E_total=%.12g dE_elec/da=%.9g dE_total/da=%.9g fd=%.9g Q=%.9g "
+               "V_error_est=%.3g evals=%lld\n",
+               (int)level, scale_a, half_width[level], (int)degree[level], (int)refinement[level],
+               (int)space->report.n_elements_per_axis, (int)space->n_basis,
+               energy[level], nuclear_repulsion, total, derivative[level], total_derivative, finite_difference,
+               q_expectation[level], space->report.potential_error_estimate,
+               (long long)space->report.potential_n_evals);
+        aim_h4_fedvr_space_destroy(space);
+    }
+}
+
 static void check_tetrahedral_projection(aim_ctx *ctx)
 {
     const double compact_scale_a = 2.0;
@@ -568,9 +659,48 @@ static void check_tetrahedral_projection(aim_ctx *ctx)
     (void)check_matrix(space, space->V_y, 0, "tetrahedral Coulomb matrix");
     (void)check_matrix(space, space->D_y, 1, "tetrahedral dilation matrix");
     (void)check_matrix(space, space->Q_y, 0, "tetrahedral dilation Gram matrix");
-    const double electronic = check_ground_ritz(space, compact_scale_a, "compact Td H4^3+");
+    aim_h4_fedvr_space *direct_cells = NULL;
+    const int32_t direct_rc = aim_h4_fedvr_build_td_a1_direct_cells(
+        ctx, &options, 4, charge, centre, &direct_cells);
+    CHECK(direct_rc == AIM_OK, "independent direct-cell tetrahedral Coulomb assembly (%d): %s",
+          (int)direct_rc, aim_last_error_detail());
+    if (direct_rc == AIM_OK) {
+        double matrix_scale = 1.0, matrix_defect = 0.0;
+        if (space->n_basis == direct_cells->n_basis) {
+            for (size_t i = 0; i < (size_t)space->n_basis * (size_t)space->n_basis; ++i) {
+                matrix_scale = fmax(matrix_scale, fmax(fabs(space->V_y[i]), fabs(direct_cells->V_y[i])));
+                matrix_defect = fmax(matrix_defect, fabs(space->V_y[i] - direct_cells->V_y[i]));
+            }
+        } else {
+            matrix_defect = INFINITY;
+        }
+        const double allowed = 4.0 * (space->report.potential_error_estimate +
+                                      direct_cells->report.potential_error_estimate) +
+                               1e-10 * matrix_scale;
+        CHECK(space->n_basis == direct_cells->n_basis &&
+                  isfinite(matrix_defect) && matrix_defect <= allowed,
+              "Td cell-orbit V matrix matches independent full-cell quadrature within embedded estimates "
+              "(defect %.3g, allowed %.3g)", matrix_defect, allowed);
+        CHECK(space->report.potential_n_evals < direct_cells->report.potential_n_evals,
+              "Td cell-orbit reuse performs fewer actual quadrature evaluations (%lld < %lld)",
+              (long long)space->report.potential_n_evals,
+              (long long)direct_cells->report.potential_n_evals);
+        printf("H4 Td cell-orbit parity: V_max_defect=%.3g allowed=%.3g evaluations=%lld direct=%lld "
+               "embedded_error=%.3g direct=%.3g\n",
+               matrix_defect, allowed,
+               (long long)space->report.potential_n_evals,
+               (long long)direct_cells->report.potential_n_evals,
+               space->report.potential_error_estimate,
+               direct_cells->report.potential_error_estimate);
+        aim_h4_fedvr_space_destroy(direct_cells);
+    }
+    double electronic_derivative = NAN;
+    double dilation_gram = NAN;
+    const double electronic = check_ground_ritz(space, compact_scale_a, "compact Td H4^3+",
+                                                &electronic_derivative, &dilation_gram);
     const double nuclear_repulsion = 6.0 / compact_scale_a;
     const double total = electronic + nuclear_repulsion;
+    const double total_derivative = electronic_derivative - 6.0 / (compact_scale_a * compact_scale_a);
     /* Independent ChronusQ/PySCF STO-3G values at physical edge a=2 bohr; these are a finite-basis variational bound,
      * not the continuum target for this spectral finite space. */
     const double sto3g_electronic_reference = -2.21151333476256;
@@ -585,9 +715,11 @@ static void check_tetrahedral_projection(aim_ctx *ctx)
            (int)space->report.n_td_operations, (int)space->n_raw_basis, (int)space->n_basis,
            space->report.half_width_y, space->report.dilation_antisymmetry_defect,
            space->report.q_symmetry_defect);
-    printf("H4 compact a=%.1f bohr (y vertices ±1/(2√2)): E_elec=%.12g E_nn=%.12g E_total=%.12g Ha; "
-           "independent STO-3G variational upper bound E_elec=%.12g E_total=%.12g Ha\n",
-           compact_scale_a, electronic, nuclear_repulsion, total,
+    printf("H4 compact a=%.1f bohr (y vertices ±1/(2√2)): E_elec=%.12g E_nn=%.12g E_total=%.12g Ha "
+           "dE_elec/da=%.9g dE_total/da=%.9g Q=%.9g; independent STO-3G variational upper bound "
+           "E_elec=%.12g E_total=%.12g Ha\n",
+           compact_scale_a, electronic, nuclear_repulsion, total, electronic_derivative,
+           total_derivative, dilation_gram,
            sto3g_electronic_reference, sto3g_total_reference);
     check_physical_scaled_packet(space);
     aim_h4_fedvr_space_destroy(space);
@@ -603,16 +735,20 @@ static void check_tetrahedral_projection(aim_ctx *ctx)
 int main(int argc, char **argv)
 {
     const int ladder = argc == 2 && strcmp(argv[1], "ladder") == 0;
-    if (argc > 2 || (argc == 2 && !ladder)) {
-        fprintf(stderr, "usage: %s [ladder]\n", argv[0]);
+    const int physical = argc == 2 && strcmp(argv[1], "physical") == 0;
+    if (argc > 2 || (argc == 2 && !ladder && !physical)) {
+        fprintf(stderr, "usage: %s [ladder|physical]\n", argv[0]);
         return 2;
     }
     if (aim_test_experimental_skipped("H4 adaptive Td spectral Galerkin channel; set AIM_RUN_EXPERIMENTAL=1 to run"))
         return aim_test_status(0);
-    if (ladder) {
+    if (ladder || physical) {
         const char *run_ladder = getenv("AIM_RUN_H4_LADDER");
-        if (!run_ladder || strcmp(run_ladder, "1") != 0) {
-            aim_test_skip("larger H4 h/p Ritz ladder requires AIM_RUN_H4_LADDER=1");
+        const char *run_physical = getenv("AIM_RUN_H4_PHYSICAL_LADDER");
+        const char *gate = physical ? run_physical : run_ladder;
+        if (!gate || strcmp(gate, "1") != 0) {
+            aim_test_skip(physical ? "compact H4 physical scale ladder requires AIM_RUN_H4_PHYSICAL_LADDER=1"
+                                   : "hydrogenic h/p Ritz ladder requires AIM_RUN_H4_LADDER=1");
             return aim_test_status(0);
         }
     }
@@ -622,6 +758,7 @@ int main(int argc, char **argv)
         return 1;
     }
     if (ladder) check_hydrogenic_ritz_ladder(ctx);
+    else if (physical) check_compact_h4_physical_ladder(ctx);
     else {
         check_single_coulomb(ctx);
         check_tetrahedral_projection(ctx);

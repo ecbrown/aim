@@ -2505,6 +2505,9 @@ set_tests_properties(c_h4_fedvr_internal PROPERTIES TIMEOUT 300)
 # The nested spatial h/p convergence ladder is larger and requires a second explicit opt-in.
 add_test(NAME c_h4_fedvr_ladder_internal COMMAND test_h4_fedvr_c ladder)
 set_tests_properties(c_h4_fedvr_ladder_internal PROPERTIES TIMEOUT 1800)
+# The compact Td physical-scale h/p/domain and Hellmann-Feynman controls are separately opt-in.
+add_test(NAME c_h4_fedvr_physical_ladder_internal COMMAND test_h4_fedvr_c physical)
+set_tests_properties(c_h4_fedvr_physical_ladder_internal PROPERTIES TIMEOUT 1800)
 # Algebraic FE-DVR / scaled-coordinate nuclear operator primitives only.  The
 # synthetic channel fixture verifies the kernel and is not an H4 electronic state.
 aim_add_c_test_pair(c_h4_scale_fedvr h4_scale_fedvr LOCK h4_scale_fedvr)
@@ -2828,7 +2831,7 @@ set(AIM_LONG_TESTS c_keith_bader_oviedo_corpus c_observables_aromaticity c_examp
 # and did not finish in 12 min in an earlier run) and c_crystal_ias_grid more than 347 s
 # (not finished when it was stopped). The programs say why they are Skipped (aim_test_experimental_skipped).
 set(AIM_EXPERIMENTAL_TESTS c_crystals c_crystal_ias_grid c_hehp_tail_diagnostic c_h4_coulomb_explosion
-    c_h4_fedvr_internal c_h4_fedvr_ladder_internal c_h4_scale_fedvr)
+    c_h4_fedvr_internal c_h4_fedvr_ladder_internal c_h4_fedvr_physical_ladder_internal c_h4_scale_fedvr)
 list(APPEND _aim_worker_tests c_hehp_tail_diagnostic c_h2p_lchem c_loader_4c_li2 c_basin_entries c_test_threads
      c_h4_coulomb_explosion
      c_4c_adaptive_two_internal c_4c_adaptive_three_internal c_4c_adaptive_held_internal c_4c_adaptive_regional_d3h_internal
