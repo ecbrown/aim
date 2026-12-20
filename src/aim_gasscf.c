@@ -2238,8 +2238,8 @@ typedef struct aim_gas_coupled_hvp_work {
     int32_t project_sym, restrict_irrep;
     size_t n_pair;
     const int32_t *pair_p, *pair_q, *orb_labels;
-    const double *C_mo, *F_inact_ao, *F_act_ao, *h_eff, *eri_act;
-    const double *gamma1_act, *gamma2_act, *J_ap, *ci_root, *orbital_gradient;
+    const double *C_mo, *F_inact_ao, *F_act_ao, *h_eff, *eri_act, *F_gen_mo;
+    const double *gamma1_act, *gamma2_act, *J_ap, *ci_root;
     const uint32_t *det_a, *det_b;
     const unsigned char *ci_allowed; /* optional exact determinant-sector mask */
     const aim_gas_ci_topo *topo;
@@ -2306,7 +2306,7 @@ static int32_t aim_gas_coupled_hvp_apply(void *user, int32_t n, const double *v,
 {
     aim_gas_coupled_hvp_work *w = (aim_gas_coupled_hvp_work *)user;
     if (!w || !v || !Hv || w->n_pair > (size_t)INT32_MAX ||
-        n != (int32_t)w->n_pair + w->n_ci || !w->topo || !w->ci_root) return AIM_ERR_ARG;
+        n != (int32_t)w->n_pair + w->n_ci || !w->topo || !w->ci_root || !w->F_gen_mo) return AIM_ERR_ARG;
     memset(Hv, 0, (size_t)n * sizeof(double));
     memset(w->K_mo, 0, (size_t)w->n_mo * (size_t)w->n_mo * sizeof(double));
     for (size_t k = 0; k < w->n_pair; ++k) {
@@ -2334,14 +2334,17 @@ static int32_t aim_gas_coupled_hvp_apply(void *user, int32_t n, const double *v,
         for (size_t k = 0; k < w->n_pair; ++k) {
             const int32_t p = w->pair_p[k], q = w->pair_q[k];
             double comm_gradient = 0.0;
-            for (size_t l = 0; l < w->n_pair; ++l) {
-                const int32_t a = w->pair_p[l], b = w->pair_q[l];
-                double z_ab = 0.0;
-                if (a == p) z_ab += w->K_mo[(size_t)q * (size_t)w->n_mo + (size_t)b];
-                if (a == q) z_ab -= w->K_mo[(size_t)p * (size_t)w->n_mo + (size_t)b];
-                if (b == q) z_ab -= w->K_mo[(size_t)a * (size_t)w->n_mo + (size_t)p];
-                if (b == p) z_ab += w->K_mo[(size_t)a * (size_t)w->n_mo + (size_t)q];
-                comm_gradient += w->orbital_gradient[l] * z_ab;
+            for (int32_t a = 0; a < w->n_mo; ++a) {
+                for (int32_t b = a + 1; b < w->n_mo; ++b) {
+                    double z_ab = 0.0;
+                    if (a == p) z_ab += w->K_mo[(size_t)q * (size_t)w->n_mo + (size_t)b];
+                    if (a == q) z_ab -= w->K_mo[(size_t)p * (size_t)w->n_mo + (size_t)b];
+                    if (b == q) z_ab -= w->K_mo[(size_t)a * (size_t)w->n_mo + (size_t)p];
+                    if (b == p) z_ab += w->K_mo[(size_t)a * (size_t)w->n_mo + (size_t)q];
+                    const double g_ab = 2.0 * (w->F_gen_mo[(size_t)b * (size_t)w->n_mo + (size_t)a] -
+                                               w->F_gen_mo[(size_t)a * (size_t)w->n_mo + (size_t)b]);
+                    comm_gradient += g_ab * z_ab;
+                }
             }
             Hv[k] -= 0.5 * comm_gradient / AIM_GAS_SQRT2;
         }
@@ -2387,10 +2390,101 @@ static int32_t aim_gas_coupled_hvp_apply(void *user, int32_t n, const double *v,
 static int32_t aim_gas_coupled_curvature_probe(
     int32_t n, aim_newton_hvp_fn hvp, aim_newton_project_fn project, void *user,
     int32_t max_krylov, double curvature_tol, double *mode_out,
-    double *curvature_out, int32_t *negative_out)
+    double *curvature_out, int32_t *negative_out, int32_t *certified_out)
 {
-    if (n < 1 || !hvp || !mode_out || !curvature_out || !negative_out || max_krylov < 1 ||
+    if (n < 1 || !hvp || !mode_out || !curvature_out || !negative_out || !certified_out || max_krylov < 1 ||
         curvature_tol < 0.0) return AIM_ERR_ARG;
+    memset(mode_out, 0, (size_t)n * sizeof(double));
+    *curvature_out = 0.0; *negative_out = 0; *certified_out = 0;
+
+    /* For small product tangents form the complete projected Hessian. Projected
+     * coordinate vectors provide an explicit orthonormal basis, including the
+     * zero-dimensional case after CI phase and symmetry redundancies are removed. */
+    if (n <= 128) {
+        const size_t nn = (size_t)n * (size_t)n;
+        double *Qd = (double *)calloc(nn, sizeof(double));
+        double *Hd = (double *)calloc(nn, sizeof(double));
+        double *x = (double *)calloc((size_t)n, sizeof(double));
+        double *hx = (double *)calloc((size_t)n, sizeof(double));
+        if (!Qd || !Hd || !x || !hx) {
+            free(Qd); free(Hd); free(x); free(hx);
+            return AIM_ERR_NOMEM;
+        }
+        int32_t rank = 0, rc = AIM_OK;
+        for (int32_t col = 0; col < n && rc == AIM_OK; ++col) {
+            memset(x, 0, (size_t)n * sizeof(double));
+            x[col] = 1.0;
+            if (project) rc = project(user, n, x);
+            for (int32_t pass = 0; rc == AIM_OK && pass < 2; ++pass) {
+                for (int32_t j = 0; j < rank; ++j) {
+                    const double *qj = Qd + (size_t)j * (size_t)n;
+                    double overlap = 0.0;
+                    rc = aim_ddot(n, qj, x, &overlap);
+                    if (rc == AIM_OK) rc = aim_daxpy(n, -overlap, qj, x);
+                    if (rc != AIM_OK) break;
+                }
+            }
+            double norm = 0.0;
+            if (rc == AIM_OK) rc = aim_dnrm2(n, x, &norm);
+            if (rc != AIM_OK) break;
+            if (norm <= 1e-12) continue;
+            rc = aim_dscal(n, 1.0 / norm, x);
+            if (rc == AIM_OK) memcpy(Qd + (size_t)rank * (size_t)n, x, (size_t)n * sizeof(double));
+            if (rc == AIM_OK) ++rank;
+        }
+        if (rc == AIM_OK && rank > 0) {
+            for (int32_t j = 0; j < rank && rc == AIM_OK; ++j) {
+                const double *qj = Qd + (size_t)j * (size_t)n;
+                memset(hx, 0, (size_t)n * sizeof(double));
+                rc = hvp(user, n, qj, hx);
+                if (rc == AIM_OK && project) rc = project(user, n, hx);
+                for (int32_t i = 0; i < rank && rc == AIM_OK; ++i) {
+                    const double *qi = Qd + (size_t)i * (size_t)n;
+                    rc = aim_ddot(n, qi, hx, &Hd[(size_t)i * (size_t)n + (size_t)j]);
+                }
+            }
+            double asymmetry = 0.0, scale = 1.0;
+            for (int32_t i = 0; i < rank; ++i) {
+                for (int32_t j = i + 1; j < rank; ++j) {
+                    const double hij = Hd[(size_t)i * (size_t)n + (size_t)j];
+                    const double hji = Hd[(size_t)j * (size_t)n + (size_t)i];
+                    asymmetry = fmax(asymmetry, fabs(hij - hji));
+                    scale = fmax(scale, fmax(fabs(hij), fabs(hji)));
+                }
+            }
+            if (rc == AIM_OK && asymmetry > 1e-7 * scale) rc = AIM_ERR_PRECISION;
+            if (rc == AIM_OK) {
+                double *Hsmall = (double *)calloc((size_t)rank * (size_t)rank, sizeof(double));
+                double *Usmall = (double *)calloc((size_t)rank * (size_t)rank, sizeof(double));
+                double *Esmall = (double *)calloc((size_t)rank, sizeof(double));
+                if (!Hsmall || !Usmall || !Esmall) rc = AIM_ERR_NOMEM;
+                if (rc == AIM_OK) {
+                    for (int32_t i = 0; i < rank; ++i) {
+                        for (int32_t j = 0; j < rank; ++j) {
+                            Hsmall[(size_t)i * (size_t)rank + (size_t)j] = Hd[(size_t)i * (size_t)n + (size_t)j];
+                        }
+                    }
+                    rc = aim_dsyev(rank, Hsmall, Esmall, Usmall);
+                }
+                if (rc == AIM_OK) {
+                    for (int32_t j = 0; j < rank; ++j) {
+                        const double weight = Usmall[(size_t)j * (size_t)rank];
+                        const double *qj = Qd + (size_t)j * (size_t)n;
+                        for (int32_t i = 0; i < n; ++i) mode_out[i] += weight * qj[i];
+                    }
+                    *curvature_out = Esmall[0];
+                    *negative_out = (Esmall[0] < -curvature_tol) ? 1 : 0;
+                    *certified_out = 1;
+                }
+                free(Hsmall); free(Usmall); free(Esmall);
+            }
+        } else if (rc == AIM_OK) {
+            *curvature_out = 0.0; *negative_out = 0; *certified_out = 1;
+        }
+        free(Qd); free(Hd); free(x); free(hx);
+        return rc;
+    }
+
     const int32_t kmax = (max_krylov < n) ? max_krylov : n;
     if ((size_t)n > SIZE_MAX / (size_t)kmax ||
         (size_t)n * (size_t)kmax > SIZE_MAX / sizeof(double) ||
@@ -2411,6 +2505,7 @@ static int32_t aim_gas_coupled_curvature_probe(
     }
 
     int32_t rc = AIM_OK;
+    int32_t zero_tangent = 0;
     double best_curvature = INFINITY;
     int32_t n_start = (kmax == n) ? 1 : 3;
     for (int32_t start = 0; start < n_start && rc == AIM_OK; ++start) {
@@ -2424,7 +2519,22 @@ static int32_t aim_gas_coupled_curvature_probe(
         double qnorm = 0.0;
         if (rc == AIM_OK) rc = aim_dnrm2(n, q0, &qnorm);
         if (rc != AIM_OK) break;
-        if (!(qnorm > 1e-14) || !isfinite(qnorm)) { rc = AIM_ERR_PRECISION; break; }
+        if (!isfinite(qnorm)) { rc = AIM_ERR_PRECISION; break; }
+        if (!(qnorm > 1e-14)) {
+            int32_t found_direction = 0;
+            for (int32_t col = 0; col < n && rc == AIM_OK && !found_direction; ++col) {
+                memset(q0, 0, (size_t)n * sizeof(double)); q0[col] = 1.0;
+                if (project) rc = project(user, n, q0);
+                if (rc == AIM_OK) rc = aim_dnrm2(n, q0, &qnorm);
+                if (rc == AIM_OK && qnorm > 1e-14) found_direction = 1;
+            }
+            if (rc != AIM_OK) break;
+            if (!found_direction) {
+                *curvature_out = 0.0; *negative_out = 0; *certified_out = 1;
+                zero_tangent = 1;
+                break;
+            }
+        }
         rc = aim_dscal(n, 1.0 / qnorm, q0);
         if (rc != AIM_OK) break;
 
@@ -2502,11 +2612,14 @@ static int32_t aim_gas_coupled_curvature_probe(
         }
         free(T_small); free(U_small); free(eval_small);
     }
-    if (rc == AIM_OK && !isfinite(best_curvature)) rc = AIM_ERR_PRECISION;
+    if (rc == AIM_OK && !zero_tangent && !isfinite(best_curvature)) rc = AIM_ERR_PRECISION;
     if (rc == AIM_OK) {
-        memcpy(mode_out, best_mode, (size_t)n * sizeof(double));
-        *curvature_out = best_curvature;
-        *negative_out = (best_curvature < -curvature_tol) ? 1 : 0;
+        if (!zero_tangent) {
+            memcpy(mode_out, best_mode, (size_t)n * sizeof(double));
+            *curvature_out = best_curvature;
+            *negative_out = (best_curvature < -curvature_tol) ? 1 : 0;
+            *certified_out = 0;
+        }
     }
     free(Q); free(Hq); free(r); free(qprev); free(T); free(candidate); free(best_mode);
     return rc;
@@ -3233,6 +3346,7 @@ static aim_wfn *aim_gasscf_run_impl(
     hwork.n_ci = n_det; hwork.n_pair = n_pair; hwork.pair_p = pair_p; hwork.pair_q = pair_q;
     hwork.orb_labels = lab_all; hwork.C_mo = C_mo; hwork.F_inact_ao = F_in; hwork.F_act_ao = F_ac;
     hwork.h_eff = h_eff; hwork.eri_act = eri_act; hwork.gamma1_act = gamma1; hwork.gamma2_act = gamma2;
+    hwork.F_gen_mo = F_gen;
     hwork.J_ap = J_ap; hwork.ci_root = c0; hwork.det_a = det_a; hwork.det_b = det_b; hwork.topo = &tp;
     hwork.spin_shift = spin_shift; hwork.s2_target = s2_target; hwork.K_mo = K_dot;
     hwork.dh_eff = dh_eff_dot; hwork.deri_act = deri_act_dot; hwork.dF_gen = dF_gen;
@@ -3305,7 +3419,7 @@ static aim_wfn *aim_gasscf_run_impl(
         }
         hwork.C_mo = C_mo; hwork.F_inact_ao = F_in; hwork.F_act_ao = F_ac;
         hwork.h_eff = h_eff; hwork.eri_act = eri_act; hwork.gamma1_act = gamma1; hwork.gamma2_act = gamma2;
-        hwork.J_ap = J_ap; hwork.ci_root = c0; hwork.orbital_gradient = orb_gradient_raw;
+        hwork.F_gen_mo = F_gen; hwork.J_ap = J_ap; hwork.ci_root = c0;
         hwork.restrict_irrep = restrict_now; hwork.project_sym = proj_now;
         hwork.ci_allowed = ci_allowed;
         memset(gradient, 0, (size_t)n_var * sizeof(double));
@@ -3382,18 +3496,33 @@ static aim_wfn *aim_gasscf_run_impl(
                 fabs(s2_ref - s2_target) > 1e-8 * fmax(1.0, s2_target)) {
                 rc = AIM_ERR_CONVERGE;
                 aim_error_detail_set("GASSCF stationary CI vector is not the selected lowest root of the current Hamiltonian");
+                if (report_out) {
+                    report_out->status = rc;
+                    snprintf(report_out->detail, sizeof(report_out->detail),
+                             "GASSCF stationary CI vector is not the selected lowest root of the current Hamiltonian");
+                }
                 break;
             }
             double minimum_curvature = 0.0;
-            int32_t has_negative_mode = 0;
+            int32_t has_negative_mode = 0, stability_certified = 0;
             rc = aim_gas_coupled_curvature_probe(n_var, aim_gas_coupled_hvp_apply,
                                                  aim_gas_coupled_project, &hwork,
                                                  (n_var < 64) ? n_var : 64, 1e-9,
-                                                 curvature_mode, &minimum_curvature, &has_negative_mode);
+                                                 curvature_mode, &minimum_curvature, &has_negative_mode,
+                                                 &stability_certified);
             if (rc != AIM_OK) break;
             if (has_negative_mode && minimum_curvature < -1e-9) {
                 negative_escape = 1;
                 trust_radius = fmin(trust_radius, 0.25);
+            } else if (!stability_certified) {
+                rc = AIM_ERR_CONVERGE;
+                aim_error_detail_set("GASSCF reached a stationary ground-root candidate, but the projected Hessian stability probe is inconclusive");
+                if (report_out) {
+                    report_out->status = rc;
+                    snprintf(report_out->detail, sizeof(report_out->detail),
+                             "GASSCF reached a stationary ground-root candidate, but the projected Hessian stability probe is inconclusive");
+                }
+                break;
             } else {
                 converged = 1;
                 break;
