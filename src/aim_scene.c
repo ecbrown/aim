@@ -961,7 +961,6 @@ static int32_t aim_scene_add_gradflow(aim_scene *sc, const aim_wfn *wfn,
         for (int32_t pole = -1; pole <= 1; pole += 2) {
             double start[3];
             for (int k = 0; k < 3; ++k) start[k] = sources[si].center[k] + (double)pole * sources[si].radius * normal[k];
-            const int32_t ng = sources[si].orbit_complete ? n_seed_ops : 1;
             for (int32_t g = 0; g < ng; ++g) {
                 int32_t image_source = si;
                 double image_start[3];

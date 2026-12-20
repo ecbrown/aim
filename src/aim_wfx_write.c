@@ -4082,7 +4082,7 @@ aim_wfn *aim_wfn_scf_shells_target_field(
         aim_ints_sym *sym = NULL;
         if (ints && srep.mode == AIM_SYM_MODE_AUTO) {
             aim_sym_tols tols;
-            aim_sym_group grp;
+            aim_sym_group grp = {0};
             const int32_t tol_status = aim_sym_tolerances(ctx, AIM_NATIVE_SCF_DENSITY_TOL, &tols);
             if (tol_status == AIM_OK) {
                 srep.rohf_target_group_detection_status = aim_sym_detect_atoms(
