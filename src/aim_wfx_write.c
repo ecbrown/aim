@@ -2416,6 +2416,12 @@ static int32_t aim_scf_split_analysis(int32_t nao, int32_t m, const double *S, c
  * C_out[nao * nao] holds the orbitals in columns, occupied first; e_out is the electronic energy. Every trial is an
  * orthogonal Cayley rotation in the nonredundant occupation-changing tangent space. The shared trust solver sees
  * whitened Euclidean coordinates and an exact symmetric Hessian-vector product, including exponential-chart curvature. */
+static int32_t aim_scf_rohf_density_certificate(
+    const aim_wfn *basis, const aim_ints_sym *sym, int axial_exact, int32_t nao, int32_t m,
+    const double *S, const double *H,
+    int32_t n_closed, int32_t n_open, const double *C_ao_major,
+    double *alpha_defect_out, double *beta_defect_out);
+
 static int aim_geometry_scf_newton(
     aim_ctx *ctx, const aim_ints *ints, const aim_ints_sym *sym, aim_scf_sym_report *rep,
     int32_t nao, int32_t n_closed, int32_t n_open, const double *S, const double *H,
@@ -2436,6 +2442,10 @@ static int aim_geometry_scf_newton(
     if (!S || !H || !C_out || !e_out || nao < 1 || n_closed < 0 || n_open < 0 ||
         (C_initial && n_initial < n_closed + n_open) || (!C_initial && n_initial != 0) ||
         !(initial_radius > 0.0) || !isfinite(initial_radius) || max_iter < 1) return 0;
+    aim_error_detail_clear();
+    const int full_group_target = whole_levels == AIM_SCF_WHOLE_LEVELS_ROHF && sym &&
+        aim_ints_sym_n_ops(sym) > 1 && symmetry_basis;
+    if (full_group_target && rep) ++rep->rohf_target_solver_calls;
     const size_t n = (size_t)nao;
     if (n > SIZE_MAX / n || n * n > SIZE_MAX / sizeof(double)) return 0;
     const size_t nn = n * n;
@@ -2449,6 +2459,7 @@ static int aim_geometry_scf_newton(
     double *Utrial = (double *)calloc(nn, sizeof(double));
     double *C = (double *)calloc(nn, sizeof(double));
     double *Ctrial = (double *)calloc(nn, sizeof(double));
+    double *Ccert = (double *)calloc(nn, sizeof(double));
     double *D = (double *)calloc((size_t)n_dm * nn, sizeof(double));
     double *J = (double *)calloc((size_t)n_dm * nn, sizeof(double));
     double *K = (double *)calloc((size_t)n_dm * nn, sizeof(double));
@@ -2470,7 +2481,7 @@ static int aim_geometry_scf_newton(
     int32_t nrot = 0;
     int done = 0;
     int32_t rc = AIM_OK;
-    if (!Us || !X || !U || !Utrial || !C || !Ctrial || !D || !J || !K || !Fa || !Fb ||
+    if (!Us || !X || !U || !Utrial || !C || !Ctrial || !Ccert || !D || !J || !K || !Fa || !Fb ||
         !Fa_mo || !Fb_mo || !Feff || !T1 || !T2 || (n_occ > 0 && !occ_rows) || !evals || !sevals) {
         rc = AIM_ERR_NOMEM;
         goto out;
@@ -2564,6 +2575,33 @@ static int aim_geometry_scf_newton(
         aim_scf_whole_level_choose(nao, m, n_closed, X, S, NULL, force, evals, U);
     if (rc == AIM_OK) rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, U, 0.0, C);
     if (rc != AIM_OK) goto out;
+
+    /* Check the actual S-orthonormalized full-group start before forming its tangent. This separates an
+     * irrep-packing defect from drift introduced by a later accepted Cayley update. The certificate expects
+     * AO-major columns with stride nao; the orthogonalized work arrays have stride m. */
+    if (full_group_target) {
+        memset(Ccert, 0, nn * sizeof(double));
+        for (int32_t mu = 0; mu < nao; ++mu)
+            memcpy(Ccert + (size_t)mu * n, C + (size_t)mu * (size_t)m, (size_t)m * sizeof(double));
+        double da = NAN, db = NAN;
+        const int32_t cert_rc = aim_scf_rohf_density_certificate(
+            symmetry_basis, sym, symmetry_axial, nao, m, S, H, n_closed, n_open, Ccert, &da, &db);
+        if (rep) {
+            ++rep->rohf_target_solver_start_checks;
+            if (isfinite(da)) rep->rohf_target_solver_start_alpha_defect =
+                fmax(rep->rohf_target_solver_start_alpha_defect, da);
+            if (isfinite(db)) rep->rohf_target_solver_start_beta_defect =
+                fmax(rep->rohf_target_solver_start_beta_defect, db);
+            if (cert_rc != AIM_OK) ++rep->rohf_target_solver_start_failures;
+        }
+        if (cert_rc != AIM_OK) {
+            rc = cert_rc;
+            (void)aim_error_detail_set(
+                "S-orthonormalized full-group ROHF start failed alpha/beta density covariance (%.6e, %.6e; status %d)",
+                da, db, (int)cert_rc);
+            goto out;
+        }
+    }
 
     if (!ints) {
         *e_out = evals[0];
@@ -2903,6 +2941,35 @@ static int aim_geometry_scf_newton(
         if (ratio < 0.25) radius *= 0.25;
         else if (ratio > 0.75 && report.boundary_hit) radius = fmin(2.0 * radius, 4.0);
         if (ratio > 0.1 && trial_energy < energy) {
+            if (full_group_target) {
+                memset(Ccert, 0, nn * sizeof(double));
+                for (int32_t mu = 0; mu < nao; ++mu)
+                    memcpy(Ccert + (size_t)mu * n, Ctrial + (size_t)mu * (size_t)m, (size_t)m * sizeof(double));
+                double da = NAN, db = NAN;
+                const int32_t cert_rc = aim_scf_rohf_density_certificate(
+                    symmetry_basis, sym, symmetry_axial, nao, m, S, H, n_closed, n_open, Ccert, &da, &db);
+                if (rep) {
+                    if (isfinite(da)) rep->rohf_target_cayley_alpha_defect =
+                        fmax(rep->rohf_target_cayley_alpha_defect, da);
+                    if (isfinite(db)) rep->rohf_target_cayley_beta_defect =
+                        fmax(rep->rohf_target_cayley_beta_defect, db);
+                    if (cert_rc != AIM_OK) {
+                        rep->rohf_target_covariance_failure_step = rep->rohf_target_cayley_accepted_steps + 1;
+                        rep->rohf_target_covariance_failure_status = cert_rc;
+                        rep->rohf_target_covariance_failure_alpha_defect = da;
+                        rep->rohf_target_covariance_failure_beta_defect = db;
+                    } else {
+                        ++rep->rohf_target_cayley_accepted_steps;
+                    }
+                }
+                if (cert_rc != AIM_OK) {
+                    rc = cert_rc;
+                    (void)aim_error_detail_set(
+                        "energy-accepted full-group ROHF Cayley candidate failed alpha/beta density covariance at candidate %d (%.6e, %.6e; status %d)",
+                        rep ? rep->rohf_target_covariance_failure_step : 0, da, db, (int)cert_rc);
+                    goto out;
+                }
+            }
             memcpy(U, Utrial, mm * sizeof(double));
         } else if (radius < 1e-10) {
             rc = AIM_ERR_PRECISION;
@@ -2913,10 +2980,17 @@ static int aim_geometry_scf_newton(
 
 out:
     if (rc != AIM_OK && !done) {
-        (void)aim_error_detail_set("native analytic RHF/ROHF Newton solver failed before satisfying the orbital-gradient tolerance (status %d)",
-                                   (int)rc);
+        if (!aim_last_error_detail()[0])
+            (void)aim_error_detail_set("native analytic RHF/ROHF Newton solver failed before satisfying the orbital-gradient tolerance (status %d)",
+                                       (int)rc);
     } else if (!done) {
-        (void)aim_error_detail_set("native analytic RHF/ROHF Newton solver reached its iteration limit before satisfying the orbital-gradient tolerance");
+        if (!aim_last_error_detail()[0])
+            (void)aim_error_detail_set("native analytic RHF/ROHF Newton solver reached its iteration limit before satisfying the orbital-gradient tolerance");
+    }
+    if (full_group_target && rep) {
+        rep->rohf_target_last_solver_status = done ? AIM_OK : ((rc == AIM_OK) ? AIM_ERR_CONVERGE : rc);
+        snprintf(rep->rohf_target_last_solver_detail, sizeof(rep->rohf_target_last_solver_detail), "%.*s",
+                 (int)sizeof(rep->rohf_target_last_solver_detail) - 1, aim_last_error_detail());
     }
     if (solve_report) {
         if (done) {
@@ -2928,7 +3002,7 @@ out:
             snprintf(solve_report->detail, sizeof(solve_report->detail), "%.*s", (int)sizeof(solve_report->detail) - 1, aim_last_error_detail());
         }
     }
-    free(Us); free(X); free(U); free(Utrial); free(C); free(Ctrial); free(D); free(J); free(K);
+    free(Us); free(X); free(U); free(Utrial); free(C); free(Ctrial); free(Ccert); free(D); free(J); free(K);
     free(Fa); free(Fb); free(Fa_mo); free(Fb_mo); free(Feff); free(T1); free(T2); free(occ_rows);
     free(evals); free(sevals); free(pair_p); free(pair_q); free(gradient); free(gradient_reduced);
     free(step); free(coordinate_scale); free(tangent_basis);
@@ -3390,6 +3464,10 @@ aim_wfn *aim_wfn_scf_shells_target_field(
     srep.rohf_reference_energy = NAN;
     srep.rohf_reference_alpha_defect = srep.rohf_reference_beta_defect = NAN;
     srep.rohf_target_alpha_defect = srep.rohf_target_beta_defect = NAN;
+    srep.rohf_target_seed_alpha_defect = srep.rohf_target_seed_beta_defect = NAN;
+    srep.rohf_target_solver_start_alpha_defect = srep.rohf_target_solver_start_beta_defect = NAN;
+    srep.rohf_target_cayley_alpha_defect = srep.rohf_target_cayley_beta_defect = NAN;
+    srep.rohf_target_covariance_failure_alpha_defect = srep.rohf_target_covariance_failure_beta_defect = NAN;
     srep.rohf_target_unrestricted_hessian_min = NAN;
     srep.rohf_target_constrained_hessian_min = NAN;
     srep.mode = aim_sym_mode(ctx);
@@ -3543,10 +3621,28 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                 memset(&q_full, 0, sizeof(q_full));
                 q_full.aufbau_ok = 0;
                 int32_t pattern = -1;
+                aim_error_detail_clear();
                 const int32_t start_rc = aim_scf_rohf_full_group_start(
                     seed, sym, axial_exact, nao, S, H, n_closed, n_open, &C_start, &pattern);
+                srep.rohf_target_irrep_start_status = start_rc;
+                if (start_rc != AIM_OK && aim_last_error_detail()[0])
+                    snprintf(srep.rohf_target_start_detail, sizeof(srep.rohf_target_start_detail), "%.*s",
+                             (int)sizeof(srep.rohf_target_start_detail) - 1, aim_last_error_detail());
                 if (pattern == 1) have_pattern = 1;
                 if (pattern == 0) no_pattern = 1;
+                if (start_rc == AIM_OK && C_start && rank_rc == AIM_OK && scf_rank > 0) {
+                    srep.rohf_target_seed_certificate_status = aim_scf_rohf_density_certificate(
+                        seed, sym, axial_exact, nao, scf_rank, S, H, n_closed, n_open, C_start,
+                        &srep.rohf_target_seed_alpha_defect, &srep.rohf_target_seed_beta_defect);
+                    if (srep.rohf_target_seed_certificate_status != AIM_OK && !srep.rohf_target_start_detail[0])
+                        snprintf(srep.rohf_target_start_detail, sizeof(srep.rohf_target_start_detail),
+                                 "raw complete-irrep start covariance status %d (alpha %.6e, beta %.6e)",
+                                 (int)srep.rohf_target_seed_certificate_status,
+                                 srep.rohf_target_seed_alpha_defect, srep.rohf_target_seed_beta_defect);
+                } else {
+                    srep.rohf_target_seed_certificate_status =
+                        (start_rc != AIM_OK) ? start_rc : (rank_rc != AIM_OK ? rank_rc : AIM_ERR_PRECISION);
+                }
                 if (start_rc == AIM_OK && C_start && C_sym && C_full && rank_rc == AIM_OK && scf_rank > 0) {
                     static const int sym_attempt[2] = {0, 3};
                     for (int attempt = 0; attempt < 2; ++attempt) {
@@ -3622,18 +3718,32 @@ aim_wfn *aim_wfn_scf_shells_target_field(
     }
     free(H); free(V);
     e_scf += v_nn;
-    if (!converged || !isfinite(e_scf)) {
-        aim_wfn_destroy(seed);
-        free(S); free(C_orb);
-        return NULL;
-    }
     if (target == AIM_SCF_TARGET_FULL_GROUP && !srep.rohf_target_used) {
         if (srep.rohf_target_status == 1)
             aim_error_detail_set("no nested integer occupation of complete finite/axial irreducible core-H orbital multiplets matches the requested spin counts; no full-group target WFN was returned");
         else if (srep.rohf_target_status == 2)
-            aim_error_detail_set("a complete finite/axial irreducible-multiplet start exists but no full-group stationary target was certified; no lower-root fallback was returned");
+            aim_error_detail_set(
+                "full-group target failed: irrep %d %.80s; raw %d (%.2e,%.2e); normalized %d/%d max %.2e,%.2e; "
+                "Cayley %d max %.2e,%.2e fail %d/%d (%.2e,%.2e); solver %d %.100s",
+                (int)srep.rohf_target_irrep_start_status,
+                80, srep.rohf_target_start_detail,
+                (int)srep.rohf_target_seed_certificate_status,
+                srep.rohf_target_seed_alpha_defect, srep.rohf_target_seed_beta_defect,
+                (int)srep.rohf_target_solver_start_checks, (int)srep.rohf_target_solver_start_failures,
+                srep.rohf_target_solver_start_alpha_defect, srep.rohf_target_solver_start_beta_defect,
+                (int)srep.rohf_target_cayley_accepted_steps,
+                srep.rohf_target_cayley_alpha_defect, srep.rohf_target_cayley_beta_defect,
+                (int)srep.rohf_target_covariance_failure_step, (int)srep.rohf_target_covariance_failure_status,
+                srep.rohf_target_covariance_failure_alpha_defect, srep.rohf_target_covariance_failure_beta_defect,
+                (int)srep.rohf_target_last_solver_status,
+                100, srep.rohf_target_last_solver_detail);
         else
             aim_error_detail_set("the requested full-group target could not be formed because no certified nontrivial full symmetry group is available");
+        aim_wfn_destroy(seed);
+        free(S); free(C_orb);
+        return NULL;
+    }
+    if (!converged || !isfinite(e_scf)) {
         aim_wfn_destroy(seed);
         free(S); free(C_orb);
         return NULL;

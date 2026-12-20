@@ -381,6 +381,22 @@ typedef struct aim_scf_sym_report {
     double  rohf_target_energy;       /* certified full-group candidate, Ha (0 if none) */
     double  rohf_target_alpha_defect, rohf_target_beta_defect;
     int32_t rohf_target_used;         /* the certified target is the returned state */
+    /* Full-group target diagnostics: distinguish multiplet packing, metric reorthogonalization, and Cayley drift. */
+    int32_t rohf_target_irrep_start_status; /* status from constructing the complete-irrep start */
+    int32_t rohf_target_seed_certificate_status; /* covariance certificate on the raw complete-irrep start */
+    int32_t rohf_target_solver_calls;
+    int32_t rohf_target_solver_start_checks;
+    int32_t rohf_target_solver_start_failures;
+    int32_t rohf_target_cayley_accepted_steps; /* cumulative energy-decreasing full-group steps passing covariance */
+    int32_t rohf_target_covariance_failure_step; /* cumulative candidate index, zero when none */
+    int32_t rohf_target_covariance_failure_status;
+    int32_t rohf_target_last_solver_status;
+    double  rohf_target_seed_alpha_defect, rohf_target_seed_beta_defect;
+    double  rohf_target_solver_start_alpha_defect, rohf_target_solver_start_beta_defect;
+    double  rohf_target_cayley_alpha_defect, rohf_target_cayley_beta_defect;
+    double  rohf_target_covariance_failure_alpha_defect, rohf_target_covariance_failure_beta_defect;
+    char    rohf_target_last_solver_detail[192];
+    char    rohf_target_start_detail[192];
     char    flag[512];          /* "" or the words of the flag; aim_last_error_detail() returns them after the call that made them */
 } aim_scf_sym_report;
 
