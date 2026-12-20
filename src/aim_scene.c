@@ -538,6 +538,385 @@ static int32_t aim_scene_add_contours(aim_ctx *ctx, aim_scene *sc, const aim_wfn
         sizeof(aim_scene_contour_levels) / sizeof(aim_scene_contour_levels[0]));
 }
 
+enum {
+    AIM_SCENE_FLOW_AZIMUTH = 12,
+    AIM_SCENE_FLOW_N_DIRECTIONS = 3 * AIM_SCENE_FLOW_AZIMUTH + 2,
+    AIM_SCENE_FLOW_MAX_POINTS = 256,
+    AIM_SCENE_FLOW_MAX_BACKTRACK = 12
+};
+
+typedef struct aim_scene_flow_source {
+    int32_t atom; /* -1 for a non-nuclear attractor */
+    double center[3];
+    double radius;
+    int32_t rep;
+    int32_t rep_op;
+    int32_t orbit_complete;
+} aim_scene_flow_source;
+
+typedef struct aim_scene_flow_seed {
+    int32_t source;
+    int32_t atom;
+    double xyz[3];
+    int32_t rep;
+    int32_t rep_op;
+} aim_scene_flow_seed;
+
+static double aim_scene_dist3(const double a[3], const double b[3])
+{
+    return hypot(hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2]);
+}
+
+static int32_t aim_scene_flow_eval(const aim_wfn *wfn, const double xyz[3], double jet[10])
+{
+    memset(jet, 0, 10u * sizeof(*jet));
+    int32_t rc = aim_eval_density_jet(wfn, xyz, 1, jet, NULL, NULL, NULL);
+    if (rc != AIM_OK && rc != AIM_ERR_PRECISION) return rc;
+    if (!isfinite(jet[0]) || !isfinite(jet[1]) || !isfinite(jet[2]) || !isfinite(jet[3])) return AIM_ERR_RANGE;
+    return AIM_OK;
+}
+
+/* A normalized-gradient Euler step is accepted only after the analytic density jet proves an actual decrease.
+ * At most AIM_SCENE_FLOW_MAX_BACKTRACK additional jet evaluations are made per output segment. */
+static int32_t aim_scene_trace_gradflow(const aim_wfn *wfn, const double start[3],
+                                        double *pts_xyz, int32_t *n_pts_out)
+{
+    if (!wfn || !start || !pts_xyz || !n_pts_out) return AIM_ERR_ARG;
+    *n_pts_out = 0;
+    double p[3] = {start[0], start[1], start[2]}, jet[10];
+    int32_t rc = aim_scene_flow_eval(wfn, p, jet);
+    if (rc != AIM_OK) return rc;
+    if (jet[0] <= 1e-4) return AIM_OK;
+    memcpy(pts_xyz, p, 3u * sizeof(double));
+    int32_t n_pts = 1;
+    double step = 0.025;
+    for (int32_t iter = 1; iter < AIM_SCENE_FLOW_MAX_POINTS; ++iter) {
+        const double rho = jet[0];
+        const double grad[3] = {jet[1], jet[2], jet[3]};
+        const double gn = hypot(hypot(grad[0], grad[1]), grad[2]);
+        if (rho <= 1e-4 || !(gn > 1e-9) || !isfinite(gn)) break;
+        double h = step;
+        int accepted = 0;
+        double next[3], next_jet[10];
+        for (int32_t bt = 0; bt < AIM_SCENE_FLOW_MAX_BACKTRACK; ++bt) {
+            for (int k = 0; k < 3; ++k) next[k] = p[k] - h * grad[k] / gn;
+            rc = aim_scene_flow_eval(wfn, next, next_jet);
+            if (rc != AIM_OK) return rc;
+            if (next_jet[0] < rho && rho - next_jet[0] > 8.0 * DBL_EPSILON * fmax(1.0, fabs(rho))) {
+                accepted = 1;
+                break;
+            }
+            h *= 0.5;
+            if (h < 1e-6) break;
+        }
+        if (!accepted) break;
+        memcpy(p, next, sizeof(p));
+        memcpy(jet, next_jet, sizeof(jet));
+        memcpy(pts_xyz + 3 * n_pts, p, 3u * sizeof(double));
+        ++n_pts;
+        step = fmin(0.06, h * 1.35);
+    }
+    *n_pts_out = n_pts;
+    return AIM_OK;
+}
+
+static int32_t aim_scene_flow_source_image(const aim_sym_group *grp, int have_sym,
+                                            const aim_scene_flow_source *sources, int32_t n_sources,
+                                            int32_t source_id, int32_t op_id, double match,
+                                            int32_t *image_id_out)
+{
+    const aim_scene_flow_source *src = &sources[source_id];
+    if (!have_sym || op_id < 0 || op_id >= grp->n_ops) {
+        *image_id_out = source_id;
+        return AIM_OK;
+    }
+    const aim_sym_op *op = &grp->ops[op_id];
+    int32_t target_atom = -1;
+    if (src->atom >= 0) {
+        if (!op->atom_perm || src->atom >= grp->n_atoms) return AIM_ERR_PRECISION;
+        target_atom = op->atom_perm[src->atom];
+    }
+    double image[3];
+    aim_sym_apply_point(op, grp->com, src->center, image);
+    int32_t best = -1;
+    double best_d = match;
+    for (int32_t i = 0; i < n_sources; ++i) {
+        if (sources[i].atom != target_atom) continue;
+        const double d = aim_scene_dist3(image, sources[i].center);
+        if (d <= best_d) {
+            best_d = d;
+            best = i;
+        }
+    }
+    if (best < 0) return AIM_ERR_PRECISION;
+    *image_id_out = best;
+    return AIM_OK;
+}
+
+static int aim_scene_flow_seed_exists(const aim_scene_flow_seed *seeds, int32_t n_seeds,
+                                      int32_t source, const double xyz[3], double match)
+{
+    const double match2 = match * match;
+    for (int32_t i = 0; i < n_seeds; ++i) {
+        if (seeds[i].source != source) continue;
+        const double dx = seeds[i].xyz[0] - xyz[0];
+        const double dy = seeds[i].xyz[1] - xyz[1];
+        const double dz = seeds[i].xyz[2] - xyz[2];
+        if (dx * dx + dy * dy + dz * dz <= match2) return 1;
+    }
+    return 0;
+}
+
+static int32_t aim_scene_add_gradflow(aim_scene *sc, const aim_wfn *wfn,
+                                      const aim_cp *cps, int32_t n_cps,
+                                      const aim_sym_group *state_grp, int have_state_sym,
+                                      const aim_sym_group *seed_grp, int have_seed_sym)
+{
+    if (!sc || !wfn || sc->n_atoms <= 0) return AIM_ERR_ARG;
+    const int32_t nat = sc->n_atoms;
+    int32_t *atom_cp = (int32_t *)malloc((size_t)nat * sizeof(*atom_cp));
+    int32_t *cp_owner = (int32_t *)malloc((size_t)(n_cps > 0 ? n_cps : 1) * sizeof(*cp_owner));
+    double *atom_cp_dist = (double *)malloc((size_t)nat * sizeof(*atom_cp_dist));
+    aim_scene_flow_source *sources = (aim_scene_flow_source *)calloc((size_t)(nat + (n_cps > 0 ? n_cps : 0)), sizeof(*sources));
+    if (!atom_cp || !cp_owner || !atom_cp_dist || !sources) {
+        free(atom_cp); free(cp_owner); free(atom_cp_dist); free(sources);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t a = 0; a < nat; ++a) {
+        atom_cp[a] = -1;
+        atom_cp_dist[a] = INFINITY;
+    }
+    for (int32_t i = 0; i < n_cps; ++i) cp_owner[i] = -1;
+    /* Associate only the nearest local attractor with a nucleus. A floating maximum remains a separate -1 source. */
+    for (int32_t i = 0; i < n_cps; ++i) {
+        if (cps[i].type != AIM_CP_ATTRACTOR) continue;
+        int32_t near_atom = -1;
+        double near_d = INFINITY, nearest_nucleus = INFINITY;
+        for (int32_t a = 0; a < nat; ++a) {
+            const double d = aim_scene_dist3(cps[i].xyz, sc->atom_xyz + 3 * a);
+            if (d < near_d) { near_d = d; near_atom = a; }
+        }
+        if (near_atom < 0) continue;
+        for (int32_t a = 0; a < nat; ++a) {
+            if (a == near_atom) continue;
+            const double d = aim_scene_dist3(sc->atom_xyz + 3 * near_atom, sc->atom_xyz + 3 * a);
+            if (d < nearest_nucleus) nearest_nucleus = d;
+        }
+        const double local_limit = fmin(0.25, 0.20 * nearest_nucleus);
+        if (near_d <= local_limit && near_d < atom_cp_dist[near_atom]) {
+            atom_cp[near_atom] = i;
+            atom_cp_dist[near_atom] = near_d;
+        }
+    }
+    for (int32_t a = 0; a < nat; ++a) {
+        if (atom_cp[a] >= 0) cp_owner[atom_cp[a]] = a;
+    }
+    int32_t n_sources = 0;
+    for (int32_t i = 0; i < n_cps; ++i) {
+        if (cps[i].type != AIM_CP_ATTRACTOR) continue;
+        aim_scene_flow_source *src = &sources[n_sources++];
+        src->atom = cp_owner[i];
+        memcpy(src->center, cps[i].xyz, sizeof(src->center));
+    }
+    for (int32_t a = 0; a < nat; ++a) {
+        if (atom_cp[a] >= 0) continue;
+        aim_scene_flow_source *src = &sources[n_sources++];
+        src->atom = a;
+        memcpy(src->center, sc->atom_xyz + 3 * a, sizeof(src->center));
+    }
+    if (n_sources == 0) {
+        free(atom_cp); free(cp_owner); free(atom_cp_dist); free(sources);
+        return AIM_OK;
+    }
+    for (int32_t i = 0; i < n_sources; ++i) {
+        double dmin = INFINITY;
+        for (int32_t j = 0; j < n_sources; ++j) {
+            if (j == i) continue;
+            const double d = aim_scene_dist3(sources[i].center, sources[j].center);
+            if (d > 0.0 && d < dmin) dmin = d;
+        }
+        for (int32_t a = 0; a < nat; ++a) {
+            if (sources[i].atom == a) continue;
+            const double d = aim_scene_dist3(sources[i].center, sc->atom_xyz + 3 * a);
+            if (d > 0.0 && d < dmin) dmin = d;
+        }
+        sources[i].radius = isfinite(dmin) ? fmin(0.20, 0.20 * dmin) : 0.20;
+        if (!(sources[i].radius > 64.0 * DBL_EPSILON)) sources[i].radius = 64.0 * DBL_EPSILON;
+        sources[i].rep = -1;
+        sources[i].rep_op = 0;
+        sources[i].orbit_complete = 0;
+    }
+
+    const int32_t n_seed_ops = have_seed_sym ? seed_grp->n_ops : 1;
+    const double source_match = have_seed_sym && seed_grp->site_tol > 0.0 ? seed_grp->site_tol : 1e-5;
+    /* Geometry-only closure fixes the same seed set in automatic and C1 runs. It never copies a path. */
+    for (int32_t i = 0; i < n_sources; ++i) {
+        if (sources[i].rep >= 0) continue;
+        int32_t images[AIM_SYM_MAX_OPS];
+        int complete = n_seed_ops <= AIM_SYM_MAX_OPS;
+        for (int32_t g = 0; g < n_seed_ops && complete; ++g) {
+            if (aim_scene_flow_source_image(seed_grp, have_seed_sym, sources, n_sources, i, g,
+                                            source_match, &images[g]) != AIM_OK) complete = 0;
+        }
+        sources[i].rep = i;
+        sources[i].rep_op = 0;
+        sources[i].orbit_complete = complete;
+        if (!complete) continue;
+        for (int32_t g = 0; g < n_seed_ops; ++g) {
+            const int32_t image = images[g];
+            if (sources[image].rep < 0) {
+                sources[image].rep = i;
+                sources[image].rep_op = g;
+                sources[image].orbit_complete = 1;
+            }
+        }
+    }
+
+    double org[3], u[3], v[3], normal[3];
+    aim_scene_pick_plane(sc, org, u, v);
+    normal[0] = u[1] * v[2] - u[2] * v[1];
+    normal[1] = u[2] * v[0] - u[0] * v[2];
+    normal[2] = u[0] * v[1] - u[1] * v[0];
+    const double nrm = hypot(hypot(normal[0], normal[1]), normal[2]);
+    if (!(nrm > 0.0) || !isfinite(nrm)) {
+        free(atom_cp); free(cp_owner); free(atom_cp_dist); free(sources);
+        return AIM_ERR_RANGE;
+    }
+    for (int k = 0; k < 3; ++k) normal[k] /= nrm;
+    const double pi = 3.14159265358979323846;
+    const double elevations[3] = {-0.78539816339744830962, 0.0, 0.78539816339744830962};
+    size_t source_reps = 0;
+    for (int32_t i = 0; i < n_sources; ++i) if (sources[i].rep == i) ++source_reps;
+    const size_t max_ops = (size_t)n_seed_ops;
+    if (source_reps > SIZE_MAX / AIM_SCENE_FLOW_N_DIRECTIONS ||
+        source_reps * AIM_SCENE_FLOW_N_DIRECTIONS > SIZE_MAX / max_ops) {
+        free(atom_cp); free(cp_owner); free(atom_cp_dist); free(sources);
+        return AIM_ERR_RANGE;
+    }
+    const size_t max_seeds = source_reps * AIM_SCENE_FLOW_N_DIRECTIONS * max_ops;
+    if (max_seeds > (size_t)INT32_MAX || max_seeds > SIZE_MAX / sizeof(aim_scene_flow_seed)) {
+        free(atom_cp); free(cp_owner); free(atom_cp_dist); free(sources);
+        return AIM_ERR_RANGE;
+    }
+    aim_scene_flow_seed *seeds = (aim_scene_flow_seed *)calloc(max_seeds ? max_seeds : 1, sizeof(*seeds));
+    if (!seeds) {
+        free(atom_cp); free(cp_owner); free(atom_cp_dist); free(sources);
+        return AIM_ERR_NOMEM;
+    }
+    int32_t n_seeds = 0;
+    const double seed_match = 1e-7;
+    for (int32_t si = 0; si < n_sources; ++si) {
+        if (sources[si].rep != si) continue;
+        const int32_t ng = sources[si].orbit_complete ? n_seed_ops : 1;
+        for (int32_t ie = 0; ie < 3; ++ie) {
+            const double elev = elevations[ie];
+            const double ce = cos(elev), se = sin(elev);
+            for (int ir = 0; ir < AIM_SCENE_FLOW_AZIMUTH; ++ir) {
+                const double az = 2.0 * pi * (double)ir / (double)AIM_SCENE_FLOW_AZIMUTH;
+                const double ca = cos(az), sa = sin(az);
+                double direction[3];
+                for (int k = 0; k < 3; ++k) direction[k] = ce * (ca * u[k] + sa * v[k]) + se * normal[k];
+                double start[3];
+                for (int k = 0; k < 3; ++k) start[k] = sources[si].center[k] + sources[si].radius * direction[k];
+                for (int32_t g = 0; g < ng; ++g) {
+                    int32_t image_source = si;
+                    double image_start[3];
+                    if (g == 0 || !have_seed_sym) {
+                        memcpy(image_start, start, sizeof(image_start));
+                    } else {
+                        if (aim_scene_flow_source_image(seed_grp, have_seed_sym, sources, n_sources, si, g,
+                                                        source_match, &image_source) != AIM_OK) continue;
+                        aim_sym_apply_point(&seed_grp->ops[g], seed_grp->com, start, image_start);
+                    }
+                    if (aim_scene_flow_seed_exists(seeds, n_seeds, image_source, image_start, seed_match)) continue;
+                    aim_scene_flow_seed *seed = &seeds[n_seeds++];
+                    seed->source = image_source;
+                    seed->atom = sources[image_source].atom;
+                    memcpy(seed->xyz, image_start, sizeof(seed->xyz));
+                    seed->rep = -1;
+                }
+            }
+        }
+        for (int32_t pole = -1; pole <= 1; pole += 2) {
+            double start[3];
+            for (int k = 0; k < 3; ++k) start[k] = sources[si].center[k] + (double)pole * sources[si].radius * normal[k];
+            const int32_t ng = sources[si].orbit_complete ? n_seed_ops : 1;
+            for (int32_t g = 0; g < ng; ++g) {
+                int32_t image_source = si;
+                double image_start[3];
+                if (g == 0 || !have_seed_sym) {
+                    memcpy(image_start, start, sizeof(image_start));
+                } else {
+                    if (aim_scene_flow_source_image(seed_grp, have_seed_sym, sources, n_sources, si, g,
+                                                    source_match, &image_source) != AIM_OK) continue;
+                    aim_sym_apply_point(&seed_grp->ops[g], seed_grp->com, start, image_start);
+                }
+                if (aim_scene_flow_seed_exists(seeds, n_seeds, image_source, image_start, seed_match)) continue;
+                aim_scene_flow_seed *seed = &seeds[n_seeds++];
+                seed->source = image_source;
+                seed->atom = sources[image_source].atom;
+                memcpy(seed->xyz, image_start, sizeof(seed->xyz));
+                seed->rep = -1;
+            }
+        }
+    }
+    /* Fold seed orbits by actual group operations. `rep_op` records the certified operation used to unfold a traced path. */
+    for (int32_t i = 0; i < n_seeds; ++i) {
+        if (seeds[i].rep >= 0) continue;
+        seeds[i].rep = i;
+        seeds[i].rep_op = 0;
+        if (!have_state_sym) continue;
+        const double state_match = state_grp->site_tol > 0.0 ? state_grp->site_tol : 1e-5;
+        for (int32_t g = 0; g < state_grp->n_ops; ++g) {
+            int32_t image_source = seeds[i].source;
+            if (aim_scene_flow_source_image(state_grp, have_state_sym, sources, n_sources, seeds[i].source,
+                                            g, state_match, &image_source) != AIM_OK) continue;
+            double image_xyz[3];
+            aim_sym_apply_point(&state_grp->ops[g], state_grp->com, seeds[i].xyz, image_xyz);
+            for (int32_t j = 0; j < n_seeds; ++j) {
+                if (seeds[j].source != image_source || aim_scene_dist3(seeds[j].xyz, image_xyz) > seed_match) continue;
+                if (seeds[j].rep < 0) {
+                    seeds[j].rep = i;
+                    seeds[j].rep_op = g;
+                }
+                break;
+            }
+        }
+    }
+    double path[3 * AIM_SCENE_FLOW_MAX_POINTS], image_path[3 * AIM_SCENE_FLOW_MAX_POINTS];
+    int32_t status = AIM_OK;
+    for (int32_t i = 0; i < n_seeds; ++i) {
+        if (seeds[i].rep != i) continue;
+        int32_t n_pts = 0;
+        status = aim_scene_trace_gradflow(wfn, seeds[i].xyz, path, &n_pts);
+        if (status != AIM_OK) break;
+        if (n_pts < 3) continue;
+        for (int32_t j = i; j < n_seeds; ++j) {
+            if (seeds[j].rep != i) continue;
+            const int32_t op_id = seeds[j].rep_op;
+            if (op_id == 0 || !have_state_sym) {
+                if (!aim_scene_append_line(sc, AIM_SCENE_LINE_GRAD_FLOW, seeds[j].atom, -1, 0.0, n_pts, path)) {
+                    status = AIM_ERR_NOMEM;
+                    break;
+                }
+            } else {
+                for (int32_t k = 0; k < n_pts; ++k) {
+                    aim_sym_apply_point(&state_grp->ops[op_id], state_grp->com, path + 3 * k, image_path + 3 * k);
+                }
+                if (!aim_scene_append_line(sc, AIM_SCENE_LINE_GRAD_FLOW, seeds[j].atom, -1,
+                                           0.0, n_pts, image_path)) {
+                    status = AIM_ERR_NOMEM;
+                    break;
+                }
+            }
+        }
+        if (status != AIM_OK) break;
+    }
+    free(seeds);
+    free(atom_cp); free(cp_owner); free(atom_cp_dist); free(sources);
+    return status;
+}
+
 static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, const char *title_opt,
                                             uint32_t flags, const aim_cp *cps, int32_t n_cps, aim_scene *out)
 {
@@ -629,7 +1008,8 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
         aim_gaussian_df_destroy(gdf);
         return AIM_OK;
     }
-    if (!cps && (flags & (AIM_SCENE_INCLUDE_CPS | AIM_SCENE_INCLUDE_BONDS | AIM_SCENE_INCLUDE_IAS))) {
+    if (!cps && (flags & (AIM_SCENE_INCLUDE_CPS | AIM_SCENE_INCLUDE_BONDS | AIM_SCENE_INCLUDE_IAS |
+                          AIM_SCENE_INCLUDE_GRADFLOW))) {
         int32_t max_cps = (nat * 16 > 64) ? (nat * 16) : 64;
         if (ctx && aim_ctx_param_is_set_key(ctx, "cp.max_cps")) {
             int32_t pcap = (int32_t)aim_ctx_param_i64_or(ctx, "cp.max_cps", 0);
@@ -731,8 +1111,10 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
         status = AIM_ERR_NOMEM;
     }
     aim_sym_group sc_grp;
+    aim_sym_group flow_seed_grp;
     aim_sym_orbits sc_bcp_orb;
     memset(&sc_grp, 0, sizeof(sc_grp));
+    memset(&flow_seed_grp, 0, sizeof(flow_seed_grp));
     memset(&sc_bcp_orb, 0, sizeof(sc_bcp_orb));
     int have_sc_sym = 0;
     if (eval_wfn && aim_sym_get_wfn(ctx, eval_wfn, &sc_grp) == AIM_OK && sc_grp.n_ops > 1) {
@@ -839,51 +1221,21 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
         goto finish_scene;
     }
 
-    /* Gradient-flow field lines radiating in molecular plane from each nucleus */
+    /* Dense three-dimensional density-gradient lines, seeded around actual attractors where available. */
     if ((flags & AIM_SCENE_INCLUDE_GRADFLOW) && nat > 0) {
-        double org[3], u_ax[3], v_ax[3];
-        aim_scene_pick_plane(out, org, u_ax, v_ax);
-        const int n_rays = 6;
-        const double pi = 3.14159265358979323846;
-        for (int32_t a = 0; a < nat; ++a) {
-            for (int ir = 0; ir < n_rays; ++ir) {
-                double th = (2.0 * pi * (double)ir) / (double)n_rays + 0.15;
-                double ct = cos(th), st = sin(th);
-                double p[3] = {out->atom_xyz[3 * a + 0] + 0.25 * (ct * u_ax[0] + st * v_ax[0]),
-                               out->atom_xyz[3 * a + 1] + 0.25 * (ct * u_ax[1] + st * v_ax[1]),
-                               out->atom_xyz[3 * a + 2] + 0.25 * (ct * u_ax[2] + st * v_ax[2])};
-                double tr[40 * 3];
-                int32_t np = 0;
-                for (int step = 0; step < 40; ++step) {
-                    memcpy(tr + 3 * np, p, 3u * sizeof(double));
-                    ++np;
-                    double jet[10] = {0.0};
-                    status = aim_eval_density_jet(eval_wfn, p, 1, jet, NULL, NULL, NULL);
-                    if (status != AIM_OK && status != AIM_ERR_PRECISION) {
-                        goto finish_scene;
-                    }
-                    status = AIM_OK;
-                    if (jet[0] < 1e-4) {
-                        break;
-                    }
-                    double gn = sqrt(jet[1] * jet[1] + jet[2] * jet[2] + jet[3] * jet[3]);
-                    if (gn < 1e-8) {
-                        break;
-                    }
-                    /* Sample a downhill trajectory of the density gradient. */
-                    double h = 0.09;
-                    p[0] -= h * jet[1] / gn;
-                    p[1] -= h * jet[2] / gn;
-                    p[2] -= h * jet[3] / gn;
-                }
-                if (np >= 3) {
-                    if (!aim_scene_append_line(out, AIM_SCENE_LINE_GRAD_FLOW, a, -1, 0.0, np, tr)) {
-                        status = AIM_ERR_NOMEM;
-                        goto finish_scene;
-                    }
-                }
-            }
+        aim_sym_tols flow_tols;
+        status = aim_sym_tolerances(ctx, eval_wfn->scf_conv, &flow_tols);
+        if (status == AIM_OK) {
+            status = aim_sym_detect_atoms(eval_wfn->atomic_Z, eval_wfn->nuclear_zeta,
+                                          eval_wfn->ext_efield, eval_wfn->ext_bfield,
+                                          nat, out->atom_xyz, flow_tols.geom_tol, flow_tols.state_tol,
+                                          &flow_seed_grp);
         }
+        if (status != AIM_OK) goto finish_scene;
+        const int have_flow_seed_sym = flow_seed_grp.n_ops > 1;
+        status = aim_scene_add_gradflow(out, eval_wfn, cps, n_cps,
+                                        &sc_grp, have_sc_sym, &flow_seed_grp, have_flow_seed_sym);
+        if (status != AIM_OK) goto finish_scene;
     }
 
     /* Triangulated IAS zero-flux surface sheets from Zero-ODE solver */
@@ -1053,6 +1405,7 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
 
 finish_scene:
     aim_sym_group_free(&sc_grp);
+    aim_sym_group_free(&flow_seed_grp);
     free(bcp_a);
     free(bcp_b);
     free(bcp_idx);
