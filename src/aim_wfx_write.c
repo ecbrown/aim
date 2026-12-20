@@ -3080,6 +3080,9 @@ static aim_wfn *aim_wfn_run_scf_core(
                                                        C_initial, n_occ, use_report))
         rc = use_report->status;
     else if (rc == AIM_OK) rc = AIM_OK;
+    /* The Newton driver initializes its own report. Preserve the overlap
+     * diagnostic measured from the incoming occupied orbitals. */
+    if (report) report->seed_overlap_defect = seed_defect;
     double v_nn = 0.0;
     if (rc == AIM_OK) rc = aim_scf_seed_nuclear_energy(seed, seed->ext_efield, &v_nn);
     if (rc == AIM_OK && !quality.aufbau_ok) {

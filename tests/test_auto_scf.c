@@ -106,21 +106,22 @@ static int test_wfx_seed_recontraction(aim_ctx *ctx, aim_wfn *seed, double refer
                          strcmp(refined->model, "RHF") == 0;
     if (ok && !basis_ok) fprintf(stderr, "FAIL: WFX refinement restores the exact contracted native basis\n");
     if (ok && !exact_ok)
-        fprintf(stderr, "FAIL: WFX refinement preserves the same stationary HF determinant (status %d, iterations %d, E %.12f)\n",
-                (int)report.status, report.iterations, report.energy_ha);
+        fprintf(stderr, "FAIL: WFX refinement preserves the same stationary HF determinant (status %d, converged %d, stationary %d, iterations %d, E %.15f, reference %.15f, seed overlap defect %.3g, gradient %.3g, model %s)\n",
+                (int)report.status, report.converged, report.stationary, report.iterations,
+                report.energy_ha, reference_energy, report.seed_overlap_defect,
+                report.orbital_gradient_max, refined ? refined->model : "unavailable");
 
     const double finite_zeta[2] = {64.0, 96.0};
-    aim_wfn *finite_owned = NULL;
-    const aim_wfn *finite_basis = NULL;
+    aim_scf_solve_report finite_report = {0};
     const int finite_status = raw ? aim_wfn_set_nuclear_gaussian_exponents(raw, finite_zeta) : AIM_ERR_ARG;
-    const int recontract_status = finite_status == AIM_OK
-        ? aim_rsp_recontract_wfx_basis_ext(raw, 1, &finite_owned, &finite_basis) : finite_status;
-    const int nuclear_model_ok = recontract_status == AIM_OK && finite_basis && finite_basis != raw &&
-                                 finite_basis->nuclear_zeta && finite_basis->nuclear_zeta[0] == finite_zeta[0] &&
-                                 finite_basis->nuclear_zeta[1] == finite_zeta[1];
+    aim_wfn *finite_owned = finite_status == AIM_OK ? aim_wfn_run_scf(ctx, raw, 0, &finite_report) : NULL;
+    const int nuclear_model_ok = finite_owned && finite_report.status == AIM_OK && finite_report.stationary &&
+                                 finite_owned->nao == seed->nao && finite_owned->nuclear_zeta &&
+                                 finite_owned->nuclear_zeta[0] == finite_zeta[0] &&
+                                 finite_owned->nuclear_zeta[1] == finite_zeta[1];
     if (ok && !nuclear_model_ok)
         fprintf(stderr, "FAIL: exact basis recontraction preserves the finite nuclear model (status %d)\n",
-                (int)recontract_status);
+                (int)(finite_status == AIM_OK ? finite_report.status : finite_status));
     aim_wfn_destroy(finite_owned);
 
     size_t text_length = 0, missing_length = 0;
