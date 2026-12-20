@@ -229,6 +229,9 @@ static int test_held_nucleus_capacity(aim_ctx *ctx)
     aim_density_basins_report drep;
     if (!expect(w != NULL, "build the established three-centre held-nucleus fixture")) return 0;
     int ok = 0;
+    /* The context's documented 400000 default overrides the direct max_rays argument; match the established H5 held case. */
+    if (!expect(aim_ctx_set_param_i64(ctx, "basin.max_rays", 512) == AIM_OK,
+                "set the bounded held-basin ray budget")) goto done;
     memset(&drep, 0, sizeof(drep));
     basins[0].N = -17.0;
     reports[0].n_rays = -19;
@@ -265,6 +268,7 @@ static int test_held_nucleus_capacity(aim_ctx *ctx)
         goto done;
     ok = 1;
 done:
+    (void)aim_ctx_set_param_i64(ctx, "basin.max_rays", 400000);
     aim_wfn_destroy(w);
     return ok;
 }
