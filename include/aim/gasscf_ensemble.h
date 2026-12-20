@@ -1,0 +1,202 @@
+/*
+ * aim/gasscf_ensemble.h — State-averaged, multistate GASSCF API
+ *
+ * Part of the libaim public API (umbrella header: aim.h).
+ * Copyright (C) 2026 Eric C. Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+#ifndef AIM_GASSCF_ENSEMBLE_H
+#define AIM_GASSCF_ENSEMBLE_H
+
+#include "aim/observables.h"
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct aim_gasscf_ensemble_spec aim_gasscf_ensemble_spec;
+typedef struct aim_gasscf_ensemble_result aim_gasscf_ensemble_result;
+
+enum aim_gasscf_root_ordinal_kind {
+    AIM_GASSCF_ORDINAL_UNSPECIFIED = 0,
+    AIM_GASSCF_ORDINAL_SECTOR_LOCAL = 1,
+    AIM_GASSCF_ORDINAL_NATIVE_ROOT = 2
+};
+
+/* A request is one state in the ensemble, in caller order. An optional state_id
+ * is a caller-stable, nonnegative, file-local ID; when absent, request index is
+ * used. Either all requests provide IDs or none do. `symmetry_group`,
+ * `symmetry_fingerprint`, `irrep`, and `spin_sector` are opaque, exact,
+ * case-sensitive labels. A symmetry fingerprint identifies the exact certified
+ * operation table when a generated irrep index is not stable across runs.
+ * They may name one-dimensional, non-Abelian, double-group, or other sectors;
+ * aim does not combine labels with a one-dimensional XOR rule.
+ *
+ * A present multiplicity (2S+1) denotes an exact spin sector for a spin-free
+ * Hamiltonian. With spin-orbit coupling, leave it absent unless it is only a
+ * requested spin character; the result reports spin character probabilities
+ * separately and does not claim that multiplicity is conserved.
+ *
+ * Sector-local ordinals are zero-based. Native-root ordinals must record their
+ * producer's explicit zero- or one-based convention. `raw_weight` is preserved
+ * verbatim, including exact zero (and is the value stored in the RDM state
+ * catalog's ensemble_weight); normalized weights are derived by the spec.
+ * A zero-weight request remains a requested state and is solved/reported, while
+ * contributing zero to the state-average objective and aggregate RDMs.
+ *
+ * `selected` selects this pure state as the preferred state-specific export.
+ * It does not control ensemble membership or weight. At most one request may
+ * be selected. */
+typedef struct aim_gasscf_state_request {
+    int32_t has_state_id;
+    int64_t state_id;
+    int32_t has_multiplicity;
+    int32_t multiplicity;
+    const char *symmetry_group;
+    const char *symmetry_fingerprint;
+    const char *irrep;
+    int32_t irrep_dimension;          /* 0 unknown; otherwise representation dimension */
+    int32_t irrep_component;          /* -1 unspecified; otherwise zero-based component */
+    const char *spin_sector;
+    int32_t ordinal_kind;             /* enum aim_gasscf_root_ordinal_kind */
+    int64_t ordinal;                  /* -1 when ordinal_kind is unspecified */
+    int32_t ordinal_index_base;       /* -1 unspecified; 0 or 1 for native roots */
+    double raw_weight;
+    int32_t selected;
+} aim_gasscf_state_request;
+
+typedef struct aim_gasscf_ensemble_options {
+    int32_t require_symmetry_restored; /* 0 permits individual components; 1 requires complete equal-weight partners */
+} aim_gasscf_ensemble_options;
+
+/* The common active-space and convergence settings are copied. Its
+ * `multiplicity` must be zero because each requested root carries its own spin
+ * identity. State requests and their optional strings are deep-copied. */
+AIM_API int32_t aim_gasscf_ensemble_spec_create(
+    const aim_gasscf_spec *common_spec,
+    size_t n_states,
+    const aim_gasscf_state_request *states,
+    const aim_gasscf_ensemble_options *options,
+    aim_gasscf_ensemble_spec **spec_out);
+AIM_API void aim_gasscf_ensemble_spec_destroy(aim_gasscf_ensemble_spec *spec);
+AIM_API size_t aim_gasscf_ensemble_spec_state_count(const aim_gasscf_ensemble_spec *spec);
+/* Returned label pointers borrow storage from `spec` and remain valid until it
+ * is destroyed. Request order and caller IDs are retained exactly. */
+AIM_API int32_t aim_gasscf_ensemble_spec_state_request(
+    const aim_gasscf_ensemble_spec *spec,
+    size_t index,
+    aim_gasscf_state_request *request_out);
+AIM_API double aim_gasscf_ensemble_spec_normalized_weight(
+    const aim_gasscf_ensemble_spec *spec,
+    size_t index);
+AIM_API int32_t aim_gasscf_ensemble_spec_requires_symmetry_restored(
+    const aim_gasscf_ensemble_spec *spec);
+
+typedef struct aim_gasscf_spin_character {
+    int32_t multiplicity;             /* 2S+1 character label, not necessarily conserved */
+    double probability;               /* nonnegative projection weight */
+} aim_gasscf_spin_character;
+
+typedef struct aim_gasscf_ensemble_state_info {
+    size_t request_index;
+    int64_t state_id;
+    int32_t has_multiplicity;
+    int32_t multiplicity;             /* exact only when has_multiplicity is 1 */
+    const char *requested_symmetry_group;
+    const char *resolved_symmetry_group;
+    const char *requested_symmetry_fingerprint;
+    const char *resolved_symmetry_fingerprint;
+    const char *requested_irrep;      /* borrowed from result; NULL when request was unconstrained */
+    const char *resolved_irrep;       /* borrowed from result; NULL when unresolved */
+    int32_t irrep_dimension;
+    int32_t irrep_component;
+    const char *requested_spin_sector;/* borrowed from result */
+    const char *resolved_spin_sector; /* borrowed from result */
+    int32_t ordinal_kind;
+    int64_t ordinal;
+    int32_t ordinal_index_base;
+    int32_t has_resolved_sector_ordinal;
+    int64_t resolved_sector_ordinal;  /* zero-based ordinal within (spin, irrep, GAS) sector */
+    double raw_weight;
+    double normalized_weight;
+    int32_t selected;
+    int32_t solved;
+    int32_t converged;
+    int32_t status;
+    int32_t has_physical_energy;
+    double physical_energy_hartree;
+    int32_t has_solver_root_value;
+    double solver_root_value_hartree; /* root value used by solver, before physical total-energy reporting */
+    int32_t has_s2_expectation;
+    double s2_expectation;
+    int32_t has_root_follow_overlap;
+    double root_follow_overlap;       /* absolute overlap magnitude in [0, 1] */
+    size_t n_spin_characters;
+    const aim_gasscf_spin_character *spin_characters; /* borrowed until result destruction */
+    char detail[200];
+} aim_gasscf_ensemble_state_info;
+
+typedef struct aim_gasscf_ensemble_report {
+    int32_t converged;
+    int32_t symmetry_restored;        /* complete, equally weighted partner multiplets were used and verified */
+    int32_t iterations;
+    size_t n_states;
+    int32_t n_inactive;
+    int32_t n_active_orbitals;
+    int32_t n_active_electrons;
+    int32_t has_aggregate_energy;
+    double aggregate_energy_hartree;  /* normalized weighted sum of physical root energies */
+    int32_t has_orbital_objective;
+    double orbital_objective_hartree; /* normalized weighted sum of solver root values */
+    int32_t has_orbital_grad_max;
+    double orbital_grad_max;
+    int32_t status;
+    char detail[200];
+} aim_gasscf_ensemble_report;
+
+/* Run a joint state-averaged GASSCF optimization. A successful result owns one
+ * state-specific WFN per solved request, including that root's own RDMs, plus
+ * a separate aggregate WFN. Zero-weight roots remain in the result and retain
+ * their own WFN/RDM; their normalized weight is exactly zero.
+ *
+ * The aggregate WFN represents rho_ens = sum_i w_i rho_i and, when exact pair
+ * data are available, Gamma2_ens = sum_i w_i Gamma2_i. It never reconstructs
+ * the ensemble 2-RDM from the averaged 1-RDM. Its physical energy is the
+ * normalized weighted sum of root energies; the optimization objective is
+ * reported separately because a solver root value can include a tracking shift.
+ *
+ * Each result accessor below returns borrowed data valid until result destroy.
+ * A NULL result means the solve failed or was not accepted; report_out still
+ * records the status and detail when supplied. */
+AIM_API aim_gasscf_ensemble_result *aim_wfn_run_gasscf_ensemble(
+    aim_ctx *ctx,
+    const aim_wfn *seed_wfn,
+    const aim_gasscf_ensemble_spec *spec,
+    aim_gasscf_ensemble_report *report_out);
+AIM_API void aim_gasscf_ensemble_result_destroy(aim_gasscf_ensemble_result *result);
+AIM_API size_t aim_gasscf_ensemble_result_state_count(const aim_gasscf_ensemble_result *result);
+AIM_API int32_t aim_gasscf_ensemble_result_state_info(
+    const aim_gasscf_ensemble_result *result,
+    size_t index,
+    aim_gasscf_ensemble_state_info *info_out);
+AIM_API int32_t aim_gasscf_ensemble_result_state_request(
+    const aim_gasscf_ensemble_result *result,
+    size_t index,
+    aim_gasscf_state_request *request_out);
+AIM_API const aim_wfn *aim_gasscf_ensemble_result_state_wfn(
+    const aim_gasscf_ensemble_result *result,
+    size_t index);
+AIM_API const aim_wfn *aim_gasscf_ensemble_result_aggregate_wfn(
+    const aim_gasscf_ensemble_result *result);
+AIM_API int32_t aim_gasscf_ensemble_result_report(
+    const aim_gasscf_ensemble_result *result,
+    aim_gasscf_ensemble_report *report_out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* AIM_GASSCF_ENSEMBLE_H */

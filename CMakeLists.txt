@@ -855,6 +855,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_xyz.c"
   "src/aim_gasscf.c"
   "src/aim_gasscf_multiroot.c"
+  "src/aim_gasscf_ensemble.c"
   "src/aim_atomic_spectrum.c"
   "src/aim_gasscf_sym.c"
   "src/aim_gasscf_spin_projector.c"
