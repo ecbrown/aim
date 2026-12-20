@@ -2179,7 +2179,7 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
                 const double value = profile.channel[off + AIM_WFN_OWNER_N];
                 row_sum += value;
                 const int nwrite = snprintf(row_summary + row_used, sizeof(row_summary) - row_used,
-                                            "%s%d:%.8g+/-%.3g/%.3g", local_row ? "," : "",
+                                            "%s%d:%.6g(%.2g/%.2g)", local_row ? "," : "",
                                             (int)(batch_start + local_row), value,
                                             profile.err_channel[off + AIM_WFN_OWNER_N],
                                             profile.angular_error_channel[off + AIM_WFN_OWNER_N]);
