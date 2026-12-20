@@ -4,7 +4,7 @@
 # The ordinary push/PR job is intentionally limited to short tests. Every
 # other tier requires an explicit manual dispatch on the single Linux runner.
 set -eu
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 gate=${1:-short}
 case $gate in
     short|medium|slow|long|experimental|focused) build=${2:-"$root/build-gitea"}; sanitizers=OFF ;;
