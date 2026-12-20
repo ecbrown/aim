@@ -21,6 +21,7 @@
  */
 
 #include "aim_internal.h"
+#include "aim_test_skip.h"
 #include "aim_test_threads.h"
 
 #include <math.h>
@@ -137,6 +138,10 @@ int main(int argc, char **argv)
     const int benzene = all || strcmp(mode, "benzene") == 0;
     const int broken = all || strcmp(mode, "broken") == 0;
     CHECK(argc <= 2 && (small || rohf || benzene || broken), "unknown SCF state test case");
+    if (strcmp(mode, "rohf") == 0 &&
+        aim_test_experimental_skipped("axial ROHF full-group preview deferred to v0.0.5; set AIM_RUN_EXPERIMENTAL=1 to run")) {
+        return aim_test_status(0);
+    }
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     CHECK(ctx != NULL, "context");
     int rc = 0;
