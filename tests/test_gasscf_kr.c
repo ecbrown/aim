@@ -24,7 +24,6 @@ static size_t i4(size_t n, size_t p, size_t r, size_t q, size_t s)
 
 int main(void)
 {
-    const int32_t n_pair = 1;
     const int32_t n_spinors = 2;
     const int32_t n_det = 1;
     const uint64_t det[1] = {UINT64_C(3)};
