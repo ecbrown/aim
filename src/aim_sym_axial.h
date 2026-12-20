@@ -26,6 +26,7 @@ typedef struct aim_axial_orbitals {
     int32_t *space, *lambda, *reflection, *parity, *partner;
     double *Q, *generator, *mirror_mo, *inversion_mo;
     double tolerance, defect;
+    uint64_t basis_hash[2];
 } aim_axial_orbitals;
 
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_axial_orbitals_create(
@@ -37,6 +38,21 @@ AIM_INTERNAL AIM_MAYBE_UNUSED void aim_axial_orbitals_destroy(aim_axial_orbitals
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_axial_orbitals_project(const aim_axial_orbitals *plan, double *K);
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_axial_orbitals_rotate(
     const aim_axial_orbitals *plan, double theta, double *U);
+
+/* Canonical scalar irrep identity bound to the exact certified group,
+ * frame, geometry and ordered AO basis. MO gauge and GAS labels are
+ * excluded. Sector existence in a particular CI space is checked by
+ * aim_axial_ci_create. Use AIM_SYM_REP_FINGERPRINT_CAP and
+ * AIM_SYM_REP_IDENTITY_CAP. sigma_reflection is +/-1 for Sigma, else 0.
+ * Resolution accepts a requested dimension of 0 (infer), and returns
+ * the CI reflection argument for component -1 (unspecified), 0 or 1. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_axial_identity(
+    const aim_axial_orbitals *p, int32_t lambda, int32_t parity, int32_t sigma_reflection,
+    char *fingerprint, size_t fingerprint_cap, char *token, size_t token_cap, int32_t *dimension);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_axial_resolve_identity(
+    const aim_axial_orbitals *p, const char *fingerprint, const char *token,
+    int32_t requested_dimension, int32_t component, int32_t *lambda, int32_t *parity,
+    int32_t *reflection, int32_t *dimension);
 
 typedef struct aim_axial_ci aim_axial_ci;
 

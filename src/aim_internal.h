@@ -1653,6 +1653,15 @@ AIM_INTERNAL int32_t aim_ints_sym_check_blocks(
  * lists are not the continuous axial representation. Spinor double groups are deliberately outside this interface. */
 typedef struct aim_sym_rep aim_sym_rep;
 enum { AIM_SYM_REP_FINGERPRINT_CAP = 33, AIM_SYM_REP_IDENTITY_CAP = 96 };
+/* Shared finite/continuous representation fingerprint accumulator.
+ * Each identity uses a distinct schema and ordered binary input. */
+static inline AIM_MAYBE_UNUSED void aim_sym_fingerprint_byte(uint64_t *hi, uint64_t *lo, uint8_t byte)
+{
+    *hi = (*hi ^ (uint64_t)byte) * UINT64_C(1099511628211);
+    *lo ^= (uint64_t)byte + UINT64_C(0x9e3779b97f4a7c15) + (*lo << 6) + (*lo >> 2);
+    *lo *= UINT64_C(0xd6e8feb86659fd93);
+    *lo ^= *lo >> 32;
+}
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_rep_create(
     int32_t n_ops, const int32_t *mul, const double *R, double tol, aim_sym_rep **out);
 AIM_INTERNAL void    aim_sym_rep_destroy(aim_sym_rep *rep);

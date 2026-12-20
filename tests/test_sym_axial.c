@@ -17,6 +17,41 @@
 
 static int near(double x, double y) { return fabs(x - y) < 3e-10; }
 
+static int identities(const aim_axial_orbitals *p)
+{
+    char fp[AIM_SYM_REP_FINGERPRINT_CAP], token[AIM_SYM_REP_IDENTITY_CAP];
+    char sigma[AIM_SYM_REP_IDENTITY_CAP], key[AIM_SYM_REP_FINGERPRINT_CAP];
+    int32_t l, g, f, d, dim;
+    const int32_t inv = p->frame.centrosymmetric;
+    REQUIRE(aim_axial_identity(p,2,-inv,0,fp,sizeof(fp),token,sizeof(token),&dim) == AIM_OK && dim == 2);
+    for (int32_t row = -1; row < 2; ++row) {
+        REQUIRE(aim_axial_resolve_identity(p,fp,token,0,row,&l,&g,&f,&d) == AIM_OK);
+        REQUIRE(d == 2 && l == 2 && g == -inv && f == (row < 0 ? 0 : row == 0 ? 1 : -1));
+    }
+    REQUIRE(aim_axial_resolve_identity(p,fp,token,1,0,&l,&g,&f,&d) == AIM_ERR_UNSUPPORTED);
+    REQUIRE(aim_axial_resolve_identity(p,fp,token,2,2,&l,&g,&f,&d) == AIM_ERR_UNSUPPORTED);
+    REQUIRE(aim_axial_identity(p,0,inv,-1,key,sizeof(key),sigma,sizeof(sigma),&dim) == AIM_OK);
+    REQUIRE(dim == 1 && !strcmp(fp,key) && strcmp(token,sigma));
+    REQUIRE(aim_axial_resolve_identity(p,key,sigma,1,0,&l,&g,&f,&d) == AIM_OK);
+    REQUIRE(l == 0 && g == inv && f == -1 && d == 1);
+    REQUIRE(aim_axial_resolve_identity(p,key,sigma,0,1,&l,&g,&f,&d) == AIM_ERR_UNSUPPORTED);
+    REQUIRE(aim_axial_identity(p,0,inv,0,key,sizeof(key),sigma,sizeof(sigma),&dim) == AIM_ERR_ARG);
+    REQUIRE(aim_axial_identity(p,1,inv,1,key,sizeof(key),sigma,sizeof(sigma),&dim) == AIM_ERR_ARG);
+    REQUIRE(aim_axial_identity(p,1,1-inv,0,key,sizeof(key),sigma,sizeof(sigma),&dim) == AIM_ERR_ARG);
+    aim_axial_orbitals other = *p;
+    other.frame.mirror[0] += 1e-13;
+    REQUIRE(aim_axial_resolve_identity(&other,fp,token,2,0,&l,&g,&f,&d) == AIM_ERR_UNSUPPORTED);
+    other = *p;
+    other.basis_hash[0] ^= UINT64_C(1);
+    REQUIRE(aim_axial_resolve_identity(&other,fp,token,2,0,&l,&g,&f,&d) == AIM_ERR_UNSUPPORTED);
+    key[0] = 'x';
+    REQUIRE(aim_axial_resolve_identity(p,key,token,2,0,&l,&g,&f,&d) == AIM_ERR_UNSUPPORTED);
+    token[0] = 'X';
+    REQUIRE(aim_axial_resolve_identity(p,fp,token,2,0,&l,&g,&f,&d) == AIM_ERR_UNSUPPORTED);
+    REQUIRE(aim_axial_resolve_identity(p,fp,"bad:L2147483648",2,0,&l,&g,&f,&d) == AIM_ERR_UNSUPPORTED);
+    return 0;
+}
+
 /* A general orientation and two full s,p,d centres. Compare with two
  * independent routes: angular-momentum Gaussian integrals and a finite
  * polynomial rotation at angles unrelated to the sampled point group. */
@@ -41,6 +76,7 @@ static int shells(int cart, int homonuclear)
     aim_axial_orbitals *p = NULL;
     REQUIRE(aim_axial_orbitals_create(w, S, h, n, C, NULL, 1e-9, &p) == AIM_OK);
     REQUIRE(p && p->defect < 1e-9 && p->frame.centrosymmetric == homonuclear);
+    REQUIRE(identities(p) == 0);
     int count[3] = {0}, even[3] = {0};
     for (int i = 0; i < n; ++i) {
         const int m = p->lambda[i], j = p->partner[i];

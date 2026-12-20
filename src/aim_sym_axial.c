@@ -10,7 +10,9 @@
 #include "aim_gasscf_spin_projector.h"
 
 #include <float.h>
+#include <inttypes.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -106,6 +108,118 @@ static void axial_residual(double *worst, double error)
 static size_t axial_at(int32_t i, int32_t j, int32_t n)
 {
     return (size_t)i * (size_t)n + (size_t)j;
+}
+
+static void axial_hash_word(uint64_t h[2], uint64_t bits)
+{
+    for (int j = 0; j < 8; ++j) aim_sym_fingerprint_byte(h, h+1, (uint8_t)(bits >> (8*j)));
+}
+
+static void axial_hash_double(uint64_t h[2], double value)
+{
+    uint64_t bits = 0;
+    if (value != 0.0) memcpy(&bits, &value, sizeof(bits)); /* signed zero has one representation */
+    axial_hash_word(h, bits);
+}
+
+/* Hash the actual unrolled AO polynomials in their declared order.
+ * No LAPACK eigenvector, orbital gauge, sampled operation or SCF
+ * tolerance enters the key. The schema fixes G e = lambda o, F e = e. */
+static int32_t axial_basis_hash(const aim_wfn *w, uint64_t h[2])
+{
+    if (sizeof(double) != sizeof(uint64_t)) return AIM_ERR_UNSUPPORTED;
+    static const uint8_t schema[] = "AIM-AXIAL-SCALAR-AO-v1";
+    h[0] = UINT64_C(14695981039346656037);
+    h[1] = UINT64_C(0x6a09e667f3bcc909);
+    for (size_t k = 0; k + 1u < sizeof(schema); ++k) aim_sym_fingerprint_byte(h,h+1,schema[k]);
+    axial_hash_word(h,(uint64_t)w->n_atoms);
+    for (int32_t i = 0; i < w->n_atoms; ++i) {
+        axial_hash_double(h,w->atomic_Z[i]);
+        axial_hash_double(h,aim_wfn_nuclear_zeta(w,i));
+        for (int k = 0; k < 3; ++k) axial_hash_double(h,w->atom_xyz[3u*(size_t)i+(size_t)k]);
+    }
+    axial_hash_word(h,(uint64_t)w->cart);
+    axial_hash_word(h,(uint64_t)w->nao);
+    for (int32_t i = 0; i < w->nao; ++i) {
+        axial_hash_word(h,(uint64_t)(w->ao_term_off[i+1]-w->ao_term_off[i]));
+        for (int32_t j = w->ao_term_off[i]; j < w->ao_term_off[i+1]; ++j) {
+            const aim_prim_term *t = &w->terms[j];
+            for (int k = 0; k < 3; ++k) {
+                axial_hash_double(h,t->center[k]);
+                axial_hash_word(h,(uint64_t)t->exp_xyz[k]);
+            }
+            axial_hash_double(h,t->alpha);
+            axial_hash_double(h,t->weight);
+        }
+    }
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_axial_identity(
+    const aim_axial_orbitals *p, int32_t lambda, int32_t parity, int32_t sigma,
+    char *fp, size_t fp_cap, char *token, size_t token_cap, int32_t *dimension)
+{
+    if (!p || !fp || !token || !dimension || lambda < 0 ||
+        (p->frame.centrosymmetric ? (parity != 1 && parity != -1) : parity != 0) ||
+        (lambda ? sigma != 0 : (sigma != 1 && sigma != -1))) return AIM_ERR_ARG;
+    *dimension = 0;
+    if (fp_cap) fp[0] = '\0';
+    if (token_cap) token[0] = '\0';
+    if (fp_cap < AIM_SYM_REP_FINGERPRINT_CAP || !token_cap) return AIM_ERR_RANGE;
+    const aim_axial_frame *f = &p->frame;
+    uint64_t h[2] = {p->basis_hash[0],p->basis_hash[1]};
+    axial_hash_word(h,(uint64_t)f->centrosymmetric);
+    for (int k = 0; k < 3; ++k) {
+        axial_hash_double(h,f->pivot[k]);
+        axial_hash_double(h,f->axis[k]);
+        axial_hash_double(h,f->normal[k]);
+    }
+    for (int k = 0; k < 9; ++k) axial_hash_double(h,f->mirror[k]);
+    const int nf = snprintf(fp,fp_cap,"%016" PRIx64 "%016" PRIx64,h[0],h[1]);
+    if (nf < 0 || (size_t)nf >= fp_cap) { fp[0] = '\0'; return AIM_ERR_RANGE; }
+    const int32_t dim = lambda ? 2 : 1;
+    const int nt = snprintf(token,token_cap,"aim.axial.v1:%s:%s:P%d:S%d:D%d:L%" PRId32,
+                            fp,f->centrosymmetric ? "Dinfh" : "Cinfv",(int)parity,(int)sigma,(int)dim,lambda);
+    if (nt < 0 || (size_t)nt >= token_cap) { token[0] = '\0'; return AIM_ERR_RANGE; }
+    *dimension = dim;
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_axial_resolve_identity(
+    const aim_axial_orbitals *p, const char *fp, const char *token, int32_t requested, int32_t component,
+    int32_t *lambda, int32_t *parity, int32_t *reflection, int32_t *dimension)
+{
+    if (!p || !fp || !token || !lambda || !parity || !reflection || !dimension ||
+        requested < 0 || component < -1) return AIM_ERR_ARG;
+    *lambda = -1;
+    *parity = *reflection = *dimension = 0;
+    /* Decode only the unbounded integer, then compare the entire
+     * regenerated canonical string. No alias or partial parse. */
+    const char *digits = strrchr(token, ':');
+    if (!digits || digits[1] != 'L' || !digits[2]) return AIM_ERR_UNSUPPORTED;
+    int32_t l = 0;
+    for (digits += 2; *digits; ++digits) {
+        const int32_t d = *digits - '0';
+        if (d < 0 || d > 9 || l > (INT32_MAX-d)/10) return AIM_ERR_UNSUPPORTED;
+        l = 10*l + d;
+    }
+    const int32_t inv = p->frame.centrosymmetric, sigma = l ? 0 : 1;
+    for (int32_t g = -inv; g <= inv; g += 2) {
+        for (int32_t s = -sigma; s <= sigma; s += 2) {
+            int32_t dim = 0;
+            char key[AIM_SYM_REP_FINGERPRINT_CAP], label[AIM_SYM_REP_IDENTITY_CAP];
+            int32_t rc = aim_axial_identity(p,l,g,s,key,sizeof(key),label,sizeof(label),&dim);
+            if (rc != AIM_OK) return rc;
+            if (strcmp(key,fp) || strcmp(label,token)) continue;
+            if ((requested && requested != dim) || component >= dim) return AIM_ERR_UNSUPPORTED;
+            *lambda = l;
+            *parity = g;
+            *reflection = !l ? s : component < 0 ? 0 : component == 0 ? 1 : -1;
+            *dimension = dim;
+            return AIM_OK;
+        }
+    }
+    return AIM_ERR_UNSUPPORTED;
 }
 
 /* Test G^T A + A G = 0 or U^T A U = A for each of S and h. */
@@ -300,6 +414,7 @@ AIM_INTERNAL int32_t aim_axial_orbitals_create(
     if (rc == AIM_OK && p->frame.centrosymmetric)
         rc = axial_ao_to_mo(p, w, S, h, C, 0, axial_inversion, p->inversion_mo, T, t1, t2);
     if (rc == AIM_OK) rc = axial_real_basis(p, T, t1, t2);
+    if (rc == AIM_OK) rc = axial_basis_hash(w, p->basis_hash);
     free(T);
     if (rc != AIM_OK) { aim_axial_orbitals_destroy(p); return rc; }
     *out = p;

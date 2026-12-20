@@ -67,14 +67,6 @@ static int sym_rep_size_mul(size_t a, size_t b, size_t *out)
     return 1;
 }
 
-static void sym_rep_fingerprint_byte(uint64_t *hi, uint64_t *lo, uint8_t byte)
-{
-    *hi = (*hi ^ (uint64_t)byte) * UINT64_C(1099511628211);
-    *lo ^= (uint64_t)byte + UINT64_C(0x9e3779b97f4a7c15) + (*lo << 6) + (*lo >> 2);
-    *lo *= UINT64_C(0xd6e8feb86659fd93);
-    *lo ^= *lo >> 32;
-}
-
 static int32_t sym_rep_fingerprint_make(
     int32_t n_ops, const int32_t *mul, const double *R, uint64_t *hi_out, uint64_t *lo_out)
 {
@@ -83,17 +75,17 @@ static int32_t sym_rep_fingerprint_make(
     uint64_t hi = UINT64_C(14695981039346656037);
     uint64_t lo = UINT64_C(0x6a09e667f3bcc909);
     static const uint8_t schema[] = "AIM-REAL-IRREP-ID-v1";
-    for (size_t i = 0; i + 1u < sizeof(schema); ++i) sym_rep_fingerprint_byte(&hi, &lo, schema[i]);
+    for (size_t i = 0; i + 1u < sizeof(schema); ++i) aim_sym_fingerprint_byte(&hi, &lo, schema[i]);
     const uint32_t count = (uint32_t)n_ops;
-    for (int32_t b = 0; b < 4; ++b) sym_rep_fingerprint_byte(&hi, &lo, (uint8_t)(count >> (8u * (uint32_t)b)));
+    for (int32_t b = 0; b < 4; ++b) aim_sym_fingerprint_byte(&hi, &lo, (uint8_t)(count >> (8u * (uint32_t)b)));
     for (size_t i = 0; i < (size_t)n_ops * (size_t)n_ops; ++i)
-        sym_rep_fingerprint_byte(&hi, &lo, (uint8_t)mul[i]);
+        aim_sym_fingerprint_byte(&hi, &lo, (uint8_t)mul[i]);
     for (size_t i = 0; i < 9u * (size_t)n_ops; ++i) {
         double value = R[i];
         if (value == 0.0) value = 0.0; /* canonicalize negative zero */
         uint64_t bits = 0;
         memcpy(&bits, &value, sizeof(bits));
-        for (int32_t b = 0; b < 8; ++b) sym_rep_fingerprint_byte(&hi, &lo, (uint8_t)(bits >> (8u * (uint32_t)b)));
+        for (int32_t b = 0; b < 8; ++b) aim_sym_fingerprint_byte(&hi, &lo, (uint8_t)(bits >> (8u * (uint32_t)b)));
     }
     *hi_out = hi;
     *lo_out = lo;
