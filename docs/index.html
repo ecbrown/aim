@@ -36,7 +36,7 @@
     <h1><code>aim</code> (0.0.4 development) — Atoms in Molecules</h1>
     <p><a href="https://ericcbrown.com/">Eric C. Brown, Ph.D.</a> (<a href="https://github.com/ecbrown">ecbrown</a>)</p>
     <p>An ISO C17 library for analyzing atomic basins, electronic densities, four-component currents, and coupled electron–nuclear states.</p>
-    <p>AIM 0.0.4 is in development, with canonical basin interaction energies and ChronusQ qualification as release goals. The latest published version is <a href="https://github.com/ecbrown/aim/tree/v0.0.3">0.0.3</a>. The QC program bridges are previews pending qualification; <a href="https://github.com/ecbrown/aim/issues">community feedback</a> is welcome.</p>
+    <p>AIM 0.0.4 is in development, with canonical adaptive basin interaction energies, native integral and finite-basis controls, and symmetry verification as release goals. The latest published version is <a href="https://github.com/ecbrown/aim/tree/v0.0.3">0.0.3</a>. The QC program bridges are previews pending full qualification; <a href="https://github.com/ecbrown/aim/issues">community feedback</a> is welcome.</p>
     <nav>
       <a href="playground.html">Analyze a WFX or WFN file</a>
       <a href="manual/index.html">HTML Manual (MathML + SVG)</a>
@@ -79,6 +79,7 @@
   <section>
     <h2>Benchmark data and provenance</h2>
     <p>The manual distinguishes clamped, three-dimensional marginal, joint electron–nuclear, and coherent spacetime calculations. The <a href="manual/index.html#appendix-aim-tests">test appendix</a> explains what the tests measure. The <a href="https://ftp.ericcbrown.com/pub/aim/latest/zoo/aim/tests/index.html">AIM Test Zoo</a> lists cases, reproduction commands, and available fixtures and results.</p>
+    <p>The <a href="https://ftp.ericcbrown.com/pub/aim/zoo/rolling/">rolling QC Zoo</a> publishes individually verified cases as their stated numerical checks complete, with immutable input and result files, exact build revisions, and checksums. Full host qualification follows the individual program campaigns.</p>
     <p>Inspect the <a href="assets/series-data.tsv">molecular-ion series</a>, <a href="assets/source-sha256.txt">source fingerprints</a>, and <a href="assets/SHA256SUMS">published asset hashes</a>. Run <code>ctest -R 'manual_'</code> to verify the data against a local build.</p>
   </section>
 </main>

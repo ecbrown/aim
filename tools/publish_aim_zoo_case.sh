@@ -1,0 +1,115 @@
+#!/usr/bin/env sh
+# Copyright (C) 2026 Eric C. Brown
+# SPDX-License-Identifier: MIT
+
+# Publish one reviewed case without replacing the release-wide asset snapshot.
+set -eu
+if [ "$#" -ne 2 ]; then
+    printf 'Usage: %s REVIEWED_CASE_DIRECTORY DOWNLOAD_ROOT\n' "$0" >&2
+    exit 2
+fi
+source_root=$(CDPATH= cd -- "$1" && pwd)
+download_root=$(CDPATH= cd -- "$2" && pwd)
+metadata="$source_root/publication.json"
+manifest="$source_root/SHA256SUMS"
+
+jq -e '
+    def slug: type == "string" and test("^[a-z0-9][a-z0-9-]*$");
+    def commit: type == "string" and test("^[a-f0-9]{40}$");
+    def nonempty: type == "string" and length > 0;
+    (.host | slug) and (.case_id | slug) and (.title | nonempty) and
+    (.scope | nonempty) and (.summary | nonempty) and
+    (.host_commit | commit) and (.aim_commit | commit) and .status == "verified"
+' "$metadata" >/dev/null
+host=$(jq -r '.host' "$metadata")
+case_id=$(jq -r '.case_id' "$metadata")
+
+# Only copy ordinary, explicitly hashed files from the reviewed entry.
+set --
+while IFS= read -r record; do
+    digest=${record%%  *}
+    asset=${record#*  }
+    case "$digest" in *[!0123456789abcdef]*|'') exit 2 ;; esac
+    [ "${#digest}" -eq 64 ] && [ "${#record}" -ge 67 ] || exit 2
+    case "$asset" in ''|/*|*[!a-zA-Z0-9._/-]*) exit 2 ;; esac
+    case "/$asset/" in *'/../'*|*'/./'*|*'//'*) exit 2 ;; esac
+    [ "$asset" != SHA256SUMS ] || exit 2
+    [ -f "$source_root/$asset" ] && [ ! -L "$source_root/$asset" ] || exit 2
+    set -- "$@" "$asset"
+done < "$manifest"
+[ "$#" -gt 2 ]
+grep -q '  publication[.]json$' "$manifest"
+grep -q '  index[.]html$' "$manifest"
+[ -z "$(find "$source_root" -type l -print)" ] || exit 2
+(cd "$source_root" && sha256sum -c --strict SHA256SUMS >/dev/null)
+
+rolling="$download_root/zoo/rolling"
+mkdir -p "$rolling/$host/$case_id"
+lock="$rolling/.publish-case.lock"
+mkdir "$lock"
+trap 'rm -rf -- "$lock"' 0
+trap 'exit 1' HUP INT TERM
+staging="$lock/entry"
+mkdir "$staging"
+for asset do
+    mkdir -p "$staging/$(dirname "$asset")"
+    cp -p "$source_root/$asset" "$staging/$asset"
+done
+cp -p "$manifest" "$staging/SHA256SUMS"
+(cd "$staging" && sha256sum -c --strict SHA256SUMS >/dev/null)
+jq -e --arg host "$host" --arg case_id "$case_id" \
+   '.host == $host and .case_id == $case_id and .status == "verified"' \
+   "$staging/publication.json" >/dev/null
+digest=$(sha256sum "$staging/SHA256SUMS" | cut -d ' ' -f 1)
+relative="$host/$case_id/$digest"
+destination="$rolling/$relative"
+if [ -d "$destination" ]; then
+    cmp "$destination/SHA256SUMS" "$staging/SHA256SUMS"
+    (cd "$destination" && sha256sum -c --strict SHA256SUMS >/dev/null)
+else
+    mv "$staging" "$destination"
+fi
+
+catalog="$rolling/catalog.json"
+if [ -f "$catalog" ]; then
+    jq -e '.schema == "aim.rolling-zoo.v1" and (.entries | type == "array")' "$catalog" >/dev/null
+    cp "$catalog" "$lock/previous.json"
+else
+    printf '%s\n' '{"schema":"aim.rolling-zoo.v1","entries":[]}' > "$lock/previous.json"
+fi
+jq --slurpfile entry "$destination/publication.json" \
+   --arg digest "$digest" --arg path "$relative/" '
+    .entries = ((.entries + [$entry[0] + {manifest_sha256: $digest, path: $path}])
+                | unique_by([.host, .case_id, .manifest_sha256])
+                | sort_by([.host, .case_id, .manifest_sha256]))
+' "$lock/previous.json" > "$lock/catalog.json"
+
+cat > "$lock/index.html" <<'HTML'
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AIM rolling QC Zoo</title>
+<style>
+body{max-width:55rem;margin:2.5rem auto;padding:0 1rem;color:#192d35;font:1rem/1.55 system-ui,sans-serif}
+h1{font:2.4rem Georgia,serif}a{color:#126055}article{border-top:1px solid #c9d7d5;padding:1rem 0}
+h2{font-size:1.18rem;margin:0 0 .45rem}p{margin:.4rem 0}code{overflow-wrap:anywhere;font-size:.85em}
+</style>
+</head>
+<body>
+<h1>AIM rolling QC Zoo</h1>
+<p>Individually verified molecular and atomic cases, published as their stated numerical checks complete. Each entry identifies the host and AIM revisions, scope, inputs, results and a SHA-256 manifest. Full program qualification follows its own release campaign.</p>
+<p><a href="catalog.json">Machine-readable catalog</a> · <a href="SHA256SUMS">Catalog checksums</a> · <a href="../../latest/zoo/aim/tests/">Release test Zoo</a> · <a href="../../">AIM downloads</a></p>
+HTML
+jq -r '.entries[] |
+    "<article><h2><a href=\"\(.path | @html)index.html\">\(.title | @html)</a></h2>" +
+    "<p>\(.scope | @html)</p><p>\(.summary | @html)</p>" +
+    "<p>Host <code>\(.host_commit | @html)</code> · AIM <code>\(.aim_commit | @html)</code> · <a href=\"\(.path | @html)SHA256SUMS\">Entry manifest</a></p></article>"
+' "$lock/catalog.json" >> "$lock/index.html"
+printf '%s\n' '</body>' '</html>' >> "$lock/index.html"
+(cd "$lock" && sha256sum catalog.json index.html > SHA256SUMS)
+mv "$lock/catalog.json" "$catalog"
+mv "$lock/index.html" "$rolling/index.html"
+mv "$lock/SHA256SUMS" "$rolling/SHA256SUMS"
+printf 'zoo/rolling/%s/\n' "$relative"
