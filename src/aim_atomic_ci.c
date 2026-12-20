@@ -780,7 +780,8 @@ AIM_INTERNAL int32_t aim_atomic_ci_state_overlap_internal(
     const aim_atomic_spectrum_state *left_state = aim_aci_find_state(left_result, left_state_id);
     const aim_atomic_spectrum_state *right_state = aim_aci_find_state(right_result, right_state_id);
     if (!left_state || !right_state) return AIM_ERR_RANGE;
-    if (left->nd < 1 || right->nd < 1 || !left->mask || !right->mask ||
+    if (left->nd < 1 || left->nd > AIM_ATOMIC_CI_MAX_DETERMINANTS ||
+        right->nd < 1 || right->nd > AIM_ATOMIC_CI_MAX_DETERMINANTS ||
         !left->root || !right->root || left_result->n_multiplets < 1 ||
         right_result->n_multiplets < 1) return AIM_ERR_PARSE;
     if (left_result->atomic_number != right_result->atomic_number ||
