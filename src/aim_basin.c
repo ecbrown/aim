@@ -2917,6 +2917,39 @@ typedef struct aim_pcell {
     double          in_channel[AIM_BASIN_MAX_CHANNELS];
 } aim_pcell;
 
+typedef struct aim_pcell_child_cache {
+    aim_pcell *children; /* two completed child rules for each parent slot */
+    uint8_t *valid;
+    int32_t capacity;
+} aim_pcell_child_cache;
+
+static void aim_pcell_child_cache_free(aim_pcell_child_cache *cache)
+{
+    if (!cache) return;
+    free(cache->children);
+    free(cache->valid);
+    memset(cache, 0, sizeof(*cache));
+}
+
+static int32_t aim_pcell_child_cache_reserve(aim_pcell_child_cache *cache, int32_t capacity)
+{
+    if (!cache || capacity < 0) return AIM_ERR_ARG;
+    if (capacity <= cache->capacity) return AIM_OK;
+    const size_t cap = (size_t)capacity;
+    if (cap > SIZE_MAX / (2u * sizeof(aim_pcell)) || cap > SIZE_MAX / sizeof(uint8_t)) return AIM_ERR_RANGE;
+    const size_t old_cap = (size_t)cache->capacity;
+    aim_pcell *children = (aim_pcell *)realloc(cache->children, 2u * cap * sizeof(*children));
+    if (!children) return AIM_ERR_NOMEM;
+    cache->children = children;
+    memset(cache->children + 2u * old_cap, 0, 2u * (cap - old_cap) * sizeof(*cache->children));
+    uint8_t *valid = (uint8_t *)realloc(cache->valid, cap * sizeof(*valid));
+    if (!valid) return AIM_ERR_NOMEM;
+    cache->valid = valid;
+    memset(cache->valid + old_cap, 0, cap - old_cap);
+    cache->capacity = capacity;
+    return AIM_OK;
+}
+
 static int32_t aim_pcells_evaluate(aim_ctx *ctx, const aim_cub *c, aim_pcell *cells, const int32_t *idx,
                                      int32_t n, int64_t *n_rays, int64_t *n_points, int64_t *n_unresolved,
                                      int64_t *n_unlisted_max_nodes, int64_t *n_coordinate_limit_events,
@@ -3001,9 +3034,11 @@ static int32_t aim_pcells_evaluate(aim_ctx *ctx, const aim_cub *c, aim_pcell *ce
 static int32_t aim_pcell_compare_children(
     aim_ctx *ctx, const aim_cub *c, aim_pcell *cells, const int32_t *idx, int32_t n,
     int64_t *n_rays, int64_t *n_points, int64_t *n_unresolved,
-    int64_t *n_unlisted_max_nodes, int64_t *n_coordinate_limit_events, aim_ray_work *work_total)
+    int64_t *n_unlisted_max_nodes, int64_t *n_coordinate_limit_events, aim_ray_work *work_total,
+    aim_pcell_child_cache *cache)
 {
     if (c->n_channels <= 0 || n <= 0) return AIM_OK;
+    if (!cache || !cache->children || !cache->valid || cache->capacity < 1) return AIM_ERR_ARG;
     if (n > INT32_MAX / 2 || (size_t)n > SIZE_MAX / (2u * sizeof(aim_pcell)) ||
         (size_t)n > SIZE_MAX / (2u * sizeof(int32_t))) return AIM_ERR_RANGE;
     const int32_t n_child = 2 * n;
@@ -3015,6 +3050,12 @@ static int32_t aim_pcell_compare_children(
         return AIM_ERR_NOMEM;
     }
     for (int32_t k = 0; k < n; ++k) {
+        if (idx[k] < 0 || idx[k] >= cache->capacity) {
+            free(children);
+            free(child_idx);
+            return AIM_ERR_RANGE;
+        }
+        cache->valid[idx[k]] = 0;
         const aim_pcell *parent = &cells[idx[k]];
         const double mid = 0.5 * (parent->a + parent->b);
         children[2 * k].a = parent->a;
@@ -3058,6 +3099,9 @@ static int32_t aim_pcell_compare_children(
                 parent->val.n_ray_cause[cause] +=
                     left->val.n_ray_cause[cause] + right->val.n_ray_cause[cause];
             }
+            cache->children[2u * (size_t)idx[k]] = *left;
+            cache->children[2u * (size_t)idx[k] + 1u] = *right;
+            cache->valid[idx[k]] = 1;
             for (int32_t ch = 0; ch < c->n_channels; ++ch) {
                 const double child_channel = left->val.channel[ch] + right->val.channel[ch];
                 const double child_error = left->val.err_channel[ch] + right->val.err_channel[ch] +
@@ -3173,7 +3217,9 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
     aim_pcell *cells = (aim_pcell *)calloc((size_t)cap, sizeof(aim_pcell));
     int32_t *idx = (int32_t *)malloc(2u * (size_t)cap * sizeof(int32_t));
     aim_rank *rank = (aim_rank *)malloc((size_t)cap * sizeof(aim_rank));
+    aim_pcell_child_cache cache = {0};
     int32_t status = (cells && idx && rank) ? AIM_OK : AIM_ERR_NOMEM;
+    if (status == AIM_OK && c.n_channels > 0) status = aim_pcell_child_cache_reserve(&cache, cap);
     int64_t n_rays = 0, n_points = 0, n_unresolved = 0;
     int64_t n_unlisted_max_nodes = 0, n_coordinate_limit_events = 0;
     aim_ray_work work_total = {0};
@@ -3188,7 +3234,8 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
                                      &n_unlisted_max_nodes, &n_coordinate_limit_events, &work_total);
         if (status == AIM_OK)
             status = aim_pcell_compare_children(ctx, &c, cells, idx, n, &n_rays, &n_points, &n_unresolved,
-                                                &n_unlisted_max_nodes, &n_coordinate_limit_events, &work_total);
+                                                &n_unlisted_max_nodes, &n_coordinate_limit_events, &work_total,
+                                                c.n_channels > 0 ? &cache : NULL);
     }
     int converged = 0;
     while (status == AIM_OK) {
@@ -3257,34 +3304,76 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
         int32_t take = 0;
         double acc = 0.0;
         while (take < nr && acc < 0.7 * total_score) acc += rank[take++].score;
-        int64_t per_cell = n_rays / (int64_t)(2 * n - n0); /* cells evaluated so far */
-        int64_t room = (max_rays - n_rays) / (2 * (per_cell > 0 ? per_cell : 1));
+        int64_t split_factor = 2;
+        int64_t evaluated_cells = 2LL * (int64_t)n - (int64_t)n0;
+        if (c.n_channels > 0) {
+            /* Initial parent checks evaluate three cells per interval; each later split
+             * evaluates four new grandchildren because its two child summaries are cached. */
+            evaluated_cells = 4LL * (int64_t)n - (int64_t)n0;
+            split_factor = 4;
+        }
+        int64_t per_cell = evaluated_cells > 0 ? n_rays / evaluated_cells : 0;
+        if (per_cell < 1) per_cell = 1;
+        int64_t room = 0;
+        if (max_rays > n_rays && per_cell <= INT64_MAX / split_factor)
+            room = (max_rays - n_rays) / (split_factor * per_cell);
         if (take > room) take = room > 0 ? (int32_t)room : 0;
         if (take == 0) break;
-        if (n + take > cap) {
-            cap = 2 * (n + take);
-            aim_pcell *c2 = (aim_pcell *)realloc(cells, (size_t)cap * sizeof(aim_pcell));
-            if (c2) cells = c2;
-            int32_t *i2 = (int32_t *)realloc(idx, 2u * (size_t)cap * sizeof(int32_t));
-            if (i2) idx = i2;
-            aim_rank *r2 = (aim_rank *)realloc(rank, (size_t)cap * sizeof(aim_rank));
-            if (r2) rank = r2;
-            if (!c2 || !i2 || !r2) { status = AIM_ERR_NOMEM; break; }
+        const int64_t needed64 = (int64_t)n + (int64_t)take;
+        if (needed64 > INT32_MAX) { status = AIM_ERR_RANGE; break; }
+        if (needed64 > cap) {
+            int64_t grown64 = 2LL * needed64;
+            if (grown64 > INT32_MAX) grown64 = needed64;
+            if (grown64 > (int64_t)(SIZE_MAX / sizeof(aim_pcell)) ||
+                grown64 > (int64_t)(SIZE_MAX / (2u * sizeof(int32_t))) ||
+                grown64 > (int64_t)(SIZE_MAX / sizeof(aim_rank))) {
+                status = AIM_ERR_RANGE;
+                break;
+            }
+            const int32_t new_cap = (int32_t)grown64;
+            aim_pcell *c2 = (aim_pcell *)realloc(cells, (size_t)new_cap * sizeof(*c2));
+            if (!c2) { status = AIM_ERR_NOMEM; break; }
+            cells = c2;
+            int32_t *i2 = (int32_t *)realloc(idx, 2u * (size_t)new_cap * sizeof(*i2));
+            if (!i2) { status = AIM_ERR_NOMEM; break; }
+            idx = i2;
+            aim_rank *r2 = (aim_rank *)realloc(rank, (size_t)new_cap * sizeof(*r2));
+            if (!r2) { status = AIM_ERR_NOMEM; break; }
+            rank = r2;
+            if (c.n_channels > 0) {
+                status = aim_pcell_child_cache_reserve(&cache, new_cap);
+                if (status != AIM_OK) break;
+            }
+            cap = new_cap;
         }
         for (int32_t k = 0; k < take; ++k) {
             int32_t at = rank[k].idx;
-            double a = cells[at].a, b = cells[at].b, mid = 0.5 * (a + b);
-            cells[at].a = a; cells[at].b = mid;
-            cells[n + k].a = mid; cells[n + k].b = b;
+            if (c.n_channels > 0) {
+                if (at < 0 || at >= cache.capacity || !cache.valid[at]) {
+                    status = AIM_ERR_PRECISION;
+                    break;
+                }
+                cells[at] = cache.children[2u * (size_t)at];
+                cells[n + k] = cache.children[2u * (size_t)at + 1u];
+                cache.valid[at] = 0;
+                cache.valid[n + k] = 0;
+            } else {
+                double a = cells[at].a, b = cells[at].b, mid = 0.5 * (a + b);
+                cells[at].a = a; cells[at].b = mid;
+                cells[n + k].a = mid; cells[n + k].b = b;
+            }
             idx[2 * k] = at;
             idx[2 * k + 1] = n + k;
         }
+        if (status != AIM_OK) break;
         n += take;
-        status = aim_pcells_evaluate(ctx, &c, cells, idx, 2 * take, &n_rays, &n_points, &n_unresolved,
-                                     &n_unlisted_max_nodes, &n_coordinate_limit_events, &work_total);
+        if (c.n_channels == 0)
+            status = aim_pcells_evaluate(ctx, &c, cells, idx, 2 * take, &n_rays, &n_points, &n_unresolved,
+                                         &n_unlisted_max_nodes, &n_coordinate_limit_events, &work_total);
         if (status == AIM_OK)
             status = aim_pcell_compare_children(ctx, &c, cells, idx, 2 * take, &n_rays, &n_points, &n_unresolved,
-                                                &n_unlisted_max_nodes, &n_coordinate_limit_events, &work_total);
+                                                &n_unlisted_max_nodes, &n_coordinate_limit_events, &work_total,
+                                                c.n_channels > 0 ? &cache : NULL);
     }
     if (status == AIM_OK) {
         memset(total, 0, sizeof(*total));
@@ -3370,5 +3459,6 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
     free(cells);
     free(idx);
     free(rank);
+    aim_pcell_child_cache_free(&cache);
     return status;
 }
