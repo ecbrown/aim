@@ -1,5 +1,5 @@
 /*
- * Native one-determinant helium Dirac-Coulomb control through the public API.
+ * Native helium and helium-ion Dirac-Coulomb controls through the public API.
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
@@ -203,23 +203,108 @@ static int check_result(const aim_kr_gasscf_result *result, const aim_kr_gasscf_
     return 1;
 }
 
-int main(void)
+/* He+ in the same radial shell has exactly two degenerate Kramers roots.
+ * Neither individual projector is unique. Their sum is the identity in any
+ * spinor gauge and the two-particle density vanishes for each member. */
+static int check_doublet(const aim_kr_gasscf_result *result)
+{
+    aim_kr_gasscf_report report;
+    double one, direct;
+    helium_reference(AIM_C_AU, &one, &direct);
+    CHECK(aim_kr_gasscf_result_report(result, &report) == AIM_OK);
+    CHECK(report.ensemble.converged && report.ensemble.n_states == 2u && report.n_determinants == 2);
+    CHECK(report.ensemble.has_aggregate_energy && fabs(report.ensemble.aggregate_energy_hartree - one) < 2e-8);
+    CHECK(report.symmetry_scope == AIM_KR_GASSCF_ATOMIC_FINITE_SUBGROUP && !report.ensemble.symmetry_restored);
+    CHECK(report.n_geometry_operations == 48 && report.n_certified_spatial_operations == 48);
+    CHECK(report.n_double_group_elements == 96 && aim_kr_gasscf_result_state_count(result) == 2u);
+    int32_t partner[2];
+    double pr[2], pi[2];
+    CHECK(aim_kr_gasscf_result_copy_state_time_reverse_map(result, 2u, partner, pr, pi) == AIM_OK);
+    CHECK(partner[0] == 1 && partner[1] == 0);
+    CHECK(fabs(hypot(pr[0], pi[0]) - 1.0) < 1e-10 && hypot(pr[0] + pr[1], pi[0] + pi[1]) < 1e-10);
+    const aim_rdm_archive *archive = aim_kr_gasscf_result_rdm_archive(result);
+    CHECK(archive && aim_rdm_archive_state_count(archive) == 2u && aim_rdm_archive_record_count(archive) == 4u);
+    double sum_re[4] = {0.0}, sum_im[4] = {0.0};
+    for (size_t k = 0u; k < 2u; ++k) {
+        aim_gasscf_ensemble_state_info info;
+        aim_kr_gasscf_root_certificate cert;
+        aim_rdm_state state;
+        aim_rdm_record r, pair;
+        CHECK(aim_kr_gasscf_result_state_info(result, k, &info) == AIM_OK);
+        CHECK(info.solved && info.converged && info.state_id == (k == 0u ? 37 : 11) && info.selected == (k == 1u));
+        CHECK(!info.has_multiplicity && info.raw_weight == 3.0 && info.normalized_weight == 0.5);
+        CHECK(info.has_physical_energy && fabs(info.physical_energy_hartree - one) < 2e-8);
+        CHECK(info.has_resolved_sector_ordinal && info.resolved_sector_ordinal == (int64_t)k);
+        CHECK(aim_kr_gasscf_result_root_certificate(result, k, &cert) == AIM_OK);
+        CHECK(cert.has_resolved_sector_ordinal && cert.resolved_sector_ordinal == (int64_t)k);
+        CHECK(!cert.has_cutoff_gap && isnan(cert.cutoff_gap_hartree));
+        CHECK(fabs(cert.eigenvalue_hartree - one) < 2e-8 && cert.eigen_residual_norm_hartree < 1e-10);
+        CHECK(cert.root_follow_overlap >= 0.0 && cert.root_follow_overlap <= 1.0);
+        CHECK(aim_rdm_archive_state_info(archive, k, &state) == AIM_OK && state.state_id == info.state_id);
+        CHECK(state.selected == info.selected && state.converged && !state.has_native_root && !state.root_resolved);
+        CHECK(aim_rdm_archive_record_info(archive, 2u * k, &r) == AIM_OK);
+        CHECK(r.rank == 1u && r.value_count == 4u && r.bra_state_id == info.state_id && r.ket_state_id == info.state_id);
+        CHECK(r.trace_verified && r.real_values && r.imag_values && r.expected_trace_real == 1.0);
+        const double *a = r.real_values, *b = r.imag_values;
+        CHECK(fabs(a[0] + a[3] - 1.0) < 1e-10 && hypot(b[0], b[3]) < 1e-10);
+        CHECK(hypot(a[1] - a[2], b[1] + b[2]) < 1e-10);
+        CHECK(fabs(a[0] * a[3] - a[1] * a[1] - b[1] * b[1]) < 1e-10);
+        for (size_t i = 0u; i < 4u; ++i) {
+            sum_re[i] += a[i];
+            sum_im[i] += b[i];
+        }
+        CHECK(aim_rdm_archive_record_info(archive, 2u * k + 1u, &pair) == AIM_OK);
+        CHECK(pair.rank == 2u && pair.value_count == 16u && pair.bra_state_id == info.state_id &&
+              pair.ket_state_id == info.state_id && pair.trace_verified && pair.expected_trace_real == 0.0);
+        CHECK(pair.real_values && pair.imag_values);
+        for (size_t i = 0u; i < 16u; ++i) CHECK(hypot(pair.real_values[i], pair.imag_values[i]) < 1e-11);
+    }
+    size_t count = 0u;
+    double re[16], im[16];
+    CHECK(aim_kr_gasscf_result_copy_ensemble_rdm(result, 1, 16u, re, im, &count) == AIM_OK && count == 4u);
+    for (size_t i = 0u; i < 4u; ++i) {
+        const double expected = i == 0u || i == 3u ? 1.0 : 0.0;
+        CHECK(hypot(sum_re[i] - expected, sum_im[i]) < 1e-10);
+        CHECK(hypot(re[i] - 0.5 * expected, im[i]) < 1e-10);
+    }
+    CHECK(aim_kr_gasscf_result_copy_ensemble_rdm(result, 2, 16u, re, im, &count) == AIM_OK && count == 16u);
+    for (size_t i = 0u; i < 16u; ++i) CHECK(hypot(re[i], im[i]) < 1e-11);
+
+    /* Both the CI space and the single orbital block are exhausted. */
+    const double dh[4] = {1.0, 0.0, 0.0, 1.0}, zero[16] = {0.0};
+    double dre[4], dim[4], cre[4], cim[4];
+    aim_kr_gasscf_response_report cp;
+    CHECK(aim_kr_gasscf_result_operator_response(result, dh, zero, zero, zero, 1e-10, 0u, NULL, NULL,
+                                                 0u, NULL, NULL, &cp) == AIM_ERR_RANGE);
+    CHECK(cp.orbital_generator_count == 4u && cp.ci_coefficient_count == 4u);
+    CHECK(aim_kr_gasscf_result_operator_response(result, dh, zero, zero, zero, 1e-10, 4u, dre, dim,
+                                                 4u, cre, cim, &cp) == AIM_ERR_UNSUPPORTED);
+    CHECK(cp.status == AIM_ERR_UNSUPPORTED && cp.n_orbital_coordinates == 0 && cp.n_ci_tangents == 0);
+    return 1;
+}
+
+static int run_case(int32_t n_electrons)
 {
     const double z[1] = {2.0};
     const double xyz[3] = {0.0, 0.0, 0.0};
     const int32_t pair_space[1] = {0};
+    const int32_t n_states = n_electrons == 2 ? 1 : 2;
     const aim_kr_gasscf_spec spec = {
-        .operator_kind = AIM_KR_GASSCF_DC, .n_electrons = 2, .n_kramers_pairs = 1,
-        .pair_space = pair_space, .n_gas = 1, .gas_norb = {1}, .cum_min = {2}, .cum_max = {2},
-        .basis_name = "sto-3g", .c_light = AIM_C_AU, .max_determinants = 1
+        .operator_kind = AIM_KR_GASSCF_DC, .n_electrons = n_electrons, .n_kramers_pairs = 1,
+        .pair_space = pair_space, .n_gas = 1, .gas_norb = {1},
+        .cum_min = {n_electrons}, .cum_max = {n_electrons},
+        .basis_name = "sto-3g", .c_light = AIM_C_AU, .max_determinants = n_states
     };
-    const aim_gasscf_state_request request = {
-        .has_state_id = 1, .state_id = 37, .irrep_component = -1,
-        .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 0,
-        .ordinal_index_base = 0, .raw_weight = 3.0, .selected = 1
+    const aim_gasscf_state_request request[2] = {
+        {.has_state_id = 1, .state_id = 37, .irrep_component = -1,
+         .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 0,
+         .ordinal_index_base = 0, .raw_weight = 3.0, .selected = n_states == 1},
+        {.has_state_id = 1, .state_id = 11, .irrep_component = -1,
+         .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 1,
+         .ordinal_index_base = 0, .raw_weight = 3.0, .selected = 1}
     };
     aim_gasscf_ensemble_spec *states = NULL;
-    const int32_t rc = aim_gasscf_ensemble_spec_create(NULL, 1u, &request, NULL, &states);
+    const int32_t rc = aim_gasscf_ensemble_spec_create(NULL, (size_t)n_states, request, NULL, &states);
     if (rc != AIM_OK) {
         fprintf(stderr, "KR helium request failed, status %d\n", (int)rc);
         return 1;
@@ -228,10 +313,16 @@ int main(void)
     aim_kr_gasscf_result *result = aim_kr_gasscf_from_geometry(NULL, 1, z, xyz, &spec, states, &report);
     aim_gasscf_ensemble_spec_destroy(states);
     if (!result) {
-        fprintf(stderr, "KR helium solve failed, status %d, %s\n", (int)report.ensemble.status, report.detail);
+        fprintf(stderr, "KR helium solve failed for N=%d, status %d, %s\n",
+                (int)n_electrons, (int)report.ensemble.status, report.detail);
         return 1;
     }
-    const int ok = check_result(result, &report);
+    const int ok = n_states == 1 ? check_result(result, &report) : check_doublet(result);
     aim_kr_gasscf_result_destroy(result);
     return ok ? 0 : 1;
+}
+
+int main(void)
+{
+    return run_case(2) || run_case(1);
 }

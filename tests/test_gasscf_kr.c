@@ -22,6 +22,65 @@ static size_t i4(size_t n, size_t p, size_t r, size_t q, size_t s)
     return (((p * n + r) * n + q) * n + s);
 }
 
+/* Full two-electron CI in two Kramers pairs of opposite inversion parity.
+ * The even, T-invariant subspace has the two closed pairs. An antisymmetric
+ * pair transfer of strength lambda/2 gives the exact even-sector matrix
+ * [ 0 lambda/2 ; lambda/2 4 ]. Thus dC_ex/dlambda = -1/8 at lambda = 0.
+ * The one GAS block has no orbital coordinates and inversion excludes
+ * all four singly excited determinants from this response. */
+static int check_pair_transfer(void)
+{
+    const uint64_t det[6] = {3u, 5u, 6u, 9u, 10u, 12u};
+    const int32_t partner[4] = {1, 0, 3, 2}, root[1] = {0};
+    const double phase[4] = {1.0, -1.0, 1.0, -1.0};
+    const double one[1] = {1.0}, zero[256] = {0.0};
+    const double ci[6] = {1.0}, tangent[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 1.0};
+    double h[16] = {0.0}, dh[16] = {0.0}, dg[256] = {0.0}, op[64] = {0.0};
+    int32_t product[16];
+    h[10] = h[15] = 2.0;
+    for (int a = 0; a < 4; ++a)
+        for (int b = 0; b < 4; ++b) {
+            product[4 * a + b] = a ^ b;
+            /* The four matrices are I, -I, inversion, -inversion. */
+            op[16 * a + 5 * b] = ((a & 1) ? -1.0 : 1.0) * (a >= 2 && b >= 2 ? -1.0 : 1.0);
+        }
+    const aim_gasscf_kr_group_action group = {4, product, op, zero};
+    for (size_t a = 0u; a < 2u; ++a)
+        for (size_t b = 0u; b < 2u; ++b) {
+            const double transfer = a == b ? 0.5 : -0.5;
+            dg[i4(4u, a, 1u - a, 2u + b, 3u - b)] = transfer;
+            dg[i4(4u, 2u + b, 3u - b, a, 1u - a)] = transfer;
+        }
+    int ok = 1;
+    for (int trial = 0; trial < 3; ++trial) {
+        /* Next add a T-odd splitting, then a T-even inversion-odd term. */
+        if (trial == 1) {
+            dh[0] = 1.0;
+            dh[5] = -1.0;
+        } else if (trial == 2) {
+            dh[0] = dh[5] = 0.0;
+            dh[2] = dh[8] = dh[7] = dh[13] = 1.0;
+        }
+        double re[6], im[6], rhs = NAN, residual = NAN;
+        const int32_t rc = aim_gasscf_kr_joint_response_from_operator(
+            4, 6, 1, 0, 1, partner, phase, zero, det, h, zero, zero, zero,
+            dh, zero, dg, zero, NULL, NULL, root, one, zero, ci, zero, one,
+            tangent, zero, &group, 1e-10, 1e-10, NULL, re, im, &rhs, &residual);
+        if (trial == 0) {
+            ok &= expect(rc == AIM_OK && fabs(rhs - 1.0) < 1e-12 && residual < 1e-12,
+                         "even pair-transfer perturbation has unit CI RHS and zero residual");
+            if (rc == AIM_OK)
+                for (int d = 0; d < 6; ++d)
+                    ok &= expect(hypot(re[d] + 0.125 * tangent[d], im[d]) < 1e-12,
+                                 "exact two-pair response follows the signed even-sector eigenvector derivative");
+        } else {
+            ok &= expect(rc == AIM_ERR_UNSUPPORTED,
+                         trial == 1 ? "T-odd perturbation refused" : "inversion-odd perturbation refused");
+        }
+    }
+    return ok;
+}
+
 int main(void)
 {
     const int32_t n_spinors = 2;
@@ -37,7 +96,7 @@ int main(void)
     const double pair_coulomb = 0.375;
     const int32_t pair_partner[2] = {1, 0};
     const double pair_phase_re[2] = {1.0, -1.0}, pair_phase_im[2] = {0.0, 0.0};
-    int ok = 1;
+    int ok = check_pair_transfer();
 
     ok &= expect(aim_gasscf_kr_ci_transition_rdm1(n_spinors, n_det, det, one_re, one_im, one_re, one_im,
                                                    gamma1_re, gamma1_im) == AIM_OK,
