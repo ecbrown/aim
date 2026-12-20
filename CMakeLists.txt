@@ -2366,8 +2366,10 @@ endif()
 if(AIM_HDF5_FOUND)
   aim_add_c_test_pair(c_basins_k3 basins_k3)
   aim_add_c_test_pair(c_basins_k3_4c basins_k3_4c)
-  aim_add_c_test_pair(c_bie_partition bie_partition)
-  # Internal bounded profile for the shared-owner regional route; build only when requested.
+  # Run each independent fixture once per library form. The expensive H4
+  # region has its own gate; the diagnostic C1 run remains a direct invocation.
+  aim_add_c_test_pair(c_bie_partition bie_partition CASES hehyd held h4 water four)
+  # Internal bounded profile; built only on request and intentionally not registered with CTest.
   add_executable(test_bie_shared_owner_cost_c EXCLUDE_FROM_ALL tests/diagnostic_bie_shared_owner_cost.c)
   target_link_libraries(test_bie_shared_owner_cost_c PRIVATE aim_static)
   target_include_directories(test_bie_shared_owner_cost_c PRIVATE src tests)
@@ -2794,7 +2796,8 @@ set(_aim_worker_tests c_warning_levels c_angular_bounds c_auto_scf c_geometry_ba
     c_lchem_comprehensive c_loader c_mc_aim c_observables_aromaticity c_pool c_signed_occupation_support c_vxc_pair
     c_symmetry_off c_sym_inversion c_sym_state c_bie_sector c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid
     c_basins_k3)
-list(APPEND _aim_worker_tests c_cps_orbit c_bie_partition)
+list(APPEND _aim_worker_tests c_cps_orbit c_bie_partition_hehyd c_bie_partition_held
+     c_bie_partition_h4 c_bie_partition_water)
 set(_aim_configurable_worker_tests c_fci_stark c_fci_eto_jets c_fci_eto_jets_cli c_fci_pair_archive c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
 list(APPEND AIM_SLOW_TESTS c_flow_wedge c_flow_determinism)
@@ -2837,8 +2840,11 @@ list(APPEND AIM_SLOW_TESTS c_conventions c_cli_modes c_multipole_approx_density_
 # the following quick cases exceeded ten seconds (test time 926.22 s overall, no failures). Keep each hosted pair
 # in the same gate as its modular case.
 list(APPEND AIM_SLOW_TESTS c_vxc_pair c_spin_coupling_abx c_basin_flow_source
-     c_hyperfine_layout c_aom_status c_sym_orbital c_sym_pairs c_bie_partition
+     c_hyperfine_layout c_aom_status c_sym_orbital c_sym_pairs
      c_bie_partition_cli c_basin_entries c_wasm_node c_verify_scratch)
+# Retain the measured aggregate's slow label provisionally for its separated fixtures.
+list(APPEND AIM_SLOW_TESTS c_bie_partition_hehyd c_bie_partition_held
+     c_bie_partition_water c_bie_partition_four)
 # This test selects its outer worker count at runtime; reserve the configured cap.
 list(APPEND _aim_worker_tests c_sym_pairs)
 # With their AIM pools enabled, repeated eight-worker Gaussian DF and K3
@@ -2847,8 +2853,11 @@ list(APPEND _aim_worker_tests c_sym_pairs)
 # before B45 (the stiff leg takes its steps with Rodas5P from the first), 2069 s after it. The corpus of Keith-Bader/Oviedo
 # comparisons and the aromaticity cases are long as well (their timeouts, set below, are 6 hours for the corpus and 12 hours
 # for c_observables_aromaticity).
+# The symmetry-enabled H4 regional diagnostic reached a 900 s wall cap at
+# eight workers. Keep its standalone gate long until a completed run establishes its cost.
 set(AIM_LONG_TESTS c_keith_bader_oviedo_corpus c_observables_aromaticity c_example_annulene_aromaticity
-    c_example_keith_bader_revisited c_basin_exact_no_maximum c_geometry_basis_c20-sto3g)
+    c_example_keith_bader_revisited c_basin_exact_no_maximum c_geometry_basis_c20-sto3g
+    c_bie_partition_h4)
 # Experimental in 0.0.2: the periodic crystal route (B27, B18/B19). c_crystals ran more than 380 s (it was stopped at 6 min 22 s,
 # and did not finish in 12 min in an earlier run) and c_crystal_ias_grid more than 347 s
 # (not finished when it was stopped). The programs say why they are Skipped (aim_test_experimental_skipped).
