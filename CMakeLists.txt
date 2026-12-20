@@ -819,6 +819,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_params.c"
   "src/aim_wfn_core.c"
   "src/aim_jet_maxwell.c"
+  "src/aim_scalar_tail.c"
   "src/aim_basin_ray.c"
   "src/aim_basin.c"
   "src/aim_basin_flow.c"
@@ -1859,6 +1860,11 @@ target_include_directories(test_regional_green_h2p_c PRIVATE "${CMAKE_CURRENT_SO
 target_link_libraries(test_regional_green_h2p_c PRIVATE aim_static)
 aim_apply_c_flags(test_regional_green_h2p_c FALSE)
 add_test(NAME c_regional_green_h2p COMMAND test_regional_green_h2p_c)
+add_executable(test_scalar_tail_enclosure_c tests/test_scalar_tail_enclosure.c)
+target_include_directories(test_scalar_tail_enclosure_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_scalar_tail_enclosure_c PRIVATE aim_static)
+aim_apply_c_flags(test_scalar_tail_enclosure_c FALSE)
+add_test(NAME c_scalar_tail_enclosure COMMAND test_scalar_tail_enclosure_c)
 set_tests_properties(c_fci_joint_shielding c_fci_joint_shielding_hosted PROPERTIES LABELS release)
 aim_add_c_test_pair(c_fci_dirac fci_dirac)
 aim_add_c_test_pair(c_fci_dirac_shielding fci_dirac_shielding)

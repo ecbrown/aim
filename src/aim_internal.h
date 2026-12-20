@@ -2296,6 +2296,28 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_eval_maxwell_green_flux_point(
     const double pt[3],
     double *mode_scratch,
     double flux_out[3]);
+/* Private, geometry-independent scalar exterior enclosure for the source table already stored on a scalar wfn.
+ * full_sphere_cap_leading is the analytic monopole term C/(2R). The exact-arithmetic bounds cover the corresponding
+ * cap, exterior volume and source quantities without sampled geometry. Floating results are conservative numerical
+ * estimates, pending interval certification and separate IAS ownership, inner integration and fit provenance checks. */
+typedef struct aim_scalar_tail_enclosure {
+    double radius;
+    double monopole;
+    double monopole_error_bound;
+    double dipole[3];
+    double dipole_error_bound[3];
+    double full_sphere_cap_leading;
+    double full_sphere_cap_remainder_bound;
+    double cap_abs_bound;
+    double outer_field_volume_abs_bound;
+    double outer_source_abs_bound;
+    double outer_green_flux_abs_bound;
+} aim_scalar_tail_enclosure;
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_scalar_tail_enclose(
+    const aim_wfn *wfn,
+    const double origin[3],
+    double radius,
+    aim_scalar_tail_enclosure *out);
 /* For signed A = V_ne,electron and B = sum_C Z_C phi_e(R_C) conventions, return the confirmed half-difference
  * (A - B)/2 used to connect the electron-owned and symmetric ownership terms. */
 AIM_INTERNAL AIM_MAYBE_UNUSED double aim_bie_signed_ownership_delta(
