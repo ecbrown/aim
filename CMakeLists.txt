@@ -1386,8 +1386,11 @@ target_compile_definitions(test_4c_adaptive_regional_d3h_c PRIVATE
   AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 aim_apply_c_flags(test_4c_adaptive_regional_d3h_c FALSE)
 add_test(NAME c_4c_adaptive_regional_d3h_internal COMMAND test_4c_adaptive_regional_d3h_c)
+# The certified nested angular estimator evaluates independent child rules.
+# The corrected D3h control took approximately 381 s on an eight-worker
+# correctness lane; keep this slow test bounded without truncating its refinement.
 set_tests_properties(c_4c_adaptive_regional_d3h_internal PROPERTIES
-  TIMEOUT 240
+  TIMEOUT 600
   ENVIRONMENT "AIM_SCRATCH_DIR=${CMAKE_CURRENT_BINARY_DIR}")
 aim_add_c_test_pair(c_nuclear_model nuclear_model LOCK nuclear_model_scratch)
 aim_add_c_test_pair(c_external_charges external_charges LOCK external_charges_scratch)
