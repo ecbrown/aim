@@ -1280,6 +1280,15 @@ target_compile_definitions(test_4c_pair_modes_c PRIVATE
   AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 aim_apply_c_flags(test_4c_pair_modes_c FALSE)
 add_test(NAME c_4c_pair_modes_internal COMMAND test_4c_pair_modes_c)
+add_executable(test_4c_allspace_reference_c tests/test_4c_allspace_reference.c)
+target_include_directories(test_4c_allspace_reference_c PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_4c_allspace_reference_c PRIVATE aim_static)
+target_compile_definitions(test_4c_allspace_reference_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+aim_apply_c_flags(test_4c_allspace_reference_c FALSE)
+add_test(NAME c_4c_allspace_reference_internal COMMAND test_4c_allspace_reference_c)
+set_tests_properties(c_4c_allspace_reference_internal PROPERTIES
+  TIMEOUT 120
+  ENVIRONMENT "AIM_TEST_4C_HE_WFX=")
 aim_add_c_test_pair(c_nuclear_model nuclear_model LOCK nuclear_model_scratch)
 aim_add_c_test_pair(c_external_charges external_charges LOCK external_charges_scratch)
 # the audit test also drives the CLI (aim run, aim verify --audit) in its modular build

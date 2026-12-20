@@ -7,6 +7,7 @@
  */
 
 #include "aim.h"
+#include "aim_test_4c_he_2e_fixture.h"
 #include "aim_test_skip.h"
 #include "aim_test_threads.h"
 
@@ -1656,47 +1657,10 @@ static void test_4c_bie_1e_self_interaction_and_complex(aim_ctx *ctx)
 static void test_4c_bie_closed_shell_2e_analytical_breit(aim_ctx *ctx)
 {
     /* Exact closed-form WL15 oracle (task-3997): 2 Kramers electrons, alpha=1.5, c=10.0, Z=2.0 */
-    const double alpha = 1.5, kL = 1.0 / 3.0, kS1 = 0.25, kS2 = 1.0 / 6.0;
-    const double norm = 0.9480673409303200907;
     char wfx[4096];
-    snprintf(wfx, sizeof(wfx),
-        "<Number of Nuclei>\n1\n</Number of Nuclei>\n"
-        "<Number of Primitives>\n4\n</Number of Primitives>\n"
-        "<Number of Electrons>\n2\n</Number of Electrons>\n"
-        "<Nuclear Charges>\n2.0\n</Nuclear Charges>\n"
-        "<Nuclear Cartesian Coordinates>\n0.0 0.0 0.0\n</Nuclear Cartesian Coordinates>\n"
-        "<Primitive Centers>\n1 1 1 1\n</Primitive Centers>\n"
-        "<Primitive Types>\n1 2 3 4\n</Primitive Types>\n"
-        "<Primitive Exponents>\n%.16e %.16e %.16e %.16e\n</Primitive Exponents>\n"
-        "<Relativistic 4c and X2C Spinor Blocks>\n"
-        "<Relativistic Hamiltonian>\n4C-DCB 10.0\n</Relativistic Hamiltonian>\n"
-        "<Small Component Primitive Count>\n4\n</Small Component Primitive Count>\n"
-        "</Relativistic 4c and X2C Spinor Blocks>\n"
-        "<Small Component Primitive Centers>\n1 1 1 1\n</Small Component Primitive Centers>\n"
-        "<Small Component Primitive Types>\n1 2 3 4\n</Small Component Primitive Types>\n"
-        "<Small Component Primitive Exponents>\n%.16e %.16e %.16e %.16e\n</Small Component Primitive Exponents>\n"
-        "<Kramers Spinor Count>\n2\n</Kramers Spinor Count>\n"
-        "<Quaternion Kramers Spinor Basis>\n"
-        "<Spinor Number>\n1\n</Spinor Number>\n"
-        " 1 1 -0.5 1.0 -1\n"
-        "<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
-        " %.16e 0.0 0.0 0.0  0.0 0.0 0.0 0.0  0.0 0.0 0.0 0.0  %.16e 0.0 0.0 0.0\n"
-        "</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
-        "<Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
-        " 0.0 0.0 0.0 0.0  0.0 0.0 0.0 %.16e  0.0 0.0 %.16e 0.0  0.0 %.16e 0.0 0.0\n"
-        "</Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
-        "<Spinor Number>\n2\n</Spinor Number>\n"
-        " 1 -1 -0.5 1.0 -1\n"
-        "<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
-        " 0.0 0.0 %.16e 0.0  0.0 0.0 0.0 0.0  0.0 0.0 0.0 0.0  0.0 0.0 %.16e 0.0\n"
-        "</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
-        "<Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
-        " 0.0 0.0 0.0 0.0  0.0 %.16e 0.0 0.0  %.16e 0.0 0.0 0.0  0.0 0.0 0.0 %.16e\n"
-        "</Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
-        "</Quaternion Kramers Spinor Basis>\n",
-        alpha, alpha, alpha, alpha, alpha, alpha, alpha, alpha,
-        norm, norm * kL, norm * kS2, -norm * kS2, norm * kS1,
-        norm, norm * kL, norm * kS2, norm * kS2, -norm * kS1);
+    const int fixture_ok = aim_test_4c_he_2e_breit_wfx(wfx, sizeof(wfx));
+    CHECK(fixture_ok, "format 2e DCB oracle fixture");
+    if (!fixture_ok) return;
 
     const char *path = AIM_BINARY_DIR "/test_loader_4c_bie_2e_breit.wfx";
     CHECK(write_text_file(path, wfx) == AIM_OK, "write 2e DCB oracle fixture");
