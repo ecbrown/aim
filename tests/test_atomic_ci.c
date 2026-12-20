@@ -210,6 +210,12 @@ static int dipoles(aim_ctx *ctx)
         REQUIRE(!strcmp(op->units, "bohr2"));
     }
     REQUIRE(fabs(r.r2[0].real_matrix[2*8+2] - 5.0/(4.0*a[1])) < 2e-12);
+    /* For normalized p_m Gaussians with the same exponent, the Condon–Shortley
+     * tensors give <p_+|T_+1|p_0> = -<p_0|T_+1|p_-> = 1/(2 sqrt(2) a)
+     * and <p_+|T_+2|p_-> = -1/(2 a). Both spin blocks are identical. */
+    REQUIRE(fabs(r.r2[4].real_matrix[6*8+4] - 1.0/(2.0*sqrt(2.0)*a[1])) < 2e-12);
+    REQUIRE(fabs(r.r2[4].real_matrix[4*8+2] + 1.0/(2.0*sqrt(2.0)*a[1])) < 2e-12);
+    REQUIRE(fabs(r.r2[5].real_matrix[6*8+2] + 1.0/(2.0*a[1])) < 2e-12);
     for (int i = 0; i < 64; ++i) {
         const int ti = 8*(i%8) + i/8;
         REQUIRE(fabs(r.r2[5].real_matrix[i] - r.r2[1].real_matrix[ti]) < 2e-12);

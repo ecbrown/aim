@@ -356,16 +356,16 @@ static int32_t aim_aci_operators(aim_atomic_ci_result *result, const double *c,
                 double *r2 = d->position2 + a;
                 r2[0] = xx[0] + yy[0] + zz[0];
                 r2[ns2] = xx[n2] + yy[n2] + zz[n2];
-                r2[2*ns2] = 0.5 * (xx[0] - yy[0]);
-                r2[3*ns2] = -xy[n2];
-                r2[4*ns2] = xz[0];
-                r2[5*ns2] = -yz[n2];
+                r2[2*ns2] = 0.5 * (xx[0] - yy[0]) + xy[n2];
+                r2[3*ns2] = 0.5 * (xx[n2] - yy[n2]) - xy[0];
+                r2[4*ns2] = xz[0] + yz[n2];
+                r2[5*ns2] = xz[n2] - yz[0];
                 r2[6*ns2] = (2.0*zz[0] - xx[0] - yy[0]) / sq6;
                 r2[7*ns2] = (2.0*zz[n2] - xx[n2] - yy[n2]) / sq6;
-                r2[8*ns2] = -xz[0];
-                r2[9*ns2] = -yz[0];
-                r2[10*ns2] = 0.5 * (xx[0] - yy[0]);
-                r2[11*ns2] = xy[n2];
+                r2[8*ns2] = -xz[0] + yz[n2];
+                r2[9*ns2] = -xz[n2] - yz[0];
+                r2[10*ns2] = 0.5 * (xx[0] - yy[0]) - xy[n2];
+                r2[11*ns2] = 0.5 * (xx[n2] - yy[n2]) + xy[0];
 
                 if (d->magnetic) {
                     /* aim_md_int1e_momentum returns <p|r x grad|q>; L=-i r x grad. */
