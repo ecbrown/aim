@@ -2050,6 +2050,9 @@ static int32_t aim_eto_mode_work_eval(
     return rc;
 }
 
+/* Fixed-R NMR response keeps both members of the zero-field Kramers pair.
+ * Any geometry jet of the induced current must differentiate this two-state
+ * response block; a scalar-root response recurrence is not valid here. */
 static int32_t aim_eto_nmr_analytic(
     aim_ctx *ctx,
     const aim_eto_dm_config *cfg,
@@ -3038,6 +3041,8 @@ static int32_t aim_eto_sep1_ode_rhs(void *user, const double *y, double *dy_out,
     return isfinite(dy_out[2]) ? AIM_OK : AIM_ERR_CONVERGE;
 }
 
+/* This is the fixed-R electric-field response path. It has field-response
+ * vectors but does not assemble their mixed R/E/F geometry jets. */
 AIM_INTERNAL int32_t aim_eto_eval_stark_response(
     aim_ctx *ctx,
     const aim_eto_dm_config *cfg_in,
