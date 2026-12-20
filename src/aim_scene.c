@@ -2373,6 +2373,50 @@ static void aim_scene_svg_point(FILE *fp, const aim_scene_projection *view, cons
     fputs(circle ? "\"" : " ", fp);
 }
 
+/* Paint the finite sampled section without inventing a continuous zero-flux
+ * surface between grid centers. Adjacent cells with the same owner share a
+ * single polygon to keep the vector drawing compact. */
+static void aim_scene_svg_basin_sections(FILE *fp, const aim_scene_projection *view, const aim_scene *sc)
+{
+    static const char *const colors[] = {
+        "#ec7d48", "#5aa56b", "#6489d1", "#e5bd4f", "#ab78b9", "#42a8a5",
+        "#d65f74", "#9a8157", "#5c9ebf", "#b27661", "#88a34e", "#c56eaa"
+    };
+    if (sc->n_basin_sections == 0) return;
+    fputs("<g id=\"sampled-basin-sections\" fill-opacity=\"0.30\">\n"
+          "<desc>Colors show sampled basin ownership on the finite plotting section. Gray cells have unassigned ownership.</desc>\n", fp);
+    for (int32_t i = 0; i < sc->n_basin_sections; ++i) {
+        const aim_scene_basin_section *section = &sc->basin_sections[i];
+        const double du = (section->u_max - section->u_min) / (section->columns - 1);
+        const double dv = (section->v_max - section->v_min) / (section->rows - 1);
+        for (int32_t row = 0; row < section->rows; ++row) {
+            const double v0 = fmax(section->v_min, section->v_min + (row - 0.5) * dv);
+            const double v1 = fmin(section->v_max, section->v_min + (row + 0.5) * dv);
+            for (int32_t col = 0; col < section->columns;) {
+                const int32_t owner = section->owners[(size_t)row * section->columns + col];
+                int32_t end = col + 1;
+                while (end < section->columns && section->owners[(size_t)row * section->columns + end] == owner) ++end;
+                const double u0 = fmax(section->u_min, section->u_min + (col - 0.5) * du);
+                const double u1 = fmin(section->u_max, section->u_min + (end - 0.5) * du);
+                if (owner < 0) fputs("<polygon fill=\"#aeb8c2\" points=\"", fp);
+                else if ((size_t)owner < sizeof(colors) / sizeof(colors[0]))
+                    fprintf(fp, "<polygon fill=\"%s\" points=\"", colors[owner]);
+                else fprintf(fp, "<polygon fill=\"hsl(%.3f,55%%,50%%)\" points=\"", fmod(owner * 137.508, 360.0));
+                const double uc[4] = {u0, u1, u1, u0}, vc[4] = {v0, v0, v1, v1};
+                for (int corner = 0; corner < 4; ++corner) {
+                    double point[3];
+                    for (int k = 0; k < 3; ++k)
+                        point[k] = section->origin[k] + section->u[k] * uc[corner] + section->v[k] * vc[corner];
+                    aim_scene_svg_point(fp, view, point, 0);
+                }
+                fputs("\"/>\n", fp);
+                col = end;
+            }
+        }
+    }
+    fputs("</g>\n", fp);
+}
+
 int32_t aim_scene_export_svg(const aim_scene *sc, const char *out_path)
 {
     if (!aim_scene_valid(sc) || !out_path || !*out_path) {
@@ -2431,6 +2475,18 @@ int32_t aim_scene_export_svg(const aim_scene *sc, const char *out_path)
         }
     }
     fputs("</text>\n", fp);
+    aim_scene_svg_basin_sections(fp, &view, sc);
+    if (sc->n_symmetry_planes > 0) {
+        fputs("<g id=\"certified-symmetry-planes\" fill=\"none\" stroke=\"#697789\" "
+              "stroke-width=\"0.8\" stroke-opacity=\"0.45\" stroke-dasharray=\"4 4\">\n", fp);
+        for (int32_t i = 0; i < sc->n_symmetry_planes; ++i) {
+            fputs("<polygon points=\"", fp);
+            for (int corner = 0; corner < 4; ++corner)
+                aim_scene_svg_point(fp, &view, sc->symmetry_planes[i].vertices_xyz + 3 * corner, 0);
+            fputs("\"/>\n", fp);
+        }
+        fputs("</g>\n", fp);
+    }
     for (int32_t i = 0; i < sc->n_meshes; ++i) {
         const aim_scene_mesh *m = &sc->meshes[i];
         fputs("<g fill=\"#bfd4d0\" fill-opacity=\"0.35\">\n", fp);
@@ -2449,7 +2505,7 @@ int32_t aim_scene_export_svg(const aim_scene *sc, const char *out_path)
                             : l->kind == AIM_SCENE_LINE_GRAD_FLOW
                                 ? "stroke=\"#9ca3af\" stroke-width=\"0.7\""
                                 : "stroke=\"#3b82f6\" stroke-width=\"0.7\" stroke-opacity=\"0.45\"";
-        fprintf(fp, "<polyline fill=\"none\" %s points=\"", style);
+        fprintf(fp, "<polyline fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\" %s points=\"", style);
         for (int32_t k = 0; k < l->n_pts; ++k) {
             aim_scene_svg_point(fp, &view, sc->line_pts_xyz + 3 * (l->pt_offset + k), 0);
         }
