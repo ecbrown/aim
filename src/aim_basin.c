@@ -2762,6 +2762,8 @@ typedef struct aim_line_job {
 #endif
 } aim_line_job;
 
+static void aim_basin_frame(const aim_basin_field *fd, double e[3][3]);
+
 static void aim_line_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
 {
     (void)tid;
