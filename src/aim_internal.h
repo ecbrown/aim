@@ -1693,9 +1693,10 @@ AIM_INTERNAL int32_t aim_sym_rep_ci_project_batch(
     const aim_sym_rep *rep, int32_t irrep, int32_t n_orb, int32_t n_det, const uint32_t *det_a,
     const uint32_t *det_b, const int32_t *orb_space, int32_t n_vec, const double *U,
     const double *in, double *out);
-/* Certify complete, equally weighted and energy-degenerate real-irrep partner multiplets, then check covariance of the
+/* Check complete, equally weighted and energy-degenerate real-irrep partner multiplets, then check covariance of the
  * weighted spin-free 1- and 2-RDMs under a generating set of the finite group. RDM layouts are [state][n][n] and
- * [state][n][n][n][n], respectively. */
+ * [state][n][n][n][n], respectively. Pair this ensemble-density check with aim_sym_rep_ci_multiplet_check for the
+ * componentwise CI representation certificate. */
 AIM_INTERNAL int32_t aim_sym_rep_multiplet_check(
     const aim_sym_rep *rep, int32_t n, const double *U, int32_t n_state, const int32_t *multiplet_id,
     const int32_t *irrep_id, const int32_t *partner_id, const double *energy, const double *weight,
