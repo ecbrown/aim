@@ -4544,17 +4544,27 @@ static int32_t aim_gas_ensemble_shared_create(
     }
     for (int32_t a = 0; a < 3; ++a)
         if (!isfinite(seed->ext_efield[a]) || !isfinite(seed->ext_bfield[a]) ||
-            fabs(seed->ext_efield[a]) > 1e-14 || fabs(seed->ext_bfield[a]) > 1e-14)
+            fabs(seed->ext_efield[a]) > 1e-14 || fabs(seed->ext_bfield[a]) > 1e-14) {
+            (void)aim_error_detail_set("GASSCF supports zero external electric and magnetic fields in this scalar path");
             return AIM_ERR_UNSUPPORTED;
+        }
     if (!aim_all_finite(seed->atomic_Z, (size_t)seed->n_atoms) ||
-        !aim_coords_ok(seed->atom_xyz, 3u * (size_t)seed->n_atoms)) return AIM_ERR_UNSUPPORTED;
+        !aim_coords_ok(seed->atom_xyz, 3u * (size_t)seed->n_atoms)) {
+        (void)aim_error_detail_set("GASSCF seed nuclear charges or coordinates are invalid");
+        return AIM_ERR_UNSUPPORTED;
+    }
     if (seed->nuclear_zeta) for (int32_t a = 0; a < seed->n_atoms; ++a)
-        if (!isfinite(seed->nuclear_zeta[a]) || seed->nuclear_zeta[a] > 0.0) return AIM_ERR_UNSUPPORTED;
+        if (!isfinite(seed->nuclear_zeta[a]) || seed->nuclear_zeta[a] > 0.0) {
+            (void)aim_error_detail_set("GASSCF scalar path requires point nuclei");
+            return AIM_ERR_UNSUPPORTED;
+        }
     memset(shared, 0, sizeof(*shared));
     const int32_t nao = seed->nao;
     if (failure_stage_out) *failure_stage_out = "electron count validation";
-    if (!isfinite(seed->nelec) || seed->nelec < 1.0 || seed->nelec > 2.0 * (double)nao + 1e-8)
+    if (!isfinite(seed->nelec) || seed->nelec < 1.0 || seed->nelec > 2.0 * (double)nao + 1e-8) {
+        (void)aim_error_detail_set("GASSCF seed electron count is outside the scalar orbital capacity");
         return AIM_ERR_UNSUPPORTED;
+    }
     const int32_t n_elec = (int32_t)llround(seed->nelec);
     if (fabs(seed->nelec - (double)n_elec) > 1e-8 || n_elec < 1 || n_elec > 2 * nao) return AIM_ERR_PRECISION;
     if ((size_t)nao > SIZE_MAX / (size_t)nao / sizeof(double)) return AIM_ERR_RANGE;
@@ -4643,6 +4653,10 @@ static int32_t aim_gas_ensemble_shared_create(
         shared->n_inactive < 0 || shared->n_inactive + shared->n_active > n_mo ||
         2 * shared->n_inactive + shared->n_active_electrons != n_elec ||
         shared->cum_min[shared->n_gas - 1] < 0 || shared->cum_max[shared->n_gas - 1] > 2 * shared->n_active) {
+        (void)aim_error_detail_set(
+            "GASSCF GAS layout has n_mo=%d n_inactive=%d n_active=%d N_active=%d n_electrons=%d n_gas=%d",
+            (int)n_mo, (int)shared->n_inactive, (int)shared->n_active,
+            (int)shared->n_active_electrons, (int)n_elec, (int)shared->n_gas);
         aim_gas_ensemble_shared_free(shared);
         return AIM_ERR_UNSUPPORTED;
     }
@@ -4694,6 +4708,8 @@ static int32_t aim_gas_ensemble_shared_create(
     rc = aim_center_repulsion(seed->n_atoms, seed->atomic_Z, seed->atom_xyz,
         seed->center_role, &shared->v_nn, &nuc_self, &external_centers);
     if (rc != AIM_OK || external_centers || !isfinite(shared->v_nn)) {
+        if (rc == AIM_OK && external_centers)
+            (void)aim_error_detail_set("GASSCF point-nucleus energy rejects %d external centers", (int)external_centers);
         aim_gas_ensemble_shared_free(shared);
         return rc != AIM_OK ? rc : AIM_ERR_UNSUPPORTED;
     }
