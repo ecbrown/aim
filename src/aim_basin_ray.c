@@ -2822,7 +2822,7 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
 /* General scalar canonical regional route. Every listed attractor gets one active basin row. Nuclear attractors are
  * placed on their nuclear row only when that nucleus actually ascends to them; other maxima get NNA rows. A held
  * nucleus remains an empty K3 row and its charge is carried by the verified owner row. */
-AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_integrate_wfn_regional_adaptive(
     aim_ctx *ctx, const aim_wfn *wfn, const aim_sym_group *symmetry,
     const aim_cp *cps, const aim_cp_search_report *search,
     double tol_N, double tol_E, int64_t max_rays, int32_t max_basins,
