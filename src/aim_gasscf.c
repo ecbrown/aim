@@ -6676,7 +6676,7 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
         const char *cause = aim_last_error_detail();
         if (rc == AIM_ERR_CONVERGE && strcmp(failure_stage, "coupled Newton optimization") == 0)
             snprintf(detail, sizeof(detail),
-                "joint GASSCF did not converge: Newton stalled after %d iterations (%d accepted, %d rejected; residual %.2e, radius %.2e, inner status %d/%d, candidate %d, predicted %.2e, actual %.2e, retraction %d)",
+                "joint Newton stalled: it/accept/reject %d/%d/%d g %.1e radius %.1e inner %d/%d cand %d pred/actual %.1e/%.1e ret %d",
                 joint_report.iterations, joint_report.accepted_steps, joint_report.rejected_trials,
                 joint_report.projected_gradient_norm, joint_report.trust_radius,
                 joint_report.last_inner_status, joint_report.last_inner_iterations,
