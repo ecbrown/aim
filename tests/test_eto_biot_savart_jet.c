@@ -57,7 +57,8 @@ int main(void)
             kernel1[k] = factor * 0.5 * shape[k];
         }
         for (int direction = 0; direction < 3; ++direction) {
-            rc = aim_eto_biot_savart_contract_taylor(direction, kernel, current, integrand);
+            rc = aim_eto_biot_savart_contract_taylor(direction,
+                (const double (*)[3])kernel, (const double (*)[3])current, integrand);
             ok &= check(rc == AIM_OK, "real current contracts with every Cartesian shielding component");
             const double expected[3] = {
                 cross_component(direction, kernel0, current[0]),
@@ -80,7 +81,8 @@ int main(void)
                 "invalid moving-center identity is refused without changing output");
     double invalid_current[3][3] = {{0}};
     double invalid_integrand[3] = {3.0, 3.0, 3.0};
-    rc = aim_eto_biot_savart_contract_taylor(3, untouched, invalid_current, invalid_integrand);
+    rc = aim_eto_biot_savart_contract_taylor(3,
+        (const double (*)[3])untouched, (const double (*)[3])invalid_current, invalid_integrand);
     ok &= check(rc == AIM_ERR_ARG && invalid_integrand[0] == 3.0,
                 "invalid Cartesian direction is refused without changing output");
     return ok ? 0 : 1;
