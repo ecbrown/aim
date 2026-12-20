@@ -108,7 +108,7 @@ static int check_native_fci_pair_archive(const aim_wfn *source, int32_t n_electr
     aim_rdm_archive *archive = NULL, *roundtrip_archive = NULL;
     aim_rdm_archive *h5_archive = NULL;
     aim_wfn *roundtrip = NULL, *h5_roundtrip = NULL;
-    char path[512] = {0}, h5_path[512] = {0}, h5_wfx_path[512] = {0}, reason[128];
+    char path[512] = {0}, h5_path[512] = {0}, h5_wfx_path[512] = {0}, reason[128] = {0};
     aim_rdm_state state;
     aim_rdm_record one, pair, original_pair;
     size_t n = 0u;
@@ -167,10 +167,13 @@ static int check_native_fci_pair_archive(const aim_wfn *source, int32_t n_electr
     if (correlated && !(purity < (double)n_electrons * (double)n_electrons - 1e-8)) goto done;
     stage = "WFX export";
     if (aim_wfn_write_wfx3(source, path) != AIM_OK) goto done;
-    stage = "WFX import and pair rehydration";
+    stage = "WFX parse/load";
     roundtrip = aim_wfn_load_wfx(path, &status);
-    if (!roundtrip || status != AIM_OK || aim_wfn_pair_density_unavailable(roundtrip, reason, sizeof(reason)) != 0 ||
-        aim_wfn_rdm_archive_copy(roundtrip, &roundtrip_archive) != AIM_OK || !roundtrip_archive ||
+    if (!roundtrip || status != AIM_OK) goto done;
+    stage = "WFX exact pair rehydration";
+    if (aim_wfn_pair_density_unavailable(roundtrip, reason, sizeof(reason)) != 0) goto done;
+    stage = "WFX archive state/record identity";
+    if (aim_wfn_rdm_archive_copy(roundtrip, &roundtrip_archive) != AIM_OK || !roundtrip_archive ||
         aim_rdm_archive_state_count(roundtrip_archive) != 1u || aim_rdm_archive_record_count(roundtrip_archive) != 2u ||
         aim_rdm_archive_state_info(roundtrip_archive, 0u, &state) != AIM_OK || state.state_id != 0 ||
         !state.selected || !state.has_native_root || !state.root_resolved || state.native_root != 0 ||
@@ -189,11 +192,13 @@ static int check_native_fci_pair_archive(const aim_wfn *source, int32_t n_electr
         if (h5_len < 0 || (size_t)h5_len >= sizeof(h5_path) ||
             h5_wfx_len < 0 || (size_t)h5_wfx_len >= sizeof(h5_wfx_path) ||
             aim_wfx_to_h5(path, h5_path) != AIM_OK || aim_h5_to_wfx(h5_path, h5_wfx_path) != AIM_OK) goto done;
+        stage = "HDF5 roundtrip WFX parse/load";
         h5_roundtrip = aim_wfn_load_wfx(h5_wfx_path, &status);
-        stage = "HDF5 reimport and pair rehydration";
-        if (!h5_roundtrip || status != AIM_OK ||
-            aim_wfn_pair_density_unavailable(h5_roundtrip, reason, sizeof(reason)) != 0 ||
-            aim_wfn_rdm_archive_copy(h5_roundtrip, &h5_archive) != AIM_OK || !h5_archive ||
+        if (!h5_roundtrip || status != AIM_OK) goto done;
+        stage = "HDF5 roundtrip exact pair rehydration";
+        if (aim_wfn_pair_density_unavailable(h5_roundtrip, reason, sizeof(reason)) != 0) goto done;
+        stage = "HDF5 roundtrip archive state/record identity";
+        if (aim_wfn_rdm_archive_copy(h5_roundtrip, &h5_archive) != AIM_OK || !h5_archive ||
             aim_rdm_archive_state_count(h5_archive) != 1u || aim_rdm_archive_record_count(h5_archive) != 2u ||
             aim_rdm_archive_state_info(h5_archive, 0u, &state) != AIM_OK || state.state_id != 0 ||
             !state.selected || !state.has_native_root || !state.root_resolved || state.native_root != 0 ||
@@ -205,8 +210,9 @@ static int check_native_fci_pair_archive(const aim_wfn *source, int32_t n_electr
     }
     ok = 1;
 done:
-    if (!ok) fprintf(stderr, "FAIL [%s:%d]: exact native FCI pair archive (%s), stage: %s\n", __FILE__, __LINE__,
-                     file_stem ? file_stem : "null", stage);
+    if (!ok) fprintf(stderr, "FAIL [%s:%d]: exact native FCI pair archive (%s), stage: %s, status: %d%s%s\n",
+                     __FILE__, __LINE__, file_stem ? file_stem : "null", stage, (int)status,
+                     reason[0] ? ", pair reason: " : "", reason);
     if (path[0]) remove(path);
     if (h5_wfx_path[0]) remove(h5_wfx_path);
     if (h5_path[0]) remove(h5_path);
