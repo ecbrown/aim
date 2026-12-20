@@ -4115,7 +4115,7 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                         } else {
                             free(q_alt.split_V);
                         }
-                        free(F_effective); free(C_reseed); free(C_alt);
+                        free(F_effective); free(C_alt);
                     }
                 }
                 if (!have_pattern && no_pattern) srep.rohf_target_status = 1;
