@@ -37,7 +37,8 @@ int32_t aim_eto_dirac_magnetic_bs_integrand_jet(
         dimensionless_measure, kernel_scale, kernel_taylor);
     if (rc != AIM_OK) return rc;
     rc = aim_eto_biot_savart_contract_taylor(
-        direction, kernel_taylor, current_taylor, result);
+        direction, (const double (*)[3])kernel_taylor,
+        (const double (*)[3])current_taylor, result);
     if (rc != AIM_OK) return rc;
     for (int32_t r = 0; r < 3; ++r) {
         if (!isfinite(result[r])) return AIM_ERR_RANGE;
