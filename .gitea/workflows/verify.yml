@@ -23,7 +23,7 @@ jobs:
       AIM_TEST_BLAS_THREAD_COUNT: 1
       AIM_CTEST_JOBS: 1
     steps:
-      - uses: builtin:checkout
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Build and run short verification
