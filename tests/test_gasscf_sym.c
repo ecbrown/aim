@@ -747,8 +747,15 @@ static int run_case(const char *name)
     CHECK(seed != NULL, "%s: the seed SCF did not converge", name);
     if (m.seed_noise > 0.0 && perturb_seed(seed, m.seed_noise)) return 1;
     run on = gasscf(&m, seed, "auto"), off = gasscf(&m, seed, "off"), rp = gasscf(&m, seed, "report");
-    CHECK(on.w && off.w && rp.w, "%s: the GASSCF returned no wavefunction (auto %s, off %s, report %s)", name,
-          on.w ? "ok" : "no", off.w ? "ok" : "no", rp.w ? "ok" : "no");
+    CHECK(on.w && off.w && rp.w,
+          "%s: the GASSCF returned no wavefunction (auto %s status %d iter %d g %.2e: %s; "
+          "off %s status %d iter %d g %.2e: %s; report %s status %d iter %d g %.2e: %s)", name,
+          on.w ? "ok" : "no", (int)on.rep.status, (int)on.rep.iterations,
+          on.rep.orbital_grad_max, on.rep.detail,
+          off.w ? "ok" : "no", (int)off.rep.status, (int)off.rep.iterations,
+          off.rep.orbital_grad_max, off.rep.detail,
+          rp.w ? "ok" : "no", (int)rp.rep.status, (int)rp.rep.iterations,
+          rp.rep.orbital_grad_max, rp.rep.detail);
     const aim_gasscf_sym_report *a = &on.w->gasscf_state->sym, *o = &off.w->gasscf_state->sym, *r = &rp.w->gasscf_state->sym;
     const size_t nn = (size_t)on.w->nao * (size_t)on.w->nao;
     const double de = fabs(on.rep.total_energy_ha - off.rep.total_energy_ha);
