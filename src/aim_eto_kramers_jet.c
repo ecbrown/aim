@@ -262,7 +262,7 @@ int32_t aim_eto_kramers_projector_jet(
             memcpy(h_im + (size_t)slot * n2, tmp2_im, n2 * sizeof(double));
         }
         p_re[0] = 1.0;
-        p_re[n2 + (size_t)n + 1u] = 1.0;
+        p_re[(size_t)n + 1u] = 1.0;
 
         for (int32_t slot = 1; slot < AIM_ETO_KRAMERS_JET_COUNT && rc == AIM_OK; ++slot) {
             int32_t ar = 0, ab = 0;

@@ -35,10 +35,14 @@ int main(void)
     large.re[1][0] = 2.0;
     small.re[0][1] = 0.5;
     small.re[1][1] = 1.0;
+    large_b.re[0][0] = 0.1;
+    large_b.re[1][0] = 0.3;
     large_b.re[0][1] = 0.1;
     large_b.re[1][1] = 0.3;
     small_b.re[0][0] = 0.2;
     small_b.re[1][0] = -0.1;
+    small_b.re[0][1] = 0.2;
+    small_b.re[1][1] = -0.1;
     const double no_phase[3] = {0.0, 0.0, 0.0};
     const double current_scale = 1.7;
     double current[3][3] = {{0.0}};
