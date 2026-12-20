@@ -854,12 +854,12 @@ static int32_t aim_atomic_spectrum_validate_transition_reciprocity(
         }
         for (int q = -family->rank; q <= family->rank; ++q) {
             size_t forward_index = (size_t)(q + family->rank);
-            size_t reverse_index = (size_t)(-q + family->rank);
+            size_t reverse_component_index = (size_t)(-q + family->rank);
             double sign = (q % 2 == 0) ? 1.0 : -1.0;
             double a_re = forward->matrix_element_real[forward_index];
             double a_im = -forward->matrix_element_imag[forward_index];
-            double b_re = sign * reverse->matrix_element_real[reverse_index];
-            double b_im = sign * reverse->matrix_element_imag[reverse_index];
+            double b_re = sign * reverse->matrix_element_real[reverse_component_index];
+            double b_im = sign * reverse->matrix_element_imag[reverse_component_index];
             double scale = fmax(1.0, fmax(hypot(a_re, a_im), hypot(b_re, b_im)));
             if (hypot(a_re - b_re, a_im - b_im) > spec->operator_tolerance * scale) {
                 status = AIM_ERR_PARSE;
