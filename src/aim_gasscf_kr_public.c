@@ -487,6 +487,62 @@ static void aim_kr_public_transform_matrix(
         }
 }
 
+static double aim_kr_public_group_operator_defect(
+    int32_t n_spinors,
+    int32_t n_elements,
+    const double *group_re,
+    const double *group_im,
+    const double *h_re,
+    const double *h_im,
+    const double *g_re,
+    const double *g_im)
+{
+    if (n_spinors < 1 || n_elements < 1 || !group_re || !group_im || !h_re || !h_im || !g_re || !g_im)
+        return INFINITY;
+    const size_t n = (size_t)n_spinors, n2 = n * n, n4 = n2 * n2;
+    double *transformed_h_re = (double *)malloc(n2 * sizeof(double));
+    double *transformed_h_im = (double *)malloc(n2 * sizeof(double));
+    double *transformed_g_re = (double *)malloc(n4 * sizeof(double));
+    double *transformed_g_im = (double *)malloc(n4 * sizeof(double));
+    if (!transformed_h_re || !transformed_h_im || !transformed_g_re || !transformed_g_im) {
+        free(transformed_h_re); free(transformed_h_im); free(transformed_g_re); free(transformed_g_im);
+        return INFINITY;
+    }
+    const int32_t zero_two_body = aim_kr_public_max_abs(n4, g_re, g_im) == 0.0;
+    double defect = 0.0;
+    for (int32_t element = 0; element < n_elements; ++element) {
+        const size_t offset = (size_t)element * n2;
+        if (zero_two_body) {
+            aim_kr_public_transform_matrix(
+                n_spinors, group_re + offset, group_im + offset, h_re, h_im,
+                transformed_h_re, transformed_h_im);
+            for (size_t ix = 0u; ix < n2; ++ix) {
+                const double difference = hypot(transformed_h_re[ix] - h_re[ix], transformed_h_im[ix] - h_im[ix]);
+                if (difference > defect) defect = difference;
+            }
+        } else {
+            const int32_t rc = aim_kr_public_transform_operator(
+                n_spinors, group_re + offset, group_im + offset,
+                h_re, h_im, g_re, g_im,
+                transformed_h_re, transformed_h_im, transformed_g_re, transformed_g_im);
+            if (rc != AIM_OK) {
+                defect = INFINITY;
+                break;
+            }
+            for (size_t ix = 0u; ix < n2; ++ix) {
+                const double difference = hypot(transformed_h_re[ix] - h_re[ix], transformed_h_im[ix] - h_im[ix]);
+                if (difference > defect) defect = difference;
+            }
+            for (size_t ix = 0u; ix < n4; ++ix) {
+                const double difference = hypot(transformed_g_re[ix] - g_re[ix], transformed_g_im[ix] - g_im[ix]);
+                if (difference > defect) defect = difference;
+            }
+        }
+    }
+    free(transformed_h_re); free(transformed_h_im); free(transformed_g_re); free(transformed_g_im);
+    return defect;
+}
+
 static int32_t aim_kr_public_certify_lowest_bundle(aim_kr_gasscf_result *result)
 {
     if (!result || !result->report.ensemble.converged) return AIM_ERR_ARG;
@@ -1348,6 +1404,7 @@ int32_t aim_kr_gasscf_result_operator_response(
     if (!report_out) return AIM_ERR_ARG;
     memset(report_out, 0, sizeof(*report_out));
     report_out->status = AIM_ERR_ARG;
+    report_out->full_double_group_preserved = 0;
     report_out->gradient_rhs_norm = NAN;
     report_out->linear_residual_norm = NAN;
     report_out->zero_root_linear_response_residual_norm = NAN;
@@ -1367,6 +1424,9 @@ int32_t aim_kr_gasscf_result_operator_response(
     const int32_t nd = result->n_determinants;
     const int32_t n_states = (int32_t)aim_gasscf_ensemble_spec_state_count(result->states);
     const int32_t n_group = result->native.double_group.n_elements;
+    int32_t response_n_group = n_group;
+    int32_t identity_product = 0;
+    int32_t full_double_group_preserved = 1;
     if (n < 2 || n > AIM_KR_PUBLIC_MAX_SPINORS || nd < 1 || nd > AIM_KR_PUBLIC_MAX_DETERMINANTS ||
         n_states < 1 || n_states > nd || n_group < 1 || !result->determinants || !result->pair_space ||
         !result->root_time_reverse_partner || !result->root_time_reverse_phase_re ||
@@ -1485,8 +1545,45 @@ int32_t aim_kr_gasscf_result_operator_response(
             native_group_re, native_group_im,
             group_re + (size_t)element * n2, group_im + (size_t)element * n2);
     }
+    rc = aim_gasscf_kr_ci_build_time_reverse_map(
+        n, nd, result->determinants, result->native.time_reverse_partner,
+        result->native.time_reverse_phase_re, result->native.time_reverse_phase_im,
+        det_partner, det_phase_re, det_phase_im);
+    if (rc != AIM_OK) goto response_cleanup;
+    rc = aim_kr_group_build_determinant_actions(
+        n, nd, result->determinants,
+        &(aim_gasscf_kr_group_action){
+            n_group, result->native.double_group.product, group_re, group_im
+        }, result->n_electrons, tolerance, &det_group_re, &det_group_im);
+    if (rc != AIM_OK) goto response_cleanup;
+    rc = aim_gasscf_kr_ci_build_hamiltonian(
+        n, nd, result->determinants, dh_re, dh_im, dg_re, dg_im, tolerance,
+        external_delta_h_re, external_delta_h_im);
+    if (rc != AIM_OK) goto response_cleanup;
+    const double group_derivative_defect = aim_kr_public_group_operator_defect(
+        n, n_group, group_re, group_im, dh_re, dh_im, dg_re, dg_im);
+    const double group_derivative_scale = fmax(1.0,
+        fmax(aim_kr_public_max_abs(n2, dh_re, dh_im), aim_kr_public_max_abs(n4, dg_re, dg_im)));
+    if (!isfinite(group_derivative_defect)) {
+        rc = AIM_ERR_PRECISION;
+        goto response_cleanup;
+    }
+    if (group_derivative_defect > 32.0 * tolerance * group_derivative_scale * (double)(n + 1)) {
+        full_double_group_preserved = 0;
+        response_n_group = 1;
+        memset(group_re, 0, n2 * sizeof(double));
+        memset(group_im, 0, n2 * sizeof(double));
+        for (int32_t p = 0; p < n; ++p) group_re[(size_t)p * ns + (size_t)p] = 1.0;
+        memset(det_group_re, 0, nds * nds * sizeof(double));
+        memset(det_group_im, 0, nds * nds * sizeof(double));
+        for (int32_t determinant = 0; determinant < nd; ++determinant)
+            det_group_re[(size_t)determinant * nds + (size_t)determinant] = 1.0;
+    }
+    report_out->full_double_group_preserved = full_double_group_preserved;
     const aim_gasscf_kr_group_action group = {
-        n_group, result->native.double_group.product, group_re, group_im
+        response_n_group,
+        full_double_group_preserved ? result->native.double_group.product : &identity_product,
+        group_re, group_im
     };
     int32_t pair = 0;
     for (int32_t p = 0; p < n; ++p) space_by_spinor[p] = result->n_gas;
@@ -1524,19 +1621,10 @@ int32_t aim_kr_gasscf_result_operator_response(
         rc = rc == AIM_OK ? AIM_ERR_UNSUPPORTED : rc;
         goto response_cleanup;
     }
-    rc = aim_gasscf_kr_ci_build_time_reverse_map(
-        n, nd, result->determinants, result->native.time_reverse_partner,
-        result->native.time_reverse_phase_re, result->native.time_reverse_phase_im,
-        det_partner, det_phase_re, det_phase_im);
-    if (rc != AIM_OK) goto response_cleanup;
-    rc = aim_kr_group_build_determinant_actions(
-        n, nd, result->determinants, &group, result->n_electrons, tolerance,
-        &det_group_re, &det_group_im);
-    if (rc != AIM_OK) goto response_cleanup;
     for (int32_t root = 0; root < n_states; ++root)
         weights[root] = aim_gasscf_ensemble_spec_normalized_weight(result->states, (size_t)root);
     rc = aim_kr_group_ci_root_representations(
-        nd, n_states, n_group, det_group_re, det_group_im,
+        nd, n_states, response_n_group, det_group_re, det_group_im,
         result->ci_re, result->ci_im, weights, tolerance, root_group_re, root_group_im);
     if (rc != AIM_OK) goto response_cleanup;
     const size_t bytes_per_ci_tangent = 2u * nvec * sizeof(double);
@@ -1560,7 +1648,7 @@ int32_t aim_kr_gasscf_result_operator_response(
         nd, n_states, (result->n_electrons & 1) ? -1 : 1,
         det_partner, det_phase_re, det_phase_im,
         result->root_time_reverse_partner, result->root_time_reverse_phase_re,
-        result->root_time_reverse_phase_im, n_group, det_group_re, det_group_im,
+        result->root_time_reverse_phase_im, response_n_group, det_group_re, det_group_im,
         weights, result->ci_re, result->ci_im, max_ci_tangents, tolerance,
         ci_tangent_re, ci_tangent_im, &n_ci_tangents);
     if (rc != AIM_OK) goto response_cleanup;
@@ -1614,10 +1702,6 @@ int32_t aim_kr_gasscf_result_operator_response(
         orbital_dg_re, orbital_dg_im);
     if (rc != AIM_OK) goto response_cleanup;
     rc = aim_gasscf_kr_ci_build_hamiltonian(
-        n, nd, result->determinants, dh_re, dh_im, dg_re, dg_im, tolerance,
-        external_delta_h_re, external_delta_h_im);
-    if (rc != AIM_OK) goto response_cleanup;
-    rc = aim_gasscf_kr_ci_build_hamiltonian(
         n, nd, result->determinants, orbital_dh_re, orbital_dh_im,
         orbital_dg_re, orbital_dg_im, tolerance, orbital_delta_h_re, orbital_delta_h_im);
     if (rc != AIM_OK) goto response_cleanup;
@@ -1643,7 +1727,7 @@ int32_t aim_kr_gasscf_result_operator_response(
             result->root_time_reverse_partner, result->root_time_reverse_phase_re,
             result->root_time_reverse_phase_im) > tolerance ||
         aim_kr_public_group_ci_tangent_validate(
-            nd, n_states, n_group, det_group_re, det_group_im,
+            nd, n_states, response_n_group, det_group_re, det_group_im,
             root_group_re, root_group_im, ci_response_re, ci_response_im, tolerance) != AIM_OK) {
         rc = AIM_ERR_UNSUPPORTED;
         goto response_cleanup;
@@ -1691,11 +1775,13 @@ response_cleanup:
     report_out->status = rc;
     if (rc == AIM_OK) {
         snprintf(report_out->detail, sizeof(report_out->detail), "%s",
-                 "analytic fixed-span KR operator response solved in the projected T-even full-group tangent");
+                 full_double_group_preserved
+                     ? "analytic fixed-span KR response solved in the T-even full-group commutant tangent"
+                     : "analytic fixed-span KR response solved in the full T-even tangent for a spatial-symmetry-breaking perturbation");
         aim_error_detail_clear();
     } else {
         snprintf(report_out->detail, sizeof(report_out->detail), "%s",
-                 "analytic fixed-span KR operator response failed T, group, stationarity or Hessian validation");
+                 "analytic fixed-span KR operator response failed time-reversal, root, stationarity or Hessian validation");
         aim_error_detail_set("%s", report_out->detail);
     }
     return rc;

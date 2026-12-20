@@ -431,9 +431,51 @@ static int check_zero_pair(const aim_kr_gasscf_result *result, double separation
     aim_kr_gasscf_response_report cp;
     CHECK(aim_kr_gasscf_result_operator_response(result, dh, zero, zero, zero, 1e-9, 16u, dre, dim,
                                                  16u, cre, cim, &cp) == AIM_OK);
+    CHECK(cp.full_double_group_preserved == 1);
     CHECK(cp.n_zero_weight_cp_roots == 2 && cp.zero_root_linear_response_residual_norm < 1e-8);
     CHECK(cp.linear_residual_norm < 1e-8 && fabs(cp.electronic_energy_derivative_hartree - 0.25) < 1e-8);
     for (size_t i = 0u; i < 16u; ++i) CHECK(hypot(dre[i], dim[i]) < 1e-8 && hypot(cre[i], cim[i]) < 1e-8);
+
+    /* An inversion-odd one-body derivative couples the g and u doublets.
+     * Complete the real (0,2) element under Theta with its measured phases.
+     * The off-diagonal block is a scalar times a unitary, hence every root
+     * derivative has norm |V|/gap in any within-doublet gauge. */
+    enum { MAX_PRIM = 64 };
+    aim_kr_spinor_primitive prim[MAX_PRIM];
+    double z[2], zeta[2], xyz[6], basis_re[16 * MAX_PRIM], basis_im[16 * MAX_PRIM], pr[4], pi[4];
+    int32_t partner[4];
+    CHECK(aim_kr_gasscf_result_copy_spinor_basis(result, 2u, z, zeta, xyz, MAX_PRIM, prim,
+                                                 16u * MAX_PRIM, basis_re, basis_im, 4u, partner, pr, pi) == AIM_OK);
+    CHECK(partner[0] == 1 && partner[2] == 3);
+    const double coupling = 0.125;
+    double dhi[16] = {0.0};
+    memset(dh, 0, sizeof(dh));
+    dh[2] = dh[8] = coupling;
+    dh[7] = dh[13] = coupling * (pr[0] * pr[2] + pi[0] * pi[2]);
+    dhi[7] = coupling * (pi[0] * pr[2] - pr[0] * pi[2]);
+    dhi[13] = -dhi[7];
+    CHECK(aim_kr_gasscf_result_operator_response(result, dh, dhi, zero, zero, 1e-9, 16u, dre, dim,
+                                                 16u, cre, cim, &cp) == AIM_OK);
+    CHECK(!cp.full_double_group_preserved && cp.n_orbital_coordinates == 0 && cp.n_ci_tangents == 4);
+    CHECK(cp.n_zero_weight_cp_roots == 2 && cp.zero_root_linear_response_residual_norm < 1e-8);
+    CHECK(cp.gradient_rhs_norm > 0.0 && cp.linear_residual_norm < 1e-8);
+    CHECK(fabs(cp.electronic_energy_derivative_hartree) < 1e-8);
+    for (size_t k = 0u; k < 4u; ++k) {
+        double norm2 = 0.0;
+        for (size_t row = 0u; row < 4u; ++row) {
+            const size_t ix = 4u * row + k;
+            CHECK(hypot(dre[ix], dim[ix]) < 1e-10);
+            norm2 += cre[ix] * cre[ix] + cim[ix] * cim[ix];
+        }
+        CHECK(fabs(sqrt(norm2) - coupling / (eps[1] - eps[0])) < 5e-8);
+    }
+    /* Splitting time-reversed partners is outside this response space. */
+    memset(dh, 0, sizeof(dh));
+    dh[0] = 1.0;
+    dh[5] = -1.0;
+    CHECK(aim_kr_gasscf_result_operator_response(result, dh, zero, zero, zero, 1e-9, 16u, dre, dim,
+                                                 16u, cre, cim, &cp) == AIM_ERR_UNSUPPORTED);
+    CHECK(aim_kr_gasscf_result_report(result, &report) == AIM_OK && report.n_certified_spatial_operations == 32);
     return 1;
 }
 
