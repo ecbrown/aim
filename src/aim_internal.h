@@ -364,6 +364,14 @@ typedef struct aim_scf_sym_report {
     char    flag[512];          /* "" or the words of the flag; aim_last_error_detail() returns them after the call that made them */
 } aim_scf_sym_report;
 
+/* Internal test seam for the matrix-free native RHF/ROHF exponential-chart Hessian. */
+AIM_INTERNAL int32_t aim_scf_hessian_apply(
+    aim_ctx *ctx, const aim_ints *ints,
+    int32_t nao, int32_t m, int32_t n_closed, int32_t n_open,
+    const double *C, const double *Fa_mo, const double *Fb_mo,
+    const int32_t *pair_p, const int32_t *pair_q, int32_t nrot,
+    const double *x, double *hx);
+
 struct aim_wfn {
     int32_t  wfx_state;
     int32_t  wfx_density_kind;

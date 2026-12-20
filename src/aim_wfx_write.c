@@ -1165,7 +1165,7 @@ static int32_t aim_scf_build_jk(
  * density and the curvature of C exp(K) P exp(-K) C^T at the current, not necessarily canonical,
  * orbitals.  Keeping the latter term is what distinguishes a Newton Hessian away from the
  * stationary canonical CPHF matrix. */
-static int32_t aim_scf_hessian_apply(
+AIM_INTERNAL int32_t aim_scf_hessian_apply(
     aim_ctx *ctx, const aim_ints *ints,
     int32_t nao, int32_t m, int32_t n_closed, int32_t n_open,
     const double *C, const double *Fa_mo, const double *Fb_mo,
