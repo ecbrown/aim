@@ -199,9 +199,69 @@ static int check_two_source_surface_flux(uint8_t roles[2], double radius, double
     return close_enough(label, integral, expected, 5e-13, 3e-12);
 }
 
+typedef struct aim_test_two_source_tail {
+    aim_wfn *wfn;
+    double rim;
+    double normal_sign;
+} aim_test_two_source_tail;
+
+static int32_t two_source_tail_integrand(double t, double *out, void *user)
+{
+    aim_test_two_source_tail *p = (aim_test_two_source_tail *)user;
+    if (!p || !(t > 0.0) || !isfinite(t)) return AIM_ERR_RANGE;
+    const double rho = p->rim / t;
+    const double pt[3] = {rho, 0.0, 0.0};
+    double scratch[8] = {0.0}, flux[3] = {0.0, 0.0, 0.0};
+    const int32_t rc = aim_eval_maxwell_green_flux_point(p->wfn, pt, scratch, flux);
+    if (rc != AIM_OK) return rc;
+    out[0] = p->normal_sign * (p->rim * p->rim / (4.0 * t * t * t)) * flux[2];
+    return isfinite(out[0]) ? AIM_OK : AIM_ERR_RANGE;
+}
+
+static int check_two_source_asymmetric_ias_tail(void)
+{
+    const double q1_vals[2] = {1.3, 1.3};
+    const double q2_vals[2] = {0.7, -0.7};
+    const double a = 0.8, b = 1.6, rim = 3.4;
+    const aim_quad_1d_opts opts = {1e-12, 1e-12, 256, 24, 0, 0, NULL};
+    for (int k = 0; k < 2; ++k) {
+        double charges[2] = {q1_vals[k], q2_vals[k]};
+        double xyz[6] = {0.0, 0.0, -a, 0.0, 0.0, b};
+        uint8_t roles[2] = {AIM_CENTER_NUCLEUS, AIM_CENTER_NUCLEUS};
+        aim_wfn wfn;
+        init_point_sources(&wfn, 2, charges, xyz, roles);
+        aim_test_two_source_tail p = {&wfn, rim, 1.0};
+        double got = 0.0;
+        aim_quad_1d_report report = {0};
+        const int32_t rc = aim_quad_1d_vec(NULL, 0.0, 1.0, 1, two_source_tail_integrand, &p, &opts, &got, &report);
+        const double da = sqrt(rim * rim + a * a), db = sqrt(rim * rim + b * b);
+        const double want = charges[0] * charges[1] * (a - b) * rim * rim /
+            (4.0 * da * db * (da * db + rim * rim + a * b));
+        if (rc != AIM_OK || report.unconverged || !close_enough("asymmetric two-source IAS tail", got, want,
+                                                                 2e-12, 2e-11)) {
+            fprintf(stderr, "asymmetric two-source IAS tail quadrature failed (rc=%d, panels=%d, error=%.3e)\n",
+                    (int)rc, (int)report.n_panels, report.err_est);
+            return 0;
+        }
+        p.normal_sign = -1.0;
+        double swapped_normal = 0.0;
+        if (aim_quad_1d_vec(NULL, 0.0, 1.0, 1, two_source_tail_integrand, &p, &opts, &swapped_normal, NULL) != AIM_OK ||
+            !close_enough("opposite two-source IAS normal", swapped_normal, -want, 2e-12, 2e-11)) return 0;
+
+        roles[0] = AIM_CENTER_EXTERNAL_CHARGE;
+        roles[1] = AIM_CENTER_EXTERNAL_CHARGE;
+        double excluded = 0.0;
+        if (aim_quad_1d_vec(NULL, 0.0, 1.0, 1, two_source_tail_integrand, &p, &opts, &excluded, NULL) != AIM_OK ||
+            !close_enough("external mutual IAS tail exclusion", excluded, 0.0, 2e-13, 0.0)) return 0;
+    }
+    return 1;
+}
+
+
 int main(void)
 {
     if (!check_gaussian_one_basin()) return EXIT_FAILURE;
+    if (!check_two_source_asymmetric_ias_tail()) return EXIT_FAILURE;
 
     uint8_t nuclear_roles[2] = {AIM_CENTER_NUCLEUS, AIM_CENTER_NUCLEUS};
     const double pair_flux = 4.0 * AIM_PI * 1.3 * -0.7 / 3.2;
@@ -224,6 +284,6 @@ int main(void)
     if (!check_two_source_surface_flux(external_roles, 0.8, 0.0,
                                        "external-charge mutual flux omission")) return EXIT_FAILURE;
 
-    printf("Scalar Maxwell Green flux controls: Gaussian one-basin reciprocity and two-source sign/closure pass\n");
+    printf("Scalar Maxwell Green flux controls: Gaussian reciprocity and asymmetric two-source IAS tail pass\n");
     return EXIT_SUCCESS;
 }
