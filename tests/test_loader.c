@@ -1777,7 +1777,8 @@ static void test_4c_bie_closed_shell_2e_analytical_breit(aim_ctx *ctx)
     aim_wfx_4c_density_destroy(d);
 }
 
-static int write_4c_state_catalog(FILE *fp, const double gam[256], int mismatch)
+static int write_4c_state_catalog(FILE *fp, const double gam[256], int mismatch,
+                                 const char *ensemble_metadata)
 {
     const int n_spinors = gam ? 4 : 2;
     const int n_ranks = gam ? 2 : 1;
@@ -1811,8 +1812,9 @@ static int write_4c_state_catalog(FILE *fp, const double gam[256], int mismatch)
             "<AIM RDM Storage>\n RDM_BLOCK\n</AIM RDM Storage>\n</AIM RDM Block Link>\n",
             rank, rank, rank == 1 ? 2 : 1) < 0) return 0;
     }
-    if (fprintf(fp, "</AIM State Identity Record>\n</AIM RDM State Catalog>\n"
-              "<AIM RDM Basis Maps>\n<AIM RDM Basis Root>\n"
+    if (fprintf(fp, "</AIM State Identity Record>\n</AIM RDM State Catalog>\n") < 0 ||
+        (ensemble_metadata && fputs(ensemble_metadata, fp) == EOF) ||
+        fprintf(fp, "<AIM RDM Basis Maps>\n<AIM RDM Basis Root>\n"
               "<AIM RDM Basis ID>\n test_spinors\n</AIM RDM Basis ID>\n"
               "<AIM RDM Basis Function Count>\n %d\n</AIM RDM Basis Function Count>\n"
               "</AIM RDM Basis Root>\n</AIM RDM Basis Maps>\n<AIM RDM Tensor Blocks>\n", n_spinors) < 0)
@@ -1871,15 +1873,26 @@ static int write_4c_state_catalog(FILE *fp, const double gam[256], int mismatch)
 static void test_4c_catalog_selection(const char *base, const double gam[256])
 {
     const char *paths[] = {AIM_BINARY_DIR "/test_loader_4c_catalog.wfx",
-                           AIM_BINARY_DIR "/test_loader_4c_catalog_mismatch.wfx"};
-    for (int i = 0; i < 2; ++i) {
+                           AIM_BINARY_DIR "/test_loader_4c_catalog_mismatch.wfx",
+                           AIM_BINARY_DIR "/test_loader_4c_catalog_nested_ensemble.wfx"};
+    static const char nested_ensemble[] =
+        "<State Ensemble Metadata>\n"
+        "<state_average>\n 1\n</state_average>\n"
+        "<n_roots>\n 1\n</n_roots>\n"
+        "<n_sa_weights>\n 1\n</n_sa_weights>\n"
+        "<weights_state_mapping_resolved>\n 1\n</weights_state_mapping_resolved>\n"
+        "<state_ids>\n 0\n</state_ids>\n"
+        "<sa_weights>\n 1.0\n</sa_weights>\n"
+        "</State Ensemble Metadata>\n";
+    size_t base_len = strlen(base);
+    const char *base_end = strstr(base, "<End of WFX File>");
+    if (base_end) base_len = (size_t)(base_end - base);
+    for (int i = 0; i < 3; ++i) {
         FILE *fp = fopen(paths[i], "wb");
         CHECK(fp != NULL, "open spinor catalog fixture");
         if (!fp) return;
-        size_t base_len = strlen(base);
-        const char *end = strstr(base, "<End of WFX File>");
-        if (end) base_len = (size_t)(end - base);
-        int wrote = fwrite(base, 1, base_len, fp) == base_len && write_4c_state_catalog(fp, gam, i);
+        int wrote = fwrite(base, 1, base_len, fp) == base_len &&
+                    write_4c_state_catalog(fp, gam, i == 1, i == 2 ? nested_ensemble : NULL);
         const int closed = fclose(fp) == 0;
         CHECK(wrote && closed, "write spinor catalog fixture");
         if (!wrote || !closed) return;
@@ -1901,6 +1914,55 @@ static void test_4c_catalog_selection(const char *base, const double gam[256])
           identity.has_energy && identity.energy_hartree == -2.75,
           "project spinor handle retains the selected native identity and energy");
     aim_wfx_4c_density_destroy(d);
+
+    d = aim_wfx_4c_density_load_project_state(paths[2], &rc);
+    CHECK(d && rc == AIM_OK && aim_wfx_4c_density_get_state_identity(d, &identity) == AIM_OK &&
+          identity.state_id == 42 && identity.has_energy && identity.energy_hartree == -2.75,
+          "catalog-bound 4C selection accepts nested producer ensemble metadata and uses catalog energy, rc=%d",
+          (int)rc);
+    aim_wfx_4c_density_destroy(d);
+
+    const char *no_catalog_path = AIM_BINARY_DIR "/test_loader_4c_nested_ensemble_without_catalog.wfx";
+    FILE *fp = fopen(no_catalog_path, "wb");
+    CHECK(fp != NULL, "open unbound nested ensemble fixture");
+    if (fp) {
+        int wrote = fwrite(base, 1, base_len, fp) == base_len && fputs(nested_ensemble, fp) != EOF &&
+                    fputs("<End of WFX File>\n", fp) != EOF;
+        int closed = fclose(fp) == 0;
+        CHECK(wrote && closed, "write unbound nested ensemble fixture");
+        d = aim_wfx_4c_density_load_state(no_catalog_path, 2, "CI_UNRELAXED", &rc);
+        CHECK(!d && rc == AIM_ERR_PARSE,
+              "nested ensemble metadata without a bound catalog remains invalid for legacy selection, rc=%d",
+              (int)rc);
+        aim_wfx_4c_density_destroy(d);
+        remove(no_catalog_path);
+    }
+
+    char *nested_text = read_all(paths[2]);
+    const char *duplicate_path = AIM_BINARY_DIR "/test_loader_4c_duplicate_ensemble_outer.wfx";
+    char *duplicate_outer = nested_text ? replace_text_once(nested_text, "</State Ensemble Metadata>",
+        "</State Ensemble Metadata>\n<State Ensemble Metadata>\n<n_roots>\n1\n</n_roots>\n"
+        "</State Ensemble Metadata>") : NULL;
+    CHECK(duplicate_outer && write_text_file(duplicate_path, duplicate_outer) == AIM_OK,
+          "write duplicate ensemble wrapper fixture");
+    free(duplicate_outer);
+    d = aim_wfx_4c_density_load_project_state(duplicate_path, &rc);
+    CHECK(!d && rc == AIM_ERR_PARSE, "duplicate ensemble outer blocks are refused, rc=%d", (int)rc);
+    aim_wfx_4c_density_destroy(d);
+    remove(duplicate_path);
+
+    const char *malformed_catalog_path = AIM_BINARY_DIR "/test_loader_4c_malformed_catalog_ensemble.wfx";
+    char *malformed_catalog = nested_text ? replace_text_once(nested_text,
+        "<AIM State ID>\n 42\n</AIM State ID>",
+        "<AIM State ID>\n 42\n</AIM State ID>\n<AIM State ID>\n 42\n</AIM State ID>") : NULL;
+    CHECK(malformed_catalog && write_text_file(malformed_catalog_path, malformed_catalog) == AIM_OK,
+          "write malformed catalog with nested ensemble fixture");
+    free(malformed_catalog);
+    d = aim_wfx_4c_density_load_project_state(malformed_catalog_path, &rc);
+    CHECK(!d && rc == AIM_ERR_PARSE, "malformed state catalog remains refused, rc=%d", (int)rc);
+    aim_wfx_4c_density_destroy(d);
+    remove(malformed_catalog_path);
+    free(nested_text);
 
     aim_wfx_state_selector request = {.mode = AIM_WFX_SELECT_NATIVE_ROOT,
         .density_kind = AIM_WFX_CI_UNRELAXED, .native_root = 5, .native_root_index_base = 0, .symmetry = "A1"};
@@ -1932,7 +1994,7 @@ static void test_4c_catalog_selection(const char *base, const double gam[256])
     d = aim_wfx_4c_density_load_project_state(paths[1], &rc);
     CHECK(!d && rc == AIM_ERR_PARSE, "spinor tensor/compatibility block mismatch refuses project selection, rc=%d", (int)rc);
     aim_wfx_4c_density_destroy(d);
-    for (int i = 0; i < 2; ++i) remove(paths[i]);
+    for (int i = 0; i < 3; ++i) remove(paths[i]);
 }
 
 static void test_4c_fixed_number_ensemble(aim_ctx *ctx)
@@ -1969,7 +2031,7 @@ static void test_4c_fixed_number_ensemble(aim_ctx *ctx)
         "</Quaternion Kramers Spinor Basis>\n<Kramers State Specific Spinor 1-RDMs>\n"
         "<KRDM Block>\n 2 CI_UNRELAXED 2\n<Real Part>\n 0.5 0 0 0.5\n</Real Part>\n"
         "<Imag Part>\n 0 0 0 0\n</Imag Part>\n</KRDM Block>\n</Kramers State Specific Spinor 1-RDMs>\n",
-        alpha, alpha, large, small, large, -small) > 0 && write_4c_state_catalog(fp, NULL, 0);
+        alpha, alpha, large, small, large, -small) > 0 && write_4c_state_catalog(fp, NULL, 0, NULL);
     int closed = fclose(fp) == 0;
     CHECK(wrote && closed, "write fixed-N Kramers fixture");
     if (!wrote || !closed) return;

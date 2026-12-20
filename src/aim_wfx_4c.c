@@ -615,7 +615,27 @@ AIM_INTERNAL int32_t aim_wfx_parse_nuclear_model(const char *buf, int32_t n_atom
     return AIM_OK;
 }
 
-static int32_t aim_wfx_4c_parse_nuclear_and_energies(const char *buf, aim_wfx_4c_density *density)
+/* Return 0 when an optional wrapper is absent, 1 when it has one ordered pair,
+ * and -1 when its outer structure is malformed or repeated. */
+static int aim_wfx_4c_optional_outer_block(const char *buf, const char *open, const char *close,
+                                           const char **body_out, const char **end_out)
+{
+    const char *first_open = strstr(buf, open);
+    const char *first_close = strstr(buf, close);
+    if (body_out) *body_out = NULL;
+    if (end_out) *end_out = NULL;
+    if (!first_open && !first_close) return 0;
+    if (!first_open || !first_close || first_close < first_open) return -1;
+    const char *body = first_open + strlen(open);
+    const char *end = strstr(body, close);
+    if (end != first_close || strstr(body, open) || strstr(end + strlen(close), close)) return -1;
+    if (body_out) *body_out = body;
+    if (end_out) *end_out = end;
+    return 1;
+}
+
+static int32_t aim_wfx_4c_parse_nuclear_and_energies(const char *buf, aim_wfx_4c_density *density,
+                                                       int catalog_bound)
 {
     if (!buf || !density || density->n_atoms < 1) return AIM_ERR_PARSE;
     density->state_energy = NAN;
@@ -639,11 +659,12 @@ static int32_t aim_wfx_4c_parse_nuclear_and_energies(const char *buf, aim_wfx_4c
 
     const char *s_open = "<State Ensemble Metadata>";
     const char *s_close = "</State Ensemble Metadata>";
-    const char *sp = strstr(buf, s_open);
-    if (sp) {
-        const char *p = sp + strlen(s_open);
-        const char *send = strstr(p, s_close);
-        if (!send || strstr(send + strlen(s_close), s_open)) return AIM_ERR_PARSE;
+    const char *p = NULL, *send = NULL;
+    int ensemble_block = aim_wfx_4c_optional_outer_block(buf, s_open, s_close, &p, &send);
+    if (ensemble_block < 0) return AIM_ERR_PARSE;
+    /* A selected catalog link supplies the canonical state energy in the caller; only
+     * retain the legacy row interpretation when the state is not catalog-bound. */
+    if (ensemble_block > 0 && !catalog_bound) {
         char tok[64];
         int32_t n_roots = 0;
         if (!aim_wfx_4c_read_token(&p, send, tok, sizeof(tok)) ||
@@ -1271,7 +1292,7 @@ static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, in
     density->atomic_Z = (double *)calloc((size_t)n_atoms, sizeof(double));
     if (!density->atomic_Z) { status = AIM_ERR_NOMEM; goto cleanup; }
     memcpy(density->atomic_Z, charges, (size_t)n_atoms * sizeof(double));
-    status = aim_wfx_4c_parse_nuclear_and_energies(buf, density);
+    status = aim_wfx_4c_parse_nuclear_and_energies(buf, density, catalog_bound);
     if (status != AIM_OK) goto cleanup;
     status = aim_wfx_4c_parse_native_operator(buf, density);
     if (status != AIM_OK) goto cleanup;
