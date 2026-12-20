@@ -129,9 +129,18 @@
     .key { display: inline-flex; align-items: center; gap: 6px; }
     .swatch { width: 17px; height: 3px; border-radius: 3px; background: currentColor; }
     .swatch.bond { color: #f1c66d; }
-    .swatch.gradient { color: #52d8c6; }
+    .swatch.gradient { color: #72bfc0; }
     .swatch.contour { color: #86a7c8; }
     .swatch.ias { height: 10px; border: 1px solid #67c9c1; background: rgb(67 185 176 / .22); }
+    .swatch.symmetry { height: 10px; border: 1px solid #9bb2c5; background: rgb(143 167 188 / .12); }
+    .basin-panel { display: grid; gap: 7px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--inset); }
+    .basin-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+    .basin-heading strong { font-size: 12px; }
+    .basin-heading span { color: var(--muted); font-size: 11px; }
+    .basin-legend { display: flex; flex-wrap: wrap; gap: 6px 13px; }
+    .basin-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; }
+    .basin-swatch { width: 13px; height: 13px; border: 1px solid rgb(20 30 40 / .35); border-radius: 3px; }
+    .basin-note { color: var(--muted); font-size: 11px; }
     .details { padding: 16px; display: grid; gap: 14px; }
     .scene-heading { display: grid; gap: 9px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
     .scene-heading h2 { font-size: 19px; line-height: 1.25; overflow-wrap: anywhere; }
@@ -164,6 +173,16 @@
       .scene-heading, .cp-card, .details > .help { grid-column: auto; }
       .actions button { flex: 1 1 auto; }
     }
+    .embed-mode body { padding: 8px max(8px, env(safe-area-inset-left, 0px)) 10px max(8px, env(safe-area-inset-right, 0px)); }
+    .embed-mode main { gap: 8px; }
+    .embed-mode header, .embed-mode .details { display: none; }
+    .embed-mode .viewer { display: block; }
+    .embed-mode .visual { padding: 7px; gap: 7px; box-shadow: none; }
+    .embed-mode canvas { height: clamp(390px, 64vh, 480px); min-height: 390px; }
+    .embed-mode .gesture { font-size: 10px; }
+    .embed-mode .layers { gap: 3px 10px; padding: 5px 8px 7px; }
+    .embed-mode .layers label { min-height: 24px; }
+    .embed-mode .actions button { min-height: 32px; padding: 4px 8px; }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { scroll-behavior: auto !important; }
     }
@@ -174,7 +193,7 @@
     <header>
       <div class="eyebrow">AIM Zoo · scene viewer</div>
       <h1>Interactive molecular scene</h1>
-      <p class="lede">Rotate the recorded atoms, critical points, paths, contours, and interatomic surfaces. Geometry and point properties are read from the sibling <code>scene.json</code>.</p>
+      <p class="lede">Start with the oblique three-dimensional view, then rotate the recorded atoms, critical points, paths, contours, basin cuts, symmetry planes, and interatomic surfaces. The molecular-plane control aligns the sampled cut for a clear ownership view.</p>
     </header>
 
     <p id="load-status" class="status" role="status">Loading scene.json…</p>
@@ -188,14 +207,16 @@
         </div>
         <div class="legend" aria-label="Scene line and surface key">
           <span class="key"><i class="swatch bond"></i>Bond paths</span>
-          <span class="key"><i class="swatch gradient"></i>Density-gradient direction</span>
+          <span class="key"><i class="swatch gradient"></i>Gradient paths (basin colors when recorded)</span>
           <span class="key"><i class="swatch contour"></i>Density contours</span>
+          <span class="key"><i class="swatch symmetry"></i>Certified symmetry planes</span>
           <span class="key"><i class="swatch ias"></i>IAS mesh</span>
         </div>
         <div class="actions" aria-label="View controls">
           <button id="zoom-out" type="button" aria-label="Zoom out">− Zoom</button>
           <button id="zoom-in" type="button" aria-label="Zoom in">+ Zoom</button>
           <button id="reset-view" type="button">Reset view</button>
+          <button id="plane-view" type="button" disabled title="A recorded molecular-plane section is not available.">Molecular plane</button>
           <button id="spin-view" type="button" aria-pressed="false">Spin</button>
         </div>
         <fieldset class="layers">
@@ -204,10 +225,19 @@
           <label><input id="layer-bonds" type="checkbox" checked> Bond paths</label>
           <label><input id="layer-gradients" type="checkbox" checked> Density-gradient paths</label>
           <label><input id="layer-cps" type="checkbox" checked> Critical points</label>
-          <label><input id="layer-contours" type="checkbox"> Density contours</label>
-          <label><input id="layer-ias" type="checkbox"> IAS surfaces</label>
-          <label><input id="layer-labels" type="checkbox" checked> Labels</label>
+          <label><input id="layer-contours" type="checkbox" checked> Density contours</label>
+          <label><input id="layer-basins" type="checkbox" checked> Basin sections</label>
+          <label><input id="layer-symmetry" type="checkbox" checked> All recorded symmetry planes</label>
+          <label><input id="layer-ias" type="checkbox" checked> IAS surfaces</label>
+          <label><input id="layer-labels" type="checkbox"> Labels</label>
         </fieldset>
+        <p id="symmetry-note" class="basin-note" hidden></p>
+        <section id="basin-panel" class="basin-panel" aria-label="Basin section ownership legend" hidden>
+          <div class="basin-heading"><strong>Recorded basin ownership</strong><span>Colored cells show sampled owners.</span></div>
+          <div id="basin-section-controls" class="layers" aria-label="Basin section visibility"></div>
+          <div id="basin-legend" class="basin-legend"></div>
+          <p id="basin-scope" class="basin-note"></p>
+        </section>
       </div>
 
       <aside class="details">
@@ -221,8 +251,8 @@
           <select id="cp-select" aria-label="Select a critical point"></select>
           <output id="cp-readout" class="cp-readout" aria-live="polite">Point to a critical point, click it, or choose one here to read its recorded values.</output>
         </div>
-        <p id="scene-help" class="help">Mouse or one finger: drag to rotate. Two fingers: pinch to zoom. Focus the scene and use arrow keys to rotate, + or − to zoom, and 0 to reset. Hover or click a critical point for its rank, signature, density, and coordinates.</p>
-        <p class="source-note">Geometry, paths and surfaces are read from the source <code>scene.json</code>. <a id="scene-json-link" href="scene.json">Open the scene data</a>.</p>
+        <p id="scene-help" class="help">Mouse or one finger: drag to rotate. Two fingers: pinch to zoom. Focus the scene and use arrow keys to rotate, + or − to zoom, and 0 to reset. Choose Molecular plane to face the first recorded basin cut. Hover or click a critical point for its rank, signature, density, and coordinates.</p>
+        <p class="source-note">Geometry, paths, ownership cuts, and certified symmetry records are read from the source <code>scene.json</code>. <a id="scene-json-link" href="scene.json">Open the scene data</a>.</p>
       </aside>
     </section>
     <noscript><p class="error"><strong>JavaScript is required to draw the interactive scene.</strong> The source data is available in the sibling <code>scene.json</code> file.</p></noscript>
@@ -232,6 +262,9 @@
   <script>
     (() => {
       "use strict";
+      if (new URLSearchParams(window.location.search).get("embed") === "1") {
+        document.documentElement.classList.add("embed-mode");
+      }
 
       const ELEMENTS = ["", "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne", "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar", "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As", "Se", "Br", "Kr", "Rb", "Sr", "Y", "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn", "Sb", "Te", "I", "Xe", "Cs", "Ba", "La", "Ce", "Pr", "Nd", "Pm", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb", "Lu", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg", "Tl", "Pb", "Bi", "Po", "At", "Rn", "Fr", "Ra", "Ac", "Th", "Pa", "U", "Np", "Pu", "Am", "Cm", "Bk", "Cf", "Es", "Fm", "Md", "No", "Lr", "Rf", "Db", "Sg", "Bh", "Hs", "Mt", "Ds", "Rg", "Cn", "Nh", "Fl", "Mc", "Lv", "Ts", "Og"];
       const KIND = { 1: "bond", 2: "gradient", 3: "contour" };
@@ -253,14 +286,23 @@
       const layers = {
         atoms: document.getElementById("layer-atoms"), bonds: document.getElementById("layer-bonds"),
         gradients: document.getElementById("layer-gradients"), cps: document.getElementById("layer-cps"),
-        contours: document.getElementById("layer-contours"), ias: document.getElementById("layer-ias"),
+        contours: document.getElementById("layer-contours"), basins: document.getElementById("layer-basins"),
+        symmetry: document.getElementById("layer-symmetry"),
+        ias: document.getElementById("layer-ias"),
         labels: document.getElementById("layer-labels")
       };
+      const basinPanel = document.getElementById("basin-panel");
+      const basinSectionControls = document.getElementById("basin-section-controls");
+      const basinLegend = document.getElementById("basin-legend");
+      const basinScope = document.getElementById("basin-scope");
+      const symmetryNote = document.getElementById("symmetry-note");
+      const planeViewButton = document.getElementById("plane-view");
       let scene = null;
       let center = [0, 0, 0];
       let radius = 1;
-      let yaw = -0.52;
-      let pitch = 0.38;
+      let yaw = -0.68;
+      let pitch = 0.62;
+      let roll = 0;
       let zoom = 1;
       let spin = false;
       let spinFrame = 0;
@@ -271,9 +313,91 @@
       let activePointers = new Map();
       let drag = null;
       let pinchDistance = 0;
+      let basinColors = new Map();
+      let sectionChecks = [];
 
       function validPoint(point) {
         return Array.isArray(point) && point.length >= 3 && point.slice(0, 3).every((n) => typeof n === "number" && Number.isFinite(n));
+      }
+
+      function validIdentifier(value) {
+        return (typeof value === "string" && value.length > 0) || (Number.isInteger(value) && value >= 0);
+      }
+
+      function validateBasinSections(data) {
+        if (data.basin_sections === undefined) return;
+        const basin = data.basin_sections;
+        if (!basin || typeof basin !== "object" || !Array.isArray(basin.attractors) || !Array.isArray(basin.sections)) {
+          throw new Error("scene.json has an invalid optional basin_sections object.");
+        }
+        if (typeof basin.method !== "string" || typeof basin.boundary_note !== "string") {
+          throw new Error("scene.json basin_sections is missing its method or scope note.");
+        }
+        const ids = new Set();
+        for (const attractor of basin.attractors) {
+          if (!attractor || !validIdentifier(attractor.id) || ids.has(attractor.id) || !validPoint(attractor.xyz)) {
+            throw new Error("scene.json contains an invalid basin attractor.");
+          }
+          if (attractor.atom_index !== null && (!Number.isInteger(attractor.atom_index) || attractor.atom_index < 0 || attractor.atom_index >= data.atoms.length)) {
+            throw new Error("scene.json contains an invalid basin attractor atom index.");
+          }
+          ids.add(attractor.id);
+        }
+        const sectionIds = new Set();
+        for (const section of basin.sections) {
+          if (!section || (section.id !== undefined && (!validIdentifier(section.id) || sectionIds.has(section.id))) || !validPoint(section.origin) ||
+              !validPoint(section.u) || !validPoint(section.v) || typeof section.label !== "string" ||
+              !Number.isFinite(section.u_min) || !Number.isFinite(section.u_max) || section.u_min >= section.u_max ||
+              !Number.isFinite(section.v_min) || !Number.isFinite(section.v_max) || section.v_min >= section.v_max ||
+              !Number.isInteger(section.columns) || section.columns < 2 || !Number.isInteger(section.rows) || section.rows < 2 ||
+              section.order !== "v-major" || !Array.isArray(section.owners) || section.owners.length !== section.columns * section.rows) {
+            throw new Error("scene.json contains an invalid sampled basin section.");
+          }
+          if (section.owners.some((owner) => owner !== null && !ids.has(owner))) {
+            throw new Error("scene.json basin section references an unlisted attractor.");
+          }
+          if (section.id !== undefined) sectionIds.add(section.id);
+        }
+      }
+
+      function symmetryPlaneList(data) {
+        const value = data.symmetry_planes;
+        if (value === undefined) return [];
+        if (Array.isArray(value)) return value;
+        if (!value || typeof value !== "object" || !Array.isArray(value.planes)) {
+          throw new Error("scene.json has an invalid optional symmetry_planes object.");
+        }
+        if (typeof value.source !== "string" || typeof value.group !== "string" ||
+            !Number.isInteger(value.certified_operations) || value.certified_operations < 0) {
+          throw new Error("scene.json symmetry_planes is missing its certification record.");
+        }
+        return value.planes;
+      }
+
+      function validateSymmetryPlanes(data) {
+        const planes = symmetryPlaneList(data);
+        const ids = new Set();
+        for (const plane of planes) {
+          if (!plane || !validIdentifier(plane.id) || ids.has(plane.id) || !validPoint(plane.origin) || !validPoint(plane.normal)) {
+            throw new Error("scene.json contains an invalid certified symmetry plane.");
+          }
+          if (plane.vertices !== undefined && (!Array.isArray(plane.vertices) || plane.vertices.length < 3 || plane.vertices.some((point) => !validPoint(point)))) {
+            throw new Error("scene.json contains invalid symmetry-plane vertices.");
+          }
+          if (plane.operation_index !== undefined && plane.operation_index !== null && (!Number.isInteger(plane.operation_index) || plane.operation_index < 0)) {
+            throw new Error("scene.json contains an invalid symmetry operation index.");
+          }
+          if (plane.label !== undefined && typeof plane.label !== "string") {
+            throw new Error("scene.json contains an invalid symmetry-plane label.");
+          }
+          if (plane.kind !== undefined && typeof plane.kind !== "string") {
+            throw new Error("scene.json contains an invalid symmetry-plane kind.");
+          }
+          if (plane.family_count !== undefined && typeof plane.family_count !== "string" && !Number.isInteger(plane.family_count)) {
+            throw new Error("scene.json contains an invalid symmetry-plane family count.");
+          }
+          ids.add(plane.id);
+        }
       }
 
       function validateScene(data) {
@@ -294,6 +418,8 @@
           if (!Array.isArray(mesh.verts) || !Array.isArray(mesh.tris) || mesh.verts.some((point) => !validPoint(point))) throw new Error("scene contains an invalid interatomic surface mesh.");
           for (const tri of mesh.tris) if (!Array.isArray(tri) || tri.length !== 3 || tri.some((index) => !Number.isInteger(index) || index < 0 || index >= mesh.verts.length)) throw new Error("scene contains an invalid surface triangle.");
         }
+        validateBasinSections(data);
+        validateSymmetryPlanes(data);
       }
 
       function text(tag, value, className) {
@@ -310,11 +436,92 @@
 
       function lineCount(kind) { return scene.lines.reduce((n, line) => n + (line.kind === kind ? 1 : 0), 0); }
 
+      function basinColor(index) {
+        const palette = ["#ec7d48", "#5aa56b", "#6489d1", "#e5bd4f", "#ab78b9", "#42a8a5", "#d65f74", "#9a8157", "#5c9ebf", "#b27661", "#88a34e", "#c56eaa"];
+        if (index < palette.length) return palette[index];
+        return `hsl(${(index * 137.508) % 360} 62% 57%)`;
+      }
+
+      function symbolFor(atom) {
+        return ELEMENTS[Math.round(atom.Z)] || `Z${atom.Z}`;
+      }
+
+      function attractorLabel(attractor, index) {
+        if (attractor.atom_index === null) return `Non-nuclear attractor ${index + 1}`;
+        return `${symbolFor(scene.atoms[attractor.atom_index])} atom ${attractor.atom_index + 1}`;
+      }
+
+      function showBasinSummary() {
+        const sections = scene.basin_sections?.sections || [];
+        const attractors = scene.basin_sections?.attractors || [];
+        basinColors = new Map();
+        attractors.forEach((attractor, index) => basinColors.set(attractor.id, basinColor(index)));
+        const available = sections.length > 0;
+        layers.basins.disabled = !available;
+        if (!available) layers.basins.checked = false;
+        planeViewButton.disabled = !available;
+        planeViewButton.title = available ? "Align the first recorded molecular-plane section with the screen." : "A recorded molecular-plane section is not available.";
+        basinPanel.hidden = !available;
+        basinSectionControls.replaceChildren();
+        basinLegend.replaceChildren();
+        sectionChecks = [];
+        if (!available) return;
+        sections.forEach((section, index) => {
+          const label = document.createElement("label");
+          const checkbox = document.createElement("input");
+          checkbox.type = "checkbox";
+          checkbox.checked = true;
+          checkbox.addEventListener("change", () => render());
+          label.append(checkbox, document.createTextNode(section.label || `Section ${index + 1}`));
+          basinSectionControls.appendChild(label);
+          sectionChecks.push(checkbox);
+        });
+        attractors.forEach((attractor, index) => {
+          const chip = document.createElement("span");
+          chip.className = "basin-chip";
+          const swatch = document.createElement("i");
+          swatch.className = "basin-swatch";
+          swatch.style.backgroundColor = basinColors.get(attractor.id);
+          chip.append(swatch, document.createTextNode(attractorLabel(attractor, index)));
+          basinLegend.appendChild(chip);
+        });
+        const unknown = document.createElement("span");
+        unknown.className = "basin-chip";
+        const unknownSwatch = document.createElement("i");
+        unknownSwatch.className = "basin-swatch";
+        unknownSwatch.style.backgroundColor = "#aeb8c2";
+        unknown.append(unknownSwatch, document.createTextNode("Unassigned or unlisted"));
+        basinLegend.appendChild(unknown);
+        const count = sections.reduce((sum, section) => sum + section.owners.length, 0);
+        const status = typeof scene.basin_sections.status === "string" ? ` · ${scene.basin_sections.status}` : "";
+        basinScope.textContent = `${scene.basin_sections.method}${status}; ${count} directly sampled grid points. ${scene.basin_sections.boundary_note} Null cells are unassigned or unlisted.`;
+      }
+
+      function showSymmetrySummary() {
+        const planes = symmetryPlaneList(scene);
+        layers.symmetry.disabled = planes.length === 0;
+        if (planes.length === 0) layers.symmetry.checked = false;
+        symmetryNote.hidden = planes.length === 0;
+        if (planes.length === 0) return;
+        const record = Array.isArray(scene.symmetry_planes) ? null : scene.symmetry_planes;
+        const group = record?.group ? ` in ${record.group}` : "";
+        const operations = Number.isInteger(record?.certified_operations) ? `; ${record.certified_operations} certified operations` : "";
+        const axial = planes.filter((plane) => plane.kind === "axial_family_representative" && plane.family_count === "continuous").length;
+        const finite = planes.length - axial;
+        const finiteNote = finite
+          ? `${finite === 1 ? "The one" : `All ${finite}`} finite certified reflection plane${finite === 1 ? "" : "s"}${group}${operations} ${finite === 1 ? "is" : "are"} visible with low-opacity neutral shading and clear outlines.`
+          : `No finite certified reflection planes were recorded${group}${operations}.`;
+        const axialNote = axial ? ` ${axial} meridional representative${axial === 1 ? "" : "s"} show${axial === 1 ? "s" : ""} ${axial === 1 ? "the continuous axial family" : "continuous axial families"}; each such family contains infinitely many equivalent planes.` : "";
+        symmetryNote.textContent = `${finiteNote}${axialNote}`;
+      }
+
       function showSceneSummary() {
         ui.title.textContent = typeof scene.title === "string" && scene.title.trim() ? scene.title : "AIM molecular scene";
         const availableLayers = {
           atoms: scene.atoms.length, cps: scene.cps.length,
           bonds: lineCount(1), gradients: lineCount(2), contours: lineCount(3),
+          basins: scene.basin_sections?.sections?.length || 0,
+          symmetry: symmetryPlaneList(scene).length,
           ias: scene.meshes.length, labels: scene.atoms.length + scene.cps.length
         };
         for (const [name, count] of Object.entries(availableLayers)) {
@@ -331,6 +538,11 @@
           ["Contour segments", lineCount(3)], ["IAS meshes", scene.meshes.length],
           ["IAS triangles", scene.meshes.reduce((sum, mesh) => sum + mesh.tris.length, 0)]
         ];
+        if (scene.basin_sections?.sections?.length) {
+          rows.push(["Basin sections", scene.basin_sections.sections.length]);
+          rows.push(["Basin samples", scene.basin_sections.sections.reduce((sum, section) => sum + section.owners.length, 0)]);
+        }
+        if (symmetryPlaneList(scene).length) rows.push(["Certified symmetry planes", symmetryPlaneList(scene).length]);
         ui.stats.replaceChildren();
         for (const [label, value] of rows) {
           ui.stats.appendChild(text("dt", label));
@@ -349,6 +561,8 @@
         });
         ui.select.disabled = scene.cps.length === 0;
         if (!scene.cps.length) ui.readout.textContent = "No critical points are recorded in this scene.";
+        showBasinSummary();
+        showSymmetrySummary();
       }
 
       function cpColor(sig) {
@@ -364,16 +578,20 @@
         const depth = yr * sp + z * cp;
         const camera = Math.max(radius * 4.2, 4);
         const perspective = camera / Math.max(camera * 0.55, camera - depth);
-        return [width / 2 + xr * scale * zoom * perspective, height / 2 - yp * scale * zoom * perspective, depth, perspective];
+        const cr = Math.cos(roll), sr = Math.sin(roll);
+        const xView = xr * cr + yp * sr;
+        const yView = -xr * sr + yp * cr;
+        return [width / 2 + xView * scale * zoom * perspective, height / 2 - yView * scale * zoom * perspective, depth, perspective];
       }
 
-      function drawPolyline(line, projectedPoints) {
+      function drawPolyline(line, projectedPoints, lineIndex) {
         if (projectedPoints.length < 2) return;
+        const ownerColor = Number.isInteger(line.owner) ? basinColors.get(line.owner) : null;
         const style = line.kind === 1
           ? { color: "#f1c66d", width: 2.5, alpha: 0.98 }
           : line.kind === 2
-            ? { color: "#52d8c6", width: 1.65, alpha: 0.93 }
-            : { color: "#86a7c8", width: 0.82, alpha: 0.58 };
+            ? { color: ownerColor || "#72bfc0", width: 1.15, alpha: ownerColor ? 0.78 : 0.48 }
+            : { color: "#86a7c8", width: 0.7, alpha: 0.45 };
         ctx.beginPath();
         projectedPoints.forEach((point, index) => {
           if (index === 0) ctx.moveTo(point[0], point[1]);
@@ -387,13 +605,13 @@
         ctx.stroke();
         ctx.globalAlpha = 1;
 
-        if (line.kind === 2 && projectedPoints.length >= 3) {
+        if (line.kind === 2 && lineIndex % 10 === 0 && projectedPoints.length >= 3) {
           const index = Math.max(1, Math.min(projectedPoints.length - 1, Math.floor(projectedPoints.length * 0.58)));
           const from = projectedPoints[index - 1], tip = projectedPoints[index];
           const dx = tip[0] - from[0], dy = tip[1] - from[1];
           const length = Math.hypot(dx, dy);
           if (length > 1.2) {
-            const ux = dx / length, uy = dy / length, size = 7.2, wing = 3.8;
+            const ux = dx / length, uy = dy / length, size = 5.5, wing = 2.8;
             const bx = tip[0] - ux * size, by = tip[1] - uy * size;
             ctx.beginPath();
             ctx.moveTo(tip[0], tip[1]);
@@ -423,9 +641,144 @@
         }
       }
 
+      function sectionPoint(section, u, v) {
+        return section.origin.map((origin, axis) => origin + section.u[axis] * u + section.v[axis] * v);
+      }
+
+      function drawBasinSections(width, height, scale) {
+        if (!layers.basins.checked || !scene.basin_sections) return;
+        for (let sectionIndex = 0; sectionIndex < scene.basin_sections.sections.length; sectionIndex++) {
+          const section = scene.basin_sections.sections[sectionIndex];
+          if (!sectionChecks[sectionIndex]?.checked) continue;
+          const uEdges = Array.from({ length: section.columns + 1 }, (_, edge) =>
+            edge === 0 ? section.u_min : edge === section.columns ? section.u_max : section.u_min + ((edge - 0.5) * (section.u_max - section.u_min)) / (section.columns - 1));
+          const vEdges = Array.from({ length: section.rows + 1 }, (_, edge) =>
+            edge === 0 ? section.v_min : edge === section.rows ? section.v_max : section.v_min + ((edge - 0.5) * (section.v_max - section.v_min)) / (section.rows - 1));
+          const grid = vEdges.map((v) => uEdges.map((u) => projected(sectionPoint(section, u, v), width, height, scale)));
+          const groups = new Map();
+          let active = new Map();
+          for (let row = 0; row < section.rows; row++) {
+            const nextActive = new Map();
+            for (let column = 0; column < section.columns;) {
+              const owner = section.owners[row * section.columns + column];
+              const firstColumn = column;
+              column++;
+              while (column < section.columns && section.owners[row * section.columns + column] === owner) column++;
+              const key = `${owner === null ? "null" : `${typeof owner}:${owner}`}:${firstColumn}:${column}`;
+              let rectangle = active.get(key);
+              if (!rectangle) {
+                rectangle = { owner, firstRow: row, lastRow: row + 1, firstColumn, lastColumn: column };
+                const ownerKey = owner === null ? "null" : `${typeof owner}:${owner}`;
+                if (!groups.has(ownerKey)) groups.set(ownerKey, { owner, rectangles: [] });
+                groups.get(ownerKey).rectangles.push(rectangle);
+              } else rectangle.lastRow = row + 1;
+              nextActive.set(key, rectangle);
+            }
+            active = nextActive;
+          }
+          for (const { owner, rectangles } of groups.values()) {
+            ctx.beginPath();
+            for (const rectangle of rectangles) {
+              const first = grid[rectangle.firstRow][rectangle.firstColumn];
+              const second = grid[rectangle.firstRow][rectangle.lastColumn];
+              const third = grid[rectangle.lastRow][rectangle.lastColumn];
+              const fourth = grid[rectangle.lastRow][rectangle.firstColumn];
+              ctx.moveTo(first[0], first[1]);
+              ctx.lineTo(second[0], second[1]);
+              ctx.lineTo(third[0], third[1]);
+              ctx.lineTo(fourth[0], fourth[1]);
+              ctx.closePath();
+            }
+            ctx.fillStyle = owner === null ? "#aeb8c2" : basinColors.get(owner) || "#aeb8c2";
+            ctx.globalAlpha = owner === null ? 0.24 : 0.52;
+            ctx.fill();
+          }
+        }
+        ctx.globalAlpha = 1;
+      }
+
+      function dot3(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+      function cross3(a, b) {
+        return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+      }
+
+      function normalize3(value) {
+        const length = Math.hypot(value[0], value[1], value[2]);
+        return length > 1e-12 ? value.map((component) => component / length) : null;
+      }
+
+      function clippedPlaneVertices(plane) {
+        if (Array.isArray(plane.vertices) && plane.vertices.length >= 3) return plane.vertices;
+        const normal = normalize3(plane.normal);
+        if (!normal) return [];
+        const corners = [];
+        for (let mask = 0; mask < 8; mask++) {
+          corners.push([
+            mask & 1 ? scene.bounds_max[0] : scene.bounds_min[0],
+            mask & 2 ? scene.bounds_max[1] : scene.bounds_min[1],
+            mask & 4 ? scene.bounds_max[2] : scene.bounds_min[2]
+          ]);
+        }
+        const hits = [];
+        const addHit = (point) => {
+          if (!hits.some((existing) => Math.hypot(...existing.map((value, axis) => value - point[axis])) < 1e-8)) hits.push(point);
+        };
+        const edges = [];
+        for (let mask = 0; mask < 8; mask++) {
+          for (const bit of [1, 2, 4]) if (!(mask & bit)) edges.push([corners[mask], corners[mask | bit]]);
+        }
+        for (const [a, b] of edges) {
+          const da = dot3(a.map((value, axis) => value - plane.origin[axis]), normal);
+          const db = dot3(b.map((value, axis) => value - plane.origin[axis]), normal);
+          if (Math.abs(da) < 1e-9) addHit(a);
+          if (Math.abs(db) < 1e-9) addHit(b);
+          if (da * db < 0) {
+            const t = da / (da - db);
+            addHit(a.map((value, axis) => value + t * (b[axis] - value)));
+          }
+        }
+        if (hits.length < 3) return [];
+        const centroid = [0, 1, 2].map((axis) => hits.reduce((sum, point) => sum + point[axis], 0) / hits.length);
+        const reference = Math.abs(normal[0]) < 0.8 ? [1, 0, 0] : [0, 1, 0];
+        const u = normalize3(cross3(normal, reference));
+        const v = cross3(normal, u);
+        return hits.sort((a, b) => {
+          const da = a.map((value, axis) => value - centroid[axis]);
+          const db = b.map((value, axis) => value - centroid[axis]);
+          return Math.atan2(dot3(da, v), dot3(da, u)) - Math.atan2(dot3(db, v), dot3(db, u));
+        });
+      }
+
+      function drawSymmetryPlanes(width, height, scale) {
+        if (!layers.symmetry.checked) return;
+        const planes = symmetryPlaneList(scene);
+        const patches = planes.map((plane) => {
+          const polygon = clippedPlaneVertices(plane).map((point) => projected(point, width, height, scale));
+          return polygon.length >= 3 ? { polygon, depth: polygon.reduce((sum, point) => sum + point[2], 0) / polygon.length } : null;
+        }).filter(Boolean).sort((a, b) => a.depth - b.depth);
+        const many = patches.length > 5;
+        for (const patch of patches) {
+          ctx.beginPath();
+          patch.polygon.forEach((point, index) => {
+            if (index === 0) ctx.moveTo(point[0], point[1]);
+            else ctx.lineTo(point[0], point[1]);
+          });
+          ctx.closePath();
+          ctx.fillStyle = "#8fa7bc";
+          ctx.globalAlpha = many ? 0.035 : 0.075;
+          ctx.fill();
+          ctx.strokeStyle = "#c3d5e5";
+          ctx.lineWidth = many ? 0.85 : 1.15;
+          ctx.globalAlpha = many ? 0.4 : 0.58;
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+      }
+
       function drawAtom(atom, index, width, height, scale) {
         const p = projected(atom.xyz, width, height, scale);
-        const symbol = ELEMENTS[Math.round(atom.Z)] || `Z${atom.Z}`;
+        const symbol = symbolFor(atom);
         const colors = SYMBOL_COLORS[symbol] || ["#d5e2ec", "#617587"];
         const r = Math.max(7, Math.min(17, scale * (atom.Z > 2 ? .17 : .12)));
         const glow = ctx.createRadialGradient(p[0] - r * .34, p[1] - r * .38, 1, p[0], p[1], r * 1.15);
@@ -458,7 +811,7 @@
         ctx.beginPath(); ctx.arc(p[0], p[1], r, 0, Math.PI * 2);
         ctx.fillStyle = color; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = "#101b26"; ctx.stroke();
         pointsOnScreen.push({ index, x: p[0], y: p[1], hit: Math.max(13, r + 5), depth: p[2] });
-        if (layers.labels.checked) drawLabel(`CP ${index + 1}`, p[0] + 9, p[1] - 10, color);
+        if (layers.labels.checked && (index === selectedPoint || index === hoveredPoint)) drawLabel(`CP ${index + 1}`, p[0] + 9, p[1] - 10, color);
       }
 
       function render() {
@@ -478,9 +831,11 @@
         const scale = .62 * Math.min(width, height) / radius;
 
         if (layers.ias.checked) for (const mesh of scene.meshes) drawMesh(mesh, width, height, scale);
+        drawBasinSections(width, height, scale);
+        drawSymmetryPlanes(width, height, scale);
 
-        const orderedLines = scene.lines.map((line) => ({
-          line,
+        const orderedLines = scene.lines.map((line, lineIndex) => ({
+          line, lineIndex,
           points: line.pts.map((point) => projected(point, width, height, scale))
         })).filter(({ line }) => {
           if (line.kind === 1) return layers.bonds.checked;
@@ -490,7 +845,7 @@
           const depth = (entry) => entry.points.reduce((sum, point) => sum + point[2], 0) / entry.points.length;
           return depth(a) - depth(b);
         });
-        for (const entry of orderedLines) drawPolyline(entry.line, entry.points);
+        for (const entry of orderedLines) drawPolyline(entry.line, entry.points, entry.lineIndex);
 
         if (layers.atoms.checked) {
           scene.atoms.map((atom, index) => ({ atom, index, depth: projected(atom.xyz, width, height, scale)[2] }))
@@ -554,8 +909,56 @@
         render();
       }
 
+      function alignToSection(section) {
+        const normal = normalize3(cross3(section.u, section.v));
+        if (!normal) return false;
+        if (normal[2] < 0 || (Math.abs(normal[2]) < 1e-10 && (normal[1] < 0 || (Math.abs(normal[1]) < 1e-10 && normal[0] < 0)))) {
+          normal.forEach((value, axis) => { normal[axis] = -value; });
+        }
+        const horizontal = Math.hypot(normal[0], normal[1]);
+        yaw = Math.atan2(normal[0], normal[1]);
+        pitch = Math.atan2(horizontal, normal[2]);
+        roll = 0;
+        const x = section.u[0], y = section.u[1], z = section.u[2];
+        const xr = x * Math.cos(yaw) - y * Math.sin(yaw);
+        const yr = x * Math.sin(yaw) + y * Math.cos(yaw);
+        const yp = yr * Math.cos(pitch) - z * Math.sin(pitch);
+        roll = Math.atan2(yp, xr);
+        return true;
+      }
+
+      function defaultPose() {
+        yaw = -0.68; pitch = 0.62; roll = 0;
+        const section = scene?.basin_sections?.sections?.[0];
+        if (section && alignToSection(section)) {
+          yaw -= 0.42;
+          pitch = Math.min(1.2, pitch + 0.48);
+        }
+      }
+
+      function molecularPlaneView() {
+        const section = scene?.basin_sections?.sections?.[0];
+        if (!section) return;
+        stopSpin();
+        alignToSection(section);
+        zoom = 1;
+        const bounds = ui.canvas.getBoundingClientRect();
+        const corners = [
+          sectionPoint(section, section.u_min, section.v_min), sectionPoint(section, section.u_max, section.v_min),
+          sectionPoint(section, section.u_max, section.v_max), sectionPoint(section, section.u_min, section.v_max)
+        ].map((point) => projected(point, bounds.width, bounds.height, 1));
+        const spanX = Math.max(...corners.map((point) => point[0])) - Math.min(...corners.map((point) => point[0]));
+        const spanY = Math.max(...corners.map((point) => point[1])) - Math.min(...corners.map((point) => point[1]));
+        const projectedSpan = Math.max(spanX, spanY);
+        const baseScale = .62 * Math.min(bounds.width, bounds.height) / radius;
+        if (projectedSpan > 1e-9 && baseScale > 0) {
+          zoom = Math.max(.45, Math.min(4.5, .84 * Math.min(bounds.width, bounds.height) / (projectedSpan * baseScale)));
+        }
+        render();
+      }
+
       function home() {
-        yaw = -.52; pitch = .38; zoom = 1; selectedPoint = -1; hoveredPoint = -1;
+        defaultPose(); zoom = 1; selectedPoint = -1; hoveredPoint = -1;
         ui.select.value = "";
         ui.readout.textContent = scene.cps.length ? "Point to a critical point, click it, or choose one here to read its recorded values." : "No critical points are recorded in this scene.";
         stopSpin();
@@ -667,6 +1070,7 @@
       document.getElementById("zoom-in").addEventListener("click", () => setZoom(zoom * 1.2));
       document.getElementById("zoom-out").addEventListener("click", () => setZoom(zoom / 1.2));
       document.getElementById("reset-view").addEventListener("click", home);
+      planeViewButton.addEventListener("click", molecularPlaneView);
       ui.spin.addEventListener("click", () => {
         if (reducedMotion.matches) return;
         spin = !spin;
@@ -706,6 +1110,7 @@
         center = data.bounds_min.map((lo, index) => (lo + data.bounds_max[index]) / 2);
         radius = Math.hypot(...data.bounds_max.map((hi, index) => (hi - data.bounds_min[index]) / 2));
         if (!(radius > 0) || !Number.isFinite(radius)) radius = 1;
+        defaultPose();
         showSceneSummary();
         ui.status.hidden = true;
         ui.viewer.hidden = false;

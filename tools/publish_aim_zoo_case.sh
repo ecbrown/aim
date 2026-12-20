@@ -119,9 +119,10 @@ article img{display:block;width:min(100%,240px);height:auto;margin:.8rem 0;borde
 .viewer-tag{display:inline-block;margin-left:.45rem;padding:.12rem .45rem;border:1px solid #9ab9b2;border-radius:999px;color:#315c54;font-size:.72rem;font-weight:700;vertical-align:middle}
 .entry-embed{margin:.65rem 0 1rem;border:1px solid #c9d7d5;border-radius:8px;background:#f7faf9}
 .entry-embed summary{padding:.7rem .85rem;color:#126055;font-weight:700;cursor:pointer}
-.entry-embed iframe{display:block;width:100%;height:650px;border:0;border-top:1px solid #c9d7d5;background:#fff}
+.entry-embed iframe{display:block;width:100%;height:760px;border:0;border-top:1px solid #c9d7d5;background:#fff}
 .entry-embed p{padding:0 .85rem .65rem}
 @media (max-width: 34rem){body{margin:1.25rem auto}h1{font-size:2rem}.entry-viewer a{width:100%;justify-content:center}}
+@media (max-width: 34rem){.entry-embed iframe{height:720px}}
 </style>
 </head>
 <body>
@@ -133,7 +134,7 @@ jq -r '.entries | group_by([.host,.case_id])[] | sort_by([(.publication_sequence
     "<article><h2><a href=\"\($case.path | @html)index.html\">\($case.title | @html)</a>" +
     (if ($case.viewer // "" | length) > 0 then "<span class=\"viewer-tag\">3D scene</span>" else "" end) + "</h2>" +
     (if ($case.viewer // "" | length) > 0 then "<p class=\"entry-viewer\"><a href=\"\(($case.path + $case.viewer) | @html)\" aria-label=\"Open the interactive 3D scene for \($case.title | @html)\">Open interactive 3D view <span aria-hidden=\"true\">&#8599;</span></a></p>" +
-       "<details class=\"entry-embed\"><summary>Rotate the 3D scene here</summary><iframe title=\"Interactive 3D scene for \($case.title | @html)\" data-src=\"\(($case.path + $case.viewer) | @html)\" loading=\"lazy\"></iframe><p><a href=\"\(($case.path + $case.viewer) | @html)\">Open the full-page 3D viewer</a></p></details>" else "" end) +
+       "<details class=\"entry-embed\"><summary>Rotate the 3D scene here</summary><iframe title=\"Interactive 3D scene for \($case.title | @html)\" data-src=\"\((($case.path + $case.viewer) + "?embed=1") | @html)\" loading=\"lazy\"></iframe><p><a href=\"\(($case.path + $case.viewer) | @html)\">Open the full-page 3D viewer</a></p></details>" else "" end) +
     (if ($case.thumbnail // "" | length) > 0 then "<a href=\"\(($case.path + ($case.viewer // "index.html")) | @html)\"><img src=\"\(($case.path + $case.thumbnail) | @html)\" alt=\"\($case.thumbnail_alt | @html)\"></a>" else "" end) +
     "<p>\($case.scope | @html)</p><p>\($case.summary | @html)</p>" +
     "<p>Host <code>\($case.host_commit | @html)</code> · AIM <code>\($case.aim_commit | @html)</code> · <a href=\"\($case.path | @html)SHA256SUMS\">Entry manifest</a></p>" +
@@ -147,6 +148,21 @@ document.querySelectorAll(".entry-embed").forEach((details) => {
     if (!details.open) return;
     const frame = details.querySelector("iframe[data-src]");
     if (!frame) return;
+    frame.addEventListener("load", () => {
+      const resize = () => {
+        try {
+          const documentHeight = frame.contentDocument?.documentElement?.scrollHeight || 0;
+          const nextHeight = Math.max(720, Math.min(1100, documentHeight));
+          if (Math.abs(parseFloat(frame.style.height || "0") - nextHeight) > 2) frame.style.height = `${nextHeight}px`;
+        } catch { /* Keep the responsive fallback height if the viewer is served cross-origin. */ }
+      };
+      resize();
+      try {
+        const ResizeObserverType = frame.contentWindow?.ResizeObserver;
+        if (ResizeObserverType) new ResizeObserverType(resize).observe(frame.contentDocument.documentElement);
+        else frame.contentWindow?.addEventListener("resize", resize);
+      } catch { /* Keep the responsive fallback height if the viewer is served cross-origin. */ }
+    });
     frame.src = frame.dataset.src;
     frame.removeAttribute("data-src");
   });
