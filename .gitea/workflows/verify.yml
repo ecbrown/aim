@@ -1,23 +1,33 @@
 # Copyright (C) 2026 Eric C. Brown
 # SPDX-License-Identifier: MIT
-name: AIM verification
+name: AIM short verification
 
 on:
-  pull_request:
   push:
-    branches: [dev-0.0.1, release-0.0.2, aim-0.0.3]
-  workflow_dispatch:
+    branches: [aim-0.0.3]
+  pull_request:
+    branches: [aim-0.0.3]
+
+concurrency:
+  group: aim-linux-short-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: aim-linux
+    timeout-minutes: 20
+    env:
+      CC: clang
+      CMAKE_BUILD_PARALLEL_LEVEL: 8
+      AIM_TEST_THREAD_COUNT: 8
+      AIM_TEST_BLAS_THREAD_COUNT: 1
+      AIM_CTEST_JOBS: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: builtin:checkout
         with:
           persist-credentials: false
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake clang ninja-build libhdf5-dev libopenblas-dev liblapack-dev
-      - name: Build and verify modular and hosted AIM
-        run: sh tools/run_forge_checks.sh build-forge
+      - name: Build and run short verification
+        run: sh tools/run_gitea_checks.sh short
+      - name: Persistent ccache statistics
+        if: always()
+        run: ccache --show-stats

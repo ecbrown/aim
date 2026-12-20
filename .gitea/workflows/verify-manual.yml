@@ -1,0 +1,39 @@
+# Copyright (C) 2026 Eric C. Brown
+# SPDX-License-Identifier: MIT
+name: AIM manually requested verification
+
+on:
+  workflow_dispatch:
+    inputs:
+      gate:
+        description: Explicit verification tier (short, medium, long, sanitizer)
+        type: choice
+        options: [short, medium, long, sanitizer]
+        default: short
+        required: true
+
+concurrency:
+  group: aim-linux-manual
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: aim-linux
+    timeout-minutes: 360
+    env:
+      CC: clang
+      CMAKE_BUILD_PARALLEL_LEVEL: 8
+      AIM_TEST_THREAD_COUNT: 8
+      AIM_TEST_BLAS_THREAD_COUNT: 1
+      AIM_CTEST_JOBS: 1
+    steps:
+      - uses: builtin:checkout
+        with:
+          persist-credentials: false
+      - name: Run requested gate
+        env:
+          AIM_FORGE_GATE: ${{ github.event.inputs.gate }}
+        run: sh tools/run_gitea_checks.sh "$AIM_FORGE_GATE"
+      - name: Persistent ccache statistics
+        if: always()
+        run: ccache --show-stats
