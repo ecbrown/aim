@@ -859,6 +859,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_atomic_spectrum.c"
   "src/aim_gasscf_sym.c"
   "src/aim_gasscf_spin_projector.c"
+  "src/aim_local_sym_domain.c"
   "src/aim_ints_inventory.c"
   "src/aim_legacy.c"
   "src/aim_wfx_4c_engine.c"
@@ -2416,6 +2417,14 @@ foreach(_aim_scf_sym_case water methane ethylene benzene linear openshell field 
   list(APPEND AIM_SCF_SYM_TESTS c_scf_sym_${_aim_scf_sym_case})
 endforeach()
 unset(_aim_scf_sym_case)
+
+# 9b. Symmetry-closed localized neighbor domains: cell-list graph parity, adaptive coefficient support, and
+#     domain-family equivariance under a finite non-Abelian-capable operation interface (source-only internal test).
+add_executable(test_local_sym_domain_c tests/test_local_sym_domain.c)
+target_link_libraries(test_local_sym_domain_c PRIVATE aim_static)
+target_include_directories(test_local_sym_domain_c PRIVATE src)
+aim_apply_c_flags(test_local_sym_domain_c FALSE)
+add_test(NAME c_local_sym_domain COMMAND test_local_sym_domain_c)
 
 # 9c. Symmetry item J, periodic cells and isolated boxes (src/aim_grid_sym.c): one search from one seed per orbit of seeds and
 #     one ascent per orbit of quadrature points, against the same run in C1 (internal functions: static library, no hosted twin).

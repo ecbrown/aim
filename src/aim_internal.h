@@ -1131,6 +1131,107 @@ typedef struct aim_sym_group {
     int32_t    *atom_perm_buf;
 } aim_sym_group;
 
+/* A sparse geometry/domain builder for localized spatial orbitals. The coefficient arrays have the same orientation and
+ * index convention as aim_loc_csr: rows are AO functions, columns are localized orbitals, and every CSR row has sorted,
+ * unique, zero-based columns. The builder returns spatial domains keyed by (localization site, occupied/virtual/GAS
+ * space), with Kramers pairs kept in the same domain. Symmetry-related domains remain separate and are related by the
+ * exact domain_image permutation. A Kramers index map closes support; spinor phases/cocycles remain certified by the
+ * exact operation-action provider. This finite-operation builder refuses exact continuous axial groups. */
+typedef struct aim_local_sym_domain_input {
+    const aim_sym_group *group;
+    const int32_t *group_mul;             /* [n_ops * n_ops], index of op_i op_j */
+    int32_t n_sites;
+    int32_t n_ao;
+    int32_t n_orbitals;
+    const double *site_xyz;               /* [3 * n_sites] */
+    const int32_t *orbital_site;          /* [n_orbitals], localization site */
+    const int32_t *ao_site;               /* [n_ao] */
+    const int32_t *orbital_space;         /* [n_orbitals], exact occupied/virtual/GAS tag; group invariant */
+    const int64_t *kramers_partner;       /* [n_orbitals], -1 or an involutive partner index; nullable */
+    int64_t coefficient_nnz;
+    const int64_t *coefficient_row_ptr;   /* [n_ao + 1], AO rows */
+    const int64_t *coefficient_col;       /* [coefficient_nnz], localized-orbital columns */
+    const double *coefficient_real;       /* [coefficient_nnz] */
+    const double *coefficient_imag;       /* nullable, [coefficient_nnz] */
+    const int32_t *site_image;            /* [n_ops * n_sites], exact source -> image site map */
+    const int32_t *basin_label;           /* nullable, [n_sites], AIM basin provenance */
+    int32_t n_basins;
+    const int32_t *basin_image;           /* required with basin_label: [n_ops * n_basins] */
+} aim_local_sym_domain_input;
+
+typedef struct aim_local_sym_domain_options {
+    double neighbor_radius;               /* ordinary spatial edge radius, bohr */
+    double basin_neighbor_radius;         /* same-basin guided edge radius, 0 disables guidance */
+    double initial_support_radius;        /* initial AO support radius, bohr */
+    double maximum_support_radius;        /* hard cap for adaptive extension, bohr */
+    double support_extension_step;        /* positive adaptive increment, bohr */
+    double coefficient_tail_tolerance;    /* omitted coefficient L2 norm; not an energy/gradient bound */
+    double operation_tolerance;           /* center-image geometry tolerance, bohr */
+    size_t maximum_support_extensions;    /* adaptive extension rounds; each round extends every offending domain orbit */
+    size_t maximum_site_neighbor_pairs;
+    size_t maximum_edges;
+    size_t maximum_site_degree;
+    size_t maximum_domain_degree;
+    size_t maximum_domain_orbitals;
+    size_t maximum_domain_sites;
+    size_t maximum_domain_aos;
+} aim_local_sym_domain_options;
+
+typedef struct aim_local_sym_domain_report {
+    size_t n_domains;
+    size_t n_domain_orbits;
+    size_t n_edges;
+    size_t n_site_neighbor_pairs;         /* cell-list pairs within max(edge, basin, support) radius */
+    size_t n_kramers_domain_merges;
+    size_t n_support_extensions;           /* domain-orbit radius increments */
+    size_t maximum_site_degree;
+    size_t maximum_domain_degree;
+    size_t maximum_domain_orbitals;
+    size_t maximum_domain_sites;
+    size_t maximum_domain_aos;
+    size_t n_basin_guided_edge_candidates; /* raw same-basin candidates before symmetry/deduplication */
+    double maximum_initial_coefficient_tail;
+    double maximum_final_coefficient_tail;
+    double maximum_operation_residual;
+    double unresolved_support_radius;
+    double unresolved_coefficient_tail;
+    int32_t first_unresolved_domain;      /* -1 when complete */
+    int32_t exact_finite_group;
+    int32_t exact_domain_permutations;
+    int32_t graph_closed_under_group;
+    int32_t basin_guidance_used;
+    int32_t tail_cap_reached;
+} aim_local_sym_domain_report;
+
+typedef struct aim_local_sym_domain_plan aim_local_sym_domain_plan;
+typedef struct aim_local_sym_domain_view {
+    size_t n_domains;
+    size_t n_edges;
+    size_t n_operations;
+    const int32_t *orbital_domain;         /* [n_orbitals] */
+    const int32_t *domain_image;           /* [n_operations * n_domains] */
+    const int32_t *domain_orbit;           /* [n_domains], representative ids */
+    const size_t *domain_order;            /* [n_domains], permutation */
+    const size_t *edge_domain_a;           /* [n_edges] */
+    const size_t *edge_domain_b;           /* [n_edges] */
+    const double *domain_support_radius;   /* [n_domains], bohr */
+    const double *domain_coefficient_tail; /* [n_domains], coefficient L2 norm */
+    const int64_t *domain_site_ptr;        /* [n_domains + 1] */
+    const int64_t *domain_site;            /* spatial support sites */
+    const int64_t *domain_ao_ptr;          /* [n_domains + 1] */
+    const int64_t *domain_ao;              /* spatial AO support indices */
+    const int32_t *orbital_basin_hint;     /* [n_orbitals], -1 if absent */
+} aim_local_sym_domain_view;
+
+AIM_INTERNAL int32_t aim_local_sym_domain_plan_create(
+    const aim_local_sym_domain_input *input,
+    const aim_local_sym_domain_options *options,
+    aim_local_sym_domain_plan **plan_out,
+    aim_local_sym_domain_report *report_out);
+AIM_INTERNAL void aim_local_sym_domain_plan_destroy(aim_local_sym_domain_plan *plan);
+AIM_INTERNAL int32_t aim_local_sym_domain_plan_view(
+    const aim_local_sym_domain_plan *plan, aim_local_sym_domain_view *view_out);
+
 typedef struct aim_sym_orbits {
     int32_t  n_sites;
     int32_t  n_orbits;
