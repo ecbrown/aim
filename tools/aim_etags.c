@@ -12,6 +12,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
+
 typedef struct tag_entry {
     char *line_prefix;
     char *symbol;
@@ -345,6 +352,20 @@ static int table_root(char *prefix, size_t capacity, const char *root, const cha
     return n >= 0 && (size_t)n < capacity-used;
 }
 
+static int replace_tags(const char *stage, const char *output)
+{
+#ifdef _WIN32
+    if (MoveFileExA(stage, output, MOVEFILE_REPLACE_EXISTING)) return 1;
+    fprintf(stderr, "Cannot replace %s (Windows error %lu)\n", output,
+            (unsigned long)GetLastError());
+    return 0;
+#else
+    if (rename(stage, output) == 0) return 1;
+    perror(output);
+    return 0;
+#endif
+}
+
 int main(int argc, char **argv)
 {
     const char *root = (argc >= 2) ? argv[1] : ".";
@@ -379,8 +400,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "FAIL: aim_etags produced 0 tags.\n");
         ok = 0;
     }
-    if (!ok || rename(tmp_path, out_path) != 0) {
-        if (ok) perror(out_path);
+    if (!ok || !replace_tags(tmp_path, out_path)) {
         remove(tmp_path);
         return 1;
     }

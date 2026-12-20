@@ -1866,7 +1866,11 @@ add_test(NAME c_lint COMMAND aim_lint "${CMAKE_CURRENT_SOURCE_DIR}")
 add_executable(aim_etags tools/aim_etags.c)
 target_include_directories(aim_etags PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/tool-includes")
 aim_apply_c_flags(aim_etags FALSE)
-add_test(NAME c_etags COMMAND aim_etags "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/test.TAGS")
+add_test(NAME c_etags COMMAND "${CMAKE_COMMAND}"
+  "-DGEN=$<TARGET_FILE:aim_etags>"
+  "-DSRC=${CMAKE_CURRENT_SOURCE_DIR}"
+  "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/test.TAGS"
+  -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_etags_test.cmake")
 add_custom_target(aim_tags
   COMMAND "$<TARGET_FILE:aim_etags>" "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/TAGS"
   DEPENDS aim_etags

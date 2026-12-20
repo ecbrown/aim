@@ -16,7 +16,11 @@
 
 #if !defined(AIM_FORCE_INTERNAL_MATHLIB) && \
     (defined(AIM_HAVE_SYSTEM_BLAS_LAPACK) || defined(AIM_HAVE_FETCH_LAPACK))
-#  include <stdatomic.h>
+#  if defined(_MSC_VER) && !defined(__clang__)
+#    include <intrin.h>
+#  else
+#    include <stdatomic.h>
+#  endif
 #endif
 
 #if defined(AIM_HAVE_ACCELERATE) && !defined(AIM_FORCE_INTERNAL_MATHLIB)
@@ -387,8 +391,13 @@ int32_t aim_linalg_int_bits(void)
     /* Publish one matching, positive width or an internal-only 0 result. The
      * cache keeps both ABI sentinels out of later calls and is safe when math
      * first runs on multiple worker threads. */
+#  if defined(_MSC_VER) && !defined(__clang__)
+    static volatile long detected_cache = INT32_MIN;
+    int32_t cached = (int32_t)_InterlockedCompareExchange(&detected_cache, INT32_MIN, INT32_MIN);
+#  else
     static atomic_int detected_cache = INT32_MIN;
     int cached = atomic_load_explicit(&detected_cache, memory_order_relaxed);
+#  endif
     if (cached != INT32_MIN) return (int32_t)cached;
     int32_t lapack_bits = aim_detect_dsyev_int_bits();
     int32_t blas_bits = aim_detect_ddot_int_bits();
@@ -399,10 +408,15 @@ int32_t aim_linalg_int_bits(void)
 #  elif defined(AIM_BLAS_ILP64)
     if (detected == 32) result = -32;
 #  endif
+#  if defined(_MSC_VER) && !defined(__clang__)
+    long previous = _InterlockedCompareExchange(&detected_cache, (long)result, INT32_MIN);
+    return previous == INT32_MIN ? result : (int32_t)previous;
+#  else
     int expected = INT32_MIN;
     (void)atomic_compare_exchange_strong_explicit(&detected_cache, &expected, result,
                                                    memory_order_relaxed, memory_order_relaxed);
     return (int32_t)atomic_load_explicit(&detected_cache, memory_order_relaxed);
+#  endif
 #endif
 }
 

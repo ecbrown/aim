@@ -42,12 +42,13 @@ static void run_eto_dm_jobs(const aim_eto_dm_config *configs, int32_t task_count
                             aim_eto_dm_result *results, int32_t *statuses)
 {
     int32_t workers = fci_test_outer_workers(task_count);
+    int32_t i;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(workers)
 #else
     (void)workers;
 #endif
-    for (int32_t i = 0; i < task_count; ++i) {
+    for (i = 0; i < task_count; ++i) {
         memset(&results[i], 0, sizeof(results[i]));
         aim_ctx *task_ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
         statuses[i] = task_ctx ? aim_run_eto_dirac_maxwell(task_ctx, &configs[i], &results[i]) : AIM_ERR_NOMEM;
@@ -63,12 +64,13 @@ static void run_vibrational_isotope_jobs(aim_eto_vib_result results[3], int32_t 
         {AIM_M_PROTON_AU, AIM_M_DEUTERON_AU}
     };
     int32_t workers = fci_test_outer_workers(3);
+    int i;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(workers)
 #else
     (void)workers;
 #endif
-    for (int i = 0; i < 3; ++i) {
+    for (i = 0; i < 3; ++i) {
         memset(&results[i], 0, sizeof(results[i]));
         aim_ctx *task_ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
         statuses[i] = task_ctx ? aim_eval_eto_vibrational_isotope(
@@ -81,12 +83,13 @@ static void run_vibrational_isotope_jobs(aim_eto_vib_result results[3], int32_t 
 static void run_h2p_series_jobs(aim_h2p_series_report results[2], int32_t statuses[2])
 {
     int32_t workers = fci_test_outer_workers(2);
+    int is_hd;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(workers)
 #else
     (void)workers;
 #endif
-    for (int is_hd = 0; is_hd <= 1; ++is_hd) {
+    for (is_hd = 0; is_hd <= 1; ++is_hd) {
         memset(&results[is_hd], 0, sizeof(results[is_hd]));
         aim_ctx *task_ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
         statuses[is_hd] = task_ctx ? aim_eval_h2p_hd_series(
