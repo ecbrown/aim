@@ -400,6 +400,8 @@ typedef struct aim_scf_sym_report {
     char    rohf_target_last_solver_detail[192];
     char    rohf_target_start_detail[192];
     char    rohf_target_unit_map[128]; /* e.g. C1,C2,O2,V1: complete closed, open-only and virtual axial units */
+    int32_t rohf_target_reoccupation_candidates;
+    char    rohf_target_reoccupation_trace[1024]; /* effective-Fock multiplet starts and their certified SCF outcomes */
     char    flag[512];          /* "" or the words of the flag; aim_last_error_detail() returns them after the call that made them */
 } aim_scf_sym_report;
 

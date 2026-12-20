@@ -80,6 +80,9 @@ static int rohf_full_group_case(aim_ctx *ctx)
            "         flag: %s\n", e, r->rohf_reference_energy, (int)r->rohf_reference_symmetry,
            r->rohf_reference_alpha_defect, r->rohf_reference_beta_defect, r->rohf_target_energy,
            (int)r->rohf_target_status, (int)r->rohf_target_used, r->flag);
+    printf("         target root aufbau %d, reseed candidates %d: %s\n",
+           (int)r->rohf_target_aufbau_ok, (int)r->rohf_target_reoccupation_candidates,
+           r->rohf_target_reoccupation_trace);
     if (r->rohf_target_status != 3) {
         printf("Full-group start status %d, seed status %d, seed defects %.3e/%.3e\n"
                "Normalized start checks %d, failures %d, defects %.3e/%.3e\n"
@@ -104,6 +107,8 @@ static int rohf_full_group_case(aim_ctx *ctx)
           "O2 triplet: the ordinary ROHF reference was not independently identified as broken");
     CHECK(r->rohf_target_status == 3 && r->rohf_target_aufbau_ok == 1 && r->rohf_target_used == 0,
           "O2 triplet: the separate full-group target was not certified as a higher aufbau state");
+    CHECK(r->rohf_target_reoccupation_candidates > 0 && r->rohf_target_reoccupation_trace[0] != '\0',
+          "O2 triplet: no complete-irrep reseed candidates were recorded");
     CHECK(r->rohf_target_constrained_stability == AIM_SCF_STABILITY_UNCLASSIFIED,
           "O2 triplet: unrestricted and symmetry-preserving tangent stability were conflated");
     CHECK(r->rohf_target_alpha_defect <= 1e-7 && r->rohf_target_beta_defect <= 1e-7,

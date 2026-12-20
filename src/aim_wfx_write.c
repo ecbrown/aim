@@ -1757,6 +1757,7 @@ static int32_t aim_scf_block_extrema(
 #define AIM_SCF_LEVEL_TOL  1e-9
 #define AIM_SCF_SPLIT_TOL  1e-3
 #define AIM_SCF_SPLIT_DENSITY_TOL 1e-5 /* the invariance defect of a density, relative to its largest element, above which the group is broken */
+#define AIM_SCF_ROHF_MULTIPLET_RESEEDS 8
 
 typedef struct aim_scf_quality {
     int32_t aufbau_ok;
@@ -2060,6 +2061,133 @@ static int32_t aim_scf_rohf_irrep_pick(
         if (rc == AIM_OK && role_out) memcpy(role_out, role, (size_t)n_unit * sizeof(uint8_t));
     }
     free(choice); free(prev); free(next); free(role);
+    return rc;
+}
+
+/* Return the candidate_rank-th least one-electron occupation made from complete irreducible units. Each DP state
+ * retains only the best candidate_rank + 1 distinct paths, which is sufficient for the same rank at the target. */
+static int32_t aim_scf_rohf_irrep_pick_rank(
+    int32_t m, int32_t n_closed, int32_t n_open, int32_t n_unit,
+    const int32_t *unit_start, const double *unit_energy, int32_t candidate_rank,
+    int32_t *perm, uint8_t *role_out, double *energy_out)
+{
+    if (energy_out) *energy_out = NAN;
+    if (candidate_rank < 0 || candidate_rank > 15) return AIM_ERR_RANGE;
+    if (candidate_rank == 0) {
+        if (energy_out && !role_out) return AIM_ERR_ARG;
+        const int32_t rc = aim_scf_rohf_irrep_pick(
+            m, n_closed, n_open, n_unit, unit_start, unit_energy, perm, role_out);
+        if (rc == AIM_OK && energy_out) {
+            double energy = 0.0;
+            for (int32_t u = 0; u < n_unit; ++u) {
+                const uint8_t role = role_out ? role_out[u] : 0u;
+                if (role == 1u) energy += 2.0 * unit_energy[u];
+                else if (role == 2u) energy += unit_energy[u];
+            }
+            *energy_out = energy;
+        }
+        return rc;
+    }
+    if (m < 1 || n_closed < 0 || n_open < 0 || n_closed > m - n_open || n_unit < 1 ||
+        !unit_start || !unit_energy || !perm || !role_out || unit_start[0] != 0 || unit_start[n_unit] != m)
+        return AIM_ERR_ARG;
+    for (int32_t u = 0; u < n_unit; ++u)
+        if (unit_start[u + 1] <= unit_start[u] || !isfinite(unit_energy[u])) return AIM_ERR_ARG;
+    const size_t closed_states = (size_t)n_closed + 1u;
+    const size_t open_states = (size_t)n_open + 1u;
+    if (closed_states > SIZE_MAX / open_states) return AIM_ERR_RANGE;
+    const size_t n_state = closed_states * open_states;
+    const size_t n_keep = (size_t)candidate_rank + 1u;
+    if (n_state > SIZE_MAX / n_keep || (n_unit > 0 && n_state * n_keep > SIZE_MAX / (size_t)n_unit))
+        return AIM_ERR_RANGE;
+    const size_t state_keep = n_state * n_keep;
+    const size_t n_back = (size_t)n_unit * state_keep;
+    if (state_keep > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    double *prev = (double *)malloc(state_keep * sizeof(double));
+    double *next = (double *)malloc(state_keep * sizeof(double));
+    uint8_t *back_role = (uint8_t *)calloc(n_back, sizeof(uint8_t));
+    uint8_t *back_rank = (uint8_t *)calloc(n_back, sizeof(uint8_t));
+    if (!prev || !next || !back_role || !back_rank) {
+        free(prev); free(next); free(back_role); free(back_rank);
+        return AIM_ERR_NOMEM;
+    }
+    for (size_t i = 0; i < state_keep; ++i) prev[i] = INFINITY;
+    prev[0] = 0.0;
+    const size_t open_stride = open_states;
+    for (int32_t u = 0; u < n_unit; ++u) {
+        for (size_t i = 0; i < state_keep; ++i) next[i] = INFINITY;
+        const int32_t d = unit_start[u + 1] - unit_start[u];
+        for (int32_t closed = 0; closed <= n_closed; ++closed) {
+            for (int32_t open = 0; open <= n_open; ++open) {
+                const size_t state = (size_t)closed * open_stride + (size_t)open;
+                for (size_t previous_rank = 0; previous_rank < n_keep; ++previous_rank) {
+                    const double base = prev[state * n_keep + previous_rank];
+                    if (!isfinite(base)) continue;
+                    for (uint8_t role = 0u; role <= 2u; ++role) {
+                        int32_t next_closed = closed, next_open = open;
+                        double value = base;
+                        if (role == 1u) {
+                            if (d > n_closed - closed) continue;
+                            next_closed += d;
+                            value += 2.0 * unit_energy[u];
+                        } else if (role == 2u) {
+                            if (d > n_open - open) continue;
+                            next_open += d;
+                            value += unit_energy[u];
+                        }
+                        const size_t next_state = (size_t)next_closed * open_stride + (size_t)next_open;
+                        double *row = next + next_state * n_keep;
+                        const size_t back_off = (size_t)u * state_keep + next_state * n_keep;
+                        uint8_t *role_row = back_role + back_off;
+                        uint8_t *rank_row = back_rank + back_off;
+                        size_t insert = 0;
+                        while (insert < n_keep && value >= row[insert]) ++insert;
+                        if (insert >= n_keep) continue;
+                        for (size_t k = n_keep - 1u; k > insert; --k) {
+                            row[k] = row[k - 1u];
+                            role_row[k] = role_row[k - 1u];
+                            rank_row[k] = rank_row[k - 1u];
+                        }
+                        row[insert] = value;
+                        role_row[insert] = role;
+                        rank_row[insert] = (uint8_t)previous_rank;
+                    }
+                }
+            }
+        }
+        double *swap = prev; prev = next; next = swap;
+    }
+    const size_t target = (size_t)n_closed * open_stride + (size_t)n_open;
+    int32_t rc = isfinite(prev[target * n_keep + (size_t)candidate_rank]) ? AIM_OK : AIM_ERR_UNSUPPORTED;
+    int32_t closed = n_closed, open = n_open;
+    size_t current_rank = (size_t)candidate_rank;
+    if (rc == AIM_OK) {
+        for (int32_t u = n_unit; u-- > 0;) {
+            const size_t state = (size_t)closed * open_stride + (size_t)open;
+            const size_t back = (size_t)u * state_keep + state * n_keep + current_rank;
+            const uint8_t role = back_role[back];
+            const int32_t d = unit_start[u + 1] - unit_start[u];
+            role_out[u] = role;
+            current_rank = back_rank[back];
+            if (role == 1u) closed -= d;
+            else if (role == 2u) open -= d;
+        }
+        if (closed != 0 || open != 0) rc = AIM_ERR_PRECISION;
+    }
+    if (rc == AIM_OK) {
+        int32_t k = 0;
+        for (int32_t u = 0; u < n_unit; ++u) if (role_out[u] == 1u)
+            for (int32_t i = unit_start[u]; i < unit_start[u + 1]; ++i) perm[k++] = i;
+        if (k != n_closed) rc = AIM_ERR_PRECISION;
+        for (int32_t u = 0; u < n_unit && rc == AIM_OK; ++u) if (role_out[u] == 2u)
+            for (int32_t i = unit_start[u]; i < unit_start[u + 1]; ++i) perm[k++] = i;
+        if (rc == AIM_OK && k != n_closed + n_open) rc = AIM_ERR_PRECISION;
+        for (int32_t u = 0; u < n_unit && rc == AIM_OK; ++u) if (role_out[u] == 0u)
+            for (int32_t i = unit_start[u]; i < unit_start[u + 1]; ++i) perm[k++] = i;
+        if (rc == AIM_OK && k != m) rc = AIM_ERR_PRECISION;
+        if (energy_out) *energy_out = prev[target * n_keep + (size_t)candidate_rank];
+    }
+    free(prev); free(next); free(back_role); free(back_rank);
     return rc;
 }
 
@@ -3050,7 +3178,7 @@ static int32_t aim_scf_retained_rank(int32_t nao, const double *S, int32_t *rank
  * representation or allocation failures retain their distinct status. */
 static int32_t aim_scf_rohf_full_group_start(
     const aim_wfn *basis, const aim_ints_sym *sym, int axial_exact, int32_t nao,
-    const double *S, const double *H_start, int32_t n_closed, int32_t n_open,
+    const double *S, const double *H_start, int32_t n_closed, int32_t n_open, int32_t candidate_rank,
     double **C_out, int32_t *pattern_out, char *unit_map_out, size_t unit_map_cap)
 {
     if (C_out) *C_out = NULL;
@@ -3241,8 +3369,9 @@ static int32_t aim_scf_rohf_full_group_start(
         unit_start[n_unit] = m;
         if (n_unit < 1) rc = AIM_ERR_UNSUPPORTED;
     }
-    if (rc == AIM_OK) rc = aim_scf_rohf_irrep_pick(m, n_closed, n_open, n_unit,
-                                                    unit_start, unit_energy, perm, unit_role);
+    if (rc == AIM_OK) rc = aim_scf_rohf_irrep_pick_rank(m, n_closed, n_open, n_unit,
+                                                         unit_start, unit_energy, candidate_rank,
+                                                         perm, unit_role, NULL);
     if (rc == AIM_ERR_UNSUPPORTED) *pattern_out = 0;
     else if (rc == AIM_OK) *pattern_out = 1;
     if (rc == AIM_OK && unit_map_out && unit_map_cap) {
@@ -3381,6 +3510,24 @@ static int32_t aim_scf_rohf_effective_fock_ao(
     free(D); free(J); free(K); free(Fa); free(Fb); free(C); free(SC); free(T);
     free(Fa_mo); free(Fb_mo); free(Feff);
     return rc;
+}
+
+static void aim_scf_rohf_trace_append(
+    aim_scf_sym_report *rep, int32_t rank, int32_t start_status, int32_t certificate_status,
+    int32_t solver_status, double alpha_defect, double beta_defect,
+    double energy, int32_t aufbau_ok, const char *unit_map)
+{
+    if (!rep || !unit_map) return;
+    const size_t cap = sizeof(rep->rohf_target_reoccupation_trace);
+    const size_t used = strlen(rep->rohf_target_reoccupation_trace);
+    if (used >= cap) return;
+    const int wrote = snprintf(rep->rohf_target_reoccupation_trace + used, cap - used,
+                               "%sr%d(start=%d,cert=%d,solve=%d,d=%.1e/%.1e,E=%.10f,auf=%d,%s)",
+                               used ? ";" : "", rank, (int)start_status, (int)certificate_status,
+                               (int)solver_status, alpha_defect, beta_defect, energy,
+                               (int)aufbau_ok, unit_map);
+    if (wrote < 0 || (size_t)wrote >= cap - used)
+        rep->rohf_target_reoccupation_trace[cap - 1u] = '\0';
 }
 
 static int32_t aim_scf_rohf_density_certificate(
@@ -3769,7 +3916,7 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                 int32_t pattern = -1;
                 aim_error_detail_clear();
                 const int32_t start_rc = aim_scf_rohf_full_group_start(
-                    seed, sym, axial_exact, nao, S, H, n_closed, n_open, &C_start, &pattern,
+                    seed, sym, axial_exact, nao, S, H, n_closed, n_open, 0, &C_start, &pattern,
                     srep.rohf_target_unit_map, sizeof(srep.rohf_target_unit_map));
                 srep.rohf_target_irrep_start_status = start_rc;
                 if (start_rc != AIM_OK && aim_last_error_detail()[0])
@@ -3839,24 +3986,39 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                     }
                     if (have_full && !q_full.aufbau_ok) {
                         double *F_effective = (double *)malloc(nn * sizeof(double));
-                        double *C_reseed = NULL;
                         double *C_alt = (double *)calloc(nn, sizeof(double));
-                        int32_t reseed_pattern = -1;
                         int have_alt = 0;
                         double e_alt = 0.0, da_alt = NAN, db_alt = NAN;
                         aim_scf_quality q_alt;
                         memset(&q_alt, 0, sizeof(q_alt));
                         q_alt.aufbau_ok = 0;
-                        int32_t reseed_rc = (F_effective && C_alt)
+                        int32_t fock_rc = (F_effective && C_alt)
                             ? aim_scf_rohf_effective_fock_ao(ctx, ints, sym, &srep, nao, scf_rank,
                                                              n_closed, n_open, S, H, C_full, F_effective)
                             : AIM_ERR_NOMEM;
-                        if (reseed_rc == AIM_OK)
-                            reseed_rc = aim_scf_rohf_full_group_start(
-                                seed, sym, axial_exact, nao, S, F_effective, n_closed, n_open,
-                                &C_reseed, &reseed_pattern, NULL, 0);
-                        if (reseed_rc == AIM_OK && C_reseed) {
+                        if (fock_rc != AIM_OK)
+                            aim_scf_rohf_trace_append(&srep, -1, fock_rc, fock_rc, fock_rc,
+                                                      NAN, NAN, NAN, -1, "fock");
+                        for (int32_t reseed_rank = 0;
+                             fock_rc == AIM_OK && C_alt && reseed_rank < AIM_SCF_ROHF_MULTIPLET_RESEEDS;
+                             ++reseed_rank) {
+                            double *C_reseed = NULL;
+                            char candidate_map[128] = {0};
+                            int32_t reseed_pattern = -1;
+                            int32_t reseed_rc = aim_scf_rohf_full_group_start(
+                                seed, sym, axial_exact, nao, S, F_effective, n_closed, n_open, reseed_rank,
+                                &C_reseed, &reseed_pattern, candidate_map, sizeof(candidate_map));
+                            if (reseed_rc == AIM_ERR_UNSUPPORTED) break;
+                            if (reseed_rc != AIM_OK || !C_reseed) {
+                                aim_scf_rohf_trace_append(&srep, reseed_rank, reseed_rc, reseed_rc,
+                                                          reseed_rc, NAN, NAN, NAN, -1, candidate_map);
+                                free(C_reseed);
+                                if (reseed_rc == AIM_ERR_NOMEM || reseed_rc == AIM_ERR_RANGE) break;
+                                continue;
+                            }
+                            ++srep.rohf_target_reoccupation_candidates;
                             double *C_reseed_cert = (double *)calloc(nn, sizeof(double));
+                            double da_start = NAN, db_start = NAN;
                             if (!C_reseed_cert) reseed_rc = AIM_ERR_NOMEM;
                             else {
                                 for (int32_t mu = 0; mu < nao; ++mu)
@@ -3865,11 +4027,28 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                                            (size_t)scf_rank * sizeof(double));
                                 reseed_rc = aim_scf_rohf_density_certificate(
                                     seed, sym, axial_exact, nao, scf_rank, S, H, n_closed, n_open,
-                                    C_reseed_cert, NULL, NULL);
+                                    C_reseed_cert, &da_start, &db_start);
                             }
                             free(C_reseed_cert);
-                        }
-                        if (reseed_rc == AIM_OK && C_reseed && C_alt) {
+                            if (reseed_rc != AIM_OK) {
+                                aim_scf_rohf_trace_append(&srep, reseed_rank, AIM_OK, reseed_rc,
+                                                          reseed_rc, da_start, db_start, NAN, -1, candidate_map);
+                                free(C_reseed);
+                                continue;
+                            }
+                            int have_rank = 0;
+                            double e_rank = 0.0, da_rank = NAN, db_rank = NAN;
+                            int32_t solve_status = AIM_ERR_CONVERGE;
+                            double *C_rank_best = (double *)calloc(nn, sizeof(double));
+                            if (!C_rank_best) {
+                                aim_scf_rohf_trace_append(&srep, reseed_rank, AIM_OK, AIM_OK,
+                                                          AIM_ERR_NOMEM, da_start, db_start, NAN, -1, candidate_map);
+                                free(C_reseed);
+                                break;
+                            }
+                            aim_scf_quality q_rank;
+                            memset(&q_rank, 0, sizeof(q_rank));
+                            q_rank.aufbau_ok = 0;
                             for (int attempt = 0; attempt < 2; ++attempt) {
                                 aim_scf_quality q_try;
                                 memset(&q_try, 0, sizeof(q_try));
@@ -3886,20 +4065,41 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                                         seed, sym, axial_exact, nao, scf_rank, S, H, n_closed, n_open,
                                         C_sym, &da, &db);
                                     if (cert_rc == AIM_OK &&
-                                        (!have_alt || (q_try.aufbau_ok && !q_alt.aufbau_ok) ||
-                                         (q_try.aufbau_ok == q_alt.aufbau_ok && e_try < e_alt - 1e-9))) {
-                                        e_alt = e_try;
-                                        memcpy(C_alt, C_sym, nn * sizeof(double));
-                                        free(q_alt.split_V);
-                                        q_alt = q_try;
-                                        q_alt.split_V = NULL;
-                                        da_alt = da;
-                                        db_alt = db;
-                                        have_alt = 1;
+                                        (!have_rank || (q_try.aufbau_ok && !q_rank.aufbau_ok) ||
+                                         (q_try.aufbau_ok == q_rank.aufbau_ok && e_try < e_rank - 1e-9))) {
+                                        e_rank = e_try;
+                                        memcpy(C_rank_best, C_sym, nn * sizeof(double));
+                                        free(q_rank.split_V);
+                                        q_rank = q_try;
+                                        q_rank.split_V = NULL;
+                                        da_rank = da;
+                                        db_rank = db;
+                                        have_rank = 1;
+                                        solve_status = AIM_OK;
                                     }
                                 }
                                 free(q_try.split_V);
                             }
+                            aim_scf_rohf_trace_append(&srep, reseed_rank, AIM_OK, AIM_OK, solve_status,
+                                                      have_rank ? da_rank : da_start,
+                                                      have_rank ? db_rank : db_start,
+                                                      have_rank ? e_rank : NAN,
+                                                      have_rank ? q_rank.aufbau_ok : -1, candidate_map);
+                            if (have_rank &&
+                                (!have_alt || (q_rank.aufbau_ok && !q_alt.aufbau_ok) ||
+                                 (q_rank.aufbau_ok == q_alt.aufbau_ok && e_rank < e_alt - 1e-9))) {
+                                e_alt = e_rank;
+                                memcpy(C_alt, C_rank_best, nn * sizeof(double));
+                                da_alt = da_rank;
+                                db_alt = db_rank;
+                                free(q_alt.split_V);
+                                q_alt = q_rank;
+                                q_alt.split_V = NULL;
+                                have_alt = 1;
+                            }
+                            free(q_rank.split_V);
+                            free(C_rank_best);
+                            free(C_reseed);
                         }
                         if (have_alt &&
                             ((!q_full.aufbau_ok && q_alt.aufbau_ok) ||
