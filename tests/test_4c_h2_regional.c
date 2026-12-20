@@ -1,3 +1,7 @@
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#  define _POSIX_C_SOURCE 200809L
+#endif
+
 /*
  * test_4c_h2_regional.c — 4c H2 field integrals in a symmetry half-space
  *
@@ -6,6 +10,7 @@
  */
 
 #include "aim_4c_internal.h"
+#include "aim_test_4c_field_cli.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -226,9 +231,52 @@ static void compare_integrals(aim_ctx *ctx, const aim_wfx_4c_density *d, int hos
     aim_sym_state_clear(ctx);
 }
 
+typedef struct synthetic_terms {
+    double t, ne, nn, coulomb, gaunt;
+} synthetic_terms;
+
+static void check_synthetic_project(const char *path, const aim_h5_4c_field_record *record,
+                                    const synthetic_terms *ref)
+{
+    const double one = ref->t + ref->ne, two = ref->coulomb + ref->gaunt;
+    const double total = one + ref->nn + two;
+    aim_native_energy_terms manifest = {0};
+    CHECK(aim_h5_read_native_energy_terms(path, &manifest) == AIM_OK && manifest.state &&
+          strcmp(manifest.state, "SYNTHETIC_TEST") == 0 && manifest.identity &&
+          strcmp(manifest.identity, "analytic Gaussian test expectation") == 0,
+          "preserve the synthetic fixture identity in the project");
+    aim_native_energy_terms_free(&manifest);
+    CHECK(close_scaled(record->native_host_terms[0], one, 1e-13, 0.0) &&
+          close_scaled(record->native_host_terms[1], ref->nn, 1e-13, 0.0) &&
+          close_scaled(record->native_host_terms[2], two, 1e-13, 0.0) &&
+          close_scaled(record->native_host_total, total, 1e-13, 0.0),
+          "preserve the test-authored Gaussian manifest");
+    for (int i = 0; i < 2; ++i) {
+        const aim_h5_4c_field_region *row = &record->region[i];
+        CHECK(row->atom_index == i &&
+              close_scaled(row->value[REF_T], 0.5 * ref->t, 2.5e-8, 0.0) &&
+              close_scaled(row->value[REF_VNE_FIELD], 0.5 * ref->ne, 2.5e-8, 0.0) &&
+              close_scaled(row->V_nn_field, 0.5 * ref->nn, 2.5e-8, 0.0) &&
+              close_scaled(row->value[REF_C_VOLUME], 0.5 * ref->coulomb, 2.5e-8, 0.0) &&
+              close_scaled(row->value[REF_G_VOLUME], 0.5 * ref->gaunt, 1e-10, 0.0) &&
+              close_scaled(row->value[REF_R_VOLUME], 0.0, 1e-10, 0.0) &&
+              close_scaled(row->E_BIE, 0.5 * total, 4e-8, 0.0),
+              "region %d vs closed-form Gaussian determinant", i);
+    }
+    char output[65536];
+    const int status = aim_test_4c_verify_audit(path, output, sizeof(output));
+    CHECK(status == 0 && strstr(output, "field_geometry=passed") &&
+          strstr(output, "field_region_mapping=passed") && strstr(output, "dipole_reference=passed") &&
+          strstr(output, "field_region0_E_closure=passed") && strstr(output, "field_region1_E_closure=passed") &&
+          strstr(output, "field_energy_closure=passed") && strstr(output, "two_regions=yes") &&
+          strstr(output, "field_native_record=matched") && strstr(output, "native_terms=passed") &&
+          strstr(output, " status=passed"),
+          "CLI checks both regions and the synthetic manifest (rc=%d): %s", status, output);
+}
+
 /* Work only on a new copy. No production field project may bypass the native
  * operator gate, even when the internal quadrature accepts an analytic fixture. */
-static void check_project(aim_ctx *ctx, const char *wfx, int host)
+static void check_project(aim_ctx *ctx, const char *wfx, int has_manifest, const synthetic_terms *ref)
 {
     if (!aim_has_hdf5()) return;
     char path[1024];
@@ -242,17 +290,18 @@ static void check_project(aim_ctx *ctx, const char *wfx, int host)
     int32_t n_cps = 0, n_atoms = 0;
     if (rc == AIM_OK) {
         rc = aim_h5_run_project(ctx, path, 1, 0, &n_cps, &n_atoms);
-        if (!host) {
+        if (!has_manifest) {
             char code[128], reason[256];
             CHECK(rc == AIM_ERR_UNSUPPORTED &&
                   aim_h5_read_project_refusal(path, code, sizeof(code), reason, sizeof(reason), NULL) == AIM_OK &&
                   strcmp(code, "field_dcb_operator_not_state_bound") == 0,
                   "synthetic project must refuse missing native DCB metadata (%d)", rc);
         } else {
-            CHECK(rc == AIM_OK && n_atoms == 2 && n_cps == 3, "native mirror field project (%d)", rc);
+            CHECK(rc == AIM_OK && n_atoms == 2 && n_cps == 3, "state-bound mirror field project (%d): %s",
+                  rc, aim_last_error_detail());
         }
     }
-    if (host && rc == AIM_OK) {
+    if (has_manifest && rc == AIM_OK) {
         aim_h5_4c_field_record record;
         rc = aim_h5_read_4c_field_record(path, &record);
         CHECK(rc == AIM_OK && record.n_regions == 2 && record.dipole_integrated == 1 &&
@@ -261,6 +310,7 @@ static void check_project(aim_ctx *ctx, const char *wfx, int host)
               strcmp(record.regional_K2_status, "open") == 0 && strcmp(record.J0_selector_M1_status, "open") == 0 &&
               record.operator_flag == AIM_4C_BIE_BREIT, "read back named regional DCB record (%d)", rc);
         if (rc == AIM_OK) {
+            if (ref) check_synthetic_project(path, &record, ref);
             CHECK(close_scaled(record.region[0].E_BIE + record.region[1].E_BIE, record.reference_E_dcb, 8e-8, 0.0) &&
                   close_scaled(record.field_E_dcb, record.native_host_total, 1e-7, 0.0) &&
                   close_scaled(record.V_nn_field, record.native_host_terms[1], 1e-7, 0.0),
@@ -291,7 +341,7 @@ static void check_manifest_refusal(aim_ctx *ctx, const char *source)
     const char *project = AIM_BINARY_DIR "/test_4c_h2_shifted.aimh5";
     FILE *in = fopen(source, "rb");
     FILE *out = in ? fopen(copy, "wbx") : NULL;
-    CHECK(in && out, "open scratch copy of the external manifest");
+    CHECK(in && out, "open scratch copy of the manifest");
     if (!out) { if (in) fclose(in); return; }
     int inside = 0, changed = 0, ok = 1;
     char line[4096];
@@ -328,6 +378,105 @@ static void check_manifest_refusal(aim_ctx *ctx, const char *source)
     (void)remove(copy);
 }
 
+/* Independent analytic reference for the balanced determinant below.
+ * G_b is the normalized 3D Gaussian, Phi_b its Coulomb potential.
+ * Delta Phi_b = -4 pi G_b, Delta G_b = (4 b^2 r^2 - 6 b) G_b. */
+static double gaussian(double b, double r)
+{
+    return pow(b / AIM_PI, 1.5) * exp(-b * r * r);
+}
+
+static double potential(double b, double r)
+{
+    return r == 0.0 ? 2.0 * sqrt(b / AIM_PI) : erf(sqrt(b) * r) / r;
+}
+
+static synthetic_terms balanced_terms(double alpha, double a, double c)
+{
+    /* Write L^2 as sum_i w_i G_b(x-P_i). The squared norm of each
+     * spinor is f = sum_i w_i (A_i + B Delta) G_b(x-P_i).
+     * The 2x2 charge matrix is -f I, so the Coulomb energy is J[f,f].
+     * The small spinor is sigma.p L/(2c) and gives T = 4 c^2 int |m|^2
+     * after subtracting the rest term and summing the occupied pair. */
+    const double b = 2.0 * alpha, k = alpha / c, B = k * k / (4.0 * b * b);
+    const double center[3] = {-a, 0.0, a};
+    double w[3] = {1.0, 2.0 * exp(-b * a * a), 1.0};
+    double A[3], norm = 0.0;
+    for (int i = 0; i < 3; ++i) {
+        A[i] = 1.0 + k * k * (1.5 / b - (i == 1 ? a * a : 0.0));
+        norm += w[i] * A[i];
+    }
+    for (int i = 0; i < 3; ++i) w[i] /= norm;
+    synthetic_terms t = {0};
+    t.nn = 1.0 / (2.0 * a);
+    for (int i = 0; i < 3; ++i) {
+        t.t += 4.0 * c * c * w[i] * (A[i] - 1.0);
+        for (int side = -1; side <= 1; side += 2) {
+            const double r = fabs(center[i] - side * a);
+            t.ne -= 2.0 * w[i] * (A[i] * potential(b, r) - 4.0 * AIM_PI * B * gaussian(b, r));
+        }
+        for (int j = 0; j < 3; ++j) {
+            const double g = 0.5 * b, r = fabs(center[i] - center[j]), overlap = gaussian(g, r);
+            t.coulomb += w[i] * w[j] * (A[i] * A[j] * potential(g, r) - 4.0 * AIM_PI * overlap *
+                (B * (A[i] + A[j]) + B * B * (4.0 * g * g * r * r - 6.0 * g)));
+            /* The traceless currents are 2 L (m x sigma). With
+             * L m = -k grad(L^2)/(2b) they are solenoidal, hence R=0.
+             * The Pauli trace gives G=8 J[Lm,Lm]. Integration by parts
+             * gives 8 pi k^2/b^2 int L^4 with no field quadrature. */
+            t.gaunt += 8.0 * AIM_PI * k * k / (b * b) * w[i] * w[j] * overlap;
+        }
+    }
+    return t;
+}
+
+/* A test-authored manifest for an exactly specified two-spinor space.
+ * Both spinors are occupied, so the determinant space is one-dimensional.
+ * Solved/converged refer to this finite test model. DHF is the loader's
+ * primary-spinor density label. No external calculation is asserted. */
+static int write_synthetic_manifest(FILE *fp, const synthetic_terms *t, double c)
+{
+    const double one = t->t + t->ne, two = t->coulomb + t->gaunt, total = one + t->nn + two;
+    return fprintf(fp,
+        "<Title>\nSynthetic Gaussian determinant for the two-region field test\n</Title>\n"
+        "<Model>\nSynthetic 4C-DCB Gaussian determinant\n</Model>\n"
+        "<Energy = T + Vne + Vee + Vnn>\n%.17g\n</Energy = T + Vne + Vee + Vnn>\n"
+        "<AIM Native Energy Terms>\n STATE SYNTHETIC_TEST\n IDENTITY analytic Gaussian test expectation\n"
+        " total %.17g\n one_electron %.17g\n nuclear_repulsion %.17g\n two_electron %.17g\n"
+        "</AIM Native Energy Terms>\n"
+        "<AIM RDM State Catalog>\n<AIM State Identity Record>\n"
+        "<AIM State ID>\n1\n</AIM State ID>\n<AIM Has Native Root>\n0\n</AIM Has Native Root>\n"
+        "<AIM State Symmetry>\nDinfh\n</AIM State Symmetry>\n"
+        "<AIM State Spin Sector>\nKRAMERS\n</AIM State Spin Sector>\n"
+        "<AIM Has State Multiplicity>\n0\n</AIM Has State Multiplicity>\n"
+        "<AIM Has State Spin Projection>\n0\n</AIM Has State Spin Projection>\n"
+        "<AIM Has State Energy>\n1\n</AIM Has State Energy>\n"
+        "<AIM State Energy Hartree>\n%.17g\n</AIM State Energy Hartree>\n"
+        "<AIM Has Ensemble ID>\n0\n</AIM Has Ensemble ID>\n"
+        "<AIM Has Ensemble Member>\n0\n</AIM Has Ensemble Member>\n"
+        "<AIM Has Ensemble Weight>\n0\n</AIM Has Ensemble Weight>\n"
+        "<AIM State Solved>\n1\n</AIM State Solved>\n<AIM State Converged>\n1\n</AIM State Converged>\n"
+        "<AIM State Selected>\n1\n</AIM State Selected>\n<AIM Producer>\nsynthetic_test_fixture\n</AIM Producer>\n"
+        "<AIM Method>\nTEST_GAUSSIAN\n</AIM Method>\n"
+        "<AIM RDM Block Link>\n<AIM RDM Record ID>\n-1\n</AIM RDM Record ID>\n"
+        "<AIM RDM Rank>\n1\n</AIM RDM Rank>\n<AIM WFX State Ordinal>\n1\n</AIM WFX State Ordinal>\n"
+        "<AIM Density Kind>\nPRIMARY_ORBITALS\n</AIM Density Kind>\n"
+        "<AIM RDM Storage>\nPRIMARY_ORBITALS\n</AIM RDM Storage>\n</AIM RDM Block Link>\n"
+        "</AIM State Identity Record>\n</AIM RDM State Catalog>\n"
+        "<AIM Native 4C Operator Metadata>\n"
+        "VERSION 1\nOPERATOR 4C-DCB\nKERNEL AIM_4C_BREIT_INSTANTANEOUS_V1\n"
+        "FREQUENCY_MODEL INSTANTANEOUS\nSIGN_CONVENTION AIM_4C_BIE_V1\nTREATMENT VARIATIONAL\n"
+        "TERM_SOURCE AIM_NATIVE_ENERGY_TERMS\nWFX_STATE 1\nSTATE_ID 1\nDENSITY_KIND DHF\n"
+        "MANIFEST_STATE SYNTHETIC_TEST\nNATIVE_ROOT NA\nROOT_INDEX_BASE NA\n"
+        "METHOD TEST_GAUSSIAN\nSYMMETRY Dinfh\nSPIN_SECTOR KRAMERS\n"
+        "STATE_ENERGY_HARTREE %.17g\nC_AU %.17g\nSCALE 1\n"
+        "GAUNT_CURRENT_SCOPE FULL_4C\nRETARDATION_CURRENT_SCOPE FULL_4C\n"
+        "GAUNT_INCLUDED 1\nRETARDATION_INCLUDED 1\nOPERATOR_MATCH EXACT\nCOMPLETE 1\n"
+        "</AIM Native 4C Operator Metadata>\n"
+        "<AIM Two-Electron Integral Classes>\n1 1 1 1\n</AIM Two-Electron Integral Classes>\n"
+        "<AIM Small-Small Model>\nNONE\n</AIM Small-Small Model>\n",
+        total, total, one, t->nn, two, total, total, c) > 0;
+}
+
 /* L is the normalized bonding s sum. The small block is i sigma.m, with
  * m_j = -k_j d_j L/(2 alpha). In bond coordinates D=z-a*tanh(2 alpha a z),
  * rho=2 L^2 (1+k_perp^2 s^2+k_parallel^2 D^2). Both k_j^2 < 2 alpha, D' <= 1
@@ -335,8 +484,9 @@ static void check_manifest_refusal(aim_ctx *ctx, const char *source)
  * curl(L m) is nonzero, so the traceless current divergence produces negative
  * retardation through exchange. This second synthetic control also reverses
  * and rotates the bond, translates the midpoint and uses equal charges Z=2. */
-static int write_h2(const char *path, int anisotropic)
+static int write_h2(const char *path, int anisotropic, synthetic_terms *manifest)
 {
+    if (anisotropic && manifest) return 0;
     const double alpha = 1.5, a = 0.8, c = 10.0, k = alpha / c;
     const double kp = anisotropic ? 2.0 * k : k;
     const double kx = k, ky = kp, kz = anisotropic ? kp : k;
@@ -348,7 +498,12 @@ static int write_h2(const char *path, int anisotropic)
                                            k * k * a * a * overlap));
     FILE *fp = fopen(path, "wb");
     if (!fp) return 0;
-    int ok = fprintf(fp,
+    int ok = 1;
+    if (manifest) {
+        *manifest = balanced_terms(alpha, a, c);
+        ok = write_synthetic_manifest(fp, manifest, c);
+    }
+    if (ok) ok = fprintf(fp,
         "<Number of Nuclei>\n2\n</Number of Nuclei>\n"
         "<Number of Primitives>\n2\n</Number of Primitives>\n"
         "<Number of Electrons>\n2\n</Number of Electrons>\n"
@@ -398,13 +553,24 @@ int main(void)
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
     if (!ctx) return 1;
     for (int anisotropic = 0; anisotropic < 2; ++anisotropic) {
-        if (!write_h2(path, anisotropic)) { CHECK(0, "write synthetic determinant"); break; }
+        if (!write_h2(path, anisotropic, NULL)) { CHECK(0, "write synthetic determinant"); break; }
         int32_t status = AIM_OK;
         aim_wfx_4c_density *d = aim_wfx_4c_density_load_state(path, 1, "DHF", &status);
         CHECK(d && status == AIM_OK, "load synthetic determinant (%d)", status);
         if (d) compare_integrals(ctx, d, 0, anisotropic);
         aim_wfx_4c_density_destroy(d);
-        if (!anisotropic) check_project(ctx, path, 0);
+        if (!anisotropic) check_project(ctx, path, 0, NULL);
+        (void)remove(path);
+    }
+    if (aim_has_hdf5()) {
+        synthetic_terms ref;
+        if (write_h2(path, 0, &ref)) {
+            puts("Checking a test-authored DCB manifest for a synthetic Gaussian determinant.");
+            check_project(ctx, path, 1, &ref);
+            check_manifest_refusal(ctx, path);
+        } else {
+            CHECK(0, "write test-authored DCB determinant and catalog");
+        }
         (void)remove(path);
     }
     const char *host_path = getenv("AIM_TEST_4C_H2_WFX");
@@ -414,7 +580,7 @@ int main(void)
         CHECK(d && status == AIM_OK, "load selected ChronusQ H2 DCB state (%d)", status);
         if (d) compare_integrals(ctx, d, 1, 0);
         aim_wfx_4c_density_destroy(d);
-        check_project(ctx, host_path, 1);
+        check_project(ctx, host_path, 1, NULL);
         check_manifest_refusal(ctx, host_path);
     } else {
         puts("No external ChronusQ H2 state checked.");

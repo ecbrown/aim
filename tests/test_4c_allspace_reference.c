@@ -10,6 +10,7 @@
  */
 
 #include "aim_4c_internal.h"
+#include "aim_test_4c_field_cli.h"
 #include "aim_test_4c_he_2e_fixture.h"
 #include "aim_test_spinor.h"
 
@@ -19,18 +20,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if !defined(_WIN32)
-#  include <sys/wait.h>
-#else
-#  define popen _popen
-#  define pclose _pclose
-#endif
-
 #ifndef AIM_BINARY_DIR
 #define AIM_BINARY_DIR "."
-#endif
-#ifndef AIM_CLI_BIN_PATH
-#define AIM_CLI_BIN_PATH ""
 #endif
 
 enum {
@@ -55,25 +46,6 @@ static int close_scaled(double got, double want, double abs_tol, double rel_tol)
 {
     return isfinite(got) && isfinite(want) &&
            fabs(got - want) <= abs_tol + rel_tol * fmax(fabs(got), fabs(want));
-}
-
-static int run_cli_capture(const char *cmd, char *buf, size_t cap)
-{
-    FILE *fp = popen(cmd, "r");
-    if (!fp) return -1;
-    size_t used = 0;
-    while (used + 1u < cap) {
-        const size_t got = fread(buf + used, 1u, cap - 1u - used, fp);
-        if (got == 0) break;
-        used += got;
-    }
-    buf[used] = '\0';
-    const int status = pclose(fp);
-#if !defined(_WIN32)
-    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-#else
-    return status;
-#endif
 }
 
 #define CHECK(cond, ...)                                                        \
@@ -243,7 +215,7 @@ static int project_field_route(aim_ctx *ctx, const char *source_wfx, double expe
     }
     char field_h5[1024], component_h5[1024], roundtrip_wfx[1024], roundtrip_h5[1024], bie_off_h5[1024];
     char json[1024], json_h5[1024];
-    char cli_cmd[4096], cli_out[65536];
+    char cli_out[65536];
     (void)snprintf(field_h5, sizeof(field_h5), "%s/test_4c_field_project.aimh5", AIM_BINARY_DIR);
     (void)snprintf(component_h5, sizeof(component_h5), "%s/test_4c_component_project.aimh5", AIM_BINARY_DIR);
     (void)snprintf(roundtrip_wfx, sizeof(roundtrip_wfx), "%s/test_4c_field_project_rt.wfx", AIM_BINARY_DIR);
@@ -309,9 +281,7 @@ static int project_field_route(aim_ctx *ctx, const char *source_wfx, double expe
         CHECK(aim_h5_read_aom_status(field_h5, 0, NULL, &aom_groups) == AIM_OK && aom_groups == 0,
               "the field route does not report an AOM quantity that it did not compute");
 
-        (void)snprintf(cli_cmd, sizeof(cli_cmd), "\"%s\" verify --audit \"%s\" 2>&1",
-                       AIM_CLI_BIN_PATH, field_h5);
-        int cli_rc = run_cli_capture(cli_cmd, cli_out, sizeof(cli_out));
+        int cli_rc = aim_test_4c_verify_audit(field_h5, cli_out, sizeof(cli_out));
         CHECK(cli_rc == 0 && strstr(cli_out, "field_energy_closure=passed") != NULL &&
                   strstr(cli_out, "field_native_status=0") != NULL &&
                   strstr(cli_out, "native_terms=unresolved") != NULL &&
@@ -343,9 +313,7 @@ static int project_field_route(aim_ctx *ctx, const char *source_wfx, double expe
             CHECK(aim_h5_read_4c_field_record(roundtrip_h5, &token_record) == AIM_ERR_UNSUPPORTED,
                   "WFX token roundtrip does not fabricate missing field diagnostics");
         }
-        (void)snprintf(cli_cmd, sizeof(cli_cmd), "\"%s\" verify --audit \"%s\" 2>&1",
-                       AIM_CLI_BIN_PATH, roundtrip_wfx);
-        cli_rc = run_cli_capture(cli_cmd, cli_out, sizeof(cli_out));
+        cli_rc = aim_test_4c_verify_audit(roundtrip_wfx, cli_out, sizeof(cli_out));
         CHECK(cli_rc == 0 && strstr(cli_out, "field_diagnostics=unavailable") != NULL &&
                   strstr(cli_out, "field_diagnostics_unavailable") != NULL &&
                   strstr(cli_out, "status=partial") != NULL,
@@ -367,9 +335,7 @@ static int project_field_route(aim_ctx *ctx, const char *source_wfx, double expe
                       token_record.error[AIM_H5_4C_FIELD_VNE_FIELD] == field_record.error[AIM_H5_4C_FIELD_VNE_FIELD],
                   "JSON native HDF5 image roundtrip preserves the field diagnostics");
         }
-        (void)snprintf(cli_cmd, sizeof(cli_cmd), "\"%s\" verify --audit \"%s\" 2>&1",
-                       AIM_CLI_BIN_PATH, json);
-        cli_rc = run_cli_capture(cli_cmd, cli_out, sizeof(cli_out));
+        cli_rc = aim_test_4c_verify_audit(json, cli_out, sizeof(cli_out));
         CHECK(cli_rc == 0 && strstr(cli_out, "field_energy_closure=passed") != NULL &&
                   strstr(cli_out, "field_native_status=0") != NULL &&
                   strstr(cli_out, "status=partial") != NULL,
