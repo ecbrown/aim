@@ -11,6 +11,7 @@
  */
 
 #include "aim_internal.h"
+#include "aim_eto_mixed_jet.h"
 #include "aim/fci.h"
 
 #include <float.h>
@@ -4228,17 +4229,19 @@ static int32_t aim_eto_vib_spectral_comparator(
     return AIM_OK;
 }
 
-/* The equilibrium and separate energy-jet paths below use stationary analytic
- * geometry response of the clamped generalized eigenproblem. The finite R fit
- * retained in this routine remains a separate comparator for the published
- * harmonic/cubic and v=0 response outputs; its replacements are unqualified
- * until the energy jets and second R response of electric/magnetic properties
- * pass independent numerical validation. */
+/* The equilibrium, energy jets, and axial alpha_RR path below use stationary
+ * analytic response of the clamped generalized eigenproblem. The finite R fit
+ * retained here remains the comparator for harmonic/cubic and v=0 response
+ * outputs; those replacements and the magnetic-current R² path remain pending
+ * independent numerical qualification. */
 static int32_t aim_eto_vib_analytic_equilibrium(
     aim_ctx *ctx, const aim_eto_dm_config *cfg, double *R_eq_out);
 static int32_t aim_eto_vib_energy_jets_at(
     aim_ctx *ctx, const aim_eto_dm_config *cfg, double R,
     double *E2_total_out, double *E3_total_out);
+static int32_t aim_eto_vib_axial_mixed_jet_at(
+    aim_ctx *ctx, const aim_eto_dm_config *cfg, double R,
+    double *E_RRFF_out, double *alpha_axial_out);
 
 int32_t aim_eval_eto_vibrational_isotope(aim_ctx *ctx, double mass_A_me, double mass_B_me, double c_au,
                                          int32_t finite_nucleus, aim_eto_vib_result *out)
@@ -4305,6 +4308,13 @@ int32_t aim_eval_eto_vibrational_isotope(aim_ctx *ctx, double mass_A_me, double 
     rc = aim_eto_eval_stark_response(ctx, &eq_cfg, 2, &stark_eq);
     if (rc != AIM_OK) return rc;
     const double alpha_par_bo = stark_eq.alpha_au;
+    double E_RRFF = 0.0, alpha_axial_jet = 0.0;
+    rc = aim_eto_vib_axial_mixed_jet_at(
+        ctx, &base_cfg, R_eq, &E_RRFF, &alpha_axial_jet);
+    if (rc != AIM_OK) return rc;
+    if (!isfinite(alpha_axial_jet) || !isfinite(alpha_par_bo) ||
+        fabs(alpha_axial_jet - alpha_par_bo) > 2e-6 * (1.0 + fabs(alpha_par_bo)))
+        return AIM_ERR_PRECISION;
     rc = aim_eto_eval_stark_response(ctx, &eq_cfg, 0, &stark_eq);
     if (rc != AIM_OK) return rc;
 
@@ -4315,6 +4325,7 @@ int32_t aim_eval_eto_vibrational_isotope(aim_ctx *ctx, double mass_A_me, double 
     out->sigma_B_bo_ppm = zero_eq.sigma_iso_B_ppm;
     out->d2E_dR2_ha_bohr2 = E2_total;
     out->d3E_dR3_ha_bohr3 = E3_total;
+    out->d2alpha_par_dR2_au_bohr2 = -E_RRFF;
     rc = aim_eto_vib_spectral_comparator(energy, axial, transverse, shield_A, shield_B,
                                          center, half, R_eq, mu, out);
     if (rc != AIM_OK) return rc;
@@ -4834,6 +4845,423 @@ static int32_t aim_joint_states(aim_eto_state_ctx *s, aim_eto_rknot *k)
     return AIM_OK;
 }
 
+typedef struct aim_eto_rjet4 {
+    double c[5]; /* Taylor coefficients in R, through order four. */
+} aim_eto_rjet4;
+
+typedef struct aim_eto_tjet4 {
+    double c[AIM_ETO_MIXED_PARTIAL_COUNT]; /* Taylor coefficients in (R,E,F). */
+} aim_eto_tjet4;
+
+static int32_t aim_eto_tjet4_index(int32_t r_order, int32_t e_order, int32_t f_order)
+{
+    if (r_order < 0 || e_order < 0 || f_order < 0 ||
+        r_order > 4 || e_order > 4 || f_order > 4) return -1;
+    const int32_t degree = r_order + e_order + f_order;
+    if (degree > 4) return -1;
+    return (degree * (degree + 1) * (degree + 2)) / 6 +
+        r_order * (degree + 1) - (r_order * (r_order - 1)) / 2 + e_order;
+}
+
+static void aim_eto_tjet4_decode(int32_t index, int32_t *r_order, int32_t *e_order, int32_t *f_order)
+{
+    int32_t cursor = 0;
+    for (int32_t degree = 0; degree <= 4; ++degree) {
+        for (int32_t r = 0; r <= degree; ++r) {
+            for (int32_t e = 0; e <= degree - r; ++e) {
+                if (cursor == index) {
+                    *r_order = r;
+                    *e_order = e;
+                    *f_order = degree - r - e;
+                    return;
+                }
+                ++cursor;
+            }
+        }
+    }
+    *r_order = *e_order = *f_order = -1;
+}
+
+static aim_eto_rjet4 aim_eto_rjet4_const(double value)
+{
+    aim_eto_rjet4 out = {{0.0, 0.0, 0.0, 0.0, 0.0}};
+    out.c[0] = value;
+    return out;
+}
+
+static aim_eto_rjet4 aim_eto_rjet4_R(double value)
+{
+    aim_eto_rjet4 out = aim_eto_rjet4_const(value);
+    out.c[1] = 1.0;
+    return out;
+}
+
+static aim_eto_rjet4 aim_eto_rjet4_add(aim_eto_rjet4 a, aim_eto_rjet4 b)
+{
+    aim_eto_rjet4 out;
+    for (int32_t i = 0; i <= 4; ++i) out.c[i] = a.c[i] + b.c[i];
+    return out;
+}
+
+static aim_eto_rjet4 aim_eto_rjet4_scale(double scale, aim_eto_rjet4 a)
+{
+    aim_eto_rjet4 out;
+    for (int32_t i = 0; i <= 4; ++i) out.c[i] = scale * a.c[i];
+    return out;
+}
+
+static aim_eto_rjet4 aim_eto_rjet4_mul(aim_eto_rjet4 a, aim_eto_rjet4 b)
+{
+    aim_eto_rjet4 out = aim_eto_rjet4_const(0.0);
+    for (int32_t i = 0; i <= 4; ++i)
+        for (int32_t j = 0; j + i <= 4; ++j)
+            out.c[i + j] += a.c[i] * b.c[j];
+    return out;
+}
+
+static int32_t aim_eto_rjet4_inv(aim_eto_rjet4 a, aim_eto_rjet4 *out)
+{
+    if (!out || a.c[0] == 0.0 || !isfinite(a.c[0])) return AIM_ERR_RANGE;
+    *out = aim_eto_rjet4_const(0.0);
+    out->c[0] = 1.0 / a.c[0];
+    for (int32_t degree = 1; degree <= 4; ++degree) {
+        double sum = 0.0;
+        for (int32_t k = 1; k <= degree; ++k) sum += a.c[k] * out->c[degree - k];
+        out->c[degree] = -sum / a.c[0];
+    }
+    return AIM_OK;
+}
+
+static aim_eto_rjet4 aim_eto_rjet4_exp(aim_eto_rjet4 a)
+{
+    const double base = a.c[0];
+    aim_eto_rjet4 delta = a;
+    delta.c[0] = 0.0;
+    aim_eto_rjet4 power = aim_eto_rjet4_const(1.0);
+    aim_eto_rjet4 sum = power;
+    double factorial = 1.0;
+    for (int32_t k = 1; k <= 4; ++k) {
+        power = aim_eto_rjet4_mul(power, delta);
+        factorial *= (double)k;
+        sum = aim_eto_rjet4_add(sum, aim_eto_rjet4_scale(1.0 / factorial, power));
+    }
+    return aim_eto_rjet4_scale(exp(base), sum);
+}
+
+static aim_eto_rjet4 aim_eto_rjet4_erf(aim_eto_rjet4 a)
+{
+    const double x = a.c[0];
+    const double f1 = 2.0 / sqrt(AIM_ETO_PI) * exp(-x * x);
+    const double deriv[5] = {erf(x), f1, -2.0 * x * f1,
+        (4.0 * x * x - 2.0) * f1, (12.0 * x - 8.0 * x * x * x) * f1};
+    aim_eto_rjet4 delta = a;
+    delta.c[0] = 0.0;
+    aim_eto_rjet4 power = aim_eto_rjet4_const(1.0);
+    aim_eto_rjet4 out = aim_eto_rjet4_const(0.0);
+    double factorial = 1.0;
+    for (int32_t k = 0; k <= 4; ++k) {
+        if (k > 0) {
+            power = aim_eto_rjet4_mul(power, delta);
+            factorial *= (double)k;
+        }
+        out = aim_eto_rjet4_add(out, aim_eto_rjet4_scale(deriv[k] / factorial, power));
+    }
+    return out;
+}
+
+static aim_eto_rjet4 aim_eto_rjet4_laguerre(int32_t n, double alpha, aim_eto_rjet4 x)
+{
+    if (n <= 0) return aim_eto_rjet4_const(1.0);
+    aim_eto_rjet4 l0 = aim_eto_rjet4_const(1.0);
+    aim_eto_rjet4 l1 = aim_eto_rjet4_add(aim_eto_rjet4_const(1.0 + alpha),
+                                         aim_eto_rjet4_scale(-1.0, x));
+    if (n == 1) return l1;
+    for (int32_t k = 2; k <= n; ++k) {
+        const aim_eto_rjet4 factor = aim_eto_rjet4_add(
+            aim_eto_rjet4_const(2.0 * (double)k - 1.0 + alpha),
+            aim_eto_rjet4_scale(-1.0, x));
+        const aim_eto_rjet4 next = aim_eto_rjet4_scale(1.0 / (double)k,
+            aim_eto_rjet4_add(aim_eto_rjet4_mul(factor, l1),
+                aim_eto_rjet4_scale(-((double)k - 1.0 + alpha), l0)));
+        l0 = l1;
+        l1 = next;
+    }
+    return l1;
+}
+
+static int32_t aim_eto_rjet4_nuclear_term(
+    double charge, int finite_nucleus, double r_rms, aim_eto_rjet4 r,
+    aim_eto_rjet4 *term_out)
+{
+    if (!term_out) return AIM_ERR_ARG;
+    if (!(charge > 0.0)) {
+        *term_out = aim_eto_rjet4_const(0.0);
+        return AIM_OK;
+    }
+    if (finite_nucleus && r_rms > 0.0) {
+        const double scale = sqrt(1.5) / r_rms;
+        const aim_eto_rjet4 x = aim_eto_rjet4_scale(scale, r);
+        aim_eto_rjet4 radial;
+        if (x.c[0] < 0.1) {
+            const aim_eto_rjet4 x2 = aim_eto_rjet4_mul(x, x);
+            aim_eto_rjet4 power = aim_eto_rjet4_const(1.0);
+            radial = aim_eto_rjet4_const(0.0);
+            double factorial = 1.0;
+            for (int32_t k = 0; k <= 10; ++k) {
+                if (k > 0) {
+                    power = aim_eto_rjet4_mul(power, x2);
+                    factorial *= (double)k;
+                }
+                const double sign = (k & 1) ? -1.0 : 1.0;
+                const double coeff = sign * 2.0 * scale /
+                    (sqrt(AIM_ETO_PI) * factorial * (2.0 * (double)k + 1.0));
+                radial = aim_eto_rjet4_add(radial, aim_eto_rjet4_scale(coeff, power));
+            }
+        } else {
+            aim_eto_rjet4 inv_x;
+            const int32_t rc = aim_eto_rjet4_inv(x, &inv_x);
+            if (rc != AIM_OK) return rc;
+            radial = aim_eto_rjet4_scale(scale,
+                aim_eto_rjet4_mul(aim_eto_rjet4_erf(x), inv_x));
+        }
+        *term_out = aim_eto_rjet4_scale(-charge, radial);
+        return AIM_OK;
+    }
+    aim_eto_rjet4 inv_r;
+    const int32_t rc = aim_eto_rjet4_inv(r, &inv_r);
+    if (rc != AIM_OK) return rc;
+    *term_out = aim_eto_rjet4_scale(-charge, inv_r);
+    return AIM_OK;
+}
+
+static aim_eto_tjet4 aim_eto_tjet4_const(double value)
+{
+    aim_eto_tjet4 out = {{0.0}};
+    out.c[aim_eto_tjet4_index(0, 0, 0)] = value;
+    return out;
+}
+
+static aim_eto_tjet4 aim_eto_tjet4_E(double value)
+{
+    aim_eto_tjet4 out = aim_eto_tjet4_const(value);
+    out.c[aim_eto_tjet4_index(0, 1, 0)] = 1.0;
+    return out;
+}
+
+static aim_eto_tjet4 aim_eto_tjet4_F(void)
+{
+    aim_eto_tjet4 out = aim_eto_tjet4_const(0.0);
+    out.c[aim_eto_tjet4_index(0, 0, 1)] = 1.0;
+    return out;
+}
+
+static aim_eto_tjet4 aim_eto_tjet4_add(aim_eto_tjet4 a, aim_eto_tjet4 b)
+{
+    aim_eto_tjet4 out;
+    for (int32_t i = 0; i < AIM_ETO_MIXED_PARTIAL_COUNT; ++i) out.c[i] = a.c[i] + b.c[i];
+    return out;
+}
+
+static aim_eto_tjet4 aim_eto_tjet4_scale(double scale, aim_eto_tjet4 a)
+{
+    for (int32_t i = 0; i < AIM_ETO_MIXED_PARTIAL_COUNT; ++i) a.c[i] *= scale;
+    return a;
+}
+
+static aim_eto_tjet4 aim_eto_tjet4_mul_rjet(aim_eto_tjet4 a, aim_eto_rjet4 b)
+{
+    aim_eto_tjet4 out = aim_eto_tjet4_const(0.0);
+    for (int32_t ia = 0; ia < AIM_ETO_MIXED_PARTIAL_COUNT; ++ia) {
+        if (a.c[ia] == 0.0) continue;
+        int32_t ar = 0, ae = 0, af = 0;
+        aim_eto_tjet4_decode(ia, &ar, &ae, &af);
+        for (int32_t br = 0; br <= 4 - ar - ae - af; ++br) {
+            if (b.c[br] == 0.0) continue;
+            const int32_t dst = aim_eto_tjet4_index(ar + br, ae, af);
+            out.c[dst] += a.c[ia] * b.c[br];
+        }
+    }
+    return out;
+}
+
+static int32_t aim_eto_tjet4_inv(aim_eto_tjet4 a, aim_eto_tjet4 *out)
+{
+    if (!out || a.c[0] == 0.0 || !isfinite(a.c[0])) return AIM_ERR_RANGE;
+    *out = aim_eto_tjet4_const(0.0);
+    out->c[0] = 1.0 / a.c[0];
+    for (int32_t degree = 1; degree <= 4; ++degree) {
+        for (int32_t target = 0; target < AIM_ETO_MIXED_PARTIAL_COUNT; ++target) {
+            int32_t tr = 0, te = 0, tf = 0;
+            aim_eto_tjet4_decode(target, &tr, &te, &tf);
+            if (tr + te + tf != degree) continue;
+            double sum = 0.0;
+            for (int32_t i = 1; i < AIM_ETO_MIXED_PARTIAL_COUNT; ++i) {
+                int32_t ir = 0, ie = 0, iff = 0;
+                aim_eto_tjet4_decode(i, &ir, &ie, &iff);
+                if (ir + ie + iff > degree || ir > tr || ie > te || iff > tf) continue;
+                const int32_t rest = aim_eto_tjet4_index(tr - ir, te - ie, tf - iff);
+                if (rest >= 0) sum += a.c[i] * out->c[rest];
+            }
+            out->c[target] = -sum / a.c[0];
+        }
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_eto_vib_zeta_rjet(const aim_eto_state_ctx *s, aim_eto_rjet4 a, aim_eto_rjet4 *zeta_out)
+{
+    if (!s || !zeta_out) return AIM_ERR_ARG;
+    if (s->cfg.zeta_scale > 0.0) {
+        *zeta_out = aim_eto_rjet4_const(s->cfg.zeta_scale);
+    } else if (s->cfg.Z_B <= 0.0) {
+        *zeta_out = aim_eto_rjet4_scale(s->cfg.Z_A, a);
+    } else {
+        const double za = fmax(s->cfg.Z_A, s->cfg.Z_B);
+        const double zb = fmin(s->cfg.Z_A, s->cfg.Z_B);
+        const double zsum = za + zb;
+        const aim_eto_rjet4 decay = aim_eto_rjet4_exp(aim_eto_rjet4_scale(-0.5 * zsum, a));
+        *zeta_out = aim_eto_rjet4_mul(a,
+            aim_eto_rjet4_add(aim_eto_rjet4_const(za), aim_eto_rjet4_scale(zb, decay)));
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_eto_vib_mixed_pencil_partials(
+    const aim_eto_state_ctx *s, double electronic_energy, double *partial_out)
+{
+    if (!s || !partial_out || !isfinite(electronic_energy) || s->nb_spatial <= 0)
+        return AIM_ERR_ARG;
+    if (s->nb_spatial > AIM_ETO_MIXED_MAX_DIM) return AIM_ERR_UNSUPPORTED;
+    const int32_t n = s->nb_spatial;
+    const size_t n2 = (size_t)n * (size_t)n;
+    if ((size_t)AIM_ETO_MIXED_PARTIAL_COUNT > SIZE_MAX / n2 ||
+        (size_t)AIM_ETO_MIXED_PARTIAL_COUNT * n2 > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    memset(partial_out, 0, (size_t)AIM_ETO_MIXED_PARTIAL_COUNT * n2 * sizeof(double));
+    aim_eto_rjet4 *phi = (aim_eto_rjet4 *)calloc((size_t)n, sizeof(*phi));
+    aim_eto_rjet4 *sx = (aim_eto_rjet4 *)calloc((size_t)n, sizeof(*sx));
+    aim_eto_rjet4 *sz = (aim_eto_rjet4 *)calloc((size_t)n, sizeof(*sz));
+    if (!phi || !sx || !sz) {
+        free(phi); free(sx); free(sz);
+        return AIM_ERR_NOMEM;
+    }
+    const double inv_sqrt_2pi = 1.0 / sqrt(2.0 * AIM_ETO_PI);
+    const double rt_kin = sqrt(s->kin_scale);
+    const double c2 = s->c_eff * s->c_eff;
+    const aim_eto_rjet4 Rj = aim_eto_rjet4_R(s->R);
+    const aim_eto_rjet4 a = aim_eto_rjet4_scale(0.5, Rj);
+    aim_eto_rjet4 zeta;
+    int32_t rc = aim_eto_vib_zeta_rjet(s, a, &zeta);
+    if (rc != AIM_OK) {
+        free(phi); free(sx); free(sz);
+        return rc;
+    }
+
+    for (int32_t iu = 0; iu < s->nu_q && rc == AIM_OK; ++iu) {
+        const double u = s->u_q[iu];
+        const double cu = cosh(u), su = sinh(u);
+        const aim_eto_rjet4 y = aim_eto_rjet4_scale(2.0 * (cu - 1.0), zeta);
+        const aim_eto_rjet4 yu = aim_eto_rjet4_scale(2.0 * su, zeta);
+        const aim_eto_rjet4 a2 = aim_eto_rjet4_mul(a, a);
+        const aim_eto_rjet4 a3 = aim_eto_rjet4_mul(a2, a);
+        for (int32_t it = 0; it < s->nt_q && rc == AIM_OK; ++it) {
+            const double th = s->th_q[it];
+            const double ct = cos(th), st = sin(th);
+            const double angular_jac = (cu * cu - ct * ct) * su * st * s->w_u[iu] * s->w_th[it];
+            const aim_eto_rjet4 measure = aim_eto_rjet4_scale(
+                2.0 * AIM_ETO_PI * angular_jac, a3);
+            const aim_eto_rjet4 rA = aim_eto_rjet4_scale(cu + ct, a);
+            const aim_eto_rjet4 rB = aim_eto_rjet4_scale(cu - ct, a);
+            aim_eto_rjet4 va, vb;
+            rc = aim_eto_rjet4_nuclear_term(s->cfg.Z_A, s->cfg.finite_nucleus, s->r_rms_A, rA, &va);
+            if (rc == AIM_OK)
+                rc = aim_eto_rjet4_nuclear_term(s->cfg.Z_B, s->cfg.finite_nucleus, s->r_rms_B, rB, &vb);
+            if (rc != AIM_OK) break;
+            const aim_eto_rjet4 v_nuc = aim_eto_rjet4_add(va, vb);
+            const aim_eto_rjet4 z = aim_eto_rjet4_scale(cu * ct, a);
+
+            double angular[AIM_ETO_MAX_ETA], angular_t[AIM_ETO_MAX_ETA];
+            aim_eto_prolate_angular(s->n_eta, 0, th, angular, angular_t);
+            const aim_eto_rjet4 D = aim_eto_rjet4_scale(cu * cu - ct * ct, a);
+            aim_eto_rjet4 inv_D;
+            rc = aim_eto_rjet4_inv(D, &inv_D);
+            if (rc != AIM_OK) break;
+            const aim_eto_rjet4 ex = aim_eto_rjet4_exp(aim_eto_rjet4_scale(-0.5, y));
+            for (int32_t p = 0; p < s->n_xi; ++p) {
+                const aim_eto_rjet4 lag = aim_eto_rjet4_laguerre(p, 0.0, y);
+                const aim_eto_rjet4 radial = aim_eto_rjet4_mul(ex, lag);
+                aim_eto_rjet4 radial_y = aim_eto_rjet4_scale(-0.5, lag);
+                if (p > 0) {
+                    radial_y = aim_eto_rjet4_add(radial_y,
+                        aim_eto_rjet4_scale(-1.0, aim_eto_rjet4_laguerre(p - 1, 1.0, y)));
+                }
+                radial_y = aim_eto_rjet4_mul(ex, radial_y);
+                const aim_eto_rjet4 radial_u = aim_eto_rjet4_mul(radial_y, yu);
+                for (int32_t q = 0; q < s->n_eta; ++q) {
+                    const int32_t idx = p * s->n_eta + q;
+                    const aim_eto_rjet4 g = aim_eto_rjet4_scale(angular[q], radial);
+                    const aim_eto_rjet4 gu = aim_eto_rjet4_scale(angular[q], radial_u);
+                    const aim_eto_rjet4 gt = aim_eto_rjet4_scale(angular_t[q], radial);
+                    const aim_eto_rjet4 gx = aim_eto_rjet4_mul(inv_D,
+                        aim_eto_rjet4_add(aim_eto_rjet4_scale(cu * st, gu),
+                                          aim_eto_rjet4_scale(su * ct, gt)));
+                    const aim_eto_rjet4 gz = aim_eto_rjet4_mul(inv_D,
+                        aim_eto_rjet4_add(aim_eto_rjet4_scale(su * ct, gu),
+                                          aim_eto_rjet4_scale(-cu * st, gt)));
+                    phi[idx] = aim_eto_rjet4_scale(inv_sqrt_2pi, g);
+                    sx[idx] = aim_eto_rjet4_scale(-rt_kin * inv_sqrt_2pi, gx);
+                    sz[idx] = aim_eto_rjet4_scale(-rt_kin * inv_sqrt_2pi, gz);
+                }
+            }
+
+            aim_eto_tjet4 Vj = aim_eto_tjet4_const(0.0);
+            for (int32_t ir = 0; ir <= 4; ++ir)
+                Vj.c[aim_eto_tjet4_index(ir, 0, 0)] = v_nuc.c[ir];
+            const aim_eto_tjet4 Fj = aim_eto_tjet4_F();
+            Vj = aim_eto_tjet4_add(Vj,
+                aim_eto_tjet4_scale(-s->qe_eff, aim_eto_tjet4_mul_rjet(Fj, z)));
+            const aim_eto_tjet4 Ej = aim_eto_tjet4_E(electronic_energy);
+            const aim_eto_tjet4 VminusE = aim_eto_tjet4_add(Vj, aim_eto_tjet4_scale(-1.0, Ej));
+            const aim_eto_tjet4 denom = aim_eto_tjet4_add(
+                aim_eto_tjet4_add(Ej, aim_eto_tjet4_const(2.0 * c2)),
+                aim_eto_tjet4_scale(-1.0, Vj));
+            if (!s->is_nr && (!(denom.c[0] > 0.0) || !isfinite(denom.c[0]))) {
+                rc = AIM_ERR_RANGE;
+                break;
+            }
+            aim_eto_tjet4 kinetic = aim_eto_tjet4_const(0.5);
+            if (!s->is_nr) {
+                aim_eto_tjet4 inv_denom;
+                rc = aim_eto_tjet4_inv(denom, &inv_denom);
+                if (rc != AIM_OK) break;
+                kinetic = aim_eto_tjet4_scale(c2, inv_denom);
+            }
+
+            for (int32_t i = 0; i < n; ++i) {
+                for (int32_t j = i; j < n; ++j) {
+                    const aim_eto_rjet4 upper = aim_eto_rjet4_mul(
+                        measure, aim_eto_rjet4_mul(phi[i], phi[j]));
+                    const aim_eto_rjet4 lower = aim_eto_rjet4_mul(measure,
+                        aim_eto_rjet4_add(aim_eto_rjet4_mul(sx[i], sx[j]),
+                                          aim_eto_rjet4_mul(sz[i], sz[j])));
+                    const aim_eto_tjet4 term1 = aim_eto_tjet4_mul_rjet(VminusE, upper);
+                    const aim_eto_tjet4 term2 = aim_eto_tjet4_mul_rjet(kinetic, lower);
+                    const aim_eto_tjet4 integral = aim_eto_tjet4_add(term1, term2);
+                    const size_t ab = (size_t)i * (size_t)n + (size_t)j;
+                    const size_t ba = (size_t)j * (size_t)n + (size_t)i;
+                    for (int32_t k = 0; k < AIM_ETO_MIXED_PARTIAL_COUNT; ++k) {
+                        double *block = partial_out + (size_t)k * n2;
+                        block[ab] += integral.c[k];
+                        if (ba != ab) block[ba] += integral.c[k];
+                    }
+                }
+            }
+        }
+    }
+
+    free(phi); free(sx); free(sz);
+    return rc;
+}
+
 static aim_eto_bijet3 aim_eto_vib_zeta_jet(const aim_eto_state_ctx *s, aim_eto_bijet3 a)
 {
     if (s->cfg.zeta_scale > 0.0) return aim_eto_bijet3_const(s->cfg.zeta_scale);
@@ -5077,6 +5505,83 @@ static int32_t aim_eto_vib_energy_jets_at(
             }
         }
     }
+    aim_eto_free_ctx(&state);
+    return rc;
+}
+
+/* Exact scalar axial field response differentiated twice with respect to R.
+ * The partial pencil integrals are differentiated at fixed prolate coordinates
+ * before the existing state quadrature integrates them. The explicit clamped
+ * nuclear repulsion and nuclear field-origin terms have zero RRFF derivative. */
+static int32_t aim_eto_vib_axial_mixed_jet_at(
+    aim_ctx *ctx, const aim_eto_dm_config *cfg_in, double R,
+    double *E_RRFF_out, double *alpha_axial_out)
+{
+    if (!cfg_in || !E_RRFF_out || !alpha_axial_out || !isfinite(R) || !(R > 0.0))
+        return AIM_ERR_ARG;
+    aim_eto_dm_config cfg = *cfg_in;
+    cfg.R_bohr = R;
+    cfg.m_max = 0;
+    memset(cfg.e_field_au, 0, sizeof(cfg.e_field_au));
+    memset(cfg.b_field_au, 0, sizeof(cfg.b_field_au));
+    memset(cfg.gauge_origin_bohr, 0, sizeof(cfg.gauge_origin_bohr));
+    aim_eto_state_ctx state;
+    int32_t rc = aim_eto_setup_ctx(ctx, &cfg, &state);
+    if (rc != AIM_OK) return rc;
+
+    aim_eto_eigenspace ground = {0};
+    rc = aim_eto_solve_system_eig(&state, 0, &ground);
+    if (rc == AIM_OK) {
+        double min_gap = INFINITY;
+        for (int32_t m = 0; m < ground.nk; ++m) {
+            if (m == ground.sel_idx) continue;
+            const double gap = fabs(ground.evals[m] - ground.E0);
+            if (gap < min_gap) min_gap = gap;
+        }
+        const double gap_floor = 1e-10 * (1.0 + fabs(ground.E0));
+        if (ground.sel_idx != 0 || !ground.scalar || !(ground.nk > 0) ||
+            (isfinite(min_gap) && !(min_gap > gap_floor))) rc = AIM_ERR_PRECISION;
+    }
+    if (rc != AIM_OK) {
+        aim_eto_eigenspace_free(&ground);
+        aim_eto_free_ctx(&state);
+        return rc;
+    }
+    const int32_t n = state.nb_spatial;
+    if (n <= 0 || n > AIM_ETO_MIXED_MAX_DIM) {
+        aim_eto_eigenspace_free(&ground);
+        aim_eto_free_ctx(&state);
+        return AIM_ERR_UNSUPPORTED;
+    }
+    const size_t n2 = (size_t)n * (size_t)n;
+    double *partial = (double *)calloc((size_t)AIM_ETO_MIXED_PARTIAL_COUNT * n2, sizeof(double));
+    double *c0 = (double *)calloc((size_t)n, sizeof(double));
+    double *c_response = (double *)calloc((size_t)AIM_ETO_MIXED_BIVAR_COUNT * (size_t)n, sizeof(double));
+    double *e_response = (double *)calloc((size_t)AIM_ETO_MIXED_BIVAR_COUNT, sizeof(double));
+    if (!partial || !c0 || !c_response || !e_response) {
+        free(partial); free(c0); free(c_response); free(e_response);
+        aim_eto_eigenspace_free(&ground);
+        aim_eto_free_ctx(&state);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t i = 0; i < n; ++i) c0[i] = state.c_re[2 * (size_t)i];
+    rc = aim_eto_vib_mixed_pencil_partials(&state, ground.E0, partial);
+    double d4 = 0.0;
+    if (rc == AIM_OK)
+        rc = aim_eto_stationary_pencil_jet_rrff(
+            n, partial, c0, c_response, e_response, &d4);
+    if (rc == AIM_OK) {
+        const int32_t i_ff = aim_eto_mixed_bivar_index(0, 2);
+        const double E_FF = 2.0 * e_response[i_ff];
+        const double alpha = -E_FF;
+        if (!isfinite(E_FF) || !isfinite(d4) || !isfinite(alpha)) rc = AIM_ERR_RANGE;
+        else {
+            *E_RRFF_out = d4;
+            *alpha_axial_out = alpha;
+        }
+    }
+    free(partial); free(c0); free(c_response); free(e_response);
+    aim_eto_eigenspace_free(&ground);
     aim_eto_free_ctx(&state);
     return rc;
 }

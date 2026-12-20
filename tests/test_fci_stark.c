@@ -525,15 +525,21 @@ int main(int argc, char **argv)
         aim_eto_vib_result v_hdp = vibrational[2];
         CHECK(isfinite(v_h2p.d2E_dR2_ha_bohr2) && v_h2p.d2E_dR2_ha_bohr2 > 0.0 &&
               isfinite(v_h2p.d3E_dR3_ha_bohr3) &&
+              isfinite(v_h2p.d2alpha_par_dR2_au_bohr2) &&
               isfinite(v_d2p.d2E_dR2_ha_bohr2) && v_d2p.d2E_dR2_ha_bohr2 > 0.0 &&
               isfinite(v_d2p.d3E_dR3_ha_bohr3) &&
+              isfinite(v_d2p.d2alpha_par_dR2_au_bohr2) &&
               isfinite(v_hdp.d2E_dR2_ha_bohr2) && v_hdp.d2E_dR2_ha_bohr2 > 0.0 &&
-              isfinite(v_hdp.d3E_dR3_ha_bohr3),
-              "analytic finite-nucleus stationary ETO energy R jets for H2+, D2+, and HD+");
+              isfinite(v_hdp.d3E_dR3_ha_bohr3) &&
+              isfinite(v_hdp.d2alpha_par_dR2_au_bohr2),
+              "analytic finite-nucleus stationary ETO energy and axial response R jets for H2+, D2+, and HD+");
         printf("Isotope ETO+vib: H2+(v=0 E=%.7f a_par=%.4f sig=%.4f) | D2+(E=%.7f a_par=%.4f sig=%.4f) | HD+(E=%.7f a_par=%.4f sigH=%.4f sigD=%.4f)\n",
                v_h2p.E_v0_ha, v_h2p.alpha_par_v0, v_h2p.sigma_A_v0_ppm,
                v_d2p.E_v0_ha, v_d2p.alpha_par_v0, v_d2p.sigma_A_v0_ppm,
                v_hdp.E_v0_ha, v_hdp.alpha_par_v0, v_hdp.sigma_A_v0_ppm, v_hdp.sigma_B_v0_ppm);
+        printf("Clamped analytic alpha_par,RR (a.u./bohr^2): H2+=%.9e D2+=%.9e HD+=%.9e\n",
+               v_h2p.d2alpha_par_dR2_au_bohr2, v_d2p.d2alpha_par_dR2_au_bohr2,
+               v_hdp.d2alpha_par_dR2_au_bohr2);
         CHECK(v_d2p.E_v0_ha < v_hdp.E_v0_ha && v_hdp.E_v0_ha < v_h2p.E_v0_ha, "Isotope ZPE ordering E(D2+) < E(HD+) < E(H2+)");
         CHECK(v_d2p.alpha_par_v0 < v_h2p.alpha_par_v0, "Isotope polarizability shift alpha(D2+) < alpha(H2+)");
     }

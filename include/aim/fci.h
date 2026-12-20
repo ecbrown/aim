@@ -155,6 +155,7 @@ typedef struct aim_eto_vib_result {
     double  sigma_B_v0_ppm;      /* Seven-node response-curve comparator. */
     double  d2E_dR2_ha_bohr2;    /* Stationary analytic clamped-energy R jet, including 1/R. */
     double  d3E_dR3_ha_bohr3;    /* Stationary analytic clamped-energy R jet, including 1/R. */
+    double  d2alpha_par_dR2_au_bohr2; /* Analytic scalar axial -E_RRFF at the clamped equilibrium. */
 } aim_eto_vib_result;
 
 typedef struct aim_stark_closure_report {
