@@ -2482,6 +2482,7 @@ static int aim_geometry_scf_newton(
     int32_t nrot = 0;
     int done = 0;
     int32_t rc = AIM_OK;
+    const char *failure_stage = "setup";
     if (!Us || !X || !U || !Utrial || !C || !Ctrial || !Ccert || !D || !J || !K || !Fa || !Fb ||
         !Fa_mo || !Fb_mo || !Feff || !T1 || !T2 || (n_occ > 0 && !occ_rows) || !evals || !sevals) {
         rc = AIM_ERR_NOMEM;
@@ -2498,6 +2499,7 @@ static int aim_geometry_scf_newton(
     }
 
     /* Canonical orthogonalization retains precisely the overlap range used by the existing basis contract. */
+    failure_stage = "overlap eigensolve";
     rc = aim_dsyev(nao, S, sevals, Us);
     if (rc != AIM_OK) goto out;
     const double s_max = (sevals[nao - 1] > 0.0) ? sevals[nao - 1] : 1.0;
@@ -2514,6 +2516,7 @@ static int aim_geometry_scf_newton(
     }
 
     /* The core Hamiltonian supplies the initial point only. It is not used as a convergence algorithm. */
+    failure_stage = "core-Hamiltonian eigensolve";
     rc = aim_dgemm(0, 0, nao, m, nao, 1.0, H, X, 0.0, T1);
     if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, nao, 1.0, X, T1, 0.0, T2);
     if (rc == AIM_OK) rc = aim_dsyev(m, T2, evals, U);
@@ -2678,6 +2681,7 @@ static int aim_geometry_scf_newton(
 
     ncoord = nrot;
     if (whole_levels != AIM_SCF_WHOLE_LEVELS_NONE && sym && aim_ints_sym_n_ops(sym) > 1) {
+        failure_stage = "full-group orbital tangent certification";
         if (!symmetry_basis) { rc = AIM_ERR_ARG; goto out; }
         rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, U, 0.0, C);
         if (rc == AIM_OK)
@@ -2692,6 +2696,7 @@ static int aim_geometry_scf_newton(
 
     double radius = initial_radius;
     for (int32_t iter = 0; iter < max_iter; ++iter) {
+        failure_stage = "occupied density construction";
         rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, U, 0.0, C);
         if (rc != AIM_OK) goto out;
         for (int32_t k = 0; k < n_occ; ++k)
@@ -2701,8 +2706,10 @@ static int aim_geometry_scf_newton(
         if (rc == AIM_OK && n_dm == 2)
             rc = aim_dgemm(1, 0, nao, nao, n_closed, 1.0, occ_rows, occ_rows, 0.0, D + nn);
         if (rc != AIM_OK) goto out;
+        failure_stage = "Coulomb/exchange build";
         rc = aim_scf_build_jk(ctx, ints, sym, rep, n_dm, nn, D, 0.0, J, K);
         if (rc != AIM_OK) goto out;
+        failure_stage = "Fock contraction and energy";
         for (size_t i = 0; i < nn; ++i) {
             if (n_dm == 1) {
                 Fa[i] = H[i] + 2.0 * J[i] - K[i];
@@ -2794,6 +2801,7 @@ static int aim_geometry_scf_newton(
 
         /* Recompute energy and S-orthogonality before declaring the current Hamiltonian stationary. */
         if (gmax <= AIM_NATIVE_SCF_GRADIENT_TOL) {
+            failure_stage = "converged-state validation";
             rc = aim_dgemm(0, 0, nao, m, nao, 1.0, S, C, 0.0, T1);
             if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, nao, 1.0, C, T1, 0.0, T2);
             if (rc != AIM_OK) goto out;
@@ -2909,6 +2917,7 @@ static int aim_geometry_scf_newton(
         aim_newton_trust_report report;
         if (solve_report) ++solve_report->iterations;
         const double *step_gradient = tangent_basis ? gradient_reduced : gradient;
+        failure_stage = "Newton trust-region step";
         const int32_t trust_rc = aim_newton_trust_step(state.ncoord, step_gradient,
                                                        aim_scf_hvp_callback, NULL, &state,
                                                        &options, step, &report);
@@ -2931,10 +2940,12 @@ static int aim_geometry_scf_newton(
         } else {
             for (int32_t k = 0; k < nrot; ++k) physical_step[k] = step[k] / coordinate_scale[k];
         }
+        failure_stage = "Cayley orbital update";
         rc = aim_scf_apply_cayley_step(m, nrot, pair_p, pair_q, physical_step, U, Utrial);
         if (rc == AIM_OK) rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, Utrial, 0.0, Ctrial);
         if (rc != AIM_OK) goto out;
         double trial_energy = 0.0;
+        failure_stage = "trial Fock energy";
         rc = aim_scf_trial_energy(ctx, ints, sym, rep, nao, m, n_closed, n_open, H, Ctrial, &trial_energy);
         if (rc != AIM_OK) goto out;
         const double ratio = (energy - trial_energy) / report.predicted_reduction;
@@ -2982,8 +2993,8 @@ static int aim_geometry_scf_newton(
 out:
     if (rc != AIM_OK && !done) {
         if (!aim_last_error_detail()[0])
-            (void)aim_error_detail_set("native analytic RHF/ROHF Newton solver failed before satisfying the orbital-gradient tolerance (status %d)",
-                                       (int)rc);
+            (void)aim_error_detail_set("native analytic RHF/ROHF Newton solver failed during %s (status %d)",
+                                       failure_stage, (int)rc);
     } else if (!done) {
         if (!aim_last_error_detail()[0])
             (void)aim_error_detail_set("native analytic RHF/ROHF Newton solver reached its iteration limit before satisfying the orbital-gradient tolerance");
@@ -3253,7 +3264,10 @@ static int32_t aim_scf_rohf_full_group_start(
             for (int32_t r = 0; r < m; ++r)
                 Uordered[(size_t)r * (size_t)m + (size_t)col] =
                     Uadapt[(size_t)r * (size_t)m + (size_t)perm[col]];
-        rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, Uordered, 0.0, Cfull);
+        /* Uadapt and the irrep permutation are expressed in the core-H MO basis, not in the
+         * overlap-orthonormalizer basis. Apply them to Ccore so the complete-irrep labels
+         * attached to each unit remain attached to the returned AO orbitals. */
+        rc = aim_dgemm(0, 0, nao, m, m, 1.0, Ccore, Uordered, 0.0, Cfull);
         if (rc == AIM_OK) {
             *C_out = Cfull;
             Cfull = NULL;
@@ -3660,9 +3674,19 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                 if (pattern == 1) have_pattern = 1;
                 if (pattern == 0) no_pattern = 1;
                 if (start_rc == AIM_OK && C_start && rank_rc == AIM_OK && scf_rank > 0) {
-                    srep.rohf_target_seed_certificate_status = aim_scf_rohf_density_certificate(
-                        seed, sym, axial_exact, nao, scf_rank, S, H, n_closed, n_open, C_start,
-                        &srep.rohf_target_seed_alpha_defect, &srep.rohf_target_seed_beta_defect);
+                    double *C_start_cert = (double *)calloc(nn, sizeof(double));
+                    if (!C_start_cert) {
+                        srep.rohf_target_seed_certificate_status = AIM_ERR_NOMEM;
+                    } else {
+                        for (int32_t mu = 0; mu < nao; ++mu)
+                            memcpy(C_start_cert + (size_t)mu * (size_t)nao,
+                                   C_start + (size_t)mu * (size_t)scf_rank,
+                                   (size_t)scf_rank * sizeof(double));
+                        srep.rohf_target_seed_certificate_status = aim_scf_rohf_density_certificate(
+                            seed, sym, axial_exact, nao, scf_rank, S, H, n_closed, n_open, C_start_cert,
+                            &srep.rohf_target_seed_alpha_defect, &srep.rohf_target_seed_beta_defect);
+                    }
+                    free(C_start_cert);
                     if (srep.rohf_target_seed_certificate_status != AIM_OK && !srep.rohf_target_start_detail[0])
                         snprintf(srep.rohf_target_start_detail, sizeof(srep.rohf_target_start_detail),
                                  "raw complete-irrep start covariance status %d (alpha %.6e, beta %.6e)",
@@ -3753,7 +3777,7 @@ aim_wfn *aim_wfn_scf_shells_target_field(
         else if (srep.rohf_target_status == 2)
             aim_error_detail_set(
                 "full-group target failed: irrep %d %.80s; raw %d (%.2e,%.2e); normalized %d/%d max %.2e,%.2e; "
-                "Cayley %d max %.2e,%.2e fail %d/%d (%.2e,%.2e); solver %d %.100s",
+                "Cayley %d max %.2e,%.2e fail %d/%d (%.2e,%.2e); solver %d %.180s",
                 (int)srep.rohf_target_irrep_start_status,
                 srep.rohf_target_start_detail,
                 (int)srep.rohf_target_seed_certificate_status,
