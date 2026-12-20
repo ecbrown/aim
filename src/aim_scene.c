@@ -554,8 +554,7 @@ static int32_t aim_scene_add_contours(aim_ctx *ctx, aim_scene *sc, const aim_wfn
 enum {
     AIM_SCENE_FLOW_AZIMUTH = 12,
     AIM_SCENE_FLOW_N_DIRECTIONS = 3 * AIM_SCENE_FLOW_AZIMUTH + 2,
-    AIM_SCENE_FLOW_MAX_POINTS = 256,
-    AIM_SCENE_FLOW_MAX_BACKTRACK = 12
+    AIM_SCENE_FLOW_MAX_POINTS = 256
 };
 
 typedef struct aim_scene_flow_source {
@@ -580,17 +579,6 @@ static double aim_scene_dist3(const double a[3], const double b[3])
     return hypot(hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2]);
 }
 
-static int32_t aim_scene_flow_eval(const aim_wfn *wfn, const double xyz[3], double jet[10])
-{
-    memset(jet, 0, 10u * sizeof(*jet));
-    int32_t rc = aim_eval_density_jet(wfn, xyz, 1, jet, NULL, NULL, NULL);
-    if (rc != AIM_OK && rc != AIM_ERR_PRECISION) return rc;
-    if (!isfinite(jet[0]) || !isfinite(jet[1]) || !isfinite(jet[2]) || !isfinite(jet[3])) return AIM_ERR_RANGE;
-    return AIM_OK;
-}
-
-/* A normalized-gradient Euler step is accepted only after the analytic density jet proves an actual decrease.
- * At most AIM_SCENE_FLOW_MAX_BACKTRACK additional jet evaluations are made per output segment. */
 static void aim_scene_project_point(const aim_sym_group *grp, const int32_t *ops, int32_t n_ops,
                                     const double xyz[3], double out[3])
 {
@@ -621,49 +609,130 @@ static void aim_scene_project_vec(const aim_sym_group *grp, const int32_t *ops, 
     }
 }
 
+typedef struct aim_scene_flow_ode_ctx {
+    const aim_wfn *wfn;
+    const aim_sym_group *grp;
+    const int32_t *stabilizer;
+    int32_t n_stabilizer;
+    double projection_tol;
+} aim_scene_flow_ode_ctx;
+
+static int32_t aim_scene_flow_ode_eval(void *user, const double xyz[3], int32_t order,
+                                       double *rho_out, double grad_out[3], double hess_out[9])
+{
+    const aim_scene_flow_ode_ctx *fctx = (const aim_scene_flow_ode_ctx *)user;
+    if (!fctx || !fctx->wfn || !xyz || !rho_out) return AIM_ERR_ARG;
+    double projected[3], grad_raw[3] = {0.0, 0.0, 0.0}, hess_raw[9] = {0.0};
+    aim_scene_project_point(fctx->grp, fctx->stabilizer, fctx->n_stabilizer, xyz, projected);
+    int32_t rc = aim_scene_wfn_source_eval((void *)fctx->wfn, projected, order, NULL,
+                                           rho_out, order >= 1 ? grad_raw : NULL,
+                                           order >= 2 ? hess_raw : NULL);
+    if (rc != AIM_OK) return rc;
+    if (order >= 1 && grad_out) {
+        aim_scene_project_vec(fctx->grp, fctx->stabilizer, fctx->n_stabilizer, grad_raw, grad_out);
+    }
+    if (order >= 2 && hess_out) {
+        double proj[3][3] = {{0.0}};
+        if (!fctx->grp || !fctx->stabilizer || fctx->n_stabilizer <= 1) {
+            for (int32_t i = 0; i < 3; ++i) proj[i][i] = 1.0;
+        } else {
+            const double inv_n = 1.0 / (double)fctx->n_stabilizer;
+            for (int32_t q = 0; q < fctx->n_stabilizer; ++q) {
+                const double *rot = fctx->grp->ops[fctx->stabilizer[q]].R;
+                for (int32_t i = 0; i < 3; ++i) {
+                    for (int32_t j = 0; j < 3; ++j) proj[i][j] += inv_n * rot[3 * i + j];
+                }
+            }
+        }
+        for (int32_t i = 0; i < 3; ++i) {
+            for (int32_t j = 0; j < 3; ++j) {
+                double value = 0.0;
+                for (int32_t a = 0; a < 3; ++a) {
+                    for (int32_t b = 0; b < 3; ++b) {
+                        value += proj[a][i] * hess_raw[3 * a + b] * proj[b][j];
+                    }
+                }
+                hess_out[3 * i + j] = value;
+            }
+        }
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_scene_flow_stage_guard(void *user, const double x_start[3], const double x_stage[3])
+{
+    (void)x_start;
+    const aim_scene_flow_ode_ctx *fctx = (const aim_scene_flow_ode_ctx *)user;
+    if (!fctx || !x_stage) return 0;
+    double projected[3];
+    aim_scene_project_point(fctx->grp, fctx->stabilizer, fctx->n_stabilizer, x_stage, projected);
+    return aim_scene_dist3(x_stage, projected) <= fctx->projection_tol;
+}
+
 static int32_t aim_scene_trace_gradflow(const aim_wfn *wfn, const double start[3],
                                         const aim_sym_group *grp, const int32_t *stabilizer, int32_t n_stabilizer,
                                         double *pts_xyz, int32_t *n_pts_out)
 {
     if (!wfn || !start || !pts_xyz || !n_pts_out) return AIM_ERR_ARG;
     *n_pts_out = 0;
-    double p[3], jet[10];
+    const double scale = 1.0 + fmax(fabs(start[0]), fmax(fabs(start[1]), fabs(start[2])));
+    aim_scene_flow_ode_ctx fctx = {
+        wfn, grp, stabilizer, n_stabilizer, fmax(128.0 * DBL_EPSILON * scale, 1e-9)
+    };
+    const aim_ode3_problem prob = {aim_scene_flow_ode_eval, aim_scene_flow_stage_guard, &fctx, -1, 1e-9};
+    const aim_ode3_ctrl ctrl = {
+        1e-6,
+        0.0,
+        0.10,
+        6e-11,
+        0.06,
+        0.0,
+        0.0,
+        3.0,
+        4,
+        1,
+        16,
+        1,
+        0
+    };
+    double p[3], rho = 0.0, grad[3] = {0.0, 0.0, 0.0}, gn = 0.0, u[3] = {0.0, 0.0, 0.0};
     aim_scene_project_point(grp, stabilizer, n_stabilizer, start, p);
-    int32_t rc = aim_scene_flow_eval(wfn, p, jet);
+    int32_t evals = 0;
+    int32_t rc = aim_ode3_eval_unit(&prob, p, u, &rho, grad, &gn, &evals);
+    if (rc == AIM_ERR_CONVERGE || (rc == AIM_OK && rho <= 1e-4)) return AIM_OK;
     if (rc != AIM_OK) return rc;
-    if (jet[0] <= 1e-4) return AIM_OK;
     memcpy(pts_xyz, p, 3u * sizeof(double));
     int32_t n_pts = 1;
     double step = 0.025;
+    int32_t rejections = 0, rodas_steps_left = 0, rodas_count = 0;
     for (int32_t iter = 1; iter < AIM_SCENE_FLOW_MAX_POINTS; ++iter) {
-        const double rho = jet[0];
-        const double grad_raw[3] = {jet[1], jet[2], jet[3]};
-        double grad[3];
-        aim_scene_project_vec(grp, stabilizer, n_stabilizer, grad_raw, grad);
-        const double gn = hypot(hypot(grad[0], grad[1]), grad[2]);
-        if (rho <= 1e-4 || !(gn > 1e-9) || !isfinite(gn)) break;
-        double h = step;
-        int accepted = 0;
-        double next[3], next_jet[10];
-        for (int32_t bt = 0; bt < AIM_SCENE_FLOW_MAX_BACKTRACK; ++bt) {
-            double trial[3];
-            for (int k = 0; k < 3; ++k) trial[k] = p[k] - h * grad[k] / gn;
-            aim_scene_project_point(grp, stabilizer, n_stabilizer, trial, next);
-            rc = aim_scene_flow_eval(wfn, next, next_jet);
-            if (rc != AIM_OK) return rc;
-            if (next_jet[0] < rho && rho - next_jet[0] > 8.0 * DBL_EPSILON * fmax(1.0, fabs(rho))) {
-                accepted = 1;
-                break;
-            }
-            h *= 0.5;
-            if (h < 1e-6) break;
+        if (rho <= 1e-4 || !(gn > prob.grad_floor)) break;
+        double next[3] = {p[0], p[1], p[2]};
+        double next_rho = rho, next_grad[3] = {grad[0], grad[1], grad[2]}, next_gn = gn;
+        double next_u[3] = {u[0], u[1], u[2]}, accepted = 0.0;
+        rc = aim_ode3_advance(&prob, &ctrl, p, next, &next_rho, next_grad, &next_gn, next_u,
+                              &step, &rejections, &rodas_steps_left, &rodas_count, &evals,
+                              &accepted, NULL);
+        if (rc == AIM_ERR_CONVERGE) break;
+        if (rc != AIM_OK) return rc;
+        double projected_next[3];
+        aim_scene_project_point(grp, stabilizer, n_stabilizer, next, projected_next);
+        memcpy(next, projected_next, sizeof(next));
+        rc = aim_scene_flow_ode_eval(&fctx, next, 1, &next_rho, next_grad, NULL);
+        if (rc != AIM_OK) return rc;
+        next_gn = hypot(hypot(next_grad[0], next_grad[1]), next_grad[2]);
+        if (!isfinite(next_gn) || !(next_rho < rho)) break;
+        if (next_gn > prob.grad_floor) {
+            const double inv_gn = -1.0 / next_gn;
+            for (int32_t d = 0; d < 3; ++d) next_u[d] = next_grad[d] * inv_gn;
         }
-        if (!accepted) break;
         memcpy(p, next, sizeof(p));
-        memcpy(jet, next_jet, sizeof(jet));
+        rho = next_rho;
+        memcpy(grad, next_grad, sizeof(grad));
+        gn = next_gn;
+        memcpy(u, next_u, sizeof(u));
         memcpy(pts_xyz + 3 * n_pts, p, 3u * sizeof(double));
         ++n_pts;
-        step = fmin(0.06, h * 1.35);
     }
     *n_pts_out = n_pts;
     return AIM_OK;
@@ -1662,7 +1731,8 @@ static int32_t aim_scene_add_symmetry_planes(const aim_sym_group *grp, aim_scene
         return AIM_OK;
     }
     sc->symmetry_operations = grp->n_ops;
-    snprintf(sc->symmetry_group, sizeof(sc->symmetry_group), "%s", grp->schoenflies);
+    snprintf(sc->symmetry_group, sizeof(sc->symmetry_group), "%.*s",
+             (int)sizeof(sc->symmetry_group) - 1, grp->schoenflies);
     sc->n_symmetry_planes = n_planes;
     sc->symmetry_planes = planes;
     for (int32_t p = 0; p < n_planes; ++p) {
