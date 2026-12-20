@@ -2239,6 +2239,9 @@ static void aim_ray_radial_channels(const aim_basin_field *fd, const aim_ray_tol
             }
             if (!good && k.n_coordinate_limit_nodes == 0 && p.depth < max_depth) {
                 tot->n_points += k.n_points;
+                /* The rejected estimate is discarded, but its exact ownership work still happened. Preserve only
+                 * the work counters here; aim_ray_accum_add below remains reserved for accepted physical values. */
+                aim_ray_work_add(&tot->work, &k.work);
                 const double mid = 0.5 * (p.a + p.b);
                 aim_rpanel right = p, left = p;
                 right.a = mid; left.b = mid;
