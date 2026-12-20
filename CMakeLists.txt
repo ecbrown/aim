@@ -1904,7 +1904,10 @@ if(AIM_HDF5_FOUND)
 endif()
 aim_add_c_test_pair(c_gasscf_xyz_ints gasscf_xyz_ints)
 aim_add_c_test_pair(c_response_si response_si)
-aim_add_c_test_pair(c_fci_stark fci_stark)
+aim_add_c_test_pair(c_fci_stark fci_stark LOCK fci_pair_archive_scratch)
+add_test(NAME c_fci_pair_archive COMMAND test_fci_stark_c --pair-archive)
+add_test(NAME c_fci_pair_archive_hosted COMMAND test_fci_stark_hosted_c --pair-archive)
+set_tests_properties(c_fci_pair_archive c_fci_pair_archive_hosted PROPERTIES RESOURCE_LOCK fci_pair_archive_scratch)
 add_test(NAME c_fci_joint_shielding COMMAND test_fci_stark_c --require-joint-shielding)
 add_test(NAME c_fci_joint_shielding_hosted COMMAND test_fci_stark_hosted_c --require-joint-shielding)
 
@@ -2661,7 +2664,7 @@ set(_aim_worker_tests c_warning_levels c_angular_bounds c_auto_scf c_nuclear_mod
     c_symmetry_off c_sym_inversion c_sym_state c_bie_sector c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid
     c_basins_k3)
 list(APPEND _aim_worker_tests c_cps_orbit c_bie_partition)
-set(_aim_configurable_worker_tests c_fci_stark c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
+set(_aim_configurable_worker_tests c_fci_stark c_fci_pair_archive c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
 list(APPEND AIM_SLOW_TESTS c_flow_wedge c_flow_determinism)
 list(APPEND AIM_SLOW_TESTS c_4c_adaptive_two_internal c_4c_adaptive_three_internal c_4c_adaptive_held_internal
@@ -2843,7 +2846,7 @@ foreach(t IN LISTS AIM_ALL_TESTS)
     set(_omp_serial TRUE)
   endif()
   if(AIM_LINALG_PROVIDER MATCHES "OpenBLAS" AND
-     t_pair MATCHES "^(c_fci_stark|c_fci_joint_shielding|c_h2p_lchem|c_params_subsystems)$")
+     t_pair MATCHES "^(c_fci_stark|c_fci_pair_archive|c_fci_joint_shielding|c_h2p_lchem|c_params_subsystems)$")
     # These tests select their AIM/OpenMP workers explicitly. Initialize the
     # default OpenMP team to one for providers that use it as the BLAS count.
     set(_omp_serial TRUE)

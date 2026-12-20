@@ -9,6 +9,7 @@
  *   4. General polyatomic Slater-determinant FCI (EPR-II, EPR-III, cc-pVDZ):
  *      exact 2-RDM energy closure, FCI state-interaction <Psi_0|Op|Psi_1>, and
  *      Multicomponent NEO-FCI + EPR-III Stark closure on H2+ / D2+ / HD+
+ *   --pair-archive: focused correlated H2 / seven-AO He triplet archive and format roundtrips
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -115,7 +116,8 @@ static int check_native_fci_pair_archive(const aim_wfn *source, int32_t n_electr
     int32_t status = AIM_OK;
     int ok = 0;
     int path_len = file_stem ? snprintf(path, sizeof(path), "%s/%s.wfx", AIM_BINARY_DIR, file_stem) : -1;
-    if (!source || !file_stem || path_len < 0 || (size_t)path_len >= sizeof(path)) goto done;
+    if (!source || !file_stem || !isfinite(expected_energy) || path_len < 0 ||
+        (size_t)path_len >= sizeof(path)) goto done;
     if (aim_wfn_pair_density_unavailable(source, reason, sizeof(reason)) != 0 ||
         aim_wfn_rdm_archive_copy(source, &archive) != AIM_OK || !archive ||
         aim_rdm_archive_state_count(archive) != 1u || aim_rdm_archive_record_count(archive) != 2u ||
@@ -204,6 +206,72 @@ done:
     return ok ? 0 : 1;
 }
 
+static int check_native_fci_pair_regressions(aim_ctx *ctx, const aim_fci_result *existing_h2,
+                                             const char *h2_file_stem, const char *he_file_stem)
+{
+    const double Z_h2[2] = {1.0, 1.0};
+    const double xyz_h2[6] = {0.0, 0.0, -0.7, 0.0, 0.0, 0.7};
+    const double Z_he[1] = {2.0}, xyz_he[3] = {0.0, 0.0, 0.0};
+    const int32_t shell_atom[5] = {0, 0, 0, 0, 0};
+    const int32_t shell_l[5] = {0, 0, 0, 0, 1};
+    const int32_t shell_nprim[5] = {1, 1, 1, 1, 1};
+    const double exponents[5] = {8.0, 2.2, 0.65, 0.18, 1.1};
+    const double coefficients[5] = {1.0, 1.0, 1.0, 1.0, 1.0};
+    const double seed_occ[1] = {1.0};
+    const double seed_mo[7] = {1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    aim_fci_config he_cfg;
+    aim_fci_result h2_owned = {0}, he = {0};
+    aim_wfn *he_basis = NULL;
+    const aim_fci_result *h2 = existing_h2;
+    int failed = 0;
+    if (!ctx || !h2_file_stem || !he_file_stem) return 1;
+    if (!h2) {
+        aim_fci_config h2_cfg;
+        aim_fci_config_default(&h2_cfg);
+        h2_cfg.basis_name = "cc-pvdz";
+        h2_cfg.n_roots = 1;
+        if (aim_run_fci(ctx, 2, Z_h2, NULL, xyz_h2, &h2_cfg, &h2_owned) != AIM_OK) {
+            fprintf(stderr, "FAIL: H2 cc-pVDZ FCI for native pair archive\n");
+            failed = 1;
+            goto done;
+        }
+        h2 = &h2_owned;
+    }
+    if (!h2->root_wfn || !h2->root_wfn[0] || !h2->energies_ha ||
+        !(fabs(h2->two_rdm_energy_err_ha) < 1e-11) ||
+        check_native_fci_pair_archive(h2->root_wfn[0], 2, 0, 0.0, h2->energies_ha[0], 1,
+                                      h2_file_stem) != 0) {
+        fprintf(stderr, "FAIL: correlated H2 native FCI pair archive\n");
+        failed = 1;
+        goto done;
+    }
+    he_basis = aim_wfn_create_gto(1, Z_he, xyz_he, 5, shell_atom, shell_l, shell_nprim,
+                                  exponents, coefficients, 0, 0, 1, seed_occ, seed_mo);
+    if (!he_basis) {
+        fprintf(stderr, "FAIL: He triplet seven-AO FCI basis setup\n");
+        failed = 1;
+        goto done;
+    }
+    aim_fci_config_default(&he_cfg);
+    he_cfg.template_basis_wfn = he_basis;
+    he_cfg.multiplicity = 3;
+    he_cfg.n_roots = 1;
+    if (aim_run_fci(ctx, 1, Z_he, NULL, xyz_he, &he_cfg, &he) != AIM_OK ||
+        he.n_mo != 7 || he.n_alpha != 2 || he.n_beta != 0 || he.n_det != 21 ||
+        !he.root_wfn || !he.root_wfn[0] || !he.energies_ha ||
+        !(fabs(he.two_rdm_energy_err_ha) < 1e-11) ||
+        check_native_fci_pair_archive(he.root_wfn[0], 2, 3, 1.0, he.energies_ha[0], 0,
+                                      he_file_stem) != 0) {
+        fprintf(stderr, "FAIL: He triplet seven-AO native FCI pair archive\n");
+        failed = 1;
+    }
+done:
+    aim_fci_result_free(&he);
+    aim_wfn_destroy(he_basis);
+    aim_fci_result_free(&h2_owned);
+    return failed;
+}
+
 static int require_joint_pauli_shielding(void)
 {
     int failed = 0;
@@ -244,6 +312,19 @@ static int require_joint_pauli_shielding(void)
 int main(int argc, char **argv)
 {
     CHECK(aim_test_serial_openblas(), "serial OpenBLAS test budget");
+    if (argc == 2 && strcmp(argv[1], "--pair-archive") == 0) {
+        aim_ctx *pair_ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+        if (!pair_ctx) {
+            fprintf(stderr, "FAIL: aim_ctx_create for native pair archive regressions\n");
+            return 1;
+        }
+        int pair_status = check_native_fci_pair_regressions(
+            pair_ctx, NULL, "fci_pair_archive_quick_h2", "fci_pair_archive_quick_he_triplet");
+        aim_ctx_destroy(pair_ctx);
+        if (pair_status != 0) return pair_status;
+        printf("PASS: native FCI H2/He pair archive and WFX/HDF5 roundtrips.\n");
+        return 0;
+    }
     if (argc == 2 && strcmp(argv[1], "--require-joint-shielding") == 0)
         return require_joint_pauli_shielding();
 
@@ -479,9 +560,9 @@ int main(int argc, char **argv)
         CHECK(res.energies_ha[0] < -1.145, "H2 cc-pVDZ FCI below RHF");
         CHECK(fabs(res.two_rdm_energy_err_ha) < 1e-11, "H2 exact 2-RDM energy reconstruction");
         CHECK(res.root_wfn[0] != NULL && res.root_wfn[1] != NULL, "FCI root wavefunctions built");
-        CHECK(check_native_fci_pair_archive(res.root_wfn[0], 2, 0, 0.0, res.energies_ha[0], 1,
-                                            "fci_pair_archive_h2_correlated") == 0,
-              "correlated H2 full-state pair archive, contraction, and WFX roundtrip");
+        CHECK(check_native_fci_pair_regressions(ctx, &res, "fci_pair_archive_h2_correlated",
+                                                "fci_pair_archive_he_triplet") == 0,
+              "correlated H2 and maximum-Ms He triplet pair archives and WFX/HDF5 roundtrips");
 
         aim_state_interaction_atom si_at[2];
         aim_state_interaction_report si_rep;
@@ -497,37 +578,6 @@ int main(int argc, char **argv)
         CHECK(fabs(si_rep.overlap_01) < 1e-10, "orthogonal FCI root transition density trace");
         CHECK(fabs(si_rep.closure_error_mu) < 1e-10, "FCI transition dipole closes over the raw basin integrals");
         aim_fci_result_free(&res);
-
-        /* The He triplet has a seven-function real basis and the maximum-Ms CI sector is spin-pure S=1. */
-        {
-            const double Z_he[1] = {2.0}, xyz_he[3] = {0.0, 0.0, 0.0};
-            const int32_t shell_atom[5] = {0, 0, 0, 0, 0};
-            const int32_t shell_l[5] = {0, 0, 0, 0, 1};
-            const int32_t shell_nprim[5] = {1, 1, 1, 1, 1};
-            const double exponents[5] = {8.0, 2.2, 0.65, 0.18, 1.1};
-            const double coefficients[5] = {1.0, 1.0, 1.0, 1.0, 1.0};
-            const double seed_occ[1] = {1.0};
-            const double seed_mo[7] = {1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-            aim_wfn *he_basis = aim_wfn_create_gto(1, Z_he, xyz_he, 5, shell_atom, shell_l,
-                                                   shell_nprim, exponents, coefficients, 0, 0,
-                                                   1, seed_occ, seed_mo);
-            aim_fci_config he_cfg;
-            aim_fci_config_default(&he_cfg);
-            he_cfg.template_basis_wfn = he_basis;
-            he_cfg.multiplicity = 3;
-            he_cfg.n_roots = 1;
-            aim_fci_result he = {0};
-            CHECK(he_basis != NULL && aim_run_fci(ctx, 1, Z_he, NULL, xyz_he, &he_cfg, &he) == AIM_OK,
-                  "He triplet seven-AO real FCI");
-            CHECK(he.n_mo == 7 && he.n_alpha == 2 && he.n_beta == 0 && he.n_det == 21 &&
-                  he.root_wfn[0] != NULL && fabs(he.two_rdm_energy_err_ha) < 1e-11,
-                  "He triplet is the exact maximal-Ms seven-AO CI state");
-            CHECK(check_native_fci_pair_archive(he.root_wfn[0], 2, 3, 1.0, he.energies_ha[0], 0,
-                                                "fci_pair_archive_he_triplet") == 0,
-                  "He triplet full-state pair archive, spin identity, and WFX rehydration");
-            aim_fci_result_free(&he);
-            aim_wfn_destroy(he_basis);
-        }
 
         /* The first neutral transition can be spin-forbidden. For the ion,
          * direct one-electron diagonalization in cc-pVDZ (PySCF/libcint)
