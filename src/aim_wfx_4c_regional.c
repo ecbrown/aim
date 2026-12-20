@@ -444,9 +444,9 @@ static int aim_4c_regional_fixes_point(const aim_sym_group *group, const aim_sym
  * and every point-nucleus partition origin individually. The latter keeps
  * the puncture partition unity pointwise invariant; basin and scalar field
  * invariance are checked before any reduced angular measure is accepted. */
-static int32_t aim_4c_regional_prepare_fold(
+static int32_t aim_4c_regional_prepare_fold_mode(
     const aim_sym_group *group, const aim_basin_field *field, aim_4c_regional_sampler *sampler,
-    aim_basin_channel_field *channels)
+    aim_basin_channel_field *channels, int32_t allow_mirror)
 {
     channels->phi_fold = 1;
     channels->symmetry_certified = channels->channels_invariant = 0;
@@ -459,13 +459,17 @@ static int32_t aim_4c_regional_prepare_fold(
         return 1;
     }
     const double *e1 = &wedge.frame[0], *e2 = &wedge.frame[3], *pole = &wedge.frame[6];
-    const int32_t n_rot = wedge.n_fold_phi > 0 ? wedge.n_fold_phi : 1;
-    const int32_t use_phi_mirror = wedge.mirror_phi != 0;
-    const int32_t fold = n_rot * (use_phi_mirror ? 2 : 1);
-    if (!wedge.has_wedge_sector || fold < 2 || fold > AIM_FLOW_WEDGE_MAX_OPS || fabs(wedge.phi_min) > 2e-8 ||
-        fabs((wedge.phi_max - wedge.phi_min) - 2.0 * AIM_PI / (double)fold) > 2e-8) goto done;
+    const int32_t use_phi_mirror = allow_mirror && wedge.mirror_phi;
+    if (use_phi_mirror) {
+        const int32_t expected_fold = 2 * wedge.n_fold_phi;
+        if (!wedge.has_wedge_sector || expected_fold < 2 || expected_fold > AIM_FLOW_WEDGE_MAX_OPS ||
+            fabs(wedge.phi_min) > 2e-8 ||
+            fabs((wedge.phi_max - wedge.phi_min) - 2.0 * AIM_PI / (double)expected_fold) > 2e-8) goto done;
+    }
 
     int32_t op_index[AIM_SYM_MAX_OPS], n_ops = 0, n_rot_ops = 0, n_mirror_ops = 0;
+    double op_angle[AIM_SYM_MAX_OPS];
+    uint8_t op_mirror[AIM_SYM_MAX_OPS];
     uint8_t rot_used[AIM_SYM_MAX_OPS] = {0};
     uint8_t mirror_used[AIM_SYM_MAX_OPS] = {0};
     for (int32_t k = 0; k < wedge.n_stab_ops; ++k) {
@@ -502,23 +506,34 @@ static int32_t aim_4c_regional_prepare_fold(
 
         double angle = atan2(local[3], local[0]);
         if (angle < 0.0) angle += 2.0 * AIM_PI;
+        if (n_ops >= AIM_SYM_MAX_OPS || !isfinite(angle)) goto done;
+        op_index[n_ops] = i;
+        op_angle[n_ops] = angle;
+        op_mirror[n_ops] = (uint8_t)(is_phi_mirror != 0);
+        ++n_ops;
+        if (is_phi_mirror) ++n_mirror_ops;
+        else ++n_rot_ops;
+    }
+    /* A site descriptor with an uncertifiable mirror coset may still admit a cyclic subgroup. For that subgroup,
+     * discover the order from the actual fixed-origin rotations, independently of the wedge descriptor. */
+    const int32_t n_rot = use_phi_mirror ? wedge.n_fold_phi : n_rot_ops;
+    const int32_t fold = n_rot * (use_phi_mirror ? 2 : 1);
+    if (fold < 2 || fold > AIM_FLOW_WEDGE_MAX_OPS || n_rot < 1 || n_rot_ops != n_rot ||
+        n_mirror_ops != (use_phi_mirror ? n_rot : 0) || n_ops != fold) goto done;
+    for (int32_t k = 0; k < n_ops; ++k) {
+        const double angle = op_angle[k];
         const int32_t slot = (int32_t)lround(angle * n_rot / (2.0 * AIM_PI)) % n_rot;
         if (slot < 0 || slot >= n_rot ||
             fabs(remainder(angle - 2.0 * AIM_PI * slot / n_rot, 2.0 * AIM_PI)) > 2e-8) goto done;
-        if (is_rotation) {
-            if (rot_used[slot]) goto done;
-            rot_used[slot] = 1;
-            ++n_rot_ops;
-        } else {
+        if (op_mirror[k]) {
             if (mirror_used[slot]) goto done;
             mirror_used[slot] = 1;
-            ++n_mirror_ops;
+        } else {
+            if (rot_used[slot]) goto done;
+            rot_used[slot] = 1;
         }
-        if (n_ops >= AIM_SYM_MAX_OPS) goto done;
-        op_index[n_ops++] = i;
     }
-    if (n_rot_ops != n_rot || n_mirror_ops != (use_phi_mirror ? n_rot : 0) || n_ops != fold ||
-        (use_phi_mirror && !mirror_used[0])) goto done;
+    if (use_phi_mirror && !mirror_used[0]) goto done;
     for (int32_t k = 0; k < n_rot; ++k)
         if (!rot_used[k] || (use_phi_mirror && !mirror_used[k])) goto done;
 
@@ -559,6 +574,15 @@ static int32_t aim_4c_regional_prepare_fold(
 done:
     aim_sym_site_wedge_free(&wedge);
     return channels->phi_fold;
+}
+
+static int32_t aim_4c_regional_prepare_fold(
+    const aim_sym_group *group, const aim_basin_field *field, aim_4c_regional_sampler *sampler,
+    aim_basin_channel_field *channels)
+{
+    const int32_t fold = aim_4c_regional_prepare_fold_mode(group, field, sampler, channels, 1);
+    if (fold > 1) return fold;
+    return aim_4c_regional_prepare_fold_mode(group, field, sampler, channels, 0);
 }
 
 static void aim_4c_regional_set_atom(
