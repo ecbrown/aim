@@ -515,6 +515,181 @@ static void aim_4c_hermite_R_arb(
     }
 }
 
+static int32_t aim_4c_primitive_pair_E(
+    const aim_prim_term *a, const aim_prim_term *b,
+    double *Ex, double *Ey, double *Ez, size_t capacity,
+    double *product_exponent_out, double product_center_out[3], double *weight_out)
+{
+    if (!a || !b || !Ex || !Ey || !Ez || !product_exponent_out || !product_center_out || !weight_out)
+        return AIM_ERR_ARG;
+    if (!isfinite(a->alpha) || !(a->alpha > 0.0) || !isfinite(b->alpha) || !(b->alpha > 0.0) ||
+        !isfinite(a->weight) || !isfinite(b->weight)) return AIM_ERR_ARG;
+    int32_t la[3], lb[3], max_la = 0, max_lb = 0;
+    for (int32_t axis = 0; axis < 3; ++axis) {
+        if (!isfinite(a->center[axis]) || !isfinite(b->center[axis]) ||
+            a->exp_xyz[axis] < 0 || a->exp_xyz[axis] > AIM_MAX_ANGULAR_MOMENTUM ||
+            b->exp_xyz[axis] < 0 || b->exp_xyz[axis] > AIM_MAX_ANGULAR_MOMENTUM)
+            return AIM_ERR_ARG;
+        la[axis] = a->exp_xyz[axis];
+        lb[axis] = b->exp_xyz[axis];
+        if (la[axis] > max_la) max_la = la[axis];
+        if (lb[axis] > max_lb) max_lb = lb[axis];
+    }
+    const size_t needed = (size_t)(max_la + 1) * (size_t)(max_lb + 1) *
+                          (size_t)(max_la + max_lb + 2);
+    if (needed > capacity) return AIM_ERR_RANGE;
+    const double p = a->alpha + b->alpha;
+    if (!isfinite(p) || !(p > 0.0)) return AIM_ERR_RANGE;
+    const double mu = a->alpha * b->alpha / p;
+    double r2 = 0.0;
+    for (int32_t axis = 0; axis < 3; ++axis) {
+        const double dx = a->center[axis] - b->center[axis];
+        r2 += dx * dx;
+        product_center_out[axis] = (a->alpha * a->center[axis] + b->alpha * b->center[axis]) / p;
+    }
+    const double kab = exp(-mu * r2);
+    if (!isfinite(kab)) return AIM_ERR_RANGE;
+    const double PmA[3] = {
+        product_center_out[0] - a->center[0],
+        product_center_out[1] - a->center[1],
+        product_center_out[2] - a->center[2]
+    };
+    const double PmB[3] = {
+        product_center_out[0] - b->center[0],
+        product_center_out[1] - b->center[1],
+        product_center_out[2] - b->center[2]
+    };
+    aim_md_1d_gen_dyn(la[0], lb[0], p, PmA[0], PmB[0], kab, Ex);
+    aim_md_1d_gen_dyn(la[1], lb[1], p, PmA[1], PmB[1], 1.0, Ey);
+    aim_md_1d_gen_dyn(la[2], lb[2], p, PmA[2], PmB[2], 1.0, Ez);
+    *product_exponent_out = p;
+    *weight_out = a->weight * b->weight;
+    return isfinite(*weight_out) ? AIM_OK : AIM_ERR_RANGE;
+}
+
+int32_t aim_4c_breit_retardation_primitive_integrals(
+    const aim_prim_term *a, const aim_prim_term *b,
+    const aim_prim_term *c, const aim_prim_term *d,
+    double hessian_out[6])
+{
+    if (!a || !b || !c || !d || !hessian_out) return AIM_ERR_ARG;
+    int32_t la_sum = 0, lb_sum = 0, max_left = 0, max_right = 0;
+    for (int32_t axis = 0; axis < 3; ++axis) {
+        if (a->exp_xyz[axis] < 0 || b->exp_xyz[axis] < 0 ||
+            c->exp_xyz[axis] < 0 || d->exp_xyz[axis] < 0 ||
+            a->exp_xyz[axis] > AIM_MAX_ANGULAR_MOMENTUM || b->exp_xyz[axis] > AIM_MAX_ANGULAR_MOMENTUM ||
+            c->exp_xyz[axis] > AIM_MAX_ANGULAR_MOMENTUM || d->exp_xyz[axis] > AIM_MAX_ANGULAR_MOMENTUM)
+            return AIM_ERR_ARG;
+        const int32_t la = a->exp_xyz[axis] + b->exp_xyz[axis];
+        const int32_t lb = c->exp_xyz[axis] + d->exp_xyz[axis];
+        la_sum += la;
+        lb_sum += lb;
+        if (a->exp_xyz[axis] > max_left) max_left = a->exp_xyz[axis];
+        if (c->exp_xyz[axis] > max_left) max_left = c->exp_xyz[axis];
+        if (b->exp_xyz[axis] > max_right) max_right = b->exp_xyz[axis];
+        if (d->exp_xyz[axis] > max_right) max_right = d->exp_xyz[axis];
+    }
+    const int32_t L = la_sum + lb_sum + 2;
+    if (L < 2 || L > INT32_MAX / 16) return AIM_ERR_RANGE;
+    const size_t e_capacity = (size_t)(max_left + 1) * (size_t)(max_right + 1) *
+                              (size_t)(max_left + max_right + 2);
+    if (e_capacity > SIZE_MAX / (6u * sizeof(double))) return AIM_ERR_RANGE;
+    double *E = (double *)calloc(6u * e_capacity, sizeof(double));
+    double *F = (double *)calloc((size_t)L + 1u, sizeof(double));
+    double *seed = (double *)calloc((size_t)L + 1u, sizeof(double));
+    aim_4c_ref_herm_tab htab;
+    memset(&htab, 0, sizeof(htab));
+    int32_t rc = aim_4c_ref_herm_tab_init(L, &htab);
+    double *RK = rc == AIM_OK ? (double *)calloc((size_t)htab.nh, sizeof(double)) : NULL;
+    if (!E || !F || !seed || !RK) {
+        free(E); free(F); free(seed); free(RK);
+        aim_4c_ref_herm_tab_free(&htab);
+        return rc == AIM_OK ? AIM_ERR_NOMEM : rc;
+    }
+    double pa = 0.0, pb = 0.0, wa = 0.0, wb = 0.0, Pa[3], Pb[3];
+    rc = aim_4c_primitive_pair_E(a, b, E, E + e_capacity, E + 2u * e_capacity,
+                                 e_capacity, &pa, Pa, &wa);
+    if (rc == AIM_OK)
+        rc = aim_4c_primitive_pair_E(c, d, E + 3u * e_capacity, E + 4u * e_capacity,
+                                     E + 5u * e_capacity, e_capacity, &pb, Pb, &wb);
+    if (rc != AIM_OK) {
+        free(E); free(F); free(seed); free(RK);
+        aim_4c_ref_herm_tab_free(&htab);
+        return rc;
+    }
+    const double sum_p = pa + pb;
+    const double theta = pa * pb / sum_p;
+    const double X[3] = {Pa[0] - Pb[0], Pa[1] - Pb[1], Pa[2] - Pb[2]};
+    const double T = theta * (X[0] * X[0] + X[1] * X[1] + X[2] * X[2]);
+    if (!isfinite(theta) || !(theta > 0.0) || !isfinite(T)) {
+        free(E); free(F); free(seed); free(RK);
+        aim_4c_ref_herm_tab_free(&htab);
+        return AIM_ERR_RANGE;
+    }
+    aim_4c_boys_arb(L, T, F);
+    const double gfac = pow(AIM_PI / sum_p, 1.5);
+    const double prefK2 = gfac * (-AIM_PI / (theta * theta));
+    const double Km0 = -((2.0 * T + 1.0) * F[0] + exp(-T));
+    seed[0] = prefK2 * Km0;
+    double m2tk = -2.0 * theta;
+    for (int32_t n = 1; n <= L; ++n) {
+        seed[n] = prefK2 * m2tk * (F[n - 1] - F[n]);
+        m2tk *= (-2.0 * theta);
+    }
+    aim_4c_hermite_R_arb(L, X, seed, &htab, RK);
+
+    const double *Ea[3] = {E, E + e_capacity, E + 2u * e_capacity};
+    const double *Eb[3] = {E + 3u * e_capacity, E + 4u * e_capacity, E + 5u * e_capacity};
+    const int32_t ma[3] = {a->exp_xyz[0] + b->exp_xyz[0],
+                           a->exp_xyz[1] + b->exp_xyz[1],
+                           a->exp_xyz[2] + b->exp_xyz[2]};
+    const int32_t mb[3] = {c->exp_xyz[0] + d->exp_xyz[0],
+                           c->exp_xyz[1] + d->exp_xyz[1],
+                           c->exp_xyz[2] + d->exp_xyz[2]};
+    const int32_t nta[3] = {a->exp_xyz[0] + b->exp_xyz[0] + 2,
+                            a->exp_xyz[1] + b->exp_xyz[1] + 2,
+                            a->exp_xyz[2] + b->exp_xyz[2] + 2};
+    const int32_t ntb[3] = {c->exp_xyz[0] + d->exp_xyz[0] + 2,
+                            c->exp_xyz[1] + d->exp_xyz[1] + 2,
+                            c->exp_xyz[2] + d->exp_xyz[2] + 2};
+    double hessian[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    for (int32_t tx = 0; tx <= ma[0]; ++tx)
+        for (int32_t ty = 0; ty <= ma[1]; ++ty)
+            for (int32_t tz = 0; tz <= ma[2]; ++tz) {
+                const double ea = wa * aim_md_1d_val(Ea[0], b->exp_xyz[0], nta[0], a->exp_xyz[0], b->exp_xyz[0], tx) *
+                                  aim_md_1d_val(Ea[1], b->exp_xyz[1], nta[1], a->exp_xyz[1], b->exp_xyz[1], ty) *
+                                  aim_md_1d_val(Ea[2], b->exp_xyz[2], nta[2], a->exp_xyz[2], b->exp_xyz[2], tz);
+                if (ea == 0.0) continue;
+                for (int32_t ux = 0; ux <= mb[0]; ++ux)
+                    for (int32_t uy = 0; uy <= mb[1]; ++uy)
+                        for (int32_t uz = 0; uz <= mb[2]; ++uz) {
+                            const double eb = wb * aim_md_1d_val(Eb[0], d->exp_xyz[0], ntb[0], c->exp_xyz[0], d->exp_xyz[0], ux) *
+                                              aim_md_1d_val(Eb[1], d->exp_xyz[1], ntb[1], c->exp_xyz[1], d->exp_xyz[1], uy) *
+                                              aim_md_1d_val(Eb[2], d->exp_xyz[2], ntb[2], c->exp_xyz[2], d->exp_xyz[2], uz);
+                            if (eb == 0.0) continue;
+                            const double e = ea * eb * (((ux + uy + uz) & 1) ? -1.0 : 1.0);
+                            const int32_t txu = tx + ux, tyu = ty + uy, tzu = tz + uz;
+                            hessian[0] += e * RK[aim_tuv_idx(txu + 2, tyu, tzu)];
+                            hessian[1] += e * RK[aim_tuv_idx(txu + 1, tyu + 1, tzu)];
+                            hessian[2] += e * RK[aim_tuv_idx(txu + 1, tyu, tzu + 1)];
+                            hessian[3] += e * RK[aim_tuv_idx(txu, tyu + 2, tzu)];
+                            hessian[4] += e * RK[aim_tuv_idx(txu, tyu + 1, tzu + 1)];
+                            hessian[5] += e * RK[aim_tuv_idx(txu, tyu, tzu + 2)];
+                        }
+            }
+    for (int32_t k = 0; k < 6; ++k) {
+        if (!isfinite(hessian[k])) {
+            free(E); free(F); free(seed); free(RK);
+            aim_4c_ref_herm_tab_free(&htab);
+            return AIM_ERR_PRECISION;
+        }
+        hessian_out[k] = hessian[k];
+    }
+    free(E); free(F); free(seed); free(RK);
+    aim_4c_ref_herm_tab_free(&htab);
+    return AIM_OK;
+}
+
 typedef struct aim_4c_nz_h_entry {
     uint8_t t, u, v;
     double val;

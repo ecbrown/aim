@@ -4254,17 +4254,19 @@ static int32_t aim_fci_rkb_contract(int rows, int pairs, int a2, int b2, const d
     return rc;
 }
 
-/* Field-free, no-pair Dirac-Coulomb-Gaunt pair operator in Hartree atomic
- * units. Each species supplies complete positive-energy RKB spinors. The
- * leading electrostatic charge-radius correction multiplies delta(r_a-r_b)
- * by -q_a q_b (2 pi/3) (<r²>_a+<r²>_b). The optional unsigned and unmodified
- * point Coulomb matrix serves independent 1/r expectations. Output index
- * [i,j,k,l] corresponds to the bra (i,k) and ket (j,l). */
+/* Field-free, no-pair Dirac-Coulomb-Gaunt pair operator and, when requested,
+ * exact Breit retardation in Hartree atomic units. Each species supplies
+ * complete positive-energy RKB spinors. The leading electrostatic charge-radius
+ * correction multiplies delta(r_a-r_b) by -q_a q_b (2 pi/3)
+ * (<r²>_a+<r²>_b). The optional Coulomb and retardation outputs are separate.
+ * Output index [i,j,k,l] corresponds to the bra (i,k) and ket (j,l). */
 static int32_t aim_fci_rkb_pair(const aim_wfn *geometry, const aim_fci_rkb_span_view *a, const aim_fci_rkb_span_view *b,
                                 double charge_product, double rms2_sum, double *h_re, double *h_im, double *coul_re,
-                                double *coul_im)
+                                double *coul_im, double *breit_re, double *breit_im)
 {
+    static const int hessian_component[3][3] = {{0, 1, 2}, {1, 3, 4}, {2, 4, 5}};
     if (!geometry || !a || !b || !h_re || !h_im || (coul_re == NULL) != (coul_im == NULL) ||
+        (breit_re == NULL) != (breit_im == NULL) ||
         !isfinite(charge_product) || !isfinite(rms2_sum) || rms2_sum < 0 || a->nraw <= 0 || b->nraw <= 0 ||
         a->nspin <= 0 || b->nspin <= 0)
         return AIM_ERR_ARG;
@@ -4278,6 +4280,7 @@ static int32_t aim_fci_rkb_pair(const aim_wfn *geometry, const aim_fci_rkb_span_
     int bp = (int)bp64, raw_n = a->nraw + b->nraw, nshell = 0, maxf = 0;
     size_t out_count = (size_t)a2 * b2, step = (size_t)bp * b2;
     int32_t rc = AIM_ERR_NOMEM;
+    const int need_breit = breit_re != NULL;
     aim_wfn raw = {0};
     raw.n_atoms = geometry->n_atoms;
     raw.atomic_Z = geometry->atomic_Z;
@@ -4289,6 +4292,7 @@ static int32_t aim_fci_rkb_pair(const aim_wfn *geometry, const aim_fci_rkb_span_
     aim_fci_rkb_shell *shell = NULL;
     double *bd = NULL, *ar = NULL, *ai = NULL, *vr = NULL, *vi = NULL;
     double *eri = NULL, *g = NULL, *delta = NULL;
+    double *breit_kernel[6] = {NULL, NULL, NULL, NULL, NULL, NULL};
     if (!raw.terms || !raw.ao_term_off)
         goto done;
     memcpy(raw.terms, a->terms, (size_t)a->nraw * sizeof(*raw.terms));
@@ -4327,19 +4331,25 @@ static int32_t aim_fci_rkb_pair(const aim_wfn *geometry, const aim_fci_rkb_span_
     size_t tile = (size_t)maxf * maxf;
     if (tile > INT32_MAX || tile > SIZE_MAX / sizeof(double) / tile ||
         (size_t)bp > SIZE_MAX / sizeof(double) / tile || (size_t)a2 > SIZE_MAX / sizeof(double) / tile ||
-        (size_t)b2 > SIZE_MAX / sizeof(double) / tile) {
+        (size_t)b2 > SIZE_MAX / sizeof(double) / tile ||
+        (need_breit && (size_t)bp > SIZE_MAX / (6u * sizeof(double)) / tile)) {
         rc = AIM_ERR_RANGE;
         goto done;
     }
     eri = calloc(tile * tile, sizeof(double));
     g = calloc(tile * (size_t)bp, sizeof(double));
     delta = rms2_sum > 0 ? calloc(tile * (size_t)bp, sizeof(double)) : NULL;
+    if (need_breit)
+        for (int32_t k = 0; k < 6; ++k) breit_kernel[k] = calloc(tile * (size_t)bp, sizeof(double));
     ar = calloc(tile * (size_t)a2, sizeof(double));
     ai = calloc(tile * (size_t)a2, sizeof(double));
     vr = calloc(tile * (size_t)b2, sizeof(double));
     vi = calloc(tile * (size_t)b2, sizeof(double));
     bd = calloc(8 * step, sizeof(double));
-    if (!eri || !g || (rms2_sum > 0 && !delta) || !ar || !ai || !vr || !vi || !bd) {
+    int breit_allocated = 1;
+    if (need_breit)
+        for (int32_t k = 0; k < 6; ++k) if (!breit_kernel[k]) breit_allocated = 0;
+    if (!eri || !g || (rms2_sum > 0 && !delta) || !ar || !ai || !vr || !vi || !bd || !breit_allocated) {
         rc = AIM_ERR_NOMEM;
         goto done;
     }
@@ -4357,6 +4367,10 @@ static int32_t aim_fci_rkb_pair(const aim_wfn *geometry, const aim_fci_rkb_span_
         memset(coul_re, 0, out_count * sizeof(double));
         memset(coul_im, 0, out_count * sizeof(double));
     }
+    if (need_breit) {
+        memset(breit_re, 0, out_count * sizeof(double));
+        memset(breit_im, 0, out_count * sizeof(double));
+    }
     for (int sa = 0; sa < nshell; ++sa)
         for (int sb = 0; sb <= sa; ++sb) {
             const aim_fci_rkb_shell *sx = shell + sa, *sy = shell + sb;
@@ -4364,6 +4378,9 @@ static int32_t aim_fci_rkb_pair(const aim_wfn *geometry, const aim_fci_rkb_span_
                 continue;
             int m = sx->n * sy->n;
             memset(g, 0, (size_t)m * bp * sizeof(double));
+            if (need_breit)
+                for (int32_t k = 0; k < 6; ++k)
+                    memset(breit_kernel[k], 0, (size_t)m * bp * sizeof(double));
             if (delta)
                 memset(delta, 0, (size_t)m * bp * sizeof(double));
             for (int sc = 0; sc < nshell; ++sc)
@@ -4390,6 +4407,13 @@ static int32_t aim_fci_rkb_pair(const aim_wfn *geometry, const aim_fci_rkb_span_
                                     g[idx] = eri[((size_t)row * su->n + iu) * sv->n + iv];
                                     if (delta)
                                         delta[idx] = aim_fci_ao_ov4_sum(&raw, x, y, a->nraw + u, a->nraw + v);
+                                    if (need_breit) {
+                                        double hessian[6];
+                                        rc = aim_4c_breit_retardation_primitive_integrals(
+                                            a->terms + x, a->terms + y, b->terms + u, b->terms + v, hessian);
+                                        if (rc != AIM_OK) goto done;
+                                        for (int32_t k = 0; k < 6; ++k) breit_kernel[k][idx] = hessian[k];
+                                    }
                                 }
                         }
                 }
@@ -4402,8 +4426,8 @@ static int32_t aim_fci_rkb_pair(const aim_wfn *geometry, const aim_fci_rkb_span_
                         if (x >= a->nraw || y >= a->nraw || (sa == sb && ix < iy))
                             continue;
                         size_t offset = (size_t)(ix * sy->n + iy) * a2;
-                    rc = aim_fci_rkb_bilinear(a, x, y, op, ar + offset, ai + offset);
-                    if (rc != AIM_OK) goto done;
+                        rc = aim_fci_rkb_bilinear(a, x, y, op, ar + offset, ai + offset);
+                        if (rc != AIM_OK) goto done;
                     }
                 const double *br = bd + 2 * op * step, *bi = br + step;
                 rc = aim_fci_rkb_contract(m, bp, a2, b2, g, ar, ai, br, bi,
@@ -4421,6 +4445,17 @@ static int32_t aim_fci_rkb_pair(const aim_wfn *geometry, const aim_fci_rkb_span_
                     if (rc != AIM_OK)
                         goto done;
                 }
+                if (need_breit && op > 0) {
+                    for (int op_b = 1; op_b < 4; ++op_b) {
+                        const int ax = op - 1, bx = op_b - 1;
+                        const int h_idx = hessian_component[ax][bx];
+                        const double *br_b = bd + 2 * op_b * step;
+                        const double *bi_b = br_b + step;
+                        rc = aim_fci_rkb_contract(m, bp, a2, b2, breit_kernel[h_idx], ar, ai,
+                                                  br_b, bi_b, 0.5, breit_re, breit_im, vr, vi);
+                        if (rc != AIM_OK) goto done;
+                    }
+                }
             }
         }
     rc = AIM_OK;
@@ -4433,6 +4468,7 @@ done:
     free(eri);
     free(g);
     free(delta);
+    for (int32_t k = 0; k < 6; ++k) free(breit_kernel[k]);
     if (shell)
         for (int i = 0; i < nshell; ++i)
             free(shell[i].raw);
@@ -4691,8 +4727,9 @@ int32_t aim_4c_spinor_integrals_build(
         !span->coefficient_re || !span->coefficient_im || !isfinite(span->c_light) || !(span->c_light > 0.0) ||
         !isfinite(span->orthonormal_tolerance) || !(span->orthonormal_tolerance > 0.0) ||
         span->positive_energy != 1 || span->fixed_projector != 1 || span->kinetic_balance != AIM_4C_KB_RKB ||
-        (operator_kind != AIM_4C_MOL_OPERATOR_DC && operator_kind != AIM_4C_MOL_OPERATOR_DCG))
-        return operator_kind == AIM_4C_MOL_OPERATOR_DCB ? AIM_ERR_UNSUPPORTED : AIM_ERR_ARG;
+        (operator_kind != AIM_4C_MOL_OPERATOR_DC && operator_kind != AIM_4C_MOL_OPERATOR_DCG &&
+         operator_kind != AIM_4C_MOL_OPERATOR_DCB))
+        return AIM_ERR_ARG;
     if (molecule->n_edf > 0 || molecule->em_london_giao || molecule->em_has_vec_potential ||
         molecule->em_has_gauge_origin || molecule->ext_efield[0] != 0.0 || molecule->ext_efield[1] != 0.0 ||
         molecule->ext_efield[2] != 0.0 || molecule->ext_bfield[0] != 0.0 || molecule->ext_bfield[1] != 0.0 ||
@@ -4756,10 +4793,13 @@ int32_t aim_4c_spinor_integrals_build(
     double *direct_im = (double *)calloc(n4, sizeof(double));
     double *coul_re = operator_kind == AIM_4C_MOL_OPERATOR_DC ? (double *)calloc(n4, sizeof(double)) : NULL;
     double *coul_im = operator_kind == AIM_4C_MOL_OPERATOR_DC ? (double *)calloc(n4, sizeof(double)) : NULL;
+    double *breit_re = operator_kind == AIM_4C_MOL_OPERATOR_DCB ? (double *)calloc(n4, sizeof(double)) : NULL;
+    double *breit_im = operator_kind == AIM_4C_MOL_OPERATOR_DCB ? (double *)calloc(n4, sizeof(double)) : NULL;
     int32_t *ao_off = (int32_t *)malloc((nprim + 1u) * sizeof(*ao_off));
     if (!result.atomic_Z || !result.atom_xyz || !result.nuclear_zeta || !result.h_re || !result.h_im || !result.g_re || !result.g_im ||
-        !direct_re || !direct_im || (operator_kind == AIM_4C_MOL_OPERATOR_DC && (!coul_re || !coul_im)) || !ao_off) {
-        free(direct_re); free(direct_im); free(coul_re); free(coul_im); free(ao_off);
+        !direct_re || !direct_im || (operator_kind == AIM_4C_MOL_OPERATOR_DC && (!coul_re || !coul_im)) ||
+        (operator_kind == AIM_4C_MOL_OPERATOR_DCB && (!breit_re || !breit_im)) || !ao_off) {
+        free(direct_re); free(direct_im); free(coul_re); free(coul_im); free(breit_re); free(breit_im); free(ao_off);
         aim_4c_spinor_integrals_free(&result);
         return AIM_ERR_NOMEM;
     }
@@ -4774,7 +4814,7 @@ int32_t aim_4c_spinor_integrals_build(
         result.time_reverse_phase_re = (double *)malloc(n * sizeof(double));
         result.time_reverse_phase_im = (double *)malloc(n * sizeof(double));
         if (!result.time_reverse_partner || !result.time_reverse_phase_re || !result.time_reverse_phase_im) {
-            free(direct_re); free(direct_im); free(coul_re); free(coul_im); free(ao_off);
+            free(direct_re); free(direct_im); free(coul_re); free(coul_im); free(breit_re); free(breit_im); free(ao_off);
             aim_4c_spinor_integrals_free(&result);
             return AIM_ERR_NOMEM;
         }
@@ -4785,7 +4825,7 @@ int32_t aim_4c_spinor_integrals_build(
     if (span->source_spinor_index) {
         result.source_spinor_index = (int32_t *)malloc(n * sizeof(int32_t));
         if (!result.source_spinor_index) {
-            free(direct_re); free(direct_im); free(coul_re); free(coul_im); free(ao_off);
+            free(direct_re); free(direct_im); free(coul_re); free(coul_im); free(breit_re); free(breit_im); free(ao_off);
             aim_4c_spinor_integrals_free(&result);
             return AIM_ERR_NOMEM;
         }
@@ -4794,7 +4834,7 @@ int32_t aim_4c_spinor_integrals_build(
     if (span->span_source) {
         size_t source_len = strlen(span->span_source);
         if (source_len >= sizeof(result.span_source)) {
-            free(direct_re); free(direct_im); free(coul_re); free(coul_im); free(ao_off);
+            free(direct_re); free(direct_im); free(coul_re); free(coul_im); free(breit_re); free(breit_im); free(ao_off);
             aim_4c_spinor_integrals_free(&result);
             return AIM_ERR_RANGE;
         }
@@ -4814,8 +4854,14 @@ int32_t aim_4c_spinor_integrals_build(
         span->n_primitives, span->n_spinors, span->terms, span->coefficient_re, span->coefficient_im
     };
     if (rc == AIM_OK)
-        rc = aim_fci_rkb_pair(&raw, &view, &view, 1.0, 0.0, direct_re, direct_im, coul_re, coul_im);
+        rc = aim_fci_rkb_pair(&raw, &view, &view, 1.0, 0.0, direct_re, direct_im, coul_re, coul_im,
+                              breit_re, breit_im);
     if (rc == AIM_OK) {
+        if (operator_kind == AIM_4C_MOL_OPERATOR_DCB)
+            for (size_t i = 0; i < n4; ++i) {
+                direct_re[i] += breit_re[i];
+                direct_im[i] += breit_im[i];
+            }
         const double *chosen_re = operator_kind == AIM_4C_MOL_OPERATOR_DC ? coul_re : direct_re;
         const double *chosen_im = operator_kind == AIM_4C_MOL_OPERATOR_DC ? coul_im : direct_im;
         rc = aim_4c_spinor_antisymmetrize(span->n_spinors, chosen_re, chosen_im, result.g_re, result.g_im);
@@ -4823,7 +4869,7 @@ int32_t aim_4c_spinor_integrals_build(
     if (rc == AIM_OK)
         rc = aim_4c_spinor_integrals_check_symmetry(span->n_spinors, result.h_re, result.h_im,
                                                     result.g_re, result.g_im);
-    free(direct_re); free(direct_im); free(coul_re); free(coul_im); free(ao_off);
+    free(direct_re); free(direct_im); free(coul_re); free(coul_im); free(breit_re); free(breit_im); free(ao_off);
     if (rc != AIM_OK) {
         aim_4c_spinor_integrals_free(&result);
         return rc;
@@ -5205,7 +5251,8 @@ static int32_t aim_fci_dirac_coulomb_gaunt(const aim_wfn *geom, int nsp, const i
         const aim_fci_rkb_span_view span_b = {
             basis[b].nraw, basis[b].nspin, basis[b].terms, basis[b].re, basis[b].im
         };
-        rc = aim_fci_rkb_pair(geom, &span_a, &span_b, charge[a] * charge[b], radius2, pr[k], pi[k], jr[k], ji[k]);
+        rc = aim_fci_rkb_pair(geom, &span_a, &span_b, charge[a] * charge[b], radius2,
+                              pr[k], pi[k], jr[k], ji[k], NULL, NULL);
         if (rc != AIM_OK)
             goto cleanup;
     }

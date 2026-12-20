@@ -380,7 +380,7 @@ enum {
 enum {
     AIM_4C_MOL_OPERATOR_DC = 1,
     AIM_4C_MOL_OPERATOR_DCG = 2, /* DC plus the exact Gaunt kernel */
-    AIM_4C_MOL_OPERATOR_DCB = 3  /* currently refused: no exact Breit kernel here */
+    AIM_4C_MOL_OPERATOR_DCB = 3  /* DCG plus the exact Breit retardation kernel */
 };
 
 typedef struct aim_4c_spinor_span {
@@ -428,15 +428,13 @@ typedef struct aim_4c_spinor_integrals {
     double *h_re, *h_im; /* Hermitian one-electron matrix [n_spinors^2] */
     /* Antisymmetrized g[p,r,q,s] = <p r|q s> - <p s|q r>, row-major
      * [p][r][q][s], split real/imaginary. With Gamma2[p,r,q,s] =
-     * <a^dagger_p a^dagger_r a_s a_q>, E2 = (1/4) sum g Gamma2.
-     * DCB is refused until its exact two-electron retardation integral is
-     * available in this span representation. */
+     * <a^dagger_p a^dagger_r a_s a_q>, E2 = (1/4) sum g Gamma2. */
     double *g_re, *g_im; /* [n_spinors^4] */
     char span_source[64];
 } aim_4c_spinor_integrals;
 
-/* Build h and the requested exact no-pair DC or DCG two-electron operator in
- * the supplied span. `integrals_out` must be zero-initialized. The molecular
+/* Build h and the requested exact no-pair DC, DCG or DCB operator in the
+ * supplied span. `integrals_out` must be zero-initialized. The molecular
  * object contributes nuclear charges, positions, and the declared point/
  * Gaussian charge radii only. This is an integral builder; it does not
  * generate molecular orbitals or run SCF. */
@@ -446,6 +444,13 @@ AIM_INTERNAL int32_t aim_4c_spinor_integrals_build(
     int32_t operator_kind,
     aim_4c_spinor_integrals *integrals_out);
 AIM_INTERNAL void aim_4c_spinor_integrals_free(aim_4c_spinor_integrals *integrals);
+/* Exact primitive quartet integrals of H_ij = d_i d_j |r_12|, returned as
+ * {xx, xy, xz, yy, yz, zz}; the Breit operator contributes one half of this
+ * tensor contracted with alpha_i(1) alpha_j(2). */
+AIM_INTERNAL int32_t aim_4c_breit_retardation_primitive_integrals(
+    const aim_prim_term *a, const aim_prim_term *b,
+    const aim_prim_term *c, const aim_prim_term *d,
+    double hessian_out[6]);
 
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_allspace_field(
     const aim_wfx_4c_density *density, aim_4c_allspace_field_result *result_out);

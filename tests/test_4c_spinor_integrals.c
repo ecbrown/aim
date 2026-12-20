@@ -173,10 +173,10 @@ int main(void)
           "build exact no-pair DC matrix in the supplied span");
     CHECK(aim_4c_spinor_integrals_build(&molecule, &span, AIM_4C_MOL_OPERATOR_DCG, &dcg) == AIM_OK,
           "build exact no-pair DCG matrix in the supplied span");
-    CHECK(aim_4c_spinor_integrals_build(&molecule, &span, AIM_4C_MOL_OPERATOR_DCB, &dcb) == AIM_ERR_UNSUPPORTED,
-          "refuse DCB until the exact retardation pair kernel supports this span");
+    CHECK(aim_4c_spinor_integrals_build(&molecule, &span, AIM_4C_MOL_OPERATOR_DCB, &dcb) == AIM_OK,
+          "build exact no-pair DCB matrix in the supplied span");
 
-    if (dc.h_re && dc.g_re && dcg.h_re && dcg.g_re) {
+    if (dc.h_re && dc.g_re && dcg.h_re && dcg.g_re && dcb.h_re && dcb.g_re) {
         CHECK(dc.fixed_projector_rank == 2 && dc.positive_energy_asserted && dc.normalization_verified &&
               dc.kinetic_balance == AIM_4C_KB_RKB && dc.n_kramers_pairs == 1 &&
               dc.time_reverse_partner[0] == 1 && dc.time_reverse_partner[1] == 0,
@@ -209,15 +209,64 @@ int main(void)
         free(one.nz_ai_p); free(one.nz_ai_q); free(one.nz_re); free(one.nz_im);
 
         const double vnn = nuclear_repulsion(d);
-        double ref_dc = 0.0, ref_dcg = 0.0;
+        double ref_dc = 0.0, ref_dcg = 0.0, ref_dcb = 0.0;
         const int32_t rdc = aim_4c_mol_ref_energy(NULL, d, AIM_4C_BIE_COULOMB, &ref_dc);
         const int32_t rdcg = aim_4c_mol_ref_energy(NULL, d, AIM_4C_BIE_GAUNT, &ref_dcg);
+        const int32_t rdcb = aim_4c_mol_ref_energy(NULL, d, AIM_4C_BIE_BREIT, &ref_dcb);
         const double e_dc = determinant_one_body(&dc, d) + determinant_two_body(&dc, d);
         const double e_dcg = determinant_one_body(&dcg, d) + determinant_two_body(&dcg, d);
+        const double e_dcb = determinant_one_body(&dcb, d) + determinant_two_body(&dcb, d);
         CHECK(rdc == AIM_OK && close_scaled(e_dc, ref_dc - vnn, 3e-8, 3e-9),
               "two-electron determinant DC %.15g vs molecular reference %.15g", e_dc, ref_dc - vnn);
         CHECK(rdcg == AIM_OK && close_scaled(e_dcg, ref_dcg - vnn, 3e-8, 3e-9),
               "two-electron determinant DCG %.15g vs molecular reference %.15g", e_dcg, ref_dcg - vnn);
+        CHECK(rdcb == AIM_OK && close_scaled(e_dcb, ref_dcb - vnn, 3e-8, 3e-9),
+              "two-electron determinant DCB %.15g vs molecular reference %.15g", e_dcb, ref_dcb - vnn);
+
+        /* A complex unitary rotation removes the explicit Kramers metadata
+         * while preserving the positive-energy two-spinor subspace and its
+         * closed-shell determinant. This exercises the split-complex DCB
+         * tensor and its antisymmetrized 1/4 contraction. */
+        const size_t coefficient_count = (size_t)span.n_primitives * 4u * (size_t)span.n_spinors;
+        double *rot_re = (double *)calloc(coefficient_count, sizeof(double));
+        double *rot_im = (double *)calloc(coefficient_count, sizeof(double));
+        CHECK(rot_re && rot_im, "allocate complex-rotated spinor coefficients");
+        if (rot_re && rot_im) {
+            const double inv_sqrt2 = 1.0 / sqrt(2.0);
+            for (int32_t primitive = 0; primitive < span.n_primitives; ++primitive)
+                for (int32_t component = 0; component < 4; ++component) {
+                    const size_t c0 = ((size_t)primitive * 4u + (size_t)component) * 2u;
+                    const double a_re = span.coefficient_re[c0], a_im = span.coefficient_im[c0];
+                    const double b_re = span.coefficient_re[c0 + 1u], b_im = span.coefficient_im[c0 + 1u];
+                    rot_re[c0] = inv_sqrt2 * (a_re - b_im);
+                    rot_im[c0] = inv_sqrt2 * (a_im + b_re);
+                    rot_re[c0 + 1u] = inv_sqrt2 * (b_re - a_im);
+                    rot_im[c0 + 1u] = inv_sqrt2 * (b_im + a_re);
+                }
+            aim_4c_spinor_span rotated = span;
+            aim_4c_spinor_integrals rotated_dcb;
+            memset(&rotated_dcb, 0, sizeof(rotated_dcb));
+            rotated.coefficient_re = rot_re;
+            rotated.coefficient_im = rot_im;
+            rotated.n_kramers_pairs = 0;
+            rotated.time_reverse_partner = NULL;
+            rotated.time_reverse_phase_re = NULL;
+            rotated.time_reverse_phase_im = NULL;
+            rotated.source_spinor_index = NULL;
+            rotated.span_source = "complex unitary rotation of synthetic determinant fixture";
+            CHECK(aim_4c_spinor_integrals_build(&molecule, &rotated, AIM_4C_MOL_OPERATOR_DCB,
+                                                 &rotated_dcb) == AIM_OK,
+                  "build DCB in an arbitrary complex-rotated positive-energy span");
+            if (rotated_dcb.h_re && rotated_dcb.g_re) {
+                const double rotated_energy = determinant_one_body(&rotated_dcb, d) +
+                                              determinant_two_body(&rotated_dcb, d);
+                CHECK(close_scaled(rotated_energy, ref_dcb - vnn, 3e-8, 3e-9),
+                      "complex-rotated DCB determinant %.15g vs molecular reference %.15g",
+                      rotated_energy, ref_dcb - vnn);
+            }
+            aim_4c_spinor_integrals_free(&rotated_dcb);
+        }
+        free(rot_re); free(rot_im);
     }
 
     aim_4c_spinor_integrals_free(&dc);
@@ -226,6 +275,6 @@ int main(void)
     free(span_re); free(span_im);
     aim_wfx_4c_density_destroy(d);
     if (g_fail) return 1;
-    puts("PASS: exact DC/DCG spinor operator matrices contract to the independent molecular reference");
+    puts("PASS: exact DC/DCG/DCB spinor operator matrices contract to the independent molecular reference");
     return 0;
 }
