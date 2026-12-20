@@ -927,7 +927,7 @@ static int32_t aim_scene_add_gradflow(aim_scene *sc, const aim_wfn *wfn,
     for (int32_t i = 0; i < n_seeds; ++i) {
         if (seeds[i].rep != i) continue;
         int32_t stabilizer[AIM_SYM_MAX_OPS], n_stabilizer = 0;
-        if (have_state_sym && state_grp->is_linear && state_grp->is_axial_exact) {
+        if (have_state_sym && state_grp->is_linear) {
             const double state_match = state_grp->site_tol > 0.0 ? state_grp->site_tol : 1e-5;
             const double scale = 1.0 + fmax(fabs(seeds[i].xyz[0]),
                                             fmax(fabs(seeds[i].xyz[1]), fabs(seeds[i].xyz[2])));
