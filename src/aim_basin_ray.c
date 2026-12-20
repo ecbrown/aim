@@ -2160,17 +2160,10 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
             for (int32_t q = 0; q < 3; ++q) direction[q] /= norm;
             aim_ray_accum profile = {0};
             aim_basin_report profile_report = {0};
-            const int stats_was_enabled = aim_basin_stats_on();
-            aim_basin_stats_reset();
-            aim_basin_stats_enable(1);
             const double phi = 0.371 * (2.0 * AIM_PI / (double)fold);
             const int32_t profile_status = cost_profile_mode == 1
                 ? aim_basin_ray(&field, &tolerance, direction, &profile)
                 : aim_basin_cubature_profile_meridian(&field, &tolerance, phi, &profile, &profile_report);
-            const int64_t log_rho_calls = aim_basin_stats_get(AIM_STAT_EXACT_LOGRHO);
-            const int64_t density_calls = aim_basin_stats_get(AIM_STAT_EXACT_DENSITY);
-            const int64_t probe_calls = aim_basin_stats_get(AIM_STAT_PROBES);
-            aim_basin_stats_enable(stats_was_enabled);
             double row_sum = 0.0;
             char row_summary[384] = {0};
             size_t row_used = 0;
@@ -2190,28 +2183,30 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
                 row_used += (size_t)nwrite;
             }
             int64_t signature_failures = 0, integrated_failures = 0;
+            int64_t signature_coarse = profile.work.n_signature_owner_probe_calls[AIM_RAY_PROBE_COARSE];
+            int64_t signature_search_settle = profile.work.n_signature_owner_probe_calls[AIM_RAY_PROBE_SEARCH] +
+                                               profile.work.n_signature_owner_probe_calls[AIM_RAY_PROBE_SETTLE];
+            int64_t signature_complement = profile.work.n_signature_owner_probe_calls[AIM_RAY_PROBE_COMPLEMENT];
+            int64_t integrated_coarse = profile.work.n_integrated_owner_probe_calls[AIM_RAY_PROBE_COARSE];
+            int64_t integrated_search_settle = profile.work.n_integrated_owner_probe_calls[AIM_RAY_PROBE_SEARCH] +
+                                               profile.work.n_integrated_owner_probe_calls[AIM_RAY_PROBE_SETTLE];
+            int64_t integrated_complement = profile.work.n_integrated_owner_probe_calls[AIM_RAY_PROBE_COMPLEMENT];
             for (int32_t stage = 0; stage < AIM_RAY_PROBE_STAGE_COUNT; ++stage) {
                 signature_failures += profile.work.n_signature_owner_probe_failures[stage];
                 integrated_failures += profile.work.n_integrated_owner_probe_failures[stage];
             }
-            char probe_summary[256] = {0};
+            char probe_summary[128] = {0};
             (void)snprintf(
                 probe_summary, sizeof(probe_summary),
-                "s(%lld,%lld,%lld,%lld)i(%lld,%lld,%lld,%lld)f(%lld,%lld)",
-                (long long)profile.work.n_signature_owner_probe_calls[AIM_RAY_PROBE_COARSE],
-                (long long)profile.work.n_signature_owner_probe_calls[AIM_RAY_PROBE_SEARCH],
-                (long long)profile.work.n_signature_owner_probe_calls[AIM_RAY_PROBE_SETTLE],
-                (long long)profile.work.n_signature_owner_probe_calls[AIM_RAY_PROBE_COMPLEMENT],
-                (long long)profile.work.n_integrated_owner_probe_calls[AIM_RAY_PROBE_COARSE],
-                (long long)profile.work.n_integrated_owner_probe_calls[AIM_RAY_PROBE_SEARCH],
-                (long long)profile.work.n_integrated_owner_probe_calls[AIM_RAY_PROBE_SETTLE],
-                (long long)profile.work.n_integrated_owner_probe_calls[AIM_RAY_PROBE_COMPLEMENT],
+                "s%lld,%lld,%lld/i%lld,%lld,%lld/f%lld,%lld",
+                (long long)signature_coarse, (long long)signature_search_settle, (long long)signature_complement,
+                (long long)integrated_coarse, (long long)integrated_search_settle, (long long)integrated_complement,
                 (long long)signature_failures, (long long)integrated_failures);
             aim_error_detail_set(
                 "shared-owner %s cost profile (not a basin integral): origin=%d fold=%d rows=%d status=%d "
                 "direction=(%.3g,%.3g,%.3g) phi=%.3g rowN=[%s] %sN=%.9g delta=%.3g rN=%.2g tN=%.2g "
                 "rays=%lld points=%lld unres=%lld/%lld missing=%lld stationary=%lld "
-                "work=[probe=%s owner=%lld/%lld sample=%lld rho=%lld bie=%lld eval=%lld log_rho=%lld density=%lld]",
+                "work=[probe=%s owner=%lld/%lld sample=%lld rho=%lld bie=%lld]",
                 cost_profile_mode == 1 ? "one-ray" : "one-meridian",
                 (int)origin_owner, (int)fold, (int)batch_rows, (int)profile_status,
                 direction[0], direction[1], direction[2], phi, row_summary,
@@ -2223,8 +2218,7 @@ static int32_t aim_wfn_regional_integrate_shared_owners(
                 probe_summary,
                 (long long)profile.work.n_radial_owner_calls, (long long)profile.work.n_radial_owner_failures,
                 (long long)profile.work.n_channel_point_samples, (long long)profile.work.n_density_evaluations,
-                (long long)profile.work.n_bie_evaluations, (long long)probe_calls,
-                (long long)log_rho_calls, (long long)density_calls);
+                (long long)profile.work.n_bie_evaluations);
             free(owner_dipole_projector);
             free(owner_permutation);
             free(owner_rotation);
