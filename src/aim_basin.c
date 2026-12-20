@@ -1512,7 +1512,8 @@ static double aim_ray_channel_far_radius(const aim_basin_field *fd, double reach
 static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int32_t to_infinity, double *scratch,
                               double theta, const aim_ray_hint hint[2], int32_t max_seg, double *seg,
                               aim_crossing *cross, int *n_cross, int *overflow, int *unresolved,
-                              double *r_far_out, int *missing_topology_out, int *coordinate_limit_out)
+                              double *r_far_out, int *missing_topology_out, int *coordinate_limit_out,
+                              uint32_t *unresolved_causes_out)
 {
     seg[0] = 0.0;
     seg[1] = -1.0;
@@ -1521,6 +1522,7 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
     *n_cross = 0;
     if (missing_topology_out) *missing_topology_out = 0;
     if (coordinate_limit_out) *coordinate_limit_out = 0;
+    if (unresolved_causes_out) *unresolved_causes_out = 0;
     double reach = aim_basin_reach(fd);
     const int strict_channels = fd->channels != NULL;
     const double unit = aim_unit(fd), unit_small = unit < 1.0 ? unit : 1.0;
@@ -1533,6 +1535,8 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
         if (r_far_out) *r_far_out = far;
         *unresolved = far_limited;
         if (coordinate_limit_out) *coordinate_limit_out = far_limited;
+        if (far_limited && unresolved_causes_out)
+            *unresolved_causes_out |= UINT32_C(1) << AIM_RAY_CAUSE_COORDINATE_LIMIT;
         return 1;
     }
     int32_t nprobe = (fd->ray_nprobe > 0) ? fd->ray_nprobe : AIM_RAY_NPROBE;
@@ -1565,6 +1569,13 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
             s->ownership_unresolved = 1;
             *unresolved = 1;
             if (missing_topology_out) *missing_topology_out = s->missing_topology;
+            if (unresolved_causes_out) {
+                *unresolved_causes_out |= UINT32_C(1) << AIM_RAY_CAUSE_ORIGIN_OWNER;
+                if (s->missing_topology)
+                    *unresolved_causes_out |= UINT32_C(1) << AIM_RAY_CAUSE_UNLISTED_MAXIMUM;
+                else
+                    *unresolved_causes_out |= UINT32_C(1) << AIM_RAY_CAUSE_CAPTURE_UNRESOLVED;
+            }
             free(s->p);
             free(s);
             return 0;
@@ -1618,6 +1629,8 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
     free(scan);
     aim_ray_settle(s, theta, hint);
     int nc = 0, ov = s->overflow;
+    const int probe_list_overflow = s->overflow;
+    int crossing_limit = 0, segment_limit = 0;
     for (int i = 0; i + 1 < s->n; ++i) {
         const aim_probe *a = &s->p[i], *b = &s->p[i + 1];
         if ((a->owner == fd->target) == (b->owner == fd->target)) continue;
@@ -1627,10 +1640,25 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
             ++nc;
         } else {
             ov = 1;
+            crossing_limit = 1;
         }
     }
     *unresolved = s->unlisted || s->ownership_unresolved || !ended || far_limited;
     if (missing_topology_out) *missing_topology_out = s->missing_topology;
+    if (unresolved_causes_out) {
+        if (s->ownership_unresolved)
+            *unresolved_causes_out |= UINT32_C(1) << AIM_RAY_CAUSE_CAPTURE_UNRESOLVED;
+        if (s->missing_topology)
+            *unresolved_causes_out |= UINT32_C(1) << AIM_RAY_CAUSE_UNLISTED_MAXIMUM;
+        if (!ended && !far_limited)
+            *unresolved_causes_out |= UINT32_C(1) << AIM_RAY_CAUSE_SCAN_LIMIT;
+        if (far_limited)
+            *unresolved_causes_out |= UINT32_C(1) << AIM_RAY_CAUSE_COORDINATE_LIMIT;
+        if (probe_list_overflow)
+            *unresolved_causes_out |= UINT32_C(1) << AIM_RAY_CAUSE_PROBE_LIST_OVERFLOW;
+        if (crossing_limit)
+            *unresolved_causes_out |= UINT32_C(1) << AIM_RAY_CAUSE_CROSSING_LIMIT;
+    }
     free(s->p);
     free(s);
     *n_cross = nc;
@@ -1642,6 +1670,7 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
             ++n;
         } else {
             ov = 1;
+            segment_limit = 1;
         }
     }
     /* an even number of crossings leaves the ray inside beyond the last one */
@@ -1652,9 +1681,12 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
             ++n;
         } else {
             ov = 1;
+            segment_limit = 1;
         }
     }
     *overflow = ov;
+    if (segment_limit && unresolved_causes_out)
+        *unresolved_causes_out |= UINT32_C(1) << AIM_RAY_CAUSE_SEGMENT_LIMIT;
     return n;
 }
 
@@ -1760,10 +1792,12 @@ static void aim_ray_accum_add(aim_ray_accum *t, const aim_ray_accum *k, double w
     }
     t->n_unresolved_nodes += k->n_unresolved_nodes;
     t->n_unresolved_rays += k->n_unresolved_rays;
+    t->n_unresolved_probe_evaluations += k->n_unresolved_probe_evaluations;
     t->n_coordinate_limit_nodes += k->n_coordinate_limit_nodes;
     t->n_unlisted_max_nodes += k->n_unlisted_max_nodes;
     t->n_coordinate_limit_events += k->n_coordinate_limit_events;
     t->n_surface_break_limits += k->n_surface_break_limits;
+    for (int32_t q = 0; q < AIM_RAY_CAUSE_COUNT; ++q) t->n_ray_cause[q] += k->n_ray_cause[q];
 }
 
 /* The channel callback has already averaged point channels over the certified finite stabilizer. Therefore the wedge
@@ -2034,6 +2068,7 @@ typedef struct aim_ray_out {
     aim_ray_accum a;   /* per steradian, in-basin segments only */
     int             unresolved;
     int             nomem; /* the ray could not be traced: an allocation failed */
+    uint32_t        unresolved_causes;
     uint64_t        sig; /* which interatomic surfaces the ray meets, and in what order */
     aim_crossing  single_crossing; /* radius zero when there is no usable crossing */
 } aim_ray_out;
@@ -2061,10 +2096,11 @@ static void aim_ray_eval(const aim_basin_field *fd, const aim_ray_tol *tol, cons
         return;
     }
     int n_cross = 0, overflow = 0, unresolved = 0, missing_topology = 0, coordinate_limit = 0;
+    uint32_t unresolved_causes = 0;
     double r_far = 0.0;
     int ns = aim_ray_segments(fd, dir, fd->channels ? 0 : fd->compute_bie, scratch, theta, hint, max_seg,
                               seg, cross, &n_cross, &overflow, &unresolved, &r_far,
-                              &missing_topology, &coordinate_limit);
+                              &missing_topology, &coordinate_limit, &unresolved_causes);
     memset(out, 0, sizeof(*out));
     if (ns < 0) { /* no ray at all: the caller returns AIM_ERR_NOMEM */
         if (seg != seg_stack) free(seg);
@@ -2074,9 +2110,16 @@ static void aim_ray_eval(const aim_basin_field *fd, const aim_ray_tol *tol, cons
         return;
     }
     out->unresolved = unresolved || overflow;
+    out->unresolved_causes = unresolved_causes;
+    for (int32_t q = 0; q < AIM_RAY_CAUSE_COUNT; ++q) {
+        if (unresolved_causes & (UINT32_C(1) << q)) out->a.n_ray_cause[q] = 1;
+    }
     if (fd->channels) {
         out->a.n_channels = fd->channels->n_channels;
-        if (out->unresolved) out->a.n_unresolved_nodes = 1;
+        if (out->unresolved) {
+            out->a.n_unresolved_nodes = 1;
+            out->a.n_unresolved_rays = 1;
+        }
         if (missing_topology) out->a.n_unlisted_max_nodes = 1;
         if (coordinate_limit) out->a.n_coordinate_limit_events = 1;
     }
@@ -2188,7 +2231,9 @@ typedef struct aim_line {
     int64_t         n_rays;
     int64_t         n_unresolved; /* rays, placing rays included, whose segments cannot be vouched for */
     int64_t         n_unresolved_nodes;
+    int64_t         n_unresolved_probe_evaluations;
     int64_t         n_surface_break_limits;
+    int64_t         n_ray_cause[AIM_RAY_CAUSE_COUNT];
     int64_t         n_unlisted_max_nodes;
     int64_t         n_coordinate_limit_events;
     int32_t         nomem;        /* some ray of the meridian could not be traced */
@@ -2219,6 +2264,9 @@ static void aim_line_ray(const aim_cub *c, aim_line *ln, double theta, int integ
     ln->n_rays += 1;
     ln->n_unresolved += out->unresolved;
     ln->n_unresolved_nodes += out->a.n_unresolved_nodes;
+    ln->n_unresolved_probe_evaluations += out->unresolved;
+    for (int32_t q = 0; q < AIM_RAY_CAUSE_COUNT; ++q)
+        ln->n_ray_cause[q] += out->a.n_ray_cause[q];
     ln->n_unlisted_max_nodes += out->a.n_unlisted_max_nodes;
     ln->n_coordinate_limit_events += out->a.n_coordinate_limit_events;
     ln->nomem |= out->nomem;
@@ -2308,7 +2356,9 @@ static void aim_line_integrate(const aim_cub *c, aim_line *ln, double *scratch, 
     ln->n_rays = 0;
     ln->n_unresolved = 0;
     ln->n_unresolved_nodes = 0;
+    ln->n_unresolved_probe_evaluations = 0;
     ln->n_surface_break_limits = 0;
+    memset(ln->n_ray_cause, 0, sizeof(ln->n_ray_cause));
     ln->n_unlisted_max_nodes = 0;
     ln->n_coordinate_limit_events = 0;
     aim_line_ray(c, ln, tp, 0, scratch, channel_workspace, &prev);
@@ -2401,8 +2451,15 @@ static void aim_line_integrate(const aim_cub *c, aim_line *ln, double *scratch, 
         for (int32_t ch = 0; ch < c->n_channels; ++ch) ln->err_channel[ch] += pan[k].err_channel[ch];
     }
     ln->val.n_points = points;
-    ln->val.n_unresolved_rays = ln->n_unresolved;
+    ln->val.n_unresolved_probe_evaluations = ln->n_unresolved_probe_evaluations;
+    if (c->n_channels == 0) {
+        ln->val.n_unresolved_nodes = ln->n_unresolved_nodes;
+        ln->val.n_unresolved_rays = ln->n_unresolved;
+    }
     ln->val.n_surface_break_limits = ln->n_surface_break_limits;
+    ln->val.n_unlisted_max_nodes = ln->n_unlisted_max_nodes;
+    ln->val.n_coordinate_limit_events = ln->n_coordinate_limit_events;
+    memcpy(ln->val.n_ray_cause, ln->n_ray_cause, sizeof(ln->val.n_ray_cause));
     ln->val.angular_error_N = ln->err_N;
     for (int32_t ch = 0; ch < c->n_channels; ++ch) {
         ln->val.angular_error_channel[ch] = ln->err_channel[ch];
@@ -2704,7 +2761,8 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
         int hard_panels_ok = c.n_channels == 0 || (n_unlisted_max_nodes == 0 && n_coordinate_limit_events == 0);
         if (c.n_channels > 0) {
             for (int32_t k = 0; k < n; ++k) {
-                if (cells[k].val.n_unresolved_nodes != 0 || cells[k].val.n_unresolved_rays != 0) hard_panels_ok = 0;
+                if (cells[k].val.n_unresolved_nodes != 0 || cells[k].val.n_unresolved_rays != 0 ||
+                    cells[k].val.n_surface_break_limits != 0) hard_panels_ok = 0;
             }
         }
         converged = hard_panels_ok && isfinite(eN + inN) && eN + inN <= c.tol_N && !over_L &&
@@ -2807,7 +2865,8 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
             const double population_error = total->err_N + total->angular_error_N;
             const int population_errors_ok = isfinite(total->N) && isfinite(population_error) && population_error <= t->N;
             const int strict_hard_ok = n_unlisted_max_nodes == 0 && n_coordinate_limit_events == 0 &&
-                                       total->n_unresolved_nodes == 0 && total->n_unresolved_rays == 0;
+                                       total->n_unresolved_nodes == 0 && total->n_unresolved_rays == 0 &&
+                                       total->n_surface_break_limits == 0;
             result_converged = converged && strict_hard_ok && population_errors_ok && isfinite(total->err_L) &&
                                (!fd->compute_bie || isfinite(total->err_V)) && total->err_L <= c.tol_L * fold &&
                                (!fd->compute_bie || total->err_V <= t->E) && channel_errors_ok;
@@ -2828,7 +2887,8 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
             int64_t bad;
             if (c.n_channels > 0) {
                 bad = total->n_unconverged + total->n_unresolved_nodes +
-                      total->n_unresolved_rays + (n_unlisted_max_nodes > 0) + (n_coordinate_limit_events > 0);
+                      total->n_unresolved_rays + total->n_surface_break_limits +
+                      (n_unlisted_max_nodes > 0) + (n_coordinate_limit_events > 0);
             } else {
                 bad = total->n_unconverged + n_unresolved + total->n_unresolved_nodes;
             }

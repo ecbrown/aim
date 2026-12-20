@@ -128,11 +128,11 @@ static void water_auto_ray_route_is_bounded(void)
     (void)remove(h5_roundtrip);
 }
 
-static void h4_tetrahedral_non_nuclear_attractor(void)
+static void h4_tetrahedral_non_nuclear_attractor(int force_c1)
 {
     char wfx[1024], h5[1024];
     scratch(wfx, sizeof(wfx), "h4_tetra_nna.wfx");
-    scratch(h5, sizeof(h5), "h4_tetra_nna.aimh5");
+    scratch(h5, sizeof(h5), force_c1 ? "h4_tetra_nna_unfolded.aimh5" : "h4_tetra_nna.aimh5");
     (void)remove(wfx);
     (void)remove(h5);
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OPENMP, AIM_TEST_THREAD_COUNT);
@@ -142,6 +142,7 @@ static void h4_tetrahedral_non_nuclear_attractor(void)
           aim_ctx_set_param_f64(ctx, "basin.population_tolerance", 5e-3) == AIM_OK &&
           aim_ctx_set_param_f64(ctx, "basin.energy_tol", 1e-2) == AIM_OK &&
           aim_ctx_set_param_i64(ctx, "basin.max_rays", 512) == AIM_OK &&
+          (!force_c1 || aim_ctx_set_param_i64(ctx, "basin.c1_symmetry", 1) == AIM_OK) &&
           bp_write_h4_tetra_nna(wfx) && aim_wfx_to_h5(wfx, h5) == AIM_OK,
           "write the tetrahedral H4^3+ one-electron NNA fixture and set bounded regional tolerances");
     int32_t n_cps = 0, n_rows = 0;
@@ -149,17 +150,24 @@ static void h4_tetrahedral_non_nuclear_attractor(void)
     if (h4_status != AIM_OK || n_cps != 9 || n_rows != 5 ||
         !partition_is(h5, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY, 0) ||
         !bie_status_is(h5, "available", "", 1, 0)) {
-        print_regional_failure("H4", h5, h4_status, n_cps, n_rows);
+        print_regional_failure(force_c1 ? "H4-unfolded" : "H4", h5, h4_status, n_cps, n_rows);
     }
     CHECK(h4_status == AIM_OK &&
           n_cps == 9 && n_rows == 5 && partition_is(h5, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY, 0) &&
           bie_status_is(h5, "available", "", 1, 0),
-          "a complete (5,4,0,0) topology with a central NNA uses the canonical regional field route");
+          force_c1
+              ? "the unfolded C1 route integrates the complete (5,4,0,0) topology with a central NNA"
+              : "a complete (5,4,0,0) topology with a central NNA uses the canonical regional field route");
     aim_atom_result rows[5];
     int32_t count = 0, has_bie = 0;
     memset(rows, 0, sizeof(rows));
     CHECK(aim_h5_read_basins(h5, &count, &has_bie, 5, rows, NULL) == AIM_OK && count == 5 && has_bie == 1,
           "read four nuclear basin rows and one NNA basin row");
+    if (aim_h5_read_basins(h5, &count, &has_bie, 5, rows, NULL) == AIM_OK && count == 5) {
+        fprintf(stderr, "H4 %s row populations:", force_c1 ? "unfolded" : "folded");
+        for (int32_t i = 0; i < count; ++i) fprintf(stderr, " %d:%+.9g", (int)i, rows[i].N);
+        fputc('\n', stderr);
+    }
     double sum_N = 0.0, sum_E = 0.0, sum_Z = 0.0;
     int32_t n_nna = 0, n_nuclear = 0;
     for (int32_t i = 0; i < count; ++i) {
@@ -170,9 +178,11 @@ static void h4_tetrahedral_non_nuclear_attractor(void)
             ++n_nna;
             CHECK(rows[i].N > 0.0 && rows[i].nuclear_charge == 0.0,
                   "the central NNA has its own electron population and no nuclear charge");
-            CHECK(fabs(rows[i].dipole[0]) < 1e-10 && fabs(rows[i].dipole[1]) < 1e-10 &&
-                  fabs(rows[i].dipole[2]) < 1e-10,
-                  "the certified tetrahedral NNA stabilizer projects its basin dipole to zero");
+            if (!force_c1) {
+                CHECK(fabs(rows[i].dipole[0]) < 1e-10 && fabs(rows[i].dipole[1]) < 1e-10 &&
+                      fabs(rows[i].dipole[2]) < 1e-10,
+                      "the certified tetrahedral NNA stabilizer projects its basin dipole to zero");
+            }
         } else {
             ++n_nuclear;
             CHECK(rows[i].atom_index >= 0 && rows[i].atom_index < 4 && rows[i].N > 0.0,
@@ -454,9 +464,10 @@ int main(int argc, char **argv)
 {
     const char *selection = argc > 1 ? argv[1] : "all";
     if (argc > 2 || (strcmp(selection, "all") != 0 && strcmp(selection, "held") != 0 &&
-                     strcmp(selection, "h4") != 0 && strcmp(selection, "water") != 0 &&
+                     strcmp(selection, "h4") != 0 && strcmp(selection, "h4-unfolded") != 0 &&
+                     strcmp(selection, "water") != 0 &&
                      strcmp(selection, "hehyd") != 0 && strcmp(selection, "four") != 0)) {
-        fprintf(stderr, "usage: %s [all|held|h4|water|hehyd|four]\n", argv[0]);
+        fprintf(stderr, "usage: %s [all|held|h4|h4-unfolded|water|hehyd|four]\n", argv[0]);
         return 2;
     }
     if (!aim_has_hdf5()) {
@@ -475,7 +486,9 @@ int main(int argc, char **argv)
         aim_ctx_destroy(ctx);
     }
     if (strcmp(selection, "all") == 0 || strcmp(selection, "h4") == 0)
-        h4_tetrahedral_non_nuclear_attractor();
+        h4_tetrahedral_non_nuclear_attractor(0);
+    if (strcmp(selection, "h4-unfolded") == 0)
+        h4_tetrahedral_non_nuclear_attractor(1);
     if (strcmp(selection, "all") == 0 || strcmp(selection, "water") == 0)
         water_auto_ray_route_is_bounded();
 

@@ -858,6 +858,18 @@ typedef struct aim_ray_tol {
     double channel_abs[AIM_BASIN_MAX_CHANNELS]; /* independent absolute tolerances */
 } aim_ray_tol;
 
+enum {
+    AIM_RAY_CAUSE_ORIGIN_OWNER = 0,
+    AIM_RAY_CAUSE_CAPTURE_UNRESOLVED,
+    AIM_RAY_CAUSE_UNLISTED_MAXIMUM,
+    AIM_RAY_CAUSE_SCAN_LIMIT,
+    AIM_RAY_CAUSE_COORDINATE_LIMIT,
+    AIM_RAY_CAUSE_PROBE_LIST_OVERFLOW,
+    AIM_RAY_CAUSE_CROSSING_LIMIT,
+    AIM_RAY_CAUSE_SEGMENT_LIMIT,
+    AIM_RAY_CAUSE_COUNT
+};
+
 typedef struct aim_ray_accum {
     double N;
     double dip[3]; /* - int (r - origin) rho */
@@ -877,10 +889,12 @@ typedef struct aim_ray_accum {
     double angular_error_channel[AIM_BASIN_MAX_CHANNELS]; /* angular absolute estimates, separate from err_channel */
     int64_t n_unresolved_nodes;
     int64_t n_unresolved_rays; /* current line mesh ray/meridian ownership failures */
+    int64_t n_unresolved_probe_evaluations; /* unresolved ray probes, including replaced placement probes */
     int64_t n_coordinate_limit_nodes;
     int64_t n_unlisted_max_nodes; /* verified missing maxima, persistent hard topology failures */
     int64_t n_coordinate_limit_events; /* coordinate-domain failures, including compactified tail splits */
     int64_t n_surface_break_limits; /* meridian surface-signature changes beyond its configured panel budget */
+    int64_t n_ray_cause[AIM_RAY_CAUSE_COUNT]; /* distinct ray status causes; a ray can carry more than one cause */
 } aim_ray_accum; /* sums over rays */
 
 typedef struct aim_crossing {
