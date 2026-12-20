@@ -2990,7 +2990,7 @@ static void aim_pcell_use_fine_children(aim_pcell *parent, const aim_pcell *left
 }
 
 /* The internal arithmetic regression calls the same helper as the adaptive path. */
-AIM_INTERNAL int32_t aim_basin_test_pcell_fine_sum(void)
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_basin_test_pcell_fine_sum(void)
 {
     aim_pcell parent = {0}, left = {0}, right = {0};
     parent.val.n_channels = left.val.n_channels = right.val.n_channels = 1;
