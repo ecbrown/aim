@@ -2506,7 +2506,10 @@ add_executable(test_scf_state_c tests/test_scf_state.c)
 target_link_libraries(test_scf_state_c PRIVATE aim_static)
 target_include_directories(test_scf_state_c PRIVATE src)
 aim_apply_c_flags(test_scf_state_c FALSE)
-add_test(NAME c_scf_state COMMAND test_scf_state_c)
+add_test(NAME c_scf_state COMMAND test_scf_state_c small)
+add_test(NAME c_scf_state_rohf COMMAND test_scf_state_c rohf)
+add_test(NAME c_scf_state_benzene COMMAND test_scf_state_c benzene)
+add_test(NAME c_scf_state_broken COMMAND test_scf_state_c broken)
 
 add_executable(test_threads_env_c tests/test_threads_env.c)
 target_link_libraries(test_threads_env_c PRIVATE aim)
@@ -2678,7 +2681,8 @@ list(APPEND AIM_SLOW_TESTS c_scf_sym_benzene c_scf_sym_linear c_scf_sym_openshel
 list(APPEND AIM_SLOW_TESTS c_sym_inversion c_symmetry_off)
 
 # symmetry item K: these tests own the configured AIM pool; the ethylene one takes about ten seconds
-list(APPEND _aim_worker_tests ${AIM_GASSCF_SYM_TESTS} c_scf_state)
+list(APPEND _aim_worker_tests ${AIM_GASSCF_SYM_TESTS} c_scf_state c_scf_state_rohf c_scf_state_benzene c_scf_state_broken)
+list(APPEND AIM_SLOW_TESTS c_scf_state_benzene c_scf_state_broken)
 list(APPEND AIM_SLOW_TESTS c_gasscf_sym_ethylene c_gasscf_sym_ethylene_noisy c_gasscf_sym_ch3_converged)
 # c_sym_parity: atoms 9 s, electric 17 s, magnetic 23 s (6 workers, BLAS at one thread, light load); the others take under 2 s
 list(APPEND AIM_SLOW_TESTS c_sym_parity_electric c_sym_parity_magnetic)

@@ -106,38 +106,47 @@ static int rohf_full_group_case(aim_ctx *ctx)
     return 0;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    const char *mode = argc == 2 ? argv[1] : "all";
+    const int all = strcmp(mode, "all") == 0;
+    const int small = all || strcmp(mode, "small") == 0;
+    const int rohf = all || strcmp(mode, "rohf") == 0;
+    const int benzene = all || strcmp(mode, "benzene") == 0;
+    const int broken = all || strcmp(mode, "broken") == 0;
+    CHECK(argc <= 2 && (small || rohf || benzene || broken), "unknown SCF state test case");
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     CHECK(ctx != NULL, "context");
     int rc = 0;
-    {
-        const double t = 2.05 / sqrt(3.0);
-        const double Z[5] = {6, 1, 1, 1, 1}, X[15] = {0, 0, 0, t, t, t, t, -t, -t, -t, t, -t, -t, -t, t};
-        rc |= clean_case(ctx, "CH4", 5, Z, X, 0);
+    if (small) {
+        {
+            const double t = 2.05 / sqrt(3.0);
+            const double Z[5] = {6, 1, 1, 1, 1}, X[15] = {0, 0, 0, t, t, t, t, -t, -t, -t, t, -t, -t, -t, t};
+            rc |= clean_case(ctx, "CH4", 5, Z, X, 0);
+        }
+        {
+            const double Z[4] = {7, 1, 1, 1}, h = 0.40, rho = 1.80;
+            const double X[12] = {0, 0, 0, rho, 0, -h, rho * cos(2.0943951023931953), rho * sin(2.0943951023931953), -h,
+                                  rho * cos(4.1887902047863905), rho * sin(4.1887902047863905), -h};
+            rc |= clean_case(ctx, "NH3", 4, Z, X, 0);
+        }
+        {
+            const double Z[3] = {8, 1, 1}, X[9] = {0, 0, 0.2217, 0, 1.4309, -0.8867, 0, -1.4309, -0.8867};
+            rc |= clean_case(ctx, "H2O", 3, Z, X, 0);
+        }
+        {
+            const double Z[2] = {7, 7}, X[6] = {0, 0, 0, 0, 0, 2.074};
+            rc |= clean_case(ctx, "N2", 2, Z, X, 0);
+        }
+        {
+            /* two atoms far apart: the 2s combinations are a level of the core Hamiltonian to 1e-9, a level and not a shell of the
+             * group (sigma_g and sigma_u are of different irreps), and the density that occupies the first is symmetric */
+            const double Z[2] = {3, 3}, X[6] = {0, 0, 0, 0, 0, 20.0};
+            rc |= clean_case(ctx, "Li2_R20", 2, Z, X, 0);
+        }
     }
-    {
-        const double Z[4] = {7, 1, 1, 1}, h = 0.40, rho = 1.80;
-        const double X[12] = {0, 0, 0, rho, 0, -h, rho * cos(2.0943951023931953), rho * sin(2.0943951023931953), -h,
-                              rho * cos(4.1887902047863905), rho * sin(4.1887902047863905), -h};
-        rc |= clean_case(ctx, "NH3", 4, Z, X, 0);
-    }
-    {
-        const double Z[3] = {8, 1, 1}, X[9] = {0, 0, 0.2217, 0, 1.4309, -0.8867, 0, -1.4309, -0.8867};
-        rc |= clean_case(ctx, "H2O", 3, Z, X, 0);
-    }
-    {
-        const double Z[2] = {7, 7}, X[6] = {0, 0, 0, 0, 0, 2.074};
-        rc |= clean_case(ctx, "N2", 2, Z, X, 0);
-    }
-    rc |= rohf_full_group_case(ctx);
-    {
-        /* two atoms far apart: the 2s combinations are a level of the core Hamiltonian to 1e-9, a level and not a shell of the
-         * group (sigma_g and sigma_u are of different irreps), and the density that occupies the first is symmetric */
-        const double Z[2] = {3, 3}, X[6] = {0, 0, 0, 0, 0, 20.0};
-        rc |= clean_case(ctx, "Li2_R20", 2, Z, X, 0);
-    }
-    {
+    if (rohf) rc |= rohf_full_group_case(ctx);
+    if (benzene) {
         double Z[12], X[36];
         const double rc_c = 2.64, rc_h = 2.64 + 2.03;
         for (int k = 0; k < 6; ++k) {
@@ -148,19 +157,19 @@ int main(void)
         }
         rc |= clean_case(ctx, "C6H6", 12, Z, X, 0);
     }
-    if (rc) return rc;
-
     /* the broken state is the ground state */
-    {
-        const double Z[2] = {8, 1}, X[6] = {0, 0, 0, 0, 0, 1.83};
-        rc |= broken_case(ctx, "OH-", 2, Z, X, -1);
+    if (broken) {
+        {
+            const double Z[2] = {8, 1}, X[6] = {0, 0, 0, 0, 0, 1.83};
+            rc |= broken_case(ctx, "OH-", 2, Z, X, -1);
+        }
+        {
+            const double Z[2] = {9, 1}, X[6] = {0, 0, 0, 0, 0, 1.733};
+            rc |= broken_case(ctx, "HF", 2, Z, X, 0);
+        }
     }
-    {
-        const double Z[2] = {9, 1}, X[6] = {0, 0, 0, 0, 0, 1.733};
-        rc |= broken_case(ctx, "HF", 2, Z, X, 0);
-    }
-    if (rc) return rc;
     aim_ctx_destroy(ctx);
+    if (rc) return rc;
     printf("PASS: the native SCF reports the aufbau state and the split shells of what it converged to.\n");
     return 0;
 }
