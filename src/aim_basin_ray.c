@@ -1836,6 +1836,8 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
             report.radial_error_N += measured.radial_error_N;
             report.angular_error_N += measured.angular_error_N;
             total.N += part.N;
+            total.err_N += part.err_N;
+            total.angular_error_N += part.angular_error_N;
             total.vol += part.vol;
             total.n_unresolved_nodes += part.n_unresolved_nodes;
             total.n_unresolved_rays += part.n_unresolved_rays;
