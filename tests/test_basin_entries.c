@@ -232,14 +232,22 @@ static int test_held_nucleus_capacity(aim_ctx *ctx)
     memset(&drep, 0, sizeof(drep));
     basins[0].N = -17.0;
     reports[0].n_rays = -19;
-    if (!expect(aim_integrate_density_basins_bie(ctx, w, NULL, 1e-2, 1e-2, 200, 1, 2,
-                                                 basins, reports, &drep) == AIM_ERR_RANGE &&
+    const int32_t capacity_status = aim_integrate_density_basins_bie(ctx, w, NULL, 1e-2, 1e-2, 200, 1, 2,
+                                                                     basins, reports, &drep);
+    if (capacity_status != AIM_ERR_RANGE || !(drep.status_flags & AIM_DBAS_NO_ROOM)) {
+        fprintf(stderr, "held capacity status=%d flags=%d rows=%d attractors=%d search_flags=%u found=%d written=%d "
+                        "unconverged=%d euler=%d\n",
+                (int)capacity_status, (int)drep.status_flags, (int)drep.n_basins, (int)drep.n_attractors,
+                (unsigned)drep.search.status_flags, (int)drep.search.n_found, (int)drep.search.n_written,
+                (int)drep.search.n_unconverged, (int)drep.search.euler);
+    }
+    if (!expect(capacity_status == AIM_ERR_RANGE &&
                 (drep.status_flags & AIM_DBAS_NO_ROOM) && drep.n_basins == 0 && drep.n_attractors == 2 &&
                 drep.n_nuclear == 2 && drep.n_nuclei_without_attractor == 1 &&
                 basins[0].N == -17.0 && reports[0].n_rays == -19,
                 "two rows are insufficient for the held three-centre result and leave outputs untouched")) goto done;
     memset(&drep, 0, sizeof(drep));
-    if (!expect(aim_integrate_density_basins_bie(ctx, w, NULL, 1e-2, 1e-2, 400000, 1, 3,
+    if (!expect(aim_integrate_density_basins_bie(ctx, w, NULL, 1e-2, 1e-2, 512, 1, 3,
                                                  basins, reports, &drep) == AIM_OK &&
                 drep.n_attractors == 2 && drep.n_nuclear == 2 && drep.n_non_nuclear == 0 && drep.n_basins == 3 &&
                 drep.n_nuclei_without_attractor == 1 &&
