@@ -2920,7 +2920,7 @@ int32_t aim_gasscf_kr_joint_response_step(
         rhs_norm_out, &prediction, &shift, linear_residual_out);
 }
 
-int32_t aim_gasscf_kr_ci_tangent_basis(
+static int32_t aim_kr_ci_tangent_basis_impl(
     int32_t dimension,
     int32_t n_states,
     int32_t time_reversal_square,
@@ -2932,6 +2932,7 @@ int32_t aim_gasscf_kr_ci_tangent_basis(
     const double *root_time_reverse_phase_im,
     const double *ci_re,
     const double *ci_im,
+    const double *weights,
     int32_t max_tangents,
     double tolerance,
     double *tangent_re_out,
@@ -2944,6 +2945,9 @@ int32_t aim_gasscf_kr_ci_tangent_basis(
         !root_time_reverse_phase_re || !root_time_reverse_phase_im || !ci_re || !ci_im ||
         !tangent_re_out || !tangent_im_out || tangent_re_out == tangent_im_out || !n_tangents_out ||
         !isfinite(tolerance) || !(tolerance > 0.0)) return AIM_ERR_ARG;
+    if (weights)
+        for (int32_t root = 0; root < n_states; ++root)
+            if (!isfinite(weights[root]) || weights[root] < 0.0) return AIM_ERR_ARG;
     if ((size_t)dimension > SIZE_MAX / (size_t)n_states / sizeof(double) ||
         (size_t)max_tangents > SIZE_MAX / (size_t)dimension / (size_t)n_states / sizeof(double) ||
         (size_t)n_states > SIZE_MAX / (size_t)n_states / sizeof(double)) return AIM_ERR_RANGE;
@@ -3037,6 +3041,19 @@ int32_t aim_gasscf_kr_ci_tangent_basis(
                     candidate_re[ix] = projected_re[ix] - rr;
                     candidate_im[ix] = projected_im[ix] - ri;
                 }
+            if (weights) {
+                double total_norm2 = 0.0;
+                double positive_norm2 = 0.0;
+                for (int32_t row = 0; row < dimension; ++row)
+                    for (int32_t root = 0; root < n_states; ++root) {
+                        const size_t ix = (size_t)row * nr + (size_t)root;
+                        const double term = candidate_re[ix] * candidate_re[ix] +
+                                            candidate_im[ix] * candidate_im[ix];
+                        total_norm2 += term;
+                        if (weights[root] > 0.0) positive_norm2 += term;
+                    }
+                if (positive_norm2 <= tolerance * tolerance * fmax(1.0, total_norm2)) continue;
+            }
             for (int pass = 0; pass < 2; ++pass)
                 for (int32_t b = 0; b < n_tangents; ++b) {
                     const size_t off = (size_t)b * nvec;
@@ -3066,6 +3083,32 @@ int32_t aim_gasscf_kr_ci_tangent_basis(
     free(seed_re); free(seed_im); free(candidate_re); free(candidate_im); free(projected_re); free(projected_im);
     free(a_re); free(a_im); free(sym_re); free(sym_im);
     return rc;
+}
+
+int32_t aim_gasscf_kr_ci_tangent_basis(
+    int32_t dimension,
+    int32_t n_states,
+    int32_t time_reversal_square,
+    const int32_t *det_time_reverse_partner,
+    const double *det_time_reverse_phase_re,
+    const double *det_time_reverse_phase_im,
+    const int32_t *root_time_reverse_partner,
+    const double *root_time_reverse_phase_re,
+    const double *root_time_reverse_phase_im,
+    const double *ci_re,
+    const double *ci_im,
+    int32_t max_tangents,
+    double tolerance,
+    double *tangent_re_out,
+    double *tangent_im_out,
+    int32_t *n_tangents_out)
+{
+    return aim_kr_ci_tangent_basis_impl(
+        dimension, n_states, time_reversal_square,
+        det_time_reverse_partner, det_time_reverse_phase_re, det_time_reverse_phase_im,
+        root_time_reverse_partner, root_time_reverse_phase_re, root_time_reverse_phase_im,
+        ci_re, ci_im, NULL, max_tangents, tolerance,
+        tangent_re_out, tangent_im_out, n_tangents_out);
 }
 
 int32_t aim_kr_group_ci_root_representations(
@@ -3145,9 +3188,9 @@ int32_t aim_kr_group_ci_tangent_basis(
     double tolerance, double *tangent_re_out, double *tangent_im_out, int32_t *n_tangents_out)
 {
     int32_t n_tangents = 0;
-    int32_t rc = aim_gasscf_kr_ci_tangent_basis(
+    int32_t rc = aim_kr_ci_tangent_basis_impl(
         dimension, n_states, time_reversal_square, det_partner, det_phase_re, det_phase_im,
-        root_partner, root_phase_re, root_phase_im, ci_re, ci_im, max_tangents,
+        root_partner, root_phase_re, root_phase_im, ci_re, ci_im, weights, max_tangents,
         tolerance, tangent_re_out, tangent_im_out, &n_tangents);
     if (rc != AIM_OK || n_tangents == 0) { *n_tangents_out = n_tangents; return rc; }
     const size_t nd = (size_t)dimension, nr = (size_t)n_states, nvec = nd * nr;
@@ -3271,8 +3314,15 @@ int32_t aim_kr_group_ci_tangent_basis(
                 }
             }
         double norm2 = 0.0;
-        for (size_t ix = 0; ix < nvec; ++ix)
-            norm2 += projected_re[ix] * projected_re[ix] + projected_im[ix] * projected_im[ix];
+        double positive_norm2 = 0.0;
+        for (int32_t row = 0; row < dimension; ++row)
+            for (int32_t root = 0; root < n_states; ++root) {
+                const size_t ix = (size_t)row * nr + (size_t)root;
+                const double term = projected_re[ix] * projected_re[ix] + projected_im[ix] * projected_im[ix];
+                norm2 += term;
+                if (weights[root] > 0.0) positive_norm2 += term;
+            }
+        if (positive_norm2 <= tolerance * tolerance * fmax(1.0, norm2)) continue;
         const double norm = sqrt(norm2);
         if (norm <= tolerance) continue;
         const size_t kept_off = (size_t)kept * nvec;
@@ -4241,6 +4291,496 @@ static int32_t aim_kr_ci_energy_residual(
     return rc;
 }
 
+static int32_t aim_kr_dense_complex_solve(
+    int32_t dimension,
+    double *matrix_re,
+    double *matrix_im,
+    double *rhs_re,
+    double *rhs_im,
+    double tolerance)
+{
+    if (dimension < 1 || !matrix_re || !matrix_im || !rhs_re || !rhs_im ||
+        !isfinite(tolerance) || !(tolerance > 0.0)) return AIM_ERR_ARG;
+    const size_t n = (size_t)dimension;
+    if (n > SIZE_MAX / n / sizeof(double)) return AIM_ERR_RANGE;
+    const size_t n2 = n * n;
+    double *original_re = (double *)malloc(n2 * sizeof(double));
+    double *original_im = (double *)malloc(n2 * sizeof(double));
+    double *original_rhs_re = (double *)malloc(n * sizeof(double));
+    double *original_rhs_im = (double *)malloc(n * sizeof(double));
+    if (!original_re || !original_im || !original_rhs_re || !original_rhs_im) {
+        free(original_re); free(original_im); free(original_rhs_re); free(original_rhs_im);
+        return AIM_ERR_NOMEM;
+    }
+    memcpy(original_re, matrix_re, n2 * sizeof(double));
+    memcpy(original_im, matrix_im, n2 * sizeof(double));
+    memcpy(original_rhs_re, rhs_re, n * sizeof(double));
+    memcpy(original_rhs_im, rhs_im, n * sizeof(double));
+    double matrix_scale = 0.0;
+    double rhs_norm2 = 0.0;
+    for (size_t ix = 0u; ix < n2; ++ix)
+        if (hypot(matrix_re[ix], matrix_im[ix]) > matrix_scale)
+            matrix_scale = hypot(matrix_re[ix], matrix_im[ix]);
+    for (size_t i = 0u; i < n; ++i) rhs_norm2 += rhs_re[i] * rhs_re[i] + rhs_im[i] * rhs_im[i];
+    if (!aim_kr_complex_arrays_finite(n2, matrix_re, matrix_im) ||
+        !aim_kr_complex_arrays_finite(n, rhs_re, rhs_im) || !isfinite(matrix_scale) ||
+        !isfinite(rhs_norm2)) {
+        free(original_re); free(original_im); free(original_rhs_re); free(original_rhs_im);
+        return AIM_ERR_PRECISION;
+    }
+    const double pivot_tolerance = tolerance * fmax(1.0, matrix_scale) * fmax(1.0, (double)dimension);
+    int32_t rc = AIM_OK;
+    for (int32_t column = 0; column < dimension && rc == AIM_OK; ++column) {
+        int32_t pivot = column;
+        double pivot_size = 0.0;
+        for (int32_t row = column; row < dimension; ++row) {
+            const size_t ix = (size_t)row * n + (size_t)column;
+            const double size = hypot(matrix_re[ix], matrix_im[ix]);
+            if (size > pivot_size) { pivot_size = size; pivot = row; }
+        }
+        if (!(pivot_size > pivot_tolerance)) { rc = AIM_ERR_UNSUPPORTED; break; }
+        if (pivot != column) {
+            for (int32_t j = 0; j < dimension; ++j) {
+                const size_t a = (size_t)column * n + (size_t)j;
+                const size_t b = (size_t)pivot * n + (size_t)j;
+                const double tr = matrix_re[a], ti = matrix_im[a];
+                matrix_re[a] = matrix_re[b]; matrix_im[a] = matrix_im[b];
+                matrix_re[b] = tr; matrix_im[b] = ti;
+            }
+            const double tr = rhs_re[column], ti = rhs_im[column];
+            rhs_re[column] = rhs_re[pivot]; rhs_im[column] = rhs_im[pivot];
+            rhs_re[pivot] = tr; rhs_im[pivot] = ti;
+        }
+        const size_t diagonal = (size_t)column * n + (size_t)column;
+        const double dr = matrix_re[diagonal], di = matrix_im[diagonal];
+        const double denominator = dr * dr + di * di;
+        if (!(denominator > 0.0) || !isfinite(denominator)) { rc = AIM_ERR_UNSUPPORTED; break; }
+        for (int32_t row = column + 1; row < dimension; ++row) {
+            const size_t first = (size_t)row * n + (size_t)column;
+            const double ar = matrix_re[first], ai = matrix_im[first];
+            const double fr = (ar * dr + ai * di) / denominator;
+            const double fi = (ai * dr - ar * di) / denominator;
+            matrix_re[first] = 0.0;
+            matrix_im[first] = 0.0;
+            for (int32_t j = column + 1; j < dimension; ++j) {
+                const size_t ix = (size_t)row * n + (size_t)j;
+                const size_t px = (size_t)column * n + (size_t)j;
+                matrix_re[ix] -= fr * matrix_re[px] - fi * matrix_im[px];
+                matrix_im[ix] -= fr * matrix_im[px] + fi * matrix_re[px];
+            }
+            rhs_re[row] -= fr * rhs_re[column] - fi * rhs_im[column];
+            rhs_im[row] -= fr * rhs_im[column] + fi * rhs_re[column];
+        }
+    }
+    if (rc == AIM_OK) {
+        for (int32_t row = dimension - 1; row >= 0; --row) {
+            double rr = rhs_re[row], ri = rhs_im[row];
+            for (int32_t column = row + 1; column < dimension; ++column) {
+                const size_t ix = (size_t)row * n + (size_t)column;
+                rr -= matrix_re[ix] * rhs_re[column] - matrix_im[ix] * rhs_im[column];
+                ri -= matrix_re[ix] * rhs_im[column] + matrix_im[ix] * rhs_re[column];
+            }
+            const size_t diagonal = (size_t)row * n + (size_t)row;
+            const double ar = matrix_re[diagonal], ai = matrix_im[diagonal];
+            const double denominator = ar * ar + ai * ai;
+            if (!(denominator > pivot_tolerance * pivot_tolerance) || !isfinite(denominator)) {
+                rc = AIM_ERR_UNSUPPORTED;
+                break;
+            }
+            rhs_re[row] = (rr * ar + ri * ai) / denominator;
+            rhs_im[row] = (ri * ar - rr * ai) / denominator;
+        }
+    }
+    if (rc == AIM_OK) {
+        double solution_norm2 = 0.0, residual_norm2 = 0.0;
+        for (size_t column = 0u; column < n; ++column)
+            solution_norm2 += rhs_re[column] * rhs_re[column] + rhs_im[column] * rhs_im[column];
+        for (size_t row = 0u; row < n; ++row) {
+            double rr = -original_rhs_re[row], ri = -original_rhs_im[row];
+            for (size_t column = 0u; column < n; ++column) {
+                const size_t ix = row * n + column;
+                rr += original_re[ix] * rhs_re[column] - original_im[ix] * rhs_im[column];
+                ri += original_re[ix] * rhs_im[column] + original_im[ix] * rhs_re[column];
+            }
+            residual_norm2 += rr * rr + ri * ri;
+        }
+        const double bound = tolerance * fmax(1.0, sqrt(rhs_norm2) + matrix_scale * sqrt(solution_norm2)) *
+                             fmax(1.0, (double)dimension);
+        if (!isfinite(solution_norm2) || !isfinite(residual_norm2) || sqrt(residual_norm2) > bound)
+            rc = AIM_ERR_PRECISION;
+    }
+    free(original_re); free(original_im); free(original_rhs_re); free(original_rhs_im);
+    return rc;
+}
+
+static void aim_kr_ci_matrix_vector(
+    int32_t dimension,
+    const double *matrix_re,
+    const double *matrix_im,
+    const double *vector_re,
+    const double *vector_im,
+    double *product_re,
+    double *product_im)
+{
+    for (int32_t row = 0; row < dimension; ++row) {
+        double rr = 0.0, ri = 0.0;
+        for (int32_t column = 0; column < dimension; ++column) {
+            const size_t ix = (size_t)row * (size_t)dimension + (size_t)column;
+            aim_kr_zadd_product(matrix_re[ix], matrix_im[ix], vector_re[column], vector_im[column], &rr, &ri);
+        }
+        product_re[row] = rr;
+        product_im[row] = ri;
+    }
+}
+
+static int32_t aim_kr_ci_zero_weight_residual(
+    int32_t dimension,
+    int32_t n_states,
+    const double *hamiltonian_re,
+    const double *hamiltonian_im,
+    const double *ci_re,
+    const double *ci_im,
+    const double *weights,
+    double *residual_max_out)
+{
+    if (dimension < 1 || n_states < 1 || n_states > dimension || !hamiltonian_re || !hamiltonian_im ||
+        !ci_re || !ci_im || !weights || !residual_max_out ||
+        (size_t)dimension > SIZE_MAX / (size_t)n_states / sizeof(double)) return AIM_ERR_ARG;
+    const size_t nd = (size_t)dimension, nr = (size_t)n_states, nvec = nd * nr;
+    double *hc_re = (double *)malloc(nvec * sizeof(double));
+    double *hc_im = (double *)malloc(nvec * sizeof(double));
+    if (!hc_re || !hc_im) { free(hc_re); free(hc_im); return AIM_ERR_NOMEM; }
+    aim_kr_ci_apply(dimension, n_states, hamiltonian_re, hamiltonian_im, ci_re, ci_im, hc_re, hc_im);
+    double maximum = 0.0;
+    int32_t rc = AIM_OK;
+    for (int32_t root = 0; root < n_states; ++root) {
+        if (!isfinite(weights[root]) || weights[root] < 0.0) { rc = AIM_ERR_ARG; break; }
+        if (weights[root] != 0.0) continue;
+        double energy_re = 0.0, energy_im = 0.0, residual2 = 0.0;
+        aim_kr_ci_dot(dimension, n_states, ci_re, ci_im, root, hc_re, hc_im, root,
+                      &energy_re, &energy_im);
+        if (!isfinite(energy_re) || !isfinite(energy_im) || fabs(energy_im) > 1e-9 * fmax(1.0, fabs(energy_re))) {
+            rc = AIM_ERR_PRECISION;
+            break;
+        }
+        for (int32_t row = 0; row < dimension; ++row) {
+            const size_t ix = (size_t)row * nr + (size_t)root;
+            const double rr = hc_re[ix] - energy_re * ci_re[ix];
+            const double ri = hc_im[ix] - energy_re * ci_im[ix];
+            residual2 += rr * rr + ri * ri;
+        }
+        const double residual = sqrt(residual2);
+        if (!isfinite(residual)) { rc = AIM_ERR_PRECISION; break; }
+        if (residual > maximum) maximum = residual;
+    }
+    if (rc == AIM_OK) *residual_max_out = maximum;
+    free(hc_re); free(hc_im);
+    return rc;
+}
+
+int32_t aim_gasscf_kr_ci_zero_weight_cp(
+    int32_t dimension,
+    int32_t n_states,
+    const double *hamiltonian_re,
+    const double *hamiltonian_im,
+    const double *perturbation_re,
+    const double *perturbation_im,
+    const double *ci_re,
+    const double *ci_im,
+    const double *ci_bundle_response_re,
+    const double *ci_bundle_response_im,
+    const double *weights,
+    double degeneracy_tolerance,
+    double tolerance,
+    double *zero_response_re_out,
+    double *zero_response_im_out,
+    double *linearized_residual_max_out)
+{
+    if (dimension < 1 || n_states < 1 || n_states > dimension || !hamiltonian_re || !hamiltonian_im ||
+        !perturbation_re || !perturbation_im || !ci_re || !ci_im || !ci_bundle_response_re ||
+        !ci_bundle_response_im || !weights || !zero_response_re_out || !zero_response_im_out ||
+        zero_response_re_out == zero_response_im_out || !linearized_residual_max_out ||
+        !isfinite(degeneracy_tolerance) || !(degeneracy_tolerance > 0.0) ||
+        !isfinite(tolerance) || !(tolerance > 0.0)) return AIM_ERR_ARG;
+    if ((size_t)dimension > SIZE_MAX / (size_t)dimension / sizeof(double) ||
+        (size_t)dimension > SIZE_MAX / (size_t)n_states / sizeof(double)) return AIM_ERR_RANGE;
+    const size_t nd = (size_t)dimension, nr = (size_t)n_states, nd2 = nd * nd, nvec = nd * nr;
+    if (!aim_kr_complex_arrays_finite(nd2, hamiltonian_re, hamiltonian_im) ||
+        !aim_kr_complex_arrays_finite(nd2, perturbation_re, perturbation_im) ||
+        !aim_kr_complex_arrays_finite(nvec, ci_re, ci_im) ||
+        !aim_kr_complex_arrays_finite(nvec, ci_bundle_response_re, ci_bundle_response_im)) return AIM_ERR_ARG;
+    int32_t n_zero = 0;
+    for (int32_t root = 0; root < n_states; ++root) {
+        if (!isfinite(weights[root]) || weights[root] < 0.0) return AIM_ERR_ARG;
+        if (weights[root] == 0.0) ++n_zero;
+    }
+    memset(zero_response_re_out, 0, nvec * sizeof(double));
+    memset(zero_response_im_out, 0, nvec * sizeof(double));
+    *linearized_residual_max_out = 0.0;
+    if (n_zero == 0) return AIM_OK;
+    if (aim_kr_hermitian_defect_1(dimension, hamiltonian_re, hamiltonian_im) >
+            tolerance * fmax(1.0, aim_kr_max_abs(nd2, hamiltonian_re, hamiltonian_im)) ||
+        aim_kr_hermitian_defect_1(dimension, perturbation_re, perturbation_im) >
+            tolerance * fmax(1.0, aim_kr_max_abs(nd2, perturbation_re, perturbation_im))) return AIM_ERR_PRECISION;
+    for (int32_t i = 0; i < n_states; ++i)
+        for (int32_t j = 0; j < n_states; ++j) {
+            double rr = 0.0, ri = 0.0;
+            aim_kr_ci_dot(dimension, n_states, ci_re, ci_im, i, ci_re, ci_im, j, &rr, &ri);
+            if (hypot(rr - (i == j ? 1.0 : 0.0), ri) > tolerance) return AIM_ERR_PRECISION;
+        }
+    double *hc_re = (double *)malloc(nvec * sizeof(double));
+    double *hc_im = (double *)malloc(nvec * sizeof(double));
+    double *hdc_re = (double *)malloc(nvec * sizeof(double));
+    double *hdc_im = (double *)malloc(nvec * sizeof(double));
+    double *dhc_re = (double *)malloc(nvec * sizeof(double));
+    double *dhc_im = (double *)malloc(nvec * sizeof(double));
+    double *energies = (double *)malloc(nr * sizeof(double));
+    double *q_re = (double *)calloc(nd * nd, sizeof(double));
+    double *q_im = (double *)calloc(nd * nd, sizeof(double));
+    double *candidate_re = (double *)malloc(nd * sizeof(double));
+    double *candidate_im = (double *)malloc(nd * sizeof(double));
+    double *f_re = (double *)malloc(nd * sizeof(double));
+    double *f_im = (double *)malloc(nd * sizeof(double));
+    double *basis_re = (double *)malloc(nd * nd * sizeof(double));
+    double *basis_im = (double *)malloc(nd * nd * sizeof(double));
+    double *basis_h_re = (double *)malloc(nd * nd * sizeof(double));
+    double *basis_h_im = (double *)malloc(nd * nd * sizeof(double));
+    double *matrix_re = (double *)malloc(nd * nd * sizeof(double));
+    double *matrix_im = (double *)malloc(nd * nd * sizeof(double));
+    double *rhs_re = (double *)malloc(nd * sizeof(double));
+    double *rhs_im = (double *)malloc(nd * sizeof(double));
+    double *root_residual_re = (double *)malloc(nd * sizeof(double));
+    double *root_residual_im = (double *)malloc(nd * sizeof(double));
+    if (!hc_re || !hc_im || !hdc_re || !hdc_im || !dhc_re || !dhc_im || !energies || !q_re || !q_im ||
+        !candidate_re || !candidate_im || !f_re || !f_im || !basis_re || !basis_im || !basis_h_re ||
+        !basis_h_im || !matrix_re || !matrix_im || !rhs_re || !rhs_im || !root_residual_re || !root_residual_im) {
+        free(hc_re); free(hc_im); free(hdc_re); free(hdc_im); free(dhc_re); free(dhc_im); free(energies);
+        free(q_re); free(q_im); free(candidate_re); free(candidate_im); free(f_re); free(f_im);
+        free(basis_re); free(basis_im); free(basis_h_re); free(basis_h_im); free(matrix_re); free(matrix_im);
+        free(rhs_re); free(rhs_im); free(root_residual_re); free(root_residual_im);
+        return AIM_ERR_NOMEM;
+    }
+    aim_kr_ci_apply(dimension, n_states, hamiltonian_re, hamiltonian_im, ci_re, ci_im, hc_re, hc_im);
+    aim_kr_ci_apply(dimension, n_states, hamiltonian_re, hamiltonian_im,
+                    ci_bundle_response_re, ci_bundle_response_im, hdc_re, hdc_im);
+    aim_kr_ci_apply(dimension, n_states, perturbation_re, perturbation_im, ci_re, ci_im, dhc_re, dhc_im);
+    int32_t rc = AIM_OK;
+    for (int32_t root = 0; root < n_states; ++root) {
+        double er = 0.0, ei = 0.0;
+        aim_kr_ci_dot(dimension, n_states, ci_re, ci_im, root, hc_re, hc_im, root, &er, &ei);
+        if (!isfinite(er) || !isfinite(ei) || fabs(ei) > tolerance * fmax(1.0, fabs(er))) {
+            rc = AIM_ERR_PRECISION;
+            break;
+        }
+        energies[root] = er;
+    }
+    int32_t n_external = 0;
+    for (int32_t seed = 0; seed < dimension && rc == AIM_OK && n_external < dimension - n_states; ++seed) {
+        memset(candidate_re, 0, nd * sizeof(double));
+        memset(candidate_im, 0, nd * sizeof(double));
+        candidate_re[seed] = 1.0;
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int32_t root = 0; root < n_states; ++root) {
+                double rr = 0.0, ri = 0.0;
+                for (int32_t row = 0; row < dimension; ++row) {
+                    const size_t ix = (size_t)row * nr + (size_t)root;
+                    rr += ci_re[ix] * candidate_re[row] + ci_im[ix] * candidate_im[row];
+                    ri += ci_re[ix] * candidate_im[row] - ci_im[ix] * candidate_re[row];
+                }
+                for (int32_t row = 0; row < dimension; ++row) {
+                    const size_t ix = (size_t)row * nr + (size_t)root;
+                    candidate_re[row] -= ci_re[ix] * rr - ci_im[ix] * ri;
+                    candidate_im[row] -= ci_re[ix] * ri + ci_im[ix] * rr;
+                }
+            }
+            for (int32_t prior = 0; prior < n_external; ++prior) {
+                double rr = 0.0, ri = 0.0;
+                for (int32_t row = 0; row < dimension; ++row) {
+                    const size_t ix = (size_t)row * nd + (size_t)prior;
+                    rr += q_re[ix] * candidate_re[row] + q_im[ix] * candidate_im[row];
+                    ri += q_re[ix] * candidate_im[row] - q_im[ix] * candidate_re[row];
+                }
+                for (int32_t row = 0; row < dimension; ++row) {
+                    const size_t ix = (size_t)row * nd + (size_t)prior;
+                    candidate_re[row] -= q_re[ix] * rr - q_im[ix] * ri;
+                    candidate_im[row] -= q_re[ix] * ri + q_im[ix] * rr;
+                }
+            }
+        }
+        double norm2 = 0.0;
+        for (size_t row = 0u; row < nd; ++row)
+            norm2 += candidate_re[row] * candidate_re[row] + candidate_im[row] * candidate_im[row];
+        const double norm = sqrt(norm2);
+        if (norm <= tolerance) continue;
+        for (int32_t row = 0; row < dimension; ++row) {
+            const size_t ix = (size_t)row * nd + (size_t)n_external;
+            q_re[ix] = candidate_re[row] / norm;
+            q_im[ix] = candidate_im[row] / norm;
+        }
+        ++n_external;
+    }
+    if (rc == AIM_OK && n_external != dimension - n_states) rc = AIM_ERR_PRECISION;
+    for (int32_t root = 0; root < n_states && rc == AIM_OK; ++root) {
+        if (weights[root] != 0.0) continue;
+        const double energy = energies[root];
+        for (int32_t row = 0; row < dimension; ++row) {
+            const size_t ix = (size_t)row * nr + (size_t)root;
+            f_re[row] = hc_re[ix] - energy * ci_re[ix] + dhc_re[ix] + hdc_re[ix] - energy * ci_bundle_response_re[ix];
+            f_im[row] = hc_im[ix] - energy * ci_im[ix] + dhc_im[ix] + hdc_im[ix] - energy * ci_bundle_response_im[ix];
+        }
+        int32_t n_zero_basis = 0;
+        for (int32_t other = 0; other < n_states; ++other) {
+            if (other == root || weights[other] != 0.0) continue;
+            const double gap_scale = fmax(1.0, fmax(fabs(energy), fabs(energies[other])));
+            if (fabs(energy - energies[other]) <= degeneracy_tolerance * gap_scale) {
+                double rr = 0.0, ri = 0.0;
+                for (int32_t row = 0; row < dimension; ++row) {
+                    const size_t ix = (size_t)row * nr + (size_t)other;
+                    rr += ci_re[ix] * f_re[row] + ci_im[ix] * f_im[row];
+                    ri += ci_re[ix] * f_im[row] - ci_im[ix] * f_re[row];
+                }
+                const double fscale = fmax(1.0, aim_kr_vector_norm(dimension, f_re, f_im));
+                if (hypot(rr, ri) > tolerance * fscale) { rc = AIM_ERR_UNSUPPORTED; break; }
+                continue;
+            }
+            for (int32_t row = 0; row < dimension; ++row) {
+                const size_t ix = (size_t)row * nr + (size_t)other;
+                const size_t bx = (size_t)row * nd + (size_t)n_zero_basis;
+                basis_re[bx] = ci_re[ix];
+                basis_im[bx] = ci_im[ix];
+            }
+            ++n_zero_basis;
+        }
+        if (rc != AIM_OK) break;
+        const int32_t n_basis = n_zero_basis + n_external;
+        for (int32_t basis = 0; basis < n_external; ++basis)
+            for (int32_t row = 0; row < dimension; ++row) {
+                const size_t source = (size_t)row * nd + (size_t)basis;
+                const size_t target = (size_t)row * nd + (size_t)(n_zero_basis + basis);
+                basis_re[target] = q_re[source];
+                basis_im[target] = q_im[source];
+            }
+        for (int32_t basis = 0; basis < n_basis; ++basis) {
+            const double *br = basis_re + (size_t)basis;
+            const double *bi = basis_im + (size_t)basis;
+            for (int32_t row = 0; row < dimension; ++row) {
+                candidate_re[row] = br[(size_t)row * nd];
+                candidate_im[row] = bi[(size_t)row * nd];
+            }
+            aim_kr_ci_matrix_vector(dimension, hamiltonian_re, hamiltonian_im,
+                                    candidate_re, candidate_im, root_residual_re, root_residual_im);
+            for (int32_t row = 0; row < dimension; ++row) {
+                const size_t ix = (size_t)row * nd + (size_t)basis;
+                basis_h_re[ix] = root_residual_re[row] - energy * candidate_re[row];
+                basis_h_im[ix] = root_residual_im[row] - energy * candidate_im[row];
+            }
+        }
+        if (n_basis > 0) {
+            memset(matrix_re, 0, nd * nd * sizeof(double));
+            memset(matrix_im, 0, nd * nd * sizeof(double));
+            for (int32_t a = 0; a < n_basis; ++a) {
+                const double *ba_re = basis_re + (size_t)a;
+                const double *ba_im = basis_im + (size_t)a;
+                double rr = 0.0, ri = 0.0;
+                for (int32_t row = 0; row < dimension; ++row) {
+                    rr += ba_re[(size_t)row * nd] * f_re[row] + ba_im[(size_t)row * nd] * f_im[row];
+                    ri += ba_re[(size_t)row * nd] * f_im[row] - ba_im[(size_t)row * nd] * f_re[row];
+                    for (int32_t b = 0; b < n_basis; ++b) {
+                        const size_t hix = (size_t)row * nd + (size_t)b;
+                        const size_t mix = (size_t)a * (size_t)n_basis + (size_t)b;
+                        matrix_re[mix] += ba_re[(size_t)row * nd] * basis_h_re[hix] +
+                                          ba_im[(size_t)row * nd] * basis_h_im[hix];
+                        matrix_im[mix] += ba_re[(size_t)row * nd] * basis_h_im[hix] -
+                                          ba_im[(size_t)row * nd] * basis_h_re[hix];
+                    }
+                }
+                rhs_re[a] = -rr;
+                rhs_im[a] = -ri;
+            }
+            rc = aim_kr_dense_complex_solve(n_basis, matrix_re, matrix_im, rhs_re, rhs_im,
+                                            fmax(tolerance, degeneracy_tolerance));
+            if (rc != AIM_OK) break;
+            for (int32_t row = 0; row < dimension; ++row) {
+                double rr = 0.0, ri = 0.0;
+                for (int32_t basis = 0; basis < n_basis; ++basis) {
+                    const size_t ix = (size_t)row * nd + (size_t)basis;
+                    aim_kr_zadd_product(basis_re[ix], basis_im[ix], rhs_re[basis], rhs_im[basis], &rr, &ri);
+                }
+                const size_t out = (size_t)row * nr + (size_t)root;
+                zero_response_re_out[out] = rr;
+                zero_response_im_out[out] = ri;
+            }
+        }
+    }
+    if (rc == AIM_OK) {
+        for (int32_t i = 0; i < n_states; ++i) {
+            if (weights[i] != 0.0) continue;
+            for (int32_t j = i + 1; j < n_states; ++j) {
+                if (weights[j] != 0.0) continue;
+                const double scale = fmax(1.0, fmax(fabs(energies[i]), fabs(energies[j])));
+                if (fabs(energies[i] - energies[j]) <= degeneracy_tolerance * scale) continue;
+                double a_re = 0.0, a_im = 0.0, b_re = 0.0, b_im = 0.0;
+                aim_kr_ci_dot(dimension, n_states, ci_re, ci_im, j,
+                              zero_response_re_out, zero_response_im_out, i, &a_re, &a_im);
+                aim_kr_ci_dot(dimension, n_states, ci_re, ci_im, i,
+                              zero_response_re_out, zero_response_im_out, j, &b_re, &b_im);
+                const double target_re = 0.5 * (a_re - b_re);
+                const double target_im = 0.5 * (a_im + b_im);
+                const double delta_a_re = target_re - a_re;
+                const double delta_a_im = target_im - a_im;
+                const double delta_b_re = -target_re - b_re;
+                const double delta_b_im = target_im - b_im;
+                for (int32_t row = 0; row < dimension; ++row) {
+                    const size_t ir = (size_t)row * nr + (size_t)i;
+                    const size_t jr = (size_t)row * nr + (size_t)j;
+                    const size_t jci = (size_t)row * nr + (size_t)j;
+                    const size_t ici = (size_t)row * nr + (size_t)i;
+                    zero_response_re_out[ir] += ci_re[jci] * delta_a_re - ci_im[jci] * delta_a_im;
+                    zero_response_im_out[ir] += ci_re[jci] * delta_a_im + ci_im[jci] * delta_a_re;
+                    zero_response_re_out[jr] += ci_re[ici] * delta_b_re - ci_im[ici] * delta_b_im;
+                    zero_response_im_out[jr] += ci_re[ici] * delta_b_im + ci_im[ici] * delta_b_re;
+                }
+            }
+        }
+        double residual_max = 0.0;
+        for (int32_t root = 0; root < n_states; ++root) {
+            if (weights[root] != 0.0) continue;
+            const double energy = energies[root];
+            for (int32_t row = 0; row < dimension; ++row) {
+                const size_t ix = (size_t)row * nr + (size_t)root;
+                candidate_re[row] = ci_bundle_response_re[ix] + zero_response_re_out[ix];
+                candidate_im[row] = ci_bundle_response_im[ix] + zero_response_im_out[ix];
+            }
+            aim_kr_ci_matrix_vector(dimension, hamiltonian_re, hamiltonian_im,
+                                    candidate_re, candidate_im, root_residual_re, root_residual_im);
+            double derivative_re = 0.0, derivative_im = 0.0;
+            for (int32_t row = 0; row < dimension; ++row) {
+                const size_t ix = (size_t)row * nr + (size_t)root;
+                root_residual_re[row] += hc_re[ix] - energy * ci_re[ix] + dhc_re[ix] - energy * candidate_re[row];
+                root_residual_im[row] += hc_im[ix] - energy * ci_im[ix] + dhc_im[ix] - energy * candidate_im[row];
+                derivative_re += ci_re[ix] * root_residual_re[row] + ci_im[ix] * root_residual_im[row];
+                derivative_im += ci_re[ix] * root_residual_im[row] - ci_im[ix] * root_residual_re[row];
+            }
+            double residual2 = 0.0;
+            for (int32_t row = 0; row < dimension; ++row) {
+                const size_t ix = (size_t)row * nr + (size_t)root;
+                const double rr = root_residual_re[row] - ci_re[ix] * derivative_re + ci_im[ix] * derivative_im;
+                const double ri = root_residual_im[row] - ci_re[ix] * derivative_im - ci_im[ix] * derivative_re;
+                residual2 += rr * rr + ri * ri;
+            }
+            const double residual = sqrt(residual2);
+            if (!isfinite(residual)) { rc = AIM_ERR_PRECISION; break; }
+            if (residual > residual_max) residual_max = residual;
+        }
+        if (rc == AIM_OK) *linearized_residual_max_out = residual_max;
+    }
+    free(hc_re); free(hc_im); free(hdc_re); free(hdc_im); free(dhc_re); free(dhc_im); free(energies);
+    free(q_re); free(q_im); free(candidate_re); free(candidate_im); free(f_re); free(f_im);
+    free(basis_re); free(basis_im); free(basis_h_re); free(basis_h_im); free(matrix_re); free(matrix_im);
+    free(rhs_re); free(rhs_im); free(root_residual_re); free(root_residual_im);
+    return rc;
+}
+
 static void aim_kr_matrix_multiply(
     int32_t n, const double *a_re, const double *a_im, const double *b_re, const double *b_im,
     double *out_re, double *out_im)
@@ -4467,6 +5007,14 @@ static int32_t aim_kr_solve_operator_group_impl(
     double *trial_ci_im = (double *)malloc(ci_capacity * sizeof(double));
     double *ci_step_re = (double *)malloc(ci_capacity * sizeof(double));
     double *ci_step_im = (double *)malloc(ci_capacity * sizeof(double));
+    double *zero_response_re = (double *)malloc(ci_capacity * sizeof(double));
+    double *zero_response_im = (double *)malloc(ci_capacity * sizeof(double));
+    double *orbital_dh_re = (double *)malloc(n2 * sizeof(double));
+    double *orbital_dh_im = (double *)malloc(n2 * sizeof(double));
+    double *orbital_dg_re = (double *)malloc(n4 * sizeof(double));
+    double *orbital_dg_im = (double *)malloc(n4 * sizeof(double));
+    double *orbital_delta_hamiltonian_re = (double *)malloc(nd2s * sizeof(double));
+    double *orbital_delta_hamiltonian_im = (double *)malloc(nd2s * sizeof(double));
     double *unitary_step_re = (double *)malloc(n2 * sizeof(double));
     double *unitary_step_im = (double *)malloc(n2 * sizeof(double));
     double *unitary_total_re = (double *)calloc(n2, sizeof(double));
@@ -4489,6 +5037,8 @@ static int32_t aim_kr_solve_operator_group_impl(
         !current_h_re || !current_h_im || !trial_h_re || !trial_h_im || !current_g_re || !current_g_im ||
         !trial_g_re || !trial_g_im || !hamiltonian_re || !hamiltonian_im || !trial_hamiltonian_re ||
         !trial_hamiltonian_im || !ci_re || !ci_im || !trial_ci_re || !trial_ci_im || !ci_step_re || !ci_step_im ||
+        !zero_response_re || !zero_response_im || !orbital_dh_re || !orbital_dh_im || !orbital_dg_re ||
+        !orbital_dg_im || !orbital_delta_hamiltonian_re || !orbital_delta_hamiltonian_im ||
         !unitary_step_re || !unitary_step_im || !unitary_total_re || !unitary_total_im || !unitary_next_re ||
         !unitary_next_im || !generator_re || !generator_im || !root_partner || !root_phase_re || !root_phase_im) {
         rc = AIM_ERR_NOMEM;
@@ -4586,9 +5136,14 @@ static int32_t aim_kr_solve_operator_group_impl(
         goto solve_done;
     }
     double initial_electronic_energy = 0.0, current_energy = 0.0, current_residual = 0.0;
+    double current_zero_residual = 0.0;
     rc = aim_kr_ci_energy_residual(n_determinants, spec->n_states, hamiltonian_re, hamiltonian_im,
                                     ci_re, ci_im, weights, numerical_tol,
                                     &current_energy, &current_residual);
+    if (rc == AIM_OK)
+        rc = aim_kr_ci_zero_weight_residual(n_determinants, spec->n_states, hamiltonian_re,
+                                            hamiltonian_im, ci_re, ci_im, weights,
+                                            &current_zero_residual);
     if (rc != AIM_OK) goto solve_done;
     state_ready = 1;
     initial_electronic_energy = current_energy;
@@ -4606,6 +5161,7 @@ static int32_t aim_kr_solve_operator_group_impl(
     report_out->initial_weighted_energy_ha = initial_electronic_energy + nuclear_repulsion_ha;
     report_out->weighted_energy_ha = report_out->initial_weighted_energy_ha;
     report_out->ci_stiefel_residual_norm = current_residual;
+    report_out->zero_weight_root_residual_norm = current_zero_residual;
     size_t orbital_basis_count = 0u;
     if ((size_t)n2 > SIZE_MAX / n2) { rc = AIM_ERR_RANGE; goto solve_done; }
     orbital_basis_count = n2 * n2;
@@ -4699,7 +5255,7 @@ static int32_t aim_kr_solve_operator_group_impl(
         if (n_orbital == 0 && n_ci_tangents == 0) {
             report_out->joint_gradient_norm = 0.0;
             report_out->ci_stiefel_residual_norm = current_residual;
-            if (current_residual <= residual_tol) {
+            if (current_residual <= residual_tol && current_zero_residual <= residual_tol) {
                 report_out->converged = 1;
                 report_out->status = AIM_OK;
                 report_out->weighted_energy_ha = current_energy + nuclear_repulsion_ha;
@@ -4707,11 +5263,90 @@ static int32_t aim_kr_solve_operator_group_impl(
                 report_out->accepted_trust_radius = trust;
                 snprintf(report_out->detail, sizeof(report_out->detail), "%s", "finite-group-restricted KR stationary bundle has no remaining variational coordinates");
                 rc = AIM_OK;
-            } else {
+                goto solve_done;
+            }
+            if (current_residual > residual_tol || current_zero_residual <= residual_tol) {
                 rc = AIM_ERR_UNSUPPORTED;
                 snprintf(report_out->detail, sizeof(report_out->detail), "%s", "finite-group-restricted CI bundle has a residual but no allowed orbital or CI tangent");
+                goto solve_done;
             }
-            goto solve_done;
+            memset(ci_step_re, 0, nvec * sizeof(double));
+            memset(ci_step_im, 0, nvec * sizeof(double));
+            memset(orbital_delta_hamiltonian_re, 0, nd2 * sizeof(double));
+            memset(orbital_delta_hamiltonian_im, 0, nd2 * sizeof(double));
+            double zero_linear_residual = 0.0;
+            rc = aim_gasscf_kr_ci_zero_weight_cp(
+                n_determinants, spec->n_states, hamiltonian_re, hamiltonian_im,
+                orbital_delta_hamiltonian_re, orbital_delta_hamiltonian_im,
+                ci_re, ci_im, ci_step_re, ci_step_im, weights, degeneracy_tol, numerical_tol,
+                zero_response_re, zero_response_im, &zero_linear_residual);
+            if (rc != AIM_OK || !isfinite(zero_linear_residual)) {
+                if (rc == AIM_OK) rc = AIM_ERR_PRECISION;
+                snprintf(report_out->detail, sizeof(report_out->detail), "%s", "zero-weight root correction has a singular or unresolved eigen-residual constraint");
+                goto solve_done;
+            }
+            double zero_step_norm2 = 0.0;
+            for (size_t ix = 0u; ix < nvec; ++ix)
+                zero_step_norm2 += zero_response_re[ix] * zero_response_re[ix] + zero_response_im[ix] * zero_response_im[ix];
+            int32_t correction_accepted = 0;
+            for (int32_t backtrack = 0; backtrack <= max_backtracks; ++backtrack) {
+                const double alpha = ldexp(1.0, -backtrack);
+                rc = aim_gasscf_kr_ci_stiefel_retract(
+                    n_determinants, spec->n_states, time_reversal_square, det_partner, det_phase_re, det_phase_im,
+                    root_partner, root_phase_re, root_phase_im, ci_re, ci_im,
+                    zero_response_re, zero_response_im, alpha, numerical_tol,
+                    trial_ci_re, trial_ci_im);
+                if (rc != AIM_OK) continue;
+                if (aim_kr_group_ci_root_representations(
+                        n_determinants, spec->n_states, group->n_elements, det_group_re, det_group_im,
+                        trial_ci_re, trial_ci_im, weights, numerical_tol, root_group_re, root_group_im) != AIM_OK)
+                    continue;
+                double trial_energy = 0.0, trial_residual = 0.0, trial_zero_residual = 0.0;
+                rc = aim_kr_ci_energy_residual(
+                    n_determinants, spec->n_states, hamiltonian_re, hamiltonian_im,
+                    trial_ci_re, trial_ci_im, weights, numerical_tol, &trial_energy, &trial_residual);
+                if (rc == AIM_OK)
+                    rc = aim_kr_ci_zero_weight_residual(
+                        n_determinants, spec->n_states, hamiltonian_re, hamiltonian_im,
+                        trial_ci_re, trial_ci_im, weights, &trial_zero_residual);
+                if (rc != AIM_OK || trial_energy > current_energy + numerical_tol * fmax(1.0, fabs(current_energy)) ||
+                    trial_residual > current_residual + residual_tol ||
+                    trial_zero_residual >= current_zero_residual - numerical_tol * fmax(1.0, current_zero_residual))
+                    continue;
+                memcpy(ci_re, trial_ci_re, nvec * sizeof(double));
+                memcpy(ci_im, trial_ci_im, nvec * sizeof(double));
+                current_energy = trial_energy;
+                current_residual = trial_residual;
+                current_zero_residual = trial_zero_residual;
+                report_out->ci_stiefel_residual_norm = current_residual;
+                report_out->zero_weight_root_residual_norm = current_zero_residual;
+                report_out->weighted_energy_ha = current_energy + nuclear_repulsion_ha;
+                report_out->energy_change_ha = report_out->weighted_energy_ha - report_out->initial_weighted_energy_ha;
+                report_out->last_ci_step_norm = alpha * sqrt(zero_step_norm2);
+                report_out->accepted_trust_radius = trust;
+                report_out->iterations = ++accepted;
+                correction_accepted = 1;
+                break;
+            }
+            if (!correction_accepted) {
+                rc = AIM_ERR_CONVERGE;
+                snprintf(report_out->detail, sizeof(report_out->detail), "%s", "zero-weight root residual correction failed the exact stationary trial checks");
+                goto solve_done;
+            }
+            if (current_residual <= residual_tol && current_zero_residual <= residual_tol) {
+                report_out->converged = 1;
+                report_out->status = AIM_OK;
+                report_out->joint_gradient_norm = 0.0;
+                snprintf(report_out->detail, sizeof(report_out->detail), "%s", "zero-weight root residual correction completed the finite-group-restricted stationary bundle");
+                rc = AIM_OK;
+                goto solve_done;
+            }
+            if (iteration == max_iterations) {
+                rc = AIM_ERR_CONVERGE;
+                snprintf(report_out->detail, sizeof(report_out->detail), "%s", "zero-weight root residual correction reached the macroiteration limit");
+                goto solve_done;
+            }
+            continue;
         }
         double gradient_norm = INFINITY, predicted_reduction = 0.0, regularization_shift = 0.0;
         rc = aim_gasscf_kr_joint_step_from_operator(
@@ -4730,7 +5365,7 @@ static int32_t aim_kr_solve_operator_group_impl(
         report_out->joint_gradient_norm = gradient_norm;
         report_out->regularization_shift = regularization_shift;
         report_out->ci_stiefel_residual_norm = current_residual;
-        if (gradient_norm <= grad_tol && current_residual <= residual_tol) {
+        if (gradient_norm <= grad_tol && current_residual <= residual_tol && current_zero_residual <= residual_tol) {
             report_out->converged = 1;
             report_out->status = AIM_OK;
             report_out->weighted_energy_ha = current_energy + nuclear_repulsion_ha;
@@ -4745,7 +5380,9 @@ static int32_t aim_kr_solve_operator_group_impl(
             snprintf(report_out->detail, sizeof(report_out->detail), "%s", "joint orbital/CI solve reached its macroiteration limit");
             goto solve_done;
         }
-        if (!(predicted_reduction > numerical_tol)) {
+        const int zero_root_correction_only = gradient_norm <= grad_tol && current_residual <= residual_tol &&
+                                              current_zero_residual > residual_tol;
+        if (!(predicted_reduction > numerical_tol) && !zero_root_correction_only) {
             rc = AIM_ERR_CONVERGE;
             snprintf(report_out->detail, sizeof(report_out->detail), "%s", "joint Newton model has no resolvable positive reduction");
             goto solve_done;
@@ -4758,6 +5395,36 @@ static int32_t aim_kr_solve_operator_group_impl(
                 generator_re[ix] += orbital_step[coordinate] * orbital_space_basis_re[offset + ix];
                 generator_im[ix] += orbital_step[coordinate] * orbital_space_basis_im[offset + ix];
             }
+        }
+        /* Zero-weight roots do not enter the weighted objective Hessian.
+         * Their exact linearized eigen-equations form a dependent CP block:
+         * back-substitute against this same orbital/bundle proposal before
+         * the single Stiefel retraction and exact transformed trial check. */
+        double zero_linear_residual = 0.0;
+        rc = aim_gasscf_kr_operator_direction(
+            n_spinors, spinor_time_reverse_partner, spinor_time_reverse_phase_re,
+            spinor_time_reverse_phase_im, current_h_re, current_h_im, current_g_re, current_g_im,
+            generator_re, generator_im, numerical_tol, orbital_dh_re, orbital_dh_im,
+            orbital_dg_re, orbital_dg_im);
+        if (rc == AIM_OK)
+            rc = aim_gasscf_kr_ci_build_hamiltonian(
+                n_spinors, n_determinants, determinants, orbital_dh_re, orbital_dh_im,
+                orbital_dg_re, orbital_dg_im, numerical_tol,
+                orbital_delta_hamiltonian_re, orbital_delta_hamiltonian_im);
+        if (rc == AIM_OK)
+            rc = aim_gasscf_kr_ci_zero_weight_cp(
+                n_determinants, spec->n_states, hamiltonian_re, hamiltonian_im,
+                orbital_delta_hamiltonian_re, orbital_delta_hamiltonian_im,
+                ci_re, ci_im, ci_step_re, ci_step_im, weights, degeneracy_tol, numerical_tol,
+                zero_response_re, zero_response_im, &zero_linear_residual);
+        if (rc != AIM_OK || !isfinite(zero_linear_residual)) {
+            if (rc == AIM_OK) rc = AIM_ERR_UNSUPPORTED;
+            snprintf(report_out->detail, sizeof(report_out->detail), "%s", "analytic zero-weight external-root CP solve is singular or violates the resolved root gauge");
+            goto solve_done;
+        }
+        for (size_t ix = 0u; ix < nvec; ++ix) {
+            ci_step_re[ix] += zero_response_re[ix];
+            ci_step_im[ix] += zero_response_im[ix];
         }
         double generator_norm2 = 0.0, ci_step_norm2 = 0.0;
         double orbital_coordinate_norm2 = 0.0;
@@ -4822,11 +5489,16 @@ static int32_t aim_kr_solve_operator_group_impl(
                 ++report_out->rejected_trials;
                 continue;
             }
-            double trial_electronic_energy = 0.0, trial_residual = 0.0;
+            double trial_electronic_energy = 0.0, trial_residual = 0.0, trial_zero_residual = 0.0;
             rc = aim_kr_ci_energy_residual(n_determinants, spec->n_states,
                                             trial_hamiltonian_re, trial_hamiltonian_im,
                                             trial_ci_re, trial_ci_im, weights, numerical_tol,
                                             &trial_electronic_energy, &trial_residual);
+            if (rc == AIM_OK)
+                rc = aim_kr_ci_zero_weight_residual(n_determinants, spec->n_states,
+                                                    trial_hamiltonian_re, trial_hamiltonian_im,
+                                                    trial_ci_re, trial_ci_im, weights,
+                                                    &trial_zero_residual);
             if (rc != AIM_OK) { ++report_out->rejected_trials; continue; }
             const double actual_reduction = current_energy - trial_electronic_energy;
             const double scaled_prediction = alpha * predicted_reduction;
@@ -4839,8 +5511,12 @@ static int32_t aim_kr_solve_operator_group_impl(
                 nvec, ci_re, ci_im, trial_ci_re, trial_ci_im);
             const double residual_allowance = 2.0 * delta_h_norm +
                 4.0 * fmax(hnorm, trial_hnorm) * delta_ci_norm + numerical_tol;
-            if (!(actual_reduction > numerical_tol * fmax(1.0, fabs(current_energy))) ||
-                !(rho >= 0.05) || trial_residual > current_residual + residual_allowance) {
+            const int energy_step_accepted = zero_root_correction_only
+                ? (actual_reduction >= -numerical_tol * fmax(1.0, fabs(current_energy)) &&
+                   trial_zero_residual < current_zero_residual - numerical_tol * fmax(1.0, current_zero_residual))
+                : (actual_reduction > numerical_tol * fmax(1.0, fabs(current_energy)) && rho >= 0.05);
+            if (!energy_step_accepted || trial_residual > current_residual + residual_allowance ||
+                trial_zero_residual > current_zero_residual + residual_allowance) {
                 ++report_out->rejected_trials;
                 continue;
             }
@@ -4859,15 +5535,19 @@ static int32_t aim_kr_solve_operator_group_impl(
             memcpy(ci_im, trial_ci_im, nvec * sizeof(double));
             current_energy = trial_electronic_energy;
             current_residual = trial_residual;
+            current_zero_residual = trial_zero_residual;
             report_out->joint_gradient_norm = gradient_norm;
             report_out->ci_stiefel_residual_norm = current_residual;
+            report_out->zero_weight_root_residual_norm = current_zero_residual;
             report_out->weighted_energy_ha = current_energy + nuclear_repulsion_ha;
             report_out->energy_change_ha = report_out->weighted_energy_ha - report_out->initial_weighted_energy_ha;
             report_out->accepted_trust_radius = trust;
             report_out->last_orbital_step_norm = alpha * sqrt(orbital_coordinate_norm2);
             report_out->last_ci_step_norm = alpha * sqrt(ci_step_norm2);
             report_out->iterations = ++accepted;
-            if (rho < 0.25) trust = fmax(1e-8, 0.5 * trust);
+            if (zero_root_correction_only) {
+                if (alpha < 1.0) trust = fmax(1e-8, 0.5 * trust);
+            } else if (rho < 0.25) trust = fmax(1e-8, 0.5 * trust);
             else if (rho > 0.75 && alpha == 1.0 && full_step_norm >= 0.8 * trust) trust = fmin(2.0, 2.0 * trust);
             trial_accepted = 1;
             break;
@@ -4911,6 +5591,9 @@ solve_cleanup:
     free(current_g_re); free(current_g_im); free(trial_g_re); free(trial_g_im);
     free(hamiltonian_re); free(hamiltonian_im); free(trial_hamiltonian_re); free(trial_hamiltonian_im);
     free(ci_re); free(ci_im); free(trial_ci_re); free(trial_ci_im); free(ci_step_re); free(ci_step_im);
+    free(zero_response_re); free(zero_response_im);
+    free(orbital_dh_re); free(orbital_dh_im); free(orbital_dg_re); free(orbital_dg_im);
+    free(orbital_delta_hamiltonian_re); free(orbital_delta_hamiltonian_im);
     free(unitary_step_re); free(unitary_step_im); free(unitary_total_re); free(unitary_total_im);
     free(unitary_next_re); free(unitary_next_im); free(generator_re); free(generator_im);
     free(orbital_step);

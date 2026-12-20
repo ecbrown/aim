@@ -116,6 +116,7 @@ typedef struct aim_kr_gasscf_report {
     double time_reversal_defect;
     double joint_gradient_norm;
     double ci_stiefel_residual_norm;
+    double zero_weight_root_residual_norm;
     double accepted_trust_radius;
     double regularization_shift;
     char spatial_group[16];
@@ -126,10 +127,12 @@ typedef struct aim_kr_gasscf_response_report {
     int32_t status;
     int32_t n_orbital_coordinates;
     int32_t n_ci_tangents;
+    int32_t n_zero_weight_cp_roots;
     size_t orbital_generator_count; /* n_spinors squared */
     size_t ci_coefficient_count;    /* n_determinants times n_states */
     double gradient_rhs_norm;
     double linear_residual_norm;
+    double zero_root_linear_response_residual_norm;
     double electronic_energy_derivative_hartree;
     char detail[200];
 } aim_kr_gasscf_response_report;
@@ -162,8 +165,9 @@ typedef struct aim_kr_spinor_primitive {
  * per-root residuals and the gap above the requested bundle, then permits only
  * a Kramers/group-valid equal-weight gauge rotation that leaves the weighted
  * CI projector unchanged. It retains caller IDs, weights and the selected
- * flag. Until exact zero-root eigen-residual/CP constraints are in the joint
- * solve, a zero-weight request is explicitly refused. This path also refuses
+ * flag. Exact zero-weight roots are carried by an analytic projected CP solve
+ * coupled to each orbital/CI proposal; their individual eigen-residuals enter
+ * trial acceptance and convergence. This path also refuses
  * requested multiplicities, spin sectors, irreps, native-root ordinals, and
  * nonconsecutive sector-local ordinals. A nonconverged but finite last state is returned only when
  * accept_unconverged is nonzero. State RDMs remain complex and are available
@@ -210,7 +214,9 @@ AIM_API int32_t aim_kr_gasscf_result_copy_state_time_reverse_map(
  * dg/dlambda are split-complex tensors in native spinor basis order, with
  * dg[p,r,q,s] antisymmetrized. This path requires a converged KR result and a
  * T-even perturbation preserving the certified full finite group; it refuses
- * singular tangent Hessians. It does not include dP+/dlambda, basis, metric,
+ * singular tangent Hessians and unresolved degenerate zero-root mixing. The
+ * report separates the weighted Hessian residual from the analytic zero-root
+ * CP residual. It does not include dP+/dlambda, basis, metric,
  * or nuclear-geometry derivatives. On success, orbital_generator is the
  * anti-Hermitian dK/dlambda matrix [p,q] in the optimized spinor basis and
  * ci_response is dC/dlambda [determinant,root]. Required output counts are

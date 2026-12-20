@@ -3448,6 +3448,28 @@ AIM_INTERNAL int32_t aim_gasscf_kr_ci_tangent_basis(
     double *tangent_re_out,
     double *tangent_im_out,
     int32_t *n_tangents_out);
+/* Analytic CP response for requested zero-weight eigenstates. The weighted
+ * tangent solve supplies ci_bundle_response; this routine fills the omitted
+ * zero-only external and zero/zero root directions by a projected shifted
+ * Hermitian solve, with no CI diagonalization. It returns the linearized
+ * per-root eigen-residual norm and refuses unresolved degenerate mixing. */
+AIM_INTERNAL int32_t aim_gasscf_kr_ci_zero_weight_cp(
+    int32_t dimension,
+    int32_t n_states,
+    const double *hamiltonian_re,
+    const double *hamiltonian_im,
+    const double *perturbation_re,
+    const double *perturbation_im,
+    const double *ci_re,
+    const double *ci_im,
+    const double *ci_bundle_response_re,
+    const double *ci_bundle_response_im,
+    const double *weights,
+    double degeneracy_tolerance,
+    double tolerance,
+    double *zero_response_re_out,
+    double *zero_response_im_out,
+    double *linearized_residual_max_out);
 AIM_INTERNAL int32_t aim_gasscf_kr_joint_step_from_operator(
     int32_t n_spinors,
     int32_t n_determinants,
@@ -3563,6 +3585,7 @@ typedef struct aim_gasscf_kr_operator_report {
     double energy_change_ha;
     double joint_gradient_norm;
     double ci_stiefel_residual_norm;
+    double zero_weight_root_residual_norm;
     double time_reversal_defect;
     double accepted_trust_radius;
     double regularization_shift;

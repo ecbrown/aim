@@ -1,5 +1,5 @@
 /*
- * Native helium and helium-ion Dirac-Coulomb controls through the public API.
+ * Native helium, helium-ion and H2+ Dirac-Coulomb controls through the public API.
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
@@ -13,7 +13,7 @@
 
 #define CHECK(condition) do { \
     if (!(condition)) { \
-        fprintf(stderr, "KR helium, line %d: %s\n", __LINE__, #condition); \
+        fprintf(stderr, "KR public, line %d: %s\n", __LINE__, #condition); \
         return 0; \
     } \
 } while (0)
@@ -76,7 +76,7 @@ static int check_rdms(const aim_kr_gasscf_result *result, double one, double dir
     CHECK(archive && aim_rdm_archive_state_count(archive) == 1u);
     CHECK(aim_rdm_archive_state_info(archive, 0u, &state) == AIM_OK);
     CHECK(state.state_id == 37 && state.solved && state.converged && state.selected);
-    CHECK(!state.has_native_root && !state.root_resolved);
+    CHECK(state.has_native_root && state.root_resolved && state.native_root == 0 && state.root_index_base == 0);
     CHECK(state.has_ensemble_weight && state.ensemble_weight == 3.0);
     CHECK(state.has_energy && fabs(state.energy - (2.0 * one + direct)) < 5e-8);
     CHECK(!state.has_multiplicity && !state.has_spin_projection);
@@ -241,7 +241,8 @@ static int check_doublet(const aim_kr_gasscf_result *result)
         CHECK(fabs(cert.eigenvalue_hartree - one) < 2e-8 && cert.eigen_residual_norm_hartree < 1e-10);
         CHECK(cert.root_follow_overlap >= 0.0 && cert.root_follow_overlap <= 1.0);
         CHECK(aim_rdm_archive_state_info(archive, k, &state) == AIM_OK && state.state_id == info.state_id);
-        CHECK(state.selected == info.selected && state.converged && !state.has_native_root && !state.root_resolved);
+        CHECK(state.selected == info.selected && state.converged && state.has_native_root && state.root_resolved);
+        CHECK(state.native_root == (int64_t)k && state.root_index_base == 0);
         CHECK(aim_rdm_archive_record_info(archive, 2u * k, &r) == AIM_OK);
         CHECK(r.rank == 1u && r.value_count == 4u && r.bra_state_id == info.state_id && r.ket_state_id == info.state_id);
         CHECK(r.trace_verified && r.real_values && r.imag_values && r.expected_trace_real == 1.0);
@@ -322,7 +323,154 @@ static int run_case(int32_t n_electrons)
     return ok ? 0 : 1;
 }
 
+/* Point H2+ in the even and odd STO-3G combinations. The collinear s
+ * orbitals have no spin-orbit matrix elements. For each parity the normalized
+ * RKB pencil is specified by N=<G|G>, Q=<pG|pG>, V and pVp. With u=r-P,
+ * the Coulomb moments of 1, u_z, u^2 have factors F0, -X F1, and
+ * F0/p + X^2 F1 respectively, where X=P-C and p is the exponent sum. */
+static double h2plus_reference(double separation, int parity)
+{
+    const double alpha[3] = {3.425250914, 0.6239137298, 0.168855404};
+    const double coeff[3] = {0.1543289673, 0.5353281423, 0.4446345422};
+    const double pi = acos(-1.0);
+    double n = 0.0, q = 0.0, vl = 0.0, vs = 0.0;
+    /* A = 0. Reflection symmetry gives AA plus parity times AB. */
+    for (int site = 0; site < 2; ++site) {
+        const double b = site * separation;
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) {
+                const double p = alpha[i] + alpha[j], mu = alpha[i] * alpha[j] / p;
+                const double center = b * alpha[j] / p;
+                const double scale = (site ? parity : 1) * coeff[i] * coeff[j] *
+                    pow(4.0 * alpha[i] * alpha[j] / (pi * pi), 0.75) * exp(-mu * b * b);
+                const double s = scale * pow(pi / p, 1.5);
+                n += s;
+                q += 2.0 * mu * (3.0 - 2.0 * mu * b * b) * s;
+                for (int atom = 0; atom < 2; ++atom) {
+                    const double x = center - atom * separation;
+                    const double t = p * x * x;
+                    const double f0 = t == 0.0 ? 1.0 : 0.5 * sqrt(pi / t) * erf(sqrt(t));
+                    const double f1 = t == 0.0 ? 1.0 / 3.0 : (f0 - exp(-t)) / (2.0 * t);
+                    const double v = -scale * 2.0 * pi / p;
+                    vl += v * f0;
+                    vs += 4.0 * alpha[i] * alpha[j] * v *
+                          ((1.0 / p + center * (center - b)) * f0 + x * (x - 2.0 * center + b) * f1);
+                }
+            }
+    }
+    const double cross = AIM_C_AU * sqrt(q / n);
+    const double gap = vl / n - vs / q + 2.0 * AIM_C_AU * AIM_C_AU;
+    return vl / n + 2.0 * cross * cross / (gap + hypot(gap, 2.0 * cross));
+}
+
+static int check_zero_pair(const aim_kr_gasscf_result *result, double separation)
+{
+    const double eps[2] = {h2plus_reference(separation, 1), h2plus_reference(separation, -1)};
+    const double nn = 1.0 / separation;
+    aim_kr_gasscf_report report;
+    CHECK(eps[0] < eps[1]);
+    CHECK(aim_kr_gasscf_result_report(result, &report) == AIM_OK);
+    CHECK(report.ensemble.converged && report.ensemble.n_states == 4u && report.n_determinants == 4);
+    CHECK(report.symmetry_scope == AIM_KR_GASSCF_AXIAL_FINITE_SUBGROUP && !report.ensemble.symmetry_restored);
+    CHECK(report.n_geometry_operations == 32 && report.n_certified_spatial_operations == 32 &&
+          report.n_double_group_elements == 64);
+    CHECK(report.ensemble.has_aggregate_energy && fabs(report.ensemble.aggregate_energy_hartree - eps[0] - nn) < 5e-8);
+    CHECK(report.zero_weight_root_residual_norm >= 0.0 && report.zero_weight_root_residual_norm < 1e-8);
+    const aim_rdm_archive *archive = aim_kr_gasscf_result_rdm_archive(result);
+    CHECK(archive && aim_rdm_archive_state_count(archive) == 4u && aim_rdm_archive_record_count(archive) == 8u);
+    double pair_density[2][16] = {{0.0}}, pair_imag[2][16] = {{0.0}};
+    for (size_t k = 0u; k < 4u; ++k) {
+        const size_t level = k / 2u;
+        aim_gasscf_ensemble_state_info info;
+        aim_kr_gasscf_root_certificate cert;
+        aim_rdm_state state;
+        aim_rdm_record r;
+        CHECK(aim_kr_gasscf_result_state_info(result, k, &info) == AIM_OK);
+        CHECK(info.state_id == 91 - (int64_t)k && info.solved && info.converged && info.selected == (k == 2u));
+        CHECK(info.has_resolved_sector_ordinal && info.resolved_sector_ordinal == (int64_t)k);
+        CHECK(info.raw_weight == (level ? 0.0 : 3.0) && info.normalized_weight == (level ? 0.0 : 0.5));
+        CHECK(info.has_physical_energy && fabs(info.physical_energy_hartree - eps[level] - nn) < 5e-8);
+        CHECK(info.has_solver_root_value && fabs(info.solver_root_value_hartree - eps[level]) < 5e-8);
+        CHECK(aim_kr_gasscf_result_root_certificate(result, k, &cert) == AIM_OK);
+        CHECK(cert.has_resolved_sector_ordinal && cert.resolved_sector_ordinal == (int64_t)k);
+        CHECK(fabs(cert.eigenvalue_hartree - eps[level]) < 5e-8 && cert.eigen_residual_norm_hartree < 1e-8);
+        CHECK(aim_rdm_archive_state_info(archive, k, &state) == AIM_OK && state.state_id == info.state_id);
+        CHECK(state.solved && state.converged && state.selected == info.selected && state.has_ensemble_member &&
+              state.ensemble_member && state.has_ensemble_weight && state.ensemble_weight == info.raw_weight);
+        CHECK(state.has_native_root && state.root_resolved && state.root_index_base == 0 && state.native_root == (int64_t)k);
+        CHECK(aim_rdm_archive_record_info(archive, 2u * k, &r) == AIM_OK);
+        CHECK(r.rank == 1u && r.bra_state_id == info.state_id && r.ket_state_id == info.state_id);
+        CHECK(r.real_values && r.imag_values && r.value_count == 16u && r.trace_verified);
+        /* There are no cross-GAS orbital rotations. In native energy order,
+         * the independent one-electron equation is (diag(eps)-E) Gamma=0. */
+        double residual2 = 0.0, trace = 0.0;
+        for (size_t i = 0u; i < 16u; ++i) {
+            const double gap = eps[i / 8u] - info.solver_root_value_hartree;
+            const double defect = gap * hypot(r.real_values[i], r.imag_values[i]);
+            residual2 += defect * defect;
+            if (i % 5u == 0u) trace += r.real_values[i];
+            pair_density[level][i] += r.real_values[i];
+            pair_imag[level][i] += r.imag_values[i];
+        }
+        CHECK(fabs(trace - 1.0) < 1e-9 && sqrt(residual2) < 5e-8);
+    }
+    double re[16], im[16], dh[16] = {0.0};
+    size_t count = 0u;
+    CHECK(aim_kr_gasscf_result_copy_ensemble_rdm(result, 1, 16u, re, im, &count) == AIM_OK && count == 16u);
+    for (size_t i = 0u; i < 16u; ++i) {
+        const int diagonal = i % 5u == 0u;
+        const double ground = diagonal && i < 8u ? 1.0 : 0.0;
+        CHECK(hypot(pair_density[0][i] - ground, pair_imag[0][i]) < 1e-8);
+        CHECK(hypot(pair_density[1][i] - (diagonal - ground), pair_imag[1][i]) < 1e-8);
+        CHECK(hypot(re[i] - 0.5 * ground, im[i]) < 1e-8);
+        if (diagonal) dh[i] = i < 8u ? 0.25 : -0.75;
+    }
+    /* A uniform shift within each doublet changes only the eigenvalues. */
+    const double zero[256] = {0.0};
+    double dre[16], dim[16], cre[16], cim[16];
+    aim_kr_gasscf_response_report cp;
+    CHECK(aim_kr_gasscf_result_operator_response(result, dh, zero, zero, zero, 1e-9, 16u, dre, dim,
+                                                 16u, cre, cim, &cp) == AIM_OK);
+    CHECK(cp.n_zero_weight_cp_roots == 2 && cp.zero_root_linear_response_residual_norm < 1e-8);
+    CHECK(cp.linear_residual_norm < 1e-8 && fabs(cp.electronic_energy_derivative_hartree - 0.25) < 1e-8);
+    for (size_t i = 0u; i < 16u; ++i) CHECK(hypot(dre[i], dim[i]) < 1e-8 && hypot(cre[i], cim[i]) < 1e-8);
+    return 1;
+}
+
+static int run_zero_pair(void)
+{
+    const double z[2] = {1.0, 1.0}, xyz[6] = {0.0, 0.0, -0.7, 0.0, 0.0, 0.7};
+    const int32_t pair_space[2] = {0, 0};
+    const aim_kr_gasscf_spec spec = {
+        .operator_kind = AIM_KR_GASSCF_DC, .n_electrons = 1, .n_kramers_pairs = 2,
+        .pair_space = pair_space, .n_gas = 1, .gas_norb = {2}, .cum_min = {1}, .cum_max = {1},
+        .basis_name = "sto-3g", .c_light = AIM_C_AU, .max_determinants = 4
+    };
+    aim_gasscf_state_request request[4] = {{0}};
+    for (int k = 0; k < 4; ++k) {
+        request[k].has_state_id = 1;
+        request[k].state_id = 91 - k;
+        request[k].irrep_component = -1;
+        request[k].ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL;
+        request[k].ordinal = k;
+        request[k].raw_weight = k < 2 ? 3.0 : 0.0;
+        request[k].selected = k == 2;
+    }
+    aim_gasscf_ensemble_spec *states = NULL;
+    if (aim_gasscf_ensemble_spec_create(NULL, 4u, request, NULL, &states) != AIM_OK) return 1;
+    aim_kr_gasscf_report report;
+    aim_kr_gasscf_result *result = aim_kr_gasscf_from_geometry(NULL, 2, z, xyz, &spec, states, &report);
+    aim_gasscf_ensemble_spec_destroy(states);
+    if (!result) {
+        fprintf(stderr, "KR H2+ zero-pair solve failed, status %d, %s\n", (int)report.ensemble.status, report.detail);
+        return 1;
+    }
+    const int ok = check_zero_pair(result, xyz[5] - xyz[2]);
+    aim_kr_gasscf_result_destroy(result);
+    return ok ? 0 : 1;
+}
+
 int main(void)
 {
-    return run_case(2) || run_case(1);
+    return run_case(2) || run_case(1) || run_zero_pair();
 }

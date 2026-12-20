@@ -81,6 +81,56 @@ static int check_pair_transfer(void)
     return ok;
 }
 
+/* H = diag(0,1,4), selected roots e0 and i e1 with weights (1,0).
+ * The weighted step has already supplied the 0/1 rotation. A real symmetric
+ * perturbation couples the zero root to the excluded determinant through
+ * V21=3/4, giving its missing derivative -i e2/4. */
+static int check_zero_root_cp(void)
+{
+    double h[9] = {0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 4.0};
+    double v[9] = {0.0, 0.5, 0.0, 0.5, 0.25, 0.75, 0.0, 0.75, 0.25};
+    const double zero[9] = {0.0}, weights[3] = {1.0, 0.0, 0.0};
+    const double ci_re[6] = {1.0}, ci_im[6] = {0.0, 0.0, 0.0, 1.0};
+    const double dc_re[6] = {0.0, 0.0, -0.5}, dc_im[6] = {0.0, 0.5};
+    double re[9], im[9], residual = NAN;
+    const int32_t rc = aim_gasscf_kr_ci_zero_weight_cp(
+        3, 2, h, zero, v, zero, ci_re, ci_im, dc_re, dc_im, weights,
+        1e-9, 1e-11, re, im, &residual);
+    int ok = expect(rc == AIM_OK && residual < 1e-12, "isolated zero root satisfies its full linearized CP equation");
+    if (rc == AIM_OK) {
+        for (int ix = 0; ix < 6; ++ix)
+            ok &= expect(hypot(re[ix], im[ix] + (ix == 5 ? 0.25 : 0.0)) < 1e-12,
+                         "zero-root correction occupies only the excluded determinant with the exact signed phase");
+        for (int row = 0; row < 3; ++row) {
+            const int k = 2 * row + 1;
+            const double gap = h[4 * row] - 1.0;
+            const double forcing = v[3 * row + 1] - (row == 1 ? 0.25 : 0.0);
+            ok &= expect(hypot(gap * (dc_re[k] + re[k]), gap * (dc_im[k] + im[k]) + forcing) < 1e-12,
+                         "independent componentwise differentiated eigen-equation for the zero-weight root");
+        }
+    }
+    h[8] = 1.0 + 1e-12;
+    ok &= expect(aim_gasscf_kr_ci_zero_weight_cp(
+                     3, 2, h, zero, v, zero, ci_re, ci_im, dc_re, dc_im, weights,
+                     1e-9, 1e-11, re, im, &residual) == AIM_ERR_UNSUPPORTED,
+                 "a nearly singular excluded zero-root direction is refused");
+
+    /* Both degenerate roots are now requested and have zero weight. */
+    const double eye[9] = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
+    h[8] = 1.0;
+    v[1] = v[3] = 0.0;
+    ok &= expect(aim_gasscf_kr_ci_zero_weight_cp(
+                     3, 3, h, zero, v, zero, eye, zero, zero, zero, weights,
+                     1e-9, 1e-11, re, im, &residual) == AIM_ERR_UNSUPPORTED,
+                 "forced mixing of unresolved degenerate zero roots is refused");
+    v[5] = v[7] = 0.0;
+    ok &= expect(aim_gasscf_kr_ci_zero_weight_cp(
+                     3, 3, h, zero, v, zero, eye, zero, zero, zero, weights,
+                     1e-9, 1e-11, re, im, &residual) == AIM_OK && residual < 1e-12,
+                 "a uniform shift within the degenerate zero block needs no mixing");
+    return ok;
+}
+
 int main(void)
 {
     const int32_t n_spinors = 2;
@@ -97,6 +147,7 @@ int main(void)
     const int32_t pair_partner[2] = {1, 0};
     const double pair_phase_re[2] = {1.0, -1.0}, pair_phase_im[2] = {0.0, 0.0};
     int ok = check_pair_transfer();
+    ok &= check_zero_root_cp();
 
     ok &= expect(aim_gasscf_kr_ci_transition_rdm1(n_spinors, n_det, det, one_re, one_im, one_re, one_im,
                                                    gamma1_re, gamma1_im) == AIM_OK,
@@ -481,15 +532,17 @@ int main(void)
         public_spec.cum_min[0] = 1;
         public_spec.cum_max[0] = 1;
         public_spec.max_determinants = 2;
+        public_spec.basis_name = "sto-3g";
+        const double charges[1] = {2.0}, xyz[3] = {0.0};
         aim_kr_gasscf_report public_report;
         aim_kr_gasscf_result *public_result = NULL;
         if (states_status == AIM_OK)
-            public_result = aim_kr_gasscf_from_geometry(NULL, 0, NULL, NULL, &public_spec,
+            public_result = aim_kr_gasscf_from_geometry(NULL, 1, charges, xyz, &public_spec,
                                                         states, &public_report);
         ok &= expect(states_status == AIM_OK && public_result == NULL &&
                          public_report.ensemble.status == AIM_ERR_UNSUPPORTED &&
-                         strstr(public_report.detail, "zero-weight") != NULL,
-                     "native KR public slice explicitly refuses a zero-weight root without eigen-residual CP constraints");
+                         public_report.n_certified_spatial_operations == 48,
+                     "a complete He+ Kramers doublet cannot assign weight zero to just one partner");
         aim_kr_gasscf_result_destroy(public_result);
         aim_gasscf_ensemble_spec_destroy(states);
 

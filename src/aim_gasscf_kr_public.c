@@ -63,6 +63,99 @@ static void aim_kr_public_zadd(double ar, double ai, double br, double bi, doubl
     *si += ar * bi + ai * br;
 }
 
+static double aim_kr_public_max_abs(size_t count, const double *re, const double *im)
+{
+    double maximum = 0.0;
+    for (size_t ix = 0u; ix < count; ++ix) {
+        const double value = hypot(re[ix], im[ix]);
+        if (value > maximum) maximum = value;
+    }
+    return maximum;
+}
+
+static int32_t aim_kr_public_group_ci_tangent_validate(
+    int32_t dimension,
+    int32_t n_states,
+    int32_t n_elements,
+    const double *determinant_action_re,
+    const double *determinant_action_im,
+    const double *root_representation_re,
+    const double *root_representation_im,
+    const double *tangent_re,
+    const double *tangent_im,
+    double tolerance)
+{
+    if (dimension < 1 || n_states < 1 || n_elements < 1 || !determinant_action_re ||
+        !determinant_action_im || !root_representation_re || !root_representation_im ||
+        !tangent_re || !tangent_im || !isfinite(tolerance) || !(tolerance > 0.0)) return AIM_ERR_ARG;
+    const size_t nd = (size_t)dimension, nr = (size_t)n_states, nvec = nd * nr;
+    if (nd > SIZE_MAX / nr / sizeof(double)) return AIM_ERR_RANGE;
+    double *temporary_re = (double *)malloc(nvec * sizeof(double));
+    double *temporary_im = (double *)malloc(nvec * sizeof(double));
+    if (!temporary_re || !temporary_im) { free(temporary_re); free(temporary_im); return AIM_ERR_NOMEM; }
+    double defect2 = 0.0;
+    for (int32_t element = 0; element < n_elements; ++element) {
+        const size_t doff = (size_t)element * nd * nd;
+        const size_t roff = (size_t)element * nr * nr;
+        for (int32_t row = 0; row < dimension; ++row)
+            for (int32_t root = 0; root < n_states; ++root) {
+                double rr = 0.0, ri = 0.0;
+                for (int32_t k = 0; k < dimension; ++k) {
+                    const size_t dix = doff + (size_t)k * nd + (size_t)row;
+                    const size_t tix = (size_t)k * nr + (size_t)root;
+                    aim_kr_public_zadd(determinant_action_re[dix], -determinant_action_im[dix],
+                                       tangent_re[tix], tangent_im[tix], &rr, &ri);
+                }
+                temporary_re[(size_t)row * nr + (size_t)root] = rr;
+                temporary_im[(size_t)row * nr + (size_t)root] = ri;
+            }
+        for (int32_t row = 0; row < dimension; ++row)
+            for (int32_t root = 0; root < n_states; ++root) {
+                double rr = 0.0, ri = 0.0;
+                for (int32_t k = 0; k < n_states; ++k) {
+                    const size_t a = (size_t)row * nr + (size_t)k;
+                    const size_t b = roff + (size_t)k * nr + (size_t)root;
+                    aim_kr_public_zadd(temporary_re[a], temporary_im[a],
+                                       root_representation_re[b], root_representation_im[b], &rr, &ri);
+                }
+                const size_t ix = (size_t)row * nr + (size_t)root;
+                const double dr = rr - tangent_re[ix], di = ri - tangent_im[ix];
+                defect2 += dr * dr + di * di;
+            }
+    }
+    free(temporary_re); free(temporary_im);
+    return isfinite(defect2) && sqrt(defect2) <= tolerance * (double)(dimension + n_states + 1)
+        ? AIM_OK : AIM_ERR_UNSUPPORTED;
+}
+
+static double aim_kr_public_ci_time_reverse_defect(
+    int32_t dimension,
+    int32_t n_states,
+    const double *vectors_re,
+    const double *vectors_im,
+    const int32_t *det_partner,
+    const double *det_phase_re,
+    const double *det_phase_im,
+    const int32_t *root_partner,
+    const double *root_phase_re,
+    const double *root_phase_im)
+{
+    double defect = 0.0;
+    for (int32_t root = 0; root < n_states; ++root)
+        for (int32_t row = 0; row < dimension; ++row) {
+            const int32_t br = det_partner[row];
+            const size_t source = (size_t)br * (size_t)n_states + (size_t)root;
+            const size_t target = (size_t)row * (size_t)n_states + (size_t)root_partner[root];
+            const double tr_re = det_phase_re[br] * vectors_re[source] + det_phase_im[br] * vectors_im[source];
+            const double tr_im = det_phase_im[br] * vectors_re[source] - det_phase_re[br] * vectors_im[source];
+            const double want_re = root_phase_re[root] * vectors_re[target] - root_phase_im[root] * vectors_im[target];
+            const double want_im = root_phase_re[root] * vectors_im[target] + root_phase_im[root] * vectors_re[target];
+            const double value = hypot(tr_re - want_re, tr_im - want_im);
+            if (value > defect) defect = value;
+        }
+    return defect;
+}
+
 static void aim_kr_public_set_failure(aim_kr_gasscf_report *report, int32_t status, const char *detail)
 {
     if (!report) return;
@@ -75,6 +168,7 @@ static void aim_kr_public_set_failure(aim_kr_gasscf_report *report, int32_t stat
     report->time_reversal_defect = NAN;
     report->joint_gradient_norm = NAN;
     report->ci_stiefel_residual_norm = NAN;
+    report->zero_weight_root_residual_norm = NAN;
     report->accepted_trust_radius = NAN;
     report->regularization_shift = NAN;
     if (detail) {
@@ -165,7 +259,8 @@ static int32_t aim_kr_public_request_supported(const aim_gasscf_ensemble_spec *s
         aim_gasscf_state_request request;
         const int32_t rc = aim_gasscf_ensemble_spec_state_request(states, i, &request);
         if (rc != AIM_OK) return rc;
-        if (request.raw_weight == 0.0) return AIM_ERR_UNSUPPORTED;
+        if (request.raw_weight > 0.0 &&
+            aim_gasscf_ensemble_spec_normalized_weight(states, i) == 0.0) return AIM_ERR_UNSUPPORTED;
         if (request.has_multiplicity || request.symmetry_group || request.symmetry_fingerprint || request.irrep ||
             request.irrep_dimension != 0 || request.irrep_component != -1 || request.spin_sector ||
             request.ordinal_kind != AIM_GASSCF_ORDINAL_SECTOR_LOCAL ||
@@ -185,8 +280,8 @@ static const char *aim_kr_public_request_refusal_detail(const aim_gasscf_ensembl
         aim_gasscf_state_request request;
         if (aim_gasscf_ensemble_spec_state_request(states, i, &request) != AIM_OK)
             return "could not read the shared GASSCF state request list";
-        if (request.raw_weight == 0.0)
-            return "native KR refuses exact zero-weight roots until zero-root eigen-residual and external-root CP constraints are in the joint solve";
+        if (request.raw_weight > 0.0 && aim_gasscf_ensemble_spec_normalized_weight(states, i) == 0.0)
+            return "native KR refuses a positive raw state weight that underflows to normalized zero";
         if (request.has_multiplicity || request.symmetry_group || request.symmetry_fingerprint || request.irrep ||
             request.irrep_dimension != 0 || request.irrep_component != -1 || request.spin_sector ||
             request.ordinal_kind != AIM_GASSCF_ORDINAL_SECTOR_LOCAL ||
@@ -605,9 +700,10 @@ static int32_t aim_kr_public_add_state_record(
     state.state_id = request->has_state_id ? request->state_id : (int64_t)state_index;
     state.producer = "AIM";
     state.method = "KR-SA-GASSCF";
-    state.has_native_root = 0;
+    state.has_native_root = converged != 0;
+    state.native_root = converged ? request->ordinal : 0;
     state.root_index_base = 0;
-    state.root_resolved = 0;
+    state.root_resolved = converged != 0;
     state.has_ensemble_id = 1;
     state.ensemble_id = 0;
     state.ensemble_label = "native KR-SA-GASSCF state average";
@@ -1019,6 +1115,7 @@ aim_kr_gasscf_result *aim_kr_gasscf_from_geometry(
         local_report.time_reversal_defect = op_report.time_reversal_defect;
         local_report.joint_gradient_norm = op_report.joint_gradient_norm;
         local_report.ci_stiefel_residual_norm = op_report.ci_stiefel_residual_norm;
+        local_report.zero_weight_root_residual_norm = op_report.zero_weight_root_residual_norm;
         local_report.accepted_trust_radius = op_report.accepted_trust_radius;
         local_report.regularization_shift = op_report.regularization_shift;
         memcpy(local_report.spatial_group, result->certificate.spatial_group,
@@ -1046,6 +1143,15 @@ aim_kr_gasscf_result *aim_kr_gasscf_from_geometry(
                 aim_error_detail_set("%s", local_report.detail);
                 aim_kr_gasscf_result_destroy(result);
                 result = NULL;
+            } else {
+                double zero_residual_max = 0.0;
+                for (size_t state = 0u; state < n_states; ++state) {
+                    if (aim_gasscf_ensemble_spec_normalized_weight(result->states, state) != 0.0) continue;
+                    if (result->root_eigen_residual_hartree[state] > zero_residual_max)
+                        zero_residual_max = result->root_eigen_residual_hartree[state];
+                }
+                local_report.zero_weight_root_residual_norm = zero_residual_max;
+                result->report.zero_weight_root_residual_norm = zero_residual_max;
             }
         }
         if (result && (rc == AIM_OK || rc == AIM_ERR_CONVERGE)) rc = aim_rdm_archive_create(&result->rdm_archive);
@@ -1244,6 +1350,7 @@ int32_t aim_kr_gasscf_result_operator_response(
     report_out->status = AIM_ERR_ARG;
     report_out->gradient_rhs_norm = NAN;
     report_out->linear_residual_norm = NAN;
+    report_out->zero_root_linear_response_residual_norm = NAN;
     report_out->electronic_energy_derivative_hartree = NAN;
     if (!result || !dh_real_native || !dh_imag_native || !dg_real_native || !dg_imag_native ||
         !isfinite(response_tolerance)) {
@@ -1297,6 +1404,12 @@ int32_t aim_kr_gasscf_result_operator_response(
         return report_out->status;
     }
     const size_t group_count = (size_t)n_group * n2;
+    if (nrs > SIZE_MAX / nrs / (size_t)n_group / sizeof(double)) {
+        report_out->status = AIM_ERR_RANGE;
+        snprintf(report_out->detail, sizeof(report_out->detail), "%s", "KR response root-representation dimensions overflow addressable memory");
+        return report_out->status;
+    }
+    const size_t root_group_count = (size_t)n_group * nrs * nrs;
     double *h_re = (double *)malloc(n2 * sizeof(double));
     double *h_im = (double *)malloc(n2 * sizeof(double));
     double *g_re = (double *)malloc(n4 * sizeof(double));
@@ -1305,8 +1418,22 @@ int32_t aim_kr_gasscf_result_operator_response(
     double *dh_im = (double *)malloc(n2 * sizeof(double));
     double *dg_re = (double *)malloc(n4 * sizeof(double));
     double *dg_im = (double *)malloc(n4 * sizeof(double));
+    double *orbital_dh_re = (double *)malloc(n2 * sizeof(double));
+    double *orbital_dh_im = (double *)malloc(n2 * sizeof(double));
+    double *orbital_dg_re = (double *)malloc(n4 * sizeof(double));
+    double *orbital_dg_im = (double *)malloc(n4 * sizeof(double));
+    double *external_delta_h_re = (double *)malloc(nds * nds * sizeof(double));
+    double *external_delta_h_im = (double *)malloc(nds * nds * sizeof(double));
+    double *orbital_delta_h_re = (double *)malloc(nds * nds * sizeof(double));
+    double *orbital_delta_h_im = (double *)malloc(nds * nds * sizeof(double));
+    double *ci_hamiltonian_re = (double *)malloc(nds * nds * sizeof(double));
+    double *ci_hamiltonian_im = (double *)malloc(nds * nds * sizeof(double));
+    double *zero_response_re = (double *)calloc(nvec, sizeof(double));
+    double *zero_response_im = (double *)calloc(nvec, sizeof(double));
     double *group_re = (double *)malloc(group_count * sizeof(double));
     double *group_im = (double *)malloc(group_count * sizeof(double));
+    double *root_group_re = (double *)malloc(root_group_count * sizeof(double));
+    double *root_group_im = (double *)malloc(root_group_count * sizeof(double));
     double *native_group_re = (double *)malloc(n2 * sizeof(double));
     double *native_group_im = (double *)malloc(n2 * sizeof(double));
     double *orbital_basis_re = (double *)malloc(n4 * sizeof(double));
@@ -1326,7 +1453,11 @@ int32_t aim_kr_gasscf_result_operator_response(
     int32_t n_orbital = 0, n_ci_tangents = 0;
     int32_t rc = AIM_ERR_NOMEM;
     if (!h_re || !h_im || !g_re || !g_im || !dh_re || !dh_im || !dg_re || !dg_im ||
-        !group_re || !group_im || !native_group_re || !native_group_im ||
+        !orbital_dh_re || !orbital_dh_im || !orbital_dg_re || !orbital_dg_im ||
+        !external_delta_h_re || !external_delta_h_im || !orbital_delta_h_re || !orbital_delta_h_im ||
+        !ci_hamiltonian_re || !ci_hamiltonian_im ||
+        !zero_response_re || !zero_response_im ||
+        !group_re || !group_im || !root_group_re || !root_group_im || !native_group_re || !native_group_im ||
         !orbital_basis_re || !orbital_basis_im || !space_by_spinor || !orbital_coordinates ||
         !generator_re || !generator_im || !ci_response_re || !ci_response_im ||
         !det_partner || !det_phase_re || !det_phase_im || !weights) goto response_cleanup;
@@ -1402,6 +1533,12 @@ int32_t aim_kr_gasscf_result_operator_response(
         n, nd, result->determinants, &group, result->n_electrons, tolerance,
         &det_group_re, &det_group_im);
     if (rc != AIM_OK) goto response_cleanup;
+    for (int32_t root = 0; root < n_states; ++root)
+        weights[root] = aim_gasscf_ensemble_spec_normalized_weight(result->states, (size_t)root);
+    rc = aim_kr_group_ci_root_representations(
+        nd, n_states, n_group, det_group_re, det_group_im,
+        result->ci_re, result->ci_im, weights, tolerance, root_group_re, root_group_im);
+    if (rc != AIM_OK) goto response_cleanup;
     const size_t bytes_per_ci_tangent = 2u * nvec * sizeof(double);
     int32_t max_ci_tangents = 512 - n_orbital;
     if (bytes_per_ci_tangent > 0u && (size_t)max_ci_tangents > (size_t)(64u * 1024u * 1024u) / bytes_per_ci_tangent)
@@ -1418,7 +1555,7 @@ int32_t aim_kr_gasscf_result_operator_response(
         goto response_cleanup;
     }
     for (int32_t root = 0; root < n_states; ++root)
-        weights[root] = aim_gasscf_ensemble_spec_normalized_weight(result->states, (size_t)root);
+        if (weights[root] == 0.0) ++report_out->n_zero_weight_cp_roots;
     rc = aim_kr_group_ci_tangent_basis(
         nd, n_states, (result->n_electrons & 1) ? -1 : 1,
         det_partner, det_phase_re, det_phase_im,
@@ -1429,10 +1566,10 @@ int32_t aim_kr_gasscf_result_operator_response(
     if (rc != AIM_OK) goto response_cleanup;
     report_out->n_orbital_coordinates = n_orbital;
     report_out->n_ci_tangents = n_ci_tangents;
-    if (n_orbital + n_ci_tangents == 0) {
+    if (n_orbital + n_ci_tangents == 0 && report_out->n_zero_weight_cp_roots == 0) {
         rc = AIM_ERR_UNSUPPORTED;
         goto response_cleanup;
-    } else {
+    } else if (n_orbital + n_ci_tangents > 0) {
         double rhs_norm = NAN, linear_residual = NAN;
         rc = aim_gasscf_kr_joint_response_from_operator(
             n, nd, n_states, n_orbital, n_ci_tangents,
@@ -1458,10 +1595,65 @@ int32_t aim_kr_gasscf_result_operator_response(
             report_out->linear_residual_norm = linear_residual;
         }
         if (rc != AIM_OK) goto response_cleanup;
+    } else {
+        report_out->gradient_rhs_norm = 0.0;
+        report_out->linear_residual_norm = 0.0;
     }
     if (n_ci_tangents == 0) {
         memset(ci_response_re, 0, nvec * sizeof(double));
         memset(ci_response_im, 0, nvec * sizeof(double));
+    }
+    rc = aim_gasscf_kr_ci_build_hamiltonian(
+        n, nd, result->determinants, h_re, h_im, g_re, g_im, tolerance,
+        ci_hamiltonian_re, ci_hamiltonian_im);
+    if (rc != AIM_OK) goto response_cleanup;
+    rc = aim_gasscf_kr_operator_direction(
+        n, result->native.time_reverse_partner, result->native.time_reverse_phase_re,
+        result->native.time_reverse_phase_im, h_re, h_im, g_re, g_im,
+        generator_re, generator_im, tolerance, orbital_dh_re, orbital_dh_im,
+        orbital_dg_re, orbital_dg_im);
+    if (rc != AIM_OK) goto response_cleanup;
+    rc = aim_gasscf_kr_ci_build_hamiltonian(
+        n, nd, result->determinants, dh_re, dh_im, dg_re, dg_im, tolerance,
+        external_delta_h_re, external_delta_h_im);
+    if (rc != AIM_OK) goto response_cleanup;
+    rc = aim_gasscf_kr_ci_build_hamiltonian(
+        n, nd, result->determinants, orbital_dh_re, orbital_dh_im,
+        orbital_dg_re, orbital_dg_im, tolerance, orbital_delta_h_re, orbital_delta_h_im);
+    if (rc != AIM_OK) goto response_cleanup;
+    for (size_t ix = 0u; ix < nds * nds; ++ix) {
+        external_delta_h_re[ix] += orbital_delta_h_re[ix];
+        external_delta_h_im[ix] += orbital_delta_h_im[ix];
+    }
+    rc = aim_gasscf_kr_ci_zero_weight_cp(
+        nd, n_states, ci_hamiltonian_re, ci_hamiltonian_im,
+        external_delta_h_re, external_delta_h_im,
+        result->ci_re, result->ci_im, ci_response_re, ci_response_im, weights,
+        result->degeneracy_tolerance, tolerance,
+        zero_response_re, zero_response_im,
+        &report_out->zero_root_linear_response_residual_norm);
+    if (rc != AIM_OK) goto response_cleanup;
+    for (size_t ix = 0u; ix < nvec; ++ix) {
+        ci_response_re[ix] += zero_response_re[ix];
+        ci_response_im[ix] += zero_response_im[ix];
+    }
+    if (aim_kr_public_ci_time_reverse_defect(
+            nd, n_states, ci_response_re, ci_response_im,
+            det_partner, det_phase_re, det_phase_im,
+            result->root_time_reverse_partner, result->root_time_reverse_phase_re,
+            result->root_time_reverse_phase_im) > tolerance ||
+        aim_kr_public_group_ci_tangent_validate(
+            nd, n_states, n_group, det_group_re, det_group_im,
+            root_group_re, root_group_im, ci_response_re, ci_response_im, tolerance) != AIM_OK) {
+        rc = AIM_ERR_UNSUPPORTED;
+        goto response_cleanup;
+    }
+    const double zero_response_bound = 64.0 * tolerance * (double)(nd + 1u) *
+        fmax(1.0, aim_kr_public_max_abs(nds * nds, external_delta_h_re, external_delta_h_im));
+    if (!isfinite(report_out->zero_root_linear_response_residual_norm) ||
+        report_out->zero_root_linear_response_residual_norm > zero_response_bound) {
+        rc = AIM_ERR_UNSUPPORTED;
+        goto response_cleanup;
     }
     double energy_derivative_re = 0.0, energy_derivative_im = 0.0;
     aim_kr_public_contract(n2, dh_re, dh_im, result->ensemble_rdm1_re, result->ensemble_rdm1_im,
@@ -1483,7 +1675,13 @@ int32_t aim_kr_gasscf_result_operator_response(
 response_cleanup:
     free(h_re); free(h_im); free(g_re); free(g_im);
     free(dh_re); free(dh_im); free(dg_re); free(dg_im);
+    free(orbital_dh_re); free(orbital_dh_im); free(orbital_dg_re); free(orbital_dg_im);
+    free(external_delta_h_re); free(external_delta_h_im);
+    free(orbital_delta_h_re); free(orbital_delta_h_im);
+    free(ci_hamiltonian_re); free(ci_hamiltonian_im);
+    free(zero_response_re); free(zero_response_im);
     free(group_re); free(group_im); free(native_group_re); free(native_group_im);
+    free(root_group_re); free(root_group_im);
     free(orbital_basis_re); free(orbital_basis_im); free(space_by_spinor);
     free(orbital_coordinates); free(generator_re); free(generator_im);
     free(ci_response_re); free(ci_response_im);
