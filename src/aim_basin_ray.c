@@ -1603,7 +1603,15 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
             aim_basin_report measured = {0};
             const int32_t call_status = aim_basin_integrate(ctx, wfn, &field, NULL, 0.0, &origin_tol,
                                                              max_rays / n_origins, NULL, &part, &measured);
-            if (call_status != AIM_OK) { free(origins); status = call_status; goto regional_done; }
+            if (call_status != AIM_OK) {
+                char detail[512] = {0};
+                (void)snprintf(detail, sizeof(detail), "%s", aim_last_error_detail());
+                aim_error_detail_set("scalar regional basin %d origin %d (atom %d) failed with status %d: %s",
+                                     (int)row, (int)i, (int)origins[i].atom, (int)call_status, detail);
+                free(origins);
+                status = call_status;
+                goto regional_done;
+            }
             if (!measured.converged || part.n_unresolved_nodes || part.n_unresolved_rays ||
                 part.n_unlisted_max_nodes || part.n_coordinate_limit_events ||
                 part.n_channels != AIM_WFN_REGIONAL_N_CHANNELS) region_converged = 0;
@@ -1672,17 +1680,33 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
         if (!isfinite(row_result->E_BIE) || !isfinite(radial_error_E_out[row]) ||
             !isfinite(angular_error_E_out[row]) ||
             radial_error_E_out[row] + angular_error_E_out[row] > region_tol_E) region_converged = 0;
+        static const char *const channel_names[AIM_WFN_REGIONAL_N_CHANNELS] = {
+            "G", "K", "V_BIE", "dipole_x", "dipole_y", "dipole_z"
+        };
+        int32_t worst_channel = 0;
+        double worst_channel_ratio = -1.0;
+        for (int32_t ch = 0; ch < AIM_WFN_REGIONAL_N_CHANNELS; ++ch) {
+            const double channel_error = total.err_channel[ch] + total.angular_error_channel[ch];
+            const double ratio = isfinite(total.channel[ch]) && isfinite(channel_error)
+                ? channel_error / tolerance.channel_abs[ch] : DBL_MAX;
+            if (ratio > worst_channel_ratio) {
+                worst_channel = ch;
+                worst_channel_ratio = ratio;
+            }
+        }
         sum_population += row_result->N;
         sum_energy += row_result->E_BIE;
         sum_population_error += population_error;
         sum_energy_error += radial_error_E_out[row] + angular_error_E_out[row];
         if (!region_converged) {
-            aim_error_detail_set("scalar regional basin %d unresolved: rays=%lld points=%lld panels=%d owner_nodes=%lld owner_rays=%lld unlisted_maxima=%lld coordinate_events=%lld population_error=%.9g energy_error=%.9g",
-                (int)row, (long long)report.n_rays, (long long)report.n_points,
+            aim_error_detail_set("scalar regional basin %d unresolved: origins=%d rays=%lld points=%lld panels=%d owner_nodes=%lld owner_rays=%lld unlisted_maxima=%lld coordinate_events=%lld population_error=%.9g/%.9g worst_channel=%s error=%.9g/%.9g energy_error=%.9g/%.9g",
+                (int)row, (int)n_origins, (long long)report.n_rays, (long long)report.n_points,
                 (int)report.n_unconverged_panels, (long long)total.n_unresolved_nodes,
                 (long long)total.n_unresolved_rays, (long long)total.n_unlisted_max_nodes,
-                (long long)total.n_coordinate_limit_events, population_error,
-                radial_error_E_out[row] + angular_error_E_out[row]);
+                (long long)total.n_coordinate_limit_events, population_error, region_tol_N,
+                channel_names[worst_channel], total.err_channel[worst_channel] +
+                total.angular_error_channel[worst_channel], tolerance.channel_abs[worst_channel],
+                radial_error_E_out[row] + angular_error_E_out[row], region_tol_E);
             status = AIM_ERR_CONVERGE;
         }
         *n_basins_out = n_rows;
