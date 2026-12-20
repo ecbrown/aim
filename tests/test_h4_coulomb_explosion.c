@@ -1,5 +1,5 @@
 /*
- * test_h4_coulomb_explosion.c — Compact H4^3+ space/spacetime research anchor
+ * test_h4_coulomb_explosion.c — Compact H4 Coulomb-explosion research family
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -257,12 +257,221 @@ static void check_native_center(aim_ctx *ctx, double edge, int32_t expected_sign
     aim_wfn_destroy(wfn);
 }
 
+static void check_h4_two_electron_rdm(const aim_wfn *wfn, double energy_ha,
+                                      double energy_closure_ha, int32_t expected_mo)
+{
+    aim_rdm_archive *archive = NULL;
+    aim_rdm_state state = {0};
+    aim_rdm_record one = {0}, pair = {0};
+    int ok = 1;
+    if (!wfn || aim_wfn_rdm_archive_copy(wfn, &archive) != AIM_OK || !archive) {
+        check(0, "H4^2+ singlet exports its exact native FCI RDM archive");
+        aim_rdm_archive_destroy(archive);
+        return;
+    }
+    check(aim_rdm_archive_state_count(archive) == 1u && aim_rdm_archive_record_count(archive) == 2u,
+          "H4^2+ singlet archive has one resolved state and rank-1/rank-2 records");
+    if (aim_rdm_archive_state_count(archive) != 1u || aim_rdm_archive_record_count(archive) != 2u) {
+        aim_rdm_archive_destroy(archive);
+        return;
+    }
+    if (aim_rdm_archive_state_info(archive, 0u, &state) != AIM_OK ||
+        aim_rdm_archive_record_info(archive, 0u, &one) != AIM_OK ||
+        aim_rdm_archive_record_info(archive, 1u, &pair) != AIM_OK) {
+        check(0, "H4^2+ singlet RDM archive metadata is readable");
+        aim_rdm_archive_destroy(archive);
+        return;
+    }
+    ok = state.state_id == 0 && state.selected && state.solved && state.converged &&
+         state.has_energy && fabs(state.energy - energy_ha) < 1e-12 && state.has_spin_projection &&
+         fabs(state.spin_projection) < 1e-12 && !state.has_multiplicity &&
+         state.method && strcmp(state.method, "native_real_FCI") == 0;
+    check(ok, "H4^2+ archive preserves the selected native M_S=0 FCI state identity");
+
+    ok = one.rank == 1u && one.n_axes == 2u && pair.rank == 2u && pair.n_axes == 4u &&
+         one.dimensions && pair.dimensions &&
+         one.value_count == (size_t)expected_mo * (size_t)expected_mo &&
+         pair.value_count == one.value_count * one.value_count && one.real_values && pair.real_values &&
+         one.has_trace && pair.has_trace && one.trace_verified && pair.trace_verified &&
+         fabs(one.trace_real - 2.0) < 1e-8 && fabs(one.trace_imag) < 1e-12 &&
+         fabs(pair.trace_real - 2.0) < 1e-8 && fabs(pair.trace_imag) < 1e-12 &&
+         pair.source_index_convention &&
+         strcmp(pair.source_index_convention, "chemist_spin_summed_spatial_pqrs.v1") == 0 &&
+         pair.source_axis_permutation && pair.source_axis_permutation[0] == 0u &&
+         pair.source_axis_permutation[1] == 2u && pair.source_axis_permutation[2] == 1u &&
+         pair.source_axis_permutation[3] == 3u;
+    for (size_t axis = 0u; ok && axis < 2u; ++axis)
+        ok = one.dimensions[axis] == (uint64_t)expected_mo;
+    for (size_t axis = 0u; ok && axis < 4u; ++axis)
+        ok = pair.dimensions[axis] == (uint64_t)expected_mo;
+    check(ok, "H4^2+ singlet stores dense spatial RDMs with the declared chemist-to-canonical axis map");
+    if (!ok) {
+        aim_rdm_archive_destroy(archive);
+        return;
+    }
+
+    double purity = 0.0;
+    double worst_contraction = 0.0;
+    double raw_trace_one = 0.0;
+    double raw_trace_pair = 0.0;
+    double maximum_imaginary_value = 0.0;
+    int tensors_finite = 1;
+    const size_t n = (size_t)expected_mo;
+    for (size_t i = 0u; i < one.value_count; ++i) {
+        if (!isfinite(one.real_values[i]) || (one.imag_values && !isfinite(one.imag_values[i]))) tensors_finite = 0;
+        if (one.imag_values && isfinite(one.imag_values[i]))
+            maximum_imaginary_value = fmax(maximum_imaginary_value, fabs(one.imag_values[i]));
+    }
+    for (size_t i = 0u; i < pair.value_count; ++i) {
+        if (!isfinite(pair.real_values[i]) || (pair.imag_values && !isfinite(pair.imag_values[i]))) tensors_finite = 0;
+        if (pair.imag_values && isfinite(pair.imag_values[i]))
+            maximum_imaginary_value = fmax(maximum_imaginary_value, fabs(pair.imag_values[i]));
+    }
+    for (size_t p = 0u; p < n; ++p) {
+        for (size_t q = 0u; q < n; ++q) {
+            purity += one.real_values[p * n + q] * one.real_values[q * n + p];
+            if (p == q) raw_trace_one += one.real_values[p * n + q];
+            double contraction = 0.0;
+            for (size_t r = 0u; r < n; ++r) {
+                const size_t index = ((p * n + r) * n + q) * n + r;
+                contraction += pair.real_values[index];
+            }
+            const double expected = one.real_values[p * n + q];
+            if (p == q) raw_trace_pair += contraction;
+            worst_contraction = fmax(worst_contraction,
+                                     fabs(contraction - expected) / fmax(1.0, fabs(expected)));
+        }
+    }
+    check(worst_contraction <= 1e-8,
+          "H4^2+ spin-summed 2-RDM contracts to (N-1) times its 1-RDM");
+    check(fabs(raw_trace_one - 2.0) <= 1e-8 && fabs(raw_trace_pair - 2.0) <= 1e-8,
+          "H4^2+ raw tensor values have traces N and N(N-1)");
+    check(tensors_finite, "H4^2+ native 1-/2-RDM entries are finite");
+    check(maximum_imaginary_value <= 1e-14,
+          "real scalar FCI control exports a real 1-/2-RDM");
+    check(purity < 4.0 - 1e-6,
+          "H4^2+ singlet 1-RDM is non-idempotent and records genuine finite-space correlation");
+
+    double e_one = NAN, e_two = NAN, e_core = NAN, archived_error = NAN;
+    const int terms = pair.label
+        ? sscanf(pair.label,
+                 "exact full-state pair density; E1=%lf Ha; E2=%lf Ha; Ecore=%lf Ha; |Econtract-EFCI|=%lf Ha",
+                 &e_one, &e_two, &e_core, &archived_error)
+        : 0;
+    check(terms == 4 && isfinite(e_one) && isfinite(e_two) && isfinite(e_core) &&
+              isfinite(archived_error) && archived_error <= 1e-11 &&
+              fabs((e_one + e_two + e_core) - energy_ha) <= 1e-11 &&
+              isfinite(energy_closure_ha) && energy_closure_ha <= 1e-11,
+          "H4^2+ 1-/2-RDM energy terms close independently to the native FCI eigenvalue");
+    printf("H4^2+ exact singlet RDM: trace(P1)=%.12g trace(P2)=%.12g, max contraction residual=%.3e, "
+           "purity=%.12g, energy closure=%.3e Ha\n",
+           raw_trace_one, raw_trace_pair, worst_contraction, purity, energy_closure_ha);
+    aim_rdm_archive_destroy(archive);
+}
+
+static void check_h4_correlated_stage(aim_ctx *ctx)
+{
+    static const double singlet_reference_ha = -0.8965752331241776;
+    static const double triplet_reference_ha = -0.31121731625978555;
+    static const double reference_tolerance_ha = 5e-9;
+    /* These normalized-primitive STO-3G values match the independent PySCF/ChronusQ H4 controls exactly. */
+    static const double sto3g_exponents[12] = {
+        3.42525091, 0.62391373, 0.16885540,
+        3.42525091, 0.62391373, 0.16885540,
+        3.42525091, 0.62391373, 0.16885540,
+        3.42525091, 0.62391373, 0.16885540,
+    };
+    static const double sto3g_coefficients[12] = {
+        0.15432897, 0.53532814, 0.44463454,
+        0.15432897, 0.53532814, 0.44463454,
+        0.15432897, 0.53532814, 0.44463454,
+        0.15432897, 0.53532814, 0.44463454,
+    };
+    static const int32_t shell_atom[4] = {0, 1, 2, 3};
+    static const int32_t shell_l[4] = {0, 0, 0, 0};
+    static const int32_t shell_nprim[4] = {3, 3, 3, 3};
+    static const double zero_occupation[1] = {0.0};
+    static const double template_orbital[4] = {1.0, 0.0, 0.0, 0.0};
+    const double nuclear_charge[4] = {1.0, 1.0, 1.0, 1.0};
+    double xyz[12];
+    make_tetrahedron(2.0, xyz);
+
+    aim_wfn *basis_template = aim_wfn_create_gto(
+        4, nuclear_charge, xyz, 4, shell_atom, shell_l, shell_nprim,
+        sto3g_exponents, sto3g_coefficients, 0, 1, 1, zero_occupation, template_orbital);
+    check(basis_template != NULL, "matched four-center STO-3G template basis constructs");
+    if (!basis_template) return;
+
+    aim_fci_config cfg;
+    aim_fci_config_default(&cfg);
+    cfg.basis_name = "sto-3g";
+    cfg.template_basis_wfn = basis_template;
+    cfg.net_charge = 2;
+    /* FCI's multiplicity selector chooses the fixed M_S determinant sector. The ordering against M_S=1 below
+     * identifies total S=0 without interpreting that selector as a total-spin label. */
+    cfg.multiplicity = 1;
+    cfg.n_roots = 2;
+    aim_fci_result singlet = {0};
+    const int32_t singlet_rc = aim_run_fci(ctx, 4, nuclear_charge, NULL, xyz, &cfg, &singlet);
+    check(singlet_rc == AIM_OK, "native H4^2+ STO-3G M_S=0 full-space FCI runs");
+    if (singlet_rc != AIM_OK) {
+        aim_fci_result_free(&singlet);
+        aim_wfn_destroy(basis_template);
+        return;
+    }
+    check(singlet.n_mo == 4 && singlet.n_alpha == 1 && singlet.n_beta == 1 &&
+              singlet.n_det == 16 && singlet.n_roots == 2 && singlet.energies_ha &&
+              singlet.root_wfn && singlet.root_wfn[0],
+          "H4^2+ singlet control spans all four STO-3G orbitals and 16 M_S=0 determinants");
+    if (!singlet.energies_ha || !singlet.root_wfn || !singlet.root_wfn[0] || singlet.n_mo != 4) {
+        aim_fci_result_free(&singlet);
+        aim_wfn_destroy(basis_template);
+        return;
+    }
+    check(fabs(singlet.energies_ha[0] - singlet_reference_ha) <= reference_tolerance_ha,
+          "H4^2+ native singlet energy matches the independent finite STO-3G PySCF/ChronusQ reference");
+    check(isfinite(singlet.energies_ha[1]) && singlet.energies_ha[1] > singlet.energies_ha[0],
+          "H4^2+ M_S=0 FCI roots have ordered energies");
+    check_h4_two_electron_rdm(singlet.root_wfn[0], singlet.energies_ha[0],
+                              singlet.two_rdm_energy_err_ha, singlet.n_mo);
+    check_tetrahedral_density_orbit(singlet.root_wfn[0], 2.0);
+    printf("H4^2+ identification: singlet ground by complete M_S-sector ordering; its scalar charge density agrees over "
+           "a 24-operation Td probe orbit (sample-level A1 witness). FCI diagonalized every determinant in each requested "
+           "M_S sector.\n");
+
+    cfg.multiplicity = 3;
+    cfg.n_roots = 1;
+    aim_fci_result triplet = {0};
+    const int32_t triplet_rc = aim_run_fci(ctx, 4, nuclear_charge, NULL, xyz, &cfg, &triplet);
+    check(triplet_rc == AIM_OK, "native H4^2+ M_S=1 maximum-spin FCI control runs");
+    if (triplet_rc == AIM_OK) {
+        check(triplet.n_mo == 4 && triplet.n_alpha == 2 && triplet.n_beta == 0 && triplet.n_det == 6 &&
+                  triplet.energies_ha && isfinite(triplet.energies_ha[0]),
+              "H4^2+ triplet control spans all four STO-3G orbitals and six M_S=1 determinants");
+        if (triplet.energies_ha && isfinite(triplet.energies_ha[0])) {
+            const double spin_gap = triplet.energies_ha[0] - singlet.energies_ha[0];
+            check(spin_gap > 1e-8,
+                  "the complete M_S=0 ground sector lies below the lowest M_S=1 triplet, proving a singlet ground state");
+            check(fabs(triplet.energies_ha[0] - triplet_reference_ha) <= reference_tolerance_ha,
+                  "H4^2+ native triplet energy matches the independent finite STO-3G PySCF/ChronusQ reference");
+            printf("H4^2+ a=2 bohr STO-3G FCI: E(MS=0)=%.15f Ha, E(MS=1)=%.15f Ha, "
+                   "spin-sector gap=%.6f Ha; independent finite-space references %.15f / %.15f Ha\n",
+                   singlet.energies_ha[0], triplet.energies_ha[0], spin_gap,
+                   singlet_reference_ha, triplet_reference_ha);
+        }
+    }
+    aim_fci_result_free(&triplet);
+    aim_fci_result_free(&singlet);
+    aim_wfn_destroy(basis_template);
+}
+
 int main(void)
 {
     if (aim_test_experimental_skipped("H4^3+ Coulomb-explosion anchor; set AIM_RUN_EXPERIMENTAL=1 to run"))
         return aim_test_status(0);
 
-    printf("H4^3+ experimental anchor; compact reference only, no full nuclear-wavepacket reproduction\n");
+    printf("H4 Coulomb-explosion experimental family: H4^3+ source anchor plus a clamped H4^2+ correlated stage\n");
+    printf("The H4^3+ source topology remains the primary near-exact anchor; the H4^2+ result is a compact finite-space control.\n");
     printf("source: %s\nurl: %s\nsha256: %s\nlevel: %s\n",
            h4_source_path, h4_source_url, h4_source_sha256, h4_source_level);
     printf("verify from a QTAIM checkout with: sha256sum %s\n", h4_source_path);
@@ -278,11 +487,15 @@ int main(void)
            "qualitative center curvature only, not the research Slater basis or full spatial topology\n");
     check_native_center(ctx, 0.9, -3, "compact reference NNA");
     check_native_center(ctx, 6.5, 3, "expanded reference cage");
+    check_h4_correlated_stage(ctx);
     aim_ctx_destroy(ctx);
 
-    printf("scope: validates compact source Hessian/orbit records and a native clamped center control; it does not "
-           "reproduce the Born-Huang Coulomb-explosion wavepacket, swept-cusp field, or all five 4D signatures.\n");
-    if (failures) fprintf(stderr, "FAIL: %d H4^3+ anchor checks failed\n", failures);
-    else printf("PASS: H4^3+ source anchor and native clamped center controls\n");
+    printf("scope: H4^2+ is a static clamped two-electron FCI control, not a nuclear-explosion or dynamics calculation. "
+           "A next H4^3+ quantum step is a symmetry-resolved breathing packet with a 4x4 electron-spacetime marginal, "
+           "complemented by planar H3 and flat H4 controls. The full H4^2+ six-body ECG target has 15 internal spatial "
+           "coordinates plus shared time (a 16x16 joint Hessian), with mixed-state, Jahn-Teller, and isotope sectors to "
+           "resolve. The H4^3+ Born-Huang wavepacket, swept-cusp field, and all five 4D signatures are not reproduced here.\n");
+    if (failures) fprintf(stderr, "FAIL: %d H4 Coulomb-explosion family checks failed\n", failures);
+    else printf("PASS: H4^3+ source anchor, native center controls, and H4^2+ correlated stage\n");
     return failures ? 1 : 0;
 }
