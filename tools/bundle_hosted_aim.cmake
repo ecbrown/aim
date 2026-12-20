@@ -58,6 +58,9 @@ string(REGEX REPLACE "#[ \t]*include[ \t]*\"aim/[^\"]+\"[^\n]*\n" "" INT_HDR "${
 
 aim_bundle_note("src/aim_4c_internal.h")
 file(READ "${SRC_DIR}/src/aim_4c_internal.h" C4_INT_HDR)
+aim_bundle_note("src/aim_sym_double_group.h")
+file(READ "${SRC_DIR}/src/aim_sym_double_group.h" C4_DOUBLE_GROUP_HDR)
+string(REPLACE "#include \"aim_sym_double_group.h\"" "${C4_DOUBLE_GROUP_HDR}" C4_INT_HDR "${C4_INT_HDR}")
 string(REGEX REPLACE "#[ \t]*include[ \t]*\"[Aa][Ii][Mm]\\.h\"[^\n]*\n" "" C4_INT_HDR "${C4_INT_HDR}")
 string(REGEX REPLACE "#[ \t]*include[ \t]*\"aim/[^\"]+\"[^\n]*\n" "" C4_INT_HDR "${C4_INT_HDR}")
 string(REGEX REPLACE "#[ \t]*include[ \t]*\"aim_internal\\.h\"[^\n]*\n" "" C4_INT_HDR "${C4_INT_HDR}")
