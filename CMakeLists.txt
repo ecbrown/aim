@@ -2421,6 +2421,10 @@ aim_add_c_test_pair(c_spacetime_4c spacetime_4c)
 aim_add_c_test_pair(c_freq_response_4c freq_response_4c)
 aim_add_c_test_pair(c_multipole_center multipole_center)
 aim_add_c_test_pair(c_mc_state_source mc_state_source)
+# Compact source-level H4^3+ research anchor plus a small native clamped one-electron control. The multi-megabyte
+# Born-Huang scene is not copied into AIM and the test states that it does not reproduce that wavepacket.
+aim_add_c_test_pair(c_h4_coulomb_explosion h4_coulomb_explosion LOCK h4_coulomb_explosion)
+set_tests_properties(c_h4_coulomb_explosion c_h4_coulomb_explosion_hosted PROPERTIES TIMEOUT 180)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_bsd_vms.cmake")
 
@@ -2735,8 +2739,9 @@ set(AIM_LONG_TESTS c_keith_bader_oviedo_corpus c_observables_aromaticity c_examp
 # Experimental in 0.0.2: the periodic crystal route (B27, B18/B19). c_crystals ran more than 380 s (it was stopped at 6 min 22 s,
 # and did not finish in 12 min in an earlier run) and c_crystal_ias_grid more than 347 s
 # (not finished when it was stopped). The programs say why they are Skipped (aim_test_experimental_skipped).
-set(AIM_EXPERIMENTAL_TESTS c_crystals c_crystal_ias_grid c_hehp_tail_diagnostic)
+set(AIM_EXPERIMENTAL_TESTS c_crystals c_crystal_ias_grid c_hehp_tail_diagnostic c_h4_coulomb_explosion)
 list(APPEND _aim_worker_tests c_hehp_tail_diagnostic c_h2p_lchem c_loader_4c_li2 c_basin_entries c_test_threads
+     c_h4_coulomb_explosion
      c_4c_adaptive_two_internal c_4c_adaptive_three_internal c_4c_adaptive_held_internal c_4c_adaptive_regional_d3h_internal
      c_basin_flow_cancellation c_basin_population_tolerance c_params_subsystems c_verify_scratch
      c_sym_cli c_sym_orbital c_sym_pairs c_sym_spinor)
