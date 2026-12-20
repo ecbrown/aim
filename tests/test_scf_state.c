@@ -80,6 +80,22 @@ static int rohf_full_group_case(aim_ctx *ctx)
            "         flag: %s\n", e, r->rohf_reference_energy, (int)r->rohf_reference_symmetry,
            r->rohf_reference_alpha_defect, r->rohf_reference_beta_defect, r->rohf_target_energy,
            (int)r->rohf_target_status, (int)r->rohf_target_used, r->flag);
+    if (r->rohf_target_status != 3) {
+        printf("Full-group start status %d, seed status %d, seed defects %.3e/%.3e\n"
+               "Normalized start checks %d, failures %d, defects %.3e/%.3e\n"
+               "Cayley steps %d, defects %.3e/%.3e, failure step %d status %d defects %.3e/%.3e\n"
+               "Start detail: %s\nSolver status %d: %s\n",
+               (int)r->rohf_target_irrep_start_status, (int)r->rohf_target_seed_certificate_status,
+               r->rohf_target_seed_alpha_defect, r->rohf_target_seed_beta_defect,
+               (int)r->rohf_target_solver_start_checks, (int)r->rohf_target_solver_start_failures,
+               r->rohf_target_solver_start_alpha_defect, r->rohf_target_solver_start_beta_defect,
+               (int)r->rohf_target_cayley_accepted_steps,
+               r->rohf_target_cayley_alpha_defect, r->rohf_target_cayley_beta_defect,
+               (int)r->rohf_target_covariance_failure_step, (int)r->rohf_target_covariance_failure_status,
+               r->rohf_target_covariance_failure_alpha_defect, r->rohf_target_covariance_failure_beta_defect,
+               r->rohf_target_start_detail, (int)r->rohf_target_last_solver_status,
+               r->rohf_target_last_solver_detail);
+    }
     CHECK(r->rohf_symmetry_group_kind == 2, "O2 triplet: the continuous axial full-group plan was not used");
     CHECK(r->rohf_reference_symmetry == 0 && isfinite(r->rohf_reference_alpha_defect) &&
           isfinite(r->rohf_reference_beta_defect) &&

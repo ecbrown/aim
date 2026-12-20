@@ -102,6 +102,7 @@ static int methane_ccpvdz(aim_ctx *ctx)
     double energy = NAN;
     aim_wfn *wfn = aim_wfn_from_geometry_basis_target(
         ctx, 5, z, xyz, 0, 1, AIM_SCF_TARGET_FULL_GROUP, "cc-pvdz", &energy);
+    if (!wfn) fprintf(stderr, "Full-group target: %s\n", aim_last_error_detail());
     CHECK(wfn != NULL && isfinite(energy), "real tetrahedral methane runs in the named cc-pVDZ full-group target");
     CHECK(fabs(aim_wfn_nelec(wfn) - 10.0) < 1e-10,
           "the methane basis run returns the neutral ten-electron determinant");

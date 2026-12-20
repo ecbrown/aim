@@ -3726,7 +3726,7 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                 "full-group target failed: irrep %d %.80s; raw %d (%.2e,%.2e); normalized %d/%d max %.2e,%.2e; "
                 "Cayley %d max %.2e,%.2e fail %d/%d (%.2e,%.2e); solver %d %.100s",
                 (int)srep.rohf_target_irrep_start_status,
-                80, srep.rohf_target_start_detail,
+                srep.rohf_target_start_detail,
                 (int)srep.rohf_target_seed_certificate_status,
                 srep.rohf_target_seed_alpha_defect, srep.rohf_target_seed_beta_defect,
                 (int)srep.rohf_target_solver_start_checks, (int)srep.rohf_target_solver_start_failures,
@@ -3736,7 +3736,7 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                 (int)srep.rohf_target_covariance_failure_step, (int)srep.rohf_target_covariance_failure_status,
                 srep.rohf_target_covariance_failure_alpha_defect, srep.rohf_target_covariance_failure_beta_defect,
                 (int)srep.rohf_target_last_solver_status,
-                100, srep.rohf_target_last_solver_detail);
+                srep.rohf_target_last_solver_detail);
         else
             aim_error_detail_set("the requested full-group target could not be formed because no certified nontrivial full symmetry group is available");
         aim_wfn_destroy(seed);
