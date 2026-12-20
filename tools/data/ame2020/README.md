@@ -1,14 +1,15 @@
+<!-- Copyright (C) 2026 Eric C. Brown for AIM-authored documentation; AME source attribution is stated below. -->
+
 # AME2020 atomic mass source
 
 `mass_1.mas20` is the official AME2020 electronic atomic-mass table, downloaded from the IAEA mirror at
 <https://www-nds.iaea.org/amdc/ame2020/mass_1.mas20.txt>. Its SHA-256 is
 `e8599c6d7f724fac91934e59f1b9de8fb8f63e820f4b39456b790665ed2a3307`.
 
-The source file is retained so `tools/gen_nuclear_mass_table.py` can regenerate the complete offline C include.
+The source file is retained unchanged so `tools/gen_nuclear_mass_table.py` can regenerate the complete offline C include.
 The generated table contains one ground-state `(Z,A)` record for each AME2020 row with a calculable atomic mass;
-its `#` markers are preserved as `AIM_NUCLEAR_MASS_FLAG_AME_ESTIMATED`. The IAEA/AMDC distribution page asks
-users to cite the AME papers rather than the electronic file. The AME2020 papers are published as Open Access
-under Creative Commons Attribution 3.0, which permits adaptation with attribution; see the publisher pages below.
+its `#` markers are preserved as `AIM_NUCLEAR_MASS_FLAG_AME_ESTIMATED`. The raw file header names both AME2020
+papers and says these file values are the unrounded version of the published values.
 
 Required citations:
 
@@ -19,6 +20,25 @@ Required citations:
   graphs and references,” *Chinese Physics C* **45**, 030003 (2021), <https://doi.org/10.1088/1674-1137/abddaf>.
 - D. Lunney, J. M. Pearson, and C. Thibault, “Recent trends in the determination of nuclear masses,”
   *Reviews of Modern Physics* **75**, 1021 (2003), <https://doi.org/10.1103/RevModPhys.75.1021>.
+
+## License and attribution boundaries
+
+The first pages of both AME2020 papers state that the published works may be used under the Creative Commons
+Attribution 3.0 licence and require attribution to the authors and work, journal citation, and DOI on further
+distribution. Part II contains the recommended mass values in Table I. The official article copies are
+[Part I](https://www-nds.iaea.org/amdc/ame2020/AME2020-a.pdf) and
+[Part II](https://cpc.ihep.ac.cn/fileZGWLC/journal/article/zgwlc/2021/3/PDF/The-Ame2020-3.pdf); the licence is
+[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
+
+This published-article notice is distinct from the retained raw ASCII file. The `mass_1.mas20` header preserves
+its source citation. The AMDC file-list page exposes the raw file and article PDFs, but neither the retained file
+header nor that file-list page states a separate file-specific licence. This README does not assert an independent
+licence for the raw ASCII file. Its bytes and embedded source notice remain unchanged.
+
+`tools/gen_nuclear_mass_table.py` is original generator code under MIT; that code notice does not replace the
+AME source attribution or label the upstream data as AIM-authored. The generated C include records the raw-file
+digest and points back to this provenance note so distributions of the table retain the AME citations and the
+published-table licence context.
 
 The mass table gives atomic masses in unified atomic mass units and their standard uncertainties. AME2020 converts
 atomic masses to nuclear masses using
@@ -38,7 +58,5 @@ CODATA 2022 bare masses for the proton, deuteron, triton, helion and alpha parti
 conversion for those five nuclides. The converted standard uncertainty combines the AME atomic-mass and CODATA
 `m_e/u` standard-uncertainty components in quadrature; the data table does not provide their cross-source covariance.
 
-The AME papers state that their electronic distribution is available at the AMDC site. The AME2020 Part II publisher
-page identifies its Open Access reuse terms as Creative Commons Attribution 3.0 and allows derivative works with
-attribution. This attribution is retained here; the AMDC file-list page does not provide a separate file-specific
-license notice. The original AMDC file list is <https://amdc.impcas.ac.cn/masstables/Ame2020/filel.html>.
+The AME papers state that their electronic distribution is available at the AMDC site. The original AMDC file list
+is <https://amdc.impcas.ac.cn/masstables/Ame2020/filel.html>.

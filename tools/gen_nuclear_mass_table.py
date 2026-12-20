@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Generate the offline C table from the pinned AME2020 mass file.
 
+The MIT notice applies to this generator code. The AME source-data attribution
+and reuse context are recorded in tools/data/ame2020/README.md and copied into
+the generated include's provenance comment.
+
 Copyright (C) 2026 Eric C. Brown
 SPDX-License-Identifier: MIT
 """
@@ -92,6 +96,13 @@ def generate(path, output):
         f" * Source SHA-256: {digest}",
         f" * Ground-state (Z,A) entries: {len(records)}.",
         " * AME # markers set AIM_NUCLEAR_MASS_FLAG_AME_ESTIMATED.",
+        " * Data provenance and reuse context: tools/data/ame2020/README.md.",
+        " * Source: W. J. Huang, M. Wang, F. G. Kondev, G. Audi, and S. Naimi, The AME 2020 atomic mass evaluation (I).",
+        " * Evaluation of input data, and adjustment procedures, Chinese Phys. C 45, 030002 (2021),",
+        " * https://doi.org/10.1088/1674-1137/abddb0.",
+        " * Table: M. Wang, W. J. Huang, F. G. Kondev, G. Audi, and S. Naimi, The AME 2020 atomic mass evaluation (II).",
+        " * Tables, graphs and references, Chinese Phys. C 45, 030003 (2021), https://doi.org/10.1088/1674-1137/abddaf.",
+        " * Published articles state CC BY 3.0; raw-file licensing details are documented in tools/data/ame2020/README.md.",
         " */",
         "static const aim_nm_ame_entry aim_nm_ame_entries[] = {",
     ]

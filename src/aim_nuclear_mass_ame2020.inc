@@ -2,6 +2,13 @@
  * Source SHA-256: e8599c6d7f724fac91934e59f1b9de8fb8f63e820f4b39456b790665ed2a3307
  * Ground-state (Z,A) entries: 3557.
  * AME # markers set AIM_NUCLEAR_MASS_FLAG_AME_ESTIMATED.
+ * Data provenance and reuse context: tools/data/ame2020/README.md.
+ * Source: W. J. Huang, M. Wang, F. G. Kondev, G. Audi, and S. Naimi, The AME 2020 atomic mass evaluation (I).
+ * Evaluation of input data, and adjustment procedures, Chinese Phys. C 45, 030002 (2021),
+ * https://doi.org/10.1088/1674-1137/abddb0.
+ * Table: M. Wang, W. J. Huang, F. G. Kondev, G. Audi, and S. Naimi, The AME 2020 atomic mass evaluation (II).
+ * Tables, graphs and references, Chinese Phys. C 45, 030003 (2021), https://doi.org/10.1088/1674-1137/abddaf.
+ * Published articles state CC BY 3.0; raw-file licensing details are documented in tools/data/ame2020/README.md.
  */
 static const aim_nm_ame_entry aim_nm_ame_entries[] = {
     {  1,   1, 1.007825031898, 0.000000000014, 0u},
