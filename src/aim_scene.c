@@ -931,7 +931,9 @@ static int32_t aim_scene_add_gradflow(aim_scene *sc, const aim_wfn *wfn,
             const double state_match = state_grp->site_tol > 0.0 ? state_grp->site_tol : 1e-5;
             const double scale = 1.0 + fmax(fabs(seeds[i].xyz[0]),
                                             fmax(fabs(seeds[i].xyz[1]), fabs(seeds[i].xyz[2])));
-            const double fixed_tol = 128.0 * DBL_EPSILON * scale;
+            /* A located attractor and its derived pole seed have finite positional error.
+             * Allow a sub-nanobohr correction to the certified fixed subspace. */
+            const double fixed_tol = fmax(128.0 * DBL_EPSILON * scale, 1e-9);
             for (int32_t g = 0; g < state_grp->n_ops && n_stabilizer < AIM_SYM_MAX_OPS; ++g) {
                 int32_t image_source = seeds[i].source;
                 if (aim_scene_flow_source_image(state_grp, have_state_sym, sources, n_sources,
