@@ -904,9 +904,23 @@ static int32_t aim_gas_ci_solve_ground(
     return rc;
 }
 
+/* The CI density derivative in a normalized coefficient direction x is the bilinear
+ * density of c and x plus its transpose. Keeping this operation beside the ordinary
+ * density builder makes the mixed orbital/CI Hessian use the same Slater-Condon
+ * topology and signs as the energy and response paths. */
+static double aim_gas_ci_rdm_diag_weight(const double *c0, const double *dc, int32_t i)
+{
+    return dc ? 2.0 * c0[i] * dc[i] : c0[i] * c0[i];
+}
+
+static double aim_gas_ci_rdm_pair_weight(const double *c0, const double *dc, int32_t i, int32_t j)
+{
+    return dc ? c0[i] * dc[j] + dc[i] * c0[j] : c0[i] * c0[j];
+}
+
 static void aim_gas_ci_build_rdms(
     const aim_gas_ci_topo *tp, const uint32_t *det_a, const uint32_t *det_b,
-    const double *c0, double *gamma1_out, double *gamma_spin_out, double *gamma2_out)
+    const double *c0, const double *dc, double *gamma1_out, double *gamma_spin_out, double *gamma2_out)
 {
     int32_t na = tp->n_act;
     size_t n2 = (size_t)na * (size_t)na;
@@ -916,7 +930,7 @@ static void aim_gas_ci_build_rdms(
     memset(gamma2_out, 0, n4 * sizeof(double));
 
     for (int32_t i = 0; i < tp->n_det; ++i) {
-        double w = c0[i] * c0[i];
+        double w = aim_gas_ci_rdm_diag_weight(c0, dc, i);
         if (w == 0.0) continue;
         uint32_t ia = det_a[i], ib = det_b[i];
         for (int t = 0; t < na; ++t) {
@@ -948,7 +962,7 @@ static void aim_gas_ci_build_rdms(
     for (size_t k = 0; k < tp->n_a1; ++k) {
         int32_t i = tp->a1[k].i, j = tp->a1[k].j;
         int p = tp->a1[k].p, q = tp->a1[k].q;
-        double cij = (double)tp->a1[k].ph * c0[i] * c0[j];
+        double cij = (double)tp->a1[k].ph * aim_gas_ci_rdm_pair_weight(c0, dc, i, j);
         if (cij == 0.0) continue;
         gamma1_out[(size_t)q * (size_t)na + (size_t)p] += cij;
         gamma1_out[(size_t)p * (size_t)na + (size_t)q] += cij;
@@ -976,7 +990,7 @@ static void aim_gas_ci_build_rdms(
     for (size_t k = 0; k < tp->n_b1; ++k) {
         int32_t i = tp->b1[k].i, j = tp->b1[k].j;
         int p = tp->b1[k].p, q = tp->b1[k].q;
-        double cij = (double)tp->b1[k].ph * c0[i] * c0[j];
+        double cij = (double)tp->b1[k].ph * aim_gas_ci_rdm_pair_weight(c0, dc, i, j);
         if (cij == 0.0) continue;
         gamma1_out[(size_t)q * (size_t)na + (size_t)p] += cij;
         gamma1_out[(size_t)p * (size_t)na + (size_t)q] += cij;
@@ -1002,7 +1016,7 @@ static void aim_gas_ci_build_rdms(
     }
 
     for (size_t k = 0; k < tp->n_aa2; ++k) {
-        double cij = (double)tp->aa2[k].ph * c0[tp->aa2[k].i] * c0[tp->aa2[k].j];
+        double cij = (double)tp->aa2[k].ph * aim_gas_ci_rdm_pair_weight(c0, dc, tp->aa2[k].i, tp->aa2[k].j);
         if (cij == 0.0) continue;
         int p = tp->aa2[k].p, r = tp->aa2[k].r, q = tp->aa2[k].q, s = tp->aa2[k].s;
         gamma2_out[((((size_t)q * (size_t)na + (size_t)p) * (size_t)na + (size_t)s) * (size_t)na + (size_t)r)] += cij;
@@ -1017,7 +1031,7 @@ static void aim_gas_ci_build_rdms(
     }
 
     for (size_t k = 0; k < tp->n_bb2; ++k) {
-        double cij = (double)tp->bb2[k].ph * c0[tp->bb2[k].i] * c0[tp->bb2[k].j];
+        double cij = (double)tp->bb2[k].ph * aim_gas_ci_rdm_pair_weight(c0, dc, tp->bb2[k].i, tp->bb2[k].j);
         if (cij == 0.0) continue;
         int p = tp->bb2[k].p, r = tp->bb2[k].r, q = tp->bb2[k].q, s = tp->bb2[k].s;
         gamma2_out[((((size_t)q * (size_t)na + (size_t)p) * (size_t)na + (size_t)s) * (size_t)na + (size_t)r)] += cij;
@@ -1032,7 +1046,7 @@ static void aim_gas_ci_build_rdms(
     }
 
     for (size_t k = 0; k < tp->n_ab2; ++k) {
-        double cij = (double)tp->ab2[k].ph * c0[tp->ab2[k].i] * c0[tp->ab2[k].j];
+        double cij = (double)tp->ab2[k].ph * aim_gas_ci_rdm_pair_weight(c0, dc, tp->ab2[k].i, tp->ab2[k].j);
         if (cij == 0.0) continue;
         int pa = tp->ab2[k].pa, qa = tp->ab2[k].qa, pb = tp->ab2[k].pb, qb = tp->ab2[k].qb;
         gamma2_out[((((size_t)qa * (size_t)na + (size_t)pa) * (size_t)na + (size_t)qb) * (size_t)na + (size_t)pb)] += cij;
@@ -1229,12 +1243,12 @@ static void aim_gas_blk_rdms(
     double *gamma1_out, double *gamma_spin_out, double *gamma2_out)
 {
     if (!b || b->off || b->cur < 0) {
-        aim_gas_ci_build_rdms(tp, det_a, det_b, c0, gamma1_out, gamma_spin_out, gamma2_out);
+        aim_gas_ci_build_rdms(tp, det_a, det_b, c0, NULL, gamma1_out, gamma_spin_out, gamma2_out);
         return;
     }
     aim_gas_sector *sc = &b->sec[b->cur];
     aim_gas_blk_gather(sc, c0);
-    aim_gas_ci_build_rdms(&sc->tp, sc->da, sc->db, sc->c, gamma1_out, gamma_spin_out, gamma2_out);
+    aim_gas_ci_build_rdms(&sc->tp, sc->da, sc->db, sc->c, NULL, gamma1_out, gamma_spin_out, gamma2_out);
 }
 
 /* The blocked solver and the full-space solver on a Hamiltonian that is given (h [n_act^2], chemist (tu|vw) [n_act^4], orbitals
@@ -1757,6 +1771,431 @@ static int32_t aim_gas_build_fock_gen(
     }
 
     free(tmp); free(FI_mo); free(Q_mo); free(t_mat); free(T_pu);
+    return rc;
+}
+
+/* Mixed CI/orbital derivative of the generalized Fock matrix. The core Fock
+ * belongs in the active one-body block, while only the transition active Fock
+ * belongs in inactive-orbital columns; including the reference core Fock in
+ * those columns would add a spurious CI-independent term. */
+static int32_t aim_gas_build_fock_gen_cross(
+    int32_t nao, int32_t n_mo, int32_t n_inact, int32_t n_act,
+    const double *C_mo, const double *F_core_ao, const double *F_act_transition_ao,
+    const double *gamma1_transition, const double *gamma2_transition, const double *J_ap,
+    double *F_gen_out)
+{
+    size_t nn = (size_t)nao * (size_t)nao;
+    size_t na = (size_t)n_act;
+    const double *C_act = C_mo + (size_t)n_inact * (size_t)nao;
+    double *tmp = (double *)malloc((size_t)n_mo * (size_t)nao * sizeof(double));
+    double *FI_mo = (double *)malloc((size_t)n_mo * (size_t)n_mo * sizeof(double));
+    double *FA_mo = (double *)malloc((size_t)n_mo * (size_t)n_mo * sizeof(double));
+    double *Q_mo = (double *)calloc((size_t)n_mo * na, sizeof(double));
+    double *t_mat = (double *)malloc((size_t)nao * na * sizeof(double));
+    double *T_pu = (double *)malloc((size_t)n_mo * na * sizeof(double));
+    if (!tmp || !FI_mo || !FA_mo || !Q_mo || !t_mat || !T_pu) {
+        free(tmp); free(FI_mo); free(FA_mo); free(Q_mo); free(t_mat); free(T_pu);
+        return AIM_ERR_NOMEM;
+    }
+    int32_t rc = aim_dgemm(0, 0, n_mo, nao, nao, 1.0, C_mo, F_core_ao, 0.0, tmp);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_mo, n_mo, nao, 1.0, tmp, C_mo, 0.0, FI_mo);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_mo, nao, nao, 1.0, C_mo, F_act_transition_ao, 0.0, tmp);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_mo, n_mo, nao, 1.0, tmp, C_mo, 0.0, FA_mo);
+
+    int32_t ap = 0;
+    for (int32_t v = 0; rc == AIM_OK && v < n_act; ++v) {
+        for (int32_t w = v; rc == AIM_OK && w < n_act; ++w, ++ap) {
+            const double *Jvw = J_ap + (size_t)ap * nn;
+            rc = aim_dgemm(0, 1, nao, n_act, nao, 1.0, Jvw, C_act, 0.0, t_mat);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_mo, n_act, nao, 1.0, C_mo, t_mat, 0.0, T_pu);
+            if (rc == AIM_OK) {
+                for (int32_t t = 0; t < n_act; ++t) {
+                    for (int32_t p = 0; p < n_mo; ++p) {
+                        double acc = 0.0;
+                        for (int32_t u = 0; u < n_act; ++u) {
+                            double gval = (v == w)
+                                ? aim_gas_eri_val(n_act, gamma2_transition, t, u, v, v)
+                                : (aim_gas_eri_val(n_act, gamma2_transition, t, u, v, w) +
+                                   aim_gas_eri_val(n_act, gamma2_transition, t, u, w, v));
+                            acc += T_pu[(size_t)p * na + (size_t)u] * gval;
+                        }
+                        Q_mo[(size_t)p * na + (size_t)t] += acc;
+                    }
+                }
+            }
+        }
+    }
+    if (rc == AIM_OK) {
+        memset(F_gen_out, 0, (size_t)n_mo * (size_t)n_mo * sizeof(double));
+        for (int32_t p = 0; p < n_mo; ++p) {
+            for (int32_t i = 0; i < n_inact; ++i) {
+                F_gen_out[(size_t)p * (size_t)n_mo + (size_t)i] =
+                    2.0 * FA_mo[(size_t)p * (size_t)n_mo + (size_t)i];
+            }
+            for (int32_t t = 0; t < n_act; ++t) {
+                double acc = Q_mo[(size_t)p * na + (size_t)t];
+                for (int32_t u = 0; u < n_act; ++u) {
+                    acc += FI_mo[(size_t)p * (size_t)n_mo + (size_t)(n_inact + u)] *
+                           gamma1_transition[(size_t)t * na + (size_t)u];
+                }
+                F_gen_out[(size_t)p * (size_t)n_mo + (size_t)(n_inact + t)] = acc;
+            }
+        }
+    }
+    free(tmp); free(FI_mo); free(FA_mo); free(Q_mo); free(t_mat); free(T_pu);
+    return rc;
+}
+
+/* Riemannian CI gradient and Hessian on the normalized real coefficient sphere.
+ * The coefficient phase/normalization direction is removed by the projector
+ * P = I - c c^T; `energy_penalty_out` is the Rayleigh quotient of the actual
+ * spin-penalized CI Hamiltonian, not the unpenalized reported energy. */
+static int32_t aim_gas_ci_tangent_hessian_apply(
+    const aim_gas_ci_topo *tp, const uint32_t *det_a, const uint32_t *det_b,
+    const double *h_eff, const double *eri, double spin_shift, double s2_target,
+    const double *c0, const double *x_in, double *gradient_out, double *hessian_x_out,
+    double *energy_penalty_out)
+{
+    if (!tp || !det_a || !det_b || !h_eff || !eri || !c0 || !x_in ||
+        !gradient_out || !hessian_x_out || tp->n_det < 1) return AIM_ERR_ARG;
+    const int32_t nd = tp->n_det;
+    double norm2 = 0.0;
+    for (int32_t i = 0; i < nd; ++i) norm2 += c0[i] * c0[i];
+    if (!(norm2 > 1e-24) || fabs(norm2 - 1.0) > 1e-8) return AIM_ERR_PRECISION;
+
+    double *diag = (double *)malloc((size_t)nd * sizeof(double));
+    double *hc = (double *)malloc((size_t)nd * sizeof(double));
+    double *hx = (double *)malloc((size_t)nd * sizeof(double));
+    double *xt = (double *)malloc((size_t)nd * sizeof(double));
+    if (!diag || !hc || !hx || !xt) {
+        free(diag); free(hc); free(hx); free(xt);
+        return AIM_ERR_NOMEM;
+    }
+    aim_gas_ci_build_diag(tp, det_a, det_b, h_eff, eri, spin_shift, s2_target, diag);
+    aim_gas_ci_matvec(tp, det_a, det_b, diag, h_eff, eri, spin_shift, 1, c0, hc);
+    double rayleigh = 0.0;
+    for (int32_t i = 0; i < nd; ++i) rayleigh += c0[i] * hc[i];
+    if (energy_penalty_out) *energy_penalty_out = rayleigh;
+
+    double x_overlap = 0.0;
+    for (int32_t i = 0; i < nd; ++i) x_overlap += c0[i] * x_in[i];
+    for (int32_t i = 0; i < nd; ++i) xt[i] = x_in[i] - x_overlap * c0[i];
+
+    double c_residual = 0.0;
+    for (int32_t i = 0; i < nd; ++i) c_residual += c0[i] * hc[i];
+    for (int32_t i = 0; i < nd; ++i) hc[i] -= c_residual * c0[i];
+    double hc_overlap = 0.0;
+    for (int32_t i = 0; i < nd; ++i) hc_overlap += c0[i] * hc[i];
+    for (int32_t i = 0; i < nd; ++i) gradient_out[i] = 2.0 * (hc[i] - hc_overlap * c0[i]);
+
+    aim_gas_ci_matvec(tp, det_a, det_b, diag, h_eff, eri, spin_shift, 1, xt, hx);
+    double hx_overlap = 0.0;
+    for (int32_t i = 0; i < nd; ++i) hx_overlap += c0[i] * hx[i];
+    for (int32_t i = 0; i < nd; ++i) {
+        hx[i] -= rayleigh * xt[i];
+        hx[i] -= c0[i] * hx_overlap;
+        hessian_x_out[i] = 2.0 * hx[i];
+    }
+    free(diag); free(hc); free(hx); free(xt);
+    return AIM_OK;
+}
+
+/* Apply the analytic CI Hamiltonian derivative dH(K) to a root vector once
+ * the orbital derivative engine has formed d h_eff and d eri_act. */
+static int32_t aim_gas_ci_integral_derivative_apply(
+    const aim_gas_ci_topo *tp, const uint32_t *det_a, const uint32_t *det_b,
+    const double *dh_eff, const double *deri_act, const double *c0, double *out)
+{
+    if (!tp || !det_a || !det_b || !dh_eff || !deri_act || !c0 || !out || tp->n_det < 1) return AIM_ERR_ARG;
+    double *diag = (double *)malloc((size_t)tp->n_det * sizeof(double));
+    if (!diag) return AIM_ERR_NOMEM;
+    aim_gas_ci_build_diag(tp, det_a, det_b, dh_eff, deri_act, 0.0, 0.0, diag);
+    aim_gas_ci_matvec(tp, det_a, det_b, diag, dh_eff, deri_act, 0.0, 1, c0, out);
+    free(diag);
+    return AIM_OK;
+}
+
+/* Exact derivative of the shared-orbital gradient with respect to one CI
+ * tangent vector. `dc` is a coefficient-space tangent, and the density builder
+ * forms d gamma1 and d gamma2 analytically from the Slater-Condon graph. The
+ * same function can be accumulated with state weights for a state average. */
+static int32_t aim_gas_ci_mixed_orbital_gradient(
+    aim_ctx *ctx, const aim_ints *ints, int32_t nao, int32_t n_mo,
+    int32_t n_inact, int32_t n_act, const double *C_mo, const double *F_core_ao,
+    const aim_gas_ci_topo *tp, const uint32_t *det_a, const uint32_t *det_b,
+    const double *c0, const double *dc, const double *J_ap,
+    size_t n_pair, const int32_t *pair_p, const int32_t *pair_q,
+    double *gradient_out)
+{
+    if (!ctx || !C_mo || !F_core_ao || !tp || !det_a || !det_b || !c0 || !dc ||
+        !J_ap || (n_pair > 0 && (!pair_p || !pair_q || !gradient_out)) ||
+        nao < 1 || n_mo < 1 || n_inact < 0 || n_act < 1) return AIM_ERR_ARG;
+    size_t na = (size_t)n_act;
+    size_t nn = (size_t)nao * (size_t)nao;
+    size_t n2 = na * na;
+    size_t n4 = n2 * n2;
+    double *gamma1_dot = (double *)calloc(n2, sizeof(double));
+    double *gamma_spin_dot = (double *)calloc(n2, sizeof(double));
+    double *gamma2_dot = (double *)calloc(n4, sizeof(double));
+    double *D_dot = (double *)calloc(nn, sizeof(double));
+    double *J_dot = (double *)calloc(nn, sizeof(double));
+    double *K_dot = (double *)calloc(nn, sizeof(double));
+    double *F_act_dot = (double *)calloc(nn, sizeof(double));
+    double *F_gen_dot = (double *)calloc((size_t)n_mo * (size_t)n_mo, sizeof(double));
+    double *tmp = (double *)calloc(na * (size_t)nao, sizeof(double));
+    if (!gamma1_dot || !gamma_spin_dot || !gamma2_dot || !D_dot || !J_dot || !K_dot ||
+        !F_act_dot || !F_gen_dot || !tmp) {
+        free(gamma1_dot); free(gamma_spin_dot); free(gamma2_dot); free(D_dot); free(J_dot); free(K_dot);
+        free(F_act_dot); free(F_gen_dot); free(tmp);
+        return AIM_ERR_NOMEM;
+    }
+
+    aim_gas_ci_build_rdms(tp, det_a, det_b, c0, dc, gamma1_dot, gamma_spin_dot, gamma2_dot);
+    const double *C_act = C_mo + (size_t)n_inact * (size_t)nao;
+    int32_t rc = aim_dgemm(0, 0, n_act, nao, n_act, 1.0, gamma1_dot, C_act, 0.0, tmp);
+    if (rc == AIM_OK) rc = aim_dgemm(1, 0, nao, nao, n_act, 1.0, C_act, tmp, 0.0, D_dot);
+    if (rc == AIM_OK && ints) rc = aim_ints_jk(ctx, ints, 1, D_dot, 0.0, J_dot, K_dot, NULL);
+    if (rc == AIM_OK) {
+        for (size_t i = 0; i < nn; ++i) F_act_dot[i] = J_dot[i] - 0.5 * K_dot[i];
+        rc = aim_gas_build_fock_gen_cross(nao, n_mo, n_inact, n_act, C_mo, F_core_ao, F_act_dot,
+                                          gamma1_dot, gamma2_dot, J_ap, F_gen_dot);
+    }
+    if (rc == AIM_OK) {
+        for (size_t k = 0; k < n_pair; ++k) {
+            const int32_t p = pair_p[k], q = pair_q[k];
+            gradient_out[k] = 2.0 * (F_gen_dot[(size_t)q * (size_t)n_mo + (size_t)p] -
+                                     F_gen_dot[(size_t)p * (size_t)n_mo + (size_t)q]);
+        }
+    }
+    free(gamma1_dot); free(gamma_spin_dot); free(gamma2_dot); free(D_dot); free(J_dot); free(K_dot);
+    free(F_act_dot); free(F_gen_dot); free(tmp);
+    return rc;
+}
+
+/* First derivatives of the active Hamiltonian integrals and generalized-Fock
+ * gradient along a nonredundant orbital generator K. All derivatives are
+ * analytic contractions of K C, the current AO integrals and the fixed CI
+ * RDMs. This is the orbital Hessian-vector primitive and supplies dH(K)c for
+ * the opposite mixed block; it contains no perturbed-energy sampling. */
+static int32_t aim_gas_orbital_directional_derivatives(
+    aim_ctx *ctx, const aim_ints *ints, aim_gas_sym *gs,
+    int32_t nao, int32_t n_mo, int32_t n_inact, int32_t n_act,
+    const double *C_mo, const double *F_inact_ao, const double *F_act_ao,
+    const double *gamma1_act, const double *gamma2_act, const double *J_ap,
+    const double *K_mo, double *dh_eff_out, double *deri_act_out, double *dF_gen_out)
+{
+    if (!ctx || !C_mo || !F_inact_ao || !F_act_ao || !gamma1_act || !gamma2_act ||
+        !J_ap || !K_mo || !dh_eff_out || !deri_act_out || !dF_gen_out ||
+        nao < 1 || n_mo < 1 || n_inact < 0 || n_act < 1) return AIM_ERR_ARG;
+    const size_t nn = (size_t)nao * (size_t)nao;
+    const size_t na = (size_t)n_act;
+    const size_t n_mo2 = (size_t)n_mo * (size_t)n_mo;
+    const size_t n_pair_act = (na * (na + 1u)) / 2u;
+    const size_t n_pair_act_ao = n_pair_act * nn;
+    const size_t n_active4 = na * na * na * na;
+    const double *C_act = C_mo + (size_t)n_inact * (size_t)nao;
+
+    double *C_dot = (double *)calloc((size_t)n_mo * (size_t)nao, sizeof(double));
+    double *D_dot = (double *)calloc(2u * nn, sizeof(double));
+    double *J_dot = (double *)calloc(2u * nn, sizeof(double));
+    double *K_dot = (double *)calloc(2u * nn, sizeof(double));
+    double *F_in_dot = (double *)calloc(nn, sizeof(double));
+    double *F_act_dot = (double *)calloc(nn, sizeof(double));
+    double *F_tot_ao = (double *)malloc(nn * sizeof(double));
+    double *F_tot_dot_ao = (double *)malloc(nn * sizeof(double));
+    double *M_dot = (double *)calloc(n_pair_act_ao, sizeof(double));
+    double *J_pair_dot = (double *)calloc(n_pair_act_ao, sizeof(double));
+    double *tmp_ao_act = (double *)malloc((size_t)nao * na * sizeof(double));
+    double *tmp_mo_ao = (double *)malloc((size_t)n_mo * (size_t)nao * sizeof(double));
+    double *FI_dot = (double *)calloc(n_mo2, sizeof(double));
+    double *F_tot_dot = (double *)calloc(n_mo2, sizeof(double));
+    double *T_dot = (double *)calloc((size_t)n_mo * na, sizeof(double));
+    double *Q_dot = (double *)calloc((size_t)n_mo * na, sizeof(double));
+    double *B_dot = (double *)calloc(na * na, sizeof(double));
+    if (!C_dot || !D_dot || !J_dot || !K_dot || !F_in_dot || !F_act_dot || !F_tot_ao ||
+        !F_tot_dot_ao || !M_dot || !J_pair_dot || !tmp_ao_act || !tmp_mo_ao || !FI_dot ||
+        !F_tot_dot || !T_dot || !Q_dot || !B_dot) {
+        free(C_dot); free(D_dot); free(J_dot); free(K_dot); free(F_in_dot); free(F_act_dot);
+        free(F_tot_ao); free(F_tot_dot_ao); free(M_dot); free(J_pair_dot); free(tmp_ao_act);
+        free(tmp_mo_ao); free(FI_dot); free(F_tot_dot); free(T_dot); free(Q_dot); free(B_dot);
+        return AIM_ERR_NOMEM;
+    }
+
+    int32_t rc = aim_dgemm(0, 0, n_mo, nao, n_mo, 1.0, K_mo, C_mo, 0.0, C_dot);
+    if (rc == AIM_OK) {
+        for (int32_t i = 0; i < n_inact; ++i) {
+            const double *ci = C_mo + (size_t)i * (size_t)nao;
+            const double *di = C_dot + (size_t)i * (size_t)nao;
+            for (int32_t mu = 0; mu < nao; ++mu) {
+                for (int32_t nu = 0; nu < nao; ++nu) {
+                    D_dot[(size_t)mu * (size_t)nao + (size_t)nu] +=
+                        2.0 * (di[mu] * ci[nu] + ci[mu] * di[nu]);
+                }
+            }
+        }
+        double *D_act_dot = D_dot + nn;
+        double *tmp_act = (double *)malloc(na * (size_t)nao * sizeof(double));
+        double *tmp_act_dot = (double *)malloc(na * (size_t)nao * sizeof(double));
+        if (!tmp_act || !tmp_act_dot) {
+            free(tmp_act); free(tmp_act_dot); rc = AIM_ERR_NOMEM;
+        } else {
+            const double *C_act_dot = C_dot + (size_t)n_inact * (size_t)nao;
+            rc = aim_dgemm(0, 0, n_act, nao, n_act, 1.0, gamma1_act, C_act, 0.0, tmp_act);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_act, nao, n_act, 1.0, gamma1_act, C_act_dot, 0.0, tmp_act_dot);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nao, nao, n_act, 1.0, C_act_dot, tmp_act, 0.0, D_act_dot);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, nao, nao, n_act, 1.0, C_act, tmp_act_dot, 1.0, D_act_dot);
+            free(tmp_act); free(tmp_act_dot);
+        }
+    }
+    if (rc == AIM_OK && ints) rc = aim_ints_jk(ctx, ints, 2, D_dot, 0.0, J_dot, K_dot, NULL);
+    if (rc == AIM_OK) {
+        if (ints) {
+            for (size_t u = 0; u < nn; ++u) {
+                F_in_dot[u] = J_dot[u] - 0.5 * K_dot[u];
+                F_act_dot[u] = J_dot[nn + u] - 0.5 * K_dot[nn + u];
+            }
+        }
+        for (size_t u = 0; u < nn; ++u) {
+            F_tot_ao[u] = F_inact_ao[u] + F_act_ao[u];
+            F_tot_dot_ao[u] = F_in_dot[u] + F_act_dot[u];
+        }
+    }
+
+    if (rc == AIM_OK) {
+        int32_t ap = 0;
+        const double *C_act_dot = C_dot + (size_t)n_inact * (size_t)nao;
+        for (int32_t v = 0; v < n_act; ++v) {
+            const double *cv = C_act + (size_t)v * (size_t)nao;
+            const double *dv = C_act_dot + (size_t)v * (size_t)nao;
+            for (int32_t w = v; w < n_act; ++w, ++ap) {
+                const double *cw = C_act + (size_t)w * (size_t)nao;
+                const double *dw = C_act_dot + (size_t)w * (size_t)nao;
+                double *M = M_dot + (size_t)ap * nn;
+                if (v == w) {
+                    rc = aim_dger(nao, nao, 1.0, dv, cv, M, nao);
+                    if (rc == AIM_OK) rc = aim_dger(nao, nao, 1.0, cv, dv, M, nao);
+                } else {
+                    rc = aim_dger(nao, nao, 0.5, dv, cw, M, nao);
+                    if (rc == AIM_OK) rc = aim_dger(nao, nao, 0.5, cv, dw, M, nao);
+                    if (rc == AIM_OK) rc = aim_dger(nao, nao, 0.5, dw, cv, M, nao);
+                    if (rc == AIM_OK) rc = aim_dger(nao, nao, 0.5, cw, dv, M, nao);
+                }
+                if (rc != AIM_OK) break;
+            }
+            if (rc != AIM_OK) break;
+        }
+    }
+    if (rc == AIM_OK && ints) rc = aim_ints_jk(ctx, ints, (int32_t)n_pair_act, M_dot, 0.0, J_pair_dot, NULL, NULL);
+
+    if (rc == AIM_OK) {
+        const double *C_act_dot = C_dot + (size_t)n_inact * (size_t)nao;
+        rc = aim_dgemm(0, 0, n_act, nao, nao, 1.0, C_act_dot, F_inact_ao, 0.0, tmp_ao_act);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_act, n_act, nao, 1.0, tmp_ao_act, C_act, 0.0, dh_eff_out);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_act, nao, nao, 1.0, C_act, F_in_dot, 0.0, tmp_ao_act);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_act, n_act, nao, 1.0, tmp_ao_act, C_act, 1.0, dh_eff_out);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_act, nao, nao, 1.0, C_act, F_inact_ao, 0.0, tmp_ao_act);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_act, n_act, nao, 1.0, tmp_ao_act, C_act_dot, 1.0, dh_eff_out);
+    }
+
+    if (rc == AIM_OK) {
+        memset(deri_act_out, 0, n_active4 * sizeof(double));
+        int32_t ap = 0;
+        const double *C_act_dot = C_dot + (size_t)n_inact * (size_t)nao;
+        for (int32_t v = 0; v < n_act && rc == AIM_OK; ++v) {
+            for (int32_t w = v; w < n_act && rc == AIM_OK; ++w, ++ap) {
+                const double *Jvw = J_ap + (size_t)ap * nn;
+                const double *dJvw = J_pair_dot + (size_t)ap * nn;
+                rc = aim_dgemm(0, 1, nao, n_act, nao, 1.0, Jvw, C_act, 0.0, tmp_ao_act);
+                if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_act, n_act, nao, 1.0, C_act_dot, tmp_ao_act, 0.0, B_dot);
+                if (rc == AIM_OK) rc = aim_dgemm(0, 1, nao, n_act, nao, 1.0, dJvw, C_act, 0.0, tmp_mo_ao);
+                if (rc == AIM_OK) rc = aim_dgemm(0, 1, nao, n_act, nao, 1.0, Jvw, C_act_dot, 1.0, tmp_mo_ao);
+                if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_act, n_act, nao, 1.0, C_act, tmp_mo_ao, 1.0, B_dot);
+                if (rc == AIM_OK) {
+                    for (int32_t t = 0; t < n_act; ++t) {
+                        for (int32_t u = 0; u < n_act; ++u) {
+                            double val = B_dot[(size_t)t * na + (size_t)u];
+                            deri_act_out[((((size_t)t * na + (size_t)u) * na + (size_t)v) * na + (size_t)w)] = val;
+                            deri_act_out[((((size_t)t * na + (size_t)u) * na + (size_t)w) * na + (size_t)v)] = val;
+                        }
+                    }
+                }
+            }
+        }
+        if (rc == AIM_OK && gs) {
+            (void)aim_gas_sym_mask_h(gs, n_act, dh_eff_out);
+            (void)aim_gas_sym_mask_eri(gs, n_act, deri_act_out);
+        }
+    }
+
+    if (rc == AIM_OK) {
+        memset(FI_dot, 0, n_mo2 * sizeof(double));
+        memset(F_tot_dot, 0, n_mo2 * sizeof(double));
+        rc = aim_dgemm(0, 0, n_mo, nao, nao, 1.0, C_dot, F_inact_ao, 0.0, tmp_mo_ao);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_mo, n_mo, nao, 1.0, tmp_mo_ao, C_mo, 0.0, FI_dot);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_mo, nao, nao, 1.0, C_mo, F_in_dot, 1.0, tmp_mo_ao);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_mo, n_mo, nao, 1.0, tmp_mo_ao, C_mo, 1.0, FI_dot);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_mo, nao, nao, 1.0, C_mo, F_inact_ao, 0.0, tmp_mo_ao);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_mo, n_mo, nao, 1.0, tmp_mo_ao, C_dot, 1.0, FI_dot);
+
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_mo, nao, nao, 1.0, C_dot, F_tot_ao, 0.0, tmp_mo_ao);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_mo, n_mo, nao, 1.0, tmp_mo_ao, C_mo, 0.0, F_tot_dot);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_mo, nao, nao, 1.0, C_mo, F_tot_dot_ao, 1.0, tmp_mo_ao);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_mo, n_mo, nao, 1.0, tmp_mo_ao, C_mo, 1.0, F_tot_dot);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_mo, nao, nao, 1.0, C_mo, F_tot_ao, 0.0, tmp_mo_ao);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_mo, n_mo, nao, 1.0, tmp_mo_ao, C_dot, 1.0, F_tot_dot);
+    }
+
+    if (rc == AIM_OK && ints) {
+        int32_t ap = 0;
+        const double *C_act_dot = C_dot + (size_t)n_inact * (size_t)nao;
+        for (int32_t v = 0; v < n_act && rc == AIM_OK; ++v) {
+            for (int32_t w = v; w < n_act && rc == AIM_OK; ++w, ++ap) {
+                const double *Jvw = J_ap + (size_t)ap * nn;
+                const double *dJvw = J_pair_dot + (size_t)ap * nn;
+                rc = aim_dgemm(0, 1, nao, n_act, nao, 1.0, dJvw, C_act, 0.0, tmp_ao_act);
+                if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_mo, n_act, nao, 1.0, C_mo, tmp_ao_act, 0.0, T_dot);
+                if (rc == AIM_OK) rc = aim_dgemm(0, 1, nao, n_act, nao, 1.0, Jvw, C_act_dot, 0.0, tmp_ao_act);
+                if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_mo, n_act, nao, 1.0, C_mo, tmp_ao_act, 1.0, T_dot);
+                if (rc == AIM_OK) rc = aim_dgemm(0, 1, nao, n_act, nao, 1.0, Jvw, C_act, 0.0, tmp_ao_act);
+                if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_mo, n_act, nao, 1.0, C_dot, tmp_ao_act, 1.0, T_dot);
+                if (rc == AIM_OK) {
+                    for (int32_t t = 0; t < n_act; ++t) {
+                        for (int32_t p = 0; p < n_mo; ++p) {
+                            double acc = 0.0;
+                            for (int32_t u = 0; u < n_act; ++u) {
+                                double gval = (v == w)
+                                    ? aim_gas_eri_val(n_act, gamma2_act, t, u, v, v)
+                                    : (aim_gas_eri_val(n_act, gamma2_act, t, u, v, w) +
+                                       aim_gas_eri_val(n_act, gamma2_act, t, u, w, v));
+                                acc += T_dot[(size_t)p * na + (size_t)u] * gval;
+                            }
+                            Q_dot[(size_t)p * na + (size_t)t] += acc;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (rc == AIM_OK) {
+        memset(dF_gen_out, 0, n_mo2 * sizeof(double));
+        for (int32_t p = 0; p < n_mo; ++p) {
+            for (int32_t i = 0; i < n_inact; ++i) {
+                dF_gen_out[(size_t)p * (size_t)n_mo + (size_t)i] = 2.0 * F_tot_dot[(size_t)p * (size_t)n_mo + (size_t)i];
+            }
+            for (int32_t t = 0; t < n_act; ++t) {
+                double acc = Q_dot[(size_t)p * na + (size_t)t];
+                for (int32_t u = 0; u < n_act; ++u) {
+                    acc += FI_dot[(size_t)p * (size_t)n_mo + (size_t)(n_inact + u)] *
+                           gamma1_act[(size_t)t * na + (size_t)u];
+                }
+                dF_gen_out[(size_t)p * (size_t)n_mo + (size_t)(n_inact + t)] = acc;
+            }
+        }
+    }
+
+    free(C_dot); free(D_dot); free(J_dot); free(K_dot); free(F_in_dot); free(F_act_dot);
+    free(F_tot_ao); free(F_tot_dot_ao); free(M_dot); free(J_pair_dot); free(tmp_ao_act);
+    free(tmp_mo_ao); free(FI_dot); free(F_tot_dot); free(T_dot); free(Q_dot); free(B_dot);
     return rc;
 }
 
@@ -2421,6 +2860,11 @@ static aim_wfn *aim_gasscf_run_impl(
     /* used by tests/test_gasscf_sym.c; referenced so that the single-file copy, where they are static, does not warn */
     (void)aim_gasscf_ci_ground_full;
     (void)aim_gasscf_ci_probe;
+    /* Keep the private Newton primitives warning-free in modular and hosted subset builds while dispatch is integrated. */
+    (void)aim_gas_ci_tangent_hessian_apply;
+    (void)aim_gas_ci_integral_derivative_apply;
+    (void)aim_gas_ci_mixed_orbital_gradient;
+    (void)aim_gas_orbital_directional_derivatives;
     /* the CI by irrep: with the orbitals labelled, the determinants of one irrep per solve */
     aim_gas_blk *blk = NULL;
     if (aim_gas_sym_n_irrep(gs) > 1 && n_act <= AIM_GASSCF_MAX_ACT_ORBITALS) {
