@@ -348,7 +348,6 @@ static double dense_reference_hessian(
             const double *p1ai = p1a + (size_t)i * ao2;
             const double *p1bi = p1b + (size_t)i * ao2;
             const double *p1ti = p1tot + (size_t)i * ao2;
-            const double *p1tj = p1tot + (size_t)j * ao2;
             double value = dot_matrix(nao, fa, p2a) + dot_matrix(nao, fb, p2b);
             value += dot_matrix(nao, p1ti, j1 + (size_t)j * ao2);
             value -= dot_matrix(nao, p1ai, ka1 + (size_t)j * ao2);

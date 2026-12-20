@@ -122,7 +122,7 @@ static int32_t aim_aci_determinants(const aim_atomic_ci_config *cfg, const aim_w
     if (!nd) return AIM_ERR_ARG;
     if (nd > cap) return AIM_ERR_RANGE;
     d->n = w->nao;
-    d->rdm_dimensions[0] = d->rdm_dimensions[1] = (uint64_t)(2 * n);
+    d->rdm_dimensions[0] = d->rdm_dimensions[1] = (uint64_t)n;
     d->ne = ne;
     d->nd = nd;
     for (int a = 0; a < nd; ++a) {
