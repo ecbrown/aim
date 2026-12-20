@@ -65,6 +65,20 @@ static int bie_status_is(const char *h5, const char *expected_status, const char
            rec.recorded == expected_recorded && rec.inferred == expected_inferred;
 }
 
+static void print_regional_failure(const char *label, const char *h5, int32_t status,
+                                   int32_t n_cps, int32_t n_rows)
+{
+    char detail[512] = {0};
+    (void)snprintf(detail, sizeof(detail), "%s", aim_last_error_detail());
+    aim_h5_bie_status_record rec;
+    memset(&rec, 0, sizeof(rec));
+    const int32_t read_status = aim_h5_read_bie_status(h5, &rec);
+    fprintf(stderr, "%s regional diagnostic: status=%d cps=%d rows=%d bie_status=%s reason=%s "
+                    "status_read=%d detail=%s\n",
+            label, (int)status, (int)n_cps, (int)n_rows, read_status == AIM_OK ? rec.status : "unreadable",
+            read_status == AIM_OK ? rec.reason : "", (int)read_status, detail);
+}
+
 typedef struct route_trace {
     int ray_started;
 } route_trace;
@@ -131,7 +145,13 @@ static void h4_tetrahedral_non_nuclear_attractor(void)
           bp_write_h4_tetra_nna(wfx) && aim_wfx_to_h5(wfx, h5) == AIM_OK,
           "write the tetrahedral H4^3+ one-electron NNA fixture and set bounded regional tolerances");
     int32_t n_cps = 0, n_rows = 0;
-    CHECK(aim_h5_run_project(ctx, h5, AIM_H5_BIE_ON, 1, &n_cps, &n_rows) == AIM_OK &&
+    const int32_t h4_status = aim_h5_run_project(ctx, h5, AIM_H5_BIE_ON, 1, &n_cps, &n_rows);
+    if (h4_status != AIM_OK || n_cps != 9 || n_rows != 5 ||
+        !partition_is(h5, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY, 0) ||
+        !bie_status_is(h5, "available", "", 1, 0)) {
+        print_regional_failure("H4", h5, h4_status, n_cps, n_rows);
+    }
+    CHECK(h4_status == AIM_OK &&
           n_cps == 9 && n_rows == 5 && partition_is(h5, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY, 0) &&
           bie_status_is(h5, "available", "", 1, 0),
           "a complete (5,4,0,0) topology with a central NNA uses the canonical regional field route");
@@ -330,7 +350,13 @@ static void molecule_of_three_atoms_and_containers(aim_ctx *ctx)
           aim_wfx_to_h5(wfx, h5_ray_reject) == AIM_OK &&
           aim_ctx_set_param_str(ctx, "basin.bie_partition", "punctured_maxwell_ray", NULL, 0) == AIM_OK,
           "prepare an explicit general ray request for the held-nucleus topology");
-    CHECK(aim_h5_run_project(ctx, h5_ray_reject, AIM_H5_BIE_ON, 1, &n_cps, &n_rows) == AIM_OK && n_rows == 3 &&
+    const int32_t held_status = aim_h5_run_project(ctx, h5_ray_reject, AIM_H5_BIE_ON, 1, &n_cps, &n_rows);
+    if (held_status != AIM_OK || n_rows != 3 ||
+        !partition_is(h5_ray_reject, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY, 0) ||
+        !bie_status_is(h5_ray_reject, "available", "", 1, 0)) {
+        print_regional_failure("held", h5_ray_reject, held_status, n_cps, n_rows);
+    }
+    CHECK(held_status == AIM_OK && n_rows == 3 &&
           partition_is(h5_ray_reject, AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY, 0) &&
           bie_status_is(h5_ray_reject, "available", "", 1, 0),
           "the general ray route integrates the active basins and preserves the held nuclear row");
@@ -421,32 +447,46 @@ static void four_component(aim_ctx *ctx)
     (void)remove(wfx); (void)remove(h5);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    const char *selection = argc > 1 ? argv[1] : "all";
+    if (argc > 2 || (strcmp(selection, "all") != 0 && strcmp(selection, "held") != 0 &&
+                     strcmp(selection, "h4") != 0 && strcmp(selection, "water") != 0 &&
+                     strcmp(selection, "hehyd") != 0 && strcmp(selection, "four") != 0)) {
+        fprintf(stderr, "usage: %s [all|held|h4|water|hehyd|four]\n", argv[0]);
+        return 2;
+    }
     if (!aim_has_hdf5()) {
         printf("bie_partition: HDF5 is not available; nothing to test\n");
         return 0;
     }
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OPENMP, AIM_TEST_THREAD_COUNT);
-    if (!ctx) {
-        fprintf(stderr, "FAIL: context\n");
-        return 1;
+    if (strcmp(selection, "all") == 0 || strcmp(selection, "hehyd") == 0 || strcmp(selection, "held") == 0) {
+        aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OPENMP, AIM_TEST_THREAD_COUNT);
+        if (!ctx) {
+            fprintf(stderr, "FAIL: context\n");
+            return 1;
+        }
+        if (strcmp(selection, "all") == 0 || strcmp(selection, "hehyd") == 0) helium_and_hydride(ctx);
+        if (strcmp(selection, "all") == 0 || strcmp(selection, "held") == 0)
+            molecule_of_three_atoms_and_containers(ctx);
+        aim_ctx_destroy(ctx);
     }
-    helium_and_hydride(ctx);
-    molecule_of_three_atoms_and_containers(ctx);
-    aim_ctx_destroy(ctx);
-    h4_tetrahedral_non_nuclear_attractor();
-    water_auto_ray_route_is_bounded();
+    if (strcmp(selection, "all") == 0 || strcmp(selection, "h4") == 0)
+        h4_tetrahedral_non_nuclear_attractor();
+    if (strcmp(selection, "all") == 0 || strcmp(selection, "water") == 0)
+        water_auto_ray_route_is_bounded();
 
     /* The scalar cases can own the configured workers. The four-component
      * component-sum reference retains its serial accumulation order. */
-    ctx = aim_ctx_create(AIM_EXEC_OPENMP, 1);
-    if (!ctx) {
-        fprintf(stderr, "FAIL: serial four-component context\n");
-        return 1;
+    if (strcmp(selection, "all") == 0 || strcmp(selection, "four") == 0) {
+        aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OPENMP, 1);
+        if (!ctx) {
+            fprintf(stderr, "FAIL: serial four-component context\n");
+            return 1;
+        }
+        four_component(ctx);
+        aim_ctx_destroy(ctx);
     }
-    four_component(ctx);
-    aim_ctx_destroy(ctx);
     if (g_failures) {
         fprintf(stderr, "bie_partition: %d check(s) failed\n", g_failures);
         return 1;
