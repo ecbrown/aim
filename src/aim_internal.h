@@ -3015,7 +3015,7 @@ AIM_INTERNAL int32_t aim_gasscf_ci_solve_linear(
  * acceptance. Exact S and multiplicity labels are valid only for a spin-free
  * Hamiltonian that commutes with S^2. With SOC, report spin character or
  * expectation values. */
-AIM_INTERNAL int32_t aim_gasscf_kr_project_tangent(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_kr_project_tangent(
     int32_t n_kramers_pairs,
     const double *generator_re,
     const double *generator_im,
@@ -3207,7 +3207,7 @@ AIM_INTERNAL int32_t aim_gasscf_kr_joint_newton_step(
  * with respect to an external parameter; the routine solves H x = -rhs
  * without trust clipping or finite differences and refuses singular tangent
  * modes. The tangent bases must already satisfy the requested symmetry. */
-AIM_INTERNAL int32_t aim_gasscf_kr_joint_response_step(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_kr_joint_response_step(
     int32_t dimension,
     int32_t n_states,
     int32_t n_orbital_coordinates,
@@ -3294,7 +3294,7 @@ AIM_INTERNAL int32_t aim_gasscf_kr_joint_step_from_operator(
  * directions are refused by this slice. The caller supplies a converged joint
  * stationary point (including its actual gradient/residual check) and the
  * complete projected orbital/CI tangent bases. */
-AIM_INTERNAL int32_t aim_gasscf_kr_joint_response_from_operator(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_kr_joint_response_from_operator(
     int32_t n_spinors,
     int32_t n_determinants,
     int32_t n_states,
@@ -3345,7 +3345,7 @@ typedef struct aim_gasscf_kr_operator_spec {
     double degeneracy_tolerance;
     double numerical_tolerance;
     double initial_trust_radius;
-};
+} aim_gasscf_kr_operator_spec;
 typedef struct aim_gasscf_kr_operator_report {
     int32_t status;
     int32_t converged;
@@ -3423,7 +3423,7 @@ AIM_INTERNAL int32_t aim_gasscf_kr_solve_operator_group(
  * verified RKB kinetic balance, positive-energy/no-pair rank, and orbital
  * orthonormality; it rejects unsupported or time-reversal-breaking operators.
  * No inner CI diagonalization occurs after initial root construction. */
-AIM_INTERNAL int32_t aim_gasscf_kr_solve_operator(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_kr_solve_operator(
     int32_t operator_kind,
     int32_t positive_energy_asserted,
     int32_t fixed_projector_rank,
@@ -3511,7 +3511,7 @@ AIM_INTERNAL int32_t aim_gasscf_kr_rdm_mixed_hessian(
     const double *tangent_b_im,
     double tolerance,
     double *mixed_second_derivative_out);
-AIM_INTERNAL int32_t aim_gasscf_kr_ci_response(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_kr_ci_response(
     int32_t dimension,
     int32_t time_reversal_square,
     const double *eigenvalues,
