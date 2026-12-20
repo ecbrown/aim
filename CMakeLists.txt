@@ -855,6 +855,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_xyz.c"
   "src/aim_gasscf.c"
   "src/aim_gasscf_kr.c"
+  "src/aim_gasscf_kr_public.c"
   "src/aim_gasscf_multiroot.c"
   "src/aim_gasscf_ensemble.c"
   "src/aim_gasscf_export.c"

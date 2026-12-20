@@ -1463,3 +1463,7 @@ All intentional exceptions to repository defaults are recorded explicitly here a
     on unarmed steps. The same spectral check precedes tiny-step and folded-anchor stationary returns and defers those
     returns only for an active separated slow mode. The gradient floor, capture radii, and basin assertions remain
     unchanged.
+
+#### Bounded native KR-SA-GASSCF source slice
+
+The public `aim_kr_gasscf_from_geometry` path is four-component only. It builds a geometry-native restricted-kinetic-balance positive-energy span and exact no-pair DC, DCG or DCB spinor integrals, then performs a complex coupled orbital/CI state-average Newton optimization with exact trial operator transformations, full certified finite double-group checks, complete Kramers-pair GAS assignments, and a transactional energy/residual trust test. It returns state-specific complex spinor RDMs plus a separately weighted complex ensemble RDM using `g[p,r,q,s] = <pr||qs>` and `E2 = (1/4) sum(g Gamma2)`. It currently accepts only a lowest-root bundle in one fixed GAS sector; it refuses requested multiplicities, irreps, spin sectors, root ordinals, exact zero weights, native two-component models, field perturbations and nuclear-geometry response. Spin remains unresolved unless a later operator and result path certifies that `S^2` commutes with the Hamiltonian and evaluates the spin sector. An exact zero-weight root requires explicit eigen-residual and external-root coupled-response constraints; bundle orthogonality alone does not establish that root as solved.

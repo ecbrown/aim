@@ -320,6 +320,38 @@ int main(void)
                      "analytical joint response satisfies H x = -d(gradient)/d(parameter)");
     }
 
+    {
+        const int32_t pair_space[1] = {0};
+        const aim_gasscf_state_request requests[2] = {
+            {.raw_weight = 1.0, .selected = 1},
+            {.raw_weight = 0.0, .selected = 0}
+        };
+        aim_gasscf_ensemble_spec *states = NULL;
+        const int32_t states_status = aim_gasscf_ensemble_spec_create(NULL, 2u, requests, NULL, &states);
+        aim_kr_gasscf_spec public_spec;
+        memset(&public_spec, 0, sizeof(public_spec));
+        public_spec.operator_kind = AIM_KR_GASSCF_DC;
+        public_spec.n_electrons = 1;
+        public_spec.n_kramers_pairs = 1;
+        public_spec.pair_space = pair_space;
+        public_spec.n_gas = 1;
+        public_spec.gas_norb[0] = 1;
+        public_spec.cum_min[0] = 1;
+        public_spec.cum_max[0] = 1;
+        public_spec.max_determinants = 2;
+        aim_kr_gasscf_report public_report;
+        aim_kr_gasscf_result *public_result = NULL;
+        if (states_status == AIM_OK)
+            public_result = aim_kr_gasscf_from_geometry(NULL, 0, NULL, NULL, &public_spec,
+                                                        states, &public_report);
+        ok &= expect(states_status == AIM_OK && public_result == NULL &&
+                         public_report.ensemble.status == AIM_ERR_UNSUPPORTED &&
+                         strstr(public_report.detail, "zero-weight") != NULL,
+                     "native KR public slice explicitly refuses a zero-weight root without eigen-residual CP constraints");
+        aim_kr_gasscf_result_destroy(public_result);
+        aim_gasscf_ensemble_spec_destroy(states);
+    }
+
     if (!ok) return 1;
     puts("Kramers GASSCF source contract checks passed.");
     return 0;

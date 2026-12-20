@@ -533,7 +533,7 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_native_span_double_group_matrix(
 AIM_INTERNAL int32_t aim_gasscf_kr_native_solve(
     const aim_ctx *ctx, int32_t n_atoms, const double *nuclear_charges,
     const double *atom_xyz_bohr, const aim_4c_native_span_options *span_options,
-    int32_t operator_kind, const int32_t *pair_space,
+    int32_t operator_kind, int32_t pair_space_count, const int32_t *pair_space,
     const aim_gasscf_kr_operator_spec *spec, const double *weights,
     uint64_t *determinants_out, double *orbital_unitary_re_out,
     double *orbital_unitary_im_out, double *ci_re_out, double *ci_im_out,

@@ -4210,10 +4210,10 @@ static int32_t aim_kr_solve_operator_validate_spec(
         !(numerical_tol > 0.0) || !(trust_radius > 0.0) || trust_radius > 2.0) return AIM_ERR_ARG;
     double weight_sum = 0.0;
     for (int32_t state = 0; state < spec->n_states; ++state) {
-        if (!isfinite(weights[state]) || !(weights[state] > 0.0)) return AIM_ERR_ARG;
+        if (!isfinite(weights[state]) || weights[state] < 0.0) return AIM_ERR_ARG;
         weight_sum += weights[state];
     }
-    if (fabs(weight_sum - 1.0) > numerical_tol) return AIM_ERR_ARG;
+    if (!isfinite(weight_sum) || !(weight_sum > 0.0) || fabs(weight_sum - 1.0) > numerical_tol) return AIM_ERR_ARG;
     *max_determinants_out = spec->max_determinants;
     *max_iterations_out = max_iterations;
     *max_backtracks_out = max_backtracks;
@@ -4933,7 +4933,7 @@ static int32_t aim_kr_spinor_integrals_output_is_empty(const aim_4c_spinor_integ
 int32_t aim_gasscf_kr_native_solve(
     const aim_ctx *ctx, int32_t n_atoms, const double *nuclear_charges,
     const double *atom_xyz_bohr, const aim_4c_native_span_options *span_options,
-    int32_t operator_kind, const int32_t *pair_space,
+    int32_t operator_kind, int32_t pair_space_count, const int32_t *pair_space,
     const aim_gasscf_kr_operator_spec *spec, const double *weights,
     uint64_t *determinants_out, double *orbital_unitary_re_out,
     double *orbital_unitary_im_out, double *ci_re_out, double *ci_im_out,
@@ -4944,7 +4944,7 @@ int32_t aim_gasscf_kr_native_solve(
 {
     if (report_out) memset(report_out, 0, sizeof(*report_out));
     if (certificate_out) memset(certificate_out, 0, sizeof(*certificate_out));
-    if (!report_out || !spec || !weights || !pair_space || !determinants_out ||
+    if (!report_out || !spec || !weights || pair_space_count < 1 || !pair_space || !determinants_out ||
         !orbital_unitary_re_out || !orbital_unitary_im_out || !ci_re_out || !ci_im_out ||
         !root_time_reverse_partner_out || !root_time_reverse_phase_re_out || !root_time_reverse_phase_im_out ||
         !aim_kr_native_span_output_is_empty(native_span_out) ||
@@ -4985,6 +4985,11 @@ int32_t aim_gasscf_kr_native_solve(
     const int32_t npair = native.certificate.n_kramers_pairs;
     const int32_t ng = native.double_group.n_elements;
     const size_t n2 = (size_t)n * (size_t)n;
+    if (pair_space_count != npair) {
+        rc = AIM_ERR_ARG;
+        aim_kr_solve_report_error(report_out, rc, "pair-space length does not match the native Kramers pair count");
+        goto native_cleanup;
+    }
     if (n != native.certificate.n_spinors || integrals.fixed_projector_rank != n ||
         integrals.positive_energy_asserted != 1 || integrals.kinetic_balance != AIM_4C_KB_RKB ||
         integrals.normalization_verified != 1 || integrals.n_kramers_pairs != npair ||
