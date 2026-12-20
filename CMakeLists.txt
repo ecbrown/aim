@@ -2448,6 +2448,15 @@ target_include_directories(test_sym_rep_c PRIVATE src)
 aim_apply_c_flags(test_sym_rep_c FALSE)
 add_test(NAME c_sym_rep COMMAND test_sym_rep_c)
 
+# Bounded native Gaussian controls for actual polyhedral partner spaces and
+# symmetry-reduced integrals, separate from all-electron SCF/GASSCF timings.
+add_executable(test_sym_polyhedral_c tests/test_sym_polyhedral.c)
+target_link_libraries(test_sym_polyhedral_c PRIVATE aim_static)
+target_include_directories(test_sym_polyhedral_c PRIVATE src)
+aim_apply_c_flags(test_sym_polyhedral_c FALSE)
+add_test(NAME c_sym_c20_ih COMMAND test_sym_polyhedral_c C20)
+add_test(NAME c_sym_methane_td COMMAND test_sym_polyhedral_c CH4)
+
 # Exact total-spin projectors for scalar fixed-Nalpha/Nbeta GAS-CI sectors.
 add_executable(test_gasscf_spin_projector_c tests/test_gasscf_spin_projector.c)
 target_link_libraries(test_gasscf_spin_projector_c PRIVATE aim_static)
@@ -2624,6 +2633,7 @@ list(APPEND AIM_SLOW_TESTS c_sym_4c_partner)
 list(APPEND _aim_worker_tests c_sym_4c_partner)
 # symmetry item J: these tests own the configured AIM pool; the larger ones are slow
 list(APPEND _aim_worker_tests ${AIM_SCF_SYM_TESTS})
+list(APPEND _aim_worker_tests c_sym_c20_ih c_sym_methane_td)
 list(APPEND _aim_worker_tests c_grid_route c_grid_route_cli)
 list(APPEND AIM_SLOW_TESTS c_scf_sym_benzene c_scf_sym_linear c_scf_sym_openshell c_scf_sym_alkane c_grid_sym_tetragonal
      c_grid_sym_supercell c_grid_sym_perturbed c_grid_sym_uniform)
