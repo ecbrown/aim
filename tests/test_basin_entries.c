@@ -17,6 +17,7 @@
 
 #include "aim.h"
 #include "aim_test_threads.h"
+#include "basins_k3_fixtures.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -79,6 +80,20 @@ static aim_wfn *make_he_without_pair_density(void)
     int32_t repaired = 0, st = AIM_OK;
     return aim_wfn_create_raw_prims(1, z, xyz, 1, centers, NULL, powers, exponents, 1, occupations, coeff, NULL, 0, &ortho,
                                     &repaired, &st);
+}
+
+/* Reuse the established shoulder-pair state: three nuclei, two maxima, and a held proton in the first basin. */
+static aim_wfn *make_held_shoulder_pair(void)
+{
+    char path[1024];
+    (void)snprintf(path, sizeof(path), "%s/test_basin_entries_held_pair.wfx", AIM_BINARY_DIR);
+    (void)remove(path);
+    if (!k3_write_shoulder_pair(path)) return NULL;
+    int32_t format = 0, status = AIM_ERR_ARG;
+    aim_wfn *w = aim_wfn_load_file(path, &format, NULL, NULL, &status);
+    (void)remove(path);
+    if (status != AIM_OK) { aim_wfn_destroy(w); return NULL; }
+    return w;
 }
 
 static int test_attractor_and_density_bie(aim_ctx *ctx)
@@ -144,10 +159,10 @@ static int test_attractor_and_density_bie(aim_ctx *ctx)
 
     /* the whole molecule: both nuclear attractors, in atom order, closing on the electron count and the energy */
     memset(&drep, 0, sizeof(drep));
-    if (!expect(aim_integrate_density_basins_bie(ctx, w, NULL, tol_n, tol_e, max_rays, 1, 4, basins, reps, &drep) == AIM_OK &&
+    if (!expect(aim_integrate_density_basins_bie(ctx, w, NULL, tol_n, tol_e, max_rays, 1, 2, basins, reps, &drep) == AIM_OK &&
                 drep.n_attractors == 2 && drep.n_nuclear == 2 && drep.n_non_nuclear == 0 && drep.n_basins == 2 &&
                 drep.n_unconverged_basins == 0 && drep.status_flags == 0 && drep.search.euler == 1,
-                "density BIE: two nuclear basins, converged, Poincare-Hopf 1")) goto done;
+                "density BIE: exact two-row capacity for two nuclear basins, converged, Poincare-Hopf 1")) goto done;
     double sum_n = 0.0, sum_e = 0.0;
     for (int a = 0; a < 2; ++a) {
         if (!expect(basins[a].atom_index == a && fabs(basins[a].nuclear_charge - (a == 0 ? 3.0 : 1.0)) < 1e-12 &&
@@ -202,6 +217,74 @@ static int test_without_pair_density(aim_ctx *ctx)
                 "the whole-molecule run without a BIE finds the one basin and its two electrons")) goto done;
     ok = 1;
 done:
+    aim_wfn_destroy(w);
+    return ok;
+}
+
+static int test_held_nucleus_capacity(aim_ctx *ctx)
+{
+    aim_wfn *w = make_held_shoulder_pair();
+    aim_atom_result basins[3];
+    aim_basin_report reports[3];
+    aim_density_basins_report drep;
+    if (!expect(w != NULL, "build the established three-centre held-nucleus fixture")) return 0;
+    int ok = 0;
+    /* The context's documented 400000 default overrides the direct max_rays argument; match the established H5 held case. */
+    if (!expect(aim_ctx_set_param_i64(ctx, "basin.max_rays", 512) == AIM_OK,
+                "set the bounded held-basin ray budget")) goto done;
+    memset(&drep, 0, sizeof(drep));
+    basins[0].N = -17.0;
+    reports[0].n_rays = -19;
+    const int32_t capacity_status = aim_integrate_density_basins_bie(ctx, w, NULL, 1e-2, 1e-2, 200, 1, 2,
+                                                                     basins, reports, &drep);
+    if (capacity_status != AIM_ERR_RANGE || !(drep.status_flags & AIM_DBAS_NO_ROOM)) {
+        fprintf(stderr, "held capacity status=%d flags=%d rows=%d attractors=%d search_flags=%u found=%d written=%d "
+                        "unconverged=%d euler=%d\n",
+                (int)capacity_status, (int)drep.status_flags, (int)drep.n_basins, (int)drep.n_attractors,
+                (unsigned)drep.search.status_flags, (int)drep.search.n_found, (int)drep.search.n_written,
+                (int)drep.search.n_unconverged, (int)drep.search.euler);
+    }
+    if (!expect(capacity_status == AIM_ERR_RANGE &&
+                (drep.status_flags & AIM_DBAS_NO_ROOM) && drep.n_basins == 0 && drep.n_attractors == 2 &&
+                drep.n_nuclear == 2 && drep.n_nuclei_without_attractor == 1 &&
+                basins[0].N == -17.0 && reports[0].n_rays == -19,
+                "two rows are insufficient for the held three-centre result and leave outputs untouched")) goto done;
+    memset(&drep, 0, sizeof(drep));
+    const int32_t full_status = aim_integrate_density_basins_bie(ctx, w, NULL, 1e-2, 1e-2, 512, 1, 3,
+                                                                  basins, reports, &drep);
+    if (full_status != AIM_OK || drep.n_unconverged_basins != 0) {
+        fprintf(stderr,
+                "held full status=%d detail=%s flags=%d rows=%d unconverged=%d sum_N=%.12g closure=%.3g "
+                "N=[%.12g,%.12g,%.12g] charges=[%.8g,%.8g,%.8g] "
+                "reports=[%d:%lld:%.3g:%.3g:%d,%d:%lld:%.3g:%.3g:%d,%d:%lld:%.3g:%.3g:%d]\n",
+                (int)full_status, aim_last_error_detail(), (int)drep.status_flags, (int)drep.n_basins,
+                (int)drep.n_unconverged_basins, drep.sum_N, drep.closure_residual,
+                basins[0].N, basins[1].N, basins[2].N, basins[0].nuclear_charge, basins[1].nuclear_charge,
+                basins[2].nuclear_charge, reports[0].converged, (long long)reports[0].n_rays,
+                reports[0].radial_error_N, reports[0].angular_error_N, reports[0].n_unconverged_panels,
+                reports[1].converged, (long long)reports[1].n_rays, reports[1].radial_error_N,
+                reports[1].angular_error_N, reports[1].n_unconverged_panels,
+                reports[2].converged, (long long)reports[2].n_rays, reports[2].radial_error_N,
+                reports[2].angular_error_N, reports[2].n_unconverged_panels);
+    }
+    if (!expect(full_status == AIM_OK &&
+                drep.n_attractors == 2 && drep.n_nuclear == 2 && drep.n_non_nuclear == 0 && drep.n_basins == 3 &&
+                drep.n_nuclei_without_attractor == 1 &&
+                drep.status_flags == AIM_DBAS_NUCLEUS_WITHOUT_ATTRACTOR &&
+                basins[0].atom_index == 0 && basins[0].host_basin == 0 &&
+                fabs(basins[0].nuclear_charge - 3.0) < 1e-12 && fabs(basins[0].N - 2.0) < 1e-2 &&
+                basins[1].atom_index == 1 && basins[1].host_basin == 1 && basins[1].nuclear_charge == 0.0 &&
+                basins[1].N == 0.0 && basins[1].q == 0.0 && basins[2].atom_index == 2 &&
+                basins[2].host_basin == 0 && fabs(basins[2].nuclear_charge - 2.0) < 1e-12 && basins[2].N > 0.0 &&
+                fabs(basins[0].N + basins[1].N + basins[2].N - 4.0) < 1e-2 &&
+                fabs(drep.sum_N - 4.0) < 1e-2 && fabs(drep.closure_residual - (drep.sum_N - 4.0)) < 1e-12 &&
+                reports[0].converged && reports[0].n_rays > 0 && reports[1].converged && reports[1].n_rays == 0 &&
+                reports[2].converged && reports[2].n_rays > 0,
+                "three rows preserve the held charge, owner mapping, raw N=4 closure, and work counts"))
+        goto done;
+    ok = 1;
+done:
+    (void)aim_ctx_set_param_i64(ctx, "basin.max_rays", 400000);
     aim_wfn_destroy(w);
     return ok;
 }
@@ -276,6 +359,7 @@ int main(void)
     if (!expect(ctx != NULL, "context")) return 1;
     if (!test_attractor_and_density_bie(ctx)) goto done;
     if (!test_without_pair_density(ctx)) goto done;
+    if (!test_held_nucleus_capacity(ctx)) goto done;
     if (!test_sym_tol(ctx)) goto done;
     printf("PASS: BIE basin entry points and the symmetry-aware tolerance entry point agree with the atom integrations\n");
     rc = 0;
