@@ -2989,7 +2989,7 @@ typedef struct cli_spinor_state {
 
 static int32_t cli_spinor_state_info(const aim_wfx_4c_density *d, cli_spinor_state *info)
 {
-    aim_density_source source;
+    aim_density_source source = {0};
     int32_t rc = aim_wfx_4c_density_get_state(d, &info->state, info->kind, sizeof(info->kind),
                                                &info->source_root, &info->source_symmetry,
                                                &info->electrons, &info->trace);
@@ -5672,7 +5672,7 @@ static int cmd_nmr_j(int argc, char **argv)
             int32_t *sel_m = masses ? (int32_t *)malloc((size_t)n_sel * sizeof(int32_t)) : NULL;
             aim_nmr_spin_site sites[AIM_NMR_MAX_ACTIVE_SPINS];
             aim_nmr_transition_line lines[256];
-            aim_nmr_spectrum_report srep;
+            aim_nmr_spectrum_report srep = {0};
             if (!idx0 || (masses && !sel_m)) rc = AIM_ERR_NOMEM;
             for (int32_t k = 0; k < n_sel && rc == AIM_OK; ++k) {
                 idx0[k] = sel_atoms[k] - 1;
@@ -6334,7 +6334,7 @@ static int cmd_transition(int argc, char **argv)
     }
     int32_t nat = aim_wfn_natoms(w0);
     aim_state_interaction_atom *ats = (aim_state_interaction_atom *)calloc((size_t)(nat > 0 ? nat : 1), sizeof(*ats));
-    aim_state_interaction_report rep;
+    aim_state_interaction_report rep = {0};
     int32_t rc = ats ? aim_eval_state_interaction(ctx, w0, w1, NULL, de, ats, &rep) : AIM_ERR_NOMEM;
     if (rc == AIM_OK) {
         printf("TRANSITION <Psi0|Op|Psi1> dE=%.6f Ha ov=%.2e sum_q=%.2e f=%.6f R=%.6e closure_mu=%.2e closure_mag=%.2e\n",
@@ -7175,7 +7175,7 @@ static int cmd_magnetic(int argc, char **argv)
     }
     int32_t nat = aim_wfn_natoms(w);
     aim_magnetic_atom_result *ats = (aim_magnetic_atom_result *)calloc((size_t)(nat > 0 ? nat : 1), sizeof(*ats));
-    aim_magnetic_response_report rep;
+    aim_magnetic_response_report rep = {0};
     int32_t rc = ats ? aim_eval_magnetic_response(ctx, w, ats, NULL, &rep) : AIM_ERR_NOMEM;
     if (rc == AIM_OK) {
         printf("GIAO_CPHF_CURRENT_MOMENT chi_iso=%.9g Gaussian_au (local=%.9g + flux=%.9g) keith_frac=%.3f closure=%.2e n_negative_rotation_curvatures=%d\n",
@@ -8268,7 +8268,7 @@ static void mcp_call(const char *id, const char *params)
     }
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
     aim_wfn *wfn = ctx ? cli_load_any_wfn(ctx, path) : NULL;
-    aim_gasscf_plan plan;
+    aim_gasscf_plan plan = {0};
     int32_t rc = wfn ? aim_select_gasscf_active_space(ctx, wfn, 0, NULL, 6, "dirac", &plan, 0, NULL)
                      : AIM_ERR_IO;
     if (wfn) aim_wfn_destroy(wfn);

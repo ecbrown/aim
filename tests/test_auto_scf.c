@@ -232,15 +232,15 @@ static int test_seed_refinement(aim_ctx *ctx, aim_wfn *seed, double reference_en
         }
     }
     aim_scf_solve_report near_report = {0};
-    aim_wfn *near = perturbed ? aim_wfn_run_scf(ctx, seed, 0, &near_report) : NULL;
-    const int near_ok = near && near_report.status == AIM_OK && near_report.converged && near_report.stationary &&
+    aim_wfn *refined_wfn = perturbed ? aim_wfn_run_scf(ctx, seed, 0, &near_report) : NULL;
+    const int near_ok = refined_wfn && near_report.status == AIM_OK && near_report.converged && near_report.stationary &&
                         near_report.iterations > 0 &&
                         near_report.orbital_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL &&
                         near_report.overlap_defect <= 1e-9 && fabs(near_report.energy_ha - reference_energy) < 1e-7 &&
                         near_report.hvp_linearity_error <= 1e-10 && near_report.hessian_symmetry_error <= 1e-7;
     if (!near_ok) fprintf(stderr, "FAIL: nearly stationary imported HF seed did not refine (status %d, grad %.3e): %s\n",
                           (int)near_report.status, near_report.orbital_gradient_max, near_report.detail);
-    aim_wfn_destroy(near);
+    aim_wfn_destroy(refined_wfn);
     memcpy(seed->no_C, saved, ncoeff * sizeof(double));
     free(saved); free(S); free(T); free(V); free(virt); free(SC);
     return (!exact_ok || !gauge_ok || !near_ok) ? 1 : 0;
