@@ -224,6 +224,37 @@ typedef struct aim_4c_pair_mode_basis {
     double *coef_im;
 } aim_4c_pair_mode_basis;
 
+/* Primitive spinor coefficients without the small-reference O(n^4) ordered-mode matrix. This is
+ * the immutable per-state input for point transition-field evaluation. */
+typedef struct aim_4c_pair_transition_basis {
+    const aim_wfx_4c_density *density;
+    int32_t n_spinors;
+    int32_t n_prims;
+    double *coef_re;
+    double *coef_im;
+} aim_4c_pair_transition_basis;
+
+enum {
+    AIM_4C_PAIR_TRANSITION_CHARGE_SOURCE = 0,
+    AIM_4C_PAIR_TRANSITION_CHARGE_POTENTIAL = 1,
+    AIM_4C_PAIR_TRANSITION_ELECTRIC_X = 2,
+    AIM_4C_PAIR_TRANSITION_CURRENT_SOURCE_X = 5,
+    AIM_4C_PAIR_TRANSITION_CURRENT_POTENTIAL_X = 8,
+    AIM_4C_PAIR_TRANSITION_CURRENT_CURL_X = 11,
+    AIM_4C_PAIR_TRANSITION_CURRENT_DIVERGENCE = 14,
+    AIM_4C_PAIR_TRANSITION_RETARDATION_X = 15,
+    AIM_4C_PAIR_TRANSITION_FIELD_COUNT = 18
+};
+
+/* Reusable point workspace. `values` and `correction` each store 18 row-major complex n x n
+ * transition matrices in the order above. One workspace belongs to one caller/thread. */
+typedef struct aim_4c_pair_transition_fields {
+    const aim_wfx_4c_density *density;
+    int32_t n_spinors;
+    aim_4c_pair_complex *values;
+    aim_4c_pair_complex *correction;
+} aim_4c_pair_transition_fields;
+
 /* One real source mode and its exact free-space Coulomb convolutions at a point. The electric
  * source is a signed charge density. The current source is s = j_charge / c = -psi^dagger alpha psi,
  * without a factor of c; the pair kernels use s twice. `retardation_potential` is ell = (H/2)*s,
@@ -289,6 +320,23 @@ AIM_INTERNAL AIM_MAYBE_UNUSED void aim_4c_pair_mode_basis_free(aim_4c_pair_mode_
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_mode_fields_at(
     const aim_wfx_4c_density *density, const aim_4c_pair_mode_basis *basis,
     const double xyz[3], aim_int mode_capacity, aim_4c_pair_field_mode *modes_out);
+/* `basis_out` must be zero-initialized and is unchanged on failure. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_basis_build(
+    const aim_wfx_4c_density *density, aim_4c_pair_transition_basis *basis_out);
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_4c_pair_transition_basis_free(
+    aim_4c_pair_transition_basis *basis);
+/* `fields_out` must be zero-initialized. One workspace is private to a caller/thread and can be
+ * reused for points from the same density after a successful basis build. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_fields_init(
+    int32_t n_spinors, aim_4c_pair_transition_fields *fields_out);
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_4c_pair_transition_fields_free(
+    aim_4c_pair_transition_fields *fields);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_fields_at(
+    const aim_wfx_4c_density *density, const aim_4c_pair_transition_basis *basis,
+    const double xyz[3], aim_4c_pair_transition_fields *fields);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_field_contract(
+    const aim_4c_bie_engine *eng, const aim_4c_pair_transition_fields *fields,
+    aim_4c_pair_field_result *out);
 
 /* ---- Partner basins of a four-component run (src/aim_wfx_4c_partner.c) -------------------------------------------
  * A basin that is the image of another under the certified group has the values of its representative: V_ne, V_ee and

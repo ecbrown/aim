@@ -56,6 +56,32 @@ static void check_close(const char *what, double got, double want, double tol)
     CHECK(close_to(got, want, tol), "%s: got %.17g, expected %.17g", what, got, want);
 }
 
+static void check_field_channel_parity(const char *name,
+                                       const aim_4c_pair_field_channel *got,
+                                       const aim_4c_pair_field_channel *want,
+                                       double tolerance)
+{
+    check_close(name, got->endpoint, want->endpoint, tolerance);
+    check_close(name, got->volume, want->volume, tolerance);
+    check_close(name, got->flux[0], want->flux[0], tolerance);
+    check_close(name, got->flux[1], want->flux[1], tolerance);
+    check_close(name, got->flux[2], want->flux[2], tolerance);
+}
+
+static void check_field_result_parity(const aim_4c_pair_field_result *got,
+                                      const aim_4c_pair_field_result *want,
+                                      double tolerance)
+{
+    check_field_channel_parity("direct transition Coulomb endpoint/volume/flux parity",
+                               &got->coulomb, &want->coulomb, tolerance);
+    check_field_channel_parity("direct transition Gaunt endpoint/volume/flux parity",
+                               &got->gaunt, &want->gaunt, tolerance);
+    check_field_channel_parity("direct transition retardation endpoint/volume/flux parity",
+                               &got->retardation, &want->retardation, tolerance);
+    check_field_channel_parity("direct transition Breit endpoint/volume/flux parity",
+                               &got->breit, &want->breit, tolerance);
+}
+
 static double dot3(const double a[3], const double b[3])
 {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -154,6 +180,29 @@ static void test_one_electron_analytic_fields(void)
               "one-electron direct pair contraction succeeds");
         check_close("one-electron direct pair contraction is exactly zero", direct.re, 0.0, 0.0);
         check_close("one-electron direct pair contraction has zero imaginary part", direct.im, 0.0, 0.0);
+
+        aim_4c_pair_transition_basis transition_basis = {0};
+        aim_4c_pair_transition_fields transition_fields = {0};
+        rc = aim_4c_pair_transition_basis_build(&d, &transition_basis);
+        CHECK(rc == AIM_OK, "one-electron transition basis builds without dense W (%d)", rc);
+        if (rc == AIM_OK) {
+            rc = aim_4c_pair_transition_fields_init(1, &transition_fields);
+            CHECK(rc == AIM_OK, "one-electron transition workspace allocates (%d)", rc);
+            if (rc == AIM_OK) {
+                rc = aim_4c_pair_transition_fields_at(&d, &transition_basis, xyz, &transition_fields);
+                CHECK(rc == AIM_OK, "one-electron complex transition fields evaluate (%d)", rc);
+                if (rc == AIM_OK) {
+                    aim_4c_pair_field_result direct_fields;
+                    aim_4c_pair_field_result zero_fields;
+                    memset(&zero_fields, 0, sizeof(zero_fields));
+                    rc = aim_4c_pair_transition_field_contract(&eng, &transition_fields, &direct_fields);
+                    CHECK(rc == AIM_OK, "one-electron direct field contraction succeeds (%d)", rc);
+                    if (rc == AIM_OK) check_field_result_parity(&direct_fields, &zero_fields, 0.0);
+                }
+            }
+        }
+        aim_4c_pair_transition_fields_free(&transition_fields);
+        aim_4c_pair_transition_basis_free(&transition_basis);
     }
     aim_4c_pair_mode_basis_free(&basis);
 }
@@ -385,6 +434,10 @@ static void test_two_electron_state(void)
     memset(&eng, 0, sizeof(eng));
     int engine_ready = 0;
     aim_4c_pair_mode_basis basis = {0};
+    aim_4c_pair_transition_basis transition_basis = {0};
+    aim_4c_pair_transition_fields transition_fields = {0};
+    int transition_basis_ready = 0;
+    int transition_fields_ready = 0;
     aim_4c_pair_field_mode *mx = NULL, *my = NULL;
     test_complex *tx = NULL, *ty = NULL, *left = NULL, *right = NULL;
     size_t n2 = 0u;
@@ -468,6 +521,24 @@ static void test_two_electron_state(void)
     rc = aim_4c_pair_field_contract((aim_int)basis.n_modes, basis.ordered_pair_weights, mx, &field);
     CHECK(rc == AIM_OK, "two-electron local field contractions succeed");
     if (rc != AIM_OK) goto done;
+    rc = aim_4c_pair_transition_basis_build(d, &transition_basis);
+    CHECK(rc == AIM_OK, "complex transition basis builds without dense W (%d)", rc);
+    if (rc == AIM_OK) {
+        transition_basis_ready = 1;
+        rc = aim_4c_pair_transition_fields_init(d->n_active_spinors, &transition_fields);
+        CHECK(rc == AIM_OK, "complex transition point workspace allocates (%d)", rc);
+        if (rc == AIM_OK) {
+            transition_fields_ready = 1;
+            rc = aim_4c_pair_transition_fields_at(d, &transition_basis, x, &transition_fields);
+            CHECK(rc == AIM_OK, "complex transition point fields evaluate (%d)", rc);
+            if (rc == AIM_OK) {
+                aim_4c_pair_field_result direct_field;
+                rc = aim_4c_pair_transition_field_contract(&eng, &transition_fields, &direct_field);
+                CHECK(rc == AIM_OK, "direct complex C/G/R/B contraction succeeds (%d)", rc);
+                if (rc == AIM_OK) check_field_result_parity(&direct_field, &field, 3e-10);
+            }
+        }
+    }
     if (mode_transition_matrix(&basis, mx, 0, 0, left) && mode_transition_matrix(&basis, mx, 1, 0, right)) {
         const test_complex direct = direct_pair_contract(d, left, right);
         check_close("Coulomb endpoint equals direct Gamma contraction", field.coulomb.endpoint, 0.5 * direct.re, 3e-10);
@@ -556,6 +627,8 @@ done:
     if (engine_ready) aim_4c_bie_engine_free(&eng);
     free(mx); free(my);
     free(tx); free(ty); free(left); free(right);
+    if (transition_fields_ready) aim_4c_pair_transition_fields_free(&transition_fields);
+    if (transition_basis_ready) aim_4c_pair_transition_basis_free(&transition_basis);
     aim_4c_pair_mode_basis_free(&basis);
     aim_wfx_4c_density_destroy(d);
 }
@@ -719,6 +792,75 @@ static void test_pair_bilinear_active_map_and_refusals(void)
     CHECK(rc == AIM_ERR_PARSE, "out-of-range active cumulant index is refused");
     check_close("malformed cumulant refusal preserves real output", sentinel.re, 17.25, 0.0);
     check_close("malformed cumulant refusal preserves imaginary output", sentinel.im, -8.5, 0.0);
+
+    const size_t transition_count = (size_t)AIM_4C_PAIR_TRANSITION_FIELD_COUNT * (size_t)n2;
+    aim_4c_pair_transition_fields nonreal_fields = {0};
+    nonreal_fields.density = &d;
+    nonreal_fields.n_spinors = n_spinors;
+    nonreal_fields.values = (aim_4c_pair_complex *)calloc(transition_count, sizeof(*nonreal_fields.values));
+    nonreal_fields.correction = (aim_4c_pair_complex *)calloc(transition_count, sizeof(*nonreal_fields.correction));
+    CHECK(nonreal_fields.values && nonreal_fields.correction,
+          "synthetic transition-field imaginary-residue workspace allocates");
+    if (nonreal_fields.values && nonreal_fields.correction) {
+        test_complex complex_left[n2] = {{0.0, 0.0}};
+        test_complex complex_right[n2] = {{0.0, 0.0}};
+        complex_left[1] = (test_complex){0.2, 0.3};
+        complex_left[n_spinors] = (test_complex){0.2, -0.3};
+        complex_right[2u * (size_t)n_spinors] = (test_complex){0.4, -0.15};
+        complex_right[2u] = (test_complex){0.4, 0.15};
+        memcpy(nonreal_fields.values, complex_left, sizeof(complex_left));
+        memcpy(nonreal_fields.values + n2, complex_right, sizeof(complex_right));
+        const test_complex complex_reference = direct_pair_contract(&d, complex_left, complex_right);
+        CHECK(fabs(complex_reference.re) > 1e-9, "active cumulant gives a nonzero mixed-complex control");
+        aim_4c_pair_field_result complex_result;
+        rc = aim_4c_pair_transition_field_contract(&eng, &nonreal_fields, &complex_result);
+        CHECK(rc == AIM_OK, "Hermitian mixed-complex transition fields contract (%d)", rc);
+        if (rc == AIM_OK) {
+            check_close("mixed-complex Coulomb endpoint from direct Gamma",
+                        complex_result.coulomb.endpoint, 0.5 * complex_reference.re, 3e-12);
+            CHECK(fabs(complex_reference.im) < 3e-12,
+                  "mixed-complex Coulomb endpoint reference has no imaginary residue");
+        }
+
+        memset(nonreal_fields.values, 0, transition_count * sizeof(*nonreal_fields.values));
+        test_complex curl_control[n2] = {{0.0, 0.0}};
+        curl_control[0].re = 1.0;
+        nonreal_fields.values[(size_t)AIM_4C_PAIR_TRANSITION_CURRENT_CURL_X * n2] = curl_control[0];
+        nonreal_fields.values[(size_t)AIM_4C_PAIR_TRANSITION_CURRENT_DIVERGENCE * n2] =
+            (aim_4c_pair_complex){1.0e8, 0.0};
+        const test_complex curl_pair = direct_pair_contract(&d, curl_control, curl_control);
+        aim_4c_pair_field_result breit_control;
+        rc = aim_4c_pair_transition_field_contract(&eng, &nonreal_fields, &breit_control);
+        CHECK(rc == AIM_OK, "large longitudinal Breit control contracts (%d)", rc);
+        if (rc == AIM_OK) {
+            const double expected_breit_volume = -curl_pair.re / (8.0 * AIM_PI);
+            check_close("Breit volume uses direct transverse curl square",
+                        breit_control.breit.volume, expected_breit_volume, 3e-12);
+            CHECK(fabs(breit_control.breit.volume) > 1e-4,
+                  "direct Breit volume preserves a small transverse term");
+            CHECK(fabs(breit_control.gaunt.volume + breit_control.retardation.volume -
+                       breit_control.breit.volume) > 1e-5,
+                  "longitudinal Gaunt and retardation cancellation is not used to form Breit");
+        }
+
+        memset(nonreal_fields.values, 0, transition_count * sizeof(*nonreal_fields.values));
+        nonreal_fields.values[0] = (aim_4c_pair_complex){0.0, 1.0};
+        nonreal_fields.values[n2] = (aim_4c_pair_complex){1.0, 0.0};
+        aim_4c_pair_field_result field_sentinel;
+        memset(&field_sentinel, 0x5a, sizeof(field_sentinel));
+        unsigned char before[sizeof(field_sentinel)];
+        memcpy(before, &field_sentinel, sizeof(before));
+        rc = aim_4c_pair_transition_field_contract(&eng, &nonreal_fields, &field_sentinel);
+        CHECK(rc == AIM_ERR_PARSE, "non-real physical-channel residue is refused");
+        CHECK(memcmp(&field_sentinel, before, sizeof(before)) == 0,
+              "imaginary-residue refusal preserves the field result");
+    }
+    free(nonreal_fields.values);
+    free(nonreal_fields.correction);
+
+    aim_4c_pair_transition_fields oversized_fields = {0};
+    rc = aim_4c_pair_transition_fields_init(INT32_MAX, &oversized_fields);
+    CHECK(rc == AIM_ERR_RANGE, "oversized transition workspace is refused before allocation");
 }
 
 static void test_mode_builder_refusals(void)

@@ -498,44 +498,96 @@ static int32_t aim_4c_pair_primitive_kernel(
 }
 
 static int32_t aim_4c_pair_coefficients_build(
-    const aim_wfx_4c_density *d, aim_4c_pair_mode_basis *basis)
+    const aim_wfx_4c_density *d, int32_t n_spinors, int32_t n_prims,
+    double **coef_re_out, double **coef_im_out)
 {
-    const size_t n = (size_t)d->n_active_spinors;
-    const size_t p = (size_t)d->n_prims;
+    if (!d || !coef_re_out || !coef_im_out || n_spinors <= 0 || n_prims <= 0 ||
+        n_spinors != d->n_active_spinors || n_prims != d->n_prims) return AIM_ERR_ARG;
+    *coef_re_out = NULL;
+    *coef_im_out = NULL;
+    const size_t n = (size_t)n_spinors;
+    const size_t p = (size_t)n_prims;
     if (p > SIZE_MAX / 4u || p * 4u > SIZE_MAX / n || p * 4u * n > SIZE_MAX / sizeof(double))
         return AIM_ERR_RANGE;
     const size_t count = p * 4u * n;
-    basis->coef_re = (double *)calloc(count > 0u ? count : 1u, sizeof(double));
-    basis->coef_im = (double *)calloc(count > 0u ? count : 1u, sizeof(double));
-    if (!basis->coef_re || !basis->coef_im) return AIM_ERR_NOMEM;
-    if (d->n_prims <= 0) return AIM_OK;
+    double *coef_re = (double *)calloc(count, sizeof(double));
+    double *coef_im = (double *)calloc(count, sizeof(double));
+    if (!coef_re || !coef_im) { free(coef_re); free(coef_im); return AIM_ERR_NOMEM; }
     if (!d->nz_c_off || !d->prim_comp_base ||
-        (d->nz_c_off[(size_t)d->n_prims * 2u] > 0u && (!d->nz_c_ai || !d->nz_c_re || !d->nz_c_im)))
-        return AIM_ERR_PARSE;
-    const size_t n_channels = (size_t)d->n_prims * 2u;
+        (d->nz_c_off[p * 2u] > 0u && (!d->nz_c_ai || !d->nz_c_re || !d->nz_c_im))) {
+        free(coef_re); free(coef_im); return AIM_ERR_PARSE;
+    }
+    const size_t n_channels = p * 2u;
     const size_t total = d->nz_c_off[n_channels];
     size_t expected_begin = 0u;
     for (size_t ch = 0; ch < n_channels; ++ch) {
         const int32_t primitive = (int32_t)(ch / 2u);
         const int32_t base = (int32_t)d->prim_comp_base[primitive];
-        if (base != 0 && base != 2) return AIM_ERR_PARSE;
+        if (base != 0 && base != 2) goto malformed;
         const int32_t component = base + (int32_t)(ch % 2u);
-        if (component < 0 || component >= 4) return AIM_ERR_PARSE;
+        if (component < 0 || component >= 4) goto malformed;
         const size_t begin = d->nz_c_off[ch], end = d->nz_c_off[ch + 1u];
-        if (begin != expected_begin || end < begin || end > total) return AIM_ERR_PARSE;
+        if (begin != expected_begin || end < begin || end > total) goto malformed;
         expected_begin = end;
         for (size_t k = begin; k < end; ++k) {
             const int32_t ai = d->nz_c_ai[k];
-            if (ai < 0 || ai >= d->n_active_spinors || !isfinite(d->nz_c_re[k]) || !isfinite(d->nz_c_im[k]))
-                return AIM_ERR_PARSE;
-            const size_t i = aim_4c_pair_coef_index(d->n_active_spinors, primitive, component, ai);
-            if (basis->coef_re[i] != 0.0 || basis->coef_im[i] != 0.0) return AIM_ERR_PARSE;
-            basis->coef_re[i] = d->nz_c_re[k];
-            basis->coef_im[i] = d->nz_c_im[k];
+            if (ai < 0 || ai >= n_spinors || !isfinite(d->nz_c_re[k]) || !isfinite(d->nz_c_im[k]))
+                goto malformed;
+            const size_t i = aim_4c_pair_coef_index(n_spinors, primitive, component, ai);
+            if (coef_re[i] != 0.0 || coef_im[i] != 0.0) goto malformed;
+            coef_re[i] = d->nz_c_re[k];
+            coef_im[i] = d->nz_c_im[k];
         }
     }
-    if (expected_begin != total) return AIM_ERR_PARSE;
+    if (expected_begin != total) goto malformed;
+    *coef_re_out = coef_re;
+    *coef_im_out = coef_im;
     return AIM_OK;
+
+malformed:
+    free(coef_re);
+    free(coef_im);
+    return AIM_ERR_PARSE;
+}
+
+static int32_t aim_4c_pair_transition_state_validate(const aim_wfx_4c_density *d)
+{
+    if (!d) return AIM_ERR_ARG;
+    if (d->pair_unavailable || d->xc_tier == AIM_XC_UNAVAILABLE) return AIM_ERR_UNSUPPORTED;
+    if (d->n_active_spinors <= 0 || d->n_prims <= 0 || !d->terms ||
+        !isfinite(d->electron_count) || d->electron_count < 0.0) return AIM_ERR_RANGE;
+    if ((d->has_active_2rdm && d->xc_tier != AIM_XC_EXACT_2RDM) ||
+        (!d->has_active_2rdm && d->xc_tier != AIM_XC_NONE && d->xc_tier != AIM_XC_HF_EXCHANGE) ||
+        (!d->has_active_2rdm && d->xc_tier == AIM_XC_NONE && d->electron_count > 1.0 + 1e-12))
+        return AIM_ERR_UNSUPPORTED;
+    return AIM_OK;
+}
+
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_basis_build(
+    const aim_wfx_4c_density *d, aim_4c_pair_transition_basis *basis_out)
+{
+    if (!d || !basis_out) return AIM_ERR_ARG;
+    int32_t rc = aim_4c_pair_transition_state_validate(d);
+    if (rc != AIM_OK) return rc;
+    aim_4c_pair_transition_basis basis;
+    memset(&basis, 0, sizeof(basis));
+    basis.density = d;
+    basis.n_spinors = d->n_active_spinors;
+    basis.n_prims = d->n_prims;
+    rc = aim_4c_pair_coefficients_build(d, basis.n_spinors, basis.n_prims,
+                                        &basis.coef_re, &basis.coef_im);
+    if (rc != AIM_OK) { aim_4c_pair_transition_basis_free(&basis); return rc; }
+    *basis_out = basis;
+    return AIM_OK;
+}
+
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_4c_pair_transition_basis_free(
+    aim_4c_pair_transition_basis *basis)
+{
+    if (!basis) return;
+    free(basis->coef_re);
+    free(basis->coef_im);
+    memset(basis, 0, sizeof(*basis));
 }
 
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_mode_basis_build(
@@ -568,7 +620,8 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_mode_basis_build(
     int32_t rc = aim_4c_pair_mode_transitions_build(d->n_active_spinors, n_modes, basis.transitions);
     if (rc != AIM_OK) { aim_4c_pair_mode_basis_free(&basis); return rc; }
 
-    rc = aim_4c_pair_coefficients_build(d, &basis);
+    rc = aim_4c_pair_coefficients_build(d, basis.n_spinors, basis.n_prims,
+                                        &basis.coef_re, &basis.coef_im);
     if (rc != AIM_OK) { aim_4c_pair_mode_basis_free(&basis); return rc; }
 
     /* For an exactly known fixed-number one-electron state every ordered pair mode is absent.
@@ -767,5 +820,353 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_mode_fields_at(
 
 done:
     free(modes); free(corr); free(source_recon); free(source_corr);
+    return rc;
+}
+
+static void aim_4c_pair_transition_complex_kahan_add(
+    aim_4c_pair_complex value, double scale,
+    aim_4c_pair_complex *sum, aim_4c_pair_complex *correction)
+{
+    aim_4c_pair_mode_kahan_add(scale * value.re, &sum->re, &correction->re);
+    aim_4c_pair_mode_kahan_add(scale * value.im, &sum->im, &correction->im);
+}
+
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_fields_init(
+    int32_t n_spinors, aim_4c_pair_transition_fields *fields_out)
+{
+    if (!fields_out || n_spinors <= 0) return AIM_ERR_ARG;
+    if (fields_out->n_spinors != 0 || fields_out->values || fields_out->correction || fields_out->density)
+        return AIM_ERR_ARG;
+    const size_t n = (size_t)n_spinors;
+    if (n > SIZE_MAX / n) return AIM_ERR_RANGE;
+    const size_t n2 = n * n;
+    if (n2 > SIZE_MAX / (size_t)AIM_4C_PAIR_TRANSITION_FIELD_COUNT) return AIM_ERR_RANGE;
+    const size_t count = n2 * (size_t)AIM_4C_PAIR_TRANSITION_FIELD_COUNT;
+    if (count > SIZE_MAX / sizeof(aim_4c_pair_complex)) return AIM_ERR_RANGE;
+    aim_4c_pair_complex *values = (aim_4c_pair_complex *)calloc(count, sizeof(*values));
+    aim_4c_pair_complex *correction = (aim_4c_pair_complex *)calloc(count, sizeof(*correction));
+    if (!values || !correction) {
+        free(values); free(correction);
+        return AIM_ERR_NOMEM;
+    }
+    fields_out->n_spinors = n_spinors;
+    fields_out->values = values;
+    fields_out->correction = correction;
+    return AIM_OK;
+}
+
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_4c_pair_transition_fields_free(
+    aim_4c_pair_transition_fields *fields)
+{
+    if (!fields) return;
+    free(fields->values);
+    free(fields->correction);
+    memset(fields, 0, sizeof(*fields));
+}
+
+static int32_t aim_4c_pair_transition_matrix_hermitian(
+    const aim_4c_pair_complex *matrix, size_t n)
+{
+    for (size_t p = 0; p < n; ++p) {
+        for (size_t q = 0; q < n; ++q) {
+            const aim_4c_pair_complex a = matrix[p * n + q];
+            const aim_4c_pair_complex b = matrix[q * n + p];
+            if (!isfinite(a.re) || !isfinite(a.im) || !isfinite(b.re) || !isfinite(b.im))
+                return AIM_ERR_RANGE;
+            const double scale = fmax(1.0, fmax(fmax(fabs(a.re), fabs(a.im)),
+                                                fmax(fabs(b.re), fabs(b.im))));
+            if (fabs(a.re - b.re) > 256.0 * DBL_EPSILON * scale ||
+                fabs(a.im + b.im) > 256.0 * DBL_EPSILON * scale) return AIM_ERR_PARSE;
+        }
+    }
+    return AIM_OK;
+}
+
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_fields_at(
+    const aim_wfx_4c_density *d, const aim_4c_pair_transition_basis *basis,
+    const double xyz[3], aim_4c_pair_transition_fields *fields)
+{
+    if (!d || !basis || !xyz || !fields) return AIM_ERR_ARG;
+    if (basis->density != d || basis->n_spinors != d->n_active_spinors ||
+        basis->n_prims != d->n_prims || !basis->coef_re || !basis->coef_im ||
+        fields->n_spinors != d->n_active_spinors || !fields->values || !fields->correction)
+        return AIM_ERR_ARG;
+    int32_t rc = aim_4c_pair_transition_state_validate(d);
+    if (rc != AIM_OK) return rc;
+    if (!aim_coords_ok(xyz, 3)) return AIM_ERR_RANGE;
+
+    const size_t n = (size_t)d->n_active_spinors;
+    const size_t n2 = n * n;
+    if (n2 > SIZE_MAX / (size_t)AIM_4C_PAIR_TRANSITION_FIELD_COUNT ||
+        n2 * (size_t)AIM_4C_PAIR_TRANSITION_FIELD_COUNT > SIZE_MAX / sizeof(aim_4c_pair_complex))
+        return AIM_ERR_RANGE;
+    const size_t count = n2 * (size_t)AIM_4C_PAIR_TRANSITION_FIELD_COUNT;
+    memset(fields->values, 0, count * sizeof(*fields->values));
+    memset(fields->correction, 0, count * sizeof(*fields->correction));
+    fields->density = NULL;
+    aim_4c_pair_mode_basis coefficient_view;
+    memset(&coefficient_view, 0, sizeof(coefficient_view));
+    coefficient_view.n_spinors = basis->n_spinors;
+    coefficient_view.n_prims = basis->n_prims;
+    coefficient_view.coef_re = basis->coef_re;
+    coefficient_view.coef_im = basis->coef_im;
+
+    static const int32_t curl_first_component[3] = {2, 0, 1};
+    static const int32_t curl_first_derivative[3] = {1, 2, 0};
+    static const int32_t curl_second_component[3] = {1, 2, 0};
+    static const int32_t curl_second_derivative[3] = {2, 0, 1};
+    double e[3][AIM_4C_PAIR_E_CAP];
+    for (int32_t mu = 0; mu < d->n_prims; ++mu) {
+        for (int32_t nu = 0; nu < d->n_prims; ++nu) {
+            aim_4c_pair_kernel kernel;
+            rc = aim_4c_pair_primitive_kernel(&d->terms[mu], &d->terms[nu], xyz, e, &kernel);
+            if (rc != AIM_OK) return rc;
+            for (int32_t p = 0; p < d->n_active_spinors; ++p) {
+                for (int32_t q = 0; q < d->n_active_spinors; ++q) {
+                    const size_t pq = (size_t)p * n + (size_t)q;
+                    const aim_4c_pair_complex charge = aim_4c_pair_primitive_transition(
+                        &coefficient_view, mu, nu, p, q, 0);
+                    aim_4c_pair_complex current[3];
+                    for (int32_t axis = 0; axis < 3; ++axis) {
+                        current[axis] = aim_4c_pair_primitive_transition(
+                            &coefficient_view, mu, nu, p, q, axis + 1);
+                    }
+
+                    const size_t charge_source = (size_t)AIM_4C_PAIR_TRANSITION_CHARGE_SOURCE * n2 + pq;
+                    const size_t charge_potential = (size_t)AIM_4C_PAIR_TRANSITION_CHARGE_POTENTIAL * n2 + pq;
+                    aim_4c_pair_transition_complex_kahan_add(charge, kernel.product_at_point,
+                        &fields->values[charge_source], &fields->correction[charge_source]);
+                    aim_4c_pair_transition_complex_kahan_add(charge, kernel.coulomb,
+                        &fields->values[charge_potential], &fields->correction[charge_potential]);
+                    for (int32_t axis = 0; axis < 3; ++axis) {
+                        const size_t electric = ((size_t)AIM_4C_PAIR_TRANSITION_ELECTRIC_X + (size_t)axis) * n2 + pq;
+                        aim_4c_pair_transition_complex_kahan_add(charge, -kernel.coulomb_source_derivative[axis],
+                            &fields->values[electric], &fields->correction[electric]);
+                        const size_t current_source = ((size_t)AIM_4C_PAIR_TRANSITION_CURRENT_SOURCE_X +
+                                                       (size_t)axis) * n2 + pq;
+                        const size_t current_potential = ((size_t)AIM_4C_PAIR_TRANSITION_CURRENT_POTENTIAL_X +
+                                                          (size_t)axis) * n2 + pq;
+                        aim_4c_pair_transition_complex_kahan_add(current[axis], kernel.product_at_point,
+                            &fields->values[current_source], &fields->correction[current_source]);
+                        aim_4c_pair_transition_complex_kahan_add(current[axis], kernel.coulomb,
+                            &fields->values[current_potential], &fields->correction[current_potential]);
+                    }
+                    for (int32_t axis = 0; axis < 3; ++axis) {
+                        const size_t curl = ((size_t)AIM_4C_PAIR_TRANSITION_CURRENT_CURL_X + (size_t)axis) * n2 + pq;
+                        const aim_4c_pair_complex curl_value = {
+                            current[curl_first_component[axis]].re *
+                                kernel.coulomb_source_derivative[curl_first_derivative[axis]] -
+                                current[curl_second_component[axis]].re *
+                                kernel.coulomb_source_derivative[curl_second_derivative[axis]],
+                            current[curl_first_component[axis]].im *
+                                kernel.coulomb_source_derivative[curl_first_derivative[axis]] -
+                                current[curl_second_component[axis]].im *
+                                kernel.coulomb_source_derivative[curl_second_derivative[axis]]
+                        };
+                        aim_4c_pair_transition_complex_kahan_add(curl_value, 1.0,
+                            &fields->values[curl], &fields->correction[curl]);
+                        const size_t retardation = ((size_t)AIM_4C_PAIR_TRANSITION_RETARDATION_X +
+                                                    (size_t)axis) * n2 + pq;
+                        for (int32_t component = 0; component < 3; ++component) {
+                            aim_4c_pair_transition_complex_kahan_add(current[component],
+                                0.5 * kernel.distance_source_hessian[axis][component],
+                                &fields->values[retardation], &fields->correction[retardation]);
+                        }
+                    }
+                    const size_t divergence = (size_t)AIM_4C_PAIR_TRANSITION_CURRENT_DIVERGENCE * n2 + pq;
+                    for (int32_t axis = 0; axis < 3; ++axis) {
+                        aim_4c_pair_transition_complex_kahan_add(current[axis],
+                            kernel.coulomb_source_derivative[axis],
+                            &fields->values[divergence], &fields->correction[divergence]);
+                    }
+                }
+            }
+        }
+    }
+    for (size_t field = 0; field < (size_t)AIM_4C_PAIR_TRANSITION_FIELD_COUNT; ++field) {
+        rc = aim_4c_pair_transition_matrix_hermitian(fields->values + field * n2, n);
+        if (rc != AIM_OK) return rc;
+    }
+    fields->density = d;
+    return AIM_OK;
+}
+
+static int32_t aim_4c_pair_transition_real_bilinear(
+    const aim_4c_bie_engine *eng,
+    const aim_4c_pair_complex *left,
+    const aim_4c_pair_complex *right,
+    double *value_out)
+{
+    if (!value_out) return AIM_ERR_ARG;
+    aim_4c_pair_complex result;
+    int32_t rc = aim_4c_pair_density_bilinear(eng, left, right, &result);
+    if (rc != AIM_OK) return rc;
+    const double tolerance = 512.0 * DBL_EPSILON * fmax(1.0, fabs(result.re));
+    if (!isfinite(result.re) || !isfinite(result.im)) return AIM_ERR_RANGE;
+    if (fabs(result.im) > tolerance) return AIM_ERR_PARSE;
+    *value_out = result.re;
+    return AIM_OK;
+}
+
+static const aim_4c_pair_complex *aim_4c_pair_transition_matrix(
+    const aim_4c_pair_transition_fields *fields, size_t field, size_t n2)
+{
+    return fields->values + field * n2;
+}
+
+/* Apply the same signed C/G/R/B endpoint, field-volume, and Green-flux forms as the bounded
+ * ordered-mode reference, but contract each complex transition-matrix product against Gamma
+ * directly. The Breit endpoint and flux use w = u - ell directly, and its volume uses -|curl u|^2
+ * so cancellation of the longitudinal pieces cannot erase the transverse contribution. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_field_contract(
+    const aim_4c_bie_engine *eng, const aim_4c_pair_transition_fields *fields,
+    aim_4c_pair_field_result *out)
+{
+    if (!eng || !eng->d || !fields || !out) return AIM_ERR_ARG;
+    const aim_wfx_4c_density *d = eng->d;
+    if (fields->density != d || fields->n_spinors <= 0 || fields->n_spinors != d->n_active_spinors ||
+        !fields->values || !fields->correction) return AIM_ERR_ARG;
+    const size_t n = (size_t)fields->n_spinors;
+    if (n > SIZE_MAX / n) return AIM_ERR_RANGE;
+    const size_t n2 = n * n;
+    if (n2 > SIZE_MAX / (size_t)AIM_4C_PAIR_TRANSITION_FIELD_COUNT ||
+        n2 * (size_t)AIM_4C_PAIR_TRANSITION_FIELD_COUNT > SIZE_MAX / sizeof(aim_4c_pair_complex))
+        return AIM_ERR_RANGE;
+    if (n2 > SIZE_MAX / (3u * sizeof(aim_4c_pair_complex))) return AIM_ERR_RANGE;
+    aim_4c_pair_complex *transverse = (aim_4c_pair_complex *)malloc(3u * n2 * sizeof(*transverse));
+    if (!transverse) return AIM_ERR_NOMEM;
+    const aim_4c_pair_complex *charge_source = aim_4c_pair_transition_matrix(
+        fields, AIM_4C_PAIR_TRANSITION_CHARGE_SOURCE, n2);
+    const aim_4c_pair_complex *charge_potential = aim_4c_pair_transition_matrix(
+        fields, AIM_4C_PAIR_TRANSITION_CHARGE_POTENTIAL, n2);
+    const aim_4c_pair_complex *electric[3];
+    const aim_4c_pair_complex *current_source[3];
+    const aim_4c_pair_complex *current_potential[3];
+    const aim_4c_pair_complex *current_curl[3];
+    const aim_4c_pair_complex *retardation[3];
+    for (int32_t axis = 0; axis < 3; ++axis) {
+        electric[axis] = aim_4c_pair_transition_matrix(fields,
+            (size_t)AIM_4C_PAIR_TRANSITION_ELECTRIC_X + (size_t)axis, n2);
+        current_source[axis] = aim_4c_pair_transition_matrix(fields,
+            (size_t)AIM_4C_PAIR_TRANSITION_CURRENT_SOURCE_X + (size_t)axis, n2);
+        current_potential[axis] = aim_4c_pair_transition_matrix(fields,
+            (size_t)AIM_4C_PAIR_TRANSITION_CURRENT_POTENTIAL_X + (size_t)axis, n2);
+        current_curl[axis] = aim_4c_pair_transition_matrix(fields,
+            (size_t)AIM_4C_PAIR_TRANSITION_CURRENT_CURL_X + (size_t)axis, n2);
+        retardation[axis] = aim_4c_pair_transition_matrix(fields,
+            (size_t)AIM_4C_PAIR_TRANSITION_RETARDATION_X + (size_t)axis, n2);
+        for (size_t pq = 0; pq < n2; ++pq) {
+            transverse[(size_t)axis * n2 + pq].re = current_potential[axis][pq].re - retardation[axis][pq].re;
+            transverse[(size_t)axis * n2 + pq].im = current_potential[axis][pq].im - retardation[axis][pq].im;
+        }
+    }
+    const aim_4c_pair_complex *divergence = aim_4c_pair_transition_matrix(
+        fields, AIM_4C_PAIR_TRANSITION_CURRENT_DIVERGENCE, n2);
+    double totals[4][5] = {{0.0}};
+    double corrections[4][5] = {{0.0}};
+    double value = 0.0;
+    int32_t rc = aim_4c_pair_transition_real_bilinear(eng, charge_source, charge_potential, &value);
+    if (rc != AIM_OK) goto done;
+    aim_4c_pair_mode_kahan_add(0.5 * value, &totals[0][0], &corrections[0][0]);
+    for (int32_t axis = 0; axis < 3; ++axis) {
+        rc = aim_4c_pair_transition_real_bilinear(eng, electric[axis], electric[axis], &value);
+        if (rc != AIM_OK) goto done;
+        aim_4c_pair_mode_kahan_add(value / (8.0 * AIM_PI), &totals[0][1], &corrections[0][1]);
+        rc = aim_4c_pair_transition_real_bilinear(eng, charge_potential, electric[axis], &value);
+        if (rc != AIM_OK) goto done;
+        aim_4c_pair_mode_kahan_add(value, &totals[0][2 + axis], &corrections[0][2 + axis]);
+    }
+
+    double sum_gu = 0.0, corr_gu = 0.0;
+    double sum_bb = 0.0, corr_bb = 0.0;
+    double sum_sell = 0.0, corr_sell = 0.0;
+    double sum_w = 0.0, corr_w = 0.0;
+    for (int32_t axis = 0; axis < 3; ++axis) {
+        rc = aim_4c_pair_transition_real_bilinear(eng, current_source[axis], current_potential[axis], &value);
+        if (rc != AIM_OK) goto done;
+        aim_4c_pair_mode_kahan_add(value, &sum_gu, &corr_gu);
+        rc = aim_4c_pair_transition_real_bilinear(eng, current_curl[axis], current_curl[axis], &value);
+        if (rc != AIM_OK) goto done;
+        aim_4c_pair_mode_kahan_add(value, &sum_bb, &corr_bb);
+        rc = aim_4c_pair_transition_real_bilinear(eng, current_source[axis], retardation[axis], &value);
+        if (rc != AIM_OK) goto done;
+        aim_4c_pair_mode_kahan_add(value, &sum_sell, &corr_sell);
+        rc = aim_4c_pair_transition_real_bilinear(eng, current_source[axis],
+                                                   transverse + (size_t)axis * n2, &value);
+        if (rc != AIM_OK) goto done;
+        aim_4c_pair_mode_kahan_add(value, &sum_w, &corr_w);
+    }
+    rc = aim_4c_pair_transition_real_bilinear(eng, divergence, divergence, &value);
+    if (rc != AIM_OK) goto done;
+    const double div2 = value;
+    aim_4c_pair_mode_kahan_add(-0.5 * sum_gu, &totals[1][0], &corrections[1][0]);
+    aim_4c_pair_mode_kahan_add(-(sum_bb + div2) / (8.0 * AIM_PI), &totals[1][1], &corrections[1][1]);
+    aim_4c_pair_mode_kahan_add(0.5 * sum_sell, &totals[2][0], &corrections[2][0]);
+    aim_4c_pair_mode_kahan_add(div2 / (8.0 * AIM_PI), &totals[2][1], &corrections[2][1]);
+    aim_4c_pair_mode_kahan_add(-0.5 * sum_w, &totals[3][0], &corrections[3][0]);
+    aim_4c_pair_mode_kahan_add(-sum_bb / (8.0 * AIM_PI), &totals[3][1], &corrections[3][1]);
+
+    for (int32_t axis = 0; axis < 3; ++axis) {
+        const int32_t y = (axis + 1) % 3;
+        const int32_t z = (axis + 2) % 3;
+        double g_cross_a = 0.0, g_cross_b = 0.0;
+        rc = aim_4c_pair_transition_real_bilinear(eng, current_curl[z], current_potential[y], &g_cross_a);
+        if (rc != AIM_OK) goto done;
+        rc = aim_4c_pair_transition_real_bilinear(eng, current_curl[y], current_potential[z], &g_cross_b);
+        if (rc != AIM_OK) goto done;
+        rc = aim_4c_pair_transition_real_bilinear(eng, divergence, current_potential[axis], &value);
+        if (rc != AIM_OK) goto done;
+        aim_4c_pair_mode_kahan_add(value + g_cross_a - g_cross_b,
+                                  &totals[1][2 + axis], &corrections[1][2 + axis]);
+
+        double r_cross_a = 0.0, r_cross_b = 0.0;
+        rc = aim_4c_pair_transition_real_bilinear(eng, current_curl[z], retardation[y], &r_cross_a);
+        if (rc != AIM_OK) goto done;
+        rc = aim_4c_pair_transition_real_bilinear(eng, current_curl[y], retardation[z], &r_cross_b);
+        if (rc != AIM_OK) goto done;
+        rc = aim_4c_pair_transition_real_bilinear(eng, divergence, retardation[axis], &value);
+        if (rc != AIM_OK) goto done;
+        aim_4c_pair_mode_kahan_add(-value - r_cross_a + r_cross_b,
+                                  &totals[2][2 + axis], &corrections[2][2 + axis]);
+
+        double b_cross_a = 0.0, b_cross_b = 0.0;
+        rc = aim_4c_pair_transition_real_bilinear(eng, current_curl[z], transverse + (size_t)y * n2, &b_cross_a);
+        if (rc != AIM_OK) goto done;
+        rc = aim_4c_pair_transition_real_bilinear(eng, current_curl[y], transverse + (size_t)z * n2, &b_cross_b);
+        if (rc != AIM_OK) goto done;
+        rc = aim_4c_pair_transition_real_bilinear(eng, divergence, transverse + (size_t)axis * n2, &value);
+        if (rc != AIM_OK) goto done;
+        aim_4c_pair_mode_kahan_add(value + b_cross_a - b_cross_b,
+                                  &totals[3][2 + axis], &corrections[3][2 + axis]);
+    }
+
+    for (int32_t channel = 0; channel < 4; ++channel) {
+        for (int32_t component = 0; component < 5; ++component) {
+            if (!isfinite(totals[channel][component])) { rc = AIM_ERR_RANGE; goto done; }
+        }
+    }
+    {
+        aim_4c_pair_field_result result;
+        memset(&result, 0, sizeof(result));
+        result.coulomb.endpoint = totals[0][0];
+        result.coulomb.volume = totals[0][1];
+        result.gaunt.endpoint = totals[1][0];
+        result.gaunt.volume = totals[1][1];
+        result.retardation.endpoint = totals[2][0];
+        result.retardation.volume = totals[2][1];
+        result.breit.endpoint = totals[3][0];
+        result.breit.volume = totals[3][1];
+        for (int32_t axis = 0; axis < 3; ++axis) {
+            result.coulomb.flux[axis] = totals[0][2 + axis];
+            result.gaunt.flux[axis] = totals[1][2 + axis];
+            result.retardation.flux[axis] = totals[2][2 + axis];
+            result.breit.flux[axis] = totals[3][2 + axis];
+        }
+        *out = result;
+    }
+    rc = AIM_OK;
+
+done:
+    free(transverse);
     return rc;
 }
