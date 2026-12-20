@@ -2688,8 +2688,15 @@ AIM_INTERNAL int32_t aim_integrate_wfn_regional_adaptive(
     double sum_population_error = 0.0, sum_energy_error = 0.0;
     aim_ray_accum diagnostics = {0};
     int32_t shared_origin_owner = aim_wfn_regional_shared_origin_attr(symmetry, attr_xyz, nattr);
-    if (shared_origin_owner < 0 && aim_wfn_regional_non_bijective_nuclear_attractors(nat, nattr, primary_nucleus))
+    const int non_bijective = aim_wfn_regional_non_bijective_nuclear_attractors(nat, nattr, primary_nucleus);
+    if (shared_origin_owner < 0 && non_bijective) {
         shared_origin_owner = aim_wfn_regional_robust_owner_origin(&partition.field);
+        if (shared_origin_owner < 0) {
+            aim_error_detail_set("scalar regional non-bijective topology has no verified attractor ray origin");
+            status = AIM_ERR_CONVERGE;
+            goto regional_done;
+        }
+    }
     if (shared_origin_owner >= 0) {
         status = aim_wfn_regional_integrate_shared_owners(
             ctx, wfn, symmetry, &partition.field, attr_xyz, row_of_attr, primary_nucleus, nattr, n_rows,
