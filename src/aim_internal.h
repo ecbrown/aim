@@ -1242,13 +1242,13 @@ typedef struct aim_local_sym_domain_view {
     const int32_t *orbital_basin_hint;     /* [n_orbitals], -1 if absent */
 } aim_local_sym_domain_view;
 
-AIM_INTERNAL int32_t aim_local_sym_domain_plan_create(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_local_sym_domain_plan_create(
     const aim_local_sym_domain_input *input,
     const aim_local_sym_domain_options *options,
     aim_local_sym_domain_plan **plan_out,
     aim_local_sym_domain_report *report_out);
-AIM_INTERNAL void aim_local_sym_domain_plan_destroy(aim_local_sym_domain_plan *plan);
-AIM_INTERNAL int32_t aim_local_sym_domain_plan_view(
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_local_sym_domain_plan_destroy(aim_local_sym_domain_plan *plan);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_local_sym_domain_plan_view(
     const aim_local_sym_domain_plan *plan, aim_local_sym_domain_view *view_out);
 
 typedef struct aim_sym_orbits {

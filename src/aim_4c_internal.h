@@ -515,14 +515,14 @@ typedef struct aim_4c_native_span {
  * Fock/Kohn-Sham/GASSCF iteration or a coupled-perturbed response solver.
  * Geometry, charges and positions are in atomic units and bohr. Output must
  * be zeroed. */
-AIM_INTERNAL int32_t aim_4c_native_span_build(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_native_span_build(
     const aim_ctx *ctx, int32_t n_atoms, const double *nuclear_charges,
     const double *atom_xyz_bohr, const aim_4c_native_span_options *options,
     aim_4c_native_span *span_out);
 AIM_INTERNAL void aim_4c_native_span_free(aim_4c_native_span *span);
 /* Full finite double-group action on the positive-energy spinor columns,
  * returned one element at a time as split-complex U[p,q]. */
-AIM_INTERNAL int32_t aim_4c_native_span_double_group_matrix(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_native_span_double_group_matrix(
     const aim_4c_native_span *span, int32_t element, double *real_out,
     double *imag_out, double *leakage_out);
 /* Exact primitive quartet integrals of H_ij = d_i d_j |r_12|, returned as
