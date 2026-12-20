@@ -24,6 +24,7 @@ jq -e '
 host=$(jq -r '.host' "$metadata")
 case_id=$(jq -r '.case_id' "$metadata")
 thumbnail=$(jq -r '.thumbnail // ""' "$metadata")
+viewer=$(jq -r '.viewer // ""' "$metadata")
 
 # Only copy ordinary, explicitly hashed files from the reviewed entry.
 set --
@@ -42,11 +43,14 @@ done < "$manifest"
 [ "$#" -gt 2 ]
 grep -Eq '  (\./)?publication[.]json$' "$manifest"
 grep -Eq '  (\./)?index[.]html$' "$manifest"
+for feature in "$thumbnail" "$viewer"; do
+    [ -n "$feature" ] || continue
+    case "$feature" in /*|*[!a-zA-Z0-9._/-]*) exit 2 ;; esac
+    case "/$feature/" in *'/../'*|*'/./'*|*'//'*) exit 2 ;; esac
+    awk -v feature="$feature" '{ path=substr($0,67); sub(/^\.\//,"",path); if (path==feature) found=1 }
+                              END { exit !found }' "$manifest"
+done
 if [ -n "$thumbnail" ]; then
-    case "$thumbnail" in /*|*[!a-zA-Z0-9._/-]*) exit 2 ;; esac
-    case "/$thumbnail/" in *'/../'*|*'/./'*|*'//'*) exit 2 ;; esac
-    awk -v thumbnail="$thumbnail" '{ path=substr($0,67); sub(/^\.\//,"",path); if (path==thumbnail) found=1 }
-                                  END { exit !found }' "$manifest"
     jq -e '.thumbnail_alt | type == "string" and length > 0' "$metadata" >/dev/null
 fi
 [ -z "$(find "$source_root" -type l -print)" ] || exit 2
@@ -118,6 +122,7 @@ HTML
 jq -r '.entries | group_by([.host,.case_id])[] | sort_by([(.publication_sequence // 0),.manifest_sha256]) as $versions | $versions[-1] as $case |
     "<article><h2><a href=\"\($case.path | @html)index.html\">\($case.title | @html)</a></h2>" +
     (if ($case.thumbnail // "" | length) > 0 then "<a href=\"\($case.path | @html)index.html\"><img src=\"\(($case.path + $case.thumbnail) | @html)\" alt=\"\($case.thumbnail_alt | @html)\"></a>" else "" end) +
+    (if ($case.viewer // "" | length) > 0 then "<p><a href=\"\(($case.path + $case.viewer) | @html)\">Interactive 3D molecular graph</a></p>" else "" end) +
     "<p>\($case.scope | @html)</p><p>\($case.summary | @html)</p>" +
     "<p>Host <code>\($case.host_commit | @html)</code> · AIM <code>\($case.aim_commit | @html)</code> · <a href=\"\($case.path | @html)SHA256SUMS\">Entry manifest</a></p>" +
     (if ($versions | length) > 1 then "<details><summary>Earlier revisions</summary><ul>" +
