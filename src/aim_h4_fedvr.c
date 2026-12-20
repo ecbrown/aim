@@ -137,7 +137,7 @@ static int32_t aim_h4_build_knots(
     }
     const size_t per_centre = 6u * (size_t)refinement;
     if (per_centre > 0u && (size_t)n_centres > (SIZE_MAX - unique) / per_centre) {
-        free(base); free(all); return AIM_ERR_RANGE;
+        free(base); return AIM_ERR_RANGE;
     }
     const size_t max_all = unique + (size_t)n_centres * per_centre;
     if (max_all > SIZE_MAX / sizeof(double)) { free(base); return AIM_ERR_RANGE; }
@@ -435,7 +435,7 @@ static double aim_h4_raw_tensor_entry(
 }
 
 static int32_t aim_h4_assemble_tensor_matrices(
-    const aim_h4_fedvr_space *space, const double *M, const double *K, const double *B, const double *C)
+    aim_h4_fedvr_space *space, const double *M, const double *K, const double *B, const double *C)
 {
     if (!space || !M || !K || !B || !C || !space->S || !space->T_y || !space->D_y || !space->Q_y)
         return AIM_ERR_ARG;
