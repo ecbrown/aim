@@ -112,6 +112,7 @@ static void check_three_center_point(const char *path)
     aim_4c_pair_field_mode modes[4];
     aim_4c_pair_field_result pair;
     rc = aim_4c_field_plan_init(&plan, &d);
+    CHECK(rc == AIM_OK && plan.basis.prepared, "small field plan prepares ordered primitive pairs");
     if (rc == AIM_OK) rc = aim_4c_field_workspace_init(&first, &plan);
     if (rc == AIM_OK) rc = aim_4c_field_workspace_init(&second, &plan);
     if (rc == AIM_OK) rc = aim_4c_field_point(&plan, &first, x, p, &nn);

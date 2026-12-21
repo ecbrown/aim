@@ -95,6 +95,7 @@ AIM_INTERNAL int32_t aim_4c_field_plan_init(aim_4c_field_plan *plan, const aim_w
                                      &plan->engine);
     if (rc == AIM_OK && (!plan->engine.d_dense_re || !plan->engine.d_dense_im)) rc = AIM_ERR_UNSUPPORTED;
     if (rc == AIM_OK) rc = aim_4c_pair_transition_basis_build(density, &plan->basis);
+    if (rc == AIM_OK) aim_4c_pair_transition_basis_prepare(&plan->basis, SIZE_MAX);
     if (rc != AIM_OK) aim_4c_field_plan_free(plan);
     return rc;
 }

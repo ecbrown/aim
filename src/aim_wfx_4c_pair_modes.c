@@ -14,6 +14,31 @@
 
 #define AIM_4C_PAIR_E_CAP ((AIM_MAX_PRIM_L + 1) * (AIM_MAX_PRIM_L + 1) * (2 * AIM_MAX_PRIM_L + 2))
 #define AIM_4C_PAIR_MODE_MAX_DENSE_BYTES (64u * 1024u * 1024u)
+#define AIM_4C_PAIR_PREPARE_MAX_BYTES (32u * 1024u * 1024u)
+
+/* The direct path borrows the last three MD rows from generator scratch. A
+ * prepared pair owns a compact copy of those same rows, with the same order. */
+typedef struct aim_4c_pair_product {
+    double p, center[3];
+    int32_t degree[3], lpair;
+    const double *axis[3];
+} aim_4c_pair_product;
+
+typedef struct aim_4c_pair_saved_product {
+    aim_4c_pair_product product;
+    double rows[AIM_MAX_LPAIR + 2]; /* sum(degree) + 3, lpair <= AIM_MAX_LPAIR - 1 */
+} aim_4c_pair_saved_product;
+
+typedef struct aim_4c_pair_weights {
+    aim_4c_pair_complex charge, current[3];
+} aim_4c_pair_weights;
+
+typedef struct aim_4c_pair_preparation {
+    const aim_wfx_4c_density *density;
+    const aim_prim_term *terms;
+    aim_4c_pair_saved_product *products; /* [mu,nu] */
+    aim_4c_pair_weights *weights; /* [mu,nu,p,q] */
+} aim_4c_pair_preparation;
 
 typedef struct aim_4c_pair_kernel {
     double coulomb;
@@ -409,27 +434,26 @@ static size_t aim_4c_pair_kernel_e_offset(int32_t la, int32_t lb, int32_t t)
     return ((size_t)la * ((size_t)lb + 1u) + (size_t)lb) * nt + (size_t)t;
 }
 
-static int32_t aim_4c_pair_primitive_kernel(
-    const aim_prim_term *ta, const aim_prim_term *tb, const double xyz[3],
-    double ex[3][AIM_4C_PAIR_E_CAP], aim_4c_pair_kernel *out)
+static int32_t aim_4c_pair_product_build(
+    const aim_prim_term *ta, const aim_prim_term *tb, double ex[3][AIM_4C_PAIR_E_CAP],
+    aim_4c_pair_product *product)
 {
-    if (!ta || !tb || !xyz || !out) return AIM_ERR_ARG;
     if (!isfinite(ta->alpha) || !isfinite(tb->alpha) || ta->alpha <= 0.0 || tb->alpha <= 0.0 ||
         !aim_coords_ok(ta->center, 3) || !aim_coords_ok(tb->center, 3)) return AIM_ERR_RANGE;
     const double p = ta->alpha + tb->alpha;
     if (!(p > 0.0) || !isfinite(p)) return AIM_ERR_RANGE;
+    product->p = p;
     double reduced = ta->alpha * tb->alpha / p;
     double ab2 = 0.0;
-    double P[3], X[3];
+    double *P = product->center;
     for (int k = 0; k < 3; ++k) {
         const double ab = ta->center[k] - tb->center[k];
         ab2 += ab * ab;
         P[k] = (ta->alpha * ta->center[k] + tb->alpha * tb->center[k]) / p;
-        X[k] = P[k] - xyz[k];
+        if (!isfinite(P[k])) return AIM_ERR_RANGE;
     }
     const double kab = exp(-reduced * ab2);
-    const double T = p * (X[0] * X[0] + X[1] * X[1] + X[2] * X[2]);
-    if (!isfinite(kab) || !isfinite(T)) return AIM_ERR_RANGE;
+    if (!isfinite(kab)) return AIM_ERR_RANGE;
 
     int32_t la[3], lb[3];
     int32_t lpair = 0;
@@ -441,8 +465,31 @@ static int32_t aim_4c_pair_primitive_kernel(
         const size_t need = ((size_t)la[k] + 1u) * ((size_t)lb[k] + 1u) * ((size_t)la[k] + (size_t)lb[k] + 2u);
         if (need > AIM_4C_PAIR_E_CAP) return AIM_ERR_RANGE;
         aim_md_1d_gen_dyn(la[k], lb[k], p, P[k] - ta->center[k], P[k] - tb->center[k], k == 0 ? kab : 1.0, ex[k]);
+        product->degree[k] = la[k] + lb[k];
+        product->axis[k] = ex[k] + aim_4c_pair_kernel_e_offset(la[k], lb[k], 0);
     }
     if (lpair + 2 > AIM_MAX_LPAIR + 1) return AIM_ERR_RANGE;
+    product->lpair = lpair;
+    return AIM_OK;
+}
+
+static int32_t aim_4c_pair_primitive_kernel(
+    const aim_prim_term *ta, const aim_prim_term *tb, const double xyz[3],
+    double ex[3][AIM_4C_PAIR_E_CAP], const aim_4c_pair_product *product, aim_4c_pair_kernel *out)
+{
+    if (!ta || !tb || !xyz || !out) return AIM_ERR_ARG;
+    aim_4c_pair_product direct;
+    if (!product) {
+        const int32_t rc = aim_4c_pair_product_build(ta, tb, ex, &direct);
+        if (rc != AIM_OK) return rc;
+        product = &direct;
+    }
+    const double p = product->p;
+    const int32_t lpair = product->lpair;
+    double X[3];
+    for (int k = 0; k < 3; ++k) X[k] = product->center[k] - xyz[k];
+    const double T = p * (X[0] * X[0] + X[1] * X[1] + X[2] * X[2]);
+    if (!isfinite(T)) return AIM_ERR_RANGE;
 
     const int32_t l_c = lpair + 1;
     const int32_t l_r = lpair + 2;
@@ -470,14 +517,14 @@ static int32_t aim_4c_pair_primitive_kernel(
 
     memset(out, 0, sizeof(*out));
     out->product_at_point = aim_4c_pair_primitive_value(ta, xyz) * aim_4c_pair_primitive_value(tb, xyz);
-    for (int32_t t = 0; t <= la[0] + lb[0]; ++t) {
-        const double e_x = ex[0][aim_4c_pair_kernel_e_offset(la[0], lb[0], t)];
+    for (int32_t t = 0; t <= product->degree[0]; ++t) {
+        const double e_x = product->axis[0][t];
         if (e_x == 0.0) continue;
-        for (int32_t u = 0; u <= la[1] + lb[1]; ++u) {
-            const double exy = e_x * ex[1][aim_4c_pair_kernel_e_offset(la[1], lb[1], u)];
+        for (int32_t u = 0; u <= product->degree[1]; ++u) {
+            const double exy = e_x * product->axis[1][u];
             if (exy == 0.0) continue;
-            for (int32_t v = 0; v <= la[2] + lb[2]; ++v) {
-                const double e = exy * ex[2][aim_4c_pair_kernel_e_offset(la[2], lb[2], v)];
+            for (int32_t v = 0; v <= product->degree[2]; ++v) {
+                const double e = exy * product->axis[2][v];
                 if (e == 0.0) continue;
                 out->coulomb += e * rc[aim_tuv_idx(t, u, v)];
                 out->coulomb_source_derivative[0] -= e * rc[aim_tuv_idx(t + 1, u, v)];
@@ -574,7 +621,8 @@ static int32_t aim_4c_pair_transition_state_validate(const aim_wfx_4c_density *d
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_basis_build(
     const aim_wfx_4c_density *d, aim_4c_pair_transition_basis *basis_out)
 {
-    if (!d || !basis_out) return AIM_ERR_ARG;
+    if (!d || !basis_out || basis_out->density || basis_out->coef_re || basis_out->coef_im ||
+        basis_out->prepared) return AIM_ERR_ARG;
     int32_t rc = aim_4c_pair_transition_state_validate(d);
     if (rc != AIM_OK) return rc;
     aim_4c_pair_transition_basis basis;
@@ -589,10 +637,97 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_basis_build(
     return AIM_OK;
 }
 
+static aim_4c_pair_mode_basis aim_4c_pair_coefficient_view(const aim_4c_pair_transition_basis *basis)
+{
+    aim_4c_pair_mode_basis view = {0};
+    view.n_spinors = basis->n_spinors;
+    view.n_prims = basis->n_prims;
+    view.coef_re = basis->coef_re;
+    view.coef_im = basis->coef_im;
+    return view;
+}
+
+static void aim_4c_pair_weights_build(const aim_4c_pair_mode_basis *view,
+    int32_t mu, int32_t nu, int32_t p, int32_t q, aim_4c_pair_weights *weights)
+{
+    weights->charge = aim_4c_pair_primitive_transition(view, mu, nu, p, q, 0);
+    for (int32_t axis = 0; axis < 3; ++axis)
+        weights->current[axis] = aim_4c_pair_primitive_transition(view, mu, nu, p, q, axis + 1);
+}
+
+static void aim_4c_pair_preparation_free(aim_4c_pair_preparation *cache)
+{
+    if (!cache) return;
+    free(cache->products);
+    free(cache->weights);
+    free(cache);
+}
+
+/* Only a fixed, run-owned field plan opts in. The ordered coefficients come from
+ * its private dense spinor copy. No density-matrix contraction, point value,
+ * Boys function or observation-point derivative is stored here. An unavailable
+ * cache leaves the original evaluator responsible for both values and errors. */
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_4c_pair_transition_basis_prepare(
+    aim_4c_pair_transition_basis *basis, size_t max_bytes)
+{
+    if (!basis || basis->prepared || !basis->density || !basis->coef_re || !basis->coef_im ||
+        basis->n_prims <= 0 || basis->n_spinors <= 0) return;
+    const aim_wfx_4c_density *d = basis->density;
+    if (!d->terms || basis->n_prims != d->n_prims || basis->n_spinors != d->n_active_spinors) return;
+    const size_t m = (size_t)basis->n_prims, n = (size_t)basis->n_spinors;
+    const size_t scratch = 3u * AIM_4C_PAIR_E_CAP * sizeof(double);
+    const size_t fixed = sizeof(aim_4c_pair_preparation) + scratch;
+    if (max_bytes > AIM_4C_PAIR_PREPARE_MAX_BYTES) max_bytes = AIM_4C_PAIR_PREPARE_MAX_BYTES;
+    if (max_bytes < fixed || m > (max_bytes - fixed) / sizeof(aim_4c_pair_saved_product) / m) return;
+    const size_t pairs = m * m;
+    const size_t remaining = max_bytes - fixed - pairs * sizeof(aim_4c_pair_saved_product);
+    if (n > remaining / sizeof(aim_4c_pair_weights) / pairs / n) return;
+    const size_t n2 = n * n;
+    aim_4c_pair_preparation *cache = calloc(1, sizeof(*cache));
+    if (!cache) return;
+    cache->density = d;
+    cache->terms = d->terms;
+    cache->products = malloc(pairs * sizeof(*cache->products));
+    cache->weights = malloc(pairs * n2 * sizeof(*cache->weights));
+    double (*ex)[AIM_4C_PAIR_E_CAP] = malloc(scratch);
+    if (!cache->products || !cache->weights || !ex) goto fallback;
+    const aim_4c_pair_mode_basis view = aim_4c_pair_coefficient_view(basis);
+    for (int32_t mu = 0; mu < d->n_prims; ++mu) {
+        for (int32_t nu = 0; nu < d->n_prims; ++nu) {
+            const size_t pair = (size_t)mu * m + (size_t)nu;
+            aim_4c_pair_saved_product *saved = &cache->products[pair];
+            aim_4c_pair_product *product = &saved->product;
+            if (aim_4c_pair_product_build(&d->terms[mu], &d->terms[nu], ex, product) != AIM_OK)
+                goto fallback;
+            size_t offset = 0;
+            for (int k = 0; k < 3; ++k) {
+                const size_t length = (size_t)product->degree[k] + 1u;
+                memcpy(saved->rows + offset, product->axis[k], length * sizeof(double));
+                product->axis[k] = saved->rows + offset;
+                offset += length;
+            }
+            for (int32_t p = 0; p < d->n_active_spinors; ++p) {
+                for (int32_t q = 0; q < d->n_active_spinors; ++q) {
+                    const size_t pq = (size_t)p * n + (size_t)q;
+                    aim_4c_pair_weights_build(&view, mu, nu, p, q, &cache->weights[pair * n2 + pq]);
+                }
+            }
+        }
+    }
+    free(ex);
+    basis->prepared = cache;
+    return;
+
+fallback:
+    free(ex);
+    aim_4c_pair_preparation_free(cache);
+}
+
 AIM_INTERNAL AIM_MAYBE_UNUSED void aim_4c_pair_transition_basis_free(
     aim_4c_pair_transition_basis *basis)
 {
     if (!basis) return;
+    aim_4c_pair_preparation_free(basis->prepared);
     free(basis->coef_re);
     free(basis->coef_im);
     memset(basis, 0, sizeof(*basis));
@@ -760,7 +895,7 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_mode_fields_at(
     for (int32_t mu = 0; mu < d->n_prims; ++mu) {
         for (int32_t nu = 0; nu < d->n_prims; ++nu) {
             aim_4c_pair_kernel kernel;
-            rc = aim_4c_pair_primitive_kernel(&d->terms[mu], &d->terms[nu], xyz, e, &kernel);
+            rc = aim_4c_pair_primitive_kernel(&d->terms[mu], &d->terms[nu], xyz, e, NULL, &kernel);
             if (rc != AIM_OK) goto done;
             for (size_t mode = 0; mode < n_modes; ++mode) {
                 const aim_4c_pair_mode_transition *tr = &basis->transitions[mode];
@@ -899,6 +1034,8 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_fields_at(
         basis->n_prims != d->n_prims || !basis->coef_re || !basis->coef_im ||
         fields->n_spinors != d->n_active_spinors || !fields->values || !fields->correction)
         return AIM_ERR_ARG;
+    const aim_4c_pair_preparation *cache = basis->prepared;
+    if (cache && (cache->density != d || cache->terms != d->terms)) return AIM_ERR_ARG;
     int32_t rc = aim_4c_pair_transition_state_validate(d);
     if (rc != AIM_OK) return rc;
     if (!aim_coords_ok(xyz, 3)) return AIM_ERR_RANGE;
@@ -912,12 +1049,7 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_fields_at(
     memset(fields->values, 0, count * sizeof(*fields->values));
     memset(fields->correction, 0, count * sizeof(*fields->correction));
     fields->density = NULL;
-    aim_4c_pair_mode_basis coefficient_view;
-    memset(&coefficient_view, 0, sizeof(coefficient_view));
-    coefficient_view.n_spinors = basis->n_spinors;
-    coefficient_view.n_prims = basis->n_prims;
-    coefficient_view.coef_re = basis->coef_re;
-    coefficient_view.coef_im = basis->coef_im;
+    const aim_4c_pair_mode_basis coefficient_view = aim_4c_pair_coefficient_view(basis);
 
     static const int32_t curl_first_component[3] = {2, 0, 1};
     static const int32_t curl_first_derivative[3] = {1, 2, 0};
@@ -927,18 +1059,18 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_fields_at(
     for (int32_t mu = 0; mu < d->n_prims; ++mu) {
         for (int32_t nu = 0; nu < d->n_prims; ++nu) {
             aim_4c_pair_kernel kernel;
-            rc = aim_4c_pair_primitive_kernel(&d->terms[mu], &d->terms[nu], xyz, e, &kernel);
+            const size_t pair = (size_t)mu * (size_t)d->n_prims + (size_t)nu;
+            const aim_4c_pair_product *product = cache ? &cache->products[pair].product : NULL;
+            rc = aim_4c_pair_primitive_kernel(&d->terms[mu], &d->terms[nu], xyz, e, product, &kernel);
             if (rc != AIM_OK) return rc;
             for (int32_t p = 0; p < d->n_active_spinors; ++p) {
                 for (int32_t q = 0; q < d->n_active_spinors; ++q) {
                     const size_t pq = (size_t)p * n + (size_t)q;
-                    const aim_4c_pair_complex charge = aim_4c_pair_primitive_transition(
-                        &coefficient_view, mu, nu, p, q, 0);
-                    aim_4c_pair_complex current[3];
-                    for (int32_t axis = 0; axis < 3; ++axis) {
-                        current[axis] = aim_4c_pair_primitive_transition(
-                            &coefficient_view, mu, nu, p, q, axis + 1);
-                    }
+                    aim_4c_pair_weights direct;
+                    if (!cache) aim_4c_pair_weights_build(&coefficient_view, mu, nu, p, q, &direct);
+                    const aim_4c_pair_weights *weights = cache ? &cache->weights[pair * n2 + pq] : &direct;
+                    const aim_4c_pair_complex charge = weights->charge;
+                    const aim_4c_pair_complex *current = weights->current;
 
                     const size_t charge_source = (size_t)AIM_4C_PAIR_TRANSITION_CHARGE_SOURCE * n2 + pq;
                     const size_t charge_potential = (size_t)AIM_4C_PAIR_TRANSITION_CHARGE_POTENTIAL * n2 + pq;

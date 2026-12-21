@@ -225,14 +225,16 @@ typedef struct aim_4c_pair_mode_basis {
     double *coef_im;
 } aim_4c_pair_mode_basis;
 
-/* Primitive spinor coefficients without the small-reference O(n^4) ordered-mode matrix. This is
- * the immutable per-state input for point transition-field evaluation. */
+/* Primitive spinor coefficients without the small-reference O(n^4) ordered-mode matrix. The
+ * density and its arrays must remain immutable for the lifetime of the basis. Prepare once
+ * before sharing it with workers. Destroy and rebuild for any geometry, basis or state change. */
 typedef struct aim_4c_pair_transition_basis {
     const aim_wfx_4c_density *density;
     int32_t n_spinors;
     int32_t n_prims;
     double *coef_re;
     double *coef_im;
+    struct aim_4c_pair_preparation *prepared;
 } aim_4c_pair_transition_basis;
 
 enum {
@@ -598,6 +600,10 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_mode_fields_at(
 /* `basis_out` must be zero-initialized and is unchanged on failure. */
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_basis_build(
     const aim_wfx_4c_density *density, aim_4c_pair_transition_basis *basis_out);
+/* Optional, for repeated field points only. The limit covers the entire additional preparation,
+ * including temporary storage. If it cannot fit, evaluation continues by the direct path. */
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_4c_pair_transition_basis_prepare(
+    aim_4c_pair_transition_basis *basis, size_t max_bytes);
 AIM_INTERNAL AIM_MAYBE_UNUSED void aim_4c_pair_transition_basis_free(
     aim_4c_pair_transition_basis *basis);
 /* `fields_out` must be zero-initialized. One workspace is private to a caller/thread and can be
