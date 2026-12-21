@@ -338,7 +338,7 @@ static int check_pass(const mol *m, const aim_wfn *w, double *err_out, double *r
 
 /* the active integrals (tu|vw) and h_tu of the state against an explicit C1 evaluation at its orbitals: the allowed ones
  * equal, the forbidden ones zero in the state and no larger than 1e-9 in the evaluation */
-static int check_active_ints(const mol *m, const aim_wfn *w, double *worst_allowed, double *worst_forbidden)
+static int check_active_ints(const aim_wfn *w, double *worst_allowed, double *worst_forbidden)
 {
     const aim_gasscf_state *st = w->gasscf_state;
     const size_t nao = (size_t)w->nao, nn = nao * nao, na = (size_t)st->n_act;
@@ -728,7 +728,7 @@ static int run_case(const char *name)
     double err = 0.0, build_red = 1.0;
     if (m.expect_reduction && check_pass(&m, on.w, &err, &build_red)) return 1;
     double active_error = 0.0, unused_forbidden = 0.0;
-    if (check_active_ints(&m, on.w, &active_error, &unused_forbidden)) return 1;
+    if (check_active_ints(on.w, &active_error, &unused_forbidden)) return 1;
     CHECK(active_error < 1e-10, "%s: active Hamiltonian differs from independent full integrals by %.2e",
           name, active_error);
     double pair_error = 0.0, pair_red = 1.0;
