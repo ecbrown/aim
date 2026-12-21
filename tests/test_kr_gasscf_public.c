@@ -323,6 +323,166 @@ static int run_case(int32_t n_electrons)
     return ok ? 0 : 1;
 }
 
+/* Exercise catalog identity discovery through the complete public native
+ * path. The one-electron He+ STO-3G span has one Kramers pair and an exact
+ * finite O_h double-group certificate; its complete named bundle must recover
+ * the independent one-electron RKB energy and a trace-one Kramers average. */
+static int run_named_corepresentation(void)
+{
+    const double z[1] = {2.0}, xyz[3] = {0.0, 0.0, 0.0};
+    const int32_t pair_space[1] = {0};
+    const aim_kr_gasscf_spec spec = {
+        .operator_kind = AIM_KR_GASSCF_DC,
+        .n_electrons = 1,
+        .n_kramers_pairs = 1,
+        .pair_space = pair_space,
+        .n_gas = 1,
+        .gas_norb = {1},
+        .cum_min = {1},
+        .cum_max = {1},
+        .basis_name = "sto-3g",
+        .max_determinants = 2
+    };
+    aim_kr_gasscf_symmetry_catalog *catalog = NULL;
+    CHECK(aim_kr_gasscf_symmetry_catalog_create(NULL, 1, z, xyz, &spec, &catalog) == AIM_OK && catalog);
+    CHECK(aim_kr_gasscf_symmetry_catalog_operation_count(catalog) == 96);
+    const size_t catalog_count = aim_kr_gasscf_symmetry_catalog_corepresentation_count(catalog);
+    CHECK(catalog_count > 0u);
+
+    aim_kr_gasscf_result *result = NULL;
+    aim_kr_gasscf_corepresentation_identity selected_identity;
+    memset(&selected_identity, 0, sizeof(selected_identity));
+    aim_kr_gasscf_report report;
+    int32_t eligible = 0;
+    for (size_t i = 0u; i < catalog_count && !result; ++i) {
+        aim_kr_gasscf_corepresentation_identity identity;
+        CHECK(aim_kr_gasscf_symmetry_catalog_corepresentation(catalog, i, &identity) == AIM_OK);
+        if (identity.central_character != -1 || identity.time_reversal_square != -1 || identity.state_count != 2)
+            continue;
+        ++eligible;
+        const aim_kr_gasscf_corepresentation_request request = {
+            .has_bundle_id = 0,
+            .bundle_id = -1,
+            .double_group = identity.double_group,
+            .symmetry_fingerprint = identity.symmetry_fingerprint,
+            .corepresentation = identity.corepresentation,
+            .real_irrep_dimension = identity.real_irrep_dimension,
+            .schur_dimension = identity.schur_dimension,
+            .central_character = identity.central_character,
+            .time_reversal_square = identity.time_reversal_square,
+            .state_count = identity.state_count,
+            .multiplet_ordinal = 0,
+            .raw_weight = 1.0
+        };
+        aim_gasscf_ensemble_spec *states = NULL;
+        CHECK(aim_kr_gasscf_corepresentation_spec_create(1u, &request, &states) == AIM_OK && states);
+        memset(&report, 0, sizeof(report));
+        aim_kr_gasscf_result *candidate = aim_kr_gasscf_from_geometry(
+            NULL, 1, z, xyz, &spec, states, &report);
+        aim_gasscf_ensemble_spec_destroy(states);
+        if (candidate) {
+            result = candidate;
+            selected_identity = identity;
+        } else {
+            CHECK(report.ensemble.status == AIM_ERR_UNSUPPORTED);
+        }
+    }
+    CHECK(eligible > 0 && result);
+
+    /* A stale canonical fingerprint is a constructible request, but the
+     * native solver must resolve it against the rebuilt exact double group. */
+    char stale_fingerprint[128];
+    CHECK(selected_identity.symmetry_fingerprint);
+    const int fingerprint_length = snprintf(stale_fingerprint, sizeof(stale_fingerprint), "%s",
+                                            selected_identity.symmetry_fingerprint);
+    CHECK(fingerprint_length > 0 && (size_t)fingerprint_length < sizeof(stale_fingerprint));
+    stale_fingerprint[0] = stale_fingerprint[0] == '0' ? '1' : '0';
+    const aim_kr_gasscf_corepresentation_request stale_request = {
+        .has_bundle_id = 0,
+        .bundle_id = -1,
+        .double_group = selected_identity.double_group,
+        .symmetry_fingerprint = stale_fingerprint,
+        .corepresentation = selected_identity.corepresentation,
+        .real_irrep_dimension = selected_identity.real_irrep_dimension,
+        .schur_dimension = selected_identity.schur_dimension,
+        .central_character = selected_identity.central_character,
+        .time_reversal_square = selected_identity.time_reversal_square,
+        .state_count = selected_identity.state_count,
+        .multiplet_ordinal = 0,
+        .raw_weight = 1.0
+    };
+    aim_gasscf_ensemble_spec *stale_states = NULL;
+    CHECK(aim_kr_gasscf_corepresentation_spec_create(1u, &stale_request, &stale_states) == AIM_OK && stale_states);
+    aim_kr_gasscf_report stale_report;
+    aim_kr_gasscf_result *stale_result = aim_kr_gasscf_from_geometry(
+        NULL, 1, z, xyz, &spec, stale_states, &stale_report);
+    aim_gasscf_ensemble_spec_destroy(stale_states);
+    CHECK(stale_result == NULL && stale_report.ensemble.status == AIM_ERR_UNSUPPORTED);
+
+    double one, direct;
+    helium_reference(AIM_C_AU, &one, &direct);
+    aim_kr_gasscf_report solved_report;
+    aim_kr_gasscf_certificate certificate;
+    CHECK(aim_kr_gasscf_result_report(result, &solved_report) == AIM_OK);
+    CHECK(aim_kr_gasscf_result_certificate(result, &certificate) == AIM_OK);
+    CHECK(solved_report.ensemble.converged && !solved_report.ensemble.symmetry_restored &&
+          solved_report.ensemble.n_states == 2u && solved_report.n_determinants == 2);
+    CHECK(certificate.n_spinors == 2 && certificate.n_kramers_pairs == 1 &&
+          certificate.n_geometry_operations == 48 && certificate.n_spatial_operations == 48 &&
+          certificate.n_double_group_elements == 96 && certificate.symmetry_scope == AIM_KR_GASSCF_ATOMIC_FINITE_SUBGROUP &&
+          strcmp(certificate.spatial_group, "Oh") == 0);
+    CHECK(fabs(solved_report.ensemble.aggregate_energy_hartree - one) < 2e-8);
+    CHECK(aim_kr_gasscf_result_corepresentation_count(result) == 1u);
+    aim_kr_gasscf_corepresentation_request resolved_request;
+    CHECK(aim_kr_gasscf_result_corepresentation_request(result, 0u, &resolved_request) == AIM_OK);
+    CHECK(strcmp(resolved_request.double_group, selected_identity.double_group) == 0 &&
+          strcmp(resolved_request.symmetry_fingerprint, selected_identity.symmetry_fingerprint) == 0 &&
+          strcmp(resolved_request.corepresentation, selected_identity.corepresentation) == 0 &&
+          resolved_request.real_irrep_dimension == selected_identity.real_irrep_dimension &&
+          resolved_request.schur_dimension == selected_identity.schur_dimension &&
+          resolved_request.state_count == 2 && resolved_request.central_character == -1 &&
+          resolved_request.time_reversal_square == -1);
+    size_t first_state = SIZE_MAX, bundle_count = 0u;
+    CHECK(aim_kr_gasscf_result_corepresentation_state_range(result, 0u, &first_state, &bundle_count) == AIM_OK &&
+          first_state == 0u && bundle_count == 2u);
+    int32_t partner[2];
+    double phase_re[2], phase_im[2];
+    CHECK(aim_kr_gasscf_result_copy_state_time_reverse_map(result, 2u, partner, phase_re, phase_im) == AIM_OK &&
+          partner[0] == 1 && partner[1] == 0 &&
+          fabs(hypot(phase_re[0], phase_im[0]) - 1.0) < 1e-10 &&
+          hypot(phase_re[0] + phase_re[1], phase_im[0] + phase_im[1]) < 1e-10);
+    for (size_t state = 0u; state < 2u; ++state) {
+        aim_kr_gasscf_root_certificate root;
+        aim_gasscf_ensemble_state_info info;
+        CHECK(aim_kr_gasscf_result_state_corepresentation_index(result, state) == 0);
+        CHECK(aim_kr_gasscf_result_state_info(result, state, &info) == AIM_OK && info.converged &&
+              info.normalized_weight == 0.5 && info.has_physical_energy &&
+              fabs(info.physical_energy_hartree - one) < 2e-8 && strstr(info.detail, "corepresentation"));
+        CHECK(aim_kr_gasscf_result_root_certificate(result, state, &root) == AIM_OK &&
+              root.has_resolved_sector_ordinal && root.resolved_sector_ordinal == (int64_t)state &&
+              !root.has_cutoff_gap && fabs(root.eigenvalue_hartree - one) < 2e-8 &&
+              root.eigen_residual_norm_hartree < 1e-10);
+    }
+    double density_re[4], density_im[4];
+    size_t density_count = 0u;
+    CHECK(aim_kr_gasscf_result_copy_ensemble_rdm(result, 1, 4u, density_re, density_im,
+                                                  &density_count) == AIM_OK && density_count == 4u);
+    CHECK(fabs(density_re[0] - 0.5) < 1e-10 && fabs(density_re[3] - 0.5) < 1e-10 &&
+          hypot(density_re[1], density_im[1]) < 1e-10 &&
+          hypot(density_re[2], density_im[2]) < 1e-10 &&
+          fabs(density_im[0]) < 1e-10 && fabs(density_im[3]) < 1e-10);
+    double pair_re[16], pair_im[16];
+    CHECK(aim_kr_gasscf_result_copy_ensemble_rdm(result, 2, 16u, pair_re, pair_im,
+                                                  &density_count) == AIM_OK && density_count == 16u);
+    for (size_t i = 0u; i < density_count; ++i) CHECK(hypot(pair_re[i], pair_im[i]) < 1e-11);
+    /* Success here includes the public solver's exact generated-character,
+     * group-action, antiunitary and eigen-residual certificates. */
+    aim_kr_gasscf_result_destroy(stale_result);
+    aim_kr_gasscf_result_destroy(result);
+    aim_kr_gasscf_symmetry_catalog_destroy(catalog);
+    return 1;
+}
+
 /* Point H2+ in the even and odd STO-3G combinations. The collinear s
  * orbitals have no spin-orbit matrix elements. For each parity the normalized
  * RKB pencil is specified by N=<G|G>, Q=<pG|pG>, V and pVp. With u=r-P,
@@ -514,5 +674,5 @@ static int run_zero_pair(void)
 
 int main(void)
 {
-    return run_case(2) || run_case(1) || run_zero_pair();
+    return run_case(2) || run_case(1) || (run_named_corepresentation() ? 0 : 1) || run_zero_pair();
 }

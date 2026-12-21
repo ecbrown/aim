@@ -4441,8 +4441,12 @@ int32_t aim_gasscf_kr_ci_corepresentation_bundle(
         &projector_rank, tolerance, &projector_defect);
     free(identity_re); free(identity_im);
     if (rc != AIM_OK) { free(projected_re); free(projected_im); return rc; }
-    if (projector_rank < state_count || projector_rank > n_determinants ||
-        (projector_rank % state_count) != 0 || !isfinite(projector_defect)) {
+    if (projector_rank < state_count) {
+        free(projected_re); free(projected_im);
+        return AIM_ERR_UNSUPPORTED;
+    }
+    if (projector_rank > n_determinants || (projector_rank % state_count) != 0 ||
+        !isfinite(projector_defect)) {
         free(projected_re); free(projected_im);
         return AIM_ERR_PRECISION;
     }
@@ -4520,9 +4524,8 @@ int32_t aim_gasscf_kr_ci_corepresentation_bundle(
     int64_t isolated_bundle = 0;
     for (int32_t begin = 0; begin < projector_rank && rc == AIM_OK;) {
         int32_t end = begin + 1;
-        const double e_scale = fmax(1.0, fabs(eigenvalues[begin]));
         while (end < projector_rank && aim_kr_ci_degenerate(eigenvalues[begin], eigenvalues[end],
-                                                              degeneracy_tolerance * e_scale)) ++end;
+                                                              degeneracy_tolerance)) ++end;
         const int32_t cluster_size = end - begin;
         if (cluster_size % state_count != 0) { rc = AIM_ERR_PRECISION; break; }
         if (cluster_size == state_count) {
