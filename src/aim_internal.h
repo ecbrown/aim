@@ -2871,6 +2871,7 @@ AIM_INTERNAL int32_t aim_ias_solve_patch_source(
     aim_ias_patch_geometry *geom_out);
 
 AIM_INTERNAL void aim_ias_patch_geometry_free(aim_ias_patch_geometry *geom);
+AIM_INTERNAL int aim_scene_bent_hydride_axes(const aim_scene *sc, double right[3], double up[3], double origin[3]);
 AIM_INTERNAL int aim_scene_water_axes(const aim_scene *sc, double right[3], double up[3], double origin[3]);
 
 /* True O_h-symmetric Lebedev-Laikov quadrature rules on S^2 (N = 6..5810, L = 3..131).

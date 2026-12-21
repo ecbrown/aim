@@ -310,7 +310,7 @@
       let scene = null;
       let center = [0, 0, 0];
       let radius = 1;
-      let waterFrame = null;
+      let hydrideFrame = null;
       let yaw = -0.68;
       let pitch = 0.62;
       let roll = 0;
@@ -459,24 +459,23 @@
         return ELEMENTS[Math.round(atom.Z)] || `Z${atom.Z}`;
       }
 
-      // Host exporters can choose different in-plane section axes. Derive the
-      // water display frame from the recorded nuclei so the O/H orientation is stable.
-      function waterFrameFor(data) {
+      // Derive a stable bent-hydride display frame from the recorded nuclei.
+      function bentHydrideFrameFor(data) {
         if (data.atoms.length !== 3) return null;
-        const oxygen = data.atoms.filter((atom) => Math.round(atom.Z) === 8);
+        const centers = data.atoms.filter((atom) => Math.round(atom.Z) > 1);
         const hydrogens = data.atoms.filter((atom) => Math.round(atom.Z) === 1);
-        if (oxygen.length !== 1 || hydrogens.length !== 2) return null;
-        const a = hydrogens[0].xyz, b = hydrogens[1].xyz, o = oxygen[0].xyz;
+        if (centers.length !== 1 || hydrogens.length !== 2) return null;
+        const a = hydrogens[0].xyz, b = hydrogens[1].xyz, center = centers[0].xyz;
         const right = normalize3([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
         if (!right) return null;
         const midpoint = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
-        const towardO = [o[0] - midpoint[0], o[1] - midpoint[1], o[2] - midpoint[2]];
-        const alongRight = towardO[0] * right[0] + towardO[1] * right[1] + towardO[2] * right[2];
-        const up = normalize3(towardO.map((value, axis) => value - alongRight * right[axis]));
+        const towardCenter = center.map((value, axis) => value - midpoint[axis]);
+        const alongRight = towardCenter[0] * right[0] + towardCenter[1] * right[1] + towardCenter[2] * right[2];
+        const up = normalize3(towardCenter.map((value, axis) => value - alongRight * right[axis]));
         if (!up) return null;
         const normal = normalize3(cross3(right, up));
         if (!normal) return null;
-        return { origin: o.slice(0, 3), right, up, normal };
+        return { origin: center.slice(0, 3), right, up, normal };
       }
 
       function attractorLabel(attractor, index) {
@@ -607,11 +606,11 @@
 
       function projected(point, width, height, scale) {
         let x, y, z;
-        if (waterFrame) {
-          const delta = point.slice(0, 3).map((value, axis) => value - waterFrame.origin[axis]);
-          x = delta[0] * waterFrame.right[0] + delta[1] * waterFrame.right[1] + delta[2] * waterFrame.right[2];
-          y = delta[0] * waterFrame.up[0] + delta[1] * waterFrame.up[1] + delta[2] * waterFrame.up[2];
-          z = delta[0] * waterFrame.normal[0] + delta[1] * waterFrame.normal[1] + delta[2] * waterFrame.normal[2];
+        if (hydrideFrame) {
+          const delta = point.slice(0, 3).map((value, axis) => value - hydrideFrame.origin[axis]);
+          x = delta[0] * hydrideFrame.right[0] + delta[1] * hydrideFrame.right[1] + delta[2] * hydrideFrame.right[2];
+          y = delta[0] * hydrideFrame.up[0] + delta[1] * hydrideFrame.up[1] + delta[2] * hydrideFrame.up[2];
+          z = delta[0] * hydrideFrame.normal[0] + delta[1] * hydrideFrame.normal[1] + delta[2] * hydrideFrame.normal[2];
         } else {
           x = point[0] - center[0]; y = point[1] - center[1]; z = point[2] - center[2];
         }
@@ -972,7 +971,7 @@
       }
 
       function defaultPose() {
-        if (waterFrame) {
+        if (hydrideFrame) {
           yaw = 0; pitch = 0; roll = 0;
           return;
         }
@@ -988,7 +987,7 @@
         const section = scene?.basin_sections?.sections?.[0];
         if (!section) return;
         stopSpin();
-        if (waterFrame) {
+        if (hydrideFrame) {
           yaw = 0; pitch = 0; roll = 0;
         } else {
           alignToSection(section);
@@ -1159,7 +1158,7 @@
         const data = await response.json();
         validateScene(data);
         scene = data;
-        waterFrame = waterFrameFor(data);
+        hydrideFrame = bentHydrideFrameFor(data);
         center = data.bounds_min.map((lo, index) => (lo + data.bounds_max[index]) / 2);
         radius = Math.hypot(...data.bounds_max.map((hi, index) => (hi - data.bounds_min[index]) / 2));
         if (!(radius > 0) || !Number.isFinite(radius)) radius = 1;

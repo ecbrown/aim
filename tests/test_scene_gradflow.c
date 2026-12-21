@@ -137,9 +137,9 @@ static void water_rotate_translate(const double local[3], double xyz[3])
     xyz[2] = ry[2] + 0.8;
 }
 
-static int water_svg_orientation_case(void)
+static int bent_hydride_svg_orientation_case(double center_z)
 {
-    double z[3] = {8.0, 1.0, 1.0};
+    double z[3] = {center_z, 1.0, 1.0};
     const double local[9] = {0.0, 0.0, 0.0, -1.1, -0.8, 0.0, 1.1, -0.8, 0.0};
     double xyz[9];
     for (int32_t atom = 0; atom < 3; ++atom)
@@ -151,7 +151,7 @@ static int water_svg_orientation_case(void)
     scene.n_atoms = 3;
     scene.atom_Z = z;
     scene.atom_xyz = xyz;
-    (void)snprintf(scene.title, sizeof(scene.title), "Arbitrarily oriented water");
+    (void)snprintf(scene.title, sizeof(scene.title), "Arbitrarily oriented bent hydride Z=%.0f", center_z);
     for (int axis = 0; axis < 3; ++axis) {
         scene.bounds_min[axis] = DBL_MAX;
         scene.bounds_max[axis] = -DBL_MAX;
@@ -162,16 +162,16 @@ static int water_svg_orientation_case(void)
         }
     }
 
-    const char *svg_path = "test_scene_gradflow_water_orientation.svg";
+    const char *svg_path = "test_scene_gradflow_hydride_orientation.svg";
     if (aim_scene_export_svg(&scene, svg_path) != AIM_OK) {
         (void)remove(svg_path);
-        fprintf(stderr, "FAIL: water orientation SVG export\n");
+        fprintf(stderr, "FAIL: bent hydride Z=%.0f orientation SVG export\n", center_z);
         return 1;
     }
     FILE *fp = fopen(svg_path, "rb");
     if (!fp) {
         (void)remove(svg_path);
-        fprintf(stderr, "FAIL: water orientation SVG open\n");
+        fprintf(stderr, "FAIL: bent hydride Z=%.0f orientation SVG open\n", center_z);
         return 1;
     }
     double x[3] = {0.0, 0.0, 0.0}, y[3] = {0.0, 0.0, 0.0};
@@ -191,11 +191,11 @@ static int water_svg_orientation_case(void)
         fabs(x[1] - x[0]) < 1e-6 || fabs(x[2] - x[0]) < 1e-6 ||
         fabs(x[1] + x[2] - 2.0 * x[0]) > 1e-9 || fabs(y[1] - y[2]) > 1e-9 ||
         !(y[0] < y[1] && y[0] < y[2])) {
-        fprintf(stderr, "FAIL: upright water SVG (atoms=%d O=(%.12g,%.12g) H=(%.12g,%.12g),(%.12g,%.12g))\n",
-                (int)n_atoms, x[0], y[0], x[1], y[1], x[2], y[2]);
+        fprintf(stderr, "FAIL: upright bent hydride Z=%.0f SVG (atoms=%d center=(%.12g,%.12g) H=(%.12g,%.12g),(%.12g,%.12g))\n",
+                center_z, (int)n_atoms, x[0], y[0], x[1], y[1], x[2], y[2]);
         return 1;
     }
-    printf("water SVG: oxygen centered; hydrogen atoms level, symmetric, and below after rigid rotation\n");
+    printf("Bent hydride Z=%.0f SVG: center aligned; hydrogen atoms level below after rigid rotation\n", center_z);
     return 0;
 }
 
@@ -266,7 +266,7 @@ static int water_case(void)
 
 int main(void)
 {
-    if (water_svg_orientation_case()) return 1;
+    if (bent_hydride_svg_orientation_case(8.0) || bent_hydride_svg_orientation_case(16.0)) return 1;
     if (o2_case()) return 1;
     return water_case();
 }

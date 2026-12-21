@@ -118,7 +118,7 @@ static void aim_wasm_cross(const double a[3], const double b[3], double result[3
     result[2] = a[0] * b[1] - a[1] * b[0];
 }
 
-static int aim_wasm_sample_water_mirror(const aim_wfn *wfn, const struct aim_wasm_slice *plane,
+static int aim_wasm_sample_hydride_mirror(const aim_wfn *wfn, const struct aim_wasm_slice *plane,
                                         const double normal[3])
 {
     static const double offsets[][3] = {
@@ -239,7 +239,7 @@ static int aim_wasm_slices(aim_ctx *ctx, char **out, size_t *len, size_t *cap, c
         }
     }
     double right[3], up[3], normal[3], origin[3];
-    if (count <= MAX_PLANES - 2 && aim_scene_water_axes(sc, right, up, origin)) {
+    if (count <= MAX_PLANES - 2 && aim_scene_bent_hydride_axes(sc, right, up, origin)) {
         aim_wasm_cross(right, up, normal);
         for (int side = 0; side < 2; ++side) {
             const double *plane_normal = side ? right : normal;
@@ -255,7 +255,7 @@ static int aim_wasm_slices(aim_ctx *ctx, char **out, size_t *len, size_t *cap, c
             memcpy(plane.u, side ? normal : right, sizeof(right));
             memcpy(plane.v, up, sizeof(up));
             plane.span = aim_scene_contour_span(sc, origin, plane.u, plane.v);
-            if (aim_wasm_sample_water_mirror(wfn, &plane, plane_normal)) planes[count++] = plane;
+            if (aim_wasm_sample_hydride_mirror(wfn, &plane, plane_normal)) planes[count++] = plane;
         }
     }
     if (count == 0) {
@@ -465,7 +465,7 @@ static int aim_wasm_graph(char **out, size_t *len, size_t *cap, const aim_scene 
             !aim_wasm_append(out, len, cap, "}")) return 0;
     }
     double right[3], up[3];
-    if (aim_scene_water_axes(sc, right, up, NULL)) {
+    if (aim_scene_bent_hydride_axes(sc, right, up, NULL)) {
         if (!aim_wasm_append(out, len, cap, "],\"camera_axes\":[") ||
             !aim_wasm_xyz(out, len, cap, right) || !aim_wasm_append(out, len, cap, ",") ||
             !aim_wasm_xyz(out, len, cap, up)) return 0;

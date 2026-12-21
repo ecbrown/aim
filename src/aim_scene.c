@@ -177,28 +177,28 @@ static double aim_scene_dot(const double x[3], const double y[3])
     return x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
 }
 
-/* Camera axes only: horizontal H–H baseline and oxygen above it. */
-AIM_INTERNAL int aim_scene_water_axes(const aim_scene *sc, double right[3], double up[3], double origin[3])
+/* Display frame for a bent H–X–H geometry, without changing any coordinates. */
+AIM_INTERNAL int aim_scene_bent_hydride_axes(const aim_scene *sc, double right[3], double up[3], double origin[3])
 {
-    if (sc->n_atoms != 3) {
+    if (!sc || sc->n_atoms != 3) {
         return 0;
     }
-    const double *oxygen = NULL, *h[2];
+    const double *center = NULL, *h[2];
     int n_h = 0;
     for (int a = 0; a < 3; ++a) {
         if (sc->atom_Z[a] == 1 && n_h < 2) {
             h[n_h++] = sc->atom_xyz + 3 * a;
-        } else if (sc->atom_Z[a] == 8) {
-            oxygen = sc->atom_xyz + 3 * a;
+        } else if (sc->atom_Z[a] > 1) {
+            center = sc->atom_xyz + 3 * a;
         }
     }
-    if (!oxygen || n_h != 2) {
+    if (!center || n_h != 2) {
         return 0;
     }
     double u[3], v[3];
     for (int j = 0; j < 3; ++j) {
         u[j] = h[1][j] - h[0][j];
-        v[j] = oxygen[j] - (0.5 * h[0][j] + 0.5 * h[1][j]);
+        v[j] = center[j] - (0.5 * h[0][j] + 0.5 * h[1][j]);
     }
     double width = hypot(hypot(u[0], u[1]), u[2]);
     if (!(width > 0) || !isfinite(width)) {
@@ -220,9 +220,18 @@ AIM_INTERNAL int aim_scene_water_axes(const aim_scene *sc, double right[3], doub
         up[j] = v[j] / height;
     }
     if (origin) {
-        memcpy(origin, oxygen, 3 * sizeof(double));
+        memcpy(origin, center, 3 * sizeof(double));
     }
     return 1;
+}
+
+/* The water-only manual renderers retain their original element check. */
+AIM_INTERNAL int aim_scene_water_axes(const aim_scene *sc, double right[3], double up[3], double origin[3])
+{
+    if (!sc || sc->n_atoms != 3) return 0;
+    for (int a = 0; a < 3; ++a)
+        if (sc->atom_Z[a] == 8) return aim_scene_bent_hydride_axes(sc, right, up, origin);
+    return 0;
 }
 
 static void aim_scene_pick_plane(const aim_scene *sc, double origin[3], double u[3], double v[3])
@@ -235,6 +244,9 @@ static void aim_scene_pick_plane(const aim_scene *sc, double origin[3], double u
     v[1] = 1;
     v[2] = 0;
     if (!sc || sc->n_atoms < 1) {
+        return;
+    }
+    if (aim_scene_bent_hydride_axes(sc, u, v, origin)) {
         return;
     }
     for (int32_t a = 0; a < sc->n_atoms; ++a) {
@@ -2272,7 +2284,7 @@ static void aim_write_scene_json_body(FILE *fp, const aim_scene *sc, int web_cam
     fputs(",\n  \"bounds_max\":", fp);
     aim_scene_vec_json(fp, sc->bounds_max);
     double right[3], up[3];
-    if (web_camera && aim_scene_water_axes(sc, right, up, NULL)) {
+    if (web_camera && aim_scene_bent_hydride_axes(sc, right, up, NULL)) {
         fputs(",\n  \"camera_axes\":[", fp);
         aim_scene_vec_json(fp, right);
         fputc(',', fp);
@@ -2536,8 +2548,8 @@ int32_t aim_scene_export_svg(const aim_scene *sc, const char *out_path)
         return AIM_ERR_ARG;
     }
     aim_scene_projection view = {0};
-    int water = aim_scene_water_axes(sc, view.u, view.v, view.org);
-    if (!water) {
+    int hydride = aim_scene_bent_hydride_axes(sc, view.u, view.v, view.org);
+    if (!hydride) {
         aim_scene_pick_plane(sc, view.org, view.u, view.v);
     }
     double low[2] = {DBL_MAX, DBL_MAX}, high[2] = {-DBL_MAX, -DBL_MAX};
@@ -2555,9 +2567,9 @@ int32_t aim_scene_export_svg(const aim_scene *sc, const char *out_path)
             high[j] = fmax(high[j], xy[j]);
         }
     }
-    view.mid[0] = water ? 0 : low[0] * 0.5 + high[0] * 0.5;
+    view.mid[0] = hydride ? 0 : low[0] * 0.5 + high[0] * 0.5;
     view.mid[1] = low[1] * 0.5 + high[1] * 0.5;
-    double width = water ? 2 * fmax(fabs(low[0]), fabs(high[0])) : high[0] - low[0];
+    double width = hydride ? 2 * fmax(fabs(low[0]), fabs(high[0])) : high[0] - low[0];
     double span = fmax(1, fmax(width, high[1] - low[1]));
     if (!isfinite(span)) {
         return AIM_ERR_RANGE;
