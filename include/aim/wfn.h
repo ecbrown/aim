@@ -207,6 +207,28 @@ typedef struct aim_scf_solve_report {
     char    detail[200];            /* empty on success, otherwise the reason in words */
 } aim_scf_solve_report;
 
+/* Native unrestricted-HF report. The nested SCF report contains convergence,
+ * exact joint alpha/beta tangent stability, HVP and aggregate diagnostics.
+ * The additional fields retain the two spin-channel gradient and metric
+ * diagnostics separately. */
+typedef struct aim_uhf_solve_report {
+    aim_scf_solve_report scf;
+    int32_t n_alpha;
+    int32_t n_beta;
+    int32_t n_alpha_rotations;
+    int32_t n_beta_rotations;
+    double alpha_orbital_gradient_max;
+    double beta_orbital_gradient_max;
+    double alpha_overlap_defect;
+    double beta_overlap_defect;
+    double alpha_seed_overlap_defect;
+    double beta_seed_overlap_defect;
+    int32_t alpha_aufbau_ok;
+    int32_t beta_aufbau_ok;
+    double alpha_aufbau_gap;
+    double beta_aufbau_gap;
+} aim_uhf_solve_report;
+
 /* Experimental preview for 0.0.4: refine a supported scalar determinant in the Hamiltonian and exact AO basis carried by seed_wfn.
  * The seed is immutable; the returned wavefunction is independently owned. multiplicity = 0 infers
  * the seed's high-spin ROHF target (or closed-shell RHF); positive values select that target and must
@@ -230,6 +252,38 @@ AIM_API aim_wfn *aim_wfn_run_scf(
     const aim_wfn *seed_wfn,
     int32_t multiplicity,
     aim_scf_solve_report *report_out);
+
+/* Explicit real scalar UHF refinement. n_alpha/n_beta are integer electron
+ * counts carried through two independent spatial-orbital frames. The exact
+ * analytic Newton Hessian includes cross-spin Coulomb response and separate
+ * same-spin exchange response. The full joint tangent inertia is reported for
+ * spaces of at most 64 rotations; larger spaces remain unclassified. This
+ * entry point accepts supported scalar determinant seeds. An initially
+ * stationary unstable seed is refused as a root-preserving request. State-
+ * specific WFX identity and attached state/RDM archives are refused because
+ * the newly optimized determinant has a different state identity and no
+ * matching source archive. */
+AIM_API aim_wfn *aim_wfn_run_uhf(
+    aim_ctx *ctx,
+    const aim_wfn *seed_wfn,
+    int32_t n_alpha,
+    int32_t n_beta,
+    aim_uhf_solve_report *report_out);
+
+/* Test-basis geometry convenience entry for explicit UHF spin populations.
+ * The returned determinant is computed with the native code-test Gaussian
+ * basis described for aim_wfn_from_geometry; it is suitable for code and
+ * density exercises, not chemistry-quality energy claims. */
+AIM_API aim_wfn *aim_wfn_from_geometry_uhf(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *nuclear_charges,
+    const double *atom_xyz,
+    int32_t net_charge,
+    int32_t n_alpha,
+    int32_t n_beta,
+    double *scf_energy_out,
+    aim_uhf_solve_report *report_out);
 
 /* Uniform electric field in atomic units (NULL for zero). The total SCF energy includes the
  * electronic +E.r and nuclear -sum_A Z_A E.R_A terms about the coordinate origin. */

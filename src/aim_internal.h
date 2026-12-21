@@ -483,6 +483,16 @@ AIM_INTERNAL int32_t aim_scf_hessian_apply(
     const int32_t *pair_p, const int32_t *pair_q, int32_t nrot,
     const double *x, double *hx);
 
+/* Exact unrestricted-HF Hessian action in two independent occupied/virtual orbital charts.
+ * pair_spin selects alpha (0) or beta (1) for each coordinate. */
+AIM_INTERNAL int32_t aim_scf_uhf_hessian_apply(
+    aim_ctx *ctx, const aim_ints *ints,
+    int32_t nao, int32_t m, int32_t n_alpha, int32_t n_beta,
+    const double *C_alpha, const double *C_beta,
+    const double *F_alpha_mo, const double *F_beta_mo,
+    const int32_t *pair_spin, const int32_t *pair_p, const int32_t *pair_q, int32_t nrot,
+    const double *x, double *hx);
+
 /* Exact HF energy change for the Cayley-chart delta rotation and base-frame Fock matrices.
  * The returned value is E(trial)-E(base), evaluated as a quadratic density increment. */
 AIM_INTERNAL int32_t aim_scf_hf_energy_change(

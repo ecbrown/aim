@@ -698,16 +698,215 @@ int main(void)
             memcpy(li->no_spin, saved_spin, sizeof(saved_spin));
             li->nelec = saved_nelec;
         }
+        int uhf_state_identity_refusal_ok = 0;
+        if (li) {
+            const int32_t saved_wfx_state = li->wfx_state;
+            const int32_t saved_density_kind = li->wfx_density_kind;
+            const aim_wfx_state_identity saved_identity = li->wfx_identity;
+            li->wfx_state = 1;
+            li->wfx_density_kind = AIM_WFX_CI_UNRELAXED;
+            li->wfx_identity.identity_record_present = 1;
+            li->wfx_identity.state_id = 17;
+            aim_uhf_solve_report state_report = {0};
+            aim_wfn *state_refined = aim_wfn_run_uhf(ctx, li, 2, 1, &state_report);
+            uhf_state_identity_refusal_ok = !state_refined && state_report.scf.status == AIM_ERR_UNSUPPORTED &&
+                strstr(state_report.scf.detail, "state-specific WFX seed") != NULL;
+            if (!uhf_state_identity_refusal_ok)
+                fprintf(stderr, "FAIL: UHF refuses to reuse a source WFX state identity (status %d): %s\n",
+                        (int)state_report.scf.status, state_report.scf.detail);
+            aim_wfn_destroy(state_refined);
+            li->wfx_state = saved_wfx_state;
+            li->wfx_density_kind = saved_density_kind;
+            li->wfx_identity = saved_identity;
+        }
+        aim_uhf_solve_report uhf_report = {0};
+        aim_wfn *uhf = li ? aim_wfn_run_uhf(ctx, li, 2, 1, &uhf_report) : NULL;
+        const int uhf_stationary_ok = uhf && uhf_report.scf.status == AIM_OK &&
+            uhf_report.scf.converged && uhf_report.scf.stationary &&
+            uhf_report.n_alpha == 2 && uhf_report.n_beta == 1 &&
+            uhf_report.alpha_orbital_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL &&
+            uhf_report.beta_orbital_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL &&
+            uhf_report.alpha_overlap_defect <= 1e-9 && uhf_report.beta_overlap_defect <= 1e-9 &&
+            uhf_report.scf.stability_status != AIM_SCF_STABILITY_UNSTABLE &&
+            fabs(uhf_report.scf.energy_ha - e_li) < 1e-8;
+        if (!uhf_stationary_ok)
+            fprintf(stderr, "FAIL: explicit native UHF preserved the stationary Li seed (status %d, gradients %.3e/%.3e): %s\n",
+                    (int)uhf_report.scf.status, uhf_report.alpha_orbital_gradient_max,
+                    uhf_report.beta_orbital_gradient_max, uhf_report.scf.detail);
+        int uhf_spin_swap_ok = 0;
+        if (li && li->no_spin && uhf) {
+            int32_t open_orbital = -1;
+            for (int32_t i = 0; i < li->n_no; ++i)
+                if (fabs(li->no_occ[i] - 1.0) <= 1e-6) open_orbital = i;
+            if (open_orbital >= 0) {
+                const uint8_t saved_spin = li->no_spin[open_orbital];
+                li->no_spin[open_orbital] = AIM_SPIN_BETA;
+                aim_uhf_solve_report swapped_report = {0};
+                aim_wfn *swapped = aim_wfn_run_uhf(ctx, li, 1, 2, &swapped_report);
+                uhf_spin_swap_ok = swapped && swapped_report.scf.status == AIM_OK &&
+                    swapped_report.scf.stationary && swapped_report.n_alpha == 1 && swapped_report.n_beta == 2 &&
+                    fabs(swapped_report.scf.energy_ha - uhf_report.scf.energy_ha) < 1e-8;
+                if (!uhf_spin_swap_ok)
+                    fprintf(stderr, "FAIL: explicit UHF spin-swapped Li seed keeps equal zero-field energy (status %d): %s\n",
+                            (int)swapped_report.scf.status, swapped_report.scf.detail);
+                aim_wfn_destroy(swapped);
+                li->no_spin[open_orbital] = saved_spin;
+            }
+        }
+        int uhf_nonstationary_ok = 0;
+        if (li && uhf && li->no_C) {
+            const size_t ncoeff = (size_t)li->n_no * (size_t)li->nao;
+            double *saved = (double *)malloc(ncoeff * sizeof(double));
+            const size_t nn = (size_t)li->nao * (size_t)li->nao;
+            double *S = (double *)calloc(nn, sizeof(double));
+            double *T = (double *)calloc(nn, sizeof(double));
+            double *V = (double *)calloc(nn, sizeof(double));
+            double *virt = (double *)calloc((size_t)li->nao, sizeof(double));
+            int32_t open_orbital = -1;
+            if (saved) memcpy(saved, li->no_C, ncoeff * sizeof(double));
+            for (int32_t i = 0; i < li->n_no; ++i)
+                if (fabs(li->no_occ[i] - 1.0) <= 1e-6) open_orbital = i;
+            int perturbed = 0;
+            if (saved && S && T && V && virt && open_orbital >= 0 && aim_md_int1e(li, S, T, V) == AIM_OK) {
+                for (int32_t basis = 0; basis < li->nao && !perturbed; ++basis) {
+                    memset(virt, 0, (size_t)li->nao * sizeof(double));
+                    virt[basis] = 1.0;
+                    for (int32_t p = 0; p < li->n_no; ++p) {
+                        if (li->no_occ[p] <= 0.0) continue;
+                        double projection = 0.0;
+                        for (int32_t mu = 0; mu < li->nao; ++mu)
+                            for (int32_t nu = 0; nu < li->nao; ++nu)
+                                projection += virt[mu] * S[(size_t)mu * (size_t)li->nao + (size_t)nu] *
+                                    saved[(size_t)p * (size_t)li->nao + (size_t)nu];
+                        for (int32_t mu = 0; mu < li->nao; ++mu)
+                            virt[mu] -= projection * saved[(size_t)p * (size_t)li->nao + (size_t)mu];
+                    }
+                    double norm2 = 0.0;
+                    for (int32_t mu = 0; mu < li->nao; ++mu)
+                        for (int32_t nu = 0; nu < li->nao; ++nu)
+                            norm2 += virt[mu] * S[(size_t)mu * (size_t)li->nao + (size_t)nu] * virt[nu];
+                    if (norm2 > 1e-8) {
+                        const double inv = 1.0 / sqrt(norm2), theta = 0.15;
+                        for (int32_t mu = 0; mu < li->nao; ++mu)
+                            li->no_C[(size_t)open_orbital * (size_t)li->nao + (size_t)mu] =
+                                cos(theta) * saved[(size_t)open_orbital * (size_t)li->nao + (size_t)mu] +
+                                sin(theta) * inv * virt[mu];
+                        perturbed = 1;
+                    }
+                }
+            }
+            aim_uhf_solve_report near_report = {0};
+            aim_wfn *near = perturbed ? aim_wfn_run_uhf(ctx, li, 2, 1, &near_report) : NULL;
+            uhf_nonstationary_ok = near && near_report.scf.status == AIM_OK && near_report.scf.stationary &&
+                near_report.scf.iterations > 0 && near_report.alpha_orbital_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL &&
+                near_report.beta_orbital_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL &&
+                fabs(near_report.scf.energy_ha - e_li) < 1e-7;
+            if (!uhf_nonstationary_ok)
+                fprintf(stderr, "FAIL: explicit UHF refines a nonstationary spin-block seed (status %d, iterations %d): %s\n",
+                        (int)near_report.scf.status, (int)near_report.scf.iterations, near_report.scf.detail);
+            aim_wfn_destroy(near);
+            if (saved) memcpy(li->no_C, saved, ncoeff * sizeof(double));
+            free(saved); free(S); free(T); free(V); free(virt);
+        }
+        const double h3_z[3] = {1.0, 1.0, 1.0};
+        const double h3_xyz[9] = {0.0, 0.0, 0.0, 1.25, 0.0, 0.0, 0.18, 1.13, 0.0};
+        aim_uhf_solve_report h3_alpha_report = {0}, h3_beta_report = {0};
+        double h3_alpha_energy = NAN, h3_beta_energy = NAN;
+        aim_wfn *h3_alpha = aim_wfn_from_geometry_uhf(ctx, 3, h3_z, h3_xyz, 0, 3, 0,
+                                                       &h3_alpha_energy, &h3_alpha_report);
+        aim_wfn *h3_beta = aim_wfn_from_geometry_uhf(ctx, 3, h3_z, h3_xyz, 0, 0, 3,
+                                                      &h3_beta_energy, &h3_beta_report);
+        int32_t h3_alpha_singles = 0, h3_beta_singles = 0;
+        int h3_spin_labels_ok = h3_alpha && h3_beta && h3_alpha->no_spin && h3_beta->no_spin;
+        if (h3_spin_labels_ok) {
+            for (int32_t i = 0; i < h3_alpha->n_no; ++i) {
+                if (fabs(h3_alpha->no_occ[i] - 1.0) <= AIM_OCC_TOL) {
+                    if (h3_alpha->no_spin[i] == AIM_SPIN_ALPHA) ++h3_alpha_singles;
+                    else h3_spin_labels_ok = 0;
+                }
+            }
+            for (int32_t i = 0; i < h3_beta->n_no; ++i) {
+                if (fabs(h3_beta->no_occ[i] - 1.0) <= AIM_OCC_TOL) {
+                    if (h3_beta->no_spin[i] == AIM_SPIN_BETA) ++h3_beta_singles;
+                    else h3_spin_labels_ok = 0;
+                }
+            }
+        }
+        const int uhf_multiple_open_geometry_ok = h3_spin_labels_ok && h3_alpha_singles == 3 &&
+            h3_beta_singles == 3 && h3_alpha_report.scf.status == AIM_OK && h3_beta_report.scf.status == AIM_OK &&
+            h3_alpha_report.scf.converged && h3_beta_report.scf.converged &&
+            h3_alpha_report.n_alpha == 3 && h3_alpha_report.n_beta == 0 &&
+            h3_beta_report.n_alpha == 0 && h3_beta_report.n_beta == 3 &&
+            isfinite(h3_alpha_energy) && isfinite(h3_beta_energy) &&
+            fabs(h3_alpha_energy - h3_beta_energy) < 1e-8;
+        if (!uhf_multiple_open_geometry_ok)
+            fprintf(stderr, "FAIL: geometry UHF labels all three open orbitals in the requested spin sector "
+                            "(alpha/beta statuses %d/%d, labels %d/%d): %s | %s\n",
+                    (int)h3_alpha_report.scf.status, (int)h3_beta_report.scf.status,
+                    h3_alpha_singles, h3_beta_singles,
+                    h3_alpha_report.scf.detail, h3_beta_report.scf.detail);
+        const double h2_stretch_z[2] = {1.0, 1.0};
+        const double h2_stretch_xyz[6] = {0.0, 0.0, -2.0, 0.0, 0.0, 2.0};
+        double h2_stretch_rhf_energy = NAN, h2_stretch_uhf_energy = NAN;
+        aim_wfn *h2_stretch_rhf = aim_wfn_from_geometry(ctx, 2, h2_stretch_z, h2_stretch_xyz,
+                                                        0, 1, &h2_stretch_rhf_energy);
+        aim_uhf_solve_report h2_stretch_report = {0};
+        aim_wfn *h2_stretch_uhf = aim_wfn_from_geometry_uhf(ctx, 2, h2_stretch_z, h2_stretch_xyz,
+                                                             0, 1, 1, &h2_stretch_uhf_energy,
+                                                             &h2_stretch_report);
+        int32_t h2_alpha_orbital = -1, h2_beta_orbital = -1;
+        if (h2_stretch_uhf && h2_stretch_uhf->no_spin)
+            for (int32_t i = 0; i < h2_stretch_uhf->n_no; ++i) {
+                if (fabs(h2_stretch_uhf->no_occ[i] - 1.0) > AIM_OCC_TOL) continue;
+                if (h2_stretch_uhf->no_spin[i] == AIM_SPIN_ALPHA) h2_alpha_orbital = i;
+                else if (h2_stretch_uhf->no_spin[i] == AIM_SPIN_BETA) h2_beta_orbital = i;
+            }
+        double h2_spin_projector_difference = 0.0;
+        if (h2_alpha_orbital >= 0 && h2_beta_orbital >= 0) {
+            const double *ca = h2_stretch_uhf->no_C + (size_t)h2_alpha_orbital * (size_t)h2_stretch_uhf->nao;
+            const double *cb = h2_stretch_uhf->no_C + (size_t)h2_beta_orbital * (size_t)h2_stretch_uhf->nao;
+            for (int32_t mu = 0; mu < h2_stretch_uhf->nao; ++mu)
+                for (int32_t nu = 0; nu < h2_stretch_uhf->nao; ++nu)
+                    h2_spin_projector_difference = fmax(h2_spin_projector_difference,
+                        fabs(ca[mu] * ca[nu] - cb[mu] * cb[nu]));
+        }
+        const int uhf_stretched_h2_broken_ok = h2_stretch_rhf && h2_stretch_uhf &&
+            h2_stretch_report.scf.status == AIM_OK && h2_stretch_report.scf.converged &&
+            h2_stretch_report.scf.stationary &&
+            h2_stretch_report.scf.stability_status == AIM_SCF_STABILITY_STABLE &&
+            h2_stretch_report.alpha_orbital_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL &&
+            h2_stretch_report.beta_orbital_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL &&
+            h2_alpha_orbital >= 0 && h2_beta_orbital >= 0 && h2_spin_projector_difference > 1e-2 &&
+            isfinite(h2_stretch_rhf_energy) && isfinite(h2_stretch_uhf_energy) &&
+            h2_stretch_uhf_energy < h2_stretch_rhf_energy - 1e-5;
+        if (!uhf_stretched_h2_broken_ok)
+            fprintf(stderr, "FAIL: stretched H2 reaches a stable spin-broken UHF solution "
+                            "(status %d, inertia %d, spin projector delta %.3e, RHF/UHF %.9f/%.9f): %s\n",
+                    (int)h2_stretch_report.scf.status, (int)h2_stretch_report.scf.stability_status,
+                    h2_spin_projector_difference, h2_stretch_rhf_energy, h2_stretch_uhf_energy,
+                    h2_stretch_report.scf.detail);
         if (!normal_rohf_ok || !rohf_ok || !target_ok || !imported_seed_ok ||
-            !spin_flip_ok || !mixed_spin_refusal_ok) {
+            !spin_flip_ok || !mixed_spin_refusal_ok || !uhf_state_identity_refusal_ok || !uhf_stationary_ok ||
+            !uhf_spin_swap_ok || !uhf_nonstationary_ok || !uhf_multiple_open_geometry_ok ||
+            !uhf_stretched_h2_broken_ok) {
             fprintf(stderr, "FAIL: imported high-spin ROHF seed was not stationary (status %d, grad %.3e)\n",
                     (int)report.status, report.orbital_gradient_max);
+            aim_wfn_destroy(uhf);
+            aim_wfn_destroy(h3_alpha);
+            aim_wfn_destroy(h3_beta);
+            aim_wfn_destroy(h2_stretch_rhf);
+            aim_wfn_destroy(h2_stretch_uhf);
             aim_wfn_destroy(wrong_target);
             aim_wfn_destroy(refined);
             aim_wfn_destroy(li);
             aim_ctx_destroy(ctx);
             return 1;
         }
+        aim_wfn_destroy(uhf);
+        aim_wfn_destroy(h3_alpha);
+        aim_wfn_destroy(h3_beta);
+        aim_wfn_destroy(h2_stretch_rhf);
+        aim_wfn_destroy(h2_stretch_uhf);
         aim_wfn_destroy(wrong_target);
         aim_wfn_destroy(refined);
         aim_wfn_destroy(li);

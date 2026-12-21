@@ -892,6 +892,270 @@ static int check_trial_delta_resolution_policy(void)
     return failures == failures_before;
 }
 
+static int dense_uhf_fock_mo(
+    int32_t nao, int32_t m, int32_t n_alpha, int32_t n_beta,
+    const double *C_alpha, const double *C_beta, const double *h, const double *eri,
+    double *F_alpha_mo, double *F_beta_mo, double *F_alpha, double *F_beta)
+{
+    const size_t nn = (size_t)nao * (size_t)nao;
+    double *work = (double *)calloc(6u * nn, sizeof(double));
+    if (!work) return 0;
+    double *D_alpha = work, *D_beta = D_alpha + nn;
+    double *J_alpha = D_beta + nn, *K_alpha = J_alpha + nn;
+    double *J_beta = K_alpha + nn, *K_beta = J_beta + nn;
+    for (int32_t mu = 0; mu < nao; ++mu)
+        for (int32_t nu = 0; nu < nao; ++nu) {
+            for (int32_t p = 0; p < n_alpha; ++p)
+                D_alpha[ao2_index(nao, mu, nu)] += C_alpha[(size_t)mu * (size_t)m + (size_t)p] *
+                                                       C_alpha[(size_t)nu * (size_t)m + (size_t)p];
+            for (int32_t p = 0; p < n_beta; ++p)
+                D_beta[ao2_index(nao, mu, nu)] += C_beta[(size_t)mu * (size_t)m + (size_t)p] *
+                                                     C_beta[(size_t)nu * (size_t)m + (size_t)p];
+        }
+    dense_jk(nao, eri, D_alpha, J_alpha, K_alpha);
+    dense_jk(nao, eri, D_beta, J_beta, K_beta);
+    for (size_t u = 0; u < nn; ++u) {
+        F_alpha[u] = h[u] + J_alpha[u] + J_beta[u] - K_alpha[u];
+        F_beta[u] = h[u] + J_alpha[u] + J_beta[u] - K_beta[u];
+    }
+    transform_fock_to_mo(nao, m, C_alpha, F_alpha, F_alpha_mo);
+    transform_fock_to_mo(nao, m, C_beta, F_beta, F_beta_mo);
+    free(work);
+    return 1;
+}
+
+static int dense_uhf_hvp_reference(
+    int32_t nao, int32_t m, int32_t n_alpha, int32_t n_beta,
+    const double *C_alpha, const double *C_beta, const double *h, const double *eri,
+    const int32_t *pair_spin, const int32_t *pair_p, const int32_t *pair_q, int32_t nrot,
+    const double *x, double *hx)
+{
+    const size_t nn = (size_t)nao * (size_t)nao;
+    const size_t mm = (size_t)m * (size_t)m;
+    double *work = (double *)calloc(20u * nn + 14u * mm, sizeof(double));
+    if (!work) return 0;
+    double *F_alpha = work, *F_beta = F_alpha + nn;
+    double *F_alpha_mo = F_beta + nn, *F_beta_mo = F_alpha_mo + mm;
+    double *K_alpha = F_beta_mo + mm, *K_beta = K_alpha + mm;
+    double *B_alpha = K_beta + mm, *B_beta = B_alpha + mm;
+    double *D_alpha = B_beta + mm, *D_beta = D_alpha + nn;
+    double *J_alpha = D_beta + nn, *K1_alpha = J_alpha + nn;
+    double *J_beta = K1_alpha + nn, *K1_beta = J_beta + nn;
+    double *dF_alpha = K1_beta + nn, *dF_beta = dF_alpha + nn;
+    double *dF_alpha_mo = dF_beta + nn, *dF_beta_mo = dF_alpha_mo + mm;
+    double *tmp = dF_beta_mo + mm, *comm_a = tmp + nn, *comm_b = comm_a + mm;
+    double *scratch = comm_b + mm;
+    if (!dense_uhf_fock_mo(nao, m, n_alpha, n_beta, C_alpha, C_beta, h, eri,
+                           F_alpha_mo, F_beta_mo, F_alpha, F_beta)) {
+        free(work);
+        return 0;
+    }
+    for (int32_t k = 0; k < nrot; ++k) {
+        const int32_t spin = pair_spin[k], p = pair_p[k], q = pair_q[k];
+        double *Krot = spin == 0 ? K_alpha : K_beta;
+        Krot[ao2_index(m, p, q)] += x[k];
+        Krot[ao2_index(m, q, p)] -= x[k];
+    }
+    for (int32_t p = 0; p < m; ++p)
+        for (int32_t q = 0; q < m; ++q) {
+            B_alpha[ao2_index(m, p, q)] = K_alpha[ao2_index(m, p, q)] *
+                ((q < n_alpha ? 1.0 : 0.0) - (p < n_alpha ? 1.0 : 0.0));
+            B_beta[ao2_index(m, p, q)] = K_beta[ao2_index(m, p, q)] *
+                ((q < n_beta ? 1.0 : 0.0) - (p < n_beta ? 1.0 : 0.0));
+        }
+    transform_mo_matrix(nao, m, C_alpha, B_alpha, D_alpha);
+    transform_mo_matrix(nao, m, C_beta, B_beta, D_beta);
+    dense_jk(nao, eri, D_alpha, J_alpha, K1_alpha);
+    dense_jk(nao, eri, D_beta, J_beta, K1_beta);
+    for (size_t u = 0; u < nn; ++u) {
+        dF_alpha[u] = J_alpha[u] + J_beta[u] - K1_alpha[u];
+        dF_beta[u] = J_alpha[u] + J_beta[u] - K1_beta[u];
+    }
+    transform_fock_to_mo(nao, m, C_alpha, dF_alpha, dF_alpha_mo);
+    transform_fock_to_mo(nao, m, C_beta, dF_beta, dF_beta_mo);
+    commutator(m, F_alpha_mo, K_alpha, comm_a, scratch);
+    commutator(m, F_beta_mo, K_beta, comm_b, scratch);
+    for (int32_t k = 0; k < nrot; ++k) {
+        const int32_t spin = pair_spin[k], p = pair_p[k], q = pair_q[k];
+        const double *dF = spin == 0 ? dF_alpha_mo : dF_beta_mo;
+        const double *comm = spin == 0 ? comm_a : comm_b;
+        hx[k] = -2.0 * (dF[ao2_index(m, p, q)] + comm[ao2_index(m, p, q)]);
+    }
+    free(work);
+    return 1;
+}
+
+static int compare_uhf_chart(aim_ctx *ctx, const aim_ints *ints, const char *label, int32_t nao, int32_t m,
+                             const double *C_alpha, const double *C_beta,
+                             const double *h, const double *eri,
+                             const int32_t *pair_spin, const int32_t *pair_p, const int32_t *pair_q,
+                             int32_t n_alpha, int32_t n_beta, int32_t nrot, int expect_cross)
+{
+    const size_t mm = (size_t)m * (size_t)m;
+    double *storage = (double *)calloc(2u * mm + 2u * (size_t)nrot * (size_t)nrot + 8u * (size_t)nrot, sizeof(double));
+    if (!storage) return 0;
+    double *F_alpha = storage, *F_beta = F_alpha + mm;
+    double *Hprod = F_beta + mm, *Href = Hprod + (size_t)nrot * (size_t)nrot;
+    double *unit = Href + (size_t)nrot * (size_t)nrot, *hv = unit + nrot;
+    double *hv_ref = hv + nrot, *a = hv_ref + nrot, *b = a + nrot;
+    double *sum = b + nrot, *H_a = sum + nrot, *H_b = H_a + nrot;
+    double *fa_ao = (double *)calloc((size_t)nao * (size_t)nao, sizeof(double));
+    double *fb_ao = (double *)calloc((size_t)nao * (size_t)nao, sizeof(double));
+    if (!fa_ao || !fb_ao ||
+        !dense_uhf_fock_mo(nao, m, n_alpha, n_beta, C_alpha, C_beta, h, eri,
+                           F_alpha, F_beta, fa_ao, fb_ao)) {
+        free(fa_ao); free(fb_ao); free(storage); return 0;
+    }
+    double difference = 0.0, scale = 1.0, asym = 0.0, cross = 0.0;
+    for (int32_t j = 0; j < nrot; ++j) {
+        memset(unit, 0, (size_t)nrot * sizeof(double));
+        unit[j] = 1.0;
+        const int32_t rc = aim_scf_uhf_hessian_apply(ctx, ints, nao, m, n_alpha, n_beta,
+                                                      C_alpha, C_beta, F_alpha, F_beta,
+                                                      pair_spin, pair_p, pair_q, nrot, unit, hv);
+        if (rc != AIM_OK || !dense_uhf_hvp_reference(nao, m, n_alpha, n_beta, C_alpha, C_beta, h, eri,
+                                                     pair_spin, pair_p, pair_q, nrot, unit, hv_ref)) {
+            free(fa_ao); free(fb_ao); free(storage); return 0;
+        }
+        for (int32_t i = 0; i < nrot; ++i) {
+            Hprod[(size_t)i * (size_t)nrot + (size_t)j] = hv[i];
+            Href[(size_t)i * (size_t)nrot + (size_t)j] = hv_ref[i];
+            scale = fmax(scale, fabs(hv_ref[i]));
+            difference = fmax(difference, fabs(hv[i] - hv_ref[i]));
+        }
+    }
+    for (int32_t i = 0; i < nrot; ++i)
+        for (int32_t j = 0; j < nrot; ++j) {
+            asym = fmax(asym, fabs(Hprod[(size_t)i * (size_t)nrot + (size_t)j] -
+                                   Hprod[(size_t)j * (size_t)nrot + (size_t)i]));
+            if (pair_spin[i] == 0 && pair_spin[j] == 1)
+                cross = fmax(cross, fabs(Hprod[(size_t)i * (size_t)nrot + (size_t)j]));
+        }
+    for (int32_t i = 0; i < nrot; ++i) {
+        a[i] = sin(0.731 * (double)(i + 1));
+        b[i] = cos(0.417 * (double)(i + 1));
+        sum[i] = a[i] + 2.0 * b[i];
+    }
+    int32_t rc = aim_scf_uhf_hessian_apply(ctx, ints, nao, m, n_alpha, n_beta, C_alpha, C_beta,
+                                            F_alpha, F_beta, pair_spin, pair_p, pair_q, nrot, a, H_a);
+    if (rc == AIM_OK) rc = aim_scf_uhf_hessian_apply(ctx, ints, nao, m, n_alpha, n_beta, C_alpha, C_beta,
+                                                      F_alpha, F_beta, pair_spin, pair_p, pair_q, nrot, b, H_b);
+    if (rc == AIM_OK) rc = aim_scf_uhf_hessian_apply(ctx, ints, nao, m, n_alpha, n_beta, C_alpha, C_beta,
+                                                      F_alpha, F_beta, pair_spin, pair_p, pair_q, nrot, sum, hv);
+    double linearity = 0.0, linear_scale = 1.0;
+    if (rc == AIM_OK) {
+        for (int32_t i = 0; i < nrot; ++i) {
+            const double d = hv[i] - (H_a[i] + 2.0 * H_b[i]);
+            linearity = fmax(linearity, fabs(d));
+            linear_scale = fmax(linear_scale, fabs(hv[i]));
+        }
+    }
+    CHECK(rc == AIM_OK && difference / scale <= 2e-8,
+          "%s unrestricted production HVP matches independent dense AO response (relative max %.3e)", label, difference / scale);
+    CHECK(asym / scale <= 2e-8, "%s unrestricted full joint Hessian is symmetric (relative max %.3e)", label, asym / scale);
+    CHECK(rc == AIM_OK && linearity / linear_scale <= 1e-10,
+          "%s unrestricted HVP is linear across both spin sectors (relative max %.3e)", label, linearity / linear_scale);
+    if (expect_cross) CHECK(cross / scale > 1e-10,
+                            "%s Hessian contains alpha-beta Coulomb coupling (relative max %.3e)", label, cross / scale);
+    free(fa_ao); free(fb_ao); free(storage);
+    return rc == AIM_OK && difference / scale <= 2e-8 && asym / scale <= 2e-8 &&
+           linearity / linear_scale <= 1e-10 && (!expect_cross || cross / scale > 1e-10);
+}
+
+static int test_uhf_hvp(aim_ctx *ctx)
+{
+    const int failures_before = failures;
+    const double z[2] = {1.0, 1.0};
+    const double xyz[6] = {0.0, 0.0, -0.7, 0.0, 0.0, 0.7};
+    aim_wfn *wfn = aim_wfn_from_geometry(ctx, 2, z, xyz, 0, 1, NULL);
+    if (!wfn) {
+        CHECK(0, "unrestricted Hessian fixture obtains a small H2 Gaussian seed");
+        return 0;
+    }
+    const int32_t nao = wfn->nao, m = nao, n_pair = m - 1, nrot = 2 * n_pair;
+    const size_t nn = (size_t)nao * (size_t)nao;
+    const size_t eri_count = nn * nn;
+    aim_ints *ints = aim_ints_create(wfn);
+    double *one = (double *)calloc(3u * nn, sizeof(double));
+    double *eri = (double *)calloc(eri_count, sizeof(double));
+    double *Cbase = (double *)calloc(nn, sizeof(double));
+    double *Calpha = (double *)calloc(nn, sizeof(double));
+    double *Cbeta = (double *)calloc(nn, sizeof(double));
+    double *offset_a = (double *)calloc((size_t)n_pair, sizeof(double));
+    double *offset_b = (double *)calloc((size_t)n_pair, sizeof(double));
+    int32_t *single_p = (int32_t *)calloc((size_t)n_pair, sizeof(int32_t));
+    int32_t *single_q = (int32_t *)calloc((size_t)n_pair, sizeof(int32_t));
+    int32_t *pair_spin = (int32_t *)calloc((size_t)nrot, sizeof(int32_t));
+    int32_t *pair_p = (int32_t *)calloc((size_t)nrot, sizeof(int32_t));
+    int32_t *pair_q = (int32_t *)calloc((size_t)nrot, sizeof(int32_t));
+    double *x = (double *)calloc((size_t)nrot, sizeof(double));
+    double *xswap = (double *)calloc((size_t)nrot, sizeof(double));
+    double *hx = (double *)calloc((size_t)nrot, sizeof(double));
+    double *hxswap = (double *)calloc((size_t)nrot, sizeof(double));
+    double *Fmo_a = (double *)calloc((size_t)m * (size_t)m, sizeof(double));
+    double *Fmo_b = (double *)calloc((size_t)m * (size_t)m, sizeof(double));
+    double *Fao_a = (double *)calloc(nn, sizeof(double));
+    double *Fao_b = (double *)calloc(nn, sizeof(double));
+    int ok = ints && one && eri && Cbase && Calpha && Cbeta && offset_a && offset_b && single_p && single_q &&
+             pair_spin && pair_p && pair_q && x && xswap && hx && hxswap && Fmo_a && Fmo_b && Fao_a && Fao_b;
+    double *s = one, *h = one ? one + nn : NULL, *v = one ? one + 2u * nn : NULL;
+    if (ok) ok = aim_ints_int1e(ints, s, h, v) == AIM_OK;
+    if (ok) for (size_t u = 0; u < nn; ++u) h[u] += v[u];
+    if (ok) ok = aim_ints_eri_dense(ctx, ints, 0.0, eri, NULL) == AIM_OK;
+    if (ok) ok = build_full_orbitals(wfn, 1, 0, s, Cbase);
+    if (ok) {
+        for (int32_t k = 0; k < n_pair; ++k) {
+            single_p[k] = 0;
+            single_q[k] = k + 1;
+            offset_a[k] = 0.035 * sin(0.53 * (double)(k + 1));
+            offset_b[k] = -0.027 * cos(0.41 * (double)(k + 1));
+            pair_spin[k] = 0; pair_p[k] = 0; pair_q[k] = k + 1;
+            pair_spin[n_pair + k] = 1; pair_p[n_pair + k] = 0; pair_q[n_pair + k] = k + 1;
+        }
+        ok = chart_coefficients(m, n_pair, single_p, single_q, offset_a, Cbase, Calpha) &&
+             chart_coefficients(m, n_pair, single_p, single_q, offset_b, Cbase, Cbeta);
+    }
+    if (ok) {
+        ok = compare_uhf_chart(ctx, ints, "H2 equal-spin stationary seed", nao, m, Cbase, Cbase,
+                               h, eri, pair_spin, pair_p, pair_q, 1, 1, nrot, 0) && ok;
+        ok = compare_uhf_chart(ctx, ints, "H2 independently displaced spin frames", nao, m, Calpha, Cbeta,
+                               h, eri, pair_spin, pair_p, pair_q, 1, 1, nrot, 1) && ok;
+    }
+    if (ok) {
+        if (!dense_uhf_fock_mo(nao, m, 1, 1, Calpha, Cbeta, h, eri, Fmo_a, Fmo_b, Fao_a, Fao_b)) {
+            ok = 0;
+            CHECK(0, "unrestricted spin-swap oracle Fock matrices are available");
+        } else {
+            for (int32_t k = 0; k < nrot; ++k) x[k] = sin(0.37 * (double)(k + 1));
+            for (int32_t k = 0; k < n_pair; ++k) {
+                xswap[k] = x[n_pair + k];
+                xswap[n_pair + k] = x[k];
+            }
+            const int32_t rc0 = aim_scf_uhf_hessian_apply(ctx, ints, nao, m, 1, 1, Calpha, Cbeta,
+                                                          Fmo_a, Fmo_b, pair_spin, pair_p, pair_q, nrot, x, hx);
+            const int32_t rc1 = aim_scf_uhf_hessian_apply(ctx, ints, nao, m, 1, 1, Cbeta, Calpha,
+                                                          Fmo_b, Fmo_a, pair_spin, pair_p, pair_q, nrot, xswap, hxswap);
+            double swap_error = 0.0;
+            if (rc0 == AIM_OK && rc1 == AIM_OK)
+                for (int32_t k = 0; k < n_pair; ++k) {
+                    swap_error = fmax(swap_error, fabs(hxswap[k] - hx[n_pair + k]));
+                    swap_error = fmax(swap_error, fabs(hxswap[n_pair + k] - hx[k]));
+                }
+            CHECK(rc0 == AIM_OK && rc1 == AIM_OK && swap_error <= 2e-9,
+                  "unrestricted exact Hessian is covariant under alpha/beta interchange (error %.3e)", swap_error);
+            ok = ok && rc0 == AIM_OK && rc1 == AIM_OK && swap_error <= 2e-9;
+        }
+    }
+    CHECK(ok, "unrestricted analytic HVP fixtures and independent dense AO oracle are available");
+    free(one); free(eri); free(Cbase); free(Calpha); free(Cbeta);
+    free(offset_a); free(offset_b); free(single_p); free(single_q);
+    free(pair_spin); free(pair_p); free(pair_q); free(x); free(xswap); free(hx); free(hxswap);
+    free(Fmo_a); free(Fmo_b); free(Fao_a); free(Fao_b);
+    aim_ints_destroy(ints);
+    aim_wfn_destroy(wfn);
+    return failures == failures_before && ok;
+}
+
 int main(void)
 {
     (void)check_trial_delta_resolution_policy();
@@ -906,8 +1170,9 @@ int main(void)
     const double xyz_li[3] = {0.0, 0.0, 0.0};
     (void)test_case(ctx, "H2 RHF", 2, z_h2, xyz_h2, 1, 1, 0);
     (void)test_case(ctx, "Li high-spin ROHF", 1, &z_li, xyz_li, 2, 1, 1);
+    (void)test_uhf_hvp(ctx);
     aim_ctx_destroy(ctx);
     if (failures) return 1;
-    puts("PASS: exact RHF/ROHF HVP and stable HF increments match independent dense AO references");
+    puts("PASS: exact RHF/ROHF/UHF HVP and stable HF increments match independent dense AO references");
     return 0;
 }

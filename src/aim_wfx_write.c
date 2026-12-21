@@ -1402,6 +1402,108 @@ AIM_INTERNAL int32_t aim_scf_hessian_apply(
     return rc;
 }
 
+/* Exact UHF Hessian action. Alpha and beta use separate MO frames and occupied
+ * projectors. Coulomb response couples both sectors; exchange response stays in
+ * its own sector. The commutator terms below retain exponential-chart curvature
+ * away from a stationary canonical Fock basis. */
+AIM_INTERNAL int32_t aim_scf_uhf_hessian_apply(
+    aim_ctx *ctx, const aim_ints *ints,
+    int32_t nao, int32_t m, int32_t n_alpha, int32_t n_beta,
+    const double *C_alpha, const double *C_beta,
+    const double *F_alpha_mo, const double *F_beta_mo,
+    const int32_t *pair_spin, const int32_t *pair_p, const int32_t *pair_q, int32_t nrot,
+    const double *x, double *hx)
+{
+    if (!ctx || !C_alpha || !C_beta || !F_alpha_mo || !F_beta_mo || !pair_spin || !pair_p ||
+        !pair_q || nrot < 1 || !x || !hx || nao < 1 || m < 1 || n_alpha < 0 || n_beta < 0 ||
+        n_alpha > m || n_beta > m) return AIM_ERR_ARG;
+    if ((size_t)nao > SIZE_MAX / (size_t)nao || (size_t)m > SIZE_MAX / (size_t)m ||
+        (size_t)nao > SIZE_MAX / (size_t)m) return AIM_ERR_RANGE;
+    const size_t nn = (size_t)nao * (size_t)nao;
+    const size_t mm = (size_t)m * (size_t)m;
+    const size_t nm = (size_t)nao * (size_t)m;
+    if (m > nao || nn > SIZE_MAX / (20u * sizeof(double))) return AIM_ERR_RANGE;
+
+    double *work = (double *)calloc(8u * nn + 8u * mm + 4u * nm, sizeof(double));
+    if (!work) return AIM_ERR_NOMEM;
+    double *D_alpha = work;
+    double *D_beta = D_alpha + nn;
+    double *J_alpha = D_beta + nn;
+    double *J_beta = J_alpha + nn;
+    double *K_alpha = J_beta + nn;
+    double *K_beta = K_alpha + nn;
+    double *dF_alpha_ao = K_beta + nn;
+    double *dF_beta_ao = dF_alpha_ao + nn;
+    double *Krot_alpha = dF_beta_ao + nn;
+    double *Krot_beta = Krot_alpha + mm;
+    double *B_alpha = Krot_beta + mm;
+    double *B_beta = B_alpha + mm;
+    double *dF_alpha_mo = B_beta + mm;
+    double *dF_beta_mo = dF_alpha_mo + mm;
+    double *T = dF_beta_mo + mm;
+    if (T + 2u * nm > work + 8u * nn + 8u * mm + 4u * nm) {
+        free(work);
+        return AIM_ERR_RANGE;
+    }
+
+    int32_t rc = AIM_OK;
+    for (int32_t k = 0; k < nrot; ++k) {
+        const int32_t spin = pair_spin[k], p = pair_p[k], q = pair_q[k];
+        if ((spin != 0 && spin != 1) || p < 0 || q < 0 || p >= m || q >= m || p >= q ||
+            (spin == 0 && (p >= n_alpha || q < n_alpha)) ||
+            (spin == 1 && (p >= n_beta || q < n_beta)) || !isfinite(x[k])) {
+            rc = AIM_ERR_ARG;
+            break;
+        }
+        double *Krot = (spin == 0) ? Krot_alpha : Krot_beta;
+        double *B = (spin == 0) ? B_alpha : B_beta;
+        Krot[(size_t)p * (size_t)m + (size_t)q] = x[k];
+        Krot[(size_t)q * (size_t)m + (size_t)p] = -x[k];
+        /* [K,P] for an occupied p / virtual q rotation. */
+        B[(size_t)p * (size_t)m + (size_t)q] = -x[k];
+        B[(size_t)q * (size_t)m + (size_t)p] = -x[k];
+    }
+    if (rc == AIM_OK && ints) {
+        rc = aim_dgemm(0, 0, nao, m, m, 1.0, C_alpha, B_alpha, 0.0, T);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, nao, nao, m, 1.0, T, C_alpha, 0.0, D_alpha);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, nao, m, m, 1.0, C_beta, B_beta, 0.0, T);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, nao, nao, m, 1.0, T, C_beta, 0.0, D_beta);
+        /* D, J and K each hold the two contiguous spin blocks expected by the
+         * batched integral response API. */
+        if (rc == AIM_OK) rc = aim_ints_jk(ctx, ints, 2, D_alpha, 0.0, J_alpha, K_alpha, NULL);
+        if (rc == AIM_OK) {
+            for (size_t u = 0; u < nn; ++u) {
+                dF_alpha_ao[u] = J_alpha[u] + J_beta[u] - K_alpha[u];
+                dF_beta_ao[u] = J_alpha[u] + J_beta[u] - K_beta[u];
+            }
+            rc = aim_dgemm(0, 0, nao, m, nao, 1.0, dF_alpha_ao, C_alpha, 0.0, T);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, nao, 1.0, C_alpha, T, 0.0, dF_alpha_mo);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 0, nao, m, nao, 1.0, dF_beta_ao, C_beta, 0.0, T);
+            if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, nao, 1.0, C_beta, T, 0.0, dF_beta_mo);
+        }
+    }
+    if (rc == AIM_OK) {
+        for (int32_t k = 0; k < nrot; ++k) {
+            const int32_t spin = pair_spin[k], p = pair_p[k], q = pair_q[k];
+            const double *F = (spin == 0) ? F_alpha_mo : F_beta_mo;
+            const double *dF = (spin == 0) ? dF_alpha_mo : dF_beta_mo;
+            const double *Krot = (spin == 0) ? Krot_alpha : Krot_beta;
+            const double *B = (spin == 0) ? B_alpha : B_beta;
+            double fk = 0.0, bf = 0.0;
+            for (int32_t r = 0; r < m; ++r) {
+                fk += F[(size_t)p * (size_t)m + (size_t)r] * Krot[(size_t)r * (size_t)m + (size_t)q]
+                    - Krot[(size_t)p * (size_t)m + (size_t)r] * F[(size_t)r * (size_t)m + (size_t)q];
+                bf += B[(size_t)p * (size_t)m + (size_t)r] * F[(size_t)r * (size_t)m + (size_t)q]
+                    - F[(size_t)p * (size_t)m + (size_t)r] * B[(size_t)r * (size_t)m + (size_t)q];
+            }
+            hx[k] = -(fk + bf + 2.0 * dF[(size_t)p * (size_t)m + (size_t)q]);
+            if (!isfinite(hx[k])) { rc = AIM_ERR_RANGE; break; }
+        }
+    }
+    free(work);
+    return rc;
+}
+
 /* The Cayley transform of a real skew-symmetric rotation is exactly orthogonal. */
 static int32_t aim_scf_apply_cayley_step(
     int32_t m, int32_t nrot, const int32_t *pair_p, const int32_t *pair_q,
@@ -7098,6 +7200,1365 @@ aim_wfn *aim_wfn_run_scf_with_provider(aim_ctx *ctx, const aim_wfn *seed_wfn, in
                                        const aim_ints_provider *provider, aim_scf_solve_report *report_out)
 {
     return aim_wfn_run_scf_entry(ctx, seed_wfn, multiplicity, provider, 1, report_out);
+}
+
+static void aim_scf_uhf_report_init(aim_uhf_solve_report *report)
+{
+    if (!report) return;
+    memset(report, 0, sizeof(*report));
+    report->scf.status = AIM_ERR_ARG;
+    report->scf.stability_status = AIM_SCF_STABILITY_UNCLASSIFIED;
+    report->scf.hessian_min_eigenvalue = NAN;
+    report->scf.hessian_symmetry_error = NAN;
+    report->scf.hvp_linearity_error = NAN;
+    report->scf.seed_overlap_defect = NAN;
+    report->alpha_orbital_gradient_max = NAN;
+    report->beta_orbital_gradient_max = NAN;
+    report->alpha_overlap_defect = NAN;
+    report->beta_overlap_defect = NAN;
+    report->alpha_seed_overlap_defect = NAN;
+    report->beta_seed_overlap_defect = NAN;
+    report->alpha_aufbau_gap = NAN;
+    report->beta_aufbau_gap = NAN;
+}
+
+static int32_t aim_scf_uhf_seed_channels(
+    const aim_wfn *seed, int32_t n_alpha, int32_t n_beta,
+    double *C_alpha, double *C_beta)
+{
+    if (!seed || n_alpha < 0 || n_beta < 0 || (n_alpha > 0 && !C_alpha) || (n_beta > 0 && !C_beta) ||
+        !seed->no_occ || !seed->no_C || seed->n_no < 1 || seed->nao < 1)
+        return AIM_ERR_ARG;
+    int32_t n_double = 0, n_single_alpha = 0, n_single_beta = 0, n_single_unknown = 0;
+    double represented = 0.0;
+    for (int32_t i = 0; i < seed->n_no; ++i) {
+        const double occ = seed->no_occ[i];
+        const uint8_t spin = seed->no_spin ? seed->no_spin[i] : AIM_SPIN_ANY;
+        if (!isfinite(occ) || (spin != AIM_SPIN_ANY && spin != AIM_SPIN_ALPHA && spin != AIM_SPIN_BETA))
+            return AIM_ERR_ARG;
+        if (fabs(occ) <= AIM_OCC_TOL) continue;
+        if (fabs(occ - 2.0) <= AIM_OCC_TOL) {
+            if (spin != AIM_SPIN_ANY) return AIM_ERR_UNSUPPORTED;
+            ++n_double;
+            represented += 2.0;
+        } else if (fabs(occ - 1.0) <= AIM_OCC_TOL) {
+            if (spin == AIM_SPIN_ALPHA) ++n_single_alpha;
+            else if (spin == AIM_SPIN_BETA) ++n_single_beta;
+            else ++n_single_unknown;
+            represented += 1.0;
+        } else {
+            return AIM_ERR_UNSUPPORTED;
+        }
+    }
+    if (!isfinite(seed->nelec) || fabs(represented - seed->nelec) > 1e-6 ||
+        (int64_t)n_alpha + (int64_t)n_beta != (int64_t)llround(represented) ||
+        n_alpha > seed->nao || n_beta > seed->nao) return AIM_ERR_ARG;
+    const int32_t alpha_remaining = n_alpha - n_double - n_single_alpha;
+    const int32_t beta_remaining = n_beta - n_double - n_single_beta;
+    if (alpha_remaining < 0 || beta_remaining < 0 ||
+        (int64_t)alpha_remaining + (int64_t)beta_remaining != (int64_t)n_single_unknown || n_single_unknown > 1 ||
+        (n_single_unknown == 1 && alpha_remaining != 1 && beta_remaining != 1))
+        return AIM_ERR_UNSUPPORTED;
+
+    int32_t ia = 0, ib = 0;
+    for (int32_t i = 0; i < seed->n_no; ++i) {
+        const double occ = seed->no_occ[i];
+        if (fabs(occ - 2.0) <= AIM_OCC_TOL) {
+            for (int32_t mu = 0; mu < seed->nao; ++mu) {
+                C_alpha[(size_t)mu * (size_t)n_alpha + (size_t)ia] =
+                    seed->no_C[(size_t)i * (size_t)seed->nao + (size_t)mu];
+                C_beta[(size_t)mu * (size_t)n_beta + (size_t)ib] =
+                    seed->no_C[(size_t)i * (size_t)seed->nao + (size_t)mu];
+            }
+            ++ia; ++ib;
+        } else if (fabs(occ - 1.0) <= AIM_OCC_TOL) {
+            uint8_t spin = seed->no_spin ? seed->no_spin[i] : AIM_SPIN_ANY;
+            if (spin == AIM_SPIN_ANY) spin = (alpha_remaining == 1) ? AIM_SPIN_ALPHA : AIM_SPIN_BETA;
+            if (spin == AIM_SPIN_ALPHA) {
+                if (ia >= n_alpha) return AIM_ERR_ARG;
+                for (int32_t mu = 0; mu < seed->nao; ++mu)
+                    C_alpha[(size_t)mu * (size_t)n_alpha + (size_t)ia] =
+                        seed->no_C[(size_t)i * (size_t)seed->nao + (size_t)mu];
+                ++ia;
+            } else {
+                if (ib >= n_beta) return AIM_ERR_ARG;
+                for (int32_t mu = 0; mu < seed->nao; ++mu)
+                    C_beta[(size_t)mu * (size_t)n_beta + (size_t)ib] =
+                        seed->no_C[(size_t)i * (size_t)seed->nao + (size_t)mu];
+                ++ib;
+            }
+        }
+    }
+    return (ia == n_alpha && ib == n_beta) ? AIM_OK : AIM_ERR_ARG;
+}
+
+static int32_t aim_scf_uhf_metric_defect(
+    int32_t nao, int32_t nocc, const double *S, const double *C, double *defect_out)
+{
+    if (!defect_out || nao < 1 || nocc < 0 || !S || (nocc > 0 && !C)) return AIM_ERR_ARG;
+    *defect_out = 0.0;
+    if (nocc == 0) return AIM_OK;
+    if ((size_t)nao > SIZE_MAX / (size_t)nocc || (size_t)nocc > SIZE_MAX / (size_t)nocc) return AIM_ERR_RANGE;
+    const size_t nsc = (size_t)nao * (size_t)nocc;
+    const size_t nocc2 = (size_t)nocc * (size_t)nocc;
+    if (nsc > SIZE_MAX - nocc2 || nsc + nocc2 > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    double *work = (double *)calloc(nsc + nocc2, sizeof(double));
+    if (!work) return AIM_ERR_NOMEM;
+    double *SC = work;
+    double *overlap = SC + nsc;
+    int32_t rc = aim_dgemm(0, 0, nao, nocc, nao, 1.0, S, C, 0.0, SC);
+    if (rc == AIM_OK) rc = aim_dgemm(1, 0, nocc, nocc, nao, 1.0, C, SC, 0.0, overlap);
+    if (rc == AIM_OK) {
+        for (int32_t p = 0; p < nocc; ++p)
+            for (int32_t q = 0; q < nocc; ++q)
+                *defect_out = fmax(*defect_out, fabs(overlap[(size_t)p * (size_t)nocc + (size_t)q] - (p == q ? 1.0 : 0.0)));
+    }
+    free(work);
+    return rc;
+}
+
+static int32_t aim_scf_uhf_make_frame(
+    int32_t nao, int32_t m, int32_t nocc, const double *S, const double *X,
+    const double *Cseed, double *U)
+{
+    if (nao < 1 || m < 1 || nocc < 0 || nocc > m || !S || !X || !U || (nocc > 0 && !Cseed))
+        return AIM_ERR_ARG;
+    if ((size_t)nao > SIZE_MAX / (size_t)nao || (size_t)m > SIZE_MAX / (size_t)m ||
+        (size_t)nao > SIZE_MAX / (size_t)m ||
+        (size_t)nao > SIZE_MAX / (size_t)(nocc > 0 ? nocc : 1)) return AIM_ERR_RANGE;
+    const size_t mm = (size_t)m * (size_t)m;
+    const size_t nsc = (size_t)nao * (size_t)(nocc > 0 ? nocc : 1);
+    const size_t msc = (size_t)m * (size_t)(nocc > 0 ? nocc : 1);
+    if (nsc > SIZE_MAX - msc || nsc + msc > SIZE_MAX - (size_t)nao) return AIM_ERR_RANGE;
+    double *work = (double *)calloc(nsc + msc + (size_t)nao, sizeof(double));
+    if (!work) return AIM_ERR_NOMEM;
+    double *SC = work;
+    double *projected = SC + nsc;
+    double *candidate = projected + msc;
+    memset(U, 0, mm * sizeof(double));
+    int32_t rc = AIM_OK;
+    if (nocc > 0) {
+        rc = aim_dgemm(0, 0, nao, nocc, nao, 1.0, S, Cseed, 0.0, SC);
+        if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, nocc, nao, 1.0, X, SC, 0.0, projected);
+        for (int32_t j = 0; rc == AIM_OK && j < nocc; ++j) {
+            for (int32_t r = 0; r < m; ++r) candidate[r] = projected[(size_t)r * (size_t)nocc + (size_t)j];
+            for (int32_t k = 0; k < j; ++k) {
+                double dot = 0.0;
+                for (int32_t r = 0; r < m; ++r) dot += U[(size_t)r * (size_t)m + (size_t)k] * candidate[r];
+                for (int32_t r = 0; r < m; ++r) candidate[r] -= dot * U[(size_t)r * (size_t)m + (size_t)k];
+            }
+            double norm2 = 0.0;
+            for (int32_t r = 0; r < m; ++r) norm2 += candidate[r] * candidate[r];
+            if (!(norm2 > 1e-16) || !isfinite(norm2)) { rc = AIM_ERR_PRECISION; break; }
+            const double scale = 1.0 / sqrt(norm2);
+            for (int32_t r = 0; r < m; ++r) U[(size_t)r * (size_t)m + (size_t)j] = candidate[r] * scale;
+        }
+    }
+    int32_t next = nocc;
+    for (int32_t col = 0; rc == AIM_OK && col < m && next < m; ++col) {
+        for (int32_t r = 0; r < m; ++r) candidate[r] = (r == col) ? 1.0 : 0.0;
+        for (int32_t k = 0; k < next; ++k) {
+            double dot = 0.0;
+            for (int32_t r = 0; r < m; ++r) dot += U[(size_t)r * (size_t)m + (size_t)k] * candidate[r];
+            for (int32_t r = 0; r < m; ++r) candidate[r] -= dot * U[(size_t)r * (size_t)m + (size_t)k];
+        }
+        double norm2 = 0.0;
+        for (int32_t r = 0; r < m; ++r) norm2 += candidate[r] * candidate[r];
+        if (norm2 > 1e-16) {
+            const double scale = 1.0 / sqrt(norm2);
+            for (int32_t r = 0; r < m; ++r) U[(size_t)r * (size_t)m + (size_t)next] = candidate[r] * scale;
+            ++next;
+        }
+    }
+    if (rc == AIM_OK && next != m) rc = AIM_ERR_PRECISION;
+    free(work);
+    return rc;
+}
+
+static int32_t aim_scf_uhf_evaluate(
+    aim_ctx *ctx, const aim_ints *ints, const aim_ints_sym *sym, aim_scf_sym_report *symrep,
+    int32_t nao, int32_t m, int32_t n_alpha, int32_t n_beta,
+    const double *H, const double *C_alpha, const double *C_beta,
+    double *D, double *J, double *K, double *F_alpha, double *F_beta,
+    double *energy_out, double *abs_terms_out)
+{
+    if (!ctx || !symrep || !H || !C_alpha || !C_beta || !D || !J || !K || !F_alpha || !F_beta ||
+        !energy_out || nao < 1 || m < 1 || n_alpha < 0 || n_beta < 0 || n_alpha > m || n_beta > m)
+        return AIM_ERR_ARG;
+    if ((size_t)nao > SIZE_MAX / (size_t)nao) return AIM_ERR_RANGE;
+    const size_t nn = (size_t)nao * (size_t)nao;
+    if (nn > SIZE_MAX / (2u * sizeof(double)) || nn > INT32_MAX ||
+        (size_t)nao > SIZE_MAX / (size_t)m) return AIM_ERR_RANGE;
+    memset(D, 0, 2u * nn * sizeof(double));
+    memset(J, 0, 2u * nn * sizeof(double));
+    memset(K, 0, 2u * nn * sizeof(double));
+    int32_t rc = AIM_OK;
+    for (int32_t mu = 0; mu < nao; ++mu) {
+        for (int32_t nu = 0; nu < nao; ++nu) {
+            double da = 0.0, db = 0.0;
+            for (int32_t p = 0; p < n_alpha; ++p)
+                da += C_alpha[(size_t)mu * (size_t)m + (size_t)p] * C_alpha[(size_t)nu * (size_t)m + (size_t)p];
+            for (int32_t p = 0; p < n_beta; ++p)
+                db += C_beta[(size_t)mu * (size_t)m + (size_t)p] * C_beta[(size_t)nu * (size_t)m + (size_t)p];
+            D[(size_t)mu * (size_t)nao + (size_t)nu] = da;
+            D[nn + (size_t)mu * (size_t)nao + (size_t)nu] = db;
+        }
+    }
+    if (rc == AIM_OK && ints)
+        rc = aim_scf_build_jk(ctx, ints, sym, symrep, 2, nn, D, 0.0, J, K, NULL, NULL, NULL);
+    if (rc != AIM_OK) return rc;
+    for (size_t u = 0; u < nn; ++u) {
+        F_alpha[u] = H[u] + J[u] + J[nn + u] - K[u];
+        F_beta[u] = H[u] + J[u] + J[nn + u] - K[nn + u];
+    }
+    double one_a = 0.0, one_b = 0.0, f_a = 0.0, f_b = 0.0;
+    rc = aim_ddot((int32_t)nn, D, H, &one_a);
+    if (rc == AIM_OK) rc = aim_ddot((int32_t)nn, D + nn, H, &one_b);
+    if (rc == AIM_OK) rc = aim_ddot((int32_t)nn, D, F_alpha, &f_a);
+    if (rc == AIM_OK) rc = aim_ddot((int32_t)nn, D + nn, F_beta, &f_b);
+    if (rc != AIM_OK) return rc;
+    *energy_out = 0.5 * (one_a + f_a + one_b + f_b);
+    if (!isfinite(*energy_out)) return AIM_ERR_PRECISION;
+    if (abs_terms_out) *abs_terms_out = aim_scf_hf_energy_contraction_abs_terms(2, nn, D, H, F_alpha, F_beta);
+    return AIM_OK;
+}
+
+static int32_t aim_scf_uhf_energy_delta(
+    aim_ctx *ctx, const aim_ints *ints, int32_t nao, const double *Dbase, const double *Dtrial,
+    const double *F_alpha, const double *F_beta, double *delta_energy_out)
+{
+    if (!ctx || !Dbase || !Dtrial || !F_alpha || !F_beta || !delta_energy_out || nao < 1)
+        return AIM_ERR_ARG;
+    if ((size_t)nao > SIZE_MAX / (size_t)nao) return AIM_ERR_RANGE;
+    const size_t nn = (size_t)nao * (size_t)nao;
+    if (nn > SIZE_MAX / (6u * sizeof(double)) || nn > INT32_MAX) return AIM_ERR_RANGE;
+    double *work = (double *)calloc(6u * nn, sizeof(double));
+    if (!work) return AIM_ERR_NOMEM;
+    double *delta = work;
+    double *J = delta + 2u * nn;
+    double *K = J + 2u * nn;
+    for (size_t u = 0; u < 2u * nn; ++u) delta[u] = Dtrial[u] - Dbase[u];
+    int32_t rc = AIM_OK;
+    if (ints) rc = aim_ints_jk(ctx, ints, 2, delta, 0.0, J, K, NULL);
+    if (rc == AIM_OK) {
+        double linear_a = 0.0, linear_b = 0.0, quadratic = 0.0;
+        rc = aim_ddot((int32_t)nn, delta, F_alpha, &linear_a);
+        if (rc == AIM_OK) rc = aim_ddot((int32_t)nn, delta + nn, F_beta, &linear_b);
+        if (rc == AIM_OK && ints) {
+            double tr_dtot_j = 0.0, tr_da_ka = 0.0, tr_db_kb = 0.0;
+            for (size_t u = 0; u < nn; ++u) {
+                tr_dtot_j += (delta[u] + delta[nn + u]) * (J[u] + J[nn + u]);
+                tr_da_ka += delta[u] * K[u];
+                tr_db_kb += delta[nn + u] * K[nn + u];
+            }
+            quadratic = 0.5 * (tr_dtot_j - tr_da_ka - tr_db_kb);
+        }
+        *delta_energy_out = linear_a + linear_b + quadratic;
+        if (!isfinite(*delta_energy_out)) rc = AIM_ERR_PRECISION;
+    }
+    free(work);
+    return rc;
+}
+
+typedef struct aim_scf_uhf_newton_state {
+    aim_ctx *ctx;
+    const aim_ints *ints;
+    int32_t nao, m, n_alpha, n_beta, nrot;
+    const double *C_alpha, *C_beta, *F_alpha_mo, *F_beta_mo;
+    const int32_t *pair_spin, *pair_p, *pair_q;
+    const double *coordinate_scale;
+} aim_scf_uhf_newton_state;
+
+static int32_t aim_scf_uhf_hvp_callback(void *user, int32_t n, const double *v, double *Hv)
+{
+    aim_scf_uhf_newton_state *state = (aim_scf_uhf_newton_state *)user;
+    if (!state || n != state->nrot || !state->coordinate_scale) return AIM_ERR_ARG;
+    double *physical = (double *)calloc((size_t)n, sizeof(double));
+    double *product = (double *)calloc((size_t)n, sizeof(double));
+    if (!physical || !product) { free(physical); free(product); return AIM_ERR_NOMEM; }
+    for (int32_t k = 0; k < n; ++k) physical[k] = v[k] / state->coordinate_scale[k];
+    int32_t rc = aim_scf_uhf_hessian_apply(state->ctx, state->ints, state->nao, state->m,
+                                           state->n_alpha, state->n_beta,
+                                           state->C_alpha, state->C_beta,
+                                           state->F_alpha_mo, state->F_beta_mo,
+                                           state->pair_spin, state->pair_p, state->pair_q,
+                                           state->nrot, physical, product);
+    if (rc == AIM_OK)
+        for (int32_t k = 0; k < n; ++k) Hv[k] = product[k] / state->coordinate_scale[k];
+    free(physical); free(product);
+    return rc;
+}
+
+static int32_t aim_scf_uhf_hvp_linearity(
+    aim_ctx *ctx, const aim_ints *ints, int32_t nao, int32_t m, int32_t n_alpha, int32_t n_beta,
+    const double *C_alpha, const double *C_beta, const double *F_alpha_mo, const double *F_beta_mo,
+    const int32_t *pair_spin, const int32_t *pair_p, const int32_t *pair_q, int32_t nrot,
+    double *relative_error_out)
+{
+    if (!relative_error_out || nrot < 1) return AIM_ERR_ARG;
+    double *work = (double *)calloc(6u * (size_t)nrot, sizeof(double));
+    if (!work) return AIM_ERR_NOMEM;
+    double *a = work, *b = a + nrot, *sum = b + nrot, *Ha = sum + nrot, *Hb = Ha + nrot, *Hsum = Hb + nrot;
+    for (int32_t k = 0; k < nrot; ++k) {
+        const double t = (double)(k + 1);
+        a[k] = sin(0.731 * t);
+        b[k] = cos(0.417 * t);
+        sum[k] = a[k] + 2.0 * b[k];
+    }
+    int32_t rc = aim_scf_uhf_hessian_apply(ctx, ints, nao, m, n_alpha, n_beta, C_alpha, C_beta,
+                                            F_alpha_mo, F_beta_mo, pair_spin, pair_p, pair_q, nrot, a, Ha);
+    if (rc == AIM_OK) rc = aim_scf_uhf_hessian_apply(ctx, ints, nao, m, n_alpha, n_beta, C_alpha, C_beta,
+                                                      F_alpha_mo, F_beta_mo, pair_spin, pair_p, pair_q, nrot, b, Hb);
+    if (rc == AIM_OK) rc = aim_scf_uhf_hessian_apply(ctx, ints, nao, m, n_alpha, n_beta, C_alpha, C_beta,
+                                                      F_alpha_mo, F_beta_mo, pair_spin, pair_p, pair_q, nrot, sum, Hsum);
+    if (rc == AIM_OK) {
+        double residual2 = 0.0, scale2 = 0.0;
+        for (int32_t k = 0; k < nrot; ++k) {
+            const double expected = Ha[k] + 2.0 * Hb[k];
+            const double d = Hsum[k] - expected;
+            residual2 += d * d;
+            scale2 += Hsum[k] * Hsum[k] + expected * expected;
+        }
+        *relative_error_out = sqrt(residual2) / fmax(1.0, sqrt(scale2));
+        if (!isfinite(*relative_error_out) || *relative_error_out > 1e-10) rc = AIM_ERR_PRECISION;
+    }
+    free(work);
+    return rc;
+}
+
+static int32_t aim_scf_uhf_hessian_stability(
+    aim_ctx *ctx, const aim_ints *ints, int32_t nao, int32_t m, int32_t n_alpha, int32_t n_beta,
+    const double *C_alpha, const double *C_beta, const double *F_alpha_mo, const double *F_beta_mo,
+    const int32_t *pair_spin, const int32_t *pair_p, const int32_t *pair_q, int32_t nrot,
+    int32_t *status_out, double *minimum_out, double *symmetry_error_out, double *negative_vector_out)
+{
+    if (!status_out || !minimum_out || !symmetry_error_out || nrot < 1) return AIM_ERR_ARG;
+    *status_out = AIM_SCF_STABILITY_UNCLASSIFIED;
+    *minimum_out = NAN;
+    *symmetry_error_out = NAN;
+    if (nrot > 64) return AIM_OK;
+    const size_t n2 = (size_t)nrot * (size_t)nrot;
+    double *H = (double *)calloc(n2, sizeof(double));
+    double *V = (double *)calloc(n2, sizeof(double));
+    double *evals = (double *)calloc((size_t)nrot, sizeof(double));
+    double *unit = (double *)calloc((size_t)nrot, sizeof(double));
+    double *product = (double *)calloc((size_t)nrot, sizeof(double));
+    if (!H || !V || !evals || !unit || !product) {
+        free(H); free(V); free(evals); free(unit); free(product);
+        return AIM_ERR_NOMEM;
+    }
+    int32_t rc = AIM_OK;
+    for (int32_t j = 0; j < nrot && rc == AIM_OK; ++j) {
+        memset(unit, 0, (size_t)nrot * sizeof(double));
+        unit[j] = 1.0;
+        rc = aim_scf_uhf_hessian_apply(ctx, ints, nao, m, n_alpha, n_beta,
+                                       C_alpha, C_beta, F_alpha_mo, F_beta_mo,
+                                       pair_spin, pair_p, pair_q, nrot, unit, product);
+        if (rc == AIM_OK)
+            for (int32_t i = 0; i < nrot; ++i) H[(size_t)i * (size_t)nrot + (size_t)j] = product[i];
+    }
+    double scale = 1.0, asym = 0.0;
+    if (rc == AIM_OK) {
+        for (int32_t i = 0; i < nrot; ++i)
+            for (int32_t j = 0; j < nrot; ++j) {
+                scale = fmax(scale, fabs(H[(size_t)i * (size_t)nrot + (size_t)j]));
+                asym = fmax(asym, fabs(H[(size_t)i * (size_t)nrot + (size_t)j] -
+                                       H[(size_t)j * (size_t)nrot + (size_t)i]));
+            }
+        *symmetry_error_out = asym / scale;
+        if (asym > 1e-7 * scale) rc = AIM_ERR_PRECISION;
+    }
+    if (rc == AIM_OK) {
+        for (int32_t i = 0; i < nrot; ++i)
+            for (int32_t j = i + 1; j < nrot; ++j) {
+                const double avg = 0.5 * (H[(size_t)i * (size_t)nrot + (size_t)j] + H[(size_t)j * (size_t)nrot + (size_t)i]);
+                H[(size_t)i * (size_t)nrot + (size_t)j] = avg;
+                H[(size_t)j * (size_t)nrot + (size_t)i] = avg;
+            }
+        rc = aim_dsyev(nrot, H, evals, V);
+    }
+    if (rc == AIM_OK) {
+        const double tol = 1e-8 * fmax(1.0, fabs(evals[nrot - 1]));
+        if (evals[0] > tol) {
+            *status_out = AIM_SCF_STABILITY_STABLE;
+            *minimum_out = evals[0];
+        } else if (evals[0] < -tol) {
+            *status_out = AIM_SCF_STABILITY_UNSTABLE;
+            *minimum_out = evals[0];
+            if (negative_vector_out)
+                for (int32_t i = 0; i < nrot; ++i) negative_vector_out[i] = V[(size_t)i * (size_t)nrot];
+        }
+    }
+    free(H); free(V); free(evals); free(unit); free(product);
+    return rc;
+}
+
+static int32_t aim_scf_uhf_check_aufbau(
+    int32_t m, int32_t n_alpha, int32_t n_beta, const double *F_alpha_mo, const double *F_beta_mo,
+    int32_t *alpha_ok_out, int32_t *beta_ok_out, double *alpha_gap_out, double *beta_gap_out)
+{
+    if (m < 1 || n_alpha < 0 || n_beta < 0 || n_alpha > m || n_beta > m || !F_alpha_mo || !F_beta_mo ||
+        !alpha_ok_out || !beta_ok_out || !alpha_gap_out || !beta_gap_out) return AIM_ERR_ARG;
+    const int32_t counts[2] = {n_alpha, n_beta};
+    const double *F[2] = {F_alpha_mo, F_beta_mo};
+    int32_t *ok[2] = {alpha_ok_out, beta_ok_out};
+    double *gap[2] = {alpha_gap_out, beta_gap_out};
+    for (int spin = 0; spin < 2; ++spin) {
+        *ok[spin] = 1;
+        *gap[spin] = -INFINITY;
+        if (counts[spin] == 0 || counts[spin] == m) continue;
+        double occupied_lo, occupied_hi, virtual_lo, virtual_hi;
+        int32_t rc = aim_scf_block_extrema(m, F[spin], 0, counts[spin], &occupied_lo, &occupied_hi);
+        if (rc == AIM_OK)
+            rc = aim_scf_block_extrema(m, F[spin], counts[spin], m - counts[spin], &virtual_lo, &virtual_hi);
+        if (rc != AIM_OK) return rc;
+        *gap[spin] = occupied_hi - virtual_lo;
+        *ok[spin] = !(*gap[spin] > AIM_SCF_AUFBAU_TOL);
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_scf_copy_seed_basis_uhf(
+    const aim_wfn *seed, int32_t n_alpha, int32_t n_beta, const double *C_alpha,
+    const double *C_beta, aim_wfn **out)
+{
+    if (!seed || !out || !C_alpha || !C_beta || seed->nao < 1 || seed->n_atoms < 1 ||
+        !seed->ao_term_off || !seed->terms || !seed->atomic_Z || !seed->atom_xyz ||
+        n_alpha < 0 || n_beta < 0 || (int64_t)n_alpha + (int64_t)n_beta < 1 ||
+        (int64_t)n_alpha + (int64_t)n_beta > INT32_MAX) return AIM_ERR_ARG;
+    *out = NULL;
+    const int32_t nocc = n_alpha + n_beta;
+    const int32_t nt = seed->ao_term_off[seed->nao];
+    if (nt < 1 || seed->ao_term_off[0] != 0) return AIM_ERR_ARG;
+    aim_wfn *res = (aim_wfn *)calloc(1, sizeof(*res));
+    if (!res) return AIM_ERR_NOMEM;
+    res->nao = seed->nao;
+    res->n_atoms = seed->n_atoms;
+    res->cart = seed->cart;
+    res->n_no = nocc;
+    /* This is a newly optimized determinant, not the selected state whose
+     * orbitals may have supplied the initial guess. State-specific seeds are
+     * refused before this copy; the new determinant has no WFX-local ordinal. */
+    res->wfx_state = 0;
+    res->wfx_density_kind = AIM_WFX_DEFAULT_ORBITALS;
+    res->wfx_identity.state_id = -1;
+    res->wfx_identity.native_root = -1;
+    res->wfx_identity.native_root_index_base = -1;
+    res->wfx_is_spinor = 0;
+    memcpy(res->model, seed->model, sizeof(res->model));
+    (void)snprintf(res->model, sizeof(res->model), "%s", "UHF");
+    memcpy(res->hamiltonian, seed->hamiltonian, sizeof(res->hamiltonian));
+    res->atomic_Z = (double *)malloc((size_t)res->n_atoms * sizeof(double));
+    res->atom_xyz = (double *)malloc(3u * (size_t)res->n_atoms * sizeof(double));
+    res->ao_term_off = (int32_t *)malloc(((size_t)res->nao + 1u) * sizeof(int32_t));
+    res->terms = (aim_prim_term *)malloc((size_t)nt * sizeof(aim_prim_term));
+    res->no_occ = (double *)calloc((size_t)nocc, sizeof(double));
+    res->no_C = (double *)calloc((size_t)nocc * (size_t)res->nao, sizeof(double));
+    res->no_spin = (uint8_t *)calloc((size_t)nocc, sizeof(uint8_t));
+    res->dm1_ao = (double *)calloc((size_t)res->nao * (size_t)res->nao, sizeof(double));
+    if (!res->atomic_Z || !res->atom_xyz || !res->ao_term_off || !res->terms || !res->no_occ ||
+        !res->no_C || !res->no_spin || !res->dm1_ao) {
+        aim_wfn_destroy(res);
+        return AIM_ERR_NOMEM;
+    }
+    memcpy(res->atomic_Z, seed->atomic_Z, (size_t)res->n_atoms * sizeof(double));
+    memcpy(res->atom_xyz, seed->atom_xyz, 3u * (size_t)res->n_atoms * sizeof(double));
+    memcpy(res->ao_term_off, seed->ao_term_off, ((size_t)res->nao + 1u) * sizeof(int32_t));
+    memcpy(res->terms, seed->terms, (size_t)nt * sizeof(aim_prim_term));
+    memcpy(res->ext_efield, seed->ext_efield, sizeof(res->ext_efield));
+    memcpy(res->ext_bfield, seed->ext_bfield, sizeof(res->ext_bfield));
+    res->has_ext_field_frame = seed->has_ext_field_frame;
+    memcpy(res->em_gauge_origin, seed->em_gauge_origin, sizeof(res->em_gauge_origin));
+    res->em_has_gauge_origin = seed->em_has_gauge_origin;
+    res->em_frame_index = seed->em_frame_index;
+    res->c_light = seed->c_light;
+    res->pair_unavailable = 1;
+    if (seed->nuclear_zeta) {
+        res->nuclear_zeta = (double *)malloc((size_t)res->n_atoms * sizeof(double));
+        if (!res->nuclear_zeta) { aim_wfn_destroy(res); return AIM_ERR_NOMEM; }
+        memcpy(res->nuclear_zeta, seed->nuclear_zeta, (size_t)res->n_atoms * sizeof(double));
+    }
+    if (seed->center_role) {
+        res->center_role = (uint8_t *)malloc((size_t)res->n_atoms * sizeof(uint8_t));
+        if (!res->center_role) { aim_wfn_destroy(res); return AIM_ERR_NOMEM; }
+        memcpy(res->center_role, seed->center_role, (size_t)res->n_atoms * sizeof(uint8_t));
+    }
+    if (seed->n_basis_shells > 0) {
+        aim_wfn_basis_shells basis;
+        int32_t rc = aim_wfn_get_basis_shells(seed, &basis);
+        if (rc == AIM_OK) rc = aim_wfn_set_basis_shells(res, &basis);
+        if (rc != AIM_OK) { aim_wfn_destroy(res); return rc; }
+    }
+    int32_t k = 0;
+    for (int32_t p = 0; p < n_alpha; ++p, ++k) {
+        res->no_occ[k] = 1.0;
+        res->no_spin[k] = AIM_SPIN_ALPHA;
+        for (int32_t mu = 0; mu < res->nao; ++mu)
+            res->no_C[(size_t)k * (size_t)res->nao + (size_t)mu] = C_alpha[(size_t)mu * (size_t)res->nao + (size_t)p];
+    }
+    for (int32_t p = 0; p < n_beta; ++p, ++k) {
+        res->no_occ[k] = 1.0;
+        res->no_spin[k] = AIM_SPIN_BETA;
+        for (int32_t mu = 0; mu < res->nao; ++mu)
+            res->no_C[(size_t)k * (size_t)res->nao + (size_t)mu] = C_beta[(size_t)mu * (size_t)res->nao + (size_t)p];
+    }
+    res->nelec = (double)nocc;
+    for (int32_t p = 0; p < nocc; ++p) {
+        const double *orbital = res->no_C + (size_t)p * (size_t)res->nao;
+        for (int32_t mu = 0; mu < res->nao; ++mu)
+            for (int32_t nu = 0; nu < res->nao; ++nu)
+                res->dm1_ao[(size_t)mu * (size_t)res->nao + (size_t)nu] +=
+                    orbital[mu] * orbital[nu];
+    }
+    const int32_t rc = aim_wfn_set_rhf_exchange_cumulant(res);
+    if (rc != AIM_OK) { aim_wfn_destroy(res); return rc; }
+    *out = res;
+    return AIM_OK;
+}
+
+static double aim_scf_uhf_projector_defect(
+    int32_t nao, int32_t nocc, const double *C_seed, const double *C_result)
+{
+    if (nao < 1 || nocc < 0 || (nocc > 0 && (!C_seed || !C_result))) return INFINITY;
+    double defect = 0.0;
+    for (int32_t mu = 0; mu < nao; ++mu)
+        for (int32_t nu = 0; nu < nao; ++nu) {
+            double a = 0.0, b = 0.0;
+            for (int32_t p = 0; p < nocc; ++p) {
+                a += C_seed[(size_t)mu * (size_t)nocc + (size_t)p] * C_seed[(size_t)nu * (size_t)nocc + (size_t)p];
+                b += C_result[(size_t)mu * (size_t)nao + (size_t)p] * C_result[(size_t)nu * (size_t)nao + (size_t)p];
+            }
+            defect = fmax(defect, fabs(a - b));
+        }
+    return defect;
+}
+
+static aim_wfn *aim_wfn_run_uhf_core(
+    aim_ctx *ctx, const aim_wfn *seed, int32_t n_alpha, int32_t n_beta, int preserve_seed_identity,
+    aim_uhf_solve_report *report)
+{
+    aim_scf_uhf_report_init(report);
+    if (!ctx || !seed || n_alpha < 0 || n_beta < 0 || seed->nao < 1 || seed->n_atoms < 1 ||
+        seed->n_no < 1 || !seed->no_occ || !seed->no_C || !seed->ao_term_off || !seed->terms ||
+        seed->wfx_is_spinor || seed->mo_C_im || seed->n_edf > 0 || seed->no_exchange ||
+        seed->nuclear_vel || seed->em_has_vec_potential || seed->em_london_giao ||
+        seed->em_has_gauge_origin || seed->has_ext_field_frame || seed->n_freq1 > 0 || seed->n_freq2 > 0 ||
+        seed->em_n_pulse_modes > 0 || seed->em_time_au != 0.0 || seed->em_time_step_index != 0 ||
+        seed->ext_bfield[0] != 0.0 || seed->ext_bfield[1] != 0.0 || seed->ext_bfield[2] != 0.0 ||
+        aim_scf_seed_has_non_determinant_modes(seed) || aim_scf_seed_has_unsupported_scalar_metadata(seed)) {
+        (void)aim_error_detail_set("native UHF requires a supported real scalar determinant seed in a Gaussian basis without EDF, magnetic/vector, or time-dependent response data");
+        if (report) { report->scf.status = AIM_ERR_UNSUPPORTED; (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%s", aim_last_error_detail()); }
+        return NULL;
+    }
+    if (seed->rdm_archive) {
+        (void)aim_error_detail_set("native UHF refinement refuses an attached state/RDM archive until a freshly bound archive can be emitted for the reoptimized spin orbitals");
+        if (report) { report->scf.status = AIM_ERR_UNSUPPORTED; (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%s", aim_last_error_detail()); }
+        return NULL;
+    }
+    if (seed->wfx_state != 0 || seed->wfx_density_kind != AIM_WFX_DEFAULT_ORBITALS ||
+        seed->wfx_identity.identity_record_present) {
+        (void)aim_error_detail_set("native UHF refinement refuses a state-specific WFX seed because the new optimized determinant cannot retain the source state's WFX ordinal and identity");
+        if (report) {
+            report->scf.status = AIM_ERR_UNSUPPORTED;
+            (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%s", aim_last_error_detail());
+        }
+        return NULL;
+    }
+    char operator_reason[128];
+    if (!aim_wfn_one_electron_operator_evaluated(seed, operator_reason, sizeof(operator_reason))) {
+        (void)aim_error_detail_set("native UHF refuses a declared one-electron operator it does not evaluate (%s)",
+                                   operator_reason[0] ? operator_reason : "unsupported_operator");
+        if (report) { report->scf.status = AIM_ERR_UNSUPPORTED; (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%s", aim_last_error_detail()); }
+        return NULL;
+    }
+    if (!seed->atomic_Z || !seed->atom_xyz || !aim_coords_ok(seed->atom_xyz, 3u * (size_t)seed->n_atoms) ||
+        !aim_all_finite(seed->atomic_Z, (size_t)seed->n_atoms) ||
+        !aim_all_finite(seed->no_occ, (size_t)seed->n_no) ||
+        !aim_all_finite(seed->no_C, (size_t)seed->n_no * (size_t)seed->nao) ||
+        !aim_all_finite(seed->ext_efield, 3) || !isfinite(seed->nelec) ||
+        (int64_t)n_alpha + (int64_t)n_beta != (int64_t)llround(seed->nelec) ||
+        fabs(seed->nelec - round(seed->nelec)) > 1e-9 || n_alpha > seed->nao || n_beta > seed->nao) {
+        (void)aim_error_detail_set("requested UHF spin populations do not match the finite integer electron count and AO basis");
+        if (report) { report->scf.status = AIM_ERR_ARG; (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%s", aim_last_error_detail()); }
+        return NULL;
+    }
+    if (report) { report->n_alpha = n_alpha; report->n_beta = n_beta; }
+    if ((size_t)seed->nao > SIZE_MAX / (size_t)seed->nao) {
+        if (report) report->scf.status = AIM_ERR_RANGE;
+        return NULL;
+    }
+    const size_t nao2 = (size_t)seed->nao * (size_t)seed->nao;
+    if (nao2 > SIZE_MAX / (10u * sizeof(double)) || nao2 > INT32_MAX) {
+        if (report) report->scf.status = AIM_ERR_RANGE;
+        return NULL;
+    }
+    double *C_alpha_seed = n_alpha > 0 ? (double *)calloc((size_t)seed->nao * (size_t)n_alpha, sizeof(double)) : NULL;
+    double *C_beta_seed = n_beta > 0 ? (double *)calloc((size_t)seed->nao * (size_t)n_beta, sizeof(double)) : NULL;
+    double *S = (double *)calloc(nao2, sizeof(double));
+    double *H = (double *)calloc(nao2, sizeof(double));
+    double *V = (double *)calloc(nao2, sizeof(double));
+    if ((n_alpha > 0 && !C_alpha_seed) || (n_beta > 0 && !C_beta_seed) || !S || !H || !V) {
+        free(C_alpha_seed); free(C_beta_seed); free(S); free(H); free(V);
+        (void)aim_error_detail_set("not enough memory to prepare native UHF seed and integrals");
+        if (report) { report->scf.status = AIM_ERR_NOMEM; (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%s", aim_last_error_detail()); }
+        return NULL;
+    }
+    int32_t rc = aim_scf_uhf_seed_channels(seed, n_alpha, n_beta, C_alpha_seed, C_beta_seed);
+    if (rc != AIM_OK) {
+        (void)aim_error_detail_set("the incoming determinant cannot be mapped to the requested alpha/beta occupations (status %d)", (int)rc);
+        goto uhf_core_fail;
+    }
+    aim_ints *ints = ((double)n_alpha + (double)n_beta >= 2.0) ? aim_ints_create(seed) : NULL;
+    if (((double)n_alpha + (double)n_beta >= 2.0) && !ints) {
+        rc = AIM_ERR_NOMEM;
+        (void)aim_error_detail_set("native UHF could not construct Gaussian two-electron integrals for the seed basis");
+        goto uhf_core_fail;
+    }
+    rc = ints ? aim_ints_int1e(ints, S, H, V) : aim_md_int1e(seed, S, H, V);
+    if (rc == AIM_OK) rc = aim_daxpy((int32_t)nao2, 1.0, V, H);
+    if (rc == AIM_OK && (seed->ext_efield[0] != 0.0 || seed->ext_efield[1] != 0.0 || seed->ext_efield[2] != 0.0)) {
+        double *dip = (double *)calloc(3u * nao2, sizeof(double));
+        if (!dip) rc = AIM_ERR_NOMEM;
+        else {
+            rc = aim_md_int1e_multipole(seed, NULL, 1, dip, NULL);
+            for (int axis = 0; rc == AIM_OK && axis < 3; ++axis)
+                rc = aim_daxpy((int32_t)nao2, seed->ext_efield[axis], dip + (size_t)axis * nao2, H);
+            free(dip);
+        }
+    }
+    if (rc != AIM_OK) {
+        (void)aim_error_detail_set("native UHF failed while recomputing one-electron integrals (status %d)", (int)rc);
+        aim_ints_destroy(ints);
+        goto uhf_core_fail;
+    }
+    aim_scf_sym_report symrep;
+    memset(&symrep, 0, sizeof(symrep));
+    symrep.block_check = -1;
+    symrep.rohf_reference_symmetry = -1;
+    symrep.rohf_reference_energy = NAN;
+    symrep.rohf_reference_alpha_defect = NAN;
+    symrep.rohf_reference_beta_defect = NAN;
+    symrep.rohf_target_alpha_defect = NAN;
+    symrep.rohf_target_beta_defect = NAN;
+    symrep.rohf_target_unrestricted_hessian_min = NAN;
+    symrep.rohf_target_constrained_hessian_min = NAN;
+    symrep.mode = aim_sym_mode(ctx);
+    (void)snprintf(symrep.label, sizeof(symrep.label), "%s", "C1");
+    aim_ints_sym *sym = NULL;
+    if (ints && symrep.mode == AIM_SYM_MODE_AUTO) {
+        aim_sym_tols tols;
+        aim_sym_group group;
+        if (aim_sym_tolerances(ctx, AIM_NATIVE_SCF_DENSITY_TOL, &tols) == AIM_OK &&
+            aim_sym_detect_atoms(seed->atomic_Z, NULL, seed->ext_efield, NULL, seed->n_atoms,
+                                 seed->atom_xyz, tols.geom_tol, tols.field_tol, &group) == AIM_OK) {
+            if (aim_ints_sym_create(ints, &group, seed->atom_xyz, S, H, 1e-10, &sym, &symrep) != AIM_OK) {
+                aim_ints_sym_destroy(sym);
+                sym = NULL;
+                (void)snprintf(symrep.label, sizeof(symrep.label), "%s", "C1");
+            }
+            aim_sym_group_free(&group);
+        }
+    }
+    double *C_alpha_out = (double *)calloc(nao2, sizeof(double));
+    double *C_beta_out = (double *)calloc(nao2, sizeof(double));
+    int32_t m = 0;
+    double e_electronic = NAN;
+    int initial_stationary = 0;
+    if (!C_alpha_out || !C_beta_out) rc = AIM_ERR_NOMEM;
+    else rc = aim_scf_uhf_newton(ctx, ints, sym, &symrep, seed->nao, n_alpha, n_beta, S, H,
+                                 C_alpha_seed, C_beta_seed, preserve_seed_identity, C_alpha_out, C_beta_out,
+                                 &m, &e_electronic, &initial_stationary, report);
+    if (rc == AIM_OK && preserve_seed_identity && initial_stationary) {
+        const int32_t frame_m = m;
+        const size_t nmo = (size_t)seed->nao * (size_t)frame_m;
+        double *seed_alpha_full = (double *)calloc(nmo, sizeof(double));
+        double *seed_beta_full = (double *)calloc(nmo, sizeof(double));
+        double *result_alpha_full = (double *)calloc(nmo, sizeof(double));
+        double *result_beta_full = (double *)calloc(nmo, sizeof(double));
+        double *D_seed = (double *)calloc(2u * nao2, sizeof(double));
+        double *J_seed = (double *)calloc(2u * nao2, sizeof(double));
+        double *K_seed = (double *)calloc(2u * nao2, sizeof(double));
+        double *Fas = (double *)calloc(nao2, sizeof(double));
+        double *Fbs = (double *)calloc(nao2, sizeof(double));
+        double *D_result = (double *)calloc(2u * nao2, sizeof(double));
+        double *J_result = (double *)calloc(2u * nao2, sizeof(double));
+        double *K_result = (double *)calloc(2u * nao2, sizeof(double));
+        double *Far = (double *)calloc(nao2, sizeof(double));
+        double *Fbr = (double *)calloc(nao2, sizeof(double));
+        if (!seed_alpha_full || !seed_beta_full || !result_alpha_full || !result_beta_full || !D_seed || !J_seed ||
+            !K_seed || !Fas || !Fbs || !D_result || !J_result || !K_result || !Far || !Fbr) rc = AIM_ERR_NOMEM;
+        if (rc == AIM_OK) {
+            for (int32_t mu = 0; mu < seed->nao; ++mu) {
+                for (int32_t p = 0; p < n_alpha; ++p) seed_alpha_full[(size_t)mu * (size_t)frame_m + (size_t)p] = C_alpha_seed[(size_t)mu * (size_t)n_alpha + (size_t)p];
+                for (int32_t p = 0; p < n_beta; ++p) seed_beta_full[(size_t)mu * (size_t)frame_m + (size_t)p] = C_beta_seed[(size_t)mu * (size_t)n_beta + (size_t)p];
+                for (int32_t p = 0; p < n_alpha; ++p) result_alpha_full[(size_t)mu * (size_t)frame_m + (size_t)p] = C_alpha_out[(size_t)mu * (size_t)seed->nao + (size_t)p];
+                for (int32_t p = 0; p < n_beta; ++p) result_beta_full[(size_t)mu * (size_t)frame_m + (size_t)p] = C_beta_out[(size_t)mu * (size_t)seed->nao + (size_t)p];
+            }
+            double seed_e = NAN, result_e = NAN;
+            rc = aim_scf_uhf_evaluate(ctx, ints, sym, &symrep, seed->nao, frame_m, n_alpha, n_beta, H,
+                                      seed_alpha_full, seed_beta_full, D_seed, J_seed, K_seed, Fas, Fbs, &seed_e, NULL);
+            if (rc == AIM_OK)
+                rc = aim_scf_uhf_evaluate(ctx, ints, sym, &symrep, seed->nao, frame_m, n_alpha, n_beta, H,
+                                          result_alpha_full, result_beta_full, D_result, J_result, K_result, Far, Fbr,
+                                          &result_e, NULL);
+            if (rc == AIM_OK) {
+                const double da = aim_scf_uhf_projector_defect(seed->nao, n_alpha, C_alpha_seed, C_alpha_out);
+                const double db = aim_scf_uhf_projector_defect(seed->nao, n_beta, C_beta_seed, C_beta_out);
+                if (fabs(result_e - seed_e) > 1e-8 || da > 1e-6 || db > 1e-6) {
+                    rc = AIM_ERR_CONVERGE;
+                    (void)aim_error_detail_set("stationary UHF seed root identity changed (energy delta %+.3e Ha, alpha/beta projector defects %.3e/%.3e)",
+                                               result_e - seed_e, da, db);
+                }
+            }
+        }
+        free(seed_alpha_full); free(seed_beta_full); free(result_alpha_full); free(result_beta_full);
+        free(D_seed); free(J_seed); free(K_seed); free(Fas); free(Fbs);
+        free(D_result); free(J_result); free(K_result); free(Far); free(Fbr);
+    }
+    double v_nn = 0.0;
+    if (rc == AIM_OK) rc = aim_scf_seed_nuclear_energy(seed, seed->ext_efield, &v_nn);
+    aim_wfn *result = NULL;
+    if (rc == AIM_OK)
+        rc = aim_scf_copy_seed_basis_uhf(seed, n_alpha, n_beta, C_alpha_out, C_beta_out, &result);
+    if (rc == AIM_OK && result) {
+        result->scf_conv = AIM_NATIVE_SCF_DENSITY_TOL;
+        result->scf_sym = symrep;
+        double norm = 0.0;
+        for (int32_t mu = 0; mu < seed->nao; ++mu)
+            for (int32_t nu = 0; nu < seed->nao; ++nu)
+                norm += result->dm1_ao[(size_t)mu * (size_t)seed->nao + (size_t)nu] *
+                        S[(size_t)nu * (size_t)seed->nao + (size_t)mu];
+        if (!isfinite(norm) || fabs(norm - result->nelec) > 1e-8 * fmax(1.0, result->nelec)) {
+            rc = AIM_ERR_PRECISION;
+            (void)aim_error_detail_set("native UHF density norm %.16g disagrees with %.16g declared electrons", norm, result->nelec);
+        } else {
+            result->norm_n = norm;
+            result->norm_nelec = result->nelec;
+            result->norm_known = 1;
+            if (report) {
+                report->scf.energy_ha = e_electronic + v_nn;
+                report->scf.symmetry_ops_used = symrep.n_used > 0 ? symrep.n_used : 1;
+                report->scf.symmetry_builds = symrep.n_builds;
+                report->scf.symmetry_builds_reduced = symrep.n_builds_reduced;
+                report->scf.symmetry_builds_full = symrep.n_builds_full;
+                report->scf.symmetry_quartets_computed = symrep.quartets_computed;
+                report->scf.symmetry_quartets_equivalent = symrep.quartets_equivalent;
+                (void)snprintf(report->scf.symmetry_group, sizeof(report->scf.symmetry_group), "%s", symrep.label);
+                (void)snprintf(report->scf.integral_provider, sizeof(report->scf.integral_provider), "%s",
+                               ints ? aim_ints_provider_name(ints) : "internal");
+            }
+        }
+    }
+    if (rc != AIM_OK && result) { aim_wfn_destroy(result); result = NULL; }
+    if (rc != AIM_OK && report) {
+        report->scf.status = rc;
+        if (!aim_last_error_detail()[0]) (void)aim_error_detail_set("native UHF refinement failed while evaluating the seed Hamiltonian (status %d)", (int)rc);
+        if (!report->scf.detail[0]) (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%s", aim_last_error_detail());
+    }
+    free(C_alpha_out); free(C_beta_out); free(C_alpha_seed); free(C_beta_seed); free(S); free(H); free(V);
+    aim_ints_sym_destroy(sym);
+    aim_ints_destroy(ints);
+    return result;
+
+uhf_core_fail:
+    if (report) {
+        report->scf.status = rc;
+        (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%s", aim_last_error_detail());
+    }
+    free(C_alpha_seed); free(C_beta_seed); free(S); free(H); free(V);
+    return NULL;
+}
+
+static aim_wfn *aim_wfn_run_uhf_entry(
+    aim_ctx *ctx, const aim_wfn *seed, int32_t n_alpha, int32_t n_beta, aim_uhf_solve_report *report)
+{
+    if (!ctx || !seed) {
+        aim_scf_uhf_report_init(report);
+        if (report) report->scf.status = AIM_ERR_ARG;
+        (void)aim_error_detail_set("native UHF requires an AIM context and an immutable seed wavefunction");
+        return NULL;
+    }
+    aim_error_detail_clear();
+    aim_wfn *owned_seed = NULL;
+    const aim_wfn *basis_seed = seed;
+    const int32_t rc = aim_rsp_recontract_wfx_basis_ext(seed, 1, &owned_seed, &basis_seed);
+    if (rc != AIM_OK) {
+        const int field_or_response_metadata = seed->has_ext_field_frame || seed->em_has_gauge_origin ||
+            seed->n_freq1 > 0 || seed->n_freq2 > 0 || seed->em_n_pulse_modes > 0 ||
+            seed->em_has_vec_potential || seed->em_london_giao || seed->ext_efield[0] != 0.0 ||
+            seed->ext_efield[1] != 0.0 || seed->ext_efield[2] != 0.0 ||
+            seed->ext_bfield[0] != 0.0 || seed->ext_bfield[1] != 0.0 || seed->ext_bfield[2] != 0.0;
+        const char *reason = seed->wfx_basis_archive_missing
+            ? "the raw-primitive WFX seed is missing its contracted-basis archive"
+            : field_or_response_metadata
+                ? "the archived raw-primitive basis cannot be re-contracted without losing field or response metadata"
+                : "the raw-primitive WFX seed has an unsupported or inconsistent contracted-basis archive";
+        (void)aim_error_detail_set("native UHF refinement refused: %s (status %d)", reason, (int)rc);
+        aim_scf_uhf_report_init(report);
+        if (report) { report->scf.status = rc; (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%s", aim_last_error_detail()); }
+        return NULL;
+    }
+    aim_wfn *result = aim_wfn_run_uhf_core(ctx, basis_seed, n_alpha, n_beta, 1, report);
+    aim_wfn_destroy(owned_seed);
+    return result;
+}
+
+aim_wfn *aim_wfn_run_uhf(aim_ctx *ctx, const aim_wfn *seed_wfn, int32_t n_alpha, int32_t n_beta,
+                         aim_uhf_solve_report *report_out)
+{
+    return aim_wfn_run_uhf_entry(ctx, seed_wfn, n_alpha, n_beta, report_out);
+}
+
+aim_wfn *aim_wfn_from_geometry_uhf(
+    aim_ctx *ctx, int32_t n_atoms, const double *nuclear_charges, const double *atom_xyz,
+    int32_t net_charge, int32_t n_alpha, int32_t n_beta, double *scf_energy_out,
+    aim_uhf_solve_report *report_out)
+{
+    aim_uhf_solve_report local_report;
+    aim_uhf_solve_report *use_report = report_out ? report_out : &local_report;
+    aim_scf_uhf_report_init(use_report);
+    if (!ctx || !nuclear_charges || !atom_xyz || n_atoms < 1 || n_atoms > AIM_MAX_SQUARE / 7 ||
+        n_alpha < 0 || n_beta < 0 || !aim_coords_ok(atom_xyz, 3u * (size_t)n_atoms)) {
+        (void)aim_error_detail_set("native UHF geometry input has invalid counts, coordinates, or context");
+        use_report->scf.status = AIM_ERR_ARG;
+        (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%s", aim_last_error_detail());
+        return NULL;
+    }
+    double electrons = -(double)net_charge;
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        if (!(nuclear_charges[a] > 0.0 && nuclear_charges[a] <= INT32_MAX) || !isfinite(nuclear_charges[a])) {
+            (void)aim_error_detail_set("native UHF geometry has an invalid nuclear charge");
+            use_report->scf.status = AIM_ERR_ARG;
+            (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%s", aim_last_error_detail());
+            return NULL;
+        }
+        electrons += nuclear_charges[a];
+    }
+    if (!isfinite(electrons) || fabs(electrons - round(electrons)) > 1e-9 ||
+        electrons < 1.0 || electrons > INT32_MAX ||
+        (int64_t)n_alpha + (int64_t)n_beta != (int64_t)llround(electrons)) {
+        (void)aim_error_detail_set("native UHF geometry spin populations do not add to its integer electron count");
+        use_report->scf.status = AIM_ERR_ARG;
+        (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%s", aim_last_error_detail());
+        return NULL;
+    }
+    const int64_t spin_difference = llabs((int64_t)n_alpha - (int64_t)n_beta);
+    if (spin_difference >= INT32_MAX) {
+        use_report->scf.status = AIM_ERR_RANGE;
+        return NULL;
+    }
+    const int32_t multiplicity = (int32_t)spin_difference + 1;
+    aim_wfn *seed = aim_wfn_from_geometry(ctx, n_atoms, nuclear_charges, atom_xyz,
+                                          net_charge, multiplicity, NULL);
+    if (!seed) {
+        use_report->scf.status = AIM_ERR_CONVERGE;
+        (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%.199s", aim_last_error_detail());
+        return NULL;
+    }
+    if (seed->n_no < 1 || !seed->no_occ) {
+        aim_wfn_destroy(seed);
+        use_report->scf.status = AIM_ERR_PRECISION;
+        (void)aim_error_detail_set("native UHF geometry constructor returned no restricted occupation seed");
+        (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%s", aim_last_error_detail());
+        return NULL;
+    }
+    int32_t n_double = 0, n_single = 0;
+    for (int32_t i = 0; i < seed->n_no; ++i) {
+        if (!isfinite(seed->no_occ[i])) {
+            aim_wfn_destroy(seed);
+            use_report->scf.status = AIM_ERR_PRECISION;
+            (void)aim_error_detail_set("native UHF geometry constructor returned a non-finite restricted occupation");
+            (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%s", aim_last_error_detail());
+            return NULL;
+        }
+        if (fabs(seed->no_occ[i] - 2.0) <= AIM_OCC_TOL) ++n_double;
+        else if (fabs(seed->no_occ[i] - 1.0) <= AIM_OCC_TOL) ++n_single;
+        else if (fabs(seed->no_occ[i]) > AIM_OCC_TOL) {
+            aim_wfn_destroy(seed);
+            use_report->scf.status = AIM_ERR_UNSUPPORTED;
+            (void)aim_error_detail_set("native UHF geometry seed contains a non-integer restricted occupation");
+            (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%s", aim_last_error_detail());
+            return NULL;
+        }
+    }
+    int32_t alpha_single = n_alpha - n_double;
+    int32_t beta_single = n_beta - n_double;
+    if (alpha_single < 0 || beta_single < 0 || alpha_single + beta_single != n_single) {
+        aim_wfn_destroy(seed);
+        use_report->scf.status = AIM_ERR_ARG;
+        (void)aim_error_detail_set("native UHF geometry seed open-shell count does not match the requested alpha/beta populations");
+        (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%s", aim_last_error_detail());
+        return NULL;
+    }
+    if (n_single > 0 && !seed->no_spin) {
+        seed->no_spin = (uint8_t *)calloc((size_t)seed->n_no, sizeof(uint8_t));
+        if (!seed->no_spin) {
+            aim_wfn_destroy(seed);
+            use_report->scf.status = AIM_ERR_NOMEM;
+            (void)aim_error_detail_set("could not label the open-shell geometry seed for native UHF");
+            (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%s", aim_last_error_detail());
+            return NULL;
+        }
+    }
+    for (int32_t i = 0; i < seed->n_no && n_single > 0; ++i) {
+        if (fabs(seed->no_occ[i] - 1.0) > AIM_OCC_TOL) continue;
+        if (alpha_single > 0) {
+            seed->no_spin[i] = AIM_SPIN_ALPHA;
+            --alpha_single;
+        } else if (beta_single > 0) {
+            seed->no_spin[i] = AIM_SPIN_BETA;
+            --beta_single;
+        } else {
+            aim_wfn_destroy(seed);
+            use_report->scf.status = AIM_ERR_PRECISION;
+            (void)aim_error_detail_set("native UHF geometry seed could not assign every open orbital to its requested spin sector");
+            (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%s", aim_last_error_detail());
+            return NULL;
+        }
+        --n_single;
+    }
+    if (n_single != 0 || alpha_single != 0 || beta_single != 0) {
+        aim_wfn_destroy(seed);
+        use_report->scf.status = AIM_ERR_PRECISION;
+        (void)aim_error_detail_set("native UHF geometry seed left requested spin labels unassigned");
+        (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%s", aim_last_error_detail());
+        return NULL;
+    }
+    aim_wfn *result = aim_wfn_run_uhf_core(ctx, seed, n_alpha, n_beta, 0, use_report);
+    aim_wfn_destroy(seed);
+    if (result && scf_energy_out) *scf_energy_out = use_report->scf.energy_ha;
+    return result;
+}
+
+static int32_t aim_scf_uhf_newton(
+    aim_ctx *ctx, const aim_ints *ints, const aim_ints_sym *sym, aim_scf_sym_report *symrep,
+    int32_t nao, int32_t n_alpha, int32_t n_beta, const double *S, const double *H,
+    const double *C_alpha_seed, const double *C_beta_seed, int preserve_seed_identity,
+    double *C_alpha_out, double *C_beta_out, int32_t *m_out, double *energy_out, int *initial_stationary_out,
+    aim_uhf_solve_report *report)
+{
+    if (!ctx || !symrep || !S || !H || !C_alpha_out || !C_beta_out || !m_out || !energy_out ||
+        (n_alpha > 0 && !C_alpha_seed) || (n_beta > 0 && !C_beta_seed) || nao < 1 ||
+        n_alpha < 0 || n_beta < 0 || n_alpha > nao || n_beta > nao) return AIM_ERR_ARG;
+    if (initial_stationary_out) *initial_stationary_out = 0;
+    if (report) {
+        report->scf.status = AIM_ERR_ARG;
+        report->scf.stability_status = AIM_SCF_STABILITY_UNCLASSIFIED;
+        report->scf.hessian_min_eigenvalue = NAN;
+        report->scf.hessian_symmetry_error = NAN;
+        report->scf.hvp_linearity_error = NAN;
+        report->n_alpha = n_alpha;
+        report->n_beta = n_beta;
+    }
+    aim_error_detail_clear();
+    if ((size_t)nao > SIZE_MAX / (size_t)nao) return AIM_ERR_RANGE;
+    const size_t nao2 = (size_t)nao * (size_t)nao;
+    if (nao2 > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    double *Us = (double *)calloc(nao2, sizeof(double));
+    double *X = (double *)calloc(nao2, sizeof(double));
+    double *evals = (double *)calloc((size_t)nao, sizeof(double));
+    double *sevals = (double *)calloc((size_t)nao, sizeof(double));
+    double *U_alpha = NULL, *U_beta = NULL, *U_alpha_trial = NULL, *U_beta_trial = NULL;
+    double *C_alpha = NULL, *C_beta = NULL, *C_alpha_trial = NULL, *C_beta_trial = NULL;
+    double *D = NULL, *J = NULL, *K = NULL, *D_trial = NULL, *J_trial = NULL, *K_trial = NULL;
+    double *F_alpha = NULL, *F_beta = NULL, *F_alpha_trial = NULL, *F_beta_trial = NULL;
+    double *F_alpha_mo = NULL, *F_beta_mo = NULL, *T = NULL;
+    int32_t *pair_spin = NULL, *pair_p = NULL, *pair_q = NULL;
+    int32_t *pair_alpha_p = NULL, *pair_alpha_q = NULL, *pair_beta_p = NULL, *pair_beta_q = NULL;
+    double *gradient = NULL, *step = NULL, *scale = NULL, *negative = NULL;
+    double *step_alpha = NULL, *step_beta = NULL;
+    int32_t rc = AIM_OK;
+    const char *stage = "overlap eigensolve";
+    int done = 0;
+    int initial_stationary = 0;
+    double radius = 0.35;
+    double last_gmax = NAN, last_energy = NAN, last_trial = NAN, last_ratio = NAN;
+    double last_delta = NAN, last_predicted = NAN, last_step_norm = NAN;
+    int32_t last_trust_status = AIM_ERR_ARG;
+    int32_t nrot_alpha = 0, nrot_beta = 0, nrot = 0, m = 0;
+    const int32_t nocc_max = (n_alpha > n_beta) ? n_alpha : n_beta;
+
+    rc = aim_dsyev(nao, S, sevals, Us);
+    if (rc != AIM_OK) { stage = "overlap eigensolve"; goto uhf_out; }
+    const double smax = (sevals[nao - 1] > 0.0) ? sevals[nao - 1] : 1.0;
+    for (int32_t i = 0; i < nao; ++i) m += (sevals[i] > 1e-9 * smax);
+    if (m < nocc_max || (size_t)m * (size_t)m > INT32_MAX) { rc = AIM_ERR_RANGE; stage = "retained overlap rank"; goto uhf_out; }
+    const size_t mm = (size_t)m * (size_t)m;
+    const size_t nm = (size_t)nao * (size_t)m;
+    for (int32_t i = 0, k = 0; i < nao; ++i) {
+        if (!(sevals[i] > 1e-9 * smax)) continue;
+        for (int32_t mu = 0; mu < nao; ++mu)
+            X[(size_t)mu * (size_t)m + (size_t)k] = Us[(size_t)mu * (size_t)nao + (size_t)i] / sqrt(sevals[i]);
+        ++k;
+    }
+    U_alpha = (double *)calloc(mm, sizeof(double));
+    U_beta = (double *)calloc(mm, sizeof(double));
+    U_alpha_trial = (double *)calloc(mm, sizeof(double));
+    U_beta_trial = (double *)calloc(mm, sizeof(double));
+    C_alpha = (double *)calloc(nm, sizeof(double));
+    C_beta = (double *)calloc(nm, sizeof(double));
+    C_alpha_trial = (double *)calloc(nm, sizeof(double));
+    C_beta_trial = (double *)calloc(nm, sizeof(double));
+    T = (double *)calloc(nm, sizeof(double));
+    F_alpha_mo = (double *)calloc(mm, sizeof(double));
+    F_beta_mo = (double *)calloc(mm, sizeof(double));
+    if (!U_alpha || !U_beta || !U_alpha_trial || !U_beta_trial || !C_alpha || !C_beta ||
+        !C_alpha_trial || !C_beta_trial || !T || !F_alpha_mo || !F_beta_mo) {
+        rc = AIM_ERR_NOMEM; stage = "UHF orbital-frame allocation"; goto uhf_out;
+    }
+    double alpha_seed_defect = 0.0, beta_seed_defect = 0.0;
+    rc = aim_scf_uhf_metric_defect(nao, n_alpha, S, C_alpha_seed, &alpha_seed_defect);
+    if (rc == AIM_OK) rc = aim_scf_uhf_metric_defect(nao, n_beta, S, C_beta_seed, &beta_seed_defect);
+    if (rc != AIM_OK || alpha_seed_defect > 1e-6 || beta_seed_defect > 1e-6) {
+        if (rc == AIM_OK) rc = AIM_ERR_PRECISION;
+        stage = "spin-resolved seed metric";
+        (void)aim_error_detail_set("incoming UHF seed spin frames are not S-orthonormal (alpha %.3e, beta %.3e)",
+                                   alpha_seed_defect, beta_seed_defect);
+        goto uhf_out;
+    }
+    if (report) {
+        report->alpha_seed_overlap_defect = alpha_seed_defect;
+        report->beta_seed_overlap_defect = beta_seed_defect;
+        report->scf.seed_overlap_defect = fmax(alpha_seed_defect, beta_seed_defect);
+    }
+    stage = "alpha seed-frame projection";
+    rc = aim_scf_uhf_make_frame(nao, m, n_alpha, S, X, C_alpha_seed, U_alpha);
+    if (rc == AIM_OK) {
+        stage = "beta seed-frame projection";
+        rc = aim_scf_uhf_make_frame(nao, m, n_beta, S, X, C_beta_seed, U_beta);
+    }
+    if (rc != AIM_OK) goto uhf_out;
+
+    const int64_t nra64 = (int64_t)n_alpha * (int64_t)(m - n_alpha);
+    const int64_t nrb64 = (int64_t)n_beta * (int64_t)(m - n_beta);
+    if (nra64 > INT32_MAX || nrb64 > INT32_MAX || nra64 + nrb64 > INT32_MAX) {
+        rc = AIM_ERR_RANGE; stage = "UHF rotation-space dimensions"; goto uhf_out;
+    }
+    nrot_alpha = (int32_t)nra64;
+    nrot_beta = (int32_t)nrb64;
+    nrot = nrot_alpha + nrot_beta;
+    if (report) {
+        report->n_alpha_rotations = nrot_alpha;
+        report->n_beta_rotations = nrot_beta;
+        report->scf.n_rotations = nrot;
+    }
+    if (nrot > 0) {
+        pair_spin = (int32_t *)calloc((size_t)nrot, sizeof(int32_t));
+        pair_p = (int32_t *)calloc((size_t)nrot, sizeof(int32_t));
+        pair_q = (int32_t *)calloc((size_t)nrot, sizeof(int32_t));
+        gradient = (double *)calloc((size_t)nrot, sizeof(double));
+        step = (double *)calloc((size_t)nrot, sizeof(double));
+        scale = (double *)calloc((size_t)nrot, sizeof(double));
+        negative = (double *)calloc((size_t)nrot, sizeof(double));
+        if (!pair_spin || !pair_p || !pair_q || !gradient || !step || !scale || !negative) {
+            rc = AIM_ERR_NOMEM; stage = "UHF tangent allocation"; goto uhf_out;
+        }
+        if (nrot_alpha > 0) {
+            pair_alpha_p = (int32_t *)calloc((size_t)nrot_alpha, sizeof(int32_t));
+            pair_alpha_q = (int32_t *)calloc((size_t)nrot_alpha, sizeof(int32_t));
+            step_alpha = (double *)calloc((size_t)nrot_alpha, sizeof(double));
+            if (!pair_alpha_p || !pair_alpha_q || !step_alpha) { rc = AIM_ERR_NOMEM; stage = "alpha tangent allocation"; goto uhf_out; }
+        }
+        if (nrot_beta > 0) {
+            pair_beta_p = (int32_t *)calloc((size_t)nrot_beta, sizeof(int32_t));
+            pair_beta_q = (int32_t *)calloc((size_t)nrot_beta, sizeof(int32_t));
+            step_beta = (double *)calloc((size_t)nrot_beta, sizeof(double));
+            if (!pair_beta_p || !pair_beta_q || !step_beta) { rc = AIM_ERR_NOMEM; stage = "beta tangent allocation"; goto uhf_out; }
+        }
+        int32_t k = 0;
+        for (int32_t p = 0; p < n_alpha; ++p)
+            for (int32_t q = n_alpha; q < m; ++q) {
+                pair_spin[k] = 0; pair_p[k] = p; pair_q[k] = q;
+                pair_alpha_p[k] = p; pair_alpha_q[k] = q; ++k;
+            }
+        k = 0;
+        for (int32_t p = 0; p < n_beta; ++p)
+            for (int32_t q = n_beta; q < m; ++q) {
+                pair_spin[nrot_alpha + k] = 1;
+                pair_p[nrot_alpha + k] = p; pair_q[nrot_alpha + k] = q;
+                pair_beta_p[k] = p; pair_beta_q[k] = q; ++k;
+            }
+    }
+
+    D = (double *)calloc(2u * nao2, sizeof(double));
+    J = (double *)calloc(2u * nao2, sizeof(double));
+    K = (double *)calloc(2u * nao2, sizeof(double));
+    D_trial = (double *)calloc(2u * nao2, sizeof(double));
+    J_trial = (double *)calloc(2u * nao2, sizeof(double));
+    K_trial = (double *)calloc(2u * nao2, sizeof(double));
+    F_alpha = (double *)calloc(nao2, sizeof(double));
+    F_beta = (double *)calloc(nao2, sizeof(double));
+    F_alpha_trial = (double *)calloc(nao2, sizeof(double));
+    F_beta_trial = (double *)calloc(nao2, sizeof(double));
+    if (!D || !J || !K || !D_trial || !J_trial || !K_trial || !F_alpha || !F_beta ||
+        !F_alpha_trial || !F_beta_trial) { rc = AIM_ERR_NOMEM; stage = "UHF Fock allocation"; goto uhf_out; }
+
+    for (int32_t iter = 0; iter < 400; ++iter) {
+        stage = "alpha AO orbital transform";
+        rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, U_alpha, 0.0, C_alpha);
+        if (rc == AIM_OK) {
+            stage = "beta AO orbital transform";
+            rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, U_beta, 0.0, C_beta);
+        }
+        if (rc != AIM_OK) goto uhf_out;
+        stage = "spin-resolved density and Fock build";
+        double energy = 0.0, energy_abs_terms = NAN;
+        rc = aim_scf_uhf_evaluate(ctx, ints, sym, symrep, nao, m, n_alpha, n_beta, H,
+                                  C_alpha, C_beta, D, J, K, F_alpha, F_beta, &energy, &energy_abs_terms);
+        if (rc != AIM_OK) goto uhf_out;
+        stage = "alpha MO Fock transform";
+        rc = aim_dgemm(0, 0, nao, m, nao, 1.0, F_alpha, C_alpha, 0.0, T);
+        if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, nao, 1.0, C_alpha, T, 0.0, F_alpha_mo);
+        if (rc == AIM_OK) {
+            stage = "beta MO Fock transform";
+            rc = aim_dgemm(0, 0, nao, m, nao, 1.0, F_beta, C_beta, 0.0, T);
+        }
+        if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, nao, 1.0, C_beta, T, 0.0, F_beta_mo);
+        if (rc != AIM_OK) goto uhf_out;
+        double alpha_gradient_max = 0.0, beta_gradient_max = 0.0;
+        for (int32_t k = 0; k < nrot; ++k) {
+            const int32_t spin = pair_spin[k], p = pair_p[k], q = pair_q[k];
+            const double *F = (spin == 0) ? F_alpha_mo : F_beta_mo;
+            const double gp = -2.0 * F[(size_t)p * (size_t)m + (size_t)q];
+            const double diagonal = 2.0 * (F[(size_t)q * (size_t)m + (size_t)q] - F[(size_t)p * (size_t)m + (size_t)p]);
+            const double sc = sqrt(fmax(fabs(diagonal), 0.05));
+            if (!isfinite(gp) || !isfinite(sc)) { rc = AIM_ERR_PRECISION; stage = "UHF orbital gradient"; goto uhf_out; }
+            gradient[k] = gp / sc;
+            scale[k] = sc;
+            if (spin == 0) alpha_gradient_max = fmax(alpha_gradient_max, fabs(gp));
+            else beta_gradient_max = fmax(beta_gradient_max, fabs(gp));
+        }
+        const double gmax = fmax(alpha_gradient_max, beta_gradient_max);
+        double alpha_defect = 0.0, beta_defect = 0.0;
+        rc = aim_scf_uhf_metric_defect(nao, n_alpha, S, C_alpha, &alpha_defect);
+        if (rc == AIM_OK) rc = aim_scf_uhf_metric_defect(nao, n_beta, S, C_beta, &beta_defect);
+        if (rc != AIM_OK) { stage = "spin metric check"; goto uhf_out; }
+        if (report) {
+            report->alpha_orbital_gradient_max = alpha_gradient_max;
+            report->beta_orbital_gradient_max = beta_gradient_max;
+            report->alpha_overlap_defect = alpha_defect;
+            report->beta_overlap_defect = beta_defect;
+            report->scf.orbital_gradient_max = gmax;
+            report->scf.overlap_defect = fmax(alpha_defect, beta_defect);
+            report->scf.energy_ha = energy;
+            report->scf.iterations = iter;
+        }
+        last_gmax = gmax;
+        last_energy = energy;
+        if (iter == 0) {
+            initial_stationary = gmax <= AIM_NATIVE_SCF_GRADIENT_TOL;
+            if (initial_stationary_out) *initial_stationary_out = initial_stationary;
+        }
+        if (gmax <= AIM_NATIVE_SCF_GRADIENT_TOL) {
+            if (alpha_defect > 1e-9 || beta_defect > 1e-9) {
+                rc = AIM_ERR_PRECISION; stage = "converged spin metric validation"; goto uhf_out;
+            }
+            int32_t stability = AIM_SCF_STABILITY_STABLE;
+            double hmin = NAN, hsymmetric = NAN, linearity = 0.0;
+            if (nrot > 0) {
+                stage = "UHF HVP linearity check";
+                rc = aim_scf_uhf_hvp_linearity(ctx, ints, nao, m, n_alpha, n_beta,
+                                                C_alpha, C_beta, F_alpha_mo, F_beta_mo,
+                                                pair_spin, pair_p, pair_q, nrot, &linearity);
+                if (rc != AIM_OK) goto uhf_out;
+                stage = "full joint UHF Hessian inertia";
+                rc = aim_scf_uhf_hessian_stability(ctx, ints, nao, m, n_alpha, n_beta,
+                                                    C_alpha, C_beta, F_alpha_mo, F_beta_mo,
+                                                    pair_spin, pair_p, pair_q, nrot,
+                                                    &stability, &hmin, &hsymmetric, negative);
+                if (rc != AIM_OK) goto uhf_out;
+            }
+            int32_t alpha_aufbau = 0, beta_aufbau = 0;
+            double alpha_gap = NAN, beta_gap = NAN;
+            rc = aim_scf_uhf_check_aufbau(m, n_alpha, n_beta, F_alpha_mo, F_beta_mo,
+                                           &alpha_aufbau, &beta_aufbau, &alpha_gap, &beta_gap);
+            if (rc != AIM_OK) { stage = "spin Aufbau check"; goto uhf_out; }
+            if (report) {
+                report->alpha_aufbau_ok = alpha_aufbau;
+                report->beta_aufbau_ok = beta_aufbau;
+                report->alpha_aufbau_gap = alpha_gap;
+                report->beta_aufbau_gap = beta_gap;
+                report->scf.stability_status = stability;
+                report->scf.hessian_min_eigenvalue = hmin;
+                report->scf.hessian_symmetry_error = hsymmetric;
+                report->scf.hvp_linearity_error = linearity;
+                report->scf.converged = 1;
+                report->scf.stationary = 1;
+            }
+            if (!alpha_aufbau || !beta_aufbau) {
+                rc = AIM_ERR_CONVERGE;
+                stage = "spin Aufbau validation";
+                (void)aim_error_detail_set("stationary UHF determinant is not Aufbau in the alpha and/or beta Fock operator (gaps %.3e, %.3e Ha)",
+                                           alpha_gap, beta_gap);
+                goto uhf_out;
+            }
+            if (preserve_seed_identity && iter == 0 && initial_stationary && stability == AIM_SCF_STABILITY_UNSTABLE) {
+                rc = AIM_ERR_CONVERGE;
+                stage = "stationary seed stability";
+                (void)aim_error_detail_set("imported UHF seed is stationary but has a negative mode in the full joint alpha/beta orbital Hessian; root-preserving refinement refused the instability escape");
+                goto uhf_out;
+            }
+            if (stability == AIM_SCF_STABILITY_UNSTABLE && (!preserve_seed_identity || !initial_stationary)) {
+                if (report) ++report->scf.iterations;
+                for (int32_t k = 0; k < nrot; ++k) {
+                    if (pair_spin[k] == 0) step_alpha[k] = 0.05 * negative[k];
+                    else step_beta[k - nrot_alpha] = 0.05 * negative[k];
+                }
+                rc = AIM_OK;
+                if (nrot_alpha > 0)
+                    rc = aim_scf_apply_cayley_step(m, nrot_alpha, pair_alpha_p, pair_alpha_q,
+                                                    step_alpha, U_alpha, U_alpha_trial, NULL);
+                else memcpy(U_alpha_trial, U_alpha, mm * sizeof(double));
+                if (rc == AIM_OK && nrot_beta > 0)
+                    rc = aim_scf_apply_cayley_step(m, nrot_beta, pair_beta_p, pair_beta_q,
+                                                    step_beta, U_beta, U_beta_trial, NULL);
+                else if (rc == AIM_OK) memcpy(U_beta_trial, U_beta, mm * sizeof(double));
+                if (rc == AIM_OK) rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, U_alpha_trial, 0.0, C_alpha_trial);
+                if (rc == AIM_OK) rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, U_beta_trial, 0.0, C_beta_trial);
+                if (rc != AIM_OK) { stage = "UHF instability escape chart"; goto uhf_out; }
+                double escape_energy = 0.0, escape_abs = NAN;
+                rc = aim_scf_uhf_evaluate(ctx, ints, sym, symrep, nao, m, n_alpha, n_beta, H,
+                                          C_alpha_trial, C_beta_trial, D_trial, J_trial, K_trial,
+                                          F_alpha_trial, F_beta_trial, &escape_energy, &escape_abs);
+                double delta = NAN;
+                if (rc == AIM_OK) rc = aim_scf_uhf_energy_delta(ctx, ints, nao, D, D_trial,
+                                                                 F_alpha, F_beta, &delta);
+                if (rc != AIM_OK) { stage = "UHF instability escape energy"; goto uhf_out; }
+                if (delta < -64.0 * DBL_EPSILON * fmax(1.0, fabs(energy))) {
+                    memcpy(U_alpha, U_alpha_trial, mm * sizeof(double));
+                    memcpy(U_beta, U_beta_trial, mm * sizeof(double));
+                    radius = fmax(radius, 0.15);
+                    continue;
+                }
+                rc = AIM_ERR_CONVERGE;
+                stage = "UHF instability escape resolution";
+                (void)aim_error_detail_set("the full joint UHF Hessian has a negative mode but its analytic Cayley escape did not lower the energy beyond roundoff");
+                goto uhf_out;
+            }
+            for (int32_t mu = 0; mu < nao; ++mu) {
+                for (int32_t p = 0; p < m; ++p) {
+                    C_alpha_out[(size_t)mu * (size_t)nao + (size_t)p] = C_alpha[(size_t)mu * (size_t)m + (size_t)p];
+                    C_beta_out[(size_t)mu * (size_t)nao + (size_t)p] = C_beta[(size_t)mu * (size_t)m + (size_t)p];
+                }
+            }
+            *m_out = m;
+            *energy_out = energy;
+            done = 1;
+            if (report) {
+                report->scf.status = AIM_OK;
+                report->scf.converged = 1;
+                report->scf.stationary = 1;
+                report->scf.energy_ha = energy;
+            }
+            rc = AIM_OK;
+            goto uhf_out;
+        }
+
+        aim_scf_uhf_newton_state state;
+        memset(&state, 0, sizeof(state));
+        state.ctx = ctx; state.ints = ints; state.nao = nao; state.m = m;
+        state.n_alpha = n_alpha; state.n_beta = n_beta; state.nrot = nrot;
+        state.C_alpha = C_alpha; state.C_beta = C_beta;
+        state.F_alpha_mo = F_alpha_mo; state.F_beta_mo = F_beta_mo;
+        state.pair_spin = pair_spin; state.pair_p = pair_p; state.pair_q = pair_q;
+        state.coordinate_scale = scale;
+        aim_newton_trust_options options = {radius, 1e-13, 1e-12, (nrot < 80) ? nrot : 80};
+        aim_newton_trust_report trust;
+        memset(&trust, 0, sizeof(trust));
+        if (report) ++report->scf.iterations;
+        stage = "joint UHF Newton trust step";
+        const int32_t trust_rc = aim_newton_trust_step(nrot, gradient, aim_scf_uhf_hvp_callback,
+                                                        NULL, &state, &options, step, &trust);
+        last_trust_status = trust_rc;
+        last_step_norm = trust.step_norm;
+        last_predicted = trust.predicted_reduction;
+        if ((trust_rc != AIM_OK && !(trust_rc == AIM_ERR_CONVERGE && trust.iteration_limited)) ||
+            trust.stationary_candidate || !(trust.predicted_reduction > 0.0)) {
+            rc = (trust_rc != AIM_OK && !(trust_rc == AIM_ERR_CONVERGE && trust.iteration_limited))
+                ? trust_rc : AIM_ERR_PRECISION;
+            goto uhf_out;
+        }
+        if (nrot_alpha > 0) memset(step_alpha, 0, (size_t)nrot_alpha * sizeof(double));
+        if (nrot_beta > 0) memset(step_beta, 0, (size_t)nrot_beta * sizeof(double));
+        for (int32_t k = 0; k < nrot; ++k) {
+            const double physical = step[k] / scale[k];
+            if (pair_spin[k] == 0) step_alpha[k] = physical;
+            else step_beta[k - nrot_alpha] = physical;
+        }
+        stage = "alpha UHF Cayley update";
+        if (nrot_alpha > 0)
+            rc = aim_scf_apply_cayley_step(m, nrot_alpha, pair_alpha_p, pair_alpha_q,
+                                            step_alpha, U_alpha, U_alpha_trial, NULL);
+        else memcpy(U_alpha_trial, U_alpha, mm * sizeof(double));
+        if (rc == AIM_OK && nrot_beta > 0) {
+            stage = "beta UHF Cayley update";
+            rc = aim_scf_apply_cayley_step(m, nrot_beta, pair_beta_p, pair_beta_q,
+                                            step_beta, U_beta, U_beta_trial, NULL);
+        } else if (rc == AIM_OK) memcpy(U_beta_trial, U_beta, mm * sizeof(double));
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, U_alpha_trial, 0.0, C_alpha_trial);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, U_beta_trial, 0.0, C_beta_trial);
+        if (rc != AIM_OK) goto uhf_out;
+        stage = "UHF trial Fock and energy";
+        double trial_energy = 0.0, trial_abs_terms = NAN;
+        rc = aim_scf_uhf_evaluate(ctx, ints, sym, symrep, nao, m, n_alpha, n_beta, H,
+                                  C_alpha_trial, C_beta_trial, D_trial, J_trial, K_trial,
+                                  F_alpha_trial, F_beta_trial, &trial_energy, &trial_abs_terms);
+        if (rc != AIM_OK) goto uhf_out;
+        double delta = NAN;
+        stage = "UHF exact chart energy change";
+        rc = aim_scf_uhf_energy_delta(ctx, ints, nao, D, D_trial, F_alpha, F_beta, &delta);
+        if (rc != AIM_OK) goto uhf_out;
+        const double direct_reduction = energy - trial_energy;
+        const double ratio = -delta / trust.predicted_reduction;
+        const double bound = aim_scf_hf_energy_dot_roundoff(nao2, energy_abs_terms, energy) +
+                             aim_scf_hf_energy_dot_roundoff(nao2, trial_abs_terms, trial_energy);
+        const double disagreement = fabs(direct_reduction + delta);
+        const int sign_conflict = (direct_reduction > 0.0 && delta > 0.0) || (direct_reduction < 0.0 && delta < 0.0);
+        const int resolved_conflict = sign_conflict && disagreement > bound;
+        const int accept = ratio > 0.1 && delta < 0.0 && !resolved_conflict;
+        last_trial = trial_energy;
+        last_delta = delta;
+        last_ratio = ratio;
+        if (!isfinite(ratio) || !isfinite(bound) || !isfinite(disagreement)) {
+            rc = AIM_ERR_PRECISION; stage = "UHF trust ratio"; goto uhf_out;
+        }
+        if (accept) {
+            if (ratio < 0.25) radius *= 0.25;
+            else if (ratio > 0.75 && trust.boundary_hit) radius = fmin(2.0 * radius, 4.0);
+            memcpy(U_alpha, U_alpha_trial, mm * sizeof(double));
+            memcpy(U_beta, U_beta_trial, mm * sizeof(double));
+        } else {
+            radius *= 0.25;
+            if (radius < 1e-10) {
+                rc = AIM_ERR_PRECISION; stage = "UHF trust radius floor"; goto uhf_out;
+            }
+        }
+        if (!(radius > 0.0) || !isfinite(radius)) { rc = AIM_ERR_PRECISION; stage = "UHF trust radius"; goto uhf_out; }
+    }
+    if (!done && rc == AIM_OK) { rc = AIM_ERR_CONVERGE; stage = "UHF outer iteration limit"; }
+
+uhf_out:
+    if (!done && rc != AIM_OK && !aim_last_error_detail()[0])
+        (void)aim_error_detail_set("native analytic UHF Newton solver failed during %s (status %d)", stage, (int)rc);
+    if (report && !done) {
+        report->scf.status = (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
+        if (!report->scf.detail[0])
+            (void)snprintf(report->scf.detail, sizeof(report->scf.detail),
+                           "stage=%.22s rc=%d g=%.2e E=%.8f Et=%.8f delta=%+.3e ratio=%.2e radius=%.2e trust=%d step=%.2e pred=%.2e",
+                           stage, (int)report->scf.status, last_gmax, last_energy, last_trial,
+                           last_delta, last_ratio, radius, (int)last_trust_status, last_step_norm, last_predicted);
+    }
+    if (done && report) report->scf.status = AIM_OK;
+    free(Us); free(X); free(evals); free(sevals);
+    free(U_alpha); free(U_beta); free(U_alpha_trial); free(U_beta_trial);
+    free(C_alpha); free(C_beta); free(C_alpha_trial); free(C_beta_trial);
+    free(D); free(J); free(K); free(D_trial); free(J_trial); free(K_trial);
+    free(F_alpha); free(F_beta); free(F_alpha_trial); free(F_beta_trial);
+    free(F_alpha_mo); free(F_beta_mo); free(T);
+    free(pair_spin); free(pair_p); free(pair_q);
+    free(pair_alpha_p); free(pair_alpha_q); free(pair_beta_p); free(pair_beta_q);
+    free(gradient); free(step); free(scale); free(negative); free(step_alpha); free(step_beta);
+    return done ? AIM_OK : ((rc == AIM_OK) ? AIM_ERR_CONVERGE : rc);
 }
 
 
