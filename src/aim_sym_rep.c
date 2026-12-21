@@ -281,6 +281,73 @@ static int32_t sym_rep_spatial_validate(int32_t n_ops, const int32_t *mul, const
     return AIM_OK;
 }
 
+static int32_t sym_rep_faithful_validate(
+    int32_t n_ops, const int32_t *mul, int32_t dimension, const double *V, double tol)
+{
+    if (!V || dimension < 1 || dimension > SYM_REP_MAX_DIM || !(tol > 0.0) || !isfinite(tol))
+        return AIM_ERR_ARG;
+    const size_t nn = (size_t)dimension * (size_t)dimension;
+    double *work = (double *)malloc(nn * sizeof(double));
+    if (!work) return AIM_ERR_NOMEM;
+    for (int32_t g = 0; g < n_ops; ++g) {
+        const double *Vg = V + (size_t)g * nn;
+        for (size_t k = 0u; k < nn; ++k) if (!isfinite(Vg[k])) { free(work); return AIM_ERR_ARG; }
+        for (int32_t i = 0; i < dimension; ++i)
+            for (int32_t j = 0; j < dimension; ++j) {
+                double dot = 0.0;
+                for (int32_t k = 0; k < dimension; ++k)
+                    dot += Vg[(size_t)k * (size_t)dimension + (size_t)i] *
+                           Vg[(size_t)k * (size_t)dimension + (size_t)j];
+                if (fabs(dot - (i == j ? 1.0 : 0.0)) > tol) { free(work); return AIM_ERR_PRECISION; }
+            }
+    }
+    for (int32_t i = 0; i < dimension; ++i)
+        for (int32_t j = 0; j < dimension; ++j)
+            if (fabs(V[(size_t)i * (size_t)dimension + (size_t)j] - (i == j ? 1.0 : 0.0)) > tol) {
+                free(work);
+                return AIM_ERR_PRECISION;
+            }
+    for (int32_t g = 0; g < n_ops; ++g)
+        for (int32_t h = 0; h < n_ops; ++h) {
+            sym_rep_matmul(dimension, V + (size_t)g * nn, V + (size_t)h * nn, work);
+            const int32_t gh = mul[(size_t)g * (size_t)n_ops + (size_t)h];
+            if (sym_rep_mat_error(dimension, work, V + (size_t)gh * nn) > tol) {
+                free(work);
+                return AIM_ERR_PRECISION;
+            }
+        }
+    free(work);
+    return AIM_OK;
+}
+
+static int32_t sym_rep_fingerprint_make_faithful(
+    int32_t n_ops, const int32_t *mul, int32_t dimension, const double *V,
+    uint64_t *hi_out, uint64_t *lo_out)
+{
+    if (!mul || dimension < 1 || !V || !hi_out || !lo_out || sizeof(double) != sizeof(uint64_t))
+        return AIM_ERR_ARG;
+    uint64_t hi = UINT64_C(14695981039346656037);
+    uint64_t lo = UINT64_C(0x6a09e667f3bcc909);
+    static const uint8_t schema[] = "AIM-REAL-FAITHFUL-IRREP-v1";
+    for (size_t i = 0u; i + 1u < sizeof(schema); ++i) aim_sym_fingerprint_byte(&hi, &lo, schema[i]);
+    const uint32_t count = (uint32_t)n_ops, dim = (uint32_t)dimension;
+    for (int32_t b = 0; b < 4; ++b) aim_sym_fingerprint_byte(&hi, &lo, (uint8_t)(count >> (8u * (uint32_t)b)));
+    for (int32_t b = 0; b < 4; ++b) aim_sym_fingerprint_byte(&hi, &lo, (uint8_t)(dim >> (8u * (uint32_t)b)));
+    for (size_t k = 0u; k < (size_t)n_ops * (size_t)n_ops; ++k)
+        aim_sym_fingerprint_byte(&hi, &lo, (uint8_t)mul[k]);
+    const size_t matrix_count = (size_t)n_ops * (size_t)dimension * (size_t)dimension;
+    for (size_t k = 0u; k < matrix_count; ++k) {
+        double value = V[k];
+        if (value == 0.0) value = 0.0;
+        uint64_t bits = 0u;
+        memcpy(&bits, &value, sizeof(bits));
+        for (int32_t b = 0; b < 8; ++b) aim_sym_fingerprint_byte(&hi, &lo, (uint8_t)(bits >> (8u * (uint32_t)b)));
+    }
+    *hi_out = hi;
+    *lo_out = lo;
+    return AIM_OK;
+}
+
 static void sym_rep_pieces_free(sym_rep_piece_list *p)
 {
     if (!p) return;
@@ -561,6 +628,35 @@ static int32_t sym_rep_tensor_vector(
     return AIM_OK;
 }
 
+static int32_t sym_rep_tensor_faithful(
+    int32_t n_ops, int32_t dim, const double *gamma, int32_t faithful_dim,
+    const double *faithful, double **out)
+{
+    *out = NULL;
+    if (faithful_dim < 1 || dim < 1 || dim > SYM_REP_MAX_DIM / faithful_dim) return AIM_ERR_UNSUPPORTED;
+    const int32_t n = faithful_dim * dim;
+    size_t count = 0u;
+    if (!sym_rep_size_mul((size_t)n_ops, (size_t)n * (size_t)n, &count)) return AIM_ERR_RANGE;
+    double *tensor = (double *)calloc(count, sizeof(double));
+    if (!tensor) return AIM_ERR_NOMEM;
+    const size_t f = (size_t)faithful_dim;
+    const size_t ff = f * f;
+    for (int32_t g = 0; g < n_ops; ++g) {
+        const double *G = gamma + (size_t)g * (size_t)dim * (size_t)dim;
+        const double *Vg = faithful + (size_t)g * ff;
+        double *Tg = tensor + (size_t)g * (size_t)n * (size_t)n;
+        for (int32_t i = 0; i < dim; ++i)
+            for (int32_t a = 0; a < faithful_dim; ++a)
+                for (int32_t j = 0; j < dim; ++j)
+                    for (int32_t b = 0; b < faithful_dim; ++b)
+                        Tg[(size_t)(faithful_dim * i + a) * (size_t)n + (size_t)(faithful_dim * j + b)] =
+                            G[(size_t)i * (size_t)dim + (size_t)j] *
+                            Vg[(size_t)a * f + (size_t)b];
+    }
+    *out = tensor;
+    return AIM_OK;
+}
+
 AIM_INTERNAL int32_t aim_sym_rep_create(int32_t n_ops, const int32_t *mul, const double *R, double tol, aim_sym_rep **out)
 {
     if (!out) return AIM_ERR_ARG;
@@ -615,6 +711,65 @@ AIM_INTERNAL int32_t aim_sym_rep_create(int32_t n_ops, const int32_t *mul, const
     return AIM_OK;
 }
 
+AIM_INTERNAL int32_t aim_sym_rep_create_faithful(
+    int32_t n_ops, const int32_t *mul, int32_t faithful_dimension,
+    const double *faithful_action, double tol, aim_sym_rep **out)
+{
+    if (!out) return AIM_ERR_ARG;
+    *out = NULL;
+    if (!(tol > 0.0) || !isfinite(tol) || faithful_dimension < 1 || faithful_dimension > SYM_REP_MAX_DIM)
+        return AIM_ERR_ARG;
+    int32_t rc = sym_rep_table_validate(n_ops, mul);
+    if (rc == AIM_OK) rc = sym_rep_faithful_validate(n_ops, mul, faithful_dimension, faithful_action, tol);
+    if (rc != AIM_OK) return rc;
+    aim_sym_rep *rep = (aim_sym_rep *)calloc(1u, sizeof(*rep));
+    if (!rep) return AIM_ERR_NOMEM;
+    rep->n_ops = n_ops;
+    rep->tol = tol;
+    rep->mul = (int32_t *)malloc((size_t)n_ops * (size_t)n_ops * sizeof(int32_t));
+    rep->irrep = (aim_sym_irrep_data *)calloc((size_t)n_ops, sizeof(aim_sym_irrep_data));
+    if (!rep->mul || !rep->irrep) { aim_sym_rep_destroy(rep); return AIM_ERR_NOMEM; }
+    memcpy(rep->mul, mul, (size_t)n_ops * (size_t)n_ops * sizeof(int32_t));
+    rc = sym_rep_fingerprint_make_faithful(n_ops, rep->mul, faithful_dimension, faithful_action,
+        &rep->fingerprint_hi, &rep->fingerprint_lo);
+    if (rc != AIM_OK) { aim_sym_rep_destroy(rep); return rc; }
+    double *trivial = (double *)calloc((size_t)n_ops, sizeof(double));
+    if (!trivial) { aim_sym_rep_destroy(rep); return AIM_ERR_NOMEM; }
+    for (int32_t g = 0; g < n_ops; ++g) trivial[g] = 1.0;
+    rc = sym_rep_add_irrep(rep, 1, trivial);
+    free(trivial);
+    if (rc != AIM_OK) { aim_sym_rep_destroy(rep); return rc; }
+    sym_rep_piece_list pieces;
+    rc = sym_rep_pieces_from_rep(n_ops, faithful_dimension, faithful_action, tol, &pieces);
+    if (rc != AIM_OK) { aim_sym_rep_destroy(rep); return rc; }
+    for (int32_t p = 0; p < pieces.n_piece && rc == AIM_OK; ++p)
+        rc = sym_rep_add_irrep(rep, pieces.dim[p], pieces.gamma[p]);
+    sym_rep_pieces_free(&pieces);
+    if (rc != AIM_OK) { aim_sym_rep_destroy(rep); return rc; }
+    for (int32_t next = 0; next < rep->n_irrep && !sym_rep_complete(rep); ++next) {
+        double *tensor = NULL;
+        rc = sym_rep_tensor_faithful(n_ops, rep->irrep[next].dim, rep->irrep[next].gamma,
+            faithful_dimension, faithful_action, &tensor);
+        if (rc != AIM_OK) break;
+        const int32_t product_dimension = faithful_dimension * rep->irrep[next].dim;
+        sym_rep_piece_list product;
+        rc = sym_rep_pieces_from_rep(n_ops, product_dimension, tensor, tol, &product);
+        free(tensor);
+        if (rc != AIM_OK) break;
+        const int32_t before = rep->n_irrep;
+        for (int32_t p = 0; p < product.n_piece && rc == AIM_OK; ++p)
+            rc = sym_rep_add_irrep(rep, product.dim[p], product.gamma[p]);
+        sym_rep_pieces_free(&product);
+        if (rc != AIM_OK) break;
+        if (rep->n_irrep == before && next + 1 >= rep->n_irrep && !sym_rep_complete(rep))
+            rc = AIM_ERR_UNSUPPORTED;
+    }
+    if (rc == AIM_OK && !sym_rep_complete(rep)) rc = AIM_ERR_UNSUPPORTED;
+    if (rc != AIM_OK) { aim_sym_rep_destroy(rep); return rc; }
+    *out = rep;
+    return AIM_OK;
+}
+
 AIM_INTERNAL void aim_sym_rep_destroy(aim_sym_rep *rep)
 {
     if (!rep) return;
@@ -623,6 +778,12 @@ AIM_INTERNAL void aim_sym_rep_destroy(aim_sym_rep *rep)
 }
 
 AIM_INTERNAL int32_t aim_sym_rep_n_irrep(const aim_sym_rep *rep) { return rep ? rep->n_irrep : 0; }
+AIM_INTERNAL int32_t aim_sym_rep_n_ops(const aim_sym_rep *rep) { return rep ? rep->n_ops : 0; }
+AIM_INTERNAL int32_t aim_sym_rep_product(const aim_sym_rep *rep, int32_t left, int32_t right)
+{
+    if (!rep || left < 0 || right < 0 || left >= rep->n_ops || right >= rep->n_ops) return -1;
+    return rep->mul[(size_t)left * (size_t)rep->n_ops + (size_t)right];
+}
 
 AIM_INTERNAL int32_t aim_sym_rep_irrep_dim(const aim_sym_rep *rep, int32_t irrep)
 {
@@ -1356,6 +1517,167 @@ AIM_INTERNAL int32_t aim_sym_rep_multiplet_check(
             const double rel = scale2 > 0.0 ? d / scale2 : d;
             defect = fmax(defect, rel);
             if (rel > tol) rc = AIM_ERR_PRECISION;
+        }
+    }
+    if (defect_out) *defect_out = defect;
+    free(avg1); free(trans1); free(avg2); free(trans2); free(work);
+    return rc;
+}
+
+AIM_INTERNAL int32_t aim_sym_rep_ci_bundle_check(
+    const aim_sym_rep *rep, int32_t n_orb, int32_t n_det, const uint32_t *det_a, const uint32_t *det_b,
+    const int32_t *orb_space, const double *U, int32_t irrep, int32_t n_state,
+    const double *ci, const double *energy, const double *weight,
+    const double *rdm1, const double *rdm2, double tol, double *defect_out)
+{
+    if (defect_out) *defect_out = 0.0;
+    if (!rep || n_orb < 1 || n_orb > 16 || n_det < 1 || n_det > 4096 || !det_a || !det_b || !U ||
+        irrep < 0 || irrep >= rep->n_irrep || n_state != rep->irrep[irrep].dim || n_state < 1 ||
+        n_state > SYM_REP_MAX_DIM || !ci || !energy || !weight || !rdm1 || !rdm2 ||
+        !(tol > 0.0) || !isfinite(tol)) return AIM_ERR_ARG;
+    int32_t rc = sym_rep_action_check(rep, n_orb, U);
+    if (rc != AIM_OK) return rc;
+    const size_t nd = (size_t)n_det, ns = (size_t)n_state, no = (size_t)n_orb;
+    const size_t n2 = no * no, n4 = n2 * n2;
+    size_t ci_count = 0u, rdm1_count = 0u, rdm2_count = 0u, root_action_count = 0u;
+    if (!sym_rep_size_mul(ns, nd, &ci_count) || !sym_rep_size_mul(ns, n2, &rdm1_count) ||
+        !sym_rep_size_mul(ns, n4, &rdm2_count) ||
+        !sym_rep_size_mul((size_t)rep->n_ops, ns * ns, &root_action_count) ||
+        ci_count > SIZE_MAX / sizeof(double) || rdm1_count > SIZE_MAX / sizeof(double) ||
+        rdm2_count > SIZE_MAX / sizeof(double) || root_action_count > SIZE_MAX / sizeof(double))
+        return AIM_ERR_RANGE;
+
+    double defect = 0.0;
+    double e_min = energy[0], e_max = energy[0];
+    double w_min = weight[0], w_max = weight[0], weight_sum = 0.0;
+    for (size_t row = 0u; row < ns; ++row) {
+        if (!isfinite(energy[row]) || !isfinite(weight[row]) || !(weight[row] > 0.0)) return AIM_ERR_ARG;
+        e_min = fmin(e_min, energy[row]); e_max = fmax(e_max, energy[row]);
+        w_min = fmin(w_min, weight[row]); w_max = fmax(w_max, weight[row]);
+        weight_sum += weight[row];
+        for (size_t k = 0u; k < nd; ++k) if (!isfinite(ci[row * nd + k])) return AIM_ERR_ARG;
+        for (size_t k = 0u; k < n2; ++k) if (!isfinite(rdm1[row * n2 + k])) return AIM_ERR_ARG;
+        for (size_t k = 0u; k < n4; ++k) if (!isfinite(rdm2[row * n4 + k])) return AIM_ERR_ARG;
+        double norm2 = 0.0;
+        for (size_t k = 0u; k < nd; ++k) norm2 += ci[row * nd + k] * ci[row * nd + k];
+        defect = fmax(defect, fabs(norm2 - 1.0));
+        if (fabs(norm2 - 1.0) > tol) return AIM_ERR_PRECISION;
+        for (size_t prior = 0u; prior < row; ++prior) {
+            double dot = 0.0;
+            for (size_t k = 0u; k < nd; ++k) dot += ci[row * nd + k] * ci[prior * nd + k];
+            defect = fmax(defect, fabs(dot));
+            if (fabs(dot) > tol) return AIM_ERR_PRECISION;
+        }
+    }
+    const double energy_scale = fmax(1.0, fmax(fabs(e_min), fabs(e_max)));
+    const double weight_scale = fmax(fabs(w_min), fabs(w_max));
+    defect = fmax(defect, (e_max - e_min) / energy_scale);
+    defect = fmax(defect, (w_max - w_min) / weight_scale);
+    if (e_max - e_min > tol * energy_scale || w_max - w_min > tol * weight_scale ||
+        fabs(weight_sum - 1.0) > tol) return AIM_ERR_PRECISION;
+
+    double *root_rep = (double *)calloc(root_action_count, sizeof(double));
+    double *transformed = (double *)malloc(ci_count * sizeof(double));
+    double *reconstructed = (double *)calloc(nd, sizeof(double));
+    if (!root_rep || !transformed || !reconstructed) {
+        free(root_rep); free(transformed); free(reconstructed);
+        return AIM_ERR_NOMEM;
+    }
+    const size_t orbital_action_size = no * no;
+    for (int32_t op = 0; op < rep->n_ops && rc == AIM_OK; ++op) {
+        aim_sym_det_action_plan *action = NULL;
+        rc = aim_sym_det_action_plan_create(n_orb, n_det, det_a, det_b, orb_space,
+            U + (size_t)op * orbital_action_size, rep->tol, &action);
+        if (rc == AIM_OK) rc = aim_sym_det_action_plan_apply(action, n_state, ci, transformed);
+        if (rc == AIM_OK) {
+            double trace = 0.0;
+            for (size_t col = 0u; col < ns; ++col) {
+                double residual2 = 0.0, target2 = 0.0;
+                memset(reconstructed, 0, nd * sizeof(double));
+                for (size_t row = 0u; row < ns; ++row) {
+                    double coefficient = 0.0;
+                    for (size_t k = 0u; k < nd; ++k)
+                        coefficient += ci[row * nd + k] * transformed[col * nd + k];
+                    root_rep[((size_t)op * ns + row) * ns + col] = coefficient;
+                    if (row == col) trace += coefficient;
+                    for (size_t k = 0u; k < nd; ++k) reconstructed[k] += coefficient * ci[row * nd + k];
+                }
+                for (size_t k = 0u; k < nd; ++k) {
+                    const double delta = transformed[col * nd + k] - reconstructed[k];
+                    residual2 += delta * delta;
+                    target2 += transformed[col * nd + k] * transformed[col * nd + k];
+                }
+                const double leakage = sqrt(residual2) / fmax(1.0, sqrt(target2));
+                defect = fmax(defect, leakage);
+                if (!isfinite(leakage) || leakage > tol) rc = AIM_ERR_PRECISION;
+            }
+            defect = fmax(defect, fabs(trace - rep->irrep[irrep].chi[op]));
+            if (!isfinite(trace) || fabs(trace - rep->irrep[irrep].chi[op]) > tol) rc = AIM_ERR_PRECISION;
+        }
+        aim_sym_det_action_plan_destroy(action);
+    }
+    for (int32_t g = 0; g < rep->n_ops && rc == AIM_OK; ++g) {
+        const double *Rg = root_rep + (size_t)g * ns * ns;
+        for (int32_t row = 0; row < n_state; ++row)
+            for (int32_t col = 0; col < n_state; ++col) {
+                double dot = 0.0;
+                for (int32_t k = 0; k < n_state; ++k)
+                    dot += Rg[(size_t)k * ns + (size_t)row] * Rg[(size_t)k * ns + (size_t)col];
+                const double delta = fabs(dot - (row == col ? 1.0 : 0.0));
+                defect = fmax(defect, delta);
+                if (delta > tol) rc = AIM_ERR_PRECISION;
+            }
+        for (int32_t h = 0; h < rep->n_ops && rc == AIM_OK; ++h) {
+            const double *Rh = root_rep + (size_t)h * ns * ns;
+            const double *Rgh = root_rep + (size_t)rep->mul[(size_t)g * (size_t)rep->n_ops + (size_t)h] * ns * ns;
+            for (int32_t row = 0; row < n_state; ++row)
+                for (int32_t col = 0; col < n_state; ++col) {
+                    double product = 0.0;
+                    for (int32_t k = 0; k < n_state; ++k)
+                        product += Rg[(size_t)row * ns + (size_t)k] * Rh[(size_t)k * ns + (size_t)col];
+                    const double delta = fabs(product - Rgh[(size_t)row * ns + (size_t)col]);
+                    defect = fmax(defect, delta);
+                    if (delta > tol) rc = AIM_ERR_PRECISION;
+                }
+        }
+    }
+    free(root_rep); free(transformed); free(reconstructed);
+    if (rc != AIM_OK) { if (defect_out) *defect_out = defect; return rc; }
+
+    double *avg1 = (double *)calloc(n2, sizeof(double));
+    double *trans1 = (double *)calloc(n2, sizeof(double));
+    double *avg2 = (double *)calloc(n4, sizeof(double));
+    double *trans2 = (double *)calloc(n4, sizeof(double));
+    size_t work_n = 0u;
+    if (!sym_rep_size_mul(n4, 2u, &work_n) || work_n > SIZE_MAX / sizeof(double)) {
+        free(avg1); free(trans1); free(avg2); free(trans2);
+        return AIM_ERR_RANGE;
+    }
+    double *work = (double *)calloc(work_n, sizeof(double));
+    if (!avg1 || !trans1 || !avg2 || !trans2 || !work) {
+        free(avg1); free(trans1); free(avg2); free(trans2); free(work);
+        return AIM_ERR_NOMEM;
+    }
+    for (size_t row = 0u; row < ns; ++row) {
+        for (size_t k = 0u; k < n2; ++k) avg1[k] += weight[row] * rdm1[row * n2 + k];
+        for (size_t k = 0u; k < n4; ++k) avg2[k] += weight[row] * rdm2[row * n4 + k];
+    }
+    const double scale1 = sym_rep_max_abs(avg1, n2), scale2 = sym_rep_max_abs(avg2, n4);
+    for (int32_t op = 0; op < rep->n_ops && rc == AIM_OK; ++op) {
+        const double *Ug = U + (size_t)op * orbital_action_size;
+        sym_rep_transform_rdm1(n_orb, Ug, avg1, trans1);
+        for (size_t k = 0u; k < n2; ++k) {
+            const double delta = fabs(trans1[k] - avg1[k]);
+            const double rel = scale1 > 0.0 ? delta / scale1 : delta;
+            defect = fmax(defect, rel);
+            if (!isfinite(rel) || rel > tol) rc = AIM_ERR_PRECISION;
+        }
+        sym_rep_transform_rdm2(n_orb, Ug, avg2, trans2, work);
+        for (size_t k = 0u; k < n4; ++k) {
+            const double delta = fabs(trans2[k] - avg2[k]);
+            const double rel = scale2 > 0.0 ? delta / scale2 : delta;
+            defect = fmax(defect, rel);
+            if (!isfinite(rel) || rel > tol) rc = AIM_ERR_PRECISION;
         }
     }
     if (defect_out) *defect_out = defect;

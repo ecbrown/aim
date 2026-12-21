@@ -437,6 +437,199 @@ int32_t aim_kr_group_build_determinant_actions(
     return AIM_OK;
 }
 
+int32_t aim_gasscf_kr_group_irrep_projector_apply(
+    const aim_sym_rep *rep, int32_t irrep, int32_t n_determinants,
+    const int32_t *product, const double *det_action_re, const double *det_action_im,
+    int32_t time_reversal_square, const int32_t *det_partner,
+    const double *det_phase_re, const double *det_phase_im, int32_t n_vectors,
+    const double *input_re, const double *input_im, double *output_re, double *output_im,
+    int32_t *projector_rank_out, double tolerance, double *defect_out)
+{
+    if (projector_rank_out) *projector_rank_out = 0;
+    if (defect_out) *defect_out = 0.0;
+    const int32_t n_group = aim_sym_rep_n_ops(rep);
+    if (!rep || irrep < 0 || irrep >= aim_sym_rep_n_irrep(rep) || n_group < 1 || n_group > AIM_SYM_MAX_OPS ||
+        n_determinants < 1 || n_determinants > 128 || !product || !det_action_re || !det_action_im ||
+        (time_reversal_square != 1 && time_reversal_square != -1) || !det_partner || !det_phase_re ||
+        !det_phase_im || n_vectors < 1 || !input_re || !input_im || !output_re || !output_im ||
+        !projector_rank_out || input_re == input_im || output_re == output_im ||
+        input_re == output_re || input_im == output_im ||
+        input_re == output_im || input_im == output_re || !isfinite(tolerance) || !(tolerance > 0.0))
+        return AIM_ERR_ARG;
+    const size_t nd = (size_t)n_determinants, ng = (size_t)n_group, nd2 = nd * nd;
+    if (nd > SIZE_MAX / nd / sizeof(double) || ng > SIZE_MAX / nd2 / sizeof(double) ||
+        nd > SIZE_MAX / (size_t)n_vectors / sizeof(double)) return AIM_ERR_RANGE;
+    const size_t batch_count = nd * (size_t)n_vectors;
+    memset(output_re, 0, batch_count * sizeof(double));
+    memset(output_im, 0, batch_count * sizeof(double));
+    const double work_bound = (double)ng * (double)ng * (double)nd * (double)nd * (double)nd;
+    if (work_bound > 100000000.0) return AIM_ERR_UNSUPPORTED;
+    for (size_t k = 0u; k < batch_count; ++k)
+        if (!isfinite(input_re[k]) || !isfinite(input_im[k])) return AIM_ERR_ARG;
+
+    int32_t rc = AIM_OK;
+    double defect = 0.0;
+    for (int32_t g = 0; g < n_group && rc == AIM_OK; ++g) {
+        if (product[(size_t)g * ng] != g || product[g] != g) { rc = AIM_ERR_PRECISION; break; }
+        const double *ar = det_action_re + (size_t)g * nd2;
+        const double *ai = det_action_im + (size_t)g * nd2;
+        for (size_t k = 0u; k < nd2; ++k)
+            if (!isfinite(ar[k]) || !isfinite(ai[k])) { rc = AIM_ERR_ARG; break; }
+        for (int32_t row = 0; row < n_determinants && rc == AIM_OK; ++row)
+            for (int32_t col = 0; col < n_determinants; ++col) {
+                double ur = 0.0, ui = 0.0;
+                for (int32_t k = 0; k < n_determinants; ++k) {
+                    const size_t x = (size_t)k * nd + (size_t)row;
+                    const size_t y = (size_t)k * nd + (size_t)col;
+                    aim_kr_zadd_product(ar[x], -ai[x], ar[y], ai[y], &ur, &ui);
+                }
+                const double delta = hypot(ur - (row == col ? 1.0 : 0.0), ui);
+                defect = fmax(defect, delta);
+                if (!isfinite(delta) || delta > tolerance * (double)(n_determinants + 1)) rc = AIM_ERR_PRECISION;
+            }
+    }
+    for (int32_t g = 0; g < n_group && rc == AIM_OK; ++g)
+        for (int32_t h = 0; h < n_group && rc == AIM_OK; ++h) {
+            const int32_t gh = product[(size_t)g * ng + (size_t)h];
+            if (gh < 0 || gh >= n_group || gh != aim_sym_rep_product(rep, g, h)) { rc = AIM_ERR_PRECISION; break; }
+            const double *gr = det_action_re + (size_t)g * nd2;
+            const double *gi = det_action_im + (size_t)g * nd2;
+            const double *hr = det_action_re + (size_t)h * nd2;
+            const double *hi = det_action_im + (size_t)h * nd2;
+            const double *pr = det_action_re + (size_t)gh * nd2;
+            const double *pi = det_action_im + (size_t)gh * nd2;
+            for (int32_t row = 0; row < n_determinants && rc == AIM_OK; ++row)
+                for (int32_t col = 0; col < n_determinants; ++col) {
+                    double rr = 0.0, ri = 0.0;
+                    for (int32_t k = 0; k < n_determinants; ++k)
+                        aim_kr_zadd_product(gr[(size_t)row * nd + (size_t)k], gi[(size_t)row * nd + (size_t)k],
+                            hr[(size_t)k * nd + (size_t)col], hi[(size_t)k * nd + (size_t)col], &rr, &ri);
+                    const double delta = hypot(rr - pr[(size_t)row * nd + (size_t)col],
+                                               ri - pi[(size_t)row * nd + (size_t)col]);
+                    defect = fmax(defect, delta);
+                    if (!isfinite(delta) || delta > tolerance * (double)(n_determinants + 1)) rc = AIM_ERR_PRECISION;
+                }
+        }
+    if (rc != AIM_OK) goto projector_done;
+
+    double *projector_re = (double *)calloc(nd2, sizeof(double));
+    double *projector_im = (double *)calloc(nd2, sizeof(double));
+    double *square_re = (double *)calloc(nd2, sizeof(double));
+    double *square_im = (double *)calloc(nd2, sizeof(double));
+    if (!projector_re || !projector_im || !square_re || !square_im) {
+        free(projector_re); free(projector_im); free(square_re); free(square_im);
+        rc = AIM_ERR_NOMEM;
+        goto projector_done;
+    }
+    const int32_t dimension = aim_sym_rep_irrep_dim(rep, irrep);
+    const int32_t schur = aim_sym_rep_irrep_schur_dim(rep, irrep);
+    if (dimension < 1 || schur < 1) rc = AIM_ERR_PRECISION;
+    const double factor = (double)dimension / ((double)n_group * (double)schur);
+    for (int32_t g = 0; g < n_group && rc == AIM_OK; ++g) {
+        double character = NAN;
+        rc = aim_sym_rep_character(rep, irrep, g, &character);
+        if (rc != AIM_OK || !isfinite(character)) { rc = AIM_ERR_PRECISION; break; }
+        const double coefficient = factor * character;
+        const double *gr = det_action_re + (size_t)g * nd2;
+        const double *gi = det_action_im + (size_t)g * nd2;
+        for (size_t k = 0u; k < nd2; ++k) {
+            projector_re[k] += coefficient * gr[k];
+            projector_im[k] += coefficient * gi[k];
+        }
+    }
+    double trace = 0.0, trace_im = 0.0;
+    for (int32_t row = 0; row < n_determinants && rc == AIM_OK; ++row) {
+        trace += projector_re[(size_t)row * nd + (size_t)row];
+        trace_im += projector_im[(size_t)row * nd + (size_t)row];
+        for (int32_t col = 0; col < n_determinants; ++col) {
+            const size_t ix = (size_t)row * nd + (size_t)col;
+            const size_t tx = (size_t)col * nd + (size_t)row;
+            const double hermitian = hypot(projector_re[ix] - projector_re[tx],
+                                           projector_im[ix] + projector_im[tx]);
+            defect = fmax(defect, hermitian);
+            if (!isfinite(hermitian) || hermitian > tolerance * (double)(n_determinants + 1)) rc = AIM_ERR_PRECISION;
+            double rr = 0.0, ri = 0.0;
+            for (int32_t k = 0; k < n_determinants; ++k)
+                aim_kr_zadd_product(projector_re[(size_t)row * nd + (size_t)k],
+                    projector_im[(size_t)row * nd + (size_t)k],
+                    projector_re[(size_t)k * nd + (size_t)col],
+                    projector_im[(size_t)k * nd + (size_t)col], &rr, &ri);
+            square_re[ix] = rr;
+            square_im[ix] = ri;
+        }
+    }
+    int32_t projector_rank = 0;
+    if (!isfinite(trace) || trace < -tolerance || trace > (double)n_determinants + tolerance || !isfinite(trace_im))
+        rc = AIM_ERR_PRECISION;
+    if (rc == AIM_OK) {
+        projector_rank = (int32_t)llround(trace);
+        const double rank_defect = fmax(fabs(trace - (double)projector_rank), fabs(trace_im));
+        defect = fmax(defect, rank_defect);
+        if (projector_rank < 0 || projector_rank > n_determinants ||
+            rank_defect > tolerance * (double)(n_determinants + 1)) rc = AIM_ERR_PRECISION;
+    }
+    if (rc == AIM_OK && projector_rank == 0) rc = AIM_ERR_UNSUPPORTED;
+    if (rc == AIM_OK) *projector_rank_out = projector_rank;
+    for (size_t k = 0u; k < nd2 && rc == AIM_OK; ++k) {
+        const double delta = hypot(square_re[k] - projector_re[k], square_im[k] - projector_im[k]);
+        defect = fmax(defect, delta);
+        if (!isfinite(delta) || delta > tolerance * (double)(n_determinants + 1)) rc = AIM_ERR_PRECISION;
+    }
+
+    for (int32_t det = 0; det < n_determinants && rc == AIM_OK; ++det) {
+        const int32_t partner = det_partner[det];
+        if (partner < 0 || partner >= n_determinants || det_partner[partner] != det ||
+            !isfinite(det_phase_re[det]) || !isfinite(det_phase_im[det]) ||
+            hypot(hypot(det_phase_re[det], det_phase_im[det]) - 1.0, 0.0) > tolerance) {
+            rc = AIM_ERR_PRECISION;
+            break;
+        }
+        const double t2r = det_phase_re[partner] * det_phase_re[det] + det_phase_im[partner] * det_phase_im[det];
+        const double t2i = det_phase_im[partner] * det_phase_re[det] - det_phase_re[partner] * det_phase_im[det];
+        const double t2dev = hypot(t2r - (double)time_reversal_square, t2i);
+        defect = fmax(defect, t2dev);
+        if (t2dev > tolerance * 4.0) { rc = AIM_ERR_PRECISION; break; }
+        /* Compare T P e_j and P T e_j for each determinant basis vector. */
+        for (int32_t row = 0; row < n_determinants; ++row) {
+            const int32_t source = det_partner[row];
+            const double lhs_re = det_phase_re[source] * projector_re[(size_t)source * nd + (size_t)det] +
+                                  det_phase_im[source] * projector_im[(size_t)source * nd + (size_t)det];
+            const double lhs_im = det_phase_im[source] * projector_re[(size_t)source * nd + (size_t)det] -
+                                  det_phase_re[source] * projector_im[(size_t)source * nd + (size_t)det];
+            const double rhs_re_value = projector_re[(size_t)row * nd + (size_t)partner] * det_phase_re[det] -
+                                        projector_im[(size_t)row * nd + (size_t)partner] * det_phase_im[det];
+            const double rhs_im_value = projector_re[(size_t)row * nd + (size_t)partner] * det_phase_im[det] +
+                                        projector_im[(size_t)row * nd + (size_t)partner] * det_phase_re[det];
+            const double delta = hypot(lhs_re - rhs_re_value, lhs_im - rhs_im_value);
+            defect = fmax(defect, delta);
+            if (!isfinite(delta) || delta > tolerance * (double)(n_determinants + 1)) {
+                rc = AIM_ERR_UNSUPPORTED;
+                break;
+            }
+        }
+    }
+    if (rc == AIM_OK) {
+        for (int32_t vec = 0; vec < n_vectors; ++vec)
+            for (int32_t row = 0; row < n_determinants; ++row) {
+                double rr = 0.0, ri = 0.0;
+                for (int32_t col = 0; col < n_determinants; ++col) {
+                    const size_t p = (size_t)row * nd + (size_t)col;
+                    const size_t x = (size_t)vec * nd + (size_t)col;
+                    aim_kr_zadd_product(projector_re[p], projector_im[p], input_re[x], input_im[x], &rr, &ri);
+                }
+                output_re[(size_t)vec * nd + (size_t)row] = rr;
+                output_im[(size_t)vec * nd + (size_t)row] = ri;
+            }
+    } else {
+        memset(output_re, 0, batch_count * sizeof(double));
+        memset(output_im, 0, batch_count * sizeof(double));
+    }
+    free(projector_re); free(projector_im); free(square_re); free(square_im);
+projector_done:
+    if (defect_out) *defect_out = defect;
+    return rc;
+}
+
 int32_t aim_gasscf_kr_project_tangent(
     int32_t n_kramers_pairs,
     const double *generator_re,
@@ -4172,6 +4365,410 @@ int32_t aim_gasscf_kr_ci_lowest_bundle(
     return rc;
 }
 
+static int32_t aim_kr_corepresentation_state_count(
+    int32_t real_dimension, int32_t schur_dimension, int32_t time_reversal_square, int32_t *count_out)
+{
+    if (!count_out || real_dimension < 1 || real_dimension > 32 ||
+        (schur_dimension != 1 && schur_dimension != 2 && schur_dimension != 4) ||
+        (time_reversal_square != 1 && time_reversal_square != -1)) return AIM_ERR_ARG;
+    int32_t count = real_dimension;
+    if (schur_dimension == 1 && time_reversal_square == -1) {
+        if (real_dimension > INT32_MAX / 2) return AIM_ERR_RANGE;
+        count = 2 * real_dimension;
+    } else if (schur_dimension == 4 && time_reversal_square == -1) {
+        if ((real_dimension & 1) != 0) return AIM_ERR_UNSUPPORTED;
+        count = real_dimension / 2;
+    }
+    if (count < 1 || (time_reversal_square == -1 && (count & 1) != 0)) return AIM_ERR_UNSUPPORTED;
+    *count_out = count;
+    return AIM_OK;
+}
+
+/* Select one complete T-compatible corepresentation bundle from the exact
+ * central-isotypic determinant space. A root block is accepted only when its
+ * energy cluster has exactly the advertised corepresentation dimension;
+ * accidental multiple-copy degeneracies are refused because an ordinal alone
+ * cannot pick a gauge-independent copy inside them. */
+int32_t aim_gasscf_kr_ci_corepresentation_bundle(
+    int32_t n_determinants, int32_t n_total_states, int32_t first_state, int32_t state_count,
+    int64_t multiplet_ordinal, int32_t time_reversal_square,
+    const aim_sym_rep *rep, int32_t irrep, const aim_gasscf_kr_group_action *group,
+    const double *det_action_re, const double *det_action_im,
+    const int32_t *det_partner, const double *det_phase_re, const double *det_phase_im,
+    const double *hamiltonian_re, const double *hamiltonian_im,
+    double tolerance, double degeneracy_tolerance,
+    double *ci_re_out, double *ci_im_out, int32_t *root_partner_out,
+    double *root_phase_re_out, double *root_phase_im_out,
+    double *root_energy_out, double *root_residual_norm_out, double *cutoff_gap_out)
+{
+    if (n_determinants < 1 || n_determinants > 128 || n_total_states < 1 ||
+        first_state < 0 || state_count < 1 || state_count > n_total_states - first_state ||
+        multiplet_ordinal < 0 || (time_reversal_square != 1 && time_reversal_square != -1) ||
+        (time_reversal_square == -1 && (state_count & 1) != 0) || !rep || !group ||
+        group->n_elements != aim_sym_rep_n_ops(rep) || !group->product || !det_action_re || !det_action_im ||
+        !det_partner || !det_phase_re || !det_phase_im || !hamiltonian_re || !hamiltonian_im ||
+        !ci_re_out || !ci_im_out || !root_partner_out || !root_phase_re_out || !root_phase_im_out ||
+        !root_energy_out || !root_residual_norm_out || !isfinite(tolerance) || !(tolerance > 0.0) ||
+        !isfinite(degeneracy_tolerance) || !(degeneracy_tolerance > 0.0)) return AIM_ERR_ARG;
+    const int32_t real_dimension = aim_sym_rep_irrep_dim(rep, irrep);
+    const int32_t schur_dimension = aim_sym_rep_irrep_schur_dim(rep, irrep);
+    int32_t expected_count = 0;
+    int32_t rc = aim_kr_corepresentation_state_count(real_dimension, schur_dimension,
+        time_reversal_square, &expected_count);
+    if (rc != AIM_OK) return rc;
+    if (state_count != expected_count) return AIM_ERR_UNSUPPORTED;
+    const size_t nd = (size_t)n_determinants, ng = (size_t)group->n_elements;
+    if (nd > SIZE_MAX / nd / sizeof(double) || nd > SIZE_MAX / (size_t)state_count / sizeof(double))
+        return AIM_ERR_RANGE;
+    const size_t nd2 = nd * nd;
+    const size_t bundle_count = nd * (size_t)state_count;
+    double *identity_re = (double *)calloc(nd2, sizeof(double));
+    double *identity_im = (double *)calloc(nd2, sizeof(double));
+    double *projected_re = (double *)malloc(nd2 * sizeof(double));
+    double *projected_im = (double *)malloc(nd2 * sizeof(double));
+    if (!identity_re || !identity_im || !projected_re || !projected_im) {
+        free(identity_re); free(identity_im); free(projected_re); free(projected_im);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t vector = 0; vector < n_determinants; ++vector)
+        identity_re[(size_t)vector * nd + (size_t)vector] = 1.0;
+    int32_t projector_rank = 0;
+    double projector_defect = INFINITY;
+    rc = aim_gasscf_kr_group_irrep_projector_apply(
+        rep, irrep, n_determinants, group->product, det_action_re, det_action_im,
+        time_reversal_square, det_partner, det_phase_re, det_phase_im, n_determinants,
+        identity_re, identity_im, projected_re, projected_im,
+        &projector_rank, tolerance, &projector_defect);
+    free(identity_re); free(identity_im);
+    if (rc != AIM_OK) { free(projected_re); free(projected_im); return rc; }
+    if (projector_rank < state_count || projector_rank > n_determinants ||
+        (projector_rank % state_count) != 0 || !isfinite(projector_defect)) {
+        free(projected_re); free(projected_im);
+        return AIM_ERR_PRECISION;
+    }
+    if ((size_t)projector_rank > SIZE_MAX / nd / sizeof(double) ||
+        (size_t)projector_rank > SIZE_MAX / (size_t)projector_rank / sizeof(double)) {
+        free(projected_re); free(projected_im);
+        return AIM_ERR_RANGE;
+    }
+    const size_t basis_count = nd * (size_t)projector_rank;
+    const size_t reduced_count = (size_t)projector_rank * (size_t)projector_rank;
+    double *basis_re = (double *)calloc(basis_count, sizeof(double));
+    double *basis_im = (double *)calloc(basis_count, sizeof(double));
+    double *candidate_re = (double *)malloc(nd * sizeof(double));
+    double *candidate_im = (double *)malloc(nd * sizeof(double));
+    double *reverse_re = (double *)malloc(nd * sizeof(double));
+    double *reverse_im = (double *)malloc(nd * sizeof(double));
+    double *alternate_re = (double *)malloc(nd * sizeof(double));
+    double *alternate_im = (double *)malloc(nd * sizeof(double));
+    double *reduced_re = (double *)calloc(reduced_count, sizeof(double));
+    double *reduced_im = (double *)calloc(reduced_count, sizeof(double));
+    double *eigenvalues = (double *)malloc((size_t)projector_rank * sizeof(double));
+    double *eigen_re = (double *)malloc(reduced_count * sizeof(double));
+    double *eigen_im = (double *)malloc(reduced_count * sizeof(double));
+    double *cluster_re = (double *)calloc(bundle_count, sizeof(double));
+    double *cluster_im = (double *)calloc(bundle_count, sizeof(double));
+    double *bundle_re = (double *)calloc(bundle_count, sizeof(double));
+    double *bundle_im = (double *)calloc(bundle_count, sizeof(double));
+    if (!basis_re || !basis_im || !candidate_re || !candidate_im || !reverse_re || !reverse_im ||
+        !alternate_re || !alternate_im || !reduced_re || !reduced_im || !eigenvalues || !eigen_re ||
+        !eigen_im || !cluster_re || !cluster_im || !bundle_re || !bundle_im) {
+        rc = AIM_ERR_NOMEM;
+        goto corep_cleanup;
+    }
+    int32_t basis_rank = 0;
+    for (int32_t column = 0; column < n_determinants && basis_rank < projector_rank && rc == AIM_OK; ++column) {
+        for (int32_t row = 0; row < n_determinants; ++row) {
+            candidate_re[row] = projected_re[(size_t)column * nd + (size_t)row];
+            candidate_im[row] = projected_im[(size_t)column * nd + (size_t)row];
+        }
+        rc = aim_kr_ci_orthogonalize_vector(n_determinants, projector_rank, basis_re, basis_im,
+            basis_rank, NULL, NULL, candidate_re, candidate_im, tolerance);
+        if (rc == AIM_ERR_CONVERGE) { rc = AIM_OK; continue; }
+        if (rc != AIM_OK) break;
+        for (int32_t row = 0; row < n_determinants; ++row) {
+            const size_t ix = (size_t)row * (size_t)projector_rank + (size_t)basis_rank;
+            basis_re[ix] = candidate_re[row];
+            basis_im[ix] = candidate_im[row];
+        }
+        ++basis_rank;
+    }
+    free(projected_re); free(projected_im);
+    projected_re = NULL; projected_im = NULL;
+    if (rc == AIM_OK && basis_rank != projector_rank) rc = AIM_ERR_PRECISION;
+    for (int32_t row = 0; row < projector_rank && rc == AIM_OK; ++row)
+        for (int32_t col = 0; col < projector_rank; ++col) {
+            double rr = 0.0, ri = 0.0;
+            for (int32_t p = 0; p < n_determinants; ++p) {
+                double hr = 0.0, hi = 0.0;
+                for (int32_t q = 0; q < n_determinants; ++q) {
+                    const size_t hix = (size_t)p * nd + (size_t)q;
+                    const size_t bix = (size_t)q * (size_t)projector_rank + (size_t)col;
+                    aim_kr_zadd_product(hamiltonian_re[hix], hamiltonian_im[hix],
+                        basis_re[bix], basis_im[bix], &hr, &hi);
+                }
+                const size_t aix = (size_t)p * (size_t)projector_rank + (size_t)row;
+                rr += basis_re[aix] * hr + basis_im[aix] * hi;
+                ri += basis_re[aix] * hi - basis_im[aix] * hr;
+            }
+            reduced_re[(size_t)row * (size_t)projector_rank + (size_t)col] = rr;
+            reduced_im[(size_t)row * (size_t)projector_rank + (size_t)col] = ri;
+        }
+    if (rc == AIM_OK) rc = aim_hermitian_eig(projector_rank, reduced_re, reduced_im,
+        eigenvalues, eigen_re, eigen_im);
+    int32_t cluster_begin = -1, cluster_end = -1;
+    int64_t isolated_bundle = 0;
+    for (int32_t begin = 0; begin < projector_rank && rc == AIM_OK;) {
+        int32_t end = begin + 1;
+        const double e_scale = fmax(1.0, fabs(eigenvalues[begin]));
+        while (end < projector_rank && aim_kr_ci_degenerate(eigenvalues[begin], eigenvalues[end],
+                                                              degeneracy_tolerance * e_scale)) ++end;
+        const int32_t cluster_size = end - begin;
+        if (cluster_size % state_count != 0) { rc = AIM_ERR_PRECISION; break; }
+        if (cluster_size == state_count) {
+            if (isolated_bundle == multiplet_ordinal) { cluster_begin = begin; cluster_end = end; break; }
+            ++isolated_bundle;
+        }
+        begin = end;
+    }
+    if (rc == AIM_OK && cluster_begin < 0) rc = AIM_ERR_RANGE;
+    if (rc == AIM_OK) {
+        for (int32_t row = 0; row < n_determinants; ++row)
+            for (int32_t root = 0; root < state_count; ++root) {
+                double rr = 0.0, ri = 0.0;
+                const int32_t eigen = cluster_begin + root;
+                for (int32_t coordinate = 0; coordinate < projector_rank; ++coordinate) {
+                    const size_t bix = (size_t)row * (size_t)projector_rank + (size_t)coordinate;
+                    const size_t eix = (size_t)coordinate * (size_t)projector_rank + (size_t)eigen;
+                    aim_kr_zadd_product(basis_re[bix], basis_im[bix], eigen_re[eix], eigen_im[eix], &rr, &ri);
+                }
+                const size_t ix = (size_t)row * (size_t)state_count + (size_t)root;
+                cluster_re[ix] = rr;
+                cluster_im[ix] = ri;
+            }
+    }
+    int32_t selected = 0;
+    for (int32_t determinant = 0; determinant < n_determinants && selected < state_count && rc == AIM_OK; ++determinant) {
+        /* Project a deterministic determinant basis vector into the selected
+         * energy cluster, then choose a T-adapted basis inside that exact
+         * degenerate eigenspace. */
+        for (int32_t row = 0; row < n_determinants; ++row) {
+            double rr = 0.0, ri = 0.0;
+            for (int32_t root = 0; root < state_count; ++root) {
+                const size_t left = (size_t)row * (size_t)state_count + (size_t)root;
+                const size_t right = (size_t)determinant * (size_t)state_count + (size_t)root;
+                aim_kr_zadd_product(cluster_re[left], cluster_im[left], cluster_re[right],
+                    -cluster_im[right], &rr, &ri);
+            }
+            candidate_re[row] = rr;
+            candidate_im[row] = ri;
+        }
+        rc = aim_kr_ci_orthogonalize_vector(n_determinants, state_count, bundle_re, bundle_im,
+            selected, NULL, NULL, candidate_re, candidate_im, tolerance);
+        if (rc == AIM_ERR_CONVERGE) { rc = AIM_OK; continue; }
+        if (rc != AIM_OK) break;
+        aim_kr_ci_vector_time_reverse(n_determinants, det_partner, det_phase_re, det_phase_im,
+            candidate_re, candidate_im, reverse_re, reverse_im);
+        if (time_reversal_square == -1) {
+            rc = aim_kr_ci_orthogonalize_vector(n_determinants, state_count, bundle_re, bundle_im,
+                selected, candidate_re, candidate_im, reverse_re, reverse_im, tolerance);
+            if (rc == AIM_ERR_CONVERGE) { rc = AIM_OK; continue; }
+            if (rc != AIM_OK) break;
+            if (selected + 1 >= state_count) { rc = AIM_ERR_PRECISION; break; }
+            for (int32_t row = 0; row < n_determinants; ++row) {
+                const size_t a = (size_t)row * (size_t)state_count + (size_t)selected;
+                bundle_re[a] = candidate_re[row];
+                bundle_im[a] = candidate_im[row];
+                bundle_re[a + 1u] = reverse_re[row];
+                bundle_im[a + 1u] = reverse_im[row];
+            }
+            root_partner_out[first_state + selected] = first_state + selected + 1;
+            root_partner_out[first_state + selected + 1] = first_state + selected;
+            root_phase_re_out[first_state + selected] = 1.0;
+            root_phase_im_out[first_state + selected] = 0.0;
+            root_phase_re_out[first_state + selected + 1] = -1.0;
+            root_phase_im_out[first_state + selected + 1] = 0.0;
+            selected += 2;
+        } else {
+            for (int32_t row = 0; row < n_determinants; ++row) {
+                alternate_re[row] = candidate_re[row] + reverse_re[row];
+                alternate_im[row] = candidate_im[row] + reverse_im[row];
+            }
+            int32_t real_rc = aim_kr_ci_orthogonalize_vector(n_determinants, state_count,
+                bundle_re, bundle_im, selected, NULL, NULL, alternate_re, alternate_im, tolerance);
+            if (real_rc == AIM_ERR_CONVERGE) {
+                for (int32_t row = 0; row < n_determinants; ++row) {
+                    alternate_re[row] = -candidate_im[row] + reverse_im[row];
+                    alternate_im[row] = candidate_re[row] - reverse_re[row];
+                }
+                real_rc = aim_kr_ci_orthogonalize_vector(n_determinants, state_count,
+                    bundle_re, bundle_im, selected, NULL, NULL, alternate_re, alternate_im, tolerance);
+            }
+            if (real_rc == AIM_ERR_CONVERGE) continue;
+            if (real_rc != AIM_OK) { rc = real_rc; break; }
+            for (int32_t row = 0; row < n_determinants; ++row) {
+                const size_t ix = (size_t)row * (size_t)state_count + (size_t)selected;
+                bundle_re[ix] = alternate_re[row];
+                bundle_im[ix] = alternate_im[row];
+            }
+            root_partner_out[first_state + selected] = first_state + selected;
+            root_phase_re_out[first_state + selected] = 1.0;
+            root_phase_im_out[first_state + selected] = 0.0;
+            ++selected;
+        }
+    }
+    if (rc == AIM_OK && selected != state_count) rc = AIM_ERR_PRECISION;
+    if (rc == AIM_OK && aim_kr_ci_time_reverse_defect(
+        n_determinants, state_count, bundle_re, bundle_im, det_partner, det_phase_re, det_phase_im,
+        root_partner_out + first_state, root_phase_re_out + first_state,
+        root_phase_im_out + first_state) > 20.0 * tolerance) rc = AIM_ERR_PRECISION;
+    if (rc == AIM_OK) {
+        const double work = (double)ng * (double)n_determinants * (double)n_determinants *
+                            (double)state_count * (double)state_count;
+        if (work > 100000000.0 || (size_t)state_count > SIZE_MAX / (size_t)state_count / sizeof(double) ||
+            nd > SIZE_MAX / (size_t)state_count / sizeof(double)) {
+            rc = work > 100000000.0 ? AIM_ERR_UNSUPPORTED : AIM_ERR_RANGE;
+        } else {
+            const size_t m = (size_t)state_count;
+            const size_t action_count = m * m;
+            const size_t bundle_vector_count = nd * m;
+            double *root_action_re = (double *)malloc(action_count * sizeof(double));
+            double *root_action_im = (double *)malloc(action_count * sizeof(double));
+            double *group_bundle_re = (double *)malloc(bundle_vector_count * sizeof(double));
+            double *group_bundle_im = (double *)malloc(bundle_vector_count * sizeof(double));
+            if (!root_action_re || !root_action_im || !group_bundle_re || !group_bundle_im) {
+                rc = AIM_ERR_NOMEM;
+            }
+            double character_factor = 1.0;
+            if (schur_dimension == 1 && time_reversal_square == -1) character_factor = 2.0;
+            if (schur_dimension == 4 && time_reversal_square == -1) character_factor = 0.5;
+            const double action_tolerance = tolerance * (double)(n_determinants + state_count + 1) * 32.0;
+            for (int32_t element = 0; element < group->n_elements && rc == AIM_OK; ++element) {
+                const double *dr = det_action_re + (size_t)element * nd * nd;
+                const double *di = det_action_im + (size_t)element * nd * nd;
+                for (int32_t row = 0; row < n_determinants; ++row)
+                    for (int32_t root = 0; root < state_count; ++root) {
+                        double rr = 0.0, ri = 0.0;
+                        for (int32_t col = 0; col < n_determinants; ++col) {
+                            const size_t dix = (size_t)row * nd + (size_t)col;
+                            const size_t bix = (size_t)col * m + (size_t)root;
+                            aim_kr_zadd_product(dr[dix], di[dix], bundle_re[bix], bundle_im[bix], &rr, &ri);
+                        }
+                        const size_t ix = (size_t)row * m + (size_t)root;
+                        group_bundle_re[ix] = rr;
+                        group_bundle_im[ix] = ri;
+                    }
+                for (int32_t left = 0; left < state_count; ++left)
+                    for (int32_t right = 0; right < state_count; ++right) {
+                        double rr = 0.0, ri = 0.0;
+                        for (int32_t row = 0; row < n_determinants; ++row) {
+                            const size_t bix = (size_t)row * m + (size_t)left;
+                            const size_t gix = (size_t)row * m + (size_t)right;
+                            aim_kr_zadd_product(bundle_re[bix], -bundle_im[bix],
+                                group_bundle_re[gix], group_bundle_im[gix], &rr, &ri);
+                        }
+                        const size_t ix = (size_t)left * m + (size_t)right;
+                        root_action_re[ix] = rr;
+                        root_action_im[ix] = ri;
+                    }
+                double character = NAN;
+                if (aim_sym_rep_character(rep, irrep, element, &character) != AIM_OK || !isfinite(character)) {
+                    rc = AIM_ERR_PRECISION;
+                    break;
+                }
+                double trace_re = 0.0, trace_im = 0.0;
+                for (int32_t root = 0; root < state_count; ++root) {
+                    const size_t ix = (size_t)root * m + (size_t)root;
+                    trace_re += root_action_re[ix];
+                    trace_im += root_action_im[ix];
+                }
+                const double trace_defect = hypot(trace_re - character_factor * character, trace_im);
+                if (!isfinite(trace_defect) || trace_defect > action_tolerance) {
+                    rc = AIM_ERR_PRECISION;
+                    break;
+                }
+                for (int32_t left = 0; left < state_count && rc == AIM_OK; ++left)
+                    for (int32_t right = 0; right < state_count; ++right) {
+                        double ur = 0.0, ui = 0.0;
+                        for (int32_t k = 0; k < state_count; ++k)
+                            aim_kr_zadd_product(root_action_re[(size_t)k * m + (size_t)left],
+                                -root_action_im[(size_t)k * m + (size_t)left],
+                                root_action_re[(size_t)k * m + (size_t)right],
+                                root_action_im[(size_t)k * m + (size_t)right], &ur, &ui);
+                        const double unitary_defect = hypot(ur - (left == right ? 1.0 : 0.0), ui);
+                        if (!isfinite(unitary_defect) || unitary_defect > action_tolerance) {
+                            rc = AIM_ERR_PRECISION;
+                            break;
+                        }
+                    }
+                for (int32_t row = 0; row < n_determinants && rc == AIM_OK; ++row)
+                    for (int32_t root = 0; root < state_count; ++root) {
+                        double rr = group_bundle_re[(size_t)row * m + (size_t)root];
+                        double ri = group_bundle_im[(size_t)row * m + (size_t)root];
+                        for (int32_t k = 0; k < state_count; ++k) {
+                            const size_t bix = (size_t)row * m + (size_t)k;
+                            const size_t rix = (size_t)k * m + (size_t)root;
+                            rr -= bundle_re[bix] * root_action_re[rix] - bundle_im[bix] * root_action_im[rix];
+                            ri -= bundle_re[bix] * root_action_im[rix] + bundle_im[bix] * root_action_re[rix];
+                        }
+                        if (!isfinite(rr) || !isfinite(ri) || hypot(rr, ri) > action_tolerance) {
+                            rc = AIM_ERR_PRECISION;
+                            break;
+                        }
+                    }
+            }
+            free(root_action_re); free(root_action_im); free(group_bundle_re); free(group_bundle_im);
+        }
+    }
+    if (rc == AIM_OK) {
+        for (int32_t member = 0; member < state_count; ++member) {
+            double energy = 0.0, energy_im = 0.0, residual2 = 0.0;
+            for (int32_t row = 0; row < n_determinants; ++row) {
+                double hr = 0.0, hi = 0.0;
+                for (int32_t col = 0; col < n_determinants; ++col) {
+                    const size_t hix = (size_t)row * nd + (size_t)col;
+                    const size_t cix = (size_t)col * (size_t)state_count + (size_t)member;
+                    aim_kr_zadd_product(hamiltonian_re[hix], hamiltonian_im[hix],
+                        bundle_re[cix], bundle_im[cix], &hr, &hi);
+                }
+                const size_t cix = (size_t)row * (size_t)state_count + (size_t)member;
+                energy += bundle_re[cix] * hr + bundle_im[cix] * hi;
+                energy_im += bundle_re[cix] * hi - bundle_im[cix] * hr;
+                const double dr = hr - eigenvalues[cluster_begin] * bundle_re[cix];
+                const double di = hi - eigenvalues[cluster_begin] * bundle_im[cix];
+                residual2 += dr * dr + di * di;
+            }
+            if (!isfinite(energy) || !isfinite(energy_im) ||
+                fabs(energy_im) > 100.0 * tolerance * fmax(1.0, fabs(energy)) ||
+                fabs(energy - eigenvalues[cluster_begin]) >
+                    20.0 * degeneracy_tolerance * fmax(1.0, fabs(eigenvalues[cluster_begin]))) {
+                rc = AIM_ERR_PRECISION;
+                break;
+            }
+            root_energy_out[first_state + member] = energy;
+            root_residual_norm_out[first_state + member] = sqrt(residual2);
+            for (int32_t row = 0; row < n_determinants; ++row) {
+                const size_t source = (size_t)row * (size_t)state_count + (size_t)member;
+                const size_t target = (size_t)row * (size_t)n_total_states + (size_t)(first_state + member);
+                ci_re_out[target] = bundle_re[source];
+                ci_im_out[target] = bundle_im[source];
+            }
+        }
+        if (cutoff_gap_out) {
+            if (cluster_end < projector_rank)
+                *cutoff_gap_out = eigenvalues[cluster_end] - eigenvalues[cluster_end - 1];
+            else *cutoff_gap_out = NAN;
+        }
+    }
+corep_cleanup:
+    free(identity_re); free(identity_im); free(projected_re); free(projected_im);
+    free(basis_re); free(basis_im); free(candidate_re); free(candidate_im); free(reverse_re); free(reverse_im);
+    free(alternate_re); free(alternate_im); free(reduced_re); free(reduced_im); free(eigenvalues);
+    free(eigen_re); free(eigen_im); free(cluster_re); free(cluster_im); free(bundle_re); free(bundle_im);
+    (void)ng;
+    return rc;
+}
+
 int32_t aim_gasscf_kr_ci_bundle_gauge_check(
     int32_t dimension,
     int32_t n_states,
@@ -4842,7 +5439,8 @@ static int32_t aim_kr_solve_operator_validate_spec(
         !grad_tol_out || !residual_tol_out || !degeneracy_tol_out || !numerical_tol_out || !trust_radius_out ||
         spec->n_electrons < 0 || spec->n_electrons > n_spinors || spec->n_gas < 1 ||
         spec->n_gas > AIM_GASSCF_MAX_SPACES || spec->n_states < 1 || spec->n_states > 128 ||
-        spec->max_determinants < 1 || spec->max_determinants > 128) return AIM_ERR_ARG;
+        spec->max_determinants < 1 || spec->max_determinants > 128 ||
+        spec->n_corepresentations < 0 || spec->n_corepresentations > spec->n_states) return AIM_ERR_ARG;
     if (spec->n_states > spec->max_determinants) return AIM_ERR_ARG;
     if ((spec->n_electrons & 1) != 0 && (spec->n_states & 1) != 0) return AIM_ERR_UNSUPPORTED;
     const int32_t max_iterations = spec->max_iterations > 0 ? spec->max_iterations : 100;
@@ -4862,6 +5460,33 @@ static int32_t aim_kr_solve_operator_validate_spec(
         weight_sum += weights[state];
     }
     if (!isfinite(weight_sum) || !(weight_sum > 0.0) || fabs(weight_sum - 1.0) > numerical_tol) return AIM_ERR_ARG;
+    if (spec->n_corepresentations == 0) {
+        if (spec->corepresentation_rep || spec->corepresentation_irrep || spec->corepresentation_first_root ||
+            spec->corepresentation_state_count || spec->corepresentation_ordinal) return AIM_ERR_ARG;
+    } else {
+        if (!spec->corepresentation_rep || !spec->corepresentation_irrep ||
+            !spec->corepresentation_first_root || !spec->corepresentation_state_count ||
+            !spec->corepresentation_ordinal || aim_sym_rep_n_ops(spec->corepresentation_rep) < 1)
+            return AIM_ERR_ARG;
+        int32_t next_root = 0;
+        for (int32_t bundle = 0; bundle < spec->n_corepresentations; ++bundle) {
+            const int32_t irrep = spec->corepresentation_irrep[bundle];
+            const int32_t state_count = spec->corepresentation_state_count[bundle];
+            const int32_t dimension = aim_sym_rep_irrep_dim(spec->corepresentation_rep, irrep);
+            const int32_t schur = aim_sym_rep_irrep_schur_dim(spec->corepresentation_rep, irrep);
+            int32_t expected_count = 0;
+            if (spec->corepresentation_first_root[bundle] != next_root ||
+                spec->corepresentation_ordinal[bundle] < 0 ||
+                aim_kr_corepresentation_state_count(dimension, schur,
+                    (spec->n_electrons & 1) ? -1 : 1, &expected_count) != AIM_OK ||
+                state_count != expected_count || state_count > spec->n_states - next_root)
+                return AIM_ERR_UNSUPPORTED;
+            for (int32_t root = 1; root < state_count; ++root)
+                if (fabs(weights[next_root + root] - weights[next_root]) > numerical_tol) return AIM_ERR_UNSUPPORTED;
+            next_root += state_count;
+        }
+        if (next_root != spec->n_states) return AIM_ERR_UNSUPPORTED;
+    }
     *max_determinants_out = spec->max_determinants;
     *max_iterations_out = max_iterations;
     *max_backtracks_out = max_backtracks;
@@ -5124,14 +5749,38 @@ static int32_t aim_kr_solve_operator_group_impl(
         snprintf(report_out->detail, sizeof(report_out->detail), "%s", "CI Hamiltonian is not time-reversal stationary");
         goto solve_done;
     }
-    rc = aim_gasscf_kr_ci_lowest_bundle(n_determinants, spec->n_states, time_reversal_square,
-                                        det_partner, det_phase_re, det_phase_im,
-                                        hamiltonian_re, hamiltonian_im, numerical_tol,
-                                        degeneracy_tol, weights, ci_re, ci_im,
-                                        root_partner, root_phase_re, root_phase_im,
-                                        NULL, NULL, NULL);
+    if (spec->n_corepresentations == 0) {
+        rc = aim_gasscf_kr_ci_lowest_bundle(n_determinants, spec->n_states, time_reversal_square,
+                                            det_partner, det_phase_re, det_phase_im,
+                                            hamiltonian_re, hamiltonian_im, numerical_tol,
+                                            degeneracy_tol, weights, ci_re, ci_im,
+                                            root_partner, root_phase_re, root_phase_im,
+                                            NULL, NULL, NULL);
+    } else {
+        if (aim_sym_rep_n_ops(spec->corepresentation_rep) != group->n_elements) rc = AIM_ERR_UNSUPPORTED;
+        for (int32_t a = 0; a < group->n_elements && rc == AIM_OK; ++a)
+            for (int32_t b = 0; b < group->n_elements; ++b)
+                if (group->product[(size_t)a * (size_t)group->n_elements + (size_t)b] !=
+                    aim_sym_rep_product(spec->corepresentation_rep, a, b)) {
+                    rc = AIM_ERR_UNSUPPORTED;
+                    break;
+                }
+        for (int32_t bundle = 0; bundle < spec->n_corepresentations && rc == AIM_OK; ++bundle) {
+            const int32_t first = spec->corepresentation_first_root[bundle];
+            const int32_t count = spec->corepresentation_state_count[bundle];
+            rc = aim_gasscf_kr_ci_corepresentation_bundle(
+                n_determinants, spec->n_states, first, count, spec->corepresentation_ordinal[bundle],
+                time_reversal_square, spec->corepresentation_rep, spec->corepresentation_irrep[bundle],
+                group, det_group_re, det_group_im, det_partner, det_phase_re, det_phase_im,
+                hamiltonian_re, hamiltonian_im, numerical_tol, degeneracy_tol,
+                ci_re, ci_im, root_partner, root_phase_re, root_phase_im, NULL, NULL, NULL);
+        }
+    }
     if (rc != AIM_OK) {
-        snprintf(report_out->detail, sizeof(report_out->detail), "%s", "fixed-span Hermitian eigensolve could not form a time-reversal-closed root bundle");
+        snprintf(report_out->detail, sizeof(report_out->detail), "%s",
+            spec->n_corepresentations > 0
+                ? "fixed-span named double-group corepresentation selection failed exact projector, T, character, or energy-isolation checks"
+                : "fixed-span Hermitian eigensolve could not form a time-reversal-closed root bundle");
         goto solve_done;
     }
     const size_t root_group_count = (size_t)group->n_elements * (size_t)spec->n_states * (size_t)spec->n_states;
@@ -5741,11 +6390,116 @@ int32_t aim_gasscf_kr_native_group_check(const aim_4c_native_span *span)
     return AIM_OK;
 }
 
+typedef struct aim_kr_native_corep_plan {
+    aim_sym_rep *rep;
+    int32_t *irrep;
+    int32_t *first_root;
+    int32_t *state_count;
+    int64_t *ordinal;
+} aim_kr_native_corep_plan;
+
+static void aim_kr_native_corep_plan_free(aim_kr_native_corep_plan *plan)
+{
+    if (!plan) return;
+    aim_sym_rep_destroy(plan->rep);
+    free(plan->irrep);
+    free(plan->first_root);
+    free(plan->state_count);
+    free(plan->ordinal);
+    memset(plan, 0, sizeof(*plan));
+}
+
+static int32_t aim_kr_native_corep_plan_create(
+    const aim_4c_native_span *native, const aim_gasscf_ensemble_spec *states,
+    const aim_gasscf_kr_operator_spec *operator_spec, double tolerance,
+    aim_kr_native_corep_plan *plan_out)
+{
+    if (!native || !states || !operator_spec || !plan_out || !isfinite(tolerance) || !(tolerance > 0.0))
+        return AIM_ERR_ARG;
+    memset(plan_out, 0, sizeof(*plan_out));
+    const size_t count = aim_gasscf_ensemble_spec_corepresentation_count_internal(states);
+    if (count == 0u) return AIM_OK;
+    if (count > (size_t)INT32_MAX || count > SIZE_MAX / sizeof(int32_t) ||
+        aim_gasscf_ensemble_spec_state_count(states) != (size_t)operator_spec->n_states)
+        return AIM_ERR_UNSUPPORTED;
+    int32_t rc = aim_sym_double_group_real_irreps(&native->double_group, tolerance, &plan_out->rep);
+    if (rc != AIM_OK) { aim_kr_native_corep_plan_free(plan_out); return rc; }
+    plan_out->irrep = (int32_t *)malloc(count * sizeof(*plan_out->irrep));
+    plan_out->first_root = (int32_t *)malloc(count * sizeof(*plan_out->first_root));
+    plan_out->state_count = (int32_t *)malloc(count * sizeof(*plan_out->state_count));
+    plan_out->ordinal = (int64_t *)malloc(count * sizeof(*plan_out->ordinal));
+    if (!plan_out->irrep || !plan_out->first_root || !plan_out->state_count || !plan_out->ordinal) {
+        aim_kr_native_corep_plan_free(plan_out);
+        return AIM_ERR_NOMEM;
+    }
+    char group_identity[32];
+    const int group_chars = snprintf(group_identity, sizeof(group_identity), "AIM-double:%s",
+                                     native->spatial_group.schoenflies);
+    if (group_chars < 0 || (size_t)group_chars >= sizeof(group_identity)) {
+        aim_kr_native_corep_plan_free(plan_out);
+        return AIM_ERR_RANGE;
+    }
+    const int32_t expected_t2 = (operator_spec->n_electrons & 1) ? -1 : 1;
+    int32_t next_root = 0;
+    for (size_t bundle = 0u; bundle < count && rc == AIM_OK; ++bundle) {
+        aim_gasscf_corep_request_internal request;
+        size_t first = 0u, state_count = 0u;
+        rc = aim_gasscf_ensemble_spec_corepresentation_request_internal(states, bundle, &request);
+        if (rc == AIM_OK) rc = aim_gasscf_ensemble_spec_corepresentation_state_range_internal(
+            states, bundle, &first, &state_count);
+        if (rc != AIM_OK) break;
+        if (!request.double_group || !request.symmetry_fingerprint || !request.corepresentation ||
+            strcmp(request.double_group, group_identity) != 0 || first != (size_t)next_root ||
+            state_count != (size_t)request.state_count || request.time_reversal_square != expected_t2 ||
+            request.central_character != expected_t2 || request.multiplet_ordinal < 0 ||
+            state_count > (size_t)(operator_spec->n_states - next_root)) {
+            rc = AIM_ERR_UNSUPPORTED;
+            break;
+        }
+        int32_t irrep = -1;
+        rc = aim_sym_rep_resolve_identity(plan_out->rep, request.symmetry_fingerprint,
+            request.corepresentation, request.real_irrep_dimension, request.real_irrep_dimension, &irrep);
+        if (rc != AIM_OK) { rc = AIM_ERR_UNSUPPORTED; break; }
+        const int32_t dimension = aim_sym_rep_irrep_dim(plan_out->rep, irrep);
+        const int32_t schur = aim_sym_rep_irrep_schur_dim(plan_out->rep, irrep);
+        double central_character = NAN;
+        rc = aim_sym_rep_character(plan_out->rep, irrep, native->double_group.central_element, &central_character);
+        int32_t expected_state_count = 0;
+        if (rc == AIM_OK) rc = aim_kr_corepresentation_state_count(dimension, schur, expected_t2,
+                                                                    &expected_state_count);
+        if (rc != AIM_OK || dimension != request.real_irrep_dimension || schur != request.schur_dimension ||
+            !isfinite(central_character) ||
+            fabs(central_character / (double)dimension - (double)expected_t2) > 100.0 * tolerance ||
+            request.state_count != expected_state_count) {
+            rc = AIM_ERR_UNSUPPORTED;
+            break;
+        }
+        plan_out->irrep[bundle] = irrep;
+        plan_out->first_root[bundle] = next_root;
+        plan_out->state_count[bundle] = expected_state_count;
+        plan_out->ordinal[bundle] = request.multiplet_ordinal;
+        const double first_weight = aim_gasscf_ensemble_spec_normalized_weight(states, first);
+        for (size_t member = 0u; member < state_count; ++member) {
+            if (aim_gasscf_ensemble_spec_state_corepresentation_index_internal(states, first + member) !=
+                    (int32_t)bundle ||
+                fabs(aim_gasscf_ensemble_spec_normalized_weight(states, first + member) - first_weight) > tolerance) {
+                rc = AIM_ERR_UNSUPPORTED;
+                break;
+            }
+        }
+        next_root += expected_state_count;
+    }
+    if (rc == AIM_OK && next_root != operator_spec->n_states) rc = AIM_ERR_UNSUPPORTED;
+    if (rc != AIM_OK) { aim_kr_native_corep_plan_free(plan_out); return rc; }
+    return AIM_OK;
+}
+
 int32_t aim_gasscf_kr_native_solve(
     const aim_ctx *ctx, int32_t n_atoms, const double *nuclear_charges,
     const double *atom_xyz_bohr, const aim_4c_native_span_options *span_options,
     int32_t operator_kind, int32_t pair_space_count, const int32_t *pair_space,
-    const aim_gasscf_kr_operator_spec *spec, const double *weights,
+    const aim_gasscf_kr_operator_spec *spec, const aim_gasscf_ensemble_spec *states,
+    const double *weights,
     uint64_t *determinants_out, double *orbital_unitary_re_out,
     double *orbital_unitary_im_out, double *ci_re_out, double *ci_im_out,
     int32_t *root_time_reverse_partner_out, double *root_time_reverse_phase_re_out,
@@ -5767,6 +6521,8 @@ int32_t aim_gasscf_kr_native_solve(
     memset(&integrals, 0, sizeof(integrals));
     int32_t *pair_first = NULL, *pair_second = NULL;
     double *group_re = NULL, *group_im = NULL;
+    aim_kr_native_corep_plan corep_plan;
+    memset(&corep_plan, 0, sizeof(corep_plan));
     int32_t rc = aim_4c_native_span_build(ctx, n_atoms, nuclear_charges, atom_xyz_bohr,
                                           span_options, &native);
     if (rc != AIM_OK) {
@@ -5855,6 +6611,23 @@ int32_t aim_gasscf_kr_native_solve(
     const aim_gasscf_kr_group_action group = {
         ng, native.double_group.product, group_re, group_im
     };
+    const double symmetry_tolerance = fmax(1e-12, fmin(1e-8,
+        spec->numerical_tolerance > 0.0 ? spec->numerical_tolerance : 1e-9));
+    rc = aim_kr_native_corep_plan_create(&native, states, spec, symmetry_tolerance, &corep_plan);
+    if (rc != AIM_OK) {
+        aim_kr_solve_report_error(report_out, rc,
+            "requested KR corepresentation identity does not match the exact native double-group representation");
+        goto native_cleanup;
+    }
+    aim_gasscf_kr_operator_spec resolved_spec = *spec;
+    if (corep_plan.rep) {
+        resolved_spec.n_corepresentations = (int32_t)aim_gasscf_ensemble_spec_corepresentation_count_internal(states);
+        resolved_spec.corepresentation_rep = corep_plan.rep;
+        resolved_spec.corepresentation_irrep = corep_plan.irrep;
+        resolved_spec.corepresentation_first_root = corep_plan.first_root;
+        resolved_spec.corepresentation_state_count = corep_plan.state_count;
+        resolved_spec.corepresentation_ordinal = corep_plan.ordinal;
+    }
     const double nuclear_repulsion = aim_kr_native_nuclear_repulsion(native.molecule);
     if (!isfinite(nuclear_repulsion) || nuclear_repulsion < 0.0) {
         rc = AIM_ERR_PRECISION;
@@ -5867,7 +6640,7 @@ int32_t aim_gasscf_kr_native_solve(
         integrals.normalization_tolerance, nuclear_repulsion, n,
         integrals.time_reverse_partner, integrals.time_reverse_phase_re, integrals.time_reverse_phase_im,
         npair, pair_first, pair_second, pair_space, &group, integrals.h_re, integrals.h_im,
-        integrals.g_re, integrals.g_im, spec, weights, determinants_out, orbital_unitary_re_out,
+        integrals.g_re, integrals.g_im, &resolved_spec, weights, determinants_out, orbital_unitary_re_out,
         orbital_unitary_im_out, ci_re_out, ci_im_out, root_time_reverse_partner_out,
         root_time_reverse_phase_re_out, root_time_reverse_phase_im_out, report_out);
     if (certificate_out) *certificate_out = native.certificate;
@@ -5879,6 +6652,7 @@ int32_t aim_gasscf_kr_native_solve(
     }
 native_cleanup:
     free(pair_first); free(pair_second); free(group_re); free(group_im);
+    aim_kr_native_corep_plan_free(&corep_plan);
     aim_4c_spinor_integrals_free(&integrals);
     aim_4c_native_span_free(&native);
     return rc;

@@ -12,6 +12,7 @@
 
 #include "aim_internal.h"
 #include "aim_sym_det_action.h"
+#include "aim/gasscf_ensemble.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -343,6 +344,54 @@ int main(void)
                                                            c3_U, &unsupported_component) == AIM_ERR_UNSUPPORTED &&
           unsupported_component == NULL,
           "complex-type real partner component is refused without an anchored basis");
+    const double c3_ci[4] = {1.0, 0.0, 0.0, 1.0};
+    const double c3_energy[2] = {-0.75, -0.75};
+    const double c3_weight[2] = {0.5, 0.5};
+    const double c3_rdm1[8] = {1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0};
+    const double c3_rdm2[32] = {0.0};
+    CHECK(aim_sym_rep_ci_bundle_check(c3_rep, 2, 2, one_e_a, one_e_b, NULL, c3_U,
+          c3_ir, 2, c3_ci, c3_energy, c3_weight, c3_rdm1, c3_rdm2, 1e-10, &defect) == AIM_OK && defect < 1e-10,
+          "complete C3 Schur-2 partner span is certified without selecting a gauge (%.3e)", defect);
+    const double c3_unequal[2] = {0.6, 0.4};
+    CHECK(aim_sym_rep_ci_bundle_check(c3_rep, 2, 2, one_e_a, one_e_b, NULL, c3_U,
+          c3_ir, 2, c3_ci, c3_energy, c3_unequal, c3_rdm1, c3_rdm2, 1e-10, NULL) == AIM_ERR_PRECISION,
+          "a C3 bundle with unequal partner weights is refused");
+    char c3_fingerprint[AIM_SYM_REP_FINGERPRINT_CAP], c3_identity[AIM_SYM_REP_IDENTITY_CAP];
+    int32_t c3_dimension = 0, c3_partner_count = 0;
+    CHECK(aim_sym_rep_identity(c3_rep, c3_ir, c3_fingerprint, sizeof(c3_fingerprint), c3_identity,
+          sizeof(c3_identity), &c3_dimension, &c3_partner_count) == AIM_OK &&
+          c3_dimension == 2 && c3_partner_count == 2,
+          "format exact C3 Schur-2 public request identity");
+    const aim_gasscf_multiplet_request c3_request = {
+        .has_bundle_id = 1, .bundle_id = 91,
+        .has_multiplicity = 1, .multiplicity = 1,
+        .symmetry_group = "C3", .symmetry_fingerprint = c3_fingerprint, .irrep = c3_identity,
+        .irrep_dimension = 2, .multiplet_ordinal = 0, .raw_weight = 3.0
+    };
+    aim_gasscf_ensemble_spec *bundle_spec = NULL;
+    CHECK(aim_gasscf_ensemble_spec_create_multiplets(NULL, 1u, &c3_request, &bundle_spec) == AIM_OK &&
+          bundle_spec != NULL && aim_gasscf_ensemble_spec_requires_symmetry_restored(bundle_spec) == 1 &&
+          aim_gasscf_ensemble_spec_state_count(bundle_spec) == 2u &&
+          aim_gasscf_ensemble_spec_multiplet_count(bundle_spec) == 1u,
+          "public C3 Schur-2 request expands to one complete two-state bundle");
+    size_t bundle_first = SIZE_MAX, bundle_states = 0u;
+    aim_gasscf_multiplet_request copied_bundle;
+    CHECK(aim_gasscf_ensemble_spec_multiplet_request(bundle_spec, 0u, &copied_bundle) == AIM_OK &&
+          copied_bundle.bundle_id == 91 && copied_bundle.irrep_dimension == 2 &&
+          copied_bundle.raw_weight == 3.0 &&
+          aim_gasscf_ensemble_spec_multiplet_state_range(bundle_spec, 0u, &bundle_first, &bundle_states) == AIM_OK &&
+          bundle_first == 0u && bundle_states == 2u,
+          "public bundle identity, total weight and state range are stable");
+    for (size_t c = 0u; c < 2u; ++c) {
+        aim_gasscf_state_request member;
+        CHECK(aim_gasscf_ensemble_spec_state_request(bundle_spec, c, &member) == AIM_OK &&
+              member.irrep_component == -1 && member.ordinal_kind == AIM_GASSCF_ORDINAL_SECTOR_LOCAL &&
+              member.ordinal == (int64_t)c && member.raw_weight == 1.5 &&
+              fabs(aim_gasscf_ensemble_spec_normalized_weight(bundle_spec, c) - 0.5) < 1e-14 &&
+              aim_gasscf_ensemble_spec_state_multiplet_index(bundle_spec, c) == 0,
+              "member %zu has no gauge label and receives equal weight/root ordinal", c);
+    }
+    aim_gasscf_ensemble_spec_destroy(bundle_spec);
     aim_sym_rep_destroy(c3_rep);
     const int32_t bad_mul[36] = {0};
     aim_sym_rep *bad = NULL;

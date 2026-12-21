@@ -1990,7 +1990,8 @@ AIM_INTERNAL int32_t aim_ints_sym_check_blocks(
  * (E/T/etc.), rather than replacing them by characters of an Abelian subgroup. Real irreps of complex type are represented
  * by their real partner space; `schur_dim` is 1, 2 or 4 and the character projector factor is d/(|G| schur_dim).
  * Callers must refuse this finite algebra for `aim_sym_group.is_linear` or `is_axial_exact`; their sampled operation
- * lists are not the continuous axial representation. Spinor double groups are deliberately outside this interface. */
+ * lists are not the continuous axial representation. Spinor double groups may use the generic faithful real-action
+ * constructor below after the exact complex spinor action has been realified. */
 typedef struct aim_sym_rep aim_sym_rep;
 enum { AIM_SYM_REP_FINGERPRINT_CAP = 33, AIM_SYM_REP_IDENTITY_CAP = 96 };
 /* Shared finite/continuous representation fingerprint accumulator.
@@ -2004,10 +2005,18 @@ static inline AIM_MAYBE_UNUSED void aim_sym_fingerprint_byte(uint64_t *hi, uint6
 }
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_rep_create(
     int32_t n_ops, const int32_t *mul, const double *R, double tol, aim_sym_rep **out);
+/* Generate complete real irreps from any certified faithful finite real
+ * representation. This is used for realified spinor double-group actions; the
+ * fingerprint includes the faithful representation dimension and matrices. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_rep_create_faithful(
+    int32_t n_ops, const int32_t *mul, int32_t faithful_dimension,
+    const double *faithful_action, double tol, aim_sym_rep **out);
 AIM_INTERNAL void    aim_sym_rep_destroy(aim_sym_rep *rep);
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_rep_n_irrep(const aim_sym_rep *rep);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_rep_n_ops(const aim_sym_rep *rep);
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_rep_irrep_dim(const aim_sym_rep *rep, int32_t irrep);
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_rep_irrep_schur_dim(const aim_sym_rep *rep, int32_t irrep);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_rep_product(const aim_sym_rep *rep, int32_t left, int32_t right);
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_rep_character(
     const aim_sym_rep *rep, int32_t irrep, int32_t op, double *out);
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_rep_irrep_matrix(
@@ -2076,6 +2085,50 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_rep_ci_multiplet_check(
     const int32_t *orb_space, const double *U_all_ops, int32_t n_state, const int32_t *multiplet_id,
     const int32_t *irrep_id, const int32_t *partner_id, const double *ci_root_major,
     double tol, double *defect_out);
+/* Gauge-free whole-multiplet certificate. The d CI rows must span one complete
+ * copy of the named real irrep; the induced d-by-d root action is recovered
+ * from exact determinant actions, checked against the generated character and
+ * multiplication table, and paired with an equal-weight energy/RDM covariance
+ * check. RDM layouts are [state][n][n] and [state][n][n][n][n]. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_rep_ci_bundle_check(
+    const aim_sym_rep *rep, int32_t n_orb, int32_t n_det, const uint32_t *det_a, const uint32_t *det_b,
+    const int32_t *orb_space, const double *U_all_ops, int32_t irrep, int32_t n_state,
+    const double *ci_root_major, const double *energy, const double *weight,
+    const double *rdm1, const double *rdm2, double tol, double *defect_out);
+
+/* Owned KR corepresentation metadata stored alongside the expanded ordinary
+ * state rows. The token and fingerprint borrow storage from the owning
+ * ensemble spec. */
+struct aim_gasscf_ensemble_spec;
+typedef struct aim_gasscf_corep_request_internal {
+    int32_t has_bundle_id;
+    int64_t bundle_id;
+    const char *double_group;
+    const char *symmetry_fingerprint;
+    const char *corepresentation;
+    int32_t real_irrep_dimension;
+    int32_t schur_dimension;
+    int32_t central_character;
+    int32_t time_reversal_square;
+    int32_t state_count;
+    int64_t multiplet_ordinal;
+    double raw_weight;
+} aim_gasscf_corep_request_internal;
+AIM_INTERNAL int32_t aim_gasscf_ensemble_spec_create_corepresentations_internal(
+    size_t n_corepresentations, const aim_gasscf_corep_request_internal *corepresentations,
+    struct aim_gasscf_ensemble_spec **spec_out);
+AIM_INTERNAL size_t aim_gasscf_ensemble_spec_corepresentation_count_internal(
+    const struct aim_gasscf_ensemble_spec *spec);
+AIM_INTERNAL int32_t aim_gasscf_ensemble_spec_corepresentation_request_internal(
+    const struct aim_gasscf_ensemble_spec *spec, size_t index,
+    aim_gasscf_corep_request_internal *request_out);
+AIM_INTERNAL int32_t aim_gasscf_ensemble_spec_corepresentation_state_range_internal(
+    const struct aim_gasscf_ensemble_spec *spec, size_t index,
+    size_t *first_state_out, size_t *state_count_out);
+AIM_INTERNAL int32_t aim_gasscf_ensemble_spec_state_corepresentation_index_internal(
+    const struct aim_gasscf_ensemble_spec *spec, size_t state_index);
+AIM_INTERNAL struct aim_gasscf_ensemble_spec *aim_gasscf_ensemble_spec_clone_internal(
+    const struct aim_gasscf_ensemble_spec *spec);
 
 AIM_INTERNAL void    aim_density_contract_mo_batch(
     int32_t n_mo, int32_t n_ao, int32_t n_comp,
@@ -3490,6 +3543,31 @@ typedef struct aim_gasscf_kr_group_action {
     const double *matrix_re; /* [n_elements][n_spinors][n_spinors] */
     const double *matrix_im;
 } aim_gasscf_kr_group_action;
+/* Exact complex character projector onto one generated real double-group
+ * isotypic/corepresentation block. It verifies the full determinant action
+ * table, Hermitian/idempotent projector rank, and commutation with the supplied
+ * antiunitary determinant T map before applying the projector. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_kr_group_irrep_projector_apply(
+    const aim_sym_rep *rep, int32_t irrep, int32_t n_determinants,
+    const int32_t *product, const double *det_action_re, const double *det_action_im,
+    int32_t time_reversal_square, const int32_t *det_partner,
+    const double *det_phase_re, const double *det_phase_im, int32_t n_vectors,
+    const double *input_re, const double *input_im, double *output_re, double *output_im,
+    int32_t *projector_rank_out, double tolerance, double *defect_out);
+/* Exact named T-compatible finite-group CI bundle selected inside one central
+ * isotypic block. The returned root subspace is checked against its complete
+ * generated corepresentation character and the supplied antiunitary map. */
+AIM_INTERNAL int32_t aim_gasscf_kr_ci_corepresentation_bundle(
+    int32_t n_determinants, int32_t n_total_states, int32_t first_state, int32_t state_count,
+    int64_t multiplet_ordinal, int32_t time_reversal_square,
+    const aim_sym_rep *rep, int32_t irrep, const aim_gasscf_kr_group_action *group,
+    const double *det_action_re, const double *det_action_im,
+    const int32_t *det_partner, const double *det_phase_re, const double *det_phase_im,
+    const double *hamiltonian_re, const double *hamiltonian_im,
+    double tolerance, double degeneracy_tolerance,
+    double *ci_re_out, double *ci_im_out, int32_t *root_partner_out,
+    double *root_phase_re_out, double *root_phase_im_out,
+    double *root_energy_out, double *root_residual_norm_out, double *cutoff_gap_out);
 /* Shared exact finite-group tangent builders used by the stationary KR solve
  * and its analytic fixed-span response path. */
 AIM_INTERNAL int32_t aim_kr_group_build_determinant_actions(
@@ -3723,6 +3801,17 @@ typedef struct aim_gasscf_kr_operator_spec {
     double degeneracy_tolerance;
     double numerical_tolerance;
     double initial_trust_radius;
+    /* Optional exact named corepresentation partition. When nonzero, the
+     * roots are supplied as complete T-compatible bundles in contiguous
+     * output slots. Identity and dimensions have already been resolved
+     * against `corepresentation_rep`; the solver rechecks the projected
+     * determinant action, corepresentation dimension and energy isolation. */
+    int32_t n_corepresentations;
+    const aim_sym_rep *corepresentation_rep;
+    const int32_t *corepresentation_irrep;
+    const int32_t *corepresentation_first_root;
+    const int32_t *corepresentation_state_count;
+    const int64_t *corepresentation_ordinal;
 } aim_gasscf_kr_operator_spec;
 typedef struct aim_gasscf_kr_operator_report {
     int32_t status;
