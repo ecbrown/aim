@@ -126,7 +126,16 @@ static int test_bounded_flow_contract(void)
     }
 
     int failed = 0;
+    const double degenerate_cell_hi[3] = {-1.0, 1.0, 1.0};
     int32_t rc = aim_integrate_density_basins_flow_bounded_source(
+        ctx, &source, cell_lo, degenerate_cell_hi, 0.0, &cp, &flow, 2, basins, &report);
+    if (rc != AIM_ERR_ARG || state.calls != 0) {
+        fprintf(stderr, "a zero-volume source cell was not refused before field evaluation (rc=%d calls=%d)\n",
+                rc, (int)state.calls);
+        failed = 1;
+    }
+
+    rc = aim_integrate_density_basins_flow_bounded_source(
         ctx, &source, cell_lo, cell_hi, 2e-4, &cp, &flow, 2, basins, &report);
     if (rc != AIM_ERR_CONVERGE || state.calls != 0 || report.population_error_budget_satisfied != 0 ||
         report.source_cell_respected != 1 || report.critical_point_search_box_fits_cell != 1 ||

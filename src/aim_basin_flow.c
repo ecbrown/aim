@@ -6062,7 +6062,8 @@ int32_t aim_integrate_density_basins_flow_bounded_source(
         certified_omitted_population_abs_bound < 0.0 || max_basins < 1 || !basins_out ||
         aim_cps_check_source(source) != AIM_OK) return AIM_ERR_ARG;
     for (int32_t d = 0; d < 3; ++d) {
-        if (!isfinite(source_lo_bohr[d]) || !isfinite(source_hi_bohr[d]) || source_lo_bohr[d] > source_hi_bohr[d])
+        if (!isfinite(source_lo_bohr[d]) || !isfinite(source_hi_bohr[d]) ||
+            !(source_lo_bohr[d] < source_hi_bohr[d]))
             return AIM_ERR_ARG;
         report->source_cell_lo_bohr[d] = source_lo_bohr[d];
         report->source_cell_hi_bohr[d] = source_hi_bohr[d];
