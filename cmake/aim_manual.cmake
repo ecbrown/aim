@@ -273,6 +273,10 @@ if(AIM_HDF5_FOUND)
 endif()
 set(_test_graph_attribute)
 set(_site_basin_svg "${CMAKE_CURRENT_SOURCE_DIR}/docs/assets/h2o-basin-plane.svg")
+set(_site_static_assets
+    "${CMAKE_CURRENT_SOURCE_DIR}/docs/assets/gallery-visual-provenance.json"
+    "${CMAKE_CURRENT_SOURCE_DIR}/docs/assets/o2-symmetry-plane.svg"
+    "${CMAKE_CURRENT_SOURCE_DIR}/docs/assets/tetrahedrane-saddle.svg")
 if(AIM_RSVG_CONVERT)
   set(_test_graph_svg "${_figures}/h2o-test-graph.svg")
   set(_test_graph_pdf "${_figures}/h2o-test-graph.pdf")
@@ -505,7 +509,9 @@ add_custom_target(aim_manual_assets
   COMMAND "${CMAKE_COMMAND}" -E copy_directory "${_test_zoo_root}" "${_mirror}/zoo/aim/tests"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${_scenes} "${_prov_json}" "${_series_data}" "${_source_manifest}" "${_mirror}/assets/"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_site_basin_svg}" "${_mirror}/assets/h2o-basin-plane.svg"
-  DEPENDS aim_manual aim_manual_guides aim_manual_native_check aim_manual_test_zoo "${_site_basin_svg}" VERBATIM)
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${_site_static_assets} "${_mirror}/assets/"
+  DEPENDS aim_manual aim_manual_guides aim_manual_native_check aim_manual_test_zoo
+          "${_site_basin_svg}" ${_site_static_assets} VERBATIM)
 if(AIM_MANUAL_NEO_RESULTS)
   add_custom_command(TARGET aim_manual_assets POST_BUILD
     COMMAND "${CMAKE_COMMAND}" ${_neo_args} -DVERIFY=ON "-DARCHIVE=${_mirror}/zoo/neo_compare"
@@ -540,8 +546,9 @@ add_custom_target(aim_site
           "${_prov_dir}/h2-scene.svg" "${_prov_dir}/h2o-scene.svg" "${_prov_dir}/scenes.js"
           "${AIM_SITE_OUTPUT_DIR}/assets/"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_site_basin_svg}" "${AIM_SITE_OUTPUT_DIR}/assets/h2o-basin-plane.svg"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${_site_static_assets} "${AIM_SITE_OUTPUT_DIR}/assets/"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${_guide_html} "${AIM_SITE_OUTPUT_DIR}/programs/"
-  DEPENDS aim_manual_assets aim_manual_provenance_gen aim_text_site "${_site_basin_svg}"
+  DEPENDS aim_manual_assets aim_manual_provenance_gen aim_text_site "${_site_basin_svg}" ${_site_static_assets}
   COMMENT "Staging the HTML manual, program guides, provenance and scenes"
   VERBATIM)
 if(NOT AIM_SITE_OUTPUT_DIR STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/docs")
