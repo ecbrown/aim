@@ -965,6 +965,109 @@ static int run_native_mra_incident_probe(const char *path)
     aim_native_mra_density_destroy(density);
     return 0;
 }
+
+static int run_native_mra_gx_face_probe(const char *path)
+{
+    static const int64_t expected_left[4] = {11, 1023, 1024, 1022};
+    static const int64_t expected_right[4] = {11, 1024, 1024, 1022};
+    static const int8_t expected_left_side[3] = {-1, 0, 0};
+    static const int8_t expected_right_side[3] = {1, 0, 0};
+    /* Exact dyadic face point (0, 25/1024, -75/1024) bohr. */
+    const double xyz[3] = {0.0, 0x1.9p-6, -0x1.2cp-4};
+    int32_t status = AIM_ERR_PARSE;
+    aim_native_mra_density *density = aim_h5_load_native_mra_density(path, 0, &status);
+    if (!density || status != AIM_OK) {
+        fprintf(stderr, "native MRA gx-face probe load failed: status=%d path=%s\n", status, path);
+        aim_native_mra_density_destroy(density);
+        return 1;
+    }
+
+    aim_native_mra_density_info info;
+    if (aim_native_mra_density_get_info(density, &info) != AIM_OK || info.state_id != 0 ||
+        info.basis_order != 8 || info.n_nodes != 713 || info.n_coeff_nodes != 624 ||
+        info.mra_threshold != 1.0e-6 || info.cell_bohr[0] != -50.0 || info.cell_bohr[1] != 50.0 ||
+        info.cell_bohr[2] != -50.0 || info.cell_bohr[3] != 50.0 ||
+        info.cell_bohr[4] != -50.0 || info.cell_bohr[5] != 50.0) {
+        fprintf(stderr, "native MRA gx-face archive metadata mismatch\n");
+        aim_native_mra_density_destroy(density);
+        return 1;
+    }
+    for (size_t i = 0u; i < 6u; ++i) {
+        if (info.boundary_condition_codes[i] != 2) {
+            fprintf(stderr, "native MRA gx-face boundary code mismatch at face %zu\n", i);
+            aim_native_mra_density_destroy(density);
+            return 1;
+        }
+    }
+
+    aim_native_mra_incident_leaf_jet jets[AIM_NATIVE_MRA_MAX_INCIDENT_LEAVES];
+    int32_t count = 0;
+    const int32_t rc = aim_native_mra_density_incident_leaf_jets(
+        density, xyz, 2, AIM_NATIVE_MRA_MAX_INCIDENT_LEAVES, jets, &count);
+    if (rc != AIM_OK || count != 2) {
+        fprintf(stderr, "native MRA gx-face incident enumeration rc=%d count=%d expected=2\n", rc, count);
+        aim_native_mra_density_destroy(density);
+        return 1;
+    }
+
+    const aim_native_mra_incident_leaf_jet *left = NULL;
+    const aim_native_mra_incident_leaf_jet *right = NULL;
+    for (int32_t i = 0; i < count; ++i) {
+        if (memcmp(jets[i].key, expected_left, sizeof(expected_left)) == 0) {
+            if (left || memcmp(jets[i].side, expected_left_side, sizeof(expected_left_side)) != 0) {
+                fprintf(stderr, "native MRA gx-face left key or side mismatch\n");
+                aim_native_mra_density_destroy(density);
+                return 1;
+            }
+            left = &jets[i];
+        } else if (memcmp(jets[i].key, expected_right, sizeof(expected_right)) == 0) {
+            if (right || memcmp(jets[i].side, expected_right_side, sizeof(expected_right_side)) != 0) {
+                fprintf(stderr, "native MRA gx-face right key or side mismatch\n");
+                aim_native_mra_density_destroy(density);
+                return 1;
+            }
+            right = &jets[i];
+        } else {
+            fprintf(stderr, "native MRA gx-face returned an unexpected incident leaf\n");
+            aim_native_mra_density_destroy(density);
+            return 1;
+        }
+    }
+    if (!left || !right) {
+        fprintf(stderr, "native MRA gx-face did not return both expected leaves\n");
+        aim_native_mra_density_destroy(density);
+        return 1;
+    }
+
+    double selected_rho = 0.0;
+    double selected_grad[3] = {0.0, 0.0, 0.0};
+    double selected_hess[9] = {0.0};
+    if (aim_native_mra_density_eval_point(density, xyz, 2, &selected_rho, selected_grad, selected_hess) != AIM_OK ||
+        selected_rho != right->rho || memcmp(selected_grad, right->grad, sizeof(selected_grad)) != 0 ||
+        memcmp(selected_hess, right->hess, sizeof(selected_hess)) != 0) {
+        fprintf(stderr, "native MRA ordinary positive-side evaluator differs from the exact-point right jet\n");
+        aim_native_mra_density_destroy(density);
+        return 1;
+    }
+
+    printf("native MRA gx-face point bohr=(0,25/1024,-75/1024) state=%lld k=%d\n",
+           (long long)info.state_id, info.basis_order);
+    printf("incident_leaf=left key=(%lld,%lld,%lld,%lld) side=(%d,%d,%d) rho=%.17g "
+           "grad=(%.17g,%.17g,%.17g) hess=(%.17g,%.17g,%.17g,%.17g,%.17g,%.17g)\n",
+           (long long)left->key[0], (long long)left->key[1], (long long)left->key[2], (long long)left->key[3],
+           (int)left->side[0], (int)left->side[1], (int)left->side[2], left->rho,
+           left->grad[0], left->grad[1], left->grad[2], left->hess[0], left->hess[1], left->hess[2],
+           left->hess[4], left->hess[5], left->hess[8]);
+    printf("incident_leaf=right key=(%lld,%lld,%lld,%lld) side=(%d,%d,%d) rho=%.17g "
+           "grad=(%.17g,%.17g,%.17g) hess=(%.17g,%.17g,%.17g,%.17g,%.17g,%.17g)\n",
+           (long long)right->key[0], (long long)right->key[1], (long long)right->key[2], (long long)right->key[3],
+           (int)right->side[0], (int)right->side[1], (int)right->side[2], right->rho,
+           right->grad[0], right->grad[1], right->grad[2], right->hess[0], right->hess[1], right->hess[2],
+           right->hess[4], right->hess[5], right->hess[8]);
+    puts("ordinary_positive_side_matches_right=1; no finite differences or topology calculation performed");
+    aim_native_mra_density_destroy(density);
+    return 0;
+}
 #endif
 
 static int run_valid_fixture(const char *path)
@@ -1315,11 +1418,14 @@ int main(int argc, char **argv)
 #ifdef AIM_NATIVE_MRA_INTERNAL_TEST
     if (argc == 3 && strcmp(argv[1], "--incident-origin") == 0)
         return run_native_mra_incident_probe(argv[2]);
+    if (argc == 3 && strcmp(argv[1], "--incident-gx-face") == 0)
+        return run_native_mra_gx_face_probe(argv[2]);
 #endif
     if (argc != 1) {
         fprintf(stderr, "usage: %s [--writer-probe ARTIFACT.aimh5]", argv[0]);
 #ifdef AIM_NATIVE_MRA_INTERNAL_TEST
         fprintf(stderr, " [--incident-origin NATIVE.aimh5]");
+        fprintf(stderr, " [--incident-gx-face NATIVE.aimh5]");
 #endif
         fputc('\n', stderr);
         return 2;
