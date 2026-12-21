@@ -1,0 +1,5 @@
+# Copyright (C) 2026 Eric C. Brown
+# pkgsrc distinfo records BLAKE2s, SHA-512 and byte size.
+BLAKE2s (v1.0.0.tar.gz) = @SOURCE_BLAKE2S@
+SHA512 (v1.0.0.tar.gz) = @SOURCE_SHA512@
+Size (v1.0.0.tar.gz) = @SOURCE_SIZE@ bytes

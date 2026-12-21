@@ -1,0 +1,30 @@
+Copyright (C) 2026 Eric C. Brown
+
+The upstream source is the official AIM v1.0.0 tag archive:
+
+  https://github.com/ecbrown/aim/archive/refs/tags/v1.0.0.tar.gz
+
+Save the unmodified archive as ../aim_1.0.0.orig.tar.gz, extract it, and place
+this packaging directory at the extracted source root as debian/. Then build
+the source package from the parent directory with dpkg-source -b aim-1.0.0.
+The generated .dsc records the actual source archive checksums; this template
+does not guess or embed a published checksum.
+
+After placing this directory at aim-1.0.0/debian/, build the binary package
+from inside aim-1.0.0 with:
+
+  dpkg-buildpackage -us -uc -b
+
+From the parent directory, install the resulting package with:
+
+  apt install ./aim_1.0.0-1_<arch>.deb
+
+The build uses system BLAS/LAPACK and HDF5, disables manual generation, and
+builds only aim_cli, aim_static, and aim_hosted_bundle. Debian's automatic
+test phase is disabled here because the upstream build defines a large
+scientific CTest inventory that package builds should not run implicitly.
+The binary package retains the CMake configuration and static archive, so it
+depends on the BLAS/LAPACK and HDF5 development packages needed by consumers
+of those installed development artifacts. It also installs the public
+headers, pkg-config metadata, hosted C distribution, man pages, and Info
+page. Texinfo is a build dependency so the Info page is present.

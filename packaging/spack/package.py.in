@@ -1,0 +1,38 @@
+# Copyright (C) 2026 Eric C. Brown
+
+from spack.package import *
+
+
+class Aim(CMakePackage):
+    """AIM topology and basin analysis library and command-line interface."""
+
+    homepage = "https://ecbrown.github.io/aim/"
+    url = "https://github.com/ecbrown/aim/archive/refs/tags/v1.0.0.tar.gz"
+
+    license("MIT AND CC-BY-4.0")
+
+    version("1.0.0", sha256="@SOURCE_SHA256@")
+
+    depends_on("cmake@3.20:", type="build")
+    depends_on("texinfo", type="build")
+    depends_on("hdf5", type=("build", "link", "run"))
+    depends_on("blas", type=("build", "link", "run"))
+    depends_on("lapack", type=("build", "link", "run"))
+
+    # CMake defines many verification executables unconditionally. Build only
+    # the shipped CLI, static library, and hosted single-file bundle.
+    build_targets = ["aim_cli", "aim_static", "aim_hosted_bundle"]
+
+    def cmake_args(self):
+        return [
+            self.define("AIM_ENABLE_HDF5", True),
+            self.define("AIM_ENABLE_MANUAL", False),
+            self.define("AIM_ENABLE_OPENMP", True),
+            self.define("AIM_USE_SYSTEM_BLAS", True),
+            self.define("AIM_PREFER_MKL", False),
+            self.define("AIM_FETCH_LAPACK", False),
+            self.define("AIM_INT_MODEL", "ILP64"),
+            self.define("AIM_BLAS_INT", "LP64"),
+            self.define("AIM_ENABLE_WASM", False),
+            self.define("AIM_USE_CCACHE", False),
+        ]

@@ -1,0 +1,4 @@
+# Copyright (C) 2026 Eric C. Brown
+# OpenBSD stores SHA-256 as base64 and the byte size.
+SHA256 (v1.0.0.tar.gz) = @SOURCE_SHA256_BASE64@
+SIZE (v1.0.0.tar.gz) = @SOURCE_SIZE@

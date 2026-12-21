@@ -1,0 +1,3 @@
+# Copyright (C) 2026 Eric C. Brown
+SHA256 (v1.0.0.tar.gz) = @SOURCE_SHA256@
+SIZE (v1.0.0.tar.gz) = @SOURCE_SIZE@

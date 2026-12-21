@@ -1,0 +1,22 @@
+Source: aim
+Section: science
+Priority: optional
+Maintainer: Eric C. Brown <ecbrown@ericcbrown.com>
+Build-Depends: cmake (>= 3.20),
+               debhelper-compat (= 13),
+               libblas-dev,
+               libhdf5-dev,
+               liblapack-dev,
+               texinfo
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+
+Package: aim
+Architecture: any
+Depends: ${misc:Depends}, ${shlibs:Depends}, libblas-dev, libhdf5-dev,
+         liblapack-dev
+Description: Atoms in Molecules scientific library and command-line tools
+ AIM provides a C17 library and command-line tools for molecular field
+ topology and basin analysis. This package includes the shared and static
+ libraries, public headers, CMake package configuration, generated hosted
+ C distribution, and the `aim` command.

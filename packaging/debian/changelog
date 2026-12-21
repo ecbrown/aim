@@ -1,0 +1,5 @@
+aim (1.0.0-1) unstable; urgency=medium
+
+  * Package the AIM 1.0.0 standalone library and command-line tools.
+
+ -- Eric C. Brown <ecbrown@ericcbrown.com>  Mon, 21 Dec 2026 16:20:58 -0600

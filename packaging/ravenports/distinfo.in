@@ -1,0 +1,3 @@
+# Copyright (C) 2026 Eric C. Brown
+# Ravenports order is SHA-256, byte size, then distfile name.
+@SOURCE_SHA256@ @SOURCE_SIZE@ v1.0.0.tar.gz

@@ -1,0 +1,43 @@
+# Copyright (C) 2026 Eric C. Brown
+
+Package: aim
+Version: 1.0.0
+Revision: 1
+Distribution: 13.0
+Maintainer: None <fink-devel@lists.sourceforge.net>
+Source: https://github.com/ecbrown/aim/archive/refs/tags/v1.0.0.tar.gz
+SourceDirectory: aim-%v
+# Fink requires MD5 in Source-MD5; replace this marker with the digest of the
+# exact archive after the v1.0.0 release tag is published.
+Source-MD5: @SOURCE_MD5@
+License: MIT
+# Installed documentation and example wavefunctions carry CC BY 4.0;
+# the content license accompanies the example files.
+Description: Atoms in Molecules topology and basin analysis in C17
+DescDetail: <<
+AIM is a C17 library and command-line application for Atoms in Molecules
+topology, basin integration, and related scientific analysis.
+<<
+Homepage: https://ericcbrown.com/aim/
+BuildDepends: cmake, hdf5, texinfo
+Depends: hdf5-shlibs
+DocFiles: LICENSE
+
+CompileScript: <<
+  cmake -S . -B build -G "Unix Makefiles" \
+    -DCMAKE_C_COMPILER=/usr/bin/clang \
+    -DCMAKE_INSTALL_PREFIX=%p \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
+    -DAIM_ENABLE_HDF5=ON \
+    -DAIM_ENABLE_MANUAL=OFF \
+    -DAIM_ENABLE_OPENMP=OFF \
+    -DAIM_USE_SYSTEM_BLAS=ON \
+    -DAIM_PREFER_MKL=OFF \
+    -DAIM_ENABLE_WASM=OFF \
+    -DAIM_USE_CCACHE=OFF \
+    -DAIM_ACCELERATE_NEW_LAPACK=ON
+  cmake --build build --target aim_cli aim_static aim_hosted_bundle
+<<
+InstallScript: <<
+  DESTDIR=%d cmake --install build
+<<

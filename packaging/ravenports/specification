@@ -1,0 +1,45 @@
+# Copyright (C) 2026 Eric C. Brown
+
+DEF[PORTVERSION]=	1.0.0
+# ----------------------------------------------------------------------------
+
+NAMEBASE=		aim
+VERSION=		${PORTVERSION}
+KEYWORDS=		science
+VARIANTS=		std
+SDESC[std]=		Atoms-in-Molecules topology and basin analysis
+HOMEPAGE=		https://ericcbrown.com/aim/
+CONTACT=		nobody
+
+DOWNLOAD_GROUPS=	main
+SITES[main]=		https://github.com/ecbrown/aim/archive/refs/tags/
+DISTFILE[1]=		v1.0.0.tar.gz:main
+WRKSRC=			{{WRKDIR}}/aim-1.0.0
+
+SPKGS[std]=		primary
+OPTIONS_AVAILABLE=	none
+OPTIONS_STANDARD=	none
+
+LICENSE=		MIT:primary CC_40:primary
+LICENSE_TERMS=		primary:{{WRKSRC}}/LICENSE-CONTENT.md
+LICENSE_FILE=		MIT:{{WRKSRC}}/LICENSE
+			CC_40:{{WRKSRC}}/LICENSE-CONTENT.md
+LICENSE_SCHEME=		multi
+
+BUILDRUN_DEPENDS=	hdf5:primary:std
+			openblas:primary:std
+
+USES=			cmake
+CMAKE_BUILD_TYPE=	Release
+CMAKE_ARGS=		-DAIM_BLAS_INT=LP64
+			-DCMAKE_INSTALL_INFODIR=info
+			-DCMAKE_INSTALL_MANDIR=share/man
+			-DAIM_ENABLE_HDF5=ON
+			-DAIM_ENABLE_MANUAL=OFF
+			-DAIM_ENABLE_OPENMP=OFF
+			-DAIM_USE_CCACHE=OFF
+			-DAIM_USE_SYSTEM_BLAS=ON
+INFO_PATH=		info
+INFO=			primary:aim
+MANDIRS=		{{PREFIX}}/share/man
+BUILD_TARGET=		aim_cli aim_static aim_hosted_bundle

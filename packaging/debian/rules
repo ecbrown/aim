@@ -1,0 +1,33 @@
+#!/usr/bin/make -f
+# Copyright (C) 2026 Eric C. Brown
+
+ifneq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
+export CMAKE_BUILD_PARALLEL_LEVEL := $(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
+endif
+
+%:
+	dh $@
+
+override_dh_auto_configure:
+	dh_auto_configure --builddirectory=build -- \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_INSTALL_PREFIX=/usr \
+		-DCMAKE_INSTALL_LIBDIR=lib/$(DEB_HOST_MULTIARCH) \
+		-DCMAKE_C_STANDARD=17 \
+		-DCMAKE_C_STANDARD_REQUIRED=ON \
+		-DAIM_ENABLE_HDF5=ON \
+		-DAIM_ENABLE_MANUAL=OFF \
+		-DAIM_ENABLE_OPENMP=ON \
+		-DAIM_USE_SYSTEM_BLAS=ON \
+		-DAIM_PREFER_MKL=OFF \
+		-DAIM_FETCH_LAPACK=OFF \
+		-DAIM_USE_CCACHE=OFF
+
+override_dh_auto_build:
+	cmake --build build --target aim_cli aim_static aim_hosted_bundle
+
+override_dh_auto_test:
+	:
+
+override_dh_auto_install:
+	dh_auto_install --builddirectory=build --destdir=debian/tmp

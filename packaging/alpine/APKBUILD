@@ -1,0 +1,48 @@
+# Copyright (C) 2026 Eric C. Brown
+# Source package template for the v1.0.0 GitHub release archive.
+# After the archive is published, run `abuild checksum` to replace the pending
+# source digest below before building or distributing this package.
+
+pkgname=aim
+pkgver=1.0.0
+pkgrel=0
+pkgdesc="Atoms in Molecules scientific library and command-line analyzer"
+url="https://github.com/ecbrown/aim"
+arch="x86_64 aarch64"
+license="MIT AND CC-BY-4.0"
+depends="hdf5 openblas"
+makedepends="cmake>=3.20 ninja hdf5-dev openblas-dev texinfo"
+subpackages="$pkgname-dev $pkgname-doc"
+source="$pkgname-$pkgver.tar.gz::https://github.com/ecbrown/aim/archive/refs/tags/v$pkgver.tar.gz"
+builddir="$srcdir/aim-$pkgver"
+
+# Package only the installed product targets. No full CTest suite or manual build runs.
+build() {
+	cmake -S "$builddir" -B "$builddir/build" -G Ninja \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_INSTALL_PREFIX=/usr \
+		-DCMAKE_INSTALL_LIBDIR=lib \
+		-DCMAKE_C_STANDARD=17 \
+		-DCMAKE_C_STANDARD_REQUIRED=ON \
+		-DCMAKE_C_EXTENSIONS=OFF \
+		-DAIM_ENABLE_HDF5=ON \
+		-DAIM_ENABLE_MANUAL=OFF \
+		-DAIM_ENABLE_OPENMP=OFF \
+		-DAIM_USE_SYSTEM_BLAS=ON \
+		-DAIM_INT_MODEL=ILP64 \
+		-DAIM_BLAS_INT=LP64 \
+		-DAIM_OPENBLAS_ROOT=/usr \
+		-DAIM_FETCH_LAPACK=OFF \
+		-DAIM_USE_CCACHE=OFF
+	cmake --build "$builddir/build" --target aim_cli aim_static aim_hosted_bundle --parallel "${JOBS:-1}"
+}
+
+# Installs the CLI, shared and static libraries, headers, CMake package files,
+# and the hosted C17 pair. The development subpackage collects development files.
+package() {
+	DESTDIR="$pkgdir" cmake --install "$builddir/build" --prefix /usr
+}
+
+sha512sums="
+@SOURCE_SHA512@  aim-1.0.0.tar.gz
+"

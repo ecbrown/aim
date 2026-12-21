@@ -1,0 +1,13 @@
+usr/bin/aim
+usr/include/aim.h
+usr/include/aim/
+usr/lib/*/cmake/aim/
+usr/lib/*/libaim_static.a
+usr/lib/*/libaim.so
+usr/lib/*/libaim.so.*
+usr/lib/*/pkgconfig/aim.pc
+usr/share/info/aim.info
+usr/share/man/man1/aim.1
+usr/share/man/man3/aim.3
+usr/share/aim/hosted/
+usr/share/aim/examples/

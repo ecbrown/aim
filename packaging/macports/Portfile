@@ -1,0 +1,43 @@
+# Copyright (C) 2026 Eric C. Brown
+
+PortSystem 1.0
+PortGroup cmake 1.1
+
+name                aim
+version             1.0.0
+revision            0
+categories          science
+license             {MIT CC-BY-4.0}
+maintainers         nomaintainer
+description         Atoms in Molecules topology and basin analysis in C17
+long_description    ${description}
+homepage            https://ericcbrown.com/aim/
+platforms           {darwin >= 23}
+
+# This is the exact release-source URL. The archive currently returns 404;
+# fill in all three values after v1.0.0 is published and the archive is fetched.
+# MacPorts also requires RIPEMD-160 and the exact byte size alongside SHA-256.
+master_sites        https://github.com/ecbrown/aim/archive/refs/tags/
+distname            v${version}
+worksrcdir          aim-${version}
+extract.suffix      .tar.gz
+checksums           rmd160 @SOURCE_RMD160@ \
+                    sha256 @SOURCE_SHA256@ \
+                    size @SOURCE_SIZE@
+
+depends_build-append port:texinfo
+depends_lib-append  port:hdf5
+
+configure.cc        /usr/bin/clang
+configure.args-append \
+                    -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
+                    -DAIM_ENABLE_HDF5=ON \
+                    -DAIM_ENABLE_MANUAL=OFF \
+                    -DAIM_ENABLE_OPENMP=OFF \
+                    -DAIM_USE_SYSTEM_BLAS=ON \
+                    -DAIM_PREFER_MKL=OFF \
+                    -DAIM_ENABLE_WASM=OFF \
+                    -DAIM_USE_CCACHE=OFF \
+                    -DAIM_ACCELERATE_NEW_LAPACK=ON
+
+build.target        aim_cli aim_static aim_hosted_bundle

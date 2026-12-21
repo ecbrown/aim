@@ -22,7 +22,23 @@ aim verify --audit molecule.aimh5
 
 The analysis writes the molecular graph and basin properties to `molecule.aimh5` and a machine-readable summary to `molecule.json`. The audit reports which checks passed and which observables remain unavailable. To request basin interaction energies, use `--bie auto` when the wavefunction supplies the required pair density and operator data.
 
+The installation includes two ready-to-run wavefunctions, water and tetrahedrane (C₄H₄). For an installation under `/usr`, try:
+
+```sh
+aim_examples=/usr/share/aim/examples
+aim run "$aim_examples/h2o.wfx" --h5 h2o.aimh5 --json h2o.json --bie off --symmetry auto
+aim run "$aim_examples/c4h4.wfx" --h5 c4h4.aimh5 --json c4h4.json --bie off --symmetry auto
+aim scene h2o.aimh5 --format svg --out h2o.svg
+aim scene c4h4.aimh5 --format svg --out c4h4.svg
+```
+
+For a user installation under `$HOME/.local`, set `aim_examples="$HOME/.local/share/aim/examples"`. The [example reference](examples/wavefunctions.md) gives the method, basis, provenance and hashes for both inputs.
+
 [Install the standalone library and CLI](#already-have-your-qc-program-installed). The first full QC bridge qualification target for 1.1.0 is [ChronusQ](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html#chronusq). [Follow all program qualification progress](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html).
+
+[Standalone capabilities and numerical controls](docs/notes/standalone-capabilities.md) describes the supplied state data, supported partitions and response routes, practical limits, and representative checked numerical examples.
+
+[Reproducible scientific gallery](docs/notes/reproducible-gallery.md) provides the source inputs, interactive computed scenes, and commands for water, tetrahedrane, a relativistic DIRAC example, and the H₂⁺/HD⁺ joint and spacetime controls.
 
 ChronusQ is the first integration target because its relativistic spinor methods, nuclear–electronic orbital calculations, field response, and real-time quantum dynamics provide complementary controls across the Dirac–Maxwell scope. openLOWDIN provides the any-particle multicomponent perspective, including quantum nuclei, positrons, muons, and other quantum species. These native capabilities guide AIM qualification; the rolling Zoo records the individual state and observable checks attained to date. [Chronus Quantum 1.0](https://pubs.aip.org/aip/aco/article/2/4/046102/3407942/Chronus-Quantum-1-0-A-unified-framework-for) · [openLOWDIN documentation](https://openlowdin.github.io/openLOWDIN_manual/).
 
@@ -44,6 +60,8 @@ These commands apply to AIM v1.0.0. The published v0.0.4 release has its own bui
 ### Already have your QC program installed?
 
 Install the standalone AIM CLI, shared and static libraries, public headers, and hosted C17 distribution for use with your existing host exports.
+
+Distribution maintainers can start with the [AIM package recipes](packaging/README.md) for Linux, macOS, BSD, and scientific computing environments. The recipes use the same standalone CMake install targets.
 
 ```sh
 git clone https://github.com/ecbrown/aim.git
@@ -204,6 +222,7 @@ tools/run_ctest.sh build -L '^quick$' --output-on-failure
 - The 60 alphabetical `AIM_QC_<PROGRAM>` CMake toggles are in `cmake/aim_qc_programs.cmake`. For integration development, `tools/run_qc_cmake_queue.sh` defaults to standard **DIRAC**. The queue runs one native test case at a time. `--jobs` sets build parallelism, and `AIM_CTEST_JOBS` can override the CTest and Meson case count. `--all-programs` includes every source-based host. ReSpect is registered for future local-output qualification.
 - The CLI exposes magnetic response, state interaction, McMurchie–Davidson one-electron integrals, and regional active-space selection through `aim magnetic`, `aim transition`, `aim integrals`, and `aim gasscf`. The integral inventory distinguishes implemented operations from provider capabilities.
 - MIT-licensed ISO C17 static linter (`aim_lint`, `ctest -R c_lint`), `.clang-tidy`, native MIT Emacs `etags` (`aim_etags` -> `TAGS`, `ctest -R c_etags`), and `.dir-locals.el` (`compile_commands.json` + `clangd`/`eglot`).
+- GNU GLOBAL (`aim_gtags`) and the [developer reference](docs/notes/developer-reference.md) provide source navigation, build, verification and installation commands.
 - Renameable CLI/library targets (`-DAIM_CLI_NAME=<name>`, `-DAIM_LIB_NAME=<name>`), all-CPU default execution with explicit `--cpus`/`-j` controls, `.wfx`/`.xyz` QC driving (`aim compute`), stdio `aim mcp`, and the loopback HTTP summary server `aim serve`.
 - Continuous cross-BSD verification across `aim_freebsd`, `aim_openbsd`, `aim_netbsd`, and `aim_dragonflybsd` KVM virtual machines via `cmake/aim_bsd_vms.cmake`.
 - See [CONVENTIONS.md](./CONVENTIONS.md) for mathematical conventions, sign/unit definitions, exceptions ledger, and host sync contracts.

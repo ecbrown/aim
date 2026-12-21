@@ -1,0 +1,53 @@
+# Copyright (C) 2026 Eric C. Brown
+schema_version: 1
+
+context:
+  version: "1.0.0"
+
+package:
+  name: aim
+  version: ${{ version }}
+
+source:
+  url: https://github.com/ecbrown/aim/archive/refs/tags/v1.0.0.tar.gz
+  sha256: "@SOURCE_SHA256@"
+
+build:
+  number: 0
+  skip:
+    - win
+
+requirements:
+  build:
+    - ${{ compiler('c') }}
+    - ${{ stdlib('c') }}
+    - cmake
+    - ninja
+    - texinfo
+  host:
+    - hdf5
+    - libblas
+    - libcblas
+    - liblapack
+    - if: linux
+      then: libgomp
+    - if: osx
+      then: llvm-openmp
+  run:
+    - hdf5
+    - libblas
+    - libcblas
+    - liblapack
+    - if: linux
+      then: libgomp
+    - if: osx
+      then: llvm-openmp
+
+about:
+  homepage: https://ecbrown.github.io/aim/
+  repository: https://github.com/ecbrown/aim
+  summary: Atoms-in-Molecules topology and basin analysis in C17
+  license: MIT AND CC-BY-4.0
+  license_file:
+    - LICENSE
+    - LICENSE-CONTENT.md
