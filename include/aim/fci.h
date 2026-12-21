@@ -217,7 +217,10 @@ AIM_API void aim_eto_dm_config_default(aim_eto_dm_config *cfg);
  * Dense NEO-HF, NEO-FCI and multielectron FCI currently refuse Dyall v2z when
  * any electronic atomic number exceeds 10. The one-electron ordinary FCI path
  * has no dense ERI tensor and remains available at higher Z. Dyall v2z basis
- * construction admits H through Og, subject to each solver's other limits. */
+ * construction admits H through Og, subject to each solver's other limits.
+ * Dense ERI paths return AIM_ERR_RANGE when their checked AO/MO integral and
+ * four-index transform workspace exceeds 512 MiB; custom templates are judged
+ * by these actual dimensions rather than by atomic number alone. */
 typedef struct aim_neo_hf_result {
     double energy_ha;
     double max_density_change;

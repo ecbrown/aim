@@ -575,6 +575,70 @@ static int32_t aim_fci_dense_pair_basis_check(int32_t n_atoms, const double *Z, 
     return AIM_OK;
 }
 
+/* Bound the known dense ERI storage and four-index transform peak before
+ * calloc. The 512 MiB ceiling matches the existing bounded public KR RDM
+ * storage budget; this is a memory-safety limit for the current dense
+ * reference route, not an approximation or a solver convergence criterion. */
+#define AIM_FCI_DENSE_ERI_WORKSPACE_MAX_BYTES ((size_t)512u * 1024u * 1024u)
+
+static int32_t aim_fci_size_mul_checked(size_t a, size_t b, size_t *out)
+{
+    if (!out || (a != 0u && b > SIZE_MAX / a)) return AIM_ERR_RANGE;
+    *out = a * b;
+    return AIM_OK;
+}
+
+static int32_t aim_fci_size_add_checked(size_t a, size_t b, size_t *out)
+{
+    if (!out || b > SIZE_MAX - a) return AIM_ERR_RANGE;
+    *out = a + b;
+    return AIM_OK;
+}
+
+/* nao is the full AO rank and nmo is the metric-retained rank. For an FCI
+ * transform, bound both four-index tensors, all three contraction panels,
+ * pointer batches, and AO/MO one-body plus overlap work arrays. Passing nmo=0
+ * covers callers that only retain one dense AO ERI tensor. */
+static int32_t aim_fci_dense_eri_workspace_check(int32_t nao, int32_t nmo)
+{
+    if (nao <= 0 || nmo < 0 || nmo > nao) return AIM_ERR_ARG;
+    const size_t n = (size_t)nao;
+    const size_t m = (size_t)nmo;
+    size_t n2 = 0u, n3 = 0u, n4 = 0u;
+    size_t count = 0u, term = 0u;
+    if (aim_fci_size_mul_checked(n, n, &n2) != AIM_OK ||
+        aim_fci_size_mul_checked(n2, n, &n3) != AIM_OK ||
+        aim_fci_size_mul_checked(n2, n2, &n4) != AIM_OK ||
+        aim_fci_size_mul_checked(7u, n2, &term) != AIM_OK ||
+        aim_fci_size_add_checked(n4, term, &count) != AIM_OK) return AIM_ERR_RANGE;
+
+    size_t pointer_bytes = 0u;
+    if (nmo > 0) {
+        size_t m2 = 0u, m3 = 0u, m4 = 0u;
+        size_t nm = 0u, n3m = 0u, n2m2 = 0u, nm3 = 0u;
+        if (aim_fci_size_mul_checked(m, m, &m2) != AIM_OK ||
+            aim_fci_size_mul_checked(m2, m, &m3) != AIM_OK ||
+            aim_fci_size_mul_checked(m2, m2, &m4) != AIM_OK ||
+            aim_fci_size_mul_checked(n, m, &nm) != AIM_OK ||
+            aim_fci_size_mul_checked(n3, m, &n3m) != AIM_OK ||
+            aim_fci_size_mul_checked(n2, m2, &n2m2) != AIM_OK ||
+            aim_fci_size_mul_checked(n, m3, &nm3) != AIM_OK ||
+            aim_fci_size_mul_checked(5u, m2, &term) != AIM_OK ||
+            aim_fci_size_add_checked(count, m4, &count) != AIM_OK ||
+            aim_fci_size_add_checked(count, n3m, &count) != AIM_OK ||
+            aim_fci_size_add_checked(count, n2m2, &count) != AIM_OK ||
+            aim_fci_size_add_checked(count, nm3, &count) != AIM_OK ||
+            aim_fci_size_add_checked(count, nm, &count) != AIM_OK ||
+            aim_fci_size_add_checked(count, term, &count) != AIM_OK ||
+            aim_fci_size_mul_checked(3u, n, &term) != AIM_OK ||
+            aim_fci_size_mul_checked(term, sizeof(double *), &pointer_bytes) != AIM_OK) return AIM_ERR_RANGE;
+    }
+    size_t bytes = 0u;
+    if (aim_fci_size_mul_checked(count, sizeof(double), &bytes) != AIM_OK ||
+        aim_fci_size_add_checked(bytes, pointer_bytes, &bytes) != AIM_OK) return AIM_ERR_RANGE;
+    return bytes <= AIM_FCI_DENSE_ERI_WORKSPACE_MAX_BYTES ? AIM_OK : AIM_ERR_RANGE;
+}
+
 static const aim_fci_basis_range *aim_fci_basis_find(const char *name, double z)
 {
     if (!name || !*name) name = "cc-pvdz";
@@ -1091,12 +1155,14 @@ int32_t aim_run_neo_hf(aim_ctx *ctx, int32_t n_atoms, const double *charges,
     if (basis.status != AIM_OK) { int32_t failure = basis.status; aim_fci_sl_free(&basis); return failure; }
     offsets[n_quantum+1] = basis.nao;
     int32_t n = basis.nao, nq = n-ne;
+    if (rc != AIM_OK) { aim_fci_sl_free(&basis); return rc; }
+    rc = aim_fci_dense_eri_workspace_check(n, 0);
+    if (rc != AIM_OK) { aim_fci_sl_free(&basis); return rc; }
     size_t n2 = (size_t)n*n;
     aim_wfn *combined = NULL;
     aim_ints *ints = NULL;
     double *zcl = NULL, *dummy = NULL, *one = NULL, *eri = NULL;
     aim_neo_rhf_sector sectors[3] = {{0}};
-    if (rc != AIM_OK) goto cleanup;
     if (n > AIM_MAX_SQUARE || nel/2 > ne || n2 > SIZE_MAX/sizeof(double)/n2) { rc = AIM_ERR_RANGE; goto cleanup; }
     zcl = malloc((size_t)n_atoms*sizeof(double));
     dummy = calloc((size_t)n, sizeof(double));
@@ -1412,6 +1478,11 @@ static int32_t aim_run_neo_fci_internal(
 
     if (comb.status != AIM_OK) { int32_t failure = comb.status; aim_fci_sl_free(&comb); return failure; }
     int32_t tot_nao = comb.nao;
+    int32_t workspace_rc = aim_fci_dense_eri_workspace_check(tot_nao, 0);
+    if (workspace_rc != AIM_OK) {
+        aim_fci_sl_free(&comb);
+        return workspace_rc;
+    }
     double *comb_Z = (double *)calloc((size_t)n_atoms, sizeof(double));
     const double occ0 = 1.0;
     double *C0 = calloc((size_t)tot_nao, sizeof(double));
@@ -2298,7 +2369,8 @@ static int32_t aim_run_fci_with_rspt(
     for (int32_t k = 0; k < nao; ++k) if (ev_s[k] > 1e-8 * smax) ++n_mo;
     if (rc == AIM_OK && (!isfinite(smax) || !(smax > 0.0) || n_mo < n_alpha))
         rc = AIM_ERR_CONVERGE;
-    double *X = (double *)calloc((size_t)nao * (size_t)n_mo, sizeof(double));
+    if (rc == AIM_OK && n_elec >= 2) rc = aim_fci_dense_eri_workspace_check(nao, n_mo);
+    double *X = (rc == AIM_OK) ? (double *)calloc((size_t)nao * (size_t)n_mo, sizeof(double)) : NULL;
     if (!X || rc != AIM_OK) {
         free(X); free(ev_s); free(U_s);
         free(S_ao); free(T_ao); free(V_ao); free(D3_ao);
@@ -6761,6 +6833,13 @@ static int32_t aim_run_qrel_neo_fci_internal(
         return failure;
     }
     int32_t tot_nao = comb.nao;
+    if (!full) {
+        int32_t workspace_rc = aim_fci_dense_eri_workspace_check(tot_nao, 0);
+        if (workspace_rc != AIM_OK) {
+            aim_fci_sl_free(&comb);
+            return workspace_rc;
+        }
+    }
     double *seed_coef = calloc((size_t)tot_nao, sizeof(double));
     if (!seed_coef) {
         aim_fci_sl_free(&comb);
