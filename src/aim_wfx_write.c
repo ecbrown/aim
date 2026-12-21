@@ -3554,7 +3554,8 @@ static int aim_geometry_scf_newton(
                     solve_report->hessian_min_eigenvalue = hessian_min;
                     solve_report->hvp_linearity_error = linearity_error;
                     solve_report->hessian_symmetry_error = hessian_symmetry_error;
-                    snprintf(solve_report->detail, sizeof(solve_report->detail), "%s", aim_last_error_detail());
+                    snprintf(solve_report->detail, sizeof(solve_report->detail), "%.*s",
+                             (int)sizeof(solve_report->detail) - 1, aim_last_error_detail());
                 }
                 goto out;
             }
