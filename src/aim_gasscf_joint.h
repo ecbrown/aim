@@ -39,6 +39,11 @@ typedef struct aim_gasscf_joint_callbacks {
     /* Required even for n==0. Check actual Hamiltonian energies, requested
      * root identities, spin/symmetry, and any caller-certified stability. */
     int32_t (*validate_stationary)(void *user, double objective, double tangent_gradient_norm);
+    /* Optional positive diagonal of the current exact reduced-Hessian metric. When set for MINIMIZE mode it is
+     * rebuilt once at each accepted current point, held fixed through that model's backtracks, and used only to
+     * precondition PCG. `hvp_applications_out` reports any exact HVPs used for setup separately from the inner budget. */
+    int32_t (*prepare_trust_preconditioner)(void *user, int32_t n, double *positive_diagonal_out,
+                                            int32_t *hvp_applications_out);
 } aim_gasscf_joint_callbacks;
 
 typedef struct aim_gasscf_joint_options {
@@ -67,7 +72,7 @@ typedef struct aim_gasscf_joint_report {
     int32_t last_linear_converged;
     int32_t last_inner_status;
     const char *last_inner_failure_stage; /* borrowed static trust-kernel diagnostic label, NULL for ordinary convergence */
-    int32_t last_inner_iterations;
+    int32_t last_inner_iterations; /* exact HVP applications in the last trust subproblem; setup is separate */
     int32_t last_inner_candidate;
     int32_t last_retract_status;
     double initial_objective;
@@ -82,6 +87,8 @@ typedef struct aim_gasscf_joint_report {
     double last_inner_residual_norm;
     double last_inner_step_norm;
     double last_inner_predicted_reduction;
+    int32_t preconditioner_rebuilds; /* successful current-point metric constructions */
+    int64_t preconditioner_hvp_applications; /* setup HVPs, excluded from each inner Krylov budget */
 } aim_gasscf_joint_report;
 
 /* `n == 0` is a valid zero-dimensional physical tangent. The caller must

@@ -114,13 +114,16 @@ int32_t aim_gasscf_joint_optimize(
         if (report_out) report_out->status = AIM_ERR_ARG;
         return AIM_ERR_ARG;
     }
-    if ((size_t)n > SIZE_MAX / (3u * sizeof(double))) {
+    const int32_t use_preconditioner = options->mode == AIM_GASSCF_JOINT_MINIMIZE &&
+        callbacks->prepare_trust_preconditioner != NULL;
+    const size_t work_vectors = use_preconditioner ? 4u : 3u;
+    if ((size_t)n > SIZE_MAX / (work_vectors * sizeof(double))) {
         report_out->status = AIM_ERR_RANGE;
         return AIM_ERR_RANGE;
     }
 
     double objective = 0.0;
-    double *work = n > 0 ? (double *)calloc(3u * (size_t)n, sizeof(double)) : NULL;
+    double *work = n > 0 ? (double *)calloc(work_vectors * (size_t)n, sizeof(double)) : NULL;
     if (n > 0 && !work) {
         report_out->status = AIM_ERR_NOMEM;
         return AIM_ERR_NOMEM;
@@ -128,6 +131,8 @@ int32_t aim_gasscf_joint_optimize(
     double *gradient = work;
     double *trial_gradient = work ? work + n : NULL;
     double *step = work ? work + 2 * (size_t)n : NULL;
+    double *preconditioner = work && use_preconditioner
+        ? work + 3 * (size_t)n : NULL;
     int32_t rc = callbacks->evaluate(user, &objective, gradient);
     if (rc != AIM_OK || !isfinite(objective) ||
         (n > 0 && !aim_gasscf_joint_finite_vector(n, gradient))) {
@@ -175,6 +180,26 @@ int32_t aim_gasscf_joint_optimize(
         report_out->iterations = iteration + 1;
         int32_t accepted = 0;
         int32_t retry_outer_with_forcing = 0;
+        if (use_preconditioner) {
+            if (!preconditioner) { rc = AIM_ERR_PRECISION; goto done; }
+            memset(preconditioner, 0, (size_t)n * sizeof(double));
+            int32_t setup_hvp_applications = 0;
+            rc = callbacks->prepare_trust_preconditioner(user, n, preconditioner, &setup_hvp_applications);
+            if (setup_hvp_applications < 0 ||
+                report_out->preconditioner_hvp_applications > INT64_MAX - setup_hvp_applications) {
+                rc = AIM_ERR_RANGE;
+                goto done;
+            }
+            report_out->preconditioner_hvp_applications += setup_hvp_applications;
+            if (rc != AIM_OK) goto done;
+            for (int32_t k = 0; k < n; ++k) {
+                if (!isfinite(preconditioner[k]) || !(preconditioner[k] > 0.0)) {
+                    rc = AIM_ERR_PRECISION;
+                    goto done;
+                }
+            }
+            ++report_out->preconditioner_rebuilds;
+        }
         for (int32_t attempt = 0; attempt < options->max_backtracks; ++attempt) {
             memset(step, 0, (size_t)n * sizeof(double));
             double predicted = 0.0;
@@ -190,8 +215,13 @@ int32_t aim_gasscf_joint_optimize(
                 trust.gradient_tol = inner_gradient_tolerance;
                 trust.curvature_tol = options->curvature_tolerance;
                 trust.max_iterations = options->krylov_iterations;
-                rc = aim_newton_trust_step(n, gradient, hessian_vector, project, user,
-                                           &trust, step, &newton);
+                if (preconditioner) {
+                    rc = aim_newton_trust_step_preconditioned(n, gradient, hessian_vector, project, user,
+                        preconditioner, &trust, step, &newton);
+                } else {
+                    rc = aim_newton_trust_step(n, gradient, hessian_vector, project, user,
+                                               &trust, step, &newton);
+                }
                 report_out->last_inner_status = newton.status;
                 report_out->last_inner_failure_stage = newton.failure_stage;
                 report_out->last_inner_iterations = newton.iterations;

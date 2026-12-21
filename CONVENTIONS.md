@@ -402,6 +402,14 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      certificate, currently limited to 128 joint coordinates before projection. State-average and excited-state
      requests use stationarity checks. The defaults are 200 joint steps and a projected gradient norm of
      $10^{-5}$ hartree. A failed solve returns no converged result.
+     The single-root minimizer forms a scale-free positive Jacobi metric from the absolute diagonal of the exact
+     reduced Hessian, obtained by exact Hessian-vector products on the current reduced tangent basis. The metric
+     is rebuilt at each accepted current state and held through that model's backtracks; a relative
+     $\sqrt{\epsilon_{\mathrm{mach}}}$ floor handles zero, near-zero, and negative diagonal entries, and an
+     all-zero diagonal gives the identity metric. These setup products are counted separately from the 128
+     matrix-free products allowed by each trust subproblem. Preconditioning changes the Krylov search directions
+     only: the Euclidean trust ball, exact quadratic model, trial Hamiltonian, and actual-energy acceptance remain
+     unchanged.
      For finite groups the exact CI sectors are defined by the certified orbital action. Linear molecules use
      continuous axial symmetry with $|\Lambda|$, inversion parity where applicable, and a reflection row.
      For a scalar finite-group seed with automatic symmetry, `aim_gasscf_ensemble_symmetry_catalog_create`

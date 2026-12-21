@@ -5049,10 +5049,14 @@ typedef struct aim_gas_ensemble_joint_work {
     char state_symmetry_group[16];
     int32_t n_projected_tangent;
     int32_t diagnostics_enabled;
+    int32_t diagnostic_preconditioner_building;
+    size_t diagnostic_preconditioner_rebuilds;
     size_t diagnostic_evaluate_calls;
     size_t diagnostic_retract_calls;
     size_t diagnostic_hvp_calls;
+    size_t diagnostic_preconditioner_hvp_calls;
     double diagnostic_hvp_seconds;
+    double diagnostic_preconditioner_hvp_seconds;
     aim_gas_ensemble_point point_a;
     aim_gas_ensemble_point point_b;
     aim_gas_ensemble_point *current;
@@ -6523,16 +6527,67 @@ static int32_t aim_gas_ensemble_reduced_hvp(
     free(ambient); free(ambient_hvp);
     if (work->diagnostics_enabled) {
         const double stopped = aim_gas_ensemble_trace_seconds();
-        ++work->diagnostic_hvp_calls;
-        work->diagnostic_hvp_seconds += fmax(0.0, stopped - started);
-        if (work->diagnostic_hvp_calls == 1u || work->diagnostic_hvp_calls % 10u == 0u || rc != AIM_OK) {
-            fprintf(stderr, "gasscf-joint hvp: calls=%zu elapsed=%.3f last=%.3f status=%d reduced=%d ambient=%d\n",
-                work->diagnostic_hvp_calls, work->diagnostic_hvp_seconds,
-                fmax(0.0, stopped - started), (int)rc,
-                (int)work->n_variable_reduced, (int)work->n_variable);
+        if (work->diagnostic_preconditioner_building) {
+            ++work->diagnostic_preconditioner_hvp_calls;
+            work->diagnostic_preconditioner_hvp_seconds += fmax(0.0, stopped - started);
+        } else {
+            ++work->diagnostic_hvp_calls;
+            work->diagnostic_hvp_seconds += fmax(0.0, stopped - started);
+            if (work->diagnostic_hvp_calls == 1u || work->diagnostic_hvp_calls % 10u == 0u || rc != AIM_OK) {
+                fprintf(stderr, "gasscf-joint hvp: calls=%zu elapsed=%.3f last=%.3f status=%d reduced=%d ambient=%d\n",
+                    work->diagnostic_hvp_calls, work->diagnostic_hvp_seconds,
+                    fmax(0.0, stopped - started), (int)rc,
+                    (int)work->n_variable_reduced, (int)work->n_variable);
+                fflush(stderr);
+            }
+        }
+    }
+    return rc;
+}
+
+static int32_t aim_gas_ensemble_prepare_trust_preconditioner(
+    void *user, int32_t n, double *positive_diagonal_out, int32_t *hvp_applications_out)
+{
+    aim_gas_ensemble_joint_work *work = (aim_gas_ensemble_joint_work *)user;
+    if (hvp_applications_out) *hvp_applications_out = 0;
+    if (!work || n < 1 || n != work->n_variable_reduced || !positive_diagonal_out ||
+        !hvp_applications_out || work->diagnostic_preconditioner_building) return AIM_ERR_ARG;
+    if ((size_t)n > SIZE_MAX / (2u * sizeof(double))) return AIM_ERR_RANGE;
+    double *vectors = (double *)calloc(2u * (size_t)n, sizeof(double));
+    if (!vectors) return AIM_ERR_NOMEM;
+    double *unit = vectors;
+    double *hessian_column = vectors + n;
+    double scale = 0.0;
+    int32_t rc = AIM_OK;
+    work->diagnostic_preconditioner_building = 1;
+    for (int32_t k = 0; k < n; ++k) {
+        unit[k] = 1.0;
+        memset(hessian_column, 0, (size_t)n * sizeof(double));
+        ++*hvp_applications_out;
+        rc = aim_gas_ensemble_reduced_hvp(work, n, unit, hessian_column);
+        unit[k] = 0.0;
+        if (rc != AIM_OK) break;
+        const double diagonal = hessian_column[k];
+        if (!isfinite(diagonal)) { rc = AIM_ERR_PRECISION; break; }
+        positive_diagonal_out[k] = diagonal;
+        scale = fmax(scale, fabs(diagonal));
+    }
+    work->diagnostic_preconditioner_building = 0;
+    if (rc == AIM_OK) {
+        rc = aim_newton_abs_diagonal_metric(n, positive_diagonal_out, positive_diagonal_out);
+    }
+    if (rc == AIM_OK) {
+        if (scale == 0.0) scale = 1.0;
+        const double metric_floor = sqrt(DBL_EPSILON);
+        if (work->diagnostics_enabled) {
+            ++work->diagnostic_preconditioner_rebuilds;
+            fprintf(stderr, "gasscf-joint preconditioner: rebuilds=%zu exact-diagonal-hvp=%d cumulative-hvp=%zu hessian-diagonal-scale=%.6e normalized-floor=%.6e\n",
+                work->diagnostic_preconditioner_rebuilds, (int)*hvp_applications_out,
+                work->diagnostic_preconditioner_hvp_calls, scale, metric_floor);
             fflush(stderr);
         }
     }
+    free(vectors);
     return rc;
 }
 
@@ -9313,6 +9368,7 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
         callbacks.retract = aim_gas_ensemble_reduced_retract;
         callbacks.commit = aim_gas_ensemble_commit;
         callbacks.rollback = aim_gas_ensemble_rollback;
+        callbacks.prepare_trust_preconditioner = aim_gas_ensemble_prepare_trust_preconditioner;
         callbacks.stationarity_residual = aim_gas_ensemble_stationarity_residual;
         callbacks.validate_stationary = aim_gas_ensemble_validate_stationary;
         aim_gasscf_joint_options options;
