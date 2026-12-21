@@ -26,7 +26,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { SYM_REP_MAX_DIM = 32, SYM_REP_CI_MAX_DET = 256, SYM_REP_MAX_SPLIT_TRIALS = 48 };
+enum {
+    SYM_REP_MAX_DIM = 32,
+    /* The 2I x inversion Ih catalog needs 12 x 4 real tensor intermediates. */
+    SYM_REP_MAX_TENSOR_DIM = 48,
+    SYM_REP_CI_MAX_DET = 256,
+    SYM_REP_MAX_SPLIT_TRIALS = 48
+};
 
 typedef struct aim_sym_irrep_data {
     int32_t dim;
@@ -123,18 +129,6 @@ static void sym_rep_matmul(int32_t n, const double *a, const double *b, double *
         for (int32_t j = 0; j < n; ++j) {
             double s = 0.0;
             for (int32_t k = 0; k < n; ++k) s += a[(size_t)i * (size_t)n + (size_t)k] * b[(size_t)k * (size_t)n + (size_t)j];
-            c[(size_t)i * (size_t)n + (size_t)j] = s;
-        }
-    }
-}
-
-static void sym_rep_matmul_at(int32_t n, const double *a, const double *b, double *c)
-{
-    /* C = A B^T. */
-    for (int32_t i = 0; i < n; ++i) {
-        for (int32_t j = 0; j < n; ++j) {
-            double s = 0.0;
-            for (int32_t k = 0; k < n; ++k) s += a[(size_t)i * (size_t)n + (size_t)k] * b[(size_t)j * (size_t)n + (size_t)k];
             c[(size_t)i * (size_t)n + (size_t)j] = s;
         }
     }
@@ -376,32 +370,39 @@ static int32_t sym_rep_commutant_basis(
 {
     *basis_out = NULL;
     *count_out = 0;
-    if (n < 1 || n > SYM_REP_MAX_DIM) return AIM_ERR_UNSUPPORTED;
+    if (n < 1 || n > SYM_REP_MAX_TENSOR_DIM) return AIM_ERR_UNSUPPORTED;
     const size_t nn = (size_t)n * (size_t)n;
     const int32_t max_basis = n * (n + 1) / 2;
     size_t all_count = 0;
     if (!sym_rep_size_mul((size_t)max_basis, nn, &all_count)) return AIM_ERR_ARG;
     double *basis = (double *)calloc(all_count, sizeof(double));
-    double *x = (double *)calloc(nn, sizeof(double));
-    double *wx = (double *)calloc(nn, sizeof(double));
     double *avg = (double *)calloc(nn, sizeof(double));
-    double *tmp = (double *)calloc(nn, sizeof(double));
-    if (!basis || !x || !wx || !avg || !tmp) {
-        free(basis); free(x); free(wx); free(avg); free(tmp);
+    if (!basis || !avg) {
+        free(basis); free(avg);
         return AIM_ERR_NOMEM;
     }
     int32_t n_basis = 0;
+    /* For X=E_ii or X=E_ij+E_ji, Q X Q^T is a one-term or two-term
+     * column product. Accumulate in group order with the existing average. */
     for (int32_t i = 0; i < n; ++i) {
         for (int32_t j = i; j < n; ++j) {
-            memset(x, 0, nn * sizeof(double));
-            x[(size_t)i * (size_t)n + (size_t)j] = 1.0;
-            x[(size_t)j * (size_t)n + (size_t)i] = 1.0;
             memset(avg, 0, nn * sizeof(double));
             for (int32_t g = 0; g < n_ops; ++g) {
                 const double *Qg = V + (size_t)g * nn;
-                sym_rep_matmul(n, Qg, x, wx);
-                sym_rep_matmul_at(n, wx, Qg, tmp);
-                for (size_t k = 0; k < nn; ++k) avg[k] += tmp[k] / (double)n_ops;
+                for (int32_t k = 0; k < n; ++k) {
+                    const double q_ki = Qg[(size_t)k * (size_t)n + (size_t)i];
+                    const double q_kj = Qg[(size_t)k * (size_t)n + (size_t)j];
+                    for (int32_t l = 0; l < n; ++l) {
+                        double value = 0.0;
+                        if (i == j) {
+                            value += q_ki * Qg[(size_t)l * (size_t)n + (size_t)i];
+                        } else {
+                            value += q_kj * Qg[(size_t)l * (size_t)n + (size_t)i];
+                            value += q_ki * Qg[(size_t)l * (size_t)n + (size_t)j];
+                        }
+                        avg[(size_t)k * (size_t)n + (size_t)l] += value / (double)n_ops;
+                    }
+                }
             }
             for (int32_t b = 0; b < n_basis; ++b) {
                 const double *q = basis + (size_t)b * nn;
@@ -416,7 +417,7 @@ static int32_t sym_rep_commutant_basis(
             }
         }
     }
-    free(x); free(wx); free(avg); free(tmp);
+    free(avg);
     if (n_basis < 1) { free(basis); return AIM_ERR_PRECISION; }
     *basis_out = basis;
     *count_out = n_basis;
@@ -444,7 +445,8 @@ static double sym_rep_probe_coefficient(int32_t trial, int32_t index)
 static int32_t sym_rep_decompose_rec(
     int32_t n_ops, int32_t n, const double *V, double tol, int32_t depth, sym_rep_piece_list *pieces)
 {
-    if (depth > SYM_REP_MAX_DIM || n < 1 || n > SYM_REP_MAX_DIM) return AIM_ERR_UNSUPPORTED;
+    if (depth > SYM_REP_MAX_TENSOR_DIM || n < 1 || n > SYM_REP_MAX_TENSOR_DIM)
+        return AIM_ERR_UNSUPPORTED;
     double *comm = NULL;
     int32_t n_comm = 0;
     int32_t rc = sym_rep_commutant_basis(n_ops, n, V, tol, &comm, &n_comm);
@@ -639,7 +641,7 @@ static int32_t sym_rep_tensor_real(
     const double *gamma_b, double **out)
 {
     *out = NULL;
-    if (dim_a < 1 || dim_b < 1 || dim_a > SYM_REP_MAX_DIM / dim_b || !gamma_a || !gamma_b)
+    if (dim_a < 1 || dim_b < 1 || dim_a > SYM_REP_MAX_TENSOR_DIM / dim_b || !gamma_a || !gamma_b)
         return AIM_ERR_UNSUPPORTED;
     const int32_t n = dim_a * dim_b;
     size_t count = 0u;
@@ -817,7 +819,7 @@ AIM_INTERNAL int32_t aim_sym_rep_create_faithful(
             const int32_t source_index = generator[source];
             const int32_t source_dim = rep->irrep[source_index].dim;
             const int32_t target_dim = rep->irrep[next].dim;
-            if (target_dim > SYM_REP_MAX_DIM / source_dim) continue;
+            if (target_dim > SYM_REP_MAX_TENSOR_DIM / source_dim) continue;
             double *tensor = NULL;
             rc = sym_rep_tensor_real(n_ops, target_dim, rep->irrep[next].gamma,
                 source_dim, rep->irrep[source_index].gamma, &tensor);
@@ -850,9 +852,23 @@ AIM_INTERNAL int32_t aim_sym_rep_create_faithful(
     }
     if (rc == AIM_OK && !sym_rep_complete(rep)) {
         rc = AIM_ERR_UNSUPPORTED;
-        aim_error_detail_set("finite faithful irrep catalog: incomplete regular real-character coverage "
-            "%.17g of %d from %d distinct irreps", sym_rep_irrep_coverage(rep), (int)n_ops,
-            (int)rep->n_irrep);
+        char detail[512] = {0};
+        int written = snprintf(detail, sizeof(detail),
+            "finite faithful irrep catalog: incomplete regular real-character coverage %.17g of %d from %d irreps [",
+            sym_rep_irrep_coverage(rep), (int)n_ops, (int)rep->n_irrep);
+        size_t used = written > 0 ? (size_t)written : 0u;
+        if (used >= sizeof(detail)) used = sizeof(detail) - 1u;
+        for (int32_t i = 0; i < rep->n_irrep && used < sizeof(detail) - 1u; ++i) {
+            written = snprintf(detail + used, sizeof(detail) - used, "%s%d/%d",
+                               i == 0 ? "" : ",", (int)rep->irrep[i].dim, (int)rep->irrep[i].schur_dim);
+            if (written < 0 || (size_t)written >= sizeof(detail) - used) {
+                used = sizeof(detail) - 1u;
+                break;
+            }
+            used += (size_t)written;
+        }
+        if (used < sizeof(detail) - 1u) (void)snprintf(detail + used, sizeof(detail) - used, "]");
+        aim_error_detail_set("%s", detail);
     }
     if (rc != AIM_OK) { aim_sym_rep_destroy(rep); return rc; }
     *out = rep;
