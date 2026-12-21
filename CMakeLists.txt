@@ -2795,7 +2795,6 @@ aim_add_c_test_pair(c_wfx_roundtrip wfx_roundtrip LOCK wfx_roundtrip_scratch)
 #                 AIM_RUN_EXPERIMENTAL=1 is set; AIM_RUN_EXPERIMENTAL=1 ctest -L experimental runs them.
 # (CONVENTIONS.md, Section 9, item 15 records the same.)
 set(AIM_SLOW_TESTS c_warning_levels c_sym_state c_sym_cli c_bie_sector manual_series_verify manual_provenance_verify c_manual_provenance
-    c_atomic_ci_gas_ladder_slow
     c_integrals_provider_libcint
     c_fci_stark c_fci_eto_jets c_fci_eto_jets_cli c_fci_joint_shielding c_ion_precision c_mc_aim
     c_basin_guide c_basins_h2o c_basins_lih c_basins_li2 c_zero_ode
