@@ -850,9 +850,23 @@ AIM_INTERNAL int32_t aim_sym_rep_create_faithful(
     }
     if (rc == AIM_OK && !sym_rep_complete(rep)) {
         rc = AIM_ERR_UNSUPPORTED;
-        aim_error_detail_set("finite faithful irrep catalog: incomplete regular real-character coverage "
-            "%.17g of %d from %d distinct irreps", sym_rep_irrep_coverage(rep), (int)n_ops,
-            (int)rep->n_irrep);
+        char detail[512] = {0};
+        int written = snprintf(detail, sizeof(detail),
+            "finite faithful irrep catalog: incomplete regular real-character coverage %.17g of %d from %d irreps [",
+            sym_rep_irrep_coverage(rep), (int)n_ops, (int)rep->n_irrep);
+        size_t used = written > 0 ? (size_t)written : 0u;
+        if (used >= sizeof(detail)) used = sizeof(detail) - 1u;
+        for (int32_t i = 0; i < rep->n_irrep && used < sizeof(detail) - 1u; ++i) {
+            written = snprintf(detail + used, sizeof(detail) - used, "%s%d/%d",
+                               i == 0 ? "" : ",", (int)rep->irrep[i].dim, (int)rep->irrep[i].schur_dim);
+            if (written < 0 || (size_t)written >= sizeof(detail) - used) {
+                used = sizeof(detail) - 1u;
+                break;
+            }
+            used += (size_t)written;
+        }
+        if (used < sizeof(detail) - 1u) (void)snprintf(detail + used, sizeof(detail) - used, "]");
+        aim_error_detail_set("%s", detail);
     }
     if (rc != AIM_OK) { aim_sym_rep_destroy(rep); return rc; }
     *out = rep;
