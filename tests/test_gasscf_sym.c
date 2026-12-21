@@ -252,9 +252,21 @@ static run gasscf(const mol *m, const aim_wfn *seed, const char *mode)
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     if (!ctx) return r;
     if (aim_ctx_set_param_str(ctx, "sym.mode", mode, NULL, 0) != AIM_OK) { aim_ctx_destroy(ctx); return r; }
+    const char *trace = getenv("AIM_TEST_GASSCF_JOINT_TRACE");
+    const int trace_enabled = trace && strcmp(trace, "1") == 0;
+    if (trace_enabled) {
+        fprintf(stderr, "gasscf-test case=%s mode=%s phase=start\n", m->name, mode);
+        fflush(stderr);
+    }
     const double t0 = wall_s();
     r.w = aim_wfn_run_gasscf(ctx, seed, &m->spec, &r.rep);
     r.t = wall_s() - t0;
+    if (trace_enabled) {
+        fprintf(stderr, "gasscf-test case=%s mode=%s phase=done seconds=%.3f status=%d converged=%d iterations=%d gradient=%.3e\n",
+            m->name, mode, r.t, (int)r.rep.status, (int)r.rep.converged,
+            (int)r.rep.iterations, r.rep.orbital_grad_max);
+        fflush(stderr);
+    }
     aim_ctx_destroy(ctx);
     return r;
 }

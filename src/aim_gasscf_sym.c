@@ -70,6 +70,8 @@ struct aim_gas_sym_stabilizer {
     aim_sym_rep *rep;
     double *U_all_ops;
     int32_t *parent_operation_index;
+    int32_t *sym_operation_index;
+    int32_t *multiplication_table;
     int32_t n_ops;
     int32_t n_parent_ops;
     int32_t n_active;
@@ -84,6 +86,12 @@ struct aim_gas_sym_stabilizer {
     double max_space_action_defect;
     double max_representation_defect;
     double integral_defect;
+};
+
+struct aim_gas_sym_orbital_projector {
+    int32_t n_mo;
+    int32_t n_ops;
+    double *U_all_ops; /* [n_ops][n_mo][n_mo] */
 };
 
 AIM_INTERNAL aim_gas_sym *aim_gas_sym_create(
@@ -900,6 +908,10 @@ AIM_INTERNAL int32_t aim_gas_sym_stabilizer_create(
         U_active = NULL;
         st->parent_operation_index = selected_parent;
         selected_parent = NULL;
+        st->sym_operation_index = selected;
+        selected = NULL;
+        st->multiplication_table = mul;
+        mul = NULL;
         st->n_ops = n_keep;
         st->n_parent_ops = n_parent;
         st->n_active = n_act;
@@ -947,6 +959,8 @@ AIM_INTERNAL int32_t aim_gas_sym_stabilizer_view_get(
     view_out->rep = st->rep;
     view_out->U_all_ops = st->U_all_ops;
     view_out->parent_operation_index = st->parent_operation_index;
+    view_out->sym_operation_index = st->sym_operation_index;
+    view_out->multiplication_table = st->multiplication_table;
     view_out->n_ops = st->n_ops;
     view_out->n_parent_ops = st->n_parent_ops;
     view_out->n_active = st->n_active;
@@ -970,7 +984,162 @@ AIM_INTERNAL void aim_gas_sym_stabilizer_destroy(aim_gas_sym_stabilizer *st)
     aim_sym_rep_destroy(st->rep);
     free(st->U_all_ops);
     free(st->parent_operation_index);
+    free(st->sym_operation_index);
+    free(st->multiplication_table);
     free(st);
+}
+
+AIM_INTERNAL int32_t aim_gas_sym_stabilizer_subset_label(
+    const aim_gas_sym *gs, const aim_gas_sym_stabilizer_view *view,
+    const int32_t *group_index, int32_t n_group, char *label_out, size_t label_capacity)
+{
+    if (!gs || !view || !group_index || n_group < 1 || n_group > view->n_ops ||
+        !view->parent_operation_index || !label_out || label_capacity < 2u) return AIM_ERR_ARG;
+    label_out[0] = '\0';
+    if (!gs->parent_geometry_valid || gs->parent_geometry.n_ops < 1) {
+        if (n_group != 1) return AIM_ERR_UNSUPPORTED;
+        snprintf(label_out, label_capacity, "%s", "C1");
+        return AIM_OK;
+    }
+    const int32_t n_parent = gs->parent_geometry.n_ops;
+    uint8_t *keep = (uint8_t *)calloc((size_t)n_parent, sizeof(uint8_t));
+    if (!keep) return AIM_ERR_NOMEM;
+    int32_t rc = AIM_OK;
+    int32_t identity_seen = 0;
+    for (int32_t k = 0; k < n_group; ++k) {
+        const int32_t index = group_index[k];
+        if (index < 0 || index >= view->n_ops) { rc = AIM_ERR_RANGE; break; }
+        const int32_t parent = view->parent_operation_index[index];
+        if (parent < 0 || parent >= n_parent || keep[parent]) { rc = AIM_ERR_UNSUPPORTED; break; }
+        keep[parent] = 1u;
+        if (parent == 0) identity_seen = 1;
+    }
+    if (rc == AIM_OK && !identity_seen) rc = AIM_ERR_UNSUPPORTED;
+    aim_sym_group subset;
+    memset(&subset, 0, sizeof(subset));
+    if (rc == AIM_OK) rc = aim_sym_group_subset(&gs->parent_geometry, keep, &subset);
+    if (rc == AIM_OK) {
+        subset.is_linear = 0;
+        subset.is_axial_exact = 0;
+        aim_sym_assign_label(&subset);
+        const char *name = subset.schoenflies[0] ? subset.schoenflies : "C1";
+        const size_t name_len = strlen(name);
+        if (name_len >= label_capacity) rc = AIM_ERR_RANGE;
+        else memcpy(label_out, name, name_len + 1u);
+    }
+    if (subset.ops) aim_sym_group_free(&subset);
+    free(keep);
+    return rc;
+}
+
+AIM_INTERNAL int32_t aim_gas_sym_orbital_projector_create(
+    const aim_gas_sym *gs, const double *S, int32_t n_mo, int32_t n_inactive, int32_t n_active,
+    const int32_t *orb_space, const double *C_mo, const int32_t *sym_operation_index,
+    int32_t n_ops, aim_gas_sym_orbital_projector **projector_out, double *defect_out)
+{
+    if (projector_out) *projector_out = NULL;
+    if (defect_out) *defect_out = 0.0;
+    if (!projector_out || !gs || gs->nao < 1 || !S || !orb_space || !C_mo || !sym_operation_index ||
+        n_mo < 1 || n_inactive < 0 || n_active < 1 || n_inactive > n_mo ||
+        n_active > n_mo - n_inactive || n_ops < 1 || n_ops > AIM_SYM_MAX_OPS) return AIM_ERR_ARG;
+    const int32_t n_group = gs->sy ? aim_ints_sym_n_ops(gs->sy) : 1;
+    if (n_group < 1 || n_group > AIM_SYM_MAX_OPS || n_ops > n_group) return AIM_ERR_UNSUPPORTED;
+    if ((size_t)n_mo > SIZE_MAX / (size_t)n_mo ||
+        (size_t)n_mo > SIZE_MAX / (size_t)gs->nao) return AIM_ERR_RANGE;
+    const size_t mm = (size_t)n_mo * (size_t)n_mo;
+    const size_t mn = (size_t)n_mo * (size_t)gs->nao;
+    if (mm > SIZE_MAX / (size_t)n_ops || mm * (size_t)n_ops > SIZE_MAX / sizeof(double) ||
+        mn > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    int32_t *op_to_selected = (int32_t *)malloc((size_t)n_group * sizeof(int32_t));
+    int32_t *mul = (int32_t *)malloc((size_t)n_ops * (size_t)n_ops * sizeof(int32_t));
+    double *CS = (double *)malloc(mn * sizeof(double));
+    double *image = (double *)malloc(mn * sizeof(double));
+    double *U = (double *)calloc(mm * (size_t)n_ops, sizeof(double));
+    if (!op_to_selected || !mul || !CS || !image || !U) {
+        free(op_to_selected); free(mul); free(CS); free(image); free(U);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t op = 0; op < n_group; ++op) op_to_selected[op] = -1;
+    int32_t rc = AIM_OK;
+    for (int32_t k = 0; k < n_ops; ++k) {
+        const int32_t op = sym_operation_index[k];
+        if (op < 0 || op >= n_group || op_to_selected[op] >= 0) { rc = AIM_ERR_UNSUPPORTED; break; }
+        op_to_selected[op] = k;
+    }
+    if (rc == AIM_OK && op_to_selected[0] < 0) rc = AIM_ERR_UNSUPPORTED;
+    const double tol = gs->state_tol > 0.0 ? gs->state_tol : 1e-8;
+    double max_defect = 0.0;
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_mo, gs->nao, gs->nao, 1.0, C_mo, S, 0.0, CS);
+    for (int32_t k = 0; k < n_ops && rc == AIM_OK; ++k) {
+        double cross = 0.0, space = 0.0;
+        rc = gas_stab_eval_op(gs, sym_operation_index[k], n_mo, orb_space, S, C_mo, CS, image,
+            U + (size_t)k * mm, &cross, &space);
+        max_defect = fmax(max_defect, fmax(cross, space));
+        if (rc == AIM_OK && fmax(cross, space) > tol) rc = AIM_ERR_PRECISION;
+    }
+    for (int32_t i = 0; i < n_ops && rc == AIM_OK; ++i) for (int32_t j = 0; j < n_ops && rc == AIM_OK; ++j) {
+        const int32_t product = gs->sy ? aim_ints_sym_mul(gs->sy,
+            sym_operation_index[i], sym_operation_index[j]) : 0;
+        if (product < 0 || product >= n_group || op_to_selected[product] < 0) rc = AIM_ERR_UNSUPPORTED;
+        else mul[(size_t)i * (size_t)n_ops + (size_t)j] = op_to_selected[product];
+    }
+    if (rc == AIM_OK) {
+        const double action_defect = gas_stab_active_representation_defect(n_ops, n_mo, mul, U);
+        max_defect = fmax(max_defect, action_defect);
+        if (!isfinite(action_defect) || action_defect > tol) rc = AIM_ERR_PRECISION;
+    }
+    aim_gas_sym_orbital_projector *projector = NULL;
+    if (rc == AIM_OK) {
+        projector = (aim_gas_sym_orbital_projector *)calloc(1u, sizeof(*projector));
+        if (!projector) rc = AIM_ERR_NOMEM;
+    }
+    if (rc == AIM_OK) {
+        projector->n_mo = n_mo;
+        projector->n_ops = n_ops;
+        projector->U_all_ops = U;
+        U = NULL;
+        *projector_out = projector;
+        if (defect_out) *defect_out = max_defect;
+    } else {
+        aim_gas_sym_orbital_projector_destroy(projector);
+    }
+    free(op_to_selected); free(mul); free(CS); free(image); free(U);
+    return rc;
+}
+
+AIM_INTERNAL int32_t aim_gas_sym_orbital_projector_apply(
+    const aim_gas_sym_orbital_projector *projector, double *K_mo)
+{
+    if (!projector || !K_mo || projector->n_mo < 1 || projector->n_ops < 1 ||
+        !projector->U_all_ops) return AIM_ERR_ARG;
+    const int32_t m = projector->n_mo;
+    if ((size_t)m > SIZE_MAX / (size_t)m) return AIM_ERR_RANGE;
+    const size_t mm = (size_t)m * (size_t)m;
+    if (mm > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    double *acc = (double *)calloc(mm, sizeof(double));
+    double *tmp = (double *)calloc(mm, sizeof(double));
+    double *image = (double *)calloc(mm, sizeof(double));
+    if (!acc || !tmp || !image) { free(acc); free(tmp); free(image); return AIM_ERR_NOMEM; }
+    int32_t rc = AIM_OK;
+    for (int32_t op = 0; op < projector->n_ops && rc == AIM_OK; ++op) {
+        const double *U = projector->U_all_ops + (size_t)op * mm;
+        rc = aim_dgemm(0, 0, m, m, m, 1.0, U, K_mo, 0.0, tmp);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, m, m, 1.0, tmp, U, 0.0, image);
+        if (rc == AIM_OK) for (size_t k = 0u; k < mm; ++k) acc[k] += image[k];
+    }
+    if (rc == AIM_OK) {
+        const double inv = 1.0 / (double)projector->n_ops;
+        for (size_t k = 0u; k < mm; ++k) K_mo[k] = acc[k] * inv;
+    }
+    free(acc); free(tmp); free(image);
+    return rc;
+}
+
+AIM_INTERNAL void aim_gas_sym_orbital_projector_destroy(aim_gas_sym_orbital_projector *projector)
+{
+    if (!projector) return;
+    free(projector->U_all_ops);
+    free(projector);
 }
 
 typedef struct gas_ws {

@@ -3192,6 +3192,8 @@ typedef struct aim_gas_sym_stabilizer_view {
     const aim_sym_rep *rep;
     const double *U_all_ops;               /* [n_ops][n_active][n_active], operation-major */
     const int32_t *parent_operation_index; /* [n_ops], actual parent geometry operation indices */
+    const int32_t *sym_operation_index;    /* [n_ops], exact aim_ints_sym operation indices */
+    const int32_t *multiplication_table;    /* [n_ops][n_ops], indices in this view */
     int32_t n_ops;                         /* selected operation count, identical to subgroup_order */
     int32_t n_parent_ops;                  /* finite operation table available from parent geometry */
     int32_t n_active;
@@ -3213,6 +3215,17 @@ AIM_INTERNAL int32_t aim_gas_sym_stabilizer_create(
 AIM_INTERNAL int32_t aim_gas_sym_stabilizer_view_get(
     const aim_gas_sym_stabilizer *st, aim_gas_sym_stabilizer_view *view_out);
 AIM_INTERNAL void aim_gas_sym_stabilizer_destroy(aim_gas_sym_stabilizer *st);
+AIM_INTERNAL int32_t aim_gas_sym_stabilizer_subset_label(
+    const aim_gas_sym *gs, const aim_gas_sym_stabilizer_view *view,
+    const int32_t *group_index, int32_t n_group, char *label_out, size_t label_capacity);
+typedef struct aim_gas_sym_orbital_projector aim_gas_sym_orbital_projector;
+AIM_INTERNAL int32_t aim_gas_sym_orbital_projector_create(
+    const aim_gas_sym *gs, const double *S, int32_t n_mo, int32_t n_inactive, int32_t n_active,
+    const int32_t *orb_space, const double *C_mo, const int32_t *sym_operation_index,
+    int32_t n_ops, aim_gas_sym_orbital_projector **projector_out, double *defect_out);
+AIM_INTERNAL int32_t aim_gas_sym_orbital_projector_apply(
+    const aim_gas_sym_orbital_projector *projector, double *K_mo);
+AIM_INTERNAL void aim_gas_sym_orbital_projector_destroy(aim_gas_sym_orbital_projector *projector);
 /* The orbitals C [m * nao] of the orbital spaces orb_space[m] (-1 inactive, 0.. each GAS space, then the secondary orbitals)
  * adapted to the irreps of the largest Abelian subgroup of D2h under which the spaces are closed, and labelled; C is replaced by
  * the adapted orbitals (restored if the adaptation does not verify). The labels make the active integrals (tu|vw) vanish

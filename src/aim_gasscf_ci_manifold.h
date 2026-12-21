@@ -14,6 +14,50 @@ enum aim_gasscf_ci_tangent_mode {
     AIM_GASSCF_CI_TANGENT_PROJECTIVE = 2
 };
 
+/* Orthonormal coordinates for the exact image of a certified orthogonal
+ * projector.  An identity image is stored implicitly.  Non-identity bases
+ * use column vectors in ambient coordinates and are certified complete by
+ * projecting every ambient coordinate vector. */
+typedef struct aim_gasscf_projected_basis aim_gasscf_projected_basis;
+
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_projected_basis_create(
+    int32_t n_ambient,
+    aim_gas_ci_batch_op_fn projector,
+    void *projector_context,
+    double tolerance,
+    aim_gasscf_projected_basis **basis_out);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_projected_basis_create_bounded(
+    int32_t n_ambient,
+    aim_gas_ci_batch_op_fn projector,
+    void *projector_context,
+    double tolerance,
+    int32_t maximum_rank,
+    aim_gasscf_projected_basis **basis_out,
+    int32_t *rank_out);
+AIM_INTERNAL AIM_MAYBE_UNUSED aim_gasscf_projected_basis *aim_gasscf_projected_basis_identity(int32_t n);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_projected_basis_rank(
+    const aim_gasscf_projected_basis *basis);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_projected_basis_is_identity(
+    const aim_gasscf_projected_basis *basis);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_projected_basis_lift(
+    const aim_gasscf_projected_basis *basis,
+    int32_t n_vec,
+    const double *reduced_root_major,
+    double *ambient_root_major);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_projected_basis_restrict(
+    const aim_gasscf_projected_basis *basis,
+    int32_t n_vec,
+    const double *ambient_root_major,
+    double *reduced_root_major);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_projected_basis_defects(
+    const aim_gasscf_projected_basis *basis,
+    double *idempotence_out,
+    double *orthogonality_out,
+    double *completeness_out,
+    double *trace_out);
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_gasscf_projected_basis_destroy(
+    aim_gasscf_projected_basis *basis);
+
 /* All C and tangent arrays use the multi-root solver's root-major layout
  * [n_roots][n_det]. The sector projector must be the exact commuting spin,
  * spatial-irrep, and GAS projector used by the caller's CI solve. */

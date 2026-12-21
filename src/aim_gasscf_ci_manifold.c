@@ -10,6 +10,266 @@
 #include <stdlib.h>
 #include <string.h>
 
+struct aim_gasscf_projected_basis {
+    int32_t n_ambient;
+    int32_t rank;
+    int32_t identity;
+    double *vectors; /* [rank][n_ambient], each row is one unit basis vector */
+    double idempotence_defect;
+    double orthogonality_defect;
+    double completeness_defect;
+    double trace_defect;
+};
+
+static double aim_gasscf_ci_dot(int32_t n, const double *a, const double *b);
+
+static int32_t aim_gasscf_basis_apply(
+    int32_t n, aim_gas_ci_batch_op_fn projector, void *context,
+    const double *input, double *output)
+{
+    if (!projector) {
+        if (input != output) memcpy(output, input, (size_t)n * sizeof(double));
+        return AIM_OK;
+    }
+    return projector(context, n, 1, input, output);
+}
+
+int32_t aim_gasscf_projected_basis_create_bounded(
+    int32_t n_ambient,
+    aim_gas_ci_batch_op_fn projector,
+    void *projector_context,
+    double tolerance,
+    int32_t maximum_rank,
+    aim_gasscf_projected_basis **basis_out,
+    int32_t *rank_out)
+{
+    if (basis_out) *basis_out = NULL;
+    if (rank_out) *rank_out = -1;
+    if (!basis_out || n_ambient <= 0 || maximum_rank < 0 ||
+        !(tolerance > 0.0) || !isfinite(tolerance)) return AIM_ERR_ARG;
+    const size_t n = (size_t)n_ambient;
+    if (n > SIZE_MAX / (3u * sizeof(double))) return AIM_ERR_RANGE;
+    const double check_tolerance = fmax(1e-13, 20.0 * tolerance);
+    double *storage = (double *)calloc(3u * n, sizeof(double));
+    if (!storage) return AIM_ERR_NOMEM;
+    double *unit = storage;
+    double *projected = storage + n;
+    double *twice = storage + 2u * n;
+    long double trace = 0.0L;
+    double idempotence_defect = 0.0;
+    double identity_defect = 0.0;
+    int32_t rc = AIM_OK;
+    for (int32_t i = 0; i < n_ambient && rc == AIM_OK; ++i) {
+        memset(unit, 0, n * sizeof(double));
+        memset(twice, 0, n * sizeof(double));
+        unit[i] = 1.0;
+        rc = aim_gasscf_basis_apply(n_ambient, projector, projector_context, unit, projected);
+        if (rc == AIM_OK) rc = aim_gasscf_basis_apply(n_ambient, projector, projector_context, projected, twice);
+        if (rc != AIM_OK) break;
+        for (size_t k = 0u; k < n; ++k) {
+            if (!isfinite(projected[k]) || !isfinite(twice[k])) { rc = AIM_ERR_PRECISION; break; }
+            idempotence_defect = fmax(idempotence_defect, fabs(twice[k] - projected[k]));
+            identity_defect = fmax(identity_defect, fabs(projected[k] - unit[k]));
+        }
+        trace += (long double)projected[i];
+    }
+    if (rc == AIM_OK && idempotence_defect > check_tolerance) rc = AIM_ERR_PRECISION;
+    if (rc != AIM_OK) { free(storage); return rc; }
+    const double trace_value = (double)trace;
+    const double rounded_trace = floor(trace_value + 0.5);
+    const double trace_defect = fabs(trace_value - rounded_trace);
+    if (!isfinite(trace_value) || rounded_trace < 0.0 || rounded_trace > (double)n_ambient ||
+        trace_defect > check_tolerance * fmax(1.0, (double)n_ambient)) {
+        free(storage);
+        return AIM_ERR_PRECISION;
+    }
+    const int32_t rank = (int32_t)rounded_trace;
+    if (rank_out) *rank_out = rank;
+    if (maximum_rank > 0 && rank > maximum_rank) {
+        free(storage);
+        return AIM_ERR_CONVERGE;
+    }
+    aim_gasscf_projected_basis *basis = (aim_gasscf_projected_basis *)calloc(1u, sizeof(*basis));
+    if (!basis) { free(storage); return AIM_ERR_NOMEM; }
+    basis->n_ambient = n_ambient;
+    basis->rank = rank;
+    basis->idempotence_defect = idempotence_defect;
+    basis->trace_defect = trace_defect;
+    if (identity_defect <= check_tolerance && rank == n_ambient) {
+        basis->identity = 1;
+        free(storage);
+        *basis_out = basis;
+        return AIM_OK;
+    }
+    if (rank > 0) {
+        if ((size_t)rank > SIZE_MAX / n || (size_t)rank * n > SIZE_MAX / sizeof(double)) {
+            free(storage); free(basis); return AIM_ERR_RANGE;
+        }
+        basis->vectors = (double *)calloc((size_t)rank * n, sizeof(double));
+        if (!basis->vectors) { free(storage); free(basis); return AIM_ERR_NOMEM; }
+    }
+    int32_t found = 0;
+    const double basis_tolerance = fmax(1e-13, 4.0 * tolerance);
+    for (int32_t i = 0; i < n_ambient && rc == AIM_OK; ++i) {
+        memset(unit, 0, n * sizeof(double));
+        unit[i] = 1.0;
+        rc = aim_gasscf_basis_apply(n_ambient, projector, projector_context, unit, projected);
+        if (rc != AIM_OK) break;
+        for (int32_t pass = 0; pass < 2; ++pass) for (int32_t q = 0; q < found; ++q) {
+            const double *previous = basis->vectors + (size_t)q * n;
+            const double overlap = aim_gasscf_ci_dot(n_ambient, previous, projected);
+            for (size_t k = 0u; k < n; ++k) projected[k] -= overlap * previous[k];
+        }
+        double norm2 = aim_gasscf_ci_dot(n_ambient, projected, projected);
+        if (!isfinite(norm2) || norm2 < -check_tolerance) { rc = AIM_ERR_PRECISION; break; }
+        const double norm = sqrt(fmax(0.0, norm2));
+        if (norm <= basis_tolerance) continue;
+        if (found >= rank) { rc = AIM_ERR_PRECISION; break; }
+        double *next = basis->vectors + (size_t)found * n;
+        for (size_t k = 0u; k < n; ++k) next[k] = projected[k] / norm;
+        ++found;
+    }
+    if (rc == AIM_OK && found != rank) rc = AIM_ERR_PRECISION;
+    double orthogonality_defect = 0.0;
+    for (int32_t i = 0; i < found && rc == AIM_OK; ++i) {
+        const double *qi = basis->vectors + (size_t)i * n;
+        for (int32_t j = 0; j <= i; ++j) {
+            const double *qj = basis->vectors + (size_t)j * n;
+            const double expected = i == j ? 1.0 : 0.0;
+            orthogonality_defect = fmax(orthogonality_defect,
+                fabs(aim_gasscf_ci_dot(n_ambient, qi, qj) - expected));
+        }
+        rc = aim_gasscf_basis_apply(n_ambient, projector, projector_context, qi, twice);
+        if (rc == AIM_OK) for (size_t k = 0u; k < n; ++k)
+            if (!isfinite(twice[k])) { rc = AIM_ERR_PRECISION; break; }
+        if (rc == AIM_OK) for (size_t k = 0u; k < n; ++k)
+            if (fabs(twice[k] - qi[k]) > check_tolerance) { rc = AIM_ERR_PRECISION; break; }
+    }
+    double completeness_defect = 0.0;
+    for (int32_t i = 0; i < n_ambient && rc == AIM_OK; ++i) {
+        memset(unit, 0, n * sizeof(double));
+        memset(twice, 0, n * sizeof(double));
+        unit[i] = 1.0;
+        rc = aim_gasscf_basis_apply(n_ambient, projector, projector_context, unit, projected);
+        if (rc != AIM_OK) break;
+        for (int32_t q = 0; q < found; ++q) {
+            const double *vector = basis->vectors + (size_t)q * n;
+            const double overlap = aim_gasscf_ci_dot(n_ambient, vector, unit);
+            for (size_t k = 0u; k < n; ++k) twice[k] += overlap * vector[k];
+        }
+        for (size_t k = 0u; k < n; ++k)
+            completeness_defect = fmax(completeness_defect, fabs(projected[k] - twice[k]));
+        memset(twice, 0, n * sizeof(double));
+    }
+    free(storage);
+    if (rc == AIM_OK && (orthogonality_defect > check_tolerance || completeness_defect > check_tolerance))
+        rc = AIM_ERR_PRECISION;
+    if (rc != AIM_OK) { aim_gasscf_projected_basis_destroy(basis); return rc; }
+    basis->orthogonality_defect = orthogonality_defect;
+    basis->completeness_defect = completeness_defect;
+    *basis_out = basis;
+    return AIM_OK;
+}
+
+int32_t aim_gasscf_projected_basis_create(
+    int32_t n_ambient,
+    aim_gas_ci_batch_op_fn projector,
+    void *projector_context,
+    double tolerance,
+    aim_gasscf_projected_basis **basis_out)
+{
+    return aim_gasscf_projected_basis_create_bounded(n_ambient, projector, projector_context,
+        tolerance, 0, basis_out, NULL);
+}
+
+aim_gasscf_projected_basis *aim_gasscf_projected_basis_identity(int32_t n)
+{
+    if (n <= 0) return NULL;
+    aim_gasscf_projected_basis *basis = (aim_gasscf_projected_basis *)calloc(1u, sizeof(*basis));
+    if (!basis) return NULL;
+    basis->n_ambient = n;
+    basis->rank = n;
+    basis->identity = 1;
+    return basis;
+}
+
+int32_t aim_gasscf_projected_basis_rank(const aim_gasscf_projected_basis *basis)
+{
+    return basis ? basis->rank : -1;
+}
+
+int32_t aim_gasscf_projected_basis_is_identity(const aim_gasscf_projected_basis *basis)
+{
+    return basis ? basis->identity : 0;
+}
+
+int32_t aim_gasscf_projected_basis_lift(
+    const aim_gasscf_projected_basis *basis,
+    int32_t n_vec,
+    const double *reduced,
+    double *ambient)
+{
+    if (!basis || n_vec < 1 || !reduced || !ambient || reduced == ambient) return AIM_ERR_ARG;
+    const size_t nr = (size_t)basis->rank, na = (size_t)basis->n_ambient;
+    if (nr == 0u) return AIM_ERR_UNSUPPORTED;
+    if ((size_t)n_vec > SIZE_MAX / nr / sizeof(double) || (size_t)n_vec > SIZE_MAX / na / sizeof(double))
+        return AIM_ERR_RANGE;
+    if (basis->identity) {
+        memcpy(ambient, reduced, (size_t)n_vec * na * sizeof(double));
+        return AIM_OK;
+    }
+    for (int32_t r = 0; r < n_vec; ++r) for (size_t i = 0u; i < na; ++i) {
+        double value = 0.0;
+        for (size_t q = 0u; q < nr; ++q)
+            value += basis->vectors[q * na + i] * reduced[(size_t)r * nr + q];
+        ambient[(size_t)r * na + i] = value;
+    }
+    return AIM_OK;
+}
+
+int32_t aim_gasscf_projected_basis_restrict(
+    const aim_gasscf_projected_basis *basis,
+    int32_t n_vec,
+    const double *ambient,
+    double *reduced)
+{
+    if (!basis || n_vec < 1 || !ambient || !reduced || ambient == reduced) return AIM_ERR_ARG;
+    const size_t nr = (size_t)basis->rank, na = (size_t)basis->n_ambient;
+    if (nr == 0u) return AIM_ERR_UNSUPPORTED;
+    if ((size_t)n_vec > SIZE_MAX / nr / sizeof(double) || (size_t)n_vec > SIZE_MAX / na / sizeof(double))
+        return AIM_ERR_RANGE;
+    if (basis->identity) {
+        memcpy(reduced, ambient, (size_t)n_vec * na * sizeof(double));
+        return AIM_OK;
+    }
+    for (int32_t r = 0; r < n_vec; ++r) for (size_t q = 0u; q < nr; ++q)
+        reduced[(size_t)r * nr + q] = aim_gasscf_ci_dot(basis->n_ambient,
+            basis->vectors + q * na, ambient + (size_t)r * na);
+    return AIM_OK;
+}
+
+int32_t aim_gasscf_projected_basis_defects(
+    const aim_gasscf_projected_basis *basis,
+    double *idempotence_out,
+    double *orthogonality_out,
+    double *completeness_out,
+    double *trace_out)
+{
+    if (!basis || !idempotence_out || !orthogonality_out || !completeness_out || !trace_out) return AIM_ERR_ARG;
+    *idempotence_out = basis->idempotence_defect;
+    *orthogonality_out = basis->orthogonality_defect;
+    *completeness_out = basis->completeness_defect;
+    *trace_out = basis->trace_defect;
+    return AIM_OK;
+}
+
+void aim_gasscf_projected_basis_destroy(aim_gasscf_projected_basis *basis)
+{
+    if (!basis) return;
+    free(basis->vectors);
+    free(basis);
+}
+
 static int aim_gasscf_ci_count(int32_t n_det, int32_t n_roots, size_t *count_out)
 {
     if (n_det <= 0 || n_roots <= 0 || !count_out) return 0;

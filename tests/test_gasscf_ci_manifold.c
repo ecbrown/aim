@@ -41,6 +41,98 @@ static int32_t ci_test_sector_project(
     return AIM_OK;
 }
 
+static int32_t ci_test_projector4(
+    void *context, int32_t n_det, int32_t n_vec, const double *input, double *output)
+{
+    (void)context;
+    if (n_det != 4 || n_vec < 1 || !input || !output) return AIM_ERR_ARG;
+    for (int32_t r = 0; r < n_vec; ++r) {
+        const double *x = input + (size_t)r * 4u;
+        double *y = output + (size_t)r * 4u;
+        y[0] = y[1] = 0.5 * (x[0] + x[1]);
+        y[2] = y[3] = 0.5 * (x[2] + x[3]);
+    }
+    return AIM_OK;
+}
+
+static int32_t ci_test_c2v_projector(
+    void *context, int32_t n, int32_t n_vec, const double *input, double *output)
+{
+    (void)context;
+    if (n != 4 || n_vec < 1 || !input || !output) return AIM_ERR_ARG;
+    const double operations[4][4] = {
+        {1.0, 1.0, 1.0, 1.0},
+        {1.0, -1.0, -1.0, 1.0},
+        {1.0, 1.0, -1.0, -1.0},
+        {1.0, -1.0, 1.0, -1.0}
+    };
+    for (int32_t r = 0; r < n_vec; ++r) {
+        const double *x = input + (size_t)r * 4u;
+        double *y = output + (size_t)r * 4u;
+        for (int32_t p = 0; p < 4; ++p) {
+            y[p] = 0.0;
+            for (int32_t g = 0; g < 4; ++g) y[p] += operations[g][p] * x[p] * 0.25;
+        }
+    }
+    return AIM_OK;
+}
+
+static int32_t ci_test_c3v_projector(
+    void *context, int32_t n, int32_t n_vec, const double *input, double *output)
+{
+    (void)context;
+    if (n != 3 || n_vec < 1 || !input || !output) return AIM_ERR_ARG;
+    const double h = sqrt(3.0) * 0.5;
+    const double operations[6][4] = {
+        {1.0, 0.0, 0.0, 1.0},
+        {-0.5, -h, h, -0.5},
+        {-0.5, h, -h, -0.5},
+        {1.0, 0.0, 0.0, -1.0},
+        {-0.5, -h, -h, 0.5},
+        {-0.5, h, h, 0.5}
+    };
+    for (int32_t r = 0; r < n_vec; ++r) {
+        const double *x = input + (size_t)r * 3u;
+        double *y = output + (size_t)r * 3u;
+        y[0] = 0.0;
+        y[1] = 0.0;
+        y[2] = 0.0;
+        for (int32_t g = 0; g < 6; ++g) {
+            const double *m = operations[g];
+            y[0] += x[0];
+            y[1] += m[0] * x[1] + m[1] * x[2];
+            y[2] += m[2] * x[1] + m[3] * x[2];
+        }
+        y[0] /= 6.0;
+        y[1] /= 6.0;
+        y[2] /= 6.0;
+    }
+    return AIM_OK;
+}
+
+static int32_t ci_test_oblique_projector2(
+    void *context, int32_t n, int32_t n_vec, const double *input, double *output)
+{
+    (void)context;
+    if (n != 2 || n_vec < 1 || !input || !output) return AIM_ERR_ARG;
+    for (int32_t r = 0; r < n_vec; ++r) {
+        output[(size_t)r * 2u] = input[(size_t)r * 2u] + input[(size_t)r * 2u + 1u];
+        output[(size_t)r * 2u + 1u] = 0.0;
+    }
+    return AIM_OK;
+}
+
+static int32_t ci_test_hvp4(void *context, const double *input, double *output)
+{
+    const double *h = (const double *)context;
+    if (!h || !input || !output) return AIM_ERR_ARG;
+    for (int32_t i = 0; i < 4; ++i) {
+        output[i] = 0.0;
+        for (int32_t j = 0; j < 4; ++j) output[i] += h[(size_t)i * 4u + (size_t)j] * input[j];
+    }
+    return AIM_OK;
+}
+
 static int ci_test_close(double actual, double expected, double tolerance)
 {
     return isfinite(actual) && fabs(actual - expected) <= tolerance;
@@ -69,6 +161,106 @@ static void ci_test_set_h(ci_test_operator *op, double h00, double h01, double h
 
 int main(void)
 {
+    aim_gasscf_projected_basis *basis = NULL;
+    int32_t basis_rank = -1;
+    if (aim_gasscf_projected_basis_create_bounded(4, ci_test_projector4, NULL, 1e-12,
+            8, &basis, &basis_rank) != AIM_OK || !basis || basis_rank != 2 ||
+        aim_gasscf_projected_basis_rank(basis) != 2 ||
+        aim_gasscf_projected_basis_is_identity(basis)) {
+        fprintf(stderr, "exact projector range basis was not constructed with rank two\n");
+        aim_gasscf_projected_basis_destroy(basis);
+        return 1;
+    }
+    aim_gasscf_projected_basis *bounded_basis = NULL;
+    int32_t bounded_rank = -1;
+    if (aim_gasscf_projected_basis_create_bounded(4, ci_test_projector4, NULL, 1e-12,
+            1, &bounded_basis, &bounded_rank) != AIM_ERR_CONVERGE || bounded_basis || bounded_rank != 2) {
+        fprintf(stderr, "projected basis rank bound did not refuse and report the exact rank\n");
+        aim_gasscf_projected_basis_destroy(bounded_basis);
+        aim_gasscf_projected_basis_destroy(basis);
+        return 1;
+    }
+    double idempotence = 0.0, orthogonality = 0.0, completeness = 0.0, trace_defect = 0.0;
+    if (aim_gasscf_projected_basis_defects(basis, &idempotence, &orthogonality,
+            &completeness, &trace_defect) != AIM_OK || idempotence > 1e-12 ||
+        orthogonality > 1e-12 || completeness > 1e-12 || trace_defect > 1e-12) {
+        fprintf(stderr, "projected basis certification defects exceed tolerance\n");
+        aim_gasscf_projected_basis_destroy(basis);
+        return 1;
+    }
+    const double reduced[2] = {0.6, -0.8};
+    const double expected_lift[4] = {0.6 / sqrt(2.0), 0.6 / sqrt(2.0),
+                                     -0.8 / sqrt(2.0), -0.8 / sqrt(2.0)};
+    double lifted[4], restricted[2];
+    if (aim_gasscf_projected_basis_lift(basis, 1, reduced, lifted) != AIM_OK ||
+        !ci_test_vector("orthonormal range lift", lifted, expected_lift, 4u) ||
+        aim_gasscf_projected_basis_restrict(basis, 1, lifted, restricted) != AIM_OK ||
+        !ci_test_vector("orthonormal range restrict", restricted, reduced, 2u)) {
+        aim_gasscf_projected_basis_destroy(basis);
+        return 1;
+    }
+    double h4[16] = {
+        1.0, 0.0, 0.4, 0.0,
+        0.0, 3.0, 0.0, 0.2,
+        0.4, 0.0, 2.0, 0.0,
+        0.0, 0.2, 0.0, 4.0
+    };
+    double full_hvp[4], projected_hvp[4], reduced_hvp[2];
+    if (ci_test_hvp4(h4, lifted, full_hvp) != AIM_OK ||
+        ci_test_projector4(NULL, 4, 1, full_hvp, projected_hvp) != AIM_OK ||
+        aim_gasscf_projected_basis_restrict(basis, 1, projected_hvp, reduced_hvp) != AIM_OK ||
+        !ci_test_close(reduced_hvp[0], 0.96, 2e-12) ||
+        !ci_test_close(reduced_hvp[1], -2.22, 2e-12)) {
+        fprintf(stderr, "full and reduced projected HVPs disagree\n");
+        aim_gasscf_projected_basis_destroy(basis);
+        return 1;
+    }
+    aim_gasscf_projected_basis_destroy(basis);
+
+    const struct {
+        int32_t dimension;
+        aim_gas_ci_batch_op_fn projector;
+        const char *name;
+    } finite_groups[] = {
+        {4, ci_test_c2v_projector, "C2v Abelian orbital range"},
+        {3, ci_test_c3v_projector, "C3v non-Abelian orbital range"}
+    };
+    for (size_t g = 0u; g < sizeof(finite_groups) / sizeof(finite_groups[0]); ++g) {
+        basis = NULL;
+        basis_rank = -1;
+        if (aim_gasscf_projected_basis_create_bounded(finite_groups[g].dimension,
+                finite_groups[g].projector, NULL, 1e-12, 4, &basis, &basis_rank) != AIM_OK ||
+            !basis || basis_rank != 1 || aim_gasscf_projected_basis_rank(basis) != 1) {
+            fprintf(stderr, "%s projector did not expose its exact invariant range\n", finite_groups[g].name);
+            aim_gasscf_projected_basis_destroy(basis);
+            return 1;
+        }
+        double p2 = 0.0, q = 0.0, complete = 0.0, trace = 0.0;
+        if (aim_gasscf_projected_basis_defects(basis, &p2, &q, &complete, &trace) != AIM_OK ||
+            p2 > 2e-11 || q > 2e-11 || complete > 2e-11 || trace > 2e-11) {
+            fprintf(stderr, "%s projector range failed exactness checks\n", finite_groups[g].name);
+            aim_gasscf_projected_basis_destroy(basis);
+            return 1;
+        }
+        const double unit_range[1] = {1.0};
+        const double expected_range[4] = {1.0, 0.0, 0.0, 0.0};
+        double actual_range[4] = {0.0, 0.0, 0.0, 0.0};
+        if (aim_gasscf_projected_basis_lift(basis, 1, unit_range, actual_range) != AIM_OK ||
+            !ci_test_vector(finite_groups[g].name, actual_range, expected_range,
+                (size_t)finite_groups[g].dimension)) {
+            aim_gasscf_projected_basis_destroy(basis);
+            return 1;
+        }
+        aim_gasscf_projected_basis_destroy(basis);
+    }
+    basis = NULL;
+    if (aim_gasscf_projected_basis_create(2, ci_test_oblique_projector2, NULL, 1e-12, &basis) !=
+            AIM_ERR_PRECISION || basis != NULL) {
+        fprintf(stderr, "non-orthogonal idempotent projector was accepted as a range projector\n");
+        aim_gasscf_projected_basis_destroy(basis);
+        return 1;
+    }
+
     const double roots[6] = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
     const double unequal[2] = {0.75, 0.25};
     const double equal[2] = {0.5, 0.5};
