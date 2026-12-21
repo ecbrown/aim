@@ -124,6 +124,81 @@ static int equivariant_lines(const aim_scene *scene, const aim_sym_group *grp, c
     return 0;
 }
 
+static void water_rotate_translate(const double local[3], double xyz[3])
+{
+    const double ax = 0.41, ay = -0.73, az = 1.02;
+    const double cx = cos(ax), sx = sin(ax);
+    const double cy = cos(ay), sy = sin(ay);
+    const double cz = cos(az), sz = sin(az);
+    const double rx[3] = {local[0], cx * local[1] - sx * local[2], sx * local[1] + cx * local[2]};
+    const double ry[3] = {cy * rx[0] + sy * rx[2], rx[1], -sy * rx[0] + cy * rx[2]};
+    xyz[0] = cz * ry[0] - sz * ry[1] + 2.7;
+    xyz[1] = sz * ry[0] + cz * ry[1] - 1.4;
+    xyz[2] = ry[2] + 0.8;
+}
+
+static int water_svg_orientation_case(void)
+{
+    double z[3] = {8.0, 1.0, 1.0};
+    const double local[9] = {0.0, 0.0, 0.0, -1.1, -0.8, 0.0, 1.1, -0.8, 0.0};
+    double xyz[9];
+    for (int32_t atom = 0; atom < 3; ++atom)
+        water_rotate_translate(local + 3 * atom, xyz + 3 * atom);
+
+    aim_scene scene;
+    memset(&scene, 0, sizeof(scene));
+    scene.eval_mode = AIM_DF_MODE_EXACT;
+    scene.n_atoms = 3;
+    scene.atom_Z = z;
+    scene.atom_xyz = xyz;
+    (void)snprintf(scene.title, sizeof(scene.title), "Arbitrarily oriented water");
+    for (int axis = 0; axis < 3; ++axis) {
+        scene.bounds_min[axis] = DBL_MAX;
+        scene.bounds_max[axis] = -DBL_MAX;
+        for (int32_t atom = 0; atom < 3; ++atom) {
+            const double value = xyz[3 * atom + axis];
+            scene.bounds_min[axis] = fmin(scene.bounds_min[axis], value);
+            scene.bounds_max[axis] = fmax(scene.bounds_max[axis], value);
+        }
+    }
+
+    const char *svg_path = "test_scene_gradflow_water_orientation.svg";
+    if (aim_scene_export_svg(&scene, svg_path) != AIM_OK) {
+        (void)remove(svg_path);
+        fprintf(stderr, "FAIL: water orientation SVG export\n");
+        return 1;
+    }
+    FILE *fp = fopen(svg_path, "rb");
+    if (!fp) {
+        (void)remove(svg_path);
+        fprintf(stderr, "FAIL: water orientation SVG open\n");
+        return 1;
+    }
+    double x[3] = {0.0, 0.0, 0.0}, y[3] = {0.0, 0.0, 0.0};
+    int32_t n_atoms = 0, parse_failed = 0;
+    char line[2048];
+    while (fgets(line, sizeof(line), fp)) {
+        if (n_atoms >= 3 || !strstr(line, "<circle cx=\"")) continue;
+        if (sscanf(line, "<circle cx=\"%lf\" cy=\"%lf\"", &x[n_atoms], &y[n_atoms]) != 2) {
+            parse_failed = 1;
+            break;
+        }
+        ++n_atoms;
+    }
+    if (fclose(fp) != 0) parse_failed = 1;
+    (void)remove(svg_path);
+    if (parse_failed || n_atoms != 3 || fabs(x[0] - 260.0) > 1e-10 ||
+        fabs(x[1] - x[0]) < 1e-6 || fabs(x[2] - x[0]) < 1e-6 ||
+        fabs(x[1] + x[2] - 2.0 * x[0]) > 1e-9 || fabs(y[1] - y[2]) > 1e-9 ||
+        !(y[0] < y[1] && y[0] < y[2])) {
+        fprintf(stderr, "FAIL: upright water SVG (atoms=%d O=(%.12g,%.12g) H=(%.12g,%.12g),(%.12g,%.12g))\n",
+                (int)n_atoms, x[0], y[0], x[1], y[1], x[2], y[2]);
+        return 1;
+    }
+    printf("water SVG: oxygen centered; hydrogen atoms level, symmetric, and below after rigid rotation\n");
+    return 0;
+}
+
 static int o2_case(void)
 {
     aim_ctx *ctx = new_context();
@@ -191,6 +266,7 @@ static int water_case(void)
 
 int main(void)
 {
+    if (water_svg_orientation_case()) return 1;
     if (o2_case()) return 1;
     return water_case();
 }
