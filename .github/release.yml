@@ -1,0 +1,30 @@
+# Copyright (C) 2026 Eric C. Brown
+# SPDX-License-Identifier: MIT
+changelog:
+  categories:
+    - title: Scientific methods and results
+      labels:
+        - scientific-method
+        - reproducibility
+    - title: Solvers and symmetry
+      labels:
+        - solver
+        - symmetry
+    - title: Host integrations and data formats
+      labels:
+        - host-integration
+        - data-format
+    - title: Documentation and user experience
+      labels:
+        - documentation
+        - user-experience
+    - title: Build and portability
+      labels:
+        - build
+        - portability
+    - title: Other changes
+      labels:
+        - "*"
+  exclude:
+    labels:
+      - skip-changelog

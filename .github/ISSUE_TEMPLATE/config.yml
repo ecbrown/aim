@@ -1,0 +1,7 @@
+# Copyright (C) 2026 Eric C. Brown
+# SPDX-License-Identifier: MIT
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and scientific discussion
+    url: https://github.com/ecbrown/aim/discussions
+    about: Ask usage, interpretation, or proposal questions in GitHub Discussions.

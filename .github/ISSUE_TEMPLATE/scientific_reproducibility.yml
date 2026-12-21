@@ -1,0 +1,61 @@
+# Copyright (C) 2026 Eric C. Brown
+# SPDX-License-Identifier: MIT
+name: Scientific reproducibility
+description: Record a reproducibility problem or request review of a scientific result.
+title: "repro: "
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Give enough information for another person to identify and reproduce the state and observable. Separate native
+        solver results, exported data, AIM results, numerical tolerances, and independent references.
+  - type: textarea
+    id: question
+    attributes:
+      label: Result or reproducibility question
+      description: What result should be reproduced or what mismatch needs explanation?
+    validations:
+      required: true
+  - type: textarea
+    id: model
+    attributes:
+      label: Physical and computational model
+      description: Geometry and units, Hamiltonian, basis, method, charge, spin, state/root/ensemble and weights, and operator.
+    validations:
+      required: true
+  - type: textarea
+    id: procedure
+    attributes:
+      label: Exact procedure
+      description: Include input identity, command lines, options, solver and AIM versions or commits, and any export/readback route.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: Results and comparison
+      description: Give raw values with units, tolerances and errors. Keep whole-system and regional expectations distinct.
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: Data identity and availability
+      description: List public input/checkpoint links and SHA-256 digests. State which density, current, 1-RDM, 2-RDM, or operator data are available or unavailable.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment and numerical controls
+      description: OS, compiler, BLAS/LAPACK, precision, thread settings, integration/search tolerances, and convergence status.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Data handling
+      options:
+        - label: I have not included private or unlicensed input, checkpoint, or output data.
+          required: true

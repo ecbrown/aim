@@ -1,0 +1,73 @@
+# Copyright (C) 2026 Eric C. Brown
+# SPDX-License-Identifier: MIT
+name: Bug report
+description: Report an incorrect result, crash, refusal, or build/runtime regression.
+title: "bug: "
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Report one reproducible problem. Keep the input and command as small as possible. Do not attach licensed host
+        data or private files; provide a digest and a minimal public reproducer where possible.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: State the observed behavior and why you believe it is wrong.
+      placeholder: Include the exact error or a short numerical result.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options:
+        - Incorrect scientific result
+        - Critical point, basin, or integration
+        - Symmetry or state selection
+        - Crash or memory error
+        - CLI or file format
+        - Build or portability
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Minimal reproduction
+      description: Give exact commands, input identity, relevant options, and steps.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual results
+      description: Include units, tolerances, raw values, exit status, and relevant output.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Build and environment
+      description: AIM version or commit, operating system, compiler, build options, BLAS/LAPACK, and thread settings.
+      placeholder: Use “not known” for details you cannot obtain.
+    validations:
+      required: true
+  - type: textarea
+    id: scientific_state
+    attributes:
+      label: State and operator details
+      description: If this is a scientific result, identify the geometry, basis, Hamiltonian, method, root or ensemble, and operator.
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I checked that this is not already reported.
+          required: true
+        - label: I removed private or licensed data from the description and attachments.
+          required: true
