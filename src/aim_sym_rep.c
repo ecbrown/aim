@@ -747,6 +747,12 @@ AIM_INTERNAL int32_t aim_sym_rep_create_faithful(
     sym_rep_pieces_free(&pieces);
     if (rc != AIM_OK) { aim_sym_rep_destroy(rep); return rc; }
     for (int32_t next = 0; next < rep->n_irrep && !sym_rep_complete(rep); ++next) {
+        /* A generated irrep can itself be larger than the bounded tensor
+         * decomposition dimension. It is still a valid catalog entry, but
+         * it cannot be used as this construction step's generator. Continue
+         * with smaller entries already present; if those do not complete the
+         * regular-character sum, the final completeness check still refuses. */
+        if (rep->irrep[next].dim > SYM_REP_MAX_DIM / faithful_dimension) continue;
         double *tensor = NULL;
         rc = sym_rep_tensor_faithful(n_ops, rep->irrep[next].dim, rep->irrep[next].gamma,
             faithful_dimension, faithful_action, &tensor);
