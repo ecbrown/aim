@@ -415,6 +415,13 @@ AIM_INTERNAL int32_t aim_scf_hessian_apply(
     const int32_t *pair_p, const int32_t *pair_q, int32_t nrot,
     const double *x, double *hx);
 
+/* Exact HF energy change for the Cayley-chart delta rotation and base-frame Fock matrices.
+ * The returned value is E(trial)-E(base), evaluated as a quadratic density increment. */
+AIM_INTERNAL int32_t aim_scf_hf_energy_change(
+    int32_t m, int32_t n_closed, int32_t n_open, const double *delta_rotation,
+    const double *Fa_base_mo, const double *Fb_base_mo,
+    const double *Fa_trial_mo, const double *Fb_trial_mo, double *delta_energy_out);
+
 struct aim_wfn {
     int32_t  wfx_state;
     int32_t  wfx_density_kind;

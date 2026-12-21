@@ -145,6 +145,165 @@ static int build_fock_mo(
     return 1;
 }
 
+static void transpose_square(int32_t n, const double *a, double *at)
+{
+    for (int32_t i = 0; i < n; ++i)
+        for (int32_t j = 0; j < n; ++j)
+            at[ao2_index(n, i, j)] = a[ao2_index(n, j, i)];
+}
+
+static void cayley_delta_rotation(int32_t m, int32_t p, int32_t q, double angle,
+                                  double *delta, double *rotation)
+{
+    memset(delta, 0, (size_t)m * (size_t)m * sizeof(*delta));
+    memset(rotation, 0, (size_t)m * (size_t)m * sizeof(*rotation));
+    for (int32_t i = 0; i < m; ++i) rotation[ao2_index(m, i, i)] = 1.0;
+    const double denom = 1.0 + 0.25 * angle * angle;
+    delta[ao2_index(m, p, p)] = -0.5 * angle * angle / denom;
+    delta[ao2_index(m, q, q)] = -0.5 * angle * angle / denom;
+    delta[ao2_index(m, p, q)] = angle / denom;
+    delta[ao2_index(m, q, p)] = -angle / denom;
+    for (int32_t i = 0; i < m; ++i)
+        for (int32_t j = 0; j < m; ++j)
+            rotation[ao2_index(m, i, j)] += delta[ao2_index(m, i, j)];
+}
+
+static double dense_hf_energy(
+    int32_t nao, int32_t m, int32_t n_closed, int32_t n_open,
+    const double *c, const double *h, const double *eri)
+{
+    const size_t nn = (size_t)nao * (size_t)nao;
+    double *work = (double *)calloc(8u * nn, sizeof(double));
+    if (!work) return NAN;
+    double *pa = work, *pb = pa + nn, *ja = pb + nn, *ka = ja + nn;
+    double *jb = ka + nn, *kb = jb + nn, *fa = kb + nn, *fb = fa + nn;
+    build_spin_densities(nao, m, n_closed, n_open, c, pa, pb);
+    dense_jk(nao, eri, pa, ja, ka);
+    dense_jk(nao, eri, pb, jb, kb);
+    for (size_t u = 0; u < nn; ++u) {
+        fa[u] = h[u] + ja[u] + jb[u] - ka[u];
+        fb[u] = h[u] + ja[u] + jb[u] - kb[u];
+    }
+    const double energy = 0.5 * (dot_matrix(nao, pa, h) + dot_matrix(nao, pa, fa) +
+                                 dot_matrix(nao, pb, h) + dot_matrix(nao, pb, fb));
+    free(work);
+    return energy;
+}
+
+static long double stable_delta_reference(
+    int32_t m, int32_t n_closed, int32_t n_open, const double *delta_rotation,
+    const double *fa_base, const double *fb_base,
+    const double *fa_trial, const double *fb_trial)
+{
+    const size_t mm = (size_t)m * (size_t)m;
+    long double *work = (long double *)calloc((n_open > 0 ? 2u : 1u) * mm, sizeof(*work));
+    if (!work) return NAN;
+    long double *dpa = work, *dpb = (n_open > 0) ? work + mm : NULL;
+    const int32_t na = n_closed + n_open;
+    for (int32_t i = 0; i < m; ++i) {
+        for (int32_t j = 0; j < m; ++j) {
+            long double a = (j < na) ? (long double)delta_rotation[ao2_index(m, i, j)] : 0.0L;
+            if (i < na) a += (long double)delta_rotation[ao2_index(m, j, i)];
+            for (int32_t k = 0; k < na; ++k)
+                a += (long double)delta_rotation[ao2_index(m, i, k)] *
+                     (long double)delta_rotation[ao2_index(m, j, k)];
+            dpa[ao2_index(m, i, j)] = a;
+            if (n_open > 0) {
+                long double b = (j < n_closed) ? (long double)delta_rotation[ao2_index(m, i, j)] : 0.0L;
+                if (i < n_closed) b += (long double)delta_rotation[ao2_index(m, j, i)];
+                for (int32_t k = 0; k < n_closed; ++k)
+                    b += (long double)delta_rotation[ao2_index(m, i, k)] *
+                         (long double)delta_rotation[ao2_index(m, j, k)];
+                dpb[ao2_index(m, i, j)] = b;
+            }
+        }
+    }
+    long double la = 0.0L, qa = 0.0L, lb = 0.0L, qb = 0.0L;
+    for (int32_t i = 0; i < m; ++i) {
+        for (int32_t j = 0; j < m; ++j) {
+            const size_t ij = ao2_index(m, i, j), ji = ao2_index(m, j, i);
+            la += dpa[ij] * (long double)fa_base[ji];
+            qa += dpa[ij] * ((long double)fa_trial[ji] - (long double)fa_base[ji]);
+            if (n_open > 0) {
+                lb += dpb[ij] * (long double)fb_base[ji];
+                qb += dpb[ij] * ((long double)fb_trial[ji] - (long double)fb_base[ji]);
+            }
+        }
+    }
+    free(work);
+    return (n_open == 0) ? (2.0L * la + qa) : (la + lb + 0.5L * (qa + qb));
+}
+
+static int check_stable_delta_case(
+    const char *label, int32_t nao, int32_t m, int32_t n_closed, int32_t n_open,
+    const double *c, const double *h, const double *eri, int32_t p, int32_t q, double angle)
+{
+    const size_t mm = (size_t)m * (size_t)m;
+    const size_t nm = (size_t)nao * (size_t)m;
+    double *storage = (double *)calloc(10u * mm + nm, sizeof(double));
+    if (!storage) {
+        CHECK(0, "%s allocates stable HF delta fixture", label);
+        return 0;
+    }
+    double *delta = storage, *rotation = delta + mm, *rt = rotation + mm;
+    double *c_trial = rt + mm;
+    double *fa_base = c_trial + nm, *fb_base = fa_base + mm;
+    double *fa_trial_rot = fb_base + mm, *fb_trial_rot = fa_trial_rot + mm;
+    double *fa_trial_base = fb_trial_rot + mm, *fb_trial_base = fa_trial_base + mm;
+    double *tmp = fb_trial_base + mm;
+    cayley_delta_rotation(m, p, q, angle, delta, rotation);
+    for (int32_t mu = 0; mu < nao; ++mu)
+        for (int32_t j = 0; j < m; ++j) {
+            double value = 0.0;
+            for (int32_t k = 0; k < m; ++k)
+                value += c[(size_t)mu * (size_t)m + (size_t)k] * rotation[ao2_index(m, k, j)];
+            c_trial[(size_t)mu * (size_t)m + (size_t)j] = value;
+        }
+    int ok = build_fock_mo(nao, m, n_closed, n_open, c, h, eri, fa_base, fb_base) &&
+             build_fock_mo(nao, m, n_closed, n_open, c_trial, h, eri, fa_trial_rot, fb_trial_rot);
+    if (!ok) {
+        CHECK(0, "%s builds exact base and trial Focks", label);
+        free(storage);
+        return 0;
+    }
+    transpose_square(m, rotation, rt);
+    matmul(m, rotation, fa_trial_rot, tmp);
+    matmul(m, tmp, rt, fa_trial_base);
+    matmul(m, rotation, fb_trial_rot, tmp);
+    matmul(m, tmp, rt, fb_trial_base);
+    double stable_change = NAN;
+    const int32_t delta_rc = aim_scf_hf_energy_change(
+        m, n_closed, n_open, delta, fa_base, fb_base, fa_trial_base, fb_trial_base, &stable_change);
+    const long double independent = stable_delta_reference(
+        m, n_closed, n_open, delta, fa_base, fb_base, fa_trial_base, fb_trial_base);
+    const double independent_double = (double)independent;
+    const double reference_tol = 1e-26 + 2e-8 * fabs(independent_double);
+    CHECK(delta_rc == AIM_OK && isfinite(independent_double) &&
+          fabs(stable_change - independent_double) <= reference_tol,
+          "%s stable HF delta matches independent long-double spin contraction (rc=%d got=%.17e ref=%.17e tol=%.3e)",
+          label, (int)delta_rc, stable_change, independent_double, reference_tol);
+
+    const double e_base = dense_hf_energy(nao, m, n_closed, n_open, c, h, eri);
+    const double e_trial = dense_hf_energy(nao, m, n_closed, n_open, c_trial, h, eri);
+    const double direct = e_trial - e_base;
+    if (fabs(angle) > 1e-4) {
+        const double direct_tol = 1e-12 * fmax(1.0, fabs(stable_change));
+        CHECK(isfinite(e_base) && isfinite(e_trial) && fabs(direct - stable_change) <= direct_tol,
+              "%s resolved direct HF energy difference agrees (direct=%.17e stable=%.17e tol=%.3e)",
+              label, direct, stable_change, direct_tol);
+    } else {
+        const double direct_roundoff = 32.0 * 2.2204460492503131e-16 *
+            fmax(1.0, fmax(fabs(e_base), fabs(e_trial)));
+        CHECK(isfinite(e_base) && isfinite(e_trial) &&
+              (fabs(direct) <= direct_roundoff || fabs(direct - stable_change) <= direct_roundoff),
+              "%s tiny-step direct total is either unresolved or agrees with stable delta (direct=%.17e stable=%.17e bound=%.3e)",
+              label, direct, stable_change, direct_roundoff);
+    }
+    printf("stable HF delta %-25s angle=%.1e exact=%.17e direct=%.17e\n", label, angle, stable_change, direct);
+    free(storage);
+    return delta_rc == AIM_OK && isfinite(independent_double);
+}
+
 static int build_pairs(int32_t m, int32_t n_closed, int32_t n_open, int32_t *pair_p, int32_t *pair_q)
 {
     int32_t count = 0;
@@ -473,6 +632,18 @@ static int test_case(
         CHECK(0, "%s assembles the full orthonormal MO chart and exact ERIs", label);
         ok = 0;
         goto done;
+    }
+    if (n_closed > 0 && n_occ < m) {
+        ok = check_stable_delta_case(label, nao, m, n_closed, n_open, cstat, t, eri,
+                                     n_closed - 1, n_occ, 1e-2) && ok;
+        ok = check_stable_delta_case(label, nao, m, n_closed, n_open, cstat, t, eri,
+                                     n_closed - 1, n_occ, 1e-10) && ok;
+    }
+    if (n_open > 0 && n_occ < m) {
+        ok = check_stable_delta_case(label, nao, m, n_closed, n_open, cstat, t, eri,
+                                     n_closed, n_occ, 1e-2) && ok;
+        ok = check_stable_delta_case(label, nao, m, n_closed, n_open, cstat, t, eri,
+                                     n_closed, n_occ, 1e-10) && ok;
     }
     if (n_open > 0) {
         int32_t c_o = 0, c_v = 0, o_v = 0;

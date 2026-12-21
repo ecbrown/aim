@@ -1383,7 +1383,7 @@ AIM_INTERNAL int32_t aim_scf_hessian_apply(
 /* The Cayley transform of a real skew-symmetric rotation is exactly orthogonal. */
 static int32_t aim_scf_apply_cayley_step(
     int32_t m, int32_t nrot, const int32_t *pair_p, const int32_t *pair_q,
-    const double *step, const double *U, double *U_out)
+    const double *step, const double *U, double *U_out, double *delta_rotation_out)
 {
     if (m < 1 || nrot < 1 || !pair_p || !pair_q || !step || !U || !U_out ||
         (size_t)m > SIZE_MAX / (size_t)m / sizeof(double)) return AIM_ERR_ARG;
@@ -1410,32 +1410,130 @@ static int32_t aim_scf_apply_cayley_step(
     }
     int32_t rc = aim_dgetrf(m, A, piv, NULL);
     if (rc == AIM_OK) rc = aim_dgetrs(m, m, A, piv, B, R);
+    if (rc == AIM_OK && delta_rotation_out) {
+        memset(B, 0, mm * sizeof(double));
+        for (int32_t k = 0; k < nrot; ++k) {
+            const int32_t p = pair_p[k], q = pair_q[k];
+            B[(size_t)p * (size_t)m + (size_t)q] = step[k];
+            B[(size_t)q * (size_t)m + (size_t)p] = -step[k];
+        }
+        /* R - I = (I - K/2)^(-1) K. Solve for the small chart increment directly
+         * rather than subtracting two near-identity rotation matrices. */
+        rc = aim_dgetrs(m, m, A, piv, B, delta_rotation_out);
+    }
     if (rc == AIM_OK) rc = aim_dgemm(0, 0, m, m, m, 1.0, U, R, 0.0, U_out);
     free(A); free(B); free(R); free(piv);
     return rc;
 }
 
+static void aim_scf_compensated_add(double value, double *sum, double *correction)
+{
+    const double adjusted = value - *correction;
+    const double next = *sum + adjusted;
+    *correction = (next - *sum) - adjusted;
+    *sum = next;
+}
+
+AIM_INTERNAL int32_t aim_scf_hf_energy_change(
+    int32_t m, int32_t n_closed, int32_t n_open, const double *delta_rotation,
+    const double *Fa_base_mo, const double *Fb_base_mo,
+    const double *Fa_trial_mo, const double *Fb_trial_mo, double *delta_energy_out)
+{
+    if (!delta_energy_out || !delta_rotation || !Fa_base_mo || !Fa_trial_mo ||
+        (n_open > 0 && (!Fb_base_mo || !Fb_trial_mo)) || m < 1 || n_closed < 0 || n_open < 0 ||
+        n_closed > m || n_open > m - n_closed) return AIM_ERR_ARG;
+    if ((size_t)m > SIZE_MAX / (size_t)m / sizeof(double)) return AIM_ERR_RANGE;
+    const size_t mm = (size_t)m * (size_t)m;
+    if (n_open > 0 && mm > SIZE_MAX / (2u * sizeof(double))) return AIM_ERR_RANGE;
+    if (!aim_all_finite(delta_rotation, mm) || !aim_all_finite(Fa_base_mo, mm) ||
+        !aim_all_finite(Fa_trial_mo, mm) ||
+        (n_open > 0 && (!aim_all_finite(Fb_base_mo, mm) || !aim_all_finite(Fb_trial_mo, mm))))
+        return AIM_ERR_PRECISION;
+    double *delta_density = (double *)calloc((n_open > 0 ? 2u : 1u) * mm, sizeof(double));
+    if (!delta_density) return AIM_ERR_NOMEM;
+    double *delta_pa = delta_density;
+    double *delta_pb = (n_open > 0) ? delta_density + mm : NULL;
+    const int32_t n_alpha = n_closed + n_open;
+    for (int32_t i = 0; i < m; ++i) {
+        for (int32_t j = 0; j < m; ++j) {
+            double a = (j < n_alpha) ? delta_rotation[(size_t)i * (size_t)m + (size_t)j] : 0.0;
+            if (i < n_alpha) a += delta_rotation[(size_t)j * (size_t)m + (size_t)i];
+            for (int32_t k = 0; k < n_alpha; ++k)
+                a += delta_rotation[(size_t)i * (size_t)m + (size_t)k] *
+                     delta_rotation[(size_t)j * (size_t)m + (size_t)k];
+            delta_pa[(size_t)i * (size_t)m + (size_t)j] = a;
+            if (n_open > 0) {
+                double b = (j < n_closed) ? delta_rotation[(size_t)i * (size_t)m + (size_t)j] : 0.0;
+                if (i < n_closed) b += delta_rotation[(size_t)j * (size_t)m + (size_t)i];
+                for (int32_t k = 0; k < n_closed; ++k)
+                    b += delta_rotation[(size_t)i * (size_t)m + (size_t)k] *
+                         delta_rotation[(size_t)j * (size_t)m + (size_t)k];
+                delta_pb[(size_t)i * (size_t)m + (size_t)j] = b;
+            }
+        }
+    }
+    double linear_a = 0.0, linear_a_c = 0.0, response_a = 0.0, response_a_c = 0.0;
+    double linear_b = 0.0, linear_b_c = 0.0, response_b = 0.0, response_b_c = 0.0;
+    for (int32_t i = 0; i < m; ++i) {
+        for (int32_t j = 0; j < m; ++j) {
+            const size_t ij = (size_t)i * (size_t)m + (size_t)j;
+            const size_t ji = (size_t)j * (size_t)m + (size_t)i;
+            const double dpa = delta_pa[ij];
+            aim_scf_compensated_add(dpa * Fa_base_mo[ji], &linear_a, &linear_a_c);
+            aim_scf_compensated_add(dpa * (Fa_trial_mo[ji] - Fa_base_mo[ji]), &response_a, &response_a_c);
+            if (n_open > 0) {
+                const double dpb = delta_pb[ij];
+                aim_scf_compensated_add(dpb * Fb_base_mo[ji], &linear_b, &linear_b_c);
+                aim_scf_compensated_add(dpb * (Fb_trial_mo[ji] - Fb_base_mo[ji]), &response_b, &response_b_c);
+            }
+        }
+    }
+    if (n_open == 0) {
+        /* The closed-shell density is per spin, so both identical channels contribute. */
+        *delta_energy_out = 2.0 * linear_a + response_a;
+    } else {
+        *delta_energy_out = linear_a + linear_b + 0.5 * (response_a + response_b);
+    }
+    free(delta_density);
+    return isfinite(*delta_energy_out) ? AIM_OK : AIM_ERR_PRECISION;
+}
+
 static int32_t aim_scf_trial_energy(
     aim_ctx *ctx, const aim_ints *ints, const aim_ints_sym *sym, aim_scf_sym_report *rep,
     int32_t nao, int32_t m, int32_t n_closed, int32_t n_open,
-    const double *H, const double *C, double *energy_out)
+    const double *H, const double *C, double *energy_out,
+    const double *C_base, const double *delta_rotation,
+    const double *Fa_base_mo, const double *Fb_base_mo, double *delta_energy_out)
 {
     if (!ints || !rep || !H || !C || !energy_out || nao < 1 || m < 1) return AIM_ERR_ARG;
+    const int want_delta = delta_energy_out != NULL;
+    if (want_delta && (!C_base || !delta_rotation || !Fa_base_mo || (n_open > 0 && !Fb_base_mo)))
+        return AIM_ERR_ARG;
+    if ((size_t)nao > SIZE_MAX / (size_t)nao || (size_t)nao > SIZE_MAX / (size_t)m ||
+        (size_t)m > SIZE_MAX / (size_t)m) return AIM_ERR_RANGE;
     const size_t nn = (size_t)nao * (size_t)nao;
+    const size_t mm = (size_t)m * (size_t)m;
+    const size_t nm = (size_t)nao * (size_t)m;
     const int32_t n_occ = n_closed + n_open;
     const int32_t n_dm = (n_open > 0) ? 2 : 1;
     if (nn > SIZE_MAX / sizeof(double) / (size_t)(3 * n_dm + 2) ||
-        (size_t)n_occ > SIZE_MAX / (size_t)nao / sizeof(double)) return AIM_ERR_RANGE;
+        (size_t)n_occ > SIZE_MAX / (size_t)nao / sizeof(double) ||
+        (want_delta && (mm > SIZE_MAX / (2u * sizeof(double)) ||
+                        nm > SIZE_MAX / sizeof(double) - 2u * mm))) return AIM_ERR_RANGE;
     double *D = (double *)calloc((size_t)n_dm * nn, sizeof(double));
     double *J = (double *)calloc((size_t)n_dm * nn, sizeof(double));
     double *K = (double *)calloc((size_t)n_dm * nn, sizeof(double));
     double *Fa = (double *)calloc(nn, sizeof(double));
     double *Fb = (double *)calloc(nn, sizeof(double));
     double *occ_rows = (double *)calloc((size_t)n_occ * (size_t)nao, sizeof(double));
-    if (!D || !J || !K || !Fa || !Fb || !occ_rows) {
-        free(D); free(J); free(K); free(Fa); free(Fb); free(occ_rows);
+    double *mo_work = want_delta ? (double *)calloc(nm + 2u * mm, sizeof(double)) : NULL;
+    if (!D || !J || !K || !Fa || !Fb || !occ_rows || (want_delta && !mo_work)) {
+        free(D); free(J); free(K); free(Fa); free(Fb); free(occ_rows); free(mo_work);
         return AIM_ERR_NOMEM;
     }
+    double *transform_work = want_delta ? mo_work : NULL;
+    double *Fa_trial_mo = want_delta ? mo_work + nm : NULL;
+    double *Fb_trial_mo = want_delta ? mo_work + nm + mm : NULL;
     for (int32_t i = 0; i < n_occ; ++i)
         for (int32_t mu = 0; mu < nao; ++mu)
             occ_rows[(size_t)i * (size_t)nao + (size_t)mu] = C[(size_t)mu * (size_t)m + (size_t)i];
@@ -1471,7 +1569,19 @@ static int32_t aim_scf_trial_energy(
             if (!isfinite(*energy_out)) rc = AIM_ERR_RANGE;
         }
     }
-    free(D); free(J); free(K); free(Fa); free(Fb); free(occ_rows);
+    if (rc == AIM_OK && want_delta) {
+        rc = aim_dgemm(0, 0, nao, m, nao, 1.0, Fa, C_base, 0.0, transform_work);
+        if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, nao, 1.0, C_base, transform_work, 0.0, Fa_trial_mo);
+        if (rc == AIM_OK && n_dm == 2)
+            rc = aim_dgemm(0, 0, nao, m, nao, 1.0, Fb, C_base, 0.0, transform_work);
+        if (rc == AIM_OK && n_dm == 2)
+            rc = aim_dgemm(1, 0, m, m, nao, 1.0, C_base, transform_work, 0.0, Fb_trial_mo);
+        if (rc == AIM_OK)
+            rc = aim_scf_hf_energy_change(m, n_closed, n_open, delta_rotation,
+                                          Fa_base_mo, Fb_base_mo, Fa_trial_mo, Fb_trial_mo,
+                                          delta_energy_out);
+    }
+    free(D); free(J); free(K); free(Fa); free(Fb); free(occ_rows); free(mo_work);
     return rc;
 }
 
@@ -2604,6 +2714,7 @@ static int aim_geometry_scf_newton(
     double *sevals = (double *)calloc(n, sizeof(double));
     int32_t *pair_p = NULL, *pair_q = NULL;
     double *gradient = NULL, *step = NULL, *coordinate_scale = NULL, *physical_step = NULL;
+    double *delta_rotation = NULL;
     double *gradient_reduced = NULL, *tangent_basis = NULL;
     int32_t ncoord = 0;
     double *ev0 = NULL, *C0 = NULL;
@@ -2613,7 +2724,7 @@ static int aim_geometry_scf_newton(
     const char *failure_stage = "setup";
     double radius = initial_radius;
     double last_gradient_max = NAN, last_energy = NAN, last_trial_energy = NAN;
-    double last_actual_reduction = NAN;
+    double last_actual_reduction = NAN, last_stable_energy_change = NAN;
     double last_step_norm = NAN, last_predicted_reduction = NAN, last_energy_ratio = NAN;
     int32_t last_trust_status = AIM_ERR_ARG;
     int last_trial_accepted = 0;
@@ -2774,7 +2885,9 @@ static int aim_geometry_scf_newton(
     step = (double *)calloc(max_pairs, sizeof(double));
     coordinate_scale = (double *)calloc(max_pairs, sizeof(double));
     physical_step = (double *)calloc(max_pairs, sizeof(double));
-    if (max_pairs > 0 && (!pair_p || !pair_q || !gradient || !gradient_reduced || !step || !coordinate_scale || !physical_step)) {
+    delta_rotation = (double *)calloc(mm, sizeof(double));
+    if ((max_pairs > 0 && (!pair_p || !pair_q || !gradient || !gradient_reduced || !step || !coordinate_scale || !physical_step)) ||
+        !delta_rotation) {
         rc = AIM_ERR_NOMEM;
         goto out;
     }
@@ -2791,7 +2904,8 @@ static int aim_geometry_scf_newton(
         }
     }
     if (nrot == 0) {
-        rc = aim_scf_trial_energy(ctx, ints, sym, rep, nao, m, n_closed, n_open, H, C, e_out);
+        rc = aim_scf_trial_energy(ctx, ints, sym, rep, nao, m, n_closed, n_open, H, C, e_out,
+                                  NULL, NULL, NULL, NULL, NULL);
         if (rc != AIM_OK) goto out;
         for (int32_t mu = 0; mu < nao; ++mu)
             memcpy(C_out + (size_t)mu * n, C + (size_t)mu * (size_t)m, (size_t)m * sizeof(double));
@@ -2993,11 +3107,12 @@ static int aim_geometry_scf_newton(
                 if (solve_report) ++solve_report->iterations;
                 const double amplitude = 0.05;
                 for (int32_t k = 0; k < nrot; ++k) physical_step[k] *= amplitude;
-                rc = aim_scf_apply_cayley_step(m, nrot, pair_p, pair_q, physical_step, U, Utrial);
+                rc = aim_scf_apply_cayley_step(m, nrot, pair_p, pair_q, physical_step, U, Utrial, NULL);
                 if (rc == AIM_OK) rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, Utrial, 0.0, Ctrial);
                 if (rc != AIM_OK) goto out;
                 double escape_energy = 0.0;
-                rc = aim_scf_trial_energy(ctx, ints, sym, rep, nao, m, n_closed, n_open, H, Ctrial, &escape_energy);
+                rc = aim_scf_trial_energy(ctx, ints, sym, rep, nao, m, n_closed, n_open, H, Ctrial,
+                                          &escape_energy, NULL, NULL, NULL, NULL, NULL);
                 if (rc != AIM_OK) goto out;
                 if (escape_energy < energy - 64.0 * DBL_EPSILON * fmax(1.0, fabs(energy))) {
                     memcpy(U, Utrial, mm * sizeof(double));
@@ -3085,19 +3200,27 @@ static int aim_geometry_scf_newton(
             for (int32_t k = 0; k < nrot; ++k) physical_step[k] = step[k] / coordinate_scale[k];
         }
         failure_stage = "Cayley orbital update";
-        rc = aim_scf_apply_cayley_step(m, nrot, pair_p, pair_q, physical_step, U, Utrial);
+        rc = aim_scf_apply_cayley_step(m, nrot, pair_p, pair_q, physical_step, U, Utrial, delta_rotation);
         if (rc == AIM_OK) rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, Utrial, 0.0, Ctrial);
         if (rc != AIM_OK) goto out;
         double trial_energy = 0.0;
+        double stable_energy_change = NAN;
         failure_stage = "trial Fock energy";
-        rc = aim_scf_trial_energy(ctx, ints, sym, rep, nao, m, n_closed, n_open, H, Ctrial, &trial_energy);
+        rc = aim_scf_trial_energy(ctx, ints, sym, rep, nao, m, n_closed, n_open, H, Ctrial, &trial_energy,
+                                  C, delta_rotation, Fa_mo, Fb_mo, &stable_energy_change);
         if (rc != AIM_OK) goto out;
-        const double ratio = (energy - trial_energy) / report.predicted_reduction;
+        const double stable_reduction = -stable_energy_change;
+        const double ratio = stable_reduction / report.predicted_reduction;
         if (!isfinite(ratio)) { rc = AIM_ERR_PRECISION; goto out; }
         last_trial_energy = trial_energy;
         last_actual_reduction = energy - trial_energy;
+        last_stable_energy_change = stable_energy_change;
         last_energy_ratio = ratio;
-        last_trial_accepted = (ratio > 0.1 && trial_energy < energy);
+        const double direct_energy_roundoff = 16.0 * DBL_EPSILON *
+            fmax(1.0, fmax(fabs(energy), fabs(trial_energy)));
+        const int direct_energy_resolved = fabs(last_actual_reduction) > direct_energy_roundoff;
+        last_trial_accepted = (ratio > 0.1 && stable_energy_change < 0.0 &&
+                               (!direct_energy_resolved || last_actual_reduction > 0.0));
         if (ratio < 0.25) radius *= 0.25;
         else if (ratio > 0.75 && report.boundary_hit) radius = fmin(2.0 * radius, 4.0);
         if (last_trial_accepted) {
@@ -3163,16 +3286,17 @@ out:
             solve_report->converged = 0;
             solve_report->stationary = 0;
             snprintf(solve_report->detail, sizeof(solve_report->detail),
-                     "stage=%.18s rc=%d it=%d/%d g=%.2e E=%.8f Et=%.8f dE=%.3e R=%.2e tr=%d d=%.2e p=%.2e rho=%.3e a=%d",
+                     "stage=%.18s rc=%d it=%d/%d g=%.2e E=%.8f Et=%.8f raw=%.3e stable=%.3e R=%.2e tr=%d d=%.2e p=%.2e rho=%.3e a=%d",
                      failure_stage, (int)solve_report->status, (int)solve_report->iterations, (int)max_iter,
-                     last_gradient_max, last_energy, last_trial_energy, last_actual_reduction, radius, (int)last_trust_status,
+                     last_gradient_max, last_energy, last_trial_energy, last_actual_reduction, last_stable_energy_change,
+                     radius, (int)last_trust_status,
                      last_step_norm, last_predicted_reduction, last_energy_ratio, last_trial_accepted);
         }
     }
     free(Us); free(X); free(U); free(Utrial); free(C); free(Ctrial); free(Ccert); free(D); free(J); free(K);
     free(Fa); free(Fb); free(Fa_mo); free(Fb_mo); free(Feff); free(T1); free(T2); free(occ_rows);
     free(evals); free(sevals); free(pair_p); free(pair_q); free(gradient); free(gradient_reduced);
-    free(step); free(coordinate_scale); free(tangent_basis);
+    free(step); free(coordinate_scale); free(tangent_basis); free(delta_rotation);
     free(physical_step); free(ev0); free(C0);
     return done;
 }
