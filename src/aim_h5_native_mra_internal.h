@@ -17,8 +17,10 @@ enum {
     AIM_NATIVE_MRA_C2_FAILURE_INTERFACE = 1,
     AIM_NATIVE_MRA_C2_FAILURE_ARITHMETIC = 2,
     AIM_NATIVE_MRA_C2_FAILURE_TREE = 3,
-    AIM_NATIVE_MRA_C2_FAILURE_RANGE = 4
+    AIM_NATIVE_MRA_C2_FAILURE_RANGE = 4,
+    AIM_NATIVE_MRA_C2_FAILURE_WORK_LIMIT = 5
 };
+enum { AIM_NATIVE_MRA_C2_MAX_CUBIC_FACE_WORK = 1000000 };
 
 typedef struct aim_native_mra_incident_leaf_jet {
     int64_t key[4]; /* level, tx, ty, tz */

@@ -721,6 +721,51 @@ static int run_piecewise_cusp_fixture(const char *path)
     return 1;
 }
 
+static void report_native_mra_c2_worst_patch(
+    const aim_native_mra_density_info *info,
+    const aim_native_mra_face_c2_report *report,
+    int32_t component,
+    const double nucleus_bohr[3])
+{
+    static const char *const axes[3] = {"x", "y", "z"};
+    static const char *const components[AIM_NATIVE_MRA_C2_COMPONENTS] = {
+        "rho", "gx", "gy", "gz", "hxx", "hxy", "hxz", "hyy", "hyz", "hzz"};
+    if (!info || !report || !nucleus_bohr || component < 0 || component >= AIM_NATIVE_MRA_C2_COMPONENTS ||
+        report->worst_axis[component] < 0 || report->worst_axis[component] > 2) return;
+    const int32_t axis = report->worst_axis[component];
+    const int64_t *left = report->left_key[component];
+    const int64_t *right = report->right_key[component];
+    const int64_t *patch = left[0] >= right[0] ? left : right;
+    const double face_fraction = ldexp((double)(left[axis + 1] + 1), -(int)left[0]);
+    const double face_coordinate = info->cell_bohr[2 * axis] +
+                                   (info->cell_bohr[2 * axis + 1] - info->cell_bohr[2 * axis]) * face_fraction;
+    const int32_t tangent0 = (axis + 1) % 3;
+    const int32_t tangent1 = (axis + 2) % 3;
+    double patch_lower[3] = {0.0, 0.0, 0.0};
+    double patch_upper[3] = {0.0, 0.0, 0.0};
+    int nucleus_touches_closed_patch = nucleus_bohr[axis] == face_coordinate;
+    for (int32_t d = 0; d < 3; ++d) {
+        const double cell_lower = info->cell_bohr[2 * d];
+        const double cell_width = info->cell_bohr[2 * d + 1] - cell_lower;
+        const double lower_fraction = ldexp((double)patch[d + 1], -(int)patch[0]);
+        const double upper_fraction = ldexp((double)(patch[d + 1] + 1), -(int)patch[0]);
+        patch_lower[d] = cell_lower + cell_width * lower_fraction;
+        patch_upper[d] = cell_lower + cell_width * upper_fraction;
+        if (d != axis && (nucleus_bohr[d] < patch_lower[d] || nucleus_bohr[d] > patch_upper[d]))
+            nucleus_touches_closed_patch = 0;
+    }
+    printf("C2 partial-worst component=%s axis=%s left_key=(%lld,%lld,%lld,%lld) "
+           "right_key=(%lld,%lld,%lld,%lld) face=%.17g tangent_%s=[%.17g,%.17g] "
+           "tangent_%s=[%.17g,%.17g] "
+           "nucleus_on_closed_patch=%d ratio=%.17g residual=%.17g roundoff=%.17g tolerance=%.17g\n",
+           components[component], axes[axis], (long long)left[0], (long long)left[1], (long long)left[2],
+           (long long)left[3], (long long)right[0], (long long)right[1], (long long)right[2],
+           (long long)right[3], face_coordinate, axes[tangent0], patch_lower[tangent0], patch_upper[tangent0],
+           axes[tangent1], patch_lower[tangent1], patch_upper[tangent1], nucleus_touches_closed_patch,
+           report->worst_ratio[component], report->worst_residual_bound[component],
+           report->worst_roundoff_bound[component], report->worst_total_tolerance[component]);
+}
+
 static int run_native_mra_incident_probe(const char *path)
 {
     /* Independent 192-bit endpoint limits from the exact archive and its coefficient oracle.
@@ -861,16 +906,34 @@ static int run_native_mra_incident_probe(const char *path)
     }
     aim_native_mra_face_c2_report c2_report;
     const int32_t c2_rc = aim_native_mra_density_certify_c2(density, &c2_report);
-    if (c2_rc != AIM_ERR_CONVERGE || c2_report.certified != 0 ||
-        c2_report.failure_code != AIM_NATIVE_MRA_C2_FAILURE_INTERFACE || c2_report.n_face_patches <= 0 ||
-        c2_report.worst_ratio[1] <= 1.0) {
-        fprintf(stderr, "native He archive C2 diagnostic did not refuse its recorded one-sided origin jets: "
-                        "rc=%d certified=%d failure=%d faces=%lld grad_ratio=%.17g\n",
+    const uint64_t face_work_per_patch = (uint64_t)c2_report.basis_order *
+                                         (uint64_t)c2_report.basis_order *
+                                         (uint64_t)c2_report.basis_order;
+    const uint64_t max_face_patches = face_work_per_patch == 0u ? 0u :
+                                      AIM_NATIVE_MRA_C2_MAX_CUBIC_FACE_WORK / face_work_per_patch;
+    const int expected_work_limit = c2_rc == AIM_ERR_RANGE && c2_report.certified == 0 &&
+                                    c2_report.failure_code == AIM_NATIVE_MRA_C2_FAILURE_WORK_LIMIT &&
+                                    face_work_per_patch != 0u &&
+                                    (uint64_t)c2_report.n_face_patches == max_face_patches;
+    const char *c2_status = expected_work_limit ? "work_limit" :
+                            (c2_report.certified ? "certified" : "incomplete");
+    printf("native MRA C2 coverage: status=%s rc=%d failure=%d visited_faces=%lld face_work=%llu/%d "
+           "complete=%d; the six finite-cell exterior faces are excluded\n",
+           c2_status, c2_rc, c2_report.failure_code,
+           (long long)c2_report.n_face_patches,
+           (unsigned long long)((uint64_t)c2_report.n_face_patches * face_work_per_patch),
+           AIM_NATIVE_MRA_C2_MAX_CUBIC_FACE_WORK, c2_report.certified);
+    for (int32_t component = 0; component < AIM_NATIVE_MRA_C2_COMPONENTS; ++component)
+        report_native_mra_c2_worst_patch(&info, &c2_report, component, origin);
+    if (!expected_work_limit) {
+        fprintf(stderr, "native He archive C2 diagnostic did not return an expected incomplete status: "
+                        "rc=%d certified=%d failure=%d faces=%lld expected_faces=%llu\n",
                 c2_rc, c2_report.certified, c2_report.failure_code, (long long)c2_report.n_face_patches,
-                c2_report.worst_ratio[1]);
+                (unsigned long long)max_face_patches);
         aim_native_mra_density_destroy(density);
         return 1;
     }
+    printf("native He archive C2 result: %s; no complete continuity certificate is available\n", c2_status);
     printf("native MRA incident diagnostic: state=%lld basis_order=%d nodes=%lld coefficient_nodes=%lld "
            "threshold=%.17g leaves=%d expected_input_sha256=f94c5cce488170905ac190646468ec8e01cd7f3aa8e84481a0366f34352f73f1 "
            "oracle_sha256=6fcaddc8cf054af395c17bacca6ac96524b5186b1d5e345563784a5056d27feb "

@@ -297,10 +297,7 @@ typedef struct aim_native_mra_c2_interval {
     double hi;
 } aim_native_mra_c2_interval;
 
-enum {
-    AIM_NATIVE_MRA_C2_MAX_LEVEL = 52,
-    AIM_NATIVE_MRA_C2_MAX_CUBIC_FACE_WORK = 1000000
-};
+enum { AIM_NATIVE_MRA_C2_MAX_LEVEL = 52 };
 
 static const double aim_native_mra_c2_relative_tolerance = 1.0e-12;
 static const double aim_native_mra_c2_absolute_roundoff_multiplier = 64.0;
@@ -861,8 +858,10 @@ static int32_t aim_native_mra_c2_compare_face(
     if (context->report->n_face_patches < 0 || order_cubed == 0u ||
         order_cubed > (uint64_t)AIM_NATIVE_MRA_C2_MAX_CUBIC_FACE_WORK ||
         (uint64_t)context->report->n_face_patches + UINT64_C(1) >
-            (uint64_t)AIM_NATIVE_MRA_C2_MAX_CUBIC_FACE_WORK / order_cubed)
+            (uint64_t)AIM_NATIVE_MRA_C2_MAX_CUBIC_FACE_WORK / order_cubed) {
+        context->report->failure_code = AIM_NATIVE_MRA_C2_FAILURE_WORK_LIMIT;
         return AIM_ERR_RANGE;
+    }
     static const int32_t derivative[AIM_NATIVE_MRA_C2_COMPONENTS][3] = {
         {0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {2, 0, 0},
         {1, 1, 0}, {1, 0, 1}, {0, 2, 0}, {0, 1, 1}, {0, 0, 2}
@@ -1053,8 +1052,9 @@ int32_t aim_native_mra_density_certify_c2(
         for (int32_t axis = 0; axis < 3; ++axis) {
             const int32_t rc = aim_native_mra_c2_visit_positive_face(&context, i, axis);
             if (rc != AIM_OK) {
-                report_out->failure_code = rc == AIM_ERR_PARSE ? AIM_NATIVE_MRA_C2_FAILURE_TREE :
-                                           AIM_NATIVE_MRA_C2_FAILURE_RANGE;
+                if (report_out->failure_code != AIM_NATIVE_MRA_C2_FAILURE_WORK_LIMIT)
+                    report_out->failure_code = rc == AIM_ERR_PARSE ? AIM_NATIVE_MRA_C2_FAILURE_TREE :
+                                               AIM_NATIVE_MRA_C2_FAILURE_RANGE;
                 return rc;
             }
         }
