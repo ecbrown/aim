@@ -1218,6 +1218,13 @@ target_link_libraries(test_atomic_gasscf_canary_c PRIVATE aim_static)
 target_include_directories(test_atomic_gasscf_canary_c PRIVATE src tests)
 aim_apply_c_flags(test_atomic_gasscf_canary_c FALSE)
 add_test(NAME c_atomic_gasscf_canary COMMAND test_atomic_gasscf_canary_c)
+# The hosted copy repeats all public atomic/GASSCF checks; only private HVP instrumentation stays modular.
+add_executable(test_atomic_gasscf_canary_hosted_c tests/test_atomic_gasscf_canary.c)
+target_link_libraries(test_atomic_gasscf_canary_hosted_c PRIVATE aim_hosted)
+target_include_directories(test_atomic_gasscf_canary_hosted_c PRIVATE tests)
+target_compile_definitions(test_atomic_gasscf_canary_hosted_c PRIVATE AIM_ATOMIC_GASSCF_CANARY_HOSTED=1)
+aim_apply_c_flags(test_atomic_gasscf_canary_hosted_c FALSE)
+add_test(NAME c_atomic_gasscf_canary_hosted COMMAND test_atomic_gasscf_canary_hosted_c)
 
 aim_add_c_test_pair(c_linalg linalg)
 aim_add_c_test_pair(c_lp64_ilp64 lp64_ilp64)

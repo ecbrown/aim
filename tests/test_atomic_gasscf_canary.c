@@ -3,7 +3,11 @@
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
+#ifdef AIM_ATOMIC_GASSCF_CANARY_HOSTED
+#include "aim.h"
+#else
 #include "aim_internal.h"
+#endif
 #include "aim_test_skip.h"
 #include "aim_test_threads.h"
 
@@ -193,9 +197,11 @@ static int run_radial_cas(aim_ctx *ctx)
     aim_gasscf_ensemble_spec *spec = NULL;
     aim_gasscf_ensemble_result *result = NULL;
     aim_gasscf_ensemble_symmetry_catalog *catalog = NULL;
+#ifndef AIM_ATOMIC_GASSCF_CANARY_HOSTED
     int64_t hvp_calls = 0, explicit_calls = 0, symmetry_calls = 0;
     int32_t saw_orbital = 0, saw_ci = 0, saw_subgroup = 0, saw_parent_mixing = 0;
     double hvp_defect = INFINITY, explicit_defect = INFINITY, masked_effect = 0.0, symmetry_defect = INFINITY;
+#endif
     int32_t rc = 1;
     if (aim_run_atomic_ci(ctx, &exact_config, &exact) != AIM_OK || !exact.complete_roots ||
         exact.n_det != (int32_t)exact.full_dimension)
@@ -238,12 +244,16 @@ static int run_radial_cas(aim_ctx *ctx)
     if (aim_gasscf_ensemble_spec_create(&common, 1u, &request, NULL, &spec) != AIM_OK || !spec)
         CANARY_CASE_FAIL("radial CAS(2,2) ensemble request could not be constructed");
     aim_gasscf_ensemble_report report = {0};
+#ifndef AIM_ATOMIC_GASSCF_CANARY_HOSTED
     aim_gasscf_test_hvp_reference_verify_begin(ctx);
+#endif
     result = aim_wfn_run_gasscf_ensemble(ctx, seed, spec, &report);
+#ifndef AIM_ATOMIC_GASSCF_CANARY_HOSTED
     const int32_t verify_rc = aim_gasscf_test_hvp_reference_verify_end(
         ctx, &hvp_calls, &hvp_defect, &saw_orbital, &saw_ci,
         &explicit_calls, &explicit_defect, &masked_effect, &saw_subgroup, &saw_parent_mixing,
         &symmetry_calls, &symmetry_defect);
+#endif
     aim_gasscf_ensemble_state_info info = {0};
     const aim_wfn *state_wfn = result ? aim_gasscf_ensemble_result_state_wfn(result, 0u) : NULL;
     if (!result || report.status != AIM_OK || !report.converged || report.iterations < 1 ||
@@ -258,6 +268,7 @@ static int run_radial_cas(aim_ctx *ctx)
                 report.orbital_grad_max, report.detail);
         goto done;
     }
+#ifndef AIM_ATOMIC_GASSCF_CANARY_HOSTED
     if (verify_rc != AIM_OK || hvp_calls < 1 || !saw_orbital || !saw_ci || hvp_defect > 2e-10 ||
         symmetry_calls < 1 || symmetry_defect > 2e-8) {
         fprintf(stderr, "atomic coupled GASSCF canary: radial analytic HVP proof incomplete: status=%d "
@@ -266,6 +277,7 @@ static int run_radial_cas(aim_ctx *ctx)
                 hvp_defect, (long long)symmetry_calls, symmetry_defect);
         goto done;
     }
+#endif
     if (info.physical_energy_hartree < target->energy_hartree - 2e-8 ||
         info.physical_energy_hartree > hf_energy + 2e-8) {
         fprintf(stderr, "atomic coupled GASSCF canary: radial CAS energy violates finite-basis variational bounds "
@@ -273,6 +285,7 @@ static int run_radial_cas(aim_ctx *ctx)
                 info.physical_energy_hartree, hf_energy);
         goto done;
     }
+#ifndef AIM_ATOMIC_GASSCF_CANARY_HOSTED
     printf("ATOMIC_GASSCF_CANARY label=He-radial CAS=2,2 basis=aug-cc-pvdz active_frame=Oh operations=48 "
            "complete_s_radial_shells=3 external_same_irrep_virtual=1 "
            "E_FCI=%.15f E_joint=%.15f E_RHF=%.15f iterations=%d gradient=%.3e "
@@ -280,6 +293,14 @@ static int run_radial_cas(aim_ctx *ctx)
            target->energy_hartree, info.physical_energy_hartree, hf_energy, (int)report.iterations,
            report.orbital_grad_max, (long long)hvp_calls, hvp_defect, (int)saw_orbital, (int)saw_ci,
            (long long)symmetry_calls, symmetry_defect);
+#else
+    printf("ATOMIC_GASSCF_CANARY label=He-radial CAS=2,2 basis=aug-cc-pvdz active_frame=Oh operations=48 "
+           "complete_s_radial_shells=3 external_same_irrep_virtual=1 "
+           "E_FCI=%.15f E_joint=%.15f E_RHF=%.15f iterations=%d gradient=%.3e "
+           "public_states=1 RDM=verified hosted=1\n",
+           target->energy_hartree, info.physical_energy_hartree, hf_energy, (int)report.iterations,
+           report.orbital_grad_max);
+#endif
     rc = 0;
 done:
     aim_gasscf_ensemble_result_destroy(result);
