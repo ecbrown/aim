@@ -6,12 +6,13 @@
 
 | Release | Programs | Count |
 | --- | --- | ---: |
-| v0.0.5 | BAGEL, ChronusQ, Dalton, DIRAC, GRASP, LSDalton, MADNESS, openLOWDIN, PySCF | 9 |
+| v0.0.5 | ChronusQ | 1 |
+| v0.0.6 or later (deferred qualification) | BAGEL, Dalton, DIRAC, GRASP, LSDalton, MADNESS, openLOWDIN, PySCF | 8 |
 | v0.0.6 | CP2K, Elk, Quantum ESPRESSO | 3 |
 | Remaining in the recorded roadmap | Ranked below | **48** |
 | Total registered | | **60** |
 
-Additional v0.0.6 assignments were mentioned but their names are not yet recorded in the local roadmap or release checklist. The remaining count and order are provisional against the **12 identifiable assignments**. The table distinguishes PySCF-CNEO from PySCF because they are separately registered hosts. ReSpect is a local-output registration; its distribution restrictions require separate handling. AIM analysis programs such as critic2, Multiwfn and TOPOND are not part of this 60-host count. GRASP is assigned to v0.0.5 for the complete neutral H–Og DIRAC–GRASP reference campaign and AIM analysis. Earlier preview bridges do not establish host qualification.
+Additional v0.0.6 assignments were mentioned but their names are not yet recorded in the local roadmap or release checklist. The remaining count and order are provisional against the **12 identifiable assignments**. The table distinguishes PySCF-CNEO from PySCF because they are separately registered hosts. ReSpect is a local-output registration; its distribution restrictions require separate handling. AIM analysis programs such as critic2, Multiwfn and TOPOND are not part of this 60-host count. The complete neutral H–Og DIRAC–GRASP reference campaign and AIM analysis move to a later release with GRASP and DIRAC qualification. Preserve the existing rolling evidence. Earlier preview bridges do not establish host qualification.
 
 ## Ranking criteria
 
