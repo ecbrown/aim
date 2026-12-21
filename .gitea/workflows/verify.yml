@@ -4,9 +4,9 @@ name: AIM short verification
 
 on:
   push:
-    branches: [aim-0.0.4]
+    branches: [aim-0.0.5]
   pull_request:
-    branches: [aim-0.0.4]
+    branches: [aim-0.0.5]
 
 concurrency:
   group: aim-linux-short-${{ github.ref }}
