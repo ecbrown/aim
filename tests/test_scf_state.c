@@ -13,10 +13,11 @@
  *           RHF ground state there (the basis does not bind the pi shell), below the cylindrical sigma^6 pi^4 (1.09 Ha for OH-).
  *           The shell of the pi pair is flagged, the symmetric configuration is converged and higher, and the words, in the report,
  *           in aim_wfn_scf_flag() and in aim_last_error_detail(), say so.
- *   ROHF    triplet O2: the ordinary geometry entry retains its lower default root and records the analytic Newton route that
- *           certified it. A separate explicit-shell full-group call runs the analytic Newton target; its returned state and the
- *           broken reference are checked independently under the continuous axial group, including the symmetry-preserving
- *           Hessian classification.
+ *   ROHF    triplet O2: ordinary geometry LOWEST selects the independently matched lower C1 root and records its analytic
+ *           Newton route. The older D2h core-H root is a distinct, internally unstable state; unseeded C1 instability-correction
+ *           and second-order attempts did not converge. A separate explicit-shell full-group call runs the analytic Newton
+ *           target; its returned state and the broken reference are checked independently under the continuous axial group,
+ *           including the symmetry-preserving Hessian classification.
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -248,8 +249,8 @@ static int rohf_full_group_case(aim_ctx *ctx)
     double e_default = 0.0, e_target = 0.0;
     aim_wfn *ordinary = aim_wfn_from_geometry(ctx, 2, Z, xyz, 0, 3, &e_default);
     CHECK(ordinary != NULL, "O2 triplet: ordinary lowest-state SCF failed: %s", aim_last_error_detail());
-    CHECK(fabs(e_default - (-138.927878766466847)) <= 1e-9,
-          "O2 triplet: ordinary geometry entry changed its signed default-root energy (%.15f; route %d start %d; "
+    CHECK(fabs(e_default - (-138.93568829403114)) <= 1e-9,
+          "O2 triplet: ordinary LOWEST differs from the independently matched C1 reference (%.15f; route %d start %d; "
           "core E/grad/status/stability %.15f/%.3e/%d/%d; Fock %.15f/%.3e/%d/%d)",
           e_default, (int)ordinary->scf_sym.normal_newton_route,
           (int)ordinary->scf_sym.normal_newton_selected_start,
@@ -305,7 +306,7 @@ static int rohf_full_group_case(aim_ctx *ctx)
           "O2 triplet: full-group target did not retain the exact shell archive used by the call");
 
     const aim_scf_sym_report *r = &w->scf_sym;
-    printf("O2 ordinary lowest-state E %.15f (signed default reference -138.927878766466847 Ha); analytic Newton route %d, "
+    printf("O2 ordinary LOWEST C1 root E %.15f (independent PySCF 2.15.1 reference -138.935688294031140 Ha); analytic Newton route %d, "
            "core/Fock attempts/trials %d/%d/%d/%d, legacy reason/attempts %d/%d, fallback trials %d, root energy/density deltas %.3e/%.3e\n",
            e_default, (int)ordinary->scf_sym.normal_newton_route,
            (int)ordinary->scf_sym.normal_newton_core_attempts,
@@ -364,7 +365,7 @@ static int rohf_full_group_case(aim_ctx *ctx)
           r->rohf_target_unrestricted_hessian_min, r->rohf_target_constrained_hessian_min);
     CHECK(r->rohf_target_alpha_defect <= 1e-7 && r->rohf_target_beta_defect <= 1e-7,
           "O2 triplet: the target's alpha or beta density does not pass continuous axial covariance");
-    CHECK(fabs(r->rohf_reference_energy - (-138.93568829403137)) <= 1e-8 &&
+    CHECK(fabs(r->rohf_reference_energy - (-138.93568829403114)) <= 1e-8 &&
           fabs(r->rohf_target_energy - (-138.67650305900065)) <= 1e-8,
           "O2 triplet: native roots differ from the independently matched energies (reference %.12f, target %.12f)",
           r->rohf_reference_energy, r->rohf_target_energy);
@@ -378,8 +379,7 @@ static int rohf_full_group_case(aim_ctx *ctx)
           strcmp(aim_last_error_detail(), r->flag) == 0 && strcmp(aim_wfn_scf_flag(w), r->flag) == 0,
           "O2 triplet: the public target flag does not distinguish the two states: %s", r->flag);
 
-    /* Re-evaluate the retained ordinary root with the experimental analytic solver. This records whether the old
-     * stationary determinant is a fixed point of the new route or whether the route moves to another state. */
+    /* Re-evaluate the selected ordinary C1 root with the experimental analytic solver and verify seed immutability. */
     const size_t nmo = (size_t)ordinary->n_no, nao = (size_t)ordinary->nao;
     CHECK(nmo > 0 && nao > 0 && ordinary->no_C && ordinary->no_occ && !ordinary->mo_C_im && !ordinary->no_exchange,
           "O2 triplet: ordinary root is not a supported real scalar determinant seed");
