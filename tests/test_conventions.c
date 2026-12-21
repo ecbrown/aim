@@ -505,7 +505,7 @@ int main(void)
     }
     if (check_ai_harness_files(AIM_SOURCE_DIR) != 0) return 1;
 
-    /* Verify all 59 AIM_QC_* entries follow strict ASCII alphabetical order. */
+    /* Verify all 60 AIM_QC_* entries follow strict ASCII alphabetical order. */
     {
         char qc_path[1024];
         snprintf(qc_path, sizeof(qc_path), "%s/cmake/aim_qc_programs.cmake", AIM_SOURCE_DIR);
@@ -535,8 +535,8 @@ int main(void)
             }
         }
         fclose(qf);
-        if (qc_cnt != 59) {
-            fprintf(stderr, "FAIL: expected 59 AIM_QC_* entries in cmake/aim_qc_programs.cmake, got %d\n", qc_cnt);
+        if (qc_cnt != 60) {
+            fprintf(stderr, "FAIL: expected 60 AIM_QC_* entries in cmake/aim_qc_programs.cmake, got %d\n", qc_cnt);
             return 1;
         }
     }

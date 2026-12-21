@@ -1986,6 +1986,10 @@ static void classify_qc_host(qc_prog_entry *e)
                 "Coverage is limited to the documented "
                 "states and operators in each case record.";
         }
+    } else if (strcmp(s, "grasp") == 0) {
+        e->domain = "Fully relativistic atomic structure and multiconfiguration Dirac--Hartree--Fock";
+        e->rep = "Numerical large and small radial spinor components, spherical spin-angular functions and state-specific configuration state functions";
+        e->workflow = "Planned atomic reference qualification for H through Og. Preserve the native radial grid, P and Q spinor components, nuclear distribution and mass, angular labels, state mixing and Hamiltonian. Compare native radial density and its integral with AIM's independent evaluator using complete angular multiplets or explicitly selected magnetic substates. Keep each relativistic correction and pair-density coverage explicit. Native radial data require a numerical AIM-H5 representation or an in-process density source. A Gaussian fit is a separately qualified approximation. Source: https://github.com/compas/grasp[GRASP].";
     } else if (strcmp(s, "bagel") == 0 || strcmp(s, "pyscf") == 0) {
         e->domain = "Molecular electronic structure and four-component multireference methods";
         e->rep = "Scalar orbitals or complex spinors with state-specific 1-RDMs and 2-RDMs for supported solvers.";
@@ -2552,8 +2556,8 @@ int main(int argc, char **argv)
 
     qc_prog_entry progs[64];
     int n_progs = parse_qc_toggles(cmake_qc, progs, 64);
-    if (n_progs != 59) {
-        fprintf(stderr, "ERROR: expected 59 AIM_QC_* programs, found %d\n", n_progs);
+    if (n_progs != 60) {
+        fprintf(stderr, "ERROR: expected 60 AIM_QC_* programs, found %d\n", n_progs);
         return 1;
     }
 
@@ -2923,7 +2927,8 @@ int main(int argc, char **argv)
                 e->opt, e->slug,
                 e->domain,
                 e->rep,
-                e->is_private ? "Private fork (`--private`, upstream license terms)" : "Public `aim` branch on `github.com/ecbrown`",
+                strcmp(e->slug, "grasp") == 0 ? "Registered atomic host; local upstream source and prospective AIM branch" :
+                    (e->is_private ? "Private fork (`--private`, upstream license terms)" : "Public `aim` branch on `github.com/ecbrown`"),
                 e->workflow,
                 e->slug, e->slug);
 
@@ -2944,7 +2949,7 @@ int main(int argc, char **argv)
                         "== Configuring, Building, and Testing via AIM CMake\n\n"
                         "[source,sh]\n"
                         "----\n"
-                        "cmake -S . -B build-%s -DCMAKE_BUILD_TYPE=RelWithDebInfo -D%s=ON\n"
+                        "cmake -S . -B build-%s -DCMAKE_BUILD_TYPE=RelWithDebInfo -D%s=ON%s\n"
                         "cmake --build build-%s --target aim_qc_%s -j 8\n"
                         "----\n\n"
                         "== Recommended AIM Workflow\n\n"
@@ -2957,8 +2962,9 @@ int main(int argc, char **argv)
                     aim_version_string(),
                     e->opt, sha_qc,
                     e->repo, e->domain, e->rep,
-                    e->slug, e->opt, e->slug, e->slug,
-                    e->workflow);
+                    e->slug, e->opt,
+                    strcmp(e->slug, "grasp") == 0 ? " -DAIM_QC_SOURCE_CACHE_DIR=\"$HOME/src\"" : "",
+                    e->slug, e->slug, e->workflow);
             close_output(fg, g_path);
         }
     }

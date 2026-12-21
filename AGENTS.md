@@ -61,7 +61,7 @@ Automated engineering tools, independent reviewers, and verifiers operate cleanl
   ```bash
   cmake --build build-dev --target aim_freebsd aim_openbsd aim_netbsd aim_dragonflybsd
   ```
-- **Manual, 59 Program Guides, Provenance, & GitHub Pages Site (`docs/`):**
+- **Manual, 60 Program Guides, Provenance, & GitHub Pages Site (`docs/`):**
   ```bash
   cmake --build build-dev -j 8 --target aim_manual aim_manual_check aim_manual_guides aim_site test_manual_provenance_c
   ctest --test-dir build-dev -R "manual_" --output-on-failure

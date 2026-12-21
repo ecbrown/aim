@@ -17,7 +17,7 @@ Each external quantum chemistry host integration lives on branch `aim` and expor
 
 ## 2. Isolated CMake Toggles (`AIM_QC_<PROG>`)
 
-- `cmake/aim_qc_programs.cmake` exposes a strict ASCII-alphabetical list of 59 `option(AIM_QC_<PROG> ... OFF)` toggles (plus control flags `AIM_QC_ALL` and `AIM_QC_STAGE_ONLY`, `OFF` by default for public scientists building standalone `libaim`).
+- `cmake/aim_qc_programs.cmake` exposes a strict ASCII-alphabetical list of 60 `option(AIM_QC_<PROG> ... OFF)` toggles (plus control flags `AIM_QC_ALL` and `AIM_QC_STAGE_ONLY`, `OFF` by default for public scientists building standalone `libaim`).
 - Enabled hosts clone `${AIM_QC_GIT_BASE_URL}/<repo>.git` (`branch aim` by default) into `${AIM_QC_CACHE_DIR}` (`build/_qc_repos`) and build out-of-source with `-j ${AIM_QC_BUILD_JOBS}`, never mutating the host's own checkout.
 - **Build Parallelism Caps:** Local Linux host builds use `-j 8` (`MPI OFF` where serial queue throughput is higher, e.g., `ChronusQ`); remote `RelWithDebInfo` QC builds use `-j 8` on the macOS arm64 host (Apple Clang for `aim`, MacPorts/system Fortran for QC hosts), `-j 4` on the WSL2 host, and `-j 1` on each BSD VM.
 
