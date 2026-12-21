@@ -1236,7 +1236,7 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_fields_at(
     double e[3][AIM_4C_PAIR_E_CAP];
     for (int32_t mu = 0; mu < d->n_prims; ++mu) {
         for (int32_t nu = 0; nu < d->n_prims; ++nu) {
-            aim_4c_pair_kernel kernel;
+            aim_4c_pair_kernel kernel = {0};
             const size_t pair = (size_t)mu * (size_t)d->n_prims + (size_t)nu;
             const aim_4c_pair_product *product = cache ? &cache->products[pair].product : NULL;
             if (radial_cache) {
