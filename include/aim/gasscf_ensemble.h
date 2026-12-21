@@ -48,12 +48,34 @@ AIM_API int32_t aim_gasscf_ensemble_symmetry_catalog_create(
     aim_ctx *ctx,
     const aim_wfn *seed_wfn,
     aim_gasscf_ensemble_symmetry_catalog **catalog_out);
+/* Build identities for the exact finite stabilizer of the orbital spaces
+ * selected by `space_spec`, using the same basis reconstruction, automatic
+ * GAS selection and orbital-space closure checks as the joint solver. For an
+ * automatic GAS layout, set `space_spec->multiplicity` to the scalar target
+ * multiplicity, or to the largest multiplicity requested by a later ensemble;
+ * explicit GAS layouts do not use that field to choose the spaces. Solver
+ * tolerances and accept_unconverged do not affect this catalog. The query does
+ * not solve CI roots. Exact continuous axial stabilizers and uncertifiable
+ * finite subgroups return AIM_ERR_UNSUPPORTED. The original seed-only catalog
+ * remains the query for the full certified finite Hamiltonian group. */
+AIM_API int32_t aim_gasscf_ensemble_symmetry_catalog_create_for_spec(
+    aim_ctx *ctx,
+    const aim_wfn *seed_wfn,
+    const aim_gasscf_spec *space_spec,
+    aim_gasscf_ensemble_symmetry_catalog **catalog_out);
 AIM_API void aim_gasscf_ensemble_symmetry_catalog_destroy(
     aim_gasscf_ensemble_symmetry_catalog *catalog);
 AIM_API size_t aim_gasscf_ensemble_symmetry_catalog_irrep_count(
     const aim_gasscf_ensemble_symmetry_catalog *catalog);
 AIM_API int32_t aim_gasscf_ensemble_symmetry_catalog_operation_count(
     const aim_gasscf_ensemble_symmetry_catalog *catalog);
+/* Parent geometry metadata is separate from the finite identity group. An
+ * order of -1 denotes an exact continuous axial parent; the operation count
+ * remains the finite subgroup whose irrep tokens appear in this catalog. */
+AIM_API const char *aim_gasscf_ensemble_symmetry_catalog_parent_group(
+    const aim_gasscf_ensemble_symmetry_catalog *catalog);
+AIM_API int32_t aim_gasscf_ensemble_symmetry_catalog_parent_order(
+    const aim_gasscf_ensemble_symmetry_catalog *catalog); /* -1 for an exact continuous axial parent */
 AIM_API int32_t aim_gasscf_ensemble_symmetry_catalog_identity(
     const aim_gasscf_ensemble_symmetry_catalog *catalog,
     size_t index,
@@ -84,7 +106,16 @@ enum aim_gasscf_root_ordinal_kind {
  * verbatim, including exact zero (and is the value stored in the RDM state
  * catalog's ensemble_weight); normalized weights are derived by the spec.
  * A zero-weight request remains a requested state and is solved/reported, while
- * contributing zero to the state-average objective and aggregate RDMs.
+ * contributing zero to the state-average objective and aggregate RDMs. Only
+ * positive-weight requests determine the ensemble symmetry and its required
+ * complete, equally weighted partner closure; a tracked zero-weight root does
+ * not reduce that weighted state symmetry.
+ * For finite groups, a request with an explicit irrep/component also requires
+ * the common orbital frame to retain the full certified orbital/GAS action
+ * that defines its exact CI projector. This is a frame-feasibility condition
+ * even when the request has zero weight; zero weight still contributes no
+ * objective or ensemble RDM weight. Unlabelled roots may follow a smaller
+ * certified positive-weight state subgroup.
  *
  * `selected` selects this pure state as the preferred state-specific export.
  * It does not control ensemble membership or weight. At most one request may
@@ -108,7 +139,7 @@ typedef struct aim_gasscf_state_request {
 } aim_gasscf_state_request;
 
 typedef struct aim_gasscf_ensemble_options {
-    int32_t require_symmetry_restored; /* 0 permits individual components; 1 requires complete equal-weight partners */
+    int32_t require_symmetry_restored; /* 1 requires complete equal-weight partners among positive-weight requests */
 } aim_gasscf_ensemble_options;
 
 /* The common active-space and convergence settings are copied. Its
@@ -180,7 +211,7 @@ typedef struct aim_gasscf_ensemble_state_info {
 
 typedef struct aim_gasscf_ensemble_report {
     int32_t converged;
-    int32_t symmetry_restored;        /* complete, equally weighted partner multiplets were used and verified */
+    int32_t symmetry_restored;        /* positive-weight partner multiplets were complete, equal-weight and verified */
     int32_t iterations;
     size_t n_states;
     int32_t n_inactive;

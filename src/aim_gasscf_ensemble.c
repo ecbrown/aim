@@ -46,13 +46,67 @@ typedef struct aim_gasscf_ensemble_symmetry_entry {
 
 struct aim_gasscf_ensemble_symmetry_catalog {
     char group[16];
+    char parent_group[16];
     char fingerprint[AIM_SYM_REP_FINGERPRINT_CAP];
     int32_t operation_count;
+    int32_t parent_order;
     size_t irrep_count;
     aim_gasscf_ensemble_symmetry_entry *irrep;
 };
 
-int32_t aim_gasscf_ensemble_symmetry_catalog_create(
+AIM_INTERNAL int32_t aim_gasscf_ensemble_symmetry_catalog_from_rep_internal(
+    const aim_sym_rep *rep, const char *group, int32_t operation_count,
+    const char *parent_group, int32_t parent_order,
+    aim_gasscf_ensemble_symmetry_catalog **catalog_out)
+{
+    if (!catalog_out) return AIM_ERR_ARG;
+    *catalog_out = NULL;
+    if (!rep || !group || !group[0] || !parent_group || !parent_group[0] ||
+        operation_count < 1 || parent_order == 0 || parent_order < -1) return AIM_ERR_ARG;
+    const size_t group_length = strlen(group);
+    const size_t parent_group_length = strlen(parent_group);
+    const int32_t n_irrep = aim_sym_rep_n_irrep(rep);
+    if (group_length >= sizeof(((aim_gasscf_ensemble_symmetry_catalog *)0)->group) ||
+        parent_group_length >= sizeof(((aim_gasscf_ensemble_symmetry_catalog *)0)->parent_group) || n_irrep < 1)
+        return AIM_ERR_UNSUPPORTED;
+    aim_gasscf_ensemble_symmetry_catalog *catalog =
+        (aim_gasscf_ensemble_symmetry_catalog *)calloc(1u, sizeof(*catalog));
+    if (!catalog) return AIM_ERR_NOMEM;
+    catalog->irrep = (aim_gasscf_ensemble_symmetry_entry *)calloc((size_t)n_irrep, sizeof(*catalog->irrep));
+    if (!catalog->irrep) {
+        aim_gasscf_ensemble_symmetry_catalog_destroy(catalog);
+        return AIM_ERR_NOMEM;
+    }
+    catalog->irrep_count = (size_t)n_irrep;
+    catalog->operation_count = operation_count;
+    catalog->parent_order = parent_order;
+    snprintf(catalog->group, sizeof(catalog->group), "%s", group);
+    snprintf(catalog->parent_group, sizeof(catalog->parent_group), "%s", parent_group);
+    int32_t rc = AIM_OK;
+    for (int32_t ir = 0; ir < n_irrep && rc == AIM_OK; ++ir) {
+        char fingerprint[AIM_SYM_REP_FINGERPRINT_CAP];
+        aim_gasscf_ensemble_symmetry_entry *entry = &catalog->irrep[ir];
+        rc = aim_sym_rep_identity(rep, ir, fingerprint, sizeof(fingerprint), entry->irrep,
+            sizeof(entry->irrep), &entry->dimension, &entry->partner_count);
+        if (rc != AIM_OK) break;
+        if (ir == 0) snprintf(catalog->fingerprint, sizeof(catalog->fingerprint), "%s", fingerprint);
+        else if (strcmp(catalog->fingerprint, fingerprint) != 0) {
+            (void)aim_error_detail_set("generated irrep identities disagree on the certified group fingerprint");
+            rc = AIM_ERR_PRECISION;
+            break;
+        }
+        const int32_t schur_dim = aim_sym_rep_irrep_schur_dim(rep, ir);
+        entry->component_count = schur_dim == 1 ? entry->dimension : 0;
+    }
+    if (rc == AIM_OK) {
+        *catalog_out = catalog;
+        return AIM_OK;
+    }
+    aim_gasscf_ensemble_symmetry_catalog_destroy(catalog);
+    return rc;
+}
+
+static int32_t aim_gasscf_ensemble_symmetry_catalog_create_basis(
     aim_ctx *ctx,
     const aim_wfn *seed_wfn,
     aim_gasscf_ensemble_symmetry_catalog **catalog_out)
@@ -109,7 +163,6 @@ int32_t aim_gasscf_ensemble_symmetry_catalog_create(
     aim_ints *ints = NULL;
     aim_gas_sym *sym = NULL;
     aim_sym_rep *rep = NULL;
-    aim_gasscf_ensemble_symmetry_catalog *catalog = NULL;
     int32_t rc = AIM_ERR_NOMEM;
     if (!S || !T || !V || !h) goto done;
 
@@ -130,40 +183,77 @@ int32_t aim_gasscf_ensemble_symmetry_catalog_create(
     }
     rc = aim_gas_sym_rep_create(sym, &rep);
     if (rc != AIM_OK) goto done;
-    const int32_t n_irrep = aim_sym_rep_n_irrep(rep);
-    if (n_irrep < 1) { rc = AIM_ERR_UNSUPPORTED; goto done; }
-    catalog = (aim_gasscf_ensemble_symmetry_catalog *)calloc(1u, sizeof(*catalog));
-    if (!catalog) { rc = AIM_ERR_NOMEM; goto done; }
-    catalog->irrep = (aim_gasscf_ensemble_symmetry_entry *)calloc((size_t)n_irrep, sizeof(*catalog->irrep));
-    if (!catalog->irrep) { rc = AIM_ERR_NOMEM; goto done; }
-    catalog->irrep_count = (size_t)n_irrep;
-    catalog->operation_count = sym_report->n_verified;
-    snprintf(catalog->group, sizeof(catalog->group), "%s", sym_report->label);
-    for (int32_t ir = 0; ir < n_irrep; ++ir) {
-        char fingerprint[AIM_SYM_REP_FINGERPRINT_CAP];
-        aim_gasscf_ensemble_symmetry_entry *entry = &catalog->irrep[ir];
-        rc = aim_sym_rep_identity(rep, ir, fingerprint, sizeof(fingerprint), entry->irrep,
-            sizeof(entry->irrep), &entry->dimension, &entry->partner_count);
-        if (rc != AIM_OK) goto done;
-        if (ir == 0) snprintf(catalog->fingerprint, sizeof(catalog->fingerprint), "%s", fingerprint);
-        else if (strcmp(catalog->fingerprint, fingerprint) != 0) {
-            (void)aim_error_detail_set("generated irrep identities disagree on the certified group fingerprint");
-            rc = AIM_ERR_PRECISION;
-            goto done;
-        }
-        const int32_t schur_dim = aim_sym_rep_irrep_schur_dim(rep, ir);
-        entry->component_count = schur_dim == 1 ? entry->dimension : 0;
-    }
-    *catalog_out = catalog;
-    catalog = NULL;
-    rc = AIM_OK;
+    rc = aim_gasscf_ensemble_symmetry_catalog_from_rep_internal(
+        rep, sym_report->label, sym_report->n_verified, sym_report->label,
+        sym_report->n_verified, catalog_out);
 
 done:
-    aim_gasscf_ensemble_symmetry_catalog_destroy(catalog);
     aim_sym_rep_destroy(rep);
     aim_gas_sym_destroy(sym);
     aim_ints_destroy(ints);
     free(S); free(T); free(V); free(h);
+    return rc;
+}
+
+int32_t aim_gasscf_ensemble_symmetry_catalog_create(
+    aim_ctx *ctx,
+    const aim_wfn *seed_wfn,
+    aim_gasscf_ensemble_symmetry_catalog **catalog_out)
+{
+    aim_error_detail_clear();
+    if (!catalog_out) return AIM_ERR_ARG;
+    *catalog_out = NULL;
+    if (!ctx || !seed_wfn) return AIM_ERR_ARG;
+    aim_wfn *owned_seed = NULL;
+    const aim_wfn *basis_seed = NULL;
+    int32_t rc = aim_rsp_recontract_wfx_basis_ext(seed_wfn, 1, &owned_seed, &basis_seed);
+    if (rc == AIM_OK && basis_seed)
+        rc = aim_gasscf_ensemble_symmetry_catalog_create_basis(ctx, basis_seed, catalog_out);
+    else if (rc == AIM_OK) {
+        rc = AIM_ERR_PRECISION;
+        (void)aim_error_detail_set("symmetry identity discovery could not establish an exact contracted AO basis");
+    } else {
+        const char *cause = aim_last_error_detail();
+        if (cause && cause[0])
+            (void)aim_error_detail_set("symmetry identity discovery basis reconstruction failed: %.135s", cause);
+        else
+            (void)aim_error_detail_set("symmetry identity discovery basis reconstruction failed (status %d)", (int)rc);
+    }
+    aim_wfn_destroy(owned_seed);
+    return rc;
+}
+
+int32_t aim_gasscf_ensemble_symmetry_catalog_create_for_spec(
+    aim_ctx *ctx,
+    const aim_wfn *seed_wfn,
+    const aim_gasscf_spec *space_spec,
+    aim_gasscf_ensemble_symmetry_catalog **catalog_out)
+{
+    aim_error_detail_clear();
+    if (!catalog_out) return AIM_ERR_ARG;
+    *catalog_out = NULL;
+    if (!ctx || !seed_wfn || !space_spec) return AIM_ERR_ARG;
+    aim_wfn *owned_seed = NULL;
+    const aim_wfn *basis_seed = NULL;
+    int32_t rc = aim_rsp_recontract_wfx_basis_ext(seed_wfn, 1, &owned_seed, &basis_seed);
+    if (rc == AIM_OK && basis_seed)
+        rc = aim_gasscf_ensemble_symmetry_catalog_create_for_spec_internal(
+            ctx, basis_seed, space_spec, catalog_out);
+    else if (rc == AIM_OK) {
+        rc = AIM_ERR_PRECISION;
+        (void)aim_error_detail_set("GASSCF active-space symmetry discovery could not establish an exact contracted AO basis");
+    } else {
+        const char *cause = aim_last_error_detail();
+        if (cause && cause[0])
+            (void)aim_error_detail_set("GASSCF active-space symmetry basis reconstruction failed: %.125s", cause);
+        else
+            (void)aim_error_detail_set("GASSCF active-space symmetry basis reconstruction failed (status %d)", (int)rc);
+    }
+    if (rc != AIM_OK) {
+        aim_gasscf_ensemble_symmetry_catalog_destroy(*catalog_out);
+        *catalog_out = NULL;
+    }
+    aim_wfn_destroy(owned_seed);
     return rc;
 }
 
@@ -184,6 +274,18 @@ int32_t aim_gasscf_ensemble_symmetry_catalog_operation_count(
     const aim_gasscf_ensemble_symmetry_catalog *catalog)
 {
     return catalog ? catalog->operation_count : 0;
+}
+
+const char *aim_gasscf_ensemble_symmetry_catalog_parent_group(
+    const aim_gasscf_ensemble_symmetry_catalog *catalog)
+{
+    return catalog ? catalog->parent_group : NULL;
+}
+
+int32_t aim_gasscf_ensemble_symmetry_catalog_parent_order(
+    const aim_gasscf_ensemble_symmetry_catalog *catalog)
+{
+    return catalog ? catalog->parent_order : 0;
 }
 
 int32_t aim_gasscf_ensemble_symmetry_catalog_identity(
@@ -294,12 +396,14 @@ static int aim_gasscf_ensemble_partner_closure(
 {
     for (size_t i = 0u; i < n_states; ++i) {
         const aim_gasscf_state_request *request = &states[i];
+        if (request->raw_weight == 0.0) continue;
         if (!request->symmetry_group || !request->irrep || request->irrep_dimension < 1 ||
             request->ordinal_kind == AIM_GASSCF_ORDINAL_UNSPECIFIED) return 0;
         if (request->irrep_dimension > 1 && !request->symmetry_fingerprint) return 0;
         if (request->irrep_dimension == 1) continue;
         size_t partner_count = 0u;
         for (size_t j = 0u; j < n_states; ++j) {
+            if (states[j].raw_weight == 0.0) continue;
             if (!aim_gasscf_ensemble_same_family(request, &states[j])) continue;
             if (request->raw_weight != states[j].raw_weight) return 0;
             ++partner_count;
@@ -314,6 +418,7 @@ static int aim_gasscf_ensemble_spec_partner_closure(const aim_gasscf_ensemble_sp
     if (!spec) return 0;
     for (size_t i = 0u; i < spec->n_states; ++i) {
         const aim_gasscf_state_request *request = &spec->states[i].request;
+        if (request->raw_weight == 0.0) continue;
         if (!request->symmetry_group || !request->irrep || request->irrep_dimension < 1 ||
             request->ordinal_kind == AIM_GASSCF_ORDINAL_UNSPECIFIED) return 0;
         if (request->irrep_dimension > 1 && !request->symmetry_fingerprint) return 0;
@@ -321,6 +426,7 @@ static int aim_gasscf_ensemble_spec_partner_closure(const aim_gasscf_ensemble_sp
         size_t partner_count = 0u;
         for (size_t j = 0u; j < spec->n_states; ++j) {
             const aim_gasscf_state_request *partner = &spec->states[j].request;
+            if (partner->raw_weight == 0.0) continue;
             if (!aim_gasscf_ensemble_same_family(request, partner)) continue;
             if (request->raw_weight != partner->raw_weight) return 0;
             ++partner_count;
@@ -799,6 +905,15 @@ const aim_wfn *aim_gasscf_ensemble_result_state_wfn(const aim_gasscf_ensemble_re
 {
     if (!result || index >= result->n_states) return NULL;
     return result->state_wfns[index];
+}
+
+aim_wfn *aim_gasscf_ensemble_result_take_state_wfn(
+    aim_gasscf_ensemble_result *result, size_t index)
+{
+    if (!result || index >= result->n_states) return NULL;
+    aim_wfn *wfn = result->state_wfns[index];
+    result->state_wfns[index] = NULL;
+    return wfn;
 }
 
 const aim_wfn *aim_gasscf_ensemble_result_aggregate_wfn(const aim_gasscf_ensemble_result *result)

@@ -629,6 +629,144 @@ static int td_aggregate_rdm_traces(const aim_wfn *wfn)
     return ok && have_one && have_two;
 }
 
+static int td_mixed_spin_hvp_equivalence(
+    aim_ctx *ctx, aim_wfn *seed,
+    const aim_gasscf_ensemble_symmetry_identity *a1_identity,
+    const aim_gasscf_ensemble_symmetry_identity *t2_identity,
+    const aim_gasscf_spec *common)
+{
+    if (!ctx || !seed || !a1_identity || !t2_identity || !common) return 1;
+    aim_gasscf_state_request requests[4];
+    memset(requests, 0, sizeof(requests));
+    requests[0] = (aim_gasscf_state_request){
+        .has_state_id = 1, .state_id = 699,
+        .has_multiplicity = 1, .multiplicity = 1,
+        .symmetry_group = a1_identity->symmetry_group,
+        .symmetry_fingerprint = a1_identity->symmetry_fingerprint,
+        .irrep = a1_identity->irrep,
+        .irrep_dimension = a1_identity->irrep_dimension, .irrep_component = 0,
+        .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 0, .ordinal_index_base = 0,
+        .raw_weight = 2.0, .selected = 0
+    };
+    for (int32_t component = 0; component < 3; ++component) {
+        requests[component + 1] = (aim_gasscf_state_request){
+            .has_state_id = 1, .state_id = 700 + component,
+            .has_multiplicity = 1, .multiplicity = 3,
+            .symmetry_group = t2_identity->symmetry_group,
+            .symmetry_fingerprint = t2_identity->symmetry_fingerprint,
+            .irrep = t2_identity->irrep,
+            .irrep_dimension = t2_identity->irrep_dimension, .irrep_component = component,
+            .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 0, .ordinal_index_base = 0,
+            .raw_weight = 1.0, .selected = component == 0
+        };
+    }
+    const aim_gasscf_ensemble_options options = {.require_symmetry_restored = 1};
+    aim_gasscf_ensemble_spec *spec = NULL;
+    const int32_t spec_rc = aim_gasscf_ensemble_spec_create(common, 4u, requests, &options, &spec);
+    if (spec_rc != AIM_OK || !spec) {
+        fprintf(stderr, "Td mixed singlet/triplet HVP equivalence spec failed\n");
+        aim_gasscf_ensemble_spec_destroy(spec);
+        return 1;
+    }
+    aim_gasscf_ensemble_report report = {0};
+    aim_gasscf_ensemble_result *result = NULL;
+    int64_t comparisons = 0;
+    double maximum_defect = INFINITY;
+    int32_t saw_orbital = 0, saw_ci = 0;
+    int64_t explicit_calls = 0;
+    double explicit_maximum_defect = INFINITY;
+    double explicit_masked_effect = 0.0;
+    int32_t explicit_saw_subgroup = 0, explicit_saw_parent_mixing = 0;
+    int64_t symmetry_checks = 0;
+    double symmetry_maximum_defect = INFINITY;
+    aim_gasscf_test_hvp_reference_verify_begin(ctx);
+    result = aim_wfn_run_gasscf_ensemble(ctx, seed, spec, &report);
+    const int32_t verify_rc = aim_gasscf_test_hvp_reference_verify_end(
+        ctx, &comparisons, &maximum_defect, &saw_orbital, &saw_ci,
+        &explicit_calls, &explicit_maximum_defect, &explicit_masked_effect,
+        &explicit_saw_subgroup, &explicit_saw_parent_mixing,
+        &symmetry_checks, &symmetry_maximum_defect);
+    if (verify_rc != AIM_OK || !result || !report.converged || !report.symmetry_restored ||
+        report.n_states != 4u || report.n_active_electrons != 2 ||
+        !report.has_orbital_grad_max || report.orbital_grad_max > common->grad_tol ||
+        !aim_gasscf_ensemble_result_aggregate_wfn(result) ||
+        comparisons < 1 || !saw_orbital || !saw_ci || maximum_defect > 2e-10 ||
+        symmetry_checks < 1 || symmetry_maximum_defect > 2e-8) {
+        fprintf(stderr,
+            "Td mixed-spin fused/reference HVP failed: status=%d result=%d restored=%d roots=%zu "
+            "calls=%lld orb=%d ci=%d defect=%.3e symmetric=%lld/%.3e subgroup-oracle=%lld/%d/%d/%.3e mask-effect=%.3e detail=%s\n",
+            (int)verify_rc, result != NULL, report.symmetry_restored, report.n_states,
+            (long long)comparisons, (int)saw_orbital, (int)saw_ci, maximum_defect,
+            (long long)symmetry_checks, symmetry_maximum_defect,
+            (long long)explicit_calls, (int)explicit_saw_subgroup,
+            (int)explicit_saw_parent_mixing, explicit_maximum_defect, explicit_masked_effect, report.detail);
+        aim_gasscf_ensemble_result_destroy(result);
+        aim_gasscf_ensemble_spec_destroy(spec);
+        return 1;
+    }
+    double triplet_energy = 0.0;
+    for (size_t i = 0; i < 4u; ++i) {
+        aim_gasscf_ensemble_state_info info;
+        if (aim_gasscf_ensemble_result_state_info(result, i, &info) != AIM_OK ||
+            !info.solved || !info.converged || info.status != AIM_OK ||
+            !info.has_physical_energy || !info.has_s2_expectation ||
+            !info.has_resolved_sector_ordinal || info.resolved_sector_ordinal != 0) {
+            fprintf(stderr, "Td mixed-spin HVP state %zu lost its converged root identity\n", i);
+            aim_gasscf_ensemble_result_destroy(result);
+            aim_gasscf_ensemble_spec_destroy(spec);
+            return 1;
+        }
+        const double expected_weight = i == 0u ? 0.4 : 0.2;
+        const double expected_s2 = i == 0u ? 0.0 : 2.0;
+        const aim_gasscf_ensemble_symmetry_identity *expected_identity = i == 0u ? a1_identity : t2_identity;
+        const char *expected_irrep = expected_identity->irrep;
+        if (!info.resolved_irrep || strcmp(info.resolved_irrep, expected_irrep) != 0 ||
+            !info.resolved_symmetry_group || strcmp(info.resolved_symmetry_group, "Td") != 0 ||
+            !info.resolved_symmetry_fingerprint ||
+            strcmp(info.resolved_symmetry_fingerprint, expected_identity->symmetry_fingerprint) != 0 ||
+            info.state_id != (i == 0u ? 699 : 699 + (int64_t)i) ||
+            !info.has_multiplicity || info.multiplicity != (i == 0u ? 1 : 3) ||
+            fabs(info.raw_weight - (i == 0u ? 2.0 : 1.0)) > 1e-14 ||
+            fabs(info.normalized_weight - expected_weight) > 2e-14 ||
+            fabs(info.s2_expectation - expected_s2) > 1e-8 ||
+            (i == 0u ? info.irrep_dimension != 1 || info.irrep_component != 0
+                     : info.irrep_dimension != 3 || info.irrep_component != (int32_t)(i - 1u))) {
+            fprintf(stderr, "Td mixed-spin HVP state %zu changed its exact spin/irrep/weight identity\n", i);
+            aim_gasscf_ensemble_result_destroy(result);
+            aim_gasscf_ensemble_spec_destroy(spec);
+            return 1;
+        }
+        if (i == 1u) triplet_energy = info.physical_energy_hartree;
+        if (i > 1u && fabs(info.physical_energy_hartree - triplet_energy) > 2e-8) {
+            fprintf(stderr, "Td mixed-spin complete T2 partner energies split\n");
+            aim_gasscf_ensemble_result_destroy(result);
+            aim_gasscf_ensemble_spec_destroy(spec);
+            return 1;
+        }
+    }
+    if (explicit_calls < 1 || !explicit_saw_subgroup ||
+        !explicit_saw_parent_mixing || explicit_maximum_defect > 2e-10 || explicit_masked_effect <= 1e-10) {
+        fprintf(stderr,
+            "Td subgroup full-contraction oracle missing: calls=%lld proper=%d parent-mixing=%d defect=%.3e mask-effect=%.3e\n",
+            (long long)explicit_calls, (int)explicit_saw_subgroup,
+            (int)explicit_saw_parent_mixing, explicit_maximum_defect, explicit_masked_effect);
+        aim_gasscf_ensemble_result_destroy(result);
+        aim_gasscf_ensemble_spec_destroy(spec);
+        return 1;
+    }
+    printf("  Td mixed singlet A1 + equal-weight triplet T2: %lld fused/reference HVP comparisons, max defect %.3e",
+           (long long)comparisons, maximum_defect);
+    printf("; %lld projected-HVP bilinear checks, max defect %.3e",
+           (long long)symmetry_checks, symmetry_maximum_defect);
+    printf("; %lld explicit subgroup frame/derivative contractions, max defect %.3e, masked effect %.3e",
+        (long long)explicit_calls, explicit_maximum_defect, explicit_masked_effect);
+    putchar('\n');
+    aim_gasscf_ensemble_result_destroy(result);
+    aim_gasscf_ensemble_spec_destroy(spec);
+    return 0;
+}
+
+
 /* Run the production joint orbital/CI ensemble solver on a formal CH4^(8+)
  * CASSCF(2,6) finite-basis model. The active orbital span is the carbon-centred s+d
  * block, A1 + E + T2; the orthogonal complement is the four hydrogen s
@@ -1075,6 +1213,7 @@ static int td_joint_gasscf(aim_ctx *ctx, const cage *p)
            "4 states, iterations %d, orbital gradient %.3e, aggregate energy %.12f\n",
            singlet_rank, mixed_report.iterations, mixed_report.orbital_grad_max,
            mixed_report.aggregate_energy_hartree);
+    if (td_mixed_spin_hvp_equivalence(ctx, seed, &singlet_identity, &t2_identity, &common) != 0) goto done;
     status = 0;
 
 done:

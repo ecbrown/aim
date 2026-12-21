@@ -1213,6 +1213,18 @@ target_include_directories(test_atomic_ci_gas_ladder_c PRIVATE src tests)
 aim_apply_c_flags(test_atomic_ci_gas_ladder_c FALSE)
 add_test(NAME c_atomic_ci_gas_ladder_quick COMMAND test_atomic_ci_gas_ladder_c quick)
 add_test(NAME c_atomic_ci_gas_ladder_slow COMMAND test_atomic_ci_gas_ladder_c slow)
+add_executable(test_atomic_gasscf_canary_c tests/test_atomic_gasscf_canary.c)
+target_link_libraries(test_atomic_gasscf_canary_c PRIVATE aim_static)
+target_include_directories(test_atomic_gasscf_canary_c PRIVATE src tests)
+aim_apply_c_flags(test_atomic_gasscf_canary_c FALSE)
+add_test(NAME c_atomic_gasscf_canary COMMAND test_atomic_gasscf_canary_c)
+# The hosted copy repeats all public atomic/GASSCF checks; only private HVP instrumentation stays modular.
+add_executable(test_atomic_gasscf_canary_hosted_c tests/test_atomic_gasscf_canary.c)
+target_link_libraries(test_atomic_gasscf_canary_hosted_c PRIVATE aim_hosted)
+target_include_directories(test_atomic_gasscf_canary_hosted_c PRIVATE tests)
+target_compile_definitions(test_atomic_gasscf_canary_hosted_c PRIVATE AIM_ATOMIC_GASSCF_CANARY_HOSTED=1)
+aim_apply_c_flags(test_atomic_gasscf_canary_hosted_c FALSE)
+add_test(NAME c_atomic_gasscf_canary_hosted COMMAND test_atomic_gasscf_canary_hosted_c radial)
 
 aim_add_c_test_pair(c_linalg linalg)
 aim_add_c_test_pair(c_lp64_ilp64 lp64_ilp64)
@@ -2657,7 +2669,7 @@ add_executable(test_gasscf_sym_c tests/test_gasscf_sym.c)
 target_link_libraries(test_gasscf_sym_c PRIVATE aim_static)
 target_include_directories(test_gasscf_sym_c PRIVATE src)
 aim_apply_c_flags(test_gasscf_sym_c FALSE)
-foreach(_aim_gasscf_sym_case water ethylene ethylene_noisy n2 n2_66 o2 ch2 oh_pi methane_ras ch3_default ch3_converged honest constraint_io ci_model projection_error)
+foreach(_aim_gasscf_sym_case water ethylene ethylene_noisy n2 n2_66 o2 ch2 oh_pi methane_ras ch3_default ch3_converged subgroup_catalog honest constraint_io ci_model projection_error action_tolerance)
   add_test(NAME c_gasscf_sym_${_aim_gasscf_sym_case} COMMAND test_gasscf_sym_c ${_aim_gasscf_sym_case})
   list(APPEND AIM_GASSCF_SYM_TESTS c_gasscf_sym_${_aim_gasscf_sym_case})
 endforeach()
@@ -2920,10 +2932,11 @@ set(AIM_LONG_TESTS c_keith_bader_oviedo_corpus c_observables_aromaticity c_examp
 # The explicit axial ROHF full-group target remains a 0.0.5 preview; keep its exact assertion in opt-in c_scf_state_rohf.
 set(AIM_EXPERIMENTAL_TESTS c_crystals c_crystal_ias_grid c_hehp_tail_diagnostic c_h4_coulomb_explosion
     c_h4_fedvr_internal c_h4_fedvr_packet_internal c_h4_fedvr_ladder_internal
-    c_h4_fedvr_physical_ladder_internal c_h4_scale_fedvr c_scf_state_rohf)
+    c_h4_fedvr_physical_ladder_internal c_h4_scale_fedvr c_scf_state_rohf c_atomic_gasscf_canary)
 list(APPEND _aim_worker_tests c_hehp_tail_diagnostic c_h2p_lchem c_loader_4c_li2 c_basin_entries c_test_threads
      c_h4_coulomb_explosion c_h4_fedvr_internal c_h4_fedvr_packet_internal c_h4_fedvr_ladder_internal
      c_h4_fedvr_physical_ladder_internal
+     c_atomic_gasscf_canary
      c_4c_adaptive_two_internal c_4c_adaptive_three_internal c_4c_adaptive_held_internal c_4c_adaptive_regional_d3h_internal
      c_4c_adaptive_project
      c_basin_flow_cancellation c_basin_population_tolerance c_params_subsystems c_verify_scratch
