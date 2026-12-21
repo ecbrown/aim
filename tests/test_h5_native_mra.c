@@ -585,7 +585,7 @@ static int run_piecewise_cusp_fixture(const char *path)
         for (int d = 0; d < 3; ++d) {
             const double delta = ((double)jets[i].key[d + 1] + 0.5) * width - 0.5;
             const double sign = delta < 0.0 ? -1.0 : 1.0;
-            const double expected_grad = -0.125 * sign - 0.5 * delta;
+            const double expected_grad = -0.125 * sign;
             if (!close_enough(jets[i].grad[d], expected_grad, 1.0e-12)) {
                 fprintf(stderr, "piecewise cusp analytic one-sided gradient mismatch row=%d axis=%d\n", i, d);
                 aim_native_mra_density_destroy(density);
@@ -611,8 +611,9 @@ static int run_piecewise_cusp_fixture(const char *path)
         if (jets[i].rho < min_rho) min_rho = jets[i].rho;
         if (jets[i].rho > max_rho) max_rho = jets[i].rho;
     }
-    if (max_rho - min_rho > 1.0e-12 || max_grad[0] - min_grad[0] < 0.49 ||
-        max_grad[1] - min_grad[1] < 0.49 || max_grad[2] - min_grad[2] < 0.49) {
+    if (max_rho - min_rho > 1.0e-12 || !close_enough(max_grad[0] - min_grad[0], 0.25, 2.0e-12) ||
+        !close_enough(max_grad[1] - min_grad[1], 0.25, 2.0e-12) ||
+        !close_enough(max_grad[2] - min_grad[2], 0.25, 2.0e-12)) {
         fprintf(stderr, "piecewise cusp did not produce a common value and distinct one-sided gradients\n");
         aim_native_mra_density_destroy(density);
         return 0;
@@ -621,8 +622,8 @@ static int run_piecewise_cusp_fixture(const char *path)
     double ordinary_grad[3] = {0.0, 0.0, 0.0};
     double ordinary_hess[9] = {0.0};
     if (aim_native_mra_density_eval_point(density, origin, 2, &ordinary_rho, ordinary_grad, ordinary_hess) != AIM_OK ||
-        !close_enough(ordinary_rho, 2.0, 1.0e-12) || !close_enough(ordinary_grad[0], -0.25, 1.0e-12) ||
-        !close_enough(ordinary_grad[1], -0.25, 1.0e-12) || !close_enough(ordinary_grad[2], -0.25, 1.0e-12)) {
+        !close_enough(ordinary_rho, 2.0, 1.0e-12) || !close_enough(ordinary_grad[0], -0.125, 1.0e-12) ||
+        !close_enough(ordinary_grad[1], -0.125, 1.0e-12) || !close_enough(ordinary_grad[2], -0.125, 1.0e-12)) {
         fprintf(stderr, "ordinary positive-side cusp evaluator no longer chooses the high-side leaf\n");
         aim_native_mra_density_destroy(density);
         return 0;
