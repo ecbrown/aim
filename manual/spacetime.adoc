@@ -25,6 +25,108 @@ n^\mu h_\mu{}^\nu\partial_\nu\rho_u=0,
 
 where latexmath:[n^\mu u_\mu=0] and latexmath:[n^\mu] is the outward unit normal within the slice. The tensor latexmath:[h^\mu{}_\nu] projects onto directions orthogonal to latexmath:[u]. In the observer's rest coordinates the condition is the ordinary spatial normal derivative latexmath:[\mathbf n\cdot\nabla\rho_u=0]. The large and small spinor components both contribute to the density.
 
+=== Variation of the electromagnetic potential
+
+The action contains matter and electromagnetic fields. Varying the potential gives the electromagnetic equation, while varying the full matter field gives the matter equation and its boundary term. To see the calculation, use the local Dirac–Maxwell block in units with latexmath:[\hbar=c=1] and rationalized electromagnetic units for this subsection. With the metric specified above, let latexmath:[D_\mu\psi=(\partial_\mu+iqA_\mu)\psi], latexmath:[D_\mu\bar\psi=(\partial_\mu-iqA_\mu)\bar\psi], and latexmath:[F_{\mu\nu}=\partial_\mu A_\nu-\partial_\nu A_\mu]. The charge is latexmath:[q] with its physical sign. Repeated spacetime indices are summed. Here latexmath:[A_\mu] is the covariant four-potential.
+
+[stem]
+++++
+\begin{aligned}
+\mathcal L_{\mathrm D}&=\frac{i}{2}\bigl(\bar\psi\gamma^\mu D_\mu\psi
+ -(D_\mu\bar\psi)\gamma^\mu\psi\bigr)-m\bar\psi\psi,\\
+\mathcal L_{\mathrm M}&=-\frac14 F_{\mu\nu}F^{\mu\nu}.
+\end{aligned}
+++++
+
+[sidebar]
+.Mathematical help — varying an antisymmetric field
+****
+Keep the matter field fixed and vary latexmath:[A_\mu]. Differentiate the squared field by the product rule; the fixed metric permits raising or lowering an index without varying it:
+
+[stem]
+++++
+\begin{aligned}
+\delta\mathcal L_{\mathrm M}
+ &=-\frac14\bigl(\delta F_{\mu\nu} F^{\mu\nu}
+       +F_{\mu\nu}\delta F^{\mu\nu}\bigr)\\
+ &=-\frac12F^{\mu\nu}\delta F_{\mu\nu}\\
+ &=-\frac12 F^{\mu\nu}(\partial_\mu\delta A_\nu
+                         -\partial_\nu\delta A_\mu).
+\end{aligned}
+++++
+
+In the second term of the last line interchange the dummy indices latexmath:[\mu,\nu]. Since latexmath:[F^{\nu\mu}=-F^{\mu\nu}], both terms now have the same sign. The result is latexmath:[-F^{\mu\nu}\partial_\mu\delta A_\nu]. For the matter term the covariant derivatives change by latexmath:[\delta_A D_\mu\psi=iq\delta A_\mu\psi] and latexmath:[\delta_A D_\mu\bar\psi=-iq\delta A_\mu\bar\psi]. Substitution into the matter Lagrangian gives
+
+[stem]
+++++
+\begin{aligned}
+\delta_A\mathcal L_{\mathrm D}
+  &=\tfrac i2(iqJ^\mu\delta A_\mu+iqJ^\mu\delta A_\mu)\\
+  &=-qJ^\mu\delta A_\mu.
+\end{aligned}
+++++
+
+Next use precisely the same product rule as in integration by parts in <<sec-first-principles>>:
+
+[stem]
+++++
+\begin{aligned}
+\partial_\mu(F^{\mu\nu}\delta A_\nu)
+  &=(\partial_\mu F^{\mu\nu})\delta A_\nu
+     +F^{\mu\nu}\partial_\mu\delta A_\nu,\\
+-F^{\mu\nu}\partial_\mu\delta A_\nu
+  &=(\partial_\mu F^{\mu\nu})\delta A_\nu
+     -\partial_\mu(F^{\mu\nu}\delta A_\nu).
+\end{aligned}
+++++
+
+The derivative has moved from the trial potential to the field tensor. The last term remains a surface integral after applying the divergence theorem.
+****
+
+The complete variation in this block is therefore
+
+[stem]
+++++
+\delta_A(\mathcal L_{\mathrm D}+\mathcal L_{\mathrm M})
+=(\partial_\mu F^{\mu\nu}-qJ^\nu)\delta A_\nu
+-\partial_\mu(F^{\mu\nu}\delta A_\nu).
+++++
+
+For trial potentials supported in the interior, stationarity gives latexmath:[\partial_\mu F^{\mu\nu}=qJ^\nu]. Trial potentials that change regional boundary data also produce the indicated boundary integral. Quantum nuclear fields and their moment couplings contribute additional source terms when their action is varied. This worked calculation concerns the local electron–Maxwell block. The full chemical Lagrangian includes those other species and its stated no-pair construction, with the variation of any field-dependent projector requiring its own treatment.
+
+Now hold the potential fixed and vary the matter field. The Dirac action is bilinear in latexmath:[\psi,\bar\psi]. In the variation one may treat these as independent, equivalently varying the real and imaginary components of the field.
+
+[sidebar]
+.Mathematical help — transferring the derivative in the matter action
+****
+Vary latexmath:[\bar\psi] first, holding latexmath:[\psi] fixed. The covariant product rule is
+
+[stem]
+++++
+\partial_\mu(\delta\bar\psi\gamma^\mu\psi)
+=(D_\mu\delta\bar\psi)\gamma^\mu\psi
+ +\delta\bar\psi\gamma^\mu D_\mu\psi.
+++++
+
+The potential terms cancel in the sum on the right. Move the second term to the left and substitute that rearrangement for the derivative of the trial field in latexmath:[\delta_{\bar\psi}\mathcal L_{\mathrm D}]:
+
+[stem]
+++++
+\begin{aligned}
+\delta_{\bar\psi}\mathcal L_{\mathrm D}
+ &=\frac{i}{2}\bigl(\delta\bar\psi\gamma^\mu D_\mu\psi
+        -(D_\mu\delta\bar\psi)\gamma^\mu\psi\bigr)
+        -m\delta\bar\psi\psi\\
+ &=\delta\bar\psi(i\gamma^\mu D_\mu-m)\psi
+    -\frac{i}{2}\partial_\mu(\delta\bar\psi\gamma^\mu\psi).
+\end{aligned}
+++++
+
+Interior trial fields give the Dirac equation latexmath:[(i\gamma^\mu D_\mu-m)\psi=0]. The remaining derivative gives the boundary contribution from the adjoint variation. The complementary variation of latexmath:[\psi] supplies latexmath:[+\tfrac{i}{2}\partial_\mu(\bar\psi\gamma^\mu\delta\psi)]. Together these yield the boundary vector in the next section after restoring latexmath:[\hbar,c].
+****
+
+The following sections return to the physical units used for regional quantities.
+
 === Amplitude dilation and phase current are different channels
 
 For the second-order Pauli slice action, choose the positive gradient kinetic representative. A local real amplitude change latexmath:[\delta\psi=\varepsilon\psi] produces a boundary term proportional to latexmath:[\varepsilon\,\nabla\rho_u\cdot\mathbf n]. Requiring closure for every local latexmath:[\varepsilon], rather than only a constant rescaling, gives the pointwise slice condition above. The associated dilation flux is the density-gradient field latexmath:[\mathbf F=-(\hbar^2/4m)\nabla\rho_u]; it is not the probability current.
@@ -46,7 +148,25 @@ A local phase change is a separate variation. Write the spacetime coordinate as 
 \mathcal B^\mu=\alpha cJ^\mu.
 ++++
 
-The real amplitude terms cancel in this substitution. This is the Noether latexmath:[U(1)] current channel: it tracks particle and charge transfer and is allowed to cross an atomic boundary. A local real amplitude dilation changes the density and is not that conserved phase current. Setting the current flux to zero would impose a closed-population condition, not the density-gradient basin condition.
+[sidebar]
+.Mathematical help — cancellation in the Dirac boundary term
+****
+The two products in the boundary vector become
+
+[stem]
+++++
+\begin{aligned}
+\bar\psi\gamma^\mu\delta\psi
+  &=(\varepsilon-i\alpha/\hbar)J^\mu,\\
+\delta\bar\psi\gamma^\mu\psi
+  &=(\varepsilon+i\alpha/\hbar)J^\mu.
+\end{aligned}
+++++
+
+Subtract the second line from the first. The two real amplitude terms cancel and the two phase terms add to latexmath:[-2i\alpha J^\mu/\hbar]. Multiplication by latexmath:[i\hbar c/2] gives latexmath:[\alpha cJ^\mu] because latexmath:[i^2=-1]. In particular, a pure amplitude change has zero coefficient in this boundary vector.
+****
+
+This is the Noether latexmath:[U(1)] current channel: it tracks particle and charge transfer and is allowed to cross an atomic boundary. A local real amplitude dilation changes the density and is not that conserved phase current. Setting the current flux to zero would impose a closed-population condition, not the density-gradient basin condition.
 
 The distinction matters in the Dirac theory. The first-order Dirac action has no amplitude boundary term from which to select a basin. The second-order Pauli reduction supports the named-slice zero-flux condition, but the source labels that reduction as argued, not as an all-orders Dirac proof. In the selector registry, spatial latexmath:[J^0] is provisional because the variational boundary derivation remains open. The all-orders four-component boundary and positivity argument is not complete; a pointwise density or a stationary slice calculation does not close that gap.
 

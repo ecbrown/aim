@@ -19,6 +19,18 @@ The following symbols are used in the theory and results of AIM. Unless a formul
 | latexmath:[p(X),A] | Normalized joint density and the inverse-mass matrix in joint configuration coordinates.
 |===
 
+=== Orbitals, determinants, and symmetry
+
+[cols="2,5",options="header"]
+|===
+| Symbol | Meaning
+| latexmath:[S,C] | AO overlap metric and molecular-orbital coefficients. The orbital-frame condition is latexmath:[C^TSC=I] for real orbitals.
+| latexmath:[D_\alpha,D_\beta,F_\sigma] | Spin-resolved AO density matrices and Fock operator of channel latexmath:[\sigma].
+| latexmath:[K,\kappa,H,g] | In the orbital-rotation derivation, the skew orbital generator, its rotation coordinate, projected energy Hessian, and gradient. The kinetic density latexmath:[K] and the Hessian of a spatial selector are defined separately in their respective formulas.
+| latexmath:[A(g),U(g),\Gamma,\nu_\Gamma] | AO and orbital actions of a finite group operation, an irreducible representation, and its real Schur dimension.
+| latexmath:[C_b,W_b,P_b] | Tracked CI root frame, diagonal ensemble weight matrix, and exact sector projector for a root block.
+|===
+
 === Geometry and flux
 
 [cols="2,5",options="header"]

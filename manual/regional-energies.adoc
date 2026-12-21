@@ -111,11 +111,15 @@ For any real scalar latexmath:[x,y], latexmath:[(x+y)^2=x^2+2xy+y^2]. Applied co
 
 Subtract latexmath:[|\mathbf x|^2]. The terms left are the cross term and the square of the regular field in the preceding equation. This algebra must take place before integration when the individual squared nuclear field is singular.
 
-Completing a scalar quadratic square uses the same identity in reverse. For latexmath:[a\ne0],
+Completing a scalar quadratic square uses the same identity in reverse. For latexmath:[a\ne0], first factor the coefficient of the square from the two terms involving latexmath:[x]. Add and subtract the square of half the remaining linear coefficient:
 
 [stem]
 ++++
-ax^2+2bx+c=a\left(x+\frac{b}{a}\right)^2+c-\frac{b^2}{a}.
+\begin{aligned}
+ax^2+2bx+c&=a\left(x^2+2\frac{b}{a}x\right)+c\\
+&=a\left(x^2+2\frac{b}{a}x+\frac{b^2}{a^2}\right)+c-\frac{b^2}{a}\\
+&=a\left(x+\frac{b}{a}\right)^2+c-\frac{b^2}{a}.
+\end{aligned}
 ++++
 
 The square supplies the curvature term, and the constant compensates for the extra constant introduced inside it. In variational energy models a positive quadratic coefficient permits a local minimum after shifting the coordinate. A negative coefficient describes a direction of negative curvature.
@@ -300,6 +304,36 @@ The current identity underlying the surface term follows by differentiating the 
 ++++
 
 Taking the operator-specific potential for latexmath:[\mathbf v] yields a source endpoint and an oriented surface flux for each current channel, exactly as in the scalar Green argument. The direct Breit form cancels the longitudinal term algebraically before numerical integration. These volume representatives and the corresponding source and flux identities are specified in `CONVENTIONS.md` under “Instantaneous four-component pair-field representative.” They require the signed full pair contraction and the actual instantaneous operator; the one-body current alone is insufficient.
+
+[sidebar]
+.Mathematical help — integration by parts for vector potentials
+****
+Two vector product rules are needed for the current identity. For a scalar latexmath:[d] and vectors latexmath:[\mathbf v,\mathbf b], they read
+
+[stem]
+++++
+\begin{aligned}
+\nabla\cdot(d\mathbf v)&=\mathbf v\cdot\nabla d+d\nabla\cdot\mathbf v,\\
+\nabla\cdot(\mathbf v\times\mathbf b)&=\mathbf b\cdot(\nabla\times\mathbf v)
+-\mathbf v\cdot(\nabla\times\mathbf b).
+\end{aligned}
+++++
+
+Solve these two equations for the terms involving derivatives of latexmath:[d] and latexmath:[\mathbf b].
+
+[stem]
+++++
+\begin{aligned}
+-\mathbf v\cdot\nabla d&=d\nabla\cdot\mathbf v-\nabla\cdot(d\mathbf v),\\
+\mathbf v\cdot(\nabla\times\mathbf b)&=\mathbf b\cdot(\nabla\times\mathbf v)
+-\nabla\cdot(\mathbf v\times\mathbf b).
+\end{aligned}
+++++
+
+Add the equations with latexmath:[d=d_a] and latexmath:[\mathbf b=\mathbf b_a]. Since latexmath:[4\pi\mathbf s_a=\nabla\times\mathbf b_a-\nabla d_a], the two left-hand sides give latexmath:[4\pi\mathbf v\cdot\mathbf s_a]. The two divergences on the right become the oriented flux on the basin boundary. For the Gaunt term choose latexmath:[\mathbf v=\mathbf u_b]; then latexmath:[\nabla\times\mathbf v=\mathbf b_b] and latexmath:[\nabla\cdot\mathbf v=d_b]. This supplies both the magnetic and longitudinal terms in its field density. The Gaunt endpoint coefficient is minus one half, so both enter with the negative sign shown above.
+
+For retardation choose latexmath:[\mathbf v=\boldsymbol\ell_b]. This potential is a gradient, so its curl vanishes. Its divergence is latexmath:[d_b]: taking a divergence of the Hessian kernel differentiates its trace, and latexmath:[\Delta r=2/r] gives the required Coulomb kernel. Thus the only volume term left is latexmath:[d_ad_b]. The positive one-half retardation endpoint coefficient gives the positive longitudinal field contribution. This is the cancellation in the Breit sum.
+****
 
 The present numerical results concern stationary states with the instantaneous operators listed in `CONVENTIONS.md`. The specialized one-center and two-center controls, and the general adaptive field route where its state, topology, operator metadata and independent energy checks pass, are numerical evidence for those cases. They are not a proof of regional positivity or of the all-orders four-component selector variation. A determinant pair kernel does not accept an active 2-RDM cumulant; missing or mismatched pair/operator data must remain unavailable or refused rather than inferred from a one-particle current.
 

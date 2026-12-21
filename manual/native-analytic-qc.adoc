@@ -54,11 +54,12 @@ For alpha and beta occupied projectors latexmath:[D_\alpha] and latexmath:[D_\be
 
 [stem]
 ++++
+\begin{aligned}
 E(D_\alpha,D_\beta)
-=\sum_{\sigma\in\{\alpha,\beta\}}\operatorname{Tr}(D_\sigma h)
-+\frac12\sum_{\sigma,\tau}\operatorname{Tr}\!\left(D_\sigma J[D_\tau]\right)
--\frac12\sum_{\sigma}\operatorname{Tr}\!\left(D_\sigma K[D_\sigma]\right)
-+V_{\mathrm{nn}}.
+&=\sum_{\sigma\in\{\alpha,\beta\}}\operatorname{Tr}(D_\sigma h)\\
+&\quad+\frac12\sum_{\sigma,\tau}\operatorname{Tr}\!\left(D_\sigma J[D_\tau]\right)
+-\frac12\sum_{\sigma}\operatorname{Tr}\!\left(D_\sigma K[D_\sigma]\right)+V_{\mathrm{nn}}.
+\end{aligned}
 ++++
 
 Here latexmath:[h] is the one-electron AO Hamiltonian, latexmath:[J] is the Coulomb map, and latexmath:[K] is the exchange map. The occupied projectors are constructed from the current orbitals. In RHF the alpha and beta occupied spaces coincide. In high-spin ROHF they have nested closed- and open-shell occupations. The unrestricted form uses separate alpha and beta orbital frames. Its gradients and orbital directions are spin-resolved, while the Coulomb response couples the spin channels.
@@ -107,6 +108,28 @@ At a fixed geometry and basis, Coulomb and exchange are linear maps of the densi
 
 Near stationarity, both total energies can be large while their difference is small. Subtracting them may lose significant digits. The expression above works directly with the density change and the corresponding Fock change. The solver compares the resolved signed increment and independently recomputed trial state against its quadratic model. This is especially important when a supplied starting wavefunction is already close to a stationary solution.
 ****
+
+The curvature of orbital rotations can be written explicitly. In a fixed orthonormal frame, let latexmath:[X] and latexmath:[Y] be two skew generators and latexmath:[O_\sigma] the diagonal occupied projector. Expanding the orbital exponential through second order gives
+
+[stem]
+++++
+\begin{aligned}
+\delta_X D_\sigma&=C[X,O_\sigma]C^T,\\
+\delta^2_{X,Y}D_\sigma&=\tfrac12 C\left([X,[Y,O_\sigma]]+[Y,[X,O_\sigma]]\right)C^T.
+\end{aligned}
+++++
+
+For the independent unrestricted spin frames, use the respective frame and generator in each spin channel. Differentiating the energy with respect to both directions now gives the Hessian bilinear form
+
+[stem]
+++++
+\begin{aligned}
+H(X,Y)=\sum_\sigma\bigg(&\operatorname{Tr}\left(F_\sigma\delta^2_{X,Y}D_\sigma\right)\\
+&+\operatorname{Tr}\left(\delta_X D_\sigma\,\delta_Y F_\sigma\right)\bigg).
+\end{aligned}
+++++
+
+The first term is the curvature of the map from orbital rotations to densities. The second is the change of the Fock operator due to the first-order density response. This separates the two ingredients of the analytic Hessian and shows why an energy-gap-only approximation misses the change of the interacting field.
 
 The outer HF trial uses a Cayley retraction. It solves
 
@@ -181,6 +204,46 @@ H_b(C(t))=H_b(C)+tH'_b(K)+O(t^2).
 
 The derivative latexmath:[H'_b(K)] is assembled analytically. The orbital derivative code differentiates the transformed one-electron matrix and electron-repulsion tensor and contracts their changes with the current one- and two-particle RDMs. The CI side applies the resulting latexmath:[H'_b(K)] to each root. No displaced-geometry or displaced-orbital finite-difference Hamiltonians are formed during optimization.
 
+[sidebar]
+.Mathematical help — differentiate transformed integrals
+****
+Let latexmath:[h_0=C^T h_{\mathrm{AO}}C] be the one-electron matrix in the current real orthonormal orbital frame. For a fixed skew generator latexmath:[K], the rotated matrix is
+
+[stem]
+++++
+\begin{aligned}
+h(t)&=e^{-tK}h_0 e^{tK},\\
+h'(0)&=-Kh_0+h_0K=[h_0,K],\\
+h''(0)&=[[h_0,K],K].
+\end{aligned}
+++++
+
+Differentiate the product using the usual matrix product rule. The derivative of the exponential is latexmath:[K e^{tK}] for a fixed generator. For the four-index electron-repulsion tensor, apply the same rule to all four orbital factors. With the convention that each orbital column changes by latexmath:[\delta C_i=\sum_p C_p K_{pi}],
+
+[stem]
+++++
+\begin{aligned}
+\delta(ij|kl)&=\sum_p K_{pi}(pj|kl)+\sum_p K_{pj}(ip|kl)\\
+&\quad+\sum_p K_{pk}(ij|pl)+\sum_p K_{pl}(ij|kp).
+\end{aligned}
+++++
+
+A second differentiation supplies terms from both the change of the orbitals and the change of their transformed integral tensor. These formulas use the actual invariant AO integrals of the current geometry. In an orbital optimization every affected transformed tensor changes with the orbital frame.
+****
+
+For a root block, the differential of its weighted energy is
+
+[stem]
+++++
+\begin{aligned}
+\delta\operatorname{Tr}(W_bC_b^TH_b C_b)
+&=2\operatorname{Tr}(W_bC_b^TH_b\eta_b)\\
+&\quad+\operatorname{Tr}(W_bC_b^TH'_b(K)C_b).
+\end{aligned}
+++++
+
+The first term follows from the two differentiated factors of the root frame and symmetry of the real Hamiltonian. The second follows from its orbital dependence. Differentiating the first term with respect to an orbital direction gives the same mixed response as differentiating the second with respect to a CI direction. Projection of these ambient derivatives preserves the constrained tangent and adds the curvature of its normalization and orbital retraction conditions.
+
 There are three pieces in the joint HVP:
 
 . **Orbital–orbital block.** Differentiate the generalized-Fock orbital gradient in direction latexmath:[K]. This includes the response of inactive and active densities, Coulomb and exchange matrices, and transformed active integrals. Because the implementation uses the exponential orbital chart, it also includes a chart-curvature term. In `aim_gas_ensemble_hvp_fused` the latter is expressed as a generalized-Fock gradient contracted with the commutator of two orbital generators.
@@ -220,7 +283,18 @@ The trust-region subproblem seeks a bounded latexmath:[s] with positive predicte
 [sidebar]
 .Mathematical help — predicted decrease and the trust ratio
 ****
-Completing the square is easy when latexmath:[H] is positive definite:
+The scalar completion of a square in <<sec-regional-energy-response>> has a matrix counterpart. If latexmath:[H] is symmetric and positive definite, solve latexmath:[Ha=g] for latexmath:[a]. Expand the shifted quadratic:
+
+[stem]
+++++
+\begin{aligned}
+\tfrac12(s+a)^TH(s+a)&=\tfrac12s^THs+\tfrac12s^THa
+ +\tfrac12a^THs+\tfrac12a^THa\\
+&=\tfrac12s^THs+g^Ts+\tfrac12g^TH^{-1}g.
+\end{aligned}
+++++
+
+The middle terms are equal because latexmath:[H^T=H], and their sum is latexmath:[g^Ts]. The last term is a constant with respect to latexmath:[s]. Subtract it to recover the original model:
 
 [stem]
 ++++
@@ -229,7 +303,7 @@ g^T s+\frac12s^THs
 -\frac12g^T H^{-1}g.
 ++++
 
-The unconstrained Newton step is therefore latexmath:[s=-H^{-1}g]. A trust radius bounds that step when curvature is small, negative, or unreliable. The predicted decrease is
+The first term on the right achieves its minimum of zero when latexmath:[s=-H^{-1}g]. This gives the unconstrained Newton step. A trust radius bounds the step when curvature is small, negative, or unreliable. The predicted decrease is
 
 [stem]
 ++++
