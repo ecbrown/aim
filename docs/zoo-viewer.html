@@ -197,7 +197,7 @@
     <header>
       <div class="eyebrow">AIM Zoo · scene viewer</div>
       <h1>Interactive molecular scene</h1>
-      <p class="lede">Start with the oblique three-dimensional view, then rotate the recorded atoms, critical points, paths, contours, basin cuts, symmetry planes, and interatomic surfaces. The molecular-plane control aligns the sampled cut for a clear ownership view.</p>
+      <p class="lede">Rotate the recorded atoms, critical points, and paths. Contours, sampled basin sections, certified symmetry planes, and interatomic surfaces appear only when the scene contains those records.</p>
     </header>
 
     <p id="load-status" class="status" role="status">Loading scene.json…</p>
@@ -255,8 +255,8 @@
           <select id="cp-select" aria-label="Select a critical point"></select>
           <output id="cp-readout" class="cp-readout" aria-live="polite">Point to a critical point, click it, or choose one here to read its recorded values.</output>
         </div>
-        <p id="scene-help" class="help">Mouse or one finger: drag to rotate. Two fingers: pinch to zoom. Focus the scene and use arrow keys to rotate, + or − to zoom, and 0 to reset. Choose Molecular plane to face the first recorded basin cut. Hover or click a critical point for its rank, signature, density, and coordinates.</p>
-        <p class="source-note">Geometry, paths, ownership cuts, and certified symmetry records are read from the source <code>scene.json</code>. <a id="scene-json-link" href="scene.json">Open the scene data</a>.</p>
+        <p id="scene-help" class="help">Mouse or one finger: drag to rotate. Two fingers: pinch to zoom. Focus the scene and use arrow keys to rotate, + or − to zoom, and 0 to reset. When available, Molecular plane faces a recorded section. Hover or click a critical point for its rank, signature, density, and coordinates.</p>
+        <p class="source-note">Recorded geometry, paths, sampled ownership cuts, and certified symmetry records are read from the source <code>scene.json</code>. <a id="scene-json-link" href="scene.json">Open the scene data</a>.</p>
       </aside>
     </section>
     <noscript><p class="error"><strong>JavaScript is required to draw the interactive scene.</strong> The source data is available in the sibling <code>scene.json</code> file.</p></noscript>
