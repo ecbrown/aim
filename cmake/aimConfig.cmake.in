@@ -1,0 +1,37 @@
+# Copyright (C) 2026 Eric C. Brown
+
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+if(@AIM_PACKAGE_NEEDS_THREADS@)
+  find_dependency(Threads)
+endif()
+
+if(@AIM_PACKAGE_NEEDS_OPENMP@)
+  find_dependency(OpenMP COMPONENTS C)
+endif()
+
+if(@AIM_PACKAGE_NEEDS_HDF5_TARGET@)
+  find_dependency(HDF5 COMPONENTS C)
+endif()
+
+if(@AIM_PACKAGE_NEEDS_MKL@)
+  set(MKL_INTERFACE "@MKL_INTERFACE@")
+  set(MKL_THREADING "@MKL_THREADING@")
+  find_dependency(MKL CONFIG)
+endif()
+
+set(AIM_PACKAGE_VERSION "@PROJECT_VERSION@")
+set(AIM_PACKAGE_INT_MODEL "@AIM_INT_MODEL@")
+set(AIM_PACKAGE_BLAS_PROVIDER "@AIM_LINALG_PROVIDER@")
+set(AIM_PACKAGE_HAS_HDF5 "@AIM_HDF5_FOUND@")
+set(AIM_PACKAGE_HAS_LEGACY_API "@AIM_ENABLE_LEGACY_LITERATURE@")
+set(AIM_STATIC_TARGET_AVAILABLE "@AIM_PACKAGE_STATIC_TARGET_AVAILABLE@")
+
+set_and_check(AIM_HOSTED_DIR "@PACKAGE_CMAKE_INSTALL_DATADIR@/aim/hosted")
+set_and_check(AIM_HOSTED_HEADER "${AIM_HOSTED_DIR}/aim.h")
+set_and_check(AIM_HOSTED_SOURCE "${AIM_HOSTED_DIR}/aim.c")
+
+include("${CMAKE_CURRENT_LIST_DIR}/aimTargets.cmake")
+check_required_components(aim)
