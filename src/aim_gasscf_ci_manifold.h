@@ -68,6 +68,35 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_projected_basis_defects(
 AIM_INTERNAL AIM_MAYBE_UNUSED void aim_gasscf_projected_basis_destroy(
     aim_gasscf_projected_basis *basis);
 
+typedef struct aim_gasscf_projected_hessian_report {
+    int32_t rank;
+    int32_t hvp_applications;
+    size_t workspace_bytes; /* certificate-owned dense scratch bound; excludes callbacks and provider internals */
+    double symmetry_defect;
+    double symmetry_scale;
+    double minimum_eigenvalue;
+    double maximum_eigenvalue;
+    const char *failure_stage; /* borrowed static label, NULL on success */
+} aim_gasscf_projected_hessian_report;
+
+/* Certify positivity by constructing a complete orthonormal basis of the exact projected tangent, applying the
+ * exact HVP to every basis vector, checking the dense projected Hessian symmetry, and diagonalizing its full
+ * spectrum. A lowest eigenvalue below the negative relative cutoff returns AIM_ERR_CONVERGE. The rank and workspace
+ * bounds are internal resource limits, not approximations to the stability test. Projector/HVP callback scratch and
+ * opaque eigensolver-provider allocations are outside the reported certificate-local scratch bound. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_projected_hessian_certify_minimum(
+    int32_t n_ambient,
+    aim_gas_ci_batch_op_fn projector,
+    void *projector_context,
+    aim_newton_hvp_fn hessian_vector,
+    void *hessian_context,
+    double projector_tolerance,
+    int32_t maximum_rank,
+    size_t maximum_workspace_bytes,
+    double symmetry_relative_tolerance,
+    double negative_relative_tolerance,
+    aim_gasscf_projected_hessian_report *report_out);
+
 /* All C and tangent arrays use the multi-root solver's root-major layout
  * [n_roots][n_det]. The sector projector must be the exact commuting spin,
  * spatial-irrep, and GAS projector used by the caller's CI solve. */

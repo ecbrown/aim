@@ -10,6 +10,154 @@
 #include <stdio.h>
 #include <string.h>
 
+enum { CI_TEST_LARGE_HESSIAN_N = 129 };
+
+static int ci_test_close(double actual, double expected, double tolerance);
+
+typedef struct ci_test_large_hessian {
+    double diagonal[CI_TEST_LARGE_HESSIAN_N];
+    double coupling_01;
+    double coupling_10;
+    int32_t calls;
+} ci_test_large_hessian;
+
+typedef struct ci_test_projected_hessian {
+    int32_t calls;
+} ci_test_projected_hessian;
+
+static int32_t ci_test_projected_hessian_project(
+    void *context, int32_t n, int32_t n_vec, const double *input, double *output)
+{
+    (void)context;
+    if (n != CI_TEST_LARGE_HESSIAN_N + 1 || n_vec != 1 || !input || !output || input == output)
+        return AIM_ERR_ARG;
+    memcpy(output, input, (size_t)n * sizeof(double));
+    output[CI_TEST_LARGE_HESSIAN_N] = 0.0;
+    return AIM_OK;
+}
+
+static int32_t ci_test_projected_hessian_hvp(
+    void *context, int32_t n, const double *input, double *output)
+{
+    ci_test_projected_hessian *model = (ci_test_projected_hessian *)context;
+    if (!model || n != CI_TEST_LARGE_HESSIAN_N + 1 || !input || !output) return AIM_ERR_ARG;
+    ++model->calls;
+    for (int32_t i = 0; i < CI_TEST_LARGE_HESSIAN_N; ++i) output[i] = 2.0 * input[i];
+    output[CI_TEST_LARGE_HESSIAN_N] = -100.0 * input[CI_TEST_LARGE_HESSIAN_N];
+    return AIM_OK;
+}
+
+static int32_t ci_test_large_hessian_hvp(
+    void *context, int32_t n, const double *input, double *output)
+{
+    ci_test_large_hessian *model = (ci_test_large_hessian *)context;
+    if (!model || n != CI_TEST_LARGE_HESSIAN_N || !input || !output) return AIM_ERR_ARG;
+    ++model->calls;
+    for (int32_t i = 0; i < n; ++i) output[i] = model->diagonal[i] * input[i];
+    output[0] += model->coupling_01 * input[1];
+    output[1] += model->coupling_10 * input[0];
+    return AIM_OK;
+}
+
+static int ci_test_complete_projected_hessian_certificate(void)
+{
+    ci_test_projected_hessian projected_model = {0};
+    aim_gasscf_projected_hessian_report report;
+    const size_t workspace_limit = (size_t)64u * 1024u * 1024u;
+    int32_t rc = aim_gasscf_projected_hessian_certify_minimum(CI_TEST_LARGE_HESSIAN_N + 1,
+        ci_test_projected_hessian_project, NULL, ci_test_projected_hessian_hvp, &projected_model,
+        1e-10, 512, workspace_limit, 1e-7, 1e-8, &report);
+    if (rc != AIM_OK || report.rank != CI_TEST_LARGE_HESSIAN_N ||
+        report.hvp_applications != CI_TEST_LARGE_HESSIAN_N ||
+        projected_model.calls != CI_TEST_LARGE_HESSIAN_N ||
+        !ci_test_close(report.minimum_eigenvalue, 2.0, 2e-12) ||
+        !ci_test_close(report.maximum_eigenvalue, 2.0, 2e-12)) {
+        fprintf(stderr, "nonidentity projected Hessian certificate failed to exclude the negative normal mode (status %d, rank %d, minimum %.3e)\n",
+            (int)rc, (int)report.rank, report.minimum_eigenvalue);
+        return 0;
+    }
+
+    ci_test_large_hessian model;
+    memset(&model, 0, sizeof(model));
+    for (int32_t i = 0; i < CI_TEST_LARGE_HESSIAN_N; ++i) model.diagonal[i] = 1.0;
+    rc = aim_gasscf_projected_hessian_certify_minimum(CI_TEST_LARGE_HESSIAN_N,
+        NULL, NULL, ci_test_large_hessian_hvp, &model, 1e-10, 512, workspace_limit,
+        1e-7, 1e-8, &report);
+    if (rc != AIM_OK || report.rank != CI_TEST_LARGE_HESSIAN_N ||
+        report.hvp_applications != CI_TEST_LARGE_HESSIAN_N || model.calls != CI_TEST_LARGE_HESSIAN_N ||
+        !ci_test_close(report.minimum_eigenvalue, 1.0, 2e-12) ||
+        !ci_test_close(report.maximum_eigenvalue, 1.0, 2e-12) ||
+        report.workspace_bytes == 0u || report.workspace_bytes > workspace_limit) {
+        fprintf(stderr, "full projected Hessian certificate failed above rank 128 (status %d, rank %d, HVP %d, bytes %zu)\n",
+            (int)rc, (int)report.rank, (int)report.hvp_applications, report.workspace_bytes);
+        return 0;
+    }
+
+    model.calls = 0;
+    model.coupling_01 = 1.0;
+    rc = aim_gasscf_projected_hessian_certify_minimum(CI_TEST_LARGE_HESSIAN_N,
+        NULL, NULL, ci_test_large_hessian_hvp, &model, 1e-10, 512, workspace_limit,
+        1e-7, 1e-8, &report);
+    if (rc != AIM_ERR_PRECISION || report.rank != CI_TEST_LARGE_HESSIAN_N ||
+        report.hvp_applications != CI_TEST_LARGE_HESSIAN_N || model.calls != CI_TEST_LARGE_HESSIAN_N ||
+        !ci_test_close(report.symmetry_defect, 1.0, 2e-12) || !report.failure_stage ||
+        strcmp(report.failure_stage, "projected joint Hessian symmetry certificate") != 0) {
+        fprintf(stderr, "projected Hessian symmetry defect was not refused (status %d, defect %.3e)\n",
+            (int)rc, report.symmetry_defect);
+        return 0;
+    }
+
+    /* Every Hessian diagonal is positive, but the symmetric off-diagonal block has eigenvalue -1.
+     * A diagonal-only test cannot certify the ground-root stability condition. */
+    model.calls = 0;
+    model.coupling_01 = 2.0;
+    model.coupling_10 = 2.0;
+    rc = aim_gasscf_projected_hessian_certify_minimum(CI_TEST_LARGE_HESSIAN_N,
+        NULL, NULL, ci_test_large_hessian_hvp, &model, 1e-10, 512, workspace_limit,
+        1e-7, 1e-8, &report);
+    if (rc != AIM_ERR_CONVERGE || report.rank != CI_TEST_LARGE_HESSIAN_N ||
+        report.hvp_applications != CI_TEST_LARGE_HESSIAN_N || model.calls != CI_TEST_LARGE_HESSIAN_N ||
+        !ci_test_close(report.minimum_eigenvalue, -1.0, 2e-12) ||
+        !ci_test_close(report.maximum_eigenvalue, 3.0, 2e-12) ||
+        !report.failure_stage || strcmp(report.failure_stage, "negative projected joint-Hessian eigenvalue") != 0) {
+        fprintf(stderr, "complete projected Hessian failed to refuse its negative off-diagonal mode (status %d, min %.3e)\n",
+            (int)rc, report.minimum_eigenvalue);
+        return 0;
+    }
+
+    model.calls = 0;
+    rc = aim_gasscf_projected_hessian_certify_minimum(CI_TEST_LARGE_HESSIAN_N,
+        NULL, NULL, ci_test_large_hessian_hvp, &model, 1e-10, 128, workspace_limit,
+        1e-7, 1e-8, &report);
+    if (rc != AIM_ERR_CONVERGE || report.rank != CI_TEST_LARGE_HESSIAN_N ||
+        report.hvp_applications != 0 || model.calls != 0 || !report.failure_stage) {
+        fprintf(stderr, "projected Hessian rank cap did not refuse before HVP construction\n");
+        return 0;
+    }
+
+    model.calls = 0;
+    rc = aim_gasscf_projected_hessian_certify_minimum(CI_TEST_LARGE_HESSIAN_N,
+        NULL, NULL, ci_test_large_hessian_hvp, &model, 1e-10, 512, 1u,
+        1e-7, 1e-8, &report);
+    if (rc != AIM_ERR_CONVERGE || report.hvp_applications != 0 || model.calls != 0 ||
+        report.workspace_bytes <= 1u || !report.failure_stage ||
+        strcmp(report.failure_stage, "dense projected-Hessian workspace bound") != 0) {
+        fprintf(stderr, "projected Hessian workspace bound did not refuse before allocation/HVP\n");
+        return 0;
+    }
+    model.calls = 0;
+    rc = aim_gasscf_projected_hessian_certify_minimum(100000,
+        NULL, NULL, ci_test_large_hessian_hvp, &model, 1e-10, 512, workspace_limit,
+        1e-7, 1e-8, &report);
+    if (rc != AIM_ERR_CONVERGE || model.calls != 0 || report.workspace_bytes <= workspace_limit ||
+        !report.failure_stage || strcmp(report.failure_stage, "dense projected-Hessian workspace bound") != 0) {
+        fprintf(stderr, "large projected Hessian scratch did not refuse before allocation/HVP\n");
+        return 0;
+    }
+    puts("complete projected Hessian certificate: nonidentity rank-129 restriction, positive spectrum, negative off-diagonal mode, rank/resource refusals");
+    return 1;
+}
+
 typedef struct ci_test_operator {
     double h[9];
 } ci_test_operator;
@@ -277,6 +425,7 @@ static void ci_test_set_h(ci_test_operator *op, double h00, double h01, double h
 
 int main(void)
 {
+    if (!ci_test_complete_projected_hessian_certificate()) return 1;
     aim_gasscf_projected_basis *basis = NULL;
     int32_t basis_rank = -1;
     if (aim_gasscf_projected_basis_create_bounded(4, ci_test_projector4, NULL, 1e-12,
