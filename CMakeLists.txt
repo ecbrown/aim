@@ -1910,7 +1910,7 @@ aim_apply_c_flags(test_basin_flow_source_c FALSE)
 add_test(NAME c_basin_flow_source COMMAND test_basin_flow_source_c)
 add_test(NAME c_basin_flow_cancellation COMMAND test_basin_flow_source_c cancellation)
 add_test(NAME c_basin_population_tolerance COMMAND test_basin_flow_source_c population_tolerance)
-add_test(NAME c_basin_flow_bounded_source COMMAND test_basin_flow_source_c bounded_contract)
+aim_add_c_test_pair(c_basin_flow_bounded_source basin_flow_bounded_source)
 
 # The strict azimuthal cell comparison retains a fine child-sum estimate, separates its error components, and unions
 # hard statuses from every sampled level. This source-only arithmetic regression uses the same internal helper.
@@ -2888,6 +2888,7 @@ endif()
 # run). c_params_subsystems is slow as well (its times are in the commit that names it).
 list(APPEND AIM_SLOW_TESTS c_conventions c_cli_modes c_multipole_approx_density_superbasin_pair_op
      c_params_subsystems c_symmetry_off c_response_si)
+list(APPEND AIM_SLOW_TESTS c_basin_flow_bounded_source) # Provisional slow label until the first modular/hosted timing.
 # Gitea medium run 22, RelWithDebInfo with an eight-worker active pool and automatic symmetry where applicable:
 # the following quick cases exceeded ten seconds (test time 926.22 s overall, no failures). Keep each hosted pair
 # in the same gate as its modular case.
