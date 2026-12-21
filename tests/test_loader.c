@@ -1742,10 +1742,11 @@ static void test_4c_bie_closed_shell_2e_analytical_breit(aim_ctx *ctx)
 }
 
 static int write_4c_state_catalog(FILE *fp, const double gam[256], int mismatch,
-                                 const char *ensemble_metadata)
+                                 const char *ensemble_metadata, int active_only_unavailable)
 {
     const int n_spinors = gam ? 4 : 2;
     const int n_ranks = gam ? 2 : 1;
+    const int n_pair = active_only_unavailable ? 2 : n_spinors;
     const char *identity = "<AIM RDM State Catalog>\n<AIM State Identity Record>\n"
         "<AIM State ID>\n 42\n</AIM State ID>\n"
         "<AIM Has Native Root>\n 1\n</AIM Has Native Root>\n"
@@ -1762,11 +1763,12 @@ static int write_4c_state_catalog(FILE *fp, const double gam[256], int mismatch,
         "<AIM Has Ensemble Member>\n 1\n</AIM Has Ensemble Member>\n"
         "<AIM Ensemble Member>\n 1\n</AIM Ensemble Member>\n"
         "<AIM Has Ensemble Weight>\n 1\n</AIM Has Ensemble Weight>\n"
-        "<AIM Ensemble Weight>\n 0\n</AIM Ensemble Weight>\n"
-        "<AIM State Solved>\n 1\n</AIM State Solved>\n"
-        "<AIM State Converged>\n 1\n</AIM State Converged>\n"
-        "<AIM State Selected>\n 1\n</AIM State Selected>\n";
+        "<AIM Ensemble Weight>\n 0\n</AIM Ensemble Weight>\n";
     if (fputs(identity, fp) == EOF) return 0;
+    if (fprintf(fp, "<AIM State Solved>\n 1\n</AIM State Solved>\n"
+                    "<AIM State Converged>\n %d\n</AIM State Converged>\n"
+                    "<AIM State Selected>\n 1\n</AIM State Selected>\n",
+                active_only_unavailable ? 0 : 1) < 0) return 0;
     for (int rank = 1; rank <= n_ranks; ++rank) {
         if (fprintf(fp,
             "<AIM RDM Block Link>\n<AIM RDM Record ID>\n %d\n</AIM RDM Record ID>\n"
@@ -1774,17 +1776,28 @@ static int write_4c_state_catalog(FILE *fp, const double gam[256], int mismatch,
             "<AIM WFX State Ordinal>\n %d\n</AIM WFX State Ordinal>\n"
             "<AIM Density Kind>\n CI_UNRELAXED\n</AIM Density Kind>\n"
             "<AIM RDM Storage>\n RDM_BLOCK\n</AIM RDM Storage>\n</AIM RDM Block Link>\n",
-            rank, rank, rank == 1 ? 2 : 1) < 0) return 0;
+            rank, rank, rank == 1 ? (active_only_unavailable ? 1 : 2) : 1) < 0) return 0;
     }
     if (fprintf(fp, "</AIM State Identity Record>\n</AIM RDM State Catalog>\n") < 0 ||
         (ensemble_metadata && fputs(ensemble_metadata, fp) == EOF) ||
         fprintf(fp, "<AIM RDM Basis Maps>\n<AIM RDM Basis Root>\n"
               "<AIM RDM Basis ID>\n test_spinors\n</AIM RDM Basis ID>\n"
               "<AIM RDM Basis Function Count>\n %d\n</AIM RDM Basis Function Count>\n"
-              "</AIM RDM Basis Root>\n</AIM RDM Basis Maps>\n<AIM RDM Tensor Blocks>\n", n_spinors) < 0)
+              "</AIM RDM Basis Root>\n", n_spinors) < 0)
         return 0;
+    if (active_only_unavailable && fputs(
+        "<AIM RDM Basis Map>\n<AIM RDM Basis ID>\n test_active\n</AIM RDM Basis ID>\n"
+        "<AIM RDM Parent Basis ID>\n test_spinors\n</AIM RDM Parent Basis ID>\n"
+        "<AIM State ID>\n -1\n</AIM State ID>\n"
+        "<AIM RDM Parent Function Count>\n 4\n</AIM RDM Parent Function Count>\n"
+        "<AIM RDM Function Count>\n 2\n</AIM RDM Function Count>\n"
+        "<AIM RDM Coefficients Real>\n 1 0 0 1 0 0 0 0\n</AIM RDM Coefficients Real>\n"
+        "<AIM Active-to-Parent Map>\n 0 1\n</AIM Active-to-Parent Map>\n</AIM RDM Basis Map>\n", fp) == EOF) return 0;
+    if (fputs("</AIM RDM Basis Maps>\n<AIM RDM Tensor Blocks>\n", fp) == EOF) return 0;
     const double occupations[] = {0.9, 0.9, 0.1, 0.1};
     for (int rank = 1; rank <= n_ranks; ++rank) {
+        const int dim = rank == 2 && active_only_unavailable ? n_pair : n_spinors;
+        const char *basis_id = rank == 2 && active_only_unavailable ? "test_active" : "test_spinors";
         if (fprintf(fp,
             "<AIM RDM Tensor Block>\n<AIM RDM Record ID>\n %d\n</AIM RDM Record ID>\n"
             "<AIM Bra State ID>\n 42\n</AIM Bra State ID>\n"
@@ -1792,13 +1805,13 @@ static int write_4c_state_catalog(FILE *fp, const double gam[256], int mismatch,
             "<AIM RDM Rank>\n %d\n</AIM RDM Rank>\n", rank, rank) < 0) return 0;
         for (int axis = 0; axis < 2 * rank; ++axis) {
             if (fprintf(fp, "<AIM RDM Species Axis>\n electron\n</AIM RDM Species Axis>\n"
-                      "<AIM RDM Basis Axis>\n test_spinors\n</AIM RDM Basis Axis>\n"
-                      "<AIM RDM Axis Dimension>\n %d\n</AIM RDM Axis Dimension>\n", n_spinors) < 0) return 0;
+                      "<AIM RDM Basis Axis>\n %s\n</AIM RDM Basis Axis>\n"
+                      "<AIM RDM Axis Dimension>\n %d\n</AIM RDM Axis Dimension>\n", basis_id, dim) < 0) return 0;
         }
-        if (fputs(
+        if (fprintf(fp,
             "<AIM RDM Density Kind>\n CI_UNRELAXED\n</AIM RDM Density Kind>\n"
             "<AIM RDM Normalization>\n particle_counting\n</AIM RDM Normalization>\n"
-            "<AIM RDM Basis Scope>\n full_basis\n</AIM RDM Basis Scope>\n"
+            "<AIM RDM Basis Scope>\n %s\n</AIM RDM Basis Scope>\n"
             "<AIM RDM Representation>\n real\n</AIM RDM Representation>\n"
             "<AIM RDM Index Convention>\n aim.rdm.normal_ordered.v1\n</AIM RDM Index Convention>\n"
             "<AIM RDM Metric Convention>\n orthonormal_delta\n</AIM RDM Metric Convention>\n"
@@ -1806,7 +1819,7 @@ static int write_4c_state_catalog(FILE *fp, const double gam[256], int mismatch,
             "<AIM RDM Has Expected Trace>\n 0\n</AIM RDM Has Expected Trace>\n"
             "<AIM RDM Trace Tolerance>\n 0\n</AIM RDM Trace Tolerance>\n"
             "<AIM RDM Trace Verified>\n 0\n</AIM RDM Trace Verified>\n"
-            "<AIM RDM Real Values>\n", fp) == EOF) return 0;
+            "<AIM RDM Real Values>\n", rank == 2 && active_only_unavailable ? "active_space" : "full_basis") < 0) return 0;
         if (rank == 1) {
             for (int p = 0; p < n_spinors; ++p)
                 for (int q = 0; q < n_spinors; ++q) {
@@ -1815,15 +1828,22 @@ static int write_4c_state_catalog(FILE *fp, const double gam[256], int mismatch,
                     if (fprintf(fp, " %.17g", rho) < 0) return 0;
                 }
         } else {
-            for (int p = 0; p < 4; ++p)
-                for (int r = 0; r < 4; ++r)
-                    for (int q = 0; q < 4; ++q)
-                        for (int s = 0; s < 4; ++s)
+            for (int p = 0; p < dim; ++p)
+                for (int r = 0; r < dim; ++r)
+                    for (int q = 0; q < dim; ++q)
+                        for (int s = 0; s < dim; ++s)
                             if (fprintf(fp, " %.17g", gam[((p * 4 + q) * 4 + r) * 4 + s]) < 0) return 0;
         }
         if (fputs("\n</AIM RDM Real Values>\n</AIM RDM Tensor Block>\n", fp) == EOF) return 0;
     }
     if (fputs("</AIM RDM Tensor Blocks>\n", fp) == EOF) return 0;
+    if (active_only_unavailable && fputs("<AIM RDM Coverage>\n<AIM RDM Coverage Record>\n"
+        "<AIM State ID>\n 42\n</AIM State ID>\n<AIM RDM Rank>\n 2\n</AIM RDM Rank>\n"
+        "<AIM Density Kind>\n CI_UNRELAXED\n</AIM Density Kind>\n"
+        "<AIM RDM Species Leg>\n electron\n</AIM RDM Species Leg>\n"
+        "<AIM RDM Species Leg>\n electron\n</AIM RDM Species Leg>\n"
+        "<AIM RDM Coverage Status>\n ACTIVE_SPACE_ONLY\n</AIM RDM Coverage Status>\n"
+        "</AIM RDM Coverage Record>\n</AIM RDM Coverage>\n", fp) == EOF) return 0;
     if (!gam && fputs("<AIM RDM Coverage>\n<AIM RDM Coverage Record>\n"
         "<AIM State ID>\n 42\n</AIM State ID>\n<AIM RDM Rank>\n 2\n</AIM RDM Rank>\n"
         "<AIM Density Kind>\n CI_UNRELAXED\n</AIM Density Kind>\n"
@@ -1831,7 +1851,108 @@ static int write_4c_state_catalog(FILE *fp, const double gam[256], int mismatch,
         "<AIM RDM Species Leg>\n electron\n</AIM RDM Species Leg>\n"
         "<AIM RDM Coverage Status>\n NOT_APPLICABLE\n</AIM RDM Coverage Status>\n"
         "</AIM RDM Coverage Record>\n</AIM RDM Coverage>\n", fp) == EOF) return 0;
+    if (active_only_unavailable && fputs(
+        "<AIM Pair Density Unavailable>\n 1\n</AIM Pair Density Unavailable>\n", fp) == EOF) return 0;
     return fputs("<End of WFX File>\n", fp) != EOF;
+}
+
+static int write_active_pair_block(FILE *fp, const double gam[256])
+{
+    if (fputs("<Kramers State Specific Active 2-RDMs>\n 1 2 4\n"
+              "<Active Spinor Map>\n 1 2\n</Active Spinor Map>\n"
+              "<K2RDM Block>\n 1 CI_UNRELAXED 2\n<Real Part>\n", fp) == EOF) return 0;
+    for (int p = 0; p < 2; ++p)
+        for (int q = 0; q < 2; ++q)
+            for (int r = 0; r < 2; ++r)
+                for (int s = 0; s < 2; ++s)
+                    if (fprintf(fp, " %.17g", gam[((p * 4 + q) * 4 + r) * 4 + s]) < 0) return 0;
+    if (fputs("\n</Real Part>\n<Imag Part>\n", fp) == EOF) return 0;
+    for (int i = 0; i < 16; ++i)
+        if (fprintf(fp, " 0%s", i % 4 == 3 ? "\n" : "") < 0) return 0;
+    return fputs("</Imag Part>\n</K2RDM Block>\n</Kramers State Specific Active 2-RDMs>\n", fp) != EOF;
+}
+
+static void test_4c_catalog_active_only_pair_unavailable(aim_ctx *ctx, const char *base, const double gam[256])
+{
+    const char *wfx = AIM_BINARY_DIR "/test_loader_4c_active_pair_unavailable.wfx";
+    const char *h5 = AIM_BINARY_DIR "/test_loader_4c_active_pair_unavailable.aimh5";
+    FILE *fp = fopen(wfx, "wb");
+    CHECK(fp != NULL, "open active-only pair fixture");
+    if (!fp) return;
+    const size_t base_len = strlen(base);
+    const int wrote = fwrite(base, 1u, base_len, fp) == base_len &&
+                      write_active_pair_block(fp, gam) && write_4c_state_catalog(fp, gam, 0, NULL, 1);
+    const int closed = fclose(fp) == 0;
+    CHECK(wrote && closed, "write selected active-only pair fixture");
+    if (!wrote || !closed) return;
+
+    const double p1[3] = {0.2, -0.3, 0.45}, p2[3] = {-0.15, 0.25, -0.6};
+    int32_t status = AIM_OK, tier = -1;
+    aim_wfx_4c_density *density = aim_wfx_4c_density_load_project_state(wfx, &status);
+    aim_wfx_state_identity identity;
+    double rho_wfx = 0.0, pair = 0.0;
+    CHECK(density && status == AIM_OK &&
+          aim_wfx_4c_density_get_state_identity(density, &identity) == AIM_OK &&
+          identity.identity_record_present && identity.state_id == 42 && identity.native_root == 5 &&
+          identity.selected && identity.solved && !identity.converged,
+          "catalog-bound nonconverged 4C one-RDM loads and keeps exact state status (rc=%d)", (int)status);
+    CHECK(density && aim_wfx_4c_density_eval_point(density, p1, 0, &rho_wfx, NULL, NULL) == AIM_OK && rho_wfx > 0.0 &&
+          aim_wfx_4c_density_xc_info(density, &tier, NULL, NULL) == AIM_OK && tier == AIM_XC_UNAVAILABLE &&
+          aim_wfx_4c_density_eval_pair_density(density, 1, p1, p2, &pair, NULL, NULL) == AIM_ERR_UNSUPPORTED,
+          "active-only unavailable pair leaves one-body field usable and pair observables refused");
+    aim_4c_atom_bie atoms[2];
+    CHECK(density && aim_wfx_4c_bie(ctx, density, NULL, 2, atoms, NULL, NULL) == AIM_ERR_UNSUPPORTED,
+          "active-only unavailable pair refuses full-space 4C BIE");
+    aim_wfx_4c_density_destroy(density);
+
+    char *valid_text = read_all(wfx);
+    char *full_claim = valid_text ? replace_text_once(valid_text, "ACTIVE_SPACE_ONLY", "AVAILABLE") : NULL;
+    const char *contradictory = AIM_BINARY_DIR "/test_loader_4c_active_pair_contradictory.wfx";
+    CHECK(full_claim && write_text_file(contradictory, full_claim) == AIM_OK,
+          "write contradictory full-pair coverage fixture");
+    free(full_claim);
+    status = AIM_OK;
+    density = aim_wfx_4c_density_load_project_state(contradictory, &status);
+    CHECK(!density && status != AIM_OK,
+          "active-space tensor cannot be relabelled as complete full-space pair coverage");
+    aim_wfx_4c_density_destroy(density);
+    (void)remove(contradictory);
+
+    const char *unmarked = AIM_BINARY_DIR "/test_loader_4c_active_pair_unmarked.wfx";
+    char *without_marker = valid_text ? replace_text_once(
+        valid_text, "<AIM Pair Density Unavailable>\n 1\n</AIM Pair Density Unavailable>\n", "") : NULL;
+    CHECK(without_marker && write_text_file(unmarked, without_marker) == AIM_OK,
+          "write active-only pair fixture without explicit unavailability marker");
+    free(without_marker);
+    status = AIM_OK;
+    density = aim_wfx_4c_density_load_project_state(unmarked, &status);
+    CHECK(!density && status != AIM_OK,
+          "active-space pair coverage without an explicit unavailable marker remains refused");
+    aim_wfx_4c_density_destroy(density);
+    (void)remove(unmarked);
+    free(valid_text);
+
+    if (aim_has_hdf5()) {
+        CHECK(aim_wfx_to_h5(wfx, h5) == AIM_OK, "convert active-only pair fixture to native AIM-H5");
+        status = AIM_OK;
+        density = aim_wfx_4c_density_load_project_state(h5, &status);
+        double rho_h5 = 0.0;
+        CHECK(density && status == AIM_OK &&
+              aim_wfx_4c_density_get_state_identity(density, &identity) == AIM_OK &&
+              identity.identity_record_present && identity.state_id == 42 && identity.native_root == 5 &&
+              identity.selected && identity.solved && !identity.converged &&
+              aim_wfx_4c_density_eval_point(density, p1, 0, &rho_h5, NULL, NULL) == AIM_OK &&
+              fabs(rho_wfx - rho_h5) <= 1e-13,
+              "native AIM-H5 retains the exact selected nonconverged one-RDM (rc=%d)", (int)status);
+        CHECK(density && aim_wfx_4c_density_xc_info(density, &tier, NULL, NULL) == AIM_OK &&
+              tier == AIM_XC_UNAVAILABLE &&
+              aim_wfx_4c_density_eval_pair_density(density, 1, p1, p2, &pair, NULL, NULL) == AIM_ERR_UNSUPPORTED &&
+              aim_wfx_4c_bie(ctx, density, NULL, 2, atoms, NULL, NULL) == AIM_ERR_UNSUPPORTED,
+              "native AIM-H5 retains pair unavailability and refuses full-space pair analysis");
+        aim_wfx_4c_density_destroy(density);
+        (void)remove(h5);
+    }
+    (void)remove(wfx);
 }
 
 static void test_4c_catalog_selection(const char *base, const double gam[256])
@@ -1856,7 +1977,7 @@ static void test_4c_catalog_selection(const char *base, const double gam[256])
         CHECK(fp != NULL, "open spinor catalog fixture");
         if (!fp) return;
         int wrote = fwrite(base, 1, base_len, fp) == base_len &&
-                    write_4c_state_catalog(fp, gam, i == 1, i == 2 ? nested_ensemble : NULL);
+                    write_4c_state_catalog(fp, gam, i == 1, i == 2 ? nested_ensemble : NULL, 0);
         const int closed = fclose(fp) == 0;
         CHECK(wrote && closed, "write spinor catalog fixture");
         if (!wrote || !closed) return;
@@ -1995,7 +2116,7 @@ static void test_4c_fixed_number_ensemble(aim_ctx *ctx)
         "</Quaternion Kramers Spinor Basis>\n<Kramers State Specific Spinor 1-RDMs>\n"
         "<KRDM Block>\n 2 CI_UNRELAXED 2\n<Real Part>\n 0.5 0 0 0.5\n</Real Part>\n"
         "<Imag Part>\n 0 0 0 0\n</Imag Part>\n</KRDM Block>\n</Kramers State Specific Spinor 1-RDMs>\n",
-        alpha, alpha, large, small, large, -small) > 0 && write_4c_state_catalog(fp, NULL, 0, NULL);
+        alpha, alpha, large, small, large, -small) > 0 && write_4c_state_catalog(fp, NULL, 0, NULL, 0);
     int closed = fclose(fp) == 0;
     CHECK(wrote && closed, "write fixed-N Kramers fixture");
     if (!wrote || !closed) return;
@@ -2373,6 +2494,7 @@ static void test_4c_bie_correlated_k2rdm_and_unavailable(aim_ctx *ctx)
           aim_wfx_4c_bie(ctx, dkbad, NULL, 2, atoms, NULL, NULL) == AIM_ERR_UNSUPPORTED,
           "corrupt-trace K2RDM reports AIM_XC_UNAVAILABLE (%d) and refuses BIE", (int)btier);
     aim_wfx_4c_density_destroy(dkbad);
+    test_4c_catalog_active_only_pair_unavailable(ctx, hdr, gam);
     (void)alpha; (void)rho2_h; (void)rho2_xc;
     aim_wfx_4c_density_destroy(dk);
 }

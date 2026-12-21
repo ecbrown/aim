@@ -1937,6 +1937,27 @@ static int32_t aim_wfx_4c_catalog_record(
     return AIM_ERR_PARSE;
 }
 
+static int32_t aim_wfx_4c_pair_active_only_coverage(
+    const aim_rdm_archive *archive, const aim_rdm_wfx_link *pair, int *active_only_out)
+{
+    if (!archive || !pair || !active_only_out) return AIM_ERR_ARG;
+    *active_only_out = 0;
+    size_t matches = 0u;
+    for (size_t i = 0u; i < aim_rdm_archive_coverage_count(archive); ++i) {
+        aim_rdm_coverage coverage;
+        int32_t rc = aim_rdm_archive_coverage_info(archive, i, &coverage);
+        if (rc != AIM_OK) return rc;
+        if (coverage.state_id != pair->state_id || coverage.rank != 2u || coverage.species_count != 2u ||
+            strcmp(coverage.density_kind, pair->density_kind) != 0 ||
+            strcmp(coverage.species_by_leg[0], "electron") != 0 ||
+            strcmp(coverage.species_by_leg[1], "electron") != 0) continue;
+        ++matches;
+        if (strcmp(coverage.status, AIM_RDM_COVERAGE_ACTIVE_SPACE_ONLY) != 0) return AIM_OK;
+    }
+    if (matches == 1u) *active_only_out = 1;
+    return AIM_OK;
+}
+
 static int aim_wfx_4c_tensor_entry_matches(const aim_rdm_record *record, size_t i, double re, double im)
 {
     double rr = record->real_values[i], ri = record->imag_values ? record->imag_values[i] : 0.0;
@@ -1994,7 +2015,7 @@ static int32_t aim_wfx_4c_bind_fixed_number_zero_pair(
 
 static int32_t aim_wfx_4c_check_catalog_binding(
     const aim_rdm_archive *archive, const aim_rdm_wfx_link *one, const aim_rdm_wfx_link *pair,
-    aim_wfx_4c_density *d)
+    aim_wfx_4c_density *d, int pair_unavailable_marker)
 {
     if (strcmp(one->storage, "RDM_BLOCK") != 0) return AIM_OK;
     aim_rdm_record r1;
@@ -2010,7 +2031,17 @@ static int32_t aim_wfx_4c_check_catalog_binding(
         }
         return AIM_OK;
     }
-    if (!d->has_active_2rdm) return AIM_ERR_UNSUPPORTED;
+    if (!d->has_active_2rdm) {
+        int active_only = 0;
+        rc = aim_wfx_4c_pair_active_only_coverage(archive, pair, &active_only);
+        if (rc != AIM_OK) return rc;
+        if (pair_unavailable_marker && active_only) {
+            d->pair_unavailable = 1;
+            d->xc_tier = AIM_XC_UNAVAILABLE;
+            return AIM_OK;
+        }
+        return AIM_ERR_UNSUPPORTED;
+    }
     aim_rdm_record r2;
     rc = aim_wfx_4c_catalog_record(archive, pair, d->n_k2_act, &r2);
     if (rc != AIM_OK) return rc;
@@ -2113,7 +2144,9 @@ static aim_wfx_4c_density *aim_wfx_4c_load_buffer_frame_pair(
         aim_wfx_4c_parse_file(buf, len, wfx_state, pair_wfx_state, density_kind, one.wfx_ordinal != 0, &status) : NULL;
     if (density && one.wfx_ordinal) {
         aim_wfx_state_identity identity = {0};
-        status = aim_wfx_4c_check_catalog_binding(archive, &one, &pair, density);
+        const int pair_unavailable_marker = strstr(buf, "<AIM Pair Density Unavailable>") != NULL;
+        status = aim_wfx_4c_check_catalog_binding(archive, &one, &pair, density,
+                                                   pair_unavailable_marker);
         if (status == AIM_OK) status = aim_rdm_archive_select_state(archive, one.state_id);
         if (status == AIM_OK) status = aim_wfx_identity_from_archive(
             archive, one.wfx_ordinal, aim_wfx_4c_kind(one.density_kind), &identity);
