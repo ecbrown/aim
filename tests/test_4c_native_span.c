@@ -27,6 +27,148 @@ static int g_fail;
         }                                                                       \
     } while (0)
 
+static void check_dyall_v2z_registry(void)
+{
+    aim_wfn *hydrogen = NULL, *oganesson = NULL, *unsupported = NULL;
+    const int32_t h_rc = aim_fci_atomic_basis(1, "Dyall-v2z", &hydrogen);
+    const int32_t og_rc = aim_fci_atomic_basis(118, "dyall.v2z", &oganesson);
+    const int32_t unsupported_rc = aim_fci_atomic_basis(119, "dyall-v2z", &unsupported);
+    CHECK(h_rc == AIM_OK && hydrogen != NULL, "Dyall v2z H basis admission returns status %d", (int)h_rc);
+    CHECK(og_rc == AIM_OK && oganesson != NULL, "Dyall v2z Og basis admission returns status %d", (int)og_rc);
+    CHECK(unsupported_rc == AIM_ERR_UNSUPPORTED && unsupported == NULL,
+          "Dyall v2z refuses elements beyond Og (status %d)", (int)unsupported_rc);
+    if (hydrogen) {
+        aim_wfn_basis_shells basis = {0};
+        CHECK(aim_wfn_get_basis_shells(hydrogen, &basis) == AIM_OK && basis.n_shells == 7 &&
+              basis.n_primitives == 7 && hydrogen->nao == 9,
+              "Dyall v2z H metadata is shells=%d primitives=%d nao=%d",
+              basis.n_shells, basis.n_primitives, hydrogen->nao);
+        if (basis.n_shells == 7 && basis.n_primitives == 7) {
+            int32_t n_s = 0, n_p = 0;
+            for (int32_t shell = 0; shell < basis.n_shells; ++shell) {
+                CHECK(basis.primitive_offsets[shell + 1] - basis.primitive_offsets[shell] == 1 &&
+                      basis.contraction_coefficients[basis.primitive_offsets[shell]] == 1.0,
+                      "Dyall v2z H shell %d is an uncontracted unit-coefficient primitive", (int)shell);
+                n_s += basis.angular_momentum[shell] == 0;
+                n_p += basis.angular_momentum[shell] == 1;
+            }
+            CHECK(n_s == 6 && n_p == 1 && fabs(basis.exponents[0] - 8.29687389e1) < 1e-13 &&
+                  fabs(basis.exponents[6] - 5.02448897e-1) < 1e-14,
+                  "Dyall v2z H shell sequence/exponents differ from source");
+        }
+        aim_wfn_destroy(hydrogen);
+    }
+    if (oganesson) {
+        aim_wfn_basis_shells basis = {0};
+        CHECK(aim_wfn_get_basis_shells(oganesson, &basis) == AIM_OK && basis.n_shells == 76 &&
+              basis.n_primitives == 76 && oganesson->nao == 250,
+              "Dyall v2z Og metadata is shells=%d primitives=%d nao=%d",
+              basis.n_shells, basis.n_primitives, oganesson->nao);
+        if (basis.n_shells == 76 && basis.n_primitives == 76) {
+            int32_t counts[4] = {0, 0, 0, 0};
+            for (int32_t shell = 0; shell < basis.n_shells; ++shell) {
+                int32_t l = basis.angular_momentum[shell];
+                CHECK(l >= 0 && l <= 3 && basis.primitive_offsets[shell + 1] - basis.primitive_offsets[shell] == 1 &&
+                      basis.contraction_coefficients[basis.primitive_offsets[shell]] == 1.0,
+                      "Dyall v2z Og shell %d is a valid uncontracted s-f shell", (int)shell);
+                if (l >= 0 && l <= 3) ++counts[l];
+            }
+            CHECK(counts[0] == 26 && counts[1] == 23 && counts[2] == 17 && counts[3] == 10 &&
+                  fabs(basis.exponents[0] - 5.24543434e7) < 1e-6 &&
+                  fabs(basis.exponents[75] - 1.27846072) < 1e-13,
+                  "Dyall v2z Og shell counts/exponents differ from source");
+        }
+        aim_wfn_destroy(oganesson);
+    }
+}
+
+static void check_dyall_v2z_neo_dense_refusal(void)
+{
+    static const double charges[2] = {118.0, 1.0};
+    static const double xyz[6] = {0.0, 0.0, -2.0, 0.0, 0.0, 2.0};
+    static const double neo_mass[1] = {AIM_M_PROTON_AU};
+    static const double fci_masses[2] = {294.0 * AIM_M_PROTON_AU, AIM_M_PROTON_AU};
+    static const int32_t quantum_h = 1;
+    aim_neo_hf_result neo_hf = {0};
+    const int32_t neo_hf_rc = aim_run_neo_hf(NULL, 2, charges, xyz, 118, 1, &quantum_h, neo_mass,
+                                               "Dyall-v2z", "prot-sp", &neo_hf);
+    CHECK(neo_hf_rc == AIM_ERR_UNSUPPORTED && isnan(neo_hf.energy_ha) && neo_hf.electron_nao == 0,
+          "high-Z Dyall v2z NEO-HF refuses before dense pair-integral construction (status %d)",
+          (int)neo_hf_rc);
+
+    aim_fci_config cfg;
+    aim_fci_config_default(&cfg);
+    cfg.basis_name = "dyall.v2z";
+    cfg.neo_basis_name = "prot-sp";
+    cfg.net_charge = 118;
+    cfg.multiplicity = 2;
+    cfg.n_roots = 1;
+    cfg.enable_neo_fci = 1;
+    aim_fci_result fci = {0};
+    const int32_t fci_rc = aim_run_fci(NULL, 2, charges, fci_masses, xyz, &cfg, &fci);
+    CHECK(fci_rc == AIM_ERR_UNSUPPORTED && fci.root_wfn == NULL && fci.n_roots == 0,
+          "high-Z Dyall v2z NEO-FCI refuses before dense mixed-integral construction (status %d)",
+          (int)fci_rc);
+    aim_fci_result_free(&fci);
+
+    cfg.net_charge = 117;
+    cfg.enable_neo_fci = 0;
+    fci = (aim_fci_result){0};
+    const int32_t dense_fci_rc = aim_run_fci(NULL, 2, charges, fci_masses, xyz, &cfg, &fci);
+    CHECK(dense_fci_rc == AIM_ERR_UNSUPPORTED && fci.root_wfn == NULL && fci.n_roots == 0,
+          "high-Z Dyall v2z multielectron FCI refuses before dense AO ERI allocation (status %d)",
+          (int)dense_fci_rc);
+    aim_fci_result_free(&fci);
+}
+
+static void check_fci_dense_eri_workspace_budget(void)
+{
+    static const double charge[1] = {118.0};
+    static const double xyz[3] = {0.0, 0.0, 0.0};
+    aim_wfn *oganesson = NULL;
+    const int32_t basis_rc = aim_fci_atomic_basis(118, "dyall-v2z", &oganesson);
+    CHECK(basis_rc == AIM_OK && oganesson != NULL && oganesson->nao == 250,
+          "Og Dyall v2z template is admitted with 250 AOs (status %d)", (int)basis_rc);
+    if (oganesson) {
+        aim_fci_config cfg;
+        aim_fci_config_default(&cfg);
+        cfg.basis_name = "dyall-v2z";
+        cfg.template_basis_wfn = oganesson;
+        cfg.net_charge = 116;
+        cfg.n_roots = 1;
+        aim_fci_result result = {0};
+        const int32_t rc = aim_run_fci(NULL, 1, charge, NULL, xyz, &cfg, &result);
+        CHECK(rc == AIM_ERR_RANGE && result.root_wfn == NULL && result.n_roots == 0,
+              "large Og template refuses from checked dense workspace size before n^4 allocation (status %d)",
+              (int)rc);
+        aim_fci_result_free(&result);
+        aim_wfn_destroy(oganesson);
+    }
+
+    static const int32_t shell_atom = 0, shell_l = 0, shell_nprim = 1;
+    static const double exponent = 1.0, coefficient = 1.0, occupation = 1.0, orbital = 1.0;
+    aim_wfn *small_template = aim_wfn_create_gto(1, charge, xyz, 1, &shell_atom, &shell_l,
+                                                  &shell_nprim, &exponent, &coefficient,
+                                                  0, 1, 1, &occupation, &orbital);
+    CHECK(small_template != NULL, "small custom Og template can be constructed");
+    if (small_template) {
+        aim_fci_config cfg;
+        aim_fci_config_default(&cfg);
+        cfg.basis_name = "dyall-v2z";
+        cfg.template_basis_wfn = small_template;
+        cfg.net_charge = 116;
+        cfg.n_roots = 1;
+        aim_fci_result result = {0};
+        const int32_t rc = aim_run_fci(NULL, 1, charge, NULL, xyz, &cfg, &result);
+        CHECK(rc == AIM_OK && result.root_wfn != NULL && result.n_roots == 1 &&
+              result.energies_ha != NULL && isfinite(result.energies_ha[0]),
+              "small high-Z custom template passes the dimension-based dense preflight (status %d)",
+              (int)rc);
+        aim_fci_result_free(&result);
+        aim_wfn_destroy(small_template);
+    }
+}
+
 typedef struct native_ref_primitive {
     aim_prim_term term;
     int32_t source;
@@ -383,6 +525,9 @@ int main(void)
     static const double xyz_h2p[6] = {0.0, 0.0, -0.7, 0.0, 0.0, 0.7};
     static const double zeta_h[1] = {2.0}, zeta_he[1] = {4.0}, zeta_h2p[2] = {2.0, 2.0};
     double point = NAN, finite = NAN;
+    check_dyall_v2z_registry();
+    check_dyall_v2z_neo_dense_refusal();
+    check_fci_dense_eri_workspace_budget();
     CHECK(run_case("H point", 1, z_h, xyz_atom, NULL, 1, 0, &point), "H point control");
     CHECK(run_case("H Gaussian", 1, z_h, xyz_atom, zeta_h, 1, 0, &finite), "H finite Gaussian control");
     CHECK(fabs(point - finite) > 1e-10, "H finite Gaussian nucleus changes the one-body energy");

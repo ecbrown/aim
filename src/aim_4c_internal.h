@@ -476,7 +476,7 @@ AIM_INTERNAL void aim_4c_spinor_integrals_free(aim_4c_spinor_integrals *integral
  * double groups are geometry/basis symmetries only. They do not label atomic
  * J multiplets, and time reversal is carried separately by `span`. */
 typedef struct aim_4c_native_span_options {
-    const char *basis_name;          /* built-in STO-3G, cc-pVDZ, aug-cc-pVDZ, 6-31G**, or EPR basis */
+    const char *basis_name;          /* built-in STO-3G, cc-pVDZ, aug-cc-pVDZ, 6-31G**, EPR, or Dyall v2z */
     const double *nuclear_zeta;      /* [n_atoms] bohr^-2, NULL means point nuclei */
     double c_light;                  /* atomic units; <= 0 selects AIM_C_AU */
     double overlap_relative_cutoff;  /* <= 0 selects 1e-12 */

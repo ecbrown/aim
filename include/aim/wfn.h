@@ -258,9 +258,10 @@ typedef enum aim_scf_state_target {
     AIM_SCF_TARGET_FULL_GROUP = 1
 } aim_scf_state_target;
 
-/* Native nonrelativistic point-nucleus scalar RHF/ROHF from a named contracted Gaussian basis. The
- * built-in names are sto-3g, cc-pvdz, aug-cc-pvdz, 6-31g**, epr-ii, and
- * epr-iii, with catalog-specific element coverage. Unlike
+/* Native nonrelativistic point-nucleus scalar RHF/ROHF from a named Gaussian basis. The
+ * built-in contracted names are sto-3g, cc-pvdz, aug-cc-pvdz, 6-31g**, epr-ii, and
+ * epr-iii, with catalog-specific element coverage. The uncontracted dyall-v2z basis
+ * is available for H through Og. Unlike
  * aim_wfn_from_geometry[_field], this entry does not select the compact
  * code-test basis. The exact contracted shell data and determinant are
  * retained on the returned wavefunction; multiplicity zero selects the

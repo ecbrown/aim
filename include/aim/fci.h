@@ -37,7 +37,7 @@ enum aim_fci_relativistic_model {
 };
 
 typedef struct aim_fci_config {
-    const char *basis_name;        /* "sto-3g", "6-31g**", "cc-pvdz", "aug-cc-pvdz", "epr-ii", "epr-iii" */
+    const char *basis_name;        /* built-in Gaussian basis name, including "dyall-v2z" */
     const aim_wfn *template_basis_wfn; /* optional custom AO basis override (NULL uses basis_name) */
     const char *neo_basis_name;    /* "prot-sp", "prot-sp-iso", "prot-pb4-d", "nakai-3-sp" */
     int32_t net_charge;
@@ -213,7 +213,21 @@ AIM_API void aim_eto_dm_config_default(aim_eto_dm_config *cfg);
 /* Lab-frame, field-free multicomponent Hartree-Fock with one or two
  * distinguishable quantum hydrogen isotopes and a closed-shell electronic
  * determinant (also supports a single electron). Remaining nuclei are
- * classical point charges. Lengths in bohr, nuclear masses in electron masses. */
+ * classical point charges. Lengths in bohr, nuclear masses in electron masses.
+ * Dense NEO-HF, NEO-FCI and multielectron FCI currently refuse Dyall v2z when
+ * any electronic atomic number exceeds 10. The one-electron ordinary FCI path
+ * has no dense ERI tensor and remains available at higher Z. Dyall v2z basis
+ * construction admits H through Og, subject to each solver's other limits.
+ * The nonrelativistic NEO-HF and tensor-product NEO-FCI routes return
+ * AIM_ERR_RANGE when their known AIM-owned dense numeric workspace exceeds
+ * 512 MiB. NEO-HF counts the combined ERI, one-body matrices and species
+ * sectors; NEO-FCI also counts cross-species tensors and dense CI H/U using
+ * retained nuclear ranks. Ordinary multielectron FCI keeps its existing
+ * AO/MO integral-transform check. The separate relativistic NEO spinor route
+ * is not covered by this NEO workspace estimate. These limits exclude
+ * allocator overhead, basis/result objects and private BLAS/LAPACK or integral
+ * backend scratch. Custom templates are judged by checked dimensions and
+ * retained ranks rather than by atomic number alone. */
 typedef struct aim_neo_hf_result {
     double energy_ha;
     double max_density_change;

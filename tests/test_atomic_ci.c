@@ -450,6 +450,63 @@ static int named_basis(aim_ctx *ctx, int z, const char *name, int dim, int ms0_d
     return 0;
 }
 
+/* Cross-check the embedded Dyall v2z registry through two public solver
+ * representations. The atomic path resolves complete LS multiplets, while
+ * aim_run_fci diagonalizes the one-centre real-AO determinant space. Energies
+ * are compared only within this same finite Gaussian model; this is not an
+ * exact-atom or basis-limit claim. */
+static int dyall_atomic_crosscheck_one(aim_ctx *ctx, int z)
+{
+    aim_atomic_ci_config atomic_cfg = {
+        .atomic_number = z, .n_electrons = z, .basis_name = "dyall-v2z"
+    };
+    aim_atomic_ci_result atomic = {0};
+    aim_fci_config fci_cfg;
+    aim_fci_config_default(&fci_cfg);
+    fci_cfg.basis_name = "dyall-v2z";
+    fci_cfg.net_charge = 0;
+    fci_cfg.multiplicity = z == 1 ? 2 : 1;
+    fci_cfg.n_roots = 1;
+    fci_cfg.finite_nucleus = 0;
+    const double charge = (double)z;
+    const double origin[3] = {0.0, 0.0, 0.0};
+    aim_fci_result molecular = {0};
+    int status = 1;
+    const int expected_atomic_dimension = z == 1 ? 18 : 153;
+    const int expected_molecular_dimension = z == 1 ? 9 : 81;
+
+    if (aim_run_atomic_ci(ctx, &atomic_cfg, &atomic) != AIM_OK ||
+        check_resolution(&atomic, expected_atomic_dimension) != 0 ||
+        atomic.n_spin_orbitals != 18 || atomic.basis.n_shells != 7 ||
+        atomic.basis.n_primitives != 7 || atomic.n_electrons != z ||
+        !atomic.hamiltonian ||
+        strcmp(atomic.hamiltonian, "nonrelativistic_coulomb_point_clamped") != 0 ||
+        atomic.state[0].l != 0 || atomic.state[0].two_s != (z == 1 ? 1 : 0)) {
+        fprintf(stderr, "Dyall v2z atomic CI failed its complete-space checks for Z=%d\n", z);
+        goto cleanup;
+    }
+    if (aim_run_fci(ctx, 1, &charge, NULL, origin, &fci_cfg, &molecular) != AIM_OK ||
+        molecular.n_det != expected_molecular_dimension || molecular.n_roots != 1 ||
+        molecular.n_mo != 9 || !molecular.energies_ha ||
+        !isfinite(molecular.energies_ha[0]) ||
+        fabs(molecular.energies_ha[0] - atomic.state[0].energy_hartree) > 2e-10) {
+        fprintf(stderr, "Dyall v2z general FCI cross-check failed for Z=%d\n", z);
+        goto cleanup;
+    }
+    status = 0;
+cleanup:
+    aim_fci_result_free(&molecular);
+    aim_atomic_ci_result_free(&atomic);
+    return status;
+}
+
+static int dyall_atomic_crosscheck(aim_ctx *ctx)
+{
+    REQUIRE(!dyall_atomic_crosscheck_one(ctx, 1));
+    REQUIRE(!dyall_atomic_crosscheck_one(ctx, 2));
+    return 0;
+}
+
 static int matched_helium_triplet(aim_ctx *ctx)
 {
     /* The compact seven-orbital He case in the ChronusQ rolling Zoo
@@ -547,6 +604,7 @@ int main(void)
     REQUIRE(!helium_recoil_mixing(ctx));
     REQUIRE(!named_basis(ctx, 2, "cc-pvdz", 45, 25));
     REQUIRE(!named_basis(ctx, 6, "sto-3g", 210, 100));
+    REQUIRE(!dyall_atomic_crosscheck(ctx));
     REQUIRE(!matched_helium_triplet(ctx));
     REQUIRE(!oxygen_ladder(ctx));
     REQUIRE(!refusals(ctx));

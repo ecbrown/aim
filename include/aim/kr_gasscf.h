@@ -48,7 +48,7 @@ typedef struct aim_kr_gasscf_spec {
     int32_t gas_norb[AIM_GASSCF_MAX_SPACES];
     int32_t cum_min[AIM_GASSCF_MAX_SPACES];
     int32_t cum_max[AIM_GASSCF_MAX_SPACES];
-    const char *basis_name;          /* built-in STO-3G, cc-pVDZ, aug-cc-pVDZ, 6-31G**, or EPR basis */
+    const char *basis_name;          /* built-in STO-3G, cc-pVDZ, aug-cc-pVDZ, 6-31G**, EPR, or Dyall v2z; solver caps still apply */
     const double *nuclear_zeta;      /* nullable [n_atoms], bohr^-2; NULL means point nuclei */
     double c_light;                  /* atomic units; <= 0 selects AIM_C_AU */
     double overlap_relative_cutoff;  /* <= 0 selects 1e-12 */

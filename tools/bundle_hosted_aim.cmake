@@ -105,7 +105,7 @@ string(REPLACE "," ";" MODULE_LIST "${MODULE_FILES}")
 foreach(MOD_REL IN LISTS MODULE_LIST)
   aim_bundle_note("${MOD_REL}")
   file(READ "${SRC_DIR}/${MOD_REL}" MOD_TEXT)
-  foreach(PRIVATE_HEADER aim_fci_basis.h aim_eto_mixed_jet.h aim_eto_kramers_jet.h
+  foreach(PRIVATE_HEADER aim_fci_basis.h aim_fci_basis_dyall_v2z.inc aim_eto_mixed_jet.h aim_eto_kramers_jet.h
                          aim_eto_kramers_pencil_jet.h aim_eto_magnetic_integrand_jet.h
                          aim_eto_biot_savart_jet.h aim_eto_current_jet.h aim_json_internal.h aim_sparse_ao.h
                          aim_gasscf_export_internal.h aim_gasscf_ensemble_internal.h
