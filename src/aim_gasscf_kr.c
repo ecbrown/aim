@@ -4440,6 +4440,7 @@ int32_t aim_gasscf_kr_ci_corepresentation_bundle(
         identity_re, identity_im, projected_re, projected_im,
         &projector_rank, tolerance, &projector_defect);
     free(identity_re); free(identity_im);
+    identity_re = NULL; identity_im = NULL;
     if (rc != AIM_OK) { free(projected_re); free(projected_im); return rc; }
     if (projector_rank < state_count) {
         free(projected_re); free(projected_im);
