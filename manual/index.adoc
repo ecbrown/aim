@@ -72,6 +72,19 @@ The result contains critical points, the molecular graph, and basin properties. 
 
 === A reproducible water example
 
+An installed copy of AIM includes the water wavefunction as `share/aim/examples/h2o.wfx` and the tetrahedrane (latexmath:[\mathrm{C}_4\mathrm{H}_4]) wavefunction as `share/aim/examples/c4h4.wfx`, relative to the installation prefix. If `pkg-config` can locate the installed library, the commands below locate the example directory and generate the water analysis and tetrahedrane exact-density molecular graph.
+
+[source,sh]
+----
+aim_examples=$(pkg-config --variable=examplesdir aim)
+aim run "$aim_examples/h2o.wfx" --h5 h2o.aimh5 --json h2o.json --bie off --symmetry auto
+aim verify --audit h2o.aimh5
+aim scene h2o.aimh5 --format svg --out h2o.svg
+aim scene "$aim_examples/c4h4.wfx" --df exact --format svg --out c4h4.svg
+----
+
+Alternatively set `aim_examples=/usr/share/aim/examples` for a system installation or `aim_examples="$HOME/.local/share/aim/examples"` for a user installation at that prefix. The example directory includes the method, basis and source hashes of both WFX files.
+
 If you want to build the library and command-line program from source, use a C17 compiler, CMake, and the HDF5 development library. Run these commands from the AIM source checkout. The example uses the supplied RHF/6-31G* wavefunction for water.
 
 [source,sh]
