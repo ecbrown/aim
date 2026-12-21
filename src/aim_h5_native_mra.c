@@ -855,8 +855,8 @@ static int32_t aim_native_mra_c2_compare_face(
     uint64_t order_cubed = order * order;
     if (order_cubed > UINT64_MAX / order) return AIM_ERR_RANGE;
     order_cubed *= order;
-    if (context->report->n_face_patches < 0 || order_cubed == 0u ||
-        order_cubed > (uint64_t)AIM_NATIVE_MRA_C2_MAX_CUBIC_FACE_WORK ||
+    if (context->report->n_face_patches < 0 || order_cubed == 0u) return AIM_ERR_RANGE;
+    if (order_cubed > (uint64_t)AIM_NATIVE_MRA_C2_MAX_CUBIC_FACE_WORK ||
         (uint64_t)context->report->n_face_patches + UINT64_C(1) >
             (uint64_t)AIM_NATIVE_MRA_C2_MAX_CUBIC_FACE_WORK / order_cubed) {
         context->report->failure_code = AIM_NATIVE_MRA_C2_FAILURE_WORK_LIMIT;
