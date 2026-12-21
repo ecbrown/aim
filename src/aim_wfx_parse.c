@@ -3236,6 +3236,150 @@ static uint8_t *aim_wfx_orbital_spins(const char *buf, int32_t n_mo, int32_t n_l
     return NULL;
 }
 
+typedef struct {
+    int64_t state_id;
+    int32_t wfx_state;
+    aim_rdm_record rank2;
+} aim_wfx_primary_hf_pair_binding;
+
+/* A default primary-orbital load can use an attached HF_DETERMINANT pair only when the archive binds the selected,
+ * converged state, primary MO basis, rank-2 record, and legacy active block to the same file-local ordinal. */
+static int aim_wfx_primary_hf_pair_binding_read(const aim_wfn *wfn, const char *buf, int32_t n_act,
+                                                aim_wfx_primary_hf_pair_binding *binding)
+{
+    if (!wfn || !buf || !binding || !wfn->rdm_archive || n_act <= 0 || n_act > wfn->n_no ||
+        !wfn->wfx_identity.identity_record_present || !wfn->wfx_identity.selected ||
+        !wfn->wfx_identity.solved || !wfn->wfx_identity.converged ||
+        wfn->wfx_identity.state_id < 0 || wfn->wfx_identity.wfx_state <= 0 ||
+        wfn->wfx_identity.density_kind != AIM_WFX_DEFAULT_ORBITALS ||
+        wfn->wfx_state != 0 || wfn->wfx_density_kind != AIM_WFX_DEFAULT_ORBITALS ||
+        strstr(buf, "<AIM Pair Density Unavailable>")) return 0;
+
+    memset(binding, 0, sizeof(*binding));
+    const aim_rdm_archive *archive = wfn->rdm_archive;
+    size_t selected_count = 0u;
+    int selected_match = 0;
+    for (size_t i = 0u; i < aim_rdm_archive_state_count(archive); ++i) {
+        aim_rdm_state state;
+        if (aim_rdm_archive_state_info(archive, i, &state) != AIM_OK) return 0;
+        if (!state.selected) continue;
+        ++selected_count;
+        selected_match = state.state_id == wfn->wfx_identity.state_id && state.solved && state.converged;
+    }
+    if (selected_count != 1u || !selected_match) return 0;
+
+    size_t primary_count = 0u, pair_link_count = 0u;
+    int primary_match = 0;
+    int64_t pair_record_id = -1;
+    for (size_t i = 0u; i < aim_rdm_archive_wfx_link_count(archive); ++i) {
+        aim_rdm_wfx_link link;
+        if (aim_rdm_archive_wfx_link_info(archive, i, &link) != AIM_OK) return 0;
+        if (link.state_id != wfn->wfx_identity.state_id) continue;
+        if (strcmp(link.storage, "PRIMARY_ORBITALS") == 0 ||
+            strcmp(link.density_kind, "PRIMARY_ORBITALS") == 0) {
+            ++primary_count;
+            primary_match = link.record_id == -1 && link.rank == 1u &&
+                link.wfx_ordinal == wfn->wfx_identity.wfx_state &&
+                strcmp(link.density_kind, "PRIMARY_ORBITALS") == 0 &&
+                strcmp(link.storage, "PRIMARY_ORBITALS") == 0;
+        }
+        if (link.rank == 2u && strcmp(link.density_kind, "HF_DETERMINANT") == 0) {
+            ++pair_link_count;
+            if (strcmp(link.storage, "RDM_BLOCK") == 0 && link.record_id >= 0 &&
+                link.wfx_ordinal == wfn->wfx_identity.wfx_state) pair_record_id = link.record_id;
+        }
+    }
+    if (primary_count != 1u || !primary_match || pair_link_count != 1u || pair_record_id < 0) return 0;
+
+    const char *basis_id = NULL;
+    if (aim_rdm_archive_get_wfx_orbital_basis_id(archive, &basis_id) != AIM_OK || !basis_id ||
+        aim_wfx_validate_orbital_basis_binding(buf, archive, basis_id, wfn->wfx_identity.state_id,
+                                               wfn->n_no, wfn) != AIM_OK) return 0;
+
+    size_t record_matches = 0u;
+    aim_rdm_record pair_record;
+    memset(&pair_record, 0, sizeof(pair_record));
+    for (size_t i = 0u; i < aim_rdm_archive_record_count(archive); ++i) {
+        aim_rdm_record record;
+        if (aim_rdm_archive_record_info(archive, i, &record) != AIM_OK) return 0;
+        if (record.record_id != pair_record_id) continue;
+        pair_record = record;
+        ++record_matches;
+    }
+    const size_t n = (size_t)wfn->n_no;
+    if (n > SIZE_MAX / n || n * n > SIZE_MAX / (n * n) || n * n * n * n > SIZE_MAX / sizeof(double)) return 0;
+    const size_t n4 = n * n * n * n;
+    if (record_matches != 1u || pair_record.bra_state_id != wfn->wfx_identity.state_id ||
+        pair_record.ket_state_id != wfn->wfx_identity.state_id || pair_record.rank != 2u ||
+        pair_record.n_axes != 4u || pair_record.dimensions == NULL || pair_record.species_by_axis == NULL ||
+        pair_record.basis_by_axis == NULL || pair_record.real_values == NULL ||
+        !pair_record.density_kind || strcmp(pair_record.density_kind, "HF_DETERMINANT") != 0 ||
+        !pair_record.basis_scope || strcmp(pair_record.basis_scope, "full_determinant") != 0 ||
+        !pair_record.representation || strcmp(pair_record.representation, "dense_real_row_major") != 0 ||
+        !pair_record.normalization || strcmp(pair_record.normalization, "PARTICLE_COUNTING") != 0 ||
+        !pair_record.index_convention || strcmp(pair_record.index_convention, AIM_RDM_INDEX_CANONICAL_V1) != 0 ||
+        !pair_record.metric_convention ||
+        strcmp(pair_record.metric_convention, AIM_RDM_METRIC_ORTHONORMAL_DELTA) != 0 ||
+        pair_record.value_count != n4 || !pair_record.has_trace || !pair_record.trace_verified ||
+        !pair_record.has_expected_trace ||
+        fabs(pair_record.trace_real - wfn->nelec * (wfn->nelec - 1.0)) > 1e-8 ||
+        fabs(pair_record.expected_trace_real - wfn->nelec * (wfn->nelec - 1.0)) > 1e-8 ||
+        fabs(pair_record.trace_imag) > 1e-12 || fabs(pair_record.expected_trace_imag) > 1e-12) return 0;
+    for (size_t axis = 0u; axis < 4u; ++axis) {
+        if (pair_record.dimensions[axis] != (uint64_t)n ||
+            !pair_record.species_by_axis[axis] || strcmp(pair_record.species_by_axis[axis], "electron") != 0 ||
+            !pair_record.basis_by_axis[axis] || strcmp(pair_record.basis_by_axis[axis], basis_id) != 0) return 0;
+    }
+    if (pair_record.imag_values) {
+        for (size_t i = 0u; i < n4; ++i) if (pair_record.imag_values[i] != 0.0) return 0;
+    }
+
+    size_t coverage_matches = 0u;
+    for (size_t i = 0u; i < aim_rdm_archive_coverage_count(archive); ++i) {
+        aim_rdm_coverage coverage;
+        if (aim_rdm_archive_coverage_info(archive, i, &coverage) != AIM_OK) return 0;
+        if (coverage.state_id != wfn->wfx_identity.state_id || coverage.rank != 2u ||
+            !coverage.density_kind || strcmp(coverage.density_kind, "HF_DETERMINANT") != 0) continue;
+        if (!coverage.status || strcmp(coverage.status, AIM_RDM_COVERAGE_AVAILABLE) != 0 ||
+            coverage.species_count != 2u || !coverage.species_by_leg ||
+            !coverage.species_by_leg[0] || strcmp(coverage.species_by_leg[0], "electron") != 0 ||
+            !coverage.species_by_leg[1] || strcmp(coverage.species_by_leg[1], "electron") != 0) return 0;
+        ++coverage_matches;
+    }
+    if (coverage_matches != 1u) return 0;
+
+    binding->state_id = wfn->wfx_identity.state_id;
+    binding->wfx_state = wfn->wfx_identity.wfx_state;
+    binding->rank2 = pair_record;
+    return 1;
+}
+
+static int aim_wfx_primary_hf_pair_values_match(const aim_wfx_primary_hf_pair_binding *binding,
+                                                 int32_t n_act, const int32_t *act_idx,
+                                                 const double *p2_act)
+{
+    if (!binding || !act_idx || !p2_act || n_act <= 0 || binding->rank2.rank != 2u) return 0;
+    if (!binding->rank2.dimensions || binding->rank2.dimensions[0] > (uint64_t)SIZE_MAX) return 0;
+    const size_t n = (size_t)binding->rank2.dimensions[0];
+    if (n == 0u) return 0;
+    for (size_t u = 0u; u < n; ++u) {
+        for (size_t v = 0u; v < n; ++v) {
+            for (size_t r = 0u; r < n; ++r) {
+                for (size_t s = 0u; s < n; ++s) {
+                    const size_t chemist = ((u * n + v) * n + r) * n + s;
+                    if (act_idx[u] < 0 || act_idx[v] < 0 || act_idx[r] < 0 || act_idx[s] < 0 ||
+                        (size_t)act_idx[u] >= n || (size_t)act_idx[v] >= n ||
+                        (size_t)act_idx[r] >= n || (size_t)act_idx[s] >= n) return 0;
+                    const size_t canonical = (((size_t)act_idx[u] * n + (size_t)act_idx[r]) * n +
+                                              (size_t)act_idx[v]) * n + (size_t)act_idx[s];
+                    if (binding->rank2.real_values[canonical] != p2_act[chemist]) return 0;
+                }
+            }
+        }
+    }
+    return 1;
+}
+
 /* The <Active 2-RDMs> section: 1 if its unique state-matched tensor is valid, or if an empty active space leaves
  * an already-validated determinant pair density intact; 0 if data are missing, unreadable, ambiguous or inconsistent. */
 static int aim_wfx_apply_active_2rdm(aim_wfn *wfn, const char *buf, const double *mo_C_orig,
@@ -3246,7 +3390,13 @@ static int aim_wfx_apply_active_2rdm(aim_wfn *wfn, const char *buf, const double
     int32_t n_act = -1, n_mo = wfn->n_no;
     if (!p || !section_end || !aim_read_ints(&p, 1, &n_act) || p > section_end) return 0;
     if (n_act < 0 || n_act > n_mo || n_act > 200) return 0;
-    if (n_act > 0 && (!mo_C_orig || !rdm_override || wfx_state <= 0)) return 0;
+    aim_wfx_primary_hf_pair_binding primary_binding;
+    memset(&primary_binding, 0, sizeof(primary_binding));
+    int32_t selected_wfx_state = wfx_state;
+    int primary_pair = n_act > 0 && !rdm_override && selected_wfx_state <= 0 &&
+        aim_wfx_primary_hf_pair_binding_read(wfn, buf, n_act, &primary_binding);
+    if (primary_pair) selected_wfx_state = primary_binding.wfx_state;
+    if (n_act > 0 && (!mo_C_orig || (!rdm_override && !primary_pair) || selected_wfx_state <= 0)) return 0;
     size_t na = (size_t)n_act, n4 = na * na * na * na;
     if (n4 > strlen(buf)) return 0;
     if (n_act == 0) {
@@ -3299,7 +3449,7 @@ static int aim_wfx_apply_active_2rdm(aim_wfn *wfn, const char *buf, const double
             ok = 0;
             break;
         }
-        if (state == wfx_state) {
+        if (state == selected_wfx_state) {
             if (selected_values) duplicate_match = 1;
             else {
                 selected_values = tensor_values;
@@ -3315,6 +3465,8 @@ static int aim_wfx_apply_active_2rdm(aim_wfn *wfn, const char *buf, const double
         if (!aim_read_reals(&values, n4, p2_act) || values > selected_close ||
             !aim_expect(&values, block_close) || values != selected_close + sizeof(block_close) - 1) ok = 0;
     }
+    if (ok && primary_pair)
+        ok = aim_wfx_primary_hf_pair_values_match(&primary_binding, n_act, act_idx, p2_act);
     /* every other orbital is doubly occupied or empty */
     int32_t n_inact = 0;
     for (int32_t im = 0; ok && im < n_mo; ++im) {

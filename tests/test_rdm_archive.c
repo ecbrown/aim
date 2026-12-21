@@ -139,15 +139,20 @@ enum {
     EXACT_PAIR_HOST_UNAVAILABLE = 5,
     EXACT_PAIR_NONORTHOGONAL = 6,
     EXACT_PAIR_ACTIVE_SCOPE = 7,
-    EXACT_PAIR_COMPLEX = 8
+    EXACT_PAIR_COMPLEX = 8,
+    PRIMARY_HF_PAIR_MATCH = 9,
+    PRIMARY_HF_PAIR_WRONG_STATE = 10,
+    PRIMARY_HF_PAIR_WRONG_ORDINAL = 11,
+    PRIMARY_HF_PAIR_HOST_UNAVAILABLE = 12
 };
 
 static int write_exact_pair_record(FILE *fp, int64_t record_id, int64_t state_id, uint64_t rank,
-                                   const char *basis_id, const double *values, const char *basis_scope,
-                                   const char *metric, int complex_values)
+                                   const char *basis_id, const double *values, const char *density_kind,
+                                   const char *basis_scope, const char *metric, int complex_values)
 {
     const size_t n_axes = (size_t)(2u * rank);
     const size_t count = rank == 1u ? 4u : 16u;
+    const int hf_determinant = density_kind && strcmp(density_kind, "HF_DETERMINANT") == 0;
     if (fprintf(fp, "<AIM RDM Tensor Block>\n<AIM RDM Record ID>\n %lld\n</AIM RDM Record ID>\n"
                     "<AIM Bra State ID>\n %lld\n</AIM Bra State ID>\n"
                     "<AIM Ket State ID>\n %lld\n</AIM Ket State ID>\n<AIM RDM Rank>\n %llu\n</AIM RDM Rank>\n",
@@ -158,16 +163,20 @@ static int write_exact_pair_record(FILE *fp, int64_t record_id, int64_t state_id
                         "<AIM RDM Basis Axis>\n %s\n</AIM RDM Basis Axis>\n"
                         "<AIM RDM Axis Dimension>\n 2\n</AIM RDM Axis Dimension>\n", basis_id) < 0) return 0;
     }
-    if (fprintf(fp, "<AIM RDM Density Kind>\n CI_UNRELAXED\n</AIM RDM Density Kind>\n"
-                    "<AIM RDM Normalization>\n particle_number\n</AIM RDM Normalization>\n"
+    if (fprintf(fp, "<AIM RDM Density Kind>\n %s\n</AIM RDM Density Kind>\n"
+                    "<AIM RDM Normalization>\n %s\n</AIM RDM Normalization>\n"
                     "<AIM RDM Basis Scope>\n %s\n</AIM RDM Basis Scope>\n"
-                    "<AIM RDM Representation>\n real_spin_summed_spatial\n</AIM RDM Representation>\n"
+                    "<AIM RDM Representation>\n %s\n</AIM RDM Representation>\n"
                     "<AIM RDM Index Convention>\n %s\n</AIM RDM Index Convention>\n",
-                basis_scope, AIM_RDM_INDEX_CANONICAL_V1) < 0) return 0;
-    if (rank == 2u && fprintf(fp, "<AIM RDM Source Index Convention>\n chemist_spin_summed_spatial_pqrs.v1\n"
+                density_kind, hf_determinant ? "PARTICLE_COUNTING" : "particle_number", basis_scope,
+                hf_determinant ? "dense_real_row_major" : "real_spin_summed_spatial",
+                AIM_RDM_INDEX_CANONICAL_V1) < 0) return 0;
+    if (rank == 2u && fprintf(fp, "<AIM RDM Source Index Convention>\n %s\n"
                                 "</AIM RDM Source Index Convention>\n"
                                 "<AIM RDM Source Axis Permutation>\n 0 2 1 3\n"
-                                "</AIM RDM Source Axis Permutation>\n") < 0) return 0;
+                                "</AIM RDM Source Axis Permutation>\n",
+                                hf_determinant ? "openlowdin.rdm2.pqrs.v1" : "chemist_spin_summed_spatial_pqrs.v1") < 0)
+        return 0;
     if (fprintf(fp, "<AIM RDM Metric Convention>\n %s\n</AIM RDM Metric Convention>\n"
                     "<AIM RDM Has Trace>\n 1\n</AIM RDM Has Trace>\n"
                     "<AIM RDM Trace>\n 2 0\n</AIM RDM Trace>\n"
@@ -199,12 +208,21 @@ static int write_exact_pair_wfx(const char *path, int variant)
     const double one[4] = {1.0, 0.0, 0.0, 1.0};
     const double one_wrong[4] = {2.0, 0.0, 0.0, 0.0};
     double pair[16] = {0.0};
+    double active_pair[16] = {0.0};
     pair[offset4(0u, 1u, 0u, 1u)] = 1.0;
     pair[offset4(1u, 0u, 1u, 0u)] = 1.0;
     pair[offset4(0u, 1u, 1u, 0u)] = -1.0;
     pair[offset4(1u, 0u, 0u, 1u)] = -1.0;
-    const int64_t pair_state = variant == EXACT_PAIR_WRONG_STATE ? 43 : 42;
+    for (size_t p = 0u; p < 2u; ++p)
+        for (size_t q = 0u; q < 2u; ++q)
+            for (size_t r = 0u; r < 2u; ++r)
+                for (size_t t = 0u; t < 2u; ++t)
+                    active_pair[offset4(p, q, r, t)] = pair[offset4(p, r, q, t)];
+    const int primary_hf_pair = variant >= PRIMARY_HF_PAIR_MATCH;
+    const int64_t pair_state = variant == EXACT_PAIR_WRONG_STATE || variant == PRIMARY_HF_PAIR_WRONG_STATE ? 43 : 42;
     const char *pair_basis = variant == EXACT_PAIR_WRONG_BASIS ? "other" : "mo";
+    const char *pair_kind = primary_hf_pair ? "HF_DETERMINANT" : "CI_UNRELAXED";
+    const int32_t pair_ordinal = variant == PRIMARY_HF_PAIR_WRONG_ORDINAL ? 2 : 1;
     FILE *fp = fopen(path, "wb");
     if (!fp) return 0;
     int ok = fprintf(fp,
@@ -233,7 +251,8 @@ static int write_exact_pair_wfx(const char *path, int variant)
         c * norm_s, 2.0 * s * norm_s, -s * norm_s, 2.0 * c * norm_s,
         c * norm_s, 2.0 * s * norm_s, -s * norm_s, 2.0 * c * norm_s) >= 0;
     if (ok) {
-        for (int state_index = 0; state_index < (variant == EXACT_PAIR_WRONG_STATE ? 2 : 1); ++state_index) {
+        for (int state_index = 0; state_index <
+             ((variant == EXACT_PAIR_WRONG_STATE || variant == PRIMARY_HF_PAIR_WRONG_STATE) ? 2 : 1); ++state_index) {
             int64_t id = state_index == 0 ? 42 : 43;
             int selected = state_index == 0;
             ok = fprintf(fp,
@@ -257,6 +276,21 @@ static int write_exact_pair_wfx(const char *path, int variant)
                     "<AIM RDM Rank>\n 1\n</AIM RDM Rank>\n<AIM Density Kind>\n PRIMARY_ORBITALS\n</AIM Density Kind>\n"
                     "<AIM WFX State Ordinal>\n 1\n</AIM WFX State Ordinal>\n"
                     "<AIM RDM Storage>\n PRIMARY_ORBITALS\n</AIM RDM Storage>\n</AIM RDM Block Link>\n") >= 0;
+            }
+            if (ok && primary_hf_pair && id == 42) {
+                ok = fprintf(fp,
+                    "<AIM RDM Block Link>\n<AIM RDM Record ID>\n 10\n</AIM RDM Record ID>\n"
+                    "<AIM RDM Rank>\n 1\n</AIM RDM Rank>\n<AIM Density Kind>\n HF_DETERMINANT\n</AIM Density Kind>\n"
+                    "<AIM WFX State Ordinal>\n 1\n</AIM WFX State Ordinal>\n"
+                    "<AIM RDM Storage>\n RDM_BLOCK\n</AIM RDM Storage>\n</AIM RDM Block Link>\n") >= 0;
+            }
+            if (ok && primary_hf_pair && id == pair_state) {
+                ok = fprintf(fp,
+                    "<AIM RDM Block Link>\n<AIM RDM Record ID>\n 11\n</AIM RDM Record ID>\n"
+                    "<AIM RDM Rank>\n 2\n</AIM RDM Rank>\n<AIM Density Kind>\n HF_DETERMINANT\n</AIM Density Kind>\n"
+                    "<AIM WFX State Ordinal>\n %d\n</AIM WFX State Ordinal>\n"
+                    "<AIM RDM Storage>\n RDM_BLOCK\n</AIM RDM Storage>\n</AIM RDM Block Link>\n",
+                    (int)pair_ordinal) >= 0;
             }
             if (ok) ok = fprintf(fp, "</AIM State Identity Record>\n") >= 0;
         }
@@ -286,9 +320,11 @@ static int write_exact_pair_wfx(const char *path, int variant)
     }
     if (ok) ok = write_exact_pair_record(fp, 10, 42, 1u, "mo",
                                           variant == EXACT_PAIR_WRONG_1RDM ? one_wrong : one,
-                                          "full", AIM_RDM_METRIC_ORTHONORMAL_DELTA, 0);
-    if (ok) ok = write_exact_pair_record(fp, 11, pair_state, 2u, pair_basis, pair,
-                                          variant == EXACT_PAIR_ACTIVE_SCOPE ? "active" : "full",
+                                          pair_kind, primary_hf_pair ? "full_determinant" : "full",
+                                          AIM_RDM_METRIC_ORTHONORMAL_DELTA, 0);
+    if (ok) ok = write_exact_pair_record(fp, 11, pair_state, 2u, pair_basis, pair, pair_kind,
+                                          primary_hf_pair ? "full_determinant" :
+                                              (variant == EXACT_PAIR_ACTIVE_SCOPE ? "active" : "full"),
                                           variant == EXACT_PAIR_NONORTHOGONAL ? "externally_verified_nonorthogonal" :
                                               AIM_RDM_METRIC_ORTHONORMAL_DELTA,
                                           variant == EXACT_PAIR_COMPLEX);
@@ -296,18 +332,26 @@ static int write_exact_pair_wfx(const char *path, int variant)
         ok = fprintf(fp,
             "</AIM RDM Tensor Blocks>\n<AIM RDM Coverage>\n"
             "<AIM RDM Coverage Record>\n<AIM State ID>\n 42\n</AIM State ID>\n<AIM RDM Rank>\n 1\n</AIM RDM Rank>\n"
-            "<AIM RDM Species Leg>\n electron\n</AIM RDM Species Leg>\n<AIM Density Kind>\n CI_UNRELAXED\n</AIM Density Kind>\n"
+            "<AIM RDM Species Leg>\n electron\n</AIM RDM Species Leg>\n<AIM Density Kind>\n %s\n</AIM Density Kind>\n"
             "<AIM RDM Coverage Status>\n AVAILABLE\n</AIM RDM Coverage Status>\n</AIM RDM Coverage Record>\n"
             "<AIM RDM Coverage Record>\n<AIM State ID>\n %lld\n</AIM State ID>\n<AIM RDM Rank>\n 2\n</AIM RDM Rank>\n"
             "<AIM RDM Species Leg>\n electron\n</AIM RDM Species Leg>\n<AIM RDM Species Leg>\n electron\n</AIM RDM Species Leg>\n"
-            "<AIM Density Kind>\n CI_UNRELAXED\n</AIM Density Kind>\n<AIM RDM Coverage Status>\n AVAILABLE\n</AIM RDM Coverage Status>\n"
+            "<AIM Density Kind>\n %s\n</AIM Density Kind>\n<AIM RDM Coverage Status>\n AVAILABLE\n</AIM RDM Coverage Status>\n"
             "</AIM RDM Coverage Record>\n</AIM RDM Coverage>\n",
-            (long long)pair_state) >= 0;
+            pair_kind, (long long)pair_state, pair_kind) >= 0;
     }
     if (ok && variant == EXACT_PAIR_RELAXED)
         ok = fprintf(fp, "<State Specific 1-RDMs>\n<RDM Block>\n 1 ZVEC_RELAXED\n 1 0 0 1\n</RDM Block>\n"
                          "</State Specific 1-RDMs>\n") >= 0;
     if (ok && variant == EXACT_PAIR_HOST_UNAVAILABLE)
+        ok = fprintf(fp, "<AIM Pair Density Unavailable>\n 1\n</AIM Pair Density Unavailable>\n") >= 0;
+    if (ok && primary_hf_pair) {
+        ok = fprintf(fp, "<Active 2-RDMs>\n 2\n 1 2\n<2RDM Block>\n 1\n") >= 0;
+        for (size_t value = 0u; ok && value < 16u; ++value)
+            ok = fprintf(fp, " %.17e%s", active_pair[value], value % 4u == 3u ? "\n" : "") >= 0;
+        if (ok) ok = fprintf(fp, "</2RDM Block>\n</Active 2-RDMs>\n") >= 0;
+    }
+    if (ok && variant == PRIMARY_HF_PAIR_HOST_UNAVAILABLE)
         ok = fprintf(fp, "<AIM Pair Density Unavailable>\n 1\n</AIM Pair Density Unavailable>\n") >= 0;
     if (ok) ok = fprintf(fp, "<End of WFX File>\n") >= 0;
     const int close_error = fclose(fp) != 0;
@@ -372,6 +416,64 @@ static int check_exact_pair_rehydration(void)
         aim_wfn_destroy(wfn);
         remove(source);
         if (variant == EXACT_PAIR_MATCH) remove(roundtrip);
+        if (!ok) return 0;
+    }
+    if (!ok) return 0;
+    const char *primary_labels[] = {
+        "default primary orbitals with a matching HF determinant pair",
+        "default primary orbitals with a determinant pair for another state",
+        "default primary orbitals with a determinant pair on another WFX ordinal",
+        "default primary orbitals with a host-declared unavailable determinant pair"
+    };
+    for (int variant = PRIMARY_HF_PAIR_MATCH; variant <= PRIMARY_HF_PAIR_HOST_UNAVAILABLE; ++variant) {
+        char source[512], h5[512];
+        int n_source = snprintf(source, sizeof(source), "%s/rdm_primary_hf_pair_%d_%d.wfx", AIM_BINARY_DIR,
+                                AIM_TEST_PID(), variant);
+        int n_h5 = snprintf(h5, sizeof(h5), "%s/rdm_primary_hf_pair_%d_%d.aimh5", AIM_BINARY_DIR,
+                            AIM_TEST_PID(), variant);
+        if (n_source < 0 || (size_t)n_source >= sizeof(source) || n_h5 < 0 ||
+            (size_t)n_h5 >= sizeof(h5) || !write_exact_pair_wfx(source, variant)) {
+            fprintf(stderr, "FAIL: write primary HF determinant pair fixture %d\n", variant);
+            return 0;
+        }
+        const int pair_expected = variant == PRIMARY_HF_PAIR_MATCH;
+        int32_t load_status = AIM_OK;
+        aim_wfn *wfn = aim_wfn_load_file(source, NULL, NULL, NULL, &load_status);
+        int32_t tier = AIM_XC_NONE;
+        int loaded_exact = wfn && load_status == AIM_OK &&
+            aim_wfn_xc_info(wfn, &tier, NULL, NULL) == AIM_OK && tier == AIM_XC_EXACT_2RDM &&
+            aim_wfn_pair_density_unavailable(wfn, NULL, 0u) == 0;
+        int loaded_unavailable = wfn && load_status == AIM_OK &&
+            aim_wfn_xc_info(wfn, &tier, NULL, NULL) == AIM_OK && tier == AIM_XC_UNAVAILABLE &&
+            aim_wfn_pair_density_unavailable(wfn, NULL, 0u) != 0;
+        ok = expect(pair_expected ? loaded_exact : loaded_unavailable, primary_labels[variant - PRIMARY_HF_PAIR_MATCH]) && ok;
+        aim_wfn_destroy(wfn);
+        if (!ok) {
+            remove(source);
+            return 0;
+        }
+        if (aim_has_hdf5()) {
+            int32_t h5_status = aim_wfx_to_h5(source, h5);
+            if (!expect(h5_status == AIM_OK, "convert primary HF determinant fixture to AIM-H5")) {
+                remove(source);
+                remove(h5);
+                return 0;
+            }
+            load_status = AIM_OK;
+            wfn = aim_wfn_load_file(h5, NULL, NULL, NULL, &load_status);
+            tier = AIM_XC_NONE;
+            loaded_exact = wfn && load_status == AIM_OK &&
+                aim_wfn_xc_info(wfn, &tier, NULL, NULL) == AIM_OK && tier == AIM_XC_EXACT_2RDM &&
+                aim_wfn_pair_density_unavailable(wfn, NULL, 0u) == 0;
+            loaded_unavailable = wfn && load_status == AIM_OK &&
+                aim_wfn_xc_info(wfn, &tier, NULL, NULL) == AIM_OK && tier == AIM_XC_UNAVAILABLE &&
+                aim_wfn_pair_density_unavailable(wfn, NULL, 0u) != 0;
+            ok = expect(pair_expected ? loaded_exact : loaded_unavailable,
+                        "AIM-H5 default load preserves the primary HF determinant pair binding") && ok;
+            aim_wfn_destroy(wfn);
+        }
+        remove(source);
+        remove(h5);
         if (!ok) return 0;
     }
     return ok;
