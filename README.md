@@ -4,6 +4,8 @@ Eric C. Brown, Ph.D. (`ecbrown`).
 
 [**Download the latest public release**](https://github.com/ecbrown/aim/releases/tag/v0.0.4) · [GitLab release](https://gitlab.com/ecbrown/aim/-/releases/v0.0.4) · [Gitea release](https://git.ericcbrown.com/ecbrown/aim/releases/tag/v0.0.4) · [**Rolling QC Zoo**](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/) · [Manual and program guides](https://ericcbrown.com/aim/) · [Interactive gallery](https://ericcbrown.com/aim/gallery/)
 
+**Background theory:** [QTAIM — foundational theory and derivations](https://ecbrown.github.io/QTAIM/) introduces the selector postulate, field-variational regional partitioning, and the Dirac–Maxwell foundations of AIM.
+
 [Analyze a WFX or WFN file in your browser](https://ericcbrown.com/aim/playground.html) to see its molecular graph and atomic basin properties and save an AIM-augmented WFX.
 
 [**Install AIM for your QC program**](#install-aim-for-your-qc-program)
