@@ -2,7 +2,7 @@
 
 Copyright (C) 2026 Eric C. Brown
 
-This source-only candidate adds an internal diagnostic for the native-MRA density reader. It checks value, gradient, and Hessian agreement across every internal dyadic face patch in the loaded finite cell. The ordinary point evaluator and `aim_native_mra_density_as_source` behavior are unchanged. The report is private and does not certify critical-point completeness, basin closure, charge integration, pair-density availability, or BIE energy partitions.
+This private internal diagnostic for the native-MRA density reader checks value, gradient, and Hessian agreement across internal dyadic face patches in the loaded finite cell, subject to the explicit work bound below. The ordinary point evaluator and `aim_native_mra_density_as_source` behavior are unchanged. The report is private and does not certify critical-point completeness, basin closure, charge integration, pair-density availability, or BIE energy partitions.
 
 == Face coverage and polynomial bound
 
