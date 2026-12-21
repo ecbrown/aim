@@ -75,7 +75,17 @@ cmake --build "$aim_build" --target "aim_qc_${qc_slug}-build" --parallel 1
 
 The installed CLI is `$HOME/.local/bin/aim`. The hosted `aim.h` and `aim.c` are in `$HOME/.local/share/aim/hosted/`. The integrated QC source and build stay in `$aim_build/_qc_repos/` and `$aim_build/qc_external/` respectively. Follow the host guide for its native launcher, optional installation, and export keywords. Use `cmake --build "$aim_build" --target "aim_qc_${qc_slug}" --parallel 1` only when you want the configured host verification step. Change the build job count for your machine.
 
-For external C clients linking the installed modular library manually, use the default ILP64 headers, or compile with `-DAIM_HOSTED_LP64=1` when AIM was configured with `-DAIM_INT_MODEL=LP64`. A legacy-literature-enabled build also requires `-DAIM_ENABLE_LEGACY_LITERATURE=1` for clients using the legacy API. The generated hosted pair carries its configured integer model.
+External CMake projects can use the installed package targets. The selected AIM integer model and enabled legacy declarations are carried by the target interface:
+
+```cmake
+find_package(aim 0.0.5 EXACT CONFIG REQUIRED)
+target_link_libraries(my_program PRIVATE aim::aim)
+# Use aim::aim_static when a static library is preferred and available.
+```
+
+`AIM_STATIC_TARGET_AVAILABLE` reports whether the installed package exports `aim::aim_static`. If AIM was built with fetched Reference-LAPACK, its static archive is installed, but the package does not export that target because the fetched build-tree LAPACK targets are not installed with AIM. The generated hosted pair is available at `${AIM_HOSTED_HEADER}` and `${AIM_HOSTED_SOURCE}` after `find_package` and carries its configured integer model.
+
+For non-CMake C clients linking the installed modular library manually, use the default ILP64 headers, or compile with `-DAIM_HOSTED_LP64=1` when AIM was configured with `-DAIM_INT_MODEL=LP64`. A legacy-literature-enabled build also requires `-DAIM_ENABLE_LEGACY_LITERATURE=1` for clients using the legacy API.
 
 The CMake registry has 60 programs. Public `aim` branch links below were checked on 21 December 2026; the program guides describe host-specific dependencies, source licensing, supported exports, and current qualification. For a host awaiting publication, a permitted local checkout with its AIM integration branch can be selected at configuration using `-DAIM_QC_SOURCE_CACHE_DIR=/path/to/qc-checkouts` (the directory must contain the host repository name from [the CMake registry](cmake/aim_qc_programs.cmake)). If the host integration is unavailable, install standalone AIM and use supported existing exports.
 

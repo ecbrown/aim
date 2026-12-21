@@ -13,6 +13,7 @@ if(CMAKE_HOST_APPLE AND NOT DEFINED CMAKE_TOOLCHAIN_FILE AND NOT DEFINED ENV{CMA
 endif()
 project(aim VERSION 0.0.5 LANGUAGES C)
 include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
 
 option(AIM_USE_CCACHE "Use ccache as CMAKE_C_COMPILER_LAUNCHER for developer builds when available" ON)
 if(AIM_USE_CCACHE AND NOT MSVC AND NOT DEFINED CMAKE_C_COMPILER_LAUNCHER
@@ -917,9 +918,11 @@ set(AIM_MODULE_RELPATHS
 add_library(aim SHARED ${AIM_MODULE_RELPATHS})
 target_include_directories(aim
   PUBLIC  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-          $<INSTALL_INTERFACE:include>
+          $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+add_library(aim::aim ALIAS aim)
+target_compile_features(aim PUBLIC c_std_17)
 target_compile_definitions(aim PRIVATE AIM_BUILD_SHARED=1)
 set_target_properties(aim PROPERTIES
   OUTPUT_NAME "${AIM_LIB_NAME}"
@@ -935,9 +938,11 @@ aim_apply_c_flags(aim TRUE)
 add_library(aim_static STATIC ${AIM_MODULE_RELPATHS})
 target_include_directories(aim_static
   PUBLIC  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-          $<INSTALL_INTERFACE:include>
+          $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
+add_library(aim::aim_static ALIAS aim_static)
+target_compile_features(aim_static PUBLIC c_std_17)
 set_target_properties(aim_static PROPERTIES OUTPUT_NAME "${AIM_LIB_NAME}_static" POSITION_INDEPENDENT_CODE ON)
 aim_apply_public_abi(aim_static FALSE)
 aim_apply_c_flags(aim_static TRUE)
@@ -1043,10 +1048,69 @@ aim_apply_c_flags(aim_cli FALSE)
 # The shared library DLL and CLI share the runtime directory on Windows; on ELF,
 # BSD and macOS the CLI uses a prefix-relative loader path to find the installed AIM
 # library after the install tree is moved.
-install(TARGETS aim aim_static aim_cli
-  RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
-  LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
-  ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+list(FIND AIM_LINALG_DEFS "AIM_HAVE_FETCH_LAPACK=1" _aim_fetched_lapack_index)
+if(_aim_fetched_lapack_index EQUAL -1)
+  set(AIM_PACKAGE_STATIC_TARGET_AVAILABLE TRUE)
+  install(TARGETS aim aim_static EXPORT aimTargets
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+  )
+else()
+  # The fetched Reference-LAPACK targets are build-tree dependencies and are
+  # not installed by AIM. Keep installing the archive, but do not publish an
+  # imported target whose link interface would name missing LAPACK targets.
+  set(AIM_PACKAGE_STATIC_TARGET_AVAILABLE FALSE)
+  install(TARGETS aim EXPORT aimTargets
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+  )
+  install(TARGETS aim_static ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+endif()
+install(TARGETS aim_cli RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+
+if(NOT AIM_ISO_ONLY)
+  set(AIM_PACKAGE_NEEDS_THREADS TRUE)
+else()
+  set(AIM_PACKAGE_NEEDS_THREADS FALSE)
+endif()
+if(AIM_ENABLE_OPENMP AND OpenMP_C_FOUND)
+  set(AIM_PACKAGE_NEEDS_OPENMP TRUE)
+else()
+  set(AIM_PACKAGE_NEEDS_OPENMP FALSE)
+endif()
+if(AIM_HDF5_FOUND AND TARGET HDF5::HDF5)
+  set(AIM_PACKAGE_NEEDS_HDF5_TARGET TRUE)
+else()
+  set(AIM_PACKAGE_NEEDS_HDF5_TARGET FALSE)
+endif()
+if(AIM_LINALG_MKL)
+  set(AIM_PACKAGE_NEEDS_MKL TRUE)
+else()
+  set(AIM_PACKAGE_NEEDS_MKL FALSE)
+endif()
+
+set(AIM_PACKAGE_DIR "${CMAKE_INSTALL_LIBDIR}/cmake/aim")
+configure_package_config_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/aimConfig.cmake.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/aimConfig.cmake"
+  INSTALL_DESTINATION "${AIM_PACKAGE_DIR}"
+  PATH_VARS CMAKE_INSTALL_DATADIR
+)
+write_basic_package_version_file(
+  "${CMAKE_CURRENT_BINARY_DIR}/aimConfigVersion.cmake"
+  VERSION "${PROJECT_VERSION}"
+  COMPATIBILITY ExactVersion
+)
+install(FILES
+  "${CMAKE_CURRENT_BINARY_DIR}/aimConfig.cmake"
+  "${CMAKE_CURRENT_BINARY_DIR}/aimConfigVersion.cmake"
+  DESTINATION "${AIM_PACKAGE_DIR}"
+)
+install(EXPORT aimTargets
+  FILE aimTargets.cmake
+  NAMESPACE aim::
+  DESTINATION "${AIM_PACKAGE_DIR}"
 )
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/"
   DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
