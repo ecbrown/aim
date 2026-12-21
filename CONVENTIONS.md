@@ -285,16 +285,16 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      stationary problem can remain unclassified, which is not a minimum certificate. When both independent starts provide
      eligible states, the lower energy is selected. Energies within $10^{-10}$ Ha are treated as ties at the established
      SCF resolution; a positive-Hessian state wins over an unclassified state, otherwise the deterministic core-H start wins.
-     Occupied-space identity is retained as a diagnostic and remains mandatory for explicit imported/targeted seed refinement,
-     but normal geometry LOWEST has no incoming root identity. An imported seed that is already stationary is a root request:
+     For `aim_wfn_run_scf`, occupied-space identity is retained as a diagnostic and remains mandatory for explicit
+     imported/targeted seed refinement, but normal geometry LOWEST has no incoming root identity. An imported seed that is already stationary is a root request:
      the returned energy and separate alpha/beta occupied projectors must match that seed within the existing $10^{-9}$ Ha and
      $10\,\texttt{AIM\_NATIVE\_SCF\_DENSITY\_TOL}$ bounds, independent of rotations within occupied spaces. A certified
      negative orbital-Hessian mode on that stationary seed causes an explicit convergence refusal with the instability reported;
      the solver does not escape to another root. A genuinely nonstationary imported seed follows analytic continuation in its
      fixed occupied closed/open spin blocks, and its endpoint is not required to equal the initial guess. If that continuation
      cannot converge to an aufbau state, refinement fails explicitly. The imported
-     refinement entry point supports scalar RHF and a single high-spin ROHF open-shell block; mixed-spin/UHF occupation patterns
-     remain an unsupported boundary. The established legacy multistart can supply an additional
+     `aim_wfn_run_scf` refinement entry point supports scalar RHF and a single high-spin ROHF open-shell block; mixed-spin/UHF
+     occupation patterns remain outside that entry point. The established legacy multistart can supply an additional
      initializer when the analytic starts do not give two eligible states or a split shell requires an explicit symmetric
      comparison. That initializer is never returned as a final determinant: its analytic Newton result is ranked with the
      other eligible stationary states, with the same honest stability reporting. A split-shell state is eligible only after
@@ -303,6 +303,28 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      symmetry still selects the largest group that leaves each current density invariant. A triplet O$_2$ or a hole in a
      degenerate open-shell set (ROHF) keeps integer occupations: its density is invariant only under the subgroup that
      preserves its occupied component.
+     **Explicit native scalar UHF refinement** (`aim_wfn_run_uhf`). The caller supplies integer alpha and beta electron counts,
+     $N_\alpha$ and $N_\beta$, which must sum to the seed's electron count and map to its supported integer determinant
+     occupations. The solver builds separate S-orthonormal spatial-orbital frames for the two spin sectors. Its spin
+     Fock operators are $F_\alpha=h+J[D_\alpha+D_\beta]-K[D_\alpha]$ and
+     $F_\beta=h+J[D_\alpha+D_\beta]-K[D_\beta]$. Analytic Newton steps use the signed joint orbital Hessian, including
+     cross-spin Coulomb response, same-spin exchange response, and exponential-chart curvature. The two spin-gradient maxima
+     and the two $C_\sigma^T S C_\sigma-I$ defects are reported separately. A stationary solution must meet the orbital-gradient
+     and S-metric checks in both sectors and pass each spin's Aufbau check. Stationarity and stability are separate results:
+     exact dense inertia of the joint alpha/beta tangent is computed through 64 nonredundant rotations; larger tangents report
+     `AIM_SCF_STABILITY_UNCLASSIFIED`, which does not certify a minimum.
+
+     An initially stationary UHF seed is a root-preserving request. Its energy must remain within $10^{-8}$ Ha and both
+     occupied spin projectors within $10^{-6}$ of their input projectors, independent of occupied-orbital rotations. A
+     certified negative mode on that stationary seed causes a convergence refusal; the solver does not follow an instability
+     escape. A seed that is nonstationary in the unrestricted tangent is optimized in the requested spin sectors, and its
+     endpoint may have different energy and projectors. In particular, stationarity of a restricted RHF/ROHF seed under
+     restricted rotations does not make it stationary under independent alpha and beta rotations.
+
+     This route accepts supported real scalar Gaussian-basis determinants. State-specific WFX identities and attached
+     state/RDM archives are refused because the new determinant has no matching source-state archive. Unsupported operator,
+     magnetic/vector-potential, and time-dependent response metadata also fail closed. It does not claim generalized-spinor
+     or Kramers-restricted HF support.
      For the built-in O$_2$ triplet at $z=\pm1.14$ bohr in the 30-AO automatic basis, an independent PySCF 2.15.1/libcint C1
      ROHF solve, initialized from the matched native selected density, converged at $-138.93568829403114\,E_h$ with a
      maximum analytic orbital gradient of $6.80\times10^{-11}$ and
