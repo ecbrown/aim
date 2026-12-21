@@ -789,6 +789,11 @@ AIM_INTERNAL int32_t aim_gas_sym_adapt(
         free(C0);
         return AIM_OK;
     }
+    const size_t irrep_capacity = sizeof(rep->irrep_name) / sizeof(rep->irrep_name[0]);
+    if ((size_t)h > irrep_capacity) {
+        free(C0);
+        return AIM_ERR_RANGE;
+    }
     gs->n_elem = h;
     gs->n_gen = (h == 2) ? 1 : (h == 4 ? 2 : 3);
     memcpy(gs->elem_op, elem_op, sizeof(elem_op));
@@ -798,7 +803,8 @@ AIM_INTERNAL int32_t aim_gas_sym_adapt(
     gas_abel_describe(gs->sy, elem_op, h, &ab, rep->abelian, sizeof(rep->abelian));
     rep->order_abelian = h;
     rep->n_irrep = h;
-    for (int32_t g = 0; g < h; ++g) gas_irrep_name(&ab, g, rep->irrep_name[g], sizeof(rep->irrep_name[g]));
+    for (int32_t g = 0; g < h && (size_t)g < irrep_capacity; ++g)
+        gas_irrep_name(&ab, g, rep->irrep_name[g], sizeof(rep->irrep_name[g]));
 
     ws.h = h;
     rc = gas_ws_fill(gs, S, m, C, &ws);

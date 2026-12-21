@@ -303,7 +303,11 @@ static int32_t aim_gas_cp_schur(const aim_gas_cp_view *v, const aim_gas_cp_chart
         }
         operand_scale += root_scale;
         for (size_t a = 0; a < 3; ++a) {
-            double gradient[AIM_GAS_CP_DENSE_MAX];
+            /* A successful callback must write all requested entries. The
+             * NaN sentinels make that contract explicit despite the indirect
+             * call and let us reject any omitted component deterministically. */
+            double gradient[AIM_GAS_CP_DENSE_MAX] = {0.0};
+            for (size_t k = 0; k < n; ++k) gradient[k] = NAN;
             const double *response = d->inverse + (n+a)*nd;
             if (v->mixed) {
                 int32_t rc = v->mixed(v->work, i, response, n, gradient);
@@ -312,6 +316,7 @@ static int32_t aim_gas_cp_schur(const aim_gas_cp_view *v, const aim_gas_cp_chart
             for (size_t k = 0; k < n; ++k) {
                 const double mixed = 2.0 * aim_gas_cp_dot(nd, d->rhs+k*nd, response);
                 if (v->mixed) {
+                    if (!isfinite(gradient[k])) { free(S); free(rhs); return AIM_ERR_PRECISION; }
                     double error = fabs(mixed - gradient[k]);
                     if (!(error <= 1e-8 * (1.0 + fabs(mixed)))) {
                         free(S); free(rhs); return AIM_ERR_PRECISION;
