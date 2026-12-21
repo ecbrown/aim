@@ -60,6 +60,8 @@ Review, qualify and document each deliverable separately in the relevant host re
 4. Bind the checkpoint, field, state identity, AIM library, and checks by digest. Store the raw topology, basin
    convergence, population residual and other computed observables inside `/aim` of the `.aimh5` container (or as an external `aim.result.v1` JSON + HDF5 pair).
 
+For the sequential all-electron neutral-atom comparison campaign (H–Og), apply the [common basis policy](CONVENTIONS.md#41-preferred-real-spherical-harmonics-vs-unreduced-cartesian-shells). Use the same Dyall v2z radial primitives for nonrelativistic and relativistic controls, with matched Hamiltonian and nuclear/state specifications for cross-host comparisons. Refine with cc-pVXZ nonrelativistic controls on appropriate light elements and Dyall v3z/v4z relativistic controls. Record the actual basis data digest, angular convention and any active/core projection. The host's existing native test inventory retains its original basis and model.
+
 These are qualification targets. Each solver and state class earns coverage when its native-state and AIM evidence
 passes these checks.
 
