@@ -249,15 +249,21 @@ static int test_ih_double_group_catalog(void)
         goto done;
     }
     double total_regular_coverage = 0.0, positive_sheet_coverage = 0.0, negative_sheet_coverage = 0.0;
-    int32_t quaternionic_count = 0;
+    int32_t irrep_type_count[7] = {0};
     stage = "irrep dimensions, Schur types, and central characters";
     for (int32_t irrep = 0; irrep < aim_sym_rep_n_irrep(rep); ++irrep) {
         const int32_t dimension = aim_sym_rep_irrep_dim(rep, irrep);
         const int32_t schur = aim_sym_rep_irrep_schur_dim(rep, irrep);
         double central_character = 0.0;
-        if (dimension < 1 || dimension > 12 ||
-            (schur != 1 && schur != 2 && schur != 4) ||
-            aim_sym_rep_character(rep, irrep, group.central_element, &central_character) != AIM_OK ||
+        if (dimension == 1 && schur == 1) ++irrep_type_count[0];
+        else if (dimension == 3 && schur == 1) ++irrep_type_count[1];
+        else if (dimension == 4 && schur == 1) ++irrep_type_count[2];
+        else if (dimension == 5 && schur == 1) ++irrep_type_count[3];
+        else if (dimension == 4 && schur == 4) ++irrep_type_count[4];
+        else if (dimension == 8 && schur == 4) ++irrep_type_count[5];
+        else if (dimension == 12 && schur == 4) ++irrep_type_count[6];
+        else goto done;
+        if (aim_sym_rep_character(rep, irrep, group.central_element, &central_character) != AIM_OK ||
             fabs(fabs(central_character) - (double)dimension) > 1e-8) goto done;
         const double contribution = (double)dimension * (double)dimension / (double)schur;
         const double nearest = nearbyint(contribution);
@@ -265,12 +271,14 @@ static int test_ih_double_group_catalog(void)
         total_regular_coverage += contribution;
         if (central_character > 0.0) positive_sheet_coverage += contribution;
         else negative_sheet_coverage += contribution;
-        if (schur == 4) ++quaternionic_count;
     }
-    stage = "regular and central sheet coverage";
+    stage = "irrep family multiplicities and central sheet coverage";
     if (fabs(total_regular_coverage - 240.0) > 1e-8 ||
         fabs(positive_sheet_coverage - 120.0) > 1e-8 ||
-        fabs(negative_sheet_coverage - 120.0) > 1e-8 || quaternionic_count == 0) goto done;
+        fabs(negative_sheet_coverage - 120.0) > 1e-8 ||
+        irrep_type_count[0] != 2 || irrep_type_count[1] != 4 || irrep_type_count[2] != 2 ||
+        irrep_type_count[3] != 2 || irrep_type_count[4] != 4 || irrep_type_count[5] != 2 ||
+        irrep_type_count[6] != 2) goto done;
     result = 0;
 done:
     if (result != 0) fprintf(stderr, "Ih double-group diagnostic: failed at %s\n", stage);

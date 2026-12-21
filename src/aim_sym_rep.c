@@ -26,7 +26,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { SYM_REP_MAX_DIM = 32, SYM_REP_CI_MAX_DET = 256, SYM_REP_MAX_SPLIT_TRIALS = 48 };
+enum {
+    SYM_REP_MAX_DIM = 32,
+    /* The 2I x inversion Ih catalog needs 12 x 4 real tensor intermediates. */
+    SYM_REP_MAX_TENSOR_DIM = 48,
+    SYM_REP_CI_MAX_DET = 256,
+    SYM_REP_MAX_SPLIT_TRIALS = 48
+};
 
 typedef struct aim_sym_irrep_data {
     int32_t dim;
@@ -376,7 +382,7 @@ static int32_t sym_rep_commutant_basis(
 {
     *basis_out = NULL;
     *count_out = 0;
-    if (n < 1 || n > SYM_REP_MAX_DIM) return AIM_ERR_UNSUPPORTED;
+    if (n < 1 || n > SYM_REP_MAX_TENSOR_DIM) return AIM_ERR_UNSUPPORTED;
     const size_t nn = (size_t)n * (size_t)n;
     const int32_t max_basis = n * (n + 1) / 2;
     size_t all_count = 0;
@@ -444,7 +450,8 @@ static double sym_rep_probe_coefficient(int32_t trial, int32_t index)
 static int32_t sym_rep_decompose_rec(
     int32_t n_ops, int32_t n, const double *V, double tol, int32_t depth, sym_rep_piece_list *pieces)
 {
-    if (depth > SYM_REP_MAX_DIM || n < 1 || n > SYM_REP_MAX_DIM) return AIM_ERR_UNSUPPORTED;
+    if (depth > SYM_REP_MAX_TENSOR_DIM || n < 1 || n > SYM_REP_MAX_TENSOR_DIM)
+        return AIM_ERR_UNSUPPORTED;
     double *comm = NULL;
     int32_t n_comm = 0;
     int32_t rc = sym_rep_commutant_basis(n_ops, n, V, tol, &comm, &n_comm);
@@ -639,7 +646,7 @@ static int32_t sym_rep_tensor_real(
     const double *gamma_b, double **out)
 {
     *out = NULL;
-    if (dim_a < 1 || dim_b < 1 || dim_a > SYM_REP_MAX_DIM / dim_b || !gamma_a || !gamma_b)
+    if (dim_a < 1 || dim_b < 1 || dim_a > SYM_REP_MAX_TENSOR_DIM / dim_b || !gamma_a || !gamma_b)
         return AIM_ERR_UNSUPPORTED;
     const int32_t n = dim_a * dim_b;
     size_t count = 0u;
@@ -817,7 +824,7 @@ AIM_INTERNAL int32_t aim_sym_rep_create_faithful(
             const int32_t source_index = generator[source];
             const int32_t source_dim = rep->irrep[source_index].dim;
             const int32_t target_dim = rep->irrep[next].dim;
-            if (target_dim > SYM_REP_MAX_DIM / source_dim) continue;
+            if (target_dim > SYM_REP_MAX_TENSOR_DIM / source_dim) continue;
             double *tensor = NULL;
             rc = sym_rep_tensor_real(n_ops, target_dim, rep->irrep[next].gamma,
                 source_dim, rep->irrep[source_index].gamma, &tensor);
