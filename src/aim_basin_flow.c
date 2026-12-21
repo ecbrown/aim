@@ -5482,7 +5482,9 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
     }
     int32_t search_status = AIM_OK;
     if (source && bounded_source) {
-        search_status = aim_search_critical_points_source(ctx, source, cp_options, max_cps, cps, &report->search);
+        search_status = aim_search_critical_points_bounded_source(
+            ctx, bounded_source->base, bounded_source->lo, bounded_source->hi,
+            cp_options, max_cps, cps, &report->search);
     } else if (source && ctx && ctx->has_guide && ctx->guide.eval) {
         search_status = aim_multipole_approx_density_search_guide(ctx, source, &ctx->guide, cp_options, max_cps, cps, &report->search);
         if (search_status == AIM_ERR_UNSUPPORTED) {
