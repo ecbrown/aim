@@ -593,16 +593,6 @@ static int32_t sym_rep_pieces_from_rep(int32_t n_ops, int32_t n, const double *V
     return rc;
 }
 
-static int32_t sym_rep_complete(const aim_sym_rep *rep)
-{
-    double sum = 0.0;
-    for (int32_t i = 0; i < rep->n_irrep; ++i) {
-        const double d = (double)rep->irrep[i].dim;
-        sum += d * d / (double)rep->irrep[i].schur_dim;
-    }
-    return fabs(sum - (double)rep->n_ops) <= 1000.0 * rep->tol * (double)rep->n_ops;
-}
-
 static double sym_rep_irrep_coverage(const aim_sym_rep *rep)
 {
     double sum = 0.0;
@@ -611,6 +601,12 @@ static double sym_rep_irrep_coverage(const aim_sym_rep *rep)
         sum += d * d / (double)rep->irrep[i].schur_dim;
     }
     return sum;
+}
+
+static int32_t sym_rep_complete(const aim_sym_rep *rep)
+{
+    const double sum = sym_rep_irrep_coverage(rep);
+    return fabs(sum - (double)rep->n_ops) <= 1000.0 * rep->tol * (double)rep->n_ops;
 }
 
 static int32_t sym_rep_tensor_vector(
@@ -638,33 +634,53 @@ static int32_t sym_rep_tensor_vector(
     return AIM_OK;
 }
 
-static int32_t sym_rep_tensor_faithful(
-    int32_t n_ops, int32_t dim, const double *gamma, int32_t faithful_dim,
-    const double *faithful, double **out)
+static int32_t sym_rep_tensor_real(
+    int32_t n_ops, int32_t dim_a, const double *gamma_a, int32_t dim_b,
+    const double *gamma_b, double **out)
 {
     *out = NULL;
-    if (faithful_dim < 1 || dim < 1 || dim > SYM_REP_MAX_DIM / faithful_dim) return AIM_ERR_UNSUPPORTED;
-    const int32_t n = faithful_dim * dim;
+    if (dim_a < 1 || dim_b < 1 || dim_a > SYM_REP_MAX_DIM / dim_b || !gamma_a || !gamma_b)
+        return AIM_ERR_UNSUPPORTED;
+    const int32_t n = dim_a * dim_b;
     size_t count = 0u;
     if (!sym_rep_size_mul((size_t)n_ops, (size_t)n * (size_t)n, &count)) return AIM_ERR_RANGE;
     double *tensor = (double *)calloc(count, sizeof(double));
     if (!tensor) return AIM_ERR_NOMEM;
-    const size_t f = (size_t)faithful_dim;
-    const size_t ff = f * f;
+    const size_t nb = (size_t)dim_b;
+    const size_t nb2 = nb * nb;
     for (int32_t g = 0; g < n_ops; ++g) {
-        const double *G = gamma + (size_t)g * (size_t)dim * (size_t)dim;
-        const double *Vg = faithful + (size_t)g * ff;
+        const double *A = gamma_a + (size_t)g * (size_t)dim_a * (size_t)dim_a;
+        const double *B = gamma_b + (size_t)g * nb2;
         double *Tg = tensor + (size_t)g * (size_t)n * (size_t)n;
-        for (int32_t i = 0; i < dim; ++i)
-            for (int32_t a = 0; a < faithful_dim; ++a)
-                for (int32_t j = 0; j < dim; ++j)
-                    for (int32_t b = 0; b < faithful_dim; ++b)
-                        Tg[(size_t)(faithful_dim * i + a) * (size_t)n + (size_t)(faithful_dim * j + b)] =
-                            G[(size_t)i * (size_t)dim + (size_t)j] *
-                            Vg[(size_t)a * f + (size_t)b];
+        for (int32_t i = 0; i < dim_a; ++i)
+            for (int32_t a = 0; a < dim_b; ++a)
+                for (int32_t j = 0; j < dim_a; ++j)
+                    for (int32_t b = 0; b < dim_b; ++b)
+                        Tg[(size_t)(dim_b * i + a) * (size_t)n + (size_t)(dim_b * j + b)] =
+                            A[(size_t)i * (size_t)dim_a + (size_t)j] * B[(size_t)a * nb + (size_t)b];
     }
     *out = tensor;
     return AIM_OK;
+}
+
+static int32_t sym_rep_find_irrep(const aim_sym_rep *rep, int32_t dim, const double *gamma)
+{
+    if (!rep || dim < 1 || !gamma) return -1;
+    double chi[AIM_SYM_MAX_OPS];
+    for (int32_t g = 0; g < rep->n_ops; ++g) {
+        const double *G = gamma + (size_t)g * (size_t)dim * (size_t)dim;
+        double trace = 0.0;
+        for (int32_t i = 0; i < dim; ++i) trace += G[(size_t)i * (size_t)dim + (size_t)i];
+        chi[g] = trace;
+    }
+    for (int32_t i = 0; i < rep->n_irrep; ++i) {
+        if (rep->irrep[i].dim != dim) continue;
+        double defect = 0.0;
+        for (int32_t g = 0; g < rep->n_ops; ++g)
+            defect = fmax(defect, fabs(chi[g] - rep->irrep[i].chi[g]));
+        if (defect <= 1000.0 * rep->tol) return i;
+    }
+    return -1;
 }
 
 AIM_INTERNAL int32_t aim_sym_rep_create(int32_t n_ops, const int32_t *mul, const double *R, double tol, aim_sym_rep **out)
@@ -774,56 +790,63 @@ AIM_INTERNAL int32_t aim_sym_rep_create_faithful(
         aim_sym_rep_destroy(rep);
         return rc;
     }
+    int32_t generator[SYM_REP_MAX_DIM];
+    int32_t n_generator = 0;
     for (int32_t p = 0; p < pieces.n_piece && rc == AIM_OK; ++p) {
         rc = sym_rep_add_irrep(rep, pieces.dim[p], pieces.gamma[p]);
-        if (rc != AIM_OK)
+        if (rc != AIM_OK) {
             aim_error_detail_set("finite faithful irrep catalog: initial irrep %d of dimension %d "
                 "failed insertion (status %d)", (int)p, (int)pieces.dim[p], (int)rc);
+            break;
+        }
+        const int32_t generator_index = sym_rep_find_irrep(rep, pieces.dim[p], pieces.gamma[p]);
+        if (generator_index < 0 || n_generator >= SYM_REP_MAX_DIM) {
+            rc = AIM_ERR_PRECISION;
+            aim_error_detail_set("finite faithful irrep catalog: initial faithful constituent %d of dimension %d "
+                "could not be retained as a tensor generator", (int)p, (int)pieces.dim[p]);
+            break;
+        }
+        int duplicate = 0;
+        for (int32_t q = 0; q < n_generator; ++q) duplicate |= generator[q] == generator_index;
+        if (!duplicate) generator[n_generator++] = generator_index;
     }
     sym_rep_pieces_free(&pieces);
     if (rc != AIM_OK) { aim_sym_rep_destroy(rep); return rc; }
     for (int32_t next = 0; next < rep->n_irrep && !sym_rep_complete(rep); ++next) {
-        /* A generated irrep can itself be larger than the bounded tensor
-         * decomposition dimension. It is still a valid catalog entry, but
-         * it cannot be used as this construction step's generator. Continue
-         * with smaller entries already present; if those do not complete the
-         * regular-character sum, the final completeness check still refuses. */
-        if (rep->irrep[next].dim > SYM_REP_MAX_DIM / faithful_dimension) continue;
-        double *tensor = NULL;
-        rc = sym_rep_tensor_faithful(n_ops, rep->irrep[next].dim, rep->irrep[next].gamma,
-            faithful_dimension, faithful_action, &tensor);
-        if (rc != AIM_OK) {
-            aim_error_detail_set("finite faithful irrep catalog: tensor with generator %d dimension %d "
-                "failed (faithful dimension %d, status %d)", (int)next, (int)rep->irrep[next].dim,
-                (int)faithful_dimension, (int)rc);
-            break;
+        for (int32_t source = 0; source < n_generator && !sym_rep_complete(rep); ++source) {
+            const int32_t source_index = generator[source];
+            const int32_t source_dim = rep->irrep[source_index].dim;
+            const int32_t target_dim = rep->irrep[next].dim;
+            if (target_dim > SYM_REP_MAX_DIM / source_dim) continue;
+            double *tensor = NULL;
+            rc = sym_rep_tensor_real(n_ops, target_dim, rep->irrep[next].gamma,
+                source_dim, rep->irrep[source_index].gamma, &tensor);
+            if (rc != AIM_OK) {
+                aim_error_detail_set("finite faithful irrep catalog: tensor with generated irrep %d "
+                    "dimension %d and initial constituent %d dimension %d failed (status %d)",
+                    (int)next, (int)target_dim, (int)source_index, (int)source_dim, (int)rc);
+                break;
+            }
+            const int32_t product_dimension = target_dim * source_dim;
+            sym_rep_piece_list product;
+            rc = sym_rep_pieces_from_rep(n_ops, product_dimension, tensor, tol, &product);
+            free(tensor);
+            if (rc != AIM_OK) {
+                aim_error_detail_set("finite faithful irrep catalog: decomposition of tensor dimension %d "
+                    "from generated irrep %d and initial constituent %d failed (status %d)",
+                    (int)product_dimension, (int)next, (int)source_index, (int)rc);
+                break;
+            }
+            for (int32_t p = 0; p < product.n_piece && rc == AIM_OK; ++p) {
+                rc = sym_rep_add_irrep(rep, product.dim[p], product.gamma[p]);
+                if (rc != AIM_OK)
+                    aim_error_detail_set("finite faithful irrep catalog: product irrep %d of dimension %d "
+                        "from generated irrep %d and initial constituent %d failed insertion (status %d)",
+                        (int)p, (int)product.dim[p], (int)next, (int)source_index, (int)rc);
+            }
+            sym_rep_pieces_free(&product);
         }
-        const int32_t product_dimension = faithful_dimension * rep->irrep[next].dim;
-        sym_rep_piece_list product;
-        rc = sym_rep_pieces_from_rep(n_ops, product_dimension, tensor, tol, &product);
-        free(tensor);
-        if (rc != AIM_OK) {
-            aim_error_detail_set("finite faithful irrep catalog: decomposition of tensor dimension %d "
-                "from generator %d dimension %d failed (status %d)", (int)product_dimension,
-                (int)next, (int)rep->irrep[next].dim, (int)rc);
-            break;
-        }
-        const int32_t before = rep->n_irrep;
-        for (int32_t p = 0; p < product.n_piece && rc == AIM_OK; ++p) {
-            rc = sym_rep_add_irrep(rep, product.dim[p], product.gamma[p]);
-            if (rc != AIM_OK)
-                aim_error_detail_set("finite faithful irrep catalog: product irrep %d of dimension %d "
-                    "from generator %d dimension %d failed insertion (status %d)", (int)p,
-                    (int)product.dim[p], (int)next, (int)rep->irrep[next].dim, (int)rc);
-        }
-        sym_rep_pieces_free(&product);
         if (rc != AIM_OK) break;
-        if (rep->n_irrep == before && next + 1 >= rep->n_irrep && !sym_rep_complete(rep)) {
-            rc = AIM_ERR_UNSUPPORTED;
-            aim_error_detail_set("finite faithful irrep catalog: no new irreps from final generator %d "
-                "dimension %d; known real-character coverage %.17g of %d", (int)next,
-                (int)rep->irrep[next].dim, sym_rep_irrep_coverage(rep), (int)n_ops);
-        }
     }
     if (rc == AIM_OK && !sym_rep_complete(rep)) {
         rc = AIM_ERR_UNSUPPORTED;

@@ -84,6 +84,81 @@ static int make_c3v(aim_sym_group *group)
     return 0;
 }
 
+static int make_oh(aim_sym_group *group)
+{
+    static const int32_t permutation[6][3] = {
+        {0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}
+    };
+    memset(group, 0, sizeof(*group));
+    group->n_ops = 48;
+    group->geom_tol = 1e-12;
+    group->op_tol = 1e-12;
+    group->is_centrosym = 1;
+    memcpy(group->schoenflies, "Oh", 3u);
+    group->ops = (aim_sym_op *)calloc((size_t)group->n_ops, sizeof(*group->ops));
+    if (!group->ops) return 1;
+    for (int32_t p = 0; p < 6; ++p) {
+        int permutation_sign = 1;
+        for (int32_t i = 0; i < 3; ++i)
+            for (int32_t j = i + 1; j < 3; ++j)
+                if (permutation[p][i] > permutation[p][j]) permutation_sign = -permutation_sign;
+        for (int32_t sign_mask = 0; sign_mask < 8; ++sign_mask) {
+            const int32_t index = 8 * p + sign_mask;
+            aim_sym_op *op = &group->ops[index];
+            int matrix_sign = permutation_sign;
+            for (int32_t row = 0; row < 3; ++row) {
+                const int32_t sign = ((sign_mask >> row) & 1) ? -1 : 1;
+                op->R[3 * row + permutation[p][row]] = (double)sign;
+                matrix_sign *= sign;
+            }
+            op->det = (double)matrix_sign;
+            op->is_identity = index == 0;
+        }
+    }
+    return 0;
+}
+
+static int test_oh_real_irrep_catalog(void)
+{
+    int result = 1;
+    aim_sym_group spatial;
+    aim_sym_double_group group;
+    aim_sym_rep *rep = NULL;
+    memset(&spatial, 0, sizeof(spatial));
+    memset(&group, 0, sizeof(group));
+    if (make_oh(&spatial) != 0) goto done;
+    if (aim_sym_double_group_build(&spatial, &group) != AIM_OK ||
+        group.n_spatial != 48 || group.n_elements != 96 || group.central_element != 1) goto done;
+    if (aim_sym_double_group_real_irreps(&group, 1e-9, &rep) != AIM_OK || !rep) goto done;
+    if (aim_sym_rep_n_irrep(rep) != 16) goto done;
+    const int32_t expected_by_dimension[9] = {0, 4, 2, 4, 4, 0, 0, 0, 2};
+    int32_t observed_by_dimension[9] = {0};
+    int32_t central_positive = 0, central_negative = 0;
+    double character_coverage = 0.0;
+    for (int32_t irrep = 0; irrep < aim_sym_rep_n_irrep(rep); ++irrep) {
+        const int32_t dim = aim_sym_rep_irrep_dim(rep, irrep);
+        const int32_t schur = aim_sym_rep_irrep_schur_dim(rep, irrep);
+        double central_character = 0.0;
+        if (dim < 1 || dim > 8 || aim_sym_rep_character(rep, irrep, group.central_element,
+                &central_character) != AIM_OK) goto done;
+        const int32_t expected_schur = dim <= 3 ? 1 : 4;
+        if (schur != expected_schur || fabs(fabs(central_character) - (double)dim) > 1e-8) goto done;
+        ++observed_by_dimension[dim];
+        if (central_character > 0.0) ++central_positive;
+        else ++central_negative;
+        character_coverage += (double)dim * (double)dim / (double)schur;
+    }
+    for (int32_t dim = 1; dim <= 8; ++dim)
+        if (observed_by_dimension[dim] != expected_by_dimension[dim]) goto done;
+    if (central_positive != 10 || central_negative != 6 || fabs(character_coverage - 96.0) > 1e-8) goto done;
+    result = 0;
+done:
+    aim_sym_rep_destroy(rep);
+    aim_sym_double_group_destroy(&group);
+    aim_sym_group_free(&spatial);
+    return result;
+}
+
 static int corepresentation_state_count(int32_t dimension, int32_t schur, int32_t t2)
 {
     if (schur == 1 && t2 == -1) return 2 * dimension;
@@ -257,6 +332,8 @@ static int test_c2_lift(void)
 
 int main(void)
 {
+    CHECK(test_oh_real_irrep_catalog() == 0,
+          "Oh double group has all 16 real irreps with expected Schur dimensions and complete character coverage");
     CHECK(test_c2_lift() == 0, "a twofold rotation does not square to the central -I");
     aim_sym_group spatial;
     CHECK(make_c3v(&spatial) == 0, "allocate C3v operations");
