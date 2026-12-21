@@ -58,6 +58,7 @@ typedef struct joint_gate_model {
     int32_t n;
     double x;
     double trial_x;
+    int32_t trial_active;
     double target;
     double residual_floor;
     double residual_tolerance;
@@ -81,7 +82,8 @@ static int32_t joint_gate_evaluate(void *user, double *objective_out, double *gr
 {
     joint_gate_model *m = (joint_gate_model *)user;
     if (!m || !objective_out || m->n < 0 || (m->n == 1 && !gradient_out)) return AIM_ERR_ARG;
-    const double delta = m->x - m->target;
+    const double x = m->trial_active ? m->trial_x : m->x;
+    const double delta = x - m->target;
     *objective_out = 0.5 * delta * delta;
     if (m->n == 1) gradient_out[0] = delta;
     return AIM_OK;
@@ -93,6 +95,7 @@ static int32_t joint_gate_retract(void *user, int32_t n, const double *step)
     if (!m || n != m->n || n != 1 || !step) return AIM_ERR_ARG;
     ++m->retract_calls;
     m->trial_x = m->x + step[0];
+    m->trial_active = 1;
     return isfinite(m->trial_x) ? AIM_OK : AIM_ERR_PRECISION;
 }
 
@@ -102,13 +105,17 @@ static int32_t joint_gate_commit(void *user)
     if (!m) return AIM_ERR_ARG;
     ++m->commit_calls;
     m->x = m->trial_x;
+    m->trial_active = 0;
     return AIM_OK;
 }
 
 static void joint_gate_rollback(void *user)
 {
     joint_gate_model *m = (joint_gate_model *)user;
-    if (m) m->trial_x = m->x;
+    if (m) {
+        m->trial_x = m->x;
+        m->trial_active = 0;
+    }
 }
 
 static int32_t joint_gate_stationarity_residual(void *user, double *norm_out, double *tolerance_out)
@@ -195,6 +202,18 @@ static int run_joint_stationarity_gate_cases(void)
     ok &= check(report.additional_stationarity_pending && report.iterations == 0 &&
         model.validate_calls == 0 && model.retract_calls == 0 && model.hvp_calls == 0,
         "a zero tangent cannot be accepted when the secondary residual fails");
+
+    memset(&model, 0, sizeof(model));
+    model.n = 1;
+    model.x = model.target = 0.05;
+    model.residual_floor = 0.2;
+    model.residual_tolerance = 0.1;
+    ok &= check(aim_gasscf_joint_optimize(1, joint_gate_hvp, NULL, &model,
+        &callbacks, &options, &report) == AIM_ERR_CONVERGE,
+        "an exact zero gradient with a nonempty tangent cannot mask an unmet root residual");
+    ok &= check(report.additional_stationarity_pending && report.iterations == 0 &&
+        model.validate_calls == 0 && model.retract_calls == 0 && model.hvp_calls == 0,
+        "an exact zero-gradient residual failure refuses without an artificial step");
 
     memset(&model, 0, sizeof(model));
     model.n = 1;
