@@ -21,6 +21,9 @@
     section { margin-bottom:2.2rem; background:var(--card); border:1px solid var(--border); border-radius:10px; padding:1.4rem; }
     h2 { margin-top:0; color:var(--blue); border-bottom:1px solid var(--border); padding-bottom:0.4rem; }
     .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:1.2rem; }
+    .basin-plane { margin:0; }
+    .basin-plane img { display:block; width:100%; height:auto; max-width:640px; border:1px solid var(--border); border-radius:6px; background:#fff; }
+    .basin-plane figcaption { margin-top:0.5rem; color:#4C647A; font-size:0.9rem; }
     canvas { width:100%; height:360px; background:#0F1E2B; border-radius:8px; cursor:grab; display:block; touch-action:none; }
     .controls { display:flex; gap:0.6rem; margin-bottom:0.75rem; align-items:center; flex-wrap:wrap; }
     button { padding:0.4rem 0.85rem; border:1px solid var(--teal); background:#fff; color:var(--teal); border-radius:5px; font-weight:600; cursor:pointer; }
@@ -65,7 +68,10 @@
       </div>
       <div>
         <p>The viewer displays paths and contours from <code>aim_scene_build</code>. Download the water example as a <a href="https://ftp.ericcbrown.com/pub/aim/latest/assets/h2o-scene.svg">vector drawing</a> or a <a href="https://ftp.ericcbrown.com/pub/aim/latest/assets/h2o-scene.u3d">U3D scene</a>.</p>
-        <p><img src="https://ftp.ericcbrown.com/pub/aim/latest/assets/h2o-scene.svg" alt="C17 Vector H2O Molecular Graph" style="max-width:100%;max-height:220px;border:1px solid var(--border);border-radius:6px;background:#fff;"></p>
+        <figure class="basin-plane">
+          <img src="assets/h2o-basin-plane.svg" alt="Water symmetry-plane basin cross-sections with pale teal oxygen and cream hydrogen regions green interatomic-surface curves dark O-H bond paths fine gray density-ascent lines green bond critical points and a one-bohr scale">
+          <figcaption>Water basin slice on the molecular plane from the RHF/6-31G* WFX used by the quick start. Pale teal and cream regions show the basin cross-sections; green curves mark the interatomic-surface intersections; dark curves trace the O–H bond paths. Fine gray arrows show density ascent. Green dots mark the bond critical points, and the scale bar is one bohr.</figcaption>
+        </figure>
       </div>
     </div>
   </section>
