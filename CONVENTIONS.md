@@ -1088,7 +1088,7 @@ When present, `symmetry_planes` comes from the certified spatial symmetry group 
   "version": {
     "major": 0,
     "minor": 0,
-    "patch": 4,
+    "patch": 5,
     "tweak": 0
   },
   "wfx_standard_version": "AIM-WFX-3.0",
