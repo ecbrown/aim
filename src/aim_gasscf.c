@@ -5022,15 +5022,18 @@ static int32_t aim_gas_ensemble_ci_symmetry_blocks_create(aim_gas_ensemble_joint
         if (column != n_columns) { rc = AIM_ERR_PRECISION; break; }
         const size_t n2 = (size_t)work->shared->n_active * (size_t)work->shared->n_active;
         for (int32_t op = 0; op < block->n_ops && rc == AIM_OK; ++op) {
-            rc = aim_sym_det_action_plan_create(work->shared->n_active, block->n_det,
+            char reason[64];
+            rc = aim_sym_det_action_plan_create_diagnostic(work->shared->n_active, block->n_det,
                 base->det_a, base->det_b, work->shared->orb_space_active,
-                work->shared->U_all_ops + (size_t)op * n2, 1e-8, &block->action[op]);
+                work->shared->U_all_ops + (size_t)op * n2, 1e-8, &block->action[op],
+                reason, sizeof(reason));
             if (rc != AIM_OK) {
                 char stage[96];
                 const int32_t parent_op = work->shared->stabilizer_view.sym_operation_index
                     ? work->shared->stabilizer_view.sym_operation_index[op] : -1;
-                snprintf(stage, sizeof(stage), "CI determinant action op %d/%d parent %d",
-                    (int)op, (int)block->n_ops, (int)parent_op);
+                snprintf(stage, sizeof(stage), "CI op %d/%d parent %d: %.46s",
+                    (int)op, (int)block->n_ops, (int)parent_op,
+                    reason[0] ? reason : "unknown determinant-action rejection");
                 aim_gas_ensemble_note_failure(work, stage, rc,
                     (double)block->n_det, (double)work->shared->n_active);
             }

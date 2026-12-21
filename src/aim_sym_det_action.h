@@ -21,6 +21,12 @@ AIM_INTERNAL int32_t aim_sym_det_action_plan_create(
     int32_t n_orb, int32_t n_det, const uint32_t *det_a, const uint32_t *det_b,
     const int32_t *orb_space, const double *U, double tol, aim_sym_det_action_plan **plan_out);
 
+/* Diagnostic companion used by the joint solver's bounded failure report. The reason is empty on success. */
+AIM_INTERNAL int32_t aim_sym_det_action_plan_create_diagnostic(
+    int32_t n_orb, int32_t n_det, const uint32_t *det_a, const uint32_t *det_b,
+    const int32_t *orb_space, const double *U, double tol, aim_sym_det_action_plan **plan_out,
+    char *reason_out, size_t reason_cap);
+
 /* Apply the plan to n_vec root-major vectors. Input and output may alias. No n_det-by-n_det action is formed. */
 AIM_INTERNAL int32_t aim_sym_det_action_plan_apply(
     const aim_sym_det_action_plan *plan, int32_t n_vec, const double *in_root_major, double *out_root_major);
