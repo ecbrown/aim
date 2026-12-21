@@ -226,7 +226,7 @@ AIM_INTERNAL int aim_scene_bent_hydride_axes(const aim_scene *sc, double right[3
 }
 
 /* The water-only manual renderers retain their original element check. */
-AIM_INTERNAL int aim_scene_water_axes(const aim_scene *sc, double right[3], double up[3], double origin[3])
+AIM_INTERNAL AIM_MAYBE_UNUSED int aim_scene_water_axes(const aim_scene *sc, double right[3], double up[3], double origin[3])
 {
     if (!sc || sc->n_atoms != 3) return 0;
     for (int a = 0; a < 3; ++a)
