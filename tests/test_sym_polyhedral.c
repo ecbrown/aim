@@ -518,6 +518,115 @@ static int td_solver_membership(const cage *p, int ir, const double *basis, cons
  * 15 determinants and two independent T2 copies, so each selected component
  * has a nonzero CI tangent. This is a symmetry/Newton control, not a neutral
  * methane energy calculation. */
+static int td_mixed_spin_hvp_equivalence(
+    aim_ctx *ctx, aim_wfn *seed,
+    const aim_gasscf_ensemble_symmetry_identity *a1_identity,
+    const aim_gasscf_ensemble_symmetry_identity *t2_identity,
+    const aim_gasscf_spec *common)
+{
+    if (!ctx || !seed || !a1_identity || !t2_identity || !common) return 1;
+    aim_gasscf_state_request requests[4];
+    memset(requests, 0, sizeof(requests));
+    requests[0] = (aim_gasscf_state_request){
+        .has_state_id = 1, .state_id = 699,
+        .has_multiplicity = 1, .multiplicity = 1,
+        .symmetry_group = a1_identity->symmetry_group,
+        .symmetry_fingerprint = a1_identity->symmetry_fingerprint,
+        .irrep = a1_identity->irrep,
+        .irrep_dimension = a1_identity->irrep_dimension, .irrep_component = 0,
+        .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 0, .ordinal_index_base = 0,
+        .raw_weight = 2.0, .selected = 0
+    };
+    for (int32_t component = 0; component < 3; ++component) {
+        requests[component + 1] = (aim_gasscf_state_request){
+            .has_state_id = 1, .state_id = 700 + component,
+            .has_multiplicity = 1, .multiplicity = 3,
+            .symmetry_group = t2_identity->symmetry_group,
+            .symmetry_fingerprint = t2_identity->symmetry_fingerprint,
+            .irrep = t2_identity->irrep,
+            .irrep_dimension = t2_identity->irrep_dimension, .irrep_component = component,
+            .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 0, .ordinal_index_base = 0,
+            .raw_weight = 1.0, .selected = component == 0
+        };
+    }
+    const aim_gasscf_ensemble_options options = {.require_symmetry_restored = 1};
+    aim_gasscf_ensemble_spec *spec = NULL;
+    const int32_t spec_rc = aim_gasscf_ensemble_spec_create(common, 4u, requests, &options, &spec);
+    if (spec_rc != AIM_OK || !spec) {
+        fprintf(stderr, "Td mixed singlet/triplet HVP equivalence spec failed\n");
+        aim_gasscf_ensemble_spec_destroy(spec);
+        return 1;
+    }
+    aim_gasscf_ensemble_report report = {0};
+    aim_gasscf_ensemble_result *result = NULL;
+    int64_t comparisons = 0;
+    double maximum_defect = INFINITY;
+    int32_t saw_orbital = 0, saw_ci = 0;
+    aim_gasscf_test_hvp_reference_verify_begin(ctx);
+    result = aim_wfn_run_gasscf_ensemble(ctx, seed, spec, &report);
+    const int32_t verify_rc = aim_gasscf_test_hvp_reference_verify_end(
+        ctx, &comparisons, &maximum_defect, &saw_orbital, &saw_ci);
+    if (verify_rc != AIM_OK || !result || !report.converged || !report.symmetry_restored ||
+        report.n_states != 4u || report.n_active_electrons != 2 ||
+        !report.has_orbital_grad_max || report.orbital_grad_max > common->grad_tol ||
+        !aim_gasscf_ensemble_result_aggregate_wfn(result) ||
+        comparisons < 1 || !saw_orbital || !saw_ci || maximum_defect > 2e-10) {
+        fprintf(stderr,
+            "Td mixed-spin fused/reference HVP failed: status=%d result=%d restored=%d roots=%zu "
+            "calls=%lld orb=%d ci=%d defect=%.3e detail=%s\n",
+            (int)verify_rc, result != NULL, report.symmetry_restored, report.n_states,
+            (long long)comparisons, (int)saw_orbital, (int)saw_ci, maximum_defect, report.detail);
+        aim_gasscf_ensemble_result_destroy(result);
+        aim_gasscf_ensemble_spec_destroy(spec);
+        return 1;
+    }
+    double triplet_energy = 0.0;
+    for (size_t i = 0; i < 4u; ++i) {
+        aim_gasscf_ensemble_state_info info;
+        if (aim_gasscf_ensemble_result_state_info(result, i, &info) != AIM_OK ||
+            !info.solved || !info.converged || info.status != AIM_OK ||
+            !info.has_physical_energy || !info.has_s2_expectation ||
+            !info.has_resolved_sector_ordinal || info.resolved_sector_ordinal != 0) {
+            fprintf(stderr, "Td mixed-spin HVP state %zu lost its converged root identity\n", i);
+            aim_gasscf_ensemble_result_destroy(result);
+            aim_gasscf_ensemble_spec_destroy(spec);
+            return 1;
+        }
+        const double expected_weight = i == 0u ? 0.4 : 0.2;
+        const double expected_s2 = i == 0u ? 0.0 : 2.0;
+        const aim_gasscf_ensemble_symmetry_identity *expected_identity = i == 0u ? a1_identity : t2_identity;
+        const char *expected_irrep = expected_identity->irrep;
+        if (!info.resolved_irrep || strcmp(info.resolved_irrep, expected_irrep) != 0 ||
+            !info.resolved_symmetry_group || strcmp(info.resolved_symmetry_group, "Td") != 0 ||
+            !info.resolved_symmetry_fingerprint ||
+            strcmp(info.resolved_symmetry_fingerprint, expected_identity->symmetry_fingerprint) != 0 ||
+            info.state_id != (i == 0u ? 699 : 699 + (int64_t)i) ||
+            !info.has_multiplicity || info.multiplicity != (i == 0u ? 1 : 3) ||
+            fabs(info.raw_weight - (i == 0u ? 2.0 : 1.0)) > 1e-14 ||
+            fabs(info.normalized_weight - expected_weight) > 2e-14 ||
+            fabs(info.s2_expectation - expected_s2) > 1e-8 ||
+            (i == 0u ? info.irrep_dimension != 1 || info.irrep_component != 0
+                     : info.irrep_dimension != 3 || info.irrep_component != (int32_t)(i - 1u))) {
+            fprintf(stderr, "Td mixed-spin HVP state %zu changed its exact spin/irrep/weight identity\n", i);
+            aim_gasscf_ensemble_result_destroy(result);
+            aim_gasscf_ensemble_spec_destroy(spec);
+            return 1;
+        }
+        if (i == 1u) triplet_energy = info.physical_energy_hartree;
+        if (i > 1u && fabs(info.physical_energy_hartree - triplet_energy) > 2e-8) {
+            fprintf(stderr, "Td mixed-spin complete T2 partner energies split\n");
+            aim_gasscf_ensemble_result_destroy(result);
+            aim_gasscf_ensemble_spec_destroy(spec);
+            return 1;
+        }
+    }
+    printf("  Td mixed singlet A1 + weighted triplet T2: %lld exact HVP comparisons, max defect %.3e\n",
+           (long long)comparisons, maximum_defect);
+    aim_gasscf_ensemble_result_destroy(result);
+    aim_gasscf_ensemble_spec_destroy(spec);
+    return 0;
+}
+
 static int td_joint_gasscf(aim_ctx *ctx, const cage *p)
 {
     enum { TD_NAO = 10, TD_ACTIVE = 6, TD_DET = 15 };
@@ -716,9 +825,15 @@ static int td_joint_gasscf(aim_ctx *ctx, const cage *p)
     char expected_fingerprint[AIM_SYM_REP_FINGERPRINT_CAP];
     char expected_token[AIM_SYM_REP_IDENTITY_CAP];
     int32_t expected_dimension = 0, expected_partner_count = 0;
+    char expected_a1_fingerprint[AIM_SYM_REP_FINGERPRINT_CAP];
+    char expected_a1_token[AIM_SYM_REP_IDENTITY_CAP];
+    int32_t expected_a1_dimension = 0, expected_a1_partner_count = 0;
     if (aim_sym_rep_identity(rep, ir_t2, expected_fingerprint, sizeof(expected_fingerprint), expected_token,
         sizeof(expected_token), &expected_dimension, &expected_partner_count) != AIM_OK ||
         expected_dimension != 3 || expected_partner_count != expected_dimension ||
+        aim_sym_rep_identity(rep, ir_a1, expected_a1_fingerprint, sizeof(expected_a1_fingerprint),
+            expected_a1_token, sizeof(expected_a1_token), &expected_a1_dimension,
+            &expected_a1_partner_count) != AIM_OK || expected_a1_dimension != 1 || expected_a1_partner_count != 1 ||
         aim_gasscf_ensemble_symmetry_catalog_create(ctx, seed, &identity_catalog) != AIM_OK || !identity_catalog ||
         aim_gasscf_ensemble_symmetry_catalog_operation_count(identity_catalog) != 24 ||
         aim_gasscf_ensemble_symmetry_catalog_irrep_count(identity_catalog) != (size_t)n_irrep) {
@@ -726,8 +841,10 @@ static int td_joint_gasscf(aim_ctx *ctx, const cage *p)
         goto done;
     }
     aim_gasscf_ensemble_symmetry_identity t2_identity;
+    aim_gasscf_ensemble_symmetry_identity a1_identity;
     memset(&t2_identity, 0, sizeof(t2_identity));
-    int have_t2_identity = 0;
+    memset(&a1_identity, 0, sizeof(a1_identity));
+    int have_t2_identity = 0, have_a1_identity = 0;
     aim_gasscf_ensemble_symmetry_identity public_identity;
     for (int32_t ir = 0; ir < n_irrep; ++ir) {
         if (aim_gasscf_ensemble_symmetry_catalog_identity(identity_catalog, (size_t)ir, &public_identity) != AIM_OK ||
@@ -739,12 +856,19 @@ static int td_joint_gasscf(aim_ctx *ctx, const cage *p)
             t2_identity = public_identity;
             have_t2_identity = 1;
         }
+        if (strcmp(public_identity.irrep, expected_a1_token) == 0) {
+            a1_identity = public_identity;
+            have_a1_identity = 1;
+        }
     }
     if (!have_t2_identity || strcmp(t2_identity.symmetry_group, "Td") != 0 ||
         strcmp(t2_identity.symmetry_fingerprint, expected_fingerprint) != 0 ||
         t2_identity.irrep_dimension != 3 || t2_identity.partner_count != 3 ||
-        t2_identity.component_count != 3) {
-        fprintf(stderr, "Td public T2 identity differs from the production representation used by the solver\n");
+        t2_identity.component_count != 3 || !have_a1_identity ||
+        strcmp(a1_identity.symmetry_group, "Td") != 0 ||
+        strcmp(a1_identity.symmetry_fingerprint, expected_a1_fingerprint) != 0 ||
+        a1_identity.irrep_dimension != 1 || a1_identity.partner_count != 1 || a1_identity.component_count != 1) {
+        fprintf(stderr, "Td public A1/T2 identities differ from the production representation used by the solver\n");
         goto done;
     }
     aim_gasscf_state_request requests[3];
@@ -808,6 +932,7 @@ static int td_joint_gasscf(aim_ctx *ctx, const cage *p)
                 energy[0], energy[1], energy[2]);
         goto done;
     }
+    if (td_mixed_spin_hvp_equivalence(ctx, seed, &a1_identity, &t2_identity, &common) != 0) goto done;
     printf("  Td coupled formal ensemble: A1+E+T2 active, 15 det, T2 component rank 2, iterations %d, energy %.12f\n",
            report.iterations, energy[0]);
     status = 0;
