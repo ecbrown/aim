@@ -205,6 +205,14 @@ bridge written against 0.0.1 (changed argument lists, the IQA to BIE renames, st
 [docs/migration-0.0.1-to-0.0.2.md](docs/migration-0.0.1-to-0.0.2.md); a Fortran `interface` block is not checked by a compiler
 and needs the same edits.
 
+When a host mirrors an AIM C result structure in `BIND(C)`, `ctypes`, or another foreign-function interface, update the mirror
+with the exact hosted header, including appended fields such as `aim_atom_result.host_basin`. Before passing a foreign array
+to AIM, verify its element size and field offsets against C `sizeof` and `offsetof` for that build, using the host's corresponding
+layout queries (for example Fortran `c_sizeof` and `c_loc`). Refuse a layout mismatch before allocation or transfer. Keep the
+integer-width model and version pin in the receipt. An old C bundle and its old mirror can be internally consistent even when
+that mirror cannot safely consume the current header. Use current BIE names in new exports and keep IQA spellings confined
+to documented historical data readers, compatibility aliases, and the walled-off literature comparison APIs.
+
 ## Vendoring the hosted bundle
 
 Every host takes the hosted `aim.h` and `aim.c` the same way, from an aim build with `tools/vendor_hosted_aim.sh` (POSIX `sh`; it needs
