@@ -1,0 +1,50 @@
+% Copyright (C) 2026 Eric C. Brown
+% PDF-native 3D annotations; the vector artwork is also ordinary page content.
+\usepackage{pdfbase}
+\newbox\aimwaterposter
+\newbox\aimwaterposterform
+\ExplSyntaxOn
+\cs_set_eq:NN \AimPdfobj \pbs_pdfobj:nnn
+\cs_set_eq:NN \AimPdfannot \pbs_pdfannot:nnnn
+\cs_set_eq:NN \AimPdfxform \pbs_pdfxform:nnnnn
+\cs_set_eq:NN \AimPdflastobj \pbs_pdflastobj:
+\cs_set_eq:NN \AimPdflastxform \pbs_pdflastxform:
+\cs_set_eq:NN \AimHboxOverlapRight \hbox_overlap_right:n
+\ExplSyntaxOff
+
+% The two camera definitions are for the actual RHF/6-31G* water test geometry,
+% whose molecular plane is yz, with oxygen above the two hydrogen centers.
+\newcommand{\AimWaterLiveModel}[2]{%
+  \begingroup
+  \setbox\aimwaterposter=\hbox{\includegraphics[width=.95\linewidth]{#1}}%
+  \setbox\aimwaterposterform=\copy\aimwaterposter
+  \AimPdfxform{0}{1}{}{}{\aimwaterposterform}%
+  \edef\AimPosterRef{\AimPdflastxform}%
+  \AimPdfobj{}{dict}{/Type /3DView /XN (Perspective) /IN (water-perspective)
+    /MS /M /C2W [0 -1 0 0 0 1 -1 0 0 20 0 -0.5] /CO 20
+    /P << /Subtype /P /FOV 32 /PS /Min >>
+    /BG << /Subtype /SC /CS /DeviceRGB /C [0.95 0.96 0.95] /EA true >>
+    /RM << /Subtype /Solid >> /LS << /Subtype /HeadLamp >>}%
+  \edef\AimPerspectiveRef{\AimPdflastobj}%
+  \AimPdfobj{}{dict}{/Type /3DView /XN (Orthographic wireframe) /IN (water-wireframe)
+    /MS /M /C2W [0 -1 0 0 0 1 -1 0 0 20 0 -0.5] /CO 20
+    /P << /Subtype /O /OB /Min /OS 0.055 >>
+    /BG << /Subtype /SC /CS /DeviceRGB /C [0.95 0.96 0.95] /EA true >>
+    /RM << /Subtype /SolidWireframe >> /LS << /Subtype /HeadLamp >>}%
+  \edef\AimWireframeRef{\AimPdflastobj}%
+  \AimPdfobj{}{fstream}{{/Type /3D /Subtype /U3D
+    /VA [\AimPerspectiveRef\space\AimWireframeRef]
+    /DV \AimPerspectiveRef /AN << /Subtype /None >>}{#2}}%
+  \edef\AimUThreeDRef{\AimPdflastobj}%
+  \hbox{%
+    \AimPdfannot{\wd\aimwaterposter}{\ht\aimwaterposter}{\dp\aimwaterposter}{
+      /Subtype /3D /F 4 /NM (h2o-water-live-3d)
+      /Contents (Water AIM molecular graph. Activate explicitly in a 3D-capable PDF viewer.)
+      /Border [0 0 0] /AP << /N \AimPosterRef >>
+      /3DD \AimUThreeDRef /3DV \AimPerspectiveRef /3DI true
+      /3DA << /A /XA /AIS /I /D /PC /DIS /I /TB true /NP true >>}%
+    \AimHboxOverlapRight{\copy\aimwaterposter}%
+    \hbox to \wd\aimwaterposter{\vrule width 0pt height \ht\aimwaterposter depth \dp\aimwaterposter\hss}%
+  }%
+  \endgroup
+}

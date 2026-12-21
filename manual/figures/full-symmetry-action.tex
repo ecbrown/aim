@@ -1,0 +1,37 @@
+% Copyright (C) 2026 Eric C. Brown
+\documentclass[tikz,border=6pt]{standalone}
+\usepackage{amsmath,amssymb,xcolor}
+\usetikzlibrary{arrows.meta,positioning,fit}
+\definecolor{ink}{HTML}{172B3B}
+\definecolor{teal}{HTML}{0B6B67}
+\definecolor{blue}{HTML}{265589}
+\input{../fonts.tex}
+\begin{document}
+\begin{tikzpicture}[font=\small,>=Stealth,every node/.style={text=ink},
+  flow/.style={-{Stealth[length=2.2mm]},line width=1.0pt,ink!75},
+  stage/.style={draw=teal!65,fill=teal!5,rounded corners=1.5pt,align=center,
+    minimum width=3.6cm,minimum height=1.08cm,inner sep=4pt},
+  root/.style={draw=blue!60,fill=blue!6,minimum width=.9cm,minimum height=.7cm}]
+  \node[stage] (group) at (-4.3,2.3) {Finite group\\$R(g),\;gh$};
+  \node[stage] (ao) at (0,2.3) {AO metric action\\$A_g^TSA_g=S$};
+  \node[stage] (mo) at (4.3,2.3) {Orbital action\\$U_g^TU_g=I$};
+  \draw[flow] (group)--(ao);
+  \draw[flow] (ao)--(mo);
+  \node[stage] (det) at (4.3,.48) {Determinant action\\$\bigwedge^N U_g$};
+  \node[stage] (closed) at (0,.48) {Closed determinant space\\and GAS restrictions};
+  \node[stage] (project) at (-4.3,.48) {Central projector\\$P_\Gamma$};
+  \draw[flow] (mo)--(det);
+  \draw[flow] (det)--(closed);
+  \draw[flow] (closed)--(project);
+  \node[root] (pa) at (-5.45,-1.52) {$\Psi_1$};
+  \node[root] (pb) at (-4.3,-1.52) {$\Psi_2$};
+  \node[root] (pc) at (-3.15,-1.52) {$\Psi_3$};
+  \node[draw=blue!60,densely dashed,fit=(pa)(pb)(pc),inner sep=5pt,label=below:{\scriptsize complete partner space}] (partners) {};
+  \draw[flow] (project.south)--(partners.north);
+  \node[stage] (solve) at (0,-1.52) {Joint orbital/CI solve\\within the allowed space};
+  \draw[flow] (partners)--(solve);
+  \node[stage] (avg) at (4.3,-1.52) {Equal-weight partner average\\$\bar\gamma,\;\bar\Gamma_2$};
+  \draw[flow] (solve)--(avg);
+  \node[font=\scriptsize,text=blue,anchor=north,align=center] at (avg.south) {group-covariant RDMs};
+\end{tikzpicture}
+\end{document}

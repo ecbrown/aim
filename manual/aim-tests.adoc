@@ -29,6 +29,10 @@ ifdef::aim-water-contour[]
 image::{aim-water-contour}[Computed water symmetry-plane density contours with complete basin filling and molecular graph]
 endif::[]
 
+ifdef::aim-water-live-viewer[]
+The link:{aim-water-live-viewer}[interactive water view] pairs the contour figure with the rotatable graph of this same saved quantum state. The layer controls show its nuclei, critical points, bond paths, gradient paths, sampled basin coloring, density contours, certified reflection planes, IAS meshes and finite nonbonding charge-concentration candidates. The basin coloring displays the recorded finite plane cut. The candidate markers are local maxima of latexmath:[-\nabla^2\rho]; their search and status are recorded explicitly.
+endif::[]
+
 The upright molecular-plane view places oxygen above the midpoint of the horizontal H–H baseline. Muted basin fills extend each section to the frame edge; green curves show computed IAS intersections, dark curves follow the O–H bond paths, fine gray arrows show density ascent, and a one-bohr bar sets scale.
 
 The closed-shell determinant supplies the electron pair density. AIM first contracts whole-space kinetic, nuclear attraction, Coulomb, exchange, and nuclear repulsion terms. Their total must agree with the stored PySCF energy within latexmath:[10^{-6}] hartree. AIM integrates the oxygen basin and one hydrogen basin, then uses the equivalent hydrogen's contribution to check the total. The population limit is latexmath:[10^{-4}] electrons. The regional energy must agree with both the AIM molecular energy and the PySCF reference within latexmath:[3\times10^{-3}] hartree. The regional-minus-molecular residual must also fit within the sum of the reported angular and radial energy estimates. One fixed mesh is run with two thread counts and compared bit for bit. This distinguishes quadrature error from changes in execution order.

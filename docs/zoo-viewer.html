@@ -269,6 +269,7 @@
   </main>
   <footer>Copyright (C) 2026 Eric C. Brown · AIM Zoo scene viewer · MIT License</footer>
 
+  <!-- AIM_EMBEDDED_SCENE_SLOT -->
   <script>
     (() => {
       "use strict";
@@ -305,7 +306,11 @@
         labels: document.getElementById("layer-labels")
       };
       if (featured) {
-        for (const name of ["gradients", "contours", "basins", "symmetry"]) layers[name].checked = false;
+        // Existing gallery thumbnails use a quiet view. The offline manual
+        // explicitly shows the recorded basin, contour, gradient and IAS layers.
+        if (!document.getElementById("aim-embedded-scene")) {
+          for (const name of ["gradients", "contours", "basins", "symmetry"]) layers[name].checked = false;
+        }
         layers.labels.checked = true;
       }
       const basinPanel = document.getElementById("basin-panel");
@@ -439,6 +444,15 @@
         }
         validateBasinSections(data);
         validateSymmetryPlanes(data);
+        if (data.lone_pair_search !== undefined) {
+          const search = data.lone_pair_search;
+          if (!search || typeof search !== "object" || typeof search.status !== "string" ||
+              !Number.isInteger(search.aim_status) || !Number.isInteger(search.atoms_searched) ||
+              !Number.isInteger(search.atoms_requested) || search.atoms_searched < 0 ||
+              search.atoms_requested < 0 || search.atoms_searched > search.atoms_requested) {
+            throw new Error("scene.json contains an invalid finite nonbonding-search status record.");
+          }
+        }
         if (data.lone_pair_candidates !== undefined) {
           if (!Array.isArray(data.lone_pair_candidates) || data.lone_pair_candidates.some((point) => !validPoint(point.xyz) ||
               !Number.isInteger(point.atom_index) || point.atom_index < 0 || point.atom_index >= data.atoms.length ||
@@ -462,7 +476,12 @@
 
       function lineCount(kind) { return scene.lines.reduce((n, line) => n + (line.kind === kind ? 1 : 0), 0); }
 
-      function basinColor(index) {
+      function basinColor(index, attractor) {
+        if (featured && hydrideFrame && Number.isInteger(attractor?.atom_index) &&
+            attractor.atom_index >= 0 && attractor.atom_index < scene.atoms.length) {
+          const atom = scene.atoms[attractor.atom_index];
+          return Math.round(atom.Z) === 1 ? "#e6d5a8" : "#7aa6a0";
+        }
         if (featured && index < 2) return ["#7aa6a0", "#e6d5a8"][index];
         const palette = ["#ec7d48", "#5aa56b", "#6489d1", "#e5bd4f", "#ab78b9", "#42a8a5", "#d65f74", "#9a8157", "#5c9ebf", "#b27661", "#88a34e", "#c56eaa"];
         if (index < palette.length) return palette[index];
@@ -501,7 +520,7 @@
         const sections = scene.basin_sections?.sections || [];
         const attractors = scene.basin_sections?.attractors || [];
         basinColors = new Map();
-        attractors.forEach((attractor, index) => basinColors.set(attractor.id, basinColor(index)));
+        attractors.forEach((attractor, index) => basinColors.set(attractor.id, basinColor(index, attractor)));
         const available = sections.length > 0;
         layers.basins.disabled = !available;
         if (!available) layers.basins.checked = false;
@@ -563,17 +582,55 @@
       }
 
       function showLonePairSummary() {
-        const available = Array.isArray(scene.lone_pair_candidates);
+        const candidates = Array.isArray(scene.lone_pair_candidates) ? scene.lone_pair_candidates : null;
+        const search = scene.lone_pair_search && typeof scene.lone_pair_search === "object"
+          ? scene.lone_pair_search : null;
+        const status = search && typeof search.status === "string" ? search.status : "unrecorded";
+        const available = candidates !== null && candidates.length > 0;
         const note = document.getElementById("lone-pair-note");
         layers.lonePairs.disabled = !available;
-        layers.lonePairs.title = available ? "Show nonbonding maxima of the negative density Laplacian" : "No nonbonding charge-concentration search recorded in this scene";
+        layers.lonePairs.title = available
+          ? `Show ${candidates.length} finite −∇²ρ charge-concentration candidate${candidates.length === 1 ? "" : "s"}`
+          : search && status !== "not_requested"
+            ? `Finite −∇²ρ search status: ${status}; no candidate markers recorded`
+            : "No finite nonbonding charge-concentration candidates recorded in this scene";
         document.getElementById("lone-pair-key").hidden = !available;
-        note.hidden = !available;
+        note.hidden = !search && candidates === null;
         if (available) {
-          const count = scene.lone_pair_candidates.length;
-          const incomplete = Number.isInteger(scene.lone_pair_status) && scene.lone_pair_status !== 0;
-          note.textContent = `${count} nonbonding valence charge-concentration candidate${count === 1 ? "" : "s"}${incomplete ? " (search incomplete)" : ""}. Purple diamonds mark local maxima of −∇²ρ sampled by the finite search; pair populations are not inferred.`;
+          const searched = search ? `; search ${status}, atoms ${search.atoms_searched}/${search.atoms_requested}` : "";
+          note.textContent = `${candidates.length} finite nonbonding charge-concentration candidate${candidates.length === 1 ? "" : "s"}${searched}. Purple diamonds mark local maxima of −∇²ρ; these are not two-electron pair populations.`;
+        } else if (search) {
+          const counts = `; atoms searched ${search.atoms_searched}/${search.atoms_requested}`;
+          const aimStatus = search.aim_status === 0 ? "" : `; AIM status ${search.aim_status}`;
+          note.textContent = status === "not_requested"
+            ? "Finite nonbonding charge-concentration search was not requested for this scene."
+            : `Finite nonbonding charge-concentration search status: ${status}${counts}${aimStatus}; no candidate markers were recorded.`;
+        } else if (candidates) {
+          note.textContent = "No finite nonbonding charge-concentration candidates were recorded; search status is unavailable.";
         }
+      }
+
+      function notifyParentOfSceneStatus(data) {
+        if (window.parent === window) return;
+        const basin = data.basin_sections && typeof data.basin_sections === "object" ? data.basin_sections : null;
+        const sections = basin && Array.isArray(basin.sections) ? basin.sections.map((section) => ({
+          label: section.label,
+          columns: section.columns,
+          rows: section.rows,
+          assigned: section.owners.reduce((count, owner) => count + (owner === null ? 0 : 1), 0),
+          total: section.owners.length
+        })) : [];
+        const search = data.lone_pair_search && typeof data.lone_pair_search === "object" ? data.lone_pair_search : null;
+        window.parent.postMessage({
+          type: "aim-scene-status",
+          basinStatus: basin && typeof basin.status === "string" ? basin.status : "not_recorded",
+          basinMethod: basin && typeof basin.method === "string" ? basin.method : null,
+          sections,
+          lonePairStatus: search && typeof search.status === "string" ? search.status : "not_recorded",
+          atomsSearched: search && Number.isInteger(search.atoms_searched) ? search.atoms_searched : null,
+          atomsRequested: search && Number.isInteger(search.atoms_requested) ? search.atoms_requested : null,
+          candidateCount: Array.isArray(data.lone_pair_candidates) ? data.lone_pair_candidates.length : null
+        }, "*");
       }
 
       function showSceneSummary() {
@@ -1208,9 +1265,15 @@
         if (!ctx) throw new Error("This browser does not provide a 2D canvas context.");
         const source = new URL("scene.json", window.location.href);
         document.getElementById("scene-json-link").href = source.href;
-        const response = await fetch(source, { cache: "no-store" });
-        if (!response.ok) throw new Error(`Could not fetch sibling scene.json (HTTP ${response.status}).`);
-        const data = await response.json();
+        const embedded = document.getElementById("aim-embedded-scene");
+        let data;
+        if (embedded) {
+          data = JSON.parse(embedded.textContent);
+        } else {
+          const response = await fetch(source, { cache: "no-store" });
+          if (!response.ok) throw new Error(`Could not fetch sibling scene.json (HTTP ${response.status}).`);
+          data = await response.json();
+        }
         validateScene(data);
         scene = data;
         hydrideFrame = bentHydrideFrameFor(data);
@@ -1222,6 +1285,7 @@
         ui.status.hidden = true;
         ui.viewer.hidden = false;
         render();
+        notifyParentOfSceneStatus(data);
         if (window.ResizeObserver) new ResizeObserver(render).observe(ui.canvas);
         else window.addEventListener("resize", render);
       }

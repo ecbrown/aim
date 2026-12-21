@@ -1,0 +1,188 @@
+// Copyright (C) 2026 Eric C. Brown
+// SPDX-License-Identifier: MIT
+[[sec-full-symmetry]]
+== Finite point-group symmetry from orbitals to many-electron states
+
+Symmetry is useful in a calculation when it is represented by verified actions on the actual basis and state. A label such as `Td` is only a short description of a geometric group. It does not by itself show that an AO basis is closed under the group, that a chosen orbital space is invariant, or that a CI determinant list contains every image required by the projection. AIM checks those actions in sequence and keeps geometry, orbital-space, and state or ensemble symmetry distinct.
+
+This chapter describes the implemented finite-group path. The spatial representation code takes a certified finite operation table and its Cartesian action. It does not turn a finite set sampled from a continuous axial or spherical group into a continuous representation. Exact axial labels and angular momentum therefore remain separate contracts. The four-component double-group section below also concerns finite point groups; it does not claim general continuous `Spin(3)` or atomic `J^π` coverage.
+
+=== The metric action on a nonorthogonal AO basis
+
+An AO basis is generally not orthonormal. Write its overlap matrix as latexmath:[S_{\mu\nu}=\langle\chi_\mu|\chi_\nu\rangle]. If an operation latexmath:[g] maps AO coefficients by latexmath:[A(g)], metric preservation means
+
+[stem]
+++++
+A(g)^T S A(g)=S.
+++++
+
+The relation says that rotating or reflecting a represented function does not change its norm or angle in the AO metric. It is checked alongside the operation's action on the atoms, basis functions, overlap, and one-electron Hamiltonian. A geometrical operation that fails one of those checks is not admitted into the integral group used by that calculation.
+
+Let the columns of latexmath:[C] be a set of molecular orbitals satisfying latexmath:[C^TSC=I]. Their finite-group matrices are obtained by projecting the transformed orbitals back into the same metric-orthonormal span:
+
+[stem]
+++++
+U(g)=C^T S A(g) C.
+++++
+
+If the span is closed under the operation, latexmath:[U(g)] is orthogonal. Closure of the operation table then gives the representation law
+
+[stem]
+++++
+U(g)^T U(g)=I, \qquad U(g)U(h)=U(gh).
+++++
+
+The checks have different jobs. Orthogonality tests the metric action; the product check tests whether the matrices describe the same group as the certified operation table; closure of a tagged orbital space tests whether the calculation can use that group without mixing spaces it has constrained to remain separate. A small residual at a few sample points is not a substitute for these algebraic checks.
+
+The spatial group of the nuclei and declared operators is the parent geometry group. The current orbital frame can have a smaller exact finite stabilizer. In a GAS calculation, each inactive, active, and secondary space must map into itself under every operation retained by the solver. If the chosen GAS spaces split partners of a parent-group representation, the valid operation set can be a proper subgroup. AIM records that subgroup and its parent separately. For example, the public symmetry-catalog test uses a tetrahedral parent and an explicitly S-orthonormal split-GAS frame whose certified stabilizer is C3v: six operations out of the parent's twenty-four. The solver resolves and uses the C3v identity; it does not call that lower-symmetry space a full Td calculation.
+
+This distinction also applies to a state. One member of a multidimensional irrep may have a direction-dependent density even though the full partner space is invariant. In that case the component can be a legitimate state-specific choice with a smaller density stabilizer. A full-group claim belongs to a group-covariant state or to a complete ensemble whose weights restore that covariance, not to the nuclear geometry alone.
+
+[sidebar]
+.Mathematical help — projecting the orbital action in a metric
+****
+Let latexmath:[C] contain the orbitals as columns. If the span is invariant, there is a matrix latexmath:[U] with latexmath:[AC=CU]. Multiply from the left by latexmath:[C^TS]. Since latexmath:[C^TSC=I], obtain latexmath:[U=C^TSAC]. The metric-preserving condition gives
+
+[stem]
+++++
+(AC)^TS(AC)=C^TA^TSA C=C^TSC=I.
+++++
+
+Substitute latexmath:[AC=CU]. The left side becomes latexmath:[U^T(C^TSC)U=U^TU]. Therefore latexmath:[U^TU=I]. This consequence needs both preservation of the AO metric and invariance of the selected orbital span.
+****
+
+=== From the finite group to irreducible partner spaces
+
+For an orthogonal representation latexmath:[U(g)] on a real orbital space, averaging a matrix over the group projects it onto the matrices that commute with every operation:
+
+[stem]
+++++
+\mathcal R[X]=\frac{1}{|G|}\sum_{g\in G}U(g)^T X U(g).
+++++
+
+This is the Reynolds average. It is a projector because applying it twice only reorders the same closed group sum. Its symmetric outputs form the symmetric commutant. A generic symmetric matrix in this commutant separates inequivalent irreducible subspaces, while a group operation continues to mix the rows inside each multidimensional partner space. This is the construction used by AIM's real finite-representation catalog; it begins from the faithful Cartesian action and keeps the entire partner dimension rather than splitting an E or T representation into unrelated one-dimensional labels.
+
+For an irreducible representation latexmath:[\Gamma] of dimension latexmath:[d_\Gamma], the central character projector is
+
+[stem]
+++++
+P_\Gamma=\frac{d_\Gamma}{|G|\,\nu_\Gamma}
+\sum_{g\in G}\chi_\Gamma(g)^* U(g), \qquad
+\nu_\Gamma\in\{1,2,4\}.
+++++
+
+Here latexmath:[\chi_\Gamma] is the character and latexmath:[\nu_\Gamma] is the real Schur dimension: one for real type, two for complex type, or four for quaternionic type. Character orthogonality gives latexmath:[P_\Gamma^2=P_\Gamma]; the character is constant on conjugacy classes, so this central projector commutes with the group. Its range is the complete isotypic subspace: every copy of latexmath:[\Gamma], including all latexmath:[d_\Gamma] partner rows of each copy. It does not select one arbitrary row from a multidimensional irrep.
+
+The real character norm supplies the normalization factor: latexmath:[|G|^{-1}\sum_g |\chi_\Gamma(g)|^2=\nu_\Gamma]. Dividing the ordinary complex-character central sum by latexmath:[\nu_\Gamma] makes it the identity on one real irreducible copy, and zero on inequivalent copies. This is why the Schur type must travel with the exact representation identity.
+
+When the real Schur type is latexmath:[\nu_\Gamma=1], matrix units can resolve partner rows in a chosen, certified partner basis. Such a basis is part of the identity of a component request. For complex and quaternionic real types, a real component label alone does not supply the missing complex or quaternionic structure, phase, or partner gauge. The implementation refuses an ambiguous isolated-component request. The whole central isotypic projection remains well-defined, and a complete partner bundle can be certified without choosing a preferred row basis. Canonical request tokens are bound to the exact multiplication table, spatial matrices, dimension, and Schur type; they are not conventional labels guessed from an Abelian XOR sector.
+
+For partner states latexmath:[|\Psi_a\rangle], the group can mix rows,
+
+[stem]
+++++
+U(g)|\Psi_a\rangle=\sum_b |\Psi_b\rangle\Gamma(g)_{ba}.
+++++
+
+An equal-weight average over the whole partner space is independent of the basis chosen within that space. For a one-particle density operator latexmath:[\gamma_a] of each partner,
+
+[stem]
+++++
+\bar\gamma=\frac{1}{d_\Gamma}\sum_{a=1}^{d_\Gamma}\gamma_a,
+\qquad U(g)\bar\gamma U(g)^T=\bar\gamma.
+++++
+
+The second relation follows from the orthogonality of the partner matrices: latexmath:[\sum_a\Gamma(g)_{ba}\Gamma(g)_{ca}=\delta_{bc}] for a real orthogonal partner basis. The same invariance and covariance checks must cover the weighted two-particle density and every operator term whose expectation is reported. A one-particle covariance check alone cannot certify a pair-energy ensemble. Unequal weights generally select a preferred direction in partner space and need not restore the full group.
+
+=== The induced action on determinants
+
+The group acts on one-particle orbitals first. On an antisymmetric latexmath:[N]-electron determinant it acts through the exterior power latexmath:[\wedge^N U(g)]. This is the linear-algebra statement that each orbital in the wedge is transformed and the resulting product is antisymmetrized. For occupied index sets latexmath:[I] and latexmath:[J], its determinant-basis matrix element is
+
+[stem]
+++++
+\langle I|\wedge^N U(g)|J\rangle=\det U(g)_{I,J}.
+++++
+
+The minor carries the fermionic signs automatically. For separate alpha and beta strings, the spin-free action applies the corresponding exterior action to each string and preserves the caller's determinant ordering.
+
+The CI representation is induced by the actual orbital matrices, not inferred from the number of determinants or from a name such as `T2`. Before it projects, AIM verifies that every required operation maps each listed determinant back into the supplied determinant manifold and respects the GAS-space pattern. If an image is missing, the operation is not silently dropped and the coefficient vector is not truncated: the sector plan refuses the nonclosed space. The exact reference path uses signed minors for small determinant controls. The reusable production action factors the orbital map into block operations and applies the exterior transformation without materializing a dense matrix of every determinant against every other determinant.
+
+This two-stage picture is the central symmetry reduction:
+
+. certify the finite action on the one-particle metric space;
+. induce that action on the closed determinant space;
+. project onto the requested isotypic sector or certified partner component;
+. solve only in that projected space and check residuals and returned root identities.
+
+The three partner boxes in the diagram form one invariant space. A group operation can mix the rows, and the central projector retains the whole space.
+
+.Finite-group action from the AO metric through the orbital and determinant representations. The group average retains a complete partner space.
+image::figures/full-symmetry-action.{figure-format}[Finite symmetry actions and a complete partner representation diagram]
+
+For a complete multiplet, the individual roots can transform into one another while the equal-weight state average remains invariant. The solver therefore retains each component's spin, irrep token, partner index, root identity, and weight; it also checks the aggregate one- and two-particle density matrices. This is what makes later symmetry-restored properties independent of which orthonormal basis the eigensolver happened to return within a degenerate subspace.
+
+=== Kramers states and the finite double group
+
+A half-integer spinor does not carry an ordinary representation of the spatial rotation group alone. A spatial rotation by one full turn returns the same geometry but multiplies a spinor by latexmath:[-1]. For a certified finite spatial group of order latexmath:[|G|], the implemented double group keeps both lifts latexmath:[(g,+1)] and latexmath:[(g,-1)] for each spatial operation. Its multiplication table includes the sign cocycle of the SU(2) lifts. In the four-component spin action, a lift is represented in block form as
+
+[stem]
+++++
+\widetilde U(g,\epsilon)=\epsilon\begin{pmatrix}
+u(g)&0\\
+0&\det(R_g)\,u(g)
+\end{pmatrix}, \qquad \epsilon\in\{+1,-1\}.
+++++
+
+Here latexmath:[u(g)] is the two-component spin lift and latexmath:[R_g] is the spatial orthogonal matrix. The nontrivial central element over the identity has latexmath:[\widetilde U(e,-1)=-I]. The sign is part of the representation, not a phase that may be discarded when labeling a spinorial sector.
+
+Time reversal is a different operation. It is antiunitary and is represented as latexmath:[T=J K], where latexmath:[K] complex-conjugates coefficients and latexmath:[J] supplies the spinor map. It is not one of the unitary double-group elements. For an odd-electron spin-1/2 system latexmath:[T^2=-1], so an eigenstate of a time-reversal-invariant Hamiltonian has an orthogonal degenerate Kramers partner. A solver's bundle must contain the full corepresentation under the unitary double group and the required antiunitary time-reversal partners. The number of complex roots in that bundle depends on the real irrep dimension, Schur type, central character, and latexmath:[T^2]; it cannot be read off by assuming that a real irrep dimension is the number of complex CI roots.
+
+The finite double-group tests include an octahedral spatial group with 48 operations and a 96-element double group. They verify all 16 real irreps (four 1D, two 2D, four 3D, four 4D, and two 8D), the Schur types, and the character-completeness sum latexmath:[\sum_\Gamma d_\Gamma^2/\nu_\Gamma=96], as well as the central sign and time-reversal action. A separate public one-electron He+ control builds the exact finite Oh corepresentation catalog, resolves a named rank-two Kramers bundle, checks its partner map and trace-one average, and compares the energy with an independent one-electron RKB reference. These tests establish the stated finite point-group and one-electron cases. A continuous spherical atomic latexmath:[J^\pi] catalog requires its own angular-momentum construction.
+
+=== How symmetry reduces the calculation
+
+For a group-invariant density, the Coulomb and exchange matrices transform covariantly. If one shell quartet stands for its full group orbit, AIM evaluates the representative with the orbit multiplicity and projects the completed matrix back into the invariant subspace. The computation counts both representatives and equivalent quartets. This gives a direct work measure: a strict decrease in evaluated representatives with an exact J/K parity check. It is not a promised wall-time factor; shell sizes, stabilizers, screening, and integral costs determine that. CI projection can also remove determinant directions before diagonalization. In the coupled solver, the projected orbital and CI tangent must retain the exact symmetry and spin constraints together.
+
+The following examples exercise different parts of the representation and solver.
+
+[cols="1,3,2",options="header"]
+|===
+|Fixture
+|What it checks
+|Scope limit
+
+|C20/Ih
+|A 20-function vertex basis, the 120-operation Ih action, all ten spatial irreps, partner rows, graph relations, and a reduced two-electron Hamiltonian with representative shell quartets. It is also checked after a rigid rotation.
+|A reduced two-electron cage model.
+
+|CH4/Td representation
+|A ten-AO tetrahedral basis, the 24-operation Td action, the five spatial irreps, partner covariance, and reduced J/K and CI controls.
+|A tetrahedral representation and reduced CI control.
+
+|Neutral methane SCF
+|The separate native SCF fixture `c_scf_sym_methane` uses a 43-AO spherical basis and requests the full 24-operation certificate in both the original and a rotated orientation.
+|A Hartree–Fock symmetry control, separate from the formal correlated fixture below.
+
+|Formal Td joint ensemble
+|A formal latexmath:[\mathrm{CH}_4^{8+}] finite-basis CASSCF(2,6) seed: the active carbon-centered s+d span is latexmath:[A_1+E+T_2]; the triplet CI space has 15 determinants, and each T2 component has rank two with a nonzero CI tangent. Equal-weight T2 partners and a companion A1 singlet are checked with the coupled orbital/CI route and RDM covariance.
+|A formal two-electron model for coupled Newton and multiplet tests.
+
+|Public split-GAS catalog
+|A Td parent and a four-row S-orthonormal split frame whose exact stabilizer is C3v; repeated discovery is deterministic and an exact singlet query resolves into a solve.
+|The exact C3v subgroup preserves this orbital-space partition.
+
+|Oh double group and He+
+|Full finite lift, central sign, complete real-irrep character coverage, and one named Kramers pair in the public native route.
+|Finite point-group and one-electron reference cases.
+|===
+
+The test suite includes small unreduced or independently constructed parity references where they are useful to check an algebraic result. Those controls verify equality of the represented operator; they are not a reason to run broad C1 calculations as the default route. The ordinary symmetry path uses the largest group that the actual density, frame, and operator data certify. When that is a proper subgroup, it uses that subgroup. When an action, determinant closure, partner identity, or time-reversal bundle is ambiguous, it reports the limit instead of relabeling the space or claiming full symmetry.
+
+=== Reproduce the representation tests
+
+The finite-group representation and determinant-action tests, the C20 and methane partner-space cases, and the public Kramers pair controls can be run independently. Their scientific purpose is described in <<appendix-aim-tests>>. The relevant implementation is in `src/aim_sym_rep.c`, `src/aim_sym_det_action.c`, `src/aim_gasscf_sym.c`, `src/aim_sym_double_group.c`, and `src/aim_gasscf_kr.c`.
+
+[source,sh]
+----
+ctest --test-dir build -j1 -V -R '^(c_sym_rep|c_sym_det_action|c_sym_double_group|c_sym_c20_ih|c_sym_methane_td)$'
+----

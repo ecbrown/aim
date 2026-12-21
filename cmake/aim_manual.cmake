@@ -78,6 +78,8 @@ aim_manual_figure(near-degenerate-topology)
 aim_manual_figure(stiff-gradient-ascent)
 aim_manual_figure(adaptive-ray-cubature)
 aim_manual_figure(bader-variation-classes)
+aim_manual_figure(full-symmetry-action)
+aim_manual_figure(joint-newton-blocks)
 
 # Pure C17 provenance & QC appendix/guide generator (no stale values policy)
 # Match CTest replay: manual calculations own the configured OpenMP pool while
@@ -254,7 +256,7 @@ set(_example "${_manual}/examples/critical_points.c")
 set(_example_jet "${_manual}/examples/density_jet.c")
 set(_manual_sources "${_manual}/index.adoc" "${_manual}/first-principles.adoc"
     "${_manual}/spacetime.adoc" "${_manual}/regional-energies.adoc" "${_manual}/alternative-selectors.adoc" "${_manual}/symbols.adoc"
-    "${_manual}/numerical-methods.adoc" "${_manual}/aim-tests.adoc" "${_test_inventory_adoc}" "${_neo_table}" "${_series_table}"
+    "${_manual}/numerical-methods.adoc" "${_manual}/full-symmetry-theory.adoc" "${_manual}/native-analytic-qc.adoc" "${_manual}/aim-tests.adoc" "${_test_inventory_adoc}" "${_neo_table}" "${_series_table}"
     "${_prov_tables}" "${_qc_appendices}" "${_cli_params}")
 if(AIM_HDF5_FOUND)
   set(_quickstart_dir "${_out}/quickstart-water")
@@ -335,6 +337,31 @@ if(AIM_RSVG_CONVERT)
   set(_h4_event_graph_attribute_option --attribute "aim-h4-spacetime-graph=figures/h4-spacetime-events.pdf")
 endif()
 if(AIM_HDF5_FOUND AND AIM_RSVG_CONVERT)
+  set(_water_view_dir "${_figures}/h2o-scene")
+  set(_water_scene_json "${_water_view_dir}/scene.json")
+  set(_water_scene_viewer "${_water_view_dir}/viewer.html")
+  set(_water_view_index "${_water_view_dir}/index.html")
+  set(_water_view_template "${_manual}/water-scene.html")
+  set(_scene_viewer_template "${CMAKE_CURRENT_SOURCE_DIR}/docs/zoo-viewer.html")
+  set(_scene_viewer_script "${CMAKE_CURRENT_LIST_DIR}/aim_manual_scene_viewer.cmake")
+  add_custom_command(OUTPUT "${_water_scene_json}" "${_water_scene_viewer}" "${_water_view_index}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${_water_view_dir}"
+    COMMAND "${CMAKE_COMMAND}" -E env ${_manual_math_env} "$<TARGET_FILE:aim_cli>"
+            scene "${_quickstart_dir}/h2o.aimh5" --format json --scene-layers 255
+            --threads "${AIM_TEST_THREAD_COUNT}" --title "Water RHF/6-31G*"
+            --out "${_water_scene_json}"
+    COMMAND "${CMAKE_COMMAND}" "-DVIEWER=${_scene_viewer_template}" "-DSCENE=${_water_scene_json}"
+            "-DOUTPUT=${_water_scene_viewer}" -P "${_scene_viewer_script}"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_water_view_template}" "${_water_view_index}"
+    DEPENDS aim_cli "${_quickstart_dir}/h2o.aimh5" "${_water_view_template}"
+            "${_scene_viewer_template}" "${_scene_viewer_script}"
+    COMMENT "Building the offline interactive water scene from the quick-start state"
+    VERBATIM)
+  add_custom_target(aim_manual_water_scene DEPENDS "${_water_scene_json}" "${_water_scene_viewer}"
+                    "${_water_view_index}" "${_water_contour_svg}")
+  set(_water_view_attribute --attribute "aim-water-live-viewer=figures/h2o-scene/index.html")
+endif()
+if(AIM_HDF5_FOUND AND AIM_RSVG_CONVERT)
   list(APPEND _quickstart_attribute --attribute "aim-quickstart-graph=figures/h2o-test-graph.pdf")
 endif()
 add_custom_command(
@@ -348,7 +375,7 @@ add_custom_command(
           --attribute "aim-series-table=${_series_table}"
           --attribute "aim-qc-appendices=${_qc_appendices}"
           --attribute "aim-cli-parameters=${_cli_params}"
-          ${_test_graph_attribute_option} ${_water_contour_attribute_option} ${_h4_event_graph_attribute_option}
+          ${_test_graph_attribute_option} ${_water_contour_attribute_option} ${_water_view_attribute} ${_h4_event_graph_attribute_option}
           ${_quickstart_attribute}
           --out-file "${_docbook}.unchecked" "${_manual}/index.adoc"
   COMMAND "$<TARGET_FILE:aim_check_equations>" "${_docbook}.unchecked"
@@ -414,6 +441,58 @@ add_custom_command(
   COMMENT "Building the standalone HTML edition with MathML and embedded vector figures"
   VERBATIM)
 
+# The separately built live PDF keeps the regular vector poster as page
+# artwork and uses a native PDF 3D annotation for the saved water state.
+find_program(AIM_KPSEWHICH kpsewhich)
+find_program(AIM_QPDF qpdf)
+if(AIM_KPSEWHICH AND AIM_HDF5_FOUND AND AIM_RSVG_CONVERT AND AIM_MANUAL_LATEX MATCHES "lualatex$")
+  execute_process(COMMAND "${AIM_KPSEWHICH}" pdfbase.sty
+    RESULT_VARIABLE _pdfbase_status OUTPUT_QUIET ERROR_QUIET)
+  if(_pdfbase_status EQUAL 0)
+    set(_live_model "${_figures}/h2o-live-graph.u3d")
+    set(_live_tex "${_out}/aim-manual-live.tex")
+    set(_live_raw_pdf "${_out}/aim-manual-live-raw.pdf")
+    set(_live_pdf "${_out}/aim-manual-live.pdf")
+    set(_live_filter "${_manual}/live-pdf.lua")
+    set(_live_header "${_manual}/live-pdf.tex")
+    add_custom_command(OUTPUT "${_live_model}"
+      COMMAND "${CMAKE_COMMAND}" -E env ${_manual_math_env} "$<TARGET_FILE:aim_cli>"
+              scene "${_quickstart_dir}/h2o.aimh5" --format u3d --scene-layers 255 --threads "${AIM_TEST_THREAD_COUNT}"
+              --out "${_live_model}" --title "Water RHF/6-31G*"
+      DEPENDS aim_cli "${_quickstart_dir}/h2o.aimh5"
+      COMMENT "Exporting the water molecular graph for the live PDF"
+      VERBATIM)
+    add_custom_command(OUTPUT "${_live_tex}"
+      COMMAND "${AIM_PANDOC}" ${_pandoc_flags} --to=latex --top-level-division=chapter --toc-depth=1
+              --variable=documentclass=report --variable=geometry:margin=25mm --variable=fontsize=11pt
+              "--lua-filter=${_latex_code}" "--lua-filter=${_math_help_filter}" "--lua-filter=${_live_filter}"
+              "--include-in-header=${_font_setup}" "--include-in-header=${_math_help_header}"
+              "--include-in-header=${_live_header}" "--output=${_live_tex}" "${_docbook}"
+      DEPENDS "${_docbook}" "${_font_setup}" "${_latex_code}" "${_math_help_filter}"
+              "${_math_help_header}" "${_live_filter}" "${_live_header}" "${_appendices_filter}" "${AIM_PANDOC}"
+      COMMENT "Generating a LaTeX edition with a native 3D annotation"
+      VERBATIM)
+    add_custom_command(OUTPUT "${_live_raw_pdf}"
+      COMMAND "${AIM_MANUAL_LATEX}" ${_tex_flags} -jobname=aim-manual-live-raw aim-manual-live.tex
+      COMMAND "${AIM_MANUAL_LATEX}" ${_tex_flags} -jobname=aim-manual-live-raw aim-manual-live.tex
+      DEPENDS "${_live_tex}" "${_live_model}" ${_figure_pdfs} "${_engine_record}" "${AIM_MANUAL_LATEX}"
+      WORKING_DIRECTORY "${_out}"
+      COMMENT "Typesetting the live 3D PDF with the static vector poster"
+      VERBATIM)
+    if(AIM_QPDF)
+      add_custom_command(OUTPUT "${_live_pdf}"
+        COMMAND "${AIM_QPDF}" --warning-exit-0 "${_live_raw_pdf}" "${_live_pdf}"
+        COMMAND "${AIM_QPDF}" --check "${_live_pdf}"
+        DEPENDS "${_live_raw_pdf}" "${AIM_QPDF}" VERBATIM)
+    else()
+      add_custom_command(OUTPUT "${_live_pdf}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_live_raw_pdf}" "${_live_pdf}"
+        DEPENDS "${_live_raw_pdf}" VERBATIM)
+    endif()
+    add_custom_target(aim_manual_live_pdf DEPENDS "${_live_pdf}")
+  endif()
+endif()
+
 set(_context_src "${_out}/aim-manual-context.tex")
 set(_context_setup "${_manual}/context-setup.tex")
 set(_context_plate "${_manual}/context-projection.tex")
@@ -471,7 +550,16 @@ endif()
 add_custom_target(aim_manual_shared_inputs DEPENDS "${_docbook}" ${_figure_pdfs})
 add_custom_target(aim_manual_html_figures DEPENDS ${_figure_svgs})
 add_dependencies(aim_manual_html_figures aim_manual_shared_inputs)
+if(TARGET aim_manual_water_scene)
+  add_dependencies(aim_manual_water_scene aim_manual_shared_inputs)
+endif()
+if(TARGET aim_manual_live_pdf)
+  add_dependencies(aim_manual_live_pdf aim_manual_shared_inputs)
+endif()
 add_dependencies(aim_manual_html aim_manual_html_figures)
+if(TARGET aim_manual_water_scene)
+  add_dependencies(aim_manual_html aim_manual_water_scene)
+endif()
 add_dependencies(aim_manual_pdf aim_manual_shared_inputs)
 add_dependencies(aim_manual_context_source aim_manual_shared_inputs)
 if(TARGET aim_manual_context)
@@ -537,6 +625,18 @@ add_custom_target(aim_manual_assets
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${_site_static_assets} "${_mirror}/assets/"
   DEPENDS aim_manual aim_manual_guides aim_manual_native_check aim_manual_test_zoo
           "${_site_basin_svg}" ${_site_static_assets} VERBATIM)
+if(TARGET aim_manual_water_scene)
+  add_dependencies(aim_manual_assets aim_manual_water_scene)
+  add_custom_command(TARGET aim_manual_assets POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${_mirror}/manual/figures"
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${_water_view_dir}" "${_mirror}/manual/figures/h2o-scene"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_water_contour_svg}" "${_mirror}/manual/figures/" VERBATIM)
+endif()
+if(TARGET aim_manual_live_pdf)
+  add_dependencies(aim_manual_assets aim_manual_live_pdf)
+  add_custom_command(TARGET aim_manual_assets POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_live_pdf}" "${_mirror}/manual/" VERBATIM)
+endif()
 if(AIM_MANUAL_NEO_RESULTS)
   add_custom_command(TARGET aim_manual_assets POST_BUILD
     COMMAND "${CMAKE_COMMAND}" ${_neo_args} -DVERIFY=ON "-DARCHIVE=${_mirror}/zoo/neo_compare"
@@ -576,6 +676,16 @@ add_custom_target(aim_site
   DEPENDS aim_manual_assets aim_manual_provenance_gen aim_text_site "${_site_basin_svg}" ${_site_static_assets}
   COMMENT "Staging the HTML manual, program guides, provenance and scenes"
   VERBATIM)
+if(TARGET aim_manual_water_scene)
+  add_custom_command(TARGET aim_site POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${AIM_SITE_OUTPUT_DIR}/manual/figures"
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${_water_view_dir}" "${AIM_SITE_OUTPUT_DIR}/manual/figures/h2o-scene"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_water_contour_svg}" "${AIM_SITE_OUTPUT_DIR}/manual/figures/" VERBATIM)
+endif()
+if(TARGET aim_manual_live_pdf)
+  add_custom_command(TARGET aim_site POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_live_pdf}" "${AIM_SITE_OUTPUT_DIR}/manual/" VERBATIM)
+endif()
 if(NOT AIM_SITE_OUTPUT_DIR STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/docs")
   add_custom_command(TARGET aim_site POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/docs/index.html"
