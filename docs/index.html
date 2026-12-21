@@ -24,6 +24,9 @@
     .basin-plane { margin:0; }
     .basin-plane img { display:block; width:100%; height:auto; max-width:640px; border:1px solid var(--border); border-radius:6px; background:#fff; }
     .basin-plane figcaption { margin-top:0.5rem; color:#4C647A; font-size:0.9rem; }
+    .zoo-links { display:flex; flex-wrap:wrap; gap:0.65rem; margin:0.9rem 0 0; }
+    .zoo-links a { display:inline-block; padding:0.45rem 0.8rem; border:1px solid var(--teal); border-radius:5px; color:var(--teal); font-weight:600; text-decoration:none; }
+    .zoo-links a:hover { background:#E4F1EF; }
     canvas { width:100%; height:360px; background:#0F1E2B; border-radius:8px; cursor:grab; display:block; touch-action:none; }
     .controls { display:flex; gap:0.6rem; margin-bottom:0.75rem; align-items:center; flex-wrap:wrap; }
     button { padding:0.4rem 0.85rem; border:1px solid var(--teal); background:#fff; color:var(--teal); border-radius:5px; font-weight:600; cursor:pointer; }
@@ -41,6 +44,7 @@
     <p>An ISO C17 library for analyzing atomic basins, electronic densities, four-component currents, and coupled electron–nuclear states.</p>
     <p>AIM 0.0.4 is in development. Release qualification covers general canonical scalar and four-component BIE, verified native integral/libcint and finite-basis atomic/FCI controls, symmetry, bounded H4 experimental anchors and spatial DVR, the harness, and the rolling AIM Test Zoo. Full nonlinear HF/GASSCF/KR, complete relativistic atomic spectra, adaptive nuclear packet/EM/spacetime, and sparse linear-scaling QC are later milestones. QC program bridges remain previews pending their stated qualification; <a href="https://github.com/ecbrown/aim/issues">community feedback</a> is welcome.</p>
     <nav>
+      <a href="https://ftp.ericcbrown.com/pub/aim/zoo/rolling/">Explore the rolling QC Zoo</a>
       <a href="playground.html">Analyze a WFX or WFN file</a>
       <a href="manual/index.html">HTML Manual (MathML + SVG)</a>
       <a href="https://ftp.ericcbrown.com/pub/aim/latest/manual/aim-manual.pdf">PDF Manual</a>
@@ -54,6 +58,16 @@
   </div>
 </header>
 <main>
+  <section id="qc-zoo">
+    <h2>Explore the AIM Zoo</h2>
+    <p>Browse verified atomic and molecular calculations by quantum chemistry program, with interactive molecular graphs, input files, numerical results, and reproducible checks.</p>
+    <div class="zoo-links">
+      <a href="https://ftp.ericcbrown.com/pub/aim/zoo/rolling/#chronusq">ChronusQ</a>
+      <a href="https://ftp.ericcbrown.com/pub/aim/zoo/rolling/#lsdalton">LSDalton</a>
+      <a href="https://ftp.ericcbrown.com/pub/aim/zoo/rolling/">All QC programs</a>
+      <a href="https://ftp.ericcbrown.com/pub/aim/latest/zoo/aim/tests/">Native AIM test Zoo</a>
+    </div>
+  </section>
   <section>
     <h2>Interactive C17 Molecular-Graph &amp; IAS Viewer</h2>
     <div class="controls">
@@ -85,7 +99,7 @@
   <section>
     <h2>Benchmark data and provenance</h2>
     <p>The manual distinguishes clamped, three-dimensional marginal, joint electron–nuclear, and coherent spacetime calculations. The <a href="manual/index.html#appendix-aim-tests">test appendix</a> explains what the tests measure. The <a href="https://ftp.ericcbrown.com/pub/aim/latest/zoo/aim/tests/index.html">AIM Test Zoo</a> lists cases, reproduction commands, and available fixtures and results.</p>
-    <p>The <a href="https://ftp.ericcbrown.com/pub/aim/zoo/rolling/">rolling QC Zoo</a> publishes individually verified cases as their stated numerical checks complete, with immutable input and result files, exact build revisions, and checksums. Interactive molecular graphs show the recorded critical points, gradient paths, contours, and basin surfaces when available. Full host qualification follows the individual program campaigns.</p>
+    <p>Each rolling Zoo case identifies its exact AIM and host source revisions, available topology and basin quantities, and SHA-256 manifest. Full host qualification follows the individual program campaigns.</p>
     <p>Inspect the <a href="assets/series-data.tsv">molecular-ion series</a>, <a href="assets/source-sha256.txt">source fingerprints</a>, and <a href="assets/SHA256SUMS">published asset hashes</a>. Run <code>ctest -R 'manual_'</code> to verify the data against a local build.</p>
   </section>
 </main>
