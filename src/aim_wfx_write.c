@@ -2826,7 +2826,7 @@ static int32_t aim_scf_delta_diag_chart_density(
 }
 
 static int32_t aim_scf_delta_diag_c1_base_fock(
-    aim_ctx *ctx, const aim_ints *ints, int32_t nao, int32_t n_closed, int32_t n_open,
+    aim_ctx *ctx, const aim_ints *ints, int32_t nao, int32_t n_open,
     const double *D, const double *H, double *Fa, double *Fb)
 {
     const size_t nn = (size_t)nao * (size_t)nao;
@@ -2868,7 +2868,7 @@ static int32_t aim_scf_delta_diag_ao_change(
     int32_t rc = aim_scf_delta_diag_chart_density(
         nao, m, n_closed, n_open,
         C, Ctrial, delta_rotation, Dbase, delta_pa, delta_pb, chart_defect_out);
-    if (rc == AIM_OK) rc = aim_scf_delta_diag_c1_base_fock(ctx, ints, nao, n_closed, n_open, Dbase, H, Fa, Fb);
+    if (rc == AIM_OK) rc = aim_scf_delta_diag_c1_base_fock(ctx, ints, nao, n_open, Dbase, H, Fa, Fb);
     if (rc == AIM_OK)
         rc = aim_scf_hf_energy_change_ao(
             ctx, ints, nao, n_closed, n_open, delta_pa, delta_pb, Fa, Fb, delta_energy_out);
