@@ -539,6 +539,18 @@ int main(void)
 
 int main(void)
 {
+    int32_t status = AIM_OK;
+    aim_native_mra_density *density = aim_h5_load_native_mra_density("native-mra-unavailable.aimh5", 0, &status);
+    if (density || status != AIM_ERR_UNSUPPORTED) {
+        aim_native_mra_density_destroy(density);
+        return 1;
+    }
+    status = AIM_OK;
+    density = aim_h5_load_native_mra_density(NULL, 0, &status);
+    if (density || status != AIM_ERR_ARG) {
+        aim_native_mra_density_destroy(density);
+        return 1;
+    }
     return 0;
 }
 
