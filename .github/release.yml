@@ -2,29 +2,29 @@
 # SPDX-License-Identifier: MIT
 changelog:
   categories:
-    - title: Scientific methods and results
+    - title: Native QC
       labels:
-        - scientific-method
-        - reproducibility
-    - title: Solvers and symmetry
+        - "area: native QC"
+    - title: Topology
       labels:
-        - solver
-        - symmetry
-    - title: Host integrations and data formats
+        - "area: topology"
+    - title: Host bridges
       labels:
-        - host-integration
-        - data-format
-    - title: Documentation and user experience
+        - "area: host bridge"
+    - title: Visualization
+      labels:
+        - "area: visualization"
+    - title: Verification
+      labels:
+        - "area: verification"
+    - title: Publication
+      labels:
+        - "area: publication"
+    - title: Documentation, bugs, and enhancements
       labels:
         - documentation
-        - user-experience
-    - title: Build and portability
-      labels:
-        - build
-        - portability
+        - bug
+        - enhancement
     - title: Other changes
       labels:
         - "*"
-  exclude:
-    labels:
-      - skip-changelog

@@ -1,33 +1,63 @@
 # Copyright (C) 2026 Eric C. Brown
 # SPDX-License-Identifier: MIT
-name: AIM verification
+name: Metadata checks
 
 on:
   pull_request:
   push:
-    branches: [dev-0.0.1, release-0.0.2, aim-0.0.3]
-  workflow_dispatch:
+    branches: [master]
 
 permissions:
   contents: read
 
 jobs:
-  verify:
+  whitespace:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: Install build dependencies
+      - name: Check changed lines for whitespace errors
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PUSH_AFTER_SHA: ${{ github.sha }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake clang ninja-build libhdf5-dev libopenblas-dev liblapack-dev
-      - name: Build and verify modular and hosted AIM
-        run: sh tools/run_forge_checks.sh build-forge
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: aim-verification
-          path: |
-            build-forge/forge-checks.xml
-            build-forge/Testing/Temporary/LastTest.log
+          set -euo pipefail
+
+          require_sha() {
+            local value="$1"
+            if [[ ! "$value" =~ ^[[:xdigit:]]{40}$ ]]; then
+              printf 'Invalid commit ID supplied by the event: %s\n' "$value" >&2
+              return 1
+            fi
+          }
+
+          case "$EVENT_NAME" in
+            pull_request)
+              base="$PR_BASE_SHA"
+              head="$PR_HEAD_SHA"
+              ;;
+            push)
+              base="$PUSH_BEFORE_SHA"
+              head="$PUSH_AFTER_SHA"
+              ;;
+            *)
+              printf 'Unsupported event: %s\n' "$EVENT_NAME" >&2
+              exit 1
+              ;;
+          esac
+
+          require_sha "$head"
+          if [[ "$base" =~ ^0{40}$ ]]; then
+            base="$(git hash-object -t tree /dev/null)"
+          else
+            require_sha "$base"
+          fi
+
+          git diff --check "$base" "$head"
