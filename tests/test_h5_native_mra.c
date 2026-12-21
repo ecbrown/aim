@@ -505,16 +505,18 @@ static int run_smooth_incident_checks(const aim_native_mra_density *density)
         {{1, 1, 0, 1}, {1, -1, 1}}, {{1, 1, 1, 0}, {1, 1, -1}},
         {{1, 1, 1, 1}, {1, 1, 1}}, {{2, 1, 1, 1}, {-1, -1, -1}}
     };
+    /* At level 2, key 1 covers [1/4,1/2], so x=1/2 is its upper face (-1).
+     * The y=1/4 hanging subface is upper for key 0 and lower for key 1. */
     static const expected_incident_leaf face[] = {
-        {{1, 1, 0, 0}, {1, 0, 0}}, {{2, 1, 0, 0}, {1, 0, 0}}
+        {{1, 1, 0, 0}, {1, 0, 0}}, {{2, 1, 0, 0}, {-1, 0, 0}}
     };
     static const expected_incident_leaf hanging_subface[] = {
-        {{1, 1, 0, 0}, {1, 0, 0}}, {{2, 1, 0, 0}, {1, -1, 0}},
-        {{2, 1, 1, 0}, {1, 1, 0}}
+        {{1, 1, 0, 0}, {1, 0, 0}}, {{2, 1, 0, 0}, {-1, -1, 0}},
+        {{2, 1, 1, 0}, {-1, 1, 0}}
     };
     static const expected_incident_leaf edge[] = {
         {{1, 0, 1, 0}, {-1, 1, 0}}, {{1, 1, 0, 0}, {1, -1, 0}},
-        {{1, 1, 1, 0}, {1, 1, 0}}, {{2, 1, 1, 0}, {1, -1, 0}}
+        {{1, 1, 1, 0}, {1, 1, 0}}, {{2, 1, 1, 0}, {-1, -1, 0}}
     };
     static const expected_incident_leaf lower_corner[] = {{{2, 0, 0, 0}, {1, 1, 1}}};
     static const expected_incident_leaf upper_corner[] = {{{1, 1, 1, 1}, {-1, -1, -1}}};
