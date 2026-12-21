@@ -12,7 +12,7 @@ The source paths are `tests/data/h2o_rhf_631gs.wfx` and `tests/data/tetrahedrane
 
 ## Run the examples
 
-Set `aim_prefix` to the prefix where AIM is installed (for a distribution package it is commonly `/usr`; a user installation may be `$HOME/.local`). If you installed the development package with pkg-config metadata, `pkg-config --variable=prefix aim` reports its prefix.
+Set `aim_prefix` to the prefix where AIM is installed (for a distribution package it is commonly `/usr`; a user installation may be `$HOME/.local`). If pkg-config can locate the installed package, `pkg-config --variable=examplesdir aim` reports the example directory directly.
 
 ```sh
 aim_prefix=/usr

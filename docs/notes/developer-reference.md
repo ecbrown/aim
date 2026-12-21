@@ -49,4 +49,6 @@ cmake --install build-dev --prefix "$HOME/.local"
 
 Applications can use `find_package(aim 1.0.0 EXACT CONFIG REQUIRED)` followed by `target_link_libraries(my_program PRIVATE aim::aim)` or `aim::aim_static`. The hosted pair is installed at `share/aim/hosted/` within the chosen prefix. For package creation and native distribution metadata, see the [distribution recipes](../../packaging/README.md).
 
+For a plain C build using the installed shared library, `pkg-config --cflags --libs aim` reports the include path, public ABI definitions and link flags. The exported CMake static target carries its configured provider dependencies.
+
 Two WFX inputs are installed at `share/aim/examples/h2o.wfx` and `share/aim/examples/c4h4.wfx`. The installed example README contains their provenance and automatic-symmetry commands for running AIM on both files. Use `man aim`, `man 3 aim`, and `info aim` for the command-line and library references when they are installed.

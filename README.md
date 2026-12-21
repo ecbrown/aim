@@ -32,7 +32,7 @@ aim scene h2o.aimh5 --format svg --out h2o.svg
 aim scene c4h4.aimh5 --format svg --out c4h4.svg
 ```
 
-For a user installation under `$HOME/.local`, set `aim_examples="$HOME/.local/share/aim/examples"`. The [example reference](examples/wavefunctions.md) gives the method, basis, provenance and hashes for both inputs.
+For a user installation under `$HOME/.local`, set `aim_examples="$HOME/.local/share/aim/examples"`. If pkg-config can locate the installation, use `aim_examples=$(pkg-config --variable=examplesdir aim)`. The [example reference](examples/wavefunctions.md) gives the method, basis, provenance and hashes for both inputs.
 
 [Install the standalone library and CLI](#already-have-your-qc-program-installed). The first full QC bridge qualification target for 1.1.0 is [ChronusQ](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html#chronusq). [Follow all program qualification progress](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html).
 
