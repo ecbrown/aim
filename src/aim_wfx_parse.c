@@ -3247,7 +3247,7 @@ typedef struct {
 static int aim_wfx_primary_hf_pair_binding_read(const aim_wfn *wfn, const char *buf, int32_t n_act,
                                                 aim_wfx_primary_hf_pair_binding *binding)
 {
-    if (!wfn || !buf || !binding || !wfn->rdm_archive || n_act <= 0 || n_act > wfn->n_no ||
+    if (!wfn || !buf || !binding || !wfn->rdm_archive || !wfn->no_occ || n_act <= 0 || n_act > wfn->n_no ||
         !wfn->wfx_identity.identity_record_present || !wfn->wfx_identity.selected ||
         !wfn->wfx_identity.solved || !wfn->wfx_identity.converged ||
         wfn->wfx_identity.state_id < 0 || wfn->wfx_identity.wfx_state <= 0 ||
@@ -3329,9 +3329,24 @@ static int aim_wfx_primary_hf_pair_binding_read(const aim_wfn *wfn, const char *
         if (pair_record.dimensions[axis] != (uint64_t)n ||
             !pair_record.species_by_axis[axis] || strcmp(pair_record.species_by_axis[axis], "electron") != 0 ||
             !pair_record.basis_by_axis[axis] || strcmp(pair_record.basis_by_axis[axis], basis_id) != 0) return 0;
+        if (pair_record.spin_component_by_axis && pair_record.spin_component_by_axis[axis]) return 0;
     }
     if (pair_record.imag_values) {
         for (size_t i = 0u; i < n4; ++i) if (pair_record.imag_values[i] != 0.0) return 0;
+    }
+    for (size_t p = 0u; p < n; ++p) {
+        const double occupation = wfn->no_occ[p];
+        if (!isfinite(occupation)) return 0;
+        const double integer_occupation = round(occupation);
+        if (integer_occupation < 0.0 || integer_occupation > 2.0 ||
+            fabs(occupation - integer_occupation) > AIM_INACTIVE_TOL) return 0;
+        for (size_t q = 0u; q < n; ++q) {
+            double contraction = 0.0;
+            for (size_t r = 0u; r < n; ++r)
+                contraction += pair_record.real_values[((p * n + r) * n + q) * n + r];
+            const double expected = p == q ? (wfn->nelec - 1.0) * occupation : 0.0;
+            if (fabs(contraction - expected) > AIM_RDM2_TRACE_TOL * fmax(1.0, fabs(expected))) return 0;
+        }
     }
 
     size_t coverage_matches = 0u;
@@ -3360,18 +3375,20 @@ static int aim_wfx_primary_hf_pair_values_match(const aim_wfx_primary_hf_pair_bi
 {
     if (!binding || !act_idx || !p2_act || n_act <= 0 || binding->rank2.rank != 2u) return 0;
     if (!binding->rank2.dimensions || binding->rank2.dimensions[0] > (uint64_t)SIZE_MAX) return 0;
-    const size_t n = (size_t)binding->rank2.dimensions[0];
-    if (n == 0u) return 0;
-    for (size_t u = 0u; u < n; ++u) {
-        for (size_t v = 0u; v < n; ++v) {
-            for (size_t r = 0u; r < n; ++r) {
-                for (size_t s = 0u; s < n; ++s) {
-                    const size_t chemist = ((u * n + v) * n + r) * n + s;
+    const size_t n_basis = (size_t)binding->rank2.dimensions[0];
+    const size_t active = (size_t)n_act;
+    if (n_basis == 0u || active > n_basis || active > SIZE_MAX / active ||
+        active * active > SIZE_MAX / (active * active)) return 0;
+    for (size_t u = 0u; u < active; ++u) {
+        for (size_t v = 0u; v < active; ++v) {
+            for (size_t r = 0u; r < active; ++r) {
+                for (size_t s = 0u; s < active; ++s) {
+                    const size_t chemist = ((u * active + v) * active + r) * active + s;
                     if (act_idx[u] < 0 || act_idx[v] < 0 || act_idx[r] < 0 || act_idx[s] < 0 ||
-                        (size_t)act_idx[u] >= n || (size_t)act_idx[v] >= n ||
-                        (size_t)act_idx[r] >= n || (size_t)act_idx[s] >= n) return 0;
-                    const size_t canonical = (((size_t)act_idx[u] * n + (size_t)act_idx[r]) * n +
-                                              (size_t)act_idx[v]) * n + (size_t)act_idx[s];
+                        (size_t)act_idx[u] >= n_basis || (size_t)act_idx[v] >= n_basis ||
+                        (size_t)act_idx[r] >= n_basis || (size_t)act_idx[s] >= n_basis) return 0;
+                    const size_t canonical = (((size_t)act_idx[u] * n_basis + (size_t)act_idx[r]) * n_basis +
+                                              (size_t)act_idx[v]) * n_basis + (size_t)act_idx[s];
                     if (binding->rank2.real_values[canonical] != p2_act[chemist]) return 0;
                 }
             }

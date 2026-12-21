@@ -143,15 +143,21 @@ enum {
     PRIMARY_HF_PAIR_MATCH = 9,
     PRIMARY_HF_PAIR_WRONG_STATE = 10,
     PRIMARY_HF_PAIR_WRONG_ORDINAL = 11,
-    PRIMARY_HF_PAIR_HOST_UNAVAILABLE = 12
+    PRIMARY_HF_PAIR_HOST_UNAVAILABLE = 12,
+    PRIMARY_HF_PAIR_SPIN_RESOLVED = 13
 };
 
 static int write_exact_pair_record(FILE *fp, int64_t record_id, int64_t state_id, uint64_t rank,
                                    const char *basis_id, const double *values, const char *density_kind,
-                                   const char *basis_scope, const char *metric, int complex_values)
+                                   const char *basis_scope, const char *metric, int complex_values,
+                                   size_t basis_count, double trace, const char *spin_component)
 {
     const size_t n_axes = (size_t)(2u * rank);
-    const size_t count = rank == 1u ? 4u : 16u;
+    size_t count = 1u;
+    for (size_t axis = 0u; axis < n_axes; ++axis) {
+        if (basis_count == 0u || count > SIZE_MAX / basis_count) return 0;
+        count *= basis_count;
+    }
     const int hf_determinant = density_kind && strcmp(density_kind, "HF_DETERMINANT") == 0;
     if (fprintf(fp, "<AIM RDM Tensor Block>\n<AIM RDM Record ID>\n %lld\n</AIM RDM Record ID>\n"
                     "<AIM Bra State ID>\n %lld\n</AIM Bra State ID>\n"
@@ -160,8 +166,10 @@ static int write_exact_pair_record(FILE *fp, int64_t record_id, int64_t state_id
                 (unsigned long long)rank) < 0) return 0;
     for (size_t axis = 0u; axis < n_axes; ++axis) {
         if (fprintf(fp, "<AIM RDM Species Axis>\n electron\n</AIM RDM Species Axis>\n"
-                        "<AIM RDM Basis Axis>\n %s\n</AIM RDM Basis Axis>\n"
-                        "<AIM RDM Axis Dimension>\n 2\n</AIM RDM Axis Dimension>\n", basis_id) < 0) return 0;
+                        "<AIM RDM Basis Axis>\n %s\n</AIM RDM Basis Axis>\n", basis_id) < 0) return 0;
+        if (spin_component && fprintf(fp, "<AIM RDM Spin Component Axis>\n %s\n</AIM RDM Spin Component Axis>\n",
+                                      spin_component) < 0) return 0;
+        if (fprintf(fp, "<AIM RDM Axis Dimension>\n %zu\n</AIM RDM Axis Dimension>\n", basis_count) < 0) return 0;
     }
     if (fprintf(fp, "<AIM RDM Density Kind>\n %s\n</AIM RDM Density Kind>\n"
                     "<AIM RDM Normalization>\n %s\n</AIM RDM Normalization>\n"
@@ -175,16 +183,18 @@ static int write_exact_pair_record(FILE *fp, int64_t record_id, int64_t state_id
                                 "</AIM RDM Source Index Convention>\n"
                                 "<AIM RDM Source Axis Permutation>\n 0 2 1 3\n"
                                 "</AIM RDM Source Axis Permutation>\n",
-                                hf_determinant ? "openlowdin.rdm2.pqrs.v1" : "chemist_spin_summed_spatial_pqrs.v1") < 0)
+                                spin_component ? "spin_resolved_alpha_pqrs.v1" :
+                                    (hf_determinant ? "openlowdin.rdm2.pqrs.v1" :
+                                     "chemist_spin_summed_spatial_pqrs.v1")) < 0)
         return 0;
     if (fprintf(fp, "<AIM RDM Metric Convention>\n %s\n</AIM RDM Metric Convention>\n"
                     "<AIM RDM Has Trace>\n 1\n</AIM RDM Has Trace>\n"
-                    "<AIM RDM Trace>\n 2 0\n</AIM RDM Trace>\n"
+                    "<AIM RDM Trace>\n %.17g 0\n</AIM RDM Trace>\n"
                     "<AIM RDM Has Expected Trace>\n 1\n</AIM RDM Has Expected Trace>\n"
-                    "<AIM RDM Expected Trace>\n 2 0\n</AIM RDM Expected Trace>\n"
+                    "<AIM RDM Expected Trace>\n %.17g 0\n</AIM RDM Expected Trace>\n"
                     "<AIM RDM Trace Tolerance>\n 1e-10\n</AIM RDM Trace Tolerance>\n"
                     "<AIM RDM Trace Verified>\n 1\n</AIM RDM Trace Verified>\n",
-                metric) < 0) return 0;
+                metric, trace, trace) < 0) return 0;
     if (fprintf(fp, "<AIM RDM Real Values>\n") < 0) return 0;
     for (size_t value = 0u; value < count; ++value)
         if (fprintf(fp, " %.17e%s", values[value], value % 4u == 3u || value + 1u == count ? "\n" : "") < 0)
@@ -267,8 +277,8 @@ static int write_exact_pair_wfx(const char *path, int variant)
                 "<AIM Has Ensemble Member>\n 0\n</AIM Has Ensemble Member>\n"
                 "<AIM Has Ensemble Weight>\n 0\n</AIM Has Ensemble Weight>\n"
                 "<AIM Producer>\n external_qc_fixture\n</AIM Producer>\n"
-                "<AIM Method>\n external_ci_fixture\n</AIM Method>\n",
-                (long long)id, selected) >= 0;
+                "<AIM Method>\n %s\n</AIM Method>\n",
+                (long long)id, selected, primary_hf_pair ? "external_hf_fixture" : "external_ci_fixture") >= 0;
             if (!ok) break;
             if (selected) {
                 ok = fprintf(fp,
@@ -321,13 +331,14 @@ static int write_exact_pair_wfx(const char *path, int variant)
     if (ok) ok = write_exact_pair_record(fp, 10, 42, 1u, "mo",
                                           variant == EXACT_PAIR_WRONG_1RDM ? one_wrong : one,
                                           pair_kind, primary_hf_pair ? "full_determinant" : "full",
-                                          AIM_RDM_METRIC_ORTHONORMAL_DELTA, 0);
+                                          AIM_RDM_METRIC_ORTHONORMAL_DELTA, 0, 2u, 2.0, NULL);
     if (ok) ok = write_exact_pair_record(fp, 11, pair_state, 2u, pair_basis, pair, pair_kind,
                                           primary_hf_pair ? "full_determinant" :
                                               (variant == EXACT_PAIR_ACTIVE_SCOPE ? "active" : "full"),
                                           variant == EXACT_PAIR_NONORTHOGONAL ? "externally_verified_nonorthogonal" :
                                               AIM_RDM_METRIC_ORTHONORMAL_DELTA,
-                                          variant == EXACT_PAIR_COMPLEX);
+                                          variant == EXACT_PAIR_COMPLEX, 2u, 2.0,
+                                          variant == PRIMARY_HF_PAIR_SPIN_RESOLVED ? "alpha" : NULL);
     if (ok) {
         ok = fprintf(fp,
             "</AIM RDM Tensor Blocks>\n<AIM RDM Coverage>\n"
@@ -354,6 +365,111 @@ static int write_exact_pair_wfx(const char *path, int variant)
     if (ok && variant == PRIMARY_HF_PAIR_HOST_UNAVAILABLE)
         ok = fprintf(fp, "<AIM Pair Density Unavailable>\n 1\n</AIM Pair Density Unavailable>\n") >= 0;
     if (ok) ok = fprintf(fp, "<End of WFX File>\n") >= 0;
+    const int close_error = fclose(fp) != 0;
+    return ok && !close_error;
+}
+
+static int write_primary_hf_subset_wfx(const char *path, int corrupt_active_pair)
+{
+    const double norm_s = pow(2.0 / 3.14159265358979323846, 0.75);
+    const double norm_p = 2.0 * norm_s;
+    const double occupations[4] = {2.0, 1.0, 0.0, 1.0};
+    const double alpha[4] = {1.0, 1.0, 0.0, 1.0}, beta[4] = {1.0, 0.0, 0.0, 0.0};
+    const size_t active_global[2] = {3u, 1u};
+    double one[16] = {2.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+                      0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0};
+    double pair_chemist[256] = {0.0}, pair_canonical[256] = {0.0}, active_pair[16] = {0.0};
+    for (size_t p = 0u; p < 4u; ++p) {
+        for (size_t q = 0u; q < 4u; ++q) {
+            for (size_t r = 0u; r < 4u; ++r) {
+                for (size_t s = 0u; s < 4u; ++s) {
+                    const size_t i = ((p * 4u + q) * 4u + r) * 4u + s;
+                    const double direct = p == q && r == s ? occupations[p] * occupations[r] : 0.0;
+                    const double exchange = p == s && r == q
+                        ? alpha[p] * alpha[r] + beta[p] * beta[r] : 0.0;
+                    pair_chemist[i] = direct - exchange;
+                    pair_canonical[((p * 4u + r) * 4u + q) * 4u + s] = pair_chemist[i];
+                }
+            }
+        }
+    }
+    for (size_t p = 0u; p < 2u; ++p)
+        for (size_t q = 0u; q < 2u; ++q)
+            for (size_t r = 0u; r < 2u; ++r)
+                for (size_t s = 0u; s < 2u; ++s)
+                    active_pair[offset4(p, q, r, s)] = pair_chemist[
+                        (((active_global[p] * 4u + active_global[q]) * 4u + active_global[r]) * 4u) + active_global[s]];
+    if (corrupt_active_pair) active_pair[offset4(0u, 0u, 1u, 1u)] += 0.25;
+
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return 0;
+    int ok = fprintf(fp,
+        "<Title>\n Primary HF determinant subset fixture\n</Title>\n<Keywords>\n GTO\n</Keywords>\n"
+        "<Number of Nuclei>\n 1\n</Number of Nuclei>\n<Number of Primitives>\n 4\n</Number of Primitives>\n"
+        "<Number of Occupied Molecular Orbitals>\n 4\n</Number of Occupied Molecular Orbitals>\n"
+        "<Net Charge>\n 0\n</Net Charge>\n<Number of Electrons>\n 4\n</Number of Electrons>\n"
+        "<Nuclear Charges>\n 4\n</Nuclear Charges>\n<Nuclear Cartesian Coordinates>\n 0 0 0\n</Nuclear Cartesian Coordinates>\n"
+        "<Primitive Centers>\n 1 1 1 1\n</Primitive Centers>\n<Primitive Types>\n 1 1 1 1\n</Primitive Types>\n"
+        "<Primitive Exponents>\n 1 1 1 1\n</Primitive Exponents>\n"
+        "<Primitive Exponents Lx Ly Lz>\n 0 0 0\n 1 0 0\n 0 1 0\n 0 0 1\n</Primitive Exponents Lx Ly Lz>\n"
+        "<Molecular Orbital Occupation Numbers>\n 2 1 0 1\n</Molecular Orbital Occupation Numbers>\n"
+        "<Molecular Orbital Primitive Coefficients>\n"
+        "<MO Number>\n 1\n</MO Number>\n %.17e 0 0 0\n"
+        "<MO Number>\n 2\n</MO Number>\n 0 %.17e 0 0\n"
+        "<MO Number>\n 3\n</MO Number>\n 0 0 %.17e 0\n"
+        "<MO Number>\n 4\n</MO Number>\n 0 0 0 %.17e\n"
+        "</Molecular Orbital Primitive Coefficients>\n"
+        "<AIM Extended WFX Version>\n AIM-WFX-3.0 external RDM fixture\n</AIM Extended WFX Version>\n"
+        "<Extended MO Count>\n 4\n</Extended MO Count>\n<Extended MO Primitive Coefficients>\n"
+        "<MO Number>\n 1\n</MO Number>\n %.17e 0 0 0\n"
+        "<MO Number>\n 2\n</MO Number>\n 0 %.17e 0 0\n"
+        "<MO Number>\n 3\n</MO Number>\n 0 0 %.17e 0\n"
+        "<MO Number>\n 4\n</MO Number>\n 0 0 0 %.17e\n"
+        "</Extended MO Primitive Coefficients>\n"
+        "<AIM RDM WFX Orbital Basis ID>\n mo\n</AIM RDM WFX Orbital Basis ID>\n"
+        "<AIM RDM State Catalog>\n<AIM State Identity Record>\n<AIM State ID>\n 42\n</AIM State ID>\n"
+        "<AIM State Solved>\n 1\n</AIM State Solved>\n<AIM State Converged>\n 1\n</AIM State Converged>\n"
+        "<AIM State Selected>\n 1\n</AIM State Selected>\n<AIM Has Native Root>\n 0\n</AIM Has Native Root>\n"
+        "<AIM State Spin Sector>\n triplet\n</AIM State Spin Sector>\n"
+        "<AIM Has State Multiplicity>\n 1\n</AIM Has State Multiplicity>\n<AIM State Multiplicity>\n 3\n</AIM State Multiplicity>\n"
+        "<AIM Has State Spin Projection>\n 1\n</AIM Has State Spin Projection>\n<AIM State Spin Projection>\n 1\n</AIM State Spin Projection>\n"
+        "<AIM Has State Energy>\n 0\n</AIM Has State Energy>\n<AIM Has Ensemble ID>\n 0\n</AIM Has Ensemble ID>\n"
+        "<AIM Has Ensemble Member>\n 0\n</AIM Has Ensemble Member>\n<AIM Has Ensemble Weight>\n 0\n</AIM Has Ensemble Weight>\n"
+        "<AIM Producer>\n external_qc_fixture\n</AIM Producer>\n<AIM Method>\n external_hf_fixture\n</AIM Method>\n"
+        "<AIM RDM Block Link>\n<AIM RDM Record ID>\n -1\n</AIM RDM Record ID>\n<AIM RDM Rank>\n 1\n</AIM RDM Rank>\n"
+        "<AIM Density Kind>\n PRIMARY_ORBITALS\n</AIM Density Kind>\n<AIM WFX State Ordinal>\n 1\n</AIM WFX State Ordinal>\n"
+        "<AIM RDM Storage>\n PRIMARY_ORBITALS\n</AIM RDM Storage>\n</AIM RDM Block Link>\n"
+        "<AIM RDM Block Link>\n<AIM RDM Record ID>\n 10\n</AIM RDM Record ID>\n<AIM RDM Rank>\n 1\n</AIM RDM Rank>\n"
+        "<AIM Density Kind>\n HF_DETERMINANT\n</AIM Density Kind>\n<AIM WFX State Ordinal>\n 1\n</AIM WFX State Ordinal>\n"
+        "<AIM RDM Storage>\n RDM_BLOCK\n</AIM RDM Storage>\n</AIM RDM Block Link>\n"
+        "<AIM RDM Block Link>\n<AIM RDM Record ID>\n 11\n</AIM RDM Record ID>\n<AIM RDM Rank>\n 2\n</AIM RDM Rank>\n"
+        "<AIM Density Kind>\n HF_DETERMINANT\n</AIM Density Kind>\n<AIM WFX State Ordinal>\n 1\n</AIM WFX State Ordinal>\n"
+        "<AIM RDM Storage>\n RDM_BLOCK\n</AIM RDM Storage>\n</AIM RDM Block Link>\n</AIM State Identity Record>\n</AIM RDM State Catalog>\n"
+        "<AIM RDM Basis Maps>\n<AIM RDM Basis Root>\n<AIM RDM Basis ID>\n primitive\n</AIM RDM Basis ID>\n"
+        "<AIM RDM Basis Function Count>\n 4\n</AIM RDM Basis Function Count>\n</AIM RDM Basis Root>\n"
+        "<AIM RDM Basis Map>\n<AIM RDM Basis ID>\n mo\n</AIM RDM Basis ID>\n<AIM RDM Parent Basis ID>\n primitive\n</AIM RDM Parent Basis ID>\n"
+        "<AIM State ID>\n -1\n</AIM State ID>\n<AIM RDM Parent Function Count>\n 4\n</AIM RDM Parent Function Count>\n"
+        "<AIM RDM Function Count>\n 4\n</AIM RDM Function Count>\n<AIM RDM Coefficients Real>\n %.17e 0 0 0 0 %.17e 0 0 0 0 %.17e 0 0 0 0 %.17e\n"
+        "</AIM RDM Coefficients Real>\n</AIM RDM Basis Map>\n</AIM RDM Basis Maps>\n<AIM RDM Tensor Blocks>\n",
+        norm_s, norm_p, norm_p, norm_p, norm_s, norm_p, norm_p, norm_p,
+        norm_s, norm_p, norm_p, norm_p) >= 0;
+    if (ok) ok = write_exact_pair_record(fp, 10, 42, 1u, "mo", one, "HF_DETERMINANT", "full_determinant",
+                                          AIM_RDM_METRIC_ORTHONORMAL_DELTA, 0, 4u, 4.0, NULL);
+    if (ok) ok = write_exact_pair_record(fp, 11, 42, 2u, "mo", pair_canonical, "HF_DETERMINANT", "full_determinant",
+                                          AIM_RDM_METRIC_ORTHONORMAL_DELTA, 0, 4u, 12.0, NULL);
+    if (ok) ok = fprintf(fp,
+        "</AIM RDM Tensor Blocks>\n<AIM RDM Coverage>\n"
+        "<AIM RDM Coverage Record>\n<AIM State ID>\n 42\n</AIM State ID>\n<AIM RDM Rank>\n 1\n</AIM RDM Rank>\n"
+        "<AIM RDM Species Leg>\n electron\n</AIM RDM Species Leg>\n<AIM Density Kind>\n HF_DETERMINANT\n</AIM Density Kind>\n"
+        "<AIM RDM Coverage Status>\n AVAILABLE\n</AIM RDM Coverage Status>\n</AIM RDM Coverage Record>\n"
+        "<AIM RDM Coverage Record>\n<AIM State ID>\n 42\n</AIM State ID>\n<AIM RDM Rank>\n 2\n</AIM RDM Rank>\n"
+        "<AIM RDM Species Leg>\n electron\n</AIM RDM Species Leg>\n<AIM RDM Species Leg>\n electron\n</AIM RDM Species Leg>\n"
+        "<AIM Density Kind>\n HF_DETERMINANT\n</AIM Density Kind>\n<AIM RDM Coverage Status>\n AVAILABLE\n</AIM RDM Coverage Status>\n"
+        "</AIM RDM Coverage Record>\n</AIM RDM Coverage>\n"
+        "<Active 2-RDMs>\n 2\n 4 2\n<2RDM Block>\n 1\n") >= 0;
+    for (size_t value = 0u; ok && value < 16u; ++value)
+        ok = fprintf(fp, " %.17e%s", active_pair[value], value % 4u == 3u ? "\n" : "") >= 0;
+    if (ok) ok = fprintf(fp, "</2RDM Block>\n</Active 2-RDMs>\n<End of WFX File>\n") >= 0;
     const int close_error = fclose(fp) != 0;
     return ok && !close_error;
 }
@@ -423,9 +539,10 @@ static int check_exact_pair_rehydration(void)
         "default primary orbitals with a matching HF determinant pair",
         "default primary orbitals with a determinant pair for another state",
         "default primary orbitals with a determinant pair on another WFX ordinal",
-        "default primary orbitals with a host-declared unavailable determinant pair"
+        "default primary orbitals with a host-declared unavailable determinant pair",
+        "default primary orbitals with a spin-resolved determinant pair"
     };
-    for (int variant = PRIMARY_HF_PAIR_MATCH; variant <= PRIMARY_HF_PAIR_HOST_UNAVAILABLE; ++variant) {
+    for (int variant = PRIMARY_HF_PAIR_MATCH; variant <= PRIMARY_HF_PAIR_SPIN_RESOLVED; ++variant) {
         char source[512], h5[512];
         int n_source = snprintf(source, sizeof(source), "%s/rdm_primary_hf_pair_%d_%d.wfx", AIM_BINARY_DIR,
                                 AIM_TEST_PID(), variant);
@@ -470,6 +587,58 @@ static int check_exact_pair_rehydration(void)
                 aim_wfn_pair_density_unavailable(wfn, NULL, 0u) != 0;
             ok = expect(pair_expected ? loaded_exact : loaded_unavailable,
                         "AIM-H5 default load preserves the primary HF determinant pair binding") && ok;
+            aim_wfn_destroy(wfn);
+        }
+        remove(source);
+        remove(h5);
+        if (!ok) return 0;
+    }
+    for (int corrupt = 0; corrupt <= 1; ++corrupt) {
+        char source[512], h5[512];
+        int n_source = snprintf(source, sizeof(source), "%s/rdm_primary_hf_subset_%d_%d.wfx", AIM_BINARY_DIR,
+                                AIM_TEST_PID(), corrupt);
+        int n_h5 = snprintf(h5, sizeof(h5), "%s/rdm_primary_hf_subset_%d_%d.aimh5", AIM_BINARY_DIR,
+                            AIM_TEST_PID(), corrupt);
+        if (n_source < 0 || (size_t)n_source >= sizeof(source) || n_h5 < 0 ||
+            (size_t)n_h5 >= sizeof(h5) || !write_primary_hf_subset_wfx(source, corrupt)) {
+            fprintf(stderr, "FAIL: write reordered noncontiguous primary HF active subset fixture\n");
+            return 0;
+        }
+        const int pair_expected = !corrupt;
+        int32_t load_status = AIM_OK, tier = AIM_XC_NONE;
+        aim_wfn *wfn = aim_wfn_load_file(source, NULL, NULL, NULL, &load_status);
+        int loaded_exact = wfn && load_status == AIM_OK &&
+            aim_wfn_xc_info(wfn, &tier, NULL, NULL) == AIM_OK && tier == AIM_XC_EXACT_2RDM &&
+            aim_wfn_pair_density_unavailable(wfn, NULL, 0u) == 0;
+        int loaded_unavailable = wfn && load_status == AIM_OK &&
+            aim_wfn_xc_info(wfn, &tier, NULL, NULL) == AIM_OK && tier == AIM_XC_UNAVAILABLE &&
+            aim_wfn_pair_density_unavailable(wfn, NULL, 0u) != 0;
+        ok = expect(pair_expected ? loaded_exact : loaded_unavailable,
+                    pair_expected ? "accept a reordered noncontiguous active subset against the full determinant tensor"
+                                  : "refuse a conflicting active tensor against the full determinant tensor") && ok;
+        aim_wfn_destroy(wfn);
+        if (!ok) {
+            remove(source);
+            return 0;
+        }
+        if (aim_has_hdf5()) {
+            int32_t h5_status = aim_wfx_to_h5(source, h5);
+            if (!expect(h5_status == AIM_OK, "convert primary HF subset fixture to AIM-H5")) {
+                remove(source);
+                remove(h5);
+                return 0;
+            }
+            load_status = AIM_OK;
+            tier = AIM_XC_NONE;
+            wfn = aim_wfn_load_file(h5, NULL, NULL, NULL, &load_status);
+            loaded_exact = wfn && load_status == AIM_OK &&
+                aim_wfn_xc_info(wfn, &tier, NULL, NULL) == AIM_OK && tier == AIM_XC_EXACT_2RDM &&
+                aim_wfn_pair_density_unavailable(wfn, NULL, 0u) == 0;
+            loaded_unavailable = wfn && load_status == AIM_OK &&
+                aim_wfn_xc_info(wfn, &tier, NULL, NULL) == AIM_OK && tier == AIM_XC_UNAVAILABLE &&
+                aim_wfn_pair_density_unavailable(wfn, NULL, 0u) != 0;
+            ok = expect(pair_expected ? loaded_exact : loaded_unavailable,
+                        "AIM-H5 default load preserves reordered-subset acceptance and mismatch refusal") && ok;
             aim_wfn_destroy(wfn);
         }
         remove(source);
