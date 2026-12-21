@@ -228,7 +228,11 @@ int main(int argc, char **argv)
      * separate root-selection diagnostic. Its ordinary LOWEST route may withhold the
      * stationary broken-symmetry root when exact Hessian stability is unclassified; that
      * refusal must not be mistaken for a response-null-mode result. */
-    if (!test_stationary_one_electron_p_null_mode(ctx)) return 1;
+    aim_ctx *p_ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, response_test_workers());
+    if (!expect(p_ctx != NULL, "create stationary p-shell response context")) return 1;
+    const int p_null_mode_ok = test_stationary_one_electron_p_null_mode(p_ctx);
+    aim_ctx_destroy(p_ctx);
+    if (!p_null_mode_ok) return 1;
     {
         const double z_oh[2] = {8.0, 1.0};
         const double x_oh[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 1.83};
