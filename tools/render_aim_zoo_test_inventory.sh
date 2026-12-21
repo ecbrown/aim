@@ -14,35 +14,110 @@ out=$2
 jq -e '
     def path_ok: type == "string" and (startswith("/") | not) and
         (test("(^|/)\\.\\.?(/|$)|//") | not);
+    def hash40: type == "string" and test("^[a-f0-9]{40}$");
+    def hash64: type == "string" and test("^[a-f0-9]{64}$");
+    def sha_fields_ok:
+        if type == "object" then
+            all(to_entries[];
+                if (.key | endswith("_sha256")) then (.value == null or (.value | hash64))
+                else (.value | sha_fields_ok) end
+            )
+        elif type == "array" then all(.[]; sha_fields_ok)
+        else true end;
+    def native_status: IN("PASS", "FAIL", "TIMEOUT", "SKIP", "NOT_RUN", "REFUSED", "UNVERIFIED");
+    def public_event_keys:
+        all(keys[];
+            IN("host", "test_id", "event_id", "event_order", "observed_utc", "status",
+               "source_commit", "receipt_sha256", "test_binary_sha256", "build_evidence_sha256", "test_source_sha256",
+               "elapsed_seconds", "aim_export_status", "aim_analysis_status", "aim_closure_status",
+               "note", "source_path")
+        );
+    def event_ok($host; $test_id):
+        (type == "object") and public_event_keys and
+        ((has("host") | not) or ((.host | type) == "string" and .host == $host)) and
+        ((has("test_id") | not) or ((.test_id | type) == "string" and .test_id == $test_id)) and
+        (.event_id | type == "string" and length > 0) and
+        (.status | native_status) and
+        (.source_commit == null or (.source_commit | hash40)) and
+        (.receipt_sha256 == null or (.receipt_sha256 | hash64)) and
+        (.test_binary_sha256 == null or (.test_binary_sha256 | hash64)) and
+        (.build_evidence_sha256 == null or (.build_evidence_sha256 | hash64)) and
+        (.test_source_sha256 == null or (.test_source_sha256 | hash64)) and
+        (.event_order == null or (.event_order | type == "number" and . >= 0 and floor == .)) and
+        (.observed_utc == null or .observed_utc == "" or
+         (.observed_utc | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"))) and
+        (.elapsed_seconds == null or (.elapsed_seconds | type == "number" and . >= 0)) and
+        (.source_path == null or (.source_path | path_ok)) and
+        (.note == null or (.note | type == "string")) and
+        (if .status == "PASS" then
+            (.source_commit | hash40) and (.receipt_sha256 | hash64) and
+            ((.test_binary_sha256 | hash64) or (.build_evidence_sha256 | hash64))
+         else true end);
     def case_path: type == "string" and
         test("^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*/[a-f0-9]{64}/$");
+    def safe_public_strings:
+        [.. | strings] | all(.[];
+            (test("(^|[^A-Za-z0-9_.-])/(home|Users|tmp|private|run|mnt|media|var|root|Volumes|workspace|opt|usr|src)/|(^|[^A-Za-z0-9_.-])[A-Za-z]:[\\\\/]")) | not
+        );
     .schema == "aim.zoo.test-inventory.v1" and
     (.snapshot_utc | type == "string") and
     (.programs | type == "array" and length > 0) and
     (.configured_total == ([.programs[].configured_count] | add)) and
     ([.programs[].host] | length == (unique | length)) and
-    ([.programs[].tests[].id] | length == (unique | length)) and
-    (.campaigns | type == "array") and
+    (.campaigns | type == "array") and sha_fields_ok and
     all(.programs[];
-        (.host | test("^[a-z0-9-]+$")) and
-        (.configured_count == (.tests | length)) and
-        (.source.commit == null or (.source.commit | test("^[a-f0-9]{40}$"))) and
-        (.build.config_sha256 == null or (.build.config_sha256 | test("^[a-f0-9]{64}$"))) and
-        all(.tests[];
-            (.id | type == "string" and length > 0) and
-            (.name | type == "string" and length > 0) and
-            (.native.status | IN("PASS", "FAIL", "TIMEOUT", "SKIP", "NOT_RUN", "REFUSED")) and
-            (.native.events | type == "array") and
-            (.aim.export.status | type == "string") and
-            (.aim.analysis.status | type == "string") and
-            (.aim.closure.status | type == "string") and
-            ((.source_path == null) or (.source_path | path_ok)) and
-            ((.aim.case_link == null) or (.aim.case_link.path | case_path))
+        . as $program |
+        ($program.host | test("^[a-z0-9-]+$")) and
+        ($program.configured_count == ($program.tests | length)) and
+        ($program.source.commit == null or ($program.source.commit | hash40)) and
+        ($program.build.config_sha256 == null or ($program.build.config_sha256 | hash64)) and
+        ($program.discovery.sha256 == null or ($program.discovery.sha256 | hash64)) and
+        (($program.build.id == null) or ($program.build.id | type == "string" and length > 0)) and
+        ([$program.tests[].id] | length == (unique | length)) and
+        all($program.tests[];
+            . as $test |
+            ($test.id | type == "string" and length > 0) and
+            ($test.name | type == "string" and length > 0) and
+            (($test.registration == null) or ($test.registration | type == "string")) and
+            ($test.native.status | native_status) and
+            ($test.native.events | type == "array") and
+            all($test.native.events[]; event_ok($program.host; $test.id)) and
+            (([$test.native.events[].event_id] | length) == ([$test.native.events[].event_id] | unique | length)) and
+            (if ($test.native.events | length) > 0 then
+                ($test.native.events | sort_by([(.event_order // 0), (.observed_utc // ""), .event_id])[-1].status) == $test.native.status
+             else $test.native.status == "NOT_RUN" or $test.native.status == "UNVERIFIED" end) and
+            ($test.aim.export.status | type == "string") and
+            ($test.aim.analysis.status | type == "string") and
+            ($test.aim.closure.status | type == "string") and
+            (($test.source_path == null) or ($test.source_path | path_ok)) and
+            (($test.input_path == null) or ($test.input_path | path_ok)) and
+            (($test.source_line == null) or ($test.source_line | type == "number" and . > 0 and floor == .)) and
+            (($test.aim.case_link == null) or
+                (($test.aim.case_link.path | case_path) and
+                 (($test.aim.case_link.label == null) or ($test.aim.case_link.label | type == "string"))))
         )
     ) and
-    all(.campaigns[]; (.rows | type == "array") and ((.rows | length) == .target_count) and
-        all(.rows[]; ((.aim.case_link == null) or (.aim.case_link.path | case_path))))
-' "$input" >/dev/null
+    all(.supplemental_events[]?; has("host") and has("test_id") and event_ok(.host; .test_id)) and
+    (([.supplemental_events[]? | [.host,.event_id]] | length) ==
+     ([.supplemental_events[]? | [.host,.event_id]] | unique | length)) and
+    all(.campaigns[];
+        . as $campaign |
+        ($campaign.rows | type == "array") and (($campaign.rows | length) == $campaign.target_count) and
+        ($campaign.source.evidence_sha256 == null or ($campaign.source.evidence_sha256 | hash64)) and
+        all($campaign.rows[];
+            . as $row |
+            ($row.native.status | native_status) and
+            (if $row.native.status == "PASS" then ($campaign.source.evidence_sha256 | hash64) else true end) and
+            (($row.aim.case_link == null) or
+                (($row.aim.case_link.path | case_path) and
+                 (($row.aim.case_link.label == null) or ($row.aim.case_link.label | type == "string"))))
+        )
+    ) and
+    safe_public_strings
+' "$input" >/dev/null || {
+    printf 'Inventory schema or public-safety validation failed: %s\n' "$input" >&2
+    exit 1
+}
 
 mkdir -p "$out"
 cp "$input" "$out/inventory.json"
@@ -64,7 +139,7 @@ input,select{padding:.55rem;border:1px solid #9eafaf;border-radius:5px;font:inhe
 section{margin:1.6rem 0}h2{font:1.5rem Georgia,serif;border-bottom:2px solid #14665b;padding-bottom:.35rem}
 table{width:100%;border-collapse:collapse;font-size:.88rem}th,td{text-align:left;vertical-align:top;padding:.45rem .5rem;border-bottom:1px solid #dce3e1}
 th{position:sticky;top:3.6rem;background:#edf4f2}td:nth-child(1){min-width:13rem}td:nth-child(2){min-width:12rem}
-.status-PASS{background:#e2f2e9;border-color:#9ac8ab}.status-FAIL,.status-TIMEOUT,.status-REFUSED{background:#fff0e8;border-color:#e1b393}
+.status-PASS{background:#e2f2e9;border-color:#9ac8ab}.status-FAIL,.status-TIMEOUT,.status-REFUSED{background:#fff0e8;border-color:#e1b393}.status-UNVERIFIED{background:#fff8d8;border-color:#d9c477}
 details{margin:.2rem 0}summary{cursor:pointer;color:#315b54}.campaign{border-left:4px solid #93aea8;padding-left:.8rem}
 @media(max-width:48rem){body{margin:1rem auto}table{font-size:.8rem}th,td{padding:.35rem}}
 </style>
@@ -85,17 +160,17 @@ cat <<'HTML'
 HTML
 jq -r '.programs[] | "<option value=\"\(.host|@html)\">\(.label|@html) (\(.configured_count))</option>"' "$input"
 cat <<'HTML'
-</select></label><label>Native status <select id="status"><option value="">All statuses</option><option>PASS</option><option>FAIL</option><option>TIMEOUT</option><option>SKIP</option><option>REFUSED</option><option>NOT_RUN</option></select></label><span id="visible" class="muted" aria-live="polite"></span></div>
+</select></label><label>Native status <select id="status"><option value="">All statuses</option><option>PASS</option><option>FAIL</option><option>TIMEOUT</option><option>SKIP</option><option>REFUSED</option><option>NOT_RUN</option><option>UNVERIFIED</option></select></label><span id="visible" class="muted" aria-live="polite"></span></div>
 HTML
 jq -r '
     def row($p; $t):
         "<tr data-program=\"\($p.host|@html)\" data-status=\"\($t.native.status|@html)\" data-search=\"\(([$t.name,$t.registration,$t.source_path] | map(. // "") | join(" ") | ascii_downcase | @html))\"><td><strong>\($t.name|@html)</strong><br><code>\($t.id|@html)</code>" +
         (if $t.registration then "<br><small>\($t.registration|@html)</small>" else "" end) +
         "</td><td>\($t.source_path // "source location not mapped" | @html)" +
-        (if $t.source_line then ":\($t.source_line)" else "" end) +
+        (if $t.source_line then ":\($t.source_line|tostring|@html)" else "" end) +
         "</td><td><span class=\"badge status-\($t.native.status|@html)\">\($t.native.status|@html)</span><br><small>\(($t.native.events|length) // 0) event(s)</small>" +
         (if ($t.native.events|length)>0 then "<details><summary>Event provenance</summary>" +
-          ($t.native.events | map("<div><code>\(.event_id|@html)</code> · \(.status|@html) · source <code>\(.source_commit // "unknown"|@html)</code>" + (if .receipt_sha256 then " · receipt <code>\(.receipt_sha256|@html)</code>" else "" end) + (if .test_binary_sha256 then " · binary <code>\(.test_binary_sha256|@html)</code>" else "" end) + (if .elapsed_seconds then " · \(.elapsed_seconds) s" else "" end) + (if .aim_export_status then " · export \(.aim_export_status|@html)" else "" end) + (if .aim_analysis_status then " · analysis \(.aim_analysis_status|@html)" else "" end) + (if .aim_closure_status then " · closure \(.aim_closure_status|@html)" else "" end) + (if .note then " · \(.note|@html)" else "" end) + "</div>") | join("")) + "</details>" else "" end) +
+          ($t.native.events | map("<div><code>\(.event_id|@html)</code> · \(.status|@html) · source <code>\(.source_commit // "unknown"|@html)</code>" + (if .receipt_sha256 then " · receipt <code>\(.receipt_sha256|@html)</code>" else "" end) + (if .test_binary_sha256 then " · binary <code>\(.test_binary_sha256|@html)</code>" else "" end) + (if .build_evidence_sha256 then " · build evidence <code>\(.build_evidence_sha256|@html)</code>" else "" end) + (if .test_source_sha256 then " · test source <code>\(.test_source_sha256|@html)</code>" else "" end) + (if .elapsed_seconds != null then " · \(.elapsed_seconds|tostring|@html) s" else "" end) + (if .aim_export_status then " · export \(.aim_export_status|@html)" else "" end) + (if .aim_analysis_status then " · analysis \(.aim_analysis_status|@html)" else "" end) + (if .aim_closure_status then " · closure \(.aim_closure_status|@html)" else "" end) + (if .note then " · \(.note|@html)" else "" end) + "</div>") | join("")) + "</details>" else "" end) +
         "</td><td>\($t.aim.export.status|@html)" + (if $t.aim.export.reason then "<br><small>\($t.aim.export.reason|@html)</small>" else "" end) +
         "</td><td>\($t.aim.analysis.status|@html)" + (if $t.aim.analysis.reason then "<br><small>\($t.aim.analysis.reason|@html)</small>" else "" end) +
         "</td><td>\($t.aim.closure.status|@html)" + (if $t.aim.closure.reason then "<br><small>\($t.aim.closure.reason|@html)</small>" else "" end) +
