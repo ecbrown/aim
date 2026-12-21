@@ -7612,11 +7612,12 @@ static int32_t aim_scf_uhf_check_aufbau(
         *ok[spin] = 1;
         *gap[spin] = -INFINITY;
         if (counts[spin] == 0 || counts[spin] == m) continue;
-        double occupied_lo, occupied_hi, virtual_lo, virtual_hi;
+        double occupied_lo = NAN, occupied_hi = NAN, virtual_lo = NAN, virtual_hi = NAN;
         int32_t rc = aim_scf_block_extrema(m, F[spin], 0, counts[spin], &occupied_lo, &occupied_hi);
         if (rc == AIM_OK)
             rc = aim_scf_block_extrema(m, F[spin], counts[spin], m - counts[spin], &virtual_lo, &virtual_hi);
         if (rc != AIM_OK) return rc;
+        if (!isfinite(occupied_hi) || !isfinite(virtual_lo)) return AIM_ERR_PRECISION;
         *gap[spin] = occupied_hi - virtual_lo;
         *ok[spin] = !(*gap[spin] > AIM_SCF_AUFBAU_TOL);
     }
