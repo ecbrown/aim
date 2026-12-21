@@ -344,7 +344,13 @@ static int run_named_corepresentation(void)
         .max_determinants = 2
     };
     aim_kr_gasscf_symmetry_catalog *catalog = NULL;
-    CHECK(aim_kr_gasscf_symmetry_catalog_create(NULL, 1, z, xyz, &spec, &catalog) == AIM_OK && catalog);
+    const int32_t catalog_rc = aim_kr_gasscf_symmetry_catalog_create(NULL, 1, z, xyz, &spec, &catalog);
+    if (catalog_rc != AIM_OK || !catalog) {
+        fprintf(stderr, "KR named He+ public catalog creation failed: status %d; detail: %s\n",
+                (int)catalog_rc, aim_last_error_detail());
+        aim_kr_gasscf_symmetry_catalog_destroy(catalog);
+        return 0;
+    }
     CHECK(aim_kr_gasscf_symmetry_catalog_operation_count(catalog) == 96);
     const size_t catalog_count = aim_kr_gasscf_symmetry_catalog_corepresentation_count(catalog);
     CHECK(catalog_count > 0u);
