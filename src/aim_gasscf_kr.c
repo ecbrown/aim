@@ -2855,6 +2855,9 @@ static int32_t aim_kr_joint_newton_core(
         *gradient_norm_out = gnorm;
         *predicted_reduction_out = 0.0;
         *regularization_shift_out = 0.0;
+        AIM_KR_JOINT_DIAG("stage=joint_newton_small_gradient dimension=%d n_orb=%d n_ci=%d "
+                          "gradient=%.17g tolerance=%.17g prediction=0\n",
+                          n_coord, n_orbital_coordinates, n_ci_tangents, gnorm, tolerance);
         free(hc_re); free(hc_im); free(hd_re); free(hd_im); free(lambda_re); free(lambda_im);
         free(gradient); free(hessian); free(eigval); free(eigvec); free(step);
         return AIM_OK;
@@ -2947,6 +2950,11 @@ static int32_t aim_kr_joint_newton_core(
         *gradient_norm_out = gnorm;
         *predicted_reduction_out = predicted;
         *regularization_shift_out = shift;
+        AIM_KR_JOINT_DIAG("stage=joint_newton_model dimension=%d n_orb=%d n_ci=%d "
+                          "gradient=%.17g step=%.17g prediction=%.17g shift=%.17g "
+                          "eig_min=%.17g eig_max=%.17g eig_scale=%.17g trust=%.17g\n",
+                          n_coord, n_orbital_coordinates, n_ci_tangents, gnorm, step_norm,
+                          predicted, shift, eigval[0], eigval[n_coord - 1], eig_scale, trust_radius);
     }
 
     free(hc_re); free(hc_im); free(hd_re); free(hd_im); free(lambda_re); free(lambda_im);
@@ -5603,6 +5611,17 @@ static int32_t aim_kr_solve_operator_group_impl(
         const int zero_root_correction_only = gradient_norm <= grad_tol && current_residual <= residual_tol &&
                                               current_zero_residual > residual_tol;
         if (!(predicted_reduction > numerical_tol) && !zero_root_correction_only) {
+            AIM_KR_JOINT_DIAG("stage=solver_no_positive_reduction iteration=%d gradient=%.17g "
+                              "gradient_tol=%.17g prediction=%.17g model_tol=%.17g shift=%.17g "
+                              "trust=%.17g residual=%.17g residual_tol=%.17g zero_residual=%.17g "
+                              "initial_energy=%.17g current_energy=%.17g energy_change=%.17g "
+                              "accepted=%d rejected=%d last_orbital_step=%.17g last_ci_step=%.17g\n",
+                              iteration, gradient_norm, grad_tol, predicted_reduction, numerical_tol,
+                              regularization_shift, trust, current_residual, residual_tol,
+                              current_zero_residual, initial_electronic_energy, current_energy,
+                              current_energy - initial_electronic_energy, accepted,
+                              report_out->rejected_trials, report_out->last_orbital_step_norm,
+                              report_out->last_ci_step_norm);
             rc = AIM_ERR_CONVERGE;
             snprintf(report_out->detail, sizeof(report_out->detail), "%s", "joint Newton model has no resolvable positive reduction");
             goto solve_done;
