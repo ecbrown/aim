@@ -113,6 +113,67 @@ static int same_basis_archive(const aim_wfn_basis_shells *expected, const aim_wf
                   np * sizeof(*expected->contraction_coefficients)) == 0;
 }
 
+static int spin_density_difference(const aim_wfn *left, const aim_wfn *right,
+                                   double *alpha_max_out, double *beta_max_out)
+{
+    if (!left || !right || !alpha_max_out || !beta_max_out || left->nao < 1 || left->nao != right->nao ||
+        left->n_no < 1 || right->n_no < 1 || !left->no_C || !right->no_C ||
+        !left->no_occ || !right->no_occ || left->no_exchange || right->no_exchange ||
+        left->mo_C_im || right->mo_C_im) return 0;
+    const size_t nao = (size_t)left->nao;
+    if (nao > SIZE_MAX / nao / (4u * sizeof(double))) return 0;
+    const size_t nn = nao * nao;
+    double *density = (double *)calloc(4u * nn, sizeof(*density));
+    if (!density) return 0;
+    double *Da_left = density;
+    double *Db_left = density + nn;
+    double *Da_right = density + 2u * nn;
+    double *Db_right = density + 3u * nn;
+    const aim_wfn *wfns[2] = {left, right};
+    double *spin_density[2][2] = {{Da_left, Db_left}, {Da_right, Db_right}};
+    int ok = 1;
+    for (int w = 0; w < 2 && ok; ++w) {
+        const aim_wfn *wfn = wfns[w];
+        for (int32_t p = 0; p < wfn->n_no && ok; ++p) {
+            const double occ = wfn->no_occ[p];
+            int alpha = 0, beta = 0;
+            if (fabs(occ) <= 1e-12) continue;
+            if (fabs(occ - 2.0) <= 1e-12) {
+                alpha = 1;
+                beta = 1;
+            } else if (fabs(occ - 1.0) <= 1e-12) {
+                const uint8_t spin = wfn->no_spin ? wfn->no_spin[p] : AIM_SPIN_ALPHA;
+                if (spin == AIM_SPIN_ALPHA) alpha = 1;
+                else if (spin == AIM_SPIN_BETA) beta = 1;
+                else ok = 0;
+            } else {
+                ok = 0;
+            }
+            if (!ok) break;
+            for (int32_t mu = 0; mu < wfn->nao; ++mu) {
+                const double cmu = wfn->no_C[(size_t)p * nao + (size_t)mu];
+                for (int32_t nu = 0; nu < wfn->nao; ++nu) {
+                    const double product = cmu * wfn->no_C[(size_t)p * nao + (size_t)nu];
+                    const size_t k = (size_t)mu * nao + (size_t)nu;
+                    if (alpha) spin_density[w][0][k] += product;
+                    if (beta) spin_density[w][1][k] += product;
+                }
+            }
+        }
+    }
+    double alpha_max = 0.0, beta_max = 0.0;
+    if (ok) {
+        for (size_t k = 0; k < nn; ++k) {
+            alpha_max = fmax(alpha_max, fabs(Da_left[k] - Da_right[k]));
+            beta_max = fmax(beta_max, fabs(Db_left[k] - Db_right[k]));
+        }
+        *alpha_max_out = alpha_max;
+        *beta_max_out = beta_max;
+    }
+    free(density);
+    return ok;
+}
+
 static int rohf_full_group_case(aim_ctx *ctx)
 {
     const double Z[2] = {8.0, 8.0};
@@ -201,6 +262,68 @@ static int rohf_full_group_case(aim_ctx *ctx)
           strstr(r->flag, "symmetry-preserving tangent stability stable") != NULL &&
           strcmp(aim_last_error_detail(), r->flag) == 0 && strcmp(aim_wfn_scf_flag(w), r->flag) == 0,
           "O2 triplet: the public target flag does not distinguish the two states: %s", r->flag);
+
+    /* Re-evaluate the retained ordinary root with the experimental analytic solver. This records whether the old
+     * stationary determinant is a fixed point of the new route or whether the route moves to another state. */
+    const size_t nmo = (size_t)ordinary->n_no, nao = (size_t)ordinary->nao;
+    CHECK(nmo > 0 && nao > 0 && ordinary->no_C && ordinary->no_occ && !ordinary->mo_C_im && !ordinary->no_exchange,
+          "O2 triplet: ordinary root is not a supported real scalar determinant seed");
+    const size_t ncoeff = nmo * nao;
+    double *seed_C = (double *)malloc(ncoeff * sizeof(*seed_C));
+    double *seed_occ = (double *)malloc(nmo * sizeof(*seed_occ));
+    uint8_t *seed_spin = ordinary->no_spin ? (uint8_t *)malloc(nmo * sizeof(*seed_spin)) : NULL;
+    double *seed_dm1 = ordinary->dm1_ao ? (double *)malloc(nao * nao * sizeof(*seed_dm1)) : NULL;
+    CHECK(seed_C && seed_occ && (!ordinary->no_spin || seed_spin) && (!ordinary->dm1_ao || seed_dm1),
+          "O2 triplet: cannot snapshot the ordinary root for the seed-immutability check");
+    memcpy(seed_C, ordinary->no_C, ncoeff * sizeof(*seed_C));
+    memcpy(seed_occ, ordinary->no_occ, nmo * sizeof(*seed_occ));
+    if (seed_spin) memcpy(seed_spin, ordinary->no_spin, nmo * sizeof(*seed_spin));
+    if (seed_dm1) memcpy(seed_dm1, ordinary->dm1_ao, nao * nao * sizeof(*seed_dm1));
+    aim_scf_solve_report seed_report = {0};
+    aim_wfn *seed_refined = aim_wfn_run_scf(ctx, ordinary, 3, &seed_report);
+    double alpha_density_defect = NAN, beta_density_defect = NAN;
+    const int density_comparable = seed_refined && spin_density_difference(ordinary, seed_refined,
+                                                                            &alpha_density_defect, &beta_density_defect);
+    const double seed_energy_delta = seed_refined ? seed_report.energy_ha - e_default : NAN;
+    const int seed_immutable = memcmp(seed_C, ordinary->no_C, ncoeff * sizeof(*seed_C)) == 0 &&
+                               memcmp(seed_occ, ordinary->no_occ, nmo * sizeof(*seed_occ)) == 0 &&
+                               (!seed_spin || memcmp(seed_spin, ordinary->no_spin, nmo * sizeof(*seed_spin)) == 0) &&
+                               (!seed_dm1 || memcmp(seed_dm1, ordinary->dm1_ao, nao * nao * sizeof(*seed_dm1)) == 0);
+    const int root_match = density_comparable && fabs(seed_energy_delta) <= 1e-8 &&
+                           alpha_density_defect <= 1e-7 && beta_density_defect <= 1e-7;
+    const int inertia_consistent =
+        (seed_report.stability_status == AIM_SCF_STABILITY_UNCLASSIFIED &&
+         isnan(seed_report.hessian_min_eigenvalue) && isnan(seed_report.hessian_symmetry_error)) ||
+        (seed_report.stability_status == AIM_SCF_STABILITY_STABLE &&
+         isfinite(seed_report.hessian_min_eigenvalue) && seed_report.hessian_min_eigenvalue > 0.0 &&
+         isfinite(seed_report.hessian_symmetry_error) && seed_report.hessian_symmetry_error <= 1e-7) ||
+        (seed_report.stability_status == AIM_SCF_STABILITY_UNSTABLE &&
+         isfinite(seed_report.hessian_min_eigenvalue) && seed_report.hessian_min_eigenvalue < 0.0 &&
+         isfinite(seed_report.hessian_symmetry_error) && seed_report.hessian_symmetry_error <= 1e-7);
+    printf("O2 imported-seed Newton status %d, stationary %d, iterations %d, E %.15f, dE %+.3e, root-match %d\n"
+           "         spin-density max defects %.3e/%.3e, seed immutable %d, gradient %.3e, overlap %.3e (seed %.3e)\n"
+           "         HVP linearity %.3e, Hessian symmetry %.3e, inertia %d (min %.3e), symmetry %s (%d ops; %d reduced/%d full builds)\n"
+           "         detail: %s\n",
+           (int)seed_report.status, (int)seed_report.stationary, (int)seed_report.iterations,
+           seed_report.energy_ha, seed_energy_delta, root_match,
+           alpha_density_defect, beta_density_defect, seed_immutable,
+           seed_report.orbital_gradient_max, seed_report.overlap_defect, seed_report.seed_overlap_defect,
+           seed_report.hvp_linearity_error, seed_report.hessian_symmetry_error,
+           (int)seed_report.stability_status, seed_report.hessian_min_eigenvalue,
+           seed_report.symmetry_group, (int)seed_report.symmetry_ops_used,
+           (int)seed_report.symmetry_builds_reduced, (int)seed_report.symmetry_builds_full,
+           seed_report.detail);
+    const int seed_quality_ok = seed_refined && seed_report.status == AIM_OK && seed_report.converged &&
+                                seed_report.stationary && isfinite(seed_report.energy_ha) &&
+                                seed_report.orbital_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL &&
+                                seed_report.overlap_defect <= 1e-9 && seed_report.seed_overlap_defect <= 1e-9 &&
+                                isfinite(seed_report.hvp_linearity_error) && seed_report.hvp_linearity_error <= 1e-10 &&
+                                inertia_consistent && density_comparable && seed_immutable;
+    if (!seed_quality_ok)
+        fprintf(stderr, "FAIL: O2 imported-seed Newton control did not return an analytically verified immutable stationary state\n");
+    free(seed_C); free(seed_occ); free(seed_spin); free(seed_dm1);
+    aim_wfn_destroy(seed_refined);
+    CHECK(seed_quality_ok, "O2 triplet: imported-seed Newton failed its gradient/overlap/HVP/inertia/immutability checks");
     aim_wfn_destroy(ordinary);
     aim_wfn_destroy(w);
     return 0;
