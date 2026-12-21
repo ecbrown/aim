@@ -207,6 +207,20 @@ static int verify_single_basin(aim_ctx *ctx, const aim_wfx_4c_density *density)
 static void check_log_density_jet(const aim_wfx_4c_density *density)
 {
     if (!density || density->n_active_spinors <= 0) return;
+    CHECK(density->prim_cmax && density->prim_log_cmax,
+          "loaded 4c density retains both coefficient scales");
+    if (!density->prim_cmax || !density->prim_log_cmax) return;
+    for (int32_t mu = 0; mu < density->n_prims; ++mu) {
+        const double coefficient_scale = density->prim_cmax[mu];
+        const double cached_log = density->prim_log_cmax[mu];
+        CHECK(isfinite(coefficient_scale), "primitive %d has finite coefficient scale", (int)mu);
+        if (coefficient_scale > 0.0) {
+            CHECK(isfinite(cached_log) && cached_log == log(coefficient_scale),
+                  "primitive %d caches the exact logarithm of its coefficient scale", (int)mu);
+        } else {
+            CHECK(cached_log == 0.0, "zero-coefficient primitive %d has a finite skipped log slot", (int)mu);
+        }
+    }
     const size_t scratch_count = (size_t)density->n_active_spinors * 80u;
     double *scratch = (double *)malloc(scratch_count * sizeof(double));
     CHECK(scratch != NULL, "allocate strict 4c log-density jet workspace");

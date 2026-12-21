@@ -2666,6 +2666,7 @@ struct aim_wfx_4c_density {
     int32_t n_shells;
     size_t *shell_off;
     double *prim_cmax;
+    double *prim_log_cmax; /* immutable log(prim_cmax) for scaled log-density jets */
     int32_t n_acc_chunks;
     size_t *sh_chunk_off;
     size_t *chunk_prim_off;

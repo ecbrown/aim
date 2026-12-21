@@ -95,6 +95,7 @@ static void aim_wfx_4c_destroy_members(aim_wfx_4c_density *density)
     free(density->chunk_c_im);
     free(density->chunk_row_re_max);
     free(density->chunk_row_im_max);
+    free(density->prim_log_cmax);
     free(density->em_pulse_modes);
     free(density->nuclear_vel);
     aim_freq_rdm_blocks_free(density->freq1_blocks, density->n_freq1);
@@ -1561,7 +1562,8 @@ static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, in
     free(prim_sort);
     free(is_active);
     density->prim_cmax = (double *)calloc(n_basis > 0 ? n_basis : 1u, sizeof(double));
-    if (!density->prim_cmax) {
+    density->prim_log_cmax = (double *)calloc(n_basis > 0 ? n_basis : 1u, sizeof(double));
+    if (!density->prim_cmax || !density->prim_log_cmax) {
         free(spinor_to_act);
         status = AIM_ERR_NOMEM;
         goto cleanup;
@@ -1576,6 +1578,7 @@ static aim_wfx_4c_density *aim_wfx_4c_parse_file(const char *buf, size_t len, in
             }
         }
         density->prim_cmax[mu] = pmax;
+        if (pmax > 0.0) density->prim_log_cmax[mu] = log(pmax);
     }
     {
         enum { AIM_ACC_CHUNK_MAX = 32 };
@@ -2851,11 +2854,15 @@ static int32_t aim_wfx_4c_log_jet_primitive(
 static int32_t aim_wfx_4c_log_jet_scale(
     const aim_wfx_4c_density *density, const double xyz[3], int32_t deriv_order, double *scale_out)
 {
+    if (!density || !density->terms || !density->prim_cmax || !density->prim_log_cmax ||
+        density->n_prims <= 0 || !xyz || !scale_out) return AIM_ERR_RANGE;
     double log_scale = -INFINITY;
     for (int32_t mu = 0; mu < density->n_prims; ++mu) {
         const double coefficient_scale = density->prim_cmax[mu];
         if (!isfinite(coefficient_scale)) return AIM_ERR_RANGE;
         if (!(coefficient_scale > 0.0)) continue;
+        const double log_coefficient_scale = density->prim_log_cmax[mu];
+        if (!isfinite(log_coefficient_scale)) return AIM_ERR_RANGE;
         const aim_prim_term *term = &density->terms[mu];
         const double dx = xyz[0] - term->center[0];
         const double dy = xyz[1] - term->center[1];
@@ -2873,7 +2880,7 @@ static int32_t aim_wfx_4c_log_jet_scale(
             if (magnitude > polynomial_max) polynomial_max = magnitude;
         }
         if (polynomial_max == 0.0) continue;
-        const double candidate = log(coefficient_scale) + log(polynomial_max) - exponent;
+        const double candidate = log_coefficient_scale + log(polynomial_max) - exponent;
         if (!isfinite(candidate)) return AIM_ERR_RANGE;
         if (candidate > log_scale) log_scale = candidate;
     }
@@ -2893,6 +2900,8 @@ static int32_t aim_wfx_4c_accum_log_scaled_jets(
     const aim_wfx_4c_density *density, const double xyz[3], int32_t deriv_order, double log_scale,
     double *psi_re, double *psi_im)
 {
+    if (!density || !density->terms || !density->prim_cmax || !density->prim_log_cmax ||
+        density->n_prims <= 0 || !xyz || !psi_re || !psi_im) return AIM_ERR_RANGE;
     const int32_t n_act = density->n_active_spinors;
     const int32_t n_jets = deriv_order == 0 ? 1 : (deriv_order == 1 ? 4 : 10);
     const size_t spinor_stride = (size_t)n_act * 4u * (size_t)n_jets;
@@ -2912,6 +2921,8 @@ static int32_t aim_wfx_4c_accum_log_scaled_jets(
             const double coefficient_scale = density->prim_cmax[mu];
             if (!isfinite(coefficient_scale)) return AIM_ERR_RANGE;
             if (!(coefficient_scale > 0.0)) continue;
+            const double log_coefficient_scale = density->prim_log_cmax[mu];
+            if (!isfinite(log_coefficient_scale)) return AIM_ERR_RANGE;
             const double dx = xyz[0] - term->center[0];
             const double dy = xyz[1] - term->center[1];
             const double dz = xyz[2] - term->center[2];
@@ -2921,7 +2932,7 @@ static int32_t aim_wfx_4c_accum_log_scaled_jets(
             double polynomial[10] = {0.0};
             const int32_t status = aim_wfx_4c_log_jet_primitive(term, xyz, deriv_order, polynomial);
             if (status != AIM_OK) return status;
-            const double log_factor = log(coefficient_scale) - exponent - log_scale;
+            const double log_factor = log_coefficient_scale - exponent - log_scale;
             if (!isfinite(log_factor)) return AIM_ERR_RANGE;
             for (int32_t q = 0; q < n_jets; ++q) {
                 scaled_basis[j][q] = aim_wfx_4c_log_jet_scaled_value(log_factor, polynomial[q]);
