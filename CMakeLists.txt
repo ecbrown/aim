@@ -2569,7 +2569,14 @@ target_link_libraries(test_cps_orbit_c PRIVATE aim_static)
 target_include_directories(test_cps_orbit_c PRIVATE src)
 target_compile_definitions(test_cps_orbit_c PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 aim_apply_c_flags(test_cps_orbit_c FALSE)
-add_test(NAME c_cps_orbit COMMAND test_cps_orbit_c)
+# Keep an essential quick subset in the ordinary gate.  The complete nonbenzene
+# aggregate and the native 132-AO benzene preparation run as slow cases; benzene
+# retains its full-group AUTO CP-orbit assertions without any C1 comparison.
+add_test(NAME c_cps_orbit COMMAND test_cps_orbit_c --quick)
+add_test(NAME c_cps_orbit_nonbenzene COMMAND test_cps_orbit_c --without-benzene)
+set_tests_properties(c_cps_orbit_nonbenzene PROPERTIES TIMEOUT 900)
+add_test(NAME c_cps_orbit_benzene COMMAND test_cps_orbit_c --benzene-only)
+set_tests_properties(c_cps_orbit_benzene PROPERTIES TIMEOUT 900)
 
 if(AIM_HDF5_FOUND) # counts the run's certificates and runs the driver, which are built with the HDF5 code
   add_executable(test_sym_4c_partner_c tests/test_sym_4c_partner.c)
@@ -3125,7 +3132,7 @@ set(_aim_worker_tests c_warning_levels c_angular_bounds c_auto_scf c_geometry_ba
     c_lchem_comprehensive c_loader c_mc_aim c_observables_aromaticity c_pool c_signed_occupation_support c_vxc_pair
     c_symmetry_off c_sym_inversion c_sym_state c_bie_sector c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid
     c_basins_k3)
-list(APPEND _aim_worker_tests c_cps_orbit c_bie_partition_hehyd c_bie_partition_held
+list(APPEND _aim_worker_tests c_cps_orbit c_cps_orbit_nonbenzene c_cps_orbit_benzene c_bie_partition_hehyd c_bie_partition_held
      c_bie_partition_h4 c_bie_partition_water c_bie_partition_asymmetric_nna)
 set(_aim_configurable_worker_tests c_fci_stark c_fci_eto_jets c_fci_eto_jets_cli c_fci_pair_archive c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
@@ -3140,7 +3147,7 @@ list(APPEND _aim_worker_tests c_sym_4c_partner)
 list(APPEND _aim_worker_tests ${AIM_SCF_SYM_TESTS})
 list(APPEND _aim_worker_tests c_sym_c20_ih c_sym_methane_td)
 list(APPEND _aim_worker_tests c_grid_route c_grid_route_cli)
-list(APPEND AIM_SLOW_TESTS c_scf_sym_benzene c_scf_sym_linear c_scf_sym_openshell c_scf_sym_alkane c_grid_sym_tetragonal
+list(APPEND AIM_SLOW_TESTS c_cps_orbit_nonbenzene c_cps_orbit_benzene c_scf_sym_benzene c_scf_sym_linear c_scf_sym_openshell c_scf_sym_alkane c_grid_sym_tetragonal
      c_grid_sym_supercell c_grid_sym_perturbed c_grid_sym_uniform)
 # measured at 6 workers with the BLAS at one thread, on a machine at load 40 to 100 (seconds): c_sym_inversion 33-62,
 # c_symmetry_off 111-261, c_flow_wedge 760-1500, c_flow_determinism 1110 and its hosted copy 1520

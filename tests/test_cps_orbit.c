@@ -47,6 +47,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #ifndef AIM_SOURCE_DIR
 #define AIM_SOURCE_DIR "."
@@ -185,22 +186,45 @@ static int32_t cps_outer_workers(int32_t task_count)
     return workers < task_count ? workers : task_count;
 }
 
-static int32_t cps_task_context_threads(void)
+static int32_t cps_task_context_threads(int32_t outer_workers)
 {
 #ifdef _OPENMP
-    return 1;
+    return outer_workers > 1 ? 1 : cps_runtime_threads();
 #else
+    (void)outer_workers;
     return cps_runtime_threads();
 #endif
 }
 
-static int32_t cps_task_backend(void)
+static int32_t cps_task_backend(int32_t outer_workers)
 {
 #ifdef _OPENMP
-    return AIM_EXEC_SERIAL;
+    return outer_workers > 1 ? AIM_EXEC_SERIAL : AIM_EXEC_OSTHREAD;
 #else
+    (void)outer_workers;
     return AIM_EXEC_OSTHREAD;
 #endif
+}
+
+static int cps_progress_enabled(void)
+{
+    const char *value = getenv("AIM_CPS_ORBIT_PROGRESS");
+    return value && strcmp(value, "1") == 0;
+}
+
+static double cps_progress_now(void)
+{
+    struct timespec now;
+    if (timespec_get(&now, TIME_UTC) != TIME_UTC) return 0.0;
+    return (double)now.tv_sec + 1e-9 * (double)now.tv_nsec;
+}
+
+static void cps_progress(const char *phase, int32_t index, const char *name, double seconds, int32_t status)
+{
+    if (!cps_progress_enabled()) return;
+    fprintf(stderr, "cps-orbit-progress phase=%s index=%d case=%s elapsed_s=%.3f status=%d\n",
+            phase, (int)index, name ? name : "-", seconds, (int)status);
+    fflush(stderr);
 }
 
 /* the native RHF of a molecule, computed once for the run of this test */
@@ -220,7 +244,20 @@ static aim_wfn *molecule_wfn(const char *name, int rotated)
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, cps_runtime_threads());
     if (!ctx) return NULL;
     double e = 0.0;
+    const double started = cps_progress_now();
+    cps_progress("native-rhf-start", n_cached, key, 0.0, -1);
     aim_wfn *w = aim_wfn_from_geometry(ctx, m.n, m.Z, m.xyz, 0, 1, &e);
+    cps_progress("native-rhf-done", n_cached, key, cps_progress_now() - started, w ? 0 : 1);
+    if (w && cps_progress_enabled()) {
+        fprintf(stderr,
+                "cps-orbit-progress phase=native-rhf-report index=%d case=%s mode=%d group=%s operations=%d/%d/%d/%d "
+                "reduced-builds=%d full-builds=%d newton-status=%d gradient=%.3e\n",
+                (int)n_cached, key, (int)w->scf_sym.mode, w->scf_sym.label, (int)w->scf_sym.n_found,
+                (int)w->scf_sym.n_basis, (int)w->scf_sym.n_verified, (int)w->scf_sym.n_used,
+                (int)w->scf_sym.n_builds_reduced, (int)w->scf_sym.n_builds_full,
+                (int)w->scf_sym.normal_newton_status, w->scf_sym.normal_newton_gradient_max);
+        fflush(stderr);
+    }
     aim_ctx_destroy(ctx);
     if (!w) return NULL;
     cache[n_cached] = w;
@@ -1018,8 +1055,8 @@ typedef struct {
 static void run_orbit_jobs(orbit_job *jobs, int32_t task_count, int c1_diagnostic_enabled)
 {
     const int32_t workers = cps_outer_workers(task_count);
-    const int32_t task_threads = cps_task_context_threads();
-    const int32_t task_backend = cps_task_backend();
+    const int32_t task_threads = cps_task_context_threads(workers);
+    const int32_t task_backend = cps_task_backend(workers);
     int32_t i;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 1) num_threads(workers) if(workers > 1)
@@ -1028,6 +1065,8 @@ static void run_orbit_jobs(orbit_job *jobs, int32_t task_count, int c1_diagnosti
 #endif
     for (i = 0; i < task_count; ++i) {
         orbit_job *job = &jobs[i];
+        const double started = cps_progress_now();
+        cps_progress("job-start", i, job->name, 0.0, -1);
         if (job->kind == ORBIT_JOB_MOLECULE) {
             const int run_c1 = job->c1_parity || (job->c1_diagnostic && c1_diagnostic_enabled);
             job->status = test_molecule(job->name, job->expect_atoms, job->expect_ops, run_c1, job->check_default_auto,
@@ -1041,6 +1080,7 @@ static void run_orbit_jobs(orbit_job *jobs, int32_t task_count, int c1_diagnosti
                                          job->expect_ops, run_c1, job->reference_kind,
                                          job->report, sizeof(job->report), job->error, sizeof(job->error));
         }
+        cps_progress("job-done", i, job->name, cps_progress_now() - started, job->status);
     }
 }
 
@@ -1089,6 +1129,66 @@ static int test_b48(void)
            (int)n, (int)counts[0], (int)counts[1], (int)counts[2], (int)counts[3]);
     aim_ctx_destroy(ctx);
     aim_wfn_destroy(w);
+    return 0;
+}
+
+/* A bounded quick control keeps the ordinary gate useful: one saved LiH tail
+ * reference, water, methane and a rotated methane frame, plus the small H2+
+ * high-symmetry file. The nonbenzene and benzene aggregates below retain the
+ * complete historical coverage. */
+static int test_quick_orbit_subset(void)
+{
+    if (test_b48()) return 1;
+
+    orbit_job jobs[4] = {{0}};
+    jobs[0].kind = ORBIT_JOB_MOLECULE;
+    jobs[0].name = "water";
+    jobs[0].expect_atoms = 3;
+    jobs[0].expect_ops = 4;
+    jobs[0].c1_parity = 1;
+    jobs[0].check_default_auto = 1;
+    jobs[0].wfn = molecule_wfn("water", 0);
+    CHECK(jobs[0].wfn != NULL, "water: native RHF preparation");
+
+    jobs[1].kind = ORBIT_JOB_MOLECULE;
+    jobs[1].name = "methane";
+    jobs[1].expect_atoms = 5;
+    jobs[1].expect_ops = 24;
+    jobs[1].c1_parity = 1;
+    jobs[1].wfn = molecule_wfn("methane", 0);
+    CHECK(jobs[1].wfn != NULL, "methane: native RHF preparation");
+
+    jobs[2].kind = ORBIT_JOB_MOLECULE;
+    jobs[2].name = "methane";
+    jobs[2].expect_atoms = 5;
+    jobs[2].expect_ops = 24;
+    jobs[2].c1_parity = 1;
+    jobs[2].rotated = 1;
+    jobs[2].wfn = molecule_wfn("methane", 1);
+    CHECK(jobs[2].wfn != NULL, "rotated methane: native RHF preparation");
+
+    jobs[3].kind = ORBIT_JOB_DATA_FILE;
+    jobs[3].name = "h2p_augccpvqz.wfx";
+    jobs[3].expect_atoms = 2;
+    jobs[3].expect_n = 5;
+    jobs[3].expect_axes = 1;
+    jobs[3].expect_ops = 32;
+    jobs[3].reference_kind = ORBIT_REF_H2P;
+
+    const char *c1_env = getenv("AIM_RUN_CPS_ORBIT_C1_DIAGNOSTIC");
+    const int c1_diagnostic_enabled = c1_env && strcmp(c1_env, "1") == 0;
+    run_orbit_jobs(jobs, (int32_t)(sizeof(jobs) / sizeof(jobs[0])), c1_diagnostic_enabled);
+    for (size_t i = 0; i < sizeof(jobs) / sizeof(jobs[0]); ++i)
+        if (emit_orbit_job(&jobs[i])) return 1;
+
+    CHECK((double)jobs[0].molecule_result.faces_sym * (double)jobs[0].molecule_result.box_ops <=
+              1.3 * (double)jobs[0].molecule_result.faces_off,
+          "water: the mesh costs %lld, the box group has %d operations",
+          (long long)jobs[0].molecule_result.faces_sym, (int)jobs[0].molecule_result.box_ops);
+    CHECK((double)jobs[1].molecule_result.faces_sym * (double)jobs[1].molecule_result.box_ops <=
+              1.3 * (double)jobs[1].molecule_result.faces_off,
+          "methane: the mesh costs %lld, the box group has %d operations",
+          (long long)jobs[1].molecule_result.faces_sym, (int)jobs[1].molecule_result.box_ops);
     return 0;
 }
 
@@ -1562,8 +1662,18 @@ static int test_guided(const char *name, int lmax)
     return 0;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    int quick_only = 0;
+    int without_benzene = 0;
+    int benzene_only = 0;
+    if (argc == 2 && strcmp(argv[1], "--quick") == 0) quick_only = 1;
+    else if (argc == 2 && strcmp(argv[1], "--without-benzene") == 0) without_benzene = 1;
+    else if (argc == 2 && strcmp(argv[1], "--benzene-only") == 0) benzene_only = 1;
+    else if (argc != 1) {
+        fprintf(stderr, "usage: %s [--quick|--without-benzene|--benzene-only]\n", argv[0]);
+        return 2;
+    }
     static const struct { const char *name; int atoms; int ops; int c1; int diagnostic; int default_auto; } mols[] = {
         {"water", 3, 4, 1, 0, 1}, {"ammonia", 4, 6, 1, 0, 0}, {"methane", 5, 24, 1, 0, 0},
         {"ethylene", 6, 8, 1, 0, 0}, {"ethane", 8, 12, 0, 1, 0}, {"benzene", 12, 24, 0, 1, 0}};
@@ -1599,6 +1709,19 @@ int main(void)
     counters c[6];
     orbit_job jobs[N_MOLECULE_JOBS + 1 + sizeof(files) / sizeof(files[0])] = {{0}};
     memset(c, 0, sizeof(c));
+    if (quick_only) return test_quick_orbit_subset();
+    if (benzene_only) {
+        orbit_job job = {0};
+        job.kind = ORBIT_JOB_MOLECULE;
+        job.name = "benzene";
+        job.expect_atoms = 12;
+        job.expect_ops = 24;
+        job.wfn = molecule_wfn("benzene", 0);
+        CHECK(job.wfn != NULL, "benzene: native RHF preparation");
+        run_orbit_jobs(&job, 1, c1_diagnostic_enabled);
+        if (emit_orbit_job(&job)) return 1;
+        return 0;
+    }
     if (test_b48()) return 1;
     fflush(stdout);
     printf("automatic symmetry orbit checks; small C1 parity retained; historical ethane/benzene C1 diagnostic %s\n",
@@ -1608,6 +1731,7 @@ int main(void)
     /* Fill the function-local cache and capture its immutable WFN handles
      * before workers start. No parallel task consults or mutates the cache. */
     for (size_t i = 0; i < sizeof(mols) / sizeof(mols[0]); ++i) {
+        if (without_benzene && strcmp(mols[i].name, "benzene") == 0) continue;
         jobs[i].wfn = molecule_wfn(mols[i].name, 0);
         CHECK(jobs[i].wfn != NULL, "%s: native RHF preparation", mols[i].name);
         jobs[i].kind = ORBIT_JOB_MOLECULE;
@@ -1639,14 +1763,23 @@ int main(void)
         job->reference_kind = files[i].reference_kind;
     }
 
-    run_orbit_jobs(jobs, (int32_t)(sizeof(jobs) / sizeof(jobs[0])), c1_diagnostic_enabled);
+    if (without_benzene) {
+        run_orbit_jobs(jobs, 5, c1_diagnostic_enabled);
+        run_orbit_jobs(&jobs[ROTATED_METHANE_JOB],
+                       (int32_t)(sizeof(jobs) / sizeof(jobs[0])) - ROTATED_METHANE_JOB,
+                       c1_diagnostic_enabled);
+    } else {
+        run_orbit_jobs(jobs, (int32_t)(sizeof(jobs) / sizeof(jobs[0])), c1_diagnostic_enabled);
+    }
     for (int i = 0; i < N_MOLECULE_JOBS; ++i) {
+        if (without_benzene && i == 5) continue;
         if (emit_orbit_job(&jobs[i])) return 1;
         c[i] = jobs[i].molecule_result;
     }
     /* the box: the group maps the box of the search onto itself for water (4 of 4), methane (24 of 24), ethylene (8 of 8); of
      * the 6 operations of ammonia the box takes 2, of the 12 of ethane 4, and of benzene 8 of 24. */
     for (int i = 0; i < 6; ++i) {
+        if (without_benzene && i == 5) continue;
         /* what the mesh costs: its orbits, against the box's own share of the group */
         CHECK((double)c[i].faces_sym * (double)c[i].box_ops <= 1.3 * (double)c[i].faces_off,
               "%s: the mesh costs %lld, the box group has %d operations", mols[i].name, (long long)c[i].faces_sym, (int)c[i].box_ops);
