@@ -16,7 +16,7 @@ cmake --install build-msvc --config RelWithDebInfo --prefix $aimPrefix
 & "$aimPrefix/bin/aim.exe" --version
 ```
 
-The installed `bin` directory contains `aim.exe` and `aim.dll` together. The static library and CMake package are in `lib`, the public headers in `include`, and the hosted source in `share/aim/hosted`. Keep the installed tree together when moving it. For a binary package with a static HDF5 development dependency, preserve the complete compatible HDF5 prefix under `lib/aim/hdf5-static/`, including the original config, headers and library files and the HDF5 license notices. Install the appropriate Visual C++ runtime for the compiler used to build the package.
+The installed `bin` directory contains `aim.exe` and `aim.dll` together. The static library and CMake package are in `lib`, the public headers in `include`, and the hosted source in `share/aim/hosted`. Keep the installed tree together when moving it. For a binary package with a static HDF5 development dependency, preserve the complete compatible HDF5 prefix under `lib/aim/hdf5-static/`, including the original config, headers and library files and the HDF5 license notices. A bundled static zlib development prefix belongs in `lib/aim/hdf5-static/deps/zlib/`. For a separate HDF5 installation that requires zlib, set `-DZLIB_ROOT` to the compatible zlib prefix when configuring AIM. Install the appropriate Visual C++ runtime for the compiler used to build the package.
 
 Run the included examples:
 
