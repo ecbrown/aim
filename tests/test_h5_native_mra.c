@@ -513,11 +513,103 @@ static int run_rejection_fixture(const char *path, native_mra_fixture_kind kind,
     return 0;
 }
 
-int main(void)
+static int run_writer_artifact_probe(const char *path)
+{
+    int32_t status = AIM_ERR_PARSE;
+    aim_native_mra_density *density = aim_h5_load_native_mra_density(path, 7, &status);
+    if (!density || status != AIM_OK) {
+        fprintf(stderr, "native MRA writer artifact did not load: status=%d path=%s\n", status, path);
+        aim_native_mra_density_destroy(density);
+        return 1;
+    }
+
+    aim_native_mra_density_info info;
+    if (aim_native_mra_density_get_info(density, &info) != AIM_OK || info.state_id != 7 ||
+        info.basis_order != 4 || info.n_centers <= 0 || info.n_nodes <= 0 || info.n_coeff_nodes <= 0 ||
+        !close_enough(info.mra_threshold, 1.0e-12, 1.0e-24) || info.native_orbitals_in_file != 0 ||
+        info.native_orbital_count_in_file != 0 || info.pair_density_available != 0 ||
+        info.integrals_available != 0 || info.bie_available != 0) {
+        fprintf(stderr, "native MRA writer artifact metadata mismatch\n");
+        aim_native_mra_density_destroy(density);
+        return 1;
+    }
+    for (size_t d = 0u; d < 3u; ++d) {
+        if (info.cell_bohr[2u * d] != -1.0 || info.cell_bohr[2u * d + 1u] != 1.0 ||
+            info.boundary_condition_codes[2u * d] != 2 || info.boundary_condition_codes[2u * d + 1u] != 2) {
+            fprintf(stderr, "native MRA writer artifact cell or BC metadata mismatch\n");
+            aim_native_mra_density_destroy(density);
+            return 1;
+        }
+    }
+
+    aim_density_source source;
+    if (aim_native_mra_density_as_source(density, &source) != AIM_OK || !source.eval ||
+        source.n_scratch != 0 || source.n_centers != info.n_centers || !source.center_xyz) {
+        fprintf(stderr, "native MRA writer artifact source adapter mismatch\n");
+        aim_native_mra_density_destroy(density);
+        return 1;
+    }
+    const double probes[2][3] = {{0.25, -0.5, 0.75}, {-0.75, 0.25, -0.5}};
+    const double expected_rho[2] = {2.903515625, 1.37578125};
+    const double expected_grad[2][3] = {{0.2625, -0.5375, 0.796875}, {0.0875, -0.54375, 0.71875}};
+    const double expected_hess[9] = {0.25, 0.1, 0.0, 0.1, 0.125, 0.0, 0.0, 0.0, 0.0625};
+    double rho_values[2] = {0.0, 0.0};
+    for (size_t p = 0u; p < 2u; ++p) {
+        double grad[3] = {0.0, 0.0, 0.0};
+        double hess[9] = {0.0};
+        if (source.eval(source.user, probes[p], 2, NULL, &rho_values[p], grad, hess) != AIM_OK ||
+            !close_enough(rho_values[p], expected_rho[p], 1.0e-10)) {
+            fprintf(stderr, "native MRA writer artifact density mismatch at probe %zu\n", p);
+            aim_native_mra_density_destroy(density);
+            return 1;
+        }
+        for (size_t d = 0u; d < 3u; ++d) {
+            if (!close_enough(grad[d], expected_grad[p][d], 1.0e-10)) {
+                fprintf(stderr, "native MRA writer artifact gradient mismatch at probe %zu\n", p);
+                aim_native_mra_density_destroy(density);
+                return 1;
+            }
+        }
+        for (size_t d = 0u; d < 9u; ++d) {
+            if (!close_enough(hess[d], expected_hess[d], 1.0e-10)) {
+                fprintf(stderr, "native MRA writer artifact Hessian mismatch at probe %zu\n", p);
+                aim_native_mra_density_destroy(density);
+                return 1;
+            }
+        }
+    }
+
+    double rho = 0.0;
+    const double upper_corner[3] = {1.0, 1.0, 1.0};
+    if (source.eval(source.user, upper_corner, 0, NULL, &rho, NULL, NULL) != AIM_OK) {
+        fprintf(stderr, "native MRA writer artifact rejected the closed cell boundary\n");
+        aim_native_mra_density_destroy(density);
+        return 1;
+    }
+    const double outside[3] = {1.0001, 0.0, 0.0};
+    if (source.eval(source.user, outside, 0, NULL, &rho, NULL, NULL) != AIM_ERR_RANGE) {
+        fprintf(stderr, "native MRA writer artifact accepted a point outside its closed cell\n");
+        aim_native_mra_density_destroy(density);
+        return 1;
+    }
+    printf("native MRA writer probe passed: path=%s state_id=7 basis_order=4 nodes=%lld coefficient_nodes=%lld "
+           "rho_a=%.12g rho_b=%.12g\n",
+           path, (long long)info.n_nodes, (long long)info.n_coeff_nodes, rho_values[0], rho_values[1]);
+    aim_native_mra_density_destroy(density);
+    return 0;
+}
+
+int main(int argc, char **argv)
 {
 #ifndef AIM_BINARY_DIR
 #define AIM_BINARY_DIR "."
 #endif
+    if (argc == 3 && strcmp(argv[1], "--writer-probe") == 0)
+        return run_writer_artifact_probe(argv[2]);
+    if (argc != 1) {
+        fprintf(stderr, "usage: %s [--writer-probe ARTIFACT.aimh5]\n", argv[0]);
+        return 2;
+    }
     char path[1024];
     const struct {
         native_mra_fixture_kind kind;
@@ -552,8 +644,13 @@ int main(void)
 
 #else
 
-int main(void)
+int main(int argc, char **argv)
 {
+    (void)argv;
+    if (argc != 1) {
+        fprintf(stderr, "native MRA writer artifact probe requires an HDF5-enabled build\n");
+        return 2;
+    }
     int32_t status = AIM_OK;
     aim_native_mra_density *density = aim_h5_load_native_mra_density("native-mra-unavailable.aimh5", 0, &status);
     if (density || status != AIM_ERR_UNSUPPORTED) {
