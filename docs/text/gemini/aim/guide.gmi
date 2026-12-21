@@ -37,11 +37,16 @@ Compatible molecular WFX exports are also usable in AIMAll, critic2,
 and Multiwfn. Keep the native archive for state identity, RDMs, and
 fields needed by a more detailed analysis.
 
-AIM 0.0.1 is a standalone library and CLI. External QC integrations are
-planned for the next release, 0.0.2, starting with standard DIRAC. The
+AIM 0.0.4 is released. Its scope includes general canonical scalar
+and four-component BIE, verified native integral/libcint and finite-basis
+atomic/FCI controls, symmetry, bounded H4 anchors and spatial DVR, the
+harness, and the rolling AIM Test Zoo. Full nonlinear HF/GASSCF/KR,
+complete relativistic atomic spectra, adaptive nuclear packet/EM/spacetime,
+and sparse linear-scaling QC are later milestones. The latest published
+version is 0.0.4. The QC integrations are previews pending qualification. The
 contributor guide gives the clean-checkout commands.
 CASSCF is the case with one active subspace and full configuration
 interaction within it. Keep the state and native molecular result so
 the independent AIM result and the basin sum can both be checked.
 
-AIM is free software under MIT. Text and figures are CC BY 4.0, Eric Brown.
+AIM is free software under MIT. Text and figures are CC BY 4.0, Eric C. Brown.

@@ -1,139 +1,140 @@
 species	rung	quantity	unit	value
-all	setup	AIM context workers	threads	2
+all	setup	AIM context workers per species	threads	1
+all	setup	Actual outer species concurrency	jobs	2
 all	setup	OPENBLAS_NUM_THREADS	requested threads	1
 all	setup	MKL_NUM_THREADS	requested threads	1
 all	setup	BLIS_NUM_THREADS	requested threads	1
 all	setup	VECLIB_MAXIMUM_THREADS	requested threads	1
-all	setup	OMP_NUM_THREADS	requested threads	32
+all	setup	OMP_NUM_THREADS	requested threads	8
 H2+	ref	Dissociation energy	cm^-1	21379.360000000001
-H2+	ref	Threshold-derived reference	Ha	-0.59714478584184671
+H2+	ref	Threshold-derived reference	Ha	-0.59714478584187325
 H2+	ref	Measured fundamental interval	cm^-1	2191.1266139999998
 H2+	ref	Variational mean separation	bohr	2.0639138670000001
-H2+	GTO	Nonrelativistic NEO-FCI energy	Ha	-0.54735419846926969
-H2+	GTO	Dirac-Coulomb-Gaunt NEO-FCI energy	Ha	-0.54735937504822019
-H2+	Pauli	Nuclear shielding A	ppm	11.302970318219471
-H2+	Pauli	Nuclear shielding B	ppm	11.302970318219474
-H2+	Pauli	Electron g-factor fractional reduction	ppm	20.355277984557336
-H2+	Pauli	Ground energy	Ha	-0.59713906307236553
+H2+	GTO	Nonrelativistic NEO-FCI energy	Ha	-0.54735419846925604
+H2+	GTO	Dirac-Coulomb-Gaunt NEO-FCI energy	Ha	-0.5473593750483543
+H2+	Pauli	Nuclear shielding A	ppm	11.302970218957565
+H2+	Pauli	Nuclear shielding B	ppm	11.302970218957553
+H2+	Pauli	Electron g-factor fractional reduction	ppm	20.355278040850489
+H2+	Pauli	Ground energy	Ha	-0.59713906307236031
 H2+	Pauli	Nuclear radial basis size	modes	23
 H2+	Pauli	Electronic radial basis size	functions	12
 H2+	Pauli	Electronic angular basis size	functions	8
-H2+	0	Ground energy	Ha	-0.60263418889116571
-H2+	1	Ground energy	Ha	-0.60264155448258627
-H2+	2	Ground energy	Ha	-0.59713841425279623
-H2+	3	Ground energy	Ha	-0.59714566743043607
-H2+	0	Absolute energy difference from reference	Ha	0.0054894030493189971
-H2+	1	Absolute energy difference from reference	Ha	0.0054967686407395577
-H2+	2	Absolute energy difference from reference	Ha	6.3715890504800754e-06
-H2+	3	Absolute energy difference from reference	Ha	8.8158858935205586e-07
+H2+	0	Ground energy	Ha	-0.60263418912488875
+H2+	1	Ground energy	Ha	-0.60264155482470261
+H2+	2	Ground energy	Ha	-0.5971384145415275
+H2+	3	Ground energy	Ha	-0.59714567177687328
+H2+	0	Absolute energy difference from reference	Ha	0.0054894032830155037
+H2+	1	Absolute energy difference from reference	Ha	0.0054967689828293587
+H2+	2	Absolute energy difference from reference	Ha	6.3713003457532835e-06
+H2+	3	Absolute energy difference from reference	Ha	8.8593500002787096e-07
 H2+	0	Fundamental vibrational interval	cm^-1	unavailable
 H2+	1	Fundamental vibrational interval	cm^-1	unavailable
-H2+	2	Fundamental vibrational interval	cm^-1	2191.3141596013952
-H2+	3	Fundamental vibrational interval	cm^-1	2191.3504758283757
+H2+	2	Fundamental vibrational interval	cm^-1	2191.3141221460751
+H2+	3	Fundamental vibrational interval	cm^-1	2191.3504538487573
 H2+	0	Mean internuclear separation	bohr	2
 H2+	1	Mean internuclear separation	bohr	2
-H2+	2	Mean internuclear separation	bohr	2.06391732987393
-H2+	3	Mean internuclear separation	bohr	2.0638802363617801
+H2+	2	Mean internuclear separation	bohr	2.0639173374887996
+H2+	3	Mean internuclear separation	bohr	2.063880240435028
 H2+	0	Mean inverse separation	bohr^-1	0.5
 H2+	1	Mean inverse separation	bohr^-1	0.5
-H2+	2	Mean inverse separation	bohr^-1	0.49070752792385763
-H2+	3	Mean inverse separation	bohr^-1	0.49071646786872997
-H2+	0	Electronic marginal population A	electron	0.50000000000000699
-H2+	1	Electronic marginal population A	electron	0.49999999999999156
-H2+	2	Electronic marginal population A	electron	0.49999999991424104
-H2+	3	Electronic marginal population A	electron	0.49999999991421096
-H2+	0	Electronic marginal population B	electron	0.49999999999999922
-H2+	1	Electronic marginal population B	electron	0.50000000000000622
-H2+	2	Electronic marginal population B	electron	0.49999999991424132
-H2+	3	Electronic marginal population B	electron	0.49999999991421157
-H2+	0	Axial Stark energy coefficient	Ha per squared atomic field unit	-2.5388183389485341
-H2+	1	Axial Stark energy coefficient	Ha per squared atomic field unit	-2.5388371802659293
-H2+	2	Axial Stark energy coefficient	Ha per squared atomic field unit	-2.9175906793854622
-H2+	3	Axial Stark energy coefficient	Ha per squared atomic field unit	-2.917466738083796
-H2+	0	Regional A axial Stark coefficient	Ha per squared atomic field unit	-1.2694090187476137
-H2+	1	Regional A axial Stark coefficient	Ha per squared atomic field unit	-1.2694183931238889
-H2+	2	Regional A axial Stark coefficient	Ha per squared atomic field unit	-1.4587953483732874
-H2+	3	Regional A axial Stark coefficient	Ha per squared atomic field unit	-1.4587333724280782
-H2+	0	Regional B axial Stark coefficient	Ha per squared atomic field unit	-1.2694093348697422
-H2+	1	Regional B axial Stark coefficient	Ha per squared atomic field unit	-1.269418839947023
-H2+	2	Regional B axial Stark coefficient	Ha per squared atomic field unit	-1.4587953484079819
-H2+	3	Regional B axial Stark coefficient	Ha per squared atomic field unit	-1.4587333723517504
-H2+	0	Regional energy closure residual	Ha	5.5511151231257827e-14
-H2+	1	Regional energy closure residual	Ha	2.1216362000586741e-13
-H2+	2	Regional energy closure residual	Ha	2.0490809049533709e-10
-H2+	3	Regional energy closure residual	Ha	4.2004588696187284e-10
-H2+	0	Transverse electronic polarizability	bohr^3	1.7576611782699203
-H2+	1	Transverse electronic polarizability	bohr^3	1.7576012315001499
-H2+	2	Transverse electronic polarizability	bohr^3	1.8337846406871028
-H2+	3	Transverse electronic polarizability	bohr^3	1.8336840865715043
-H2+	0	Clamped electronic shielding A	ppm	11.429366905421006
-H2+	1	Clamped electronic shielding A	ppm	11.429869635099324
-H2+	2	Clamped electronic shielding A	ppm	11.33657848241581
-H2+	3	Clamped electronic shielding A	ppm	11.337188262298332
-H2+	0	Clamped electronic shielding B	ppm	11.429366905596151
-H2+	1	Clamped electronic shielding B	ppm	11.42986963526249
-H2+	2	Clamped electronic shielding B	ppm	11.336578482413699
-H2+	3	Clamped electronic shielding B	ppm	11.337188262297959
+H2+	2	Mean inverse separation	bohr^-1	0.49070752616476387
+H2+	3	Mean inverse separation	bohr^-1	0.49071646692637233
+H2+	0	Electronic marginal population A	electron	0.49999999999999972
+H2+	1	Electronic marginal population A	electron	0.49999999999999145
+H2+	2	Electronic marginal population A	electron	0.49999999999996825
+H2+	3	Electronic marginal population A	electron	0.49999999999996886
+H2+	0	Electronic marginal population B	electron	0.49999999999999939
+H2+	1	Electronic marginal population B	electron	0.49999999999999717
+H2+	2	Electronic marginal population B	electron	0.49999999999996841
+H2+	3	Electronic marginal population B	electron	0.49999999999996858
+H2+	0	Axial Stark energy coefficient	Ha per squared atomic field unit	-2.5388251600985772
+H2+	1	Axial Stark energy coefficient	Ha per squared atomic field unit	-2.5388440046733072
+H2+	2	Axial Stark energy coefficient	Ha per squared atomic field unit	-2.9173323449245361
+H2+	3	Axial Stark energy coefficient	Ha per squared atomic field unit	-2.9172084308429063
+H2+	0	Regional A axial Stark coefficient	Ha per squared atomic field unit	-1.2694125800494322
+H2+	1	Regional A axial Stark coefficient	Ha per squared atomic field unit	-1.2694220035348478
+H2+	2	Regional A axial Stark coefficient	Ha per squared atomic field unit	-1.4586661724549927
+H2+	3	Regional A axial Stark coefficient	Ha per squared atomic field unit	-1.4586042154143439
+H2+	0	Regional B axial Stark coefficient	Ha per squared atomic field unit	-1.2694125800491851
+H2+	1	Regional B axial Stark coefficient	Ha per squared atomic field unit	-1.2694220035344577
+H2+	2	Regional B axial Stark coefficient	Ha per squared atomic field unit	-1.458666172454939
+H2+	3	Regional B axial Stark coefficient	Ha per squared atomic field unit	-1.4586042154144709
+H2+	0	Regional energy closure residual	Ha	4.7073456244106637e-14
+H2+	1	Regional energy closure residual	Ha	2.3959980666177216e-09
+H2+	2	Regional energy closure residual	Ha	1.4604317755129159e-11
+H2+	3	Regional energy closure residual	Ha	1.4091394717752337e-11
+H2+	0	Transverse electronic polarizability	bohr^3	1.7576485394865853
+H2+	1	Transverse electronic polarizability	bohr^3	1.7575886058899008
+H2+	2	Transverse electronic polarizability	bohr^3	1.8337700926511966
+H2+	3	Transverse electronic polarizability	bohr^3	1.8336695349547281
+H2+	0	Clamped electronic shielding A	ppm	11.429428886157062
+H2+	1	Clamped electronic shielding A	ppm	11.429926836641071
+H2+	2	Clamped electronic shielding A	ppm	11.336628883050654
+H2+	3	Clamped electronic shielding A	ppm	11.337231979562576
+H2+	0	Clamped electronic shielding B	ppm	11.429428886156648
+H2+	1	Clamped electronic shielding B	ppm	11.429926836641567
+H2+	2	Clamped electronic shielding B	ppm	11.336628883050706
+H2+	3	Clamped electronic shielding B	ppm	11.337231979562548
 H2+	0	Pauli diamagnetic contribution A	ppm	unavailable
 H2+	1	Pauli diamagnetic contribution A	ppm	unavailable
-H2+	2	Pauli diamagnetic contribution A	ppm	14.958245211075894
-H2+	3	Pauli diamagnetic contribution A	ppm	14.958582964605304
+H2+	2	Pauli diamagnetic contribution A	ppm	14.958245178708577
+H2+	3	Pauli diamagnetic contribution A	ppm	14.958582947294463
 H2+	0	Pauli diamagnetic contribution B	ppm	unavailable
 H2+	1	Pauli diamagnetic contribution B	ppm	unavailable
-H2+	2	Pauli diamagnetic contribution B	ppm	14.958245211075898
-H2+	3	Pauli diamagnetic contribution B	ppm	14.958582964605313
+H2+	2	Pauli diamagnetic contribution B	ppm	14.958245178708587
+H2+	3	Pauli diamagnetic contribution B	ppm	14.958582947294458
 H2+	0	Projected energy residual	Ha	unavailable
 H2+	1	Projected energy residual	Ha	unavailable
-H2+	2	Projected energy residual	Ha	3.4416913763379853e-15
-H2+	3	Projected energy residual	Ha	1.3322676295501878e-15
+H2+	2	Projected energy residual	Ha	1.1679546219056647e-13
+H2+	3	Projected energy residual	Ha	4.8361314952671819e-13
 H2+	0	Joint saddle separation	bohr	unavailable
 H2+	1	Joint saddle separation	bohr	unavailable
-H2+	2	Joint saddle separation	bohr	1.9394150126679457
-H2+	3	Joint saddle separation	bohr	1.9393722977785459
+H2+	2	Joint saddle separation	bohr	1.9394150219406869
+H2+	3	Joint saddle separation	bohr	1.9393723035608792
 H2+	0	Joint saddle axial coordinate	bohr	unavailable
 H2+	1	Joint saddle axial coordinate	bohr	unavailable
-H2+	2	Joint saddle axial coordinate	bohr	0
-H2+	3	Joint saddle axial coordinate	bohr	0
+H2+	2	Joint saddle axial coordinate	bohr	-1.7301103757135911e-16
+H2+	3	Joint saddle axial coordinate	bohr	7.7530138255795972e-16
 H2+	0	Joint population A	electron	unavailable
 H2+	1	Joint population A	electron	unavailable
-H2+	2	Joint population A	electron	0.49999999991424104
-H2+	3	Joint population A	electron	0.49999999991421096
+H2+	2	Joint population A	electron	0.49999999999996825
+H2+	3	Joint population A	electron	0.49999999999996886
 H2+	0	Joint population B	electron	unavailable
 H2+	1	Joint population B	electron	unavailable
-H2+	2	Joint population B	electron	0.49999999991424132
-H2+	3	Joint population B	electron	0.49999999991421157
-H2+	0	Conditional population A at the comparator geometry	electron	0.50000000000000699
-H2+	1	Conditional population A at the comparator geometry	electron	0.49999999999999156
-H2+	2	Conditional population A at the comparator geometry	electron	0.49999999993448879
-H2+	3	Conditional population A at the comparator geometry	electron	0.49999999993444894
-H2+	0	Conditional population B at the comparator geometry	electron	0.49999999999999922
-H2+	1	Conditional population B at the comparator geometry	electron	0.50000000000000622
-H2+	2	Conditional population B at the comparator geometry	electron	0.49999999993448385
-H2+	3	Conditional population B at the comparator geometry	electron	0.49999999993445032
-H2+	0	BCP on the comparator line	bohr	8.1772668636403975e-12
-H2+	1	BCP on the comparator line	bohr	2.7257556212134658e-12
-H2+	2	BCP on the comparator line	bohr	1.3969838619232177e-10
-H2+	3	BCP on the comparator line	bohr	1.3969838619232177e-10
-H2+	0	Coherent event time	atomic time unit	3.6101977922371571
-H2+	1	Coherent event time	atomic time unit	3.6102891799106813
-H2+	2	Coherent event time	atomic time unit	314.65131848797921
-H2+	3	Coherent event time	atomic time unit	314.64610391877727
-H2+	0	Coherent event axial coordinate	bohr	-8.7311491370201108e-12
-H2+	1	Coherent event axial coordinate	bohr	-8.7311491370201108e-12
-H2+	2	Coherent event axial coordinate	bohr	0
-H2+	3	Coherent event axial coordinate	bohr	0
-H2+	0	Coherent-state energy gap	Ha	0.43509979705566049
-H2+	1	Coherent-state energy gap	Ha	0.43508878332578926
-H2+	2	Coherent-state energy gap	Ha	0.0099843619555969321
-H2+	3	Coherent-state energy gap	Ha	0.0099845274245021765
+H2+	2	Joint population B	electron	0.49999999999996841
+H2+	3	Joint population B	electron	0.49999999999996858
+H2+	0	Conditional population A at the comparator geometry	electron	0.49999999999999972
+H2+	1	Conditional population A at the comparator geometry	electron	0.49999999999999145
+H2+	2	Conditional population A at the comparator geometry	electron	0.5
+H2+	3	Conditional population A at the comparator geometry	electron	0.49999999999999911
+H2+	0	Conditional population B at the comparator geometry	electron	0.49999999999999939
+H2+	1	Conditional population B at the comparator geometry	electron	0.49999999999999717
+H2+	2	Conditional population B at the comparator geometry	electron	0.500000000000001
+H2+	3	Conditional population B at the comparator geometry	electron	0.50000000000000033
+H2+	0	BCP on the comparator line	bohr	9.0858520707115531e-13
+H2+	1	BCP on the comparator line	bohr	-9.0858520707115531e-13
+H2+	2	BCP on the comparator line	bohr	-4.263256414560601e-15
+H2+	3	BCP on the comparator line	bohr	-4.263256414560601e-15
+H2+	0	Coherent event time	atomic time unit	3.6101977927712836
+H2+	1	Coherent event time	atomic time unit	3.6102891804092336
+H2+	2	Coherent event time	atomic time unit	314.65132386611157
+H2+	3	Coherent event time	atomic time unit	314.64610707464533
+H2+	0	Coherent event axial coordinate	bohr	2.1316282072803005e-15
+H2+	1	Coherent event axial coordinate	bohr	2.1316282072803005e-15
+H2+	2	Coherent event axial coordinate	bohr	-2.1997522070429903e-15
+H2+	3	Coherent event axial coordinate	bohr	2.1997126684798772e-15
+H2+	0	Coherent-state energy gap	Ha	0.43509979700838763
+H2+	1	Coherent-state energy gap	Ha	0.43508878328047573
+H2+	2	Coherent-state energy gap	Ha	0.0099843617849406652
+H2+	3	Coherent-state energy gap	Ha	0.0099845273243583943
 H2+	0	Jensen difference for the inverse separation	bohr^-1	0
 H2+	1	Jensen difference for the inverse separation	bohr^-1	0
-H2+	2	Jensen difference for the inverse separation	bohr^-1	0.0061919974199866612
-H2+	3	Jensen difference for the inverse separation	bohr^-1	0.0061922293098077286
+H2+	2	Jensen difference for the inverse separation	bohr^-1	0.0061919974485238893
+H2+	3	Jensen difference for the inverse separation	bohr^-1	0.006192229323701004
 H2+	0	Joint population sum minus one	electron	unavailable
 H2+	1	Joint population sum minus one	electron	unavailable
-H2+	2	Joint population sum minus one	electron	-1.7151768894052566e-10
-H2+	3	Joint population sum minus one	electron	-1.7157741893925049e-10
+H2+	2	Joint population sum minus one	electron	-6.3282712403633923e-14
+H2+	3	Joint population sum minus one	electron	-6.2616578588858829e-14
 H2+	0	Attractors	3D count	2
 H2+	1	Attractors	3D count	2
 H2+	2	Attractors	3D count	2
@@ -171,134 +172,134 @@ H2+	1	Coherent event signature	4D Hessian	-2
 H2+	2	Coherent event signature	4D Hessian	-2
 H2+	3	Coherent event signature	4D Hessian	-2
 HD+	ref	Dissociation energy	cm^-1	21516
-HD+	ref	Threshold-derived reference	Ha	-0.59790333733769185
+HD+	ref	Threshold-derived reference	Ha	-0.59790333733771861
 HD+	ref	Measured fundamental interval	cm^-1	1912.9945499999999
 HD+	ref	Variational mean separation	bohr	2.0548032379999999
-HD+	GTO	Nonrelativistic NEO-FCI energy	Ha	-0.55708273074700521
-HD+	GTO	Dirac-Coulomb-Gaunt NEO-FCI energy	Ha	-0.55708834309316513
-HD+	Pauli	Nuclear shielding A	ppm	11.31454755342979
-HD+	Pauli	Nuclear shielding B	ppm	11.330198201813548
-HD+	Pauli	Electron g-factor fractional reduction	ppm	20.395683700143866
-HD+	Pauli	Ground energy	Ha	-0.59789796860109123
+HD+	GTO	Nonrelativistic NEO-FCI energy	Ha	-0.55708273074633174
+HD+	GTO	Dirac-Coulomb-Gaunt NEO-FCI energy	Ha	-0.557088343092635
+HD+	Pauli	Nuclear shielding A	ppm	11.314547426382953
+HD+	Pauli	Nuclear shielding B	ppm	11.330198130469748
+HD+	Pauli	Electron g-factor fractional reduction	ppm	20.395683756280018
+HD+	Pauli	Ground energy	Ha	-0.59789796860103817
 HD+	Pauli	Nuclear radial basis size	modes	23
 HD+	Pauli	Electronic radial basis size	functions	12
 HD+	Pauli	Electronic angular basis size	functions	8
-HD+	0	Ground energy	Ha	-0.60263418889116571
-HD+	1	Ground energy	Ha	-0.60264155315997825
-HD+	2	Ground energy	Ha	-0.59789753594733652
-HD+	3	Ground energy	Ha	-0.59790480788890921
-HD+	0	Absolute energy difference from reference	Ha	0.0047308515534738582
-HD+	1	Absolute energy difference from reference	Ha	0.0047382158222863957
-HD+	2	Absolute energy difference from reference	Ha	5.8013903553311152e-06
-HD+	3	Absolute energy difference from reference	Ha	1.4705512173529556e-06
+HD+	0	Ground energy	Ha	-0.60263418912488875
+HD+	1	Ground energy	Ha	-0.60264155413592913
+HD+	2	Ground energy	Ha	-0.59789753622930408
+HD+	3	Ground energy	Ha	-0.59790481187530387
+HD+	0	Absolute energy difference from reference	Ha	0.0047308517871701428
+HD+	1	Absolute energy difference from reference	Ha	0.004738216798210515
+HD+	2	Absolute energy difference from reference	Ha	5.8011084145270786e-06
+HD+	3	Absolute energy difference from reference	Ha	1.4745375852553977e-06
 HD+	0	Fundamental vibrational interval	cm^-1	unavailable
 HD+	1	Fundamental vibrational interval	cm^-1	unavailable
-HD+	2	Fundamental vibrational interval	cm^-1	1913.1154521901969
-HD+	3	Fundamental vibrational interval	cm^-1	1913.1473737177314
+HD+	2	Fundamental vibrational interval	cm^-1	1913.1154209477725
+HD+	3	Fundamental vibrational interval	cm^-1	1913.147354259886
 HD+	0	Mean internuclear separation	bohr	2
 HD+	1	Mean internuclear separation	bohr	2
-HD+	2	Mean internuclear separation	bohr	2.0548049931647117
-HD+	3	Mean internuclear separation	bohr	2.0547678845366124
+HD+	2	Mean internuclear separation	bohr	2.0548050004726663
+HD+	3	Mean internuclear separation	bohr	2.0547678890916674
 HD+	0	Mean inverse separation	bohr^-1	0.5
 HD+	1	Mean inverse separation	bohr^-1	0.5
-HD+	2	Mean inverse separation	bohr^-1	0.49205713370704934
-HD+	3	Mean inverse separation	bohr^-1	0.49206612544562828
-HD+	0	Electronic marginal population A	electron	0.50000000000000699
-HD+	1	Electronic marginal population A	electron	0.5000000090140797
-HD+	2	Electronic marginal population A	electron	0.49965331743683139
-HD+	3	Electronic marginal population A	electron	0.49965328536039089
-HD+	0	Electronic marginal population B	electron	0.49999999999999922
-HD+	1	Electronic marginal population B	electron	0.49999999098257442
-HD+	2	Electronic marginal population B	electron	0.50034668239769442
-HD+	3	Electronic marginal population B	electron	0.50034671447405987
-HD+	0	Axial Stark energy coefficient	Ha per squared atomic field unit	-2.5388183389485341
-HD+	1	Axial Stark energy coefficient	Ha per squared atomic field unit	-2.5388371815981969
-HD+	2	Axial Stark energy coefficient	Ha per squared atomic field unit	-3.0081812141535824
-HD+	3	Axial Stark energy coefficient	Ha per squared atomic field unit	-3.0080535910192996
-HD+	0	Regional A axial Stark coefficient	Ha per squared atomic field unit	-1.2694090187476137
-HD+	1	Regional A axial Stark coefficient	Ha per squared atomic field unit	-1.2694175144656317
-HD+	2	Regional A axial Stark coefficient	Ha per squared atomic field unit	3.6958873341069731
-HD+	3	Regional A axial Stark coefficient	Ha per squared atomic field unit	3.6958309258122712
-HD+	0	Regional B axial Stark coefficient	Ha per squared atomic field unit	-1.2694093348697422
-HD+	1	Regional B axial Stark coefficient	Ha per squared atomic field unit	-1.2694195885704085
-HD+	2	Regional B axial Stark coefficient	Ha per squared atomic field unit	-6.7040685690078483
-HD+	3	Regional B axial Stark coefficient	Ha per squared atomic field unit	-6.7038845203773461
-HD+	0	Regional energy closure residual	Ha	5.5511151231257827e-14
-HD+	1	Regional energy closure residual	Ha	4.6487258487104555e-12
-HD+	2	Regional energy closure residual	Ha	1.995382747921326e-10
-HD+	3	Regional energy closure residual	Ha	1.7247968608913311e-09
-HD+	0	Transverse electronic polarizability	bohr^3	1.7576611782699203
-HD+	1	Transverse electronic polarizability	bohr^3	1.7576012395492668
-HD+	2	Transverse electronic polarizability	bohr^3	1.8243603396789594
-HD+	3	Transverse electronic polarizability	bohr^3	1.824258989377664
-HD+	0	Clamped electronic shielding A	ppm	11.429366905421006
-HD+	1	Clamped electronic shielding A	ppm	11.42986970766613
-HD+	2	Clamped electronic shielding A	ppm	11.355023661024571
-HD+	3	Clamped electronic shielding A	ppm	11.355634735825934
-HD+	0	Clamped electronic shielding B	ppm	11.429366905596151
-HD+	1	Clamped electronic shielding B	ppm	11.42981996258516
-HD+	2	Clamped electronic shielding B	ppm	11.355023661021772
-HD+	3	Clamped electronic shielding B	ppm	11.355585915655604
+HD+	2	Mean inverse separation	bohr^-1	0.49205713200049472
+HD+	3	Mean inverse separation	bohr^-1	0.49206612437817926
+HD+	0	Electronic marginal population A	electron	0.49999999999999972
+HD+	1	Electronic marginal population A	electron	0.50000000469404005
+HD+	2	Electronic marginal population A	electron	0.49965311950956398
+HD+	3	Electronic marginal population A	electron	0.49965308960313559
+HD+	0	Electronic marginal population B	electron	0.49999999999999939
+HD+	1	Electronic marginal population B	electron	0.49999999530272349
+HD+	2	Electronic marginal population B	electron	0.50034688049033005
+HD+	3	Electronic marginal population B	electron	0.50034691039675838
+HD+	0	Axial Stark energy coefficient	Ha per squared atomic field unit	-2.5388251600985772
+HD+	1	Axial Stark energy coefficient	Ha per squared atomic field unit	-2.5388440054559993
+HD+	2	Axial Stark energy coefficient	Ha per squared atomic field unit	-3.0078349282610013
+HD+	3	Axial Stark energy coefficient	Ha per squared atomic field unit	-3.0077073307958133
+HD+	0	Regional A axial Stark coefficient	Ha per squared atomic field unit	-1.2694125800494322
+HD+	1	Regional A axial Stark coefficient	Ha per squared atomic field unit	-1.2694217792682323
+HD+	2	Regional A axial Stark coefficient	Ha per squared atomic field unit	3.6822417408525117
+HD+	3	Regional A axial Stark coefficient	Ha per squared atomic field unit	3.6820924074644878
+HD+	0	Regional B axial Stark coefficient	Ha per squared atomic field unit	-1.2694125800491851
+HD+	1	Regional B axial Stark coefficient	Ha per squared atomic field unit	-1.269422228583871
+HD+	2	Regional B axial Stark coefficient	Ha per squared atomic field unit	-6.6900766691120541
+HD+	3	Regional B axial Stark coefficient	Ha per squared atomic field unit	-6.6897997382736998
+HD+	0	Regional energy closure residual	Ha	4.7073456244106637e-14
+HD+	1	Regional energy closure residual	Ha	2.3961037598496659e-09
+HD+	2	Regional energy closure residual	Ha	1.4588330543574557e-12
+HD+	3	Regional energy closure residual	Ha	1.3398615550386239e-11
+HD+	0	Transverse electronic polarizability	bohr^3	1.7576485394865853
+HD+	1	Transverse electronic polarizability	bohr^3	1.7575886103181619
+HD+	2	Transverse electronic polarizability	bohr^3	1.8243459967231459
+HD+	3	Transverse electronic polarizability	bohr^3	1.824244635494731
+HD+	0	Clamped electronic shielding A	ppm	11.429428886157062
+HD+	1	Clamped electronic shielding A	ppm	11.429926874398285
+HD+	2	Clamped electronic shielding A	ppm	11.355074780195674
+HD+	3	Clamped electronic shielding A	ppm	11.355679457573292
+HD+	0	Clamped electronic shielding B	ppm	11.429428886156648
+HD+	1	Clamped electronic shielding B	ppm	11.4299262009353
+HD+	2	Clamped electronic shielding B	ppm	11.355074780195721
+HD+	3	Clamped electronic shielding B	ppm	11.355679547188137
 HD+	0	Pauli diamagnetic contribution A	ppm	unavailable
 HD+	1	Pauli diamagnetic contribution A	ppm	unavailable
-HD+	2	Pauli diamagnetic contribution A	ppm	14.979743503711703
-HD+	3	Pauli diamagnetic contribution A	ppm	14.980081829544888
+HD+	2	Pauli diamagnetic contribution A	ppm	14.979743471418608
+HD+	3	Pauli diamagnetic contribution A	ppm	14.980081838098148
 HD+	0	Pauli diamagnetic contribution B	ppm	unavailable
 HD+	1	Pauli diamagnetic contribution B	ppm	unavailable
-HD+	2	Pauli diamagnetic contribution B	ppm	14.985834319869866
-HD+	3	Pauli diamagnetic contribution B	ppm	14.986173326516013
+HD+	2	Pauli diamagnetic contribution B	ppm	14.985834287893917
+HD+	3	Pauli diamagnetic contribution B	ppm	14.986173301882262
 HD+	0	Projected energy residual	Ha	unavailable
 HD+	1	Projected energy residual	Ha	unavailable
-HD+	2	Projected energy residual	Ha	2.2204460492503131e-15
-HD+	3	Projected energy residual	Ha	2.2204460492503131e-15
+HD+	2	Projected energy residual	Ha	1.5010215292932116e-13
+HD+	3	Projected energy residual	Ha	6.0040861171728466e-13
 HD+	0	Joint saddle separation	bohr	unavailable
 HD+	1	Joint saddle separation	bohr	unavailable
-HD+	2	Joint saddle separation	bohr	1.9493882736795149
-HD+	3	Joint saddle separation	bohr	1.9493454031058999
+HD+	2	Joint saddle separation	bohr	1.9493883524015654
+HD+	3	Joint saddle separation	bohr	1.9493454790597824
 HD+	0	Joint saddle axial coordinate	bohr	unavailable
 HD+	1	Joint saddle axial coordinate	bohr	unavailable
-HD+	2	Joint saddle axial coordinate	bohr	-0.00010891581852324313
-HD+	3	Joint saddle axial coordinate	bohr	-0.00010891829343931772
+HD+	2	Joint saddle axial coordinate	bohr	-0.00010891606437911364
+HD+	3	Joint saddle axial coordinate	bohr	-0.00010892064766639139
 HD+	0	Joint population A	electron	unavailable
 HD+	1	Joint population A	electron	unavailable
-HD+	2	Joint population A	electron	0.49970623925013558
-HD+	3	Joint population A	electron	0.4997062063209613
+HD+	2	Joint population A	electron	0.49970908315895801
+HD+	3	Joint population A	electron	0.49970905246519259
 HD+	0	Joint population B	electron	unavailable
 HD+	1	Joint population B	electron	unavailable
-HD+	2	Joint population B	electron	0.50029376058438901
-HD+	3	Joint population B	electron	0.50029379351349412
-HD+	0	Conditional population A at the comparator geometry	electron	0.50000000000000699
-HD+	1	Conditional population A at the comparator geometry	electron	0.5000000090140797
-HD+	2	Conditional population A at the comparator geometry	electron	0.49974726902684907
-HD+	3	Conditional population A at the comparator geometry	electron	0.49974713798126047
-HD+	0	Conditional population B at the comparator geometry	electron	0.49999999999999922
-HD+	1	Conditional population B at the comparator geometry	electron	0.49999999098257442
-HD+	2	Conditional population B at the comparator geometry	electron	0.50025273084212385
-HD+	3	Conditional population B at the comparator geometry	electron	0.50025286188763607
-HD+	0	BCP on the comparator line	bohr	8.1772668636403975e-12
-HD+	1	BCP on the comparator line	bohr	1.7000537809508388e-08
-HD+	2	BCP on the comparator line	bohr	-0.00024172780103981492
-HD+	3	BCP on the comparator line	bohr	-0.00024185855872929093
-HD+	0	Coherent event time	atomic time unit	3.6101977922371571
-HD+	1	Coherent event time	atomic time unit	3.6102889196871888
-HD+	2	Coherent event time	atomic time unit	360.40683731376231
-HD+	3	Coherent event time	atomic time unit	360.40082380066917
-HD+	0	Coherent event axial coordinate	bohr	-8.7311491370201108e-12
-HD+	1	Coherent event axial coordinate	bohr	-6.5483618527650833e-10
-HD+	2	Coherent event axial coordinate	bohr	-0.00024543691203938116
-HD+	3	Coherent event axial coordinate	bohr	-0.00024546330133907958
-HD+	0	Coherent-state energy gap	Ha	0.43509979705566049
-HD+	1	Coherent-state energy gap	Ha	0.43508878330005407
-HD+	2	Coherent-state energy gap	Ha	0.0087167953777047558
-HD+	3	Coherent-state energy gap	Ha	0.0087169408228859879
+HD+	2	Joint population B	electron	0.50029091684090765
+HD+	3	Joint population B	electron	0.50029094753469416
+HD+	0	Conditional population A at the comparator geometry	electron	0.49999999999999972
+HD+	1	Conditional population A at the comparator geometry	electron	0.50000000469404005
+HD+	2	Conditional population A at the comparator geometry	electron	0.49974707112966399
+HD+	3	Conditional population A at the comparator geometry	electron	0.49974694222220806
+HD+	0	Conditional population B at the comparator geometry	electron	0.49999999999999939
+HD+	1	Conditional population B at the comparator geometry	electron	0.49999999530272349
+HD+	2	Conditional population B at the comparator geometry	electron	0.50025292887033479
+HD+	3	Conditional population B at the comparator geometry	electron	0.50025305777778983
+HD+	0	BCP on the comparator line	bohr	9.0858520707115531e-13
+HD+	1	BCP on the comparator line	bohr	8.8596143541508352e-09
+HD+	2	BCP on the comparator line	bohr	-0.00024172776485755773
+HD+	3	BCP on the comparator line	bohr	-0.00024186071408252016
+HD+	0	Coherent event time	atomic time unit	3.6101977927712836
+HD+	1	Coherent event time	atomic time unit	3.6102890448566991
+HD+	2	Coherent event time	atomic time unit	360.40684319934286
+HD+	3	Coherent event time	atomic time unit	360.40082746606117
+HD+	0	Coherent event axial coordinate	bohr	2.1316282072803005e-15
+HD+	1	Coherent event axial coordinate	bohr	-3.3961740086851928e-10
+HD+	2	Coherent event axial coordinate	bohr	-0.00024543703483400757
+HD+	3	Coherent event axial coordinate	bohr	-0.00024546551655856052
+HD+	0	Coherent-state energy gap	Ha	0.43509979700838763
+HD+	1	Coherent-state energy gap	Ha	0.43508878326706646
+HD+	2	Coherent-state energy gap	Ha	0.0087167952353561784
+HD+	3	Coherent-state energy gap	Ha	0.0087169407342319039
 HD+	0	Jensen difference for the inverse separation	bohr^-1	0
 HD+	1	Jensen difference for the inverse separation	bohr^-1	0
-HD+	2	Jensen difference for the inverse separation	bohr^-1	0.0053929474088409979
-HD+	3	Jensen difference for the inverse separation	bohr^-1	0.0053931501058768205
+HD+	2	Jensen difference for the inverse separation	bohr^-1	0.00539294743311719
+HD+	3	Jensen difference for the inverse separation	bohr^-1	0.0053931501172952423
 HD+	0	Joint population sum minus one	electron	unavailable
 HD+	1	Joint population sum minus one	electron	unavailable
-HD+	2	Joint population sum minus one	electron	-1.6547541115130571e-10
-HD+	3	Joint population sum minus one	electron	-1.6554457804573985e-10
+HD+	2	Joint population sum minus one	electron	-1.3433698597964394e-13
+HD+	3	Joint population sum minus one	electron	-1.1324274851176597e-13
 HD+	0	Attractors	3D count	2
 HD+	1	Attractors	3D count	2
 HD+	2	Attractors	3D count	2

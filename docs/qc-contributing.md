@@ -1,6 +1,8 @@
 # Run a quantum chemistry test suite with AIM
 
-These integration workflows support the 0.0.2 roadmap. Qualification starts with standard DIRAC.
+These integration workflows are previews in the 0.0.2 core release; host qualification comes after the core releases: ChronusQ first, then LSDalton, the other hosts later.
+
+Contributions can independently improve the host's WFX interoperability, its AIM-H5 binary export, or its optional in-process AIM integration. Keep host changes and corresponding documentation in the host repository, and AIM core changes in the AIM repository. Preserve each project's license and notices and record the exact revisions and tests for each deliverable as specified in [HOST_SYNC_SPEC.md](../HOST_SYNC_SPEC.md#independent-host-deliverables).
 
 Pick a row, copy its two commands, and run them from a terminal. Use a fresh directory and a regular user account. Git, CMake, HDF5 development files, and a C compiler are needed. Each host may also need its usual compilers and libraries. Install those from the listed upstream instructions. The runner clones the corresponding `ecbrown` host fork with full Git history, checks out its `aim` branch, and records both Git revisions. You need a forge account only when sending back a patch.
 
@@ -22,12 +24,12 @@ Pick a row, copy its two commands, and run them from a terminal. Use a fresh dir
 
 Change `--jobs 4` to control build parallelism. Tests run one case at a time. Set `AIM_QC_THREADS=4` before the command to request four workers inside each case where the host honors it. The runner leaves the clone at the revision it fetched. Run the same command again after changing a file. To work from an existing host checkout, set `AIM_QC_SOURCE=/absolute/path/to/host`. To download the host source and stop before building, replace `--jobs 4` with `--prepare`.
 
-On Gitea, sign in and use the same AIM branch and host slug. To clone both projects through your Gitea SSH access, use the commands below. Replace `aim-dirac` and `dirac` with the branch and slug from the table for any other host. [Gitea AIM repository](https://git.ericcbrown.com/ecbrown/aim)
+On Gitea, sign in and use the same AIM branch and host slug. To clone both projects through your Gitea SSH access, use the commands below. Replace `aim-dirac` and `dirac` with the branch and slug from the table for any other host, and `<gitea-ssh>` with the `user@host` part of the SSH clone address that the Gitea page shows. [Gitea AIM repository](https://git.ericcbrown.com/ecbrown/aim)
 
 ```sh
-git clone -b aim-dirac gitea@omarchy.tailbb2783.ts.net:ecbrown/aim.git aim-dirac
+git clone -b aim-dirac <gitea-ssh>:ecbrown/aim.git aim-dirac
 cd aim-dirac
-AIM_QC_GIT_BASE_URL=gitea@omarchy.tailbb2783.ts.net:ecbrown sh tools/qc_contributor.sh dirac --jobs 4
+AIM_QC_GIT_BASE_URL=<gitea-ssh>:ecbrown sh tools/qc_contributor.sh dirac --jobs 4
 ```
 
 ## Read the results
@@ -40,7 +42,7 @@ A passing native test establishes the host's reference result. To check AIM on t
 sh tools/qc_contributor.sh dirac --replay /absolute/path/to/state.wfx
 ```
 
-Open `result.json` and `result-audit.log` in the new receipt. Match the root, spin, symmetry and operator to the native result. For a supported observable, record the native value, the independently evaluated AIM molecular value, and the sum of the AIM regional terms. A native pass with no export is a coverage gap for AIM. A valid density export can support topology while an energy or other pair observable still needs the matching 2-RDM and operator data. See the [closure procedure](../HOST_SYNC_SPEC.md).
+Open `result.json` and `result-audit.log` in the new receipt. The audit line ends with `status=passed`, `status=partial` or `status=failed`: `partial` means nothing failed but an item is unresolved or unavailable, and the items are named after `unresolved=` (a host energy term AIM does not evaluate, such as the exchange-correlation energy of a Kohn-Sham state; a one-electron operator such as X2C; a two-electron approximation the export declares, such as density fitting; an absent manifest; or no energy closure); only `failed` exits non-zero. Match the root, spin, symmetry and operator to the native result. For a supported observable, record the native value, the independently evaluated AIM molecular value, and the sum of the AIM regional terms. A native pass with no export is a coverage gap for AIM. A valid density export can support topology while an energy or other pair observable still needs the matching 2-RDM and operator data. See the [closure procedure](../HOST_SYNC_SPEC.md).
 
 An agent can do a local scalar state replay through `aim mcp`. Call `aim_list_states` on the export, then `aim_select_state` with the archived state ID or the native root, index base, and symmetry. Pass the same identity and requested density kind to `aim_run`. The result identifies the AIM-H5 file and the JSON receipt. Compare each reported residual and its qualification status. The public AIM zoo provides its inputs and receipts through the [test manifest](https://ftp.ericcbrown.com/pub/aim/latest/zoo/aim/tests/manifest.json).
 

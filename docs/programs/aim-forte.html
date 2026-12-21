@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="generator" content="pandoc 3.11" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
-  <meta name="dcterms.date" content="2026-12-16" />
+  <meta name="dcterms.date" content="2026-12-20" />
   <title>AIM User Guide for forte (forte)</title>
   <style>
 
@@ -133,7 +133,7 @@ figure, pre { break-inside: avoid; }
 <body>
 <header id="title-block-header">
 <h1 class="title">AIM User Guide for forte (<code>forte</code>)</h1>
-<p class="date">2026-12-16</p>
+<p class="date">2026-12-20</p>
 </header>
 <nav id="TOC" role="doc-toc">
 <ul>
@@ -146,9 +146,9 @@ via AIM CMake</a></li>
 Reading</a></li>
 </ul>
 </nav>
-<p>AIM library version <code>0.0.1</code> | CMake toggle
+<p>AIM library version <code>0.0.4</code> | CMake toggle
 <code>-DAIM_QC_FORTE=ON</code> | Provenance SHA-256
-<code>248d565409edf350148701ec2e94a672b34f632aac8fa91e4d5618f2cab840b1</code>.</p>
+<code>52b5217195ac706762fc17700c14e2433e0143cb8dc6761aee088fc4e0be2c6c</code>.</p>
 <h1 data-number="1" id="_scientific_scope_theory_domain"><span class="header-section-number">1</span> Scientific Scope &amp; Theory
 Domain</h1>
 <ul>
@@ -157,7 +157,7 @@ Domain</h1>
 <li><p><strong>Theory Domain:</strong> Multireference / Coupled-Cluster
 / DMRG / SA-GASSCF Quantum Chemistry</p></li>
 <li><p><strong>Field for integration:</strong> State-specific natural
-orbitals &amp; correlated 1-RDM + 2-RDM (<code>rho</code>, IQA, GASSCF
+orbitals &amp; correlated 1-RDM + 2-RDM (<code>rho</code>, BIE, GASSCF
 selector)</p></li>
 </ul>
 <p>Qualify each native calculation by checking the particle counts,
@@ -172,7 +172,8 @@ Testing via AIM CMake</h1>
 <p>Use <code>aim gasscf</code> (or
 <code>aim_select_gasscf_active_space</code>) to select active spaces
 directly from real-space basins, compute correlated 1-RDM/2-RDM states,
-and extract IQA + localization/delocalization indices.</p>
+and extract BIE + localization/delocalization indices (approximate in
+0.0.2: no error estimate).</p>
 <h1 data-number="4" id="_provenance_anchor_further_reading"><span class="header-section-number">4</span> Provenance Anchor &amp; Further
 Reading</h1>
 <p>See the <a href="https://ecbrown.github.io/aim/manual/">AIM
