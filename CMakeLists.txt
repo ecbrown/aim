@@ -2273,6 +2273,12 @@ target_include_directories(test_scene_gradflow_c PRIVATE src)
 aim_apply_c_flags(test_scene_gradflow_c FALSE)
 add_test(NAME c_scene_gradflow COMMAND test_scene_gradflow_c)
 
+add_executable(test_scene_gradflow_hosted_c tests/test_scene_gradflow_hosted.c)
+target_link_libraries(test_scene_gradflow_hosted_c PRIVATE aim_hosted)
+aim_apply_c_flags(test_scene_gradflow_hosted_c FALSE)
+add_test(NAME c_scene_gradflow_hosted COMMAND test_scene_gradflow_hosted_c)
+set_tests_properties(c_scene_gradflow c_scene_gradflow_hosted PROPERTIES RESOURCE_LOCK scene_gradflow_scratch)
+
 aim_add_c_test_pair(c_scene_lone_pairs scene_lone_pairs)
 
 add_executable(test_cli_modes_c tests/test_cli_modes.c)
