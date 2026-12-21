@@ -1,0 +1,11 @@
+% Copyright (C) 2026 Eric C. Brown
+\IfFileExists{tcolorbox.sty}{%
+  \usepackage{tcolorbox}
+  \tcbuselibrary{breakable}
+  \definecolor{aimHelpTeal}{HTML}{0B6B67}
+  \newtcolorbox{aimmathhelp}{breakable,colback=aimHelpTeal!4!white,
+    colframe=aimHelpTeal!65!white,boxrule=.55pt,arc=1mm,
+    left=2mm,right=2mm,top=1mm,bottom=1mm,before skip=7pt,after skip=7pt}
+}{%
+  \newenvironment{aimmathhelp}{\begin{quote}\hrule\smallskip}{\smallskip\hrule\end{quote}}
+}

@@ -77,6 +77,7 @@ aim_manual_figure(tetrahedron-versus-triangle)
 aim_manual_figure(near-degenerate-topology)
 aim_manual_figure(stiff-gradient-ascent)
 aim_manual_figure(adaptive-ray-cubature)
+aim_manual_figure(bader-variation-classes)
 
 # Pure C17 provenance & QC appendix/guide generator (no stale values policy)
 # Match CTest replay: manual calculations own the configured OpenMP pool while
@@ -375,6 +376,8 @@ endif()
 set(_css "${_manual}/manual.css")
 set(_svg_filter "${_manual}/svg-figures.lua")
 set(_appendices_filter "${_manual}/appendices.lua")
+set(_math_help_filter "${_manual}/math-help.lua")
+set(_math_help_header "${_manual}/math-help.tex")
 set(_pandoc_flags --from=docbook --standalone --toc --number-sections
                   "--lua-filter=${_appendices_filter}")
 
@@ -382,9 +385,9 @@ add_custom_command(
   OUTPUT "${_latex}"
   COMMAND "${AIM_PANDOC}" ${_pandoc_flags} --to=latex --top-level-division=chapter --toc-depth=1
           --variable=documentclass=report --variable=geometry:margin=25mm --variable=fontsize=11pt
-          "--lua-filter=${_latex_code}"
-          "--include-in-header=${_font_setup}" "--output=${_latex}" "${_docbook}"
-  DEPENDS "${_docbook}" "${_font_setup}" "${_latex_code}" "${_appendices_filter}" "${AIM_PANDOC}"
+          "--lua-filter=${_latex_code}" "--lua-filter=${_math_help_filter}"
+          "--include-in-header=${_font_setup}" "--include-in-header=${_math_help_header}" "--output=${_latex}" "${_docbook}"
+  DEPENDS "${_docbook}" "${_font_setup}" "${_latex_code}" "${_math_help_filter}" "${_math_help_header}" "${_appendices_filter}" "${AIM_PANDOC}"
   COMMENT "Generating the LaTeX edition"
   VERBATIM)
 add_custom_command(
@@ -419,10 +422,10 @@ set(_context_tables "${_manual}/context-tables.lua")
 add_custom_command(
   OUTPUT "${_context_src}"
   COMMAND "${AIM_PANDOC}" ${_pandoc_flags} --to=context --top-level-division=chapter
-          "--lua-filter=${_context_math}" "--lua-filter=${_context_tables}"
+          "--lua-filter=${_context_math}" "--lua-filter=${_context_tables}" "--lua-filter=${_math_help_filter}"
           "--include-in-header=${_context_setup}" "--include-after-body=${_context_plate}"
           "--output=${_context_src}" "${_docbook}"
-  DEPENDS "${_docbook}" "${_context_setup}" "${_context_plate}" "${_context_math}" "${_context_tables}"
+  DEPENDS "${_docbook}" "${_context_setup}" "${_context_plate}" "${_context_math}" "${_context_tables}" "${_math_help_filter}"
           "${_appendices_filter}" "${AIM_PANDOC}"
   COMMENT "Generating the ConTeXt edition and its native MetaPost plate"
   VERBATIM)

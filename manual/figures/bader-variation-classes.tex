@@ -1,0 +1,46 @@
+% Copyright (C) 2026 Eric C. Brown
+% Conceptual diagram of two distinct classes of admissible variations.
+\documentclass[tikz,border=7pt]{standalone}
+\usepackage{amsmath,amssymb,xcolor}
+\usetikzlibrary{arrows.meta,calc}
+\definecolor{ink}{HTML}{172B3B}
+\definecolor{teal}{HTML}{0B6B67}
+\definecolor{blue}{HTML}{265589}
+\definecolor{rust}{HTML}{A55427}
+\input{../fonts.tex}
+\begin{document}
+\begin{tikzpicture}[font=\small,>=Stealth,every node/.style={text=ink},
+  axis/.style={-{Stealth[length=2mm]},ink!80,line width=.8pt},
+  surface/.style={teal,line width=1.8pt},
+  flow/.style={-{Stealth[length=2mm]},blue,line width=1pt}]
+  \node[font=\bfseries] at (-3.9,2.55) {Constrained family of moving regions};
+  \fill[blue!7] (-7.1,-1.8) rectangle (-3.9,1.9);
+  \fill[teal!6] (-3.9,-1.8) rectangle (-.7,1.9);
+  \draw[ink!25] (-7.1,-1.8) rectangle (-.7,1.9);
+  \draw[teal,densely dashed,line width=1pt] (-3.9,-1.8)--(-3.9,1.9);
+  \draw[surface] (-3.9,-1.8)..controls(-3.3,-.65)and(-4.55,.7)..(-3.9,1.9);
+  \node[anchor=west,teal,font=\scriptsize] at (-3.30,1.5) {$\partial\Omega_s$};
+  \node[anchor=east,teal,font=\scriptsize] at (-4.02,-1.5) {$\partial\Omega_0$};
+  \draw[flow] (-3.82,-.65)--(-3.25,-.65);
+  \node[anchor=west,font=\scriptsize] at (-3.20,-.65) {surface motion};
+  \node[align=center] at (-5.55,1.06) {Trial field\\$\psi_s$};
+  \node[align=center] at (-2.15,.78) {Induced density\\$\rho_s=|\psi_s|^2$};
+  \node[anchor=north,align=center,font=\small] at (-3.9,-2.00)
+    {$\nabla\rho_s\cdot\mathbf n_s=0$\\for the family of allowed surfaces};
+
+  \node[font=\bfseries] at (3.9,2.55) {Local field-amplitude variation};
+  \fill[blue!7] (.7,-1.8) rectangle (3.9,1.9);
+  \fill[teal!6] (3.9,-1.8) rectangle (7.1,1.9);
+  \draw[ink!25] (.7,-1.8) rectangle (7.1,1.9);
+  \draw[surface] (3.9,-1.8)--(3.9,1.9);
+  \node[teal,anchor=west,font=\scriptsize] at (4.06,1.55) {fixed $\partial\Omega$};
+  \fill[rust!20,draw=rust!70,densely dashed] (3.9,.16) ellipse (1.1 and .88);
+  \draw[surface] (3.9,-.72)--(3.9,1.04);
+  \draw[axis] (3.9,.24)--(4.9,.24) node[anchor=west,font=\scriptsize] {$\mathbf n$};
+  \node[anchor=east,align=right,text=rust,font=\scriptsize] at (3.55,.6)
+    {local support\\of $\varepsilon(\mathbf r)$};
+  \node[anchor=east,align=right] at (3.6,-1.2) {$\delta\psi=\varepsilon\psi$\\$\delta\rho=2\varepsilon\rho$};
+  \node[anchor=north,align=center,font=\small] at (3.9,-2.00)
+    {$\displaystyle\oint_{\partial\Omega}\varepsilon\,\nabla\rho\cdot\mathbf n\,dS=0$\\for every local amplitude test};
+\end{tikzpicture}
+\end{document}

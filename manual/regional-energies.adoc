@@ -58,6 +58,24 @@ For a region latexmath:[D] with outward normal latexmath:[\mathbf n], the diverg
 
 On all space with decaying fields, the outer surface term vanishes. For point charges, the self terms must first be removed by the punctured limit below; the remaining source integral gives the familiar Coulomb interaction energy. A finite basin has an interatomic surface and usually a nonzero field flux there. Therefore the regional source allocation and the field energy inside the basin need not be equal.
 
+[sidebar]
+.Mathematical help — Green's identity for the electrostatic field
+****
+Use the scalar product rule with latexmath:[u=\varphi] and latexmath:[\mathbf v=\nabla\varphi]. The divergence theorem gives
+
+[stem]
+++++
+\begin{aligned}
+\nabla\cdot(\varphi\nabla\varphi)&=|\nabla\varphi|^2+\varphi\Delta\varphi,\\
+\int_\Omega|\nabla\varphi|^2\,dV
+&=\oint_{\partial\Omega}\varphi\nabla\varphi\cdot\mathbf n\,dS
+-\int_\Omega\varphi\Delta\varphi\,dV.
+\end{aligned}
+++++
+
+Substitute the electrostatic relations latexmath:[\mathbf E=-\nabla\varphi] and latexmath:[\Delta\varphi=-4\pi\rho_q]. Divide by latexmath:[8\pi] to obtain half the charge–potential integral minus the oriented potential–field flux. This shows where the surface term comes from and fixes its sign.
+****
+
 ==== Remove a point nucleus before taking the basin limit
 
 A point nucleus has a field proportional to latexmath:[r_A^{-2}], so its squared field has a nonintegrable latexmath:[r_A^{-4}] singularity. The regional integral is defined by first removing a small ball around nucleus latexmath:[A]:
@@ -79,6 +97,29 @@ On this punctured basin, subtract the squared self field of nucleus latexmath:[A
 =2\mathbf E_A^{\mathrm{nuc}}\cdot\mathbf E_{\mathrm{reg},A}
 +\lvert\mathbf E_{\mathrm{reg},A}\rvert^2.
 ++++
+
+[sidebar]
+.Mathematical help — expanding a square and completing a square
+****
+For any real scalar latexmath:[x,y], latexmath:[(x+y)^2=x^2+2xy+y^2]. Applied component by component to two real vectors, this becomes
+
+[stem]
+++++
+|\mathbf x+\mathbf y|^2
+=|\mathbf x|^2+2\mathbf x\cdot\mathbf y+|\mathbf y|^2.
+++++
+
+Subtract latexmath:[|\mathbf x|^2]. The terms left are the cross term and the square of the regular field in the preceding equation. This algebra must take place before integration when the individual squared nuclear field is singular.
+
+Completing a scalar quadratic square uses the same identity in reverse. For latexmath:[a\ne0],
+
+[stem]
+++++
+ax^2+2bx+c=a\left(x+\frac{b}{a}\right)^2+c-\frac{b^2}{a}.
+++++
+
+The square supplies the curvature term, and the constant compensates for the extra constant introduced inside it. In variational energy models a positive quadratic coefficient permits a local minimum after shifting the coordinate. A negative coefficient describes a direction of negative curvature.
+****
 
 For distinct point nuclei and a regular electronic field at latexmath:[\mathbf R_A], the remaining cross term grows no faster than latexmath:[r_A^{-2}]. Its integral is finite because a spherical shell contributes a volume factor proportional to latexmath:[r_A^2\,dr_A]. The hole is still part of the Green calculation: its normal points into the removed ball, latexmath:[\mathbf n_{\mathrm{inner}}=-\hat{\mathbf r}_A]. After the nuclear self field has been removed, its limiting Green term is
 

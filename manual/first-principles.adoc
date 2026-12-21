@@ -56,6 +56,23 @@ The two densities have the same integral over all space when the surface term at
 
 Here latexmath:[\mathbf n] is the outward unit normal. Thus equality of whole-space kinetic energies does not settle which local density should define a regional kinetic energy.
 
+[sidebar]
+.Mathematical help — differentiating a density
+****
+In atomic units, take one real orbital latexmath:[\psi]. Its density is latexmath:[\rho=\psi^2]. Along a coordinate latexmath:[x_i], the ordinary product rule gives
+
+[stem]
+++++
+\begin{aligned}
+\partial_i\rho&=2\psi\partial_i\psi,\\
+\partial_i^2\rho&=2(\partial_i\psi)^2+2\psi\partial_i^2\psi,\\
+\Delta\rho&=2|\nabla\psi|^2+2\psi\Delta\psi.
+\end{aligned}
+++++
+
+Multiply the last line by minus one quarter. The first term is minus latexmath:[G=|\nabla\psi|^2/2] and the second is latexmath:[K=-\psi\Delta\psi/2]. Hence latexmath:[K-G=-\Delta\rho/4]. For a complex orbital, differentiating latexmath:[\psi^*\psi] gives twice the real part of the corresponding terms. For the covariant derivative the gauge terms cancel in that real part.
+****
+
 ==== Choosing the regional kinetic energy
 
 For clarity, take atomic units and one real orbital. Then latexmath:[D=\nabla], latexmath:[G=\tfrac12|\nabla\psi|^2], and latexmath:[\rho=\psi^2]. Within the one-parameter family
@@ -99,6 +116,87 @@ The first expression is positive for every finite latexmath:[R\ge0], whereas the
 .Analytic exterior kinetic energies of the hydrogen 1s state. Both integrals are equal for the whole atom. The Laplacian-form exterior integral crosses zero when the excluded sphere reaches the indicated radius.
 image::figures/hydrogen-kinetic-representatives.{figure-format}[Analytic hydrogen 1s exterior gradient and Laplacian kinetic energies against excluded radius]
 
+==== Bader’s regional action and the missing inference
+
+Bader begins with a variation of the quantum state function. The density and its normal derivative are induced by that variation. For an latexmath:[N]-electron state latexmath:[\Psi], the one-electron density latexmath:[\rho(\mathbf r,t)] is formed from latexmath:[N|\Psi|^2] by integrating over the other coordinates. A trial state latexmath:[\Phi=\Psi+\delta\Psi] therefore induces a density change
+
+[stem]
+++++
+\delta\rho
+=N\int\left(\Psi^*\delta\Psi+\delta\Psi^*\Psi\right)d\tau'.
+++++
+
+Choosing latexmath:[\delta\Psi] determines latexmath:[\delta\rho]. The change of the normal derivative follows from that same field variation and, when the surface moves, from the prescribed surface displacement.
+
+Bader begins with the gradient form of the Schrödinger Lagrangian, equation (8.100). On a solution of the Schrödinger equation, its effective one-electron density is, in his normalization,
+
+[stem]
+++++
+\mathcal L^0(\mathbf r,t)
+=-\frac{\hbar^2}{4mN}\nabla^2\rho(\mathbf r,t).
+++++
+
+Consequently its regional Lagrangian is a boundary integral:
+
+[stem]
+++++
+L^0_\Omega(t)
+=-\frac{\hbar^2}{4mN}\int_\Omega\nabla^2\rho\,d^3r
+=-\frac{\hbar^2}{4mN}\oint_{\partial\Omega}\nabla\rho\cdot\mathbf n\,dS.
+++++
+
+This is the valid calculation behind equations (8.104)–(8.112). If the regional action vanishes for every time interval, continuity implies that the *net* flux latexmath:[\oint_{\partial\Omega}\nabla\rho\cdot\mathbf n\,dS] vanishes at each time. That is one integral condition on each surface. Positive and negative contributions from different patches can cancel, so it does not imply latexmath:[\nabla\rho\cdot\mathbf n=0] at every point. The inference in the discussion on p. 379 (equation (8.113)) from zero regional action to zero flux at every point is therefore not established by the preceding integral identity. The opposite direction is valid: a pointwise zero-flux surface has zero net flux and hence zero regional action in this representative. This regional value also depends on the chosen Lagrangian representative: adding the Laplacian divergence makes its on-shell density vanish locally, and then every region has zero regional action.
+
+[sidebar]
+.Mathematical help — zero net flux permits cancellation
+****
+On a one-dimensional interval latexmath:[a<x<b], let latexmath:[\rho(x)=A+Bx] be positive there, with latexmath:[B\ne0]. At the left endpoint the outward normal is minus one, and at the right endpoint it is plus one. The two outward fluxes are latexmath:[-B] and latexmath:[B]. Their sum equals zero, and latexmath:[\int_a^b\rho''(x)\,dx=0]. Both individual fluxes are nonzero. The same distinction between a sum and a locally vanishing integrand applies to a smooth three-dimensional surface. This simple local field is a counterexample to the inference from zero net flux alone.
+****
+
+The next section of Bader's argument makes a stronger choice explicit. At p. 380, condition (2) requires each trial state latexmath:[\Phi] to have a region latexmath:[\Omega(\Phi,t)] bounded by a zero-flux surface of its own derived density latexmath:[\rho_\Phi], continuously deformable from the original region (equations (8.114)–(8.115)). This is a pointwise condition on the admissible trial surfaces. Bader then says it amounts to imposing latexmath:[\int_{\Omega(\Phi,t)}\nabla^2\rho_\Phi\,d^3r=0] for every admissible trial state and time, and differentiates that integrated constraint (equations (8.116)–(8.117)). A pointwise zero-flux surface implies the integral condition by the divergence theorem; the converse is false. The subsequent cancellation uses the first variation of the integral condition, not independent variations of latexmath:[\rho] or latexmath:[\partial_n\rho]. The pointwise condition defines the permitted trial family, and the differentiated integral is the consequence used in the cancellation. Its conclusions apply to trial states for which such a continuously connected zero-flux family exists. At pp. 385–386, the displacement of the boundary is conditioned by the change in latexmath:[\Phi] and this same constraint is used to cancel the shape term. The field variation determines the permitted surface displacement. If it were displaced freely while the state were fixed, the on-shell shape term would be proportional to latexmath:[\nabla^2\rho\,\delta S]; stationarity would require latexmath:[\nabla^2\rho=0] on the surface, a different condition that a zero-flux surface need not satisfy.
+
+[sidebar]
+.Mathematical help — differentiating the moving-region constraint
+****
+Let latexmath:[s] be the trial parameter. Write latexmath:[\rho_s] for the induced density, latexmath:[\Omega_s] for the region and latexmath:[u_n] for the outward normal displacement per unit latexmath:[s]. Put
+
+[stem]
+++++
+\mathcal F(s)=\int_{\Omega_s}\Delta\rho_s\,dV.
+++++
+
+The change of this integral has two contributions. Within the old region the integrand changes by latexmath:[\Delta\delta\rho\,ds]. A boundary patch of area latexmath:[dS] moves through a shell of signed volume latexmath:[u_n\,ds\,dS]. Divide by latexmath:[ds] and take the limit:
+
+[stem]
+++++
+\begin{aligned}
+\mathcal F'(0)&=\int_\Omega\Delta\delta\rho\,dV+\oint_{\partial\Omega}\Delta\rho\,u_n\,dS\\
+&=\oint_{\partial\Omega}\left(\nabla\delta\rho\cdot\mathbf n+\Delta\rho\,u_n\right)dS.
+\end{aligned}
+++++
+
+The last line uses the divergence theorem. If latexmath:[\mathcal F(s)=0] throughout the allowed family, then latexmath:[\mathcal F'(0)=0]. The identity links the two terms through a constraint on the trial family, including the surface displacement. The ordinary product rule links latexmath:[\delta\rho] to the field variation. Both links are needed.
+****
+
+.Schematic comparison of the historical constrained family and the local field-amplitude variation. The historical family assumes the zero-flux surface condition for each trial density. The local test keeps the boundary fixed and asks for closure under amplitude changes supported on individual patches.
+image::figures/bader-variation-classes.{figure-format}[Bader constrained moving region versus a local field amplitude test on a fixed boundary]
+
+The choice of local Lagrangian also matters. In the one-particle scalar reduction, consider
+
+[stem]
+++++
+\begin{aligned}
+\mathcal L_\lambda&=\mathcal L_G+\lambda\frac{\hbar^2}{4m}\Delta\rho,\\
+\mathcal L_\lambda^0&=-(1-\lambda)\frac{\hbar^2}{4m}\Delta\rho.
+\end{aligned}
+++++
+
+The added divergence leaves the bulk field equation unchanged under the usual whole-space boundary conditions. Yet at latexmath:[\lambda=1] the on-shell Lagrangian vanishes locally throughout space. Its integral vanishes over every region. This demonstrates the role of the kinetic representative in the regional action construction. Regional positivity singles out the gradient member of the family under the assumptions developed above. The local amplitude test in the next section supplies the pointwise boundary law for that representative.
+
+Bader’s force and virial consequences on an assumed zero-flux region remain part of the theory where their hypotheses hold. The missing inference concerns the selection of the region itself.
+
+*Primary reference.* R. F. W. Bader, *Atoms in Molecules: A Quantum Theory* (Oxford University Press, 1990), chapter 8, §§8.3.1–8.3.3, pp. 377–380, equations (8.100), (8.104)–(8.117); §§8.3.5, pp. 385–386, equations (8.133)–(8.136). Page references are to the printed pagination. https://academic.oup.com/book/53229[Bader’s monograph].
+
 ==== Local amplitude variation gives zero flux
 
 Use the gradient-form regional action with the fields held fixed. For a scalar particle with multiplication potential latexmath:[V], the action is
@@ -109,6 +207,36 @@ W[\psi;\Omega]=\int_{t_1}^{t_2}dt\int_\Omega
 \left[\frac{i\hbar}{2}\left(\psi^\dagger\partial_t\psi
 -(\partial_t\psi)^\dagger\psi\right)-G-V\rho\right]dV.
 ++++
+
+[sidebar]
+.Mathematical help — integration by parts and the boundary term
+****
+The one-variable product rule is latexmath:[(uv)'=u'v+uv']. Rearrange it and integrate between latexmath:[a] and latexmath:[b].
+
+[stem]
+++++
+\int_a^b u\frac{dv}{dx}\,dx
+= u(b)v(b)-u(a)v(a)-\int_a^b v\frac{du}{dx}\,dx.
+++++
+
+The compact notation is latexmath:[\int u\,dv=uv-\int v\,du]. In three dimensions, apply the product rule to each component of a vector field latexmath:[\mathbf v]:
+
+[stem]
+++++
+\nabla\cdot(u\mathbf v)=\nabla u\cdot\mathbf v+u\nabla\cdot\mathbf v.
+++++
+
+Integrate and use the divergence theorem on the left. Moving the gradient-product term to the other side gives
+
+[stem]
+++++
+\int_\Omega u\nabla\cdot\mathbf v\,dV
+=\oint_{\partial\Omega}u\mathbf v\cdot\mathbf n\,dS
+-\int_\Omega\nabla u\cdot\mathbf v\,dV.
+++++
+
+For the kinetic variation set latexmath:[u=\delta\psi^*] and latexmath:[\mathbf v=\nabla\psi] in the scalar, field-free case. This transfers a derivative from the trial variation to the orbital, leaving its normal derivative multiplied by the trial variation on the surface. The complex-conjugate term supplies the other half. The covariant version uses conjugate covariant derivatives and the same surface product. At the initial and final times, the time-boundary term vanishes because the variations there are zero. No such condition has yet been imposed on the spatial boundary.
+****
 
 Variations vanish at the initial and final times. Integration by parts in time and in space leaves a volume integral proportional to the Schrödinger equation and a surface integral. For a solution of that equation the volume term vanishes. The spatial boundary contribution is
 
@@ -121,6 +249,30 @@ Variations vanish at the initial and final times. Integration by parts in time a
              +\delta\psi^\dagger D\psi\right]dS.
 ++++
 
+[sidebar]
+.Mathematical help — a wavefunction variation induces a density variation
+****
+Let latexmath:[\psi_s=\psi+s\eta], with a real trial parameter latexmath:[s]. Differentiation at latexmath:[s=0] defines latexmath:[\delta\psi=\eta]. Multiplying the perturbed complex field by its adjoint gives
+
+[stem]
+++++
+\begin{aligned}
+\rho_s&=(\psi+s\eta)^\dagger(\psi+s\eta),\\
+&=\rho+s(\eta^\dagger\psi+\psi^\dagger\eta)+s^2\eta^\dagger\eta,\\
+\delta\rho&=2\operatorname{Re}(\psi^\dagger\eta).
+\end{aligned}
+++++
+
+For latexmath:[\eta=\varepsilon\psi] with real latexmath:[\varepsilon], this gives latexmath:[\delta\rho=2\varepsilon\rho]. Its gradient includes both terms of the product rule,
+
+[stem]
+++++
+\nabla\delta\rho=2\varepsilon\nabla\rho+2\rho\nabla\varepsilon.
+++++
+
+For the phase trial latexmath:[\eta=-i\theta\psi], the first-order density change is zero. The two choices change different aspects of the field. In particular, the induced density and its gradient are linked to the choice of the field variation.
+****
+
 For a real local amplitude change latexmath:[\delta\psi=\varepsilon(\mathbf r,t)\psi], the bracket is latexmath:[\varepsilon\nabla\rho]. The amplitude-channel boundary term is therefore
 
 [stem]
@@ -131,6 +283,12 @@ For a real local amplitude change latexmath:[\delta\psi=\varepsilon(\mathbf r,t)
 ++++
 
 In atomic units this is the coefficient latexmath:[-\tfrac12]. If latexmath:[\nabla\rho\cdot\mathbf n=0] on each regular boundary patch, the variation vanishes for every allowed latexmath:[\varepsilon]. Conversely, if it vanishes for every smooth latexmath:[\varepsilon] supported on an arbitrary small boundary patch and time interval, the fundamental lemma of the calculus of variations forces latexmath:[\nabla\rho\cdot\mathbf n=0] pointwise on every regular patch. A constant latexmath:[\varepsilon] would establish only net flux zero; the pointwise result uses the freedom to vary the amplitude locally.
+
+[sidebar]
+.Mathematical help — why the local test gives a pointwise result
+****
+Write latexmath:[g(\mathbf r)=\nabla\rho\cdot\mathbf n] on a regular patch of the boundary. Suppose latexmath:[g] is continuous and positive at one point. It is positive throughout some sufficiently small patch around that point. Choose a smooth, nonnegative amplitude function latexmath:[\varepsilon] that is positive inside that patch and zero outside. The integral of latexmath:[\varepsilon g] over the boundary must then be positive. A negative value of latexmath:[g] at a point gives the corresponding negative integral. Thus vanishing for every local test function requires latexmath:[g=0] at every regular point. A spatially constant function only tests the sum of positive and negative fluxes over the whole boundary.
+****
 
 This equivalence assumes a piecewise latexmath:[C^1] boundary, a density latexmath:[C^1] near its regular patches, and the integrations by parts on an on-shell state. For point nuclei, the derivation treats the nucleus as a puncture; the small-sphere flux vanishes under the stated Kato cusp assumption. Now define the particle current and dilation flux:
 
