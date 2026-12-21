@@ -2159,21 +2159,29 @@ typedef struct aim_scene_basin_owner_job {
     double *scratch_by_worker;
     size_t scratch_per_worker;
     int32_t n_workers;
-    int32_t grid;
 } aim_scene_basin_owner_job;
+
+static void aim_scene_basin_sections_discard(aim_scene_basin_section *sections, int32_t n_sections)
+{
+    if (!sections) return;
+    if (n_sections > 0 && n_sections <= 64) {
+        for (int32_t s = 0; s < n_sections; ++s) free(sections[s].owners);
+    }
+    free(sections);
+}
 
 static void aim_scene_basin_owner_range(aim_int begin, aim_int end, int32_t tid, void *arg)
 {
     aim_scene_basin_owner_job *job = (aim_scene_basin_owner_job *)arg;
     if (!job || tid < 0 || tid >= job->n_workers) return;
     double *scratch = job->scratch_by_worker + (size_t)tid * job->scratch_per_worker;
-    const int32_t grid = job->grid;
+    const int32_t columns = job->section->columns;
     for (aim_int k = begin; k < end; ++k) {
-        const int32_t row = (int32_t)(k / grid), col = (int32_t)(k % grid);
+        const int32_t row = (int32_t)(k / columns), col = (int32_t)(k % columns);
         const double vv = job->section->v_min + (job->section->v_max - job->section->v_min) *
-                          (double)row / (double)(grid - 1);
+                          (double)row / (double)(job->section->rows - 1);
         const double uu = job->section->u_min + (job->section->u_max - job->section->u_min) *
-                          (double)col / (double)(grid - 1);
+                          (double)col / (double)(columns - 1);
         double point[3];
         for (int i = 0; i < 3; ++i) {
             point[i] = job->section->origin[i] + uu * job->section->u[i] + vv * job->section->v[i];
@@ -2185,24 +2193,54 @@ static void aim_scene_basin_owner_range(aim_int begin, aim_int end, int32_t tid,
     }
 }
 
-static int32_t aim_scene_add_basin_sections(
+/* Take ownership of the supplied finite section grids on every valid call. */
+int32_t aim_scene_add_basin_sections_for_planes(
     const aim_ctx *ctx, const aim_wfn *wfn, const aim_cp *cps, int32_t n_cps,
-    const aim_sym_group *grp, aim_scene *sc)
+    const aim_sym_group *grp, aim_scene_basin_section *sections, int32_t n_sections, aim_scene *sc)
 {
-    enum { GRID = AIM_SCENE_CONTOUR_GRID };
-    if (!sc || !wfn || n_cps < 0 || (n_cps > 0 && !cps) || wfn->nao <= 0 ||
-        (uint64_t)wfn->nao > SIZE_MAX / (10u * sizeof(double))) return AIM_ERR_ARG;
+    if (!sections || n_sections < 1 || n_sections > 64) return AIM_ERR_ARG;
+    if (!sc || !wfn || n_cps < 0 || (n_cps > 0 && !cps) ||
+        wfn->nao <= 0 || (uint64_t)wfn->nao > SIZE_MAX / (10u * sizeof(double)) ||
+        sc->basin_attractors || sc->basin_sections || sc->n_basin_attractors || sc->n_basin_sections) {
+        aim_scene_basin_sections_discard(sections, n_sections);
+        return AIM_ERR_ARG;
+    }
+    for (int32_t s = 0; s < n_sections; ++s) {
+        const aim_scene_basin_section *section = &sections[s];
+        const double uu = section->u[0] * section->u[0] + section->u[1] * section->u[1] + section->u[2] * section->u[2];
+        const double vv = section->v[0] * section->v[0] + section->v[1] * section->v[1] + section->v[2] * section->v[2];
+        const double uv = section->u[0] * section->v[0] + section->u[1] * section->v[1] + section->u[2] * section->v[2];
+        if (!memchr(section->label, 0, sizeof(section->label)) || !section->label[0] ||
+            !aim_all_finite(section->origin, 3) || !aim_all_finite(section->u, 3) ||
+            !aim_all_finite(section->v, 3) || !isfinite(section->u_min) || !isfinite(section->u_max) ||
+            !isfinite(section->v_min) || !isfinite(section->v_max) || !(section->u_min < section->u_max) ||
+            !(section->v_min < section->v_max) || section->columns < 2 || section->rows < 2 ||
+            section->columns > 1025 || section->rows > 1025 || fabs(uu - 1.0) > 1e-8 ||
+            fabs(vv - 1.0) > 1e-8 || fabs(uv) > 1e-8 || section->owners) {
+            aim_scene_basin_sections_discard(sections, n_sections);
+            return AIM_ERR_ARG;
+        }
+        if ((size_t)section->columns > SIZE_MAX / (size_t)section->rows ||
+            (size_t)section->columns * (size_t)section->rows > SIZE_MAX / sizeof(*section->owners)) {
+            aim_scene_basin_sections_discard(sections, n_sections);
+            return AIM_ERR_RANGE;
+        }
+    }
     int32_t n_attr = 0;
     for (int32_t i = 0; i < n_cps; ++i) {
         if (cps[i].rank == 3 && cps[i].signature == -3) ++n_attr;
     }
-    if (n_attr < 0 || (size_t)n_attr > SIZE_MAX / sizeof(*sc->basin_attractors)) return AIM_ERR_RANGE;
+    if (n_attr < 0 || (size_t)n_attr > SIZE_MAX / sizeof(*sc->basin_attractors)) {
+        aim_scene_basin_sections_discard(sections, n_sections);
+        return AIM_ERR_RANGE;
+    }
     aim_scene_basin_attractor *attrs = n_attr ? calloc((size_t)n_attr, sizeof(*attrs)) : NULL;
     double *caps = n_attr ? calloc((size_t)n_attr, sizeof(*caps)) : NULL;
     double *attr_xyz = n_attr ? calloc(3u * (size_t)n_attr, sizeof(*attr_xyz)) : NULL;
     int32_t *attr_of_atom = wfn->n_atoms > 0 ? malloc((size_t)wfn->n_atoms * sizeof(*attr_of_atom)) : NULL;
     if ((n_attr && (!attrs || !caps || !attr_xyz)) || (wfn->n_atoms > 0 && !attr_of_atom)) {
         free(attrs); free(caps); free(attr_xyz); free(attr_of_atom);
+        aim_scene_basin_sections_discard(sections, n_sections);
         return AIM_ERR_NOMEM;
     }
     for (int32_t a = 0; a < wfn->n_atoms; ++a) attr_of_atom[a] = -1;
@@ -2221,6 +2259,7 @@ static int32_t aim_scene_add_basin_sections(
         double *nuclear_cap = calloc((size_t)wfn->n_atoms, sizeof(double));
         if (!nuclear_xyz || !nuclear_cap) {
             free(nuclear_xyz); free(nuclear_cap); free(attrs); free(caps); free(attr_xyz); free(attr_of_atom);
+            aim_scene_basin_sections_discard(sections, n_sections);
             return AIM_ERR_NOMEM;
         }
         aim_find_basin_attractors(wfn, nuclear_xyz, nuclear_cap);
@@ -2245,34 +2284,15 @@ static int32_t aim_scene_add_basin_sections(
         aim_scene_basin_verify_atom_map(grp, wfn->n_atoms, n_attr, attrs, attr_of_atom);
     }
 
-    sc->n_basin_attractors = n_attr;
-    sc->basin_attractors = attrs;
-    sc->n_basin_sections = 1;
-    sc->basin_sections = calloc(1u, sizeof(*sc->basin_sections));
-    if (!sc->basin_sections) {
-        free(caps); free(attr_xyz); free(attr_of_atom);
-        return AIM_ERR_NOMEM;
-    }
-    aim_scene_basin_section *section = &sc->basin_sections[0];
-    snprintf(section->label, sizeof(section->label), "Molecular plane");
-    aim_scene_pick_plane(sc, section->origin, section->u, section->v);
-    const int32_t plane_reflection = aim_scene_basin_align_to_reflection(
-        grp, section->origin, section->u, section->v);
-    const double halfspan = aim_scene_contour_span(sc, section->origin, section->u, section->v) + 2.0;
-    section->u_min = -halfspan;
-    section->u_max = halfspan;
-    section->v_min = -halfspan;
-    section->v_max = halfspan;
-    section->columns = GRID;
-    section->rows = GRID;
-    const size_t n_samples = (size_t)GRID * (size_t)GRID;
-    section->owners = malloc(n_samples * sizeof(*section->owners));
-    if (!section->owners) {
-        free(caps); free(attr_xyz); free(attr_of_atom);
-        return AIM_ERR_NOMEM;
+    int32_t status = AIM_OK;
+    for (int32_t s = 0; s < n_sections; ++s) {
+        aim_scene_basin_section *section = &sections[s];
+        const size_t n_samples = (size_t)section->columns * (size_t)section->rows;
+        section->owners = malloc(n_samples * sizeof(*section->owners));
+        if (!section->owners) { status = AIM_ERR_NOMEM; break; }
     }
 
-    if (n_attr > 0) {
+    if (status == AIM_OK && n_attr > 0) {
         const aim_scene_basin_density_ctx density_ctx = {wfn};
         aim_basin_field field;
         memset(&field, 0, sizeof(field));
@@ -2289,59 +2309,103 @@ static int32_t aim_scene_add_basin_sections(
         field.ascent_max_steps = (int32_t)aim_ctx_param_i64_or(ctx, "basin.ascent_max_steps", 6000);
         const int32_t fit_bad = aim_basin_fit_capture(&field, caps);
         if (fit_bad < 0) {
-            free(caps); free(attr_xyz); free(attr_of_atom);
-            return fit_bad;
+            status = fit_bad;
         }
-        if (fit_bad > 0) {
-            free(caps); free(attr_xyz); free(attr_of_atom);
-            return AIM_ERR_CONVERGE;
-        }
+        if (fit_bad > 0) status = AIM_ERR_CONVERGE;
         int32_t n_workers = ctx ? aim_ctx_num_threads(ctx) : 1;
         if (n_workers < 1) n_workers = 1;
-        if ((size_t)n_workers > SIZE_MAX / (size_t)field.n_scratch ||
-            (size_t)n_workers * (size_t)field.n_scratch > SIZE_MAX / sizeof(double)) {
-            free(caps); free(attr_xyz); free(attr_of_atom);
-            return AIM_ERR_RANGE;
+        if (status == AIM_OK && ((size_t)n_workers > SIZE_MAX / (size_t)field.n_scratch ||
+            (size_t)n_workers * (size_t)field.n_scratch > SIZE_MAX / sizeof(double))) {
+            status = AIM_ERR_RANGE;
         }
-        const size_t scratch_per_worker = (size_t)field.n_scratch;
-        double *scratch = calloc((size_t)n_workers * scratch_per_worker, sizeof(*scratch));
-        if (!scratch) {
-            free(caps); free(attr_xyz); free(attr_of_atom);
-            return AIM_ERR_NOMEM;
-        }
-        aim_scene_basin_owner_job job = {&field, section, scratch, scratch_per_worker, n_workers, GRID};
-        aim_parallel_for(ctx, (aim_int)n_samples, aim_scene_basin_owner_range, &job);
-        free(scratch);
-        int32_t *image = aim_scene_basin_image_map(grp, plane_reflection, n_attr, attrs);
-        if (image) {
-            for (int32_t row = 0; row < GRID; ++row) {
-                for (int32_t col = 0; col < GRID / 2; ++col) {
-                    const size_t left = (size_t)row * GRID + (size_t)col;
-                    const size_t right = (size_t)row * GRID + (size_t)(GRID - 1 - col);
-                    const int32_t owner = section->owners[left];
-                    const int32_t mirror_owner = section->owners[right];
-                    if (owner >= 0 && mirror_owner >= 0 && image[owner] != mirror_owner) {
-                        section->owners[left] = -1;
-                        section->owners[right] = -1;
-                    }
+        if (status == AIM_OK) {
+            const size_t scratch_per_worker = (size_t)field.n_scratch;
+            double *scratch = calloc((size_t)n_workers * scratch_per_worker, sizeof(*scratch));
+            if (!scratch) {
+                status = AIM_ERR_NOMEM;
+            } else {
+                for (int32_t s = 0; s < n_sections; ++s) {
+                    aim_scene_basin_section *section = &sections[s];
+                    const size_t n_samples = (size_t)section->columns * (size_t)section->rows;
+                    aim_scene_basin_owner_job job = {&field, section, scratch, scratch_per_worker, n_workers};
+                    aim_parallel_for(ctx, (aim_int)n_samples, aim_scene_basin_owner_range, &job);
                 }
+                free(scratch);
             }
         }
-        free(image);
-    } else {
-        for (size_t i = 0; i < n_samples; ++i) section->owners[i] = -1;
+    } else if (status == AIM_OK) {
+        for (int32_t s = 0; s < n_sections; ++s) {
+            const size_t n_samples = (size_t)sections[s].columns * (size_t)sections[s].rows;
+            for (size_t i = 0; i < n_samples; ++i) sections[s].owners[i] = -1;
+        }
     }
     free(caps);
     free(attr_xyz);
     free(attr_of_atom);
-    for (int corner = 0; corner < 4; ++corner) {
-        const double su = (corner == 0 || corner == 3) ? section->u_min : section->u_max;
-        const double sv = (corner == 0 || corner == 1) ? section->v_min : section->v_max;
-        double point[3];
-        for (int k = 0; k < 3; ++k) point[k] = section->origin[k] + su * section->u[k] + sv * section->v[k];
-        aim_scene_expand_bounds(sc, point);
+    if (status != AIM_OK) {
+        aim_scene_basin_sections_discard(sections, n_sections);
+        free(attrs);
+        return status;
+    }
+    sc->n_basin_attractors = n_attr;
+    sc->basin_attractors = attrs;
+    sc->n_basin_sections = n_sections;
+    sc->basin_sections = sections;
+    for (int32_t s = 0; s < n_sections; ++s) {
+        aim_scene_basin_section *section = &sections[s];
+        for (int corner = 0; corner < 4; ++corner) {
+            const double su = (corner == 0 || corner == 3) ? section->u_min : section->u_max;
+            const double sv = (corner == 0 || corner == 1) ? section->v_min : section->v_max;
+            double point[3];
+            for (int k = 0; k < 3; ++k) point[k] = section->origin[k] + su * section->u[k] + sv * section->v[k];
+            aim_scene_expand_bounds(sc, point);
+        }
     }
     return AIM_OK;
+}
+
+static int32_t aim_scene_add_basin_sections(
+    const aim_ctx *ctx, const aim_wfn *wfn, const aim_cp *cps, int32_t n_cps,
+    const aim_sym_group *grp, aim_scene *sc)
+{
+    enum { GRID = AIM_SCENE_CONTOUR_GRID };
+    if (!sc) return AIM_ERR_ARG;
+    aim_scene_basin_section *sections = calloc(1u, sizeof(*sections));
+    if (!sections) return AIM_ERR_NOMEM;
+    aim_scene_basin_section *section = &sections[0];
+    snprintf(section->label, sizeof(section->label), "Molecular plane");
+    aim_scene_pick_plane(sc, section->origin, section->u, section->v);
+    const int32_t plane_reflection = aim_scene_basin_align_to_reflection(
+        grp, section->origin, section->u, section->v);
+    const double halfspan = aim_scene_contour_span(sc, section->origin, section->u, section->v) + 2.0;
+    section->u_min = -halfspan;
+    section->u_max = halfspan;
+    section->v_min = -halfspan;
+    section->v_max = halfspan;
+    section->columns = GRID;
+    section->rows = GRID;
+    const int32_t rc = aim_scene_add_basin_sections_for_planes(ctx, wfn, cps, n_cps, grp, sections, 1, sc);
+    if (rc == AIM_OK && plane_reflection >= 0 && sc->n_basin_attractors > 0) {
+        int32_t *image = aim_scene_basin_image_map(grp, plane_reflection, sc->n_basin_attractors,
+                                                   sc->basin_attractors);
+        if (image) {
+            aim_scene_basin_section *sampled = &sc->basin_sections[0];
+            for (int32_t row = 0; row < GRID; ++row) {
+                for (int32_t col = 0; col < GRID / 2; ++col) {
+                    const size_t left = (size_t)row * GRID + (size_t)col;
+                    const size_t right = (size_t)row * GRID + (size_t)(GRID - 1 - col);
+                    const int32_t owner = sampled->owners[left];
+                    const int32_t mirror_owner = sampled->owners[right];
+                    if (owner >= 0 && mirror_owner >= 0 && image[owner] != mirror_owner) {
+                        sampled->owners[left] = -1;
+                        sampled->owners[right] = -1;
+                    }
+                }
+            }
+            free(image);
+        }
+    }
+    return rc;
 }
 
 /* The public scene can also be constructed by a caller. Check all dimensions

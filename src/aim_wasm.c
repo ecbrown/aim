@@ -108,7 +108,9 @@ static int aim_wasm_xyz(char **out, size_t *len, size_t *cap, const double xyz[3
 struct aim_wasm_slice {
     double origin[3], u[3], v[3], span, reference;
     const char *kind;
+    const char *label;
     int cp_index, axis;
+    int basin_section_index;
 };
 
 static void aim_wasm_cross(const double a[3], const double b[3], double result[3])
@@ -161,7 +163,7 @@ static int aim_wasm_write_contour_segments(char **out, size_t *len, size_t *cap,
 }
 
 static int32_t aim_wasm_write_slice(aim_ctx *ctx, char **out, size_t *len, size_t *cap, const aim_wfn *wfn,
-                                    const struct aim_wasm_slice *plane, int index)
+                                    const aim_scene *scene, const struct aim_wasm_slice *plane, int index)
 {
     aim_scene contours = {0}, negative_laplacian = {0};
     static const double relative[] = {.42, .62, .79, .91, 1, 1.10, 1.25, 1.50, 1.88};
@@ -181,25 +183,47 @@ static int32_t aim_wasm_write_slice(aim_ctx *ctx, char **out, size_t *len, size_
         return rc;
     }
     int ok = aim_wasm_append(out, len, cap,
-            "%s{\"kind\":\"%s\",\"cp_index\":%d,\"axis\":%d,\"span\":%.9g,\"reference\":%.9g,\"origin\":",
-            index ? "," : "", plane->kind, plane->cp_index, plane->axis, plane->span, plane->reference) &&
+            "%s{\"kind\":\"%s\",\"label\":\"%s\",\"cp_index\":%d,\"axis\":%d,\"span\":%.9g,\"reference\":%.9g,\"origin\":",
+            index ? "," : "", plane->kind, plane->label ? plane->label : "plane",
+            plane->cp_index, plane->axis, plane->span, plane->reference) &&
         aim_wasm_xyz(out, len, cap, plane->origin) && aim_wasm_append(out, len, cap, ",\"u\":") &&
         aim_wasm_xyz(out, len, cap, plane->u) && aim_wasm_append(out, len, cap, ",\"v\":") &&
         aim_wasm_xyz(out, len, cap, plane->v) && aim_wasm_append(out, len, cap, ",\"segments\":[") &&
         aim_wasm_write_contour_segments(out, len, cap, &contours) &&
         aim_wasm_append(out, len, cap, "],\"negative_laplacian_segments\":[") &&
         aim_wasm_write_contour_segments(out, len, cap, &negative_laplacian) &&
-        aim_wasm_append(out, len, cap, "]}");
+        aim_wasm_append(out, len, cap, "]");
+    if (ok && plane->basin_section_index >= 0 && plane->basin_section_index < scene->n_basin_sections) {
+        const aim_scene_basin_section *section = &scene->basin_sections[plane->basin_section_index];
+        ok = aim_wasm_append(out, len, cap,
+                ",\"basin_section\":{\"schema_version\":1,\"method\":\"adaptive_density_gradient_ascent\","
+                "\"status\":\"%s\",\"columns\":%d,\"rows\":%d,\"order\":\"v-major\","
+                "\"boundary_note\":\"Density-gradient basins extend beyond these plane cuts. Only the declared finite rectangular sampling windows are coloured; these cuts are not closed basin surfaces.\","
+                "\"u_min\":%.9g,\"u_max\":%.9g,\"v_min\":%.9g,\"v_max\":%.9g,\"owners\":[",
+                scene->n_basin_attractors > 0 ? "owners_sampled" : "no_listed_attractors",
+                section->columns, section->rows, section->u_min, section->u_max, section->v_min, section->v_max);
+        const size_t n_owner = (size_t)section->columns * (size_t)section->rows;
+        for (size_t i = 0; ok && i < n_owner; ++i) {
+            const int32_t owner = section->owners[i];
+            ok = aim_wasm_append(out, len, cap, "%s%s", i ? "," : "",
+                                 owner >= 0 && owner < scene->n_basin_attractors ? "" : "null");
+            if (ok && owner >= 0 && owner < scene->n_basin_attractors)
+                ok = aim_wasm_append(out, len, cap, "%d", (int)owner);
+        }
+        if (ok) ok = aim_wasm_append(out, len, cap, "]}");
+    }
+    if (ok) ok = aim_wasm_append(out, len, cap, "}");
     aim_scene_free(&contours);
     aim_scene_free(&negative_laplacian);
     return ok ? AIM_OK : AIM_ERR_NOMEM;
 }
 
-static int aim_wasm_slices(aim_ctx *ctx, char **out, size_t *len, size_t *cap, const aim_wfn *wfn, const aim_scene *sc,
-                           const aim_cp *cps, int32_t n_cps, struct aim_wasm_progress_state *progress)
+static int32_t aim_wasm_prepare_slices(const aim_wfn *wfn, const aim_scene *sc,
+                                       const aim_cp *cps, int32_t n_cps,
+                                       struct aim_wasm_slice planes[12], int *n_planes)
 {
     enum { MAX_PLANES = 12 };
-    struct aim_wasm_slice planes[MAX_PLANES] = {0};
+    memset(planes, 0, sizeof(*planes) * MAX_PLANES);
     double center[3], u[3], v[3];
     aim_scene_pick_plane(sc, center, u, v);
     int count = 0;
@@ -210,8 +234,10 @@ static int aim_wasm_slices(aim_ctx *ctx, char **out, size_t *len, size_t *cap, c
         if (axis == 3) continue;
         struct aim_wasm_slice *plane = &planes[count++];
         plane->kind = "mirror";
+        plane->label = "certified mirror plane";
         plane->axis = axis;
         plane->cp_index = -1;
+        plane->basin_section_index = -1;
         memcpy(plane->origin, center, sizeof(center));
         plane->origin[axis] = wfn->bk_mirror_cbar[axis];
         plane->u[(axis + 1) % 3] = 1;
@@ -228,8 +254,10 @@ static int aim_wasm_slices(aim_ctx *ctx, char **out, size_t *len, size_t *cap, c
                 op->target_axis[a] != b || op->target_axis[b] != a || op->sign[a] != op->sign[b]) continue;
             struct aim_wasm_slice *plane = &planes[count++];
             plane->kind = "mirror";
+            plane->label = "certified mirror plane";
             plane->axis = -1;
             plane->cp_index = -1;
+            plane->basin_section_index = -1;
             memcpy(plane->origin, wfn->bk_signed_permutation_center, sizeof(plane->origin));
             plane->u[fixed] = 1;
             plane->v[a] = sqrt(0.5);
@@ -250,7 +278,10 @@ static int aim_wasm_slices(aim_ctx *ctx, char **out, size_t *len, size_t *cap, c
                 if (fabs(aim_scene_dot(plane_normal, n)) > 1 - 1e-8) duplicate = 1;
             }
             if (duplicate) continue;
-            struct aim_wasm_slice plane = {.kind = "sampled_mirror", .axis = -1, .cp_index = -1};
+            struct aim_wasm_slice plane = {.kind = "sampled_mirror",
+                                           .label = side ? "perpendicular-bisector plane (reflection sampled)"
+                                                         : "molecular plane (reflection sampled)",
+                                           .axis = -1, .cp_index = -1, .basin_section_index = -1};
             memcpy(plane.origin, origin, sizeof(origin));
             memcpy(plane.u, side ? normal : right, sizeof(right));
             memcpy(plane.v, up, sizeof(up));
@@ -261,8 +292,10 @@ static int aim_wasm_slices(aim_ctx *ctx, char **out, size_t *len, size_t *cap, c
     if (count == 0) {
         struct aim_wasm_slice *plane = &planes[count++];
         plane->kind = "molecular";
+        plane->label = "molecular plane";
         plane->axis = -1;
         plane->cp_index = -1;
+        plane->basin_section_index = -1;
         memcpy(plane->origin, center, sizeof(center));
         memcpy(plane->u, u, sizeof(u));
         memcpy(plane->v, v, sizeof(v));
@@ -278,8 +311,10 @@ static int aim_wasm_slices(aim_ctx *ctx, char **out, size_t *len, size_t *cap, c
             !(values[0] < 0 && values[2] > 0)) continue;
         struct aim_wasm_slice *plane = &planes[count++];
         plane->kind = "saddle";
+        plane->label = "critical-point saddle plane";
         plane->axis = -1;
         plane->cp_index = (int)i;
+        plane->basin_section_index = -1;
         plane->span = .6;
         plane->reference = rho;
         memcpy(plane->origin, cp->xyz, sizeof(plane->origin));
@@ -288,21 +323,69 @@ static int aim_wasm_slices(aim_ctx *ctx, char **out, size_t *len, size_t *cap, c
             plane->v[k] = vectors[3 * k];
         }
     }
+    double water_right[3], water_up[3], water_normal[3];
+    if (aim_scene_bent_hydride_axes(sc, water_right, water_up, NULL)) {
+        aim_wasm_cross(water_right, water_up, water_normal);
+        for (int i = 0; i < count; ++i) {
+            if (strcmp(planes[i].kind, "saddle") == 0 || strcmp(planes[i].kind, "sampled_mirror") == 0) continue;
+            double plane_normal[3];
+            aim_wasm_cross(planes[i].u, planes[i].v, plane_normal);
+            if (fabs(aim_scene_dot(plane_normal, water_normal)) > 1.0 - 1e-8)
+                planes[i].label = "molecular plane (certified reflection)";
+            else if (fabs(aim_scene_dot(plane_normal, water_right)) > 1.0 - 1e-8)
+                planes[i].label = "perpendicular-bisector plane (certified reflection)";
+        }
+    }
+    *n_planes = count;
+    return AIM_OK;
+}
+
+static int32_t aim_wasm_sample_slice_basins(aim_ctx *ctx, const aim_wfn *wfn,
+                                            const aim_cp *cps, int32_t n_cps,
+                                            struct aim_wasm_slice *planes, int n_planes, aim_scene *scene)
+{
+    enum { GRID = 97 };
+    int32_t n_sections = 0;
+    for (int i = 0; i < n_planes; ++i) if (strcmp(planes[i].kind, "saddle") != 0) ++n_sections;
+    if (n_sections == 0) return AIM_OK;
+    aim_scene_basin_section *sections = calloc((size_t)n_sections, sizeof(*sections));
+    if (!sections) return AIM_ERR_NOMEM;
+    int32_t section_index = 0;
+    for (int i = 0; i < n_planes; ++i) {
+        if (strcmp(planes[i].kind, "saddle") == 0) continue;
+        aim_scene_basin_section *section = &sections[section_index];
+        snprintf(section->label, sizeof(section->label), "%s", planes[i].label ? planes[i].label : "plane");
+        memcpy(section->origin, planes[i].origin, sizeof(section->origin));
+        memcpy(section->u, planes[i].u, sizeof(section->u));
+        memcpy(section->v, planes[i].v, sizeof(section->v));
+        section->u_min = section->v_min = -planes[i].span;
+        section->u_max = section->v_max = planes[i].span;
+        section->columns = section->rows = GRID;
+        planes[i].basin_section_index = section_index++;
+    }
+    return aim_scene_add_basin_sections_for_planes(ctx, wfn, cps, n_cps, NULL, sections, n_sections, scene);
+}
+
+static int aim_wasm_slices(aim_ctx *ctx, char **out, size_t *len, size_t *cap, const aim_wfn *wfn,
+                           const aim_scene *scene, struct aim_wasm_slice *planes, int n_planes,
+                           struct aim_wasm_progress_state *progress)
+{
     if (!aim_wasm_append(out, len, cap, ",\"slices\":[")) return 0;
-    if (progress) aim_wasm_progress("contours", 0, 0, count);
+    if (progress) aim_wasm_progress("contours", 0, 0, n_planes);
     int written = 0;
     int32_t contour_status = AIM_OK;
-    for (int i = 0; i < count; ++i) {
-        int32_t rc = aim_wasm_write_slice(ctx, out, len, cap, wfn, &planes[i], written);
+    for (int i = 0; i < n_planes; ++i) {
+        int32_t rc = aim_wasm_write_slice(ctx, out, len, cap, wfn, scene, &planes[i], written);
         if (rc == AIM_ERR_NOMEM) return 0;
         if (rc == AIM_OK) ++written;
         else contour_status = rc;
-        if (progress) aim_wasm_progress("contours", (double)(i + 1) / count, i + 1, count);
+        if (progress) aim_wasm_progress("contours", (double)(i + 1) / n_planes, i + 1, n_planes);
     }
     return aim_wasm_append(out, len, cap, "],\"contour_status\":%d", (int)contour_status);
 }
 
-static int aim_wasm_graph(char **out, size_t *len, size_t *cap, const aim_scene *sc)
+static int aim_wasm_graph(char **out, size_t *len, size_t *cap, const aim_scene *sc,
+                          int32_t basin_status, int32_t ias_status)
 {
     if (!aim_wasm_append(out, len, cap, ",\n  \"graph\": {\"atoms\":[")) return 0;
     for (int32_t a = 0; a < sc->n_atoms; ++a) {
@@ -335,7 +418,41 @@ static int aim_wasm_graph(char **out, size_t *len, size_t *cap, const aim_scene 
                              i ? "," : "", (int)candidate->atom_index, candidate->negative_laplacian) ||
             !aim_wasm_xyz(out, len, cap, candidate->xyz) || !aim_wasm_append(out, len, cap, "}")) return 0;
     }
-    return aim_wasm_append(out, len, cap, "],\"lone_pair_status\":%d", (int)sc->lone_pair_status);
+    if (!aim_wasm_append(out, len, cap,
+                         "],\"lone_pair_status\":%d,\"basin_status\":{\"code\":%d,\"status\":\"%s\"},"
+                         "\"ias_status\":%d,\"basin_attractors\":[",
+                         (int)sc->lone_pair_status, (int)basin_status,
+                         basin_status != AIM_OK ? "refused" : (sc->n_basin_attractors > 0 ? "owners_sampled" : "no_listed_attractors"),
+                         (int)ias_status)) return 0;
+    for (int32_t i = 0; i < sc->n_basin_attractors; ++i) {
+        const aim_scene_basin_attractor *attractor = &sc->basin_attractors[i];
+        if (attractor->atom_index >= 0) {
+            if (!aim_wasm_append(out, len, cap, "%s{\"id\":%d,\"atom_index\":%d,\"xyz\":",
+                                 i ? "," : "", (int)i, (int)attractor->atom_index)) return 0;
+        } else if (!aim_wasm_append(out, len, cap, "%s{\"id\":%d,\"atom_index\":null,\"xyz\":",
+                                    i ? "," : "", (int)i)) {
+            return 0;
+        }
+        if (!aim_wasm_xyz(out, len, cap, attractor->xyz) || !aim_wasm_append(out, len, cap, "}")) return 0;
+    }
+    if (!aim_wasm_append(out, len, cap, "],\"meshes\":[")) return 0;
+    for (int32_t m = 0; m < sc->n_meshes; ++m) {
+        const aim_scene_mesh *mesh = &sc->meshes[m];
+        if (!aim_wasm_append(out, len, cap, "%s{\"atom_a\":%d,\"atom_b\":%d,\"bcp_index\":%d,\"verts\":[",
+                             m ? "," : "", (int)mesh->atom_a, (int)mesh->atom_b, (int)mesh->bcp_index)) return 0;
+        for (int32_t v = 0; v < mesh->n_verts; ++v) {
+            if ((v && !aim_wasm_append(out, len, cap, ",")) ||
+                !aim_wasm_xyz(out, len, cap, mesh->verts_xyz + 3 * v)) return 0;
+        }
+        if (!aim_wasm_append(out, len, cap, "],\"tris\":[")) return 0;
+        for (int32_t t = 0; t < mesh->n_tris; ++t) {
+            if (!aim_wasm_append(out, len, cap, "%s[%d,%d,%d]", t ? "," : "",
+                                 (int)mesh->tris_idx[3 * t], (int)mesh->tris_idx[3 * t + 1],
+                                 (int)mesh->tris_idx[3 * t + 2])) return 0;
+        }
+        if (!aim_wasm_append(out, len, cap, "]}")) return 0;
+    }
+    return aim_wasm_append(out, len, cap, "]");
 }
 
 static char *aim_wasm_report_wfx(const char *input, const aim_cp *cps,
@@ -601,20 +718,39 @@ static char *aim_wasm_format_result_json(aim_ctx *ctx, const aim_wfn *wfn, int32
     }
     if (include_graph) {
         aim_wasm_progress_stage(progress, "graph", NULL);
-        aim_scene scene;
+        aim_scene scene = {0};
         if (progress) aim_wasm_progress("lone_pairs", 0, 0, aim_wfn_natoms(wfn));
-        int32_t rc = aim_scene_build_with_points(ctx, wfn, "WFX molecular graph",
-                                                AIM_SCENE_INCLUDE_BONDS | AIM_SCENE_INCLUDE_LONE_PAIRS,
-                                                cps, rep.n_written, &scene);
-        if (rc == AIM_OK || aim_scene_build(ctx, wfn, "WFX molecular graph", 0, &scene) == AIM_OK) {
+        int32_t ias_status = aim_scene_build_with_points(ctx, wfn, "WFX molecular graph",
+                                                        AIM_SCENE_INCLUDE_BONDS | AIM_SCENE_INCLUDE_LONE_PAIRS |
+                                                        AIM_SCENE_INCLUDE_IAS, cps, rep.n_written, &scene);
+        int32_t graph_status = ias_status;
+        if (ias_status != AIM_OK) {
+            aim_scene_free(&scene);
+            graph_status = aim_scene_build_with_points(ctx, wfn, "WFX molecular graph",
+                                                       AIM_SCENE_INCLUDE_BONDS | AIM_SCENE_INCLUDE_LONE_PAIRS,
+                                                       cps, rep.n_written, &scene);
+            if (graph_status != AIM_OK) {
+                aim_scene_free(&scene);
+                graph_status = aim_scene_build_with_points(ctx, wfn, "WFX molecular graph", 0,
+                                                           cps, rep.n_written, &scene);
+            }
+        }
+        if (graph_status == AIM_OK) {
             if (progress) aim_wasm_progress("lone_pairs", 1, aim_wfn_natoms(wfn), aim_wfn_natoms(wfn));
-            int ok = aim_wasm_graph(&out, &len, &cap, &scene) &&
-                     aim_wasm_slices(ctx, &out, &len, &cap, wfn, &scene, cps, rep.n_written, progress) &&
+            struct aim_wasm_slice planes[12];
+            int n_planes = 0;
+            int32_t basin_status = aim_wasm_prepare_slices(wfn, &scene, cps, rep.n_written, planes, &n_planes);
+            if (basin_status == AIM_OK) {
+                if (progress) aim_wasm_progress_stage(progress, "basins", NULL);
+                basin_status = aim_wasm_sample_slice_basins(ctx, wfn, cps, rep.n_written, planes, n_planes, &scene);
+            }
+            int ok = aim_wasm_graph(&out, &len, &cap, &scene, basin_status, ias_status) &&
+                     aim_wasm_slices(ctx, &out, &len, &cap, wfn, &scene, planes, n_planes, progress) &&
                      aim_wasm_append(&out, &len, &cap, "}");
             aim_scene_free(&scene);
             if (!ok) goto fail;
         }
-        if (!aim_wasm_append(&out, &len, &cap, ",\n  \"graph_status\": %d", (int)rc)) goto fail;
+        if (!aim_wasm_append(&out, &len, &cap, ",\n  \"graph_status\": %d", (int)graph_status)) goto fail;
     }
     if (!aim_wasm_append(&out, &len, &cap, "\n}\n")) goto fail;
     if (augmented_wfx && (rep.n_written > 0 || n_basins > 0)) {

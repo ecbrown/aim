@@ -206,7 +206,30 @@ for (const path of argv.slice(3).filter(path => path !== k3Path)) {
   assert.ok(Math.abs(pairs[0].xyz[0] + pairs[1].xyz[0]) < 1e-6);
   const slices = report.graph.slices;
   assert.equal(report.graph.contour_status, 0);
-  assert.ok(slices.some(slice => slice.kind === 'mirror' || slice.kind === 'sampled_mirror'));
+  const mirrorSlices = slices.filter(slice => slice.kind === 'mirror' || slice.kind === 'sampled_mirror');
+  assert.equal(mirrorSlices.length, 2);
+  assert.equal(report.graph.basin_status.code, 0);
+  assert.equal(report.graph.basin_status.status, 'owners_sampled');
+  assert.equal(report.graph.basin_attractors.length, 3);
+  assert.ok(mirrorSlices.some(slice => slice.label.startsWith('molecular plane')));
+  assert.ok(mirrorSlices.some(slice => slice.label.startsWith('perpendicular-bisector plane')));
+  for (const slice of mirrorSlices) {
+    assert.equal(slice.basin_section.rows, 97);
+    assert.equal(slice.basin_section.columns, 97);
+    assert.equal(slice.basin_section.order, 'v-major');
+    assert.equal(slice.basin_section.owners.length, 97 * 97);
+    assert.ok(slice.basin_section.owners.some(owner => owner !== null));
+    assert.ok(slice.basin_section.owners.every(owner => owner === null ||
+      (Number.isInteger(owner) && owner >= 0 && owner < report.graph.basin_attractors.length)));
+  }
+  assert.equal(report.graph.ias_status, 0);
+  assert.ok(report.graph.meshes.length > 0);
+  for (const mesh of report.graph.meshes) {
+    assert.ok(mesh.verts.length > 0);
+    assert.ok(mesh.tris.length > 0);
+    assert.ok(mesh.tris.every(triangle => triangle.length === 3 &&
+      triangle.every(vertex => Number.isInteger(vertex) && vertex >= 0 && vertex < mesh.verts.length)));
+  }
   assert.ok(slices.some(slice => slice.kind !== 'saddle' &&
     [-1, 0, 1].every(sign => slice.negative_laplacian_segments.some(([level]) => Math.sign(level) === sign))));
   assert.equal(slices.filter(slice => slice.kind === 'saddle').length, 2);
@@ -219,7 +242,7 @@ for (const path of argv.slice(3).filter(path => path !== k3Path)) {
     assert.ok(slice.segments.some(([level]) => level < slice.reference));
     assert.ok(slice.segments.some(([level]) => level > slice.reference));
   }
-  for (const stage of ['reading', 'topology', 'graph', 'lone_pairs', 'contours', 'saving'])
+  for (const stage of ['reading', 'topology', 'graph', 'basins', 'lone_pairs', 'contours', 'saving'])
     assert.ok(progress.some(line => line.startsWith('AIM_PROGRESS ' + stage + ' ')), stage);
   assert.ok(progress.includes('AIM_PROGRESS contours 1.000000 ' + slices.length + ' ' + slices.length));
   assert.ok(augmented.includes('<AIM Critical Points>'));
