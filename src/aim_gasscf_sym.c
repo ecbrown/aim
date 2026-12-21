@@ -927,7 +927,7 @@ AIM_INTERNAL int32_t aim_gas_sym_stabilizer_create(
         st->max_cross_gas_leak = 0.0;
         st->max_space_action_defect = 0.0;
         for (int32_t a = 0; a < n_keep; ++a) {
-            const int32_t g = selected[a];
+            const int32_t g = st->sym_operation_index[a];
             st->max_cross_gas_leak = fmax(st->max_cross_gas_leak, cross[g]);
             st->max_space_action_defect = fmax(st->max_space_action_defect, space_defect[g]);
         }
