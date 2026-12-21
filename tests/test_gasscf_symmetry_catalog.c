@@ -16,6 +16,62 @@ static int fail(const char *message, int32_t status)
     return 1;
 }
 
+/* For these four normalized exponent-0.5 s Gaussians at the vertices of a
+ * unit tetrahedron, each distinct-center overlap is exp(-2). Build an
+ * S-orthonormal frame with the first orbital exactly the vertex-0 AO; its
+ * orthogonal complement is invariant under the C3v stabilizer of that
+ * vertex. The Td action is S4, whose one-vertex stabilizer has 3! = 6
+ * operations. */
+static int make_vertex_c3v_frame(double C[16], double *gram_defect_out)
+{
+    if (!C || !gram_defect_out) return 0;
+    const double off_diagonal = exp(-2.0);
+    double S[16];
+    for (int32_t i = 0; i < 4; ++i)
+        for (int32_t j = 0; j < 4; ++j)
+            S[(size_t)i * 4u + (size_t)j] = i == j ? 1.0 : off_diagonal;
+    memset(C, 0, 16u * sizeof(double));
+    for (int32_t p = 0; p < 4; ++p) {
+        C[(size_t)p * 4u + (size_t)p] = 1.0;
+        for (int32_t pass = 0; pass < 2; ++pass) {
+            for (int32_t q = 0; q < p; ++q) {
+                double projection = 0.0;
+                for (int32_t mu = 0; mu < 4; ++mu)
+                    for (int32_t nu = 0; nu < 4; ++nu)
+                        projection += C[(size_t)q * 4u + (size_t)mu] *
+                            S[(size_t)mu * 4u + (size_t)nu] *
+                            C[(size_t)p * 4u + (size_t)nu];
+                for (int32_t nu = 0; nu < 4; ++nu)
+                    C[(size_t)p * 4u + (size_t)nu] -=
+                        projection * C[(size_t)q * 4u + (size_t)nu];
+            }
+        }
+        double norm_squared = 0.0;
+        for (int32_t mu = 0; mu < 4; ++mu)
+            for (int32_t nu = 0; nu < 4; ++nu)
+                norm_squared += C[(size_t)p * 4u + (size_t)mu] *
+                    S[(size_t)mu * 4u + (size_t)nu] * C[(size_t)p * 4u + (size_t)nu];
+        if (!(norm_squared > 0.0) || !isfinite(norm_squared)) return 0;
+        const double inverse_norm = 1.0 / sqrt(norm_squared);
+        for (int32_t nu = 0; nu < 4; ++nu)
+            C[(size_t)p * 4u + (size_t)nu] *= inverse_norm;
+    }
+    double defect = 0.0;
+    for (int32_t p = 0; p < 4; ++p) {
+        for (int32_t q = 0; q < 4; ++q) {
+            double overlap = 0.0;
+            for (int32_t mu = 0; mu < 4; ++mu)
+                for (int32_t nu = 0; nu < 4; ++nu)
+                    overlap += C[(size_t)p * 4u + (size_t)mu] *
+                        S[(size_t)mu * 4u + (size_t)nu] *
+                        C[(size_t)q * 4u + (size_t)nu];
+            defect = fmax(defect, fabs(overlap - (p == q ? 1.0 : 0.0)));
+        }
+    }
+    *gram_defect_out = defect;
+    return isfinite(defect);
+}
+
 int main(void)
 {
     const double r = 1.0;
@@ -32,13 +88,9 @@ int main(void)
     const double exponent[4] = {0.5, 0.5, 0.5, 0.5};
     const double contraction[4] = {1.0, 1.0, 1.0, 1.0};
     const double occupation[4] = {1.0, 1.0, 1.0, 1.0};
-    const double orbitals[16] = {
-        1.0, 0.0, 0.0, 0.0,
-        0.0, 1.0, 0.0, 0.0,
-        0.0, 0.0, 1.0, 0.0,
-        0.0, 0.0, 0.0, 1.0
-    };
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+    double orbitals[16];
+    double orbital_gram_defect = 0.0;
+    aim_ctx *ctx = NULL;
     aim_wfn *seed = NULL;
     aim_gasscf_ensemble_symmetry_catalog *first = NULL;
     aim_gasscf_ensemble_symmetry_catalog *second = NULL;
@@ -48,6 +100,11 @@ int main(void)
     aim_gasscf_ensemble_result *split_result = NULL;
     int status = 1;
 
+    if (!make_vertex_c3v_frame(orbitals, &orbital_gram_defect))
+        return fail("C3v split fixture did not construct an S-orthonormal orbital frame", AIM_ERR_PRECISION);
+    if (orbital_gram_defect > 1e-13)
+        return fail("C3v split fixture orbital metric residual exceeded its independent bound", AIM_ERR_PRECISION);
+    ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
     if (!ctx) return fail("Td catalog context creation failed", AIM_ERR_NOMEM);
     seed = aim_wfn_create_gto(4, charges, xyz, 4, shell_atom, shell_l, shell_nprim,
                               exponent, contraction, 0, 1, 4, occupation, orbitals);
@@ -194,8 +251,8 @@ int main(void)
         goto done;
     }
 
-    printf("  public Td catalog: 24 operations, 5 exact irreps; C3v split GAS: 6 of 24 parent operations, exact singlet, %d Newton steps\n",
-           (int)split_report.iterations);
+    printf("  public Td catalog: 24 operations, 5 exact irreps; C3v split GAS: 6 of 24 parent operations, Gram %.1e, exact singlet, %d Newton steps\n",
+           orbital_gram_defect, (int)split_report.iterations);
     status = 0;
 
 done:
