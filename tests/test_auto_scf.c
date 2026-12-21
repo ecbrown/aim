@@ -274,6 +274,25 @@ static double occupied_spin_projector_defect(const aim_wfn *reference, const aim
     return defect;
 }
 
+static int refresh_seed_determinant_density(aim_wfn *seed)
+{
+    if (!seed || seed->nao < 1 || seed->n_no < 1 || !seed->no_occ || !seed->no_C || !seed->dm1_ao) return 0;
+    const size_t nn = (size_t)seed->nao * (size_t)seed->nao;
+    memset(seed->dm1_ao, 0, nn * sizeof(*seed->dm1_ao));
+    for (int32_t p = 0; p < seed->n_no; ++p) {
+        const double occ = seed->no_occ[p];
+        for (int32_t mu = 0; mu < seed->nao; ++mu)
+            for (int32_t nu = 0; nu < seed->nao; ++nu)
+                seed->dm1_ao[(size_t)mu * (size_t)seed->nao + (size_t)nu] +=
+                    occ * seed->no_C[(size_t)p * (size_t)seed->nao + (size_t)mu] *
+                          seed->no_C[(size_t)p * (size_t)seed->nao + (size_t)nu];
+    }
+    const int32_t rc = seed->nelec <= 1.0 + 1e-6
+        ? aim_wfn_set_1e_exact_cumulant(seed)
+        : aim_wfn_set_rhf_exchange_cumulant(seed);
+    return rc == AIM_OK;
+}
+
 static int test_stationary_excited_one_electron_seed_refused(aim_ctx *ctx)
 {
     const double z = 1.0, xyz[3] = {0.0, 0.0, 0.0};
@@ -306,10 +325,26 @@ static int test_stationary_excited_one_electron_seed_refused(aim_ctx *ctx)
         for (int32_t mu = 0; mu < 2; ++mu)
             for (int32_t k = 0; k < 2; ++k)
                 excited[mu] += X[(size_t)mu * 2u + (size_t)k] * U[(size_t)k * 2u + 1u];
+        const double gap = evals[1] - evals[0];
+        double residual_max = 0.0, norm = 0.0;
+        for (int32_t mu = 0; mu < 2; ++mu) {
+            double hc = 0.0, sc = 0.0;
+            for (int32_t nu = 0; nu < 2; ++nu) {
+                hc += H[(size_t)mu * 2u + (size_t)nu] * excited[nu];
+                sc += S[(size_t)mu * 2u + (size_t)nu] * excited[nu];
+                norm += excited[mu] * S[(size_t)mu * 2u + (size_t)nu] * excited[nu];
+            }
+            residual_max = fmax(residual_max, fabs(hc - evals[1] * sc));
+        }
+        ok = gap > 1e-6 && residual_max <= AIM_NATIVE_SCF_GRADIENT_TOL && fabs(norm - 1.0) <= 1e-12;
+        if (!ok)
+            fprintf(stderr, "FAIL: explicit excited orbital is not a normalized stationary one-electron eigenstate "
+                    "(gap %.3e, residual %.3e, norm defect %.3e)\n", gap, residual_max, norm - 1.0);
         memcpy(seed->no_C, excited, sizeof(excited));
+        ok = ok && refresh_seed_determinant_density(seed);
         aim_scf_solve_report report = {0};
-        aim_wfn *refined = aim_wfn_run_scf(ctx, seed, 0, &report);
-        ok = !refined && report.status == AIM_ERR_CONVERGE &&
+        aim_wfn *refined = ok ? aim_wfn_run_scf(ctx, seed, 0, &report) : NULL;
+        ok = ok && !refined && report.status == AIM_ERR_CONVERGE &&
              strstr(report.detail, "stationary imported HF seed root identity changed") != NULL;
         if (!ok)
             fprintf(stderr, "FAIL: a distinct stationary imported one-electron root was not explicitly refused (status %d): %s\n",
@@ -345,9 +380,13 @@ static int test_stationary_unstable_seed_refused(aim_ctx *ctx)
             const double inv = 1.0 / sqrt(norm2);
             seed->no_C[0] = inv;
             seed->no_C[1] = -inv;
+            ok = refresh_seed_determinant_density(seed);
+        }
+        if (ok) {
             aim_scf_solve_report report = {0};
             aim_wfn *refined = aim_wfn_run_scf(ctx, seed, 0, &report);
             ok = !refined && report.status == AIM_ERR_CONVERGE && report.stationary &&
+                 report.orbital_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL &&
                  report.stability_status == AIM_SCF_STABILITY_UNSTABLE &&
                  report.hessian_min_eigenvalue < 0.0 &&
                  strstr(report.detail, "root-preserving refinement refused the instability escape") != NULL;
