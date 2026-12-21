@@ -499,6 +499,8 @@ int main(void)
         CHECK(aim_sym_rep_character(double_rep, irrep, group.central_element, &central_character) == AIM_OK,
               "read central character of generated double-group irrep");
         if (central_character > -0.5 * (double)aim_sym_rep_irrep_dim(double_rep, irrep)) continue;
+        const int32_t state_count = corepresentation_state_count(
+            aim_sym_rep_irrep_dim(double_rep, irrep), aim_sym_rep_irrep_schur_dim(double_rep, irrep), -1);
         double projected_re[4], projected_im[4], repeated_re[4], repeated_im[4];
         int32_t projector_rank = 0;
         double projector_defect = INFINITY;
@@ -506,6 +508,12 @@ int main(void)
             double_rep, irrep, 4, group.product, group.matrix_re, group.matrix_im,
             -1, determinant_partner, determinant_phase_re, determinant_phase_im, 1,
             vector_re, vector_im, projected_re, projected_im, &projector_rank, 1e-10, &projector_defect);
+        if (getenv("AIM_KR_DEBUG_COREP"))
+            fprintf(stderr, "C3v corep probe: irrep=%d dimension=%d Schur=%d central=%.0f T2=-1 "
+                "state_count=%d projector_status=%d projector_rank=%d defect=%.3e\n",
+                (int)irrep, (int)aim_sym_rep_irrep_dim(double_rep, irrep),
+                (int)aim_sym_rep_irrep_schur_dim(double_rep, irrep), central_character,
+                (int)state_count, (int)projector_rc, (int)projector_rank, projector_defect);
         if (projector_rc == AIM_ERR_UNSUPPORTED) {
             CHECK(projector_rank == 0, "a present spinorial irrep failed its time-reversal/corepresentation certificate");
             continue; /* This spinor representation need not contain every generated irrep. */
@@ -514,8 +522,6 @@ int main(void)
               projector_defect < 1e-8,
               "generated spinor irrep projector is Hermitian, idempotent and Kramers closed (rank %d, %.3e)",
               (int)projector_rank, projector_defect);
-        const int32_t state_count = corepresentation_state_count(
-            aim_sym_rep_irrep_dim(double_rep, irrep), aim_sym_rep_irrep_schur_dim(double_rep, irrep), -1);
         if (selected_corep_irrep < 0 && state_count == projector_rank) selected_corep_irrep = irrep;
         CHECK(aim_gasscf_kr_group_irrep_projector_apply(
             double_rep, irrep, 4, group.product, group.matrix_re, group.matrix_im,

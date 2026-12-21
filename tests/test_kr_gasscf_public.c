@@ -390,6 +390,16 @@ static int run_named_corepresentation(void)
             result = candidate;
             selected_identity = identity;
         } else {
+            fprintf(stderr, "KR public corep candidate: index=%zu group=%s fingerprint=%s token=%s "
+                "real_dimension=%d Schur=%d central=%d T2=%d state_count=%d status=%d determinants=%d "
+                "detail=\"%s\" ensemble_detail=\"%s\" last_error=\"%s\"\n",
+                i, identity.double_group ? identity.double_group : "",
+                identity.symmetry_fingerprint ? identity.symmetry_fingerprint : "",
+                identity.corepresentation ? identity.corepresentation : "",
+                (int)identity.real_irrep_dimension, (int)identity.schur_dimension,
+                (int)identity.central_character, (int)identity.time_reversal_square,
+                (int)identity.state_count, (int)report.ensemble.status, (int)report.n_determinants,
+                report.detail, report.ensemble.detail, aim_last_error_detail());
             CHECK(report.ensemble.status == AIM_ERR_UNSUPPORTED);
         }
     }
