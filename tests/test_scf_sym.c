@@ -296,6 +296,10 @@ static int run_case(const mol *m, const char *label_expected, int32_t n_expected
 {
     run on = scf(m, "auto"), off = scf(m, "off");
     CHECK(on.w && off.w, "%s: the SCF did not converge (auto %s, off %s)", m->name, on.w ? "ok" : "no", off.w ? "ok" : "no");
+    if (strcmp(m->name, "methane") == 0 || strcmp(m->name, "methane(rot)") == 0)
+        CHECK(on.w->nao == 43 && off.w->nao == 43,
+              "%s: neutral methane's built-in spherical basis has %d/%d AOs, expected 43",
+              m->name, (int)on.w->nao, (int)off.w->nao);
     const aim_scf_sym_report *a = &on.w->scf_sym, *o = &off.w->scf_sym;
     const double de = fabs(on.e - off.e);
     const double dd = max_diff(on.w->dm1_ao, off.w->dm1_ao, (size_t)on.w->nao * (size_t)on.w->nao);
@@ -382,10 +386,15 @@ int main(int argc, char **argv)
     }
     if (CASE("methane")) {
         mol m = build_mol("methane");
-        if (run_case(&m, "Td", 24, 9.0, 9.0, 1, 1)) return 1;
-        rotate_mol(&m);
-        snprintf(m.name, sizeof(m.name), "methane(rot)");
-        if (run_case(&m, "Td", 24, 9.0, 9.0, 1, 1)) return 1;
+        g_certify = 1;
+        int bad = run_case(&m, "Td", 24, 9.0, 9.0, 1, 1);
+        if (!bad) {
+            rotate_mol(&m);
+            snprintf(m.name, sizeof(m.name), "methane(rot)");
+            bad = run_case(&m, "Td", 24, 9.0, 9.0, 1, 1);
+        }
+        g_certify = 0;
+        if (bad) return 1;
     }
     if (CASE("ethylene")) {
         mol m = build_mol("ethylene");
