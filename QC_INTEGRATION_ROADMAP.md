@@ -9,6 +9,8 @@ The openLOWDIN precursor at signed host revision `571fca18eba088180cc0a20be38450
 
 The ChronusQ scalar RI/Cholesky controls at `f12e83eca3b100cf82dbe110be1e5472d87497e7` passed the selected native tests and wrote state exports. The exporter withholds the native energy-term decomposition for the approximate two-electron operator. The file-level approximation record and independent state/operator verification are still required before energy qualification.
 
+The proposed v0.0.6 host focus is CP2K, Quantum ESPRESSO and Elk. Establish the shared periodic density and cell conventions, native mesh and reciprocal-space metadata, and raw zero-flux basin closure. Use the matched periodic and molecular controls listed below to distinguish all-electron, pseudopotential and GAPW representations. Preserve native WFX interoperability where the representation supports it, and use AIM-H5 or the native density interface for representation-specific periodic data. Advance each host's exact export, independent readback and in-process pathways separately. The v0.0.5 molecular and relativistic host qualification remains the current release campaign.
+
 | Solver | First qualification | Export and state evidence |
 | --- | --- | --- |
 | [NWChem](https://github.com/nwchemgit/nwchem) | All-electron water SCF, followed by a separate ECP case. | Start with [AIMFILE](https://github.com/nwchemgit/nwchem/wiki/Properties). Check WFX against the matching native density and record whether an ECP export includes electron-density functions for its removed core. |
