@@ -5145,9 +5145,21 @@ static int32_t aim_gas_ensemble_validate_labelled_sector_actions(aim_gas_ensembl
                 const int32_t parent_op = work->shared->stabilizer_view.sym_operation_index
                     ? work->shared->stabilizer_view.sym_operation_index[op] : -1;
                 char stage[128];
-                snprintf(stage, sizeof(stage), "labelled sector %d action op %d/%d parent %d: %.70s",
-                    (int)s, (int)op, (int)work->shared->n_ops, (int)parent_op,
-                    reason[0] ? reason : "exact determinant closure failed");
+                const int prefix_length = snprintf(stage, sizeof(stage),
+                    "labelled sector %d action op %d/%d parent %d: ",
+                    (int)s, (int)op, (int)work->shared->n_ops, (int)parent_op);
+                if (prefix_length < 0) {
+                    stage[0] = '\0';
+                } else {
+                    size_t used = (size_t)prefix_length;
+                    if (used >= sizeof(stage)) used = sizeof(stage) - 1u;
+                    const char *reason_text = reason[0] ? reason : "exact determinant closure failed";
+                    size_t reason_length = strlen(reason_text);
+                    const size_t available = sizeof(stage) - used - 1u;
+                    if (reason_length > available) reason_length = available;
+                    memcpy(stage + used, reason_text, reason_length);
+                    stage[used + reason_length] = '\0';
+                }
                 aim_gas_ensemble_note_failure(work, stage, rc, (double)sector->n_det,
                     (double)work->shared->n_active);
             }
@@ -6229,7 +6241,11 @@ static void aim_gas_ensemble_note_failure(
     double value, double scale)
 {
     if (!work || status == AIM_OK) return;
-    snprintf(work->diagnostic_stage, sizeof(work->diagnostic_stage), "%s", stage ? stage : "unknown stage");
+    const char *text = stage ? stage : "unknown stage";
+    size_t length = strlen(text);
+    if (length >= sizeof(work->diagnostic_stage)) length = sizeof(work->diagnostic_stage) - 1u;
+    memmove(work->diagnostic_stage, text, length);
+    work->diagnostic_stage[length] = '\0';
     work->diagnostic_status = status;
     work->diagnostic_value = value;
     work->diagnostic_scale = scale;
@@ -8768,7 +8784,8 @@ static int32_t aim_gas_ensemble_attach_private_state(
     state->sym.n_det_ci = sector->n_det;
     if (sector->spatial_projector) state->sym.n_det_ci = sector->solve_report.sector_dimension;
     if (sector->axial_projector) state->sym.n_det_ci = aim_axial_ci_rank(sector->axial_projector);
-    snprintf(state->sym.constraint, sizeof(state->sym.constraint),
+    char constraint_text[512];
+    snprintf(constraint_text, sizeof(constraint_text),
         "joint analytic Newton; exact spin sector; orbital projection %s, order %d%s; Q action bounds active %.2e/%.2e frame %.2e/%.2e h/ERI %.2e/%.2e; state group %s, order %d under geometry %s",
         point->project_orbitals ? "active" : "inactive",
         point->orbital_projection_ops,
@@ -8782,6 +8799,8 @@ static int32_t aim_gas_ensemble_attach_private_state(
         work->state_symmetry_group[0] ? work->state_symmetry_group : "C1",
         point->project_orbitals ? (work->shared->exact_axial ? 0 : work->n_state_symmetry_ops) : 1,
         shared->symmetry_parent_group[0] ? shared->symmetry_parent_group : "C1");
+    snprintf(state->sym.constraint, sizeof(state->sym.constraint), "%.*s",
+        (int)(sizeof(state->sym.constraint) - 1u), constraint_text);
     snprintf(wfn->gasscf_constraint, sizeof(wfn->gasscf_constraint), "%s", state->sym.constraint);
     wfn->gasscf_state = state;
     return AIM_OK;

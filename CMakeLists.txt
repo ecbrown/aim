@@ -12,6 +12,7 @@ if(CMAKE_HOST_APPLE AND NOT DEFINED CMAKE_TOOLCHAIN_FILE AND NOT DEFINED ENV{CMA
   set(CMAKE_C_COMPILER "/usr/bin/clang" CACHE FILEPATH "C compiler")
 endif()
 project(aim VERSION 0.0.5 LANGUAGES C)
+include(GNUInstallDirs)
 
 option(AIM_USE_CCACHE "Use ccache as CMAKE_C_COMPILER_LAUNCHER for developer builds when available" ON)
 if(AIM_USE_CCACHE AND NOT MSVC AND NOT DEFINED CMAKE_C_COMPILER_LAUNCHER
@@ -925,6 +926,7 @@ set_target_properties(aim PROPERTIES
   VERSION ${PROJECT_VERSION}
   SOVERSION ${PROJECT_VERSION_MAJOR}
   POSITION_INDEPENDENT_CODE ON
+  INSTALL_RPATH_USE_LINK_PATH TRUE
 )
 aim_apply_public_abi(aim FALSE)
 aim_apply_c_flags(aim TRUE)
@@ -1015,8 +1017,47 @@ endif()
 set_target_properties(aim_cli PROPERTIES
   OUTPUT_NAME "${AIM_CLI_NAME}"
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin"
+  INSTALL_RPATH_USE_LINK_PATH TRUE
 )
+if(IS_ABSOLUTE "${CMAKE_INSTALL_BINDIR}")
+  set(_aim_install_bindir "${CMAKE_INSTALL_BINDIR}")
+else()
+  set(_aim_install_bindir "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}")
+endif()
+if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
+  set(_aim_install_libdir "${CMAKE_INSTALL_LIBDIR}")
+else()
+  set(_aim_install_libdir "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}")
+endif()
+file(RELATIVE_PATH _aim_cli_to_libdir "${_aim_install_bindir}" "${_aim_install_libdir}")
+if(APPLE)
+  set_target_properties(aim_cli PROPERTIES
+    INSTALL_RPATH "@loader_path/${_aim_cli_to_libdir}")
+elseif(UNIX)
+  set_target_properties(aim_cli PROPERTIES
+    INSTALL_RPATH "$ORIGIN/${_aim_cli_to_libdir}")
+endif()
 aim_apply_c_flags(aim_cli FALSE)
+
+# Install the modular libraries, CLI, public headers and the generated hosted pair.
+# The shared library DLL and CLI share the runtime directory on Windows; on ELF,
+# BSD and macOS the CLI uses a prefix-relative loader path to find the installed AIM
+# library after the install tree is moved.
+install(TARGETS aim aim_static aim_cli
+  RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+  LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+  ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/"
+  DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+  FILES_MATCHING PATTERN "*.h"
+)
+install(FILES "${AIM_HOSTED_H}" "${AIM_HOSTED_C}"
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/aim/hosted"
+)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/aim/hosted"
+)
 
 find_program(AIM_VALGRIND_EXECUTABLE NAMES valgrind)
 if(AIM_VALGRIND_EXECUTABLE)
