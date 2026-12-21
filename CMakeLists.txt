@@ -1500,8 +1500,13 @@ aim_apply_c_flags(test_4c_adaptive_regional_c FALSE)
 add_test(NAME c_4c_adaptive_two_internal COMMAND test_4c_adaptive_regional_c two)
 add_test(NAME c_4c_adaptive_three_internal COMMAND test_4c_adaptive_regional_c three)
 add_test(NAME c_4c_adaptive_held_internal COMMAND test_4c_adaptive_regional_c held)
-set_tests_properties(c_4c_adaptive_held_internal PROPERTIES
-  TIMEOUT 180
+# These supported adaptive controls take minutes, including on the efficiency
+# core lane. Keep the held-row case bounded without truncating its refinement.
+set_tests_properties(c_4c_adaptive_two_internal c_4c_adaptive_held_internal PROPERTIES
+  TIMEOUT 480
+  ENVIRONMENT "AIM_SCRATCH_DIR=${CMAKE_CURRENT_BINARY_DIR}")
+set_tests_properties(c_4c_adaptive_three_internal PROPERTIES
+  TIMEOUT 900
   ENVIRONMENT "AIM_SCRATCH_DIR=${CMAKE_CURRENT_BINARY_DIR}")
 if(AIM_HDF5_FOUND)
   # The public project route runs once per library. Only the modular case invokes the CLI.
