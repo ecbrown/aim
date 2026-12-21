@@ -5068,9 +5068,9 @@ static int32_t aim_gas_ensemble_reduced_project(void *user, int32_t n, double *v
         if (rc == AIM_OK && work->n_pair_reduced > 0u && work->orbital_basis &&
             !aim_gasscf_projected_basis_is_identity(work->orbital_basis)) {
             double defect = 0.0, scale = 1.0;
-            for (size_t i = 0u; i < work->n_pair_reduced; ++i) {
-                defect = fmax(defect, fabs(vector[i] - ambient[i]));
-                scale = fmax(scale, fabs(ambient[i]));
+            for (size_t i = 0u; i < work->n_pair; ++i) {
+                defect = fmax(defect, fabs(projected[i] - ambient[i]));
+                scale = fmax(scale, fmax(fabs(ambient[i]), fabs(projected[i])));
             }
             if (defect > 1e-8 * scale) {
                 aim_gas_ensemble_note_failure(work, "compressed orbital range changed under current projector",
