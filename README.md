@@ -8,7 +8,7 @@ Eric C. Brown, Ph.D. (`ecbrown`).
 
 [Analyze a WFX or WFN file in your browser](https://ericcbrown.com/aim/playground.html) to see its molecular graph and atomic basin properties and save an AIM-augmented WFX.
 
-AIM is a portable **ISO C17 scientific library** for real-space atomic partitioning across molecular and periodic quantum chemistry. Embed `libaim` or the hosted `aim.h` and `aim.c` directly in your own application. The `aim` command-line program is a convenient frontend to the library. Supported interchange formats include WFX, AIM-H5 (`.aimh5`), and JSON. Researchers and software agents are welcome to develop their own features independently or contribute them upstream.
+AIM is a portable **ISO C17 scientific library for Dirac–Maxwell atoms in molecules**, including and extending multicomponent QTAIM (MC-QTAIM). Its field-variational framework encompasses relativistic electronic states, quantum nuclei, and electromagnetic fields, with state-specific observables and regional closure verified according to the available wavefunction data. Embed `libaim` or the hosted `aim.h` and `aim.c` directly in your own application. The `aim` command-line program is a convenient frontend to the library. Supported interchange formats include WFX, AIM-H5 (`.aimh5`), and JSON. Researchers and software agents are welcome to develop their own features independently or contribute them upstream.
 
 ## Quick start: analyze a WFX file
 
