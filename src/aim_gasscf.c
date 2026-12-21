@@ -1693,6 +1693,8 @@ static int32_t aim_gas_eval_ao_and_eri(
     }
     if (rc == AIM_OK && ints) {
         rc = aim_gas_sym_jk(gs, ctx, ints, AIM_GAS_PASS_FOCK, 2, D_pack, J_pack, K_pack);
+        if (rc != AIM_OK && !apply_parent_masks)
+            (void)aim_error_detail_set("joint active/inactive symmetry J/K returned status %d", (int)rc);
     }
     if (rc == AIM_OK) {
         memcpy(F_inact_ao, h_ao, nn * sizeof(double));
@@ -1735,7 +1737,11 @@ static int32_t aim_gas_eval_ao_and_eri(
             }
             if (rc != AIM_OK) break;
         }
-        if (rc == AIM_OK) rc = aim_gas_sym_pair_j(gs, ctx, ints, n_act, C_ac, n_ap, M_ap, J_ap_out);
+        if (rc == AIM_OK) {
+            rc = aim_gas_sym_pair_j(gs, ctx, ints, n_act, C_ac, n_ap, M_ap, J_ap_out);
+            if (rc != AIM_OK && !apply_parent_masks)
+                (void)aim_error_detail_set("joint active pair-J returned status %d", (int)rc);
+        }
         free(M_ap);
         if (rc == AIM_OK) {
             memset(eri_act, 0, na * na * na * na * sizeof(double));
@@ -4935,6 +4941,10 @@ static void aim_gas_ensemble_ci_symmetry_blocks_free(aim_gas_ensemble_joint_work
     work->ci_root_representation_initialized = 0;
 }
 
+static void aim_gas_ensemble_note_failure(
+    aim_gas_ensemble_joint_work *work, const char *stage, int32_t status,
+    double value, double scale);
+
 static int32_t aim_gas_ensemble_ci_symmetry_blocks_create(aim_gas_ensemble_joint_work *work)
 {
     if (!work || !work->shared || !work->sectors || work->n_sector < 1) return AIM_ERR_ARG;
@@ -5011,10 +5021,20 @@ static int32_t aim_gas_ensemble_ci_symmetry_blocks_create(aim_gas_ensemble_joint
         if (rc != AIM_OK) break;
         if (column != n_columns) { rc = AIM_ERR_PRECISION; break; }
         const size_t n2 = (size_t)work->shared->n_active * (size_t)work->shared->n_active;
-        for (int32_t op = 0; op < block->n_ops && rc == AIM_OK; ++op)
+        for (int32_t op = 0; op < block->n_ops && rc == AIM_OK; ++op) {
             rc = aim_sym_det_action_plan_create(work->shared->n_active, block->n_det,
                 base->det_a, base->det_b, work->shared->orb_space_active,
                 work->shared->U_all_ops + (size_t)op * n2, 1e-8, &block->action[op]);
+            if (rc != AIM_OK) {
+                char stage[96];
+                const int32_t parent_op = work->shared->stabilizer_view.sym_operation_index
+                    ? work->shared->stabilizer_view.sym_operation_index[op] : -1;
+                snprintf(stage, sizeof(stage), "CI determinant action op %d/%d parent %d",
+                    (int)op, (int)block->n_ops, (int)parent_op);
+                aim_gas_ensemble_note_failure(work, stage, rc,
+                    (double)block->n_det, (double)work->shared->n_active);
+            }
+        }
         if (rc == AIM_OK) ++n_block;
     }
     free(assigned);
@@ -6828,6 +6848,10 @@ static int32_t aim_gas_ensemble_point_evaluate(
     int32_t rc = aim_gas_ensemble_weighted_rdms(n_act, work->n_sector, work->sectors,
         root_vectors, point->gamma1, point->gamma_spin, point->gamma2);
     free(root_vectors);
+    if (rc != AIM_OK) {
+        (void)aim_error_detail_set("joint weighted RDM construction returned status %d", (int)rc);
+        return rc;
+    }
     /* This trial/current transform precedes a fresh weighted-RDM and frame
      * subgroup certificate below, so do not reuse the accepted point's mask
      * authorization. Dynamic JK and pair-J reductions still verify each input. */
@@ -6837,7 +6861,12 @@ static int32_t aim_gas_ensemble_point_evaluate(
         nao, n_mo, shared->n_inactive, n_act, point->C_mo, shared->h_ao, shared->v_nn,
         point->gamma1, point->F_inact_ao, point->F_act_ao, point->h_eff_active,
         point->eri_active, point->J_active_pairs, &point->e_inact_vnn);
-    if (rc != AIM_OK) return rc;
+    if (rc != AIM_OK) {
+        const char *nested = aim_last_error_detail();
+        if (!nested || !nested[0])
+            (void)aim_error_detail_set("joint AO/ERI evaluation returned status %d", (int)rc);
+        return rc;
+    }
 
     double weighted_active = 0.0;
     for (int32_t b = 0; b < work->n_sector; ++b) {
@@ -6853,7 +6882,11 @@ static int32_t aim_gas_ensemble_point_evaluate(
             double e = 0.0, s2 = 0.0, residual = 0.0;
             rc = aim_gas_ci_expectation(&sector->topo, sector->det_a, sector->det_b,
                 point->h_eff_active, point->eri_active, 0.0, 0.0, c, &e, &s2, &residual);
-            if (rc != AIM_OK) return rc;
+            if (rc != AIM_OK) {
+                (void)aim_error_detail_set("joint CI expectation root %d in sector %d returned status %d",
+                    (int)r, (int)b, (int)rc);
+                return rc;
+            }
             point->root_energy[root] = e;
             point->root_s2[root] = s2;
             point->root_residual[root] = residual;
@@ -6866,7 +6899,10 @@ static int32_t aim_gas_ensemble_point_evaluate(
     rc = aim_gas_build_fock_gen(nao, n_mo, shared->n_inactive, n_act, point->C_mo,
         point->F_inact_ao, point->F_act_ao, point->gamma1, point->gamma2,
         point->J_active_pairs, point->F_total_mo, point->F_generalized_mo);
-    if (rc != AIM_OK) return rc;
+    if (rc != AIM_OK) {
+        (void)aim_error_detail_set("joint generalized Fock build returned status %d", (int)rc);
+        return rc;
+    }
     rc = aim_gas_ensemble_point_update_symmetry(work, point);
     if (rc != AIM_OK) return rc;
     *objective_out = point->objective;
