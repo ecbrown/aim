@@ -2,7 +2,9 @@
  * Electronic GTO contractions. Coefficients multiply normalized primitives.
  * STO-3G, cc-pVDZ, aug-cc-pVDZ, and 6-31G(d,p) from the Basis Set Exchange
  * (doi:10.1021/acs.jcim.9b00725). Barone EPR-II and EPR-III follow the
- * Gaussian general basis listings for H and B through F.
+ * Gaussian general basis listings for H and B through F. Dyall v2z is a
+ * separate uncontracted data table; its CC-BY attribution is retained in the
+ * generated include and tools/data/dyall-v2z/README.md.
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
@@ -17,6 +19,8 @@ typedef struct aim_fci_basis_shell {
 typedef struct aim_fci_basis_range {
     unsigned short first, count;
 } aim_fci_basis_range;
+
+#include "aim_fci_basis_dyall_v2z.inc"
 
 static const aim_fci_basis_shell aim_fci_shells[] = {
     /* sto-3g, H */

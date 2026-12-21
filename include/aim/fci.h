@@ -37,7 +37,7 @@ enum aim_fci_relativistic_model {
 };
 
 typedef struct aim_fci_config {
-    const char *basis_name;        /* "sto-3g", "6-31g**", "cc-pvdz", "aug-cc-pvdz", "epr-ii", "epr-iii" */
+    const char *basis_name;        /* built-in Gaussian basis name, including "dyall-v2z" */
     const aim_wfn *template_basis_wfn; /* optional custom AO basis override (NULL uses basis_name) */
     const char *neo_basis_name;    /* "prot-sp", "prot-sp-iso", "prot-pb4-d", "nakai-3-sp" */
     int32_t net_charge;

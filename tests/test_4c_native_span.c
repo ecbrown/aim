@@ -27,6 +27,61 @@ static int g_fail;
         }                                                                       \
     } while (0)
 
+static void check_dyall_v2z_registry(void)
+{
+    aim_wfn *hydrogen = NULL, *oganesson = NULL, *unsupported = NULL;
+    const int32_t h_rc = aim_fci_atomic_basis(1, "Dyall-v2z", &hydrogen);
+    const int32_t og_rc = aim_fci_atomic_basis(118, "dyall.v2z", &oganesson);
+    const int32_t unsupported_rc = aim_fci_atomic_basis(119, "dyall-v2z", &unsupported);
+    CHECK(h_rc == AIM_OK && hydrogen != NULL, "Dyall v2z H basis admission returns status %d", (int)h_rc);
+    CHECK(og_rc == AIM_OK && oganesson != NULL, "Dyall v2z Og basis admission returns status %d", (int)og_rc);
+    CHECK(unsupported_rc == AIM_ERR_UNSUPPORTED && unsupported == NULL,
+          "Dyall v2z refuses elements beyond Og (status %d)", (int)unsupported_rc);
+    if (hydrogen) {
+        aim_wfn_basis_shells basis = {0};
+        CHECK(aim_wfn_get_basis_shells(hydrogen, &basis) == AIM_OK && basis.n_shells == 7 &&
+              basis.n_primitives == 7 && hydrogen->nao == 9,
+              "Dyall v2z H metadata is shells=%d primitives=%d nao=%d",
+              basis.n_shells, basis.n_primitives, hydrogen->nao);
+        if (basis.n_shells == 7 && basis.n_primitives == 7) {
+            int32_t n_s = 0, n_p = 0;
+            for (int32_t shell = 0; shell < basis.n_shells; ++shell) {
+                CHECK(basis.primitive_offsets[shell + 1] - basis.primitive_offsets[shell] == 1 &&
+                      basis.contraction_coefficients[basis.primitive_offsets[shell]] == 1.0,
+                      "Dyall v2z H shell %d is an uncontracted unit-coefficient primitive", (int)shell);
+                n_s += basis.angular_momentum[shell] == 0;
+                n_p += basis.angular_momentum[shell] == 1;
+            }
+            CHECK(n_s == 6 && n_p == 1 && fabs(basis.exponents[0] - 8.29687389e1) < 1e-13 &&
+                  fabs(basis.exponents[6] - 5.02448897e-1) < 1e-14,
+                  "Dyall v2z H shell sequence/exponents differ from source");
+        }
+        aim_wfn_destroy(hydrogen);
+    }
+    if (oganesson) {
+        aim_wfn_basis_shells basis = {0};
+        CHECK(aim_wfn_get_basis_shells(oganesson, &basis) == AIM_OK && basis.n_shells == 76 &&
+              basis.n_primitives == 76 && oganesson->nao == 250,
+              "Dyall v2z Og metadata is shells=%d primitives=%d nao=%d",
+              basis.n_shells, basis.n_primitives, oganesson->nao);
+        if (basis.n_shells == 76 && basis.n_primitives == 76) {
+            int32_t counts[4] = {0, 0, 0, 0};
+            for (int32_t shell = 0; shell < basis.n_shells; ++shell) {
+                int32_t l = basis.angular_momentum[shell];
+                CHECK(l >= 0 && l <= 3 && basis.primitive_offsets[shell + 1] - basis.primitive_offsets[shell] == 1 &&
+                      basis.contraction_coefficients[basis.primitive_offsets[shell]] == 1.0,
+                      "Dyall v2z Og shell %d is a valid uncontracted s-f shell", (int)shell);
+                if (l >= 0 && l <= 3) ++counts[l];
+            }
+            CHECK(counts[0] == 26 && counts[1] == 23 && counts[2] == 17 && counts[3] == 10 &&
+                  fabs(basis.exponents[0] - 5.24543434e7) < 1e-6 &&
+                  fabs(basis.exponents[75] - 1.27846072) < 1e-13,
+                  "Dyall v2z Og shell counts/exponents differ from source");
+        }
+        aim_wfn_destroy(oganesson);
+    }
+}
+
 typedef struct native_ref_primitive {
     aim_prim_term term;
     int32_t source;
@@ -383,6 +438,7 @@ int main(void)
     static const double xyz_h2p[6] = {0.0, 0.0, -0.7, 0.0, 0.0, 0.7};
     static const double zeta_h[1] = {2.0}, zeta_he[1] = {4.0}, zeta_h2p[2] = {2.0, 2.0};
     double point = NAN, finite = NAN;
+    check_dyall_v2z_registry();
     CHECK(run_case("H point", 1, z_h, xyz_atom, NULL, 1, 0, &point), "H point control");
     CHECK(run_case("H Gaussian", 1, z_h, xyz_atom, zeta_h, 1, 0, &finite), "H finite Gaussian control");
     CHECK(fabs(point - finite) > 1e-10, "H finite Gaussian nucleus changes the one-body energy");

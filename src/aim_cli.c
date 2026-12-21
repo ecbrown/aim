@@ -423,7 +423,7 @@ static void print_usage(FILE *fp)
             "     [--diagnostic <noether_current|ehrenfest_force|ias_current_flux>] [--diagnostic-boundary <stationary|moving>]\n"
             "     [--legacy <bader-virial|oviedo-iqa|keith-response|all>]\n"
             "     [--bie off|on|auto] [--bie-partition auto|punctured_maxwell_ray|punctured_maxwell_field|topological_component_sum] [--ints 0|1|2] [--cpus N|--threads N|-j N] [-q|--quiet] [--json <summary.json>]\n"
-            "  %s scf <mol.xyz> --basis <sto-3g|cc-pvdz|aug-cc-pvdz|6-31g**|epr-ii|epr-iii> --wfx <out.wfx> [--charge Q] [--mult M] [--state-target lowest|full-group] [--field Fx,Fy,Fz] [--cpus N]\n"
+            "  %s scf <mol.xyz> --basis <sto-3g|cc-pvdz|aug-cc-pvdz|6-31g**|epr-ii|epr-iii|dyall-v2z> --wfx <out.wfx> [--charge Q] [--mult M] [--state-target lowest|full-group] [--field Fx,Fy,Fz] [--cpus N]\n"
             "  %s compute <seed.wfx|mol.xyz> [--driver internal] [--cpus N] [--graph-only] [--aimh5|--h5|--wfx|--json <out>]\n"
             "  %s inspect <path.aimh5|path.wfx|path.json|mol.xyz>\n"
             "  %s graph <path.aimh5|path.h5> [--df ...] [--df-* ...] [--cpus N]\n"
@@ -442,7 +442,7 @@ static void print_usage(FILE *fp)
             "  %s magnetic [--qc-current-moment <iso|zz> <native_field_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
             "  %s polarizability [--origin x,y,z] [--legacy <keith-response|all>] [--qc-polarizability <iso|zz> <native_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
             "  %s corpus [--list] [--class 1..5] [--entry <slug>] [--ch2] [--no-bie] [--zero-ode] [--no-electric] [--origin-shift] [--bie-curvature]\n"
-            "  %s fci <mol.xyz|h|h2+|d2+|hd+|h2> [--basis epr-iii|epr-ii|cc-pvdz] [--neo-basis prot-sp-iso|nakai-3-sp] [--eto] [--neo] [--rel] [--series] [--precision] [--codata 2018|2014|2022] [--clamped|--cm] [--c AU] [--field Fx,Fy,Fz] [--bfield Bx,By,Bz] [--out FILE]\n"
+            "  %s fci <mol.xyz|h|h2+|d2+|hd+|h2> [--basis epr-iii|epr-ii|cc-pvdz|dyall-v2z] [--neo-basis prot-sp-iso|nakai-3-sp] [--eto] [--neo] [--rel] [--series] [--precision] [--codata 2018|2014|2022] [--clamped|--cm] [--c AU] [--field Fx,Fy,Fz] [--bfield Bx,By,Bz] [--out FILE]\n"
             "  %s mcp | serve --port <PORT> [--once] [--file <path>]\n",
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,

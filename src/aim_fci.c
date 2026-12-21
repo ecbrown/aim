@@ -559,8 +559,13 @@ static void aim_fci_sl_add(aim_fci_shell_list *sl, int32_t atom, int32_t l, int3
 
 static const aim_fci_basis_range *aim_fci_basis_find(const char *name, double z)
 {
-    if (!(z >= 1.0 && z <= 10.0) || z != floor(z)) return NULL;
     if (!name || !*name) name = "cc-pvdz";
+    if (aim_fci_streq_ci(name, "dyall-v2z") || aim_fci_streq_ci(name, "dyall.v2z")) {
+        if (!(z >= 1.0 && z <= 118.0) || z != floor(z)) return NULL;
+        const aim_fci_basis_range *range = &aim_fci_dyall_v2z_ranges[(int)z];
+        return range->count ? range : NULL;
+    }
+    if (!(z >= 1.0 && z <= 10.0) || z != floor(z)) return NULL;
     if (aim_fci_streq_ci(name, "6-31g(d,p)")) name = "6-31g**";
     for (size_t i = 0; i < sizeof(aim_fci_bases) / sizeof(aim_fci_bases[0]); ++i) {
         if (aim_fci_streq_ci(name, aim_fci_bases[i].name)) {
@@ -569,6 +574,36 @@ static const aim_fci_basis_range *aim_fci_basis_find(const char *name, double z)
         }
     }
     return NULL;
+}
+
+static const aim_fci_basis_shell *aim_fci_basis_shells_for(const char *name)
+{
+    if (name && (aim_fci_streq_ci(name, "dyall-v2z") || aim_fci_streq_ci(name, "dyall.v2z")))
+        return aim_fci_dyall_v2z_shells;
+    return aim_fci_shells;
+}
+
+static int32_t aim_fci_basis_sizes(int32_t n_atoms, const double *Z, const char *basis_name,
+                                   int32_t *n_shells_out, int32_t *n_primitives_out)
+{
+    if (n_atoms < 1 || !Z || !n_shells_out || !n_primitives_out) return AIM_ERR_ARG;
+    int64_t n_shells = 0, n_primitives = 0;
+    const aim_fci_basis_shell *shells = aim_fci_basis_shells_for(basis_name);
+    for (int32_t atom = 0; atom < n_atoms; ++atom) {
+        const aim_fci_basis_range *range = aim_fci_basis_find(basis_name, Z[atom]);
+        if (!range) return AIM_ERR_UNSUPPORTED;
+        for (int32_t i = 0; i < range->count; ++i) {
+            const aim_fci_basis_shell *shell = &shells[(size_t)range->first + (size_t)i];
+            if (shell->np == 0) return AIM_ERR_RANGE;
+            n_primitives += (int64_t)shell->np;
+        }
+        n_shells += (int64_t)range->count;
+        if (n_shells > INT32_MAX || n_primitives > INT32_MAX) return AIM_ERR_RANGE;
+    }
+    if (n_shells <= 0 || n_primitives <= 0) return AIM_ERR_UNSUPPORTED;
+    *n_shells_out = (int32_t)n_shells;
+    *n_primitives_out = (int32_t)n_primitives;
+    return AIM_OK;
 }
 
 aim_wfn *aim_wfn_from_geometry_basis_target_field(
@@ -591,6 +626,7 @@ aim_wfn *aim_wfn_from_geometry_basis_target_field(
     }
 
     int64_t n_shells64 = 0, n_primitives64 = 0, nao64 = 0;
+    const aim_fci_basis_shell *shells = aim_fci_basis_shells_for(basis_name);
     for (int32_t a = 0; a < n_atoms; ++a) {
         const aim_fci_basis_range *range = aim_fci_basis_find(basis_name, Z[a]);
         if (!range) {
@@ -600,7 +636,7 @@ aim_wfn *aim_wfn_from_geometry_basis_target_field(
         }
         n_shells64 += range->count;
         for (int32_t i = 0; i < range->count; ++i) {
-            const aim_fci_basis_shell *shell = &aim_fci_shells[range->first + (size_t)i];
+            const aim_fci_basis_shell *shell = &shells[range->first + (size_t)i];
             n_primitives64 += shell->np;
             nao64 += 2 * (int64_t)shell->l + 1;
         }
@@ -632,10 +668,11 @@ aim_wfn *aim_wfn_from_geometry_basis_target_field(
     }
 
     int32_t shell_index = 0, primitive_index = 0;
+    shells = aim_fci_basis_shells_for(basis_name);
     for (int32_t a = 0; a < n_atoms; ++a) {
         const aim_fci_basis_range *range = aim_fci_basis_find(basis_name, Z[a]);
         for (int32_t i = 0; i < range->count; ++i) {
-            const aim_fci_basis_shell *shell = &aim_fci_shells[range->first + (size_t)i];
+            const aim_fci_basis_shell *shell = &shells[range->first + (size_t)i];
             center[shell_index] = a;
             angular[shell_index] = (int32_t)shell->l;
             cart[shell_index] = 0;
@@ -710,11 +747,12 @@ aim_wfn *aim_wfn_from_geometry_basis(
 static int32_t aim_fci_add_electronic_shells(aim_fci_shell_list *sl, int32_t n_atoms,
                                               const double *Z, const char *basis_name)
 {
+    const aim_fci_basis_shell *shells = aim_fci_basis_shells_for(basis_name);
     for (int32_t a = 0; a < n_atoms; ++a) {
         const aim_fci_basis_range *range = aim_fci_basis_find(basis_name, Z[a]);
         if (!range) return AIM_ERR_UNSUPPORTED;
         for (int32_t i = 0; i < range->count; ++i) {
-            const aim_fci_basis_shell *shell = &aim_fci_shells[range->first + i];
+            const aim_fci_basis_shell *shell = &shells[range->first + i];
             aim_fci_sl_add(sl, a, shell->l, shell->np, shell->exp, shell->coef);
         }
     }
@@ -810,7 +848,10 @@ static aim_wfn *aim_fci_build_basis_shells(
         memset(sl_out, 0, sizeof(*sl_out));
         return aim_fci_copy_basis(tmpl_opt, Z, xyz, 1, &occ, NULL);
     }
-    if (!aim_fci_sl_init(sl_out, 24 * n_atoms, 64 * n_atoms)) return NULL;
+    memset(sl_out, 0, sizeof(*sl_out));
+    int32_t n_shells = 0, n_primitives = 0;
+    if (aim_fci_basis_sizes(n_atoms, Z, basis_name, &n_shells, &n_primitives) != AIM_OK ||
+        !aim_fci_sl_init(sl_out, n_shells, n_primitives)) return NULL;
     aim_fci_shell_list *sl = sl_out;
 
     if (aim_fci_add_electronic_shells(sl, n_atoms, Z, basis_name) != AIM_OK) {
@@ -1008,7 +1049,11 @@ int32_t aim_run_neo_hf(aim_ctx *ctx, int32_t n_atoms, const double *charges,
     }
     if (nel <= 0 || nel > INT32_MAX || (nel != 1 && (nel & 1))) return AIM_ERR_UNSUPPORTED;
     aim_fci_shell_list basis;
-    if (!aim_fci_sl_init(&basis, 24*n_atoms+32, 64*n_atoms+64)) return AIM_ERR_NOMEM;
+    int32_t base_shells = 0, base_primitives = 0;
+    int32_t size_rc = aim_fci_basis_sizes(n_atoms, charges, electron_basis, &base_shells, &base_primitives);
+    if (size_rc != AIM_OK) return size_rc;
+    if (base_shells > INT32_MAX - 32 || base_primitives > INT32_MAX - 64) return AIM_ERR_RANGE;
+    if (!aim_fci_sl_init(&basis, base_shells + 32, base_primitives + 64)) return AIM_ERR_NOMEM;
     int32_t rc = aim_fci_add_electronic_shells(&basis, n_atoms, charges, electron_basis);
     if (cart) for (int32_t shell = 0; shell < basis.n_sh; ++shell) {
         if (basis.sh_l[shell] >= 2) { aim_fci_sl_free(&basis); return AIM_ERR_UNSUPPORTED; }

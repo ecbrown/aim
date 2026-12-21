@@ -1435,6 +1435,8 @@ if(Python3_Interpreter_FOUND)
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_selector_registry.py" --check)
   add_test(NAME py_lebedev_table_check
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_lebedev.py" --check)
+  add_test(NAME py_dyall_v2z_table_check
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_dyall_v2z.py" --check)
 endif()
 aim_add_c_test_pair(c_crystals crystals)
 aim_add_c_test_pair(c_crystal_ias_grid crystal_ias_grid LOCK crystal_ias_grid_scratch)
