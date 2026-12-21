@@ -6327,9 +6327,8 @@ static int32_t aim_gas_ensemble_trace_enabled(void)
 
 static double aim_gas_ensemble_trace_seconds(void)
 {
-    struct timespec value;
-    if (timespec_get(&value, TIME_UTC) != TIME_UTC) return 0.0;
-    return (double)value.tv_sec + 1e-9 * (double)value.tv_nsec;
+    const int64_t now_ns = aim_sym_now_ns();
+    return now_ns > 0 ? (double)now_ns * 1e-9 : 0.0;
 }
 
 typedef struct aim_gas_ensemble_orbital_project_context {
