@@ -35,6 +35,19 @@
  * spaces used by normal GAS controls. Larger spaces remain matrix-free. */
 enum { AIM_GASSCF_CI_DENSE_DETERMINANT_LIMIT = 512 };
 
+static double aim_gas_ensemble_ci_dot_local(int32_t n, const double *a, const double *b)
+{
+    long double sum = 0.0L;
+    long double correction = 0.0L;
+    for (int32_t i = 0; i < n; ++i) {
+        const long double term = (long double)a[i] * (long double)b[i] - correction;
+        const long double next = sum + term;
+        correction = (next - sum) - term;
+        sum = next;
+    }
+    return (double)sum;
+}
+
 static int aim_gas_is_selected(int32_t atom_idx, int32_t n_sel, const int32_t *sel_1based)
 {
     if (n_sel <= 0 || !sel_1based) return 1;
@@ -4582,6 +4595,7 @@ static int32_t aim_gas_ensemble_resolve_request(
     const aim_gas_ensemble_shared *shared,
     const aim_wfn *seed,
     const aim_gasscf_state_request *request,
+    int is_named_multiplet_member,
     aim_gas_ensemble_resolved_request *resolved)
 {
     if (!shared || !seed || !request || !resolved) return AIM_ERR_ARG;
@@ -4644,10 +4658,14 @@ static int32_t aim_gas_ensemble_resolve_request(
     if (request->irrep_dimension > 0 && request->irrep_dimension != resolved->irrep_dimension)
         return AIM_ERR_UNSUPPORTED;
     if (resolved->irrep_dimension > 1) {
-        if (request->irrep_component < 0 || request->irrep_component >= resolved->irrep_dimension)
-            return AIM_ERR_UNSUPPORTED;
-        if (aim_sym_rep_irrep_schur_dim(shared->rep, resolved->irrep) != 1) return AIM_ERR_UNSUPPORTED;
-        resolved->irrep_component = request->irrep_component;
+        if (is_named_multiplet_member && request->irrep_component == -1) {
+            resolved->irrep_component = -1;
+        } else {
+            if (request->irrep_component < 0 || request->irrep_component >= resolved->irrep_dimension)
+                return AIM_ERR_UNSUPPORTED;
+            if (aim_sym_rep_irrep_schur_dim(shared->rep, resolved->irrep) != 1) return AIM_ERR_UNSUPPORTED;
+            resolved->irrep_component = request->irrep_component;
+        }
     } else if (request->irrep_component >= 0 && request->irrep_component != 0) {
         return AIM_ERR_ARG;
     } else {
@@ -6153,7 +6171,7 @@ static int32_t aim_gas_ensemble_ci_zero_weight_retract(aim_gas_ensemble_joint_wo
             for (int32_t p = 0; p < sector->n_roots; ++p) {
                 if (!(sector->global_weights[p] > 0.0)) continue;
                 const double *positive = roots + (size_t)p * (size_t)sector->n_det;
-                double overlap = aim_gasscf_ci_dot(sector->n_det, positive, root);
+                double overlap = aim_gas_ensemble_ci_dot_local(sector->n_det, positive, root);
                 if (!isfinite(overlap)) { rc = AIM_ERR_PRECISION; break; }
                 rc = aim_daxpy(sector->n_det, -overlap, positive, root);
                 if (rc != AIM_OK) break;
@@ -6161,7 +6179,7 @@ static int32_t aim_gas_ensemble_ci_zero_weight_retract(aim_gas_ensemble_joint_wo
             for (int32_t p = 0; p < r && rc == AIM_OK; ++p) {
                 if (sector->global_weights[p] != 0.0) continue;
                 const double *previous = roots + (size_t)p * (size_t)sector->n_det;
-                double overlap = aim_gasscf_ci_dot(sector->n_det, previous, root);
+                double overlap = aim_gas_ensemble_ci_dot_local(sector->n_det, previous, root);
                 if (!isfinite(overlap)) { rc = AIM_ERR_PRECISION; break; }
                 rc = aim_daxpy(sector->n_det, -overlap, previous, root);
             }
@@ -6177,7 +6195,7 @@ static int32_t aim_gas_ensemble_ci_zero_weight_retract(aim_gas_ensemble_joint_wo
         }
         if (rc == AIM_OK) for (int32_t i = 0; i < sector->n_roots; ++i)
             for (int32_t j = 0; j < sector->n_roots; ++j) {
-                const double overlap = aim_gasscf_ci_dot(sector->n_det,
+                const double overlap = aim_gas_ensemble_ci_dot_local(sector->n_det,
                     roots + (size_t)i * (size_t)sector->n_det,
                     roots + (size_t)j * (size_t)sector->n_det);
                 if (!isfinite(overlap) || fabs(overlap - (i == j ? 1.0 : 0.0)) > 1e-8) {
@@ -6193,7 +6211,7 @@ static int32_t aim_gas_ensemble_ci_zero_weight_retract(aim_gas_ensemble_joint_wo
                 if (sector->global_weights[r] != 0.0) continue;
                 const double *root = roots + (size_t)r * (size_t)sector->n_det;
                 for (int32_t s = 0; s < other_sector->n_roots; ++s) {
-                    const double overlap = aim_gasscf_ci_dot(sector->n_det, root,
+                    const double overlap = aim_gas_ensemble_ci_dot_local(sector->n_det, root,
                         other_roots + (size_t)s * (size_t)other_sector->n_det);
                     if (!isfinite(overlap) || fabs(overlap) > 1e-8) {
                         rc = AIM_ERR_PRECISION;
@@ -8521,6 +8539,75 @@ static int32_t aim_gas_ensemble_symmetry_restoration_check(
         const size_t n4 = n2 * n2;
         for (size_t i = 0u; i < n_state && rc == AIM_OK; ++i) {
             if (checked[i]) continue;
+            const int32_t bundle_index = aim_gasscf_ensemble_spec_state_multiplet_index(
+                work->ensemble_spec, i);
+            if (bundle_index >= 0) {
+                size_t first_state = 0u, bundle_count = 0u;
+                aim_gasscf_multiplet_request bundle_request;
+                rc = aim_gasscf_ensemble_spec_multiplet_state_range(work->ensemble_spec,
+                    (size_t)bundle_index, &first_state, &bundle_count);
+                if (rc == AIM_OK) rc = aim_gasscf_ensemble_spec_multiplet_request(
+                    work->ensemble_spec, (size_t)bundle_index, &bundle_request);
+                if (rc != AIM_OK) break;
+                if (first_state > n_state || bundle_count == 0u || bundle_count > n_state - first_state ||
+                    i != first_state || bundle_count > (size_t)INT32_MAX ||
+                    bundle_request.irrep_dimension != (int32_t)bundle_count) {
+                    rc = AIM_ERR_PRECISION;
+                    break;
+                }
+                const aim_gas_ensemble_resolved_request *first = &work->resolved[first_state];
+                const int32_t sector_index = work->request_sector[first_state];
+                if (first->irrep < 0 || first->irrep_dimension != (int32_t)bundle_count ||
+                    first->irrep_component != -1 || sector_index < 0 || sector_index >= work->n_sector) {
+                    rc = AIM_ERR_PRECISION;
+                    break;
+                }
+                aim_gas_ensemble_ci_sector *base = &work->sectors[sector_index];
+                const size_t ci_count = bundle_count * (size_t)base->n_det;
+                if (ci_count > SIZE_MAX / sizeof(double) || bundle_count > SIZE_MAX / n2 ||
+                    bundle_count > SIZE_MAX / n2 / sizeof(double) ||
+                    bundle_count > SIZE_MAX / n4 / sizeof(double)) { rc = AIM_ERR_RANGE; break; }
+                double *ci = (double *)calloc(ci_count, sizeof(double));
+                double *rdm1 = (double *)calloc(bundle_count * n2, sizeof(double));
+                double *rdm2 = (double *)calloc(bundle_count * n4, sizeof(double));
+                double *spin = (double *)calloc(n2, sizeof(double));
+                double *energy = (double *)calloc(bundle_count, sizeof(double));
+                double *weight = (double *)calloc(bundle_count, sizeof(double));
+                if (!ci || !rdm1 || !rdm2 || !spin || !energy || !weight) {
+                    free(ci); free(rdm1); free(rdm2); free(spin); free(energy); free(weight);
+                    rc = AIM_ERR_NOMEM;
+                    break;
+                }
+                for (size_t c = 0u; c < bundle_count && rc == AIM_OK; ++c) {
+                    const size_t request_index = first_state + c;
+                    const int32_t member_sector_index = work->request_sector[request_index];
+                    const int32_t root_index = work->request_root[request_index];
+                    const aim_gas_ensemble_resolved_request *member = &work->resolved[request_index];
+                    if (aim_gasscf_ensemble_spec_state_multiplet_index(work->ensemble_spec, request_index) !=
+                            bundle_index || member_sector_index != sector_index || root_index < 0 ||
+                        member->two_spin_S != first->two_spin_S || member->irrep != first->irrep ||
+                        member->irrep_component != -1 || member->ordinal != first->ordinal + (int64_t)c) {
+                        rc = AIM_ERR_PRECISION;
+                        break;
+                    }
+                    const double *root = work->current->ci_roots + base->ci_offset +
+                        (size_t)root_index * (size_t)base->n_det;
+                    memcpy(ci + c * (size_t)base->n_det, root, (size_t)base->n_det * sizeof(double));
+                    memset(spin, 0, n2 * sizeof(double));
+                    aim_gas_ci_build_rdms(&base->topo, base->det_a, base->det_b, root, NULL,
+                        rdm1 + c * n2, spin, rdm2 + c * n4);
+                    energy[c] = work->current->root_energy[base->root_offset + (size_t)root_index];
+                    weight[c] = 1.0 / (double)bundle_count;
+                    checked[request_index] = 1u;
+                }
+                double defect = 0.0;
+                if (rc == AIM_OK) rc = aim_sym_rep_ci_bundle_check(work->shared->rep,
+                    n_act, base->n_det, base->det_a, base->det_b, work->shared->orb_space_active,
+                    work->shared->U_all_ops, first->irrep, (int32_t)bundle_count,
+                    ci, energy, weight, rdm1, rdm2, 1e-8, &defect);
+                free(ci); free(rdm1); free(rdm2); free(spin); free(energy); free(weight);
+                continue;
+            }
             const aim_gas_ensemble_resolved_request *ri = &work->resolved[i];
             if (ri->irrep < 0 || ri->irrep_dimension < 1) { rc = AIM_ERR_PRECISION; break; }
             const int32_t d = ri->irrep_dimension;
@@ -8989,7 +9076,9 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
     }
     for (size_t i = 0u; i < n_state && rc == AIM_OK; ++i) {
         failure_stage = "state spin and symmetry resolution";
-        rc = aim_gas_ensemble_resolve_request(&shared, seed_wfn, &requests[i], &resolved[i]);
+        const int32_t bundle_index = aim_gasscf_ensemble_spec_state_multiplet_index(spec, i);
+        rc = aim_gas_ensemble_resolve_request(&shared, seed_wfn, &requests[i], bundle_index >= 0,
+            &resolved[i]);
         if (rc == AIM_OK && (resolved[i].two_spin_S > shared.n_active_electrons ||
             resolved[i].two_spin_S > 2 * shared.n_active - shared.n_active_electrons ||
             ((shared.n_active_electrons + resolved[i].two_spin_S) & 1) != 0 ||

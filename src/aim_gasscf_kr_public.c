@@ -47,6 +47,23 @@ struct aim_kr_gasscf_result {
     aim_rdm_archive *rdm_archive;
 };
 
+typedef struct aim_kr_gasscf_corep_entry {
+    char double_group[32];
+    char fingerprint[AIM_SYM_REP_FINGERPRINT_CAP];
+    char corepresentation[AIM_SYM_REP_IDENTITY_CAP];
+    int32_t real_irrep_dimension;
+    int32_t schur_dimension;
+    int32_t central_character;
+    int32_t time_reversal_square;
+    int32_t state_count;
+} aim_kr_gasscf_corep_entry;
+
+struct aim_kr_gasscf_symmetry_catalog {
+    int32_t operation_count;
+    size_t n_corepresentations;
+    aim_kr_gasscf_corep_entry *corepresentation;
+};
+
 static size_t aim_kr_public_i2(size_t n, size_t p, size_t q)
 {
     return p * n + q;
@@ -233,28 +250,54 @@ static void aim_kr_public_copy_certificate(
 
 static aim_gasscf_ensemble_spec *aim_kr_public_clone_state_spec(const aim_gasscf_ensemble_spec *source)
 {
-    if (!source) return NULL;
-    const size_t n_states = aim_gasscf_ensemble_spec_state_count(source);
-    if (n_states == 0u || n_states > SIZE_MAX / sizeof(aim_gasscf_state_request)) return NULL;
-    aim_gasscf_state_request *requests = (aim_gasscf_state_request *)calloc(n_states, sizeof(*requests));
-    if (!requests) return NULL;
-    int32_t status = AIM_OK;
-    for (size_t i = 0u; i < n_states; ++i)
-        if ((status = aim_gasscf_ensemble_spec_state_request(source, i, &requests[i])) != AIM_OK) break;
-    aim_gasscf_ensemble_options options;
-    options.require_symmetry_restored = aim_gasscf_ensemble_spec_requires_symmetry_restored(source);
-    aim_gasscf_ensemble_spec *copy = NULL;
-    if (status == AIM_OK)
-        status = aim_gasscf_ensemble_spec_create(NULL, n_states, requests, &options, &copy);
-    free(requests);
-    return status == AIM_OK ? copy : NULL;
+    return aim_gasscf_ensemble_spec_clone_internal(source);
 }
 
 static int32_t aim_kr_public_request_supported(const aim_gasscf_ensemble_spec *states)
 {
-    if (!states || aim_gasscf_ensemble_spec_requires_symmetry_restored(states)) return AIM_ERR_UNSUPPORTED;
+    if (!states) return AIM_ERR_UNSUPPORTED;
     const size_t n_states = aim_gasscf_ensemble_spec_state_count(states);
     if (n_states == 0u || n_states > (size_t)AIM_KR_PUBLIC_MAX_DETERMINANTS) return AIM_ERR_UNSUPPORTED;
+    const size_t n_corepresentations = aim_gasscf_ensemble_spec_corepresentation_count_internal(states);
+    if (aim_gasscf_ensemble_spec_multiplet_count(states) != 0u) return AIM_ERR_UNSUPPORTED;
+    if (n_corepresentations > 0u) {
+        if (!aim_gasscf_ensemble_spec_requires_symmetry_restored(states)) return AIM_ERR_PRECISION;
+        size_t covered = 0u;
+        for (size_t bundle = 0u; bundle < n_corepresentations; ++bundle) {
+            aim_gasscf_corep_request_internal identity;
+            size_t first_state = 0u, bundle_count = 0u;
+            int32_t rc = aim_gasscf_ensemble_spec_corepresentation_request_internal(
+                states, bundle, &identity);
+            if (rc == AIM_OK) rc = aim_gasscf_ensemble_spec_corepresentation_state_range_internal(
+                states, bundle, &first_state, &bundle_count);
+            if (rc != AIM_OK) return rc;
+            if (bundle_count != (size_t)identity.state_count || first_state > n_states ||
+                bundle_count > n_states - first_state) return AIM_ERR_PRECISION;
+            for (size_t member = 0u; member < bundle_count; ++member) {
+                const size_t state_index = first_state + member;
+                aim_gasscf_state_request request;
+                rc = aim_gasscf_ensemble_spec_state_request(states, state_index, &request);
+                if (rc != AIM_OK) return rc;
+                if (aim_gasscf_ensemble_spec_state_corepresentation_index_internal(states, state_index) !=
+                        (int32_t)bundle || request.has_multiplicity || request.spin_sector || request.selected ||
+                    request.symmetry_group == NULL || request.symmetry_fingerprint == NULL || request.irrep == NULL ||
+                    strcmp(request.symmetry_group, identity.double_group) != 0 ||
+                    strcmp(request.symmetry_fingerprint, identity.symmetry_fingerprint) != 0 ||
+                    strcmp(request.irrep, identity.corepresentation) != 0 ||
+                    request.irrep_dimension != identity.real_irrep_dimension || request.irrep_component != -1 ||
+                    request.ordinal_kind != AIM_GASSCF_ORDINAL_SECTOR_LOCAL || request.ordinal_index_base != 0 ||
+                    request.ordinal != identity.multiplet_ordinal * (int64_t)bundle_count + (int64_t)member)
+                    return AIM_ERR_UNSUPPORTED;
+                if (request.raw_weight > 0.0 &&
+                    aim_gasscf_ensemble_spec_normalized_weight(states, state_index) == 0.0)
+                    return AIM_ERR_UNSUPPORTED;
+                ++covered;
+            }
+        }
+        if (covered != n_states) return AIM_ERR_PRECISION;
+        return AIM_OK;
+    }
+    if (aim_gasscf_ensemble_spec_requires_symmetry_restored(states)) return AIM_ERR_UNSUPPORTED;
     for (size_t i = 0u; i < n_states; ++i) {
         aim_gasscf_state_request request;
         const int32_t rc = aim_gasscf_ensemble_spec_state_request(states, i, &request);
@@ -273,8 +316,11 @@ static int32_t aim_kr_public_request_supported(const aim_gasscf_ensemble_spec *s
 static const char *aim_kr_public_request_refusal_detail(const aim_gasscf_ensemble_spec *states)
 {
     if (!states) return "a native KR state request list is required";
-    if (aim_gasscf_ensemble_spec_requires_symmetry_restored(states))
-        return "native KR does not yet accept the shared catalog's explicit symmetry-restored request";
+    if (aim_gasscf_ensemble_spec_corepresentation_count_internal(states) > 0u)
+        return "native KR corepresentation requests must match the exact rebuilt double-group identity and a complete energy-isolated T bundle";
+    if (aim_gasscf_ensemble_spec_multiplet_count(states) > 0u ||
+        aim_gasscf_ensemble_spec_requires_symmetry_restored(states))
+        return "native KR requires its exact double-group corepresentation request constructor for labeled symmetry bundles";
     const size_t n_states = aim_gasscf_ensemble_spec_state_count(states);
     for (size_t i = 0u; i < n_states; ++i) {
         aim_gasscf_state_request request;
@@ -289,6 +335,40 @@ static const char *aim_kr_public_request_refusal_detail(const aim_gasscf_ensembl
             return "native KR accepts only consecutive zero-based sector-local ordinals in one fixed full-GAS Hilbert space";
     }
     return "native KR request is outside the bounded supported root bundle";
+}
+
+int32_t aim_kr_gasscf_corepresentation_spec_create(
+    size_t n_corepresentations,
+    const aim_kr_gasscf_corepresentation_request *corepresentations,
+    aim_gasscf_ensemble_spec **states_out)
+{
+    if (!states_out) return AIM_ERR_ARG;
+    *states_out = NULL;
+    if (!corepresentations || n_corepresentations == 0u ||
+        n_corepresentations > SIZE_MAX / sizeof(aim_gasscf_corep_request_internal)) return AIM_ERR_ARG;
+    aim_gasscf_corep_request_internal *requests = (aim_gasscf_corep_request_internal *)malloc(
+        n_corepresentations * sizeof(*requests));
+    if (!requests) return AIM_ERR_NOMEM;
+    for (size_t i = 0u; i < n_corepresentations; ++i) {
+        requests[i] = (aim_gasscf_corep_request_internal){
+            .has_bundle_id = corepresentations[i].has_bundle_id,
+            .bundle_id = corepresentations[i].bundle_id,
+            .double_group = corepresentations[i].double_group,
+            .symmetry_fingerprint = corepresentations[i].symmetry_fingerprint,
+            .corepresentation = corepresentations[i].corepresentation,
+            .real_irrep_dimension = corepresentations[i].real_irrep_dimension,
+            .schur_dimension = corepresentations[i].schur_dimension,
+            .central_character = corepresentations[i].central_character,
+            .time_reversal_square = corepresentations[i].time_reversal_square,
+            .state_count = corepresentations[i].state_count,
+            .multiplet_ordinal = corepresentations[i].multiplet_ordinal,
+            .raw_weight = corepresentations[i].raw_weight
+        };
+    }
+    const int32_t rc = aim_gasscf_ensemble_spec_create_corepresentations_internal(
+        n_corepresentations, requests, states_out);
+    free(requests);
+    return rc;
 }
 
 static int32_t aim_kr_public_spec_validate(const aim_kr_gasscf_spec *spec, size_t n_states)
@@ -335,6 +415,192 @@ static void aim_kr_public_operator_spec(
     target->degeneracy_tolerance = source->degeneracy_tolerance;
     target->numerical_tolerance = source->numerical_tolerance;
     target->initial_trust_radius = source->initial_trust_radius;
+}
+
+static int32_t aim_kr_public_corep_state_count(
+    int32_t real_dimension, int32_t schur_dimension, int32_t time_reversal_square, int32_t *count_out)
+{
+    if (!count_out || real_dimension < 1 || real_dimension > 32 ||
+        (schur_dimension != 1 && schur_dimension != 2 && schur_dimension != 4) ||
+        (time_reversal_square != 1 && time_reversal_square != -1)) return AIM_ERR_ARG;
+    int32_t count = real_dimension;
+    if (schur_dimension == 1 && time_reversal_square == -1) {
+        if (real_dimension > INT32_MAX / 2) return AIM_ERR_RANGE;
+        count = 2 * real_dimension;
+    } else if (schur_dimension == 4 && time_reversal_square == -1) {
+        if ((real_dimension & 1) != 0) return AIM_ERR_UNSUPPORTED;
+        count = real_dimension / 2;
+    }
+    if (count < 1 || (time_reversal_square == -1 && (count & 1) != 0)) return AIM_ERR_UNSUPPORTED;
+    *count_out = count;
+    return AIM_OK;
+}
+
+int32_t aim_kr_gasscf_symmetry_catalog_create(
+    aim_ctx *ctx, int32_t n_atoms, const double *nuclear_charges, const double *atom_xyz_bohr,
+    const aim_kr_gasscf_spec *spec, aim_kr_gasscf_symmetry_catalog **catalog_out)
+{
+    if (!catalog_out) return AIM_ERR_ARG;
+    *catalog_out = NULL;
+    aim_error_detail_clear();
+    int32_t rc = aim_kr_public_spec_validate(spec, 1u);
+    if (rc != AIM_OK || n_atoms < 1 || !nuclear_charges || !atom_xyz_bohr)
+        return rc == AIM_OK ? AIM_ERR_ARG : rc;
+    aim_4c_native_span_options options = {
+        spec->basis_name, spec->nuclear_zeta, spec->c_light, spec->overlap_relative_cutoff,
+        spec->positive_gap_minimum_ha, spec->eigensolver_tolerance
+    };
+    aim_4c_native_span native;
+    memset(&native, 0, sizeof(native));
+    rc = aim_4c_native_span_build(ctx, n_atoms, nuclear_charges, atom_xyz_bohr, &options, &native);
+    if (rc != AIM_OK) {
+        aim_error_detail_set("KR symmetry catalog: native RKB span construction failed (status %d)", (int)rc);
+        return rc;
+    }
+    if (native.certificate.n_spinors < 2 || native.certificate.n_kramers_pairs != spec->n_kramers_pairs ||
+        native.certificate.n_certified_spatial_operations < 1 ||
+        native.certificate.n_certified_spatial_operations != native.spatial_group.n_ops ||
+        native.double_group.n_elements != 2 * native.spatial_group.n_ops ||
+        native.certificate.n_double_group_elements != native.double_group.n_elements) {
+        aim_error_detail_set("KR symmetry catalog: native span certificate mismatch (spinors %d, pairs %d, "
+            "certified spatial %d/%d, double-group elements %d/%d)",
+            (int)native.certificate.n_spinors, (int)native.certificate.n_kramers_pairs,
+            (int)native.certificate.n_certified_spatial_operations, (int)native.spatial_group.n_ops,
+            (int)native.certificate.n_double_group_elements, (int)native.double_group.n_elements);
+        aim_4c_native_span_free(&native);
+        return AIM_ERR_UNSUPPORTED;
+    }
+    const double tolerance = fmax(1e-12, fmin(1e-8,
+        spec->numerical_tolerance > 0.0 ? spec->numerical_tolerance : 1e-9));
+    aim_sym_rep *rep = NULL;
+    rc = aim_sym_double_group_real_irreps(&native.double_group, tolerance, &rep);
+    if (rc != AIM_OK) {
+        if (!aim_last_error_detail()[0])
+            aim_error_detail_set("KR symmetry catalog: real irrep decomposition failed for %s double group "
+                "with %d elements (status %d, tolerance %.3e)",
+                native.spatial_group.schoenflies[0] ? native.spatial_group.schoenflies : "unnamed",
+                (int)native.double_group.n_elements, (int)rc, tolerance);
+        aim_4c_native_span_free(&native);
+        return rc;
+    }
+    const int32_t tr_square = (spec->n_electrons & 1) != 0 ? -1 : 1;
+    const int32_t central_sign_expected = tr_square;
+    const int32_t central = native.double_group.central_element;
+    const int32_t n_irrep = aim_sym_rep_n_irrep(rep);
+    aim_kr_gasscf_symmetry_catalog *catalog = (aim_kr_gasscf_symmetry_catalog *)calloc(1u, sizeof(*catalog));
+    if (!catalog) rc = AIM_ERR_NOMEM;
+    if (rc == AIM_OK) {
+        catalog->corepresentation = (aim_kr_gasscf_corep_entry *)calloc((size_t)n_irrep,
+            sizeof(*catalog->corepresentation));
+        if (!catalog->corepresentation) rc = AIM_ERR_NOMEM;
+    }
+    if (rc == AIM_OK) catalog->operation_count = native.double_group.n_elements;
+    int32_t central_match_count = 0;
+    int32_t state_count_refusal_count = 0;
+    for (int32_t irrep = 0; irrep < n_irrep && rc == AIM_OK; ++irrep) {
+        const int32_t dimension = aim_sym_rep_irrep_dim(rep, irrep);
+        const int32_t schur = aim_sym_rep_irrep_schur_dim(rep, irrep);
+        double central_character = NAN;
+        rc = aim_sym_rep_character(rep, irrep, central, &central_character);
+        if (rc != AIM_OK) break;
+        if (!isfinite(central_character) || dimension < 1 ||
+            fabs(fabs(central_character / (double)dimension) - 1.0) > 100.0 * tolerance) {
+            aim_error_detail_set("KR symmetry catalog: generated irrep %d has invalid central character "
+                "(dimension %d, character %.17g, tolerance %.3e)",
+                (int)irrep, (int)dimension, central_character, tolerance);
+            rc = AIM_ERR_PRECISION;
+            break;
+        }
+        const int32_t central_sign = central_character < 0.0 ? -1 : 1;
+        if (central_sign != central_sign_expected) continue;
+        ++central_match_count;
+        aim_kr_gasscf_corep_entry *entry = &catalog->corepresentation[catalog->n_corepresentations];
+        int32_t partner_count = 0;
+        rc = aim_sym_rep_identity(rep, irrep, entry->fingerprint, sizeof(entry->fingerprint),
+            entry->corepresentation, sizeof(entry->corepresentation),
+            &entry->real_irrep_dimension, &partner_count);
+        if (rc != AIM_OK) {
+            aim_error_detail_set("KR symmetry catalog: canonical identity failed for central-sign %d "
+                "irrep %d (dimension %d, Schur dimension %d, status %d)",
+                (int)central_sign, (int)irrep, (int)dimension, (int)schur, (int)rc);
+            break;
+        }
+        if (entry->real_irrep_dimension != dimension || partner_count != dimension ||
+            schur < 1 || schur > 4 || (schur != 1 && schur != 2 && schur != 4)) {
+            aim_error_detail_set("KR symmetry catalog: inconsistent real irrep identity for irrep %d "
+                "(dimension %d/%d, partner count %d)",
+                (int)irrep, (int)entry->real_irrep_dimension, (int)dimension, (int)partner_count);
+            rc = AIM_ERR_PRECISION;
+            break;
+        }
+        const int group_chars = snprintf(entry->double_group, sizeof(entry->double_group),
+            "AIM-double:%s", native.spatial_group.schoenflies);
+        if (group_chars < 0 || (size_t)group_chars >= sizeof(entry->double_group)) {
+            rc = AIM_ERR_RANGE;
+            break;
+        }
+        entry->schur_dimension = schur;
+        entry->central_character = central_sign;
+        entry->time_reversal_square = tr_square;
+        rc = aim_kr_public_corep_state_count(dimension, schur, tr_square, &entry->state_count);
+        if (rc == AIM_OK) ++catalog->n_corepresentations;
+        else {
+            ++state_count_refusal_count;
+            aim_error_detail_set("KR symmetry catalog: no supported T-compatible state bundle for "
+                "irrep %d (real dimension %d, Schur dimension %d, T^2 %d, status %d)",
+                (int)irrep, (int)dimension, (int)schur, (int)tr_square, (int)rc);
+        }
+    }
+    if (rc == AIM_OK && catalog->n_corepresentations == 0u) {
+        aim_error_detail_set("KR symmetry catalog: no supported corepresentations in %s double group "
+            "(elements %d, real irreps %d, central sign %d, central matches %d, state-count refusals %d)",
+            native.spatial_group.schoenflies[0] ? native.spatial_group.schoenflies : "unnamed",
+            (int)native.double_group.n_elements, (int)n_irrep, (int)central_sign_expected,
+            (int)central_match_count, (int)state_count_refusal_count);
+        rc = AIM_ERR_UNSUPPORTED;
+    }
+    if (rc == AIM_OK) *catalog_out = catalog;
+    else aim_kr_gasscf_symmetry_catalog_destroy(catalog);
+    aim_sym_rep_destroy(rep);
+    aim_4c_native_span_free(&native);
+    return rc;
+}
+
+void aim_kr_gasscf_symmetry_catalog_destroy(aim_kr_gasscf_symmetry_catalog *catalog)
+{
+    if (!catalog) return;
+    free(catalog->corepresentation);
+    free(catalog);
+}
+
+int32_t aim_kr_gasscf_symmetry_catalog_operation_count(const aim_kr_gasscf_symmetry_catalog *catalog)
+{
+    return catalog ? catalog->operation_count : 0;
+}
+
+size_t aim_kr_gasscf_symmetry_catalog_corepresentation_count(const aim_kr_gasscf_symmetry_catalog *catalog)
+{
+    return catalog ? catalog->n_corepresentations : 0u;
+}
+
+int32_t aim_kr_gasscf_symmetry_catalog_corepresentation(
+    const aim_kr_gasscf_symmetry_catalog *catalog, size_t index,
+    aim_kr_gasscf_corepresentation_identity *identity_out)
+{
+    if (!catalog || !identity_out) return AIM_ERR_ARG;
+    if (index >= catalog->n_corepresentations) return AIM_ERR_RANGE;
+    const aim_kr_gasscf_corep_entry *entry = &catalog->corepresentation[index];
+    *identity_out = (aim_kr_gasscf_corepresentation_identity){
+        .double_group = entry->double_group,
+        .symmetry_fingerprint = entry->fingerprint,
+        .corepresentation = entry->corepresentation,
+        .real_irrep_dimension = entry->real_irrep_dimension,
+        .schur_dimension = entry->schur_dimension,
+        .central_character = entry->central_character,
+        .time_reversal_square = entry->time_reversal_square,
+        .state_count = entry->state_count
+    };
+    return AIM_OK;
 }
 
 static double aim_kr_public_nuclear_repulsion(const aim_4c_spinor_integrals *integrals)
@@ -543,7 +809,7 @@ static double aim_kr_public_group_operator_defect(
     return defect;
 }
 
-static int32_t aim_kr_public_certify_lowest_bundle(aim_kr_gasscf_result *result)
+static int32_t aim_kr_public_certify_root_bundles(aim_kr_gasscf_result *result)
 {
     if (!result || !result->report.ensemble.converged) return AIM_ERR_ARG;
     const int32_t n = result->native.span.n_spinors;
@@ -588,6 +854,7 @@ static int32_t aim_kr_public_certify_lowest_bundle(aim_kr_gasscf_result *result)
     double *det_group_re = NULL, *det_group_im = NULL;
     double *root_rep_re = (double *)malloc(root_rep_count * sizeof(double));
     double *root_rep_im = (double *)malloc(root_rep_count * sizeof(double));
+    aim_sym_rep *corep_rep = NULL;
     int32_t rc = AIM_ERR_NOMEM;
     if (!weights || !h_re || !h_im || !g_re || !g_im || !hamiltonian_re || !hamiltonian_im ||
         !candidate_re || !candidate_im || !det_partner || !det_phase_re || !det_phase_im ||
@@ -610,52 +877,6 @@ static int32_t aim_kr_public_certify_lowest_bundle(aim_kr_gasscf_result *result)
         result->native.time_reverse_partner, result->native.time_reverse_phase_re,
         result->native.time_reverse_phase_im, det_partner, det_phase_re, det_phase_im);
     if (rc != AIM_OK) goto certify_cleanup;
-    const int32_t tr_square = (result->n_electrons & 1) ? -1 : 1;
-    double cutoff_gap = NAN;
-    rc = aim_gasscf_kr_ci_lowest_bundle(
-        nd, nr, tr_square, det_partner, det_phase_re, det_phase_im,
-        hamiltonian_re, hamiltonian_im, result->numerical_tolerance,
-        result->degeneracy_tolerance, weights, candidate_re, candidate_im,
-        root_partner, root_phase_re, root_phase_im, root_energy, root_residual, &cutoff_gap);
-    if (rc != AIM_OK) goto certify_cleanup;
-    const double cert_tolerance = fmax(100.0 * result->numerical_tolerance,
-                                       10.0 * result->residual_tolerance);
-    for (int32_t root = 0; root < nr; ++root) {
-        if (!isfinite(root_energy[root]) || !isfinite(root_residual[root]) ||
-            root_residual[root] > result->residual_tolerance + 100.0 * result->numerical_tolerance) {
-            rc = AIM_ERR_PRECISION;
-            goto certify_cleanup;
-        }
-        if (root > 0 && root_energy[root] < root_energy[root - 1] - cert_tolerance) {
-            rc = AIM_ERR_PRECISION;
-            goto certify_cleanup;
-        }
-        double overlap_re = 0.0, overlap_im = 0.0;
-        for (int32_t det = 0; det < nd; ++det) {
-            const size_t ix = (size_t)det * nrs + (size_t)root;
-            overlap_re += result->ci_re[ix] * candidate_re[ix] + result->ci_im[ix] * candidate_im[ix];
-            overlap_im += result->ci_re[ix] * candidate_im[ix] - result->ci_im[ix] * candidate_re[ix];
-        }
-        root_overlap[root] = hypot(overlap_re, overlap_im);
-        if (!isfinite(root_overlap[root]) || root_overlap[root] > 1.0 + cert_tolerance) {
-            rc = AIM_ERR_PRECISION;
-            goto certify_cleanup;
-        }
-        if (root_overlap[root] > 1.0) root_overlap[root] = 1.0;
-    }
-    if (nd > nr) {
-        const double next_energy = root_energy[nr - 1] + cutoff_gap;
-        const double gap_scale = fmax(1.0, fmax(fabs(root_energy[nr - 1]), fabs(next_energy)));
-        if (!isfinite(cutoff_gap) || cutoff_gap <= result->degeneracy_tolerance * gap_scale) {
-            rc = AIM_ERR_UNSUPPORTED;
-            goto certify_cleanup;
-        }
-    }
-    double projector_defect = INFINITY, cross_weight_overlap_norm = INFINITY;
-    rc = aim_gasscf_kr_ci_bundle_gauge_check(
-        nd, nr, weights, result->ci_re, result->ci_im, candidate_re, candidate_im,
-        cert_tolerance, &projector_defect, &cross_weight_overlap_norm);
-    if (rc != AIM_OK) goto certify_cleanup;
     for (int32_t element = 0; element < ng; ++element) {
         double leakage = INFINITY;
         rc = aim_4c_native_span_double_group_matrix(
@@ -676,6 +897,111 @@ static int32_t aim_kr_public_certify_lowest_bundle(aim_kr_gasscf_result *result)
         n, nd, result->determinants, &group, result->n_electrons,
         result->numerical_tolerance, &det_group_re, &det_group_im);
     if (rc != AIM_OK) goto certify_cleanup;
+    const int32_t tr_square = (result->n_electrons & 1) ? -1 : 1;
+    double cutoff_gap = NAN;
+    const size_t n_corepresentations = aim_gasscf_ensemble_spec_corepresentation_count_internal(result->states);
+    if (n_corepresentations == 0u) {
+        rc = aim_gasscf_kr_ci_lowest_bundle(
+            nd, nr, tr_square, det_partner, det_phase_re, det_phase_im,
+            hamiltonian_re, hamiltonian_im, result->numerical_tolerance,
+            result->degeneracy_tolerance, weights, candidate_re, candidate_im,
+            root_partner, root_phase_re, root_phase_im, root_energy, root_residual, &cutoff_gap);
+    } else {
+        rc = aim_sym_double_group_real_irreps(&result->native.double_group,
+                                               result->numerical_tolerance, &corep_rep);
+        int32_t next_root = 0;
+        char group_identity[32];
+        const int group_chars = snprintf(group_identity, sizeof(group_identity), "AIM-double:%s",
+                                         result->native.spatial_group.schoenflies);
+        if (group_chars < 0 || (size_t)group_chars >= sizeof(group_identity)) rc = AIM_ERR_RANGE;
+        for (size_t bundle = 0u; bundle < n_corepresentations && rc == AIM_OK; ++bundle) {
+            aim_gasscf_corep_request_internal request;
+            size_t first = 0u, state_count = 0u;
+            rc = aim_gasscf_ensemble_spec_corepresentation_request_internal(
+                result->states, bundle, &request);
+            if (rc == AIM_OK) rc = aim_gasscf_ensemble_spec_corepresentation_state_range_internal(
+                result->states, bundle, &first, &state_count);
+            if (rc != AIM_OK) break;
+            if (first != (size_t)next_root || state_count != (size_t)request.state_count ||
+                !request.double_group || strcmp(request.double_group, group_identity) != 0 ||
+                request.time_reversal_square != tr_square || request.central_character != tr_square) {
+                rc = AIM_ERR_UNSUPPORTED;
+                break;
+            }
+            int32_t irrep = -1;
+            rc = aim_sym_rep_resolve_identity(corep_rep, request.symmetry_fingerprint,
+                request.corepresentation, request.real_irrep_dimension, request.real_irrep_dimension, &irrep);
+            if (rc != AIM_OK) { rc = AIM_ERR_UNSUPPORTED; break; }
+            const int32_t dimension = aim_sym_rep_irrep_dim(corep_rep, irrep);
+            const int32_t schur = aim_sym_rep_irrep_schur_dim(corep_rep, irrep);
+            double central_character = NAN;
+            int32_t expected_count = 0;
+            rc = aim_sym_rep_character(corep_rep, irrep, result->native.double_group.central_element,
+                                       &central_character);
+            if (rc == AIM_OK) rc = aim_kr_public_corep_state_count(
+                dimension, schur, tr_square, &expected_count);
+            if (rc != AIM_OK || dimension != request.real_irrep_dimension || schur != request.schur_dimension ||
+                !isfinite(central_character) ||
+                fabs(central_character / (double)dimension - (double)tr_square) >
+                    100.0 * result->numerical_tolerance ||
+                expected_count != request.state_count || request.multiplet_ordinal < 0) {
+                rc = AIM_ERR_UNSUPPORTED;
+                break;
+            }
+            double bundle_gap = NAN;
+            rc = aim_gasscf_kr_ci_corepresentation_bundle(
+                nd, nr, next_root, expected_count, request.multiplet_ordinal, tr_square,
+                corep_rep, irrep, &group, det_group_re, det_group_im,
+                det_partner, det_phase_re, det_phase_im, hamiltonian_re, hamiltonian_im,
+                result->numerical_tolerance, result->degeneracy_tolerance,
+                candidate_re, candidate_im, root_partner, root_phase_re, root_phase_im,
+                root_energy, root_residual, &bundle_gap);
+            if (rc == AIM_OK && isfinite(bundle_gap) &&
+                (!isfinite(cutoff_gap) || bundle_gap < cutoff_gap)) cutoff_gap = bundle_gap;
+            next_root += expected_count;
+        }
+        if (rc == AIM_OK && next_root != nr) rc = AIM_ERR_UNSUPPORTED;
+    }
+    if (rc != AIM_OK) goto certify_cleanup;
+    const double cert_tolerance = fmax(100.0 * result->numerical_tolerance,
+                                       10.0 * result->residual_tolerance);
+    for (int32_t root = 0; root < nr; ++root) {
+        if (!isfinite(root_energy[root]) || !isfinite(root_residual[root]) ||
+            root_residual[root] > result->residual_tolerance + 100.0 * result->numerical_tolerance) {
+            rc = AIM_ERR_PRECISION;
+            goto certify_cleanup;
+        }
+        if (n_corepresentations == 0u && root > 0 &&
+            root_energy[root] < root_energy[root - 1] - cert_tolerance) {
+            rc = AIM_ERR_PRECISION;
+            goto certify_cleanup;
+        }
+        double overlap_re = 0.0, overlap_im = 0.0;
+        for (int32_t det = 0; det < nd; ++det) {
+            const size_t ix = (size_t)det * nrs + (size_t)root;
+            overlap_re += result->ci_re[ix] * candidate_re[ix] + result->ci_im[ix] * candidate_im[ix];
+            overlap_im += result->ci_re[ix] * candidate_im[ix] - result->ci_im[ix] * candidate_re[ix];
+        }
+        root_overlap[root] = hypot(overlap_re, overlap_im);
+        if (!isfinite(root_overlap[root]) || root_overlap[root] > 1.0 + cert_tolerance) {
+            rc = AIM_ERR_PRECISION;
+            goto certify_cleanup;
+        }
+        if (root_overlap[root] > 1.0) root_overlap[root] = 1.0;
+    }
+    if (n_corepresentations == 0u && nd > nr) {
+        const double next_energy = root_energy[nr - 1] + cutoff_gap;
+        const double gap_scale = fmax(1.0, fmax(fabs(root_energy[nr - 1]), fabs(next_energy)));
+        if (!isfinite(cutoff_gap) || cutoff_gap <= result->degeneracy_tolerance * gap_scale) {
+            rc = AIM_ERR_UNSUPPORTED;
+            goto certify_cleanup;
+        }
+    }
+    double projector_defect = INFINITY, cross_weight_overlap_norm = INFINITY;
+    rc = aim_gasscf_kr_ci_bundle_gauge_check(
+        nd, nr, weights, result->ci_re, result->ci_im, candidate_re, candidate_im,
+        cert_tolerance, &projector_defect, &cross_weight_overlap_norm);
+    if (rc != AIM_OK) goto certify_cleanup;
     rc = aim_kr_group_ci_root_representations(
         nd, nr, ng, det_group_re, det_group_im, candidate_re, candidate_im, weights,
         result->numerical_tolerance, root_rep_re, root_rep_im);
@@ -689,8 +1015,8 @@ static int32_t aim_kr_public_certify_lowest_bundle(aim_kr_gasscf_result *result)
     memcpy(result->root_eigen_residual_hartree, root_residual, nrs * sizeof(double));
     memcpy(result->root_follow_overlap, root_overlap, nrs * sizeof(double));
     result->has_root_spectrum_certificate = 1;
-    result->has_root_cutoff_gap = nd > nr;
-    result->root_cutoff_gap_hartree = nd > nr ? cutoff_gap : NAN;
+    result->has_root_cutoff_gap = n_corepresentations == 0u && nd > nr;
+    result->root_cutoff_gap_hartree = result->has_root_cutoff_gap ? cutoff_gap : NAN;
     rc = AIM_OK;
 certify_cleanup:
     free(weights); free(h_re); free(h_im); free(g_re); free(g_im);
@@ -700,6 +1026,7 @@ certify_cleanup:
     free(root_energy); free(root_residual); free(root_overlap);
     free(group_re); free(group_im); free(native_group_re); free(native_group_im);
     free(det_group_re); free(det_group_im); free(root_rep_re); free(root_rep_im);
+    aim_sym_rep_destroy(corep_rep);
     return rc;
 }
 
@@ -747,6 +1074,7 @@ static int32_t aim_kr_public_add_state_record(
     aim_rdm_archive *archive,
     size_t state_index,
     const aim_gasscf_state_request *request,
+    int32_t corepresentation_index,
     int32_t converged,
     double physical_energy,
     int32_t operator_kind)
@@ -776,10 +1104,14 @@ static int32_t aim_kr_public_add_state_record(
     state.converged = converged;
     state.selected = request->selected;
     state.data_status = converged
-        ? "certified fixed-GAS sector-local CI ordinal; exact spin and symmetry-sector identity unresolved"
-        : (operator_kind == AIM_KR_GASSCF_DC
-            ? "unconverged requested sector-local root; exact spin and symmetry-sector identity unresolved"
-            : "unconverged SOC-mixed requested sector-local root; exact spin and symmetry-sector identity unresolved");
+        ? (corepresentation_index >= 0
+            ? "certified fixed-GAS finite double-group corepresentation member; exact spin remains unresolved"
+            : "certified fixed-GAS sector-local CI ordinal; exact spin and symmetry-sector identity unresolved")
+        : (corepresentation_index >= 0
+            ? "unconverged requested finite double-group corepresentation member; exact spin remains unresolved"
+            : (operator_kind == AIM_KR_GASSCF_DC
+                ? "unconverged requested sector-local root; exact spin and symmetry-sector identity unresolved"
+                : "unconverged SOC-mixed requested sector-local root; exact spin and symmetry-sector identity unresolved"));
     return aim_rdm_archive_add_state(archive, &state);
 }
 
@@ -940,7 +1272,9 @@ static int32_t aim_kr_public_build_rdms_and_catalog(aim_kr_gasscf_result *result
         const double weight = aim_gasscf_ensemble_spec_normalized_weight(result->states, (size_t)root);
         weighted_energy += weight * result->state_total_energy[root];
         rc = aim_kr_public_add_state_record(
-            result->rdm_archive, (size_t)root, &request, result->report.ensemble.converged,
+            result->rdm_archive, (size_t)root, &request,
+            aim_gasscf_ensemble_spec_state_corepresentation_index_internal(result->states, (size_t)root),
+            result->report.ensemble.converged,
             result->state_total_energy[root], result->integrals.operator_kind);
     }
     const double energy_scale = fmax(1.0, fabs(result->report.ensemble.aggregate_energy_hartree));
@@ -1123,7 +1457,7 @@ aim_kr_gasscf_result *aim_kr_gasscf_from_geometry(
     if (rc == AIM_OK)
         rc = aim_gasscf_kr_native_solve(
             ctx, n_atoms, nuclear_charges, atom_xyz_bohr, &native_options, spec->operator_kind,
-            spec->n_kramers_pairs, spec->pair_space, &op_spec, weights,
+            spec->n_kramers_pairs, spec->pair_space, &op_spec, states, weights,
             result->determinants, result->orbital_unitary_re, result->orbital_unitary_im,
             result->ci_re, result->ci_im, result->root_time_reverse_partner,
             result->root_time_reverse_phase_re, result->root_time_reverse_phase_im,
@@ -1191,11 +1525,11 @@ aim_kr_gasscf_result *aim_kr_gasscf_from_geometry(
     } else if (result) {
         result->report = local_report;
         if (result->report.ensemble.converged) {
-            rc = aim_kr_public_certify_lowest_bundle(result);
+            rc = aim_kr_public_certify_root_bundles(result);
             if (rc != AIM_OK) {
                 aim_kr_public_set_failure(
                     &local_report, rc,
-                    "final exact CI spectrum failed the lowest sector-ordinal, residual, cutoff-gap, weighted-projector, or group certificate");
+                    "final exact CI spectrum failed a requested sector/corepresentation, residual, weighted-projector, or group certificate");
                 aim_error_detail_set("%s", local_report.detail);
                 aim_kr_gasscf_result_destroy(result);
                 result = NULL;
@@ -1269,6 +1603,54 @@ int32_t aim_kr_gasscf_result_state_request(
     return aim_gasscf_ensemble_spec_state_request(result->states, index, request_out);
 }
 
+size_t aim_kr_gasscf_result_corepresentation_count(const aim_kr_gasscf_result *result)
+{
+    return result ? aim_gasscf_ensemble_spec_corepresentation_count_internal(result->states) : 0u;
+}
+
+int32_t aim_kr_gasscf_result_corepresentation_request(
+    const aim_kr_gasscf_result *result, size_t corepresentation_index,
+    aim_kr_gasscf_corepresentation_request *request_out)
+{
+    if (!result || !request_out) return AIM_ERR_ARG;
+    aim_gasscf_corep_request_internal request;
+    const int32_t rc = aim_gasscf_ensemble_spec_corepresentation_request_internal(
+        result->states, corepresentation_index, &request);
+    if (rc != AIM_OK) return rc;
+    *request_out = (aim_kr_gasscf_corepresentation_request){
+        .has_bundle_id = request.has_bundle_id,
+        .bundle_id = request.bundle_id,
+        .double_group = request.double_group,
+        .symmetry_fingerprint = request.symmetry_fingerprint,
+        .corepresentation = request.corepresentation,
+        .real_irrep_dimension = request.real_irrep_dimension,
+        .schur_dimension = request.schur_dimension,
+        .central_character = request.central_character,
+        .time_reversal_square = request.time_reversal_square,
+        .state_count = request.state_count,
+        .multiplet_ordinal = request.multiplet_ordinal,
+        .raw_weight = request.raw_weight
+    };
+    return AIM_OK;
+}
+
+int32_t aim_kr_gasscf_result_corepresentation_state_range(
+    const aim_kr_gasscf_result *result, size_t corepresentation_index,
+    size_t *first_state_out, size_t *state_count_out)
+{
+    if (!result) return AIM_ERR_ARG;
+    return aim_gasscf_ensemble_spec_corepresentation_state_range_internal(
+        result->states, corepresentation_index, first_state_out, state_count_out);
+}
+
+int32_t aim_kr_gasscf_result_state_corepresentation_index(
+    const aim_kr_gasscf_result *result, size_t state_index)
+{
+    if (!result) return AIM_ERR_ARG;
+    if (state_index >= aim_gasscf_ensemble_spec_state_count(result->states)) return AIM_ERR_RANGE;
+    return aim_gasscf_ensemble_spec_state_corepresentation_index_internal(result->states, state_index);
+}
+
 int32_t aim_kr_gasscf_result_state_info(
     const aim_kr_gasscf_result *result,
     size_t index,
@@ -1309,10 +1691,18 @@ int32_t aim_kr_gasscf_result_state_info(
     info_out->has_root_follow_overlap = result->has_root_spectrum_certificate;
     info_out->root_follow_overlap = result->has_root_spectrum_certificate
         ? result->root_follow_overlap[index] : NAN;
-    if (result->has_root_spectrum_certificate)
+    if (result->has_root_spectrum_certificate &&
+        aim_gasscf_ensemble_spec_state_corepresentation_index_internal(result->states, index) >= 0)
+        snprintf(info_out->detail, sizeof(info_out->detail),
+                 "certified member %lld of exact finite double-group corepresentation bundle; exact spin unresolved",
+                 (long long)request.ordinal);
+    else if (result->has_root_spectrum_certificate)
         snprintf(info_out->detail, sizeof(info_out->detail),
                  "certified full-GAS sector-local ordinal %lld; exact spin and symmetry-sector labels unresolved",
                  (long long)request.ordinal);
+    else if (aim_gasscf_ensemble_spec_state_corepresentation_index_internal(result->states, index) >= 0)
+        snprintf(info_out->detail, sizeof(info_out->detail),
+                 "unconverged finite double-group corepresentation member; exact spin remains unresolved");
     else
         snprintf(info_out->detail, sizeof(info_out->detail),
                  "unconverged root; requested sector-local ordinal %lld remains unresolved",

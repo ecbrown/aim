@@ -16,11 +16,30 @@ typedef struct aim_gasscf_ensemble_owned_request {
     double normalized_weight;
 } aim_gasscf_ensemble_owned_request;
 
+typedef struct aim_gasscf_ensemble_owned_multiplet {
+    aim_gasscf_multiplet_request request;
+    size_t first_state;
+    int32_t dimension;
+    double normalized_weight;
+} aim_gasscf_ensemble_owned_multiplet;
+
+typedef struct aim_gasscf_ensemble_owned_corepresentation {
+    aim_gasscf_corep_request_internal request;
+    size_t first_state;
+    double normalized_weight;
+} aim_gasscf_ensemble_owned_corepresentation;
+
 struct aim_gasscf_ensemble_spec {
     aim_gasscf_spec common;
     int32_t require_symmetry_restored;
     size_t n_states;
     aim_gasscf_ensemble_owned_request *states;
+    size_t n_multiplets;
+    aim_gasscf_ensemble_owned_multiplet *multiplets;
+    int32_t *state_multiplet; /* [n_states], -1 for ordinary state requests */
+    size_t n_corepresentations;
+    aim_gasscf_ensemble_owned_corepresentation *corepresentations;
+    int32_t *state_corepresentation; /* [n_states], -1 for ordinary state requests */
 };
 
 struct aim_gasscf_ensemble_result {
@@ -416,6 +435,66 @@ static int aim_gasscf_ensemble_partner_closure(
 static int aim_gasscf_ensemble_spec_partner_closure(const aim_gasscf_ensemble_spec *spec)
 {
     if (!spec) return 0;
+    if (spec->n_multiplets > 0u) {
+        if (!spec->multiplets || !spec->state_multiplet) return 0;
+        for (size_t m = 0u; m < spec->n_multiplets; ++m) {
+            const aim_gasscf_ensemble_owned_multiplet *bundle = &spec->multiplets[m];
+            if (bundle->dimension < 1 || bundle->first_state > spec->n_states ||
+                (size_t)bundle->dimension > spec->n_states - bundle->first_state) return 0;
+            if (bundle->request.raw_weight == 0.0) continue;
+            if (!bundle->request.symmetry_group || !bundle->request.symmetry_fingerprint ||
+                !bundle->request.irrep || bundle->request.irrep_dimension != bundle->dimension ||
+                bundle->normalized_weight <= 0.0) return 0;
+            const double first_weight = spec->states[bundle->first_state].request.raw_weight;
+            for (int32_t c = 0; c < bundle->dimension; ++c) {
+                const size_t index = bundle->first_state + (size_t)c;
+                const aim_gasscf_state_request *request = &spec->states[index].request;
+                if (spec->state_multiplet[index] != (int32_t)m || request->raw_weight != first_weight ||
+                    request->irrep_component != -1 || request->irrep_dimension != bundle->dimension ||
+                    request->ordinal_kind != AIM_GASSCF_ORDINAL_SECTOR_LOCAL ||
+                    request->ordinal != bundle->request.multiplet_ordinal * (int64_t)bundle->dimension + c ||
+                    request->has_multiplicity != bundle->request.has_multiplicity ||
+                    (request->has_multiplicity && request->multiplicity != bundle->request.multiplicity) ||
+                    !aim_gasscf_ensemble_same_text(request->symmetry_group, bundle->request.symmetry_group) ||
+                    !aim_gasscf_ensemble_same_text(request->symmetry_fingerprint,
+                        bundle->request.symmetry_fingerprint) ||
+                    !aim_gasscf_ensemble_same_text(request->irrep, bundle->request.irrep)) return 0;
+            }
+        }
+        return 1;
+    }
+    if (spec->n_corepresentations > 0u) {
+        if (spec->n_multiplets != 0u || !spec->corepresentations || !spec->state_corepresentation) return 0;
+        size_t covered = 0u;
+        for (size_t b = 0u; b < spec->n_corepresentations; ++b) {
+            const aim_gasscf_ensemble_owned_corepresentation *bundle = &spec->corepresentations[b];
+            const aim_gasscf_corep_request_internal *identity = &bundle->request;
+            if (!identity->double_group || !identity->symmetry_fingerprint || !identity->corepresentation ||
+                identity->real_irrep_dimension < 1 || identity->state_count < 1 || identity->multiplet_ordinal < 0 ||
+                bundle->first_state > spec->n_states ||
+                (size_t)identity->state_count > spec->n_states - bundle->first_state) return 0;
+            const double first_weight = spec->states[bundle->first_state].request.raw_weight;
+            for (int32_t member = 0; member < identity->state_count; ++member) {
+                const size_t index = bundle->first_state + (size_t)member;
+                const aim_gasscf_state_request *request = &spec->states[index].request;
+                const int64_t first_ordinal = identity->multiplet_ordinal * (int64_t)identity->state_count;
+                if (spec->state_corepresentation[index] != (int32_t)b || request->has_multiplicity ||
+                    request->spin_sector || request->raw_weight != first_weight || request->selected ||
+                    request->irrep_component != -1 || request->irrep_dimension != identity->real_irrep_dimension ||
+                    request->ordinal_kind != AIM_GASSCF_ORDINAL_SECTOR_LOCAL ||
+                    request->ordinal != first_ordinal + member || request->ordinal_index_base != 0 ||
+                    !aim_gasscf_ensemble_same_text(request->symmetry_group, identity->double_group) ||
+                    !aim_gasscf_ensemble_same_text(request->symmetry_fingerprint, identity->symmetry_fingerprint) ||
+                    !aim_gasscf_ensemble_same_text(request->irrep, identity->corepresentation)) return 0;
+                ++covered;
+            }
+        }
+        if (covered != spec->n_states) return 0;
+        for (size_t i = 0u; i < spec->n_states; ++i)
+            if (spec->state_corepresentation[i] < 0 ||
+                (size_t)spec->state_corepresentation[i] >= spec->n_corepresentations) return 0;
+        return 1;
+    }
     for (size_t i = 0u; i < spec->n_states; ++i) {
         const aim_gasscf_state_request *request = &spec->states[i].request;
         if (request->raw_weight == 0.0) continue;
@@ -445,6 +524,10 @@ static void aim_gasscf_ensemble_spec_free(aim_gasscf_ensemble_spec *spec)
         free(spec->states[i].symmetry_fingerprint);
         free(spec->states[i].spin_sector);
     }
+    free(spec->state_multiplet);
+    free(spec->multiplets);
+    free(spec->state_corepresentation);
+    free(spec->corepresentations);
     free(spec->states);
     free(spec);
 }
@@ -554,6 +637,320 @@ int32_t aim_gasscf_ensemble_spec_create(
     return AIM_OK;
 }
 
+int32_t aim_gasscf_ensemble_spec_create_multiplets(
+    const aim_gasscf_spec *common_spec,
+    size_t n_multiplets,
+    const aim_gasscf_multiplet_request *multiplets,
+    aim_gasscf_ensemble_spec **spec_out)
+{
+    if (!spec_out) return AIM_ERR_ARG;
+    *spec_out = NULL;
+    if (!multiplets || n_multiplets == 0u || n_multiplets > (size_t)INT32_MAX ||
+        n_multiplets > SIZE_MAX / sizeof(*multiplets)) return AIM_ERR_ARG;
+    size_t n_states = 0u;
+    size_t explicit_ids = 0u;
+    double maximum_weight = 0.0;
+    for (size_t i = 0u; i < n_multiplets; ++i) {
+        const aim_gasscf_multiplet_request *request = &multiplets[i];
+        if ((request->has_bundle_id != 0 && request->has_bundle_id != 1) ||
+            (request->has_bundle_id && request->bundle_id < 0) ||
+            (request->has_multiplicity != 0 && request->has_multiplicity != 1) ||
+            (request->has_multiplicity && request->multiplicity < 1) ||
+            !aim_gasscf_ensemble_text_valid(request->symmetry_group) ||
+            !aim_gasscf_ensemble_text_valid(request->symmetry_fingerprint) ||
+            !aim_gasscf_ensemble_text_valid(request->irrep) ||
+            !request->symmetry_group || !request->symmetry_fingerprint || !request->irrep ||
+            request->irrep_dimension < 1 || request->irrep_dimension > 32 ||
+            request->multiplet_ordinal < 0 || !isfinite(request->raw_weight) || request->raw_weight < 0.0 ||
+            request->multiplet_ordinal > (INT64_MAX - (int64_t)(request->irrep_dimension - 1)) /
+                                           (int64_t)request->irrep_dimension)
+            return AIM_ERR_ARG;
+        explicit_ids += (size_t)request->has_bundle_id;
+        if (request->raw_weight > maximum_weight) maximum_weight = request->raw_weight;
+        const size_t dimension = (size_t)request->irrep_dimension;
+        if (n_states > SIZE_MAX - dimension) return AIM_ERR_RANGE;
+        n_states += dimension;
+        for (size_t j = 0u; j < i; ++j) {
+            const aim_gasscf_multiplet_request *prior = &multiplets[j];
+            if ((request->has_bundle_id && prior->has_bundle_id && request->bundle_id == prior->bundle_id) ||
+                (request->has_multiplicity == prior->has_multiplicity &&
+                 (!request->has_multiplicity || request->multiplicity == prior->multiplicity) &&
+                 strcmp(request->symmetry_group, prior->symmetry_group) == 0 &&
+                 strcmp(request->symmetry_fingerprint, prior->symmetry_fingerprint) == 0 &&
+                 strcmp(request->irrep, prior->irrep) == 0 &&
+                 request->irrep_dimension == prior->irrep_dimension &&
+                 request->multiplet_ordinal == prior->multiplet_ordinal)) return AIM_ERR_ARG;
+        }
+    }
+    if ((explicit_ids != 0u && explicit_ids != n_multiplets) ||
+        n_states > (size_t)INT32_MAX || n_states > SIZE_MAX / sizeof(aim_gasscf_state_request) ||
+        maximum_weight <= 0.0) return AIM_ERR_ARG;
+    aim_gasscf_state_request *expanded = (aim_gasscf_state_request *)calloc(n_states, sizeof(*expanded));
+    if (!expanded) return AIM_ERR_NOMEM;
+    size_t cursor = 0u;
+    int32_t rc = AIM_OK;
+    for (size_t i = 0u; i < n_multiplets && rc == AIM_OK; ++i) {
+        const aim_gasscf_multiplet_request *request = &multiplets[i];
+        const int32_t dimension = request->irrep_dimension;
+        const double member_weight = request->raw_weight / (double)dimension;
+        if (request->raw_weight > 0.0 && member_weight == 0.0) { rc = AIM_ERR_RANGE; break; }
+        const int64_t first_root = request->multiplet_ordinal * (int64_t)dimension;
+        for (int32_t component = 0; component < dimension; ++component) {
+            expanded[cursor++] = (aim_gasscf_state_request){
+                .has_state_id = 0,
+                .state_id = -1,
+                .has_multiplicity = request->has_multiplicity,
+                .multiplicity = request->multiplicity,
+                .symmetry_group = request->symmetry_group,
+                .symmetry_fingerprint = request->symmetry_fingerprint,
+                .irrep = request->irrep,
+                .irrep_dimension = dimension,
+                .irrep_component = component,
+                .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL,
+                .ordinal = first_root + (int64_t)component,
+                .ordinal_index_base = 0,
+                .raw_weight = member_weight,
+                .selected = 0
+            };
+        }
+    }
+    aim_gasscf_ensemble_options options = {.require_symmetry_restored = 0};
+    aim_gasscf_ensemble_spec *spec = NULL;
+    if (rc == AIM_OK) rc = aim_gasscf_ensemble_spec_create(common_spec, n_states, expanded, &options, &spec);
+    free(expanded);
+    if (rc != AIM_OK) return rc;
+    spec->multiplets = (aim_gasscf_ensemble_owned_multiplet *)calloc(n_multiplets, sizeof(*spec->multiplets));
+    spec->state_multiplet = (int32_t *)malloc(n_states * sizeof(*spec->state_multiplet));
+    if (!spec->multiplets || !spec->state_multiplet) {
+        aim_gasscf_ensemble_spec_free(spec);
+        return AIM_ERR_NOMEM;
+    }
+    spec->n_multiplets = n_multiplets;
+    spec->require_symmetry_restored = 1;
+    for (size_t i = 0u; i < n_states; ++i) spec->state_multiplet[i] = -1;
+    cursor = 0u;
+    for (size_t i = 0u; i < n_multiplets; ++i) {
+        const aim_gasscf_multiplet_request *input = &multiplets[i];
+        aim_gasscf_ensemble_owned_multiplet *owned = &spec->multiplets[i];
+        owned->first_state = cursor;
+        owned->dimension = input->irrep_dimension;
+        owned->request = *input;
+        owned->request.symmetry_group = spec->states[cursor].symmetry_group;
+        owned->request.symmetry_fingerprint = spec->states[cursor].symmetry_fingerprint;
+        owned->request.irrep = spec->states[cursor].irrep;
+        for (int32_t c = 0; c < owned->dimension; ++c) {
+            spec->state_multiplet[cursor] = (int32_t)i;
+            spec->states[cursor].request.irrep_component = -1;
+            owned->normalized_weight += spec->states[cursor].normalized_weight;
+            ++cursor;
+        }
+    }
+    *spec_out = spec;
+    return AIM_OK;
+}
+
+static int32_t aim_gasscf_corep_expected_state_count(
+    int32_t real_dimension, int32_t schur_dimension, int32_t time_reversal_square, int32_t *count_out)
+{
+    if (!count_out || real_dimension < 1 || real_dimension > 32 ||
+        (schur_dimension != 1 && schur_dimension != 2 && schur_dimension != 4) ||
+        (time_reversal_square != 1 && time_reversal_square != -1)) return AIM_ERR_ARG;
+    int32_t count = real_dimension;
+    if (schur_dimension == 1 && time_reversal_square == -1) {
+        if (real_dimension > INT32_MAX / 2) return AIM_ERR_RANGE;
+        count = 2 * real_dimension;
+    } else if (schur_dimension == 4 && time_reversal_square == -1) {
+        if ((real_dimension & 1) != 0) return AIM_ERR_UNSUPPORTED;
+        count = real_dimension / 2;
+    }
+    if (count < 1 || (time_reversal_square == -1 && (count & 1) != 0)) return AIM_ERR_UNSUPPORTED;
+    *count_out = count;
+    return AIM_OK;
+}
+
+int32_t aim_gasscf_ensemble_spec_create_corepresentations_internal(
+    size_t n_corepresentations,
+    const aim_gasscf_corep_request_internal *corepresentations,
+    aim_gasscf_ensemble_spec **spec_out)
+{
+    if (!spec_out) return AIM_ERR_ARG;
+    *spec_out = NULL;
+    if (!corepresentations || n_corepresentations == 0u || n_corepresentations > (size_t)INT32_MAX ||
+        n_corepresentations > SIZE_MAX / sizeof(*corepresentations)) return AIM_ERR_ARG;
+    size_t n_states = 0u, explicit_ids = 0u;
+    double maximum_weight = 0.0;
+    for (size_t i = 0u; i < n_corepresentations; ++i) {
+        const aim_gasscf_corep_request_internal *request = &corepresentations[i];
+        int32_t expected_count = 0;
+        int32_t rc = aim_gasscf_corep_expected_state_count(request->real_irrep_dimension,
+            request->schur_dimension, request->time_reversal_square, &expected_count);
+        if (rc != AIM_OK) return rc;
+        if ((request->has_bundle_id != 0 && request->has_bundle_id != 1) ||
+            (request->has_bundle_id && request->bundle_id < 0) ||
+            !aim_gasscf_ensemble_text_valid(request->double_group) ||
+            !aim_gasscf_ensemble_text_valid(request->symmetry_fingerprint) ||
+            !aim_gasscf_ensemble_text_valid(request->corepresentation) ||
+            !request->double_group || !request->symmetry_fingerprint || !request->corepresentation ||
+            (request->central_character != 1 && request->central_character != -1) ||
+            request->central_character != request->time_reversal_square ||
+            request->state_count != expected_count || request->multiplet_ordinal < 0 ||
+            request->multiplet_ordinal > (INT64_MAX - (int64_t)(expected_count - 1)) / (int64_t)expected_count ||
+            !isfinite(request->raw_weight) || request->raw_weight < 0.0) return AIM_ERR_ARG;
+        explicit_ids += (size_t)request->has_bundle_id;
+        if (request->raw_weight > maximum_weight) maximum_weight = request->raw_weight;
+        if (n_states > SIZE_MAX - (size_t)expected_count) return AIM_ERR_RANGE;
+        n_states += (size_t)expected_count;
+        for (size_t prior = 0u; prior < i; ++prior) {
+            const aim_gasscf_corep_request_internal *other = &corepresentations[prior];
+            if ((request->has_bundle_id && other->has_bundle_id && request->bundle_id == other->bundle_id) ||
+                (strcmp(request->double_group, other->double_group) == 0 &&
+                 strcmp(request->symmetry_fingerprint, other->symmetry_fingerprint) == 0 &&
+                 strcmp(request->corepresentation, other->corepresentation) == 0 &&
+                 request->multiplet_ordinal == other->multiplet_ordinal)) return AIM_ERR_ARG;
+        }
+    }
+    if ((explicit_ids != 0u && explicit_ids != n_corepresentations) || maximum_weight <= 0.0 ||
+        n_states > (size_t)INT32_MAX || n_states > SIZE_MAX / sizeof(aim_gasscf_state_request))
+        return AIM_ERR_ARG;
+    aim_gasscf_state_request *expanded = (aim_gasscf_state_request *)calloc(n_states, sizeof(*expanded));
+    if (!expanded) return AIM_ERR_NOMEM;
+    size_t cursor = 0u;
+    for (size_t i = 0u; i < n_corepresentations; ++i) {
+        const aim_gasscf_corep_request_internal *request = &corepresentations[i];
+        const double member_weight = request->raw_weight / (double)request->state_count;
+        if (request->raw_weight > 0.0 && member_weight == 0.0) { free(expanded); return AIM_ERR_RANGE; }
+        const int64_t first_root = request->multiplet_ordinal * (int64_t)request->state_count;
+        for (int32_t member = 0; member < request->state_count; ++member) {
+            expanded[cursor++] = (aim_gasscf_state_request){
+                .has_state_id = 0,
+                .state_id = -1,
+                .has_multiplicity = 0,
+                .multiplicity = 0,
+                .symmetry_group = request->double_group,
+                .symmetry_fingerprint = request->symmetry_fingerprint,
+                .irrep = request->corepresentation,
+                .irrep_dimension = request->real_irrep_dimension,
+                .irrep_component = 0,
+                .spin_sector = NULL,
+                .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL,
+                .ordinal = first_root + (int64_t)member,
+                .ordinal_index_base = 0,
+                .raw_weight = member_weight,
+                .selected = 0
+            };
+        }
+    }
+    const aim_gasscf_ensemble_options options = {.require_symmetry_restored = 0};
+    aim_gasscf_ensemble_spec *spec = NULL;
+    int32_t rc = aim_gasscf_ensemble_spec_create(NULL, n_states, expanded, &options, &spec);
+    free(expanded);
+    if (rc != AIM_OK) return rc;
+    spec->corepresentations = (aim_gasscf_ensemble_owned_corepresentation *)calloc(
+        n_corepresentations, sizeof(*spec->corepresentations));
+    spec->state_corepresentation = (int32_t *)malloc(n_states * sizeof(*spec->state_corepresentation));
+    if (!spec->corepresentations || !spec->state_corepresentation) {
+        aim_gasscf_ensemble_spec_free(spec);
+        return AIM_ERR_NOMEM;
+    }
+    spec->n_corepresentations = n_corepresentations;
+    spec->require_symmetry_restored = 1;
+    for (size_t i = 0u; i < n_states; ++i) spec->state_corepresentation[i] = -1;
+    cursor = 0u;
+    for (size_t i = 0u; i < n_corepresentations; ++i) {
+        const aim_gasscf_corep_request_internal *input = &corepresentations[i];
+        aim_gasscf_ensemble_owned_corepresentation *owned = &spec->corepresentations[i];
+        owned->first_state = cursor;
+        owned->request = *input;
+        owned->request.double_group = spec->states[cursor].symmetry_group;
+        owned->request.symmetry_fingerprint = spec->states[cursor].symmetry_fingerprint;
+        owned->request.corepresentation = spec->states[cursor].irrep;
+        for (int32_t member = 0; member < input->state_count; ++member) {
+            spec->state_corepresentation[cursor] = (int32_t)i;
+            spec->states[cursor].request.irrep_component = -1;
+            owned->normalized_weight += spec->states[cursor].normalized_weight;
+            ++cursor;
+        }
+    }
+    if (!aim_gasscf_ensemble_spec_partner_closure(spec)) {
+        aim_gasscf_ensemble_spec_free(spec);
+        return AIM_ERR_PRECISION;
+    }
+    *spec_out = spec;
+    return AIM_OK;
+}
+
+size_t aim_gasscf_ensemble_spec_corepresentation_count_internal(const aim_gasscf_ensemble_spec *spec)
+{
+    return spec ? spec->n_corepresentations : 0u;
+}
+
+int32_t aim_gasscf_ensemble_spec_corepresentation_request_internal(
+    const aim_gasscf_ensemble_spec *spec, size_t index, aim_gasscf_corep_request_internal *request_out)
+{
+    if (!spec || !request_out) return AIM_ERR_ARG;
+    if (index >= spec->n_corepresentations || !spec->corepresentations) return AIM_ERR_RANGE;
+    *request_out = spec->corepresentations[index].request;
+    return AIM_OK;
+}
+
+int32_t aim_gasscf_ensemble_spec_corepresentation_state_range_internal(
+    const aim_gasscf_ensemble_spec *spec, size_t index,
+    size_t *first_state_out, size_t *state_count_out)
+{
+    if (!spec || !first_state_out || !state_count_out) return AIM_ERR_ARG;
+    if (index >= spec->n_corepresentations || !spec->corepresentations) return AIM_ERR_RANGE;
+    *first_state_out = spec->corepresentations[index].first_state;
+    *state_count_out = (size_t)spec->corepresentations[index].request.state_count;
+    return AIM_OK;
+}
+
+int32_t aim_gasscf_ensemble_spec_state_corepresentation_index_internal(
+    const aim_gasscf_ensemble_spec *spec, size_t state_index)
+{
+    if (!spec || state_index >= spec->n_states) return -1;
+    return spec->state_corepresentation ? spec->state_corepresentation[state_index] : -1;
+}
+
+aim_gasscf_ensemble_spec *aim_gasscf_ensemble_spec_clone_internal(const aim_gasscf_ensemble_spec *source)
+{
+    if (!source) return NULL;
+    if (source->n_corepresentations > 0u) {
+        if (source->n_corepresentations > SIZE_MAX / sizeof(aim_gasscf_corep_request_internal)) return NULL;
+        aim_gasscf_corep_request_internal *requests = (aim_gasscf_corep_request_internal *)malloc(
+            source->n_corepresentations * sizeof(*requests));
+        if (!requests) return NULL;
+        for (size_t i = 0u; i < source->n_corepresentations; ++i) requests[i] = source->corepresentations[i].request;
+        aim_gasscf_ensemble_spec *copy = NULL;
+        const int32_t rc = aim_gasscf_ensemble_spec_create_corepresentations_internal(
+            source->n_corepresentations, requests, &copy);
+        free(requests);
+        return rc == AIM_OK ? copy : NULL;
+    }
+    if (source->n_multiplets > 0u) {
+        if (source->n_multiplets > SIZE_MAX / sizeof(aim_gasscf_multiplet_request)) return NULL;
+        aim_gasscf_multiplet_request *requests = (aim_gasscf_multiplet_request *)malloc(
+            source->n_multiplets * sizeof(*requests));
+        if (!requests) return NULL;
+        for (size_t i = 0u; i < source->n_multiplets; ++i) requests[i] = source->multiplets[i].request;
+        aim_gasscf_ensemble_spec *copy = NULL;
+        const int32_t rc = aim_gasscf_ensemble_spec_create_multiplets(
+            &source->common, source->n_multiplets, requests, &copy);
+        free(requests);
+        return rc == AIM_OK ? copy : NULL;
+    }
+    if (source->n_states > SIZE_MAX / sizeof(aim_gasscf_state_request)) return NULL;
+    aim_gasscf_state_request *requests = (aim_gasscf_state_request *)malloc(
+        source->n_states * sizeof(*requests));
+    if (!requests) return NULL;
+    for (size_t i = 0u; i < source->n_states; ++i) requests[i] = source->states[i].request;
+    const aim_gasscf_ensemble_options options = {.require_symmetry_restored = source->require_symmetry_restored};
+    aim_gasscf_ensemble_spec *copy = NULL;
+    const int32_t rc = aim_gasscf_ensemble_spec_create(
+        &source->common, source->n_states, requests, &options, &copy);
+    free(requests);
+    return rc == AIM_OK ? copy : NULL;
+}
+
 void aim_gasscf_ensemble_spec_destroy(aim_gasscf_ensemble_spec *spec)
 {
     aim_gasscf_ensemble_spec_free(spec);
@@ -586,6 +983,39 @@ int32_t aim_gasscf_ensemble_spec_requires_symmetry_restored(const aim_gasscf_ens
     return spec ? spec->require_symmetry_restored : 0;
 }
 
+size_t aim_gasscf_ensemble_spec_multiplet_count(const aim_gasscf_ensemble_spec *spec)
+{
+    return spec ? spec->n_multiplets : 0u;
+}
+
+int32_t aim_gasscf_ensemble_spec_multiplet_request(
+    const aim_gasscf_ensemble_spec *spec, size_t index, aim_gasscf_multiplet_request *request_out)
+{
+    if (!spec || !request_out) return AIM_ERR_ARG;
+    if (index >= spec->n_multiplets) return AIM_ERR_RANGE;
+    *request_out = spec->multiplets[index].request;
+    return AIM_OK;
+}
+
+int32_t aim_gasscf_ensemble_spec_multiplet_state_range(
+    const aim_gasscf_ensemble_spec *spec, size_t index, size_t *first_state_out, size_t *state_count_out)
+{
+    if (!spec || !first_state_out || !state_count_out) return AIM_ERR_ARG;
+    *first_state_out = 0u;
+    *state_count_out = 0u;
+    if (index >= spec->n_multiplets) return AIM_ERR_RANGE;
+    *first_state_out = spec->multiplets[index].first_state;
+    *state_count_out = (size_t)spec->multiplets[index].dimension;
+    return AIM_OK;
+}
+
+int32_t aim_gasscf_ensemble_spec_state_multiplet_index(const aim_gasscf_ensemble_spec *spec, size_t state_index)
+{
+    if (!spec) return AIM_ERR_ARG;
+    if (state_index >= spec->n_states) return -1;
+    return spec->state_multiplet ? spec->state_multiplet[state_index] : -1;
+}
+
 const aim_gasscf_spec *aim_gasscf_ensemble_spec_common_internal(const aim_gasscf_ensemble_spec *spec)
 {
     return spec ? &spec->common : NULL;
@@ -594,6 +1024,17 @@ const aim_gasscf_spec *aim_gasscf_ensemble_spec_common_internal(const aim_gasscf
 static aim_gasscf_ensemble_spec *aim_gasscf_ensemble_spec_clone(const aim_gasscf_ensemble_spec *src)
 {
     if (!src) return NULL;
+    if (src->n_multiplets > 0u) {
+        aim_gasscf_multiplet_request *bundles = (aim_gasscf_multiplet_request *)
+            malloc(src->n_multiplets * sizeof(*bundles));
+        if (!bundles) return NULL;
+        for (size_t i = 0u; i < src->n_multiplets; ++i) bundles[i] = src->multiplets[i].request;
+        aim_gasscf_ensemble_spec *copy = NULL;
+        const int32_t status = aim_gasscf_ensemble_spec_create_multiplets(
+            &src->common, src->n_multiplets, bundles, &copy);
+        free(bundles);
+        return status == AIM_OK ? copy : NULL;
+    }
     aim_gasscf_state_request *requests =
         (aim_gasscf_state_request *)malloc(src->n_states * sizeof(*requests));
     if (!requests) return NULL;
@@ -646,10 +1087,12 @@ static int32_t aim_gasscf_ensemble_state_output_valid(
         strcmp(request->symmetry_group, state->symmetry_group) != 0) return 0;
     if (request->symmetry_fingerprint && state->symmetry_fingerprint &&
         strcmp(request->symmetry_fingerprint, state->symmetry_fingerprint) != 0) return 0;
+    const int is_bundle_member = spec->state_multiplet && spec->state_multiplet[index] >= 0;
     if (state->irrep_dimension < 0 ||
         (state->irrep_dimension == 0 && state->irrep_component != -1) ||
         (state->irrep_dimension > 1 &&
-         (state->irrep_component < 0 || state->irrep_component >= state->irrep_dimension)) ||
+         (state->irrep_component < 0 || state->irrep_component >= state->irrep_dimension) &&
+         !(is_bundle_member && state->irrep_component == -1)) ||
         (state->irrep_dimension == 1 && state->irrep_component < -1)) return 0;
     if (request->irrep && state->irrep && strcmp(request->irrep, state->irrep) != 0) return 0;
     if (request->spin_sector && state->spin_sector && strcmp(request->spin_sector, state->spin_sector) != 0) return 0;
@@ -899,6 +1342,34 @@ int32_t aim_gasscf_ensemble_result_state_request(
 {
     if (!result) return AIM_ERR_ARG;
     return aim_gasscf_ensemble_spec_state_request(result->spec, index, request_out);
+}
+
+size_t aim_gasscf_ensemble_result_multiplet_count(const aim_gasscf_ensemble_result *result)
+{
+    return result ? aim_gasscf_ensemble_spec_multiplet_count(result->spec) : 0u;
+}
+
+int32_t aim_gasscf_ensemble_result_multiplet_request(
+    const aim_gasscf_ensemble_result *result, size_t index, aim_gasscf_multiplet_request *request_out)
+{
+    if (!result) return AIM_ERR_ARG;
+    return aim_gasscf_ensemble_spec_multiplet_request(result->spec, index, request_out);
+}
+
+int32_t aim_gasscf_ensemble_result_multiplet_state_range(
+    const aim_gasscf_ensemble_result *result, size_t index,
+    size_t *first_state_out, size_t *state_count_out)
+{
+    if (!result) return AIM_ERR_ARG;
+    return aim_gasscf_ensemble_spec_multiplet_state_range(
+        result->spec, index, first_state_out, state_count_out);
+}
+
+int32_t aim_gasscf_ensemble_result_state_multiplet_index(
+    const aim_gasscf_ensemble_result *result, size_t state_index)
+{
+    if (!result) return AIM_ERR_ARG;
+    return aim_gasscf_ensemble_spec_state_multiplet_index(result->spec, state_index);
 }
 
 const aim_wfn *aim_gasscf_ensemble_result_state_wfn(const aim_gasscf_ensemble_result *result, size_t index)

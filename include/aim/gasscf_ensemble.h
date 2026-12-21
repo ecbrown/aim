@@ -138,6 +138,30 @@ typedef struct aim_gasscf_state_request {
     int32_t selected;
 } aim_gasscf_state_request;
 
+/* A named complete finite-group multiplet request. One logical request asks
+ * for all `irrep_dimension` real partner states of the exact opaque irrep.
+ * `multiplet_ordinal` is zero-based within the requested (spin, GAS, irrep)
+ * sector; the solver expands it to roots d*m through d*m+d-1 in the central
+ * isotypic sector. No partner component or basis is named, so the request is
+ * gauge-independent and supports real, complex-type and quaternionic-type
+ * generated irreps. `raw_weight` is the total weight of the multiplet and is
+ * divided equally among its partner states. Member state rows are returned in
+ * deterministic ordinal order with irrep_component == -1; their individual
+ * wavefunctions are basis-dependent within the bundle. The aggregate WFN is
+ * formed from their equal-weight RDM average. */
+typedef struct aim_gasscf_multiplet_request {
+    int32_t has_bundle_id;
+    int64_t bundle_id;
+    int32_t has_multiplicity;
+    int32_t multiplicity;
+    const char *symmetry_group;
+    const char *symmetry_fingerprint;
+    const char *irrep;
+    int32_t irrep_dimension;
+    int64_t multiplet_ordinal;
+    double raw_weight;
+} aim_gasscf_multiplet_request;
+
 typedef struct aim_gasscf_ensemble_options {
     int32_t require_symmetry_restored; /* 1 requires complete equal-weight partners among positive-weight requests */
 } aim_gasscf_ensemble_options;
@@ -151,8 +175,33 @@ AIM_API int32_t aim_gasscf_ensemble_spec_create(
     const aim_gasscf_state_request *states,
     const aim_gasscf_ensemble_options *options,
     aim_gasscf_ensemble_spec **spec_out);
+/* Construct a state-average spec from complete named multiplets. This route
+ * always requests symmetry restoration and rejects duplicate bundle IDs,
+ * duplicate exact identities/ordinals, ambiguous identities and overflow in
+ * the d*m root expansion. `state_count` reports the expanded partner count. */
+AIM_API int32_t aim_gasscf_ensemble_spec_create_multiplets(
+    const aim_gasscf_spec *common_spec,
+    size_t n_multiplets,
+    const aim_gasscf_multiplet_request *multiplets,
+    aim_gasscf_ensemble_spec **spec_out);
 AIM_API void aim_gasscf_ensemble_spec_destroy(aim_gasscf_ensemble_spec *spec);
 AIM_API size_t aim_gasscf_ensemble_spec_state_count(const aim_gasscf_ensemble_spec *spec);
+/* A multiplet's request and expanded state range are stable for the lifetime
+ * of the spec. For ordinary state specs the multiplet count is zero and every
+ * state-to-multiplet query returns -1. */
+AIM_API size_t aim_gasscf_ensemble_spec_multiplet_count(const aim_gasscf_ensemble_spec *spec);
+AIM_API int32_t aim_gasscf_ensemble_spec_multiplet_request(
+    const aim_gasscf_ensemble_spec *spec,
+    size_t multiplet_index,
+    aim_gasscf_multiplet_request *request_out);
+AIM_API int32_t aim_gasscf_ensemble_spec_multiplet_state_range(
+    const aim_gasscf_ensemble_spec *spec,
+    size_t multiplet_index,
+    size_t *first_state_out,
+    size_t *state_count_out);
+AIM_API int32_t aim_gasscf_ensemble_spec_state_multiplet_index(
+    const aim_gasscf_ensemble_spec *spec,
+    size_t state_index);
 /* Returned label pointers borrow storage from `spec` and remain valid until it
  * is destroyed. Request order and caller IDs are retained exactly. */
 AIM_API int32_t aim_gasscf_ensemble_spec_state_request(
@@ -305,6 +354,19 @@ AIM_API int32_t aim_gasscf_ensemble_result_state_request(
     const aim_gasscf_ensemble_result *result,
     size_t index,
     aim_gasscf_state_request *request_out);
+AIM_API size_t aim_gasscf_ensemble_result_multiplet_count(const aim_gasscf_ensemble_result *result);
+AIM_API int32_t aim_gasscf_ensemble_result_multiplet_request(
+    const aim_gasscf_ensemble_result *result,
+    size_t multiplet_index,
+    aim_gasscf_multiplet_request *request_out);
+AIM_API int32_t aim_gasscf_ensemble_result_multiplet_state_range(
+    const aim_gasscf_ensemble_result *result,
+    size_t multiplet_index,
+    size_t *first_state_out,
+    size_t *state_count_out);
+AIM_API int32_t aim_gasscf_ensemble_result_state_multiplet_index(
+    const aim_gasscf_ensemble_result *result,
+    size_t state_index);
 AIM_API const aim_wfn *aim_gasscf_ensemble_result_state_wfn(
     const aim_gasscf_ensemble_result *result,
     size_t index);

@@ -315,6 +315,37 @@ int32_t aim_sym_double_group_matrix(const aim_sym_double_group *group, int32_t e
     return AIM_OK;
 }
 
+int32_t aim_sym_double_group_real_irreps(
+    const aim_sym_double_group *group, double tolerance, aim_sym_rep **rep_out)
+{
+    if (!rep_out) return AIM_ERR_ARG;
+    *rep_out = NULL;
+    if (!group || group->n_elements < 1 || group->n_elements > AIM_SYM_MAX_OPS ||
+        !group->product || !group->matrix_re || !group->matrix_im ||
+        !isfinite(tolerance) || !(tolerance > 0.0)) return AIM_ERR_ARG;
+    const size_t ne = (size_t)group->n_elements;
+    if (ne > SIZE_MAX / 64u / sizeof(double)) return AIM_ERR_RANGE;
+    double *realified = (double *)calloc(ne * 64u, sizeof(double));
+    if (!realified) return AIM_ERR_NOMEM;
+    for (int32_t element = 0; element < group->n_elements; ++element) {
+        const double *re = group->matrix_re + (size_t)element * 16u;
+        const double *im = group->matrix_im + (size_t)element * 16u;
+        double *matrix = realified + (size_t)element * 64u;
+        for (int32_t row = 0; row < 4; ++row)
+            for (int32_t col = 0; col < 4; ++col) {
+                const size_t c = (size_t)row * 4u + (size_t)col;
+                matrix[(size_t)row * 8u + (size_t)col] = re[c];
+                matrix[(size_t)row * 8u + 4u + (size_t)col] = -im[c];
+                matrix[(size_t)(4 + row) * 8u + (size_t)col] = im[c];
+                matrix[(size_t)(4 + row) * 8u + 4u + (size_t)col] = re[c];
+            }
+    }
+    const int32_t rc = aim_sym_rep_create_faithful(
+        group->n_elements, group->product, 8, realified, tolerance, rep_out);
+    free(realified);
+    return rc;
+}
+
 int32_t aim_sym_determinant_action(int32_t dimension, const double *matrix_re, const double *matrix_im, int32_t n_occupied,
                                    const int32_t *occupied, double tolerance, double *phase_re, double *phase_im,
                                    double *residual_out)

@@ -17,6 +17,46 @@ extern "C" {
 #endif
 
 typedef struct aim_kr_gasscf_result aim_kr_gasscf_result;
+typedef struct aim_kr_gasscf_symmetry_catalog aim_kr_gasscf_symmetry_catalog;
+
+/* Exact identities for finite double-group corepresentations in the native
+ * positive-energy span. `corepresentation` is an opaque, case-sensitive
+ * token tied to `symmetry_fingerprint`; it is not a conventional Mulliken
+ * label. `real_irrep_dimension` and `schur_dimension` describe the generated
+ * real irrep. `state_count` is the minimum complex CI root count for one
+ * time-reversal-closed corepresentation bundle at the reported T^2. */
+typedef struct aim_kr_gasscf_corepresentation_identity {
+    const char *double_group;
+    const char *symmetry_fingerprint;
+    const char *corepresentation;
+    int32_t real_irrep_dimension;
+    int32_t schur_dimension;          /* 1, 2, or 4 */
+    int32_t central_character;        /* +1 single-valued or -1 spinorial */
+    int32_t time_reversal_square;     /* fixed by electron parity */
+    int32_t state_count;              /* roots in one complete T-compatible bundle */
+} aim_kr_gasscf_corepresentation_identity;
+
+/* A whole exact double-group corepresentation request. `multiplet_ordinal`
+ * is zero-based among energy-isolated bundles of this identity in the fixed
+ * Kramers-pair GAS determinant space. `raw_weight` is the total bundle weight
+ * and is divided equally among its `state_count` rows. The constructor checks
+ * the representation type and dimensions internally; the solve resolves the
+ * exact token against the native double-group action and refuses a stale or
+ * mismatched identity. */
+typedef struct aim_kr_gasscf_corepresentation_request {
+    int32_t has_bundle_id;
+    int64_t bundle_id;
+    const char *double_group;
+    const char *symmetry_fingerprint;
+    const char *corepresentation;
+    int32_t real_irrep_dimension;
+    int32_t schur_dimension;
+    int32_t central_character;
+    int32_t time_reversal_square;
+    int32_t state_count;
+    int64_t multiplet_ordinal;
+    double raw_weight;
+} aim_kr_gasscf_corepresentation_request;
 
 enum aim_kr_gasscf_operator_kind {
     AIM_KR_GASSCF_DC = 1,
@@ -64,6 +104,38 @@ typedef struct aim_kr_gasscf_spec {
     double numerical_tolerance;      /* <= 0 selects 1e-9 */
     double initial_trust_radius;     /* <= 0 selects 0.1 */
 } aim_kr_gasscf_spec;
+
+/* Build the exact finite double-group corepresentation catalog for this
+ * native geometry, basis and electron parity. It constructs the certified
+ * positive-energy span and refuses incomplete spatial or spinor group
+ * actions. The catalog does not solve the requested CI sector or certify a
+ * particular Kramers-pair GAS determinant list. */
+AIM_API int32_t aim_kr_gasscf_symmetry_catalog_create(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *nuclear_charges,
+    const double *atom_xyz_bohr,
+    const aim_kr_gasscf_spec *spec,
+    aim_kr_gasscf_symmetry_catalog **catalog_out);
+AIM_API void aim_kr_gasscf_symmetry_catalog_destroy(aim_kr_gasscf_symmetry_catalog *catalog);
+AIM_API int32_t aim_kr_gasscf_symmetry_catalog_operation_count(
+    const aim_kr_gasscf_symmetry_catalog *catalog);
+AIM_API size_t aim_kr_gasscf_symmetry_catalog_corepresentation_count(
+    const aim_kr_gasscf_symmetry_catalog *catalog);
+AIM_API int32_t aim_kr_gasscf_symmetry_catalog_corepresentation(
+    const aim_kr_gasscf_symmetry_catalog *catalog,
+    size_t index,
+    aim_kr_gasscf_corepresentation_identity *identity_out);
+
+/* Construct the exact named corepresentation bundle list accepted by
+ * `aim_kr_gasscf_from_geometry`. Identity fields should be copied from one
+ * catalog created for the same geometry/spec. At least one request must have
+ * positive raw weight. The returned state spec owns all identity strings and
+ * expands each bundle to an equal-weight root family. */
+AIM_API int32_t aim_kr_gasscf_corepresentation_spec_create(
+    size_t n_corepresentations,
+    const aim_kr_gasscf_corepresentation_request *corepresentations,
+    aim_gasscf_ensemble_spec **states_out);
 
 typedef struct aim_kr_gasscf_certificate {
     int32_t n_atoms;
@@ -140,9 +212,9 @@ typedef struct aim_kr_gasscf_response_report {
 
 typedef struct aim_kr_gasscf_root_certificate {
     int32_t has_resolved_sector_ordinal;
-    int64_t resolved_sector_ordinal; /* zero-based rank in the complete fixed-GAS CI spectrum */
-    int32_t has_cutoff_gap;           /* false when the requested bundle spans the full CI space */
-    double cutoff_gap_hartree;        /* full-spectrum gap to the first excluded determinant-space root */
+    int64_t resolved_sector_ordinal; /* ordinary rank in full fixed-GAS CI space; corep rank in its exact block */
+    int32_t has_cutoff_gap;           /* global cutoff gap is reported for ordinary full-space root bundles */
+    double cutoff_gap_hartree;        /* ordinary full-spectrum gap to the first excluded determinant-space root */
     double eigenvalue_hartree;
     double eigen_residual_norm_hartree;
     double root_follow_overlap;       /* overlap with the accepted pre-certification root */
@@ -157,24 +229,22 @@ typedef struct aim_kr_spinor_primitive {
     int32_t powers[3];
 } aim_kr_spinor_primitive;
 
-/* Experimental preview for 0.0.4. The request order is the solver-root order. The bounded native path starts
- * from the lowest n requested roots of one fixed N-electron GAS Hamiltonian
- * and tracks that complete bundle during the joint orbital/CI optimization.
- * The only accepted ordinals are consecutive zero-based sector-local values
- * 0..n-1; for this slice they mean ranks in the complete fixed-GAS CI
- * Hilbert-space spectrum. A final nonmutating full-spectrum eigensolve checks
- * per-root residuals and the gap above the requested bundle, then permits only
- * a Kramers/group-valid equal-weight gauge rotation that leaves the weighted
- * CI projector unchanged. It retains caller IDs, weights and the selected
- * flag. Exact zero-weight roots are carried by an analytic projected CP solve
- * coupled to each orbital/CI proposal; their individual eigen-residuals enter
- * trial acceptance and convergence. This path also refuses
- * requested multiplicities, spin sectors, irreps, native-root ordinals, and
- * nonconsecutive sector-local ordinals. A nonconverged but finite last state is returned only when
- * accept_unconverged is nonzero. State RDMs remain complex and are available
- * through the result's `aim_rdm_archive`; the weighted ensemble RDM is
- * separate. This relativistic coupled solver is outside the 0.0.4 solver
- * qualification. */
+/* Experimental preview for 0.0.5. The request order is the solver-root order.
+ * Ordinary state specs select consecutive zero-based roots from the complete
+ * fixed-GAS CI spectrum. `aim_kr_gasscf_corepresentation_spec_create` instead
+ * expands each exact catalog identity to a complete T-compatible bundle and
+ * selects the requested isolated ordinal inside that finite double-group
+ * isotypic block. These two request forms cannot be mixed. Both are tracked
+ * through the joint orbital/CI optimization; a final nonmutating spectrum
+ * check validates residuals, exact group representation and the equal-weight
+ * bundle projector. Exact zero-weight roots are carried by analytic projected
+ * CP response coupled to each orbital/CI proposal. It retains caller IDs,
+ * weights and the selected flag. A nonconverged but finite last state is
+ * returned only when `accept_unconverged` is nonzero. State RDMs remain complex
+ * and are available through the result's `aim_rdm_archive`; the weighted
+ * ensemble RDM is separate. Finite double-group labels do not imply continuous
+ * atomic J/Omega resolution. This relativistic coupled solver remains outside
+ * the 0.0.4 solver qualification. */
 AIM_API aim_kr_gasscf_result *aim_kr_gasscf_from_geometry(
     aim_ctx *ctx,
     int32_t n_atoms,
@@ -185,6 +255,22 @@ AIM_API aim_kr_gasscf_result *aim_kr_gasscf_from_geometry(
     aim_kr_gasscf_report *report_out);
 AIM_API void aim_kr_gasscf_result_destroy(aim_kr_gasscf_result *result);
 AIM_API size_t aim_kr_gasscf_result_state_count(const aim_kr_gasscf_result *result);
+/* Corepresentation request identity and member range are stable until result
+ * destruction. Ordinary unlabelled KR requests have count zero and state
+ * lookup returns -1. */
+AIM_API size_t aim_kr_gasscf_result_corepresentation_count(const aim_kr_gasscf_result *result);
+AIM_API int32_t aim_kr_gasscf_result_corepresentation_request(
+    const aim_kr_gasscf_result *result,
+    size_t corepresentation_index,
+    aim_kr_gasscf_corepresentation_request *request_out);
+AIM_API int32_t aim_kr_gasscf_result_corepresentation_state_range(
+    const aim_kr_gasscf_result *result,
+    size_t corepresentation_index,
+    size_t *first_state_out,
+    size_t *state_count_out);
+AIM_API int32_t aim_kr_gasscf_result_state_corepresentation_index(
+    const aim_kr_gasscf_result *result,
+    size_t state_index);
 AIM_API int32_t aim_kr_gasscf_result_state_info(
     const aim_kr_gasscf_result *result,
     size_t index,

@@ -32,6 +32,8 @@ typedef struct aim_sym_double_group {
 
 AIM_INTERNAL int32_t aim_sym_double_group_build(const aim_sym_group *spatial, aim_sym_double_group *out);
 AIM_INTERNAL void    aim_sym_double_group_destroy(aim_sym_double_group *group);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_double_group_real_irreps(
+    const aim_sym_double_group *group, double tolerance, aim_sym_rep **rep_out);
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_sym_double_group_matrix(
     const aim_sym_double_group *group, int32_t element, double real_out[16], double imag_out[16]);
 /* The exterior-power action of a complex one-electron matrix on a selected determinant. The occupied subspace must close
