@@ -233,9 +233,7 @@ static int32_t aim_gas_mr_dense(
     }
     if (rc == AIM_OK && rank < n_roots) rc = AIM_ERR_RANGE;
     if (rc == AIM_OK) rc = h_apply(context, n_det, rank, q, hq);
-    if (rc == AIM_OK) {
-        for (size_t k = 0; k < nn; ++k) if (!isfinite(hq[k])) { rc = AIM_ERR_RANGE; break; }
-    }
+    if (rc == AIM_OK && !aim_gas_mr_finite_count((size_t)rank * (size_t)n_det, hq)) rc = AIM_ERR_RANGE;
     if (rc == AIM_OK) {
         double scale = 1.0, defect = 0.0;
         for (int32_t i = 0; i < rank; ++i) for (int32_t j = 0; j < rank; ++j) {
