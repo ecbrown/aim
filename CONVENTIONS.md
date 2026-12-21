@@ -298,7 +298,10 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      initializer when the analytic starts do not give two eligible states or a split shell requires an explicit symmetric
      comparison. That initializer is never returned as a final determinant: its analytic Newton result is ranked with the
      other eligible stationary states, with the same honest stability reporting. A split-shell state is eligible only after
-     the existing symmetric Aufbau comparison identifies its branch. This deterministic selection policy does not establish
+     the existing symmetric Aufbau comparison identifies its branch. If the split-shell branch cannot be resolved or
+     certified, `aim_wfn_from_geometry` refuses instead of returning an unverified state; setting `sym.mode=off` requests a C1
+     calculation and can return the lower broken-symmetry state without the automatic symmetry-breaking flag. This
+     deterministic selection policy does not establish
      a global minimum over every orbital solution or spin. Automatic
      symmetry still selects the largest group that leaves each current density invariant. A triplet O$_2$ or a hole in a
      degenerate open-shell set (ROHF) keeps integer occupations: its density is invariant only under the subgroup that

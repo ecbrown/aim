@@ -153,8 +153,11 @@ AIM_API aim_wfn *aim_wfn_create_raw_prims_i64(
  * one of the effective Fock operator by more than 1e-5 Ha); aim_last_error_detail() says which.
  *
  * A closed-shell state whose density occupies the members of a degenerate shell of the core Hamiltonian unlike one another is
- * a broken symmetry: it is returned, and flagged. The SCF is repeated with whole degenerate levels occupied (the symmetric
- * configuration); if that is lower it is the state returned. aim_wfn_scf_flag(wfn) and, right after the call,
+ * a broken-symmetry candidate. Auto mode compares it with the state obtained by occupying whole degenerate levels and returns
+ * the lower eligible state only when that branch comparison is certified. If a split-shell branch cannot be resolved or
+ * certified, the call can return NULL with the reason in aim_last_error_detail(). Setting sym.mode=off requests a C1
+ * calculation; it can return the lower broken-symmetry state without an automatic symmetry-breaking flag. When a branch is
+ * certified as broken, aim_wfn_scf_flag(wfn) and, right after the call,
  * aim_last_error_detail() give the words ("symmetry-broken solution: the shell of 2 degenerate orbitals ... the symmetric
  * configuration is higher by 1.09 Ha: genuine broken symmetry"); "" when nothing is flagged.
  *

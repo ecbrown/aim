@@ -169,8 +169,20 @@ int main(void)
     /* 3. AIM-guided GASSCF active-space selector on compact HF (selecting fluorine basin #2) */
     const double z_hf[2] = {1.0, 9.0};
     const double x_hf[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 1.73};
-    aim_wfn *w_hf = aim_wfn_from_geometry(ctx, 2, z_hf, x_hf, 0, 1, NULL);
+    char sym_mode_error[256] = {0};
+    if (!expect(aim_ctx_set_param_str(ctx, "sym.mode", "off", sym_mode_error,
+                                      (int32_t)sizeof(sym_mode_error)) == AIM_OK,
+                "select an explicit C1 HF seed for the symmetry-broken code-test basis")) return 1;
+    double e_hf = 0.0;
+    aim_wfn *w_hf = aim_wfn_from_geometry(ctx, 2, z_hf, x_hf, 0, 1, &e_hf);
+    sym_mode_error[0] = '\0';
+    if (!expect(aim_ctx_set_param_str(ctx, "sym.mode", "auto", sym_mode_error,
+                                      (int32_t)sizeof(sym_mode_error)) == AIM_OK,
+                "restore AUTO symmetry before the GASSCF active-space selector")) return 1;
     if (!expect(w_hf != NULL, "SCF HF for GASSCF")) return 1;
+    if (!expect(aim_wfn_nao(w_hf) == 22 && fabs(aim_wfn_nelec(w_hf) - 10.0) < 1e-12 &&
+                fabs(e_hf + 94.817723614961210) < 1e-8,
+                "C1 HF seed matches the expected 10-electron, 22-AO broken-symmetry code-basis state")) return 1;
 
     const int32_t sel_f[1] = {2};
     aim_gasscf_plan plan;
