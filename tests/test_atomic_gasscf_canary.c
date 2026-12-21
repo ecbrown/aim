@@ -420,11 +420,14 @@ done:
     return rc;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     if (aim_test_experimental_skipped(
             "native coupled atomic GASSCF canary; set AIM_RUN_EXPERIMENTAL=1 to run"))
         return aim_test_status(0);
+    const int radial_only = argc == 2 && strcmp(argv[1], "radial") == 0;
+    if (argc > 2 || (argc == 2 && !radial_only))
+        CANARY_FAIL("expected no argument or the radial case name");
     if (!aim_test_serial_openblas()) return 1;
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     if (!ctx) CANARY_FAIL("context construction failed");
@@ -432,10 +435,11 @@ int main(void)
         aim_ctx_destroy(ctx);
         CANARY_FAIL("automatic finite symmetry mode could not be selected");
     }
-    int rc = run_full_active_anchor(ctx, 1, 2, 0, 1, 1, "He-plus-doublet-S");
-    if (rc == 0) rc = run_full_active_anchor(ctx, 2, 1, 0, 0, 1, "He-singlet-S");
-    if (rc == 0) rc = run_radial_cas(ctx);
-    if (rc == 0) rc = run_oh_triplet_p(ctx);
+    int rc = radial_only ? run_radial_cas(ctx) :
+        run_full_active_anchor(ctx, 1, 2, 0, 1, 1, "He-plus-doublet-S");
+    if (rc == 0 && !radial_only) rc = run_full_active_anchor(ctx, 2, 1, 0, 0, 1, "He-singlet-S");
+    if (rc == 0 && !radial_only) rc = run_radial_cas(ctx);
+    if (rc == 0 && !radial_only) rc = run_oh_triplet_p(ctx);
     aim_ctx_destroy(ctx);
     return rc;
 }

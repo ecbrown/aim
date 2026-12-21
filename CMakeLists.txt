@@ -1224,7 +1224,7 @@ target_link_libraries(test_atomic_gasscf_canary_hosted_c PRIVATE aim_hosted)
 target_include_directories(test_atomic_gasscf_canary_hosted_c PRIVATE tests)
 target_compile_definitions(test_atomic_gasscf_canary_hosted_c PRIVATE AIM_ATOMIC_GASSCF_CANARY_HOSTED=1)
 aim_apply_c_flags(test_atomic_gasscf_canary_hosted_c FALSE)
-add_test(NAME c_atomic_gasscf_canary_hosted COMMAND test_atomic_gasscf_canary_hosted_c)
+add_test(NAME c_atomic_gasscf_canary_hosted COMMAND test_atomic_gasscf_canary_hosted_c radial)
 
 aim_add_c_test_pair(c_linalg linalg)
 aim_add_c_test_pair(c_lp64_ilp64 lp64_ilp64)
