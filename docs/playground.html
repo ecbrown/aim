@@ -45,6 +45,8 @@
   caption { text-align:left; padding-bottom:.35rem; font-weight:650; }
   tr:has(.point-button[aria-pressed="true"]) { background:#e5eee8; }
   .point-button { padding:.12rem .38rem; background:transparent; color:var(--accent); border-color:transparent; text-decoration:underline; text-underline-offset:.17em; }
+  .plane-shortcuts { margin-top:-.25rem; }
+  .plane-shortcuts button[aria-pressed="true"] { color:var(--ink); background:#e5eee8; border-color:#829b8e; }
   .legend { display:flex; flex-wrap:wrap; gap:.25rem .8rem; color:var(--muted); font-size:.85rem; margin:.55rem 0; }
   .legend span::before { content:""; display:inline-block; width:.55rem; height:.55rem; margin-right:.25rem; border-radius:50%; background:var(--marker); }
   summary { cursor:pointer; font-weight:650; }
@@ -90,12 +92,20 @@
         <label class="config"><input id="show-paths" type="checkbox" checked>Bond paths</label>
         <label class="config"><input id="show-cps" type="checkbox" checked>Critical points</label>
         <label id="lone-pair-control" class="config" hidden><input id="show-lone-pairs" type="checkbox" checked>Lone pairs <span id="lone-pair-count"></span></label>
+        <label id="mirror-control" class="config" hidden><input id="show-mirror-planes" type="checkbox" checked>All mirror planes</label>
+        <label id="basin-control" class="config" hidden><input id="show-basin-fills" type="checkbox" checked>Basin fills</label>
+        <label id="ias-control" class="config" hidden><input id="show-ias" type="checkbox" checked>IAS surfaces</label>
         <button type="button" id="reset" class="secondary">Reset view</button>
+      </div>
+      <div id="plane-shortcuts" class="actions plane-shortcuts" aria-label="Select a recorded contour plane" hidden>
+        <span class="hint">Plane view</span>
+        <button type="button" id="plane-molecular" class="secondary" hidden>Molecular plane</button>
+        <button type="button" id="plane-secondary" class="secondary" hidden></button>
       </div>
       <div class="visuals" id="visuals">
         <figure>
           <canvas id="canvas" tabindex="0" aria-label="Molecular graph. Drag or use the arrow keys to rotate."></canvas>
-          <figcaption class="hint">Molecular graph · drag or use arrow keys to rotate<span id="lone-pair-legend" hidden> · Purple diamonds mark lone-pair candidates</span></figcaption>
+          <figcaption class="hint">Molecular graph · drag or use arrow keys to rotate<span id="mirror-plane-legend" hidden> · Pale sheets show recorded mirror planes; the selected contour plane is outlined</span><span id="basin-legend" hidden> · Teal marks O basins, cream marks H basins, and gray marks unassigned cells</span><span id="ias-legend" hidden> · Translucent meshes show computed IAS surfaces</span><span id="lone-pair-legend" hidden> · Purple diamonds mark lone-pair candidates</span></figcaption>
         </figure>
         <figure id="contour-view" hidden>
           <canvas id="contour-canvas" aria-label="Contours in the selected plane"></canvas>
@@ -281,8 +291,8 @@ function stopWorker(){
 }
 function resetPose(){
   cancelIntro();
-  yaw=graph?.camera_axes?0:.30;
-  pitch=graph?.camera_axes?0:.18;
+  yaw=.55;
+  pitch=.40;
   draw();
 }
 function prepareCanvas(surface, context){
@@ -335,7 +345,8 @@ function planeFeatureCounts(slice){
     }
     return false;
   }).length;
-  return {nuclei,points,paths};
+  const lonePairs=graph.originalLonePairs.filter(point=>planePoint(point.xyz,slice)).length;
+  return {nuclei,points,paths,lonePairs};
 }
 function drawPlaneFeatures(ctx,slice,project){
   ctx.lineCap="round";ctx.lineJoin="round";
@@ -376,6 +387,169 @@ function drawPlaneFeatures(ctx,slice,project){
       ctx.beginPath();ctx.arc(x,y,radius+3,0,2*Math.PI);ctx.stroke();
     }
   }
+  for(const point of graph.originalLonePairs){
+    const uv=planePoint(point.xyz,slice);
+    if(!uv) continue;
+    const [x,y]=project(uv);
+    ctx.fillStyle="#9a83a7";ctx.strokeStyle="#3c3544";ctx.lineWidth=1.4;
+    ctx.beginPath();ctx.moveTo(x,y-6);ctx.lineTo(x+6,y);ctx.lineTo(x,y+6);ctx.lineTo(x-6,y);ctx.closePath();
+    ctx.fill();ctx.stroke();
+  }
+}
+function isMirrorSlice(slice){return slice?.kind==="mirror"||slice?.kind==="sampled_mirror";}
+function validBasinSection(section){
+  return section?.schema_version===1&&section.status==="owners_sampled"&&section.order==="v-major"&&
+    Number.isInteger(section.columns)&&section.columns>=2&&Number.isInteger(section.rows)&&section.rows>=2&&
+    Array.isArray(section.owners)&&section.owners.length===section.columns*section.rows&&
+    [section.u_min,section.u_max,section.v_min,section.v_max].every(Number.isFinite)&&
+    section.u_max>section.u_min&&section.v_max>section.v_min;
+}
+function basinOwnerAt(section,attractors,row,column){
+  const owner=section.owners[row*section.columns+column];
+  return Number.isInteger(owner)&&owner>=0&&owner<attractors.length?owner:null;
+}
+function basinRuns(section,attractors){
+  if(!validBasinSection(section)) return [];
+  const completed=[],active=new Map(),du=(section.u_max-section.u_min)/(section.columns-1),dv=(section.v_max-section.v_min)/(section.rows-1);
+  const uEdge=index=>section.u_min+du*Math.max(0,Math.min(section.columns-1,index-.5));
+  const vEdge=index=>section.v_min+dv*Math.max(0,Math.min(section.rows-1,index-.5));
+  for(let row=0;row<section.rows;row++){
+    const next=new Map();
+    let column=0;
+    while(column<section.columns){
+      const owner=basinOwnerAt(section,attractors,row,column);
+      if(owner===null){column++;continue;}
+      const start=column++;
+      while(column<section.columns&&basinOwnerAt(section,attractors,row,column)===owner) column++;
+      const key=owner+":"+start+":"+column,previous=active.get(key);
+      if(previous){previous.v1=vEdge(row+1);next.set(key,previous);}
+      else next.set(key,{owner,u0:uEdge(start),u1:uEdge(column),v0:vEdge(row),v1:vEdge(row+1)});
+    }
+    for(const [key,run] of active) if(!next.has(key)) completed.push(run);
+    active.clear();for(const [key,run] of next) active.set(key,run);
+  }
+  completed.push(...active.values());
+  return completed;
+}
+function basinColor(owner,planar=false){
+  if(!Number.isInteger(owner)||owner<0) return "#d8ddd7";
+  const attractor=graph.basinAttractors[owner];
+  if(!attractor) return "#d8ddd7";
+  if(Number.isInteger(attractor.atom_index)&&attractor.atom_index>=0){
+    const atom=graph.originalAtoms[attractor.atom_index];
+    if(atom?.Z===8) return planar?"#c9ded8":"#86aaa0";
+    if(atom?.Z===1) return planar?"#efe4c7":"#e5d8b2";
+    const palette=["#8295ad","#b28f9b","#8b9d72","#a18db2"];
+    return palette[attractor.atom_index%palette.length];
+  }
+  return "#9b87a6";
+}
+function basinPoint(slice,u,v){return slice.origin.map((value,i)=>value+u*slice.u[i]+v*slice.v[i]);}
+function drawBasinSection2D(ctx,slice,project){
+  if(!$('show-basin-fills').checked||!slice.basinSection||!validBasinSection(slice.basinSection)) return;
+  const section=slice.basinSection;
+  const corners=[[section.u_min,section.v_min],[section.u_max,section.v_min],
+                 [section.u_max,section.v_max],[section.u_min,section.v_max]];
+  ctx.save();ctx.fillStyle="#d8ddd7";ctx.beginPath();
+  corners.forEach(([u,v],i)=>{const point=project([u/slice.span,v/slice.span]);if(i)ctx.lineTo(...point);else ctx.moveTo(...point);});
+  ctx.closePath();ctx.fill();ctx.globalAlpha=.84;
+  for(const run of slice.basinRuns){
+    const points=[[run.u0,run.v0],[run.u1,run.v0],[run.u1,run.v1],[run.u0,run.v1]];
+    ctx.fillStyle=basinColor(run.owner,true);ctx.beginPath();
+    points.forEach(([u,v],i)=>{const point=project([u/slice.span,v/slice.span]);if(i)ctx.lineTo(...point);else ctx.moveTo(...point);});
+    ctx.closePath();ctx.fill();
+  }
+  ctx.restore();
+}
+function normalizedPlaneNormal(slice){
+  const normal=[slice.u[1]*slice.v[2]-slice.u[2]*slice.v[1],
+                slice.u[2]*slice.v[0]-slice.u[0]*slice.v[2],
+                slice.u[0]*slice.v[1]-slice.u[1]*slice.v[0]];
+  const magnitude=Math.hypot(...normal);
+  return magnitude>0?normal.map(value=>value/magnitude):null;
+}
+function uniquePlaneHits(points,tolerance){
+  const result=[];
+  for(const point of points) if(!result.some(other=>Math.hypot(...subtract(point,other))<=tolerance)) result.push(point);
+  return result;
+}
+function iasPlaneSegments(slice){
+  if(!slice||!graph?.meshes.length) return [];
+  const normal=normalizedPlaneNormal(slice);
+  if(!normal) return [];
+  const tolerance=1e-8*Math.max(1,slice.span),segments=[];
+  for(const mesh of graph.meshes) for(const triangle of mesh.tris){
+    const points=triangle.map(index=>mesh.originalVerts[index]);
+    if(points.some(point=>!point)) continue;
+    const distances=points.map(point=>dot(subtract(point,slice.origin),normal)),hits=[];
+    for(let edge=0;edge<3;edge++){
+      const next=(edge+1)%3,a=points[edge],b=points[next],da=distances[edge],db=distances[next];
+      if(Math.abs(da)<=tolerance) hits.push(a);
+      if((da< -tolerance&&db>tolerance)||(da>tolerance&&db< -tolerance)){
+        const fraction=da/(da-db);hits.push(a.map((value,i)=>value+fraction*(b[i]-value)));
+      }
+    }
+    const unique=uniquePlaneHits(hits,tolerance);
+    if(unique.length<2) continue;
+    let first=unique[0],second=unique[1],length=-1;
+    for(let i=0;i<unique.length;i++) for(let j=i+1;j<unique.length;j++){
+      const distance=dot(subtract(unique[i],unique[j]),subtract(unique[i],unique[j]));
+      if(distance>length){length=distance;first=unique[i];second=unique[j];}
+    }
+    const a=planePoint(first,slice),b=planePoint(second,slice);
+    if(a&&b) segments.push([a,b]);
+  }
+  return segments;
+}
+function drawIasIntersections2D(ctx,slice,project){
+  if(!$('show-ias').checked) return;
+  ctx.save();ctx.strokeStyle="#315f5b";ctx.lineWidth=2.1;ctx.lineCap="round";ctx.globalAlpha=.88;ctx.beginPath();
+  for(const [a,b] of graph.iasIntersections){const p=project(a),q=project(b);ctx.moveTo(...p);ctx.lineTo(...q);}
+  ctx.stroke();ctx.restore();
+}
+function drawPlanePolygon(ctx,points,project,fill,stroke,width){
+  if(!Array.isArray(points)||points.length<3) return;
+  ctx.beginPath();
+  points.forEach((point,index)=>{const [x,y]=project(point);if(index)ctx.lineTo(x,y);else ctx.moveTo(x,y);});
+  ctx.closePath();
+  if(fill){ctx.fillStyle=fill;ctx.fill();}
+  if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=width;ctx.stroke();}
+}
+function drawPlaneSurface3D(ctx,slice,project,active){
+  const corners=slice.basinCorners||slice.corners;
+  ctx.save();ctx.globalAlpha=active?.13:.075;
+  drawPlanePolygon(ctx,corners,project,"#899a94",null,0);
+  if($("show-basin-fills").checked&&slice.basinRuns.length){
+    ctx.globalAlpha=.46;
+    for(const run of slice.basinRuns) drawPlanePolygon(ctx,run.points,project,basinColor(run.owner),null,0);
+  }
+  drawPlanePolygon(ctx,corners,project,null,active?"#315f5b":"rgba(71, 91, 88, .65)",active?2.2:1.15);
+  ctx.restore();
+}
+function drawMirrorPlanes3D(ctx,project){
+  const mirrors=graph.slices.filter(isMirrorSlice);
+  if(!mirrors.length) return;
+  const selected=graph.selectedSliceIndex!==null&&isMirrorSlice(graph.slices[graph.selectedSliceIndex])
+    ?graph.slices[graph.selectedSliceIndex]:null;
+  if($("show-mirror-planes").checked){
+    for(const slice of mirrors) if(slice!==selected) drawPlaneSurface3D(ctx,slice,project,false);
+  }
+  if(selected) drawPlaneSurface3D(ctx,selected,project,true);
+}
+function drawIasMeshes3D(ctx,project){
+  if(!$("show-ias").checked||!graph.meshes.length) return;
+  ctx.save();ctx.globalAlpha=.2;ctx.fillStyle="#4c8880";
+  for(const mesh of graph.meshes){
+    ctx.beginPath();
+    for(const triangle of mesh.tris){
+      const points=triangle.map(index=>mesh.verts[index]);
+      if(points.some(point=>!point)) continue;
+      points.forEach((point,index)=>{const [x,y]=project(point);if(index)ctx.lineTo(x,y);else ctx.moveTo(x,y);});
+      ctx.closePath();
+    }
+    ctx.fill();
+  }
+  ctx.restore();
 }
 function drawContourPlot(){
   const slice=graph?.slice;
@@ -385,6 +559,7 @@ function drawContourPlot(){
   const [w,h]=dims,ctx=contourInk;
   const half=Math.max(35,Math.min(w-52,h-46)/2);
   const project=([u,v])=>[w/2+half*u,h/2-half*v];
+  drawBasinSection2D(ctx,slice,project);
   ctx.strokeStyle="#abb9b3"; ctx.lineWidth=.9;
   ctx.strokeRect(w/2-half,h/2-half,2*half,2*half);
   ctx.beginPath();
@@ -392,6 +567,7 @@ function drawContourPlot(){
   ctx.moveTo(w/2,h/2-half);ctx.lineTo(w/2,h/2+half);
   ctx.stroke();
   drawContours(ctx,slice,project,true);
+  drawIasIntersections2D(ctx,slice,project);
   drawPlaneFeatures(ctx,slice,project);
   ctx.fillStyle="#526668";
   ctx.textAlign="center";ctx.textBaseline="top";ctx.font="12px system-ui";
@@ -414,16 +590,11 @@ function draw(){
     const depth=z*cs-x*sn;
     return [w/2+scale*(x*cs+z*sn),h/2-scale*(y*ct-depth*st),y*st+depth*ct];
   };
+  drawMirrorPlanes3D(ink,project);
+  if(graph.slice&&!isMirrorSlice(graph.slice)) drawPlaneSurface3D(ink,graph.slice,project,true);
+  drawIasMeshes3D(ink,project);
   if(graph.slice){
-    ink.globalAlpha=.12;
-    ink.fillStyle="#b8d0c8";
-    ink.beginPath();
-    graph.slice.corners.forEach((p,i)=>{
-      const [x,y]=project(p);
-      if(i) ink.lineTo(x,y); else ink.moveTo(x,y);
-    });
-    ink.closePath();ink.fill();
-    ink.globalAlpha=.48;
+    ink.globalAlpha=.55;
     drawContours(ink,graph.slice,project,false);
     ink.globalAlpha=1;
   }
@@ -471,6 +642,7 @@ function draw(){
 }
 function sliceLabel(slice,cps){
   if(slice.kind==="saddle") return cpNames[cps[slice.cp_index].signature]+" saddle · CP "+(slice.cp_index+1);
+  if(typeof slice.plane_label==="string"&&slice.plane_label.trim()) return slice.plane_label;
   if(slice.kind==="mirror"){
     if(slice.axis>=0) return "Mirror plane · "+"xyz"[slice.axis]+" = "+number(slice.origin[slice.axis],3)+" bohr";
     const [i,j]=slice.v.map((v,index)=>v!==0?index:-1).filter(index=>index>=0);
@@ -481,6 +653,35 @@ function sliceLabel(slice,cps){
   if(slice.kind==="sampled_mirror") return "Mirror plane · reflection sampled";
   return "Molecular plane";
 }
+function configurePlaneShortcuts(defaultIndex){
+  const mirrorIndices=graph.slices.map((slice,index)=>isMirrorSlice(slice)?index:-1).filter(index=>index>=0);
+  const molecularIndex=Number.isInteger(defaultIndex)&&defaultIndex>=0?defaultIndex:null;
+  const candidateMirrors=mirrorIndices.map(index=>({index,count:planeFeatureCounts(graph.slices[index]).lonePairs}))
+    .filter(item=>item.count>0&&item.index!==molecularIndex).sort((a,b)=>b.count-a.count);
+  const fallback=mirrorIndices.find(index=>index!==molecularIndex);
+  const secondary=candidateMirrors[0]|| (fallback===undefined?null:{index:fallback,count:0});
+  graph.molecularSliceIndex=molecularIndex;
+  graph.secondarySliceIndex=secondary?secondary.index:null;
+  const shortcuts=$("plane-shortcuts"),molecularButton=$("plane-molecular"),secondaryButton=$("plane-secondary");
+  molecularButton.hidden=molecularIndex===null;
+  if(molecularIndex!==null){
+    const plane=graph.slices[molecularIndex],nuclei=planeFeatureCounts(plane).nuclei;
+    molecularButton.textContent=typeof plane.plane_label==="string"&&plane.plane_label.trim()?plane.plane_label:
+      (nuclei===graph.originalAtoms.length?"Molecular plane":sliceLabel(plane,graph.cps));
+    molecularButton.dataset.sliceIndex=String(molecularIndex);
+  }
+  secondaryButton.hidden=!secondary;
+  if(secondary){
+    const plane=graph.slices[secondary.index],molecular=graph.slices[molecularIndex];
+    const firstNormal=molecular&&normalizedPlaneNormal(molecular),secondNormal=normalizedPlaneNormal(plane);
+    const perpendicular=firstNormal&&secondNormal&&Math.abs(dot(firstNormal,secondNormal))<1e-5;
+    const label=perpendicular?"Perpendicular mirror plane":
+      (typeof plane.plane_label==="string"&&plane.plane_label.trim()?plane.plane_label:"Other mirror plane");
+    secondaryButton.textContent=secondary.count>0?`${label} · ${secondary.count} candidates`:label;
+    secondaryButton.dataset.sliceIndex=String(secondary.index);
+  }
+  shortcuts.hidden=molecularButton.hidden&&secondaryButton.hidden;
+}
 function selectSlice(index){
   $("slice").value=index;
   if(!graph) return;
@@ -488,8 +689,14 @@ function selectSlice(index){
   $("field-control").hidden=!plane?.laplacianLevels;
   const field=$("field-control").hidden?"density":$("field").value;
   graph.slice=plane?{...plane}:null;
+  graph.selectedSliceIndex=index===""?null:Number(index);
+  graph.iasIntersections=graph.slice?iasPlaneSegments(graph.slice):[];
   $("contour-view").hidden=!graph.slice;
   $("visuals").classList.toggle("without-contours",!graph.slice);
+  for(const [buttonId,sliceIndex] of [["plane-molecular",graph.molecularSliceIndex],["plane-secondary",graph.secondarySliceIndex]]){
+    const button=$(buttonId);
+    button.setAttribute("aria-pressed",String(sliceIndex!==null&&index!==""&&Number(index)===sliceIndex));
+  }
   if(graph.slice){
     const slice=graph.slice, caption=[];
     if(slice.kind==="sampled_mirror") caption.push("Density agrees at the sampled reflection pairs.");
@@ -507,13 +714,23 @@ function selectSlice(index){
     caption.push(slice.levels.length?"Levels "+slice.levels.map(({level})=>level===0?"0":level.toPrecision(2)).join(", ")+unit:"No contours in this slice.");
     const features=planeFeatureCounts(slice);
     caption.push("On plane: "+features.nuclei+" nuclei, "+features.paths+" bond paths, "+features.points+" critical points.");
+    if(graph.originalLonePairsRecorded){
+      const status=graph.lonePairStatus!==null&&graph.lonePairStatus!==0?" (search status "+graph.lonePairStatus+")":"";
+      caption.push("Lone-pair candidates on plane: "+features.lonePairs+status+".");
+    }
+    if(slice.basinSection)
+      caption.push("Basin grid: "+slice.basinSection.columns+" × "+slice.basinSection.rows+" direct owner samples (finite cut).");
+    else if(graph.basinStatus!==null)
+      caption.push("Basin section status: "+graph.basinStatus+".");
+    if(graph.meshes.length)
+      caption.push("IAS section: "+graph.iasIntersections.length+" mesh segments.");
     $("contour-canvas").setAttribute("aria-label",$("field").selectedOptions[0].text+" contours in the selected plane");
     $("contour-caption").textContent=caption.join(" ");
   }
   draw();
   drawContourPlot();
 }
-function prepareSlice(slice,map){
+function prepareSlice(slice,map,basinAttractors){
   const uv=p=>{
     const q=subtract(p,slice.origin);
     return [dot(q,slice.u)/slice.span,dot(q,slice.v)/slice.span];
@@ -532,8 +749,28 @@ function prepareSlice(slice,map){
   const levels=prepareLevels(slice.segments,(level,i,n)=>contourColor(level,i,n,slice.reference));
   const laplacianLevels=slice.negative_laplacian_segments&&prepareLevels(slice.negative_laplacian_segments,
     level=>level===0?"#9a792f":level>0?"#ad634b":"#39747a");
-  return {kind:slice.kind,axis:slice.axis,cp_index:slice.cp_index,origin:slice.origin,
-          u:slice.u,v:slice.v,span:slice.span,reference:slice.reference,corners,levels,laplacianLevels};
+  const basinSection=validBasinSection(slice.basin_section)?slice.basin_section:null;
+  const runs=basinSection?basinRuns(basinSection,basinAttractors):[];
+  const basinCorners=basinSection?[[basinSection.u_min,basinSection.v_min],[basinSection.u_max,basinSection.v_min],
+    [basinSection.u_max,basinSection.v_max],[basinSection.u_min,basinSection.v_max]].map(([u,v])=>map(basinPoint(slice,u,v))):null;
+  const mappedRuns=runs.map(run=>({...run,points:[[run.u0,run.v0],[run.u1,run.v0],[run.u1,run.v1],[run.u0,run.v1]]
+    .map(([u,v])=>map(basinPoint(slice,u,v)))}));
+  return {kind:slice.kind,axis:slice.axis,cp_index:slice.cp_index,plane_label:slice.plane_label,
+          origin:slice.origin,u:slice.u,v:slice.v,span:slice.span,reference:slice.reference,corners,levels,laplacianLevels,
+          basinSection,basinRuns:mappedRuns,basinCorners};
+}
+function prepareIasMeshes(meshes,map){
+  if(!Array.isArray(meshes)) return [];
+  return meshes.flatMap(mesh=>{
+    if(!Array.isArray(mesh?.verts)||!Array.isArray(mesh?.tris)) return [];
+    const originalVerts=mesh.verts.map(point=>Array.isArray(point)&&point.length>=3&&point.slice(0,3).every(Number.isFinite)?point.slice(0,3):null);
+    if(originalVerts.some(point=>!point)) return [];
+    const tris=mesh.tris.filter(triangle=>Array.isArray(triangle)&&triangle.length===3&&
+      triangle.every(index=>Number.isInteger(index)&&index>=0&&index<originalVerts.length));
+    if(!tris.length) return [];
+    return [{atom_a:mesh.atom_a,atom_b:mesh.atom_b,bcp_index:mesh.bcp_index,
+             originalVerts,verts:originalVerts.map(map),tris}];
+  });
 }
 function initGraph(scene, cps){
   const atoms=scene.atoms, n=atoms.length;
@@ -553,8 +790,11 @@ function initGraph(scene, cps){
   const mappedAtoms=atoms.map(a=>({Z:a.Z,xyz:map(a.xyz)}));
   const mappedCps=cps.map(cp=>({signature:cp.signature,xyz:map(cp.xyz)}));
   const paths=scene.paths.map(path=>path.map(map));
-  const lonePairs=(scene.lone_pair_candidates||[]).map(point=>({...point,xyz:map(point.xyz)}));
-  $("lone-pair-control").hidden=!scene.lone_pair_candidates;
+  const originalLonePairs=Array.isArray(scene.lone_pair_candidates)?scene.lone_pair_candidates:[];
+  const lonePairs=originalLonePairs.map(point=>({...point,xyz:map(point.xyz)}));
+  const basinAttractors=Array.isArray(scene.basin_attractors)?scene.basin_attractors:[];
+  const meshes=prepareIasMeshes(scene.meshes,map);
+  $("lone-pair-control").hidden=!Array.isArray(scene.lone_pair_candidates);
   $("lone-pair-count").textContent="("+lonePairs.length+(lonePairs.length===1?" candidate)":" candidates)");
   $("lone-pair-legend").hidden=!lonePairs.length||!$("show-lone-pairs").checked;
   let radius=1e-6;
@@ -562,12 +802,30 @@ function initGraph(scene, cps){
   for(const cp of mappedCps) radius=Math.max(radius,Math.hypot(...cp.xyz));
   for(const path of paths)
     for(const p of path) radius=Math.max(radius,Math.hypot(...p));
-  const slices=(scene.slices||[]).map(slice=>prepareSlice(slice,map));
+  for(const point of lonePairs) radius=Math.max(radius,Math.hypot(...point.xyz));
+  const slices=(Array.isArray(scene.slices)?scene.slices:[]).map(slice=>prepareSlice(slice,map,basinAttractors));
+  for(const slice of slices){
+    for(const point of slice.corners) radius=Math.max(radius,Math.hypot(...point));
+    for(const point of slice.basinCorners||[]) radius=Math.max(radius,Math.hypot(...point));
+  }
+  for(const mesh of meshes) for(const point of mesh.verts) radius=Math.max(radius,Math.hypot(...point));
   graph={atoms:mappedAtoms,cps:mappedCps,originalAtoms:atoms,originalCps:cps,originalPaths:scene.paths,
-         paths,lonePairs,radius,slices,
-         camera_axes:scene.camera_axes,slice:null};
+         originalLonePairs,lonePairs,originalLonePairsRecorded:Array.isArray(scene.lone_pair_candidates),
+         paths,basinAttractors,meshes,radius,slices,basinStatus:scene.basin_status??null,lonePairStatus:scene.lone_pair_status??null,
+         camera_axes:scene.camera_axes,slice:null,selectedSliceIndex:null,iasIntersections:[]};
+  const mirrorCount=slices.filter(isMirrorSlice).length;
+  const basinAvailable=slices.some(slice=>slice.basinSection);
+  $("mirror-control").hidden=mirrorCount===0;
+  $("mirror-plane-legend").hidden=mirrorCount===0;
+  $("basin-control").hidden=!basinAvailable;
+  $("basin-legend").hidden=!basinAvailable;
+  $("ias-control").hidden=meshes.length===0;
+  $("ias-legend").hidden=meshes.length===0;
+  $("show-mirror-planes").checked=true;
+  $("show-basin-fills").checked=true;
+  $("show-ias").checked=true;
   $("slice").replaceChildren($("slice").options[0]);
-  let bestSlice="", bestCount=-1;
+  let bestSlice=null, bestCount=-1;
   slices.forEach((slice,i)=>{
     $("slice").add(new Option(sliceLabel(slice,cps),String(i)));
     if(slice.kind==="saddle") return;
@@ -575,14 +833,15 @@ function initGraph(scene, cps){
       const q=subtract(xyz,slice.origin),u=dot(q,slice.u),v=dot(q,slice.v);
       return Math.hypot(...q.map((x,k)=>x-u*slice.u[k]-v*slice.v[k]))<1e-5;
     }).length;
-    if(inPlane>bestCount){bestCount=inPlane;bestSlice=String(i);}
+    if(inPlane>bestCount){bestCount=inPlane;bestSlice=i;}
   });
+  configurePlaneShortcuts(bestSlice);
   $("slice-control").hidden=!slices.length;
   $("field").value="density";
   $("viewer").hidden=false;
-  selectSlice(bestSlice);
+  selectSlice(bestSlice===null?"":String(bestSlice));
   resetPose();
-  if(reduced.matches||graph.camera_axes) return;
+  if(reduced.matches) return;
   const home=[yaw,pitch];
   let start;
   const step=now=>{
@@ -762,6 +1021,11 @@ $("reset").onclick=resetPose;
 $("slice").onchange=event=>selectSlice(event.target.value);
 $("field").onchange=()=>selectSlice($("slice").value);
 $("show-paths").onchange=$("show-cps").onchange=draw;
+$("show-mirror-planes").onchange=draw;
+$("show-basin-fills").onchange=()=>{draw();drawContourPlot();};
+$("show-ias").onchange=()=>{draw();drawContourPlot();};
+$("plane-molecular").onclick=()=>selectSlice($("plane-molecular").dataset.sliceIndex||"");
+$("plane-secondary").onclick=()=>selectSlice($("plane-secondary").dataset.sliceIndex||"");
 $("show-lone-pairs").onchange=()=>{
   $("lone-pair-legend").hidden=!graph?.lonePairs.length||!$("show-lone-pairs").checked;
   draw();
