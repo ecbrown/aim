@@ -20,7 +20,7 @@ By symmetry each half-space contains exactly half an electron. The energy has an
 
 ifdef::aim-test-graph[]
 .Basin slice from the RHF/6-31G* water test input. Pale shading fills the three basin cross-sections to the edge of the plotted window. Thick green curves trace the interatomic-surface intersections; gray arrows show density ascent; dark curves trace the O–H bond paths; green dots mark the bond critical points. The scale bar is one bohr.
-image::{aim-test-graph}[Pale water basin cross-sections with IAS intersections, density-ascent arrows, O–H bond paths, bond critical points, and a one-bohr scale]
+image::{aim-test-graph}[Pale water basin cross-sections with IAS intersections density-ascent arrows O–H bond paths critical points and one-bohr scale]
 endif::[]
 
 The closed-shell determinant supplies the electron pair density. AIM first contracts whole-space kinetic, nuclear attraction, Coulomb, exchange, and nuclear repulsion terms. Their total must agree with the stored PySCF energy within latexmath:[10^{-6}] hartree. AIM integrates the oxygen basin and one hydrogen basin, then uses the equivalent hydrogen's contribution to check the total. The population limit is latexmath:[10^{-4}] electrons. The regional energy must agree with both the AIM molecular energy and the PySCF reference within latexmath:[3\times10^{-3}] hartree. The regional-minus-molecular residual must also fit within the sum of the reported angular and radial energy estimates. One fixed mesh is run with two thread counts and compared bit for bit. This distinguishes quadrature error from changes in execution order.

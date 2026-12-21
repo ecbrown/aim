@@ -18,7 +18,7 @@ In water, AIM recovers the familiar two O–H connections from the electron dens
 
 [[fig-water-density-topology]]
 .Water basin slice from one RHF/6-31G* density on the molecular plane. Green dots mark the bond critical points; the legend identifies the basin boundaries, paths, and ascent arrows, and the bar gives a one-bohr scale.
-image::{aim-test-graph}[Water basin cross-sections with interatomic-surface intersections, bond paths, density-ascent arrows, critical points, and scale, width=100%]
+image::{aim-test-graph}[Water basin cross-sections with interatomic-surface intersections bond paths density-ascent arrows critical points and scale, width=100%]
 endif::[]
 
 The study of atoms in molecules belongs to a long inquiry into the atomic nature of matter. Ancient Greek atomists such as Leucippus and Democritus proposed that the properties of matter arise from the arrangement and motion of its constituents. John Dalton used atoms to account for the proportions in which elements combine. Quantum theory then asks how an atom can be defined within a molecule and which properties can be assigned to it. https://plato.stanford.edu/entries/atomism-ancient/[Ancient atomism] · https://digital.sciencehistory.org/works/ff365590j/viewer/41687j10p[Dalton's _A New System of Chemical Philosophy_]
@@ -356,7 +356,7 @@ endif::[]
 ifdef::aim-quickstart-graph[]
 [[fig-quick-start-water]]
 .Water basin slice from the RHF/6-31G* WFX used by this quick start. This styled manual view is generated from the same input; the CLI command above separately writes the molecular graph as `h2o.svg`.
-image::{aim-quickstart-graph}[Water basin cross-sections from the quickstart WFX, with interatomic-surface intersections, bond paths, density-ascent arrows, critical points, and scale, width=65%]
+image::{aim-quickstart-graph}[Water basin cross-sections from the quickstart WFX with interatomic-surface intersections bond paths density-ascent arrows critical points and scale, width=65%]
 endif::[]
 
 For the same density in a rotatable graph, use the https://ericcbrown.com/aim/playground.html[browser analyzer]. It can read the WFX file, show its graph and atomic populations, and save the critical points and population records in an AIM-augmented WFX.
