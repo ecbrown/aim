@@ -603,6 +603,16 @@ static int32_t sym_rep_complete(const aim_sym_rep *rep)
     return fabs(sum - (double)rep->n_ops) <= 1000.0 * rep->tol * (double)rep->n_ops;
 }
 
+static double sym_rep_irrep_coverage(const aim_sym_rep *rep)
+{
+    double sum = 0.0;
+    for (int32_t i = 0; i < rep->n_irrep; ++i) {
+        const double d = (double)rep->irrep[i].dim;
+        sum += d * d / (double)rep->irrep[i].schur_dim;
+    }
+    return sum;
+}
+
 static int32_t sym_rep_tensor_vector(
     int32_t n_ops, int32_t dim, const double *gamma, const double *R, double **out)
 {
@@ -720,8 +730,17 @@ AIM_INTERNAL int32_t aim_sym_rep_create_faithful(
     if (!(tol > 0.0) || !isfinite(tol) || faithful_dimension < 1 || faithful_dimension > SYM_REP_MAX_DIM)
         return AIM_ERR_ARG;
     int32_t rc = sym_rep_table_validate(n_ops, mul);
-    if (rc == AIM_OK) rc = sym_rep_faithful_validate(n_ops, mul, faithful_dimension, faithful_action, tol);
-    if (rc != AIM_OK) return rc;
+    if (rc != AIM_OK) {
+        aim_error_detail_set("finite faithful irrep catalog: invalid group table for %d elements (status %d)",
+            (int)n_ops, (int)rc);
+        return rc;
+    }
+    rc = sym_rep_faithful_validate(n_ops, mul, faithful_dimension, faithful_action, tol);
+    if (rc != AIM_OK) {
+        aim_error_detail_set("finite faithful irrep catalog: %d-dimensional real action failed validation "
+            "for %d elements (status %d)", (int)faithful_dimension, (int)n_ops, (int)rc);
+        return rc;
+    }
     aim_sym_rep *rep = (aim_sym_rep *)calloc(1u, sizeof(*rep));
     if (!rep) return AIM_ERR_NOMEM;
     rep->n_ops = n_ops;
@@ -732,18 +751,35 @@ AIM_INTERNAL int32_t aim_sym_rep_create_faithful(
     memcpy(rep->mul, mul, (size_t)n_ops * (size_t)n_ops * sizeof(int32_t));
     rc = sym_rep_fingerprint_make_faithful(n_ops, rep->mul, faithful_dimension, faithful_action,
         &rep->fingerprint_hi, &rep->fingerprint_lo);
-    if (rc != AIM_OK) { aim_sym_rep_destroy(rep); return rc; }
+    if (rc != AIM_OK) {
+        aim_error_detail_set("finite faithful irrep catalog: fingerprint failed (status %d)", (int)rc);
+        aim_sym_rep_destroy(rep);
+        return rc;
+    }
     double *trivial = (double *)calloc((size_t)n_ops, sizeof(double));
     if (!trivial) { aim_sym_rep_destroy(rep); return AIM_ERR_NOMEM; }
     for (int32_t g = 0; g < n_ops; ++g) trivial[g] = 1.0;
     rc = sym_rep_add_irrep(rep, 1, trivial);
     free(trivial);
-    if (rc != AIM_OK) { aim_sym_rep_destroy(rep); return rc; }
+    if (rc != AIM_OK) {
+        aim_error_detail_set("finite faithful irrep catalog: trivial irrep insertion failed (status %d)", (int)rc);
+        aim_sym_rep_destroy(rep);
+        return rc;
+    }
     sym_rep_piece_list pieces;
     rc = sym_rep_pieces_from_rep(n_ops, faithful_dimension, faithful_action, tol, &pieces);
-    if (rc != AIM_OK) { aim_sym_rep_destroy(rep); return rc; }
-    for (int32_t p = 0; p < pieces.n_piece && rc == AIM_OK; ++p)
+    if (rc != AIM_OK) {
+        aim_error_detail_set("finite faithful irrep catalog: initial decomposition failed for dimension %d "
+            "and %d elements (status %d)", (int)faithful_dimension, (int)n_ops, (int)rc);
+        aim_sym_rep_destroy(rep);
+        return rc;
+    }
+    for (int32_t p = 0; p < pieces.n_piece && rc == AIM_OK; ++p) {
         rc = sym_rep_add_irrep(rep, pieces.dim[p], pieces.gamma[p]);
+        if (rc != AIM_OK)
+            aim_error_detail_set("finite faithful irrep catalog: initial irrep %d of dimension %d "
+                "failed insertion (status %d)", (int)p, (int)pieces.dim[p], (int)rc);
+    }
     sym_rep_pieces_free(&pieces);
     if (rc != AIM_OK) { aim_sym_rep_destroy(rep); return rc; }
     for (int32_t next = 0; next < rep->n_irrep && !sym_rep_complete(rep); ++next) {
@@ -756,21 +792,45 @@ AIM_INTERNAL int32_t aim_sym_rep_create_faithful(
         double *tensor = NULL;
         rc = sym_rep_tensor_faithful(n_ops, rep->irrep[next].dim, rep->irrep[next].gamma,
             faithful_dimension, faithful_action, &tensor);
-        if (rc != AIM_OK) break;
+        if (rc != AIM_OK) {
+            aim_error_detail_set("finite faithful irrep catalog: tensor with generator %d dimension %d "
+                "failed (faithful dimension %d, status %d)", (int)next, (int)rep->irrep[next].dim,
+                (int)faithful_dimension, (int)rc);
+            break;
+        }
         const int32_t product_dimension = faithful_dimension * rep->irrep[next].dim;
         sym_rep_piece_list product;
         rc = sym_rep_pieces_from_rep(n_ops, product_dimension, tensor, tol, &product);
         free(tensor);
-        if (rc != AIM_OK) break;
+        if (rc != AIM_OK) {
+            aim_error_detail_set("finite faithful irrep catalog: decomposition of tensor dimension %d "
+                "from generator %d dimension %d failed (status %d)", (int)product_dimension,
+                (int)next, (int)rep->irrep[next].dim, (int)rc);
+            break;
+        }
         const int32_t before = rep->n_irrep;
-        for (int32_t p = 0; p < product.n_piece && rc == AIM_OK; ++p)
+        for (int32_t p = 0; p < product.n_piece && rc == AIM_OK; ++p) {
             rc = sym_rep_add_irrep(rep, product.dim[p], product.gamma[p]);
+            if (rc != AIM_OK)
+                aim_error_detail_set("finite faithful irrep catalog: product irrep %d of dimension %d "
+                    "from generator %d dimension %d failed insertion (status %d)", (int)p,
+                    (int)product.dim[p], (int)next, (int)rep->irrep[next].dim, (int)rc);
+        }
         sym_rep_pieces_free(&product);
         if (rc != AIM_OK) break;
-        if (rep->n_irrep == before && next + 1 >= rep->n_irrep && !sym_rep_complete(rep))
+        if (rep->n_irrep == before && next + 1 >= rep->n_irrep && !sym_rep_complete(rep)) {
             rc = AIM_ERR_UNSUPPORTED;
+            aim_error_detail_set("finite faithful irrep catalog: no new irreps from final generator %d "
+                "dimension %d; known real-character coverage %.17g of %d", (int)next,
+                (int)rep->irrep[next].dim, sym_rep_irrep_coverage(rep), (int)n_ops);
+        }
     }
-    if (rc == AIM_OK && !sym_rep_complete(rep)) rc = AIM_ERR_UNSUPPORTED;
+    if (rc == AIM_OK && !sym_rep_complete(rep)) {
+        rc = AIM_ERR_UNSUPPORTED;
+        aim_error_detail_set("finite faithful irrep catalog: incomplete regular real-character coverage "
+            "%.17g of %d from %d distinct irreps", sym_rep_irrep_coverage(rep), (int)n_ops,
+            (int)rep->n_irrep);
+    }
     if (rc != AIM_OK) { aim_sym_rep_destroy(rep); return rc; }
     *out = rep;
     return AIM_OK;

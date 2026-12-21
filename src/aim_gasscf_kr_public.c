@@ -442,6 +442,7 @@ int32_t aim_kr_gasscf_symmetry_catalog_create(
 {
     if (!catalog_out) return AIM_ERR_ARG;
     *catalog_out = NULL;
+    aim_error_detail_clear();
     int32_t rc = aim_kr_public_spec_validate(spec, 1u);
     if (rc != AIM_OK || n_atoms < 1 || !nuclear_charges || !atom_xyz_bohr)
         return rc == AIM_OK ? AIM_ERR_ARG : rc;
@@ -474,10 +475,11 @@ int32_t aim_kr_gasscf_symmetry_catalog_create(
     aim_sym_rep *rep = NULL;
     rc = aim_sym_double_group_real_irreps(&native.double_group, tolerance, &rep);
     if (rc != AIM_OK) {
-        aim_error_detail_set("KR symmetry catalog: real irrep decomposition failed for %s double group "
-            "with %d elements (status %d, tolerance %.3e)",
-            native.spatial_group.schoenflies[0] ? native.spatial_group.schoenflies : "unnamed",
-            (int)native.double_group.n_elements, (int)rc, tolerance);
+        if (!aim_last_error_detail()[0])
+            aim_error_detail_set("KR symmetry catalog: real irrep decomposition failed for %s double group "
+                "with %d elements (status %d, tolerance %.3e)",
+                native.spatial_group.schoenflies[0] ? native.spatial_group.schoenflies : "unnamed",
+                (int)native.double_group.n_elements, (int)rc, tolerance);
         aim_4c_native_span_free(&native);
         return rc;
     }
