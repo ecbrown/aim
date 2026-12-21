@@ -732,10 +732,92 @@ endif()
 set(AIM_HDF5_LIBS "")
 set(AIM_HDF5_INCS "")
 set(AIM_HDF5_FOUND OFF)
+set(AIM_PACKAGE_HDF5_STATIC OFF)
+set(AIM_PACKAGE_HDF5_NEEDS_ZLIB OFF)
+set(AIM_PACKAGE_HDF5_NEEDS_LIBAEC OFF)
 if(AIM_ENABLE_HDF5)
   find_package(HDF5 QUIET COMPONENTS C)
   if(HDF5_FOUND)
     set(AIM_HDF5_FOUND ON)
+    if(HDF5_USE_STATIC_LIBRARIES)
+      set(AIM_PACKAGE_HDF5_STATIC ON)
+
+      # Some static HDF5 CMake exports refer to imported compression targets
+      # without loading their package configs. Resolve just those targets before
+      # CMake validates the final link interfaces during generation.
+      set(_aim_hdf5_target_candidates
+        HDF5::HDF5
+        ${HDF5_C_LIBRARIES}
+        ${HDF5_LIBRARIES}
+        hdf5-static
+        hdf5-shared
+        hdf5
+        hdf5::hdf5-static
+        hdf5::hdf5-shared
+        hdf5::hdf5
+      )
+      list(REMOVE_DUPLICATES _aim_hdf5_target_candidates)
+      set(_aim_hdf5_link_interface "")
+      foreach(_aim_hdf5_target IN LISTS _aim_hdf5_target_candidates)
+        if(TARGET "${_aim_hdf5_target}")
+          get_target_property(_aim_hdf5_target_links "${_aim_hdf5_target}" INTERFACE_LINK_LIBRARIES)
+          if(_aim_hdf5_target_links AND NOT _aim_hdf5_target_links MATCHES "-NOTFOUND$")
+            string(APPEND _aim_hdf5_link_interface ";${_aim_hdf5_target_links}")
+          endif()
+        endif()
+      endforeach()
+
+      string(FIND "${_aim_hdf5_link_interface}" "ZLIB::ZLIB" _aim_hdf5_zlib_ref)
+      if(NOT _aim_hdf5_zlib_ref EQUAL -1)
+        set(AIM_PACKAGE_HDF5_NEEDS_ZLIB ON)
+        if(NOT TARGET ZLIB::ZLIB)
+          find_package(ZLIB QUIET)
+        endif()
+        if(NOT TARGET ZLIB::ZLIB)
+          message(FATAL_ERROR "The selected static HDF5 package requires ZLIB::ZLIB, but ZLIB was not found")
+        endif()
+      endif()
+
+      set(_aim_hdf5_libaec_target_names
+        libaec::aec-shared
+        libaec::sz-shared
+        libaec::aec-static
+        libaec::sz-static
+        libaec::aec
+        libaec::sz
+      )
+      set(_aim_hdf5_required_libaec_targets "")
+      foreach(_aim_hdf5_libaec_target IN LISTS _aim_hdf5_libaec_target_names)
+        string(FIND "${_aim_hdf5_link_interface}" "${_aim_hdf5_libaec_target}" _aim_hdf5_libaec_ref)
+        if(NOT _aim_hdf5_libaec_ref EQUAL -1)
+          list(APPEND _aim_hdf5_required_libaec_targets "${_aim_hdf5_libaec_target}")
+        endif()
+      endforeach()
+      if(_aim_hdf5_required_libaec_targets)
+        set(AIM_PACKAGE_HDF5_NEEDS_LIBAEC ON)
+        foreach(_aim_hdf5_libaec_target IN LISTS _aim_hdf5_required_libaec_targets)
+          if(NOT TARGET "${_aim_hdf5_libaec_target}")
+            find_package(libaec CONFIG QUIET)
+            break()
+          endif()
+        endforeach()
+        foreach(_aim_hdf5_libaec_target IN LISTS _aim_hdf5_required_libaec_targets)
+          if(NOT TARGET "${_aim_hdf5_libaec_target}")
+            message(FATAL_ERROR
+              "The selected static HDF5 package requires ${_aim_hdf5_libaec_target}, but libaec was not found")
+          endif()
+        endforeach()
+      endif()
+      unset(_aim_hdf5_libaec_target)
+      unset(_aim_hdf5_libaec_target_names)
+      unset(_aim_hdf5_required_libaec_targets)
+      unset(_aim_hdf5_libaec_ref)
+      unset(_aim_hdf5_zlib_ref)
+      unset(_aim_hdf5_target)
+      unset(_aim_hdf5_target_links)
+      unset(_aim_hdf5_target_candidates)
+      unset(_aim_hdf5_link_interface)
+    endif()
     if(TARGET HDF5::HDF5)
       set(AIM_HDF5_LIBS HDF5::HDF5)
     else()
