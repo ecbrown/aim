@@ -352,8 +352,9 @@ static int run_oh_triplet_p(aim_ctx *ctx)
         aim_gasscf_ensemble_symmetry_identity current = {0};
         if (aim_gasscf_ensemble_symmetry_catalog_identity(catalog, i, &current) != AIM_OK)
             CANARY_CASE_FAIL("Oh triplet identity lookup failed at index %zu", i);
-        if (current.irrep_dimension == 3 && current.partner_count == 3 && current.component_count == 3 &&
-            current.irrep && current.symmetry_group && strcmp(current.symmetry_group, "Oh") == 0) {
+        if (current.irrep && strcmp(current.irrep, "T1u") == 0 &&
+            current.irrep_dimension == 3 && current.partner_count == 3 && current.component_count == 3 &&
+            current.symmetry_group && strcmp(current.symmetry_group, "Oh") == 0) {
             identity = current;
             ++candidates;
         }
