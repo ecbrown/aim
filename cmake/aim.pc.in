@@ -1,0 +1,12 @@
+# Copyright (C) 2026 Eric C. Brown
+prefix=@AIM_PC_PREFIX@
+exec_prefix=${prefix}
+libdir=@AIM_PC_LIBDIR@
+includedir=@AIM_PC_INCLUDEDIR@
+examplesdir=@AIM_PC_EXAMPLESDIR@
+
+Name: @AIM_LIB_NAME@
+Description: AIM topology and basin analysis library
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -l@AIM_LIB_NAME@
+Cflags: -I${includedir}@AIM_PC_ABI_FLAGS@

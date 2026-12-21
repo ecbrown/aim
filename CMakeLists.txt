@@ -1116,6 +1116,60 @@ install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/"
   DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
   FILES_MATCHING PATTERN "*.h"
 )
+
+# pkg-config metadata describes the shared library only. The static target can
+# carry provider-specific HDF5, BLAS/LAPACK, OpenMP, and thread dependencies;
+# consumers needing it should use the exported aim::aim_static CMake target
+# where the configured dependency set allows that target to be exported.
+set(AIM_PC_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/pkgconfig")
+get_filename_component(_aim_pc_prefix_full "${CMAKE_INSTALL_PREFIX}" ABSOLUTE)
+if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
+  get_filename_component(_aim_pc_file_dir_full "${CMAKE_INSTALL_LIBDIR}/pkgconfig" ABSOLUTE)
+else()
+  get_filename_component(_aim_pc_file_dir_full "${_aim_pc_prefix_full}/${CMAKE_INSTALL_LIBDIR}/pkgconfig" ABSOLUTE)
+endif()
+file(RELATIVE_PATH _aim_pc_prefix_from_file_dir "${_aim_pc_file_dir_full}" "${_aim_pc_prefix_full}")
+file(TO_CMAKE_PATH "${_aim_pc_prefix_from_file_dir}" _aim_pc_prefix_from_file_dir)
+if(IS_ABSOLUTE "${_aim_pc_prefix_from_file_dir}")
+  file(TO_CMAKE_PATH "${_aim_pc_prefix_full}" AIM_PC_PREFIX)
+else()
+  set(AIM_PC_PREFIX "\${pcfiledir}/${_aim_pc_prefix_from_file_dir}")
+endif()
+
+function(aim_pc_install_dir out_var install_dir full_dir)
+  if(IS_ABSOLUTE "${install_dir}")
+    file(RELATIVE_PATH _aim_pc_dir_from_prefix "${_aim_pc_prefix_full}" "${full_dir}")
+    file(TO_CMAKE_PATH "${_aim_pc_dir_from_prefix}" _aim_pc_dir_from_prefix)
+    if(IS_ABSOLUTE "${_aim_pc_dir_from_prefix}" OR _aim_pc_dir_from_prefix MATCHES "^\\.\\.(/|$)")
+      file(TO_CMAKE_PATH "${full_dir}" _aim_pc_dir_value)
+    elseif(_aim_pc_dir_from_prefix STREQUAL ".")
+      set(_aim_pc_dir_value "\${prefix}")
+    else()
+      set(_aim_pc_dir_value "\${prefix}/${_aim_pc_dir_from_prefix}")
+    endif()
+  else()
+    file(TO_CMAKE_PATH "${install_dir}" _aim_pc_dir_relative)
+    set(_aim_pc_dir_value "\${prefix}/${_aim_pc_dir_relative}")
+  endif()
+  set(${out_var} "${_aim_pc_dir_value}" PARENT_SCOPE)
+endfunction()
+
+aim_pc_install_dir(AIM_PC_LIBDIR "${CMAKE_INSTALL_LIBDIR}" "${CMAKE_INSTALL_FULL_LIBDIR}")
+aim_pc_install_dir(AIM_PC_INCLUDEDIR "${CMAKE_INSTALL_INCLUDEDIR}" "${CMAKE_INSTALL_FULL_INCLUDEDIR}")
+aim_pc_install_dir(AIM_PC_DATADIR "${CMAKE_INSTALL_DATADIR}" "${CMAKE_INSTALL_FULL_DATADIR}")
+set(AIM_PC_EXAMPLESDIR "${AIM_PC_DATADIR}/aim/examples")
+
+set(AIM_PC_ABI_FLAGS "")
+if(AIM_INT_MODEL STREQUAL "LP64")
+  string(APPEND AIM_PC_ABI_FLAGS " -DAIM_HOSTED_LP64=1")
+endif()
+if(AIM_ENABLE_LEGACY_LITERATURE)
+  string(APPEND AIM_PC_ABI_FLAGS " -DAIM_ENABLE_LEGACY_LITERATURE=1")
+endif()
+set(AIM_PC_FILE "${CMAKE_CURRENT_BINARY_DIR}/${AIM_LIB_NAME}.pc")
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim.pc.in" "${AIM_PC_FILE}" @ONLY)
+install(FILES "${AIM_PC_FILE}" DESTINATION "${AIM_PC_INSTALL_DIR}")
+
 install(FILES "${AIM_HOSTED_H}" "${AIM_HOSTED_C}"
   DESTINATION "${CMAKE_INSTALL_DATADIR}/aim/hosted"
 )
