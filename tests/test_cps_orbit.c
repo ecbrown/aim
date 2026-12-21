@@ -214,9 +214,13 @@ static int cps_progress_enabled(void)
 
 static double cps_progress_now(void)
 {
+    if (!cps_progress_enabled()) return 0.0;
+#ifdef TIME_UTC
     struct timespec now;
-    if (timespec_get(&now, TIME_UTC) != TIME_UTC) return 0.0;
-    return (double)now.tv_sec + 1e-9 * (double)now.tv_nsec;
+    if (timespec_get(&now, TIME_UTC) == TIME_UTC)
+        return (double)now.tv_sec + 1e-9 * (double)now.tv_nsec;
+#endif
+    return (double)time(NULL);
 }
 
 static void cps_progress(const char *phase, int32_t index, const char *name, double seconds, int32_t status)
