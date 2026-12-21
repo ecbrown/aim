@@ -1,0 +1,74 @@
+% Copyright (C) 2026 Eric C. Brown
+% Geometry-only comparison drawn from tests/test_h4_coulomb_explosion.c and
+% tests/test_symmetry.c. No electronic density or topology is represented.
+\documentclass[tikz,border=7pt]{standalone}
+\usepackage{amsmath,amssymb}
+\usetikzlibrary{arrows.meta,calc,positioning}
+\definecolor{paper}{HTML}{FAF9F4}
+\definecolor{ink}{HTML}{172B3B}
+\definecolor{teal}{HTML}{0B6B67}
+\definecolor{blue}{HTML}{265589}
+\definecolor{orange}{HTML}{A55427}
+\input{../fonts.tex}
+
+\begin{document}
+\begin{tikzpicture}[
+  font=\small,
+  text=ink,
+  >=Stealth,
+  nucleus/.style={circle,draw=white,line width=1.1pt,minimum size=8.3pt,inner sep=0pt},
+  edge/.style={ink!62,line width=0.95pt},
+  note/.style={font=\scriptsize,align=center,text width=7.3cm}
+]
+\fill[paper] (-8.15,-3.2) rectangle (8.15,3.2);
+
+% Tetrahedral source geometry projected onto xy.  The four exact vertices are
+% (s,s,s), (s,-s,-s), (-s,s,-s), and (-s,-s,s), with s=1/sqrt(2) bohr.
+\draw[draw=ink!18,fill=blue!3,rounded corners=3pt,line width=0.7pt]
+  (-7.95,-2.85) rectangle (-0.15,2.85);
+\node[font=\bfseries\large] at (-4.05,2.48) {$\mathrm{H}_4^{3+}$: four noncoplanar centers};
+\node[font=\scriptsize,text=ink!78] at (-4.05,2.08)
+  {tetrahedron, edge $2.0\,a_0$; projection along $z$ onto the $xy$ plane};
+
+\coordinate (A) at (-3.05,1.0);  % (s, s, s)
+\coordinate (B) at (-3.05,-1.0); % (s,-s,-s)
+\coordinate (C) at (-5.05,1.0);  % (-s,s,-s)
+\coordinate (D) at (-5.05,-1.0); % (-s,-s,s)
+\draw[edge] (A)--(B) (B)--(D) (D)--(C) (C)--(A);
+\draw[teal!88!ink,line width=1.25pt] (A)--(D);
+\draw[orange!88!ink,line width=1.25pt] (B)--(C);
+\node[nucleus,fill=teal] at (A) {};
+\node[nucleus,fill=orange] at (B) {};
+\node[nucleus,fill=orange] at (C) {};
+\node[nucleus,fill=teal] at (D) {};
+\node[font=\scriptsize,above right=1pt] at (A) {$H_1,\ z=+s$};
+\node[font=\scriptsize,below right=1pt] at (B) {$H_2,\ z=-s$};
+\node[font=\scriptsize,above left=1pt] at (C) {$H_3,\ z=-s$};
+\node[font=\scriptsize,below left=1pt] at (D) {$H_4,\ z=+s$};
+\node[font=\scriptsize,align=center,text width=6.8cm] at (-4.05,-1.86)
+  {$s=1/\sqrt{2}\,a_0$; the two projected diagonals join equal-$z$ pairs.\\
+   All six three-dimensional center-to-center distances are $2.0\,a_0$.};
+
+
+% Planar D3h H3+ source geometry before the test's rigid rotation/translation.
+\draw[draw=ink!18,fill=teal!4,rounded corners=3pt,line width=0.7pt]
+  (0.15,-2.85) rectangle (7.95,2.85);
+\node[font=\bfseries\large] at (4.05,2.48) {$\mathrm{H}_3^+$: a planar triangle};
+\node[font=\scriptsize,text=ink!78] at (4.05,2.08)
+  {$D_{3h}$ input geometry; all three centers lie at $z=0$};
+\coordinate (P1) at (4.05,1.18);
+\coordinate (P2) at (2.92,-0.78);
+\coordinate (P3) at (5.18,-0.78);
+\fill[blue!5] (P1)--(P2)--(P3)--cycle;
+\draw[ink,line width=1.15pt] (P1)--(P2)--(P3)--cycle;
+\foreach \p/\lab/\pos in {P1/$H_1$/above,P2/$H_2$/below left,P3/$H_3$/below right}{
+  \node[nucleus,fill=teal] at (\p) {};
+  \node[font=\scriptsize,\pos=2pt] at (\p) {\lab};
+}
+\node[font=\scriptsize,align=center,text width=6.8cm] at (4.05,-1.86)
+  {Vertex radius $r=1.6\,a_0$; side $\sqrt3r$.\\
+   Input triangle before rigid rotation and translation.};
+
+
+\end{tikzpicture}
+\end{document}

@@ -1,0 +1,39 @@
+% Copyright (C) 2026 Eric C. Brown
+\documentclass[tikz,border=6pt]{standalone}
+\usepackage{amsmath,amssymb,xcolor}
+\usetikzlibrary{arrows.meta,positioning}
+\definecolor{ink}{HTML}{172B3B}
+\definecolor{teal}{HTML}{0B6B67}
+\definecolor{blue}{HTML}{265589}
+\definecolor{rust}{HTML}{A55427}
+\definecolor{violet}{HTML}{74538D}
+\input{../fonts.tex}
+\begin{document}
+\begin{tikzpicture}[font=\small,>=Stealth,
+    flow/.style={-{Stealth[length=3mm,width=2mm]},line width=1.25pt},
+    every node/.style={text=ink}]
+  \fill[blue!7] (-4.4,-2.15) rectangle (0,2.15);
+  \fill[teal!7] (0,-2.15) rectangle (4.4,2.15);
+  \draw[ink!35,line width=.55pt] (-4.4,-2.15) rectangle (4.4,2.15);
+  \draw[teal,line width=2.1pt] (0,-2.15)--(0,2.15);
+  \node[font=\bfseries] at (-2.2,1.88) {Basin $\Omega_A$};
+  \node[font=\bfseries] at (2.2,1.88) {Basin $\Omega_B$};
+  \node[teal,font=\bfseries,anchor=south] at (0,2.24) {Interatomic surface};
+  % Tangent gradient along a smooth patch of the interface.
+  \draw[flow,teal] (0,0.82)--(0,1.54);
+  \node[anchor=east,align=right,teal,fill=white,inner sep=2pt] at (-.22,1.32)
+    {$\nabla f$ tangent to IAS\\[-2pt]$\nabla f\cdot\mathbf n_A=0$};
+  % Adjacent basins have opposite outward normals.
+  \draw[flow,ink!80] (-.05,.45)--(.96,.45);
+  \draw[flow,ink!80] (.05,.13)--(-.96,.13);
+  \node[anchor=west,font=\scriptsize] at (1.02,.45) {$\mathbf n_A$};
+  \node[anchor=east,font=\scriptsize] at (-1.02,.13) {$\mathbf n_B=-\mathbf n_A$};
+  % Physical fluxes need not vanish when the selector gradient is tangent.
+  \draw[flow,rust] (-3.48,-.40).. controls (-1.8,-.20) and (1.8,-.70)..(3.48,-.40);
+  \node[rust,anchor=south west,font=\small\bfseries] at (.65,-.25)
+    {Particle flow $\mathbf j$};
+  \draw[flow,violet,densely dashed] (-3.48,-1.35)--(3.48,-1.35);
+  \node[violet,anchor=south west,font=\small\bfseries] at (.65,-1.2)
+    {Field energy flux $\mathbf S$};
+\end{tikzpicture}
+\end{document}

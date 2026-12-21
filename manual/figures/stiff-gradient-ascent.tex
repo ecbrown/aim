@@ -1,0 +1,60 @@
+% Copyright (C) 2026 Eric Brown
+% Exact linearized model illustration; no molecular trajectory or timing data.
+\documentclass[border=5pt,tikz]{standalone}
+\usepackage{amsmath,amssymb}
+\usetikzlibrary{arrows.meta,calc,positioning}
+\definecolor{ink}{HTML}{172B3B}
+\definecolor{teal}{HTML}{0B6B67}
+\definecolor{blue}{HTML}{265589}
+\definecolor{orange}{HTML}{A55427}
+\input{../fonts.tex}
+\begin{document}
+\begin{tikzpicture}[
+  font=\small,
+  >=Stealth,
+  every node/.style={text=ink},
+  axis/.style={ink,line width=.75pt,-{Stealth[length=1.7mm]}},
+  path/.style={teal,line width=1.45pt},
+  modelpoint/.style={circle,fill=teal,draw=white,line width=.5pt,inner sep=1.6pt}
+]
+\node[anchor=west,font=\Large\bfseries] at (0,5.18) {A nearly flat mode makes an ascent stiff};
+\node[anchor=west,align=left,font=\small] at (0,4.64)
+  {Analytic linear example near a maximum of $\ln\rho$: $\dot{\delta\mathbf x}=H\,\delta\mathbf x$; no molecular data.};
+
+% Left: exact path in eigencoordinates, with a fast and a slow mode.
+\node[font=\bfseries\large,anchor=west] at (.10,4.02) {Spatial path};
+\draw[axis] (.62,.86) -- (6.30,.86) node[right] {$q_s$ (slow)};
+\draw[axis] (.62,.86) -- (.62,3.70);
+\node[font=\scriptsize,rotate=90] at (.28,2.28) {$q_f$ (fast)};
+\draw[ink!18,dashed,line width=.45pt] (.62,.86) rectangle (6.10,3.52);
+% Exact curve q_i(tau)=q_i(0) exp(lambda_i tau), shown parametrically at
+% illustrative rates lambda_f=-8 and lambda_s=-0.35.
+\draw[path,domain=0:2.0,samples=130,variable=\t]
+  plot ({.62+5.15*exp(-.35*6*\t)},{.86+2.35*exp(-8*6*\t)});
+\foreach \t in {0,.08,.16,.30,.55,.85,1.20,1.60,2.0} {
+  \node[modelpoint] at ({.62+5.15*exp(-.35*6*\t)},{.86+2.35*exp(-8*6*\t)}) {};
+}
+\node[fill=ink,circle,minimum size=6pt,inner sep=0pt] at (.62,.86) {};
+\node[font=\scriptsize,anchor=north east] at (.60,.84) {$\delta\mathbf x=0$};
+\node[font=\scriptsize,anchor=south east] at (5.72,3.23) {start};
+\draw[-{Stealth[length=1.8mm]},teal,line width=1.1pt]
+  (5.28,2.28) -- (5.05,1.22);
+\node[font=\scriptsize,anchor=east,text=teal] at (5.20,2.05) {fast mode decays};
+\node[font=\scriptsize,anchor=south west,text=blue] at (2.52,1.15) {slow tail toward the maximum};
+\draw[-{Stealth[length=1.5mm]},blue,line width=.9pt] (3.30,1.08) -- (2.18,.92);
+\node[font=\scriptsize,align=left,anchor=north west] at (.75,.64)
+  {$q_f=q_f(0)e^{\lambda_f\tau}$, $q_s=q_s(0)e^{\lambda_s\tau}$,\quad $\lambda_f<\lambda_s<0$};
+
+% Right: mode amplitudes on a log scale; illustrative slopes are explicitly
+% dimensionless and are not measurements or timings.
+\node[font=\bfseries\large,anchor=west] at (7.14,4.02) {Mode relaxation};
+\draw[axis] (7.65,.86) -- (13.96,.86) node[right] {$\tau$};
+\draw[axis] (7.65,.86) -- (7.65,3.65);
+\node[font=\scriptsize,rotate=90] at (7.35,2.25) {$\log |q_i/q_i(0)|$};
+\draw[ink!18,dashed,line width=.45pt] (7.65,.86) rectangle (13.74,3.50);
+\draw[orange,line width=1.25pt] (7.85,3.36) -- (8.65,.98);
+\draw[blue,line width=1.25pt] (7.85,3.36) -- (13.48,2.63);
+\node[font=\scriptsize,anchor=west,text=orange] at (8.02,2.10) {fast, $\lambda_f=-8$};
+\node[font=\scriptsize,anchor=west,text=blue,fill=white,inner sep=1pt] at (10.04,3.08) {slow, $\lambda_s=-0.35$};
+\end{tikzpicture}
+\end{document}

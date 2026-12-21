@@ -13,6 +13,10 @@ ifndef::aim-version[:aim-version: source checkout]
 
 == Introduction
 
+AIM is a library for Dirac–Maxwell atoms in molecules. Its central operation is to identify regional quantum subsystems from a wavefunction or physical field, and to calculate the properties belonging to those regions. The framework includes the familiar nonrelativistic QTAIM limit, the pioneering multicomponent theory (MC-QTAIM), relativistic spinors, quantum nuclei, electromagnetic fields, and time-dependent states. The theory of the moving worldtube and of genuine spacetime critical points also guides our research. The manual distinguishes calculations we can verify today from conclusions that remain open.
+
+The portable C17 library can be embedded in other programs as `libaim` or as the hosted pair `aim.h` and `aim.c`. The `aim` command is a convenient way to use the same algorithms from a terminal. A WFX file from a quantum chemistry program is sufficient for many analyses. AIM-H5 preserves additional information about the state and operator, including the reduced density matrices needed for correlated observables. Scientists and software agents are free to use, adapt, or independently implement the algorithms. Contributions upstream are welcome.
+
 ifdef::aim-test-graph[]
 In water, AIM recovers the familiar two O–H connections from the electron density. On the molecular plane, pale fills mark the oxygen basin between the two hydrogen basins. Thick green curves show the interatomic-surface intersections, dark lines trace the O–H bond paths, and fine gray arrows show density ascent. At each green bond critical point, the density has a local minimum along the bond path and a local maximum transverse to it. The two uphill branches from each saddle reach an oxygen and a hydrogen attractor.
 
@@ -25,9 +29,7 @@ The study of atoms in molecules belongs to a long inquiry into the atomic nature
 
 The late Professor Richard F. W. Bader established a guiding principle of the field by defining the atom in a molecule as a proper open quantum subsystem. He identified the zero-flux boundary condition for clamped nuclei. The name *Quantum Theory of Atoms in Molecules* (QTAIM) emphasized a quantum definition of the atom whose boundary comes from the density, independent of the choice of atomic orbital basis and of where an analyst might choose to draw it. <<sec-theory>> explains that construction and how AIM extends it. https://academic.oup.com/book/53229[Bader’s 1990 monograph] · https://catalogimages.wiley.com/images/db/pdf/9783527307487.fpref.pdf[Preface to _The Quantum Theory of Atoms in Molecules_]
 
-Atoms in Molecules has many mathematical representations and software implementations. The full name of this implementation is `ecbrown/aim`, and we use `aim` for short. We use the simpler name *Atoms in Molecules* to encompass quantum and relativistic regimes. The theory chapter introduces the Dirac–Maxwell framework.
-
-See <<sec-theory>> for the mathematics and <<sec-quick-start>> to compile AIM and run the water example.
+The name `ecbrown/aim` identifies this particular implementation. Our aim in the theory chapter is to develop the mathematics of the atom from the physical action and the selector postulate in a way that a reader familiar with calculus can follow. Start with <<sec-quick-start>> for a first calculation, or turn to <<sec-theory>> for the derivation. The related foundational research is available at https://ecbrown.github.io/QTAIM/[QTAIM].
 
 [[sec-genesis]]
 === How `ecbrown/aim` began
@@ -44,7 +46,7 @@ Along the way I worked on Avogadro and `QTAIM.wl`, as well as research codes con
 
 Realizing that the same way of thinking could be brought to the results of many quantum chemistry programs was the next step. Each program's wavefunctions, reduced density matrices, and other physical fields could supply a common regional analysis, provided that the state, Hamiltonian, and data needed for the observable were known. That is how `ecbrown/aim` began.
 
-The software grew out of years of pencil-and-paper derivations, symbolic exploration in Wolfram Mathematica, and earlier AIM prototypes. These prototypes worked dependably on straightforward Born–Oppenheimer equilibrium geometries and exposed subtle boundary pathologies, missing bond, ring and cage critical points, spurious maxima in diffuse tails, and ill-behaved undulating ("wavy") topologies under strong electric or magnetic fields or relativistic kinetic perturbations. AI also helped me bring these threads together, exploring connections between geometric algebra, field theory, and chemistry, examining derivations and turning ideas into computational experiments. AI engineering assistants helped to isolate failures across perturbed cases, iterate numerical C17 kernels, and maintain the quantum chemistry program interfaces. First-principles verification and deterministic numerical checks remain the basis for the scientific and software results. https://ecbrown.github.io/QTAIM/[Companion derivations, proofs, and open research notes]
+The software grew out of years of pencil-and-paper derivations. I worked through and checked the algebra in an extensive collection of Wolfram Mathematica notebooks while developing earlier AIM prototypes. These prototypes worked dependably on straightforward Born–Oppenheimer equilibrium geometries and exposed subtle boundary pathologies, missing bond, ring and cage critical points, spurious maxima in diffuse tails, and ill-behaved undulating ("wavy") topologies under strong electric or magnetic fields or relativistic kinetic perturbations. AI also helped me bring these threads together, exploring connections between geometric algebra, field theory, and chemistry, examining derivations and turning ideas into computational experiments. AI engineering assistants helped to isolate failures across perturbed cases, iterate numerical C17 kernels, and maintain the quantum chemistry program interfaces. First-principles verification and deterministic numerical checks remain the basis for the scientific and software results. https://ecbrown.github.io/QTAIM/[Companion derivations, proofs, and open research notes]
 
 I also want `ecbrown/aim` to serve a new generation of computational chemists, many of whom will formulate a scientific task in a prompt and use an AI assistant to assemble the appropriate calculations. AIM's C library, command-line interface, structured state and result records, and Model Context Protocol (MCP) interface provide the foundation for a prompt-driven analysis module. Its purpose is to translate a scientific question into explicit, reproducible calculations, with the state, Hamiltonian, selector, approximations, and convergence evidence available for the researcher to inspect. The same scientific operations are available to those who work directly with code or scripts.
 
@@ -54,8 +56,60 @@ I welcome critical scrutiny of the scientific assumptions, derivations, numerica
 
 The late Professor Richard F. W. Bader inspired me with his advice that it is all right to be wrong and that we should avoid “fuzzy thinking”. Ángel Martín Pendás helped me see serious limitations in taking the Born–Oppenheimer approximation as the foundation for defining atoms in molecules. I am grateful for his warmth and encouragement. Indeed, some of his scientific insights inform `aim`.
 
+[[sec-quick-start]]
+== Quick start
+
+If you already have the AIM library and command-line program installed, analyze a compatible wavefunction directly.
+
+[source,sh]
+----
+aim inspect molecule.wfx
+aim run molecule.wfx --h5 molecule.aimh5 --json molecule.json --bie off --symmetry auto
+aim verify --audit molecule.aimh5
+----
+
+The result contains critical points, the molecular graph, and basin properties. To request regional interaction energies, use `--bie auto` when the state and operator supply the required pair data. The audit explains which quantities can be checked. Complete host integration is a separate release milestone, beginning with ChronusQ in AIM 1.1. See the https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html[program results] and the https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html#chronusq[ChronusQ cases].
+
+=== A reproducible water example
+
+If you want to build the library and command-line program from source, use a C17 compiler, CMake, and the HDF5 development library. Run these commands from the AIM source checkout. The example uses the supplied RHF/6-31G* wavefunction for water.
+
+[source,sh]
+----
+cmake -S . -B build-quickstart -DCMAKE_BUILD_TYPE=RelWithDebInfo -DAIM_ENABLE_HDF5=ON
+cmake --build build-quickstart --target aim_cli
+
+mkdir -p build-quickstart/water
+cp tests/data/h2o_rhf_631gs.wfx build-quickstart/water/h2o.wfx
+cd build-quickstart/water
+
+../bin/aim run h2o.wfx --out-h5 h2o.aimh5 --bie off --ints 0 --json h2o.json --cpus 4
+../bin/aim verify --audit h2o.aimh5
+../bin/aim scene h2o.aimh5 --format svg --out h2o.svg --title "Water RHF/6-31G*"
+----
+
+Open `h2o.svg` to see the molecular graph. `h2o.json` gives the numerical summary. `h2o.aimh5` stores the input wavefunction, the detected critical points, and the integrated atomic basin results. Use `aim inspect` to identify the state and `aim verify --audit` to check the reported topology and electron count. Each audit line ends with `status=passed` when every checked term passes and nothing is unresolved or unavailable, with `status=partial` when nothing fails but an item is unresolved or unavailable (the items follow `unresolved=`; this run omits basin energies, so there is no energy closure and the status is `partial`), and with `status=failed` on any mismatch. Only `failed` returns a non-zero exit status. A WFX or JSON input is imported into a private scratch directory (`AIM_SCRATCH_DIR`, else `TMPDIR`) that is removed afterwards; nothing is written beside the input, which may be read-only. This first run requests density basins. See <<sec-topology,topology and basin results>> for integration controls and <<app-aim-benchmarks,the benchmark appendix>> for energy and response comparisons.
+
+AIM certifies the symmetry of the state and uses the accepted operations by default. The symmetry line printed during the run describes the group and its evidence. The same information is saved in the analysis file and JSON summary. See <<sec-symmetry-certificate>> for details.
+
+ifdef::aim-water-quickstart[]
+include::{aim-water-quickstart}[]
+endif::[]
+
+ifdef::aim-test-graph[]
+The WFX used here supplies the basin section in <<fig-water-density-topology>>.
+endif::[]
+ifdef::aim-water-contour[]
+The matching isodensity contour view is in <<fig-water-contour-companion>>.
+endif::[]
+ifdef::aim-water-live-viewer[]
+Open the link:{aim-water-live-viewer}[interactive molecular graph and contour view] of the same WFX state. The local viewer bundle includes the exact scene data and works without a network connection.
+endif::[]
+
+For the same density in a rotatable graph, use the https://ericcbrown.com/aim/playground.html[browser analyzer]. It can read the WFX file, show its graph and atomic populations, and save the critical points and population records in an AIM-augmented WFX.
+
 [[sec-theory]]
-== Mathematics and justification
+== First principles and basin geometry
 
 This chapter connects the topology in the water example to the definition of the atom, the quantum state, and the regional observables AIM calculates.
 
@@ -79,6 +133,10 @@ AIM generalizes Bader's construction by making the *selector* explicit and conne
 
 Bader's open-subsystem insight guides the search for atomic definitions when nuclei are treated quantum mechanically or when relativistic and time-dependent effects matter.
 
+[[fig-ias-flux]]
+.A smooth shared interatomic surface on a spatial slice. The density-selector gradient is tangent to the surface, while the probability current and, for a dynamical field, the Poynting energy flux latexmath:[\mathbf S=c\mathbf E\times\mathbf B/(4\pi)] (Gaussian electromagnetic units) can have normal components. This illustration shows the different flux channels schematically.
+image::figures/ias-flux.{figure-format}[Adjacent basins with tangent selector gradient and crossing particle and electromagnetic energy fluxes, width=90%]
+
 * M. A. Blanco, Ángel Martín Pendás, and Evelio Francisco jointly developed the interacting quantum atoms (IQA) decomposition of one- and two-electron energy contributions into atomic and interatomic terms. https://doi.org/10.1021/ct0501093[Interacting Quantum Atoms]
 * Mohammad Goli and Shant Shahbazian pioneered an AIM analysis in which several species, including quantum nuclei, participate in the partition. Their multicomponent quantum theory of atoms in molecules (MC-QTAIM) is a foundation for the <<sec-mcqtaim,multicomponent discussion below>>. https://doi.org/10.1007/s00214-011-0927-7[Early non-Born–Oppenheimer analysis] · https://doi.org/10.1007/s00214-013-1365-5[MC-QTAIM variational derivation]
 * Cioslowski and Karwowski formulate the relativistic atom as an open quantum subsystem. Anderson and Ayers derive zero-flux density basins for the scalar-relativistic ZORA Hamiltonian. https://link.springer.com/chapter/10.1007/978-1-4757-3273-3_7[Cioslowski–Karwowski formulation] · https://pubmed.ncbi.nlm.nih.gov/22010759/[Anderson–Ayers formulation]
@@ -86,7 +144,53 @@ Bader's open-subsystem insight guides the search for atomic definitions when nuc
 [[sec-density-source]]
 === How a quantum state determines the density
 
-For a nonrelativistic electronic state, the spin-summed diagonal of the one-particle density matrix gives the electron density. For a single occupied spin-orbital it reduces to the square modulus of that orbital. For a four-component Dirac spinor, the electron-sector time component is latexmath:[J^{0}=\psi^\dagger\psi]. The large and small components contribute to the same scalar density. The state record must identify the Hamiltonian, method, state or ensemble, geometry, coordinate frame and units. The diagonal density supplies the scalar field for topology. A one-particle observable may also require off-diagonal matrix elements or their derivatives. Pair and joint observables use the corresponding higher-order density matrices.
+A wavefunction describes a quantum state in the configuration space of its particles. Let latexmath:[\Psi(X)] denote the normalized state, with latexmath:[X] collecting spatial and internal coordinates and species. Reduced density matrices retain the information needed for particular observables while integrating over the other coordinates.
+
+For a species latexmath:[s] with latexmath:[N_s] particles, the one-particle reduced density matrix (1-RDM) has the form
+
+[stem]
+++++
+\gamma_s(x;x')=N_s\int\Psi(x,X_s)\Psi^*(x',X_s)\,dX_s.
+++++
+
+Here latexmath:[X_s] denotes all the remaining coordinates and latexmath:[x] includes the spin or other internal label belonging to the chosen particle. The number density latexmath:[\rho_s] is the spin-summed diagonal of this matrix. In a finite orbital basis the same operation is the contraction of the basis values with the selected 1-RDM. The density supplies the spatial field for topology. Derivatives and off-diagonal matrix elements also determine one-body observables such as current and kinetic energy.
+
+[stem]
+++++
+\rho_s(\mathbf r)=\sum_\sigma\gamma_s(\mathbf r\sigma;\mathbf r\sigma),\qquad
+\int\rho_s(\mathbf r)\,d^3\mathbf r=N_s.
+++++
+
+For pair observables we retain two coordinates and form a two-particle RDM. With the ordered-pair normalization used by AIM, the diagonal pair density for identical particles integrates to latexmath:[N_s(N_s-1)]. Distinct species have latexmath:[N_sN_t] ordered cross-species pairs. For an electron pair, the Coulomb expectation and the one-electron density can be checked independently through integration and contraction:
+
+[stem]
+++++
+\begin{aligned}
+V_{ee}&=\frac12\iint\frac{\rho_2(\mathbf r,\mathbf r')}{|\mathbf r-\mathbf r'|}\,d^3\mathbf r\,d^3\mathbf r',\\
+\int\rho_2(\mathbf r,\mathbf r')\,d^3\mathbf r'&=(N-1)\rho(\mathbf r).
+\end{aligned}
+++++
+
+Higher-rank RDMs retain more coordinates and their correlations. The complete normalized joint density in configuration space is latexmath:[p(X)=\Psi^\dagger(X)\Psi(X)], with latexmath:[\int p(X)\,dX=1]. Integrating out the other coordinates gives the number-normalized marginals after multiplication by the appropriate particle counts. This hierarchy is the quantum-mechanical basis for treating electrons, quantum nuclei, and other species together. In MC-QTAIM, the mass-weighted spatial selector is formed from the species' one-particle marginals; the joint distribution also makes possible a partition on the full configuration space. The resulting regional expectations answer different questions. The next section explains this distinction.
+
+[cols="1,2,2",options="header"]
+|===
+| State information | Example observable | What AIM needs
+
+| 1-RDM
+| Density, current, one-body kinetic and electric moments
+| The selected state and one-body operator, including any derivative or spinor components.
+
+| 2-RDM
+| Pair Coulomb, exchange and correlation, Gaunt and Breit expectations
+| The matching pair density, its normalization, and the operator convention.
+
+| Higher RDMs or joint state
+| Correlated electron–nuclear expectations and joint-manifold basins
+| The corresponding species-labelled coordinates, masses, correlations, and coverage.
+|===
+
+The RDM hierarchy is the quantum-mechanical information carried by a state. The Dirac–Maxwell formulation additionally specifies its relativistic matter equation, electromagnetic fields and currents, and the evolution or balance of a time-dependent region. For a four-component spinor the large and small components contribute to the electron-sector density latexmath:[J^{0}=\psi^\dagger\psi]. The state record identifies the Hamiltonian, selected state or ensemble, geometry, coordinate frame, units and time when applicable. Each numerical result uses the data required by its particular observable and retains any limits on what the source can provide.
 
 The spatial Clifford derivative is latexmath:[\nabla=\sum_i\mathbf e_i\partial_i] in an orthonormal Euclidean frame. For a scalar field latexmath:[f], the derivative latexmath:[\nabla f] is a vector. Its scalar product with an oriented unit normal is latexmath:[\langle(\nabla f)\mathbf n\rangle_0]. The same operation in component form is latexmath:[\sum_i(\partial_i f)n_i]. Use this equality to check that a displayed normal and a displayed flux refer to the same field and orientation.
 
@@ -122,7 +226,7 @@ This perspective leads to a general computational interface. The same species-in
 
 Multicomponent wavefunction methods supply the states for this analysis. Andrés Reyes, Félix Moncada and Jorge Charry describe the any-particle molecular-orbital approach implemented in openLOWDIN. Charry, Márcio T. do N. Varella and Reyes demonstrated the possibility of binding two hydride ions with a positron. Goli and Shahbazian subsequently investigated the regional interactions responsible for the stabilization. This is a natural example of how a wavefunction calculation and an AIM partition can complement each other. The nuclear–electronic orbital program of Fabijan Pavošević, Tanner Culpitt, Sharon Hammes-Schiffer and their collaborators provides another way to treat selected quantum nuclei and electrons in one calculation. The explicitly correlated Gaussian work of Sergiy Bubin, Michele Pavanello, Wei-Cheng Tung, Keeper L. Sharkey and Ludwik Adamowicz supplies high-accuracy references for small systems. These approaches are complementary sources of multicomponent states for regional analysis. https://doi.org/10.1002/qua.25705[Any-particle molecular orbitals] · https://doi.org/10.1002/anie.201800914[Positron-mediated bonding] · https://doi.org/10.1002/cphc.201900125[MC-QTAIM interpretation] · https://doi.org/10.1021/acs.chemrev.9b00798[NEO review] · https://doi.org/10.1021/cr200419d[Explicitly correlated Gaussian review]
 
-The openLOWDIN integration opens a route to studying these systems within the same software framework as conventional chemistry. Its native test inputs include positronium hydride, muonic systems, isotopically distinguished quantum nuclei and effective quantum oscillators. The AIM-H5 state archive can retain the species, mass, charge, state and available RDM sectors; the file-based and in-process analysis pathways are qualified separately. Our aim is to make the ideas developed by the MC-QTAIM community usable by researchers on many kinds of systems, while enabling them to inspect, test and improve each computational assumption. The current pointwise mass-weighted field and species archive are foundations for this work. General multicomponent basin integration and correlated joint analysis require additional qualification, as described in <<sec-physical-regimes>> and CONVENTIONS.md, section 6.6. https://openlowdin.github.io/openLOWDIN_manual/[openLOWDIN documentation and methods]
+The openLOWDIN integration opens a route to studying these systems within the same software framework as conventional chemistry. Its native test inputs include positronium hydride, muonic systems, isotopically distinguished quantum nuclei and effective quantum oscillators. The AIM-H5 state archive can retain the species, mass, charge, state and available RDM sectors; the file-based and in-process analysis pathways are tested separately. Our aim is to make the ideas developed by the MC-QTAIM community usable by researchers on many kinds of systems, while enabling them to inspect, test and improve each computational assumption. The current pointwise mass-weighted field and species archive are foundations for this work. General multicomponent basin integration and correlated joint analysis require additional calculations, as described in <<sec-physical-regimes>> and CONVENTIONS.md, section 6.6. https://openlowdin.github.io/openLOWDIN_manual/[openLOWDIN documentation and methods]
 
 ==== Filling the gap between molecular models and Dirac–Maxwell
 
@@ -163,7 +267,7 @@ The rank counts nonzero Hessian eigenvalues and the signature is the positive co
 
 The general spacetime critical-point problem has four coordinates, with a four-component gradient and a latexmath:[4\times4] Hessian containing the time curvature and mixed time-space blocks. The usual latexmath:[3\times3] Hessian classifies the field on a selected spatial slice. For a stationary field, an isolated nondegenerate spatial critical point extends along time as a rank-three ridge. A spacetime event requires the full gradient to vanish and a classification of the full Hessian using the declared time coordinate, units, and frame. Report its measured rank and signature separately from the spatial classification.
 
-The Coulomb explosion of a tetrahedral one-electron ion latexmath:[\mathrm H_4^{3+}] is an especially demanding experimental research case. Four noncoplanar centers enclose a volume, and the full tetrahedral group relates the four vertices, six edges, and four faces. In the expanding clamped-nucleus reference, the density develops from a central non-nuclear attractor through a five-attractor star to a tetrahedral cage with spatial counts latexmath:[(n,b,r,c)=(4,6,4,1)]. The associated quantum breathing-packet calculation adds time-dependent critical events. A planar triangular latexmath:[\mathrm H_3^{2+}] or square latexmath:[\mathrm H_4^{3+}] provides a complementary ring geometry. The one-electron Hamiltonian makes independent electronic calculations especially tractable, while different isotope masses, nuclear motion, and symmetry-breaking vibronic coupling provide progressively richer tests. The archived tetrahedral example uses a constrained nuclear model and reports singular transverse swept-cusp curvature at its vertex events. A general five-body quantum description and its regional worldtube balance require further qualification. https://ericcbrown.com/QTAIM/h4-explode/[Tetrahedral Coulomb-explosion research reference]
+The Coulomb explosion of a tetrahedral one-electron ion latexmath:[\mathrm H_4^{3+}] is an especially demanding experimental research case. Four noncoplanar centers enclose a volume, and the full tetrahedral group relates the four vertices, six edges, and four faces. In the expanding clamped-nucleus reference, the density develops from a central non-nuclear attractor through a five-attractor star to a tetrahedral cage with spatial counts latexmath:[(n,b,r,c)=(4,6,4,1)]. The associated quantum breathing-packet calculation adds time-dependent critical events. A planar triangular latexmath:[\mathrm H_3^{2+}] or square latexmath:[\mathrm H_4^{3+}] provides a complementary ring geometry. The one-electron Hamiltonian makes independent electronic calculations especially tractable, while different isotope masses, nuclear motion, and symmetry-breaking vibronic coupling provide progressively richer tests. The archived tetrahedral example uses a constrained nuclear model and reports singular transverse swept-cusp curvature at its vertex events. A general five-body quantum description and its regional worldtube balance remain open problems. https://ericcbrown.com/QTAIM/h4-explode/[Tetrahedral Coulomb-explosion research reference]
 
 The electron and four nuclei occupy a fifteen-dimensional spatial configuration space. Removing the free center-of-mass motion leaves twelve internal spatial coordinates. With a single shared time the internal joint density has a latexmath:[13\times13] spacetime Hessian, while its electron marginal in physical space has a latexmath:[4\times4] Hessian. The joint jets and mass-metric regional integrations and the marginalized observables each need their own accuracy and closure checks, including the transformation used to define an intrinsic molecular frame. This example motivates extending the derivative and integration algorithms to the dimension of the actual joint model.
 
@@ -182,17 +286,6 @@ An attractor basin contains the points whose ascent paths converge to that attra
 [[fig-basin-flow]]
 .A planar section of a two-center flow. Arrows mark ascent, the shaded interface marks a section of the interatomic surface, and its local orientation is supplied by the marked normal. The surface and bond-path properties can be checked in the archived three-dimensional field.
 image::figures/basin-flow.{figure-format}[Ascent paths near two attractors and their common interatomic surface]
-
-[[sec-closure]]
-=== Regional observables and closure
-
-The reported electron closure is
-
-[stem]
-++++
-\Delta N=\sum_A N(\Omega_A)-N_{\mathrm{state}},\qquad
-N(\Omega_A)=\int_{\Omega_A}\rho\,dV.
-++++
 
 [[sec-physical-regimes]]
 === Selectors across physical regimes
@@ -215,7 +308,7 @@ At the separated-atom limit, several states can describe the same atomic term wh
 
 Specify the separated atomic or ionic terms and follow the symmetry, spin, and state identities as the fragments approach. Degeneracy can lift as the molecule forms. Follow a state selected by the physical preparation, or retain a justified ensemble and record its weights. For an incoherent ensemble, combine the member RDMs with those weights in a common representation, then construct the selector and find its basins. Use the same ensemble's higher-order RDMs for pair and joint observables. An orbital optimization with multiple roots can still produce different state-specific densities. Record which density defines the selector. For coherent dynamics, retain the off-diagonal contributions required by the prepared state.
 
-==== "The Field and the Field's Field" & Underbracketed Lagrangians
+==== The matter field and the electromagnetic field
 
 The matter amplitude latexmath:[\psi] has a gauge-dependent phase. Its probability density latexmath:[J^{0}=\psi^\dagger\psi] and current latexmath:[\mathbf j=c\psi^\dagger\boldsymbol\alpha\psi] determine the measured density on a specified slice. The four-potential latexmath:[(\Phi,\mathbf A)] enters the matter operator through minimal coupling. On an equal-time slice the boundary test is latexmath:[\nabla J^{0}\cdot\mathbf n=0]. The electromagnetic field can affect the solution and its basins through the matter equation.
 
@@ -226,25 +319,26 @@ image::figures/three-fields.{figure-format}[Matter field, selector current, and 
 [stem]
 ++++
 \begin{aligned}
-\mathcal{L}_{\mathrm{BO}} \;\longrightarrow\; \mathcal{L}_{\mathrm{chem}}
- &= \underbrace{\bar{\psi}(i\hbar c\,\gamma^\mu D_\mu - m c^2)\psi}_{\text{IN: minimal-coupled matter sector}} \\
- &\quad + \underbrace{\sum_\alpha \bar{\Psi}_\alpha(i\hbar c\,\gamma^\mu D_\mu - M_\alpha c^2)\Psi_\alpha}_{\text{IN: multicomponent nuclei}} \\
- &\quad - \underbrace{\tfrac{1}{16\pi} F_{\mu\nu}F^{\mu\nu}}_{\text{OUT (punctured): external } F^{\mu\nu}} \\
- &\quad + \underbrace{\partial_\mu K^\mu_{\mathrm{virial}}}_{\text{FIXED by } K_2 \ge 0}
+\mathcal{L}_{\mathrm{chem}}
+ &= \underbrace{\bar\psi(i\hbar c\,\gamma^\mu D_\mu-mc^2)\psi}_{\text{electron matter}} \\
+ &\quad + \underbrace{\sum_\alpha\bar\Psi_\alpha(i\hbar c\,\gamma^\mu D_\mu-M_\alpha c^2)\Psi_\alpha}_{\text{quantum nuclear matter}} \\
+ &\quad - \underbrace{\frac{1}{16\pi}F_{\mu\nu}F^{\mu\nu}}_{\text{dynamical Maxwell field}} .
 \end{aligned}
 ++++
 
-The registry records the current M1–M5 evidence for each field. Scalar and Pauli basin runs use latexmath:[\nabla\rho]. An increasing transform latexmath:[f(\rho)] preserves the orientation of those trajectories and supplies a descriptor of the same partition. Four-component runs use the spatial gradient of latexmath:[J^{0}] on the named source slice and report the provisional M1 mark alongside their result. The pointwise API also evaluates candidate quantities such as proper density and the mass-weighted multicomponent field. Testing a pointwise field or finding a spacetime event is a separate calculation from moving-boundary balance.
+The expression is the chemical Lagrangian with minimally coupled Dirac matter species in Gaussian electromagnetic units. Depending on the physical model, the nuclear matter can be represented by its own quantum reduction or by prescribed clamped sources. The Born–Oppenheimer calculation in a prescribed field uses the Pauli–Schrödinger reduction and fixed nuclear positions. When taking a limit or varying a regional action, identify the chosen Lagrangian representative and retain its surface terms. The kinetic-representative result below concerns the Pauli–Schrödinger slice and its stated family of divergence shifts. The punctured-Maxwell regional energy partition treats self terms and boundary contributions in the specified energy operator. It does not remove the Maxwell field from the chemical Lagrangian.
 
-==== Space, Space & Time, Spacetime, & Spacetime & Time
+The selector comparison records which physical and geometric criteria have been established for each field. Scalar and Pauli basin runs use latexmath:[\nabla\rho]. An increasing transform latexmath:[f(\rho)] preserves the orientation of those trajectories and supplies a descriptor of the same partition. Four-component runs use the spatial gradient of latexmath:[J^{0}] on the named source slice and report that the all-orders variational boundary derivation remains open alongside their result. The pointwise API also evaluates candidate quantities such as proper density and the mass-weighted multicomponent field. Testing a pointwise field or finding a spacetime event is a separate calculation from moving-boundary balance.
 
-AIM-H5 stores the angular and Cartesian geometry of an IAS on a spatial slice. At time latexmath:[t], the spatial partition uses latexmath:[\nabla J^{0}(\mathbf{r},t)\cdot\mathbf{n}_t=0]. Reynolds transport across a moving boundary needs its surface velocity latexmath:[\mathbf v_{\partial\Omega}] in that frame. A worldtube action requires the time-dependent field and boundary geometry.
+==== Space, time, and spacetime
+
+AIM-H5 can store the geometry of an IAS on a spatial slice. Time-resolved state data allow us to follow that geometry as it changes. The <<sec-spacetime-theory,spacetime chapter>> derives the moving population balance and the complete four-dimensional Hessian and identifies the requirements of a worldtube action.
 
 [[fig-lchem-regime-grid]]
 .Four ways to describe a partition, from a stationary slice to a moving worldtube. The molecular-ion benchmark measures spatial and coherent spacetime Hessians. A worldtube action requires time-dependent boundary data.
 image::figures/lchem-regime-grid.{figure-format}[Four spacetime AIM partitioning regimes]
 
-==== Side-by-Side Derivation: Schrödinger vs Dirac on H~2~^&#43;^ & HD^&#43;^
+==== The hydrogen molecular ions
 
 At fixed separation and equal point charges, the electronic ground state of either ion is symmetric about the midpoint in zero field. The electronic basin populations are then equal. A four-component calculation includes both large and small spinor components in latexmath:[J^{0}=\psi_L^\dagger\psi_L+\psi_S^\dagger\psi_S]. With quantized nuclei the mass-weighted three-dimensional selector latexmath:[\Gamma_{\mathrm{MC}}=\rho_e+(m_e/m_H)\rho_H+(m_e/m_D)\rho_D] can distinguish H and D. A joint-manifold partition also depends on correlations with nuclear position. The <<app-aim-benchmarks,AIM benchmark appendix>> gives the measures and populations used by each solver.
 
@@ -310,13 +404,13 @@ The <<sec-jets,worked C caller>> evaluates the density of the worked example, th
 where latexmath:[H_n] is the Hermite polynomial. It passes when the return value is `AIM_OK`, the mask is zero and every component lies within its bound.
 
 [[sec-pathologies-reconciliation]]
-=== Pathologies, Reconciliations, & New Capabilities
+=== Difficult cases and connections with the literature
 
-==== Known Pathologies, Fixes, & Open Gaps
+==== Difficult topologies and unresolved observables
 
-Diffuse maxima, nearly coalescing stationary points, and incomplete search domains can affect critical-point counts. Compare the counts across search grids and record unresolved Hessian eigenvalues. For four-component densities, include the small component and verify charge normalization. A BIE exchange–correlation contribution requires a defined pair density. Record the actual pair-density model and the closure residual when a calculation can provide them.
+Diffuse maxima, nearly coalescing stationary points, and incomplete search domains affect the critical-point census. The <<sec-numerical-methods,numerical methods chapter>> describes how these cases are detected and handled. For four-component densities, include the small component and verify charge normalization. A BIE exchange–correlation contribution requires a defined pair density. Record the pair-density model and the closure residual.
 
-==== Constructive Reconciliation Across the AIM & QTAIM Literature
+==== Connections with historical AIM and QTAIM
 
 Richard Bader and the researchers who developed atomic partitioning established the foundations for these comparisons. Their contributions include work by Sebastián Srebrenik, Terence Bedall, Paul Popelier, Keith Laidig, Todd Keith, Ángel Martín Pendás and the Oviedo group, Jerzy Cioslowski, Jacek Karwowski, James Anderson, and Paul Ayers. The equilibrium Born–Oppenheimer benchmarks use the settings common to Bader's clamped-nucleus formulation and the regional variational formulation described here. For historical comparisons of atomic response tensors, classical Oviedo virial conventions and the interacting quantum atoms (IQA) partition of M. A. Blanco, Á. Martín Pendás and E. Francisco (J. Chem. Theory Comput. 1, 1096 (2005), https://doi.org/10.1021/ct0501093), build with `AIM_ENABLE_LEGACY_LITERATURE=ON` and call the dedicated functions in `include/aim/legacy.h` (`--legacy oviedo-iqa`); aim's own partition, basin interaction energies (BIE), is compared with IQA there by exact sum closure. These comparisons retain the assumptions and observable definitions of the cited methods.footnote:[In a sole-authored 2002 paper, Ángel Martín Pendás related the kinetic part of the stress to the atomic virial and examined the potential stress contribution to atomic pressure. https://doi.org/10.1063/1.1484385[Stress, virial, and pressure in the theory of atoms in molecules]]
 
@@ -326,10 +420,10 @@ Richard Bader and the researchers who developed atomic partitioning established 
 * *Nuclear charge model.* A point nucleus attracts an electron with latexmath:[Z_A/r]. A host that solved with Gaussian nuclei states them in the export, and the nonrelativistic energies, integrals and regional nuclear potential of AIM then use the potential latexmath:[Z_A\,\mathrm{erf}(\sqrt{\zeta_A}\,r)/r] of the charge density latexmath:[(\zeta_A/\pi)^{3/2}e^{-\zeta_A r^2}], so the energy terms compare with the host's term by term. The nuclear repulsion remains latexmath:[Z_AZ_B/R_{AB}].
 * *External point charges.* A centre with charge and no basis function, such as the point charges of an embedding calculation, attracts the electrons and repels the nuclei, but its repulsion with the other point charges is not part of the Hamiltonian the host solved: DIRAC, PySCF QM/MM and Gaussian leave it out, and so do the molecular and basin energies of AIM. The omitted sum latexmath:[\sum_{k<l}q_kq_l/R_{kl}] is reported apart as `external_charge_self_energy`, and the host's nuclear repulsion then compares with latexmath:[V_{\mathrm{nn}}] term by term.
 * *Host energy terms AIM does not evaluate.* For a state declared with a one-electron Hamiltonian other than the nonrelativistic limit (X2C, DKH, ZORA, ECP), the host's one-electron term includes an operator AIM does not evaluate. `aim verify --audit` then leaves that term unresolved and names the reason, and still compares the nuclear repulsion and the two-electron energy; the audit status is then `partial`, not `passed`. A host that solved with an approximated two-electron operator (density fitting, ADMM, ...) declares it in `<AIM Two-Electron Approximation>`, and AIM, which evaluates that energy with exact integrals, then leaves the two-electron term unresolved (`native_terms_reason=two_electron_approximation_not_evaluated`) and compares the others; an export that declares nothing keeps the strict comparison. A Kohn-Sham state has no pair density, hence no energy closure, but its nuclear repulsion and one-electron energy are still compared, and the host terms that are not (`two_electron`, `exchange_correlation`, a nonzero dispersion, ...) are named in `native_terms_unevaluated`. A multicomponent state, whose total holds the quantum species and their coupling with the electrons, is reported unresolved (`multicomponent_operator_not_consumed`) by the audit and by `--qc-energy`, with no residual, until the multicomponent operator is consumed.
-* *Canonical AIM-BIE Decomposition:* Intra-atomic latexmath:[E_{\mathrm{net}}(\Omega_A) = T(\Omega_A) + V_{\mathrm{ne}}(\Omega_A, A) + V_{\mathrm{ee}}(\Omega_A, \Omega_A)] and inter-atomic latexmath:[E_{\mathrm{int}}(\Omega_A,\Omega_B) = V_{\mathrm{nn}}(A,B) + V_{\mathrm{ne}}(A,\Omega_B) + V_{\mathrm{ne}}(B,\Omega_A) + V_{\mathrm{ee}}(\Omega_A,\Omega_B)] evaluated cleanly via spherical-harmonic / Erf–Poisson regularized kernels without unphysical classical self-energy artifacts (`test_observables_aromaticity_c`).
-* *Partitions of the basin energy.* The energy of a molecule is one number. Its assignment to the basins is not, and `aim` 0.0.2 has two assignments, each summing over all basins to the molecular energy. `punctured_maxwell_ray`, the canonical BIE, localizes the electrostatic field energy: latexmath:[E(\Omega_A)=T(\Omega_A)+(8\pi)^{-1}\int_{\Omega_A}\bigl(|\mathbf{E}_{\mathrm{tot}}|^2-\sum_c|\mathbf{E}_c^{\mathrm{nuc}}|^2\bigr)\,d^3\mathbf{r}] with the exchange-correlation field energy, integrated by the ray integrator; in 0.0.2 it comes from `aim refine --basins` and from the default run of a matching diatomic. `topological_component_sum`, defined in CONVENTIONS.md Section 3 and written by the natural-flow integrator, follows the charges: the kinetic energy, the attraction of the basin's electrons to all nuclei in full, half their Hartree energy, their exchange-correlation energy and half the repulsion of the nuclei in the basin. In 0.0.2 it is the default of `aim run` for more than two atoms, a nucleus without a maximum of its own, a non-nuclear attractor, a density cutoff, a DF-only density and every four-component state. Rows of the two partitions are not comparable basin by basin; helium and a hydride-like atom 7 bohr apart give -0.790 and -0.599 hartree in the first and -1.288 and -0.102 hartree in the second. Every table names its partition (`partition` attribute of `/aim/basins` and `/aim/bie`, `bie_partition` in the WFX summary and the JSON summary, a `BIE` line in `aim run`). Release 0.0.4 automatically selects the canonical scalar ray partition for supported exact states with a verified one-to-one nuclear basin map, including eligible polyatomics. The supported four-component field partition uses signed rest-subtracted Dirac kinetic and operator-matched Coulomb, Gaunt and Breit fields, with regional K2 and the J0 selector theorem open. The component-sum partition remains an explicitly selected comparison. An optional automatic request outside the supported domain reports the reason and can retain population analysis without BIE; a required request refuses an unsupported route. The AIM-H5 and CLI report `bie_status` and `bie_reason` for route availability and unresolved convergence. Known in 0.0.2: `/aim/bie/e_intra` holds the `E_BIE` row of the table, not the intra-basin energy of the pair decomposition (planned for 0.0.4); read `/aim/basins/E_BIE`.
-* *Localization, delocalization, and ring indices.* For a single determinant, use spin-resolved atomic overlap matrices to evaluate localization latexmath:[\lambda(A)], delocalization latexmath:[\delta(A,B)], and multicenter indices. The ring index includes all occupied orbitals represented by those matrices. *Approximate in 0.0.2:* these integrals have no error estimate yet (the adaptive quadrature with one is planned for a later release), so every AOM-derived output, the matrices, the populations, latexmath:[\lambda(A)], latexmath:[\delta(A,B)], the quadrupoles, the ring indices and the four-component latexmath:[\lambda] and latexmath:[\delta], is labelled `approximate: no error estimate in 0.0.2` in the command-line summary, in the JSON (an `approximation` field per quantity group) and in the `.aimh5` (the attribute `status`). The measured scatter is the bound: between quadrature tolerance settings of one run a population changes by up to latexmath:[1.5\times10^{-2}], latexmath:[\lambda(A)] by up to latexmath:[1.3\times10^{-2}] and latexmath:[\delta(A,B)] by up to latexmath:[1.7\times10^{-3}]; against `--symmetry off`, which tunes its own grid, populations differ by latexmath:[5.4\times10^{-4}] (water), latexmath:[1.5\times10^{-3}] (ammonia) and latexmath:[5.8\times10^{-3}] (methane).
-* *Atomless Basins vs Mulliken Breakdown:* Where basis functions sit off-nucleus (bond midpoints or ghost sites), Mulliken analysis blindly assigns charge to basis labels, whereas `aim` locates genuine physical non-nuclear attractors directly from the scalar field (`example_atomless_basins_vs_mulliken_c`).
+* *Regional energies.* The <<sec-regional-energy-response,regional energy chapter>> derives the punctured-Maxwell field partition and distinguishes it from the component-sum and historical IQA assignments. Each result identifies its partition.
+* *Localization, delocalization, and ring indices.* The atomic overlap matrices of a determinant give the localization index, delocalization index, and multicenter ring index. The result identifies the pair model and whether an error estimate is available. Near diffuse boundaries and across different grid sizes, compare the raw integrals before interpreting small differences.
+
+* *Non-nuclear basins.* Where basis functions sit off-nucleus (bond midpoints or ghost sites), Mulliken analysis assigns populations through basis labels, whereas `aim` locates genuine physical non-nuclear attractors directly from the scalar field (`example_atomless_basins_vs_mulliken_c`).
 * *Electronic-structure theory reference.* T. Helgaker, P. Jørgensen, and J. Olsen, _Molecular Electronic-Structure Theory_ (John Wiley & Sons, 2000), https://doi.org/10.1002/9781119019572[DOI], is the reference for Hartree–Fock and multiconfigurational variational optimization and the analytic orbital-rotation derivatives.
 * *GASSCF active-space selection.* The public Gaussian wavefunction interface integrates orbital overlap matrices latexmath:[S^{\Omega}_{pq}=\int_\Omega\phi_p^*\phi_q\,dV] for selected basins. Report the orbitals and occupation thresholds assigned to each subspace.
 
@@ -337,95 +431,25 @@ Richard Bader and the researchers who developed atomic partitioning established 
 .Schematic classification of orbitals using overlaps with selected real-space basins.
 image::figures/gasscf-basin-projection.{figure-format}[GASSCF real-space basin overlap selector]
 
-[[fig-ias-side-on]]
-.The left panel shows a density gradient tangent to a zero-flux surface. The right panel illustrates how a current crossing that surface contributes to a moment evaluated about a common origin.
-image::figures/ias-side-on-situations.{figure-format}[Side-on IAS comparison Situation A vs Situation B]
+See <<fig-ias-flux>> for the geometry of the selector gradient, particle current and field energy flux at a shared boundary.
 
-==== Perspective on Kato's Nuclear Cusp Condition & Its Permitted Violations
+==== The nuclear cusp condition
 
 At an infinitely massive point Coulomb nucleus of charge latexmath:[Z_A], the exact nonrelativistic electronic density obeys latexmath:[\partial_r\bar\rho(0)=-2Z_A\bar\rho(0)] after spherical averaging about the nucleus. A finite Gaussian expansion is smooth there and its spherical average has zero radial derivative at the origin. Its vector gradient can be nonzero in a molecule. Finite nuclear charge distributions and pseudopotentials change the potential at the center. In a moving-nuclei calculation the electron–nucleus coalescence condition concerns relative coordinates and uses the reduced mass. A three-dimensional marginal that averages over nuclear positions can be smooth.
 
-[[sec-symbol-table]]
-=== Master Table of Symbols (Bader Chapter-8 Style)
+include::spacetime.adoc[]
 
-Each core quantity below links directly to its formal concept (`<<sym-selector,selector>>`, `<<sym-flux,zero-flux>>`, `<<sym-bcp,BCP>>`, `<<sym-kinetic,G/K/L>>`, `<<sym-bie,BIE>>`, `<<sym-aom,AOM>>`, `<<sym-mc,Gamma_MC>>`).
+include::regional-energies.adoc[]
 
-[cols="1,1,3,2",options="header"]
-|===
-| Symbol | Computable? | Plain-English Meaning | Simple Worked Example
+include::alternative-selectors.adoc[]
 
-| [[sym-selector]]latexmath:[J^{0}] / latexmath:[\rho]
-| Yes (`aim selectors`)
-| Gauge-invariant selector density (4c time component or scalar density) defining the topographic height map.
-| The H~2~ example reports the number and positions of its electronic-density maxima.
+include::symbols.adoc[]
 
-| [[sym-flux]]latexmath:[\nabla f \cdot \mathbf{n} = 0]
-| Yes (`aim run`)
-| Zero-flux condition: no gradient streamline crosses the boundary between neighboring atomic valleys.
-| Midplane latexmath:[z=0] bisecting symmetric H~2~^&#43;^.
+include::numerical-methods.adoc[]
 
-| [[sym-bcp]]`(3,-1)` BCP
-| Yes (`aim graph`)
-| Bond critical point: mountain pass saddle between two adjacent atomic attractors.
-| The water example locates a bond critical point on each O–H bond path.
+include::full-symmetry-theory.adoc[]
 
-| [[sym-kinetic]]latexmath:[N(\Omega), G, K, L]
-| Yes (`aim run`)
-| Basin electron population, positive gradient kinetic energy latexmath:[G], Schrödinger kinetic energy latexmath:[K], and atomic Lagrangian latexmath:[L = K - G].
-| Closed equilibrium hydrogen basin yields latexmath:[N \approx 1.00\,e] and latexmath:[L \to 0].
-
-| [[sym-bie]]latexmath:[E_{\mathrm{net}}, E_{\mathrm{int}}]
-| Yes (with 2-RDM)
-| Intra-atomic net energy and inter-atomic Coulomb + Exchange–Correlation + Gaunt/Breit interaction energy.
-| Ionic bond stabilization latexmath:[V_{\mathrm{cl}}(\mathrm{Li},\mathrm{H}) < 0] in LiH.
-
-| [[sym-aom]]latexmath:[\lambda(A)], +
-latexmath:[\delta(A,B)], +
-latexmath:[\mathrm{MCI}]
-| Yes (`aim run`)
-| Basin localization, delocalization (shared electron pairs), and multicenter aromaticity ring index. Approximate in 0.0.2: no error estimate (labelled in every output).
-| C–C delocalization and cyclic `MCI` across 4n+2 vs 4n annulenes.
-
-| [[sym-mc]]latexmath:[\Gamma_{\mathrm{MC}}]
-| Yes (`gamma_MC`)
-| Nuclear mass-weighted multicomponent selector breaking Born–Oppenheimer isotope degeneracy.
-| Asymmetric H vs D partitioning in HD^&#43;^.
-|===
-
-[[sec-quick-start]]
-== Quick start
-
-Build the command-line program with a C17 compiler, CMake, and the HDF5 development library. Run these commands from the AIM source checkout. The example uses the supplied RHF/6-31G* wavefunction for water.
-
-[source,sh]
-----
-cmake -S . -B build-quickstart -DCMAKE_BUILD_TYPE=RelWithDebInfo -DAIM_ENABLE_HDF5=ON
-cmake --build build-quickstart --target aim_cli
-
-mkdir -p build-quickstart/water
-cp tests/data/h2o_rhf_631gs.wfx build-quickstart/water/h2o.wfx
-cd build-quickstart/water
-
-../bin/aim run h2o.wfx --out-h5 h2o.aimh5 --bie off --ints 0 --json h2o.json --cpus 4
-../bin/aim verify --audit h2o.aimh5
-../bin/aim scene h2o.aimh5 --format svg --out h2o.svg --title "Water RHF/6-31G*"
-----
-
-Open `h2o.svg` to see the molecular graph. `h2o.json` gives the numerical summary. `h2o.aimh5` stores the input wavefunction, the detected critical points, and the integrated atomic basin results. Use `aim inspect` to identify the state and `aim verify --audit` to check the reported topology and electron count. Each audit line ends with `status=passed` when every checked term passes and nothing is unresolved or unavailable, with `status=partial` when nothing fails but an item is unresolved or unavailable (the items follow `unresolved=`; this run omits basin energies, so there is no energy closure and the status is `partial`), and with `status=failed` on any mismatch. Only `failed` returns a non-zero exit status. A WFX or JSON input is imported into a private scratch directory (`AIM_SCRATCH_DIR`, else `TMPDIR`) that is removed afterwards; nothing is written beside the input, which may be read-only. This first run requests density basins. See <<sec-topology,topology and basin results>> for integration controls and <<app-aim-benchmarks,the benchmark appendix>> for energy and response comparisons.
-
-Every run also certifies the molecular symmetry of the state once and prints one line on standard error with the group it used (for example `C2v, 4 of 4 operations used`), the operations it rejected with their worst residuals, the kind of certificate (the proof on the orbitals, or on the Kramers spinors of a four-component state, where they exist: the matrix of each operation on the occupied space and its leakage out of it; otherwise a sampling test of the density, with a sentinel at each atom orbit, which says why the orbitals were not used), and the tolerance with its source: ten times the SCF density convergence that the state declares, the default `1e-8` when it declares none, or the value of `--sym-state-tol`. The same record is stored in `/aim/symmetry` of `h2o.aimh5`. Nothing is symmetrized: an operation either passes at that tolerance or is rejected. The critical-point search starts every seed of the search without symmetry, whatever the group, so that it misses no point that the search without symmetry finds (`--cp-seed-thinning` on keeps the seeds in the fundamental domain of the group and unfolds the points found, at about 1/|G| of the work, and can miss a maximum in a diffuse tail: it is off in 0.0.2). `--symmetry report` certifies and reports but searches every point and integrates every basin without symmetry, and `--symmetry off` (`--c1`) skips the certificate. When the group it certified is smaller than the group of the nuclei only because the density misses the tolerance by less than a factor of 100 (typically a state that declares no SCF convergence, held to `1e-8` although its density is converged to `1e-7`, so that benzene is certified `C2h` and not `D6h`), the run also prints a `NOTICE [SYMMETRY]` line with both groups, the largest residual of the rejected operations, whether the state declares its convergence, and the `--sym-state-tol` that certifies the larger group; the same text is the `notice` of `/aim/symmetry` and of the `symmetry` section of the JSON file.
-
-ifdef::aim-water-quickstart[]
-include::{aim-water-quickstart}[]
-endif::[]
-
-ifdef::aim-quickstart-graph[]
-[[fig-quick-start-water]]
-.Water basin slice from the RHF/6-31G* WFX used by this quick start. This styled manual view is generated from the same input; the CLI command above separately writes the molecular graph as `h2o.svg`.
-image::{aim-quickstart-graph}[Water basin cross-sections from the quickstart WFX with interatomic-surface intersections bond paths density-ascent arrows critical points and scale, width=65%]
-endif::[]
-
-For the same density in a rotatable graph, use the https://ericcbrown.com/aim/playground.html[browser analyzer]. It can read the WFX file, show its graph and atomic populations, and save the critical points and population records in an AIM-augmented WFX.
+include::native-analytic-qc.adoc[]
 
 [[sec-implementation]]
 == Implementation details
@@ -447,7 +471,7 @@ Most of `aim`'s numerical functionality is available with a C17 compiler and the
 
 `aim` is free software under the MIT License. The hosted files carry the MIT notice. Each host program retains its own license and notices.
 
-Build out of source using a C17 compiler (`-std=c17 -Werror=vla -ffp-contract=off`), CMake 3.20 or newer, and the platform's native threads (`ILP64` default `aim_int`). The internal McMurchie–Davidson engine is the default and reference. `-DAIM_ENABLE_LIBCINT_PROVIDER=ON` builds a separate optional C module; the application loads it explicitly and supplies its handle to integral calls, with no automatic provider selection or fallback. It covers ordinary point-nucleus S/T/V and Coulomb ERI/J/K calls. Provider handles refuse Gaussian nuclear models and density fitting; applications use native handles for those cases. Libint2 and Gen1Int switches only locate or stage dependencies and do not provide AIM adapters. CMake also detects OpenMP and system BLAS/LAPACK by default (with built-in C linear algebra fallback), supports optional terminal-library detection (`AIM_ENABLE_NOTCURSES`), and exposes 59 alphabetical `AIM_QC_<PROGRAM>` registry toggles (`cmake/aim_qc_programs.cmake`). On macOS (`APPLE`), CMake defaults cleanly to Apple Clang (`/usr/bin/clang`) unless explicitly overridden.
+Build out of source using a C17 compiler (`-std=c17 -Werror=vla -ffp-contract=off`), CMake 3.20 or newer, and the platform's native threads (`ILP64` default `aim_int`). The internal McMurchie–Davidson engine is the default and reference. `-DAIM_ENABLE_LIBCINT_PROVIDER=ON` builds a separate optional C module; the application loads it explicitly and supplies its handle to integral calls, with no automatic provider selection or fallback. It covers ordinary point-nucleus S/T/V and Coulomb ERI/J/K calls. Provider handles refuse Gaussian nuclear models and density fitting; applications use native handles for those cases. Libint2 and Gen1Int switches only locate or stage dependencies and do not provide AIM adapters. CMake also detects OpenMP and system BLAS/LAPACK by default (with built-in C linear algebra fallback), supports optional terminal-library detection (`AIM_ENABLE_NOTCURSES`), and exposes 60 alphabetical `AIM_QC_<PROGRAM>` registry toggles (`cmake/aim_qc_programs.cmake`). On macOS (`APPLE`), CMake defaults cleanly to Apple Clang (`/usr/bin/clang`) unless explicitly overridden.
 
 [source,sh]
 ----
@@ -490,6 +514,16 @@ repeat sequentially on an otherwise idle host and compare the median of the thre
 |`aim_hosted` |Generates `hosted/aim.h` and `hosted/aim.c` under the build directory for embedding in a host.
 |===
 
+Install the built library into a prefix chosen for your program, for example with `cmake --install build --prefix /path/to/install`. In an independent CMake project, add the install prefix to `CMAKE_PREFIX_PATH` and use the exported package:
+
+[source,cmake]
+----
+find_package(aim CONFIG REQUIRED)
+target_link_libraries(my_program PRIVATE aim::aim)
+----
+
+The imported target carries the C17 requirement, configured integer model and legacy declarations. `AIM_STATIC_TARGET_AVAILABLE` indicates when the package also exports `aim::aim_static`. The paths `AIM_HOSTED_HEADER` and `AIM_HOSTED_SOURCE` identify the installed hosted pair. Optional installed dependencies such as HDF5 must also be discoverable by CMake. An installation in an unconventional nested library directory can be located directly with `aim_DIR` pointing to its installed package configuration directory.
+
 Include `aim.h`. The header is the contract for pointer ownership, array dimensions, allocation responsibilities, and the meaning of each return value. Test `AIM_VERSION_NUMBER` or `AIM_VERSION_AT_LEAST(major, minor, patch)` at compile time (in `#if` and in `static_assert`) to pin the release a bridge was written for, and compare `aim_version()` with it at run time to identify the library you actually loaded; `aim_version_major`, `aim_version_minor`, `aim_version_patch` and `aim_version_tweak` give the parts. The edits a bridge written for 0.0.1 needs are listed in `docs/migration-0.0.1-to-0.0.2.md`. A host can select its execution backend when it creates the context and query the active backend and thread count. The `aim_ctx_set_custom_executor` hook allows a host to use its own worker pool.
 
 For a library-only baseline, configure a fresh build using `cmake/aim_c_only.cmake` with `cmake -C cmake/aim_c_only.cmake -S . -B build-c`. The normal build keeps the available OpenMP and BLAS libraries enabled.
@@ -501,7 +535,7 @@ If you already have the hosted pair, compile the C object in the host build. Thi
 cc -std=c17 -O2 -Werror=vla -ffp-contract=off -c aim.c
 ----
 
-==== Why AIM works with these hosts
+==== Quantum chemistry program qualification
 
 We surveyed a broad range of quantum chemistry programs to see how they compute and represent quantum states, which observables they report, and what data they can pass to AIM. A program might supply orbitals expanded in Gaussians or plane waves, reduced density matrices, or fields sampled on a grid. A host can supply the selector directly, as with an electron-density grid, or provide the state data AIM needs to evaluate it. Decomposing an observable can require additional state data, such as the matching two-particle density matrix for a correlated pair energy.
 
@@ -563,6 +597,13 @@ A four-component WFX can carry several state-specific 1-RDMs. `aim_wfx_4c_densit
 A third function, `aim_state_check_scf`, tests a Kramers-restricted four-component SCF reference, which a WFX stores as Kramers pairs and not as one selected matrix. The caller first expresses the source program's contracted orbitals on the WFX primitives, so that both sides share one primitive basis; the function does no unfolding and reads no files. For each side it takes the pair occupations and energies and the quaternion coefficients of the large and small components, and for the shared basis the values of the primitives at fixed probe points. It builds the spin-summed primitive 1-RDM of each side, which does not change when the quaternion components of a pair are rotated by a Kramers phase, and compares the occupations, the energies, the two 1-RDMs and the density at the probe points. A null tolerance argument selects the published bounds of the DIRAC SCF verifier (the DIRAC SCF reference): 1e-13 absolute and 1e-13 relative for the occupations, 1e-10 and 1e-12 for the energies, 1e-12 for the relative Frobenius difference of each 1-RDM, and 2e-10 and 2e-11 for the density. The report holds the four verdicts and the numbers behind them, so a failed comparison is a result here too.
 
 The checks read no files, so each program host constructs inputs from its own internal buffers and passes them directly into hosted `aim_h5`, `AIM-WFX-3.0`, or streaming `aim.container.v1` JSON containers. In DIRAC four-component workflows, the host or seed script unfolds the Kramers-restricted spinor basis onto the exported primitives as `aim_state_check_scf` and `aim_state_check_spectral` require, verifies trace, Hermiticity, Frobenius, and probe-density bounds in pure C17, and records cryptographic SHA-256 digests in the provenance ledger verified continuously by `aim verify` and `ctest -R c_manual_provenance`.
+
+[[sec-symmetry-certificate]]
+==== Molecular symmetry in an analysis
+
+The run certifies the symmetry of the state once. The certificate records the group and accepted operations, rejected operations and their residuals, the orbital or spinor subspace evidence (when available), or a density sampling certificate with an atom-orbit sentinel. The state tolerance comes from the declared SCF density convergence multiplied by ten, the default `1e-8` when none is declared, or the explicit `--sym-state-tol`. The symmetry section in the AIM-H5 result and JSON summary records that tolerance and its source. Each operation must pass the certificate before it is used.
+
+Automatic symmetry is the normal way to run AIM. Seed thinning is an optional search acceleration: keep the initial seeds in a fundamental domain and unfold the points found. Since diffuse tails can contain additional maxima, check the search domain before drawing conclusions from seed thinning. Use `--symmetry report` to compute the certificate and perform an unreduced search and integration, or `--symmetry off` for a small parity test or a suspected symmetry defect. A `NOTICE [SYMMETRY]` can identify a near-miss between the nuclear group and the state certificate, including the residual and the tolerance that would accept the larger group. Treat the notice as a diagnostic of the chosen state and numerical accuracy.
 
 [[sec-example]]
 === Worked C caller
@@ -650,7 +691,7 @@ For a printed section, retain the origin, basis vectors, units and slice coordin
 image::figures/launch-radii.{figure-format}[Angular variation of sphere and tetrahedral cubic launch radii]
 
 [[sec-archive]]
-=== Archive, Visuals, Conversion, & Service Modes
+=== Files, visualization and service interfaces
 
 ==== Choose a format for your data
 
@@ -695,9 +736,11 @@ aim integrals
 aim verify mol_refined.aimh5
 ----
 
+With LuaLaTeX and the `pdfbase` package installed, the `aim_manual_live_pdf` target builds an additional PDF edition of this manual with an embedded 3D water graph. The printed diagram is also the inactive appearance of the model. In a 3D-capable PDF reader, explicitly activate the model by clicking it and use its toolbar and navigation pane. The PDF uses the viewer’s native 3D annotation and requires no JavaScript. The ordinary PDF and HTML editions retain their static vector figures.
+
 Interactive 3D molecular graphs export directly from C17. Use `aim_scene_export_u3d` for a U3D asset, `aim_scene_export_web_js` for the browser canvas, and `aim_scene_export_svg` for a vector drawing.
 
-`aim gasscf mol.xyz --solve` runs aim's own spin-pure GASSCF from the geometry, or from a wavefunction as the seed. It prints a `GASSCF_SOLVE` line (a run that has not converged to its orbital gradient is an error: the line says `converged=0`, the reason goes to standard error, and the exit status is 1) and a `GASSCF_SYM` line. A symmetry-adapted GASSCF is a constrained optimisation. With the default `--symmetry auto` the orbitals carry the irreps of the point group under which the orbital spaces are closed, and every step keeps them, so the result is the best symmetric solution and not the optimum over all orbitals. Where the unconstrained (C~1~) optimum breaks the symmetry it can be lower: by 2.5 mEh for the default active space of the methyl radical, and by 23 mEh for the triplet O~2~ with a CAS(6,6). `GASSCF_SYM` says what the run was constrained to (for example `constrained to D3h (full group projection of the orbital step on 12 operations; ...)`), and the same words are kept in the WFX (`<AIM GASSCF Constraint>`), in the AIM-H5 file (`/system/gasscf_constraint`) and in the JSON container. Use `--symmetry off` for the unconstrained optimum. These examples describe constrained results for their stated spaces; they do not establish general coupled orbital/CI root tracking or full-group response qualification. The full joint Kramers-restricted route remains provisional. `aim serve --port 8765 --file mol.aimh5` provides a loopback HTTP summary.
+`aim gasscf mol.xyz --solve` runs aim's own spin-pure GASSCF from the geometry, or from a wavefunction as the seed. It prints a `GASSCF_SOLVE` line (a run that has not converged to its orbital gradient is an error: the line says `converged=0`, the reason goes to standard error, and the exit status is 1) and a `GASSCF_SYM` line. A symmetry-adapted GASSCF is a constrained optimisation. With the default `--symmetry auto` the orbitals carry the irreps of the point group under which the orbital spaces are closed, and every step keeps them, so the result is the best symmetric solution and not the optimum over all orbitals. A state that breaks spatial symmetry may have a lower energy in the unconstrained orbital space. The answer also depends on the active space and the selected root. `GASSCF_SYM` says what the run was constrained to (for example `constrained to D3h (full group projection of the orbital step on 12 operations; ...)`), and the same words are kept in the WFX (`<AIM GASSCF Constraint>`), in the AIM-H5 file (`/system/gasscf_constraint`) and in the JSON container. Reserve `--symmetry off` for small comparisons of an unconstrained state or for diagnosing a suspected symmetry problem. Follow the same root when comparing the two calculations. The full joint Kramers-restricted route remains provisional. `aim serve --port 8765 --file mol.aimh5` provides a loopback HTTP summary.
 
 [[sec-cli-contract]]
 ==== Exit statuses, audit verdicts, and return codes
@@ -712,7 +755,7 @@ A host runner reads three results apart: the exit status of `aim`, the verdict t
 |2 |Usage: an unknown subcommand or option, a missing or ill-formed argument, or a request refused before any work, including the pre-0.0.2 flags `--iqa`, `--no-iqa` and `--iqa-curvature`, which print "use --bie".
 |===
 
-The audit line ends with `status=passed` (every check that was made passed and nothing is unresolved), `status=partial` (nothing failed, but the items named after `unresolved=` were neither confirmed nor refuted: an absent host energy manifest, a host term AIM does not evaluate, a declared two-electron approximation, no basin energy to close on, a multicomponent state, an experimental density-grid route) or `status=failed` (any residual above its tolerance or any inconsistency). Report `partial` as `partial`; it is never `passed`. The periodic cell and the isolated box (density-grid routes) are experimental in 0.0.2: a run prints a `ROUTE` line and a `NOTICE [EXPERIMENTAL ROUTE]`, records `/aim/route` (`aim_h5_read_grid_route`), writes `grid_route` into its JSON, and the audit reports `reason=experimental_grid_route`; treat their populations as unqualified.
+The audit line ends with `status=passed` (every check that was made passed and nothing is unresolved), `status=partial` (nothing failed, but the items named after `unresolved=` were neither confirmed nor refuted: an absent host energy manifest, a host term AIM does not evaluate, a declared two-electron approximation, no basin energy to close on, a multicomponent state, an experimental density-grid route) or `status=failed` (any residual above its tolerance or any inconsistency). Report `partial` as `partial`; it is never `passed`. The periodic cell and the isolated box (density-grid routes) are experimental in 0.0.2: a run prints a `ROUTE` line and a `NOTICE [EXPERIMENTAL ROUTE]`, records `/aim/route` (`aim_h5_read_grid_route`), writes `grid_route` into its JSON, and the audit reports `reason=experimental_grid_route`; treat those populations as provisional.
 
 [cols="1,2,4",options="header"]
 |===
@@ -752,7 +795,7 @@ All adjustable solver, surface, DF, crystal, FCI, ETO, and precision-ion toleran
 Every physical constant that AIM uses is defined once, in `include/aim/constants.h`, with the values of the CODATA adjustment of Mohr, Newell, Taylor and Tiesinga (https://doi.org/10.1103/RevModPhys.97.025002[Rev. Mod. Phys. 97, 025002 (2025)]). Source files, tools, tests and this manual refer to that table, and the benchmark appendix prints it from the header with each value, unit and standard uncertainty (<<tbl-physical-constants,table of physical constants>>). A conversion that CODATA does not list is an exact expression of the listed quantities. A state that declares a constant for itself is evaluated with its own value: the speed of light of a wavefunction file, the second field of the Hamiltonian record or the standalone speed-of-light record, is used for that state in every quantity that contains it, and the files that AIM writes record the speed they used. A state that declares no speed of light uses the table's value, and `aim inspect` and `aim verify` say so, with the value, for a relativistic file. The H~2~^&#43;^ and HD^&#43;^ precision benchmark runs with the earlier CODATA set that its published reference frequencies were computed with, names that set on every line that carries a reference, and prints the shift to the values of the table on a line of its own, with its standard uncertainty: a frequency of the benchmark is reproducible only to the rounding of the arithmetic, which changes with the number of BLAS threads (about 0.01 kHz in a shift of 0.1 kHz for H~2~^&#43;^).
 
 [[sec-manual-build]]
-=== Build, Provenance Gate, & Maintenance
+=== Building and verifying the manual
 
 Set `AIM_MANUAL_PDF_INBOX` to an existing directory to archive a dated copy whenever the primary manual PDF is rebuilt. A Git checkout can supply the local default with `git config --local aim.manualPdfInbox` followed by the directory path. AIM uses a UTC timestamp and a unique suffix so repeated builds preserve earlier copies.
 
@@ -772,7 +815,7 @@ To include native multicomponent runs, set `AIM_MANUAL_NEO_RESULTS` to the archi
 
 The https://ftp.ericcbrown.com/pub/aim/latest/[latest asset collection] points to the current manifest. To cite or reproduce a result, use its file path under https://ftp.ericcbrown.com/pub/aim/sha256/[the SHA-256 snapshots]. The directory name is the digest of that snapshot's `SHA256SUMS`.
 
-Common developer build and maintenance commands include `make` / `ninja` targets (`aim`, `aim_static`, `aim_hosted`, `aim_cli`, `aim_wasm`, `aim_lint`, `aim_etags`, `aim_tags`, `aim_clang_tidy`, `aim_manual`, `aim_manual_guides`, `aim_manual_check`, `aim_memcheck`, `aim_site`, and `aim_freebsd`/`aim_openbsd`/`aim_netbsd`/`aim_dragonflybsd`), plus MIT-licensed static linting (`ctest -R c_lint`), Emacs `etags` generation (`TAGS`, `.dir-locals.el` with `clangd` via `CMAKE_EXPORT_COMPILE_COMMANDS=ON`), and the 59 `AIM_QC_<PROGRAM>` registry toggles (`cmake/aim_qc_programs.cmake`). Release `v0.0.1` qualifies standalone AIM. The development default in `tools/run_qc_cmake_queue.sh` is `dirac` (the default of the queue, not the order of qualification: ChronusQ first, then LSDalton, the other hosts later). `--all-programs` includes the source-based hosts. ReSpect is registered for local-output qualification.
+Common developer build and maintenance commands include `make` / `ninja` targets (`aim`, `aim_static`, `aim_hosted`, `aim_cli`, `aim_wasm`, `aim_lint`, `aim_etags`, `aim_tags`, `aim_clang_tidy`, `aim_manual`, `aim_manual_guides`, `aim_manual_check`, `aim_memcheck`, `aim_site`, and `aim_freebsd`/`aim_openbsd`/`aim_netbsd`/`aim_dragonflybsd`), plus MIT-licensed static linting (`ctest -R c_lint`), Emacs `etags` generation (`TAGS`, `.dir-locals.el` with `clangd` via `CMAKE_EXPORT_COMPILE_COMMANDS=ON`), and the `AIM_QC_<PROGRAM>` registry toggles (`cmake/aim_qc_programs.cmake`). The development queue can be restricted to individual programs and test classes. Full host integration begins with ChronusQ; the rolling program index gives the current progress.
 
 Refresh the affected manual section, example, or TikZ drawing whenever any interface or selector convention changes.
 

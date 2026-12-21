@@ -18,6 +18,18 @@ end
 function Math(math)
   math.text = math.text:gsub("\\operatorname{([^{}]+)}", "\\mathop{\\mathrm{%1}}\\nolimits ")
   math.text = math.text:gsub("\\mathsf%f[^%a]", "\\mathss")
+  math.text = math.text:gsub("\\begin{pmatrix}(.-)\\end{pmatrix}", function(body)
+    local rows = {"\\startmatrix[left=\\left(,right=\\right)]"}
+    for row in (body .. "\\\\"):gmatch("(.-)\\\\") do
+      local columns = {}
+      for column in (row .. "&"):gmatch("(.-)&") do
+        table.insert(columns, "\\NC " .. column:match("^%s*(.-)%s*$"))
+      end
+      table.insert(rows, table.concat(columns, " ") .. " \\NC\\NR")
+    end
+    table.insert(rows, "\\stopmatrix")
+    return table.concat(rows, "\n")
+  end)
   local body = math.text:match("^%s*\\begin{aligned}%s*(.-)%s*\\end{aligned}%s*$")
   if not body then
     return math

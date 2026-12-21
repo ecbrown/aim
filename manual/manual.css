@@ -25,6 +25,10 @@ nav ul { padding-left: 1em; }
 figure { margin: 1.8rem 0; padding: 0.85rem 0; border-block: 1px solid #d9e1df; }
 figure img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
 figcaption { margin: 0.8em auto 0; max-width: 65ch; color: #334955; font-size: 0.96em; }
+.sidebar { margin: 1.3em 0; padding: 0.7em 1.1em; border: 1px solid #78a6a0;
+  border-radius: 4px; background: #f2f8f5; }
+.sidebar > .title { font-weight: 700; color: #175c58; margin-bottom: 0.5em; }
+.sidebar > p:last-child { margin-bottom: 0; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 0.55em 0.8em; vertical-align: top; border-bottom: 1px solid #d9e1df; }
 th { background: #eef5f2; }

@@ -1,0 +1,217 @@
+// Copyright (C) 2026 Eric C. Brown
+[[sec-numerical-methods]]
+== Numerical methods and difficult cases
+
+A basin is defined by the paths of a density field, but a computer can only evaluate that field at finitely many points. `aim` therefore has to answer two different questions. First, which attractor does a point belong to? Second, how much density and energy lie in the whole region assigned to that attractor? A reliable answer needs both a path calculation and an integration calculation. A small error in one path does not by itself establish that the surface or the integral is right.
+
+=== Critical-point searches
+
+Topology belongs to a specified field and state. A finite search can miss points, leave its domain, or fail to resolve a close pair. A feature of the represented density is a model result; a warning describes what the search did not establish.
+
+==== Spatial search, cusps, and extra attractors
+
+The molecular search uses the supplied density, analytic gradient and Hessian. Newton refinement starts from nuclear and caller-added points, molecular geometry, shells around centers, points suggested by critical points already found, and deterministic low-discrepancy points in a finite box. Steps are shortened near centers and limited elsewhere. Defaults are a box 12 bohr beyond the centers, a reporting floor of latexmath:[10^{-10}], and at most six refinement rounds. Completeness of this bounded multistart search remains a separate question.
+
+Nuclear positions and caller-added points are seeds, not constraints: the field decides whether refinement reaches an attractor there. The nonrelativistic density at a point-Coulomb nucleus has a cusp, but a finite Gaussian expansion is smooth and cannot reproduce it. A smooth Hessian at a nuclear seed describes that finite-basis field, not the exact cusp condition; a source with an explicit cusp needs cusp-aware classification.
+
+A non-nuclear attractor is a feature of the represented field, not automatically a spurious search result. Finite-basis Li~2~ has a maximum between its nuclei; LiH and LiF have small diffuse-tail maxima beyond Li. A one-attractor-per-nucleus calculation reports these partitions unresolved, while the search-based partition gives the extra maximum its own basin. Persistence under a better basis or different model is a separate question.
+
+For a molecular Gaussian source, the basis defines the field being searched; more seeds cannot recover topology absent from it. For periodic input, the real-space density mesh also contributes to the field, so refine that mesh when a feature is near its resolution limit.
+
+The local contraction check samples 27 locations. Its result describes these sampled derivatives. The largest density sampled on the box faces provides a further diagnostic of the chosen search domain. Read these checks with the floor, box, unresolved-seed counts and full point list.
+
+==== The Euler sum is a conditional check
+
+For nondegenerate points found above the floor, the search reports latexmath:[n-b+r-c]. For a compact superlevel region latexmath:[\rho\geq\rho_{\mathrm{floor}}] with a regular boundary, a complete list of nondegenerate critical points gives an alternating sum that equals its Euler characteristic—one for a ball. The alternating sum of the reported points can equal one even when additional points are absent from the report.
+
+The floor changes the region being counted. For H~2~^&#43;^ in an augmented basis, two maxima beyond a distant closed zero surface give three components and sum three at latexmath:[10^{-10}]; at latexmath:[10^{-9}] they fall below the floor and the molecular region gives one. Neither is a residual to repair. Record the floor. Density above it on a box face leaves outside points possible; failed rising paths leave connectivity unresolved.
+
+Periodic topology has a different domain: a primitive cell with opposite faces identified is a three-torus, whose alternating sum is zero. Do not apply the isolated-molecule value one to a periodic density.
+
+==== Close points and basin resolution
+
+Near a bifurcation, a maximum and nearby saddles can be real and tightly spaced. The small Hessian eigenvalues determine precisely how the search is conditioned. Track the pair and its eigenvalues as the basis, geometry or time changes; the basin integration examples later in this chapter illustrate why these cases also require fine surface resolution.
+
+.Analytic one-dimensional pitchfork model. As the central curvature changes sign, two maxima at latexmath:[\xi=\pm\sqrt{\mu}] emerge for positive latexmath:[\mu]. In three dimensions, the transverse curvatures determine the stationary-point type and the complete graph determines the index sum.
+image::figures/near-degenerate-topology.{figure-format}[Analytic pitchfork model with one maximum flat maximum and two maxima]
+
+==== Symmetry belongs to the state as well as the geometry
+
+Symmetric nuclei do not guarantee a symmetric electronic state: oriented open shells, unequal occupations and broken-symmetry solutions can have lower symmetry. This signed-coordinate flow reduction is limited to a one-primitive-per-AO basis. AIM checks primitive permutation, occupied coefficients with occupations and spin labels, effective nuclear-density terms, group closure, and complete attractor orbits. Failed checks leave the basin list unreduced. Currents and tensors need separate invariance checks.
+
+Density agreement at a few sample points is not a symmetry certificate; earlier sample-only checks could copy results between inequivalent atoms. Coefficient and term closure certify the represented state, but do not prove the attractor list complete. Report geometry symmetry, state-preserving operations and sampled integration diagnostics separately.
+
+[cols="2,3,4",options="header"]
+|===
+|Observation |Possible model-side feature |Numerical check before interpretation
+
+|A nuclear seed refines away from the nucleus
+|The supplied density may have an off-center maximum, including for hydrogen
+|The center is a seed, not a fixed attractor; classify the refined maximum.
+
+|A nuclear point looks smooth in a finite basis
+|A Gaussian expansion is smooth although the point-Coulomb model has a cusp
+|Check the source model; do not infer the cusp condition from its Hessian.
+
+|A maximum appears between nuclei or in a tail
+|A non-nuclear attractor of the supplied density
+|Use its own searched basin; report when a nuclear-only partition omits it.
+
+|The alternating sum differs from one, or maxima form separate regions
+|The floor-defined region can be disconnected, or a point or saddle may be missing
+|Record floor, box, face density and degeneracy; inspect connectivity. Do not alter results to force a sum.
+
+|A maximum and saddle are nearly coincident
+|A real near-bifurcation pair can bound a very small basin
+|Keep eigenvalues and independent basin checks; refine inputs without relaxing criteria.
+
+|A feature moves when the basis or mesh is refined
+|The represented field changed or was under-resolved
+|Hold state and geometry fixed; refine source and search domain separately.
+
+|A point appears or disappears with symmetry reduction
+|The state can have lower symmetry than its nuclei, or attractor orbits may be incomplete
+|Check occupation, spin, basis, effective-density closure and attractor mapping.
+
+|A candidate event shifts with the time grid
+|It may be a short-lived feature or interpolation and seed sensitivity
+|Refine frames and subdivisions; check the full gradient and mixed Hessian.
+|===
+
+==== Topology source and tests
+
+Search limits are documented in include/aim/topology.h and implemented in src/aim_cps.c; CONVENTIONS.md and include/aim/crystal.h record molecular and periodic Euler conventions. tests/test_density_basins.c and tests/test_cps.c exercise the density and search examples above. tests/test_basin_flow_signed_permutations.c compares closed and asymmetric occupied channels and reduced versus unreduced integration. Each test exercises a specified field and a particular search condition.
+
+=== The curve and the clock
+
+For positive density, the gradient of the logarithm points in the same direction as the gradient of the density:
+
+[stem]
+++++
+\nabla\ln\rho = \frac{\nabla\rho}{\rho}.
+++++
+
+Dividing by its length gives a curve parameterized by distance along the curve, which we call latexmath:[s]:
+
+[stem]
+++++
+\frac{d\mathbf r}{ds} = \frac{\nabla\ln\rho}{\lvert\nabla\ln\rho\rvert}.
+++++
+
+The sign is reversed when a curve is followed outward from a density maximum. Multiplying the velocity by a positive scalar changes the clock but not the curve. This lets the program use a convenient clock without changing which gradient line it traces.
+
+The distance clock becomes awkward near a critical point. Put latexmath:[\mathbf g=\nabla\ln\rho], latexmath:[\widehat{\mathbf g}=\mathbf g/|\mathbf g|], and latexmath:[H=\nabla^2\ln\rho]. Differentiating gives
+
+[stem]
+++++
+H=\frac{\nabla^2\rho}{\rho}
+  -\frac{\nabla\rho\,(\nabla\rho)^{\mathsf T}}{\rho^2},
+\qquad D\widehat{\mathbf g}=
+\frac{(I-\widehat{\mathbf g}\widehat{\mathbf g}^{\mathsf T})H}{|\mathbf g|}.
+++++
+
+The derivative of a normalized gradient contains the Hessian divided by the gradient length. As the gradient approaches zero, a small change in position can turn the direction sharply. In `src/aim_basin.c`, the owner tracer begins with unit-speed ascent and can change to the natural-time equation
+
+[stem]
+++++
+\frac{d\mathbf r}{d\tau} = \nabla\ln\rho.
+++++
+
+Here a time step does not mean a fixed distance. Its spatial displacement becomes small when the gradient is small. The local time-step cap is chosen from the distance to nearby attractors so that a long step in latexmath:[\tau] does not jump over a spatial feature. The code checks the proposed endpoint again, including the density jet and any active symmetry-plane guard.
+
+The Biegler–König basin integrator in `src/aim_basin_flow.c` uses a related but distinct outward parameterization from a small sphere around the attractor:
+
+[stem]
+++++
+\mathbf v = -\frac{\nabla\rho}{\lvert\nabla\rho\rvert+\epsilon\rho},
+\qquad \epsilon=10^{-5}.
+++++
+
+The minus sign points away from a maximum. The positive denominator softens the speed in the density tail while preserving the gradient curve. This method also carries the logarithm of the tube Jacobian, latexmath:[\ln J], and the accumulated properties along the tube:
+
+[stem]
+++++
+\frac{d\ln J}{d\tau}=\nabla\cdot\mathbf v,
+\qquad
+\frac{dI_f}{d\tau}=J f(\mathbf r).
+++++
+
+The first equation tracks how a small patch of starting directions expands or contracts. The second turns that changing patch into an integral of a local quantity latexmath:[f]. The implementation integrates the radial core inside the starting sphere separately, then joins it to the outward tubes.
+
+=== Choosing and accepting a step
+
+The shared engine in `src/aim_ode.c` provides an explicit Tsitouras fifth-order step with an embedded fourth-order estimate and an eight-stage, L-stable Rodas5P stiff step. The difference between the two orders estimates the local step error. A trial is accepted only when that error meets the requested scale. The unit-speed owner path also checks that the density does not move in the wrong direction beyond roundoff slack and that the gradient direction has not turned too far. Rejected trials reduce the step. The coordinates and accumulated properties are committed only after a step is accepted; an unsuccessful trial does not become part of the path.
+
+The eigenvalues of the local velocity Jacobian determine the time scales of small perturbations. Write latexmath:[A=D\mathbf f] for the derivative of the velocity. To first order, latexmath:[\dot{\boldsymbol\delta}=A\boldsymbol\delta]. In an eigenmode with negative eigenvalue latexmath:[-\lambda], the perturbation decays as latexmath:[e^{-\lambda t}]. An explicit step may be limited by this rapid decay even when the motion of interest is much slower. The linearly implicit Rosenbrock stages of Rodas5P solve systems of the form
+
+[stem]
+++++
+(I-\gamma h A)\mathbf k_i=\mathbf b_i,
+++++
+
+where latexmath:[h] is the step size, latexmath:[\gamma] is a tableau coefficient, and latexmath:[\mathbf b_i] is formed using the current state and previously computed stages.
+
+Near a low-gradient region the owner path can change from distance to natural time. This change alone does not force the stiff solver. For the owner path, `aim_basin.c` forms the exact Jacobian of the normalized log-density gradient from the log-density Hessian. In natural time, it examines the signed Hessian spectrum. The current path arms persistent Rodas stepping only after repeated small accepted explicit steps and a separated, excited slow mode beside a contracting mode. Tiny or folded steps are not declared stationary while that resolved slow mode is still active. The natural-time cap links the spectral check to possible spatial motion.
+
+.An exact local linear model of a stiff ascent with dimensionless rates −8 and −0.35. The fast eigendirection decays while motion persists in the slow direction, so the explicit step can be stability-limited. The spatial markers illustrate the solution curve.
+image::figures/stiff-gradient-ascent.{figure-format}[Fast and slow eigendirections in an analytic stiff gradient ascent]
+
+The Biegler–König flow has its own switch. After repeated valid explicit rejections it computes the spatial Jacobian and tries Rodas when the step times its Jacobian norm indicates an explicit stability limit. An invalid density or an out-of-domain stage is not treated as proof of stiffness. The stage is retried with a smaller step; if the state cannot advance above the minimum step or within the step budget, the stream is unresolved.
+
+Reaching a very small gradient is not the same as reaching an attractor. The owner tracer tests whether the path has entered the capture ball of a listed maximum. A stationary endpoint elsewhere is checked for an unlisted maximum; in the strict channel path, a nondegenerate saddle or minimum can be recorded as a measure-zero boundary. A flat or ambiguous endpoint in that strict path remains unresolved. This distinction matters near pitchforks, where a new maximum and its neighboring saddles can be only a few thousandths of a bohr apart.
+
+=== From paths to a basin integral
+
+The ray method and the natural-flow method resolve the region in different ways.
+
+In the ray method, a radial ray is sampled out from a chosen origin. Each sample is assigned by following its gradient line. A change of owner is bisected, and the samples on both sides of the crossing are rechecked at a tighter path tolerance. The scan also looks for a thin sheet hidden between different neighboring owners and for a surface that the ray enters and leaves between two samples. The latter is signaled by a local minimum of the smallest gradient magnitude seen on an ascent. If the owner list, crossing list, or extra checks run out of capacity, that ray is not counted as resolved.
+
+Ray integrals are nested. For each azimuth, the polar integral is split where the signature of the crossed surfaces changes. A ray grazing a surface creates a square-root onset in the radial integral; a quadratic change of variable smooths that endpoint. Adaptive Gauss–Kronrod panels then integrate the meridian, and a second adaptive rule integrates over azimuth. This method spends work near basin boundaries, where the integrand is least smooth.
+
+.Ray cubature schematic. Adaptive angular quadrature resolves changes in the crossing set. A single ray can pass through several disconnected intervals of the same basin; integrating every interval accounts for non-star-shaped regions.
+image::figures/adaptive-ray-cubature.{figure-format}[Angular meridians and radial ownership intervals with multiple IAS crossings]
+
+The natural-flow method launches directions on a sphere around each attractor. Each angular patch carries a small tensor rule, and the radial core uses an embedded Gauss–Kronrod 15/7 pair. The outer path ODE also carries the property integrals. For each accepted path step, a dense Hermite curve is checked with composite three-point Gauss–Legendre rules. If the dense-path population disagrees with the ODE population change, the path step is shortened. This is a separate check: a good ODE endpoint does not guarantee that an integral along the interpolated path is accurate.
+
+Angular refinement follows the patches with the largest estimated errors. A symmetry wedge is used only after streams at transformed directions agree; a disagreement removes the failing symmetry operations and can return the calculation to the full sphere. Thus symmetry reduces repeated work only when it preserves the actual basin integrals.
+
+=== Integrating the punctured field energy
+
+The scalar and four-component canonical BIE routes use the same owner-based ray cubature for several property channels. A single geometrical ray can carry the population, kinetic and field terms, and their dipole moments. Each property has a separate error estimate and a specified error budget. A small error in the sum can conceal a much larger error in two oppositely signed terms.
+
+A basin can contain many nuclear centers, including a nucleus whose own maximum is absent. Such a nucleus is assigned to the basin which contains it, after checking surrounding owner samples. Its separate nuclear row is empty, and its charge and energy contribution are carried by the owner's row. Each non-nuclear attractor receives its own basin row. This convention preserves the actual topology of the density field.
+
+When there is more than one ray origin in a basin, use a smooth partition of unity to combine the integrals. For an origin at latexmath:[\mathbf a_o], let latexmath:[d_o=|\mathbf r-\mathbf a_o|]. Away from the origins, the weights are
+
+[stem]
+++++
+w_o(\mathbf r)=\frac{d_o^{-4}}{\sum_j d_j^{-4}},\qquad \sum_o w_o=1.
+++++
+
+At an origin the limiting weight is one for that origin and zero for the others. Each weighted integral is taken over the same owner-defined basin. These weights allow a nuclear singular neighborhood to be evaluated with the puncture at its own ray origin. Adding the weighted results restores the integral over the full basin without counting any neighborhood twice. The nested cubature divides the requested channel tolerances among the origins and recombines the raw values and their error estimates.
+
+In the four-component calculation there are signed kinetic, nuclear attraction, nuclear repulsion, Coulomb and Gaunt or Breit contributions to the selected energy, as well as separate diagnostic components. The integrator tests the requested population accuracy and the estimates for each component. The reported molecular-versus-basin energy difference is an additional independent check. A channel with unresolved ray ownership, exhausted refinement, or excessive estimated error leaves the calculation unresolved.
+
+=== Error estimates, closure and refusal
+
+The stepper error, path-integral check, radial quadrature difference and angular refinement difference describe different parts of the calculation. The flow combines radial, angular and trajectory checks for its basin estimate; the basin result distinguishes radial and angular estimates, while trajectory differences are also tracked for the scalar BIE calculation. The ray method reports radial and angular differences. Embedded or successive rules provide estimates of error rather than rigorous upper bounds. A narrow feature missed by both rules can make an estimate too small.
+
+For a wavefunction with a checked electron norm, the sum of the raw basin populations is compared with that independent norm. The allowed mismatch includes the requested population tolerance, the accumulated basin estimates, a density-cutoff allowance and a small floating-point term. A remaining global deficit does not identify which basin is short, so the program can retry all complete representatives together; if it still cannot close, it marks the basins unresolved. It never rescales the basin populations to force closure. A supplied finite-cell density source has a separate caller-provided bound on omitted population; the numerical radial and angular differences remain estimates.
+
+The default density-basins route can try the ray method when the flow returns unconverged basins and the critical-point search itself is usable. If the ray result succeeds, any basin for which both methods claimed convergence but whose populations differ by more than twice the requested tolerance is marked unconverged. Agreement of the two methods supplies an additional check on the selected result. Explicit flow and ray entry points preserve their own result and refusal status.
+
+These rules have caught real failures. The three-Gaussian pitchfork cases in `tests/test_density_basins.c` exercise a tiny central basin. For the closest fixture, whose central maximum is about 0.0036 bohr from its saddles, the test records a ray population 11 percent high and a flow population 14 percent low against an independent value of 0.003178; both methods had claimed convergence. The default test accepts either a correct converged population or a refusal, never a wrong value labeled converged. A separate thin-basin test checks that angular refinement resolves the middle basin rather than allowing symmetry to hide it. Methane’s carbon basin is another difficult case: the angular integrand has sharp peaks in bond directions, and a patch can miss a peak with both rules. Cutting the angular chart at those directions improves the estimate, but sufficiently tight requests still refuse instead of claiming closure.
+
+Global closure can reveal a missed tail feature even when every individual rule appears settled. In a documented lithium-hydride tail case, the hydrogen basin estimate was far smaller than the observed population deficit. The independent molecular norm exposed that mismatch; bounded refinement did not erase it, so the stored populations remained raw and the basin was not accepted as converged. This is the reason to read a closure residual and each basin’s convergence flag together.
+
+=== Reading a result
+
+An accepted path means the local ODE step passed its own error and direction checks. A captured path means it entered the capture region of a listed attractor. A converged basin means the path work, radial and angular estimates, any requested energy channels, and applicable closure checks all passed. Completeness of the critical-point inventory still requires checking the topology. Refusal marks the part of the numerical calculation that did not converge.
+
+For comparison, `tests/test_zero_ode.c` includes a true zero-ODE surface calculation for an interatomic surface. The historically named `aim_integrate_basins_zero_ode` is a basin integration wrapper that follows paths. The zero-flux surface solver and the whole-basin integrators answer different questions.
+
+=== Source and test guide
+
+The owner trajectory and stationary-point logic are in `src/aim_basin.c` (`aim_basin_trace_ode`, `aim_basin_trace_stiff_tau`, and `aim_basin_tau_stiffness`). The shared embedded ODE methods are in `src/aim_ode.c` (`aim_ode3_advance` and `aim_oden_advance_step`). The Biegler–König path, dense-path checks and radial/angular patch refinement are in `src/aim_basin_flow.c` (`aim_flow_trace`, `aim_flow_integrate_core`, and `aim_flow_integrate_one`). Ray ownership and the angular cubature wrapper are connected in `src/aim_basin_ray.c`; the owner scans, crossing checks and nested meridian/azimuth rules are in `src/aim_basin.c` (`aim_ray_eval` and `aim_basin_cubature`).
+
+Useful regression cases include `c_density_basins_pitchfork_0.0003`, `c_density_basins_pitchfork_0.002` and `c_density_basins_pitchfork_near`; the ray-focused cases `c_basin_exact_pitchfork_3e-5` and `c_basin_exact_pitchfork_3e-6`; `c_basin_flow_source`, `c_basin_flow_cancellation` and `c_basin_population_tolerance`; and the `thin_basin` and symmetry-stream checks in `tests/test_flow_wedge.c`. These tests check specific examples and failure behavior; they do not prove that every possible density is fully resolved.

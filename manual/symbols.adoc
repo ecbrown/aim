@@ -1,0 +1,78 @@
+// Copyright (C) 2026 Eric C. Brown
+[[sec-symbol-table]]
+== Table of symbols
+
+The following symbols are used in the theory and results of AIM. Unless a formula states otherwise, quantities are in Hartree atomic units. Regional results refer to a specified state, operator, partition, and coordinate frame.
+
+=== States and densities
+
+[cols="2,5",options="header"]
+|===
+| Symbol | Meaning
+| latexmath:[\psi,\Psi(X)] | A matter amplitude or spinor, and the many-particle state in joint coordinates latexmath:[X].
+| latexmath:[\gamma_s,\Gamma^{(2)}] | The species one-particle RDM and the two-particle RDM of the selected state. They determine the corresponding one-body and pair expectations.
+| latexmath:[\rho_s,\rho_2] | Number density of species latexmath:[s] and ordered-pair density. Their integrals give the particle and pair counts.
+| [[sym-selector]]latexmath:[\rho,J^0,\rho_u] | The scalar or Pauli density, the time component of the normalized Dirac four-current, and the density measured on the slice with unit timelike normal latexmath:[u].
+| latexmath:[\rho_L,\rho_\chi] | Large- and small-component densities of a Dirac spinor. Their sum is latexmath:[J^0].
+| latexmath:[\rho_S,\rho_{\mathrm{prop}}] | The Lorentz scalar and proper density, considered as separate selector candidates.
+| [[sym-mc]]latexmath:[\Gamma_{\mathrm{MC}}] | Mass-weighted multicomponent density constructed from species number-density marginals.
+| latexmath:[p(X),A] | Normalized joint density and the inverse-mass matrix in joint configuration coordinates.
+|===
+
+=== Orbitals, determinants, and symmetry
+
+[cols="2,5",options="header"]
+|===
+| Symbol | Meaning
+| latexmath:[S,C] | AO overlap metric and molecular-orbital coefficients. The orbital-frame condition is latexmath:[C^TSC=I] for real orbitals.
+| latexmath:[D_\alpha,D_\beta,F_\sigma] | Spin-resolved AO density matrices and Fock operator of channel latexmath:[\sigma].
+| latexmath:[K,\kappa,H,g] | In the orbital-rotation derivation, the skew orbital generator, its rotation coordinate, projected energy Hessian, and gradient. The kinetic density latexmath:[K] and the Hessian of a spatial selector are defined separately in their respective formulas.
+| latexmath:[K_{\mathrm{row}},K_{\mathrm{col}}] | Generators acting on orbital matrices stored by rows or by columns. Transposition reverses the sign for the same physical rotation.
+| latexmath:[A(g),U(g),\Gamma,\nu_\Gamma] | AO and orbital actions of a finite group operation, an irreducible representation, and its real Schur dimension.
+| latexmath:[C_b,W_b,P_b] | Tracked CI root frame, diagonal ensemble weight matrix, and exact sector projector for a root block.
+|===
+
+=== Geometry and flux
+
+[cols="2,5",options="header"]
+|===
+| Symbol | Meaning
+| latexmath:[\Omega_A,\partial\Omega_A,\mathbf n_A] | Open basin, its boundary, and its outward normal.
+| latexmath:[f,\nabla f,H_f] | Selector field, its ascent direction, and its Hessian.
+| [[sym-flux]]latexmath:[\nabla f\cdot\mathbf n_A=0] | Selector zero flux on a regular interatomic surface (IAS).
+| [[sym-bcp]]latexmath:[(3,-1)] | Rank and signature of a spatial bond critical point. The other nondegenerate spatial signatures are latexmath:[-3,+1,+3].
+| latexmath:[H_4,r,s] | Full spacetime Hessian in the declared coordinates, its rank, and its positive-minus-negative eigenvalue count.
+| latexmath:[n,b,r,c] | Counts of spatial attractors, bond, ring, and cage critical points, respectively. For the isolated-molecule case with the required hypotheses the alternating count is one. This use of latexmath:[r,c] refers to counts, with rank and the speed of light denoted separately in context.
+| latexmath:[u,h^\mu{}_\nu] | Named-slice timelike normal and tangent projector.
+| latexmath:[J^\mu,\mathbf j] | Normalized Dirac four-current and spatial probability current. The charge current is latexmath:[q\mathbf j].
+| latexmath:[\mathbf F] | Dilation flux in the Pauli–Schrödinger reduction, latexmath:[-\hbar^2\nabla\rho/(4m)].
+| latexmath:[\mathcal W_A,v_n] | Basin worldtube and outward normal velocity of its moving boundary in the chosen frame.
+| latexmath:[\boldsymbol\sigma,\boldsymbol\sigma\mathbf n] | Stress tensor and its traction across an oriented surface.
+|===
+
+=== Fields and regional energies
+
+[cols="2,5",options="header"]
+|===
+| Symbol | Meaning
+| latexmath:[D,\mathcal L_{\mathrm{chem}}] | Gauge-covariant derivative and chemical Lagrangian of matter and electromagnetic fields.
+| latexmath:[\varphi,\mathbf E,\mathbf B,F_{\mu\nu}] | Electric potential, electric and magnetic fields, and electromagnetic field tensor in the stated convention.
+| latexmath:[\mathbf S] | Poynting energy flux of the dynamical Maxwell field.
+| [[sym-kinetic]]latexmath:[G,K,L] | Gradient kinetic density, Laplacian kinetic density, and their regional difference latexmath:[L(\Omega)=\int_\Omega(K-G)\,dV].
+| latexmath:[T_D,T_\beta] | Signed rest-subtracted Dirac kinetic expectation and separate historical Dirac virial kinetic convention.
+| [[sym-bie]]latexmath:[E_{\mathrm{BIE}},V_{\mathrm{BIE}}] | Canonical field-based basin interaction energy and its potential contribution for the stated operator.
+| latexmath:[Q,U,\mathbf F_V] | Source energy density, field-energy density, and oriented flux used in a regional Green identity; latexmath:[\mathbf F_V] denotes the scalar BIE surface term's flux vector.
+| latexmath:[U_C,U_G,U_R,U_B] | Coulomb, Gaunt, retardation and full instantaneous Breit pair-field energy densities.
+| latexmath:[\Delta N,\Delta E] | Raw closure residuals comparing regional sums with a separately defined reference.
+|===
+
+=== Populations and response
+
+[cols="2,5",options="header"]
+|===
+| Symbol | Meaning
+| latexmath:[N_A,Z_A,q_A] | Basin population, assigned nuclear charge, and basin charge latexmath:[q_A=Z_A-N_A] in units of the elementary charge for the clamped electronic case.
+| [[sym-aom]]latexmath:[\lambda(A),\delta(A,B),\mathrm{MCI}] | Localization and delocalization indices and multicenter index. A result states the pair model and numerical accuracy.
+| latexmath:[\boldsymbol\mu_A^{\mathrm{pol}},\boldsymbol\mu_A^{\mathrm{CT}}] | Regional polarization and charge-transfer dipole contributions in the conventional comparison.
+| latexmath:[\boldsymbol\alpha,\boldsymbol\chi] | Electric polarizability and magnetic susceptibility, with the observable, response operator and field units specified.
+|===

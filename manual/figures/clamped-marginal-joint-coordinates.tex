@@ -1,0 +1,87 @@
+% Copyright (C) 2026 Eric C. Brown
+% Coordinate bookkeeping for the H2+/HD+ test and conventions; all marks are
+% symbolic. The figure contains no calculated density or numerical comparison.
+\documentclass[tikz,border=7pt]{standalone}
+\usepackage{amsmath,amssymb}
+\usetikzlibrary{arrows.meta,calc,positioning}
+\definecolor{paper}{HTML}{FAF9F4}
+\definecolor{ink}{HTML}{172B3B}
+\definecolor{teal}{HTML}{0B6B67}
+\definecolor{blue}{HTML}{265589}
+\definecolor{orange}{HTML}{A55427}
+\input{../fonts.tex}
+
+\begin{document}
+\begin{tikzpicture}[
+  font=\small,
+  text=ink,
+  >=Stealth,
+  atom/.style={circle,draw=white,line width=1pt,minimum size=9pt,inner sep=0pt},
+  panel/.style={draw=ink!20,rounded corners=3pt,line width=0.8pt,minimum width=4.5cm,
+                minimum height=4.45cm,anchor=center,inner sep=6pt},
+  title/.style={font=\bfseries,align=center,text width=4.25cm},
+  formula/.style={font=\small,align=center,text width=4.15cm},
+  detail/.style={font=\scriptsize,align=center,text width=4.15cm,text=ink!82}
+]
+\fill[paper] (-7.45,-2.0) rectangle (7.45,2.95);
+\node[font=\bfseries\large] at (0,3.08)
+  {Clamped, marginal, and joint descriptions keep different coordinates};
+
+% A: fixed internuclear vector, electronic coordinate remains active.
+\node[panel,fill=blue!4] (clamped) at (-5.0,0.45) {};
+\node[title,text=blue] at (-5.0,2.28) {A. Clamped state};
+\coordinate (ca) at (-5.68,1.24);
+\coordinate (cb) at (-4.32,1.24);
+\draw[ink!68,line width=0.8pt] (ca)--(cb);
+\node[atom,fill=blue] at (ca) {};
+\node[atom,fill=orange] at (cb) {};
+\node[font=\scriptsize,below=2pt] at (ca) {$A$};
+\node[font=\scriptsize,below=2pt] at (cb) {$B$};
+\draw[<->,teal,line width=0.9pt] (-5.68,1.65)--(-4.32,1.65)
+  node[midway,above,font=\scriptsize] {$\mathbf R$ fixed};
+\draw[-{Stealth[length=1.7mm]},ink!72,line width=0.8pt] (-6.20,0.52)--(-5.60,0.52)
+  node[right,font=\scriptsize] {$x$};
+\draw[-{Stealth[length=1.7mm]},ink!72,line width=0.8pt] (-6.20,0.52)--(-6.20,1.10)
+  node[above,font=\scriptsize] {$y$};
+\node[font=\scriptsize,align=left,text=ink!78] at (-4.65,0.68)
+  {electron\\coordinate $\mathbf x$};
+\node[formula] at (-5.0,-0.22)
+  {$\rho_{\rm cl}(\mathbf x\mid\mathbf R)=|\psi_{\rm cl}(\mathbf x;\mathbf R)|^2$};
+\node[detail] at (-5.0,-1.02)
+  {Sample the electron coordinate at a fixed nuclear separation.};
+
+% B: full internal electron-nuclear state before rotational reduction.
+\node[panel,fill=teal!5] (joint) at (0,0.45) {};
+\node[title,text=teal] at (0,2.28) {B. Full joint state};
+\draw[ink!38,dashed,line width=0.85pt] (-1.15,1.20)--(1.15,1.20);
+\node[atom,fill=blue] at (-1.15,1.20) {};
+\node[atom,fill=orange] at (1.15,1.20) {};
+\fill[ink] (0,1.20) circle (1.6pt) node[above=1pt,font=\scriptsize] {CM};
+\fill[teal] (0.28,0.50) circle (2.5pt);
+\draw[-{Stealth[length=1.7mm]},blue,line width=0.9pt] (0,1.10)--(0.27,0.59)
+  node[midway,left,font=\scriptsize] {$\mathbf x$};
+\draw[-{Stealth[length=1.7mm]},orange,line width=0.9pt] (-1.04,1.64)--(1.04,1.64)
+  node[midway,above,font=\scriptsize] {$\mathbf R$};
+\node[font=\scriptsize,above=2pt] at (-1.15,1.20) {$A$};
+\node[font=\scriptsize,above=2pt] at (1.15,1.20) {$B$};
+\node[formula] at (0,-0.22)
+  {$P(\mathbf x,\mathbf R)=|\Psi(\mathbf x,\mathbf R)|^2$};
+\node[detail] at (0,-1.02)
+  {$\mathbf x\in\mathbb R^3$ and $\mathbf R\in\mathbb R^3$: six internal coordinates before rotational reduction.};
+
+% C: retain electronic coordinate and integrate over nuclear relative motion.
+\node[panel,fill=orange!5] (marginal) at (5.0,0.45) {};
+\node[title,text=orange] at (5.0,2.28) {C. Electronic marginal};
+\draw[-{Stealth[length=1.7mm]},ink!72,line width=0.8pt] (4.28,0.52)--(4.88,0.52)
+  node[right,font=\scriptsize] {$x$};
+\draw[-{Stealth[length=1.7mm]},ink!72,line width=0.8pt] (4.28,0.52)--(4.28,1.10)
+  node[above,font=\scriptsize] {$y$};
+\node[font=\scriptsize,align=left,text=ink!78] at (5.35,0.86)
+  {retain $\mathbf x$\\integrate $\mathbf R$};
+\node[formula] at (5.0,-0.22)
+  {$\rho_e(\mathbf x)=\displaystyle\int d^3\mathbf R\,P(\mathbf x,\mathbf R)$};
+\node[detail] at (5.0,-1.02)
+  {Integration removes the explicit nuclear coordinates.};
+
+\end{tikzpicture}
+\end{document}

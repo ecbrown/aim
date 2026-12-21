@@ -1,0 +1,115 @@
+% Copyright (C) 2026 Eric C. Brown
+% Orthographic projections of the exact ideal vertices in test_sym_polyhedral.c.
+% Dodecahedron: (±1,±1,±1) and cyclic permutations of (0,±1/phi,±phi).
+% Tetrahedron: (1,1,1), (1,-1,-1), (-1,1,-1), (-1,-1,1).
+% Project along normalized (0.522190,0.005379,0.852812); dashed edges face away from the viewer.
+\documentclass[tikz,border=6pt]{standalone}
+\usepackage{amsmath,amssymb,xcolor}
+\definecolor{ink}{HTML}{172B3B}
+\definecolor{teal}{HTML}{0B6B67}
+\definecolor{blue}{HTML}{265589}
+\input{../fonts.tex}
+\begin{document}
+\begin{tikzpicture}[font=\small,every node/.style={text=ink},
+    front/.style={teal,line width=1.15pt,line cap=round},
+    rear/.style={ink!35,line width=.55pt,densely dashed},
+    nodefront/.style={fill=teal,draw=white,line width=.45pt},
+    noderear/.style={fill=white,draw=ink!40,line width=.45pt}]
+  \begin{scope}[shift={(-3.05,0)}]
+    \coordinate (v0) at (1.2371,-0.4242);
+    \coordinate (v1) at (1.2371,-1.7297);
+    \coordinate (v2) at (-1.2628,-0.4022);
+    \coordinate (v3) at (-1.2628,-1.7078);
+    \coordinate (v4) at (1.2628,1.7078);
+    \coordinate (v5) at (1.2628,0.4022);
+    \coordinate (v6) at (-1.2371,1.7297);
+    \coordinate (v7) at (-1.2371,0.4242);
+    \coordinate (v8) at (0.7725,1.0494);
+    \coordinate (v9) at (0.7725,-1.0630);
+    \coordinate (v10) at (-0.7725,1.0630);
+    \coordinate (v11) at (-0.7725,-1.0494);
+    \coordinate (v12) at (-0.0208,-1.3213);
+    \coordinate (v13) at (0.0208,2.1282);
+    \coordinate (v14) at (-0.0208,-2.1282);
+    \coordinate (v15) at (0.0208,1.3213);
+    \coordinate (v16) at (2.0145,-0.6766);
+    \coordinate (v17) at (-2.0304,-0.6410);
+    \coordinate (v18) at (2.0304,0.6410);
+    \coordinate (v19) at (-2.0145,0.6766);
+    \draw[rear] (v0)--(v8);
+    \draw[rear] (v0)--(v12);
+    \draw[rear] (v0)--(v16);
+    \draw[rear] (v2)--(v10);
+    \draw[rear] (v2)--(v12);
+    \draw[rear] (v2)--(v17);
+    \draw[rear] (v4)--(v8);
+    \draw[rear] (v6)--(v10);
+    \draw[rear] (v8)--(v10);
+    \draw[rear] (v12)--(v14);
+    \draw[front] (v1)--(v9);
+    \draw[front] (v1)--(v14);
+    \draw[front] (v1)--(v16);
+    \draw[front] (v3)--(v11);
+    \draw[front] (v3)--(v14);
+    \draw[front] (v3)--(v17);
+    \draw[front] (v4)--(v13);
+    \draw[front] (v4)--(v18);
+    \draw[front] (v5)--(v9);
+    \draw[front] (v5)--(v15);
+    \draw[front] (v5)--(v18);
+    \draw[front] (v6)--(v13);
+    \draw[front] (v6)--(v19);
+    \draw[front] (v7)--(v11);
+    \draw[front] (v7)--(v15);
+    \draw[front] (v7)--(v19);
+    \draw[front] (v9)--(v11);
+    \draw[front] (v13)--(v15);
+    \draw[front] (v16)--(v18);
+    \draw[front] (v17)--(v19);
+    \filldraw[noderear] (v8) circle (2.2pt);
+    \filldraw[noderear] (v0) circle (2.2pt);
+    \filldraw[noderear] (v10) circle (2.2pt);
+    \filldraw[noderear] (v12) circle (2.2pt);
+    \filldraw[noderear] (v2) circle (2.2pt);
+    \filldraw[nodefront] (v4) circle (2.2pt);
+    \filldraw[nodefront] (v16) circle (2.2pt);
+    \filldraw[nodefront] (v6) circle (2.2pt);
+    \filldraw[nodefront] (v14) circle (2.2pt);
+    \filldraw[nodefront] (v17) circle (2.2pt);
+    \filldraw[nodefront] (v18) circle (2.2pt);
+    \filldraw[nodefront] (v13) circle (2.2pt);
+    \filldraw[nodefront] (v1) circle (2.2pt);
+    \filldraw[nodefront] (v19) circle (2.2pt);
+    \filldraw[nodefront] (v3) circle (2.2pt);
+    \filldraw[nodefront] (v5) circle (2.2pt);
+    \filldraw[nodefront] (v15) circle (2.2pt);
+    \filldraw[nodefront] (v9) circle (2.2pt);
+    \filldraw[nodefront] (v7) circle (2.2pt);
+    \filldraw[nodefront] (v11) circle (2.2pt);
+    \node[font=\bfseries] at (0,2.65) {Dodecahedral C$_{20}$};
+    \node[align=center] at (0,-2.75) {$I_h$\quad 120 operations\\60 proper rotations};
+  \end{scope}
+  \begin{scope}[shift={(3.05,0)}]
+    \coordinate (h0) at (-1.3063,0.4479);
+    \coordinate (h1) at (1.3335,1.8034);
+    \coordinate (h2) at (-1.3335,-0.4247);
+    \coordinate (h3) at (1.3063,-1.8266);
+    \draw[rear] (h1)--(h2);
+    \draw[front] (h0)--(h1);
+    \draw[front] (h0)--(h2);
+    \draw[front] (h0)--(h3);
+    \draw[front] (h1)--(h3);
+    \draw[front] (h2)--(h3);
+    \filldraw[nodefront] (h2) circle (2.2pt);
+    \filldraw[nodefront] (h1) circle (2.2pt);
+    \filldraw[nodefront] (h3) circle (2.2pt);
+    \filldraw[nodefront] (h0) circle (2.2pt);
+    % The centre is the carbon; four vertices are hydrogen positions.
+    \foreach \i in {0,1,2,3}{\draw[blue,line width=.9pt] (0,0)--(h\i);}
+    \foreach \i in {0,1,2,3}{\filldraw[fill=white,draw=blue,line width=.75pt] (h\i) circle (2.6pt);}
+    \filldraw[fill=blue,draw=white,line width=.6pt] (0,0) circle (4pt);
+    \node[font=\bfseries] at (0,2.65) {Tetrahedral CH$_4$};
+    \node[align=center] at (0,-2.75) {$T_d$\quad 24 operations\\12 proper rotations};
+  \end{scope}
+\end{tikzpicture}
+\end{document}
