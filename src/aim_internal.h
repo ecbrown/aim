@@ -480,6 +480,15 @@ AIM_INTERNAL int32_t aim_scf_hf_energy_change_ao(
     const double *delta_pa, const double *delta_pb,
     const double *Fa_base_ao, const double *Fb_base_ao, double *delta_energy_out);
 
+/* Decide whether the signed analytic chart increment is trustworthy when the independently
+ * recomputed total-energy subtraction is rounded near zero. direct_comparable is true only
+ * when both total energies used the same active integral-symmetry subgroup. */
+AIM_INTERNAL int32_t aim_scf_hf_trial_delta_accept(
+    size_t nn, double base_energy, double trial_energy,
+    double base_abs_terms, double trial_abs_terms,
+    double stable_energy_change, double predicted_reduction, int direct_comparable,
+    int32_t *accepted_out, double *direct_roundoff_out, double *ratio_out);
+
 struct aim_wfn {
     int32_t  wfx_state;
     int32_t  wfx_density_kind;

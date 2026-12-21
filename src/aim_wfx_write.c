@@ -1208,7 +1208,7 @@ aim_wfn *aim_wfn_create_raw_prims_i64(
 static int32_t aim_scf_build_jk(
     aim_ctx *ctx, const aim_ints *ints, const aim_ints_sym *sym, aim_scf_sym_report *rep, int32_t n_dm, size_t nn,
     const double *D, double tau, double *J, double *K,
-    int32_t *active_ops_out, double *density_defect_out)
+    int32_t *active_ops_out, double *density_defect_out, uint8_t *active_mask_out)
 {
     int32_t rc = AIM_OK;
     ++rep->n_builds;
@@ -1217,11 +1217,16 @@ static int32_t aim_scf_build_jk(
     double defect = 0.0;
     if (active_ops_out) *active_ops_out = n_act;
     if (density_defect_out) *density_defect_out = defect;
+    if (active_mask_out) {
+        memset(active_mask_out, 0, AIM_SYM_MAX_OPS * sizeof(*active_mask_out));
+        active_mask_out[0] = 1;
+    }
     if (sym && rep->block_check != 0) {
         n_act = aim_ints_sym_select(sym, n_dm, D, AIM_SCF_SYM_DENSITY_TOL, act, &defect);
         if (n_act < 0) return n_act;
         if (active_ops_out) *active_ops_out = n_act;
         if (density_defect_out) *density_defect_out = defect;
+        if (active_mask_out) memcpy(active_mask_out, act, (size_t)aim_ints_sym_n_ops(sym) * sizeof(*active_mask_out));
     }
     /* operations that move no shell leave the quartets where they are: with only those, the build is the C1 build */
     if (n_act > 1 && aim_ints_sym_n_perm(sym, act) > 1) {
@@ -1252,6 +1257,10 @@ static int32_t aim_scf_build_jk(
                 snprintf(rep->label, sizeof(rep->label), "%s", "C1");
                 n_act = 1;
                 if (active_ops_out) *active_ops_out = n_act;
+                if (active_mask_out) {
+                    memset(active_mask_out, 0, AIM_SYM_MAX_OPS * sizeof(*active_mask_out));
+                    active_mask_out[0] = 1;
+                }
             }
         }
         if (n_act > 1) {
@@ -1263,6 +1272,13 @@ static int32_t aim_scf_build_jk(
             rep->quartets_equivalent += c.n_equivalent;
             return AIM_OK;
         }
+    }
+    /* The direct fallback below is a C1 build, including a selected subgroup that moves
+     * no shell. Record the group that actually formed J/K, not just the density stabilizer. */
+    if (active_ops_out) *active_ops_out = 1;
+    if (active_mask_out) {
+        memset(active_mask_out, 0, AIM_SYM_MAX_OPS * sizeof(*active_mask_out));
+        active_mask_out[0] = 1;
     }
     aim_ints_stats st;
     memset(&st, 0, sizeof(st));
@@ -1552,13 +1568,17 @@ AIM_INTERNAL int32_t aim_scf_hf_energy_change_ao(
     return isfinite(delta_energy) ? AIM_OK : AIM_ERR_PRECISION;
 }
 
+static double aim_scf_hf_energy_contraction_abs_terms(
+    int32_t n_dm, size_t nn, const double *D, const double *H, const double *Fa, const double *Fb);
+
 static int32_t aim_scf_trial_energy(
     aim_ctx *ctx, const aim_ints *ints, const aim_ints_sym *sym, aim_scf_sym_report *rep,
     int32_t nao, int32_t m, int32_t n_closed, int32_t n_open,
     const double *H, const double *C, double *energy_out,
     const double *C_base, const double *delta_rotation,
     const double *Fa_base_mo, const double *Fb_base_mo, double *delta_energy_out,
-    double *energy_abs_terms_out, int32_t *active_ops_out, double *density_defect_out)
+    double *energy_abs_terms_out, int32_t *active_ops_out, double *density_defect_out,
+    uint8_t *active_mask_out)
 {
     if (!ints || !rep || !H || !C || !energy_out || nao < 1 || m < 1) return AIM_ERR_ARG;
     const int want_delta = delta_energy_out != NULL;
@@ -1598,7 +1618,7 @@ static int32_t aim_scf_trial_energy(
     }
     if (rc == AIM_OK)
         rc = aim_scf_build_jk(ctx, ints, sym, rep, n_dm, nn, D, 0.0, J, K,
-                              active_ops_out, density_defect_out);
+                              active_ops_out, density_defect_out, active_mask_out);
     const int32_t nn_i = (int32_t)nn;
     if (rc == AIM_OK) {
         for (size_t u = 0; u < nn; ++u) {
@@ -1626,21 +1646,8 @@ static int32_t aim_scf_trial_energy(
             if (!isfinite(*energy_out)) rc = AIM_ERR_RANGE;
         }
     }
-    if (rc == AIM_OK && energy_abs_terms_out) {
-        long double sum = 0.0L;
-        for (size_t ij = 0; ij < nn; ++ij) {
-            if (n_dm == 1) {
-                sum += fabsl((long double)D[ij] * (long double)Fa[ij]);
-                sum += fabsl((long double)D[ij] * (long double)H[ij]);
-            } else {
-                sum += 0.5L * fabsl((long double)D[ij] * (long double)Fa[ij]);
-                sum += 0.5L * fabsl((long double)D[ij] * (long double)H[ij]);
-                sum += 0.5L * fabsl((long double)D[nn + ij] * (long double)Fb[ij]);
-                sum += 0.5L * fabsl((long double)D[nn + ij] * (long double)H[ij]);
-            }
-        }
-        *energy_abs_terms_out = (double)sum;
-    }
+    if (rc == AIM_OK && energy_abs_terms_out)
+        *energy_abs_terms_out = aim_scf_hf_energy_contraction_abs_terms(n_dm, nn, D, H, Fa, Fb);
     if (rc == AIM_OK && want_delta) {
         rc = aim_dgemm(0, 0, nao, m, nao, 1.0, Fa, C_base, 0.0, transform_work);
         if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, nao, 1.0, C_base, transform_work, 0.0, Fa_trial_mo);
@@ -2733,12 +2740,10 @@ static int32_t aim_scf_rohf_density_certificate(
     int32_t n_closed, int32_t n_open, const double *C_ao_major,
     double *alpha_defect_out, double *beta_defect_out);
 
-/* Define AIM_NATIVE_SCF_DELTA_DIAGNOSTIC only for a focused diagnostic build.
- * The output is limited to the compact 30-AO, three-closed-pair Li2 control. */
-#if defined(AIM_NATIVE_SCF_DELTA_DIAGNOSTIC)
-static double aim_scf_delta_diag_abs_terms(
+static double aim_scf_hf_energy_contraction_abs_terms(
     int32_t n_dm, size_t nn, const double *D, const double *H, const double *Fa, const double *Fb)
 {
+    if ((n_dm != 1 && n_dm != 2) || nn == 0 || !D || !H || !Fa || !Fb) return NAN;
     long double sum = 0.0L;
     for (size_t ij = 0; ij < nn; ++ij) {
         if (n_dm == 1) {
@@ -2751,24 +2756,70 @@ static double aim_scf_delta_diag_abs_terms(
             sum += 0.5L * fabsl((long double)D[nn + ij] * (long double)Fb[ij]);
         }
     }
-    return (double)sum;
+    /* Bound the long-double products/sum as well, then round the result upward to binary64. */
+    const long double operations = (n_dm == 1 ? 4.0L : 8.0L) * (long double)nn + 2.0L;
+    const long double neps = operations * (long double)LDBL_EPSILON;
+    if (!(neps < 0.25L) || !isfinite(sum)) return INFINITY;
+    const long double upper = sum / (1.0L - 2.0L * neps);
+    if (!(upper >= 0.0L) || upper > (long double)DBL_MAX) return INFINITY;
+    double result = (double)upper;
+    if ((long double)result < upper) result = nextafter(result, INFINITY);
+    return result;
 }
 
-static double aim_scf_delta_diag_dot_bound(size_t nn, double sum_abs, double energy)
+/* This envelope covers final double dot products and their additions. It does not claim a
+ * universal bound for integral recurrence or J/K construction error. */
+static double aim_scf_hf_energy_dot_roundoff(size_t nn, double sum_abs, double energy)
 {
-    const double operations = (double)nn + 2.0;
+    /* Each dot has rounded products and rounded accumulation; allow both for every term. */
+    const double operations = 2.0 * (double)nn + 4.0;
     const double neps = operations * DBL_EPSILON;
     const double gamma = neps < 0.5 ? neps / (1.0 - neps) : INFINITY;
-    return gamma * sum_abs + 4.0 * DBL_EPSILON * (sum_abs + fabs(energy));
+    const double bound = gamma * sum_abs + 4.0 * DBL_EPSILON * (sum_abs + fabs(energy));
+    return isfinite(bound) ? nextafter(bound, INFINITY) : INFINITY;
 }
 
-static int32_t aim_scf_delta_diag_chart_density(
+int32_t aim_scf_hf_trial_delta_accept(
+    size_t nn, double base_energy, double trial_energy,
+    double base_abs_terms, double trial_abs_terms,
+    double stable_energy_change, double predicted_reduction, int direct_comparable,
+    int32_t *accepted_out, double *direct_roundoff_out, double *ratio_out)
+{
+    if (nn == 0 || (direct_comparable != 0 && direct_comparable != 1) ||
+        !accepted_out || !direct_roundoff_out || !ratio_out)
+        return AIM_ERR_ARG;
+    if (!isfinite(base_energy) || !isfinite(trial_energy) ||
+        !(base_abs_terms >= 0.0) || !(trial_abs_terms >= 0.0) ||
+        !isfinite(base_abs_terms) || !isfinite(trial_abs_terms) || !isfinite(stable_energy_change) ||
+        !isfinite(predicted_reduction))
+        return AIM_ERR_PRECISION;
+    const double base_bound = aim_scf_hf_energy_dot_roundoff(nn, base_abs_terms, base_energy);
+    const double trial_bound = aim_scf_hf_energy_dot_roundoff(nn, trial_abs_terms, trial_energy);
+    const double direct_roundoff = base_bound + trial_bound;
+    const double actual_reduction = base_energy - trial_energy;
+    const double ratio = -stable_energy_change / predicted_reduction;
+    if (!isfinite(direct_roundoff) || !isfinite(actual_reduction) || !isfinite(ratio))
+        return AIM_ERR_PRECISION;
+    const double disagreement = fabs(actual_reduction + stable_energy_change);
+    const int sign_conflict =
+        (actual_reduction > 0.0 && stable_energy_change > 0.0) ||
+        (actual_reduction < 0.0 && stable_energy_change < 0.0);
+    const int resolved_conflict = direct_comparable && sign_conflict && disagreement > direct_roundoff;
+    *accepted_out = (ratio > 0.1 && stable_energy_change < 0.0 && !resolved_conflict) ? 1 : 0;
+    *direct_roundoff_out = direct_roundoff;
+    *ratio_out = ratio;
+    return AIM_OK;
+}
+
+static int32_t aim_scf_hf_chart_density_increment_ao(
     int32_t nao, int32_t m, int32_t n_closed, int32_t n_open,
     const double *C, const double *Ctrial, const double *delta_rotation, const double *Dbase,
     double *delta_pa_ao, double *delta_pb_ao, double *chart_defect_out)
 {
     if (!C || !Ctrial || !delta_rotation || !Dbase || !delta_pa_ao || !delta_pb_ao ||
-        !chart_defect_out || nao < 1 || m < 1) return AIM_ERR_ARG;
+        !chart_defect_out || nao < 1 || m < 1 || m > nao ||
+        n_closed < 0 || n_open < 0 || n_closed > m || n_open > m - n_closed) return AIM_ERR_ARG;
+    if ((size_t)nao > SIZE_MAX / (size_t)nao) return AIM_ERR_RANGE;
     const size_t mm = (size_t)m * (size_t)m;
     const size_t nn = (size_t)nao * (size_t)nao;
     const size_t nm = (size_t)nao * (size_t)m;
@@ -2802,7 +2853,7 @@ static int32_t aim_scf_delta_diag_chart_density(
     if (rc == AIM_OK && n_open > 0) rc = aim_dgemm(0, 1, nao, nao, m, 1.0, tmp, C, 0.0, delta_pb_ao);
     if (rc == AIM_OK && n_open == 0) memset(delta_pb_ao, 0, (size_t)nao * (size_t)nao * sizeof(double));
     if (rc == AIM_OK) {
-        double defect = 0.0;
+        double defect = 0.0, scale = 1.0;
         for (int32_t mu = 0; mu < nao; ++mu) {
             for (int32_t nu = 0; nu < nao; ++nu) {
                 const size_t ij = (size_t)mu * (size_t)nao + (size_t)nu;
@@ -2811,24 +2862,29 @@ static int32_t aim_scf_delta_diag_chart_density(
                     trial_a += Ctrial[(size_t)mu * (size_t)m + (size_t)p] *
                                Ctrial[(size_t)nu * (size_t)m + (size_t)p];
                 defect = fmax(defect, fabs((trial_a - Dbase[ij]) - delta_pa_ao[ij]));
+                scale = fmax(scale, fmax(fabs(trial_a), fabs(Dbase[ij])));
                 if (n_open > 0) {
                     for (int32_t p = 0; p < n_closed; ++p)
                         trial_b += Ctrial[(size_t)mu * (size_t)m + (size_t)p] *
                                    Ctrial[(size_t)nu * (size_t)m + (size_t)p];
                     defect = fmax(defect, fabs((trial_b - Dbase[nn + ij]) - delta_pb_ao[ij]));
+                    scale = fmax(scale, fmax(fabs(trial_b), fabs(Dbase[nn + ij])));
                 }
             }
         }
         *chart_defect_out = defect;
+        if (defect > 64.0 * DBL_EPSILON * (double)(m + 1) * scale) rc = AIM_ERR_PRECISION;
     }
     free(work);
     return rc;
 }
 
-static int32_t aim_scf_delta_diag_c1_base_fock(
-    aim_ctx *ctx, const aim_ints *ints, int32_t nao, int32_t n_open,
+static int32_t aim_scf_hf_c1_base_fock(
+    aim_ctx *ctx, const aim_ints *ints, aim_scf_sym_report *rep, int32_t nao, int32_t n_open,
     const double *D, const double *H, double *Fa, double *Fb)
 {
+    if (!ints || !rep || !D || !H || !Fa || !Fb || nao < 1 || n_open < 0) return AIM_ERR_ARG;
+    if ((size_t)nao > SIZE_MAX / (size_t)nao) return AIM_ERR_RANGE;
     const size_t nn = (size_t)nao * (size_t)nao;
     const int32_t n_dm = (n_open > 0) ? 2 : 1;
     if (nn > SIZE_MAX / (2u * (size_t)n_dm * sizeof(double))) return AIM_ERR_RANGE;
@@ -2836,8 +2892,13 @@ static int32_t aim_scf_delta_diag_c1_base_fock(
     if (!work) return AIM_ERR_NOMEM;
     double *J = work;
     double *K = work + (size_t)n_dm * nn;
-    int32_t rc = aim_ints_jk(ctx, ints, n_dm, D, 0.0, J, K, NULL);
+    aim_ints_stats stats;
+    memset(&stats, 0, sizeof(stats));
+    ++rep->n_builds;
+    int32_t rc = aim_ints_jk(ctx, ints, n_dm, D, 0.0, J, K, &stats);
     if (rc == AIM_OK) {
+        rep->quartets_computed += stats.n_quartets - stats.n_screened;
+        rep->quartets_equivalent += stats.n_quartets - stats.n_screened;
         for (size_t ij = 0; ij < nn; ++ij) {
             if (n_dm == 1) {
                 Fa[ij] = H[ij] + 2.0 * J[ij] - K[ij];
@@ -2852,11 +2913,15 @@ static int32_t aim_scf_delta_diag_c1_base_fock(
     return rc;
 }
 
-static int32_t aim_scf_delta_diag_ao_change(
-    aim_ctx *ctx, const aim_ints *ints, int32_t nao, int32_t m, int32_t n_closed, int32_t n_open,
+static int32_t aim_scf_hf_ao_chart_energy_change(
+    aim_ctx *ctx, const aim_ints *ints, aim_scf_sym_report *rep,
+    int32_t nao, int32_t m, int32_t n_closed, int32_t n_open,
     const double *Dbase, const double *H, const double *C, const double *Ctrial,
     const double *delta_rotation, double *delta_energy_out, double *chart_defect_out)
 {
+    if (!Dbase || !H || !C || !Ctrial || !delta_rotation || !delta_energy_out ||
+        !chart_defect_out || nao < 1 || m < 1) return AIM_ERR_ARG;
+    if ((size_t)nao > SIZE_MAX / (size_t)nao) return AIM_ERR_RANGE;
     const size_t nn = (size_t)nao * (size_t)nao;
     if (nn > SIZE_MAX / (4u * sizeof(double))) return AIM_ERR_RANGE;
     double *work = (double *)calloc(4u * nn, sizeof(double));
@@ -2865,17 +2930,16 @@ static int32_t aim_scf_delta_diag_ao_change(
     double *delta_pb = delta_pa + nn;
     double *Fa = work + 2u * nn;
     double *Fb = Fa + nn;
-    int32_t rc = aim_scf_delta_diag_chart_density(
+    int32_t rc = aim_scf_hf_chart_density_increment_ao(
         nao, m, n_closed, n_open,
         C, Ctrial, delta_rotation, Dbase, delta_pa, delta_pb, chart_defect_out);
-    if (rc == AIM_OK) rc = aim_scf_delta_diag_c1_base_fock(ctx, ints, nao, n_open, Dbase, H, Fa, Fb);
+    if (rc == AIM_OK) rc = aim_scf_hf_c1_base_fock(ctx, ints, rep, nao, n_open, Dbase, H, Fa, Fb);
     if (rc == AIM_OK)
         rc = aim_scf_hf_energy_change_ao(
             ctx, ints, nao, n_closed, n_open, delta_pa, delta_pb, Fa, Fb, delta_energy_out);
     free(work);
     return rc;
 }
-#endif
 
 static int aim_geometry_scf_newton(
     aim_ctx *ctx, const aim_ints *ints, const aim_ints_sym *sym, aim_scf_sym_report *rep,
@@ -3124,7 +3188,7 @@ static int aim_geometry_scf_newton(
     }
     if (nrot == 0) {
         rc = aim_scf_trial_energy(ctx, ints, sym, rep, nao, m, n_closed, n_open, H, C, e_out,
-                                  NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+                                  NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
         if (rc != AIM_OK) goto out;
         for (int32_t mu = 0; mu < nao; ++mu)
             memcpy(C_out + (size_t)mu * n, C + (size_t)mu * (size_t)m, (size_t)m * sizeof(double));
@@ -3162,11 +3226,10 @@ static int aim_geometry_scf_newton(
     }
 
     for (int32_t iter = 0; iter < max_iter; ++iter) {
-#if defined(AIM_NATIVE_SCF_DELTA_DIAGNOSTIC)
         int32_t base_active_ops = 1;
         double base_density_defect = 0.0;
         double base_energy_abs_terms = NAN;
-#endif
+        uint8_t base_active_mask[AIM_SYM_MAX_OPS] = {0};
         failure_stage = "occupied density construction";
         rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, U, 0.0, C);
         if (rc != AIM_OK) goto out;
@@ -3178,12 +3241,8 @@ static int aim_geometry_scf_newton(
             rc = aim_dgemm(1, 0, nao, nao, n_closed, 1.0, occ_rows, occ_rows, 0.0, D + nn);
         if (rc != AIM_OK) goto out;
         failure_stage = "Coulomb/exchange build";
-#if defined(AIM_NATIVE_SCF_DELTA_DIAGNOSTIC)
         rc = aim_scf_build_jk(ctx, ints, sym, rep, n_dm, nn, D, 0.0, J, K,
-                              &base_active_ops, &base_density_defect);
-#else
-        rc = aim_scf_build_jk(ctx, ints, sym, rep, n_dm, nn, D, 0.0, J, K, NULL, NULL);
-#endif
+                              &base_active_ops, &base_density_defect, base_active_mask);
         if (rc != AIM_OK) goto out;
         failure_stage = "Fock contraction and energy";
         for (size_t i = 0; i < nn; ++i) {
@@ -3210,9 +3269,7 @@ static int aim_geometry_scf_newton(
         if (rc != AIM_OK) goto out;
         const double energy = (n_dm == 1) ? dh + ea : 0.5 * (dh + ea + eb);
         if (!isfinite(energy)) { rc = AIM_ERR_PRECISION; goto out; }
-#if defined(AIM_NATIVE_SCF_DELTA_DIAGNOSTIC)
-        base_energy_abs_terms = aim_scf_delta_diag_abs_terms(n_dm, nn, D, H, Fa, Fb);
-#endif
+        base_energy_abs_terms = aim_scf_hf_energy_contraction_abs_terms(n_dm, nn, D, H, Fa, Fb);
 
         rc = aim_dgemm(0, 0, nao, m, nao, 1.0, Fa, C, 0.0, T1);
         if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, nao, 1.0, C, T1, 0.0, Fa_mo);
@@ -3344,7 +3401,7 @@ static int aim_geometry_scf_newton(
                 if (rc != AIM_OK) goto out;
                 double escape_energy = 0.0;
                 rc = aim_scf_trial_energy(ctx, ints, sym, rep, nao, m, n_closed, n_open, H, Ctrial,
-                                          &escape_energy, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+                                          &escape_energy, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
                 if (rc != AIM_OK) goto out;
                 if (escape_energy < energy - 64.0 * DBL_EPSILON * fmax(1.0, fabs(energy))) {
                     memcpy(U, Utrial, mm * sizeof(double));
@@ -3437,61 +3494,76 @@ static int aim_geometry_scf_newton(
         if (rc != AIM_OK) goto out;
         double trial_energy = 0.0;
         double stable_energy_change = NAN;
-#if defined(AIM_NATIVE_SCF_DELTA_DIAGNOSTIC)
         double trial_energy_abs_terms = NAN;
         int32_t trial_active_ops = 1;
         double trial_density_defect = 0.0;
+        uint8_t trial_active_mask[AIM_SYM_MAX_OPS] = {0};
         failure_stage = "trial Fock energy";
         rc = aim_scf_trial_energy(ctx, ints, sym, rep, nao, m, n_closed, n_open, H, Ctrial, &trial_energy,
                                   C, delta_rotation, Fa_mo, Fb_mo, &stable_energy_change,
-                                  &trial_energy_abs_terms, &trial_active_ops, &trial_density_defect);
-#else
-        failure_stage = "trial Fock energy";
-        rc = aim_scf_trial_energy(ctx, ints, sym, rep, nao, m, n_closed, n_open, H, Ctrial, &trial_energy,
-                                  C, delta_rotation, Fa_mo, Fb_mo, &stable_energy_change, NULL, NULL, NULL);
-#endif
+                                  &trial_energy_abs_terms, &trial_active_ops, &trial_density_defect, trial_active_mask);
         if (rc != AIM_OK) goto out;
-        const double stable_reduction = -stable_energy_change;
-        const double ratio = stable_reduction / report.predicted_reduction;
-        if (!isfinite(ratio)) { rc = AIM_ERR_PRECISION; goto out; }
         last_trial_energy = trial_energy;
         last_actual_reduction = energy - trial_energy;
+#if defined(AIM_NATIVE_SCF_DELTA_DIAGNOSTIC)
+        const double mo_energy_change = stable_energy_change;
+#endif
+        double ao_energy_change = NAN, chart_defect = NAN;
+        int32_t ao_delta_rc = AIM_OK;
+        const int32_t n_active_sym_ops = sym ? aim_ints_sym_n_ops(sym) : 1;
+        const int active_group_same =
+            (n_active_sym_ops > 0 && n_active_sym_ops <= AIM_SYM_MAX_OPS &&
+             memcmp(base_active_mask, trial_active_mask, (size_t)n_active_sym_ops) == 0);
+        const int mo_sign_conflict =
+            (last_actual_reduction > 0.0 && stable_energy_change > 0.0) ||
+            (last_actual_reduction < 0.0 && stable_energy_change < 0.0);
+        if (!active_group_same && mo_sign_conflict) {
+            /* A changing symmetry subgroup makes the two reduced Fock builds a poor basis
+             * for comparing tiny energy increments. Re-evaluate this chart step in C1. */
+            failure_stage = "C1 analytic energy increment";
+            ao_delta_rc = aim_scf_hf_ao_chart_energy_change(
+                ctx, ints, rep, nao, m, n_closed, n_open, D, H, C, Ctrial, delta_rotation,
+                &ao_energy_change, &chart_defect);
+            if (ao_delta_rc != AIM_OK) { rc = ao_delta_rc; goto out; }
+            stable_energy_change = ao_energy_change;
+        }
+        double ratio = NAN;
+        double direct_energy_roundoff = NAN;
+        failure_stage = "trial energy resolution check";
+        rc = aim_scf_hf_trial_delta_accept(
+            nn, energy, trial_energy, base_energy_abs_terms, trial_energy_abs_terms,
+            stable_energy_change, report.predicted_reduction, active_group_same,
+            &last_trial_accepted, &direct_energy_roundoff, &ratio);
+        if (rc != AIM_OK) goto out;
         last_stable_energy_change = stable_energy_change;
         last_energy_ratio = ratio;
-        const double direct_energy_roundoff = 16.0 * DBL_EPSILON *
-            fmax(1.0, fmax(fabs(energy), fabs(trial_energy)));
-        const int direct_energy_resolved = fabs(last_actual_reduction) > direct_energy_roundoff;
-        last_trial_accepted = (ratio > 0.1 && stable_energy_change < 0.0 &&
-                               (!direct_energy_resolved || last_actual_reduction > 0.0));
 #if defined(AIM_NATIVE_SCF_DELTA_DIAGNOSTIC)
         if (!delta_diagnostic_emitted && nao == 30 && n_closed == 3 && n_open == 0 &&
-            stable_energy_change < 0.0 && last_actual_reduction < 0.0) {
+            mo_energy_change < 0.0 && last_actual_reduction < 0.0) {
             delta_diagnostic_emitted = 1;
-            double ao_energy_change = NAN, chart_defect = NAN;
-            const int32_t ao_diag_rc = aim_scf_delta_diag_ao_change(
-                ctx, ints, nao, m, n_closed, n_open, D, H, C, Ctrial, delta_rotation,
-                &ao_energy_change, &chart_defect);
-            const double base_dot_bound = aim_scf_delta_diag_dot_bound(nn, base_energy_abs_terms, energy);
-            const double trial_dot_bound = aim_scf_delta_diag_dot_bound(nn, trial_energy_abs_terms, trial_energy);
-            const double total_dot_bound = base_dot_bound + trial_dot_bound;
+            if (!isfinite(ao_energy_change)) {
+                ao_delta_rc = aim_scf_hf_ao_chart_energy_change(
+                    ctx, ints, rep, nao, m, n_closed, n_open, D, H, C, Ctrial, delta_rotation,
+                    &ao_energy_change, &chart_defect);
+            }
             const double raw_change = trial_energy - energy;
             fprintf(stderr,
-                    "AIM_NATIVE_SCF_DELTA_DIAGNOSTIC stage=%s iter=%d status=%d "
+                    "AIM_NATIVE_SCF_DELTA_DIAGNOSTIC stage=%s iter=%d status=%d group_same=%d "
                     "base_n_act=%d base_density_defect=%.6e trial_n_act=%d trial_density_defect=%.6e "
-                    "E_base=%.17e E_trial=%.17e raw_delta=%.17e mo_delta=%.17e ao_c1_delta=%.17e "
+                    "E_base=%.17e E_trial=%.17e raw_delta=%.17e mo_delta=%.17e used_delta=%.17e ao_c1_delta=%.17e "
                     "raw_minus_mo=%.6e ao_minus_mo=%.6e dot_abs_base=%.6e dot_abs_trial=%.6e "
                     "dot_roundoff_bound=%.6e chart_density_defect=%.6e step_norm=%.6e predicted_reduction=%.6e\n",
-                    failure_stage, (int)iter, (int)ao_diag_rc,
+                    failure_stage, (int)iter, (int)ao_delta_rc, active_group_same,
                     (int)base_active_ops, base_density_defect, (int)trial_active_ops, trial_density_defect,
-                    energy, trial_energy, raw_change, stable_energy_change, ao_energy_change,
-                    raw_change - stable_energy_change, ao_energy_change - stable_energy_change,
-                    base_energy_abs_terms, trial_energy_abs_terms, total_dot_bound, chart_defect,
+                    energy, trial_energy, raw_change, mo_energy_change, stable_energy_change, ao_energy_change,
+                    raw_change - mo_energy_change, ao_energy_change - mo_energy_change,
+                    base_energy_abs_terms, trial_energy_abs_terms, direct_energy_roundoff, chart_defect,
                     report.step_norm, report.predicted_reduction);
         }
 #endif
-        if (ratio < 0.25) radius *= 0.25;
-        else if (ratio > 0.75 && report.boundary_hit) radius = fmin(2.0 * radius, 4.0);
         if (last_trial_accepted) {
+            if (ratio < 0.25) radius *= 0.25;
+            else if (ratio > 0.75 && report.boundary_hit) radius = fmin(2.0 * radius, 4.0);
             if (full_group_target) {
                 memset(Ccert, 0, nn * sizeof(double));
                 for (int32_t mu = 0; mu < nao; ++mu)
@@ -3522,10 +3594,13 @@ static int aim_geometry_scf_newton(
                 }
             }
             memcpy(U, Utrial, mm * sizeof(double));
-        } else if (radius < 1e-10) {
-            failure_stage = "trust radius floor";
-            rc = AIM_ERR_PRECISION;
-            goto out;
+        } else {
+            radius *= 0.25;
+            if (radius < 1e-10) {
+                failure_stage = "trust radius floor";
+                rc = AIM_ERR_PRECISION;
+                goto out;
+            }
         }
         if (!(radius > 0.0) || !isfinite(radius)) { rc = AIM_ERR_PRECISION; goto out; }
     }
@@ -3880,7 +3955,7 @@ static int32_t aim_scf_rohf_effective_fock_ao(
                 }
             }
         }
-        rc = aim_scf_build_jk(ctx, ints, sym, rep, n_dm, nn, D, 0.0, J, K, NULL, NULL);
+        rc = aim_scf_build_jk(ctx, ints, sym, rep, n_dm, nn, D, 0.0, J, K, NULL, NULL, NULL);
     }
     if (rc == AIM_OK) {
         for (size_t i = 0; i < nn; ++i) {
@@ -4211,7 +4286,7 @@ static int aim_geometry_scf_legacy(
         if (rc == AIM_OK && n_dm == 2)
             rc = aim_dgemm(1, 0, nao, nao, n_closed, 1.0, T2, T2, 0.0, D + nn);
         if (rc != AIM_OK) goto out;
-        rc = aim_scf_build_jk(ctx, ints, sym, rep, n_dm, nn, D, AIM_INTS_TAU_DEFAULT, J, K, NULL, NULL);
+        rc = aim_scf_build_jk(ctx, ints, sym, rep, n_dm, nn, D, AIM_INTS_TAU_DEFAULT, J, K, NULL, NULL, NULL);
         if (rc != AIM_OK) goto out;
         const double *Db = (n_dm == 2) ? D + nn : D;
         int32_t nn_i = (int32_t)nn;

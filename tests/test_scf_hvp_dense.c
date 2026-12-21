@@ -246,7 +246,7 @@ static void cayley_delta_rotation(int32_t m, int32_t p, int32_t q, double angle,
 
 static double dense_hf_energy(
     int32_t nao, int32_t m, int32_t n_closed, int32_t n_open,
-    const double *c, const double *h, const double *eri)
+    const double *c, const double *h, const double *eri, double *abs_terms_out)
 {
     const size_t nn = (size_t)nao * (size_t)nao;
     double *work = (double *)calloc(8u * nn, sizeof(double));
@@ -260,10 +260,43 @@ static double dense_hf_energy(
         fa[u] = h[u] + ja[u] + jb[u] - ka[u];
         fb[u] = h[u] + ja[u] + jb[u] - kb[u];
     }
-    const double energy = 0.5 * (dot_matrix(nao, pa, h) + dot_matrix(nao, pa, fa) +
-                                 dot_matrix(nao, pb, h) + dot_matrix(nao, pb, fb));
+    const double d_h_a = dot_matrix(nao, pa, h);
+    const double d_f_a = dot_matrix(nao, pa, fa);
+    const double d_h_b = dot_matrix(nao, pb, h);
+    const double d_f_b = dot_matrix(nao, pb, fb);
+    const double energy = 0.5 * (d_h_a + d_f_a + d_h_b + d_f_b);
+    if (abs_terms_out) {
+        long double sum = 0.0L;
+        for (size_t ij = 0; ij < nn; ++ij)
+            sum += 0.5L * (fabsl((long double)pa[ij] * (long double)h[ij]) +
+                           fabsl((long double)pa[ij] * (long double)fa[ij]) +
+                           fabsl((long double)pb[ij] * (long double)h[ij]) +
+                           fabsl((long double)pb[ij] * (long double)fb[ij]));
+        const long double neps = (12.0L * (long double)nn + 8.0L) * (long double)LDBL_EPSILON;
+        if (!(neps < 0.25L) || !isfinite(sum) || sum > (long double)DBL_MAX) {
+            *abs_terms_out = INFINITY;
+        } else {
+            const long double upper = sum / (1.0L - 2.0L * neps);
+            if (upper > (long double)DBL_MAX) {
+                *abs_terms_out = INFINITY;
+            } else {
+                double rounded = (double)upper;
+                if ((long double)rounded < upper) rounded = nextafter(rounded, INFINITY);
+                *abs_terms_out = rounded;
+            }
+        }
+    }
     free(work);
     return energy;
+}
+
+static double dense_energy_roundoff_bound(size_t nn, double abs_terms, double energy)
+{
+    const double operations = 2.0 * (double)nn + 4.0;
+    const double neps = operations * DBL_EPSILON;
+    const double gamma = neps < 0.5 ? neps / (1.0 - neps) : INFINITY;
+    const double bound = gamma * abs_terms + 4.0 * DBL_EPSILON * (abs_terms + fabs(energy));
+    return isfinite(bound) ? nextafter(bound, INFINITY) : INFINITY;
 }
 
 static long double stable_delta_reference(
@@ -417,8 +450,9 @@ static int check_stable_delta_case(
            label, angle, chart_defect, stable_change, ao_provider_change, ao_dense_double);
     free(ao_work);
 
-    const double e_base = dense_hf_energy(nao, m, n_closed, n_open, c, h, eri);
-    const double e_trial = dense_hf_energy(nao, m, n_closed, n_open, c_trial, h, eri);
+    double e_base_abs_terms = NAN, e_trial_abs_terms = NAN;
+    const double e_base = dense_hf_energy(nao, m, n_closed, n_open, c, h, eri, &e_base_abs_terms);
+    const double e_trial = dense_hf_energy(nao, m, n_closed, n_open, c_trial, h, eri, &e_trial_abs_terms);
     const double direct = e_trial - e_base;
     if (fabs(angle) > 1e-4) {
         const double direct_tol = 1e-12 * fmax(1.0, fabs(stable_change));
@@ -426,11 +460,14 @@ static int check_stable_delta_case(
               "%s resolved direct HF energy difference agrees (direct=%.17e stable=%.17e tol=%.3e)",
               label, direct, stable_change, direct_tol);
     } else {
-        const double direct_roundoff = 32.0 * 2.2204460492503131e-16 *
-            fmax(1.0, fmax(fabs(e_base), fabs(e_trial)));
+        const double direct_roundoff =
+            dense_energy_roundoff_bound(nn, e_base_abs_terms, e_base) +
+            dense_energy_roundoff_bound(nn, e_trial_abs_terms, e_trial);
+        const int direct_conflict =
+            (direct > 0.0 && stable_change < 0.0) || (direct < 0.0 && stable_change > 0.0);
         CHECK(isfinite(e_base) && isfinite(e_trial) &&
-              (fabs(direct) <= direct_roundoff || fabs(direct - stable_change) <= direct_roundoff),
-              "%s tiny-step direct total is either unresolved or agrees with stable delta (direct=%.17e stable=%.17e bound=%.3e)",
+              (!direct_conflict || fabs(direct - stable_change) <= direct_roundoff),
+              "%s tiny-step total-energy sign conflict is below the termwise arithmetic envelope (direct=%.17e stable=%.17e bound=%.3e)",
               label, direct, stable_change, direct_roundoff);
     }
     printf("stable HF delta %-25s angle=%.1e exact=%.17e direct=%.17e\n", label, angle, stable_change, direct);
@@ -814,8 +851,50 @@ done:
     return ok;
 }
 
+static int check_trial_delta_resolution_policy(void)
+{
+    const int failures_before = failures;
+    /* Values retained from the Li2 R=20 iteration-6 diagnostic: the subgroup changed,
+     * total-energy subtraction says +1.27e-12 Ha, while the exact chart increment says
+     * about -1.91e-12 Ha. The termwise envelope is about 2.37e-11 Ha after
+     * counting rounded products as well as accumulation and final additions. */
+    const size_t nn = 900u;
+    const double base_energy = -1.46832799895220045e+01;
+    const double trial_energy = -1.46832799895207380e+01;
+    const double abs_base = 2.941565e+01;
+    const double abs_trial = 2.941565e+01;
+    const double mo_delta = -1.90974244076783486e-12;
+    const double ao_c1_delta = -1.90974314097365178e-12;
+    const double predicted_reduction = 1.909742e-12;
+    int32_t accepted = -1;
+    double bound = NAN, ratio = NAN;
+    int32_t rc = aim_scf_hf_trial_delta_accept(
+        nn, base_energy, trial_energy, abs_base, abs_trial, ao_c1_delta,
+        predicted_reduction, 0, &accepted, &bound, &ratio);
+    CHECK(rc == AIM_OK && accepted == 1 && isfinite(bound) && ratio > 0.1,
+          "changed-subgroup Li2 diagnostic uses the stable C1 chart increment (rc=%d accepted=%d bound=%.3e ratio=%.6f)",
+          (int)rc, (int)accepted, bound, ratio);
+    rc = aim_scf_hf_trial_delta_accept(
+        nn, base_energy, trial_energy, abs_base, abs_trial, mo_delta,
+        predicted_reduction, 1, &accepted, &bound, &ratio);
+    const double observed_disagreement = fabs((base_energy - trial_energy) + mo_delta);
+    CHECK(rc == AIM_OK && accepted == 1 && observed_disagreement < bound,
+          "same-subgroup small-step sign conflict is unresolved by the actual contraction envelope (rc=%d accepted=%d diff=%.3e bound=%.3e)",
+          (int)rc, (int)accepted, observed_disagreement, bound);
+    const double resolved_trial_energy = base_energy + 4.0 * bound;
+    rc = aim_scf_hf_trial_delta_accept(
+        nn, base_energy, resolved_trial_energy, abs_base, abs_trial, mo_delta,
+        predicted_reduction, 1, &accepted, &bound, &ratio);
+    CHECK(rc == AIM_OK && accepted == 0 && ratio > 0.1,
+          "resolved same-subgroup sign conflict rejects the trial despite a favorable analytic ratio (rc=%d accepted=%d diff=%.3e bound=%.3e)",
+          (int)rc, (int)accepted,
+          fabs((base_energy - resolved_trial_energy) + mo_delta), bound);
+    return failures == failures_before;
+}
+
 int main(void)
 {
+    (void)check_trial_delta_resolution_policy();
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
     if (!ctx) {
         fprintf(stderr, "FAIL: create serial context\n");
@@ -829,6 +908,6 @@ int main(void)
     (void)test_case(ctx, "Li high-spin ROHF", 1, &z_li, xyz_li, 2, 1, 1);
     aim_ctx_destroy(ctx);
     if (failures) return 1;
-    puts("PASS: exact RHF/ROHF exponential-chart HVP matches independent dense AO commutator Hessians");
+    puts("PASS: exact RHF/ROHF HVP and stable HF increments match independent dense AO references");
     return 0;
 }

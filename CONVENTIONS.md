@@ -331,8 +331,13 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      $(I-K/2)D=K$, and the occupation projector changes by $\Delta P=DO+OD^t+DOD^t$. The actual energy change is
      $\sum_\sigma\operatorname{Tr}(\Delta P_\sigma F_\sigma)+\frac12\sum_\sigma\operatorname{Tr}(\Delta P_\sigma\Delta F_\sigma)$,
      using the recomputed trial Fock matrices. This avoids cancellation of nearly equal total energies. The ordinary
-     total-energy decrease is also required when its subtraction exceeds the floating-point roundoff guard; the existing
-     trust-ratio, orbital-gradient, orthogonality, stationarity and root checks remain in force.
+     total-energy subtraction is compared only when its sign is resolved by an arithmetic envelope formed from the
+     actual absolute contraction terms and counts for rounded dot products, accumulation and additions. It is directly
+     comparable only when the base and trial Fock builds use the same active integral-symmetry subgroup. If that subgroup
+     changes and the raw subtraction conflicts in sign with the analytic increment, the exact C1 AO chart increment is
+     recomputed from the same current integral handle. A resolved contradictory sign in comparable builds rejects the
+     trial; an unresolved subtraction leaves the signed analytic increment to set the trust ratio. The existing trust-ratio,
+     orbital-gradient, orthogonality, stationarity and root checks remain in force.
    - **Joint scalar GASSCF.** `aim_wfn_run_gasscf_ensemble` uses the joint CI and orbital Newton solver for
      single or multiple state requests. The ordinary `aim_wfn_run_gasscf` still uses the earlier macroiteration
      implementation pending qualification of its result and response interfaces with the joint solver. At fixed
