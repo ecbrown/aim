@@ -452,12 +452,20 @@ int32_t aim_kr_gasscf_symmetry_catalog_create(
     aim_4c_native_span native;
     memset(&native, 0, sizeof(native));
     rc = aim_4c_native_span_build(ctx, n_atoms, nuclear_charges, atom_xyz_bohr, &options, &native);
-    if (rc != AIM_OK) return rc;
+    if (rc != AIM_OK) {
+        aim_error_detail_set("KR symmetry catalog: native RKB span construction failed (status %d)", (int)rc);
+        return rc;
+    }
     if (native.certificate.n_spinors < 2 || native.certificate.n_kramers_pairs != spec->n_kramers_pairs ||
         native.certificate.n_certified_spatial_operations < 1 ||
         native.certificate.n_certified_spatial_operations != native.spatial_group.n_ops ||
         native.double_group.n_elements != 2 * native.spatial_group.n_ops ||
         native.certificate.n_double_group_elements != native.double_group.n_elements) {
+        aim_error_detail_set("KR symmetry catalog: native span certificate mismatch (spinors %d, pairs %d, "
+            "certified spatial %d/%d, double-group elements %d/%d)",
+            (int)native.certificate.n_spinors, (int)native.certificate.n_kramers_pairs,
+            (int)native.certificate.n_certified_spatial_operations, (int)native.spatial_group.n_ops,
+            (int)native.certificate.n_double_group_elements, (int)native.double_group.n_elements);
         aim_4c_native_span_free(&native);
         return AIM_ERR_UNSUPPORTED;
     }
@@ -466,6 +474,10 @@ int32_t aim_kr_gasscf_symmetry_catalog_create(
     aim_sym_rep *rep = NULL;
     rc = aim_sym_double_group_real_irreps(&native.double_group, tolerance, &rep);
     if (rc != AIM_OK) {
+        aim_error_detail_set("KR symmetry catalog: real irrep decomposition failed for %s double group "
+            "with %d elements (status %d, tolerance %.3e)",
+            native.spatial_group.schoenflies[0] ? native.spatial_group.schoenflies : "unnamed",
+            (int)native.double_group.n_elements, (int)rc, tolerance);
         aim_4c_native_span_free(&native);
         return rc;
     }
@@ -481,6 +493,8 @@ int32_t aim_kr_gasscf_symmetry_catalog_create(
         if (!catalog->corepresentation) rc = AIM_ERR_NOMEM;
     }
     if (rc == AIM_OK) catalog->operation_count = native.double_group.n_elements;
+    int32_t central_match_count = 0;
+    int32_t state_count_refusal_count = 0;
     for (int32_t irrep = 0; irrep < n_irrep && rc == AIM_OK; ++irrep) {
         const int32_t dimension = aim_sym_rep_irrep_dim(rep, irrep);
         const int32_t schur = aim_sym_rep_irrep_schur_dim(rep, irrep);
@@ -489,19 +503,31 @@ int32_t aim_kr_gasscf_symmetry_catalog_create(
         if (rc != AIM_OK) break;
         if (!isfinite(central_character) || dimension < 1 ||
             fabs(fabs(central_character / (double)dimension) - 1.0) > 100.0 * tolerance) {
+            aim_error_detail_set("KR symmetry catalog: generated irrep %d has invalid central character "
+                "(dimension %d, character %.17g, tolerance %.3e)",
+                (int)irrep, (int)dimension, central_character, tolerance);
             rc = AIM_ERR_PRECISION;
             break;
         }
         const int32_t central_sign = central_character < 0.0 ? -1 : 1;
         if (central_sign != central_sign_expected) continue;
+        ++central_match_count;
         aim_kr_gasscf_corep_entry *entry = &catalog->corepresentation[catalog->n_corepresentations];
         int32_t partner_count = 0;
         rc = aim_sym_rep_identity(rep, irrep, entry->fingerprint, sizeof(entry->fingerprint),
             entry->corepresentation, sizeof(entry->corepresentation),
             &entry->real_irrep_dimension, &partner_count);
-        if (rc != AIM_OK) break;
+        if (rc != AIM_OK) {
+            aim_error_detail_set("KR symmetry catalog: canonical identity failed for central-sign %d "
+                "irrep %d (dimension %d, Schur dimension %d, status %d)",
+                (int)central_sign, (int)irrep, (int)dimension, (int)schur, (int)rc);
+            break;
+        }
         if (entry->real_irrep_dimension != dimension || partner_count != dimension ||
             schur < 1 || schur > 4 || (schur != 1 && schur != 2 && schur != 4)) {
+            aim_error_detail_set("KR symmetry catalog: inconsistent real irrep identity for irrep %d "
+                "(dimension %d/%d, partner count %d)",
+                (int)irrep, (int)entry->real_irrep_dimension, (int)dimension, (int)partner_count);
             rc = AIM_ERR_PRECISION;
             break;
         }
@@ -516,8 +542,21 @@ int32_t aim_kr_gasscf_symmetry_catalog_create(
         entry->time_reversal_square = tr_square;
         rc = aim_kr_public_corep_state_count(dimension, schur, tr_square, &entry->state_count);
         if (rc == AIM_OK) ++catalog->n_corepresentations;
+        else {
+            ++state_count_refusal_count;
+            aim_error_detail_set("KR symmetry catalog: no supported T-compatible state bundle for "
+                "irrep %d (real dimension %d, Schur dimension %d, T^2 %d, status %d)",
+                (int)irrep, (int)dimension, (int)schur, (int)tr_square, (int)rc);
+        }
     }
-    if (rc == AIM_OK && catalog->n_corepresentations == 0u) rc = AIM_ERR_UNSUPPORTED;
+    if (rc == AIM_OK && catalog->n_corepresentations == 0u) {
+        aim_error_detail_set("KR symmetry catalog: no supported corepresentations in %s double group "
+            "(elements %d, real irreps %d, central sign %d, central matches %d, state-count refusals %d)",
+            native.spatial_group.schoenflies[0] ? native.spatial_group.schoenflies : "unnamed",
+            (int)native.double_group.n_elements, (int)n_irrep, (int)central_sign_expected,
+            (int)central_match_count, (int)state_count_refusal_count);
+        rc = AIM_ERR_UNSUPPORTED;
+    }
     if (rc == AIM_OK) *catalog_out = catalog;
     else aim_kr_gasscf_symmetry_catalog_destroy(catalog);
     aim_sym_rep_destroy(rep);
