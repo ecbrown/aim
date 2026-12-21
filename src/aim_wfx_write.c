@@ -7293,21 +7293,26 @@ static int32_t aim_scf_uhf_seed_channels(
 }
 
 static int32_t aim_scf_uhf_metric_defect(
-    int32_t nao, int32_t nocc, const double *S, const double *C, double *defect_out)
+    int32_t nao, int32_t nocc, int32_t ld_C, const double *S, const double *C, double *defect_out)
 {
-    if (!defect_out || nao < 1 || nocc < 0 || !S || (nocc > 0 && !C)) return AIM_ERR_ARG;
+    if (!defect_out || nao < 1 || nocc < 0 || ld_C < nocc || !S || (nocc > 0 && !C)) return AIM_ERR_ARG;
     *defect_out = 0.0;
     if (nocc == 0) return AIM_OK;
     if ((size_t)nao > SIZE_MAX / (size_t)nocc || (size_t)nocc > SIZE_MAX / (size_t)nocc) return AIM_ERR_RANGE;
     const size_t nsc = (size_t)nao * (size_t)nocc;
     const size_t nocc2 = (size_t)nocc * (size_t)nocc;
-    if (nsc > SIZE_MAX - nocc2 || nsc + nocc2 > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
-    double *work = (double *)calloc(nsc + nocc2, sizeof(double));
+    if (nsc > SIZE_MAX / 2u || 2u * nsc > SIZE_MAX - nocc2 ||
+        2u * nsc + nocc2 > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    double *work = (double *)calloc(2u * nsc + nocc2, sizeof(double));
     if (!work) return AIM_ERR_NOMEM;
-    double *SC = work;
+    double *packed_C = work;
+    double *SC = packed_C + nsc;
     double *overlap = SC + nsc;
-    int32_t rc = aim_dgemm(0, 0, nao, nocc, nao, 1.0, S, C, 0.0, SC);
-    if (rc == AIM_OK) rc = aim_dgemm(1, 0, nocc, nocc, nao, 1.0, C, SC, 0.0, overlap);
+    for (int32_t mu = 0; mu < nao; ++mu)
+        for (int32_t p = 0; p < nocc; ++p)
+            packed_C[(size_t)mu * (size_t)nocc + (size_t)p] = C[(size_t)mu * (size_t)ld_C + (size_t)p];
+    int32_t rc = aim_dgemm(0, 0, nao, nocc, nao, 1.0, S, packed_C, 0.0, SC);
+    if (rc == AIM_OK) rc = aim_dgemm(1, 0, nocc, nocc, nao, 1.0, packed_C, SC, 0.0, overlap);
     if (rc == AIM_OK) {
         for (int32_t p = 0; p < nocc; ++p)
             for (int32_t q = 0; q < nocc; ++q)
@@ -8214,8 +8219,8 @@ static int32_t aim_scf_uhf_newton(
         rc = AIM_ERR_NOMEM; stage = "UHF orbital-frame allocation"; goto uhf_out;
     }
     double alpha_seed_defect = 0.0, beta_seed_defect = 0.0;
-    rc = aim_scf_uhf_metric_defect(nao, n_alpha, S, C_alpha_seed, &alpha_seed_defect);
-    if (rc == AIM_OK) rc = aim_scf_uhf_metric_defect(nao, n_beta, S, C_beta_seed, &beta_seed_defect);
+    rc = aim_scf_uhf_metric_defect(nao, n_alpha, n_alpha, S, C_alpha_seed, &alpha_seed_defect);
+    if (rc == AIM_OK) rc = aim_scf_uhf_metric_defect(nao, n_beta, n_beta, S, C_beta_seed, &beta_seed_defect);
     if (rc != AIM_OK || alpha_seed_defect > 1e-6 || beta_seed_defect > 1e-6) {
         if (rc == AIM_OK) rc = AIM_ERR_PRECISION;
         stage = "spin-resolved seed metric";
@@ -8337,8 +8342,8 @@ static int32_t aim_scf_uhf_newton(
         }
         const double gmax = fmax(alpha_gradient_max, beta_gradient_max);
         double alpha_defect = 0.0, beta_defect = 0.0;
-        rc = aim_scf_uhf_metric_defect(nao, n_alpha, S, C_alpha, &alpha_defect);
-        if (rc == AIM_OK) rc = aim_scf_uhf_metric_defect(nao, n_beta, S, C_beta, &beta_defect);
+        rc = aim_scf_uhf_metric_defect(nao, n_alpha, m, S, C_alpha, &alpha_defect);
+        if (rc == AIM_OK) rc = aim_scf_uhf_metric_defect(nao, n_beta, m, S, C_beta, &beta_defect);
         if (rc != AIM_OK) { stage = "spin metric check"; goto uhf_out; }
         if (report) {
             report->alpha_orbital_gradient_max = alpha_gradient_max;
