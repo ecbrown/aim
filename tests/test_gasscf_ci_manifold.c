@@ -152,7 +152,7 @@ static int32_t ci_test_c3v_a1_two_e_action(
         {-0.5, h, -h, -0.5},
         {1.0, 0.0, 0.0, -1.0},
         {-0.5, -h, -h, 0.5},
-        {-0.5, h, h, -0.5}
+        {-0.5, h, h, 0.5}
     };
     const double *m = operations[operation];
     for (int32_t r = 0; r < n_roots; ++r) {
