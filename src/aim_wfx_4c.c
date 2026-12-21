@@ -8,6 +8,34 @@
 #include "aim_wfx_internal.h"
 #include <errno.h>
 
+static int aim_wfx_4c_ascii_contains(const char *text, const char *needle)
+{
+    if (!text || !needle || !*needle) return 0;
+    for (const unsigned char *p = (const unsigned char *)text; *p; ++p) {
+        const unsigned char *a = p;
+        const unsigned char *b = (const unsigned char *)needle;
+        while (*a && *b) {
+            unsigned char ca = *a, cb = *b;
+            if (ca >= (unsigned char)'a' && ca <= (unsigned char)'z') ca -= (unsigned char)('a' - 'A');
+            if (cb >= (unsigned char)'a' && cb <= (unsigned char)'z') cb -= (unsigned char)('a' - 'A');
+            if (ca != cb) break;
+            ++a;
+            ++b;
+        }
+        if (!*b) return 1;
+    }
+    return 0;
+}
+
+static int aim_wfx_4c_has_time_dependent_source_marker(const char *buf)
+{
+    static const char *const markers[] = {
+        "RT-TD", "RT TD", "TDDFT", "TDHF", "REAL-TIME", "REAL TIME", "TIME-DEPENDENT", "TIME DEPENDENT"
+    };
+    for (size_t i = 0; i < sizeof(markers) / sizeof(markers[0]); ++i)
+        if (aim_wfx_4c_ascii_contains(buf, markers[i])) return 1;
+    return 0;
+}
 
 static int aim_wfx_4c_prim_sort_cmp(const void *pa, const void *pb)
 {
@@ -2078,9 +2106,14 @@ static aim_wfx_4c_density *aim_wfx_4c_load_buffer_frame_pair(
     if (status_out) *status_out = status;
     if (density) {
         density->em_frame_index = has_frames ? frame_index : 0;
+        density->em_has_frames = has_frames ? 1 : 0;
+        density->em_has_time_metadata =
+            aim_find_xml_tag(buf, "<Time>") != NULL ||
+            aim_find_xml_tag(buf, "<Time Step Index>") != NULL;
         if (has_frames && !strstr(buf, "<Time Step Index>")) {
             density->em_time_step_index = local_meta.time_step_index;
         }
+        density->em_time_dependent_state = aim_wfx_4c_has_time_dependent_source_marker(buf);
         if (meta_out) {
             meta_out->frame_index = density->em_frame_index;
             meta_out->time_step_index = density->em_time_step_index;

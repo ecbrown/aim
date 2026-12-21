@@ -61,12 +61,18 @@ AIM_INTERNAL int32_t aim_4c_field_plan_init(aim_4c_field_plan *plan, const aim_w
         !isfinite(density->rdm_trace) || fabs(density->rdm_trace - density->electron_count) > 1e-6 ||
         !aim_4c_field_operator_supported(density)) return AIM_ERR_UNSUPPORTED;
 
-    if (density->em_london_giao || density->em_has_field_frame || density->em_n_pulse_modes ||
+    /* Static field metadata may be present with exactly zero E/B/A/gauge values. Explicit RT/TD
+     * source labels and a time-dependent frame series remain unsupported even at frame/time zero.
+     * WFX/H5 carry no typed real-time bit for an unframed singleton snapshot, so a producer that
+     * omits both frame provenance and an RT/TD state label cannot be distinguished from a static state. */
+    if (density->em_london_giao || density->em_has_frames || density->em_time_dependent_state ||
+        density->em_n_pulse_modes ||
         density->n_freq1 || density->n_freq2 || density->em_time_au != 0.0 ||
         density->em_time_step_index != 0 || density->em_frame_index != 0) return AIM_ERR_UNSUPPORTED;
     for (int k = 0; k < 3; ++k)
         if (density->em_efield[k] != 0.0 || density->em_bfield[k] != 0.0 ||
-            density->em_vec_potential[k] != 0.0) return AIM_ERR_UNSUPPORTED;
+            density->em_vec_potential[k] != 0.0 || density->em_gauge_origin[k] != 0.0)
+            return AIM_ERR_UNSUPPORTED;
     for (int32_t i = 0; i < centers; ++i) {
         const double zeta = density->nuclear_zeta ? density->nuclear_zeta[i] : 0.0;
         const double *x = density->atom_xyz + 3 * i;

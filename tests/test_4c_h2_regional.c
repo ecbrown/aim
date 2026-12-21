@@ -14,6 +14,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -561,6 +562,252 @@ static int write_h2(const char *path, int anisotropic, synthetic_terms *manifest
     return fclose(fp) == 0 && ok;
 }
 
+static int append_wfx_text(const char *path, const char *text)
+{
+    if (!path || !text) return 0;
+    FILE *fp = fopen(path, "ab");
+    if (!fp) return 0;
+    const size_t n = strlen(text);
+    const int ok = fwrite(text, 1u, n, fp) == n;
+    return fclose(fp) == 0 && ok;
+}
+
+static int wrap_current_wfx_as_zero_time_frame(const char *path)
+{
+    FILE *fp = fopen(path, "rb");
+    if (!fp || fseek(fp, 0L, SEEK_END) != 0) {
+        if (fp) (void)fclose(fp);
+        return 0;
+    }
+    const long end = ftell(fp);
+    if (end < 0L || (uintmax_t)end > (uintmax_t)(SIZE_MAX - 1u) || fseek(fp, 0L, SEEK_SET) != 0) {
+        (void)fclose(fp);
+        return 0;
+    }
+    const size_t n = (size_t)end;
+    char *contents = (char *)malloc(n + 1u);
+    if (!contents) {
+        (void)fclose(fp);
+        return 0;
+    }
+    const int read_ok = fread(contents, 1u, n, fp) == n;
+    const int close_ok = fclose(fp) == 0;
+    if (!read_ok || !close_ok) {
+        free(contents);
+        return 0;
+    }
+    contents[n] = '\0';
+
+    fp = fopen(path, "wb");
+    if (!fp) {
+        free(contents);
+        return 0;
+    }
+    int ok = fputs("<Number of Frames>\n1\n</Number of Frames>\n"
+                   "<Time-Dependent Wavefunction Frames>\n<Frame>\n", fp) >= 0;
+    if (ok) ok = fwrite(contents, 1u, n, fp) == n;
+    if (ok) ok = fputs("\n<AIM Full Frame>\n1\n</AIM Full Frame>\n"
+                       "<Time Step Index>\n0\n</Time Step Index>\n"
+                       "<Time>\n0\n</Time>\n</Frame>\n"
+                       "</Time-Dependent Wavefunction Frames>\n", fp) >= 0;
+    free(contents);
+    return fclose(fp) == 0 && ok;
+}
+
+static int field_point_values(const aim_wfx_4c_density *density, double values[REF_COUNT], double *nn)
+{
+    aim_4c_field_plan plan = {0};
+    aim_4c_field_workspace work = {0};
+    const double xyz[3] = {0.25, 0.1, 0.4};
+    int32_t rc = aim_4c_field_plan_init(&plan, density);
+    if (rc == AIM_OK) rc = aim_4c_field_workspace_init(&work, &plan);
+    if (rc == AIM_OK) rc = aim_4c_field_point(&plan, &work, xyz, values, nn);
+    aim_4c_field_workspace_free(&work);
+    aim_4c_field_plan_free(&plan);
+    return rc == AIM_OK;
+}
+
+static void check_zero_static_field_metadata(const char *path)
+{
+    static const char zero_field[] =
+        "\n<External Electromagnetic Fields>\n0 0 0\n0 0 0\n</External Electromagnetic Fields>\n";
+    static const char nonzero_field[] =
+        "\n<External Electromagnetic Fields>\n0.001 0 0\n0 0 0\n</External Electromagnetic Fields>\n";
+    static const char full_zero_field[] =
+        "\n<External Electromagnetic Fields>\n"
+        "0 0 0\n0 0 0\n0 0 0\n0 0 0\n</External Electromagnetic Fields>\n";
+    static const char time_dependent_model[] = "\n<Model>\nRT-TDDFT final snapshot\n</Model>\n";
+    static const char zero_time[] = "\n<Time>\n0\n</Time>\n";
+    static const char nonzero_time[] = "\n<Time>\n0.125\n</Time>\n";
+    double base[REF_COUNT], zero[REF_COUNT], nn_base = NAN, nn_zero = NAN;
+    char h5_path[1200];
+    const int h5_path_len = snprintf(h5_path, sizeof(h5_path), "%s-zero-fields.aimh5", path);
+    CHECK(h5_path_len >= 0 && (size_t)h5_path_len < sizeof(h5_path), "form the static metadata AIM-H5 path");
+    int32_t status = AIM_OK;
+    int base_ok = 0;
+
+    CHECK(write_h2(path, 0, NULL), "write the unannotated 4c comparison fixture");
+    aim_wfx_4c_density *d_base = aim_wfx_4c_density_load_state(path, 1, "DHF", &status);
+    CHECK(d_base && status == AIM_OK, "load the unannotated 4c comparison fixture (%d)", status);
+    if (d_base) {
+        base_ok = field_point_values(d_base, base, &nn_base);
+        CHECK(base_ok, "evaluate the unannotated static point");
+    }
+    aim_wfx_4c_density_destroy(d_base);
+
+    CHECK(write_h2(path, 0, NULL) && append_wfx_text(path, zero_field),
+          "write the explicit six-zero E/B fixture");
+    status = AIM_OK;
+    aim_wfx_4c_density *d_zero = aim_wfx_4c_density_load_state(path, 1, "DHF", &status);
+    CHECK(d_zero && status == AIM_OK && d_zero->em_has_field_frame && !d_zero->em_has_vec_potential &&
+          !d_zero->em_has_gauge_origin && !d_zero->em_has_frames,
+          "load the explicit static E/B metadata (%d)", status);
+    if (d_zero) {
+        const int zero_ok = field_point_values(d_zero, zero, &nn_zero);
+        CHECK(zero_ok, "evaluate the explicit zero-field point");
+        CHECK(base_ok && zero_ok && memcmp(base, zero, sizeof(base)) == 0 && nn_base == nn_zero,
+              "absent and explicit six-zero static E/B metadata give identical 4c field values");
+    }
+    aim_wfx_4c_density_destroy(d_zero);
+
+    CHECK(write_h2(path, 0, NULL) && append_wfx_text(path, full_zero_field),
+          "write the explicit zero E/B/A/gauge fixture");
+    status = AIM_OK;
+    aim_wfx_4c_density *d_full_zero = aim_wfx_4c_density_load_state(path, 1, "DHF", &status);
+    CHECK(d_full_zero && status == AIM_OK && d_full_zero->em_has_field_frame &&
+          d_full_zero->em_has_vec_potential && d_full_zero->em_has_gauge_origin,
+          "load the full all-zero static field metadata (%d)", status);
+    if (d_full_zero) {
+        CHECK(field_point_values(d_full_zero, zero, &nn_zero), "evaluate the full zero-field point");
+        CHECK(base_ok && memcmp(base, zero, sizeof(base)) == 0 && nn_base == nn_zero,
+              "all-zero E/B/A/gauge metadata gives the same field as absent metadata");
+    }
+    aim_wfx_4c_density_destroy(d_full_zero);
+
+    if (aim_has_hdf5() && h5_path_len >= 0 && (size_t)h5_path_len < sizeof(h5_path)) {
+        (void)remove(h5_path);
+        CHECK(aim_wfx_to_h5(path, h5_path) == AIM_OK, "round-trip static zero-field WFX to AIM-H5");
+        status = AIM_OK;
+        aim_wfx_4c_density *d_h5 = aim_wfx_4c_density_load_state(h5_path, 1, "DHF", &status);
+        CHECK(d_h5 && status == AIM_OK && d_h5->em_has_field_frame && d_h5->em_has_vec_potential &&
+              d_h5->em_has_gauge_origin && d_h5->em_has_time_metadata && !d_h5->em_has_frames &&
+              d_h5->em_time_au == 0.0 && d_h5->em_time_step_index == 0,
+              "AIM-H5 readback retains zero static fields/time and no frame series (%d)", status);
+        if (d_h5) {
+            CHECK(field_point_values(d_h5, zero, &nn_zero), "evaluate the AIM-H5 zero-field point");
+            CHECK(base_ok && memcmp(base, zero, sizeof(base)) == 0 && nn_base == nn_zero,
+                  "AIM-H5 zero-field roundtrip preserves the static 4c field");
+        }
+        aim_wfx_4c_density_destroy(d_h5);
+        (void)remove(h5_path);
+    }
+
+    CHECK(write_h2(path, 0, NULL) && append_wfx_text(path, nonzero_field),
+          "write the nonzero static field refusal fixture");
+    status = AIM_OK;
+    aim_wfx_4c_density *d_nonzero = aim_wfx_4c_density_load_state(path, 1, "DHF", &status);
+    CHECK(d_nonzero && status == AIM_OK, "load the nonzero field refusal fixture (%d)", status);
+    if (d_nonzero) {
+        aim_4c_field_plan plan = {0};
+        CHECK(aim_4c_field_plan_init(&plan, d_nonzero) == AIM_ERR_UNSUPPORTED,
+              "nonzero static electric field remains refused");
+        aim_4c_field_plan_free(&plan);
+    }
+    aim_wfx_4c_density_destroy(d_nonzero);
+
+    CHECK(write_h2(path, 0, NULL) && append_wfx_text(path, zero_field) && append_wfx_text(path, zero_time),
+          "write the explicit zero-time static fixture");
+    status = AIM_OK;
+    aim_wfx_4c_density *d_zero_time = aim_wfx_4c_density_load_state(path, 1, "DHF", &status);
+    CHECK(d_zero_time && status == AIM_OK && d_zero_time->em_has_time_metadata && d_zero_time->em_time_au == 0.0,
+          "retain zero-time metadata for the static fixture (%d)", status);
+    if (d_zero_time) {
+        CHECK(field_point_values(d_zero_time, zero, &nn_zero),
+              "zero-time metadata without a frame series remains static");
+        CHECK(base_ok && memcmp(base, zero, sizeof(base)) == 0 && nn_base == nn_zero,
+              "zero-time static metadata preserves the unannotated field");
+    }
+    aim_wfx_4c_density_destroy(d_zero_time);
+
+    CHECK(write_h2(path, 0, NULL) && append_wfx_text(path, zero_field) && append_wfx_text(path, nonzero_time),
+          "write the nonzero-time refusal fixture");
+    status = AIM_OK;
+    aim_wfx_4c_density *d_nonzero_time = aim_wfx_4c_density_load_state(path, 1, "DHF", &status);
+    CHECK(d_nonzero_time && status == AIM_OK && d_nonzero_time->em_has_time_metadata &&
+          d_nonzero_time->em_time_au != 0.0, "load nonzero-time metadata (%d)", status);
+    if (d_nonzero_time) {
+        aim_4c_field_plan plan = {0};
+        CHECK(aim_4c_field_plan_init(&plan, d_nonzero_time) == AIM_ERR_UNSUPPORTED,
+              "nonzero time remains refused");
+        aim_4c_field_plan_free(&plan);
+    }
+    aim_wfx_4c_density_destroy(d_nonzero_time);
+
+    CHECK(write_h2(path, 0, NULL) && append_wfx_text(path, full_zero_field) &&
+          append_wfx_text(path, time_dependent_model), "write the unframed RT-TDDFT zero-field snapshot");
+    status = AIM_OK;
+    aim_wfx_4c_density *d_td = aim_wfx_4c_density_load_state(path, 1, "DHF", &status);
+    CHECK(d_td && status == AIM_OK && d_td->em_time_dependent_state,
+          "retain explicit RT/TD state provenance without a trajectory (%d)", status);
+    if (d_td) {
+        aim_4c_field_plan plan = {0};
+        CHECK(aim_4c_field_plan_init(&plan, d_td) == AIM_ERR_UNSUPPORTED,
+              "unframed explicit RT/TD source remains refused at zero fields/time");
+        aim_4c_field_plan_free(&plan);
+    }
+    aim_wfx_4c_density_destroy(d_td);
+    if (aim_has_hdf5() && h5_path_len >= 0 && (size_t)h5_path_len < sizeof(h5_path)) {
+        (void)remove(h5_path);
+        CHECK(aim_wfx_to_h5(path, h5_path) == AIM_OK, "round-trip unframed RT/TD WFX to AIM-H5");
+        status = AIM_OK;
+        aim_wfx_4c_density *d_td_h5 = aim_wfx_4c_density_load_state(h5_path, 1, "DHF", &status);
+        CHECK(d_td_h5 && status == AIM_OK && d_td_h5->em_time_dependent_state && !d_td_h5->em_has_frames,
+              "AIM-H5 readback retains unframed RT/TD state provenance (%d)", status);
+        if (d_td_h5) {
+            aim_4c_field_plan plan = {0};
+            CHECK(aim_4c_field_plan_init(&plan, d_td_h5) == AIM_ERR_UNSUPPORTED,
+                  "AIM-H5 explicit RT/TD source remains refused");
+            aim_4c_field_plan_free(&plan);
+        }
+        aim_wfx_4c_density_destroy(d_td_h5);
+        (void)remove(h5_path);
+    }
+
+    CHECK(write_h2(path, 0, NULL) && append_wfx_text(path, zero_field) &&
+          wrap_current_wfx_as_zero_time_frame(path), "write a full frame selected at frame/time zero");
+    status = AIM_OK;
+    aim_wfx_4c_density *d_frame = aim_wfx_4c_density_load_state(path, 1, "DHF", &status);
+    CHECK(d_frame && status == AIM_OK && d_frame->em_has_frames && d_frame->em_frame_index == 0 &&
+          d_frame->em_time_step_index == 0 && d_frame->em_time_au == 0.0,
+          "preserve first-frame provenance at index/time zero (%d)", status);
+    if (d_frame) {
+        aim_4c_field_plan plan = {0};
+        CHECK(aim_4c_field_plan_init(&plan, d_frame) == AIM_ERR_UNSUPPORTED,
+              "a selected frame at index/time zero remains refused");
+        aim_4c_field_plan_free(&plan);
+    }
+    aim_wfx_4c_density_destroy(d_frame);
+    if (aim_has_hdf5() && h5_path_len >= 0 && (size_t)h5_path_len < sizeof(h5_path)) {
+        (void)remove(h5_path);
+        CHECK(aim_wfx_to_h5(path, h5_path) == AIM_OK, "round-trip time-dependent frame WFX to AIM-H5");
+        status = AIM_OK;
+        aim_wfx_4c_density *d_frame_h5 = aim_wfx_4c_density_load_state(h5_path, 1, "DHF", &status);
+        CHECK(d_frame_h5 && status == AIM_OK && d_frame_h5->em_has_frames &&
+              d_frame_h5->em_frame_index == 0 && d_frame_h5->em_time_au == 0.0 &&
+              d_frame_h5->em_time_step_index == 0,
+              "AIM-H5 roundtrip retains selected frame-zero provenance (%d)", status);
+        if (d_frame_h5) {
+            aim_4c_field_plan plan = {0};
+            CHECK(aim_4c_field_plan_init(&plan, d_frame_h5) == AIM_ERR_UNSUPPORTED,
+                  "AIM-H5 selected frame at index/time zero remains refused");
+            aim_4c_field_plan_free(&plan);
+        }
+        aim_wfx_4c_density_destroy(d_frame_h5);
+        (void)remove(h5_path);
+    }
+    (void)remove(path);
+}
+
 int main(void)
 {
     char path[1024];
@@ -578,6 +825,7 @@ int main(void)
         if (!anisotropic) check_project(ctx, path, 0, NULL);
         (void)remove(path);
     }
+    check_zero_static_field_metadata(path);
     if (aim_has_hdf5()) {
         synthetic_terms ref;
         if (write_h2(path, 0, &ref)) {

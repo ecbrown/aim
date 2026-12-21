@@ -2689,6 +2689,9 @@ struct aim_wfx_4c_density {
     int32_t em_time_step_index;
     int32_t em_frame_index;
     int32_t em_has_field_frame;
+    int32_t em_has_time_metadata;
+    int32_t em_has_frames;
+    int32_t em_time_dependent_state;
     int32_t em_n_pulse_modes;
     aim_em_pulse_mode *em_pulse_modes;
     int32_t n_freq1;
