@@ -1100,6 +1100,28 @@ set_target_properties(aim_cli PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin"
   INSTALL_RPATH_USE_LINK_PATH TRUE
 )
+if(WIN32)
+  # Windows does not search the build-tree library directory when aim is launched
+  # from the CLI output directory. Keep an up-to-date DLL beside the executable.
+  add_custom_command(TARGET aim POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:aim_cli>"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      "$<TARGET_FILE:aim>"
+      "$<TARGET_FILE_DIR:aim_cli>/$<TARGET_FILE_NAME:aim>"
+    VERBATIM
+    COMMENT "Copying the build-tree AIM DLL beside the CLI"
+  )
+  add_custom_target(aim_cli_runtime_dll
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:aim_cli>"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      "$<TARGET_FILE:aim>"
+      "$<TARGET_FILE_DIR:aim_cli>/$<TARGET_FILE_NAME:aim>"
+    DEPENDS aim
+    VERBATIM
+    COMMENT "Synchronizing the build-tree AIM DLL beside the CLI"
+  )
+  add_dependencies(aim_cli aim_cli_runtime_dll)
+endif()
 if(IS_ABSOLUTE "${CMAKE_INSTALL_BINDIR}")
   set(_aim_install_bindir "${CMAKE_INSTALL_BINDIR}")
 else()
