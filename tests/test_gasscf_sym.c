@@ -760,8 +760,172 @@ static int run_case(const char *name)
     return 0;
 }
 
-/* CH3 scalar minimum plus one complete equal-weight non-Abelian E multiplet.
- * The second solve checks the actual weighted RDM symmetry-restoration path. */
+static int check_labeled_parent_frame(
+    const aim_wfn *seed,
+    const aim_wfn *result_wfn)
+{
+    if (!seed || !result_wfn || !result_wfn->gasscf_state || !seed->no_C) return 1;
+    const aim_gasscf_state *state = result_wfn->gasscf_state;
+    const int32_t n_mo = state->n_mo, nao = state->nao;
+    if (n_mo < 1 || nao < 1 || seed->n_no < n_mo || seed->nao != nao) return 1;
+    const size_t nn = (size_t)nao * (size_t)nao;
+    const size_t mo_count = (size_t)n_mo * (size_t)nao;
+    double *S = (double *)calloc(nn, sizeof(double));
+    double *T = (double *)calloc(nn, sizeof(double));
+    double *V = (double *)calloc(nn, sizeof(double));
+    double *h = (double *)calloc(nn, sizeof(double));
+    double *C_initial = (double *)calloc(mo_count, sizeof(double));
+    int32_t *orb_space = (int32_t *)calloc((size_t)n_mo, sizeof(int32_t));
+    int32_t *all_ops = NULL;
+    int32_t *state_ops = NULL;
+    int32_t *sym_ops = NULL;
+    double *K_h = (double *)calloc((size_t)n_mo * (size_t)n_mo, sizeof(double));
+    double *K_g = (double *)calloc((size_t)n_mo * (size_t)n_mo, sizeof(double));
+    aim_ctx *ctx = NULL;
+    aim_ints *ints = NULL;
+    aim_gas_sym *gs = NULL;
+    aim_gas_sym_stabilizer *stabilizer = NULL;
+    aim_gas_sym_orbital_projector *h_projector = NULL;
+    aim_gas_sym_orbital_projector *g_projector = NULL;
+    aim_gas_sym_stabilizer_view view;
+    memset(&view, 0, sizeof(view));
+    aim_sym_group parent_group, state_group;
+    memset(&parent_group, 0, sizeof(parent_group));
+    memset(&state_group, 0, sizeof(state_group));
+    aim_sym_op_report state_reports[AIM_SYM_MAX_OPS];
+    memset(state_reports, 0, sizeof(state_reports));
+    int rc = 1;
+    if (!S || !T || !V || !h || !C_initial || !orb_space || !K_h || !K_g) goto done;
+    if (aim_md_int1e(seed, S, T, V) != AIM_OK) goto done;
+    for (size_t i = 0u; i < nn; ++i) h[i] = T[i] + V[i];
+    memcpy(C_initial, seed->no_C, mo_count * sizeof(double));
+    for (int32_t p = 0; p < state->n_inact; ++p) orb_space[p] = -1;
+    int32_t orbital = state->n_inact;
+    for (int32_t gas = 0; gas < state->n_gas; ++gas)
+        for (int32_t k = 0; k < state->gas_norb[gas]; ++k) {
+            if (orbital >= state->n_inact + state->n_act || orbital >= n_mo) goto done;
+            orb_space[orbital++] = gas;
+        }
+    if (orbital != state->n_inact + state->n_act) goto done;
+    for (; orbital < n_mo; ++orbital) orb_space[orbital] = state->n_gas;
+
+    ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    if (!ctx || aim_ctx_set_param_str(ctx, "sym.mode", "auto", NULL, 0) != AIM_OK) goto done;
+    ints = aim_ints_create(seed);
+    if (!ints) goto done;
+    gs = aim_gas_sym_create(ctx, seed, ints, S, h);
+    if (!gs || aim_gas_sym_adapt(gs, S, n_mo, state->n_inact, state->n_act,
+                                 orb_space, C_initial) != AIM_OK ||
+        aim_gas_sym_stabilizer_create(gs, S, n_mo, state->n_inact, state->n_act,
+                                      orb_space, C_initial, &stabilizer) != AIM_OK ||
+        aim_gas_sym_stabilizer_view_get(stabilizer, &view) != AIM_OK ||
+        view.n_ops < 2 || view.n_ops != state->sym.rot_full_ops) goto done;
+    all_ops = (int32_t *)calloc((size_t)view.n_ops, sizeof(int32_t));
+    sym_ops = (int32_t *)calloc((size_t)view.n_ops, sizeof(int32_t));
+    state_ops = (int32_t *)calloc((size_t)view.n_ops, sizeof(int32_t));
+    if (!all_ops || !sym_ops || !state_ops) goto done;
+    for (int32_t op = 0; op < view.n_ops; ++op) {
+        all_ops[op] = op;
+        sym_ops[op] = view.sym_operation_index[op];
+    }
+    double frame_defect = INFINITY;
+    if (aim_gas_sym_stabilizer_frame_action_check(gs, &view, S, n_mo,
+            state->n_inact, state->n_act, orb_space, state->C_mo,
+            all_ops, view.n_ops, &frame_defect) != AIM_OK || frame_defect > 1e-8)
+        goto done;
+
+    char state_label[32];
+    int32_t state_order = -1;
+    const char *state_group_text = strstr(state->sym.constraint, "state group ");
+    aim_sym_tols tolerances;
+    memset(&tolerances, 0, sizeof(tolerances));
+    if (!state_group_text || sscanf(state_group_text, "state group %31[^,], order %d",
+                                    state_label, &state_order) != 2 ||
+        state_order < 1 || state_order >= view.n_ops ||
+        aim_sym_tolerances(ctx, seed->scf_conv, &tolerances) != AIM_OK ||
+        aim_sym_detect_atoms(seed->atomic_Z, NULL, seed->ext_efield, seed->ext_bfield,
+            seed->n_atoms, seed->atom_xyz, tolerances.geom_tol, tolerances.field_tol,
+            &parent_group) != AIM_OK ||
+        aim_sym_certify_wfn(result_wfn, 1e-7, 1e-8, 1e-6, &state_group, state_reports) != AIM_OK ||
+        parent_group.n_ops != view.n_parent_ops || state_group.n_ops != state_order ||
+        strcmp(state_group.schoenflies, state_label) != 0) goto done;
+    int32_t n_state_ops = 0;
+    for (int32_t h_op = 0; h_op < state_group.n_ops; ++h_op) {
+        int32_t parent_index = -1;
+        for (int32_t p_op = 0; p_op < parent_group.n_ops && parent_index < 0; ++p_op) {
+            double operation_defect = 0.0;
+            for (int32_t k = 0; k < 9; ++k)
+                operation_defect = fmax(operation_defect,
+                    fabs(state_group.ops[h_op].R[k] - parent_group.ops[p_op].R[k]));
+            for (int32_t k = 0; k < 3; ++k)
+                operation_defect = fmax(operation_defect,
+                    fabs(state_group.ops[h_op].t[k] - parent_group.ops[p_op].t[k]));
+            if (operation_defect <= 1e-7) parent_index = p_op;
+        }
+        if (parent_index < 0) goto done;
+        int32_t view_index = -1;
+        for (int32_t v = 0; v < view.n_ops; ++v)
+            if (view.parent_operation_index[v] == parent_index) { view_index = v; break; }
+        if (view_index < 0) goto done;
+        state_ops[n_state_ops] = view_index;
+        sym_ops[n_state_ops] = view.sym_operation_index[view_index];
+        ++n_state_ops;
+    }
+    if (n_state_ops != state_order) goto done;
+    double projector_defect = 0.0;
+    if (aim_gas_sym_orbital_projector_create(gs, S, n_mo, state->n_inact, state->n_act,
+            orb_space, state->C_mo, sym_ops, n_state_ops, &h_projector,
+            &projector_defect) != AIM_OK ||
+        aim_gas_sym_orbital_projector_create(gs, S, n_mo, state->n_inact, state->n_act,
+            orb_space, state->C_mo, view.sym_operation_index, view.n_ops, &g_projector,
+            &projector_defect) != AIM_OK) goto done;
+
+    int found_parent_mixing = 0;
+    const size_t mm = (size_t)n_mo * (size_t)n_mo;
+    for (int32_t p = 0; p < n_mo && !found_parent_mixing; ++p) {
+        const int32_t label_p = aim_gas_sym_label(gs, p);
+        if (label_p < 0) continue;
+        for (int32_t q = p + 1; q < n_mo && !found_parent_mixing; ++q) {
+            const int32_t label_q = aim_gas_sym_label(gs, q);
+            if (orb_space[p] == orb_space[q] || label_q < 0 || label_p == label_q) continue;
+            memset(K_h, 0, mm * sizeof(double));
+            K_h[(size_t)p * (size_t)n_mo + (size_t)q] = 1.0;
+            K_h[(size_t)q * (size_t)n_mo + (size_t)p] = -1.0;
+            if (aim_gas_sym_orbital_projector_apply(h_projector, K_h) != AIM_OK) goto done;
+            memcpy(K_g, K_h, mm * sizeof(double));
+            if (aim_gas_sym_orbital_projector_apply(g_projector, K_g) != AIM_OK) goto done;
+            long double h_norm2 = 0.0L, g_norm2 = 0.0L;
+            for (size_t i = 0u; i < mm; ++i) {
+                h_norm2 += (long double)K_h[i] * (long double)K_h[i];
+                g_norm2 += (long double)K_g[i] * (long double)K_g[i];
+            }
+            const double h_norm = sqrt((double)h_norm2), g_norm = sqrt((double)g_norm2);
+            if (h_norm > 1e-8 && g_norm <= 1e-8 * h_norm) found_parent_mixing = 1;
+        }
+    }
+    if (!found_parent_mixing) goto done;
+    rc = 0;
+    printf("CH3 named E component: proper state subgroup order %d, parent orbital frame order %d, H-allowed parent mixing is projected out (frame defect %.2e)\n",
+        (int)state_order, (int)view.n_ops, frame_defect);
+done:
+    if (rc != 0)
+        fprintf(stderr, "CH3 named E parent-frame feasibility check failed (full ops %d, H order %d)\n",
+            (int)view.n_ops, (int)state->sym.rot_full_ops);
+    aim_gas_sym_orbital_projector_destroy(h_projector);
+    aim_gas_sym_orbital_projector_destroy(g_projector);
+    aim_gas_sym_stabilizer_destroy(stabilizer);
+    aim_gas_sym_destroy(gs);
+    aim_ints_destroy(ints);
+    aim_ctx_destroy(ctx);
+    aim_sym_group_free(&parent_group);
+    aim_sym_group_free(&state_group);
+    free(S); free(T); free(V); free(h); free(C_initial); free(orb_space);
+    free(all_ops); free(sym_ops); free(state_ops); free(K_h); free(K_g);
+    return rc;
+}
+
+/* CH3 scalar minimum plus a complete equal-weight non-Abelian E multiplet,
+ * with two extra zero-weight roots requested in only one partner sector. */
 static int run_converged(void)
 {
     mol m;
@@ -810,7 +974,7 @@ static int run_converged(void)
     }
     CHECK(e_identity.irrep != NULL && strcmp(e_identity.symmetry_group, "D3h") == 0,
           "CH3 catalog did not expose a complete real E partner pair");
-    aim_gasscf_state_request requests[2];
+    aim_gasscf_state_request requests[4];
     memset(requests, 0, sizeof(requests));
     for (int32_t component = 0; component < 2; ++component) {
         requests[component] = (aim_gasscf_state_request){
@@ -826,6 +990,20 @@ static int run_converged(void)
             .raw_weight = 1.0, .selected = component == 0
         };
     }
+    for (int32_t extra = 0; extra < 2; ++extra) {
+        requests[extra + 2] = (aim_gasscf_state_request){
+            .has_state_id = 1, .state_id = 882 + extra,
+            .has_multiplicity = 1, .multiplicity = 2,
+            .symmetry_group = e_identity.symmetry_group,
+            .symmetry_fingerprint = e_identity.symmetry_fingerprint,
+            .irrep = e_identity.irrep,
+            .irrep_dimension = e_identity.irrep_dimension,
+            .irrep_component = 0,
+            .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL,
+            .ordinal = extra + 1, .ordinal_index_base = 0,
+            .raw_weight = 0.0, .selected = 0
+        };
+    }
     aim_gasscf_spec common;
     memset(&common, 0, sizeof(common));
     common.n_inactive = -1;
@@ -833,17 +1011,31 @@ static int run_converged(void)
     common.grad_tol = 1e-5;
     const aim_gasscf_ensemble_options options = {.require_symmetry_restored = 1};
     aim_gasscf_ensemble_spec *spec = NULL;
-    CHECK(aim_gasscf_ensemble_spec_create(&common, 2u, requests, &options, &spec) == AIM_OK && spec != NULL,
-          "CH3 equal-weight E request construction failed");
+    CHECK(aim_gasscf_ensemble_spec_create(&common, 4u, requests, &options, &spec) == AIM_OK && spec != NULL,
+          "CH3 equal-weight E plus zero-root request construction failed");
     aim_gasscf_ensemble_report report;
     memset(&report, 0, sizeof(report));
+    int64_t hvp_comparisons = 0, hvp_symmetry_checks = 0;
+    double hvp_maximum_defect = INFINITY, hvp_symmetry_maximum_defect = INFINITY;
+    int32_t hvp_saw_orbital = 0, hvp_saw_ci = 0;
+    int64_t explicit_oracle_calls = 0;
+    double explicit_oracle_defect = INFINITY, explicit_masked_effect = 0.0;
+    int32_t explicit_saw_subgroup = 0, explicit_saw_parent_mixing = 0;
+    aim_gasscf_test_hvp_reference_verify_begin(ctx);
     aim_gasscf_ensemble_result *result = aim_wfn_run_gasscf_ensemble(ctx, seed, spec, &report);
+    const int32_t hvp_verify_rc = aim_gasscf_test_hvp_reference_verify_end(
+        ctx, &hvp_comparisons, &hvp_maximum_defect, &hvp_saw_orbital, &hvp_saw_ci,
+        &explicit_oracle_calls, &explicit_oracle_defect, &explicit_masked_effect,
+        &explicit_saw_subgroup, &explicit_saw_parent_mixing,
+        &hvp_symmetry_checks, &hvp_symmetry_maximum_defect);
     CHECK(result != NULL, "CH3 E multiplet joint solve failed (status %d, iter %d, g %.2e): %s",
           (int)report.status, (int)report.iterations, report.orbital_grad_max, report.detail);
     CHECK(report.converged == 1 && report.symmetry_restored == 1 && report.iterations > 0 &&
-          report.n_states == 2u && report.has_orbital_grad_max && report.orbital_grad_max <= common.grad_tol &&
-          aim_gasscf_ensemble_result_state_count(result) == 2u,
-          "CH3 E multiplet did not pass complete equal-weight symmetry certification");
+          report.n_states == 4u && report.has_orbital_grad_max && report.orbital_grad_max <= common.grad_tol &&
+          aim_gasscf_ensemble_result_state_count(result) == 4u && hvp_verify_rc == AIM_OK &&
+          hvp_comparisons > 0 && hvp_saw_orbital && hvp_saw_ci && hvp_maximum_defect <= 2e-10 &&
+          hvp_symmetry_checks > 0 && hvp_symmetry_maximum_defect <= 2e-8,
+          "CH3 E positive support plus zero roots did not pass weighted symmetry certification");
     for (size_t i = 0; i < 2u; ++i) {
         aim_gasscf_ensemble_state_info info;
         CHECK(aim_gasscf_ensemble_result_state_info(result, i, &info) == AIM_OK &&
@@ -854,6 +1046,20 @@ static int run_converged(void)
               "CH3 E component %zu state identity/weight/spin mismatch", i);
         CHECK(aim_gasscf_ensemble_result_state_wfn(result, i) != NULL,
               "CH3 E component %zu has no state-specific wavefunction", i);
+    }
+    for (size_t i = 2u; i < 4u; ++i) {
+        aim_gasscf_ensemble_state_info info;
+        const int64_t expected_ordinal = (int64_t)i - 1;
+        CHECK(aim_gasscf_ensemble_result_state_info(result, i, &info) == AIM_OK &&
+              info.solved && info.converged && info.status == AIM_OK && !info.selected &&
+              info.has_multiplicity && info.multiplicity == 2 &&
+              info.has_resolved_sector_ordinal && info.resolved_sector_ordinal == expected_ordinal &&
+              info.irrep_dimension == 2 && info.irrep_component == 0 &&
+              info.raw_weight == 0.0 && info.normalized_weight == 0.0 &&
+              info.has_s2_expectation && fabs(info.s2_expectation - 0.75) < 1e-10 &&
+              info.resolved_irrep && strcmp(info.resolved_irrep, e_identity.irrep) == 0 &&
+              aim_gasscf_ensemble_result_state_wfn(result, i) != NULL,
+              "CH3 zero-weight E root %zu lost its sector ordinal or exact spin/symmetry identity", i - 2u);
     }
     const aim_wfn *aggregate = aim_gasscf_ensemble_result_aggregate_wfn(result);
     CHECK(aggregate != NULL, "CH3 E multiplet has no weighted aggregate wavefunction");
@@ -866,7 +1072,56 @@ static int run_converged(void)
     for (int32_t op = 0; op < found.n_ops; ++op) kept += op_report[op].kept ? 1 : 0;
     aim_sym_group_free(&found);
     CHECK(kept == 12, "CH3 equal-weight E average retains %d of 12 D3h operations", (int)kept);
-    printf("CH3 E multiplet: full D3h, 2 equal partner components, weighted density retains %d operations, g %.2e\n",
+
+    aim_gasscf_state_request single_component = requests[0];
+    single_component.raw_weight = 1.0;
+    single_component.selected = 1;
+    const aim_gasscf_ensemble_options single_options = {0};
+    aim_gasscf_ensemble_spec *single_spec = NULL;
+    CHECK(aim_gasscf_ensemble_spec_create(&common, 1u, &single_component,
+          &single_options, &single_spec) == AIM_OK && single_spec != NULL,
+          "CH3 named E-component state-specific spec failed");
+    aim_gasscf_ensemble_report single_report;
+    memset(&single_report, 0, sizeof(single_report));
+    aim_gasscf_test_hvp_reference_verify_begin(ctx);
+    aim_gasscf_ensemble_result *single_result = aim_wfn_run_gasscf_ensemble(
+        ctx, seed, single_spec, &single_report);
+    int64_t single_hvp_calls = 0, single_explicit_calls = 0, single_symmetry_calls = 0;
+    double single_hvp_defect = INFINITY, single_explicit_defect = INFINITY;
+    double single_masked_effect = 0.0, single_symmetry_defect = INFINITY;
+    int32_t single_saw_orbital = 0, single_saw_ci = 0;
+    int32_t single_saw_subgroup = 0, single_saw_parent_mixing = 0;
+    const int32_t single_verify_rc = aim_gasscf_test_hvp_reference_verify_end(
+        ctx, &single_hvp_calls, &single_hvp_defect, &single_saw_orbital, &single_saw_ci,
+        &single_explicit_calls, &single_explicit_defect, &single_masked_effect,
+        &single_saw_subgroup, &single_saw_parent_mixing,
+        &single_symmetry_calls, &single_symmetry_defect);
+    CHECK(single_result != NULL && single_report.status == AIM_OK && single_report.converged == 1 &&
+          single_report.iterations > 0 && single_report.n_states == 1u &&
+          single_report.has_orbital_grad_max && single_report.orbital_grad_max <= common.grad_tol &&
+          single_verify_rc == AIM_OK && ctx->gasscf_parent_frame_projector_verify_calls > 0 &&
+          ctx->gasscf_parent_frame_projector_verify_max_scaled_defect <= 2e-10 &&
+          ctx->gasscf_parent_frame_projector_verify_min_subgroup_norm > 1e-8 &&
+          ctx->gasscf_parent_frame_projector_verify_max_leakage_ratio <= 1e-8,
+          "CH3 named E-component solve failed (status %d iter %d g %.3e): %s",
+          (int)single_report.status, (int)single_report.iterations,
+          single_report.orbital_grad_max, single_report.detail);
+    aim_gasscf_ensemble_state_info single_info;
+    const aim_wfn *single_wfn = aim_gasscf_ensemble_result_state_wfn(single_result, 0u);
+    CHECK(aim_gasscf_ensemble_result_state_info(single_result, 0u, &single_info) == AIM_OK &&
+          single_wfn && single_info.solved && single_info.converged && single_info.status == AIM_OK &&
+          single_info.has_multiplicity && single_info.multiplicity == 2 &&
+          single_info.irrep_dimension == 2 && single_info.irrep_component == 0 &&
+          single_info.normalized_weight == 1.0 && single_info.resolved_irrep &&
+          strcmp(single_info.resolved_irrep, e_identity.irrep) == 0 &&
+          single_wfn->gasscf_state && single_wfn->gasscf_state->sym.rot_full_ops == 12 &&
+          single_wfn->gasscf_state->sym.constrained == 1,
+          "CH3 named E-component result lost exact parent identity or full-frame restriction");
+    CHECK(check_labeled_parent_frame(seed, single_wfn) == 0,
+          "CH3 named E-component did not preserve its initial parent representation while its state subgroup is proper");
+    aim_gasscf_ensemble_result_destroy(single_result);
+    aim_gasscf_ensemble_spec_destroy(single_spec);
+    printf("CH3 E multiplet: full D3h, 2 equal positive partners plus 2 zero-weight roots in component 0, density retains %d operations, g %.2e\n",
            (int)kept, report.orbital_grad_max);
     aim_gasscf_ensemble_result_destroy(result);
     aim_gasscf_ensemble_spec_destroy(spec);

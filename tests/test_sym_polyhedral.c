@@ -566,22 +566,27 @@ static int td_mixed_spin_hvp_equivalence(
     double explicit_maximum_defect = INFINITY;
     double explicit_masked_effect = 0.0;
     int32_t explicit_saw_subgroup = 0, explicit_saw_parent_mixing = 0;
+    int64_t symmetry_checks = 0;
+    double symmetry_maximum_defect = INFINITY;
     aim_gasscf_test_hvp_reference_verify_begin(ctx);
     result = aim_wfn_run_gasscf_ensemble(ctx, seed, spec, &report);
     const int32_t verify_rc = aim_gasscf_test_hvp_reference_verify_end(
         ctx, &comparisons, &maximum_defect, &saw_orbital, &saw_ci,
         &explicit_calls, &explicit_maximum_defect, &explicit_masked_effect,
-        &explicit_saw_subgroup, &explicit_saw_parent_mixing);
+        &explicit_saw_subgroup, &explicit_saw_parent_mixing,
+        &symmetry_checks, &symmetry_maximum_defect);
     if (verify_rc != AIM_OK || !result || !report.converged || !report.symmetry_restored ||
         report.n_states != 4u || report.n_active_electrons != 2 ||
         !report.has_orbital_grad_max || report.orbital_grad_max > common->grad_tol ||
         !aim_gasscf_ensemble_result_aggregate_wfn(result) ||
-        comparisons < 1 || !saw_orbital || !saw_ci || maximum_defect > 2e-10) {
+        comparisons < 1 || !saw_orbital || !saw_ci || maximum_defect > 2e-10 ||
+        symmetry_checks < 1 || symmetry_maximum_defect > 2e-8) {
         fprintf(stderr,
             "Td mixed-spin fused/reference HVP failed: status=%d result=%d restored=%d roots=%zu "
-            "calls=%lld orb=%d ci=%d defect=%.3e subgroup-oracle=%lld/%d/%d/%.3e mask-effect=%.3e detail=%s\n",
+            "calls=%lld orb=%d ci=%d defect=%.3e symmetric=%lld/%.3e subgroup-oracle=%lld/%d/%d/%.3e mask-effect=%.3e detail=%s\n",
             (int)verify_rc, result != NULL, report.symmetry_restored, report.n_states,
             (long long)comparisons, (int)saw_orbital, (int)saw_ci, maximum_defect,
+            (long long)symmetry_checks, symmetry_maximum_defect,
             (long long)explicit_calls, (int)explicit_saw_subgroup,
             (int)explicit_saw_parent_mixing, explicit_maximum_defect, explicit_masked_effect, report.detail);
         aim_gasscf_ensemble_result_destroy(result);
@@ -640,6 +645,8 @@ static int td_mixed_spin_hvp_equivalence(
     }
     printf("  Td mixed singlet A1 + equal-weight triplet T2: %lld fused/reference HVP comparisons, max defect %.3e",
            (long long)comparisons, maximum_defect);
+    printf("; %lld projected-HVP bilinear checks, max defect %.3e",
+           (long long)symmetry_checks, symmetry_maximum_defect);
     printf("; %lld explicit subgroup frame/derivative contractions, max defect %.3e, masked effect %.3e",
         (long long)explicit_calls, explicit_maximum_defect, explicit_masked_effect);
     putchar('\n');

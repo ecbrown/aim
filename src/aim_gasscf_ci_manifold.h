@@ -92,6 +92,87 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_ci_stiefel_project(
     double tolerance,
     double *tangent_root_major_out);
 
+/* Orthogonally project positive-root and zero-weight-root tangent blocks onto
+ * their exact projector images and the joint Stiefel tangent. `positive_project`
+ * is the caller's orthogonal projector onto its already symmetry-reduced
+ * positive-root tangent; `zero_project` is the exact sector projector for the
+ * zero-root block. Both callbacks operate root-major and must be self-adjoint
+ * idempotent projectors. The constraint Gram pseudoinverse discards only
+ * numerically null normals and refuses inconsistent null-space components. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_ci_positive_zero_stiefel_project(
+    int32_t n_det,
+    int32_t n_positive,
+    int32_t n_zero,
+    const double *positive_roots_root_major,
+    const double *zero_roots_root_major,
+    const double *positive_ambient_root_major,
+    const double *zero_ambient_root_major,
+    aim_gas_ci_batch_op_fn positive_project,
+    void *positive_context,
+    aim_gas_ci_batch_op_fn zero_project,
+    void *zero_context,
+    double tolerance,
+    double *positive_tangent_root_major_out,
+    double *zero_tangent_root_major_out,
+    double *max_defect_out);
+
+/* Orthogonal projector onto the Stiefel tangent intersected with an exact
+ * per-root projector image. Normals are projected through `base_project` and
+ * a rank-aware Gram pseudoinverse imposes all positive-positive constraints. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_ci_positive_stiefel_intersection_project(
+    int32_t n_det,
+    int32_t n_roots,
+    const double *roots_root_major,
+    const double *ambient_root_major,
+    aim_gas_ci_batch_op_fn base_project,
+    void *base_context,
+    double tolerance,
+    double *tangent_root_major_out,
+    double *max_defect_out);
+
+/* Quotient the certified equal-weight root-rotation gauge. The caller lists
+ * only rotations allowed by exact spin/irrep/component identities. A listed
+ * skew root generator is gauge when it commutes with every selected subgroup
+ * root action. The returned tangent is projected orthogonally off that gauge
+ * space; operations outside selected_ops are deliberately irrelevant. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_ci_equal_weight_gauge_project(
+    int32_t n_det,
+    int32_t n_roots,
+    const double *roots_root_major,
+    int32_t n_ops,
+    const int32_t *selected_ops,
+    int32_t n_selected,
+    const double *R_all,
+    int32_t n_pairs,
+    const int32_t *pair_i,
+    const int32_t *pair_j,
+    double tolerance,
+    double *tangent_root_major_io,
+    double *max_defect_out);
+
+/* Lift an exact small root-by-irrep-component orthogonal projector through
+ * the parent group algebra. The callback applies one root-pair component
+ * matrix after projecting its determinant action into the requested parent
+ * irrep. Coordinate entries are pairs (coordinate_root[i], component[i]). */
+typedef int32_t (*aim_gas_ci_component_block_op_fn)(
+    void *context, int32_t n_det, int32_t output_root, int32_t input_root,
+    int32_t n_component, const double *component_operator,
+    const double *input, double *output);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_ci_component_block_lift_project(
+    int32_t n_det,
+    int32_t n_roots,
+    int32_t n_coordinate,
+    int32_t n_component,
+    const int32_t *coordinate_root,
+    const int32_t *coordinate_component,
+    const double *small_projector,
+    aim_gas_ci_component_block_op_fn apply_component_block,
+    void *component_context,
+    const double *ambient_root_major,
+    double tolerance,
+    double *projected_root_major_out,
+    double *max_defect_out);
+
 /* Derive R_g = C^T D_g C for each operation and certify the root-space action.
  * Per-operation defects include the input root Gram, scaled root-span closure,
  * R_g orthogonality, and weighted-root-density invariance. R_all is

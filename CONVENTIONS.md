@@ -310,8 +310,18 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      integrals and their analytic derivatives in the current orbital frame. The orbital variables mix distinct spaces.
      The CI variables preserve exact spin and the requested zero-field representation, with orthonormality and the
      equal-weight rotation gauge handled in the root space. The initial and final multiroot solves establish and
-     check the requested sector ordinals. A zero-weight request contributes no objective weight and retains a
-     separately checked eigenvector. A pure-state export has its own selected identity and RDMs. The aggregate
+     check the requested sector ordinals. The weighted state symmetry and required partner closure are determined
+     by positive-weight requests only. A zero-weight request contributes no objective or aggregate-RDM weight,
+     cannot reduce the positive-weight symmetry subgroup, and retains a separately checked eigenvector with its
+     exact sector identity. In a positive sector, zero-weight roots remain orthonormal to the weighted roots;
+     zero-weight roots within one sector are diagonalized together before their residual response is solved.
+     For a finite group, any tracked request with an explicit parent irrep/component keeps the orbital frame in
+     the full certified orbital/GAS stabilizer used to define that exact CI projector. This frame-feasibility
+     condition applies to a named zero-weight root too, but that root still contributes no objective or density
+     weight and does not shrink the positive-weight state subgroup. With only unlabelled roots, orbital directions
+     may follow the certified positive-weight state subgroup. A labelled request therefore optimizes in its
+     explicitly constrained orbital domain; it does not claim the unconstrained lower-symmetry minimum.
+     A pure-state export has its own selected identity and RDMs. The aggregate
      carries the normalized weighted sums of the one- and two-particle RDMs under a separate ensemble identity.
      A restriction on GAS occupations defines a model within the chosen finite basis. The automatic space uses
      all orthonormal orbitals when the full CI space fits. The dense reference supports up to 12 active orbitals

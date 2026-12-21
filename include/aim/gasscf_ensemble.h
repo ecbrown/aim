@@ -106,7 +106,16 @@ enum aim_gasscf_root_ordinal_kind {
  * verbatim, including exact zero (and is the value stored in the RDM state
  * catalog's ensemble_weight); normalized weights are derived by the spec.
  * A zero-weight request remains a requested state and is solved/reported, while
- * contributing zero to the state-average objective and aggregate RDMs.
+ * contributing zero to the state-average objective and aggregate RDMs. Only
+ * positive-weight requests determine the ensemble symmetry and its required
+ * complete, equally weighted partner closure; a tracked zero-weight root does
+ * not reduce that weighted state symmetry.
+ * For finite groups, a request with an explicit irrep/component also requires
+ * the common orbital frame to retain the full certified orbital/GAS action
+ * that defines its exact CI projector. This is a frame-feasibility condition
+ * even when the request has zero weight; zero weight still contributes no
+ * objective or ensemble RDM weight. Unlabelled roots may follow a smaller
+ * certified positive-weight state subgroup.
  *
  * `selected` selects this pure state as the preferred state-specific export.
  * It does not control ensemble membership or weight. At most one request may
@@ -130,7 +139,7 @@ typedef struct aim_gasscf_state_request {
 } aim_gasscf_state_request;
 
 typedef struct aim_gasscf_ensemble_options {
-    int32_t require_symmetry_restored; /* 0 permits individual components; 1 requires complete equal-weight partners */
+    int32_t require_symmetry_restored; /* 1 requires complete equal-weight partners among positive-weight requests */
 } aim_gasscf_ensemble_options;
 
 /* The common active-space and convergence settings are copied. Its
@@ -202,7 +211,7 @@ typedef struct aim_gasscf_ensemble_state_info {
 
 typedef struct aim_gasscf_ensemble_report {
     int32_t converged;
-    int32_t symmetry_restored;        /* complete, equally weighted partner multiplets were used and verified */
+    int32_t symmetry_restored;        /* positive-weight partner multiplets were complete, equal-weight and verified */
     int32_t iterations;
     size_t n_states;
     int32_t n_inactive;

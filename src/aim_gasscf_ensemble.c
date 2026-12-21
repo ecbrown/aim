@@ -396,12 +396,14 @@ static int aim_gasscf_ensemble_partner_closure(
 {
     for (size_t i = 0u; i < n_states; ++i) {
         const aim_gasscf_state_request *request = &states[i];
+        if (request->raw_weight == 0.0) continue;
         if (!request->symmetry_group || !request->irrep || request->irrep_dimension < 1 ||
             request->ordinal_kind == AIM_GASSCF_ORDINAL_UNSPECIFIED) return 0;
         if (request->irrep_dimension > 1 && !request->symmetry_fingerprint) return 0;
         if (request->irrep_dimension == 1) continue;
         size_t partner_count = 0u;
         for (size_t j = 0u; j < n_states; ++j) {
+            if (states[j].raw_weight == 0.0) continue;
             if (!aim_gasscf_ensemble_same_family(request, &states[j])) continue;
             if (request->raw_weight != states[j].raw_weight) return 0;
             ++partner_count;
@@ -416,6 +418,7 @@ static int aim_gasscf_ensemble_spec_partner_closure(const aim_gasscf_ensemble_sp
     if (!spec) return 0;
     for (size_t i = 0u; i < spec->n_states; ++i) {
         const aim_gasscf_state_request *request = &spec->states[i].request;
+        if (request->raw_weight == 0.0) continue;
         if (!request->symmetry_group || !request->irrep || request->irrep_dimension < 1 ||
             request->ordinal_kind == AIM_GASSCF_ORDINAL_UNSPECIFIED) return 0;
         if (request->irrep_dimension > 1 && !request->symmetry_fingerprint) return 0;
@@ -423,6 +426,7 @@ static int aim_gasscf_ensemble_spec_partner_closure(const aim_gasscf_ensemble_sp
         size_t partner_count = 0u;
         for (size_t j = 0u; j < spec->n_states; ++j) {
             const aim_gasscf_state_request *partner = &spec->states[j].request;
+            if (partner->raw_weight == 0.0) continue;
             if (!aim_gasscf_ensemble_same_family(request, partner)) continue;
             if (request->raw_weight != partner->raw_weight) return 0;
             ++partner_count;
