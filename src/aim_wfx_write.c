@@ -5506,7 +5506,8 @@ static aim_wfn *aim_wfn_run_scf_core(
                                    "determinant does not yet carry a freshly bound archive");
         if (report) {
             report->status = AIM_ERR_UNSUPPORTED;
-            snprintf(report->detail, sizeof(report->detail), "%s", aim_last_error_detail());
+            snprintf(report->detail, sizeof(report->detail), "%.*s", (int)sizeof(report->detail) - 1,
+                     aim_last_error_detail());
         }
         return NULL;
     }
