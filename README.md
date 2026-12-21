@@ -6,6 +6,8 @@ Eric C. Brown, Ph.D. (`ecbrown`).
 
 [Analyze a WFX or WFN file in your browser](https://ericcbrown.com/aim/playground.html) to see its molecular graph and atomic basin properties and save an AIM-augmented WFX.
 
+[**Install AIM for your QC program**](#install-aim-for-your-qc-program)
+
 Portable **ISO C17 (`libaim`, `hosted/{aim.h,aim.c}`)** library, CLI (`aim`), and binary **AIM HDF5 (`aim_h5 v1.0`, `.aimh5`)**, **AIM-WFX-3.0 (`.wfx`)**, **flexible `.xyz`**, and streaming **JSON (`aim.container.v1` / `aim.result.v1`)** toolchain for real-space atomic partitioning across molecular and periodic quantum chemistry.
 
 | [Water · density contours and basin boundaries](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/lsdalton/h2o-rhf-631g-star/6c5c5930f678bd4da84c11a1e6afe734f21f2879eaaeb6fc434adfc58de20db9/) | [Tetrahedrane · critical points and paths](https://ericcbrown.com/aim/gallery/#tetrahedrane) |
@@ -17,11 +19,135 @@ AIM 0.0.5 is in development. The latest published version is v0.0.4 ([GitHub rel
 
 The QC exporters are useful on their own. Take a compatible molecular WFX to AIMAll, critic2, or Multiwfn and run the analysis there. For periodic fields, use a native grid format supported by your chosen analyzer. Keep the native checkpoint or AIM-H5 when the analysis needs state identities, extra RDMs, spinors, currents, or time-dependent data. [AIMAll input formats](https://www.aim.tkgristmill.com/readme.html) · [critic2 input formats](https://aoterodelaroza.github.io/critic2/softwarecompat/) · [Multiwfn input formats](https://www.umsyar.com/multiwfn/overview.html)
 
+## Install AIM for your QC program
+
+Start here if you want to use AIM with an existing calculation or build an AIM-enabled QC host. Install Git, CMake 3.20 or later, Ninja, a C17 compiler, and HDF5 development libraries. For an integrated host, install the usual dependencies from its program guide as well.
+
+These commands apply to the v0.0.5 source tree. The published v0.0.4 release has its own build instructions. To work on current development with Gitea access, substitute `git clone --branch aim-0.0.5 https://git.ericcbrown.com/ecbrown/aim.git` for the public clone.
+
+### Already have your QC program installed?
+
+Install the standalone AIM CLI, shared and static libraries, public headers, and hosted C17 distribution for use with your existing host exports.
+
+```sh
+git clone https://github.com/ecbrown/aim.git
+cd aim
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DAIM_ENABLE_HDF5=ON
+cmake --build build --target aim_cli aim_static aim_hosted_bundle --parallel 8
+cmake --install build --prefix "$HOME/.local"
+"$HOME/.local/bin/aim" --version
+```
+
+Export a supported WFX or AIM-H5 file from your QC program using its guide, then try a density/topology analysis:
+
+```sh
+"$HOME/.local/bin/aim" run molecule.wfx --h5 molecule.aimh5 --json molecule.json --bie off --ints 0 --symmetry auto
+"$HOME/.local/bin/aim" verify --audit molecule.aimh5
+```
+
+For an existing AIM-H5 input, give it a different result filename. Use `--bie auto` for energy decomposition when the state supplies the required pair density and operator data.
+
+### Build AIM together with your QC program
+
+Choose **one** program in the tables below. Change the `QC=DIRAC` line to the value in its row. CMake selects the AIM-enabled host branch, builds it in an isolated directory, generates the hosted AIM bundle, and installs AIM to your user prefix. The host build target leaves the native QC test suite for an explicit request.
+
+```sh
+git clone https://github.com/ecbrown/aim.git
+cd aim
+QC=DIRAC
+qc_slug=$(printf '%s' "$QC" | tr '[:upper:]' '[:lower:]')
+aim_build="build-$qc_slug"
+cmake -S . -B "$aim_build" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DAIM_ENABLE_HDF5=ON "-DAIM_QC_${QC}=ON" -DAIM_QC_BUILD_JOBS=8
+cmake --build "$aim_build" --target aim_cli aim_static aim_hosted_bundle --parallel 8
+cmake --install "$aim_build" --prefix "$HOME/.local"
+cmake --build "$aim_build" --target "aim_qc_${qc_slug}-build" --parallel 1
+```
+
+The installed CLI is `$HOME/.local/bin/aim`. The hosted `aim.h` and `aim.c` are in `$HOME/.local/share/aim/hosted/`. The integrated QC source and build stay in `$aim_build/_qc_repos/` and `$aim_build/qc_external/` respectively. Follow the host guide for its native launcher, optional installation, and export keywords. Use `cmake --build "$aim_build" --target "aim_qc_${qc_slug}" --parallel 1` only when you want the configured host verification step. Change the build job count for your machine.
+
+The CMake registry has 60 programs. Public `aim` branch links below were checked on 21 December 2026; the program guides describe host-specific dependencies, source licensing, supported exports, and current qualification. For a host awaiting publication, a permitted local checkout with its AIM integration branch can be selected at configuration using `-DAIM_QC_SOURCE_CACHE_DIR=/path/to/qc-checkouts` (the directory must contain the host repository name from [the CMake registry](cmake/aim_qc_programs.cmake)). If the host integration is unavailable, install standalone AIM and use supported existing exports.
+
+**v0.0.5 qualification campaign**
+
+| QC program and guide | Select in the commands | Host source |
+| --- | --- | --- |
+| [BAGEL](docs/notes/programs/bagel.md) | `QC=BAGEL` | [Public branch](https://github.com/ecbrown/bagel/tree/aim) |
+| [ChronusQ](docs/notes/programs/chronusq.md) | `QC=CHRONUSQ` | [Public branch](https://github.com/ecbrown/chronusq/tree/aim) |
+| [Dalton](docs/notes/programs/dalton.md) | `QC=DALTON` | [Public branch](https://github.com/ecbrown/dalton/tree/aim) |
+| [DIRAC](docs/notes/programs/dirac.md) | `QC=DIRAC` | [Public branch](https://github.com/ecbrown/dirac/tree/aim) |
+| [GRASP](docs/notes/programs/grasp.md) | `QC=GRASP` | Local development |
+| [LSDalton](docs/notes/programs/lsdalton.md) | `QC=LSDALTON` | [Public branch](https://github.com/ecbrown/lsdalton/tree/aim) |
+| [MADNESS](docs/notes/programs/madness.md) | `QC=MADNESS` | [Public branch](https://github.com/ecbrown/madness/tree/aim) |
+| [openLOWDIN](docs/notes/programs/openlowdin.md) | `QC=OPENLOWDIN` | [Public branch](https://github.com/ecbrown/openLOWDIN/tree/aim) |
+| [PySCF](docs/notes/programs/pyscf.md) | `QC=PYSCF` | [Public branch](https://github.com/ecbrown/pyscf/tree/aim) |
+
+<details>
+<summary>All other registered QC programs (51)</summary>
+
+| QC program and guide | Select in the commands | Host source |
+| --- | --- | --- |
+| [ABINIT](docs/notes/programs/abinit.md) | `QC=ABINIT` | Check guide / local source |
+| [ACE-Molecule](docs/notes/programs/ace_molecule.md) | `QC=ACE_MOLECULE` | Check guide / local source |
+| [BigDFT](docs/notes/programs/bigdft.md) | `QC=BIGDFT` | Check guide / local source |
+| [block2](docs/notes/programs/block2.md) | `QC=BLOCK2` | [Public branch](https://github.com/ecbrown/block2-preview/tree/aim) |
+| [CHAMP](docs/notes/programs/champ.md) | `QC=CHAMP` | [Public branch](https://github.com/ecbrown/champ/tree/aim) |
+| [CheMPS2](docs/notes/programs/chemps2.md) | `QC=CHEMPS2` | Check guide / local source |
+| [COLUMBUS](docs/notes/programs/columbus.md) | `QC=COLUMBUS` | Check guide / local source |
+| [CONQUEST](docs/notes/programs/conquest.md) | `QC=CONQUEST` | [Public branch](https://github.com/ecbrown/CONQUEST-release/tree/aim) |
+| [CP2K](docs/notes/programs/cp2k.md) | `QC=CP2K` | [Public branch](https://github.com/ecbrown/cp2k/tree/aim) |
+| [CPMD](docs/notes/programs/cpmd.md) | `QC=CPMD` | Check guide / local source |
+| [DFTB+](docs/notes/programs/dftbplus.md) | `QC=DFTBPLUS` | [Public branch](https://github.com/ecbrown/dftbplus/tree/aim) |
+| [DFT-FE](docs/notes/programs/dftfe.md) | `QC=DFTFE` | Check guide / local source |
+| [DFTK.jl](docs/notes/programs/dftk.md) | `QC=DFTK` | [Public branch](https://github.com/ecbrown/DFTK.jl/tree/aim) |
+| [ElemCo.jl](docs/notes/programs/elemco.md) | `QC=ELEMCO` | [Public branch](https://github.com/ecbrown/ElemCo.jl/tree/aim) |
+| [Elk](docs/notes/programs/elk.md) | `QC=ELK` | Check guide / local source |
+| [ERKALE](docs/notes/programs/erkale.md) | `QC=ERKALE` | [Public branch](https://github.com/ecbrown/erkale/tree/aim) |
+| [eT](docs/notes/programs/et.md) | `QC=ET` | Check guide / local source |
+| [exciting](docs/notes/programs/exciting.md) | `QC=EXCITING` | Check guide / local source |
+| [Fermi.jl](docs/notes/programs/fermijl.md) | `QC=FERMIJL` | Check guide / local source |
+| [FLEUR](docs/notes/programs/fleur.md) | `QC=FLEUR` | Check guide / local source |
+| [Forte](docs/notes/programs/forte.md) | `QC=FORTE` | Check guide / local source |
+| [GAMESS](docs/notes/programs/gamess.md) | `QC=GAMESS` | Check guide / local source |
+| [GPAW](docs/notes/programs/gpaw.md) | `QC=GPAW` | Check guide / local source |
+| [GQCP](docs/notes/programs/gqcp.md) | `QC=GQCP` | Check guide / local source |
+| [JDFTx](docs/notes/programs/jdftx.md) | `QC=JDFTX` | Check guide / local source |
+| [MOPAC](docs/notes/programs/mopac.md) | `QC=MOPAC` | Check guide / local source |
+| [MPQC](docs/notes/programs/mpqc.md) | `QC=MPQC` | Check guide / local source |
+| [MRChem](docs/notes/programs/mrchem.md) | `QC=MRCHEM` | Check guide / local source |
+| [NECI](docs/notes/programs/neci.md) | `QC=NECI` | Check guide / local source |
+| [NWChem](docs/notes/programs/nwchem.md) | `QC=NWCHEM` | Check guide / local source |
+| [Octopus](docs/notes/programs/octopus.md) | `QC=OCTOPUS` | Check guide / local source |
+| [OpenMolcas](docs/notes/programs/openmolcas.md) | `QC=OPENMOLCAS` | Check guide / local source |
+| [OpenQP](docs/notes/programs/openqp.md) | `QC=OPENQP` | Check guide / local source |
+| [Psi4](docs/notes/programs/psi4.md) | `QC=PSI4` | Check guide / local source |
+| [PyBERTHA](docs/notes/programs/pybertha.md) | `QC=PYBERTHA` | [Public branch](https://github.com/ecbrown/pybertha/tree/aim) |
+| [PySCF-CNEO](docs/notes/programs/pyscf_cneo.md) | `QC=PYSCF_CNEO` | [Public branch](https://github.com/ecbrown/pyscf-cneo/tree/aim) |
+| [Qbox](docs/notes/programs/qbox.md) | `QC=QBOX` | Check guide / local source |
+| [QCMaquis](docs/notes/programs/qcmaquis.md) | `QC=QCMAQUIS` | [Public branch](https://github.com/ecbrown/qcmaquis/tree/aim) |
+| [QMCPACK](docs/notes/programs/qmcpack.md) | `QC=QMCPACK` | Check guide / local source |
+| [Quantum Package 2](docs/notes/programs/qp2.md) | `QC=QP2` | Check guide / local source |
+| [Quantum ESPRESSO](docs/notes/programs/q_e.md) | `QC=Q_E` | [Public branch](https://github.com/ecbrown/q-e/tree/aim) |
+| [Serenity](docs/notes/programs/serenity.md) | `QC=SERENITY` | Check guide / local source |
+| [SIESTA](docs/notes/programs/siesta.md) | `QC=SIESTA` | Check guide / local source |
+| [SIRIUS](docs/notes/programs/sirius.md) | `QC=SIRIUS` | Check guide / local source |
+| [SlowQuant](docs/notes/programs/slowquant.md) | `QC=SLOWQUANT` | [Public branch](https://github.com/ecbrown/SlowQuant/tree/aim) |
+| [SPARC](docs/notes/programs/sparc.md) | `QC=SPARC` | [Public branch](https://github.com/ecbrown/SPARC/tree/aim) |
+| [tblite](docs/notes/programs/tblite.md) | `QC=TBLITE` | Check guide / local source |
+| [TurboRVB](docs/notes/programs/turborvb.md) | `QC=TURBORVB` | Check guide / local source |
+| [VeloxChem](docs/notes/programs/veloxchem.md) | `QC=VELOXCHEM` | [Public branch](https://github.com/ecbrown/VeloxChem/tree/aim) |
+| [xtb](docs/notes/programs/xtb.md) | `QC=XTB` | Check guide / local source |
+| [ReSpect](docs/notes/programs/respect.md) | Standalone AIM | Local-output route; obtain the QC program under its own license |
+
+</details>
+
+For a development or source-level contribution, see [the contributor guide](docs/qc-contributing.md). Each integration preserves its host's license and documents the WFX, AIM-H5, and in-process routes separately.
+
 ## Scientific Scope
 
 Legacy QTAIM established the clamped-nucleus, non-relativistic Born–Oppenheimer scalar density zero-flux condition $\nabla\rho\cdot\mathbf{n}=0$. `aim` places regional stationary partitioning on field-variational footing across four-component relativistic Dirac–Maxwell densities ($J^0 = \psi^\dagger\psi$, Coulomb/Gaunt/Breit `BIE`), non-Born–Oppenheimer multicomponent systems (`MC-AIM` via $\Gamma_{\mathrm{MC}}$), persistent-homology superbasins (`/approx_density/persistence`), external and time-dependent electromagnetic fields, AIM-guided GASSCF active-space selection (`aim gasscf`), and periodic solids—treating the stationary Born–Oppenheimer limit as one well-verified limit within a unified variational formulation.
 
-- Dedicated manual, 59 standalone QC program guides, live WASM playground, and benchmark provenance are on [the AIM website](https://ericcbrown.com/aim/). [GitHub Pages](https://ecbrown.github.io/aim/) and [GitLab Pages](https://ecbrown.gitlab.io/aim/) mirror the site.
+- The manual, standalone QC program guides, live WASM playground, and benchmark provenance are on [the AIM website](https://ericcbrown.com/aim/). [GitHub Pages](https://ecbrown.github.io/aim/) and [GitLab Pages](https://ecbrown.gitlab.io/aim/) mirror the site.
 - The [Gitea project](https://git.ericcbrown.com/ecbrown/aim) hosts the signed development branches, pull requests, and mirrored site source. The [asset site](https://ftp.ericcbrown.com/pub/aim/) serves the manual PDF, wavefunction files, and test Zoo artifacts.
 - Foundational derivations, proofs, and theoretical discussions are maintained at [ecbrown/QTAIM](https://github.com/ecbrown/QTAIM) (`https://ericcbrown.com/QTAIM/`), with the full historical `QTAIM` source tree preserved on Gitea while GitHub and GitLab mirror the webpage edition cleanly.
 
@@ -35,7 +161,7 @@ Full nonlinear HF/GASSCF/KR qualification, complete relativistic atomic spectra,
 
 ## v0.0.5 Development Scope
 
-The v0.0.5 qualification campaign covers the configured ChronusQ inventory and advances native MADNESS, LSDalton, Dalton, DIRAC, openLOWDIN, PySCF and BAGEL routes. It also targets analytic second-order HF and fully coupled CI/orbital state-averaged GASSCF, including mixed multiplicities and supported Kramers-restricted regimes, full spatial and appropriate double-group symmetry, matched finite-basis and isotope controls, and measured adaptive BIE performance. Individual rolling Zoo entries retain their exact scope; the complete release gates remain in progress. Broader adaptive H4 wavepacket, spacetime/EM, full relativistic spectra and advanced sparse linear-scaling research have separate milestones.
+The v0.0.5 qualification campaign covers the configured ChronusQ inventory and advances native MADNESS, LSDalton, Dalton, DIRAC, openLOWDIN, PySCF, BAGEL and GRASP routes. It also targets analytic second-order HF and fully coupled CI/orbital state-averaged GASSCF, including mixed multiplicities and supported Kramers-restricted regimes, full spatial and appropriate double-group symmetry, matched finite-basis and isotope controls, and measured adaptive BIE performance. Individual rolling Zoo entries retain their exact scope; the complete release gates remain in progress. Broader adaptive H4 wavepacket, spacetime/EM, full relativistic spectra and advanced sparse linear-scaling research have separate milestones.
 
 ## Quick Build & Verification
 
@@ -50,7 +176,7 @@ tools/run_ctest.sh build -L '^quick$' --output-on-failure
 - Developer builds automatically select `ccache` as `CMAKE_C_COMPILER_LAUNCHER` when installed (`-DAIM_USE_CCACHE=OFF` to disable). The runtime `AIM_TEST_THREAD_COUNT` and `AIM_TEST_BLAS_THREAD_COUNT` budgets default to `min(8, CPUs)`. Tests use their designated parallel pool and keep the inactive pool serial. The launcher schedules one case at a time by default; `AIM_CTEST_JOBS` overrides scheduling. Normal verification uses automatic symmetry, with explicit C1 reserved for small parity tests and suspected symmetry defects.
 
 - Single-file drop-in ISO C17/C++17 hosted distribution generated out-of-source at `build/hosted/{aim.h,aim.c}` (`tools/bundle_hosted_aim.cmake`).
-- The 59 alphabetical `AIM_QC_<PROGRAM>` CMake toggles are in `cmake/aim_qc_programs.cmake`. For integration development, `tools/run_qc_cmake_queue.sh` defaults to standard **DIRAC**. The queue runs one native test case at a time. `--jobs` sets build parallelism, and `AIM_CTEST_JOBS` can override the CTest and Meson case count. `--all-programs` includes every source-based host. ReSpect is registered for future local-output qualification.
+- The 60 alphabetical `AIM_QC_<PROGRAM>` CMake toggles are in `cmake/aim_qc_programs.cmake`. For integration development, `tools/run_qc_cmake_queue.sh` defaults to standard **DIRAC**. The queue runs one native test case at a time. `--jobs` sets build parallelism, and `AIM_CTEST_JOBS` can override the CTest and Meson case count. `--all-programs` includes every source-based host. ReSpect is registered for future local-output qualification.
 - The CLI exposes magnetic response, state interaction, McMurchie–Davidson one-electron integrals, and regional active-space selection through `aim magnetic`, `aim transition`, `aim integrals`, and `aim gasscf`. The integral inventory distinguishes implemented operations from provider capabilities.
 - MIT-licensed ISO C17 static linter (`aim_lint`, `ctest -R c_lint`), `.clang-tidy`, native MIT Emacs `etags` (`aim_etags` -> `TAGS`, `ctest -R c_etags`), and `.dir-locals.el` (`compile_commands.json` + `clangd`/`eglot`).
 - Renameable CLI/library targets (`-DAIM_CLI_NAME=<name>`, `-DAIM_LIB_NAME=<name>`), all-CPU default execution with explicit `--cpus`/`-j` controls, `.wfx`/`.xyz` QC driving (`aim compute`), stdio `aim mcp`, and the loopback HTTP summary server `aim serve`.
