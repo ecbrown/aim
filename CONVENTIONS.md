@@ -1,6 +1,6 @@
 # AIM Authoritative Conventions, Seven Principles, & AIM-WFX-3.0 Standard
 
-The current development version is AIM 0.0.5, based on the signed 0.0.4 release. Version changes in CMake, the public header, and CITATION.cff remain synchronized; the existing interchange versions and scientific contracts retain their independently documented revision history.
+The AIM library version is 1.0.0, based on the signed 0.0.4 release. Version declarations in CMake, the public header, and CITATION.cff remain synchronized; the existing interchange versions and scientific contracts retain their independently documented revision history.
 
 Every C17 translation unit, public header, Wolfram Language 15 package, out-of-source evaluated Wolfram Notebook, CTest target, standalone example, DIRAC wavefunction exporter, scene file, and HTML article in `AIM` consults this single document as the authoritative specification for architectural principles, units, signs, basis orderings, wavefunction file formats (`.wfn`, `Wide-WFN`, and `AIM-WFX-3.0`), linear-algebra fallback tiers, periodic-crystal topology, and language boundaries.
 
@@ -1220,9 +1220,9 @@ The additive `lone_pair_search` object reports `status`, the raw AIM `aim_status
 {
   "schema": "aim.conventions.v1",
   "version": {
-    "major": 0,
+    "major": 1,
     "minor": 0,
-    "patch": 5,
+    "patch": 0,
     "tweak": 0
   },
   "wfx_standard_version": "AIM-WFX-3.0",

@@ -63,9 +63,9 @@ extern "C" {
  * At run time aim_version() returns the AIM_VERSION_NUMBER the library was built with (aim_version_string(), and
  * aim_version_major/minor/patch/tweak(), the parts): a bridge linked to a shared library compares it with the
  * AIM_VERSION_NUMBER of the header it was compiled against. */
-#define AIM_VERSION_MAJOR 0
+#define AIM_VERSION_MAJOR 1
 #define AIM_VERSION_MINOR 0
-#define AIM_VERSION_PATCH 5
+#define AIM_VERSION_PATCH 0
 #define AIM_VERSION_TWEAK 0
 #define AIM_VERSION_ENCODE(major, minor, patch, tweak) \
     ((major) * 1000000 + (minor) * 10000 + (patch) * 100 + (tweak))
