@@ -17,6 +17,7 @@ description: Author, verify, and publish the self-contained multiformat AsciiDoc
   - Display math uses `[stem]` + `++++` blocks; inline math uses `latexmath:[...]` with **zero** literal `[` or `]` characters inside (use `\lbrack` / `\rbrack` or parentheses). Never wrap equation blocks inside `ifdef::` conditionals.
   - `context-math.lua` permits **at most one `&` alignment tab per `\begin{aligned}` line**; never write multi-column `a &= b & c &= d` inside `aligned`.
 - **Pedagogical Typography & Diagrams:** Pair key equations with Bader Ch. 8-inspired typography, concept hyperlinks, and TikZ / SVG chalkboard diagrams (side-on zero-flux IAS contour + field-line comparisons of Situation A vs. Situation B, molecular graphs, and interactive 3D models on the HTML site alongside crisp static projections in PDF).
+- **Scientific plane plots:** For two-dimensional density/contour and basin plots on certified symmetry planes, use Figure B.2 as the default style. Show complete pale-filled basin sections, crisp density contours or paths and IAS intersections, symmetry-balanced density flow, a scale, and a legend. Apply this style to the same source-bound vector artwork in the PDF and web manual; keep other scientific plot types styled for the quantities they show.
 - Typeset targets must succeed with `lualatex` (preferred), `xelatex`, and `pdflatex` fallback, as well as HTML5 + MathML + embedded SVG and ConTeXt. Every DocBook/HTML equation must pass pure-C17 `aim_check_equations`.
 
 ## 3. ISO C17 Provenance & Asset Hosting

@@ -273,22 +273,6 @@ if(AIM_HDF5_FOUND)
 endif()
 set(_test_graph_attribute)
 if(AIM_RSVG_CONVERT)
-  set(_intro_graph_svg "${_figures}/h2o-intro.svg")
-  set(_intro_graph_pdf "${_figures}/h2o-intro.pdf")
-  set(_intro_graph_input "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/h2o_rhf_631gs.wfx")
-  add_custom_command(
-    OUTPUT "${_intro_graph_svg}" "${_intro_graph_pdf}"
-    COMMAND "$<TARGET_FILE:aim_gallery_gen>" --water-intro "${_intro_graph_input}" "${_intro_graph_svg}"
-    COMMAND "${AIM_RSVG_CONVERT}" -f pdf -o "${_intro_graph_pdf}" "${_intro_graph_svg}"
-    DEPENDS aim_gallery_gen "${_intro_graph_input}" "${AIM_RSVG_CONVERT}"
-    COMMENT "Plotting the same water density as contours and a molecular graph"
-    VERBATIM)
-  list(APPEND _figure_svgs "${_intro_graph_svg}")
-  list(APPEND _figure_pdfs "${_intro_graph_pdf}")
-  list(APPEND _test_graph_dependencies "${_intro_graph_svg}" "${_intro_graph_pdf}")
-  set(_intro_graph_attribute_option --attribute "aim-intro-graph=figures/h2o-intro.pdf")
-endif()
-if(AIM_RSVG_CONVERT)
   set(_test_graph_svg "${_figures}/h2o-test-graph.svg")
   set(_test_graph_pdf "${_figures}/h2o-test-graph.pdf")
   set(_test_graph_input "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/h2o_rhf_631gs.wfx")
@@ -322,18 +306,7 @@ if(AIM_RSVG_CONVERT)
   set(_h4_event_graph_attribute_option --attribute "aim-h4-spacetime-graph=figures/h4-spacetime-events.pdf")
 endif()
 if(AIM_HDF5_FOUND AND AIM_RSVG_CONVERT)
-  set(_quickstart_svg "${_figures}/h2o-quickstart.svg")
-  set(_quickstart_pdf "${_figures}/h2o-quickstart.pdf")
-  add_custom_command(
-    OUTPUT "${_quickstart_svg}" "${_quickstart_pdf}"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_quickstart_dir}/h2o.svg" "${_quickstart_svg}"
-    COMMAND "${AIM_RSVG_CONVERT}" -f pdf -o "${_quickstart_pdf}" "${_quickstart_svg}"
-    DEPENDS "${_quickstart_dir}/h2o.svg" "${AIM_RSVG_CONVERT}"
-    VERBATIM)
-  list(APPEND _figure_svgs "${_quickstart_svg}")
-  list(APPEND _figure_pdfs "${_quickstart_pdf}")
-  list(APPEND _test_graph_dependencies "${_quickstart_svg}" "${_quickstart_pdf}")
-  list(APPEND _quickstart_attribute --attribute "aim-quickstart-graph=figures/h2o-quickstart.pdf")
+  list(APPEND _quickstart_attribute --attribute "aim-quickstart-graph=figures/h2o-test-graph.pdf")
 endif()
 add_custom_command(
   OUTPUT "${_docbook}"
@@ -346,7 +319,7 @@ add_custom_command(
           --attribute "aim-series-table=${_series_table}"
           --attribute "aim-qc-appendices=${_qc_appendices}"
           --attribute "aim-cli-parameters=${_cli_params}"
-          ${_intro_graph_attribute_option} ${_test_graph_attribute_option} ${_h4_event_graph_attribute_option}
+          ${_test_graph_attribute_option} ${_h4_event_graph_attribute_option}
           ${_quickstart_attribute}
           --out-file "${_docbook}.unchecked" "${_manual}/index.adoc"
   COMMAND "$<TARGET_FILE:aim_check_equations>" "${_docbook}.unchecked"
