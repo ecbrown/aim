@@ -288,6 +288,11 @@ int main(void)
             if (!expect(strstr(eb, "COMPUTATIONAL COST") != NULL, "prominent computational cost alert displayed")) {
                 return 1;
             }
+            if (!expect(strstr(eb, AIM_CLI_NAME " compute <seed.wfx> --graph-only --aimh5 <graph.aimh5>") != NULL &&
+                        strstr(eb, AIM_CLI_NAME " refine <file.aimh5> --basins 1,2 --coarser") != NULL,
+                        "cost alert gives valid graph-only and selective-refinement commands")) {
+                return 1;
+            }
         }
 
         /* 4. Post-processing grid, scene JS, & 3-way conversion (.aimh5 -> .json -> .wfx) */

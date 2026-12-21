@@ -3657,7 +3657,7 @@ AIM_INTERNAL int aim_h5_solid_write_gsym_report(hid_t g, const aim_gsym_report *
 /* -------------------------------------------------------------------------
  * The route record of a density-grid run (/aim/route).
  *
- * Both density-grid routes are EXPERIMENTAL in aim 0.0.2. The periodic route returns AIM_ERR_CONVERGE for every input (B18: its
+ * Both density-grid routes remain EXPERIMENTAL. The periodic route returns AIM_ERR_CONVERGE for every input (B18: its
  * critical-point search is a sampled multistart that is never declared exhaustive), and the cubic B-spline of either takes the
  * grid samples as its B-spline coefficients, which filters the density at grid scale and cannot represent a nuclear cusp
  * (B19). A run records that in the file, with the reasons of this run, and the CLI and the JSON print what the file carries.
@@ -3799,12 +3799,12 @@ static void aim_route_summary(
                        count_tolerance);
     }
     const int n_out = snprintf(out, cap,
-                   "EXPERIMENTAL in aim 0.0.2 (route %s, blockers %s): populations and densities from this route are not "
+                   "EXPERIMENTAL in aim %s (route %s, blockers %s): populations and densities from this route are not "
                    "qualified.%s%s%s B19: nuclear-region density from the grid spline is unreliable (the samples are used as "
                    "B-spline coefficients, which low-pass filters the density at grid scale, and a nuclear cusp is not "
                    "representable on a uniform grid); %s. Not evaluated: the cusp and core aliasing of an all-electron "
                    "density, the interpolation error between nodes.%s",
-                   route, blockers, unmet ? " B18: the run cannot return AIM_OK; unmet criteria: " : "", unmet ? unmet : "",
+                   AIM_VERSION_STRING, route, blockers, unmet ? " B18: the run cannot return AIM_OK; unmet criteria: " : "", unmet ? unmet : "",
                    unmet ? "." : "", b19, count);
     if (n_out < 0 || (size_t)n_out >= cap) aim_route_mark_truncated(out, cap);
 }
@@ -3838,7 +3838,7 @@ AIM_INTERNAL int32_t aim_h5_solid_write_route(
         ok = g >= 0 &&
              aim_h5_h5_put_str_scalar(g, "route", route) &&
              aim_h5_h5_put_str_scalar(g, "status", "experimental") &&
-             aim_h5_h5_put_str_scalar(g, "release", "0.0.2") &&
+             aim_h5_h5_put_str_scalar(g, "release", AIM_VERSION_STRING) &&
              aim_h5_h5_put_str_scalar(g, "blockers", blockers) &&
              aim_h5_h5_put_i32_scalar(g, "b18", b18) &&
              aim_h5_h5_put_i32_scalar(g, "b19", 1) &&
@@ -3862,8 +3862,8 @@ AIM_INTERNAL int32_t aim_h5_solid_write_route(
         hid_t gb = aim_h5_h5_group_open_opt(g_aim, "basins");
         if (ok && gb >= 0) {
             char flag[128];
-            (void)snprintf(flag, sizeof(flag), "experimental in aim 0.0.2 (%s): populations are not qualified, see /aim/route",
-                           blockers);
+            (void)snprintf(flag, sizeof(flag), "experimental in aim %s (%s): populations are not qualified, see /aim/route",
+                           AIM_VERSION_STRING, blockers);
             ok = aim_h5_h5_replace_str_scalar(gb, "route_status", flag);
         }
         if (gb >= 0) H5Gclose(gb);

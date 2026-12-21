@@ -1,5 +1,5 @@
 /*
- * test_aom_status.c -- every AOM-derived output is labelled "approximate: no error estimate in 0.0.2"
+ * test_aom_status.c -- every AOM-derived output carries the current version in its approximation label
  *
  * 0.0.2 ships the AOM, lambda(A), delta(A,B), the AOM quadrupoles, V_xc(A,B), the ring indices and the four-component lambda
  * and delta as approximations: the quadrature of an integrand that is discontinuous at the zero-flux surfaces has no error
@@ -30,7 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define STATUS "approximate: no error estimate in 0.0.2"
+#define STATUS "approximate: no error estimate in " AIM_VERSION_STRING
 
 #define CHECK(c, ...) \
     do { if (!(c)) { fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); return 1; } } while (0)

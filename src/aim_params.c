@@ -111,7 +111,7 @@ static const aim_param_spec aim_param_registry[] = {
                   "0 computes capacity dynamically from atom count and rounds; set a positive cap only for bounded-memory runs."),
     AIM_PARAM_BLN("cp.seed_thinning", "--cp-seed-thinning", "cp", 0, "off",
                   "Search critical points from orbit representatives of the certified group: thin the seeds to the fundamental domain",
-                  "Off (the default of 0.0.2): the search starts every seed of the search without symmetry and builds the multipole "
+                  "Off (the current default): the search starts every seed of the search without symmetry and builds the multipole "
                   "approximate density from every center, whatever --symmetry says. On: the seeds that fill space are kept in the "
                   "fundamental domain, the axes of rotation are scanned and the points found are unfolded, at about 1/|G| of the work; a "
                   "point that only a few seeds of the full set reach (a maximum in the tail of a diffuse basis set) can be missed with "

@@ -1,5 +1,5 @@
 /*
- * test_grid_route.c -- the density-grid routes are EXPERIMENTAL in aim 0.0.2 and every run says so, with the reasons
+ * test_grid_route.c -- the density-grid routes are EXPERIMENTAL and every run says so, with the reasons
  *
  *   The periodic cell (/periodic/rho_grid) cannot return AIM_OK (B18: its critical-point search is a sampled multistart that
  *   is never declared exhaustive), and the spline of either route takes the grid samples as B-spline coefficients, which
@@ -126,6 +126,30 @@ static int put_str(hid_t loc, const char *name, const char *value)
     if (type >= 0) H5Tclose(type);
     return ok;
 }
+
+static int rewrite_str(hid_t loc, const char *name, const char *value)
+{
+    hid_t dset = H5Dopen2(loc, name, H5P_DEFAULT);
+    hid_t type = dset >= 0 ? H5Dget_type(dset) : -1;
+    const size_t n = type >= 0 ? H5Tget_size(type) : 0;
+    char *buf = n ? (char *)calloc(n, 1u) : NULL;
+    const int ok = buf && snprintf(buf, n, "%s", value) >= 0 &&
+                   H5Dwrite(dset, type, H5S_ALL, H5S_ALL, H5P_DEFAULT, buf) >= 0;
+    free(buf);
+    if (type >= 0) H5Tclose(type);
+    if (dset >= 0) H5Dclose(dset);
+    return ok;
+}
+
+#ifdef AIM_CLI_BIN_PATH
+static int delete_route_record(const char *path)
+{
+    hid_t f = H5Fopen(path, H5F_ACC_RDWR, H5P_DEFAULT);
+    const int ok = f >= 0 && H5Ldelete(f, "aim/route", H5P_DEFAULT) >= 0;
+    if (f >= 0) H5Fclose(f);
+    return ok;
+}
+#endif
 
 /* a string dataset of any length, into buf (NUL-terminated, cut at cap) */
 static int rd_str(hid_t g, const char *name, char *buf, size_t cap)
@@ -408,11 +432,11 @@ int main(void)
     CHECK(n_bas >= 1, "the periodic run integrated basins: %d", (int)n_bas);
     CHECK(aim_h5_read_grid_route(per, &r) == AIM_OK && r.present, "the periodic run wrote /aim/route");
     CHECK(strcmp(r.route, "periodic_scalar") == 0 && strcmp(r.status, "experimental") == 0 &&
-              strcmp(r.release, "0.0.2") == 0 && strcmp(r.blockers, "B18,B19") == 0 && r.b18 == 1 && r.b19 == 1,
+              strcmp(r.release, AIM_VERSION_STRING) == 0 && strcmp(r.blockers, "B18,B19") == 0 && r.b18 == 1 && r.b19 == 1,
           "periodic record: route %s status %s release %s blockers %s b18 %d b19 %d", r.route, r.status, r.release,
           r.blockers, (int)r.b18, (int)r.b19);
     CHECK(rc != AIM_OK, "the record claims B18 only for a run that did not return AIM_OK");
-    CHECK(strstr(r.summary, "EXPERIMENTAL in aim 0.0.2") != NULL && strstr(r.summary, "B18") != NULL &&
+    CHECK(strstr(r.summary, "EXPERIMENTAL in aim " AIM_VERSION_STRING) != NULL && strstr(r.summary, "B18") != NULL &&
               strstr(r.summary, "B19") != NULL && strstr(r.summary, "not qualified") != NULL &&
               strstr(r.summary, "Not evaluated") != NULL,
           "the summary says what it must:\n%s", r.summary);
@@ -428,6 +452,16 @@ int main(void)
           "nuclear mismatch: reported %.12e (%.12e e/bohr^3) against %.12e (%.12e) from the samples",
           r.nuclear_relative_max, r.nuclear_absolute_max, rel_max, abs_max);
     CHECK(fabs(r.grid_minus_count) < 1e-9, "the grid integrates to the count that the producer gave: %.3e", r.grid_minus_count);
+    /* A stored historical release value remains a stored historical value when read. */
+    {
+        hid_t f = H5Fopen(per, H5F_ACC_RDWR, H5P_DEFAULT);
+        hid_t g = f >= 0 ? H5Gopen2(f, "aim/route", H5P_DEFAULT) : -1;
+        const int wrote_old_release = g >= 0 && rewrite_str(g, "release", "0.0.2");
+        if (g >= 0) H5Gclose(g);
+        if (f >= 0) H5Fclose(f);
+        CHECK(wrote_old_release && aim_h5_read_grid_route(per, &r) == AIM_OK && strcmp(r.release, "0.0.2") == 0,
+              "the reader preserves the release recorded by an older route file");
+    }
     {
         double near_dataset[1] = {NAN};
         hid_t f = H5Fopen(per, H5F_ACC_RDONLY, H5P_DEFAULT);
@@ -439,7 +473,8 @@ int main(void)
         /* next to the populations, and /aim/status keeps its vocabulary */
         hid_t gb = f >= 0 ? H5Gopen2(f, "aim/basins", H5P_DEFAULT) : -1;
         char flag[512] = "", status[64] = "";
-        CHECK(gb >= 0 && rd_str(gb, "route_status", flag, sizeof(flag)) && strstr(flag, "experimental in aim 0.0.2") != NULL &&
+        CHECK(gb >= 0 && rd_str(gb, "route_status", flag, sizeof(flag)) &&
+                  strstr(flag, "experimental in aim " AIM_VERSION_STRING) != NULL &&
                   strstr(flag, "B18,B19") != NULL,
               "/aim/basins/route_status: \"%s\"", flag);
         hid_t ga = f >= 0 ? H5Gopen2(f, "aim", H5P_DEFAULT) : -1;
@@ -530,7 +565,8 @@ int main(void)
         char *out = slurp(so), *err = slurp(se);
         CHECK(out && err, "read the logs");
         CHECK(crc == 0, "aim run on the periodic cell: exit %d\n%s", crc, err);
-        CHECK(line_with(out, "  ROUTE ", line, sizeof(line)) != NULL && strstr(line, "EXPERIMENTAL in aim 0.0.2") != NULL &&
+        CHECK(line_with(out, "  ROUTE ", line, sizeof(line)) != NULL &&
+                  strstr(line, "EXPERIMENTAL in aim " AIM_VERSION_STRING) != NULL &&
                   strstr(line, "B18,B19") != NULL && strstr(line, "periodic_scalar") != NULL && strstr(line, "not qualified") != NULL,
               "the summary has the ROUTE line:\n%s", out);
         CHECK(strstr(out, "run_rc=-6") != NULL, "the FILE line still says run_rc=-6:\n%s", out);
@@ -539,7 +575,7 @@ int main(void)
         free(out);
         free(err);
         char *js = slurp(out_json);
-        CHECK(js && strstr(js, "\"grid_route\": {\"route\": \"periodic_scalar\", \"status\": \"experimental\", \"release\": \"0.0.2\", "
+        CHECK(js && strstr(js, "\"grid_route\": {\"route\": \"periodic_scalar\", \"status\": \"experimental\", \"release\": \"" AIM_VERSION_STRING "\", "
                                "\"blockers\": \"B18,B19\"") != NULL &&
                   strstr(js, "\"status\": \"completed_with_warning\"") != NULL,
               "the JSON of the run carries the record and keeps its status vocabulary:\n%s", js ? js : "(none)");
@@ -554,6 +590,15 @@ int main(void)
                   strstr(out, "status=partial") != NULL && strstr(out, "status=passed") == NULL &&
                   strstr(out, "status=failed") == NULL && strstr(out, "non_research_df_only") == NULL,
               "the audit checks, names the route and ends in partial with exit 0 (exit %d):\n%s", arc, out ? out : "(none)");
+        free(out);
+        /* A legacy periodic file without /aim/route has unknown provenance, not a guessed release. */
+        CHECK(delete_route_record(out_h5), "remove /aim/route to model an older saved result");
+        snprintf(cmd, sizeof(cmd), "\"%s\" verify --audit \"%s\"", bin, out_h5);
+        const int legacy_rc = run_logged(cmd, so, se);
+        out = slurp(so);
+        CHECK(out && legacy_rc == 0 && strstr(out, "route=periodic_scalar") != NULL &&
+                  strstr(out, "release=unknown") != NULL && strstr(out, "release=0.0.2") == NULL,
+              "a route-less legacy file reports unknown release provenance (exit %d):\n%s", legacy_rc, out ? out : "(none)");
         free(out);
         /* a population that misses the producer's electron count is a mismatch: failed, exit 1, label or not */
         {
@@ -623,7 +668,7 @@ int main(void)
     remove(pw);
     remove(out_json);
     remove(out_container);
-    printf("PASS: density-grid routes are experimental in aim 0.0.2 and say so (B18, B19)\n");
+    printf("PASS: density-grid routes in aim %s are experimental and say so (B18, B19)\n", AIM_VERSION_STRING);
     return 0;
 }
 #endif

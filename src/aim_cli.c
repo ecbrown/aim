@@ -404,8 +404,10 @@ static void print_cost_notice(const aim_cli_env_caps *caps, int suppress)
     if (suppress || (caps && caps->quiet)) return;
     fprintf(stderr,
             "NOTICE [COMPUTATIONAL COST]: Full 3D AIM basin integration and BIE decomposition can be\n"
-            "  orders of magnitude more expensive than the underlying SCF step. Use --graph-only\n"
-            "  first or --basins 1,2 --coarser for selective refinement; pass -q/--quiet to silence.\n");
+            "  orders of magnitude more expensive than the underlying SCF step. For a seed WFX, use\n"
+            "  `%s compute <seed.wfx> --graph-only --aimh5 <graph.aimh5>` first; for an existing result,\n"
+            "  use `%s refine <file.aimh5> --basins 1,2 --coarser`. Pass -q/--quiet to silence.\n",
+            AIM_CLI_NAME, AIM_CLI_NAME);
     fflush(stderr);
 }
 
@@ -929,7 +931,7 @@ static void cli_print_symmetry_summary(const char *h5_path)
     fflush(stderr);
 }
 
-/* A density-grid route (periodic cell, isolated box) is experimental in aim 0.0.2 (B18, B19): one line per run, from the record
+/* A density-grid route (periodic cell, isolated box) remains experimental (B18, B19): one line per run, from the record
  * that the run wrote in /aim/route. It comes before the summary is collected, which a run without basins cannot give. */
 static void cli_print_route_notice(const char *h5_path)
 {
@@ -1395,12 +1397,13 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
         sum->route.b18 = sum->route.b19 = 1;
         (void)snprintf(sum->route.route, sizeof(sum->route.route), "periodic_scalar");
         (void)snprintf(sum->route.status, sizeof(sum->route.status), "experimental");
-        (void)snprintf(sum->route.release, sizeof(sum->route.release), "0.0.2");
+        (void)snprintf(sum->route.release, sizeof(sum->route.release), "unknown");
         (void)snprintf(sum->route.blockers, sizeof(sum->route.blockers), "B18,B19");
         (void)snprintf(sum->route.summary, sizeof(sum->route.summary),
-                       "EXPERIMENTAL in aim 0.0.2 (route periodic_scalar, blockers B18,B19): populations and densities from "
-                       "this route are not qualified. This file has no /aim/route record (the result was written before the "
-                       "record existed). B18: the periodic run cannot return AIM_OK. B19: nuclear-region density from the "
+                       "EXPERIMENTAL route periodic_scalar (release unknown, blockers B18,B19): populations and densities from "
+                       "this route are not qualified. This file has no /aim/route record, so its originating release is unknown. "
+                       "B18: the periodic run cannot return AIM_OK. "
+                       "B19: nuclear-region density from the "
                        "grid spline is unreliable; the mismatch of the evaluator with the stored samples at the nuclei was "
                        "not evaluated.");
     }
@@ -1795,7 +1798,7 @@ static int write_run_json(
         const aim_h5_grid_route *r = &s->route;
         fputs("  \"grid_route\": {\"route\": ", fp); write_json_str(fp, r->route[0] ? r->route : NULL);
         fputs(", \"status\": ", fp); write_json_str(fp, r->status[0] ? r->status : "experimental");
-        fputs(", \"release\": ", fp); write_json_str(fp, r->release[0] ? r->release : "0.0.2");
+        fputs(", \"release\": ", fp); write_json_str(fp, r->release[0] ? r->release : "unknown");
         fputs(", \"blockers\": ", fp); write_json_str(fp, r->blockers[0] ? r->blockers : NULL);
         fprintf(fp, ", \"b18\": %d, \"b19\": %d, \"recorded\": %d", (int)r->b18, (int)r->b19, (int)r->present);
         fputs(", \"unmet\": ", fp); write_json_str(fp, r->unmet[0] ? r->unmet : NULL);
@@ -4374,7 +4377,7 @@ static int cli_verify_one(
     }
     if (sum.has_route) {
         printf(" route=%s route_status=%s release=%s blockers=%s", sum.route.route,
-               sum.route.status[0] ? sum.route.status : "experimental", sum.route.release[0] ? sum.route.release : "0.0.2",
+               sum.route.status[0] ? sum.route.status : "experimental", sum.route.release[0] ? sum.route.release : "unknown",
                sum.route.blockers);
         cli_note_unresolved(unresolved, sizeof(unresolved), "experimental_grid_route");
     }
