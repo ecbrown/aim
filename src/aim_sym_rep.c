@@ -134,18 +134,6 @@ static void sym_rep_matmul(int32_t n, const double *a, const double *b, double *
     }
 }
 
-static void sym_rep_matmul_at(int32_t n, const double *a, const double *b, double *c)
-{
-    /* C = A B^T. */
-    for (int32_t i = 0; i < n; ++i) {
-        for (int32_t j = 0; j < n; ++j) {
-            double s = 0.0;
-            for (int32_t k = 0; k < n; ++k) s += a[(size_t)i * (size_t)n + (size_t)k] * b[(size_t)j * (size_t)n + (size_t)k];
-            c[(size_t)i * (size_t)n + (size_t)j] = s;
-        }
-    }
-}
-
 static double sym_rep_mat_error(int32_t n, const double *a, const double *b)
 {
     double e = 0.0;
@@ -388,26 +376,33 @@ static int32_t sym_rep_commutant_basis(
     size_t all_count = 0;
     if (!sym_rep_size_mul((size_t)max_basis, nn, &all_count)) return AIM_ERR_ARG;
     double *basis = (double *)calloc(all_count, sizeof(double));
-    double *x = (double *)calloc(nn, sizeof(double));
-    double *wx = (double *)calloc(nn, sizeof(double));
     double *avg = (double *)calloc(nn, sizeof(double));
-    double *tmp = (double *)calloc(nn, sizeof(double));
-    if (!basis || !x || !wx || !avg || !tmp) {
-        free(basis); free(x); free(wx); free(avg); free(tmp);
+    if (!basis || !avg) {
+        free(basis); free(avg);
         return AIM_ERR_NOMEM;
     }
     int32_t n_basis = 0;
+    /* For X=E_ii or X=E_ij+E_ji, Q X Q^T is a one-term or two-term
+     * column product. Accumulate in group order with the existing average. */
     for (int32_t i = 0; i < n; ++i) {
         for (int32_t j = i; j < n; ++j) {
-            memset(x, 0, nn * sizeof(double));
-            x[(size_t)i * (size_t)n + (size_t)j] = 1.0;
-            x[(size_t)j * (size_t)n + (size_t)i] = 1.0;
             memset(avg, 0, nn * sizeof(double));
             for (int32_t g = 0; g < n_ops; ++g) {
                 const double *Qg = V + (size_t)g * nn;
-                sym_rep_matmul(n, Qg, x, wx);
-                sym_rep_matmul_at(n, wx, Qg, tmp);
-                for (size_t k = 0; k < nn; ++k) avg[k] += tmp[k] / (double)n_ops;
+                for (int32_t k = 0; k < n; ++k) {
+                    const double q_ki = Qg[(size_t)k * (size_t)n + (size_t)i];
+                    const double q_kj = Qg[(size_t)k * (size_t)n + (size_t)j];
+                    for (int32_t l = 0; l < n; ++l) {
+                        double value = 0.0;
+                        if (i == j) {
+                            value += q_ki * Qg[(size_t)l * (size_t)n + (size_t)i];
+                        } else {
+                            value += q_kj * Qg[(size_t)l * (size_t)n + (size_t)i];
+                            value += q_ki * Qg[(size_t)l * (size_t)n + (size_t)j];
+                        }
+                        avg[(size_t)k * (size_t)n + (size_t)l] += value / (double)n_ops;
+                    }
+                }
             }
             for (int32_t b = 0; b < n_basis; ++b) {
                 const double *q = basis + (size_t)b * nn;
@@ -422,7 +417,7 @@ static int32_t sym_rep_commutant_basis(
             }
         }
     }
-    free(x); free(wx); free(avg); free(tmp);
+    free(avg);
     if (n_basis < 1) { free(basis); return AIM_ERR_PRECISION; }
     *basis_out = basis;
     *count_out = n_basis;
