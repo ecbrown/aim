@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you use libaim, please cite the AIM version you used."
 title: "AIM: Atoms in Molecules and Interacting Quantum Atoms in ISO C17"
-version: "0.0.5"
+version: "1.0.0"
 license: MIT
 url: "https://ericcbrown.com/aim/"
 repository-code: "https://github.com/ecbrown/aim"
