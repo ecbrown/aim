@@ -511,8 +511,10 @@ static int32_t aim_4c_pair_primitive_radial(
     const int32_t l_c = lpair + 1;
     const int32_t l_r = lpair + 2;
     double boys[AIM_MAX_LPAIR + 3] = {0.0};
-    double seed_c[AIM_MAX_LPAIR + 3];
-    double seed_r[AIM_MAX_LPAIR + 3];
+    /* The validated pair product bounds lpair to 0..AIM_MAX_LPAIR-1.  Give
+     * the fixed-size seed vectors a defined tail across the helper boundary. */
+    double seed_c[AIM_MAX_LPAIR + 3] = {0.0};
+    double seed_r[AIM_MAX_LPAIR + 3] = {0.0};
     aim_boys_vec(l_r, T, boys);
     double m2p = 1.0;
     const double pref_c = AIM_TWO_PI / p;
