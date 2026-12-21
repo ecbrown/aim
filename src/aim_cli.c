@@ -404,8 +404,8 @@ static void print_cost_notice(const aim_cli_env_caps *caps, int suppress)
     if (suppress || (caps && caps->quiet)) return;
     fprintf(stderr,
             "NOTICE [COMPUTATIONAL COST]: Full 3D AIM basin integration and BIE decomposition can be\n"
-            "  orders of magnitude more expensive than the underlying SCF step. For a seed WFX, use\n"
-            "  `%s compute <seed.wfx> --graph-only --aimh5 <graph.aimh5>` first; for an existing result,\n"
+            "  orders of magnitude more expensive than the underlying SCF step. For a supplied WFX, use\n"
+            "  `%s scene <input.wfx> --df exact --format svg --out graph.svg` first; for an existing result,\n"
             "  use `%s refine <file.aimh5> --basins 1,2 --coarser`. Pass -q/--quiet to silence.\n",
             AIM_CLI_NAME, AIM_CLI_NAME);
     fflush(stderr);

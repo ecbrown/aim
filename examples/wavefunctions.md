@@ -29,4 +29,6 @@ aim scene "$aim_examples/c4h4.wfx" --df exact --format svg --out c4h4.svg
 
 The water run constructs topology and basin populations. For a state with matching pair and Hamiltonian data, run the corresponding `aim run` command with `--bie auto` and a new output name to request the supported basin interaction energy route. The tetrahedrane scene computes exact density topology with automatic symmetry and gives 23 critical points (8 nuclear, 10 bond, 4 ring and 1 cage). The full tetrahedrane basin integration requires a separate numerical closure check. The analysis files are written in your current working directory.
 
+In the 1.0.0 package preparation, the tetrahedrane full topological basin run reported `AIM_ERR_CONVERGE`. Its raw population sum was 26.680020 electrons against the wavefunction's 28 electrons, and all eight basins were marked unconverged. Additional radial-depth and finer-scale attempts retained that refusal. The exact-density molecular graph above succeeds with the state’s certified 24-operation tetrahedral group. Use the water input for the introductory regional integration example.
+
 Open the same WFX inputs in the [interactive playground](https://ericcbrown.com/aim/playground.html). The example gallery shows [water and tetrahedrane](https://ericcbrown.com/aim/gallery/) with computed density and molecular topology.
