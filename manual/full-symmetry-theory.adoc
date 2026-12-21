@@ -184,5 +184,6 @@ The finite-group representation and determinant-action tests, the C20 and methan
 
 [source,sh]
 ----
-ctest --test-dir build -j1 -V -R '^(c_sym_rep|c_sym_det_action|c_sym_double_group|c_sym_c20_ih|c_sym_methane_td)$'
+ctest --test-dir build -j1 -V \
+  -R '^(c_sym_rep|c_sym_det_action|c_sym_double_group|c_sym_c20_ih|c_sym_methane_td)$'
 ----

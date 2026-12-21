@@ -195,19 +195,19 @@ Zero-weight requests stay in the state list and keep their identity and exact se
 
 === The coupled Hessian and its mixed blocks
 
-Write one joint tangent direction as latexmath:[(K,\{\eta_b\})], with an orbital generator latexmath:[K] and CI root directions latexmath:[\eta_b]. Because the active Hamiltonian depends on the orbitals, an orbital displacement changes it:
+Write one joint tangent direction as latexmath:[(K_{\mathrm{row}},\{\eta_b\})], with an orbital generator latexmath:[K_{\mathrm{row}}] and CI root directions latexmath:[\eta_b]. The implementation stores the molecular orbitals as rows and rotates them by left multiplication. In the column convention used for the Hartree–Fock derivation above, this is the same physical displacement with latexmath:[K_{\mathrm{col}}=-K_{\mathrm{row}}]. Because the active Hamiltonian depends on the orbitals, an orbital displacement changes it:
 
 [stem]
 ++++
-H_b(C(t))=H_b(C)+tH'_b(K)+O(t^2).
+H_b(C(t))=H_b(C)+tH'_b(K_{\mathrm{row}})+O(t^2).
 ++++
 
-The derivative latexmath:[H'_b(K)] is assembled analytically. The orbital derivative code differentiates the transformed one-electron matrix and electron-repulsion tensor and contracts their changes with the current one- and two-particle RDMs. The CI side applies the resulting latexmath:[H'_b(K)] to each root. No displaced-geometry or displaced-orbital finite-difference Hamiltonians are formed during optimization.
+The derivative latexmath:[H'_b(K_{\mathrm{row}})] is assembled analytically. The orbital derivative code differentiates the transformed one-electron matrix and electron-repulsion tensor and contracts their changes with the current one- and two-particle RDMs. The CI side applies the resulting derivative to each root. No displaced-geometry or displaced-orbital finite-difference Hamiltonians are formed during optimization.
 
 [sidebar]
 .Mathematical help — differentiate transformed integrals
 ****
-Let latexmath:[h_0=C^T h_{\mathrm{AO}}C] be the one-electron matrix in the current real orthonormal orbital frame. For a fixed skew generator latexmath:[K], the rotated matrix is
+Let latexmath:[h_0=C^T h_{\mathrm{AO}}C] be the one-electron matrix in the current real orthonormal orbital frame, with molecular orbitals as columns of latexmath:[C]. The GASSCF code stores latexmath:[C^T] and the row rotation is latexmath:[e^{tK_{\mathrm{row}}}C^T]. Transpose this product to obtain latexmath:[Ce^{tK_{\mathrm{col}}}], where latexmath:[K_{\mathrm{col}}=-K_{\mathrm{row}}] because the generator is skew. Put latexmath:[K=K_{\mathrm{col}}] for the calculus in this box. The rotated one-electron matrix is
 
 [stem]
 ++++
@@ -228,7 +228,7 @@ Differentiate the product using the usual matrix product rule. The derivative of
 \end{aligned}
 ++++
 
-A second differentiation supplies terms from both the change of the orbitals and the change of their transformed integral tensor. These formulas use the actual invariant AO integrals of the current geometry. In an orbital optimization every affected transformed tensor changes with the orbital frame.
+A second differentiation supplies terms from both the change of the orbitals and the change of their transformed integral tensor. To evaluate the derivative for a packed GASSCF direction substitute latexmath:[K=-K_{\mathrm{row}}] in these column-frame equations. Thus the first derivative of the one-electron matrix is latexmath:[K_{\mathrm{row}}h_0-h_0K_{\mathrm{row}}] in the row-generator convention. These formulas use the actual invariant AO integrals of the current geometry. In an orbital optimization every affected transformed tensor changes with the orbital frame.
 ****
 
 For a root block, the differential of its weighted energy is
@@ -238,7 +238,7 @@ For a root block, the differential of its weighted energy is
 \begin{aligned}
 \delta\operatorname{Tr}(W_bC_b^TH_b C_b)
 &=2\operatorname{Tr}(W_bC_b^TH_b\eta_b)\\
-&\quad+\operatorname{Tr}(W_bC_b^TH'_b(K)C_b).
+&\quad+\operatorname{Tr}(W_bC_b^TH'_b(K_{\mathrm{row}})C_b).
 \end{aligned}
 ++++
 
@@ -248,7 +248,7 @@ There are three pieces in the joint HVP:
 
 . **Orbital–orbital block.** Differentiate the generalized-Fock orbital gradient in direction latexmath:[K]. This includes the response of inactive and active densities, Coulomb and exchange matrices, and transformed active integrals. Because the implementation uses the exponential orbital chart, it also includes a chart-curvature term. In `aim_gas_ensemble_hvp_fused` the latter is expressed as a generalized-Fock gradient contracted with the commutator of two orbital generators.
 . **CI–CI block.** Apply the current active Hamiltonian to the CI tangent and include the curvature required by the root orthonormality constraints. For latexmath:[A_b=C_b^T H_b C_b], the code forms the symmetric multiplier block with entries latexmath:[A_{rs}w_s+A_{sr}w_r]. The result is projected back to the exact Stiefel tangent.
-. **Orbital–CI mixed blocks.** An orbital direction contributes latexmath:[H'_b(K) C_b] to the CI equation. In the other direction, a CI tangent produces transition one- and two-particle density matrices; their Coulomb and exchange response changes the generalized-Fock orbital gradient. Both contractions use the same weights and shared orbital frame.
+. **Orbital–CI mixed blocks.** An orbital direction contributes latexmath:[H'_b(K_{\mathrm{row}}) C_b] to the CI equation. In the other direction, a CI tangent produces transition one- and two-particle density matrices; their Coulomb and exchange response changes the generalized-Fock orbital gradient. Both contractions use the same weights and shared orbital frame.
 
 Schematically, the CI part of the projected HVP is
 
@@ -256,13 +256,13 @@ Schematically, the CI part of the projected HVP is
 ++++
 \mathcal P_{T_b}
 \left[
-2\bigl(H_b\eta_b+H'_b(K)C_b\bigr)W_b-\eta_b L_b
+2\bigl(H_b\eta_b+H'_b(K_{\mathrm{row}})C_b\bigr)W_b-\eta_b L_b
 \right],
 ++++
 
-where latexmath:[L_b] is the root-coupling multiplier block just described and latexmath:[\mathcal P_{T_b}] is the exact sector/Stiefel tangent projection. This expression shows why a CI-only curvature and an orbital-only curvature are insufficient: the same latexmath:[H'_b(K)C_b] term couples the blocks, and the orbital equation receives the response of transition densities.
+where latexmath:[L_b] is the root-coupling multiplier block just described and latexmath:[\mathcal P_{T_b}] is the exact sector/Stiefel tangent projection. The mixed derivative term couples the blocks, and the orbital equation receives the response of transition densities.
 
-In the implementation, the orbital generator is reconstructed from the packed latexmath:[x] coordinates with entries latexmath:[K_{pq}=x_{pq}/\sqrt{2}] and latexmath:[K_{qp}=-K_{pq}]. The full output is projected again onto the shared physical tangent. The test-only reference HVP and bilinear symmetry checks use alternative analytic contraction paths; they do not replace the production HVP with finite differences.
+In the implementation, the orbital generator is reconstructed from the packed latexmath:[x] coordinates with entries latexmath:[(K_{\mathrm{row}})_{pq}=x_{pq}/\sqrt{2}] and latexmath:[(K_{\mathrm{row}})_{qp}=-(K_{\mathrm{row}})_{pq}]. The full output is projected again onto the shared physical tangent. The test-only reference HVP and bilinear symmetry checks use alternative analytic contraction paths; they do not replace the production HVP with finite differences.
 
 .The coupled orbital and CI Hessian has two mixed derivative blocks. The solver updates the whole tangent together, retracts both sets of variables to their constraints, and measures the actual result before accepting the step.
 image::figures/joint-newton-blocks.{figure-format}[Joint orbital and CI Hessian blocks and shared Newton trial]
@@ -331,7 +331,7 @@ For an isolated CI root, differentiating latexmath:[Hc=Ec] with respect to an ex
 \qquad c^T c_\lambda=0.
 ++++
 
-The normalization condition removes the component that merely changes the root's length. The inverse is taken only in the physical sector complement; an exact or near-zero mode is reported rather than hidden by an arbitrary denominator. In a coupled orbital/CI response, the equation also contains the orbital response through latexmath:[H'_b(K)c]; the orbital equation receives the corresponding CI transition-density contribution. Eliminating the CI response gives a response Schur complement in the orbital coordinates.
+The normalization condition removes the component that merely changes the root's length. The inverse is taken only in the physical sector complement; an exact or near-zero mode is reported rather than hidden by an arbitrary denominator. In a coupled orbital/CI response, the equation also contains the orbital response through latexmath:[H'_b(K_{\mathrm{row}})c]; the orbital equation receives the corresponding CI transition-density contribution. Eliminating the CI response gives a response Schur complement in the orbital coordinates.
 
 For zero-weight roots, the energy objective supplies no eigenvector equation. Their residual and response therefore remain explicit separate constraints, as in the zero-weight CI response helpers in `src/aim_gasscf.c`. This is mathematically different from putting a small artificial weight into latexmath:[W].
 
