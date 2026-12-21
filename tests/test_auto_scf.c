@@ -292,6 +292,31 @@ int main(void)
             fprintf(stderr, "FAIL: Auto mode H2 RHF expected E in (-1.15,-1.12), got %.6f\n", e_auto);
             return 1;
         }
+        if (w_auto->scf_sym.normal_newton_route != 1 ||
+            w_auto->scf_sym.normal_newton_core_attempts < 1 ||
+            w_auto->scf_sym.normal_newton_fock_attempts < 1 ||
+            w_auto->scf_sym.normal_newton_legacy_attempts != 0 ||
+            w_auto->scf_sym.normal_newton_root_search_reason != 0 ||
+            w_auto->scf_sym.normal_newton_core_iterations < 1 ||
+            w_auto->scf_sym.normal_newton_stability != AIM_SCF_STABILITY_STABLE ||
+            !(w_auto->scf_sym.normal_newton_hessian_min > 0.0) ||
+            !isfinite(w_auto->scf_sym.normal_newton_root_energy_delta) ||
+            w_auto->scf_sym.normal_newton_root_density_defect > 10.0 * AIM_NATIVE_SCF_DENSITY_TOL ||
+            !isfinite(w_auto->scf_sym.normal_newton_gradient_max) ||
+            w_auto->scf_sym.normal_newton_gradient_max > AIM_NATIVE_SCF_GRADIENT_TOL) {
+            fprintf(stderr, "FAIL: normal H2 geometry entry did not finish through independent core/Fock Newton "
+                    "without legacy search (route %d, core/Fock %d/%d starts, legacy reason/attempts %d/%d, trials %d, gradient %.3e)\n",
+                    (int)w_auto->scf_sym.normal_newton_route,
+                    (int)w_auto->scf_sym.normal_newton_core_attempts,
+                    (int)w_auto->scf_sym.normal_newton_fock_attempts,
+                    (int)w_auto->scf_sym.normal_newton_root_search_reason,
+                    (int)w_auto->scf_sym.normal_newton_legacy_attempts,
+                    (int)w_auto->scf_sym.normal_newton_core_iterations,
+                    w_auto->scf_sym.normal_newton_gradient_max);
+            aim_wfn_destroy(w_auto);
+            aim_ctx_destroy(ctx);
+            return 1;
+        }
         if (test_seed_refinement(ctx, w_auto, e_auto)) {
             aim_wfn_destroy(w_auto);
             aim_ctx_destroy(ctx);
@@ -350,6 +375,10 @@ int main(void)
         aim_wfn *li = aim_wfn_from_geometry(ctx, 1, &z_li, xyz_li, 0, 2, &e_li);
         aim_scf_solve_report report = {0};
         aim_wfn *refined = li ? aim_wfn_run_scf(ctx, li, 0, &report) : NULL;
+        const int normal_rohf_ok = li && li->scf_sym.normal_newton_route != 0 &&
+                                   li->scf_sym.normal_newton_core_attempts > 0 &&
+                                   isfinite(li->scf_sym.normal_newton_gradient_max) &&
+                                   li->scf_sym.normal_newton_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL;
         const int rohf_ok = refined && report.status == AIM_OK && report.converged && report.stationary &&
                             report.n_rotations > 0 && report.orbital_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL &&
                             report.overlap_defect <= 1e-9 && fabs(report.energy_ha - e_li) < 1e-8 &&
@@ -358,7 +387,7 @@ int main(void)
         aim_scf_solve_report wrong_target_report = {0};
         aim_wfn *wrong_target = li ? aim_wfn_run_scf(ctx, li, 1, &wrong_target_report) : NULL;
         const int target_ok = !wrong_target && wrong_target_report.status == AIM_ERR_ARG;
-        if (!rohf_ok || !target_ok) {
+        if (!normal_rohf_ok || !rohf_ok || !target_ok) {
             fprintf(stderr, "FAIL: imported high-spin ROHF seed was not stationary (status %d, grad %.3e)\n",
                     (int)report.status, report.orbital_gradient_max);
             aim_wfn_destroy(wrong_target);
@@ -383,7 +412,8 @@ int main(void)
         double z = charge + 1.0, e0, e1;
         aim_wfn *w0 = aim_wfn_from_geometry_field(ctx, 1, &z, origin, charge, 2, field, &e0);
         aim_wfn *w1 = aim_wfn_from_geometry_field(ctx, 1, &z, shift, charge, 2, field, &e1);
-        int ok = w0 && w1 && fabs(e1 - e0 + charge * edot) < 1e-10;
+        int ok = w0 && w1 && fabs(e1 - e0 + charge * edot) < 1e-10 &&
+                 w0->scf_sym.normal_newton_route == 1 && w1->scf_sym.normal_newton_route == 1;
         aim_wfn_destroy(w0);
         aim_wfn_destroy(w1);
         if (!ok) {

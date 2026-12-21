@@ -404,8 +404,34 @@ typedef struct aim_scf_sym_report {
     char    rohf_target_reoccupation_trace[1024]; /* effective-Fock multiplet starts and their certified SCF outcomes */
     char    rohf_target_core_rank0_attempts[256]; /* core-H rank-0 trust solves */
     char    rohf_target_rank0_attempts[512]; /* effective-Fock rank-0 trust solves, retained for root-selection diagnostics */
+    /* The ordinary LOWEST route tries independent core-H and density-derived effective-Fock Newton starts.
+     * Legacy multistart is used only when the candidates or their occupation/stability checks leave root identity
+     * ambiguous; any selected legacy root is restarted with Newton before it can be returned. */
+    int32_t normal_newton_route; /* 0 unavailable/failed, 1 Newton-only root, 2 Newton start matched legacy root, 3 legacy-root Newton restart */
+    int32_t normal_newton_core_attempts;
+    int32_t normal_newton_core_iterations;
+    int32_t normal_newton_fock_attempts;
+    int32_t normal_newton_fock_iterations;
+    int32_t normal_newton_root_search_reason; /* AIM_SCF_NORMAL_ROOT_SEARCH_* bitmask; zero means two clear matching Newton starts */
+    int32_t normal_newton_legacy_attempts;
+    int32_t normal_newton_refinement_iterations;
+    int32_t normal_newton_stability; /* AIM_SCF_STABILITY_*; unclassified remains explicit */
+    double  normal_newton_hessian_min;
+    double  normal_newton_gradient_max;
+    double  normal_newton_root_energy_delta;
+    double  normal_newton_root_density_defect;
     char    flag[512];          /* "" or the words of the flag; aim_last_error_detail() returns them after the call that made them */
 } aim_scf_sym_report;
+
+enum {
+    AIM_SCF_NORMAL_ROOT_SEARCH_OPEN_SHELL = 1,
+    AIM_SCF_NORMAL_ROOT_SEARCH_START_FAILED = 2,
+    AIM_SCF_NORMAL_ROOT_SEARCH_COMPETING_ROOT = 4,
+    AIM_SCF_NORMAL_ROOT_SEARCH_NONAUFBAU = 8,
+    AIM_SCF_NORMAL_ROOT_SEARCH_UNSTABLE_OR_UNCLASSIFIED = 16,
+    AIM_SCF_NORMAL_ROOT_SEARCH_SPLIT_SHELL = 32,
+    AIM_SCF_NORMAL_ROOT_SEARCH_SMALL_GAP = 64
+};
 
 /* Internal test seam for the matrix-free native RHF/ROHF exponential-chart Hessian. */
 AIM_INTERNAL int32_t aim_scf_hessian_apply(

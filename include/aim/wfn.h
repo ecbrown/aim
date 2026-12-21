@@ -216,8 +216,11 @@ typedef struct aim_scf_solve_report {
  * and overlap orthonormality. Unsupported operators, complex, correlated, magnetic, or time-dependent
  * states are refused. An attached state/RDM archive is refused until refinement can emit a freshly bound
  * archive for the reoptimized determinant. WFX field or response metadata that the refinement route cannot
- * preserve is also refused. This Newton route is outside the stable normal-entry qualification;
- * aim_wfn_from_geometry[_field] retains the legacy DIIS path. */
+ * preserve is also refused. Ordinary LOWEST geometry entry points try analytic
+ * Newton from core-Hamiltonian and density-derived effective-Fock orbitals.
+ * Ambiguous occupation, root, stability, or convergence cases use the
+ * established multistart selection as an initializer; a legacy result is not
+ * returned unless analytic Newton verifies the same stationary state. */
 AIM_API aim_wfn *aim_wfn_run_scf(
     aim_ctx *ctx,
     const aim_wfn *seed_wfn,
@@ -244,8 +247,8 @@ AIM_API aim_wfn *aim_wfn_from_geometry_field(
  * certified, without falling back to LOWEST. The target may lie above a
  * separate lower symmetry-broken stationary state. Its unrestricted stability
  * and symmetry-preserving tangent stability are reported independently. The
- * FULL_GROUP Newton route is an experimental preview outside the 0.0.4 solver
- * qualification; LOWEST uses the stable normal SCF route. */
+ * FULL_GROUP Newton route remains an experimental preview; LOWEST uses the
+ * ordinary analytic-Newton route and root-selection policy. */
 typedef enum aim_scf_state_target {
     AIM_SCF_TARGET_LOWEST = 0,
     AIM_SCF_TARGET_FULL_GROUP = 1

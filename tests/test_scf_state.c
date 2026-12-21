@@ -13,9 +13,10 @@
  *           RHF ground state there (the basis does not bind the pi shell), below the cylindrical sigma^6 pi^4 (1.09 Ha for OH-).
  *           The shell of the pi pair is flagged, the symmetric configuration is converged and higher, and the words, in the report,
  *           in aim_wfn_scf_flag() and in aim_last_error_detail(), say so.
- *   ROHF    triplet O2: the ordinary geometry entry retains its lower default root. A separate explicit-shell full-group call
- *           runs the analytic Newton target; its returned state and the broken reference are checked independently under the
- *           continuous axial group, including the symmetry-preserving Hessian classification.
+ *   ROHF    triplet O2: the ordinary geometry entry retains its lower default root and records the analytic Newton route that
+ *           certified it. A separate explicit-shell full-group call runs the analytic Newton target; its returned state and the
+ *           broken reference are checked independently under the continuous axial group, including the symmetry-preserving
+ *           Hessian classification.
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -38,8 +39,15 @@ static int clean_case(aim_ctx *ctx, const char *name, int32_t n, const double *Z
     aim_wfn *w = aim_wfn_from_geometry(ctx, n, Z, xyz, charge, 0, &e);
     CHECK(w != NULL, "%s: the SCF returned nothing: %s", name, aim_last_error_detail());
     const aim_scf_sym_report *r = &w->scf_sym;
-    printf("%-8s E %.9f  aufbau %d (gap %+.2e)  split shells %d  flag '%s'\n", name, e, (int)r->aufbau_ok, r->aufbau_gap, (int)r->n_split, r->flag);
+    printf("%-8s E %.9f  aufbau %d (gap %+.2e)  split shells %d  Newton route %d (core %d/%d, Fock %d/%d, legacy reason %d)  flag '%s'\n",
+           name, e, (int)r->aufbau_ok, r->aufbau_gap, (int)r->n_split,
+           (int)r->normal_newton_route, (int)r->normal_newton_core_attempts,
+           (int)r->normal_newton_core_iterations, (int)r->normal_newton_fock_attempts,
+           (int)r->normal_newton_fock_iterations, (int)r->normal_newton_root_search_reason, r->flag);
     CHECK(r->aufbau_checked == 1 && r->aufbau_ok == 1 && r->aufbau_gap <= 1e-5, "%s: not aufbau (gap %.2e)", name, r->aufbau_gap);
+    CHECK(r->normal_newton_route != 0 && r->normal_newton_core_attempts > 0 &&
+          isfinite(r->normal_newton_gradient_max) && r->normal_newton_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL,
+          "%s: normal geometry entry lacks an analytic Newton stationarity certificate", name);
     CHECK(r->n_split == 0 && r->symmetric_tried == 0 && r->flag[0] == '\0', "%s: a shell is flagged: %s", name, r->flag);
     CHECK(aim_last_error_detail()[0] == '\0' && aim_wfn_scf_flag(w)[0] == '\0', "%s: the detail is not empty: %s", name, aim_last_error_detail());
     aim_wfn_destroy(w);
@@ -53,8 +61,15 @@ static int broken_case(aim_ctx *ctx, const char *name, int32_t n, const double *
     CHECK(w != NULL, "%s: the SCF returned nothing: %s", name, aim_last_error_detail());
     const aim_scf_sym_report *r = &w->scf_sym;
     printf("%-8s E %.9f  aufbau %d  split shells %d (%d of %d occupied, spread %.3f)  symmetric %d: E_sym %.9f E_broken %.9f  used %d\n"
+           "         Newton route %d, core/Fock %d/%d starts, legacy reason %d (%d attempts)\n"
            "         flag: %s\n", name, e, (int)r->aufbau_ok, (int)r->n_split, (int)r->split_occupied, (int)r->split_members, r->split_spread,
-           (int)r->symmetric_tried, r->e_symmetric, r->e_broken, (int)r->symmetric_used, r->flag);
+           (int)r->symmetric_tried, r->e_symmetric, r->e_broken, (int)r->symmetric_used,
+           (int)r->normal_newton_route, (int)r->normal_newton_core_attempts,
+           (int)r->normal_newton_fock_attempts, (int)r->normal_newton_root_search_reason,
+           (int)r->normal_newton_legacy_attempts, r->flag);
+    CHECK(r->normal_newton_route != 0 && r->normal_newton_core_attempts > 0 &&
+          isfinite(r->normal_newton_gradient_max) && r->normal_newton_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL,
+          "%s: normal geometry entry lacks an analytic Newton stationarity certificate", name);
     CHECK(r->aufbau_ok == 1, "%s: not aufbau", name);
     CHECK(r->n_split >= 1 && r->split_members == 2 && r->split_occupied == 1 && r->split_spread > 0.5, "%s: the pi pair is not flagged as split", name);
     CHECK(r->symmetric_tried == 1 && r->e_symmetric != 0.0 && r->symmetric_used == 0, "%s: the symmetric configuration was not compared", name);
@@ -183,6 +198,25 @@ static int rohf_full_group_case(aim_ctx *ctx)
     CHECK(ordinary != NULL, "O2 triplet: ordinary lowest-state SCF failed: %s", aim_last_error_detail());
     CHECK(fabs(e_default - (-138.927878766466847)) <= 1e-9,
           "O2 triplet: ordinary geometry entry changed its signed default-root energy (%.15f)", e_default);
+    CHECK((ordinary->scf_sym.normal_newton_route == 2 || ordinary->scf_sym.normal_newton_route == 3) &&
+          ordinary->scf_sym.normal_newton_core_attempts > 0 &&
+          (ordinary->scf_sym.normal_newton_root_search_reason & AIM_SCF_NORMAL_ROOT_SEARCH_OPEN_SHELL) != 0 &&
+          ordinary->scf_sym.normal_newton_legacy_attempts > 0 &&
+          isfinite(ordinary->scf_sym.normal_newton_gradient_max) &&
+          ordinary->scf_sym.normal_newton_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL &&
+          fabs(ordinary->scf_sym.normal_newton_root_energy_delta) <= 1e-9 &&
+          ordinary->scf_sym.normal_newton_root_density_defect <= 10.0 * AIM_NATIVE_SCF_DENSITY_TOL,
+          "O2 triplet: normal LOWEST route did not root-search and analytically certify the signed default state "
+          "(route %d, reason %d, legacy starts %d, core/Fock trials %d/%d, refinement trials %d, gradient %.3e, energy delta %.3e, density defect %.3e)",
+          (int)ordinary->scf_sym.normal_newton_route,
+          (int)ordinary->scf_sym.normal_newton_root_search_reason,
+          (int)ordinary->scf_sym.normal_newton_legacy_attempts,
+          (int)ordinary->scf_sym.normal_newton_core_iterations,
+          (int)ordinary->scf_sym.normal_newton_fock_iterations,
+          (int)ordinary->scf_sym.normal_newton_refinement_iterations,
+          ordinary->scf_sym.normal_newton_gradient_max,
+          ordinary->scf_sym.normal_newton_root_energy_delta,
+          ordinary->scf_sym.normal_newton_root_density_defect);
 
     aim_wfn_basis_shells default_basis;
     CHECK(aim_wfn_get_basis_shells(ordinary, &default_basis) == AIM_OK &&
@@ -203,7 +237,18 @@ static int rohf_full_group_case(aim_ctx *ctx)
           "O2 triplet: full-group target did not retain the exact shell archive used by the call");
 
     const aim_scf_sym_report *r = &w->scf_sym;
-    printf("O2 ordinary lowest-state E %.15f (signed default reference -138.927878766466847 Ha)\n", e_default);
+    printf("O2 ordinary lowest-state E %.15f (signed default reference -138.927878766466847 Ha); analytic Newton route %d, "
+           "core/Fock attempts/trials %d/%d/%d/%d, legacy reason/attempts %d/%d, fallback trials %d, root energy/density deltas %.3e/%.3e\n",
+           e_default, (int)ordinary->scf_sym.normal_newton_route,
+           (int)ordinary->scf_sym.normal_newton_core_attempts,
+           (int)ordinary->scf_sym.normal_newton_core_iterations,
+           (int)ordinary->scf_sym.normal_newton_fock_attempts,
+           (int)ordinary->scf_sym.normal_newton_fock_iterations,
+           (int)ordinary->scf_sym.normal_newton_root_search_reason,
+           (int)ordinary->scf_sym.normal_newton_legacy_attempts,
+           (int)ordinary->scf_sym.normal_newton_refinement_iterations,
+           ordinary->scf_sym.normal_newton_root_energy_delta,
+           ordinary->scf_sym.normal_newton_root_density_defect);
     printf("O2 triplet full-group E %.12f  broken reference %.12f (sym %d, alpha/beta %.2e/%.2e)  target %.12f (status %d, used %d)\n"
            "         unrestricted stability %d (min %.3e), symmetry-preserving tangent stability %d (min %.3e)\n"
            "         flag: %s\n", e_target, r->rohf_reference_energy, (int)r->rohf_reference_symmetry,

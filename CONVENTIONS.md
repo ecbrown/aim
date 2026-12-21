@@ -277,18 +277,27 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      of each group is compared with explicit integrals on a few shell-pair blocks and a difference drops the group.
      `--symmetry report` and `off` (`--c1`) build in $C_1$. The work is counted in shell quartets that pass the
      Cauchy–Schwarz screen (`aim_wfn.scf_sym`): it shrinks by the order of the group that acts on the *shells*, not by
-     $|G|$ (water $C_{2v}$ by 2, ethylene $D_{2h}$ by 4, methane $T_d$ by 9.7, benzene $D_{6h}$ by 11.4 per build). The SCF
-     of a closed shell starts from the core Hamiltonian, whose aufbau cutoff can fall inside a degenerate (benzene, 9e-15
-     apart) or nearly degenerate (hexane, two orbitals of different irreps of $C_{2h}$ $10^{-6}$ apart) set: while the orbital
-     gradient is above $10^{-4}$ the electrons of the set that the cutoff splits are shared by all its members, so that the
-     density and the Fock operator are invariant from the first iteration, and the occupations are whole once the sets are
-     not split. The SCF stops when the gradient is below $10^{-7}$, the energy changes by less than $10^{-10}$ and the
-     rotation of the occupied space that the gradient asks for, the largest singular value of $F_{ia}/(\epsilon_a-\epsilon_i)$
-     (the sine of the largest principal angle to the solution, the density error), is below $10^{-7}$; that is the convergence
-     the wavefunction declares, and the orbital certificate of benzene and of the even alkanes keeps their whole group (24 and 4
-     operations) with leakages of $10^{-13}$, where the gradient alone left $2\times10^{-7}$ to $7\times10^{-7}$ under 20 of
-     the 24 operations of benzene. A triplet O$_2$ or a hole in a degenerate set of an open shell (ROHF) keeps its integer
-     occupations: its density is invariant only under the subgroup that keeps its occupied component.
+     $|G|$ (water $C_{2v}$ by 2, ethylene $D_{2h}$ by 4, methane $T_d$ by 9.7, benzene $D_{6h}$ by 11.4 per build). The
+     ordinary LOWEST geometry route takes analytic Newton steps from core-Hamiltonian orbitals and from a second start
+     obtained by diagonalizing the exact density-derived ROHF effective Fock. A clear root requires both starts to converge
+     to the same occupied spaces, pass the aufbau check, have a positive full orbital Hessian, show no split shell, and
+     have a resolved closed-shell gap. That Newton state is returned directly. Open shells, competing or failed starts, a
+     non-aufbau state, an unstable or unclassified Hessian, a split shell, or a near-degenerate closed-shell gap trigger the
+     established legacy multistart root selection. That search supplies only an initializer: its selected state is returned
+     only when analytic Newton independently verifies the same energy and occupied spaces, otherwise the call refuses.
+     This deterministic selection policy does not establish a global minimum over every spin and orbital solution. Automatic
+     symmetry still selects the largest group that leaves each current density invariant. A triplet O$_2$ or a hole in a
+     degenerate open-shell set (ROHF) keeps integer occupations: its density is invariant only under the subgroup that
+     preserves its occupied component.
+     In the legacy root-search initializer, a closed-shell core-Hamiltonian cutoff can fall inside a degenerate (benzene,
+     $9\times10^{-15}$ apart) or nearly degenerate (hexane, two orbitals of different irreps of $C_{2h}$ $10^{-6}$ apart)
+     set. While its orbital gradient is above $10^{-4}$, the electrons of the set that the cutoff splits are shared by all
+     its members, so the density and Fock operator are invariant from the first iteration, and occupations are whole once
+     the sets are no longer split. The legacy initializer stops when the gradient is below $10^{-7}$, the energy changes by
+     less than $10^{-10}$ and the occupied-space rotation requested by its gradient, the largest singular value of
+     $F_{ia}/(\epsilon_a-\epsilon_i)$, is below $10^{-7}$. The orbital certificate of benzene and the even alkanes keeps
+     their whole group (24 and 4 operations) with leakages of $10^{-13}$, where the gradient alone left $2\times10^{-7}$ to
+     $7\times10^{-7}$ under 20 of benzene's 24 operations.
      What the SCF converged to is checked and reported (`aim_scf_sym_report.aufbau_*`, `n_split`, `e_symmetric`, `flag`;
      `aim_wfn_scf_flag(wfn)`; `aim_last_error_detail()` right after the call). The effective Fock operator of the converged density
      is compared with the occupations: an occupied orbital above a virtual one (or above the open-shell orbitals) by more than
