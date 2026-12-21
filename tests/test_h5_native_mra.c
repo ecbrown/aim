@@ -1209,6 +1209,7 @@ static int run_c2_fixture_controls(const char *path)
         return 1;
     }
     if (first != 1) return 0;
+    (void)remove(path);
     for (size_t i = 1u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         if (!run_c2_fixture(path, cases[i].kind, cases[i].name, cases[i].expected_status,
                             cases[i].expected_component, cases[i].expected_faces)) return 0;
