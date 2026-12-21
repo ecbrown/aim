@@ -1465,7 +1465,7 @@ AIM_INTERNAL int32_t aim_gas_sym_stabilizer_subset_label(
     return rc;
 }
 
-AIM_INTERNAL int32_t aim_gas_sym_orbital_projector_create(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gas_sym_orbital_projector_create(
     const aim_gas_sym *gs, const double *S, int32_t n_mo, int32_t n_inactive, int32_t n_active,
     const int32_t *orb_space, const double *C_mo, const int32_t *sym_operation_index,
     int32_t n_ops, aim_gas_sym_orbital_projector **projector_out, double *defect_out)
