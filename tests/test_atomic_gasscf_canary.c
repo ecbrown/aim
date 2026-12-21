@@ -348,11 +348,15 @@ static int run_oh_triplet_p(aim_ctx *ctx)
         CANARY_CASE_FAIL("He shell seed did not expose a complete finite Oh catalog: %s", aim_last_error_detail());
     aim_gasscf_ensemble_symmetry_identity identity = {0};
     int32_t candidates = 0;
+    /* The public irrep token is opaque, not the conventional label T1u.
+     * aim_sym_rep_create seeds the Cartesian spatial representation directly
+     * after the trivial irrep; for O_h that irreducible vector is T1u (L=1,
+     * odd parity), the exact identity selected by the atomic LS oracle. */
     for (size_t i = 0; i < aim_gasscf_ensemble_symmetry_catalog_irrep_count(catalog); ++i) {
         aim_gasscf_ensemble_symmetry_identity current = {0};
         if (aim_gasscf_ensemble_symmetry_catalog_identity(catalog, i, &current) != AIM_OK)
             CANARY_CASE_FAIL("Oh triplet identity lookup failed at index %zu", i);
-        if (current.irrep && strcmp(current.irrep, "T1u") == 0 &&
+        if (i == 1u &&
             current.irrep_dimension == 3 && current.partner_count == 3 && current.component_count == 3 &&
             current.symmetry_group && strcmp(current.symmetry_group, "Oh") == 0) {
             identity = current;
