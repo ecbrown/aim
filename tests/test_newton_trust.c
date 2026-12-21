@@ -394,8 +394,13 @@ int main(void)
     ok &= check(aim_newton_trust_step_preconditioned(2, projected_gradient, model_hvp,
         model_project, &model, diagonal_preconditioner, &opts, preconditioned_step, &rep) == AIM_OK,
         "preconditioned projected solve status");
+    const double projected_dense_reduction = -(projected_gradient[0] * preconditioned_step[0] +
+        projected_gradient[1] * preconditioned_step[1]) - 0.5 * (
+        preconditioned_step[0] * (model.H[0] * preconditioned_step[0] + model.H[1] * preconditioned_step[1]) +
+        preconditioned_step[1] * (model.H[2] * preconditioned_step[0] + model.H[3] * preconditioned_step[1]));
     ok &= check(rep.boundary_hit && close_to(preconditioned_step[0], -0.2, 1e-12) &&
-        preconditioned_step[1] == 0.0 && close_to(rep.predicted_reduction, 0.16, 1e-12),
+        preconditioned_step[1] == 0.0 && close_to(projected_dense_reduction, 0.12, 1e-12) &&
+        close_to(rep.predicted_reduction, projected_dense_reduction, 1e-12),
         "preconditioned solve remains in the exact projected Euclidean tangent");
 
     /* In two dimensions the preconditioned Krylov path still stops on the Euclidean sphere and reports the
