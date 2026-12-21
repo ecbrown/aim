@@ -57,7 +57,7 @@ case $gate in
             aim aim_static aim_hosted aim_hosted_internal aim_cli \
             test_conventions_c aim_lint aim_etags test_linalg_c test_linalg_hosted_c \
             test_linalg_hosted_internal_c test_h5_c test_h5_hosted_c \
-            test_h5_native_mra_c test_h5_native_mra_hosted_c \
+            test_h5_native_mra_c test_h5_native_mra_hosted_c test_h5_native_mra_incident_c \
             test_basin_exact_c test_basin_exact_hosted_c test_basin_flow_source_c \
             test_h5_topology_count_c test_diagnostic_current_c test_diagnostic_current_hosted_c \
             test_gasscf_sym_c test_4c_pair_field_c test_4c_pair_modes_c test_maxwell_green_identity_c \
@@ -69,7 +69,7 @@ case $gate in
             test_auto_scf_c test_auto_scf_hosted_c test_scf_hvp_dense_c \
             test_gasscf_kr_c test_kr_gasscf_public_c test_kr_gasscf_public_hosted_c test_kr_gasscf_pair_reference_c \
             test_threads_env_c test_wfx_roundtrip_c test_wfx_roundtrip_hosted_c
-        set -- -R '^(c_conventions|c_lint|c_etags|c_header_cxx17(_hosted)?|c_version_sites|c_vendor_hosted_aim|c_linalg(_hosted|_hosted_internal)?|c_h5(_hosted)?|c_h5_native_mra(_hosted)?|c_basin_exact_attractor_wrapper_count(_hosted)?|c_basin_population_tolerance|c_h5_topology_count|c_diagnostic_current(_hosted)?|c_gasscf_sym_projection_error|c_gasscf_multiroot|c_sym_methane_td|c_gasscf_symmetry_catalog(_hosted)?|c_atomic_ci(_hosted)?|c_auto_scf(_hosted)?|c_scf_hvp_dense|c_gasscf_kr|c_kr_gasscf_public(_hosted)?|c_kr_gasscf_pair_reference|c_4c_pair_field_internal|c_4c_pair_modes_internal|c_4c_native_operator(_hosted)?|c_4c_allspace_reference_internal|c_4c_h2_regional_internal|c_maxwell_green_identity|c_regional_green_h2p|c_scalar_tail_enclosure|c_flow_scalar_field_volume|c_logdensity_active_support|c_test_threads(_blas|_(aim|blas)_leading_zero|_invalid_(aim|blas)_[a-z_]+)?|c_wfx_roundtrip(_hosted)?|c_windows_macro_collision_guard|c_clang_no_hdf5)$'
+        set -- -R '^(c_conventions|c_lint|c_etags|c_header_cxx17(_hosted)?|c_version_sites|c_vendor_hosted_aim|c_linalg(_hosted|_hosted_internal)?|c_h5(_hosted)?|c_h5_native_mra(_hosted|_incident)?|c_basin_exact_attractor_wrapper_count(_hosted)?|c_basin_population_tolerance|c_h5_topology_count|c_diagnostic_current(_hosted)?|c_gasscf_sym_projection_error|c_gasscf_multiroot|c_sym_methane_td|c_gasscf_symmetry_catalog(_hosted)?|c_atomic_ci(_hosted)?|c_auto_scf(_hosted)?|c_scf_hvp_dense|c_gasscf_kr|c_kr_gasscf_public(_hosted)?|c_kr_gasscf_pair_reference|c_4c_pair_field_internal|c_4c_pair_modes_internal|c_4c_native_operator(_hosted)?|c_4c_allspace_reference_internal|c_4c_h2_regional_internal|c_maxwell_green_identity|c_regional_green_h2p|c_scalar_tail_enclosure|c_flow_scalar_field_volume|c_logdensity_active_support|c_test_threads(_blas|_(aim|blas)_leading_zero|_invalid_(aim|blas)_[a-z_]+)?|c_wfx_roundtrip(_hosted)?|c_windows_macro_collision_guard|c_clang_no_hdf5)$'
         ;;
     medium)
         cmake --build "$build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
