@@ -100,7 +100,8 @@ jq --slurpfile entry "$destination/publication.json" \
     end | .entries |= sort_by([.host, .case_id, (.publication_sequence // 0), .manifest_sha256])
 ' "$lock/previous.json" > "$lock/catalog.json"
 
-cat > "$lock/index.html" <<'HTML'
+{
+cat <<'HTML'
 <!doctype html>
 <html lang="en">
 <head>
@@ -109,9 +110,20 @@ cat > "$lock/index.html" <<'HTML'
 <title>AIM rolling QC Zoo</title>
 <style>
 body{max-width:55rem;margin:2.5rem auto;padding:0 1rem;color:#192d35;font:1rem/1.55 system-ui,sans-serif}
-h1{font:2.4rem Georgia,serif}a{color:#126055}article{border-top:1px solid #c9d7d5;padding:1rem 0}
-h2{font-size:1.18rem;margin:0 0 .45rem}p{margin:.4rem 0}code{overflow-wrap:anywhere;font-size:.85em}
-article img{display:block;width:min(100%,240px);height:auto;margin:.8rem 0;border:1px solid #e0e0db}
+h1{font:2.4rem Georgia,serif}a{color:#126055}p{margin:.4rem 0}code{overflow-wrap:anywhere;font-size:.85em}
+.program-navigation{margin:1.2rem 0 2rem;padding:1rem 1.15rem;border:2px solid #126055;border-radius:9px;background:#f1f7f5}
+.program-navigation h2{font-size:1.25rem;margin:0 0 .65rem}
+.program-navigation ul{display:flex;flex-wrap:wrap;gap:.55rem;list-style:none;margin:0;padding:0}
+.program-navigation a{display:flex;flex-direction:column;min-width:8rem;padding:.55rem .75rem;border:1px solid #b4cdc7;border-radius:7px;background:#fff;text-decoration:none}
+.program-navigation a:hover{border-color:#126055;background:#e8f3f0}
+.program-count{color:#46665e;font-size:.8rem}
+.program-section{margin:2rem 0;scroll-margin-top:1rem}
+.program-heading{display:flex;align-items:baseline;justify-content:space-between;gap:1rem;border-bottom:2px solid #126055;padding:.15rem 0 .55rem}
+.program-heading h2{font:1.75rem Georgia,serif;margin:0}
+.program-heading .program-count{font-size:.9rem}
+.case-card{border-bottom:1px solid #c9d7d5;padding:1rem 0 1.25rem}
+.case-card h3{font-size:1.12rem;margin:0 0 .45rem}
+.case-card img{display:block;width:min(100%,240px);height:auto;margin:.8rem 0;border:1px solid #e0e0db}
 .entry-viewer{margin:1rem 0 .65rem}
 .entry-viewer a{display:inline-flex;align-items:center;gap:.55rem;padding:.72rem 1rem;border-radius:7px;background:#126055;color:#fff;text-decoration:none;font-weight:700;box-shadow:0 2px 5px #173c3526}
 .entry-viewer a:hover{background:#0d4c44}
@@ -127,21 +139,66 @@ article img{display:block;width:min(100%,240px);height:auto;margin:.8rem 0;borde
 </head>
 <body>
 <h1>AIM rolling QC Zoo</h1>
-<p>Individually verified molecular and atomic cases, published as their stated numerical checks complete. Each entry identifies the host and AIM revisions, scope, inputs, results and a SHA-256 manifest. Full program qualification follows its own release campaign.</p>
+<p>Browse individually verified cases by QC program. The program links below show the current case count; each case gives its exact scope, revisions, result files, and SHA-256 manifest. Earlier case revisions and interactive viewers remain linked with their cases. Full program qualification follows its own release campaign.</p>
 <p><a href="catalog.json">Machine-readable catalog</a> · <a href="SHA256SUMS">Catalog checksums</a> · <a href="../../latest/zoo/aim/tests/">Release test Zoo</a> · <a href="../../">AIM downloads</a></p>
 HTML
-jq -r '.entries | group_by([.host,.case_id])[] | sort_by([(.publication_sequence // 0),.manifest_sha256]) as $versions | $versions[-1] as $case |
-    "<article><h2><a href=\"\($case.path | @html)index.html\">\($case.title | @html)</a>" +
-    (if ($case.viewer // "" | length) > 0 then "<span class=\"viewer-tag\">3D scene</span>" else "" end) + "</h2>" +
+cat > "$lock/render-index.jq" <<'JQ'
+def program_label($host):
+    if $host == "bagel" then "BAGEL"
+    elif $host == "chronusq" then "ChronusQ"
+    elif $host == "cp2k" then "CP2K"
+    elif $host == "dalton" then "Dalton"
+    elif $host == "dirac" then "DIRAC"
+    elif $host == "elemco" then "ElemCo.jl"
+    elif $host == "elk" then "Elk"
+    elif $host == "lsdalton" then "LSDalton"
+    elif $host == "madness" then "MADNESS"
+    elif $host == "openlowdin" then "openLOWDIN"
+    elif $host == "pybertha" then "PyBERTHA"
+    elif $host == "pyscf" then "PySCF"
+    elif $host == "qcmaquis" then "QCMaquis"
+    elif $host == "quantum-espresso" then "Quantum ESPRESSO"
+    else ($host | gsub("-"; " ") | ascii_upcase)
+    end;
+
+def case_record:
+    sort_by([(.publication_sequence // 0), .manifest_sha256]) as $versions |
+    {host: $versions[-1].host, case_id: $versions[-1].case_id,
+     latest: $versions[-1], versions: $versions};
+
+def case_article($record):
+    $record.latest as $case |
+    "<article class=\"case-card\" id=\"case-\($case.host | @html)-\($case.case_id | @html)\"><h3><a href=\"\($case.path | @html)index.html\">\($case.title | @html)</a>" +
+    (if ($case.viewer // "" | length) > 0 then "<span class=\"viewer-tag\">3D scene</span>" else "" end) + "</h3>" +
     (if ($case.viewer // "" | length) > 0 then "<p class=\"entry-viewer\"><a href=\"\(($case.path + $case.viewer) | @html)\" aria-label=\"Open the interactive 3D scene for \($case.title | @html)\">Open interactive 3D view <span aria-hidden=\"true\">&#8599;</span></a></p>" +
        "<details class=\"entry-embed\"><summary>Rotate the 3D scene here</summary><iframe title=\"Interactive 3D scene for \($case.title | @html)\" data-src=\"\((($case.path + $case.viewer) + "?embed=1") | @html)\" loading=\"lazy\"></iframe><p><a href=\"\(($case.path + $case.viewer) | @html)\">Open the full-page 3D viewer</a></p></details>" else "" end) +
     (if ($case.thumbnail // "" | length) > 0 then "<a href=\"\(($case.path + ($case.viewer // "index.html")) | @html)\"><img src=\"\(($case.path + $case.thumbnail) | @html)\" alt=\"\($case.thumbnail_alt | @html)\"></a>" else "" end) +
     "<p>\($case.scope | @html)</p><p>\($case.summary | @html)</p>" +
     "<p>Host <code>\($case.host_commit | @html)</code> · AIM <code>\($case.aim_commit | @html)</code> · <a href=\"\($case.path | @html)SHA256SUMS\">Entry manifest</a></p>" +
-    (if ($versions | length) > 1 then "<details><summary>Earlier revisions</summary><ul>" +
-         ($versions[0:-1] | reverse | map("<li><a href=\"\(.path | @html)index.html\">\(.manifest_sha256[0:12] | @html)</a></li>") | join("")) + "</ul></details>" else "" end) + "</article>"
-' "$lock/catalog.json" >> "$lock/index.html"
-cat >> "$lock/index.html" <<'HTML'
+    (if ($record.versions | length) > 1 then "<details><summary>Earlier revisions</summary><ul>" +
+         ($record.versions[0:-1] | reverse | map("<li><a href=\"\(.path | @html)index.html\">\(.manifest_sha256[0:12] | @html)</a></li>") | join("")) + "</ul></details>" else "" end) + "</article>";
+
+([.entries | group_by([.host, .case_id])[] | case_record] | sort_by([.host, .case_id])) as $cases |
+($cases | group_by(.host)) as $programs |
+"<nav class=\"program-navigation\" aria-label=\"QC program navigation\"><h2>Browse by QC program</h2><ul>" +
+($programs | map(
+    . as $program |
+    ($program[0].host) as $host |
+    ($program | length) as $count |
+    "<li><a href=\"#\($host | @html)\"><strong>\(program_label($host) | @html)</strong><span class=\"program-count\">\($count) \(if $count == 1 then "case" else "cases" end)</span></a></li>"
+  ) | join("")) +
+"</ul></nav><main>" +
+($programs | map(
+    . as $program |
+    ($program[0].host) as $host |
+    ($program | length) as $count |
+    "<section class=\"program-section\" id=\"\($host | @html)\" aria-labelledby=\"program-heading-\($host | @html)\"><header class=\"program-heading\"><h2 id=\"program-heading-\($host | @html)\">\(program_label($host) | @html)</h2><span class=\"program-count\">\($count) \(if $count == 1 then "case" else "cases" end)</span></header>" +
+    ($program | map(case_article(.)) | join("")) + "</section>"
+  ) | join("")) +
+"</main>"
+JQ
+jq -r -f "$lock/render-index.jq" "$lock/catalog.json"
+cat <<'HTML'
 <script>
 document.querySelectorAll(".entry-embed").forEach((details) => {
   details.addEventListener("toggle", () => {
@@ -169,7 +226,8 @@ document.querySelectorAll(".entry-embed").forEach((details) => {
 });
 </script>
 HTML
-printf '%s\n' '</body>' '</html>' >> "$lock/index.html"
+printf '%s\n' '</body>' '</html>'
+} > "$lock/index.html"
 (cd "$lock" && sha256sum catalog.json index.html > SHA256SUMS)
 mv "$lock/catalog.json" "$catalog"
 mv "$lock/index.html" "$rolling/index.html"
