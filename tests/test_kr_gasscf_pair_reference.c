@@ -1,5 +1,5 @@
 /*
- * Public KR-SA-GASSCF closed-shell pair-operator contraction controls.
+ * Public KR-SA-GASSCF pair-operator and analytic-response controls.
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  *
@@ -463,6 +463,558 @@ static int transform_native_perturbation_to_optimized(
     return 1;
 }
 
+static int transform_optimized_perturbation_to_native(
+    int32_t n_spinors, const double *unitary_re, const double *unitary_im,
+    const double *optimized_re, const double *optimized_im,
+    double *native_re, double *native_im)
+{
+    if (n_spinors < 1 || !unitary_re || !unitary_im || !optimized_re || !optimized_im ||
+        !native_re || !native_im) return 0;
+    const size_t n = (size_t)n_spinors;
+    for (size_t p = 0u; p < n; ++p)
+        for (size_t q = 0u; q < n; ++q) {
+            double re = 0.0, im = 0.0;
+            for (size_t a = 0u; a < n; ++a)
+                for (size_t b = 0u; b < n; ++b) {
+                    const kr_test_complex left = {unitary_re[p * n + a], unitary_im[p * n + a]};
+                    const size_t optimized_ix = a * n + b;
+                    const kr_test_complex perturbation = {optimized_re[optimized_ix], optimized_im[optimized_ix]};
+                    const kr_test_complex right = {unitary_re[q * n + b], -unitary_im[q * n + b]};
+                    const kr_test_complex transformed = kr_test_complex_mul(
+                        kr_test_complex_mul(left, perturbation), right);
+                    re += transformed.re;
+                    im += transformed.im;
+                }
+            if (!isfinite(re) || !isfinite(im)) return 0;
+            native_re[p * n + q] = re;
+            native_im[p * n + q] = im;
+        }
+    return 1;
+}
+
+static kr_test_complex kr_test_dot(int32_t n, const double *a_re, const double *a_im,
+                                   const double *b_re, const double *b_im)
+{
+    kr_test_complex sum = {0.0, 0.0};
+    for (int32_t i = 0; i < n; ++i) {
+        const kr_test_complex a = {a_re[i], -a_im[i]};
+        const kr_test_complex b = {b_re[i], b_im[i]};
+        const kr_test_complex term = kr_test_complex_mul(a, b);
+        sum.re += term.re;
+        sum.im += term.im;
+    }
+    return sum;
+}
+
+/* A public four-root H2+ response with two requested zero-weight roots. The
+ * perturbation is defined in the returned optimized frame, independently
+ * transformed to the fixed native frame expected by the public response API,
+ * then checked against the complete one-electron eigenbasis reconstructed
+ * from its state-specific RDMs and root certificates. */
+static int run_zero_weight_h2plus_response(void)
+{
+    enum { N_SPINORS = 4, N_ROOTS = 4, N_DETERMINANTS = 4 };
+    const double z[2] = {1.0, 1.0};
+    const double xyz[6] = {0.0, 0.0, -0.7, 0.0, 0.0, 0.7};
+    const int32_t pair_space[2] = {0, 0};
+    const aim_kr_gasscf_spec spec = {
+        .operator_kind = AIM_KR_GASSCF_DC, .n_electrons = 1, .n_kramers_pairs = 2,
+        .pair_space = pair_space, .n_gas = 1, .gas_norb = {2}, .cum_min = {1}, .cum_max = {1},
+        .basis_name = "sto-3g", .c_light = AIM_C_AU, .max_determinants = N_DETERMINANTS
+    };
+    aim_gasscf_state_request requests[N_ROOTS] = {{0}};
+    for (int32_t root = 0; root < N_ROOTS; ++root) {
+        requests[root].has_state_id = 1;
+        requests[root].state_id = 301 + root;
+        requests[root].irrep_component = -1;
+        requests[root].ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL;
+        requests[root].ordinal = root;
+        requests[root].ordinal_index_base = 0;
+        requests[root].raw_weight = root < 2 ? 1.0 : 0.0;
+        requests[root].selected = root == 2;
+    }
+    aim_gasscf_ensemble_spec *states = NULL;
+    aim_kr_gasscf_result *result = NULL;
+    aim_kr_gasscf_report report;
+    aim_kr_gasscf_certificate certificate;
+    uint64_t *determinants = NULL;
+    int32_t status = AIM_ERR_ARG, n_determinants = 0;
+    int ok = 0;
+    memset(&report, 0, sizeof(report));
+
+    if (aim_gasscf_ensemble_spec_create(NULL, N_ROOTS, requests, NULL, &states) != AIM_OK) {
+        fprintf(stderr, "KR zero-weight response: create four-root request\n");
+        goto cleanup;
+    }
+    result = aim_kr_gasscf_from_geometry(NULL, 2, z, xyz, &spec, states, &report);
+    if (!result || report.ensemble.status != AIM_OK || !report.ensemble.converged ||
+        report.ensemble.n_states != N_ROOTS || report.n_determinants != N_DETERMINANTS ||
+        aim_kr_gasscf_result_certificate(result, &certificate) != AIM_OK ||
+        certificate.n_spinors != N_SPINORS || certificate.n_primitives < 1) {
+        fprintf(stderr, "KR zero-weight response: public H2+ solve failed (%d, %s)\n",
+                report.ensemble.status, report.detail);
+        goto cleanup;
+    }
+
+    const size_t nprim = (size_t)certificate.n_primitives;
+    if (nprim > SIZE_MAX / 4u / N_SPINORS) {
+        fprintf(stderr, "KR zero-weight response: primitive coefficient size overflows\n");
+        goto cleanup;
+    }
+    const size_t ncoeff = nprim * 4u * N_SPINORS;
+    aim_kr_spinor_primitive *primitive = (aim_kr_spinor_primitive *)calloc(nprim, sizeof(*primitive));
+    double *basis_re = (double *)calloc(ncoeff, sizeof(*basis_re));
+    double *basis_im = (double *)calloc(ncoeff, sizeof(*basis_im));
+    double basis_z[2], basis_zeta[2], basis_xyz[6];
+    double unitary_re[N_SPINORS * N_SPINORS], unitary_im[N_SPINORS * N_SPINORS];
+    int32_t spinor_partner[N_SPINORS], pair_first[2], pair_second[2];
+    double spinor_phase_re[N_SPINORS], spinor_phase_im[N_SPINORS];
+    double unitary_defect = INFINITY, coefficient_residual = INFINITY;
+    if (!primitive || !basis_re || !basis_im ||
+        aim_kr_gasscf_result_copy_spinor_basis(result, 2u, basis_z, basis_zeta, basis_xyz,
+                                               nprim, primitive, ncoeff, basis_re, basis_im,
+                                               N_SPINORS, spinor_partner, spinor_phase_re,
+                                               spinor_phase_im) != AIM_OK ||
+        !recover_native_to_optimized_unitary(
+            2, z, xyz, "sto-3g", nprim, primitive, basis_re, basis_im, N_SPINORS,
+            spinor_partner, spinor_phase_re, spinor_phase_im, unitary_re, unitary_im,
+            &unitary_defect, &coefficient_residual) ||
+        unitary_defect >= 1e-8 || coefficient_residual >= 1e-8) {
+        fprintf(stderr, "KR zero-weight response: independent native/optimized frame proof failed "
+                        "(U defect %.3g, coefficient residual %.3g)\n",
+                unitary_defect, coefficient_residual);
+        free(primitive); free(basis_re); free(basis_im);
+        goto cleanup;
+    }
+    for (size_t atom = 0u; atom < 2u; ++atom)
+        if (basis_z[atom] != z[atom] || basis_zeta[atom] != 0.0 ||
+            fabs(basis_xyz[3u * atom] - xyz[3u * atom]) > 1e-14 ||
+            fabs(basis_xyz[3u * atom + 1u] - xyz[3u * atom + 1u]) > 1e-14 ||
+            fabs(basis_xyz[3u * atom + 2u] - xyz[3u * atom + 2u]) > 1e-14) {
+            fprintf(stderr, "KR zero-weight response: returned point-nucleus H2+ geometry changed\n");
+            free(primitive); free(basis_re); free(basis_im);
+            goto cleanup;
+        }
+    int32_t n_pairs = 0;
+    for (int32_t p = 0; p < N_SPINORS; ++p) {
+        if (spinor_partner[p] > p && n_pairs < 2) {
+            pair_first[n_pairs] = p;
+            pair_second[n_pairs] = spinor_partner[p];
+            ++n_pairs;
+        }
+    }
+    if (n_pairs != 2 || pair_first[0] != 0 || pair_first[1] != 2 ||
+        aim_gasscf_kr_gas_enumerate(2, 1, 1, pair_first, pair_second, pair_space,
+                                     (int32_t[1]){2}, (int32_t[1]){1}, (int32_t[1]){1},
+                                     N_DETERMINANTS, &determinants, &n_determinants) != AIM_OK ||
+        n_determinants != N_DETERMINANTS) {
+        fprintf(stderr, "KR zero-weight response: exact one-electron determinant basis is incomplete\n");
+        free(primitive); free(basis_re); free(basis_im);
+        goto cleanup;
+    }
+
+    double dhopt_re[N_SPINORS * N_SPINORS] = {0.0}, dhopt_im[N_SPINORS * N_SPINORS] = {0.0};
+    double dhnative_re[N_SPINORS * N_SPINORS], dhnative_im[N_SPINORS * N_SPINORS];
+    const double coupling = 0.125;
+    add_time_even_pair_hopping(N_SPINORS, pair_first[0], pair_first[1], spinor_partner,
+                               spinor_phase_re, spinor_phase_im, coupling, dhopt_re, dhopt_im);
+    double t_even_defect = 0.0, hermitian_defect = 0.0;
+    for (int32_t p = 0; p < N_SPINORS; ++p)
+        for (int32_t q = 0; q < N_SPINORS; ++q) {
+            const size_t pq = (size_t)p * N_SPINORS + (size_t)q;
+            const size_t qp = (size_t)q * N_SPINORS + (size_t)p;
+            const size_t barpq = (size_t)spinor_partner[p] * N_SPINORS + (size_t)spinor_partner[q];
+            const double fr = spinor_phase_re[p] * spinor_phase_re[q] +
+                              spinor_phase_im[p] * spinor_phase_im[q];
+            const double fi = spinor_phase_im[p] * spinor_phase_re[q] -
+                              spinor_phase_re[p] * spinor_phase_im[q];
+            const double want_re = fr * dhopt_re[pq] + fi * dhopt_im[pq];
+            const double want_im = fi * dhopt_re[pq] - fr * dhopt_im[pq];
+            const double tr_defect = hypot(dhopt_re[barpq] - want_re, dhopt_im[barpq] - want_im);
+            const double h_defect = hypot(dhopt_re[pq] - dhopt_re[qp],
+                                          dhopt_im[pq] + dhopt_im[qp]);
+            if (tr_defect > t_even_defect) t_even_defect = tr_defect;
+            if (h_defect > hermitian_defect) hermitian_defect = h_defect;
+        }
+    if (t_even_defect > 1e-12 || hermitian_defect > 1e-12) {
+        fprintf(stderr, "KR zero-weight response: constructed perturbation is not Hermitian/T-even "
+                        "(defects %.3g/%.3g)\n", hermitian_defect, t_even_defect);
+        free(primitive); free(basis_re); free(basis_im);
+        goto cleanup;
+    }
+    if (!transform_optimized_perturbation_to_native(N_SPINORS, unitary_re, unitary_im,
+                                                     dhopt_re, dhopt_im,
+                                                     dhnative_re, dhnative_im)) {
+        fprintf(stderr, "KR zero-weight response: transform the T-even operator into native coordinates\n");
+        free(primitive); free(basis_re); free(basis_im);
+        goto cleanup;
+    }
+    double native_t_even_defect = 0.0, native_hermitian_defect = 0.0;
+    for (int32_t p = 0; p < N_SPINORS; ++p)
+        for (int32_t q = 0; q < N_SPINORS; ++q) {
+            const size_t pq = (size_t)p * N_SPINORS + (size_t)q;
+            const size_t qp = (size_t)q * N_SPINORS + (size_t)p;
+            const size_t barpq = (size_t)spinor_partner[p] * N_SPINORS +
+                                 (size_t)spinor_partner[q];
+            const double fr = spinor_phase_re[p] * spinor_phase_re[q] +
+                              spinor_phase_im[p] * spinor_phase_im[q];
+            const double fi = spinor_phase_im[p] * spinor_phase_re[q] -
+                              spinor_phase_re[p] * spinor_phase_im[q];
+            const double want_re = fr * dhnative_re[pq] + fi * dhnative_im[pq];
+            const double want_im = fi * dhnative_re[pq] - fr * dhnative_im[pq];
+            const double defect = hypot(dhnative_re[barpq] - want_re,
+                                        dhnative_im[barpq] - want_im);
+            const double hermitian = hypot(dhnative_re[pq] - dhnative_re[qp],
+                                           dhnative_im[pq] + dhnative_im[qp]);
+            if (defect > native_t_even_defect) native_t_even_defect = defect;
+            if (hermitian > native_hermitian_defect) native_hermitian_defect = hermitian;
+        }
+    if (native_t_even_defect > 1e-8 || native_hermitian_defect > 1e-8) {
+        fprintf(stderr, "KR zero-weight response: native-frame operator is not Hermitian/T-even "
+                        "(defects %.3g/%.3g)\n", native_hermitian_defect, native_t_even_defect);
+        free(primitive); free(basis_re); free(basis_im);
+        goto cleanup;
+    }
+
+    double ci_re[N_ROOTS][N_DETERMINANTS], ci_im[N_ROOTS][N_DETERMINANTS];
+    double root_energy[N_ROOTS];
+    double root_derivative_rdm[N_ROOTS];
+    int32_t root_partner[N_ROOTS];
+    double root_phase_re[N_ROOTS], root_phase_im[N_ROOTS];
+    const aim_rdm_archive *archive = aim_kr_gasscf_result_rdm_archive(result);
+    if (!archive || aim_rdm_archive_state_count(archive) != N_ROOTS ||
+        aim_kr_gasscf_result_copy_state_time_reverse_map(result, N_ROOTS, root_partner,
+                                                         root_phase_re, root_phase_im) != AIM_OK) {
+        fprintf(stderr, "KR zero-weight response: recover root identity and state RDMs\n");
+        free(primitive); free(basis_re); free(basis_im);
+        goto cleanup;
+    }
+    for (int32_t root = 0; root < N_ROOTS; ++root) {
+        aim_gasscf_ensemble_state_info info;
+        aim_kr_gasscf_root_certificate root_cert;
+        aim_rdm_record record;
+        if (aim_kr_gasscf_result_state_info(result, (size_t)root, &info) != AIM_OK ||
+            aim_kr_gasscf_result_root_certificate(result, (size_t)root, &root_cert) != AIM_OK ||
+            aim_rdm_archive_record_info(archive, 2u * (size_t)root, &record) != AIM_OK ||
+            info.state_id != 301 + root || !info.solved || !info.converged ||
+            info.selected != (root == 2) ||
+            info.raw_weight != (root < 2 ? 1.0 : 0.0) ||
+            info.normalized_weight != (root < 2 ? 0.5 : 0.0) ||
+            !root_cert.has_resolved_sector_ordinal || root_cert.resolved_sector_ordinal != root ||
+            root_cert.eigen_residual_norm_hartree >= 1e-8 || record.rank != 1u || !record.trace_verified ||
+            !record.has_expected_trace || fabs(record.expected_trace_real - 1.0) > 1e-12 ||
+            fabs(record.trace_real - 1.0) > 1e-8 || fabs(record.trace_imag) > 1e-10 ||
+            record.value_count != N_SPINORS * N_SPINORS || !record.real_values || !record.imag_values) {
+            fprintf(stderr, "KR zero-weight response: root %d lacks exact identity/RDM provenance\n", root);
+            free(primitive); free(basis_re); free(basis_im);
+            goto cleanup;
+        }
+        root_energy[root] = root_cert.eigenvalue_hartree;
+        int32_t pivot = 0;
+        double pivot_value = -1.0;
+        for (int32_t p = 0; p < N_SPINORS; ++p) {
+            const size_t diagonal = (size_t)p * N_SPINORS + (size_t)p;
+            if (record.real_values[diagonal] > pivot_value) {
+                pivot_value = record.real_values[diagonal];
+                pivot = p;
+            }
+        }
+        if (!(pivot_value > 1e-8) || fabs(record.imag_values[(size_t)pivot * N_SPINORS + (size_t)pivot]) > 1e-10) {
+            fprintf(stderr, "KR zero-weight response: root %d is not a normalized one-electron projector\n", root);
+            free(primitive); free(basis_re); free(basis_im);
+            goto cleanup;
+        }
+        const double pivot_amplitude = sqrt(pivot_value);
+        for (int32_t p = 0; p < N_SPINORS; ++p) {
+            ci_re[root][p] = record.real_values[(size_t)pivot * N_SPINORS + (size_t)p] / pivot_amplitude;
+            ci_im[root][p] = record.imag_values[(size_t)pivot * N_SPINORS + (size_t)p] / pivot_amplitude;
+        }
+        for (int32_t p = 0; p < N_SPINORS; ++p)
+            for (int32_t q = 0; q < N_SPINORS; ++q) {
+                const size_t ix = (size_t)p * N_SPINORS + (size_t)q;
+                const double rr = ci_re[root][p] * ci_re[root][q] + ci_im[root][p] * ci_im[root][q];
+                const double ri = ci_re[root][p] * ci_im[root][q] - ci_im[root][p] * ci_re[root][q];
+                if (hypot(rr - record.real_values[ix], ri - record.imag_values[ix]) > 1e-8) {
+                    fprintf(stderr, "KR zero-weight response: state RDM is not rank-one at root %d\n", root);
+                    free(primitive); free(basis_re); free(basis_im);
+                    goto cleanup;
+                }
+            }
+        root_derivative_rdm[root] = 0.0;
+        for (int32_t p = 0; p < N_SPINORS; ++p)
+            for (int32_t q = 0; q < N_SPINORS; ++q) {
+                const size_t ix = (size_t)p * N_SPINORS + (size_t)q;
+                root_derivative_rdm[root] += dhopt_re[ix] * record.real_values[ix] -
+                                             dhopt_im[ix] * record.imag_values[ix];
+            }
+    }
+    for (int32_t root = 0; root < N_ROOTS; ++root)
+        for (int32_t other = 0; other < N_ROOTS; ++other) {
+            const kr_test_complex overlap = kr_test_dot(N_SPINORS,
+                ci_re[root], ci_im[root], ci_re[other], ci_im[other]);
+            const double target = root == other ? 1.0 : 0.0;
+            if (hypot(overlap.re - target, overlap.im) > 1e-8) {
+                fprintf(stderr, "KR zero-weight response: state RDM roots are not orthonormal\n");
+                free(primitive); free(basis_re); free(basis_im);
+                goto cleanup;
+            }
+        }
+    if (root_partner[0] != 1 || root_partner[1] != 0 ||
+        root_partner[2] != 3 || root_partner[3] != 2 ||
+        fabs(root_energy[0] - root_energy[1]) > 1e-8 ||
+        fabs(root_energy[2] - root_energy[3]) > 1e-8 ||
+        fabs(root_energy[2] - root_energy[0]) < 1e-8) {
+        fprintf(stderr, "KR zero-weight response: the complete g/u Kramers root pairs were not retained\n");
+        free(primitive); free(basis_re); free(basis_im);
+        goto cleanup;
+    }
+
+    double orbital_re[N_SPINORS * N_SPINORS], orbital_im[N_SPINORS * N_SPINORS];
+    double response_re[N_DETERMINANTS * N_ROOTS], response_im[N_DETERMINANTS * N_ROOTS];
+    aim_kr_gasscf_response_report response;
+    status = aim_kr_gasscf_result_operator_response(
+        result, dhnative_re, dhnative_im, (double[N_SPINORS * N_SPINORS * N_SPINORS * N_SPINORS]){0.0},
+        (double[N_SPINORS * N_SPINORS * N_SPINORS * N_SPINORS]){0.0}, 1e-9,
+        N_SPINORS * N_SPINORS, orbital_re, orbital_im, N_DETERMINANTS * N_ROOTS,
+        response_re, response_im, &response);
+    if (status != AIM_OK || response.status != AIM_OK || response.n_zero_weight_cp_roots != 2 ||
+        response.n_orbital_coordinates != 0 || response.n_ci_tangents != 4 ||
+        response.full_double_group_preserved != 0 ||
+        response.orbital_generator_count != N_SPINORS * N_SPINORS ||
+        response.ci_coefficient_count != N_DETERMINANTS * N_ROOTS ||
+        !(response.gradient_rhs_norm > 1e-10) || response.linear_residual_norm >= 1e-8 ||
+        response.zero_root_linear_response_residual_norm >= 1e-8) {
+        fprintf(stderr, "KR zero-weight response: public CP solve/report mismatch (%d, %s; roots %d, "
+                        "tangents %d, residual %.3g/%.3g)\n", status, response.detail,
+                response.n_zero_weight_cp_roots, response.n_ci_tangents,
+                response.linear_residual_norm, response.zero_root_linear_response_residual_norm);
+        free(primitive); free(basis_re); free(basis_im);
+        goto cleanup;
+    }
+    for (size_t ix = 0u; ix < N_SPINORS * N_SPINORS; ++ix)
+        if (hypot(orbital_re[ix], orbital_im[ix]) > 1e-10) {
+            fprintf(stderr, "KR zero-weight response: one-electron full-CI response has a spurious orbital step\n");
+            free(primitive); free(basis_re); free(basis_im);
+            goto cleanup;
+        }
+
+    double max_cp_equation_residual = 0.0, max_zero_root_cp_residual = 0.0;
+    double max_response_reference_error = 0.0, max_time_reversal_defect = 0.0;
+    double weighted_derivative = 0.0;
+    for (int32_t root = 0; root < N_ROOTS; ++root) {
+        double expected_re[N_SPINORS] = {0.0}, expected_im[N_SPINORS] = {0.0};
+        /* The exact one-electron determinant list is a permutation of spinor
+         * basis vectors; map it explicitly before checking the public result. */
+        double cdet_re[N_DETERMINANTS], cdet_im[N_DETERMINANTS];
+        double actual_re[N_DETERMINANTS], actual_im[N_DETERMINANTS];
+        for (int32_t det = 0; det < N_DETERMINANTS; ++det) {
+            int32_t spinor = -1;
+            for (int32_t p = 0; p < N_SPINORS; ++p)
+                if (determinants[det] == (UINT64_C(1) << p)) spinor = p;
+            if (spinor < 0) {
+                fprintf(stderr, "KR zero-weight response: determinant is not a one-electron spinor\n");
+                free(primitive); free(basis_re); free(basis_im);
+                goto cleanup;
+            }
+            cdet_re[det] = ci_re[root][spinor];
+            cdet_im[det] = ci_im[root][spinor];
+            actual_re[det] = response_re[(size_t)det * N_ROOTS + (size_t)root];
+            actual_im[det] = response_im[(size_t)det * N_ROOTS + (size_t)root];
+        }
+        double derivative_re = 0.0, derivative_im = 0.0;
+        for (int32_t p = 0; p < N_SPINORS; ++p)
+            for (int32_t q = 0; q < N_SPINORS; ++q) {
+                const kr_test_complex left = {ci_re[root][p], -ci_im[root][p]};
+                const kr_test_complex h = {dhopt_re[(size_t)p * N_SPINORS + (size_t)q],
+                                           dhopt_im[(size_t)p * N_SPINORS + (size_t)q]};
+                const kr_test_complex right = {ci_re[root][q], ci_im[root][q]};
+                const kr_test_complex value = kr_test_complex_mul(kr_test_complex_mul(left, h), right);
+                derivative_re += value.re;
+                derivative_im += value.im;
+            }
+        if (fabs(derivative_re - root_derivative_rdm[root]) > 1e-8) {
+            fprintf(stderr, "KR zero-weight response: RDM and orbital-vector energy derivatives differ at root %d\n",
+                    root);
+            free(primitive); free(basis_re); free(basis_im);
+            goto cleanup;
+        }
+        if (root < 2) weighted_derivative += 0.5 * derivative_re;
+        if (fabs(derivative_im) > 1e-9) {
+            fprintf(stderr, "KR zero-weight response: complex state energy derivative at root %d\n", root);
+            free(primitive); free(basis_re); free(basis_im);
+            goto cleanup;
+        }
+
+        for (int32_t other = 0; other < N_ROOTS; ++other) {
+            if (other == root) continue;
+            double v_re = 0.0, v_im = 0.0;
+            for (int32_t p = 0; p < N_SPINORS; ++p)
+                for (int32_t q = 0; q < N_SPINORS; ++q) {
+                    const kr_test_complex left = {ci_re[other][p], -ci_im[other][p]};
+                    const size_t ix = (size_t)p * N_SPINORS + (size_t)q;
+                    const kr_test_complex h = {dhopt_re[ix], dhopt_im[ix]};
+                    const kr_test_complex right = {ci_re[root][q], ci_im[root][q]};
+                    const kr_test_complex value = kr_test_complex_mul(kr_test_complex_mul(left, h), right);
+                    v_re += value.re;
+                    v_im += value.im;
+                }
+            const double gap = root_energy[root] - root_energy[other];
+            if (fabs(gap) <= 1e-8) {
+                if (hypot(v_re, v_im) > 1e-8) {
+                    fprintf(stderr, "KR zero-weight response: unresolved coupling inside a degenerate root block\n");
+                    free(primitive); free(basis_re); free(basis_im);
+                    goto cleanup;
+                }
+                continue;
+            }
+            const double coefficient_re = v_re / gap;
+            const double coefficient_im = v_im / gap;
+            for (int32_t p = 0; p < N_SPINORS; ++p) {
+                expected_re[p] += ci_re[other][p] * coefficient_re - ci_im[other][p] * coefficient_im;
+                expected_im[p] += ci_re[other][p] * coefficient_im + ci_im[other][p] * coefficient_re;
+            }
+        }
+        double expected_det_re[N_DETERMINANTS], expected_det_im[N_DETERMINANTS];
+        for (int32_t det = 0; det < N_DETERMINANTS; ++det) {
+            int32_t spinor = -1;
+            for (int32_t p = 0; p < N_SPINORS; ++p)
+                if (determinants[det] == (UINT64_C(1) << p)) spinor = p;
+            expected_det_re[det] = expected_re[spinor];
+            expected_det_im[det] = expected_im[spinor];
+        }
+        const kr_test_complex phase_overlap = kr_test_dot(N_DETERMINANTS,
+            expected_det_re, expected_det_im, actual_re, actual_im);
+        const double phase_norm = hypot(phase_overlap.re, phase_overlap.im);
+        double expected_norm2 = 0.0, response_difference2 = 0.0;
+        if (!(phase_norm > 1e-8)) {
+            fprintf(stderr, "KR zero-weight response: root %d has no independent nonzero CP response\n", root);
+            free(primitive); free(basis_re); free(basis_im);
+            goto cleanup;
+        }
+        const double phase_re = phase_overlap.re / phase_norm;
+        const double phase_im = phase_overlap.im / phase_norm;
+        double actual_spinor_re[N_SPINORS] = {0.0}, actual_spinor_im[N_SPINORS] = {0.0};
+        for (int32_t det = 0; det < N_DETERMINANTS; ++det) {
+            int32_t spinor = -1;
+            for (int32_t p = 0; p < N_SPINORS; ++p)
+                if (determinants[det] == (UINT64_C(1) << p)) spinor = p;
+            actual_spinor_re[spinor] = actual_re[det];
+            actual_spinor_im[spinor] = actual_im[det];
+        }
+        for (int32_t other = 0; other < N_ROOTS; ++other) {
+            kr_test_complex projected = {0.0, 0.0};
+            for (int32_t p = 0; p < N_SPINORS; ++p) {
+                const kr_test_complex left = {ci_re[other][p], -ci_im[other][p]};
+                const kr_test_complex right = {actual_spinor_re[p], actual_spinor_im[p]};
+                const kr_test_complex term = kr_test_complex_mul(left, right);
+                projected.re += term.re;
+                projected.im += term.im;
+            }
+            double v_re = 0.0, v_im = 0.0;
+            for (int32_t p = 0; p < N_SPINORS; ++p)
+                for (int32_t q = 0; q < N_SPINORS; ++q) {
+                    const kr_test_complex left = {ci_re[other][p], -ci_im[other][p]};
+                    const size_t ix = (size_t)p * N_SPINORS + (size_t)q;
+                    const kr_test_complex h = {dhopt_re[ix], dhopt_im[ix]};
+                    const kr_test_complex right = {
+                        ci_re[root][q] * phase_re - ci_im[root][q] * phase_im,
+                        ci_re[root][q] * phase_im + ci_im[root][q] * phase_re
+                    };
+                    const kr_test_complex value = kr_test_complex_mul(kr_test_complex_mul(left, h), right);
+                    v_re += value.re;
+                    v_im += value.im;
+                }
+            const double spectral_re = (root_energy[other] - root_energy[root]) * projected.re +
+                                       v_re - (other == root ? derivative_re * phase_re -
+                                                                  derivative_im * phase_im : 0.0);
+            const double spectral_im = (root_energy[other] - root_energy[root]) * projected.im +
+                                       v_im - (other == root ? derivative_re * phase_im +
+                                                                  derivative_im * phase_re : 0.0);
+            const double residual = hypot(spectral_re, spectral_im);
+            if (residual > max_cp_equation_residual) max_cp_equation_residual = residual;
+            if (root >= 2 && residual > max_zero_root_cp_residual)
+                max_zero_root_cp_residual = residual;
+        }
+        for (int32_t det = 0; det < N_DETERMINANTS; ++det) {
+            const double ex_re = expected_det_re[det] * phase_re - expected_det_im[det] * phase_im;
+            const double ex_im = expected_det_re[det] * phase_im + expected_det_im[det] * phase_re;
+            const double delta = hypot(actual_re[det] - ex_re, actual_im[det] - ex_im);
+            response_difference2 += delta * delta;
+            expected_norm2 += ex_re * ex_re + ex_im * ex_im;
+        }
+        const double response_error = sqrt(response_difference2) / fmax(1.0, sqrt(expected_norm2));
+        if (response_error > max_response_reference_error) max_response_reference_error = response_error;
+    }
+    if (max_cp_equation_residual > 1e-8 || max_zero_root_cp_residual > 1e-8 ||
+        max_response_reference_error > 1e-8 ||
+        fabs(weighted_derivative - response.electronic_energy_derivative_hartree) > 1e-8 ||
+        fabs(weighted_derivative) > 1e-8) {
+        fprintf(stderr, "KR zero-weight response: independent exact 1e check failed "
+                        "(CP %.3g, zero-root CP %.3g, reference %.3g, dE %.3g)\n",
+                max_cp_equation_residual, max_zero_root_cp_residual, max_response_reference_error,
+                weighted_derivative - response.electronic_energy_derivative_hartree);
+        free(primitive); free(basis_re); free(basis_im);
+        goto cleanup;
+    }
+    for (int32_t root = 0; root < N_ROOTS; ++root) {
+        const int32_t partner_root = root_partner[root];
+        if (partner_root < 0 || partner_root >= N_ROOTS || root_partner[partner_root] != root ||
+            fabs(hypot(root_phase_re[root], root_phase_im[root]) - 1.0) > 1e-8) {
+            fprintf(stderr, "KR zero-weight response: invalid public root time-reversal map\n");
+            free(primitive); free(basis_re); free(basis_im);
+            goto cleanup;
+        }
+        for (int32_t det = 0; det < N_DETERMINANTS; ++det) {
+            int32_t spinor = -1;
+            for (int32_t p = 0; p < N_SPINORS; ++p)
+                if (determinants[det] == (UINT64_C(1) << p)) spinor = p;
+            if (spinor < 0) {
+                fprintf(stderr, "KR zero-weight response: malformed one-electron determinant in T check\n");
+                free(primitive); free(basis_re); free(basis_im);
+                goto cleanup;
+            }
+            const int32_t partner_det = spinor_partner[spinor];
+            int32_t partner_row = -1;
+            for (int32_t row = 0; row < N_DETERMINANTS; ++row)
+                if (determinants[row] == (UINT64_C(1) << partner_det)) partner_row = row;
+            if (partner_row < 0) {
+                fprintf(stderr, "KR zero-weight response: time-reversed determinant is absent\n");
+                free(primitive); free(basis_re); free(basis_im);
+                goto cleanup;
+            }
+            const int32_t source = partner_row * N_ROOTS + root;
+            const int32_t target = det * N_ROOTS + partner_root;
+            const double phase_d_re = spinor_phase_re[partner_det];
+            const double phase_d_im = spinor_phase_im[partner_det];
+            const double tr_re = phase_d_re * response_re[source] + phase_d_im * response_im[source];
+            const double tr_im = phase_d_im * response_re[source] - phase_d_re * response_im[source];
+            const double want_re = root_phase_re[root] * response_re[target] - root_phase_im[root] * response_im[target];
+            const double want_im = root_phase_re[root] * response_im[target] + root_phase_im[root] * response_re[target];
+            const double defect = hypot(tr_re - want_re, tr_im - want_im);
+            if (defect > max_time_reversal_defect) max_time_reversal_defect = defect;
+        }
+    }
+    free(primitive); free(basis_re); free(basis_im);
+    if (max_time_reversal_defect > 1e-8) {
+        fprintf(stderr, "KR zero-weight response: CP roots violate the exact T map (%.3g)\n",
+                max_time_reversal_defect);
+        goto cleanup;
+    }
+    printf("KR_ZERO_WEIGHT_RESPONSE system=H2+ roots=%d zero_weight=%d U_defect=%.3g "
+           "coefficient_residual=%.3g CP_residual=%.3g zero_root_CP=%.3g "
+           "reference_error=%.3g T_defect=%.3g dE=%.12g\n",
+           N_ROOTS, response.n_zero_weight_cp_roots, unitary_defect, coefficient_residual,
+           max_cp_equation_residual, max_zero_root_cp_residual, max_response_reference_error,
+           max_time_reversal_defect, response.electronic_energy_derivative_hartree);
+    ok = 1;
+
+cleanup:
+    free(determinants);
+    aim_kr_gasscf_result_destroy(result);
+    aim_gasscf_ensemble_spec_destroy(states);
+    return ok;
+}
+
 static int run_split_gas_joint_response(void)
 {
     /* Four unequal edge lengths certify C1 without a symmetry override. The
@@ -700,7 +1252,7 @@ int main(void)
     }
     printf("KR_PAIR_CORRECTIONS system=H2 delta_G=%.15g delta_Breit=%.15g\n",
            h2_energy_dcg - h2_energy_dc, h2_energy_dcb - h2_energy_dcg);
-    if (!run_split_gas_joint_response()) return 1;
-    puts("PASS: KR pair contractions for He/H2 and split-GAS joint analytic response for H4(2+)");
+    if (!run_split_gas_joint_response() || !run_zero_weight_h2plus_response()) return 1;
+    puts("PASS: KR pair contractions for He/H2 and split-GAS/H2+ zero-weight analytic response");
     return 0;
 }
