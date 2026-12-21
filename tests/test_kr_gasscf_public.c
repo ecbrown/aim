@@ -206,12 +206,13 @@ static int check_result(const aim_kr_gasscf_result *result, const aim_kr_gasscf_
 /* He+ in the same radial shell has exactly two degenerate Kramers roots.
  * Neither individual projector is unique. Their sum is the identity in any
  * spinor gauge and the two-particle density vanishes for each member. */
-static int check_doublet(const aim_kr_gasscf_result *result)
+static int check_doublet(const aim_kr_gasscf_result *result, int32_t operator_kind)
 {
     aim_kr_gasscf_report report;
     double one, direct;
     helium_reference(AIM_C_AU, &one, &direct);
     CHECK(aim_kr_gasscf_result_report(result, &report) == AIM_OK);
+    CHECK(report.operator_kind == operator_kind);
     CHECK(report.ensemble.converged && report.ensemble.n_states == 2u && report.n_determinants == 2);
     CHECK(report.ensemble.has_aggregate_energy && fabs(report.ensemble.aggregate_energy_hartree - one) < 2e-8);
     CHECK(report.symmetry_scope == AIM_KR_GASSCF_ATOMIC_FINITE_SUBGROUP && !report.ensemble.symmetry_restored);
@@ -284,14 +285,14 @@ static int check_doublet(const aim_kr_gasscf_result *result)
     return 1;
 }
 
-static int run_case(int32_t n_electrons)
+static int run_case(int32_t n_electrons, int32_t operator_kind)
 {
     const double z[1] = {2.0};
     const double xyz[3] = {0.0, 0.0, 0.0};
     const int32_t pair_space[1] = {0};
     const int32_t n_states = n_electrons == 2 ? 1 : 2;
     const aim_kr_gasscf_spec spec = {
-        .operator_kind = AIM_KR_GASSCF_DC, .n_electrons = n_electrons, .n_kramers_pairs = 1,
+        .operator_kind = operator_kind, .n_electrons = n_electrons, .n_kramers_pairs = 1,
         .pair_space = pair_space, .n_gas = 1, .gas_norb = {1},
         .cum_min = {n_electrons}, .cum_max = {n_electrons},
         .basis_name = "sto-3g", .c_light = AIM_C_AU, .max_determinants = n_states
@@ -318,7 +319,7 @@ static int run_case(int32_t n_electrons)
                 (int)n_electrons, (int)report.ensemble.status, report.detail);
         return 1;
     }
-    const int ok = n_states == 1 ? check_result(result, &report) : check_doublet(result);
+    const int ok = n_states == 1 ? check_result(result, &report) : check_doublet(result, operator_kind);
     aim_kr_gasscf_result_destroy(result);
     return ok ? 0 : 1;
 }
@@ -514,5 +515,12 @@ static int run_zero_pair(void)
 
 int main(void)
 {
-    return run_case(2) || run_case(1) || run_zero_pair();
+    /* He+ is an independent one-electron no-pair limit. Public DCG and DCB
+     * solves must match the analytic RKB DC energy and have zero pair density;
+     * the separate spinor-integral test checks nonzero Gaunt/Breit terms. */
+    return run_case(2, AIM_KR_GASSCF_DC) ||
+           run_case(1, AIM_KR_GASSCF_DC) ||
+           run_case(1, AIM_KR_GASSCF_DCG) ||
+           run_case(1, AIM_KR_GASSCF_DCB) ||
+           run_zero_pair();
 }
