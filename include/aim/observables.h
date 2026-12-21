@@ -264,8 +264,8 @@ AIM_API aim_wfn *aim_wfn_gasscf_from_geometry(
 /* State-Interaction Transition Density Partition <Psi_0 | Op | Psi_1> over Real-Space Basins */
 typedef struct aim_state_interaction_atom {
     int32_t atom_index;
-    double  q_trans;          /* signed transition charge int_{Omega_A} rho^{01}(r) dV */
-    double  dipole_local[3];  /* intra-basin polarization int_{Omega_A} (r - R_A) rho^{01} dV */
+    double  q_trans;          /* electronic transition charge -int_{Omega_A} rho^{01}(r) dV */
+    double  dipole_local[3];  /* electronic transition dipole -int_{Omega_A} (r - R_A) rho^{01} dV */
     double  dipole_flux_ct[3];/* inter-basin charge-transfer flux (R_A - R_CoC) * q_trans */
     double  dipole_total[3];  /* dipole_local + dipole_flux_ct */
     double  mag_dipole_local[3];

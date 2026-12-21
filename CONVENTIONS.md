@@ -375,9 +375,11 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      trial; an unresolved subtraction leaves the signed analytic increment to set the trust ratio. The existing trust-ratio,
      orbital-gradient, orthogonality, stationarity and root checks remain in force.
    - **Joint scalar GASSCF.** `aim_wfn_run_gasscf_ensemble` uses the joint CI and orbital Newton solver for
-     single or multiple state requests. The ordinary `aim_wfn_run_gasscf` still uses the earlier macroiteration
-     implementation pending qualification of its result and response interfaces with the joint solver. At fixed
-     nuclear geometry the joint solver recomputes the transformed
+     single or multiple state requests. `aim_wfn_run_gasscf` constructs a singleton exact-spin, sector-local
+     root-0 request and delegates to the same analytic joint solver, preserving its single-state WFN and report
+     interface. The ensemble entry returns state-specific results and a separately weighted aggregate. Both use
+     a shared orbital/CI tangent and transactional retracted trial acceptance. At fixed nuclear geometry the joint
+     solver recomputes the transformed
      integrals and their analytic derivatives in the current orbital frame. The orbital variables mix distinct spaces.
      The CI variables preserve exact spin and the requested zero-field representation, with orthonormality and the
      equal-weight rotation gauge handled in the root space. The initial and final multiroot solves establish and
