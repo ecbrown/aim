@@ -932,6 +932,25 @@ AIM_INTERNAL int32_t aim_gas_sym_stabilizer_create(
         rc = gas_stab_eval_op(gs, g, n_mo, orb_space, S, C_mo, CS, image, Ufull,
             &cross[g], &space_defect[g]);
         if (rc != AIM_OK) break;
+        /* Reject an operation before forming block polar factors when its raw action already violates a bound that
+         * the final induced-action score includes. In particular, a parent operation that mixes GAS blocks can make
+         * one compressed block singular; that is a symmetry-space exclusion, not a precision failure for the whole
+         * stabilizer. This prefilter is equivalent to the later `bad[g] <= state_tol` test because every term below
+         * is a nonnegative lower bound on `bad[g]`. The identity remains mandatory and is checked without this skip. */
+        if (g != 0) {
+            const double active_space_lower = fmax(1.0, (double)n_active_electrons) *
+                sqrt((double)n_act) * space_defect[g];
+            const double frame_space_lower = fmax(1.0, n_total_electrons) *
+                sqrt((double)n_mo) * space_defect[g];
+            const double raw_lower = fmax(fmax(cross[g], space_defect[g]),
+                fmax(active_space_lower, frame_space_lower));
+            if (!isfinite(raw_lower)) { rc = AIM_ERR_PRECISION; break; }
+            if (raw_lower > state_tol) {
+                bad[g] = INFINITY;
+                keep[g] = 0u;
+                continue;
+            }
+        }
         effective_ops[g] = (double *)calloc((size_t)n_act * (size_t)n_act, sizeof(double));
         effective_frame_ops[g] = (double *)calloc(mm, sizeof(double));
         double *raw_active = (double *)calloc((size_t)n_act * (size_t)n_act, sizeof(double));

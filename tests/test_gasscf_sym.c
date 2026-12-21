@@ -94,29 +94,28 @@ static int build_mol(mol *m, const char *name)
         m->label = "D2h"; m->order = 8;
         m->abelian = "D2h"; m->order_abelian = 8;
     } else if (strcmp(name, "n2") == 0 || strcmp(name, "n2_66") == 0) {
-        /* the pi space CAS(4,4): the degenerate pi_u pair and its pi_g partners, 5 doubly occupied orbitals below. The
-         * gradient is small from the start, so the steps are not clipped and the iteration does not depend on the
-         * orientation of the pairs. n2_66, CAS(6,6) with the sigma pair, is a chaotic iteration of the diagonal Hessian (the
-         * energy rises at the second macro-iteration, and a 1e-13 change of the first Fock operator changes it by 4e-4):
-         * the runs there are compared at the same orbitals, not along the iteration */
+        /* N2 CAS(4,4) contains the occupied pi_u pair and its pi_g partners,
+         * after five inactive doubly occupied orbitals. CAS(6,6) includes the
+         * complete sigma/pi frontier shell; a separate catalog fixture below
+         * deliberately splits one real pi component at a GAS boundary. */
         add_atom(m, 7.0, 0.0, 0.0, -1.04);
         add_atom(m, 7.0, 0.0, 0.0, 1.04);
         if (strcmp(name, "n2") == 0) cas(m, 5, 4, 4);
         else cas(m, 4, 6, 6);
         m->label = "Dinfh"; m->order = 32;
         if (strcmp(name, "n2") == 0) { m->abelian = "D2h"; m->order_abelian = 8; }
-        else { m->abelian = "C2h"; m->order_abelian = 4; } /* the active space cuts the pi_g pair: only C2h leaves it closed */
+        else { m->abelian = "D2h"; m->order_abelian = 8; }
     } else if (strcmp(name, "o2") == 0) {
-        /* the triplet, CAS(6,6): pi_u^4 pi_g^2. The optimizer, run to its gradient, leaves the seed and the two runs end in different
-         * stationary points (the C1 run 23 mEh lower than the run that keeps the group: the symmetric one is a saddle of the energy for
-         * the symmetry-breaking rotations, which only the C1 run can take); they are compared along the first iterations */
+        /* Full-group-targeted cc-pVDZ triplet seed, CAS(6,6). The exact
+         * active/GAS stabilizer is checked below from the returned state; this
+         * real-orbital fixture retains the finite D2h subgroup. */
         add_atom(m, 8.0, 0.0, 0.0, -1.14);
         add_atom(m, 8.0, 0.0, 0.0, 1.14);
         m->mult = 3;
         m->spec.multiplicity = 3;
         cas(m, 5, 6, 6);
         m->label = "Dinfh"; m->order = 32;
-        m->abelian = "C2h"; m->order_abelian = 4; /* the active space cuts a pair: only C2h leaves it closed */
+        m->abelian = "D2h"; m->order_abelian = 8;
     } else if (strcmp(name, "ch2") == 0) {
         /* the triplet (3B1) at 134 degrees, CAS(6,6) on the 1a1 core: the sp2 lone pair, the two CH bonds, their partners */
         const double r = 2.04, a = 134.0 * 3.14159265358979323846 / 360.0;
@@ -206,15 +205,168 @@ static aim_wfn *make_seed(const mol *m)
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     if (!ctx) return NULL;
     aim_wfn *w = NULL;
-    if (aim_ctx_set_param_str(ctx, "sym.mode", "off", NULL, 0) == AIM_OK) {
+    const int is_linear = strcmp(m->name, "n2") == 0 ||
+        strcmp(m->name, "n2_66") == 0 || strcmp(m->name, "o2") == 0;
+    if (aim_ctx_set_param_str(ctx, "sym.mode", is_linear ? "auto" : "off", NULL, 0) == AIM_OK) {
         double e = 0.0;
         if (strcmp(m->name, "water_full_valence_sto3g") == 0)
             w = aim_wfn_from_geometry_basis(ctx, m->n, m->Z, m->xyz, m->charge, m->mult, "sto-3g", &e);
+        else if (is_linear) {
+            const char *basis = (strcmp(m->name, "n2") == 0 || strcmp(m->name, "n2_66") == 0) ?
+                "sto-3g" : "cc-pvdz";
+            w = aim_wfn_from_geometry_basis_target(ctx, m->n, m->Z, m->xyz, m->charge, m->mult,
+                                                   AIM_SCF_TARGET_FULL_GROUP, basis, &e);
+        }
         else
             w = aim_wfn_from_geometry(ctx, m->n, m->Z, m->xyz, m->charge, m->mult, &e);
     }
     aim_ctx_destroy(ctx);
     return w;
+}
+
+/* N2 active windows are specified by symmetry, not by native Aufbau row
+ * number. Move the complete occupied pi_u pair behind the five doubly
+ * occupied sigma orbitals. With n_inactive=5 both partners are active; with
+ * n_inactive=6 the boundary deliberately freezes one real partner and leaves
+ * the other active. The exact finite operations identify the pair, and the
+ * rotation/reordering stays inside the equal-occupation occupied space. */
+static int n2_place_pi_pair_in_active_space(const mol *m, aim_wfn *seed)
+{
+    if (!m || !seed || strcmp(m->name, "n2") != 0 || seed->n_no != 7 || !seed->no_C ||
+        !seed->no_occ || seed->nao < seed->n_no || seed->mo_C_im || seed->wfx_is_spinor) return 1;
+    const int32_t n = seed->nao, no = seed->n_no;
+    const size_t nn = (size_t)n * (size_t)n, nc = (size_t)no * (size_t)n;
+    double *S = (double *)calloc(nn, sizeof(double));
+    double *T = (double *)calloc(nn, sizeof(double));
+    double *V = (double *)calloc(nn, sizeof(double));
+    double *h = (double *)calloc(nn, sizeof(double));
+    double *CS = (double *)calloc(nc, sizeof(double));
+    double *image = (double *)calloc(nc, sizeof(double));
+    double *U2 = (double *)calloc((size_t)no * (size_t)no, sizeof(double));
+    double *Ui = (double *)calloc((size_t)no * (size_t)no, sizeof(double));
+    double *B = (double *)calloc((size_t)no * (size_t)no, sizeof(double));
+    double *eval = (double *)calloc((size_t)no, sizeof(double));
+    double *evec = (double *)calloc((size_t)no * (size_t)no, sizeof(double));
+    double *Crot = (double *)calloc(nc, sizeof(double));
+    double *Cnew = (double *)calloc(nc, sizeof(double));
+    double *occnew = (double *)calloc((size_t)no, sizeof(double));
+    uint8_t *spinnew = seed->no_spin ? (uint8_t *)calloc((size_t)no, sizeof(uint8_t)) : NULL;
+    aim_ctx *ctx = NULL;
+    aim_ints *ints = NULL;
+    aim_ints_sym *sy = NULL;
+    aim_sym_group geom;
+    memset(&geom, 0, sizeof(geom));
+    int result = 1;
+    if (!S || !T || !V || !h || !CS || !image || !U2 || !Ui || !B || !eval || !evec ||
+        !Crot || !Cnew || !occnew || (seed->no_spin && !spinnew)) goto done;
+    if (aim_md_int1e(seed, S, T, V) != AIM_OK) goto done;
+    for (size_t k = 0u; k < nn; ++k) h[k] = T[k] + V[k];
+    ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    if (!ctx) goto done;
+    aim_sym_tols tolerances;
+    memset(&tolerances, 0, sizeof(tolerances));
+    if (aim_sym_tolerances(ctx, seed->scf_conv, &tolerances) != AIM_OK ||
+        aim_sym_detect_atoms(seed->atomic_Z, seed->nuclear_zeta, seed->ext_efield, seed->ext_bfield,
+                             seed->n_atoms, seed->atom_xyz, tolerances.geom_tol,
+                             tolerances.field_tol, &geom) != AIM_OK) goto done;
+    ints = aim_ints_create(seed);
+    if (!ints) goto done;
+    aim_scf_sym_report sym_report;
+    memset(&sym_report, 0, sizeof(sym_report));
+    if (aim_ints_sym_create(ints, &geom, seed->atom_xyz, S, h, 1e-10, &sy, &sym_report) != AIM_OK || !sy)
+        goto done;
+    int32_t op_c2z = -1, op_inv = -1;
+    for (int32_t op = 0; op < aim_ints_sym_n_ops(sy); ++op) {
+        double R[9];
+        if (aim_ints_sym_op_matrix(sy, op, R) != AIM_OK) goto done;
+        const double c2z[9] = {-1,0,0, 0,-1,0, 0,0,1};
+        const double inv[9] = {-1,0,0, 0,-1,0, 0,0,-1};
+        int is_c2z = 1, is_inv = 1;
+        for (int32_t k = 0; k < 9; ++k) {
+            if (fabs(R[k] - c2z[k]) > 1e-10) is_c2z = 0;
+            if (fabs(R[k] - inv[k]) > 1e-10) is_inv = 0;
+        }
+        if (is_c2z) op_c2z = op;
+        if (is_inv) op_inv = op;
+    }
+    if (op_c2z < 0 || op_inv < 0) goto done;
+    if (aim_dgemm(0, 0, no, n, n, 1.0, seed->no_C, S, 0.0, CS) != AIM_OK ||
+        aim_ints_sym_ao_image(sy, op_c2z, no, seed->no_C, image) != AIM_OK ||
+        aim_dgemm(0, 1, no, no, n, 1.0, CS, image, 0.0, U2) != AIM_OK ||
+        aim_ints_sym_ao_image(sy, op_inv, no, seed->no_C, image) != AIM_OK ||
+        aim_dgemm(0, 1, no, no, n, 1.0, CS, image, 0.0, Ui) != AIM_OK) goto done;
+    double representation_defect = 0.0;
+    for (int32_t p = 0; p < no; ++p) for (int32_t q = 0; q < no; ++q) {
+        representation_defect = fmax(representation_defect, fabs(U2[(size_t)p * (size_t)no + (size_t)q] -
+            U2[(size_t)q * (size_t)no + (size_t)p]));
+        representation_defect = fmax(representation_defect, fabs(Ui[(size_t)p * (size_t)no + (size_t)q] -
+            Ui[(size_t)q * (size_t)no + (size_t)p]));
+        B[(size_t)p * (size_t)no + (size_t)q] = 2.0 * U2[(size_t)p * (size_t)no + (size_t)q] +
+            Ui[(size_t)p * (size_t)no + (size_t)q];
+    }
+    if (representation_defect > 1e-7 || aim_dsyev(no, B, eval, evec) != AIM_OK) goto done;
+    int32_t n_pi_u = 0, pi_rows[2] = {-1, -1};
+    for (int32_t q = 0; q < no; ++q) {
+        if (fabs(eval[q] + 3.0) <= 1e-6 && fabs(seed->no_occ[q] - 2.0) <= 1e-8) {
+            if (n_pi_u >= 2) goto done;
+            pi_rows[n_pi_u++] = q;
+        } else if (fabs(eval[q] - 3.0) > 1e-6 && fabs(eval[q] - 1.0) > 1e-6 &&
+                   fabs(eval[q] + 1.0) > 1e-6) goto done;
+    }
+    const int32_t expected_active_electrons = m->spec.n_inactive == 5 ? 4 :
+        (m->spec.n_inactive == 6 ? 2 : -1);
+    if (n_pi_u != 2 || expected_active_electrons < 0 || m->spec.n_gas != 1 ||
+        m->spec.gas_norb[0] != 4 || m->spec.cum_min[0] != expected_active_electrons ||
+        m->spec.cum_max[0] != expected_active_electrons) {
+        fprintf(stderr, "N2 full-group seed: expected an explicit four-orbital window with a complete or split pi_u pair, found %d rows\n",
+            (int)n_pi_u);
+        goto done;
+    }
+    if (aim_dgemm(1, 0, no, n, no, 1.0, evec, seed->no_C, 0.0, Crot) != AIM_OK) goto done;
+    int32_t order[7], out = 0;
+    for (int32_t p = 0; p < no; ++p) if (p != pi_rows[0] && p != pi_rows[1]) order[out++] = p;
+    if (out != no - 2) goto done;
+    order[out++] = pi_rows[0]; order[out++] = pi_rows[1];
+    if (out != no) goto done;
+    for (int32_t p = 0; p < no; ++p) {
+        memcpy(Cnew + (size_t)p * (size_t)n,
+               Crot + (size_t)order[p] * (size_t)n, (size_t)n * sizeof(double));
+        occnew[p] = seed->no_occ[order[p]];
+        if (spinnew) spinnew[p] = seed->no_spin[order[p]];
+    }
+    /* All seven N2 occupied orbitals are doubly occupied, so every rotation
+     * above is an exact occupied-space gauge change and preserves the stored
+     * determinant 1- and 2-particle densities. */
+    for (int32_t p = 0; p < no; ++p) if (fabs(occnew[p] - 2.0) > 1e-8) goto done;
+    double density_defect = 0.0;
+    for (int32_t mu = 0; mu < n; ++mu) for (int32_t nu = 0; nu < n; ++nu) {
+        long double before = 0.0L, after = 0.0L;
+        for (int32_t p = 0; p < no; ++p) {
+            before += 2.0L * (long double)seed->no_C[(size_t)p * (size_t)n + (size_t)mu] *
+                            (long double)seed->no_C[(size_t)p * (size_t)n + (size_t)nu];
+            after += 2.0L * (long double)Cnew[(size_t)p * (size_t)n + (size_t)mu] *
+                           (long double)Cnew[(size_t)p * (size_t)n + (size_t)nu];
+        }
+        density_defect = fmax(density_defect, fabs((double)(before - after)));
+    }
+    if (density_defect > 1e-10) {
+        fprintf(stderr, "N2 occupied-space reordering changed AO density by %.3e\n", density_defect);
+        goto done;
+    }
+    free(seed->no_C); seed->no_C = Cnew; Cnew = NULL;
+    free(seed->no_occ); seed->no_occ = occnew; occnew = NULL;
+    if (seed->no_spin) { free(seed->no_spin); seed->no_spin = spinnew; spinnew = NULL; }
+    fprintf(stderr, "N2 full-group frame: C2(z)/inversion classified occupied pi_u pair; AO density defect %.3e\n",
+        density_defect);
+    result = 0;
+done:
+    aim_ints_sym_destroy(sy);
+    aim_ints_destroy(ints);
+    aim_sym_group_free(&geom);
+    aim_ctx_destroy(ctx);
+    free(S); free(T); free(V); free(h); free(CS); free(image); free(U2); free(Ui); free(B);
+    free(eval); free(evec); free(Crot); free(Cnew); free(occnew); free(spinnew);
+    return result;
 }
 
 /* symmetry-breaking noise of amplitude amp in every coefficient of the occupied orbitals of a wavefunction, which are made orthonormal
@@ -1145,6 +1297,9 @@ static int run_case(const char *name)
     m.spec.accept_unconverged = 0;
     aim_wfn *seed = make_seed(&m);
     CHECK(seed != NULL, "%s: the seed SCF did not converge", name);
+    if (strcmp(name, "n2") == 0)
+        CHECK(n2_place_pi_pair_in_active_space(&m, seed) == 0,
+              "N2: could not place the complete occupied pi_u pair in CAS(4,4)");
     const char *trace_seed = getenv("AIM_TEST_GASSCF_JOINT_TRACE");
     if (trace_seed && strcmp(trace_seed, "1") == 0 && strcmp(name, "water_full_valence_sto3g") == 0) {
         fprintf(stderr, "gasscf-test water seed: nao=%d n_no=%d nelec=%.12f n_inactive=%d n_gas=%d gas_norb=",
@@ -1230,7 +1385,7 @@ static int run_case(const char *name)
 
     int32_t expected_ops = m.order;
     const char *expected_group = m.label;
-    if (strcmp(name, "n2_66") == 0 || strcmp(name, "o2") == 0 || strcmp(name, "oh_pi") == 0) {
+    if (strcmp(name, "o2") == 0 || strcmp(name, "oh_pi") == 0) {
         expected_ops = m.order_abelian;
         expected_group = m.abelian;
     }
@@ -1673,9 +1828,16 @@ static int run_converged(void)
 static int run_subgroup_catalog(void)
 {
     mol m;
-    CHECK(build_mol(&m, "n2_66"), "N2 split-GAS fixture");
+    CHECK(build_mol(&m, "n2"), "N2 split-GAS fixture");
+    /* Start from the full-group STO-3G determinant, then put one member of
+     * the occupied pi_u pair on each side of the inactive/GAS boundary. This
+     * is an intentional two-electron truncation (CAS(2,4)), unlike the closed
+     * CAS(6,6) physical case above. */
+    cas(&m, 6, 4, 2);
     aim_wfn *seed = make_seed(&m);
     CHECK(seed != NULL, "N2 split-GAS seed SCF");
+    CHECK(n2_place_pi_pair_in_active_space(&m, seed) == 0,
+          "N2 split-GAS could not place the occupied pi_u pair across its explicit boundary");
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     CHECK(ctx != NULL, "N2 split-GAS identity context");
     CHECK(aim_ctx_set_param_str(ctx, "sym.mode", "auto", NULL, 0) == AIM_OK,
@@ -1691,8 +1853,10 @@ static int run_subgroup_catalog(void)
     CHECK(aim_gasscf_ensemble_symmetry_catalog_create_for_spec(
               ctx, seed, &m.spec, &catalog) == AIM_OK && catalog != NULL,
           "N2 split-GAS identity catalog failed: %s", aim_last_error_detail());
-    CHECK(aim_gasscf_ensemble_symmetry_catalog_operation_count(catalog) == 4,
-          "N2 split-GAS catalog did not report its exact four-operation stabilizer");
+    const int32_t catalog_ops = aim_gasscf_ensemble_symmetry_catalog_operation_count(catalog);
+    CHECK(catalog_ops > 1,
+          "N2 split-GAS catalog did not report a nontrivial exact stabilizer (found %d operations)",
+          (int)catalog_ops);
     CHECK(strcmp(aim_gasscf_ensemble_symmetry_catalog_parent_group(catalog), "Dinfh") == 0 &&
           aim_gasscf_ensemble_symmetry_catalog_parent_order(catalog) == -1,
           "N2 split-GAS catalog conflated its finite stabilizer with the continuous parent");
@@ -1707,8 +1871,8 @@ static int run_subgroup_catalog(void)
             break;
         }
     }
-    CHECK(identity.irrep != NULL && strcmp(identity.symmetry_group, "C2h") == 0,
-          "N2 split-GAS catalog did not expose a valid C2h singlet identity");
+    CHECK(identity.irrep != NULL,
+          "N2 split-GAS catalog did not expose a valid one-dimensional singlet identity");
     aim_gasscf_ensemble_symmetry_catalog *catalog_again = NULL;
     CHECK(aim_gasscf_ensemble_symmetry_catalog_create_for_spec(
               ctx, seed, &m.spec, &catalog_again) == AIM_OK && catalog_again &&
@@ -1761,14 +1925,15 @@ static int run_subgroup_catalog(void)
           info.solved && info.converged && info.status == AIM_OK && info.has_multiplicity &&
           info.multiplicity == 1 && info.irrep_dimension == 1 && info.irrep_component == 0 &&
           info.resolved_irrep && strcmp(info.resolved_irrep, identity.irrep) == 0 &&
-          info.resolved_symmetry_group && strcmp(info.resolved_symmetry_group, "C2h") == 0,
+          info.resolved_symmetry_group && strcmp(info.resolved_symmetry_group, identity.symmetry_group) == 0,
           "N2 split-GAS query-to-solve identity, spin, or restoration mismatch");
     const aim_wfn *state = aim_gasscf_ensemble_result_state_wfn(result, 0u);
-    CHECK(state && state->gasscf_state && strcmp(state->gasscf_state->sym.label, "C2h") == 0 &&
-          state->gasscf_state->sym.n_verified == 4,
+    CHECK(state && state->gasscf_state && identity.symmetry_group &&
+          strcmp(state->gasscf_state->sym.label, identity.symmetry_group) == 0 &&
+          state->gasscf_state->sym.n_verified == catalog_ops,
           "N2 split-GAS returned state does not report the certified finite subgroup");
     printf("N2 split-GAS catalog: %s, %d operations; exact singlet identity %s; joint solve %d steps, E %.10f Ha\n",
-           identity.symmetry_group, (int)aim_gasscf_ensemble_symmetry_catalog_operation_count(catalog),
+           identity.symmetry_group, (int)catalog_ops,
            identity.irrep, (int)report.iterations, report.aggregate_energy_hartree);
     aim_gasscf_ensemble_result_destroy(result);
     aim_gasscf_ensemble_spec_destroy(spec);

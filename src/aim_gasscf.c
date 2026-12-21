@@ -122,6 +122,103 @@ static int32_t aim_gas_build_full_orthonormal_orbitals(
     return cur == n_orb_tot ? AIM_OK : AIM_ERR_PRECISION;
 }
 
+/* When a determinant seed supplies occupied orbitals but no virtual frame, AO-order
+ * completion is not a meaningful active-space ordering. Preserve every supplied row
+ * and diagonalize the exact seed RHF/ROHF Fock only inside the appended orthogonal
+ * complement. Correlated seeds do not have a determinant Fock and retain the
+ * established complement behavior. */
+static int32_t aim_gas_canonicalize_missing_determinant_virtuals(
+    aim_ctx *ctx, const aim_wfn *seed, const aim_ints *ints, aim_gas_sym *sym, int32_t n_orb_tot,
+    const double *h_ao, double *C_full)
+{
+    if (!ctx || !seed || !ints || !sym || !h_ao || !C_full || seed->nao < 1 ||
+        n_orb_tot < 1 || seed->n_no < 0) return AIM_ERR_ARG;
+    const int32_t nao = seed->nao;
+    if (seed->n_no >= n_orb_tot) return AIM_OK;
+    if (!seed->no_C || !seed->no_occ || !seed->dm1_ao ||
+        seed->mo_C_im || seed->wfx_is_spinor || seed->no_exchange ||
+        seed->pair_unavailable || !seed->xc_is_det_exchange ||
+        seed->xc_tier != AIM_XC_HF_EXCHANGE) return AIM_OK;
+    if ((size_t)nao > SIZE_MAX / (size_t)nao / sizeof(double) ||
+        (size_t)n_orb_tot > SIZE_MAX / (size_t)nao / sizeof(double)) return AIM_ERR_RANGE;
+
+    const size_t nn = (size_t)nao * (size_t)nao;
+    const int32_t n_missing = n_orb_tot - seed->n_no;
+    if ((size_t)nn > SIZE_MAX / (8u * sizeof(double)) ||
+        (size_t)n_missing > SIZE_MAX / (size_t)nao / sizeof(double) ||
+        (size_t)n_missing > SIZE_MAX / (size_t)n_missing / sizeof(double)) return AIM_ERR_RANGE;
+    double *work = (double *)calloc(8u * nn, sizeof(double));
+    double *tmp = (double *)malloc((size_t)n_missing * (size_t)nao * sizeof(double));
+    double *fsub = (double *)malloc((size_t)n_missing * (size_t)n_missing * sizeof(double));
+    double *eval = (double *)malloc((size_t)n_missing * sizeof(double));
+    double *evec = (double *)malloc((size_t)n_missing * (size_t)n_missing * sizeof(double));
+    double *cnew = (double *)malloc((size_t)n_missing * (size_t)nao * sizeof(double));
+    if (!work || !tmp || !fsub || !eval || !evec || !cnew) {
+        free(work); free(tmp); free(fsub); free(eval); free(evec); free(cnew);
+        return AIM_ERR_NOMEM;
+    }
+    double *D_alpha = work;
+    double *D_beta = D_alpha + nn;
+    double *J_alpha = D_beta + nn;
+    double *J_beta = J_alpha + nn;
+    double *K_alpha = J_beta + nn;
+    double *K_beta = K_alpha + nn;
+    double *F = K_beta + nn;
+    double *density_check = F + nn;
+    int32_t rc = AIM_OK;
+    int supported_spin = 1;
+    for (int32_t i = 0; i < seed->n_no && rc == AIM_OK; ++i) {
+        const double occ = seed->no_occ[i];
+        const double *ci = seed->no_C + (size_t)i * (size_t)nao;
+        const uint8_t spin = seed->no_spin ? seed->no_spin[i] : AIM_SPIN_ANY;
+        int alpha = 0, beta = 0;
+        if (fabs(occ) <= 1e-10) continue;
+        if (fabs(occ - 2.0) <= 1e-10) alpha = beta = 1;
+        else if (fabs(occ - 1.0) <= 1e-10 && spin == AIM_SPIN_ALPHA) alpha = 1;
+        else if (fabs(occ - 1.0) <= 1e-10 && spin == AIM_SPIN_BETA) beta = 1;
+        else { supported_spin = 0; break; }
+        if (alpha) rc = aim_dger(nao, nao, 1.0, ci, ci, D_alpha, nao);
+        if (rc == AIM_OK && beta) rc = aim_dger(nao, nao, 1.0, ci, ci, D_beta, nao);
+    }
+    if (rc == AIM_OK && supported_spin) {
+        for (size_t u = 0u; u < nn; ++u) density_check[u] = D_alpha[u] + D_beta[u];
+        double density_defect = 0.0, density_scale = 1.0;
+        for (size_t u = 0u; u < nn; ++u) {
+            density_defect = fmax(density_defect, fabs(density_check[u] - seed->dm1_ao[u]));
+            density_scale = fmax(density_scale, fabs(seed->dm1_ao[u]));
+        }
+        if (density_defect > 1e-8 * density_scale) supported_spin = 0;
+    }
+    if (rc == AIM_OK && supported_spin)
+        rc = aim_gas_sym_jk(sym, ctx, ints, AIM_GAS_PASS_FOCK, 2,
+                            D_alpha, J_alpha, K_alpha);
+    if (rc == AIM_OK && supported_spin) {
+        for (size_t u = 0u; u < nn; ++u)
+            F[u] = h_ao[u] + J_alpha[u] + J_beta[u] - 0.5 * (K_alpha[u] + K_beta[u]);
+        const double *C_virt = C_full + (size_t)seed->n_no * (size_t)nao;
+        rc = aim_dgemm(0, 0, n_missing, nao, nao, 1.0, C_virt, F, 0.0, tmp);
+        if (rc == AIM_OK)
+            rc = aim_dgemm(0, 1, n_missing, n_missing, nao, 1.0, tmp, C_virt, 0.0, fsub);
+        if (rc == AIM_OK) {
+            for (int32_t p = 0; p < n_missing; ++p)
+                for (int32_t q = p + 1; q < n_missing; ++q) {
+                    const double average = 0.5 * (fsub[(size_t)p * (size_t)n_missing + (size_t)q] +
+                                                  fsub[(size_t)q * (size_t)n_missing + (size_t)p]);
+                    fsub[(size_t)p * (size_t)n_missing + (size_t)q] = average;
+                    fsub[(size_t)q * (size_t)n_missing + (size_t)p] = average;
+                }
+            rc = aim_dsyev(n_missing, fsub, eval, evec);
+        }
+        if (rc == AIM_OK)
+            rc = aim_dgemm(1, 0, n_missing, nao, n_missing, 1.0, evec, C_virt, 0.0, cnew);
+        if (rc == AIM_OK)
+            memcpy(C_full + (size_t)seed->n_no * (size_t)nao, cnew,
+                   (size_t)n_missing * (size_t)nao * sizeof(double));
+    }
+    free(work); free(tmp); free(fsub); free(eval); free(evec); free(cnew);
+    return rc;
+}
+
 static int32_t aim_gas_build_seed_orthonormal_space(
     const aim_wfn *wfn, int32_t n_orb_tot, const double *S_ao,
     const double *S_eigenvalues, const double *S_eigenvectors, double *C_seed_out)
@@ -4388,6 +4485,10 @@ static int32_t aim_gas_ensemble_shared_create(
     if (failure_stage_out) *failure_stage_out = "point-group integral plan construction";
     shared->sym = aim_gas_sym_create(ctx, seed, shared->ints, shared->S_ao, shared->h_ao);
     if (!shared->sym) { aim_gas_ensemble_shared_free(shared); return AIM_ERR_NOMEM; }
+    if (failure_stage_out) *failure_stage_out = "determinant-seed virtual complement canonicalization";
+    rc = aim_gas_canonicalize_missing_determinant_virtuals(ctx, seed, shared->ints, shared->sym,
+        n_mo, shared->h_ao, shared->C_mo);
+    if (rc != AIM_OK) { aim_gas_ensemble_shared_free(shared); return rc; }
 
     if (spec->n_gas > 0) {
         if (failure_stage_out) *failure_stage_out = "explicit GAS space validation";
@@ -6605,6 +6706,13 @@ static int32_t aim_gas_ensemble_reduced_retract(void *user, int32_t n, const dou
         if (work->diagnostic_retract_calls == 1u || work->diagnostic_retract_calls % 5u == 0u || rc != AIM_OK) {
             fprintf(stderr, "gasscf-joint retract: calls=%zu status=%d\n",
                 work->diagnostic_retract_calls, (int)rc);
+            if (rc != AIM_OK) {
+                const char *detail = aim_last_error_detail();
+                fprintf(stderr, "gasscf-joint retract failure: stage=%s diagnostic_status=%d value=%.6e scale=%.6e detail=%s\n",
+                    work->diagnostic_stage[0] ? work->diagnostic_stage : "unclassified retraction failure",
+                    (int)work->diagnostic_status, work->diagnostic_value, work->diagnostic_scale,
+                    detail && detail[0] ? detail : "(none)");
+            }
             fflush(stderr);
         }
     }
@@ -7012,15 +7120,24 @@ static int32_t aim_gas_ensemble_point_update_symmetry(
         if (work->sectors[sector].irrep >= 0) { point->parent_labels_locked = 1; break; }
     if (work->shared->exact_axial) {
         double defect = 0.0;
+        const double state_tol = aim_gas_sym_state_tol(work->shared->sym);
         const int32_t rc = aim_axial_rdm_check(work->shared->axial, work->shared->n_inactive,
             work->shared->n_active, point->gamma1, point->gamma2,
-            aim_gas_sym_state_tol(work->shared->sym), &defect);
+            state_tol, &defect);
         if (rc == AIM_OK) point->project_orbitals = 1;
-        else if (work->require_symmetry_restored) return rc;
+        else if (work->require_symmetry_restored) {
+            aim_gas_ensemble_note_failure(work, "exact axial weighted active-RDM covariance", rc,
+                defect, state_tol);
+            return rc;
+        }
         snprintf(work->state_symmetry_group, sizeof(work->state_symmetry_group), "%s",
             point->project_orbitals ? work->shared->axial_group : "C1");
         if (work->orbital_basis && !aim_gasscf_projected_basis_is_identity(work->orbital_basis) &&
-            !point->project_orbitals) return AIM_ERR_PRECISION;
+            !point->project_orbitals) {
+            aim_gas_ensemble_note_failure(work, "lost exact axial projector in compressed orbital tangent",
+                AIM_ERR_PRECISION, defect, state_tol);
+            return AIM_ERR_PRECISION;
+        }
         return AIM_OK;
     }
     if (!work->shared->stabilizer_view.sym_operation_index ||
@@ -8218,7 +8335,10 @@ static int32_t aim_gas_ensemble_retract(void *user, int32_t n, const double *ste
     int32_t rc = aim_gas_rotate_mos_exp(n_mo, nao, work->current->C_mo, K, 1.0,
         work->shared->S_ao, work->trial->C_mo);
     free(K);
-    if (rc != AIM_OK) return rc;
+    if (rc != AIM_OK) {
+        aim_gas_ensemble_note_failure(work, "orbital exponential retraction", rc, 0.0, 0.0);
+        return rc;
+    }
     for (int32_t b = 0; b < work->n_sector && rc == AIM_OK; ++b) {
         aim_gas_ensemble_ci_sector *sector = &work->sectors[b];
         if (!(sector->block_weight > 0.0)) continue;
@@ -8230,6 +8350,9 @@ static int32_t aim_gas_ensemble_retract(void *user, int32_t n, const double *ste
         double *projected = (double *)calloc(count, sizeof(double));
         if (!projected) { rc = AIM_ERR_NOMEM; break; }
         rc = aim_gas_ensemble_ci_exact_project(sector, sector->n_det, sector->n_roots, roots, projected);
+        if (rc != AIM_OK)
+            aim_gas_ensemble_note_failure(work, "exact-sector CI projection during retraction", rc,
+                (double)b, (double)work->n_sector);
         if (rc == AIM_OK && work->shared->exact_axial) {
             for (int32_t r = 0; r < sector->n_roots; ++r) {
                 double *cr = projected + (size_t)r * (size_t)sector->n_det;
@@ -8243,12 +8366,20 @@ static int32_t aim_gas_ensemble_retract(void *user, int32_t n, const double *ste
                 double norm = 0.0;
                 if (rc == AIM_OK) rc = aim_dnrm2(sector->n_det, cr, &norm);
                 if (rc != AIM_OK) break;
-                if (!(norm > 1e-12) || !isfinite(norm)) { rc = AIM_ERR_CONVERGE; break; }
+                if (!(norm > 1e-12) || !isfinite(norm)) {
+                    rc = AIM_ERR_CONVERGE;
+                    aim_gas_ensemble_note_failure(work, "exact-sector CI root normalization during retraction",
+                        rc, norm, 1e-12);
+                    break;
+                }
                 rc = aim_dscal(sector->n_det, 1.0 / norm, cr);
                 double overlap = 0.0;
                 if (rc == AIM_OK) rc = aim_ddot(sector->n_det,
                     old + (size_t)r * (size_t)sector->n_det, cr, &overlap);
                 if (rc == AIM_OK && overlap < 0.0) rc = aim_dscal(sector->n_det, -1.0, cr);
+                if (rc != AIM_OK)
+                    aim_gas_ensemble_note_failure(work, "exact-sector CI root normalization during retraction",
+                        rc, overlap, 1.0);
             }
         }
         if (rc == AIM_OK) memcpy(roots, projected, count * sizeof(double));
@@ -8324,11 +8455,19 @@ static int32_t aim_gas_ensemble_retract(void *user, int32_t n, const double *ste
     if (rc == AIM_OK) {
         double trial_objective = 0.0;
         rc = aim_gas_ensemble_point_evaluate(work, work->trial, &trial_objective, NULL);
+        if (rc != AIM_OK && work->diagnostic_stage[0] == '\0')
+            aim_gas_ensemble_note_failure(work, "retracted trial Hamiltonian evaluation", rc, trial_objective, 1.0);
     }
-    if (rc == AIM_OK) rc = aim_gas_ensemble_zero_weight_response(work);
+    if (rc == AIM_OK) {
+        rc = aim_gas_ensemble_zero_weight_response(work);
+        if (rc != AIM_OK && work->diagnostic_stage[0] == '\0')
+            aim_gas_ensemble_note_failure(work, "zero-weight CI response after retraction", rc, 0.0, 0.0);
+    }
     if (rc == AIM_OK) {
         double trial_objective = 0.0;
         rc = aim_gas_ensemble_point_evaluate(work, work->trial, &trial_objective, NULL);
+        if (rc != AIM_OK && work->diagnostic_stage[0] == '\0')
+            aim_gas_ensemble_note_failure(work, "post-response trial Hamiltonian evaluation", rc, trial_objective, 1.0);
     }
     if (rc == AIM_OK) {
         const double root_limit = fmax(work->residual_tolerance, 0.1 * work->gradient_tolerance);
@@ -8338,6 +8477,8 @@ static int32_t aim_gas_ensemble_retract(void *user, int32_t n, const double *ste
                 if (sector->global_weights[r] == 0.0 &&
                     work->trial->root_residual[sector->root_offset + (size_t)r] > root_limit) {
                     rc = AIM_ERR_CONVERGE;
+                    aim_gas_ensemble_note_failure(work, "zero-weight root residual after retraction", rc,
+                        work->trial->root_residual[sector->root_offset + (size_t)r], root_limit);
                     break;
                 }
             }
@@ -9287,7 +9428,21 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
         }
         if (rc == AIM_OK && n_pair > 0u) {
             failure_stage = "orthonormal orbital tangent basis";
-            if (work.current->project_orbitals) {
+            int allow_dynamic_axial_subgroup = 0;
+            if (shared.exact_axial && !work.require_symmetry_restored) {
+                for (int32_t b = 0; b < work.n_sector && !allow_dynamic_axial_subgroup; ++b) {
+                    const aim_gas_ensemble_ci_sector *sector = &work.sectors[b];
+                    if (sector->block_weight > 0.0 && !sector->axial_projector)
+                        allow_dynamic_axial_subgroup = 1;
+                }
+            }
+            /* An unlabelled CI root can lower the axial state symmetry during
+             * optimization. Keep the ambient interspace coordinates so the
+             * point-dependent exact projector can then release the forbidden
+             * directions without expanding a basis that was compressed at
+             * the initial point. Named sectors and symmetry-restored
+             * ensembles keep their certified parent-frame compression. */
+            if (work.current->project_orbitals && !allow_dynamic_axial_subgroup) {
                 aim_gas_ensemble_orbital_project_context project_context = {
                     &shared, work.current, work.pair_p, work.pair_q, n_pair
                 };

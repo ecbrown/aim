@@ -397,6 +397,22 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      weight and does not shrink the positive-weight state subgroup. With only unlabelled roots, orbital directions
      may follow the certified positive-weight state subgroup. A labelled request therefore optimizes in its
      explicitly constrained orbital domain; it does not claim the unconstrained lower-symmetry minimum.
+     For an exact axial geometry with an unlabelled positive-weight CI sector and no requirement to restore axial
+     symmetry, the joint solver keeps the ambient interspace orbital coordinates. The weighted CI density can lose
+     axial covariance during optimization, so the exact pointwise RDM check applies the axial orbital projector only
+     while that covariance holds. This lets the state follow a genuine symmetry lowering without expanding a tangent
+     that was compressed at the initial point. A named axial CI projector or `require_symmetry_restored` keeps the
+     certified axial frame locked and refuses a trial whose RDM exceeds the existing covariance tolerance. A
+     group-only axial label does not select an exact axial CI root.
+     When a supported RHF or ROHF determinant seed supplies fewer orbitals than the requested retained space, the
+     solver preserves the supplied rows and completes only the missing orthogonal virtual complement by diagonalizing
+     the exact seed Fock projected into that complement. The Fock uses the current fixed-geometry one-electron
+     Hamiltonian and the seed's spin-resolved determinant density with exact native Coulomb and exchange builds.
+     This completion preserves the seed determinant density and does not reorder its supplied orbitals. It is not
+     applied to correlated or otherwise unsupported occupations, for which the existing complement construction
+     remains in force. Since a truncated GAS model depends on its orbital ordering, a full-symmetry active space must
+     include complete symmetry multiplets; the solver certifies the actual orbital/GAS stabilizer and does not infer
+     symmetry from the molecular geometry alone.
      A pure-state export has its own selected identity and RDMs. The aggregate
      carries the normalized weighted sums of the one- and two-particle RDMs under a separate ensemble identity.
      A restriction on GAS occupations defines a model within the chosen finite basis. The automatic space uses
