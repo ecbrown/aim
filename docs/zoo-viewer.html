@@ -115,6 +115,8 @@
     button { cursor: pointer; font-weight: 650; }
     button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
     button:disabled { cursor: not-allowed; opacity: .56; }
+    .basin-toggle { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--paper); color: var(--ink); font-weight: 650; cursor: pointer; }
+    .basin-toggle input { margin: 0; accent-color: var(--accent); }
     :is(button, select, input, canvas, a):focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
     .layers {
       gap: 7px 13px;
@@ -131,6 +133,7 @@
     .swatch.bond { color: #f1c66d; }
     .swatch.gradient { color: #72bfc0; }
     .swatch.contour { color: #86a7c8; }
+    .swatch.lone-pair { width: 9px; height: 9px; border-radius: 0; color: #9461c8; transform: rotate(45deg); }
     .swatch.ias { height: 10px; border: 1px solid #67c9c1; background: rgb(67 185 176 / .22); }
     .swatch.symmetry { height: 10px; border: 1px solid #9bb2c5; background: rgb(143 167 188 / .12); }
     .basin-panel { display: grid; gap: 7px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--inset); }
@@ -211,10 +214,11 @@
         </div>
         <div class="legend" aria-label="Scene line and surface key">
           <span class="key"><i class="swatch bond"></i>Bond paths</span>
-          <span class="key"><i class="swatch gradient"></i>Gradient paths (basin colors when recorded)</span>
+          <span class="key"><i class="swatch gradient"></i>Gradient paths</span>
           <span class="key"><i class="swatch contour"></i>Density contours</span>
           <span class="key"><i class="swatch symmetry"></i>Certified symmetry planes</span>
           <span class="key"><i class="swatch ias"></i>IAS mesh</span>
+          <span id="lone-pair-key" class="key" hidden><i class="swatch lone-pair"></i>Nonbonding charge concentrations</span>
         </div>
         <div class="actions" aria-label="View controls">
           <button id="zoom-out" type="button" aria-label="Zoom out">− Zoom</button>
@@ -222,6 +226,7 @@
           <button id="reset-view" type="button">Reset view</button>
           <button id="plane-view" type="button" disabled title="A recorded molecular-plane section is not available.">Molecular plane</button>
           <button id="spin-view" type="button" aria-pressed="false">Spin</button>
+          <label class="basin-toggle"><input id="layer-basins" type="checkbox" checked aria-label="Show all basin coloring"> Basin coloring</label>
         </div>
         <fieldset class="layers">
           <legend>Scene layers</legend>
@@ -229,15 +234,16 @@
           <label><input id="layer-bonds" type="checkbox" checked> Bond paths</label>
           <label><input id="layer-gradients" type="checkbox" checked> Density-gradient paths</label>
           <label><input id="layer-cps" type="checkbox" checked> Critical points</label>
+          <label><input id="layer-lone-pairs" type="checkbox" checked disabled title="No recorded nonbonding charge-concentration search available"> Lone pairs (AIM candidates)</label>
           <label><input id="layer-contours" type="checkbox" checked> Density contours</label>
-          <label><input id="layer-basins" type="checkbox" checked> Basin sections</label>
           <label><input id="layer-symmetry" type="checkbox" checked> All recorded symmetry planes</label>
           <label><input id="layer-ias" type="checkbox" checked> IAS surfaces</label>
           <label><input id="layer-labels" type="checkbox"> Labels</label>
         </fieldset>
         <p id="symmetry-note" class="basin-note" hidden></p>
+        <p id="lone-pair-note" class="basin-note" hidden></p>
         <section id="basin-panel" class="basin-panel" aria-label="Basin section ownership legend" hidden>
-          <div class="basin-heading"><strong>Recorded basin ownership</strong><span>Colored cells show sampled owners.</span></div>
+          <div class="basin-heading"><strong>Recorded basin ownership</strong><span>The global basin coloring control also controls basin-colored gradient paths.</span></div>
           <div id="basin-section-controls" class="layers" aria-label="Basin section visibility"></div>
           <div id="basin-legend" class="basin-legend"></div>
           <p id="basin-scope" class="basin-note"></p>
@@ -293,6 +299,7 @@
         atoms: document.getElementById("layer-atoms"), bonds: document.getElementById("layer-bonds"),
         gradients: document.getElementById("layer-gradients"), cps: document.getElementById("layer-cps"),
         contours: document.getElementById("layer-contours"), basins: document.getElementById("layer-basins"),
+        lonePairs: document.getElementById("layer-lone-pairs"),
         symmetry: document.getElementById("layer-symmetry"),
         ias: document.getElementById("layer-ias"),
         labels: document.getElementById("layer-labels")
@@ -432,6 +439,13 @@
         }
         validateBasinSections(data);
         validateSymmetryPlanes(data);
+        if (data.lone_pair_candidates !== undefined) {
+          if (!Array.isArray(data.lone_pair_candidates) || data.lone_pair_candidates.some((point) => !validPoint(point.xyz) ||
+              !Number.isInteger(point.atom_index) || point.atom_index < 0 || point.atom_index >= data.atoms.length ||
+              !Number.isFinite(point.negative_laplacian) || point.negative_laplacian <= 0)) {
+            throw new Error("scene.json contains invalid nonbonding charge-concentration records.");
+          }
+        }
       }
 
       function text(tag, value, className) {
@@ -503,6 +517,7 @@
           const checkbox = document.createElement("input");
           checkbox.type = "checkbox";
           checkbox.checked = true;
+          checkbox.disabled = !layers.basins.checked;
           checkbox.addEventListener("change", () => render());
           label.append(checkbox, document.createTextNode(section.label || `Section ${index + 1}`));
           basinSectionControls.appendChild(label);
@@ -545,6 +560,20 @@
           : `No finite certified reflection planes were recorded${group}${operations}.`;
         const axialNote = axial ? ` ${axial} meridional representative${axial === 1 ? "" : "s"} show${axial === 1 ? "s" : ""} ${axial === 1 ? "the continuous axial family" : "continuous axial families"}; each such family contains infinitely many equivalent planes.` : "";
         symmetryNote.textContent = `${finiteNote}${axialNote}`;
+      }
+
+      function showLonePairSummary() {
+        const available = Array.isArray(scene.lone_pair_candidates);
+        const note = document.getElementById("lone-pair-note");
+        layers.lonePairs.disabled = !available;
+        layers.lonePairs.title = available ? "Show nonbonding maxima of the negative density Laplacian" : "No nonbonding charge-concentration search recorded in this scene";
+        document.getElementById("lone-pair-key").hidden = !available;
+        note.hidden = !available;
+        if (available) {
+          const count = scene.lone_pair_candidates.length;
+          const incomplete = Number.isInteger(scene.lone_pair_status) && scene.lone_pair_status !== 0;
+          note.textContent = `${count} nonbonding valence charge-concentration candidate${count === 1 ? "" : "s"}${incomplete ? " (search incomplete)" : ""}. Purple diamonds mark local maxima of −∇²ρ sampled by the finite search; pair populations are not inferred.`;
+        }
       }
 
       function showSceneSummary() {
@@ -597,6 +626,7 @@
         if (!scene.cps.length) ui.readout.textContent = "No critical points are recorded in this scene.";
         showBasinSummary();
         showSymmetrySummary();
+        showLonePairSummary();
       }
 
       function cpColor(sig) {
@@ -629,7 +659,7 @@
 
       function drawPolyline(line, projectedPoints, lineIndex) {
         if (projectedPoints.length < 2) return;
-        const ownerColor = Number.isInteger(line.owner) ? basinColors.get(line.owner) : null;
+        const ownerColor = layers.basins.checked && Number.isInteger(line.owner) ? basinColors.get(line.owner) : null;
         const style = line.kind === 1
           ? { color: featured ? "#20343b" : "#f1c66d", width: 2.5, alpha: 0.98 }
           : line.kind === 2
@@ -857,6 +887,27 @@
         if (layers.labels.checked && (index === selectedPoint || index === hoveredPoint)) drawLabel(`CP ${index + 1}`, p[0] + 9, p[1] - 10, color);
       }
 
+      function drawLonePairs(width, height, scale) {
+        if (!layers.lonePairs.checked || !Array.isArray(scene.lone_pair_candidates)) return;
+        const points = scene.lone_pair_candidates.map((candidate) => ({ candidate, p: projected(candidate.xyz, width, height, scale) }));
+        points.sort((a, b) => a.p[2] - b.p[2]);
+        for (const { candidate, p } of points) {
+          const radius = 6;
+          ctx.beginPath();
+          ctx.moveTo(p[0], p[1] - radius);
+          ctx.lineTo(p[0] + radius, p[1]);
+          ctx.lineTo(p[0], p[1] + radius);
+          ctx.lineTo(p[0] - radius, p[1]);
+          ctx.closePath();
+          ctx.fillStyle = "#9461c8";
+          ctx.fill();
+          ctx.strokeStyle = "#f8f1ff";
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+          if (layers.labels.checked) drawLabel(`${symbolFor(scene.atoms[candidate.atom_index])} LP`, p[0] + 8, p[1] - 8, "#9461c8");
+        }
+      }
+
       function render() {
         if (!scene || !ctx) return;
         const bounds = ui.canvas.getBoundingClientRect();
@@ -901,6 +952,7 @@
             .sort((a, b) => a.depth - b.depth)
             .forEach(({ cp, index }) => drawCriticalPoint(cp, index, width, height, scale));
         }
+        drawLonePairs(width, height, scale);
         pointsOnScreen.sort((a, b) => b.depth - a.depth);
       }
 
@@ -1117,7 +1169,10 @@
         ui.readout.textContent = readout(selectedPoint, "selected");
         render();
       });
-      for (const [name, control] of Object.entries(layers)) control.addEventListener("change", () => render());
+      for (const [name, control] of Object.entries(layers)) control.addEventListener("change", () => {
+        if (name === "basins") sectionChecks.forEach((checkbox) => { checkbox.disabled = !control.checked; });
+        render();
+      });
       document.getElementById("zoom-in").addEventListener("click", () => setZoom(zoom * 1.2));
       document.getElementById("zoom-out").addEventListener("click", () => setZoom(zoom / 1.2));
       document.getElementById("reset-view").addEventListener("click", home);
