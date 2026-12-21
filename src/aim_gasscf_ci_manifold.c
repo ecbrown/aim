@@ -22,8 +22,6 @@ struct aim_gasscf_projected_basis {
     double trace_defect;
 };
 
-static double aim_gasscf_ci_dot(int32_t n, const double *a, const double *b);
-
 static int32_t aim_gasscf_basis_apply(
     int32_t n, aim_gas_ci_batch_op_fn projector, void *context,
     const double *input, double *output)
@@ -297,7 +295,7 @@ static int aim_gasscf_ci_finite(size_t count, const double *values)
     return 1;
 }
 
-static double aim_gasscf_ci_dot(int32_t n, const double *a, const double *b)
+AIM_INTERNAL double aim_gasscf_ci_dot(int32_t n, const double *a, const double *b)
 {
     long double sum = 0.0L;
     long double correction = 0.0L;

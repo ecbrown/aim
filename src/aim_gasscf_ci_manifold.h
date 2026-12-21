@@ -14,6 +14,10 @@ enum aim_gasscf_ci_tangent_mode {
     AIM_GASSCF_CI_TANGENT_PROJECTIVE = 2
 };
 
+/* Compensated real CI inner product shared by the manifold and joint
+ * ensemble retraction implementations. */
+AIM_INTERNAL double aim_gasscf_ci_dot(int32_t n, const double *a, const double *b);
+
 /* Orthonormal coordinates for the exact image of a certified orthogonal
  * projector.  An identity image is stored implicitly.  Non-identity bases
  * use column vectors in ambient coordinates and are certified complete by
