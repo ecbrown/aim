@@ -10,7 +10,6 @@ MAINTAINER=	pkgsrc-users@NetBSD.org
 HOMEPAGE=	https://ericcbrown.com/aim/
 COMMENT=	Atoms-in-Molecules topology and basin analysis library
 LICENSE=	mit AND cc-by-v4.0
-LICENSE_FILE=	${WRKSRC}/LICENSE
 
 USE_LANGUAGES=	c
 USE_TOOLS+=	makeinfo

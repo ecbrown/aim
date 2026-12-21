@@ -26,6 +26,7 @@ LICENSE_FILE=		MIT:{{WRKSRC}}/LICENSE
 			CC_40:{{WRKSRC}}/LICENSE-CONTENT.md
 LICENSE_SCHEME=		multi
 
+BUILD_DEPENDS=		texinfo:dev:std
 BUILDRUN_DEPENDS=	hdf5:primary:std
 			openblas:primary:std
 
