@@ -182,7 +182,8 @@ typedef struct aim_scf_solve_report {
     int32_t stability_status;       /* AIM_SCF_STABILITY_*; stable means positive exact Hessian on this tangent */
     int32_t iterations;             /* accepted or rejected trust-region trials */
     int32_t n_rotations;            /* nonredundant occupation-changing orbital rotations */
-    int32_t symmetry_ops_used;      /* operations that survived the final exact J/K density stabilizer check */
+    int32_t symmetry_ops_used;      /* operations in final reduced J/K build; 1 means C1, including when a nontrivial
+                                     * density stabilizer moves no shell */
     int32_t symmetry_builds;        /* all base/trial J/K builds in this solve */
     int32_t symmetry_builds_reduced;/* builds that used a certified non-C1 group */
     int32_t symmetry_builds_full;   /* builds that used every verified operation */
@@ -195,7 +196,8 @@ typedef struct aim_scf_solve_report {
     double  hessian_min_eigenvalue; /* hartree; NaN when stability_status is unclassified */
     double  hessian_symmetry_error; /* relative dense HVP transpose mismatch; NaN when inertia was not checked */
     double  hvp_linearity_error;    /* relative H(a + 2b) - H(a) - 2H(b) residual from the exact integral handle */
-    char    symmetry_group[16];     /* final certified integral group, or C1 */
+    char    symmetry_group[16];     /* certified integral group available to density selection; it can be non-C1 when
+                                     * the final J/K build is C1 */
     char    integral_provider[40];  /* "internal" or the explicit provider name/version */
     char    detail[200];            /* empty on success, otherwise the reason in words */
 } aim_scf_solve_report;
