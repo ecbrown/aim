@@ -1964,13 +1964,19 @@ static void classify_qc_host(qc_prog_entry *e)
             e->workflow =
                 "The documented H2 DHF case checks WFX and AIM-H5 topology for its selected state and records "
                 "the critical-point graph. Its pair density is unavailable for BIE, and the viewer does not "
-                "invent basin surfaces or integrals. Do not generalize this case to other operators or roots.";
+                "invent basin surfaces or integrals. Coverage remains limited to this case and its stated route.";
         } else {
             e->workflow =
                 "The published H atom WFX/AIM-H5 case checks a selected state and one-basin energy audit. "
                 "A separate finite-basis He triplet comparison checks a native atomic 1-RDM density against "
-                "the host WFX density. These checks do not qualify every root or method; O2 state analysis "
-                "remains provisional. Match each state and operator to its case record.";
+                "the host WFX density. A PySCF 2.15.1/libcint ROHF oracle in the same 30-AO basis converged "
+                "to a C1 state at -138.93568829403114 Ha; the selected native state is -138.93568829403313 Ha, "
+                "with alpha and beta occupied-projector defects 8.43e-8 and zero. The earlier D2h reference at "
+                "-138.92787876646713 Ha is a distinct state that the oracle finds internally unstable. "
+                "Native Hessian stability remains UNCLASSIFIED, so this result carries no global-minimum "
+                "certificate. The separate FULL_GROUP request "
+                "remains experimental and its opt-in gate is pending. Coverage is limited to the documented "
+                "states and operators in each case record.";
         }
     } else if (strcmp(s, "bagel") == 0 || strcmp(s, "pyscf") == 0) {
         e->domain = "Molecular electronic structure and four-component multireference methods";
@@ -1992,12 +1998,16 @@ static void classify_qc_host(qc_prog_entry *e)
         e->domain = "Real-space molecular electronic structure with adaptive multiwavelets";
         e->rep = "A physical native multiwavelet density archive and a separately checked read-only saved-orbital density; neither route supplies a smooth whole-space topology.";
         e->workflow =
-            "The bounded He control checks native MRA archive density, analytic one-sided density jets, finite-cell "
-            "integration and cell-boundary refusal in modular and hosted C17 readers. A separate read-only "
-            "saved-orbital probe compares the native density trace and point values. This is density/readback "
-            "evidence only: no smooth whole-space topology, critical-point graph, CLI topology route, basin "
-            "populations, IAS, or BIE/pair density has been qualified. MADNESS Mulliken, Loewdin and IAO "
-            "weights use atom-centered references and are not AIM zero-flux populations.";
+            "The link:https://ftp.ericcbrown.com/pub/aim/zoo/rolling/madness/he-hf-native-mra/"
+            "7cf74718059d8cdc291b94e6f29caf0c14fb69f9d494569642e6115816157b57/index.html[He MRA case] "
+            "shows a density-only central section of the native finite cell. Modular and hosted C17 readers "
+            "check archive density, analytic one-sided leaf jets, finite-cell integration and cell-boundary "
+            "refusal. A separate read-only saved-orbital probe compares the host density trace and point values. "
+            "Adjoining leaves have different one-sided gradients at the nucleus. The verified scope covers "
+            "density/readback; smooth whole-space topology, critical-point graph, CLI topology route, basin "
+            "populations, IAS, and BIE/pair density remain unqualified. MADNESS Mulliken, Loewdin and IAO weights "
+            "use atom-centered "
+            "references and are not AIM zero-flux populations.";
     } else if (strcmp(s, "lsdalton") == 0) {
         e->domain = "Molecular electronic structure with Divide--Expand--Consolidate correlation methods";
         e->rep = "The documented case is a B3LYP water state exported through WFX and AIM-H5.";
