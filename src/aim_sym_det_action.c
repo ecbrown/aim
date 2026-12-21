@@ -7,6 +7,7 @@
 
 #include "aim_sym_det_action.h"
 
+#include <stdio.h>
 #include <stdint.h>
 
 typedef struct aim_sym_det_givens {
@@ -110,7 +111,7 @@ static uint32_t aim_sym_det_valid_mask(int32_t n_orb)
 
 static int32_t aim_sym_det_validate_inputs(
     int32_t n_orb, int32_t n_det, const uint32_t *det_a, const uint32_t *det_b,
-    const int32_t *orb_space, const double *U, double tol)
+    const int32_t *orb_space, const double *U, double tol, char *reason, size_t reason_cap)
 {
     if (n_orb < 1 || n_det < 1 || !det_a || !det_b || !U || !isfinite(tol) || tol <= 0.0 || tol > 1e-6) {
         return AIM_ERR_ARG;
@@ -127,7 +128,11 @@ static int32_t aim_sym_det_validate_inputs(
         for (int32_t c = 0; c < n_orb; ++c) {
             const double x = U[(size_t)r * (size_t)n_orb + (size_t)c];
             if (!isfinite(x)) return AIM_ERR_ARG;
-            if (orb_space && orb_space[r] != orb_space[c] && fabs(x) > tol) return AIM_ERR_UNSUPPORTED;
+            if (orb_space && orb_space[r] != orb_space[c] && fabs(x) > tol) {
+                if (reason && reason_cap) snprintf(reason, reason_cap,
+                    "cross-space U[%d,%d]=%.3e exceeds %.3e", (int)r, (int)c, x, tol);
+                return AIM_ERR_UNSUPPORTED;
+            }
         }
     }
 
@@ -143,6 +148,9 @@ static int32_t aim_sym_det_validate_inputs(
             }
             const double want = (r == c) ? 1.0 : 0.0;
             if (!isfinite(dot_col) || !isfinite(dot_row) || fabs(dot_col - want) > tol || fabs(dot_row - want) > tol) {
+                if (reason && reason_cap) snprintf(reason, reason_cap,
+                    "U orthogonality [%d,%d] row %.3e col %.3e tol %.3e",
+                    (int)r, (int)c, dot_row - want, dot_col - want, tol);
                 return AIM_ERR_UNSUPPORTED;
             }
         }
@@ -150,7 +158,9 @@ static int32_t aim_sym_det_validate_inputs(
     return AIM_OK;
 }
 
-static int32_t aim_sym_det_factorize(aim_sym_det_action_plan *plan, const int32_t *orb_space, const double *U)
+static int32_t aim_sym_det_factorize(
+    aim_sym_det_action_plan *plan, const int32_t *orb_space, const double *U,
+    char *reason, size_t reason_cap)
 {
     const int32_t n = plan->n_orb;
     const size_t nn = (size_t)n * (size_t)n;
@@ -172,7 +182,12 @@ static int32_t aim_sym_det_factorize(aim_sym_det_action_plan *plan, const int32_
             const double y = work[(size_t)row * (size_t)n + (size_t)col];
             if (fabs(y) <= plan->tol) continue;
             const double r = hypot(x, y);
-            if (!isfinite(r) || r <= DBL_MIN) { free(work); return AIM_ERR_UNSUPPORTED; }
+            if (!isfinite(r) || r <= DBL_MIN) {
+                if (reason && reason_cap) snprintf(reason, reason_cap,
+                    "Givens pivot (%d,%d) x %.3e y %.3e", (int)col, (int)row, x, y);
+                free(work);
+                return AIM_ERR_UNSUPPORTED;
+            }
             const double c = x / r;
             const double s = y / r;
             aim_sym_det_givens *g = &plan->givens[plan->n_givens++];
@@ -195,6 +210,9 @@ static int32_t aim_sym_det_factorize(aim_sym_det_action_plan *plan, const int32_
     for (int32_t r = 0; r < n; ++r) {
         for (int32_t c = 0; c < n; ++c) {
             if (r != c && fabs(work[(size_t)r * (size_t)n + (size_t)c]) > residual_limit) {
+                if (reason && reason_cap) snprintf(reason, reason_cap,
+                    "QR residual [%d,%d]=%.3e exceeds %.3e", (int)r, (int)c,
+                    work[(size_t)r * (size_t)n + (size_t)c], residual_limit);
                 free(work);
                 return AIM_ERR_UNSUPPORTED;
             }
@@ -206,6 +224,8 @@ static int32_t aim_sym_det_factorize(aim_sym_det_action_plan *plan, const int32_
     for (int32_t p = 0; p < n; ++p) {
         const double d = work[(size_t)p * (size_t)n + (size_t)p];
         if (!isfinite(d) || fabs(fabs(d) - 1.0) > residual_limit) {
+            if (reason && reason_cap) snprintf(reason, reason_cap,
+                "QR diagonal %d %.3e exceeds %.3e", (int)p, d, residual_limit);
             free(work);
             return AIM_ERR_UNSUPPORTED;
         }
@@ -231,23 +251,31 @@ AIM_INTERNAL int32_t aim_sym_det_action_check_pair(
     return AIM_OK;
 }
 
-static int32_t aim_sym_det_validate_partners(const aim_sym_det_action_plan *plan)
+static int32_t aim_sym_det_validate_partners(
+    const aim_sym_det_action_plan *plan, char *reason, size_t reason_cap)
 {
     for (int32_t f = 0; f < plan->n_givens; ++f) {
         const aim_sym_det_givens *g = &plan->givens[f];
         int32_t rc = aim_sym_det_action_check_pair(plan, g->p, g->q);
-        if (rc != AIM_OK) return rc;
+        if (rc != AIM_OK) {
+            if (reason && reason_cap) snprintf(reason, reason_cap,
+                "determinant missing Givens partner (%d,%d)", (int)g->p, (int)g->q);
+            return rc;
+        }
     }
     return AIM_OK;
 }
 
-AIM_INTERNAL int32_t aim_sym_det_action_plan_create(
+static int32_t aim_sym_det_action_plan_create_impl(
     int32_t n_orb, int32_t n_det, const uint32_t *det_a, const uint32_t *det_b,
-    const int32_t *orb_space, const double *U, double tol, aim_sym_det_action_plan **plan_out)
+    const int32_t *orb_space, const double *U, double tol, aim_sym_det_action_plan **plan_out,
+    char *reason_out, size_t reason_cap)
 {
     if (!plan_out) return AIM_ERR_ARG;
     *plan_out = NULL;
-    int32_t rc = aim_sym_det_validate_inputs(n_orb, n_det, det_a, det_b, orb_space, U, tol);
+    if (reason_out && reason_cap) reason_out[0] = '\0';
+    int32_t rc = aim_sym_det_validate_inputs(n_orb, n_det, det_a, det_b, orb_space, U, tol,
+        reason_out, reason_cap);
     if (rc != AIM_OK) return rc;
 
     aim_sym_det_action_plan *plan = (aim_sym_det_action_plan *)calloc(1u, sizeof(*plan));
@@ -265,14 +293,32 @@ AIM_INTERNAL int32_t aim_sym_det_action_plan_create(
     memcpy(plan->det_b, det_b, (size_t)n_det * sizeof(uint32_t));
 
     rc = aim_sym_det_make_hash(plan);
-    if (rc == AIM_OK) rc = aim_sym_det_factorize(plan, orb_space, U);
-    if (rc == AIM_OK) rc = aim_sym_det_validate_partners(plan);
+    if (rc == AIM_OK) rc = aim_sym_det_factorize(plan, orb_space, U, reason_out, reason_cap);
+    if (rc == AIM_OK) rc = aim_sym_det_validate_partners(plan, reason_out, reason_cap);
     if (rc != AIM_OK) {
         aim_sym_det_action_plan_destroy(plan);
         return rc;
     }
     *plan_out = plan;
     return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_sym_det_action_plan_create(
+    int32_t n_orb, int32_t n_det, const uint32_t *det_a, const uint32_t *det_b,
+    const int32_t *orb_space, const double *U, double tol, aim_sym_det_action_plan **plan_out)
+{
+    return aim_sym_det_action_plan_create_impl(n_orb, n_det, det_a, det_b,
+        orb_space, U, tol, plan_out, NULL, 0u);
+}
+
+AIM_INTERNAL int32_t aim_sym_det_action_plan_create_diagnostic(
+    int32_t n_orb, int32_t n_det, const uint32_t *det_a, const uint32_t *det_b,
+    const int32_t *orb_space, const double *U, double tol, aim_sym_det_action_plan **plan_out,
+    char *reason_out, size_t reason_cap)
+{
+    if (!reason_out || reason_cap == 0u) return AIM_ERR_ARG;
+    return aim_sym_det_action_plan_create_impl(n_orb, n_det, det_a, det_b,
+        orb_space, U, tol, plan_out, reason_out, reason_cap);
 }
 
 static uint32_t aim_sym_det_between_mask(int32_t p, int32_t q)

@@ -640,7 +640,20 @@ static int32_t aim_gas_mr_finalize(
             double d = fabs(pvec[i] - v[i]);
             if (d > project_defect) project_defect = d;
         }
-        if (project_defect > projector_tolerance * fmax(1.0, aim_gas_mr_max_abs(n_det, v))) { rc = AIM_ERR_PRECISION; break; }
+        if (project_defect > projector_tolerance * fmax(1.0, aim_gas_mr_max_abs(n_det, v))) {
+            /* A Ritz vector is a finite linear combination of projected basis
+             * vectors, so roundoff can move it just outside the exact range.
+             * Retract that drift with the already validated orthogonal
+             * projector, then let the full H residual and root checks below
+             * decide acceptance. */
+            double projected_norm = aim_gas_mr_norm(n_det, pvec);
+            if (!(projected_norm > 0.0) || !isfinite(projected_norm)) {
+                rc = AIM_ERR_PRECISION;
+                break;
+            }
+            const double projected_inv_norm = 1.0 / projected_norm;
+            for (int32_t i = 0; i < n_det; ++i) v[i] = pvec[i] * projected_inv_norm;
+        }
     }
     if (rc == AIM_OK) rc = h_apply(context, n_det, n_roots, vectors, hx);
     if (rc == AIM_OK && !aim_gas_mr_finite_count(root_count, hx)) rc = AIM_ERR_RANGE;

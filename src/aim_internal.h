@@ -146,6 +146,22 @@ struct aim_ctx {
     int32_t           sym_mode_override; /* 1 + AIM_SYM_MODE_* of the run in progress, or 0 for none */
     struct aim_sym_counters *sym_count;  /* certificate evaluations made through this context, owned (a pointer so that
                                           * the detectors, which take a const context, can count) */
+    int32_t           gasscf_hvp_reference_verify_enabled; /* test-only exact fused/reference Hessian-vector comparison */
+    int64_t           gasscf_hvp_reference_verify_calls;
+    double            gasscf_hvp_reference_verify_max_scaled_defect;
+    int32_t           gasscf_hvp_reference_verify_saw_orbital;
+    int32_t           gasscf_hvp_reference_verify_saw_ci;
+    int64_t           gasscf_hvp_symmetry_verify_calls; /* test-only projected-HVP bilinear symmetry check */
+    double            gasscf_hvp_symmetry_verify_max_scaled_defect;
+    int64_t           gasscf_hvp_explicit_oracle_calls; /* test-only subgroup/full-contraction derivative comparison */
+    double            gasscf_hvp_explicit_oracle_max_scaled_defect;
+    double            gasscf_hvp_explicit_oracle_max_masked_effect;
+    int32_t           gasscf_hvp_explicit_oracle_saw_subgroup;
+    int32_t           gasscf_hvp_explicit_oracle_saw_parent_mixing;
+    int64_t           gasscf_parent_frame_projector_verify_calls;
+    double            gasscf_parent_frame_projector_verify_max_scaled_defect;
+    double            gasscf_parent_frame_projector_verify_min_subgroup_norm;
+    double            gasscf_parent_frame_projector_verify_max_leakage_ratio;
     const char       *scene_saved_topology_spec; /* borrowed exact H5 molecule spec used to load the CLI scene WFN */
 };
 

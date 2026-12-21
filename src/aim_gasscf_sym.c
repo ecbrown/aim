@@ -43,10 +43,12 @@
 struct aim_gas_sym {
     int32_t               nao;
     aim_ints_sym         *sy;   /* the verified group of the integrals; NULL: C1 */
+    aim_sym_group         parent_geometry; /* original nuclear/field group; distinct from any finite GAS stabilizer */
+    int32_t               parent_geometry_valid;
     int32_t               is_linear;
     int32_t               is_axial_exact;
     aim_gasscf_sym_report rep;
-    double                state_tol;   /* the state tolerance of the run: closure, purity, block diagonality */
+    double                state_tol;   /* the state tolerance of the run: closure, purity, and block diagonality */
     /* the Abelian subgroup A of the labels */
     int32_t               n_gen, n_elem;       /* A is elementary abelian of order n_elem = 2^n_gen; element e is the product of the generators in the bits of e */
     int32_t               elem_op[8];          /* operation of the object that is element e */
@@ -62,6 +64,43 @@ struct aim_gas_sym {
     double               *proj_U[AIM_SYM_MAX_OPS];
     int32_t               proj_m, proj_n;
     double               *proj_t1, *proj_t2;
+};
+
+struct aim_gas_sym_stabilizer {
+    aim_sym_rep *rep;
+    double *U_all_ops;
+    double *U_frame_all_ops;
+    int32_t *parent_operation_index;
+    int32_t *sym_operation_index;
+    int32_t *multiplication_table;
+    int32_t n_ops;
+    int32_t n_parent_ops;
+    int32_t n_active;
+    int32_t n_mo;
+    int32_t subgroup_order;
+    int32_t parent_geometry_order;
+    int32_t parent_geometry_is_continuous;
+    char subgroup_label[16];
+    char subgroup_fingerprint[AIM_SYM_REP_FINGERPRINT_CAP];
+    char parent_geometry_group[16];
+    double metric_defect;
+    double max_cross_gas_leak;
+    double max_space_action_defect;
+    double max_representation_defect;
+    double max_action_projection_defect;
+    double max_induced_action_projection_bound;
+    double max_induced_group_law_bound;
+    double max_frame_action_projection_defect;
+    double max_induced_frame_action_projection_bound;
+    double max_induced_frame_group_law_bound;
+    double action_tolerance;
+    double integral_defect;
+};
+
+struct aim_gas_sym_orbital_projector {
+    int32_t n_mo;
+    int32_t n_ops;
+    double *U_all_ops; /* [n_ops][n_mo][n_mo] */
 };
 
 AIM_INTERNAL aim_gas_sym *aim_gas_sym_create(
@@ -87,6 +126,7 @@ AIM_INTERNAL aim_gas_sym *aim_gas_sym_create(
     gs->is_linear = grp.is_linear;
     gs->is_axial_exact = grp.is_axial_exact;
     gs->state_tol = tols.state_tol;
+    if (aim_sym_group_copy(&grp, &gs->parent_geometry) == AIM_OK) gs->parent_geometry_valid = 1;
     aim_scf_sym_report srep;
     memset(&srep, 0, sizeof(srep));
     srep.block_check = -1;
@@ -130,13 +170,13 @@ AIM_INTERNAL int32_t aim_gas_sym_rep_create(const aim_gas_sym *gs, aim_sym_rep *
         memset(R, 0, 9u * sizeof(double));
         R[0] = R[4] = R[8] = 1.0;
     }
-    if (rc == AIM_OK) rc = aim_sym_rep_create(n_ops, mul, R, 1e-10, rep_out);
+    if (rc == AIM_OK) rc = aim_sym_rep_create(n_ops, mul, R, aim_gas_sym_state_tol(gs), rep_out);
     free(mul);
     free(R);
     return rc;
 }
 
-AIM_INTERNAL int32_t aim_gas_sym_active_rep_actions(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gas_sym_active_rep_actions(
     const aim_gas_sym *gs, int32_t n_active, int32_t nao, const double *S_ao,
     const double *C_active, double **U_all_ops_out, int32_t *n_ops_out)
 {
@@ -154,7 +194,7 @@ AIM_INTERNAL int32_t aim_gas_sym_active_rep_actions(
     double *CS = (double *)calloc((size_t)n_active * (size_t)nao, sizeof(double));
     if (!U || !image || !CS) { free(U); free(image); free(CS); return AIM_ERR_NOMEM; }
     int32_t rc = aim_dgemm(0, 0, n_active, nao, nao, 1.0, C_active, S_ao, 0.0, CS);
-    const double tol = (gs->state_tol > 0.0) ? fmax(1e-10, 100.0 * gs->state_tol) : 1e-8;
+    const double tol = aim_gas_sym_state_tol(gs);
     for (int32_t g = 0; g < n_ops && rc == AIM_OK; ++g) {
         double *Ug = U + (size_t)g * n2;
         if (gs->sy) rc = aim_ints_sym_ao_image(gs->sy, g, n_active, C_active, image);
@@ -195,6 +235,7 @@ AIM_INTERNAL void aim_gas_sym_destroy(aim_gas_sym *gs)
     if (!gs) return;
     gas_proj_release(gs);
     aim_ints_sym_destroy(gs->sy);
+    if (gs->parent_geometry_valid) aim_sym_group_free(&gs->parent_geometry);
     free(gs->irrep);
     free(gs);
 }
@@ -502,6 +543,1131 @@ static void gas_keep_closure(const aim_ints_sym *sy, uint8_t *keep, const double
         }
         if (!changed) break;
     }
+}
+
+static int gas_stab_size_mul(size_t a, size_t b, size_t *out)
+{
+    if (!out || (a != 0u && b > SIZE_MAX / a)) return 0;
+    *out = a * b;
+    return 1;
+}
+
+static double gas_stab_mat_diff_inf(const double A[9], const double B[9])
+{
+    double defect = 0.0;
+    for (int32_t k = 0; k < 9; ++k) defect = fmax(defect, fabs(A[k] - B[k]));
+    return defect;
+}
+
+static int32_t gas_stab_eval_op(
+    const aim_gas_sym *gs, int32_t op, int32_t n_mo, const int32_t *orb_space, const double *S, const double *C,
+    const double *CS, double *image, double *U, double *cross_leak_out, double *space_defect_out)
+{
+    if (!gs || !orb_space || !S || !C || !CS || !image || !U || !cross_leak_out || !space_defect_out || n_mo < 1)
+        return AIM_ERR_ARG;
+    const int32_t nao = gs->nao;
+    int32_t rc = AIM_OK;
+    if (gs->sy) rc = aim_ints_sym_ao_image(gs->sy, op, n_mo, C, image);
+    else memcpy(image, C, (size_t)n_mo * (size_t)nao * sizeof(double));
+    if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_mo, n_mo, nao, 1.0, CS, image, 0.0, U);
+    if (rc != AIM_OK) return rc;
+
+    double cross_leak = 0.0, residual = 0.0;
+    for (int32_t p = 0; p < n_mo; ++p) {
+        for (int32_t mu = 0; mu < nao; ++mu) {
+            const double v = image[(size_t)p * (size_t)nao + (size_t)mu];
+            if (!isfinite(v)) return AIM_ERR_PRECISION;
+        }
+        for (int32_t q = 0; q < n_mo; ++q) {
+            const double v = U[(size_t)p * (size_t)n_mo + (size_t)q];
+            if (!isfinite(v)) return AIM_ERR_PRECISION;
+            if (orb_space[p] != orb_space[q]) cross_leak = fmax(cross_leak, fabs(v));
+        }
+    }
+    for (int32_t p = 0; p < n_mo; ++p) {
+        for (int32_t mu = 0; mu < nao; ++mu) {
+            double projected = 0.0;
+            for (int32_t q = 0; q < n_mo; ++q) {
+                if (orb_space[q] == orb_space[p])
+                    projected += U[(size_t)q * (size_t)n_mo + (size_t)p] * C[(size_t)q * (size_t)nao + (size_t)mu];
+            }
+            image[(size_t)p * (size_t)nao + (size_t)mu] -= projected;
+        }
+        double residual2 = 0.0;
+        for (int32_t mu = 0; mu < nao; ++mu) {
+            double s_residual = 0.0;
+            for (int32_t nu = 0; nu < nao; ++nu) {
+                const double smn = S[(size_t)mu * (size_t)nao + (size_t)nu];
+                s_residual += smn * image[(size_t)p * (size_t)nao + (size_t)nu];
+            }
+            residual2 += image[(size_t)p * (size_t)nao + (size_t)mu] * s_residual;
+        }
+        /* The orbital image has unit S norm because the frame is S-orthonormal and the parent operation preserves S. */
+        if (!isfinite(residual2) || residual2 < -1e-12) return AIM_ERR_PRECISION;
+        residual = fmax(residual, sqrt(fmax(0.0, residual2)));
+    }
+    double orth_defect = 0.0;
+    for (int32_t p = 0; p < n_mo; ++p) {
+        for (int32_t q = 0; q < n_mo; ++q) {
+            if (orb_space[p] != orb_space[q]) continue;
+            double value = 0.0;
+            for (int32_t k = 0; k < n_mo; ++k) {
+                if (orb_space[k] == orb_space[p])
+                    value += U[(size_t)k * (size_t)n_mo + (size_t)p] * U[(size_t)k * (size_t)n_mo + (size_t)q];
+            }
+            if (!isfinite(value)) return AIM_ERR_PRECISION;
+            orth_defect = fmax(orth_defect, fabs(value - (p == q ? 1.0 : 0.0)));
+        }
+    }
+    *cross_leak_out = cross_leak;
+    *space_defect_out = fmax(orth_defect, residual);
+    return AIM_OK;
+}
+
+static int32_t gas_stab_parent_index(const aim_gas_sym *gs, int32_t op, int32_t *parent_index_out)
+{
+    if (!gs || !parent_index_out || !gs->parent_geometry_valid) return AIM_ERR_UNSUPPORTED;
+    const aim_sym_group *parent = &gs->parent_geometry;
+    if (parent->n_ops < 1 || !parent->ops) return AIM_ERR_UNSUPPORTED;
+    double R[9];
+    int32_t rc = gs->sy ? aim_ints_sym_op_matrix(gs->sy, op, R) : AIM_OK;
+    if (!gs->sy) {
+        memset(R, 0, sizeof(R));
+        R[0] = R[4] = R[8] = 1.0;
+    }
+    if (rc != AIM_OK) return rc;
+    const double tol = fmax(1e-10, parent->op_tol > 0.0 ? parent->op_tol : 1e-5);
+    int32_t best = -1, matches = 0;
+    double best_defect = INFINITY;
+    for (int32_t k = 0; k < parent->n_ops; ++k) {
+        const double defect = gas_stab_mat_diff_inf(R, parent->ops[k].R);
+        if (defect <= tol) {
+            ++matches;
+            if (defect < best_defect) { best = k; best_defect = defect; }
+        }
+    }
+    if (matches != 1 || best < 0) return AIM_ERR_UNSUPPORTED;
+    if (op == 0 && best != 0) return AIM_ERR_UNSUPPORTED;
+    *parent_index_out = best;
+    return AIM_OK;
+}
+
+static double gas_stab_parent_product_defect(
+    const aim_sym_group *parent, int32_t left, int32_t right, int32_t product, double r_tol, double t_tol)
+{
+    if (!parent || !parent->ops || left < 0 || right < 0 || product < 0 || left >= parent->n_ops ||
+        right >= parent->n_ops || product >= parent->n_ops) return INFINITY;
+    const aim_sym_op *a = &parent->ops[left], *b = &parent->ops[right], *c = &parent->ops[product];
+    double r_defect = 0.0, t_defect = 0.0;
+    for (int32_t i = 0; i < 3; ++i) {
+        for (int32_t j = 0; j < 3; ++j) {
+            double value = 0.0;
+            for (int32_t k = 0; k < 3; ++k) value += a->R[3 * i + k] * b->R[3 * k + j];
+            r_defect = fmax(r_defect, fabs(value - c->R[3 * i + j]));
+        }
+        double t = a->t[i];
+        for (int32_t k = 0; k < 3; ++k) t += a->R[3 * i + k] * b->t[k];
+        t_defect = fmax(t_defect, fabs(t - c->t[i]));
+    }
+    if (parent->n_atoms > 0 && a->atom_perm && b->atom_perm && c->atom_perm) {
+        for (int32_t atom = 0; atom < parent->n_atoms; ++atom) {
+            const int32_t b_image = b->atom_perm[atom];
+            if (b_image < 0 || b_image >= parent->n_atoms || a->atom_perm[b_image] != c->atom_perm[atom]) return INFINITY;
+        }
+    }
+    return fmax(r_defect / fmax(1e-10, r_tol), t_defect / fmax(1e-10, t_tol));
+}
+
+static double gas_stab_active_representation_defect(
+    int32_t n_ops, int32_t n_active, const int32_t *mul, const double *U)
+{
+    if (n_ops < 1 || n_active < 1 || !mul || !U) return INFINITY;
+    const size_t n2 = (size_t)n_active * (size_t)n_active;
+    double defect = 0.0;
+    for (int32_t g = 0; g < n_ops; ++g) {
+        const double *Ug = U + (size_t)g * n2;
+        for (int32_t p = 0; p < n_active; ++p) {
+            for (int32_t q = 0; q < n_active; ++q) {
+                double value = 0.0;
+                for (int32_t k = 0; k < n_active; ++k)
+                    value += Ug[(size_t)k * (size_t)n_active + (size_t)p] *
+                             Ug[(size_t)k * (size_t)n_active + (size_t)q];
+                if (!isfinite(value)) return INFINITY;
+                defect = fmax(defect, fabs(value - (p == q ? 1.0 : 0.0)));
+            }
+        }
+    }
+    for (int32_t g = 0; g < n_ops; ++g) {
+        const double *Ug = U + (size_t)g * n2;
+        for (int32_t h = 0; h < n_ops; ++h) {
+            const double *Uh = U + (size_t)h * n2;
+            const int32_t gh = mul[(size_t)g * (size_t)n_ops + (size_t)h];
+            if (gh < 0 || gh >= n_ops) return INFINITY;
+            const double *Ugh = U + (size_t)gh * n2;
+            for (int32_t p = 0; p < n_active; ++p) {
+                for (int32_t q = 0; q < n_active; ++q) {
+                    double value = 0.0;
+                    for (int32_t k = 0; k < n_active; ++k)
+                        value += Ug[(size_t)p * (size_t)n_active + (size_t)k] *
+                                 Uh[(size_t)k * (size_t)n_active + (size_t)q];
+                    if (!isfinite(value)) return INFINITY;
+                    defect = fmax(defect, fabs(value - Ugh[(size_t)p * (size_t)n_active + (size_t)q]));
+                }
+            }
+        }
+    }
+    return defect;
+}
+
+/* Replace the compression of a spatial operation to each GAS block by its right polar factor. The polar factor is an
+ * orthogonal action on the represented GAS block; its distance from the AO-induced compression is returned so callers
+ * can certify the induced determinant action rather than silently treating a leaking compression as a representation. */
+static int32_t gas_stab_block_polar(
+    int32_t n, const int32_t *space, const double *raw, double *orthogonal,
+    double *defect_out, double *orthogonality_out)
+{
+    if (!space || !raw || !orthogonal || !defect_out || !orthogonality_out || n < 1) return AIM_ERR_ARG;
+    *defect_out = 0.0;
+    *orthogonality_out = INFINITY;
+    if ((size_t)n > SIZE_MAX / (size_t)n || (size_t)n * (size_t)n > SIZE_MAX / sizeof(double))
+        return AIM_ERR_RANGE;
+    const size_t n2 = (size_t)n * (size_t)n;
+    int32_t *index = (int32_t *)calloc((size_t)n, sizeof(int32_t));
+    uint8_t *seen = (uint8_t *)calloc((size_t)n, sizeof(uint8_t));
+    double *gram = (double *)calloc(n2, sizeof(double));
+    double *eigenvalue = (double *)calloc((size_t)n, sizeof(double));
+    double *eigenvector = (double *)calloc(n2, sizeof(double));
+    double *inverse_root = (double *)calloc(n2, sizeof(double));
+    double *block = (double *)calloc(n2, sizeof(double));
+    if (!index || !seen || !gram || !eigenvalue || !eigenvector || !inverse_root || !block) {
+        free(index); free(seen); free(gram); free(eigenvalue); free(eigenvector); free(inverse_root); free(block);
+        return AIM_ERR_NOMEM;
+    }
+    memset(orthogonal, 0, n2 * sizeof(double));
+    int32_t rc = AIM_OK;
+    for (int32_t seed = 0; seed < n && rc == AIM_OK; ++seed) {
+        if (seen[seed]) continue;
+        int32_t count = 0;
+        for (int32_t p = seed; p < n; ++p) if (!seen[p] && space[p] == space[seed]) {
+            index[count++] = p;
+            seen[p] = 1u;
+        }
+        if (count < 1) { rc = AIM_ERR_PRECISION; break; }
+        memset(gram, 0, n2 * sizeof(double));
+        memset(eigenvector, 0, n2 * sizeof(double));
+        memset(inverse_root, 0, n2 * sizeof(double));
+        memset(block, 0, n2 * sizeof(double));
+        for (int32_t i = 0; i < count; ++i)
+            for (int32_t j = 0; j < count; ++j) {
+                long double value = 0.0L;
+                for (int32_t k = 0; k < count; ++k)
+                    value += (long double)raw[(size_t)index[k] * (size_t)n + (size_t)index[i]] *
+                             (long double)raw[(size_t)index[k] * (size_t)n + (size_t)index[j]];
+                gram[(size_t)i * (size_t)count + (size_t)j] = (double)value;
+            }
+        rc = aim_dsyev(count, gram, eigenvalue, eigenvector);
+        double largest = 0.0;
+        if (rc == AIM_OK) for (int32_t k = 0; k < count; ++k) {
+            if (!isfinite(eigenvalue[k])) { rc = AIM_ERR_PRECISION; break; }
+            largest = fmax(largest, eigenvalue[k]);
+        }
+        const double floor = fmax(DBL_MIN, 512.0 * DBL_EPSILON * (double)count * fmax(1.0, largest));
+        if (rc == AIM_OK && (!(largest > 0.0) || eigenvalue[0] <= floor)) rc = AIM_ERR_UNSUPPORTED;
+        if (rc == AIM_OK) {
+            for (int32_t i = 0; i < count; ++i)
+                for (int32_t j = 0; j < count; ++j) {
+                    long double value = 0.0L;
+                    for (int32_t k = 0; k < count; ++k)
+                        value += (long double)eigenvector[(size_t)i * (size_t)count + (size_t)k] *
+                                 (long double)eigenvector[(size_t)j * (size_t)count + (size_t)k] /
+                                 sqrt(eigenvalue[k]);
+                    inverse_root[(size_t)i * (size_t)count + (size_t)j] = (double)value;
+                }
+            for (int32_t i = 0; i < count; ++i)
+                for (int32_t j = 0; j < count; ++j) {
+                    long double value = 0.0L;
+                    for (int32_t k = 0; k < count; ++k)
+                        value += (long double)raw[(size_t)index[i] * (size_t)n + (size_t)index[k]] *
+                                 (long double)inverse_root[(size_t)k * (size_t)count + (size_t)j];
+                    block[(size_t)i * (size_t)count + (size_t)j] = (double)value;
+                }
+            for (int32_t i = 0; i < count; ++i)
+                for (int32_t j = 0; j < count; ++j)
+                    orthogonal[(size_t)index[i] * (size_t)n + (size_t)index[j]] =
+                        block[(size_t)i * (size_t)count + (size_t)j];
+        }
+    }
+    if (rc == AIM_OK) {
+        long double defect2 = 0.0L;
+        for (size_t k = 0u; k < n2; ++k) {
+            const double delta = raw[k] - orthogonal[k];
+            if (!isfinite(delta)) { rc = AIM_ERR_PRECISION; break; }
+            defect2 += (long double)delta * (long double)delta;
+        }
+        if (rc == AIM_OK) {
+            *defect_out = sqrt((double)defect2);
+            if (!isfinite(*defect_out)) rc = AIM_ERR_PRECISION;
+        }
+        double orthogonality = 0.0;
+        long double orthogonality2 = 0.0L;
+        if (rc == AIM_OK) for (int32_t i = 0; i < n; ++i)
+            for (int32_t j = 0; j < n; ++j) {
+                long double value = 0.0L;
+                for (int32_t k = 0; k < n; ++k)
+                    value += (long double)orthogonal[(size_t)k * (size_t)n + (size_t)i] *
+                             (long double)orthogonal[(size_t)k * (size_t)n + (size_t)j];
+                const double delta = (double)value - (i == j ? 1.0 : 0.0);
+                orthogonality = fmax(orthogonality, fabs(delta));
+                orthogonality2 += (long double)delta * (long double)delta;
+            }
+        if (rc == AIM_OK) {
+            *orthogonality_out = sqrt((double)orthogonality2);
+            if (!isfinite(orthogonality) || !isfinite(*orthogonality_out) || orthogonality > 1e-10)
+                rc = AIM_ERR_PRECISION;
+        }
+    }
+    free(index); free(seen); free(gram); free(eigenvalue); free(eigenvector); free(inverse_root); free(block);
+    return rc;
+}
+
+/* Construct a finite parent-operation subset with certified block-polar actions on every tagged orbital space. The
+ * effective Q actions and their parent-operation displacement/group-law bounds are retained together for all consumers. */
+AIM_INTERNAL int32_t aim_gas_sym_stabilizer_create(
+    const aim_gas_sym *gs, const double *S, int32_t n_mo, int32_t n_inact, int32_t n_act,
+    int32_t n_active_electrons, const int32_t *orb_space, const double *C_mo,
+    aim_gas_sym_stabilizer **out)
+{
+    if (!out) return AIM_ERR_ARG;
+    *out = NULL;
+    if (!gs || !S || !orb_space || !C_mo || gs->nao < 1 || n_mo < 1 || n_inact < 0 || n_act < 1 ||
+        n_inact > n_mo || n_act > n_mo - n_inact || n_active_electrons < 0 ||
+        (int64_t)n_active_electrons > 2 * (int64_t)n_act) return AIM_ERR_ARG;
+    const int64_t n_total_electrons_64 = (int64_t)n_active_electrons + 2 * (int64_t)n_inact;
+    if (n_total_electrons_64 < 0 || n_total_electrons_64 > INT32_MAX) return AIM_ERR_RANGE;
+    const double n_total_electrons = (double)n_total_electrons_64;
+    const int32_t nao = gs->nao;
+    const int32_t n_parent = gs->parent_geometry_valid ? gs->parent_geometry.n_ops : 1;
+    const int32_t n_group_ops = gs->sy ? aim_ints_sym_n_ops(gs->sy) : 1;
+    if (n_parent < 1 || n_group_ops < 1 || n_group_ops > AIM_SYM_MAX_OPS) return AIM_ERR_UNSUPPORTED;
+    if (gs->parent_geometry_valid && (!gs->parent_geometry.ops || gs->parent_geometry.n_ops < 1)) return AIM_ERR_UNSUPPORTED;
+    if (!gs->parent_geometry_valid && n_group_ops > 1) return AIM_ERR_UNSUPPORTED;
+
+    size_t mnao = 0, mm = 0, s2 = 0;
+    if (!gas_stab_size_mul((size_t)n_mo, (size_t)nao, &mnao) ||
+        !gas_stab_size_mul((size_t)n_mo, (size_t)n_mo, &mm) ||
+        !gas_stab_size_mul((size_t)nao, (size_t)nao, &s2) ||
+        mnao > SIZE_MAX / sizeof(double) || mm > SIZE_MAX / sizeof(double) || s2 > SIZE_MAX / sizeof(double))
+        return AIM_ERR_RANGE;
+    const double state_tol = (gs->state_tol > 0.0 && isfinite(gs->state_tol)) ? gs->state_tol : 1e-8;
+    /* Certificates below advertise state_tol. Do not silently widen the metric or representation checks when a
+     * caller asks for a stricter state tolerance; if roundoff cannot support it, construction must refuse. */
+    const double metric_tol = state_tol;
+    const double action_tol = state_tol;
+    const double induced_group_tol = state_tol;
+    double *CS = (double *)malloc(mnao * sizeof(double));
+    double *gram = (double *)malloc(mm * sizeof(double));
+    double *image = (double *)malloc(mnao * sizeof(double));
+    double *Ufull = (double *)malloc(mm * sizeof(double));
+    double *bad = (double *)calloc((size_t)n_group_ops, sizeof(double));
+    double *cross = (double *)calloc((size_t)n_group_ops, sizeof(double));
+    double *space_defect = (double *)calloc((size_t)n_group_ops, sizeof(double));
+    double *projection_defect = (double *)calloc((size_t)n_group_ops, sizeof(double));
+    double *frame_projection_defect = (double *)calloc((size_t)n_group_ops, sizeof(double));
+    double *active_orthogonality_defect = (double *)calloc((size_t)n_group_ops, sizeof(double));
+    double *frame_orthogonality_defect = (double *)calloc((size_t)n_group_ops, sizeof(double));
+    double **effective_ops = (double **)calloc((size_t)n_group_ops, sizeof(double *));
+    double **effective_frame_ops = (double **)calloc((size_t)n_group_ops, sizeof(double *));
+    uint8_t *keep = (uint8_t *)calloc((size_t)n_group_ops, sizeof(uint8_t));
+    int32_t *selected = (int32_t *)malloc((size_t)n_group_ops * sizeof(int32_t));
+    int32_t *parent_index_all = (int32_t *)malloc((size_t)n_group_ops * sizeof(int32_t));
+    if (!CS || !gram || !image || !Ufull || !bad || !cross || !space_defect || !projection_defect ||
+        !frame_projection_defect || !active_orthogonality_defect || !frame_orthogonality_defect ||
+        !effective_ops || !effective_frame_ops || !keep || !selected || !parent_index_all) {
+        free(CS); free(gram); free(image); free(Ufull); free(bad); free(cross); free(space_defect);
+        free(projection_defect); free(frame_projection_defect); free(active_orthogonality_defect);
+        free(frame_orthogonality_defect); free(effective_ops); free(effective_frame_ops); free(keep);
+        free(selected); free(parent_index_all);
+        return AIM_ERR_NOMEM;
+    }
+    int32_t rc = AIM_OK;
+    for (size_t k = 0; k < mnao; ++k)
+        if (!isfinite(C_mo[k])) { rc = AIM_ERR_PRECISION; break; }
+    for (size_t k = 0; rc == AIM_OK && k < s2; ++k)
+        if (!isfinite(S[k])) { rc = AIM_ERR_PRECISION; break; }
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_mo, nao, nao, 1.0, C_mo, S, 0.0, CS);
+    for (size_t k = 0; rc == AIM_OK && k < mnao; ++k)
+        if (!isfinite(CS[k])) { rc = AIM_ERR_PRECISION; break; }
+    if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_mo, n_mo, nao, 1.0, CS, C_mo, 0.0, gram);
+    double metric_defect = 0.0;
+    if (rc == AIM_OK) {
+        double s_scale = 0.0, s_asym = 0.0;
+        for (size_t k = 0; k < s2; ++k) {
+            if (!isfinite(S[k])) { rc = AIM_ERR_PRECISION; break; }
+            s_scale = fmax(s_scale, fabs(S[k]));
+        }
+        for (int32_t i = 0; rc == AIM_OK && i < nao; ++i)
+            for (int32_t j = 0; j < nao; ++j)
+                s_asym = fmax(s_asym, fabs(S[(size_t)i * (size_t)nao + (size_t)j] -
+                                               S[(size_t)j * (size_t)nao + (size_t)i]));
+        metric_defect = s_asym / fmax(1.0, s_scale);
+        for (int32_t i = 0; rc == AIM_OK && i < n_mo; ++i) {
+            for (int32_t j = 0; j < n_mo; ++j) {
+                const double v = gram[(size_t)i * (size_t)n_mo + (size_t)j];
+                if (!isfinite(v)) { rc = AIM_ERR_PRECISION; break; }
+                metric_defect = fmax(metric_defect, fabs(v - (i == j ? 1.0 : 0.0)));
+            }
+        }
+        if (rc == AIM_OK && metric_defect > metric_tol) rc = AIM_ERR_PRECISION;
+    }
+    if (rc != AIM_OK) {
+        free(CS); free(gram); free(image); free(Ufull); free(bad); free(cross); free(space_defect);
+        free(projection_defect); free(frame_projection_defect); free(active_orthogonality_defect);
+        free(frame_orthogonality_defect); free(effective_ops); free(effective_frame_ops); free(keep);
+        free(selected); free(parent_index_all);
+        return rc;
+    }
+
+    keep[0] = 1u;
+    for (int32_t g = 0; g < n_group_ops && rc == AIM_OK; ++g) {
+        rc = gas_stab_eval_op(gs, g, n_mo, orb_space, S, C_mo, CS, image, Ufull,
+            &cross[g], &space_defect[g]);
+        if (rc != AIM_OK) break;
+        effective_ops[g] = (double *)calloc((size_t)n_act * (size_t)n_act, sizeof(double));
+        effective_frame_ops[g] = (double *)calloc(mm, sizeof(double));
+        double *raw_active = (double *)calloc((size_t)n_act * (size_t)n_act, sizeof(double));
+        if (!effective_ops[g] || !effective_frame_ops[g] || !raw_active) {
+            free(raw_active);
+            rc = AIM_ERR_NOMEM;
+            break;
+        }
+        const int32_t frame_polar_rc = gas_stab_block_polar(n_mo, orb_space,
+            Ufull, effective_frame_ops[g], &frame_projection_defect[g], &frame_orthogonality_defect[g]);
+        if (frame_polar_rc == AIM_ERR_UNSUPPORTED) {
+            free(effective_frame_ops[g]);
+            effective_frame_ops[g] = NULL;
+            free(effective_ops[g]);
+            effective_ops[g] = NULL;
+            bad[g] = INFINITY;
+            keep[g] = 0u;
+            free(raw_active);
+            continue;
+        }
+        if (frame_polar_rc != AIM_OK) { free(raw_active); rc = frame_polar_rc; break; }
+        for (int32_t p = 0; p < n_act; ++p)
+            for (int32_t q = 0; q < n_act; ++q)
+                raw_active[(size_t)p * (size_t)n_act + (size_t)q] =
+                    Ufull[(size_t)(n_inact + p) * (size_t)n_mo + (size_t)(n_inact + q)];
+        const int32_t polar_rc = gas_stab_block_polar(n_act, orb_space + n_inact,
+            raw_active, effective_ops[g], &projection_defect[g], &active_orthogonality_defect[g]);
+        free(raw_active);
+        if (polar_rc == AIM_ERR_UNSUPPORTED) {
+            free(effective_ops[g]);
+            effective_ops[g] = NULL;
+            free(effective_frame_ops[g]);
+            effective_frame_ops[g] = NULL;
+            bad[g] = INFINITY;
+            keep[g] = 0u;
+            continue;
+        }
+        if (polar_rc != AIM_OK) { rc = polar_rc; break; }
+        double active_frame_consistency = 0.0;
+        for (int32_t p = 0; p < n_act; ++p) for (int32_t q = 0; q < n_act; ++q) {
+            const double frame_value = effective_frame_ops[g][(size_t)(n_inact + p) * (size_t)n_mo +
+                (size_t)(n_inact + q)];
+            const double active_value = effective_ops[g][(size_t)p * (size_t)n_act + (size_t)q];
+            if (!isfinite(frame_value) || !isfinite(active_value)) { rc = AIM_ERR_PRECISION; break; }
+            active_frame_consistency = fmax(active_frame_consistency, fabs(frame_value - active_value));
+        }
+        if (rc == AIM_OK && fmax(1.0, n_total_electrons) * active_frame_consistency > state_tol)
+            rc = AIM_ERR_PRECISION;
+        if (rc != AIM_OK) break;
+        const double induced_projection = fmax(1.0, (double)n_active_electrons) *
+            (projection_defect[g] + active_orthogonality_defect[g] + sqrt((double)n_act) * space_defect[g]);
+        const double induced_frame_projection = fmax(1.0, n_total_electrons) *
+            (frame_projection_defect[g] + frame_orthogonality_defect[g] + sqrt((double)n_mo) * space_defect[g]);
+        bad[g] = fmax(fmax(fmax(cross[g], space_defect[g]), induced_projection), induced_frame_projection);
+        keep[g] = (uint8_t)(g == 0 || (effective_ops[g] && bad[g] <= state_tol));
+    }
+    if (rc == AIM_OK && (!keep[0] || !effective_ops[0])) rc = AIM_ERR_PRECISION;
+    if (rc == AIM_OK && gs->sy) gas_keep_closure(gs->sy, keep, bad);
+
+    /* Certify Q_g Q_h = Q_gh on the induced active-electron Fock space. A failed product removes a nonidentity
+     * operation and reruns closure; only non-null, independently certified Q matrices can enter the final view. */
+    int law_changed = 1;
+    for (int pass = 0; rc == AIM_OK && law_changed && pass < 4 * n_group_ops + 4; ++pass) {
+        law_changed = 0;
+        for (int32_t g = 0; g < n_group_ops && !law_changed && rc == AIM_OK; ++g) {
+            if (!keep[g]) continue;
+            for (int32_t h = 0; h < n_group_ops && !law_changed && rc == AIM_OK; ++h) {
+                if (!keep[h]) continue;
+                const int32_t product = gs->sy ? aim_ints_sym_mul(gs->sy, g, h) : 0;
+                if (product < 0 || product >= n_group_ops) { rc = AIM_ERR_PRECISION; break; }
+                double induced_law = INFINITY, induced_frame_law = INFINITY;
+                if (keep[product] && effective_ops[g] && effective_ops[h] && effective_ops[product]) {
+                    long double defect2 = 0.0L;
+                    const double *Ug = effective_ops[g], *Uh = effective_ops[h], *Up = effective_ops[product];
+                    for (int32_t p = 0; p < n_act; ++p)
+                        for (int32_t q = 0; q < n_act; ++q) {
+                            long double value = 0.0L;
+                            for (int32_t k = 0; k < n_act; ++k)
+                                value += (long double)Ug[(size_t)p * (size_t)n_act + (size_t)k] *
+                                         (long double)Uh[(size_t)k * (size_t)n_act + (size_t)q];
+                            const long double delta = value -
+                                (long double)Up[(size_t)p * (size_t)n_act + (size_t)q];
+                            defect2 += delta * delta;
+                        }
+                    const double active_law = sqrt((double)defect2) +
+                        active_orthogonality_defect[g] +
+                        (1.0 + active_orthogonality_defect[g]) * active_orthogonality_defect[h] +
+                        active_orthogonality_defect[product];
+                    induced_law = fmax(1.0, (double)n_active_electrons) * active_law;
+                    defect2 = 0.0L;
+                    const double *Fg = effective_frame_ops[g], *Fh = effective_frame_ops[h];
+                    const double *Fp = effective_frame_ops[product];
+                    if (!Fg || !Fh || !Fp) { rc = AIM_ERR_PRECISION; break; }
+                    for (int32_t p = 0; p < n_mo; ++p)
+                        for (int32_t q = 0; q < n_mo; ++q) {
+                            long double value = 0.0L;
+                            for (int32_t k = 0; k < n_mo; ++k)
+                                value += (long double)Fg[(size_t)p * (size_t)n_mo + (size_t)k] *
+                                         (long double)Fh[(size_t)k * (size_t)n_mo + (size_t)q];
+                            const long double delta = value - (long double)Fp[(size_t)p * (size_t)n_mo + (size_t)q];
+                            defect2 += delta * delta;
+                        }
+                    const double frame_law = sqrt((double)defect2) +
+                        frame_orthogonality_defect[g] +
+                        (1.0 + frame_orthogonality_defect[g]) * frame_orthogonality_defect[h] +
+                        frame_orthogonality_defect[product];
+                    induced_frame_law = fmax(1.0, n_total_electrons) * frame_law;
+                }
+                if (isfinite(induced_law) && induced_law <= induced_group_tol &&
+                    isfinite(induced_frame_law) && induced_frame_law <= induced_group_tol) continue;
+                int32_t drop = -1;
+                const int32_t candidates[3] = {g, h, product};
+                for (int32_t c = 0; c < 3; ++c) {
+                    const int32_t candidate = candidates[c];
+                    if (candidate < 0 || candidate >= n_group_ops || candidate == 0 || !keep[candidate]) continue;
+                    if (drop < 0 || bad[candidate] > bad[drop] ||
+                        (bad[candidate] == bad[drop] && candidate > drop)) drop = candidate;
+                }
+                if (drop < 0) { rc = AIM_ERR_PRECISION; break; }
+                keep[drop] = 0u;
+                bad[drop] = INFINITY;
+                if (gs->sy) gas_keep_closure(gs->sy, keep, bad);
+                law_changed = 1;
+            }
+        }
+    }
+    if (rc == AIM_OK && law_changed) rc = AIM_ERR_PRECISION;
+    int32_t n_keep = 0;
+    for (int32_t g = 0; g < n_group_ops && rc == AIM_OK; ++g) {
+        if (keep[g]) selected[n_keep++] = g;
+        if (keep[g]) {
+            if (n_parent > 1 || gs->parent_geometry_valid) {
+                rc = gas_stab_parent_index(gs, g, &parent_index_all[g]);
+                if (rc != AIM_OK) break;
+            } else parent_index_all[g] = 0;
+        }
+    }
+    if (rc != AIM_OK || n_keep < 1) {
+        free(CS); free(gram); free(image); free(Ufull); free(bad); free(cross); free(space_defect);
+        free(projection_defect); free(frame_projection_defect);
+        free(active_orthogonality_defect); free(frame_orthogonality_defect);
+        for (int32_t g = 0; g < n_group_ops; ++g) free(effective_ops[g]);
+        for (int32_t g = 0; g < n_group_ops; ++g) free(effective_frame_ops[g]);
+        free(effective_ops); free(effective_frame_ops); free(keep);
+        free(selected); free(parent_index_all);
+        return rc != AIM_OK ? rc : AIM_ERR_UNSUPPORTED;
+    }
+
+    size_t n2_active = 0, U_count = 0, U_frame_count = 0, mul_count = 0;
+    if (!gas_stab_size_mul((size_t)n_act, (size_t)n_act, &n2_active) ||
+        !gas_stab_size_mul((size_t)n_keep, n2_active, &U_count) ||
+        !gas_stab_size_mul((size_t)n_keep, mm, &U_frame_count) ||
+        !gas_stab_size_mul((size_t)n_keep, (size_t)n_keep, &mul_count) ||
+        U_count > SIZE_MAX / sizeof(double) || U_frame_count > SIZE_MAX / sizeof(double) ||
+        mul_count > SIZE_MAX / sizeof(int32_t) ||
+        (size_t)n_keep > SIZE_MAX / 9u / sizeof(double)) rc = AIM_ERR_RANGE;
+    double *U_active = rc == AIM_OK ? (double *)calloc(U_count, sizeof(double)) : NULL;
+    double *U_frame = rc == AIM_OK ? (double *)calloc(U_frame_count, sizeof(double)) : NULL;
+    double *R = rc == AIM_OK ? (double *)malloc((size_t)n_keep * 9u * sizeof(double)) : NULL;
+    int32_t *mul = rc == AIM_OK ? (int32_t *)malloc(mul_count * sizeof(int32_t)) : NULL;
+    int32_t *sy_to_selected = rc == AIM_OK ? (int32_t *)malloc((size_t)n_group_ops * sizeof(int32_t)) : NULL;
+    int32_t *selected_parent = rc == AIM_OK ? (int32_t *)malloc((size_t)n_keep * sizeof(int32_t)) : NULL;
+    if (rc == AIM_OK && (!U_active || !U_frame || !R || !mul || !sy_to_selected || !selected_parent)) rc = AIM_ERR_NOMEM;
+    if (rc == AIM_OK) {
+        for (int32_t g = 0; g < n_group_ops; ++g) sy_to_selected[g] = -1;
+        for (int32_t a = 0; a < n_keep; ++a) {
+            const int32_t g = selected[a];
+            sy_to_selected[g] = a;
+            selected_parent[a] = parent_index_all[g];
+            if (!effective_ops[g]) { rc = AIM_ERR_PRECISION; break; }
+            memcpy(U_active + (size_t)a * n2_active, effective_ops[g], n2_active * sizeof(double));
+            if (!effective_frame_ops[g]) { rc = AIM_ERR_PRECISION; break; }
+            memcpy(U_frame + (size_t)a * mm, effective_frame_ops[g], mm * sizeof(double));
+        }
+    }
+    if (rc == AIM_OK) {
+        for (int32_t a = 0; a < n_keep && rc == AIM_OK; ++a) {
+            const int32_t ga = selected[a];
+            if (gs->sy) rc = aim_ints_sym_op_matrix(gs->sy, ga, R + 9u * (size_t)a);
+            else {
+                memset(R + 9u * (size_t)a, 0, 9u * sizeof(double));
+                R[9u * (size_t)a + 0u] = R[9u * (size_t)a + 4u] = R[9u * (size_t)a + 8u] = 1.0;
+            }
+            for (int32_t b = 0; b < n_keep && rc == AIM_OK; ++b) {
+                const int32_t gb = selected[b];
+                const int32_t product = gs->sy ? aim_ints_sym_mul(gs->sy, ga, gb) : 0;
+                if (product < 0 || product >= n_group_ops || sy_to_selected[product] < 0) rc = AIM_ERR_UNSUPPORTED;
+                else mul[(size_t)a * (size_t)n_keep + (size_t)b] = sy_to_selected[product];
+            }
+        }
+    }
+
+    aim_sym_rep *rep = NULL;
+    if (rc == AIM_OK) rc = aim_sym_rep_create(n_keep, mul, R, action_tol, &rep);
+    double representation_defect = INFINITY;
+    if (rc == AIM_OK) {
+        representation_defect = gas_stab_active_representation_defect(n_keep, n_act, mul, U_active);
+        if (!isfinite(representation_defect) || representation_defect > action_tol) rc = AIM_ERR_PRECISION;
+    }
+
+    char subgroup_label[16] = "C1";
+    if (rc == AIM_OK && gs->parent_geometry_valid) {
+        uint8_t *parent_keep = (uint8_t *)calloc((size_t)n_parent, sizeof(uint8_t));
+        if (!parent_keep) rc = AIM_ERR_NOMEM;
+        else {
+            for (int32_t a = 0; a < n_keep && rc == AIM_OK; ++a) {
+                const int32_t pa = selected_parent[a];
+                if (pa < 0 || pa >= n_parent || parent_keep[pa]) { rc = AIM_ERR_UNSUPPORTED; break; }
+                parent_keep[pa] = 1u;
+                for (int32_t b = 0; b < n_keep; ++b) {
+                    const int32_t pb = selected_parent[b];
+                    const int32_t pc = selected_parent[mul[(size_t)a * (size_t)n_keep + (size_t)b]];
+                    const double geom_defect = gas_stab_parent_product_defect(
+                        &gs->parent_geometry, pa, pb, pc, gs->parent_geometry.op_tol, gs->parent_geometry.geom_tol);
+                    if (!isfinite(geom_defect) || geom_defect > 1.0) { rc = AIM_ERR_UNSUPPORTED; break; }
+                }
+            }
+            if (rc == AIM_OK) {
+                aim_sym_group subgroup;
+                rc = aim_sym_group_subset(&gs->parent_geometry, parent_keep, &subgroup);
+                if (rc == AIM_OK) {
+                    /* This is a finite subgroup of the sampled parent table, never a claim of continuous axial symmetry. */
+                    subgroup.is_linear = 0;
+                    subgroup.is_axial_exact = 0;
+                    aim_sym_assign_label(&subgroup);
+                    snprintf(subgroup_label, sizeof(subgroup_label), "%s", subgroup.schoenflies[0] ? subgroup.schoenflies : "C1");
+                    aim_sym_group_free(&subgroup);
+                }
+            }
+            free(parent_keep);
+        }
+    } else if (rc == AIM_OK && n_keep != 1) {
+        rc = AIM_ERR_UNSUPPORTED;
+    }
+
+    aim_gas_sym_stabilizer *st = NULL;
+    if (rc == AIM_OK) {
+        st = (aim_gas_sym_stabilizer *)calloc(1u, sizeof(*st));
+        if (!st) rc = AIM_ERR_NOMEM;
+    }
+    if (rc == AIM_OK) {
+        st->rep = rep;
+        rep = NULL;
+        st->U_all_ops = U_active;
+        U_active = NULL;
+        st->U_frame_all_ops = U_frame;
+        U_frame = NULL;
+        st->parent_operation_index = selected_parent;
+        selected_parent = NULL;
+        st->sym_operation_index = selected;
+        selected = NULL;
+        st->multiplication_table = mul;
+        mul = NULL;
+        st->n_ops = n_keep;
+        st->n_parent_ops = n_parent;
+        st->n_active = n_act;
+        st->n_mo = n_mo;
+        st->subgroup_order = n_keep;
+        st->parent_geometry_is_continuous = gs->parent_geometry_valid &&
+            gs->parent_geometry.is_linear && gs->parent_geometry.is_axial_exact;
+        st->parent_geometry_order = st->parent_geometry_is_continuous ? -1 : n_parent;
+        snprintf(st->subgroup_label, sizeof(st->subgroup_label), "%s", subgroup_label);
+        snprintf(st->parent_geometry_group, sizeof(st->parent_geometry_group), "%s",
+                 gs->parent_geometry_valid && gs->parent_geometry.schoenflies[0] ?
+                     gs->parent_geometry.schoenflies : "C1");
+        st->metric_defect = metric_defect;
+        st->max_cross_gas_leak = 0.0;
+        st->max_space_action_defect = 0.0;
+        st->max_action_projection_defect = 0.0;
+        st->max_induced_action_projection_bound = 0.0;
+        st->max_induced_group_law_bound = 0.0;
+        st->max_frame_action_projection_defect = 0.0;
+        st->max_induced_frame_action_projection_bound = 0.0;
+        st->max_induced_frame_group_law_bound = 0.0;
+        st->action_tolerance = state_tol;
+        for (int32_t a = 0; a < n_keep; ++a) {
+            const int32_t g = st->sym_operation_index[a];
+            st->max_cross_gas_leak = fmax(st->max_cross_gas_leak, cross[g]);
+            st->max_space_action_defect = fmax(st->max_space_action_defect, space_defect[g]);
+            st->max_action_projection_defect = fmax(st->max_action_projection_defect, projection_defect[g]);
+            st->max_frame_action_projection_defect = fmax(st->max_frame_action_projection_defect,
+                frame_projection_defect[g]);
+            st->max_induced_action_projection_bound = fmax(st->max_induced_action_projection_bound,
+                fmax(1.0, (double)n_active_electrons) *
+                    (projection_defect[g] + active_orthogonality_defect[g] +
+                        sqrt((double)n_act) * space_defect[g]));
+            st->max_induced_frame_action_projection_bound = fmax(st->max_induced_frame_action_projection_bound,
+                fmax(1.0, n_total_electrons) *
+                    (frame_projection_defect[g] + frame_orthogonality_defect[g] +
+                        sqrt((double)n_mo) * space_defect[g]));
+            for (int32_t b = 0; b < n_keep; ++b) {
+                const int32_t product = st->multiplication_table[(size_t)a * (size_t)n_keep + (size_t)b];
+                if (product < 0 || product >= n_keep) { rc = AIM_ERR_PRECISION; break; }
+                long double defect2 = 0.0L;
+                const double *Ug = st->U_all_ops + (size_t)a * n2_active;
+                const double *Uh = st->U_all_ops + (size_t)b * n2_active;
+                const double *Up = st->U_all_ops + (size_t)product * n2_active;
+                for (int32_t i = 0; i < n_act; ++i) for (int32_t j = 0; j < n_act; ++j) {
+                    long double value = 0.0L;
+                    for (int32_t k = 0; k < n_act; ++k)
+                        value += (long double)Ug[(size_t)i * (size_t)n_act + (size_t)k] *
+                                 (long double)Uh[(size_t)k * (size_t)n_act + (size_t)j];
+                    const long double delta = value - (long double)Up[(size_t)i * (size_t)n_act + (size_t)j];
+                    defect2 += delta * delta;
+                }
+                st->max_induced_group_law_bound = fmax(st->max_induced_group_law_bound,
+                    fmax(1.0, (double)n_active_electrons) *
+                        (sqrt((double)defect2) + active_orthogonality_defect[st->sym_operation_index[a]] +
+                         (1.0 + active_orthogonality_defect[st->sym_operation_index[a]]) *
+                            active_orthogonality_defect[st->sym_operation_index[b]] +
+                         active_orthogonality_defect[st->sym_operation_index[product]]));
+                defect2 = 0.0L;
+                const double *Fg = st->U_frame_all_ops + (size_t)a * mm;
+                const double *Fh = st->U_frame_all_ops + (size_t)b * mm;
+                const double *Fp = st->U_frame_all_ops + (size_t)product * mm;
+                for (int32_t i = 0; i < n_mo; ++i) for (int32_t j = 0; j < n_mo; ++j) {
+                    long double value = 0.0L;
+                    for (int32_t k = 0; k < n_mo; ++k)
+                        value += (long double)Fg[(size_t)i * (size_t)n_mo + (size_t)k] *
+                                 (long double)Fh[(size_t)k * (size_t)n_mo + (size_t)j];
+                    const long double delta = value - (long double)Fp[(size_t)i * (size_t)n_mo + (size_t)j];
+                    defect2 += delta * delta;
+                }
+                st->max_induced_frame_group_law_bound = fmax(st->max_induced_frame_group_law_bound,
+                    fmax(1.0, n_total_electrons) *
+                        (sqrt((double)defect2) + frame_orthogonality_defect[st->sym_operation_index[a]] +
+                         (1.0 + frame_orthogonality_defect[st->sym_operation_index[a]]) *
+                            frame_orthogonality_defect[st->sym_operation_index[b]] +
+                         frame_orthogonality_defect[st->sym_operation_index[product]]));
+            }
+        }
+        st->max_representation_defect = representation_defect;
+        st->integral_defect = gs->rep.integral_residual;
+        char token[AIM_SYM_REP_IDENTITY_CAP];
+        int32_t dim = 0, partners = 0;
+        if (rc == AIM_OK) rc = aim_sym_rep_identity(st->rep, 0, st->subgroup_fingerprint, sizeof(st->subgroup_fingerprint),
+                                  token, sizeof(token), &dim, &partners);
+        if (rc == AIM_OK) *out = st;
+    }
+
+    if (rc != AIM_OK) {
+        if (st) aim_gas_sym_stabilizer_destroy(st);
+        aim_sym_rep_destroy(rep);
+        free(U_active);
+        free(U_frame);
+        free(selected_parent);
+    }
+    free(CS); free(gram); free(image); free(Ufull); free(bad); free(cross); free(space_defect);
+    free(projection_defect); free(frame_projection_defect);
+    free(active_orthogonality_defect); free(frame_orthogonality_defect);
+    for (int32_t g = 0; g < n_group_ops; ++g) free(effective_ops[g]);
+    for (int32_t g = 0; g < n_group_ops; ++g) free(effective_frame_ops[g]);
+    free(effective_ops); free(effective_frame_ops); free(keep);
+    free(selected); free(parent_index_all); free(R); free(mul); free(sy_to_selected);
+    return rc;
+}
+
+AIM_INTERNAL int32_t aim_gas_sym_stabilizer_view_get(
+    const aim_gas_sym_stabilizer *st, aim_gas_sym_stabilizer_view *view_out)
+{
+    if (!st || !view_out) return AIM_ERR_ARG;
+    memset(view_out, 0, sizeof(*view_out));
+    view_out->rep = st->rep;
+    view_out->U_all_ops = st->U_all_ops;
+    view_out->U_frame_all_ops = st->U_frame_all_ops;
+    view_out->parent_operation_index = st->parent_operation_index;
+    view_out->sym_operation_index = st->sym_operation_index;
+    view_out->multiplication_table = st->multiplication_table;
+    view_out->n_ops = st->n_ops;
+    view_out->n_parent_ops = st->n_parent_ops;
+    view_out->n_active = st->n_active;
+    view_out->n_mo = st->n_mo;
+    view_out->subgroup_order = st->subgroup_order;
+    view_out->parent_geometry_order = st->parent_geometry_order;
+    view_out->parent_geometry_is_continuous = st->parent_geometry_is_continuous;
+    view_out->subgroup_label = st->subgroup_label;
+    view_out->subgroup_fingerprint = st->subgroup_fingerprint;
+    view_out->parent_geometry_group = st->parent_geometry_group;
+    view_out->metric_defect = st->metric_defect;
+    view_out->max_cross_gas_leak = st->max_cross_gas_leak;
+    view_out->max_space_action_defect = st->max_space_action_defect;
+    view_out->max_representation_defect = st->max_representation_defect;
+    view_out->max_action_projection_defect = st->max_action_projection_defect;
+    view_out->max_induced_action_projection_bound = st->max_induced_action_projection_bound;
+    view_out->max_induced_group_law_bound = st->max_induced_group_law_bound;
+    view_out->max_frame_action_projection_defect = st->max_frame_action_projection_defect;
+    view_out->max_induced_frame_action_projection_bound = st->max_induced_frame_action_projection_bound;
+    view_out->max_induced_frame_group_law_bound = st->max_induced_frame_group_law_bound;
+    view_out->action_tolerance = st->action_tolerance;
+    view_out->integral_defect = st->integral_defect;
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_gas_sym_stabilizer_frame_action_check(
+    const aim_gas_sym *gs, const aim_gas_sym_stabilizer_view *view,
+    const double *S, int32_t n_mo, int32_t n_inactive, int32_t n_active, int32_t n_electrons,
+    const int32_t *orb_space, const double *C_mo,
+    const int32_t *group_index, int32_t n_group, double *defect_out)
+{
+    if (defect_out) *defect_out = 0.0;
+    if (!gs || !view || !S || !orb_space || !C_mo || !group_index || !defect_out ||
+        n_mo < 1 || n_inactive < 0 || n_active < 1 || n_inactive > n_mo ||
+        n_active > n_mo - n_inactive || n_electrons < 1 || n_group < 1 || n_group > view->n_ops ||
+        !view->U_all_ops || !view->U_frame_all_ops || !view->sym_operation_index ||
+        view->n_active != n_active || view->n_mo != n_mo)
+        return AIM_ERR_ARG;
+    const double tol = gs->state_tol > 0.0 ? gs->state_tol : 1e-8;
+    if (!isfinite(view->action_tolerance) || view->action_tolerance != tol) return AIM_ERR_PRECISION;
+    if ((size_t)n_mo > SIZE_MAX / (size_t)n_mo ||
+        (size_t)n_mo > SIZE_MAX / (size_t)gs->nao) return AIM_ERR_RANGE;
+    const size_t mm = (size_t)n_mo * (size_t)n_mo;
+    const size_t mn = (size_t)n_mo * (size_t)gs->nao;
+    if (mm > SIZE_MAX / sizeof(double) || mn > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    double *CS = (double *)malloc(mn * sizeof(double));
+    double *image = (double *)malloc(mn * sizeof(double));
+    double *U = (double *)calloc(mm, sizeof(double));
+    double *effective_frame = (double *)calloc(mm, sizeof(double));
+    double *raw_active = (double *)calloc((size_t)n_active * (size_t)n_active, sizeof(double));
+    double *effective_active = (double *)calloc((size_t)n_active * (size_t)n_active, sizeof(double));
+    if (!CS || !image || !U || !effective_frame || !raw_active || !effective_active) {
+        free(CS); free(image); free(U); free(effective_frame); free(raw_active); free(effective_active);
+        return AIM_ERR_NOMEM;
+    }
+    int32_t rc = aim_dgemm(0, 0, n_mo, gs->nao, gs->nao, 1.0, C_mo, S, 0.0, CS);
+    for (int32_t k = 0; k < n_group && rc == AIM_OK; ++k) {
+        const int32_t index = group_index[k];
+        if (index < 0 || index >= view->n_ops) { rc = AIM_ERR_RANGE; break; }
+        double cross = 0.0, space = 0.0;
+        rc = gas_stab_eval_op(gs, view->sym_operation_index[index], n_mo, orb_space,
+            S, C_mo, CS, image, U, &cross, &space);
+        if (rc != AIM_OK) break;
+        double frame_projection = 0.0, frame_orthogonality = 0.0;
+        rc = gas_stab_block_polar(n_mo, orb_space, U, effective_frame,
+            &frame_projection, &frame_orthogonality);
+        if (rc != AIM_OK) break;
+        for (int32_t p = 0; p < n_active; ++p)
+            for (int32_t q = 0; q < n_active; ++q)
+                raw_active[(size_t)p * (size_t)n_active + (size_t)q] =
+                    U[(size_t)(n_inactive + p) * (size_t)n_mo + (size_t)(n_inactive + q)];
+        double projection = 0.0, active_orthogonality = 0.0;
+        rc = gas_stab_block_polar(n_active, orb_space + n_inactive,
+            raw_active, effective_active, &projection, &active_orthogonality);
+        if (rc != AIM_OK) break;
+        long double active_difference2 = 0.0L, frame_difference2 = 0.0L;
+        double defect = fmax(cross, space);
+        const double *active_reference = view->U_all_ops + (size_t)index *
+            (size_t)n_active * (size_t)n_active;
+        for (int32_t p = 0; p < n_active && rc == AIM_OK; ++p)
+            for (int32_t q = 0; q < n_active; ++q) {
+                const double current = effective_active[(size_t)p * (size_t)n_active + (size_t)q];
+                const double expected = active_reference[(size_t)p * (size_t)n_active + (size_t)q];
+                if (!isfinite(current) || !isfinite(expected)) { rc = AIM_ERR_PRECISION; break; }
+                const double delta = current - expected;
+                active_difference2 += (long double)delta * (long double)delta;
+            }
+        const double *frame_reference = view->U_frame_all_ops + (size_t)index * mm;
+        for (size_t k = 0u; k < mm && rc == AIM_OK; ++k) {
+            const double delta = effective_frame[k] - frame_reference[k];
+            if (!isfinite(delta)) { rc = AIM_ERR_PRECISION; break; }
+            frame_difference2 += (long double)delta * (long double)delta;
+        }
+        if (rc == AIM_OK) {
+            const double induced_projection = fmax(1.0, (double)n_electrons) *
+                (projection + active_orthogonality + sqrt((double)n_active) * space);
+            const double induced_frame_projection = fmax(1.0, (double)n_electrons) *
+                (frame_projection + frame_orthogonality + sqrt((double)n_mo) * space);
+            const double induced_active_frame = fmax(1.0, (double)n_electrons) * sqrt((double)active_difference2);
+            const double induced_frame = fmax(1.0, (double)n_electrons) * sqrt((double)frame_difference2);
+            defect = fmax(defect, fmax(fmax(induced_projection, induced_active_frame),
+                fmax(induced_frame_projection, induced_frame)));
+        }
+        *defect_out = fmax(*defect_out, defect);
+        if (rc == AIM_OK && defect > tol) rc = AIM_ERR_PRECISION;
+    }
+    free(CS); free(image); free(U); free(effective_frame); free(raw_active); free(effective_active);
+    return rc;
+}
+
+AIM_INTERNAL void aim_gas_sym_stabilizer_destroy(aim_gas_sym_stabilizer *st)
+{
+    if (!st) return;
+    aim_sym_rep_destroy(st->rep);
+    free(st->U_all_ops);
+    free(st->U_frame_all_ops);
+    free(st->parent_operation_index);
+    free(st->sym_operation_index);
+    free(st->multiplication_table);
+    free(st);
+}
+
+AIM_INTERNAL int32_t aim_gas_sym_stabilizer_subset_label(
+    const aim_gas_sym *gs, const aim_gas_sym_stabilizer_view *view,
+    const int32_t *group_index, int32_t n_group, char *label_out, size_t label_capacity)
+{
+    if (!gs || !view || !group_index || n_group < 1 || n_group > view->n_ops ||
+        !view->parent_operation_index || !label_out || label_capacity < 2u) return AIM_ERR_ARG;
+    label_out[0] = '\0';
+    if (!gs->parent_geometry_valid || gs->parent_geometry.n_ops < 1) {
+        if (n_group != 1) return AIM_ERR_UNSUPPORTED;
+        snprintf(label_out, label_capacity, "%s", "C1");
+        return AIM_OK;
+    }
+    const int32_t n_parent = gs->parent_geometry.n_ops;
+    uint8_t *keep = (uint8_t *)calloc((size_t)n_parent, sizeof(uint8_t));
+    if (!keep) return AIM_ERR_NOMEM;
+    int32_t rc = AIM_OK;
+    int32_t identity_seen = 0;
+    for (int32_t k = 0; k < n_group; ++k) {
+        const int32_t index = group_index[k];
+        if (index < 0 || index >= view->n_ops) { rc = AIM_ERR_RANGE; break; }
+        const int32_t parent = view->parent_operation_index[index];
+        if (parent < 0 || parent >= n_parent || keep[parent]) { rc = AIM_ERR_UNSUPPORTED; break; }
+        keep[parent] = 1u;
+        if (parent == 0) identity_seen = 1;
+    }
+    if (rc == AIM_OK && !identity_seen) rc = AIM_ERR_UNSUPPORTED;
+    aim_sym_group subset;
+    memset(&subset, 0, sizeof(subset));
+    if (rc == AIM_OK) rc = aim_sym_group_subset(&gs->parent_geometry, keep, &subset);
+    if (rc == AIM_OK) {
+        subset.is_linear = 0;
+        subset.is_axial_exact = 0;
+        aim_sym_assign_label(&subset);
+        const char *name = subset.schoenflies[0] ? subset.schoenflies : "C1";
+        const size_t name_len = strlen(name);
+        if (name_len >= label_capacity) rc = AIM_ERR_RANGE;
+        else memcpy(label_out, name, name_len + 1u);
+    }
+    if (subset.ops) aim_sym_group_free(&subset);
+    free(keep);
+    return rc;
+}
+
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gas_sym_orbital_projector_create(
+    const aim_gas_sym *gs, const double *S, int32_t n_mo, int32_t n_inactive, int32_t n_active,
+    const int32_t *orb_space, const double *C_mo, const int32_t *sym_operation_index,
+    int32_t n_ops, aim_gas_sym_orbital_projector **projector_out, double *defect_out)
+{
+    if (projector_out) *projector_out = NULL;
+    if (defect_out) *defect_out = 0.0;
+    if (!projector_out || !gs || gs->nao < 1 || !S || !orb_space || !C_mo || !sym_operation_index ||
+        n_mo < 1 || n_inactive < 0 || n_active < 1 || n_inactive > n_mo ||
+        n_active > n_mo - n_inactive || n_ops < 1 || n_ops > AIM_SYM_MAX_OPS) return AIM_ERR_ARG;
+    const int32_t n_group = gs->sy ? aim_ints_sym_n_ops(gs->sy) : 1;
+    if (n_group < 1 || n_group > AIM_SYM_MAX_OPS || n_ops > n_group) return AIM_ERR_UNSUPPORTED;
+    if ((size_t)n_mo > SIZE_MAX / (size_t)n_mo ||
+        (size_t)n_mo > SIZE_MAX / (size_t)gs->nao) return AIM_ERR_RANGE;
+    const size_t mm = (size_t)n_mo * (size_t)n_mo;
+    const size_t mn = (size_t)n_mo * (size_t)gs->nao;
+    if (mm > SIZE_MAX / (size_t)n_ops || mm * (size_t)n_ops > SIZE_MAX / sizeof(double) ||
+        mn > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    int32_t *op_to_selected = (int32_t *)malloc((size_t)n_group * sizeof(int32_t));
+    int32_t *mul = (int32_t *)malloc((size_t)n_ops * (size_t)n_ops * sizeof(int32_t));
+    double *CS = (double *)malloc(mn * sizeof(double));
+    double *image = (double *)malloc(mn * sizeof(double));
+    double *U = (double *)calloc(mm * (size_t)n_ops, sizeof(double));
+    if (!op_to_selected || !mul || !CS || !image || !U) {
+        free(op_to_selected); free(mul); free(CS); free(image); free(U);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t op = 0; op < n_group; ++op) op_to_selected[op] = -1;
+    int32_t rc = AIM_OK;
+    for (int32_t k = 0; k < n_ops; ++k) {
+        const int32_t op = sym_operation_index[k];
+        if (op < 0 || op >= n_group || op_to_selected[op] >= 0) { rc = AIM_ERR_UNSUPPORTED; break; }
+        op_to_selected[op] = k;
+    }
+    if (rc == AIM_OK && op_to_selected[0] < 0) rc = AIM_ERR_UNSUPPORTED;
+    const double tol = gs->state_tol > 0.0 ? gs->state_tol : 1e-8;
+    double max_defect = 0.0;
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_mo, gs->nao, gs->nao, 1.0, C_mo, S, 0.0, CS);
+    for (int32_t k = 0; k < n_ops && rc == AIM_OK; ++k) {
+        double cross = 0.0, space = 0.0;
+        rc = gas_stab_eval_op(gs, sym_operation_index[k], n_mo, orb_space, S, C_mo, CS, image,
+            U + (size_t)k * mm, &cross, &space);
+        max_defect = fmax(max_defect, fmax(cross, space));
+        if (rc == AIM_OK && fmax(cross, space) > tol) rc = AIM_ERR_PRECISION;
+    }
+    for (int32_t i = 0; i < n_ops && rc == AIM_OK; ++i) for (int32_t j = 0; j < n_ops && rc == AIM_OK; ++j) {
+        const int32_t product = gs->sy ? aim_ints_sym_mul(gs->sy,
+            sym_operation_index[i], sym_operation_index[j]) : 0;
+        if (product < 0 || product >= n_group || op_to_selected[product] < 0) rc = AIM_ERR_UNSUPPORTED;
+        else mul[(size_t)i * (size_t)n_ops + (size_t)j] = op_to_selected[product];
+    }
+    if (rc == AIM_OK) {
+        const double action_defect = gas_stab_active_representation_defect(n_ops, n_mo, mul, U);
+        max_defect = fmax(max_defect, action_defect);
+        if (!isfinite(action_defect) || action_defect > tol) rc = AIM_ERR_PRECISION;
+    }
+    aim_gas_sym_orbital_projector *projector = NULL;
+    if (rc == AIM_OK) {
+        projector = (aim_gas_sym_orbital_projector *)calloc(1u, sizeof(*projector));
+        if (!projector) rc = AIM_ERR_NOMEM;
+    }
+    if (rc == AIM_OK) {
+        projector->n_mo = n_mo;
+        projector->n_ops = n_ops;
+        projector->U_all_ops = U;
+        U = NULL;
+        *projector_out = projector;
+        if (defect_out) *defect_out = max_defect;
+    } else {
+        aim_gas_sym_orbital_projector_destroy(projector);
+    }
+    free(op_to_selected); free(mul); free(CS); free(image); free(U);
+    return rc;
+}
+
+AIM_INTERNAL int32_t aim_gas_sym_stabilizer_orbital_projector_create(
+    const aim_gas_sym_stabilizer_view *view, const int32_t *group_index, int32_t n_group,
+    aim_gas_sym_orbital_projector **projector_out, double *defect_out)
+{
+    if (projector_out) *projector_out = NULL;
+    if (defect_out) *defect_out = 0.0;
+    if (!view || !group_index || !projector_out || !defect_out || view->n_ops < 1 || view->n_mo < 1 ||
+        n_group < 1 || n_group > view->n_ops || !view->multiplication_table || !view->U_frame_all_ops)
+        return AIM_ERR_ARG;
+    if (!isfinite(view->action_tolerance) || view->action_tolerance <= 0.0 ||
+        !isfinite(view->max_induced_frame_action_projection_bound) ||
+        !isfinite(view->max_induced_frame_group_law_bound) ||
+        view->max_induced_frame_action_projection_bound > view->action_tolerance ||
+        view->max_induced_frame_group_law_bound > view->action_tolerance) return AIM_ERR_PRECISION;
+    if ((size_t)view->n_mo > SIZE_MAX / (size_t)view->n_mo) return AIM_ERR_RANGE;
+    const size_t mm = (size_t)view->n_mo * (size_t)view->n_mo;
+    if (mm > SIZE_MAX / (size_t)n_group || mm * (size_t)n_group > SIZE_MAX / sizeof(double) ||
+        (size_t)view->n_ops > SIZE_MAX / sizeof(int32_t)) return AIM_ERR_RANGE;
+    int32_t *op_to_selected = (int32_t *)malloc((size_t)view->n_ops * sizeof(int32_t));
+    double *U = (double *)calloc(mm * (size_t)n_group, sizeof(double));
+    if (!op_to_selected || !U) {
+        free(op_to_selected); free(U);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t op = 0; op < view->n_ops; ++op) op_to_selected[op] = -1;
+    int32_t rc = AIM_OK;
+    for (int32_t k = 0; k < n_group && rc == AIM_OK; ++k) {
+        const int32_t op = group_index[k];
+        if (op < 0 || op >= view->n_ops || op_to_selected[op] >= 0) rc = AIM_ERR_UNSUPPORTED;
+        else op_to_selected[op] = k;
+    }
+    if (rc == AIM_OK && op_to_selected[0] < 0) rc = AIM_ERR_UNSUPPORTED;
+    for (int32_t k = 0; k < n_group && rc == AIM_OK; ++k) {
+        const int32_t op = group_index[k];
+        memcpy(U + (size_t)k * mm, view->U_frame_all_ops + (size_t)op * mm, mm * sizeof(double));
+        for (size_t i = 0u; i < mm; ++i) if (!isfinite(U[(size_t)k * mm + i])) {
+            rc = AIM_ERR_PRECISION;
+            break;
+        }
+        const double *Uk = U + (size_t)k * mm;
+        for (int32_t i = 0; i < view->n_mo && rc == AIM_OK; ++i)
+            for (int32_t j = 0; j < view->n_mo; ++j) {
+                long double value = 0.0L;
+                for (int32_t p = 0; p < view->n_mo; ++p)
+                    value += (long double)Uk[(size_t)p * (size_t)view->n_mo + (size_t)i] *
+                             (long double)Uk[(size_t)p * (size_t)view->n_mo + (size_t)j];
+                if (!isfinite((double)value) || fabs((double)value - (i == j ? 1.0 : 0.0)) >
+                    view->action_tolerance) { rc = AIM_ERR_PRECISION; break; }
+            }
+    }
+    for (int32_t i = 0; i < n_group && rc == AIM_OK; ++i)
+        for (int32_t j = 0; j < n_group && rc == AIM_OK; ++j) {
+            const int32_t source_i = group_index[i], source_j = group_index[j];
+            const int32_t product = view->multiplication_table[(size_t)source_i * (size_t)view->n_ops +
+                (size_t)source_j];
+            if (product < 0 || product >= view->n_ops || op_to_selected[product] < 0) {
+                rc = AIM_ERR_UNSUPPORTED;
+                break;
+            }
+            const double *Ui = U + (size_t)i * mm;
+            const double *Uj = U + (size_t)j * mm;
+            const double *Up = U + (size_t)op_to_selected[product] * mm;
+            long double defect2 = 0.0L;
+            for (int32_t p = 0; p < view->n_mo; ++p)
+                for (int32_t q = 0; q < view->n_mo; ++q) {
+                    long double value = 0.0L;
+                    for (int32_t k = 0; k < view->n_mo; ++k)
+                        value += (long double)Ui[(size_t)p * (size_t)view->n_mo + (size_t)k] *
+                                 (long double)Uj[(size_t)k * (size_t)view->n_mo + (size_t)q];
+                    const long double delta = value - (long double)Up[(size_t)p * (size_t)view->n_mo + (size_t)q];
+                    defect2 += delta * delta;
+                }
+            if (!isfinite((double)defect2) || sqrt((double)defect2) > view->action_tolerance)
+                rc = AIM_ERR_PRECISION;
+        }
+    aim_gas_sym_orbital_projector *projector = NULL;
+    if (rc == AIM_OK) {
+        projector = (aim_gas_sym_orbital_projector *)calloc(1u, sizeof(*projector));
+        if (!projector) rc = AIM_ERR_NOMEM;
+    }
+    if (rc == AIM_OK) {
+        projector->n_mo = view->n_mo;
+        projector->n_ops = n_group;
+        projector->U_all_ops = U;
+        U = NULL;
+        *projector_out = projector;
+        *defect_out = fmax(view->max_induced_frame_action_projection_bound,
+            view->max_induced_frame_group_law_bound);
+    } else {
+        aim_gas_sym_orbital_projector_destroy(projector);
+    }
+    free(op_to_selected); free(U);
+    return rc;
+}
+
+AIM_INTERNAL int32_t aim_gas_sym_orbital_projector_apply(
+    const aim_gas_sym_orbital_projector *projector, double *K_mo)
+{
+    if (!projector || !K_mo || projector->n_mo < 1 || projector->n_ops < 1 ||
+        !projector->U_all_ops) return AIM_ERR_ARG;
+    const int32_t m = projector->n_mo;
+    if ((size_t)m > SIZE_MAX / (size_t)m) return AIM_ERR_RANGE;
+    const size_t mm = (size_t)m * (size_t)m;
+    if (mm > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    double *acc = (double *)calloc(mm, sizeof(double));
+    double *tmp = (double *)calloc(mm, sizeof(double));
+    double *image = (double *)calloc(mm, sizeof(double));
+    if (!acc || !tmp || !image) { free(acc); free(tmp); free(image); return AIM_ERR_NOMEM; }
+    int32_t rc = AIM_OK;
+    for (int32_t op = 0; op < projector->n_ops && rc == AIM_OK; ++op) {
+        const double *U = projector->U_all_ops + (size_t)op * mm;
+        rc = aim_dgemm(0, 0, m, m, m, 1.0, U, K_mo, 0.0, tmp);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, m, m, 1.0, tmp, U, 0.0, image);
+        if (rc == AIM_OK) for (size_t k = 0u; k < mm; ++k) acc[k] += image[k];
+    }
+    if (rc == AIM_OK) {
+        const double inv = 1.0 / (double)projector->n_ops;
+        for (size_t k = 0u; k < mm; ++k) K_mo[k] = acc[k] * inv;
+    }
+    free(acc); free(tmp); free(image);
+    return rc;
+}
+
+AIM_INTERNAL void aim_gas_sym_orbital_projector_destroy(aim_gas_sym_orbital_projector *projector)
+{
+    if (!projector) return;
+    free(projector->U_all_ops);
+    free(projector);
 }
 
 typedef struct gas_ws {
