@@ -72,7 +72,7 @@ For external C clients linking the installed modular library manually, use the d
 
 The CMake registry has 60 programs. Public `aim` branch links below were checked on 21 December 2026; the program guides describe host-specific dependencies, source licensing, supported exports, and current qualification. For a host awaiting publication, a permitted local checkout with its AIM integration branch can be selected at configuration using `-DAIM_QC_SOURCE_CACHE_DIR=/path/to/qc-checkouts` (the directory must contain the host repository name from [the CMake registry](cmake/aim_qc_programs.cmake)). If the host integration is unavailable, install standalone AIM and use supported existing exports.
 
-**v0.0.5 qualification campaign**
+**ChronusQ and the eight deferred host campaigns**
 
 | QC program and guide | Select in the commands | Host source |
 | --- | --- | --- |
@@ -165,7 +165,7 @@ Full nonlinear HF/GASSCF/KR qualification, complete relativistic atomic spectra,
 
 ## v0.0.5 Development Scope
 
-The v0.0.5 qualification campaign covers the configured ChronusQ inventory and advances native MADNESS, LSDalton, Dalton, DIRAC, openLOWDIN, PySCF, BAGEL and GRASP routes. It also targets analytic second-order HF and fully coupled CI/orbital state-averaged GASSCF, including mixed multiplicities and supported Kramers-restricted regimes, full spatial and appropriate double-group symmetry, matched finite-basis and isotope controls, and measured adaptive BIE performance. Individual rolling Zoo entries retain their exact scope; the complete release gates remain in progress. Broader adaptive H4 wavepacket, spacetime/EM, full relativistic spectra and advanced sparse linear-scaling research have separate milestones.
+The v0.0.5 release gates are the complete configured ChronusQ inventory and native AIM: analytic second-order HF, fully coupled CI/orbital state-averaged GASSCF including mixed multiplicities and supported Kramers-restricted regimes, full spatial and appropriate double-group symmetry, representative matched finite-basis and isotope controls, and measured adaptive BIE performance. Complete MADNESS, LSDalton, Dalton, DIRAC, openLOWDIN, PySCF, BAGEL and GRASP qualification and the full H–Og atomic campaign move to v0.0.6 or later. Existing verified cases remain in the rolling Zoo with exact source, state and observable scope. Broader adaptive H4 wavepacket, spacetime/EM, full relativistic spectra and advanced sparse linear-scaling research have separate milestones.
 
 ## Quick Build & Verification
 
