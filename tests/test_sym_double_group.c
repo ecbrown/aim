@@ -118,6 +118,29 @@ static int make_oh(aim_sym_group *group)
     return 0;
 }
 
+static int make_ih(aim_sym_group *group)
+{
+    enum { N_ATOM = 20 };
+    const double phi = 0.5 * (1.0 + sqrt(5.0));
+    const double scale = 1.35 * phi;
+    double xyz[3 * N_ATOM] = {0.0};
+    double charge[N_ATOM];
+    for (int32_t atom = 0; atom < N_ATOM; ++atom) charge[atom] = 1.0;
+    for (int32_t vertex = 0; vertex < 8; ++vertex)
+        for (int32_t axis = 0; axis < 3; ++axis)
+            xyz[3 * vertex + axis] = (vertex & (1 << axis)) ? scale : -scale;
+    for (int32_t axis = 0; axis < 3; ++axis)
+        for (int32_t signs = 0; signs < 4; ++signs) {
+            double *point = xyz + 3 * (8 + 4 * axis + signs);
+            point[(axis + 1) % 3] = (signs & 1) ? scale / phi : -scale / phi;
+            point[(axis + 2) % 3] = (signs & 2) ? scale * phi : -scale * phi;
+        }
+    memset(group, 0, sizeof(*group));
+    const int32_t rc = aim_sym_detect_atoms(charge, NULL, NULL, NULL, N_ATOM,
+                                             xyz, 1e-8, 1e-10, group);
+    return rc == AIM_OK && group->n_ops == 120 && strcmp(group->schoenflies, "Ih") == 0 ? 0 : 1;
+}
+
 static int test_oh_real_irrep_catalog(void)
 {
     int result = 1;
@@ -151,6 +174,86 @@ static int test_oh_real_irrep_catalog(void)
     for (int32_t dim = 1; dim <= 8; ++dim)
         if (observed_by_dimension[dim] != expected_by_dimension[dim]) goto done;
     if (central_positive != 10 || central_negative != 6 || fabs(character_coverage - 96.0) > 1e-8) goto done;
+    result = 0;
+done:
+    aim_sym_rep_destroy(rep);
+    aim_sym_double_group_destroy(&group);
+    aim_sym_group_free(&spatial);
+    return result;
+}
+
+static int test_ih_double_group_catalog(void)
+{
+    int result = 1;
+    aim_sym_group spatial;
+    aim_sym_double_group group;
+    aim_sym_rep *rep = NULL;
+    memset(&spatial, 0, sizeof(spatial));
+    memset(&group, 0, sizeof(group));
+    if (make_ih(&spatial) != 0) goto done;
+    if (aim_sym_double_group_build(&spatial, &group) != AIM_OK ||
+        group.n_spatial != 120 || group.n_elements != 240 || group.central_element != 1 ||
+        group.product[(size_t)group.central_element * (size_t)group.n_elements +
+                      (size_t)group.central_element] != 0) goto done;
+
+    double central_re[16], central_im[16];
+    if (aim_sym_double_group_matrix(&group, group.central_element, central_re, central_im) != AIM_OK)
+        goto done;
+    for (int32_t row = 0; row < 4; ++row)
+        for (int32_t col = 0; col < 4; ++col) {
+            const size_t k = (size_t)row * 4u + (size_t)col;
+            if (fabs(central_re[k] + (row == col ? 1.0 : 0.0)) > 1e-12 ||
+                fabs(central_im[k]) > 1e-12) goto done;
+        }
+    for (int32_t element = 0; element < group.n_elements; ++element) {
+        const int32_t partner = group.product[(size_t)element * (size_t)group.n_elements +
+                                                (size_t)group.central_element];
+        if (partner < 0 || partner >= group.n_elements ||
+            group.product[(size_t)group.central_element * (size_t)group.n_elements +
+                          (size_t)element] != partner) goto done;
+        for (size_t k = 0u; k < 16u; ++k)
+            if (fabs(group.matrix_re[(size_t)partner * 16u + k] +
+                     group.matrix_re[(size_t)element * 16u + k]) > 1e-12 ||
+                fabs(group.matrix_im[(size_t)partner * 16u + k] +
+                     group.matrix_im[(size_t)element * 16u + k]) > 1e-12) goto done;
+    }
+
+    const int32_t large_pair[2] = {0, 1}, small_pair[2] = {2, 3};
+    for (int32_t element = 0; element < group.n_elements; ++element) {
+        const double *matrix_re = group.matrix_re + (size_t)element * 16u;
+        const double *matrix_im = group.matrix_im + (size_t)element * 16u;
+        double phase_re = 0.0, phase_im = 0.0, residual = INFINITY;
+        if (aim_sym_determinant_action(4, matrix_re, matrix_im, 2, large_pair, 1e-10,
+                &phase_re, &phase_im, &residual) != AIM_OK ||
+            fabs(phase_re - 1.0) > 1e-10 || fabs(phase_im) > 1e-10 || residual > 1e-10) goto done;
+        if (aim_sym_determinant_action(4, matrix_re, matrix_im, 2, small_pair, 1e-10,
+                &phase_re, &phase_im, &residual) != AIM_OK ||
+            fabs(phase_re - 1.0) > 1e-10 || fabs(phase_im) > 1e-10 || residual > 1e-10) goto done;
+    }
+
+    if (aim_sym_double_group_real_irreps(&group, 1e-9, &rep) != AIM_OK || !rep ||
+        aim_sym_rep_n_irrep(rep) != 18) goto done;
+    double total_regular_coverage = 0.0, positive_sheet_coverage = 0.0, negative_sheet_coverage = 0.0;
+    int32_t quaternionic_count = 0;
+    for (int32_t irrep = 0; irrep < aim_sym_rep_n_irrep(rep); ++irrep) {
+        const int32_t dimension = aim_sym_rep_irrep_dim(rep, irrep);
+        const int32_t schur = aim_sym_rep_irrep_schur_dim(rep, irrep);
+        double central_character = 0.0;
+        if (dimension < 1 || dimension > 12 ||
+            (schur != 1 && schur != 2 && schur != 4) ||
+            aim_sym_rep_character(rep, irrep, group.central_element, &central_character) != AIM_OK ||
+            fabs(fabs(central_character) - (double)dimension) > 1e-8) goto done;
+        const double contribution = (double)dimension * (double)dimension / (double)schur;
+        const double nearest = nearbyint(contribution);
+        if (!isfinite(contribution) || fabs(contribution - nearest) > 1e-10) goto done;
+        total_regular_coverage += contribution;
+        if (central_character > 0.0) positive_sheet_coverage += contribution;
+        else negative_sheet_coverage += contribution;
+        if (schur == 4) ++quaternionic_count;
+    }
+    if (fabs(total_regular_coverage - 240.0) > 1e-8 ||
+        fabs(positive_sheet_coverage - 120.0) > 1e-8 ||
+        fabs(negative_sheet_coverage - 120.0) > 1e-8 || quaternionic_count == 0) goto done;
     result = 0;
 done:
     aim_sym_rep_destroy(rep);
@@ -417,6 +520,8 @@ int main(void)
 {
     CHECK(test_oh_real_irrep_catalog() == 0,
           "Oh double group has all 16 real irreps with expected Schur dimensions and complete character coverage");
+    CHECK(test_ih_double_group_catalog() == 0,
+          "Ih double group has all 18 real irreps, both central sheets and complete character coverage");
     CHECK(test_c2_lift() == 0, "a twofold rotation does not square to the central -I");
     aim_sym_group spatial;
     CHECK(make_c3v(&spatial) == 0, "allocate C3v operations");
