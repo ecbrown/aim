@@ -697,7 +697,7 @@ static int aim_native_mra_c2_trace_coefficients(
     int32_t normal_axis,
     int32_t normal_endpoint,
     const int32_t derivative[3],
-    aim_native_mra_c2_interval trace[AIM_NATIVE_MRA_MAX_ORDER][AIM_NATIVE_MRA_MAX_ORDER])
+    aim_native_mra_c2_interval *trace)
 {
     if (!density || !leaf || !patch || !derivative || !trace || normal_axis < 0 || normal_axis > 2) return 0;
     const int32_t order = density->basis_order;
@@ -744,18 +744,20 @@ static int aim_native_mra_c2_trace_coefficients(
             if (!aim_native_mra_c2_iv_mul(temp2[i][n], transform1[j][n], &term) ||
                 !aim_native_mra_c2_iv_add(sum, term, &sum)) return 0;
         }
-        trace[i][j] = sum;
+        trace[(size_t)i * AIM_NATIVE_MRA_MAX_ORDER + (size_t)j] = sum;
     }
     for (int32_t i = order; i < AIM_NATIVE_MRA_MAX_ORDER; ++i)
-        for (int32_t j = 0; j < AIM_NATIVE_MRA_MAX_ORDER; ++j) trace[i][j] = aim_native_mra_c2_iv_zero();
+        for (int32_t j = 0; j < AIM_NATIVE_MRA_MAX_ORDER; ++j)
+            trace[(size_t)i * AIM_NATIVE_MRA_MAX_ORDER + (size_t)j] = aim_native_mra_c2_iv_zero();
     for (int32_t i = 0; i < order; ++i)
-        for (int32_t j = order; j < AIM_NATIVE_MRA_MAX_ORDER; ++j) trace[i][j] = aim_native_mra_c2_iv_zero();
+        for (int32_t j = order; j < AIM_NATIVE_MRA_MAX_ORDER; ++j)
+            trace[(size_t)i * AIM_NATIVE_MRA_MAX_ORDER + (size_t)j] = aim_native_mra_c2_iv_zero();
     return 1;
 }
 
 static int aim_native_mra_c2_trace_l2_bounds(
     int32_t order,
-    const aim_native_mra_c2_interval trace[AIM_NATIVE_MRA_MAX_ORDER][AIM_NATIVE_MRA_MAX_ORDER],
+    const aim_native_mra_c2_interval *trace,
     double *lower_out,
     double *upper_out)
 {
@@ -763,7 +765,8 @@ static int aim_native_mra_c2_trace_l2_bounds(
     aim_native_mra_c2_interval lower_sum = aim_native_mra_c2_iv_zero();
     aim_native_mra_c2_interval upper_sum = aim_native_mra_c2_iv_zero();
     for (int32_t i = 0; i < order; ++i) for (int32_t j = 0; j < order; ++j) {
-        const aim_native_mra_c2_interval coefficient = trace[i][j];
+        const aim_native_mra_c2_interval coefficient =
+            trace[(size_t)i * AIM_NATIVE_MRA_MAX_ORDER + (size_t)j];
         const double min_abs = aim_native_mra_c2_abs_min(coefficient);
         const double max_abs = aim_native_mra_c2_abs_max(coefficient);
         const double denominator = (double)(2 * i + 1) * (double)(2 * j + 1);
@@ -870,8 +873,8 @@ static int32_t aim_native_mra_c2_compare_face(
     ++context->report->n_face_patches;
 
     for (int32_t component = 0; component < AIM_NATIVE_MRA_C2_COMPONENTS; ++component) {
-        aim_native_mra_c2_interval left_trace[AIM_NATIVE_MRA_MAX_ORDER][AIM_NATIVE_MRA_MAX_ORDER];
-        aim_native_mra_c2_interval right_trace[AIM_NATIVE_MRA_MAX_ORDER][AIM_NATIVE_MRA_MAX_ORDER];
+        aim_native_mra_c2_interval left_trace[AIM_NATIVE_MRA_MAX_ORDER * AIM_NATIVE_MRA_MAX_ORDER];
+        aim_native_mra_c2_interval right_trace[AIM_NATIVE_MRA_MAX_ORDER * AIM_NATIVE_MRA_MAX_ORDER];
         if (!aim_native_mra_c2_trace_coefficients(density, left, patch, axis, 1, derivative[component], left_trace) ||
             !aim_native_mra_c2_trace_coefficients(density, right, patch, axis, -1, derivative[component],
                                                   right_trace)) return AIM_ERR_RANGE;
@@ -885,7 +888,9 @@ static int32_t aim_native_mra_c2_compare_face(
         double roundoff_bound = 0.0;
         for (int32_t i = 0; i < density->basis_order; ++i) for (int32_t j = 0; j < density->basis_order; ++j) {
             aim_native_mra_c2_interval difference;
-            if (!aim_native_mra_c2_iv_sub(left_trace[i][j], right_trace[i][j], &difference)) return AIM_ERR_RANGE;
+            const size_t trace_index = (size_t)i * AIM_NATIVE_MRA_MAX_ORDER + (size_t)j;
+            if (!aim_native_mra_c2_iv_sub(left_trace[trace_index], right_trace[trace_index], &difference))
+                return AIM_ERR_RANGE;
             const double midpoint = difference.lo * 0.5 + difference.hi * 0.5;
             const double low_radius = midpoint - difference.lo;
             const double high_radius = difference.hi - midpoint;
