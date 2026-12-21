@@ -11,7 +11,7 @@
 | Remaining in the recorded roadmap | Ranked below | **48** |
 | Total registered | | **60** |
 
-Additional v0.0.6 assignments were mentioned but their names are not yet recorded in the local roadmap or release checklist. The remaining count and order are provisional against the **12 identifiable assignments**. The table distinguishes PySCF-CNEO from PySCF because they are separately registered hosts. ReSpect is a local-output registration; its distribution restrictions require separate handling. AIM analysis programs such as critic2, Multiwfn and TOPOND are not part of this 60-host count. GRASP is assigned to v0.0.5 for a representative DIRAC–GRASP atomic spectrum and AIM analysis, with the H–Og campaign plan retained. Earlier preview bridges do not establish host qualification.
+Additional v0.0.6 assignments were mentioned but their names are not yet recorded in the local roadmap or release checklist. The remaining count and order are provisional against the **12 identifiable assignments**. The table distinguishes PySCF-CNEO from PySCF because they are separately registered hosts. ReSpect is a local-output registration; its distribution restrictions require separate handling. AIM analysis programs such as critic2, Multiwfn and TOPOND are not part of this 60-host count. GRASP is assigned to v0.0.5 for the complete neutral H–Og DIRAC–GRASP reference campaign and AIM analysis. Earlier preview bridges do not establish host qualification.
 
 ## Ranking criteria
 
