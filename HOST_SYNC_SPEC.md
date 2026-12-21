@@ -68,6 +68,12 @@ geometries. For a degenerate block, preserve the block and record the state, pro
    pair densities and density-functional reference densities carry explicit model/approximation labels and cannot be
    reported as exact correlated 2-RDMs. Preserve time dependence and current or stress data when the result requires a
    moving-surface balance. Report which observables the supplied data determine.
+   In the raw-primitive in-process constructor, `check_unit_mos=1` also permits determinant exchange inference. A host
+   must certify the reference as an actual determinant before enabling this flag. Orthonormal Kohn–Sham or correlated
+   natural orbitals do not establish a physical pair density. For other multi-electron states, use `check_unit_mos=0`,
+   verify the actual orbital metric independently, and preserve explicit pair unavailability or attach a matching
+   state-specific pair representation with a successful setter. A population trace check alone does not certify
+   orthonormal orbitals. The exact one-electron zero-pair construction is handled independently.
 4. Store the `.aimh5` project container and/or validated field representation with `aim.result.v1` JSON and HDF5 (including `/aim/result_v1` + `/aim/arrays`). Bind the solver
    checkpoint, state identity, exported field, AIM library, and raw numerical evidence by digest. Archive AIM's
    topology and integration diagnostics separately from the state-export checks.

@@ -68,8 +68,13 @@ AIM_API int32_t aim_wfn_set_basis_shells(aim_wfn *wfn, const aim_wfn_basis_shell
  *   mo_occ             : [n_mo] spin-summed orbital/channel occupations
  *   mo_prim_coeffs     : [n_mo * n_prims] row-major unnormalized primitive coefficients
  *   rdm1_mo_optional   : nullable [n_mo * n_mo] non-diagonal 1-RDM (e.g. ZVEC_RELAXED / CI_UNRELAXED)
- *   check_unit_mos     : 1 for scalar orthonormal MOs/NOs; 0 for split multi-channel 2c/4c spinor rows
- *                        (with more than one electron such a handle starts at AIM_XC_UNAVAILABLE)
+ *   check_unit_mos     : 1 checks scalar MO orthonormality and allows construction of a determinant exchange
+ *                        cumulant when the occupation and overlap checks pass. Use 1 only for a host-certified
+ *                        determinant; orthonormal KS orbitals and natural orbitals alone do not determine its pair
+ *                        density. Use 0 for other multi-electron states, including split spinor channels, which
+ *                        start at AIM_XC_UNAVAILABLE. With 0, ortho_err_out reports the population trace residual
+ *                        rather than an orbital orthonormality error. Validate the host metric separately and
+ *                        attach an actual state-bound pair tensor when available. One electron has an exact zero pair.
  * Angular momentum: shells and primitives of total lx + ly + lz <= AIM_MAX_ANGULAR_MOMENTUM (16) are
  * supported across occupied orbitals, cumulants, active 2-RDMs, AIM-WFX-3.0, and .aimh5. A negative lx,
  * ly or lz gives AIM_ERR_ARG; a total above AIM_MAX_ANGULAR_MOMENTUM gives AIM_ERR_UNSUPPORTED. Classic
