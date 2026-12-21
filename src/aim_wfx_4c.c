@@ -8,13 +8,13 @@
 #include "aim_wfx_internal.h"
 #include <errno.h>
 
-static int aim_wfx_4c_ascii_contains(const char *text, const char *needle)
+static int aim_wfx_4c_ascii_contains_range(const char *text, const char *end, const char *needle)
 {
-    if (!text || !needle || !*needle) return 0;
-    for (const unsigned char *p = (const unsigned char *)text; *p; ++p) {
+    if (!text || !end || !needle || !*needle || end < text) return 0;
+    for (const unsigned char *p = (const unsigned char *)text; (const char *)p < end; ++p) {
         const unsigned char *a = p;
         const unsigned char *b = (const unsigned char *)needle;
-        while (*a && *b) {
+        while ((const char *)a < end && *b) {
             unsigned char ca = *a, cb = *b;
             if (ca >= (unsigned char)'a' && ca <= (unsigned char)'z') ca -= (unsigned char)('a' - 'A');
             if (cb >= (unsigned char)'a' && cb <= (unsigned char)'z') cb -= (unsigned char)('a' - 'A');
@@ -27,14 +27,46 @@ static int aim_wfx_4c_ascii_contains(const char *text, const char *needle)
     return 0;
 }
 
-static int aim_wfx_4c_has_time_dependent_source_marker(const char *buf)
+static int aim_wfx_4c_has_time_dependent_text(const char *text)
 {
     static const char *const markers[] = {
         "RT-TD", "RT TD", "TDDFT", "TDHF", "REAL-TIME", "REAL TIME", "TIME-DEPENDENT", "TIME DEPENDENT"
     };
+    if (!text) return 0;
+    const char *end = text + strlen(text);
     for (size_t i = 0; i < sizeof(markers) / sizeof(markers[0]); ++i)
-        if (aim_wfx_4c_ascii_contains(buf, markers[i])) return 1;
+        if (aim_wfx_4c_ascii_contains_range(text, end, markers[i])) return 1;
     return 0;
+}
+
+static int aim_wfx_4c_model_has_time_dependent_text(const char *buf)
+{
+    static const char *const markers[] = {
+        "RT-TD", "RT TD", "TDDFT", "TDHF", "REAL-TIME", "REAL TIME", "TIME-DEPENDENT", "TIME DEPENDENT"
+    };
+    const char *begin = NULL, *end = NULL;
+    const int found = buf ? aim_wfx_unique_block(buf, NULL, "Model", &begin, &end) : 0;
+    /* The selected/materialized WFX uses one Model value. An ambiguous or malformed value is not evidence of a
+     * static model, so keep the static-field exception closed when the normal model reader would pick arbitrarily. */
+    if (found < 0) return 1;
+    if (found == 0) return 0;
+    for (size_t i = 0; i < sizeof(markers) / sizeof(markers[0]); ++i)
+        if (aim_wfx_4c_ascii_contains_range(begin, end, markers[i])) return 1;
+    return 0;
+}
+
+static int aim_wfx_4c_density_has_time_dependent_source_marker(
+    const aim_wfx_4c_density *density, const char *buf)
+{
+    if (!density) return 0;
+    /* density_kind is this parsed density's actual selected WFX kind, not a file-wide scan. The public enum
+     * distinguishes expectation, relaxed-response, and primary-orbital densities but has no real-time value;
+     * temporal provenance comes from the selected state's method/producer/label or selected Model value. */
+    if (aim_wfx_4c_has_time_dependent_text(density->density_kind) ||
+        aim_wfx_4c_has_time_dependent_text(density->state_identity.method) ||
+        aim_wfx_4c_has_time_dependent_text(density->state_identity.producer) ||
+        aim_wfx_4c_has_time_dependent_text(density->state_identity.state_label)) return 1;
+    return aim_wfx_4c_model_has_time_dependent_text(buf);
 }
 
 static int aim_wfx_4c_prim_sort_cmp(const void *pa, const void *pb)
@@ -2113,7 +2145,7 @@ static aim_wfx_4c_density *aim_wfx_4c_load_buffer_frame_pair(
         if (has_frames && !strstr(buf, "<Time Step Index>")) {
             density->em_time_step_index = local_meta.time_step_index;
         }
-        density->em_time_dependent_state = aim_wfx_4c_has_time_dependent_source_marker(buf);
+        density->em_time_dependent_state = aim_wfx_4c_density_has_time_dependent_source_marker(density, buf);
         if (meta_out) {
             meta_out->frame_index = density->em_frame_index;
             meta_out->time_step_index = density->em_time_step_index;

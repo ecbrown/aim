@@ -2689,7 +2689,7 @@ struct aim_wfx_4c_density {
     int32_t em_time_step_index;
     int32_t em_frame_index;
     int32_t em_has_field_frame;
-    int32_t em_has_time_metadata;
+    int32_t em_has_time_metadata; /* WFX/H5 tag-presence diagnostic; zero static serialization is not time evolution */
     int32_t em_has_frames;
     int32_t em_time_dependent_state;
     int32_t em_n_pulse_modes;

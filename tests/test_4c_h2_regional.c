@@ -450,7 +450,8 @@ static synthetic_terms balanced_terms(double alpha, double a, double c)
  * Both spinors are occupied, so the determinant space is one-dimensional.
  * Solved/converged refer to this finite test model. DHF is the loader's
  * primary-spinor density label. No external calculation is asserted. */
-static int write_synthetic_manifest(FILE *fp, const synthetic_terms *t, double c)
+static int write_synthetic_manifest(FILE *fp, const synthetic_terms *t, double c,
+                                    const char *producer, const char *method, const char *state_label)
 {
     const double one = t->t + t->ne, two = t->coulomb + t->gaunt, total = one + t->nn + two;
     return fprintf(fp,
@@ -472,8 +473,8 @@ static int write_synthetic_manifest(FILE *fp, const synthetic_terms *t, double c
         "<AIM Has Ensemble Member>\n0\n</AIM Has Ensemble Member>\n"
         "<AIM Has Ensemble Weight>\n0\n</AIM Has Ensemble Weight>\n"
         "<AIM State Solved>\n1\n</AIM State Solved>\n<AIM State Converged>\n1\n</AIM State Converged>\n"
-        "<AIM State Selected>\n1\n</AIM State Selected>\n<AIM Producer>\nsynthetic_test_fixture\n</AIM Producer>\n"
-        "<AIM Method>\nTEST_GAUSSIAN\n</AIM Method>\n"
+        "<AIM State Selected>\n1\n</AIM State Selected>\n<AIM Producer>\n%s\n</AIM Producer>\n"
+        "<AIM Method>\n%s\n</AIM Method>\n<AIM State Label>\n%s\n</AIM State Label>\n"
         "<AIM RDM Block Link>\n<AIM RDM Record ID>\n-1\n</AIM RDM Record ID>\n"
         "<AIM RDM Rank>\n1\n</AIM RDM Rank>\n<AIM WFX State Ordinal>\n1\n</AIM WFX State Ordinal>\n"
         "<AIM Density Kind>\nPRIMARY_ORBITALS\n</AIM Density Kind>\n"
@@ -484,14 +485,14 @@ static int write_synthetic_manifest(FILE *fp, const synthetic_terms *t, double c
         "FREQUENCY_MODEL INSTANTANEOUS\nSIGN_CONVENTION AIM_4C_BIE_V1\nTREATMENT VARIATIONAL\n"
         "TERM_SOURCE AIM_NATIVE_ENERGY_TERMS\nWFX_STATE 1\nSTATE_ID 1\nDENSITY_KIND DHF\n"
         "MANIFEST_STATE SYNTHETIC_TEST\nNATIVE_ROOT NA\nROOT_INDEX_BASE NA\n"
-        "METHOD TEST_GAUSSIAN\nSYMMETRY Dinfh\nSPIN_SECTOR KRAMERS\n"
+        "METHOD %s\nSYMMETRY Dinfh\nSPIN_SECTOR KRAMERS\n"
         "STATE_ENERGY_HARTREE %.17g\nC_AU %.17g\nSCALE 1\n"
         "GAUNT_CURRENT_SCOPE FULL_4C\nRETARDATION_CURRENT_SCOPE FULL_4C\n"
         "GAUNT_INCLUDED 1\nRETARDATION_INCLUDED 1\nOPERATOR_MATCH EXACT\nCOMPLETE 1\n"
         "</AIM Native 4C Operator Metadata>\n"
         "<AIM Two-Electron Integral Classes>\n1 1 1 1\n</AIM Two-Electron Integral Classes>\n"
         "<AIM Small-Small Model>\nNONE\n</AIM Small-Small Model>\n",
-        total, total, one, t->nn, two, total, total, c) > 0;
+        total, total, one, t->nn, two, total, producer, method, state_label, method, total, c) > 0;
 }
 
 /* L is the normalized bonding s sum. The small block is i sigma.m, with
@@ -501,7 +502,8 @@ static int write_synthetic_manifest(FILE *fp, const synthetic_terms *t, double c
  * curl(L m) is nonzero, so the traceless current divergence produces negative
  * retardation through exchange. This second synthetic control also reverses
  * and rotates the bond, translates the midpoint and uses equal charges Z=2. */
-static int write_h2(const char *path, int anisotropic, synthetic_terms *manifest)
+static int write_h2_with_state_metadata(const char *path, int anisotropic, synthetic_terms *manifest,
+                                        const char *producer, const char *method, const char *state_label)
 {
     if (anisotropic && manifest) return 0;
     const double alpha = 1.5, a = 0.8, c = 10.0, k = alpha / c;
@@ -518,7 +520,7 @@ static int write_h2(const char *path, int anisotropic, synthetic_terms *manifest
     int ok = 1;
     if (manifest) {
         *manifest = balanced_terms(alpha, a, c);
-        ok = write_synthetic_manifest(fp, manifest, c);
+        ok = write_synthetic_manifest(fp, manifest, c, producer, method, state_label);
     }
     if (ok) ok = fprintf(fp,
         "<Number of Nuclei>\n2\n</Number of Nuclei>\n"
@@ -560,6 +562,12 @@ static int write_h2(const char *path, int anisotropic, synthetic_terms *manifest
     }
     if (ok) ok = fputs("</Quaternion Kramers Spinor Basis>\n", fp) >= 0;
     return fclose(fp) == 0 && ok;
+}
+
+static int write_h2(const char *path, int anisotropic, synthetic_terms *manifest)
+{
+    return write_h2_with_state_metadata(path, anisotropic, manifest,
+                                        "synthetic_test_fixture", "TEST_GAUSSIAN", "synthetic 4C state");
 }
 
 static int append_wfx_text(const char *path, const char *text)
@@ -636,6 +644,7 @@ static void check_zero_static_field_metadata(const char *path)
     static const char full_zero_field[] =
         "\n<External Electromagnetic Fields>\n"
         "0 0 0\n0 0 0\n0 0 0\n0 0 0\n</External Electromagnetic Fields>\n";
+    static const char unrelated_title[] = "\n<Title>Archived RT-TDDFT state mentioned in a title</Title>\n";
     static const char time_dependent_model[] = "\n<Model>\nRT-TDDFT final snapshot\n</Model>\n";
     static const char zero_time[] = "\n<Time>\n0\n</Time>\n";
     static const char nonzero_time[] = "\n<Time>\n0.125\n</Time>\n";
@@ -654,6 +663,20 @@ static void check_zero_static_field_metadata(const char *path)
         CHECK(base_ok, "evaluate the unannotated static point");
     }
     aim_wfx_4c_density_destroy(d_base);
+
+    CHECK(write_h2(path, 0, NULL) && append_wfx_text(path, unrelated_title) && append_wfx_text(path, zero_field),
+          "write static zero fields with unrelated archived RT/TD title text");
+    status = AIM_OK;
+    aim_wfx_4c_density *d_unrelated_text = aim_wfx_4c_density_load_state(path, 1, "DHF", &status);
+    CHECK(d_unrelated_text && status == AIM_OK && !d_unrelated_text->em_time_dependent_state,
+          "unrelated title text does not mark the selected static state time-dependent (%d)", status);
+    if (d_unrelated_text) {
+        CHECK(field_point_values(d_unrelated_text, zero, &nn_zero),
+              "unrelated RT/TD title text does not block a static zero-field point");
+        CHECK(base_ok && memcmp(base, zero, sizeof(base)) == 0 && nn_base == nn_zero,
+              "unrelated RT/TD title text leaves the static field unchanged");
+    }
+    aim_wfx_4c_density_destroy(d_unrelated_text);
 
     CHECK(write_h2(path, 0, NULL) && append_wfx_text(path, zero_field),
           "write the explicit six-zero E/B fixture");
@@ -756,6 +779,7 @@ static void check_zero_static_field_metadata(const char *path)
         aim_4c_field_plan_free(&plan);
     }
     aim_wfx_4c_density_destroy(d_td);
+
     if (aim_has_hdf5() && h5_path_len >= 0 && (size_t)h5_path_len < sizeof(h5_path)) {
         (void)remove(h5_path);
         CHECK(aim_wfx_to_h5(path, h5_path) == AIM_OK, "round-trip unframed RT/TD WFX to AIM-H5");
@@ -771,6 +795,38 @@ static void check_zero_static_field_metadata(const char *path)
         }
         aim_wfx_4c_density_destroy(d_td_h5);
         (void)remove(h5_path);
+    }
+
+    static const struct {
+        const char *producer;
+        const char *method;
+        const char *state_label;
+        const char *field_name;
+    } selected_td_states[] = {
+        {"RT-TDDFT solver", "TEST_GAUSSIAN", "selected static-name state", "producer"},
+        {"synthetic_test_fixture", "RT-TDDFT", "selected static-name state", "method"},
+        {"synthetic_test_fixture", "TEST_GAUSSIAN", "selected RT-TDDFT singleton", "state label"}
+    };
+    for (size_t i = 0; i < sizeof(selected_td_states) / sizeof(selected_td_states[0]); ++i) {
+        synthetic_terms td_manifest;
+        CHECK(write_h2_with_state_metadata(path, 0, &td_manifest,
+              selected_td_states[i].producer, selected_td_states[i].method, selected_td_states[i].state_label) &&
+              append_wfx_text(path, full_zero_field),
+              "write selected typed RT-TD singleton metadata in the %s field", selected_td_states[i].field_name);
+        status = AIM_OK;
+        aim_wfx_4c_density *d_td_identity = aim_wfx_4c_density_load_project_state(path, &status);
+        CHECK(d_td_identity && status == AIM_OK && d_td_identity->state_identity.identity_record_present &&
+              d_td_identity->state_identity.density_kind == AIM_WFX_DEFAULT_ORBITALS &&
+              d_td_identity->em_time_dependent_state,
+              "selected state identity carries typed primary density and RT-TD %s (%d)",
+              selected_td_states[i].field_name, status);
+        if (d_td_identity) {
+            aim_4c_field_plan plan = {0};
+            CHECK(aim_4c_field_plan_init(&plan, d_td_identity) == AIM_ERR_UNSUPPORTED,
+                  "selected typed RT-TD %s remains refused at zero fields/time", selected_td_states[i].field_name);
+            aim_4c_field_plan_free(&plan);
+        }
+        aim_wfx_4c_density_destroy(d_td_identity);
     }
 
     CHECK(write_h2(path, 0, NULL) && append_wfx_text(path, zero_field) &&
