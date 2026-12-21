@@ -111,6 +111,7 @@ AIM_INTERNAL int32_t aim_4c_field_workspace_init(aim_4c_field_workspace *work, c
     if (!work || !plan || !plan->density || work->plan) return AIM_ERR_ARG;
     int32_t rc = aim_4c_pair_transition_fields_init(plan->density->n_active_spinors, &work->fields);
     if (rc != AIM_OK) return rc;
+    aim_4c_pair_transition_fields_prepare_radial(&work->fields, plan->density);
     work->source_scratch = (double *)calloc((size_t)plan->source.n_scratch, sizeof(double));
     work->kinetic_scratch = (double *)calloc((size_t)plan->kinetic_scratch, sizeof(double));
     if (!work->source_scratch || !work->kinetic_scratch) {

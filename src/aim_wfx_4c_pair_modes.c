@@ -15,6 +15,8 @@
 #define AIM_4C_PAIR_E_CAP ((AIM_MAX_PRIM_L + 1) * (AIM_MAX_PRIM_L + 1) * (2 * AIM_MAX_PRIM_L + 2))
 #define AIM_4C_PAIR_MODE_MAX_DENSE_BYTES (64u * 1024u * 1024u)
 #define AIM_4C_PAIR_PREPARE_MAX_BYTES (32u * 1024u * 1024u)
+/* Optional point-specific storage is private to each worker; larger bases use the direct path. */
+#define AIM_4C_PAIR_RADIAL_WORKSPACE_MAX_BYTES (1u * 1024u * 1024u)
 
 /* The direct path borrows the last three MD rows from generator scratch. A
  * prepared pair owns a compact copy of those same rows, with the same order. */
@@ -46,6 +48,14 @@ typedef struct aim_4c_pair_kernel {
     double distance_source_hessian[3][3];
     double product_at_point;
 } aim_4c_pair_kernel;
+
+struct aim_4c_pair_radial_entry {
+    double p, center[3], T;
+    int32_t degree[3], lpair, layout_lpair;
+    size_t value_offset;
+    size_t radial_c_count, radial_r_count;
+    int32_t valid;
+};
 
 static aim_4c_pair_complex aim_4c_pair_complex_mul(aim_4c_pair_complex a, aim_4c_pair_complex b)
 {
@@ -473,31 +483,36 @@ static int32_t aim_4c_pair_product_build(
     return AIM_OK;
 }
 
-static int32_t aim_4c_pair_primitive_kernel(
-    const aim_prim_term *ta, const aim_prim_term *tb, const double xyz[3],
-    double ex[3][AIM_4C_PAIR_E_CAP], const aim_4c_pair_product *product, aim_4c_pair_kernel *out)
+static int32_t aim_4c_pair_radial_argument(
+    const aim_4c_pair_product *product, const double xyz[3], double X[3], double *T_out)
 {
-    if (!ta || !tb || !xyz || !out) return AIM_ERR_ARG;
-    aim_4c_pair_product direct;
-    if (!product) {
-        const int32_t rc = aim_4c_pair_product_build(ta, tb, ex, &direct);
-        if (rc != AIM_OK) return rc;
-        product = &direct;
-    }
+    if (!product || !xyz || !T_out) return AIM_ERR_ARG;
+    const double p = product->p;
+    double local_X[3];
+    double *vec = X ? X : local_X;
+    for (int k = 0; k < 3; ++k) vec[k] = product->center[k] - xyz[k];
+    const double T = p * (vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2]);
+    if (!isfinite(T)) return AIM_ERR_RANGE;
+    *T_out = T;
+    return AIM_OK;
+}
+
+static int32_t aim_4c_pair_primitive_radial(
+    const aim_4c_pair_product *product, const double xyz[3], double *rc, double *rk, double *T_out)
+{
+    if (!product || !xyz || !rc || !rk) return AIM_ERR_ARG;
     const double p = product->p;
     const int32_t lpair = product->lpair;
-    double X[3];
-    for (int k = 0; k < 3; ++k) X[k] = product->center[k] - xyz[k];
-    const double T = p * (X[0] * X[0] + X[1] * X[1] + X[2] * X[2]);
-    if (!isfinite(T)) return AIM_ERR_RANGE;
+    double X[3], T;
+    int32_t rc_status = aim_4c_pair_radial_argument(product, xyz, X, &T);
+    if (rc_status != AIM_OK) return rc_status;
+    if (T_out) *T_out = T;
 
     const int32_t l_c = lpair + 1;
     const int32_t l_r = lpair + 2;
     double boys[AIM_MAX_LPAIR + 3] = {0.0};
     double seed_c[AIM_MAX_LPAIR + 3];
     double seed_r[AIM_MAX_LPAIR + 3];
-    double rc[AIM_NTUV_MAX];
-    double rk[AIM_NTUV_MAX];
     aim_boys_vec(l_r, T, boys);
     double m2p = 1.0;
     const double pref_c = AIM_TWO_PI / p;
@@ -514,6 +529,15 @@ static int32_t aim_4c_pair_primitive_kernel(
     }
     aim_hermite_seeded_R(l_c, X[0], X[1], X[2], seed_c, rc);
     aim_hermite_seeded_R(l_r, X[0], X[1], X[2], seed_r, rk);
+
+    return AIM_OK;
+}
+
+static int32_t aim_4c_pair_primitive_kernel_apply(
+    const aim_prim_term *ta, const aim_prim_term *tb, const double xyz[3],
+    const aim_4c_pair_product *product, const double *rc, const double *rk, aim_4c_pair_kernel *out)
+{
+    if (!ta || !tb || !xyz || !product || !rc || !rk || !out) return AIM_ERR_ARG;
 
     memset(out, 0, sizeof(*out));
     out->product_at_point = aim_4c_pair_primitive_value(ta, xyz) * aim_4c_pair_primitive_value(tb, xyz);
@@ -550,6 +574,24 @@ static int32_t aim_4c_pair_primitive_kernel(
         }
     }
     return AIM_OK;
+}
+
+static int32_t aim_4c_pair_primitive_kernel(
+    const aim_prim_term *ta, const aim_prim_term *tb, const double xyz[3],
+    double ex[3][AIM_4C_PAIR_E_CAP], const aim_4c_pair_product *product, aim_4c_pair_kernel *out)
+{
+    if (!ta || !tb || !xyz || !out) return AIM_ERR_ARG;
+    aim_4c_pair_product direct;
+    if (!product) {
+        const int32_t rc = aim_4c_pair_product_build(ta, tb, ex, &direct);
+        if (rc != AIM_OK) return rc;
+        product = &direct;
+    }
+    double rc[AIM_NTUV_MAX];
+    double rk[AIM_NTUV_MAX];
+    int32_t status = aim_4c_pair_primitive_radial(product, xyz, rc, rk, NULL);
+    if (status != AIM_OK) return status;
+    return aim_4c_pair_primitive_kernel_apply(ta, tb, xyz, product, rc, rk, out);
 }
 
 static int32_t aim_4c_pair_coefficients_build(
@@ -978,7 +1020,9 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_fields_init(
     int32_t n_spinors, aim_4c_pair_transition_fields *fields_out)
 {
     if (!fields_out || n_spinors <= 0) return AIM_ERR_ARG;
-    if (fields_out->n_spinors != 0 || fields_out->values || fields_out->correction || fields_out->density)
+    if (fields_out->n_spinors != 0 || fields_out->values || fields_out->correction || fields_out->density ||
+        fields_out->radial_density || fields_out->radial_pairs || fields_out->radial_values ||
+        fields_out->radial_pair_count != 0u || fields_out->radial_value_count != 0u)
         return AIM_ERR_ARG;
     const size_t n = (size_t)n_spinors;
     if (n > SIZE_MAX / n) return AIM_ERR_RANGE;
@@ -998,12 +1042,115 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_fields_init(
     return AIM_OK;
 }
 
+static size_t aim_4c_pair_radial_tuv_count(int32_t order)
+{
+    const size_t a = (size_t)order + 1u;
+    const size_t b = (size_t)order + 2u;
+    const size_t c = (size_t)order + 3u;
+    return a * b * c / 6u;
+}
+
+static size_t aim_4c_pair_radial_index(size_t mu, size_t nu, size_t n_prims)
+{
+    /* Row mu starts after mu*n - mu*(mu-1)/2 entries; divide before multiplying. */
+    size_t a = mu;
+    size_t b = 2u * n_prims - mu + 1u;
+    if ((a & 1u) == 0u) a /= 2u;
+    else b /= 2u;
+    return a * b + (nu - mu);
+}
+
+static int aim_4c_pair_radial_pair_count(size_t n_prims, size_t *count_out)
+{
+    if (!count_out || n_prims == SIZE_MAX) return 0;
+    size_t a = n_prims, b = n_prims + 1u;
+    if ((a & 1u) == 0u) a /= 2u;
+    else b /= 2u;
+    if (b == 0u || a > SIZE_MAX / b) return 0;
+    *count_out = a * b;
+    return 1;
+}
+
+/* The Boys seeds and their Coulomb/Hessian R tables depend on the symmetric Gaussian product,
+ * while the ordered Hermite E rows and transition weights remain separate. Keep one compact R
+ * pair per unordered primitive pair in each worker; exceeding the byte cap simply leaves the
+ * exact direct evaluator in use. */
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_4c_pair_transition_fields_prepare_radial(
+    aim_4c_pair_transition_fields *fields, const aim_wfx_4c_density *density)
+{
+    if (!fields || !density || fields->n_spinors != density->n_active_spinors ||
+        !fields->values || !fields->correction || fields->radial_density || fields->radial_pairs ||
+        fields->radial_values || density->n_prims <= 1 || !density->terms) return;
+    const size_t n = (size_t)density->n_prims;
+    size_t pair_count = 0u;
+    if (!aim_4c_pair_radial_pair_count(n, &pair_count)) return;
+    if (pair_count > SIZE_MAX / sizeof(*fields->radial_pairs)) return;
+    const size_t pair_bytes = pair_count * sizeof(*fields->radial_pairs);
+    const size_t minimum_values_per_pair = aim_4c_pair_radial_tuv_count(1) +
+                                           aim_4c_pair_radial_tuv_count(2);
+    if (pair_bytes > AIM_4C_PAIR_RADIAL_WORKSPACE_MAX_BYTES ||
+        pair_count > (AIM_4C_PAIR_RADIAL_WORKSPACE_MAX_BYTES - pair_bytes) /
+                     (minimum_values_per_pair * sizeof(*fields->radial_values))) return;
+
+    size_t value_count = 0u;
+    for (int32_t mu = 0; mu < density->n_prims; ++mu) {
+        for (int32_t nu = mu; nu < density->n_prims; ++nu) {
+            int32_t lpair = 0;
+            for (int32_t axis = 0; axis < 3; ++axis) {
+                const int32_t la = density->terms[mu].exp_xyz[axis];
+                const int32_t lb = density->terms[nu].exp_xyz[axis];
+                if (la < 0 || lb < 0 || la > AIM_MAX_PRIM_L || lb > AIM_MAX_PRIM_L) return;
+                lpair += la + lb;
+            }
+            if (lpair + 2 > AIM_MAX_LPAIR + 1) return;
+            const size_t pair_values = aim_4c_pair_radial_tuv_count(lpair + 1) +
+                                       aim_4c_pair_radial_tuv_count(lpair + 2);
+            if (value_count > SIZE_MAX - pair_values) return;
+            value_count += pair_values;
+        }
+    }
+    if (value_count > SIZE_MAX / sizeof(*fields->radial_values)) return;
+    const size_t value_bytes = value_count * sizeof(*fields->radial_values);
+    if (pair_bytes > AIM_4C_PAIR_RADIAL_WORKSPACE_MAX_BYTES ||
+        value_bytes > AIM_4C_PAIR_RADIAL_WORKSPACE_MAX_BYTES - pair_bytes) return;
+
+    struct aim_4c_pair_radial_entry *pairs = (struct aim_4c_pair_radial_entry *)calloc(
+        pair_count, sizeof(*pairs));
+    double *values = (double *)malloc(value_bytes);
+    if (!pairs || !values) {
+        free(pairs);
+        free(values);
+        return;
+    }
+    size_t offset = 0u;
+    for (int32_t mu = 0; mu < density->n_prims; ++mu) {
+        for (int32_t nu = mu; nu < density->n_prims; ++nu) {
+            int32_t lpair = 0;
+            for (int32_t axis = 0; axis < 3; ++axis)
+                lpair += density->terms[mu].exp_xyz[axis] + density->terms[nu].exp_xyz[axis];
+            const size_t pair = aim_4c_pair_radial_index((size_t)mu, (size_t)nu, n);
+            pairs[pair].value_offset = offset;
+            pairs[pair].layout_lpair = lpair;
+            pairs[pair].radial_c_count = aim_4c_pair_radial_tuv_count(lpair + 1);
+            pairs[pair].radial_r_count = aim_4c_pair_radial_tuv_count(lpair + 2);
+            offset += pairs[pair].radial_c_count + pairs[pair].radial_r_count;
+        }
+    }
+    fields->radial_density = density;
+    fields->radial_pairs = pairs;
+    fields->radial_values = values;
+    fields->radial_pair_count = pair_count;
+    fields->radial_value_count = value_count;
+}
+
 AIM_INTERNAL AIM_MAYBE_UNUSED void aim_4c_pair_transition_fields_free(
     aim_4c_pair_transition_fields *fields)
 {
     if (!fields) return;
     free(fields->values);
     free(fields->correction);
+    free(fields->radial_pairs);
+    free(fields->radial_values);
     memset(fields, 0, sizeof(*fields));
 }
 
@@ -1023,6 +1170,28 @@ static int32_t aim_4c_pair_transition_matrix_hermitian(
         }
     }
     return AIM_OK;
+}
+
+static void aim_4c_pair_radial_signature_set(
+    struct aim_4c_pair_radial_entry *entry, const aim_4c_pair_product *product, double T)
+{
+    memcpy(&entry->p, &product->p, sizeof(entry->p));
+    memcpy(entry->center, product->center, sizeof(entry->center));
+    memcpy(&entry->T, &T, sizeof(entry->T));
+    memcpy(entry->degree, product->degree, sizeof(entry->degree));
+    entry->lpair = product->lpair;
+}
+
+static int aim_4c_pair_radial_signature_matches(
+    const struct aim_4c_pair_radial_entry *entry, const aim_4c_pair_product *product, const double xyz[3])
+{
+    double T = 0.0;
+    if (!entry->valid || aim_4c_pair_radial_argument(product, xyz, NULL, &T) != AIM_OK) return 0;
+    return entry->lpair == product->lpair &&
+        memcmp(&entry->p, &product->p, sizeof(entry->p)) == 0 &&
+        memcmp(entry->center, product->center, sizeof(entry->center)) == 0 &&
+        memcmp(&entry->T, &T, sizeof(entry->T)) == 0 &&
+        memcmp(entry->degree, product->degree, sizeof(entry->degree)) == 0;
 }
 
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_fields_at(
@@ -1046,6 +1215,13 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_fields_at(
         n2 * (size_t)AIM_4C_PAIR_TRANSITION_FIELD_COUNT > SIZE_MAX / sizeof(aim_4c_pair_complex))
         return AIM_ERR_RANGE;
     const size_t count = n2 * (size_t)AIM_4C_PAIR_TRANSITION_FIELD_COUNT;
+    const size_t m = (size_t)d->n_prims;
+    int radial_cache = 0;
+    size_t radial_pair_count = 0u;
+    if (aim_4c_pair_radial_pair_count(m, &radial_pair_count)) {
+        radial_cache = fields->radial_density == d && fields->radial_pairs && fields->radial_values &&
+                       fields->radial_pair_count == radial_pair_count && fields->radial_value_count != 0u;
+    }
     memset(fields->values, 0, count * sizeof(*fields->values));
     memset(fields->correction, 0, count * sizeof(*fields->correction));
     fields->density = NULL;
@@ -1061,7 +1237,50 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_fields_at(
             aim_4c_pair_kernel kernel;
             const size_t pair = (size_t)mu * (size_t)d->n_prims + (size_t)nu;
             const aim_4c_pair_product *product = cache ? &cache->products[pair].product : NULL;
-            rc = aim_4c_pair_primitive_kernel(&d->terms[mu], &d->terms[nu], xyz, e, product, &kernel);
+            if (radial_cache) {
+                aim_4c_pair_product direct_product;
+                if (!product) {
+                    rc = aim_4c_pair_product_build(&d->terms[mu], &d->terms[nu], e, &direct_product);
+                    if (rc != AIM_OK) return rc;
+                    product = &direct_product;
+                }
+                const size_t lo = (size_t)(mu <= nu ? mu : nu);
+                const size_t hi = (size_t)(mu <= nu ? nu : mu);
+                const size_t radial_pair = aim_4c_pair_radial_index(lo, hi, m);
+                struct aim_4c_pair_radial_entry *entry = &fields->radial_pairs[radial_pair];
+                const size_t radial_c_count = aim_4c_pair_radial_tuv_count(product->lpair + 1);
+                const size_t radial_r_count = aim_4c_pair_radial_tuv_count(product->lpair + 2);
+                const int radial_layout_ok = entry->layout_lpair == product->lpair &&
+                    entry->radial_c_count == radial_c_count && entry->radial_r_count == radial_r_count &&
+                    entry->value_offset <= fields->radial_value_count &&
+                    radial_c_count <= fields->radial_value_count - entry->value_offset &&
+                    radial_r_count <= fields->radial_value_count - entry->value_offset - radial_c_count;
+                if (mu <= nu && radial_layout_ok) {
+                    double *radial_c = fields->radial_values + entry->value_offset;
+                    double *radial_r = radial_c + radial_c_count;
+                    entry->valid = 0;
+                    double T = 0.0;
+                    rc = aim_4c_pair_primitive_radial(product, xyz, radial_c, radial_r, &T);
+                    if (rc == AIM_OK) {
+                        aim_4c_pair_radial_signature_set(entry, product, T);
+                        entry->valid = 1;
+                    }
+                    if (rc == AIM_OK)
+                        rc = aim_4c_pair_primitive_kernel_apply(
+                            &d->terms[mu], &d->terms[nu], xyz, product, radial_c, radial_r, &kernel);
+                } else if (mu > nu && radial_layout_ok &&
+                           aim_4c_pair_radial_signature_matches(entry, product, xyz)) {
+                    double *radial_c = fields->radial_values + entry->value_offset;
+                    double *radial_r = radial_c + radial_c_count;
+                    rc = aim_4c_pair_primitive_kernel_apply(
+                        &d->terms[mu], &d->terms[nu], xyz, product, radial_c, radial_r, &kernel);
+                } else {
+                    rc = aim_4c_pair_primitive_kernel(
+                        &d->terms[mu], &d->terms[nu], xyz, e, product, &kernel);
+                }
+            } else {
+                rc = aim_4c_pair_primitive_kernel(&d->terms[mu], &d->terms[nu], xyz, e, product, &kernel);
+            }
             if (rc != AIM_OK) return rc;
             for (int32_t p = 0; p < d->n_active_spinors; ++p) {
                 for (int32_t q = 0; q < d->n_active_spinors; ++q) {

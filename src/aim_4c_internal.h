@@ -249,14 +249,22 @@ enum {
     AIM_4C_PAIR_TRANSITION_FIELD_COUNT = 18
 };
 
+struct aim_4c_pair_radial_entry;
+
 /* Reusable point workspace. `values` and `correction` each store 18 row-major complex n x n
  * transition matrices in the order above. After accumulation the contract reuses correction
- * as scratch. One workspace belongs to one caller/thread. */
+ * as scratch. The optional radial pair cache is private to this workspace and is recomputed at
+ * every point. One workspace belongs to one caller/thread. */
 typedef struct aim_4c_pair_transition_fields {
     const aim_wfx_4c_density *density;
     int32_t n_spinors;
     aim_4c_pair_complex *values;
     aim_4c_pair_complex *correction;
+    const aim_wfx_4c_density *radial_density;
+    struct aim_4c_pair_radial_entry *radial_pairs;
+    double *radial_values;
+    size_t radial_pair_count;
+    size_t radial_value_count;
 } aim_4c_pair_transition_fields;
 
 /* One real source mode and its exact free-space Coulomb convolutions at a point. The electric
@@ -610,6 +618,8 @@ AIM_INTERNAL AIM_MAYBE_UNUSED void aim_4c_pair_transition_basis_free(
  * reused for points from the same density after a successful basis build. */
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_fields_init(
     int32_t n_spinors, aim_4c_pair_transition_fields *fields_out);
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_4c_pair_transition_fields_prepare_radial(
+    aim_4c_pair_transition_fields *fields, const aim_wfx_4c_density *density);
 AIM_INTERNAL AIM_MAYBE_UNUSED void aim_4c_pair_transition_fields_free(
     aim_4c_pair_transition_fields *fields);
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_fields_at(

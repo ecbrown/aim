@@ -90,7 +90,8 @@ static double dot3(const double a[3], const double b[3])
 /* Compare every complex transition matrix, including the electric derivative,
  * curl, divergence and distance Hessian contraction, before the field contract
  * borrows the Kahan corrections as scratch. A tiny budget forces the direct path. */
-static void check_pair_preparation(const aim_wfx_4c_density *d, const aim_4c_bie_engine *eng)
+static void check_pair_preparation(const aim_wfx_4c_density *d, const aim_4c_bie_engine *eng,
+                                   int radial_cache)
 {
     aim_4c_pair_transition_basis direct = {0}, prepared = {0};
     aim_4c_pair_transition_fields a = {0}, b = {0};
@@ -104,6 +105,12 @@ static void check_pair_preparation(const aim_wfx_4c_density *d, const aim_4c_bie
     aim_4c_pair_transition_basis_prepare(&prepared, SIZE_MAX);
     CHECK(!direct.prepared && prepared.prepared, "tiny and ordinary preparation budgets select distinct paths");
     if (direct.prepared || !prepared.prepared) goto done;
+    if (radial_cache) {
+        aim_4c_pair_transition_fields_prepare_radial(&b, d);
+        CHECK(b.radial_density == d && b.radial_pairs && b.radial_values,
+              "nonzero-pair fixture prepares the bounded per-worker radial cache");
+        if (b.radial_density != d || !b.radial_pairs || !b.radial_values) goto done;
+    }
     const size_t n = (size_t)d->n_active_spinors;
     const size_t bytes = (size_t)AIM_4C_PAIR_TRANSITION_FIELD_COUNT * n * n * sizeof(*a.values);
     const double tilt[3] = {0.013, -0.021, 0.034}, far[3] = {3.0, -7.0, 120.0};
@@ -125,7 +132,12 @@ static void check_pair_preparation(const aim_wfx_4c_density *d, const aim_4c_bie
             rc = aim_4c_pair_transition_field_contract(eng, &a, &x);
             if (rc == AIM_OK) rc = aim_4c_pair_transition_field_contract(eng, &b, &y);
             CHECK(rc == AIM_OK, "direct and prepared C/G/R/B contractions at point %zu (%d)", k, rc);
-            if (rc == AIM_OK) check_field_result_parity(&x, &y, 0.0);
+            if (rc == AIM_OK) {
+                check_field_result_parity(&x, &y, 0.0);
+                if (radial_cache && k == 1u)
+                    CHECK(x.coulomb.endpoint != 0.0,
+                          "radial-cache parity covers a nonzero electron-pair contraction");
+            }
         }
     }
 done:
@@ -258,11 +270,11 @@ static void test_one_electron_analytic_fields(void)
     /* Reuse the same density address only after every previous basis has
      * been destroyed. The new state has a displaced Cartesian d primitive
      * and a changed small-component sign. */
-    check_pair_preparation(&d, NULL);
+    check_pair_preparation(&d, NULL, 0);
     terms[1].center[2] = 0.24;
     terms[1].exp_xyz[0] = 2;
     c_re[1] = -small;
-    check_pair_preparation(&d, NULL);
+    check_pair_preparation(&d, NULL, 0);
 }
 
 static void test_loaded_one_electron_zero_pair(void)
@@ -274,7 +286,7 @@ static void test_loaded_one_electron_zero_pair(void)
     aim_wfx_4c_density *d = aim_wfx_4c_density_load_state(path, 1, "CI_UNRELAXED", &status);
     CHECK(d != NULL && status == AIM_OK, "parsed one-electron spinor loads (%d)", status);
     if (!d) { remove(path); return; }
-    check_pair_preparation(d, NULL);
+    check_pair_preparation(d, NULL, 0);
     aim_4c_pair_mode_basis basis = {0};
     int32_t rc = aim_4c_pair_mode_basis_build(d, &basis);
     CHECK(rc == AIM_OK, "parsed one-electron mode basis builds (%d)", rc);
@@ -508,7 +520,7 @@ static void test_two_electron_state(void)
     CHECK(rc == AIM_OK, "direct pair contraction engine builds (%d)", rc);
     if (rc != AIM_OK) goto done;
     engine_ready = 1;
-    check_pair_preparation(d, &eng);
+    check_pair_preparation(d, &eng, 1);
     CHECK(d->n_active_spinors == 2, "two-electron reference has two active spinors");
     if (d->n_active_spinors == 2) {
         check_close("determinant direct cross-mode weight", basis.ordered_pair_weights[1], 1.0, 0.0);
