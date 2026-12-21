@@ -188,11 +188,11 @@ def geometry_auto_basis(z):
 
 
 def read_o2_c1_seed(path):
-    """Load the test-only independent PySCF C1 occupied-state seed fixture."""
+    """Load the test-only independent PySCF C1 stationary-state fixture."""
     lines = [line.split() for line in Path(path).read_text(encoding="utf-8").splitlines()
              if line.strip() and not line.lstrip().startswith("#")]
-    if len(lines) != 34 or lines[0] != ["pyscf", "2.15.1"] or lines[1] != ["dimensions", "30", "30"]:
-        raise RuntimeError("O2 C1 reference seed requires the pinned 2.15.1 30-AO fixture")
+    if len(lines) != 34 or len(lines[0]) != 2 or lines[0][0] != "pyscf" or lines[1] != ["dimensions", "30", "30"]:
+        raise RuntimeError("O2 C1 reference seed requires a 30-AO PySCF fixture")
     if lines[3] != ["coefficients"]:
         raise RuntimeError("O2 C1 reference seed has no coefficient block")
     occupations = np.asarray([float(x) for x in lines[2][1:]], dtype=np.float64)
@@ -202,58 +202,45 @@ def read_o2_c1_seed(path):
     coefficients = np.asarray([[float(x) for x in row] for row in lines[4:]], dtype=np.float64)
     if coefficients.shape != (30, 30) or not np.all(np.isfinite(coefficients)):
         raise RuntimeError("O2 C1 reference seed coefficient dimensions or values are invalid")
-    return coefficients, occupations
+    return coefficients, occupations, lines[0][1]
 
 
-def occupied_projector_defect(overlap, coeff_a, occ_a, coeff_b, occ_b, spin):
-    if spin == "alpha":
-        idx_a = np.flatnonzero(np.asarray(occ_a) > 0.5)
-        idx_b = np.flatnonzero(np.asarray(occ_b) > 0.5)
-    else:
-        idx_a = np.flatnonzero(np.asarray(occ_a) > 1.5)
-        idx_b = np.flatnonzero(np.asarray(occ_b) > 1.5)
-    if len(idx_a) != len(idx_b):
-        return float("inf")
-    ov = coeff_a[:, idx_a].T @ overlap @ coeff_b[:, idx_b]
-    return math.sqrt(max(0.0, float(len(idx_a) - np.sum(ov * ov))))
-
-
-def solve_o2_c1_seed(mol, path):
-    """Reoptimize the independent C1 seed and require its full quality gates."""
+def evaluate_o2_c1_seed(mol, path):
+    """Recompute the independent stationary C1 seed's energy and certificates."""
     from pyscf import scf
     from pyscf.scf import stability
 
-    if pyscf.__version__ != "2.15.1" or mol.symmetry or mol.cart or mol.nbas != 14 or mol.nao_nr() != 30:
-        raise RuntimeError("O2 C1 seed requires the 2.15.1 C1 spherical 14-shell/30-AO automatic basis")
-    coeff_seed, occ_seed = read_o2_c1_seed(path)
+    if mol.symmetry or mol.cart or mol.nbas != 14 or mol.nao_nr() != 30:
+        raise RuntimeError("O2 C1 seed requires the C1 spherical 14-shell/30-AO automatic basis")
+    coeff_seed, occ_seed, seed_version = read_o2_c1_seed(path)
     overlap = mol.intor_symmetric("int1e_ovlp")
     orth_error = float(np.max(np.abs(coeff_seed.T @ overlap @ coeff_seed - np.eye(30))))
     if not math.isfinite(orth_error) or orth_error > 1e-8:
-        raise RuntimeError("O2 C1 seed does not use this exact PySCF AO overlap/order")
+        raise RuntimeError("O2 C1 seed is not orthonormal in this exact PySCF AO overlap/order")
 
     mf = scf.ROHF(mol)
-    mf.conv_tol = 1e-12
-    mf.conv_tol_grad = 1e-10
-    mf.max_cycle = 100
-    mf = mf.newton()
-    energy = float(mf.kernel(mo_coeff=coeff_seed, mo_occ=occ_seed))
-    gradient = np.asarray(mf.get_grad(mf.mo_coeff, mf.mo_occ), dtype=np.float64)
+    mf.verbose = 0
+    dm = mf.make_rdm1(coeff_seed, occ_seed)
+    h1e = mf.get_hcore(mol)
+    vhf = mf.get_veff(mol, dm)
+    fock = mf.get_fock(h1e, overlap, vhf, dm, level_shift_factor=0)
+    energy = float(mf.energy_tot(dm, h1e, vhf))
+    gradient = np.asarray(mf.get_grad(coeff_seed, occ_seed, fock), dtype=np.float64)
     gradient_max = float(np.max(np.abs(gradient))) if gradient.size else 0.0
-    if not mf.converged or not math.isfinite(energy) or not math.isfinite(gradient_max) or gradient_max > 1e-10:
-        raise RuntimeError("O2 C1 seeded PySCF Newton reoptimization did not converge to the analytic-gradient gate")
-    if not np.array_equal(np.asarray(mf.mo_occ), occ_seed):
-        raise RuntimeError("O2 C1 seeded PySCF Newton reoptimization changed integer occupations")
-
-    alpha_defect = occupied_projector_defect(overlap, coeff_seed, occ_seed, mf.mo_coeff, mf.mo_occ, "alpha")
-    beta_defect = occupied_projector_defect(overlap, coeff_seed, occ_seed, mf.mo_coeff, mf.mo_occ, "beta")
-    if alpha_defect > 1e-7 or beta_defect > 1e-7:
-        raise RuntimeError("O2 C1 seeded PySCF Newton reoptimization changed the reference occupied projectors")
+    if not math.isfinite(energy) or not math.isfinite(gradient_max) or gradient_max > 1e-10:
+        raise RuntimeError("O2 C1 stationary PySCF seed failed the analytic-gradient gate")
+    if not np.array_equal(occ_seed, np.asarray([2.0] * 7 + [1.0] * 2 + [0.0] * 21)):
+        raise RuntimeError("O2 C1 stationary PySCF seed changed integer occupations")
+    mf.mo_coeff = coeff_seed
+    mf.mo_occ = occ_seed
+    mf.mo_energy = np.diag(coeff_seed.T @ fock @ coeff_seed)
+    mf.e_tot = energy
     _, internally_stable = stability.rohf_internal(
-        mf.undo_newton(), with_symmetry=False, return_status=True, verbose=0, tol=1e-8)
+        mf, with_symmetry=False, return_status=True, verbose=0, tol=1e-8)
     if not internally_stable:
         raise RuntimeError("O2 C1 seeded PySCF root is internally unstable")
-    return {"energy": energy, "gradient_max": gradient_max,
-            "alpha_projector_defect": alpha_defect, "beta_projector_defect": beta_defect}
+    return {"energy": energy, "gradient_max": gradient_max, "internal_stable": True,
+            "overlap_error": orth_error, "source_pyscf_version": seed_version}
 
 
 def analytic_density(n, k):
@@ -284,13 +271,14 @@ def emit_scf(path):
             if name == "O2":
                 if best_standard is None:
                     raise RuntimeError("no standard O2 ROHF guess converged")
-                seed = solve_o2_c1_seed(mol, seed_path)
+                seed = evaluate_o2_c1_seed(mol, seed_path)
                 best = min(best_standard, seed["energy"])
                 fh.write("# O2 unseeded standard-guess minimum (historical D2h core-H state): %.15f Ha\n" %
                          best_standard)
-                fh.write("# O2 independent C1 seed: converged, internally stable; gradient %.3e; AO projector defects %.3e/%.3e\n" %
-                         (seed["gradient_max"], seed["alpha_projector_defect"], seed["beta_projector_defect"]))
-                print("O2 standard", best_standard, "C1 seed", seed["energy"], "selected", best, flush=True)
+                fh.write("# O2 independent C1 stationary fixture: direct energy/gradient/stability; gradient %.3e; overlap error %.3e\n" %
+                         (seed["gradient_max"], seed["overlap_error"]))
+                print("O2 standard", best_standard, "C1 direct", seed["energy"],
+                      "gradient", seed["gradient_max"], "stable", seed["internal_stable"], "selected", best, flush=True)
             elif best is not None:
                 print(name, best, flush=True)
             if best is None:

@@ -302,10 +302,11 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      to $8.5\times10^{-8}$ and zero, respectively. The older D2h core-H root at $-138.927878766466847\,E_h$ is a distinct,
      internally unstable state. The unseeded C1 instability-correction path and a subsequent Newton refinement did not meet
      the convergence gate. The test reference generator therefore preserves the standard guesses and their historical
-     D2h energy separately, then reoptimizes the test-only PySCF C1 orbital fixture and requires convergence, the analytic
-     gradient and occupied-projector checks, and internal stability before writing the LOWEST reference. This fixture is
-     not used by production. PySCF 2.15.1 has no external stability calculation; the native exact unrestricted Hessian for
-     the ordinary C1 state remains unclassified.
+     D2h energy separately. Its test-only PySCF C1 fixture was independently converged in the unnormalized spherical AO
+     convention, then transformed by analytic cross-overlap into the generator's default normalized AO convention.
+     Codegen directly recomputes its energy, analytic orbital gradient, and internal stability in that exact generator
+     basis; it does not claim an iterative reoptimization. The fixture is not used by production. PySCF 2.15.1 has no
+     external stability calculation; the native exact unrestricted Hessian for the ordinary C1 state remains unclassified.
      In the legacy root-search initializer, a closed-shell core-Hamiltonian cutoff can fall inside a degenerate (benzene,
      $9\times10^{-15}$ apart) or nearly degenerate (hexane, two orbitals of different irreps of $C_{2h}$ $10^{-6}$ apart)
      set. While its orbital gradient is above $10^{-4}$, the electrons of the set that the cutoff splits are shared by all
