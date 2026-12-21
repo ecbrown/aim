@@ -2782,11 +2782,14 @@ add_executable(test_gasscf_sym_c tests/test_gasscf_sym.c)
 target_link_libraries(test_gasscf_sym_c PRIVATE aim_static)
 target_include_directories(test_gasscf_sym_c PRIVATE src)
 aim_apply_c_flags(test_gasscf_sym_c FALSE)
-foreach(_aim_gasscf_sym_case water ethylene ethylene_noisy n2 n2_66 o2 ch2 oh_pi methane_ras ch3_default ch3_converged subgroup_catalog honest constraint_io ci_model projection_error action_tolerance)
+foreach(_aim_gasscf_sym_case ethylene ethylene_noisy n2 n2_66 o2 ch2 oh_pi methane_ras ch3_default ch3_converged subgroup_catalog honest constraint_io ci_model projection_error action_tolerance)
   add_test(NAME c_gasscf_sym_${_aim_gasscf_sym_case} COMMAND test_gasscf_sym_c ${_aim_gasscf_sym_case})
   list(APPEND AIM_GASSCF_SYM_TESTS c_gasscf_sym_${_aim_gasscf_sym_case})
 endforeach()
 unset(_aim_gasscf_sym_case)
+add_test(NAME c_gasscf_sym_water_full_valence_sto3g
+  COMMAND test_gasscf_sym_c water_full_valence_sto3g)
+list(APPEND AIM_GASSCF_SYM_TESTS c_gasscf_sym_water_full_valence_sto3g)
 
 # 9d1. Full finite point-group representation algebra (src/aim_sym_rep.c): generate all real irreps from the certified
 #      multiplication table and faithful spatial-vector action; exercise partner projectors, streamed CI action and RDM
