@@ -1,0 +1,474 @@
+// Copyright (C) 2026 Eric C. Brown
+[[sec-regional-energy-response]]
+== Regional energies and atomic response
+
+[[sec-closure]]
+=== Regional observables and closure
+
+A basin is useful when its properties can be compared with the corresponding molecular observable of the same state. The electron population and its raw closure are
+
+[stem]
+++++
+N(\Omega_A)=\int_{\Omega_A}\rho\,dV,
+\qquad \Delta N=\sum_A N(\Omega_A)-N_{\mathrm{state}}.
+++++
+
+An energy or response requires its own operator and the appropriate state data. Keep the regional sum, independently evaluated molecular expectation, and any native reference as separate quantities. The residual measures numerical closure and coverage. It is never absorbed into an atomic value by a population or energy rescaling.
+
+[[sec-punctured-maxwell-bie]]
+=== Punctured Maxwell: assigning field energy to a basin
+
+The basin interaction energy (BIE) assigns electrostatic field energy to the regions selected by an AIM partition. For a scalar stationary state, those regions are the density-gradient basins: on each regular interatomic surface, latexmath:[\nabla\rho\cdot\mathbf n_A=0]. This selector condition and the field-energy assignment answer different questions. The first-principles derivation motivates the boundary condition under its stated variational and regularity assumptions; the Green identity below derives how a Coulomb field energy can be assigned after the basins have been specified. The numerical calculation establishes the state, operator, topology, field coverage and raw closure separately.
+
+This section follows the Gaussian Hartree atomic-unit signs in `CONVENTIONS.md`, Section 3, “Units, Fundamental Constants, Signs, & Punctured-Maxwell `BIE`.” In particular, the electron density is a positive number density, while its charge density is negative.
+
+==== The scalar field identity
+
+Let latexmath:[\rho_n(\mathbf r)=\sum_C Z_C\delta(\mathbf r-\mathbf R_C)] be the nuclear charge density and latexmath:[\rho_e=-\rho] the electronic charge density. The mean total charge density is latexmath:[\rho_{\mathrm{tot}}=\rho_n+\rho_e]. Its electrostatic potential and field obey
+
+[stem]
+++++
+-\nabla^2\varphi=4\pi\rho_{\mathrm{tot}},
+\qquad
+\mathbf E=-\nabla\varphi,
+\qquad
+\nabla\cdot\mathbf E=4\pi\rho_{\mathrm{tot}}.
+++++
+
+The product rule turns the field energy into a source term plus a boundary term:
+
+[stem]
+++++
+\nabla\cdot(\varphi\mathbf E)
+=-\lvert\mathbf E\rvert^2+4\pi\rho_{\mathrm{tot}}\varphi,
+\qquad
+\frac{\lvert\mathbf E\rvert^2}{8\pi}
+=\frac12\rho_{\mathrm{tot}}\varphi
+-\frac{1}{8\pi}\nabla\cdot(\varphi\mathbf E).
+++++
+
+For a region latexmath:[D] with outward normal latexmath:[\mathbf n], the divergence theorem gives
+
+[stem]
+++++
+\frac{1}{8\pi}\int_D\lvert\mathbf E\rvert^2\,d^3\mathbf r
+=\frac12\int_D\rho_{\mathrm{tot}}\varphi\,d^3\mathbf r
+-\frac{1}{8\pi}\oint_{\partial D}\varphi\,\mathbf E\cdot\mathbf n\,dS.
+++++
+
+On all space with decaying fields, the outer surface term vanishes. For point charges, the self terms must first be removed by the punctured limit below; the remaining source integral gives the familiar Coulomb interaction energy. A finite basin has an interatomic surface and usually a nonzero field flux there. Therefore the regional source allocation and the field energy inside the basin need not be equal.
+
+==== Remove a point nucleus before taking the basin limit
+
+A point nucleus has a field proportional to latexmath:[r_A^{-2}], so its squared field has a nonintegrable latexmath:[r_A^{-4}] singularity. The regional integral is defined by first removing a small ball around nucleus latexmath:[A]:
+
+[stem]
+++++
+D_{A,\epsilon}=\Omega_A\setminus B_\epsilon(\mathbf R_A),
+\qquad
+\mathbf E_{\mathrm{reg},A}
+=\sum_{B\ne A}\mathbf E_B^{\mathrm{nuc}}+\mathbf E_e.
+++++
+
+On this punctured basin, subtract the squared self field of nucleus latexmath:[A] before taking latexmath:[\epsilon\to0^+]:
+
+[stem]
+++++
+\lvert\mathbf E_A^{\mathrm{nuc}}+\mathbf E_{\mathrm{reg},A}\rvert^2
+-\lvert\mathbf E_A^{\mathrm{nuc}}\rvert^2
+=2\mathbf E_A^{\mathrm{nuc}}\cdot\mathbf E_{\mathrm{reg},A}
++\lvert\mathbf E_{\mathrm{reg},A}\rvert^2.
+++++
+
+For distinct point nuclei and a regular electronic field at latexmath:[\mathbf R_A], the remaining cross term grows no faster than latexmath:[r_A^{-2}]. Its integral is finite because a spherical shell contributes a volume factor proportional to latexmath:[r_A^2\,dr_A]. The hole is still part of the Green calculation: its normal points into the removed ball, latexmath:[\mathbf n_{\mathrm{inner}}=-\hat{\mathbf r}_A]. After the nuclear self field has been removed, its limiting Green term is
+
+[stem]
+++++
+-\frac{1}{8\pi}\lim_{\epsilon\to0^+}
+\oint_{\partial B_\epsilon(\mathbf R_A)}
+\varphi_{\mathrm{reg}}\,\mathbf E_A^{\mathrm{nuc}}\cdot\mathbf n_{\mathrm{inner}}\,dS
+=+\frac12 Z_A\varphi_{\mathrm{reg}}(\mathbf R_A).
+++++
+
+This finite endpoint is why simply deleting the nucleus and then applying an unpunctured regional identity would give the wrong answer. A finite Gaussian nucleus has no point singularity or inner-sphere limit, but its declared self field is still removed from the field-energy integrand.
+
+==== The BIE field integrand and the state-specific pair density
+
+After the nuclear self fields are removed, the scalar field term in basin latexmath:[\Omega_A] is
+
+[stem]
+++++
+V_{\mathrm{BIE}}(\Omega_A)
+=\frac{1}{8\pi}\int_{\Omega_A}\left[
+2\mathbf E_A^{\mathrm{nuc}}\cdot\mathbf E_{\mathrm{reg},A}
++\lvert\mathbf E_{\mathrm{reg},A}\rvert^2
+-\sum_{B\ne A}\lvert\mathbf E_B^{\mathrm{nuc}}\rvert^2
++\sum_\nu\lambda_\nu\lvert\mathbf E_\nu\rvert^2
+\right]d^3\mathbf r,
+\qquad
+E_{\mathrm{BIE}}(\Omega_A)=T(\Omega_A)+V_{\mathrm{BIE}}(\Omega_A).
+++++
+
+The last term carries the exchange-and-correlation part of the electronic pair density. For a selected state, the ordered, spin-summed two-electron density latexmath:[\rho_2] is a contraction of that state's two-particle reduced density matrix (2-RDM), not a property determined by its one-electron density alone. In the convention latexmath:[\int\rho=N] and latexmath:[\iint\rho_2=N(N-1)], define
+
+[stem]
+++++
+\rho_{\mathrm{xc}}(\mathbf r_1,\mathbf r_2)
+=\rho_2(\mathbf r_1,\mathbf r_2)
+-\rho(\mathbf r_1)\rho(\mathbf r_2)
+=\sum_\nu\lambda_\nu g_\nu(\mathbf r_1)g_\nu^*(\mathbf r_2),
+\qquad
+\varphi_\nu^+(\mathbf r)
+=\int\frac{g_\nu(\mathbf r')}{\lvert\mathbf r-\mathbf r'\rvert}\,d^3\mathbf r',
+\qquad
+\mathbf E_\nu=-\nabla\varphi_\nu^+.
+++++
+
+The signed weights latexmath:[\lambda_\nu] and mode functions come from the state-specific exchange-correlation pair density, and the mode fields use the positive-source potential convention above. Their signed field energy is added to the mean Coulomb field after the bare nuclear self squares have been removed. A determinant can provide its determinant pair density. A correlated state needs its matching 2-RDM and orbital/state mapping. If that pair information is missing or incomplete, the exchange-correlation BIE channel is unavailable; multiplying two one-electron densities is only the Hartree part and does not recover exchange or correlation.
+
+==== Boundary flux, source allocation and molecular closure
+
+Applying the Green identity to each punctured basin yields a regional source-energy expression plus an oriented surface correction. With the potential and field channels of `CONVENTIONS.md`, define
+
+[stem]
+++++
+\Delta V_{\mathrm{surf}}(\Omega_A)
+=\frac{1}{8\pi}\oint_{\partial\Omega_A}\mathbf F_V\cdot\mathbf n_A\,dS,
+\qquad
+\mathbf F_V
+=\varphi_{\mathrm{tot}}\mathbf E_{\mathrm{tot}}
+-\sum_C\varphi_C^{\mathrm{nuc}}\mathbf E_C^{\mathrm{nuc}}
++\sum_\nu\lambda_\nu\varphi_\nu^+\mathbf E_\nu.
+++++
+
+The subscript on latexmath:[\mathbf F_V] distinguishes this potential-energy surface term from the matter dilation flux defined in <<sec-first-principles>>. For matching source, kinetic and nuclear-pair assignments, the scalar bridge is
+
+[stem]
+++++
+V_{\mathrm{BIE}}(\Omega_A)
+=V_{\mathrm{pot}}(\Omega_A)-\Delta V_{\mathrm{surf}}(\Omega_A).
+++++
+
+Here latexmath:[V_{\mathrm{pot}}] is the corresponding source-based potential allocation, not an additional correction to be added to the field integral. The basin surface term need not vanish. In a polar bond, for example, the density gradient can be tangent to the interatomic surface while the electric field has a normal component. The zero-flux selector condition is latexmath:[\nabla\rho\cdot\mathbf n_A=0]; it does not imply latexmath:[\mathbf E\cdot\mathbf n_A=0]. The field that crosses the surface is accounted for by latexmath:[\Delta V_{\mathrm{surf}}], rather than discarded.
+
+For a finite partition of space, each shared basin surface has opposite outward normals in its two neighboring basins. Its oriented flux therefore cancels in the sum. The puncture limits are retained with their signs, and an outer boundary must either be taken to infinity with adequate decay or included explicitly. Under the declared Born–Oppenheimer charge model, the exact regional field energies then sum to the molecular energy:
+
+[stem]
+++++
+\sum_A E_{\mathrm{BIE}}(\Omega_A)=E_{\mathrm{BO}}.
+++++
+
+Numerical calculations report the raw component and closure residuals; they do not force closure by rescaling a basin row.
+
+==== Stationary four-component fields: The instantaneous relativistic operators
+
+For a field-free stationary four-component state on a named instantaneous spatial slice, the field channels must match the Hamiltonian that produced the state. The one-body kinetic term is the signed, rest-subtracted Dirac expectation
+
+[stem]
+++++
+T_D(\Omega_A)
+=\left\langle c\boldsymbol\alpha\cdot\mathbf p
++(\beta-I)c^2\right\rangle_{\Omega_A}.
+++++
+
+It is retained as signed; it is not clipped to be positive. The value of latexmath:[c], the selected state and the native operator metadata must agree with the source. In the instantaneous DC, DCG and DCB cases, the field-energy bookkeeping is respectively
+
+[stem]
+++++
+E_{\mathrm{DC}}(\Omega_A)
+=T_D(\Omega_A)+V_{ne}(\Omega_A)+V_{nn}(\Omega_A)+V_C(\Omega_A),
+\qquad
+E_{\mathrm{DCG}}(\Omega_A)=E_{\mathrm{DC}}(\Omega_A)+V_G(\Omega_A),
+\qquad
+E_{\mathrm{DCB}}(\Omega_A)
+=E_{\mathrm{DC}}(\Omega_A)+V_G(\Omega_A)+V_R(\Omega_A).
+++++
+
+Here latexmath:[V_C] is the Coulomb pair-field channel, latexmath:[V_G] the Gaunt current channel, and latexmath:[V_R] the instantaneous Breit retardation channel. These are signed expectations. For the transition-field representative in `CONVENTIONS.md`, the current source of mode latexmath:[a] is latexmath:[\mathbf s_a=-\psi_a^\dagger\boldsymbol\alpha\psi_a]; its Coulomb, vector-potential, magnetic and longitudinal fields are latexmath:[\phi_a=(1/r)*f_a], latexmath:[\mathbf E_a=-\nabla\phi_a], latexmath:[\mathbf u_a=(1/r)*\mathbf s_a], latexmath:[\mathbf b_a=\nabla\times\mathbf u_a] and latexmath:[d_a=\nabla\cdot\mathbf u_a]. The retardation kernel also uses latexmath:[\boldsymbol\ell_a=\tfrac12(\nabla\nabla r)*\mathbf s_a]. The real, signed, symmetric weights latexmath:[W_{ab}] are contractions of the selected state's pair density in this transition basis. Its endpoint densities latexmath:[Q_X], field densities latexmath:[U_X] and flux vectors latexmath:[\mathbf F_X] are linked by Green identities; the nuclear attraction and nuclear-pair terms remain separately named.
+
+[stem]
+++++
+Q_C=\frac12\sum_{ab}W_{ab}f_a\phi_b,
+\qquad
+U_C=\frac{1}{8\pi}\sum_{ab}W_{ab}\mathbf E_a\cdot\mathbf E_b,
+\qquad
+\mathbf F_C=\sum_{ab}W_{ab}\phi_a\mathbf E_b.
+++++
+
+[stem]
+++++
+Q_G=-\frac12\sum_{ab}W_{ab}\mathbf s_a\cdot\mathbf u_b,
+\qquad
+U_G=-\frac{1}{8\pi}\sum_{ab}W_{ab}
+\left(\mathbf b_a\cdot\mathbf b_b+d_ad_b\right),
+\qquad
+\mathbf F_G=\sum_{ab}W_{ab}\left(d_a\mathbf u_b+\mathbf u_b\times\mathbf b_a\right).
+++++
+
+[stem]
+++++
+Q_R=+\frac12\sum_{ab}W_{ab}\mathbf s_a\cdot\boldsymbol\ell_b,
+\qquad
+U_R=+\frac{1}{8\pi}\sum_{ab}W_{ab}d_ad_b,
+\qquad
+\mathbf F_R=-\sum_{ab}W_{ab}
+\left(d_a\boldsymbol\ell_b+\boldsymbol\ell_b\times\mathbf b_a\right).
+++++
+
+[stem]
+++++
+U_B=U_G+U_R
+=-\frac{1}{8\pi}\sum_{ab}W_{ab}\mathbf b_a\cdot\mathbf b_b,
+\qquad
+\int_\Omega U_X\,d^3\mathbf r
+=\int_\Omega Q_X\,d^3\mathbf r
+-\frac{1}{8\pi}\oint_{\partial\Omega}\mathbf F_X\cdot\mathbf n\,dS.
+++++
+
+Thus the Gaunt volume has a negative longitudinal term, while retardation has the matching positive term. They cancel in the full Breit sum; the remaining Breit volume is accumulated directly from the transverse current fields, not obtained by subtracting two large longitudinal terms. “DCB” therefore means that the state and its data include both complete Gaunt and retardation kernels with the declared current scope. A DCB label or a Gaunt-inclusion flag alone does not establish that match.
+
+The current-field terms can be understood using transition densities, namely matrix elements of the charge and current between one-particle spinors. For a real transition-mode basis indexed by latexmath:[a], let latexmath:[f_a] denote the charge mode and latexmath:[\mathbf s_a=\mathbf j_{\mathrm{charge},a}/c] the dimensionless charge-current mode. Let latexmath:[W_{ab}] be the real signed symmetric coefficient matrix of the full pair expectation for that state. Define the Coulomb and current potentials by convolution with the Coulomb kernel:
+
+[stem]
+++++
+\begin{aligned}
+\phi_a&=(1/r)*f_a,\qquad \mathbf E_a=-\nabla\phi_a,\\
+\mathbf u_a&=(1/r)*\mathbf s_a,\qquad
+\mathbf b_a=\nabla\times\mathbf u_a,\qquad d_a=\nabla\cdot\mathbf u_a.
+\end{aligned}
+++++
+
+In this effective instantaneous operator convention the field volume densities are
+
+[stem]
+++++
+\begin{aligned}
+U_C&=\frac{1}{8\pi}\sum_{ab} W_{ab}\,\mathbf E_a\cdot\mathbf E_b,\\
+U_G&=-\frac{1}{8\pi}\sum_{ab} W_{ab}\left(\mathbf b_a\cdot\mathbf b_b+d_ad_b\right),\\
+U_R&=+\frac{1}{8\pi}\sum_{ab} W_{ab}d_ad_b,\\
+U_B&=U_G+U_R=-\frac{1}{8\pi}\sum_{ab}W_{ab}\,\mathbf b_a\cdot\mathbf b_b.
+\end{aligned}
+++++
+
+The current identity underlying the surface term follows by differentiating the potential: latexmath:[4\pi\mathbf s_a=\nabla\times\mathbf b_a-\nabla d_a]. For a smooth test vector field latexmath:[\mathbf v], the product rule gives
+
+[stem]
+++++
+4\pi\mathbf s_a\cdot\mathbf v
+=\mathbf b_a\cdot(\nabla\times\mathbf v)
++d_a\nabla\cdot\mathbf v
+-\nabla\cdot\left(d_a\mathbf v+\mathbf v\times\mathbf b_a\right).
+++++
+
+Taking the operator-specific potential for latexmath:[\mathbf v] yields a source endpoint and an oriented surface flux for each current channel, exactly as in the scalar Green argument. The direct Breit form cancels the longitudinal term algebraically before numerical integration. These volume representatives and the corresponding source and flux identities are specified in `CONVENTIONS.md` under “Instantaneous four-component pair-field representative.” They require the signed full pair contraction and the actual instantaneous operator; the one-body current alone is insufficient.
+
+The present numerical results concern stationary states with the instantaneous operators listed in `CONVENTIONS.md`. The specialized one-center and two-center controls, and the general adaptive field route where its state, topology, operator metadata and independent energy checks pass, are numerical evidence for those cases. They are not a proof of regional positivity or of the all-orders four-component selector variation. A determinant pair kernel does not accept an active 2-RDM cumulant; missing or mismatched pair/operator data must remain unavailable or refused rather than inferred from a one-particle current.
+
+==== The spacetime balance remains a separate question
+
+The formula above is an instantaneous spatial field partition. The regional balance of a moving worldtube in a dynamical Maxwell field remains an open derivation. The first-principles selector register keeps the all-orders four-component latexmath:[J^0] variation open, and keeps moving-boundary regional closure for a dynamical Maxwell field open. A spacetime claim would need its own time-dependent fields, boundary motion and energy-flux terms, together with matched state and operator provenance. The spatial DC, DCG or DCB controls do not supply that proof.
+
+The detailed https://ericcbrown.com/QTAIM/bg-punctured-greens/[punctured Green identity] and https://ericcbrown.com/QTAIM/bie/[basin interaction energy derivation] give the source and surface formulas. The implementation contract and supported scalar and four-component cases are recorded in `CONVENTIONS.md` (units, signs and punctured-Maxwell BIE; instantaneous four-component pair fields).
+
+
+[[sec-keith-bader]]
+=== Keith–Bader and regional response
+
+Keith and Bader's treatment of conventional QTAIM and atomic response is a central historical reference for this library. Their partition of induced atomic properties into polarization and charge transfer is especially useful. We retain those definitions in explicit literature comparisons, and use the variational and field formulation above to examine their range and extend regional response to the selected operator, state and moving boundary. The historical identity latexmath:[K-G=-\hbar^2\Delta\rho/(4m)] and its normal surface flux were derived in <<sec-first-principles>>. The following equations make the comparison with our field-energy assignment explicit.
+
+==== Virial energy and the current canonical basin energy
+
+The Bader regional-virial assignment commonly compared in equilibrium is latexmath:[E_A^{\mathrm{vir}}=-G(\Omega_A)]. The current canonical regional assignment, when the supplied state and pair data support its potential term, is
+
+[stem]
+++++
+E_A^{\mathrm{can}}=G(\Omega_A)+V_{\mathrm{BIE}}(\Omega_A),
+\qquad
+E_A^{\mathrm{can}}-E_A^{\mathrm{vir}}=2G(\Omega_A)+V_{\mathrm{BIE}}(\Omega_A).
+++++
+
+The last expression is the virial defect. The kinetic boundary defect is the separate quantity latexmath:[L(\Omega_A)=K(\Omega_A)-G(\Omega_A)]. They are separately reported because an equilibrium virial theorem and the zero-flux kinetic identity are different statements. The virial assignment agrees with the canonical regional energy only when the applicable stationary virial relation gives latexmath:[2G+V_{\mathrm{BIE}}(\Omega_A)=0] and the kinetic boundary term vanishes. Outside those hypotheses, latexmath:[-G] is a historical comparison value, not the current regional energy.
+
+The implementation keeps these values and defects separate in `aim_legacy_reconcile_bader`. Legacy comparisons require `AIM_ENABLE_LEGACY_LITERATURE` and explicit opt-in. The reconciliation residual checks the arithmetic relation among the independently recorded values. Preserve the raw quantities.
+
+==== Keith–Bader charge-transfer and polarization dipoles
+
+For an atom latexmath:[A] with nuclear charge latexmath:[Z_A], electron population latexmath:[N_A], center latexmath:[\mathbf R_A], and chosen origin latexmath:[\mathbf O], the implementation uses
+
+[stem]
+++++
+q_A=Z_A-N_A,
+\qquad
+\boldsymbol\mu_A^{\mathrm{pol}}
+=-\int_{\Omega_A}(\mathbf r-\mathbf R_A)\rho(\mathbf r)\,d^3r,
+\qquad
+\boldsymbol\mu_A^{\mathrm{CT}}(\mathbf O)
+=q_A(\mathbf R_A-\mathbf O).
+++++
+
+Their sum is the basin's electronic-plus-nuclear dipole contribution about latexmath:[\mathbf O]. With positions in bohr and charges in units of latexmath:[e], the dipole components are in latexmath:[e\,a_0]. The polarization term is referred to the atomic center. The charge-transfer term changes under latexmath:[\mathbf O\mapsto\mathbf O+\mathbf a] by latexmath:[-q_A\mathbf a]; its molecular sum therefore carries the expected origin dependence for a system with nonzero total charge. In the API these values are named `mu_pol_aim` and `mu_ct_legacy` by `aim_legacy_reconcile_keith`.
+
+The same routine can return a graph bond-flux diagnostic. That auxiliary contribution depends on the supplied bond graph and is not a unique physical current or a replacement for the historical charge-transfer convention. These dipole fields are not NMR shieldings. Magnetic shielding uses a current-response operator and its own gauge-origin convention.
+
+==== A field test of the regional-virial assignment
+
+In atomic units, take hydrogen in a uniform electric field latexmath:[\mathcal E] with
+latexmath:[\hat H=\hat p^2/2-1/r+\mathcal E z]. The stationary virial relation and Hellmann–Feynman response give, through second order,
+
+[stem]
+++++
+2T=\left\langle\frac1r\right\rangle+\mathcal E\langle z\rangle,
+\qquad
+\langle z\rangle=-\alpha\mathcal E,
+\qquad
+\alpha=\frac92,
+\qquad
+E(\mathcal E)=-\frac12-\frac{\alpha}{2}\mathcal E^2.
+++++
+
+Consequently, to second order in the field, latexmath:[E=-T+2\mathcal E\langle z\rangle]. The expansion is the perturbation about the bound zero-field state. The exact energy coefficient is latexmath:[c_2^E=-9/4] in Hartree per squared atomic unit of field, whereas the coefficient of latexmath:[-T] is latexmath:[c_2^{-T}=+27/4]. Even the whole-space one-atom case therefore disproves an unconditional identification of the sum of regional latexmath:[-T] values with the energy in a uniform field. The difference latexmath:[E-(-T)=-9\mathcal E^2] is twice the external-field potential-energy contribution at this order.
+
+For clamped latexmath:[\mathrm H_2^+] with internuclear distance latexmath:[R] in bohr and an axial field in atomic units, the source-checked Dirac virial/Hellmann–Feynman comparison is
+
+[stem]
+++++
+E=-T_\beta+2V_F-R\frac{\partial E}{\partial R},
+\qquad
+V_F=\mathcal E\langle z\rangle=\mathcal E\frac{\partial E}{\partial\mathcal E}.
+++++
+
+If latexmath:[E(\mathcal E)-E(0)=-\tfrac12\alpha_\parallel(R)\mathcal E^2+O(\mathcal E^3)], the coefficient of latexmath:[\mathcal E^2] in latexmath:[-T_\beta] is
+
+[stem]
+++++
+c_2^{-T_\beta}=\frac32\alpha_\parallel(R)-\frac R2\frac{d\alpha_\parallel}{dR},
+\qquad
+c_2^E=-\frac12\alpha_\parallel(R).
+++++
+
+Here latexmath:[T_\beta=c^2(1-\langle\beta\rangle)=2c^2\langle\psi_S|\psi_S\rangle] is the Dirac virial kinetic convention for one normalized electron. The derivative term is the contribution of the forces holding the internuclear separation fixed. The additive rest-subtracted Dirac kinetic expectation used with the BIE operator is a separate quantity. The legacy H₂⁺ reconciliation reports the stored latexmath:[-T] and total-energy coefficients side by side, with their raw difference. The cited concordance derives the relativistic latexmath:[T_\beta] identity and its nonrelativistic limit; do not substitute an unrelated definition of relativistic kinetic energy.
+
+==== Magnetic shielding is a separate response observable
+
+The Babb clamped nonrelativistic hydrogen molecular ion tables give the isotropic electronic and diamagnetic shielding for the stated gauge origin. A radial electronic shielding average and the fully coupled electron–nuclear current response have different operators. The molecular-ion benchmark appendix records the operator-matched values and their references.
+
+The current magnetic-response path instead reports induced-current contributions and compares their local-plus-interbasin sum with the molecular current moment latexmath:[\tfrac12\int(\mathbf r-\mathbf R_{\mathrm{charge}})\times\mathbf j'\,d^3r] at the same solution. In a field-dependent finite basis, total-energy curvature also contains basis-derivative terms. Keep the current moment, shielding, and energy curvature as separate observables; report ppm conversion and gauge origin with the shielding.
+
+Bader’s _Atoms in Molecules_ (1990), chapter 8, provides the regional virial and action framework. The https://ericcbrown.com/QTAIM/first-principles/#bader[First Principles comparison] gives the step-by-step reconciliation. The cited MC-QTAIM variational derivation is https://doi.org/10.1007/s00214-013-1365-5[Goli and Shahbazian]. The API comparison uses the contracts in `include/aim/legacy.h` and `CONVENTIONS.md`.
+
+
+[[sec-atomic-response]]
+=== Atomic electric and magnetic response
+
+An atomic response is a derivative of a stated molecular observable, partitioned over the zero-flux basins of a stated reference state. The partition must follow the same perturbation and the same state as the molecular comparison. The regional derivative is obtained from the density, current and the motion of the basin boundary.
+
+==== Electric polarizability and moving basins
+
+For a static homogeneous electric field latexmath:[\boldsymbol{\mathcal E}], use the Hamiltonian convention latexmath:[\hat H(\mathcal E)=\hat H(0)-\hat{\boldsymbol\mu}\cdot\boldsymbol{\mathcal E}]. The molecular dipole polarizability is the energy curvature
+
+[stem]
+++++
+\alpha_{ij}=-\left.\frac{\partial^2 E}{\partial\mathcal E_i\,\partial\mathcal E_j}\right|_{0},
+\qquad
+\mu_i(\mathcal E)=-\frac{\partial E}{\partial\mathcal E_i},
+\qquad
+\alpha_{ij}=\left.\frac{\partial\mu_i}{\partial\mathcal E_j}\right|_{0}.
+++++
+
+In a complete nondegenerate sum over states this convention gives latexmath:[\alpha_{ij}=2\,\mathrm{Re}\sum_{n\ne0}\mu_{0n,i}\mu_{n0,j}/(E_n-E_0)]. A finite-root sum retains the response represented by those roots. The coupled-perturbed calculation solves the response equations directly in its stated space. To obtain atomic polarizabilities, we also need the regional partition of that response.
+
+For an atomic basin latexmath:[\Omega_A(\mathcal E)], its electron population and net charge are
+
+[stem]
+++++
+N_A=\int_{\Omega_A(\mathcal E)}\rho_{\mathcal E}(\mathbf r)\,d^3r,
+\qquad
+q_A=Z_A-N_A.
+++++
+
+The derivative of the population has a volume term and a moving-interface term. With latexmath:[u_{n,j}=\partial\mathbf x_{\mathrm{IAS}}/\partial\mathcal E_j\cdot\mathbf n_A], the derivative of the zero-flux surface position with respect to field strength, Reynolds transport gives
+
+[stem]
+++++
+\frac{\partial q_A}{\partial\mathcal E_j}
+=-\int_{\Omega_A}\rho_j^{(1)}\,d^3r
+-\oint_{\partial\Omega_A}\rho_0 u_{n,j}\,dS,
+\qquad
+\rho_j^{(1)}=\left.\frac{\partial\rho_{\mathcal E}}{\partial\mathcal E_j}\right|_0.
+++++
+
+The local polarization moment about the basin centre latexmath:[\mathbf R_A] is latexmath:[\boldsymbol\mu_A^{\mathrm{pol}}=-\int_{\Omega_A}(\mathbf r-\mathbf R_A)\rho_0\,d^3r]. Its derivative contains the bulk response and the same interface motion:
+
+[stem]
+++++
+\alpha_{A,ij}^{\mathrm{pol}}
+=-\int_{\Omega_A}(r_i-R_{A,i})\rho_j^{(1)}\,d^3r
+-\oint_{\partial\Omega_A}(x_i-R_{A,i})\rho_0 u_{n,j}\,dS.
+++++
+
+These volume and surface derivatives are the regional contributions to the electric dipole response. The density used for the basin and its first-order response must correspond to the same stationary state. The boundary term is required because the zero-flux surface moves when the field changes.
+
+Atomic polarizabilities depend on how interbasin charge transfer is assigned. `aim_eval_electric_response` reports the bulk and surface polarization terms and an origin-invariant charge-transfer term obtained from a two-dimensional inter-atomic surface conductance network. Its construction solves a Kirchhoff problem on the actual neighboring IAS interfaces; it does not equate a three-dimensional pointwise current to a bond flux. The total basin tensor is latexmath:[\alpha_A^{\mathrm{total}}=\alpha_A^{\mathrm{pol}}+\alpha_A^{\mathrm{ct\,flux}}], and the raw basin sum is checked against the analytic molecular response. The derivative of total charge must also close: latexmath:[\sum_A\partial q_A/\partial\mathcal E_j=0] for a fixed molecular charge.
+
+The older Keith–Bader decomposition uses a population-transfer term referred to the chosen origin latexmath:[(\mathbf R_A-\mathbf O)\,\partial q_A/\partial\boldsymbol{\mathcal E}]. This expression is a well-established convention for the historical comparison. The AIM conductance construction instead uses interatomic charge transfers on the interface network. The opt-in `aim_legacy_reconcile_keith_polarizability` API exposes both forms and their difference; it does not replace or rescale the canonical response. Bader's chapter 8 treatment also contains a surface displacement term (equations 8.259–8.261). In the printed sum-over-states equations 8.265, 8.267 and 8.268, the denominator sign is reversed: the convention above requires latexmath:[E_n-E_0] for latexmath:[\hat H'= -\hat{\boldsymbol\mu}\cdot\boldsymbol{\mathcal E}].
+
+The analytic electric-response routine `aim_eval_electric_response` presently treats field-free real closed-shell RHF determinants and the stated one-electron cases, including multi-attractor partitions. Correlated and open-shell regional electric response require additional coupled response equations. It refuses unsupported state/operator metadata and near-null orbital-rotation modes. The report includes negative rotation curvature counts; a finite response on a stationary unstable branch is not evidence that the branch is a ground-state minimum. A transition density, model frontier excitation, and finite-root Stark series each define different observables or approximations.
+
+==== Transition charge and transition dipoles
+
+For states latexmath:[\Psi_0] and latexmath:[\Psi_1], let latexmath:[\rho_{01}(\mathbf r)] denote their electronic **number** transition density. The electronic transition charge density is latexmath:[-e\rho_{01}]. In atomic units, `aim_eval_state_interaction` therefore reports
+
+[stem]
+++++
+q_A^{01}=-\int_{\Omega_A}\rho_{01}(\mathbf r)\,d^3r,
+\qquad
+\boldsymbol\mu_{A,\mathrm{local}}^{01}
+=-\int_{\Omega_A}(\mathbf r-\mathbf R_A)\rho_{01}(\mathbf r)\,d^3r.
+++++
+
+The remaining origin translation is latexmath:[(\mathbf R_A-\mathbf R_{\mathrm{CoC}})q_A^{01}]. The sum of local and translation terms is compared with the molecular transition dipole. For nonorthogonal states, latexmath:[\sum_A q_A^{01}=-\langle\Psi_0|\Psi_1\rangle]; for orthogonal states it vanishes. This overlap relation is a sign check, not a polarizability formula. The field-induced number-density response latexmath:[\rho_j^{(1)}] in the preceding section is a different object from latexmath:[\rho_{01}].
+
+==== Magnetic current moment and nuclear shielding
+
+For a field-free stationary reference, write latexmath:[\mathbf j^{(B_\beta)}(\mathbf r)=\partial\mathbf j(\mathbf r)/\partial B_\beta|_0] for the first-order induced electronic current. The molecular current moment reported by the London-orbital CPHF calculation is
+
+[stem]
+++++
+\chi_{\alpha\beta}^{J}
+=\frac{1}{2c}\int\left[(\mathbf r-\mathbf R_{\mathrm{CoC}})\times\mathbf j^{(B_\beta)}(\mathbf r)\right]_\alpha\,d^3r.
+++++
+
+This is an induced-current moment in Gaussian Hartree atomic units. Multiplication by latexmath:[c^2] converts it to conventional atomic units of magnetizability. It is not the finite-basis second derivative of the total energy: in a field-dependent London basis, that Hessian also has basis-derivative terms. Compare the same observable on both sides of a code comparison.
+
+On a field-free basin latexmath:[\Omega_A], AIM separates the local current moment and its transport to the common molecular centre of charge:
+
+[stem]
+++++
+\chi_{A,\alpha\beta}^{J,\mathrm{local}}
+=\frac{1}{2c}\int_{\Omega_A}\left[(\mathbf r-\mathbf R_A)\times\mathbf j^{(B_\beta)}\right]_\alpha\,d^3r,
+\qquad
+\mathbf F_A^{(B_\beta)}=\int_{\Omega_A}\mathbf j^{(B_\beta)}\,d^3r,
+\qquad
+\chi_{A,\alpha\beta}^{J,\mathrm{transport}}
+=\frac{\left[(\mathbf R_A-\mathbf R_{\mathrm{CoC}})\times\mathbf F_A^{(B_\beta)}\right]_\alpha}{2c}.
+++++
+
+The transport term corrects the moment origin of the integrated basin current, which can cross the density-gradient zero-flux boundary. The sum of local and transport terms is checked against an independent analytic molecular AO moment, preserving the residual. The response report also gives the smallest orbital-rotation curvature and the number of negative curvatures. A negative curvature flags an unstable stationary branch and must accompany any susceptibility claim.
+
+Nuclear magnetic shielding is a different response observable. At nucleus latexmath:[N], its isotropic Biot–Savart value is the trace of the induced field divided by the applied field, with the shielding sign convention positive when the induced field opposes the applied field:
+
+[stem]
+++++
+\sigma_{N,\mathrm{iso}}\;[\mathrm{ppm}]
+=-\frac{10^6}{3c}\sum_{\beta=x,y,z}
+\int\frac{\left[(\mathbf r-\mathbf R_N)\times\mathbf j^{(B_\beta)}(\mathbf r)\right]_\beta}
+{|\mathbf r-\mathbf R_N|^3}\,d^3r.
+++++
+
+Its source-basin contributions can be inspected separately from the target nucleus. Shielding is not magnetizability, and neither quantity is a nuclear spin–spin coupling. The current-response route documented here is limited to the supported field-free real closed-shell RHF and one-electron references. General correlated, open-shell and time-dependent regional response is a subsequent research milestone. The coupled orbital and CI response of the GASSCF and Kramers solver has its own operator and state domain. The regional electric and magnetic equations presented here use the matched reference states just specified.
+
+==== Reporting an atomic response
+
+For an electric calculation, record the state, occupation and exchange metadata, the external-field-free reference, response stability data, molecular tensor, bulk/surface/transfer terms, basin count, and both raw charge-derivative and tensor closure. For a magnetic calculation, record the same reference state and exact exchange provenance, current-moment convention, common origin, local/transport decomposition, raw closure, and stability data. For nuclear shielding, state the target nucleus, gauge convention and ppm sign. A historical comparison is valid only when its operator, state, boundary convention and units match; the explicit literature comparison reports each named convention beside the canonical result.
+
+For the current-response and energy-Hessian comparison, use the stated magnetic field units in `CONVENTIONS.md`. The Keith–Bader formulas follow the original dipole partition and Bader’s Chapter 8 response discussion; the regional electronic response API and its examples are described in <<sec-implementation>>.

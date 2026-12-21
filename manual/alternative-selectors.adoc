@@ -1,0 +1,121 @@
+// Copyright (C) 2026 Eric C. Brown
+[[sec-alternative-selectors]]
+== Alternative selectors and diagnostic fields
+
+An AIM selector defines the field whose ascent paths determine basins. A useful diagnostic can answer a different question without defining an atom. The distinction is practical: a population or regional energy belongs to a stated partition, while a localization, potential, or force map may be reported alongside that partition.
+
+The registry scores alternatives against five marks. The five criteria are variational boundary, regional energy balance, nonnegative density, basin geometry, and openness to charge transfer. In the table, `yes` is met, `no` is failed, `open` is not established, and `na` is not applicable. The registry counts `yes` and `na`, but not `no` or `open`.
+
+[cols="3,3,1,1",options="header"]
+|===
+|Candidate |Boundary / balance / density / basins / openness |Marks and tier |Best case
+
+|Nonrelativistic density latexmath:[\rho]
+|yes / yes / yes / yes / yes
+|5/5, Green
+|Green
+
+|Four-component latexmath:[J^0] on a named slice
+|open / yes / yes / yes / yes
+|4/5, Yellow
+|Green
+
+|Spacetime latexmath:[J^0] worldtubes
+|yes / open / yes / yes / yes
+|4/5, Yellow
+|Green
+
+|Increasing transform latexmath:[f(\rho)], latexmath:[f\prime>0]
+|yes / yes / yes / yes / yes
+|5/5, Green
+|Green
+
+|Lorentz scalar latexmath:[\rho_S=\bar\psi\psi]
+|yes / yes / no / open / yes
+|3/5, Red
+|Yellow
+
+|Proper density latexmath:[\rho_{\mathrm{prop}}]
+|open / open / yes / yes / yes
+|3/5, Red
+|Green
+
+|Multicomponent density latexmath:[\Gamma_{\mathrm{MC}}]
+|open / open / yes / open / yes
+|2/5, Red
+|Green
+
+|Spatial probability current
+|yes / no / no / no / no
+|1/5, Red
+|Red
+
+|Electron localization function (ELF)
+|no / no / yes / yes / yes
+|3/5, Red
+|Red
+
+|Electrostatic-field candidate latexmath:[-\nabla\varphi_{\mathrm{es}}]
+|no / no / na / yes / no
+|2/5, Red
+|Red
+
+|Ehrenfest force density latexmath:[-\nabla\cdot\boldsymbol\sigma]
+|no / no / na / no / yes
+|2/5, Red
+|Red
+|===
+
+The table reports the current evidence marks. The status of each underlying derivation is given in First Principles. For example, the First Principles page labels some entries counted as `yes` as argued. The detailed claim status still controls what can be said. An `open` mark is missing evidence; it is not a failed test. The current registry gives `\rho_{\mathrm{prop}}` and `\Gamma_{\mathrm{MC}}` an `open` verdict because their remaining marks are open. By contrast, `\rho_S` has a definite failure of nonnegative density: it is indefinite. Resolving its open basin-geometry question cannot remove that failure. `\Gamma_{\mathrm{MC}}` has a special scope note below: its marks are present in the machine-readable registry, but the First Principles page says the historical construction has not been assessed there.
+
+=== Increasing transforms preserve one partition
+
+The chain rule gives
+
+[stem]
+++++
+\nabla f(\rho)=f'(\rho)\nabla\rho.
+++++
+
+If latexmath:[f'(\rho)>0] throughout the density range, this multiplies each gradient by a positive scalar. Gradient lines keep their direction, so attractors, basins, interatomic surfaces and bond paths are unchanged under the hypotheses of <<sec-first-principles>>. Regional integrals of a fixed physical density over those basins remain the same. The transformed field can be a useful display or descriptor, but it is not a second atomic partition. Critical-point values and derivatives of the transformed field can differ; read physical density and energy descriptors from latexmath:[\rho] when those are the requested observables.
+
+The sign and zero cases matter. If latexmath:[f'<0] throughout the range, ascent of latexmath:[f(\rho)] follows the reverse direction: maxima of the transform occur at minima of latexmath:[\rho], and its attracting basins differ. On a patch where latexmath:[f'\ne0], the zero-flux equation for latexmath:[f(\rho)] is equivalent to the one for latexmath:[\rho]. Where latexmath:[f'=0], however, latexmath:[\nabla f] vanishes even when latexmath:[\nabla\rho] does not; the transformed zero-flux condition then loses information and may add critical points. If the derivative changes sign, the global attractor assignment also changes. The Green row in the registry is specifically the strictly increasing case.
+
+=== Relativistic density choices
+
+On a named observer slice, the four-component density latexmath:[\rho_u=u_\mu J^\mu] (latexmath:[J^0=\psi^\dagger\psi] in the observer's rest frame) counts electrons on that slice and includes both large and small spinor components. Its basins depend on latexmath:[u]. The spatial latexmath:[J^0] selector is Yellow because its all-orders four-component boundary derivation is open; the first-order Dirac amplitude term cancels, and the Pauli slice reduction supports the condition but does not establish that all-orders result. A time-dependent worldtube adds a separate open moving-region energy-balance question when the Maxwell field is dynamical. Report the observer, slice or foliation, state, current normalization, and the open mark with every result.
+
+The scalar bilinear latexmath:[\rho_S=\bar\psi\psi] is Lorentz invariant, but it can have either sign. It therefore fails the nonnegative-density mark. The page also leaves its four-dimensional basin assignment open because Hessian inertia can vary. Its invariance does not repair the positivity failure.
+
+The proper density is the nonnegative Lorentz magnitude of the current. In the normalized number-current convention latexmath:[J^0=\psi^\dagger\psi], the bilinear identity is
+
+[stem]
+++++
+\rho_{\mathrm{prop}}=\sqrt{\rho_S^2+\rho_P^2}=\sqrt{J_\mu J^\mu},
+++++
+
+where latexmath:[\rho_P] is the pseudoscalar bilinear. The registry writes the same magnitude as latexmath:[c^{-1}\sqrt{J_\mu J^\mu}] when its latexmath:[J] uses the physical-current normalization with each component scaled by latexmath:[c]. Keep those conventions distinct. Where latexmath:[J_\mu J^\mu>0], the slice and proper densities satisfy latexmath:[\rho_u=(u\cdot v)\rho_{\mathrm{prop}}] for the unit future current direction latexmath:[v]; they coincide when latexmath:[v=u]. At a null-current point the proper density is zero and latexmath:[v] is undefined. The variational boundary and regional energy-balance arguments remain open for this candidate. The First Principles discussion also records a chiral-state case where latexmath:[\rho_S=\rho_P=0] while latexmath:[\psi^\dagger\psi>0]; do not generalize a chemical-model mark to every fermion theory.
+
+=== Current, localization, potential, and force maps
+
+Use the Noether probability current to discuss transport. Its conservation law tracks particle number, and its flux through a moving boundary gives transfer relative to that boundary. A surface chosen by zero current flux instead describes a closed-population tube: it forbids transfer. In space, the page proves that a divergence-free tame flow has no attracting basin of positive volume. Current streamlines and fluxes are useful diagnostics, but current flow does not partition space into atomic basins.
+
+The electron localization function is a pair-localization descriptor. The First Principles page gives simple examples in the standard one-orbital or spin-paired convention: ELF is identically one for H, latexmath:[\mathrm{H}_2^+], He, and restricted Hartree–Fock latexmath:[\mathrm{H}_2]. A constant field has no isolated maxima. Other ELF conventions must be identified before comparing their basins. Use ELF to discuss localization domains when that is the question; its Red tier does not define open atomic subsystems.
+
+The registry's electrostatic candidate is the field latexmath:[-\nabla\varphi_{\mathrm{es}}] derived from the electrostatic potential latexmath:[\varphi_{\mathrm{es}}]. Keep the scalar potential and its vector gradient distinct in labels and units. The candidate can identify electrostatic structure or screened pseudoatoms, but the registry marks it Red: the field has no variational selector term or regional kinetic/virial closure, and openness is marked `no` (the source notes electroneutrality). The nonnegative-density criterion is inapplicable because the candidate is a vector field, not a nonnegative density.
+
+The local Ehrenfest force density latexmath:[-\nabla\cdot\boldsymbol\sigma] is obtained from the stress divergence; with a field present, the local force law also includes the Lorentz term. Its regional integral and surface terms answer a force-attribution question. The density criterion is inapplicable, while the variational boundary, energy balance, and basin-geometry criteria are unmet; it is not a basin selector. This does not diminish its use for forces and virial analysis.
+
+=== The multicomponent field and the joint partition
+
+The historical MC-QTAIM field latexmath:[\Gamma_{\mathrm{MC}}=\sum_s(m_e/m_s)\rho_s^{(1)}] is an inverse-mass-weighted sum of one-body species marginals in a body-frame three-dimensional description. It is not the electron density latexmath:[\Gamma_e], and it is not the joint electron–nuclear probability density. A joint-manifold partition is built from the full joint density over its configuration coordinates; a marginal selector instead sums or weights one-body densities. They answer different questions and must be named separately in results. `CONVENTIONS.md` §6 explicitly keeps three-dimensional latexmath:[\Gamma_{\mathrm{MC}}] topology distinct from joint-manifold topology.
+
+The First Principles §9 row calls latexmath:[\Gamma_{\mathrm{MC}}] “not assessed on this page.” The machine-readable registry records the boundary derivation, regional energy balance and basin geometry as open, with nonnegative density and openness met, and a best-case Green tier. This is a request for a separate assessment of the historical variational construction, The historical MC-QTAIM derivation stands on its own assumptions; see the pioneering Goli–Shahbazian work cited in <<sec-mcqtaim>>. For a quantum-nuclear calculation, state whether the analysis uses this one-body marginal or a joint-space selector; if another species-weighted spatial field is used, give its formula. Record the state and the coordinates of the partition.
+
+=== Choose the field for the observable
+
+Start with the quantity and state, then name the field that defines its region. For nonrelativistic electronic populations and regional energies, use latexmath:[\rho] with the same state and Hamiltonian as the operator calculation. For a four-component state, use latexmath:[J^0] only with its named observer and slice, and report its provisional mark; for spacetime, include the foliation and moving-boundary balance status. Use current for transport, ELF for localization, the electrostatic field for electrostatic structure, and the stress-derived force density for force attribution. These diagnostics can accompany an atomic partition without being presented as that partition.
+
+For quantum nuclei, say whether “the atom” is a region in ordinary three-space or a region in joint configuration space. If a candidate is Red or open, preserve that status in the report and keep its diagnostic values separate from basin populations and regional energies. When proposing a new selector, assess its five marks for the model, state, and regional boundary question under consideration.
+
+The https://ericcbrown.com/QTAIM/first-principles/#candidates[First Principles selector comparison] supplies the mark definitions and geometric arguments. The current assessment are recorded in `schemas/selectors.json`. Definitions of the physical fields and observable scopes are collected in `CONVENTIONS.md`.

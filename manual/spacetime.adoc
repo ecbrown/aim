@@ -1,0 +1,137 @@
+// Copyright (C) 2026 Eric C. Brown
+[[sec-spacetime-theory]]
+== Relativity, time, and spacetime topology
+
+=== Density on a named slice
+
+Use the metric convention latexmath:[(+,-,-,-)], and let latexmath:[u] be a future unit timelike normal to the chosen spacelike slice. With the source's positive rest-frame normalization,
+
+[stem]
+++++
+\rho_u=u_\mu J^\mu,\qquad
+J^0=\psi^\dagger\psi=|\psi_L|^2+|\psi_S|^2
+\quad\text{when }u=(1,\mathbf 0).
+++++
+
+Here latexmath:[J^\mu=\bar\psi\gamma^\mu\psi] is the number four-current in the convention used by the first-principles source; its physical spatial probability current is latexmath:[\mathbf j=c\mathbf J]. For a normalized state, latexmath:[\rho_u] has units of electron number per volume (electrons per cubic bohr in atomic units), and latexmath:[\int_\Omega\rho_u\,d^3r] is the electron population of the region on that slice. The choice of latexmath:[u] is part of the definition. The Lorentz scalar latexmath:[\bar\psi\psi] and the frame-free proper density are separate candidate fields. If a physical four-current is written with the factor latexmath:[c] included in all components, its contraction with latexmath:[u] is divided by latexmath:[c] to recover the number density. In this manual latexmath:[J^0] itself is the number density.
+
+The slice boundary condition is
+
+[stem]
+++++
+n^\mu h_\mu{}^\nu\partial_\nu\rho_u=0,
+\qquad h^\mu{}_\nu=\delta^\mu{}_\nu-u^\mu u_\nu,
+++++
+
+where latexmath:[n^\mu u_\mu=0] and latexmath:[n^\mu] is the outward unit normal within the slice. The tensor latexmath:[h^\mu{}_\nu] projects onto directions orthogonal to latexmath:[u]. In the observer's rest coordinates the condition is the ordinary spatial normal derivative latexmath:[\mathbf n\cdot\nabla\rho_u=0]. The large and small spinor components both contribute to the density.
+
+=== Amplitude dilation and phase current are different channels
+
+For the second-order Pauli slice action, choose the positive gradient kinetic representative. A local real amplitude change latexmath:[\delta\psi=\varepsilon\psi] produces a boundary term proportional to latexmath:[\varepsilon\,\nabla\rho_u\cdot\mathbf n]. Requiring closure for every local latexmath:[\varepsilon], rather than only a constant rescaling, gives the pointwise slice condition above. The associated dilation flux is the density-gradient field latexmath:[\mathbf F=-(\hbar^2/4m)\nabla\rho_u]; it is not the probability current.
+
+A local phase change is a separate variation. Write the spacetime coordinate as latexmath:[x^0=ct], so the physical action with an energy-density Lagrangian is latexmath:[S=c^{-1}\int\mathcal L\,d^4x]. For the symmetrized first-order Dirac matter action its boundary vector before this measure factor is
+
+[stem]
+++++
+\mathcal B^\mu=\frac{i\hbar c}{2}
+  \left(\bar\psi\gamma^\mu\delta\psi-\delta\bar\psi\gamma^\mu\psi\right),
+\qquad
+\delta\psi=\left(\varepsilon-\frac{i\alpha}{\hbar}\right)\psi,
+\qquad
+\delta\bar\psi=\left(\varepsilon+\frac{i\alpha}{\hbar}\right)\bar\psi.
+++++
+
+[stem]
+++++
+\mathcal B^\mu=\alpha cJ^\mu.
+++++
+
+The real amplitude terms cancel in this substitution. This is the Noether latexmath:[U(1)] current channel: it tracks particle and charge transfer and is allowed to cross an atomic boundary. A local real amplitude dilation changes the density and is not that conserved phase current. Setting the current flux to zero would impose a closed-population condition, not the density-gradient basin condition.
+
+The distinction matters in the Dirac theory. The first-order Dirac action has no amplitude boundary term from which to select a basin. The second-order Pauli reduction supports the named-slice zero-flux condition, but the source labels that reduction as argued, not as an all-orders Dirac proof. In the selector registry, spatial latexmath:[J^0] is provisional because the variational boundary derivation remains open. The all-orders four-component boundary and positivity argument is not complete; a pointwise density or a stationary slice calculation does not close that gap.
+
+=== A moving slice boundary and its worldtube
+
+For a time-dependent state, let latexmath:[\Omega_A(t)] be the basin on each slice and let latexmath:[\mathcal W_A=\bigcup_t\{t\}\times\Omega_A(t)] be the swept worldtube. The lateral boundary retains the slice condition at each time. Its population balance uses current relative to the moving surface:
+
+[stem]
+++++
+\frac{dN_A}{dt}=-\oint_{\partial\Omega_A(t)}
+  \left(\mathbf j\cdot\mathbf n-\rho_u v_n\right)dS,
+++++
+
+where latexmath:[v_n] is the outward normal velocity. The first-order matter action density vanishes on a solution in the symmetrized representative. A shape variation of that matter action, with the fields held at their solution, has no additional term proportional to the boundary displacement. The Maxwell Lagrangian in Gaussian units contributes latexmath:[(E^2-B^2)/(8\pi)], which in general is nonzero. Varying the shape of a region adds its boundary term proportional to the normal displacement. This shape variation is distinct from the time derivative of a regional integral, which uses the normal velocity. Closure or compensation of the field contribution on the moving latexmath:[J^0] basins is open.
+
+=== Critical points in space and spacetime
+
+The four-dimensional critical-point problem is an essential extension of the ordinary spatial one. It identifies events in the history of the density as a field of spacetime. Fix an observer latexmath:[u] and its foliation, and write latexmath:[\rho_u(x^0,\mathbf r)] for the slice density as a function of time and position. A spatial critical point at time latexmath:[t] solves only
+
+[stem]
+++++
+\nabla_{\mathbf r}\rho_u(x^0,\mathbf r)=\mathbf 0.
+++++
+
+A spacetime critical point also requires latexmath:[\partial_0\rho_u=0] at that event. A trajectory of spatial critical points can move while its density value changes; following the trajectory therefore does not automatically produce a spacetime critical point.
+
+Choose and report the temporal coordinate. The stored four-dimensional inertia fixtures use latexmath:[x^0=ct], so all four coordinates are lengths; other test interfaces must carry their declared time scale with the Hessian. At a candidate event the full Hessian is
+
+[stem]
+++++
+H_{AB}=\partial_A\partial_B\rho_u
+=\begin{pmatrix}
+\partial_0^2\rho_u & (\partial_0\nabla_{\mathbf r}\rho_u)^{\mathsf T}\\
+\partial_0\nabla_{\mathbf r}\rho_u & \nabla_{\mathbf r}\nabla_{\mathbf r}\rho_u
+\end{pmatrix}.
+++++
+
+The lower-right block is the usual latexmath:[3\times3] spatial Hessian. The off-diagonal block contains mixed time-space curvature and can change both rank and inertia. For a real symmetric Hessian, report rank latexmath:[r=n_++n_-] and signature latexmath:[s=n_+-n_-], where latexmath:[n_+], latexmath:[n_-], and latexmath:[n_0] count positive, negative, and zero eigenvalues. A full-rank four-dimensional point can have signature latexmath:[-4,-2,0,+2,+4]. These are matrix-inertia labels in the declared coordinates. At a critical point of a fixed scalar field the Hessian transforms by congruence under nonsingular changes of coordinates, so its inertia is preserved. The choice of observer, foliation and physical selector remains part of the definition.
+
+For a stationary field, both the time derivative and the mixed block vanish. Its local quadratic form is schematically
+
+[stem]
+++++
+\rho_u(x^0,\mathbf r_0+\delta\mathbf r)
+\simeq \rho_0+\frac12\,\delta\mathbf r^{\mathsf T}H_{\mathrm{space}}\delta\mathbf r,
+\qquad
+H_{4}=\begin{pmatrix}0&0\\0&H_{\mathrm{space}}\end{pmatrix}.
+++++
+
+When latexmath:[H_{\mathrm{space}}] has rank three, this is a rank-three stationary worldline ridge: the same spatial critical point persists through time. A nondegenerate rank-four event instead has temporal curvature and is isolated in the four coordinates. For example, a driven density can have negative temporal curvature at a time extremum even when its spatial block retains a different signature. The event classification must use the full block matrix, not only the three spatial eigenvalues.
+
+The present tests provide several distinct anchors. `tests/test_cps.c::test_stationary_spacetime` checks stationary scalar and four-component embeddings with exactly zero time/mixed blocks. `tests/test_selector_fields.c` uses a driven H2+ selector model to check a full-rank latexmath:[J^0] Hessian at a drive peak and its mixed derivatives. The H2+/HD+ series in `tests/test_fci_stark.c` records stationary rank 3 and a coherent rank-4 event with signature latexmath:[-2]; its molecular-ion energies and separations are compared with spectroscopic references, but that does not make the event itself an experimental measurement. `tests/test_inertia.c::stored_vectors` checks inertia classification on 216 stored four-dimensional matrices, and `tests/test_toy.c::test_swing` exercises births, deaths, and events in a synthetic model.
+
+The H4 Coulomb-explosion family is a separate research model. In the current opt-in experimental CTest, `tests/test_h4_coulomb_explosion.c` records a one-electron, tetrahedral latexmath:[\mathrm{H}_4^{3+}] Slater/breathing-packet/Born–Huang reference and a static clamped latexmath:[\mathrm{H}_4^{2+}] finite-space FCI control. The test explicitly does not reproduce the full latexmath:[\mathrm{H}_4^{2+}] six-body ECG target, a complete latexmath:[\mathrm{H}_4^{3+}] Born–Huang wavepacket, the swept-cusp field, or all five 4D signatures. The next stated latexmath:[\mathrm{H}_4^{3+}] research step is a symmetry-resolved breathing packet with a latexmath:[4\times4] electron-spacetime marginal; the full latexmath:[\mathrm{H}_4^{2+}] joint problem with shared time has a different, latexmath:[16\times16], Hessian. These research models motivate the general four-dimensional calculation, whose complete wavepacket, field and moving-boundary verification remain research milestones.
+
+ifdef::aim-h4-spacetime-graph[]
+[[fig-h4-spacetime-event-anchor]]
+.Tetrahedral latexmath:[\mathrm H_4^{3+}] Coulomb-explosion research anchor. A symmetry-expanded schematic adapted from the QTAIM Born–Huang model shows selected spatial critical-point graphs and identifies spacetime events separately. Interpolated positions and untraced connectors are marked in the original illustration; the figure is not a native adaptive wavepacket result. Source: https://ericcbrown.com/QTAIM/h4-explode/[QTAIM Coulomb explosion] (Eric C. Brown, CC BY 4.0).
+image::{aim-h4-spacetime-graph}[Schematic tetrahedral H4 three plus spatial critical-point graphs and four-dimensional events, width=100%]
+endif::[]
+
+The controls establish the named examples and support the distinctions. A general driven Dirac–Maxwell theorem remains open. A general physical event search needs a time-resolved state, the full temporal and mixed derivative provenance, and a separate moving-boundary balance. The four-dimensional geometry is a target for that program; it does not close the still-open worldtube action question.
+
+=== Joint configuration-space mass-conormal
+
+For a joint state latexmath:[\Psi(X)] with configuration coordinate latexmath:[X=(\mathbf r_e,\mathbf R_L,\mathbf R_R)], define latexmath:[P=|\Psi|^2] and the inverse-mass matrix
+
+[stem]
+++++
+A=\operatorname{diag}\left(\frac{I_3}{m_e},\frac{I_3}{M_L},\frac{I_3}{M_R}\right).
+++++
+
+The joint kinetic representatives differ by a divergence:
+
+[stem]
+++++
+K_X-G_X=-\frac{\hbar^2}{4}\nabla_X\cdot(A\nabla_XP),
+\qquad
+\int_\Omega(K_X-G_X)\,dX
+=-\frac{\hbar^2}{4}\int_{\partial\Omega}\mathbf n\cdot A\nabla_XP\,dS.
+++++
+
+The mass-conormal condition latexmath:[\mathbf n\cdot A\nabla_XP=0] cancels this kinetic boundary term. It is a condition on the full joint density in configuration space; it is not the topology of the three-dimensional marginal latexmath:[\Gamma_{\mathrm{MC}}], and by itself it does not prove closure of every term in the regional action.
+
+
+The https://ericcbrown.com/QTAIM/first-principles/#spacetime[First Principles spacetime derivation] gives the underlying matter boundary identity and open-field status . The normalized current convention used here is fixed in `CONVENTIONS.md`: with signature latexmath:[(+,-,-,-)], an observer at rest measures latexmath:[\rho_u=J^0=\psi^\dagger\psi]. The joint kinetic identity follows from the inverse-mass form of the point-Coulomb Hamiltonian. The benchmark appendix and experimental H4 test describe which checks are actually available in the library.
+
+// Source derivation crosswalk: FP-26, FP-39–43, FP-47–48.

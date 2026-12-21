@@ -69,6 +69,7 @@ aim_manual_figure(lchem-regime-grid)
 aim_manual_figure(schrodinger-vs-dirac-h2p-hdp)
 aim_manual_figure(gasscf-basin-projection)
 aim_manual_figure(ias-side-on-situations)
+aim_manual_figure(ias-flux)
 
 # Pure C17 provenance & QC appendix/guide generator (no stale values policy)
 # Match CTest replay: manual calculations own the configured OpenMP pool while
@@ -244,6 +245,7 @@ set(_docbook "${_out}/aim-manual.xml")
 set(_example "${_manual}/examples/critical_points.c")
 set(_example_jet "${_manual}/examples/density_jet.c")
 set(_manual_sources "${_manual}/index.adoc" "${_manual}/first-principles.adoc"
+    "${_manual}/spacetime.adoc" "${_manual}/regional-energies.adoc" "${_manual}/alternative-selectors.adoc" "${_manual}/symbols.adoc"
     "${_manual}/aim-tests.adoc" "${_test_inventory_adoc}" "${_neo_table}" "${_series_table}"
     "${_prov_tables}" "${_qc_appendices}" "${_cli_params}")
 if(AIM_HDF5_FOUND)
