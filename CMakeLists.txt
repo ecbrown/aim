@@ -749,12 +749,6 @@ if(AIM_ENABLE_HDF5)
         HDF5::HDF5
         ${HDF5_C_LIBRARIES}
         ${HDF5_LIBRARIES}
-        hdf5-static
-        hdf5-shared
-        hdf5
-        hdf5::hdf5-static
-        hdf5::hdf5-shared
-        hdf5::hdf5
       )
       list(REMOVE_DUPLICATES _aim_hdf5_target_candidates)
       set(_aim_hdf5_link_interface "")
@@ -1177,7 +1171,7 @@ configure_package_config_file(
   "${CMAKE_CURRENT_SOURCE_DIR}/cmake/aimConfig.cmake.in"
   "${CMAKE_CURRENT_BINARY_DIR}/aimConfig.cmake"
   INSTALL_DESTINATION "${AIM_PACKAGE_DIR}"
-  PATH_VARS CMAKE_INSTALL_DATADIR
+  PATH_VARS CMAKE_INSTALL_DATADIR CMAKE_INSTALL_LIBDIR
 )
 write_basic_package_version_file(
   "${CMAKE_CURRENT_BINARY_DIR}/aimConfigVersion.cmake"

@@ -3,6 +3,7 @@
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)
+set(_AIM_PACKAGE_CONFIG_PREFIX_DIR "${PACKAGE_PREFIX_DIR}")
 
 if(@AIM_PACKAGE_NEEDS_THREADS@)
   find_dependency(Threads)
@@ -17,7 +18,7 @@ if(@AIM_PACKAGE_NEEDS_HDF5_TARGET@)
     # Prefer a bundled static HDF5 development prefix unless the consumer
     # explicitly selected another installation.
     if(NOT DEFINED HDF5_DIR AND NOT DEFINED HDF5_ROOT AND "$ENV{HDF5_ROOT}" STREQUAL "")
-      set(_aim_bundled_hdf5_prefix "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_LIBDIR@/aim/hdf5-static")
+      set(_aim_bundled_hdf5_prefix "@PACKAGE_CMAKE_INSTALL_LIBDIR@/aim/hdf5-static")
       if(EXISTS "${_aim_bundled_hdf5_prefix}/cmake/hdf5-config.cmake")
         set(HDF5_ROOT "${_aim_bundled_hdf5_prefix}")
         set(HDF5_DIR "${_aim_bundled_hdf5_prefix}/cmake")
@@ -40,6 +41,10 @@ if(@AIM_PACKAGE_NEEDS_MKL@)
   set(MKL_THREADING "@MKL_THREADING@")
   find_dependency(MKL CONFIG)
 endif()
+
+# Nested config packages can overwrite this variable on CMake 3.20 through 3.29.
+set(PACKAGE_PREFIX_DIR "${_AIM_PACKAGE_CONFIG_PREFIX_DIR}")
+unset(_AIM_PACKAGE_CONFIG_PREFIX_DIR)
 
 set(AIM_PACKAGE_VERSION "@PROJECT_VERSION@")
 set(AIM_PACKAGE_INT_MODEL "@AIM_INT_MODEL@")
