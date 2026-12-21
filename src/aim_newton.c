@@ -166,9 +166,27 @@ static int32_t aim_newton_consider_candidate(
     return AIM_OK;
 }
 
-int32_t aim_newton_trust_step(
+int32_t aim_newton_abs_diagonal_metric(
+    int32_t n, const double *hessian_diagonal, double *positive_diagonal_out)
+{
+    if (n < 1 || !hessian_diagonal || !positive_diagonal_out) return AIM_ERR_ARG;
+    double scale = 0.0;
+    for (int32_t i = 0; i < n; ++i) {
+        if (!isfinite(hessian_diagonal[i])) return AIM_ERR_PRECISION;
+        scale = fmax(scale, fabs(hessian_diagonal[i]));
+    }
+    const double floor = sqrt(DBL_EPSILON);
+    for (int32_t i = 0; i < n; ++i) {
+        const double value = scale > 0.0 ? fabs(hessian_diagonal[i]) / scale : 1.0;
+        positive_diagonal_out[i] = value < floor ? floor : value;
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_newton_trust_step_impl(
     int32_t n, const double *gradient, aim_newton_hvp_fn hvp, aim_newton_project_fn project, void *user,
-    const aim_newton_trust_options *options, double *step, aim_newton_trust_report *report_out)
+    const double *positive_diagonal, const aim_newton_trust_options *options,
+    double *step, aim_newton_trust_report *report_out)
 {
     if (report_out) memset(report_out, 0, sizeof(*report_out));
     if (n > 0 && step && (size_t)n <= SIZE_MAX / sizeof(double)) memset(step, 0, (size_t)n * sizeof(double));
@@ -185,7 +203,8 @@ int32_t aim_newton_trust_step(
         if (report_out) report_out->status = AIM_ERR_RANGE;
         return AIM_ERR_RANGE;
     }
-    if ((size_t)n > SIZE_MAX / (7u * sizeof(double))) {
+    const size_t work_vectors = positive_diagonal ? 8u : 7u;
+    if ((size_t)n > SIZE_MAX / (work_vectors * sizeof(double))) {
         if (report_out) report_out->status = AIM_ERR_RANGE;
         return AIM_ERR_RANGE;
     }
@@ -193,9 +212,15 @@ int32_t aim_newton_trust_step(
         if (report_out) report_out->status = AIM_ERR_PRECISION;
         return AIM_ERR_PRECISION;
     }
+    if (positive_diagonal) for (int32_t i = 0; i < n; ++i) {
+        if (!isfinite(positive_diagonal[i]) || !(positive_diagonal[i] > 0.0)) {
+            if (report_out) report_out->status = AIM_ERR_ARG;
+            return AIM_ERR_ARG;
+        }
+    }
 
     const size_t nn = (size_t)n;
-    double *work = (double *)calloc(7u * nn, sizeof(double));
+    double *work = (double *)calloc(work_vectors * nn, sizeof(double));
     if (!work) {
         if (report_out) report_out->status = AIM_ERR_NOMEM;
         return AIM_ERR_NOMEM;
@@ -207,6 +232,7 @@ int32_t aim_newton_trust_step(
     double *Hstep = work + 4u * nn;
     double *best_step = work + 5u * nn;
     double *best_Hstep = work + 6u * nn;
+    double *z = positive_diagonal ? work + 7u * nn : NULL;
 
     int32_t rc = aim_dcopy(n, gradient, g);
     if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, g);
@@ -230,11 +256,20 @@ int32_t aim_newton_trust_step(
     }
 
     rc = aim_dcopy(n, g, r);
-    if (rc == AIM_OK) rc = aim_dcopy(n, r, d);
+    if (rc == AIM_OK) {
+        if (positive_diagonal) {
+            for (int32_t i = 0; i < n; ++i) z[i] = r[i] / positive_diagonal[i];
+            rc = aim_newton_project_checked(n, project, user, z);
+            if (rc == AIM_OK) rc = aim_dcopy(n, z, d);
+        } else {
+            rc = aim_dcopy(n, r, d);
+        }
+    }
     if (rc == AIM_OK) rc = aim_dscal(n, -1.0, d);
     if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, d);
     double rnorm = gnorm;
     double gamma = rnorm * rnorm;
+    if (rc == AIM_OK && positive_diagonal) rc = aim_newton_dot(n, r, z, &gamma);
     int32_t iterations = 0, linear_converged = 0, boundary_hit = 0;
     int32_t negative_curvature = 0, near_null_curvature = 0, finished = 0, iteration_limited = 0;
     double best_reduction = 0.0, best_residual_norm = gnorm;
@@ -379,7 +414,18 @@ int32_t aim_newton_trust_step(
             break;
         }
 
-        const double gamma_new = rnorm * rnorm;
+        if (positive_diagonal) {
+            for (int32_t i = 0; i < n; ++i) z[i] = r[i] / positive_diagonal[i];
+            failure_stage = "projected preconditioned CG residual";
+            rc = aim_newton_project_checked(n, project, user, z);
+            if (rc != AIM_OK) goto done;
+        }
+        double gamma_new = rnorm * rnorm;
+        if (positive_diagonal) {
+            failure_stage = "preconditioned CG residual product";
+            rc = aim_newton_dot(n, r, z, &gamma_new);
+            if (rc != AIM_OK) goto done;
+        }
         if (!(gamma_new > 0.0) || !isfinite(gamma_new)) {
             failure_stage = "CG residual-squared breakdown";
             rc = AIM_ERR_PRECISION;
@@ -393,7 +439,7 @@ int32_t aim_newton_trust_step(
         }
         failure_stage = "CG search-direction update";
         rc = aim_dscal(n, beta, d);
-        if (rc == AIM_OK) rc = aim_daxpy(n, -1.0, r, d);
+        if (rc == AIM_OK) rc = aim_daxpy(n, -1.0, positive_diagonal ? z : r, d);
         if (rc == AIM_OK) {
             failure_stage = "projected CG search-direction update";
             rc = aim_newton_project_checked(n, project, user, d);
@@ -433,11 +479,23 @@ int32_t aim_newton_trust_step(
                 finished = 1;
                 break;
             }
-            rc = aim_dcopy(n, r, d);
+            if (positive_diagonal) {
+                for (int32_t i = 0; i < n; ++i) z[i] = r[i] / positive_diagonal[i];
+                failure_stage = "periodic projected preconditioned residual";
+                rc = aim_newton_project_checked(n, project, user, z);
+                if (rc == AIM_OK) rc = aim_dcopy(n, z, d);
+            } else {
+                rc = aim_dcopy(n, r, d);
+            }
             if (rc == AIM_OK) rc = aim_dscal(n, -1.0, d);
             if (rc == AIM_OK) rc = aim_newton_project_checked(n, project, user, d);
             if (rc != AIM_OK) goto done;
             gamma = rnorm * rnorm;
+            if (positive_diagonal) {
+                failure_stage = "periodic preconditioned residual product";
+                rc = aim_newton_dot(n, r, z, &gamma);
+                if (rc != AIM_OK) goto done;
+            }
             if (!(gamma > 0.0) || !isfinite(gamma)) {
                 failure_stage = "periodic restarted CG residual square";
                 rc = AIM_ERR_PRECISION;
@@ -507,6 +565,28 @@ done:
     }
     free(work);
     return rc;
+}
+
+int32_t aim_newton_trust_step(
+    int32_t n, const double *gradient, aim_newton_hvp_fn hvp, aim_newton_project_fn project, void *user,
+    const aim_newton_trust_options *options, double *step, aim_newton_trust_report *report_out)
+{
+    return aim_newton_trust_step_impl(n, gradient, hvp, project, user, NULL, options, step, report_out);
+}
+
+int32_t aim_newton_trust_step_preconditioned(
+    int32_t n, const double *gradient, aim_newton_hvp_fn hvp, aim_newton_project_fn project, void *user,
+    const double *positive_diagonal, const aim_newton_trust_options *options,
+    double *step, aim_newton_trust_report *report_out)
+{
+    if (!positive_diagonal) {
+        if (report_out) memset(report_out, 0, sizeof(*report_out));
+        if (n > 0 && step && (size_t)n <= SIZE_MAX / sizeof(double)) memset(step, 0, (size_t)n * sizeof(double));
+        if (report_out) report_out->status = AIM_ERR_ARG;
+        return AIM_ERR_ARG;
+    }
+    return aim_newton_trust_step_impl(n, gradient, hvp, project, user, positive_diagonal,
+                                      options, step, report_out);
 }
 
 static int32_t aim_newton_root_apply(

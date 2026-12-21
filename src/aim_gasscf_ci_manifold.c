@@ -269,6 +269,152 @@ void aim_gasscf_projected_basis_destroy(aim_gasscf_projected_basis *basis)
     free(basis);
 }
 
+static int32_t aim_gasscf_projected_hessian_workspace_bound(
+    int32_t n_ambient, int32_t maximum_rank, size_t *bytes_out)
+{
+    if (bytes_out) *bytes_out = 0u;
+    if (!bytes_out || n_ambient <= 0 || maximum_rank < 1) return AIM_ERR_ARG;
+    const size_t n = (size_t)n_ambient;
+    const size_t r = n < (size_t)maximum_rank ? n : (size_t)maximum_rank;
+    if (r != 0u && n > SIZE_MAX / r) return AIM_ERR_RANGE;
+    if (r != 0u && r > SIZE_MAX / r) return AIM_ERR_RANGE;
+    const size_t basis_doubles = r * n;
+    const size_t r2 = r * r;
+    if (r2 > SIZE_MAX / 4u || n > SIZE_MAX / 6u || r > SIZE_MAX / 4u) return AIM_ERR_RANGE;
+    const size_t dense_doubles = 4u * r2;
+    const size_t six_n = 6u * n;
+    const size_t four_r = 4u * r;
+    if (six_n > SIZE_MAX - four_r) return AIM_ERR_RANGE;
+    const size_t vector_doubles = six_n + four_r;
+    if (basis_doubles > SIZE_MAX - dense_doubles ||
+        basis_doubles + dense_doubles > SIZE_MAX - vector_doubles) return AIM_ERR_RANGE;
+    const size_t total_doubles = basis_doubles + dense_doubles + vector_doubles;
+    if (total_doubles > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    *bytes_out = total_doubles * sizeof(double);
+    return AIM_OK;
+}
+
+int32_t aim_gasscf_projected_hessian_certify_minimum(
+    int32_t n_ambient,
+    aim_gas_ci_batch_op_fn projector,
+    void *projector_context,
+    aim_newton_hvp_fn hessian_vector,
+    void *hessian_context,
+    double projector_tolerance,
+    int32_t maximum_rank,
+    size_t maximum_workspace_bytes,
+    double symmetry_relative_tolerance,
+    double negative_relative_tolerance,
+    aim_gasscf_projected_hessian_report *report_out)
+{
+    if (report_out) {
+        memset(report_out, 0, sizeof(*report_out));
+        report_out->rank = -1;
+        report_out->minimum_eigenvalue = NAN;
+        report_out->maximum_eigenvalue = NAN;
+        report_out->symmetry_scale = 1.0;
+    }
+    if (!report_out || n_ambient <= 0 || !hessian_vector || maximum_rank < 1 ||
+        maximum_workspace_bytes == 0u || !(projector_tolerance > 0.0) || !isfinite(projector_tolerance) ||
+        !(symmetry_relative_tolerance > 0.0) || !isfinite(symmetry_relative_tolerance) ||
+        !(negative_relative_tolerance >= 0.0) || !isfinite(negative_relative_tolerance)) return AIM_ERR_ARG;
+
+    int32_t rc = aim_gasscf_projected_hessian_workspace_bound(
+        n_ambient, maximum_rank, &report_out->workspace_bytes);
+    if (rc != AIM_OK) {
+        report_out->failure_stage = "dense projected-Hessian workspace size";
+        return rc;
+    }
+    if (report_out->workspace_bytes > maximum_workspace_bytes) {
+        report_out->failure_stage = "dense projected-Hessian workspace bound";
+        return AIM_ERR_CONVERGE;
+    }
+
+    aim_gasscf_projected_basis *tangent = NULL;
+    rc = aim_gasscf_projected_basis_create_bounded(n_ambient, projector, projector_context,
+        projector_tolerance, maximum_rank, &tangent, &report_out->rank);
+    if (rc != AIM_OK) {
+        report_out->failure_stage = rc == AIM_ERR_CONVERGE
+            ? "projected tangent rank exceeds dense certificate bound"
+            : "projected tangent basis construction";
+        return rc;
+    }
+    const int32_t rank = report_out->rank;
+    if (rank == 0) {
+        aim_gasscf_projected_basis_destroy(tangent);
+        return AIM_OK;
+    }
+    if ((size_t)rank > SIZE_MAX / (size_t)rank) {
+        report_out->failure_stage = "projected-Hessian matrix size";
+        aim_gasscf_projected_basis_destroy(tangent);
+        return AIM_ERR_RANGE;
+    }
+    const size_t n2 = (size_t)rank * (size_t)rank;
+    if (n2 > SIZE_MAX / sizeof(double)) {
+        report_out->failure_stage = "projected-Hessian matrix size";
+        aim_gasscf_projected_basis_destroy(tangent);
+        return AIM_ERR_RANGE;
+    }
+    double *matrix = (double *)calloc(n2, sizeof(double));
+    double *eigenvalues = (double *)calloc((size_t)rank, sizeof(double));
+    double *basis_vector = (double *)calloc((size_t)rank, sizeof(double));
+    double *reduced = (double *)calloc((size_t)n_ambient, sizeof(double));
+    double *column_reduced = (double *)calloc((size_t)n_ambient, sizeof(double));
+    double *column = (double *)calloc((size_t)rank, sizeof(double));
+    if (!matrix || !eigenvalues || !basis_vector || !reduced || !column_reduced || !column) {
+        free(matrix); free(eigenvalues); free(basis_vector); free(reduced); free(column_reduced); free(column);
+        report_out->failure_stage = "projected-Hessian storage";
+        aim_gasscf_projected_basis_destroy(tangent);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t j = 0; j < rank && rc == AIM_OK; ++j) {
+        memset(basis_vector, 0, (size_t)rank * sizeof(double));
+        basis_vector[j] = 1.0;
+        rc = aim_gasscf_projected_basis_lift(tangent, 1, basis_vector, reduced);
+        if (rc == AIM_OK) {
+            memset(column_reduced, 0, (size_t)n_ambient * sizeof(double));
+            ++report_out->hvp_applications;
+            rc = hessian_vector(hessian_context, n_ambient, reduced, column_reduced);
+        }
+        if (rc == AIM_OK) rc = aim_gasscf_projected_basis_restrict(tangent, 1, column_reduced, column);
+        if (rc == AIM_OK) for (int32_t i = 0; i < rank; ++i) {
+            if (!isfinite(column[i])) { rc = AIM_ERR_PRECISION; break; }
+            matrix[(size_t)i * (size_t)rank + (size_t)j] = column[i];
+        }
+        if (rc != AIM_OK) report_out->failure_stage = "exact projected Hessian-vector product";
+    }
+    if (rc == AIM_OK) {
+        for (int32_t i = 0; i < rank && rc == AIM_OK; ++i) for (int32_t j = i + 1; j < rank; ++j) {
+            const double a = matrix[(size_t)i * (size_t)rank + (size_t)j];
+            const double b = matrix[(size_t)j * (size_t)rank + (size_t)i];
+            if (!isfinite(a) || !isfinite(b)) { rc = AIM_ERR_PRECISION; break; }
+            report_out->symmetry_scale = fmax(report_out->symmetry_scale, fmax(fabs(a), fabs(b)));
+            report_out->symmetry_defect = fmax(report_out->symmetry_defect, fabs(a - b));
+        }
+        if (rc == AIM_OK && report_out->symmetry_defect >
+            symmetry_relative_tolerance * report_out->symmetry_scale) {
+            rc = AIM_ERR_PRECISION;
+            report_out->failure_stage = "projected joint Hessian symmetry certificate";
+        }
+    }
+    if (rc == AIM_OK) {
+        rc = aim_dsyev(rank, matrix, eigenvalues, NULL);
+        if (rc != AIM_OK) report_out->failure_stage = "projected joint Hessian eigensolve";
+    }
+    if (rc == AIM_OK) {
+        report_out->minimum_eigenvalue = eigenvalues[0];
+        report_out->maximum_eigenvalue = eigenvalues[rank - 1];
+        if (eigenvalues[0] < -negative_relative_tolerance *
+            fmax(1.0, fabs(eigenvalues[rank - 1]))) {
+            rc = AIM_ERR_CONVERGE;
+            report_out->failure_stage = "negative projected joint-Hessian eigenvalue";
+        }
+    }
+    free(matrix); free(eigenvalues); free(basis_vector); free(reduced); free(column_reduced); free(column);
+    aim_gasscf_projected_basis_destroy(tangent);
+    return rc;
+}
+
 static int aim_gasscf_ci_count(int32_t n_det, int32_t n_roots, size_t *count_out)
 {
     if (n_det <= 0 || n_roots <= 0 || !count_out) return 0;

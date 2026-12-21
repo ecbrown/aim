@@ -34,6 +34,7 @@
 /* Exact projected diagonalization is inexpensive for the small determinant
  * spaces used by normal GAS controls. Larger spaces remain matrix-free. */
 enum { AIM_GASSCF_CI_DENSE_DETERMINANT_LIMIT = 512 };
+enum { AIM_GASSCF_MINIMUM_CERTIFICATE_MAX_RANK = 512 };
 
 static double aim_gas_ensemble_ci_dot_local(int32_t n, const double *a, const double *b)
 {
@@ -5049,10 +5050,14 @@ typedef struct aim_gas_ensemble_joint_work {
     char state_symmetry_group[16];
     int32_t n_projected_tangent;
     int32_t diagnostics_enabled;
+    int32_t diagnostic_preconditioner_building;
+    size_t diagnostic_preconditioner_rebuilds;
     size_t diagnostic_evaluate_calls;
     size_t diagnostic_retract_calls;
     size_t diagnostic_hvp_calls;
+    size_t diagnostic_preconditioner_hvp_calls;
     double diagnostic_hvp_seconds;
+    double diagnostic_preconditioner_hvp_seconds;
     aim_gas_ensemble_point point_a;
     aim_gas_ensemble_point point_b;
     aim_gas_ensemble_point *current;
@@ -6523,16 +6528,67 @@ static int32_t aim_gas_ensemble_reduced_hvp(
     free(ambient); free(ambient_hvp);
     if (work->diagnostics_enabled) {
         const double stopped = aim_gas_ensemble_trace_seconds();
-        ++work->diagnostic_hvp_calls;
-        work->diagnostic_hvp_seconds += fmax(0.0, stopped - started);
-        if (work->diagnostic_hvp_calls == 1u || work->diagnostic_hvp_calls % 10u == 0u || rc != AIM_OK) {
-            fprintf(stderr, "gasscf-joint hvp: calls=%zu elapsed=%.3f last=%.3f status=%d reduced=%d ambient=%d\n",
-                work->diagnostic_hvp_calls, work->diagnostic_hvp_seconds,
-                fmax(0.0, stopped - started), (int)rc,
-                (int)work->n_variable_reduced, (int)work->n_variable);
+        if (work->diagnostic_preconditioner_building) {
+            ++work->diagnostic_preconditioner_hvp_calls;
+            work->diagnostic_preconditioner_hvp_seconds += fmax(0.0, stopped - started);
+        } else {
+            ++work->diagnostic_hvp_calls;
+            work->diagnostic_hvp_seconds += fmax(0.0, stopped - started);
+            if (work->diagnostic_hvp_calls == 1u || work->diagnostic_hvp_calls % 10u == 0u || rc != AIM_OK) {
+                fprintf(stderr, "gasscf-joint hvp: calls=%zu elapsed=%.3f last=%.3f status=%d reduced=%d ambient=%d\n",
+                    work->diagnostic_hvp_calls, work->diagnostic_hvp_seconds,
+                    fmax(0.0, stopped - started), (int)rc,
+                    (int)work->n_variable_reduced, (int)work->n_variable);
+                fflush(stderr);
+            }
+        }
+    }
+    return rc;
+}
+
+static int32_t aim_gas_ensemble_prepare_trust_preconditioner(
+    void *user, int32_t n, double *positive_diagonal_out, int32_t *hvp_applications_out)
+{
+    aim_gas_ensemble_joint_work *work = (aim_gas_ensemble_joint_work *)user;
+    if (hvp_applications_out) *hvp_applications_out = 0;
+    if (!work || n < 1 || n != work->n_variable_reduced || !positive_diagonal_out ||
+        !hvp_applications_out || work->diagnostic_preconditioner_building) return AIM_ERR_ARG;
+    if ((size_t)n > SIZE_MAX / (2u * sizeof(double))) return AIM_ERR_RANGE;
+    double *vectors = (double *)calloc(2u * (size_t)n, sizeof(double));
+    if (!vectors) return AIM_ERR_NOMEM;
+    double *unit = vectors;
+    double *hessian_column = vectors + n;
+    double scale = 0.0;
+    int32_t rc = AIM_OK;
+    work->diagnostic_preconditioner_building = 1;
+    for (int32_t k = 0; k < n; ++k) {
+        unit[k] = 1.0;
+        memset(hessian_column, 0, (size_t)n * sizeof(double));
+        ++*hvp_applications_out;
+        rc = aim_gas_ensemble_reduced_hvp(work, n, unit, hessian_column);
+        unit[k] = 0.0;
+        if (rc != AIM_OK) break;
+        const double diagonal = hessian_column[k];
+        if (!isfinite(diagonal)) { rc = AIM_ERR_PRECISION; break; }
+        positive_diagonal_out[k] = diagonal;
+        scale = fmax(scale, fabs(diagonal));
+    }
+    work->diagnostic_preconditioner_building = 0;
+    if (rc == AIM_OK) {
+        rc = aim_newton_abs_diagonal_metric(n, positive_diagonal_out, positive_diagonal_out);
+    }
+    if (rc == AIM_OK) {
+        if (scale == 0.0) scale = 1.0;
+        const double metric_floor = sqrt(DBL_EPSILON);
+        if (work->diagnostics_enabled) {
+            ++work->diagnostic_preconditioner_rebuilds;
+            fprintf(stderr, "gasscf-joint preconditioner: rebuilds=%zu exact-diagonal-hvp=%d cumulative-hvp=%zu hessian-diagonal-scale=%.6e normalized-floor=%.6e\n",
+                work->diagnostic_preconditioner_rebuilds, (int)*hvp_applications_out,
+                work->diagnostic_preconditioner_hvp_calls, scale, metric_floor);
             fflush(stderr);
         }
     }
+    free(vectors);
     return rc;
 }
 
@@ -8386,88 +8442,45 @@ static int32_t aim_gas_ensemble_final_root_check(
 /* A ground-root return is accepted only after a complete projected Hessian
  * certificate. Large matrix-free Ritz samples cannot rule out an unvisited
  * negative mode, so this source slice refuses a minimum claim above the
- * explicit dense certificate limit. Excited and state-average targets use
+ * explicit rank or dense-scratch limit. Excited and state-average targets use
  * the separate stationary-root contract and are not relabelled as minima. */
 static int32_t aim_gas_ensemble_minimum_certificate(aim_gas_ensemble_joint_work *work)
 {
     if (!work || !work->require_minimum_certificate) return AIM_OK;
     const int32_t n = work->n_variable_reduced;
     if (n == 0) { work->n_projected_tangent = 0; return AIM_OK; }
-    aim_gasscf_projected_basis *tangent = NULL;
-    int32_t tangent_rank = -1;
-    int32_t rc = aim_gasscf_projected_basis_create_bounded(n,
-        aim_gas_ensemble_reduced_projector_apply, work, 1e-10, 128, &tangent, &tangent_rank);
-    if (rc != AIM_OK) {
-        if (rc == AIM_ERR_CONVERGE)
-            aim_gas_ensemble_note_failure(work, "true projected tangent rank exceeds dense certificate limit",
-                rc, (double)tangent_rank, 128.0);
-        return rc;
-    }
-    work->n_projected_tangent = tangent_rank;
+    aim_gasscf_projected_hessian_report certificate;
+    const size_t workspace_limit = (size_t)64u * 1024u * 1024u;
+    const int32_t rc = aim_gasscf_projected_hessian_certify_minimum(n,
+        aim_gas_ensemble_reduced_projector_apply, work,
+        aim_gas_ensemble_reduced_hvp, work, 1e-10,
+        AIM_GASSCF_MINIMUM_CERTIFICATE_MAX_RANK, workspace_limit, 1e-7, 1e-8, &certificate);
+    if (certificate.rank >= 0) work->n_projected_tangent = certificate.rank;
     if (work->diagnostics_enabled) {
-        double idempotence = 0.0, orthogonality = 0.0, completeness = 0.0, trace = 0.0;
-        (void)aim_gasscf_projected_basis_defects(tangent, &idempotence, &orthogonality,
-            &completeness, &trace);
-        fprintf(stderr, "gasscf-joint tangent certificate: rank=%d reduced=%d ambient=%d P2=%.3e Q=%.3e complete=%.3e trace=%.3e\n",
-            (int)tangent_rank, (int)n, (int)work->n_variable,
-            idempotence, orthogonality, completeness, trace);
+        fprintf(stderr, "gasscf-joint tangent certificate: rank=%d reduced=%d ambient=%d hvp=%d workspace=%zu/%zu symmetry=%.3e/%.3e min-eigenvalue=%.3e max-eigenvalue=%.3e status=%d\n",
+            (int)certificate.rank, (int)n, (int)work->n_variable,
+            (int)certificate.hvp_applications, certificate.workspace_bytes, workspace_limit,
+            certificate.symmetry_defect, certificate.symmetry_scale,
+            certificate.minimum_eigenvalue, certificate.maximum_eigenvalue, (int)rc);
         fflush(stderr);
     }
-    if (tangent_rank == 0) { aim_gasscf_projected_basis_destroy(tangent); return AIM_OK; }
-    if ((size_t)tangent_rank > SIZE_MAX / (size_t)tangent_rank) {
-        aim_gasscf_projected_basis_destroy(tangent);
-        return AIM_ERR_RANGE;
-    }
-    const size_t n2 = (size_t)tangent_rank * (size_t)tangent_rank;
-    if (n2 > SIZE_MAX / sizeof(double)) {
-        aim_gasscf_projected_basis_destroy(tangent);
-        return AIM_ERR_RANGE;
-    }
-    double *matrix = (double *)calloc(n2, sizeof(double));
-    double *eigenvalues = (double *)calloc((size_t)tangent_rank, sizeof(double));
-    double *eigenvectors = (double *)calloc(n2, sizeof(double));
-    double *basis_vector = (double *)calloc((size_t)tangent_rank, sizeof(double));
-    double *reduced = (double *)calloc((size_t)n, sizeof(double));
-    double *column_reduced = (double *)calloc((size_t)n, sizeof(double));
-    double *column = (double *)calloc((size_t)tangent_rank, sizeof(double));
-    if (!matrix || !eigenvalues || !eigenvectors || !basis_vector || !reduced ||
-        !column_reduced || !column) {
-        free(matrix); free(eigenvalues); free(eigenvectors); free(basis_vector);
-        free(reduced); free(column_reduced); free(column);
-        aim_gasscf_projected_basis_destroy(tangent);
-        return AIM_ERR_NOMEM;
-    }
-    for (int32_t j = 0; j < tangent_rank && rc == AIM_OK; ++j) {
-        memset(basis_vector, 0, (size_t)tangent_rank * sizeof(double));
-        basis_vector[j] = 1.0;
-        rc = aim_gasscf_projected_basis_lift(tangent, 1, basis_vector, reduced);
-        if (rc == AIM_OK) rc = aim_gas_ensemble_reduced_hvp(work, n, reduced, column_reduced);
-        if (rc == AIM_OK) rc = aim_gasscf_projected_basis_restrict(tangent, 1, column_reduced, column);
-        if (rc == AIM_OK) for (int32_t i = 0; i < tangent_rank; ++i)
-            matrix[(size_t)i * (size_t)tangent_rank + (size_t)j] = column[i];
-    }
-    double scale = 1.0, defect = 0.0;
-    if (rc == AIM_OK) {
-        for (int32_t i = 0; i < tangent_rank; ++i) for (int32_t j = i + 1; j < tangent_rank; ++j) {
-            const double a = matrix[(size_t)i * (size_t)tangent_rank + (size_t)j];
-            const double b = matrix[(size_t)j * (size_t)tangent_rank + (size_t)i];
-            scale = fmax(scale, fmax(fabs(a), fabs(b)));
-            defect = fmax(defect, fabs(a - b));
+    if (rc != AIM_OK && certificate.failure_stage) {
+        double value = 0.0, scale = 0.0;
+        if (certificate.rank > AIM_GASSCF_MINIMUM_CERTIFICATE_MAX_RANK) {
+            value = (double)certificate.rank;
+            scale = (double)AIM_GASSCF_MINIMUM_CERTIFICATE_MAX_RANK;
+        } else if (certificate.workspace_bytes > workspace_limit) {
+            value = (double)certificate.workspace_bytes;
+            scale = (double)workspace_limit;
+        } else if (strcmp(certificate.failure_stage, "projected joint Hessian symmetry certificate") == 0) {
+            value = certificate.symmetry_defect;
+            scale = certificate.symmetry_scale;
+        } else if (strcmp(certificate.failure_stage, "negative projected joint-Hessian eigenvalue") == 0) {
+            value = certificate.minimum_eigenvalue;
+            scale = fabs(certificate.maximum_eigenvalue);
         }
-        if (defect > 1e-7 * scale) {
-            rc = AIM_ERR_PRECISION;
-            aim_gas_ensemble_note_failure(work, "projected joint Hessian symmetry certificate", rc, defect, scale);
-        }
+        aim_gas_ensemble_note_failure(work, certificate.failure_stage, rc, value, scale);
     }
-    if (rc == AIM_OK) {
-        rc = aim_dsyev(tangent_rank, matrix, eigenvalues, eigenvectors);
-        if (rc != AIM_OK)
-            aim_gas_ensemble_note_failure(work, "projected joint Hessian eigensolve", rc, 0.0, 0.0);
-    }
-    if (rc == AIM_OK && eigenvalues[0] < -1e-8 * fmax(1.0, fabs(eigenvalues[tangent_rank - 1]))) rc = AIM_ERR_CONVERGE;
-    free(matrix); free(eigenvalues); free(eigenvectors); free(basis_vector);
-    free(reduced); free(column_reduced); free(column);
-    aim_gasscf_projected_basis_destroy(tangent);
     return rc;
 }
 
@@ -8815,6 +8828,22 @@ static void aim_gas_ensemble_rollback(void *user)
         work->sectors[b].h_eff = work->current->h_eff_active;
         work->sectors[b].eri = work->current->eri_active;
     }
+}
+
+static int32_t aim_gas_ensemble_stationarity_residual(
+    void *user, double *residual_norm_out, double *tolerance_out)
+{
+    aim_gas_ensemble_joint_work *work = (aim_gas_ensemble_joint_work *)user;
+    if (!work || !work->current || !residual_norm_out || !tolerance_out) return AIM_ERR_ARG;
+    double residual_max = 0.0;
+    for (size_t r = 0u; r < work->n_root_total; ++r) {
+        const double residual = work->current->root_residual[r];
+        if (!isfinite(residual) || residual < 0.0) return AIM_ERR_PRECISION;
+        residual_max = fmax(residual_max, residual);
+    }
+    *residual_norm_out = residual_max;
+    *tolerance_out = fmax(work->residual_tolerance, 0.1 * work->gradient_tolerance);
+    return isfinite(*tolerance_out) && *tolerance_out >= 0.0 ? AIM_OK : AIM_ERR_PRECISION;
 }
 
 static int32_t aim_gas_ensemble_validate_stationary(void *user, double objective, double gradient_norm)
@@ -9297,6 +9326,8 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
         callbacks.retract = aim_gas_ensemble_reduced_retract;
         callbacks.commit = aim_gas_ensemble_commit;
         callbacks.rollback = aim_gas_ensemble_rollback;
+        callbacks.prepare_trust_preconditioner = aim_gas_ensemble_prepare_trust_preconditioner;
+        callbacks.stationarity_residual = aim_gas_ensemble_stationarity_residual;
         callbacks.validate_stationary = aim_gas_ensemble_validate_stationary;
         aim_gasscf_joint_options options;
         options.mode = n_state == 1u && requests[0].raw_weight > 0.0 && request_root[0] == 0

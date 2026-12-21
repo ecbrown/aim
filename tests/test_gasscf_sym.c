@@ -2,9 +2,9 @@
  * test_gasscf_sym.c -- the point group in aim's own GASSCF (src/aim_gasscf_sym.c, src/aim_gasscf.c)
  *
  * These focused controls exercise the normal simultaneous CI/orbital Newton
- * route. Water is the small auto/C1 parity case; other molecular cases run
- * only the symmetry-enabled route, with complete partner covariance tested
- * separately for CH3.
+ * route. Water is a minimal-basis full-valence auto/C1 parity case; other
+ * molecular cases run only the symmetry-enabled route, with complete partner
+ * covariance tested separately for CH3.
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -70,15 +70,16 @@ static int build_mol(mol *m, const char *name)
     m->spec.grad_tol = 1e-5;
     m->expect_reduction = 1;
     m->e_tol = 1e-10;
-    if (strcmp(name, "water") == 0) {
-        /* r(OH) = 1.81 bohr, 104.5 degrees; CAS(4,4) on 3 doubly occupied orbitals */
+    if (strcmp(name, "water_full_valence_sto3g") == 0) {
         const double hx = 1.81 * 0.7922, hz = -1.81 * 0.6103;
         add_atom(m, 8.0, 0.0, 0.0, 0.2);
         add_atom(m, 1.0, hx, 0.0, 0.2 + hz);
         add_atom(m, 1.0, -hx, 0.0, 0.2 + hz);
-        /* CAS(6,6) on 2 doubly occupied orbitals (the SCF of this basis occupies 4 a1 and 1 b orbital: the active space has
-         * orbitals of both) */
-        cas(m, 2, 6, 6);
+        /* Finite-basis full-valence control: STO-3G has one O 1s, one O 2s,
+         * three O 2p and one H 1s AO on each H. Treat O 1s as one inactive
+         * doubly occupied orbital and correlate
+         * all six remaining functions; this is not a basis accuracy claim. */
+        cas(m, 1, 6, 8);
         m->label = "C2v"; m->order = 4;
         m->abelian = "C2v"; m->order_abelian = 4;
     } else if (strcmp(name, "ethylene") == 0) {
@@ -207,7 +208,10 @@ static aim_wfn *make_seed(const mol *m)
     aim_wfn *w = NULL;
     if (aim_ctx_set_param_str(ctx, "sym.mode", "off", NULL, 0) == AIM_OK) {
         double e = 0.0;
-        w = aim_wfn_from_geometry(ctx, m->n, m->Z, m->xyz, m->charge, m->mult, &e);
+        if (strcmp(m->name, "water_full_valence_sto3g") == 0)
+            w = aim_wfn_from_geometry_basis(ctx, m->n, m->Z, m->xyz, m->charge, m->mult, "sto-3g", &e);
+        else
+            w = aim_wfn_from_geometry(ctx, m->n, m->Z, m->xyz, m->charge, m->mult, &e);
     }
     aim_ctx_destroy(ctx);
     return w;
@@ -276,6 +280,475 @@ static double max_diff(const double *a, const double *b, size_t n)
     double d = 0.0;
     for (size_t i = 0; i < n; ++i) d = fmax(d, fabs(a[i] - b[i]));
     return d;
+}
+
+static int water_shell_ao_matches(const aim_wfn *wfn, int32_t ao, int32_t shell)
+{
+    if (!wfn || ao < 0 || ao >= wfn->nao || shell < 0 || shell >= wfn->n_basis_shells ||
+        !wfn->ao_term_off || !wfn->terms || !wfn->basis_shell_center || !wfn->basis_shell_l ||
+        !wfn->basis_shell_prim_off || !wfn->basis_shell_exponents || !wfn->atom_xyz) return 0;
+    const int32_t p0 = wfn->basis_shell_prim_off[shell];
+    const int32_t p1 = wfn->basis_shell_prim_off[shell + 1];
+    const int32_t t0 = wfn->ao_term_off[ao];
+    const int32_t t1 = wfn->ao_term_off[ao + 1];
+    const int32_t center = wfn->basis_shell_center[shell];
+    const int32_t angular = wfn->basis_shell_l[shell];
+    if (p0 < 0 || p1 <= p0 || center < 0 || center >= wfn->n_atoms ||
+        t0 < 0 || t1 <= t0 || t1 - t0 != p1 - p0) return 0;
+    const double *xyz = wfn->atom_xyz + 3u * (size_t)center;
+    const size_t nprim = (size_t)(p1 - p0);
+    uint8_t *seen = (uint8_t *)calloc(nprim, sizeof(*seen));
+    if (!seen) return 0;
+    int match = 1;
+    for (int32_t t = t0; t < t1 && match; ++t) {
+        const aim_prim_term *term = &wfn->terms[t];
+        if (term->exp_xyz[0] + term->exp_xyz[1] + term->exp_xyz[2] != angular ||
+            fabs(term->center[0] - xyz[0]) > 1e-12 || fabs(term->center[1] - xyz[1]) > 1e-12 ||
+            fabs(term->center[2] - xyz[2]) > 1e-12) { match = 0; break; }
+        int found = 0;
+        for (int32_t p = p0; p < p1; ++p) {
+            if (term->alpha == wfn->basis_shell_exponents[p]) {
+                const size_t k = (size_t)(p - p0);
+                if (seen[k]) { match = 0; break; }
+                seen[k] = 1u;
+                found = 1;
+                break;
+            }
+        }
+        if (!found) match = 0;
+    }
+    for (size_t p = 0; p < nprim && match; ++p) if (!seen[p]) match = 0;
+    free(seen);
+    return match;
+}
+
+static int water_find_shell_aos(const aim_wfn *wfn, int32_t shell, int32_t expected, int32_t *ao_out)
+{
+    if (!wfn || expected < 1 || !ao_out) return 0;
+    int32_t found = 0;
+    for (int32_t ao = 0; ao < wfn->nao; ++ao) {
+        if (!water_shell_ao_matches(wfn, ao, shell)) continue;
+        if (found >= expected) return 0;
+        ao_out[found++] = ao;
+    }
+    return found == expected;
+}
+
+static int water_prepare_valence_seed(const mol *m, aim_wfn *seed, const double *S,
+                                      double *valence_reference)
+{
+    if (!m || !seed || !S || !seed->dm1_ao || !seed->no_occ || !valence_reference ||
+        seed->nao != 7 || seed->n_basis_shells != 5 || seed->n_no != 5 || !seed->no_C ||
+        !seed->basis_shell_prim_off || !seed->basis_shell_center || !seed->basis_shell_l ||
+        !seed->basis_shell_exponents) return 0;
+    const int32_t nao = seed->nao;
+    int32_t core_shell = -1, oxygen_2s_shell = -1, oxygen_2p_shell = -1;
+    int32_t hydrogen_1s_shell[2] = {-1, -1};
+    int32_t oxygen_s_count = 0, oxygen_p_count = 0, hydrogen_s_count[2] = {0, 0};
+    int32_t core_nprim = -1;
+    for (int32_t shell = 0; shell < seed->n_basis_shells; ++shell) {
+        const int32_t center = seed->basis_shell_center[shell];
+        const int32_t angular = seed->basis_shell_l[shell];
+        const int32_t nprim = seed->basis_shell_prim_off[shell + 1] - seed->basis_shell_prim_off[shell];
+        if (center == 0 && angular == 0 && nprim > core_nprim) {
+            core_shell = shell;
+            core_nprim = nprim;
+        }
+        if (center == 0 && angular == 0) ++oxygen_s_count;
+        if (center == 0 && angular == 1) {
+            ++oxygen_p_count;
+            if (oxygen_2p_shell < 0) oxygen_2p_shell = shell;
+        }
+        for (int32_t h = 0; h < 2; ++h) if (center == h + 1 && angular == 0) {
+            ++hydrogen_s_count[h];
+            if (hydrogen_1s_shell[h] < 0) hydrogen_1s_shell[h] = shell;
+        }
+    }
+    for (int32_t shell = 0; shell < seed->n_basis_shells; ++shell) {
+        if (shell != core_shell && seed->basis_shell_center[shell] == 0 &&
+            seed->basis_shell_l[shell] == 0) {
+            oxygen_2s_shell = shell;
+            break;
+        }
+    }
+    if (core_shell < 0 || core_nprim < 2 || oxygen_s_count != 2 || oxygen_p_count != 1 ||
+        oxygen_2s_shell < 0 || oxygen_2p_shell < 0 || hydrogen_s_count[0] != 1 || hydrogen_s_count[1] != 1 ||
+        hydrogen_1s_shell[0] < 0 || hydrogen_1s_shell[1] < 0) {
+        fprintf(stderr, "water valence reference: expected exact STO-3G O 1s/2s/2p and one H 1s shell per hydrogen\n");
+        return 0;
+    }
+    int32_t core_ao[1], ao_2s[1], ao_2p[3], ao_h1[1], ao_h2[1];
+    if (!water_find_shell_aos(seed, core_shell, 1, core_ao) ||
+        !water_find_shell_aos(seed, oxygen_2s_shell, 1, ao_2s) ||
+        !water_find_shell_aos(seed, oxygen_2p_shell, 3, ao_2p) ||
+        !water_find_shell_aos(seed, hydrogen_1s_shell[0], 1, ao_h1) ||
+        !water_find_shell_aos(seed, hydrogen_1s_shell[1], 1, ao_h2)) {
+        fprintf(stderr, "water valence reference: AO-to-shell map did not identify the complete 1s/2s/2p/1s/1s set\n");
+        return 0;
+    }
+    int32_t valence_ao[6] = {ao_2s[0], ao_2p[0], ao_2p[1], ao_2p[2], ao_h1[0], ao_h2[0]};
+    for (int32_t i = 0; i < 6; ++i)
+        for (int32_t j = 0; j < i; ++j) if (valence_ao[i] == valence_ao[j]) return 0;
+
+    double *core = (double *)calloc((size_t)nao, sizeof(double));
+    double *score = (double *)calloc((size_t)nao, sizeof(double));
+    double *vec = (double *)calloc((size_t)nao, sizeof(double));
+    double *svec = (double *)calloc((size_t)nao, sizeof(double));
+    double *dsv = (double *)calloc((size_t)nao, sizeof(double));
+    double *sv = (double *)calloc(6u * (size_t)nao, sizeof(double));
+    double *m6 = (double *)calloc(36u, sizeof(double));
+    double *evec = (double *)calloc(36u, sizeof(double));
+    double *eval = (double *)calloc(6u, sizeof(double));
+    double *new_c = (double *)calloc(7u * (size_t)nao, sizeof(double));
+    double *new_occ = (double *)calloc(7u, sizeof(double));
+    double *new_dm = (double *)calloc((size_t)nao * (size_t)nao, sizeof(double));
+    uint8_t *new_spin = seed->no_spin ? (uint8_t *)calloc(7u, sizeof(uint8_t)) : NULL;
+    if (!core || !score || !vec || !svec || !dsv || !sv || !m6 || !evec || !eval ||
+        !new_c || !new_occ || !new_dm || (seed->no_spin && !new_spin)) {
+        free(core); free(score); free(vec); free(svec); free(dsv); free(sv); free(m6);
+        free(evec); free(eval); free(new_c); free(new_occ); free(new_dm); free(new_spin);
+        return 0;
+    }
+    const double s_core_ao = S[(size_t)core_ao[0] * (size_t)nao + (size_t)core_ao[0]];
+    if (!(s_core_ao > 0.0) || !isfinite(s_core_ao)) goto bad;
+    double best_overlap = -1.0;
+    int32_t core_no = -1;
+    for (int32_t p = 0; p < seed->n_no; ++p) {
+        const double *cp = seed->no_C + (size_t)p * (size_t)nao;
+        double overlap = 0.0;
+        for (int32_t mu = 0; mu < nao; ++mu)
+            overlap += cp[mu] * S[(size_t)mu * (size_t)nao + (size_t)core_ao[0]];
+        overlap = fabs(overlap) / sqrt(s_core_ao);
+        if (overlap > best_overlap) { best_overlap = overlap; core_no = p; }
+    }
+    const double core_occupation = core_no >= 0 ? seed->no_occ[core_no] : NAN;
+    if (core_no < 0 || best_overlap < 0.9 || fabs(core_occupation - 2.0) > 1e-8) {
+        fprintf(stderr, "water valence reference: O 1s SCF orbital overlap %.8f occupation %.8f is not core-like\n",
+            best_overlap, core_occupation);
+        goto bad;
+    }
+    memcpy(core, seed->no_C + (size_t)core_no * (size_t)nao, (size_t)nao * sizeof(double));
+    if (aim_dgemv(0, nao, nao, 1.0, S, core, 0.0, score) != AIM_OK) goto bad;
+    double core_norm2 = 0.0;
+    if (aim_ddot(nao, core, score, &core_norm2) != AIM_OK || !(core_norm2 > 0.0)) goto bad;
+    const double core_scale = 1.0 / sqrt(core_norm2);
+    if (aim_dscal(nao, core_scale, core) != AIM_OK || aim_dscal(nao, core_scale, score) != AIM_OK) goto bad;
+
+    /* Build the complete selected valence AO span after metric-projecting out
+     * the inactive O 1s orbital. Two-pass S-Gram-Schmidt retains the explicit
+     * O 2s, all three O 2p components, and both H 1s directions. */
+    for (int32_t k = 0; k < 6; ++k) {
+        memset(vec, 0, (size_t)nao * sizeof(double));
+        vec[valence_ao[k]] = 1.0;
+        if (aim_dgemv(0, nao, nao, 1.0, S, vec, 0.0, svec) != AIM_OK) goto bad;
+        for (int pass = 0; pass < 2; ++pass) {
+            double dot = 0.0;
+            if (aim_ddot(nao, core, svec, &dot) != AIM_OK ||
+                aim_daxpy(nao, -dot, core, vec) != AIM_OK ||
+                aim_daxpy(nao, -dot, score, svec) != AIM_OK) goto bad;
+            for (int32_t j = 0; j < k; ++j) {
+                const double *vj = valence_reference + (size_t)j * (size_t)nao;
+                const double *svj = sv + (size_t)j * (size_t)nao;
+                if (aim_ddot(nao, vj, svec, &dot) != AIM_OK ||
+                    aim_daxpy(nao, -dot, vj, vec) != AIM_OK ||
+                    aim_daxpy(nao, -dot, svj, svec) != AIM_OK) goto bad;
+            }
+        }
+        double norm2 = 0.0;
+        if (aim_ddot(nao, vec, svec, &norm2) != AIM_OK || !(norm2 > 1e-12)) goto bad;
+        const double inv = 1.0 / sqrt(norm2);
+        if (aim_dscal(nao, inv, vec) != AIM_OK || aim_dscal(nao, inv, svec) != AIM_OK) goto bad;
+        memcpy(valence_reference + (size_t)k * (size_t)nao, vec, (size_t)nao * sizeof(double));
+        memcpy(sv + (size_t)k * (size_t)nao, svec, (size_t)nao * sizeof(double));
+    }
+
+    for (int32_t j = 0; j < 6; ++j) {
+        const double *svj = sv + (size_t)j * (size_t)nao;
+        for (int32_t mu = 0; mu < nao; ++mu) {
+            double sum = 0.0;
+            for (int32_t nu = 0; nu < nao; ++nu)
+                sum += seed->dm1_ao[(size_t)mu * (size_t)nao + (size_t)nu] * svj[nu];
+            dsv[mu] = sum;
+        }
+        for (int32_t i = 0; i < 6; ++i) {
+            const double *svi = sv + (size_t)i * (size_t)nao;
+            double value = 0.0;
+            if (aim_ddot(nao, svi, dsv, &value) != AIM_OK) goto bad;
+            m6[(size_t)i * 6u + (size_t)j] = value;
+        }
+    }
+    for (int32_t i = 0; i < 6; ++i) for (int32_t j = i + 1; j < 6; ++j) {
+        const double avg = 0.5 * (m6[(size_t)i * 6u + (size_t)j] + m6[(size_t)j * 6u + (size_t)i]);
+        m6[(size_t)i * 6u + (size_t)j] = avg;
+        m6[(size_t)j * 6u + (size_t)i] = avg;
+    }
+    if (aim_dsyev(6, m6, eval, evec) != AIM_OK) goto bad;
+    if (!isfinite(eval[0]) || !isfinite(eval[5]) || !(eval[1] < 1.0 && eval[2] > 1.0)) {
+        fprintf(stderr, "water valence reference: projected density does not separate four occupied from two virtual directions");
+        for (int32_t i = 0; i < 6; ++i) fprintf(stderr, " %.8f", eval[i]);
+        fputc('\n', stderr);
+        goto bad;
+    }
+    memcpy(new_c, core, (size_t)nao * sizeof(double));
+    for (int32_t p = 0; p < 6; ++p) {
+        const int32_t column = 5 - p;
+        double *cp = new_c + (size_t)(p + 1) * (size_t)nao;
+        for (int32_t i = 0; i < 6; ++i) {
+            const double coeff = evec[(size_t)i * 6u + (size_t)column];
+            const double *vi = valence_reference + (size_t)i * (size_t)nao;
+            for (int32_t mu = 0; mu < nao; ++mu) cp[mu] += coeff * vi[mu];
+        }
+    }
+    double span_defect = 0.0;
+    for (int32_t p = 0; p < 6; ++p) {
+        const double *cp = new_c + (size_t)(p + 1) * (size_t)nao;
+        memcpy(vec, cp, (size_t)nao * sizeof(double));
+        if (aim_dgemv(0, nao, nao, 1.0, S, cp, 0.0, svec) != AIM_OK) goto bad;
+        for (int32_t i = 0; i < 6; ++i) {
+            const double *vi = valence_reference + (size_t)i * (size_t)nao;
+            double coeff = 0.0;
+            if (aim_ddot(nao, vi, svec, &coeff) != AIM_OK || aim_daxpy(nao, -coeff, vi, vec) != AIM_OK)
+                goto bad;
+        }
+        if (aim_dgemv(0, nao, nao, 1.0, S, vec, 0.0, svec) != AIM_OK) goto bad;
+        double residual2 = 0.0;
+        if (aim_ddot(nao, vec, svec, &residual2) != AIM_OK || residual2 < -1e-12) goto bad;
+        span_defect = fmax(span_defect, sqrt(fmax(0.0, residual2)));
+    }
+    if (!isfinite(span_defect) || span_defect > 1e-8) {
+        fprintf(stderr, "water valence reference: active-orbital span defect %.3e\n", span_defect);
+        goto bad;
+    }
+    new_occ[0] = 2.0;
+    for (int32_t i = 1; i <= 4; ++i) new_occ[i] = 2.0;
+    for (int32_t p = 0; p < 5; ++p) {
+        const double *cp = new_c + (size_t)p * (size_t)nao;
+        for (int32_t mu = 0; mu < nao; ++mu)
+            for (int32_t nu = 0; nu < nao; ++nu)
+                new_dm[(size_t)mu * (size_t)nao + (size_t)nu] += 2.0 * cp[mu] * cp[nu];
+    }
+    if (new_spin) for (int32_t i = 0; i < 7; ++i) new_spin[i] = AIM_SPIN_ANY;
+    free(seed->no_C); seed->no_C = new_c; new_c = NULL;
+    free(seed->no_occ); seed->no_occ = new_occ; new_occ = NULL;
+    free(seed->dm1_ao); seed->dm1_ao = new_dm; new_dm = NULL;
+    seed->norm_known = 0;
+    seed->norm_n = 0.0;
+    seed->norm_nelec = 0.0;
+    if (new_spin) { free(seed->no_spin); seed->no_spin = new_spin; new_spin = NULL; }
+    seed->n_no = 7;
+    fprintf(stderr,
+        "water valence reference: shells O1s=%d O2s=%d O2p=%d H1s=(%d,%d) AOs inactive-core=%d valence=(%d,%d,%d,%d,%d,%d) core-overlap=%.8f span-defect=%.3e projected-density-eigs=",
+        (int)core_shell, (int)oxygen_2s_shell, (int)oxygen_2p_shell,
+        (int)hydrogen_1s_shell[0], (int)hydrogen_1s_shell[1], (int)core_ao[0],
+        (int)valence_ao[0], (int)valence_ao[1], (int)valence_ao[2],
+        (int)valence_ao[3], (int)valence_ao[4], (int)valence_ao[5], best_overlap, span_defect);
+    for (int32_t i = 0; i < 6; ++i) fprintf(stderr, " %.8f", eval[i]);
+    fputc('\n', stderr);
+    free(core); free(score); free(vec); free(svec); free(dsv); free(sv); free(m6);
+    free(evec); free(eval); free(new_c); free(new_occ); free(new_dm); free(new_spin);
+    return 1;
+bad:
+    free(core); free(score); free(vec); free(svec); free(dsv); free(sv); free(m6);
+    free(evec); free(eval); free(new_c); free(new_occ); free(new_dm); free(new_spin);
+    return 0;
+}
+
+static double water_valence_frame_span_defect(
+    const double *S, int32_t nao, const double *reference, const double *C, int32_t first_orbital)
+{
+    if (!S || nao < 1 || !reference || !C || first_orbital < 0) return INFINITY;
+    double *residual = (double *)malloc((size_t)nao * sizeof(double));
+    double *sresidual = (double *)malloc((size_t)nao * sizeof(double));
+    if (!residual || !sresidual) { free(residual); free(sresidual); return INFINITY; }
+    double maximum = 0.0;
+    for (int32_t p = 0; p < 6; ++p) {
+        const double *cp = C + (size_t)(first_orbital + p) * (size_t)nao;
+        memcpy(residual, cp, (size_t)nao * sizeof(double));
+        if (aim_dgemv(0, nao, nao, 1.0, S, cp, 0.0, sresidual) != AIM_OK) {
+            maximum = INFINITY;
+            break;
+        }
+        for (int32_t i = 0; i < 6; ++i) {
+            const double *vi = reference + (size_t)i * (size_t)nao;
+            double coeff = 0.0;
+            if (aim_ddot(nao, vi, sresidual, &coeff) != AIM_OK ||
+                aim_daxpy(nao, -coeff, vi, residual) != AIM_OK) {
+                maximum = INFINITY;
+                break;
+            }
+        }
+        if (!isfinite(maximum)) break;
+        if (aim_dgemv(0, nao, nao, 1.0, S, residual, 0.0, sresidual) != AIM_OK) {
+            maximum = INFINITY;
+            break;
+        }
+        double norm2 = 0.0;
+        if (aim_ddot(nao, residual, sresidual, &norm2) != AIM_OK || norm2 < -1e-12) {
+            maximum = INFINITY;
+            break;
+        }
+        maximum = fmax(maximum, sqrt(fmax(0.0, norm2)));
+    }
+    free(residual); free(sresidual);
+    return maximum;
+}
+
+/* Construct an explicit O(2s,2p)+H(1s,1s) valence seed, then reproduce the
+ * shared-frame preparation and exact orbital/GAS stabilizer used by GASSCF. */
+static int water_prepare_valence_and_check_stabilizer(const mol *m, aim_wfn *seed)
+{
+    if (!m || !seed || seed->nao < 1 || m->spec.n_gas < 1) return 1;
+    const int32_t nao = seed->nao;
+    if ((size_t)nao > SIZE_MAX / (size_t)nao / sizeof(double)) return 1;
+    const size_t nn = (size_t)nao * (size_t)nao;
+    double *S = (double *)calloc(nn, sizeof(double));
+    double *T = (double *)calloc(nn, sizeof(double));
+    double *V = (double *)calloc(nn, sizeof(double));
+    double *S_eig = (double *)calloc(nn, sizeof(double));
+    double *s_eval = (double *)calloc((size_t)nao, sizeof(double));
+    double *s_vec = (double *)calloc(nn, sizeof(double));
+    double *h = (double *)calloc(nn, sizeof(double));
+    double *valence_reference = (double *)calloc(6u * (size_t)nao, sizeof(double));
+    int32_t *orb_space = NULL;
+    double *C = NULL;
+    aim_ctx *ctx = NULL;
+    aim_ints *ints = NULL;
+    aim_gas_sym *sym = NULL;
+    aim_gas_sym_stabilizer *stabilizer = NULL;
+    int result = 1;
+    if (!S || !T || !V || !S_eig || !s_eval || !s_vec || !h || !valence_reference) goto done;
+    int32_t rc = aim_md_int1e(seed, S, T, V);
+    if (rc != AIM_OK) goto fail;
+    if (!water_prepare_valence_seed(m, seed, S, valence_reference)) goto done;
+    memcpy(S_eig, S, nn * sizeof(double));
+    rc = aim_dsyev(nao, S_eig, s_eval, s_vec);
+    if (rc != AIM_OK) goto fail;
+    const double s_max = s_eval[nao - 1] > 0.0 ? s_eval[nao - 1] : 1.0;
+    int32_t n_mo = 0;
+    for (int32_t i = 0; i < nao; ++i) if (s_eval[i] > 1e-9 * s_max) ++n_mo;
+    if (n_mo != 7 || seed->n_no != 7 || !seed->no_C ||
+        (size_t)n_mo > SIZE_MAX / (size_t)nao / sizeof(double)) {
+        fprintf(stderr, "water valence preflight cannot construct the shared frame (n_mo=%d, n_no=%d)\n",
+            (int)n_mo, (int)seed->n_no);
+        goto done;
+    }
+    C = (double *)calloc((size_t)n_mo * (size_t)nao, sizeof(double));
+    orb_space = (int32_t *)malloc((size_t)n_mo * sizeof(int32_t));
+    if (!C || !orb_space) goto done;
+    int32_t n_copy = seed->n_no < n_mo ? seed->n_no : n_mo;
+    for (int32_t p = 0; p < n_copy; ++p)
+        memcpy(C + (size_t)p * (size_t)nao,
+            seed->no_C + (size_t)p * (size_t)nao, (size_t)nao * sizeof(double));
+    /* Match aim_gas_build_full_orthonormal_orbitals exactly when the SCF
+     * wavefunction contains occupied orbitals only. */
+    if (n_copy < n_mo) {
+        double *work = (double *)malloc(2u * (size_t)nao * sizeof(double));
+        double *s_orb = (double *)calloc((size_t)n_mo * (size_t)nao, sizeof(double));
+        if (!work || !s_orb) { free(work); free(s_orb); goto done; }
+        double *vec = work, *svec = work + nao;
+        int32_t rc = aim_dgemm(0, 1, n_copy, nao, nao, 1.0, C, S, 0.0, s_orb);
+        int32_t current = n_copy;
+        for (int32_t mu = 0; mu < nao && current < n_mo && rc == AIM_OK; ++mu) {
+            memset(vec, 0, (size_t)nao * sizeof(double));
+            vec[mu] = 1.0;
+            rc = aim_dgemv(0, nao, nao, 1.0, S, vec, 0.0, svec);
+            for (int pass = 0; pass < 2 && rc == AIM_OK; ++pass) {
+                for (int32_t j = 0; j < current && rc == AIM_OK; ++j) {
+                    const double *Cj = C + (size_t)j * (size_t)nao;
+                    const double *SCj = s_orb + (size_t)j * (size_t)nao;
+                    double dot = 0.0;
+                    rc = aim_ddot(nao, Cj, svec, &dot);
+                    if (rc == AIM_OK) rc = aim_daxpy(nao, -dot, Cj, vec);
+                    if (rc == AIM_OK) rc = aim_daxpy(nao, -dot, SCj, svec);
+                }
+            }
+            double norm2 = 0.0;
+            if (rc == AIM_OK) rc = aim_ddot(nao, vec, svec, &norm2);
+            if (rc == AIM_OK && norm2 > 1e-10 * S[(size_t)mu * (size_t)nao + (size_t)mu]) {
+                const double inv = 1.0 / sqrt(norm2);
+                double *Cnew = C + (size_t)current * (size_t)nao;
+                double *SCnew = s_orb + (size_t)current * (size_t)nao;
+                rc = aim_dcopy(nao, vec, Cnew);
+                if (rc == AIM_OK) rc = aim_dscal(nao, inv, Cnew);
+                if (rc == AIM_OK) rc = aim_dcopy(nao, svec, SCnew);
+                if (rc == AIM_OK) rc = aim_dscal(nao, inv, SCnew);
+                if (rc == AIM_OK) ++current;
+            }
+        }
+        free(work); free(s_orb);
+        if (rc != AIM_OK || current != n_mo) {
+            fprintf(stderr, "water valence preflight shared-frame completion failed: status=%d rank=%d/%d\n",
+                (int)rc, (int)current, (int)n_mo);
+            goto done;
+        }
+    }
+    for (size_t i = 0; i < nn; ++i) h[i] = T[i] + V[i];
+    int32_t n_active = 0;
+    for (int32_t g = 0; g < m->spec.n_gas; ++g) n_active += m->spec.gas_norb[g];
+    for (int32_t p = 0; p < m->spec.n_inactive; ++p) orb_space[p] = -1;
+    int32_t orbital = m->spec.n_inactive;
+    for (int32_t g = 0; g < m->spec.n_gas; ++g)
+        for (int32_t p = 0; p < m->spec.gas_norb[g]; ++p) orb_space[orbital++] = g;
+    for (; orbital < n_mo; ++orbital) orb_space[orbital] = m->spec.n_gas;
+
+    ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    if (!ctx || aim_ctx_set_param_str(ctx, "sym.mode", "auto", NULL, 0) != AIM_OK) goto done;
+    ints = aim_ints_create(seed);
+    if (!ints) goto done;
+    sym = aim_gas_sym_create(ctx, seed, ints, S, h);
+    if (!sym) goto done;
+    rc = aim_gas_sym_adapt(sym, S, n_mo, m->spec.n_inactive, n_active, orb_space, C);
+    if (rc != AIM_OK) goto fail;
+    const aim_gasscf_sym_report *sym_report = aim_gas_sym_report_get(sym);
+    const double span_defect = water_valence_frame_span_defect(S, nao, valence_reference, C, m->spec.n_inactive);
+    double core_overlap = 0.0, core_seed_norm2 = 0.0, core_adapted_norm2 = 0.0;
+    const double *core_seed = seed->no_C;
+    const double *core_adapted = C;
+    for (int32_t mu = 0; mu < nao; ++mu) for (int32_t nu = 0; nu < nao; ++nu) {
+        const double metric = S[(size_t)mu * (size_t)nao + (size_t)nu];
+        core_overlap += core_seed[mu] * metric * core_adapted[nu];
+        core_seed_norm2 += core_seed[mu] * metric * core_seed[nu];
+        core_adapted_norm2 += core_adapted[mu] * metric * core_adapted[nu];
+    }
+    core_overlap = fabs(core_overlap) / sqrt(core_seed_norm2 * core_adapted_norm2);
+    if (!isfinite(span_defect) || span_defect > 1e-8) {
+        fprintf(stderr, "water valence reference: symmetry-adapted active span defect %.3e\n", span_defect);
+        goto done;
+    }
+    if (!isfinite(core_overlap) || core_overlap < 1.0 - 1e-10) {
+        fprintf(stderr, "water valence reference: inactive O 1s direction changed during one-dimensional symmetry adaptation (overlap %.12f)\n",
+            core_overlap);
+        goto done;
+    }
+    fprintf(stderr, "gasscf-test water explicit-valence adapted: group=%s closed-ops=%d n_mo=%d inactive=%d active=%d valence-span-defect=%.3e inactive-core-adaptation-overlap=%.12f\n",
+        sym_report ? sym_report->abelian : "?", sym_report ? (int)sym_report->n_closed : -1,
+        (int)n_mo, (int)m->spec.n_inactive, (int)n_active, span_defect, core_overlap);
+    rc = aim_gas_sym_stabilizer_create(sym, S, n_mo, m->spec.n_inactive, n_active,
+        m->spec.cum_max[m->spec.n_gas - 1], orb_space, C, &stabilizer);
+    if (rc != AIM_OK) goto fail;
+    aim_gas_sym_stabilizer_view view;
+    rc = aim_gas_sym_stabilizer_view_get(stabilizer, &view);
+    if (rc != AIM_OK) goto fail;
+    fprintf(stderr, "gasscf-test water explicit-valence stabilizer: label=%s order=%d parent=%s frame-defect=%.3e\n",
+        view.subgroup_label, (int)view.subgroup_order, view.parent_geometry_group,
+        view.max_induced_frame_action_projection_bound);
+    if (view.subgroup_order != 4 || strcmp(view.subgroup_label, "C2v") != 0 ||
+        sym_report == NULL || sym_report->n_closed != 4) {
+        fprintf(stderr, "water valence seed lost its required exact C2v frame closure\n");
+        goto done;
+    }
+    result = 0;
+    goto done;
+fail:
+    fprintf(stderr, "gasscf-test water explicit-valence stabilizer preflight failed: status=%d\n", (int)rc);
+done:
+    aim_gas_sym_stabilizer_destroy(stabilizer);
+    aim_gas_sym_destroy(sym);
+    aim_ints_destroy(ints);
+    aim_ctx_destroy(ctx);
+    free(S); free(T); free(V); free(S_eig); free(s_eval); free(s_vec); free(h); free(valence_reference);
+    free(C); free(orb_space);
+    return result;
 }
 
 /* The two-density pass of the converged state (the inactive and the active density of its orbitals) against the plain
@@ -665,10 +1138,35 @@ static int run_case(const char *name)
     mol m;
     CHECK(build_mol(&m, name), "unknown case %s", name);
     m.spec.max_iterations = 200;
-    m.spec.grad_tol = 1e-5;
+    /* This explicit auto/C1 parity control compares AO and active RDMs at
+     * 1e-8; converge its coupled orbital/root stationarity more tightly than
+     * the other regression cases so that residual orbital error is resolved. */
+    m.spec.grad_tol = strcmp(name, "water_full_valence_sto3g") == 0 ? 1e-10 : 1e-5;
     m.spec.accept_unconverged = 0;
     aim_wfn *seed = make_seed(&m);
     CHECK(seed != NULL, "%s: the seed SCF did not converge", name);
+    const char *trace_seed = getenv("AIM_TEST_GASSCF_JOINT_TRACE");
+    if (trace_seed && strcmp(trace_seed, "1") == 0 && strcmp(name, "water_full_valence_sto3g") == 0) {
+        fprintf(stderr, "gasscf-test water seed: nao=%d n_no=%d nelec=%.12f n_inactive=%d n_gas=%d gas_norb=",
+            (int)seed->nao, (int)seed->n_no, seed->nelec, (int)m.spec.n_inactive, (int)m.spec.n_gas);
+        for (int32_t g = 0; g < m.spec.n_gas; ++g)
+            fprintf(stderr, "%s%d[%d,%d]", g == 0 ? "" : ",", (int)m.spec.gas_norb[g],
+                (int)m.spec.cum_min[g], (int)m.spec.cum_max[g]);
+        fprintf(stderr, " occupations=");
+        for (int32_t i = 0; i < seed->n_no; ++i)
+            fprintf(stderr, "%s%.10f", i == 0 ? "" : ",", seed->no_occ[i]);
+        fprintf(stderr, "\n");
+        fflush(stderr);
+    }
+    const char *seed_only = getenv("AIM_TEST_GASSCF_STABILIZER_SEED_ONLY");
+    if (strcmp(name, "water_full_valence_sto3g") == 0) {
+        const int probe_rc = water_prepare_valence_and_check_stabilizer(&m, seed);
+        if (probe_rc != 0) { aim_wfn_destroy(seed); return probe_rc; }
+        if (seed_only && strcmp(seed_only, "1") == 0) {
+            aim_wfn_destroy(seed);
+            return 0;
+        }
+    }
     if (m.seed_noise > 0.0 && perturb_seed(seed, m.seed_noise)) {
         aim_wfn_destroy(seed);
         return 1;
@@ -693,6 +1191,36 @@ static int run_case(const char *name)
           on.rep.n_active_elec >= 0 &&
           on.rep.total_energy_ha == state->e_inact_plus_vnn + state->e_act_0,
           "%s: report fields do not describe the returned joint state", name);
+    if (strcmp(name, "water_full_valence_sto3g") == 0)
+        CHECK(on.rep.n_active_elec == 8 && on.rep.n_active_orb == 6 && on.rep.n_det == 225,
+              "%s: full-valence CAS(8,6) must have 225 fixed-M_s determinants (got CAS(%d,%d), det %d)",
+              name, (int)on.rep.n_active_elec, (int)on.rep.n_active_orb, (int)on.rep.n_det);
+    if (strcmp(name, "water_full_valence_sto3g") == 0)
+        CHECK(state->n_inact == 1 && on.rep.n_inactive == 1,
+              "%s: the returned full-valence state must have one inactive O 1s orbital", name);
+    if (strcmp(name, "water_full_valence_sto3g") == 0) {
+        const size_t nao = (size_t)on.w->nao, nn = nao * nao;
+        double *S = (double *)calloc(nn, sizeof(double));
+        CHECK(S != NULL, "%s: memory for the inactive O 1s character diagnostic", name);
+        const int32_t overlap_rc = aim_md_int1e(on.w, S, NULL, NULL);
+        if (overlap_rc != AIM_OK) {
+            free(S);
+            CHECK(0, "%s: could not rebuild overlap for the inactive O 1s diagnostic (status %d)",
+                  name, (int)overlap_rc);
+        }
+        const double *core_seed = seed->no_C;
+        const double *core_final = state->C_mo;
+        double ov = 0.0, seed_norm2 = 0.0, final_norm2 = 0.0;
+        for (size_t mu = 0; mu < nao; ++mu) for (size_t nu = 0; nu < nao; ++nu) {
+            const double metric = S[mu * nao + nu];
+            ov += core_seed[mu] * metric * core_final[nu];
+            seed_norm2 += core_seed[mu] * metric * core_seed[nu];
+            final_norm2 += core_final[mu] * metric * core_final[nu];
+        }
+        free(S);
+        ov = fabs(ov) / sqrt(seed_norm2 * final_norm2);
+        printf("    optimized inactive O 1s character overlap: %.12f\n", ov);
+    }
     CHECK(on.rep.sym_constrained == state->sym.constrained &&
           strcmp(on.rep.sym_group, state->sym.label) == 0 &&
           strcmp(on.rep.sym_constraint, state->sym.constraint) == 0 &&
@@ -710,7 +1238,7 @@ static int run_case(const char *name)
           "%s: active/GAS stabilizer %s has %d operations; expected certified %s of order %d",
           name, state->sym.label, (int)state->sym.n_verified, expected_group, (int)expected_ops);
 
-    if (strcmp(name, "water") == 0) {
+    if (strcmp(name, "water_full_valence_sto3g") == 0) {
         off = gasscf(&m, seed, "off");
         CHECK(off.w != NULL && off.rep.status == AIM_OK && off.rep.converged == 1,
               "%s: C1 parity solve failed (status %d, iter %d, gradient %.3e): %s",
@@ -1461,7 +1989,7 @@ static int run_action_tolerance(void)
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s water|ethylene|ethylene_noisy|n2|n2_66|o2|ch2|oh_pi|methane_ras|ch3_default|ci_model|ch3_converged|subgroup_catalog|honest|constraint_io|projection_error|action_tolerance\n", argv[0]);
+        fprintf(stderr, "usage: %s water_full_valence_sto3g|ethylene|ethylene_noisy|n2|n2_66|o2|ch2|oh_pi|methane_ras|ch3_default|ci_model|ch3_converged|subgroup_catalog|honest|constraint_io|projection_error|action_tolerance\n", argv[0]);
         return 2;
     }
     if (strcmp(argv[1], "ci_model") == 0) return run_ci_model();

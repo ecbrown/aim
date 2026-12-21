@@ -6,6 +6,7 @@
  */
 
 #include "aim_internal.h"
+#include "aim_gasscf_joint.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -53,9 +54,269 @@ static int check(int ok, const char *what)
     return 0;
 }
 
+typedef struct joint_gate_model {
+    int32_t n;
+    double x;
+    double trial_x;
+    int32_t trial_active;
+    double target;
+    double residual_floor;
+    double residual_tolerance;
+    int32_t hvp_calls;
+    int32_t preconditioner_calls;
+    double preconditioner_state[4];
+    int32_t residual_calls;
+    int32_t validate_calls;
+    int32_t retract_calls;
+    int32_t commit_calls;
+} joint_gate_model;
+
+static int32_t joint_gate_hvp(void *user, int32_t n, const double *v, double *Hv)
+{
+    joint_gate_model *m = (joint_gate_model *)user;
+    if (!m || n != m->n || n != 1 || !v || !Hv) return AIM_ERR_ARG;
+    ++m->hvp_calls;
+    Hv[0] = v[0];
+    return AIM_OK;
+}
+
+static int32_t joint_gate_prepare_preconditioner(
+    void *user, int32_t n, double *diagonal_out, int32_t *hvp_applications_out)
+{
+    joint_gate_model *m = (joint_gate_model *)user;
+    if (!m || n != m->n || n < 1 || !diagonal_out || !hvp_applications_out) return AIM_ERR_ARG;
+    if (m->preconditioner_calls < 4)
+        m->preconditioner_state[m->preconditioner_calls] = m->x;
+    ++m->preconditioner_calls;
+    *hvp_applications_out = 0;
+    for (int32_t k = 0; k < n; ++k) {
+        double unit = 1.0, hv = 0.0;
+        ++*hvp_applications_out;
+        const int32_t rc = joint_gate_hvp(m, 1, &unit, &hv);
+        if (rc != AIM_OK) return rc;
+        diagonal_out[k] = fmax(fabs(hv), sqrt(DBL_EPSILON) * fmax(1.0, fabs(hv)));
+    }
+    return AIM_OK;
+}
+
+static int32_t joint_gate_evaluate(void *user, double *objective_out, double *gradient_out)
+{
+    joint_gate_model *m = (joint_gate_model *)user;
+    if (!m || !objective_out || m->n < 0 || (m->n == 1 && !gradient_out)) return AIM_ERR_ARG;
+    const double x = m->trial_active ? m->trial_x : m->x;
+    const double delta = x - m->target;
+    *objective_out = 0.5 * delta * delta;
+    if (m->n == 1) gradient_out[0] = delta;
+    return AIM_OK;
+}
+
+static int32_t joint_gate_retract(void *user, int32_t n, const double *step)
+{
+    joint_gate_model *m = (joint_gate_model *)user;
+    if (!m || n != m->n || n != 1 || !step) return AIM_ERR_ARG;
+    ++m->retract_calls;
+    m->trial_x = m->x + step[0];
+    m->trial_active = 1;
+    return isfinite(m->trial_x) ? AIM_OK : AIM_ERR_PRECISION;
+}
+
+static int32_t joint_gate_commit(void *user)
+{
+    joint_gate_model *m = (joint_gate_model *)user;
+    if (!m) return AIM_ERR_ARG;
+    ++m->commit_calls;
+    m->x = m->trial_x;
+    m->trial_active = 0;
+    return AIM_OK;
+}
+
+static void joint_gate_rollback(void *user)
+{
+    joint_gate_model *m = (joint_gate_model *)user;
+    if (m) {
+        m->trial_x = m->x;
+        m->trial_active = 0;
+    }
+}
+
+static int32_t joint_gate_stationarity_residual(void *user, double *norm_out, double *tolerance_out)
+{
+    joint_gate_model *m = (joint_gate_model *)user;
+    if (!m || !norm_out || !tolerance_out) return AIM_ERR_ARG;
+    ++m->residual_calls;
+    *norm_out = m->residual_floor + fabs(m->x);
+    *tolerance_out = m->residual_tolerance;
+    return AIM_OK;
+}
+
+static int32_t joint_gate_validate(void *user, double objective, double gradient_norm)
+{
+    joint_gate_model *m = (joint_gate_model *)user;
+    if (!m || !isfinite(objective) || !isfinite(gradient_norm)) return AIM_ERR_ARG;
+    ++m->validate_calls;
+    return AIM_OK;
+}
+
+static int run_joint_stationarity_gate_cases(void)
+{
+    const aim_gasscf_joint_callbacks callbacks = {
+        .evaluate = joint_gate_evaluate,
+        .retract = joint_gate_retract,
+        .commit = joint_gate_commit,
+        .rollback = joint_gate_rollback,
+        .prepare_trust_preconditioner = joint_gate_prepare_preconditioner,
+        .stationarity_residual = joint_gate_stationarity_residual,
+        .validate_stationary = joint_gate_validate
+    };
+    aim_gasscf_joint_options options = {
+        .mode = AIM_GASSCF_JOINT_MINIMIZE,
+        .max_iterations = 3,
+        .max_backtracks = 4,
+        .initial_radius = 1.0,
+        .maximum_radius = 1.0,
+        .minimum_radius = 1e-8,
+        .gradient_tolerance = 1.0,
+        .curvature_tolerance = 1e-12,
+        .acceptance_ratio = 0.1,
+        .krylov_iterations = 8
+    };
+    aim_gasscf_joint_report report;
+    joint_gate_model model;
+    memset(&model, 0, sizeof(model));
+    model.n = 1;
+    model.x = 0.5;
+    model.target = 0.05;
+    model.residual_tolerance = 0.1;
+    int ok = check(aim_gasscf_joint_optimize(1, joint_gate_hvp, NULL, &model,
+        &callbacks, &options, &report) == AIM_OK,
+        "a pending tracked-root residual takes a coupled Newton step");
+    ok &= check(report.converged && report.iterations == 1 && report.accepted_steps == 1 &&
+        !report.additional_stationarity_pending && model.validate_calls == 1 &&
+        model.retract_calls == 1 && model.commit_calls == 1 && model.hvp_calls > 0 &&
+        model.preconditioner_calls == 1 && report.preconditioner_rebuilds == 1 &&
+        report.preconditioner_hvp_applications == 1 &&
+        fabs(model.x - 0.05) <= 1e-14 && report.additional_stationarity_residual_norm <=
+        report.additional_stationarity_tolerance,
+        "the secondary residual must pass before final stationary validation");
+
+    /* The opt-in remains optional: the old joint path uses the same trust model without setup HVPs. */
+    aim_gasscf_joint_callbacks unpreconditioned_callbacks = callbacks;
+    unpreconditioned_callbacks.prepare_trust_preconditioner = NULL;
+    memset(&model, 0, sizeof(model));
+    model.n = 1;
+    model.x = 0.5;
+    model.target = 0.05;
+    model.residual_tolerance = 0.1;
+    options.mode = AIM_GASSCF_JOINT_MINIMIZE;
+    ok &= check(aim_gasscf_joint_optimize(1, joint_gate_hvp, NULL, &model,
+        &unpreconditioned_callbacks, &options, &report) == AIM_OK,
+        "the generic joint path remains available without a preconditioner callback");
+    ok &= check(report.converged && report.accepted_steps == 1 &&
+        model.preconditioner_calls == 0 && report.preconditioner_rebuilds == 0 &&
+        report.preconditioner_hvp_applications == 0 && fabs(model.x - 0.05) <= 1e-14,
+        "unpreconditioned fallback performs no setup and preserves the coupled step");
+
+    memset(&model, 0, sizeof(model));
+    model.n = 1;
+    model.x = 0.5;
+    model.target = 0.05;
+    model.residual_tolerance = 0.1;
+    options.mode = AIM_GASSCF_JOINT_STATIONARY_ROOT;
+    ok &= check(aim_gasscf_joint_optimize(1, joint_gate_hvp, NULL, &model,
+        &callbacks, &options, &report) == AIM_OK,
+        "a pending tracked-root residual takes a coupled stationary-root step");
+    ok &= check(report.converged && report.iterations == 1 && report.accepted_steps == 1 &&
+        !report.additional_stationarity_pending && model.validate_calls == 1 &&
+        model.retract_calls == 1 && model.commit_calls == 1 && model.hvp_calls > 0 &&
+        report.preconditioner_rebuilds == 0 && report.preconditioner_hvp_applications == 0 &&
+        fabs(model.x - 0.05) <= 1e-14,
+        "stationary-root mode requires the same secondary residual before final validation");
+
+    memset(&model, 0, sizeof(model));
+    model.n = 0;
+    model.residual_floor = 0.2;
+    model.residual_tolerance = 0.1;
+    options.mode = AIM_GASSCF_JOINT_MINIMIZE;
+    options.max_iterations = 3;
+    ok &= check(aim_gasscf_joint_optimize(0, NULL, NULL, &model,
+        &callbacks, &options, &report) == AIM_ERR_CONVERGE,
+        "an unmet tracked-root residual with a zero-dimensional tangent refuses");
+    ok &= check(report.additional_stationarity_pending && report.iterations == 0 &&
+        model.validate_calls == 0 && model.retract_calls == 0 && model.hvp_calls == 0,
+        "a zero tangent cannot be accepted when the secondary residual fails");
+
+    memset(&model, 0, sizeof(model));
+    model.n = 1;
+    model.x = model.target = 0.05;
+    model.residual_floor = 0.2;
+    model.residual_tolerance = 0.1;
+    ok &= check(aim_gasscf_joint_optimize(1, joint_gate_hvp, NULL, &model,
+        &callbacks, &options, &report) == AIM_ERR_CONVERGE,
+        "an exact zero gradient with a nonempty tangent cannot mask an unmet root residual");
+    ok &= check(report.additional_stationarity_pending && report.iterations == 0 &&
+        model.validate_calls == 0 && model.retract_calls == 0 && model.hvp_calls == 0,
+        "an exact zero-gradient residual failure refuses without an artificial step");
+
+    memset(&model, 0, sizeof(model));
+    model.n = 1;
+    model.x = 0.5;
+    model.residual_floor = 0.2;
+    model.residual_tolerance = 0.55;
+    options.max_iterations = 1;
+    options.initial_radius = 0.1;
+    options.maximum_radius = 0.1;
+    ok &= check(aim_gasscf_joint_optimize(1, joint_gate_hvp, NULL, &model,
+        &callbacks, &options, &report) == AIM_ERR_CONVERGE,
+        "the coupled iteration cap remains a refusal if the secondary residual is unresolved");
+    ok &= check(report.iterations == 1 && report.accepted_steps == 1 &&
+        report.additional_stationarity_pending && model.validate_calls == 0 &&
+        fabs(model.x - 0.4) <= 1e-14 &&
+        fabs(report.additional_stationarity_residual_norm - 0.6) <= 1e-14,
+        "the iteration cap preserves the pending residual and does not bypass validation");
+
+    /* The current-point metric is rebuilt after each accepted retraction, never cached across states. */
+    memset(&model, 0, sizeof(model));
+    model.n = 1;
+    model.x = 1.0;
+    model.target = 0.0;
+    options.max_iterations = 2;
+    options.initial_radius = 0.2;
+    options.maximum_radius = 0.4;
+    options.gradient_tolerance = 0.01;
+    options.mode = AIM_GASSCF_JOINT_MINIMIZE;
+    ok &= check(aim_gasscf_joint_optimize(1, joint_gate_hvp, NULL, &model,
+        &callbacks, &options, &report) == AIM_ERR_CONVERGE,
+        "an accepted-state preconditioner refresh does not bypass the outer iteration cap");
+    ok &= check(report.iterations == 2 && report.accepted_steps == 2 &&
+        report.preconditioner_rebuilds == 2 && report.preconditioner_hvp_applications == 2 &&
+        model.preconditioner_calls == 2 && close_to(model.preconditioner_state[0], 1.0, 1e-14) &&
+        close_to(model.preconditioner_state[1], 0.8, 1e-14) && close_to(model.x, 0.4, 1e-14),
+        "each accepted point rebuilds the exact diagonal in that point's fixed tangent");
+    return ok;
+}
+
 int main(void)
 {
     int ok = 1;
+    ok &= run_joint_stationarity_gate_cases();
+    double metric_diagonal[3] = {-2.0, 0.0, 1e-30};
+    const double metric_floor = sqrt(DBL_EPSILON);
+    ok &= check(aim_newton_abs_diagonal_metric(3, metric_diagonal, metric_diagonal) == AIM_OK,
+                "absolute Hessian diagonal metric accepts finite signed entries");
+    ok &= check(metric_diagonal[0] == 1.0 && metric_diagonal[1] == metric_floor &&
+        metric_diagonal[2] == metric_floor && metric_diagonal[0] > 0.0 &&
+        metric_diagonal[1] > 0.0 && metric_diagonal[2] > 0.0,
+        "signed and near-zero curvature receive a scale-free positive metric floor");
+    double zero_metric[2] = {0.0, 0.0};
+    ok &= check(aim_newton_abs_diagonal_metric(2, zero_metric, zero_metric) == AIM_OK &&
+        zero_metric[0] == 1.0 && zero_metric[1] == 1.0,
+        "an all-zero Hessian diagonal uses the identity metric");
+    double invalid_hessian_diagonal[2] = {1.0, NAN};
+    const double invalid_metric_before[2] = {7.0, 8.0};
+    double invalid_metric[2] = {invalid_metric_before[0], invalid_metric_before[1]};
+    ok &= check(aim_newton_abs_diagonal_metric(2, invalid_hessian_diagonal, invalid_metric) == AIM_ERR_PRECISION &&
+        invalid_metric[0] == invalid_metric_before[0] && invalid_metric[1] == invalid_metric_before[1],
+        "nonfinite Hessian diagonal refuses without partially replacing the metric");
     aim_newton_trust_options opts = {2.0, 1e-12, 1e-14, 8};
     aim_newton_trust_report rep;
     double step[3] = {0.0, 0.0, 0.0};
@@ -92,6 +353,85 @@ int main(void)
                 "off-diagonal SPD exact step");
     ok &= check(close_to(rep.predicted_reduction, 15.0 / 22.0, 1e-12),
                 "off-diagonal SPD predicted reduction");
+
+    /* PCG uses a positive diagonal metric but minimizes the same Euclidean trust model. */
+    const double diagonal_preconditioner[2] = {4.0, 3.0};
+    double preconditioned_step[3] = {0.0, 0.0, 0.0};
+    ok &= check(aim_newton_trust_step_preconditioned(2, g2, model_hvp, NULL, &model,
+        diagonal_preconditioner, &opts, preconditioned_step, &rep) == AIM_OK,
+        "preconditioned SPD solve status");
+    ok &= check(rep.linear_converged && !rep.boundary_hit && rep.iterations <= 2 &&
+        close_to(preconditioned_step[0], 1.0 / 11.0, 1e-12) &&
+        close_to(preconditioned_step[1], 7.0 / 11.0, 1e-12) &&
+        close_to(rep.predicted_reduction, 15.0 / 22.0, 1e-12),
+        "preconditioned SPD solve matches the independent dense Newton model");
+
+    /* A negative-curvature ray still minimizes the exact model on the Euclidean ball. */
+    model.n = 1;
+    memset(&model.H, 0, sizeof(model.H));
+    model.H[0] = -2.0;
+    model.keep[0] = 1;
+    const double negative_gradient[1] = {1.0};
+    const double negative_diagonal[1] = {2.0};
+    opts.radius = 0.4;
+    ok &= check(aim_newton_trust_step_preconditioned(1, negative_gradient, model_hvp, NULL,
+        &model, negative_diagonal, &opts, preconditioned_step, &rep) == AIM_OK,
+        "preconditioned negative-curvature solve status");
+    ok &= check(rep.boundary_hit && rep.negative_curvature &&
+        close_to(preconditioned_step[0], -0.4, 1e-13) &&
+        close_to(rep.predicted_reduction, 0.56, 1e-13),
+        "preconditioning preserves exact negative-curvature boundary minimization");
+
+    /* The preconditioned residual is projected before forming a search direction. */
+    model.n = 2;
+    memset(&model.H, 0, sizeof(model.H));
+    model.H[0] = 4.0;
+    model.H[3] = 3.0;
+    model.keep[0] = 1;
+    model.keep[1] = 0;
+    const double projected_gradient[2] = {1.0, 10.0};
+    opts.radius = 0.2;
+    ok &= check(aim_newton_trust_step_preconditioned(2, projected_gradient, model_hvp,
+        model_project, &model, diagonal_preconditioner, &opts, preconditioned_step, &rep) == AIM_OK,
+        "preconditioned projected solve status");
+    const double projected_dense_reduction = -(projected_gradient[0] * preconditioned_step[0] +
+        projected_gradient[1] * preconditioned_step[1]) - 0.5 * (
+        preconditioned_step[0] * (model.H[0] * preconditioned_step[0] + model.H[1] * preconditioned_step[1]) +
+        preconditioned_step[1] * (model.H[2] * preconditioned_step[0] + model.H[3] * preconditioned_step[1]));
+    ok &= check(rep.boundary_hit && close_to(preconditioned_step[0], -0.2, 1e-12) &&
+        preconditioned_step[1] == 0.0 && close_to(projected_dense_reduction, 0.12, 1e-12) &&
+        close_to(rep.predicted_reduction, projected_dense_reduction, 1e-12),
+        "preconditioned solve remains in the exact projected Euclidean tangent");
+
+    /* In two dimensions the preconditioned Krylov path still stops on the Euclidean sphere and reports the
+     * reduction from the unmodified dense quadratic model. */
+    model.keep[0] = model.keep[1] = 1;
+    const double boundary_gradient[2] = {-2.0, -2.0};
+    const double boundary_diagonal[2] = {1.0, 10.0};
+    opts.radius = 0.5;
+    ok &= check(aim_newton_trust_step_preconditioned(2, boundary_gradient, model_hvp, NULL,
+        &model, boundary_diagonal, &opts, preconditioned_step, &rep) == AIM_OK,
+        "multidimensional preconditioned boundary solve status");
+    const double boundary_model_reduction = -(boundary_gradient[0] * preconditioned_step[0] +
+        boundary_gradient[1] * preconditioned_step[1]) - 0.5 * (
+        preconditioned_step[0] * (model.H[0] * preconditioned_step[0] + model.H[1] * preconditioned_step[1]) +
+        preconditioned_step[1] * (model.H[2] * preconditioned_step[0] + model.H[3] * preconditioned_step[1]));
+    ok &= check(rep.boundary_hit && close_to(rep.step_norm, opts.radius, 1e-12) &&
+        close_to(hypot(preconditioned_step[0], preconditioned_step[1]), opts.radius, 1e-12) &&
+        rep.predicted_reduction > 0.0 && close_to(rep.predicted_reduction, boundary_model_reduction, 1e-12),
+        "multidimensional preconditioned step remains on the Euclidean boundary with exact model reduction");
+
+    /* Invalid nonpositive metrics refuse before any HVP or candidate can be accepted. */
+    const double invalid_diagonal[2] = {1.0, 0.0};
+    model.keep[0] = model.keep[1] = 1;
+    const int32_t before_invalid_preconditioner = model.calls;
+    preconditioned_step[0] = preconditioned_step[1] = 9.0;
+    ok &= check(aim_newton_trust_step_preconditioned(2, g2, model_hvp, NULL, &model,
+        invalid_diagonal, &opts, preconditioned_step, &rep) == AIM_ERR_ARG,
+        "nonpositive preconditioner diagonal is rejected");
+    ok &= check(model.calls == before_invalid_preconditioner &&
+        preconditioned_step[0] == 0.0 && preconditioned_step[1] == 0.0,
+        "invalid preconditioner cannot run or leave a usable candidate");
 
     /* Krylov budget exhaustion retains a validated in-ball model step for an outer trust-ratio test. */
     memset(&model.H, 0, sizeof(model.H));

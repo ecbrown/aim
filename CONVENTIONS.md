@@ -399,9 +399,24 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      A restriction on GAS occupations defines a model within the chosen finite basis. The automatic space uses
      all orthonormal orbitals when the full CI space fits. The dense reference supports up to 12 active orbitals
      and 4096 determinants in a spin block. A single lowest-root minimization also requires a projected stability
-     certificate, currently limited to 128 joint coordinates before projection. State-average and excited-state
-     requests use stationarity checks. The defaults are 200 joint steps and a projected gradient norm of
+     certificate. It builds the complete projected Hessian with one exact HVP per certified tangent direction,
+     checks symmetry, and diagonalizes the full matrix. The current supported range is projected rank at most
+     512 and at most 64 MiB of conservative certificate-owned dense scratch. The bound covers the projected basis,
+     Hessian and eigensolver arrays owned by the certificate; projector/HVP callback scratch and opaque
+     eigensolver-provider allocations lie outside this certificate-local bound.
+     A larger rank or scratch estimate refuses the minimum claim; it does not use an incomplete Ritz sample.
+     For the 307-coordinate water AUTO tangent (rank 306), the preflight scratch estimate is 3,794,520 bytes
+     and the complete projected matrix requires 306 exact HVPs. State-average and excited-state requests use
+     stationarity checks. The defaults are 200 joint steps and a projected gradient norm of
      $10^{-5}$ hartree. A failed solve returns no converged result.
+     The single-root minimizer forms a scale-free positive Jacobi metric from the absolute diagonal of the exact
+     reduced Hessian, obtained by exact Hessian-vector products on the current reduced tangent basis. The metric
+     is rebuilt at each accepted current state and held through that model's backtracks; a relative
+     $\sqrt{\epsilon_{\mathrm{mach}}}$ floor handles zero, near-zero, and negative diagonal entries, and an
+     all-zero diagonal gives the identity metric. These setup products are counted separately from the 128
+     matrix-free products allowed by each trust subproblem. Preconditioning changes the Krylov search directions
+     only: the Euclidean trust ball, exact quadratic model, trial Hamiltonian, and actual-energy acceptance remain
+     unchanged.
      For finite groups the exact CI sectors are defined by the certified orbital action. Linear molecules use
      continuous axial symmetry with $|\Lambda|$, inversion parity where applicable, and a reflection row.
      For a scalar finite-group seed with automatic symmetry, `aim_gasscf_ensemble_symmetry_catalog_create`

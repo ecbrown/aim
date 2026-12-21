@@ -1201,6 +1201,20 @@ typedef struct aim_newton_trust_report {
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_newton_trust_step(
     int32_t n, const double *gradient, aim_newton_hvp_fn hvp, aim_newton_project_fn project, void *user,
     const aim_newton_trust_options *options, double *step, aim_newton_trust_report *report_out /* required */);
+/* Same exact Euclidean trust model with PCG search directions. The positive diagonal contains entries of an
+ * algorithmic SPD metric M (not M^-1); residuals are preconditioned by M^-1 and projected back into the caller's
+ * fixed tangent. The Euclidean trust boundary, exact HVP model, negative-curvature handling, and candidate checks
+ * are unchanged. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_newton_trust_step_preconditioned(
+    int32_t n, const double *gradient, aim_newton_hvp_fn hvp, aim_newton_project_fn project, void *user,
+    const double *positive_diagonal, const aim_newton_trust_options *options,
+    double *step, aim_newton_trust_report *report_out /* required */);
+/* Convert a finite symmetric-Hessian diagonal into a scale-free positive
+ * Jacobi metric max(|H_ii|/max_j |H_jj|, sqrt(DBL_EPSILON)); the all-zero
+ * diagonal maps to the identity metric. A common positive scale does not
+ * change exact PCG iterates. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_newton_abs_diagonal_metric(
+    int32_t n, const double *hessian_diagonal, double *positive_diagonal_out);
 /* Root-targeted stationarity solve for symmetric indefinite Hessians. CGLS minimizes the linearized residual
  * ||gradient + H step|| in the caller's projected Euclidean tangent space, with an explicit step-norm bound. It is
  * intended for excited/state-specific and saddle stationary targets, not energy minimization. The exact HVP and

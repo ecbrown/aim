@@ -31,9 +31,19 @@ typedef struct aim_gasscf_joint_callbacks {
     int32_t (*retract)(void *user, int32_t n, const double *step);
     int32_t (*commit)(void *user);
     void (*rollback)(void *user);
+    /* Optional second stationarity residual (for example, tracked CI-root
+     * eigenpair residuals). When the projected gradient meets its tolerance
+     * but this residual does not, the driver continues coupled Newton steps
+     * with a positive forcing tolerance below the current gradient norm. */
+    int32_t (*stationarity_residual)(void *user, double *norm_out, double *tolerance_out);
     /* Required even for n==0. Check actual Hamiltonian energies, requested
      * root identities, spin/symmetry, and any caller-certified stability. */
     int32_t (*validate_stationary)(void *user, double objective, double tangent_gradient_norm);
+    /* Optional positive diagonal of the current exact reduced-Hessian metric. When set for MINIMIZE mode it is
+     * rebuilt once at each accepted current point, held fixed through that model's backtracks, and used only to
+     * precondition PCG. `hvp_applications_out` reports any exact HVPs used for setup separately from the inner budget. */
+    int32_t (*prepare_trust_preconditioner)(void *user, int32_t n, double *positive_diagonal_out,
+                                            int32_t *hvp_applications_out);
 } aim_gasscf_joint_callbacks;
 
 typedef struct aim_gasscf_joint_options {
@@ -43,7 +53,7 @@ typedef struct aim_gasscf_joint_options {
     double initial_radius;        /* positive radius in caller-whitened coordinates */
     double maximum_radius;        /* positive cap for accepted trust-region growth */
     double minimum_radius;        /* positive refusal threshold after rejected trials */
-    double gradient_tolerance;    /* projected gradient or stationarity-residual norm */
+    double gradient_tolerance;    /* projected outer-gradient norm */
     double curvature_tolerance;   /* minimizer Steihaug near-null threshold */
     double acceptance_ratio;      /* actual/predicted reduction threshold, in [0,1) */
     int32_t krylov_iterations;    /* positive matrix-free HVP budget per model */
@@ -53,6 +63,7 @@ typedef struct aim_gasscf_joint_report {
     int32_t status;
     int32_t converged;
     int32_t stationary_candidate;
+    int32_t additional_stationarity_pending;
     int32_t iterations;
     int32_t accepted_steps;
     int32_t rejected_trials;
@@ -61,12 +72,14 @@ typedef struct aim_gasscf_joint_report {
     int32_t last_linear_converged;
     int32_t last_inner_status;
     const char *last_inner_failure_stage; /* borrowed static trust-kernel diagnostic label, NULL for ordinary convergence */
-    int32_t last_inner_iterations;
+    int32_t last_inner_iterations; /* exact HVP applications in the last trust subproblem; setup is separate */
     int32_t last_inner_candidate;
     int32_t last_retract_status;
     double initial_objective;
     double final_objective;
     double projected_gradient_norm;
+    double additional_stationarity_residual_norm;
+    double additional_stationarity_tolerance;
     double trust_radius;
     double last_actual_reduction;
     double last_predicted_reduction;
@@ -74,6 +87,8 @@ typedef struct aim_gasscf_joint_report {
     double last_inner_residual_norm;
     double last_inner_step_norm;
     double last_inner_predicted_reduction;
+    int32_t preconditioner_rebuilds; /* successful current-point metric constructions */
+    int64_t preconditioner_hvp_applications; /* setup HVPs, excluded from each inner Krylov budget */
 } aim_gasscf_joint_report;
 
 /* `n == 0` is a valid zero-dimensional physical tangent. The caller must
