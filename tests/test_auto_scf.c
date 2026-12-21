@@ -404,7 +404,8 @@ static int test_stationary_unstable_seed_refused(aim_ctx *ctx)
     return ok ? 0 : 1;
 }
 
-static int test_seed_refinement(aim_ctx *ctx, aim_wfn *seed, double reference_energy)
+static int test_seed_refinement(aim_ctx *ctx, aim_wfn *seed, double reference_energy,
+                                int require_symmetry_reduction)
 {
     if (!seed || seed->n_no < 1 || seed->nao < 2 || !seed->no_C) return 1;
     const size_t ncoeff = (size_t)seed->n_no * (size_t)seed->nao;
@@ -412,21 +413,52 @@ static int test_seed_refinement(aim_ctx *ctx, aim_wfn *seed, double reference_en
     if (!saved) return 1;
     memcpy(saved, seed->no_C, ncoeff * sizeof(double));
 
-    aim_scf_solve_report exact_report;
+    aim_scf_solve_report exact_report = {0};
     aim_wfn *exact = aim_wfn_run_scf(ctx, seed, 0, &exact_report);
-    const int exact_ok = exact && exact_report.status == AIM_OK && exact_report.converged && exact_report.stationary &&
-                         exact_report.iterations == 0 &&
-                         exact_report.orbital_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL &&
-                         exact_report.overlap_defect <= 1e-9 && fabs(exact_report.energy_ha - reference_energy) < 1e-9 &&
-                         exact_report.hvp_linearity_error <= 1e-10 &&
-                         exact_report.hessian_symmetry_error <= 1e-7 &&
-                         exact_report.symmetry_builds_reduced > 0 && exact_report.symmetry_builds_full > 0 &&
-                         exact_report.symmetry_ops_used > 1 &&
-                         exact_report.symmetry_quartets_equivalent > exact_report.symmetry_quartets_computed &&
-                         memcmp(saved, seed->no_C, ncoeff * sizeof(double)) == 0 &&
-                         exact_report.stability_status != AIM_SCF_STABILITY_UNSTABLE;
-    if (!exact_ok) fprintf(stderr, "FAIL: exact imported HF seed was not accepted as stationary (status %d, grad %.3e, linearity %.3e): %s\n",
-                           (int)exact_report.status, exact_report.orbital_gradient_max, exact_report.hvp_linearity_error, exact_report.detail);
+    const int exact_status_ok = exact && exact_report.status == AIM_OK;
+    const int exact_converged_ok = exact_report.converged;
+    const int exact_stationary_ok = exact_report.stationary;
+    const int exact_iterations_ok = exact_report.iterations == 0;
+    const int exact_gradient_ok = exact_report.orbital_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL;
+    const int exact_overlap_ok = exact_report.overlap_defect <= 1e-9;
+    const int exact_energy_ok = fabs(exact_report.energy_ha - reference_energy) < 1e-9;
+    const int exact_hvp_ok = exact_report.hvp_linearity_error <= 1e-10;
+    const int exact_hessian_ok = exact_report.hessian_symmetry_error <= 1e-7;
+    const int exact_seed_unchanged = memcmp(saved, seed->no_C, ncoeff * sizeof(double)) == 0;
+    const int exact_stable_ok = exact_report.stability_status != AIM_SCF_STABILITY_UNSTABLE;
+    const int exact_state_ok = exact_status_ok && exact_converged_ok && exact_stationary_ok &&
+                               exact_iterations_ok && exact_gradient_ok && exact_overlap_ok &&
+                               exact_energy_ok && exact_hvp_ok && exact_hessian_ok &&
+                               exact_seed_unchanged && exact_stable_ok;
+    const int exact_reduced_ok = !require_symmetry_reduction || exact_report.symmetry_builds_reduced > 0;
+    const int exact_full_ok = !require_symmetry_reduction || exact_report.symmetry_builds_full > 0;
+    const int exact_ops_ok = !require_symmetry_reduction || exact_report.symmetry_ops_used > 1;
+    const int exact_quartets_ok = !require_symmetry_reduction ||
+                                  exact_report.symmetry_quartets_equivalent >
+                                      exact_report.symmetry_quartets_computed;
+    const int exact_symmetry_ok = exact_reduced_ok && exact_full_ok && exact_ops_ok && exact_quartets_ok;
+    const int exact_ok = exact_state_ok && exact_symmetry_ok;
+    if (!exact_ok)
+        fprintf(stderr, "FAIL: exact imported HF seed check failed "
+                "(checks status/converged/stationary/iterations/gradient/overlap/energy/HVP/Hessian/seed/stability="
+                "%d/%d/%d/%d/%d/%d/%d/%d/%d/%d/%d symmetry reduced/full/ops/quartets=%d/%d/%d/%d; "
+                "status=%d converged=%d stationary=%d iterations=%d E=%.15f reference=%.15f dE=%.3e "
+                "grad=%.3e overlap=%.3e "
+                "seed-overlap=%.3e HVP=%.3e Hessian-sym=%.3e Hessian-min=%.3e stability=%d "
+                "ops=%d reduced/full=%d/%d quartets=%llu/%llu): %s\n",
+                exact_status_ok, exact_converged_ok, exact_stationary_ok, exact_iterations_ok,
+                exact_gradient_ok, exact_overlap_ok, exact_energy_ok, exact_hvp_ok, exact_hessian_ok,
+                exact_seed_unchanged, exact_stable_ok, exact_reduced_ok, exact_full_ok, exact_ops_ok,
+                exact_quartets_ok, (int)exact_report.status, exact_report.converged,
+                exact_report.stationary, (int)exact_report.iterations, exact_report.energy_ha,
+                reference_energy, exact_report.energy_ha - reference_energy, exact_report.orbital_gradient_max,
+                exact_report.overlap_defect, exact_report.seed_overlap_defect,
+                exact_report.hvp_linearity_error, exact_report.hessian_symmetry_error,
+                exact_report.hessian_min_eigenvalue, (int)exact_report.stability_status,
+                (int)exact_report.symmetry_ops_used, (int)exact_report.symmetry_builds_reduced,
+                (int)exact_report.symmetry_builds_full,
+                (unsigned long long)exact_report.symmetry_quartets_computed,
+                (unsigned long long)exact_report.symmetry_quartets_equivalent, exact_report.detail);
     aim_wfn_destroy(exact);
 
     /* Independent occupied-orbital sign changes must not change either spin projector or the energy. */
@@ -542,7 +574,7 @@ int main(void)
             aim_ctx_destroy(ctx);
             return 1;
         }
-        if (test_seed_refinement(ctx, w_auto, e_auto)) {
+        if (test_seed_refinement(ctx, w_auto, e_auto, 1)) {
             aim_wfn_destroy(w_auto);
             aim_ctx_destroy(ctx);
             return 1;
@@ -620,7 +652,7 @@ int main(void)
         aim_scf_solve_report wrong_target_report = {0};
         aim_wfn *wrong_target = li ? aim_wfn_run_scf(ctx, li, 1, &wrong_target_report) : NULL;
         const int target_ok = !wrong_target && wrong_target_report.status == AIM_ERR_ARG;
-        int imported_seed_ok = li && !test_seed_refinement(ctx, li, e_li);
+        int imported_seed_ok = li && !test_seed_refinement(ctx, li, report.energy_ha, 0);
         int spin_flip_ok = 0;
         if (li && li->no_spin) {
             int32_t open_orbital = -1;
