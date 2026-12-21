@@ -279,13 +279,19 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      Cauchy–Schwarz screen (`aim_wfn.scf_sym`): it shrinks by the order of the group that acts on the *shells*, not by
      $|G|$ (water $C_{2v}$ by 2, ethylene $D_{2h}$ by 4, methane $T_d$ by 9.7, benzene $D_{6h}$ by 11.4 per build). The
      ordinary LOWEST geometry route takes analytic Newton steps from core-Hamiltonian orbitals and from a second start
-     obtained by diagonalizing the exact density-derived ROHF effective Fock. A clear root requires both starts to converge
-     to the same occupied spaces, pass the aufbau check, have a positive full orbital Hessian, show no split shell, and
-     have a resolved closed-shell gap. That Newton state is returned directly. Open shells, competing or failed starts, a
-     non-aufbau state, an unstable or unclassified Hessian, a split shell, or a near-degenerate closed-shell gap trigger the
-     established legacy multistart root selection. That search supplies only an initializer: its selected state is returned
-     only when analytic Newton independently verifies the same energy and occupied spaces, otherwise the call refuses.
-     This deterministic selection policy does not establish a global minimum over every spin and orbital solution. Automatic
+     obtained by diagonalizing the exact density-derived ROHF effective Fock. Every returned determinant is independently
+     recomputed in the current Hamiltonian and must be analytically stationary, aufbau, and free of a certified negative
+     orbital-Hessian mode. Hessian inertia is reported as stable only when the exact tangent was fully classified; a larger
+     stationary problem can remain unclassified, which is not a minimum certificate. When both independent starts provide
+     eligible states, the lower energy is selected. Energies within $10^{-10}$ Ha are treated as ties at the established
+     SCF resolution; a positive-Hessian state wins over an unclassified state, otherwise the deterministic core-H start wins.
+     Occupied-space identity is retained as a diagnostic and remains mandatory for explicit imported/targeted seed refinement,
+     but normal geometry LOWEST has no incoming root identity. The established legacy multistart can supply an additional
+     initializer when the analytic starts do not give two eligible states or a split shell requires an explicit symmetric
+     comparison. That initializer is never returned as a final determinant: its analytic Newton result is ranked with the
+     other eligible stationary states, with the same honest stability reporting. A split-shell state is eligible only after
+     the existing symmetric Aufbau comparison identifies its branch. This deterministic selection policy does not establish
+     a global minimum over every orbital solution or spin. Automatic
      symmetry still selects the largest group that leaves each current density invariant. A triplet O$_2$ or a hole in a
      degenerate open-shell set (ROHF) keeps integer occupations: its density is invariant only under the subgroup that
      preserves its occupied component.

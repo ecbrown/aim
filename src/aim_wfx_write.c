@@ -4978,6 +4978,50 @@ static int aim_scf_lowest_root_match(
     return matches;
 }
 
+/* Geometry LOWEST has no incoming state identity to preserve. A candidate is eligible only after
+ * the analytic solver's current-Hamiltonian stationarity checks, aufbau validation, and a Hessian
+ * check that did not find a negative mode. Large spaces can remain honestly unclassified. */
+#define AIM_NATIVE_SCF_ROOT_TIE_TOL 1e-10
+static int aim_scf_lowest_candidate_eligible(
+    int solver_ok, const aim_scf_solve_report *report, const aim_scf_quality *quality,
+    int split_branch_certified)
+{
+    if (!solver_ok || !report || !quality || report->status != AIM_OK || !report->converged || !report->stationary ||
+        !isfinite(report->energy_ha) ||
+        !isfinite(report->orbital_gradient_max) || report->orbital_gradient_max > AIM_NATIVE_SCF_GRADIENT_TOL ||
+        !quality->aufbau_ok || quality->stability_status == AIM_SCF_STABILITY_UNSTABLE) return 0;
+    if (quality->n_split > 0 && !split_branch_certified) return 0;
+    return 1;
+}
+
+static int aim_scf_lowest_candidate_precedes(
+    double energy, int32_t start_id, int32_t stability,
+    double best_energy, int32_t best_start_id, int32_t best_stability)
+{
+    if (!isfinite(energy)) return 0;
+    if (!isfinite(best_energy)) return 1;
+    if (energy < best_energy - AIM_NATIVE_SCF_ROOT_TIE_TOL) return 1;
+    if (energy > best_energy + AIM_NATIVE_SCF_ROOT_TIE_TOL) return 0;
+    /* A checked positive Hessian resolves an energy tie more strongly than an unclassified one.
+     * Otherwise the core-H start is the stable deterministic label, followed by Fock and legacy. */
+    if (stability != best_stability) {
+        if (stability == AIM_SCF_STABILITY_STABLE) return 1;
+        if (best_stability == AIM_SCF_STABILITY_STABLE) return 0;
+    }
+    return start_id < best_start_id;
+}
+
+static int aim_scf_lowest_split_branch_certified(
+    const aim_scf_quality *quality, int matches_legacy_branch, const aim_scf_sym_report *sym_report)
+{
+    if (!quality || !sym_report) return 0;
+    if (quality->n_split == 0) return 1;
+    if (!sym_report->symmetric_tried || !isfinite(sym_report->e_broken) || !matches_legacy_branch) return 0;
+    if (!sym_report->symmetric_aufbau_found) return 1;
+    return isfinite(sym_report->e_symmetric_aufbau) &&
+           sym_report->e_broken <= sym_report->e_symmetric_aufbau + AIM_NATIVE_SCF_ROOT_TIE_TOL;
+}
+
 /* Build a deterministic Roothaan effective-Fock start from the core-Hamiltonian determinant, then return
  * its canonical occupied eigenspace for an independent analytic Newton solve. The integrals and Hamiltonian
  * remain the actual problem; the effective Fock is used only to prepare the initial orbitals. */
@@ -5151,8 +5195,30 @@ aim_wfn *aim_wfn_scf_shells_field(
     srep.mode = aim_sym_mode(ctx);
     snprintf(srep.label, sizeof(srep.label), "%s", "C1");
     srep.normal_newton_stability = AIM_SCF_STABILITY_UNCLASSIFIED;
+    srep.normal_newton_status = AIM_ERR_CONVERGE;
     srep.normal_newton_hessian_min = NAN;
     srep.normal_newton_gradient_max = NAN;
+    srep.normal_newton_overlap_defect = NAN;
+    srep.normal_newton_hvp_error = NAN;
+    srep.normal_newton_core_status = AIM_ERR_CONVERGE;
+    srep.normal_newton_fock_status = AIM_ERR_CONVERGE;
+    srep.normal_newton_core_aufbau = -1;
+    srep.normal_newton_fock_aufbau = -1;
+    srep.normal_newton_core_stability = AIM_SCF_STABILITY_UNCLASSIFIED;
+    srep.normal_newton_fock_stability = AIM_SCF_STABILITY_UNCLASSIFIED;
+    srep.normal_newton_core_energy = NAN;
+    srep.normal_newton_fock_energy = NAN;
+    srep.normal_newton_core_gradient = NAN;
+    srep.normal_newton_fock_gradient = NAN;
+    srep.normal_newton_core_hessian_min = NAN;
+    srep.normal_newton_fock_hessian_min = NAN;
+    srep.normal_newton_core_aufbau_gap = NAN;
+    srep.normal_newton_fock_aufbau_gap = NAN;
+    srep.normal_newton_core_overlap_defect = NAN;
+    srep.normal_newton_fock_overlap_defect = NAN;
+    srep.normal_newton_core_hvp_error = NAN;
+    srep.normal_newton_fock_hvp_error = NAN;
+    srep.e_symmetric_aufbau = NAN;
     srep.normal_newton_root_energy_delta = NAN;
     srep.normal_newton_root_density_defect = NAN;
     int normal_newton_ok = 0;
@@ -5181,21 +5247,48 @@ aim_wfn *aim_wfn_scf_shells_field(
             aim_scf_solve_report newton_report;
             aim_scf_quality newton_quality;
             memset(&newton_quality, 0, sizeof(newton_quality));
+            newton_quality.aufbau_gap = NAN;
+            newton_quality.hessian_min_eigenvalue = NAN;
+            newton_quality.stability_status = AIM_SCF_STABILITY_UNCLASSIFIED;
+            newton_report.status = AIM_ERR_CONVERGE;
             double e_newton = 0.0;
             ++srep.normal_newton_core_attempts;
             if (aim_geometry_scf_newton(ctx, NULL, sym, &srep, nao, n_closed, n_open, S, H,
                                         0.35, 400, C_orb, &e_newton, 0, NULL, &newton_quality,
                                         NULL, 0, &newton_report, seed, 0)) {
+                srep.normal_newton_selected_start = 1;
                 e_scf = e_newton;
                 q_best = newton_quality;
                 srep.normal_newton_route = 1;
                 srep.normal_newton_stability = newton_quality.stability_status;
                 srep.normal_newton_hessian_min = newton_quality.hessian_min_eigenvalue;
                 srep.normal_newton_gradient_max = newton_report.orbital_gradient_max;
+                srep.normal_newton_status = newton_report.status;
+                srep.normal_newton_overlap_defect = newton_report.overlap_defect;
+                srep.normal_newton_hvp_error = newton_report.hvp_linearity_error;
+                srep.normal_newton_symmetry_ops = newton_report.symmetry_ops_used;
+                snprintf(srep.normal_newton_symmetry_group, sizeof(srep.normal_newton_symmetry_group),
+                         "%s", newton_report.symmetry_group);
+                snprintf(srep.normal_newton_detail, sizeof(srep.normal_newton_detail), "%s", newton_report.detail);
                 converged = normal_newton_ok = 1;
             } else {
                 free(newton_quality.split_V);
             }
+            srep.normal_newton_core_status = newton_report.status;
+            srep.normal_newton_core_stationary = newton_report.stationary;
+            srep.normal_newton_core_aufbau = newton_quality.aufbau_ok;
+            srep.normal_newton_core_stability = newton_quality.stability_status;
+            srep.normal_newton_core_split = newton_quality.n_split;
+            srep.normal_newton_core_energy = isfinite(e_newton) ? e_newton + v_nn : NAN;
+            srep.normal_newton_core_gradient = newton_report.orbital_gradient_max;
+            srep.normal_newton_core_hessian_min = newton_quality.hessian_min_eigenvalue;
+            srep.normal_newton_core_aufbau_gap = newton_quality.aufbau_gap;
+            srep.normal_newton_core_overlap_defect = newton_report.overlap_defect;
+            srep.normal_newton_core_hvp_error = newton_report.hvp_linearity_error;
+            srep.normal_newton_core_symmetry_ops = (srep.n_used > 0) ? srep.n_used : 1;
+            snprintf(srep.normal_newton_core_symmetry_group, sizeof(srep.normal_newton_core_symmetry_group),
+                     "%s", srep.label);
+            snprintf(srep.normal_newton_core_detail, sizeof(srep.normal_newton_core_detail), "%s", newton_report.detail);
             free(q_best.split_V);
             q_best.split_V = NULL;
         } else if (ints) {
@@ -5208,11 +5301,15 @@ aim_wfn *aim_wfn_scf_shells_field(
             aim_scf_quality q_core, q_fock;
             memset(&q_core, 0, sizeof(q_core));
             memset(&q_fock, 0, sizeof(q_fock));
+            q_core.aufbau_gap = q_fock.aufbau_gap = NAN;
+            q_core.hessian_min_eigenvalue = q_fock.hessian_min_eigenvalue = NAN;
+            q_core.stability_status = q_fock.stability_status = AIM_SCF_STABILITY_UNCLASSIFIED;
             double e_core = NAN, e_fock = NAN;
             double g_core = NAN, g_fock = NAN;
             aim_scf_solve_report core_report, fock_report;
             memset(&core_report, 0, sizeof(core_report));
             memset(&fock_report, 0, sizeof(fock_report));
+            core_report.status = fock_report.status = AIM_ERR_CONVERGE;
             int have_core = 0, have_fock = 0, direct_root = 0;
             int32_t m_fock = 0;
             int root_reason = 0;
@@ -5226,6 +5323,21 @@ aim_wfn *aim_wfn_scf_shells_field(
                 have_core = aim_geometry_scf_newton(
                     ctx, ints, sym, &srep, nao, n_closed, n_open, S, H, 0.35, 400,
                     C_core, &e_core, 0, NULL, &q_core, NULL, 0, &core_report, seed, 0);
+                srep.normal_newton_core_status = core_report.status;
+                srep.normal_newton_core_stationary = core_report.stationary;
+                srep.normal_newton_core_aufbau = q_core.aufbau_ok;
+                srep.normal_newton_core_stability = q_core.stability_status;
+                srep.normal_newton_core_split = q_core.n_split;
+                srep.normal_newton_core_energy = have_core ? e_core + v_nn : NAN;
+                srep.normal_newton_core_gradient = core_report.orbital_gradient_max;
+                srep.normal_newton_core_hessian_min = q_core.hessian_min_eigenvalue;
+                srep.normal_newton_core_aufbau_gap = q_core.aufbau_gap;
+                srep.normal_newton_core_overlap_defect = core_report.overlap_defect;
+                srep.normal_newton_core_hvp_error = core_report.hvp_linearity_error;
+                srep.normal_newton_core_symmetry_ops = (srep.n_used > 0) ? srep.n_used : 1;
+                snprintf(srep.normal_newton_core_symmetry_group, sizeof(srep.normal_newton_core_symmetry_group),
+                         "%s", srep.label);
+                snprintf(srep.normal_newton_core_detail, sizeof(srep.normal_newton_core_detail), "%s", core_report.detail);
                 srep.normal_newton_core_iterations += core_report.iterations;
                 if (have_core) g_core = core_report.orbital_gradient_max;
                 if (!have_core) root_reason |= AIM_SCF_NORMAL_ROOT_SEARCH_START_FAILED;
@@ -5239,8 +5351,28 @@ aim_wfn *aim_wfn_scf_shells_field(
                             ctx, ints, sym, &srep, nao, n_closed, n_open, S, H, 0.35, 400,
                             C_fock, &e_fock, 0, NULL, &q_fock, C_fock_start, m_fock,
                             &fock_report, seed, 0);
+                        srep.normal_newton_fock_status = fock_report.status;
+                        srep.normal_newton_fock_stationary = fock_report.stationary;
+                        srep.normal_newton_fock_aufbau = q_fock.aufbau_ok;
+                        srep.normal_newton_fock_stability = q_fock.stability_status;
+                        srep.normal_newton_fock_split = q_fock.n_split;
+                        srep.normal_newton_fock_energy = have_fock ? e_fock + v_nn : NAN;
+                        srep.normal_newton_fock_gradient = fock_report.orbital_gradient_max;
+                        srep.normal_newton_fock_hessian_min = q_fock.hessian_min_eigenvalue;
+                        srep.normal_newton_fock_aufbau_gap = q_fock.aufbau_gap;
+                        srep.normal_newton_fock_overlap_defect = fock_report.overlap_defect;
+                        srep.normal_newton_fock_hvp_error = fock_report.hvp_linearity_error;
+                        srep.normal_newton_fock_symmetry_ops = (srep.n_used > 0) ? srep.n_used : 1;
+                        snprintf(srep.normal_newton_fock_symmetry_group, sizeof(srep.normal_newton_fock_symmetry_group),
+                                 "%s", srep.label);
+                        snprintf(srep.normal_newton_fock_detail, sizeof(srep.normal_newton_fock_detail), "%s", fock_report.detail);
                         srep.normal_newton_fock_iterations += fock_report.iterations;
                         if (have_fock) g_fock = fock_report.orbital_gradient_max;
+                    } else {
+                        srep.normal_newton_fock_status = (start_status != AIM_OK) ? start_status : AIM_ERR_RANGE;
+                        snprintf(srep.normal_newton_fock_detail, sizeof(srep.normal_newton_fock_detail),
+                                 "effective-Fock start unavailable (status %d, retained rank %d)",
+                                 (int)start_status, (int)m_fock);
                     }
                 }
                 if (!have_fock) root_reason |= AIM_SCF_NORMAL_ROOT_SEARCH_START_FAILED;
@@ -5248,13 +5380,17 @@ aim_wfn *aim_wfn_scf_shells_field(
             if (have_core && !q_core.aufbau_ok) root_reason |= AIM_SCF_NORMAL_ROOT_SEARCH_NONAUFBAU;
             if (have_fock && !q_fock.aufbau_ok) root_reason |= AIM_SCF_NORMAL_ROOT_SEARCH_NONAUFBAU;
             if (have_core && (q_core.stability_status != AIM_SCF_STABILITY_STABLE || q_core.n_split > 0)) {
-                if (q_core.stability_status != AIM_SCF_STABILITY_STABLE)
-                    root_reason |= AIM_SCF_NORMAL_ROOT_SEARCH_UNSTABLE_OR_UNCLASSIFIED;
+                if (q_core.stability_status == AIM_SCF_STABILITY_UNSTABLE)
+                    root_reason |= AIM_SCF_NORMAL_ROOT_SEARCH_UNSTABLE;
+                else if (q_core.stability_status == AIM_SCF_STABILITY_UNCLASSIFIED)
+                    root_reason |= AIM_SCF_NORMAL_ROOT_SEARCH_UNCLASSIFIED;
                 if (q_core.n_split > 0) root_reason |= AIM_SCF_NORMAL_ROOT_SEARCH_SPLIT_SHELL;
             }
             if (have_fock && (q_fock.stability_status != AIM_SCF_STABILITY_STABLE || q_fock.n_split > 0)) {
-                if (q_fock.stability_status != AIM_SCF_STABILITY_STABLE)
-                    root_reason |= AIM_SCF_NORMAL_ROOT_SEARCH_UNSTABLE_OR_UNCLASSIFIED;
+                if (q_fock.stability_status == AIM_SCF_STABILITY_UNSTABLE)
+                    root_reason |= AIM_SCF_NORMAL_ROOT_SEARCH_UNSTABLE;
+                else if (q_fock.stability_status == AIM_SCF_STABILITY_UNCLASSIFIED)
+                    root_reason |= AIM_SCF_NORMAL_ROOT_SEARCH_UNCLASSIFIED;
                 if (q_fock.n_split > 0) root_reason |= AIM_SCF_NORMAL_ROOT_SEARCH_SPLIT_SHELL;
             }
             if (have_core && have_fock && q_core.aufbau_ok && q_fock.aufbau_ok &&
@@ -5269,18 +5405,40 @@ aim_wfn *aim_wfn_scf_shells_field(
             srep.normal_newton_root_energy_delta = start_energy_delta;
             srep.normal_newton_root_density_defect = start_density_defect;
 
-            if (root_reason == 0 && have_core && have_fock) {
+            const int core_candidate = aim_scf_lowest_candidate_eligible(have_core, &core_report, &q_core, 0);
+            const int fock_candidate = aim_scf_lowest_candidate_eligible(have_fock, &fock_report, &q_fock, 0);
+            if (core_candidate && fock_candidate) {
+                const int choose_core = !aim_scf_lowest_candidate_precedes(
+                    e_fock, 2, q_fock.stability_status, e_core, 1, q_core.stability_status);
                 direct_root = 1;
-                memcpy(C_orb, C_core, nn * sizeof(double));
-                e_scf = e_core;
-                q_best = q_core;
-                q_core.split_V = NULL;
+                if (choose_core) {
+                    memcpy(C_orb, C_core, nn * sizeof(double));
+                    e_scf = e_core;
+                    q_best = q_core;
+                    q_core.split_V = NULL;
+                    srep.normal_newton_selected_start = 1;
+                } else {
+                    memcpy(C_orb, C_fock, nn * sizeof(double));
+                    e_scf = e_fock;
+                    q_best = q_fock;
+                    q_fock.split_V = NULL;
+                    srep.normal_newton_selected_start = 2;
+                }
                 converged = normal_newton_ok = 1;
                 srep.normal_newton_route = 1;
                 srep.normal_newton_stability = q_best.stability_status;
-                srep.normal_newton_hessian_min = fmin(q_core.hessian_min_eigenvalue,
-                                                       q_fock.hessian_min_eigenvalue);
-                srep.normal_newton_gradient_max = fmax(g_core, g_fock);
+                srep.normal_newton_hessian_min = q_best.hessian_min_eigenvalue;
+                srep.normal_newton_gradient_max = choose_core ? g_core : g_fock;
+                const aim_scf_solve_report *selected_report = choose_core ? &core_report : &fock_report;
+                srep.normal_newton_status = selected_report->status;
+                srep.normal_newton_overlap_defect = selected_report->overlap_defect;
+                srep.normal_newton_hvp_error = selected_report->hvp_linearity_error;
+                srep.normal_newton_symmetry_ops = choose_core ? srep.normal_newton_core_symmetry_ops :
+                                                                  srep.normal_newton_fock_symmetry_ops;
+                snprintf(srep.normal_newton_symmetry_group, sizeof(srep.normal_newton_symmetry_group), "%s",
+                         choose_core ? srep.normal_newton_core_symmetry_group : srep.normal_newton_fock_symmetry_group);
+                snprintf(srep.normal_newton_detail, sizeof(srep.normal_newton_detail), "%s", selected_report->detail);
+                srep.normal_newton_root_energy_delta = e_fock - e_core;
             }
 
             double *C_try = NULL;
@@ -5303,7 +5461,7 @@ aim_wfn *aim_wfn_scf_shells_field(
                         continue;
                     }
                     if (!converged || (q_try.aufbau_ok && !q_best.aufbau_ok) ||
-                        (q_try.aufbau_ok == q_best.aufbau_ok && e_try < e_scf - 1e-9)) {
+                        (q_try.aufbau_ok == q_best.aufbau_ok && e_try < e_scf - AIM_NATIVE_SCF_ROOT_TIE_TOL)) {
                         e_scf = e_try;
                         memcpy(C_orb, C_try, nn * sizeof(double));
                         free(q_best.split_V);
@@ -5357,7 +5515,9 @@ aim_wfn *aim_wfn_scf_shells_field(
                         srep.e_symmetric = e_any + v_nn;
                         srep.symmetric_filled = any_filled;
                     }
-                    if (have_ok && e_ok < e_scf - 1e-9) {
+                    srep.symmetric_aufbau_found = have_ok ? 1 : 0;
+                    srep.e_symmetric_aufbau = have_ok ? e_ok + v_nn : NAN;
+                    if (have_ok && e_ok < e_scf - AIM_NATIVE_SCF_ROOT_TIE_TOL) {
                         e_scf = e_ok;
                         memcpy(C_orb, C_sym, nn * sizeof(double));
                         srep.symmetric_used = 1;
@@ -5367,63 +5527,172 @@ aim_wfn *aim_wfn_scf_shells_field(
                 }
 
                 double root_energy_delta = NAN, root_density_defect = NAN;
-                int matched_newton_start = 0;
-                if (converged && have_core && q_core.aufbau_ok && aim_scf_lowest_root_match(
-                        nao, n_closed, n_open, S, C_orb, C_core, e_scf, e_core,
+                const double legacy_energy = e_scf;
+                int legacy_matches_start = 0;
+                if (converged && core_candidate && aim_scf_lowest_root_match(
+                        nao, n_closed, n_open, S, C_orb, C_core, legacy_energy, e_core,
                         &root_energy_delta, &root_density_defect)) {
-                    matched_newton_start = 1;
-                    srep.normal_newton_stability = q_core.stability_status;
-                    srep.normal_newton_hessian_min = q_core.hessian_min_eigenvalue;
-                    srep.normal_newton_gradient_max = g_core;
-                    memcpy(C_orb, C_core, nn * sizeof(double));
-                    e_scf = e_core;
-                } else if (converged && have_fock && q_fock.aufbau_ok && aim_scf_lowest_root_match(
-                               nao, n_closed, n_open, S, C_orb, C_fock, e_scf, e_fock,
+                    legacy_matches_start = 1;
+                } else if (converged && fock_candidate && aim_scf_lowest_root_match(
+                               nao, n_closed, n_open, S, C_orb, C_fock, legacy_energy, e_fock,
                                &root_energy_delta, &root_density_defect)) {
-                    matched_newton_start = 1;
-                    srep.normal_newton_stability = q_fock.stability_status;
-                    srep.normal_newton_hessian_min = q_fock.hessian_min_eigenvalue;
-                    srep.normal_newton_gradient_max = g_fock;
-                    memcpy(C_orb, C_fock, nn * sizeof(double));
-                    e_scf = e_fock;
+                    legacy_matches_start = 1;
                 }
-                if (matched_newton_start) {
-                    srep.normal_newton_route = 2;
+
+                aim_scf_solve_report restart_report;
+                aim_scf_quality restart_quality;
+                memset(&restart_report, 0, sizeof(restart_report));
+                memset(&restart_quality, 0, sizeof(restart_quality));
+                restart_report.status = AIM_ERR_CONVERGE;
+                restart_quality.aufbau_gap = NAN;
+                restart_quality.hessian_min_eigenvalue = NAN;
+                restart_quality.stability_status = AIM_SCF_STABILITY_UNCLASSIFIED;
+                double e_restart = NAN;
+                int restart_ok = 0;
+                int restart_matches_legacy = 0;
+                double *C_restart = NULL;
+                if (converged && !legacy_matches_start) {
+                    C_restart = (double *)malloc(nn * sizeof(double));
+                    if (C_restart) {
+                        /* The legacy result is only an additional starting determinant. Newton's
+                         * stationary result is ranked with the other certified geometry candidates;
+                         * normal LOWEST has no explicit state identity to preserve. */
+                        restart_ok = aim_geometry_scf_newton(
+                            ctx, ints, sym, &srep, nao, n_closed, n_open, S, H,
+                            0.35, 400, C_restart, &e_restart, 0, NULL, &restart_quality,
+                            C_orb, n_closed + n_open, &restart_report, seed, 0);
+                        srep.normal_newton_refinement_iterations = restart_report.iterations;
+                    }
+                }
+                if (converged && restart_ok) {
+                    restart_matches_legacy = aim_scf_lowest_root_match(
+                        nao, n_closed, n_open, S, C_orb, C_restart, legacy_energy, e_restart,
+                        &root_energy_delta, &root_density_defect);
+                }
+
+                int core_matches_legacy_branch = 0, fock_matches_legacy_branch = 0;
+                if (converged && have_core && q_core.n_split > 0)
+                    core_matches_legacy_branch = aim_scf_lowest_root_match(
+                        nao, n_closed, n_open, S, C_orb, C_core, legacy_energy, e_core,
+                        &root_energy_delta, &root_density_defect);
+                if (converged && have_fock && q_fock.n_split > 0)
+                    fock_matches_legacy_branch = aim_scf_lowest_root_match(
+                        nao, n_closed, n_open, S, C_orb, C_fock, legacy_energy, e_fock,
+                        &root_energy_delta, &root_density_defect);
+                const int core_split_ok = aim_scf_lowest_split_branch_certified(
+                    &q_core, core_matches_legacy_branch, &srep);
+                const int fock_split_ok = aim_scf_lowest_split_branch_certified(
+                    &q_fock, fock_matches_legacy_branch, &srep);
+                const int core_eligible = aim_scf_lowest_candidate_eligible(have_core, &core_report, &q_core, core_split_ok);
+                const int fock_eligible = aim_scf_lowest_candidate_eligible(have_fock, &fock_report, &q_fock, fock_split_ok);
+                const int restart_split_ok = aim_scf_lowest_split_branch_certified(
+                    &restart_quality, restart_matches_legacy, &srep);
+                const int restart_eligible = aim_scf_lowest_candidate_eligible(
+                    restart_ok, &restart_report, &restart_quality, restart_split_ok);
+
+                int32_t selected_start = 0;
+                double selected_energy = NAN;
+                double selected_gradient = NAN;
+                int32_t selected_stability = AIM_SCF_STABILITY_UNCLASSIFIED;
+                if (core_eligible) {
+                    selected_start = 1;
+                    selected_energy = e_core;
+                    selected_gradient = g_core;
+                    selected_stability = q_core.stability_status;
+                }
+                if (fock_eligible && aim_scf_lowest_candidate_precedes(
+                        e_fock, 2, q_fock.stability_status, selected_energy, selected_start, selected_stability)) {
+                    selected_start = 2;
+                    selected_energy = e_fock;
+                    selected_gradient = g_fock;
+                    selected_stability = q_fock.stability_status;
+                }
+                if (restart_eligible && aim_scf_lowest_candidate_precedes(
+                        e_restart, 3, restart_quality.stability_status, selected_energy, selected_start, selected_stability)) {
+                    selected_start = 3;
+                    selected_energy = e_restart;
+                    selected_gradient = restart_report.orbital_gradient_max;
+                    selected_stability = restart_quality.stability_status;
+                }
+
+                if (selected_start != 0) {
+                    if (selected_start == 1) {
+                        memcpy(C_orb, C_core, nn * sizeof(double));
+                        free(q_best.split_V);
+                        q_best = q_core;
+                        q_core.split_V = NULL;
+                        srep.normal_newton_status = core_report.status;
+                        srep.normal_newton_overlap_defect = core_report.overlap_defect;
+                        srep.normal_newton_hvp_error = core_report.hvp_linearity_error;
+                        srep.normal_newton_symmetry_ops = srep.normal_newton_core_symmetry_ops;
+                        snprintf(srep.normal_newton_symmetry_group, sizeof(srep.normal_newton_symmetry_group),
+                                 "%s", srep.normal_newton_core_symmetry_group);
+                        snprintf(srep.normal_newton_detail, sizeof(srep.normal_newton_detail), "%s", core_report.detail);
+                    } else if (selected_start == 2) {
+                        memcpy(C_orb, C_fock, nn * sizeof(double));
+                        free(q_best.split_V);
+                        q_best = q_fock;
+                        q_fock.split_V = NULL;
+                        srep.normal_newton_status = fock_report.status;
+                        srep.normal_newton_overlap_defect = fock_report.overlap_defect;
+                        srep.normal_newton_hvp_error = fock_report.hvp_linearity_error;
+                        srep.normal_newton_symmetry_ops = srep.normal_newton_fock_symmetry_ops;
+                        snprintf(srep.normal_newton_symmetry_group, sizeof(srep.normal_newton_symmetry_group),
+                                 "%s", srep.normal_newton_fock_symmetry_group);
+                        snprintf(srep.normal_newton_detail, sizeof(srep.normal_newton_detail), "%s", fock_report.detail);
+                    } else {
+                        memcpy(C_orb, C_restart, nn * sizeof(double));
+                        free(q_best.split_V);
+                        q_best = restart_quality;
+                        restart_quality.split_V = NULL;
+                        srep.normal_newton_status = restart_report.status;
+                        srep.normal_newton_overlap_defect = restart_report.overlap_defect;
+                        srep.normal_newton_hvp_error = restart_report.hvp_linearity_error;
+                        srep.normal_newton_symmetry_ops = (srep.n_used > 0) ? srep.n_used : 1;
+                        snprintf(srep.normal_newton_symmetry_group, sizeof(srep.normal_newton_symmetry_group), "%s", srep.label);
+                        snprintf(srep.normal_newton_detail, sizeof(srep.normal_newton_detail), "%s", restart_report.detail);
+                    }
+                    e_scf = selected_energy;
+                    converged = normal_newton_ok = 1;
+                    srep.normal_newton_selected_start = selected_start;
+                    srep.normal_newton_route = (selected_start == 3) ? 3 : (legacy_matches_start ? 2 : 1);
+                    srep.normal_newton_stability = q_best.stability_status;
+                    srep.normal_newton_hessian_min = q_best.hessian_min_eigenvalue;
+                    srep.normal_newton_gradient_max = selected_gradient;
                     srep.normal_newton_root_energy_delta = root_energy_delta;
                     srep.normal_newton_root_density_defect = root_density_defect;
-                    normal_newton_ok = 1;
-                } else if (converged) {
-                    /* The selected legacy root is only an initializer. Return it only after an analytic
-                     * Newton solve confirms the same energy and occupied spaces in this Hamiltonian. */
-                    aim_scf_solve_report newton_report;
-                    aim_scf_quality newton_quality;
-                    memset(&newton_quality, 0, sizeof(newton_quality));
-                    double e_newton = 0.0;
-                    const int newton_ok = aim_geometry_scf_newton(
-                        ctx, ints, sym, &srep, nao, n_closed, n_open, S, H,
-                        0.35, 400, C_fock, &e_newton, 0, NULL, &newton_quality,
-                        C_orb, n_closed + n_open, &newton_report, seed, 0);
-                    srep.normal_newton_refinement_iterations = newton_report.iterations;
-                    if (newton_ok && newton_quality.aufbau_ok && aim_scf_lowest_root_match(
-                            nao, n_closed, n_open, S, C_orb, C_fock, e_scf, e_newton,
-                            &root_energy_delta, &root_density_defect)) {
-                        memcpy(C_orb, C_fock, nn * sizeof(double));
-                        e_scf = e_newton;
-                        srep.normal_newton_route = 3;
-                        srep.normal_newton_stability = newton_quality.stability_status;
-                        srep.normal_newton_hessian_min = newton_quality.hessian_min_eigenvalue;
-                        srep.normal_newton_gradient_max = newton_report.orbital_gradient_max;
-                        srep.normal_newton_root_energy_delta = root_energy_delta;
-                        srep.normal_newton_root_density_defect = root_density_defect;
-                        normal_newton_ok = 1;
-                    } else {
-                        aim_error_detail_set(
-                            "analytic Newton refused the selected lowest-root initializer (status %d, aufbau %d, root energy delta %.3e, spin-density defect %.3e): %.100s",
-                            (int)newton_report.status, (int)newton_quality.aufbau_ok,
-                            root_energy_delta, root_density_defect, newton_report.detail);
+                    const int selected_symmetric_branch = srep.symmetric_used &&
+                        isfinite(srep.e_symmetric_aufbau) &&
+                        fabs((e_scf + v_nn) - srep.e_symmetric_aufbau) <= 1e-8;
+                    if (q_best.n_split == 0 && !selected_symmetric_branch) {
+                        srep.symmetric_tried = 0;
+                        srep.symmetric_used = 0;
+                        srep.e_symmetric = 0.0;
+                        srep.e_broken = 0.0;
+                        srep.symmetric_aufbau_found = 0;
+                        srep.e_symmetric_aufbau = NAN;
                     }
-                    free(newton_quality.split_V);
+                } else {
+                    aim_error_detail_set(
+                        "LOWEST no eligible Newton (legacy=%d): core rc%d it%d g%.1e E%.9f A%d gap%.1e H%d/%+.1e split%d sym%s/%d ov%.1e lin%.1e (%.24s); Fock rc%d it%d g%.1e E%.9f A%d gap%.1e H%d/%+.1e split%d sym%s/%d ov%.1e lin%.1e (%.24s); restart rc%d it%d g%.1e A%d H%d/%+.1e split%d (%.24s)",
+                        (int)converged,
+                        (int)core_report.status, (int)core_report.iterations, core_report.orbital_gradient_max,
+                        e_core + v_nn, (int)q_core.aufbau_ok, q_core.aufbau_gap,
+                        (int)q_core.stability_status, q_core.hessian_min_eigenvalue, (int)q_core.n_split,
+                        srep.normal_newton_core_symmetry_group, (int)srep.normal_newton_core_symmetry_ops,
+                        core_report.overlap_defect, core_report.hvp_linearity_error, core_report.detail,
+                        (int)fock_report.status, (int)fock_report.iterations, fock_report.orbital_gradient_max,
+                        e_fock + v_nn, (int)q_fock.aufbau_ok, q_fock.aufbau_gap,
+                        (int)q_fock.stability_status, q_fock.hessian_min_eigenvalue, (int)q_fock.n_split,
+                        srep.normal_newton_fock_symmetry_group, (int)srep.normal_newton_fock_symmetry_ops,
+                        fock_report.overlap_defect, fock_report.hvp_linearity_error, fock_report.detail,
+                        (int)restart_report.status, (int)restart_report.iterations,
+                        restart_report.orbital_gradient_max, (int)restart_quality.aufbau_ok,
+                        (int)restart_quality.stability_status, restart_quality.hessian_min_eigenvalue,
+                        (int)restart_quality.n_split, restart_report.detail);
                 }
+                free(C_restart);
+                free(restart_quality.split_V);
             }
             free(q_core.split_V);
             free(q_fock.split_V);
@@ -5461,6 +5730,9 @@ aim_wfn *aim_wfn_scf_shells_field(
         free(S); free(C_orb);
         return NULL;
     }
+    /* A failed exploratory start can leave a thread-local solver detail behind even when a different
+     * independently certified Newton candidate is the returned LOWEST state. */
+    aim_error_detail_clear();
     if (srep.symmetric_tried) {
         /* "higher by x Ha", "lower by x Ha" or "did not converge" for each of the two symmetric configurations */
         char fill_txt[40], empty_txt[40];

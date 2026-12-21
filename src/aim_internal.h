@@ -363,6 +363,8 @@ typedef struct aim_scf_sym_report {
     double  e_sym_filled, e_sym_emptied; /* the total energies of the two symmetric configurations, the shell filled and emptied (0: did not converge) */
     int32_t symmetric_unrestricted_stability; /* unrestricted Hessian status of the lowest converged symmetric comparator */
     int32_t symmetric_constrained_stability;  /* full-group tangent Hessian status of that comparator */
+    int32_t symmetric_aufbau_found; /* 1 when a symmetric comparator with an aufbau effective Fock was found */
+    double  e_symmetric_aufbau;     /* lowest such symmetric comparator, total Ha; NaN when absent */
     /* Full-group ROHF/HF comparison. `reference` is the ordinary candidate before the irrep-multiplet start; its
      * symmetry is checked separately for alpha and beta. A target status of 1 means no nested integer occupation of
      * complete finite/axial core-H irrep multiplets matched these counts; it does not establish that no full-group
@@ -405,21 +407,43 @@ typedef struct aim_scf_sym_report {
     char    rohf_target_core_rank0_attempts[256]; /* core-H rank-0 trust solves */
     char    rohf_target_rank0_attempts[512]; /* effective-Fock rank-0 trust solves, retained for root-selection diagnostics */
     /* The ordinary LOWEST route tries independent core-H and density-derived effective-Fock Newton starts.
-     * Legacy multistart is used only when the candidates or their occupation/stability checks leave root identity
-     * ambiguous; any selected legacy root is restarted with Newton before it can be returned. */
-    int32_t normal_newton_route; /* 0 unavailable/failed, 1 Newton-only root, 2 Newton start matched legacy root, 3 legacy-root Newton restart */
+     * Eligible stationary Aufbau candidates are ranked by energy; energy ties use a deterministic start label.
+     * Legacy multistart may add an initializer, but only a separately certified Newton state can be returned. */
+    int32_t normal_newton_route; /* 0 unavailable/failed, 1 direct Newton candidates, 2 legacy initializer matched, 3 legacy-start Newton candidate */
+    int32_t normal_newton_selected_start; /* 0 none, 1 core-H, 2 density-derived effective-Fock, 3 legacy initializer */
     int32_t normal_newton_core_attempts;
     int32_t normal_newton_core_iterations;
     int32_t normal_newton_fock_attempts;
     int32_t normal_newton_fock_iterations;
-    int32_t normal_newton_root_search_reason; /* AIM_SCF_NORMAL_ROOT_SEARCH_* bitmask; zero means two clear matching Newton starts */
+    int32_t normal_newton_root_search_reason; /* AIM_SCF_NORMAL_ROOT_SEARCH_* diagnostic bitmask; it does not itself force legacy search */
     int32_t normal_newton_legacy_attempts;
     int32_t normal_newton_refinement_iterations;
     int32_t normal_newton_stability; /* AIM_SCF_STABILITY_*; unclassified remains explicit */
+    int32_t normal_newton_status;
+    int32_t normal_newton_core_status, normal_newton_fock_status;
+    int32_t normal_newton_core_stationary, normal_newton_fock_stationary;
+    int32_t normal_newton_core_aufbau, normal_newton_fock_aufbau;
+    int32_t normal_newton_core_stability, normal_newton_fock_stability;
+    int32_t normal_newton_core_split, normal_newton_fock_split;
     double  normal_newton_hessian_min;
     double  normal_newton_gradient_max;
+    double  normal_newton_core_energy, normal_newton_fock_energy; /* total energies, Ha */
+    double  normal_newton_core_gradient, normal_newton_fock_gradient;
+    double  normal_newton_core_hessian_min, normal_newton_fock_hessian_min;
+    double  normal_newton_core_aufbau_gap, normal_newton_fock_aufbau_gap;
+    double  normal_newton_core_overlap_defect, normal_newton_fock_overlap_defect;
+    double  normal_newton_core_hvp_error, normal_newton_fock_hvp_error;
+    double  normal_newton_overlap_defect, normal_newton_hvp_error;
     double  normal_newton_root_energy_delta;
     double  normal_newton_root_density_defect;
+    int32_t normal_newton_core_symmetry_ops, normal_newton_fock_symmetry_ops;
+    int32_t normal_newton_symmetry_ops;
+    char    normal_newton_symmetry_group[16];
+    char    normal_newton_core_symmetry_group[16];
+    char    normal_newton_fock_symmetry_group[16];
+    char    normal_newton_detail[200];
+    char    normal_newton_core_detail[200];
+    char    normal_newton_fock_detail[200];
     char    flag[512];          /* "" or the words of the flag; aim_last_error_detail() returns them after the call that made them */
 } aim_scf_sym_report;
 
@@ -428,9 +452,10 @@ enum {
     AIM_SCF_NORMAL_ROOT_SEARCH_START_FAILED = 2,
     AIM_SCF_NORMAL_ROOT_SEARCH_COMPETING_ROOT = 4,
     AIM_SCF_NORMAL_ROOT_SEARCH_NONAUFBAU = 8,
-    AIM_SCF_NORMAL_ROOT_SEARCH_UNSTABLE_OR_UNCLASSIFIED = 16,
+    AIM_SCF_NORMAL_ROOT_SEARCH_UNSTABLE = 16,
     AIM_SCF_NORMAL_ROOT_SEARCH_SPLIT_SHELL = 32,
-    AIM_SCF_NORMAL_ROOT_SEARCH_SMALL_GAP = 64
+    AIM_SCF_NORMAL_ROOT_SEARCH_SMALL_GAP = 64,
+    AIM_SCF_NORMAL_ROOT_SEARCH_UNCLASSIFIED = 128
 };
 
 /* Internal test seam for the matrix-free native RHF/ROHF exponential-chart Hessian. */

@@ -39,15 +39,62 @@ static int clean_case(aim_ctx *ctx, const char *name, int32_t n, const double *Z
     aim_wfn *w = aim_wfn_from_geometry(ctx, n, Z, xyz, charge, 0, &e);
     CHECK(w != NULL, "%s: the SCF returned nothing: %s", name, aim_last_error_detail());
     const aim_scf_sym_report *r = &w->scf_sym;
-    printf("%-8s E %.9f  aufbau %d (gap %+.2e)  split shells %d  Newton route %d (core %d/%d, Fock %d/%d, legacy reason %d)  flag '%s'\n",
+    printf("%-8s E %.9f  aufbau %d (gap %+.2e)  split shells %d  Newton route %d start %d\n"
+           "         core status/stationary/aufbau/stability %d/%d/%d/%d E %.12f gradient %.3e Hessian-min %.3e split %d\n"
+           "              overlap %.3e HVP-linearity %.3e stabilizer %s (%d ops) (%s)\n"
+           "         Fock status/stationary/aufbau/stability %d/%d/%d/%d E %.12f gradient %.3e Hessian-min %.3e split %d\n"
+           "              overlap %.3e HVP-linearity %.3e stabilizer %s (%d ops) (%s)\n"
+           "         selected status %d overlap %.3e HVP %.3e stabilizer %s (%d ops) (%s)\n"
+           "         iterations core/Fock %d/%d, legacy reason %d, root dE %.3e projector defect %.3e, flag '%s'\n",
            name, e, (int)r->aufbau_ok, r->aufbau_gap, (int)r->n_split,
-           (int)r->normal_newton_route, (int)r->normal_newton_core_attempts,
-           (int)r->normal_newton_core_iterations, (int)r->normal_newton_fock_attempts,
-           (int)r->normal_newton_fock_iterations, (int)r->normal_newton_root_search_reason, r->flag);
+           (int)r->normal_newton_route, (int)r->normal_newton_selected_start,
+           (int)r->normal_newton_core_status, (int)r->normal_newton_core_stationary,
+           (int)r->normal_newton_core_aufbau, (int)r->normal_newton_core_stability,
+           r->normal_newton_core_energy, r->normal_newton_core_gradient, r->normal_newton_core_hessian_min,
+           (int)r->normal_newton_core_split, r->normal_newton_core_overlap_defect, r->normal_newton_core_hvp_error,
+           r->normal_newton_core_symmetry_group, (int)r->normal_newton_core_symmetry_ops, r->normal_newton_core_detail,
+           (int)r->normal_newton_fock_status, (int)r->normal_newton_fock_stationary,
+           (int)r->normal_newton_fock_aufbau, (int)r->normal_newton_fock_stability,
+           r->normal_newton_fock_energy, r->normal_newton_fock_gradient, r->normal_newton_fock_hessian_min,
+           (int)r->normal_newton_fock_split, r->normal_newton_fock_overlap_defect, r->normal_newton_fock_hvp_error,
+           r->normal_newton_fock_symmetry_group, (int)r->normal_newton_fock_symmetry_ops, r->normal_newton_fock_detail,
+           (int)r->normal_newton_status, r->normal_newton_overlap_defect, r->normal_newton_hvp_error,
+           r->normal_newton_symmetry_group, (int)r->normal_newton_symmetry_ops, r->normal_newton_detail,
+           (int)r->normal_newton_core_iterations, (int)r->normal_newton_fock_iterations,
+           (int)r->normal_newton_root_search_reason, r->normal_newton_root_energy_delta,
+           r->normal_newton_root_density_defect, r->flag);
     CHECK(r->aufbau_checked == 1 && r->aufbau_ok == 1 && r->aufbau_gap <= 1e-5, "%s: not aufbau (gap %.2e)", name, r->aufbau_gap);
     CHECK(r->normal_newton_route != 0 && r->normal_newton_core_attempts > 0 &&
+          r->normal_newton_selected_start >= 1 && r->normal_newton_selected_start <= 3 &&
+          r->normal_newton_status == AIM_OK && r->normal_newton_overlap_defect <= 1e-9 &&
+          r->normal_newton_hvp_error <= 1e-10 && r->normal_newton_symmetry_group[0] != '\0' &&
+          r->normal_newton_symmetry_ops >= 1 &&
+          r->normal_newton_stability != AIM_SCF_STABILITY_UNSTABLE &&
           isfinite(r->normal_newton_gradient_max) && r->normal_newton_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL,
           "%s: normal geometry entry lacks an analytic Newton stationarity certificate", name);
+    if (r->normal_newton_route == 1 && r->normal_newton_core_status == AIM_OK &&
+        r->normal_newton_fock_status == AIM_OK && r->normal_newton_core_stationary &&
+        r->normal_newton_fock_stationary && r->normal_newton_core_aufbau && r->normal_newton_fock_aufbau &&
+        r->normal_newton_core_split == 0 && r->normal_newton_fock_split == 0 &&
+        r->normal_newton_core_stability != AIM_SCF_STABILITY_UNSTABLE &&
+        r->normal_newton_fock_stability != AIM_SCF_STABILITY_UNSTABLE) {
+        int expected_start = 1;
+        if (r->normal_newton_fock_energy < r->normal_newton_core_energy - 1e-10 ||
+            (fabs(r->normal_newton_fock_energy - r->normal_newton_core_energy) <= 1e-10 &&
+             r->normal_newton_core_stability != AIM_SCF_STABILITY_STABLE &&
+             r->normal_newton_fock_stability == AIM_SCF_STABILITY_STABLE)) expected_start = 2;
+        CHECK(r->normal_newton_selected_start == expected_start,
+              "%s: direct LOWEST did not select the lower candidate or deterministic energy-tie winner (%d, expected %d)",
+              name, (int)r->normal_newton_selected_start, expected_start);
+        const double selected_energy = (expected_start == 1) ? r->normal_newton_core_energy : r->normal_newton_fock_energy;
+        CHECK(fabs(e - selected_energy) <= 1e-9,
+              "%s: returned energy %.12f differs from selected Newton start %.12f", name, e, selected_energy);
+        CHECK(r->normal_newton_core_overlap_defect <= 1e-9 && r->normal_newton_fock_overlap_defect <= 1e-9 &&
+              r->normal_newton_core_hvp_error <= 1e-10 && r->normal_newton_fock_hvp_error <= 1e-10,
+              "%s: one direct Newton root lacks its overlap/HVP certificate (overlap %.3e/%.3e, HVP %.3e/%.3e)",
+              name, r->normal_newton_core_overlap_defect, r->normal_newton_fock_overlap_defect,
+              r->normal_newton_core_hvp_error, r->normal_newton_fock_hvp_error);
+    }
     CHECK(r->n_split == 0 && r->symmetric_tried == 0 && r->flag[0] == '\0', "%s: a shell is flagged: %s", name, r->flag);
     CHECK(aim_last_error_detail()[0] == '\0' && aim_wfn_scf_flag(w)[0] == '\0', "%s: the detail is not empty: %s", name, aim_last_error_detail());
     aim_wfn_destroy(w);
@@ -68,6 +115,11 @@ static int broken_case(aim_ctx *ctx, const char *name, int32_t n, const double *
            (int)r->normal_newton_fock_attempts, (int)r->normal_newton_root_search_reason,
            (int)r->normal_newton_legacy_attempts, r->flag);
     CHECK(r->normal_newton_route != 0 && r->normal_newton_core_attempts > 0 &&
+          r->normal_newton_selected_start >= 1 && r->normal_newton_selected_start <= 3 &&
+          r->normal_newton_status == AIM_OK && r->normal_newton_overlap_defect <= 1e-9 &&
+          r->normal_newton_hvp_error <= 1e-10 && r->normal_newton_symmetry_group[0] != '\0' &&
+          r->normal_newton_symmetry_ops >= 1 &&
+          r->normal_newton_stability != AIM_SCF_STABILITY_UNSTABLE &&
           isfinite(r->normal_newton_gradient_max) && r->normal_newton_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL,
           "%s: normal geometry entry lacks an analytic Newton stationarity certificate", name);
     CHECK(r->aufbau_ok == 1, "%s: not aufbau", name);
@@ -197,24 +249,40 @@ static int rohf_full_group_case(aim_ctx *ctx)
     aim_wfn *ordinary = aim_wfn_from_geometry(ctx, 2, Z, xyz, 0, 3, &e_default);
     CHECK(ordinary != NULL, "O2 triplet: ordinary lowest-state SCF failed: %s", aim_last_error_detail());
     CHECK(fabs(e_default - (-138.927878766466847)) <= 1e-9,
-          "O2 triplet: ordinary geometry entry changed its signed default-root energy (%.15f)", e_default);
-    CHECK((ordinary->scf_sym.normal_newton_route == 2 || ordinary->scf_sym.normal_newton_route == 3) &&
+          "O2 triplet: ordinary geometry entry changed its signed default-root energy (%.15f; route %d start %d; "
+          "core E/grad/status/stability %.15f/%.3e/%d/%d; Fock %.15f/%.3e/%d/%d)",
+          e_default, (int)ordinary->scf_sym.normal_newton_route,
+          (int)ordinary->scf_sym.normal_newton_selected_start,
+          ordinary->scf_sym.normal_newton_core_energy, ordinary->scf_sym.normal_newton_core_gradient,
+          (int)ordinary->scf_sym.normal_newton_core_status, (int)ordinary->scf_sym.normal_newton_core_stability,
+          ordinary->scf_sym.normal_newton_fock_energy, ordinary->scf_sym.normal_newton_fock_gradient,
+          (int)ordinary->scf_sym.normal_newton_fock_status, (int)ordinary->scf_sym.normal_newton_fock_stability);
+    CHECK(ordinary->scf_sym.normal_newton_route >= 1 && ordinary->scf_sym.normal_newton_route <= 3 &&
+          ordinary->scf_sym.normal_newton_selected_start >= 1 && ordinary->scf_sym.normal_newton_selected_start <= 3 &&
           ordinary->scf_sym.normal_newton_core_attempts > 0 &&
           (ordinary->scf_sym.normal_newton_root_search_reason & AIM_SCF_NORMAL_ROOT_SEARCH_OPEN_SHELL) != 0 &&
-          ordinary->scf_sym.normal_newton_legacy_attempts > 0 &&
           isfinite(ordinary->scf_sym.normal_newton_gradient_max) &&
           ordinary->scf_sym.normal_newton_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL &&
-          fabs(ordinary->scf_sym.normal_newton_root_energy_delta) <= 1e-9 &&
-          ordinary->scf_sym.normal_newton_root_density_defect <= 10.0 * AIM_NATIVE_SCF_DENSITY_TOL,
-          "O2 triplet: normal LOWEST route did not root-search and analytically certify the signed default state "
-          "(route %d, reason %d, legacy starts %d, core/Fock trials %d/%d, refinement trials %d, gradient %.3e, energy delta %.3e, density defect %.3e)",
+          ordinary->scf_sym.normal_newton_status == AIM_OK &&
+          ordinary->scf_sym.normal_newton_overlap_defect <= 1e-9 &&
+          ordinary->scf_sym.normal_newton_hvp_error <= 1e-10 &&
+          ordinary->scf_sym.normal_newton_symmetry_group[0] != '\0' &&
+          ordinary->scf_sym.normal_newton_symmetry_ops >= 1 &&
+          ordinary->scf_sym.normal_newton_stability != AIM_SCF_STABILITY_UNSTABLE &&
+          (ordinary->scf_sym.normal_newton_route == 1 || ordinary->scf_sym.normal_newton_legacy_attempts > 0),
+          "O2 triplet: normal LOWEST route did not select an eligible analytic Newton candidate for the signed default state "
+          "(route %d, selected start %d, reason %d, legacy starts %d, core/Fock trials %d/%d, refinement trials %d, "
+          "gradient %.3e, stability %d minimum %.3e, energy delta %.3e, density defect %.3e)",
           (int)ordinary->scf_sym.normal_newton_route,
+          (int)ordinary->scf_sym.normal_newton_selected_start,
           (int)ordinary->scf_sym.normal_newton_root_search_reason,
           (int)ordinary->scf_sym.normal_newton_legacy_attempts,
           (int)ordinary->scf_sym.normal_newton_core_iterations,
           (int)ordinary->scf_sym.normal_newton_fock_iterations,
           (int)ordinary->scf_sym.normal_newton_refinement_iterations,
           ordinary->scf_sym.normal_newton_gradient_max,
+          (int)ordinary->scf_sym.normal_newton_stability,
+          ordinary->scf_sym.normal_newton_hessian_min,
           ordinary->scf_sym.normal_newton_root_energy_delta,
           ordinary->scf_sym.normal_newton_root_density_defect);
 
