@@ -1117,8 +1117,9 @@ static int run_c2_fixture_controls(const char *path)
         int64_t expected_faces;
     } cases[] = {
         {FIXTURE_VALID, "smooth mixed-depth", AIM_OK, -1, 33},
-        {FIXTURE_DEEP_SMOOTH, "two-level hanging subfaces", AIM_OK, -1, 51},
-        {FIXTURE_CANCELLATION_SMOOTH, "large modal cancellation", AIM_OK, -1, 51},
+        /* Refine the level-2 corner: 12 internal + 9 same-level hanging + 3 coarse-neighbor patches. */
+        {FIXTURE_DEEP_SMOOTH, "two-level hanging subfaces", AIM_OK, -1, 57},
+        {FIXTURE_CANCELLATION_SMOOTH, "large modal cancellation", AIM_OK, -1, 57},
         {FIXTURE_TINY_LINEAR, "tiny derivative", AIM_OK, -1, 33},
         {FIXTURE_ZERO_FIELD, "exact zero field", AIM_OK, -1, 33},
         {FIXTURE_CUSP, "gradient cusp", AIM_ERR_CONVERGE, 1, 33},
