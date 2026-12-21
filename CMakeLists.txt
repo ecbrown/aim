@@ -1269,6 +1269,8 @@ install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/examples/wavefunctions.md"
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE-CONTENT.md"
   DESTINATION "${AIM_EXAMPLES_DIR}" COMPONENT Examples)
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/aim_cli_docs.cmake")
+
 find_program(AIM_VALGRIND_EXECUTABLE NAMES valgrind)
 if(AIM_VALGRIND_EXECUTABLE)
   add_custom_target(aim_memcheck

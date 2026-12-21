@@ -1,0 +1,175 @@
+\input texinfo
+@c Copyright (C) 2026 Eric C. Brown
+@setfilename @AIM_CLI_NAME@.info
+@settitle AIM @PROJECT_VERSION@: command-line and library reference
+@documentencoding UTF-8
+
+@copying
+Copyright @copyright{} 2026 Eric C. Brown.
+
+This manual's text is licensed under the Creative Commons Attribution 4.0
+International License (CC BY 4.0):
+@uref{https://creativecommons.org/licenses/by/4.0/}. Give appropriate credit
+and indicate changes. The full legal code is at
+@uref{https://creativecommons.org/licenses/by/4.0/legalcode}. The AIM software
+is separately licensed under MIT; see
+@file{LICENSE} in the source distribution.
+@end copying
+
+@dircategory Scientific computing
+@direntry
+* @AIM_CLI_NAME@: (@AIM_CLI_NAME@). AIM command-line and C library reference.
+@end direntry
+
+@titlepage
+@title AIM @PROJECT_VERSION@
+@subtitle Command-line and C library reference
+@author Eric C. Brown
+@page
+@vskip 0pt plus 1filll
+@insertcopying
+@end titlepage
+
+@contents
+@node Top
+@top AIM command-line and library reference
+
+This compact reference covers @command{@AIM_CLI_NAME@} and the public C API.
+Run @command{@AIM_CLI_NAME@ --help} for the full command synopsis supported by
+the installed build.
+
+@menu
+* Command line::
+* Library::
+* Scientific boundaries::
+* Names and files::
+@end menu
+
+@node Command line
+@chapter Command line
+
+The command name is selected with @code{AIM_CLI_NAME}. Principal commands:
+
+@table @code
+@item @AIM_CLI_NAME@ run @var{input}
+Analyze supported WFX, AIM-H5, or XYZ input.
+@item @AIM_CLI_NAME@ scf @var{molecule.xyz} --basis @var{name} --wfx @var{out.wfx}
+Run the internal SCF driver and write WFX data.
+@item @AIM_CLI_NAME@ verify @var{file} [--audit]
+Check a WFX, AIM-H5, or JSON result.
+@item @AIM_CLI_NAME@ inspect @var{file}
+Print input or result metadata.
+@item @AIM_CLI_NAME@ refine @var{file}
+Refine stored basin data with the selected controls.
+@end table
+
+Other commands include @code{compute}, @code{graph}, @code{grid},
+@code{scene}, @code{convert}, @code{bundle}, @code{energy}, @code{gasscf},
+@code{epr}, @code{nmr-j}, @code{magnetic}, @code{polarizability}, @code{fci},
+@code{corpus}, @code{drivers}, @code{selectors}, @code{integrals},
+@code{params}, @code{mcp}, and @code{serve}. Optional features depend on
+the build and input data.
+
+@section Common options
+@table @code
+@item --aimh5, --aim_h5, --aim-h5, --h5 [@var{file.aimh5}]
+Read or write an AIM-H5 container. The @file{.aimh5} extension distinguishes
+it from host-program @file{.h5} files.
+@item --wfx [@var{file.wfx}]
+Read or write WFX data where supported.
+@item --json @var{file.json}
+Write a JSON summary or result where supported.
+@item --symmetry auto|report|off
+Use automatic symmetry reduction, report symmetry only, or request C1.
+@option{--c1} aliases @option{--symmetry off}.
+@item --cpus @var{N}, --threads @var{N}, -j @var{N}
+Set the worker count where supported.
+@item --bie off|on|auto
+Select basin interaction energy calculation. Requests that need unavailable
+pair-density data are reported as unsupported.
+@item --df exact|polish|only|cartoon|off
+Select exact evaluation or a density-fit mode. The @code{only} and
+@code{cartoon} modes use no exact fallback and are marked non-research-grade.
+@item --legacy bader-virial|oviedo-iqa|keith-response|all
+Request literature comparisons. This requires
+@code{AIM_ENABLE_LEGACY_LITERATURE=ON} and does not replace the canonical AIM
+partition.
+@end table
+
+The optional configuration file is
+@file{~/.config/@AIM_CLI_NAME@/config.toml}. Run
+@command{@AIM_CLI_NAME@ params} to inspect supported parameter keys.
+
+@section Installed examples
+
+The WFX examples are installed under @file{share/aim/examples/} relative to
+the installation prefix. With @file{/usr} as the prefix, these commands run
+H2O and the C4H4 tetrahedrane example, writing AIM-H5 and JSON output in the
+current directory:
+
+@example
+@AIM_CLI_NAME@ run /usr/share/aim/examples/h2o.wfx \
+  --h5 h2o.aimh5 --json h2o.json --bie off --symmetry auto
+@AIM_CLI_NAME@ run /usr/share/aim/examples/c4h4.wfx \
+  --h5 c4h4.aimh5 --json c4h4.json --bie off --symmetry auto
+@end example
+
+For a different install prefix, replace @file{/usr/share} with that prefix
+followed by @file{/share}.
+
+@node Library
+@chapter Library
+
+Include @file{<aim.h>}; installed headers under @file{include/aim/} document
+function contracts, ownership, statuses, and output guarantees.
+
+@example
+#include <aim.h>
+#include <stdio.h>
+
+int main(void)
+@{
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+    if (ctx == NULL)
+        return 1;
+    printf("AIM %s\n", aim_version_string());
+    aim_ctx_destroy(ctx);
+    return 0;
+@}
+@end example
+
+For CMake, link with @code{aim::aim}; @code{aim::aim_static} is also exported
+when available. The package name and public C symbol prefix remain
+@code{aim} and @code{aim_}. @code{AIM_LIB_NAME} changes installed library
+filenames. Contexts and other opaque handles are caller-owned; destroy each
+with its matching destroy function. Independent contexts are reentrant.
+Runtime queries include @code{aim_has_hdf5}, @code{aim_has_openmp}, and
+@code{aim_has_legacy_literature}.
+
+@node Scientific boundaries
+@chapter Scientific boundaries
+
+Core regional calculations use field-variational AIM definitions and
+zero-flux boundaries for the supplied density or current. The library reports
+raw values and closure evidence; it does not rescale results to force closure
+or assign unresolved points to a nearest basin. Unsupported input or
+insufficient numerical evidence produces a status or explicit refusal.
+
+Density topology may be available when a state lacks the pair density needed
+for an energy decomposition. Incomplete or inconsistent wavefunction data are
+rejected. A converged calculation does not prove that every possible critical
+point was found. Historical Bader virial, Oviedo IQA, and Keith response
+methods are quarantined literature comparisons behind the
+@code{AIM_ENABLE_LEGACY_LITERATURE} build option.
+
+@node Names and files
+@chapter Names and files
+
+The man pages install in CMake's @var{mandir}/man1 and @var{mandir}/man3
+directories. If GNU @command{makeinfo} is found during configuration, this
+Info manual is installed in @var{infodir}; otherwise only the man pages are
+installed. Install GNU Texinfo, which provides @command{makeinfo}, then
+reconfigure to include this Info file.
+
+@printindex cp
+@bye

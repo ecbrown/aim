@@ -1,0 +1,111 @@
+.
+.TH "@AIM_LIB_NAME@" "3" "@PROJECT_VERSION@" "AIM @PROJECT_VERSION@" "Library Functions"
+.SH NAME
+@AIM_LIB_NAME@ \- Atoms in Molecules scientific library
+.SH SYNOPSIS
+.nf
+#include <aim.h>
+.fi
+.PP
+For CMake consumers:
+.nf
+find_package(aim 1.0.0 EXACT CONFIG REQUIRED)
+target_link_libraries(my_program PRIVATE aim::aim)
+.fi
+.SH DESCRIPTION
+The AIM library provides an ISO C17 API for density topology, zero-flux basin
+integration, wavefunction data, energy decomposition, response, and related
+computations. The umbrella header
+.B <aim.h>
+includes the public interfaces under
+.BR <aim/*.h> .
+Use the installed public headers as the authority for each function's
+preconditions, ownership, status values, and result guarantees.
+.PP
+Core regional calculations use field-variational AIM definitions and
+zero-flux boundaries for the supplied density or current. The library reports
+raw values and closure evidence. It does not rescale a result to force closure,
+assign unresolved points to a nearest basin, or silently switch to a
+historical formula. Unsupported data or inadequate numerical evidence produce
+a status or explicit refusal.
+.PP
+Historical Bader virial, Oviedo IQA, and Keith response formulas are
+literature comparisons behind the optional
+.B AIM_ENABLE_LEGACY_LITERATURE
+build option and
+.BR <aim/legacy.h> .
+They are not the canonical core partition.
+.SH BASIC USAGE
+.nf
+#include <aim.h>
+#include <stdio.h>
+
+int main(void)
+{
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+    if (ctx == NULL)
+        return 1;
+    printf("AIM %s\\n", aim_version_string());
+    aim_ctx_destroy(ctx);
+    return 0;
+}
+.fi
+.PP
+The CMake package exports
+.B aim::aim
+and, where available,
+.BR aim::aim_static .
+.SH LIFETIME AND FEATURES
+.B aim_ctx_create
+creates an opaque execution context; a null pointer means creation failed.
+Destroy each successful context with
+.BR aim_ctx_destroy .
+Other opaque handles have their own matching destroy functions. Do not use a
+handle after it has been destroyed. Independent contexts are reentrant.
+.PP
+Runtime feature queries include
+.BR aim_has_hdf5 ,
+.BR aim_has_openmp ,
+and
+.BR aim_has_legacy_literature .
+Most functions return
+.B AIM_OK
+or an
+.B AIM_ERR_*
+status defined by
+.BR <aim/export.h> ;
+.B aim_last_error_detail
+provides thread-local diagnostic text where applicable.
+.PP
+Builds require IEEE floating-point semantics. Public headers reject fast-math
+options such as
+.BR -ffast-math .
+Input data determine which operations are supported: for example, density
+topology may remain available when the pair density needed for an energy
+decomposition is not.
+.SH BUILD NAMES
+.B AIM_CLI_NAME
+controls the executable and its user-configuration path.
+.B AIM_LIB_NAME
+controls the shared and static library filenames and this page's installed
+name. The CMake package and public C symbols retain the
+.B aim
+and
+.B aim_
+names, respectively.
+.SH SEE ALSO
+.BR @AIM_CLI_NAME@ (1)
+.PP
+The headers under
+.I include/aim/
+are the detailed API reference.
+.SH AUTHORS
+Eric C. Brown.
+.SH COPYRIGHT
+Copyright (C) 2026 Eric C. Brown. This manual's text is licensed under the
+Creative Commons Attribution 4.0 International License (CC BY 4.0):
+https://creativecommons.org/licenses/by/4.0/ (full legal code:
+https://creativecommons.org/licenses/by/4.0/legalcode). Give appropriate
+credit and indicate changes. The AIM software is separately licensed under MIT; see
+.I LICENSE
+in the source distribution.

@@ -1,0 +1,172 @@
+.TH "@AIM_CLI_NAME@" "1" "@PROJECT_VERSION@" "AIM @PROJECT_VERSION@" "User Commands"
+.SH NAME
+@AIM_CLI_NAME@ \- Atoms in Molecules topology and basin analysis
+.SH SYNOPSIS
+.B @AIM_CLI_NAME@ --help
+.br
+.B @AIM_CLI_NAME@ --version
+.br
+.B @AIM_CLI_NAME@ run
+.B [input.wfx|input.aimh5|molecule.xyz] [options]
+.br
+.B @AIM_CLI_NAME@ scf
+.I molecule.xyz
+.B --basis
+.I name
+.B --wfx
+.I output.wfx
+.RI [ options ]
+.br
+.B @AIM_CLI_NAME@ verify
+.I file
+.RI [ --audit ]
+.br
+.B @AIM_CLI_NAME@
+.I command
+.RI [ arguments ... ]
+.SH DESCRIPTION
+.B @AIM_CLI_NAME@
+is the command-line front end to the AIM C17 library. It reads wavefunction
+and AIM-H5 data, can run the built-in molecular SCF driver, and provides
+topology, basin, energy, response, conversion, verification, grid, and scene
+commands. Run
+.B @AIM_CLI_NAME@ --help
+for the complete synopsis supported by the installed build.
+.PP
+Core regional calculations use the field-variational AIM definitions and
+zero-flux boundaries for the selected density or current. Results include raw
+computed values and closure evidence. An ill-posed or unresolved calculation
+is reported as an error; the program does not assign points to a nearest basin
+or rescale basin values to force closure.
+.SH COMMANDS
+.TP
+.B run
+Analyze a supported WFX, AIM-H5, or XYZ input.
+.TP
+.B scf
+Run the internal molecular SCF driver for an XYZ geometry and write WFX data.
+.TP
+.B compute
+Run the internal AIM driver from a seed WFX or XYZ input.
+.TP
+.B verify
+Check a WFX, AIM-H5, or JSON result. The
+.B --audit
+option requests additional checks.
+.TP
+.B inspect, graph, refine, grid, scene, convert, bundle
+Inspect or transform data, refine stored basin results, export fields, or
+create graphics and project containers.
+.TP
+.B energy, gasscf, epr, nmr-j, magnetic, polarizability, fci, corpus
+Run the corresponding energy, active-space, response, atomic, or benchmark
+workflows. Availability depends on the build and input data.
+.TP
+.B drivers, selectors, integrals, params, mcp, serve
+List capabilities, inspect parameters, or use the local MCP and loopback
+service commands.
+.SH OPTIONS
+These common options apply to commands that advertise them. Use
+.B @AIM_CLI_NAME@ --help
+for command-specific options.
+.TP
+.BR -h , " --help"
+Print the command synopsis.
+.TP
+.BR -V , " --version"
+Print the command name, library version, and HDF5 feature status.
+.TP
+.BR --aimh5 , " --aim_h5 , --aim-h5 , --h5 " [ file.aimh5 ]
+Read or write the AIM-H5 container where supported. The
+.B .aimh5
+extension distinguishes it from host-program
+.B .h5
+files.
+.TP
+.BR --wfx " [ file.wfx ]"
+Read or write WFX data where supported.
+.TP
+.BR --json " file.json"
+Write a JSON summary or result where supported.
+.TP
+.BR --symmetry " auto|report|off"
+Use automatic symmetry reduction, report symmetry only, or request C1.
+.B --c1
+aliases
+.BR --symmetry off .
+.TP
+.BR --cpus " N" , " --threads " N , " -j " N
+Set the worker count where supported.
+.TP
+.BR --bie " off|on|auto"
+Disable, request, or automatically select basin interaction energy calculation.
+Some inputs lack the pair density needed for a decomposition; that request is
+reported as unsupported.
+.TP
+.BR --bie-partition " auto|punctured_maxwell_ray|punctured_maxwell_field|topological_component_sum"
+Select the available basin interaction-energy route. The component-sum route
+is an explicit comparison and is distinct from the punctured-Maxwell field
+and ray partitions.
+.TP
+.BR --df " exact|polish|only|cartoon|off"
+Select exact evaluation or a density-fit mode. The
+.B only
+and
+.B cartoon
+modes use the fitted density without exact fallback and are marked
+non-research-grade.
+.TP
+.BR --legacy " bader-virial|oviedo-iqa|keith-response|all"
+Request literature comparisons. This requires a build configured with
+.B AIM_ENABLE_LEGACY_LITERATURE=ON
+and does not replace the canonical AIM partition.
+.TP
+.BR -q , " --quiet"
+Suppress routine progress output where supported.
+.SH EXAMPLES
+The installed WFX examples are in
+.I share/aim/examples/
+relative to the installation prefix. With
+.I /usr
+as the prefix, run:
+.nf
+@AIM_CLI_NAME@ run /usr/share/aim/examples/h2o.wfx \\
+  --h5 h2o.aimh5 --json h2o.json --bie off --symmetry auto
+@AIM_CLI_NAME@ run /usr/share/aim/examples/c4h4.wfx \\
+  --h5 c4h4.aimh5 --json c4h4.json --bie off --symmetry auto
+.fi
+For another prefix, replace
+.I /usr/share
+with that prefix followed by
+.IR /share .
+.SH INPUT AND FILES
+WFX, AIM-H5
+.RB ( .aimh5 ),
+and XYZ inputs are accepted by commands that advertise them. Incomplete or
+inconsistent wavefunction data and unsupported state selections are rejected
+or reported unavailable rather than silently reinterpreted.
+.PP
+The optional configuration file is
+.IR ~/.config/@AIM_CLI_NAME@/config.toml .
+Use
+.B @AIM_CLI_NAME@ params
+to list supported parameter domains and keys.
+.SH EXIT STATUS
+Zero indicates success. A nonzero status indicates invalid arguments, an
+unavailable feature, an input or computation error, or failed verification.
+Diagnostics identify the refused or failed operation when available.
+.SH SEE ALSO
+.BR @AIM_LIB_NAME@ (3)
+.PP
+Public headers document function contracts. The project manual describes
+scientific conventions and supported workflows.
+.SH AUTHORS
+Eric C. Brown.
+.SH COPYRIGHT
+Copyright (C) 2026 Eric C. Brown. This manual's text is licensed under the
+Creative Commons Attribution 4.0 International License (CC BY 4.0):
+https://creativecommons.org/licenses/by/4.0/ (full legal code:
+https://creativecommons.org/licenses/by/4.0/legalcode). Give appropriate
+credit and indicate changes. The AIM software is separately licensed under MIT; see
+.I LICENSE
+in the source distribution.
