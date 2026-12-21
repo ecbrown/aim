@@ -6,7 +6,7 @@
  *      shell sizes (s..i, l = 0..6) in aim.h match aim.conventions.v1;
  *   2. Zero Wolfram Notebook/source (.nb, .wl, .wls) or Lean (.lean) files exist anywhere in source directories,
  *      zero Python files exist under tools/ outside the C-code generators gen_selector_registry.py,
- *      gen_ints_reference.py, gen_lebedev.py and gen_nuclear_mass_table.py,
+ *      gen_ints_reference.py, gen_lebedev.py, gen_nuclear_mass_table.py and gen_dyall_v2z.py,
  *      all C/header filenames in include/src/tests/examples are lowercase without case collisions,
  *      CONVENTIONS.md specifies hosted/aim.{h,c} and ISO_C17, and zero qtaim identifiers appear in code/CMake;
  *   3. Principle 1: AIM_SYM_MAXIMAL integrates one representative orbit and matches explicit AIM_SYM_C1
@@ -123,7 +123,8 @@ static int check_language_entry(const char *name, const char *path, int director
         if (parent == LANG_TOOLS && (strcmp(name, "gen_selector_registry.py") == 0 ||
                                     strcmp(name, "gen_ints_reference.py") == 0 ||
                                     strcmp(name, "gen_lebedev.py") == 0 ||
-                                    strcmp(name, "gen_nuclear_mass_table.py") == 0)) return 0;
+                                    strcmp(name, "gen_nuclear_mass_table.py") == 0 ||
+                                    strcmp(name, "gen_dyall_v2z.py") == 0)) return 0;
     } else if (!has_ext_ci(name, ".wl") && !has_ext_ci(name, ".wls") &&
                !has_ext_ci(name, ".nb") && !has_ext_ci(name, ".lean")) {
         return 0;
