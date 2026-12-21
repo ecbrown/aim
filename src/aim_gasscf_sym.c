@@ -1388,8 +1388,8 @@ AIM_INTERNAL int32_t aim_gas_sym_stabilizer_frame_action_check(
                 active_difference2 += (long double)delta * (long double)delta;
             }
         const double *frame_reference = view->U_frame_all_ops + (size_t)index * mm;
-        for (size_t k = 0u; k < mm && rc == AIM_OK; ++k) {
-            const double delta = effective_frame[k] - frame_reference[k];
+        for (size_t element_index = 0u; element_index < mm && rc == AIM_OK; ++element_index) {
+            const double delta = effective_frame[element_index] - frame_reference[element_index];
             if (!isfinite(delta)) { rc = AIM_ERR_PRECISION; break; }
             frame_difference2 += (long double)delta * (long double)delta;
         }

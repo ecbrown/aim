@@ -8571,7 +8571,7 @@ static int32_t aim_gas_ensemble_symmetry_restoration_check(
                 work->ensemble_spec, i);
             if (bundle_index >= 0) {
                 size_t first_state = 0u, bundle_count = 0u;
-                aim_gasscf_multiplet_request bundle_request;
+                aim_gasscf_multiplet_request bundle_request = {0};
                 rc = aim_gasscf_ensemble_spec_multiplet_state_range(work->ensemble_spec,
                     (size_t)bundle_index, &first_state, &bundle_count);
                 if (rc == AIM_OK) rc = aim_gasscf_ensemble_spec_multiplet_request(
