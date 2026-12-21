@@ -153,6 +153,7 @@ struct aim_ctx {
     int32_t           gasscf_hvp_reference_verify_saw_ci;
     int64_t           gasscf_hvp_explicit_oracle_calls; /* test-only subgroup/full-contraction derivative comparison */
     double            gasscf_hvp_explicit_oracle_max_scaled_defect;
+    double            gasscf_hvp_explicit_oracle_max_masked_effect;
     int32_t           gasscf_hvp_explicit_oracle_saw_subgroup;
     int32_t           gasscf_hvp_explicit_oracle_saw_parent_mixing;
 };
@@ -4187,6 +4188,7 @@ AIM_INTERNAL int32_t aim_gasscf_test_hvp_reference_verify_end(
     aim_ctx *ctx, int64_t *calls_out, double *max_scaled_defect_out,
     int32_t *saw_orbital_out, int32_t *saw_ci_out,
     int64_t *explicit_calls_out, double *explicit_max_scaled_defect_out,
+    double *explicit_max_masked_effect_out,
     int32_t *explicit_saw_subgroup_out, int32_t *explicit_saw_parent_mixing_out);
 
 #endif /* AIM_INTERNAL_H */

@@ -5525,7 +5525,10 @@ static int32_t aim_gas_ensemble_point_evaluate(
     int32_t rc = aim_gas_ensemble_weighted_rdms(n_act, work->n_sector, work->sectors,
         root_vectors, point->gamma1, point->gamma_spin, point->gamma2);
     free(root_vectors);
-    const int32_t apply_parent_masks = aim_gas_ensemble_parent_masks_certified(work, point);
+    /* This trial/current transform precedes a fresh weighted-RDM and frame
+     * subgroup certificate below, so do not reuse the accepted point's mask
+     * authorization. Dynamic JK and pair-J reductions still verify each input. */
+    const int32_t apply_parent_masks = 0;
     if (rc == AIM_OK) rc = aim_gas_eval_ao_and_eri(work->ctx,
         aim_gas_ensemble_hamiltonian_ints(shared), shared->sym, apply_parent_masks,
         nao, n_mo, shared->n_inactive, n_act, point->C_mo, shared->h_ao, shared->v_nn,
@@ -5708,7 +5711,8 @@ static int32_t aim_gas_ensemble_test_compare_explicit_derivative(
 }
 
 static int32_t aim_gas_ensemble_test_compare_explicit_frame(
-    aim_gas_ensemble_joint_work *work, const aim_gas_ensemble_point *point, const double *K)
+    aim_gas_ensemble_joint_work *work, const aim_gas_ensemble_point *point,
+    const double *K, double *masked_effect_out)
 {
     aim_gas_ensemble_shared *shared = work->shared;
     const size_t nao = (size_t)shared->nao, n_mo = (size_t)shared->n_mo;
@@ -5723,14 +5727,17 @@ static int32_t aim_gas_ensemble_test_compare_explicit_frame(
     double *h_sym = (double *)calloc(na2, sizeof(double));
     double *eri_sym = (double *)calloc(na4, sizeof(double));
     double *J_sym = (double *)calloc(napnn, sizeof(double));
+    double *h_masked = (double *)calloc(na2, sizeof(double));
+    double *eri_masked = (double *)calloc(na4, sizeof(double));
     double *F_in_full = (double *)calloc(nn, sizeof(double));
     double *F_act_full = (double *)calloc(nn, sizeof(double));
     double *h_full = (double *)calloc(na2, sizeof(double));
     double *eri_full = (double *)calloc(na4, sizeof(double));
     double *J_full = (double *)calloc(napnn, sizeof(double));
-    if (!C_sub || !F_in_sym || !F_act_sym || !h_sym || !eri_sym || !J_sym ||
+    if (!C_sub || !F_in_sym || !F_act_sym || !h_sym || !eri_sym || !J_sym || !h_masked || !eri_masked ||
         !F_in_full || !F_act_full || !h_full || !eri_full || !J_full) {
         free(C_sub); free(F_in_sym); free(F_act_sym); free(h_sym); free(eri_sym); free(J_sym);
+        free(h_masked); free(eri_masked);
         free(F_in_full); free(F_act_full); free(h_full); free(eri_full); free(J_full);
         return AIM_ERR_NOMEM;
     }
@@ -5745,7 +5752,7 @@ static int32_t aim_gas_ensemble_test_compare_explicit_frame(
         aim_gas_ensemble_hamiltonian_ints(shared), NULL, 0,
         shared->nao, shared->n_mo, shared->n_inactive, shared->n_active, C_sub,
         shared->h_ao, shared->v_nn, point->gamma1, F_in_full, F_act_full, h_full, eri_full, J_full, &e_full);
-    double defect = INFINITY;
+    double defect = INFINITY, masked_effect = 0.0;
     if (rc == AIM_OK) {
         const double energy_defect = isfinite(e_sym) && isfinite(e_full) ?
             fabs(e_sym - e_full) / fmax(1.0, fmax(fabs(e_sym), fabs(e_full))) : INFINITY;
@@ -5755,13 +5762,52 @@ static int32_t aim_gas_ensemble_test_compare_explicit_frame(
             fmax(aim_gas_ensemble_array_scaled_defect(eri_sym, eri_full, na4),
             fmax(aim_gas_ensemble_array_scaled_defect(J_sym, J_full, napnn),
                  energy_defect)))));
+
+        double objective_sym = e_sym, objective_full = e_full;
+        for (int32_t b = 0; b < work->n_sector && rc == AIM_OK; ++b) {
+            const aim_gas_ensemble_ci_sector *sector = &work->sectors[b];
+            const double *roots = point->ci_roots + sector->ci_offset;
+            for (int32_t r = 0; r < sector->n_roots && rc == AIM_OK; ++r) {
+                if (sector->global_weights[r] == 0.0) continue;
+                const double *root = roots + (size_t)r * (size_t)sector->n_det;
+                double e_root_sym = 0.0, e_root_full = 0.0, s2 = 0.0;
+                rc = aim_gas_ci_expectation(&sector->topo, sector->det_a, sector->det_b,
+                    h_sym, eri_sym, 0.0, 0.0, root, &e_root_sym, &s2, NULL);
+                if (rc == AIM_OK) rc = aim_gas_ci_expectation(&sector->topo, sector->det_a, sector->det_b,
+                    h_full, eri_full, 0.0, 0.0, root, &e_root_full, &s2, NULL);
+                if (rc == AIM_OK) {
+                    objective_sym += sector->global_weights[r] * e_root_sym;
+                    objective_full += sector->global_weights[r] * e_root_full;
+                }
+            }
+        }
+        if (rc == AIM_OK) {
+            const double objective_defect = isfinite(objective_sym) && isfinite(objective_full) ?
+                fabs(objective_sym - objective_full) /
+                    fmax(1.0, fmax(fabs(objective_sym), fabs(objective_full))) : INFINITY;
+            defect = fmax(defect, objective_defect);
+            rc = aim_gas_eval_ao_and_eri(work->ctx,
+                aim_gas_ensemble_hamiltonian_ints(shared), shared->sym, 1,
+                shared->nao, shared->n_mo, shared->n_inactive, shared->n_active, C_sub,
+                shared->h_ao, shared->v_nn, point->gamma1, F_in_sym, F_act_sym,
+                h_masked, eri_masked, J_sym, &e_sym);
+            if (rc == AIM_OK) {
+                masked_effect = fmax(aim_gas_ensemble_array_scaled_defect(h_masked, h_full, na2),
+                    aim_gas_ensemble_array_scaled_defect(eri_masked, eri_full, na4));
+            }
+        }
     }
     free(C_sub); free(F_in_sym); free(F_act_sym); free(h_sym); free(eri_sym); free(J_sym);
+    free(h_masked); free(eri_masked);
     free(F_in_full); free(F_act_full); free(h_full); free(eri_full); free(J_full);
     ++work->ctx->gasscf_hvp_explicit_oracle_calls;
     if (defect > work->ctx->gasscf_hvp_explicit_oracle_max_scaled_defect)
         work->ctx->gasscf_hvp_explicit_oracle_max_scaled_defect = defect;
+    if (masked_effect > work->ctx->gasscf_hvp_explicit_oracle_max_masked_effect)
+        work->ctx->gasscf_hvp_explicit_oracle_max_masked_effect = masked_effect;
+    if (masked_effect_out) *masked_effect_out = masked_effect;
     if (rc != AIM_OK) return rc;
+    if (!(masked_effect > 1e-10)) return AIM_ERR_PRECISION;
     return defect <= 2e-10 ? AIM_OK : AIM_ERR_PRECISION;
 }
 
@@ -5837,8 +5883,10 @@ static int32_t aim_gas_ensemble_test_explicit_derivative_oracle(
             subgroup_K, dh_sub, eri_sub, dF_sub);
         if (rc == AIM_OK) {
             ctx->gasscf_hvp_explicit_oracle_saw_subgroup = 1;
-            ctx->gasscf_hvp_explicit_oracle_saw_parent_mixing = 1;
-            rc = aim_gas_ensemble_test_compare_explicit_frame(work, point, subgroup_K);
+            double masked_effect = 0.0;
+            rc = aim_gas_ensemble_test_compare_explicit_frame(work, point, subgroup_K, &masked_effect);
+            if (rc == AIM_OK && masked_effect > 1e-10)
+                ctx->gasscf_hvp_explicit_oracle_saw_parent_mixing = 1;
             if (rc == AIM_OK) rc = aim_gas_ensemble_test_compare_explicit_derivative(work, point,
                 gamma1_transition, gamma2_transition, subgroup_K, dh_sub, eri_sub, dF_sub);
         }
@@ -5859,6 +5907,7 @@ AIM_INTERNAL void aim_gasscf_test_hvp_reference_verify_begin(aim_ctx *ctx)
     ctx->gasscf_hvp_reference_verify_saw_ci = 0;
     ctx->gasscf_hvp_explicit_oracle_calls = 0;
     ctx->gasscf_hvp_explicit_oracle_max_scaled_defect = 0.0;
+    ctx->gasscf_hvp_explicit_oracle_max_masked_effect = 0.0;
     ctx->gasscf_hvp_explicit_oracle_saw_subgroup = 0;
     ctx->gasscf_hvp_explicit_oracle_saw_parent_mixing = 0;
 }
@@ -5867,11 +5916,13 @@ AIM_INTERNAL int32_t aim_gasscf_test_hvp_reference_verify_end(
     aim_ctx *ctx, int64_t *calls_out, double *max_scaled_defect_out,
     int32_t *saw_orbital_out, int32_t *saw_ci_out,
     int64_t *explicit_calls_out, double *explicit_max_scaled_defect_out,
+    double *explicit_max_masked_effect_out,
     int32_t *explicit_saw_subgroup_out, int32_t *explicit_saw_parent_mixing_out)
 {
     if (!ctx || !ctx->gasscf_hvp_reference_verify_enabled || !calls_out || !max_scaled_defect_out ||
         !saw_orbital_out || !saw_ci_out || !explicit_calls_out || !explicit_max_scaled_defect_out ||
-        !explicit_saw_subgroup_out || !explicit_saw_parent_mixing_out) return AIM_ERR_ARG;
+        !explicit_max_masked_effect_out || !explicit_saw_subgroup_out || !explicit_saw_parent_mixing_out)
+        return AIM_ERR_ARG;
     ctx->gasscf_hvp_reference_verify_enabled = 0;
     *calls_out = ctx->gasscf_hvp_reference_verify_calls;
     *max_scaled_defect_out = ctx->gasscf_hvp_reference_verify_max_scaled_defect;
@@ -5879,6 +5930,7 @@ AIM_INTERNAL int32_t aim_gasscf_test_hvp_reference_verify_end(
     *saw_ci_out = ctx->gasscf_hvp_reference_verify_saw_ci;
     *explicit_calls_out = ctx->gasscf_hvp_explicit_oracle_calls;
     *explicit_max_scaled_defect_out = ctx->gasscf_hvp_explicit_oracle_max_scaled_defect;
+    *explicit_max_masked_effect_out = ctx->gasscf_hvp_explicit_oracle_max_masked_effect;
     *explicit_saw_subgroup_out = ctx->gasscf_hvp_explicit_oracle_saw_subgroup;
     *explicit_saw_parent_mixing_out = ctx->gasscf_hvp_explicit_oracle_saw_parent_mixing;
     return AIM_OK;
@@ -6068,9 +6120,10 @@ static int32_t aim_gas_ensemble_hvp_fused(void *user, int32_t n, const double *v
      * block below remain state-specific. */
     if (rc == AIM_OK && work->n_pair > 0u) rc = aim_gas_ensemble_transition_rdms(
         work, point, v, gamma1_transition, gamma2_transition);
-    /* dh and dERI depend only on the point RDMs and K, not on the weighted
-     * CI transition RDMs (which enter the generalized-Fock response). */
-    const int32_t apply_parent_masks = aim_gas_ensemble_parent_masks_certified(work, point);
+    /* Keep the fused mixed block unmasked: weighted CI transition RDMs enter
+     * the generalized-Fock response, and explicit contractions preserve every
+     * subgroup-allowed derivative entry. */
+    const int32_t apply_parent_masks = 0;
     if (rc == AIM_OK && work->n_pair > 0u) rc = aim_gas_orbital_directional_derivatives_ex(
         work->ctx, aim_gas_ensemble_hamiltonian_ints(shared), shared->sym,
         nao, n_mo, n_inact, n_act, point->C_mo,
