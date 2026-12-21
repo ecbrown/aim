@@ -2611,6 +2611,11 @@ static int aim_geometry_scf_newton(
     int done = 0;
     int32_t rc = AIM_OK;
     const char *failure_stage = "setup";
+    double radius = initial_radius;
+    double last_gradient_max = NAN, last_energy = NAN, last_trial_energy = NAN;
+    double last_step_norm = NAN, last_predicted_reduction = NAN, last_energy_ratio = NAN;
+    int32_t last_trust_status = AIM_ERR_ARG;
+    int last_trial_accepted = 0;
     if (!Us || !X || !U || !Utrial || !C || !Ctrial || !Ccert || !D || !J || !K || !Fa || !Fb ||
         !Fa_mo || !Fb_mo || !Feff || !T1 || !T2 || (n_occ > 0 && !occ_rows) || !evals || !sevals) {
         rc = AIM_ERR_NOMEM;
@@ -2822,7 +2827,6 @@ static int aim_geometry_scf_newton(
         }
     }
 
-    double radius = initial_radius;
     for (int32_t iter = 0; iter < max_iter; ++iter) {
         failure_stage = "occupied density construction";
         rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, U, 0.0, C);
@@ -2925,6 +2929,13 @@ static int aim_geometry_scf_newton(
                 (void)aim_error_detail_set("a full-group SCF candidate has a non-invariant orbital gradient outside the certified symmetry-preserving tangent");
                 goto out;
             }
+        }
+
+        last_gradient_max = gmax;
+        last_energy = energy;
+        if (solve_report) {
+            solve_report->orbital_gradient_max = gmax;
+            solve_report->energy_ha = energy;
         }
 
         /* Recompute energy and S-orthogonality before declaring the current Hamiltonian stationary. */
@@ -3046,9 +3057,13 @@ static int aim_geometry_scf_newton(
         if (solve_report) ++solve_report->iterations;
         const double *step_gradient = tangent_basis ? gradient_reduced : gradient;
         failure_stage = "Newton trust-region step";
+        memset(&report, 0, sizeof(report));
         const int32_t trust_rc = aim_newton_trust_step(state.ncoord, step_gradient,
                                                        aim_scf_hvp_callback, NULL, &state,
                                                        &options, step, &report);
+        last_trust_status = trust_rc;
+        last_step_norm = report.step_norm;
+        last_predicted_reduction = report.predicted_reduction;
         const int32_t bounded_iteration_limited =
             (trust_rc == AIM_ERR_CONVERGE && report.iteration_limited);
         if ((trust_rc != AIM_OK && !bounded_iteration_limited) || report.stationary_candidate ||
@@ -3078,9 +3093,12 @@ static int aim_geometry_scf_newton(
         if (rc != AIM_OK) goto out;
         const double ratio = (energy - trial_energy) / report.predicted_reduction;
         if (!isfinite(ratio)) { rc = AIM_ERR_PRECISION; goto out; }
+        last_trial_energy = trial_energy;
+        last_energy_ratio = ratio;
+        last_trial_accepted = (ratio > 0.1 && trial_energy < energy);
         if (ratio < 0.25) radius *= 0.25;
         else if (ratio > 0.75 && report.boundary_hit) radius = fmin(2.0 * radius, 4.0);
-        if (ratio > 0.1 && trial_energy < energy) {
+        if (last_trial_accepted) {
             if (full_group_target) {
                 memset(Ccert, 0, nn * sizeof(double));
                 for (int32_t mu = 0; mu < nao; ++mu)
@@ -3118,6 +3136,8 @@ static int aim_geometry_scf_newton(
         if (!(radius > 0.0) || !isfinite(radius)) { rc = AIM_ERR_PRECISION; goto out; }
     }
 
+    if (!done && rc == AIM_OK) failure_stage = "outer iteration limit";
+
 out:
     if (rc != AIM_OK && !done) {
         if (!aim_last_error_detail()[0])
@@ -3139,7 +3159,11 @@ out:
             solve_report->status = (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
             solve_report->converged = 0;
             solve_report->stationary = 0;
-            snprintf(solve_report->detail, sizeof(solve_report->detail), "%.*s", (int)sizeof(solve_report->detail) - 1, aim_last_error_detail());
+            snprintf(solve_report->detail, sizeof(solve_report->detail),
+                     "stage=%.18s rc=%d it=%d/%d g=%.2e E=%.8f Et=%.8f R=%.2e tr=%d d=%.1e p=%.1e rho=%.1e a=%d",
+                     failure_stage, (int)solve_report->status, (int)solve_report->iterations, (int)max_iter,
+                     last_gradient_max, last_energy, last_trial_energy, radius, (int)last_trust_status,
+                     last_step_norm, last_predicted_reduction, last_energy_ratio, last_trial_accepted);
         }
     }
     free(Us); free(X); free(U); free(Utrial); free(C); free(Ctrial); free(Ccert); free(D); free(J); free(K);
@@ -3528,6 +3552,28 @@ static void aim_scf_rohf_trace_append(
                                (int)aufbau_ok, unit_map);
     if (wrote < 0 || (size_t)wrote >= cap - used)
         rep->rohf_target_reoccupation_trace[cap - 1u] = '\0';
+}
+
+static void aim_scf_rohf_rank0_attempt_append(
+    aim_scf_sym_report *rep, const char *origin, int32_t attempt,
+    double initial_radius, int32_t max_iter, const aim_scf_solve_report *solve_report)
+{
+    if (!rep || !origin || !solve_report) return;
+    char *trace = (strcmp(origin, "core0") == 0)
+        ? rep->rohf_target_core_rank0_attempts : rep->rohf_target_rank0_attempts;
+    const size_t cap = (strcmp(origin, "core0") == 0)
+        ? sizeof(rep->rohf_target_core_rank0_attempts) : sizeof(rep->rohf_target_rank0_attempts);
+    const size_t used = strlen(trace);
+    if (used >= cap) return;
+    const int wrote = snprintf(
+        trace + used, cap - used,
+        "%s%s-a%d(R=%.2g/%d,rc=%d,it=%d,g=%.2e,E=%.8f,%.*s)",
+        used ? ";" : "", origin, (int)attempt, initial_radius, (int)max_iter,
+        (int)solve_report->status, (int)solve_report->iterations,
+        solve_report->orbital_gradient_max, solve_report->energy_ha,
+        strcmp(origin, "core0") == 0 ? 60 : 125, solve_report->detail);
+    if (wrote < 0 || (size_t)wrote >= cap - used)
+        trace[cap - 1u] = '\0';
 }
 
 static int32_t aim_scf_rohf_density_certificate(
@@ -4035,19 +4081,30 @@ aim_wfn *aim_wfn_scf_shells_target_field(
     memset(&q_best, 0, sizeof(q_best));
     q_best.aufbau_ok = 1;
     aim_error_detail_clear();
-    int integrals_ok = isfinite(v_nn) && S && H && V && C_orb && aim_md_int1e(seed, S, H, V) == AIM_OK;
+    int32_t one_electron_status = AIM_ERR_ARG;
+    int32_t hamiltonian_status = AIM_ERR_ARG;
+    int integral_handle_available = 0;
+    int integrals_ok = isfinite(v_nn) && S && H && V && C_orb;
+    if (integrals_ok) {
+        one_electron_status = aim_md_int1e(seed, S, H, V);
+        hamiltonian_status = one_electron_status;
+        integrals_ok = one_electron_status == AIM_OK;
+    }
     int32_t nn_i = (int32_t)nn;
     if (integrals_ok) {
-        integrals_ok = aim_daxpy(nn_i, 1.0, V, H) == AIM_OK;
+        hamiltonian_status = aim_daxpy(nn_i, 1.0, V, H);
+        integrals_ok = hamiltonian_status == AIM_OK;
     }
     if (integrals_ok && electric_field_xyz) {
         /* -mu.E gives +E.r for an electron and -Z E.R for a fixed nucleus. */
         double *r = (double *)calloc(nn, 3 * sizeof(double));
-        integrals_ok = r && aim_md_int1e_multipole(seed, NULL, 1, r, NULL) == AIM_OK;
+        hamiltonian_status = r ? aim_md_int1e_multipole(seed, NULL, 1, r, NULL) : AIM_ERR_NOMEM;
+        integrals_ok = hamiltonian_status == AIM_OK;
         if (integrals_ok) {
             for (int axis = 0; axis < 3; ++axis) {
                 double field = electric_field_xyz[axis];
-                if (aim_daxpy(nn_i, field, r + (size_t)axis * nn, H) != AIM_OK) {
+                hamiltonian_status = aim_daxpy(nn_i, field, r + (size_t)axis * nn, H);
+                if (hamiltonian_status != AIM_OK) {
                     integrals_ok = 0;
                     break;
                 }
@@ -4076,6 +4133,7 @@ aim_wfn *aim_wfn_scf_shells_target_field(
     int axial_exact = 0;
     if (integrals_ok) {
         aim_ints *ints = (nelec >= 2) ? aim_ints_create(seed) : NULL;
+        integral_handle_available = ints != NULL;
         /* The point group of the integrals: the nuclear frame and the field (the engine of the symmetry state), then the
          * basis, S and the core Hamiltonian, which must be invariant, so that the Fock builds below evaluate one shell
          * quartet per orbit (aim_ints_sym.c). --symmetry report and off, and --c1, build in C1. */
@@ -4269,12 +4327,16 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                     for (int attempt = 0; attempt < 2; ++attempt) {
                         aim_scf_quality q_sym;
                         memset(&q_sym, 0, sizeof(q_sym));
+                        aim_scf_solve_report solve_attempt;
+                        memset(&solve_attempt, 0, sizeof(solve_attempt));
                         double e_sym = 0.0;
                         const int a = sym_attempt[attempt];
                         const int conv_sym = aim_geometry_scf_newton(
                             ctx, ints, sym, &srep, nao, n_closed, n_open, S, H,
                             radius[a], max_iter[a], C_sym, &e_sym,
-                            AIM_SCF_WHOLE_LEVELS_ROHF, NULL, &q_sym, C_start, scf_rank, NULL, seed, axial_exact);
+                            AIM_SCF_WHOLE_LEVELS_ROHF, NULL, &q_sym, C_start, scf_rank,
+                            &solve_attempt, seed, axial_exact);
+                        aim_scf_rohf_rank0_attempt_append(&srep, "core0", attempt, radius[a], max_iter[a], &solve_attempt);
                         if (conv_sym) {
                             double da = NAN, db = NAN;
                             const int32_t cert_rc = (rank_rc == AIM_OK)
@@ -4369,13 +4431,18 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                             for (int attempt = 0; attempt < 2; ++attempt) {
                                 aim_scf_quality q_try;
                                 memset(&q_try, 0, sizeof(q_try));
+                                aim_scf_solve_report solve_attempt;
+                                memset(&solve_attempt, 0, sizeof(solve_attempt));
                                 double e_try = 0.0;
                                 const int a = sym_attempt[attempt];
                                 const int conv_try = aim_geometry_scf_newton(
                                     ctx, ints, sym, &srep, nao, n_closed, n_open, S, H,
                                     radius[a], max_iter[a], C_sym, &e_try,
                                     AIM_SCF_WHOLE_LEVELS_ROHF, NULL, &q_try,
-                                    C_reseed, scf_rank, NULL, seed, axial_exact);
+                                    C_reseed, scf_rank, &solve_attempt, seed, axial_exact);
+                                if (reseed_rank == 0)
+                                    aim_scf_rohf_rank0_attempt_append(
+                                        &srep, "eff0", attempt, radius[a], max_iter[a], &solve_attempt);
                                 if (conv_try) {
                                     double da = NAN, db = NAN;
                                     const int32_t cert_rc = aim_scf_rohf_density_certificate(
@@ -4480,8 +4547,8 @@ aim_wfn *aim_wfn_scf_shells_target_field(
             aim_error_detail_set("no nested integer occupation of complete finite/axial irreducible core-H orbital multiplets matches the requested spin counts; no full-group target WFN was returned");
         else if (srep.rohf_target_status == 2)
             aim_error_detail_set(
-                "full-group target failed: irrep %d %.80s; raw %d (%.2e,%.2e); normalized %d/%d max %.2e,%.2e; "
-                "Cayley %d max %.2e,%.2e fail %d/%d (%.2e,%.2e); solver %d %.180s",
+                "full-group target status 2: irrep=%d %.35s; raw=%d %.1e/%.1e; reorth=%d/%d %.1e/%.1e; "
+                "Cayley=%d fail=%d/%d %.1e/%.1e; last=%d %.25s; core-r0 %.55s; effective-r0 %.135s",
                 (int)srep.rohf_target_irrep_start_status,
                 srep.rohf_target_start_detail,
                 (int)srep.rohf_target_seed_certificate_status,
@@ -4489,11 +4556,12 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                 (int)srep.rohf_target_solver_start_checks, (int)srep.rohf_target_solver_start_failures,
                 srep.rohf_target_solver_start_alpha_defect, srep.rohf_target_solver_start_beta_defect,
                 (int)srep.rohf_target_cayley_accepted_steps,
-                srep.rohf_target_cayley_alpha_defect, srep.rohf_target_cayley_beta_defect,
                 (int)srep.rohf_target_covariance_failure_step, (int)srep.rohf_target_covariance_failure_status,
                 srep.rohf_target_covariance_failure_alpha_defect, srep.rohf_target_covariance_failure_beta_defect,
                 (int)srep.rohf_target_last_solver_status,
-                srep.rohf_target_last_solver_detail);
+                srep.rohf_target_last_solver_detail,
+                srep.rohf_target_core_rank0_attempts,
+                srep.rohf_target_rank0_attempts);
         else if (srep.rohf_target_status == 4)
             aim_error_detail_set(
                 "full-group target has no nontrivial verified symmetry object: mode %d, frame status %d, "
@@ -4502,8 +4570,33 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                 (int)srep.rohf_target_symmetry_build_status,
                 (int)srep.n_found, (int)srep.n_basis, (int)srep.n_verified,
                 srep.label[0] ? srep.label : "C1", srep.note);
+        else if (srep.rohf_target_status == 3 && !srep.rohf_target_aufbau_ok)
+            aim_error_detail_set(
+                "full-group target status 3: certified candidate E=%.12f Ha is not aufbau "
+                "(alpha/beta defects %.2e/%.2e, unrestricted stability %d, constrained stability %d); "
+                "effective-Fock rank0 attempts %.230s; multiplet candidates %.100s",
+                srep.rohf_target_energy, srep.rohf_target_alpha_defect, srep.rohf_target_beta_defect,
+                (int)srep.rohf_target_unrestricted_stability, (int)srep.rohf_target_constrained_stability,
+                srep.rohf_target_rank0_attempts, srep.rohf_target_reoccupation_trace);
+        else if (srep.rohf_target_status == 3)
+            aim_error_detail_set(
+                "full-group target status 3: certified aufbau candidate E=%.12f Ha was not returned "
+                "(used=%d, unrestricted stability %d, constrained stability %d); effective-Fock rank0 attempts %.230s",
+                srep.rohf_target_energy, (int)srep.rohf_target_used,
+                (int)srep.rohf_target_unrestricted_stability, (int)srep.rohf_target_constrained_stability,
+                srep.rohf_target_rank0_attempts);
+        else if (srep.rohf_target_status == 0)
+            aim_error_detail_set(
+                "full-group target status 0 before candidate analysis: one-electron=%d Hamiltonian=%d ready=%d "
+                "ERI-handle=%d, mode=%d, frame=%d, integral-symmetry=%d, operations=%d/%d/%d, group=%s; %.80s",
+                (int)one_electron_status, (int)hamiltonian_status, integrals_ok, integral_handle_available,
+                (int)srep.mode, (int)srep.rohf_target_group_detection_status,
+                (int)srep.rohf_target_symmetry_build_status,
+                (int)srep.n_found, (int)srep.n_basis, (int)srep.n_verified,
+                srep.label[0] ? srep.label : "C1", srep.note);
         else
-            aim_error_detail_set("the requested full-group target could not be formed because no certified nontrivial full symmetry group is available");
+            aim_error_detail_set("full-group target failed with unrecognized internal status %d; no alternate state was returned",
+                                 (int)srep.rohf_target_status);
         aim_wfn_destroy(seed);
         free(S); free(C_orb);
         return NULL;

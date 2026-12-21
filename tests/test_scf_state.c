@@ -214,6 +214,8 @@ static int rohf_full_group_case(aim_ctx *ctx)
     printf("         target root aufbau %d, reseed candidates %d: %s\n",
            (int)r->rohf_target_aufbau_ok, (int)r->rohf_target_reoccupation_candidates,
            r->rohf_target_reoccupation_trace);
+    printf("         rank-0 core-H trust attempts: %s\n", r->rohf_target_core_rank0_attempts);
+    printf("         rank-0 effective-Fock trust attempts: %s\n", r->rohf_target_rank0_attempts);
     if (r->rohf_target_status != 3) {
         printf("Full-group start status %d, seed status %d, seed defects %.3e/%.3e\n"
                "Normalized start checks %d, failures %d, defects %.3e/%.3e\n"
