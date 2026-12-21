@@ -450,6 +450,41 @@ static int named_basis(aim_ctx *ctx, int z, const char *name, int dim, int ms0_d
     return 0;
 }
 
+static int matched_helium_triplet(aim_ctx *ctx)
+{
+    /* The compact seven-orbital He case in the ChronusQ rolling Zoo
+     * (host d69bc938, selected CASCI(2,7) triplet, clamped Coulomb).
+     * Recompute all 91 determinants from the published contracted basis. */
+    const int32_t l[5] = {0, 0, 0, 0, 1}, np[5] = {3, 1, 1, 1, 1};
+    const double a[7] = {1040, 156, 35.2, 8.4, 2.32, 0.66, 3.4};
+    const double c[7] = {0.0062, 0.046, 0.22, 1, 1, 1, 1};
+    aim_atomic_ci_config cfg = {
+        .atomic_number = 2, .n_electrons = 2, .n_shells = 5, .n_primitives = 7,
+        .shell_l = l, .shell_nprim = np, .prim_exponents = a, .prim_coeffs = c
+    };
+    aim_atomic_ci_result r = {0};
+    REQUIRE(aim_run_atomic_ci(ctx, &cfg, &r) == AIM_OK);
+    REQUIRE(!check_resolution(&r, 91));
+    REQUIRE(r.n_spin_orbitals == 14 && r.n_multiplets == 27 && !r.gas_restricted);
+    int i = 0;
+    while (i < r.n_states && r.state[i].two_s != 2) ++i;
+    REQUIRE(i+2 < r.n_states && r.state[i].member_index == 0 &&
+            r.state[i].l == 0 && r.state[i].parity == 1);
+    REQUIRE(fabs(r.state[i].energy_hartree - (-0.047129669803292251)) < 1e-9);
+    double re[14*14], im[14*14], alpha = 0, beta = 0;
+    aim_rdm_record record = {0};
+    const int64_t id = r.state[i+2].state_id; /* M_S=+1 member. */
+    REQUIRE(aim_atomic_ci_transition_rdm(&r, id, id, 14*14, re, im, &record) == AIM_OK);
+    for (int p = 0; p < 14; p += 2) {
+        alpha += re[p*14+p];
+        beta += re[(p+1)*14+p+1];
+    }
+    REQUIRE(record.trace_verified && fabs(record.trace_real - 2) < 1e-10 &&
+            fabs(alpha - 2) < 1e-10 && fabs(beta) < 1e-10);
+    aim_atomic_ci_result_free(&r);
+    return 0;
+}
+
 /* A small oxygen model with four s contractions and one p shell. The
  * full parent has C(14,8) states. Keep four electrons in the first two
  * orthonormal s shells, then admit one excitation from p to either extra s.
@@ -512,6 +547,7 @@ int main(void)
     REQUIRE(!helium_recoil_mixing(ctx));
     REQUIRE(!named_basis(ctx, 2, "cc-pvdz", 45, 25));
     REQUIRE(!named_basis(ctx, 6, "sto-3g", 210, 100));
+    REQUIRE(!matched_helium_triplet(ctx));
     REQUIRE(!oxygen_ladder(ctx));
     REQUIRE(!refusals(ctx));
     aim_ctx_destroy(ctx);
