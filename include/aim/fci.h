@@ -218,9 +218,16 @@ AIM_API void aim_eto_dm_config_default(aim_eto_dm_config *cfg);
  * any electronic atomic number exceeds 10. The one-electron ordinary FCI path
  * has no dense ERI tensor and remains available at higher Z. Dyall v2z basis
  * construction admits H through Og, subject to each solver's other limits.
- * Dense ERI paths return AIM_ERR_RANGE when their checked AO/MO integral and
- * four-index transform workspace exceeds 512 MiB; custom templates are judged
- * by these actual dimensions rather than by atomic number alone. */
+ * The nonrelativistic NEO-HF and tensor-product NEO-FCI routes return
+ * AIM_ERR_RANGE when their known AIM-owned dense numeric workspace exceeds
+ * 512 MiB. NEO-HF counts the combined ERI, one-body matrices and species
+ * sectors; NEO-FCI also counts cross-species tensors and dense CI H/U using
+ * retained nuclear ranks. Ordinary multielectron FCI keeps its existing
+ * AO/MO integral-transform check. The separate relativistic NEO spinor route
+ * is not covered by this NEO workspace estimate. These limits exclude
+ * allocator overhead, basis/result objects and private BLAS/LAPACK or integral
+ * backend scratch. Custom templates are judged by checked dimensions and
+ * retained ranks rather than by atomic number alone. */
 typedef struct aim_neo_hf_result {
     double energy_ha;
     double max_density_change;

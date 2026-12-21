@@ -575,11 +575,10 @@ static int32_t aim_fci_dense_pair_basis_check(int32_t n_atoms, const double *Z, 
     return AIM_OK;
 }
 
-/* Bound the known dense ERI storage and four-index transform peak before
- * calloc. The 512 MiB ceiling matches the existing bounded public KR RDM
- * storage budget; this is a memory-safety limit for the current dense
- * reference route, not an approximation or a solver convergence criterion. */
-#define AIM_FCI_DENSE_ERI_WORKSPACE_MAX_BYTES ((size_t)512u * 1024u * 1024u)
+/* Bound known AIM-owned dense numeric work arrays before large allocations.
+ * This excludes allocator overhead, basis/wavefunction object metadata, and
+ * private scratch owned by BLAS/LAPACK or integral backends. */
+#define AIM_FCI_DENSE_WORKSPACE_MAX_BYTES ((size_t)512u * 1024u * 1024u)
 
 static int32_t aim_fci_size_mul_checked(size_t a, size_t b, size_t *out)
 {
@@ -593,6 +592,31 @@ static int32_t aim_fci_size_add_checked(size_t a, size_t b, size_t *out)
     if (!out || b > SIZE_MAX - a) return AIM_ERR_RANGE;
     *out = a + b;
     return AIM_OK;
+}
+
+static int32_t aim_fci_workspace_add_product(size_t *count, size_t a, size_t b, size_t factor)
+{
+    size_t term = 0u;
+    if (!count || aim_fci_size_mul_checked(a, b, &term) != AIM_OK ||
+        aim_fci_size_mul_checked(term, factor, &term) != AIM_OK ||
+        aim_fci_size_add_checked(*count, term, count) != AIM_OK) return AIM_ERR_RANGE;
+    return AIM_OK;
+}
+
+static int32_t aim_fci_workspace_add_bytes(size_t *bytes, size_t count, size_t element_size)
+{
+    size_t term = 0u;
+    if (!bytes || aim_fci_size_mul_checked(count, element_size, &term) != AIM_OK ||
+        aim_fci_size_add_checked(*bytes, term, bytes) != AIM_OK) return AIM_ERR_RANGE;
+    return AIM_OK;
+}
+
+static int32_t aim_fci_workspace_check(size_t double_count, size_t extra_bytes)
+{
+    size_t bytes = 0u;
+    if (aim_fci_size_mul_checked(double_count, sizeof(double), &bytes) != AIM_OK ||
+        aim_fci_size_add_checked(bytes, extra_bytes, &bytes) != AIM_OK) return AIM_ERR_RANGE;
+    return bytes <= AIM_FCI_DENSE_WORKSPACE_MAX_BYTES ? AIM_OK : AIM_ERR_RANGE;
 }
 
 /* nao is the full AO rank and nmo is the metric-retained rank. For an FCI
@@ -636,7 +660,149 @@ static int32_t aim_fci_dense_eri_workspace_check(int32_t nao, int32_t nmo)
     size_t bytes = 0u;
     if (aim_fci_size_mul_checked(count, sizeof(double), &bytes) != AIM_OK ||
         aim_fci_size_add_checked(bytes, pointer_bytes, &bytes) != AIM_OK) return AIM_ERR_RANGE;
-    return bytes <= AIM_FCI_DENSE_ERI_WORKSPACE_MAX_BYTES ? AIM_OK : AIM_ERR_RANGE;
+    return bytes <= AIM_FCI_DENSE_WORKSPACE_MAX_BYTES ? AIM_OK : AIM_ERR_RANGE;
+}
+
+/* NEO-HF keeps the combined AO ERIs and one-body matrices while one 8*n_s^2+n_s
+ * sector workspace is live for each species. Count all those arrays before
+ * creating the combined wavefunction or allocating the dense tensors. */
+static int32_t aim_fci_dense_neo_hf_workspace_check(int32_t n_atoms, int32_t n,
+                                                     int32_t n_e, int32_t n_quantum,
+                                                     const int32_t *offsets)
+{
+    if (n_atoms <= 0 || n <= 0 || n_e <= 0 || n_e > n ||
+        n_quantum < 1 || n_quantum > 2 || !offsets) return AIM_ERR_ARG;
+    size_t n2 = 0u, count = 0u;
+    if (aim_fci_size_mul_checked((size_t)n, (size_t)n, &n2) != AIM_OK ||
+        aim_fci_workspace_add_product(&count, n2, n2, 1u) != AIM_OK ||
+        aim_fci_workspace_add_product(&count, n2, 1u, 3u) != AIM_OK ||
+        aim_fci_workspace_add_product(&count, (size_t)n, 1u, 1u) != AIM_OK ||
+        aim_fci_workspace_add_product(&count, (size_t)n_atoms, 1u, 1u) != AIM_OK)
+        return AIM_ERR_RANGE;
+
+    if (aim_fci_workspace_add_product(&count, (size_t)n_e, (size_t)n_e, 8u) != AIM_OK ||
+        aim_fci_workspace_add_product(&count, (size_t)n_e, 1u, 1u) != AIM_OK)
+        return AIM_ERR_RANGE;
+    for (int32_t iq = 0; iq < n_quantum; ++iq) {
+        int32_t first = offsets[iq + 1], end = offsets[iq + 2];
+        if (first < 0 || end <= first || end > n) return AIM_ERR_ARG;
+        size_t nq = (size_t)(end - first);
+        if (aim_fci_workspace_add_product(&count, nq, nq, 8u) != AIM_OK ||
+            aim_fci_workspace_add_product(&count, nq, 1u, 1u) != AIM_OK) return AIM_ERR_RANGE;
+    }
+    return aim_fci_workspace_check(count, 0u);
+}
+
+/* This lower bound is available before the combined NEO ERI is formed. It
+ * includes the AO/MO buffers already owned by aim_run_fci_with_rspt and the
+ * combined NEO one-body and ERI arrays, so the first dense tensor is not
+ * allocated until this unavoidable peak fits. */
+static int32_t aim_fci_dense_neo_fci_base_workspace_check(int32_t n_total, int32_t n_e,
+                                                           int32_t n_mo_e, const int32_t q_nao[2],
+                                                           int32_t n_quantum)
+{
+    if (n_total <= 0 || n_e <= 0 || n_mo_e <= 0 || n_mo_e > n_e || !q_nao ||
+        n_quantum < 1 || n_quantum > 2) return AIM_ERR_ARG;
+    size_t ne = (size_t)n_e, nm = (size_t)n_mo_e, nt = (size_t)n_total;
+    size_t e2 = 0u, m2 = 0u, t2 = 0u, count = 0u;
+    if (aim_fci_size_mul_checked(ne, ne, &e2) != AIM_OK ||
+        aim_fci_size_mul_checked(nm, nm, &m2) != AIM_OK ||
+        aim_fci_size_mul_checked(nt, nt, &t2) != AIM_OK ||
+        aim_fci_workspace_add_product(&count, e2, 1u, 6u) != AIM_OK ||
+        aim_fci_workspace_add_product(&count, ne, nm, 1u) != AIM_OK ||
+        aim_fci_workspace_add_product(&count, m2, 1u, 5u) != AIM_OK ||
+        aim_fci_workspace_add_product(&count, t2, 1u, 6u) != AIM_OK ||
+        aim_fci_workspace_add_product(&count, t2, t2, 1u) != AIM_OK) return AIM_ERR_RANGE;
+    for (int32_t iq = 0; iq < n_quantum; ++iq) {
+        if (q_nao[iq] <= 0) return AIM_ERR_ARG;
+        size_t qn = (size_t)q_nao[iq];
+        if (aim_fci_workspace_add_product(&count, qn, qn, 8u) != AIM_OK ||
+            aim_fci_workspace_add_product(&count, qn, 1u, 1u) != AIM_OK) return AIM_ERR_RANGE;
+    }
+    return aim_fci_workspace_check(count, 0u);
+}
+
+/* Bound the complete known NEO-FCI dense-array peak once the exact retained
+ * nuclear ranks are available. Include the public FCI caller's live AO/MO
+ * matrices, combined AO tensors, NEO subspaces, cross-species tensors, dense
+ * CI H/U, and the later ground-state/RSPT work arrays. Returned WFN/MC-state
+ * objects and backend-private scratch are outside this workspace contract. */
+static int32_t aim_fci_dense_neo_fci_workspace_check(
+    int32_t n_total, int32_t n_e, int32_t n_mo_e, const int32_t q_nao[2],
+    const int32_t k_q[2], int32_t n_quantum, int32_t requested_roots,
+    int include_rspt, int32_t *dim_out)
+{
+    if (n_total <= 0 || n_e <= 0 || n_mo_e <= 0 || n_mo_e > n_e || !q_nao || !k_q ||
+        n_quantum < 1 || n_quantum > 2 || !dim_out || q_nao[0] <= 0 ||
+        k_q[0] <= 0 || k_q[0] > q_nao[0] ||
+        (n_quantum == 2 && (q_nao[1] <= 0 || k_q[1] <= 0 || k_q[1] > q_nao[1])))
+        return AIM_ERR_ARG;
+
+    const size_t ne = (size_t)n_e, nm = (size_t)n_mo_e, nt = (size_t)n_total;
+    const size_t k0 = (size_t)k_q[0], k1 = (n_quantum == 2) ? (size_t)k_q[1] : 1u;
+    size_t dim = 0u, tmp = 0u;
+    if (aim_fci_size_mul_checked(nm, k0, &tmp) != AIM_OK ||
+        aim_fci_size_mul_checked(tmp, k1, &dim) != AIM_OK || dim == 0u || dim > 1600u)
+        return AIM_ERR_RANGE;
+
+    size_t e2 = 0u, m2 = 0u, t2 = 0u, k02 = 0u, k12 = 0u;
+    if (aim_fci_size_mul_checked(ne, ne, &e2) != AIM_OK ||
+        aim_fci_size_mul_checked(nm, nm, &m2) != AIM_OK ||
+        aim_fci_size_mul_checked(nt, nt, &t2) != AIM_OK ||
+        aim_fci_size_mul_checked(k0, k0, &k02) != AIM_OK ||
+        aim_fci_size_mul_checked(k1, k1, &k12) != AIM_OK) return AIM_ERR_RANGE;
+
+    size_t count = 0u;
+    /* Caller-retained FCI matrices: S/T/V/D3, X, T/h/d. */
+    if (aim_fci_workspace_add_product(&count, e2, 1u, 6u) != AIM_OK ||
+        aim_fci_workspace_add_product(&count, ne, nm, 1u) != AIM_OK ||
+        aim_fci_workspace_add_product(&count, m2, 1u, 5u) != AIM_OK ||
+        /* Combined AO S/T/V/D3 and dense ERIs. */
+        aim_fci_workspace_add_product(&count, t2, 1u, 6u) != AIM_OK ||
+        aim_fci_workspace_add_product(&count, t2, t2, 1u) != AIM_OK)
+        return AIM_ERR_RANGE;
+
+    /* The NEO one-body subspaces are allocated at AO-square capacity. Include
+     * their overlap diagonalization scratch as well as retained X/h/T/d. */
+    for (int32_t iq = 0; iq < n_quantum; ++iq) {
+        size_t qn = (size_t)q_nao[iq];
+        if (aim_fci_workspace_add_product(&count, qn, qn, 8u) != AIM_OK ||
+            aim_fci_workspace_add_product(&count, qn, 1u, 1u) != AIM_OK) return AIM_ERR_RANGE;
+    }
+
+    /* One-body conversion scratch, cross-species ERIs and the dense CI solve. */
+    if (aim_fci_workspace_add_product(&count, m2, 1u, 1u) != AIM_OK ||
+        aim_fci_workspace_add_product(&count, e2, 1u, 2u) != AIM_OK ||
+        aim_fci_workspace_add_product(&count, ne, nm, 1u) != AIM_OK ||
+        aim_fci_workspace_add_product(&count, m2, k02, 1u) != AIM_OK ||
+        (n_quantum == 2 &&
+         (aim_fci_workspace_add_product(&count, m2, k12, 1u) != AIM_OK ||
+          aim_fci_workspace_add_product(&count, k02, k12, 1u) != AIM_OK)) ||
+        aim_fci_workspace_add_product(&count, dim, dim, 2u) != AIM_OK ||
+        aim_fci_workspace_add_product(&count, dim, 1u, 1u) != AIM_OK)
+        return AIM_ERR_RANGE;
+
+    /* Ground-state one-RDM, natural-orbital conversion and all-state SOS. */
+    if (aim_fci_workspace_add_product(&count, m2, 1u, 2u) != AIM_OK ||
+        aim_fci_workspace_add_product(&count, k02, 1u, 1u) != AIM_OK ||
+        (n_quantum == 2 && aim_fci_workspace_add_product(&count, k12, 1u, 1u) != AIM_OK) ||
+        aim_fci_workspace_add_product(&count, nm, 1u, 2u) != AIM_OK ||
+        aim_fci_workspace_add_product(&count, ne, nm, 1u) != AIM_OK ||
+        aim_fci_workspace_add_product(&count, dim, 1u, 5u) != AIM_OK) return AIM_ERR_RANGE;
+    if (include_rspt &&
+        (aim_fci_workspace_add_product(&count, e2, 1u, 5u) != AIM_OK ||
+         aim_fci_workspace_add_product(&count, dim, 1u, 8u) != AIM_OK)) return AIM_ERR_RANGE;
+
+    int32_t roots = requested_roots;
+    if (roots <= 0 || roots > AIM_FCI_MAX_ROOTS) roots = 1;
+    if ((size_t)roots > dim) roots = (int32_t)dim;
+    size_t extra_bytes = 0u;
+    if (aim_fci_workspace_add_bytes(&extra_bytes, (size_t)roots,
+                                    sizeof(double) + sizeof(aim_wfn *)) != AIM_OK ||
+        aim_fci_workspace_check(count, extra_bytes) != AIM_OK) return AIM_ERR_RANGE;
+
+    *dim_out = (int32_t)dim;
+    return AIM_OK;
 }
 
 static const aim_fci_basis_range *aim_fci_basis_find(const char *name, double z)
@@ -1156,7 +1322,7 @@ int32_t aim_run_neo_hf(aim_ctx *ctx, int32_t n_atoms, const double *charges,
     offsets[n_quantum+1] = basis.nao;
     int32_t n = basis.nao, nq = n-ne;
     if (rc != AIM_OK) { aim_fci_sl_free(&basis); return rc; }
-    rc = aim_fci_dense_eri_workspace_check(n, 0);
+    rc = aim_fci_dense_neo_hf_workspace_check(n_atoms, n, ne, n_quantum, offsets);
     if (rc != AIM_OK) { aim_fci_sl_free(&basis); return rc; }
     size_t n2 = (size_t)n*n;
     aim_wfn *combined = NULL;
@@ -1478,7 +1644,8 @@ static int32_t aim_run_neo_fci_internal(
 
     if (comb.status != AIM_OK) { int32_t failure = comb.status; aim_fci_sl_free(&comb); return failure; }
     int32_t tot_nao = comb.nao;
-    int32_t workspace_rc = aim_fci_dense_eri_workspace_check(tot_nao, 0);
+    int32_t workspace_rc = aim_fci_dense_neo_fci_base_workspace_check(
+        tot_nao, nao_e, n_mo_e, q_nao, nq_nuc);
     if (workspace_rc != AIM_OK) {
         aim_fci_sl_free(&comb);
         return workspace_rc;
@@ -1630,6 +1797,12 @@ static int32_t aim_run_neo_fci_internal(
         if (rc != AIM_OK) goto free_subspaces;
     }
 
+    int32_t k0 = k_q[0], k1 = (nq_nuc == 2) ? k_q[1] : 1;
+    int32_t dim = 0;
+    rc = aim_fci_dense_neo_fci_workspace_check(tot_nao, nao_e, n_mo_e, q_nao, k_q,
+                                                nq_nuc, cfg->n_roots, rspt != NULL, &dim);
+    if (rc != AIM_OK) goto free_subspaces;
+
     /* Electronic 1-body part without quantized nuclear attractions (only classical attraction if any + kinetic + dipole) */
     double *h_e_noq = (double *)calloc((size_t)n_mo_e * (size_t)n_mo_e, sizeof(double));
     double *vcl_ao = (double *)calloc((size_t)nao_e * (size_t)nao_e, sizeof(double));
@@ -1660,7 +1833,6 @@ static int32_t aim_run_neo_fci_internal(
     }
 
     /* Cross-species ERIs in canonical MO bases */
-    int32_t k0 = k_q[0], k1 = (nq_nuc == 2) ? k_q[1] : 1;
     size_t mee = (size_t)n_mo_e * (size_t)n_mo_e;
     size_t mq0 = (size_t)k0 * (size_t)k0;
     size_t mq1 = (size_t)k1 * (size_t)k1;
@@ -1780,15 +1952,6 @@ static int32_t aim_run_neo_fci_internal(
                 }
             }
         }
-    }
-
-    int32_t dim = n_mo_e * k0 * k1;
-    if (dim > 1600) {
-        /* Guard dense O(dim^3) eigenvalue cost for gigantic custom bases */
-        free(V_cl); free(S_comb); free(T_comb); free(D3_c); free(eri_c);
-        free(h_e_noq); free(V_e0); free(V_e1); free(V_01); free(tmp_ao);
-        for (int iq = 0; iq < nq_nuc; ++iq) { free(X_q[iq]); free(h_q[iq]); free(T_q[iq]); free(d_q[iq]); }
-        return AIM_ERR_RANGE;
     }
 
     double *H = (double *)calloc((size_t)dim * (size_t)dim, sizeof(double));
