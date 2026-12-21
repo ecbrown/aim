@@ -1962,14 +1962,21 @@ static void classify_qc_host(qc_prog_entry *e)
         e->workflow = "Retain all occupied large and small components. Select `J0_space` in the options passed to `aim_selector_source_create` and check total charge against the occupied spinors.";
         if (strcmp(s, "dirac") == 0) {
             e->workflow =
-                "The documented H2 DHF case checks WFX and AIM-H5 topology for its selected state and records "
-                "the critical-point graph. Its pair density is unavailable for BIE, and the viewer does not "
-                "invent basin surfaces or integrals. Coverage remains limited to this case and its stated route.";
+                "The documented H2 DHF cases check WFX and AIM-H5 topology for selected states. A separate "
+                "full Dirac--Coulomb native export includes all LL, LS and SS Coulomb classes and verifies "
+                "both formats, the phase-aligned converted WFX density and spatial J0 basin analysis with "
+                "BIE disabled. The earlier active-cumulant operator route refuses unavailable pair coverage. "
+                "Coverage remains limited to each named state and requested analysis.";
         } else {
             e->workflow =
                 "The published H atom WFX/AIM-H5 case checks a selected state and one-basin energy audit. "
                 "A separate finite-basis He triplet comparison checks a native atomic 1-RDM density against "
-                "the host WFX density. A PySCF 2.15.1/libcint ROHF oracle in the same 30-AO basis converged "
+                "the host WFX density. The registered RHF water control verifies the native checkpoint "
+                "against both exported densities, analytic gradients and molecular energy; the population "
+                "analysis runs with BIE disabled. A separate registered finite-nucleus four-component He "
+                "Dirac--Coulomb--Breit state passes WFX and AIM-H5 regional and molecular energy audits "
+                "using an idempotent determinant reconstruction of the pair density. A PySCF 2.15.1/libcint "
+                "ROHF oracle in the same 30-AO basis converged "
                 "to a C1 state at -138.93568829403114 Ha; the selected native state is -138.93568829403313 Ha, "
                 "with alpha and beta occupied-projector defects 8.43e-8 and zero. The earlier D2h reference at "
                 "-138.92787876646713 Ha is a distinct state that the oracle finds internally unstable. "
@@ -2011,11 +2018,21 @@ static void classify_qc_host(qc_prog_entry *e)
             "references and are not AIM zero-flux populations.";
     } else if (strcmp(s, "lsdalton") == 0) {
         e->domain = "Molecular electronic structure with Divide--Expand--Consolidate correlation methods";
-        e->rep = "The documented case is a B3LYP water state exported through WFX and AIM-H5.";
+        e->rep = "State-specific WFX/AIM-H5 exports and in-process RHF or Kohn--Sham density analysis.";
         e->workflow =
-            "The scoped water case checks the exported density, topology and basin populations and includes a "
-            "computed scene. Its exchange-correlation pair density is unavailable, so BIE is explicitly refused "
-            "and no energy decomposition is claimed. Do not infer coverage of other states or routes from this case.";
+            "The RHF water BIE3D in-process case checks raw regional closure and population parity with a "
+            "separate standalone analysis of its byte-identical WFX. The distinct B3LYP water cases check "
+            "density, topology and basin populations; when the matched exchange-correlation pair density is "
+            "unavailable, BIE explicitly refuses. See the individual case records for route-specific "
+            "quadrature estimates and scope.";
+    } else if (strcmp(s, "dalton") == 0) {
+        e->domain = "Molecular electronic structure, response and multireference quantum chemistry";
+        e->rep = "State-specific WFX/AIM-H5 exports and in-process RHF or Kohn--Sham density analysis.";
+        e->workflow =
+            "The water RHF/STO-3G cases check standalone WFX/AIM-H5 and a separate NOWFX DIRECT "
+            "in-process calculation with raw regional closure. A separate NOWFX Kohn--Sham case verifies "
+            "populations and explicit BIE refusal for unavailable matched pair density. Each case record "
+            "identifies its own state, source, reported symmetry and operator coverage.";
     } else if (strcmp(s, "abinit") == 0 || strcmp(s, "bigdft") == 0 || strcmp(s, "conquest") == 0 ||
                strcmp(s, "cp2k") == 0 || strcmp(s, "dftbplus") == 0 || strcmp(s, "dftfe") == 0 ||
                strcmp(s, "dftk") == 0 || strcmp(s, "elk") == 0 || strcmp(s, "exciting") == 0 ||
@@ -2027,9 +2044,9 @@ static void classify_qc_host(qc_prog_entry *e)
         e->rep = "Periodic 3D grids, APW+lo, finite elements, wavelets, or PAW (the `/periodic` group in an `.aimh5` container)";
         e->workflow = "Export periodic total density on unit-cell real/reciprocal mesh or UPF/PWSCF schema, locate periodic critical points verifying periodic Euler characteristic chi=0, and integrate fractional/periodic basins.";
     } else if (strcmp(s, "block2") == 0 || strcmp(s, "chemps2") == 0 ||
-               strcmp(s, "columbus") == 0 || strcmp(s, "dalton") == 0 || strcmp(s, "elemco") == 0 ||
+               strcmp(s, "columbus") == 0 || strcmp(s, "elemco") == 0 ||
                strcmp(s, "et") == 0 || strcmp(s, "forte") == 0 || strcmp(s, "gamess") == 0 ||
-               strcmp(s, "lsdalton") == 0 || strcmp(s, "neci") == 0 || strcmp(s, "nwchem") == 0 ||
+               strcmp(s, "neci") == 0 || strcmp(s, "nwchem") == 0 ||
                strcmp(s, "openmolcas") == 0 || strcmp(s, "openqp") == 0 || strcmp(s, "psi4") == 0 ||
                strcmp(s, "qcmaquis") == 0 || strcmp(s, "qp2") == 0 ||
                strcmp(s, "slowquant") == 0) {
