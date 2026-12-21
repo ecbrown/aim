@@ -8,7 +8,7 @@ Eric C. Brown, Ph.D. (`ecbrown`).
 
 [Analyze a WFX or WFN file in your browser](https://ericcbrown.com/aim/playground.html) to see its molecular graph and atomic basin properties and save an AIM-augmented WFX.
 
-AIM is a portable **ISO C17 scientific library for Dirac–Maxwell atoms in molecules**, including and extending multicomponent QTAIM (MC-QTAIM). Its field-variational framework encompasses relativistic electronic states, quantum nuclei, and electromagnetic fields, with state-specific observables and regional closure verified according to the available wavefunction data. Embed `libaim` or the hosted `aim.h` and `aim.c` directly in your own application. The `aim` command-line program is a convenient frontend to the library. Supported interchange formats include WFX, AIM-H5 (`.aimh5`), and JSON. Researchers and software agents are welcome to develop their own features independently or contribute them upstream.
+AIM is a portable **ISO C17 scientific library for Dirac–Maxwell atoms in molecules**, including and extending multicomponent QTAIM (MC-QTAIM). Its field-variational framework encompasses relativistic electronic states, quantum nuclei, electromagnetic fields, time-dependent dynamics, and spacetime topology. Each implemented observable and regional closure is verified according to the available state and operator data; general adaptive wavepacket and spacetime qualification remain research milestones. Embed `libaim` or the hosted `aim.h` and `aim.c` directly in your own application. The `aim` command-line program is a convenient frontend to the library. Supported interchange formats include WFX, AIM-H5 (`.aimh5`), and JSON. Researchers and software agents are welcome to develop their own features independently or contribute them upstream.
 
 ## Quick start: analyze a WFX file
 
@@ -23,6 +23,8 @@ aim verify --audit molecule.aimh5
 The analysis writes the molecular graph and basin properties to `molecule.aimh5` and a machine-readable summary to `molecule.json`. The audit reports which checks passed and which observables remain unavailable. To request basin interaction energies, use `--bie auto` when the wavefunction supplies the required pair density and operator data.
 
 [Install the standalone library and CLI](#already-have-your-qc-program-installed). The first full QC bridge qualification target for 1.1.0 is [ChronusQ](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html#chronusq). [Follow all program qualification progress](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html).
+
+ChronusQ is the first integration target because its relativistic spinor methods, nuclear–electronic orbital calculations, field response, and real-time quantum dynamics provide complementary controls across the Dirac–Maxwell scope. openLOWDIN provides the any-particle multicomponent perspective, including quantum nuclei, positrons, muons, and other quantum species. These native capabilities guide AIM qualification; the rolling Zoo records the individual state and observable checks attained to date. [Chronus Quantum 1.0](https://pubs.aip.org/aip/aco/article/2/4/046102/3407942/Chronus-Quantum-1-0-A-unified-framework-for) · [openLOWDIN documentation](https://openlowdin.github.io/openLOWDIN_manual/).
 
 | [Water · density contours and basin boundaries](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/lsdalton/h2o-rhf-631g-star/6c5c5930f678bd4da84c11a1e6afe734f21f2879eaaeb6fc434adfc58de20db9/) | [Tetrahedrane · critical points and paths](https://ericcbrown.com/aim/gallery/#tetrahedrane) |
 | :--: | :--: |
