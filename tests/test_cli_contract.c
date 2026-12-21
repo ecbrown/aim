@@ -255,12 +255,15 @@ int main(void)
         /* ---- aim verify --audit: the status token, and the exit status that goes with it ---- */
         fmt(cmd, sizeof(cmd), "\"%s\" verify --audit \"%s\" 2>&1", aim_bin, container);
         rc = run_capture(cmd, out, sizeof(out));
-        const char *status = strstr(out, " status=");
-        const int is_passed = status && strncmp(status, " status=passed\n", 15) == 0;
-        const int is_partial = status && strncmp(status, " status=partial\n", 16) == 0;
-        const int is_failed = status && strncmp(status, " status=failed\n", 15) == 0;
+        const char *audit = strstr(out, "  AUDIT ");
+        const char *audit_end = audit ? strchr(audit, '\n') : NULL;
+        const char *status = audit ? strstr(audit, " status=") : NULL;
+        const int status_in_audit = status && audit_end && status < audit_end;
+        const int is_passed = status_in_audit && strncmp(status, " status=passed\n", 15) == 0;
+        const int is_partial = status_in_audit && strncmp(status, " status=partial\n", 16) == 0;
+        const int is_failed = status_in_audit && strncmp(status, " status=failed\n", 15) == 0;
         CHECK(is_passed || is_partial || is_failed, "the audit line ends with status=passed, partial or failed");
-        CHECK(strstr(out, "  AUDIT ") != NULL, "the audit line starts with AUDIT");
+        CHECK(audit != NULL, "the audit line starts with AUDIT");
         CHECK(rc == (is_failed ? 1 : 0), "aim verify --audit exits non-zero exactly when the status is failed");
         fmt(cmd, sizeof(cmd), "\"%s\" verify \"%s\" 2>&1", aim_bin, container);
         CHECK(run_capture(cmd, out, sizeof(out)) == 0 && strstr(out, "  MOL ") != NULL,

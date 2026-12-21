@@ -247,9 +247,9 @@ int main(int argc, char **argv)
     };
     int seen_domain[19] = {0};
 
-    /* 1. Verify full 107-parameter registry metadata, uniqueness, and lookup */
+    /* 1. Verify full 108-parameter registry metadata, uniqueness, and lookup */
     int32_t np = aim_param_count();
-    if (!expect(np == 107, "registry exposes all 107 documented parameters")) return 1;
+    if (!expect(np == 108, "registry exposes all 108 documented parameters")) return 1;
 
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     if (!expect(ctx != NULL, "create context")) return 1;

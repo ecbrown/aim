@@ -33,6 +33,7 @@ static int g_fail = 0;
         }                                                      \
     } while (0)
 
+static const char k_fixture[] = AIM_SOURCE_DIR "/tests/data/tilted_gaussian_pair_4c.wfx";
 static const double k_q1 = -0.3, k_q2 = 0.2;
 static const double k_r2[3] = {0.055193870543573664, 0.04139540290768024, 0.04049762057862227};
 
@@ -40,7 +41,7 @@ static const double k_r2[3] = {0.055193870543573664, 0.04139540290768024, 0.0404
 static char *build_wfx_with_hamiltonian(const char *classes, const char *model, int with_charges, int with_terms,
                                         const char *hamiltonian)
 {
-    FILE *fp = fopen(AIM_SOURCE_DIR "/tests/data/tilted_gaussian_pair_4c.wfx", "rb");
+    FILE *fp = fopen(k_fixture, "rb");
     if (!fp) return NULL;
     char *src = (char *)calloc(16384, 1);
     size_t n = src ? fread(src, 1, 16383, fp) : 0;
@@ -332,7 +333,7 @@ static int close_rel(double a, double b, double tol)
 }
 
 static void test_chronusq_dcb_state(double one_electron, double nuclear_repulsion,
-                                    double two_electron, double total)
+                                    double two_electron, double total, double c_au, const char *dcb_label)
 {
     char prefix[8192];
     int prefix_len = snprintf(prefix, sizeof(prefix),
@@ -402,16 +403,16 @@ static void test_chronusq_dcb_state(double one_electron, double nuclear_repulsio
         "FREQUENCY_MODEL INSTANTANEOUS\nSIGN_CONVENTION AIM_4C_BIE_V1\nTREATMENT VARIATIONAL\n"
         "TERM_SOURCE AIM_NATIVE_ENERGY_TERMS\nWFX_STATE 1\nSTATE_ID 0\nDENSITY_KIND SCF\n"
         "MANIFEST_STATE SCF\nNATIVE_ROOT NA\nROOT_INDEX_BASE NA\nMETHOD DHF\nSYMMETRY UNKNOWN\n"
-        "SPIN_SECTOR four_component_spinor\nSTATE_ENERGY_HARTREE %.17g\nC_AU 137.035999084\nSCALE 1.0\n"
+        "SPIN_SECTOR four_component_spinor\nSTATE_ENERGY_HARTREE %.17g\nC_AU %.17g\nSCALE 1.0\n"
         "GAUNT_CURRENT_SCOPE FULL_4C\nRETARDATION_CURRENT_SCOPE FULL_4C\n"
         "GAUNT_INCLUDED 1\nRETARDATION_INCLUDED 1\nOPERATOR_MATCH EXACT\nCOMPLETE 1\n"
         "</AIM Native 4C Operator Metadata>\n<Relativistic 4c and X2C Spinor Blocks>\n",
-        total);
+        total, c_au);
     CHECK(metadata_len > 0 && (size_t)metadata_len < remaining,
           "ChronusQ-shaped native operator metadata fits");
     if (metadata_len <= 0 || (size_t)metadata_len >= remaining) return;
 
-    char *text = build_wfx_with_hamiltonian("1 1 0 1", "NONE", 0, 0, "4C-DCB 137.035999084");
+    char *text = build_wfx_with_hamiltonian("1 1 0 1", "NONE", 0, 0, dcb_label);
     text = replace_first(text, "<Relativistic 4c and X2C Spinor Blocks>", prefix);
     text = replace_first(text, "1 CI_UNRELAXED 2", "1 SCF 2");
     char *wrong_symmetry_text = NULL;
@@ -449,6 +450,21 @@ static void test_chronusq_dcb_state(double one_electron, double nuclear_repulsio
 
 int main(void)
 {
+    /* All variants retain the fixture's standalone speed-of-light declaration. */
+    int32_t relativistic = 0, declared = 0;
+    double c_au = NAN;
+    CHECK(aim_wfx_speed_of_light(k_fixture, &relativistic, &declared, &c_au) == AIM_OK &&
+              relativistic == 1 && declared == 1 && isfinite(c_au) && c_au > 0.0,
+          "read the declared speed of light from the spinor fixture");
+    if (g_fail) return 1;
+    char dcb_label[64], dcg_label[64];
+    const int dcb_len = snprintf(dcb_label, sizeof(dcb_label), "4C-DCB %.17g", c_au);
+    const int dcg_len = snprintf(dcg_label, sizeof(dcg_label), "4C-DCG %.17g", c_au);
+    CHECK(dcb_len > 0 && (size_t)dcb_len < sizeof(dcb_label) &&
+              dcg_len > 0 && (size_t)dcg_len < sizeof(dcg_label),
+          "Hamiltonian labels fit");
+    if (g_fail) return 1;
+
     const double r = sqrt(k_r2[0] * k_r2[0] + k_r2[1] * k_r2[1] + k_r2[2] * k_r2[2]);
     const double model = k_q1 * k_q2 / r;
 
@@ -534,12 +550,12 @@ int main(void)
         "FREQUENCY_MODEL INSTANTANEOUS\nSIGN_CONVENTION AIM_4C_BIE_V1\nTREATMENT VARIATIONAL\n"
         "TERM_SOURCE AIM_NATIVE_ENERGY_TERMS\nWFX_STATE 1\nSTATE_ID 1\nDENSITY_KIND DHF\n"
         "MANIFEST_STATE SCF\nNATIVE_ROOT NA\nROOT_INDEX_BASE NA\nMETHOD DHF\nSYMMETRY C1\nSPIN_SECTOR KRAMERS\n"
-        "STATE_ENERGY_HARTREE %.17g\nC_AU 137.035999084\nSCALE 1.0\n"
+        "STATE_ENERGY_HARTREE %.17g\nC_AU %.17g\nSCALE 1.0\n"
         "GAUNT_CURRENT_SCOPE FULL_4C\nRETARDATION_CURRENT_SCOPE FULL_4C\n"
         "GAUNT_INCLUDED 1\nRETARDATION_INCLUDED 1\nOPERATOR_MATCH EXACT\nCOMPLETE 1\n"
         "</AIM Native 4C Operator Metadata>\n<Relativistic 4c and X2C Spinor Blocks>\n",
-        e_dcb_native, base_terms[0], base_terms[1], e_two, e_dcb_native, e_dcb_native);
-    char *dcb_text = build_wfx_with_hamiltonian("1 1 0 1", "NONE", 0, 0, "4C-DCB 137.035999084");
+        e_dcb_native, base_terms[0], base_terms[1], e_two, e_dcb_native, e_dcb_native, c_au);
+    char *dcb_text = build_wfx_with_hamiltonian("1 1 0 1", "NONE", 0, 0, dcb_label);
     dcb_text = remove_first_block(dcb_text, "Kramers State Specific Spinor 1-RDMs");
     dcb_text = replace_first(dcb_text, "<Relativistic 4c and X2C Spinor Blocks>", prefix);
     const aim_wfx_state_selector dcb_selector = {
@@ -572,7 +588,7 @@ int main(void)
         if (dcb_padded_text) memcpy(dcb_padded_text, dcb_text, n_text);
 #endif
         dcb_wrong_state_text = replace_first(dcb_wrong_state_text, "STATE_ID 1\n", "STATE_ID 2\n");
-        dcb_wrong_label_text = replace_first(dcb_wrong_label_text, "4C-DCB 137.035999084", "4C-DCG 137.035999084");
+        dcb_wrong_label_text = replace_first(dcb_wrong_label_text, dcb_label, dcg_label);
         dcb_unknown_term_text = replace_first(dcb_unknown_term_text, "</AIM Native Energy Terms>\n",
                                               " unmodeled_native_term 0.001\n</AIM Native Energy Terms>\n");
         char two_electron_old[96], two_electron_new[96];
@@ -602,7 +618,7 @@ int main(void)
     CHECK(dcb && aim_4c_mol_ref_native_terms(NULL, dcb, dcb_terms) == AIM_OK &&
               close_rel(dcb_terms[2], e_two, 1e-12) && dcb_terms[3] == 0.0,
           "complete DCB metadata evaluates Coulomb + Gaunt + retardation exactly once");
-    test_chronusq_dcb_state(base_terms[0], base_terms[1], e_two, e_dcb_native);
+    test_chronusq_dcb_state(base_terms[0], base_terms[1], e_two, e_dcb_native, c_au, dcb_label);
     double wrong_state_terms[4] = {NAN, NAN, NAN, NAN};
     CHECK(dcb_wrong_state &&
               aim_4c_mol_ref_native_terms(NULL, dcb_wrong_state, wrong_state_terms) == AIM_ERR_UNSUPPORTED &&
