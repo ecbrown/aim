@@ -1138,7 +1138,10 @@ static int run_case(const char *name)
     mol m;
     CHECK(build_mol(&m, name), "unknown case %s", name);
     m.spec.max_iterations = 200;
-    m.spec.grad_tol = 1e-5;
+    /* This explicit auto/C1 parity control compares AO and active RDMs at
+     * 1e-8; converge its coupled orbital/root stationarity more tightly than
+     * the other regression cases so that residual orbital error is resolved. */
+    m.spec.grad_tol = strcmp(name, "water_full_valence_sto3g") == 0 ? 1e-10 : 1e-5;
     m.spec.accept_unconverged = 0;
     aim_wfn *seed = make_seed(&m);
     CHECK(seed != NULL, "%s: the seed SCF did not converge", name);
