@@ -2613,6 +2613,7 @@ static int aim_geometry_scf_newton(
     const char *failure_stage = "setup";
     double radius = initial_radius;
     double last_gradient_max = NAN, last_energy = NAN, last_trial_energy = NAN;
+    double last_actual_reduction = NAN;
     double last_step_norm = NAN, last_predicted_reduction = NAN, last_energy_ratio = NAN;
     int32_t last_trust_status = AIM_ERR_ARG;
     int last_trial_accepted = 0;
@@ -3094,6 +3095,7 @@ static int aim_geometry_scf_newton(
         const double ratio = (energy - trial_energy) / report.predicted_reduction;
         if (!isfinite(ratio)) { rc = AIM_ERR_PRECISION; goto out; }
         last_trial_energy = trial_energy;
+        last_actual_reduction = energy - trial_energy;
         last_energy_ratio = ratio;
         last_trial_accepted = (ratio > 0.1 && trial_energy < energy);
         if (ratio < 0.25) radius *= 0.25;
@@ -3130,6 +3132,7 @@ static int aim_geometry_scf_newton(
             }
             memcpy(U, Utrial, mm * sizeof(double));
         } else if (radius < 1e-10) {
+            failure_stage = "trust radius floor";
             rc = AIM_ERR_PRECISION;
             goto out;
         }
@@ -3160,9 +3163,9 @@ out:
             solve_report->converged = 0;
             solve_report->stationary = 0;
             snprintf(solve_report->detail, sizeof(solve_report->detail),
-                     "stage=%.18s rc=%d it=%d/%d g=%.2e E=%.8f Et=%.8f R=%.2e tr=%d d=%.1e p=%.1e rho=%.1e a=%d",
+                     "stage=%.18s rc=%d it=%d/%d g=%.2e E=%.8f Et=%.8f dE=%.3e R=%.2e tr=%d d=%.2e p=%.2e rho=%.3e a=%d",
                      failure_stage, (int)solve_report->status, (int)solve_report->iterations, (int)max_iter,
-                     last_gradient_max, last_energy, last_trial_energy, radius, (int)last_trust_status,
+                     last_gradient_max, last_energy, last_trial_energy, last_actual_reduction, radius, (int)last_trust_status,
                      last_step_norm, last_predicted_reduction, last_energy_ratio, last_trial_accepted);
         }
     }
@@ -3571,7 +3574,7 @@ static void aim_scf_rohf_rank0_attempt_append(
         used ? ";" : "", origin, (int)attempt, initial_radius, (int)max_iter,
         (int)solve_report->status, (int)solve_report->iterations,
         solve_report->orbital_gradient_max, solve_report->energy_ha,
-        strcmp(origin, "core0") == 0 ? 60 : 125, solve_report->detail);
+        strcmp(origin, "core0") == 0 ? 60 : 190, solve_report->detail);
     if (wrote < 0 || (size_t)wrote >= cap - used)
         trace[cap - 1u] = '\0';
 }
