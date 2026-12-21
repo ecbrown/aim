@@ -623,8 +623,8 @@ static void aim_wasm_add_held_charge(const aim_wfn *wfn, const aim_cp *cps, int3
 }
 
 static char *aim_wasm_format_result_json(aim_ctx *ctx, const aim_wfn *wfn, int32_t integrate_basins,
-                                         const char *input_wfx, char **augmented_wfx,
-                                         struct aim_wasm_progress_state *progress)
+                                         int32_t include_graph, const char *input_wfx,
+                                         char **augmented_wfx, struct aim_wasm_progress_state *progress)
 {
     int32_t nat = aim_wfn_natoms(wfn);
     if (nat < 1 || nat > INT32_MAX / 16) return NULL;
@@ -744,7 +744,7 @@ static char *aim_wasm_format_result_json(aim_ctx *ctx, const aim_wfn *wfn, int32
     } else {
         if (!aim_wasm_append(&out, &len, &cap, "  \"basin_status\": %d,\n  \"atoms\": []", (int)bas_rc)) goto fail;
     }
-    if (augmented_wfx) {
+    if (include_graph) {
         aim_wasm_progress_stage(progress, "graph", NULL);
         aim_scene scene;
         int32_t rc = aim_scene_build_with_points(ctx, wfn, "WFX molecular graph",
@@ -776,13 +776,14 @@ fail:
 }
 
 AIM_WASM_EXPORT
-char *aim_wasm_analyze_geometry_to_json(
+char *aim_wasm_analyze_geometry_report_to_json(
     int32_t n_atoms,
     const double *Z_arr,
     const double *xyz_arr,
     int32_t charge,
     int32_t mult,
-    int32_t integrate_basins)
+    int32_t integrate_basins,
+    int32_t include_graph)
 {
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
     if (!ctx) return aim_wasm_dup_str("{\"error\": \"ctx\"}");
@@ -792,10 +793,24 @@ char *aim_wasm_analyze_geometry_to_json(
         aim_ctx_destroy(ctx);
         return aim_wasm_dup_str("{\"error\": \"scf\"}");
     }
-    char *json = aim_wasm_format_result_json(ctx, wfn, integrate_basins, NULL, NULL, NULL);
+    char *json = aim_wasm_format_result_json(ctx, wfn, integrate_basins, include_graph != 0,
+                                              NULL, NULL, NULL);
     aim_wfn_destroy(wfn);
     aim_ctx_destroy(ctx);
     return json ? json : aim_wasm_dup_str("{\"error\": \"nomem\"}");
+}
+
+AIM_WASM_EXPORT
+char *aim_wasm_analyze_geometry_to_json(
+    int32_t n_atoms,
+    const double *Z_arr,
+    const double *xyz_arr,
+    int32_t charge,
+    int32_t mult,
+    int32_t integrate_basins)
+{
+    return aim_wasm_analyze_geometry_report_to_json(n_atoms, Z_arr, xyz_arr, charge, mult,
+                                                     integrate_basins, 0);
 }
 
 static char *aim_wasm_run_wfx(const char *wfx_text, int32_t integrate_basins, char **augmented_wfx,
@@ -826,7 +841,7 @@ static char *aim_wasm_run_wfx(const char *wfx_text, int32_t integrate_basins, ch
     char *converted = needs_conversion ? aim_wfx_serialize_wfn(wfn, &rc) : NULL;
     char *json = NULL;
     if (rc == AIM_OK) {
-        json = aim_wasm_format_result_json(ctx, wfn, integrate_basins,
+        json = aim_wasm_format_result_json(ctx, wfn, integrate_basins, augmented_wfx != NULL,
                                          converted ? converted : wfx_text, augmented_wfx, progress);
     } else {
         char msg[64];

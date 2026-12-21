@@ -7,9 +7,9 @@
 <title>Analyze a wavefunction · AIM</title>
 <link rel="canonical" href="https://ericcbrown.com/aim/playground.html">
 <style>
-  :root { --ink:#172b31; --muted:#465e63; --edge:#b8cbc8; --accent:#126055; --paper:#fbfaf6; --canvas:#142c32; }
+  :root { --ink:#203336; --muted:#53686a; --edge:#c5d0ca; --accent:#1d5d56; --paper:#fdfcf8; --canvas:#f4f3ed; }
   * { box-sizing:border-box; }
-  body { margin:0; color:var(--ink); background:#ecf2ef; font:16px/1.55 system-ui,sans-serif; }
+  body { margin:0; color:var(--ink); background:#e9efeb; font:16px/1.55 system-ui,sans-serif; }
   main { width:min(1120px,100%); margin:auto; padding:clamp(1rem,4vw,3rem); }
   h1,h2 { font-family:Georgia,serif; margin:0 0 .5rem; font-weight:500; line-height:1.12; }
   h1 { font-size:clamp(2.4rem,6vw,4.15rem); letter-spacing:-.045em; }
@@ -43,7 +43,7 @@
   th,td { padding:.48rem .55rem; text-align:right; border-bottom:1px solid var(--edge); white-space:nowrap; }
   th:first-child,td:first-child { text-align:left; }
   caption { text-align:left; padding-bottom:.35rem; font-weight:650; }
-  tr:has(.point-button[aria-pressed="true"]) { background:#e0eee7; }
+  tr:has(.point-button[aria-pressed="true"]) { background:#e5eee8; }
   .point-button { padding:.12rem .38rem; background:transparent; color:var(--accent); border-color:transparent; text-decoration:underline; text-underline-offset:.17em; }
   .legend { display:flex; flex-wrap:wrap; gap:.25rem .8rem; color:var(--muted); font-size:.85rem; margin:.55rem 0; }
   .legend span::before { content:""; display:inline-block; width:.55rem; height:.55rem; margin-right:.25rem; border-radius:50%; background:var(--marker); }
@@ -103,10 +103,10 @@
         </figure>
       </div>
         <div class="legend">
-          <span style="--marker:#ffb477">Attractor</span>
-          <span style="--marker:#64d5f9">Bond</span>
-          <span style="--marker:#f0cc73">Ring</span>
-          <span style="--marker:#e69be6">Cage</span>
+          <span style="--marker:#b96d50">Attractor</span>
+          <span style="--marker:#34747a">Bond</span>
+          <span style="--marker:#a88038">Ring</span>
+          <span style="--marker:#79698b">Cage</span>
         </div>
     </div>
     <div class="properties">
@@ -213,7 +213,7 @@ self.onmessage = async ({data}) => {
       if(!p) throw Error("Insufficient memory for this calculation");
       return p;
     };
-    let response, download=null;
+    let response, download=null, geometryGraphAvailable=null;
     if(data.file) {
       self.postMessage({progress:{stage:"file",fraction:-1}});
       const bytes=new Uint8Array(await data.file.arrayBuffer());
@@ -228,10 +228,13 @@ self.onmessage = async ({data}) => {
       const n=data.geometry.length, charge=alloc(n*8), xyz=alloc(n*24);
       const charges=new Float64Array(ex.memory.buffer,charge,n), coords=new Float64Array(ex.memory.buffer,xyz,n*3);
       data.geometry.forEach(([z,x,y,w],i)=>{charges[i]=z;coords.set([x,y,w],3*i);});
-      response=ex.aim_wasm_analyze_geometry_to_json(n,charge,xyz,0,1,1);
+      geometryGraphAvailable=typeof ex.aim_wasm_analyze_geometry_report_to_json==="function";
+      response=geometryGraphAvailable
+        ? ex.aim_wasm_analyze_geometry_report_to_json(n,charge,xyz,0,1,1,1)
+        : ex.aim_wasm_analyze_geometry_to_json(n,charge,xyz,0,1,1);
     }
     const result=JSON.parse(new TextDecoder().decode(cBytes(response)));
-    self.postMessage({result,download},download?[download.buffer]:[]);
+    self.postMessage({result,download,geometryGraphAvailable},download?[download.buffer]:[]);
   } catch(error) {
     self.postMessage({error:error.message});
   }
@@ -243,7 +246,7 @@ const $=id=>document.getElementById(id);
 const canvas=$("canvas"), ink=canvas.getContext("2d");
 const contourCanvas=$("contour-canvas"), contourInk=contourCanvas.getContext("2d");
 const reduced=matchMedia("(prefers-reduced-motion: reduce)");
-const cpColors={"-3":"#ffb477","-1":"#64d5f9","1":"#f0cc73","3":"#e69be6"};
+const cpColors={"-3":"#b96d50","-1":"#34747a","1":"#a88038","3":"#79698b"};
 const cpNames={"-3":"Attractor","-1":"Bond","1":"Ring","3":"Cage"};
 const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
 const subtract=(a,b)=>a.map((v,i)=>v-b[i]);
@@ -278,8 +281,8 @@ function stopWorker(){
 }
 function resetPose(){
   cancelIntro();
-  yaw=graph?.camera_axes?0:.30;
-  pitch=graph?.camera_axes?0:.18;
+  yaw=.30;
+  pitch=.18;
   draw();
 }
 function prepareCanvas(surface, context){
@@ -294,17 +297,19 @@ function prepareCanvas(surface, context){
 }
 function contourColor(level,index,length,reference){
   if(reference>0){
-    if(Math.abs(level-reference)<1e-7*reference) return "#fff0ad";
-    return level<reference?"#5cbde2":"#f4a784";
+    if(Math.abs(level-reference)<1e-7*reference) return "#9a792f";
+    return level<reference?"#39747a":"#ad634b";
   }
-  return `hsl(${172-113*index/Math.max(length-1,1)} 68% ${53+19*index/Math.max(length-1,1)}%)`;
+  if(level===0) return "#9a792f";
+  const palette=["#456f72","#5f807d","#788c81","#958675","#a56e59"];
+  return palette[Math.round(index*(palette.length-1)/Math.max(length-1,1))];
 }
 function drawContours(ctx,slice,project,flat){
   ctx.lineCap="round";
   slice.levels.forEach(({level,color,segments})=>{
     ctx.beginPath();
     ctx.strokeStyle=color;
-    ctx.lineWidth=level===0||(flat&&slice.reference>0&&Math.abs(level-slice.reference)<1e-7*slice.reference)?2:1;
+    ctx.lineWidth=level===0||(flat&&slice.reference>0&&Math.abs(level-slice.reference)<1e-7*slice.reference)?1.8:1.05;
     for(const pair of segments){
       const [a,b]=pair[flat?1:0];
       const [x,y]=project(a),[u,v]=project(b);
@@ -312,6 +317,65 @@ function drawContours(ctx,slice,project,flat){
     }
     ctx.stroke();
   });
+}
+function planePoint(point,slice){
+  const q=subtract(point,slice.origin),u=dot(q,slice.u),v=dot(q,slice.v);
+  const normal=q.map((value,i)=>value-u*slice.u[i]-v*slice.v[i]);
+  const tolerance=1e-5*Math.max(1,slice.span);
+  if(Math.hypot(...normal)>tolerance||Math.abs(u)>slice.span+tolerance||Math.abs(v)>slice.span+tolerance) return null;
+  return [u/slice.span,v/slice.span];
+}
+function planeFeatureCounts(slice){
+  const nuclei=graph.originalAtoms.filter(atom=>planePoint(atom.xyz,slice)).length;
+  const points=graph.originalCps.filter(cp=>planePoint(cp.xyz,slice)).length;
+  const paths=graph.originalPaths.filter(path=>{
+    let run=0;
+    for(const point of path){
+      if(planePoint(point,slice)){if(++run>1)return true;} else run=0;
+    }
+    return false;
+  }).length;
+  return {nuclei,points,paths};
+}
+function drawPlaneFeatures(ctx,slice,project){
+  ctx.lineCap="round";ctx.lineJoin="round";
+  ctx.strokeStyle="#2c605c";ctx.lineWidth=2;
+  for(const path of graph.originalPaths){
+    let started=false,count=0;
+    ctx.beginPath();
+    for(const point of path){
+      const uv=planePoint(point,slice);
+      if(!uv){
+        if(count>1) ctx.stroke();
+        ctx.beginPath();started=false;count=0;
+        continue;
+      }
+      const [x,y]=project(uv);
+      if(started) ctx.lineTo(x,y); else {ctx.moveTo(x,y);started=true;}
+      count++;
+    }
+    if(count>1) ctx.stroke();
+  }
+  ctx.font="bold 12px system-ui";ctx.textBaseline="middle";
+  for(const atom of graph.originalAtoms){
+    const uv=planePoint(atom.xyz,slice);
+    if(!uv) continue;
+    const [x,y]=project(uv),element=elements[atom.Z]||String(atom.Z);
+    ctx.fillStyle="#fdfcf8";ctx.strokeStyle="#3d5555";ctx.lineWidth=1.4;
+    ctx.beginPath();ctx.arc(x,y,5,0,2*Math.PI);ctx.fill();ctx.stroke();
+    ctx.fillStyle="#263c3e";ctx.textAlign="left";ctx.fillText(element,x+8,y-1);
+  }
+  for(const [index,cp] of graph.originalCps.entries()){
+    const uv=planePoint(cp.xyz,slice);
+    if(!uv) continue;
+    const [x,y]=project(uv),radius=cp.signature===-3?8:4.5;
+    ctx.fillStyle="#fdfcf8";ctx.strokeStyle=cpColors[cp.signature]||"#495c5e";ctx.lineWidth=index===selected?2:1.5;
+    ctx.beginPath();ctx.arc(x,y,radius,0,2*Math.PI);ctx.fill();ctx.stroke();
+    if(index===selected){
+      ctx.strokeStyle="#23383a";ctx.lineWidth=1;
+      ctx.beginPath();ctx.arc(x,y,radius+3,0,2*Math.PI);ctx.stroke();
+    }
+  }
 }
 function drawContourPlot(){
   const slice=graph?.slice;
@@ -321,14 +385,15 @@ function drawContourPlot(){
   const [w,h]=dims,ctx=contourInk;
   const half=Math.max(35,Math.min(w-52,h-46)/2);
   const project=([u,v])=>[w/2+half*u,h/2-half*v];
-  ctx.strokeStyle="#557078"; ctx.lineWidth=1;
+  ctx.strokeStyle="#abb9b3"; ctx.lineWidth=.9;
   ctx.strokeRect(w/2-half,h/2-half,2*half,2*half);
   ctx.beginPath();
   ctx.moveTo(w/2-half,h/2);ctx.lineTo(w/2+half,h/2);
   ctx.moveTo(w/2,h/2-half);ctx.lineTo(w/2,h/2+half);
   ctx.stroke();
   drawContours(ctx,slice,project,true);
-  ctx.fillStyle="#c7d9d9";
+  drawPlaneFeatures(ctx,slice,project);
+  ctx.fillStyle="#526668";
   ctx.textAlign="center";ctx.textBaseline="top";ctx.font="12px system-ui";
   ctx.fillText("u (bohr)",w/2,h/2+half+4);
   ctx.textAlign="right";
@@ -337,16 +402,6 @@ function drawContourPlot(){
   ctx.fillText("−"+number(slice.span,2),w/2-half,h/2+half+4);
   ctx.textBaseline="bottom";
   ctx.fillText("v ↑",w/2-half,h/2-half-4);
-  const point=graph.originalCps[selected]?.xyz;
-  if(point){
-    const q=subtract(point,slice.origin),u=dot(q,slice.u),v=dot(q,slice.v);
-    if(Math.hypot(...q.map((x,i)=>x-u*slice.u[i]-v*slice.v[i]))<1e-5 &&
-       Math.abs(u)<=slice.span&&Math.abs(v)<=slice.span){
-      const [x,y]=project([u/slice.span,v/slice.span]);
-      ctx.strokeStyle="white";ctx.lineWidth=2;
-      ctx.beginPath();ctx.arc(x,y,5,0,2*Math.PI);ctx.stroke();
-    }
-  }
 }
 function draw(){
   if(!graph||$("viewer").hidden) return;
@@ -361,7 +416,7 @@ function draw(){
   };
   if(graph.slice){
     ink.globalAlpha=.12;
-    ink.fillStyle="#8bcfcb";
+    ink.fillStyle="#b8d0c8";
     ink.beginPath();
     graph.slice.corners.forEach((p,i)=>{
       const [x,y]=project(p);
@@ -373,8 +428,8 @@ function draw(){
     ink.globalAlpha=1;
   }
   ink.lineCap="round";
-  ink.strokeStyle="#c5e7de";
-  ink.lineWidth=2;
+  ink.strokeStyle="#386e67";
+  ink.lineWidth=1.8;
   for(const path of $("show-paths").checked?graph.paths:[]){
     ink.beginPath();
     path.forEach((p,i)=>{const [x,y]=project(p);if(i)ink.lineTo(x,y);else ink.moveTo(x,y);});
@@ -383,9 +438,10 @@ function draw(){
   const ordered=graph.atoms.map(a=>({Z:a.Z,p:project(a.xyz)})).sort((a,b)=>a.p[2]-b.p[2]);
   for(const {Z,p:[x,y]} of ordered){
     const r=Z<=1?8:13;
-    ink.fillStyle=Z===8?"#ec8a75":Z===6?"#49666a":Z===1?"#f1ead9":"#d0ded8";
-    ink.beginPath();ink.arc(x,y,r,0,2*Math.PI);ink.fill();
-    ink.fillStyle=Z===6?"#fff":"#142c32";
+    ink.fillStyle=Z===8?"#c47b63":Z===6?"#536b6c":Z===1?"#f8f6ee":"#dce5de";
+    ink.strokeStyle="#385052";ink.lineWidth=1.1;
+    ink.beginPath();ink.arc(x,y,r,0,2*Math.PI);ink.fill();ink.stroke();
+    ink.fillStyle=Z===6?"#fff":"#263a3c";
     ink.font="bold 12px system-ui";
     ink.textAlign="center";ink.textBaseline="middle";
     ink.fillText(elements[Z]||String(Z),x,y+.5);
@@ -393,18 +449,18 @@ function draw(){
   for(const [i,cp] of graph.cps.entries()){
     if(!$("show-cps").checked&&i!==selected) continue;
     const [x,y]=project(cp.xyz);
-    ink.strokeStyle=cpColors[cp.signature]||"#fff";
+    ink.strokeStyle=cpColors[cp.signature]||"#455b5c";
     if(i===selected){
-      ink.strokeStyle="white";ink.lineWidth=2;
+      ink.strokeStyle="#253b3d";ink.lineWidth=2;
       ink.beginPath();ink.arc(x,y,17,0,2*Math.PI);ink.stroke();
-      ink.strokeStyle=cpColors[cp.signature]||"#fff";
+      ink.strokeStyle=cpColors[cp.signature]||"#455b5c";
     }
     ink.lineWidth=1.6;
     ink.beginPath();ink.arc(x,y,cp.signature===-3?5:4,0,2*Math.PI);ink.stroke();
   }
   if($("show-lone-pairs").checked){
-    ink.fillStyle="#c9a4ef";
-    ink.strokeStyle="#211835";
+    ink.fillStyle="#9a83a7";
+    ink.strokeStyle="#3c3544";
     ink.lineWidth=1.5;
     for(const point of graph.lonePairs){
       const [x,y]=project(point.xyz);
@@ -439,16 +495,18 @@ function selectSlice(index){
     if(slice.kind==="sampled_mirror") caption.push("Density agrees at the sampled reflection pairs.");
     if(field==="density"){
       if(slice.kind==="saddle")
-        caption.push("CP "+(slice.cp_index+1)+" · Hessian saddle plane. Cyan below, peach above, and gold at ρ = "+slice.reference.toPrecision(5)+" e/bohr³.");
+        caption.push("CP "+(slice.cp_index+1)+" · Hessian saddle plane. Teal below, rust above, and gold at ρ = "+slice.reference.toPrecision(5)+" e/bohr³.");
     }else{
       slice.reference=0;
       slice.levels=field==="zero"?slice.laplacianLevels.filter(({level})=>level===0):slice.laplacianLevels;
       caption.push("Gold marks the zero-Laplacian boundary.");
-      if(field==="laplacian") caption.push("Peach marks charge concentration (−∇²ρ > 0) and cyan marks depletion (−∇²ρ < 0).");
+      if(field==="laplacian") caption.push("Rust marks charge concentration (−∇²ρ > 0) and teal marks depletion (−∇²ρ < 0).");
       caption.push("Valence-shell charge concentration maxima can suggest lone-pair directions.");
     }
     const unit=field==="density"?" e/bohr³":" e/bohr⁵";
     caption.push(slice.levels.length?"Levels "+slice.levels.map(({level})=>level===0?"0":level.toPrecision(2)).join(", ")+unit:"No contours in this slice.");
+    const features=planeFeatureCounts(slice);
+    caption.push("On plane: "+features.nuclei+" nuclei, "+features.paths+" bond paths, "+features.points+" critical points.");
     $("contour-canvas").setAttribute("aria-label",$("field").selectedOptions[0].text+" contours in the selected plane");
     $("contour-caption").textContent=caption.join(" ");
   }
@@ -473,7 +531,7 @@ function prepareSlice(slice,map){
   }
   const levels=prepareLevels(slice.segments,(level,i,n)=>contourColor(level,i,n,slice.reference));
   const laplacianLevels=slice.negative_laplacian_segments&&prepareLevels(slice.negative_laplacian_segments,
-    level=>level===0?"#fff0ad":level>0?"#f4a784":"#5cbde2");
+    level=>level===0?"#9a792f":level>0?"#ad634b":"#39747a");
   return {kind:slice.kind,axis:slice.axis,cp_index:slice.cp_index,origin:slice.origin,
           u:slice.u,v:slice.v,span:slice.span,reference:slice.reference,corners,levels,laplacianLevels};
 }
@@ -505,7 +563,8 @@ function initGraph(scene, cps){
   for(const path of paths)
     for(const p of path) radius=Math.max(radius,Math.hypot(...p));
   const slices=(scene.slices||[]).map(slice=>prepareSlice(slice,map));
-  graph={atoms:mappedAtoms,cps:mappedCps,originalCps:cps,paths,lonePairs,radius,slices,
+  graph={atoms:mappedAtoms,cps:mappedCps,originalAtoms:atoms,originalCps:cps,originalPaths:scene.paths,
+         paths,lonePairs,radius,slices,
          camera_axes:scene.camera_axes,slice:null};
   $("slice").replaceChildren($("slice").options[0]);
   let bestSlice="", bestCount=-1;
@@ -581,7 +640,7 @@ function listPoints(cps,interactive){
                        number(cp.rho),number(cp.laplacian)]) row.insertCell().textContent=value;
   }
 }
-function report(result, wfx, job){
+function report(result, wfx, job, geometryGraphAvailable){
   resultUrls.forEach(url=>URL.revokeObjectURL(url));
   resultUrls=[];
   $("result-title").textContent=job.name;
@@ -593,6 +652,8 @@ function report(result, wfx, job){
   $("download-json").hidden=true;
   $("topology").textContent=result.counts_nbrc.join(" / ")+" attractor, bond, ring, cage points · Euler characteristic "+result.euler+
     (result.cp_warning?" · Critical-point search needs review":"");
+  if(job.geometry&&geometryGraphAvailable===false)
+    $("topology").textContent+=" · This loaded WASM module predates interactive geometry graphs; reload the latest page.";
   if(result.graph_status) $("topology").textContent+=" · Bond-path rendering incomplete ("+result.graph_status+")";
   if(result.graph?.lone_pair_status) $("topology").textContent+=" · Lone-pair search incomplete ("+result.graph.lone_pair_status+")";
   if(result.graph?.contour_status) $("topology").textContent+=" · Contour evaluation incomplete ("+result.graph.contour_status+")";
@@ -641,10 +702,12 @@ function begin(job){
       $("status").textContent=message;
       return;
     }
-    report(data.result,data.download,job);
-    $("status").textContent=data.result.cp_warning||job.basins&&data.result.basin_status||data.result.graph_status||data.result.graph?.contour_status||data.result.graph?.lone_pair_status
-      ?"Analysis finished with warnings. See the report."
-      :"Analysis finished.";
+    report(data.result,data.download,job,data.geometryGraphAvailable);
+    $("status").textContent=job.geometry&&data.geometryGraphAvailable===false
+      ?"Numerical analysis finished. Reload the latest page to update its WebAssembly graph support."
+      :data.result.cp_warning||job.basins&&data.result.basin_status||data.result.graph_status||data.result.graph?.contour_status||data.result.graph?.lone_pair_status
+        ?"Analysis finished with warnings. See the report."
+        :"Analysis finished.";
   };
   task.onerror=event=>{
     if(worker!==task) return;
@@ -717,12 +780,15 @@ async function init(){
   const response=await fetch(assetRoot+"wasm/aim.wasm?sha256="+match[1],{integrity});
   if(!response.ok) throw Error("The AIM WebAssembly module could not be loaded");
   module=await WebAssembly.compile(await response.arrayBuffer());
-  if(!WebAssembly.Module.exports(module).some(x=>x.name==="aim_wasm_analyze_wfx_report_progress")){
+  const exports=WebAssembly.Module.exports(module);
+  if(!exports.some(x=>x.name==="aim_wasm_analyze_wfx_report_progress")){
     module=null;
     throw Error("The published module does not support wavefunction reports");
   }
   setBusy(false);
-  $("status").textContent="Ready.";
+  $("status").textContent=exports.some(x=>x.name==="aim_wasm_analyze_geometry_report_to_json")
+    ?"Ready."
+    :"Ready. This cached WASM module predates graph-enabled built-in geometries; reload after the current module is published.";
 }
 init().catch(error=>{$("status").textContent=error.message;});
 </script>

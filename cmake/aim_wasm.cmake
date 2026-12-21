@@ -96,6 +96,9 @@ new Float64Array(mem.buffer, xyzPtr, 6).set([
 const jsonPtr = ex.aim_wasm_analyze_geometry_to_json(2, zPtr, xyzPtr, 0, 1, 1);
 const jsonStr = readCString(jsonPtr);
 ex.aim_wasm_free(jsonPtr);
+const geometryGraphPtr = ex.aim_wasm_analyze_geometry_report_to_json(2, zPtr, xyzPtr, 0, 1, 0, 1);
+const geometryGraphStr = readCString(geometryGraphPtr);
+ex.aim_wasm_free(geometryGraphPtr);
 
 const scenePtr = ex.aim_wasm_scene_from_geometry_json(2, zPtr, xyzPtr, 0, 1);
 const sceneStr = readCString(scenePtr);
@@ -109,12 +112,24 @@ ex.aim_wasm_free(zPtr);
 ex.aim_wasm_free(xyzPtr);
 
 const res = JSON.parse(jsonStr);
+const geometryGraph = JSON.parse(geometryGraphStr);
 const scene = JSON.parse(sceneStr);
 const dfScene = JSON.parse(dfSceneStr);
 console.log(`H2 CPs N,B,R,C=${JSON.stringify(res.counts_nbrc)}, euler=${res.euler}, sum_N=${res.sum_N}, scene_lines=${scene.lines.length}, df_mode=${dfScene.eval_mode}`);
 
 if (res.n_atoms !== 2 || res.counts_nbrc[0] !== 2 || res.counts_nbrc[1] !== 1 || res.euler !== 1) {
   console.error('FAIL: Unexpected H2 Poincare-Hopf topology in aim.wasm');
+  exit(1);
+}
+if (res.graph !== undefined || res.graph_status !== undefined) {
+  console.error('FAIL: Legacy basic geometry report unexpectedly includes graph data');
+  exit(1);
+}
+if (geometryGraph.graph_status !== 0 || !Array.isArray(geometryGraph.graph?.paths) ||
+    geometryGraph.graph.paths.length < 1 || !Array.isArray(geometryGraph.graph?.slices) ||
+    geometryGraph.graph.slices.length < 1 || geometryGraph.graph.contour_status !== 0 ||
+    !geometryGraph.graph.slices.some(slice => slice.segments.length > 0)) {
+  console.error('FAIL: Explicit H2 geometry graph report lacks bond paths or contours');
   exit(1);
 }
 if (!(Math.abs(res.sum_N - 2.0) < 0.05) || scene.lines.length < 2) {
@@ -126,7 +141,7 @@ if (dfScene.eval_mode !== 'df_only' || dfScene.research_grade !== 0 || dfScene.l
   exit(1);
 }
 
-console.log('PASS: aim.wasm H2 topology (3,-3)=2, (3,-1)=1, Poincare-Hopf=1, N=2.0, scene verified in Node WASI.');
+console.log('PASS: aim.wasm H2 topology and basin sum; explicit geometry report has bond paths and plane contours, while the legacy report stays graph-free.');
 
 // Match the browser's absence of filesystem preopens for both upload formats.
 const privateWasi = new WASI({version: 'preview1'});
@@ -210,7 +225,10 @@ for (const path of argv.slice(3).filter(path => path !== k3Path)) {
   assert.ok(augmented.includes('<AIM Critical Points>'));
   assert.equal(augmented.match(/<End of WFX File>/g).length, 1);
   const replay = fx.aim_wasm_analyze_wfx_to_json(wfx, 0);
-  assert.deepEqual(JSON.parse(decode(replay)).counts_nbrc, report.counts_nbrc);
+  const basicReport = JSON.parse(decode(replay));
+  assert.deepEqual(basicReport.counts_nbrc, report.counts_nbrc);
+  assert.equal(basicReport.graph, undefined);
+  assert.equal(basicReport.graph_status, undefined);
   reports.push(report);
   for (const ptr of [replay,wfx,json,out,input]) fx.aim_wasm_free(ptr);
 }
