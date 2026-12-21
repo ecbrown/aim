@@ -103,12 +103,6 @@ static int32_t response_test_workers(void)
     return workers;
 }
 
-static int32_t response_test_outer_workers(int32_t task_count)
-{
-    const int32_t workers = response_test_workers();
-    return workers < task_count ? workers : task_count;
-}
-
 static int copy_wfx_without_basis_shell_archive(const char *input_path, const char *output_path)
 {
     static const char *const tags[] = {
