@@ -415,7 +415,7 @@ static int write_fixture(const char *path, native_mra_fixture_kind kind)
         double coefficients[24u * 27u] = {0.0};
         if (kind == FIXTURE_VALID || kind == FIXTURE_CUSP || kind == FIXTURE_VALUE_JUMP ||
             kind == FIXTURE_GRADIENT_JUMP || kind == FIXTURE_HESSIAN_JUMP || kind == FIXTURE_TINY_LINEAR ||
-            kind == FIXTURE_DEEP_SMOOTH || kind == FIXTURE_CANCELLATION_SMOOTH) {
+            kind == FIXTURE_ZERO_FIELD || kind == FIXTURE_DEEP_SMOOTH || kind == FIXTURE_CANCELLATION_SMOOTH) {
             const double alpha = kind == FIXTURE_TINY_LINEAR ? 0.0 :
                                  kind == FIXTURE_CANCELLATION_SMOOTH ? -1.0e4 : 0.25;
             const double beta = 0.125;
