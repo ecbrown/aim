@@ -3817,16 +3817,13 @@ static int32_t aim_kr_joint_operator_core(
                                                  perturbation_g_re, perturbation_g_im,
                                                  tolerance, field_hamiltonian_re, field_hamiltonian_im);
         if (rc != AIM_OK) goto cleanup;
-        if (aim_kr_group_hamiltonian_defect(n_determinants, group->n_elements, det_group_re, det_group_im,
-                                            field_hamiltonian_re, field_hamiltonian_im) >
-            tolerance * fmax(1.0, aim_kr_max_abs(nd2, field_hamiltonian_re, field_hamiltonian_im)) *
-            (double)(n_determinants + 1)) {
-            const double field_defect = aim_kr_group_hamiltonian_defect(
-                n_determinants, group->n_elements, det_group_re, det_group_im,
-                field_hamiltonian_re, field_hamiltonian_im);
-            const double field_limit = tolerance * fmax(1.0, aim_kr_max_abs(nd2, field_hamiltonian_re,
-                                                                            field_hamiltonian_im)) *
-                                       (double)(n_determinants + 1);
+        const double field_defect = aim_kr_group_hamiltonian_defect(
+            n_determinants, group->n_elements, det_group_re, det_group_im,
+            field_hamiltonian_re, field_hamiltonian_im);
+        const double field_limit = tolerance * fmax(1.0, aim_kr_max_abs(nd2, field_hamiltonian_re,
+                                                                        field_hamiltonian_im)) *
+                                   (double)(n_determinants + 1);
+        if (field_defect > field_limit) {
             AIM_KR_JOINT_DIAG("stage=field_hamiltonian_covariance defect=%.17g limit=%.17g "
                               "n_group=%d n_determinants=%d\n", field_defect, field_limit,
                               group->n_elements, n_determinants);
