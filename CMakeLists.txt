@@ -1295,6 +1295,20 @@ aim_add_c_test_pair(c_integrals_h2p integrals_h2p)
 aim_add_c_test_pair(c_wfn_formats wfn_formats LOCK wfn_formats_scratch)
 aim_add_c_test_pair(c_h5 h5 LOCK h5_scratch)
 aim_add_c_test_pair(c_h5_native_mra h5_native_mra LOCK h5_native_mra_scratch)
+if(AIM_HDF5_FOUND)
+  # Private one-sided native-MRA leaf-jet diagnostics; no public ABI is introduced.
+  add_executable(test_h5_native_mra_incident_c tests/test_h5_native_mra.c)
+  target_link_libraries(test_h5_native_mra_incident_c PRIVATE aim_static)
+  target_include_directories(test_h5_native_mra_incident_c PRIVATE src)
+  target_compile_definitions(test_h5_native_mra_incident_c PRIVATE
+    AIM_HAVE_HDF5=1
+    AIM_NATIVE_MRA_INTERNAL_TEST=1
+    AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+  aim_apply_c_flags(test_h5_native_mra_incident_c FALSE)
+  add_test(NAME c_h5_native_mra_incident COMMAND test_h5_native_mra_incident_c)
+  set_tests_properties(c_h5_native_mra_incident PROPERTIES RESOURCE_LOCK h5_native_mra_scratch)
+endif()
 aim_add_c_test_pair(c_solid_h5 solid_h5 LOCK solid_h5_scratch)
 aim_add_c_test_pair(c_legacy_wall legacy_wall)
 aim_add_c_test_pair(c_observables_aromaticity observables_aromaticity)

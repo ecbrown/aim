@@ -6,6 +6,7 @@
  */
 
 #include "aim_h5_internal.h"
+#include "aim_h5_native_mra_internal.h"
 
 #include <float.h>
 
@@ -147,6 +148,143 @@ static void aim_native_mra_legendre(
     }
 }
 
+static int32_t aim_native_mra_eval_leaf(
+    const aim_native_mra_density *density,
+    const aim_native_mra_node *leaf,
+    const double normalized[3],
+    int32_t deriv_order,
+    aim_native_mra_incident_leaf_jet *jet)
+{
+    if (!density || !leaf || !normalized || !jet) return AIM_ERR_ARG;
+    if (!leaf->has_coefficients || leaf->coefficient_row >= density->n_coeff_nodes) return AIM_ERR_PARSE;
+    const int64_t level = leaf->key[0];
+    if (level < 0 || level > 52 || density->basis_order < 1 || density->basis_order > AIM_NATIVE_MRA_MAX_ORDER)
+        return AIM_ERR_PARSE;
+    const double cell_scale = ldexp(1.0, (int)level);
+    double basis[3][AIM_NATIVE_MRA_MAX_ORDER];
+    double dbasis[3][AIM_NATIVE_MRA_MAX_ORDER];
+    double d2basis[3][AIM_NATIVE_MRA_MAX_ORDER];
+    for (int d = 0; d < 3; ++d) {
+        double u = normalized[d] * cell_scale - (double)leaf->key[d + 1];
+        if (u < 0.0 && u >= -64.0 * DBL_EPSILON) u = 0.0;
+        if (u > 1.0 && u <= 1.0 + 64.0 * DBL_EPSILON) u = 1.0;
+        if (u < 0.0 || u > 1.0) return AIM_ERR_RANGE;
+        const double z = 2.0 * u - 1.0;
+        const double width = density->cell[2 * d + 1] - density->cell[2 * d];
+        const double dz_dx = 2.0 * cell_scale / width;
+        const double scale_factor = sqrt(cell_scale / width);
+        double p[AIM_NATIVE_MRA_MAX_ORDER];
+        double dp[AIM_NATIVE_MRA_MAX_ORDER];
+        double ddp[AIM_NATIVE_MRA_MAX_ORDER];
+        aim_native_mra_legendre(density->basis_order, z, p, dp, ddp);
+        for (int32_t n = 0; n < density->basis_order; ++n) {
+            basis[d][n] = scale_factor * p[n];
+            dbasis[d][n] = scale_factor * dp[n] * dz_dx;
+            d2basis[d][n] = scale_factor * ddp[n] * dz_dx * dz_dx;
+        }
+    }
+
+    double rho = 0.0;
+    double grad[3] = {0.0, 0.0, 0.0};
+    double hess[9] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    const double *coeff = density->coefficients + leaf->coefficient_row * density->coeff_block_size;
+    const int32_t k = density->basis_order;
+    for (int32_t ix = 0; ix < k; ++ix) {
+        for (int32_t iy = 0; iy < k; ++iy) {
+            for (int32_t iz = 0; iz < k; ++iz) {
+                const double c = coeff[((size_t)ix * (size_t)k + (size_t)iy) * (size_t)k + (size_t)iz];
+                const double bx = basis[0][ix];
+                const double by = basis[1][iy];
+                const double bz = basis[2][iz];
+                rho += c * bx * by * bz;
+                if (deriv_order >= 1) {
+                    grad[0] += c * dbasis[0][ix] * by * bz;
+                    grad[1] += c * bx * dbasis[1][iy] * bz;
+                    grad[2] += c * bx * by * dbasis[2][iz];
+                }
+                if (deriv_order >= 2) {
+                    hess[0] += c * d2basis[0][ix] * by * bz;
+                    hess[4] += c * bx * d2basis[1][iy] * bz;
+                    hess[8] += c * bx * by * d2basis[2][iz];
+                    hess[1] += c * dbasis[0][ix] * dbasis[1][iy] * bz;
+                    hess[2] += c * dbasis[0][ix] * by * dbasis[2][iz];
+                    hess[5] += c * bx * dbasis[1][iy] * dbasis[2][iz];
+                }
+            }
+        }
+    }
+    hess[3] = hess[1];
+    hess[6] = hess[2];
+    hess[7] = hess[5];
+    if (!isfinite(rho) || (deriv_order >= 1 && (!isfinite(grad[0]) || !isfinite(grad[1]) || !isfinite(grad[2]))) ||
+        (deriv_order >= 2 && (!isfinite(hess[0]) || !isfinite(hess[1]) || !isfinite(hess[2]) ||
+                              !isfinite(hess[3]) || !isfinite(hess[4]) || !isfinite(hess[5]) ||
+                              !isfinite(hess[6]) || !isfinite(hess[7]) || !isfinite(hess[8])))) return AIM_ERR_RANGE;
+    memset(jet, 0, sizeof(*jet));
+    memcpy(jet->key, leaf->key, sizeof(jet->key));
+    jet->rho = rho;
+    if (deriv_order >= 1) memcpy(jet->grad, grad, sizeof(jet->grad));
+    if (deriv_order >= 2) memcpy(jet->hess, hess, sizeof(jet->hess));
+    return AIM_OK;
+}
+
+int32_t aim_native_mra_density_incident_leaf_jets(
+    const aim_native_mra_density *density,
+    const double xyz_bohr[3],
+    int32_t deriv_order,
+    int32_t capacity,
+    aim_native_mra_incident_leaf_jet *jets_out,
+    int32_t *n_jets_out)
+{
+    if (n_jets_out) *n_jets_out = 0;
+    if (!density || !xyz_bohr || !jets_out || !n_jets_out || capacity < 1 || deriv_order < 0 || deriv_order > 2)
+        return AIM_ERR_ARG;
+
+    double normalized[3];
+    for (int d = 0; d < 3; ++d) {
+        if (!isfinite(xyz_bohr[d])) return AIM_ERR_ARG;
+        const double lo = density->cell[2 * d];
+        const double hi = density->cell[2 * d + 1];
+        if (xyz_bohr[d] < lo || xyz_bohr[d] > hi) return AIM_ERR_RANGE;
+        normalized[d] = (xyz_bohr[d] - lo) / (hi - lo);
+        if (normalized[d] < 0.0) normalized[d] = 0.0;
+        if (normalized[d] > 1.0) normalized[d] = 1.0;
+    }
+
+    aim_native_mra_incident_leaf_jet found[AIM_NATIVE_MRA_MAX_INCIDENT_LEAVES];
+    int32_t count = 0;
+    for (size_t i = 0u; i < density->n_nodes; ++i) {
+        const aim_native_mra_node *leaf = &density->nodes[i];
+        if (!leaf->has_coefficients) continue;
+        const int64_t level = leaf->key[0];
+        if (level < 0 || level > 52) return AIM_ERR_PARSE;
+        int8_t side[3] = {0, 0, 0};
+        int contains = 1;
+        for (int d = 0; d < 3; ++d) {
+            const double scaled = ldexp(normalized[d], (int)level);
+            const double lower = (double)leaf->key[d + 1];
+            const double upper = lower + 1.0;
+            if (scaled < lower || scaled > upper) {
+                contains = 0;
+                break;
+            }
+            if (scaled == lower) side[d] = 1;
+            else if (scaled == upper) side[d] = -1;
+        }
+        if (!contains) continue;
+        if (count >= AIM_NATIVE_MRA_MAX_INCIDENT_LEAVES) return AIM_ERR_PARSE;
+        const int32_t rc = aim_native_mra_eval_leaf(density, leaf, normalized, deriv_order, &found[count]);
+        if (rc != AIM_OK) return rc;
+        memcpy(found[count].side, side, sizeof(side));
+        ++count;
+    }
+    if (count < 1) return AIM_ERR_PARSE;
+    *n_jets_out = count;
+    if (count > capacity) return AIM_ERR_RANGE;
+    memcpy(jets_out, found, (size_t)count * sizeof(*jets_out));
+    return AIM_OK;
+}
+
 int32_t aim_native_mra_density_eval_point(
     const aim_native_mra_density *density,
     const double xyz_bohr[3],
@@ -197,72 +335,12 @@ int32_t aim_native_mra_density_eval_point(
     }
 
     const aim_native_mra_node *leaf = &density->nodes[node_index];
-    if (!leaf->has_coefficients || leaf->coefficient_row == SIZE_MAX) return AIM_ERR_PARSE;
-    double rho = 0.0;
-    double grad[3] = {0.0, 0.0, 0.0};
-    double hess[9] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-    if (leaf->has_coefficients) {
-        const double cell_scale = ldexp(1.0, (int)level);
-        double basis[3][AIM_NATIVE_MRA_MAX_ORDER];
-        double dbasis[3][AIM_NATIVE_MRA_MAX_ORDER];
-        double d2basis[3][AIM_NATIVE_MRA_MAX_ORDER];
-        for (int d = 0; d < 3; ++d) {
-            double u = normalized[d] * cell_scale - (double)leaf->key[d + 1];
-            if (u < 0.0 && u >= -64.0 * DBL_EPSILON) u = 0.0;
-            if (u > 1.0 && u <= 1.0 + 64.0 * DBL_EPSILON) u = 1.0;
-            if (u < 0.0 || u > 1.0) return AIM_ERR_RANGE;
-            const double z = 2.0 * u - 1.0;
-            const double width = density->cell[2 * d + 1] - density->cell[2 * d];
-            const double dz_dx = 2.0 * cell_scale / width;
-            const double scale_factor = sqrt(cell_scale / width);
-            double p[AIM_NATIVE_MRA_MAX_ORDER];
-            double dp[AIM_NATIVE_MRA_MAX_ORDER];
-            double ddp[AIM_NATIVE_MRA_MAX_ORDER];
-            aim_native_mra_legendre(density->basis_order, z, p, dp, ddp);
-            for (int32_t n = 0; n < density->basis_order; ++n) {
-                const double renorm = scale_factor;
-                basis[d][n] = renorm * p[n];
-                dbasis[d][n] = renorm * dp[n] * dz_dx;
-                d2basis[d][n] = renorm * ddp[n] * dz_dx * dz_dx;
-            }
-        }
-        const double *coeff = density->coefficients + leaf->coefficient_row * density->coeff_block_size;
-        const int32_t k = density->basis_order;
-        for (int32_t ix = 0; ix < k; ++ix) {
-            for (int32_t iy = 0; iy < k; ++iy) {
-                for (int32_t iz = 0; iz < k; ++iz) {
-                    const double c = coeff[((size_t)ix * (size_t)k + (size_t)iy) * (size_t)k + (size_t)iz];
-                    const double bx = basis[0][ix];
-                    const double by = basis[1][iy];
-                    const double bz = basis[2][iz];
-                    rho += c * bx * by * bz;
-                    if (deriv_order >= 1) {
-                        grad[0] += c * dbasis[0][ix] * by * bz;
-                        grad[1] += c * bx * dbasis[1][iy] * bz;
-                        grad[2] += c * bx * by * dbasis[2][iz];
-                    }
-                    if (deriv_order >= 2) {
-                        hess[0] += c * d2basis[0][ix] * by * bz;
-                        hess[4] += c * bx * d2basis[1][iy] * bz;
-                        hess[8] += c * bx * by * d2basis[2][iz];
-                        hess[1] += c * dbasis[0][ix] * dbasis[1][iy] * bz;
-                        hess[2] += c * dbasis[0][ix] * by * dbasis[2][iz];
-                        hess[5] += c * bx * dbasis[1][iy] * dbasis[2][iz];
-                    }
-                }
-            }
-        }
-        hess[3] = hess[1];
-        hess[6] = hess[2];
-        hess[7] = hess[5];
-    }
-    if (!isfinite(rho) || (deriv_order >= 1 && (!isfinite(grad[0]) || !isfinite(grad[1]) || !isfinite(grad[2]))) ||
-        (deriv_order >= 2 && (!isfinite(hess[0]) || !isfinite(hess[1]) || !isfinite(hess[2]) ||
-                              !isfinite(hess[3]) || !isfinite(hess[4]) || !isfinite(hess[5]) ||
-                              !isfinite(hess[6]) || !isfinite(hess[7]) || !isfinite(hess[8])))) return AIM_ERR_RANGE;
-    *rho_out = rho;
-    if (deriv_order >= 1) memcpy(grad_out, grad, sizeof(grad));
-    if (deriv_order >= 2) memcpy(hess_out, hess, sizeof(hess));
+    aim_native_mra_incident_leaf_jet jet;
+    const int32_t jet_rc = aim_native_mra_eval_leaf(density, leaf, normalized, deriv_order, &jet);
+    if (jet_rc != AIM_OK) return jet_rc;
+    *rho_out = jet.rho;
+    if (deriv_order >= 1) memcpy(grad_out, jet.grad, sizeof(jet.grad));
+    if (deriv_order >= 2) memcpy(hess_out, jet.hess, sizeof(jet.hess));
     return AIM_OK;
 }
 

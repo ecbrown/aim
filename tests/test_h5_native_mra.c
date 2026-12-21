@@ -7,6 +7,11 @@
 
 #include "aim.h"
 
+#ifdef AIM_NATIVE_MRA_INTERNAL_TEST
+#include "aim_h5_native_mra_internal.h"
+#endif
+
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +22,7 @@
 
 typedef enum native_mra_fixture_kind {
     FIXTURE_VALID = 0,
+    FIXTURE_CUSP,
     FIXTURE_DUPLICATE_KEY,
     FIXTURE_DUPLICATE_COEFF_MAP,
     FIXTURE_EMPTY_LEAF,
@@ -47,6 +53,31 @@ static void fill_quadratic_coefficients(double *coefficients, const int64_t key[
         const size_t linear_index = d == 0 ? 9u : (d == 1 ? 3u : 1u);
         const size_t quadratic_index = d == 0 ? 18u : (d == 1 ? 6u : 2u);
         coefficients[linear_index] = -alpha * delta[d] * width_5_2 / sqrt(3.0);
+        coefficients[quadratic_index] = -alpha * width_7_2 * sqrt(5.0) / 30.0;
+    }
+}
+
+static void fill_piecewise_cusp_coefficients(
+    double *coefficients, const int64_t key[4], double alpha, double beta)
+{
+    const double width = ldexp(1.0, -(int)key[0]);
+    const double width_3_2 = width * sqrt(width);
+    const double width_5_2 = width * width * sqrt(width);
+    const double width_7_2 = width * width * width * sqrt(width);
+    double delta[3];
+    double mean_square = 0.0;
+    double cusp_mean = 0.0;
+    for (int d = 0; d < 3; ++d) {
+        delta[d] = ((double)key[d + 1] + 0.5) * width - 0.5;
+        mean_square += delta[d] * delta[d] + width * width / 12.0;
+        cusp_mean += fabs(delta[d]);
+    }
+    coefficients[0] = width_3_2 * (2.0 - beta * cusp_mean - alpha * mean_square);
+    for (int d = 0; d < 3; ++d) {
+        const size_t linear_index = d == 0 ? 9u : (d == 1 ? 3u : 1u);
+        const size_t quadratic_index = d == 0 ? 18u : (d == 1 ? 6u : 2u);
+        const double slope = -beta * (delta[d] < 0.0 ? -1.0 : 1.0) - 2.0 * alpha * delta[d];
+        coefficients[linear_index] = slope * width_5_2 / (2.0 * sqrt(3.0));
         coefficients[quadratic_index] = -alpha * width_7_2 * sqrt(5.0) / 30.0;
     }
 }
@@ -285,7 +316,7 @@ static int write_fixture(const char *path, native_mra_fixture_kind kind)
                     map[node - 1u] = (int64_t)node;
                 }
             }
-        } else if (kind == FIXTURE_VALID || kind == FIXTURE_DUPLICATE_COEFF_MAP) {
+        } else if (kind == FIXTURE_VALID || kind == FIXTURE_CUSP || kind == FIXTURE_DUPLICATE_COEFF_MAP) {
             n_nodes = 17u;
             n_coeff = 15u;
             flags[0] = 1u;
@@ -331,12 +362,16 @@ static int write_fixture(const char *path, native_mra_fixture_kind kind)
         if (!put_array(density, "node_flags", H5T_STD_U8LE, H5T_NATIVE_UINT8, 2, flag_dims, flags) ||
             !put_array(density, "coeff_node_index", H5T_STD_I64LE, H5T_NATIVE_INT64, 1, map_dims, map)) goto done;
         double coefficients[16u * 27u] = {0.0};
-        if (kind == FIXTURE_VALID) {
+        if (kind == FIXTURE_VALID || kind == FIXTURE_CUSP) {
             const double alpha = 0.25;
+            const double beta = 0.125;
             for (size_t row = 0u; row < n_coeff; ++row) {
                 const size_t node = (size_t)map[row];
                 double *co = coefficients + row * 27u;
-                fill_quadratic_coefficients(co, keys + 4u * node, alpha);
+                if (kind == FIXTURE_CUSP)
+                    fill_piecewise_cusp_coefficients(co, keys + 4u * node, alpha, beta);
+                else
+                    fill_quadratic_coefficients(co, keys + 4u * node, alpha);
             }
         } else {
             coefficients[0] = 2.0 - 0.25 / 4.0;
@@ -399,6 +434,367 @@ static int check_quadratic_value(const aim_native_mra_density *density, const do
     return 1;
 }
 
+#ifdef AIM_NATIVE_MRA_INTERNAL_TEST
+typedef struct expected_incident_leaf {
+    int64_t key[4];
+    int8_t side[3];
+} expected_incident_leaf;
+
+static int check_smooth_incident_case(
+    const aim_native_mra_density *density,
+    const double xyz[3],
+    const expected_incident_leaf *expected,
+    int32_t expected_count,
+    const char *name)
+{
+    aim_native_mra_incident_leaf_jet jets[AIM_NATIVE_MRA_MAX_INCIDENT_LEAVES];
+    int32_t count = 0;
+    const int32_t rc = aim_native_mra_density_incident_leaf_jets(
+        density, xyz, 2, AIM_NATIVE_MRA_MAX_INCIDENT_LEAVES, jets, &count);
+    if (rc != AIM_OK || count != expected_count) {
+        fprintf(stderr, "%s incident enumeration rc=%d count=%d expected=%d\n", name, rc, count, expected_count);
+        return 0;
+    }
+    const double dx = xyz[0] - 0.5;
+    const double dy = xyz[1] - 0.5;
+    const double dz = xyz[2] - 0.5;
+    const double expected_rho = 2.0 - 0.25 * (dx * dx + dy * dy + dz * dz);
+    const double expected_grad[3] = {-0.5 * dx, -0.5 * dy, -0.5 * dz};
+    const double expected_hess[9] = {-0.5, 0.0, 0.0, 0.0, -0.5, 0.0, 0.0, 0.0, -0.5};
+    for (int32_t i = 0; i < count; ++i) {
+        if (memcmp(jets[i].key, expected[i].key, sizeof(jets[i].key)) != 0 ||
+            memcmp(jets[i].side, expected[i].side, sizeof(jets[i].side)) != 0 ||
+            !close_enough(jets[i].rho, expected_rho, 8.0e-13)) {
+            fprintf(stderr, "%s incident key/side/value mismatch at row %d\n", name, i);
+            return 0;
+        }
+        for (size_t d = 0u; d < 3u; ++d) {
+            if (!close_enough(jets[i].grad[d], expected_grad[d], 8.0e-13)) {
+                fprintf(stderr, "%s one-sided gradient mismatch at row %d axis %zu\n", name, i, d);
+                return 0;
+            }
+        }
+        for (size_t d = 0u; d < 9u; ++d) {
+            if (!close_enough(jets[i].hess[d], expected_hess[d], 2.0e-12)) {
+                fprintf(stderr, "%s one-sided Hessian mismatch at row %d component %zu\n", name, i, d);
+                return 0;
+            }
+        }
+    }
+
+    double rho = 0.0;
+    double grad[3] = {0.0, 0.0, 0.0};
+    double hess[9] = {0.0};
+    if (aim_native_mra_density_eval_point(density, xyz, 2, &rho, grad, hess) != AIM_OK ||
+        !close_enough(rho, expected_rho, 8.0e-13)) {
+        fprintf(stderr, "%s ordinary positive-side evaluator changed at interface\n", name);
+        return 0;
+    }
+    for (size_t d = 0u; d < 3u; ++d)
+        if (!close_enough(grad[d], expected_grad[d], 8.0e-13)) return 0;
+    for (size_t d = 0u; d < 9u; ++d)
+        if (!close_enough(hess[d], expected_hess[d], 2.0e-12)) return 0;
+    return 1;
+}
+
+static int run_smooth_incident_checks(const aim_native_mra_density *density)
+{
+    static const expected_incident_leaf center[] = {
+        {{1, 0, 0, 1}, {-1, -1, 1}}, {{1, 0, 1, 0}, {-1, 1, -1}},
+        {{1, 0, 1, 1}, {-1, 1, 1}}, {{1, 1, 0, 0}, {1, -1, -1}},
+        {{1, 1, 0, 1}, {1, -1, 1}}, {{1, 1, 1, 0}, {1, 1, -1}},
+        {{1, 1, 1, 1}, {1, 1, 1}}, {{2, 1, 1, 1}, {-1, -1, -1}}
+    };
+    static const expected_incident_leaf face[] = {
+        {{1, 1, 0, 0}, {1, 0, 0}}, {{2, 1, 0, 0}, {1, 0, 0}}
+    };
+    static const expected_incident_leaf hanging_subface[] = {
+        {{1, 1, 0, 0}, {1, 0, 0}}, {{2, 1, 0, 0}, {1, -1, 0}},
+        {{2, 1, 1, 0}, {1, 1, 0}}
+    };
+    static const expected_incident_leaf edge[] = {
+        {{1, 0, 1, 0}, {-1, 1, 0}}, {{1, 1, 0, 0}, {1, -1, 0}},
+        {{1, 1, 1, 0}, {1, 1, 0}}, {{2, 1, 1, 0}, {1, -1, 0}}
+    };
+    static const expected_incident_leaf lower_corner[] = {{{2, 0, 0, 0}, {1, 1, 1}}};
+    static const expected_incident_leaf upper_corner[] = {{{1, 1, 1, 1}, {-1, -1, -1}}};
+    const double center_xyz[3] = {0.5, 0.5, 0.5};
+    const double face_xyz[3] = {0.5, 0.125, 0.125};
+    const double hanging_xyz[3] = {0.5, 0.25, 0.125};
+    const double edge_xyz[3] = {0.5, 0.5, 0.125};
+    const double lower_xyz[3] = {0.0, 0.0, 0.0};
+    const double upper_xyz[3] = {1.0, 1.0, 1.0};
+    if (!check_smooth_incident_case(density, center_xyz, center, 8, "mixed-depth vertex") ||
+        !check_smooth_incident_case(density, face_xyz, face, 2, "mixed-depth face") ||
+        !check_smooth_incident_case(density, hanging_xyz, hanging_subface, 3, "hanging subface") ||
+        !check_smooth_incident_case(density, edge_xyz, edge, 4, "mixed-depth edge") ||
+        !check_smooth_incident_case(density, lower_xyz, lower_corner, 1, "closed lower boundary") ||
+        !check_smooth_incident_case(density, upper_xyz, upper_corner, 1, "closed upper boundary")) return 0;
+
+    aim_native_mra_incident_leaf_jet one[AIM_NATIVE_MRA_MAX_INCIDENT_LEAVES];
+    int32_t count = 0;
+    if (aim_native_mra_density_incident_leaf_jets(density, center_xyz, 2, 1, one, &count) != AIM_ERR_RANGE ||
+        count != 8) {
+        fprintf(stderr, "incident capacity preflight did not report the required count\n");
+        return 0;
+    }
+    return 1;
+}
+
+static int run_piecewise_cusp_fixture(const char *path)
+{
+    static const expected_incident_leaf expected[] = {
+        {{1, 0, 0, 1}, {-1, -1, 1}}, {{1, 0, 1, 0}, {-1, 1, -1}},
+        {{1, 0, 1, 1}, {-1, 1, 1}}, {{1, 1, 0, 0}, {1, -1, -1}},
+        {{1, 1, 0, 1}, {1, -1, 1}}, {{1, 1, 1, 0}, {1, 1, -1}},
+        {{1, 1, 1, 1}, {1, 1, 1}}, {{2, 1, 1, 1}, {-1, -1, -1}}
+    };
+    if (!write_fixture(path, FIXTURE_CUSP)) return 0;
+    int32_t status = AIM_ERR_PARSE;
+    aim_native_mra_density *density = aim_h5_load_native_mra_density(path, 0, &status);
+    if (!density || status != AIM_OK) {
+        fprintf(stderr, "piecewise cusp fixture did not load: %d\n", status);
+        aim_native_mra_density_destroy(density);
+        return 0;
+    }
+
+    aim_native_mra_incident_leaf_jet jets[AIM_NATIVE_MRA_MAX_INCIDENT_LEAVES];
+    const double origin[3] = {0.5, 0.5, 0.5};
+    int32_t count = 0;
+    const int32_t rc = aim_native_mra_density_incident_leaf_jets(
+        density, origin, 2, AIM_NATIVE_MRA_MAX_INCIDENT_LEAVES, jets, &count);
+    double min_grad[3] = {DBL_MAX, DBL_MAX, DBL_MAX};
+    double max_grad[3] = {-DBL_MAX, -DBL_MAX, -DBL_MAX};
+    double min_rho = DBL_MAX;
+    double max_rho = -DBL_MAX;
+    if (rc != AIM_OK || count != 8) {
+        fprintf(stderr, "piecewise cusp incident enumeration rc=%d count=%d\n", rc, count);
+        aim_native_mra_density_destroy(density);
+        return 0;
+    }
+    for (int32_t i = 0; i < count; ++i) {
+        if (memcmp(jets[i].key, expected[i].key, sizeof(jets[i].key)) != 0 ||
+            memcmp(jets[i].side, expected[i].side, sizeof(jets[i].side)) != 0) {
+            fprintf(stderr, "piecewise cusp incident key/side mismatch at row=%d\n", i);
+            aim_native_mra_density_destroy(density);
+            return 0;
+        }
+        const double width = ldexp(1.0, -(int)jets[i].key[0]);
+        for (int d = 0; d < 3; ++d) {
+            const double delta = ((double)jets[i].key[d + 1] + 0.5) * width - 0.5;
+            const double sign = delta < 0.0 ? -1.0 : 1.0;
+            const double expected_grad = -0.125 * sign - 0.5 * delta;
+            if (!close_enough(jets[i].grad[d], expected_grad, 1.0e-12)) {
+                fprintf(stderr, "piecewise cusp analytic one-sided gradient mismatch row=%d axis=%d\n", i, d);
+                aim_native_mra_density_destroy(density);
+                return 0;
+            }
+            if (jets[i].grad[d] < min_grad[d]) min_grad[d] = jets[i].grad[d];
+            if (jets[i].grad[d] > max_grad[d]) max_grad[d] = jets[i].grad[d];
+        }
+        const double expected_hess[9] = {-0.5, 0.0, 0.0, 0.0, -0.5, 0.0, 0.0, 0.0, -0.5};
+        for (size_t d = 0u; d < 9u; ++d) {
+            if (!close_enough(jets[i].hess[d], expected_hess[d], 2.0e-12)) {
+                fprintf(stderr, "piecewise cusp analytic one-sided Hessian mismatch row=%d component=%zu\n",
+                        i, d);
+                aim_native_mra_density_destroy(density);
+                return 0;
+            }
+        }
+        if (!close_enough(jets[i].rho, 2.0, 1.0e-12)) {
+            fprintf(stderr, "piecewise cusp fixture is not value-continuous at the vertex\n");
+            aim_native_mra_density_destroy(density);
+            return 0;
+        }
+        if (jets[i].rho < min_rho) min_rho = jets[i].rho;
+        if (jets[i].rho > max_rho) max_rho = jets[i].rho;
+    }
+    if (max_rho - min_rho > 1.0e-12 || max_grad[0] - min_grad[0] < 0.49 ||
+        max_grad[1] - min_grad[1] < 0.49 || max_grad[2] - min_grad[2] < 0.49) {
+        fprintf(stderr, "piecewise cusp did not produce a common value and distinct one-sided gradients\n");
+        aim_native_mra_density_destroy(density);
+        return 0;
+    }
+    double ordinary_rho = 0.0;
+    double ordinary_grad[3] = {0.0, 0.0, 0.0};
+    double ordinary_hess[9] = {0.0};
+    if (aim_native_mra_density_eval_point(density, origin, 2, &ordinary_rho, ordinary_grad, ordinary_hess) != AIM_OK ||
+        !close_enough(ordinary_rho, 2.0, 1.0e-12) || !close_enough(ordinary_grad[0], -0.25, 1.0e-12) ||
+        !close_enough(ordinary_grad[1], -0.25, 1.0e-12) || !close_enough(ordinary_grad[2], -0.25, 1.0e-12)) {
+        fprintf(stderr, "ordinary positive-side cusp evaluator no longer chooses the high-side leaf\n");
+        aim_native_mra_density_destroy(density);
+        return 0;
+    }
+    printf("piecewise cusp witness: incident=%d rho_spread=%.3e gradient_spread=(%.6g,%.6g,%.6g); "
+           "smooth C1 classification refused\n",
+           count, max_rho - min_rho, max_grad[0] - min_grad[0], max_grad[1] - min_grad[1],
+           max_grad[2] - min_grad[2]);
+    aim_native_mra_density_destroy(density);
+    return 1;
+}
+
+static int run_native_mra_incident_probe(const char *path)
+{
+    /* Independent 192-bit endpoint limits from the exact archive and its coefficient oracle.
+     * The opt-in caller must verify the named input SHA before invocation. max_abs_terms comes from
+     * the independent coefficient oracle; 2048*DBL_EPSILON bounds the fixed 512-term contraction. */
+    static const struct {
+        int64_t key[4];
+        int8_t side[3];
+        double jet[10]; /* rho, gx, gy, gz, xx, xy, xz, yy, yz, zz */
+    } expected[8] = {
+        {{12, 2047, 2047, 2047}, {-1, -1, -1},
+         {3.5922263907568171, 8.0064593909364105, 8.006459390920276, 8.0064593909143051,
+          -5418.6227918332982, 4936.5121902826472, 4936.5121902808655, -5418.622791855997,
+          4936.5121902476063, -5418.6227918649736}},
+        {{12, 2047, 2047, 2048}, {-1, -1, 1},
+         {3.5922263907568457, 8.0064593909680741, 8.0064593909714476, -8.0064593909878804,
+          -5418.6227918141844, 4936.5121903485294, -4936.5121903551785, -5418.6227918092361,
+          -4936.5121903719373, -5418.6227917895924}},
+        {{12, 2047, 2048, 2047}, {-1, 1, -1},
+         {3.5922263907567967, 8.0064593909218621, -8.0064593909237708, 8.0064593909490638,
+          -5418.6227918580995, -4936.5121902519358, 4936.5121902862141, -5418.6227918486963,
+          -4936.5121902943636, -5418.6227918219243}},
+        {{12, 2047, 2048, 2048}, {-1, 1, 1},
+         {3.5922263907567997, 8.0064593909162059, -8.0064593909378291, -8.006459390952112,
+          -5418.6227918625635, -4936.512190247689, -4936.5121902650094, -5418.6227918344226,
+          4936.512190282529, -5418.6227918185222}},
+        {{12, 2048, 2047, 2047}, {1, -1, -1},
+         {3.5922263907568111, -8.006459390936106, 8.0064593909407457, 8.0064593909405543,
+          -5418.6227918432676, -4936.5121902833389, -4936.512190300117, -5418.6227918351527,
+          4936.5121902901678, -5418.6227918311427}},
+        {{12, 2048, 2047, 2048}, {1, -1, 1},
+         {3.5922263907568402, -8.006459390971554, 8.0064593909625638, -8.0064593909740346,
+          -5418.6227918024882, -4936.5121903198338, 4936.5121903323984, -5418.6227918169935,
+          -4936.5121903087491, -5418.6227917989583}},
+        {{12, 2048, 2048, 2047}, {1, 1, -1},
+         {3.5922263907567896, -8.0064593909051273, -8.0064593909052124, 8.0064593909207542,
+          -5418.6227918724479, 4936.5121902061548, -4936.5121902631513, -5418.6227918697338,
+          -4936.5121902496971, -5418.6227918506915}},
+        {{12, 2048, 2048, 2048}, {1, 1, 1},
+         {3.5922263907567966, -8.0064593909485848, -8.006459390930492, -8.0064593909574002,
+          -5418.6227918154576, 4936.5121902918909, 4936.5121902957143, -5418.6227918396722,
+          4936.5121902972611, -5418.6227918193134}}
+    };
+    static const double max_abs_terms[10] = {
+        3.837488112615469, 67.538650770347778, 67.538650770375166, 67.538650770375166,
+        20733.540174827616, 18470.367450073287, 18470.367450069415,
+        20733.540174862488, 18470.367450072545, 20733.540174822766
+    };
+    int32_t status = AIM_ERR_PARSE;
+    aim_native_mra_density *density = aim_h5_load_native_mra_density(path, 0, &status);
+    if (!density || status != AIM_OK) {
+        fprintf(stderr, "native MRA incident probe load failed: status=%d path=%s\n", status, path);
+        aim_native_mra_density_destroy(density);
+        return 1;
+    }
+    aim_native_mra_density_info info;
+    aim_native_mra_incident_leaf_jet jets[AIM_NATIVE_MRA_MAX_INCIDENT_LEAVES];
+    const double origin[3] = {0.0, 0.0, 0.0};
+    int32_t count = 0;
+    if (aim_native_mra_density_get_info(density, &info) != AIM_OK || info.state_id != 0 ||
+        info.basis_order != 8 || info.n_nodes != 713 || info.n_coeff_nodes != 624 ||
+        info.mra_threshold != 1.0e-6 || info.cell_bohr[0] != -50.0 || info.cell_bohr[1] != 50.0 ||
+        info.cell_bohr[2] != -50.0 || info.cell_bohr[3] != 50.0 ||
+        info.cell_bohr[4] != -50.0 || info.cell_bohr[5] != 50.0 ||
+        aim_native_mra_density_incident_leaf_jets(
+            density, origin, 2, AIM_NATIVE_MRA_MAX_INCIDENT_LEAVES, jets, &count) != AIM_OK || count != 8) {
+        fprintf(stderr, "native MRA archive metadata or origin incident count mismatch: count=%d\n", count);
+        aim_native_mra_density_destroy(density);
+        return 1;
+    }
+    for (size_t i = 0u; i < 6u; ++i) {
+        if (info.boundary_condition_codes[i] != 2) {
+            fprintf(stderr, "native MRA He archive boundary code mismatch at face %zu\n", i);
+            aim_native_mra_density_destroy(density);
+            return 1;
+        }
+    }
+    double rho_min = DBL_MAX;
+    double rho_max = -DBL_MAX;
+    double grad_min[3] = {DBL_MAX, DBL_MAX, DBL_MAX};
+    double grad_max[3] = {-DBL_MAX, -DBL_MAX, -DBL_MAX};
+    for (int32_t i = 0; i < count; ++i) {
+        double actual[10] = {jets[i].rho, jets[i].grad[0], jets[i].grad[1], jets[i].grad[2],
+                             jets[i].hess[0], jets[i].hess[1], jets[i].hess[2], jets[i].hess[4],
+                             jets[i].hess[5], jets[i].hess[8]};
+        if (memcmp(jets[i].key, expected[i].key, sizeof(jets[i].key)) != 0 ||
+            memcmp(jets[i].side, expected[i].side, sizeof(jets[i].side)) != 0) {
+            fprintf(stderr, "native MRA incident key or side differs from oracle row %d\n", i);
+            aim_native_mra_density_destroy(density);
+            return 1;
+        }
+        for (size_t j = 0u; j < 10u; ++j) {
+            const double tol = 2048.0 * DBL_EPSILON * max_abs_terms[j] + 8.0 * DBL_MIN;
+            if (!isfinite(actual[j]) || fabs(actual[j] - expected[i].jet[j]) > tol) {
+                fprintf(stderr, "native MRA incident oracle mismatch row=%d component=%zu actual=%.17g "
+                                "expected=%.17g tolerance=%.3e\n",
+                        i, j, actual[j], expected[i].jet[j], tol);
+                aim_native_mra_density_destroy(density);
+                return 1;
+            }
+        }
+        if (jets[i].rho < rho_min) rho_min = jets[i].rho;
+        if (jets[i].rho > rho_max) rho_max = jets[i].rho;
+        for (size_t d = 0u; d < 3u; ++d) {
+            if (jets[i].grad[d] < grad_min[d]) grad_min[d] = jets[i].grad[d];
+            if (jets[i].grad[d] > grad_max[d]) grad_max[d] = jets[i].grad[d];
+        }
+    }
+    double selected_rho = 0.0;
+    double selected_grad[3] = {0.0, 0.0, 0.0};
+    double selected_hess[9] = {0.0};
+    if (aim_native_mra_density_eval_point(density, origin, 2, &selected_rho, selected_grad, selected_hess) != AIM_OK ||
+        !close_enough(selected_rho, expected[7].jet[0],
+                      2048.0 * DBL_EPSILON * max_abs_terms[0] + 8.0 * DBL_MIN)) {
+        fprintf(stderr, "native MRA ordinary evaluator did not select the expected positive-side origin leaf\n");
+        aim_native_mra_density_destroy(density);
+        return 1;
+    }
+    for (size_t d = 0u; d < 3u; ++d) {
+        if (!close_enough(selected_grad[d], expected[7].jet[d + 1u],
+                          2048.0 * DBL_EPSILON * max_abs_terms[d + 1u] + 8.0 * DBL_MIN)) {
+            fprintf(stderr, "native MRA ordinary origin gradient differs from positive-side oracle\n");
+            aim_native_mra_density_destroy(density);
+            return 1;
+        }
+    }
+    const double selected_unique_hess[6] = {
+        selected_hess[0], selected_hess[1], selected_hess[2],
+        selected_hess[4], selected_hess[5], selected_hess[8]
+    };
+    for (size_t d = 0u; d < 6u; ++d) {
+        const double tol = 2048.0 * DBL_EPSILON * max_abs_terms[d + 4u] + 8.0 * DBL_MIN;
+        if (!close_enough(selected_unique_hess[d], expected[7].jet[d + 4u], tol)) {
+            fprintf(stderr, "native MRA ordinary origin Hessian differs from positive-side oracle component=%zu\n", d);
+            aim_native_mra_density_destroy(density);
+            return 1;
+        }
+    }
+    printf("native MRA incident diagnostic: state=%lld basis_order=%d nodes=%lld coefficient_nodes=%lld "
+           "threshold=%.17g leaves=%d expected_input_sha256=f94c5cce488170905ac190646468ec8e01cd7f3aa8e84481a0366f34352f73f1 "
+           "oracle_sha256=6fcaddc8cf054af395c17bacca6ac96524b5186b1d5e345563784a5056d27feb "
+           "limits_sha256=4bf23e1a64cf6b752f763a5ab9e0a6534497d9b242967ad232634d0030017497\n",
+           (long long)info.state_id, info.basis_order, (long long)info.n_nodes,
+           (long long)info.n_coeff_nodes, info.mra_threshold, count);
+    printf("origin density spread=%.17g gradient spread=(%.17g,%.17g,%.17g); selected positive-side="
+           "(%.17g,%.17g,%.17g)\n",
+           rho_max - rho_min, grad_max[0] - grad_min[0], grad_max[1] - grad_min[1],
+           grad_max[2] - grad_min[2], selected_grad[0], selected_grad[1], selected_grad[2]);
+    printf("side convention: +1 lower face, -1 upper face, 0 interior; Hessian columns xx,xy,xz,yy,yz,zz\n");
+    for (int32_t i = 0; i < count; ++i) {
+        printf("leaf level=%lld tx=%lld ty=%lld tz=%lld side=(%d,%d,%d) rho=%.17g "
+               "grad=(%.17g,%.17g,%.17g) hess=(%.17g,%.17g,%.17g,%.17g,%.17g,%.17g)\n",
+               (long long)jets[i].key[0], (long long)jets[i].key[1], (long long)jets[i].key[2],
+               (long long)jets[i].key[3], (int)jets[i].side[0], (int)jets[i].side[1], (int)jets[i].side[2],
+               jets[i].rho, jets[i].grad[0], jets[i].grad[1], jets[i].grad[2], jets[i].hess[0],
+               jets[i].hess[1], jets[i].hess[2], jets[i].hess[4], jets[i].hess[5], jets[i].hess[8]);
+    }
+    aim_native_mra_density_destroy(density);
+    return 0;
+}
+#endif
+
 static int run_valid_fixture(const char *path)
 {
     if (!write_fixture(path, FIXTURE_VALID)) return 1;
@@ -432,6 +828,12 @@ static int run_valid_fixture(const char *path)
         aim_native_mra_density_destroy(density);
         return 1;
     }
+#ifdef AIM_NATIVE_MRA_INTERNAL_TEST
+    if (!run_smooth_incident_checks(density)) {
+        aim_native_mra_density_destroy(density);
+        return 1;
+    }
+#endif
     const double *xyz = probes[0];
     const double dx = xyz[0] - 0.5;
     const double dy = xyz[1] - 0.5;
@@ -489,6 +891,15 @@ static int run_valid_fixture(const char *path)
         fprintf(stderr, "native MRA bounded source search mismatch: rc=%d n=%d\n", cp_rc, report.n_found);
         return 1;
     }
+#ifdef AIM_NATIVE_MRA_INTERNAL_TEST
+    char cusp_path[1024];
+    (void)snprintf(cusp_path, sizeof(cusp_path), "%s/test_h5_native_mra_piecewise_cusp.aimh5", AIM_BINARY_DIR);
+    if (!run_piecewise_cusp_fixture(cusp_path)) {
+        (void)remove(cusp_path);
+        return 1;
+    }
+    (void)remove(cusp_path);
+#endif
     status = AIM_OK;
     density = aim_h5_load_native_mra_density(path, 7, &status);
     if (density || status != AIM_ERR_UNSUPPORTED) {
@@ -606,8 +1017,16 @@ int main(int argc, char **argv)
 #endif
     if (argc == 3 && strcmp(argv[1], "--writer-probe") == 0)
         return run_writer_artifact_probe(argv[2]);
+#ifdef AIM_NATIVE_MRA_INTERNAL_TEST
+    if (argc == 3 && strcmp(argv[1], "--incident-origin") == 0)
+        return run_native_mra_incident_probe(argv[2]);
+#endif
     if (argc != 1) {
-        fprintf(stderr, "usage: %s [--writer-probe ARTIFACT.aimh5]\n", argv[0]);
+        fprintf(stderr, "usage: %s [--writer-probe ARTIFACT.aimh5]", argv[0]);
+#ifdef AIM_NATIVE_MRA_INTERNAL_TEST
+        fprintf(stderr, " [--incident-origin NATIVE.aimh5]");
+#endif
+        fputc('\n', stderr);
         return 2;
     }
     char path[1024];
