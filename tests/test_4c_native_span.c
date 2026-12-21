@@ -82,6 +82,45 @@ static void check_dyall_v2z_registry(void)
     }
 }
 
+static void check_dyall_v2z_neo_dense_refusal(void)
+{
+    static const double charges[2] = {118.0, 1.0};
+    static const double xyz[6] = {0.0, 0.0, -2.0, 0.0, 0.0, 2.0};
+    static const double neo_mass[1] = {AIM_M_PROTON_AU};
+    static const double fci_masses[2] = {294.0 * AIM_M_PROTON_AU, AIM_M_PROTON_AU};
+    static const int32_t quantum_h = 1;
+    aim_neo_hf_result neo_hf = {0};
+    const int32_t neo_hf_rc = aim_run_neo_hf(NULL, 2, charges, xyz, 118, 1, &quantum_h, neo_mass,
+                                               "Dyall-v2z", "prot-sp", &neo_hf);
+    CHECK(neo_hf_rc == AIM_ERR_UNSUPPORTED && isnan(neo_hf.energy_ha) && neo_hf.electron_nao == 0,
+          "high-Z Dyall v2z NEO-HF refuses before dense pair-integral construction (status %d)",
+          (int)neo_hf_rc);
+
+    aim_fci_config cfg;
+    aim_fci_config_default(&cfg);
+    cfg.basis_name = "dyall.v2z";
+    cfg.neo_basis_name = "prot-sp";
+    cfg.net_charge = 118;
+    cfg.multiplicity = 2;
+    cfg.n_roots = 1;
+    cfg.enable_neo_fci = 1;
+    aim_fci_result fci = {0};
+    const int32_t fci_rc = aim_run_fci(NULL, 2, charges, fci_masses, xyz, &cfg, &fci);
+    CHECK(fci_rc == AIM_ERR_UNSUPPORTED && fci.root_wfn == NULL && fci.n_roots == 0,
+          "high-Z Dyall v2z NEO-FCI refuses before dense mixed-integral construction (status %d)",
+          (int)fci_rc);
+    aim_fci_result_free(&fci);
+
+    cfg.net_charge = 117;
+    cfg.enable_neo_fci = 0;
+    fci = (aim_fci_result){0};
+    const int32_t dense_fci_rc = aim_run_fci(NULL, 2, charges, fci_masses, xyz, &cfg, &fci);
+    CHECK(dense_fci_rc == AIM_ERR_UNSUPPORTED && fci.root_wfn == NULL && fci.n_roots == 0,
+          "high-Z Dyall v2z multielectron FCI refuses before dense AO ERI allocation (status %d)",
+          (int)dense_fci_rc);
+    aim_fci_result_free(&fci);
+}
+
 typedef struct native_ref_primitive {
     aim_prim_term term;
     int32_t source;
@@ -439,6 +478,7 @@ int main(void)
     static const double zeta_h[1] = {2.0}, zeta_he[1] = {4.0}, zeta_h2p[2] = {2.0, 2.0};
     double point = NAN, finite = NAN;
     check_dyall_v2z_registry();
+    check_dyall_v2z_neo_dense_refusal();
     CHECK(run_case("H point", 1, z_h, xyz_atom, NULL, 1, 0, &point), "H point control");
     CHECK(run_case("H Gaussian", 1, z_h, xyz_atom, zeta_h, 1, 0, &finite), "H finite Gaussian control");
     CHECK(fabs(point - finite) > 1e-10, "H finite Gaussian nucleus changes the one-body energy");

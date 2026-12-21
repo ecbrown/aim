@@ -557,10 +557,28 @@ static void aim_fci_sl_add(aim_fci_shell_list *sl, int32_t atom, int32_t l, int3
     sl->nao += 2 * l + 1;
 }
 
+static int aim_fci_basis_is_dyall_v2z(const char *name)
+{
+    return name && (aim_fci_streq_ci(name, "dyall-v2z") || aim_fci_streq_ci(name, "dyall.v2z"));
+}
+
+/* Dense four-index integral paths retain the pre-Dyall element domain until
+ * they have bounded or factorized storage. A one-electron ordinary FCI path
+ * does not build an ERI tensor and can still use high-Z Dyall bases. */
+static int32_t aim_fci_dense_pair_basis_check(int32_t n_atoms, const double *Z, const char *name,
+                                               int32_t needs_dense_pair_tensor)
+{
+    if (!needs_dense_pair_tensor || !aim_fci_basis_is_dyall_v2z(name)) return AIM_OK;
+    for (int32_t atom = 0; atom < n_atoms; ++atom) {
+        if (Z[atom] > 10.0) return AIM_ERR_UNSUPPORTED;
+    }
+    return AIM_OK;
+}
+
 static const aim_fci_basis_range *aim_fci_basis_find(const char *name, double z)
 {
     if (!name || !*name) name = "cc-pvdz";
-    if (aim_fci_streq_ci(name, "dyall-v2z") || aim_fci_streq_ci(name, "dyall.v2z")) {
+    if (aim_fci_basis_is_dyall_v2z(name)) {
         if (!(z >= 1.0 && z <= 118.0) || z != floor(z)) return NULL;
         const aim_fci_basis_range *range = &aim_fci_dyall_v2z_ranges[(int)z];
         return range->count ? range : NULL;
@@ -578,8 +596,7 @@ static const aim_fci_basis_range *aim_fci_basis_find(const char *name, double z)
 
 static const aim_fci_basis_shell *aim_fci_basis_shells_for(const char *name)
 {
-    if (name && (aim_fci_streq_ci(name, "dyall-v2z") || aim_fci_streq_ci(name, "dyall.v2z")))
-        return aim_fci_dyall_v2z_shells;
+    if (aim_fci_basis_is_dyall_v2z(name)) return aim_fci_dyall_v2z_shells;
     return aim_fci_shells;
 }
 
@@ -1042,6 +1059,8 @@ int32_t aim_run_neo_hf(aim_ctx *ctx, int32_t n_atoms, const double *charges,
         if (charges[atom] != 1.0) return AIM_ERR_UNSUPPORTED;
         if (q && atom == quantum_atoms[0]) return AIM_ERR_ARG;
     }
+    int32_t dense_basis_rc = aim_fci_dense_pair_basis_check(n_atoms, charges, electron_basis, 1);
+    if (dense_basis_rc != AIM_OK) return dense_basis_rc;
     int64_t nel = -(int64_t)net_charge;
     for (int32_t i = 0; i < n_atoms; ++i) {
         if (!aim_fci_basis_find(electron_basis, charges[i])) return AIM_ERR_UNSUPPORTED;
@@ -2211,6 +2230,10 @@ static int32_t aim_run_fci_with_rspt(
     if (!cfg.enable_relativistic && (cfg.b_field_au[0] != 0.0 || cfg.b_field_au[1] != 0.0 ||
                                     cfg.b_field_au[2] != 0.0)) return AIM_ERR_UNSUPPORTED;
     if (cfg.enable_neo_fci && !aim_fci_neo_basis_ok(cfg.neo_basis_name)) return AIM_ERR_UNSUPPORTED;
+    const int needs_dense_pair_tensor = cfg.enable_neo_fci || (!cfg.template_basis_wfn && electrons > 1.0);
+    int32_t dense_basis_rc = aim_fci_dense_pair_basis_check(n_atoms, nuclear_charges, cfg.basis_name,
+                                                            needs_dense_pair_tensor);
+    if (dense_basis_rc != AIM_OK) return dense_basis_rc;
     aim_wfn *seed = aim_fci_build_basis_shells(n_atoms, nuclear_charges, atom_xyz_bohr, cfg.basis_name, cfg.template_basis_wfn, &sl);
     if (!seed) return AIM_ERR_NOMEM;
 

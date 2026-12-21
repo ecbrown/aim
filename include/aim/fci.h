@@ -213,7 +213,11 @@ AIM_API void aim_eto_dm_config_default(aim_eto_dm_config *cfg);
 /* Lab-frame, field-free multicomponent Hartree-Fock with one or two
  * distinguishable quantum hydrogen isotopes and a closed-shell electronic
  * determinant (also supports a single electron). Remaining nuclei are
- * classical point charges. Lengths in bohr, nuclear masses in electron masses. */
+ * classical point charges. Lengths in bohr, nuclear masses in electron masses.
+ * Dense NEO-HF, NEO-FCI and multielectron FCI currently refuse Dyall v2z when
+ * any electronic atomic number exceeds 10. The one-electron ordinary FCI path
+ * has no dense ERI tensor and remains available at higher Z. Dyall v2z basis
+ * construction admits H through Og, subject to each solver's other limits. */
 typedef struct aim_neo_hf_result {
     double energy_ha;
     double max_density_change;
