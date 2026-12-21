@@ -473,6 +473,13 @@ AIM_INTERNAL int32_t aim_scf_hf_energy_change(
     const double *Fa_base_mo, const double *Fb_base_mo,
     const double *Fa_trial_mo, const double *Fb_trial_mo, double *delta_energy_out);
 
+/* Independent AO-space HF energy increment. delta_pa/delta_pb are exact chart
+ * density increments; J/K are recomputed through the supplied integral handle. */
+AIM_INTERNAL int32_t aim_scf_hf_energy_change_ao(
+    aim_ctx *ctx, const aim_ints *ints, int32_t nao, int32_t n_closed, int32_t n_open,
+    const double *delta_pa, const double *delta_pb,
+    const double *Fa_base_ao, const double *Fb_base_ao, double *delta_energy_out);
+
 struct aim_wfn {
     int32_t  wfx_state;
     int32_t  wfx_density_kind;
