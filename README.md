@@ -35,7 +35,7 @@ Full nonlinear HF/GASSCF/KR qualification, complete relativistic atomic spectra,
 
 ## v0.0.5 Development Scope
 
-The v0.0.5 qualification campaign covers the configured ChronusQ inventory and advances native MADNESS, LSDalton, Dalton and DIRAC routes. It also targets analytic second-order HF and fully coupled CI/orbital state-averaged GASSCF, including mixed multiplicities and supported Kramers-restricted regimes, full spatial and appropriate double-group symmetry, matched finite-basis and isotope controls, and measured adaptive BIE performance. Individual rolling Zoo entries retain their exact scope; the complete release gates remain in progress. Broader adaptive H4 wavepacket, spacetime/EM, full relativistic spectra and advanced sparse linear-scaling research have separate milestones.
+The v0.0.5 qualification campaign covers the configured ChronusQ inventory and advances native MADNESS, LSDalton, Dalton, DIRAC, openLOWDIN, PySCF and BAGEL routes. It also targets analytic second-order HF and fully coupled CI/orbital state-averaged GASSCF, including mixed multiplicities and supported Kramers-restricted regimes, full spatial and appropriate double-group symmetry, matched finite-basis and isotope controls, and measured adaptive BIE performance. Individual rolling Zoo entries retain their exact scope; the complete release gates remain in progress. Broader adaptive H4 wavepacket, spacetime/EM, full relativistic spectra and advanced sparse linear-scaling research have separate milestones.
 
 ## Quick Build & Verification
 
