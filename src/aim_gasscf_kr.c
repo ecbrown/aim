@@ -8,9 +8,17 @@
 
 #include <float.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Opt-in guard diagnostics for the joint Kramers optimizer; default builds stay silent. */
+#if defined(AIM_KR_JOINT_DIAGNOSTICS)
+#define AIM_KR_JOINT_DIAG(...) ((void)fprintf(stderr, "KR_JOINT_DIAG " __VA_ARGS__))
+#else
+#define AIM_KR_JOINT_DIAG(...) ((void)0)
+#endif
 
 static size_t aim_kr_i2(size_t n, size_t i, size_t j)
 {
@@ -2523,13 +2531,24 @@ static int32_t aim_kr_joint_newton_core(
         const double phase_norm = hypot(root_time_reverse_phase_re[root], root_time_reverse_phase_im[root]);
         if (partner < 0 || partner >= n_states || root_time_reverse_partner[partner] != root ||
             (time_reversal_square == -1 && partner == root) || fabs(phase_norm - 1.0) > tolerance ||
-            weights[root] != weights[partner]) return AIM_ERR_UNSUPPORTED;
+            weights[root] != weights[partner]) {
+            AIM_KR_JOINT_DIAG("stage=root_tr_pair root=%d partner=%d n_states=%d square=%d "
+                              "phase_norm=%.17g weight=%.17g partner_weight=%.17g tol=%.3g\n",
+                              root, partner, n_states, time_reversal_square, phase_norm,
+                              weights[root], (partner >= 0 && partner < n_states) ? weights[partner] : NAN,
+                              tolerance);
+            return AIM_ERR_UNSUPPORTED;
+        }
         const double square_re = root_time_reverse_phase_re[root] * root_time_reverse_phase_re[partner] +
                                  root_time_reverse_phase_im[root] * root_time_reverse_phase_im[partner];
         const double square_im = root_time_reverse_phase_re[root] * root_time_reverse_phase_im[partner] -
                                  root_time_reverse_phase_im[root] * root_time_reverse_phase_re[partner];
-        if (fabs(square_re - (double)time_reversal_square) > tolerance || fabs(square_im) > tolerance)
+        if (fabs(square_re - (double)time_reversal_square) > tolerance || fabs(square_im) > tolerance) {
+            AIM_KR_JOINT_DIAG("stage=root_tr_square root=%d partner=%d square_re=%.17g square_im=%.17g "
+                              "expected=%d tol=%.3g\n", root, partner, square_re, square_im,
+                              time_reversal_square, tolerance);
             return AIM_ERR_UNSUPPORTED;
+        }
     }
     if (fabs(weight_sum - 1.0) > tolerance) return AIM_ERR_ARG;
 
@@ -2537,32 +2556,51 @@ static int32_t aim_kr_joint_newton_core(
         const int32_t partner = det_time_reverse_partner[det];
         if (partner < 0 || partner >= dimension || det_time_reverse_partner[partner] != det ||
             !isfinite(det_time_reverse_phase_re[det]) || !isfinite(det_time_reverse_phase_im[det]) ||
-            fabs(hypot(det_time_reverse_phase_re[det], det_time_reverse_phase_im[det]) - 1.0) > tolerance)
+            fabs(hypot(det_time_reverse_phase_re[det], det_time_reverse_phase_im[det]) - 1.0) > tolerance) {
+            AIM_KR_JOINT_DIAG("stage=det_tr_pair det=%d partner=%d dimension=%d tol=%.3g\n",
+                              det, partner, dimension, tolerance);
             return AIM_ERR_UNSUPPORTED;
+        }
         const double square_re = det_time_reverse_phase_re[det] * det_time_reverse_phase_re[partner] +
                                  det_time_reverse_phase_im[det] * det_time_reverse_phase_im[partner];
         const double square_im = det_time_reverse_phase_re[det] * det_time_reverse_phase_im[partner] -
                                  det_time_reverse_phase_im[det] * det_time_reverse_phase_re[partner];
-        if (fabs(square_re - (double)time_reversal_square) > tolerance || fabs(square_im) > tolerance)
+        if (fabs(square_re - (double)time_reversal_square) > tolerance || fabs(square_im) > tolerance) {
+            AIM_KR_JOINT_DIAG("stage=det_tr_square det=%d partner=%d square_re=%.17g square_im=%.17g "
+                              "expected=%d tol=%.3g\n", det, partner, square_re, square_im,
+                              time_reversal_square, tolerance);
             return AIM_ERR_UNSUPPORTED;
+        }
     }
     const double h_scale = fmax(1.0, aim_kr_max_abs(nd2, hamiltonian_re, hamiltonian_im));
-    if (aim_kr_ci_hamiltonian_tr_defect(dimension, hamiltonian_re, hamiltonian_im,
-                                        det_time_reverse_partner, det_time_reverse_phase_re,
-                                        det_time_reverse_phase_im) > tolerance * h_scale ||
-        aim_kr_ci_time_reverse_defect(dimension, n_states, ci_re, ci_im,
-                                      det_time_reverse_partner, det_time_reverse_phase_re,
-                                      det_time_reverse_phase_im, root_time_reverse_partner,
-                                      root_time_reverse_phase_re, root_time_reverse_phase_im) > tolerance)
+    const double h_tr_defect = aim_kr_ci_hamiltonian_tr_defect(
+        dimension, hamiltonian_re, hamiltonian_im, det_time_reverse_partner,
+        det_time_reverse_phase_re, det_time_reverse_phase_im);
+    const double ci_tr_defect = aim_kr_ci_time_reverse_defect(
+        dimension, n_states, ci_re, ci_im, det_time_reverse_partner, det_time_reverse_phase_re,
+        det_time_reverse_phase_im, root_time_reverse_partner, root_time_reverse_phase_re,
+        root_time_reverse_phase_im);
+    if (h_tr_defect > tolerance * h_scale || ci_tr_defect > tolerance) {
+        AIM_KR_JOINT_DIAG("stage=ci_frame_tr dimension=%d n_states=%d h_defect=%.17g h_limit=%.17g "
+                          "ci_defect=%.17g ci_limit=%.17g\n", dimension, n_states, h_tr_defect,
+                          tolerance * h_scale, ci_tr_defect, tolerance);
         return AIM_ERR_UNSUPPORTED;
+    }
 
     for (int32_t orbital = 0; orbital < n_orbital_coordinates; ++orbital) {
         const size_t offset = (size_t)orbital * nd2;
         const double scale = fmax(1.0, aim_kr_max_abs(nd2, orbital_h1_re + offset, orbital_h1_im + offset));
-        if (aim_kr_hermitian_defect_1(dimension, orbital_h1_re + offset, orbital_h1_im + offset) > tolerance * scale ||
-            aim_kr_ci_hamiltonian_tr_defect(dimension, orbital_h1_re + offset, orbital_h1_im + offset,
-                                            det_time_reverse_partner, det_time_reverse_phase_re,
-                                            det_time_reverse_phase_im) > tolerance * scale) return AIM_ERR_UNSUPPORTED;
+        const double hermitian_defect = aim_kr_hermitian_defect_1(
+            dimension, orbital_h1_re + offset, orbital_h1_im + offset);
+        const double tr_defect = aim_kr_ci_hamiltonian_tr_defect(
+            dimension, orbital_h1_re + offset, orbital_h1_im + offset, det_time_reverse_partner,
+            det_time_reverse_phase_re, det_time_reverse_phase_im);
+        if (hermitian_defect > tolerance * scale || tr_defect > tolerance * scale) {
+            AIM_KR_JOINT_DIAG("stage=orbital_h1_check coordinate=%d n_orb=%d hermitian=%.17g tr=%.17g "
+                              "limit=%.17g scale=%.17g\n", orbital, n_orbital_coordinates,
+                              hermitian_defect, tr_defect, tolerance * scale, scale);
+            return AIM_ERR_UNSUPPORTED;
+        }
     }
     double hess_scale = 1.0;
     for (size_t ix = 0u; ix < n_orb * n_orb; ++ix) {
@@ -2623,6 +2661,13 @@ static int32_t aim_kr_joint_newton_core(
             if (aim_kr_ci_degenerate(lambda_re[(size_t)i * nr + (size_t)i],
                                      lambda_re[(size_t)j * nr + (size_t)j], degeneracy_tolerance) &&
                 weights[i] != weights[j]) {
+                AIM_KR_JOINT_DIAG("stage=degenerate_root_weights root_i=%d root_j=%d energy_i=%.17g "
+                                  "energy_j=%.17g weight_i=%.17g weight_j=%.17g gap=%.17g "
+                                  "degeneracy_tol=%.3g\n", i, j,
+                                  lambda_re[(size_t)i * nr + (size_t)i],
+                                  lambda_re[(size_t)j * nr + (size_t)j], weights[i], weights[j],
+                                  fabs(lambda_re[(size_t)i * nr + (size_t)i] -
+                                       lambda_re[(size_t)j * nr + (size_t)j]), degeneracy_tolerance);
                 free(hc_re); free(hc_im); free(hd_re); free(hd_im); free(lambda_re); free(lambda_im);
                 free(gradient); free(hessian); free(eigval); free(eigvec); free(step);
                 return AIM_ERR_UNSUPPORTED;
@@ -2678,11 +2723,14 @@ static int32_t aim_kr_joint_newton_core(
                 const double defect = hypot(dc_re + cd_re, dc_im + cd_im);
                 if (defect > tangent_defect) tangent_defect = defect;
             }
-        if (tangent_defect > tolerance ||
-            aim_kr_ci_time_reverse_defect(dimension, n_states, ci_tangent_re + d_off, ci_tangent_im + d_off,
-                                          det_time_reverse_partner, det_time_reverse_phase_re,
-                                          det_time_reverse_phase_im, root_time_reverse_partner,
-                                          root_time_reverse_phase_re, root_time_reverse_phase_im) > tolerance) {
+        const double tangent_tr_defect = aim_kr_ci_time_reverse_defect(
+            dimension, n_states, ci_tangent_re + d_off, ci_tangent_im + d_off,
+            det_time_reverse_partner, det_time_reverse_phase_re, det_time_reverse_phase_im,
+            root_time_reverse_partner, root_time_reverse_phase_re, root_time_reverse_phase_im);
+        if (tangent_defect > tolerance || tangent_tr_defect > tolerance) {
+            AIM_KR_JOINT_DIAG("stage=ci_tangent tangent=%d n_ci=%d n_states=%d stiefel=%.17g tr=%.17g "
+                              "limit=%.17g\n", tangent, n_ci_tangents, n_states,
+                              tangent_defect, tangent_tr_defect, tolerance);
             free(hc_re); free(hc_im); free(hd_re); free(hd_im); free(lambda_re); free(lambda_im);
             free(gradient); free(hessian); free(eigval); free(eigvec); free(step);
             return AIM_ERR_UNSUPPORTED;
@@ -3409,8 +3457,18 @@ static int32_t aim_kr_joint_operator_core(
         (!response_mode && (perturbation_h_re || perturbation_h_im || perturbation_g_re || perturbation_g_im || group || linear_residual_out)) ||
         ((perturbation_g_re == NULL) != (perturbation_g_im == NULL)) ||
         (response_mode && ((g_re == NULL) != (perturbation_g_re == NULL)))) return AIM_ERR_ARG;
+    AIM_KR_JOINT_DIAG("stage=operator_enter mode=%d n_spinors=%d n_determinants=%d n_states=%d "
+                      "n_orbital=%d n_ci=%d two_body=%d group_order=%d tolerance=%.3g\n",
+                      response_mode, n_spinors, n_determinants, n_states,
+                      n_orbital_coordinates, n_ci_tangents, g_re != NULL,
+                      group ? group->n_elements : 0, tolerance);
     if (response_mode && (n_spinors > 32 || n_determinants > 128 ||
-        (size_t)n_orbital_coordinates + (size_t)n_ci_tangents > (size_t)INT32_MAX)) return AIM_ERR_UNSUPPORTED;
+        (size_t)n_orbital_coordinates + (size_t)n_ci_tangents > (size_t)INT32_MAX)) {
+        AIM_KR_JOINT_DIAG("stage=operator_response_dimension_cap n_spinors=%d n_determinants=%d "
+                          "n_orbital=%d n_ci=%d\n", n_spinors, n_determinants,
+                          n_orbital_coordinates, n_ci_tangents);
+        return AIM_ERR_UNSUPPORTED;
+    }
     if ((g_re == NULL) != (g_im == NULL) || (size_t)n_spinors > SIZE_MAX / (size_t)n_spinors / sizeof(double) ||
         (size_t)n_determinants > SIZE_MAX / (size_t)n_determinants / sizeof(double) ||
         (size_t)n_determinants > SIZE_MAX / (size_t)n_states / sizeof(double)) return AIM_ERR_RANGE;
@@ -3487,16 +3545,31 @@ static int32_t aim_kr_joint_operator_core(
     rc = aim_gasscf_kr_ci_build_time_reverse_map(n_spinors, n_determinants, determinants,
                                                   spinor_time_reverse_partner, spinor_time_reverse_phase_re,
                                                   spinor_time_reverse_phase_im, det_partner, det_phase_re, det_phase_im);
-    if (rc != AIM_OK) goto cleanup;
+    if (rc != AIM_OK) {
+        AIM_KR_JOINT_DIAG("stage=build_determinant_tr_map rc=%d n_spinors=%d n_determinants=%d\n",
+                          rc, n_spinors, n_determinants);
+        goto cleanup;
+    }
     rc = aim_gasscf_kr_ci_build_hamiltonian(n_spinors, n_determinants, determinants, h_re, h_im,
                                              g_re, g_im, tolerance, hamiltonian_re, hamiltonian_im);
-    if (rc != AIM_OK) goto cleanup;
+    if (rc != AIM_OK) {
+        AIM_KR_JOINT_DIAG("stage=build_ci_hamiltonian rc=%d n_spinors=%d n_determinants=%d two_body=%d\n",
+                          rc, n_spinors, n_determinants, g_re != NULL);
+        goto cleanup;
+    }
     if (response_mode) {
         const double dh_scale = fmax(1.0, aim_kr_max_abs(n2, perturbation_h_re, perturbation_h_im));
         if (!aim_kr_complex_arrays_finite(n2, perturbation_h_re, perturbation_h_im) ||
             aim_kr_hermitian_defect_1(n_spinors, perturbation_h_re, perturbation_h_im) > tolerance * dh_scale ||
             aim_kr_tr_defect_1_map(n_spinors, spinor_time_reverse_partner, spinor_time_reverse_phase_re,
                                    spinor_time_reverse_phase_im, perturbation_h_re, perturbation_h_im) > tolerance * dh_scale) {
+            AIM_KR_JOINT_DIAG("stage=perturbation_h_check finite=%d hermitian=%.17g tr=%.17g "
+                              "limit=%.17g scale=%.17g\n",
+                              aim_kr_complex_arrays_finite(n2, perturbation_h_re, perturbation_h_im),
+                              aim_kr_hermitian_defect_1(n_spinors, perturbation_h_re, perturbation_h_im),
+                              aim_kr_tr_defect_1_map(n_spinors, spinor_time_reverse_partner,
+                                  spinor_time_reverse_phase_re, spinor_time_reverse_phase_im,
+                                  perturbation_h_re, perturbation_h_im), tolerance * dh_scale, dh_scale);
             rc = AIM_ERR_UNSUPPORTED;
             goto cleanup;
         }
@@ -3507,6 +3580,14 @@ static int32_t aim_kr_joint_operator_core(
                 aim_kr_antisymmetry_defect_2(n_spinors, perturbation_g_re, perturbation_g_im) > tolerance * dg_scale ||
                 aim_kr_tr_defect_2_map(n_spinors, spinor_time_reverse_partner, spinor_time_reverse_phase_re,
                                        spinor_time_reverse_phase_im, perturbation_g_re, perturbation_g_im) > tolerance * dg_scale) {
+                AIM_KR_JOINT_DIAG("stage=perturbation_g_check finite=%d hermitian=%.17g antisymmetry=%.17g "
+                                  "tr=%.17g limit=%.17g scale=%.17g\n",
+                                  aim_kr_complex_arrays_finite(n4, perturbation_g_re, perturbation_g_im),
+                                  aim_kr_hermitian_defect_2(n_spinors, perturbation_g_re, perturbation_g_im),
+                                  aim_kr_antisymmetry_defect_2(n_spinors, perturbation_g_re, perturbation_g_im),
+                                  aim_kr_tr_defect_2_map(n_spinors, spinor_time_reverse_partner,
+                                      spinor_time_reverse_phase_re, spinor_time_reverse_phase_im,
+                                      perturbation_g_re, perturbation_g_im), tolerance * dg_scale, dg_scale);
                 rc = AIM_ERR_UNSUPPORTED;
                 goto cleanup;
             }
@@ -3515,20 +3596,37 @@ static int32_t aim_kr_joint_operator_core(
         rc = aim_kr_group_validate_spinor(n_spinors, spinor_time_reverse_partner,
                                           spinor_time_reverse_phase_re, spinor_time_reverse_phase_im,
                                           group_space_by_spinor, group, tolerance);
-        if (rc != AIM_OK) goto cleanup;
+        if (rc != AIM_OK) {
+            AIM_KR_JOINT_DIAG("stage=group_spinor_validation rc=%d n_spinors=%d n_group=%d tolerance=%.3g\n",
+                              rc, n_spinors, group->n_elements, tolerance);
+            goto cleanup;
+        }
         rc = aim_kr_group_build_determinant_actions(n_spinors, n_determinants, determinants, group,
                                                      electron_count, tolerance,
                                                      &det_group_re, &det_group_im);
-        if (rc != AIM_OK) goto cleanup;
+        if (rc != AIM_OK) {
+            AIM_KR_JOINT_DIAG("stage=group_determinant_actions rc=%d n_spinors=%d n_determinants=%d "
+                              "n_group=%d nelec=%d tolerance=%.3g\n", rc, n_spinors,
+                              n_determinants, group->n_elements, electron_count, tolerance);
+            goto cleanup;
+        }
         const size_t group_ci_work = (size_t)group->n_elements * nd * nd * nd;
         if (group_ci_work > 100000000u ||
             (size_t)group->n_elements > SIZE_MAX / nr / nr / sizeof(double)) {
+            AIM_KR_JOINT_DIAG("stage=group_ci_work_cap work=%zu limit=%u n_group=%d n_determinants=%d "
+                              "n_states=%d\n", group_ci_work, 100000000u, group->n_elements,
+                              n_determinants, n_states);
             rc = AIM_ERR_UNSUPPORTED;
             goto cleanup;
         }
-        if (aim_kr_group_hamiltonian_defect(n_determinants, group->n_elements, det_group_re, det_group_im,
-                                            hamiltonian_re, hamiltonian_im) >
-            tolerance * fmax(1.0, aim_kr_max_abs(nd2, hamiltonian_re, hamiltonian_im)) * (double)(n_determinants + 1)) {
+        const double group_h_defect = aim_kr_group_hamiltonian_defect(
+            n_determinants, group->n_elements, det_group_re, det_group_im, hamiltonian_re, hamiltonian_im);
+        const double group_h_limit = tolerance * fmax(1.0, aim_kr_max_abs(nd2, hamiltonian_re, hamiltonian_im)) *
+                                     (double)(n_determinants + 1);
+        if (group_h_defect > group_h_limit) {
+            AIM_KR_JOINT_DIAG("stage=group_hamiltonian_covariance defect=%.17g limit=%.17g "
+                              "n_group=%d n_determinants=%d\n", group_h_defect, group_h_limit,
+                              group->n_elements, n_determinants);
             rc = AIM_ERR_UNSUPPORTED;
             goto cleanup;
         }
@@ -3541,6 +3639,15 @@ static int32_t aim_kr_joint_operator_core(
                                             field_hamiltonian_re, field_hamiltonian_im) >
             tolerance * fmax(1.0, aim_kr_max_abs(nd2, field_hamiltonian_re, field_hamiltonian_im)) *
             (double)(n_determinants + 1)) {
+            const double field_defect = aim_kr_group_hamiltonian_defect(
+                n_determinants, group->n_elements, det_group_re, det_group_im,
+                field_hamiltonian_re, field_hamiltonian_im);
+            const double field_limit = tolerance * fmax(1.0, aim_kr_max_abs(nd2, field_hamiltonian_re,
+                                                                            field_hamiltonian_im)) *
+                                       (double)(n_determinants + 1);
+            AIM_KR_JOINT_DIAG("stage=field_hamiltonian_covariance defect=%.17g limit=%.17g "
+                              "n_group=%d n_determinants=%d\n", field_defect, field_limit,
+                              group->n_elements, n_determinants);
             rc = AIM_ERR_UNSUPPORTED;
             goto cleanup;
         }
@@ -3550,15 +3657,23 @@ static int32_t aim_kr_joint_operator_core(
         rc = aim_kr_group_ci_root_representations(n_determinants, n_states, group->n_elements,
                                                    det_group_re, det_group_im, ci_re, ci_im, weights,
                                                    tolerance, root_group_re, root_group_im);
-        if (rc != AIM_OK) goto cleanup;
-        for (int32_t orbital = 0; orbital < n_orbital_coordinates; ++orbital)
-            if (aim_kr_group_commutator_defect(n_spinors, group->n_elements,
-                                               group->matrix_re, group->matrix_im,
-                                               orbital_basis_re + (size_t)orbital * n2,
-                                               orbital_basis_im + (size_t)orbital * n2) > tolerance * 16.0) {
+        if (rc != AIM_OK) {
+            AIM_KR_JOINT_DIAG("stage=group_root_representation rc=%d n_states=%d n_group=%d\n",
+                              rc, n_states, group->n_elements);
+            goto cleanup;
+        }
+        for (int32_t orbital = 0; orbital < n_orbital_coordinates; ++orbital) {
+            const double commutator_defect = aim_kr_group_commutator_defect(
+                n_spinors, group->n_elements, group->matrix_re, group->matrix_im,
+                orbital_basis_re + (size_t)orbital * n2, orbital_basis_im + (size_t)orbital * n2);
+            if (commutator_defect > tolerance * 16.0) {
+                AIM_KR_JOINT_DIAG("stage=orbital_group_commutator coordinate=%d defect=%.17g limit=%.17g "
+                                  "n_group=%d\n", orbital, commutator_defect, tolerance * 16.0,
+                                  group->n_elements);
                 rc = AIM_ERR_UNSUPPORTED;
                 goto cleanup;
             }
+        }
         /* Every supplied CI direction must intertwine the current determinant
          * and root representations, so the linear response stays in the full
          * certified finite-group sector. */
@@ -3579,7 +3694,13 @@ static int32_t aim_kr_joint_operator_core(
                                                 ci_tangent_im[xoff + (size_t)row * nr + (size_t)k],
                                                 root_group_re[roff + (size_t)k * nr + (size_t)root],
                                                 root_group_im[roff + (size_t)k * nr + (size_t)root], &right_re, &right_im);
-                        if (hypot(left_re - right_re, left_im - right_im) > tolerance * (double)(n_determinants + 1)) {
+                        const double intertwiner_defect = hypot(left_re - right_re, left_im - right_im);
+                        const double intertwiner_limit = tolerance * (double)(n_determinants + 1);
+                        if (intertwiner_defect > intertwiner_limit) {
+                            AIM_KR_JOINT_DIAG("stage=ci_tangent_group_intertwiner tangent=%d group=%d "
+                                              "det=%d root=%d defect=%.17g limit=%.17g n_group=%d\n",
+                                              tangent, g, row, root, intertwiner_defect,
+                                              intertwiner_limit, group->n_elements);
                             rc = AIM_ERR_UNSUPPORTED;
                             goto cleanup;
                         }
@@ -3600,14 +3721,22 @@ static int32_t aim_kr_joint_operator_core(
             n_spinors, n_determinants, determinants, root_vec_re + (size_t)root * nd,
             root_vec_im + (size_t)root * nd, root_vec_re + (size_t)root * nd,
             root_vec_im + (size_t)root * nd, gamma1_by_state_re + off1, gamma1_by_state_im + off1);
-        if (rc != AIM_OK) goto cleanup;
+        if (rc != AIM_OK) {
+            AIM_KR_JOINT_DIAG("stage=state_rdm1 root=%d rc=%d n_determinants=%d\n",
+                              root, rc, n_determinants);
+            goto cleanup;
+        }
         if (g_re) {
             const size_t off2 = (size_t)root * n4;
             rc = aim_gasscf_kr_ci_transition_rdm2(
                 n_spinors, n_determinants, determinants, root_vec_re + (size_t)root * nd,
                 root_vec_im + (size_t)root * nd, root_vec_re + (size_t)root * nd,
                 root_vec_im + (size_t)root * nd, gamma2_by_state_re + off2, gamma2_by_state_im + off2);
-            if (rc != AIM_OK) goto cleanup;
+            if (rc != AIM_OK) {
+                AIM_KR_JOINT_DIAG("stage=state_rdm2 root=%d rc=%d n_determinants=%d\n",
+                                  root, rc, n_determinants);
+                goto cleanup;
+            }
         }
     }
     double tr_defect = 0.0;
@@ -3615,7 +3744,11 @@ static int32_t aim_kr_joint_operator_core(
         n_spinors, spinor_time_reverse_partner, spinor_time_reverse_phase_re, spinor_time_reverse_phase_im,
         n_states, weights, gamma1_by_state_re, gamma1_by_state_im, gamma2_by_state_re, gamma2_by_state_im,
         gamma1_re, gamma1_im, gamma2_re, gamma2_im, tolerance, &tr_defect);
-    if (rc != AIM_OK) goto cleanup;
+    if (rc != AIM_OK) {
+        AIM_KR_JOINT_DIAG("stage=ensemble_rdm_average rc=%d tr_defect=%.17g n_states=%d\n",
+                          rc, tr_defect, n_states);
+        goto cleanup;
+    }
 
     for (int32_t orbital = 0; orbital < n_orbital_coordinates; ++orbital) {
         const size_t basis_offset = (size_t)orbital * n2;
@@ -3624,11 +3757,19 @@ static int32_t aim_kr_joint_operator_core(
             n_spinors, spinor_time_reverse_partner, spinor_time_reverse_phase_re, spinor_time_reverse_phase_im,
             h_re, h_im, g_re, g_im, orbital_basis_re + basis_offset, orbital_basis_im + basis_offset,
             tolerance, dh_re, dh_im, dg_re, dg_im);
-        if (rc != AIM_OK) goto cleanup;
+        if (rc != AIM_OK) {
+            AIM_KR_JOINT_DIAG("stage=orbital_operator_direction coordinate=%d rc=%d n_spinors=%d\n",
+                              orbital, rc, n_spinors);
+            goto cleanup;
+        }
         rc = aim_gasscf_kr_ci_build_hamiltonian(
             n_spinors, n_determinants, determinants, dh_re, dh_im, dg_re, dg_im,
             tolerance, h1_re + h1_offset, h1_im + h1_offset);
-        if (rc != AIM_OK) goto cleanup;
+        if (rc != AIM_OK) {
+            AIM_KR_JOINT_DIAG("stage=orbital_ci_direction coordinate=%d rc=%d n_determinants=%d\n",
+                              orbital, rc, n_determinants);
+            goto cleanup;
+        }
         if (response_mode) {
             double response_energy = 0.0, response_first = 0.0, response_second = 0.0;
             rc = aim_gasscf_kr_rdm_directional_hessian(
@@ -3637,7 +3778,10 @@ static int32_t aim_kr_joint_operator_core(
                 perturbation_g_re, perturbation_g_im, gamma1_re, gamma1_im, gamma2_re, gamma2_im,
                 orbital_basis_re + basis_offset, orbital_basis_im + basis_offset,
                 tolerance, &response_energy, &response_first, &response_second);
-            if (rc != AIM_OK) goto cleanup;
+            if (rc != AIM_OK) {
+                AIM_KR_JOINT_DIAG("stage=orbital_response_hessian coordinate=%d rc=%d\n", orbital, rc);
+                goto cleanup;
+            }
             gradient_rhs[orbital] = response_first;
         }
     }
@@ -3651,7 +3795,11 @@ static int32_t aim_kr_joint_operator_core(
                 gamma1_re, gamma1_im, gamma2_re, gamma2_im,
                 orbital_basis_re + a_offset, orbital_basis_im + a_offset,
                 orbital_basis_re + b_offset, orbital_basis_im + b_offset, tolerance, &value);
-            if (rc != AIM_OK) goto cleanup;
+            if (rc != AIM_OK) {
+                AIM_KR_JOINT_DIAG("stage=orbital_mixed_hessian coordinate_a=%d coordinate_b=%d rc=%d\n",
+                                  a, b, rc);
+                goto cleanup;
+            }
             fixed_hessian[(size_t)a * n_orb + (size_t)b] = value;
             fixed_hessian[(size_t)b * n_orb + (size_t)a] = value;
         }
@@ -3683,6 +3831,11 @@ static int32_t aim_kr_joint_operator_core(
             h1_re, h1_im, fixed_hessian, ci_re, ci_im, weights, ci_tangent_re, ci_tangent_im,
             degeneracy_tolerance, tolerance, trust_radius, orbital_step_out, ci_step_re_out, ci_step_im_out,
             gradient_norm_out, predicted_reduction_out, regularization_shift_out);
+    }
+    if (rc != AIM_OK) {
+        AIM_KR_JOINT_DIAG("stage=joint_newton_core rc=%d mode=%d n_det=%d n_states=%d "
+                          "n_orbital=%d n_ci=%d\n", rc, response_mode, n_determinants,
+                          n_states, n_orbital_coordinates, n_ci_tangents);
     }
 
 cleanup:
