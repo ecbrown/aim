@@ -3,8 +3,13 @@
  * Generate the scientific data for the two AIM gallery views.
  */
 #include "aim_internal.h"
+#include <stdint.h>
+#include <stdlib.h>
 
-#define WATER_CAPACITY 19
+#define WATER_UNIFORM_FRAMES 101
+#define WATER_MAX_EVENT_STEPS 12
+#define WATER_EVENT_CAPACITY (3 * (WATER_UNIFORM_FRAMES - 1))
+#define WATER_EVENT_WIDTH 0.00015
 #define GRID 41
 #define TRACE_POINTS 240
 
@@ -16,6 +21,44 @@ struct water_frame {
     double cp_gap;
     double curvature;
     int hh;
+    int cp_counts[4];
+    unsigned int bond_mask;
+    int computed;
+    int bond_mask_valid;
+};
+
+struct water_frames {
+    struct water_frame *items;
+    size_t count;
+    size_t capacity;
+};
+
+enum water_event_kind {
+    WATER_EVENT_CP_COUNTS = 0,
+    WATER_EVENT_BOND_GRAPH = 1,
+    WATER_EVENT_HH_PATH = 2
+};
+
+enum water_event_status {
+    WATER_EVENT_BRACKETED = 0,
+    WATER_EVENT_UNRESOLVED = 1,
+    WATER_EVENT_BRANCH_CHANGE = 2,
+    WATER_EVENT_STEP_LIMIT = 3
+};
+
+struct water_event {
+    enum water_event_kind kind;
+    enum water_event_status status;
+    double lo;
+    double hi;
+    double unresolved_t;
+    int has_unresolved_t;
+    int lo_cp[4];
+    int hi_cp[4];
+    unsigned int lo_bond_mask;
+    unsigned int hi_bond_mask;
+    int lo_hh;
+    int hi_hh;
 };
 
 static const double water_z[3] = {8.0, 1.0, 1.0};
@@ -231,6 +274,10 @@ static aim_wfn *water(aim_ctx *ctx, struct water_frame *f, double t, int inserti
     f->t = t;
     f->energy = NAN;
     f->hh = -1;
+    f->computed = 0;
+    f->bond_mask_valid = 0;
+    f->bond_mask = 0;
+    for (int i = 0; i < 4; ++i) f->cp_counts[i] = -1;
     f->cp_gap = f->curvature = -1;
     memset(f->xyz, 0, sizeof(f->xyz));
     if (insertion) {
@@ -246,12 +293,28 @@ static aim_wfn *water(aim_ctx *ctx, struct water_frame *f, double t, int inserti
         aim_wfn_destroy(wfn);
         return NULL;
     }
-    f->hh = 0;
+    f->computed = 1;
+    for (int i = 0; i < 4; ++i) f->cp_counts[i] = 0;
+    for (int32_t i = 0; i < f->scene.n_cps; ++i) {
+        const int signature = f->scene.cps[i].signature;
+        const int slot = signature == -3 ? 0 : signature == -1 ? 1 : signature == 1 ? 2 : signature == 3 ? 3 : -1;
+        if (slot >= 0) ++f->cp_counts[slot];
+    }
+    f->bond_mask_valid = 1;
+    int unknown_endpoint = 0, hh_found = 0;
     for (int32_t i = 0; i < f->scene.n_lines; ++i) {
         const aim_scene_polyline *line = &f->scene.lines[i];
-        if (line->atom_a < 0 || line->atom_b < 0) { f->hh = -1; break; }
-        if ((line->atom_a == 1 && line->atom_b == 2) || (line->atom_a == 2 && line->atom_b == 1)) f->hh = 1;
+        if (line->atom_a < 0 || line->atom_b < 0 || line->atom_a >= 3 || line->atom_b >= 3) {
+            unknown_endpoint = 1;
+            f->bond_mask_valid = 0;
+            continue;
+        }
+        const int lo = line->atom_a < line->atom_b ? line->atom_a : line->atom_b;
+        const int hi = line->atom_a < line->atom_b ? line->atom_b : line->atom_a;
+        f->bond_mask |= 1U << (3 * lo + hi);
+        if (lo == 1 && hi == 2) hh_found = 1;
     }
+    f->hh = unknown_endpoint ? -1 : hh_found;
     return wfn;
 }
 
@@ -270,7 +333,12 @@ static int water_halfbond(const struct water_frame *f)
 
 static void water_record(FILE *out, const struct water_frame *f)
 {
-    fprintf(out, "{\"t\":%.9g,\"hh\":%d,\"xyz\":", f->t, f->hh);
+    fprintf(out, "{\"t\":%.9g,\"hh\":%d,\"computed\":%s,\"cp\":", f->t, f->hh,
+            f->computed ? "true" : "false");
+    if (f->computed) fprintf(out, "[%d,%d,%d,%d]", f->cp_counts[0], f->cp_counts[1], f->cp_counts[2], f->cp_counts[3]);
+    else fputs("null", out);
+    fprintf(out, ",\"bondmask\":%u,\"bondmask_valid\":%s,\"xyz\":", f->bond_mask,
+            f->bond_mask_valid ? "true" : "false");
     points(out, 3, f->xyz);
     fputs(",\"scene\":", out);
     if (f->scene.n_atoms) scene(out, &f->scene);
@@ -278,10 +346,141 @@ static void water_record(FILE *out, const struct water_frame *f)
     fprintf(out, ",\"gap\":%.9g,\"curvature\":%.9g}", f->cp_gap, f->curvature);
 }
 
+static int water_frames_add(aim_ctx *ctx, struct water_frames *frames, double t, size_t *index)
+{
+    for (size_t i = 0; i < frames->count; ++i) {
+        if (frames->items[i].t == t) { *index = i; return 1; }
+    }
+    if (frames->count == frames->capacity) {
+        size_t capacity = frames->capacity ? 2 * frames->capacity : WATER_UNIFORM_FRAMES;
+        if (capacity < frames->capacity || capacity > SIZE_MAX / sizeof(*frames->items)) return 0;
+        struct water_frame *items = realloc(frames->items, capacity * sizeof(*items));
+        if (!items) return 0;
+        frames->items = items;
+        frames->capacity = capacity;
+    }
+    const size_t i = frames->count++;
+    memset(&frames->items[i], 0, sizeof(frames->items[i]));
+    aim_wfn *wfn = water(ctx, &frames->items[i], t, 1);
+    aim_wfn_destroy(wfn);
+    *index = i;
+    return 1;
+}
+
+static int water_event_key_valid(const struct water_frame *frame, enum water_event_kind kind)
+{
+    if (!frame->computed) return 0;
+    if (kind == WATER_EVENT_BOND_GRAPH) return frame->bond_mask_valid;
+    if (kind == WATER_EVENT_HH_PATH) return frame->hh >= 0;
+    return 1;
+}
+
+static int water_event_key_equal(const struct water_frame *a, const struct water_frame *b,
+                                 enum water_event_kind kind)
+{
+    if (kind == WATER_EVENT_BOND_GRAPH) return a->bond_mask == b->bond_mask;
+    if (kind == WATER_EVENT_HH_PATH) return a->hh == b->hh;
+    for (int i = 0; i < 4; ++i) if (a->cp_counts[i] != b->cp_counts[i]) return 0;
+    return 1;
+}
+
+static const char *water_event_name(enum water_event_kind kind)
+{
+    if (kind == WATER_EVENT_BOND_GRAPH) return "bond_graph";
+    if (kind == WATER_EVENT_HH_PATH) return "hh_bond_path";
+    return "critical_point_topology";
+}
+
+static const char *water_event_status_name(enum water_event_status status)
+{
+    if (status == WATER_EVENT_UNRESOLVED) return "unresolved_sample";
+    if (status == WATER_EVENT_BRANCH_CHANGE) return "additional_branch_inside_bracket";
+    if (status == WATER_EVENT_STEP_LIMIT) return "refinement_limit";
+    return "bracketed";
+}
+
+static void water_event_endpoints(struct water_event *event,
+                                  const struct water_frame *lo, const struct water_frame *hi)
+{
+    event->lo = lo->t;
+    event->hi = hi->t;
+    event->lo_hh = lo->hh;
+    event->hi_hh = hi->hh;
+    event->lo_bond_mask = lo->bond_mask;
+    event->hi_bond_mask = hi->bond_mask;
+    for (int i = 0; i < 4; ++i) {
+        event->lo_cp[i] = lo->cp_counts[i];
+        event->hi_cp[i] = hi->cp_counts[i];
+    }
+}
+
+static int water_refine_event(aim_ctx *ctx, struct water_frames *frames,
+                              enum water_event_kind kind, size_t left, size_t right,
+                              struct water_event *event)
+{
+    event->kind = kind;
+    event->status = WATER_EVENT_BRACKETED;
+    event->has_unresolved_t = 0;
+    for (int step = 0; step < WATER_MAX_EVENT_STEPS; ++step) {
+        const double lo = frames->items[left].t, hi = frames->items[right].t;
+        if (hi - lo <= WATER_EVENT_WIDTH) break;
+        const double t = lo + 0.5 * (hi - lo);
+        size_t middle = 0;
+        if (!water_frames_add(ctx, frames, t, &middle)) return 0;
+        const struct water_frame *sample = &frames->items[middle];
+        if (!water_event_key_valid(sample, kind)) {
+            event->status = WATER_EVENT_UNRESOLVED;
+            event->unresolved_t = t;
+            event->has_unresolved_t = 1;
+            break;
+        }
+        if (water_event_key_equal(sample, &frames->items[left], kind)) left = middle;
+        else if (water_event_key_equal(sample, &frames->items[right], kind)) right = middle;
+        else {
+            event->status = WATER_EVENT_BRANCH_CHANGE;
+            event->unresolved_t = t;
+            event->has_unresolved_t = 1;
+            break;
+        }
+    }
+    if (event->status == WATER_EVENT_BRACKETED &&
+        frames->items[right].t - frames->items[left].t > WATER_EVENT_WIDTH)
+        event->status = WATER_EVENT_STEP_LIMIT;
+    water_event_endpoints(event, &frames->items[left], &frames->items[right]);
+    return 1;
+}
+
+static void water_event_record(FILE *out, const struct water_event *event)
+{
+    fprintf(out, "{\"kind\":\"%s\",\"status\":\"%s\",\"lo\":%.9g,\"hi\":%.9g,\"width\":%.9g,"
+                 "\"left\":{\"hh\":%d,\"cp\":[%d,%d,%d,%d],\"bondmask\":%u},"
+                 "\"right\":{\"hh\":%d,\"cp\":[%d,%d,%d,%d],\"bondmask\":%u}",
+            water_event_name(event->kind), water_event_status_name(event->status), event->lo, event->hi,
+            event->hi - event->lo, event->lo_hh, event->lo_cp[0], event->lo_cp[1], event->lo_cp[2],
+            event->lo_cp[3], event->lo_bond_mask, event->hi_hh, event->hi_cp[0], event->hi_cp[1],
+            event->hi_cp[2], event->hi_cp[3], event->hi_bond_mask);
+    if (event->has_unresolved_t) fprintf(out, ",\"unresolved_t\":%.9g", event->unresolved_t);
+    fputc('}', out);
+}
+
+static int water_frame_compare(const void *left, const void *right)
+{
+    const struct water_frame *a = left, *b = right;
+    return a->t < b->t ? -1 : a->t > b->t ? 1 : 0;
+}
+
+static struct water_frame *water_frame_at(struct water_frames *frames, double t)
+{
+    for (size_t i = 0; i < frames->count; ++i) if (frames->items[i].t == t) return &frames->items[i];
+    return NULL;
+}
+
 static int water_series(FILE *out, aim_ctx *ctx, const char *svg)
 {
-    struct water_frame cuts[WATER_CAPACITY] = {0};
-    int n = 11, before = -1, after = -1, ok = 0;
+    struct water_frames frames = {0};
+    struct water_event events[WATER_EVENT_CAPACITY] = {0};
+    size_t event_count = 0, hh_event = WATER_EVENT_CAPACITY;
+    int ok = 0;
     fputs("{\"scissor\":[", out);
     for (int i = 0; i < 7; ++i) {
         struct water_frame f = {0};
@@ -296,50 +495,82 @@ static int water_series(FILE *out, aim_ctx *ctx, const char *svg)
         aim_wfn_destroy(wfn);
         aim_scene_free(&f.scene);
     }
-    fputs("],\"insertion\":[", out);
-    for (int i = 0; i < n; ++i) aim_wfn_destroy(water(ctx, &cuts[i], i / 10.0, 1));
-    for (int i = 0; i < n; ++i) {
-        fprintf(stderr, "Insertion t=%.6f H-H=%d CPs=%d\n", cuts[i].t, cuts[i].hh, cuts[i].scene.n_cps);
-        if (after >= 0) continue;
-        if (cuts[i].hh == 1) before = i;
-        if (cuts[i].hh == 0 && before >= 0) after = i;
+    const size_t uniform_count = WATER_UNIFORM_FRAMES;
+    for (size_t i = 0; i < uniform_count; ++i) {
+        size_t index = 0;
+        const double t = (double)i / (double)(uniform_count - 1);
+        if (!water_frames_add(ctx, &frames, t, &index)) goto done;
+        const struct water_frame *f = &frames.items[index];
+        fprintf(stderr, "Insertion uniform t=%.6f computed=%d H-H=%d CPs=%d\n",
+                f->t, f->computed, f->hh, f->scene.n_cps);
     }
-    if (before < 0 || after < 0 || cuts[n - 1].hh != 0) goto done;
-    for (int refine = 0; refine < 6 && n < WATER_CAPACITY; ++refine) {
-        const double t = 0.5 * (cuts[before].t + cuts[after].t);
-        aim_wfn_destroy(water(ctx, &cuts[n], t, 1));
-        if (cuts[n].hh == 1) before = n;
-        else if (cuts[n].hh == 0) after = n;
-        else { ++n; break; }
-        ++n;
-    }
-    const double lo = cuts[before].t, hi = cuts[after].t;
-    struct water_frame detail = {0};
-    aim_wfn *near = water(ctx, &detail, lo, 1);
-    const int index = water_halfbond(&detail);
-    if (!near || index < 0) { aim_wfn_destroy(near); aim_scene_free(&detail.scene); goto done; }
-    const double *bcp = detail.scene.cps[index].xyz;
-    double eval[3], axes[9];
-    if (eigen(near, bcp, eval, axes)) cuts[before].curvature = fmin(fabs(eval[0]), fmin(fabs(eval[1]), fabs(eval[2])));
-    double gap = DBL_MAX;
-    for (int32_t k = 0; k < detail.scene.n_cps; ++k) {
-        if (detail.scene.cps[k].signature == 1) gap = fmin(gap, dist(detail.scene.cps[k].xyz, bcp));
-    }
-    if (gap < DBL_MAX) cuts[before].cp_gap = gap;
-    for (int i = 0; i < n; ++i) {
-        for (int j = i + 1; j < n; ++j) if (cuts[j].t < cuts[i].t) {
-            struct water_frame swap = cuts[j]; cuts[j] = cuts[i]; cuts[i] = swap;
+    for (size_t i = 0; i + 1 < uniform_count; ++i) {
+        for (int kind = WATER_EVENT_CP_COUNTS; kind <= WATER_EVENT_HH_PATH; ++kind) {
+            const struct water_frame *left = &frames.items[i], *right = &frames.items[i + 1];
+            const enum water_event_kind event_kind = (enum water_event_kind)kind;
+            if (!water_event_key_valid(left, event_kind) || !water_event_key_valid(right, event_kind) ||
+                water_event_key_equal(left, right, event_kind)) continue;
+            if (event_count >= WATER_EVENT_CAPACITY ||
+                !water_refine_event(ctx, &frames, event_kind, i, i + 1, &events[event_count])) goto done;
+            const struct water_event *event = &events[event_count++];
+            fprintf(stderr, "Insertion transition %s status=%s t=[%.9f,%.9f] width=%.3g\n",
+                    water_event_name(event->kind), water_event_status_name(event->status),
+                    event->lo, event->hi, event->hi - event->lo);
+            if (event_kind == WATER_EVENT_HH_PATH && hh_event == WATER_EVENT_CAPACITY)
+                hh_event = event_count - 1;
         }
-        if (i) fputc(',', out);
-        water_record(out, &cuts[i]);
     }
-    fprintf(out, "],\"transition\":[%.9g,%.9g],\"plane\":", lo, hi);
-    ok = write_plane(out, near, index, &detail.scene.cps[index]);
+    qsort(frames.items, frames.count, sizeof(*frames.items), water_frame_compare);
+    fprintf(stderr, "Insertion snapshot summary uniform=%zu actual=%zu event_brackets=%zu target_width=%.3g\n",
+            uniform_count, frames.count, event_count, WATER_EVENT_WIDTH);
+    const struct water_event *bond_event = hh_event < event_count ? &events[hh_event] : NULL;
+    struct water_frame detail = {0};
+    aim_wfn *near = NULL;
+    int plane_index = -1;
+    if (bond_event && bond_event->status == WATER_EVENT_BRACKETED) {
+        near = water(ctx, &detail, bond_event->lo, 1);
+        plane_index = water_halfbond(&detail);
+        if (near && plane_index >= 0) {
+            const double *bcp = detail.scene.cps[plane_index].xyz;
+            double eval[3], axes[9];
+            struct water_frame *lo_frame = water_frame_at(&frames, bond_event->lo);
+            if (lo_frame && eigen(near, bcp, eval, axes))
+                lo_frame->curvature = fmin(fabs(eval[0]), fmin(fabs(eval[1]), fabs(eval[2])));
+            double gap = DBL_MAX;
+            for (int32_t k = 0; k < detail.scene.n_cps; ++k) {
+                if (detail.scene.cps[k].signature == 1) gap = fmin(gap, dist(detail.scene.cps[k].xyz, bcp));
+            }
+            if (lo_frame && gap < DBL_MAX) lo_frame->cp_gap = gap;
+        }
+    }
+    fputs("],\"insertion\":[", out);
+    for (size_t i = 0; i < frames.count; ++i) {
+        if (i) fputc(',', out);
+        water_record(out, &frames.items[i]);
+    }
+    fputs("],\"transition\":", out);
+    if (bond_event) fprintf(out, "[%.9g,%.9g]", bond_event->lo, bond_event->hi);
+    else fputs("null", out);
+    fputs(",\"events\":[", out);
+    for (size_t i = 0; i < event_count; ++i) {
+        if (i) fputc(',', out);
+        water_event_record(out, &events[i]);
+    }
+    fputs("],\"plane\":", out);
+    if (near && plane_index >= 0) {
+        if (!write_plane(out, near, plane_index, &detail.scene.cps[plane_index])) {
+            aim_wfn_destroy(near);
+            aim_scene_free(&detail.scene);
+            goto done;
+        }
+    } else fputs("null", out);
     aim_wfn_destroy(near);
     aim_scene_free(&detail.scene);
-    if (ok) fputc('}', out);
+    fputc('}', out);
+    ok = 1;
 done:
-    for (int i = 0; i < n; ++i) aim_scene_free(&cuts[i].scene);
+    for (size_t i = 0; i < frames.count; ++i) aim_scene_free(&frames.items[i].scene);
+    free(frames.items);
     return ok;
 }
 

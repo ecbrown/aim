@@ -57,19 +57,24 @@
       <header><h2>Water</h2><span>H₂O</span></header>
       <canvas id="water-canvas" aria-label="Rotatable water and oxygen insertion molecular graph" tabindex="0"></canvas>
       <div class="controls">
-        <button type="button" data-mode="scissor" aria-pressed="true">Water scissor</button>
-        <button type="button" data-mode="insertion" aria-pressed="false">O insertion into H₂</button>
+        <button type="button" data-mode="insertion" aria-pressed="true">O insertion into H₂</button>
+        <button type="button" data-mode="scissor" aria-pressed="false">Water scissor</button>
         <button type="button" id="play">Play</button>
         <button type="button" id="water-reset">Reset view</button>
       </div>
-      <label for="water-frame">Geometry along the model path</label>
-      <input id="water-frame" type="range" min="0" max="10000" value="5000">
+      <div class="controls" id="insertion-frame-controls">
+        <button type="button" id="frame-previous" aria-label="Previous computed insertion frame">Previous frame</button>
+        <span class="small" id="frame-position" aria-live="polite"></span>
+        <button type="button" id="frame-next" aria-label="Next computed insertion frame">Next frame</button>
+      </div>
+      <label id="water-frame-label" for="water-frame">Computed insertion frame</label>
+      <input id="water-frame" type="range" min="0" max="100" step="1" value="40">
       <div id="transition-controls" hidden>
         <div class="controls"><button type="button" id="before">Before H–H loss</button><button type="button" id="after">After H–H loss</button><label><input type="checkbox" id="water-plane">H–H saddle contours</label></div>
         <p class="small" id="topology"></p>
       </div>
       <p class="result" id="water-result"></p>
-      <p class="small">Constrained closed-shell Hartree–Fock geometries. Atom motion interpolates between snapshots. The AIM paths and critical points come from the nearest computed geometry.</p>
+      <p class="small">Constrained closed-shell Hartree–Fock geometries. Every insertion view frame shows the atoms, critical points, and bond paths from the same independently computed geometry. The scissor view interpolates its molecular geometry.</p>
     </article>
     <article id="tetrahedrane">
       <header><h2>Tetrahedrane</h2><span>C₄H₄ · RHF/def2-TZVP</span></header>
@@ -237,9 +242,21 @@ async function start() {
   const response=await fetch(source);
   if(!response.ok) throw Error(`Data request returned ${response.status}`);
   const data=await response.json(), {water,tetrahedrane:tetra}=data;
-  for(const plane of [...tetra.planes,water.plane]) plane.contours=contourSegments(plane);
-  let mode='scissor', t=.5, run=false, lastTime=0, direction=1;
+  for(const plane of [...tetra.planes,...(water.plane?[water.plane]:[])]) plane.contours=contourSegments(plane);
+  let mode='insertion', t=.4, insertionIndex=0, run=false, lastTime=0, playStartedAt=0, playStartIndex=0;
   const tetraSelect=$('tetra-plane'), layers=$('layers');
+  const insertionRadius=water.insertion.reduce((maximum,frame)=>{
+    const center=frame.xyz.reduce((sum,point)=>sum.map((x,i)=>x+point[i]/frame.xyz.length),[0,0,0]);
+    let extent=maximum;
+    const include=point=>{const d=point.map((x,i)=>x-center[i]);extent=Math.max(extent,Math.hypot(...d));};
+    frame.xyz.forEach(include);
+    for(const cp of frame.scene?.cps||[]) include(cp.xyz);
+    for(const bond of frame.scene?.bonds||[]) for(const point of bond.xyz) include(point);
+    return extent;
+  },0);
+  const insertionProjectedRadius=insertionRadius>0&&insertionRadius<8
+    ? insertionRadius/Math.sqrt(1-(insertionRadius/8)**2) : 0;
+  const insertionViewRadius=insertionProjectedRadius>0 ? insertionProjectedRadius*(.40/.43) : 2.5;
   for(const [i,plane] of tetra.planes.entries()) {
     const cp=tetra.scene.cps[plane.cp], option=document.createElement('option');
     option.value=i; option.textContent=`${titles[cp.sig]} point ${plane.cp+1}`;tetraSelect.append(option);
@@ -255,44 +272,114 @@ async function start() {
     const plane=show('contours')?tetra.planes[Number(tetraSelect.value)]:null;
     viewTetra.draw({scene:s,atoms:s.xyz,paths,plane,radius:2.8,showCPs:show('cps')});
   }
-  function setT(value) {t=value;$('water-frame').value=Math.round(t*10000);drawWater();}
+  function nearestInsertionFrame(value) {
+    let best=0, distance=Infinity;
+    for(let i=0;i<water.insertion.length;i++) {
+      const next=Math.abs(water.insertion[i].t-value);
+      if(next<distance) {best=i;distance=next;}
+    }
+    return best;
+  }
+  function setInsertionFrame(index) {
+    insertionIndex=clamp(Math.trunc(index),0,water.insertion.length-1);
+    t=water.insertion[insertionIndex].t;
+    const slider=$('water-frame');
+    slider.min='0';slider.max=String(water.insertion.length-1);slider.step='1';slider.value=String(insertionIndex);
+    $('frame-position').textContent=`Frame ${insertionIndex+1} of ${water.insertion.length} · t=${t.toFixed(4)}`;
+    $('frame-previous').disabled=insertionIndex===0;
+    $('frame-next').disabled=insertionIndex===water.insertion.length-1;
+    drawWater();
+  }
+  function setT(value) {
+    if(mode==='insertion') {setInsertionFrame(nearestInsertionFrame(value));return;}
+    t=value;
+    const slider=$('water-frame');
+    slider.min='0';slider.max='10000';slider.step='1';slider.value=String(Math.round(t*10000));
+    $('water-frame-label').textContent='Geometry along the scissor path';
+    $('frame-position').textContent='';
+    drawWater();
+  }
   function drawWater() {
     const frames=water[mode];
-    let right=frames.findIndex(f=>f.t>=t);
-    if(right===-1)right=frames.length-1;
-    const a=frames[Math.max(0,right-1)], b=frames[right], mix=a===b?0:(t-a.t)/(b.t-a.t), f=mix<.5?a:b;
-    const atoms=a.xyz.map((p,i)=>blend(p,b.xyz[i],mix));
+    let f, atoms;
+    if(mode==='insertion') {f=frames[insertionIndex];atoms=f.xyz;}
+    else {
+      let right=frames.findIndex(frame=>frame.t>=t);
+      if(right===-1)right=frames.length-1;
+      const a=frames[Math.max(0,right-1)], b=frames[right], mix=a===b?0:(t-a.t)/(b.t-a.t);
+      f=mix<.5?a:b;
+      atoms=a.xyz.map((p,i)=>blend(p,b.xyz[i],mix));
+    }
     const scene=f.scene||{Z:[8,1,1],cps:[],bonds:[]};
     const paths=scene.bonds.map(p=>({...p,color:p.a+p.b===3?'#ffd17f':'#b3e0d9',width:p.a+p.b===3?2.8:1.9}));
-    const [lo]=water.transition;
-    const plane=mode==='insertion'&&$('water-plane').checked&&Math.abs(f.t-lo)<1e-8?water.plane:null;
-    viewWater.draw({scene,atoms,paths,plane,radius:mode==='insertion'?2.5:1.8});
+    const lo=Array.isArray(water.transition)?water.transition[0]:null;
+    const plane=mode==='insertion'&&water.plane&&$('water-plane').checked&&lo!==null&&Math.abs(f.t-lo)<1e-8?water.plane:null;
+    viewWater.draw({scene,atoms,paths,plane,radius:mode==='insertion'?insertionViewRadius:1.8});
     const values=counts(scene);
-    const state=mode==='insertion' ? (f.hh===1?'H–H bond path present':f.hh===0?'H–H bond path absent':'H–H topology unresolved')+' · ' : '';
-    $('water-result').textContent=f.scene?`${state}${values.join(' / ')} attractor, bond, ring, cage points`:'Topology unavailable at this geometry';
+    const state=mode==='insertion' ? `${f.hh===1?'H–H bond path present':f.hh===0?'H–H bond path absent':'H–H topology unresolved'} · ` : '';
+    $('water-result').textContent=f.scene?`${state}${values.join(' / ')} attractor, bond, ring, cage points`:`Topology unavailable at computed t=${f.t.toFixed(4)}`;
+    $('water-frame-label').textContent=mode==='insertion'?'Computed insertion frame':'Geometry along the scissor path';
   }
   function animate(now) {
     if(!run) return;
-    if(lastTime){t+=direction*(now-lastTime)/(mode==='scissor'?1400:4200);if(t>=1||t<=0){t=clamp(t,0,1);if(mode==='insertion'){run=false;$('play').textContent='Play';}else direction*=-1;}}
-    lastTime=now;setT(t);if(run)requestAnimationFrame(animate);
+    if(mode==='insertion') {
+      if(!playStartedAt) playStartedAt=now;
+      const last=water.insertion.length-1, remaining=last-playStartIndex;
+      const duration=remaining>0?12000:1;
+      const progress=clamp((now-playStartedAt)/duration,0,1);
+      const index=playStartIndex+Math.floor(progress*remaining);
+      if(index!==insertionIndex) setInsertionFrame(index);
+      if(progress>=1) {setInsertionFrame(last);run=false;$('play').textContent='Play';}
+    } else {
+      if(lastTime){t+=direction*(now-lastTime)/1400;if(t>=1||t<=0){t=clamp(t,0,1);direction*=-1;}}
+      lastTime=now;setT(t);
+    }
+    if(run)requestAnimationFrame(animate);
   }
   function pause(){run=false;$('play').textContent='Play';}
   document.querySelectorAll('[data-mode]').forEach(button=>button.addEventListener('click',()=>{
     pause();mode=button.dataset.mode;document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
-    $('transition-controls').hidden=mode!=='insertion';setT(mode==='scissor'?.5:0);
+    $('transition-controls').hidden=mode!=='insertion';
+    $('insertion-frame-controls').hidden=mode!=='insertion';
+    setT(mode==='scissor'?.5:.4);
   }));
-  $('play').addEventListener('click',()=>{if(run){pause();return;}if(mode==='insertion'&&t>=1)t=0;run=true;lastTime=0;direction=1;$('play').textContent='Pause';requestAnimationFrame(animate);});
-  $('water-frame').addEventListener('input',e=>{pause();setT(Number(e.target.value)/10000);});
-  const [lo,hi]=water.transition;
-  $('topology').textContent=`The H–H bond point and ring point are present at ${lo.toFixed(4)} along the modeled path and absent at ${hi.toFixed(4)}. Locating a degeneracy would require tracking a continuous electronic state between these geometries.`;
-  $('before').addEventListener('click',()=>{pause();$('water-plane').checked=true;setT(lo);});
-  $('after').addEventListener('click',()=>{pause();setT(hi);});
-  $('water-plane').addEventListener('change',()=>{if($('water-plane').checked){pause();setT(lo);}else drawWater();});
+  $('play').addEventListener('click',()=>{
+    if(run){pause();return;}
+    if(mode==='insertion') {
+      if(insertionIndex>=water.insertion.length-1) setInsertionFrame(0);
+      playStartIndex=insertionIndex;playStartedAt=0;
+    }
+    run=true;lastTime=0;$('play').textContent='Pause';requestAnimationFrame(animate);
+  });
+  $('water-frame').addEventListener('input',e=>{
+    pause();
+    if(mode==='insertion') setInsertionFrame(Number(e.target.value));
+    else setT(Number(e.target.value)/10000);
+  });
+  $('frame-previous').addEventListener('click',()=>{pause();setInsertionFrame(insertionIndex-1);});
+  $('frame-next').addEventListener('click',()=>{pause();setInsertionFrame(insertionIndex+1);});
+  const transition=Array.isArray(water.transition)?water.transition:null;
+  const events=water.events||[];
+  $('topology').textContent=events.length?events.map(event=>{
+    const name=event.kind==='hh_bond_path'?'H–H path':event.kind==='bond_graph'?'Bond graph':'Critical-point topology';
+    const status=event.status==='bracketed'?'bracketed':`unresolved (${event.status.replace(/_/g,' ')})`;
+    return `${name} ${status} between t=${event.lo.toFixed(5)} and ${event.hi.toFixed(5)}`;
+  }).join(' · '):transition?`H–H bond-path snapshots bracket the change between t=${transition[0].toFixed(5)} and ${transition[1].toFixed(5)}.`:'No topology transition was bracketed in the computed snapshots.';
+  $('before').disabled=!transition;
+  $('after').disabled=!transition;
+  $('water-plane').disabled=!water.plane||!transition;
+  $('before').addEventListener('click',()=>{if(!transition)return;pause();$('water-plane').checked=!!water.plane;setT(transition[0]);});
+  $('after').addEventListener('click',()=>{if(!transition)return;pause();setT(transition[1]);});
+  $('water-plane').addEventListener('change',()=>{if($('water-plane').checked&&transition){pause();setT(transition[0]);}else drawWater();});
   $('water-reset').onclick=()=>viewWater.reset();$('tetra-reset').onclick=()=>viewTetra.reset();
   layers.addEventListener('change',drawTetra);tetraSelect.addEventListener('change',drawTetra);
   const n=counts(tetra.scene);
   $('tetra-result').textContent=`${n.join(' / ')} attractor, bond, ring, cage points · ${tetra.separatrices.length} connecting gradient paths`;
-  $('status').textContent='';drawWater();drawTetra();
+  $('status').textContent='';
+  $('transition-controls').hidden=false;
+  insertionIndex=nearestInsertionFrame(.4);
+  setInsertionFrame(insertionIndex);
+  drawTetra();
   viewWater.introduce();viewTetra.introduce();
   if(!embedMode&&!matchMedia('(prefers-reduced-motion: reduce)').matches&&location.hash!=='#tetrahedrane') $('play').click();
 }
