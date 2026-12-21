@@ -23,6 +23,13 @@
 typedef enum native_mra_fixture_kind {
     FIXTURE_VALID = 0,
     FIXTURE_CUSP,
+    FIXTURE_VALUE_JUMP,
+    FIXTURE_GRADIENT_JUMP,
+    FIXTURE_HESSIAN_JUMP,
+    FIXTURE_DEEP_SMOOTH,
+    FIXTURE_CANCELLATION_SMOOTH,
+    FIXTURE_TINY_LINEAR,
+    FIXTURE_ZERO_FIELD,
     FIXTURE_DUPLICATE_KEY,
     FIXTURE_DUPLICATE_COEFF_MAP,
     FIXTURE_EMPTY_LEAF,
@@ -284,9 +291,9 @@ static int write_fixture(const char *path, native_mra_fixture_kind kind)
         if (density < 0 || !put_string(density, "role", "density") ||
             !put_i64_scalar(density, "state_id", 0) || !put_i64_scalar(density, "orbital_index", -1) ||
             !put_i32_scalar(density, "has_occupation", 0)) goto done;
-        int64_t keys[17u * 4u] = {0};
-        uint8_t flags[17u * 2u] = {0u};
-        int64_t map[16] = {0};
+        int64_t keys[25u * 4u] = {0};
+        uint8_t flags[25u * 2u] = {0u};
+        int64_t map[24] = {0};
         size_t n_nodes = 1u;
         size_t n_coeff = 1u;
         flags[1] = 1u;
@@ -316,7 +323,9 @@ static int write_fixture(const char *path, native_mra_fixture_kind kind)
                     map[node - 1u] = (int64_t)node;
                 }
             }
-        } else if (kind == FIXTURE_VALID || kind == FIXTURE_CUSP || kind == FIXTURE_DUPLICATE_COEFF_MAP) {
+        } else if (kind == FIXTURE_VALID || kind == FIXTURE_CUSP || kind == FIXTURE_VALUE_JUMP ||
+                   kind == FIXTURE_GRADIENT_JUMP || kind == FIXTURE_HESSIAN_JUMP || kind == FIXTURE_TINY_LINEAR ||
+                   kind == FIXTURE_ZERO_FIELD || kind == FIXTURE_DUPLICATE_COEFF_MAP) {
             n_nodes = 17u;
             n_coeff = 15u;
             flags[0] = 1u;
@@ -348,6 +357,47 @@ static int write_fixture(const char *path, native_mra_fixture_kind kind)
                 map[n_coeff - row - 1u] = tmp;
             }
             if (kind == FIXTURE_DUPLICATE_COEFF_MAP) map[1] = map[0];
+        } else if (kind == FIXTURE_DEEP_SMOOTH || kind == FIXTURE_CANCELLATION_SMOOTH) {
+            n_nodes = 25u;
+            n_coeff = 22u;
+            flags[0] = 1u;
+            for (size_t child = 0u; child < 8u; ++child) {
+                const size_t node = child + 1u;
+                const int bx = (int)((child >> 2u) & 1u);
+                const int by = (int)((child >> 1u) & 1u);
+                const int bz = (int)(child & 1u);
+                keys[4u * node] = 1;
+                keys[4u * node + 1u] = bx;
+                keys[4u * node + 2u] = by;
+                keys[4u * node + 3u] = bz;
+                flags[2u * node + (child == 4u ? 0u : 1u)] = 1u;
+            }
+            for (size_t child = 0u; child < 8u; ++child) {
+                const size_t node = 9u + child;
+                const int bx = (int)((child >> 2u) & 1u);
+                const int by = (int)((child >> 1u) & 1u);
+                const int bz = (int)(child & 1u);
+                keys[4u * node] = 2;
+                keys[4u * node + 1u] = 2 + bx;
+                keys[4u * node + 2u] = by;
+                keys[4u * node + 3u] = bz;
+                flags[2u * node + (child == 0u ? 0u : 1u)] = 1u;
+            }
+            for (size_t child = 0u; child < 8u; ++child) {
+                const size_t node = 17u + child;
+                const int bx = (int)((child >> 2u) & 1u);
+                const int by = (int)((child >> 1u) & 1u);
+                const int bz = (int)(child & 1u);
+                keys[4u * node] = 3;
+                keys[4u * node + 1u] = 4 + bx;
+                keys[4u * node + 2u] = by;
+                keys[4u * node + 3u] = bz;
+                flags[2u * node + 1u] = 1u;
+            }
+            size_t row = 0u;
+            for (size_t node = 1u; node < n_nodes; ++node)
+                if (flags[2u * node + 1u]) map[row++] = (int64_t)node;
+            if (row != n_coeff) goto done;
         }
         if (!put_i64_scalar(density, "n_nodes", (int64_t)n_nodes) ||
             !put_i64_scalar(density, "n_coeff_nodes", (int64_t)n_coeff)) goto done;
@@ -361,17 +411,51 @@ static int write_fixture(const char *path, native_mra_fixture_kind kind)
         } else if (!put_array(density, "keys", H5T_STD_I64LE, H5T_NATIVE_INT64, 2, key_dims, keys)) goto done;
         if (!put_array(density, "node_flags", H5T_STD_U8LE, H5T_NATIVE_UINT8, 2, flag_dims, flags) ||
             !put_array(density, "coeff_node_index", H5T_STD_I64LE, H5T_NATIVE_INT64, 1, map_dims, map)) goto done;
-        double coefficients[16u * 27u] = {0.0};
-        if (kind == FIXTURE_VALID || kind == FIXTURE_CUSP) {
-            const double alpha = 0.25;
+        double coefficients[24u * 27u] = {0.0};
+        if (kind == FIXTURE_VALID || kind == FIXTURE_CUSP || kind == FIXTURE_VALUE_JUMP ||
+            kind == FIXTURE_GRADIENT_JUMP || kind == FIXTURE_HESSIAN_JUMP || kind == FIXTURE_TINY_LINEAR ||
+            kind == FIXTURE_DEEP_SMOOTH || kind == FIXTURE_CANCELLATION_SMOOTH) {
+            const double alpha = kind == FIXTURE_TINY_LINEAR ? 0.0 :
+                                 kind == FIXTURE_CANCELLATION_SMOOTH ? -1.0e4 : 0.25;
             const double beta = 0.125;
             for (size_t row = 0u; row < n_coeff; ++row) {
                 const size_t node = (size_t)map[row];
                 double *co = coefficients + row * 27u;
                 if (kind == FIXTURE_CUSP)
                     fill_piecewise_cusp_coefficients(co, keys + 4u * node, alpha, beta);
-                else
+                else if (kind != FIXTURE_ZERO_FIELD)
                     fill_quadratic_coefficients(co, keys + 4u * node, alpha);
+                if (kind == FIXTURE_TINY_LINEAR) {
+                    const int64_t level = keys[4u * node];
+                    const double width = ldexp(1.0, -(int)level);
+                    const double width_3_2 = width * sqrt(width);
+                    const double width_5_2 = width * width * sqrt(width);
+                    const double center_x = ((double)keys[4u * node + 1u] + 0.5) * width;
+                    const double slope = 1.0e-18;
+                    co[0] += slope * center_x * width_3_2;
+                    co[9] += slope * width_5_2 / (2.0 * sqrt(3.0));
+                }
+            }
+            if (kind == FIXTURE_VALUE_JUMP || kind == FIXTURE_GRADIENT_JUMP || kind == FIXTURE_HESSIAN_JUMP) {
+                const double width = 0.5;
+                const double width_3_2 = width * sqrt(width);
+                const double width_5_2 = width * width * sqrt(width);
+                const double width_7_2 = width * width * width * sqrt(width);
+                const double jump = 0.125;
+                for (size_t row = 0u; row < n_coeff; ++row) {
+                    const size_t node = (size_t)map[row];
+                    if (keys[4u * node] != 1 || keys[4u * node + 1u] != 1) continue;
+                    double *co = coefficients + row * 27u;
+                    if (kind == FIXTURE_VALUE_JUMP) co[0] += jump * width_3_2;
+                    else if (kind == FIXTURE_GRADIENT_JUMP) {
+                        co[0] += jump * width_5_2 / 2.0;
+                        co[9] += jump * width_5_2 / (2.0 * sqrt(3.0));
+                    } else {
+                        co[0] += jump * width_7_2 / 3.0;
+                        co[9] += jump * width_7_2 / (2.0 * sqrt(3.0));
+                        co[18] += jump * width_7_2 / (6.0 * sqrt(5.0));
+                    }
+                }
             }
         } else {
             coefficients[0] = 2.0 - 0.25 / 4.0;
@@ -774,12 +858,29 @@ static int run_native_mra_incident_probe(const char *path)
             return 1;
         }
     }
+    aim_native_mra_face_c2_report c2_report;
+    const int32_t c2_rc = aim_native_mra_density_certify_c2(density, &c2_report);
+    if (c2_rc != AIM_ERR_CONVERGE || c2_report.certified != 0 ||
+        c2_report.failure_code != AIM_NATIVE_MRA_C2_FAILURE_INTERFACE || c2_report.n_face_patches <= 0 ||
+        c2_report.worst_ratio[1] <= 1.0) {
+        fprintf(stderr, "native He archive C2 diagnostic did not refuse its recorded one-sided origin jets: "
+                        "rc=%d certified=%d failure=%d faces=%lld grad_ratio=%.17g\n",
+                c2_rc, c2_report.certified, c2_report.failure_code, (long long)c2_report.n_face_patches,
+                c2_report.worst_ratio[1]);
+        aim_native_mra_density_destroy(density);
+        return 1;
+    }
     printf("native MRA incident diagnostic: state=%lld basis_order=%d nodes=%lld coefficient_nodes=%lld "
            "threshold=%.17g leaves=%d expected_input_sha256=f94c5cce488170905ac190646468ec8e01cd7f3aa8e84481a0366f34352f73f1 "
            "oracle_sha256=6fcaddc8cf054af395c17bacca6ac96524b5186b1d5e345563784a5056d27feb "
            "limits_sha256=4bf23e1a64cf6b752f763a5ab9e0a6534497d9b242967ad232634d0030017497\n",
            (long long)info.state_id, info.basis_order, (long long)info.n_nodes,
            (long long)info.n_coeff_nodes, info.mra_threshold, count);
+    printf("native MRA C2 face diagnostic: rc=%d faces=%lld worst_x_gradient_ratio=%.17g "
+           "residual=%.17g roundoff=%.17g absolute_tolerance=%.17g relative_tolerance=%.17g\n",
+           c2_rc, (long long)c2_report.n_face_patches, c2_report.worst_ratio[1],
+           c2_report.worst_residual_bound[1], c2_report.worst_roundoff_bound[1],
+           c2_report.worst_absolute_tolerance[1], c2_report.worst_relative_tolerance[1]);
     printf("origin density spread=%.17g gradient spread=(%.17g,%.17g,%.17g); selected positive-side="
            "(%.17g,%.17g,%.17g)\n",
            rho_max - rho_min, grad_max[0] - grad_min[0], grad_max[1] - grad_min[1],
@@ -927,6 +1028,101 @@ static int run_rejection_fixture(const char *path, native_mra_fixture_kind kind,
     return 0;
 }
 
+#ifdef AIM_NATIVE_MRA_INTERNAL_TEST
+static int run_c2_fixture(
+    const char *path,
+    native_mra_fixture_kind kind,
+    const char *name,
+    int32_t expected_status,
+    int32_t expected_component,
+    int64_t expected_face_patches)
+{
+    if (!write_fixture(path, kind)) {
+        fprintf(stderr, "%s C2 fixture write failed\n", name);
+        return 0;
+    }
+    int32_t status = AIM_ERR_PARSE;
+    aim_native_mra_density *density = aim_h5_load_native_mra_density(path, 0, &status);
+    if (!density || status != AIM_OK) {
+        fprintf(stderr, "%s C2 fixture load failed: %d\n", name, status);
+        aim_native_mra_density_destroy(density);
+        return 0;
+    }
+    aim_native_mra_face_c2_report report;
+    const int32_t rc = aim_native_mra_density_certify_c2(density, &report);
+    int ok = rc == expected_status && report.n_face_patches == expected_face_patches;
+    if (expected_status == AIM_OK) {
+        ok = ok && report.certified == 1 && report.failure_code == AIM_NATIVE_MRA_C2_FAILURE_NONE;
+        for (int32_t component = 0; component < AIM_NATIVE_MRA_C2_COMPONENTS; ++component)
+            if (report.worst_ratio[component] > 1.0) ok = 0;
+    } else {
+        ok = ok && report.certified == 0 && report.failure_code == AIM_NATIVE_MRA_C2_FAILURE_INTERFACE &&
+             expected_component >= 0 && expected_component < AIM_NATIVE_MRA_C2_COMPONENTS &&
+             report.worst_ratio[expected_component] > 1.0 && report.worst_axis[expected_component] == 0;
+    }
+    if (!ok) {
+        fprintf(stderr, "%s C2 result rc=%d certified=%d failure=%d faces=%lld expected_rc=%d expected_faces=%lld\n",
+                name, rc, report.certified, report.failure_code, (long long)report.n_face_patches,
+                expected_status, (long long)expected_face_patches);
+        if (expected_component >= 0 && expected_component < AIM_NATIVE_MRA_C2_COMPONENTS)
+            fprintf(stderr, "%s component=%d ratio=%.17g residual=%.17g roundoff=%.17g abs_tol=%.17g "
+                            "rel_tol=%.17g total_tol=%.17g\n",
+                    name, expected_component, report.worst_ratio[expected_component],
+                    report.worst_residual_bound[expected_component],
+                    report.worst_roundoff_bound[expected_component],
+                    report.worst_absolute_tolerance[expected_component],
+                    report.worst_relative_tolerance[expected_component],
+                    report.worst_total_tolerance[expected_component]);
+        aim_native_mra_density_destroy(density);
+        return 0;
+    }
+    if (kind == FIXTURE_ZERO_FIELD &&
+        (report.density_reference_rms_lower != 0.0 || report.density_reference_rms_upper != 0.0)) {
+        fprintf(stderr, "%s zero-field RMS reference is not exactly zero\n", name);
+        aim_native_mra_density_destroy(density);
+        return 0;
+    }
+    if (kind == FIXTURE_TINY_LINEAR && !(report.density_reference_rms_lower > 0.0)) {
+        fprintf(stderr, "%s tiny-derivative fixture lost its positive density scale\n", name);
+        aim_native_mra_density_destroy(density);
+        return 0;
+    }
+    printf("native MRA C2 fixture: %s rc=%d certified=%d faces=%lld rho_rms=[%.6e,%.6e] "
+           "relative_tolerance=%.1e\n",
+           name, rc, report.certified, (long long)report.n_face_patches,
+           report.density_reference_rms_lower, report.density_reference_rms_upper, report.relative_tolerance);
+    aim_native_mra_density_destroy(density);
+    return 1;
+}
+
+static int run_c2_fixture_controls(const char *path)
+{
+    static const struct {
+        native_mra_fixture_kind kind;
+        const char *name;
+        int32_t expected_status;
+        int32_t expected_component;
+        int64_t expected_faces;
+    } cases[] = {
+        {FIXTURE_VALID, "smooth mixed-depth", AIM_OK, -1, 33},
+        {FIXTURE_DEEP_SMOOTH, "two-level hanging subfaces", AIM_OK, -1, 51},
+        {FIXTURE_CANCELLATION_SMOOTH, "large modal cancellation", AIM_OK, -1, 51},
+        {FIXTURE_TINY_LINEAR, "tiny derivative", AIM_OK, -1, 33},
+        {FIXTURE_ZERO_FIELD, "exact zero field", AIM_OK, -1, 33},
+        {FIXTURE_CUSP, "gradient cusp", AIM_ERR_CONVERGE, 1, 33},
+        {FIXTURE_VALUE_JUMP, "value mismatch", AIM_ERR_CONVERGE, 0, 33},
+        {FIXTURE_GRADIENT_JUMP, "first derivative mismatch", AIM_ERR_CONVERGE, 1, 33},
+        {FIXTURE_HESSIAN_JUMP, "second derivative mismatch", AIM_ERR_CONVERGE, 4, 33}
+    };
+    for (size_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        if (!run_c2_fixture(path, cases[i].kind, cases[i].name, cases[i].expected_status,
+                            cases[i].expected_component, cases[i].expected_faces)) return 0;
+        (void)remove(path);
+    }
+    return 1;
+}
+#endif
+
 static int run_writer_artifact_probe(const char *path)
 {
     int32_t status = AIM_ERR_PARSE;
@@ -1053,6 +1249,11 @@ int main(int argc, char **argv)
     (void)snprintf(path, sizeof(path), "%s/test_h5_native_mra_valid.aimh5", AIM_BINARY_DIR);
     if (run_valid_fixture(path) != 0) { (void)remove(path); return 1; }
     (void)remove(path);
+#ifdef AIM_NATIVE_MRA_INTERNAL_TEST
+    (void)snprintf(path, sizeof(path), "%s/test_h5_native_mra_c2.aimh5", AIM_BINARY_DIR);
+    if (!run_c2_fixture_controls(path)) { (void)remove(path); return 1; }
+    (void)remove(path);
+#endif
     for (size_t i = 0u; i < sizeof(failures) / sizeof(failures[0]); ++i) {
         (void)snprintf(path, sizeof(path), "%s/test_h5_native_mra_%s.aimh5", AIM_BINARY_DIR, failures[i].tag);
         if (run_rejection_fixture(path, failures[i].kind, failures[i].expected_status) != 0) {

@@ -1,0 +1,35 @@
+= Private native-MRA common-face C2 preflight candidate
+
+Copyright (C) 2026 Eric C. Brown
+
+This source-only candidate adds an internal diagnostic for the native-MRA density reader. It checks value, gradient, and Hessian agreement across every internal dyadic face patch in the loaded finite cell. The ordinary point evaluator and `aim_native_mra_density_as_source` behavior are unchanged. The report is private and does not certify critical-point completeness, basin closure, charge integration, pair-density availability, or BIE energy partitions.
+
+== Face coverage and polynomial bound
+
+Each coefficient-bearing leaf visits its positive face in each of the three axes. A neighboring coarse leaf is compared once. When the neighbor at the source level is refined, recursion follows the four children on its lower-normal face and continues down to each touching coefficient leaf. Thus each internal face patch is visited once. The native-MRA reader must already have established a complete dyadic tree; missing neighbors or invalid keys make the diagnostic refuse. The six outer cell faces are not tested.
+
+For each pair of touching leaves, the source polynomial is differentiated in physical Cartesian coordinates and pulled into the finer common tangential patch. Both traces are represented in an unnormalized tensor Legendre basis `P_i(u) P_j(v)` on `[-1,1]^2`. Since `|P_n| <= 1` there, the sum of absolute coefficient bounds is an upper bound on the supremum of the trace difference over the entire patch, rather than a sampled point test.
+
+Stored binary64 coefficients are exact inputs to this calculation. The interval path requires IEC 60559 binary64, gradual subnormals, `FLT_EVAL_METHOD == 0`, and round-to-nearest at entry; a runtime underflow probe rejects flush-to-zero execution. Affine transforms, endpoint contractions, physical derivative scales, and coefficient differences use outward intervals. For each transformed difference coefficient, the diagnostic reports the absolute midpoint sum as the residual channel and the interval-radius sum as the arithmetic enclosure channel. Their outward-rounded sum bounds the full patch defect. Overflow, unsupported floating-point behavior, out-of-range levels, incomplete face coverage, or non-finite intervals refuse certification. A fixed `n_face_patches * basis_order^3 <= 1,000,000` work guard also refuses before exceeding its bound; it is a resource limit, not a scientific threshold. There is no post-hoc averaging or symmetry repair.
+
+== Reconstruction-agreement tolerance
+
+The candidate uses one fixed scale rule, independent of the host's MRA threshold. Let `c[l,m]` be all stored orthonormal tensor-Legendre coefficients in the finite source cell of volume `V`. The density reference is the cell-wide density RMS
+
+`rho_ref = sqrt(sum(l,m) c[l,m]^2 / V)`.
+
+The reference length is the longest side of the declared finite cell, `L_ref = max_d (b_d - a_d)`, using the stored binary64 cell endpoints. For a Cartesian derivative component of total order `q` (`q = 0, 1, 2`), define
+
+`tau_abs = 64 * DBL_EPSILON * rho_ref / L_ref^q`.
+
+For each trace side, let `sigma` be the area-RMS magnitude of that same derivative component on the normalized common patch. In the unnormalized Legendre basis this is `sqrt(sum(i,j) a[i,j]^2 / ((2*i+1)*(2*j+1)))`. The relative term is `tau_rel = 1e-12 * max(sigma_left, sigma_right)`, and the acceptance bound is `tau = tau_abs + tau_rel`.
+
+The implementation uses lower interval bounds for `rho_ref` and both patch scales when forming `tau`; this prevents numerical uncertainty from making the allowance larger. If the density RMS interval includes zero but has a nonzero upper bound, the reference scale is unresolved and the diagnostic refuses. It records the residual bound, arithmetic enclosure, absolute term, relative term, and total tolerance separately for the patch with the largest defect-to-tolerance ratio in each component. An exact zero field therefore gets zero tolerance and certifies only if both its defect and arithmetic enclosure are exactly zero. Tiny derivatives receive the explicit cell-scale absolute term without a density floor. Large coefficient cancellation can make the arithmetic enclosure exceed the tolerance; that is an honest inconclusive refusal.
+
+This is an AIM reconstruction-agreement criterion for the represented piecewise polynomial. It is not an estimate of the producer's MRA approximation error, does not depend on or reinterpret `mra_threshold`, and does not establish that a represented density is physically accurate. Nuclear faces receive no exemption: a genuine cusp or any other value, first-derivative, or second-derivative mismatch is reported as a failed internal-face check.
+
+== Candidate fixtures and limits
+
+The private fixture set contains a smooth quadratic on mixed-depth leaves, a two-level hanging-subface case, smooth high-coefficient cancellation, a tiny linear derivative, an exact zero field, a piecewise cusp, and separate value, first-derivative, and second-derivative jumps. The exact MADNESS helium origin diagnostic compares its stored incident one-sided jets and is expected to refuse the gradient mismatch. These are source fixtures and a point-specific diagnostic; they do not certify global smoothness of an actual host archive.
+
+Before a host can use this preflight to gate topology, a separately reviewed source-specific contract must address finite-cell boundary behavior, evidence at nuclei and other singular sets, the producer's field approximation error, and the relation between piecewise-smooth interfaces and the smooth Hessian/signature assumed by CP classification. Passing this internal-face check alone would not establish CP completeness, basin-flow convergence, electron-count closure, or any energy result.
