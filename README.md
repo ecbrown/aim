@@ -8,10 +8,10 @@ Eric C. Brown, Ph.D. (`ecbrown`).
 
 Portable **ISO C17 (`libaim`, `hosted/{aim.h,aim.c}`)** library, CLI (`aim`), and binary **AIM HDF5 (`aim_h5 v1.0`, `.aimh5`)**, **AIM-WFX-3.0 (`.wfx`)**, **flexible `.xyz`**, and streaming **JSON (`aim.container.v1` / `aim.result.v1`)** toolchain for real-space atomic partitioning across molecular and periodic quantum chemistry.
 
-| [Water · scissoring and O insertion](https://ericcbrown.com/aim/gallery/#water) | [Tetrahedrane · critical points and paths](https://ericcbrown.com/aim/gallery/#tetrahedrane) |
+| [Water · density contours and basin boundaries](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/lsdalton/h2o-rhf-631g-star/6c5c5930f678bd4da84c11a1e6afe734f21f2879eaaeb6fc434adfc58de20db9/) | [Tetrahedrane · critical points and paths](https://ericcbrown.com/aim/gallery/#tetrahedrane) |
 | :--: | :--: |
-| [<img src="https://ftp.ericcbrown.com/pub/aim/latest/gallery/water.svg" width="400" alt="Computed water molecular graph and density contours">](https://ericcbrown.com/aim/gallery/#water) | [<img src="https://ftp.ericcbrown.com/pub/aim/latest/gallery/tetrahedrane.svg" width="400" alt="Computed tetrahedrane molecular graph and critical points">](https://ericcbrown.com/aim/gallery/#tetrahedrane) |
-| Rotate water as it bends, then watch the H–H bond path disappear along a model insertion. | Rotate the computed graph and toggle bond, ring and cage connections and density contours. |
+| [<img src="https://ftp.ericcbrown.com/pub/aim/zoo/rolling/lsdalton/h2o-rhf-631g-star/6c5c5930f678bd4da84c11a1e6afe734f21f2879eaaeb6fc434adfc58de20db9/visuals/molecular-plane-b2.svg" width="400" alt="Verified upright RHF water basin section, density contours, gradient paths and interatomic boundaries">](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/lsdalton/h2o-rhf-631g-star/6c5c5930f678bd4da84c11a1e6afe734f21f2879eaaeb6fc434adfc58de20db9/) | [<img src="https://ftp.ericcbrown.com/pub/aim/latest/gallery/tetrahedrane.svg" width="400" alt="Computed tetrahedrane molecular graph and critical points">](https://ericcbrown.com/aim/gallery/#tetrahedrane) |
+| Inspect the molecular-plane basin section of RHF water, or [explore bending and O insertion](https://ericcbrown.com/aim/gallery/#water). | Rotate the computed graph and toggle bond, ring and cage connections and density contours. |
 
 AIM v0.0.4 is the latest published release. The `master` branch follows published releases, and the [signed v0.0.4 tag](https://github.com/ecbrown/aim/tree/v0.0.4) identifies the exact qualified source. Development toward v0.0.5 continues on a separate branch. [Community feedback](https://github.com/ecbrown/aim/issues) is welcome.
 
