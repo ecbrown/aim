@@ -22,6 +22,71 @@ static size_t i4(size_t n, size_t p, size_t r, size_t q, size_t s)
     return (((p * n + r) * n + q) * n + s);
 }
 
+static int check_stable_trial_energy_change(void)
+{
+    const double phi = 0.37, theta = 2.0e-6;
+    const double cp = cos(phi), sp = sin(phi);
+    const double ct = cos(phi + theta), st = sin(phi + theta);
+    const double h0_re[4] = {
+        -cp * cp + 2.0 * sp * sp, 0.0,
+        0.0, -sp * sp + 2.0 * cp * cp
+    };
+    const double h0_im[4] = {0.0, 3.0 * cp * sp, -3.0 * cp * sp, 0.0};
+    double h1_re[4], h1_im[4];
+    memcpy(h1_re, h0_re, sizeof(h1_re));
+    memcpy(h1_im, h0_im, sizeof(h1_im));
+    h1_re[0] += 4.0e-12;
+    h1_re[3] -= 1.0e-12;
+    h1_re[1] += 1.5e-12;
+    h1_re[2] += 1.5e-12;
+    h1_im[1] -= 2.0e-12;
+    h1_im[2] += 2.0e-12;
+    const double c0_re[4] = {cp, 0.0, 0.0, cp};
+    const double c0_im[4] = {0.0, sp, sp, 0.0};
+    const double c1_re[4] = {ct, 0.0, 0.0, ct};
+    const double c1_im[4] = {0.0, st, st, 0.0};
+    const double weights[2] = {0.75, 0.25};
+    double delta = NAN, bound = NAN;
+    const int32_t rc = aim_gasscf_kr_ci_energy_change(
+        2, 2, h0_re, h0_im, h1_re, h1_im, c0_re, c0_im, c1_re, c1_im,
+        weights, &delta, &bound);
+
+    /* H0 is U diag(-1,2) U^dagger for the two columns of C0. The
+     * state rotation changes its weighted energy by this closed form; the
+     * trial-only delta-H term is contracted independently in long double. */
+    long double expected = 3.0L * ((long double)weights[0] - (long double)weights[1]) *
+                          sinl((long double)theta) * sinl((long double)theta);
+    for (int32_t root = 0; root < 2; ++root)
+        for (int32_t i = 0; i < 2; ++i)
+            for (int32_t j = 0; j < 2; ++j) {
+                const size_t ci = (size_t)i * 2u + (size_t)root;
+                const size_t cj = (size_t)j * 2u + (size_t)root;
+                const size_t hij = (size_t)i * 2u + (size_t)j;
+                const long double hr = (long double)h1_re[hij] - (long double)h0_re[hij];
+                const long double hi = (long double)h1_im[hij] - (long double)h0_im[hij];
+                const long double ar = (long double)c1_re[ci], ai = (long double)c1_im[ci];
+                const long double br = (long double)c1_re[cj], bi = (long double)c1_im[cj];
+                const long double product_re = hr * br - hi * bi;
+                const long double product_im = hr * bi + hi * br;
+                expected += (long double)weights[root] * (ar * product_re + ai * product_im);
+            }
+    int ok = expect(rc == AIM_OK && isfinite(delta) && isfinite(bound) && bound >= 0.0,
+                    "stable complex finite-trial energy delta returns a finite value and bound");
+    if (rc == AIM_OK) {
+        ok &= expect(expected > 0.0L && delta > 0.0 && bound < 0.2 * delta,
+                     "the small signed energy increase is resolved against the full operator-scale bound");
+        ok &= expect(fabsl((long double)delta - expected) <= 2.0L * (long double)bound,
+                     "factored complex weighted CI change matches an independent long-double contraction");
+    }
+
+    double scaled = NAN, scaled_bound = NAN;
+    const int32_t scaled_rc = aim_gasscf_kr_model_scaled_prediction(
+        -2.0, 0.75, 1e-15, 0.25, &scaled, &scaled_bound);
+    ok &= expect(scaled_rc == AIM_OK && fabs(scaled - 0.453125) < 1e-14 && scaled_bound > 0.0,
+                 "backtracked quadratic prediction evaluates -alpha L-alpha squared Q, not alpha P");
+    return ok;
+}
+
 /* Full two-electron CI in two Kramers pairs of opposite inversion parity.
  * The even, T-invariant subspace has the two closed pairs. An antisymmetric
  * pair transfer of strength lambda/2 gives the exact even-sector matrix
@@ -212,7 +277,8 @@ int main(void)
     const double pair_coulomb = 0.375;
     const int32_t pair_partner[2] = {1, 0};
     const double pair_phase_re[2] = {1.0, -1.0}, pair_phase_im[2] = {0.0, 0.0};
-    int ok = check_pair_transfer();
+    int ok = check_stable_trial_energy_change();
+    ok &= check_pair_transfer();
     ok &= check_zero_root_cp();
     ok &= check_weighted_tangents();
 
@@ -369,15 +435,18 @@ int main(void)
         const double orbital_basis_im[4] = {0.0, 0.0, 0.0, 0.0};
         const double ci_re[1] = {1.0}, ci_im[1] = {0.0}, weights[1] = {1.0};
         double orbital_step[1] = {1.0}, gradient = 1.0, prediction = 1.0, shift = 1.0;
+        aim_gasscf_kr_model_report model = {NAN, NAN, NAN};
         ok &= expect(aim_gasscf_kr_joint_step_from_operator(
                          2, 1, 1, 1, 0, spinor_partner, spinor_phase_re, spinor_phase_im, det,
                          h_re, h_im, g_re, g_im, orbital_basis_re, orbital_basis_im,
                          root_partner, root_phase_re, root_phase_im, ci_re, ci_im, weights,
                          NULL, NULL, 1e-10, 1e-10, 0.2, orbital_step, NULL, NULL,
-                         &gradient, &prediction, &shift) == AIM_OK,
+                         &gradient, &prediction, &shift, &model) == AIM_OK,
                      "operator-to-joint step assembles exact determinant and projected orbital Hessians");
         ok &= expect(gradient < 1e-10 && prediction == 0.0 && fabs(orbital_step[0]) < 1e-12,
                      "a stationary filled Kramers pair gives a zero joint Newton proposal");
+        ok &= expect(model.linear_term == 0.0 && model.quadratic_term == 0.0 && model.roundoff_bound == 0.0,
+                     "stationary joint proposal reports zero finite-model terms");
     }
 
     {

@@ -3407,6 +3407,20 @@ AIM_INTERNAL int32_t aim_gasscf_kr_ci_build_hamiltonian(
     double tolerance,
     double *hamiltonian_re_out,
     double *hamiltonian_im_out);
+AIM_INTERNAL int32_t aim_gasscf_kr_ci_energy_change(
+    int32_t dimension,
+    int32_t n_states,
+    const double *hamiltonian_base_re,
+    const double *hamiltonian_base_im,
+    const double *hamiltonian_trial_re,
+    const double *hamiltonian_trial_im,
+    const double *ci_base_re,
+    const double *ci_base_im,
+    const double *ci_trial_re,
+    const double *ci_trial_im,
+    const double *weights,
+    double *delta_energy_out,
+    double *roundoff_bound_out);
 AIM_INTERNAL int32_t aim_gasscf_kr_ci_build_time_reverse_map(
     int32_t n_spinors,
     int32_t n_determinants,
@@ -3618,6 +3632,18 @@ AIM_INTERNAL int32_t aim_gasscf_kr_ci_zero_weight_cp(
     double *zero_response_re_out,
     double *zero_response_im_out,
     double *linearized_residual_max_out);
+typedef struct aim_gasscf_kr_model_report {
+    double linear_term; /* gradient dot full Newton step */
+    double quadratic_term; /* one half step dot Hessian times step */
+    double roundoff_bound; /* absolute bound for the finite quadratic model arithmetic */
+} aim_gasscf_kr_model_report;
+AIM_INTERNAL int32_t aim_gasscf_kr_model_scaled_prediction(
+    double linear_term,
+    double quadratic_term,
+    double roundoff_bound,
+    double alpha,
+    double *prediction_out,
+    double *roundoff_bound_out);
 AIM_INTERNAL int32_t aim_gasscf_kr_joint_step_from_operator(
     int32_t n_spinors,
     int32_t n_determinants,
@@ -3650,7 +3676,8 @@ AIM_INTERNAL int32_t aim_gasscf_kr_joint_step_from_operator(
     double *ci_step_im_out,
     double *gradient_norm_out,
     double *predicted_reduction_out,
-    double *regularization_shift_out);
+    double *regularization_shift_out,
+    aim_gasscf_kr_model_report *model_report_out);
 /* Analytical coupled response for an externally supplied T-even operator
  * derivative (d h/dlambda, d g/dlambda) in the same certified fixed span.
  * The operator derivative and all supplied tangents must preserve the full
