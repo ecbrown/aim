@@ -3900,6 +3900,8 @@ typedef struct aim_gas_ensemble_shared {
     aim_ints *ints;
     aim_gas_sym *sym;
     const aim_sym_rep *rep;
+    double active_h_covariance_frobenius_relative;
+    double active_eri_covariance_frobenius_relative;
 } aim_gas_ensemble_shared;
 
 typedef struct aim_gas_ensemble_resolved_request {
@@ -4155,6 +4157,129 @@ static int32_t aim_gas_ensemble_auto_space(
     return AIM_OK;
 }
 
+/* Check the actual shared active Hamiltonian under the same effective one-particle actions used by CI determinant
+ * plans. This catches a block-polar representation that is algebraically clean but not a symmetry of h_eff/ERI. */
+AIM_INTERNAL int32_t aim_gas_ensemble_effective_action_check(
+    const aim_gas_sym_stabilizer_view *view, int32_t n_active,
+    const double *h, const double *eri,
+    double *h_defect_out, double *eri_defect_out)
+{
+    if (h_defect_out) *h_defect_out = 0.0;
+    if (eri_defect_out) *eri_defect_out = 0.0;
+    if (!view || !view->U_all_ops || view->n_ops < 1 || view->n_active != n_active || n_active < 1 ||
+        !h || !eri || !h_defect_out || !eri_defect_out ||
+        !isfinite(view->action_tolerance) || view->action_tolerance <= 0.0)
+        return AIM_ERR_ARG;
+    const double tolerance = view->action_tolerance;
+    if ((size_t)n_active > SIZE_MAX / (size_t)n_active) return AIM_ERR_RANGE;
+    const size_t n2 = (size_t)n_active * (size_t)n_active;
+    if (n2 > SIZE_MAX / n2 || n2 > SIZE_MAX / sizeof(double) || n2 * n2 > SIZE_MAX / sizeof(double))
+        return AIM_ERR_RANGE;
+    const size_t n4 = n2 * n2;
+    double *eri_a = (double *)calloc(n4, sizeof(double));
+    double *eri_b = (double *)calloc(n4, sizeof(double));
+    if (!eri_a || !eri_b) {
+        free(eri_a); free(eri_b);
+        return AIM_ERR_NOMEM;
+    }
+    long double h_norm2 = 0.0L, eri_norm2 = 0.0L;
+    for (size_t k = 0u; k < n2; ++k) {
+        if (!isfinite(h[k])) { free(eri_a); free(eri_b); return AIM_ERR_PRECISION; }
+        h_norm2 += (long double)h[k] * (long double)h[k];
+    }
+    for (size_t k = 0u; k < n4; ++k) {
+        if (!isfinite(eri[k])) { free(eri_a); free(eri_b); return AIM_ERR_PRECISION; }
+        eri_norm2 += (long double)eri[k] * (long double)eri[k];
+    }
+    if (!isfinite((double)h_norm2) || !isfinite((double)eri_norm2) || h_norm2 < 0.0L || eri_norm2 < 0.0L) {
+        free(eri_a); free(eri_b); return AIM_ERR_PRECISION;
+    }
+    const double h_scale = fmax(1.0, sqrt((double)h_norm2));
+    const double eri_scale = fmax(1.0, sqrt((double)eri_norm2));
+    int32_t rc = AIM_OK;
+    for (int32_t op = 0; op < view->n_ops && rc == AIM_OK; ++op) {
+        const double *Q = view->U_all_ops + (size_t)op * n2;
+        double h_defect = 0.0, eri_defect = 0.0;
+        long double h_error2 = 0.0L, eri_error2 = 0.0L;
+        for (int32_t p = 0; p < n_active; ++p)
+            for (int32_t q = 0; q < n_active; ++q) {
+                long double value = 0.0L;
+                for (int32_t a = 0; a < n_active; ++a)
+                    for (int32_t b = 0; b < n_active; ++b)
+                        value += (long double)Q[(size_t)a * (size_t)n_active + (size_t)p] *
+                                 (long double)h[(size_t)a * (size_t)n_active + (size_t)b] *
+                                 (long double)Q[(size_t)b * (size_t)n_active + (size_t)q];
+                const double delta = (double)value - h[(size_t)p * (size_t)n_active + (size_t)q];
+                if (!isfinite(delta)) { rc = AIM_ERR_PRECISION; break; }
+                h_error2 += (long double)delta * (long double)delta;
+            }
+        if (rc == AIM_OK) {
+            if (!isfinite((double)h_error2) || h_error2 < 0.0L) rc = AIM_ERR_PRECISION;
+            else h_defect = sqrt((double)h_error2) / h_scale;
+        }
+        for (int32_t p = 0; p < n_active && rc == AIM_OK; ++p)
+            for (int32_t q = 0; q < n_active; ++q)
+                for (int32_t r = 0; r < n_active; ++r)
+                    for (int32_t s = 0; s < n_active; ++s) {
+                        long double value = 0.0L;
+                        for (int32_t a = 0; a < n_active; ++a)
+                            value += (long double)Q[(size_t)a * (size_t)n_active + (size_t)p] *
+                                (long double)eri[(((size_t)a * (size_t)n_active + (size_t)q) *
+                                    (size_t)n_active + (size_t)r) * (size_t)n_active + (size_t)s];
+                        eri_a[(((size_t)p * (size_t)n_active + (size_t)q) *
+                            (size_t)n_active + (size_t)r) * (size_t)n_active + (size_t)s] = (double)value;
+                    }
+        if (rc == AIM_OK) for (int32_t p = 0; p < n_active; ++p)
+            for (int32_t q = 0; q < n_active; ++q)
+                for (int32_t r = 0; r < n_active; ++r)
+                    for (int32_t s = 0; s < n_active; ++s) {
+                        long double value = 0.0L;
+                        for (int32_t b = 0; b < n_active; ++b)
+                            value += (long double)Q[(size_t)b * (size_t)n_active + (size_t)q] *
+                                (long double)eri_a[(((size_t)p * (size_t)n_active + (size_t)b) *
+                                    (size_t)n_active + (size_t)r) * (size_t)n_active + (size_t)s];
+                        eri_b[(((size_t)p * (size_t)n_active + (size_t)q) *
+                            (size_t)n_active + (size_t)r) * (size_t)n_active + (size_t)s] = (double)value;
+                    }
+        if (rc == AIM_OK) for (int32_t p = 0; p < n_active; ++p)
+            for (int32_t q = 0; q < n_active; ++q)
+                for (int32_t r = 0; r < n_active; ++r)
+                    for (int32_t s = 0; s < n_active; ++s) {
+                        long double value = 0.0L;
+                        for (int32_t c = 0; c < n_active; ++c)
+                            value += (long double)Q[(size_t)c * (size_t)n_active + (size_t)r] *
+                                (long double)eri_b[(((size_t)p * (size_t)n_active + (size_t)q) *
+                                    (size_t)n_active + (size_t)c) * (size_t)n_active + (size_t)s];
+                        eri_a[(((size_t)p * (size_t)n_active + (size_t)q) *
+                            (size_t)n_active + (size_t)r) * (size_t)n_active + (size_t)s] = (double)value;
+                    }
+        if (rc == AIM_OK) for (int32_t p = 0; p < n_active; ++p)
+            for (int32_t q = 0; q < n_active; ++q)
+                for (int32_t r = 0; r < n_active; ++r)
+                    for (int32_t s = 0; s < n_active; ++s) {
+                        long double value = 0.0L;
+                        for (int32_t d = 0; d < n_active; ++d)
+                            value += (long double)Q[(size_t)d * (size_t)n_active + (size_t)s] *
+                                (long double)eri_a[(((size_t)p * (size_t)n_active + (size_t)q) *
+                                    (size_t)n_active + (size_t)r) * (size_t)n_active + (size_t)d];
+                        const size_t index = (((size_t)p * (size_t)n_active + (size_t)q) *
+                            (size_t)n_active + (size_t)r) * (size_t)n_active + (size_t)s;
+                        const double delta = (double)value - eri[index];
+                        if (!isfinite(delta)) { rc = AIM_ERR_PRECISION; break; }
+                        eri_error2 += (long double)delta * (long double)delta;
+                    }
+        if (rc == AIM_OK) {
+            if (!isfinite((double)eri_error2) || eri_error2 < 0.0L) rc = AIM_ERR_PRECISION;
+            else eri_defect = sqrt((double)eri_error2) / eri_scale;
+        }
+        *h_defect_out = fmax(*h_defect_out, h_defect);
+        *eri_defect_out = fmax(*eri_defect_out, eri_defect);
+        if (rc == AIM_OK && (h_defect > tolerance || eri_defect > tolerance)) rc = AIM_ERR_PRECISION;
+    }
+    free(eri_a); free(eri_b);
+    return rc;
+}
+
 static int32_t aim_gas_ensemble_shared_create(
     aim_ctx *ctx, const aim_wfn *seed, const aim_gasscf_spec *spec,
     int32_t auto_two_spin_S, aim_gas_ensemble_shared *shared, const char **failure_stage_out)
@@ -4396,16 +4521,32 @@ static int32_t aim_gas_ensemble_shared_create(
     if (rc == AIM_OK && !shared->exact_axial) {
         if (failure_stage_out) *failure_stage_out = "exact finite orbital-space stabilizer construction";
         rc = aim_gas_sym_stabilizer_create(shared->sym, shared->S_ao, n_mo,
-            shared->n_inactive, shared->n_active, shared->orb_space, shared->C_mo,
+            shared->n_inactive, shared->n_active, shared->n_active_electrons,
+            shared->orb_space, shared->C_mo,
             &shared->stabilizer);
         if (rc == AIM_OK) rc = aim_gas_sym_stabilizer_view_get(shared->stabilizer,
             &shared->stabilizer_view);
         if (rc == AIM_OK && (!shared->stabilizer_view.rep || !shared->stabilizer_view.U_all_ops ||
+            !shared->stabilizer_view.U_frame_all_ops ||
             !shared->stabilizer_view.sym_operation_index || !shared->stabilizer_view.multiplication_table ||
             shared->stabilizer_view.n_active != shared->n_active ||
+            shared->stabilizer_view.n_mo != n_mo ||
             shared->stabilizer_view.n_ops < 1 ||
             shared->stabilizer_view.n_ops != shared->stabilizer_view.subgroup_order ||
-            !shared->stabilizer_view.subgroup_label || !shared->stabilizer_view.subgroup_fingerprint))
+            !shared->stabilizer_view.subgroup_label || !shared->stabilizer_view.subgroup_fingerprint ||
+            !isfinite(shared->stabilizer_view.action_tolerance) || shared->stabilizer_view.action_tolerance <= 0.0 ||
+            !isfinite(shared->stabilizer_view.max_induced_action_projection_bound) ||
+            !isfinite(shared->stabilizer_view.max_induced_group_law_bound) ||
+            !isfinite(shared->stabilizer_view.max_induced_frame_action_projection_bound) ||
+            !isfinite(shared->stabilizer_view.max_induced_frame_group_law_bound) ||
+            shared->stabilizer_view.max_induced_action_projection_bound >
+                shared->stabilizer_view.action_tolerance ||
+            shared->stabilizer_view.max_induced_group_law_bound >
+                shared->stabilizer_view.action_tolerance ||
+            shared->stabilizer_view.max_induced_frame_action_projection_bound >
+                shared->stabilizer_view.action_tolerance ||
+            shared->stabilizer_view.max_induced_frame_group_law_bound >
+                shared->stabilizer_view.action_tolerance))
             rc = AIM_ERR_PRECISION;
         if (rc == AIM_OK) {
             shared->rep = shared->stabilizer_view.rep;
@@ -4415,6 +4556,18 @@ static int32_t aim_gas_ensemble_shared_create(
                      shared->stabilizer_view.subgroup_label);
             snprintf(shared->symmetry_parent_group, sizeof(shared->symmetry_parent_group), "%s",
                      shared->stabilizer_view.parent_geometry_group);
+            rc = aim_gas_ensemble_effective_action_check(&shared->stabilizer_view,
+                shared->n_active, shared->h_eff_active, shared->eri_active,
+                &shared->active_h_covariance_frobenius_relative,
+                &shared->active_eri_covariance_frobenius_relative);
+            if (rc != AIM_OK) {
+                if (failure_stage_out) *failure_stage_out = "effective finite action on the active Hamiltonian";
+                (void)aim_error_detail_set(
+                    "block-polar finite action fails active relative Frobenius h/ERI covariance (h %.3e, ERI %.3e, tolerance %.3e)",
+                    shared->active_h_covariance_frobenius_relative,
+                    shared->active_eri_covariance_frobenius_relative,
+                    shared->stabilizer_view.action_tolerance);
+            }
         }
     }
     if (rc == AIM_OK && shared->exact_axial) {
@@ -4945,11 +5098,53 @@ static void aim_gas_ensemble_note_failure(
     aim_gas_ensemble_joint_work *work, const char *stage, int32_t status,
     double value, double scale);
 
+static int32_t aim_gas_ensemble_validate_labelled_sector_actions(aim_gas_ensemble_joint_work *work)
+{
+    if (!work || !work->shared || !work->sectors || work->n_sector < 1) return AIM_ERR_ARG;
+    if (work->shared->exact_axial || work->shared->n_ops < 1) return AIM_OK;
+    const size_t n2 = (size_t)work->shared->n_active * (size_t)work->shared->n_active;
+    int32_t rc = AIM_OK;
+    for (int32_t s = 0; s < work->n_sector && rc == AIM_OK; ++s) {
+        const aim_gas_ensemble_ci_sector *sector = &work->sectors[s];
+        if (sector->irrep < 0) continue;
+        int duplicate_basis = 0;
+        for (int32_t prior = 0; prior < s; ++prior)
+            if (work->sectors[prior].irrep >= 0 &&
+                aim_gas_ensemble_ci_same_determinant_basis(sector, &work->sectors[prior])) {
+                duplicate_basis = 1;
+                break;
+            }
+        if (duplicate_basis) continue;
+        for (int32_t op = 0; op < work->shared->n_ops && rc == AIM_OK; ++op) {
+            aim_sym_det_action_plan *plan = NULL;
+            char reason[96] = {0};
+            rc = aim_sym_det_action_plan_create_diagnostic(work->shared->n_active, sector->n_det,
+                sector->det_a, sector->det_b, work->shared->orb_space_active,
+                work->shared->U_all_ops + (size_t)op * n2,
+                work->shared->stabilizer_view.action_tolerance, &plan, reason, sizeof(reason));
+            aim_sym_det_action_plan_destroy(plan);
+            if (rc != AIM_OK) {
+                const int32_t parent_op = work->shared->stabilizer_view.sym_operation_index
+                    ? work->shared->stabilizer_view.sym_operation_index[op] : -1;
+                char stage[128];
+                snprintf(stage, sizeof(stage), "labelled sector %d action op %d/%d parent %d: %.70s",
+                    (int)s, (int)op, (int)work->shared->n_ops, (int)parent_op,
+                    reason[0] ? reason : "exact determinant closure failed");
+                aim_gas_ensemble_note_failure(work, stage, rc, (double)sector->n_det,
+                    (double)work->shared->n_active);
+            }
+        }
+    }
+    return rc;
+}
+
 static int32_t aim_gas_ensemble_ci_symmetry_blocks_create(aim_gas_ensemble_joint_work *work)
 {
     if (!work || !work->shared || !work->sectors || work->n_sector < 1) return AIM_ERR_ARG;
     if (work->shared->exact_axial || work->shared->n_ops < 1 || !work->shared->U_all_ops)
         return AIM_OK;
+    int32_t labelled_rc = aim_gas_ensemble_validate_labelled_sector_actions(work);
+    if (labelled_rc != AIM_OK) return labelled_rc;
     uint8_t *assigned = (uint8_t *)calloc((size_t)work->n_sector, sizeof(uint8_t));
     aim_gas_ensemble_ci_symmetry_block *blocks = (aim_gas_ensemble_ci_symmetry_block *)
         calloc((size_t)work->n_sector, sizeof(*blocks));
@@ -5025,7 +5220,8 @@ static int32_t aim_gas_ensemble_ci_symmetry_blocks_create(aim_gas_ensemble_joint
             char reason[64];
             rc = aim_sym_det_action_plan_create_diagnostic(work->shared->n_active, block->n_det,
                 base->det_a, base->det_b, work->shared->orb_space_active,
-                work->shared->U_all_ops + (size_t)op * n2, 1e-8, &block->action[op],
+                work->shared->U_all_ops + (size_t)op * n2,
+                work->shared->stabilizer_view.action_tolerance, &block->action[op],
                 reason, sizeof(reason));
             if (rc != AIM_OK) {
                 char stage[96];
@@ -5157,7 +5353,8 @@ static int32_t aim_gas_ensemble_ci_root_representation_group_check(
                                      Rj[(size_t)k * nroot + (size_t)c];
                         defect = fmax(defect, fabs(value - Rp[(size_t)r * nroot + (size_t)c]));
                     }
-                if (!isfinite(defect) || defect > 1e-8) return AIM_ERR_PRECISION;
+                if (!isfinite(defect) || defect > work->shared->stabilizer_view.action_tolerance)
+                    return AIM_ERR_PRECISION;
             }
         }
     }
@@ -5575,20 +5772,45 @@ static int32_t aim_gas_ensemble_ci_component_intersection_project(
         return AIM_ERR_ARG;
     aim_gas_ensemble_ci_symmetry_block *block =
         (aim_gas_ensemble_ci_symmetry_block *)project_context->block;
-    int32_t rc = aim_gas_ensemble_ci_component_intersection_prepare(project_context->work, block);
-    if (rc != AIM_OK || n_det != block->n_det || n_roots != block->n_columns) return rc == AIM_OK ? AIM_ERR_ARG : rc;
+    if (n_det != block->n_det || n_roots != block->n_columns) return AIM_ERR_ARG;
     const size_t count = (size_t)n_det * (size_t)n_roots;
     memset(projected, 0, count * sizeof(double));
-    double *part = (double *)calloc(count, sizeof(double));
     double *sector_ambient = (double *)calloc(count, sizeof(double));
+    int32_t rc = sector_ambient ? AIM_OK : AIM_ERR_NOMEM;
+    if (rc == AIM_OK) rc = aim_gas_ensemble_ci_positive_exact_batch_project(project_context,
+        n_det, n_roots, ambient, sector_ambient);
+    int all_unlabelled = 1;
+    for (int32_t r = 0; r < block->n_columns; ++r) {
+        const int32_t sector_index = block->sector_index[r];
+        if (sector_index < 0 || sector_index >= project_context->work->n_sector) {
+            rc = AIM_ERR_PRECISION;
+            break;
+        }
+        if (project_context->work->sectors[sector_index].irrep >= 0) all_unlabelled = 0;
+    }
+    if (rc == AIM_OK && all_unlabelled) {
+        /* Unlabelled roots need only the positive-state H intertwiner. Keep this path independent of parent-irrep
+         * matrix units; exact spin/GAS projection commutes with the certified effective Q_h actions. */
+        if (project_context->work->n_state_symmetry_ops < 1 || !project_context->work->ci_root_representation_initialized)
+            rc = AIM_ERR_PRECISION;
+        else rc = aim_gasscf_ci_intertwiner_project(n_det, n_roots, block->n_ops,
+            project_context->work->state_symmetry_group_index,
+            project_context->work->n_state_symmetry_ops, block->R_all,
+            aim_gas_ensemble_ci_symmetry_action, block, sector_ambient, projected);
+        if (rc == AIM_OK && !aim_all_finite(projected, count)) rc = AIM_ERR_PRECISION;
+        if (rc != AIM_OK) memset(projected, 0, count * sizeof(double));
+        free(sector_ambient);
+        return rc;
+    }
+    if (rc == AIM_OK) rc = aim_gas_ensemble_ci_component_intersection_prepare(project_context->work, block);
+    double *part = rc == AIM_OK ? (double *)calloc(count, sizeof(double)) : NULL;
     double *action_value = (double *)calloc((size_t)n_det, sizeof(double));
     double *sum_value = (double *)calloc((size_t)n_det, sizeof(double));
-    if (!part || !sector_ambient || !action_value || !sum_value) {
+    if (rc == AIM_OK && (!part || !action_value || !sum_value)) rc = AIM_ERR_NOMEM;
+    if (rc != AIM_OK) {
         free(part); free(sector_ambient); free(action_value); free(sum_value);
-        return AIM_ERR_NOMEM;
+        return rc;
     }
-    rc = aim_gas_ensemble_ci_positive_exact_batch_project(project_context,
-        n_det, n_roots, ambient, sector_ambient);
     for (int32_t b = 0; b < block->n_component_intersections && rc == AIM_OK; ++b) {
         const aim_gas_ensemble_ci_component_intersection *intersection = &block->component_intersections[b];
         if (intersection->n_coordinate < 1 || !intersection->coordinate_root ||
@@ -6355,6 +6577,8 @@ static int32_t aim_gas_ensemble_finite_rdm_defects(
     double *a = (double *)calloc(n4, sizeof(double));
     double *b = (double *)calloc(n4, sizeof(double));
     if (!a || !b) { free(a); free(b); return AIM_ERR_NOMEM; }
+    const double tolerance = shared->stabilizer_view.action_tolerance;
+    if (!isfinite(tolerance) || tolerance <= 0.0) { free(a); free(b); return AIM_ERR_PRECISION; }
     double scale1 = 1.0, scale2 = 1.0;
     for (size_t i = 0u; i < n2; ++i) scale1 = fmax(scale1, fabs(point->gamma1[i]));
     for (size_t i = 0u; i < n4; ++i) scale2 = fmax(scale2, fabs(point->gamma2[i]));
@@ -6375,7 +6599,7 @@ static int32_t aim_gas_ensemble_finite_rdm_defects(
         }
         if (rc != AIM_OK) break;
         defects_out[op] = defect1 / scale1;
-        if (defect1 > 1e-8 * scale1) continue;
+        if (defect1 > tolerance * scale1) continue;
         for (int32_t axis = 0; axis < 4 && rc == AIM_OK; ++axis) {
             const double *src = axis == 0 ? point->gamma2 : ((axis & 1) ? a : b);
             double *dst = (axis & 1) ? b : a;
@@ -6496,7 +6720,8 @@ static int32_t aim_gas_ensemble_select_finite_state_subgroup(
         shared->n_ops > AIM_SYM_MAX_OPS || !shared->stabilizer_view.multiplication_table)
         return AIM_ERR_ARG;
     const int32_t n = shared->n_ops;
-    const double tolerance = 1e-8;
+    const double tolerance = shared->stabilizer_view.action_tolerance;
+    if (!isfinite(tolerance) || tolerance <= 0.0) return AIM_ERR_PRECISION;
     if (!(defects[0] <= tolerance)) return AIM_ERR_PRECISION;
     int all_covariant = 1;
     for (int32_t g = 0; g < n; ++g) if (!(defects[g] <= tolerance)) { all_covariant = 0; break; }
@@ -6607,19 +6832,17 @@ static int32_t aim_gas_ensemble_test_parent_frame_projector(
     int32_t rc = (!raw || !actual || !reference || !h_raw || !h_projected || !parent_ops || !state_ops)
         ? AIM_ERR_NOMEM : AIM_OK;
     for (int32_t op = 0; op < shared->n_ops && rc == AIM_OK; ++op)
-        parent_ops[op] = shared->stabilizer_view.sym_operation_index[op];
+        parent_ops[op] = op;
     for (int32_t i = 0; i < work->n_state_symmetry_ops && rc == AIM_OK; ++i) {
         const int32_t op = work->state_symmetry_group_index[i];
         if (op < 0 || op >= shared->n_ops) { rc = AIM_ERR_PRECISION; break; }
-        state_ops[i] = shared->stabilizer_view.sym_operation_index[op];
+        state_ops[i] = op;
     }
     double construction_defect = 0.0;
-    if (rc == AIM_OK) rc = aim_gas_sym_orbital_projector_create(shared->sym, shared->S_ao,
-        n_mo, shared->n_inactive, shared->n_active, shared->orb_space, point->C_mo,
-        parent_ops, shared->n_ops, &parent_reference, &construction_defect);
-    if (rc == AIM_OK) rc = aim_gas_sym_orbital_projector_create(shared->sym, shared->S_ao,
-        n_mo, shared->n_inactive, shared->n_active, shared->orb_space, point->C_mo,
-        state_ops, work->n_state_symmetry_ops, &state_projector, &construction_defect);
+    if (rc == AIM_OK) rc = aim_gas_sym_stabilizer_orbital_projector_create(
+        &shared->stabilizer_view, parent_ops, shared->n_ops, &parent_reference, &construction_defect);
+    if (rc == AIM_OK) rc = aim_gas_sym_stabilizer_orbital_projector_create(
+        &shared->stabilizer_view, state_ops, work->n_state_symmetry_ops, &state_projector, &construction_defect);
     double projector_defect = 0.0;
     if (rc == AIM_OK) {
         for (size_t k = 0u; k < work->n_pair; ++k) {
@@ -6692,7 +6915,8 @@ static int32_t aim_gas_ensemble_point_update_symmetry(
     if (work->shared->exact_axial) {
         double defect = 0.0;
         const int32_t rc = aim_axial_rdm_check(work->shared->axial, work->shared->n_inactive,
-            work->shared->n_active, point->gamma1, point->gamma2, 1e-8, &defect);
+            work->shared->n_active, point->gamma1, point->gamma2,
+            aim_gas_sym_state_tol(work->shared->sym), &defect);
         if (rc == AIM_OK) point->project_orbitals = 1;
         else if (work->require_symmetry_restored) return rc;
         snprintf(work->state_symmetry_group, sizeof(work->state_symmetry_group), "%s",
@@ -6726,7 +6950,8 @@ static int32_t aim_gas_ensemble_point_update_symmetry(
         }
         int32_t frame_rc = aim_gas_sym_stabilizer_frame_action_check(work->shared->sym,
             &work->shared->stabilizer_view, work->shared->S_ao, work->shared->n_mo,
-            work->shared->n_inactive, work->shared->n_active, work->shared->orb_space,
+            work->shared->n_inactive, work->shared->n_active, work->shared->n_electrons,
+            work->shared->orb_space,
             point->C_mo, frame_group_index, n_frame_group,
             &frame_defect);
         if (frame_rc != AIM_OK) {
@@ -6769,7 +6994,8 @@ static int32_t aim_gas_ensemble_point_update_symmetry(
         work->state_symmetry_defect = 0.0;
         for (int32_t i = 0; i < work->n_state_symmetry_ops; ++i) {
             const int32_t group_index = work->state_symmetry_group_index[i];
-            if (group_index < 0 || group_index >= work->shared->n_ops || !(defects[group_index] <= 1e-8)) {
+            if (group_index < 0 || group_index >= work->shared->n_ops ||
+                !(defects[group_index] <= work->shared->stabilizer_view.action_tolerance)) {
                 rc = AIM_ERR_PRECISION;
                 break;
             }
@@ -6779,20 +7005,16 @@ static int32_t aim_gas_ensemble_point_update_symmetry(
     const int32_t n_orbital_ops = preserve_parent_labels
         ? work->shared->n_ops : work->n_state_symmetry_ops;
     if (rc == AIM_OK && n_orbital_ops > 1) {
-        int32_t *sym_op = (int32_t *)calloc((size_t)n_orbital_ops, sizeof(int32_t));
-        if (!sym_op) rc = AIM_ERR_NOMEM;
-        if (rc == AIM_OK) for (int32_t i = 0; i < n_orbital_ops; ++i) {
-            const int32_t group_index = preserve_parent_labels
+        int32_t *group_index = (int32_t *)calloc((size_t)n_orbital_ops, sizeof(int32_t));
+        if (!group_index) rc = AIM_ERR_NOMEM;
+        if (rc == AIM_OK) for (int32_t i = 0; i < n_orbital_ops; ++i)
+            group_index[i] = preserve_parent_labels
                 ? i : work->state_symmetry_group_index[i];
-            sym_op[i] = work->shared->stabilizer_view.sym_operation_index[group_index];
-        }
         double orbital_defect = 0.0;
         aim_gas_sym_orbital_projector *projector = NULL;
-        if (rc == AIM_OK) rc = aim_gas_sym_orbital_projector_create(work->shared->sym,
-            work->shared->S_ao, work->shared->n_mo, work->shared->n_inactive,
-            work->shared->n_active, work->shared->orb_space, point->C_mo, sym_op,
-            n_orbital_ops, &projector, &orbital_defect);
-        free(sym_op);
+        if (rc == AIM_OK) rc = aim_gas_sym_stabilizer_orbital_projector_create(
+            &work->shared->stabilizer_view, group_index, n_orbital_ops, &projector, &orbital_defect);
+        free(group_index);
         if (rc == AIM_OK && work->ctx->gasscf_hvp_reference_verify_enabled)
             rc = aim_gas_ensemble_test_parent_frame_projector(work, point, projector);
         if (rc != AIM_OK) aim_gas_sym_orbital_projector_destroy(projector);
@@ -7224,12 +7446,11 @@ static int32_t aim_gas_ensemble_test_explicit_derivative_oracle(
     int32_t rc = AIM_OK;
     for (int32_t op = 1; op < shared->n_ops && rc == AIM_OK; ++op) {
         if (view->multiplication_table[(size_t)op * (size_t)shared->n_ops + (size_t)op] != 0) continue;
-        const int32_t subgroup_ops[2] = {view->sym_operation_index[0], view->sym_operation_index[op]};
+        const int32_t subgroup_ops[2] = {0, op};
         aim_gas_sym_orbital_projector *projector = NULL;
         double projector_defect = 0.0;
-        rc = aim_gas_sym_orbital_projector_create(shared->sym, shared->S_ao,
-            shared->n_mo, shared->n_inactive, shared->n_active, shared->orb_space,
-            point->C_mo, subgroup_ops, 2, &projector, &projector_defect);
+        rc = aim_gas_sym_stabilizer_orbital_projector_create(view,
+            subgroup_ops, 2, &projector, &projector_defect);
         if (rc != AIM_OK) { aim_gas_sym_orbital_projector_destroy(projector); break; }
         memcpy(subgroup_K, raw_K, mm * sizeof(double));
         rc = aim_gas_sym_orbital_projector_apply(projector, subgroup_K);
@@ -8231,7 +8452,7 @@ static int32_t aim_gas_ensemble_symmetry_restoration_check(
                 double defect = 0.0;
                 rc = aim_axial_ci_multiplet_check(a->axial_projector, 1,
                     work->current->ci_roots + a->ci_offset + (size_t)rr_i * (size_t)a->n_det,
-                    e, w, 1e-8, &defect);
+                    e, w, aim_gas_sym_state_tol(work->shared->sym), &defect);
                 checked[i] = 1u;
                 continue;
             }
@@ -8268,7 +8489,8 @@ static int32_t aim_gas_ensemble_symmetry_restoration_check(
             double raw_weight[2] = {work->requests[first_request].raw_weight,
                                     work->requests[second_request].raw_weight};
             double defect = 0.0;
-            rc = aim_axial_ci_multiplet_check(a->axial_projector, 2, ci, energy, raw_weight, 1e-8, &defect);
+            rc = aim_axial_ci_multiplet_check(a->axial_projector, 2, ci, energy, raw_weight,
+                aim_gas_sym_state_tol(work->shared->sym), &defect);
             free(ci);
             checked[i] = 1u; checked[partner] = 1u;
         }
@@ -8276,7 +8498,8 @@ static int32_t aim_gas_ensemble_symmetry_restoration_check(
         if (rc == AIM_OK) {
             double defect = 0.0;
             rc = aim_axial_rdm_check(work->shared->axial, work->shared->n_inactive,
-                work->shared->n_active, work->current->gamma1, work->current->gamma2, 1e-8, &defect);
+                work->shared->n_active, work->current->gamma1, work->current->gamma2,
+                aim_gas_sym_state_tol(work->shared->sym), &defect);
         }
     } else {
         uint8_t *checked = (uint8_t *)calloc(n_state, sizeof(uint8_t));
@@ -8343,10 +8566,12 @@ static int32_t aim_gas_ensemble_symmetry_restoration_check(
             double defect = 0.0;
             if (rc == AIM_OK) rc = aim_sym_rep_ci_multiplet_check(work->shared->rep, n_act, nd,
                 base->det_a, base->det_b, work->shared->orb_space_active, work->shared->U_all_ops,
-                d, multiplet_id, irrep_id, partner_id, ci, 1e-8, &defect);
+                d, multiplet_id, irrep_id, partner_id, ci,
+                work->shared->stabilizer_view.action_tolerance, &defect);
             if (rc == AIM_OK && work->requests[family[0]].raw_weight > 0.0)
                 rc = aim_sym_rep_multiplet_check(work->shared->rep, n_act, work->shared->U_all_ops,
-                    d, multiplet_id, irrep_id, partner_id, energy, weight, rdm1, rdm2, 1e-8, &defect);
+                    d, multiplet_id, irrep_id, partner_id, energy, weight, rdm1, rdm2,
+                    work->shared->stabilizer_view.action_tolerance, &defect);
             for (int32_t c = 0; c < d; ++c) checked[family[c]] = 1u;
             free(ci); free(rdm1); free(rdm2); free(spin); free(multiplet_id); free(irrep_id);
             free(partner_id); free(energy); free(weight);
@@ -8445,12 +8670,19 @@ static int32_t aim_gas_ensemble_attach_private_state(
     if (sector->spatial_projector) state->sym.n_det_ci = sector->solve_report.sector_dimension;
     if (sector->axial_projector) state->sym.n_det_ci = aim_axial_ci_rank(sector->axial_projector);
     snprintf(state->sym.constraint, sizeof(state->sym.constraint),
-        "joint analytic Newton; exact spin sector; orbital projection %s, order %d%s after weighted RDM covariance checks (state group %s, order %d)",
+        "joint analytic Newton; exact spin sector; orbital projection %s, order %d%s; Q action bounds active %.2e/%.2e frame %.2e/%.2e h/ERI %.2e/%.2e; state group %s, order %d under geometry %s",
         point->project_orbitals ? "active" : "inactive",
         point->orbital_projection_ops,
         point->parent_labels_locked ? "; parent labels locked" : "",
+        shared->exact_axial ? 0.0 : shared->stabilizer_view.max_induced_action_projection_bound,
+        shared->exact_axial ? 0.0 : shared->stabilizer_view.max_induced_group_law_bound,
+        shared->exact_axial ? 0.0 : shared->stabilizer_view.max_induced_frame_action_projection_bound,
+        shared->exact_axial ? 0.0 : shared->stabilizer_view.max_induced_frame_group_law_bound,
+        shared->exact_axial ? 0.0 : shared->active_h_covariance_frobenius_relative,
+        shared->exact_axial ? 0.0 : shared->active_eri_covariance_frobenius_relative,
         work->state_symmetry_group[0] ? work->state_symmetry_group : "C1",
-        point->project_orbitals ? (work->shared->exact_axial ? 0 : work->n_state_symmetry_ops) : 1);
+        point->project_orbitals ? (work->shared->exact_axial ? 0 : work->n_state_symmetry_ops) : 1,
+        shared->symmetry_parent_group[0] ? shared->symmetry_parent_group : "C1");
     snprintf(wfn->gasscf_constraint, sizeof(wfn->gasscf_constraint), "%s", state->sym.constraint);
     wfn->gasscf_state = state;
     return AIM_OK;

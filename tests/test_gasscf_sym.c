@@ -778,7 +778,6 @@ static int check_labeled_parent_frame(
     int32_t *orb_space = (int32_t *)calloc((size_t)n_mo, sizeof(int32_t));
     int32_t *all_ops = NULL;
     int32_t *state_ops = NULL;
-    int32_t *sym_ops = NULL;
     double *K_h = (double *)calloc((size_t)n_mo * (size_t)n_mo, sizeof(double));
     double *K_g = (double *)calloc((size_t)n_mo * (size_t)n_mo, sizeof(double));
     aim_ctx *ctx = NULL;
@@ -817,20 +816,32 @@ static int check_labeled_parent_frame(
     if (!gs || aim_gas_sym_adapt(gs, S, n_mo, state->n_inact, state->n_act,
                                  orb_space, C_initial) != AIM_OK ||
         aim_gas_sym_stabilizer_create(gs, S, n_mo, state->n_inact, state->n_act,
+                                      (int32_t)llround(seed->nelec) - 2 * state->n_inact,
                                       orb_space, C_initial, &stabilizer) != AIM_OK ||
         aim_gas_sym_stabilizer_view_get(stabilizer, &view) != AIM_OK ||
-        view.n_ops < 2 || view.n_ops != state->sym.rot_full_ops) goto done;
+        view.n_ops < 2 || view.n_ops != state->sym.rot_full_ops || !view.U_frame_all_ops || view.n_mo != n_mo) goto done;
+    aim_sym_tols action_tolerances;
+    memset(&action_tolerances, 0, sizeof(action_tolerances));
+    if (aim_sym_tolerances(ctx, seed->scf_conv, &action_tolerances) != AIM_OK ||
+        view.action_tolerance != action_tolerances.state_tol ||
+        !isfinite(view.max_action_projection_defect) || !isfinite(view.max_induced_action_projection_bound) ||
+        !isfinite(view.max_induced_group_law_bound) ||
+        !isfinite(view.max_frame_action_projection_defect) ||
+        !isfinite(view.max_induced_frame_action_projection_bound) ||
+        !isfinite(view.max_induced_frame_group_law_bound) ||
+        view.max_induced_action_projection_bound > action_tolerances.state_tol ||
+        view.max_induced_group_law_bound > action_tolerances.state_tol ||
+        view.max_induced_frame_action_projection_bound > action_tolerances.state_tol ||
+        view.max_induced_frame_group_law_bound > action_tolerances.state_tol) goto done;
     all_ops = (int32_t *)calloc((size_t)view.n_ops, sizeof(int32_t));
-    sym_ops = (int32_t *)calloc((size_t)view.n_ops, sizeof(int32_t));
     state_ops = (int32_t *)calloc((size_t)view.n_ops, sizeof(int32_t));
-    if (!all_ops || !sym_ops || !state_ops) goto done;
+    if (!all_ops || !state_ops) goto done;
     for (int32_t op = 0; op < view.n_ops; ++op) {
         all_ops[op] = op;
-        sym_ops[op] = view.sym_operation_index[op];
     }
     double frame_defect = INFINITY;
     if (aim_gas_sym_stabilizer_frame_action_check(gs, &view, S, n_mo,
-            state->n_inact, state->n_act, orb_space, state->C_mo,
+            state->n_inact, state->n_act, (int32_t)llround(seed->nelec), orb_space, state->C_mo,
             all_ops, view.n_ops, &frame_defect) != AIM_OK || frame_defect > 1e-8)
         goto done;
 
@@ -868,17 +879,14 @@ static int check_labeled_parent_frame(
             if (view.parent_operation_index[v] == parent_index) { view_index = v; break; }
         if (view_index < 0) goto done;
         state_ops[n_state_ops] = view_index;
-        sym_ops[n_state_ops] = view.sym_operation_index[view_index];
         ++n_state_ops;
     }
     if (n_state_ops != state_order) goto done;
     double projector_defect = 0.0;
-    if (aim_gas_sym_orbital_projector_create(gs, S, n_mo, state->n_inact, state->n_act,
-            orb_space, state->C_mo, sym_ops, n_state_ops, &h_projector,
-            &projector_defect) != AIM_OK ||
-        aim_gas_sym_orbital_projector_create(gs, S, n_mo, state->n_inact, state->n_act,
-            orb_space, state->C_mo, view.sym_operation_index, view.n_ops, &g_projector,
-            &projector_defect) != AIM_OK) goto done;
+    if (aim_gas_sym_stabilizer_orbital_projector_create(&view, state_ops, n_state_ops,
+            &h_projector, &projector_defect) != AIM_OK ||
+        aim_gas_sym_stabilizer_orbital_projector_create(&view, all_ops, view.n_ops,
+            &g_projector, &projector_defect) != AIM_OK) goto done;
 
     int found_parent_mixing = 0;
     const size_t mm = (size_t)n_mo * (size_t)n_mo;
@@ -920,7 +928,7 @@ done:
     aim_sym_group_free(&parent_group);
     aim_sym_group_free(&state_group);
     free(S); free(T); free(V); free(h); free(C_initial); free(orb_space);
-    free(all_ops); free(sym_ops); free(state_ops); free(K_h); free(K_g);
+    free(all_ops); free(state_ops); free(K_h); free(K_g);
     return rc;
 }
 
@@ -1380,10 +1388,80 @@ static int run_projection_error(void)
     return 0;
 }
 
+static int run_action_tolerance(void)
+{
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+    CHECK(ctx != NULL, "action tolerance context");
+    CHECK(aim_ctx_set_param_f64(ctx, "sym.state_tol", 1e-10) == AIM_OK,
+          "set strict symmetry state tolerance");
+    aim_sym_tols tols;
+    memset(&tols, 0, sizeof(tols));
+    CHECK(aim_sym_tolerances(ctx, 0.0, &tols) == AIM_OK &&
+          tols.state_tol == 1e-10 && tols.state_tol < 1e-8,
+          "strict state tolerance was not retained");
+
+    /* A Q certificate may not advertise a stricter tolerance than its measured induced bound. */
+    const int32_t identity_mul[1] = {0};
+    const int32_t identity_group[1] = {0};
+    const double identity_frame[4] = {1.0, 0.0, 0.0, 1.0};
+    aim_gas_sym_stabilizer_view qview;
+    memset(&qview, 0, sizeof(qview));
+    qview.n_ops = 1;
+    qview.n_mo = 2;
+    qview.multiplication_table = identity_mul;
+    qview.U_frame_all_ops = identity_frame;
+    qview.action_tolerance = tols.state_tol;
+    qview.max_induced_frame_action_projection_bound = 2.0 * tols.state_tol;
+    aim_gas_sym_orbital_projector *projector = NULL;
+    double q_defect = 0.0;
+    CHECK(aim_gas_sym_stabilizer_orbital_projector_create(
+              &qview, identity_group, 1, &projector, &q_defect) == AIM_ERR_PRECISION && projector == NULL,
+          "a Q displacement bound above strict sym.state_tol must refuse the projector");
+    qview.max_induced_frame_action_projection_bound = 0.0;
+    qview.max_induced_frame_group_law_bound = 2.0 * tols.state_tol;
+    CHECK(aim_gas_sym_stabilizer_orbital_projector_create(
+              &qview, identity_group, 1, &projector, &q_defect) == AIM_ERR_PRECISION && projector == NULL,
+          "a Q group-law bound above strict sym.state_tol must refuse the projector");
+
+    /* The covariance checker uses the same strict tolerance for h and the four-index ERI tensor. */
+    const int32_t group_mul[4] = {0, 1, 1, 0};
+    const double U[8] = {1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0};
+    aim_gas_sym_stabilizer_view hview;
+    memset(&hview, 0, sizeof(hview));
+    hview.n_ops = 2;
+    hview.n_active = 2;
+    hview.U_all_ops = U;
+    hview.multiplication_table = group_mul;
+    hview.action_tolerance = tols.state_tol;
+    const double h_breaks_swap[4] = {1.0, 0.0, 0.0, 2.0};
+    const double h_invariant[4] = {1.0, 0.0, 0.0, 1.0};
+    double eri_zero[16] = {0.0};
+    double eri_breaks_swap[16] = {0.0};
+    double h_defect = 0.0, eri_defect = 0.0;
+    CHECK(aim_gas_ensemble_effective_action_check(&hview, 2, h_breaks_swap, eri_zero,
+              &h_defect, &eri_defect) == AIM_ERR_PRECISION &&
+          h_defect > tols.state_tol && eri_defect == 0.0,
+          "h covariance above strict sym.state_tol must refuse independently of ERI covariance");
+    eri_breaks_swap[0] = 1.0;
+    CHECK(aim_gas_ensemble_effective_action_check(&hview, 2, h_invariant, eri_breaks_swap,
+              &h_defect, &eri_defect) == AIM_ERR_PRECISION &&
+          h_defect == 0.0 && eri_defect > tols.state_tol,
+          "ERI covariance above strict sym.state_tol must refuse independently of h covariance");
+    for (size_t k = 0; k < 16u; ++k) eri_breaks_swap[k] = 0.25;
+    CHECK(aim_gas_ensemble_effective_action_check(&hview, 2, h_invariant, eri_breaks_swap,
+              &h_defect, &eri_defect) == AIM_OK &&
+          h_defect <= tols.state_tol && eri_defect <= tols.state_tol,
+          "strict but invariant h/ERI controls must pass their advertised tolerance");
+
+    aim_ctx_destroy(ctx);
+    puts("strict state tolerance: Q displacement, Q group law, h, and ERI all use sym.state_tol");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s water|ethylene|ethylene_noisy|n2|n2_66|o2|ch2|oh_pi|methane_ras|ch3_default|ci_model|ch3_converged|subgroup_catalog|honest|constraint_io|projection_error\n", argv[0]);
+        fprintf(stderr, "usage: %s water|ethylene|ethylene_noisy|n2|n2_66|o2|ch2|oh_pi|methane_ras|ch3_default|ci_model|ch3_converged|subgroup_catalog|honest|constraint_io|projection_error|action_tolerance\n", argv[0]);
         return 2;
     }
     if (strcmp(argv[1], "ci_model") == 0) return run_ci_model();
@@ -1392,5 +1470,6 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "honest") == 0) return run_honest();
     if (strcmp(argv[1], "constraint_io") == 0) return run_constraint_io();
     if (strcmp(argv[1], "projection_error") == 0) return run_projection_error();
+    if (strcmp(argv[1], "action_tolerance") == 0) return run_action_tolerance();
     return run_case(argv[1]);
 }

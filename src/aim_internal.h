@@ -3198,36 +3198,51 @@ AIM_INTERNAL int32_t aim_gas_sym_rep_create(const aim_gas_sym *gs, aim_sym_rep *
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gas_sym_active_rep_actions(
     const aim_gas_sym *gs, int32_t n_active, int32_t nao, const double *S_ao,
     const double *C_active, double **U_all_ops_out, int32_t *n_ops_out);
-/* Exact finite subgroup under which every represented orbital space of the current frame is closed. The parent group
- * is the group of the geometry/integrals (and may be continuous axial); the returned subgroup is a distinct finite
- * action on the requested active orbitals. This certifies the spatial orbital action only; determinant/GAS and spin
- * closure remain the responsibility of the exact CI/spin projector plans. The object owns rep and all arrays. Every
- * pointer in the view is borrowed until destroy. A failed or uncertifiable frame/subgroup returns an error and no object. */
+/* Certified finite action of a subgroup of the geometry/integral parent on the represented frame. The parent may be
+ * continuous axial, but the returned identity is always a finite sampled subgroup. Per-space right-polar Q matrices are
+ * used consistently for active CI and full-frame orbital projections; reported electron-number-scaled bounds enclose
+ * their displacement from the AO-induced actions and their group-law defects. The active h/ERI covariance check is
+ * performed by the ensemble caller. Determinant/GAS and spin closure remain the responsibility of exact CI/spin plans.
+ * The object owns rep and all arrays. View pointers are borrowed until destroy. An uncertifiable action returns an error. */
 typedef struct aim_gas_sym_stabilizer aim_gas_sym_stabilizer;
 typedef struct aim_gas_sym_stabilizer_view {
     const aim_sym_rep *rep;
     const double *U_all_ops;               /* [n_ops][n_active][n_active], operation-major */
+    const double *U_frame_all_ops;          /* [n_ops][n_mo][n_mo], block-polar frame action */
     const int32_t *parent_operation_index; /* [n_ops], actual parent geometry operation indices */
     const int32_t *sym_operation_index;    /* [n_ops], exact aim_ints_sym operation indices */
     const int32_t *multiplication_table;    /* [n_ops][n_ops], indices in this view */
     int32_t n_ops;                         /* selected operation count, identical to subgroup_order */
     int32_t n_parent_ops;                  /* finite operation table available from parent geometry */
     int32_t n_active;
+    int32_t n_mo;
     int32_t subgroup_order;                 /* exact order of the returned finite stabilizer */
     int32_t parent_geometry_order;         /* -1 for exact continuous axial parent, else n_parent_ops */
     int32_t parent_geometry_is_continuous;
     const char *subgroup_label;            /* canonical finite geometric label, not an axial label */
-    const char *subgroup_fingerprint;      /* exact finite table and spatial-action fingerprint */
+    const char *subgroup_fingerprint;      /* exact finite parent-operation subset identity */
     const char *parent_geometry_group;     /* full geometry label, e.g. Dinfh */
     double metric_defect;                  /* max Gram residual and normalized symmetry defect of S */
     double max_cross_gas_leak;             /* max |U_pq| across distinct orbital-space tags in subgroup */
     double max_space_action_defect;        /* max S-norm AO residual and within-space U orthogonality residual */
     double max_representation_defect;      /* active U orthogonality and multiplication-table residual */
+    double max_action_projection_defect;   /* Frobenius distance from AO-induced active U to block-polar Q */
+    double max_induced_action_projection_bound; /* N_active-electron bound on determinant-action displacement */
+    double max_induced_group_law_bound;    /* N_active-electron bound on Q_g Q_h - Q_gh */
+    double max_frame_action_projection_defect; /* Frobenius distance from full-MO action to block-polar Q */
+    double max_induced_frame_action_projection_bound; /* N-electron bound on full-frame action displacement */
+    double max_induced_frame_group_law_bound; /* N-electron bound on full-frame Q_g Q_h - Q_gh */
+    double action_tolerance;               /* state tolerance used for action, group-law, and covariance certificates */
     double integral_defect;                /* parent one-electron S/H invariance residual */
 } aim_gas_sym_stabilizer_view;
+AIM_INTERNAL int32_t aim_gas_ensemble_effective_action_check(
+    const aim_gas_sym_stabilizer_view *view, int32_t n_active,
+    const double *h_active, const double *eri_active,
+    double *h_defect_out, double *eri_defect_out);
 AIM_INTERNAL int32_t aim_gas_sym_stabilizer_create(
     const aim_gas_sym *gs, const double *S, int32_t n_mo, int32_t n_inact, int32_t n_act,
-    const int32_t *orb_space, const double *C_mo, aim_gas_sym_stabilizer **out);
+    int32_t n_active_electrons, const int32_t *orb_space, const double *C_mo,
+    aim_gas_sym_stabilizer **out);
 AIM_INTERNAL int32_t aim_gas_sym_stabilizer_view_get(
     const aim_gas_sym_stabilizer *st, aim_gas_sym_stabilizer_view *view_out);
 AIM_INTERNAL void aim_gas_sym_stabilizer_destroy(aim_gas_sym_stabilizer *st);
@@ -3236,7 +3251,7 @@ AIM_INTERNAL int32_t aim_gas_sym_stabilizer_subset_label(
     const int32_t *group_index, int32_t n_group, char *label_out, size_t label_capacity);
 AIM_INTERNAL int32_t aim_gas_sym_stabilizer_frame_action_check(
     const aim_gas_sym *gs, const aim_gas_sym_stabilizer_view *view,
-    const double *S_ao, int32_t n_mo, int32_t n_inactive, int32_t n_active,
+    const double *S_ao, int32_t n_mo, int32_t n_inactive, int32_t n_active, int32_t n_electrons,
     const int32_t *orb_space, const double *C_mo,
     const int32_t *group_index, int32_t n_group, double *defect_out);
 typedef struct aim_gas_sym_orbital_projector aim_gas_sym_orbital_projector;
@@ -3244,6 +3259,9 @@ AIM_INTERNAL int32_t aim_gas_sym_orbital_projector_create(
     const aim_gas_sym *gs, const double *S, int32_t n_mo, int32_t n_inactive, int32_t n_active,
     const int32_t *orb_space, const double *C_mo, const int32_t *sym_operation_index,
     int32_t n_ops, aim_gas_sym_orbital_projector **projector_out, double *defect_out);
+AIM_INTERNAL int32_t aim_gas_sym_stabilizer_orbital_projector_create(
+    const aim_gas_sym_stabilizer_view *view, const int32_t *group_index, int32_t n_group,
+    aim_gas_sym_orbital_projector **projector_out, double *defect_out);
 AIM_INTERNAL int32_t aim_gas_sym_orbital_projector_apply(
     const aim_gas_sym_orbital_projector *projector, double *K_mo);
 AIM_INTERNAL void aim_gas_sym_orbital_projector_destroy(aim_gas_sym_orbital_projector *projector);
