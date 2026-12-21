@@ -812,13 +812,34 @@ static void water_basin_path(FILE *out, const struct basin_path *path)
     }
 }
 
-static int water_basins(aim_ctx *ctx, const char *input, const char *svg)
+static void water_scene_contours(FILE *out, const aim_scene *sc, const struct water_slice *slice)
+{
+    fputs("<g clip-path=\"url(#water-frame)\" fill=\"none\" stroke=\"#536b68\" "
+          "stroke-width=\".9\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n", out);
+    for (int32_t i = 0; i < sc->n_lines; ++i) {
+        const aim_scene_polyline *line = &sc->lines[i];
+        if (line->kind != AIM_SCENE_LINE_CONTOUR || line->level_val < .01) continue;
+        fputs("<path d=\"", out);
+        for (int32_t j = 0; j < line->n_pts; ++j) {
+            double p[2];
+            water_slice_project(slice, sc->line_pts_xyz + 3 * (line->pt_offset + j), p);
+            fputc(j == 0 ? 'M' : 'L', out);
+            water_basin_point(out, p);
+        }
+        fputs("\"/>\n", out);
+    }
+    fputs("</g>\n", out);
+}
+
+static int water_basins(aim_ctx *ctx, const char *input, const char *svg,
+                        int draw_contours, int draw_flow)
 {
     aim_wfn *wfn = aim_wfn_load_wfx(input, NULL);
     if (!wfn) return 0;
     aim_scene sc;
-    int32_t rc = aim_scene_build(ctx, wfn, "Water RHF/6-31G*",
-                         AIM_SCENE_INCLUDE_CPS | AIM_SCENE_INCLUDE_BONDS, &sc);
+    int32_t scene_flags = AIM_SCENE_INCLUDE_CPS | AIM_SCENE_INCLUDE_BONDS;
+    if (draw_contours) scene_flags |= AIM_SCENE_INCLUDE_CONTOURS;
+    int32_t rc = aim_scene_build(ctx, wfn, "Water RHF/6-31G*", scene_flags, &sc);
     if (rc != AIM_OK) {
         aim_wfn_destroy(wfn);
         return 0;
@@ -826,7 +847,13 @@ static int water_basins(aim_ctx *ctx, const char *input, const char *svg)
     const aim_density_source source = {.eval = field, .user = wfn};
     struct water_slice slice;
     struct basin_path ias[2], hbasin[2];
-    int n_ias = 0, ok = 0;
+    int n_ias = 0, n_contours = 0, ok = 0;
+    if (draw_contours) {
+        for (int32_t i = 0; i < sc.n_lines; ++i) {
+            if (sc.lines[i].kind == AIM_SCENE_LINE_CONTOUR && sc.lines[i].level_val >= .01) ++n_contours;
+        }
+    }
+    if (draw_contours && n_contours == 0) goto done;
     if (sc.n_cps != 5 || !aim_scene_water_axes(&sc, slice.right, slice.up, slice.origin)) goto done;
     for (int32_t i = 0; i < sc.n_cps; ++i) {
         const aim_scene_cp *cp = &sc.cps[i];
@@ -847,45 +874,57 @@ static int water_basins(aim_ctx *ctx, const char *input, const char *svg)
     if (n_ias != 2) goto done;
     FILE *out = fopen(svg, "wb");
     if (!out) goto done;
-    fputs("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"640\" height=\"475\" viewBox=\"0 0 640 475\">\n"
-          "<title>Water basins and zero-flux boundaries in the molecular plane</title>\n"
-          "<defs><marker id=\"ascent\" viewBox=\"0 0 6 6\" refX=\"4.5\" refY=\"3\" "
+    fputs("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"640\" height=\"475\" viewBox=\"0 0 640 475\">\n", out);
+    fputs(draw_contours
+          ? "<title>Water density contours, basins and zero-flux boundaries in the molecular plane</title>\n"
+          : "<title>Water basins and zero-flux boundaries in the molecular plane</title>\n", out);
+    fputs("<defs><marker id=\"ascent\" viewBox=\"0 0 6 6\" refX=\"4.5\" refY=\"3\" "
           "markerWidth=\"6\" markerHeight=\"6\" orient=\"auto\"><path d=\"M0 0L6 3L0 6Z\" fill=\"#6c8282\"/></marker></defs>\n"
           "<rect width=\"640\" height=\"475\" fill=\"#fbfaf6\"/>"
-          "<g font-family=\"sans-serif\" fill=\"#19343a\"><text x=\"46\" y=\"30\" font-size=\"21\" font-weight=\"bold\">"
-          "Water basins in the molecular plane</text></g>\n"
-          "<rect x=\"46.1\" y=\"47.3\" width=\"547.8\" height=\"381.8\" fill=\"#d9ebe7\"/>\n", out);
+          "<g font-family=\"sans-serif\" fill=\"#19343a\"><text x=\"46\" y=\"30\" font-size=\"21\" font-weight=\"bold\">", out);
+    fputs(draw_contours ? "Water contours and basins in the molecular plane" :
+          "Water basins in the molecular plane", out);
+    fputs("</text></g>\n", out);
+    if (draw_contours) {
+        fputs("<defs><clipPath id=\"water-frame\"><rect x=\"46.1\" y=\"47.3\" "
+              "width=\"547.8\" height=\"381.8\"/></clipPath></defs>\n", out);
+    }
+    fputs("<rect x=\"46.1\" y=\"47.3\" width=\"547.8\" height=\"381.8\" fill=\"#d9ebe7\"/>\n", out);
     for (int i = 0; i < n_ias; ++i) {
         fputs("<path fill=\"#f2e8d3\" d=\"", out);
         water_basin_path(out, &hbasin[i]);
         fputs("Z\"/>\n", out);
     }
+    if (draw_contours) water_scene_contours(out, &sc, &slice);
     int n_flow = 0;
-    fputs("<g fill=\"none\" stroke=\"#6c8282\" stroke-opacity=\".63\" stroke-width=\".8\">\n", out);
-    for (int32_t i = 0; i < sc.n_cps; ++i) {
-        const aim_scene_cp *cp = &sc.cps[i];
-        if (cp->signature != -3) continue;
-        for (int j = 0; j < 24; ++j) {
-            const double theta = (j + .29) * (AIM_TWO_PI / 24);
-            double seed[3];
-            for (int k = 0; k < 3; ++k) {
-                seed[k] = cp->xyz[k] + .12 * (cos(theta) * slice.right[k] + sin(theta) * slice.up[k]);
+    if (draw_flow) {
+        fputs("<g fill=\"none\" stroke=\"#6c8282\" stroke-opacity=\".63\" stroke-width=\".8\">\n", out);
+        for (int32_t i = 0; i < sc.n_cps; ++i) {
+            const aim_scene_cp *cp = &sc.cps[i];
+            if (cp->signature != -3) continue;
+            for (int j = 0; j < 24; ++j) {
+                const double theta = (j + .29) * (AIM_TWO_PI / 24);
+                double seed[3];
+                for (int k = 0; k < 3; ++k) {
+                    seed[k] = cp->xyz[k] + .12 * (cos(theta) * slice.right[k] + sin(theta) * slice.up[k]);
+                }
+                struct basin_path line;
+                (void)water_slice_trace(&source, &slice, seed, &line);
+                if (line.n < 5) continue;
+                ++n_flow;
+                fputs("<path d=\"", out);
+                water_basin_path(out, &line);
+                const int mid = line.n / 2;
+                fputs("\"/><path marker-end=\"url(#ascent)\" d=\"M", out);
+                water_basin_point(out, line.points[mid]);
+                fputc('L', out);
+                water_basin_point(out, line.points[mid - 1]);
+                fputs("\"/>\n", out);
             }
-            struct basin_path line;
-            (void)water_slice_trace(&source, &slice, seed, &line);
-            if (line.n < 5) continue;
-            ++n_flow;
-            fputs("<path d=\"", out);
-            water_basin_path(out, &line);
-            const int mid = line.n / 2;
-            fputs("\"/><path marker-end=\"url(#ascent)\" d=\"M", out);
-            water_basin_point(out, line.points[mid]);
-            fputc('L', out);
-            water_basin_point(out, line.points[mid - 1]);
-            fputs("\"/>\n", out);
         }
+        fputs("</g>", out);
     }
-    fputs("</g><path fill=\"none\" stroke=\"#20343b\" stroke-width=\"2.4\" d=\"", out);
+    fputs("<path fill=\"none\" stroke=\"#20343b\" stroke-width=\"2.4\" d=\"", out);
     for (int32_t i = 0; i < sc.n_lines; ++i) {
         const aim_scene_polyline *line = &sc.lines[i];
         if (line->kind != AIM_SCENE_LINE_BOND_PATH) continue;
@@ -915,18 +954,30 @@ static int water_basins(aim_ctx *ctx, const char *input, const char *svg)
                     oxygen ? "#ed9d83" : "#faf4e7", oxygen ? "O" : "H");
         }
     }
-    fputs("<g font-family=\"sans-serif\" font-size=\"14\" fill=\"#364e54\">"
-          "<path stroke=\"#176752\" stroke-width=\"4.2\" d=\"M46 451h27\"/><text x=\"80\" y=\"456\">IAS</text>"
-          "<path stroke=\"#20343b\" stroke-width=\"2.4\" d=\"M153 451h27\"/>"
-          "<text x=\"187\" y=\"456\">Bond path</text>"
-          "<path stroke=\"#6c8282\" marker-end=\"url(#ascent)\" d=\"M283 451h27\"/>"
-          "<text x=\"317\" y=\"456\">Density ascent</text>"
-          "<path stroke=\"#364e54\" stroke-width=\"2\" d=\"M453 451h83\"/>"
-          "<text x=\"544\" y=\"456\">1 bohr</text></g></svg>\n", out);
-    ok = n_flow >= 60 && !ferror(out);
+    if (draw_contours) {
+        fputs("<g font-family=\"sans-serif\" font-size=\"14\" fill=\"#364e54\">"
+              "<path stroke=\"#536b68\" stroke-width=\"1.3\" d=\"M46 451h27\"/>"
+              "<text x=\"80\" y=\"456\">Density contour</text>"
+              "<path stroke=\"#176752\" stroke-width=\"4.2\" d=\"M198 451h27\"/>"
+              "<text x=\"232\" y=\"456\">IAS</text>"
+              "<path stroke=\"#20343b\" stroke-width=\"2.4\" d=\"M286 451h27\"/>"
+              "<text x=\"320\" y=\"456\">Bond path</text>"
+              "<path stroke=\"#364e54\" stroke-width=\"2\" d=\"M434 451h83\"/>"
+              "<text x=\"525\" y=\"456\">1 bohr</text></g></svg>\n", out);
+    } else {
+        fputs("<g font-family=\"sans-serif\" font-size=\"14\" fill=\"#364e54\">"
+              "<path stroke=\"#176752\" stroke-width=\"4.2\" d=\"M46 451h27\"/><text x=\"80\" y=\"456\">IAS</text>"
+              "<path stroke=\"#20343b\" stroke-width=\"2.4\" d=\"M153 451h27\"/>"
+              "<text x=\"187\" y=\"456\">Bond path</text>"
+              "<path stroke=\"#6c8282\" marker-end=\"url(#ascent)\" d=\"M283 451h27\"/>"
+              "<text x=\"317\" y=\"456\">Density ascent</text>"
+              "<path stroke=\"#364e54\" stroke-width=\"2\" d=\"M453 451h83\"/>"
+              "<text x=\"544\" y=\"456\">1 bohr</text></g></svg>\n", out);
+    }
+    ok = (!draw_flow || n_flow >= 60) && !ferror(out);
     if (fclose(out) != 0) ok = 0;
     if (!ok) remove(svg);
-    fprintf(stderr, "Water basin slice: %d IAS cuts reach the frame; %d gradient paths drawn.\n", n_ias, n_flow);
+    if (draw_flow) fprintf(stderr, "Water basin slice: %d IAS cuts reach the frame; %d gradient paths drawn.\n", n_ias, n_flow);
 done:
     aim_scene_free(&sc);
     aim_wfn_destroy(wfn);
@@ -937,16 +988,19 @@ int main(int argc, char **argv)
 {
     const int intro = argc == 4 && strcmp(argv[1], "--water-intro") == 0;
     const int basins = argc == 4 && strcmp(argv[1], "--water-basins") == 0;
-    if (argc != 5 && !intro && !basins) {
+    const int contours = argc == 4 && strcmp(argv[1], "--water-contour-basins") == 0;
+    if (argc != 5 && !intro && !basins && !contours) {
         fputs("usage: aim_gallery_gen tetrahedrane.wfx gallery.json water.svg tetrahedrane.svg\n"
               "       aim_gallery_gen --water-intro water.wfx figure.svg\n"
-              "       aim_gallery_gen --water-basins water.wfx figure.svg\n", stderr);
+              "       aim_gallery_gen --water-basins water.wfx figure.svg\n"
+              "       aim_gallery_gen --water-contour-basins water.wfx figure.svg\n", stderr);
         return EXIT_FAILURE;
     }
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 4);
     if (!ctx) return EXIT_FAILURE;
-    if (intro || basins) {
-        int ok = intro ? water_intro(ctx, argv[2], argv[3]) : water_basins(ctx, argv[2], argv[3]);
+    if (intro || basins || contours) {
+        int ok = intro ? water_intro(ctx, argv[2], argv[3]) :
+                  water_basins(ctx, argv[2], argv[3], contours, basins);
         aim_ctx_destroy(ctx);
         return ok ? EXIT_SUCCESS : EXIT_FAILURE;
     }

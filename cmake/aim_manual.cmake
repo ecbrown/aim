@@ -300,6 +300,19 @@ if(AIM_RSVG_CONVERT)
   list(APPEND _figure_svgs "${_test_graph_svg}")
   list(APPEND _figure_pdfs "${_test_graph_pdf}")
   list(APPEND _test_graph_dependencies "${_test_graph_svg}" "${_test_graph_pdf}")
+  set(_water_contour_svg "${_figures}/h2o-contour-basins.svg")
+  set(_water_contour_pdf "${_figures}/h2o-contour-basins.pdf")
+  add_custom_command(
+    OUTPUT "${_water_contour_svg}" "${_water_contour_pdf}"
+    COMMAND "$<TARGET_FILE:aim_gallery_gen>" --water-contour-basins "${_test_graph_input}" "${_water_contour_svg}"
+    COMMAND "${AIM_RSVG_CONVERT}" -f pdf -o "${_water_contour_pdf}" "${_water_contour_svg}"
+    DEPENDS aim_gallery_gen "${_test_graph_input}" "${AIM_RSVG_CONVERT}"
+    COMMENT "Tracing density contours on the water molecular plane"
+    VERBATIM)
+  list(APPEND _figure_svgs "${_water_contour_svg}")
+  list(APPEND _figure_pdfs "${_water_contour_pdf}")
+  list(APPEND _test_graph_dependencies "${_water_contour_svg}" "${_water_contour_pdf}")
+  set(_water_contour_attribute_option --attribute "aim-water-contour=figures/h2o-contour-basins.pdf")
   set(_test_graph_attribute "figures/h2o-test-graph.pdf")
   set(_test_graph_attribute_option --attribute "aim-test-graph=${_test_graph_attribute}")
   set(_site_basin_svg "${_test_graph_svg}")
@@ -334,7 +347,7 @@ add_custom_command(
           --attribute "aim-series-table=${_series_table}"
           --attribute "aim-qc-appendices=${_qc_appendices}"
           --attribute "aim-cli-parameters=${_cli_params}"
-          ${_test_graph_attribute_option} ${_h4_event_graph_attribute_option}
+          ${_test_graph_attribute_option} ${_water_contour_attribute_option} ${_h4_event_graph_attribute_option}
           ${_quickstart_attribute}
           --out-file "${_docbook}.unchecked" "${_manual}/index.adoc"
   COMMAND "$<TARGET_FILE:aim_check_equations>" "${_docbook}.unchecked"

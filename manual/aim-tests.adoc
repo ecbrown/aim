@@ -23,6 +23,12 @@ ifdef::aim-test-graph[]
 image::{aim-test-graph}[Pale water basin cross-sections with IAS intersections density-ascent arrows O–H bond paths critical points and one-bohr scale]
 endif::[]
 
+ifdef::aim-water-contour[]
+[[fig-water-contour-companion]]
+.Water density contours on the same molecular plane and from the same RHF/6-31G* wavefunction. Contour levels are selected from 0.01 to 2.5 electrons per cubic bohr. Muted fills show the entire plotted basin sections, green curves trace their boundaries, and the dark curves are the O–H bond paths. The scale bar is one bohr.
+image::{aim-water-contour}[Computed water symmetry-plane density contours with complete basin filling and molecular graph]
+endif::[]
+
 The upright molecular-plane view places oxygen above the midpoint of the horizontal H–H baseline. Muted basin fills extend each section to the frame edge; green curves show computed IAS intersections, dark curves follow the O–H bond paths, fine gray arrows show density ascent, and a one-bohr bar sets scale.
 
 The closed-shell determinant supplies the electron pair density. AIM first contracts whole-space kinetic, nuclear attraction, Coulomb, exchange, and nuclear repulsion terms. Their total must agree with the stored PySCF energy within latexmath:[10^{-6}] hartree. AIM integrates the oxygen basin and one hydrogen basin, then uses the equivalent hydrogen's contribution to check the total. The population limit is latexmath:[10^{-4}] electrons. The regional energy must agree with both the AIM molecular energy and the PySCF reference within latexmath:[3\times10^{-3}] hartree. The regional-minus-molecular residual must also fit within the sum of the reported angular and radial energy estimates. One fixed mesh is run with two thread counts and compared bit for bit. This distinguishes quadrature error from changes in execution order.

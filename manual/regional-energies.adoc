@@ -98,15 +98,15 @@ After the nuclear self fields are removed, the scalar field term in basin latexm
 
 [stem]
 ++++
+\begin{aligned}
 V_{\mathrm{BIE}}(\Omega_A)
-=\frac{1}{8\pi}\int_{\Omega_A}\left[
+&=\frac{1}{8\pi}\int_{\Omega_A}\bigg[
 2\mathbf E_A^{\mathrm{nuc}}\cdot\mathbf E_{\mathrm{reg},A}
-+\lvert\mathbf E_{\mathrm{reg},A}\rvert^2
--\sum_{B\ne A}\lvert\mathbf E_B^{\mathrm{nuc}}\rvert^2
-+\sum_\nu\lambda_\nu\lvert\mathbf E_\nu\rvert^2
-\right]d^3\mathbf r,
-\qquad
-E_{\mathrm{BIE}}(\Omega_A)=T(\Omega_A)+V_{\mathrm{BIE}}(\Omega_A).
++\lvert\mathbf E_{\mathrm{reg},A}\rvert^2\\
+&\qquad -\sum_{B\ne A}\lvert\mathbf E_B^{\mathrm{nuc}}\rvert^2
++\sum_\nu\lambda_\nu\lvert\mathbf E_\nu\rvert^2\bigg]d^3\mathbf r,\\
+E_{\mathrm{BIE}}(\Omega_A)&=T(\Omega_A)+V_{\mathrm{BIE}}(\Omega_A).
+\end{aligned}
 ++++
 
 The last term carries the exchange-and-correlation part of the electronic pair density. For a selected state, the ordered, spin-summed two-electron density latexmath:[\rho_2] is a contraction of that state's two-particle reduced density matrix (2-RDM), not a property determined by its one-electron density alone. In the convention latexmath:[\int\rho=N] and latexmath:[\iint\rho_2=N(N-1)], define
@@ -175,13 +175,11 @@ It is retained as signed; it is not clipped to be positive. The value of latexma
 
 [stem]
 ++++
-E_{\mathrm{DC}}(\Omega_A)
-=T_D(\Omega_A)+V_{ne}(\Omega_A)+V_{nn}(\Omega_A)+V_C(\Omega_A),
-\qquad
-E_{\mathrm{DCG}}(\Omega_A)=E_{\mathrm{DC}}(\Omega_A)+V_G(\Omega_A),
-\qquad
-E_{\mathrm{DCB}}(\Omega_A)
-=E_{\mathrm{DC}}(\Omega_A)+V_G(\Omega_A)+V_R(\Omega_A).
+\begin{aligned}
+E_{\mathrm{DC}}(\Omega_A)&=T_D(\Omega_A)+V_{ne}(\Omega_A)+V_{nn}(\Omega_A)+V_C(\Omega_A),\\
+E_{\mathrm{DCG}}(\Omega_A)&=E_{\mathrm{DC}}(\Omega_A)+V_G(\Omega_A),\\
+E_{\mathrm{DCB}}(\Omega_A)&=E_{\mathrm{DC}}(\Omega_A)+V_G(\Omega_A)+V_R(\Omega_A).
+\end{aligned}
 ++++
 
 Here latexmath:[V_C] is the Coulomb pair-field channel, latexmath:[V_G] the Gaunt current channel, and latexmath:[V_R] the instantaneous Breit retardation channel. These are signed expectations. For the transition-field representative in `CONVENTIONS.md`, the current source of mode latexmath:[a] is latexmath:[\mathbf s_a=-\psi_a^\dagger\boldsymbol\alpha\psi_a]; its Coulomb, vector-potential, magnetic and longitudinal fields are latexmath:[\phi_a=(1/r)*f_a], latexmath:[\mathbf E_a=-\nabla\phi_a], latexmath:[\mathbf u_a=(1/r)*\mathbf s_a], latexmath:[\mathbf b_a=\nabla\times\mathbf u_a] and latexmath:[d_a=\nabla\cdot\mathbf u_a]. The retardation kernel also uses latexmath:[\boldsymbol\ell_a=\tfrac12(\nabla\nabla r)*\mathbf s_a]. The real, signed, symmetric weights latexmath:[W_{ab}] are contractions of the selected state's pair density in this transition basis. Its endpoint densities latexmath:[Q_X], field densities latexmath:[U_X] and flux vectors latexmath:[\mathbf F_X] are linked by Green identities; the nuclear attraction and nuclear-pair terms remain separately named.
@@ -444,13 +442,13 @@ On a field-free basin latexmath:[\Omega_A], AIM separates the local current mome
 
 [stem]
 ++++
+\begin{aligned}
 \chi_{A,\alpha\beta}^{J,\mathrm{local}}
-=\frac{1}{2c}\int_{\Omega_A}\left[(\mathbf r-\mathbf R_A)\times\mathbf j^{(B_\beta)}\right]_\alpha\,d^3r,
-\qquad
-\mathbf F_A^{(B_\beta)}=\int_{\Omega_A}\mathbf j^{(B_\beta)}\,d^3r,
-\qquad
+&=\frac{1}{2c}\int_{\Omega_A}\left[(\mathbf r-\mathbf R_A)\times\mathbf j^{(B_\beta)}\right]_\alpha\,d^3r,\\
+\mathbf F_A^{(B_\beta)}&=\int_{\Omega_A}\mathbf j^{(B_\beta)}\,d^3r,\\
 \chi_{A,\alpha\beta}^{J,\mathrm{transport}}
-=\frac{\left[(\mathbf R_A-\mathbf R_{\mathrm{CoC}})\times\mathbf F_A^{(B_\beta)}\right]_\alpha}{2c}.
+&=\frac{\left[(\mathbf R_A-\mathbf R_{\mathrm{CoC}})\times\mathbf F_A^{(B_\beta)}\right]_\alpha}{2c}.
+\end{aligned}
 ++++
 
 The transport term corrects the moment origin of the integrated basin current, which can cross the density-gradient zero-flux boundary. The sum of local and transport terms is checked against an independent analytic molecular AO moment, preserving the residual. The response report also gives the smallest orbital-rotation curvature and the number of negative curvatures. A negative curvature flags an unstable stationary branch and must accompany any susceptibility claim.
