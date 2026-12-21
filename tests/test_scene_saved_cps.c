@@ -15,6 +15,12 @@
 #ifndef AIM_BINARY_DIR
 #define AIM_BINARY_DIR "."
 #endif
+#ifndef AIM_CLI_BIN_PATH
+#define AIM_CLI_BIN_PATH ""
+#define AIM_SCENE_SAVED_CPS_CLI_AVAILABLE 0
+#else
+#define AIM_SCENE_SAVED_CPS_CLI_AVAILABLE 1
+#endif
 
 static int fail(const char *message)
 {
@@ -47,6 +53,29 @@ static int write_scene_metadata(
     return ok;
 }
 
+static int cli_scene_cp_override_uses_fresh_search(const char *h5_spec, const char *json_path)
+{
+#if defined(_WIN32) || !AIM_SCENE_SAVED_CPS_CLI_AVAILABLE
+    (void)h5_spec;
+    (void)json_path;
+    return 1;
+#else
+    char command[2048];
+    int n = snprintf(command, sizeof(command),
+                     "\"%s\" scene \"%s\" --format json --out \"%s\" --scene-layers 1 --cp-max-rounds 6",
+                     AIM_CLI_BIN_PATH, h5_spec, json_path);
+    if (n < 0 || (size_t)n >= sizeof(command) || system(command) != 0) return 0;
+    FILE *fp = fopen(json_path, "rb");
+    if (!fp) return 0;
+    char text[65536];
+    size_t length = fread(text, 1u, sizeof(text) - 1u, fp);
+    int read_ok = !ferror(fp) && length < sizeof(text) - 1u;
+    if (fclose(fp) != 0) read_ok = 0;
+    text[length] = '\0';
+    return read_ok && strstr(text, "\"cps\":[") != NULL && strstr(text, "1234.125") == NULL;
+#endif
+}
+
 int main(void)
 {
     const double z[2] = {1.0, 1.0};
@@ -62,7 +91,7 @@ int main(void)
                                       exponents, coeffs, 0, 1, 1, occupations, orbital_coeffs);
     if (!wfn) return fail("create minimal scene wavefunction");
 
-    char path[512], spec[544];
+    char path[512], spec[544], json_path[560];
     int n = snprintf(path, sizeof(path), "%s/scene_saved_cps.aimh5", AIM_BINARY_DIR);
     if (n < 0 || (size_t)n >= sizeof(path)) {
         aim_wfn_destroy(wfn);
@@ -73,7 +102,13 @@ int main(void)
         aim_wfn_destroy(wfn);
         return fail("format H5 molecule spec");
     }
+    n = snprintf(json_path, sizeof(json_path), "%s/scene_saved_cps_override.json", AIM_BINARY_DIR);
+    if (n < 0 || (size_t)n >= sizeof(json_path)) {
+        aim_wfn_destroy(wfn);
+        return fail("format CP-override CLI scene path");
+    }
     remove(path);
+    remove(json_path);
     if (aim_h5_project_create(path, "Saved scene CP retention") != AIM_OK ||
         aim_h5_add_wfn_molecule(path, "root", wfn, "H2") != AIM_OK) {
         aim_wfn_destroy(wfn);
@@ -88,9 +123,9 @@ int main(void)
     aim_cp cps[5];
     memset(cps, 0, sizeof(cps));
     for (int32_t i = 0; i < 5; ++i) {
-        cps[i].xyz[0] = 0.125 + 0.25 * (double)i;
-        cps[i].xyz[1] = -0.375 + 0.125 * (double)i;
-        cps[i].xyz[2] = 0.625 - 0.125 * (double)i;
+        cps[i].xyz[0] = 1234.125 + (double)i;
+        cps[i].xyz[1] = -2345.375 + (double)i;
+        cps[i].xyz[2] = 3456.625 - (double)i;
         cps[i].rho = 0.2 + 0.1 * (double)i;
         cps[i].grad_norm = 0.0;
         cps[i].hess_eig[0] = -3.0;
@@ -172,6 +207,15 @@ int main(void)
         remove(path);
         return fail("restore compatible rho metadata for incomplete report refusal");
     }
+#if !defined(_WIN32) && AIM_SCENE_SAVED_CPS_CLI_AVAILABLE
+    if (!cli_scene_cp_override_uses_fresh_search(spec, json_path)) {
+        aim_ctx_destroy(ctx);
+        aim_wfn_destroy(wfn);
+        remove(path);
+        remove(json_path);
+        return fail("normal CLI honors explicit CP-search override instead of reusing an incomplete saved report");
+    }
+#endif
     ctx->scene_saved_topology_spec = spec;
     rc = aim_scene_build(ctx, wfn, "incomplete saved CP report", AIM_SCENE_INCLUDE_CPS, &scene);
     ctx->scene_saved_topology_spec = NULL;
@@ -185,6 +229,7 @@ int main(void)
     aim_ctx_destroy(ctx);
     aim_wfn_destroy(wfn);
     remove(path);
+    remove(json_path);
     puts("PASS: completed H5 scenes retain complete saved CP records and refuse incomplete reports");
     return 0;
 }

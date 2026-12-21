@@ -1924,7 +1924,9 @@ if(AIM_HDF5_FOUND)
   target_link_libraries(test_scene_saved_cps_c PRIVATE aim_static)
   target_include_directories(test_scene_saved_cps_c PRIVATE src)
   target_compile_definitions(test_scene_saved_cps_c PRIVATE
-    AIM_HAVE_HDF5=1 AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+    AIM_HAVE_HDF5=1 AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+    AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+  add_dependencies(test_scene_saved_cps_c aim_cli)
   aim_apply_c_flags(test_scene_saved_cps_c FALSE)
   add_test(NAME c_scene_saved_cps COMMAND test_scene_saved_cps_c)
   set_tests_properties(c_scene_saved_cps PROPERTIES RESOURCE_LOCK h5_scene_saved_cps_scratch)

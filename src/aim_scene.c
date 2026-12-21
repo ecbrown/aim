@@ -1572,12 +1572,28 @@ finish_scene:
     return status;
 }
 
+static int aim_scene_has_explicit_cp_search_override(const aim_ctx *ctx)
+{
+    /* Match context-controlled inputs read by aim_cps_search_ext and aim_cps_seed_thinning. */
+    static const char *const keys[] = {
+        "cp.rho_floor", "cp.box_margin", "cp.max_rounds", "cp.newton_iters", "cp.step_tol",
+        "cp.merge_dist", "cp.krawczyk_halfwidth", "cp.eigen_tol", "cp.max_cps", "cp.seed_thinning"
+    };
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+        if (aim_ctx_param_is_set_key(ctx, keys[i])) return 1;
+    }
+    return 0;
+}
+
 int32_t aim_scene_build(aim_ctx *ctx, const aim_wfn *wfn, const char *title_opt, uint32_t flags, aim_scene *out)
 {
     if (!wfn || !out) return AIM_ERR_ARG;
     memset(out, 0, sizeof(*out));
     const char *h5_spec = ctx ? ctx->scene_saved_topology_spec : NULL;
     if (!h5_spec || !*h5_spec) return aim_scene_build_with_points(ctx, wfn, title_opt, flags, NULL, 0, out);
+    /* The saved H5 report does not bind these search settings. Honor an explicit search request by searching again. */
+    if (aim_scene_has_explicit_cp_search_override(ctx))
+        return aim_scene_build_with_points(ctx, wfn, title_opt, flags, NULL, 0, out);
 
     aim_cp *saved_cps = NULL;
     int32_t n_saved_cps = 0, have_saved_cps = 0, stored_eval_mode = -1, saved_pauli_2c = 0;
