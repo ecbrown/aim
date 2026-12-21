@@ -120,11 +120,29 @@ int main(int argc, char **argv)
         aim_wfn *atom = aim_wfn_create_gto(1, z, xyz, 2, at, l, np, alpha, cf, 1, 1, 1, occ, mo);
         double tdm[16] = {0.0};
         tdm[1] = 1.0;
+        aim_state_interaction_atom si_atom;
         aim_state_interaction_report r;
-        if (!expect(atom && aim_eval_state_interaction(ctx, atom, atom, tdm, 1.0, NULL, &r) == AIM_OK &&
+        if (!expect(atom && aim_eval_state_interaction(ctx, atom, atom, tdm, 1.0, &si_atom, &r) == AIM_OK &&
                     fabs(r.sum_q_trans) < 1e-10 && r.closure_error_mu < 1e-10 && r.closure_error_mag < 1e-10 &&
+                    fabs(r.mu_length_exact[0] + 0.5) < 1e-10 &&
+                    fabs(si_atom.dipole_local[0] + 0.5) < 1e-10 &&
+                    fabs(si_atom.dipole_flux_ct[0]) < 1e-10 &&
                     fabs(r.oscillator_strength_len - 1.0/6.0) < 1e-10,
-                    "one-center s-p analytic dipole, oscillator strength and uncorrected quadrature")) return 1;
+                    "one-center s-p electronic transition-dipole sign, oscillator strength and closure")) return 1;
+
+        double density_tdm[16] = {0.0};
+        density_tdm[0] = 1.0;
+        aim_state_interaction_atom density_atom;
+        aim_state_interaction_report density_rep;
+        if (!expect(aim_eval_state_interaction(ctx, atom, atom, density_tdm, 1.0,
+                                               &density_atom, &density_rep) == AIM_OK &&
+                    fabs(density_rep.overlap_01 - 1.0) < 1e-10 &&
+                    fabs(density_atom.q_trans + 1.0) < 1e-8 &&
+                    fabs(density_rep.sum_q_trans + density_rep.overlap_01) < 1e-8 &&
+                    fabs(density_atom.dipole_local[0]) < 1e-8 &&
+                    fabs(density_atom.dipole_local[1]) < 1e-8 &&
+                    fabs(density_atom.dipole_local[2]) < 1e-8,
+                    "one-center analytic electronic transition-charge sign and overlap relation")) return 1;
         aim_wfn_destroy(atom);
 
         atom = aim_wfn_create_gto(1, z, xyz, 1, at, l, np, alpha, cf, 1, 1, 1, occ, mo);
