@@ -53,7 +53,7 @@ static int aim_tail_add_up(double a, double b, double *out)
     if (!aim_tail_finite_nonnegative(a) || !aim_tail_finite_nonnegative(b) || !out) return 0;
     double x = a + b;
     if (!isfinite(x)) return 0;
-    if (x == 0.0 && (a > 0.0 || b > 0.0)) x = DBL_TRUE_MIN;
+    if (x == 0.0 && (a > 0.0 || b > 0.0)) x = nextafter(0.0, 1.0);
     else x = aim_tail_up(x);
     *out = x;
     return 1;
@@ -68,7 +68,7 @@ static int aim_tail_mul_up(double a, double b, double *out)
     }
     double x = a * b;
     if (!isfinite(x)) return 0;
-    if (x == 0.0) x = DBL_TRUE_MIN;
+    if (x == 0.0) x = nextafter(0.0, 1.0);
     else x = aim_tail_up(x);
     *out = x;
     return 1;
@@ -83,7 +83,7 @@ static int aim_tail_div_up(double a, double b, double *out)
     }
     double x = a / b;
     if (!isfinite(x)) return 0;
-    if (x == 0.0) x = DBL_TRUE_MIN;
+    if (x == 0.0) x = nextafter(0.0, 1.0);
     else x = aim_tail_up(x);
     *out = x;
     return 1;
@@ -147,7 +147,7 @@ static int aim_tail_distance_upper(const double xyz[3], const double origin[3], 
     for (int axis = 0; axis < 3; ++axis) {
         const double delta = xyz[axis] - origin[axis];
         double square = delta * delta;
-        if (delta != 0.0 && square == 0.0) square = DBL_TRUE_MIN;
+        if (delta != 0.0 && square == 0.0) square = nextafter(0.0, 1.0);
         if (!isfinite(delta) || !isfinite(square) || !aim_tail_add_up(norm, square, &norm)) return 0;
     }
     double distance = sqrt(norm);
@@ -210,13 +210,13 @@ static int aim_tail_exp_upper(double log_value, double *out)
 {
     if (!out) return 0;
     if (log_value == -INFINITY) {
-        *out = DBL_TRUE_MIN;
+        *out = nextafter(0.0, 1.0);
         return 1;
     }
     if (!isfinite(log_value) || log_value > log(DBL_MAX)) return 0;
     const double value = exp(log_value + 1e-12 * (1.0 + fabs(log_value)));
     if (!isfinite(value)) return 0;
-    *out = (value == 0.0) ? DBL_TRUE_MIN : aim_tail_up(value);
+    *out = (value == 0.0) ? nextafter(0.0, 1.0) : aim_tail_up(value);
     return 1;
 }
 
@@ -361,7 +361,7 @@ static int aim_tail_gaussian_mass_term(
                 const double log_term = log(2.0 * AIM_PI) + log(fabs(coefficient)) + log(ct) + log(cu) + log(cv) +
                                          0.5 * (double)(k - 3) * log_p + log_gamma;
                 double term = 0.0;
-                if (log_term == -INFINITY) term = DBL_TRUE_MIN;
+                if (log_term == -INFINITY) term = nextafter(0.0, 1.0);
                 else if (!aim_tail_exp_upper(log_term, &term)) return 0;
                 if (!aim_tail_add_up(total, term, &total)) return 0;
             }
