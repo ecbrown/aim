@@ -22,6 +22,7 @@ The AIM 1.0 release includes source packaging recipes for distribution maintaine
 | Spack | [spack](spack/) |
 | conda-forge | [conda-forge](conda-forge/) |
 | vcpkg | [vcpkg](vcpkg/) |
+| Microsoft Visual C++ (native Windows) | [msvc](msvc/) |
 
 ## Build and installation
 
