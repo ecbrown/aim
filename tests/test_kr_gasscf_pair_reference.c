@@ -249,6 +249,207 @@ static int run_operator(int32_t operator_kind, int32_t n_atoms, const double *z,
     return 1;
 }
 
+static void add_time_even_pair_hopping(int32_t n_spinors, int32_t first_a, int32_t first_b,
+                                       const int32_t *partner, const double *phase_re,
+                                       const double *phase_im, double value,
+                                       double *dh_re, double *dh_im)
+{
+    const int32_t second_a = partner[first_a], second_b = partner[first_b];
+    dh_re[(size_t)first_a * (size_t)n_spinors + (size_t)first_b] += value;
+    dh_re[(size_t)first_b * (size_t)n_spinors + (size_t)first_a] += value;
+    const double partner_re = value * (phase_re[first_a] * phase_re[first_b] +
+                                       phase_im[first_a] * phase_im[first_b]);
+    const double partner_im = value * (phase_im[first_a] * phase_re[first_b] -
+                                       phase_re[first_a] * phase_im[first_b]);
+    dh_re[(size_t)second_a * (size_t)n_spinors + (size_t)second_b] += partner_re;
+    dh_im[(size_t)second_a * (size_t)n_spinors + (size_t)second_b] += partner_im;
+    dh_re[(size_t)second_b * (size_t)n_spinors + (size_t)second_a] += partner_re;
+    dh_im[(size_t)second_b * (size_t)n_spinors + (size_t)second_a] -= partner_im;
+}
+
+static int run_split_gas_joint_response(void)
+{
+    /* Four unequal edge lengths certify C1 without a symmetry override. The
+     * two active one-pair GAS spaces permit one or two electrons in GAS0 and
+     * exactly two cumulatively: four (1,1) determinants plus one doubly
+     * occupied GAS0 determinant. */
+    enum { N_ATOMS = 4, N_PAIRS = 4, N_SPINORS = 8, N_DET = 5, N_STATES = 5,
+           MAX_PRIM = 256, MAX_COEFF = 4 * N_SPINORS * MAX_PRIM };
+    const double z[N_ATOMS] = {1.0, 1.0, 1.0, 1.0};
+    const double xyz[3 * N_ATOMS] = {
+        0.0, 0.0, 0.0,
+        1.1, 0.1, 0.0,
+       -0.2, 1.3, 0.2,
+        0.3,-0.4, 1.7
+    };
+    const int32_t pair_space[N_PAIRS] = {0, 1, 2, 2};
+    const aim_kr_gasscf_spec spec = {
+        .operator_kind = AIM_KR_GASSCF_DCB, .n_electrons = 2, .n_kramers_pairs = N_PAIRS,
+        .pair_space = pair_space, .n_gas = 2, .gas_norb = {1, 1},
+        .cum_min = {1, 2}, .cum_max = {2, 2},
+        .basis_name = "sto-3g", .c_light = AIM_C_AU, .max_determinants = N_DET
+    };
+    const aim_gasscf_state_request request[N_STATES] = {
+        {.has_state_id = 1, .state_id = 501, .irrep_component = -1,
+         .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 0,
+         .ordinal_index_base = 0, .raw_weight = 4.0, .selected = 1},
+        {.has_state_id = 1, .state_id = 502, .irrep_component = -1,
+         .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 1,
+         .ordinal_index_base = 0, .raw_weight = 1.0},
+        {.has_state_id = 1, .state_id = 503, .irrep_component = -1,
+         .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 2,
+         .ordinal_index_base = 0, .raw_weight = 1.0},
+        {.has_state_id = 1, .state_id = 504, .irrep_component = -1,
+         .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 3,
+         .ordinal_index_base = 0, .raw_weight = 1.0},
+        {.has_state_id = 1, .state_id = 505, .irrep_component = -1,
+         .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 4,
+         .ordinal_index_base = 0, .raw_weight = 1.0}
+    };
+    aim_gasscf_ensemble_spec *states = NULL;
+    CHECK(aim_gasscf_ensemble_spec_create(NULL, N_STATES, request, NULL, &states) == AIM_OK,
+          "create complete five-root H4(2+) split-GAS mixture");
+    aim_kr_gasscf_report report;
+    aim_kr_gasscf_result *result = aim_kr_gasscf_from_geometry(NULL, N_ATOMS, z, xyz, &spec, states, &report);
+    aim_gasscf_ensemble_spec_destroy(states);
+    CHECK(result != NULL && report.ensemble.status == AIM_OK && report.ensemble.converged,
+          "naturally certified C1 split-GAS solve converges (status=%d, %s)",
+          report.ensemble.status, report.detail);
+    CHECK(report.n_geometry_operations == 1 && report.n_certified_spatial_operations == 1 &&
+          report.n_double_group_elements == 2 && strcmp(report.spatial_group, "C1") == 0,
+          "irregular noncoplanar geometry retains the automatically certified C1 double group");
+    CHECK(report.n_kramers_pairs == N_PAIRS && report.n_determinants == N_DET &&
+          report.ensemble.n_states == N_STATES,
+          "split-GAS sector has four Kramers pairs and all five determinants/roots");
+
+    double weight_sum = 0.0, root_energy[N_STATES];
+    for (size_t k = 0u; k < N_STATES; ++k) {
+        aim_gasscf_ensemble_state_info state;
+        aim_kr_gasscf_root_certificate root;
+        CHECK(aim_kr_gasscf_result_state_info(result, k, &state) == AIM_OK &&
+              state.has_resolved_sector_ordinal && state.resolved_sector_ordinal == (int64_t)k &&
+              state.has_solver_root_value && isfinite(state.solver_root_value_hartree) &&
+              state.normalized_weight == (k == 0u ? 0.5 : 0.125),
+              "root %zu has its complete-bundle ordinal and normalized mixture weight", k);
+        root_energy[k] = state.solver_root_value_hartree;
+        weight_sum += state.normalized_weight;
+        CHECK(aim_kr_gasscf_result_root_certificate(result, k, &root) == AIM_OK &&
+              root.has_resolved_sector_ordinal && root.resolved_sector_ordinal == (int64_t)k &&
+              !root.has_cutoff_gap,
+              "root %zu belongs to the complete five-state determinant sector", k);
+    }
+    CHECK(fabs(weight_sum - 1.0) < 1e-15, "complete-root mixture weights sum to one");
+    double root0_gap = INFINITY;
+    for (size_t k = 1u; k < N_STATES; ++k)
+        root0_gap = fmin(root0_gap, fabs(root_energy[k] - root_energy[0]));
+    CHECK(root0_gap > 1e-8,
+          "the uniquely weighted lowest root is separated from equal-weight excited roots");
+
+    double direct_energy = NAN, pair_energy = NAN, trace1 = NAN, trace2 = NAN;
+    CHECK(direct_pair_energy(result, AIM_KR_GASSCF_DCB, 2, &direct_energy, &pair_energy,
+                             &trace1, &trace2),
+          "rebuild and independently contract the exact DCB operator/RDM");
+    CHECK(close_scaled(report.ensemble.aggregate_energy_hartree, direct_energy, 5e-8, 5e-9),
+          "split-GAS public energy %.15g matches direct native contraction %.15g",
+          report.ensemble.aggregate_energy_hartree, direct_energy);
+
+    aim_kr_gasscf_certificate certificate;
+    CHECK(aim_kr_gasscf_result_certificate(result, &certificate) == AIM_OK &&
+          certificate.n_spinors == N_SPINORS && certificate.n_kramers_pairs == N_PAIRS,
+          "native positive-energy span has the expected complete Kramers-pair dimension");
+    aim_kr_spinor_primitive primitive[MAX_PRIM];
+    double basis_re[MAX_COEFF], basis_im[MAX_COEFF];
+    double basis_z[N_ATOMS], basis_zeta[N_ATOMS], basis_xyz[3 * N_ATOMS];
+    int32_t partner[N_SPINORS], first[N_PAIRS], n_first = 0;
+    double phase_re[N_SPINORS], phase_im[N_SPINORS];
+    CHECK(certificate.n_primitives > 0 && certificate.n_primitives <= MAX_PRIM &&
+          aim_kr_gasscf_result_copy_spinor_basis(result, N_ATOMS, basis_z, basis_zeta, basis_xyz,
+                                                 MAX_PRIM, primitive, MAX_COEFF, basis_re, basis_im,
+                                                 N_SPINORS, partner, phase_re, phase_im) == AIM_OK,
+          "copy the exact returned positive-energy span and Kramers phases");
+    for (int32_t p = 0; p < N_SPINORS; ++p)
+        if (partner[p] > p && n_first < N_PAIRS) first[n_first++] = p;
+    CHECK(n_first == N_PAIRS, "recover all native Kramers pairs in canonical order");
+
+    const size_t n2 = (size_t)N_SPINORS * (size_t)N_SPINORS;
+    const size_t nvec = (size_t)N_DET * (size_t)N_STATES;
+    double dh_re[N_SPINORS * N_SPINORS] = {0.0};
+    double dh_im[N_SPINORS * N_SPINORS] = {0.0};
+    double zero_g_re[N_SPINORS * N_SPINORS * N_SPINORS * N_SPINORS] = {0.0};
+    double zero_g_im[N_SPINORS * N_SPINORS * N_SPINORS * N_SPINORS] = {0.0};
+    double orbital_re[N_SPINORS * N_SPINORS], orbital_im[N_SPINORS * N_SPINORS];
+    double ci_re[N_DET * N_STATES], ci_im[N_DET * N_STATES];
+    double gamma1_re[N_SPINORS * N_SPINORS], gamma1_im[N_SPINORS * N_SPINORS];
+    size_t rdm_count = 0u;
+    /* The diagonal GAS contrast and phase-completed hopping are both
+     * time-even. Hopping connects the allowed occupancy patterns, while the
+     * diagonal part also gives a finite direct ensemble derivative. */
+    const int32_t first0 = first[0], first1 = first[1];
+    dh_re[(size_t)first0 * N_SPINORS + (size_t)first0] = 0.23;
+    dh_re[(size_t)partner[first0] * N_SPINORS + (size_t)partner[first0]] = 0.23;
+    dh_re[(size_t)first1 * N_SPINORS + (size_t)first1] = 0.17;
+    dh_re[(size_t)partner[first1] * N_SPINORS + (size_t)partner[first1]] = 0.17;
+    add_time_even_pair_hopping(N_SPINORS, first0, first1, partner, phase_re, phase_im,
+                               0.04, dh_re, dh_im);
+    aim_kr_gasscf_response_report response;
+    const int32_t response_status = aim_kr_gasscf_result_operator_response(
+        result, dh_re, dh_im, zero_g_re, zero_g_im, 1e-9, n2, orbital_re, orbital_im,
+        nvec, ci_re, ci_im, &response);
+    CHECK(response_status == AIM_OK && response.status == AIM_OK,
+          "analytic split-GAS operator response succeeds (status=%d, %s)", response_status, response.detail);
+    CHECK(response.n_orbital_coordinates > 0 && response.n_ci_tangents > 0 &&
+          response.n_zero_weight_cp_roots == 0 && response.full_double_group_preserved == 1,
+          "complete positive-weight bundle retains orbital/CI tangents and no zero-weight external roots");
+    CHECK(response.orbital_generator_count == n2 && response.ci_coefficient_count == nvec,
+          "analytic response reports the full spinor-generator and five-root CI output shapes");
+    double orbital_norm2 = 0.0, ci_norm2 = 0.0, direct_derivative = 0.0, archive_derivative = 0.0;
+    for (size_t ix = 0u; ix < n2; ++ix)
+        orbital_norm2 += orbital_re[ix] * orbital_re[ix] + orbital_im[ix] * orbital_im[ix];
+    for (size_t ix = 0u; ix < nvec; ++ix)
+        ci_norm2 += ci_re[ix] * ci_re[ix] + ci_im[ix] * ci_im[ix];
+    CHECK(sqrt(orbital_norm2) > 1e-9 && sqrt(ci_norm2) > 1e-9 && response.gradient_rhs_norm > 1e-9 &&
+          response.linear_residual_norm < 1e-8,
+          "the same perturbation produces nonzero coupled orbital and CI responses with a closed linear residual");
+    CHECK(aim_kr_gasscf_result_copy_ensemble_rdm(result, 1, n2, gamma1_re, gamma1_im,
+                                                 &rdm_count) == AIM_OK && rdm_count == n2,
+          "copy the public ensemble one-particle RDM");
+    for (size_t ix = 0u; ix < n2; ++ix)
+        direct_derivative += dh_re[ix] * gamma1_re[ix] - dh_im[ix] * gamma1_im[ix];
+    const aim_rdm_archive *archive = aim_kr_gasscf_result_rdm_archive(result);
+    CHECK(archive != NULL && aim_rdm_archive_state_count(archive) == N_STATES &&
+          aim_rdm_archive_record_count(archive) == 2u * N_STATES,
+          "the complete root bundle retains state-specific one- and two-particle RDM records");
+    for (size_t root = 0u; root < N_STATES; ++root) {
+        aim_gasscf_ensemble_state_info state;
+        aim_rdm_record record;
+        CHECK(aim_kr_gasscf_result_state_info(result, root, &state) == AIM_OK &&
+              aim_rdm_archive_record_info(archive, 2u * root, &record) == AIM_OK &&
+              record.rank == 1u && record.value_count == n2 && record.trace_verified &&
+              record.real_values && record.imag_values,
+              "state %zu has a trace-verified analytic Gamma1 record", root);
+        for (size_t ix = 0u; ix < n2; ++ix)
+            archive_derivative += state.normalized_weight *
+                (dh_re[ix] * record.real_values[ix] - dh_im[ix] * record.imag_values[ix]);
+    }
+    CHECK(fabs(direct_derivative) > 1e-6 &&
+          close_scaled(archive_derivative, direct_derivative, 1e-10, 1e-10) &&
+          close_scaled(response.electronic_energy_derivative_hartree, archive_derivative, 1e-8, 1e-8),
+          "response derivative %.15g matches direct state-RDM contraction %.15g and ensemble contraction %.15g",
+          response.electronic_energy_derivative_hartree, archive_derivative, direct_derivative);
+    printf("KR_SPLIT_RESPONSE system=H4(2+) group=%s determinants=%d roots=%d weights=0.5,0.125x4 sum=%.9g "
+           "root0_gap=%.9g "
+           "orbital_tangents=%d ci_tangents=%d zero_weight_cp=%d orbital_norm=%.9g ci_norm=%.9g "
+           "dE_response=%.15g dE_state_RDM=%.15g dE_ensemble_RDM=%.15g "
+           "E_direct=%.15g Tr_Gamma1=%.9g Tr_Gamma2=%.9g\n",
+           report.spatial_group, (int)report.n_determinants, N_STATES, weight_sum, root0_gap,
+           (int)response.n_orbital_coordinates, (int)response.n_ci_tangents,
+           (int)response.n_zero_weight_cp_roots, sqrt(orbital_norm2), sqrt(ci_norm2),
+           response.electronic_energy_derivative_hartree, archive_derivative, direct_derivative,
+           direct_energy, trace1, trace2);
+    aim_kr_gasscf_result_destroy(result);
+    return 1;
+}
+
 int main(void)
 {
     const double he_z[1] = {2.0}, he_xyz[3] = {0.0, 0.0, 0.0};
@@ -287,6 +488,7 @@ int main(void)
     }
     printf("KR_PAIR_CORRECTIONS system=H2 delta_G=%.15g delta_Breit=%.15g\n",
            h2_energy_dcg - h2_energy_dc, h2_energy_dcb - h2_energy_dcg);
-    puts("PASS: public KR DC/DCG/DCB energies match direct native-span pair contractions for He and H2");
+    if (!run_split_gas_joint_response()) return 1;
+    puts("PASS: KR pair contractions for He/H2 and split-GAS joint analytic response for H4(2+)");
     return 0;
 }
