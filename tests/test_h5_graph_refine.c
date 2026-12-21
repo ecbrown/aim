@@ -83,71 +83,359 @@ static uint32_t scene_le32(const unsigned char *p)
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-/* Independently consume the uncompressed ECMA-363 base mesh. Checking
- * actual triangles catches a stream whose four magic bytes alone are valid. */
-static int scene_check_u3d(const char *path, int empty)
+static uint64_t scene_le64(const unsigned char *p)
+{
+    return (uint64_t)scene_le32(p) | ((uint64_t)scene_le32(p + 4) << 32);
+}
+
+typedef struct scene_u3d_block {
+    uint32_t type;
+    uint32_t data_size;
+    uint32_t metadata_size;
+    size_t data_offset;
+    size_t next_offset;
+} scene_u3d_block;
+
+typedef struct scene_u3d_node {
+    char name[64];
+    char parent[64];
+    char resource[64];
+    int kind; /* 1=GroupNode, 2=ModelNode */
+} scene_u3d_node;
+
+typedef struct scene_u3d_resource {
+    char name[64];
+    uint32_t n_positions;
+    uint32_t n_faces;
+    int has_base;
+    int has_continuation;
+} scene_u3d_resource;
+
+typedef struct scene_u3d_expected_component {
+    char name[64];
+    char resource[64];
+    char parent[64];
+    uint32_t n_positions;
+    uint32_t n_faces;
+} scene_u3d_expected_component;
+
+static int scene_u3d_block_at(const unsigned char *data, size_t size, size_t offset, scene_u3d_block *block)
+{
+    if (offset > size || size - offset < 12u) return 0;
+    block->type = scene_le32(data + offset);
+    block->data_size = scene_le32(data + offset + 4u);
+    block->metadata_size = scene_le32(data + offset + 8u);
+    block->data_offset = offset + 12u;
+    const size_t data_padding = (4u - (block->data_size & 3u)) & 3u;
+    const size_t metadata_padding = (4u - (block->metadata_size & 3u)) & 3u;
+    if ((size_t)block->data_size > size - block->data_offset || data_padding > size - block->data_offset - block->data_size) return 0;
+    size_t metadata_offset = block->data_offset + (size_t)block->data_size + data_padding;
+    if ((size_t)block->metadata_size > size - metadata_offset || metadata_padding > size - metadata_offset - block->metadata_size) return 0;
+    block->next_offset = metadata_offset + (size_t)block->metadata_size + metadata_padding;
+    return 1;
+}
+
+static int scene_u3d_read_string(const unsigned char *data, size_t end, size_t *offset, char *out, size_t out_size)
+{
+    if (*offset > end || end - *offset < 2u) return 0;
+    uint16_t length = (uint16_t)((uint16_t)data[*offset] | ((uint16_t)data[*offset + 1u] << 8));
+    *offset += 2u;
+    if ((size_t)length >= out_size || (size_t)length > end - *offset) return 0;
+    memcpy(out, data + *offset, length);
+    out[length] = '\0';
+    *offset += length;
+    return 1;
+}
+
+static scene_u3d_resource *scene_u3d_find_resource(scene_u3d_resource *resources, size_t count, const char *name)
+{
+    for (size_t i = 0; i < count; ++i) if (strcmp(resources[i].name, name) == 0) return &resources[i];
+    return NULL;
+}
+
+static scene_u3d_node *scene_u3d_find_node(scene_u3d_node *nodes, size_t count, const char *name)
+{
+    for (size_t i = 0; i < count; ++i) if (strcmp(nodes[i].name, name) == 0) return &nodes[i];
+    return NULL;
+}
+
+static int scene_u3d_expected_init(scene_u3d_expected_component *item, const char *name, const char *resource,
+                                   const char *parent)
+{
+    int n = snprintf(item->name, sizeof(item->name), "%s", name);
+    int r = snprintf(item->resource, sizeof(item->resource), "%s", resource);
+    int p = snprintf(item->parent, sizeof(item->parent), "%s", parent);
+    return n >= 0 && (size_t)n < sizeof(item->name) && r >= 0 && (size_t)r < sizeof(item->resource) &&
+           p >= 0 && (size_t)p < sizeof(item->parent);
+}
+
+static int scene_u3d_expected_add(scene_u3d_expected_component *item, uint32_t positions, uint32_t faces)
+{
+    if (positions > UINT32_MAX - item->n_positions || faces > UINT32_MAX - item->n_faces) return 0;
+    item->n_positions += positions;
+    item->n_faces += faces;
+    return 1;
+}
+
+static int scene_u3d_check_u3d(const char *path, const aim_scene *scene)
 {
     FILE *fp = fopen(path, "rb");
-    if (!fp) {
-        return 0;
-    }
+    if (!fp) return 0;
     int ok = 0;
-    unsigned char head[44];
-    if (fseek(fp, 0, SEEK_END) != 0) {
-        goto done;
+    unsigned char *data = NULL;
+    scene_u3d_node *nodes = NULL;
+    scene_u3d_resource *resources = NULL;
+    scene_u3d_expected_component *expected = NULL;
+    size_t size = 0, top_blocks = 0, node_count = 0, resource_count = 0;
+    if (fseek(fp, 0, SEEK_END) != 0) goto done;
+    long file_length = ftell(fp);
+    if (file_length < 44 || fseek(fp, 0, SEEK_SET) != 0) goto done;
+    size = (size_t)file_length;
+    data = (unsigned char *)malloc(size);
+    if (!data || fread(data, 1, size, fp) != size) goto done;
+    if (scene_le32(data) != 0x00443355u || scene_le32(data + 4u) != 32u || scene_le32(data + 8u) != 0u ||
+        data[12] != 0xffu || data[13] != 0xffu || scene_le32(data + 16u) != 12u ||
+        scene_le64(data + 24u) != (uint64_t)size || scene_le32(data + 32u) != 106u) goto done;
+    uint32_t declaration_size = scene_le32(data + 20u);
+    if (declaration_size < 44u || declaration_size > size || (declaration_size & 3u)) goto done;
+    for (size_t offset = 0; offset < size;) {
+        scene_u3d_block block;
+        if (!scene_u3d_block_at(data, size, offset, &block) || block.metadata_size != 0u) goto done;
+        ++top_blocks;
+        offset = block.next_offset;
+        if (offset == size) break;
     }
-    long size = ftell(fp);
-    if (size < (long)sizeof(head) || fseek(fp, 0, SEEK_SET) != 0 ||
-        fread(head, 1, sizeof(head), fp) != sizeof(head)) {
-        goto done;
+    if (!top_blocks || scene_le32(data) != 0x00443355u) goto done;
+    nodes = (scene_u3d_node *)calloc(top_blocks, sizeof(*nodes));
+    resources = (scene_u3d_resource *)calloc(top_blocks, sizeof(*resources));
+    if (!nodes || !resources) goto done;
+    for (size_t offset = 0; offset < declaration_size;) {
+        scene_u3d_block outer;
+        if (!scene_u3d_block_at(data, declaration_size, offset, &outer) || outer.metadata_size != 0u) goto done;
+        if (offset == 0) {
+            if (outer.type != 0x00443355u || outer.next_offset != 44u) goto done;
+            offset = outer.next_offset;
+            continue;
+        }
+        if (outer.type != 0xffffff14u) goto done;
+        size_t p = outer.data_offset, end = outer.data_offset + outer.data_size;
+        char chain_name[64];
+        if (!scene_u3d_read_string(data, end, &p, chain_name, sizeof(chain_name)) || end - p < 8u) goto done;
+        uint32_t chain_type = scene_le32(data + p); p += 4u;
+        uint32_t attributes = scene_le32(data + p); p += 4u;
+        if (attributes != 0u) goto done;
+        while ((p - outer.data_offset) & 3u) {
+            if (p >= end || data[p++] != 0u) goto done;
+        }
+        if (end - p < 4u || scene_le32(data + p) != 1u) goto done;
+        p += 4u;
+        scene_u3d_block inner;
+        if (!scene_u3d_block_at(data, end, p, &inner) || inner.next_offset != end || inner.metadata_size != 0u) goto done;
+        size_t q = inner.data_offset, inner_end = inner.data_offset + inner.data_size;
+        if (inner.type == 0xffffff21u || inner.type == 0xffffff22u || inner.type == 0xffffff23u ||
+            inner.type == 0xffffff24u) {
+            if (chain_type != 0u || node_count >= top_blocks) goto done;
+            scene_u3d_node *node = &nodes[node_count];
+            if (!scene_u3d_read_string(data, inner_end, &q, node->name, sizeof(node->name)) || inner_end - q < 4u) goto done;
+            uint32_t nparents = scene_le32(data + q); q += 4u;
+            if (nparents != 1u || !scene_u3d_read_string(data, inner_end, &q, node->parent, sizeof(node->parent)) ||
+                inner_end - q < 64u) goto done;
+            q += 64u;
+            if (inner.type == 0xffffff22u) {
+                node->kind = 2;
+                if (!scene_u3d_read_string(data, inner_end, &q, node->resource, sizeof(node->resource)) ||
+                    inner_end - q != 4u || scene_le32(data + q) != 3u) goto done;
+            } else if (inner.type == 0xffffff21u) {
+                node->kind = 1;
+                if (q != inner_end) goto done;
+            } else {
+                if (strcmp(chain_name, node->name) != 0) goto done;
+                offset = outer.next_offset;
+                continue;
+            }
+            if (strcmp(chain_name, node->name) != 0 || scene_u3d_find_node(nodes, node_count, node->name)) goto done;
+            ++node_count;
+        } else if (inner.type == 0xffffff31u) {
+            if (chain_type != 1u || resource_count >= top_blocks) goto done;
+            char resource_name[64];
+            if (!scene_u3d_read_string(data, inner_end, &q, resource_name, sizeof(resource_name)) ||
+                scene_u3d_find_resource(resources, resource_count, resource_name)) goto done;
+            scene_u3d_resource *resource = &resources[resource_count++];
+            (void)snprintf(resource->name, sizeof(resource->name), "%s", resource_name);
+            resource->has_base = 1;
+            if (strcmp(chain_name, resource_name) != 0) goto done;
+        } else {
+            if (chain_type != 0u || strcmp(chain_name, "") == 0) goto done;
+        }
+        offset = outer.next_offset;
     }
-    uint32_t decl = scene_le32(head + 20);
-    if (scene_le32(head) != 0x00443355u || scene_le32(head + 4) != 32u || scene_le32(head + 16) != 12u ||
-        scene_le32(head + 24) != (uint32_t)size || scene_le32(head + 28) != 0 || decl > (uint32_t)size) {
-        goto done;
-    }
-    if (empty) {
-        ok = decl == (uint32_t)size && size == 44;
-        goto done;
-    }
-    if (decl <= sizeof(head) || fseek(fp, (long)decl, SEEK_SET) != 0) {
-        goto done;
-    }
-    unsigned char buf[40];
-    if (fread(buf, 1, 16, fp) != 16 || scene_le32(buf) != 0xffffff15u || scene_le32(buf + 4) != 4 ||
-        fread(buf, 1, 12, fp) != 12 || scene_le32(buf) != 0xffffff3bu || scene_le32(buf + 8) != 0) {
-        goto done;
-    }
-    uint32_t bytes = scene_le32(buf + 4);
-    if (fread(buf, 1, 37, fp) != 37 || buf[0] != 7 || buf[1] != 0 || memcmp(buf + 2, "AIMMesh", 7) ||
-        scene_le32(buf + 9) != 0) {
-        goto done;
-    }
-    uint32_t nf = scene_le32(buf + 13), nv = scene_le32(buf + 17);
-    if (!nf || !nv || (uint64_t)bytes != 37u + (uint64_t)nv * 12u + (uint64_t)nf * 16u ||
-        (uint64_t)size != (uint64_t)decl + 28u + (((uint64_t)bytes + 3u) & ~(uint64_t)3u)) {
-        goto done;
-    }
-    for (int i = 0; i < 4; ++i) {
-        if (scene_le32(buf + 21 + 4 * i)) {
+    for (size_t offset = declaration_size; offset < size;) {
+        scene_u3d_block outer;
+        if (!scene_u3d_block_at(data, size, offset, &outer) || outer.metadata_size != 0u) goto done;
+        if (outer.type == 0xffffff15u) {
+            if (outer.data_size != 4u || scene_le32(data + outer.data_offset) != 1u) goto done;
+        } else if (outer.type == 0xffffff3bu) {
+            size_t p = outer.data_offset, end = outer.data_offset + outer.data_size;
+            char resource_name[64];
+            if (!scene_u3d_read_string(data, end, &p, resource_name, sizeof(resource_name)) || end - p < 28u) goto done;
+            scene_u3d_resource *resource = scene_u3d_find_resource(resources, resource_count, resource_name);
+            if (!resource || resource->has_continuation || scene_le32(data + p) != 0u) goto done;
+            p += 4u;
+            uint32_t nfaces = scene_le32(data + p); p += 4u;
+            uint32_t npositions = scene_le32(data + p); p += 4u;
+            if (!nfaces || !npositions) goto done;
+            for (int k = 0; k < 4; ++k) {
+                if (scene_le32(data + p) != 0u) goto done;
+                p += 4u;
+            }
+            uint64_t required = (uint64_t)npositions * 12u + (uint64_t)nfaces * 16u;
+            if (required != (uint64_t)(end - p)) goto done;
+            for (uint32_t i = 0; i < npositions; ++i) {
+                for (int axis = 0; axis < 3; ++axis) {
+                    uint32_t bits = scene_le32(data + p);
+                    float value;
+                    memcpy(&value, &bits, sizeof(value));
+                    if (!isfinite(value)) goto done;
+                    p += 4u;
+                }
+            }
+            for (uint32_t i = 0; i < nfaces; ++i) {
+                if (scene_le32(data + p) != 0u || scene_le32(data + p + 4u) >= npositions ||
+                    scene_le32(data + p + 8u) >= npositions || scene_le32(data + p + 12u) >= npositions) goto done;
+                p += 16u;
+            }
+            resource->n_positions = npositions;
+            resource->n_faces = nfaces;
+            resource->has_continuation = 1;
+        } else {
             goto done;
         }
+        offset = outer.next_offset;
     }
-    if (fseek(fp, (long)(12u * (uint64_t)nv), SEEK_CUR) != 0) {
+    for (size_t i = 0; i < node_count; ++i) {
+        const scene_u3d_node *node = &nodes[i];
+        if (node->parent[0] && (!scene_u3d_find_node(nodes, node_count, node->parent) ||
+                                scene_u3d_find_node(nodes, node_count, node->parent)->kind != 1)) goto done;
+        if (node->kind == 2) {
+            scene_u3d_resource *resource = scene_u3d_find_resource(resources, resource_count, node->resource);
+            if (!resource || !resource->has_base || !resource->has_continuation) goto done;
+        }
+    }
+    for (size_t i = 0; i < resource_count; ++i) if (!resources[i].has_continuation) goto done;
+    if (!scene) {
+        ok = size == 44u && declaration_size == 44u && node_count == 0u && resource_count == 0u;
         goto done;
     }
-    for (uint32_t i = 0; i < nf; ++i) {
-        if (fread(buf, 1, 16, fp) != 16 || scene_le32(buf) != 0) {
-            goto done;
+    const size_t fixed_count = 7u;
+    if ((size_t)scene->n_basin_attractors > SIZE_MAX - fixed_count ||
+        (size_t)scene->n_meshes > SIZE_MAX - fixed_count - (size_t)scene->n_basin_attractors) goto done;
+    const size_t basin_start = fixed_count;
+    const size_t ias_start = basin_start + (size_t)scene->n_basin_attractors;
+    const size_t expected_count = ias_start + (size_t)scene->n_meshes;
+    if (expected_count > SIZE_MAX / sizeof(*expected)) goto done;
+    expected = (scene_u3d_expected_component *)calloc(expected_count, sizeof(*expected));
+    if (!expected) goto done;
+    static const char *names[7] = {"Nuclei", "CriticalPoints", "BondPaths", "GradientFlow", "Contours",
+                                   "FiniteLaplacianCandidates", "CertifiedSymmetryPlanes"};
+    static const char *resources_names[7] = {"NucleiMesh", "CriticalPointsMesh", "BondPathsMesh", "GradientFlowMesh",
+                                             "ContoursMesh", "FiniteLaplacianCandidateMesh", "SymmetryPlaneMesh"};
+    for (size_t i = 0; i < fixed_count; ++i) {
+        if (!scene_u3d_expected_init(&expected[i], names[i], resources_names[i], "MolecularGraph")) goto done;
+    }
+    for (int32_t i = 0; i < scene->n_basin_attractors; ++i) {
+        char node_name[48], resource_name[48];
+        (void)snprintf(node_name, sizeof(node_name), "Basin Section %d", i + 1);
+        (void)snprintf(resource_name, sizeof(resource_name), "BasinSection%d", i + 1);
+        if (!scene_u3d_expected_init(&expected[basin_start + (size_t)i], node_name, resource_name, "BasinSections2D")) goto done;
+    }
+    for (int32_t i = 0; i < scene->n_meshes; ++i) {
+        char node_name[48], resource_name[48];
+        (void)snprintf(node_name, sizeof(node_name), "IAS Surface %d", i + 1);
+        (void)snprintf(resource_name, sizeof(resource_name), "IASMesh%d", i + 1);
+        if (!scene_u3d_expected_init(&expected[ias_start + (size_t)i], node_name, resource_name, "IAS")) goto done;
+    }
+    for (int32_t i = 0; i < scene->n_atoms; ++i) if (!scene_u3d_expected_add(&expected[0], 6u, 8u)) goto done;
+    for (int32_t i = 0; i < scene->n_cps; ++i) {
+        const aim_scene_cp *cp = &scene->cps[i];
+        int overlap = 0;
+        if (cp->signature == -3) {
+            for (int32_t atom = 0; atom < scene->n_atoms; ++atom) {
+                double dx = cp->xyz[0] - scene->atom_xyz[3 * atom];
+                double dy = cp->xyz[1] - scene->atom_xyz[3 * atom + 1];
+                double dz = cp->xyz[2] - scene->atom_xyz[3 * atom + 2];
+                if (hypot(hypot(dx, dy), dz) < 0.12) { overlap = 1; break; }
+            }
         }
-        for (int j = 0; j < 3; ++j) {
-            if (scene_le32(buf + 4 + 4 * j) >= nv) {
-                goto done;
+        if (!overlap && !scene_u3d_expected_add(&expected[1], 6u, 8u)) goto done;
+    }
+    for (int32_t i = 0; i < scene->n_lines; ++i) {
+        const aim_scene_polyline *line = &scene->lines[i];
+        size_t index = line->kind == AIM_SCENE_LINE_BOND_PATH   ? 2u
+                       : line->kind == AIM_SCENE_LINE_GRAD_FLOW ? 3u
+                                                                : 4u;
+        for (int32_t k = 1; k < line->n_pts; ++k) {
+            const double *p = scene->line_pts_xyz + 3 * (line->pt_offset + k - 1);
+            if (p[0] == p[3] && p[1] == p[4] && p[2] == p[5]) continue;
+            if (!scene_u3d_expected_add(&expected[index], 8u, 8u)) goto done;
+        }
+    }
+    for (int32_t i = 0; i < scene->n_lone_pair_candidates; ++i) {
+        if (!scene_u3d_expected_add(&expected[5], 6u, 8u)) goto done;
+    }
+    for (int32_t i = 0; i < scene->n_symmetry_planes; ++i) {
+        if (!scene_u3d_expected_add(&expected[6], 4u, 2u)) goto done;
+    }
+    for (int32_t section_index = 0; section_index < scene->n_basin_sections; ++section_index) {
+        const aim_scene_basin_section *section = &scene->basin_sections[section_index];
+        for (int32_t row = 0; row + 1 < section->rows; ++row) {
+            for (int32_t column = 0; column + 1 < section->columns; ++column) {
+                size_t i00 = (size_t)row * (size_t)section->columns + (size_t)column;
+                int32_t owner = section->owners[i00];
+                if (owner < 0 || section->owners[i00 + 1u] != owner ||
+                    section->owners[i00 + (size_t)section->columns] != owner ||
+                    section->owners[i00 + (size_t)section->columns + 1u] != owner) continue;
+                if (!scene_u3d_expected_add(&expected[basin_start + (size_t)owner], 4u, 2u)) goto done;
             }
         }
     }
-    ok = 1;
+    for (int32_t i = 0; i < scene->n_meshes; ++i) {
+        if (!scene_u3d_expected_add(&expected[ias_start + (size_t)i], (uint32_t)scene->meshes[i].n_verts,
+                                    (uint32_t)scene->meshes[i].n_tris)) goto done;
+    }
+    size_t expected_models = 0, expected_resources = 0, expected_groups = 0;
+    int has_geometry = 0, has_basins = 0, has_ias = 0;
+    for (size_t i = 0; i < expected_count; ++i) {
+        if (!expected[i].n_faces) continue;
+        has_geometry = 1;
+        ++expected_models;
+        ++expected_resources;
+        if (i >= basin_start && i < ias_start) has_basins = 1;
+        if (i >= ias_start) has_ias = 1;
+        scene_u3d_node *node = scene_u3d_find_node(nodes, node_count, expected[i].name);
+        scene_u3d_resource *resource = scene_u3d_find_resource(resources, resource_count, expected[i].resource);
+        if (!node || node->kind != 2 || strcmp(node->resource, expected[i].resource) != 0 ||
+            strcmp(node->parent, expected[i].parent) != 0 || !resource || resource->n_positions != expected[i].n_positions ||
+            resource->n_faces != expected[i].n_faces) goto done;
+    }
+    if (has_geometry) {
+        expected_groups = 1u + (size_t)has_basins + (size_t)has_ias;
+        scene_u3d_node *root = scene_u3d_find_node(nodes, node_count, "MolecularGraph");
+        if (!root || root->kind != 1 || root->parent[0]) goto done;
+        if (has_basins) {
+            scene_u3d_node *group = scene_u3d_find_node(nodes, node_count, "BasinSections2D");
+            if (!group || group->kind != 1 || strcmp(group->parent, "MolecularGraph") != 0) goto done;
+        }
+        if (has_ias) {
+            scene_u3d_node *group = scene_u3d_find_node(nodes, node_count, "IAS");
+            if (!group || group->kind != 1 || strcmp(group->parent, "MolecularGraph") != 0) goto done;
+        }
+    }
+    ok = node_count == expected_models + expected_groups && resource_count == expected_resources;
 done:
+    free(data);
+    free(nodes);
+    free(resources);
+    free(expected);
     fclose(fp);
     return ok;
 }
@@ -218,7 +506,7 @@ int main(void)
 
     /* 1. Pure-C17 Scene Trace & Exporters (.json, .js, .svg, binary ECMA-363 .u3d) */
     aim_scene sc;
-    if (!expect(aim_scene_build(ctx, wfn, "LiH Scene", AIM_SCENE_ALL, &sc) == AIM_OK &&
+    if (!expect(aim_scene_build(ctx, wfn, "LiH Scene", AIM_SCENE_ALL_WITH_BASINS_AND_SYMMETRY_AND_LONE_PAIRS, &sc) == AIM_OK &&
                 sc.n_atoms == 2 && sc.n_cps >= 3 && sc.n_lines >= 2 && sc.n_meshes >= 1,
                 "build complete AIM scene with CPs, bond paths, flow lines, IAS mesh & contours")) {
         return 1;
@@ -255,7 +543,7 @@ int main(void)
                 "export .js, .json, .svg, and .u3d scene assets")) {
         return 1;
     }
-    if (!expect(scene_check_u3d(p_u3d, 0), "parse declared U3D geometry and every triangle index")) {
+    if (!expect(scene_u3d_check_u3d(p_u3d, &sc), "parse signed U3D header, named layers, and every triangle index")) {
         return 1;
     }
     aim_scene invalid = sc;
@@ -263,12 +551,12 @@ int main(void)
     if (!expect(aim_scene_export_json(&invalid, p_json) == AIM_ERR_ARG &&
                     aim_scene_export_web_js(&invalid, "lih", 1, p_js) == AIM_ERR_ARG &&
                     aim_scene_export_svg(&invalid, p_svg) == AIM_ERR_ARG &&
-                    aim_scene_export_u3d(&invalid, p_u3d) == AIM_ERR_ARG && scene_check_u3d(p_u3d, 0),
+                    aim_scene_export_u3d(&invalid, p_u3d) == AIM_ERR_ARG && scene_u3d_check_u3d(p_u3d, &sc),
                 "reject out-of-bounds line indices before opening outputs")) {
         return 1;
     }
     aim_scene empty = {0};
-    if (!expect(aim_scene_export_u3d(&empty, p_u3d) == AIM_OK && scene_check_u3d(p_u3d, 1),
+    if (!expect(aim_scene_export_u3d(&empty, p_u3d) == AIM_OK && scene_u3d_check_u3d(p_u3d, NULL),
                 "empty U3D scene contains no invented geometry")) {
         return 1;
     }

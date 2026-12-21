@@ -2189,7 +2189,7 @@ static int32_t aim_scene_add_basin_sections(
     const aim_ctx *ctx, const aim_wfn *wfn, const aim_cp *cps, int32_t n_cps,
     const aim_sym_group *grp, aim_scene *sc)
 {
-    enum { GRID = 97 };
+    enum { GRID = AIM_SCENE_CONTOUR_GRID };
     if (!sc || !wfn || n_cps < 0 || (n_cps > 0 && !cps) || wfn->nao <= 0 ||
         (uint64_t)wfn->nao > SIZE_MAX / (10u * sizeof(double))) return AIM_ERR_ARG;
     int32_t n_attr = 0;
@@ -2951,7 +2951,7 @@ int32_t aim_scene_export_svg(const aim_scene *sc, const char *out_path)
 }
 
 /* -------------------------------------------------------------------------
- * Binary ECMA-363 Universal 3D (U3D) Writer for media9 3D-PDF Embedding
+ * Binary ECMA-363 Universal 3D (U3D) Writer for PDF 3D Annotation Embedding
  * ------------------------------------------------------------------------- */
 
 typedef struct aim_u3d_buf {
@@ -2960,6 +2960,16 @@ typedef struct aim_u3d_buf {
     size_t cap;
     int failed;
 } aim_u3d_buf;
+
+typedef struct aim_u3d_component {
+    char node_name[48];
+    char resource_name[48];
+    char parent_name[48];
+    aim_u3d_buf positions;
+    aim_u3d_buf faces;
+    uint32_t n_positions;
+    uint32_t n_faces;
+} aim_u3d_component;
 
 static int aim_u3d_reserve(aim_u3d_buf *b, size_t extra)
 {
@@ -3157,6 +3167,57 @@ static void aim_u3d_parent(aim_u3d_buf *block, const char *name, double x, doubl
     aim_u3d_identity_mat(block, x, y, z);
 }
 
+static void aim_u3d_parented_node(aim_u3d_buf *block, const char *name, const char *parent,
+                                  double x, double y, double z)
+{
+    aim_u3d_str(block, name);
+    aim_u3d_u32(block, 1);
+    aim_u3d_str(block, parent);
+    aim_u3d_identity_mat(block, x, y, z);
+}
+
+static int32_t aim_u3d_component_init(aim_u3d_component *component, const char *node_name,
+                                      const char *resource_name, const char *parent_name)
+{
+    int node_len = snprintf(component->node_name, sizeof(component->node_name), "%s", node_name);
+    int resource_len = snprintf(component->resource_name, sizeof(component->resource_name), "%s", resource_name);
+    int parent_len = snprintf(component->parent_name, sizeof(component->parent_name), "%s", parent_name);
+    if (node_len < 0 || (size_t)node_len >= sizeof(component->node_name) || resource_len < 0 ||
+        (size_t)resource_len >= sizeof(component->resource_name) || parent_len < 0 ||
+        (size_t)parent_len >= sizeof(component->parent_name)) {
+        return AIM_ERR_RANGE;
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_u3d_component_add_marker(aim_u3d_component *component, const double center[3], double radius)
+{
+    if (component->n_positions > UINT32_MAX - 6u || component->n_faces > UINT32_MAX - 8u) {
+        return AIM_ERR_RANGE;
+    }
+    aim_u3d_marker(&component->positions, &component->faces, component->n_positions, center, radius);
+    if (component->positions.failed || component->faces.failed) {
+        return component->positions.failed ? component->positions.failed : component->faces.failed;
+    }
+    component->n_positions += 6u;
+    component->n_faces += 8u;
+    return AIM_OK;
+}
+
+static int32_t aim_u3d_component_add_tube(aim_u3d_component *component, const double *points, double radius)
+{
+    if (component->n_positions > UINT32_MAX - 8u || component->n_faces > UINT32_MAX - 8u) {
+        return AIM_ERR_RANGE;
+    }
+    aim_u3d_tube(&component->positions, &component->faces, component->n_positions, points, radius);
+    if (component->positions.failed || component->faces.failed) {
+        return component->positions.failed ? component->positions.failed : component->faces.failed;
+    }
+    component->n_positions += 8u;
+    component->n_faces += 8u;
+    return AIM_OK;
+}
+
 static void aim_u3d_counts(aim_u3d_buf *block, uint32_t positions, uint32_t faces)
 {
     aim_u3d_u32(block, faces);
@@ -3175,12 +3236,46 @@ int32_t aim_scene_export_u3d(const aim_scene *sc, const char *out_path)
         DBL_MANT_DIG != 53) {
         return AIM_ERR_UNSUPPORTED;
     }
-    aim_u3d_buf file = {0}, block = {0}, positions = {0}, faces = {0};
+    aim_u3d_buf file = {0}, block = {0};
     int32_t rc = AIM_OK;
     size_t decl_size = 0;
-    uint32_t nv = 0, nt = 0;
+    const size_t fixed_components = 7u;
+    const size_t basin_start = fixed_components;
+    if ((size_t)sc->n_basin_attractors > SIZE_MAX - fixed_components ||
+        (size_t)sc->n_meshes > SIZE_MAX - fixed_components - (size_t)sc->n_basin_attractors) {
+        return AIM_ERR_RANGE;
+    }
+    const size_t ias_start = basin_start + (size_t)sc->n_basin_attractors;
+    const size_t n_components = ias_start + (size_t)sc->n_meshes;
+    if (n_components > SIZE_MAX / sizeof(aim_u3d_component)) return AIM_ERR_RANGE;
+    aim_u3d_component *components = (aim_u3d_component *)calloc(n_components, sizeof(*components));
+    if (!components) return AIM_ERR_NOMEM;
+    static const char *component_names[7] = {"Nuclei", "CriticalPoints", "BondPaths", "GradientFlow",
+                                             "Contours", "FiniteLaplacianCandidates", "CertifiedSymmetryPlanes"};
+    static const char *resource_names[7] = {"NucleiMesh", "CriticalPointsMesh", "BondPathsMesh", "GradientFlowMesh",
+                                            "ContoursMesh", "FiniteLaplacianCandidateMesh", "SymmetryPlaneMesh"};
+    for (size_t i = 0; i < fixed_components; ++i) {
+        rc = aim_u3d_component_init(&components[i], component_names[i], resource_names[i], "MolecularGraph");
+        if (rc != AIM_OK) goto done;
+    }
+    for (int32_t i = 0; i < sc->n_basin_attractors; ++i) {
+        size_t index = basin_start + (size_t)i;
+        char node_name[48], resource_name[48];
+        (void)snprintf(node_name, sizeof(node_name), "Basin Section %d", i + 1);
+        (void)snprintf(resource_name, sizeof(resource_name), "BasinSection%d", i + 1);
+        rc = aim_u3d_component_init(&components[index], node_name, resource_name, "BasinSections2D");
+        if (rc != AIM_OK) goto done;
+    }
+    for (int32_t i = 0; i < sc->n_meshes; ++i) {
+        size_t index = ias_start + (size_t)i;
+        char node_name[48], resource_name[48];
+        (void)snprintf(node_name, sizeof(node_name), "IAS Surface %d", i + 1);
+        (void)snprintf(resource_name, sizeof(resource_name), "IASMesh%d", i + 1);
+        rc = aim_u3d_component_init(&components[index], node_name, resource_name, "IAS");
+        if (rc != AIM_OK) goto done;
+    }
     /* ECMA-363 third edition, 9.4.1. Geometry is stored in bohr. */
-    aim_u3d_u16(&block, 0); /* ECMA-363 major version */
+    aim_u3d_u16(&block, UINT16_MAX); /* negative until encoder conformance is validated */
     aim_u3d_u16(&block, 0);
     aim_u3d_u32(&block, 12u); /* no compression; defined units */
     aim_u3d_u32(&block, 0);   /* declaration bytes, patched below */
@@ -3195,13 +3290,9 @@ int32_t aim_scene_export_u3d(const aim_scene *sc, const char *out_path)
     /* Build actual geometry only. Each face in this uncompressed profile
      * has one shading ID followed by its three position indices (9.6.1.2). */
     for (int32_t a = 0; a < sc->n_atoms; ++a) {
-        if (nv > UINT32_MAX - 6 || nt > UINT32_MAX - 8) {
-            rc = AIM_ERR_RANGE;
-            goto done;
-        }
-        aim_u3d_marker(&positions, &faces, nv, &sc->atom_xyz[3 * a], sc->atom_Z[a] < 2 ? 0.22 : 0.34);
-        nv += 6;
-        nt += 8;
+        rc = aim_u3d_component_add_marker(&components[0], &sc->atom_xyz[3 * a],
+                                          sc->atom_Z[a] < 2 ? 0.22 : 0.34);
+        if (rc != AIM_OK) goto done;
     }
     for (int32_t i = 0; i < sc->n_cps; ++i) {
         const aim_scene_cp *cp = &sc->cps[i];
@@ -3219,16 +3310,14 @@ int32_t aim_scene_export_u3d(const aim_scene *sc, const char *out_path)
                 continue;
             }
         }
-        if (nv > UINT32_MAX - 6 || nt > UINT32_MAX - 8) {
-            rc = AIM_ERR_RANGE;
-            goto done;
-        }
-        aim_u3d_marker(&positions, &faces, nv, cp->xyz, 0.12);
-        nv += 6;
-        nt += 8;
+        rc = aim_u3d_component_add_marker(&components[1], cp->xyz, 0.12);
+        if (rc != AIM_OK) goto done;
     }
     for (int32_t i = 0; i < sc->n_lines; ++i) {
         const aim_scene_polyline *line = &sc->lines[i];
+        size_t component_index = line->kind == AIM_SCENE_LINE_BOND_PATH   ? 2u
+                                 : line->kind == AIM_SCENE_LINE_GRAD_FLOW ? 3u
+                                                                          : 4u;
         double radius = line->kind == AIM_SCENE_LINE_BOND_PATH   ? 0.05
                         : line->kind == AIM_SCENE_LINE_GRAD_FLOW ? 0.012
                                                                  : 0.006;
@@ -3237,45 +3326,162 @@ int32_t aim_scene_export_u3d(const aim_scene *sc, const char *out_path)
             if (p[0] == p[3] && p[1] == p[4] && p[2] == p[5]) {
                 continue;
             }
-            if (nv > UINT32_MAX - 8 || nt > UINT32_MAX - 8) {
-                rc = AIM_ERR_RANGE;
-                goto done;
+            rc = aim_u3d_component_add_tube(&components[component_index], p, radius);
+            if (rc != AIM_OK) goto done;
+        }
+    }
+    for (int32_t i = 0; i < sc->n_lone_pair_candidates; ++i) {
+        rc = aim_u3d_component_add_marker(&components[5], sc->lone_pair_candidates[i].xyz, 0.12);
+        if (rc != AIM_OK) goto done;
+    }
+    aim_u3d_component *symmetry_component = &components[6];
+    for (int32_t i = 0; i < sc->n_symmetry_planes; ++i) {
+        if (symmetry_component->n_positions > UINT32_MAX - 4u || symmetry_component->n_faces > UINT32_MAX - 2u) {
+            rc = AIM_ERR_RANGE;
+            goto done;
+        }
+        uint32_t base = symmetry_component->n_positions;
+        const aim_scene_symmetry_plane *plane = &sc->symmetry_planes[i];
+        for (int32_t vertex = 0; vertex < 4; ++vertex) {
+            for (int32_t axis = 0; axis < 3; ++axis) {
+                aim_u3d_f32(&symmetry_component->positions, plane->vertices_xyz[3 * vertex + axis]);
             }
-            aim_u3d_tube(&positions, &faces, nv, p, radius);
-            nv += 8;
-            nt += 8;
+        }
+        aim_u3d_face(&symmetry_component->faces, base, base + 1u, base + 2u);
+        aim_u3d_face(&symmetry_component->faces, base, base + 2u, base + 3u);
+        if (symmetry_component->positions.failed || symmetry_component->faces.failed) {
+            rc = symmetry_component->positions.failed ? symmetry_component->positions.failed : symmetry_component->faces.failed;
+            goto done;
+        }
+        symmetry_component->n_positions += 4u;
+        symmetry_component->n_faces += 2u;
+    }
+    for (int32_t section_index = 0; section_index < sc->n_basin_sections; ++section_index) {
+        const aim_scene_basin_section *section = &sc->basin_sections[section_index];
+        const double u_step = (section->u_max - section->u_min) / (double)(section->columns - 1);
+        const double v_step = (section->v_max - section->v_min) / (double)(section->rows - 1);
+        for (int32_t row = 0; row + 1 < section->rows; ++row) {
+            for (int32_t column = 0; column + 1 < section->columns; ++column) {
+                const size_t i00 = (size_t)row * (size_t)section->columns + (size_t)column;
+                const size_t i10 = i00 + 1u;
+                const size_t i01 = i00 + (size_t)section->columns;
+                const size_t i11 = i01 + 1u;
+                const int32_t owner = section->owners[i00];
+                if (owner < 0 || section->owners[i10] != owner || section->owners[i01] != owner ||
+                    section->owners[i11] != owner) {
+                    continue;
+                }
+                aim_u3d_component *component = &components[basin_start + (size_t)owner];
+                if (component->n_positions > UINT32_MAX - 4u || component->n_faces > UINT32_MAX - 2u) {
+                    rc = AIM_ERR_RANGE;
+                    goto done;
+                }
+                const double uv[4][2] = {
+                    {section->u_min + (double)column * u_step, section->v_min + (double)row * v_step},
+                    {section->u_min + (double)(column + 1) * u_step, section->v_min + (double)row * v_step},
+                    {section->u_min + (double)(column + 1) * u_step, section->v_min + (double)(row + 1) * v_step},
+                    {section->u_min + (double)column * u_step, section->v_min + (double)(row + 1) * v_step}};
+                uint32_t base = component->n_positions;
+                for (int32_t vertex = 0; vertex < 4; ++vertex) {
+                    for (int32_t axis = 0; axis < 3; ++axis) {
+                        double xyz = section->origin[axis] + uv[vertex][0] * section->u[axis] + uv[vertex][1] * section->v[axis];
+                        aim_u3d_f32(&component->positions, xyz);
+                    }
+                }
+                aim_u3d_face(&component->faces, base, base + 1u, base + 2u);
+                aim_u3d_face(&component->faces, base, base + 2u, base + 3u);
+                if (component->positions.failed || component->faces.failed) {
+                    rc = component->positions.failed ? component->positions.failed : component->faces.failed;
+                    goto done;
+                }
+                component->n_positions += 4u;
+                component->n_faces += 2u;
+            }
         }
     }
     for (int32_t i = 0; i < sc->n_meshes; ++i) {
         const aim_scene_mesh *mesh = &sc->meshes[i];
-        if ((uint32_t)mesh->n_verts > UINT32_MAX - nv || (uint32_t)mesh->n_tris > UINT32_MAX - nt) {
+        aim_u3d_component *component = &components[ias_start + (size_t)i];
+        if ((uint32_t)mesh->n_verts > UINT32_MAX - component->n_positions ||
+            (uint32_t)mesh->n_tris > UINT32_MAX - component->n_faces) {
             rc = AIM_ERR_RANGE;
             goto done;
         }
         for (int32_t k = 0; k < 3 * mesh->n_verts; ++k) {
-            aim_u3d_f32(&positions, mesh->verts_xyz[k]);
+            aim_u3d_f32(&component->positions, mesh->verts_xyz[k]);
         }
         for (int32_t k = 0; k < mesh->n_tris; ++k) {
             const int32_t *tri = mesh->tris_idx + 3 * k;
-            aim_u3d_face(&faces, nv + (uint32_t)tri[0], nv + (uint32_t)tri[1], nv + (uint32_t)tri[2]);
+            aim_u3d_face(&component->faces, (uint32_t)tri[0], (uint32_t)tri[1], (uint32_t)tri[2]);
         }
-        nv += (uint32_t)mesh->n_verts;
-        nt += (uint32_t)mesh->n_tris;
-    }
-    if (positions.failed || faces.failed) {
-        rc = positions.failed ? positions.failed : faces.failed;
-        goto done;
+        if (component->positions.failed || component->faces.failed) {
+            rc = component->positions.failed ? component->positions.failed : component->faces.failed;
+            goto done;
+        }
+        component->n_positions += (uint32_t)mesh->n_verts;
+        component->n_faces += (uint32_t)mesh->n_tris;
     }
     if (block.failed || file.failed) {
         rc = block.failed ? block.failed : file.failed;
         goto done;
     }
-    if (nt) {
+    uint64_t total_faces = 0;
+    for (size_t i = 0; i < n_components; ++i) total_faces += components[i].n_faces;
+    if (total_faces) {
         block.len = 0;
-        aim_u3d_parent(&block, "MolecularGraph", 0, 0, 0);
-        aim_u3d_str(&block, "AIMMesh");
-        aim_u3d_u32(&block, 3); /* both sides visible */
-        aim_u3d_chain(&file, "MolecularGraph", 0, 0xffffff22u, &block);
+        aim_u3d_parented_node(&block, "MolecularGraph", "", 0, 0, 0);
+        aim_u3d_chain(&file, "MolecularGraph", 0, 0xffffff21u, &block);
+        for (size_t i = 0; i < fixed_components; ++i) {
+            aim_u3d_component *component = &components[i];
+            if (!component->n_faces) continue;
+            block.len = 0;
+            aim_u3d_parented_node(&block, component->node_name, component->parent_name, 0, 0, 0);
+            aim_u3d_str(&block, component->resource_name);
+            aim_u3d_u32(&block, 3); /* both sides visible */
+            aim_u3d_chain(&file, component->node_name, 0, 0xffffff22u, &block);
+        }
+        int have_basin_sections = 0;
+        for (int32_t i = 0; i < sc->n_basin_attractors; ++i) {
+            if (components[basin_start + (size_t)i].n_faces) {
+                have_basin_sections = 1;
+                break;
+            }
+        }
+        if (have_basin_sections) {
+            block.len = 0;
+            aim_u3d_parented_node(&block, "BasinSections2D", "MolecularGraph", 0, 0, 0);
+            aim_u3d_chain(&file, "BasinSections2D", 0, 0xffffff21u, &block);
+            for (int32_t i = 0; i < sc->n_basin_attractors; ++i) {
+                aim_u3d_component *component = &components[basin_start + (size_t)i];
+                if (!component->n_faces) continue;
+                block.len = 0;
+                aim_u3d_parented_node(&block, component->node_name, component->parent_name, 0, 0, 0);
+                aim_u3d_str(&block, component->resource_name);
+                aim_u3d_u32(&block, 3); /* both sides visible */
+                aim_u3d_chain(&file, component->node_name, 0, 0xffffff22u, &block);
+            }
+        }
+        int have_ias = 0;
+        for (int32_t i = 0; i < sc->n_meshes; ++i) {
+            if (components[ias_start + (size_t)i].n_faces) {
+                have_ias = 1;
+                break;
+            }
+        }
+        if (have_ias) {
+            block.len = 0;
+            aim_u3d_parented_node(&block, "IAS", "MolecularGraph", 0, 0, 0);
+            aim_u3d_chain(&file, "IAS", 0, 0xffffff21u, &block);
+            for (int32_t i = 0; i < sc->n_meshes; ++i) {
+                aim_u3d_component *component = &components[ias_start + (size_t)i];
+                if (!component->n_faces) continue;
+                block.len = 0;
+                aim_u3d_parented_node(&block, component->node_name, component->parent_name, 0, 0, 0);
+                aim_u3d_str(&block, component->resource_name);
+                aim_u3d_u32(&block, 3); /* both sides visible */
+                aim_u3d_chain(&file, component->node_name, 0, 0xffffff22u, &block);
+            }
+        }
         block.len = 0;
         aim_u3d_parent(&block, "SceneLight", 0, 0, 0);
         aim_u3d_str(&block, ""); /* default ambient light */
@@ -3299,50 +3505,65 @@ int32_t aim_scene_export_u3d(const aim_scene *sc, const char *out_path)
         aim_u3d_u32(&block, 0);
         aim_u3d_u32(&block, 0); /* backdrops, overlays */
         aim_u3d_chain(&file, "DefaultView", 0, 0xffffff24u, &block);
-        block.len = 0;
-        aim_u3d_str(&block, "AIMMesh");
-        aim_u3d_u32(&block, 0);
-        aim_u3d_u32(&block, 1); /* exclude per-corner normals: decoder derives them from faces */
-        aim_u3d_counts(&block, nv, nt);
-        aim_u3d_u32(&block, 1);
-        for (int k = 0; k < 3; ++k) {
-            aim_u3d_u32(&block, 0); /* default shader, no texture layers */
+        for (size_t i = 0; i < n_components; ++i) {
+            aim_u3d_component *component = &components[i];
+            if (!component->n_faces) continue;
+            block.len = 0;
+            aim_u3d_str(&block, component->resource_name);
+            aim_u3d_u32(&block, 0);
+            aim_u3d_u32(&block, 1); /* exclude per-corner normals: decoder derives them from faces */
+            aim_u3d_counts(&block, component->n_positions, component->n_faces);
+            aim_u3d_u32(&block, 1);
+            for (int k = 0; k < 3; ++k) {
+                aim_u3d_u32(&block, 0); /* default shader, no texture layers */
+            }
+            aim_u3d_u32(&block, component->n_positions);
+            aim_u3d_u32(&block, component->n_positions); /* static mesh min/max resolution */
+            for (int k = 0; k < 3; ++k) {
+                aim_u3d_u32(&block, 1000); /* quality factors */
+            }
+            for (int k = 0; k < 5; ++k) {
+                aim_u3d_f32(&block, 1); /* inverse quantization */
+            }
+            aim_u3d_f32(&block, 0.9);
+            aim_u3d_f32(&block, 0.5);
+            aim_u3d_f32(&block, 0.985);
+            aim_u3d_u32(&block, 0); /* no bones */
+            aim_u3d_chain(&file, component->resource_name, 1, 0xffffff31u, &block);
         }
-        aim_u3d_u32(&block, nv);
-        aim_u3d_u32(&block, nv); /* static mesh min/max resolution */
-        for (int k = 0; k < 3; ++k) {
-            aim_u3d_u32(&block, 1000); /* quality factors */
-        }
-        for (int k = 0; k < 5; ++k) {
-            aim_u3d_f32(&block, 1); /* inverse quantization */
-        }
-        aim_u3d_f32(&block, 0.9);
-        aim_u3d_f32(&block, 0.5);
-        aim_u3d_f32(&block, 0.985);
-        aim_u3d_u32(&block, 0); /* no bones */
-        aim_u3d_chain(&file, "AIMMesh", 1, 0xffffff31u, &block);
     }
     decl_size = file.len;
-    if (decl_size > UINT32_MAX || positions.len > UINT32_MAX || faces.len > UINT32_MAX ||
-        (uint64_t)positions.len + faces.len + 37u > UINT32_MAX) {
+    if (decl_size > UINT32_MAX) {
         rc = AIM_ERR_RANGE;
         goto done;
     }
-    if (nt) {
+    if (total_faces) {
         block.len = 0;
         aim_u3d_u32(&block, 1);
         aim_u3d_emit_block(&file, 0xffffff15u, &block);
-        block.len = 0;
-        aim_u3d_str(&block, "AIMMesh");
-        aim_u3d_u32(&block, 0);
-        aim_u3d_counts(&block, nv, nt);
-        if (aim_u3d_reserve(&block, positions.len + faces.len)) {
-            memcpy(block.data + block.len, positions.data, positions.len);
-            block.len += positions.len;
-            memcpy(block.data + block.len, faces.data, faces.len);
-            block.len += faces.len;
+        for (size_t i = 0; i < n_components; ++i) {
+            aim_u3d_component *component = &components[i];
+            if (!component->n_faces) continue;
+            block.len = 0;
+            aim_u3d_str(&block, component->resource_name);
+            aim_u3d_u32(&block, 0);
+            aim_u3d_counts(&block, component->n_positions, component->n_faces);
+            if (component->positions.len > UINT32_MAX || component->faces.len > UINT32_MAX ||
+                component->positions.len > SIZE_MAX - component->faces.len ||
+                !aim_u3d_reserve(&block, component->positions.len + component->faces.len)) {
+                rc = block.failed ? block.failed : AIM_ERR_RANGE;
+                goto done;
+            }
+            memcpy(block.data + block.len, component->positions.data, component->positions.len);
+            block.len += component->positions.len;
+            memcpy(block.data + block.len, component->faces.data, component->faces.len);
+            block.len += component->faces.len;
+            if (block.len > UINT32_MAX) {
+                rc = AIM_ERR_RANGE;
+                goto done;
+            }
+            aim_u3d_emit_block(&file, 0xffffff3bu, &block);
         }
-        aim_u3d_emit_block(&file, 0xffffff3bu, &block);
     }
     if (file.failed || block.failed) {
         rc = file.failed ? file.failed : block.failed;
@@ -3367,7 +3588,10 @@ int32_t aim_scene_export_u3d(const aim_scene *sc, const char *out_path)
 done:
     free(block.data);
     free(file.data);
-    free(positions.data);
-    free(faces.data);
+    for (size_t i = 0; i < n_components; ++i) {
+        free(components[i].positions.data);
+        free(components[i].faces.data);
+    }
+    free(components);
     return rc;
 }
