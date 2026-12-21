@@ -6,7 +6,7 @@
 
 | Release | Programs | Count |
 | --- | --- | ---: |
-| v1.0.0 | ChronusQ | 1 |
+| v1.1.0 (full host qualification) | ChronusQ | 1 |
 | Post-1.0.0 (deferred qualification) | BAGEL, Dalton, DIRAC, GRASP, LSDalton, MADNESS, openLOWDIN, PySCF | 8 |
 | Planned subsequent periodic milestone | CP2K, Elk, Quantum ESPRESSO | 3 |
 | Remaining in the recorded roadmap | Ranked below | **48** |
