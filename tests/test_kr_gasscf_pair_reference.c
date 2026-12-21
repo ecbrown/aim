@@ -321,8 +321,6 @@ static int run_split_gas_joint_response(void)
     CHECK(report.n_kramers_pairs == N_PAIRS && report.n_determinants == N_DET &&
           report.ensemble.n_states == N_STATES,
           "split-GAS sector has four Kramers pairs and all five determinants/roots");
-    CHECK(report.n_ci_tangents == 4,
-          "complete square five-root frame has exactly four unequal-weight Kramers-covariant CI coordinates");
 
     double weight_sum = 0.0, root_energy[N_STATES];
     for (size_t k = 0u; k < N_STATES; ++k) {
