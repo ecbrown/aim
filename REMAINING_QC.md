@@ -1,6 +1,6 @@
 # Remaining QC programs — AIM scientific coverage
 
-*Planning inventory, 21 December 2026.* The [active registry](cmake/aim_qc_programs.cmake) contains **60 program registrations**, excluding the `ALL` and `STAGE_ONLY` controls. The following reconciliation uses the [current release roadmap](QC_INTEGRATION_ROADMAP.md) at development revision `98c0bfeb3dd8069a0ad7348edb7136e653a85c69` in the active v0.0.5 worktree.
+*Planning inventory, 21 December 2026.* The [active registry](cmake/aim_qc_programs.cmake) contains **60 program registrations**, excluding the `ALL` and `STAGE_ONLY` controls. The following reconciliation uses the [current release roadmap](QC_INTEGRATION_ROADMAP.md) in the active v0.0.5 worktree.
 
 ## Recorded assignments
 
