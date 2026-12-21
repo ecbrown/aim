@@ -2189,7 +2189,7 @@ static int32_t aim_scene_add_basin_sections(
     const aim_ctx *ctx, const aim_wfn *wfn, const aim_cp *cps, int32_t n_cps,
     const aim_sym_group *grp, aim_scene *sc)
 {
-    enum { GRID = 97 };
+    enum { GRID = AIM_SCENE_CONTOUR_GRID };
     if (!sc || !wfn || n_cps < 0 || (n_cps > 0 && !cps) || wfn->nao <= 0 ||
         (uint64_t)wfn->nao > SIZE_MAX / (10u * sizeof(double))) return AIM_ERR_ARG;
     int32_t n_attr = 0;
