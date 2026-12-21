@@ -22,7 +22,8 @@ static int fail(const char *message)
     return 1;
 }
 
-static int write_scene_metadata(const char *h5_spec)
+static int write_scene_metadata(
+    const char *h5_spec, const char *eval_mode, const char *effective_id, const char *representation_id)
 {
     int ok = 0;
     aim_h5_io_lock();
@@ -36,9 +37,9 @@ static int write_scene_metadata(const char *h5_spec)
         if (g_selector < 0) g_selector = aim_h5_h5_group_create(g_aim, "selector");
         ok = g_selector >= 0 &&
              aim_h5_h5_replace_str_scalar(g_aim, "status", "completed") &&
-             aim_h5_h5_replace_str_scalar(g_aim, "eval_mode", "exact") &&
-             aim_h5_h5_replace_str_scalar(g_selector, "effective_id", "rho") &&
-             aim_h5_h5_replace_str_scalar(g_selector, "representation_id", "scalar");
+             aim_h5_h5_replace_str_scalar(g_aim, "eval_mode", eval_mode) &&
+             aim_h5_h5_replace_str_scalar(g_selector, "effective_id", effective_id) &&
+             aim_h5_h5_replace_str_scalar(g_selector, "representation_id", representation_id);
         if (g_selector >= 0) H5Gclose(g_selector);
     }
     aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
@@ -110,7 +111,8 @@ int main(void)
     report.counts_nbrc[1] = 2;
     report.counts_nbrc[2] = 1;
     report.euler = 1;
-    if (aim_h5_write_topology(spec, 5, cps, &report) != AIM_OK || !write_scene_metadata(spec)) {
+    if (aim_h5_write_topology(spec, 5, cps, &report) != AIM_OK ||
+        !write_scene_metadata(spec, "exact", "rho", "scalar")) {
         aim_wfn_destroy(wfn);
         remove(path);
         return fail("write complete saved topology report and evaluator metadata");
@@ -146,11 +148,29 @@ int main(void)
     }
 
     report.n_written = 4;
-    if (aim_h5_write_topology(spec, 5, cps, &report) != AIM_OK) {
+    if (aim_h5_write_topology(spec, 5, cps, &report) != AIM_OK ||
+        !write_scene_metadata(spec, "exact", "J0_space", "dirac_4c")) {
         aim_ctx_destroy(ctx);
         aim_wfn_destroy(wfn);
         remove(path);
-        return fail("write incomplete saved CP report fixture");
+        return fail("write incompatible field with incomplete topology fixture");
+    }
+    aim_cp *fallback_cps = NULL;
+    int32_t fallback_n = -1, fallback_saved = -1, fallback_mode = -1, fallback_pauli = -1;
+    rc = aim_h5_read_completed_scene_topology(
+        spec, &fallback_cps, &fallback_n, &fallback_saved, &fallback_mode, &fallback_pauli);
+    if (rc != AIM_OK || fallback_cps || fallback_n != 0 || fallback_saved != 0) {
+        free(fallback_cps);
+        aim_ctx_destroy(ctx);
+        aim_wfn_destroy(wfn);
+        remove(path);
+        return fail("incompatible J0 topology keeps the ordinary scene path before rho report validation");
+    }
+    if (!write_scene_metadata(spec, "exact", "rho", "scalar")) {
+        aim_ctx_destroy(ctx);
+        aim_wfn_destroy(wfn);
+        remove(path);
+        return fail("restore compatible rho metadata for incomplete report refusal");
     }
     ctx->scene_saved_topology_spec = spec;
     rc = aim_scene_build(ctx, wfn, "incomplete saved CP report", AIM_SCENE_INCLUDE_CPS, &scene);

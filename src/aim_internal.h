@@ -146,7 +146,7 @@ struct aim_ctx {
     int32_t           sym_mode_override; /* 1 + AIM_SYM_MODE_* of the run in progress, or 0 for none */
     struct aim_sym_counters *sym_count;  /* certificate evaluations made through this context, owned (a pointer so that
                                           * the detectors, which take a const context, can count) */
-    const char       *scene_saved_topology_spec; /* borrowed H5 selector set only around the CLI scene build */
+    const char       *scene_saved_topology_spec; /* borrowed exact H5 molecule spec used to load the CLI scene WFN */
 };
 
 #ifdef AIM_HAVE_HDF5

@@ -1593,7 +1593,9 @@ int32_t aim_scene_build(aim_ctx *ctx, const aim_wfn *wfn, const char *title_opt,
     const int saved_is_df_only = stored_eval_mode == AIM_DF_MODE_ONLY;
     const int scene_is_df_only = scene_eval_mode == AIM_DF_MODE_ONLY;
     if (stored_eval_mode < AIM_DF_MODE_POLISH || stored_eval_mode > AIM_DF_MODE_ONLY ||
-        saved_is_df_only != scene_is_df_only || saved_pauli_2c != (wfn->wfx_is_spinor != 0)) {
+        saved_is_df_only != scene_is_df_only ||
+        (saved_is_df_only && ctx && aim_ctx_has_df_options(ctx)) ||
+        saved_pauli_2c != (wfn->wfx_is_spinor != 0)) {
         free(saved_cps);
         return aim_scene_build_with_points(ctx, wfn, title_opt, flags, NULL, 0, out);
     }
