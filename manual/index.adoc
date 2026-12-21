@@ -14,7 +14,7 @@ ifndef::aim-version[:aim-version: source checkout]
 == Introduction
 
 ifdef::aim-test-graph[]
-In water, AIM recovers the familiar two O–H connections from the electron density. On the molecular plane, pale fills mark the oxygen basin between the two hydrogen basins. Thick green curves show the interatomic-surface intersections, dark lines trace the O–H bond paths, and gray arrows show density ascent.
+In water, AIM recovers the familiar two O–H connections from the electron density. On the molecular plane, pale fills mark the oxygen basin between the two hydrogen basins. Thick green curves show the interatomic-surface intersections, dark lines trace the O–H bond paths, and fine gray arrows show density ascent. At each green bond critical point, the density has a local minimum along the bond path and a local maximum transverse to it. The two uphill branches from each saddle reach an oxygen and a hydrogen attractor.
 
 [[fig-water-density-topology]]
 .Water basin slice from one RHF/6-31G* density on the molecular plane. Green dots mark the bond critical points; the legend identifies the basin boundaries, paths, and ascent arrows, and the bar gives a one-bohr scale.
