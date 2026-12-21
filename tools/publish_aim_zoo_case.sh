@@ -19,12 +19,15 @@ jq -e '
     def nonempty: type == "string" and length > 0;
     (.host | slug) and (.case_id | slug) and (.title | nonempty) and
     (.scope | nonempty) and (.summary | nonempty) and
-    (.host_commit | commit) and (.aim_commit | commit) and .status == "verified"
+    (.host_commit | commit) and (.aim_commit | commit) and .status == "verified" and
+    ((.program_notice == null and .program_notice_path == null) or
+     ((.program_notice | nonempty) and (.program_notice_path | nonempty)))
 ' "$metadata" >/dev/null
 host=$(jq -r '.host' "$metadata")
 case_id=$(jq -r '.case_id' "$metadata")
 thumbnail=$(jq -r '.thumbnail // ""' "$metadata")
 viewer=$(jq -r '.viewer // ""' "$metadata")
+notice_path=$(jq -r '.program_notice_path // ""' "$metadata")
 
 # Only copy ordinary, explicitly hashed files from the reviewed entry.
 set --
@@ -43,7 +46,7 @@ done < "$manifest"
 [ "$#" -gt 2 ]
 grep -Eq '  (\./)?publication[.]json$' "$manifest"
 grep -Eq '  (\./)?index[.]html$' "$manifest"
-for feature in "$thumbnail" "$viewer"; do
+for feature in "$thumbnail" "$viewer" "$notice_path"; do
     [ -n "$feature" ] || continue
     case "$feature" in /*|*[!a-zA-Z0-9._/-]*) exit 2 ;; esac
     case "/$feature/" in *'/../'*|*'/./'*|*'//'*) exit 2 ;; esac
@@ -121,6 +124,7 @@ h1{font:2.4rem Georgia,serif}a{color:#126055}p{margin:.4rem 0}code{overflow-wrap
 .program-heading{display:flex;align-items:baseline;justify-content:space-between;gap:1rem;border-bottom:2px solid #126055;padding:.15rem 0 .55rem}
 .program-heading h2{font:1.75rem Georgia,serif;margin:0}
 .program-heading .program-count{font-size:.9rem}
+.program-notice{margin:.9rem 0;padding:.65rem .85rem;background:#fff8eb;border:1px solid #dbbd83;border-radius:6px;color:#513c19}
 .case-card{border-bottom:1px solid #c9d7d5;padding:1rem 0 1.25rem}
 .case-card h3{font-size:1.12rem;margin:0 0 .45rem}
 .case-card img{display:block;width:min(100%,240px);height:auto;margin:.8rem 0;border:1px solid #e0e0db}
@@ -166,6 +170,11 @@ def case_record:
     {host: $versions[-1].host, case_id: $versions[-1].case_id,
      latest: $versions[-1], versions: $versions};
 
+def program_notices($program):
+    [$program[].versions[] | select(.program_notice != null and .program_notice_path != null)] |
+    group_by(.program_notice) | map(sort_by(.publication_sequence // 0)[-1]) |
+    map("<aside class=\"program-notice\"><p>\(.program_notice | @html) <a href=\"\((.path + .program_notice_path) | @html)\">Correction details</a></p></aside>") | join("");
+
 def case_article($record):
     $record.latest as $case |
     "<article class=\"case-card\" id=\"case-\($case.host | @html)-\($case.case_id | @html)\"><h3><a href=\"\($case.path | @html)index.html\">\($case.title | @html)</a>" +
@@ -193,6 +202,7 @@ def case_article($record):
     ($program[0].host) as $host |
     ($program | length) as $count |
     "<section class=\"program-section\" id=\"\($host | @html)\" aria-labelledby=\"program-heading-\($host | @html)\"><header class=\"program-heading\"><h2 id=\"program-heading-\($host | @html)\">\(program_label($host) | @html)</h2><span class=\"program-count\">\($count) \(if $count == 1 then "case" else "cases" end)</span></header>" +
+    program_notices($program) +
     ($program | map(case_article(.)) | join("")) + "</section>"
   ) | join("")) +
 "</main>"
