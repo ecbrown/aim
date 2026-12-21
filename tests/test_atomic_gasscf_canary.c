@@ -130,8 +130,12 @@ static int run_full_active_anchor(aim_ctx *ctx, int32_t electrons, int32_t multi
     const int32_t n_orb = spatial_orbital_count(&exact.basis);
     if (n_orb < 1 || n_orb > AIM_GASSCF_MAX_ACT_ORBITALS)
         CANARY_CASE_FAIL("%s whole-shell basis has unsupported active size %d", label, (int)n_orb);
-    if (require_zero_tangent && (n_orb != 1 || exact.full_dimension != 1u || exact.n_det != 1))
-        CANARY_CASE_FAIL("%s fixture is not the intended one-orbital, one-determinant saturated sector", label);
+    /* The atomic oracle spans both M_S components of a one-electron doublet,
+     * so one spatial orbital has two spin-orbital determinants. The selected
+     * multiplicity-2 GASSCF sector below fixes M_S and is one-dimensional. */
+    if (require_zero_tangent && (n_orb != 1 || exact.full_dimension != 2u || exact.n_det != 2))
+        CANARY_CASE_FAIL("%s fixture has unexpected saturated He+ dimensions (norb=%d full=%llu det=%d)",
+            label, (int)n_orb, (unsigned long long)exact.full_dimension, (int)exact.n_det);
     double hf_energy = NAN;
     seed = aim_wfn_from_geometry_shells(ctx, 1, &z, origin, 2 - electrons,
                                         multiplicity, &exact.basis, &hf_energy);
