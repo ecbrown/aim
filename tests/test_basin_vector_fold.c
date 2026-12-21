@@ -6,6 +6,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define CHECK(cond, ...)                                                                                              \
@@ -42,6 +43,30 @@ static double gaussian_density(const void *user, const double x[3], double *scra
     return exp(ln_rho);
 }
 
+typedef struct gaussian_channel_probe gaussian_channel_probe;
+
+typedef struct gaussian_channel_workspace {
+    gaussian_channel_probe *probe;
+    int32_t worker_id;
+    int64_t samples;
+} gaussian_channel_workspace;
+
+struct gaussian_channel_probe {
+    double alpha;
+    int32_t sample_calls;
+    int32_t worker_id_calls;
+    int32_t work_calls;
+    int32_t panel_calls;
+    int32_t bad_shared;
+    int32_t bad_workspace;
+    int32_t bad_callback_metadata;
+    int32_t bad_budget;
+    int32_t bad_accepted_error;
+    void *active_workspace;
+    double tolerance_N;
+    double tolerance_channel[4];
+};
+
 static void gaussian_sample(const void *user, const double x[3], double *scratch, double out4[4])
 {
     out4[0] = gaussian_density(user, x, scratch);
@@ -51,8 +76,16 @@ static void gaussian_sample(const void *user, const double x[3], double *scratch
 static int32_t gaussian_channels_sample(const void *shared, void *workspace, const double x[3],
                                         double values[AIM_BASIN_MAX_CHANNELS], double *rho_out)
 {
-    const double rho = gaussian_density(shared, x, NULL);
-    (void)workspace;
+    gaussian_channel_probe *probe = (gaussian_channel_probe *)shared;
+    if (!probe) return AIM_ERR_ARG;
+    gaussian_channel_workspace *work = (gaussian_channel_workspace *)workspace;
+    if (work) {
+        if (work->probe != probe) ++probe->bad_shared;
+        if (probe->active_workspace != work) ++probe->bad_workspace;
+        ++work->samples;
+    }
+    ++probe->sample_calls;
+    const double rho = gaussian_density(&probe->alpha, x, NULL);
     *rho_out = rho;
     values[0] = 2.0 * rho;
     values[1] = -rho * x[0];
@@ -61,9 +94,92 @@ static int32_t gaussian_channels_sample(const void *shared, void *workspace, con
     return AIM_OK;
 }
 
+static int32_t gaussian_channel_workspace_create(const void *shared, void **workspace_out)
+{
+    if (!shared || !workspace_out) return AIM_ERR_ARG;
+    gaussian_channel_workspace *work = (gaussian_channel_workspace *)calloc(1, sizeof(*work));
+    if (!work) return AIM_ERR_NOMEM;
+    work->probe = (gaussian_channel_probe *)shared;
+    work->worker_id = -1;
+    work->probe->active_workspace = work;
+    *workspace_out = work;
+    return AIM_OK;
+}
+
+static void gaussian_channel_workspace_destroy(const void *shared, void *workspace)
+{
+    gaussian_channel_workspace *work = (gaussian_channel_workspace *)workspace;
+    if (work) {
+        if (shared != work->probe) ++work->probe->bad_shared;
+        if (work->probe->active_workspace != work) ++work->probe->bad_workspace;
+        else work->probe->active_workspace = NULL;
+    }
+    free(work);
+}
+
+static void gaussian_channel_workspace_worker_id(const void *shared, void *workspace, int32_t worker_id)
+{
+    gaussian_channel_workspace *work = (gaussian_channel_workspace *)workspace;
+    if (!work) return;
+    if (shared != work->probe) ++work->probe->bad_shared;
+    if (work->probe->active_workspace != work) ++work->probe->bad_workspace;
+    if (worker_id != 0) ++work->probe->bad_callback_metadata;
+    else work->worker_id = worker_id;
+    ++work->probe->worker_id_calls;
+}
+
+static void gaussian_channel_workspace_work(
+    const void *shared, const void *workspace, aim_basin_channel_work *work_out)
+{
+    const gaussian_channel_workspace *work = (const gaussian_channel_workspace *)workspace;
+    if (!work || !work_out) return;
+    if (shared != work->probe) ++work->probe->bad_shared;
+    if (work->probe->active_workspace != work) ++work->probe->bad_workspace;
+    work_out->n_point_samples = work->samples;
+    work_out->n_density_evaluations = work->samples;
+    work_out->n_bie_evaluations = work->samples;
+    ++work->probe->work_calls;
+}
+
+static void gaussian_channel_panel_progress(
+    const void *shared, void *workspace, int32_t target, int32_t panel_depth,
+    int32_t disposition, double density_error, double density_budget,
+    const double *channel_errors, const double *channel_budgets)
+{
+    gaussian_channel_workspace *work = (gaussian_channel_workspace *)workspace;
+    if (!work) return;
+    gaussian_channel_probe *probe = work->probe;
+    if (shared != probe) ++probe->bad_shared;
+    if (probe->active_workspace != work) ++probe->bad_workspace;
+    if (work->worker_id != 0 || target != 0 || panel_depth < 0 || disposition < 0 || disposition > 2)
+        ++probe->bad_callback_metadata;
+    const double per = 1.0 / (4.0 * AIM_PI) / 8.0;
+    const double scale = ldexp(1.0, -panel_depth);
+    if (!(density_budget > 0.0) || density_budget != probe->tolerance_N * per * scale ||
+        !channel_errors || !channel_budgets) {
+        ++probe->bad_budget;
+        ++probe->panel_calls;
+        return;
+    }
+    if (disposition == 1 && (!isfinite(density_error) || density_error > density_budget))
+        ++probe->bad_accepted_error;
+    for (int32_t ch = 0; ch < 4; ++ch) {
+        if (!(channel_budgets[ch] > 0.0) ||
+            channel_budgets[ch] != probe->tolerance_channel[ch] * per * scale)
+            ++probe->bad_budget;
+        if (disposition == 1 && (!isfinite(channel_errors[ch]) || channel_errors[ch] > channel_budgets[ch]))
+            ++probe->bad_accepted_error;
+    }
+    ++probe->panel_calls;
+}
+
 int main(void)
 {
     const double alpha = 0.8;
+    gaussian_channel_probe probe = {0};
+    probe.alpha = alpha;
+    probe.tolerance_N = 2e-6;
+    for (int32_t ch = 0; ch < 4; ++ch) probe.tolerance_channel[ch] = 4e-6;
     const double attr_xyz[3] = {0.0, 0.0, 0.0};
     const double attr_cap[1] = {0.05};
     aim_basin_field fd;
@@ -83,7 +199,7 @@ int main(void)
 
     aim_basin_channel_field full_channels;
     memset(&full_channels, 0, sizeof(full_channels));
-    full_channels.shared = &alpha;
+    full_channels.shared = &probe;
     full_channels.n_channels = 4;
     full_channels.sample = gaussian_channels_sample;
     fd.channels = &full_channels;
@@ -122,11 +238,23 @@ int main(void)
           fabs(meridian.channel[1]) <= tol.channel_abs[1],
           "rotated meridian population %.12g, axial moment %.12g", meridian.N, meridian.channel[1]);
 
+    folded_channels.workspace_create = gaussian_channel_workspace_create;
+    folded_channels.workspace_destroy = gaussian_channel_workspace_destroy;
+    folded_channels.workspace_worker_id = gaussian_channel_workspace_worker_id;
+    folded_channels.workspace_work = gaussian_channel_workspace_work;
+    folded_channels.panel_progress = gaussian_channel_panel_progress;
+    const int32_t samples_before_scaled_view = probe.sample_calls;
     aim_basin_view *view = aim_basin_view_create(&folded_fd, 0.5);
     CHECK(view != NULL, "create compressed folded view");
     status = aim_basin_cubature(ctx, aim_basin_view_field(view), &tol, 50000, &folded_total, &folded_report);
     aim_basin_view_destroy(view);
     CHECK(status == AIM_OK && folded_report.converged, "folded status %d, converged %d", status, folded_report.converged);
+    CHECK(probe.sample_calls > samples_before_scaled_view && probe.worker_id_calls > 0 &&
+          probe.work_calls > 0 && probe.panel_calls > 0,
+          "scaled-view channel callbacks were forwarded");
+    CHECK(probe.bad_shared == 0 && probe.bad_workspace == 0 && probe.bad_callback_metadata == 0 &&
+          probe.bad_budget == 0 && probe.bad_accepted_error == 0,
+          "scaled-view callbacks retain the original shared/workspace and physical error budgets");
     CHECK(folded_report.n_rays < full_report.n_rays, "folding used %lld rays, full used %lld",
           (long long)folded_report.n_rays, (long long)full_report.n_rays);
     const double n_error = full_total.err_N + full_total.angular_error_N +
