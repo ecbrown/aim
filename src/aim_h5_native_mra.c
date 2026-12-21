@@ -436,6 +436,18 @@ static double aim_native_mra_c2_abs_min(aim_native_mra_c2_interval value)
     return fmin(fabs(value.lo), fabs(value.hi));
 }
 
+static int aim_native_mra_c2_nonnegative_sum_upper(double left, double right, double *sum_out)
+{
+    if (!sum_out || !isfinite(left) || !isfinite(right) || left < 0.0 || right < 0.0) return 0;
+    /* Adding an exact zero to an existing upper bound is exact; preserve all-zero certificates. */
+    if (left == 0.0) { *sum_out = right; return 1; }
+    if (right == 0.0) { *sum_out = left; return 1; }
+    const double sum = left + right;
+    if (!isfinite(sum)) return 0;
+    *sum_out = nextafter(sum, INFINITY);
+    return isfinite(*sum_out);
+}
+
 static int aim_native_mra_c2_interval_supported(void)
 {
 #if (defined(__STDC_IEC_559__) && __STDC_IEC_559__) || \
@@ -879,12 +891,16 @@ static int32_t aim_native_mra_c2_compare_face(
             const double high_radius = difference.hi - midpoint;
             if (!isfinite(midpoint) || !isfinite(low_radius) || !isfinite(high_radius) ||
                 low_radius < 0.0 || high_radius < 0.0) return AIM_ERR_RANGE;
-            const double radius = nextafter(fmax(low_radius, high_radius), INFINITY);
-            const double next_residual = residual_bound + fabs(midpoint);
-            const double next_roundoff = roundoff_bound + radius;
-            if (!isfinite(radius) || !isfinite(next_residual) || !isfinite(next_roundoff)) return AIM_ERR_RANGE;
-            residual_bound = nextafter(next_residual, INFINITY);
-            roundoff_bound = nextafter(next_roundoff, INFINITY);
+            const double radius_max = fmax(low_radius, high_radius);
+            const double radius = radius_max == 0.0 ? 0.0 : nextafter(radius_max, INFINITY);
+            double next_residual = 0.0;
+            double next_roundoff = 0.0;
+            if (!isfinite(radius) || !aim_native_mra_c2_nonnegative_sum_upper(
+                                         residual_bound, fabs(midpoint), &next_residual) ||
+                !aim_native_mra_c2_nonnegative_sum_upper(roundoff_bound, radius, &next_roundoff))
+                return AIM_ERR_RANGE;
+            residual_bound = next_residual;
+            roundoff_bound = next_roundoff;
         }
         const double trace_scale_lower = fmax(left_scale_lower, right_scale_lower);
         const int32_t derivative_order = derivative[component][0] + derivative[component][1] + derivative[component][2];
@@ -911,7 +927,9 @@ static int32_t aim_native_mra_c2_compare_face(
         const double absolute_tolerance = absolute_tolerance_interval.lo;
         const double relative_tolerance = relative_tolerance_interval.lo;
         if (!isfinite(absolute_tolerance) || !isfinite(relative_tolerance)) return AIM_ERR_RANGE;
-        const double total_bound = nextafter(residual_bound + roundoff_bound, INFINITY);
+        double total_bound = 0.0;
+        if (!aim_native_mra_c2_nonnegative_sum_upper(residual_bound, roundoff_bound, &total_bound))
+            return AIM_ERR_RANGE;
         const double tolerance = tolerance_interval.lo;
         double ratio = 0.0;
         if (!aim_native_mra_c2_component_ratio(total_bound, tolerance, &ratio)) return AIM_ERR_RANGE;

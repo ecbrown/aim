@@ -1082,6 +1082,17 @@ static int run_c2_fixture(
         aim_native_mra_density_destroy(density);
         return 0;
     }
+    if (kind == FIXTURE_ZERO_FIELD) {
+        for (int32_t component = 0; component < AIM_NATIVE_MRA_C2_COMPONENTS; ++component) {
+            if (report.worst_residual_bound[component] != 0.0 ||
+                report.worst_roundoff_bound[component] != 0.0 ||
+                report.worst_total_tolerance[component] != 0.0 || report.worst_ratio[component] != 0.0) {
+                fprintf(stderr, "%s exact-zero component %d has nonzero bound/tolerance/ratio\n", name, component);
+                aim_native_mra_density_destroy(density);
+                return 0;
+            }
+        }
+    }
     if (kind == FIXTURE_TINY_LINEAR && !(report.density_reference_rms_lower > 0.0)) {
         fprintf(stderr, "%s tiny-derivative fixture lost its positive density scale\n", name);
         aim_native_mra_density_destroy(density);
