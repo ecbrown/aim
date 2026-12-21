@@ -144,8 +144,12 @@ h1{font:2.4rem Georgia,serif}a{color:#126055}p{margin:.4rem 0}code{overflow-wrap
 <body>
 <h1>AIM rolling QC Zoo</h1>
 <p>Browse individually verified cases by QC program. The program links below show the current case count; each case gives its exact scope, revisions, result files, and SHA-256 manifest. Earlier case revisions and interactive viewers remain linked with their cases. Full program qualification follows its own release campaign.</p>
-<p><a href="catalog.json">Machine-readable catalog</a> · <a href="SHA256SUMS">Catalog checksums</a> · <a href="../../latest/zoo/aim/tests/">Release test Zoo</a> · <a href="../../">AIM downloads</a></p>
+<p><a href="catalog.json">Machine-readable catalog</a> · <a href="SHA256SUMS">Catalog checksums</a> · <a href="../../latest/zoo/aim/tests/">Release test Zoo</a> · <a href="../../">AIM downloads</a>
 HTML
+if [ -f "$rolling/test-inventory/index.html" ]; then
+    printf ' · <a href="test-inventory/index.html">Configured QC test inventory</a>'
+fi
+printf '</p>\n'
 cat > "$lock/render-index.jq" <<'JQ'
 def program_label($host):
     if $host == "bagel" then "BAGEL"
