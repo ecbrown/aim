@@ -7754,12 +7754,12 @@ static aim_wfn *aim_wfn_run_uhf_core(
         seed->ext_bfield[0] != 0.0 || seed->ext_bfield[1] != 0.0 || seed->ext_bfield[2] != 0.0 ||
         aim_scf_seed_has_non_determinant_modes(seed) || aim_scf_seed_has_unsupported_scalar_metadata(seed)) {
         (void)aim_error_detail_set("native UHF requires a supported real scalar determinant seed in a Gaussian basis without EDF, magnetic/vector, or time-dependent response data");
-        if (report) { report->scf.status = AIM_ERR_UNSUPPORTED; (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%s", aim_last_error_detail()); }
+        if (report) { report->scf.status = AIM_ERR_UNSUPPORTED; (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%.199s", aim_last_error_detail()); }
         return NULL;
     }
     if (seed->rdm_archive) {
         (void)aim_error_detail_set("native UHF refinement refuses an attached state/RDM archive until a freshly bound archive can be emitted for the reoptimized spin orbitals");
-        if (report) { report->scf.status = AIM_ERR_UNSUPPORTED; (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%s", aim_last_error_detail()); }
+        if (report) { report->scf.status = AIM_ERR_UNSUPPORTED; (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%.199s", aim_last_error_detail()); }
         return NULL;
     }
     if (seed->wfx_state != 0 || seed->wfx_density_kind != AIM_WFX_DEFAULT_ORBITALS ||
@@ -7767,7 +7767,7 @@ static aim_wfn *aim_wfn_run_uhf_core(
         (void)aim_error_detail_set("native UHF refinement refuses a state-specific WFX seed because the new optimized determinant cannot retain the source state's WFX ordinal and identity");
         if (report) {
             report->scf.status = AIM_ERR_UNSUPPORTED;
-            (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%s", aim_last_error_detail());
+            (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%.199s", aim_last_error_detail());
         }
         return NULL;
     }
@@ -7775,7 +7775,7 @@ static aim_wfn *aim_wfn_run_uhf_core(
     if (!aim_wfn_one_electron_operator_evaluated(seed, operator_reason, sizeof(operator_reason))) {
         (void)aim_error_detail_set("native UHF refuses a declared one-electron operator it does not evaluate (%s)",
                                    operator_reason[0] ? operator_reason : "unsupported_operator");
-        if (report) { report->scf.status = AIM_ERR_UNSUPPORTED; (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%s", aim_last_error_detail()); }
+        if (report) { report->scf.status = AIM_ERR_UNSUPPORTED; (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%.199s", aim_last_error_detail()); }
         return NULL;
     }
     if (!seed->atomic_Z || !seed->atom_xyz || !aim_coords_ok(seed->atom_xyz, 3u * (size_t)seed->n_atoms) ||
@@ -7786,7 +7786,7 @@ static aim_wfn *aim_wfn_run_uhf_core(
         (int64_t)n_alpha + (int64_t)n_beta != (int64_t)llround(seed->nelec) ||
         fabs(seed->nelec - round(seed->nelec)) > 1e-9 || n_alpha > seed->nao || n_beta > seed->nao) {
         (void)aim_error_detail_set("requested UHF spin populations do not match the finite integer electron count and AO basis");
-        if (report) { report->scf.status = AIM_ERR_ARG; (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%s", aim_last_error_detail()); }
+        if (report) { report->scf.status = AIM_ERR_ARG; (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%.199s", aim_last_error_detail()); }
         return NULL;
     }
     if (report) { report->n_alpha = n_alpha; report->n_beta = n_beta; }
@@ -7807,7 +7807,7 @@ static aim_wfn *aim_wfn_run_uhf_core(
     if ((n_alpha > 0 && !C_alpha_seed) || (n_beta > 0 && !C_beta_seed) || !S || !H || !V) {
         free(C_alpha_seed); free(C_beta_seed); free(S); free(H); free(V);
         (void)aim_error_detail_set("not enough memory to prepare native UHF seed and integrals");
-        if (report) { report->scf.status = AIM_ERR_NOMEM; (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%s", aim_last_error_detail()); }
+        if (report) { report->scf.status = AIM_ERR_NOMEM; (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%.199s", aim_last_error_detail()); }
         return NULL;
     }
     int32_t rc = aim_scf_uhf_seed_channels(seed, n_alpha, n_beta, C_alpha_seed, C_beta_seed);
@@ -7960,7 +7960,7 @@ static aim_wfn *aim_wfn_run_uhf_core(
     if (rc != AIM_OK && report) {
         report->scf.status = rc;
         if (!aim_last_error_detail()[0]) (void)aim_error_detail_set("native UHF refinement failed while evaluating the seed Hamiltonian (status %d)", (int)rc);
-        if (!report->scf.detail[0]) (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%s", aim_last_error_detail());
+        if (!report->scf.detail[0]) (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%.199s", aim_last_error_detail());
     }
     free(C_alpha_out); free(C_beta_out); free(C_alpha_seed); free(C_beta_seed); free(S); free(H); free(V);
     aim_ints_sym_destroy(sym);
@@ -7970,7 +7970,7 @@ static aim_wfn *aim_wfn_run_uhf_core(
 uhf_core_fail:
     if (report) {
         report->scf.status = rc;
-        (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%s", aim_last_error_detail());
+        (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%.199s", aim_last_error_detail());
     }
     free(C_alpha_seed); free(C_beta_seed); free(S); free(H); free(V);
     return NULL;
@@ -8002,7 +8002,7 @@ static aim_wfn *aim_wfn_run_uhf_entry(
                 : "the raw-primitive WFX seed has an unsupported or inconsistent contracted-basis archive";
         (void)aim_error_detail_set("native UHF refinement refused: %s (status %d)", reason, (int)rc);
         aim_scf_uhf_report_init(report);
-        if (report) { report->scf.status = rc; (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%s", aim_last_error_detail()); }
+        if (report) { report->scf.status = rc; (void)snprintf(report->scf.detail, sizeof(report->scf.detail), "%.199s", aim_last_error_detail()); }
         return NULL;
     }
     aim_wfn *result = aim_wfn_run_uhf_core(ctx, basis_seed, n_alpha, n_beta, 1, report);
@@ -8028,7 +8028,7 @@ aim_wfn *aim_wfn_from_geometry_uhf(
         n_alpha < 0 || n_beta < 0 || !aim_coords_ok(atom_xyz, 3u * (size_t)n_atoms)) {
         (void)aim_error_detail_set("native UHF geometry input has invalid counts, coordinates, or context");
         use_report->scf.status = AIM_ERR_ARG;
-        (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%s", aim_last_error_detail());
+        (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%.199s", aim_last_error_detail());
         return NULL;
     }
     double electrons = -(double)net_charge;
@@ -8036,7 +8036,7 @@ aim_wfn *aim_wfn_from_geometry_uhf(
         if (!(nuclear_charges[a] > 0.0 && nuclear_charges[a] <= INT32_MAX) || !isfinite(nuclear_charges[a])) {
             (void)aim_error_detail_set("native UHF geometry has an invalid nuclear charge");
             use_report->scf.status = AIM_ERR_ARG;
-            (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%s", aim_last_error_detail());
+            (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%.199s", aim_last_error_detail());
             return NULL;
         }
         electrons += nuclear_charges[a];
@@ -8046,7 +8046,7 @@ aim_wfn *aim_wfn_from_geometry_uhf(
         (int64_t)n_alpha + (int64_t)n_beta != (int64_t)llround(electrons)) {
         (void)aim_error_detail_set("native UHF geometry spin populations do not add to its integer electron count");
         use_report->scf.status = AIM_ERR_ARG;
-        (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%s", aim_last_error_detail());
+        (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%.199s", aim_last_error_detail());
         return NULL;
     }
     const int64_t spin_difference = llabs((int64_t)n_alpha - (int64_t)n_beta);
@@ -8066,7 +8066,7 @@ aim_wfn *aim_wfn_from_geometry_uhf(
         aim_wfn_destroy(seed);
         use_report->scf.status = AIM_ERR_PRECISION;
         (void)aim_error_detail_set("native UHF geometry constructor returned no restricted occupation seed");
-        (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%s", aim_last_error_detail());
+        (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%.199s", aim_last_error_detail());
         return NULL;
     }
     int32_t n_double = 0, n_single = 0;
@@ -8075,7 +8075,7 @@ aim_wfn *aim_wfn_from_geometry_uhf(
             aim_wfn_destroy(seed);
             use_report->scf.status = AIM_ERR_PRECISION;
             (void)aim_error_detail_set("native UHF geometry constructor returned a non-finite restricted occupation");
-            (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%s", aim_last_error_detail());
+            (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%.199s", aim_last_error_detail());
             return NULL;
         }
         if (fabs(seed->no_occ[i] - 2.0) <= AIM_OCC_TOL) ++n_double;
@@ -8084,7 +8084,7 @@ aim_wfn *aim_wfn_from_geometry_uhf(
             aim_wfn_destroy(seed);
             use_report->scf.status = AIM_ERR_UNSUPPORTED;
             (void)aim_error_detail_set("native UHF geometry seed contains a non-integer restricted occupation");
-            (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%s", aim_last_error_detail());
+            (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%.199s", aim_last_error_detail());
             return NULL;
         }
     }
@@ -8094,7 +8094,7 @@ aim_wfn *aim_wfn_from_geometry_uhf(
         aim_wfn_destroy(seed);
         use_report->scf.status = AIM_ERR_ARG;
         (void)aim_error_detail_set("native UHF geometry seed open-shell count does not match the requested alpha/beta populations");
-        (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%s", aim_last_error_detail());
+        (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%.199s", aim_last_error_detail());
         return NULL;
     }
     if (n_single > 0 && !seed->no_spin) {
@@ -8103,7 +8103,7 @@ aim_wfn *aim_wfn_from_geometry_uhf(
             aim_wfn_destroy(seed);
             use_report->scf.status = AIM_ERR_NOMEM;
             (void)aim_error_detail_set("could not label the open-shell geometry seed for native UHF");
-            (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%s", aim_last_error_detail());
+            (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%.199s", aim_last_error_detail());
             return NULL;
         }
     }
@@ -8119,7 +8119,7 @@ aim_wfn *aim_wfn_from_geometry_uhf(
             aim_wfn_destroy(seed);
             use_report->scf.status = AIM_ERR_PRECISION;
             (void)aim_error_detail_set("native UHF geometry seed could not assign every open orbital to its requested spin sector");
-            (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%s", aim_last_error_detail());
+            (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%.199s", aim_last_error_detail());
             return NULL;
         }
         --n_single;
@@ -8128,7 +8128,7 @@ aim_wfn *aim_wfn_from_geometry_uhf(
         aim_wfn_destroy(seed);
         use_report->scf.status = AIM_ERR_PRECISION;
         (void)aim_error_detail_set("native UHF geometry seed left requested spin labels unassigned");
-        (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%s", aim_last_error_detail());
+        (void)snprintf(use_report->scf.detail, sizeof(use_report->scf.detail), "%.199s", aim_last_error_detail());
         return NULL;
     }
     aim_wfn *result = aim_wfn_run_uhf_core(ctx, seed, n_alpha, n_beta, 0, use_report);
