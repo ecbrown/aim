@@ -146,6 +146,7 @@ struct aim_ctx {
     int32_t           sym_mode_override; /* 1 + AIM_SYM_MODE_* of the run in progress, or 0 for none */
     struct aim_sym_counters *sym_count;  /* certificate evaluations made through this context, owned (a pointer so that
                                           * the detectors, which take a const context, can count) */
+    const char       *scene_saved_topology_spec; /* borrowed H5 selector set only around the CLI scene build */
 };
 
 #ifdef AIM_HAVE_HDF5
@@ -3145,6 +3146,9 @@ AIM_INTERNAL int aim_h5_buf_has_magic(const char *buf, size_t len);
 AIM_INTERNAL int aim_h5_file_has_magic(const char *path);
 AIM_INTERNAL int32_t aim_h5_validate_exact_state_path(const char *path);
 AIM_INTERNAL char *aim_h5_read_as_wfx_buf(const char *h5_path, size_t *len_out, int32_t *status_out);
+AIM_INTERNAL int32_t aim_h5_read_completed_scene_topology(
+    const char *h5_spec, aim_cp **cps_out, int32_t *n_cps_out,
+    int32_t *saved_out, int32_t *eval_mode_out, int32_t *pauli_2c_out);
 
 /* Cross-module helpers exposed from modular AIM core splits */
 AIM_INTERNAL void aim_eval_maxwell_point(

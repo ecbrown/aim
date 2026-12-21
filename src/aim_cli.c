@@ -14,6 +14,7 @@
 #endif
 
 #include "aim.h"
+#include "aim_internal.h"
 #define AIM_JSON_DECODE_STRING
 #include "aim_json_internal.h"
 #include "aim_cli_mcp_host.h"
@@ -7645,7 +7646,9 @@ static int cmd_scene(int argc, char **argv)
         return 1;
     }
     aim_scene sc;
+    ctx->scene_saved_topology_spec = is_h5_path_like(in_path) ? in_path : NULL;
     int32_t rc = aim_scene_build(ctx, eval_wfn, in_path, AIM_SCENE_ALL, &sc);
+    ctx->scene_saved_topology_spec = NULL;
     aim_gaussian_df_destroy(gdf);
     aim_wfn_destroy(wfn);
     aim_ctx_destroy(ctx);

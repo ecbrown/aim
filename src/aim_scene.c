@@ -1574,7 +1574,33 @@ finish_scene:
 
 int32_t aim_scene_build(aim_ctx *ctx, const aim_wfn *wfn, const char *title_opt, uint32_t flags, aim_scene *out)
 {
-    return aim_scene_build_with_points(ctx, wfn, title_opt, flags, NULL, 0, out);
+    if (!wfn || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    const char *h5_spec = ctx ? ctx->scene_saved_topology_spec : NULL;
+    if (!h5_spec || !*h5_spec) return aim_scene_build_with_points(ctx, wfn, title_opt, flags, NULL, 0, out);
+
+    aim_cp *saved_cps = NULL;
+    int32_t n_saved_cps = 0, have_saved_cps = 0, stored_eval_mode = -1, saved_pauli_2c = 0;
+    int32_t rc = aim_h5_read_completed_scene_topology(
+        h5_spec, &saved_cps, &n_saved_cps, &have_saved_cps, &stored_eval_mode, &saved_pauli_2c);
+    if (rc != AIM_OK) {
+        free(saved_cps);
+        return rc;
+    }
+    if (!have_saved_cps) return aim_scene_build_with_points(ctx, wfn, title_opt, flags, NULL, 0, out);
+
+    const int32_t scene_eval_mode = ctx ? aim_ctx_df_mode(ctx) : AIM_DF_MODE_EXACT;
+    const int saved_is_df_only = stored_eval_mode == AIM_DF_MODE_ONLY;
+    const int scene_is_df_only = scene_eval_mode == AIM_DF_MODE_ONLY;
+    if (stored_eval_mode < AIM_DF_MODE_POLISH || stored_eval_mode > AIM_DF_MODE_ONLY ||
+        saved_is_df_only != scene_is_df_only || saved_pauli_2c != (wfn->wfx_is_spinor != 0)) {
+        free(saved_cps);
+        return aim_scene_build_with_points(ctx, wfn, title_opt, flags, NULL, 0, out);
+    }
+
+    rc = aim_scene_build_with_points(ctx, wfn, title_opt, flags, saved_cps, n_saved_cps, out);
+    free(saved_cps);
+    return rc;
 }
 
 static int aim_scene_normalize(double v[3])

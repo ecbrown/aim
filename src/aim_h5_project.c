@@ -2158,6 +2158,231 @@ int32_t aim_h5_read_topology(
     return rc;
 }
 
+static int aim_h5_scene_project_status(const char *status)
+{
+    return strcmp(status, "completed") == 0 || strcmp(status, "completed_with_warning") == 0 ||
+           strcmp(status, "graph_completed") == 0 || strcmp(status, "graph_completed_with_warning") == 0;
+}
+
+static int aim_h5_scene_cp_valid(const aim_cp *cp)
+{
+    if (!cp || cp->rank != 3 || cp->local_test_passed != 1 ||
+        !isfinite(cp->rho) || !(cp->rho > 0.0) ||
+        !isfinite(cp->grad_norm) || cp->grad_norm < 0.0 ||
+        !isfinite(cp->laplacian) || !isfinite(cp->krawczyk_radius) || cp->krawczyk_radius < 0.0) return 0;
+    int32_t n_pos = 0, n_neg = 0;
+    for (int32_t d = 0; d < 3; ++d) {
+        if (!isfinite(cp->xyz[d]) || !isfinite(cp->hess_eig[d]) || cp->hess_eig[d] == 0.0) return 0;
+        if (cp->hess_eig[d] > 0.0) ++n_pos;
+        else ++n_neg;
+    }
+    if (cp->hess_eig[0] > cp->hess_eig[1] || cp->hess_eig[1] > cp->hess_eig[2]) return 0;
+    return cp->signature == n_pos - n_neg &&
+           ((cp->signature == -3 && cp->type == AIM_CP_ATTRACTOR) ||
+            (cp->signature == -1 && cp->type == AIM_CP_BOND) ||
+            (cp->signature == 1 && cp->type == AIM_CP_RING) ||
+            (cp->signature == 3 && cp->type == AIM_CP_CAGE));
+}
+
+/* Read only a completed, scalar-rho project topology with a complete report and intact CP records. Files without
+ * this complete saved form retain the historical scene path, which searches the loaded WFN. */
+int32_t aim_h5_read_completed_scene_topology(
+    const char *h5_spec, aim_cp **cps_out, int32_t *n_cps_out,
+    int32_t *saved_out, int32_t *eval_mode_out, int32_t *pauli_2c_out)
+{
+    if (!h5_spec || !*h5_spec || !cps_out || !n_cps_out || !saved_out || !eval_mode_out || !pauli_2c_out)
+        return AIM_ERR_ARG;
+    *cps_out = NULL;
+    *n_cps_out = 0;
+    *saved_out = 0;
+    *eval_mode_out = -1;
+    *pauli_2c_out = 0;
+    if (!aim_is_h5_file(h5_spec)) return AIM_ERR_IO;
+
+    char project_status[64] = {0};
+    char effective_id[AIM_H5_SELECTOR_ID_CAP] = {0};
+    char representation_id[AIM_H5_SELECTOR_REPRESENTATION_CAP] = {0};
+    char eval_mode[32] = {0};
+    int32_t report_present = -1;
+    int32_t n_cps_meta = -1;
+    aim_cp_search_report report_meta;
+    memset(&report_meta, 0, sizeof(report_meta));
+
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1; int close_mol = 0; int32_t open_rc = AIM_ERR_IO;
+    hid_t g_aim = aim_h5_open_mol_subgroup_ro_locked(h5_spec, "aim", &fid, &mol, &close_mol, &open_rc);
+    int32_t rc = AIM_OK;
+    if (g_aim >= 0) {
+        if (!aim_h5_h5_get_str_scalar(g_aim, "status", project_status, sizeof(project_status)) ||
+            !aim_h5_scene_project_status(project_status)) {
+            /* Raw H5 containers and incomplete/legacy projects keep the existing fresh-search behavior. */
+            rc = AIM_OK;
+        } else {
+            hid_t gtop = aim_h5_h5_group_open_opt(g_aim, "topology");
+            if (gtop < 0) {
+                rc = AIM_ERR_PARSE;
+            } else {
+                int32_t have_report = aim_h5_h5_get_i32_scalar(gtop, "report_present", &report_present);
+                int32_t have_count = aim_h5_h5_get_i32_scalar(gtop, "n_cps", &n_cps_meta);
+                if (!have_count || n_cps_meta < 0) {
+                    rc = AIM_ERR_PARSE;
+                    H5Gclose(gtop);
+                } else if (!have_report) {
+                    /* Older project files have no report-presence marker, so their topology is not trusted. */
+                    report_present = 0;
+                    H5Gclose(gtop);
+                } else if (report_present != 0 && report_present != 1) {
+                    rc = AIM_ERR_PARSE;
+                    H5Gclose(gtop);
+                } else if (report_present == 1) {
+                    int rank = 0;
+                    hsize_t dims[8] = {0};
+                    size_t n_counts = 0;
+                    int32_t *counts = aim_h5_h5_read_i32_all(gtop, "counts_nbrc", &rank, dims, &n_counts);
+                    int32_t status_flags = 0, n_found = 0, n_written = 0;
+                    int32_t n_degenerate = 0, n_local_failed = 0, rounds = 0, n_new = 0, source_status = 0;
+                    int64_t n_seeds = 0, n_unconverged = 0, n_left = 0, n_below = 0;
+                    int32_t scalars_ok =
+                        aim_h5_h5_get_i32_scalar(gtop, "status_flags", &status_flags) &&
+                        aim_h5_h5_get_i32_scalar(gtop, "n_found", &n_found) &&
+                        aim_h5_h5_get_i32_scalar(gtop, "n_written", &n_written) &&
+                        aim_h5_h5_get_i32_scalar(gtop, "n_degenerate", &n_degenerate) &&
+                        aim_h5_h5_get_i32_scalar(gtop, "n_local_test_failed", &n_local_failed) &&
+                        aim_h5_h5_get_i32_scalar(gtop, "rounds", &rounds) &&
+                        aim_h5_h5_get_i32_scalar(gtop, "n_new_last_round", &n_new) &&
+                        aim_h5_h5_get_i32_scalar(gtop, "source_status", &source_status) &&
+                        aim_h5_h5_get_i32_scalar(gtop, "poincare_hopf_euler", &report_meta.euler) &&
+                        aim_h5_h5_get_i64_scalar(gtop, "n_seeds", &n_seeds) &&
+                        aim_h5_h5_get_i64_scalar(gtop, "n_unconverged", &n_unconverged) &&
+                        aim_h5_h5_get_i64_scalar(gtop, "n_left_region", &n_left) &&
+                        aim_h5_h5_get_i64_scalar(gtop, "n_below_floor", &n_below);
+                    if (!counts || rank != 1 || dims[0] != (hsize_t)4 || n_counts != 4 || !scalars_ok) {
+                        rc = AIM_ERR_PARSE;
+                    } else {
+                        for (int32_t k = 0; k < 4; ++k) report_meta.counts_nbrc[k] = counts[k];
+                        report_meta.status_flags = status_flags;
+                        report_meta.n_found = n_found;
+                        report_meta.n_written = n_written;
+                        report_meta.n_degenerate = n_degenerate;
+                        report_meta.n_local_test_failed = n_local_failed;
+                        report_meta.rounds = rounds;
+                        report_meta.n_new_last_round = n_new;
+                        report_meta.source_status = source_status;
+                        report_meta.n_seeds = n_seeds;
+                        report_meta.n_unconverged = n_unconverged;
+                        report_meta.n_left_region = n_left;
+                        report_meta.n_below_floor = n_below;
+                    }
+                    free(counts);
+                    H5Gclose(gtop);
+
+                    hid_t g_selector = (rc == AIM_OK) ? aim_h5_h5_group_open_opt(g_aim, "selector") : -1;
+                    if (rc == AIM_OK && g_selector >= 0) {
+                        int selector_ok = aim_h5_h5_get_str_scalar(
+                                g_selector, "effective_id", effective_id, sizeof(effective_id)) &&
+                            aim_h5_h5_get_str_scalar(
+                                g_selector, "representation_id", representation_id, sizeof(representation_id)) &&
+                            aim_h5_h5_get_str_scalar(g_aim, "eval_mode", eval_mode, sizeof(eval_mode));
+                        if (!selector_ok) {
+                            rc = AIM_ERR_PARSE;
+                        } else if (strcmp(effective_id, "rho") != 0 ||
+                                   (strcmp(representation_id, "scalar") != 0 &&
+                                    strcmp(representation_id, "pauli_2c") != 0)) {
+                            /* The scene's evaluator is the loaded scalar/Pauli-2c rho, never four-component J0 or a
+                             * different selector. Let the ordinary scene path handle those inputs. */
+                            report_present = 0;
+                        } else if (strcmp(eval_mode, "exact") == 0 || strcmp(eval_mode, "df_polish") == 0) {
+                            *eval_mode_out = strcmp(eval_mode, "exact") == 0 ? AIM_DF_MODE_EXACT : AIM_DF_MODE_POLISH;
+                            *pauli_2c_out = strcmp(representation_id, "pauli_2c") == 0;
+                        } else if (strcmp(eval_mode, "df_only") == 0) {
+                            *eval_mode_out = AIM_DF_MODE_ONLY;
+                            *pauli_2c_out = strcmp(representation_id, "pauli_2c") == 0;
+                        } else {
+                            rc = AIM_ERR_UNSUPPORTED;
+                        }
+                        H5Gclose(g_selector);
+                    } else if (rc == AIM_OK) {
+                        /* A legacy project without evaluator metadata cannot bind its saved topology to this scene. */
+                        report_present = 0;
+                    }
+                } else {
+                    H5Gclose(gtop);
+                }
+            }
+        }
+    } else if (fid < 0 && open_rc != AIM_ERR_UNSUPPORTED) {
+        rc = open_rc;
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, g_aim);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    if (rc != AIM_OK || report_present != 1) return rc;
+
+    int32_t n_read = 0;
+    aim_cp_search_report report = {0};
+    rc = aim_h5_read_topology(h5_spec, &n_read, 0, NULL, &report);
+    if (rc != AIM_OK) return rc;
+    if (n_read != n_cps_meta || n_read <= 0 || report.status_flags != report_meta.status_flags ||
+        report.n_found != report_meta.n_found || report.n_written != report_meta.n_written ||
+        report.euler != report_meta.euler || report.n_degenerate != report_meta.n_degenerate ||
+        report.n_local_test_failed != report_meta.n_local_test_failed || report.rounds != report_meta.rounds ||
+        report.n_new_last_round != report_meta.n_new_last_round ||
+        report.source_status != report_meta.source_status ||
+        report.n_seeds != report_meta.n_seeds || report.n_unconverged != report_meta.n_unconverged ||
+        report.n_left_region != report_meta.n_left_region || report.n_below_floor != report_meta.n_below_floor ||
+        memcmp(report.counts_nbrc, report_meta.counts_nbrc, sizeof(report.counts_nbrc)) != 0) return AIM_ERR_PARSE;
+
+    int64_t count_sum = 0;
+    int32_t derived_counts[4] = {0, 0, 0, 0};
+    for (int32_t k = 0; k < 4; ++k) {
+        if (report.counts_nbrc[k] < 0) return AIM_ERR_PARSE;
+        count_sum += report.counts_nbrc[k];
+    }
+    const int64_t euler_from_counts = (int64_t)report.counts_nbrc[0] - report.counts_nbrc[1] +
+                                      report.counts_nbrc[2] - report.counts_nbrc[3];
+    if (report.status_flags != 0 || report.source_status != 0 || report.n_found != n_read ||
+        report.n_written != n_read || report.n_local_test_failed != 0 ||
+        count_sum != n_read || euler_from_counts != report.euler || report.euler != 1) return AIM_ERR_CONVERGE;
+
+    aim_cp *saved = (aim_cp *)calloc((size_t)n_read, sizeof(*saved));
+    if (!saved) return AIM_ERR_NOMEM;
+    int32_t n_loaded = 0;
+    aim_cp_search_report loaded_report = {0};
+    rc = aim_h5_read_topology(h5_spec, &n_loaded, n_read, saved, &loaded_report);
+    if (rc != AIM_OK || n_loaded != n_read || loaded_report.status_flags != report.status_flags ||
+        loaded_report.n_found != report.n_found || loaded_report.n_written != report.n_written ||
+        loaded_report.euler != report.euler || loaded_report.n_degenerate != report.n_degenerate ||
+        loaded_report.n_local_test_failed != report.n_local_test_failed || loaded_report.rounds != report.rounds ||
+        loaded_report.n_new_last_round != report.n_new_last_round ||
+        loaded_report.source_status != report.source_status || loaded_report.n_seeds != report.n_seeds ||
+        loaded_report.n_unconverged != report.n_unconverged || loaded_report.n_left_region != report.n_left_region ||
+        loaded_report.n_below_floor != report.n_below_floor ||
+        memcmp(loaded_report.counts_nbrc, report.counts_nbrc, sizeof(report.counts_nbrc)) != 0) {
+        free(saved);
+        return rc != AIM_OK ? rc : AIM_ERR_PARSE;
+    }
+    int valid = 1;
+    for (int32_t i = 0; i < n_read; ++i) {
+        if (!aim_h5_scene_cp_valid(&saved[i])) {
+            valid = 0;
+            break;
+        }
+        int32_t index = saved[i].signature == -3 ? 0 : saved[i].signature == -1 ? 1 :
+                        saved[i].signature == 1 ? 2 : 3;
+        ++derived_counts[index];
+    }
+    if (!valid || memcmp(derived_counts, report.counts_nbrc, sizeof(derived_counts)) != 0) {
+        free(saved);
+        return AIM_ERR_PARSE;
+    }
+    *cps_out = saved;
+    *n_cps_out = n_read;
+    *saved_out = 1;
+    return AIM_OK;
+}
+
 static int32_t aim_h5_write_basins_with_energy_errors(
     const char *h5_path, int32_t n_atoms, const aim_atom_result *atoms,
     const aim_basin_error *errors_opt, int32_t has_bie,
@@ -10602,6 +10827,20 @@ int32_t aim_h5_run_all_molecules(
 }
 
 #else /* AIM_HAVE_HDF5 */
+
+int32_t aim_h5_read_completed_scene_topology(
+    const char *h5_spec, aim_cp **cps_out, int32_t *n_cps_out,
+    int32_t *saved_out, int32_t *eval_mode_out, int32_t *pauli_2c_out)
+{
+    if (!h5_spec || !*h5_spec || !cps_out || !n_cps_out || !saved_out || !eval_mode_out || !pauli_2c_out)
+        return AIM_ERR_ARG;
+    *cps_out = NULL;
+    *n_cps_out = 0;
+    *saved_out = 0;
+    *eval_mode_out = -1;
+    *pauli_2c_out = 0;
+    return AIM_OK;
+}
 
 int32_t aim_h5_run_project_selected(
     aim_ctx *ctx, const char *h5_path, const aim_h5_project_options *options_opt,

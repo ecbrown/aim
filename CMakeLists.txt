@@ -1920,6 +1920,15 @@ aim_apply_c_flags(test_basin_pcell_fine_c FALSE)
 add_test(NAME c_basin_pcell_fine COMMAND test_basin_pcell_fine_c)
 
 if(AIM_HDF5_FOUND)
+  add_executable(test_scene_saved_cps_c tests/test_scene_saved_cps.c)
+  target_link_libraries(test_scene_saved_cps_c PRIVATE aim_static)
+  target_include_directories(test_scene_saved_cps_c PRIVATE src)
+  target_compile_definitions(test_scene_saved_cps_c PRIVATE
+    AIM_HAVE_HDF5=1 AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+  aim_apply_c_flags(test_scene_saved_cps_c FALSE)
+  add_test(NAME c_scene_saved_cps COMMAND test_scene_saved_cps_c)
+  set_tests_properties(c_scene_saved_cps PROPERTIES RESOURCE_LOCK h5_scene_saved_cps_scratch)
+
   add_executable(test_h5_topology_count_c tests/test_h5_topology_count.c)
   target_link_libraries(test_h5_topology_count_c PRIVATE aim_static)
   target_include_directories(test_h5_topology_count_c PRIVATE src)
