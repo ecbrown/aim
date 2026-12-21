@@ -13,6 +13,7 @@
 #include "aim_internal.h"
 #include "aim_test_threads.h"
 #include "aim_gasscf_multiroot.h"
+#include "aim/gasscf_ensemble.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -510,6 +511,290 @@ static int td_solver_membership(const cage *p, int ir, const double *basis, cons
     return 0;
 }
 
+/* Run the production joint orbital/CI ensemble solver on a formal CH4^(8+)
+ * CASSCF(2,6) finite-basis model. The active orbital span is the carbon-centred s+d
+ * block, A1 + E + T2; the orthogonal complement is the four hydrogen s
+ * functions, A1 + T2. A two-electron triplet in the six active orbitals has
+ * 15 determinants and two independent T2 copies, so each selected component
+ * has a nonzero CI tangent. This is a symmetry/Newton control, not a neutral
+ * methane energy calculation. */
+static int td_joint_gasscf(aim_ctx *ctx, const cage *p)
+{
+    enum { TD_NAO = 10, TD_ACTIVE = 6, TD_DET = 15 };
+    const double Z[5] = {6, 1, 1, 1, 1};
+    const int32_t shell_atom[6] = {0, 0, 1, 2, 3, 4};
+    const int32_t shell_l[6] = {0, 2, 0, 0, 0, 0};
+    const int32_t shell_nprim[6] = {1, 1, 1, 1, 1, 1};
+    const double exponent[6] = {1.2, 0.8, 0.5, 0.5, 0.5, 0.5};
+    const double contraction[6] = {1, 1, 1, 1, 1, 1};
+    double occupations[TD_NAO] = {1, 1};
+    double C[TD_NAO * TD_NAO] = {0};
+    double SC[TD_NAO * TD_NAO] = {0};
+    double S[TD_NAO * TD_NAO] = {0};
+    double T[TD_NAO * TD_NAO] = {0};
+    double V[TD_NAO * TD_NAO] = {0};
+    double h[TD_NAO * TD_NAO] = {0};
+    double vector[TD_NAO], Svector[TD_NAO];
+    for (int32_t i = 0; i < TD_ACTIVE; ++i)
+        memcpy(C + (size_t)i * TD_NAO, p->C + (size_t)i * TD_NAO,
+               TD_NAO * sizeof(double));
+    for (int32_t i = 0; i < TD_ACTIVE; ++i)
+        for (int32_t nu = 0; nu < TD_NAO; ++nu)
+            for (int32_t k = 0; k < TD_NAO; ++k)
+                SC[(size_t)i * TD_NAO + (size_t)nu] +=
+                    p->S[(size_t)nu * TD_NAO + (size_t)k] * C[(size_t)i * TD_NAO + (size_t)k];
+
+    int32_t row = TD_ACTIVE;
+    for (int32_t mu = TD_ACTIVE; mu < TD_NAO; ++mu, ++row) {
+        memset(vector, 0, sizeof(vector));
+        vector[mu] = 1.0;
+        for (int32_t nu = 0; nu < TD_NAO; ++nu)
+            Svector[nu] = p->S[(size_t)nu * TD_NAO + (size_t)mu];
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int32_t j = 0; j < row; ++j) {
+                double dot = 0.0;
+                for (int32_t nu = 0; nu < TD_NAO; ++nu)
+                    dot += C[(size_t)j * TD_NAO + (size_t)nu] * Svector[nu];
+                for (int32_t nu = 0; nu < TD_NAO; ++nu) {
+                    vector[nu] -= dot * C[(size_t)j * TD_NAO + (size_t)nu];
+                    Svector[nu] -= dot * SC[(size_t)j * TD_NAO + (size_t)nu];
+                }
+            }
+        }
+        double norm2 = 0.0;
+        for (int32_t nu = 0; nu < TD_NAO; ++nu) norm2 += vector[nu] * Svector[nu];
+        if (!(norm2 > 1e-10) || !isfinite(norm2)) {
+            fprintf(stderr, "Td formal seed could not complete the hydrogen orbital complement\n");
+            return 1;
+        }
+        const double inv_norm = 1.0 / sqrt(norm2);
+        for (int32_t nu = 0; nu < TD_NAO; ++nu) {
+            C[(size_t)row * TD_NAO + (size_t)nu] = inv_norm * vector[nu];
+            SC[(size_t)row * TD_NAO + (size_t)nu] = inv_norm * Svector[nu];
+        }
+    }
+
+    for (int32_t i = 0; i < TD_NAO; ++i) for (int32_t j = 0; j < TD_NAO; ++j) {
+        double overlap = 0.0;
+        for (int32_t nu = 0; nu < TD_NAO; ++nu)
+            overlap += C[(size_t)i * TD_NAO + (size_t)nu] * SC[(size_t)j * TD_NAO + (size_t)nu];
+        if (fabs(overlap - (i == j ? 1.0 : 0.0)) > 2e-9) {
+            fprintf(stderr, "Td formal seed overlap defect %.3e at %d,%d\n", overlap - (i == j ? 1.0 : 0.0), i, j);
+            return 1;
+        }
+    }
+
+    aim_wfn *seed = aim_wfn_create_gto(5, Z, p->xyz, 6, shell_atom, shell_l, shell_nprim,
+                                       exponent, contraction, 0, 1, TD_NAO, occupations, C);
+    aim_ints *ints = NULL;
+    aim_gas_sym *sym = NULL;
+    aim_sym_rep *rep = NULL;
+    double *U = NULL;
+    aim_sym_rep_ci_projector_plan *component_plan = NULL;
+    aim_gasscf_ensemble_spec *spec = NULL;
+    aim_gasscf_ensemble_result *result = NULL;
+    int status = 1;
+    if (!seed || seed->nao != TD_NAO || fabs(seed->nelec - 2.0) > 1e-12) {
+        fprintf(stderr, "Td formal two-electron seed creation failed\n");
+        goto done;
+    }
+    if (aim_md_int1e(seed, S, T, V) != AIM_OK) {
+        fprintf(stderr, "Td formal seed one-electron integral construction failed: %s\n", aim_last_error_detail());
+        goto done;
+    }
+    double overlap_defect = 0.0;
+    for (int32_t k = 0; k < TD_NAO * TD_NAO; ++k)
+        overlap_defect = fmax(overlap_defect, fabs(S[k] - p->S[k]));
+    if (overlap_defect > 1e-11) {
+        fprintf(stderr, "Td formal seed overlap changed from the verified methane basis: %.3e\n", overlap_defect);
+        goto done;
+    }
+    for (int32_t k = 0; k < TD_NAO * TD_NAO; ++k) h[k] = T[k] + V[k];
+    ints = aim_ints_create(seed);
+    if (!ints) {
+        fprintf(stderr, "Td formal seed integral-plan construction failed\n");
+        goto done;
+    }
+    sym = aim_gas_sym_create(ctx, seed, ints, S, h);
+    const aim_gasscf_sym_report *sym_report = aim_gas_sym_report_get(sym);
+    if (!sym || !sym_report || strcmp(sym_report->label, "Td") != 0 ||
+        sym_report->n_found != 24 || sym_report->n_basis != 24 || sym_report->n_verified != 24) {
+        fprintf(stderr, "Td production integral group not certified (label=%s found/basis/verified=%d/%d/%d)\n",
+                sym_report ? sym_report->label : "none", sym_report ? sym_report->n_found : 0,
+                sym_report ? sym_report->n_basis : 0, sym_report ? sym_report->n_verified : 0);
+        goto done;
+    }
+    int32_t n_ops = 0;
+    if (aim_gas_sym_active_rep_actions(sym, TD_ACTIVE, TD_NAO, S, C, &U, &n_ops) != AIM_OK || n_ops != 24 ||
+        aim_gas_sym_rep_create(sym, &rep) != AIM_OK || !rep) {
+        fprintf(stderr, "Td production orbital action rejected the closed A1+E+T2 active span\n");
+        goto done;
+    }
+
+    int ref_a1 = -1, ref_e = -1, ref_t2 = -1;
+    for (int ir = 0; ir < aim_sym_rep_n_irrep(p->rep); ++ir) {
+        const int label = identify(p, ir);
+        if (label == 0) ref_a1 = ir;
+        else if (label == 2) ref_e = ir;
+        else if (label == 4) ref_t2 = ir;
+    }
+    int ir_a1 = -1, ir_e = -1, ir_t2 = -1;
+    const int n_irrep = aim_sym_rep_n_irrep(rep);
+    for (int ir = 0; ir < n_irrep; ++ir) {
+        const int dim = aim_sym_rep_irrep_dim(rep, ir);
+        const int refs[3] = {ref_a1, ref_e, ref_t2};
+        int *found[3] = {&ir_a1, &ir_e, &ir_t2};
+        const int dims[3] = {1, 2, 3};
+        for (int t = 0; t < 3; ++t) {
+            if (dim != dims[t] || refs[t] < 0) continue;
+            int same = 1;
+            for (int op = 0; op < 24 && same; ++op) {
+                double a = 0.0, b = 0.0;
+                if (aim_sym_rep_character(rep, ir, op, &a) != AIM_OK ||
+                    aim_sym_rep_character(p->rep, refs[t], op, &b) != AIM_OK || fabs(a - b) > 1e-9) same = 0;
+            }
+            if (same) *found[t] = ir;
+        }
+    }
+    if (ir_a1 < 0 || ir_e < 0 || ir_t2 < 0) {
+        fprintf(stderr, "Td production representation did not resolve A1, E, and T2\n");
+        goto done;
+    }
+    int irrep_count[10] = {0};
+    for (int ir = 0; ir < n_irrep; ++ir) {
+        double multiplicity = 0.0;
+        for (int op = 0; op < 24; ++op) {
+            double chi = 0.0, trace = 0.0;
+            if (aim_sym_rep_character(rep, ir, op, &chi) != AIM_OK) goto done;
+            for (int i = 0; i < TD_ACTIVE; ++i)
+                trace += U[(size_t)op * TD_ACTIVE * TD_ACTIVE + (size_t)i * TD_ACTIVE + (size_t)i];
+            multiplicity += chi * trace / 24.0;
+        }
+        const long rounded = lround(multiplicity);
+        if (rounded < 0 || rounded > 9 || fabs(multiplicity - (double)rounded) > 1e-8) {
+            fprintf(stderr, "Td active character is not a complete finite-group representation\n");
+            goto done;
+        }
+        irrep_count[ir] = (int)rounded;
+    }
+    for (int ir = 0; ir < n_irrep; ++ir) {
+        const int expected = ir == ir_a1 || ir == ir_e || ir == ir_t2 ? 1 : 0;
+        if (irrep_count[ir] != expected) {
+            fprintf(stderr, "Td active span is not A1+E+T2 (irrep %d multiplicity %d, expected %d)\n",
+                    ir, irrep_count[ir], expected);
+            goto done;
+        }
+    }
+
+    uint32_t det_a[TD_DET], det_b[TD_DET] = {0};
+    int32_t orb_space[TD_ACTIVE] = {0};
+    int32_t nd = 0;
+    for (int32_t a = 0; a < TD_ACTIVE; ++a) for (int32_t b = a + 1; b < TD_ACTIVE; ++b)
+        det_a[nd++] = (UINT32_C(1) << a) | (UINT32_C(1) << b);
+    if (nd != TD_DET) {
+        fprintf(stderr, "Td formal triplet determinant count is not 15\n");
+        goto done;
+    }
+    double identity[TD_DET * TD_DET] = {0}, projected[TD_DET * TD_DET];
+    for (int32_t i = 0; i < TD_DET; ++i) identity[(size_t)i * TD_DET + (size_t)i] = 1.0;
+    for (int component = 0; component < 3; ++component) {
+        int32_t rc = aim_sym_rep_ci_component_projector_plan_create(rep, ir_t2, component,
+            TD_ACTIVE, TD_DET, det_a, det_b, orb_space, U, &component_plan);
+        if (rc == AIM_OK) rc = aim_sym_rep_ci_projector_plan_apply(component_plan, TD_DET, identity, projected);
+        aim_sym_rep_ci_projector_plan_destroy(component_plan);
+        component_plan = NULL;
+        double rank = 0.0;
+        if (rc == AIM_OK) for (int32_t i = 0; i < TD_DET; ++i)
+            rank += projected[(size_t)i * TD_DET + (size_t)i];
+        if (rc != AIM_OK || fabs(rank - 2.0) > 1e-8) {
+            fprintf(stderr, "Td T2 component %d projector rank %.8g, expected 2\n", component, rank);
+            goto done;
+        }
+    }
+
+    char fingerprint[AIM_SYM_REP_FINGERPRINT_CAP];
+    char irrep_token[AIM_SYM_REP_IDENTITY_CAP];
+    int32_t dimension = 0, partner_count = 0;
+    if (aim_sym_rep_identity(rep, ir_t2, fingerprint, sizeof(fingerprint), irrep_token,
+        sizeof(irrep_token), &dimension, &partner_count) != AIM_OK || dimension != 3 || partner_count != dimension) {
+        fprintf(stderr, "Td production T2 identity could not be resolved\n");
+        goto done;
+    }
+    aim_gasscf_state_request requests[3];
+    memset(requests, 0, sizeof(requests));
+    for (int32_t component = 0; component < 3; ++component) {
+        requests[component] = (aim_gasscf_state_request){
+            .has_state_id = 1, .state_id = 700 + component,
+            .has_multiplicity = 1, .multiplicity = 3,
+            .symmetry_group = "Td", .symmetry_fingerprint = fingerprint, .irrep = irrep_token,
+            .irrep_dimension = dimension, .irrep_component = component,
+            .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 0, .ordinal_index_base = 0,
+            .raw_weight = 1.0, .selected = component == 0
+        };
+    }
+    const aim_gasscf_spec common = {
+        .multiplicity = 0, .n_inactive = 0, .n_gas = 1,
+        .gas_norb = {TD_ACTIVE}, .cum_min = {2}, .cum_max = {2},
+        .max_iterations = 80, .grad_tol = 1e-5
+    };
+    const aim_gasscf_ensemble_options options = {.require_symmetry_restored = 1};
+    if (aim_gasscf_ensemble_spec_create(&common, 3u, requests, &options, &spec) != AIM_OK) {
+        fprintf(stderr, "Td formal state-averaged request construction failed\n");
+        goto done;
+    }
+    aim_gasscf_ensemble_report report = {0};
+    result = aim_wfn_run_gasscf_ensemble(ctx, seed, spec, &report);
+    if (!result) {
+        fprintf(stderr, "Td formal coupled ensemble failed: %s (%s)\n",
+                report.detail, aim_last_error_detail());
+        goto done;
+    }
+    if (!report.converged || !report.symmetry_restored || report.iterations < 1 || report.n_states != 3u ||
+        report.n_inactive != 0 ||
+        report.n_active_orbitals != TD_ACTIVE || report.n_active_electrons != 2 ||
+        !report.has_orbital_grad_max || report.orbital_grad_max > common.grad_tol ||
+        !aim_gasscf_ensemble_result_aggregate_wfn(result)) {
+        fprintf(stderr, "Td formal coupled ensemble report failed: converged=%d restored=%d it=%d Nact=%d grad=%.3e\n",
+                report.converged, report.symmetry_restored, report.iterations,
+                report.n_active_electrons, report.orbital_grad_max);
+        goto done;
+    }
+    double energy[3] = {0};
+    for (size_t component = 0; component < 3u; ++component) {
+        aim_gasscf_ensemble_state_info info;
+        if (aim_gasscf_ensemble_result_state_info(result, component, &info) != AIM_OK ||
+            !info.solved || !info.converged || info.status != AIM_OK ||
+            !info.has_physical_energy || !info.has_s2_expectation || fabs(info.s2_expectation - 2.0) > 1e-8 ||
+            !info.has_root_follow_overlap || info.root_follow_overlap < 0.5 ||
+            !info.has_resolved_sector_ordinal || info.resolved_sector_ordinal != 0 ||
+            !info.resolved_irrep || strcmp(info.resolved_irrep, irrep_token) != 0 ||
+            info.irrep_dimension != 3 || info.irrep_component != (int32_t)component) {
+            fprintf(stderr, "Td formal component %zu did not retain its exact T2/spin/root identity\n", component);
+            goto done;
+        }
+        energy[component] = info.physical_energy_hartree;
+    }
+    if (fabs(energy[0] - energy[1]) > 2e-8 || fabs(energy[0] - energy[2]) > 2e-8) {
+        fprintf(stderr, "Td formal T2 component energies split: %.12f %.12f %.12f\n",
+                energy[0], energy[1], energy[2]);
+        goto done;
+    }
+    printf("  Td coupled formal ensemble: A1+E+T2 active, 15 det, T2 component rank 2, iterations %d, energy %.12f\n",
+           report.iterations, energy[0]);
+    status = 0;
+
+done:
+    aim_sym_rep_ci_projector_plan_destroy(component_plan);
+    aim_gasscf_ensemble_result_destroy(result);
+    aim_gasscf_ensemble_spec_destroy(spec);
+    aim_sym_rep_destroy(rep);
+    aim_gas_sym_destroy(sym);
+    aim_ints_destroy(ints);
+    aim_wfn_destroy(seed);
+    free(U);
+    return status;
+}
+
 /* Measure the action on the actual orbitals [u,v_1,...,v_d]. The
  * spin-polarized determinants u wedge v_j form one complete multiplet.
  * Construct their 1- and 2-RDMs before averaging and test both. */
@@ -655,6 +940,7 @@ int main(int argc, char **argv)
         CHECK(p);
         p->ih = ih; p->n = ih ? 20 : 6; p->ng = ih ? 120 : 24;
         const int fail = geometry(p,rotated) || actions(p) || decompose(p,ctx);
+        const int joint_fail = !fail && !ih && !rotated ? td_joint_gasscf(ctx,p) : 0;
         int mismatch = 0;
         if (!rotated) memcpy(reference,p->energy,sizeof(reference));
         else for (int k = 0; k < 10 && !fail; ++k) {
@@ -669,7 +955,7 @@ int main(int argc, char **argv)
         aim_sym_group_free(&p->group);
         aim_wfn_destroy(p->w);
         free(p);
-        if (fail || mismatch) { aim_ctx_destroy(ctx); return 1; }
+        if (fail || joint_fail || mismatch) { aim_ctx_destroy(ctx); return 1; }
     }
     aim_ctx_destroy(ctx);
     printf("%s full angular partners, CI and RDM covariance in both orientations\n",argv[1]);
