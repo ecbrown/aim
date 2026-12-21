@@ -1,0 +1,34 @@
+{
+  "schema": "aim.web-visual-provenance.v1",
+  "scope": "Individual computed visual examples; not a full QC program or AIM release qualification.",
+  "figures": [
+    {
+      "file": "h2o-basin-plane.svg",
+      "sha256": "4a3668c00df5f6b77cac9d72daffdaa6e78968cd3e5fcc36e120ab4ecb277d4e",
+      "source_commit": "998c8cb78ee1d9b2257442dd90e9a9723059734e",
+      "input_sha256": "0cc61468e9236f373375feb26a716d08fb638eb20884aab1523c057ed77f0a58",
+      "method": "RHF/6-31G*",
+      "generator": "aim_gallery_gen --water-basins",
+      "representation": "stationary water molecular-plane reference, separate from changing insertion geometries"
+    },
+    {
+      "file": "tetrahedrane-saddle.svg",
+      "sha256": "ecde3d95e8af491ef4b65911dea191acb44bda4781f36527f65fcafe5e9209a5",
+      "source": "https://ftp.ericcbrown.com/pub/aim/web/gallery/sha256/555e3b199f1d3a7c5c635b8311e926328ca4893a4e9af756435e15069225078b/gallery.json",
+      "source_sha256": "d09a80ba755b24fe57eb1d4e310ca98fe03d7a5cb7a06f0f582cf7cdee847ce0",
+      "method": "RHF/def2-TZVP",
+      "representation": "gallery plane array 0, bond critical point 9, 41x41 samples, half-span 0.380 bohr; original marching-squares density-relative levels, no new density field"
+    },
+    {
+      "file": "o2-symmetry-plane.svg",
+      "sha256": "b4986a3d64a68bf193b44c8e52ba979ea4bd50e22dedf00a318f54e8125a482c",
+      "source": "https://ftp.ericcbrown.com/pub/aim/zoo/rolling/chronusq/o2-triplet-6-31gd/1e527219ffd15c6b2d33e6318fba1407cf76c4b34ddb86c4375abfde00794571/visuals/scene.json",
+      "case_manifest": "https://ftp.ericcbrown.com/pub/aim/zoo/rolling/chronusq/o2-triplet-6-31gd/1e527219ffd15c6b2d33e6318fba1407cf76c4b34ddb86c4375abfde00794571/SHA256SUMS",
+      "method": "ChronusQ UHF/6-31G(d) triplet",
+      "representation": "recorded molecular y=0 section, 97x97 ownership grid, 4656 samples each owner and 97 unassigned separator samples; 32 plane-contained paths, 16 recorded contour polylines, actual IAS mesh cut and verified reflection-supported continuation; topology/population scope only",
+      "source_sha256": "1e5916e7f6945692455406bdf63b501de402c8912661d487804c607b2d582cef",
+      "input_wfx_sha256": "ba9f0a968020252d4eb14cc3d7fb3f3a42f40dc7868033ee6cfa5c6ef3532864",
+      "exporter_commit": "f624233799746c0c41e1adf3e94d15bdfaf5e8a6"
+    }
+  ]
+}
