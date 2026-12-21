@@ -360,11 +360,27 @@ async function start() {
   $('frame-next').addEventListener('click',()=>{pause();setInsertionFrame(insertionIndex+1);});
   const transition=Array.isArray(water.transition)?water.transition:null;
   const events=water.events||[];
-  $('topology').textContent=events.length?events.map(event=>{
-    const name=event.kind==='hh_bond_path'?'H–H path':event.kind==='bond_graph'?'Bond graph':'Critical-point topology';
+  const sameStateBondEvent=event=>event.kind==='bond_graph'&&event.left&&event.right&&
+    Array.isArray(event.left.cp)&&Array.isArray(event.right.cp)&&
+    event.left.cp.join(',')===event.right.cp.join(',')&&event.left.hh===event.right.hh;
+  const mirrorAssignmentEvents=events.filter(sameStateBondEvent);
+  const eventSummaries=[];
+  if(mirrorAssignmentEvents.length) {
+    const lo=Math.min(...mirrorAssignmentEvents.map(event=>event.lo));
+    const hi=Math.max(...mirrorAssignmentEvents.map(event=>event.hi));
+    eventSummaries.push(`${mirrorAssignmentEvents.length} sampled O–H endpoint-assignment flips between mirror-related H atoms (t=${lo.toFixed(5)}–${hi.toFixed(5)}); CP counts and H–H path status stay unchanged. These are not separate critical-point events. Each snapshot shows its actual computed paths; no mirror copy is synthesized.`);
+  }
+  events.forEach(event=>{
+    if(sameStateBondEvent(event)) return;
+    if(event.kind==='bond_graph'&&event.status==='bracketed'&&events.some(other=>
+      other!==event&&other.lo===event.lo&&other.hi===event.hi&&
+      (other.kind==='critical_point_topology'||other.kind==='hh_bond_path'))) return;
+    const name=event.kind==='hh_bond_path'?'H–H path':event.kind==='bond_graph'?'Bond-endpoint assignment':'Critical-point topology';
     const status=event.status==='bracketed'?'bracketed':`unresolved (${event.status.replace(/_/g,' ')})`;
-    return `${name} ${status} between t=${event.lo.toFixed(5)} and ${event.hi.toFixed(5)}`;
-  }).join(' · '):transition?`H–H bond-path snapshots bracket the change between t=${transition[0].toFixed(5)} and ${transition[1].toFixed(5)}.`:'No topology transition was bracketed in the computed snapshots.';
+    const sampled=event.has_unresolved_t?`; extra sampled branch at t=${event.unresolved_t.toFixed(5)}`:'';
+    eventSummaries.push(`${name} ${status} between t=${event.lo.toFixed(5)} and ${event.hi.toFixed(5)}${sampled}`);
+  });
+  $('topology').textContent=eventSummaries.length?eventSummaries.join(' · '):transition?`H–H bond-path snapshots bracket the change between t=${transition[0].toFixed(5)} and ${transition[1].toFixed(5)}.`:'No topology transition was bracketed in the computed snapshots.';
   $('before').disabled=!transition;
   $('after').disabled=!transition;
   $('water-plane').disabled=!water.plane||!transition;
