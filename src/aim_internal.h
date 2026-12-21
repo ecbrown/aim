@@ -4282,8 +4282,8 @@ AIM_INTERNAL aim_gaussian_df *aim_gaussian_df_from_raw(
  * begin() enables a same-state comparison against the unfused analytic block
  * assembly on each production Krylov direction plus one projected-HVP
  * bilinear-symmetry check; end() disables it and returns those receipts. */
-AIM_INTERNAL void aim_gasscf_test_hvp_reference_verify_begin(aim_ctx *ctx);
-AIM_INTERNAL int32_t aim_gasscf_test_hvp_reference_verify_end(
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_gasscf_test_hvp_reference_verify_begin(aim_ctx *ctx);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_test_hvp_reference_verify_end(
     aim_ctx *ctx, int64_t *calls_out, double *max_scaled_defect_out,
     int32_t *saw_orbital_out, int32_t *saw_ci_out,
     int64_t *explicit_calls_out, double *explicit_max_scaled_defect_out,
