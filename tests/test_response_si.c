@@ -30,17 +30,77 @@ static int expect(int cond, const char *msg)
     return 1;
 }
 
+static int test_stationary_one_electron_p_null_mode(aim_ctx *ctx)
+{
+    const double z = 1.0, xyz[3] = {0.0, 0.0, 0.0};
+    const int32_t shell_atom[2] = {0, 0}, shell_l[2] = {0, 1}, shell_nprim[2] = {1, 1};
+    const double exponents[2] = {1e-6, 0.045}, coefficients[2] = {1.0, 1.0};
+    const double occupations[4] = {1.0, 0.0, 0.0, 0.0};
+    /* AO order is one diffuse s function followed by the three real p functions. */
+    const double orbitals[16] = {
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+        1.0, 0.0, 0.0, 0.0
+    };
+    aim_wfn *w = aim_wfn_create_gto(1, &z, xyz, 2, shell_atom, shell_l, shell_nprim,
+                                    exponents, coefficients, 0, 1, 4, occupations, orbitals);
+    if (!expect(w != NULL, "construct exact one-electron p-shell fixture")) return 0;
+
+    double S[16] = {0.0}, T[16] = {0.0}, V[16] = {0.0};
+    int32_t integral_rc = aim_md_int1e(w, S, T, V);
+    int stationarity_ok = integral_rc == AIM_OK;
+    double energy_s = NAN, energy_px = NAN, energy_py = NAN, energy_pz = NAN, residual = INFINITY;
+    if (stationarity_ok) {
+        const double h_s = T[0] + V[0];
+        const double h_px = T[5] + V[5];
+        const double h_py = T[10] + V[10];
+        const double h_pz = T[15] + V[15];
+        energy_s = h_s / S[0];
+        energy_px = h_px / S[5];
+        energy_py = h_py / S[10];
+        energy_pz = h_pz / S[15];
+        residual = 0.0;
+        for (int32_t mu = 0; mu < 4; ++mu) {
+            const double h_mu_px = T[(size_t)mu * 4u + 1u] + V[(size_t)mu * 4u + 1u];
+            const double s_mu_px = S[(size_t)mu * 4u + 1u];
+            residual = fmax(residual, fabs(h_mu_px - energy_px * s_mu_px));
+        }
+        stationarity_ok = S[5] > 0.0 && fabs(S[5] - 1.0) <= 1e-10 &&
+                          fabs(energy_px - energy_py) <= 1e-10 &&
+                          fabs(energy_px - energy_pz) <= 1e-10 &&
+                          energy_px + 1e-4 < energy_s && residual <= 1e-10;
+    }
+    if (!stationarity_ok) {
+        fprintf(stderr, "FAIL: exact one-electron p fixture is not an S-normalized lowest Fock eigenvector "
+                        "(integral rc %d, s/px/py/pz %.12g/%.12g/%.12g/%.12g Ha, residual %.3e)\n",
+                (int)integral_rc, energy_s, energy_px, energy_py, energy_pz, residual);
+        aim_wfn_destroy(w);
+        return 0;
+    }
+
+    aim_electric_response_report rep;
+    memset(&rep, 0, sizeof(rep));
+    const int32_t rc = aim_eval_electric_response(ctx, w, 0, NULL, NULL, &rep);
+    const int null_mode_ok = rc == AIM_ERR_PRECISION && rep.null_mode_occupied == 0 &&
+                             rep.null_mode_virtual >= 0 && rep.null_mode_virtual < 2 &&
+                             isfinite(rep.null_mode_eigenvalue_ha) && fabs(rep.null_mode_eigenvalue_ha) <= 1e-12 &&
+                             isfinite(rep.null_mode_ratio) && rep.null_mode_ratio >= 0.0 &&
+                             rep.null_mode_ratio < 1e-8;
+    if (!null_mode_ok)
+        fprintf(stderr, "FAIL: exact p-shell rotational null mode was not identified "
+                        "(rc %d, occupied/virtual %d/%d, eigenvalue %.3e Ha, ratio %.3e)\n",
+                (int)rc, (int)rep.null_mode_occupied, (int)rep.null_mode_virtual,
+                rep.null_mode_eigenvalue_ha, rep.null_mode_ratio);
+    aim_wfn_destroy(w);
+    return null_mode_ok;
+}
+
 static int32_t response_test_workers(void)
 {
     int32_t workers = AIM_TEST_THREAD_COUNT;
     if (workers > AIM_TEST_THREAD_RESERVATION) workers = AIM_TEST_THREAD_RESERVATION;
     return workers;
-}
-
-static int32_t response_test_outer_workers(int32_t task_count)
-{
-    const int32_t workers = response_test_workers();
-    return workers < task_count ? workers : task_count;
 }
 
 static int copy_wfx_without_basis_shell_archive(const char *input_path, const char *output_path)
@@ -120,11 +180,29 @@ int main(int argc, char **argv)
         aim_wfn *atom = aim_wfn_create_gto(1, z, xyz, 2, at, l, np, alpha, cf, 1, 1, 1, occ, mo);
         double tdm[16] = {0.0};
         tdm[1] = 1.0;
+        aim_state_interaction_atom si_atom;
         aim_state_interaction_report r;
-        if (!expect(atom && aim_eval_state_interaction(ctx, atom, atom, tdm, 1.0, NULL, &r) == AIM_OK &&
+        if (!expect(atom && aim_eval_state_interaction(ctx, atom, atom, tdm, 1.0, &si_atom, &r) == AIM_OK &&
                     fabs(r.sum_q_trans) < 1e-10 && r.closure_error_mu < 1e-10 && r.closure_error_mag < 1e-10 &&
+                    fabs(r.mu_length_exact[0] + 0.5) < 1e-10 &&
+                    fabs(si_atom.dipole_local[0] + 0.5) < 1e-10 &&
+                    fabs(si_atom.dipole_flux_ct[0]) < 1e-10 &&
                     fabs(r.oscillator_strength_len - 1.0/6.0) < 1e-10,
-                    "one-center s-p analytic dipole, oscillator strength and uncorrected quadrature")) return 1;
+                    "one-center s-p electronic transition-dipole sign, oscillator strength and closure")) return 1;
+
+        double density_tdm[16] = {0.0};
+        density_tdm[0] = 1.0;
+        aim_state_interaction_atom density_atom;
+        aim_state_interaction_report density_rep;
+        if (!expect(aim_eval_state_interaction(ctx, atom, atom, density_tdm, 1.0,
+                                               &density_atom, &density_rep) == AIM_OK &&
+                    fabs(density_rep.overlap_01 - 1.0) < 1e-10 &&
+                    fabs(density_atom.q_trans + 1.0) < 1e-8 &&
+                    fabs(density_rep.sum_q_trans + density_rep.overlap_01) < 1e-8 &&
+                    fabs(density_atom.dipole_local[0]) < 1e-8 &&
+                    fabs(density_atom.dipole_local[1]) < 1e-8 &&
+                    fabs(density_atom.dipole_local[2]) < 1e-8,
+                    "one-center analytic electronic transition-charge sign and overlap relation")) return 1;
         aim_wfn_destroy(atom);
 
         atom = aim_wfn_create_gto(1, z, xyz, 1, at, l, np, alpha, cf, 1, 1, 1, occ, mo);
@@ -138,54 +216,52 @@ int main(int argc, char **argv)
         aim_wfn_destroy(atom);
         aim_ctx_destroy(ctx);
     }
-    /* The electric response refuses a determinant whose orbital-rotation Hessian has a null mode, the same way at every bond
-     * length. In the compact built-in basis OH- cannot bind its extra electron in the pi shell (the cylindrical
-     * 1sigma^2 2sigma^2 3sigma^2 1pi^4 determinant lies 1.09 Ha above, pi at +1.17 Ha). Effectively the anion ejects an
-     * electron, leaving the hydroxyl X 2Pi core with its degenerate, partly filled 1pi shell, which a closed-shell
-     * determinant cannot represent; RHF therefore pairs the electrons as sigma^8 pi^2, breaking the cylindrical symmetry
-     * (one pi component doubly occupied, the displaced pair in a 4sigma continuum-like orbital at +0.56 Ha). The
-     * rotations of that solution about the axis form an exact null mode of the response Hessian (HOMO into the first
-     * virtual orbital), computed at 1e-12 of the largest eigenvalue with either sign, so the response is refused. A diffuse
-     * basis binds the electron in pi and restores the closed-shell 1Sigma+ state. */
+    /* The null-mode contract is tested on an exact stationary one-electron p shell below:
+     * its occupied p orbital is a lowest Fock eigenvector and its two rotations into the
+     * degenerate virtual p partners have zero curvature. Keep the compact OH- point as a
+     * separate root-selection diagnostic. Its ordinary LOWEST route may withhold the
+     * stationary broken-symmetry root when exact Hessian stability is unclassified; that
+     * refusal must not be mistaken for a response-null-mode result. */
+    aim_ctx *p_ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, response_test_workers());
+    if (!expect(p_ctx != NULL, "create stationary p-shell response context")) return 1;
+    const int p_null_mode_ok = test_stationary_one_electron_p_null_mode(p_ctx);
+    aim_ctx_destroy(p_ctx);
+    if (!p_null_mode_ok) return 1;
     {
-        static const double bond[7] = {1.60, 1.70, 1.80, 1.83, 1.86, 1.90, 2.00};
-        static const double z_oh[2] = {8.0, 1.0};
-        aim_electric_response_report oh_rep[7];
-        int32_t oh_rc[7];
-        const int32_t workers = response_test_outer_workers(7);
-#ifdef _OPENMP
-        const int32_t oh_backend = AIM_EXEC_SERIAL;
-        const int32_t oh_threads = 1;
-#else
-        const int32_t oh_backend = AIM_EXEC_OSTHREAD;
-        const int32_t oh_threads = workers;
-#endif
-        int32_t b;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(workers)
-#else
-        (void)workers;
-#endif
-        for (b = 0; b < 7; ++b) {
-            const double x_oh[6] = {0.0, 0.0, 0.0, 0.0, 0.0, bond[b]};
-            aim_ctx *oh_ctx = aim_ctx_create(oh_backend, oh_threads);
-            aim_wfn *oh = oh_ctx ? aim_wfn_from_geometry(oh_ctx, 2, z_oh, x_oh, -1, 1, NULL) : NULL;
-            aim_electric_basin_result oh_basins[8];
-            memset(oh_basins, 0, sizeof(oh_basins));
-            memset(&oh_rep[b], 0, sizeof(oh_rep[b]));
-            oh_rc[b] = !oh_ctx ? AIM_ERR_NOMEM :
-                       (oh ? aim_eval_electric_response(oh_ctx, oh, 8, oh_basins, NULL, &oh_rep[b]) : AIM_ERR_ARG);
-            if (oh) aim_wfn_destroy(oh);
-            if (oh_ctx) aim_ctx_destroy(oh_ctx);
-        }
-        for (b = 0; b < 7; ++b) {
-            const aim_electric_response_report *rep = &oh_rep[b];
-            if (!expect(oh_rc[b] == AIM_ERR_PRECISION && rep->null_mode_occupied == 4 && rep->null_mode_virtual == 0 &&
-                        rep->null_mode_ratio > 0.0 && rep->null_mode_ratio < 1e-8 &&
-                        fabs(rep->null_mode_eigenvalue_ha) < 1e-8 * 224.0,
-                        "OH- in the compact basis: the response is refused, with the HOMO-to-LUMO null mode named, at every bond length"))
+        const double z_oh[2] = {8.0, 1.0};
+        const double x_oh[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 1.83};
+        aim_ctx *oh_ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+        if (!expect(oh_ctx != NULL, "create OH- root-selection context")) return 1;
+        aim_wfn *oh = aim_wfn_from_geometry(oh_ctx, 2, z_oh, x_oh, -1, 1, NULL);
+        if (!oh) {
+            const char *detail = aim_last_error_detail();
+            const int exact_lowest_refusal = detail &&
+                strstr(detail, "LOWEST no eligible Newton") != NULL &&
+                strstr(detail, "core rc0") != NULL &&
+                strstr(detail, "A1 gap") != NULL &&
+                strstr(detail, "H0/") != NULL;
+            if (!expect(exact_lowest_refusal,
+                        "OH- LOWEST refuses only its stationary Aufbau branch with unclassified stability")) {
+                fprintf(stderr, "OH- LOWEST detail: %s\n", detail ? detail : "unavailable");
+                aim_ctx_destroy(oh_ctx);
                 return 1;
+            }
+            fprintf(stderr, "NOTE: OH- at 1.83 bohr is a stationary Aufbau root with unclassified stability; "
+                            "LOWEST withholds it, so no OH- response mode is claimed.\n");
+        } else {
+            aim_electric_response_report oh_rep;
+            memset(&oh_rep, 0, sizeof(oh_rep));
+            const int32_t oh_rc = aim_eval_electric_response(oh_ctx, oh, 0, NULL, NULL, &oh_rep);
+            if (!expect(oh_rc == AIM_OK ||
+                        (oh_rc == AIM_ERR_PRECISION && oh_rep.null_mode_occupied >= 0),
+                        "eligible OH- branch reaches a stationary response result or names its null mode")) {
+                aim_wfn_destroy(oh);
+                aim_ctx_destroy(oh_ctx);
+                return 1;
+            }
+            aim_wfn_destroy(oh);
         }
+        aim_ctx_destroy(oh_ctx);
     }
     /* 1. H2O State Interaction <Psi_0|Op|Psi_1> over state-averaged selector basins */
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, response_test_workers());

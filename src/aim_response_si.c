@@ -2092,12 +2092,27 @@ static int32_t aim_rsp_electric_cphf(
         }
         if (rc == AIM_OK && single) {
             double mcurv = DBL_MAX;
+            double response_scale = 0.0;
+            for (int32_t i = 0; i < no; ++i) {
+                for (int32_t a = no; a < n; ++a) {
+                    response_scale = fmax(response_scale, fabs(eps[a] - eps[i]));
+                }
+            }
             for (int32_t i = 0; i < no; ++i) {
                 for (int32_t a = no; a < n; ++a) {
                     double de = eps[a] - eps[i];
                     if (de < mcurv) mcurv = de;
                     if (de < 0.0) ++(*n_negative_out);
-                    if (!(fabs(de) > 1e-12)) { rc = AIM_ERR_PRECISION; break; }
+                    if (!(fabs(de) > 1e-12)) {
+                        rc = AIM_ERR_PRECISION;
+                        if (null_mode_out) {
+                            null_mode_out->occupied = i;
+                            null_mode_out->virt = a - no;
+                            null_mode_out->eigenvalue = de;
+                            null_mode_out->ratio = response_scale > 0.0 ? fabs(de) / response_scale : 0.0;
+                        }
+                        break;
+                    }
                     size_t row = (size_t)i * (size_t)nv + (size_t)(a - no);
                     for (int b = 0; b < 3; ++b) U[3u * row + (size_t)b] = rhs[3u * row + (size_t)b] / de;
                 }
