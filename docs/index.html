@@ -110,7 +110,7 @@
   <section id="qc-zoo" aria-labelledby="zoo-title">
     <div class="zoo-head"><h2 id="zoo-title">The AIM Zoo</h2><a href="https://ftp.ericcbrown.com/pub/aim/zoo/rolling/">View all QC programs ↗</a></div>
     <p class="section-intro">Verified atomic and molecular examples, organized by the originating quantum chemistry program. Open the interactive scenes, source data, and numerical verification for each case.</p>
-    <div class="zoo-programs">
+    <div class="zoo-programs" id="zoo-programs">
       <a class="program-link" href="https://ftp.ericcbrown.com/pub/aim/zoo/rolling/#chronusq"><strong>ChronusQ <span class="arrow">↗</span></strong><span>H atom, He triplet and O₂ triplet cases</span></a>
       <a class="program-link" href="https://ftp.ericcbrown.com/pub/aim/zoo/rolling/#lsdalton"><strong>LSDalton <span class="arrow">↗</span></strong><span>Water RHF · native wavefunction and AIM energy checks</span></a>
       <a class="program-link" href="https://ftp.ericcbrown.com/pub/aim/latest/zoo/aim/tests/"><strong>Native AIM test Zoo <span class="arrow">↗</span></strong><span>Library benchmark cases and reproduction commands</span></a>
@@ -161,6 +161,36 @@ for(const button of document.querySelectorAll(".specimen")) button.addEventListe
   get("plot-image").src=item.plot; get("plot-image").alt=item.plotAlt; get("plot-link").href=item.plot;
   get("plot-caption").textContent=item.plotCaption;
 });
+async function refreshZooPrograms(){
+  const root="https://ftp.ericcbrown.com/pub/aim/zoo/rolling/";
+  const manifest=await fetch(root+"SHA256SUMS",{cache:"no-store"});
+  if(!manifest.ok) return;
+  const match=(await manifest.text()).match(/^([a-f0-9]{64})  catalog\.json$/m);
+  if(!match) return;
+  const integrity="sha256-"+btoa(String.fromCharCode(...match[1].match(/../g).map(x=>parseInt(x,16))));
+  const response=await fetch(root+"catalog.json",{integrity,cache:"no-store"});
+  if(!response.ok) return;
+  const catalog=await response.json();
+  if(catalog.schema!=="aim.rolling-zoo.v1"||!Array.isArray(catalog.entries)) return;
+  const hosts=new Map();
+  for(const entry of catalog.entries){
+    if(entry.status!=="verified"||typeof entry.host!=="string"||!/^[a-z0-9][a-z0-9-]*$/.test(entry.host)||typeof entry.case_id!=="string") continue;
+    if(!hosts.has(entry.host)) hosts.set(entry.host,new Set());
+    hosts.get(entry.host).add(entry.case_id);
+  }
+  if(!hosts.size) return;
+  const display={chronusq:"ChronusQ",lsdalton:"LSDalton",dalton:"Dalton",dirac:"DIRAC",madness:"MADNESS",pyscf:"PySCF"};
+  const grid=get("zoo-programs"), nativeLink=grid.lastElementChild;
+  const cards=[...hosts].sort(([a],[b])=>a.localeCompare(b)).map(([host,cases])=>{
+    const link=document.createElement("a"); link.className="program-link"; link.href=root+"#"+host;
+    const title=document.createElement("strong"); title.textContent=display[host]||host;
+    const arrow=document.createElement("span");arrow.className="arrow";arrow.setAttribute("aria-hidden","true");arrow.textContent=" ↗";title.append(arrow);
+    const description=document.createElement("span");description.textContent=`${cases.size} verified ${cases.size===1?"case":"cases"} · explore results and scenes`;
+    link.append(title,description);return link;
+  });
+  grid.replaceChildren(...cards,nativeLink);
+}
+refreshZooPrograms().catch(()=>{});
 </script>
 </body>
 </html>
