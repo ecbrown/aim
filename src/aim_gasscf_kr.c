@@ -4588,6 +4588,92 @@ static double aim_kr_real_triple(
     return left_re * hr + left_im * hi;
 }
 
+static int32_t aim_kr_ci_frame_normalization_energy_bound(
+    int32_t dimension,
+    int32_t n_states,
+    const double *hamiltonian_re,
+    const double *hamiltonian_im,
+    const double *ci_re,
+    const double *ci_im,
+    const double *weights,
+    double *bound_out)
+{
+    if (dimension < 1 || n_states < 1 || n_states > dimension || !hamiltonian_re ||
+        !hamiltonian_im || !ci_re || !ci_im || !weights || !bound_out ||
+        (size_t)dimension > SIZE_MAX / (size_t)dimension / sizeof(double) ||
+        (size_t)dimension > SIZE_MAX / (size_t)n_states / sizeof(double)) return AIM_ERR_ARG;
+    const size_t nd = (size_t)dimension, nr = (size_t)n_states, nd2 = nd * nd, nvec = nd * nr;
+    if (!aim_kr_complex_arrays_finite(nd2, hamiltonian_re, hamiltonian_im) ||
+        !aim_kr_complex_arrays_finite(nvec, ci_re, ci_im)) return AIM_ERR_PRECISION;
+
+    const double dot_count_eps = (32.0 * (double)dimension + 16.0) * DBL_EPSILON;
+    if (!isfinite(dot_count_eps) || dot_count_eps >= 0.5) return AIM_ERR_PRECISION;
+    const double dot_gamma = nextafter(dot_count_eps / (1.0 - dot_count_eps), INFINITY);
+    double eta = 0.0, weight_l1 = 0.0, hamiltonian_l1 = 0.0;
+    for (int32_t root = 0; root < n_states; ++root) {
+        if (!isfinite(weights[root])) return AIM_ERR_ARG;
+        weight_l1 = aim_kr_positive_upper_add(weight_l1, fabs(weights[root]));
+    }
+    for (size_t ix = 0u; ix < nd2; ++ix)
+        hamiltonian_l1 = aim_kr_positive_upper_add(
+            hamiltonian_l1,
+            aim_kr_positive_upper_add(fabs(hamiltonian_re[ix]), fabs(hamiltonian_im[ix])));
+
+    /* The max absolute row sum of the Hermitian Gram defect bounds its
+     * spectral norm. Add a dot-product error estimate before using it as eta. */
+    for (int32_t left = 0; left < n_states; ++left) {
+        double row_sum = 0.0;
+        for (int32_t right = 0; right < n_states; ++right) {
+            double sum_re = 0.0, correction_re = 0.0;
+            double sum_im = 0.0, correction_im = 0.0;
+            double product_scale = 0.0;
+            for (int32_t det = 0; det < dimension; ++det) {
+                const size_t li = (size_t)det * nr + (size_t)left;
+                const size_t ri = (size_t)det * nr + (size_t)right;
+                const double ar = ci_re[li], ai = ci_im[li];
+                const double br = ci_re[ri], bi = ci_im[ri];
+                aim_kr_compensated_add(ar * br + ai * bi, &sum_re, &correction_re);
+                aim_kr_compensated_add(ar * bi - ai * br, &sum_im, &correction_im);
+                const double a_l1 = aim_kr_positive_upper_add(fabs(ar), fabs(ai));
+                const double b_l1 = aim_kr_positive_upper_add(fabs(br), fabs(bi));
+                product_scale = aim_kr_positive_upper_add(
+                    product_scale, aim_kr_positive_upper_product(a_l1, b_l1));
+            }
+            sum_re += correction_re;
+            sum_im += correction_im;
+            const double target_re = left == right ? 1.0 : 0.0;
+            const double entry_defect = aim_kr_positive_upper_add(
+                fabs(sum_re - target_re), fabs(sum_im));
+            const double dot_error = aim_kr_positive_upper_add(
+                aim_kr_positive_upper_product(dot_gamma, product_scale),
+                aim_kr_positive_upper_product(
+                    32.0 * DBL_TRUE_MIN, 1.0 + (double)dimension));
+            const double residual_error = aim_kr_positive_upper_product(
+                16.0 * DBL_EPSILON,
+                aim_kr_positive_upper_add(aim_kr_positive_upper_add(fabs(sum_re), fabs(sum_im)), target_re));
+            row_sum = aim_kr_positive_upper_add(
+                row_sum, aim_kr_positive_upper_add(entry_defect,
+                    aim_kr_positive_upper_add(dot_error, residual_error)));
+        }
+        if (row_sum > eta) eta = row_sum;
+    }
+    if (!isfinite(eta) || eta >= 1.0 || !isfinite(weight_l1) || !isfinite(hamiltonian_l1))
+        return AIM_ERR_PRECISION;
+
+    const double sqrt_lower = nextafter(sqrt(1.0 - eta), 0.0);
+    const double denominator = nextafter(1.0 + sqrt_lower, 0.0);
+    const double sqrt_upper = nextafter(sqrt(1.0 + eta), INFINITY);
+    if (!(denominator > 0.0) || !isfinite(sqrt_upper)) return AIM_ERR_PRECISION;
+    const double polar_distance = nextafter(eta / denominator, INFINITY);
+    const double frame_factor = aim_kr_positive_upper_add(1.0, sqrt_upper);
+    const double bound = aim_kr_positive_upper_product(
+        aim_kr_positive_upper_product(weight_l1, hamiltonian_l1),
+        aim_kr_positive_upper_product(frame_factor, polar_distance));
+    if (!isfinite(bound)) return AIM_ERR_PRECISION;
+    *bound_out = bound;
+    return AIM_OK;
+}
+
 static int32_t aim_kr_ci_hamiltonian_build_roundoff_bound(
     int32_t n_spinors,
     int32_t n_electrons,
@@ -4608,9 +4694,8 @@ static int32_t aim_kr_ci_hamiltonian_build_roundoff_bound(
     const size_t nd2 = nd * nd, nvec = nd * nr;
     if (!aim_all_finite(term_abs_l1, nd2) || !aim_kr_complex_arrays_finite(nvec, ci_re, ci_im))
         return AIM_ERR_PRECISION;
-    double term_count = (double)n_electrons * (double)n_spinors +
-        (double)n_electrons * (double)(n_electrons > 0 ? n_electrons - 1 : 0) *
-        (double)n_spinors * (double)n_spinors;
+    const double term_count = (double)n_electrons +
+        2.0 * (double)n_electrons * (double)(n_electrons > 0 ? n_electrons - 1 : 0);
     const double count_eps = term_count * DBL_EPSILON;
     if (!isfinite(count_eps) || count_eps >= 0.5) return AIM_ERR_PRECISION;
     const double gamma = nextafter(count_eps / (1.0 - count_eps), INFINITY);
@@ -4698,11 +4783,13 @@ static int32_t aim_kr_ci_orbital_transform_roundoff_bound(
             if (value > max_g_l1) max_g_l1 = value;
         }
 
-    /* Each one-body element is formed by two length-n complex contractions;
-     * the two-body transform applies four such index contractions. The column
-     * L1 powers bound their uncancelled product sums for this actual unitary. */
-    const double h_count_eps = 16.0 * (double)n_spinors * DBL_EPSILON;
-    const double g_count_eps = 32.0 * (double)n_spinors * DBL_EPSILON;
+    /* Bound only roundoff in transforming the represented source h/g by this
+     * stored finite unitary. This does not estimate error relative to the
+     * original AO operator or replace the actual trial-energy check below.
+     * The implemented one-body transform directly contracts n^2 terms; the
+     * four sequential two-body index transforms each contract n terms. */
+    const double h_count_eps = ((double)n_spinors * (double)n_spinors + 8.0) * DBL_EPSILON;
+    const double g_count_eps = (4.0 * (double)n_spinors + 16.0) * DBL_EPSILON;
     if (h_count_eps >= 0.5 || g_count_eps >= 0.5) return AIM_ERR_PRECISION;
     const double h_gamma = nextafter(h_count_eps / (1.0 - h_count_eps), INFINITY);
     const double g_gamma = nextafter(g_count_eps / (1.0 - g_count_eps), INFINITY);
@@ -4710,9 +4797,9 @@ static int32_t aim_kr_ci_orbital_transform_roundoff_bound(
     const double column_l1_fourth = nextafter(column_l1_square * column_l1_square, INFINITY);
     const double h_transform_error = nextafter(h_gamma * column_l1_square * max_h_l1, INFINITY);
     const double g_transform_error = nextafter(g_gamma * column_l1_fourth * max_g_l1, INFINITY);
-    const double one_body_terms = (double)n_electrons * (double)n_spinors;
-    const double two_body_terms = (double)n_electrons *
-        (double)(n_electrons > 0 ? n_electrons - 1 : 0) * (double)n_spinors * (double)n_spinors;
+    const double one_body_terms = (double)n_electrons;
+    const double two_body_terms = 2.0 * (double)n_electrons *
+        (double)(n_electrons > 0 ? n_electrons - 1 : 0);
     const double h_entry_error = aim_kr_positive_upper_add(
         aim_kr_positive_upper_product(one_body_terms, h_transform_error),
         aim_kr_positive_upper_product(0.25 * two_body_terms, g_transform_error));
@@ -4774,47 +4861,19 @@ int32_t aim_gasscf_kr_ci_energy_change(
 
     double delta = 0.0, delta_correction = 0.0;
     double input_scale = 0.0, input_scale_correction = 0.0;
-    double normalization_scale = 0.0, normalization_correction = 0.0;
-    double base_hamiltonian_l1 = 0.0, base_hamiltonian_correction = 0.0;
-    double trial_hamiltonian_l1 = 0.0, trial_hamiltonian_correction = 0.0;
-    for (size_t ix = 0u; ix < nd2; ++ix) {
-        aim_kr_compensated_add(aim_kr_positive_upper_add(
-                                   fabs(hamiltonian_base_re[ix]), fabs(hamiltonian_base_im[ix])),
-                               &base_hamiltonian_l1, &base_hamiltonian_correction);
-        aim_kr_compensated_add(aim_kr_positive_upper_add(
-                                   fabs(hamiltonian_trial_re[ix]), fabs(hamiltonian_trial_im[ix])),
-                               &trial_hamiltonian_l1, &trial_hamiltonian_correction);
-    }
-    base_hamiltonian_l1 = aim_kr_positive_upper_add(base_hamiltonian_l1, fabs(base_hamiltonian_correction));
-    trial_hamiltonian_l1 = aim_kr_positive_upper_add(trial_hamiltonian_l1, fabs(trial_hamiltonian_correction));
+    double base_normalization_bound = 0.0, trial_normalization_bound = 0.0;
+    int32_t rc = aim_kr_ci_frame_normalization_energy_bound(
+        dimension, n_states, hamiltonian_base_re, hamiltonian_base_im,
+        ci_base_re, ci_base_im, weights, &base_normalization_bound);
+    if (rc == AIM_OK)
+        rc = aim_kr_ci_frame_normalization_energy_bound(
+            dimension, n_states, hamiltonian_trial_re, hamiltonian_trial_im,
+            ci_trial_re, ci_trial_im, weights, &trial_normalization_bound);
+    if (rc != AIM_OK) return rc;
+
     for (int32_t root = 0; root < n_states; ++root) {
         const double weight = weights[root];
         const double weight_abs = fabs(weight);
-        double base_norm2 = 0.0, base_norm2_correction = 0.0;
-        double trial_norm2 = 0.0, trial_norm2_correction = 0.0;
-        for (int32_t i = 0; i < dimension; ++i) {
-            const size_t ix = (size_t)i * nr + (size_t)root;
-            const double c0r = ci_base_re[ix], c0i = ci_base_im[ix];
-            const double c1r = ci_trial_re[ix], c1i = ci_trial_im[ix];
-            aim_kr_compensated_add(c0r * c0r + c0i * c0i, &base_norm2, &base_norm2_correction);
-            aim_kr_compensated_add(c1r * c1r + c1i * c1i, &trial_norm2, &trial_norm2_correction);
-        }
-        base_norm2 += base_norm2_correction;
-        trial_norm2 += trial_norm2_correction;
-        if (!isfinite(base_norm2) || !isfinite(trial_norm2)) return AIM_ERR_PRECISION;
-
-        /* Include the full base/trial operator scale and actual CI norm defects.
-         * This bounds cancellation in delta-H and the energy effect of a finite
-         * Stiefel-normalization defect, rather than scaling error by delta-H alone. */
-        const double base_norm_defect = fabs(base_norm2 - 1.0);
-        const double trial_norm_defect = fabs(trial_norm2 - 1.0);
-        const double norm_matrix_scale = aim_kr_positive_upper_product(
-            weight_abs,
-            aim_kr_positive_upper_add(
-                aim_kr_positive_upper_product(base_hamiltonian_l1, base_norm_defect),
-                aim_kr_positive_upper_product(trial_hamiltonian_l1, trial_norm_defect)));
-        aim_kr_compensated_add(norm_matrix_scale, &normalization_scale, &normalization_correction);
-
         for (int32_t i = 0; i < dimension; ++i) {
             const size_t ci = (size_t)i * nr + (size_t)root;
             const double c0ir = ci_base_re[ci], c0ii = ci_base_im[ci];
@@ -4868,12 +4927,12 @@ int32_t aim_gasscf_kr_ci_energy_change(
     }
     delta += delta_correction;
     input_scale = aim_kr_positive_upper_add(input_scale, fabs(input_scale_correction));
-    normalization_scale = aim_kr_positive_upper_add(normalization_scale, fabs(normalization_correction));
     const double operation_count = 1.0 + (double)nd2 * (double)nr;
-    const double roundoff_bound = aim_kr_positive_upper_add(
-        aim_kr_positive_upper_product(
-            64.0 * DBL_EPSILON, aim_kr_positive_upper_add(input_scale, normalization_scale)),
+    const double arithmetic_bound = aim_kr_positive_upper_add(
+        aim_kr_positive_upper_product(64.0 * DBL_EPSILON, input_scale),
         aim_kr_positive_upper_product(64.0 * DBL_TRUE_MIN, operation_count));
+    const double roundoff_bound = aim_kr_positive_upper_add(
+        arithmetic_bound, aim_kr_positive_upper_add(base_normalization_bound, trial_normalization_bound));
     if (!isfinite(delta) || !isfinite(roundoff_bound)) return AIM_ERR_PRECISION;
     *delta_energy_out = delta;
     *roundoff_bound_out = roundoff_bound;
@@ -6048,6 +6107,15 @@ static int32_t aim_kr_solve_operator_group_impl(
         }
         const int zero_root_correction_only = gradient_norm <= grad_tol && current_residual <= residual_tol &&
                                               current_zero_residual > residual_tol;
+        if (zero_root_correction_only) {
+            /* This branch repairs only omitted zero-weight eigen-residuals.
+             * Discard any numerically small weighted Newton proposal so the
+             * positive-root projector and orbital Hamiltonian stay fixed. */
+            if (n_orbital > 0)
+                memset(orbital_step, 0, (size_t)n_orbital * sizeof(double));
+            memset(ci_step_re, 0, nvec * sizeof(double));
+            memset(ci_step_im, 0, nvec * sizeof(double));
+        }
         if (!(predicted_reduction > model_report.roundoff_bound) && !zero_root_correction_only) {
             AIM_KR_JOINT_DIAG("stage=solver_no_positive_reduction iteration=%d gradient=%.17g "
                               "gradient_tol=%.17g prediction=%.17g model_roundoff=%.17g "
@@ -6079,7 +6147,9 @@ static int32_t aim_kr_solve_operator_group_impl(
         /* Zero-weight roots do not enter the weighted objective Hessian.
          * Their exact linearized eigen-equations form a dependent CP block:
          * back-substitute against this same orbital/bundle proposal before
-         * the single Stiefel retraction and exact transformed trial check. */
+         * the single Stiefel retraction. The reported quadratic prediction is
+         * scoped to the weighted tangent; the full retracted trial is gated
+         * below by its independently evaluated stable energy delta/residual. */
         double zero_linear_residual = 0.0;
         rc = aim_gasscf_kr_operator_direction(
             n_spinors, spinor_time_reverse_partner, spinor_time_reverse_phase_re,
@@ -6128,20 +6198,34 @@ static int32_t aim_kr_solve_operator_group_impl(
                     generator_im[ix] += scaled_step * orbital_space_basis_im[offset + ix];
                 }
             }
-            rc = aim_gasscf_kr_orbital_retract_transform(
-                n_spinors, spinor_time_reverse_partner, spinor_time_reverse_phase_re,
-                spinor_time_reverse_phase_im, generator_re, generator_im,
-                current_h_re, current_h_im, current_g_re, current_g_im, numerical_tol,
-                unitary_step_re, unitary_step_im, trial_h_re, trial_h_im, trial_g_re, trial_g_im);
-            if (rc != AIM_OK) {
-                if (rc == AIM_ERR_PRECISION || rc == AIM_ERR_CONVERGE) { ++report_out->rejected_trials; continue; }
-                goto solve_done;
-            }
-            if (aim_kr_group_commutator_defect(n_spinors, group->n_elements,
-                                                group->matrix_re, group->matrix_im,
-                                                unitary_step_re, unitary_step_im) > numerical_tol * 16.0) {
-                ++report_out->rejected_trials;
-                continue;
+            if (zero_root_correction_only) {
+                memset(unitary_step_re, 0, n2 * sizeof(double));
+                memset(unitary_step_im, 0, n2 * sizeof(double));
+                for (int32_t i = 0; i < n_spinors; ++i)
+                    unitary_step_re[aim_kr_i2(ns, (size_t)i, (size_t)i)] = 1.0;
+                memcpy(trial_h_re, current_h_re, n2 * sizeof(double));
+                memcpy(trial_h_im, current_h_im, n2 * sizeof(double));
+                memcpy(trial_g_re, current_g_re, n4 * sizeof(double));
+                memcpy(trial_g_im, current_g_im, n4 * sizeof(double));
+                memcpy(trial_hamiltonian_re, hamiltonian_re, nd2 * sizeof(double));
+                memcpy(trial_hamiltonian_im, hamiltonian_im, nd2 * sizeof(double));
+                memcpy(trial_hamiltonian_term_abs_l1, hamiltonian_term_abs_l1, nd2 * sizeof(double));
+            } else {
+                rc = aim_gasscf_kr_orbital_retract_transform(
+                    n_spinors, spinor_time_reverse_partner, spinor_time_reverse_phase_re,
+                    spinor_time_reverse_phase_im, generator_re, generator_im,
+                    current_h_re, current_h_im, current_g_re, current_g_im, numerical_tol,
+                    unitary_step_re, unitary_step_im, trial_h_re, trial_h_im, trial_g_re, trial_g_im);
+                if (rc != AIM_OK) {
+                    if (rc == AIM_ERR_PRECISION || rc == AIM_ERR_CONVERGE) { ++report_out->rejected_trials; continue; }
+                    goto solve_done;
+                }
+                if (aim_kr_group_commutator_defect(n_spinors, group->n_elements,
+                                                    group->matrix_re, group->matrix_im,
+                                                    unitary_step_re, unitary_step_im) > numerical_tol * 16.0) {
+                    ++report_out->rejected_trials;
+                    continue;
+                }
             }
             rc = aim_gasscf_kr_ci_stiefel_retract(
                 n_determinants, spec->n_states, time_reversal_square, det_partner, det_phase_re, det_phase_im,
@@ -6151,13 +6235,15 @@ static int32_t aim_kr_solve_operator_group_impl(
                 ++report_out->rejected_trials;
                 continue;
             }
-            rc = aim_kr_ci_build_hamiltonian_impl(
-                n_spinors, n_determinants, determinants, trial_h_re, trial_h_im,
-                trial_g_re, trial_g_im, numerical_tol, trial_hamiltonian_re, trial_hamiltonian_im,
-                trial_hamiltonian_term_abs_l1);
-            if (rc != AIM_OK) {
-                ++report_out->rejected_trials;
-                continue;
+            if (!zero_root_correction_only) {
+                rc = aim_kr_ci_build_hamiltonian_impl(
+                    n_spinors, n_determinants, determinants, trial_h_re, trial_h_im,
+                    trial_g_re, trial_g_im, numerical_tol, trial_hamiltonian_re, trial_hamiltonian_im,
+                    trial_hamiltonian_term_abs_l1);
+                if (rc != AIM_OK) {
+                    ++report_out->rejected_trials;
+                    continue;
+                }
             }
             if (aim_kr_group_hamiltonian_defect(n_determinants, group->n_elements,
                                                 det_group_re, det_group_im,
@@ -6188,16 +6274,16 @@ static int32_t aim_kr_solve_operator_group_impl(
                 trial_ci_re, trial_ci_im, weights, &trial_energy_change, &trial_energy_roundoff);
             double base_build_roundoff = 0.0, trial_build_roundoff = 0.0;
             double trial_transform_roundoff = 0.0;
-            if (rc == AIM_OK)
+            if (rc == AIM_OK && !zero_root_correction_only)
                 rc = aim_kr_ci_hamiltonian_build_roundoff_bound(
                     n_spinors, spec->n_electrons, n_determinants, spec->n_states,
                     hamiltonian_term_abs_l1, ci_re, ci_im, weights, &base_build_roundoff);
-            if (rc == AIM_OK)
+            if (rc == AIM_OK && !zero_root_correction_only)
                 rc = aim_kr_ci_hamiltonian_build_roundoff_bound(
                     n_spinors, spec->n_electrons, n_determinants, spec->n_states,
                     trial_hamiltonian_term_abs_l1, trial_ci_re, trial_ci_im,
                     weights, &trial_build_roundoff);
-            if (rc == AIM_OK)
+            if (rc == AIM_OK && !zero_root_correction_only)
                 rc = aim_kr_ci_orbital_transform_roundoff_bound(
                     n_spinors, spec->n_electrons, n_determinants, spec->n_states,
                     current_h_re, current_h_im, current_g_re, current_g_im,
@@ -6212,7 +6298,10 @@ static int32_t aim_kr_solve_operator_group_impl(
                 if (!isfinite(trial_energy_roundoff)) rc = AIM_ERR_PRECISION;
             }
             double scaled_prediction = NAN, scaled_prediction_roundoff = INFINITY;
-            if (rc == AIM_OK)
+            if (rc == AIM_OK && zero_root_correction_only) {
+                scaled_prediction = 0.0;
+                scaled_prediction_roundoff = 0.0;
+            } else if (rc == AIM_OK)
                 rc = aim_gasscf_kr_model_scaled_prediction(
                     model_report.linear_term, model_report.quadratic_term,
                     model_report.roundoff_bound, alpha,
@@ -6241,7 +6330,7 @@ static int32_t aim_kr_solve_operator_group_impl(
                               "raw_difference=%.17g stable_delta=%.17g delta_bound=%.17g "
                               "base_build_bound=%.17g trial_build_bound=%.17g transform_bound=%.17g "
                               "reduction=%.17g model_prediction=%.17g model_bound=%.17g "
-                              "rho=%.17g rho_lower=%.17g zero_only=%d\n",
+                              "model_scope=weighted_tangent rho=%.17g rho_lower=%.17g zero_only=%d\n",
                               iteration, backtrack, alpha, current_energy - trial_electronic_energy,
                               trial_energy_change, trial_energy_roundoff, base_build_roundoff,
                               trial_build_roundoff, trial_transform_roundoff, actual_reduction,
@@ -6252,18 +6341,20 @@ static int32_t aim_kr_solve_operator_group_impl(
                 ++report_out->rejected_trials;
                 continue;
             }
-            aim_kr_matrix_multiply(n_spinors, unitary_total_re, unitary_total_im,
-                                   unitary_step_re, unitary_step_im,
-                                   unitary_next_re, unitary_next_im);
-            memcpy(unitary_total_re, unitary_next_re, n2 * sizeof(double));
-            memcpy(unitary_total_im, unitary_next_im, n2 * sizeof(double));
-            memcpy(current_h_re, trial_h_re, n2 * sizeof(double));
-            memcpy(current_h_im, trial_h_im, n2 * sizeof(double));
-            memcpy(current_g_re, trial_g_re, n4 * sizeof(double));
-            memcpy(current_g_im, trial_g_im, n4 * sizeof(double));
-            memcpy(hamiltonian_re, trial_hamiltonian_re, nd2 * sizeof(double));
-            memcpy(hamiltonian_im, trial_hamiltonian_im, nd2 * sizeof(double));
-            memcpy(hamiltonian_term_abs_l1, trial_hamiltonian_term_abs_l1, nd2 * sizeof(double));
+            if (!zero_root_correction_only) {
+                aim_kr_matrix_multiply(n_spinors, unitary_total_re, unitary_total_im,
+                                       unitary_step_re, unitary_step_im,
+                                       unitary_next_re, unitary_next_im);
+                memcpy(unitary_total_re, unitary_next_re, n2 * sizeof(double));
+                memcpy(unitary_total_im, unitary_next_im, n2 * sizeof(double));
+                memcpy(current_h_re, trial_h_re, n2 * sizeof(double));
+                memcpy(current_h_im, trial_h_im, n2 * sizeof(double));
+                memcpy(current_g_re, trial_g_re, n4 * sizeof(double));
+                memcpy(current_g_im, trial_g_im, n4 * sizeof(double));
+                memcpy(hamiltonian_re, trial_hamiltonian_re, nd2 * sizeof(double));
+                memcpy(hamiltonian_im, trial_hamiltonian_im, nd2 * sizeof(double));
+                memcpy(hamiltonian_term_abs_l1, trial_hamiltonian_term_abs_l1, nd2 * sizeof(double));
+            }
             memcpy(ci_re, trial_ci_re, nvec * sizeof(double));
             memcpy(ci_im, trial_ci_im, nvec * sizeof(double));
             current_energy = trial_electronic_energy;

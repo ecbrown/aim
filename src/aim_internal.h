@@ -3407,6 +3407,9 @@ AIM_INTERNAL int32_t aim_gasscf_kr_ci_build_hamiltonian(
     double tolerance,
     double *hamiltonian_re_out,
     double *hamiltonian_im_out);
+/* Factored finite weighted CI delta. The reported absolute bound includes
+ * arithmetic on represented H/C inputs and the full Gram-defect correction
+ * to the nearby polar-orthonormal Stiefel frames. */
 AIM_INTERNAL int32_t aim_gasscf_kr_ci_energy_change(
     int32_t dimension,
     int32_t n_states,
@@ -3633,9 +3636,9 @@ AIM_INTERNAL int32_t aim_gasscf_kr_ci_zero_weight_cp(
     double *zero_response_im_out,
     double *linearized_residual_max_out);
 typedef struct aim_gasscf_kr_model_report {
-    double linear_term; /* gradient dot full Newton step */
-    double quadratic_term; /* one half step dot Hessian times step */
-    double roundoff_bound; /* absolute bound for the finite quadratic model arithmetic */
+    double linear_term; /* gradient dot weighted orbital/CI Newton proposal */
+    double quadratic_term; /* one half proposal dot weighted Hessian times proposal */
+    double roundoff_bound; /* arithmetic bound for this weighted tangent model */
 } aim_gasscf_kr_model_report;
 AIM_INTERNAL int32_t aim_gasscf_kr_model_scaled_prediction(
     double linear_term,

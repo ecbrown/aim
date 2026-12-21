@@ -79,6 +79,41 @@ static int check_stable_trial_energy_change(void)
                      "factored complex weighted CI change matches an independent long-double contraction");
     }
 
+    {
+        const double h_re[1] = {-1.0}, h_im[1] = {0.0};
+        const double c0_re[1] = {1.0}, c0_im[1] = {0.0};
+        const double c1_re[1] = {1.0 + 0x1p-34}, c1_im[1] = {0.0};
+        const double w[1] = {1.0};
+        double norm_delta = NAN, norm_bound = NAN;
+        const int32_t norm_rc = aim_gasscf_kr_ci_energy_change(
+            1, 1, h_re, h_im, h_re, h_im, c0_re, c0_im, c1_re, c1_im,
+            w, &norm_delta, &norm_bound);
+        ok &= expect(norm_rc == AIM_OK && norm_delta < 0.0 && -norm_delta <= norm_bound,
+                     "full-H normalization bound covers a small one-column norm defect");
+    }
+
+    {
+        const double h_re[4] = {0.0, -1.0, -1.0, 0.0};
+        const double h_im[4] = {0.0, 0.0, 0.0, 0.0};
+        const double c0_re[4] = {1.0, 0.0, 0.0, 1.0};
+        const double c0_im[4] = {0.0, 0.0, 0.0, 0.0};
+        const double overlap = 0x1p-34;
+        const double c1_re[4] = {1.0, overlap, 0.0, sqrt(1.0 - overlap * overlap)};
+        const double c1_im[4] = {0.0, 0.0, 0.0, 0.0};
+        const double w[2] = {0.5, 0.5};
+        double gram_delta = NAN, gram_bound = NAN;
+        const int32_t gram_rc = aim_gasscf_kr_ci_energy_change(
+            2, 2, h_re, h_im, h_re, h_im, c0_re, c0_im, c1_re, c1_im,
+            w, &gram_delta, &gram_bound);
+        const long double expected_gram_delta = -(long double)overlap *
+            sqrtl(1.0L - (long double)overlap * (long double)overlap);
+        ok &= expect(gram_rc == AIM_OK && gram_delta < 0.0 &&
+                         fabsl((long double)gram_delta - expected_gram_delta) <=
+                             2.0L * (long double)gram_bound &&
+                         -gram_delta <= gram_bound,
+                     "full Stiefel Gram bound covers the off-diagonal overlap energy counterexample");
+    }
+
     double scaled = NAN, scaled_bound = NAN;
     const int32_t scaled_rc = aim_gasscf_kr_model_scaled_prediction(
         -2.0, 0.75, 1e-15, 0.25, &scaled, &scaled_bound);
