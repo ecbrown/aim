@@ -2076,6 +2076,12 @@ AIM_INTERNAL int32_t aim_wfx_4c_density_eval_current_div(
     const double xyz_bohr[3],
     double j_out[3],
     double *div_j_out);
+/* The prepared field may set all_s only after checking every primitive's three Cartesian powers. */
+AIM_INTERNAL int32_t aim_eval_logdensity_ext(
+    const aim_wfn *wfn, const int32_t *group, const int32_t *lead, int32_t n_group,
+    const int32_t *orbital_offsets, const aim_logdensity_term *orbital_terms, int32_t all_s,
+    int32_t n_extra_edf, const aim_edf_term *extra_edf, const double *xyz,
+    double *scratch, double *ln_rho, double g[3]);
 AIM_INTERNAL int32_t aim_eval_logdensity(
     const aim_wfn *wfn,
     const int32_t *group,

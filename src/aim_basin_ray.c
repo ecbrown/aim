@@ -255,11 +255,11 @@ static inline void aim_cartesian_factor(int n, double alpha, double d, double *v
     *dv = (double)n * pm - 2.0 * alpha * d * *v;
 }
 
-static int32_t aim_eval_logdensity_ext(const aim_wfn *wfn, const int32_t *group, const int32_t *lead,
-                                       int32_t n_group, const int32_t *orbital_offsets,
-                                       const aim_logdensity_term *orbital_terms,
-                                       int32_t n_extra_edf, const aim_edf_term *extra_edf,
-                                       const double *x, double *scratch, double *ln_rho, double g[3])
+AIM_INTERNAL int32_t aim_eval_logdensity_ext(
+    const aim_wfn *wfn, const int32_t *group, const int32_t *lead, int32_t n_group,
+    const int32_t *orbital_offsets, const aim_logdensity_term *orbital_terms, int32_t all_s,
+    int32_t n_extra_edf, const aim_edf_term *extra_edf, const double *x,
+    double *scratch, double *ln_rho, double g[3])
 {
     int32_t nao = wfn->nao;
     double shift = 1e300;
@@ -310,6 +310,15 @@ static int32_t aim_eval_logdensity_ext(const aim_wfn *wfn, const int32_t *group,
             if (decay == 0.0) continue;
             double d[3] = {x[0] - t->center[0], x[1] - t->center[1], x[2] - t->center[2]};
             double v[3], dv[3], e = t->weight * decay;
+            if (all_s) {
+                /* v = 1 for each axis. Retain the Cartesian derivative's subtraction
+                 * (including signed zero) and the original product and sum order. */
+                a0 += e;
+                a1 += e * (0.0 - 2.0 * t->alpha * d[0]);
+                a2 += e * (0.0 - 2.0 * t->alpha * d[1]);
+                a3 += e * (0.0 - 2.0 * t->alpha * d[2]);
+                continue;
+            }
             for (int k = 0; k < 3; ++k) aim_cartesian_factor(t->exp_xyz[k], t->alpha, d[k], &v[k], &dv[k]);
             a0 += e * v[0] * v[1] * v[2];
             a1 += e * dv[0] * v[1] * v[2];
@@ -433,7 +442,7 @@ AIM_INTERNAL int32_t aim_eval_logdensity(const aim_wfn *wfn, const int32_t *grou
                                          double *scratch, double *ln_rho, double g[3])
 {
     return aim_eval_logdensity_ext(wfn, group, lead, n_group, orbital_offsets, orbital_terms,
-                                   0, NULL, x, scratch, ln_rho, g);
+                                   0, 0, NULL, x, scratch, ln_rho, g);
 }
 
 /* In a shared Gaussian group map, lead[k] is the representative primitive used to set the common log-density scale.
@@ -479,6 +488,7 @@ typedef struct aim_wfn_field {
     int32_t         *group; /* [n_terms]: the distinct (centre, exponent) of each term */
     int32_t         *lead;  /* [n_group]: one term of each */
     int32_t          n_group;
+    int32_t          all_s;
     int32_t         *orbital_offsets;
     aim_logdensity_term *orbital_terms;
     aim_edf_term    *ecp_core_terms;
@@ -488,13 +498,8 @@ typedef struct aim_wfn_field {
 static void aim_wfn_log_density(const void *user, const double x[3], double *scratch, double *ln_rho, double g[3])
 {
     const aim_wfn_field *u = (const aim_wfn_field *)user;
-    if (u->n_ecp_core == 0) {
-        (void)aim_eval_logdensity(u->wfn, u->group, u->lead, u->n_group, u->orbital_offsets, u->orbital_terms,
-                                  x, scratch, ln_rho, g);
-        return;
-    }
-    aim_eval_logdensity_ext(u->wfn, u->group, u->lead, u->n_group, u->orbital_offsets, u->orbital_terms,
-                              u->n_ecp_core, u->ecp_core_terms, x, scratch, ln_rho, g);
+    (void)aim_eval_logdensity_ext(u->wfn, u->group, u->lead, u->n_group, u->orbital_offsets, u->orbital_terms,
+                                  u->all_s, u->n_ecp_core, u->ecp_core_terms, x, scratch, ln_rho, g);
 }
 
 static int32_t aim_wfn_log_hessian(const void *user, const double x[3], double *scratch, double H[9])
@@ -654,8 +659,10 @@ static int32_t aim_wfn_basin_field(const aim_wfn *wfn, int32_t a_idx, int32_t co
     if (!u->group) return AIM_ERR_NOMEM;
     u->lead = u->group + (n_terms > 0 ? n_terms : 1);
     u->n_group = 0;
+    u->all_s = 1;
     for (int32_t i = 0; i < n_terms; ++i) {
         const aim_prim_term *t = &wfn->terms[i];
+        if (t->exp_xyz[0] != 0 || t->exp_xyz[1] != 0 || t->exp_xyz[2] != 0) u->all_s = 0;
         int32_t k = 0;
         for (; k < u->n_group; ++k) {
             const aim_prim_term *s = &wfn->terms[u->lead[k]];
