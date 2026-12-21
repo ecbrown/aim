@@ -7198,7 +7198,7 @@ static int32_t aim_gas_ensemble_test_explicit_derivative_oracle(
     return rc;
 }
 
-AIM_INTERNAL void aim_gasscf_test_hvp_reference_verify_begin(aim_ctx *ctx)
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_gasscf_test_hvp_reference_verify_begin(aim_ctx *ctx)
 {
     if (!ctx) return;
     ctx->gasscf_hvp_reference_verify_enabled = 1;
@@ -7219,7 +7219,7 @@ AIM_INTERNAL void aim_gasscf_test_hvp_reference_verify_begin(aim_ctx *ctx)
     ctx->gasscf_parent_frame_projector_verify_max_leakage_ratio = 0.0;
 }
 
-AIM_INTERNAL int32_t aim_gasscf_test_hvp_reference_verify_end(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_test_hvp_reference_verify_end(
     aim_ctx *ctx, int64_t *calls_out, double *max_scaled_defect_out,
     int32_t *saw_orbital_out, int32_t *saw_ci_out,
     int64_t *explicit_calls_out, double *explicit_max_scaled_defect_out,
