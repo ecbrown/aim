@@ -6,6 +6,7 @@
  */
 
 #include "aim_internal.h"
+#include "aim_gasscf_joint.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -53,9 +54,171 @@ static int check(int ok, const char *what)
     return 0;
 }
 
+typedef struct joint_gate_model {
+    int32_t n;
+    double x;
+    double trial_x;
+    double target;
+    double residual_floor;
+    double residual_tolerance;
+    int32_t hvp_calls;
+    int32_t residual_calls;
+    int32_t validate_calls;
+    int32_t retract_calls;
+    int32_t commit_calls;
+} joint_gate_model;
+
+static int32_t joint_gate_hvp(void *user, int32_t n, const double *v, double *Hv)
+{
+    joint_gate_model *m = (joint_gate_model *)user;
+    if (!m || n != m->n || n != 1 || !v || !Hv) return AIM_ERR_ARG;
+    ++m->hvp_calls;
+    Hv[0] = v[0];
+    return AIM_OK;
+}
+
+static int32_t joint_gate_evaluate(void *user, double *objective_out, double *gradient_out)
+{
+    joint_gate_model *m = (joint_gate_model *)user;
+    if (!m || !objective_out || m->n < 0 || (m->n == 1 && !gradient_out)) return AIM_ERR_ARG;
+    const double delta = m->x - m->target;
+    *objective_out = 0.5 * delta * delta;
+    if (m->n == 1) gradient_out[0] = delta;
+    return AIM_OK;
+}
+
+static int32_t joint_gate_retract(void *user, int32_t n, const double *step)
+{
+    joint_gate_model *m = (joint_gate_model *)user;
+    if (!m || n != m->n || n != 1 || !step) return AIM_ERR_ARG;
+    ++m->retract_calls;
+    m->trial_x = m->x + step[0];
+    return isfinite(m->trial_x) ? AIM_OK : AIM_ERR_PRECISION;
+}
+
+static int32_t joint_gate_commit(void *user)
+{
+    joint_gate_model *m = (joint_gate_model *)user;
+    if (!m) return AIM_ERR_ARG;
+    ++m->commit_calls;
+    m->x = m->trial_x;
+    return AIM_OK;
+}
+
+static void joint_gate_rollback(void *user)
+{
+    joint_gate_model *m = (joint_gate_model *)user;
+    if (m) m->trial_x = m->x;
+}
+
+static int32_t joint_gate_stationarity_residual(void *user, double *norm_out, double *tolerance_out)
+{
+    joint_gate_model *m = (joint_gate_model *)user;
+    if (!m || !norm_out || !tolerance_out) return AIM_ERR_ARG;
+    ++m->residual_calls;
+    *norm_out = m->residual_floor + fabs(m->x);
+    *tolerance_out = m->residual_tolerance;
+    return AIM_OK;
+}
+
+static int32_t joint_gate_validate(void *user, double objective, double gradient_norm)
+{
+    joint_gate_model *m = (joint_gate_model *)user;
+    if (!m || !isfinite(objective) || !isfinite(gradient_norm)) return AIM_ERR_ARG;
+    ++m->validate_calls;
+    return AIM_OK;
+}
+
+static int run_joint_stationarity_gate_cases(void)
+{
+    const aim_gasscf_joint_callbacks callbacks = {
+        .evaluate = joint_gate_evaluate,
+        .retract = joint_gate_retract,
+        .commit = joint_gate_commit,
+        .rollback = joint_gate_rollback,
+        .stationarity_residual = joint_gate_stationarity_residual,
+        .validate_stationary = joint_gate_validate
+    };
+    aim_gasscf_joint_options options = {
+        .mode = AIM_GASSCF_JOINT_MINIMIZE,
+        .max_iterations = 3,
+        .max_backtracks = 4,
+        .initial_radius = 1.0,
+        .maximum_radius = 1.0,
+        .minimum_radius = 1e-8,
+        .gradient_tolerance = 1.0,
+        .curvature_tolerance = 1e-12,
+        .acceptance_ratio = 0.1,
+        .krylov_iterations = 8
+    };
+    aim_gasscf_joint_report report;
+    joint_gate_model model;
+    memset(&model, 0, sizeof(model));
+    model.n = 1;
+    model.x = 0.5;
+    model.target = 0.05;
+    model.residual_tolerance = 0.1;
+    int ok = check(aim_gasscf_joint_optimize(1, joint_gate_hvp, NULL, &model,
+        &callbacks, &options, &report) == AIM_OK,
+        "a pending tracked-root residual takes a coupled Newton step");
+    ok &= check(report.converged && report.iterations == 1 && report.accepted_steps == 1 &&
+        !report.additional_stationarity_pending && model.validate_calls == 1 &&
+        model.retract_calls == 1 && model.commit_calls == 1 && model.hvp_calls > 0 &&
+        fabs(model.x - 0.05) <= 1e-14 && report.additional_stationarity_residual_norm <=
+        report.additional_stationarity_tolerance,
+        "the secondary residual must pass before final stationary validation");
+
+    memset(&model, 0, sizeof(model));
+    model.n = 1;
+    model.x = 0.5;
+    model.target = 0.05;
+    model.residual_tolerance = 0.1;
+    options.mode = AIM_GASSCF_JOINT_STATIONARY_ROOT;
+    ok &= check(aim_gasscf_joint_optimize(1, joint_gate_hvp, NULL, &model,
+        &callbacks, &options, &report) == AIM_OK,
+        "a pending tracked-root residual takes a coupled stationary-root step");
+    ok &= check(report.converged && report.iterations == 1 && report.accepted_steps == 1 &&
+        !report.additional_stationarity_pending && model.validate_calls == 1 &&
+        model.retract_calls == 1 && model.commit_calls == 1 && model.hvp_calls > 0 &&
+        fabs(model.x - 0.05) <= 1e-14,
+        "stationary-root mode requires the same secondary residual before final validation");
+
+    memset(&model, 0, sizeof(model));
+    model.n = 0;
+    model.residual_floor = 0.2;
+    model.residual_tolerance = 0.1;
+    options.mode = AIM_GASSCF_JOINT_MINIMIZE;
+    options.max_iterations = 3;
+    ok &= check(aim_gasscf_joint_optimize(0, NULL, NULL, &model,
+        &callbacks, &options, &report) == AIM_ERR_CONVERGE,
+        "an unmet tracked-root residual with a zero-dimensional tangent refuses");
+    ok &= check(report.additional_stationarity_pending && report.iterations == 0 &&
+        model.validate_calls == 0 && model.retract_calls == 0 && model.hvp_calls == 0,
+        "a zero tangent cannot be accepted when the secondary residual fails");
+
+    memset(&model, 0, sizeof(model));
+    model.n = 1;
+    model.x = 0.5;
+    model.residual_floor = 0.2;
+    model.residual_tolerance = 0.55;
+    options.max_iterations = 1;
+    options.initial_radius = 0.1;
+    options.maximum_radius = 0.1;
+    ok &= check(aim_gasscf_joint_optimize(1, joint_gate_hvp, NULL, &model,
+        &callbacks, &options, &report) == AIM_ERR_CONVERGE,
+        "the coupled iteration cap remains a refusal if the secondary residual is unresolved");
+    ok &= check(report.iterations == 1 && report.accepted_steps == 1 &&
+        report.additional_stationarity_pending && model.validate_calls == 0 &&
+        fabs(model.x - 0.4) <= 1e-14 &&
+        fabs(report.additional_stationarity_residual_norm - 0.6) <= 1e-14,
+        "the iteration cap preserves the pending residual and does not bypass validation");
+    return ok;
+}
+
 int main(void)
 {
     int ok = 1;
+    ok &= run_joint_stationarity_gate_cases();
     aim_newton_trust_options opts = {2.0, 1e-12, 1e-14, 8};
     aim_newton_trust_report rep;
     double step[3] = {0.0, 0.0, 0.0};

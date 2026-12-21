@@ -8817,6 +8817,22 @@ static void aim_gas_ensemble_rollback(void *user)
     }
 }
 
+static int32_t aim_gas_ensemble_stationarity_residual(
+    void *user, double *residual_norm_out, double *tolerance_out)
+{
+    aim_gas_ensemble_joint_work *work = (aim_gas_ensemble_joint_work *)user;
+    if (!work || !work->current || !residual_norm_out || !tolerance_out) return AIM_ERR_ARG;
+    double residual_max = 0.0;
+    for (size_t r = 0u; r < work->n_root_total; ++r) {
+        const double residual = work->current->root_residual[r];
+        if (!isfinite(residual) || residual < 0.0) return AIM_ERR_PRECISION;
+        residual_max = fmax(residual_max, residual);
+    }
+    *residual_norm_out = residual_max;
+    *tolerance_out = fmax(work->residual_tolerance, 0.1 * work->gradient_tolerance);
+    return isfinite(*tolerance_out) && *tolerance_out >= 0.0 ? AIM_OK : AIM_ERR_PRECISION;
+}
+
 static int32_t aim_gas_ensemble_validate_stationary(void *user, double objective, double gradient_norm)
 {
     aim_gas_ensemble_joint_work *work = (aim_gas_ensemble_joint_work *)user;
@@ -9297,6 +9313,7 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
         callbacks.retract = aim_gas_ensemble_reduced_retract;
         callbacks.commit = aim_gas_ensemble_commit;
         callbacks.rollback = aim_gas_ensemble_rollback;
+        callbacks.stationarity_residual = aim_gas_ensemble_stationarity_residual;
         callbacks.validate_stationary = aim_gas_ensemble_validate_stationary;
         aim_gasscf_joint_options options;
         options.mode = n_state == 1u && requests[0].raw_weight > 0.0 && request_root[0] == 0

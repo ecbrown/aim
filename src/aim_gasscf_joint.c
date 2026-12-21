@@ -32,6 +32,60 @@ static int32_t aim_gasscf_joint_project(
     return aim_gasscf_joint_finite_vector(n, v) ? AIM_OK : AIM_ERR_PRECISION;
 }
 
+static int32_t aim_gasscf_joint_stationary_check(
+    void *user,
+    const aim_gasscf_joint_callbacks *callbacks,
+    const aim_gasscf_joint_options *options,
+    double objective,
+    double gradient_norm,
+    aim_gasscf_joint_report *report,
+    int32_t *pending_out)
+{
+    if (!callbacks || !options || !report || !pending_out ||
+        gradient_norm > options->gradient_tolerance) return AIM_ERR_ARG;
+    *pending_out = 0;
+    report->stationary_candidate = 1;
+    report->additional_stationarity_pending = 0;
+    if (callbacks->stationarity_residual) {
+        double residual = 0.0, tolerance = 0.0;
+        const int32_t rc = callbacks->stationarity_residual(user, &residual, &tolerance);
+        if (rc != AIM_OK) return rc;
+        if (!isfinite(residual) || residual < 0.0 || !isfinite(tolerance) || tolerance < 0.0)
+            return AIM_ERR_PRECISION;
+        report->additional_stationarity_residual_norm = residual;
+        report->additional_stationarity_tolerance = tolerance;
+        if (residual > tolerance) {
+            report->additional_stationarity_pending = 1;
+            *pending_out = 1;
+            return AIM_OK;
+        }
+    }
+    const int32_t rc = callbacks->validate_stationary(user, objective, gradient_norm);
+    report->converged = (rc == AIM_OK);
+    return rc;
+}
+
+static int32_t aim_gasscf_joint_forcing_tolerance(
+    const aim_gasscf_joint_options *options,
+    double gradient_norm,
+    int32_t additional_stationarity_pending,
+    double *tolerance_out)
+{
+    if (!options || !tolerance_out || !isfinite(gradient_norm) || gradient_norm < 0.0)
+        return AIM_ERR_ARG;
+    *tolerance_out = options->gradient_tolerance;
+    if (!additional_stationarity_pending) return AIM_OK;
+    if (!(gradient_norm > 0.0)) return AIM_ERR_CONVERGE;
+    double tolerance = 0.5 * gradient_norm;
+    if (!(tolerance > 0.0)) tolerance = nextafter(gradient_norm, 0.0);
+    if (options->gradient_tolerance > 0.0 && options->gradient_tolerance < tolerance)
+        tolerance = options->gradient_tolerance;
+    if (!(tolerance > 0.0) || !(tolerance < gradient_norm) || !isfinite(tolerance))
+        return AIM_ERR_CONVERGE;
+    *tolerance_out = tolerance;
+    return AIM_OK;
+}
+
 int32_t aim_gasscf_joint_optimize(
     int32_t n,
     aim_newton_hvp_fn hessian_vector,
@@ -95,13 +149,20 @@ int32_t aim_gasscf_joint_optimize(
     report_out->final_objective = objective;
     report_out->projected_gradient_norm = gradient_norm;
     report_out->trust_radius = options->initial_radius;
+    int32_t additional_stationarity_pending = 0;
     if (gradient_norm <= options->gradient_tolerance) {
-        report_out->stationary_candidate = 1;
-        rc = callbacks->validate_stationary(user, objective, gradient_norm);
-        report_out->status = rc;
-        report_out->converged = (rc == AIM_OK);
-        free(work);
-        return rc;
+        rc = aim_gasscf_joint_stationary_check(user, callbacks, options, objective,
+            gradient_norm, report_out, &additional_stationarity_pending);
+        if (rc != AIM_OK || !additional_stationarity_pending) {
+            report_out->status = rc;
+            free(work);
+            return rc;
+        }
+        if (n == 0 || gradient_norm == 0.0) {
+            report_out->status = AIM_ERR_CONVERGE;
+            free(work);
+            return AIM_ERR_CONVERGE;
+        }
     }
     if (n == 0) {
         report_out->status = AIM_ERR_CONVERGE;
@@ -113,6 +174,7 @@ int32_t aim_gasscf_joint_optimize(
     for (int32_t iteration = 0; iteration < options->max_iterations; ++iteration) {
         report_out->iterations = iteration + 1;
         int32_t accepted = 0;
+        int32_t retry_outer_with_forcing = 0;
         for (int32_t attempt = 0; attempt < options->max_backtracks; ++attempt) {
             memset(step, 0, (size_t)n * sizeof(double));
             double predicted = 0.0;
@@ -120,8 +182,12 @@ int32_t aim_gasscf_joint_optimize(
             if (options->mode == AIM_GASSCF_JOINT_MINIMIZE) {
                 aim_newton_trust_options trust;
                 aim_newton_trust_report newton;
+                double inner_gradient_tolerance = 0.0;
+                rc = aim_gasscf_joint_forcing_tolerance(options, gradient_norm,
+                    additional_stationarity_pending, &inner_gradient_tolerance);
+                if (rc != AIM_OK) goto done;
                 trust.radius = radius;
-                trust.gradient_tol = options->gradient_tolerance;
+                trust.gradient_tol = inner_gradient_tolerance;
                 trust.curvature_tol = options->curvature_tolerance;
                 trust.max_iterations = options->krylov_iterations;
                 rc = aim_newton_trust_step(n, gradient, hessian_vector, project, user,
@@ -142,10 +208,17 @@ int32_t aim_gasscf_joint_optimize(
                     newton.step_norm > 0.0 && newton.predicted_reduction > 0.0)) goto done;
                 if (rc != AIM_OK) rc = AIM_OK;
                 if (newton.stationary_candidate) {
-                    report_out->stationary_candidate = 1;
-                    rc = callbacks->validate_stationary(user, objective, gradient_norm);
-                    report_out->converged = (rc == AIM_OK);
-                    goto done;
+                    if (gradient_norm > options->gradient_tolerance) {
+                        rc = AIM_ERR_CONVERGE;
+                        goto done;
+                    }
+                    rc = aim_gasscf_joint_stationary_check(user, callbacks, options,
+                        objective, gradient_norm, report_out, &additional_stationarity_pending);
+                    if (rc != AIM_OK) goto done;
+                    if (!additional_stationarity_pending) goto done;
+                    if (n == 0 || gradient_norm == 0.0) { rc = AIM_ERR_CONVERGE; goto done; }
+                    retry_outer_with_forcing = 1;
+                    break;
                 }
                 predicted = newton.predicted_reduction;
                 boundary_hit = newton.boundary_hit;
@@ -154,8 +227,12 @@ int32_t aim_gasscf_joint_optimize(
             } else {
                 aim_newton_root_options root;
                 aim_newton_root_report newton;
+                double inner_stationarity_tolerance = 0.0;
+                rc = aim_gasscf_joint_forcing_tolerance(options, gradient_norm,
+                    additional_stationarity_pending, &inner_stationarity_tolerance);
+                if (rc != AIM_OK) goto done;
                 root.radius = radius;
-                root.stationarity_tol = options->gradient_tolerance;
+                root.stationarity_tol = inner_stationarity_tolerance;
                 root.max_iterations = options->krylov_iterations;
                 rc = aim_newton_root_step(n, gradient, hessian_vector, project, user,
                                           &root, step, &newton);
@@ -170,10 +247,17 @@ int32_t aim_gasscf_joint_optimize(
                 if (rc != AIM_OK) rc = AIM_OK;
                 if (!newton.candidate_available) goto done;
                 if (newton.stationary_candidate) {
-                    report_out->stationary_candidate = 1;
-                    rc = callbacks->validate_stationary(user, objective, gradient_norm);
-                    report_out->converged = (rc == AIM_OK);
-                    goto done;
+                    if (gradient_norm > options->gradient_tolerance) {
+                        rc = AIM_ERR_CONVERGE;
+                        goto done;
+                    }
+                    rc = aim_gasscf_joint_stationary_check(user, callbacks, options,
+                        objective, gradient_norm, report_out, &additional_stationarity_pending);
+                    if (rc != AIM_OK) goto done;
+                    if (!additional_stationarity_pending) goto done;
+                    if (n == 0 || gradient_norm == 0.0) { rc = AIM_ERR_CONVERGE; goto done; }
+                    retry_outer_with_forcing = 1;
+                    break;
                 }
                 predicted = newton.predicted_residual_reduction;
                 boundary_hit = newton.radius_limited;
@@ -244,11 +328,17 @@ int32_t aim_gasscf_joint_optimize(
                 report_out->projected_gradient_norm = gradient_norm;
                 report_out->trust_radius = radius;
                 if (gradient_norm <= options->gradient_tolerance) {
-                    report_out->stationary_candidate = 1;
-                    rc = callbacks->validate_stationary(user, objective, gradient_norm);
-                    report_out->converged = (rc == AIM_OK);
-                    goto done;
+                    rc = aim_gasscf_joint_stationary_check(user, callbacks, options,
+                        objective, gradient_norm, report_out, &additional_stationarity_pending);
+                    if (rc != AIM_OK) goto done;
+                    if (!additional_stationarity_pending) goto done;
+                    if (n == 0 || gradient_norm == 0.0) { rc = AIM_ERR_CONVERGE; goto done; }
+                    retry_outer_with_forcing = 1;
+                    break;
                 }
+                report_out->stationary_candidate = 0;
+                report_out->additional_stationarity_pending = 0;
+                additional_stationarity_pending = 0;
                 break;
             }
             callbacks->rollback(user);
@@ -256,6 +346,7 @@ int32_t aim_gasscf_joint_optimize(
             ++report_out->rejected_trials;
             if (radius < options->minimum_radius) { rc = AIM_ERR_CONVERGE; goto done; }
         }
+        if (retry_outer_with_forcing) continue;
         if (!accepted) { rc = AIM_ERR_CONVERGE; goto done; }
     }
     rc = report_out->converged ? AIM_OK : AIM_ERR_CONVERGE;
