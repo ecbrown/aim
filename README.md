@@ -27,10 +27,12 @@ The installation includes two ready-to-run wavefunctions, water and tetrahedrane
 ```sh
 aim_examples=/usr/share/aim/examples
 aim run "$aim_examples/h2o.wfx" --h5 h2o.aimh5 --json h2o.json --bie off --symmetry auto
-aim run "$aim_examples/c4h4.wfx" --h5 c4h4.aimh5 --json c4h4.json --bie off --symmetry auto
+aim verify --audit h2o.aimh5
 aim scene h2o.aimh5 --format svg --out h2o.svg
-aim scene c4h4.aimh5 --format svg --out c4h4.svg
+aim scene "$aim_examples/c4h4.wfx" --df exact --format svg --out c4h4.svg
 ```
+
+Water demonstrates the full spatial basin analysis. Tetrahedrane demonstrates exact density topology and molecular graph generation; full regional integration is a more demanding calculation whose closure must be checked separately.
 
 For a user installation under `$HOME/.local`, set `aim_examples="$HOME/.local/share/aim/examples"`. If pkg-config can locate the installation, use `aim_examples=$(pkg-config --variable=examplesdir aim)`. The [example reference](examples/wavefunctions.md) gives the method, basis, provenance and hashes for both inputs.
 

@@ -20,14 +20,13 @@ aim_examples="$aim_prefix/share/aim/examples"
 aim inspect "$aim_examples/h2o.wfx"
 aim run "$aim_examples/h2o.wfx" --h5 h2o.aimh5 --json h2o.json \
   --bie off --symmetry auto
+aim verify --audit h2o.aimh5
 aim scene h2o.aimh5 --format json --out h2o-scene.json
 
 aim inspect "$aim_examples/c4h4.wfx"
-aim run "$aim_examples/c4h4.wfx" --h5 c4h4.aimh5 --json c4h4.json \
-  --bie off --symmetry auto
-aim scene c4h4.aimh5 --format json --out c4h4-scene.json
+aim scene "$aim_examples/c4h4.wfx" --df exact --format svg --out c4h4.svg
 ```
 
-The first pair of runs constructs topology and basin populations. For a state with matching pair and Hamiltonian data, run the corresponding `aim run` command with `--bie auto` and a new output name to request the supported basin interaction energy route. The analysis files are written in your current working directory.
+The water run constructs topology and basin populations. For a state with matching pair and Hamiltonian data, run the corresponding `aim run` command with `--bie auto` and a new output name to request the supported basin interaction energy route. The tetrahedrane scene computes exact density topology with automatic symmetry and gives 23 critical points (8 nuclear, 10 bond, 4 ring and 1 cage). The full tetrahedrane basin integration requires a separate numerical closure check. The analysis files are written in your current working directory.
 
 Open the same WFX inputs in the [interactive playground](https://ericcbrown.com/aim/playground.html). The example gallery shows [water and tetrahedrane](https://ericcbrown.com/aim/gallery/) with computed density and molecular topology.

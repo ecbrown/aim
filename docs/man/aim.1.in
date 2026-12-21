@@ -132,9 +132,13 @@ as the prefix, run:
 .nf
 @AIM_CLI_NAME@ run /usr/share/aim/examples/h2o.wfx \\
   --h5 h2o.aimh5 --json h2o.json --bie off --symmetry auto
-@AIM_CLI_NAME@ run /usr/share/aim/examples/c4h4.wfx \\
-  --h5 c4h4.aimh5 --json c4h4.json --bie off --symmetry auto
+@AIM_CLI_NAME@ verify --audit h2o.aimh5
+@AIM_CLI_NAME@ scene /usr/share/aim/examples/c4h4.wfx \\
+  --df exact --format svg --out c4h4.svg
 .fi
+Water demonstrates basin analysis; tetrahedrane demonstrates exact density
+topology and molecular graph generation. Full regional integration requires
+its own closure check.
 For another prefix, replace
 .I /usr/share
 with that prefix followed by

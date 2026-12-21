@@ -23,7 +23,8 @@ Run the included examples:
 ```powershell
 $aimExamples = "$aimPrefix/share/aim/examples"
 & "$aimPrefix/bin/aim.exe" run "$aimExamples/h2o.wfx" --h5 h2o.aimh5 --json h2o.json --bie off --symmetry auto
-& "$aimPrefix/bin/aim.exe" run "$aimExamples/c4h4.wfx" --h5 c4h4.aimh5 --json c4h4.json --bie off --symmetry auto
+& "$aimPrefix/bin/aim.exe" verify --audit h2o.aimh5
+& "$aimPrefix/bin/aim.exe" scene "$aimExamples/c4h4.wfx" --df exact --format svg --out c4h4.svg
 ```
 
 The commands above use AIM's internal linear algebra for a build without an external BLAS provider. A compatible system BLAS/LAPACK installation can instead be selected using the documented CMake options. A WFX-only build can set `-DAIM_ENABLE_HDF5=OFF`; its version report identifies the missing HDF5 storage support and the HDF5 output examples require an enabled build. The scientific CTest suite is a separate, explicit verification step.

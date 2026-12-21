@@ -103,15 +103,16 @@ The optional configuration file is
 @section Installed examples
 
 The WFX examples are installed under @file{share/aim/examples/} relative to
-the installation prefix. With @file{/usr} as the prefix, these commands run
-H2O and the C4H4 tetrahedrane example, writing AIM-H5 and JSON output in the
-current directory:
+the installation prefix. With @file{/usr} as the prefix, these commands
+analyze water and generate the exact density topology and molecular graph of
+tetrahedrane, writing outputs in the current directory:
 
 @example
 @AIM_CLI_NAME@ run /usr/share/aim/examples/h2o.wfx \
   --h5 h2o.aimh5 --json h2o.json --bie off --symmetry auto
-@AIM_CLI_NAME@ run /usr/share/aim/examples/c4h4.wfx \
-  --h5 c4h4.aimh5 --json c4h4.json --bie off --symmetry auto
+@AIM_CLI_NAME@ verify --audit h2o.aimh5
+@AIM_CLI_NAME@ scene /usr/share/aim/examples/c4h4.wfx \
+  --df exact --format svg --out c4h4.svg
 @end example
 
 For a different install prefix, replace @file{/usr/share} with that prefix
