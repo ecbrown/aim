@@ -165,7 +165,7 @@ Full nonlinear HF/GASSCF/KR qualification, complete relativistic atomic spectra,
 
 ## AIM 1.0.0 release target
 
-AIM 1.0.0 is a standalone collection of validated algorithms for analyzing WFX and AIM-H5 wavefunctions. Use the installed CLI, C library, or hosted distribution directly with a compatible wavefunction; a checkout of the source repository is optional. The readable C17 implementation, documented scientific contracts, test fixtures, and verification harness support scientists and software agents extending the algorithms.
+AIM 1.0.0 is a standalone collection of validated algorithms for analyzing WFX and AIM-H5 wavefunctions. Use the installed CLI, C library, or hosted distribution directly with a compatible wavefunction; a checkout of the source repository is optional. Researchers and software agents can implement or extend any favorite feature in their own code, following the scientific contracts and using the reusable C17 implementation and test fixtures as references. Upstream contributions to this implementation are welcome.
 
 The current 0.0.5 development tree is the qualification branch for AIM 1.0.0, the standalone scientific library and CLI release. The release gates are native analytic second-order HF, fully coupled CI/orbital state-averaged GASSCF including mixed multiplicities and supported Kramers-restricted regimes, full spatial and appropriate double-group symmetry, representative matched finite-basis and isotope controls, representative independent ChronusQ state and observable comparisons, and measured adaptive scalar/four-component BIE performance. The release also requires stable documented public APIs and file formats, working installation, curated verification, portability checks and a signed release.
 
