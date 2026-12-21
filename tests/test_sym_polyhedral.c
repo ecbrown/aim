@@ -424,7 +424,7 @@ static int td_solver_membership(const cage *p, int ir, const double *basis, cons
 
     uint32_t beta[TD_CI_DET] = {0};
     double ci[MAX_DIM * TD_CI_DET] = {0}, solver_ci[3 * TD_CI_DET];
-    double energy[MAX_DIM], residual[MAX_DIM], weight[MAX_DIM];
+    double energy[MAX_DIM], weight[MAX_DIM];
     double solver_energy[3], solver_residual[3];
     int32_t family[MAX_DIM] = {0}, irrep[MAX_DIM], partner[MAX_DIM], labels[3] = {0, 1, 2};
     int32_t ordinals[3], root_labels[3], space4[TD_CI_ORB];
@@ -459,10 +459,10 @@ static int td_solver_membership(const cage *p, int ir, const double *basis, cons
         CHECK(component >= 0 && component < 3 && !seen_label[component]);
         CHECK(ordinals[root] >= 0 && ordinals[root] < 3 && !seen_ordinal[ordinals[root]]);
         CHECK(fabs(solver_energy[root] - reference_energy[0]) < 2e-9 && overlaps[root] > 1.0 - 1e-9);
+        CHECK(isfinite(solver_residual[root]) && solver_residual[root] <= options.residual_tolerance);
         seen_label[component] = 1;
         seen_ordinal[ordinals[root]] = 1;
         energy[component] = solver_energy[root];
-        residual[component] = solver_residual[root];
         memcpy(ci + (size_t)component * TD_CI_DET, solver_ci + (size_t)root * TD_CI_DET,
                TD_CI_DET * sizeof(double));
     }
