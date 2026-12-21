@@ -298,6 +298,13 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      stretched N$_2$ in the compact basis of the library lies below the cylindrical one). The two symmetric states it is a
      broken form of, the shell filled and the shell emptied, are converged with whole levels occupied and their energies are in
      the flag; if one is lower and aufbau, the iteration landed in the wrong state and it is the state returned.
+     In the analytic Newton route the trust-ratio numerator uses the signed quadratic Hartree–Fock energy difference
+     in the base orthonormal orbital frame. For each spin channel, the Cayley increment $D=R-I$ is computed by solving
+     $(I-K/2)D=K$, and the occupation projector changes by $\Delta P=DO+OD^t+DOD^t$. The actual energy change is
+     $\sum_\sigma\operatorname{Tr}(\Delta P_\sigma F_\sigma)+\frac12\sum_\sigma\operatorname{Tr}(\Delta P_\sigma\Delta F_\sigma)$,
+     using the recomputed trial Fock matrices. This avoids cancellation of nearly equal total energies. The ordinary
+     total-energy decrease is also required when its subtraction exceeds the floating-point roundoff guard; the existing
+     trust-ratio, orbital-gradient, orthogonality, stationarity and root checks remain in force.
    - **Joint scalar GASSCF.** `aim_wfn_run_gasscf` uses a one-state request to the same joint CI and orbital
      Newton solver as `aim_wfn_run_gasscf_ensemble`. At fixed nuclear geometry the solver recomputes the transformed
      integrals and their analytic derivatives in the current orbital frame. The orbital variables mix distinct spaces.
