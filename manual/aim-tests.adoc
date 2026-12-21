@@ -177,11 +177,13 @@ The bounded Kramers control `c_kr_gasscf_pair_reference` also exercises an irreg
 
 ==== Interpret bounded BIE timings
 
-Two matched pairs show the measured scope. In a scalar s-Gaussian meridian case, wall time changed from 46.71 s to 40.98 s (12.27% lower); the printed output was byte-identical, with 405,352 owner traces and no failures. The baseline source is `24ff546923d299d22c843ea63595ffad99e4c8b9`; the candidate is `daa320c27d6b1344c86d7b4ba375cc5e1d3f622a`, integrated in `a7e8fac234d35da807053c33e0d8dd2d89a85639`.
+Matched controls show the measured scope. In a scalar s-Gaussian meridian case, wall time changed from 46.71 s to 40.98 s (12.27% lower); the printed output was byte-identical, with 405,352 owner traces and no failures. The baseline source is `24ff546923d299d22c843ea63595ffad99e4c8b9`; the candidate is `daa320c27d6b1344c86d7b4ba375cc5e1d3f622a`, integrated in `a7e8fac234d35da807053c33e0d8dd2d89a85639`.
 
 For the full production four-component HeH⁺ case, the matched baseline/candidate pair took 345.51 s and 339.99 s (1.60% lower wall time); CPU time changed from 2588.78 s to 2548.38 s. Inputs, worker pool, physical tolerances, raw production fields, all 13 channel estimates, radial/angular errors, topology, native state, and work counts were unchanged. Raw population and energy residuals remained within their declared bounds without rescaling. The signed source pins are `a807a4f5da1c3b21ba8c8eeed0e320ac2533ddaf` and `28ee3909e8185c2a71147e005d0efede8029db07`.
 
-These two paired cases provide bounded measurements; a general speedup trend remains unestablished. The scalar sample covers one meridian, and the four-component sample covers one molecule. Additional systems, operators and machines require their own matched measurements.
+The immutable four-component coefficient-log cache was also measured on a synthetic one-electron adaptive DCB case. In the forward run order, wall time was 24.10 s before the change and 23.37 s after it; in the reverse order, it was 22.86 s after the change and 24.10 s before it. The geometric-mean wall and CPU times decreased by 4.09% and 3.94%. All four full-precision scientific records and audits matched exactly, including 894,375 active integration points and zero held-row work. The raw energy residual against the independent analytic reference was −9.48×10⁻¹¹ Ha. Source pins are `c3daf3225b412cc1ddb1fd8bac981f3b73684902` and `eee20625e3466fcc0ec7e004f38ed6831fc5f609` (integrated as `60e859d53ee3d6939a66dbcc8c5cb811274e3a60`). The verified timing manifest SHA-256 is `2a645be6d8a3e6962dbc94d8e3696bfa4e82fae72f0db9e0b12ad74517aecb8a`.
+
+These controls provide bounded measurements. The scalar sample covers one meridian, the native HeH⁺ sample covers one molecule, and the coefficient-log cache sample covers one active basin with zero pair fields. The cache benchmark does not establish a performance benefit for multiple active basins or nonzero pair fields. Additional systems, operators and machines require their own matched measurements.
 
 ifdef::aim-test-inventory[]
 include::{aim-test-inventory}[]
