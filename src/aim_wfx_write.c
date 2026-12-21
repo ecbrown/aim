@@ -3043,6 +3043,8 @@ static int32_t aim_scf_hf_ao_chart_energy_change(
     return rc;
 }
 
+static int32_t aim_scf_rotation(int32_t m, int32_t n_closed, int32_t n_occ, const double *Feff, double *kappa_out);
+
 static int aim_geometry_scf_newton(
     aim_ctx *ctx, const aim_ints *ints, const aim_ints_sym *sym, aim_scf_sym_report *rep,
     int32_t nao, int32_t n_closed, int32_t n_open, const double *S, const double *H,
@@ -3467,8 +3469,19 @@ static int aim_geometry_scf_newton(
             solve_report->energy_ha = energy;
         }
 
-        /* Recompute energy and S-orthogonality before declaring the current Hamiltonian stationary. */
+        /* The first-order density error is the spectral norm of the occupied-to-virtual rotation
+         * requested by the current effective Fock. A small gradient alone can still imply a larger
+         * density error when the occupied-virtual gap is small. Require a decade of margin here so
+         * independently rounded C1 and symmetry paths remain within the declared raw-AO density
+         * comparison after basis transformation. */
+        double density_rotation = INFINITY;
         if (gmax <= AIM_NATIVE_SCF_GRADIENT_TOL) {
+            rc = aim_scf_rotation(m, n_closed, n_occ, Feff, &density_rotation);
+            if (rc != AIM_OK) goto out;
+        }
+
+        /* Recompute energy and S-orthogonality before declaring the current Hamiltonian stationary. */
+        if (gmax <= AIM_NATIVE_SCF_GRADIENT_TOL && density_rotation < 0.1 * AIM_NATIVE_SCF_DENSITY_TOL) {
             failure_stage = "converged-state validation";
             rc = aim_dgemm(0, 0, nao, m, nao, 1.0, S, C, 0.0, T1);
             if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, nao, 1.0, C, T1, 0.0, T2);
