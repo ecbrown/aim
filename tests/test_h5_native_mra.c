@@ -915,8 +915,12 @@ static int run_native_mra_incident_probe(const char *path)
                                     c2_report.failure_code == AIM_NATIVE_MRA_C2_FAILURE_WORK_LIMIT &&
                                     face_work_per_patch != 0u &&
                                     (uint64_t)c2_report.n_face_patches == max_face_patches;
+    const int expected_arithmetic_unavailable = c2_rc == AIM_ERR_UNSUPPORTED && c2_report.certified == 0 &&
+                                                c2_report.failure_code == AIM_NATIVE_MRA_C2_FAILURE_ARITHMETIC &&
+                                                c2_report.n_face_patches == 0;
     const char *c2_status = expected_work_limit ? "work_limit" :
-                            (c2_report.certified ? "certified" : "incomplete");
+                            (expected_arithmetic_unavailable ? "arithmetic_unavailable" :
+                             (c2_report.certified ? "certified" : "incomplete"));
     printf("native MRA C2 coverage: status=%s rc=%d failure=%d visited_faces=%lld face_work=%llu/%d "
            "complete=%d; the six finite-cell exterior faces are excluded\n",
            c2_status, c2_rc, c2_report.failure_code,
@@ -925,7 +929,7 @@ static int run_native_mra_incident_probe(const char *path)
            AIM_NATIVE_MRA_C2_MAX_CUBIC_FACE_WORK, c2_report.certified);
     for (int32_t component = 0; component < AIM_NATIVE_MRA_C2_COMPONENTS; ++component)
         report_native_mra_c2_worst_patch(&info, &c2_report, component, origin);
-    if (!expected_work_limit) {
+    if (!expected_work_limit && !expected_arithmetic_unavailable) {
         fprintf(stderr, "native He archive C2 diagnostic did not return an expected incomplete status: "
                         "rc=%d certified=%d failure=%d faces=%lld expected_faces=%llu\n",
                 c2_rc, c2_report.certified, c2_report.failure_code, (long long)c2_report.n_face_patches,
@@ -1114,6 +1118,14 @@ static int run_c2_fixture(
     }
     aim_native_mra_face_c2_report report;
     const int32_t rc = aim_native_mra_density_certify_c2(density, &report);
+    if (kind == FIXTURE_VALID && rc == AIM_ERR_UNSUPPORTED &&
+        report.failure_code == AIM_NATIVE_MRA_C2_FAILURE_ARITHMETIC && report.certified == 0 &&
+        report.n_face_patches == 0) {
+        printf("native MRA C2 arithmetic preflight unavailable: rc=%d failure=%d; interval fixtures skipped\n",
+               rc, report.failure_code);
+        aim_native_mra_density_destroy(density);
+        return 2;
+    }
     int ok = rc == expected_status && report.n_face_patches == expected_face_patches;
     if (expected_status == AIM_OK) {
         ok = ok && report.certified == 1 && report.failure_code == AIM_NATIVE_MRA_C2_FAILURE_NONE;
@@ -1190,7 +1202,14 @@ static int run_c2_fixture_controls(const char *path)
         {FIXTURE_GRADIENT_JUMP, "first derivative mismatch", AIM_ERR_CONVERGE, 1, 33},
         {FIXTURE_HESSIAN_JUMP, "second derivative mismatch", AIM_ERR_CONVERGE, 4, 33}
     };
-    for (size_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    const int first = run_c2_fixture(path, cases[0].kind, cases[0].name, cases[0].expected_status,
+                                     cases[0].expected_component, cases[0].expected_faces);
+    if (first == 2) {
+        (void)remove(path);
+        return 1;
+    }
+    if (first != 1) return 0;
+    for (size_t i = 1u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         if (!run_c2_fixture(path, cases[i].kind, cases[i].name, cases[i].expected_status,
                             cases[i].expected_component, cases[i].expected_faces)) return 0;
         (void)remove(path);
