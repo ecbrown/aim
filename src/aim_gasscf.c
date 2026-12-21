@@ -4624,6 +4624,31 @@ static int32_t aim_gas_ensemble_ci_exact_project(
 /* Solve one exact (S, spatial irrep, GAS) root block at fixed shared orbitals.
  * The result is an initializer for the joint orbital/CI Newton tangent; the
  * solver never re-solves this block on an orbital trial. */
+/* Large exact CI sectors use the matrix-free solver. Give that path enough
+ * search space to make progress. The 96-vector floor costs at most 6 MiB for
+ * the current 4096-determinant cap (basis plus Hamiltonian images). Larger
+ * root bundles retain the existing 4*n_roots+8 scaling, clipped to the exact
+ * determinant dimension; the configured worst case is 256 MiB for these two
+ * arrays. */
+static int32_t aim_gas_ensemble_ci_solver_limits(
+    int32_t n_det,
+    int32_t n_roots,
+    int32_t *max_iterations_out,
+    int32_t *max_subspace_out)
+{
+    if (!max_iterations_out || !max_subspace_out || n_det < 1 || n_roots < 1 || n_roots > n_det)
+        return AIM_ERR_ARG;
+    *max_iterations_out = 80;
+    *max_subspace_out = 0;
+    if (n_det <= AIM_GASSCF_CI_DENSE_DETERMINANT_LIMIT) return AIM_OK;
+    int64_t requested = (int64_t)n_roots * 4 + 8;
+    if (requested < 96) requested = 96;
+    if (requested > n_det) requested = n_det;
+    *max_iterations_out = 200;
+    *max_subspace_out = (int32_t)requested;
+    return AIM_OK;
+}
+
 static int32_t aim_gas_ensemble_ci_sector_solve(
     aim_gas_ensemble_ci_sector *sector,
     const aim_gasscf_state *imported_state,
@@ -4742,13 +4767,18 @@ static int32_t aim_gas_ensemble_ci_sector_solve(
         }
         aim_gas_ci_multiroot_options options;
         memset(&options, 0, sizeof(options));
+        int32_t ci_max_iterations = 0, ci_max_subspace = 0;
+        rc = aim_gas_ensemble_ci_solver_limits(sector->n_det, n_roots,
+            &ci_max_iterations, &ci_max_subspace);
+        if (rc != AIM_OK) return rc;
         options.n_roots = n_roots;
         options.n_initial_vectors = solve_initial_count;
         options.initial_vectors = solve_initial_vectors;
         options.initial_labels = solve_initial_labels;
         options.spin_project = aim_gas_ensemble_ci_spin_project;
         options.diagonal_preconditioner = sector->diagonal;
-        options.max_iterations = 80;
+        options.max_iterations = ci_max_iterations;
+        options.max_subspace = ci_max_subspace;
         options.dense_limit = AIM_GASSCF_CI_DENSE_DETERMINANT_LIMIT;
         options.residual_tolerance = residual_tolerance;
         options.projector_tolerance = 1e-9;
@@ -8005,13 +8035,22 @@ static int32_t aim_gas_ensemble_final_root_check(
         for (int32_t r = 0; r < sector->n_roots; ++r) initial_labels[r] = r;
         aim_gas_ci_multiroot_options options;
         memset(&options, 0, sizeof(options));
+        int32_t ci_max_iterations = 0, ci_max_subspace = 0;
+        rc = aim_gas_ensemble_ci_solver_limits(sector->n_det, sector->n_roots,
+            &ci_max_iterations, &ci_max_subspace);
+        if (rc != AIM_OK) {
+            free(energies); free(vectors); free(residuals); free(ordinals); free(labels); free(overlaps);
+            free(initial_labels);
+            return rc;
+        }
         options.n_roots = sector->n_roots;
         options.n_initial_vectors = sector->n_roots;
         options.initial_vectors = reference;
         options.initial_labels = initial_labels;
         options.spin_project = aim_gas_ensemble_ci_spin_project;
         options.diagonal_preconditioner = sector->diagonal;
-        options.max_iterations = 80;
+        options.max_iterations = ci_max_iterations;
+        options.max_subspace = ci_max_subspace;
         options.dense_limit = AIM_GASSCF_CI_DENSE_DETERMINANT_LIMIT;
         options.residual_tolerance = work->residual_tolerance;
         options.projector_tolerance = 1e-9;
