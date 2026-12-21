@@ -166,6 +166,76 @@ static int corepresentation_state_count(int32_t dimension, int32_t schur, int32_
     return dimension;
 }
 
+static int make_c3v_invariant_kramers_hamiltonian(
+    const aim_sym_double_group *group, const double time_re[16], const double time_im[16],
+    double h_re[16], double h_im[16], double *copy_gap_out)
+{
+    if (!group || group->n_elements < 1 || !time_re || !time_im || !h_re || !h_im || !copy_gap_out)
+        return 1;
+    const double seed_re[16] = {
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.01, 0.0, 0.0,
+        0.0, 0.0, 0.04, 0.0,
+        0.0, 0.0, 0.0, 0.09
+    };
+    const double seed_im[16] = {0.0};
+    double averaged_re[16] = {0.0}, averaged_im[16] = {0.0};
+    double dagger_re[16], dagger_im[16], left_re[16], left_im[16];
+    double transformed_re[16], transformed_im[16];
+    for (int32_t element = 0; element < group->n_elements; ++element) {
+        const double *op_re = group->matrix_re + (size_t)element * 16u;
+        const double *op_im = group->matrix_im + (size_t)element * 16u;
+        complex4_dagger(op_re, op_im, dagger_re, dagger_im);
+        complex4_product(op_re, op_im, seed_re, seed_im, left_re, left_im);
+        complex4_product(left_re, left_im, dagger_re, dagger_im, transformed_re, transformed_im);
+        for (size_t k = 0u; k < 16u; ++k) {
+            averaged_re[k] += transformed_re[k] / (double)group->n_elements;
+            averaged_im[k] += transformed_im[k] / (double)group->n_elements;
+        }
+    }
+    complex4_dagger(time_re, time_im, dagger_re, dagger_im);
+    double conjugate_re[16], conjugate_im[16];
+    for (size_t k = 0u; k < 16u; ++k) {
+        conjugate_re[k] = averaged_re[k];
+        conjugate_im[k] = -averaged_im[k];
+    }
+    complex4_product(time_re, time_im, conjugate_re, conjugate_im, left_re, left_im);
+    complex4_product(left_re, left_im, dagger_re, dagger_im, transformed_re, transformed_im);
+    for (size_t k = 0u; k < 16u; ++k) {
+        h_re[k] = 0.5 * (averaged_re[k] + transformed_re[k]);
+        h_im[k] = 0.5 * (averaged_im[k] + transformed_im[k]);
+    }
+
+    double covariance_defect = 0.0;
+    for (int32_t element = 0; element < group->n_elements; ++element) {
+        const double *op_re = group->matrix_re + (size_t)element * 16u;
+        const double *op_im = group->matrix_im + (size_t)element * 16u;
+        complex4_dagger(op_re, op_im, dagger_re, dagger_im);
+        complex4_product(op_re, op_im, h_re, h_im, left_re, left_im);
+        complex4_product(left_re, left_im, dagger_re, dagger_im, transformed_re, transformed_im);
+        covariance_defect = fmax(covariance_defect, max_diff(h_re, transformed_re, 16u));
+        covariance_defect = fmax(covariance_defect, max_diff(h_im, transformed_im, 16u));
+    }
+    complex4_dagger(time_re, time_im, dagger_re, dagger_im);
+    for (size_t k = 0u; k < 16u; ++k) {
+        conjugate_re[k] = h_re[k];
+        conjugate_im[k] = -h_im[k];
+    }
+    complex4_product(time_re, time_im, conjugate_re, conjugate_im, left_re, left_im);
+    complex4_product(left_re, left_im, dagger_re, dagger_im, transformed_re, transformed_im);
+    covariance_defect = fmax(covariance_defect, max_diff(h_re, transformed_re, 16u));
+    covariance_defect = fmax(covariance_defect, max_diff(h_im, transformed_im, 16u));
+    if (!isfinite(covariance_defect) || covariance_defect > 1e-10) return 1;
+
+    double eigenvalues[4], eigen_re[16], eigen_im[16];
+    if (aim_hermitian_eig(4, h_re, h_im, eigenvalues, eigen_re, eigen_im) != AIM_OK) return 1;
+    const double scale = fmax(1.0, fmax(fabs(eigenvalues[0]), fabs(eigenvalues[3])));
+    if (fabs(eigenvalues[1] - eigenvalues[0]) > 1e-10 * scale ||
+        fabs(eigenvalues[3] - eigenvalues[2]) > 1e-10 * scale) return 1;
+    *copy_gap_out = eigenvalues[2] - eigenvalues[1];
+    return isfinite(*copy_gap_out) && *copy_gap_out > 1e-8 * scale ? 0 : 1;
+}
+
 static int test_named_kr_corepresentation_solver(
     const aim_sym_double_group *group, const aim_sym_rep *rep,
     const int32_t *time_reverse_partner, const double *time_reverse_phase_re,
@@ -239,7 +309,20 @@ static int test_named_kr_corepresentation_solver(
         }
     }
     if (pair != 2) { aim_gasscf_ensemble_spec_destroy(states); return 1; }
-    const double h_re[16] = {0.0}, h_im[16] = {0.0};
+    double time_re[16] = {0.0}, time_im[16] = {0.0};
+    for (int32_t col = 0; col < 4; ++col) {
+        const int32_t row = time_reverse_partner[col];
+        if (row < 0 || row >= 4) { aim_gasscf_ensemble_spec_destroy(states); return 1; }
+        const size_t ix = (size_t)row * 4u + (size_t)col;
+        time_re[ix] = time_reverse_phase_re[col];
+        time_im[ix] = time_reverse_phase_im[col];
+    }
+    double h_re[16], h_im[16], copy_gap = 0.0;
+    if (make_c3v_invariant_kramers_hamiltonian(group, time_re, time_im,
+            h_re, h_im, &copy_gap) != 0 || !(copy_gap > 1e-8)) {
+        aim_gasscf_ensemble_spec_destroy(states);
+        return 1;
+    }
     const double g_re[256] = {0.0}, g_im[256] = {0.0};
     double weights[4] = {0.0};
     for (int32_t root = 0; root < state_count; ++root) weights[root] = 1.0 / (double)state_count;
@@ -494,6 +577,7 @@ int main(void)
     const double vector_im[4] = {-0.1, 0.4, 0.15, -0.25};
     int32_t kramers_projector_count = 0;
     int32_t selected_corep_irrep = -1;
+    int32_t selected_corep_multiplicity = 0;
     for (int32_t irrep = 0; irrep < aim_sym_rep_n_irrep(double_rep); ++irrep) {
         double central_character = 0.0;
         CHECK(aim_sym_rep_character(double_rep, irrep, group.central_element, &central_character) == AIM_OK,
@@ -522,7 +606,11 @@ int main(void)
               projector_defect < 1e-8,
               "generated spinor irrep projector is Hermitian, idempotent and Kramers closed (rank %d, %.3e)",
               (int)projector_rank, projector_defect);
-        if (selected_corep_irrep < 0 && state_count == projector_rank) selected_corep_irrep = irrep;
+        if (selected_corep_irrep < 0 && state_count > 0 && projector_rank >= state_count &&
+            (projector_rank % state_count) == 0) {
+            selected_corep_irrep = irrep;
+            selected_corep_multiplicity = projector_rank / state_count;
+        }
         CHECK(aim_gasscf_kr_group_irrep_projector_apply(
             double_rep, irrep, 4, group.product, group.matrix_re, group.matrix_im,
             -1, determinant_partner, determinant_phase_re, determinant_phase_im, 1,
@@ -558,8 +646,8 @@ int main(void)
     }
     CHECK(kramers_projector_count > 0,
           "the generated C3v double-group spinor action contains a certified Kramers corepresentation block");
-    CHECK(selected_corep_irrep >= 0,
-          "the positive one-electron spinor span contains one isolated exact Kramers corepresentation copy");
+    CHECK(selected_corep_irrep >= 0 && selected_corep_multiplicity == 2,
+          "the positive one-electron spinor span contains two exact copies that the invariant Hamiltonian can split");
     CHECK(test_named_kr_corepresentation_solver(&group, double_rep, determinant_partner,
               determinant_phase_re, determinant_phase_im, selected_corep_irrep) == 0,
           "a named exact double-group corepresentation enters the coupled KR solver and inconsistent T/parity identity refuses");

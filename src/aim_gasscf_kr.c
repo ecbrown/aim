@@ -4408,7 +4408,7 @@ int32_t aim_gasscf_kr_ci_corepresentation_bundle(
         group->n_elements != aim_sym_rep_n_ops(rep) || !group->product || !det_action_re || !det_action_im ||
         !det_partner || !det_phase_re || !det_phase_im || !hamiltonian_re || !hamiltonian_im ||
         !ci_re_out || !ci_im_out || !root_partner_out || !root_phase_re_out || !root_phase_im_out ||
-        !root_energy_out || !root_residual_norm_out || !isfinite(tolerance) || !(tolerance > 0.0) ||
+        !isfinite(tolerance) || !(tolerance > 0.0) ||
         !isfinite(degeneracy_tolerance) || !(degeneracy_tolerance > 0.0)) return AIM_ERR_ARG;
     const int32_t real_dimension = aim_sym_rep_irrep_dim(rep, irrep);
     const int32_t schur_dimension = aim_sym_rep_irrep_schur_dim(rep, irrep);
@@ -4748,8 +4748,8 @@ int32_t aim_gasscf_kr_ci_corepresentation_bundle(
                 rc = AIM_ERR_PRECISION;
                 break;
             }
-            root_energy_out[first_state + member] = energy;
-            root_residual_norm_out[first_state + member] = sqrt(residual2);
+            if (root_energy_out) root_energy_out[first_state + member] = energy;
+            if (root_residual_norm_out) root_residual_norm_out[first_state + member] = sqrt(residual2);
             for (int32_t row = 0; row < n_determinants; ++row) {
                 const size_t source = (size_t)row * (size_t)state_count + (size_t)member;
                 const size_t target = (size_t)row * (size_t)n_total_states + (size_t)(first_state + member);

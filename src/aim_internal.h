@@ -3556,7 +3556,9 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_kr_group_irrep_projector_apply(
     int32_t *projector_rank_out, double tolerance, double *defect_out);
 /* Exact named T-compatible finite-group CI bundle selected inside one central
  * isotypic block. The returned root subspace is checked against its complete
- * generated corepresentation character and the supplied antiunitary map. */
+ * generated corepresentation character and the supplied antiunitary map.
+ * Root energy and residual arrays, and the optional cutoff gap, may be NULL
+ * when the caller only needs the selected vectors and root time-reversal map. */
 AIM_INTERNAL int32_t aim_gasscf_kr_ci_corepresentation_bundle(
     int32_t n_determinants, int32_t n_total_states, int32_t first_state, int32_t state_count,
     int64_t multiplet_ordinal, int32_t time_reversal_square,
