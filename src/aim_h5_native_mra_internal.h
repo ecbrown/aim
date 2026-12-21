@@ -20,10 +20,11 @@ typedef struct aim_native_mra_incident_leaf_jet {
     double hess[9];
 } aim_native_mra_incident_leaf_jet;
 
-/* Read-only diagnostic: contract every coefficient-bearing leaf whose closed dyadic cell contains xyz_bohr.
- * The returned rows are in tree-key order. This enumerates one-sided jets; it does not average or certify a
- * neighborhood. A complete octree has at most eight incident leaves; if capacity is smaller, the function
- * returns AIM_ERR_RANGE and reports the required count in n_jets_out. */
+/* Modular test-only diagnostic: contract every coefficient-bearing leaf whose closed dyadic cell contains
+ * xyz_bohr. The returned rows are in tree-key order. This enumerates one-sided jets; it does not average or
+ * certify a neighborhood. A complete octree has at most eight incident leaves; if capacity is smaller, the
+ * function returns AIM_ERR_RANGE and reports the required count in n_jets_out. */
+#ifndef AIM_HOSTED_TU
 AIM_INTERNAL int32_t aim_native_mra_density_incident_leaf_jets(
     const aim_native_mra_density *density,
     const double xyz_bohr[3],
@@ -31,5 +32,6 @@ AIM_INTERNAL int32_t aim_native_mra_density_incident_leaf_jets(
     int32_t capacity,
     aim_native_mra_incident_leaf_jet *jets_out,
     int32_t *n_jets_out);
+#endif
 
 #endif /* AIM_H5_NATIVE_MRA_INTERNAL_H */

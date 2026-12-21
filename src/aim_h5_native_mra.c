@@ -228,6 +228,7 @@ static int32_t aim_native_mra_eval_leaf(
     return AIM_OK;
 }
 
+#ifndef AIM_HOSTED_TU
 int32_t aim_native_mra_density_incident_leaf_jets(
     const aim_native_mra_density *density,
     const double xyz_bohr[3],
@@ -284,6 +285,7 @@ int32_t aim_native_mra_density_incident_leaf_jets(
     memcpy(jets_out, found, (size_t)count * sizeof(*jets_out));
     return AIM_OK;
 }
+#endif
 
 int32_t aim_native_mra_density_eval_point(
     const aim_native_mra_density *density,
