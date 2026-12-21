@@ -3,7 +3,7 @@
  *
  * Exact ideal geometries, one native Gaussian shell per vertex. Methane
  * also has a carbon s and real spherical d shell. The two-electron
- * high-spin models test the representation and reduced integral path.
+ * singlet and triplet models test representation and reduced integral paths.
  * They do not represent the neutral all-electron molecules.
  *
  * Copyright (C) 2026 Eric C. Brown
@@ -13,6 +13,7 @@
 #include "aim_internal.h"
 #include "aim_test_threads.h"
 #include "aim_gasscf_multiroot.h"
+#include "aim_gasscf_spin_projector.h"
 #include "aim/gasscf_ensemble.h"
 
 #include <math.h>
@@ -511,13 +512,131 @@ static int td_solver_membership(const cage *p, int ir, const double *basis, cons
     return 0;
 }
 
+/* Exact spin and Td projection ranks for the singlet A1 member of the mixed
+ * ensemble. The six active orbitals transform as A1+E+T2, so their symmetric
+ * square contains three A1 copies and leaves two CI tangent directions after
+ * one normalized root is selected. */
+static int td_singlet_a1_rank(const aim_sym_rep *rep, int ir_a1,
+                              const int32_t orb_space[6], const double *U,
+                              double *rank_out)
+{
+    enum { N_ORB = 6, N_DET = N_ORB * N_ORB };
+    if (!rep || ir_a1 < 0 || !orb_space || !U || !rank_out) return 0;
+    uint32_t det_a[N_DET], det_b[N_DET];
+    int32_t count = 0;
+    for (int32_t a = 0; a < N_ORB; ++a) for (int32_t b = 0; b < N_ORB; ++b) {
+        det_a[count] = UINT32_C(1) << a;
+        det_b[count] = UINT32_C(1) << b;
+        ++count;
+    }
+    if (count != N_DET) return 0;
+    aim_gas_spin_projector *spin = NULL;
+    aim_sym_rep_ci_projector_plan *spatial = NULL;
+    double identity[N_DET * N_DET] = {0};
+    double spin_projected[N_DET * N_DET];
+    double combined_projected[N_DET * N_DET];
+    int ok = 0;
+    int32_t rc = aim_gas_spin_projector_create(N_ORB, N_DET, det_a, det_b,
+        1, 1, 0, 0.0, &spin);
+    if (rc == AIM_OK && aim_gas_spin_projector_rank(spin) != 21) rc = AIM_ERR_PRECISION;
+    if (rc == AIM_OK) rc = aim_sym_rep_ci_projector_plan_create(rep, ir_a1, N_ORB, N_DET,
+        det_a, det_b, orb_space, U, &spatial);
+    if (rc == AIM_OK) {
+        for (int32_t i = 0; i < N_DET; ++i) identity[(size_t)i * N_DET + (size_t)i] = 1.0;
+        rc = aim_gas_spin_projector_apply(spin, N_DET, N_DET, identity, spin_projected);
+    }
+    if (rc == AIM_OK) rc = aim_sym_rep_ci_projector_plan_apply(
+        spatial, N_DET, spin_projected, combined_projected);
+    if (rc == AIM_OK) {
+        double rank = 0.0;
+        for (int32_t i = 0; i < N_DET; ++i)
+            rank += combined_projected[(size_t)i * N_DET + (size_t)i];
+        *rank_out = rank;
+        ok = isfinite(rank) && fabs(rank - 3.0) < 1e-8;
+    }
+    aim_sym_rep_ci_projector_plan_destroy(spatial);
+    aim_gas_spin_projector_destroy(spin);
+    return ok;
+}
+
+/* The Td-adapted active A1 and secondary A1 copies must leave at least one
+ * nonzero symmetry-invariant interspace orbital generator. */
+static int td_has_invariant_interspace_rotation(
+    aim_gas_sym *sym, const double *S, const double C[100])
+{
+    enum { N_MO = 10, N_ACTIVE = 6 };
+    const int32_t orb_space[N_MO] = {0, 0, 0, 0, 0, 0, 1, 1, 1, 1};
+    double adapted_C[N_MO * N_MO];
+    memcpy(adapted_C, C, sizeof(adapted_C));
+    if (aim_gas_sym_adapt(sym, S, N_MO, 0, N_ACTIVE, orb_space, adapted_C) != AIM_OK) return 0;
+    double gamma1[N_ACTIVE * N_ACTIVE] = {0};
+    double K[N_MO * N_MO] = {0};
+    for (int32_t p = 0; p < N_ACTIVE; ++p) gamma1[(size_t)p * N_ACTIVE + (size_t)p] = 1.0;
+    double defect = INFINITY;
+    const int32_t n_projected_ops = aim_gas_sym_proj_prepare(
+        sym, S, N_MO, 0, N_ACTIVE, orb_space, adapted_C, gamma1, &defect);
+    if (n_projected_ops <= 1 || !isfinite(defect) || defect > 1e-8) return 0;
+    for (int32_t p = 0; p < N_ACTIVE; ++p) for (int32_t q = N_ACTIVE; q < N_MO; ++q) {
+        memset(K, 0, sizeof(K));
+        K[(size_t)p * N_MO + (size_t)q] = 1.0;
+        K[(size_t)q * N_MO + (size_t)p] = -1.0;
+        if (aim_gas_sym_proj_apply(sym, K) != AIM_OK) return 0;
+        double norm2 = 0.0;
+        for (size_t i = 0u; i < N_MO * N_MO; ++i) norm2 += K[i] * K[i];
+        if (norm2 > 1e-12) return 1;
+    }
+    return 0;
+}
+
+static int td_state_rdm_traces(const aim_wfn *wfn, int32_t two_spin_S)
+{
+    if (!wfn || !wfn->has_spin_1rdm || wfn->spin_two_S != two_spin_S) return 0;
+    aim_rdm_archive *archive = NULL;
+    if (aim_wfn_rdm_archive_copy(wfn, &archive) != AIM_OK || !archive) return 0;
+    int have_one = 0, have_two = 0, ok = 1;
+    for (size_t i = 0u; i < aim_rdm_archive_record_count(archive) && ok; ++i) {
+        aim_rdm_record record;
+        if (aim_rdm_archive_record_info(archive, i, &record) != AIM_OK) { ok = 0; break; }
+        if (strcmp(record.density_kind, "state_expectation") != 0) continue;
+        if (record.rank == 1) {
+            have_one = record.trace_verified && record.has_trace && record.has_expected_trace &&
+                fabs(record.trace_real - 2.0) < 1e-8 && fabs(record.expected_trace_real - 2.0) < 1e-8;
+        } else if (record.rank == 2) {
+            have_two = record.trace_verified && record.has_trace && record.has_expected_trace &&
+                fabs(record.trace_real - 2.0) < 1e-8 && fabs(record.expected_trace_real - 2.0) < 1e-8;
+        }
+    }
+    aim_rdm_archive_destroy(archive);
+    return ok && have_one && have_two;
+}
+
+static int td_aggregate_rdm_traces(const aim_wfn *wfn)
+{
+    if (!wfn) return 0;
+    aim_rdm_archive *archive = NULL;
+    if (aim_wfn_rdm_archive_copy(wfn, &archive) != AIM_OK || !archive) return 0;
+    int have_one = 0, have_two = 0, ok = 1;
+    for (size_t i = 0u; i < aim_rdm_archive_record_count(archive) && ok; ++i) {
+        aim_rdm_record record;
+        if (aim_rdm_archive_record_info(archive, i, &record) != AIM_OK) { ok = 0; break; }
+        if (strcmp(record.density_kind, "ensemble_average") != 0) continue;
+        if (record.rank == 1)
+            have_one = record.trace_verified && record.has_trace && fabs(record.trace_real - 2.0) < 1e-8;
+        else if (record.rank == 2)
+            have_two = record.trace_verified && record.has_trace && fabs(record.trace_real - 2.0) < 1e-8;
+    }
+    aim_rdm_archive_destroy(archive);
+    return ok && have_one && have_two;
+}
+
 /* Run the production joint orbital/CI ensemble solver on a formal CH4^(8+)
  * CASSCF(2,6) finite-basis model. The active orbital span is the carbon-centred s+d
  * block, A1 + E + T2; the orthogonal complement is the four hydrogen s
  * functions, A1 + T2. A two-electron triplet in the six active orbitals has
  * 15 determinants and two independent T2 copies, so each selected component
- * has a nonzero CI tangent. This is a symmetry/Newton control, not a neutral
- * methane energy calculation. */
+ * has a nonzero CI tangent. Its mixed-spin companion adds a singlet A1 root
+ * with three exact spin-and-spatial CI copies. These are symmetry/Newton
+ * controls, not neutral methane energy calculations. */
 static int td_joint_gasscf(aim_ctx *ctx, const cage *p)
 {
     enum { TD_NAO = 10, TD_ACTIVE = 6, TD_DET = 15 };
@@ -594,6 +713,8 @@ static int td_joint_gasscf(aim_ctx *ctx, const cage *p)
     aim_gasscf_ensemble_symmetry_catalog *identity_catalog = NULL;
     aim_gasscf_ensemble_spec *spec = NULL;
     aim_gasscf_ensemble_result *result = NULL;
+    aim_gasscf_ensemble_spec *mixed_spec = NULL;
+    aim_gasscf_ensemble_result *mixed_result = NULL;
     int status = 1;
     if (!seed || seed->nao != TD_NAO || fabs(seed->nelec - 2.0) > 1e-12) {
         fprintf(stderr, "Td formal two-electron seed creation failed\n");
@@ -808,13 +929,159 @@ static int td_joint_gasscf(aim_ctx *ctx, const cage *p)
                 energy[0], energy[1], energy[2]);
         goto done;
     }
+
+    /* The second production solve combines a scalar singlet with the complete
+     * equal-weight triplet partner family. Both exact spin sectors share the
+     * same Td-closed orbitals and nonzero interspace rotation space. */
+    char singlet_fingerprint[AIM_SYM_REP_FINGERPRINT_CAP];
+    char singlet_irrep[AIM_SYM_REP_IDENTITY_CAP];
+    int32_t singlet_dimension = 0, singlet_partners = 0;
+    double singlet_rank = 0.0;
+    aim_gasscf_ensemble_symmetry_identity singlet_identity;
+    memset(&singlet_identity, 0, sizeof(singlet_identity));
+    const int singlet_identity_ok =
+        aim_sym_rep_identity(rep, ir_a1, singlet_fingerprint, sizeof(singlet_fingerprint),
+            singlet_irrep, sizeof(singlet_irrep), &singlet_dimension, &singlet_partners) == AIM_OK &&
+        singlet_dimension == 1 && singlet_partners == 1;
+    const int singlet_rank_ok = singlet_identity_ok &&
+        td_singlet_a1_rank(rep, ir_a1, orb_space, U, &singlet_rank);
+    const int orbital_rotation_ok = td_has_invariant_interspace_rotation(sym, S, C);
+    if (!singlet_rank_ok || !orbital_rotation_ok) {
+        fprintf(stderr, "Td mixed-spin preflight failed (singlet rank=%.8g, rank_ok=%d, invariant orbital rotation=%d)\n",
+                singlet_rank, singlet_rank_ok, orbital_rotation_ok);
+        goto done;
+    }
+    int have_singlet_identity = 0;
+    for (int32_t ir = 0; ir < n_irrep; ++ir) {
+        aim_gasscf_ensemble_symmetry_identity identity;
+        if (aim_gasscf_ensemble_symmetry_catalog_identity(identity_catalog, (size_t)ir, &identity) != AIM_OK ||
+            !identity.symmetry_group || !identity.symmetry_fingerprint || !identity.irrep) {
+            fprintf(stderr, "Td public catalog failed while resolving its singlet A1 identity\n");
+            goto done;
+        }
+        if (strcmp(identity.irrep, singlet_irrep) == 0) {
+            singlet_identity = identity;
+            have_singlet_identity = 1;
+        }
+    }
+    if (!have_singlet_identity || strcmp(singlet_identity.symmetry_group, "Td") != 0 ||
+        strcmp(singlet_identity.symmetry_fingerprint, singlet_fingerprint) != 0 ||
+        singlet_identity.irrep_dimension != 1 || singlet_identity.partner_count != 1 ||
+        singlet_identity.component_count != 1) {
+        fprintf(stderr, "Td public singlet A1 identity differs from the production representation\n");
+        goto done;
+    }
+    aim_gasscf_state_request mixed_requests[4];
+    memset(mixed_requests, 0, sizeof(mixed_requests));
+    mixed_requests[0] = (aim_gasscf_state_request){
+        .has_state_id = 1, .state_id = 800,
+        .has_multiplicity = 1, .multiplicity = 1,
+        .symmetry_group = singlet_identity.symmetry_group,
+        .symmetry_fingerprint = singlet_identity.symmetry_fingerprint, .irrep = singlet_identity.irrep,
+        .irrep_dimension = 1, .irrep_component = 0,
+        .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 0, .ordinal_index_base = 0,
+        .raw_weight = 2.0, .selected = 1
+    };
+    for (int32_t component = 0; component < 3; ++component) {
+        mixed_requests[component + 1] = requests[component];
+        mixed_requests[component + 1].state_id = 810 + component;
+        mixed_requests[component + 1].raw_weight = 1.0;
+        mixed_requests[component + 1].selected = 0;
+    }
+    aim_gasscf_ensemble_spec *incomplete_spec = NULL;
+    const int32_t incomplete_rc = aim_gasscf_ensemble_spec_create(
+        &common, 3u, mixed_requests, &options, &incomplete_spec);
+    if (incomplete_rc != AIM_ERR_UNSUPPORTED || incomplete_spec) {
+        fprintf(stderr, "Td mixed-spin request accepted an incomplete T2 partner family (status %d)\n",
+                (int)incomplete_rc);
+        aim_gasscf_ensemble_spec_destroy(incomplete_spec);
+        goto done;
+    }
+    if (aim_gasscf_ensemble_spec_create(&common, 4u, mixed_requests, &options, &mixed_spec) != AIM_OK) {
+        fprintf(stderr, "Td mixed-spin exact sector request construction failed\n");
+        goto done;
+    }
+    aim_gasscf_ensemble_report mixed_report = {0};
+    mixed_result = aim_wfn_run_gasscf_ensemble(ctx, seed, mixed_spec, &mixed_report);
+    if (!mixed_result) {
+        fprintf(stderr, "Td mixed-spin coupled ensemble failed: %s (%s)\n",
+                mixed_report.detail, aim_last_error_detail());
+        goto done;
+    }
+    if (!mixed_report.converged || !mixed_report.symmetry_restored || mixed_report.iterations < 1 ||
+        mixed_report.n_states != 4u || !mixed_report.has_aggregate_energy ||
+        !mixed_report.has_orbital_grad_max ||
+        mixed_report.orbital_grad_max > common.grad_tol ||
+        !td_aggregate_rdm_traces(aim_gasscf_ensemble_result_aggregate_wfn(mixed_result))) {
+        fprintf(stderr, "Td mixed-spin report failed: converged=%d restored=%d it=%d grad=%.3e\n",
+                mixed_report.converged, mixed_report.symmetry_restored,
+                mixed_report.iterations, mixed_report.orbital_grad_max);
+        goto done;
+    }
+    double expected_aggregate_energy = 0.0;
+    double mixed_triplet_energy[3] = {0.0, 0.0, 0.0};
+    for (size_t state = 0u; state < 4u; ++state) {
+        aim_gasscf_ensemble_state_info info;
+        if (aim_gasscf_ensemble_result_state_info(mixed_result, state, &info) != AIM_OK ||
+            !info.solved || !info.converged || info.status != AIM_OK ||
+            !info.has_multiplicity || !info.has_physical_energy || !info.has_s2_expectation ||
+            !info.has_resolved_sector_ordinal || info.resolved_sector_ordinal != 0 ||
+            !info.has_root_follow_overlap || info.root_follow_overlap < 0.5 ||
+            info.selected != (state == 0u) || !info.resolved_irrep ||
+            !info.resolved_symmetry_group || !info.resolved_symmetry_fingerprint ||
+            strcmp(info.resolved_symmetry_group, "Td") != 0) {
+            fprintf(stderr, "Td mixed-spin state %zu lost its converged root/identity metadata\n", state);
+            goto done;
+        }
+        if (state == 0u) {
+            if (info.state_id != 800 || info.multiplicity != 1 ||
+                strcmp(info.resolved_irrep, singlet_identity.irrep) != 0 ||
+                strcmp(info.resolved_symmetry_fingerprint, singlet_identity.symmetry_fingerprint) != 0 ||
+                info.irrep_dimension != 1 ||
+                info.irrep_component != 0 || fabs(info.s2_expectation) > 1e-8 ||
+                fabs(info.normalized_weight - 0.4) > 1e-12) {
+                fprintf(stderr, "Td singlet A1 identity or weight was not retained\n");
+                goto done;
+            }
+        } else {
+            const size_t component = state - 1u;
+            if (info.state_id != 810 + (int64_t)component || info.multiplicity != 3 ||
+                strcmp(info.resolved_irrep, t2_identity.irrep) != 0 ||
+                strcmp(info.resolved_symmetry_fingerprint, t2_identity.symmetry_fingerprint) != 0 ||
+                info.irrep_dimension != 3 ||
+                info.irrep_component != (int32_t)component || fabs(info.s2_expectation - 2.0) > 1e-8 ||
+                fabs(info.normalized_weight - 0.2) > 1e-12) {
+                fprintf(stderr, "Td triplet T2 component %zu identity or weight was not retained\n", component);
+                goto done;
+            }
+            mixed_triplet_energy[component] = info.physical_energy_hartree;
+        }
+        expected_aggregate_energy += info.normalized_weight * info.physical_energy_hartree;
+        if (!td_state_rdm_traces(aim_gasscf_ensemble_result_state_wfn(mixed_result, state),
+                                 state == 0u ? 0 : 2)) {
+            fprintf(stderr, "Td mixed-spin state %zu RDM trace or exact-spin check failed\n", state);
+            goto done;
+        }
+    }
+    if (fabs(mixed_triplet_energy[0] - mixed_triplet_energy[1]) > 2e-8 ||
+        fabs(mixed_triplet_energy[0] - mixed_triplet_energy[2]) > 2e-8 ||
+        fabs(expected_aggregate_energy - mixed_report.aggregate_energy_hartree) > 2e-8) {
+        fprintf(stderr, "Td mixed-spin weighted aggregate or T2 degeneracy check failed\n");
+        goto done;
+    }
     printf("  Td coupled formal ensemble: A1+E+T2 active, 15 det, T2 component rank 2, iterations %d, energy %.12f\n",
            report.iterations, energy[0]);
+    printf("  Td mixed-spin joint ensemble: singlet A1 rank %.0f/3, triplet T2 ranks 2/component, "
+           "4 states, iterations %d, orbital gradient %.3e, aggregate energy %.12f\n",
+           singlet_rank, mixed_report.iterations, mixed_report.orbital_grad_max,
+           mixed_report.aggregate_energy_hartree);
     status = 0;
 
 done:
     aim_sym_rep_ci_projector_plan_destroy(component_plan);
     aim_gasscf_ensemble_symmetry_catalog_destroy(identity_catalog);
+    aim_gasscf_ensemble_result_destroy(mixed_result);
+    aim_gasscf_ensemble_spec_destroy(mixed_spec);
     aim_gasscf_ensemble_result_destroy(result);
     aim_gasscf_ensemble_spec_destroy(spec);
     aim_sym_rep_destroy(rep);
