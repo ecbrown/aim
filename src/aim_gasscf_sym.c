@@ -978,6 +978,53 @@ AIM_INTERNAL int32_t aim_gas_sym_stabilizer_view_get(
     return AIM_OK;
 }
 
+AIM_INTERNAL int32_t aim_gas_sym_stabilizer_frame_action_check(
+    const aim_gas_sym *gs, const aim_gas_sym_stabilizer_view *view,
+    const double *S, int32_t n_mo, int32_t n_inactive, int32_t n_active,
+    const int32_t *orb_space, const double *C_mo,
+    const int32_t *group_index, int32_t n_group, double *defect_out)
+{
+    if (defect_out) *defect_out = 0.0;
+    if (!gs || !view || !S || !orb_space || !C_mo || !group_index || !defect_out ||
+        n_mo < 1 || n_inactive < 0 || n_active < 1 || n_inactive > n_mo ||
+        n_active > n_mo - n_inactive || n_group < 1 || n_group > view->n_ops ||
+        !view->U_all_ops || !view->sym_operation_index || view->n_active != n_active)
+        return AIM_ERR_ARG;
+    if ((size_t)n_mo > SIZE_MAX / (size_t)n_mo ||
+        (size_t)n_mo > SIZE_MAX / (size_t)gs->nao) return AIM_ERR_RANGE;
+    const size_t mm = (size_t)n_mo * (size_t)n_mo;
+    const size_t mn = (size_t)n_mo * (size_t)gs->nao;
+    if (mm > SIZE_MAX / sizeof(double) || mn > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    double *CS = (double *)malloc(mn * sizeof(double));
+    double *image = (double *)malloc(mn * sizeof(double));
+    double *U = (double *)calloc(mm, sizeof(double));
+    if (!CS || !image || !U) { free(CS); free(image); free(U); return AIM_ERR_NOMEM; }
+    int32_t rc = aim_dgemm(0, 0, n_mo, gs->nao, gs->nao, 1.0, C_mo, S, 0.0, CS);
+    const double tol = gs->state_tol > 0.0 ? gs->state_tol : 1e-8;
+    for (int32_t k = 0; k < n_group && rc == AIM_OK; ++k) {
+        const int32_t index = group_index[k];
+        if (index < 0 || index >= view->n_ops) { rc = AIM_ERR_RANGE; break; }
+        double cross = 0.0, space = 0.0;
+        rc = gas_stab_eval_op(gs, view->sym_operation_index[index], n_mo, orb_space,
+            S, C_mo, CS, image, U, &cross, &space);
+        if (rc != AIM_OK) break;
+        double defect = fmax(cross, space);
+        const double *reference = view->U_all_ops + (size_t)index *
+            (size_t)n_active * (size_t)n_active;
+        for (int32_t p = 0; p < n_active && rc == AIM_OK; ++p)
+            for (int32_t q = 0; q < n_active; ++q) {
+                const double current = U[(size_t)(n_inactive + p) * (size_t)n_mo + (size_t)(n_inactive + q)];
+                const double expected = reference[(size_t)p * (size_t)n_active + (size_t)q];
+                if (!isfinite(current) || !isfinite(expected)) { rc = AIM_ERR_PRECISION; break; }
+                defect = fmax(defect, fabs(current - expected));
+            }
+        *defect_out = fmax(*defect_out, defect);
+        if (rc == AIM_OK && defect > tol) rc = AIM_ERR_PRECISION;
+    }
+    free(CS); free(image); free(U);
+    return rc;
+}
+
 AIM_INTERNAL void aim_gas_sym_stabilizer_destroy(aim_gas_sym_stabilizer *st)
 {
     if (!st) return;

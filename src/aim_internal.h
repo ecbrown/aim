@@ -3228,6 +3228,11 @@ AIM_INTERNAL void aim_gas_sym_stabilizer_destroy(aim_gas_sym_stabilizer *st);
 AIM_INTERNAL int32_t aim_gas_sym_stabilizer_subset_label(
     const aim_gas_sym *gs, const aim_gas_sym_stabilizer_view *view,
     const int32_t *group_index, int32_t n_group, char *label_out, size_t label_capacity);
+AIM_INTERNAL int32_t aim_gas_sym_stabilizer_frame_action_check(
+    const aim_gas_sym *gs, const aim_gas_sym_stabilizer_view *view,
+    const double *S_ao, int32_t n_mo, int32_t n_inactive, int32_t n_active,
+    const int32_t *orb_space, const double *C_mo,
+    const int32_t *group_index, int32_t n_group, double *defect_out);
 typedef struct aim_gas_sym_orbital_projector aim_gas_sym_orbital_projector;
 AIM_INTERNAL int32_t aim_gas_sym_orbital_projector_create(
     const aim_gas_sym *gs, const double *S, int32_t n_mo, int32_t n_inactive, int32_t n_active,

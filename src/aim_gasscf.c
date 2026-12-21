@@ -20,6 +20,7 @@
 #include "aim_gasscf_spin_projector.h"
 #include "aim_gasscf_joint.h"
 #include "aim_gasscf_ci_manifold.h"
+#include "aim_sym_det_action.h"
 #include "aim_sym_axial.h"
 
 #include <ctype.h>
@@ -3723,6 +3724,21 @@ typedef struct aim_gas_ensemble_ci_sector {
     const char *setup_failure_stage;
 } aim_gas_ensemble_ci_sector;
 
+/* One finite-group root representation for all requested positive-block roots
+ * with an identical spin/GAS determinant basis. Root columns from separate
+ * explicit component sectors are combined here so a complete non-Abelian
+ * partner bundle is represented by its actual matrix action. */
+typedef struct aim_gas_ensemble_ci_symmetry_block {
+    int32_t n_det;
+    int32_t n_columns;
+    int32_t n_ops;
+    int32_t *sector_index;
+    int32_t *root_index;
+    double *weights;
+    aim_sym_det_action_plan **action;
+    double *R_all;
+} aim_gas_ensemble_ci_symmetry_block;
+
 static int32_t aim_gas_ensemble_ci_h_apply(
     void *context, int32_t n_det, int32_t n_vec, const double *in_root_major, double *out_root_major)
 {
@@ -4786,6 +4802,9 @@ typedef struct aim_gas_ensemble_joint_work {
     aim_gas_ensemble_shared *shared;
     aim_gas_ensemble_ci_sector *sectors;
     int32_t n_sector;
+    aim_gas_ensemble_ci_symmetry_block *ci_symmetry_blocks;
+    int32_t n_ci_symmetry_blocks;
+    int32_t ci_root_representation_initialized;
     size_t n_pair;
     size_t n_pair_reduced;
     int32_t *pair_p;
@@ -4823,6 +4842,382 @@ typedef struct aim_gas_ensemble_joint_work {
     double diagnostic_value;
     double diagnostic_scale;
 } aim_gas_ensemble_joint_work;
+
+static int32_t aim_gas_ensemble_ci_same_determinant_basis(
+    const aim_gas_ensemble_ci_sector *a, const aim_gas_ensemble_ci_sector *b)
+{
+    return a && b && a->two_spin_S == b->two_spin_S && a->n_alpha == b->n_alpha &&
+        a->n_beta == b->n_beta && a->n_det == b->n_det && a->n_det > 0 &&
+        a->det_a && b->det_a && a->det_b && b->det_b &&
+        memcmp(a->det_a, b->det_a, (size_t)a->n_det * sizeof(uint32_t)) == 0 &&
+        memcmp(a->det_b, b->det_b, (size_t)a->n_det * sizeof(uint32_t)) == 0;
+}
+
+static void aim_gas_ensemble_ci_symmetry_block_free(aim_gas_ensemble_ci_symmetry_block *block)
+{
+    if (!block) return;
+    if (block->action) for (int32_t op = 0; op < block->n_ops; ++op)
+        aim_sym_det_action_plan_destroy(block->action[op]);
+    free(block->action);
+    free(block->sector_index);
+    free(block->root_index);
+    free(block->weights);
+    free(block->R_all);
+    memset(block, 0, sizeof(*block));
+}
+
+static void aim_gas_ensemble_ci_symmetry_blocks_free(aim_gas_ensemble_joint_work *work)
+{
+    if (!work || !work->ci_symmetry_blocks) return;
+    for (int32_t b = 0; b < work->n_ci_symmetry_blocks; ++b)
+        aim_gas_ensemble_ci_symmetry_block_free(&work->ci_symmetry_blocks[b]);
+    free(work->ci_symmetry_blocks);
+    work->ci_symmetry_blocks = NULL;
+    work->n_ci_symmetry_blocks = 0;
+    work->ci_root_representation_initialized = 0;
+}
+
+static int32_t aim_gas_ensemble_ci_symmetry_blocks_create(aim_gas_ensemble_joint_work *work)
+{
+    if (!work || !work->shared || !work->sectors || work->n_sector < 1) return AIM_ERR_ARG;
+    if (work->shared->exact_axial || work->shared->n_ops < 1 || !work->shared->U_all_ops)
+        return AIM_OK;
+    uint8_t *assigned = (uint8_t *)calloc((size_t)work->n_sector, sizeof(uint8_t));
+    aim_gas_ensemble_ci_symmetry_block *blocks = (aim_gas_ensemble_ci_symmetry_block *)
+        calloc((size_t)work->n_sector, sizeof(*blocks));
+    if (!assigned || !blocks) { free(assigned); free(blocks); return AIM_ERR_NOMEM; }
+    int32_t n_block = 0;
+    int32_t rc = AIM_OK;
+    for (int32_t b = 0; b < work->n_sector && rc == AIM_OK; ++b) {
+        const aim_gas_ensemble_ci_sector *base = &work->sectors[b];
+        if (assigned[b] || !(base->block_weight > 0.0)) continue;
+        size_t n_columns = 0u;
+        for (int32_t s = b; s < work->n_sector; ++s) {
+            const aim_gas_ensemble_ci_sector *sector = &work->sectors[s];
+            if (!(sector->block_weight > 0.0) ||
+                !aim_gas_ensemble_ci_same_determinant_basis(base, sector)) continue;
+            if ((size_t)sector->n_roots > SIZE_MAX - n_columns) { rc = AIM_ERR_RANGE; break; }
+            n_columns += (size_t)sector->n_roots;
+        }
+        if (rc != AIM_OK) break;
+        if (n_columns < 1u || n_columns > (size_t)INT32_MAX) { rc = AIM_ERR_RANGE; break; }
+        aim_gas_ensemble_ci_symmetry_block *block = &blocks[n_block];
+        block->n_det = base->n_det;
+        block->n_columns = (int32_t)n_columns;
+        block->n_ops = work->shared->n_ops;
+        const size_t ncol = n_columns;
+        if (ncol > SIZE_MAX / ncol || (size_t)block->n_ops > SIZE_MAX / (ncol * ncol) ||
+            ncol > SIZE_MAX / (size_t)block->n_det ||
+            ncol * (size_t)block->n_det > SIZE_MAX / sizeof(double) ||
+            ncol > SIZE_MAX / sizeof(int32_t) || ncol > SIZE_MAX / sizeof(double) ||
+            (size_t)block->n_ops * ncol * ncol > SIZE_MAX / sizeof(double)) {
+            rc = AIM_ERR_RANGE;
+            break;
+        }
+        block->sector_index = (int32_t *)calloc(ncol, sizeof(int32_t));
+        block->root_index = (int32_t *)calloc(ncol, sizeof(int32_t));
+        block->weights = (double *)calloc(ncol, sizeof(double));
+        block->action = (aim_sym_det_action_plan **)calloc((size_t)block->n_ops,
+            sizeof(aim_sym_det_action_plan *));
+        const size_t R_count = (size_t)block->n_ops * ncol * ncol;
+        block->R_all = (double *)calloc(R_count, sizeof(double));
+        if (!block->sector_index || !block->root_index || !block->weights ||
+            !block->action || !block->R_all) { rc = AIM_ERR_NOMEM; break; }
+        size_t column = 0u;
+        for (int32_t s = b; s < work->n_sector; ++s) {
+            aim_gas_ensemble_ci_sector *sector = &work->sectors[s];
+            if (!(sector->block_weight > 0.0) ||
+                !aim_gas_ensemble_ci_same_determinant_basis(base, sector)) continue;
+            assigned[s] = 1u;
+            for (int32_t r = 0; r < sector->n_roots; ++r) {
+                if (!sector->global_weights || !isfinite(sector->global_weights[r]) ||
+                    sector->global_weights[r] < 0.0) { rc = AIM_ERR_RANGE; break; }
+                block->sector_index[column] = s;
+                block->root_index[column] = r;
+                block->weights[column] = sector->global_weights[r];
+                ++column;
+            }
+            if (rc != AIM_OK) break;
+        }
+        if (rc != AIM_OK) break;
+        if (column != n_columns) { rc = AIM_ERR_PRECISION; break; }
+        const size_t n2 = (size_t)work->shared->n_active * (size_t)work->shared->n_active;
+        for (int32_t op = 0; op < block->n_ops && rc == AIM_OK; ++op)
+            rc = aim_sym_det_action_plan_create(work->shared->n_active, block->n_det,
+                base->det_a, base->det_b, work->shared->orb_space_active,
+                work->shared->U_all_ops + (size_t)op * n2, 1e-8, &block->action[op]);
+        if (rc == AIM_OK) ++n_block;
+    }
+    free(assigned);
+    if (rc != AIM_OK) {
+        for (int32_t b = 0; b < work->n_sector; ++b)
+            aim_gas_ensemble_ci_symmetry_block_free(&blocks[b]);
+        free(blocks);
+        return rc;
+    }
+    work->ci_symmetry_blocks = blocks;
+    work->n_ci_symmetry_blocks = n_block;
+    return AIM_OK;
+}
+
+static int32_t aim_gas_ensemble_ci_symmetry_action(
+    void *context, int32_t op, int32_t n_det, int32_t n_roots,
+    const double *input, double *output)
+{
+    aim_gas_ensemble_ci_symmetry_block *block = (aim_gas_ensemble_ci_symmetry_block *)context;
+    if (!block || op < 0 || op >= block->n_ops || n_det != block->n_det ||
+        n_roots != block->n_columns || !block->action || !block->action[op]) return AIM_ERR_ARG;
+    return aim_sym_det_action_plan_apply(block->action[op], n_roots, input, output);
+}
+
+static int32_t aim_gas_ensemble_ci_symmetry_pack(
+    const aim_gas_ensemble_joint_work *work,
+    const aim_gas_ensemble_point *point,
+    const aim_gas_ensemble_ci_symmetry_block *block,
+    double *root_major_out)
+{
+    if (!work || !point || !block || !root_major_out || block->n_det < 1 || block->n_columns < 1)
+        return AIM_ERR_ARG;
+    for (int32_t r = 0; r < block->n_columns; ++r) {
+        const int32_t b = block->sector_index[r], root = block->root_index[r];
+        if (b < 0 || b >= work->n_sector || root < 0 || root >= work->sectors[b].n_roots)
+            return AIM_ERR_PRECISION;
+        const aim_gas_ensemble_ci_sector *sector = &work->sectors[b];
+        memcpy(root_major_out + (size_t)r * (size_t)block->n_det,
+            point->ci_roots + sector->ci_offset + (size_t)root * (size_t)block->n_det,
+            (size_t)block->n_det * sizeof(double));
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_gas_ensemble_ci_root_representation_defects(
+    aim_gas_ensemble_joint_work *work,
+    const aim_gas_ensemble_point *point,
+    double *operation_defect_out,
+    int32_t initialize)
+{
+    if (!work || !point || !operation_defect_out || !work->shared || work->shared->n_ops < 1)
+        return AIM_ERR_ARG;
+    for (int32_t op = 0; op < work->shared->n_ops; ++op) operation_defect_out[op] = 0.0;
+    for (int32_t b = 0; b < work->n_ci_symmetry_blocks; ++b) {
+        aim_gas_ensemble_ci_symmetry_block *block = &work->ci_symmetry_blocks[b];
+        const size_t count = (size_t)block->n_det * (size_t)block->n_columns;
+        const size_t matrix_count = (size_t)block->n_columns * (size_t)block->n_columns;
+        double *roots = (double *)calloc(count, sizeof(double));
+        double *R_current = initialize ? block->R_all : (double *)calloc(
+            (size_t)block->n_ops * matrix_count, sizeof(double));
+        double *local_defect = (double *)calloc((size_t)block->n_ops, sizeof(double));
+        if (!roots || !R_current || !local_defect) {
+            free(roots); if (!initialize) free(R_current); free(local_defect); return AIM_ERR_NOMEM;
+        }
+        int32_t rc = aim_gas_ensemble_ci_symmetry_pack(work, point, block, roots);
+        if (rc == AIM_OK) rc = aim_gasscf_ci_root_representation(block->n_det, block->n_columns,
+            block->n_ops, roots, block->weights, aim_gas_ensemble_ci_symmetry_action,
+            block, R_current, local_defect);
+        if (rc == AIM_OK) for (int32_t op = 0; op < block->n_ops; ++op) {
+            if (!initialize) {
+                int selected = 0;
+                for (int32_t q = 0; q < work->n_state_symmetry_ops; ++q)
+                    if (work->state_symmetry_group_index[q] == op) { selected = 1; break; }
+                if (!selected) continue;
+                const double *R0 = block->R_all + (size_t)op * matrix_count;
+                const double *R1 = R_current + (size_t)op * matrix_count;
+                for (size_t k = 0u; k < matrix_count; ++k)
+                    local_defect[op] = fmax(local_defect[op], fabs(R1[k] - R0[k]));
+            }
+            operation_defect_out[op] = fmax(operation_defect_out[op], local_defect[op]);
+        }
+        free(roots); if (!initialize) free(R_current); free(local_defect);
+        if (rc != AIM_OK) return rc;
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_gas_ensemble_ci_root_representation_group_check(
+    const aim_gas_ensemble_joint_work *work)
+{
+    if (!work || !work->shared || !work->shared->stabilizer_view.multiplication_table ||
+        work->n_state_symmetry_ops < 1) return AIM_ERR_ARG;
+    const int32_t n_ops = work->shared->n_ops;
+    for (int32_t b = 0; b < work->n_ci_symmetry_blocks; ++b) {
+        const aim_gas_ensemble_ci_symmetry_block *block = &work->ci_symmetry_blocks[b];
+        const size_t nroot = (size_t)block->n_columns;
+        const size_t n2 = nroot * nroot;
+        for (int32_t i = 0; i < work->n_state_symmetry_ops; ++i) {
+            const int32_t op_i = work->state_symmetry_group_index[i];
+            for (int32_t j = 0; j < work->n_state_symmetry_ops; ++j) {
+                const int32_t op_j = work->state_symmetry_group_index[j];
+                const int32_t op_product = work->shared->stabilizer_view.multiplication_table[
+                    (size_t)op_i * (size_t)n_ops + (size_t)op_j];
+                int included = 0;
+                for (int32_t k = 0; k < work->n_state_symmetry_ops; ++k)
+                    if (work->state_symmetry_group_index[k] == op_product) { included = 1; break; }
+                if (!included || op_product < 0 || op_product >= block->n_ops) return AIM_ERR_PRECISION;
+                const double *Ri = block->R_all + (size_t)op_i * n2;
+                const double *Rj = block->R_all + (size_t)op_j * n2;
+                const double *Rp = block->R_all + (size_t)op_product * n2;
+                double defect = 0.0;
+                for (int32_t r = 0; r < block->n_columns; ++r)
+                    for (int32_t c = 0; c < block->n_columns; ++c) {
+                        double value = 0.0;
+                        for (int32_t k = 0; k < block->n_columns; ++k)
+                            value += Ri[(size_t)r * nroot + (size_t)k] *
+                                     Rj[(size_t)k * nroot + (size_t)c];
+                        defect = fmax(defect, fabs(value - Rp[(size_t)r * nroot + (size_t)c]));
+                    }
+                if (!isfinite(defect) || defect > 1e-8) return AIM_ERR_PRECISION;
+            }
+        }
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_gas_ensemble_ci_intertwiner_project(
+    aim_gas_ensemble_joint_work *work,
+    const aim_gas_ensemble_point *point,
+    double *vector)
+{
+    if (!work || !point || !vector) return AIM_ERR_ARG;
+    if (work->shared->exact_axial || work->n_ci_symmetry_blocks == 0) return AIM_OK;
+    if (!work->ci_root_representation_initialized) return AIM_ERR_PRECISION;
+    for (int32_t b = 0; b < work->n_ci_symmetry_blocks; ++b) {
+        aim_gas_ensemble_ci_symmetry_block *block = &work->ci_symmetry_blocks[b];
+        const size_t count = (size_t)block->n_det * (size_t)block->n_columns;
+        double *input = (double *)calloc(count, sizeof(double));
+        double *output = (double *)calloc(count, sizeof(double));
+        if (!input || !output) { free(input); free(output); return AIM_ERR_NOMEM; }
+        for (int32_t r = 0; r < block->n_columns; ++r) {
+            const int32_t s = block->sector_index[r], root = block->root_index[r];
+            if (s < 0 || s >= work->n_sector || root < 0 || root >= work->sectors[s].n_roots) {
+                free(input); free(output); return AIM_ERR_PRECISION;
+            }
+            const aim_gas_ensemble_ci_sector *sector = &work->sectors[s];
+            const size_t offset = work->n_pair + sector->tangent_offset +
+                (size_t)root * (size_t)block->n_det;
+            memcpy(input + (size_t)r * (size_t)block->n_det, vector + offset,
+                (size_t)block->n_det * sizeof(double));
+        }
+        int32_t rc = aim_gasscf_ci_intertwiner_project(block->n_det, block->n_columns,
+            block->n_ops, work->state_symmetry_group_index, work->n_state_symmetry_ops,
+            block->R_all, aim_gas_ensemble_ci_symmetry_action, block, input, output);
+        if (rc == AIM_OK) for (int32_t r = 0; r < block->n_columns; ++r) {
+            const int32_t s = block->sector_index[r], root = block->root_index[r];
+            const aim_gas_ensemble_ci_sector *sector = &work->sectors[s];
+            const size_t offset = work->n_pair + sector->tangent_offset +
+                (size_t)root * (size_t)block->n_det;
+            memcpy(vector + offset, output + (size_t)r * (size_t)block->n_det,
+                (size_t)block->n_det * sizeof(double));
+        }
+        free(input); free(output);
+        if (rc != AIM_OK) return rc;
+    }
+    return AIM_OK;
+}
+
+static int32_t aim_gas_ensemble_ci_group_stiefel_project(
+    aim_gas_ensemble_joint_work *work,
+    const aim_gas_ensemble_point *point,
+    const aim_gas_ensemble_ci_symmetry_block *block,
+    double *vector)
+{
+    if (!work || !point || !block || !vector || block->n_det < 1 || block->n_columns < 1)
+        return AIM_ERR_ARG;
+    const size_t count = (size_t)block->n_det * (size_t)block->n_columns;
+    const size_t matrix_count = (size_t)block->n_columns * (size_t)block->n_columns;
+    double *roots = (double *)calloc(count, sizeof(double));
+    double *tangent = (double *)calloc(count, sizeof(double));
+    double *transformed = (double *)calloc(count, sizeof(double));
+    double *overlap = (double *)calloc(matrix_count, sizeof(double));
+    double *projected = (double *)calloc((size_t)block->n_det, sizeof(double));
+    if (!roots || !tangent || !transformed || !overlap || !projected) {
+        free(roots); free(tangent); free(transformed); free(overlap); free(projected); return AIM_ERR_NOMEM;
+    }
+    int32_t rc = aim_gas_ensemble_ci_symmetry_pack(work, point, block, roots);
+    for (int32_t r = 0; r < block->n_columns && rc == AIM_OK; ++r) {
+        const int32_t s = block->sector_index[r], root = block->root_index[r];
+        if (s < 0 || s >= work->n_sector || root < 0 || root >= work->sectors[s].n_roots) {
+            rc = AIM_ERR_PRECISION;
+            break;
+        }
+        const aim_gas_ensemble_ci_sector *sector = &work->sectors[s];
+        const double *source = vector + work->n_pair + sector->tangent_offset +
+            (size_t)root * (size_t)block->n_det;
+        rc = aim_gas_ensemble_ci_exact_project((void *)sector, block->n_det, 1, source, projected);
+        if (rc == AIM_OK) memcpy(tangent + (size_t)r * (size_t)block->n_det,
+            projected, (size_t)block->n_det * sizeof(double));
+    }
+    for (int32_t s = 0; s < block->n_columns && rc == AIM_OK; ++s)
+        for (int32_t r = 0; r < block->n_columns; ++r)
+            overlap[(size_t)s * (size_t)block->n_columns + (size_t)r] =
+                aim_gasscf_ci_dot(block->n_det,
+                    roots + (size_t)s * (size_t)block->n_det,
+                    tangent + (size_t)r * (size_t)block->n_det);
+    if (rc == AIM_OK) for (int32_t r = 0; r < block->n_columns; ++r) {
+        double *yr = tangent + (size_t)r * (size_t)block->n_det;
+        for (int32_t s = 0; s < block->n_columns; ++s) {
+            const double normal = 0.5 * (
+                overlap[(size_t)s * (size_t)block->n_columns + (size_t)r] +
+                overlap[(size_t)r * (size_t)block->n_columns + (size_t)s]);
+            const double *cs = roots + (size_t)s * (size_t)block->n_det;
+            for (int32_t i = 0; i < block->n_det; ++i) yr[i] -= normal * cs[i];
+        }
+    }
+    if (rc == AIM_OK) for (int32_t r = 0; r < block->n_columns; ++r) {
+        if (!(block->weights[r] > 0.0)) continue;
+        double *yr = tangent + (size_t)r * (size_t)block->n_det;
+        for (int32_t s = 0; s < block->n_columns; ++s) {
+            if (block->weights[s] != block->weights[r]) continue;
+            const double omega = 0.5 * (
+                overlap[(size_t)s * (size_t)block->n_columns + (size_t)r] -
+                overlap[(size_t)r * (size_t)block->n_columns + (size_t)s]);
+            const double *cs = roots + (size_t)s * (size_t)block->n_det;
+            for (int32_t i = 0; i < block->n_det; ++i) yr[i] -= omega * cs[i];
+        }
+    }
+    if (rc == AIM_OK) {
+        double scale = 1.0, defect = 0.0;
+        for (size_t i = 0u; i < count; ++i) scale = fmax(scale, fabs(tangent[i]));
+        for (int32_t r = 0; r < block->n_columns && rc == AIM_OK; ++r) {
+            const int32_t s = block->sector_index[r];
+            if (s < 0 || s >= work->n_sector) { rc = AIM_ERR_PRECISION; break; }
+            const aim_gas_ensemble_ci_sector *sector = &work->sectors[s];
+            const double *column = tangent + (size_t)r * (size_t)block->n_det;
+            rc = aim_gas_ensemble_ci_exact_project((void *)sector, block->n_det, 1, column, projected);
+            if (rc != AIM_OK) break;
+            for (int32_t i = 0; i < block->n_det; ++i)
+                defect = fmax(defect, fabs(column[i] - projected[i]) / scale);
+        }
+        for (int32_t q = 0; q < work->n_state_symmetry_ops && rc == AIM_OK; ++q) {
+            const int32_t op = work->state_symmetry_group_index[q];
+            if (op < 0 || op >= block->n_ops) { rc = AIM_ERR_PRECISION; break; }
+            rc = aim_gas_ensemble_ci_symmetry_action((void *)block, op, block->n_det,
+                block->n_columns, tangent, transformed);
+            if (rc != AIM_OK) break;
+            const double *R = block->R_all + (size_t)op * matrix_count;
+            for (int32_t j = 0; j < block->n_columns; ++j)
+                for (int32_t i = 0; i < block->n_det; ++i) {
+                    double represented = 0.0;
+                    for (int32_t r = 0; r < block->n_columns; ++r)
+                        represented += tangent[(size_t)r * (size_t)block->n_det + (size_t)i] *
+                                       R[(size_t)r * (size_t)block->n_columns + (size_t)j];
+                    defect = fmax(defect, fabs(transformed[(size_t)j * (size_t)block->n_det +
+                        (size_t)i] - represented) / scale);
+                }
+        }
+        if (rc == AIM_OK && (!isfinite(defect) || defect > 1e-8))
+            rc = AIM_ERR_PRECISION;
+    }
+    if (rc == AIM_OK) for (int32_t r = 0; r < block->n_columns; ++r) {
+        const int32_t s = block->sector_index[r], root = block->root_index[r];
+        const aim_gas_ensemble_ci_sector *sector = &work->sectors[s];
+        memcpy(vector + work->n_pair + sector->tangent_offset +
+            (size_t)root * (size_t)block->n_det,
+            tangent + (size_t)r * (size_t)block->n_det,
+            (size_t)block->n_det * sizeof(double));
+    }
+    free(roots); free(tangent); free(transformed); free(overlap); free(projected);
+    return rc;
+}
 
 static void aim_gas_ensemble_note_failure(
     aim_gas_ensemble_joint_work *work, const char *stage, int32_t status,
@@ -5426,9 +5821,30 @@ static int32_t aim_gas_ensemble_point_update_symmetry(
         !work->shared->stabilizer_view.multiplication_table) return AIM_ERR_PRECISION;
     const size_t max_ops = (size_t)work->shared->n_ops;
     double *defects = (double *)calloc(max_ops, sizeof(double));
+    double *root_defects = (double *)calloc(max_ops, sizeof(double));
     int32_t *selected = (int32_t *)calloc(max_ops, sizeof(int32_t));
-    if (!defects || !selected) { free(defects); free(selected); return AIM_ERR_NOMEM; }
+    if (!defects || !root_defects || !selected) {
+        free(defects); free(root_defects); free(selected); return AIM_ERR_NOMEM;
+    }
+    if (work->symmetry_locked) {
+        double frame_defect = 0.0;
+        int32_t frame_rc = aim_gas_sym_stabilizer_frame_action_check(work->shared->sym,
+            &work->shared->stabilizer_view, work->shared->S_ao, work->shared->n_mo,
+            work->shared->n_inactive, work->shared->n_active, work->shared->orb_space,
+            point->C_mo, work->state_symmetry_group_index, work->n_state_symmetry_ops,
+            &frame_defect);
+        if (frame_rc != AIM_OK) {
+            aim_gas_ensemble_note_failure(work, "finite subgroup active orbital representation changed",
+                frame_rc, frame_defect, fmax(1.0, frame_defect));
+            free(defects); free(root_defects); free(selected);
+            return frame_rc;
+        }
+    }
     int32_t rc = aim_gas_ensemble_finite_rdm_defects(work->shared, point, defects);
+    if (rc == AIM_OK) rc = aim_gas_ensemble_ci_root_representation_defects(
+        work, point, root_defects, !work->ci_root_representation_initialized);
+    if (rc == AIM_OK) for (int32_t op = 0; op < work->shared->n_ops; ++op)
+        defects[op] = fmax(defects[op], root_defects[op]);
     if (rc == AIM_OK && !work->symmetry_locked) {
         rc = aim_gas_ensemble_select_finite_state_subgroup(work->shared, defects, selected,
             &work->n_state_symmetry_ops);
@@ -5445,7 +5861,11 @@ static int32_t aim_gas_ensemble_point_update_symmetry(
                 sizeof(work->state_symmetry_group));
         }
         if (rc == AIM_OK) {
+            rc = aim_gas_ensemble_ci_root_representation_group_check(work);
+        }
+        if (rc == AIM_OK) {
             work->symmetry_locked = 1;
+            work->ci_root_representation_initialized = 1;
         }
     } else if (rc == AIM_OK) {
         work->state_symmetry_defect = 0.0;
@@ -5484,10 +5904,10 @@ static int32_t aim_gas_ensemble_point_update_symmetry(
         point->orbital_symmetry_defect = 0.0;
     }
     if (rc != AIM_OK) {
-        aim_gas_ensemble_note_failure(work, "state-covariant finite subgroup and orbital representation", rc,
+        aim_gas_ensemble_note_failure(work, "state-covariant finite subgroup and root representation", rc,
             0.0, 0.0);
     }
-    free(defects); free(selected);
+    free(defects); free(root_defects); free(selected);
     if (rc != AIM_OK) return rc;
     return AIM_OK;
 }
@@ -5620,22 +6040,44 @@ static int32_t aim_gas_ensemble_project(void *user, int32_t n, double *vector)
     free(K);
     if (rc != AIM_OK) return rc;
 
-    for (int32_t b = 0; b < work->n_sector; ++b) {
-        aim_gas_ensemble_ci_sector *sector = &work->sectors[b];
-        if (!(sector->block_weight > 0.0)) continue;
-        const size_t count = (size_t)sector->n_det * (size_t)sector->n_roots;
-        double *projected = (double *)calloc(count, sizeof(double));
-        if (!projected) return AIM_ERR_NOMEM;
-        rc = aim_gasscf_ci_stiefel_project(sector->n_det, sector->n_roots,
-            point->ci_roots + sector->ci_offset, sector->block_weights,
-            vector + work->n_pair + sector->tangent_offset, AIM_GASSCF_CI_TANGENT_PROJECTIVE,
-            aim_gas_ensemble_ci_exact_project, sector, 1e-9, projected);
-        if (rc == AIM_OK) memcpy(vector + work->n_pair + sector->tangent_offset,
-                                 projected, count * sizeof(double));
-        free(projected);
-        if (rc != AIM_OK) {
-            aim_gas_ensemble_note_failure(work, "state-averaged CI Stiefel tangent projection", rc, 0.0, 0.0);
-            return rc;
+    rc = aim_gas_ensemble_ci_intertwiner_project(work, point, vector);
+    if (rc != AIM_OK) {
+        aim_gas_ensemble_note_failure(work, "weighted CI root-representation tangent projection", rc, 0.0, 0.0);
+        return rc;
+    }
+
+    if (!work->shared->exact_axial && work->n_ci_symmetry_blocks > 0) {
+        /* The root representation can couple complete non-Abelian partner
+         * sectors. Project the direct-sum Stiefel tangent as one block so
+         * cross-partner orthogonality and equal-weight gauge directions are
+         * treated in the same root coordinates as the intertwiner constraint. */
+        for (int32_t b = 0; b < work->n_ci_symmetry_blocks; ++b) {
+            rc = aim_gas_ensemble_ci_group_stiefel_project(work, point,
+                &work->ci_symmetry_blocks[b], vector);
+            if (rc != AIM_OK) {
+                aim_gas_ensemble_note_failure(work,
+                    "weighted CI subgroup-equivariant Stiefel tangent projection", rc, 0.0, 0.0);
+                return rc;
+            }
+        }
+    } else {
+        for (int32_t b = 0; b < work->n_sector; ++b) {
+            aim_gas_ensemble_ci_sector *sector = &work->sectors[b];
+            if (!(sector->block_weight > 0.0)) continue;
+            const size_t count = (size_t)sector->n_det * (size_t)sector->n_roots;
+            double *projected = (double *)calloc(count, sizeof(double));
+            if (!projected) return AIM_ERR_NOMEM;
+            rc = aim_gasscf_ci_stiefel_project(sector->n_det, sector->n_roots,
+                point->ci_roots + sector->ci_offset, sector->block_weights,
+                vector + work->n_pair + sector->tangent_offset, AIM_GASSCF_CI_TANGENT_PROJECTIVE,
+                aim_gas_ensemble_ci_exact_project, sector, 1e-9, projected);
+            if (rc == AIM_OK) memcpy(vector + work->n_pair + sector->tangent_offset,
+                                     projected, count * sizeof(double));
+            free(projected);
+            if (rc != AIM_OK) {
+                aim_gas_ensemble_note_failure(work, "state-averaged CI Stiefel tangent projection", rc, 0.0, 0.0);
+                return rc;
+            }
         }
     }
     return AIM_OK;
@@ -6453,7 +6895,7 @@ static int32_t aim_gas_ensemble_retract(void *user, int32_t n, const double *ste
         double *projected = (double *)calloc(count, sizeof(double));
         if (!projected) { rc = AIM_ERR_NOMEM; break; }
         rc = aim_gas_ensemble_ci_exact_project(sector, sector->n_det, sector->n_roots, roots, projected);
-        if (rc == AIM_OK) {
+        if (rc == AIM_OK && work->shared->exact_axial) {
             for (int32_t r = 0; r < sector->n_roots; ++r) {
                 double *cr = projected + (size_t)r * (size_t)sector->n_det;
                 for (int32_t s = 0; s < r; ++s) {
@@ -6473,9 +6915,64 @@ static int32_t aim_gas_ensemble_retract(void *user, int32_t n, const double *ste
                     old + (size_t)r * (size_t)sector->n_det, cr, &overlap);
                 if (rc == AIM_OK && overlap < 0.0) rc = aim_dscal(sector->n_det, -1.0, cr);
             }
-            if (rc == AIM_OK) memcpy(roots, projected, count * sizeof(double));
         }
+        if (rc == AIM_OK) memcpy(roots, projected, count * sizeof(double));
         free(projected);
+    }
+    if (rc == AIM_OK && !work->shared->exact_axial) {
+        for (int32_t b = 0; b < work->n_ci_symmetry_blocks && rc == AIM_OK; ++b) {
+            aim_gas_ensemble_ci_symmetry_block *block = &work->ci_symmetry_blocks[b];
+            const size_t count = (size_t)block->n_det * (size_t)block->n_columns;
+            double *candidate = (double *)calloc(count, sizeof(double));
+            double *retracted = (double *)calloc(count, sizeof(double));
+            if (!candidate || !retracted) { free(candidate); free(retracted); rc = AIM_ERR_NOMEM; break; }
+            rc = aim_gas_ensemble_ci_symmetry_pack(work, work->trial, block, candidate);
+            double defect = 0.0;
+            if (rc == AIM_OK) rc = aim_gasscf_ci_equivariant_polar_retract(block->n_det,
+                block->n_columns, block->n_ops, work->state_symmetry_group_index,
+                work->n_state_symmetry_ops, block->R_all, aim_gas_ensemble_ci_symmetry_action,
+                block, candidate, 1e-8, retracted, &defect);
+            double *sector_check = NULL;
+            if (rc == AIM_OK) {
+                sector_check = (double *)calloc((size_t)block->n_det, sizeof(double));
+                if (!sector_check) rc = AIM_ERR_NOMEM;
+            }
+            if (rc == AIM_OK) for (int32_t r = 0; r < block->n_columns; ++r) {
+                const int32_t s = block->sector_index[r];
+                if (s < 0 || s >= work->n_sector) { rc = AIM_ERR_PRECISION; break; }
+                aim_gas_ensemble_ci_sector *sector = &work->sectors[s];
+                const double *root = retracted + (size_t)r * (size_t)block->n_det;
+                rc = aim_gas_ensemble_ci_exact_project(sector, block->n_det, 1, root, sector_check);
+                if (rc != AIM_OK) break;
+                double root_scale = 1.0, sector_defect = 0.0;
+                for (int32_t i = 0; i < block->n_det; ++i) {
+                    root_scale = fmax(root_scale, fabs(root[i]));
+                    sector_defect = fmax(sector_defect, fabs(root[i] - sector_check[i]));
+                }
+                if (!isfinite(sector_defect) || sector_defect > 1e-8 * root_scale) {
+                    defect = fmax(defect, sector_defect / root_scale);
+                    rc = AIM_ERR_PRECISION;
+                    break;
+                }
+            }
+            free(sector_check);
+            if (rc == AIM_OK) for (int32_t r = 0; r < block->n_columns; ++r) {
+                const int32_t s = block->sector_index[r], root = block->root_index[r];
+                if (s < 0 || s >= work->n_sector || root < 0 || root >= work->sectors[s].n_roots) {
+                    rc = AIM_ERR_PRECISION;
+                    break;
+                }
+                aim_gas_ensemble_ci_sector *sector = &work->sectors[s];
+                memcpy(work->trial->ci_roots + sector->ci_offset +
+                    (size_t)root * (size_t)block->n_det,
+                    retracted + (size_t)r * (size_t)block->n_det,
+                    (size_t)block->n_det * sizeof(double));
+            }
+            if (rc != AIM_OK)
+                aim_gas_ensemble_note_failure(work, "weighted CI root-representation polar retraction", rc,
+                    defect, 1.0);
+            free(candidate); free(retracted);
+        }
     }
     if (rc == AIM_OK) {
         double trial_objective = 0.0;
@@ -7363,7 +7860,9 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
                        (size_t)sectors[b].n_det * (size_t)sectors[b].n_roots * sizeof(double));
             double objective = 0.0;
             failure_stage = "initial shared Hamiltonian evaluation";
-            rc = aim_gas_ensemble_point_evaluate(&work, work.current, &objective, NULL);
+            rc = aim_gas_ensemble_ci_symmetry_blocks_create(&work);
+            if (rc == AIM_OK)
+                rc = aim_gas_ensemble_point_evaluate(&work, work.current, &objective, NULL);
         }
         if (rc == AIM_OK && n_pair > 0u) {
             failure_stage = "orthonormal orbital tangent basis";
@@ -7573,6 +8072,7 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
     if (aggregate_wfn) aim_wfn_destroy(aggregate_wfn);
     for (size_t i = 0u; i < n_state; ++i) aim_wfn_destroy(state_wfns ? state_wfns[i] : NULL);
     free(work.pair_p); free(work.pair_q); free(work.state_symmetry_group_index);
+    aim_gas_ensemble_ci_symmetry_blocks_free(&work);
     aim_gasscf_projected_basis_destroy(work.orbital_basis);
     aim_gas_ensemble_point_free(&work.point_a);
     aim_gas_ensemble_point_free(&work.point_b);

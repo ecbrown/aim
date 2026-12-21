@@ -319,6 +319,217 @@ static double aim_gasscf_ci_max_abs(size_t count, const double *values)
     return maximum;
 }
 
+int32_t aim_gasscf_ci_root_representation(
+    int32_t n_det,
+    int32_t n_roots,
+    int32_t n_ops,
+    const double *roots,
+    const double *weights,
+    aim_gasscf_ci_group_action_fn group_action,
+    void *action_context,
+    double *R_all,
+    double *operation_defect_out)
+{
+    size_t count = 0u, root_matrix_count = 0u;
+    if (!aim_gasscf_ci_count(n_det, n_roots, &count) ||
+        !aim_gasscf_ci_matrix_count(n_roots, &root_matrix_count) || n_ops < 1 ||
+        !roots || !weights || !group_action || !R_all || !operation_defect_out) return AIM_ERR_ARG;
+    if ((size_t)n_ops > SIZE_MAX / root_matrix_count ||
+        (size_t)n_ops * root_matrix_count > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    if (!aim_gasscf_ci_finite(count, roots)) return AIM_ERR_PRECISION;
+    for (int32_t r = 0; r < n_roots; ++r)
+        if (!isfinite(weights[r]) || weights[r] < 0.0) return AIM_ERR_RANGE;
+    double root_gram_defect = 0.0;
+    for (int32_t i = 0; i < n_roots; ++i) for (int32_t j = 0; j < n_roots; ++j) {
+        const double expected = i == j ? 1.0 : 0.0;
+        root_gram_defect = fmax(root_gram_defect, fabs(aim_gasscf_ci_dot(n_det,
+            roots + (size_t)i * (size_t)n_det,
+            roots + (size_t)j * (size_t)n_det) - expected));
+    }
+    double *transformed = (double *)calloc(count, sizeof(double));
+    if (!transformed) return AIM_ERR_NOMEM;
+    const double scale = fmax(1.0, aim_gasscf_ci_max_abs(count, roots));
+    int32_t rc = AIM_OK;
+    for (int32_t op = 0; op < n_ops && rc == AIM_OK; ++op) {
+        double *R = R_all + (size_t)op * root_matrix_count;
+        double closure_defect = 0.0, orthogonality_defect = 0.0, weight_defect = 0.0;
+        rc = group_action(action_context, op, n_det, n_roots, roots, transformed);
+        if (rc != AIM_OK) break;
+        if (!aim_gasscf_ci_finite(count, transformed)) { rc = AIM_ERR_PRECISION; break; }
+        for (int32_t i = 0; i < n_roots; ++i) for (int32_t j = 0; j < n_roots; ++j)
+            R[(size_t)i * (size_t)n_roots + (size_t)j] = aim_gasscf_ci_dot(n_det,
+                roots + (size_t)i * (size_t)n_det,
+                transformed + (size_t)j * (size_t)n_det);
+        for (int32_t j = 0; j < n_roots; ++j) for (int32_t k = 0; k < n_det; ++k) {
+            double represented = 0.0;
+            for (int32_t i = 0; i < n_roots; ++i)
+                represented += roots[(size_t)i * (size_t)n_det + (size_t)k] *
+                               R[(size_t)i * (size_t)n_roots + (size_t)j];
+            closure_defect = fmax(closure_defect,
+                fabs(transformed[(size_t)j * (size_t)n_det + (size_t)k] - represented) / scale);
+        }
+        for (int32_t i = 0; i < n_roots; ++i) for (int32_t j = 0; j < n_roots; ++j) {
+            double orthogonal = 0.0, weighted = 0.0;
+            for (int32_t k = 0; k < n_roots; ++k) {
+                orthogonal += R[(size_t)k * (size_t)n_roots + (size_t)i] *
+                              R[(size_t)k * (size_t)n_roots + (size_t)j];
+                weighted += R[(size_t)i * (size_t)n_roots + (size_t)k] * weights[k] *
+                            R[(size_t)j * (size_t)n_roots + (size_t)k];
+            }
+            orthogonality_defect = fmax(orthogonality_defect,
+                fabs(orthogonal - (i == j ? 1.0 : 0.0)));
+            weight_defect = fmax(weight_defect,
+                fabs(weighted - (i == j ? weights[i] : 0.0)));
+        }
+        operation_defect_out[op] = fmax(root_gram_defect,
+            fmax(closure_defect, fmax(orthogonality_defect, weight_defect)));
+        if (!isfinite(operation_defect_out[op])) rc = AIM_ERR_PRECISION;
+    }
+    free(transformed);
+    return rc;
+}
+
+int32_t aim_gasscf_ci_intertwiner_project(
+    int32_t n_det,
+    int32_t n_roots,
+    int32_t n_ops,
+    const int32_t *selected_ops,
+    int32_t n_selected,
+    const double *R_all,
+    aim_gasscf_ci_group_action_fn group_action,
+    void *action_context,
+    const double *input,
+    double *output)
+{
+    size_t count = 0u, root_matrix_count = 0u;
+    if (!aim_gasscf_ci_count(n_det, n_roots, &count) ||
+        !aim_gasscf_ci_matrix_count(n_roots, &root_matrix_count) || n_ops < 1 ||
+        !selected_ops || n_selected < 1 || n_selected > n_ops || !R_all || !group_action ||
+        !input || !output || input == output) return AIM_ERR_ARG;
+    if ((size_t)n_ops > SIZE_MAX / root_matrix_count ||
+        (size_t)n_ops * root_matrix_count > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    double *transformed = (double *)calloc(count, sizeof(double));
+    if (!transformed) return AIM_ERR_NOMEM;
+    memset(output, 0, count * sizeof(double));
+    int32_t rc = AIM_OK;
+    for (int32_t q = 0; q < n_selected && rc == AIM_OK; ++q) {
+        const int32_t op = selected_ops[q];
+        if (op < 0 || op >= n_ops) { rc = AIM_ERR_RANGE; break; }
+        const double *R = R_all + (size_t)op * root_matrix_count;
+        rc = group_action(action_context, op, n_det, n_roots, input, transformed);
+        if (rc != AIM_OK) break;
+        for (int32_t out_root = 0; out_root < n_roots; ++out_root)
+            for (int32_t in_root = 0; in_root < n_roots; ++in_root) {
+                const double coefficient = R[(size_t)out_root * (size_t)n_roots + (size_t)in_root];
+                const double *source = transformed + (size_t)in_root * (size_t)n_det;
+                double *destination = output + (size_t)out_root * (size_t)n_det;
+                for (int32_t k = 0; k < n_det; ++k) destination[k] += coefficient * source[k];
+            }
+    }
+    if (rc == AIM_OK) {
+        const double inv = 1.0 / (double)n_selected;
+        for (size_t i = 0u; i < count; ++i) output[i] *= inv;
+        if (!aim_gasscf_ci_finite(count, output)) rc = AIM_ERR_PRECISION;
+    }
+    free(transformed);
+    if (rc != AIM_OK) memset(output, 0, count * sizeof(double));
+    return rc;
+}
+
+int32_t aim_gasscf_ci_equivariant_polar_retract(
+    int32_t n_det,
+    int32_t n_roots,
+    int32_t n_ops,
+    const int32_t *selected_ops,
+    int32_t n_selected,
+    const double *R_all,
+    aim_gasscf_ci_group_action_fn group_action,
+    void *action_context,
+    const double *candidate,
+    double tolerance,
+    double *retracted,
+    double *max_defect_out)
+{
+    size_t count = 0u, matrix_count = 0u;
+    if (max_defect_out) *max_defect_out = 0.0;
+    if (!aim_gasscf_ci_count(n_det, n_roots, &count) ||
+        !aim_gasscf_ci_matrix_count(n_roots, &matrix_count) || n_ops < 1 ||
+        !selected_ops || n_selected < 1 || n_selected > n_ops || !R_all || !group_action ||
+        !candidate || !retracted || candidate == retracted || !max_defect_out ||
+        !(tolerance > 0.0) || !isfinite(tolerance)) return AIM_ERR_ARG;
+    double *equivariant = (double *)calloc(count, sizeof(double));
+    double *gram = (double *)calloc(matrix_count, sizeof(double));
+    double *eigenvalues = (double *)calloc((size_t)n_roots, sizeof(double));
+    double *eigenvectors = (double *)calloc(matrix_count, sizeof(double));
+    double *invsqrt = (double *)calloc(matrix_count, sizeof(double));
+    if (!equivariant || !gram || !eigenvalues || !eigenvectors || !invsqrt) {
+        free(equivariant); free(gram); free(eigenvalues); free(eigenvectors); free(invsqrt);
+        return AIM_ERR_NOMEM;
+    }
+    int32_t rc = aim_gasscf_ci_intertwiner_project(n_det, n_roots, n_ops,
+        selected_ops, n_selected, R_all, group_action, action_context, candidate, equivariant);
+    if (rc == AIM_OK) for (int32_t i = 0; i < n_roots; ++i)
+        for (int32_t j = 0; j < n_roots; ++j)
+            gram[(size_t)i * (size_t)n_roots + (size_t)j] = aim_gasscf_ci_dot(n_det,
+                equivariant + (size_t)i * (size_t)n_det,
+                equivariant + (size_t)j * (size_t)n_det);
+    if (rc == AIM_OK) rc = aim_dsyev(n_roots, gram, eigenvalues, eigenvectors);
+    if (rc == AIM_OK) {
+        double largest = 0.0;
+        for (int32_t i = 0; i < n_roots; ++i) largest = fmax(largest, eigenvalues[i]);
+        if (!isfinite(largest) || !(largest > 0.0)) rc = AIM_ERR_PRECISION;
+        for (int32_t i = 0; i < n_roots && rc == AIM_OK; ++i)
+            if (!isfinite(eigenvalues[i]) || !(eigenvalues[i] > tolerance * largest)) rc = AIM_ERR_CONVERGE;
+    }
+    if (rc == AIM_OK) {
+        for (int32_t i = 0; i < n_roots; ++i) for (int32_t j = 0; j < n_roots; ++j) {
+            double value = 0.0;
+            for (int32_t k = 0; k < n_roots; ++k)
+                value += eigenvectors[(size_t)i * (size_t)n_roots + (size_t)k] *
+                         (1.0 / sqrt(eigenvalues[k])) *
+                         eigenvectors[(size_t)j * (size_t)n_roots + (size_t)k];
+            invsqrt[(size_t)i * (size_t)n_roots + (size_t)j] = value;
+        }
+        memset(retracted, 0, count * sizeof(double));
+        for (int32_t out_root = 0; out_root < n_roots; ++out_root)
+            for (int32_t in_root = 0; in_root < n_roots; ++in_root) {
+                const double coefficient = invsqrt[(size_t)in_root * (size_t)n_roots + (size_t)out_root];
+                const double *source = equivariant + (size_t)in_root * (size_t)n_det;
+                double *destination = retracted + (size_t)out_root * (size_t)n_det;
+                for (int32_t k = 0; k < n_det; ++k) destination[k] += coefficient * source[k];
+            }
+        for (int32_t i = 0; i < n_roots; ++i) for (int32_t j = 0; j < n_roots; ++j) {
+            double value = aim_gasscf_ci_dot(n_det,
+                retracted + (size_t)i * (size_t)n_det,
+                retracted + (size_t)j * (size_t)n_det);
+            *max_defect_out = fmax(*max_defect_out, fabs(value - (i == j ? 1.0 : 0.0)));
+        }
+        double *transformed = (double *)calloc(count, sizeof(double));
+        if (!transformed) rc = AIM_ERR_NOMEM;
+        for (int32_t q = 0; q < n_selected && rc == AIM_OK; ++q) {
+            const int32_t op = selected_ops[q];
+            if (op < 0 || op >= n_ops) { rc = AIM_ERR_RANGE; break; }
+            rc = group_action(action_context, op, n_det, n_roots, retracted, transformed);
+            if (rc != AIM_OK) break;
+            const double *R = R_all + (size_t)op * matrix_count;
+            for (int32_t j = 0; j < n_roots; ++j) for (int32_t k = 0; k < n_det; ++k) {
+                double represented = 0.0;
+                for (int32_t i = 0; i < n_roots; ++i)
+                    represented += retracted[(size_t)i * (size_t)n_det + (size_t)k] *
+                                   R[(size_t)i * (size_t)n_roots + (size_t)j];
+                *max_defect_out = fmax(*max_defect_out,
+                    fabs(transformed[(size_t)j * (size_t)n_det + (size_t)k] - represented));
+            }
+        }
+        free(transformed);
+        if (rc == AIM_OK && *max_defect_out > tolerance)
+            rc = AIM_ERR_PRECISION;
+    }
+    if (rc != AIM_OK) memset(retracted, 0, count * sizeof(double));
+    free(equivariant); free(gram); free(eigenvalues); free(eigenvectors); free(invsqrt);
+    return rc;
+}
+
 static int32_t aim_gasscf_ci_project_checked(
     int32_t n_det,
     int32_t n_roots,

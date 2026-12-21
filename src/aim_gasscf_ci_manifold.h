@@ -20,6 +20,12 @@ enum aim_gasscf_ci_tangent_mode {
  * projecting every ambient coordinate vector. */
 typedef struct aim_gasscf_projected_basis aim_gasscf_projected_basis;
 
+/* Induced action of one finite spatial operation on a root-major determinant
+ * batch. The context owns the exact determinant action plan. */
+typedef int32_t (*aim_gasscf_ci_group_action_fn)(
+    void *context, int32_t operation, int32_t n_det, int32_t n_roots,
+    const double *input_root_major, double *output_root_major);
+
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_projected_basis_create(
     int32_t n_ambient,
     aim_gas_ci_batch_op_fn projector,
@@ -85,6 +91,51 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_ci_stiefel_project(
     void *operator_context,
     double tolerance,
     double *tangent_root_major_out);
+
+/* Derive R_g = C^T D_g C for each operation and certify the root-space action.
+ * Per-operation defects include the input root Gram, scaled root-span closure,
+ * R_g orthogonality, and weighted-root-density invariance. R_all is
+ * [n_ops][n_roots][n_roots]. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_ci_root_representation(
+    int32_t n_det,
+    int32_t n_roots,
+    int32_t n_ops,
+    const double *roots_root_major,
+    const double *normalized_weights,
+    aim_gasscf_ci_group_action_fn group_action,
+    void *action_context,
+    double *R_all,
+    double *operation_defect_out);
+
+/* Orthogonal Reynolds projection onto D_g X R_g^T = X for the selected
+ * operation indices. R_all uses the root_representation layout above. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_ci_intertwiner_project(
+    int32_t n_det,
+    int32_t n_roots,
+    int32_t n_ops,
+    const int32_t *selected_ops,
+    int32_t n_selected,
+    const double *R_all,
+    aim_gasscf_ci_group_action_fn group_action,
+    void *action_context,
+    const double *input_root_major,
+    double *output_root_major);
+
+/* Equivariant polar retraction X -> X (X^T X)^(-1/2). The exact finite-group
+ * root representation is retained; singular Gram matrices refuse. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_ci_equivariant_polar_retract(
+    int32_t n_det,
+    int32_t n_roots,
+    int32_t n_ops,
+    const int32_t *selected_ops,
+    int32_t n_selected,
+    const double *R_all,
+    aim_gasscf_ci_group_action_fn group_action,
+    void *action_context,
+    const double *candidate_root_major,
+    double tolerance,
+    double *retracted_root_major_out,
+    double *max_defect_out);
 
 /* E = sum_r w_r <C_r|H|C_r>; gradient is the embedded-metric Riemannian
  * Stiefel gradient, including all physical unequal-weight root rotations. */
