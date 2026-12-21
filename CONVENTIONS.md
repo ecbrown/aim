@@ -286,7 +286,15 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      eligible states, the lower energy is selected. Energies within $10^{-10}$ Ha are treated as ties at the established
      SCF resolution; a positive-Hessian state wins over an unclassified state, otherwise the deterministic core-H start wins.
      Occupied-space identity is retained as a diagnostic and remains mandatory for explicit imported/targeted seed refinement,
-     but normal geometry LOWEST has no incoming root identity. The established legacy multistart can supply an additional
+     but normal geometry LOWEST has no incoming root identity. An imported seed that is already stationary is a root request:
+     the returned energy and separate alpha/beta occupied projectors must match that seed within the existing $10^{-9}$ Ha and
+     $10\,\texttt{AIM\_NATIVE\_SCF\_DENSITY\_TOL}$ bounds, independent of rotations within occupied spaces. A certified
+     negative orbital-Hessian mode on that stationary seed causes an explicit convergence refusal with the instability reported;
+     the solver does not escape to another root. A genuinely nonstationary imported seed follows analytic continuation in its
+     fixed occupied closed/open spin blocks, and its endpoint is not required to equal the initial guess. If that continuation
+     cannot converge to an aufbau state, refinement fails explicitly. The imported
+     refinement entry point supports scalar RHF and a single high-spin ROHF open-shell block; mixed-spin/UHF occupation patterns
+     remain an unsupported boundary. The established legacy multistart can supply an additional
      initializer when the analytic starts do not give two eligible states or a split shell requires an explicit symmetric
      comparison. That initializer is never returned as a final determinant: its analytic Newton result is ranked with the
      other eligible stationary states, with the same honest stability reporting. A split-shell state is eligible only after

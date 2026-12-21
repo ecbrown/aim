@@ -198,6 +198,173 @@ static int test_mixed_sp_label_archive(aim_ctx *ctx)
     return ok ? 0 : 1;
 }
 
+static int occupied_spin_count(const aim_wfn *wfn, int spin)
+{
+    int count = 0;
+    for (int32_t i = 0; i < wfn->n_no; ++i) {
+        const double occ = wfn->no_occ[i];
+        const uint8_t label = wfn->no_spin ? wfn->no_spin[i] : AIM_SPIN_ANY;
+        if (fabs(occ - 2.0) <= 1e-6 && label == AIM_SPIN_ANY) ++count;
+        else if (fabs(occ - 1.0) <= 1e-6 &&
+                 ((spin == AIM_SPIN_ALPHA && label != AIM_SPIN_BETA) ||
+                  (spin == AIM_SPIN_BETA && label == AIM_SPIN_BETA))) ++count;
+    }
+    return count;
+}
+
+static double occupied_spin_projector_defect(const aim_wfn *reference, const aim_wfn *candidate)
+{
+    if (!reference || !candidate || reference->nao != candidate->nao ||
+        !reference->no_C || !candidate->no_C || !reference->no_occ || !candidate->no_occ) return INFINITY;
+    const int32_t nao = reference->nao;
+    const size_t nn = (size_t)nao * (size_t)nao;
+    double *S = (double *)calloc(nn, sizeof(*S));
+    double *T = (double *)calloc(nn, sizeof(*T));
+    double *V = (double *)calloc(nn, sizeof(*V));
+    double *SC = (double *)calloc(nn, sizeof(*SC));
+    if (!S || !T || !V || !SC || aim_md_int1e(reference, S, T, V) != AIM_OK) {
+        free(S); free(T); free(V); free(SC);
+        return INFINITY;
+    }
+    double defect = 0.0;
+    for (int spin = AIM_SPIN_ALPHA; spin <= AIM_SPIN_BETA; ++spin) {
+        const int nref = occupied_spin_count(reference, spin);
+        const int ncandidate = occupied_spin_count(candidate, spin);
+        if (nref != ncandidate) { defect = INFINITY; break; }
+        if (nref == 0) continue;
+        memset(SC, 0, nn * sizeof(*SC));
+        int candidate_col = 0;
+        for (int32_t i = 0; i < candidate->n_no; ++i) {
+            const double occ = candidate->no_occ[i];
+            const uint8_t label = candidate->no_spin ? candidate->no_spin[i] : AIM_SPIN_ANY;
+            const int contains_spin =
+                (fabs(occ - 2.0) <= 1e-6 && label == AIM_SPIN_ANY) ||
+                (fabs(occ - 1.0) <= 1e-6 &&
+                 ((spin == AIM_SPIN_ALPHA && label != AIM_SPIN_BETA) ||
+                  (spin == AIM_SPIN_BETA && label == AIM_SPIN_BETA)));
+            if (!contains_spin) continue;
+            for (int32_t mu = 0; mu < nao; ++mu)
+                for (int32_t nu = 0; nu < nao; ++nu)
+                    SC[(size_t)mu * (size_t)nao + (size_t)candidate_col] +=
+                        S[(size_t)mu * (size_t)nao + (size_t)nu] *
+                        candidate->no_C[(size_t)i * (size_t)nao + (size_t)nu];
+            ++candidate_col;
+        }
+        double overlap_norm2 = 0.0;
+        for (int32_t i = 0; i < reference->n_no; ++i) {
+            const double occ = reference->no_occ[i];
+            const uint8_t label = reference->no_spin ? reference->no_spin[i] : AIM_SPIN_ANY;
+            const int contains_spin =
+                (fabs(occ - 2.0) <= 1e-6 && label == AIM_SPIN_ANY) ||
+                (fabs(occ - 1.0) <= 1e-6 &&
+                 ((spin == AIM_SPIN_ALPHA && label != AIM_SPIN_BETA) ||
+                  (spin == AIM_SPIN_BETA && label == AIM_SPIN_BETA)));
+            if (!contains_spin) continue;
+            for (int32_t j = 0; j < candidate_col; ++j) {
+                double overlap = 0.0;
+                for (int32_t mu = 0; mu < nao; ++mu)
+                    overlap += reference->no_C[(size_t)i * (size_t)nao + (size_t)mu] *
+                               SC[(size_t)mu * (size_t)nao + (size_t)j];
+                overlap_norm2 += overlap * overlap;
+            }
+        }
+        defect = fmax(defect, sqrt(fmax(0.0, (double)nref - overlap_norm2)));
+    }
+    free(S); free(T); free(V); free(SC);
+    return defect;
+}
+
+static int test_stationary_excited_one_electron_seed_refused(aim_ctx *ctx)
+{
+    const double z = 1.0, xyz[3] = {0.0, 0.0, 0.0};
+    const int32_t center[2] = {0, 0}, angular[2] = {0, 0}, group[2] = {0, 1};
+    const int32_t offsets[3] = {0, 1, 2}, normalized[2] = {0, 0}, cartesian[2] = {0, 0};
+    const double exponents[2] = {1.7, 0.24}, coefficients[2] = {1.0, 1.0};
+    const aim_wfn_basis_shells basis = {
+        .n_shells=2, .n_primitives=2, .center_index=center, .angular_momentum=angular,
+        .is_cartesian=cartesian, .group_index=group, .coefficients_are_normalized=normalized,
+        .primitive_offsets=offsets, .exponents=exponents, .contraction_coefficients=coefficients
+    };
+    aim_wfn *seed = aim_wfn_from_geometry_shells(ctx, 1, &z, xyz, 0, 2, &basis, NULL);
+    double S[4] = {0.0}, H[4] = {0.0}, V[4] = {0.0}, sevals[2] = {0.0}, X[4] = {0.0};
+    double F[4] = {0.0}, evals[2] = {0.0}, U[4] = {0.0}, excited[2] = {0.0};
+    int ok = seed && seed->nao == 2 && seed->n_no == 1 &&
+             aim_md_int1e(seed, S, H, V) == AIM_OK && aim_dsyev(2, S, sevals, U) == AIM_OK;
+    if (ok) {
+        for (int32_t mu = 0; mu < 2; ++mu)
+            for (int32_t nu = 0; nu < 2; ++nu) {
+                H[(size_t)mu * 2u + (size_t)nu] += V[(size_t)mu * 2u + (size_t)nu];
+                X[(size_t)mu * 2u + (size_t)nu] = U[(size_t)mu * 2u + (size_t)nu] / sqrt(sevals[nu]);
+            }
+        double *work = (double *)calloc(4u, sizeof(*work));
+        ok = work && aim_dgemm(0, 0, 2, 2, 2, 1.0, H, X, 0.0, work) == AIM_OK &&
+             aim_dgemm(1, 0, 2, 2, 2, 1.0, X, work, 0.0, F) == AIM_OK &&
+             aim_dsyev(2, F, evals, U) == AIM_OK;
+        free(work);
+    }
+    if (ok) {
+        for (int32_t mu = 0; mu < 2; ++mu)
+            for (int32_t k = 0; k < 2; ++k)
+                excited[mu] += X[(size_t)mu * 2u + (size_t)k] * U[(size_t)k * 2u + 1u];
+        memcpy(seed->no_C, excited, sizeof(excited));
+        aim_scf_solve_report report = {0};
+        aim_wfn *refined = aim_wfn_run_scf(ctx, seed, 0, &report);
+        ok = !refined && report.status == AIM_ERR_CONVERGE &&
+             strstr(report.detail, "stationary imported HF seed root identity changed") != NULL;
+        if (!ok)
+            fprintf(stderr, "FAIL: a distinct stationary imported one-electron root was not explicitly refused (status %d): %s\n",
+                    (int)report.status, report.detail);
+        aim_wfn_destroy(refined);
+    }
+    if (!ok) fprintf(stderr, "FAIL: could not construct the stationary excited one-electron seed fixture\n");
+    aim_wfn_destroy(seed);
+    return ok ? 0 : 1;
+}
+
+static int test_stationary_unstable_seed_refused(aim_ctx *ctx)
+{
+    const double z[2] = {1.0, 1.0}, xyz[6] = {0.0, 0.0, -0.7, 0.0, 0.0, 0.7};
+    const int32_t center[2] = {0, 1}, angular[2] = {0, 0}, group[2] = {0, 1};
+    const int32_t offsets[3] = {0, 1, 2}, normalized[2] = {0, 0}, cartesian[2] = {0, 0};
+    const double exponents[2] = {0.9, 0.9}, coefficients[2] = {1.0, 1.0};
+    const aim_wfn_basis_shells basis = {
+        .n_shells=2, .n_primitives=2, .center_index=center, .angular_momentum=angular,
+        .is_cartesian=cartesian, .group_index=group, .coefficients_are_normalized=normalized,
+        .primitive_offsets=offsets, .exponents=exponents, .contraction_coefficients=coefficients
+    };
+    aim_wfn *seed = aim_wfn_from_geometry_shells(ctx, 2, z, xyz, 0, 1, &basis, NULL);
+    double *S = seed ? (double *)calloc(4u, sizeof(*S)) : NULL;
+    double *T = seed ? (double *)calloc(4u, sizeof(*T)) : NULL;
+    double *V = seed ? (double *)calloc(4u, sizeof(*V)) : NULL;
+    int ok = seed && seed->nao == 2 && seed->n_no == 1 && seed->no_occ[0] == 2.0 &&
+             S && T && V && aim_md_int1e(seed, S, T, V) == AIM_OK;
+    if (ok) {
+        const double norm2 = S[0] + S[3] - S[1] - S[2];
+        ok = norm2 > 0.0 && isfinite(norm2);
+        if (ok) {
+            const double inv = 1.0 / sqrt(norm2);
+            seed->no_C[0] = inv;
+            seed->no_C[1] = -inv;
+            aim_scf_solve_report report = {0};
+            aim_wfn *refined = aim_wfn_run_scf(ctx, seed, 0, &report);
+            ok = !refined && report.status == AIM_ERR_CONVERGE && report.stationary &&
+                 report.stability_status == AIM_SCF_STABILITY_UNSTABLE &&
+                 report.hessian_min_eigenvalue < 0.0 &&
+                 strstr(report.detail, "root-preserving refinement refused the instability escape") != NULL;
+            if (!ok)
+                fprintf(stderr, "FAIL: stationary unstable imported HF seed was not explicitly refused "
+                        "(status %d, stationary %d, stability %d, lambda %.3e): %s\n",
+                        (int)report.status, report.stationary, (int)report.stability_status,
+                        report.hessian_min_eigenvalue, report.detail);
+            aim_wfn_destroy(refined);
+        }
+    }
+    if (!ok) fprintf(stderr, "FAIL: could not construct the stationary unstable two-electron seed fixture\n");
+    free(S); free(T); free(V);
+    aim_wfn_destroy(seed);
+    return ok ? 0 : 1;
+}
+
 static int test_seed_refinement(aim_ctx *ctx, aim_wfn *seed, double reference_energy)
 {
     if (!seed || seed->n_no < 1 || seed->nao < 2 || !seed->no_C) return 1;
@@ -223,60 +390,79 @@ static int test_seed_refinement(aim_ctx *ctx, aim_wfn *seed, double reference_en
                            (int)exact_report.status, exact_report.orbital_gradient_max, exact_report.hvp_linearity_error, exact_report.detail);
     aim_wfn_destroy(exact);
 
-    /* A gauge sign change must not change the determinant, energy, or reported stationarity. */
-    for (int32_t mu = 0; mu < seed->nao; ++mu) seed->no_C[mu] = -saved[mu];
+    /* Independent occupied-orbital sign changes must not change either spin projector or the energy. */
+    for (int32_t p = 0; p < seed->n_no; ++p) {
+        if (seed->no_occ[p] <= 0.0) continue;
+        for (int32_t mu = 0; mu < seed->nao; ++mu)
+            seed->no_C[(size_t)p * (size_t)seed->nao + (size_t)mu] =
+                -saved[(size_t)p * (size_t)seed->nao + (size_t)mu];
+    }
     aim_scf_solve_report gauge_report;
     aim_wfn *gauge = aim_wfn_run_scf(ctx, seed, 0, &gauge_report);
     const int gauge_ok = gauge && gauge_report.stationary && gauge_report.status == AIM_OK &&
                          gauge_report.iterations == 0 &&
-                         fabs(gauge_report.energy_ha - reference_energy) < 1e-9;
+                         fabs(gauge_report.energy_ha - reference_energy) < 1e-9 &&
+                         occupied_spin_projector_defect(seed, gauge) <= 10.0 * AIM_NATIVE_SCF_DENSITY_TOL;
     if (!gauge_ok) fprintf(stderr, "FAIL: gauge-rotated imported seed changed the HF stationary state\n");
     aim_wfn_destroy(gauge);
     memcpy(seed->no_C, saved, ncoeff * sizeof(double));
 
-    /* Mix the occupied orbital with an S-orthogonal AO direction by a small angle. */
+    /* Make a material occupied-to-virtual rotation after removing all occupied S projections. */
     const size_t nn = (size_t)seed->nao * (size_t)seed->nao;
     double *S = (double *)calloc(nn, sizeof(double));
     double *T = (double *)calloc(nn, sizeof(double));
     double *V = (double *)calloc(nn, sizeof(double));
     double *virt = (double *)calloc((size_t)seed->nao, sizeof(double));
-    double *SC = (double *)calloc((size_t)seed->nao, sizeof(double));
+    int32_t target_occ = -1;
+    for (int32_t p = 0; p < seed->n_no; ++p)
+        if (seed->no_occ[p] > 0.0) { target_occ = p; break; }
     int perturbed = 0;
-    if (S && T && V && virt && SC && aim_md_int1e(seed, S, T, V) == AIM_OK) {
-        for (int32_t mu = 0; mu < seed->nao; ++mu) {
-            for (int32_t nu = 0; nu < seed->nao; ++nu)
-                SC[mu] += S[(size_t)mu * (size_t)seed->nao + (size_t)nu] * saved[nu];
-        }
+    if (S && T && V && virt && target_occ >= 0 && aim_md_int1e(seed, S, T, V) == AIM_OK) {
         for (int32_t basis = 0; basis < seed->nao && !perturbed; ++basis) {
             memset(virt, 0, (size_t)seed->nao * sizeof(double));
             virt[basis] = 1.0;
-            double projection = SC[basis];
-            for (int32_t mu = 0; mu < seed->nao; ++mu) virt[mu] -= projection * saved[mu];
+            for (int32_t p = 0; p < seed->n_no; ++p) {
+                if (seed->no_occ[p] <= 0.0) continue;
+                double projection = 0.0;
+                for (int32_t mu = 0; mu < seed->nao; ++mu)
+                    for (int32_t nu = 0; nu < seed->nao; ++nu)
+                        projection += virt[mu] * S[(size_t)mu * (size_t)seed->nao + (size_t)nu] *
+                                      saved[(size_t)p * (size_t)seed->nao + (size_t)nu];
+                for (int32_t mu = 0; mu < seed->nao; ++mu)
+                    virt[mu] -= projection * saved[(size_t)p * (size_t)seed->nao + (size_t)mu];
+            }
             double norm2 = 0.0;
             for (int32_t mu = 0; mu < seed->nao; ++mu)
                 for (int32_t nu = 0; nu < seed->nao; ++nu)
                     norm2 += virt[mu] * S[(size_t)mu * (size_t)seed->nao + (size_t)nu] * virt[nu];
             if (norm2 > 1e-8) {
                 const double inv = 1.0 / sqrt(norm2);
-                const double theta = 2e-3;
+                const double theta = 0.2;
                 for (int32_t mu = 0; mu < seed->nao; ++mu)
-                    seed->no_C[mu] = cos(theta) * saved[mu] + sin(theta) * inv * virt[mu];
+                    seed->no_C[(size_t)target_occ * (size_t)seed->nao + (size_t)mu] =
+                        cos(theta) * saved[(size_t)target_occ * (size_t)seed->nao + (size_t)mu] +
+                        sin(theta) * inv * virt[mu];
                 perturbed = 1;
             }
         }
     }
     aim_scf_solve_report near_report = {0};
     aim_wfn *refined_wfn = perturbed ? aim_wfn_run_scf(ctx, seed, 0, &near_report) : NULL;
+    if (refined_wfn) memcpy(seed->no_C, saved, ncoeff * sizeof(double));
+    const double near_projector_defect = refined_wfn ? occupied_spin_projector_defect(seed, refined_wfn) : INFINITY;
     const int near_ok = refined_wfn && near_report.status == AIM_OK && near_report.converged && near_report.stationary &&
                         near_report.iterations > 0 &&
                         near_report.orbital_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL &&
                         near_report.overlap_defect <= 1e-9 && fabs(near_report.energy_ha - reference_energy) < 1e-7 &&
+                        near_projector_defect <= 10.0 * AIM_NATIVE_SCF_DENSITY_TOL &&
                         near_report.hvp_linearity_error <= 1e-10 && near_report.hessian_symmetry_error <= 1e-7;
-    if (!near_ok) fprintf(stderr, "FAIL: nearly stationary imported HF seed did not refine (status %d, grad %.3e): %s\n",
-                          (int)near_report.status, near_report.orbital_gradient_max, near_report.detail);
+    if (!near_ok) fprintf(stderr, "FAIL: materially perturbed imported HF seed did not refine to the same spin root "
+                          "(status %d, grad %.3e, projector defect %.3e): %s\n",
+                          (int)near_report.status, near_report.orbital_gradient_max,
+                          near_projector_defect, near_report.detail);
     aim_wfn_destroy(refined_wfn);
     memcpy(seed->no_C, saved, ncoeff * sizeof(double));
-    free(saved); free(S); free(T); free(V); free(virt); free(SC);
+    free(saved); free(S); free(T); free(V); free(virt);
     return (!exact_ok || !gauge_ok || !near_ok) ? 1 : 0;
 }
 
@@ -341,6 +527,14 @@ int main(void)
         aim_ctx_destroy(ctx);
         return 1;
     }
+    if (test_stationary_excited_one_electron_seed_refused(ctx)) {
+        aim_ctx_destroy(ctx);
+        return 1;
+    }
+    if (test_stationary_unstable_seed_refused(ctx)) {
+        aim_ctx_destroy(ctx);
+        return 1;
+    }
 
     /* A stretched symmetric H2 seed exercises a very small orbital gap without an orbital-energy denominator. */
     {
@@ -387,7 +581,54 @@ int main(void)
         aim_scf_solve_report wrong_target_report = {0};
         aim_wfn *wrong_target = li ? aim_wfn_run_scf(ctx, li, 1, &wrong_target_report) : NULL;
         const int target_ok = !wrong_target && wrong_target_report.status == AIM_ERR_ARG;
-        if (!normal_rohf_ok || !rohf_ok || !target_ok) {
+        int imported_seed_ok = li && !test_seed_refinement(ctx, li, e_li);
+        int spin_flip_ok = 0;
+        if (li && li->no_spin) {
+            int32_t open_orbital = -1;
+            for (int32_t i = 0; i < li->n_no; ++i)
+                if (fabs(li->no_occ[i] - 1.0) <= 1e-6) open_orbital = i;
+            if (open_orbital >= 0) {
+                const uint8_t saved_spin = li->no_spin[open_orbital];
+                li->no_spin[open_orbital] = AIM_SPIN_BETA;
+                aim_scf_solve_report beta_report = {0};
+                aim_wfn *beta_refined = aim_wfn_run_scf(ctx, li, 0, &beta_report);
+                spin_flip_ok = beta_refined && beta_report.status == AIM_OK && beta_report.stationary &&
+                               beta_report.iterations == 0 && beta_refined->no_spin &&
+                               beta_refined->no_spin[open_orbital] == AIM_SPIN_BETA &&
+                               fabs(beta_report.energy_ha - e_li) < 1e-8 &&
+                               occupied_spin_projector_defect(li, beta_refined) <=
+                                   10.0 * AIM_NATIVE_SCF_DENSITY_TOL;
+                if (!spin_flip_ok)
+                    fprintf(stderr, "FAIL: beta-labelled ROHF seed did not preserve its spin-resolved occupied projectors (status %d): %s\n",
+                            (int)beta_report.status, beta_report.detail);
+                aim_wfn_destroy(beta_refined);
+                li->no_spin[open_orbital] = saved_spin;
+            }
+        }
+        int mixed_spin_refusal_ok = 0;
+        if (li && li->no_spin && li->n_no == 2) {
+            const double saved_occ[2] = {li->no_occ[0], li->no_occ[1]};
+            const uint8_t saved_spin[2] = {li->no_spin[0], li->no_spin[1]};
+            const double saved_nelec = li->nelec;
+            li->no_occ[0] = 1.0;
+            li->no_occ[1] = 1.0;
+            li->no_spin[0] = AIM_SPIN_ALPHA;
+            li->no_spin[1] = AIM_SPIN_BETA;
+            li->nelec = 2.0;
+            aim_scf_solve_report mixed_report = {0};
+            aim_wfn *mixed_refined = aim_wfn_run_scf(ctx, li, 0, &mixed_report);
+            mixed_spin_refusal_ok = !mixed_refined && mixed_report.status == AIM_ERR_UNSUPPORTED &&
+                                    strstr(mixed_report.detail, "single high-spin open-shell block") != NULL;
+            if (!mixed_spin_refusal_ok)
+                fprintf(stderr, "FAIL: mixed-spin UHF-shaped seed was not refused at the ROHF boundary (status %d): %s\n",
+                        (int)mixed_report.status, mixed_report.detail);
+            aim_wfn_destroy(mixed_refined);
+            memcpy(li->no_occ, saved_occ, sizeof(saved_occ));
+            memcpy(li->no_spin, saved_spin, sizeof(saved_spin));
+            li->nelec = saved_nelec;
+        }
+        if (!normal_rohf_ok || !rohf_ok || !target_ok || !imported_seed_ok ||
+            !spin_flip_ok || !mixed_spin_refusal_ok) {
             fprintf(stderr, "FAIL: imported high-spin ROHF seed was not stationary (status %d, grad %.3e)\n",
                     (int)report.status, report.orbital_gradient_max);
             aim_wfn_destroy(wrong_target);

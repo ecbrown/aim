@@ -2947,8 +2947,10 @@ static int aim_geometry_scf_newton(
     double initial_radius, int32_t max_iter, double *C_out, double *e_out,
     int whole_levels, const aim_scf_force *force, aim_scf_quality *quality,
     const double *C_initial, int32_t n_initial, aim_scf_solve_report *solve_report,
-    const aim_wfn *symmetry_basis, int symmetry_axial)
+    const aim_wfn *symmetry_basis, int symmetry_axial, int preserve_seed_identity,
+    int *seed_initially_stationary_out)
 {
+    if (seed_initially_stationary_out) *seed_initially_stationary_out = 0;
     if (solve_report) {
         memset(solve_report, 0, sizeof(*solve_report));
         solve_report->status = AIM_ERR_ARG;
@@ -3008,6 +3010,7 @@ static int aim_geometry_scf_newton(
     double last_step_norm = NAN, last_predicted_reduction = NAN, last_energy_ratio = NAN;
     int32_t last_trust_status = AIM_ERR_ARG;
     int last_trial_accepted = 0;
+    int stationary_seed_refused = 0;
 #if defined(AIM_NATIVE_SCF_DELTA_DIAGNOSTIC)
     int delta_diagnostic_emitted = 0;
 #endif
@@ -3137,6 +3140,24 @@ static int aim_geometry_scf_newton(
 
     if (!ints) {
         *e_out = evals[0];
+        if (C_initial && n_occ == 1 && seed_initially_stationary_out) {
+            rc = aim_dgemm(0, 0, nao, 1, nao, 1.0, H, C_initial, 0.0, T1);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 0, nao, 1, nao, 1.0, S, C_initial, 0.0, T2);
+            if (rc != AIM_OK) goto out;
+            double seed_energy = 0.0;
+            for (int32_t mu = 0; mu < nao; ++mu)
+                seed_energy += C_initial[mu] * T1[mu];
+            for (int32_t mu = 0; mu < nao; ++mu)
+                T1[mu] -= seed_energy * T2[mu];
+            double seed_gradient_max = 0.0;
+            for (int32_t p = 0; p < m; ++p) {
+                double component = 0.0;
+                for (int32_t mu = 0; mu < nao; ++mu)
+                    component += C[(size_t)mu * (size_t)m + (size_t)p] * T1[mu];
+                seed_gradient_max = fmax(seed_gradient_max, 2.0 * fabs(component));
+            }
+            *seed_initially_stationary_out = seed_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL;
+        }
         rc = aim_dgemm(0, 0, nao, m, nao, 1.0, S, C, 0.0, T1);
         if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, nao, 1.0, C, T1, 0.0, T2);
         if (rc != AIM_OK) goto out;
@@ -3337,6 +3358,8 @@ static int aim_geometry_scf_newton(
 
         last_gradient_max = gmax;
         last_energy = energy;
+        if (iter == 0 && C_initial && seed_initially_stationary_out)
+            *seed_initially_stationary_out = gmax <= AIM_NATIVE_SCF_GRADIENT_TOL;
         if (solve_report) {
             solve_report->orbital_gradient_max = gmax;
             solve_report->energy_ha = energy;
@@ -3392,6 +3415,34 @@ static int aim_geometry_scf_newton(
                                                           &constrained_min, &constrained_symmetry_error);
                 if (rc != AIM_OK) goto out;
             }
+            if (quality) {
+                quality->stability_status = stability;
+                quality->hessian_min_eigenvalue = hessian_min;
+                quality->constrained_stability_status = constrained_stability;
+                quality->constrained_hessian_min_eigenvalue = constrained_min;
+            }
+            if (preserve_seed_identity && iter == 0 && C_initial && seed_initially_stationary_out &&
+                *seed_initially_stationary_out && stability == AIM_SCF_STABILITY_UNSTABLE) {
+                stationary_seed_refused = 1;
+                rc = AIM_ERR_CONVERGE;
+                failure_stage = "seed-root stability";
+                (void)aim_error_detail_set(
+                    "imported HF seed is already stationary but has a certified negative orbital-Hessian mode; "
+                    "root-preserving refinement refused the instability escape");
+                if (solve_report) {
+                    solve_report->converged = 1;
+                    solve_report->stationary = 1;
+                    solve_report->energy_ha = energy;
+                    solve_report->orbital_gradient_max = gmax;
+                    solve_report->overlap_defect = defect;
+                    solve_report->stability_status = stability;
+                    solve_report->hessian_min_eigenvalue = hessian_min;
+                    solve_report->hvp_linearity_error = linearity_error;
+                    solve_report->hessian_symmetry_error = hessian_symmetry_error;
+                    snprintf(solve_report->detail, sizeof(solve_report->detail), "%s", aim_last_error_detail());
+                }
+                goto out;
+            }
             if (stability == AIM_SCF_STABILITY_UNSTABLE && !tangent_basis) {
                 if (solve_report) ++solve_report->iterations;
                 const double amplitude = 0.05;
@@ -3411,12 +3462,6 @@ static int aim_geometry_scf_newton(
                 rc = AIM_ERR_CONVERGE;
                 (void)aim_error_detail_set("the stationary HF point has a negative exact orbital-Hessian mode but an energy-lowering escape step was not resolved");
                 goto out;
-            }
-            if (quality) {
-                quality->stability_status = stability;
-                quality->hessian_min_eigenvalue = hessian_min;
-                quality->constrained_stability_status = constrained_stability;
-                quality->constrained_hessian_min_eigenvalue = constrained_min;
             }
             *e_out = energy;
             for (int32_t mu = 0; mu < nao; ++mu)
@@ -3626,14 +3671,16 @@ out:
             solve_report->status = AIM_OK;
         } else {
             solve_report->status = (rc == AIM_OK) ? AIM_ERR_CONVERGE : rc;
-            solve_report->converged = 0;
-            solve_report->stationary = 0;
-            snprintf(solve_report->detail, sizeof(solve_report->detail),
-                     "stage=%.18s rc=%d it=%d/%d g=%.2e E=%.8f Et=%.8f raw=%.3e stable=%.3e R=%.2e tr=%d d=%.2e p=%.2e rho=%.3e a=%d",
-                     failure_stage, (int)solve_report->status, (int)solve_report->iterations, (int)max_iter,
-                     last_gradient_max, last_energy, last_trial_energy, last_actual_reduction, last_stable_energy_change,
-                     radius, (int)last_trust_status,
-                     last_step_norm, last_predicted_reduction, last_energy_ratio, last_trial_accepted);
+            if (!stationary_seed_refused) {
+                solve_report->converged = 0;
+                solve_report->stationary = 0;
+                snprintf(solve_report->detail, sizeof(solve_report->detail),
+                         "stage=%.18s rc=%d it=%d/%d g=%.2e E=%.8f Et=%.8f raw=%.3e stable=%.3e R=%.2e tr=%d d=%.2e p=%.2e rho=%.3e a=%d",
+                         failure_stage, (int)solve_report->status, (int)solve_report->iterations, (int)max_iter,
+                         last_gradient_max, last_energy, last_trial_energy, last_actual_reduction, last_stable_energy_change,
+                         radius, (int)last_trust_status,
+                         last_step_norm, last_predicted_reduction, last_energy_ratio, last_trial_accepted);
+            }
         }
     }
     free(Us); free(X); free(U); free(Utrial); free(C); free(Ctrial); free(Ccert); free(D); free(J); free(K);
@@ -4643,7 +4690,7 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                 memset(&q_try, 0, sizeof(q_try));
                 if (!aim_geometry_scf_newton(ctx, ints, sym, &srep, nao, n_closed, n_open, S, H,
                                               radius[attempt], max_iter[attempt], C_try, &e_try, 0, NULL, &q_try,
-                                              NULL, 0, NULL, seed, axial_exact)) {
+                                              NULL, 0, NULL, seed, axial_exact, 0, NULL)) {
                     free(q_try.split_V);
                     continue;
                 }
@@ -4690,7 +4737,7 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                         memset(&q_sym, 0, sizeof(q_sym));
                         const int conv_sym = aim_geometry_scf_newton(ctx, ints, sym, &srep, nao, n_closed, n_open, S, H,
                                                                       radius[a], max_iter[a], C_try, &e_sym, 1, &force, &q_sym,
-                                                                      NULL, 0, NULL, seed, axial_exact);
+                                                                      NULL, 0, NULL, seed, axial_exact, 0, NULL);
                         const int symmetric_density = (q_sym.n_split == 0);
                         free(q_sym.split_V);
                         if (!conv_sym || !symmetric_density) continue;
@@ -4805,7 +4852,7 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                             ctx, ints, sym, &srep, nao, n_closed, n_open, S, H,
                             radius[a], max_iter[a], C_sym, &e_sym,
                             AIM_SCF_WHOLE_LEVELS_ROHF, NULL, &q_sym, C_start, scf_rank,
-                            &solve_attempt, seed, axial_exact);
+                            &solve_attempt, seed, axial_exact, 0, NULL);
                         aim_scf_rohf_rank0_attempt_append(&srep, "core0", attempt, radius[a], max_iter[a], &solve_attempt);
                         if (conv_sym) {
                             double da = NAN, db = NAN;
@@ -4909,7 +4956,7 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                                     ctx, ints, sym, &srep, nao, n_closed, n_open, S, H,
                                     radius[a], max_iter[a], C_sym, &e_try,
                                     AIM_SCF_WHOLE_LEVELS_ROHF, NULL, &q_try,
-                                    C_reseed, scf_rank, &solve_attempt, seed, axial_exact);
+                                    C_reseed, scf_rank, &solve_attempt, seed, axial_exact, 0, NULL);
                                 if (reseed_rank == 0)
                                     aim_scf_rohf_rank0_attempt_append(
                                         &srep, "eff0", attempt, radius[a], max_iter[a], &solve_attempt);
@@ -5268,28 +5315,31 @@ aim_wfn *aim_wfn_scf_shells_target_field(
     return res;
 }
 
-/* Compare the occupied alpha and beta projectors in a common AO basis. This is gauge invariant inside
- * each occupied space and rejects a different stationary root even when its energy is accidentally close. */
+/* Compare the occupied alpha and beta projectors in a common AO basis. open_beta selects which spin carries
+ * the ROHF open block. The comparison is gauge invariant inside each occupied space and rejects a different
+ * stationary root even when its energy is accidentally close. */
 static int aim_scf_lowest_root_match(
-    int32_t nao, int32_t n_closed, int32_t n_open, const double *S,
+    int32_t nao, int32_t n_closed, int32_t n_open, int open_beta, const double *S,
     const double *C_reference, const double *C_candidate,
     double energy_reference, double energy_candidate,
     double *energy_delta_out, double *density_defect_out)
 {
     if (nao < 1 || n_closed < 0 || n_open < 0 || n_open > nao || n_closed > nao - n_open ||
+        (open_beta != 0 && open_beta != 1) ||
         !S || !C_reference || !C_candidate || !energy_delta_out || !density_defect_out ||
         !isfinite(energy_reference) || !isfinite(energy_candidate)) return 0;
     const size_t nn = (size_t)nao * (size_t)nao;
     if (!aim_all_finite(S, nn) || !aim_all_finite(C_reference, nn) || !aim_all_finite(C_candidate, nn)) return 0;
-    const int32_t n_alpha = n_closed + n_open;
-    const int32_t n_beta = n_closed;
+    const int32_t n_alpha = n_closed + (open_beta ? 0 : n_open);
+    const int32_t n_beta = n_closed + (open_beta ? n_open : 0);
+    const int32_t n_candidate = n_closed + n_open;
     double *SC_candidate = (double *)calloc(nn, sizeof(double));
     if (!SC_candidate) {
         aim_error_detail_set("could not allocate AO overlap work for the lowest-root identity check");
         return 0;
     }
     for (int32_t mu = 0; mu < nao; ++mu)
-        for (int32_t q = 0; q < n_alpha; ++q)
+        for (int32_t q = 0; q < n_candidate; ++q)
             for (int32_t nu = 0; nu < nao; ++nu)
                 SC_candidate[(size_t)mu * (size_t)nao + (size_t)q] +=
                     S[(size_t)mu * (size_t)nao + (size_t)nu] *
@@ -5598,7 +5648,7 @@ aim_wfn *aim_wfn_scf_shells_field(
             ++srep.normal_newton_core_attempts;
             if (aim_geometry_scf_newton(ctx, NULL, sym, &srep, nao, n_closed, n_open, S, H,
                                         0.35, 400, C_orb, &e_newton, 0, NULL, &newton_quality,
-                                        NULL, 0, &newton_report, seed, 0)) {
+                                        NULL, 0, &newton_report, seed, 0, 0, NULL)) {
                 srep.normal_newton_selected_start = 1;
                 e_scf = e_newton;
                 q_best = newton_quality;
@@ -5665,7 +5715,7 @@ aim_wfn *aim_wfn_scf_shells_field(
                 ++srep.normal_newton_core_attempts;
                 have_core = aim_geometry_scf_newton(
                     ctx, ints, sym, &srep, nao, n_closed, n_open, S, H, 0.35, 400,
-                    C_core, &e_core, 0, NULL, &q_core, NULL, 0, &core_report, seed, 0);
+                    C_core, &e_core, 0, NULL, &q_core, NULL, 0, &core_report, seed, 0, 0, NULL);
                 srep.normal_newton_core_status = core_report.status;
                 srep.normal_newton_core_stationary = core_report.stationary;
                 srep.normal_newton_core_aufbau = q_core.aufbau_ok;
@@ -5693,7 +5743,7 @@ aim_wfn *aim_wfn_scf_shells_field(
                         have_fock = aim_geometry_scf_newton(
                             ctx, ints, sym, &srep, nao, n_closed, n_open, S, H, 0.35, 400,
                             C_fock, &e_fock, 0, NULL, &q_fock, C_fock_start, m_fock,
-                            &fock_report, seed, 0);
+                            &fock_report, seed, 0, 0, NULL);
                         srep.normal_newton_fock_status = fock_report.status;
                         srep.normal_newton_fock_stationary = fock_report.stationary;
                         srep.normal_newton_fock_aufbau = q_fock.aufbau_ok;
@@ -5737,7 +5787,7 @@ aim_wfn *aim_wfn_scf_shells_field(
                 if (q_fock.n_split > 0) root_reason |= AIM_SCF_NORMAL_ROOT_SEARCH_SPLIT_SHELL;
             }
             if (have_core && have_fock && q_core.aufbau_ok && q_fock.aufbau_ok &&
-                !aim_scf_lowest_root_match(nao, n_closed, n_open, S, C_core, C_fock,
+                !aim_scf_lowest_root_match(nao, n_closed, n_open, 0, S, C_core, C_fock,
                                             e_core, e_fock, &start_energy_delta, &start_density_defect))
                 root_reason |= AIM_SCF_NORMAL_ROOT_SEARCH_COMPETING_ROOT;
             if (have_core && q_core.aufbau_ok && n_open == 0 && n_closed < nao && q_core.aufbau_gap > -1e-3)
@@ -5873,11 +5923,11 @@ aim_wfn *aim_wfn_scf_shells_field(
                 const double legacy_energy = e_scf;
                 int legacy_matches_start = 0;
                 if (converged && core_candidate && aim_scf_lowest_root_match(
-                        nao, n_closed, n_open, S, C_orb, C_core, legacy_energy, e_core,
+                        nao, n_closed, n_open, 0, S, C_orb, C_core, legacy_energy, e_core,
                         &root_energy_delta, &root_density_defect)) {
                     legacy_matches_start = 1;
                 } else if (converged && fock_candidate && aim_scf_lowest_root_match(
-                               nao, n_closed, n_open, S, C_orb, C_fock, legacy_energy, e_fock,
+                               nao, n_closed, n_open, 0, S, C_orb, C_fock, legacy_energy, e_fock,
                                &root_energy_delta, &root_density_defect)) {
                     legacy_matches_start = 1;
                 }
@@ -5903,24 +5953,24 @@ aim_wfn *aim_wfn_scf_shells_field(
                         restart_ok = aim_geometry_scf_newton(
                             ctx, ints, sym, &srep, nao, n_closed, n_open, S, H,
                             0.35, 400, C_restart, &e_restart, 0, NULL, &restart_quality,
-                            C_orb, n_closed + n_open, &restart_report, seed, 0);
+                            C_orb, n_closed + n_open, &restart_report, seed, 0, 0, NULL);
                         srep.normal_newton_refinement_iterations = restart_report.iterations;
                     }
                 }
                 if (converged && restart_ok) {
                     restart_matches_legacy = aim_scf_lowest_root_match(
-                        nao, n_closed, n_open, S, C_orb, C_restart, legacy_energy, e_restart,
+                        nao, n_closed, n_open, 0, S, C_orb, C_restart, legacy_energy, e_restart,
                         &root_energy_delta, &root_density_defect);
                 }
 
                 int core_matches_legacy_branch = 0, fock_matches_legacy_branch = 0;
                 if (converged && have_core && q_core.n_split > 0)
                     core_matches_legacy_branch = aim_scf_lowest_root_match(
-                        nao, n_closed, n_open, S, C_orb, C_core, legacy_energy, e_core,
+                        nao, n_closed, n_open, 0, S, C_orb, C_core, legacy_energy, e_core,
                         &root_energy_delta, &root_density_defect);
                 if (converged && have_fock && q_fock.n_split > 0)
                     fock_matches_legacy_branch = aim_scf_lowest_root_match(
-                        nao, n_closed, n_open, S, C_orb, C_fock, legacy_energy, e_fock,
+                        nao, n_closed, n_open, 0, S, C_orb, C_fock, legacy_energy, e_fock,
                         &root_energy_delta, &root_density_defect);
                 const int core_split_ok = aim_scf_lowest_split_branch_certified(
                     &q_core, core_matches_legacy_branch, &srep);
@@ -6494,7 +6544,7 @@ aim_wfn *aim_wfn_from_geometry_shells(
 }
 
 static int32_t aim_scf_copy_seed_basis(const aim_wfn *seed, int32_t n_closed, int32_t n_occ,
-                                       const double *C_occ, aim_wfn **out)
+                                       int open_beta, const double *C_occ, aim_wfn **out)
 {
     if (!seed || !out || !C_occ || seed->nao < 1 || seed->n_atoms < 1 || !seed->ao_term_off || !seed->terms ||
         !seed->atomic_Z || !seed->atom_xyz || n_occ < 1) return AIM_ERR_ARG;
@@ -6570,7 +6620,8 @@ static int32_t aim_scf_copy_seed_basis(const aim_wfn *seed, int32_t n_closed, in
         if (!res->no_spin) { aim_wfn_destroy(res); return AIM_ERR_NOMEM; }
         int32_t n_closed_from_occ = 0;
         while (n_closed_from_occ < n_occ && res->no_occ[n_closed_from_occ] == 2.0) ++n_closed_from_occ;
-        for (int32_t i = n_closed_from_occ; i < n_occ; ++i) res->no_spin[i] = AIM_SPIN_ALPHA;
+        for (int32_t i = n_closed_from_occ; i < n_occ; ++i)
+            res->no_spin[i] = open_beta ? AIM_SPIN_BETA : AIM_SPIN_ALPHA;
     }
     int32_t rc = aim_wfn_set_rhf_exchange_cumulant(res);
     if (rc != AIM_OK) { aim_wfn_destroy(res); return rc; }
@@ -6843,10 +6894,12 @@ static aim_wfn *aim_wfn_run_scf_core(
     aim_scf_solve_report local_report;
     aim_scf_solve_report *use_report = report ? report : &local_report;
     const aim_ints *solver_ints = (nelec >= 2.0) ? ints : NULL;
+    int seed_initially_stationary = 0;
     if (!C_out) rc = AIM_ERR_NOMEM;
     else if (rc == AIM_OK && !aim_geometry_scf_newton(ctx, solver_ints, sym, &sym_report, seed->nao, n_closed, n_open,
                                                        S, H, 0.35, 400, C_out, &e_electronic, 0, NULL, &quality,
-                                                       C_initial, n_occ, use_report, seed, 0))
+                                                       C_initial, n_occ, use_report, seed, 0, 1,
+                                                       &seed_initially_stationary))
         rc = use_report->status;
     else if (rc == AIM_OK) rc = AIM_OK;
     /* The Newton driver initializes its own report. Preserve the overlap
@@ -6854,6 +6907,51 @@ static aim_wfn *aim_wfn_run_scf_core(
     if (report) report->seed_overlap_defect = seed_defect;
     double v_nn = 0.0;
     if (rc == AIM_OK) rc = aim_scf_seed_nuclear_energy(seed, seed->ext_efield, &v_nn);
+    if (rc == AIM_OK && seed_initially_stationary) {
+        double seed_e_electronic = 0.0;
+        if (ints) {
+            aim_scf_sym_report seed_energy_report;
+            memset(&seed_energy_report, 0, sizeof(seed_energy_report));
+            seed_energy_report.block_check = -1;
+            seed_energy_report.mode = sym_report.mode;
+            (void)snprintf(seed_energy_report.label, sizeof(seed_energy_report.label), "%s", sym_report.label);
+            rc = aim_scf_trial_energy(ctx, ints, sym, &seed_energy_report,
+                                      seed->nao, n_occ, n_closed, n_open, H, C_initial,
+                                      &seed_e_electronic, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+        } else {
+            for (int32_t mu = 0; mu < seed->nao; ++mu)
+                for (int32_t nu = 0; nu < seed->nao; ++nu)
+                    seed_e_electronic += C_initial[(size_t)mu * (size_t)n_occ] *
+                                         H[(size_t)mu * (size_t)seed->nao + (size_t)nu] *
+                                         C_initial[(size_t)nu * (size_t)n_occ];
+        }
+        double *seed_full = rc == AIM_OK ? (double *)calloc((size_t)seed->nao * (size_t)seed->nao,
+                                                             sizeof(*seed_full)) : NULL;
+        if (rc == AIM_OK && !seed_full) rc = AIM_ERR_NOMEM;
+        if (rc == AIM_OK) {
+            for (int32_t mu = 0; mu < seed->nao; ++mu)
+                for (int32_t p = 0; p < n_occ; ++p)
+                    seed_full[(size_t)mu * (size_t)seed->nao + (size_t)p] =
+                        C_initial[(size_t)mu * (size_t)n_occ + (size_t)p];
+            double energy_delta = NAN, projector_defect = NAN;
+            const int root_matches = aim_scf_lowest_root_match(
+                seed->nao, n_closed, n_open, single_spin == AIM_SPIN_BETA, S, seed_full, C_out,
+                seed_e_electronic + v_nn, e_electronic + v_nn, &energy_delta, &projector_defect);
+            if (!root_matches) {
+                rc = AIM_ERR_CONVERGE;
+                (void)aim_error_detail_set(
+                    "stationary imported HF seed root identity changed (energy delta %+.3e Ha, "
+                    "spin-resolved occupied-projector defect %.3e)", energy_delta, projector_defect);
+            }
+        }
+        free(seed_full);
+        if (rc != AIM_OK) {
+            use_report->status = rc;
+            if (!use_report->detail[0])
+                (void)snprintf(use_report->detail, sizeof(use_report->detail), "%.*s",
+                               (int)sizeof(use_report->detail) - 1, aim_last_error_detail());
+        }
+    }
     if (rc == AIM_OK && !quality.aufbau_ok) {
         rc = AIM_ERR_CONVERGE;
         (void)aim_error_detail_set("native HF refinement reached a stationary non-aufbau determinant with an occupied ROHF block above a lower unoccupied block");
@@ -6866,7 +6964,7 @@ static aim_wfn *aim_wfn_run_scf_core(
             for (int32_t i = 0; i < n_occ; ++i)
                 for (int32_t mu = 0; mu < seed->nao; ++mu)
                     C_occ[(size_t)i * (size_t)seed->nao + (size_t)mu] = C_out[(size_t)mu * (size_t)seed->nao + (size_t)i];
-            rc = aim_scf_copy_seed_basis(seed, n_closed, n_occ, C_occ, &res);
+            rc = aim_scf_copy_seed_basis(seed, n_closed, n_occ, single_spin == AIM_SPIN_BETA, C_occ, &res);
             free(C_occ);
         }
     }

@@ -216,7 +216,11 @@ typedef struct aim_scf_solve_report {
  * and overlap orthonormality. Unsupported operators, complex, correlated, magnetic, or time-dependent
  * states are refused. An attached state/RDM archive is refused until refinement can emit a freshly bound
  * archive for the reoptimized determinant. WFX field or response metadata that the refinement route cannot
- * preserve is also refused. Ordinary LOWEST geometry entry points try analytic
+ * preserve is also refused. A stationary seed is a root request: the returned energy and separate
+ * alpha/beta occupied projectors must match it, and a certified unstable stationary seed is refused
+ * rather than followed through an instability escape. A nonstationary seed continues from its fixed
+ * occupied spin blocks and need not match the endpoint. Mixed-spin/UHF occupation patterns are not
+ * supported by this entry point. Ordinary LOWEST geometry entry points try analytic
  * Newton from core-Hamiltonian and density-derived effective-Fock orbitals.
  * Ambiguous occupation, root, stability, or convergence cases use the
  * established multistart selection as an initializer; a legacy result is not
