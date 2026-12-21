@@ -5813,7 +5813,7 @@ static int32_t aim_gas_ensemble_hvp_fused(void *user, int32_t n, const double *v
     }
     int32_t rc = AIM_OK;
     if (point->project_orbitals) rc = shared->exact_axial ? aim_axial_orbitals_project(shared->axial, K)
-                                                          : aim_gas_sym_proj_apply(shared->sym, K);
+                                                          : aim_gas_sym_orbital_projector_apply(point->orbital_projector, K);
     if (rc != AIM_OK) aim_gas_ensemble_note_failure(work, "orbital HVP symmetry projection", rc, 0.0, 0.0);
     /* The Coulomb/exchange map is linear: aggregate only the weighted CI
      * transition RDMs, and combine them with the orbital density derivative
