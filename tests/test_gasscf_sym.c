@@ -646,39 +646,39 @@ static int water_prepare_valence_and_check_stabilizer(const mol *m, aim_wfn *see
         double *s_orb = (double *)calloc((size_t)n_mo * (size_t)nao, sizeof(double));
         if (!work || !s_orb) { free(work); free(s_orb); goto done; }
         double *vec = work, *svec = work + nao;
-        int32_t rc = aim_dgemm(0, 1, n_copy, nao, nao, 1.0, C, S, 0.0, s_orb);
+        int32_t frame_rc = aim_dgemm(0, 1, n_copy, nao, nao, 1.0, C, S, 0.0, s_orb);
         int32_t current = n_copy;
-        for (int32_t mu = 0; mu < nao && current < n_mo && rc == AIM_OK; ++mu) {
+        for (int32_t mu = 0; mu < nao && current < n_mo && frame_rc == AIM_OK; ++mu) {
             memset(vec, 0, (size_t)nao * sizeof(double));
             vec[mu] = 1.0;
-            rc = aim_dgemv(0, nao, nao, 1.0, S, vec, 0.0, svec);
-            for (int pass = 0; pass < 2 && rc == AIM_OK; ++pass) {
-                for (int32_t j = 0; j < current && rc == AIM_OK; ++j) {
+            frame_rc = aim_dgemv(0, nao, nao, 1.0, S, vec, 0.0, svec);
+            for (int pass = 0; pass < 2 && frame_rc == AIM_OK; ++pass) {
+                for (int32_t j = 0; j < current && frame_rc == AIM_OK; ++j) {
                     const double *Cj = C + (size_t)j * (size_t)nao;
                     const double *SCj = s_orb + (size_t)j * (size_t)nao;
                     double dot = 0.0;
-                    rc = aim_ddot(nao, Cj, svec, &dot);
-                    if (rc == AIM_OK) rc = aim_daxpy(nao, -dot, Cj, vec);
-                    if (rc == AIM_OK) rc = aim_daxpy(nao, -dot, SCj, svec);
+                    frame_rc = aim_ddot(nao, Cj, svec, &dot);
+                    if (frame_rc == AIM_OK) frame_rc = aim_daxpy(nao, -dot, Cj, vec);
+                    if (frame_rc == AIM_OK) frame_rc = aim_daxpy(nao, -dot, SCj, svec);
                 }
             }
             double norm2 = 0.0;
-            if (rc == AIM_OK) rc = aim_ddot(nao, vec, svec, &norm2);
-            if (rc == AIM_OK && norm2 > 1e-10 * S[(size_t)mu * (size_t)nao + (size_t)mu]) {
+            if (frame_rc == AIM_OK) frame_rc = aim_ddot(nao, vec, svec, &norm2);
+            if (frame_rc == AIM_OK && norm2 > 1e-10 * S[(size_t)mu * (size_t)nao + (size_t)mu]) {
                 const double inv = 1.0 / sqrt(norm2);
                 double *Cnew = C + (size_t)current * (size_t)nao;
                 double *SCnew = s_orb + (size_t)current * (size_t)nao;
-                rc = aim_dcopy(nao, vec, Cnew);
-                if (rc == AIM_OK) rc = aim_dscal(nao, inv, Cnew);
-                if (rc == AIM_OK) rc = aim_dcopy(nao, svec, SCnew);
-                if (rc == AIM_OK) rc = aim_dscal(nao, inv, SCnew);
-                if (rc == AIM_OK) ++current;
+                frame_rc = aim_dcopy(nao, vec, Cnew);
+                if (frame_rc == AIM_OK) frame_rc = aim_dscal(nao, inv, Cnew);
+                if (frame_rc == AIM_OK) frame_rc = aim_dcopy(nao, svec, SCnew);
+                if (frame_rc == AIM_OK) frame_rc = aim_dscal(nao, inv, SCnew);
+                if (frame_rc == AIM_OK) ++current;
             }
         }
         free(work); free(s_orb);
-        if (rc != AIM_OK || current != n_mo) {
+        if (frame_rc != AIM_OK || current != n_mo) {
             fprintf(stderr, "water valence preflight shared-frame completion failed: status=%d rank=%d/%d\n",
-                (int)rc, (int)current, (int)n_mo);
+                (int)frame_rc, (int)current, (int)n_mo);
             goto done;
         }
     }
