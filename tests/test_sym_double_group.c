@@ -237,8 +237,17 @@ static int test_ih_double_group_catalog(void)
     }
 
     stage = "real irrep construction and count";
-    if (aim_sym_double_group_real_irreps(&group, 1e-9, &rep) != AIM_OK || !rep ||
-        aim_sym_rep_n_irrep(rep) != 18) goto done;
+    const int32_t rep_rc = aim_sym_double_group_real_irreps(&group, 1e-9, &rep);
+    if (rep_rc != AIM_OK || !rep) {
+        fprintf(stderr, "Ih real irrep construction returned status %d: %s\n",
+                (int)rep_rc, aim_last_error_detail());
+        goto done;
+    }
+    const int32_t n_irrep = aim_sym_rep_n_irrep(rep);
+    if (n_irrep != 18) {
+        fprintf(stderr, "Ih real irrep catalog contains %d irreps; expected 18\n", (int)n_irrep);
+        goto done;
+    }
     double total_regular_coverage = 0.0, positive_sheet_coverage = 0.0, negative_sheet_coverage = 0.0;
     int32_t quaternionic_count = 0;
     stage = "irrep dimensions, Schur types, and central characters";
