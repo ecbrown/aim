@@ -305,8 +305,10 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      using the recomputed trial Fock matrices. This avoids cancellation of nearly equal total energies. The ordinary
      total-energy decrease is also required when its subtraction exceeds the floating-point roundoff guard; the existing
      trust-ratio, orbital-gradient, orthogonality, stationarity and root checks remain in force.
-   - **Joint scalar GASSCF.** `aim_wfn_run_gasscf` uses a one-state request to the same joint CI and orbital
-     Newton solver as `aim_wfn_run_gasscf_ensemble`. At fixed nuclear geometry the solver recomputes the transformed
+   - **Joint scalar GASSCF.** `aim_wfn_run_gasscf_ensemble` uses the joint CI and orbital Newton solver for
+     single or multiple state requests. The ordinary `aim_wfn_run_gasscf` still uses the earlier macroiteration
+     implementation pending qualification of its result and response interfaces with the joint solver. At fixed
+     nuclear geometry the joint solver recomputes the transformed
      integrals and their analytic derivatives in the current orbital frame. The orbital variables mix distinct spaces.
      The CI variables preserve exact spin and the requested zero-field representation, with orthonormality and the
      equal-weight rotation gauge handled in the root space. The initial and final multiroot solves establish and
