@@ -24,10 +24,22 @@ enum aim_scene_flags {
     AIM_SCENE_INCLUDE_CONTOURS = 16,
     AIM_SCENE_INCLUDE_BASIN_SECTIONS = 32,
     AIM_SCENE_INCLUDE_SYMMETRY_PLANES = 64,
+    AIM_SCENE_INCLUDE_LONE_PAIRS = 128,
     AIM_SCENE_CLASSIC_ALL      = 31,
     AIM_SCENE_ALL              = 95,
     AIM_SCENE_ALL_WITH_BASINS  = 63,
-    AIM_SCENE_ALL_WITH_BASINS_AND_SYMMETRY = 127
+    AIM_SCENE_ALL_WITH_BASINS_AND_SYMMETRY = 127,
+    AIM_SCENE_ALL_WITH_LONE_PAIRS = 223,
+    AIM_SCENE_ALL_WITH_BASINS_AND_SYMMETRY_AND_LONE_PAIRS = 255
+};
+
+enum aim_scene_lone_pair_search_state {
+    AIM_SCENE_LONE_PAIR_NOT_REQUESTED = 0,
+    AIM_SCENE_LONE_PAIR_COMPLETED_FINITE_SEARCH = 1,
+    AIM_SCENE_LONE_PAIR_PARTIAL = 2,
+    AIM_SCENE_LONE_PAIR_UNSUPPORTED = 3,
+    AIM_SCENE_LONE_PAIR_NOT_APPLICABLE = 4,
+    AIM_SCENE_LONE_PAIR_FAILED = 5
 };
 
 enum aim_scene_line_kind {
@@ -91,6 +103,12 @@ typedef struct aim_scene_symmetry_plane {
     double  vertices_xyz[12]; /* four corners of the finite display quad */
 } aim_scene_symmetry_plane;
 
+typedef struct aim_scene_lone_pair_candidate {
+    int32_t atom_index;          /* zero-based atom index whose density has the nonbonding candidate */
+    double  xyz[3];              /* bohr */
+    double  negative_laplacian;  /* electrons / bohr^5; local maximum of -Laplacian(rho), not pair population */
+} aim_scene_lone_pair_candidate;
+
 typedef struct aim_scene {
     char                title[128];
     double              bounds_min[3];
@@ -115,6 +133,11 @@ typedef struct aim_scene {
     char                         symmetry_group[16];
     int32_t                      n_symmetry_planes;
     aim_scene_symmetry_plane    *symmetry_planes;
+    int32_t                          lone_pair_search_state; /* enum aim_scene_lone_pair_search_state */
+    int32_t                          lone_pair_status;       /* raw enum aim_status; AIM_OK for complete/not-applicable */
+    int32_t                          n_lone_pair_atoms_searched;
+    int32_t                          n_lone_pair_candidates;
+    aim_scene_lone_pair_candidate  *lone_pair_candidates;
 } aim_scene;
 
 AIM_API int32_t aim_scene_build(

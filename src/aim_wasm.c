@@ -302,158 +302,6 @@ static int aim_wasm_slices(aim_ctx *ctx, char **out, size_t *len, size_t *cap, c
     return aim_wasm_append(out, len, cap, "],\"contour_status\":%d", (int)contour_status);
 }
 
-static double aim_wasm_concentration_derivative(const double *jet, const int p[3])
-{
-    return -(jet[AIM_AO_JET_INDEX(p[0]+2, p[1], p[2])] +
-             jet[AIM_AO_JET_INDEX(p[0], p[1]+2, p[2])] +
-             jet[AIM_AO_JET_INDEX(p[0], p[1], p[2]+2)]);
-}
-
-static int32_t aim_wasm_concentration_eval(void *user, const double xyz[3], int32_t order,
-                                           double *scratch, double *value, double g[3], double h[9])
-{
-    (void)scratch;
-    double jet[AIM_AO_JET_NCOMP(4)];
-    int32_t rc = aim_eval_density_jet((const aim_wfn *)user, xyz, order + 2, jet, NULL, NULL, NULL);
-    if (rc != AIM_OK && rc != AIM_ERR_PRECISION) return rc;
-    int p[3] = {0, 0, 0};
-    *value = aim_wasm_concentration_derivative(jet, p);
-    for (int i = 0; order == 2 && i < 3; ++i) {
-        ++p[i];
-        g[i] = aim_wasm_concentration_derivative(jet, p);
-        for (int j = i; j < 3; ++j) {
-            ++p[j];
-            h[3 * i + j] = h[3 * j + i] = aim_wasm_concentration_derivative(jet, p);
-            --p[j];
-        }
-        --p[i];
-    }
-    return AIM_OK;
-}
-
-static double aim_wasm_distance(const double a[3], const double b[3])
-{
-    return hypot(hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2]);
-}
-
-static int aim_wasm_concentration_in_bond_direction(const aim_scene *sc, int32_t atom,
-                                                     const double xyz[3], double radius)
-{
-    const double *center = sc->atom_xyz + 3 * atom;
-    double direction[3] = {xyz[0] - center[0], xyz[1] - center[1], xyz[2] - center[2]};
-    int has_bond = 0;
-    for (int32_t i = 0; i < sc->n_lines; ++i) {
-        const aim_scene_polyline *line = &sc->lines[i];
-        if (line->kind != AIM_SCENE_LINE_BOND_PATH || (line->atom_a != atom && line->atom_b != atom)) continue;
-        const double *points = sc->line_pts_xyz + 3 * line->pt_offset;
-        double gap = INFINITY, alignment = 0.0;
-        for (int32_t j = 0; j < line->n_pts; ++j) {
-            const double *point = points + 3 * j;
-            double distance = aim_wasm_distance(point, center);
-            if (!(distance > 0.0) || fabs(distance - radius) >= gap) continue;
-            double bond[3] = {point[0] - center[0], point[1] - center[1], point[2] - center[2]};
-            alignment = aim_scene_dot(direction, bond) / (radius * distance);
-            gap = fabs(distance - radius);
-        }
-        has_bond = 1;
-        if (alignment >= 0.85) return 1;
-    }
-    return !has_bond;
-}
-
-static int aim_wasm_lone_pairs(char **out, size_t *len, size_t *cap, const aim_wfn *wfn,
-                               const aim_scene *sc, struct aim_wasm_progress_state *progress)
-{
-    /* Radial samples locate outer charge-concentration peaks. Newton refinement and
-     * the full Hessian of -laplacian(rho) distinguish 3D maxima from slice maxima. */
-    enum { DIRECTIONS = 48, RADII = 22, N_POINTS = DIRECTIONS * RADII };
-    double xyz[3 * N_POINTS], lap[N_POINTS];
-    aim_density_source source = {.eval = aim_wasm_concentration_eval, .user = (void *)wfn, .n_centers = 1};
-    aim_cps_job job = {.src = &source, .rho_floor = 1e-4};
-    double *scratch = aim_cps_scratch_new(&source);
-    if (!scratch) return 0;
-    int ok = aim_wasm_append(out, len, cap, ",\"lone_pair_candidates\":[");
-    int32_t status = AIM_OK;
-    int emitted = 0;
-    if (sc->n_lines == 0) goto finish;
-    if (progress) aim_wasm_progress("lone_pairs", 0, 0, sc->n_atoms);
-    for (int32_t a = 0; ok && a < sc->n_atoms; ++a) {
-        const double *center = sc->atom_xyz + 3 * a;
-        double nearest = INFINITY;
-        for (int32_t b = 0; b < sc->n_atoms; ++b) {
-            if (b != a) nearest = fmin(nearest, aim_wasm_distance(center, sc->atom_xyz + 3 * b));
-        }
-        const double rmin = fmax(0.08, 0.06 * nearest), rmax = fmin(1.8, 0.75 * nearest);
-        if (!(rmax > rmin)) continue;
-        source.center_xyz = center;
-        double radii[RADII];
-        for (int j = 0; j < RADII; ++j) radii[j] = rmin * pow(rmax / rmin, (double)j / (RADII - 1));
-        for (int d = 0; d < DIRECTIONS; ++d) {
-            const double z = 1.0 - (2.0 * d + 1) / DIRECTIONS, rxy = sqrt(1.0 - z * z);
-            const double phi = 2.399963229728653 * d;
-            const double u[3] = {rxy * cos(phi), rxy * sin(phi), z};
-            for (int j = 0; j < RADII; ++j) {
-                for (int k = 0; k < 3; ++k) xyz[3 * (d * RADII + j) + k] = center[k] + radii[j] * u[k];
-            }
-        }
-        status = aim_eval_density_batch(NULL, wfn, N_POINTS, xyz, 2, 0, NULL, NULL, NULL, lap, NULL, NULL);
-        if (status != AIM_OK) break;
-        double radius[DIRECTIONS], value[DIRECTIONS], maxima[3 * DIRECTIONS], outermost = 0.0;
-        int count = 0;
-        for (int d = 0; d < DIRECTIONS; ++d) {
-            int j = RADII - 2;
-            for (; j > 0; --j) {
-                const double *ray = lap + d * RADII;
-                if (ray[j] < -job.rho_floor && ray[j] < ray[j-1] && ray[j] < ray[j+1]) break;
-            }
-            if (j == 0) continue;
-            const double *seed = xyz + 3 * (d * RADII + j);
-            const double reach = 0.58 * radii[j];
-            for (int k = 0; k < 3; ++k) {
-                job.lo[k] = seed[k] - reach;
-                job.hi[k] = seed[k] + reach;
-            }
-            aim_cps_hit hit = {0};
-            aim_cps_newton(&job, seed, scratch, &hit);
-            if (hit.state == AIM_CPS_FAILED) status = hit.code;
-            if (hit.state != AIM_CPS_CONVERGED) continue;
-            const double r = aim_wasm_distance(hit.xyz, center);
-            if (!(r > rmin && r < rmax) || r < 0.72 * radii[j]) continue;
-            int unique = 1, nearest_center = 1;
-            for (int k = 0; k < count; ++k) {
-                if (aim_wasm_distance(hit.xyz, maxima + 3 * k) < 1e-5) unique = 0;
-            }
-            for (int32_t b = 0; b < sc->n_atoms; ++b) {
-                if (b != a && aim_wasm_distance(hit.xyz, sc->atom_xyz + 3 * b) <= r) nearest_center = 0;
-            }
-            if (!unique || !nearest_center) continue;
-            double L, g[3], H[9], eigenvalues[3];
-            int32_t rc = aim_cps_jet(&source, hit.xyz, 2, scratch, &L, g, H);
-            if (rc != AIM_OK) { status = rc; continue; }
-            aim_jacobi_sym(3, H, eigenvalues, NULL);
-            if (!(L > job.rho_floor && eigenvalues[2] < 1e-8 * eigenvalues[0])) continue;
-            radius[count] = r;
-            value[count] = L;
-            memcpy(maxima + 3 * count, hit.xyz, 3 * sizeof(double));
-            ++count;
-            outermost = fmax(outermost, r);
-        }
-        for (int i = 0; ok && i < count; ++i) {
-            const double *point = maxima + 3 * i;
-            if (radius[i] < 0.65 * outermost || aim_wasm_concentration_in_bond_direction(sc, a, point, radius[i])) continue;
-            ok = aim_wasm_append(out, len, cap, "%s{\"atom_index\":%d,\"negative_laplacian\":%.9g,\"xyz\":",
-                                 emitted ? "," : "", (int)a, value[i]) &&
-                 aim_wasm_xyz(out, len, cap, point) && aim_wasm_append(out, len, cap, "}");
-            ++emitted;
-        }
-        if (progress) aim_wasm_progress("lone_pairs", (double)(a + 1) / sc->n_atoms, a + 1, sc->n_atoms);
-        if (status != AIM_OK) break;
-    }
-finish:
-    free(scratch);
-    return ok && aim_wasm_append(out, len, cap, "],\"lone_pair_status\":%d", (int)status);
-}
-
 static int aim_wasm_graph(char **out, size_t *len, size_t *cap, const aim_scene *sc)
 {
     if (!aim_wasm_append(out, len, cap, ",\n  \"graph\": {\"atoms\":[")) return 0;
@@ -480,7 +328,14 @@ static int aim_wasm_graph(char **out, size_t *len, size_t *cap, const aim_scene 
         }
         if (!aim_wasm_append(out, len, cap, "]")) return 0;
     }
-    return aim_wasm_append(out, len, cap, "]");
+    if (!aim_wasm_append(out, len, cap, "],\"lone_pair_candidates\":[")) return 0;
+    for (int32_t i = 0; i < sc->n_lone_pair_candidates; ++i) {
+        const aim_scene_lone_pair_candidate *candidate = &sc->lone_pair_candidates[i];
+        if (!aim_wasm_append(out, len, cap, "%s{\"atom_index\":%d,\"negative_laplacian\":%.9g,\"xyz\":",
+                             i ? "," : "", (int)candidate->atom_index, candidate->negative_laplacian) ||
+            !aim_wasm_xyz(out, len, cap, candidate->xyz) || !aim_wasm_append(out, len, cap, "}")) return 0;
+    }
+    return aim_wasm_append(out, len, cap, "],\"lone_pair_status\":%d", (int)sc->lone_pair_status);
 }
 
 static char *aim_wasm_report_wfx(const char *input, const aim_cp *cps,
@@ -747,11 +602,13 @@ static char *aim_wasm_format_result_json(aim_ctx *ctx, const aim_wfn *wfn, int32
     if (include_graph) {
         aim_wasm_progress_stage(progress, "graph", NULL);
         aim_scene scene;
+        if (progress) aim_wasm_progress("lone_pairs", 0, 0, aim_wfn_natoms(wfn));
         int32_t rc = aim_scene_build_with_points(ctx, wfn, "WFX molecular graph",
-                                                AIM_SCENE_INCLUDE_BONDS, cps, rep.n_written, &scene);
+                                                AIM_SCENE_INCLUDE_BONDS | AIM_SCENE_INCLUDE_LONE_PAIRS,
+                                                cps, rep.n_written, &scene);
         if (rc == AIM_OK || aim_scene_build(ctx, wfn, "WFX molecular graph", 0, &scene) == AIM_OK) {
+            if (progress) aim_wasm_progress("lone_pairs", 1, aim_wfn_natoms(wfn), aim_wfn_natoms(wfn));
             int ok = aim_wasm_graph(&out, &len, &cap, &scene) &&
-                     aim_wasm_lone_pairs(&out, &len, &cap, wfn, &scene, progress) &&
                      aim_wasm_slices(ctx, &out, &len, &cap, wfn, &scene, cps, rep.n_written, progress) &&
                      aim_wasm_append(&out, &len, &cap, "}");
             aim_scene_free(&scene);

@@ -1167,6 +1167,12 @@ The optional `basin_sections` scene JSON field records finite planar cuts throug
 
 When present, `symmetry_planes` comes from the certified spatial symmetry group of the evaluated state. Each finite reflection plane must correspond to a certified determinant-negative involution whose matrix agrees with $I-2\mathbf n\mathbf n^T$; planes with normals $±\mathbf n$ are one geometric plane. A continuous exact axial group may add one representative meridional plane, explicitly labeled as a representative of an infinite family. Every finite display quad records the operation provenance, plane origin, unit normal, and four vertices, and remains visually distinct from IAS meshes and basin section cuts.
 
+### 7.2 Optional Nonbonding Charge-Concentration Candidates
+
+The optional `lone_pair_candidates` scene array contains finite-search local maxima of $-\nabla^2\rho$ associated with an atom index. Each record stores its zero-based `atom_index`, Cartesian `xyz` in bohr, and `negative_laplacian` in electrons/bohr$^5$. These maxima are AIM charge-concentration features; they are not two-electron lone-pair populations, electron-pair orbitals, or a complete census of valence concentration. The search uses a finite radial/directional seed set and analytic three-dimensional Newton refinement, rejects candidate directions aligned with recorded bond paths, and makes no completeness claim.
+
+The additive `lone_pair_search` object reports `status`, the raw AIM `aim_status`, counts of searched and requested atoms, the finite sample dimensions, the field and method, and the scope note. Status is one of `not_requested`, `completed_finite_search`, `partial`, `unsupported`, `not_applicable_no_bond_paths`, or `failed`. The raw integer `lone_pair_status` and the candidate array are emitted only after a completed or partial requested search. An absent array means that no candidate search result is available; an empty array with `completed_finite_search` means that the finite scan completed and found no candidate. This layer is opt-in through `AIM_SCENE_INCLUDE_LONE_PAIRS` or scene-layer bit 128, so legacy scene-generation cost and JSON consumers remain unaffected unless requested.
+
 <!-- AIM_CONVENTIONS_JSON_BEGIN -->
 ```json
 {

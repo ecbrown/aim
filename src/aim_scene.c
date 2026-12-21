@@ -169,6 +169,7 @@ void aim_scene_free(aim_scene *sc)
         free(sc->basin_sections);
     }
     free(sc->symmetry_planes);
+    free(sc->lone_pair_candidates);
     memset(sc, 0, sizeof(*sc));
 }
 
@@ -589,6 +590,243 @@ typedef struct aim_scene_flow_seed {
 static double aim_scene_dist3(const double a[3], const double b[3])
 {
     return hypot(hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2]);
+}
+
+enum {
+    AIM_SCENE_LONE_PAIR_DIRECTIONS = 48,
+    AIM_SCENE_LONE_PAIR_RADIAL_SAMPLES = 22
+};
+
+static double aim_scene_negative_laplacian_derivative(const double *jet, const int p[3])
+{
+    return -(jet[AIM_AO_JET_INDEX(p[0] + 2, p[1], p[2])] +
+             jet[AIM_AO_JET_INDEX(p[0], p[1] + 2, p[2])] +
+             jet[AIM_AO_JET_INDEX(p[0], p[1], p[2] + 2)]);
+}
+
+static int32_t aim_scene_negative_laplacian_eval(void *user, const double xyz[3], int32_t order,
+                                                  double *scratch, double *value, double grad[3], double hess[9])
+{
+    (void)scratch;
+    const aim_wfn *wfn = (const aim_wfn *)user;
+    if (!wfn || !xyz || !value || order < 0 || order > 2) return AIM_ERR_ARG;
+    double jet[AIM_AO_JET_NCOMP(4)];
+    const int32_t rc = aim_eval_density_jet(wfn, xyz, order + 2, jet, NULL, NULL, NULL);
+    if (rc != AIM_OK && rc != AIM_ERR_PRECISION) return rc;
+    const int p0[3] = {0, 0, 0};
+    *value = aim_scene_negative_laplacian_derivative(jet, p0);
+    if (order >= 1) {
+        if (!grad) return AIM_ERR_ARG;
+        for (int axis = 0; axis < 3; ++axis) {
+            int p[3] = {0, 0, 0};
+            ++p[axis];
+            grad[axis] = aim_scene_negative_laplacian_derivative(jet, p);
+        }
+    }
+    if (order >= 2) {
+        if (!hess) return AIM_ERR_ARG;
+        for (int i = 0; i < 3; ++i) {
+            int pi[3] = {0, 0, 0};
+            ++pi[i];
+            for (int j = i; j < 3; ++j) {
+                int pij[3] = {pi[0], pi[1], pi[2]};
+                ++pij[j];
+                const double hij = aim_scene_negative_laplacian_derivative(jet, pij);
+                hess[3 * i + j] = hess[3 * j + i] = hij;
+            }
+        }
+    }
+    return AIM_OK;
+}
+
+static int aim_scene_lone_pair_in_bond_direction(const aim_scene *sc, int32_t atom,
+                                                  const double xyz[3], double radius)
+{
+    const double *center = sc->atom_xyz + 3 * atom;
+    const double direction[3] = {xyz[0] - center[0], xyz[1] - center[1], xyz[2] - center[2]};
+    int has_bond = 0;
+    for (int32_t i = 0; i < sc->n_lines; ++i) {
+        const aim_scene_polyline *line = &sc->lines[i];
+        if (line->kind != AIM_SCENE_LINE_BOND_PATH || (line->atom_a != atom && line->atom_b != atom)) continue;
+        const double *points = sc->line_pts_xyz + 3 * line->pt_offset;
+        double gap = INFINITY, alignment = 0.0;
+        for (int32_t j = 0; j < line->n_pts; ++j) {
+            const double *point = points + 3 * j;
+            const double distance = aim_scene_dist3(point, center);
+            if (!(distance > 0.0) || fabs(distance - radius) >= gap) continue;
+            const double bond[3] = {point[0] - center[0], point[1] - center[1], point[2] - center[2]};
+            alignment = (direction[0] * bond[0] + direction[1] * bond[1] +
+                         direction[2] * bond[2]) / (radius * distance);
+            gap = fabs(distance - radius);
+        }
+        has_bond = 1;
+        if (alignment >= 0.85) return 1;
+    }
+    return !has_bond;
+}
+
+static int32_t aim_scene_append_lone_pair(aim_scene *sc, int32_t atom_index, const double xyz[3],
+                                           double negative_laplacian)
+{
+    if (!sc || !xyz || atom_index < 0 || atom_index >= sc->n_atoms || !aim_all_finite(xyz, 3) ||
+        !isfinite(negative_laplacian) || !(negative_laplacian > 0.0) ||
+        sc->n_lone_pair_candidates == INT32_MAX ||
+        (size_t)(sc->n_lone_pair_candidates + 1) > SIZE_MAX / sizeof(*sc->lone_pair_candidates)) {
+        return AIM_ERR_RANGE;
+    }
+    const size_t count = (size_t)sc->n_lone_pair_candidates + 1u;
+    aim_scene_lone_pair_candidate *next =
+        (aim_scene_lone_pair_candidate *)realloc(sc->lone_pair_candidates, count * sizeof(*next));
+    if (!next) return AIM_ERR_NOMEM;
+    sc->lone_pair_candidates = next;
+    aim_scene_lone_pair_candidate *candidate = &next[sc->n_lone_pair_candidates];
+    candidate->atom_index = atom_index;
+    memcpy(candidate->xyz, xyz, 3u * sizeof(double));
+    candidate->negative_laplacian = negative_laplacian;
+    ++sc->n_lone_pair_candidates;
+    aim_scene_expand_bounds(sc, xyz);
+    return AIM_OK;
+}
+
+static void aim_scene_search_lone_pairs(const aim_wfn *wfn, aim_scene *sc)
+{
+    enum {
+        DIRECTIONS = AIM_SCENE_LONE_PAIR_DIRECTIONS,
+        RADII = AIM_SCENE_LONE_PAIR_RADIAL_SAMPLES,
+        N_POINTS = DIRECTIONS * RADII
+    };
+    double xyz[3 * N_POINTS], lap[N_POINTS];
+    aim_density_source source = {.eval = aim_scene_negative_laplacian_eval, .user = (void *)wfn, .n_centers = 1};
+    double *scratch = NULL;
+    int32_t status = AIM_OK;
+    if (!sc) return;
+    sc->lone_pair_search_state = AIM_SCENE_LONE_PAIR_NOT_REQUESTED;
+    sc->lone_pair_status = AIM_OK;
+    sc->n_lone_pair_atoms_searched = 0;
+    free(sc->lone_pair_candidates);
+    sc->n_lone_pair_candidates = 0;
+    sc->lone_pair_candidates = NULL;
+    if (!wfn) {
+        sc->lone_pair_status = AIM_ERR_ARG;
+        sc->lone_pair_search_state = AIM_SCENE_LONE_PAIR_FAILED;
+        return;
+    }
+    int has_bond_paths = 0;
+    for (int32_t i = 0; i < sc->n_lines; ++i) {
+        if (sc->lines[i].kind == AIM_SCENE_LINE_BOND_PATH) {
+            has_bond_paths = 1;
+            break;
+        }
+    }
+    if (!has_bond_paths) {
+        sc->lone_pair_search_state = AIM_SCENE_LONE_PAIR_NOT_APPLICABLE;
+        return;
+    }
+    scratch = aim_cps_scratch_new(&source);
+    if (!scratch) {
+        sc->lone_pair_status = AIM_ERR_NOMEM;
+        sc->lone_pair_search_state = AIM_SCENE_LONE_PAIR_FAILED;
+        return;
+    }
+    for (int32_t atom = 0; atom < sc->n_atoms && status == AIM_OK; ++atom) {
+        const double *center = sc->atom_xyz + 3 * atom;
+        double nearest = INFINITY;
+        for (int32_t other = 0; other < sc->n_atoms; ++other) {
+            if (other != atom) nearest = fmin(nearest, aim_scene_dist3(center, sc->atom_xyz + 3 * other));
+        }
+        const double rmin = fmax(0.08, 0.06 * nearest);
+        const double rmax = fmin(1.8, 0.75 * nearest);
+        if (!(rmax > rmin)) {
+            ++sc->n_lone_pair_atoms_searched;
+            continue;
+        }
+        source.center_xyz = center;
+        double radii[RADII];
+        for (int j = 0; j < RADII; ++j) radii[j] = rmin * pow(rmax / rmin, (double)j / (RADII - 1));
+        for (int direction = 0; direction < DIRECTIONS; ++direction) {
+            const double z = 1.0 - (2.0 * direction + 1.0) / DIRECTIONS;
+            const double rxy = sqrt(1.0 - z * z);
+            const double phi = 2.399963229728653 * direction;
+            const double u[3] = {rxy * cos(phi), rxy * sin(phi), z};
+            for (int radial = 0; radial < RADII; ++radial) {
+                for (int axis = 0; axis < 3; ++axis) {
+                    xyz[3 * (direction * RADII + radial) + axis] = center[axis] + radii[radial] * u[axis];
+                }
+            }
+        }
+        status = aim_eval_density_batch(NULL, wfn, N_POINTS, xyz, 2, 0, NULL, NULL, NULL, lap, NULL, NULL);
+        if (status != AIM_OK) break;
+        double radius[DIRECTIONS], value[DIRECTIONS], maxima[3 * DIRECTIONS], outermost = 0.0;
+        int count = 0;
+        for (int direction = 0; direction < DIRECTIONS; ++direction) {
+            int radial = RADII - 2;
+            for (; radial > 0; --radial) {
+                const double *ray = lap + direction * RADII;
+                if (ray[radial] < -1e-4 && ray[radial] < ray[radial - 1] && ray[radial] < ray[radial + 1]) break;
+            }
+            if (radial == 0) continue;
+            const double *seed = xyz + 3 * (direction * RADII + radial);
+            const double reach = 0.58 * radii[radial];
+            double lo[3], hi[3], hit[3];
+            for (int axis = 0; axis < 3; ++axis) {
+                lo[axis] = seed[axis] - reach;
+                hi[axis] = seed[axis] + reach;
+            }
+            int64_t n_eval = 0;
+            int32_t source_status = AIM_OK;
+            const int32_t refine = aim_cps_refine_point(&source, 1e-4, lo, hi, seed, scratch,
+                                                        hit, &n_eval, &source_status);
+            if (refine < 0) {
+                status = (source_status < 0) ? source_status : AIM_ERR_CONVERGE;
+                break;
+            }
+            if (refine != 1) continue;
+            const double r = aim_scene_dist3(hit, center);
+            if (!(r > rmin && r < rmax) || r < 0.72 * radii[radial]) continue;
+            int unique = 1, nearest_center = 1;
+            for (int k = 0; k < count; ++k) {
+                if (aim_scene_dist3(hit, maxima + 3 * k) < 1e-5) unique = 0;
+            }
+            for (int32_t other = 0; other < sc->n_atoms; ++other) {
+                if (other != atom && aim_scene_dist3(hit, sc->atom_xyz + 3 * other) <= r) nearest_center = 0;
+            }
+            if (!unique || !nearest_center) continue;
+            double L, g[3], H[9], eigenvalues[3];
+            const int32_t rc = aim_scene_negative_laplacian_eval((void *)wfn, hit, 2, scratch, &L, g, H);
+            if (rc != AIM_OK) {
+                status = rc;
+                break;
+            }
+            aim_jacobi_sym(3, H, eigenvalues, NULL);
+            if (!(L > 1e-4 && eigenvalues[2] < 1e-8 * eigenvalues[0])) continue;
+            radius[count] = r;
+            value[count] = L;
+            memcpy(maxima + 3 * count, hit, 3u * sizeof(double));
+            ++count;
+            outermost = fmax(outermost, r);
+        }
+        for (int i = 0; i < count; ++i) {
+            const double *point = maxima + 3 * i;
+            if (radius[i] < 0.65 * outermost || aim_scene_lone_pair_in_bond_direction(sc, atom, point, radius[i])) continue;
+            const int32_t append_status = aim_scene_append_lone_pair(sc, atom, point, value[i]);
+            if (append_status != AIM_OK) {
+                status = append_status;
+                break;
+            }
+        }
+        if (status == AIM_OK) ++sc->n_lone_pair_atoms_searched;
+    }
+    free(scratch);
+    sc->lone_pair_status = status;
+    if (status == AIM_OK) {
+        sc->lone_pair_search_state = AIM_SCENE_LONE_PAIR_COMPLETED_FINITE_SEARCH;
+    } else if (sc->n_lone_pair_atoms_searched > 0 || sc->n_lone_pair_candidates > 0) {
+        sc->lone_pair_search_state = AIM_SCENE_LONE_PAIR_PARTIAL;
+    } else if (status == AIM_ERR_UNSUPPORTED) {
+        sc->lone_pair_search_state = AIM_SCENE_LONE_PAIR_UNSUPPORTED;
+    } else {
+        sc->lone_pair_search_state = AIM_SCENE_LONE_PAIR_FAILED;
+    }
 }
 
 static void aim_scene_project_point(const aim_sym_group *grp, const int32_t *ops, int32_t n_ops,
@@ -1073,7 +1311,7 @@ static int32_t aim_scene_add_gradflow(aim_scene *sc, const aim_wfn *wfn,
 static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, const char *title_opt,
                                             uint32_t flags, const aim_cp *cps, int32_t n_cps, aim_scene *out)
 {
-    if (!wfn || !out || (flags & ~((uint32_t)AIM_SCENE_ALL_WITH_BASINS_AND_SYMMETRY))) {
+    if (!wfn || !out || (flags & ~((uint32_t)AIM_SCENE_ALL_WITH_BASINS_AND_SYMMETRY_AND_LONE_PAIRS))) {
         return AIM_ERR_ARG;
     }
     if ((flags & AIM_SCENE_CLASSIC_ALL) == AIM_SCENE_CLASSIC_ALL && ctx &&
@@ -1563,6 +1801,9 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
         if (status != AIM_OK) {
             goto finish_scene;
         }
+    }
+    if (flags & AIM_SCENE_INCLUDE_LONE_PAIRS) {
+        aim_scene_search_lone_pairs(eval_wfn, out);
     }
 
     if (out->bounds_min[0] > out->bounds_max[0]) {
@@ -2128,6 +2369,9 @@ static int aim_scene_valid(const aim_scene *sc)
         !aim_all_finite(sc->bounds_min, 3) || !aim_all_finite(sc->bounds_max, 3) || sc->n_atoms < 0 ||
         sc->n_atoms > INT32_MAX / 3 || sc->n_cps < 0 || sc->n_lines < 0 || sc->n_meshes < 0 ||
         sc->n_basin_attractors < 0 || sc->n_basin_sections < 0 || sc->n_symmetry_planes < 0 ||
+        sc->n_lone_pair_candidates < 0 || sc->n_lone_pair_atoms_searched < 0 ||
+        sc->lone_pair_search_state < AIM_SCENE_LONE_PAIR_NOT_REQUESTED ||
+        sc->lone_pair_search_state > AIM_SCENE_LONE_PAIR_FAILED ||
         sc->total_line_pts < 0 || sc->total_line_pts > INT32_MAX / 3 ||
         (size_t)sc->n_lines > SIZE_MAX / sizeof(*sc->lines) ||
         (size_t)sc->n_cps > SIZE_MAX / sizeof(*sc->cps) ||
@@ -2135,10 +2379,13 @@ static int aim_scene_valid(const aim_scene *sc)
         (size_t)sc->n_basin_attractors > SIZE_MAX / sizeof(*sc->basin_attractors) ||
         (size_t)sc->n_basin_sections > SIZE_MAX / sizeof(*sc->basin_sections) ||
         (size_t)sc->n_symmetry_planes > SIZE_MAX / sizeof(*sc->symmetry_planes) ||
+        (size_t)sc->n_lone_pair_candidates > SIZE_MAX / sizeof(*sc->lone_pair_candidates) ||
         (sc->n_atoms && (!sc->atom_Z || !sc->atom_xyz)) || (sc->n_cps && !sc->cps) ||
         (sc->n_lines && !sc->lines) || (sc->total_line_pts && !sc->line_pts_xyz) ||
         (sc->n_meshes && !sc->meshes) || (sc->n_basin_attractors && !sc->basin_attractors) ||
-        (sc->n_basin_sections && !sc->basin_sections) || (sc->n_symmetry_planes && !sc->symmetry_planes)) {
+        (sc->n_basin_sections && !sc->basin_sections) || (sc->n_symmetry_planes && !sc->symmetry_planes) ||
+        (sc->n_lone_pair_candidates && !sc->lone_pair_candidates) ||
+        sc->n_lone_pair_atoms_searched > sc->n_atoms) {
         return 0;
     }
     for (int j = 0; j < 3; ++j) {
@@ -2208,6 +2455,20 @@ static int aim_scene_valid(const aim_scene *sc)
         const double nn = hypot(hypot(plane->normal[0], plane->normal[1]), plane->normal[2]);
         if (fabs(nn - 1.0) > 1e-6 || !aim_scene_xyz_in_bounds(sc, plane->vertices_xyz, 4)) return 0;
     }
+    if (sc->lone_pair_search_state == AIM_SCENE_LONE_PAIR_NOT_REQUESTED &&
+        (sc->n_lone_pair_atoms_searched != 0 || sc->n_lone_pair_candidates != 0 || sc->lone_pair_status != AIM_OK)) return 0;
+    if ((sc->lone_pair_search_state == AIM_SCENE_LONE_PAIR_COMPLETED_FINITE_SEARCH && sc->lone_pair_status != AIM_OK) ||
+        (sc->lone_pair_search_state == AIM_SCENE_LONE_PAIR_NOT_APPLICABLE &&
+         (sc->lone_pair_status != AIM_OK || sc->n_lone_pair_atoms_searched != 0 || sc->n_lone_pair_candidates != 0)) ||
+        (sc->n_lone_pair_candidates > 0 &&
+         sc->lone_pair_search_state != AIM_SCENE_LONE_PAIR_COMPLETED_FINITE_SEARCH &&
+         sc->lone_pair_search_state != AIM_SCENE_LONE_PAIR_PARTIAL)) return 0;
+    for (int32_t i = 0; i < sc->n_lone_pair_candidates; ++i) {
+        const aim_scene_lone_pair_candidate *candidate = &sc->lone_pair_candidates[i];
+        if (candidate->atom_index < 0 || candidate->atom_index >= sc->n_atoms ||
+            !aim_scene_xyz_in_bounds(sc, candidate->xyz, 1) ||
+            !(candidate->negative_laplacian > 0.0) || !isfinite(candidate->negative_laplacian)) return 0;
+    }
     return 1;
 }
 
@@ -2270,6 +2531,19 @@ static const char *aim_scene_eval_mode_str(int32_t eval_mode)
     if (eval_mode == AIM_DF_MODE_ONLY) return "df_only";
     if (eval_mode == AIM_DF_MODE_EXACT) return "exact";
     return "df_polish";
+}
+
+static const char *aim_scene_lone_pair_state_str(int32_t state)
+{
+    switch (state) {
+    case AIM_SCENE_LONE_PAIR_COMPLETED_FINITE_SEARCH: return "completed_finite_search";
+    case AIM_SCENE_LONE_PAIR_PARTIAL: return "partial";
+    case AIM_SCENE_LONE_PAIR_UNSUPPORTED: return "unsupported";
+    case AIM_SCENE_LONE_PAIR_NOT_APPLICABLE: return "not_applicable_no_bond_paths";
+    case AIM_SCENE_LONE_PAIR_FAILED: return "failed";
+    case AIM_SCENE_LONE_PAIR_NOT_REQUESTED:
+    default: return "not_requested";
+    }
 }
 
 static void aim_write_scene_json_body(FILE *fp, const aim_scene *sc, int web_camera)
@@ -2431,6 +2705,30 @@ static void aim_write_scene_json_body(FILE *fp, const aim_scene *sc, int web_cam
             fputs("]}", fp);
         }
         fputs("]}", fp);
+    }
+    fputs(",\n  \"lone_pair_search\":{\"status\":", fp);
+    aim_scene_write_json_string(fp, aim_scene_lone_pair_state_str(sc->lone_pair_search_state));
+    fprintf(fp,
+            ",\"aim_status\":%d,\"atoms_searched\":%d,\"atoms_requested\":%d"
+            ",\"directions_per_atom\":%d,\"radial_samples_per_direction\":%d"
+            ",\"field\":\"negative_laplacian_density\""
+            ",\"method\":\"finite_directional_radial_scan_then_analytic_3d_newton\""
+            ",\"scope\":\"Finite candidate search only; no completeness claim. Candidates are local maxima of -Laplacian(rho), not two-electron pair populations.\"}",
+            (int)sc->lone_pair_status, (int)sc->n_lone_pair_atoms_searched, (int)sc->n_atoms,
+            AIM_SCENE_LONE_PAIR_DIRECTIONS, AIM_SCENE_LONE_PAIR_RADIAL_SAMPLES);
+    if (sc->lone_pair_search_state == AIM_SCENE_LONE_PAIR_COMPLETED_FINITE_SEARCH ||
+        sc->lone_pair_search_state == AIM_SCENE_LONE_PAIR_PARTIAL) {
+        fprintf(fp, ",\n  \"lone_pair_status\":%d,\n  \"lone_pair_candidates\":[", (int)sc->lone_pair_status);
+        for (int32_t i = 0; i < sc->n_lone_pair_candidates; ++i) {
+            if (i) fputc(',', fp);
+            const aim_scene_lone_pair_candidate *candidate = &sc->lone_pair_candidates[i];
+            fprintf(fp, "{\"atom_index\":%d,\"negative_laplacian\":", (int)candidate->atom_index);
+            aim_scene_number(fp, candidate->negative_laplacian);
+            fputs(",\"xyz\":", fp);
+            aim_scene_vec_json(fp, candidate->xyz);
+            fputc('}', fp);
+        }
+        fputc(']', fp);
     }
     fputs("\n}", fp);
 }

@@ -2273,6 +2273,8 @@ target_include_directories(test_scene_gradflow_c PRIVATE src)
 aim_apply_c_flags(test_scene_gradflow_c FALSE)
 add_test(NAME c_scene_gradflow COMMAND test_scene_gradflow_c)
 
+aim_add_c_test_pair(c_scene_lone_pairs scene_lone_pairs)
+
 add_executable(test_cli_modes_c tests/test_cli_modes.c)
 target_link_libraries(test_cli_modes_c PRIVATE aim)
 target_compile_definitions(test_cli_modes_c PRIVATE
