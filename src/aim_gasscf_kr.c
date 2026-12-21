@@ -13,6 +13,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Some ISO C17 float.h implementations omit DBL_TRUE_MIN.  The C17
+ * nextafter function gives the least positive representable value, including
+ * the subnormal floor when the floating-point format supports subnormals. */
+#if defined(DBL_TRUE_MIN)
+#define AIM_KR_TRUE_MIN DBL_TRUE_MIN
+#else
+#define AIM_KR_TRUE_MIN (nextafter(0.0, 1.0))
+#endif
+
 /* Opt-in guard diagnostics for the joint Kramers optimizer; default builds stay silent. */
 #if defined(AIM_KR_JOINT_DIAGNOSTICS)
 #define AIM_KR_JOINT_DIAG(...) ((void)fprintf(stderr, "KR_JOINT_DIAG " __VA_ARGS__))
@@ -53,7 +62,7 @@ static double aim_kr_positive_upper_add(double left, double right)
 static double aim_kr_positive_upper_product(double left, double right)
 {
     const double product = left * right;
-    if (product == 0.0 && left > 0.0 && right > 0.0) return DBL_TRUE_MIN;
+    if (product == 0.0 && left > 0.0 && right > 0.0) return AIM_KR_TRUE_MIN;
     return product > 0.0 && isfinite(product) ? nextafter(product, INFINITY) : product;
 }
 
@@ -81,7 +90,7 @@ int32_t aim_gasscf_kr_model_scaled_prediction(
     const double bound = aim_kr_positive_upper_add(
         aim_kr_positive_upper_add(aim_kr_positive_upper_product(alpha, roundoff_bound),
                                   aim_kr_positive_upper_product(16.0 * DBL_EPSILON, scaled_absolute)),
-        16.0 * DBL_TRUE_MIN);
+        16.0 * AIM_KR_TRUE_MIN);
     if (!isfinite(prediction) || !isfinite(bound)) return AIM_ERR_PRECISION;
     *prediction_out = prediction;
     *roundoff_bound_out = bound;
@@ -3228,7 +3237,7 @@ static int32_t aim_kr_joint_newton_core(
         const double operation_count = 1.0 + (double)n_coord + (double)n_coord * (double)n_coord;
         model_roundoff = aim_kr_positive_upper_add(
             aim_kr_positive_upper_product(64.0 * DBL_EPSILON, absolute_scale),
-            aim_kr_positive_upper_product(64.0 * DBL_TRUE_MIN, operation_count));
+            aim_kr_positive_upper_product(64.0 * AIM_KR_TRUE_MIN, operation_count));
         double prediction_sum = 0.0, prediction_correction = 0.0;
         aim_kr_compensated_add(-model_linear, &prediction_sum, &prediction_correction);
         aim_kr_compensated_add(-model_quadratic, &prediction_sum, &prediction_correction);
@@ -5245,7 +5254,7 @@ static int32_t aim_kr_ci_frame_normalization_energy_bound(
             const double dot_error = aim_kr_positive_upper_add(
                 aim_kr_positive_upper_product(dot_gamma, product_scale),
                 aim_kr_positive_upper_product(
-                    32.0 * DBL_TRUE_MIN, 1.0 + (double)dimension));
+                    32.0 * AIM_KR_TRUE_MIN, 1.0 + (double)dimension));
             const double residual_error = aim_kr_positive_upper_product(
                 16.0 * DBL_EPSILON,
                 aim_kr_positive_upper_add(aim_kr_positive_upper_add(fabs(sum_re), fabs(sum_im)), target_re));
@@ -5321,7 +5330,7 @@ static int32_t aim_kr_ci_hamiltonian_build_roundoff_bound(
     const double operation_count = 1.0 + term_count * (double)nd2 * (double)nr;
     const double bound = aim_kr_positive_upper_add(
         aim_kr_positive_upper_product(gamma, weighted_absolute_sum),
-        aim_kr_positive_upper_product(64.0 * DBL_TRUE_MIN, operation_count));
+        aim_kr_positive_upper_product(64.0 * AIM_KR_TRUE_MIN, operation_count));
     if (!isfinite(bound)) return AIM_ERR_PRECISION;
     *roundoff_bound_out = bound;
     return AIM_OK;
@@ -5421,7 +5430,7 @@ static int32_t aim_kr_ci_orbital_transform_roundoff_bound(
         weighted_ci_l1_square, fabs(weighted_ci_correction));
     const double bound = aim_kr_positive_upper_add(
         aim_kr_positive_upper_product(h_entry_error, weighted_ci_l1_square),
-        aim_kr_positive_upper_product(64.0 * DBL_TRUE_MIN, 1.0 + (double)nd2 * (double)nr));
+        aim_kr_positive_upper_product(64.0 * AIM_KR_TRUE_MIN, 1.0 + (double)nd2 * (double)nr));
     if (!isfinite(bound)) return AIM_ERR_PRECISION;
     *roundoff_bound_out = bound;
     return AIM_OK;
@@ -5528,7 +5537,7 @@ int32_t aim_gasscf_kr_ci_energy_change(
     const double operation_count = 1.0 + (double)nd2 * (double)nr;
     const double arithmetic_bound = aim_kr_positive_upper_add(
         aim_kr_positive_upper_product(64.0 * DBL_EPSILON, input_scale),
-        aim_kr_positive_upper_product(64.0 * DBL_TRUE_MIN, operation_count));
+        aim_kr_positive_upper_product(64.0 * AIM_KR_TRUE_MIN, operation_count));
     const double roundoff_bound = aim_kr_positive_upper_add(
         arithmetic_bound, aim_kr_positive_upper_add(base_normalization_bound, trial_normalization_bound));
     if (!isfinite(delta) || !isfinite(roundoff_bound)) return AIM_ERR_PRECISION;
