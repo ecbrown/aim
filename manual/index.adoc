@@ -402,7 +402,7 @@ where latexmath:[H_n] is the Hermite polynomial. It passes when the return value
 
 ==== Difficult topologies and unresolved observables
 
-Diffuse maxima, nearly coalescing stationary points, and incomplete search domains can affect critical-point counts. Compare the counts across search grids and record unresolved Hessian eigenvalues. For four-component densities, include the small component and verify charge normalization. A BIE exchange–correlation contribution requires a defined pair density. Record the actual pair-density model and the closure residual when a calculation can provide them.
+Diffuse maxima, nearly coalescing stationary points, and incomplete search domains affect the critical-point census. The <<sec-numerical-methods,numerical methods chapter>> describes how these cases are detected and handled. For four-component densities, include the small component and verify charge normalization. A BIE exchange–correlation contribution requires a defined pair density. Record the pair-density model and the closure residual.
 
 ==== Connections with historical AIM and QTAIM
 
@@ -425,9 +425,7 @@ Richard Bader and the researchers who developed atomic partitioning established 
 .Schematic classification of orbitals using overlaps with selected real-space basins.
 image::figures/gasscf-basin-projection.{figure-format}[GASSCF real-space basin overlap selector]
 
-[[fig-ias-side-on]]
-.The left panel shows a density gradient tangent to a zero-flux surface. The right panel illustrates how a current crossing that surface contributes to a moment evaluated about a common origin.
-image::figures/ias-side-on-situations.{figure-format}[Side-on IAS comparison Situation A vs Situation B]
+See <<fig-ias-flux>> for the geometry of the selector gradient, particle current and field energy flux at a shared boundary.
 
 ==== The nuclear cusp condition
 
@@ -440,6 +438,8 @@ include::regional-energies.adoc[]
 include::alternative-selectors.adoc[]
 
 include::symbols.adoc[]
+
+include::numerical-methods.adoc[]
 
 [[sec-implementation]]
 == Implementation details
@@ -461,7 +461,7 @@ Most of `aim`'s numerical functionality is available with a C17 compiler and the
 
 `aim` is free software under the MIT License. The hosted files carry the MIT notice. Each host program retains its own license and notices.
 
-Build out of source using a C17 compiler (`-std=c17 -Werror=vla -ffp-contract=off`), CMake 3.20 or newer, and the platform's native threads (`ILP64` default `aim_int`). The internal McMurchie–Davidson engine is the default and reference. `-DAIM_ENABLE_LIBCINT_PROVIDER=ON` builds a separate optional C module; the application loads it explicitly and supplies its handle to integral calls, with no automatic provider selection or fallback. It covers ordinary point-nucleus S/T/V and Coulomb ERI/J/K calls. Provider handles refuse Gaussian nuclear models and density fitting; applications use native handles for those cases. Libint2 and Gen1Int switches only locate or stage dependencies and do not provide AIM adapters. CMake also detects OpenMP and system BLAS/LAPACK by default (with built-in C linear algebra fallback), supports optional terminal-library detection (`AIM_ENABLE_NOTCURSES`), and exposes 59 alphabetical `AIM_QC_<PROGRAM>` registry toggles (`cmake/aim_qc_programs.cmake`). On macOS (`APPLE`), CMake defaults cleanly to Apple Clang (`/usr/bin/clang`) unless explicitly overridden.
+Build out of source using a C17 compiler (`-std=c17 -Werror=vla -ffp-contract=off`), CMake 3.20 or newer, and the platform's native threads (`ILP64` default `aim_int`). The internal McMurchie–Davidson engine is the default and reference. `-DAIM_ENABLE_LIBCINT_PROVIDER=ON` builds a separate optional C module; the application loads it explicitly and supplies its handle to integral calls, with no automatic provider selection or fallback. It covers ordinary point-nucleus S/T/V and Coulomb ERI/J/K calls. Provider handles refuse Gaussian nuclear models and density fitting; applications use native handles for those cases. Libint2 and Gen1Int switches only locate or stage dependencies and do not provide AIM adapters. CMake also detects OpenMP and system BLAS/LAPACK by default (with built-in C linear algebra fallback), supports optional terminal-library detection (`AIM_ENABLE_NOTCURSES`), and exposes 60 alphabetical `AIM_QC_<PROGRAM>` registry toggles (`cmake/aim_qc_programs.cmake`). On macOS (`APPLE`), CMake defaults cleanly to Apple Clang (`/usr/bin/clang`) unless explicitly overridden.
 
 [source,sh]
 ----

@@ -96,6 +96,9 @@ T_K(R)-T_G(R)&=-2R^2e^{-2R}.
 
 The first expression is positive for every finite latexmath:[R\ge0], whereas the second becomes negative beyond latexmath:[R=(1+\sqrt3)/2] bohr. The whole-atom energies agree at latexmath:[R=0]. The difference for a finite exterior region comes entirely from its inner surface, whose outward normal is inward toward the removed sphere. This elementary radial integral illustrates the physical motivation for regional positivity.
 
+.Analytic exterior kinetic energies of the hydrogen 1s state. Both integrals are equal for the whole atom. The Laplacian-form exterior integral crosses zero when the excluded sphere reaches the indicated radius.
+image::figures/hydrogen-kinetic-representatives.{figure-format}[Analytic hydrogen 1s exterior gradient and Laplacian kinetic energies against excluded radius]
+
 ==== Local amplitude variation gives zero flux
 
 Use the gradient-form regional action with the fields held fixed. For a scalar particle with multiplication potential latexmath:[V], the action is

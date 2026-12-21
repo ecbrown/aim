@@ -1,0 +1,33 @@
+% Copyright (C) 2026 Eric C. Brown
+\documentclass[tikz,border=6pt]{standalone}
+\usepackage{amsmath,amssymb,xcolor,pgfplots}
+\pgfplotsset{compat=1.18}
+\definecolor{ink}{HTML}{172B3B}
+\definecolor{teal}{HTML}{0B6B67}
+\definecolor{rust}{HTML}{A55427}
+\input{../fonts.tex}
+\begin{document}
+\begin{tikzpicture}
+\begin{axis}[
+   width=11.8cm,height=6.8cm,
+   xmin=0,xmax=4,ymin=-.045,ymax=.55,
+   xlabel={Excluded sphere radius $R$ (bohr)},
+   ylabel={Exterior kinetic energy (hartree)},
+   axis lines=left,axis line style={ink},
+   tick label style={font=\small,text=ink},
+   label style={text=ink},
+   xtick={0,1,2,3,4},ytick={-.025,0,.1,.2,.3,.4,.5},
+   grid=major,grid style={ink!10},
+   legend style={draw=none,fill=none,font=\small,at={(.96,.96)},anchor=north east},
+   samples=201,domain=0:4]
+  \addplot[teal,line width=1.45pt] {exp(-2*x)*(x*x+x+.5)};
+  \addlegendentry{$\int_{r>R}G\,d^3x$}
+  \addplot[rust,line width=1.45pt] {exp(-2*x)*(-x*x+x+.5)};
+  \addlegendentry{$\int_{r>R}K\,d^3x$}
+  \draw[ink!65,densely dashed] (axis cs:0,0)--(axis cs:4,0);
+  \draw[ink!65,densely dashed] (axis cs:1.3660254,-.035)--(axis cs:1.3660254,.32);
+  \node[anchor=south west,text=ink,font=\small,fill=white,inner sep=2pt]
+    at (axis cs:1.42,.30) {$R=(1+\sqrt{3})/2$};
+\end{axis}
+\end{tikzpicture}
+\end{document}

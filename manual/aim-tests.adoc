@@ -29,8 +29,7 @@ The closed-shell determinant supplies the electron pair density. AIM first contr
 
 To see why both flux and closure matter, consider a small patch of the IAS. The local test concerns the normal component of the selected density gradient there. The molecule-wide test concerns how the basin totals recombine. An inaccurate surface can transfer equal and opposite population between basins while leaving the total near ten.
 
-.Side view of gradients at an IAS. The normal derivative is a local test at the surface. Basin population and energy closure test integrals over the regions.
-image::figures/ias-side-on-situations.{figure-format}[Side-by-side gradient and normal orientation at a candidate interatomic surface]
+The local normal derivative and the regional integral are illustrated in <<fig-ias-flux>>.
 
 === Separate the 1-RDM, the pair density, and the joint state
 
@@ -51,9 +50,15 @@ The molecule's moving-surface balance also needs the current and the surface vel
 .Spatial selectors and nuclear configurations for the molecular ions. The solver series reports the spatial, spacetime, and joint-manifold controls separately.
 image::figures/schrodinger-vs-dirac-h2p-hdp.{figure-format}[Molecular-ion selectors and fixed or quantum nuclear configurations]
 
+.Coordinates of the clamped, joint and electronic-marginal H~2~^&#43;^ and HD^&#43;^ descriptions. The electron coordinate is measured from the nuclear center of mass, which is the midpoint for H~2~^&#43;^ and is mass-weighted for HD^&#43;^. The joint internal state has six Cartesian coordinates before rotational reduction; the diagram is a symbolic account of the coordinates and their integrations.
+image::figures/clamped-marginal-joint-coordinates.{figure-format}[Clamped electronic state full joint state and electronic marginal coordinates]
+
 === Read the H~4~^3&#43;^ Coulomb-explosion anchor
 
 The experimental `c_h4_coulomb_explosion` and `c_h4_coulomb_explosion_hosted` pair is a compact source-data anchor with native clamped controls. Enable it with `AIM_RUN_EXPERIMENTAL=1`. It does not rerun the historical 1D breathing wavepacket, swept-cusp integration, Slater optimization, or relativistic comparisons. The historical source describes a one-electron, four-proton state with a Td-symmetric breathing coordinate and a Born–Huang density in which the proton positions are smeared along four vertex rays.
+
+.Geometry of the tetrahedral H~4~^3&#43;^ input at edge length 2 bohr and the planar D~3h~ H~3~^&#43;^ symmetry-test input. The noncoplanar tetrahedron provides the simplest symmetry framework for a three-dimensional cage. The drawing shows only the input geometry.
+image::figures/tetrahedron-versus-triangle.{figure-format}[Tetrahedral four-center geometry and planar three-center geometry]
 
 The figure separates the three-dimensional critical-point graph from the four-dimensional event classification. The spatial counts use `(n,b,r,c)`; the event labels use `(rank,signature)` from the full `(x,y,z,t)` Hessian. The scene source gives event coordinates on symmetry axes and sampled timeline frames. Gradient paths are unavailable in the source scene, so its tetrahedral connectors are symmetry-derived schematics. The bond and ring radii at the two nonzero event times are linearly interpolated from adjacent stored frames and marked as such. The two-dimensional drawing is not a basin boundary or a path calculation.
 
@@ -95,6 +100,28 @@ AIM_RUN_EXPERIMENTAL=1 AIM_RUN_H4_LADDER=1 ctest --test-dir build-dev -j1 -V -R 
 AIM_RUN_EXPERIMENTAL=1 AIM_RUN_H4_PHYSICAL_LADDER=1 ctest --test-dir build-dev -j1 -V -R '^c_h4_fedvr_physical_ladder_internal$'
 AIM_RUN_EXPERIMENTAL=1 AIM_RUN_H4_PACKET=1 ctest --test-dir build-dev -j1 -V -R '^c_h4_fedvr_packet_internal$'
 ----
+
+=== Compare a clamped ion, a joint state, and spectroscopy
+
+`c_fci_stark` exercises a four-rung H~2~^&#43;^/HD^&#43;^ series. The first two rungs are clamped-nucleus electronic models, nonrelativistic and Dirac. The next two add a quantum radial nuclear coordinate, first with the nonrelativistic electronic model and then with Dirac electrons. Read the reported equilibrium separation of a clamped rung separately from latexmath:[\langle R\rangle] and latexmath:[\langle 1/R\rangle] in a joint state. The latter are different expectations, and the test checks their Jensen inequality rather than substituting the inverse of the mean separation.
+
+The same test separates the joint electron–nuclear state, its electronic one-body marginal, and the electronic calculation conditional on fixed nuclear separation. It checks the joint normalization, independent kinetic and Coulomb energy reconstruction, regional energy and Stark-curvature closure, and the distinction between a stationary spatial field and a joint-manifold critical point. H~2~^&#43;^ retains equal nuclear-site populations; HD^&#43;^ breaks that equality and has different proton and deuteron kinetic contributions. The spectroscopic comparison applies to the reported joint ground-state and vibrational observables. A fixed-separation electronic energy is a different quantity.
+
+`c_h2p_lchem` supplies a separate response check at a declared fixed separation. Its H~2~^&#43;^ polarizability and Dirac shift are checked alongside a symmetric finite-field perturbation and the response of the basin population and bond critical point. For HD^&#43;^, the test verifies fields and rungs that are implemented and requires unsupported output members to remain NaN. The fixed-separation response complements the joint vibrational calculation.
+
+=== Check four-component basins and operator identity
+
+The four-component regional tests use analytic, test-authored spinors so that the field and regional integrals have independent references. `c_4c_h2_regional_internal` checks the two-basin, two-centre control through the punctured-Maxwell field route: both regional rows are compared with closed-form terms, the rows are summed without post-integration rescaling, and the stored operator record must bind to the selected state. `c_4c_adaptive_two_internal` and `c_4c_adaptive_three_internal` add two- and three-centre adaptive field cases with analytic population, signed kinetic, attraction, nuclear-repulsion, Coulomb, Gaunt and Breit references. Their raw row sums and reported quadrature estimates are checked against the molecular values.
+
+The one-basin case is a separate topology. `c_basins_k3_4c` places a proton on the shoulder of a helium density maximum. The proton has no basin of its own: its row names the helium basin as host and carries no population or energy, while the single occupied basin carries the combined nuclear charge and nuclear repulsion. The held-nucleus fixture uses the four-component component-sum comparison. Kato’s nonrelativistic cusp criterion is outside that test. `c_4c_adaptive_held_internal` checks the same held-row bookkeeping in the adaptive regional-field table.
+
+`c_4c_native_operator` and its hosted counterpart validate what the recorded operator actually contains. Test-authored records distinguish Dirac–Coulomb from Gaunt and Breit contributions, check the declared integral-class split, and refuse a DCB claim with missing retardation metadata. These tests examine the operator identities and the archive fields. At signed source `9c6cc1557b1ff3069d5c404d619924528e50aa73`, a focused Linux receipt records `c_4c_native_operator`, its hosted counterpart, and `c_4c_h2_regional_internal` passing. The receipt covers those three cases.
+
+=== Treat non-nuclear maxima and near-degenerate basins as explicit cases
+
+`c_bie_partition_asymmetric_nna` uses a normalized one-electron, four-centre analytic model whose density has one non-nuclear maximum. The test checks that the four nuclei are represented as held rows, that the NNA row carries the basin population and the combined nuclear charge, and that raw population and regional energy sums agree with independent whole-space integrals. The actual maximum owns the nuclear centers and the reported rows preserve their raw integrals.
+
+The near-pitchfork controls use analytic three-Gaussian model densities. `c_density_basins_pitchfork_near` checks that a small central basin cannot be reported as converged when its population disagrees with an independently traced surface. The `c_basin_exact_pitchfork_*` cases test the stricter analytic trace and include a tilted geometry whose separating saddles do not lie on the fixed sample points. The rotated two-hydrogen fixture in `c_basin_flow_source` compares scalar and four-component latexmath:[J^0] basin populations at a general bond orientation against an analytic half-space reference. It also checks the raw whole-space population and distinguishes density-flow results from the Dirac kinetic-density channel. These comparisons use the analytic model and its rotated version.
 
 === Check a diagnostic on a fixed partition
 
@@ -163,9 +190,27 @@ Each command runs one case at a time. A case may use several workers internally.
 
 The native atomic tests distinguish exact finite-basis controls from physical spectra. `c_atomic_ci` and `c_atomic_ci_hosted` exercise the compact He determinant-space state. The atomic CLI controls exercise complete-root counts and active-space selection; `c_atomic_ci_cli_isotope` checks hydrogen isotope 2, while `c_atomic_ci_cli_explicit_mass` records an explicitly supplied nuclear mass. These tests verify the stated finite models and mass provenance; convergence to exact physical atomic spectra is outside their scope.
 
-An independent spherical cc-pVDZ finite-basis oracle, using PySCF 2.15.1 with libcint, compared 1,269 states for clamped He, Li⁺, C⁴⁺, Ne⁸⁺, and He-3 and He-4. The maximum energy difference was 9.50×10⁻¹⁴ Ha; ground-state recoil kinetic and pair-term differences were at most 3.97×10⁻¹⁶ and 4.00×10⁻¹⁷ Ha, and the static E1 maximum difference was 4.14×10⁻¹⁴. The native GAS ladder and modular/hosted atomic controls passed their fixed bounds. These results verify finite-basis comparisons and isotope-mass inputs; complete physical spectra are outside their scope. The independent oracle and test integration are pinned to signed source commits `a807a4f5da1c3b21ba8c8eeed0e320ac2533ddaf` and `5039543f6765b1844f9a606a58b6981a22c350c8`.
+An independent spherical cc-pVDZ finite-basis oracle, using PySCF 2.15.1 with libcint, compared 1,269 states for clamped He, Li⁺, C⁴⁺, Ne⁸⁺, and He-3 and He-4. The maximum energy difference was 9.50×10⁻¹⁴ Ha; ground-state recoil kinetic and pair-term differences were at most 3.97×10⁻¹⁶ and 4.00×10⁻¹⁷ Ha, and the maximum difference for the static electric-dipole quantities was 4.14×10⁻¹⁴. The native GAS ladder and modular/hosted atomic controls passed their fixed bounds. These results verify finite-basis comparisons and isotope-mass inputs; complete physical spectra are outside their scope. The independent oracle and test integration are pinned to signed source commits `a807a4f5da1c3b21ba8c8eeed0e320ac2533ddaf` and `5039543f6765b1844f9a606a58b6981a22c350c8`.
 
 A separate native He triplet check uses the lowest even L=0, S=1 state in a compact contracted basis: 91 determinants and 27 LS multiplets. Its energy differs from the ChronusQ host value by 4.79×10⁻¹⁶ Ha. The maximum scaled density, gradient and Hessian errors at 125 probes are 3.27×10⁻¹⁵, 1.18×10⁻¹⁴ and 2.38×10⁻¹⁴. Evidence is limited to this state, basis and host comparison; other atomic roots and routes need their own checks. Source pin: `969495d8d722675c614d974376a32ddda9d25163`.
+
+One complementary H control in `c_atomic_ci` checks the electric- and magnetic-dipole operator matrices, their stated spherical normalization and origin, and tensor-component relations in a finite orbital span. `c_atomic_ci` also includes a compact helium determinant-space calculation; the isotope CLI cases record the selected nuclear-mass model. These checks concern the declared finite basis and operator definitions. A focused signed receipt at `b84530991baddd602f0cea201be1828dd4c8a130` records both modular and hosted `c_atomic_ci` passing.
+
+==== Keep all the partners of a non-Abelian representation
+
+`c_sym_c20_ih` and `c_sym_methane_td` use exact dodecahedral and tetrahedral nuclear arrangements. Their groups have respectively 120 and 24 operations. Both tests build the group's complete multiplication table and its action on the atomic-orbital basis. The overlap and one-electron Hamiltonian are used to check that basis action. The dodecahedral case has 20 Gaussian s functions on its vertices. The methane case includes a carbon s and spherical d subspace, with symmetry content latexmath:[A_1+E+T_2]. The small two-electron CI models make the representation and integral tests tractable, independently of the all-electron molecular calculations.
+
+.Exact ideal geometries of the two full-group controls, shown in orthographic projection. Solid and dashed cage edges distinguish near and far faces. The methane tetrahedron edges describe its geometry and the blue spokes join its nuclei.
+image::figures/polyhedral-symmetry.{figure-format}[Dodecahedral carbon twenty and tetrahedral methane geometry and symmetry group orders]
+
+For a representation with several angular partners, the group mixes its members. Keeping all partners makes the corresponding state subspace invariant. The tested CI multiplets have equal partner energies, and their state-averaged density matrices transform according to the complete group. The tests compare the symmetry-reduced integrals with independently constructed full integrals and deliberately reject incomplete partner families. A rigid rotation and translation of each molecule must preserve the group action and the resulting sector energies. The methane test also constructs coupled singlet and triplet state averages in the formal active space, including a complete triplet latexmath:[T_2] partner family.
+
+The corresponding focused tests passed on Apple Clang 21 at signed source `b84530991baddd602f0cea201be1828dd4c8a130`; the test receipt has SHA-256 `1a4c94010359b235dbad518f4479df5979917711b71a9d4d133a0216f498abb8`. These idealized angular and CI comparisons provide a particularly stringent test of geometric invariance and multidimensional partner spaces.
+
+[source,sh]
+----
+ctest --test-dir build-dev -j1 -V -R '^c_sym_(c20_ih|methane_td)$'
+----
 
 ==== Read an analytic Hartree–Fock report
 
@@ -173,7 +218,7 @@ A separate native He triplet check uses the lowest even L=0, S=1 state in a comp
 
 The focused modular/hosted ordinary HF and HVP tests exercise these report fields. An independent ROHF oracle using PySCF 2.15.1 and libcint in the same 30-AO basis converged to a C1 state at −138.93568829403114 Ha. The selected native state is −138.93568829403313 Ha, a 1.99×10⁻¹² Ha difference; the occupied-projector defects are 8.43×10⁻⁸ for alpha and zero for beta. The older D2h value, −138.92787876646713 Ha, belongs to a distinct state that the independent oracle finds internally unstable. The state match identifies the selected C1 solution. Native Hessian stability remains `UNCLASSIFIED`, so this evidence carries no global-minimum certificate. The separate experimental `FULL_GROUP` O~2~ target passed in the focused AppleClang 21/Accelerate `c_scf_state_rohf` run on source `861ed57b4e60d37870f46b7dd5e862bfbde2b25e`, at −138.676503059004 Ha with constrained stability classified stable and unrestricted stability `UNCLASSIFIED`. The same run passed the ordinary `LOWEST` C1 control, and `c_integrals` independently passed the corrected reference comparison. The focused test log is bound by SHA-256 `5db4675038bf1749c04e7110774d0e28b66b6f57d2bf6391db97bcb9838f8cee`. General coupled orbital/CI GASSCF and full joint Kramers-restricted orbital/CI coverage remain provisional. The O~2~ oracle recipe and native capture are pinned to `78f927262eef931870f0f92c0661790efd8bd7f8` and `353430f6299e3dd47303ad9f34019434fd1c9545`.
 
-The bounded Kramers control `c_kr_gasscf_pair_reference` also exercises an irregular clamped H4(2+) split-GAS model with five positively weighted roots in its naturally C1 state. The joint Newton solve uses twenty orbital and four CI tangent directions and reaches its strict stationarity gate. The response test reconstructs the optimized spinor transformation with the native overlap metric, then compares the electronic energy derivative with independent state and ensemble RDM contractions in that frame. Both orbital and CI responses are nonzero. This provides a coupled fixed-span response control; broader double-group, operator and geometry-derivative coverage remains under verification. The signed source pin for this control is `991b8a9593f3a1a0fbed995fdcaed7f68a63e698`.
+The bounded Kramers control `c_kr_gasscf_pair_reference` also exercises an irregular clamped H4(2+) split-GAS model with five positively weighted roots in its naturally C1 state. The joint Newton solve uses twenty orbital and four CI tangent directions and reaches its specified stationarity tolerance. The response test reconstructs the optimized spinor transformation with the native overlap metric, then compares the electronic energy derivative with independent state and ensemble RDM contractions in that frame. Both orbital and CI responses are nonzero. This provides a coupled fixed-span response control; broader double-group, operator and geometry-derivative coverage remains under verification. The signed source pin for this control is `991b8a9593f3a1a0fbed995fdcaed7f68a63e698`.
 
 ==== Interpret bounded BIE timings
 

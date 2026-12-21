@@ -84,7 +84,14 @@ H_{AB}=\partial_A\partial_B\rho_u
 \end{pmatrix}.
 ++++
 
-The lower-right block is the usual latexmath:[3\times3] spatial Hessian. The off-diagonal block contains mixed time-space curvature and can change both rank and inertia. For a real symmetric Hessian, report rank latexmath:[r=n_++n_-] and signature latexmath:[s=n_+-n_-], where latexmath:[n_+], latexmath:[n_-], and latexmath:[n_0] count positive, negative, and zero eigenvalues. A full-rank four-dimensional point can have signature latexmath:[-4,-2,0,+2,+4]. These are matrix-inertia labels in the declared coordinates. At a critical point of a fixed scalar field the Hessian transforms by congruence under nonsingular changes of coordinates, so its inertia is preserved. The choice of observer, foliation and physical selector remains part of the definition.
+The lower-right block is the usual latexmath:[3\times3] spatial Hessian. The off-diagonal block contains mixed time-space curvature and can change both rank and inertia. For a real symmetric Hessian, the rank and signature are
+
+[stem]
+++++
+r=n_{+}+n_{-},\qquad s=n_{+}-n_{-}.
+++++
+
+Here latexmath:[n_{+}], latexmath:[n_{-}], and latexmath:[n_0] count positive, negative, and zero eigenvalues. A full-rank four-dimensional point can have signature latexmath:[-4,-2,0,+2,+4]. These are matrix-inertia labels in the declared coordinates. At a critical point of a fixed scalar field the Hessian transforms by congruence under nonsingular changes of coordinates, so its inertia is preserved. The choice of observer, foliation and physical selector remains part of the definition.
 
 For a stationary field, both the time derivative and the mixed block vanish. Its local quadratic form is schematically
 

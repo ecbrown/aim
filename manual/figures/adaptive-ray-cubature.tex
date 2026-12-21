@@ -1,0 +1,81 @@
+% Copyright (C) 2026 Eric Brown
+% Schematic only: nested angular and radial integration, not computed molecular data.
+\documentclass[border=5pt,tikz]{standalone}
+\usepackage{amsmath,amssymb}
+\usetikzlibrary{arrows.meta,calc,positioning}
+\definecolor{ink}{HTML}{172B3B}
+\definecolor{teal}{HTML}{0B6B67}
+\definecolor{blue}{HTML}{265589}
+\definecolor{orange}{HTML}{A55427}
+\input{../fonts.tex}
+\begin{document}
+\begin{tikzpicture}[
+  font=\small,
+  >=Stealth,
+  every node/.style={text=ink},
+  panel/.style={font=\bfseries\large,anchor=west},
+  axis/.style={ink,line width=.75pt,-{Stealth[length=1.7mm]}},
+  cell/.style={ink!35,line width=.45pt},
+  ray/.style={ink,line width=1.25pt},
+  sample/.style={circle,fill=teal,draw=white,line width=.45pt,inner sep=1.6pt}
+]
+\node[anchor=west,font=\Large\bfseries] at (0,5.30) {Nested cubature follows basin ownership};
+\node[panel] at (0,4.63) {1. Angular quadrature};
+\node[panel] at (7.15,4.63) {2. Radial ownership intervals};
+\node[anchor=west,font=\scriptsize,text=ink!75] at (7.15,4.32) {Teal dots are radial-rule samples; orange marks IAS crossings};
+
+% Parameter chart for directions. The nested meridian and azimuth panels are
+% adaptive; orange marks where a ray's IAS-crossing signature changes.
+\draw[cell] (.65,.95) rectangle (5.95,4.12);
+\foreach \x in {1.71,2.77,3.83,4.89} {\draw[cell] (\x,.95) -- (\x,4.12);}
+\foreach \y in {2.01,3.07} {\draw[cell] (.65,\y) -- (5.95,\y);}
+% Local refinement around a crossing-signature curve.
+\draw[ink!24,line width=.4pt] (2.77,2.01) -- (2.77,3.07);
+\draw[ink!24,line width=.4pt] (3.30,2.01) -- (3.30,3.07);
+\draw[ink!24,line width=.4pt] (2.77,2.54) -- (3.83,2.54);
+\draw[ink!24,line width=.4pt] (2.77,2.01) -- (3.83,2.01);
+\draw[orange,dashed,line width=1.1pt]
+  plot[domain=.98:4.02,samples=50] (\x,{2.12 + .18*\x + .12*sin(48*\x)});
+% Selected meridian and its angular quadrature nodes / event breakpoints.
+\draw[teal,line width=1.5pt] (3.30,1.03) -- (3.30,4.04);
+\foreach \y in {1.26,1.73,2.42,3.18,3.63,3.93} {\node[sample] at (3.30,\y) {};}
+\draw[orange,line width=1.3pt] (3.15,2.76) -- (3.45,2.76);
+\draw[axis] (.65,.75) -- (5.98,.75) node[right] {$\phi$};
+\draw[axis] (.42,.95) -- (.42,4.15) node[above] {$\theta$};
+\node[anchor=north west,font=\scriptsize] at (.70,.62) {$0$};
+\node[anchor=north east,font=\scriptsize] at (5.90,.62) {$2\pi$};
+\node[anchor=east,font=\scriptsize] at (.35,.98) {$0$};
+\node[anchor=east,font=\scriptsize] at (.35,4.08) {$\pi$};
+\node[fill=white,inner sep=1.2pt,font=\scriptsize,anchor=west] at (3.47,3.95) {selected meridian};
+\node[fill=white,inner sep=1.2pt,font=\scriptsize,anchor=west,text=orange] at (3.47,2.80) {crossing-set change};
+% One radial ray can cross the same IAS repeatedly. Ownership selects the
+% in-basin intervals; only those intervals contribute to the basin integral.
+\node[fill=ink,circle,minimum size=6pt,inner sep=0pt] (nucleus) at (7.48,2.45) {};
+\draw[ray] (7.48,2.45) -- (14.60,2.45);
+\draw[axis] (7.48,1.95) -- (14.60,1.95) node[right] {$r$};
+\node[anchor=north,font=\scriptsize] at (7.48,1.85) {$0$};
+\draw[ink,line width=.75pt] (7.62,1.87) -- (7.62,2.88);
+\node[anchor=north west,font=\scriptsize,align=left] at (7.64,1.78) {$r_{\min}$};
+% Basin-owned intervals along the ray.
+\path[fill=blue!12] (7.64,2.24) rectangle (9.15,2.66);
+\path[fill=orange!12] (9.15,2.24) rectangle (10.83,2.66);
+\path[fill=blue!12] (10.83,2.24) rectangle (12.54,2.66);
+\path[fill=ink!7] (12.54,2.24) rectangle (14.48,2.66);
+\draw[ray] (7.48,2.45) -- (14.60,2.45);
+\foreach \x in {9.15,10.83,12.54} {
+  \draw[orange,dashed,line width=1.0pt] (\x,2.12) -- (\x,3.32);
+  \fill[orange] (\x,2.45) circle (2.2pt);
+}
+\foreach \x in {8.05,8.43,8.79,11.15,11.55,11.92} {\node[sample] at (\x,2.45) {};}
+\node[font=\scriptsize\bfseries,blue] at (8.36,2.77) {$\Omega_A$};
+\node[font=\scriptsize\bfseries,orange] at (9.98,2.77) {$\Omega_B$};
+\node[font=\scriptsize\bfseries,blue] at (11.68,2.77) {$\Omega_A$};
+\node[font=\scriptsize,align=center,anchor=south] at (9.15,3.31) {IAS crossing};
+\node[font=\scriptsize,align=center,anchor=south] at (11.77,3.32) {second in-basin interval};
+\node[font=\scriptsize,anchor=north west,text=ink!75] at (12.67,2.12) {other basin};
+\node[anchor=north west,align=left,font=\scriptsize,text width=7.4cm] at (7.15,1.55)
+  {Each basin population sums adaptive Gauss--Kronrod 7/15 radial panels over every owned segment, then integrates over directions:};
+\node[anchor=north west,font=\scriptsize] at (7.15,.75)
+  {$N_A=\int_{S^2}\sum_{s\in A}\left[\int_{r_s^-}^{r_s^+}\rho(r\hat{\mathbf u})\,r^2\,dr\right]d\Omega$};
+\end{tikzpicture}
+\end{document}

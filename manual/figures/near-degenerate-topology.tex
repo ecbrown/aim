@@ -1,0 +1,67 @@
+% Copyright (C) 2026 Eric Brown
+% An analytic one-dimensional normal form; not a molecular density or computed topology.
+\documentclass[border=5pt,tikz]{standalone}
+\usepackage{amsmath,amssymb}
+\usetikzlibrary{arrows.meta,calc,positioning}
+\definecolor{ink}{HTML}{172B3B}
+\definecolor{teal}{HTML}{0B6B67}
+\definecolor{blue}{HTML}{265589}
+\definecolor{orange}{HTML}{A55427}
+\input{../fonts.tex}
+\begin{document}
+\begin{tikzpicture}[
+  font=\small,
+  >=Stealth,
+  every node/.style={text=ink},
+  axis/.style={ink,line width=.7pt,-{Stealth[length=1.6mm]}},
+  profile/.style={teal,line width=1.35pt},
+  maxmark/.style={circle,fill=teal,draw=white,line width=.55pt,minimum size=5.5pt,inner sep=0pt},
+  minmark/.style={circle,fill=white,draw=orange,line width=1.2pt,minimum size=6.4pt,inner sep=0pt}
+]
+\node[anchor=west,font=\Large\bfseries] at (0,4.78) {A small density feature can change the critical-point count};
+\node[anchor=west,align=left,font=\small] at (0,4.28)
+  {Local analytic normal form: $\tilde\rho(\xi;\mu)=\rho_0+\frac{\mu}{2}\xi^2-\frac14\xi^4$,
+   $\tilde\rho'=\mu\xi-\xi^3$.};
+
+% Panel 1: one central 1-D maximum for mu<0.
+\node[font=\bfseries\large,anchor=west] at (.15,3.72) {$\mu<0$: one maximum};
+\draw[axis] (.48,.78) -- (4.25,.78) node[right] {$\xi$};
+\draw[axis] (.48,.78) -- (.48,3.40);
+\node[font=\scriptsize,anchor=west] at (.58,3.23) {$\tilde\rho-\rho_0$};
+\draw[ink!30,densely dashed,line width=.5pt] (.48,1.70) -- (4.10,1.70);
+\draw[profile,domain=-1.25:1.25,samples=90,variable=\x]
+  plot ({2.36+1.38*\x},{1.70+.62*(-.5*\x*\x-.25*\x*\x*\x*\x)});
+\node[maxmark] at (2.36,1.70) {};
+\node[font=\scriptsize,anchor=south west,text=teal] at (2.42,1.78) {central max};
+\node[font=\scriptsize,anchor=north] at (2.36,.74) {$0$};
+
+% Panel 2: degenerate quartic maximum at the transition.
+\node[font=\bfseries\large,anchor=west] at (4.86,3.72) {$\mu=0$: flat maximum};
+\draw[axis] (5.17,.78) -- (8.94,.78) node[right] {$\xi$};
+\draw[axis] (5.17,.78) -- (5.17,3.40);
+\draw[ink!30,densely dashed,line width=.5pt] (5.17,1.70) -- (8.79,1.70);
+\draw[profile,domain=-1.25:1.25,samples=90,variable=\x]
+  plot ({7.05+1.38*\x},{1.70-.62*.25*\x*\x*\x*\x});
+\node[maxmark] at (7.05,1.70) {};
+\node[draw=orange,line width=.8pt,circle,minimum size=10pt,inner sep=0pt] at (7.05,1.70) {};
+\node[font=\scriptsize,anchor=south west,text=orange] at (7.16,1.80) {$\tilde\rho''(0)=0$};
+\node[font=\scriptsize,anchor=north] at (7.05,.74) {$0$};
+
+% Panel 3: the central stationary point becomes a minimum and two off-center
+% maxima appear. These are 1-D classifications only.
+\node[font=\bfseries\large,anchor=west] at (9.57,3.72) {$\mu>0$: two side maxima};
+\draw[axis] (9.88,.78) -- (13.67,.78) node[right] {$\xi$};
+\draw[axis] (9.88,.78) -- (9.88,3.40);
+\draw[ink!30,densely dashed,line width=.5pt] (9.88,1.70) -- (13.55,1.70);
+\draw[profile,domain=-1.25:1.25,samples=90,variable=\x]
+  plot ({11.75+1.38*\x},{1.70+.62*(.5*\x*\x-.25*\x*\x*\x*\x)});
+\node[maxmark] at ({11.75-1.38}, {1.70+.62*.25}) {};
+\node[maxmark] at ({11.75+1.38}, {1.70+.62*.25}) {};
+\node[minmark] at (11.75,1.70) {};
+\node[font=\scriptsize,anchor=south] at (10.37,1.91) {off-center max};
+\node[font=\scriptsize,anchor=south] at (13.13,1.91) {off-center max};
+\node[font=\scriptsize,anchor=north west,text=orange] at (11.84,1.62) {central min};
+\node[font=\scriptsize,anchor=north] at (11.75,.74) {$0$};
+
+\end{tikzpicture}
+\end{document}
