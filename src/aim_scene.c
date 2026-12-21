@@ -1848,19 +1848,24 @@ int32_t aim_scene_build(aim_ctx *ctx, const aim_wfn *wfn, const char *title_opt,
     if (aim_scene_has_explicit_cp_search_override(ctx))
         return aim_scene_build_with_points(ctx, wfn, title_opt, flags, NULL, 0, out);
 
+    const int32_t scene_eval_mode = ctx ? aim_ctx_df_mode(ctx) : AIM_DF_MODE_EXACT;
+    const int scene_is_df_only = scene_eval_mode == AIM_DF_MODE_ONLY;
     aim_cp *saved_cps = NULL;
     int32_t n_saved_cps = 0, have_saved_cps = 0, stored_eval_mode = -1, saved_pauli_2c = 0;
     int32_t rc = aim_h5_read_completed_scene_topology(
         h5_spec, &saved_cps, &n_saved_cps, &have_saved_cps, &stored_eval_mode, &saved_pauli_2c);
     if (rc != AIM_OK) {
         free(saved_cps);
+        /* Cartoon scenes may run a fresh search of the cached approximate
+         * density even when its previous topology report was incomplete.
+         * Never reuse the refused saved points or change the exact-mode gate. */
+        if (rc == AIM_ERR_CONVERGE && scene_is_df_only && stored_eval_mode == AIM_DF_MODE_ONLY)
+            return aim_scene_build_with_points(ctx, wfn, title_opt, flags, NULL, 0, out);
         return rc;
     }
     if (!have_saved_cps) return aim_scene_build_with_points(ctx, wfn, title_opt, flags, NULL, 0, out);
 
-    const int32_t scene_eval_mode = ctx ? aim_ctx_df_mode(ctx) : AIM_DF_MODE_EXACT;
     const int saved_is_df_only = stored_eval_mode == AIM_DF_MODE_ONLY;
-    const int scene_is_df_only = scene_eval_mode == AIM_DF_MODE_ONLY;
     if (stored_eval_mode < AIM_DF_MODE_POLISH || stored_eval_mode > AIM_DF_MODE_ONLY ||
         saved_is_df_only != scene_is_df_only ||
         (saved_is_df_only && ctx && aim_ctx_has_df_options(ctx)) ||
