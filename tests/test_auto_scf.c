@@ -730,9 +730,15 @@ int main(void)
             uhf_report.scf.stability_status != AIM_SCF_STABILITY_UNSTABLE &&
             fabs(uhf_report.scf.energy_ha - e_li) < 1e-8;
         if (!uhf_stationary_ok)
-            fprintf(stderr, "FAIL: explicit native UHF preserved the stationary Li seed (status %d, gradients %.3e/%.3e): %s\n",
-                    (int)uhf_report.scf.status, uhf_report.alpha_orbital_gradient_max,
-                    uhf_report.beta_orbital_gradient_max, uhf_report.scf.detail);
+            fprintf(stderr, "FAIL: explicit native UHF preserved the stationary Li seed "
+                            "(status %d, converged/stationary %d/%d, spins %d/%d, gradients %.3e/%.3e, "
+                            "metrics %.3e/%.3e, stability %d, energy %.15f vs %.15f, delta %+.3e): %s\n",
+                    (int)uhf_report.scf.status, uhf_report.scf.converged, uhf_report.scf.stationary,
+                    (int)uhf_report.n_alpha, (int)uhf_report.n_beta,
+                    uhf_report.alpha_orbital_gradient_max, uhf_report.beta_orbital_gradient_max,
+                    uhf_report.alpha_overlap_defect, uhf_report.beta_overlap_defect,
+                    (int)uhf_report.scf.stability_status, uhf_report.scf.energy_ha, e_li,
+                    uhf_report.scf.energy_ha - e_li, uhf_report.scf.detail);
         int uhf_spin_swap_ok = 0;
         if (li && li->no_spin && uhf) {
             int32_t open_orbital = -1;
@@ -802,8 +808,15 @@ int main(void)
                 near_report.beta_orbital_gradient_max <= AIM_NATIVE_SCF_GRADIENT_TOL &&
                 fabs(near_report.scf.energy_ha - e_li) < 1e-7;
             if (!uhf_nonstationary_ok)
-                fprintf(stderr, "FAIL: explicit UHF refines a nonstationary spin-block seed (status %d, iterations %d): %s\n",
-                        (int)near_report.scf.status, (int)near_report.scf.iterations, near_report.scf.detail);
+                fprintf(stderr, "FAIL: explicit UHF refines a nonstationary spin-block seed "
+                                "(status %d, converged/stationary %d/%d, iterations %d, gradients %.3e/%.3e, "
+                                "metrics %.3e/%.3e, stability %d, energy %.15f vs %.15f, delta %+.3e): %s\n",
+                        (int)near_report.scf.status, near_report.scf.converged, near_report.scf.stationary,
+                        (int)near_report.scf.iterations, near_report.alpha_orbital_gradient_max,
+                        near_report.beta_orbital_gradient_max, near_report.alpha_overlap_defect,
+                        near_report.beta_overlap_defect, (int)near_report.scf.stability_status,
+                        near_report.scf.energy_ha, e_li, near_report.scf.energy_ha - e_li,
+                        near_report.scf.detail);
             aim_wfn_destroy(near);
             if (saved) memcpy(li->no_C, saved, ncoeff * sizeof(double));
             free(saved); free(S); free(T); free(V); free(virt);
@@ -889,8 +902,15 @@ int main(void)
             !spin_flip_ok || !mixed_spin_refusal_ok || !uhf_state_identity_refusal_ok || !uhf_stationary_ok ||
             !uhf_spin_swap_ok || !uhf_nonstationary_ok || !uhf_multiple_open_geometry_ok ||
             !uhf_stretched_h2_broken_ok) {
-            fprintf(stderr, "FAIL: imported high-spin ROHF seed was not stationary (status %d, grad %.3e)\n",
-                    (int)report.status, report.orbital_gradient_max);
+            fprintf(stderr, "FAIL: native UHF/ROHF gate aggregate (normal_newton=%d, rohf=%d, target=%d, "
+                            "imported_seed=%d, spin_flip=%d, mixed_spin=%d, identity_refusal=%d, "
+                            "uhf_stationary=%d, spin_swap=%d, nonstationary=%d, multiple_open=%d, broken_H2=%d; "
+                            "ROHF status %d converged/stationary %d/%d grad %.3e metric %.3e E %.15f ref %.15f): %s\n",
+                    normal_rohf_ok, rohf_ok, target_ok, imported_seed_ok, spin_flip_ok, mixed_spin_refusal_ok,
+                    uhf_state_identity_refusal_ok, uhf_stationary_ok, uhf_spin_swap_ok, uhf_nonstationary_ok,
+                    uhf_multiple_open_geometry_ok, uhf_stretched_h2_broken_ok,
+                    (int)report.status, report.converged, report.stationary, report.orbital_gradient_max,
+                    report.overlap_defect, report.energy_ha, e_li, report.detail);
             aim_wfn_destroy(uhf);
             aim_wfn_destroy(h3_alpha);
             aim_wfn_destroy(h3_beta);
