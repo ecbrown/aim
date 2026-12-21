@@ -267,6 +267,202 @@ static void add_time_even_pair_hopping(int32_t n_spinors, int32_t first_a, int32
     dh_im[(size_t)second_b * (size_t)n_spinors + (size_t)second_a] -= partner_im;
 }
 
+typedef struct kr_test_complex {
+    double re;
+    double im;
+} kr_test_complex;
+
+static kr_test_complex kr_test_complex_mul(kr_test_complex a, kr_test_complex b)
+{
+    const kr_test_complex product = {a.re * b.re - a.im * b.im,
+                                     a.re * b.im + a.im * b.re};
+    return product;
+}
+
+/* Independently recover the solver's native-to-optimized orbital unitary from
+ * the common RKB primitive metric. The public RDM archive is in the optimized
+ * spinor basis, while operator-response inputs are in the fixed native basis. */
+static int recover_native_to_optimized_unitary(
+    int32_t n_atoms, const double *nuclear_charges, const double *atom_xyz_bohr,
+    const char *basis_name, size_t n_primitives,
+    const aim_kr_spinor_primitive *optimized_primitives,
+    const double *optimized_coefficient_re, const double *optimized_coefficient_im,
+    int32_t n_spinors, const int32_t *optimized_partner,
+    const double *optimized_phase_re, const double *optimized_phase_im,
+    double *unitary_re, double *unitary_im,
+    double *unitarity_defect_out, double *coefficient_residual_out)
+{
+    if (n_atoms <= 0 || !nuclear_charges || !atom_xyz_bohr || !basis_name || n_primitives == 0u ||
+        n_primitives > (size_t)INT32_MAX || !optimized_primitives || !optimized_coefficient_re ||
+        !optimized_coefficient_im || n_spinors < 2 || !optimized_partner || !optimized_phase_re ||
+        !optimized_phase_im || !unitary_re || !unitary_im || !unitarity_defect_out ||
+        !coefficient_residual_out) return 0;
+
+    aim_4c_native_span native;
+    memset(&native, 0, sizeof(native));
+    int32_t *ao_term_off = NULL;
+    double *primitive_overlap = NULL;
+    int ok = 0;
+    const aim_4c_native_span_options options = {
+        .basis_name = basis_name,
+        .nuclear_zeta = NULL,
+        .c_light = AIM_C_AU,
+        .overlap_relative_cutoff = 0.0,
+        .gap_minimum = 0.0,
+        .eigensolver_tolerance = 0.0
+    };
+    if (aim_4c_native_span_build(NULL, n_atoms, nuclear_charges, atom_xyz_bohr,
+                                 &options, &native) != AIM_OK ||
+        native.span.n_primitives != (int32_t)n_primitives || native.span.n_spinors != n_spinors ||
+        !native.span.coefficient_re || !native.span.coefficient_im || !native.terms ||
+        !native.molecule || !native.molecule->nao) {
+        fprintf(stderr, "KR response frame reference: rebuild the exact native positive-energy span\n");
+        goto cleanup;
+    }
+    for (size_t primitive = 0u; primitive < n_primitives; ++primitive) {
+        const aim_prim_term *native_term = &native.terms[primitive];
+        const aim_kr_spinor_primitive *optimized_term = &optimized_primitives[primitive];
+        if (!close_scaled(native_term->alpha, optimized_term->exponent, 1e-14, 1e-14) ||
+            !close_scaled(native_term->weight, optimized_term->weight, 1e-14, 1e-14)) {
+            fprintf(stderr, "KR response frame reference: primitive %zu changed between native and optimized spans\n",
+                    primitive);
+            goto cleanup;
+        }
+        for (size_t axis = 0u; axis < 3u; ++axis) {
+            if (!close_scaled(native_term->center[axis], optimized_term->center[axis], 1e-14, 1e-14) ||
+                native_term->exp_xyz[axis] != optimized_term->powers[axis]) {
+                fprintf(stderr, "KR response frame reference: primitive %zu metadata differs at axis %zu\n",
+                        primitive, axis);
+                goto cleanup;
+            }
+        }
+    }
+    for (int32_t p = 0; p < n_spinors; ++p) {
+        if (optimized_partner[p] != native.time_reverse_partner[p] ||
+            !close_scaled(optimized_phase_re[p], native.time_reverse_phase_re[p], 1e-14, 1e-14) ||
+            !close_scaled(optimized_phase_im[p], native.time_reverse_phase_im[p], 1e-14, 1e-14)) {
+            fprintf(stderr, "KR response frame reference: native spinor ordering/Kramers phase differs at %d\n", p);
+            goto cleanup;
+        }
+    }
+
+    if (n_primitives + 1u > SIZE_MAX / sizeof(*ao_term_off) ||
+        n_primitives > SIZE_MAX / n_primitives / sizeof(*primitive_overlap)) goto cleanup;
+    ao_term_off = (int32_t *)malloc((n_primitives + 1u) * sizeof(*ao_term_off));
+    primitive_overlap = (double *)calloc(n_primitives * n_primitives, sizeof(*primitive_overlap));
+    if (!ao_term_off || !primitive_overlap) goto cleanup;
+    for (size_t primitive = 0u; primitive < n_primitives; ++primitive)
+        ao_term_off[primitive] = (int32_t)primitive;
+    ao_term_off[n_primitives] = (int32_t)n_primitives;
+    aim_wfn primitive_basis = *native.molecule;
+    primitive_basis.nao = (int32_t)n_primitives;
+    primitive_basis.ao_term_off = ao_term_off;
+    primitive_basis.terms = native.terms;
+    if (aim_md_int1e(&primitive_basis, primitive_overlap, NULL, NULL) != AIM_OK) {
+        fprintf(stderr, "KR response frame reference: build the RKB primitive overlap metric\n");
+        goto cleanup;
+    }
+
+    const size_t n = (size_t)n_spinors;
+    for (size_t p = 0u; p < n; ++p)
+        for (size_t q = 0u; q < n; ++q) {
+            double re = 0.0, im = 0.0;
+            for (size_t mu = 0u; mu < n_primitives; ++mu)
+                for (size_t nu = 0u; nu < n_primitives; ++nu) {
+                    const double metric = primitive_overlap[mu * n_primitives + nu];
+                    for (size_t component = 0u; component < 4u; ++component) {
+                        const size_t native_ix = (mu * 4u + component) * n + p;
+                        const size_t optimized_ix = (nu * 4u + component) * n + q;
+                        const double ar = native.span.coefficient_re[native_ix];
+                        const double ai = native.span.coefficient_im[native_ix];
+                        const double br = optimized_coefficient_re[optimized_ix];
+                        const double bi = optimized_coefficient_im[optimized_ix];
+                        re += metric * (ar * br + ai * bi);
+                        im += metric * (ar * bi - ai * br);
+                    }
+                }
+            unitary_re[p * n + q] = re;
+            unitary_im[p * n + q] = im;
+        }
+
+    double unitary_defect = 0.0;
+    for (size_t p = 0u; p < n; ++p)
+        for (size_t q = 0u; q < n; ++q) {
+            double re = 0.0, im = 0.0;
+            for (size_t k = 0u; k < n; ++k) {
+                const size_t kp = k * n + p, kq = k * n + q;
+                re += unitary_re[kp] * unitary_re[kq] + unitary_im[kp] * unitary_im[kq];
+                im += unitary_re[kp] * unitary_im[kq] - unitary_im[kp] * unitary_re[kq];
+            }
+            const double target = p == q ? 1.0 : 0.0;
+            const double defect = hypot(re - target, im);
+            if (!isfinite(defect)) goto cleanup;
+            if (defect > unitary_defect) unitary_defect = defect;
+        }
+
+    double max_coefficient = 0.0, max_coefficient_residual = 0.0;
+    for (size_t primitive = 0u; primitive < n_primitives; ++primitive)
+        for (size_t component = 0u; component < 4u; ++component)
+            for (size_t q = 0u; q < n; ++q) {
+                const size_t optimized_ix = (primitive * 4u + component) * n + q;
+                double re = 0.0, im = 0.0;
+                for (size_t p = 0u; p < n; ++p) {
+                    const size_t native_ix = (primitive * 4u + component) * n + p;
+                    const kr_test_complex a = {native.span.coefficient_re[native_ix],
+                                               native.span.coefficient_im[native_ix]};
+                    const kr_test_complex b = {unitary_re[p * n + q], unitary_im[p * n + q]};
+                    const kr_test_complex product = kr_test_complex_mul(a, b);
+                    re += product.re;
+                    im += product.im;
+                }
+                const double opt_re = optimized_coefficient_re[optimized_ix];
+                const double opt_im = optimized_coefficient_im[optimized_ix];
+                const double coeff_abs = hypot(opt_re, opt_im);
+                const double residual = hypot(re - opt_re, im - opt_im);
+                if (!isfinite(residual)) goto cleanup;
+                if (coeff_abs > max_coefficient) max_coefficient = coeff_abs;
+                if (residual > max_coefficient_residual) max_coefficient_residual = residual;
+            }
+    *unitarity_defect_out = unitary_defect;
+    *coefficient_residual_out = max_coefficient_residual / fmax(1.0, max_coefficient);
+    ok = 1;
+
+cleanup:
+    free(ao_term_off);
+    free(primitive_overlap);
+    aim_4c_native_span_free(&native);
+    return ok;
+}
+
+static int transform_native_perturbation_to_optimized(
+    int32_t n_spinors, const double *unitary_re, const double *unitary_im,
+    const double *native_re, const double *native_im,
+    double *optimized_re, double *optimized_im)
+{
+    if (n_spinors < 1 || !unitary_re || !unitary_im || !native_re || !native_im ||
+        !optimized_re || !optimized_im) return 0;
+    const size_t n = (size_t)n_spinors;
+    for (size_t p = 0u; p < n; ++p)
+        for (size_t q = 0u; q < n; ++q) {
+            double re = 0.0, im = 0.0;
+            for (size_t a = 0u; a < n; ++a)
+                for (size_t b = 0u; b < n; ++b) {
+                    const kr_test_complex left = {unitary_re[a * n + p], -unitary_im[a * n + p]};
+                    const size_t native_ix = a * n + b;
+                    const kr_test_complex perturbation = {native_re[native_ix], native_im[native_ix]};
+                    const kr_test_complex right = {unitary_re[b * n + q], unitary_im[b * n + q]};
+                    const kr_test_complex transformed = kr_test_complex_mul(
+                        kr_test_complex_mul(left, perturbation), right);
+                    re += transformed.re;
+                    im += transformed.im;
+                }
+            if (!isfinite(re) || !isfinite(im)) return 0;
+            optimized_re[p * n + q] = re;
+            optimized_im[p * n + q] = im;
+        }
+    return 1;
+}
+
 static int run_split_gas_joint_response(void)
 {
     /* Four unequal edge lengths certify C1 without a symmetry override. The
@@ -375,6 +571,8 @@ static int run_split_gas_joint_response(void)
     const size_t nvec = (size_t)N_DET * (size_t)N_STATES;
     double dh_re[N_SPINORS * N_SPINORS] = {0.0};
     double dh_im[N_SPINORS * N_SPINORS] = {0.0};
+    double unitary_re[N_SPINORS * N_SPINORS], unitary_im[N_SPINORS * N_SPINORS];
+    double dh_optimized_re[N_SPINORS * N_SPINORS], dh_optimized_im[N_SPINORS * N_SPINORS];
     double zero_g_re[N_SPINORS * N_SPINORS * N_SPINORS * N_SPINORS] = {0.0};
     double zero_g_im[N_SPINORS * N_SPINORS * N_SPINORS * N_SPINORS] = {0.0};
     double orbital_re[N_SPINORS * N_SPINORS], orbital_im[N_SPINORS * N_SPINORS];
@@ -391,6 +589,18 @@ static int run_split_gas_joint_response(void)
     dh_re[(size_t)partner[first1] * N_SPINORS + (size_t)partner[first1]] = 0.17;
     add_time_even_pair_hopping(N_SPINORS, first0, first1, partner, phase_re, phase_im,
                                0.04, dh_re, dh_im);
+    double unitary_defect = INFINITY, coefficient_residual = INFINITY;
+    CHECK(recover_native_to_optimized_unitary(
+              N_ATOMS, z, xyz, "sto-3g", (size_t)certificate.n_primitives, primitive,
+              basis_re, basis_im, N_SPINORS, partner, phase_re, phase_im,
+              unitary_re, unitary_im, &unitary_defect, &coefficient_residual) &&
+          unitary_defect < 1e-8 && coefficient_residual < 1e-8,
+          "independent RKB metric overlap recovers a unitary native-to-optimized frame "
+          "(U defect %.3g, coefficient residual %.3g)", unitary_defect, coefficient_residual);
+    CHECK(transform_native_perturbation_to_optimized(
+              N_SPINORS, unitary_re, unitary_im, dh_re, dh_im,
+              dh_optimized_re, dh_optimized_im),
+          "transform the unchanged native-basis perturbation with independently recovered U");
     aim_kr_gasscf_response_report response;
     const int32_t response_status = aim_kr_gasscf_result_operator_response(
         result, dh_re, dh_im, zero_g_re, zero_g_im, 1e-9, n2, orbital_re, orbital_im,
@@ -402,7 +612,7 @@ static int run_split_gas_joint_response(void)
           "complete positive-weight bundle retains all four CI response coordinates and no zero-weight external roots");
     CHECK(response.orbital_generator_count == n2 && response.ci_coefficient_count == nvec,
           "analytic response reports the full spinor-generator and five-root CI output shapes");
-    double orbital_norm2 = 0.0, ci_norm2 = 0.0, direct_derivative = 0.0, archive_derivative = 0.0;
+    double orbital_norm2 = 0.0, ci_norm2 = 0.0, ensemble_derivative = 0.0, archive_derivative = 0.0;
     for (size_t ix = 0u; ix < n2; ++ix)
         orbital_norm2 += orbital_re[ix] * orbital_re[ix] + orbital_im[ix] * orbital_im[ix];
     for (size_t ix = 0u; ix < nvec; ++ix)
@@ -414,7 +624,7 @@ static int run_split_gas_joint_response(void)
                                                  &rdm_count) == AIM_OK && rdm_count == n2,
           "copy the public ensemble one-particle RDM");
     for (size_t ix = 0u; ix < n2; ++ix)
-        direct_derivative += dh_re[ix] * gamma1_re[ix] - dh_im[ix] * gamma1_im[ix];
+        ensemble_derivative += dh_optimized_re[ix] * gamma1_re[ix] - dh_optimized_im[ix] * gamma1_im[ix];
     const aim_rdm_archive *archive = aim_kr_gasscf_result_rdm_archive(result);
     CHECK(archive != NULL && aim_rdm_archive_state_count(archive) == N_STATES &&
           aim_rdm_archive_record_count(archive) == 2u * N_STATES,
@@ -429,22 +639,24 @@ static int run_split_gas_joint_response(void)
               "state %zu has a trace-verified analytic Gamma1 record", root);
         for (size_t ix = 0u; ix < n2; ++ix)
             archive_derivative += state.normalized_weight *
-                (dh_re[ix] * record.real_values[ix] - dh_im[ix] * record.imag_values[ix]);
+                (dh_optimized_re[ix] * record.real_values[ix] - dh_optimized_im[ix] * record.imag_values[ix]);
     }
-    CHECK(fabs(direct_derivative) > 1e-6 &&
-          close_scaled(archive_derivative, direct_derivative, 1e-10, 1e-10) &&
+    CHECK(fabs(ensemble_derivative) > 1e-6 &&
+          close_scaled(archive_derivative, ensemble_derivative, 1e-10, 1e-10) &&
           close_scaled(response.electronic_energy_derivative_hartree, archive_derivative, 1e-8, 1e-8),
-          "response derivative %.15g matches direct state-RDM contraction %.15g and ensemble contraction %.15g",
-          response.electronic_energy_derivative_hartree, archive_derivative, direct_derivative);
+          "response derivative %.15g matches optimized-basis state-RDM contraction %.15g and ensemble contraction %.15g",
+          response.electronic_energy_derivative_hartree, archive_derivative, ensemble_derivative);
     printf("KR_SPLIT_RESPONSE system=H4(2+) group=%s determinants=%d roots=%d weights=0.5,0.125x4 sum=%.9g "
            "root0_gap=%.9g "
            "orbital_tangents=%d ci_tangents=%d zero_weight_cp=%d orbital_norm=%.9g ci_norm=%.9g "
+           "U_defect=%.3g coefficient_residual=%.3g "
            "dE_response=%.15g dE_state_RDM=%.15g dE_ensemble_RDM=%.15g "
            "E_direct=%.15g Tr_Gamma1=%.9g Tr_Gamma2=%.9g\n",
            report.spatial_group, (int)report.n_determinants, N_STATES, weight_sum, root0_gap,
            (int)response.n_orbital_coordinates, (int)response.n_ci_tangents,
            (int)response.n_zero_weight_cp_roots, sqrt(orbital_norm2), sqrt(ci_norm2),
-           response.electronic_energy_derivative_hartree, archive_derivative, direct_derivative,
+           unitary_defect, coefficient_residual,
+           response.electronic_energy_derivative_hartree, archive_derivative, ensemble_derivative,
            direct_energy, trace1, trace2);
     aim_kr_gasscf_result_destroy(result);
     return 1;
