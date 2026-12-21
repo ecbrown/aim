@@ -6415,12 +6415,21 @@ static int32_t aim_gas_ensemble_reduced_evaluate(
     void *user, double *objective_out, double *gradient_out)
 {
     aim_gas_ensemble_joint_work *work = (aim_gas_ensemble_joint_work *)user;
-    if (!work || !objective_out || !gradient_out) return AIM_ERR_ARG;
-    double *ambient = (double *)calloc(work->n_variable ? (size_t)work->n_variable : 1u, sizeof(double));
-    if (!ambient) return AIM_ERR_NOMEM;
-    int32_t rc = aim_gas_ensemble_evaluate(work, objective_out, ambient);
-    if (rc == AIM_OK) rc = aim_gas_ensemble_tangent_restrict(work, ambient, gradient_out);
-    free(ambient);
+    if (!work || !objective_out || work->n_variable_reduced < 0 ||
+        (work->n_variable_reduced > 0 && !gradient_out)) return AIM_ERR_ARG;
+    int32_t rc = AIM_OK;
+    if (work->n_variable_reduced == 0) {
+        /* With no admissible tangent coordinates, the joint optimizer asks
+         * only for the objective before validating roots and symmetry. Keep
+         * that path objective-only; there is no reduced gradient to write. */
+        rc = aim_gas_ensemble_evaluate(work, objective_out, NULL);
+    } else {
+        double *ambient = (double *)calloc(work->n_variable ? (size_t)work->n_variable : 1u, sizeof(double));
+        if (!ambient) return AIM_ERR_NOMEM;
+        rc = aim_gas_ensemble_evaluate(work, objective_out, ambient);
+        if (rc == AIM_OK) rc = aim_gas_ensemble_tangent_restrict(work, ambient, gradient_out);
+        free(ambient);
+    }
     if (work->diagnostics_enabled) {
         ++work->diagnostic_evaluate_calls;
         if (work->diagnostic_evaluate_calls == 1u || work->diagnostic_evaluate_calls % 5u == 0u || rc != AIM_OK) {

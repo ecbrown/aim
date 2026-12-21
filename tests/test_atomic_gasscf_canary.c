@@ -109,11 +109,12 @@ static int check_state_rdms(const aim_wfn *state_wfn, int32_t electrons, int64_t
 }
 
 static int run_full_active_anchor(aim_ctx *ctx, int32_t electrons, int32_t multiplicity,
-                                  int32_t l, int32_t two_s, int32_t parity, const char *label)
+                                  int32_t l, int32_t two_s, int32_t parity,
+                                  const char *basis_name, const char *label, int require_zero_tangent)
 {
     const double z = 2.0, origin[3] = {0.0, 0.0, 0.0};
     aim_atomic_ci_config exact_config = {
-        .atomic_number = 2, .n_electrons = electrons, .basis_name = "cc-pvdz"
+        .atomic_number = 2, .n_electrons = electrons, .basis_name = basis_name
     };
     aim_atomic_ci_result exact = {0};
     aim_wfn *seed = NULL;
@@ -129,6 +130,8 @@ static int run_full_active_anchor(aim_ctx *ctx, int32_t electrons, int32_t multi
     const int32_t n_orb = spatial_orbital_count(&exact.basis);
     if (n_orb < 1 || n_orb > AIM_GASSCF_MAX_ACT_ORBITALS)
         CANARY_CASE_FAIL("%s whole-shell basis has unsupported active size %d", label, (int)n_orb);
+    if (require_zero_tangent && (n_orb != 1 || exact.full_dimension != 1u || exact.n_det != 1))
+        CANARY_CASE_FAIL("%s fixture is not the intended one-orbital, one-determinant saturated sector", label);
     double hf_energy = NAN;
     seed = aim_wfn_from_geometry_shells(ctx, 1, &z, origin, 2 - electrons,
                                         multiplicity, &exact.basis, &hf_energy);
@@ -157,6 +160,7 @@ static int run_full_active_anchor(aim_ctx *ctx, int32_t electrons, int32_t multi
     aim_gasscf_ensemble_state_info info = {0};
     const aim_wfn *state_wfn = result ? aim_gasscf_ensemble_result_state_wfn(result, 0u) : NULL;
     if (!result || !report.converged || report.status != AIM_OK || !report.has_aggregate_energy ||
+        (require_zero_tangent && report.iterations != 0) ||
         aim_gasscf_ensemble_result_state_info(result, 0u, &info) != AIM_OK ||
         !info.solved || !info.converged || info.status != AIM_OK || !info.has_physical_energy ||
         !info.has_s2_expectation || !state_wfn || !check_state_rdms(state_wfn, electrons, info.state_id)) {
@@ -172,9 +176,10 @@ static int run_full_active_anchor(aim_ctx *ctx, int32_t electrons, int32_t multi
                 label, target->energy_hartree, info.physical_energy_hartree, info.s2_expectation);
         goto done;
     }
-    printf("ATOMIC_GASSCF_CANARY label=%s Z=2 electrons=%d basis=cc-pvdz full_active=%d full_det=%llu "
-           "LS=(L%d,2S%d,parity%+d) E_FCI=%.15f E_joint=%.15f scf_seed=%.15f\n",
-           label, (int)electrons, (int)n_orb, (unsigned long long)exact.full_dimension,
+    printf("ATOMIC_GASSCF_CANARY label=%s Z=2 electrons=%d basis=%s full_active=%d full_det=%llu "
+           "zero_tangent=%d LS=(L%d,2S%d,parity%+d) E_FCI=%.15f E_joint=%.15f scf_seed=%.15f\n",
+           label, (int)electrons, basis_name, (int)n_orb, (unsigned long long)exact.full_dimension,
+           require_zero_tangent,
            (int)l, (int)two_s, (int)parity, target->energy_hartree,
            info.physical_energy_hartree, hf_energy);
     rc = 0;
@@ -436,8 +441,11 @@ int main(int argc, char **argv)
         CANARY_FAIL("automatic finite symmetry mode could not be selected");
     }
     int rc = radial_only ? run_radial_cas(ctx) :
-        run_full_active_anchor(ctx, 1, 2, 0, 1, 1, "He-plus-doublet-S");
-    if (rc == 0 && !radial_only) rc = run_full_active_anchor(ctx, 2, 1, 0, 0, 1, "He-singlet-S");
+        run_full_active_anchor(ctx, 1, 2, 0, 1, 1, "sto-3g", "He-plus-saturated-doublet-S", 1);
+    if (rc == 0 && !radial_only)
+        rc = run_full_active_anchor(ctx, 1, 2, 0, 1, 1, "cc-pvdz", "He-plus-doublet-S", 0);
+    if (rc == 0 && !radial_only)
+        rc = run_full_active_anchor(ctx, 2, 1, 0, 0, 1, "cc-pvdz", "He-singlet-S", 0);
     if (rc == 0 && !radial_only) rc = run_radial_cas(ctx);
     if (rc == 0 && !radial_only) rc = run_oh_triplet_p(ctx);
     aim_ctx_destroy(ctx);
