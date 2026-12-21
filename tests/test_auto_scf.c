@@ -164,6 +164,40 @@ static int test_wfx_seed_recontraction(aim_ctx *ctx, aim_wfn *seed, double refer
     return (ok && basis_ok && exact_ok && nuclear_model_ok && missing_ok && operator_ok) ? 0 : 1;
 }
 
+static int test_mixed_sp_label_archive(aim_ctx *ctx)
+{
+    const double z[2] = {1.0, 1.0}, xyz[6] = {0,0,-0.7,0,0,0.7};
+    const int32_t center[6] = {0,0,0,1,1,1}, angular[6] = {0,1,2,0,1,2};
+    const int32_t group[6] = {0,1,2,3,4,5}, offsets[7] = {0,1,2,3,4,5,6};
+    const int32_t norm[6] = {0,0,0,0,0,0}, pure[6] = {0,0,0,0,0,0};
+    const int32_t mixed[6] = {1,1,0,1,1,0}, incompatible[6] = {1,1,0,1,1,1};
+    const double exponents[6] = {0.8,0.6,0.5,0.8,0.6,0.5}, coefficients[6] = {1,1,1,1,1,1};
+    aim_wfn_basis_shells shell = {
+        .n_shells=6, .n_primitives=6, .center_index=center, .angular_momentum=angular,
+        .is_cartesian=pure, .group_index=group, .coefficients_are_normalized=norm,
+        .primitive_offsets=offsets, .exponents=exponents, .contraction_coefficients=coefficients
+    };
+    double e_pure = NAN, e_mixed = NAN;
+    aim_wfn *all_pure = aim_wfn_from_geometry_shells(ctx, 2, z, xyz, 0, 1, &shell, &e_pure);
+    shell.is_cartesian = mixed;
+    aim_wfn *same = aim_wfn_from_geometry_shells(ctx, 2, z, xyz, 0, 1, &shell, &e_mixed);
+    aim_wfn_basis_shells retained;
+    int ok = all_pure && same && all_pure->nao == 18 && same->nao == 18 &&
+             aim_wfn_get_basis_shells(same, &retained) == AIM_OK && same_basis_shell_archive(&shell, &retained) &&
+             fabs(e_pure - e_mixed) < 1e-11;
+    if (ok) for (int i = 0; i < 18*18; ++i)
+        if (fabs(all_pure->dm1_ao[i] - same->dm1_ao[i]) > 1e-10) ok = 0;
+    if (ok && test_wfx_seed_recontraction(ctx, same, e_mixed)) ok = 0;
+    shell.is_cartesian = incompatible;
+    aim_wfn *different = aim_wfn_from_geometry_shells(ctx, 2, z, xyz, 0, 1, &shell, NULL);
+    if (different) ok = 0; /* Genuine d-and-higher mixed forms still require a different constructor. */
+    aim_wfn_destroy(different);
+    aim_wfn_destroy(same);
+    aim_wfn_destroy(all_pure);
+    if (!ok) fprintf(stderr, "FAIL: equivalent s/p labels or incompatible d shell refusal\n");
+    return ok ? 0 : 1;
+}
+
 static int test_seed_refinement(aim_ctx *ctx, aim_wfn *seed, double reference_energy)
 {
     if (!seed || seed->n_no < 1 || seed->nao < 2 || !seed->no_C) return 1;
@@ -276,6 +310,11 @@ int main(void)
             return 1;
         }
         aim_wfn_destroy(w_auto);
+    }
+
+    if (test_mixed_sp_label_archive(ctx)) {
+        aim_ctx_destroy(ctx);
+        return 1;
     }
 
     /* A stretched symmetric H2 seed exercises a very small orbital gap without an orbital-energy denominator. */

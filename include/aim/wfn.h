@@ -297,7 +297,8 @@ AIM_API aim_wfn *aim_wfn_from_geometry_basis_target(
     double *scf_energy_out);
 
 /* Native nonrelativistic point-nucleus scalar RHF/ROHF from explicit contracted Gaussian shells. Shell
- * records must use one common spherical/Cartesian convention and one common
+ * records with l >= 2 must use one common spherical/Cartesian convention; s and p
+ * shell labels are equivalent. All shells must use one common
  * primitive-normalization convention, as required by the current analytic
  * integral core. The input is copied and retained as the exact source-basis
  * archive; group_index may bind multiple contractions of one native shell.

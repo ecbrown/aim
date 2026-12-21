@@ -551,6 +551,38 @@ int32_t aim_wfn_get_basis_shells(const aim_wfn *wfn, aim_wfn_basis_shells *view_
     return AIM_OK;
 }
 
+AIM_INTERNAL int32_t aim_wfn_basis_constructor_convention(const aim_wfn_basis_shells *shells,
+    int32_t *cartesian_out, int32_t *normalized_out, int32_t *nao_out)
+{
+    if (!shells || shells->n_shells <= 0 || !shells->angular_momentum || !shells->is_cartesian ||
+        !shells->coefficients_are_normalized || !cartesian_out || !normalized_out || !nao_out)
+        return AIM_ERR_ARG;
+
+    /* The constructor generates identical normalized Cartesian polynomials
+     * for spherical and Cartesian s/p shells, in the same component order.
+     * Only l >= 2 constrains the shared angular convention. */
+    int32_t cartesian = -1;
+    const int32_t normalized = shells->coefficients_are_normalized[0];
+    int64_t nao = 0;
+    if (normalized != 0 && normalized != 1) return AIM_ERR_ARG;
+    for (int32_t i = 0; i < shells->n_shells; ++i) {
+        const int32_t l = shells->angular_momentum[i];
+        const int32_t cart = shells->is_cartesian[i];
+        if (l < 0 || l > AIM_MAX_ANGULAR_MOMENTUM || (cart != 0 && cart != 1)) return AIM_ERR_ARG;
+        if (shells->coefficients_are_normalized[i] != normalized) return AIM_ERR_UNSUPPORTED;
+        if (l >= 2) {
+            if (cartesian >= 0 && cartesian != cart) return AIM_ERR_UNSUPPORTED;
+            cartesian = cart;
+        }
+        nao += cart ? ((int64_t)(l + 1) * (l + 2)) / 2 : 2 * (int64_t)l + 1;
+        if (nao > AIM_MAX_SQUARE) return AIM_ERR_RANGE;
+    }
+    *cartesian_out = cartesian < 0 ? shells->is_cartesian[0] : cartesian;
+    *normalized_out = normalized;
+    *nao_out = (int32_t)nao;
+    return AIM_OK;
+}
+
 int32_t aim_wfn_set_basis_shells(aim_wfn *wfn, const aim_wfn_basis_shells *basis)
 {
     if (!wfn || !basis || basis->n_shells < 0 || basis->n_primitives < 0) return AIM_ERR_ARG;

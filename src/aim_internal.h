@@ -780,6 +780,10 @@ AIM_INTERNAL int32_t aim_center_roles_from_terms(
     int32_t n_atoms, const double *Z, const double *xyz,
     size_t n_terms, const aim_prim_term *terms, int32_t n_edf, const aim_edf_term *edf, uint8_t *roles_out);
 AIM_INTERNAL int32_t aim_wfn_assign_center_roles(aim_wfn *wfn);
+/* Choose the shared constructor convention without altering a source shell archive.
+ * For s and p the Cartesian and spherical expansions coincide. */
+AIM_INTERNAL int32_t aim_wfn_basis_constructor_convention(const aim_wfn_basis_shells *shells,
+    int32_t *cartesian_out, int32_t *normalized_out, int32_t *nao_out);
 /* Stable algebraic puncture for the pointwise punctured-Maxwell evaluator: nearest point nucleus or external point
  * charge, excluding finite Gaussian nuclei and ghost centres. */
 AIM_INTERNAL int32_t aim_wfn_nearest_point_charge(const aim_wfn *wfn, const double xyz[3]);

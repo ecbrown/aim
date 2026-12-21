@@ -1304,19 +1304,14 @@ AIM_INTERNAL int32_t aim_rsp_recontract_wfx_basis_ext(
         !shells.angular_momentum || !shells.is_cartesian || !shells.coefficients_are_normalized ||
         !shells.primitive_offsets || !shells.exponents || !shells.contraction_coefficients)
         return AIM_ERR_UNSUPPORTED;
-    const int32_t cart = shells.is_cartesian[0];
-    const int32_t normalized = shells.coefficients_are_normalized[0];
-    int64_t nao64 = 0;
+    int32_t cart, normalized, nao;
+    int32_t convention_rc = aim_wfn_basis_constructor_convention(&shells, &cart, &normalized, &nao);
+    if (convention_rc != AIM_OK) return convention_rc;
     for (int32_t i = 0; i < shells.n_shells; ++i) {
-        if (shells.is_cartesian[i] != cart || shells.coefficients_are_normalized[i] != normalized ||
-            shells.angular_momentum[i] < 0 || shells.angular_momentum[i] > AIM_MAX_ANGULAR_MOMENTUM ||
-            shells.primitive_offsets[i] < 0 || shells.primitive_offsets[i + 1] <= shells.primitive_offsets[i])
+        if (shells.primitive_offsets[i] < 0 || shells.primitive_offsets[i + 1] <= shells.primitive_offsets[i])
             return AIM_ERR_UNSUPPORTED;
-        int32_t l = shells.angular_momentum[i];
-        nao64 += cart ? ((int64_t)(l + 1) * (l + 2)) / 2 : (2 * (int64_t)l + 1);
-        if (nao64 > AIM_MAX_SQUARE) return AIM_ERR_RANGE;
     }
-    int32_t nao = (int32_t)nao64, nraw = source->nao, nmo = source->n_no;
+    int32_t nraw = source->nao, nmo = source->n_no;
     if (nao <= 0 || nraw <= 0 || nmo <= 0 || !source->no_C || !source->no_occ || !source->dm1_ao ||
         (uint64_t)nraw * (uint64_t)nao > SIZE_MAX / sizeof(double) ||
         (uint64_t)nao * (uint64_t)nao > SIZE_MAX / sizeof(double) ||
@@ -1477,6 +1472,8 @@ AIM_INTERNAL int32_t aim_rsp_recontract_wfx_basis_ext(
                                       shell_nprim, shells.exponents, shells.contraction_coefficients,
                                       cart, normalized, nmo, source->no_occ, coeff);
     if (!recontracted) { status = AIM_ERR_UNSUPPORTED; goto done; }
+    status = aim_wfn_set_basis_shells(recontracted, &shells);
+    if (status != AIM_OK) goto done;
     if (fabs(recontracted->nelec - source->nelec) > 1e-10 * fmax(1.0, source->nelec)) {
         status = AIM_ERR_UNSUPPORTED;
         goto done;

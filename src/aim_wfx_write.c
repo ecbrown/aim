@@ -5265,13 +5265,11 @@ aim_wfn *aim_wfn_from_geometry_shells_target_field(
         return NULL;
     }
 
-    const int32_t cart = basis->is_cartesian[0];
-    const int32_t normalized = basis->coefficients_are_normalized[0];
-    for (int32_t s = 1; s < basis->n_shells; ++s) {
-        if (basis->is_cartesian[s] != cart || basis->coefficients_are_normalized[s] != normalized) {
-            aim_error_detail_set("explicit Gaussian basis mixes spherical/Cartesian shells or primitive-normalization conventions unsupported by the analytic HF core");
-            return NULL;
-        }
+    int32_t cart, normalized, nao;
+    basis_status = aim_wfn_basis_constructor_convention(basis, &cart, &normalized, &nao);
+    if (basis_status != AIM_OK) {
+        aim_error_detail_set("explicit Gaussian basis has unsupported d-or-higher angular or primitive-normalization conventions (status %d)", (int)basis_status);
+        return NULL;
     }
 
     int32_t *shell_nprim = (int32_t *)malloc((size_t)basis->n_shells * sizeof(*shell_nprim));
@@ -5297,6 +5295,11 @@ aim_wfn *aim_wfn_from_geometry_shells_target_field(
     }
     free(shell_nprim);
     if (!result) return NULL;
+    if (result->nao != nao) {
+        aim_error_detail_set("native HF completed with a mismatched Gaussian basis dimension");
+        aim_wfn_destroy(result);
+        return NULL;
+    }
 
     basis_status = aim_wfn_set_basis_shells(result, basis);
     if (basis_status != AIM_OK) {

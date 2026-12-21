@@ -2288,6 +2288,10 @@ static int32_t aim_gas_build_shell_or_prim_copy(
 {
     aim_wfn_basis_shells sh;
     if (aim_wfn_get_basis_shells(proto, &sh) == AIM_OK && sh.n_shells > 0 && sh.n_primitives > 0) {
+        int32_t cart, normalized, nao;
+        const int32_t convention_rc = aim_wfn_basis_constructor_convention(&sh, &cart, &normalized, &nao);
+        if (convention_rc != AIM_OK) return convention_rc;
+        if (nao != proto->nao) return AIM_ERR_UNSUPPORTED;
         int32_t *sh_n = (int32_t *)malloc((size_t)sh.n_shells * sizeof(int32_t));
         if (!sh_n) return AIM_ERR_NOMEM;
         for (int32_t s = 0; s < sh.n_shells; ++s) sh_n[s] = sh.primitive_offsets[s + 1] - sh.primitive_offsets[s];
@@ -2295,10 +2299,16 @@ static int32_t aim_gas_build_shell_or_prim_copy(
             proto->n_atoms, proto->atomic_Z, proto->atom_xyz,
             sh.n_shells, sh.center_index, sh.angular_momentum, sh_n,
             sh.exponents, sh.contraction_coefficients,
-            sh.is_cartesian[0], sh.coefficients_are_normalized[0],
+            cart, normalized,
             n_no, occ, no_C);
         free(sh_n);
-        return (*out_wfn != NULL) ? AIM_OK : AIM_ERR_CONVERGE;
+        if (!*out_wfn) return AIM_ERR_CONVERGE;
+        const int32_t rc = aim_wfn_set_basis_shells(*out_wfn, &sh);
+        if (rc != AIM_OK) {
+            aim_wfn_destroy(*out_wfn);
+            *out_wfn = NULL;
+        }
+        return rc;
     }
 
     /* Fallback: unarchived primitive AOs via raw-primitive constructor */
