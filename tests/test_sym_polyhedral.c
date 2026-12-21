@@ -591,6 +591,7 @@ static int td_joint_gasscf(aim_ctx *ctx, const cage *p)
     aim_sym_rep *rep = NULL;
     double *U = NULL;
     aim_sym_rep_ci_projector_plan *component_plan = NULL;
+    aim_gasscf_ensemble_symmetry_catalog *identity_catalog = NULL;
     aim_gasscf_ensemble_spec *spec = NULL;
     aim_gasscf_ensemble_result *result = NULL;
     int status = 1;
@@ -712,12 +713,38 @@ static int td_joint_gasscf(aim_ctx *ctx, const cage *p)
         }
     }
 
-    char fingerprint[AIM_SYM_REP_FINGERPRINT_CAP];
-    char irrep_token[AIM_SYM_REP_IDENTITY_CAP];
-    int32_t dimension = 0, partner_count = 0;
-    if (aim_sym_rep_identity(rep, ir_t2, fingerprint, sizeof(fingerprint), irrep_token,
-        sizeof(irrep_token), &dimension, &partner_count) != AIM_OK || dimension != 3 || partner_count != dimension) {
-        fprintf(stderr, "Td production T2 identity could not be resolved\n");
+    char expected_fingerprint[AIM_SYM_REP_FINGERPRINT_CAP];
+    char expected_token[AIM_SYM_REP_IDENTITY_CAP];
+    int32_t expected_dimension = 0, expected_partner_count = 0;
+    if (aim_sym_rep_identity(rep, ir_t2, expected_fingerprint, sizeof(expected_fingerprint), expected_token,
+        sizeof(expected_token), &expected_dimension, &expected_partner_count) != AIM_OK ||
+        expected_dimension != 3 || expected_partner_count != expected_dimension ||
+        aim_gasscf_ensemble_symmetry_catalog_create(ctx, seed, &identity_catalog) != AIM_OK || !identity_catalog ||
+        aim_gasscf_ensemble_symmetry_catalog_operation_count(identity_catalog) != 24 ||
+        aim_gasscf_ensemble_symmetry_catalog_irrep_count(identity_catalog) != (size_t)n_irrep) {
+        fprintf(stderr, "Td public production identity catalog could not be resolved\n");
+        goto done;
+    }
+    aim_gasscf_ensemble_symmetry_identity t2_identity;
+    memset(&t2_identity, 0, sizeof(t2_identity));
+    int have_t2_identity = 0;
+    aim_gasscf_ensemble_symmetry_identity public_identity;
+    for (int32_t ir = 0; ir < n_irrep; ++ir) {
+        if (aim_gasscf_ensemble_symmetry_catalog_identity(identity_catalog, (size_t)ir, &public_identity) != AIM_OK ||
+            !public_identity.symmetry_group || !public_identity.symmetry_fingerprint || !public_identity.irrep) {
+            fprintf(stderr, "Td public production identity catalog returned an invalid entry\n");
+            goto done;
+        }
+        if (strcmp(public_identity.irrep, expected_token) == 0) {
+            t2_identity = public_identity;
+            have_t2_identity = 1;
+        }
+    }
+    if (!have_t2_identity || strcmp(t2_identity.symmetry_group, "Td") != 0 ||
+        strcmp(t2_identity.symmetry_fingerprint, expected_fingerprint) != 0 ||
+        t2_identity.irrep_dimension != 3 || t2_identity.partner_count != 3 ||
+        t2_identity.component_count != 3) {
+        fprintf(stderr, "Td public T2 identity differs from the production representation used by the solver\n");
         goto done;
     }
     aim_gasscf_state_request requests[3];
@@ -726,8 +753,10 @@ static int td_joint_gasscf(aim_ctx *ctx, const cage *p)
         requests[component] = (aim_gasscf_state_request){
             .has_state_id = 1, .state_id = 700 + component,
             .has_multiplicity = 1, .multiplicity = 3,
-            .symmetry_group = "Td", .symmetry_fingerprint = fingerprint, .irrep = irrep_token,
-            .irrep_dimension = dimension, .irrep_component = component,
+            .symmetry_group = t2_identity.symmetry_group,
+            .symmetry_fingerprint = t2_identity.symmetry_fingerprint,
+            .irrep = t2_identity.irrep,
+            .irrep_dimension = t2_identity.irrep_dimension, .irrep_component = component,
             .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 0, .ordinal_index_base = 0,
             .raw_weight = 1.0, .selected = component == 0
         };
@@ -767,7 +796,7 @@ static int td_joint_gasscf(aim_ctx *ctx, const cage *p)
             !info.has_physical_energy || !info.has_s2_expectation || fabs(info.s2_expectation - 2.0) > 1e-8 ||
             !info.has_root_follow_overlap || info.root_follow_overlap < 0.5 ||
             !info.has_resolved_sector_ordinal || info.resolved_sector_ordinal != 0 ||
-            !info.resolved_irrep || strcmp(info.resolved_irrep, irrep_token) != 0 ||
+            !info.resolved_irrep || strcmp(info.resolved_irrep, t2_identity.irrep) != 0 ||
             info.irrep_dimension != 3 || info.irrep_component != (int32_t)component) {
             fprintf(stderr, "Td formal component %zu did not retain its exact T2/spin/root identity\n", component);
             goto done;
@@ -785,6 +814,7 @@ static int td_joint_gasscf(aim_ctx *ctx, const cage *p)
 
 done:
     aim_sym_rep_ci_projector_plan_destroy(component_plan);
+    aim_gasscf_ensemble_symmetry_catalog_destroy(identity_catalog);
     aim_gasscf_ensemble_result_destroy(result);
     aim_gasscf_ensemble_spec_destroy(spec);
     aim_sym_rep_destroy(rep);

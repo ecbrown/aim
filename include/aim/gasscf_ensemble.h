@@ -19,6 +19,45 @@ extern "C" {
 
 typedef struct aim_gasscf_ensemble_spec aim_gasscf_ensemble_spec;
 typedef struct aim_gasscf_ensemble_result aim_gasscf_ensemble_result;
+typedef struct aim_gasscf_ensemble_symmetry_catalog aim_gasscf_ensemble_symmetry_catalog;
+
+/* Exact identities generated for the certified finite spatial group of a
+ * scalar seed wavefunction. The strings borrow storage from the catalog and
+ * remain valid until it is destroyed. `irrep` is an opaque token tied to the
+ * exact operation-table fingerprint; it is not a conventional point-group
+ * irrep label. `component_count` is the number of partner components that the
+ * current real matrix-unit CI projector can address (zero means component
+ * requests for this irrep are unsupported). */
+typedef struct aim_gasscf_ensemble_symmetry_identity {
+    const char *symmetry_group;
+    const char *symmetry_fingerprint;
+    const char *irrep;
+    int32_t irrep_dimension;
+    int32_t partner_count;
+    int32_t component_count;
+} aim_gasscf_ensemble_symmetry_identity;
+
+/* Build the same exact finite-group representation used by the joint GASSCF
+ * route, without constructing an active-space Hamiltonian. This requires
+ * `sym.mode=auto` and refuses exact continuous axial groups. It describes the
+ * certified spatial Hamiltonian of `seed_wfn`; it does not certify a proposed
+ * GAS/orbital frame or prove that a requested CI sector is present. The solve
+ * performs those active-space and determinant checks. A successful catalog
+ * owns all returned identity strings. On failure `*catalog_out` is NULL. */
+AIM_API int32_t aim_gasscf_ensemble_symmetry_catalog_create(
+    aim_ctx *ctx,
+    const aim_wfn *seed_wfn,
+    aim_gasscf_ensemble_symmetry_catalog **catalog_out);
+AIM_API void aim_gasscf_ensemble_symmetry_catalog_destroy(
+    aim_gasscf_ensemble_symmetry_catalog *catalog);
+AIM_API size_t aim_gasscf_ensemble_symmetry_catalog_irrep_count(
+    const aim_gasscf_ensemble_symmetry_catalog *catalog);
+AIM_API int32_t aim_gasscf_ensemble_symmetry_catalog_operation_count(
+    const aim_gasscf_ensemble_symmetry_catalog *catalog);
+AIM_API int32_t aim_gasscf_ensemble_symmetry_catalog_identity(
+    const aim_gasscf_ensemble_symmetry_catalog *catalog,
+    size_t index,
+    aim_gasscf_ensemble_symmetry_identity *identity_out);
 
 enum aim_gasscf_root_ordinal_kind {
     AIM_GASSCF_ORDINAL_UNSPECIFIED = 0,

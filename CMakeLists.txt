@@ -2637,6 +2637,7 @@ add_test(NAME c_sym_rep COMMAND test_sym_rep_c)
 
 # Bounded native Gaussian controls for actual polyhedral partner spaces and
 # symmetry-reduced integrals, separate from all-electron SCF/GASSCF timings.
+aim_add_c_test_pair(c_gasscf_symmetry_catalog gasscf_symmetry_catalog)
 add_executable(test_sym_polyhedral_c tests/test_sym_polyhedral.c)
 target_link_libraries(test_sym_polyhedral_c PRIVATE aim_static)
 target_include_directories(test_sym_polyhedral_c PRIVATE src)

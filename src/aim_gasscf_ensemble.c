@@ -37,6 +37,173 @@ struct aim_gasscf_ensemble_result {
     aim_gasscf_ensemble_report report;
 };
 
+typedef struct aim_gasscf_ensemble_symmetry_entry {
+    char irrep[AIM_SYM_REP_IDENTITY_CAP];
+    int32_t dimension;
+    int32_t partner_count;
+    int32_t component_count;
+} aim_gasscf_ensemble_symmetry_entry;
+
+struct aim_gasscf_ensemble_symmetry_catalog {
+    char group[16];
+    char fingerprint[AIM_SYM_REP_FINGERPRINT_CAP];
+    int32_t operation_count;
+    size_t irrep_count;
+    aim_gasscf_ensemble_symmetry_entry *irrep;
+};
+
+int32_t aim_gasscf_ensemble_symmetry_catalog_create(
+    aim_ctx *ctx,
+    const aim_wfn *seed_wfn,
+    aim_gasscf_ensemble_symmetry_catalog **catalog_out)
+{
+    if (!catalog_out) return AIM_ERR_ARG;
+    *catalog_out = NULL;
+    if (!ctx || !seed_wfn) return AIM_ERR_ARG;
+    if (aim_sym_mode(ctx) != AIM_SYM_MODE_AUTO) {
+        (void)aim_error_detail_set("symmetry identity discovery requires sym.mode=auto");
+        return AIM_ERR_UNSUPPORTED;
+    }
+    if (seed_wfn->n_atoms < 1 || seed_wfn->nao < 1 || !seed_wfn->no_C || !seed_wfn->no_occ ||
+        seed_wfn->wfx_is_spinor || seed_wfn->mo_C_im || seed_wfn->n_edf ||
+        seed_wfn->em_has_gauge_origin || seed_wfn->em_has_vec_potential || seed_wfn->em_london_giao ||
+        seed_wfn->em_n_pulse_modes > 0 || seed_wfn->nuclear_vel || seed_wfn->hamiltonian[0] != '\0') {
+        (void)aim_error_detail_set("symmetry identity discovery requires a real scalar GASSCF-compatible seed");
+        return AIM_ERR_UNSUPPORTED;
+    }
+    for (int32_t a = 0; a < 3; ++a) {
+        if (!isfinite(seed_wfn->ext_efield[a]) || !isfinite(seed_wfn->ext_bfield[a]) ||
+            fabs(seed_wfn->ext_efield[a]) > 1e-14 || fabs(seed_wfn->ext_bfield[a]) > 1e-14) {
+            (void)aim_error_detail_set("symmetry identity discovery requires zero external electric and magnetic fields");
+            return AIM_ERR_UNSUPPORTED;
+        }
+    }
+    if (!aim_all_finite(seed_wfn->atomic_Z, (size_t)seed_wfn->n_atoms) ||
+        !aim_coords_ok(seed_wfn->atom_xyz, 3u * (size_t)seed_wfn->n_atoms)) {
+        (void)aim_error_detail_set("symmetry identity discovery requires finite nuclear charges and coordinates");
+        return AIM_ERR_UNSUPPORTED;
+    }
+    if (seed_wfn->nuclear_zeta) {
+        for (int32_t a = 0; a < seed_wfn->n_atoms; ++a) {
+            if (!isfinite(seed_wfn->nuclear_zeta[a]) || seed_wfn->nuclear_zeta[a] > 0.0) {
+                (void)aim_error_detail_set("symmetry identity discovery requires point nuclei");
+                return AIM_ERR_UNSUPPORTED;
+            }
+        }
+    }
+    for (int32_t a = 0; a < seed_wfn->n_atoms; ++a) {
+        if (aim_wfn_is_external_charge(seed_wfn, a)) {
+            (void)aim_error_detail_set("symmetry identity discovery does not support external charge centers");
+            return AIM_ERR_UNSUPPORTED;
+        }
+    }
+
+    const int32_t nao = seed_wfn->nao;
+    const size_t n = (size_t)nao;
+    if (n > SIZE_MAX / n / sizeof(double)) return AIM_ERR_RANGE;
+    const size_t nn = n * n;
+    double *S = (double *)calloc(nn, sizeof(double));
+    double *T = (double *)calloc(nn, sizeof(double));
+    double *V = (double *)calloc(nn, sizeof(double));
+    double *h = (double *)calloc(nn, sizeof(double));
+    aim_ints *ints = NULL;
+    aim_gas_sym *sym = NULL;
+    aim_sym_rep *rep = NULL;
+    aim_gasscf_ensemble_symmetry_catalog *catalog = NULL;
+    int32_t rc = AIM_ERR_NOMEM;
+    if (!S || !T || !V || !h) goto done;
+
+    rc = aim_md_int1e(seed_wfn, S, T, V);
+    if (rc != AIM_OK) goto done;
+    for (size_t i = 0u; i < nn; ++i) h[i] = T[i] + V[i];
+    ints = aim_ints_create(seed_wfn);
+    if (!ints) { rc = AIM_ERR_NOMEM; goto done; }
+    sym = aim_gas_sym_create(ctx, seed_wfn, ints, S, h);
+    if (!sym) { rc = AIM_ERR_NOMEM; goto done; }
+    const aim_gasscf_sym_report *sym_report = aim_gas_sym_report_get(sym);
+    if (!sym_report || sym_report->mode != AIM_SYM_MODE_AUTO ||
+        sym_report->n_found < 1 || sym_report->n_basis < 1 || sym_report->n_verified < 1 ||
+        sym_report->n_verified > AIM_SYM_MAX_OPS) {
+        (void)aim_error_detail_set("the seed did not produce a certified finite spatial group");
+        rc = AIM_ERR_UNSUPPORTED;
+        goto done;
+    }
+    rc = aim_gas_sym_rep_create(sym, &rep);
+    if (rc != AIM_OK) goto done;
+    const int32_t n_irrep = aim_sym_rep_n_irrep(rep);
+    if (n_irrep < 1) { rc = AIM_ERR_UNSUPPORTED; goto done; }
+    catalog = (aim_gasscf_ensemble_symmetry_catalog *)calloc(1u, sizeof(*catalog));
+    if (!catalog) { rc = AIM_ERR_NOMEM; goto done; }
+    catalog->irrep = (aim_gasscf_ensemble_symmetry_entry *)calloc((size_t)n_irrep, sizeof(*catalog->irrep));
+    if (!catalog->irrep) { rc = AIM_ERR_NOMEM; goto done; }
+    catalog->irrep_count = (size_t)n_irrep;
+    catalog->operation_count = sym_report->n_verified;
+    snprintf(catalog->group, sizeof(catalog->group), "%s", sym_report->label);
+    for (int32_t ir = 0; ir < n_irrep; ++ir) {
+        char fingerprint[AIM_SYM_REP_FINGERPRINT_CAP];
+        aim_gasscf_ensemble_symmetry_entry *entry = &catalog->irrep[ir];
+        rc = aim_sym_rep_identity(rep, ir, fingerprint, sizeof(fingerprint), entry->irrep,
+            sizeof(entry->irrep), &entry->dimension, &entry->partner_count);
+        if (rc != AIM_OK) goto done;
+        if (ir == 0) snprintf(catalog->fingerprint, sizeof(catalog->fingerprint), "%s", fingerprint);
+        else if (strcmp(catalog->fingerprint, fingerprint) != 0) {
+            (void)aim_error_detail_set("generated irrep identities disagree on the certified group fingerprint");
+            rc = AIM_ERR_PRECISION;
+            goto done;
+        }
+        const int32_t schur_dim = aim_sym_rep_irrep_schur_dim(rep, ir);
+        entry->component_count = schur_dim == 1 ? entry->dimension : 0;
+    }
+    *catalog_out = catalog;
+    catalog = NULL;
+    rc = AIM_OK;
+
+done:
+    aim_gasscf_ensemble_symmetry_catalog_destroy(catalog);
+    aim_sym_rep_destroy(rep);
+    aim_gas_sym_destroy(sym);
+    aim_ints_destroy(ints);
+    free(S); free(T); free(V); free(h);
+    return rc;
+}
+
+void aim_gasscf_ensemble_symmetry_catalog_destroy(aim_gasscf_ensemble_symmetry_catalog *catalog)
+{
+    if (!catalog) return;
+    free(catalog->irrep);
+    free(catalog);
+}
+
+size_t aim_gasscf_ensemble_symmetry_catalog_irrep_count(
+    const aim_gasscf_ensemble_symmetry_catalog *catalog)
+{
+    return catalog ? catalog->irrep_count : 0u;
+}
+
+int32_t aim_gasscf_ensemble_symmetry_catalog_operation_count(
+    const aim_gasscf_ensemble_symmetry_catalog *catalog)
+{
+    return catalog ? catalog->operation_count : 0;
+}
+
+int32_t aim_gasscf_ensemble_symmetry_catalog_identity(
+    const aim_gasscf_ensemble_symmetry_catalog *catalog,
+    size_t index,
+    aim_gasscf_ensemble_symmetry_identity *identity_out)
+{
+    if (!catalog || !identity_out) return AIM_ERR_ARG;
+    memset(identity_out, 0, sizeof(*identity_out));
+    if (index >= catalog->irrep_count) return AIM_ERR_RANGE;
+    const aim_gasscf_ensemble_symmetry_entry *entry = &catalog->irrep[index];
+    identity_out->symmetry_group = catalog->group;
+    identity_out->symmetry_fingerprint = catalog->fingerprint;
+    identity_out->irrep = entry->irrep;
+    identity_out->irrep_dimension = entry->dimension;
+    identity_out->partner_count = entry->partner_count;
+    identity_out->component_count = entry->component_count;
+    return AIM_OK;
+}
+
 static char *aim_gasscf_ensemble_copy_text(const char *text)
 {
     if (!text) return NULL;
