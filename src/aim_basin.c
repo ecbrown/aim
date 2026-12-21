@@ -949,6 +949,22 @@ static void aim_view_channel_workspace_destroy(const void *shared, void *workspa
     if (in && in->workspace_create && in->workspace_destroy) in->workspace_destroy(in->shared, workspace);
 }
 
+static void aim_view_channel_workspace_worker_id(const void *shared, void *workspace, int32_t worker_id)
+{
+    const aim_basin_view *v = (const aim_basin_view *)shared;
+    const aim_basin_channel_field *in = v->in->channels;
+    if (in && in->workspace_worker_id) in->workspace_worker_id(in->shared, workspace, worker_id);
+}
+
+static void aim_view_channel_workspace_work(
+    const void *shared, const void *workspace, aim_basin_channel_work *work_out)
+{
+    const aim_basin_view *v = (const aim_basin_view *)shared;
+    const aim_basin_channel_field *in = v->in->channels;
+    if (in && in->workspace_work) in->workspace_work(in->shared, workspace, work_out);
+    else if (work_out) memset(work_out, 0, sizeof(*work_out));
+}
+
 static int32_t aim_view_channels_sample(const void *shared, void *workspace, const double x[3],
                                         double values[AIM_BASIN_MAX_CHANNELS], double *rho_out)
 {
@@ -981,6 +997,19 @@ static int32_t aim_view_channels_sample_owner(const void *shared, void *workspac
     return AIM_OK;
 }
 
+static void aim_view_channels_panel_progress(
+    const void *shared, void *workspace, int32_t target, int32_t panel_depth,
+    int32_t disposition, double density_error, double density_budget,
+    const double *channel_errors, const double *channel_budgets)
+{
+    const aim_basin_view *v = (const aim_basin_view *)shared;
+    const aim_basin_channel_field *in = v->in->channels;
+    /* Samples already carry the view's Jacobian, so panel errors and budgets are in caller units. */
+    if (in && in->panel_progress)
+        in->panel_progress(in->shared, workspace, target, panel_depth, disposition,
+                           density_error, density_budget, channel_errors, channel_budgets);
+}
+
 AIM_INTERNAL aim_basin_view *aim_basin_view_create(const aim_basin_field *fd, double unit)
 {
     size_t na = (size_t)fd->n_attr, nc = (size_t)fd->n_center;
@@ -1011,8 +1040,12 @@ AIM_INTERNAL aim_basin_view *aim_basin_view_create(const aim_basin_field *fd, do
         v->channels.shared = v;
         v->channels.workspace_create = aim_view_channel_workspace_create;
         v->channels.workspace_destroy = aim_view_channel_workspace_destroy;
+        v->channels.workspace_worker_id = fd->channels->workspace_worker_id
+            ? aim_view_channel_workspace_worker_id : NULL;
         v->channels.sample = aim_view_channels_sample;
         v->channels.sample_owner = fd->channels->sample_owner ? aim_view_channels_sample_owner : NULL;
+        v->channels.workspace_work = fd->channels->workspace_work ? aim_view_channel_workspace_work : NULL;
+        v->channels.panel_progress = fd->channels->panel_progress ? aim_view_channels_panel_progress : NULL;
         v->f.channels = &v->channels;
     }
     v->f.attr_xyz = attr;
@@ -2195,6 +2228,19 @@ static void aim_ray_channel_panel(const aim_basin_field *fd, void *workspace, co
 
 /* Adds [r0,r1], or the compactified [r0,infinity) tail when r1 is negative. Every 15-point panel node is classified;
  * no density threshold or last-owner extrapolation limits the vector field. */
+static void aim_basin_channel_panel_progress(
+    const aim_basin_field *fd, void *workspace, int32_t panel_depth, int32_t disposition,
+    double density_error, double density_budget, const double *channel_errors,
+    const aim_ray_tol *tol, double per, double scale)
+{
+    if (!fd->channels || !fd->channels->panel_progress) return;
+    double channel_budget[AIM_BASIN_MAX_CHANNELS];
+    for (int32_t ch = 0; ch < fd->channels->n_channels; ++ch)
+        channel_budget[ch] = tol->channel_abs[ch] * per * scale;
+    fd->channels->panel_progress(fd->channels->shared, workspace, fd->target, panel_depth, disposition,
+                                 density_error, density_budget, channel_errors, channel_budget);
+}
+
 static void aim_ray_radial_channels(const aim_basin_field *fd, const aim_ray_tol *tol, void *workspace,
                                       const double *dir, double r0, double r1, double *scratch,
                                       aim_ray_accum *tot)
@@ -2242,10 +2288,12 @@ static void aim_ray_radial_channels(const aim_basin_field *fd, const aim_ray_tol
             aim_ray_channel_panel(fd, workspace, dir, &p, scratch, &k, &dN, d_channel);
             const double scale = ldexp(1.0, -p.depth);
             int good = k.n_unresolved_nodes == 0 && dN <= share_N * scale;
-            for (int32_t ch = 0; ch < fd->channels->n_channels; ++ch) {
+            for (int32_t ch = 0; ch < fd->channels->n_channels; ++ch)
                 if (d_channel[ch] > tol->channel_abs[ch] * per * scale) good = 0;
-            }
             if (!good && k.n_coordinate_limit_nodes == 0 && p.depth < max_depth) {
+                if (fd->channels->panel_progress)
+                    aim_basin_channel_panel_progress(fd, workspace, p.depth, 0, dN, share_N * scale,
+                                                     d_channel, tol, per, scale);
                 tot->n_points += k.n_points;
                 /* The rejected estimate is discarded, but its exact ownership work still happened. Preserve only
                  * the work counters here; aim_ray_accum_add below remains reserved for accepted physical values. */
@@ -2258,6 +2306,9 @@ static void aim_ray_radial_channels(const aim_basin_field *fd, const aim_ray_tol
                 work[sp++] = left;
                 continue;
             }
+            if (fd->channels->panel_progress)
+                aim_basin_channel_panel_progress(fd, workspace, p.depth, good ? 1 : 2, dN, share_N * scale,
+                                                 d_channel, tol, per, scale);
             k.err_N = dN;
             for (int32_t ch = 0; ch < fd->channels->n_channels; ++ch) k.err_channel[ch] = d_channel[ch];
             k.n_unconverged = good ? 0 : 1;
@@ -2793,7 +2844,6 @@ static void aim_cub_set_frame(aim_cub *c)
 
 static void aim_line_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
 {
-    (void)tid;
     aim_line_job *lj = (aim_line_job *)arg;
     int32_t line_npanel = (lj->c->fd->line_npanel > 0) ? lj->c->fd->line_npanel : AIM_LINE_NPANEL;
     if (line_npanel < 8) line_npanel = 8;
@@ -2812,6 +2862,9 @@ static void aim_line_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
     if (worker_status == AIM_OK && lj->c->fd->channels && lj->c->fd->channels->workspace_create) {
         worker_status = lj->c->fd->channels->workspace_create(lj->c->fd->channels->shared, &channel_workspace);
     }
+    if (worker_status == AIM_OK && channel_workspace && lj->c->fd->channels &&
+        lj->c->fd->channels->workspace_worker_id)
+        lj->c->fd->channels->workspace_worker_id(lj->c->fd->channels->shared, channel_workspace, tid);
     {
 #ifdef _OPENMP
         if (lj->use_work_queue) end = lj->n_lines;

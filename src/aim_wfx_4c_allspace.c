@@ -45,6 +45,7 @@ AIM_INTERNAL void aim_4c_field_workspace_free(aim_4c_field_workspace *work)
     aim_4c_pair_transition_fields_free(&work->fields);
     free(work->source_scratch);
     free(work->kinetic_scratch);
+    free(work->regional_profile);
     memset(work, 0, sizeof(*work));
 }
 

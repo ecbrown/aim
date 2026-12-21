@@ -327,11 +327,21 @@ typedef struct aim_4c_field_plan {
     aim_int kinetic_scratch;
 } aim_4c_field_plan;
 
+typedef struct aim_4c_field_profile_workspace {
+    aim_basin_channel_work work;
+    int32_t worker_id;
+    int64_t panels_evaluated;
+    int64_t panels_accepted;
+    int64_t panels_unconverged;
+} aim_4c_field_profile_workspace;
+
 typedef struct aim_4c_field_workspace {
     const aim_4c_field_plan *plan;
     aim_4c_pair_transition_fields fields;
     double *source_scratch;
     double *kinetic_scratch;
+    /* Allocated only when regional progress output is explicitly enabled. */
+    aim_4c_field_profile_workspace *regional_profile;
 } aim_4c_field_workspace;
 
 /* Zero-initialize before first use. Share the plan, with a separate workspace for each worker. */

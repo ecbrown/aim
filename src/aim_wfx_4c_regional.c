@@ -9,6 +9,7 @@
 
 #include <float.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -32,7 +33,47 @@ typedef struct aim_4c_regional_sampler {
     double dipole_origin[3];
     int32_t project_dipole;
     double dipole_projector[9];
+    int32_t profile_enabled;
+    int32_t profile_worker_count;
+    int32_t region_row;
+    int32_t target;
+    int64_t profile_started_ns;
+    struct aim_4c_regional_profile_worker *profile_workers;
 } aim_4c_regional_sampler;
+
+typedef struct aim_4c_regional_profile_worker {
+    int64_t last_ns;
+    int32_t sidecar_failure_reported;
+} aim_4c_regional_profile_worker;
+
+static int32_t aim_4c_regional_profile_requested(void)
+{
+    /* Private diagnostics are silent unless a caller explicitly sets this exact environment value. */
+    const char *value = getenv("AIM_4C_REGIONAL_PROFILE");
+    return value && strcmp(value, "1") == 0;
+}
+
+static void aim_4c_regional_profile_stage(
+    int32_t enabled, int64_t started_ns, int64_t *stage_ns, const char *stage,
+    int32_t status, int32_t region, int32_t target, int32_t origin)
+{
+    if (!enabled || !stage_ns || !stage) return;
+    const int64_t now = aim_sym_now_ns();
+    if (now <= 0) return;
+    const double total_s = started_ns > 0 && now >= started_ns
+        ? (double)(now - started_ns) * 1e-9 : 0.0;
+    const double stage_s = *stage_ns > 0 && now >= *stage_ns
+        ? (double)(now - *stage_ns) * 1e-9 : 0.0;
+    *stage_ns = now;
+    fprintf(stderr,
+        "aim-4c-regional-profile stage=%s status=%d total_s=%.6f stage_s=%.6f region=%d owner=%d origin=%d\n",
+        stage, (int)status, total_s, stage_s, (int)region, (int)target, (int)origin);
+}
+
+static void aim_4c_regional_work_increment(int64_t *value)
+{
+    if (value && *value >= 0 && *value < INT64_MAX) ++*value;
+}
 
 static void aim_4c_regional_log_density(
     const void *user, const double xyz[3], double *scratch, double *log_density, double grad[3])
@@ -72,6 +113,10 @@ static int32_t aim_4c_regional_workspace_create(const void *shared, void **out)
         free(work);
         return rc;
     }
+    if (sampler->profile_enabled && sampler->profile_workers) {
+        work->regional_profile = (aim_4c_field_profile_workspace *)calloc(1, sizeof(*work->regional_profile));
+        if (work->regional_profile) work->regional_profile->worker_id = -1;
+    }
     *out = work;
     return AIM_OK;
 }
@@ -82,6 +127,117 @@ static void aim_4c_regional_workspace_destroy(const void *shared, void *workspac
     aim_4c_field_workspace *work = (aim_4c_field_workspace *)workspace;
     aim_4c_field_workspace_free(work);
     free(work);
+}
+
+static void aim_4c_regional_workspace_work(
+    const void *shared, const void *workspace_ptr, aim_basin_channel_work *work_out)
+{
+    (void)shared;
+    const aim_4c_field_workspace *work = (const aim_4c_field_workspace *)workspace_ptr;
+    if (!work_out) return;
+    if (work && work->regional_profile) *work_out = work->regional_profile->work;
+    else memset(work_out, 0, sizeof(*work_out));
+}
+
+static void aim_4c_regional_workspace_worker_id(const void *shared, void *workspace, int32_t worker_id)
+{
+    const aim_4c_regional_sampler *sampler = (const aim_4c_regional_sampler *)shared;
+    aim_4c_field_workspace *work = (aim_4c_field_workspace *)workspace;
+    if (!sampler || !work) return;
+    if (work->regional_profile) {
+        work->regional_profile->worker_id = worker_id;
+        return;
+    }
+    if (worker_id < 0 || worker_id >= sampler->profile_worker_count || !sampler->profile_workers) return;
+    aim_4c_regional_profile_worker *profile_worker = &sampler->profile_workers[worker_id];
+    if (!profile_worker->sidecar_failure_reported) {
+        profile_worker->sidecar_failure_reported = 1;
+        fprintf(stderr,
+            "aim-4c-regional-profile stage=worker-counters status=disabled region=%d owner=%d origin=%d "
+            "worker=%d reason=workspace-sidecar-allocation\n",
+            (int)sampler->region_row, (int)sampler->target,
+            (int)sampler->origin_rows[sampler->origin_slot], (int)worker_id);
+    }
+}
+
+static int32_t aim_4c_regional_profile_due(
+    const aim_4c_regional_sampler *sampler, aim_4c_field_workspace *work, double *elapsed_s)
+{
+    if (!sampler || !sampler->profile_enabled || !work || !work->regional_profile || !elapsed_s ||
+        !sampler->profile_workers || work->regional_profile->worker_id < 0 ||
+        work->regional_profile->worker_id >= sampler->profile_worker_count) return 0;
+    /* Each executor tid owns one cadence slot; no worker writes another worker's slot. */
+    aim_4c_regional_profile_worker *profile_worker =
+        &sampler->profile_workers[work->regional_profile->worker_id];
+    const int64_t now = aim_sym_now_ns();
+    if (now <= 0 || profile_worker->last_ns <= 0 || now < profile_worker->last_ns ||
+        now - profile_worker->last_ns < 5000000000LL) return 0;
+    profile_worker->last_ns = now;
+    *elapsed_s = sampler->profile_started_ns > 0 && now >= sampler->profile_started_ns
+        ? (double)(now - sampler->profile_started_ns) * 1e-9 : 0.0;
+    return 1;
+}
+
+static void aim_4c_regional_panel_progress(
+    const void *shared, void *workspace_ptr, int32_t target, int32_t panel_depth,
+    int32_t disposition, double density_error, double density_budget,
+    const double *channel_errors, const double *channel_budgets)
+{
+    const aim_4c_regional_sampler *sampler = (const aim_4c_regional_sampler *)shared;
+    aim_4c_field_workspace *work = (aim_4c_field_workspace *)workspace_ptr;
+    if (!sampler || !work || !work->regional_profile) return;
+    aim_4c_field_profile_workspace *profile = work->regional_profile;
+    if (profile->panels_evaluated < INT64_MAX) ++profile->panels_evaluated;
+    if (disposition == 1 && profile->panels_accepted < INT64_MAX) ++profile->panels_accepted;
+    if (disposition == 2 && profile->panels_unconverged < INT64_MAX) ++profile->panels_unconverged;
+    double elapsed_s = 0.0;
+    if (!aim_4c_regional_profile_due(sampler, work, &elapsed_s)) return;
+    const char *kind = disposition == 0 ? "split" : disposition == 1 ? "accepted" : "unconverged";
+    fprintf(stderr,
+        "aim-4c-regional-profile stage=radial-panel region=%d owner=%d origin=%d worker=%d elapsed_s=%.6f "
+        "batch_channel_calls=%lld batch_density_field_points=%lld batch_bie_field_points=%lld "
+        "batch_panels[e/a/u]=%lld/%lld/%lld "
+        "disposition=%s depth=%d Nerr=%.4g/%.4g "
+        "channels[T=%.4g/%.4g,Vne_ep=%.4g/%.4g,Vne_field=%.4g/%.4g,"
+        "C_ep=%.4g/%.4g,C_vol=%.4g/%.4g,G_ep=%.4g/%.4g,G_vol=%.4g/%.4g,"
+        "R_ep=%.4g/%.4g,R_vol=%.4g/%.4g,B_ep=%.4g/%.4g,B_vol=%.4g/%.4g,"
+        "Vnn=%.4g/%.4g,Dx=%.4g/%.4g,Dy=%.4g/%.4g,Dz=%.4g/%.4g]\n",
+        (int)sampler->region_row, (int)target, (int)sampler->origin_rows[sampler->origin_slot],
+        (int)profile->worker_id, elapsed_s,
+        (long long)profile->work.n_point_samples,
+        (long long)profile->work.n_density_evaluations,
+        (long long)profile->work.n_bie_evaluations,
+        (long long)profile->panels_evaluated,
+        (long long)profile->panels_accepted,
+        (long long)profile->panels_unconverged,
+        kind, (int)panel_depth, density_error, density_budget,
+        channel_errors[0], channel_budgets[0], channel_errors[1], channel_budgets[1],
+        channel_errors[2], channel_budgets[2], channel_errors[3], channel_budgets[3],
+        channel_errors[4], channel_budgets[4], channel_errors[5], channel_budgets[5],
+        channel_errors[6], channel_budgets[6], channel_errors[7], channel_budgets[7],
+        channel_errors[8], channel_budgets[8], channel_errors[9], channel_budgets[9],
+        channel_errors[10], channel_budgets[10], channel_errors[11], channel_budgets[11],
+        channel_errors[12], channel_budgets[12], channel_errors[13], channel_budgets[13],
+        channel_errors[14], channel_budgets[14]);
+}
+
+static void aim_4c_regional_profile_cubature(
+    int32_t enabled, int64_t started_ns, int32_t status, int32_t region, int32_t target, int32_t origin,
+    const aim_basin_report *report, const aim_ray_accum *part)
+{
+    if (!enabled || !report || !part) return;
+    const int64_t now = aim_sym_now_ns();
+    const double elapsed_s = started_ns > 0 && now >= started_ns
+        ? (double)(now - started_ns) * 1e-9 : 0.0;
+    char line[3072];
+    int wrote = snprintf(line, sizeof(line),
+        "aim-4c-regional-profile stage=origin-cubature status=%d region=%d owner=%d origin=%d "
+        "elapsed_s=%.6f points=%lld radial_unconverged=%d radial_error_N=%.4g angular_error_N=%.4g "
+        "report_unconverged_panels=%d\n",
+        (int)status, (int)region, (int)target, (int)origin, elapsed_s,
+        (long long)report->n_points, (int)part->n_unconverged,
+        report->radial_error_N, report->angular_error_N, (int)report->n_unconverged_panels);
+    if (wrote >= 0 && (size_t)wrote < sizeof(line)) (void)fputs(line, stderr);
 }
 
 /* A basin can hold more than one point nucleus. Use a smooth partition of
@@ -130,11 +286,35 @@ static int32_t aim_4c_regional_sample(
     if (weight == 0.0) {
         *rho = 0.0;
         memset(channels, 0, AIM_4C_REGIONAL_CHANNELS * sizeof(*channels));
+        if (sampler->profile_enabled)
+            if (work->regional_profile)
+                aim_4c_regional_work_increment(&work->regional_profile->work.n_point_samples);
         return AIM_OK;
     }
     double point[AIM_4C_ALLSPACE_N_VALUES], nn;
     const int32_t rc = aim_4c_field_point(sampler->plan, work, xyz, point, &nn);
     if (rc != AIM_OK) return rc;
+    if (sampler->profile_enabled) {
+        if (work->regional_profile) {
+            aim_4c_regional_work_increment(&work->regional_profile->work.n_point_samples);
+            aim_4c_regional_work_increment(&work->regional_profile->work.n_density_evaluations);
+            aim_4c_regional_work_increment(&work->regional_profile->work.n_bie_evaluations);
+        }
+        double elapsed_s = 0.0;
+        if (aim_4c_regional_profile_due(sampler, work, &elapsed_s))
+            fprintf(stderr,
+                "aim-4c-regional-profile stage=field-sample region=%d owner=%d origin=%d worker=%d "
+                "elapsed_s=%.6f batch_channel_calls=%lld batch_density_field_points=%lld "
+                "batch_bie_field_points=%lld batch_panels[e/a/u]=%lld/%lld/%lld\n",
+                (int)sampler->region_row, (int)sampler->target,
+                (int)sampler->origin_rows[sampler->origin_slot], (int)work->regional_profile->worker_id,
+                elapsed_s, (long long)work->regional_profile->work.n_point_samples,
+                (long long)work->regional_profile->work.n_density_evaluations,
+                (long long)work->regional_profile->work.n_bie_evaluations,
+                (long long)work->regional_profile->panels_evaluated,
+                (long long)work->regional_profile->panels_accepted,
+                (long long)work->regional_profile->panels_unconverged);
+    }
     *rho = weight * point[AIM_4C_ALLSPACE_N];
     for (int32_t k = 1; k < AIM_4C_ALLSPACE_N_VALUES; ++k)
         channels[k - 1] = weight * point[k];
@@ -598,13 +778,35 @@ static void aim_4c_regional_set_atom(
 static int32_t aim_4c_regional_integrate_one(
     aim_ctx *ctx, const aim_4c_field_plan *plan, const aim_basin_field *ownership,
     const aim_sym_group *group, double unit, int32_t target, uint32_t operator_flag, double population_tolerance,
-    double energy_tolerance, int64_t max_rays, aim_4c_regional_field_result *result, int32_t row)
+    double energy_tolerance, int64_t max_rays, aim_4c_regional_field_result *result, int32_t row,
+    int32_t profile_enabled, int64_t profile_started_ns)
 {
     aim_h5_4c_adaptive_region *region = &result->regions[row];
     aim_atom_result *atom = &result->atoms[row];
     aim_4c_regional_sampler sampler = {0};
     sampler.plan = plan;
     sampler.atoms = result->atoms;
+    sampler.profile_enabled = profile_enabled;
+    sampler.region_row = row;
+    sampler.target = target;
+    sampler.profile_started_ns = profile_started_ns;
+    if (profile_enabled) {
+        sampler.profile_worker_count = aim_ctx_num_threads(ctx);
+        if (sampler.profile_worker_count < 1) sampler.profile_worker_count = 1;
+        if ((size_t)sampler.profile_worker_count <= SIZE_MAX / sizeof(*sampler.profile_workers)) {
+            sampler.profile_workers =
+                (aim_4c_regional_profile_worker *)calloc((size_t)sampler.profile_worker_count,
+                                                          sizeof(*sampler.profile_workers));
+        }
+        if (sampler.profile_workers) {
+            for (int32_t i = 0; i < sampler.profile_worker_count; ++i)
+                sampler.profile_workers[i].last_ns = profile_started_ns;
+        } else {
+            sampler.profile_worker_count = 0;
+            fprintf(stderr,
+                "aim-4c-regional-profile stage=panel-cadence status=disabled reason=worker-clock-allocation\n");
+        }
+    }
     memcpy(sampler.dipole_origin, atom->center, sizeof(sampler.dipole_origin));
 
     aim_basin_channel_field channels = {0};
@@ -613,6 +815,11 @@ static int32_t aim_4c_regional_integrate_one(
     channels.workspace_create = aim_4c_regional_workspace_create;
     channels.workspace_destroy = aim_4c_regional_workspace_destroy;
     channels.sample = aim_4c_regional_sample;
+    if (profile_enabled) {
+        channels.workspace_worker_id = aim_4c_regional_workspace_worker_id;
+        channels.workspace_work = aim_4c_regional_workspace_work;
+        channels.panel_progress = aim_4c_regional_panel_progress;
+    }
 
     aim_basin_field field = *ownership;
     field.target = target;
@@ -640,7 +847,10 @@ static int32_t aim_4c_regional_integrate_one(
         tolerance.channel_abs[AIM_4C_REGIONAL_DIPOLE_X + q] = population_tolerance * extent;
 
     int32_t *origins = (int32_t *)malloc((size_t)result->n_rows * sizeof(*origins));
-    if (!origins) return AIM_ERR_NOMEM;
+    if (!origins) {
+        free(sampler.profile_workers);
+        return AIM_ERR_NOMEM;
+    }
     origins[0] = row;
     int32_t n_origins = 1;
     for (int32_t i = 0; i < result->n_rows; ++i) {
@@ -661,6 +871,9 @@ static int32_t aim_4c_regional_integrate_one(
     total.n_channels = AIM_4C_REGIONAL_CHANNELS;
     report.converged = 1;
     int32_t rc = AIM_OK;
+    int64_t profile_stage_ns = profile_enabled ? aim_sym_now_ns() : 0;
+    aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
+                                  "owner-start", AIM_OK, row, target, -1);
     /* Each quadrature is over the same exact basin with its partition weight.
      * The per-origin errors share the region budget and are added absolutely. */
     for (int32_t i = 0; i < n_origins; ++i) {
@@ -668,14 +881,25 @@ static int32_t aim_4c_regional_integrate_one(
         const aim_atom_result *ray_origin = &result->atoms[origins[i]];
         memcpy(field.origin, ray_origin->center, sizeof(field.origin));
         field.origin_Z = ray_origin->atom_index >= 0 ? plan->density->atomic_Z[ray_origin->atom_index] : 0.0;
+        aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
+                                      "origin-fold-begin", AIM_OK, row, target, origins[i]);
         const int32_t fold = aim_4c_regional_prepare_fold(group, &field, &sampler, &channels);
         aim_ray_accum part = {0};
         aim_basin_report measured = {0};
+        aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
+                                      "origin-fold-ready", AIM_OK, row, target, origins[i]);
+        aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
+                                      "origin-start", AIM_OK, row, target, origins[i]);
         aim_basin_view *view = unit < 1.0 ? aim_basin_view_create(&field, unit) : NULL;
         if (unit < 1.0 && !view) { rc = AIM_ERR_NOMEM; break; }
         const aim_basin_field *scaled = view ? aim_basin_view_field(view) : &field;
         rc = aim_basin_cubature(ctx, scaled, &part_tolerance, max_rays / n_origins, &part, &measured);
         aim_basin_view_destroy(view);
+        const int32_t profile_rc = rc != AIM_OK ? rc : measured.converged ? AIM_OK : AIM_ERR_CONVERGE;
+        aim_4c_regional_profile_cubature(profile_enabled, profile_started_ns, profile_rc, row, target,
+                                         origins[i], &measured, &part);
+        aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
+                                      "origin-done", profile_rc, row, target, origins[i]);
         if (rc != AIM_OK) break;
         if (!measured.converged || part.n_unresolved_nodes || part.n_unresolved_rays || part.n_unlisted_max_nodes ||
             part.n_coordinate_limit_events || part.n_channels != AIM_4C_REGIONAL_CHANNELS) {
@@ -715,8 +939,17 @@ static int32_t aim_4c_regional_integrate_one(
         }
     }
     free(origins);
-    if (rc != AIM_OK) return rc;
-    if (total.n_channels != AIM_4C_REGIONAL_CHANNELS) return AIM_ERR_CONVERGE;
+    free(sampler.profile_workers);
+    if (rc != AIM_OK) {
+        aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
+                                      "owner-failed", rc, row, target, -1);
+        return rc;
+    }
+    if (total.n_channels != AIM_4C_REGIONAL_CHANNELS) {
+        aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
+                                      "owner-channel-mismatch", AIM_ERR_CONVERGE, row, target, -1);
+        return AIM_ERR_CONVERGE;
+    }
     const int32_t radial = AIM_H5_4C_FIELD_ESTIMATE_RADIAL;
     const int32_t angular = AIM_H5_4C_FIELD_ESTIMATE_ANGULAR;
     region->field.value[AIM_H5_4C_FIELD_N] = total.N;
@@ -767,6 +1000,8 @@ static int32_t aim_4c_regional_integrate_one(
     region->convergence_status = converged ? AIM_H5_4C_FIELD_REGION_CONVERGED : AIM_H5_4C_FIELD_REGION_UNCONVERGED;
 
     aim_4c_regional_set_atom(atom, &region->field);
+    aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
+                                  "owner-done", converged ? AIM_OK : AIM_ERR_CONVERGE, row, target, -1);
     /* The legacy isodensity volume threshold cannot be taken on weighted
      * densities. It remains unavailable for a multi-origin region. */
     atom->volume = n_origins == 1 ? total.vol : NAN;
@@ -871,6 +1106,11 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
         search->n_written != search->n_found || search->n_degenerate || search->n_local_test_failed ||
         (search->status_flags & ~AIM_CPS_BELOW_FLOOR_ZEROS)) return AIM_ERR_CONVERGE;
 
+    const int32_t profile_enabled = aim_4c_regional_profile_requested();
+    const int64_t profile_started_ns = profile_enabled ? aim_sym_now_ns() : 0;
+    int64_t profile_stage_ns = profile_started_ns;
+    aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
+                                  "begin", AIM_OK, -1, -1, -1);
     aim_4c_field_plan plan = {0};
     aim_4c_field_workspace symmetry_workspace = {0};
     aim_sym_group group = {0};
@@ -878,7 +1118,11 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
     double *attr_xyz = NULL, *cap = NULL;
     int32_t *rows = NULL, *rep = NULL, *operations = NULL;
     int32_t rc = aim_4c_field_plan_init(&plan, density);
+    aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
+                                  "plan-ready", rc, -1, -1, -1);
     if (rc != AIM_OK) goto done;
+    aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
+                                  "attractors-begin", AIM_OK, -1, -1, -1);
     attr_xyz = (double *)malloc(3u * (size_t)nattr * sizeof(double));
     cap = (double *)malloc((size_t)nattr * sizeof(double));
     rows = (int32_t *)malloc((size_t)nattr * sizeof(int32_t));
@@ -889,6 +1133,8 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
         goto done;
     }
     rc = aim_4c_regional_attractors(cps, search, attr_xyz, cap);
+    aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
+                                  "attractors-ready", rc, -1, -1, -1);
     if (rc != AIM_OK) goto done;
 
     aim_basin_field field = {0};
@@ -905,21 +1151,33 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
     field.unit = 1.0;
     aim_4c_regional_field_params(ctx, &field);
     const double unit = aim_4c_regional_length_unit(&field);
+    aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
+                                  "capture-begin", AIM_OK, -1, -1, -1);
     rc = aim_4c_regional_fit_capture(&field, cap, unit);
     if (rc != 0) {
+        aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
+                                      "capture-failed", rc, -1, -1, -1);
         if (rc > 0) {
             aim_error_detail_set("four-component capture-ball verification failed for %d attractors", (int)rc);
             rc = AIM_ERR_CONVERGE;
         }
         goto done;
     }
+    aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
+                                  "capture-verified", AIM_OK, -1, -1, -1);
+    aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
+                                  "rows-begin", AIM_OK, -1, -1, -1);
     rc = aim_4c_regional_rows(&plan, &field, unit, result, rows);
+    aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
+                                  "rows-ready", rc, -1, -1, -1);
     if (rc != AIM_OK) goto done;
     for (int32_t k = 0; k < nattr; ++k) {
         rep[k] = k;
         operations[k] = -1;
     }
 
+    aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
+                                  "symmetry-begin", AIM_OK, -1, -1, -1);
     const aim_sym_state *state = aim_sym_state_installed(ctx);
     if (aim_sym_mode(ctx) == AIM_SYM_MODE_AUTO && state && state->kind == AIM_SYM_KIND_4C &&
         state->object == density && state->certificate_kind == AIM_SYM_CERT_ORBITAL &&
@@ -959,11 +1217,14 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
         aim_sym_state_note_text(ctx, "4c canonical adaptive fields",
             "Independent basin cubature because the occupied-space certificate did not meet the field reuse tolerance");
     }
+    aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
+                                  "symmetry-ready", AIM_OK, -1, -1, -1);
     /* Budget all physical regions, including correlated symmetry copies. */
     for (int32_t k = 0; k < nattr; ++k) {
         if (rep[k] != k) continue;
         rc = aim_4c_regional_integrate_one(ctx, &plan, &field, &group, unit, k, operator_flag, population_tolerance / nattr,
-                                          energy_tolerance / nattr, max_rays, result, rows[k]);
+                                          energy_tolerance / nattr, max_rays, result, rows[k],
+                                          profile_enabled, profile_started_ns);
         if (rc != AIM_OK) goto done;
     }
     for (int32_t k = 0; k < nattr; ++k) {
@@ -983,6 +1244,8 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
         aim_4c_regional_copy(result, rows[rep[k]], rows[k], op, original);
     }
     rc = aim_4c_regional_sum(density, result, population_tolerance, energy_tolerance, operator_flag);
+    aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
+                                  "sum-check", rc, -1, -1, -1);
     if (rc == AIM_OK && result->n_folded_origins > 0) {
         char report[160];
         (void)snprintf(report, sizeof(report), "Certified finite site-stabilizer sectors for %d ray origins, maximum fold %d",
@@ -990,6 +1253,8 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
         aim_sym_state_note_text(ctx, "4c canonical angular symmetry", report);
     }
 done:
+    aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
+                                  "done", rc, -1, -1, -1);
     aim_4c_field_workspace_free(&symmetry_workspace);
     aim_sym_orbits_free(&orbits);
     aim_sym_group_free(&group);

@@ -945,17 +945,19 @@ typedef struct aim_basin_channel_work {
     int64_t n_bie_evaluations;     /* analytic punctured-Maxwell point evaluations made by the callback */
 } aim_basin_channel_work;
 
-/* Optional vector-valued field integral layered on the ray basin cubature. `shared` is immutable for the duration of
- * the cubature call. Each ray worker creates one private workspace and reuses it for all point evaluations assigned to
- * that worker. The callback returns pointwise channels and electron density separately; it must return finite values in
- * the units used by `aim_basin_field`. Ownership always uses the independent exact log_density callback. A caller may
- * request finite axial azimuth folding only with a certified stabilizer, an orthonormal adapted ray frame, and channels
- * already averaged over that stabilizer. */
+/* Optional vector-valued field integral layered on the ray basin cubature. `shared` must remain valid for the duration
+ * of the cubature call; callbacks may read it concurrently. Each ray worker creates one private workspace and reuses it
+ * for point evaluations assigned to that worker. Mutable callback state belongs in that workspace or in disjoint,
+ * worker-indexed slots. The sample callback returns pointwise channels and electron density separately; it must return
+ * finite values in the units used by `aim_basin_field`. Ownership always uses the independent exact log_density callback.
+ * A caller may request finite axial azimuth folding only with a certified stabilizer, an orthonormal adapted ray frame,
+ * and channels already averaged over that stabilizer. */
 typedef struct aim_basin_channel_field {
     const void *shared;
     int32_t n_channels;
     int32_t (*workspace_create)(const void *shared, void **workspace_out);
     void (*workspace_destroy)(const void *shared, void *workspace);
+    void (*workspace_worker_id)(const void *shared, void *workspace, int32_t worker_id);
     int32_t (*sample)(const void *shared, void *workspace, const double x[3],
                       double channel_values[AIM_BASIN_MAX_CHANNELS], double *rho_out);
     /* Optional all-owner mode: owner is the exact basin attractor for x, or -1 at a stationary boundary. A callback
@@ -963,6 +965,11 @@ typedef struct aim_basin_channel_field {
     int32_t (*sample_owner)(const void *shared, void *workspace, int32_t owner,
                             const double x[3], double channel_values[AIM_BASIN_MAX_CHANNELS], double *rho_out);
     void (*workspace_work)(const void *shared, const void *workspace, aim_basin_channel_work *work_out);
+    /* Optional private diagnostic hook after a radial panel is evaluated. It may run on several workers and must not
+     * affect the panel decision. `disposition` is 0 for split, 1 for accepted, and 2 for terminal but unconverged. */
+    void (*panel_progress)(const void *shared, void *workspace, int32_t target, int32_t panel_depth,
+                           int32_t disposition, double density_error, double density_budget,
+                           const double *channel_errors, const double *channel_budgets);
     int32_t phi_fold; /* 0 or 1: full sphere; >1: certified finite axial sectors */
     int32_t symmetry_certified; /* field, ray origin, owners, and output-row permutation share this stabilizer */
     int32_t channels_invariant; /* ordinary sample returns each channel already averaged over the stabilizer */
