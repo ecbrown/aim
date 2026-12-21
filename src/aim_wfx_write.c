@@ -7733,6 +7733,13 @@ static double aim_scf_uhf_projector_defect(
     return defect;
 }
 
+static int32_t aim_scf_uhf_newton(
+    aim_ctx *ctx, const aim_ints *ints, const aim_ints_sym *sym, aim_scf_sym_report *symrep,
+    int32_t nao, int32_t n_alpha, int32_t n_beta, const double *S, const double *H,
+    const double *C_alpha_seed, const double *C_beta_seed, int preserve_seed_identity,
+    double *C_alpha_out, double *C_beta_out, int32_t *m_out, double *energy_out,
+    int *initial_stationary_out, aim_uhf_solve_report *report);
+
 static aim_wfn *aim_wfn_run_uhf_core(
     aim_ctx *ctx, const aim_wfn *seed, int32_t n_alpha, int32_t n_beta, int preserve_seed_identity,
     aim_uhf_solve_report *report)
