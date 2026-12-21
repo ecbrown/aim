@@ -185,17 +185,20 @@ done:
 static int test_ih_double_group_catalog(void)
 {
     int result = 1;
+    const char *stage = "icosahedral spatial group";
     aim_sym_group spatial;
     aim_sym_double_group group;
     aim_sym_rep *rep = NULL;
     memset(&spatial, 0, sizeof(spatial));
     memset(&group, 0, sizeof(group));
     if (make_ih(&spatial) != 0) goto done;
+    stage = "double-group construction and central multiplication";
     if (aim_sym_double_group_build(&spatial, &group) != AIM_OK ||
         group.n_spatial != 120 || group.n_elements != 240 || group.central_element != 1 ||
         group.product[(size_t)group.central_element * (size_t)group.n_elements +
                       (size_t)group.central_element] != 0) goto done;
 
+    stage = "central element matrix";
     double central_re[16], central_im[16];
     if (aim_sym_double_group_matrix(&group, group.central_element, central_re, central_im) != AIM_OK)
         goto done;
@@ -205,6 +208,7 @@ static int test_ih_double_group_catalog(void)
             if (fabs(central_re[k] + (row == col ? 1.0 : 0.0)) > 1e-12 ||
                 fabs(central_im[k]) > 1e-12) goto done;
         }
+    stage = "central sheet products and matrices";
     for (int32_t element = 0; element < group.n_elements; ++element) {
         const int32_t partner = group.product[(size_t)element * (size_t)group.n_elements +
                                                 (size_t)group.central_element];
@@ -218,6 +222,7 @@ static int test_ih_double_group_catalog(void)
                      group.matrix_im[(size_t)element * 16u + k]) > 1e-12) goto done;
     }
 
+    stage = "occupied determinant actions";
     const int32_t large_pair[2] = {0, 1}, small_pair[2] = {2, 3};
     for (int32_t element = 0; element < group.n_elements; ++element) {
         const double *matrix_re = group.matrix_re + (size_t)element * 16u;
@@ -231,10 +236,12 @@ static int test_ih_double_group_catalog(void)
             fabs(phase_re - 1.0) > 1e-10 || fabs(phase_im) > 1e-10 || residual > 1e-10) goto done;
     }
 
+    stage = "real irrep construction and count";
     if (aim_sym_double_group_real_irreps(&group, 1e-9, &rep) != AIM_OK || !rep ||
         aim_sym_rep_n_irrep(rep) != 18) goto done;
     double total_regular_coverage = 0.0, positive_sheet_coverage = 0.0, negative_sheet_coverage = 0.0;
     int32_t quaternionic_count = 0;
+    stage = "irrep dimensions, Schur types, and central characters";
     for (int32_t irrep = 0; irrep < aim_sym_rep_n_irrep(rep); ++irrep) {
         const int32_t dimension = aim_sym_rep_irrep_dim(rep, irrep);
         const int32_t schur = aim_sym_rep_irrep_schur_dim(rep, irrep);
@@ -251,11 +258,13 @@ static int test_ih_double_group_catalog(void)
         else negative_sheet_coverage += contribution;
         if (schur == 4) ++quaternionic_count;
     }
+    stage = "regular and central sheet coverage";
     if (fabs(total_regular_coverage - 240.0) > 1e-8 ||
         fabs(positive_sheet_coverage - 120.0) > 1e-8 ||
         fabs(negative_sheet_coverage - 120.0) > 1e-8 || quaternionic_count == 0) goto done;
     result = 0;
 done:
+    if (result != 0) fprintf(stderr, "Ih double-group diagnostic: failed at %s\n", stage);
     aim_sym_rep_destroy(rep);
     aim_sym_double_group_destroy(&group);
     aim_sym_group_free(&spatial);
