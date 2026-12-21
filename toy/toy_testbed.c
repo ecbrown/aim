@@ -197,7 +197,7 @@ static void integrate(bed *B, const qtoy_model *md, const opts *o, run *r)
         fd.n_mirror = o->n_mirror;
         fd.mirror_normals = o->mirror_normals;
         fd.mirror_point = o->mirror_point;
-        aim_ray_tol tol = {o->tol, o->tol < 1e-5 ? o->tol : 1e-5, 3e-3};
+        aim_ray_tol tol = {.N = o->tol, .L = o->tol < 1e-5 ? o->tol : 1e-5, .E = 3e-3};
         aim_ray_accum tot;
         aim_basin_report rep;
         memset(&rep, 0, sizeof(rep));
