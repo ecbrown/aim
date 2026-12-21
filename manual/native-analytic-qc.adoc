@@ -280,6 +280,8 @@ m(s)=\mathcal E+g^T s+\frac12 s^T Hs.
 
 The trust-region subproblem seeks a bounded latexmath:[s] with positive predicted decrease. The matrix-free inner solver asks only for HVPs. If its iteration cap leaves a finite bounded step with a validated positive model decrease, that step is only a candidate. The code retracts it, recomputes the actual Hamiltonian energy and projected gradient at the trial, and commits only if the actual decrease and trust ratio pass. Failed trials roll back and shrink the trust radius.
 
+The single-root minimizer preconditions the inner equations with a positive diagonal metric assembled from the absolute diagonal of the exact reduced Hessian. A relative machine-precision floor prevents division by zero or near-zero entries. The metric stays fixed during each current state's trust-region backtracks and is rebuilt after an accepted change of state. The solver still uses the original quadratic model and Euclidean trust radius. Its curvature products and actual-energy checks retain the original operator.
+
 [sidebar]
 .Mathematical help — predicted decrease and the trust ratio
 ****
@@ -317,7 +319,7 @@ For a selected excited root or a stationary state-average target, a decrease in 
 
 When the projected gradient is below tolerance, the driver invokes a stationary-point validator. That check recomputes the current Hamiltonian and verifies root residuals, spin, symmetry, and metric constraints. A small gradient says “stationary”; it does not by itself say “minimum.” A separate Hessian inertia test is needed for that conclusion.
 
-In the native scalar GASSCF solver, a single lowest-root minimization forms the complete projected Hessian and checks its symmetry and full eigenspectrum only when the projected tangent rank is at most 128. A larger tangent refuses the minimum claim. State-average and excited-root calculations use the stationary-root contract; they are not relabelled as minima.
+In the native scalar GASSCF solver, a single lowest-root minimization forms the complete projected Hessian and checks its symmetry and full eigenspectrum for projected tangent rank at most 512, with a 64 MiB bound on the certificate's own dense work arrays. One exact Hessian-vector product per independent tangent direction provides the matrix. If the rank or array bound is exceeded, the solver reports that it cannot establish a minimum. State-average and excited-root calculations use the stationary-root contract.
 
 The complete-spectrum check avoids claiming stability from the diagonal entries alone. A Hessian can have positive diagonal elements and still have a negative eigenvalue from coupling between directions. The full-spectrum test checks the actual projected operator and its symmetry.
 
