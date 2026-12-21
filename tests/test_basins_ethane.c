@@ -5,9 +5,33 @@
  * SPDX-License-Identifier: MIT
  */
 #include "aim.h"
+#include "aim_test_threads.h"
 
 #include <math.h>
 #include <stdio.h>
+
+static int32_t ethane_outer_workers(int32_t task_count)
+{
+    const int32_t workers = AIM_TEST_THREAD_COUNT;
+    return workers < task_count ? workers : task_count;
+}
+
+static void ethane_ray_jobs(const aim_wfn *wfn, const double dir[2][3],
+                            double out[2][11], int32_t status[2])
+{
+    /* Each public ray call uses the shared WFN read-only and builds its own
+     * field, scratch, and accumulator; only indexed result slots are shared. */
+    const int32_t workers = ethane_outer_workers(2);
+    int32_t ray;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(workers)
+#else
+    (void)workers;
+#endif
+    for (ray = 0; ray < 2; ++ray) {
+        status[ray] = aim_ray_basin_integrals(wfn, 0, dir[ray], 5e-5, 3e-3, 0, out[ray]);
+    }
+}
 
 int main(void)
 {
@@ -20,17 +44,19 @@ int main(void)
         static const double n_ray[2] = {0.616753, 0.512298};
         char path[1024];
         int32_t fmt = 0, rep = 0, st = 0;
-        double oerr = 1.0, out[11];
+        double oerr = 1.0, out[2][11] = {{0.0}};
+        int32_t status[2] = {AIM_ERR_CONVERGE, AIM_ERR_CONVERGE};
         snprintf(path, sizeof(path), "%s/tests/data/ethane_pyscf.wfx", AIM_SOURCE_DIR);
         aim_wfn *w = aim_wfn_load_file(path, &fmt, &oerr, &rep, &st);
         if (!w) {
             fprintf(stderr, "FAIL: cannot load %s\n", path);
             return 1;
         }
+        ethane_ray_jobs(w, dir, out, status);
         for (int k = 0; k < 2; ++k) {
-            if (aim_ray_basin_integrals(w, 0, dir[k], 5e-5, 3e-3, 0, out) != AIM_OK ||
-                fabs(out[0] - n_ray[k]) > 2e-5) {
-                fprintf(stderr, "FAIL: ethane ray %d N=%.7f expected %.6f\n", k, out[0], n_ray[k]);
+            if (status[k] != AIM_OK || fabs(out[k][0] - n_ray[k]) > 2e-5) {
+                fprintf(stderr, "FAIL: ethane ray %d N=%.7f expected %.6f (status %d)\n",
+                        k, out[k][0], n_ray[k], (int)status[k]);
                 return 1;
             }
         }
