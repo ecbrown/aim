@@ -39,6 +39,13 @@
   .legend span::before { content:""; display:inline-block; width:.5rem; height:.5rem; border-radius:50%; background:var(--marker); margin-right:.28rem; }
   [hidden] { display:none !important; }
   @media(max-width:850px) { .views { grid-template-columns:1fr; } }
+  body[data-embed] main { max-width:none; padding:.6rem; }
+  body[data-embed] .top, body[data-embed] main > .small:first-of-type { display:none; }
+  body[data-embed] .views { display:block; margin:0; }
+  body[data-embed] article { padding:.65rem; }
+  body[data-embed] canvas { height:clamp(350px,64vw,430px); }
+  body[data-embed] article header h2 { font-size:1.4rem; }
+  body[data-embed="water"] #tetrahedrane, body[data-embed="tetrahedrane"] #water { display:none; }
 </style>
 </head>
 <body>
@@ -87,6 +94,8 @@
 </main>
 <script>
 "use strict";
+const embedMode = new URLSearchParams(location.search).get('embed');
+if (embedMode === 'water' || embedMode === 'tetrahedrane') document.body.dataset.embed = embedMode;
 const $ = id => document.getElementById(id);
 const colors = {'-3':'#ffb477','-1':'#7fdbff','1':'#ffcf70','3':'#eca8ff'};
 const titles = {'-3':'attractor','-1':'bond','1':'ring','3':'cage'};
@@ -285,7 +294,7 @@ async function start() {
   $('tetra-result').textContent=`${n.join(' / ')} attractor, bond, ring, cage points · ${tetra.separatrices.length} connecting gradient paths`;
   $('status').textContent='';drawWater();drawTetra();
   viewWater.introduce();viewTetra.introduce();
-  if(!matchMedia('(prefers-reduced-motion: reduce)').matches&&location.hash!=='#tetrahedrane') $('play').click();
+  if(!embedMode&&!matchMedia('(prefers-reduced-motion: reduce)').matches&&location.hash!=='#tetrahedrane') $('play').click();
 }
 start().catch(error=>{$('status').textContent='Could not load the molecular data. '+error.message;});
 </script>
