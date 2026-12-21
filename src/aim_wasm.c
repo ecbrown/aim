@@ -145,12 +145,17 @@ static int aim_wasm_sample_water_mirror(const aim_wfn *wfn, const struct aim_was
 
 static int aim_wasm_write_contour_segments(char **out, size_t *len, size_t *cap, const aim_scene *contours)
 {
+    int first = 1;
     for (int32_t i = 0; i < contours->n_lines; ++i) {
         const aim_scene_polyline *line = &contours->lines[i];
-        const double *points = contours->line_pts_xyz + 3 * line->pt_offset;
-        if (!aim_wasm_append(out, len, cap, "%s[%.9g,", i ? "," : "", line->level_val) ||
-            !aim_wasm_xyz(out, len, cap, points) || !aim_wasm_append(out, len, cap, ",") ||
-            !aim_wasm_xyz(out, len, cap, points + 3) || !aim_wasm_append(out, len, cap, "]")) return 0;
+        for (int32_t k = 1; k < line->n_pts; ++k) {
+            const double *p0 = contours->line_pts_xyz + 3 * (line->pt_offset + k - 1);
+            const double *p1 = contours->line_pts_xyz + 3 * (line->pt_offset + k);
+            if (!aim_wasm_append(out, len, cap, "%s[%.9g,", first ? "" : ",", line->level_val) ||
+                !aim_wasm_xyz(out, len, cap, p0) || !aim_wasm_append(out, len, cap, ",") ||
+                !aim_wasm_xyz(out, len, cap, p1) || !aim_wasm_append(out, len, cap, "]")) return 0;
+            first = 0;
+        }
     }
     return 1;
 }
