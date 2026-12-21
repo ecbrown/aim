@@ -35,6 +35,19 @@
  * spaces used by normal GAS controls. Larger spaces remain matrix-free. */
 enum { AIM_GASSCF_CI_DENSE_DETERMINANT_LIMIT = 512 };
 
+static double aim_gas_ensemble_ci_dot_local(int32_t n, const double *a, const double *b)
+{
+    long double sum = 0.0L;
+    long double correction = 0.0L;
+    for (int32_t i = 0; i < n; ++i) {
+        const long double term = (long double)a[i] * (long double)b[i] - correction;
+        const long double next = sum + term;
+        correction = (next - sum) - term;
+        sum = next;
+    }
+    return (double)sum;
+}
+
 static int aim_gas_is_selected(int32_t atom_idx, int32_t n_sel, const int32_t *sel_1based)
 {
     if (n_sel <= 0 || !sel_1based) return 1;
@@ -5883,7 +5896,7 @@ static int32_t aim_gas_ensemble_ci_zero_weight_retract(aim_gas_ensemble_joint_wo
             for (int32_t p = 0; p < sector->n_roots; ++p) {
                 if (!(sector->global_weights[p] > 0.0)) continue;
                 const double *positive = roots + (size_t)p * (size_t)sector->n_det;
-                double overlap = aim_gasscf_ci_dot(sector->n_det, positive, root);
+                double overlap = aim_gas_ensemble_ci_dot_local(sector->n_det, positive, root);
                 if (!isfinite(overlap)) { rc = AIM_ERR_PRECISION; break; }
                 rc = aim_daxpy(sector->n_det, -overlap, positive, root);
                 if (rc != AIM_OK) break;
@@ -5891,7 +5904,7 @@ static int32_t aim_gas_ensemble_ci_zero_weight_retract(aim_gas_ensemble_joint_wo
             for (int32_t p = 0; p < r && rc == AIM_OK; ++p) {
                 if (sector->global_weights[p] != 0.0) continue;
                 const double *previous = roots + (size_t)p * (size_t)sector->n_det;
-                double overlap = aim_gasscf_ci_dot(sector->n_det, previous, root);
+                double overlap = aim_gas_ensemble_ci_dot_local(sector->n_det, previous, root);
                 if (!isfinite(overlap)) { rc = AIM_ERR_PRECISION; break; }
                 rc = aim_daxpy(sector->n_det, -overlap, previous, root);
             }
@@ -5907,7 +5920,7 @@ static int32_t aim_gas_ensemble_ci_zero_weight_retract(aim_gas_ensemble_joint_wo
         }
         if (rc == AIM_OK) for (int32_t i = 0; i < sector->n_roots; ++i)
             for (int32_t j = 0; j < sector->n_roots; ++j) {
-                const double overlap = aim_gasscf_ci_dot(sector->n_det,
+                const double overlap = aim_gas_ensemble_ci_dot_local(sector->n_det,
                     roots + (size_t)i * (size_t)sector->n_det,
                     roots + (size_t)j * (size_t)sector->n_det);
                 if (!isfinite(overlap) || fabs(overlap - (i == j ? 1.0 : 0.0)) > 1e-8) {
@@ -5923,7 +5936,7 @@ static int32_t aim_gas_ensemble_ci_zero_weight_retract(aim_gas_ensemble_joint_wo
                 if (sector->global_weights[r] != 0.0) continue;
                 const double *root = roots + (size_t)r * (size_t)sector->n_det;
                 for (int32_t s = 0; s < other_sector->n_roots; ++s) {
-                    const double overlap = aim_gasscf_ci_dot(sector->n_det, root,
+                    const double overlap = aim_gas_ensemble_ci_dot_local(sector->n_det, root,
                         other_roots + (size_t)s * (size_t)other_sector->n_det);
                     if (!isfinite(overlap) || fabs(overlap) > 1e-8) {
                         rc = AIM_ERR_PRECISION;
