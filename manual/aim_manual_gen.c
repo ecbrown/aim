@@ -1974,8 +1974,9 @@ static void classify_qc_host(qc_prog_entry *e)
                 "with alpha and beta occupied-projector defects 8.43e-8 and zero. The earlier D2h reference at "
                 "-138.92787876646713 Ha is a distinct state that the oracle finds internally unstable. "
                 "Native Hessian stability remains UNCLASSIFIED, so this result carries no global-minimum "
-                "certificate. The separate FULL_GROUP request "
-                "remains experimental and its opt-in gate is pending. Coverage is limited to the documented "
+                "certificate. The separate experimental FULL_GROUP opt-in passed on AppleClang for this basis, "
+                "with stable constrained Hessian classification and unrestricted stability UNCLASSIFIED. "
+                "Coverage is limited to the documented "
                 "states and operators in each case record.";
         }
     } else if (strcmp(s, "bagel") == 0 || strcmp(s, "pyscf") == 0) {
