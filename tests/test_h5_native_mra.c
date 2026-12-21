@@ -19,6 +19,7 @@ typedef enum native_mra_fixture_kind {
     FIXTURE_VALID = 0,
     FIXTURE_DUPLICATE_KEY,
     FIXTURE_DUPLICATE_COEFF_MAP,
+    FIXTURE_EMPTY_LEAF,
     FIXTURE_MISSING_CHILD,
     FIXTURE_BAD_COEFF_MAP,
     FIXTURE_NONFINITE_COEFF,
@@ -260,9 +261,7 @@ static int write_fixture(const char *path, native_mra_fixture_kind kind)
         flags[1] = 1u;
         if (kind == FIXTURE_DUPLICATE_KEY) {
             n_nodes = 2u;
-            flags[1] = 0u;
-            flags[2] = 0u;
-            flags[3] = 0u;
+            flags[3] = 1u;
         } else if (kind == FIXTURE_MISSING_CHILD) {
             n_nodes = 2u;
             keys[4] = 1; keys[5] = 0; keys[6] = 0; keys[7] = 0;
@@ -271,6 +270,21 @@ static int write_fixture(const char *path, native_mra_fixture_kind kind)
             map[0] = 1;
         } else if (kind == FIXTURE_BAD_COEFF_MAP) {
             map[0] = 2;
+        } else if (kind == FIXTURE_EMPTY_LEAF) {
+            n_nodes = 9u;
+            n_coeff = 7u;
+            flags[0] = 1u;
+            flags[1] = 0u;
+            for (size_t node = 1u; node <= 8u; ++node) {
+                keys[4u * node] = 1;
+                keys[4u * node + 1u] = (int64_t)((node - 1u) / 4u);
+                keys[4u * node + 2u] = (int64_t)(((node - 1u) / 2u) % 2u);
+                keys[4u * node + 3u] = (int64_t)((node - 1u) % 2u);
+                if (node <= 7u) {
+                    flags[2u * node + 1u] = 1u;
+                    map[node - 1u] = (int64_t)node;
+                }
+            }
         } else if (kind == FIXTURE_VALID || kind == FIXTURE_DUPLICATE_COEFF_MAP) {
             n_nodes = 17u;
             n_coeff = 15u;
@@ -512,6 +526,7 @@ int main(void)
     } failures[] = {
         {FIXTURE_DUPLICATE_KEY, "duplicate", AIM_ERR_PARSE},
         {FIXTURE_DUPLICATE_COEFF_MAP, "duplicate-map", AIM_ERR_PARSE},
+        {FIXTURE_EMPTY_LEAF, "empty-leaf", AIM_ERR_PARSE},
         {FIXTURE_MISSING_CHILD, "missing-child", AIM_ERR_PARSE},
         {FIXTURE_BAD_COEFF_MAP, "bad-map", AIM_ERR_PARSE},
         {FIXTURE_NONFINITE_COEFF, "nonfinite", AIM_ERR_PARSE},

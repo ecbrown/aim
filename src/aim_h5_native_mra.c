@@ -79,6 +79,7 @@ int32_t aim_native_mra_density_get_info(
     return AIM_OK;
 }
 
+#ifdef AIM_HAVE_HDF5
 static int aim_native_mra_node_compare(const void *left, const void *right)
 {
     const aim_native_mra_node *a = (const aim_native_mra_node *)left;
@@ -89,6 +90,7 @@ static int aim_native_mra_node_compare(const void *left, const void *right)
     }
     return 0;
 }
+#endif
 
 static size_t aim_native_mra_find_node(
     const aim_native_mra_density *density,
@@ -195,6 +197,7 @@ int32_t aim_native_mra_density_eval_point(
     }
 
     const aim_native_mra_node *leaf = &density->nodes[node_index];
+    if (!leaf->has_coefficients || leaf->coefficient_row == SIZE_MAX) return AIM_ERR_PARSE;
     double rho = 0.0;
     double grad[3] = {0.0, 0.0, 0.0};
     double hess[9] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
@@ -521,7 +524,7 @@ static int aim_native_mra_read_tree(
         node->has_coefficients = flags[2u * i + 1u];
         if (node->key[0] < 0 || node->key[0] > 62 || node->key[0] > max_refine_level ||
             node->has_children > 1u || node->has_coefficients > 1u ||
-            (node->has_children != 0u && node->has_coefficients != 0u)) goto done;
+            node->has_children == node->has_coefficients) goto done;
         const int64_t limit = INT64_C(1) << node->key[0];
         for (int d = 1; d < 4; ++d)
             if (node->key[d] < 0 || node->key[d] >= limit) goto done;
