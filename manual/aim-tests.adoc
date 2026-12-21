@@ -23,6 +23,8 @@ ifdef::aim-test-graph[]
 image::{aim-test-graph}[Pale water basin cross-sections with IAS intersections density-ascent arrows O–H bond paths critical points and one-bohr scale]
 endif::[]
 
+The molecular-plane plot is upright: oxygen is above the midpoint of the horizontal H–H baseline. Keep the complete basin fills, computed IAS intersections, dark bond paths, fine ascent arrows and physical scale visible in the PDF and web versions.
+
 The closed-shell determinant supplies the electron pair density. AIM first contracts whole-space kinetic, nuclear attraction, Coulomb, exchange, and nuclear repulsion terms. Their total must agree with the stored PySCF energy within latexmath:[10^{-6}] hartree. AIM integrates the oxygen basin and one hydrogen basin, then uses the equivalent hydrogen's contribution to check the total. The population limit is latexmath:[10^{-4}] electrons. The regional energy must agree with both the AIM molecular energy and the PySCF reference within latexmath:[3\times10^{-3}] hartree. The regional-minus-molecular residual must also fit within the sum of the reported angular and radial energy estimates. One fixed mesh is run with two thread counts and compared bit for bit. This distinguishes quadrature error from changes in execution order.
 
 To see why both flux and closure matter, consider a small patch of the IAS. The local test concerns the normal component of the selected density gradient there. The molecule-wide test concerns how the basin totals recombine. An inaccurate surface can transfer equal and opposite population between basins while leaving the total near ten.
@@ -102,7 +104,7 @@ A surface patch can carry probability current even where the normal component of
 
 === Compare a host result with an AIM calculation
 
-AIM 0.0.1 qualifies the standalone library and CLI. AIM 0.0.2 is the core release; its QC bridges are previews, and host qualification comes after the core releases: ChronusQ first, then LSDalton, the other hosts later. Record the native result, exact inputs and state, the AIM analysis, and the evidence linking both results to that case. Explain whether a failure comes from AIM, the host, the handoff, or the runtime environment. Full native-suite reconciliation follows on host-specific AIM branches, such as `aim-dirac` and `aim-chronusq`, with verified changes merged into `master`. The public development preview lets users apply the available capabilities and report reproducible results while qualification continues.
+Host evidence is case-specific. Record the native result, exact inputs and state, AIM analysis, and the evidence linking both results to that case. Explain whether a failure comes from AIM, the host, the handoff, or the runtime environment. A registered test or successful conversion does not qualify a different state or observable. The rolling QC Zoo keeps immutable case revisions and their individual scopes; the program guides describe the routes each case actually exercises.
 
 You can run a host suite from a fresh AIM checkout. For DIRAC, run the commands below. The runner fetches the `aim` branch of the DIRAC fork, builds in a local directory, and runs CTest cases one at a time. The final output names the receipt directory with source revisions, logs, and test results. The contributor guide gives commands for DIRAC and the other documented hosts and explains how to send back a test or fix. https://github.com/ecbrown/aim/blob/v0.0.4/docs/qc-contributing.md[QC contributor guide]
 
@@ -115,7 +117,7 @@ sh tools/qc_contributor.sh dirac --jobs 4
 
 For a host acceptance case, first identify the native state, numerical representation, Hamiltonian, operator, and field or perturbation. Compute the molecular observable independently in AIM from the corresponding native state data, with every RDM sector required by the operator. Then compute the AIM regional decomposition and sum its components using the operator's pair-counting and boundary conventions.
 
-For later MADNESS qualification, use the same converged multiwavelet state for the native Mulliken, Löwdin and intrinsic atomic orbital populations and for AIM's real-space analysis. MADNESS introduces atomic reference functions for the orbital population analyses. AIM follows the native density gradient to determine the attractors and the zero-flux boundary between their basins. H₂ checks whether the two symmetry-equivalent atoms agree. LiH reveals how the methods assign population across a polar bond. Record the atomic reference bases and the projection diagnostics for the orbital populations. For AIM, retain the native density integral, the attractors and interatomic surface, and the raw sum of the basin populations. The total can agree across all methods while the populations on the individual atoms differ.
+MADNESS currently has a bounded native-density readback control. The modular and hosted C17 readers check a physical He MRA archive against an independent coefficient oracle, including density, analytic one-sided jets, finite-cell quadrature and cell-boundary refusal behavior. A separate read-only saved-orbital probe uses the same native state without running SCF again, and compares the host density trace and point values with the archived-coefficient reference. The derivative records have leaf-local one-sided meaning. This evidence does not establish a smooth whole-space field, a critical-point graph, basins, IAS, basin populations, a CLI topology route or BIE. MADNESS Mulliken, Löwdin and IAO populations use atom-centered reference functions and remain separate from AIM zero-flux basin populations.
 
 [cols="2,3",options="header"]
 |===
@@ -152,9 +154,32 @@ ctest --test-dir build-dev -j1 -V -R '^c_example_h2_bie$'
 ctest --test-dir build-dev -j1 -V -R '^c_basins_h2o(_hosted)?$'
 ctest --test-dir build-dev -j1 -V -R '^c_rdm_archive(_hosted)?$'
 ctest --test-dir build-dev -j1 -V -R '^c_response_si(_hosted)?$'
+ctest --test-dir build-dev -j1 -V -R '^(c_atomic_ci|c_atomic_ci_hosted|c_atomic_ci_cli_isotope|c_atomic_ci_cli_explicit_mass)$'
 ----
 
 Each command runs one case at a time. A case may use several workers internally. The `_hosted` cases exercise the amalgamated library distribution used by host programs. The short suite is a selection of the tests. Long cases, sanitizer runs, and platform-specific checks have their own evidence.
+
+==== Finite-basis atomic and isotope controls
+
+The native atomic tests distinguish exact finite-basis controls from physical spectra. `c_atomic_ci` and `c_atomic_ci_hosted` exercise the compact He determinant-space state. The atomic CLI controls exercise complete-root counts and active-space selection; `c_atomic_ci_cli_isotope` checks hydrogen isotope 2, while `c_atomic_ci_cli_explicit_mass` records an explicitly supplied nuclear mass. These tests check the stated finite model and mass provenance, not convergence to exact physical atomic spectra.
+
+An independent spherical cc-pVDZ finite-basis oracle, using PySCF 2.15.1 with libcint, compared 1,269 states for clamped He, Li⁺, C⁴⁺, Ne⁸⁺, and He-3 and He-4. The maximum energy difference was 9.50×10⁻¹⁴ Ha; ground-state recoil kinetic and pair-term differences were at most 3.97×10⁻¹⁶ and 4.00×10⁻¹⁷ Ha, and the static E1 maximum difference was 4.14×10⁻¹⁴. The native GAS ladder and modular/hosted atomic controls passed their fixed bounds. This validates these finite-basis comparisons and isotope-mass inputs, not a complete physical spectrum. The independent oracle and test integration are pinned to signed source commits `a807a4f5da1c3b21ba8c8eeed0e320ac2533ddaf` and `5039543f6765b1844f9a606a58b6981a22c350c8`.
+
+A separate native He triplet check uses the lowest even L=0, S=1 state in a compact contracted basis: 91 determinants and 27 LS multiplets. Its energy differs from the ChronusQ host value by 4.79×10⁻¹⁶ Ha. The maximum scaled density, gradient and Hessian errors at 125 probes are 3.27×10⁻¹⁵, 1.18×10⁻¹⁴ and 2.38×10⁻¹⁴. This checks one state-to-density mapping and one host comparison; it does not qualify arbitrary atomic roots or every host route. Source pin: `969495d8d722675c614d974376a32ddda9d25163`.
+
+==== Read an analytic Hartree–Fock report
+
+`aim_scf_solve_report` separates return status, orbital-gradient convergence, stationarity checks, and Hessian stability. `converged=1` does not imply `stationary=1` unless the reported energy, overlap and projected-gradient checks also pass. Stability is reported independently through `stability_status`; when it is `UNCLASSIFIED`, `hessian_min_eigenvalue` is NaN. HVP linearity and Hessian symmetry errors are separate diagnostics. Read symmetry group and build counters together: `symmetry_ops_used=1` means the J/K build used C1 even if a non-C1 group was certified for state selection.
+
+The focused modular/hosted ordinary HF and HVP tests exercise these report fields. They do not close the separate O~2~ root/reference issue: its ordinary LOWEST result remains under same-basis diagnosis and its stability is unclassified. The full-group route is experimental. General coupled orbital/CI GASSCF and full joint Kramers-restricted orbital/CI coverage remain provisional.
+
+==== Interpret bounded BIE timings
+
+Two matched pairs show the measured scope. In a scalar s-Gaussian meridian case, wall time changed from 46.71 s to 40.98 s (12.27% lower); the printed output was byte-identical, with 405,352 owner traces and no failures. The baseline source is `24ff546923d299d22c843ea63595ffad99e4c8b9`; the candidate is `daa320c27d6b1344c86d7b4ba375cc5e1d3f622a`, integrated in `a7e8fac234d35da807053c33e0d8dd2d89a85639`.
+
+For the full production four-component HeH⁺ case, the matched baseline/candidate pair took 345.51 s and 339.99 s (1.60% lower wall time); CPU time changed from 2588.78 s to 2548.38 s. Inputs, worker pool, physical tolerances, raw production fields, all 13 channel estimates, radial/angular errors, topology, native state, and work counts were unchanged. Raw population and energy residuals remained within their declared bounds without rescaling. The signed source pins are `a807a4f5da1c3b21ba8c8eeed0e320ac2533ddaf` and `28ee3909e8185c2a71147e005d0efede8029db07`.
+
+These are two bounded pairs, not a general speedup result. The scalar meridian is not a full basin, and one four-component molecule does not establish a trend across systems, operators or machines.
 
 ifdef::aim-test-inventory[]
 include::{aim-test-inventory}[]

@@ -1960,6 +1960,18 @@ static void classify_qc_host(qc_prog_entry *e)
         e->domain = "Four-Component / Exact Two-Component Relativistic Dirac--Maxwell";
         e->rep = "Spinor / Quaternion Kramers pairs (latexmath:[J^{0} = \\rho_L + \\rho_S], Coulomb/Gaunt/Breit)";
         e->workflow = "Retain all occupied large and small components. Select `J0_space` in the options passed to `aim_selector_source_create` and check total charge against the occupied spinors.";
+        if (strcmp(s, "dirac") == 0) {
+            e->workflow =
+                "The documented H2 DHF case checks WFX and AIM-H5 topology for its selected state and records "
+                "the critical-point graph. Its pair density is unavailable for BIE, and the viewer does not "
+                "invent basin surfaces or integrals. Do not generalize this case to other operators or roots.";
+        } else {
+            e->workflow =
+                "The published H atom WFX/AIM-H5 case checks a selected state and one-basin energy audit. "
+                "A separate finite-basis He triplet comparison checks a native atomic 1-RDM density against "
+                "the host WFX density. These checks do not qualify every root or method; O2 state analysis "
+                "remains provisional. Match each state and operator to its case record.";
+        }
     } else if (strcmp(s, "bagel") == 0 || strcmp(s, "pyscf") == 0) {
         e->domain = "Molecular electronic structure and four-component multireference methods";
         e->rep = "Scalar orbitals or complex spinors with state-specific 1-RDMs and 2-RDMs for supported solvers.";
@@ -1978,8 +1990,21 @@ static void classify_qc_host(qc_prog_entry *e)
         e->workflow = "Supply normalized species densities and their masses to `aim_selector_source_create` with selector ID `gamma_MC`. Compare the mass-weighted marginal with the electronic-density result.";
     } else if (strcmp(s, "madness") == 0) {
         e->domain = "Real-space molecular electronic structure with adaptive multiwavelets";
-        e->rep = "Converged multiwavelet orbitals and their electron density, without an atom-centered orbital basis for the solve.";
-        e->workflow = "For later qualification, supply the native density and its derivatives through `aim_density_source`. Verify pointwise values and basin population closure against the independently integrated native field. Compare AIM basin populations with MADNESS Mulliken, Loewdin and IAO results from the same state. Record projection spilling for Mulliken and Loewdin, plus the IAO normalization diagnostic and its minimal atom-centered reference basis (default `sto-3g`).";
+        e->rep = "A physical native multiwavelet density archive and a separately checked read-only saved-orbital density; neither route supplies a smooth whole-space topology.";
+        e->workflow =
+            "The bounded He control checks native MRA archive density, analytic one-sided density jets, finite-cell "
+            "integration and cell-boundary refusal in modular and hosted C17 readers. A separate read-only "
+            "saved-orbital probe compares the native density trace and point values. This is density/readback "
+            "evidence only: no smooth whole-space topology, critical-point graph, CLI topology route, basin "
+            "populations, IAS, or BIE/pair density has been qualified. MADNESS Mulliken, Loewdin and IAO "
+            "weights use atom-centered references and are not AIM zero-flux populations.";
+    } else if (strcmp(s, "lsdalton") == 0) {
+        e->domain = "Molecular electronic structure with Divide--Expand--Consolidate correlation methods";
+        e->rep = "The documented case is a B3LYP water state exported through WFX and AIM-H5.";
+        e->workflow =
+            "The scoped water case checks the exported density, topology and basin populations and includes a "
+            "computed scene. Its exchange-correlation pair density is unavailable, so BIE is explicitly refused "
+            "and no energy decomposition is claimed. Do not infer coverage of other states or routes from this case.";
     } else if (strcmp(s, "abinit") == 0 || strcmp(s, "bigdft") == 0 || strcmp(s, "conquest") == 0 ||
                strcmp(s, "cp2k") == 0 || strcmp(s, "dftbplus") == 0 || strcmp(s, "dftfe") == 0 ||
                strcmp(s, "dftk") == 0 || strcmp(s, "elk") == 0 || strcmp(s, "exciting") == 0 ||
@@ -2829,7 +2854,7 @@ int main(int argc, char **argv)
                 "[appendix]\n"
                 "== Quantum chemistry programs\n\n"
                 "All %d QC program entries match the alphabetically ordered `AIM_QC_*` registry in `cmake/aim_qc_programs.cmake`.\n\n"
-                "Release `0.0.1` qualifies standalone AIM. Release `0.0.2` is the core release: its QC bridges are previews, and host qualification comes after the core releases: ChronusQ first, then LSDalton, the other hosts later.\n\n",
+                "A registry entry or build toggle does not establish host qualification. Each program guide describes the states, operators, representations, and observables covered by its verified cases; the rolling QC Zoo retains case-level receipts and immutable revisions.\n\n",
             n_progs);
 
     for (int i = 0; i < n_progs; ++i) {
