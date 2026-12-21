@@ -140,7 +140,11 @@ function(aim_register_qc_program opt_var slug repo_name)
         BUILD_COMMAND ${_host_cmd} --action build
         TEST_COMMAND ${_host_cmd} --action test
         INSTALL_COMMAND ""
+        STEP_TARGETS build
     )
+    if(_host_dependencies)
+        ExternalProject_Add_StepDependencies("aim_qc_${slug}" build ${_host_dependencies})
+    endif()
     list(APPEND AIM_QC_ENABLED_SLUGS "${slug}")
     set(AIM_QC_ENABLED_SLUGS "${AIM_QC_ENABLED_SLUGS}" PARENT_SCOPE)
 endfunction()
