@@ -281,8 +281,8 @@ function stopWorker(){
 }
 function resetPose(){
   cancelIntro();
-  yaw=.30;
-  pitch=.18;
+  yaw=graph?.camera_axes?0:.30;
+  pitch=graph?.camera_axes?0:.18;
   draw();
 }
 function prepareCanvas(surface, context){
@@ -582,7 +582,7 @@ function initGraph(scene, cps){
   $("viewer").hidden=false;
   selectSlice(bestSlice);
   resetPose();
-  if(reduced.matches) return;
+  if(reduced.matches||graph.camera_axes) return;
   const home=[yaw,pitch];
   let start;
   const step=now=>{
