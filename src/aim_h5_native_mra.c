@@ -456,8 +456,9 @@ static int aim_native_mra_c2_interval_supported(void)
     volatile double minimum_normal = DBL_MIN;
     volatile double one_half = 0.5;
     volatile double subnormal_probe = minimum_normal * one_half;
+    volatile double subnormal_sum_probe = subnormal_probe + subnormal_probe;
     return FLT_RADIX == 2 && DBL_MANT_DIG == 53 && FLT_EVAL_METHOD == 0 &&
-           subnormal_probe > 0.0 && fegetround() == FE_TONEAREST;
+           subnormal_probe > 0.0 && subnormal_sum_probe == DBL_MIN && fegetround() == FE_TONEAREST;
 #else
     return 0;
 #endif
