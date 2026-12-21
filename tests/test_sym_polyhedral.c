@@ -562,10 +562,15 @@ static int td_mixed_spin_hvp_equivalence(
     int64_t comparisons = 0;
     double maximum_defect = INFINITY;
     int32_t saw_orbital = 0, saw_ci = 0;
+    int64_t explicit_calls = 0;
+    double explicit_maximum_defect = INFINITY;
+    int32_t explicit_saw_subgroup = 0, explicit_saw_parent_mixing = 0;
     aim_gasscf_test_hvp_reference_verify_begin(ctx);
     result = aim_wfn_run_gasscf_ensemble(ctx, seed, spec, &report);
     const int32_t verify_rc = aim_gasscf_test_hvp_reference_verify_end(
-        ctx, &comparisons, &maximum_defect, &saw_orbital, &saw_ci);
+        ctx, &comparisons, &maximum_defect, &saw_orbital, &saw_ci,
+        &explicit_calls, &explicit_maximum_defect,
+        &explicit_saw_subgroup, &explicit_saw_parent_mixing);
     if (verify_rc != AIM_OK || !result || !report.converged || !report.symmetry_restored ||
         report.n_states != 4u || report.n_active_electrons != 2 ||
         !report.has_orbital_grad_max || report.orbital_grad_max > common->grad_tol ||
@@ -573,9 +578,11 @@ static int td_mixed_spin_hvp_equivalence(
         comparisons < 1 || !saw_orbital || !saw_ci || maximum_defect > 2e-10) {
         fprintf(stderr,
             "Td mixed-spin fused/reference HVP failed: status=%d result=%d restored=%d roots=%zu "
-            "calls=%lld orb=%d ci=%d defect=%.3e detail=%s\n",
+            "calls=%lld orb=%d ci=%d defect=%.3e subgroup-oracle=%lld/%d/%d/%.3e detail=%s\n",
             (int)verify_rc, result != NULL, report.symmetry_restored, report.n_states,
-            (long long)comparisons, (int)saw_orbital, (int)saw_ci, maximum_defect, report.detail);
+            (long long)comparisons, (int)saw_orbital, (int)saw_ci, maximum_defect,
+            (long long)explicit_calls, (int)explicit_saw_subgroup,
+            (int)explicit_saw_parent_mixing, explicit_maximum_defect, report.detail);
         aim_gasscf_ensemble_result_destroy(result);
         aim_gasscf_ensemble_spec_destroy(spec);
         return 1;
@@ -620,8 +627,21 @@ static int td_mixed_spin_hvp_equivalence(
             return 1;
         }
     }
-    printf("  Td mixed singlet A1 + weighted triplet T2: %lld exact HVP comparisons, max defect %.3e\n",
+    if (explicit_calls < 1 || !explicit_saw_subgroup ||
+        !explicit_saw_parent_mixing || explicit_maximum_defect > 2e-10) {
+        fprintf(stderr,
+            "Td subgroup full-contraction oracle missing: calls=%lld proper=%d parent-mixing=%d defect=%.3e\n",
+            (long long)explicit_calls, (int)explicit_saw_subgroup,
+            (int)explicit_saw_parent_mixing, explicit_maximum_defect);
+        aim_gasscf_ensemble_result_destroy(result);
+        aim_gasscf_ensemble_spec_destroy(spec);
+        return 1;
+    }
+    printf("  Td mixed singlet A1 + equal-weight triplet T2: %lld fused/reference HVP comparisons, max defect %.3e",
            (long long)comparisons, maximum_defect);
+    printf("; %lld explicit subgroup frame/derivative contractions, max defect %.3e",
+        (long long)explicit_calls, explicit_maximum_defect);
+    putchar('\n');
     aim_gasscf_ensemble_result_destroy(result);
     aim_gasscf_ensemble_spec_destroy(spec);
     return 0;
