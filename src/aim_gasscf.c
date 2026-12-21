@@ -7408,7 +7408,10 @@ static int32_t aim_gas_ensemble_test_compare_explicit_frame(
         work->ctx->gasscf_hvp_explicit_oracle_max_masked_effect = masked_effect;
     if (masked_effect_out) *masked_effect_out = masked_effect;
     if (rc != AIM_OK) return rc;
-    if (!(masked_effect > 1e-10)) return AIM_ERR_PRECISION;
+    /* Whether the parent mask changes the active tensors is fixture-specific:
+     * a same-irrep active space (for example, radial s shells) has no forbidden
+     * active h/ERI entries to remove. The dedicated Td/CH3 tests assert a
+     * nonzero masked effect when they need that witness. */
     return defect <= 2e-10 ? AIM_OK : AIM_ERR_PRECISION;
 }
 
