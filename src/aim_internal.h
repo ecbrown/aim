@@ -3182,6 +3182,37 @@ AIM_INTERNAL int32_t aim_gas_sym_rep_create(const aim_gas_sym *gs, aim_sym_rep *
 AIM_INTERNAL int32_t aim_gas_sym_active_rep_actions(
     const aim_gas_sym *gs, int32_t n_active, int32_t nao, const double *S_ao,
     const double *C_active, double **U_all_ops_out, int32_t *n_ops_out);
+/* Exact finite subgroup under which every represented orbital space of the current frame is closed. The parent group
+ * is the group of the geometry/integrals (and may be continuous axial); the returned subgroup is a distinct finite
+ * action on the requested active orbitals. This certifies the spatial orbital action only; determinant/GAS and spin
+ * closure remain the responsibility of the exact CI/spin projector plans. The object owns rep and all arrays. Every
+ * pointer in the view is borrowed until destroy. A failed or uncertifiable frame/subgroup returns an error and no object. */
+typedef struct aim_gas_sym_stabilizer aim_gas_sym_stabilizer;
+typedef struct aim_gas_sym_stabilizer_view {
+    const aim_sym_rep *rep;
+    const double *U_all_ops;               /* [n_ops][n_active][n_active], operation-major */
+    const int32_t *parent_operation_index; /* [n_ops], actual parent geometry operation indices */
+    int32_t n_ops;                         /* selected operation count, identical to subgroup_order */
+    int32_t n_parent_ops;                  /* finite operation table available from parent geometry */
+    int32_t n_active;
+    int32_t subgroup_order;                 /* exact order of the returned finite stabilizer */
+    int32_t parent_geometry_order;         /* -1 for exact continuous axial parent, else n_parent_ops */
+    int32_t parent_geometry_is_continuous;
+    const char *subgroup_label;            /* canonical finite geometric label, not an axial label */
+    const char *subgroup_fingerprint;      /* exact finite table and spatial-action fingerprint */
+    const char *parent_geometry_group;     /* full geometry label, e.g. Dinfh */
+    double metric_defect;                  /* max Gram residual and normalized symmetry defect of S */
+    double max_cross_gas_leak;             /* max |U_pq| across distinct orbital-space tags in subgroup */
+    double max_space_action_defect;        /* max S-norm AO residual and within-space U orthogonality residual */
+    double max_representation_defect;      /* active U orthogonality and multiplication-table residual */
+    double integral_defect;                /* parent one-electron S/H invariance residual */
+} aim_gas_sym_stabilizer_view;
+AIM_INTERNAL int32_t aim_gas_sym_stabilizer_create(
+    const aim_gas_sym *gs, const double *S, int32_t n_mo, int32_t n_inact, int32_t n_act,
+    const int32_t *orb_space, const double *C_mo, aim_gas_sym_stabilizer **out);
+AIM_INTERNAL int32_t aim_gas_sym_stabilizer_view_get(
+    const aim_gas_sym_stabilizer *st, aim_gas_sym_stabilizer_view *view_out);
+AIM_INTERNAL void aim_gas_sym_stabilizer_destroy(aim_gas_sym_stabilizer *st);
 /* The orbitals C [m * nao] of the orbital spaces orb_space[m] (-1 inactive, 0.. each GAS space, then the secondary orbitals)
  * adapted to the irreps of the largest Abelian subgroup of D2h under which the spaces are closed, and labelled; C is replaced by
  * the adapted orbitals (restored if the adaptation does not verify). The labels make the active integrals (tu|vw) vanish

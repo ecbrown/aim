@@ -48,12 +48,34 @@ AIM_API int32_t aim_gasscf_ensemble_symmetry_catalog_create(
     aim_ctx *ctx,
     const aim_wfn *seed_wfn,
     aim_gasscf_ensemble_symmetry_catalog **catalog_out);
+/* Build identities for the exact finite stabilizer of the orbital spaces
+ * selected by `space_spec`, using the same basis reconstruction, automatic
+ * GAS selection and orbital-space closure checks as the joint solver. For an
+ * automatic GAS layout, set `space_spec->multiplicity` to the scalar target
+ * multiplicity, or to the largest multiplicity requested by a later ensemble;
+ * explicit GAS layouts do not use that field to choose the spaces. Solver
+ * tolerances and accept_unconverged do not affect this catalog. The query does
+ * not solve CI roots. Exact continuous axial stabilizers and uncertifiable
+ * finite subgroups return AIM_ERR_UNSUPPORTED. The original seed-only catalog
+ * remains the query for the full certified finite Hamiltonian group. */
+AIM_API int32_t aim_gasscf_ensemble_symmetry_catalog_create_for_spec(
+    aim_ctx *ctx,
+    const aim_wfn *seed_wfn,
+    const aim_gasscf_spec *space_spec,
+    aim_gasscf_ensemble_symmetry_catalog **catalog_out);
 AIM_API void aim_gasscf_ensemble_symmetry_catalog_destroy(
     aim_gasscf_ensemble_symmetry_catalog *catalog);
 AIM_API size_t aim_gasscf_ensemble_symmetry_catalog_irrep_count(
     const aim_gasscf_ensemble_symmetry_catalog *catalog);
 AIM_API int32_t aim_gasscf_ensemble_symmetry_catalog_operation_count(
     const aim_gasscf_ensemble_symmetry_catalog *catalog);
+/* Parent geometry metadata is separate from the finite identity group. An
+ * order of -1 denotes an exact continuous axial parent; the operation count
+ * remains the finite subgroup whose irrep tokens appear in this catalog. */
+AIM_API const char *aim_gasscf_ensemble_symmetry_catalog_parent_group(
+    const aim_gasscf_ensemble_symmetry_catalog *catalog);
+AIM_API int32_t aim_gasscf_ensemble_symmetry_catalog_parent_order(
+    const aim_gasscf_ensemble_symmetry_catalog *catalog); /* -1 for an exact continuous axial parent */
 AIM_API int32_t aim_gasscf_ensemble_symmetry_catalog_identity(
     const aim_gasscf_ensemble_symmetry_catalog *catalog,
     size_t index,

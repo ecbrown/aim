@@ -105,6 +105,58 @@ static int32_t aim_gas_build_full_orthonormal_orbitals(
     return cur == n_orb_tot ? AIM_OK : AIM_ERR_PRECISION;
 }
 
+static int32_t aim_gas_build_seed_orthonormal_space(
+    const aim_wfn *wfn, int32_t n_orb_tot, const double *S_ao,
+    const double *S_eigenvalues, const double *S_eigenvectors, double *C_seed_out)
+{
+    if (!wfn || n_orb_tot < 1 || !S_ao || !S_eigenvalues || !S_eigenvectors ||
+        !C_seed_out || !wfn->no_C || wfn->nao < 1 || wfn->n_no < 0) return AIM_ERR_ARG;
+    const int32_t nao = wfn->nao;
+    if ((size_t)n_orb_tot > SIZE_MAX / (size_t)nao / sizeof(double) ||
+        (size_t)nao > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    const double s_max = S_eigenvalues[nao - 1] > 0.0 ? S_eigenvalues[nao - 1] : 1.0;
+    int32_t current = 0;
+    double *svec = (double *)malloc((size_t)nao * sizeof(double));
+    if (!svec) return AIM_ERR_NOMEM;
+    int32_t rc = AIM_OK;
+    for (int32_t pass = 0; pass < 2 && current < n_orb_tot && rc == AIM_OK; ++pass) {
+        const int32_t source_count = pass == 0 ? wfn->n_no : nao;
+        for (int32_t source = 0; source < source_count && current < n_orb_tot; ++source) {
+            double *dst = C_seed_out + (size_t)current * (size_t)nao;
+            if (pass == 0) {
+                memcpy(dst, wfn->no_C + (size_t)source * (size_t)nao,
+                       (size_t)nao * sizeof(double));
+            } else {
+                if (!(S_eigenvalues[source] > 1e-9 * s_max)) continue;
+                const double inverse_root = 1.0 / sqrt(S_eigenvalues[source]);
+                for (int32_t mu = 0; mu < nao; ++mu)
+                    dst[mu] = S_eigenvectors[(size_t)mu * (size_t)nao + (size_t)source] * inverse_root;
+            }
+            for (int32_t pass_gs = 0; pass_gs < 2 && rc == AIM_OK; ++pass_gs) {
+                rc = aim_dgemv(0, nao, nao, 1.0, S_ao, dst, 0.0, svec);
+                for (int32_t prior = 0; prior < current && rc == AIM_OK; ++prior) {
+                    const double *c_prior = C_seed_out + (size_t)prior * (size_t)nao;
+                    double overlap = 0.0;
+                    rc = aim_ddot(nao, c_prior, svec, &overlap);
+                    if (rc == AIM_OK) rc = aim_daxpy(nao, -overlap, c_prior, dst);
+                }
+            }
+            if (rc != AIM_OK) break;
+            rc = aim_dgemv(0, nao, nao, 1.0, S_ao, dst, 0.0, svec);
+            double norm_squared = 0.0;
+            if (rc == AIM_OK) rc = aim_ddot(nao, dst, svec, &norm_squared);
+            if (rc != AIM_OK) break;
+            if (norm_squared > 1e-10) {
+                rc = aim_dscal(nao, 1.0 / sqrt(norm_squared), dst);
+                if (rc == AIM_OK) ++current;
+            }
+        }
+    }
+    free(svec);
+    if (rc != AIM_OK) return rc;
+    return current == n_orb_tot ? AIM_OK : AIM_ERR_PRECISION;
+}
+
 int32_t aim_select_gasscf_active_space(
     aim_ctx *ctx,
     const aim_wfn *wfn,
@@ -2480,7 +2532,7 @@ static double aim_gas_diag_hessian(int32_t m, const double *F_tot, const double 
     return h;
 }
 
-static aim_wfn *aim_gasscf_run_impl(
+static AIM_MAYBE_UNUSED aim_wfn *aim_gasscf_run_impl(
     aim_ctx *ctx,
     const aim_wfn *seed_wfn,
     const aim_gasscf_spec *spec_opt,
@@ -2546,16 +2598,15 @@ static aim_wfn *aim_gasscf_run_impl(
     double *s_ev = (double *)malloc((size_t)nao * sizeof(double));
     double *s_U = (double *)malloc(nn * sizeof(double));
     double *C_seed = (double *)calloc(nn, sizeof(double));
-    double *svec = (double *)malloc((size_t)nao * sizeof(double));
     aim_ints *ints = (n_elec >= 2) ? aim_ints_create(rw) : NULL;
-    if (!S || !T || !Vn || !h_ao || !s_ev || !s_U || !C_seed || !svec || (n_elec >= 2 && !ints)) {
-        free(S); free(T); free(Vn); free(h_ao); free(s_ev); free(s_U); free(C_seed); free(svec);
+    if (!S || !T || !Vn || !h_ao || !s_ev || !s_U || !C_seed || (n_elec >= 2 && !ints)) {
+        free(S); free(T); free(Vn); free(h_ao); free(s_ev); free(s_U); free(C_seed);
         aim_ints_destroy(ints); aim_wfn_destroy(owned_seed);
         return NULL;
     }
 
     if (aim_md_int1e(rw, S, T, Vn) != AIM_OK || aim_dsyev(nao, S, s_ev, s_U) != AIM_OK) {
-        free(S); free(T); free(Vn); free(h_ao); free(s_ev); free(s_U); free(C_seed); free(svec);
+        free(S); free(T); free(Vn); free(h_ao); free(s_ev); free(s_U); free(C_seed);
         aim_ints_destroy(ints); aim_wfn_destroy(owned_seed);
         return NULL;
     }
@@ -2569,42 +2620,14 @@ static aim_wfn *aim_gasscf_run_impl(
     int32_t n_somo_s = two_spin_S;
     int32_t n_occ_s = n_closed_s + n_somo_s;
     if (m < n_occ_s || m < 1) {
-        free(S); free(T); free(Vn); free(h_ao); free(s_ev); free(s_U); free(C_seed); free(svec);
+        free(S); free(T); free(Vn); free(h_ao); free(s_ev); free(s_U); free(C_seed);
         aim_ints_destroy(ints); aim_wfn_destroy(owned_seed);
         return NULL;
     }
 
-    int32_t cur = 0;
-    for (int32_t pass = 0; pass < 2 && cur < m; ++pass) {
-        int32_t src_cnt = (pass == 0) ? rw->n_no : nao;
-        for (int32_t r = 0; r < src_cnt && cur < m; ++r) {
-            double *dst = C_seed + (size_t)cur * (size_t)nao;
-            if (pass == 0) {
-                memcpy(dst, rw->no_C + (size_t)r * (size_t)nao, (size_t)nao * sizeof(double));
-            } else {
-                if (!(s_ev[r] > 1e-9 * s_max)) continue;
-                double inv_rt = 1.0 / sqrt(s_ev[r]);
-                for (int32_t mu = 0; mu < nao; ++mu) dst[mu] = s_U[(size_t)mu * (size_t)nao + (size_t)r] * inv_rt;
-            }
-            for (int gs = 0; gs < 2; ++gs) {
-                if (aim_dgemv(0, nao, nao, 1.0, S, dst, 0.0, svec) != AIM_OK) break;
-                for (int32_t j = 0; j < cur; ++j) {
-                    const double *cj = C_seed + (size_t)j * (size_t)nao;
-                    double dot = 0.0;
-                    aim_ddot(nao, cj, svec, &dot);
-                    aim_daxpy(nao, -dot, cj, dst);
-                }
-            }
-            double n2 = 0.0;
-            if (aim_dgemv(0, nao, nao, 1.0, S, dst, 0.0, svec) == AIM_OK) aim_ddot(nao, dst, svec, &n2);
-            if (n2 > 1e-10) {
-                aim_dscal(nao, 1.0 / sqrt(n2), dst);
-                ++cur;
-            }
-        }
-    }
-    if (cur != m) {
-        free(S); free(T); free(Vn); free(h_ao); free(s_ev); free(s_U); free(C_seed); free(svec);
+    int32_t seed_space_rc = aim_gas_build_seed_orthonormal_space(rw, m, S, s_ev, s_U, C_seed);
+    if (seed_space_rc != AIM_OK) {
+        free(S); free(T); free(Vn); free(h_ao); free(s_ev); free(s_U); free(C_seed);
         aim_ints_destroy(ints); aim_wfn_destroy(owned_seed);
         return NULL;
     }
@@ -2705,7 +2728,7 @@ static aim_wfn *aim_gasscf_run_impl(
         }
     }
     free(D_a); free(D_b); free(J_s); free(K_s); free(F_avg);
-    free(T); free(Vn); free(s_ev); free(s_U); free(svec);
+    free(T); free(Vn); free(s_ev); free(s_U);
 
     /* Configure GAS specification */
     int32_t n_inact = 0, n_gas = 0, n_act = 0, n_act_e = 0;
@@ -3288,12 +3311,154 @@ static aim_wfn *aim_gasscf_run_impl(
     aim_wfn_destroy(owned_seed);
     return res;
 }
+
+static int32_t aim_gasscf_seed_reference_energy(
+    aim_ctx *ctx, const aim_wfn *seed, int32_t two_spin_S, double *energy_out)
+{
+    if (!ctx || !seed || !energy_out || seed->n_atoms < 1 || seed->nao < 1 ||
+        !seed->atomic_Z || !seed->atom_xyz || !seed->no_C || !seed->no_occ || two_spin_S < 0)
+        return AIM_ERR_ARG;
+    const int32_t nao = seed->nao;
+    if (!isfinite(seed->nelec) || seed->nelec < 1.0 || seed->nelec > 2.0 * (double)nao)
+        return AIM_ERR_UNSUPPORTED;
+    const int32_t n_electrons = (int32_t)llround(seed->nelec);
+    if (fabs(seed->nelec - (double)n_electrons) > 1e-3 ||
+        n_electrons < 1 || two_spin_S > n_electrons ||
+        ((n_electrons - two_spin_S) & 1) != 0) return AIM_ERR_UNSUPPORTED;
+    if ((size_t)nao > SIZE_MAX / (size_t)nao / sizeof(double)) return AIM_ERR_RANGE;
+    const int32_t n_closed = (n_electrons - two_spin_S) / 2;
+    const int32_t n_occupied = n_closed + two_spin_S;
+    const size_t nn = (size_t)nao * (size_t)nao;
+    if (nn > SIZE_MAX / (2u * sizeof(double))) return AIM_ERR_RANGE;
+    if (!aim_all_finite(seed->atomic_Z, (size_t)seed->n_atoms) ||
+        !aim_coords_ok(seed->atom_xyz, 3u * (size_t)seed->n_atoms)) return AIM_ERR_UNSUPPORTED;
+    if (seed->nuclear_zeta) for (int32_t a = 0; a < seed->n_atoms; ++a)
+        if (!isfinite(seed->nuclear_zeta[a]) || seed->nuclear_zeta[a] > 0.0) return AIM_ERR_UNSUPPORTED;
+    double *S = (double *)calloc(nn, sizeof(double));
+    double *T = (double *)calloc(nn, sizeof(double));
+    double *V = (double *)calloc(nn, sizeof(double));
+    double *h = (double *)calloc(nn, sizeof(double));
+    double *S_eigenvalues = (double *)malloc((size_t)nao * sizeof(double));
+    double *S_eigenvectors = (double *)malloc(nn * sizeof(double));
+    if (!S || !T || !V || !h || !S_eigenvalues || !S_eigenvectors) {
+        free(S); free(T); free(V); free(h); free(S_eigenvalues); free(S_eigenvectors);
+        return AIM_ERR_NOMEM;
+    }
+    int32_t rc = aim_md_int1e(seed, S, T, V);
+    if (rc == AIM_OK) rc = aim_dsyev(nao, S, S_eigenvalues, S_eigenvectors);
+    for (size_t i = 0u; i < nn && rc == AIM_OK; ++i) h[i] = T[i] + V[i];
+    const double s_max = rc == AIM_OK && S_eigenvalues[nao - 1] > 0.0 ? S_eigenvalues[nao - 1] : 1.0;
+    int32_t n_orbitals = 0;
+    if (rc == AIM_OK) for (int32_t i = 0; i < nao; ++i)
+        if (S_eigenvalues[i] > 1e-9 * s_max) ++n_orbitals;
+    if (rc == AIM_OK && (n_orbitals < n_occupied || n_orbitals < 1)) rc = AIM_ERR_PRECISION;
+
+    double *C = rc == AIM_OK ? (double *)calloc((size_t)n_orbitals * (size_t)nao, sizeof(double)) : NULL;
+    double *D_alpha = rc == AIM_OK ? (double *)calloc(nn, sizeof(double)) : NULL;
+    double *D_beta = rc == AIM_OK ? (double *)calloc(nn, sizeof(double)) : NULL;
+    double *D_pair = rc == AIM_OK ? (double *)calloc(2u * nn, sizeof(double)) : NULL;
+    double *J = rc == AIM_OK ? (double *)calloc(2u * nn, sizeof(double)) : NULL;
+    double *K = rc == AIM_OK ? (double *)calloc(2u * nn, sizeof(double)) : NULL;
+    if (rc == AIM_OK && (!C || !D_alpha || !D_beta || !D_pair || !J || !K)) rc = AIM_ERR_NOMEM;
+    if (rc == AIM_OK) rc = aim_gas_build_seed_orthonormal_space(
+        seed, n_orbitals, S, S_eigenvalues, S_eigenvectors, C);
+    if (rc == AIM_OK && n_occupied > 0)
+        rc = aim_dgemm(1, 0, nao, nao, n_occupied, 1.0, C, C, 0.0, D_alpha);
+    if (rc == AIM_OK && n_closed > 0)
+        rc = aim_dgemm(1, 0, nao, nao, n_closed, 1.0, C, C, 0.0, D_beta);
+    if (rc == AIM_OK) {
+        memcpy(D_pair, D_alpha, nn * sizeof(double));
+        memcpy(D_pair + nn, D_beta, nn * sizeof(double));
+        if (n_electrons >= 2) {
+            aim_ints *ints = aim_ints_create(seed);
+            if (!ints) rc = AIM_ERR_NOMEM;
+            else {
+                aim_gas_sym *sym = aim_gas_sym_create(ctx, seed, ints, S, h);
+                rc = aim_gas_sym_jk(sym, ctx, ints, AIM_GAS_PASS_FOCK, 2, D_pair, J, K);
+                aim_gas_sym_destroy(sym);
+                aim_ints_destroy(ints);
+            }
+        }
+    }
+    double v_nn = 0.0;
+    if (rc == AIM_OK) {
+        for (int32_t a = 0; a < seed->n_atoms; ++a) for (int32_t b = a + 1; b < seed->n_atoms; ++b) {
+            const double dx = seed->atom_xyz[3 * a] - seed->atom_xyz[3 * b];
+            const double dy = seed->atom_xyz[3 * a + 1] - seed->atom_xyz[3 * b + 1];
+            const double dz = seed->atom_xyz[3 * a + 2] - seed->atom_xyz[3 * b + 2];
+            const double distance = sqrt(dx * dx + dy * dy + dz * dz);
+            if (!(distance > 0.0) || !isfinite(distance)) { rc = AIM_ERR_RANGE; break; }
+            v_nn += seed->atomic_Z[a] * seed->atomic_Z[b] / distance;
+        }
+    }
+    double energy = v_nn;
+    if (rc == AIM_OK) for (size_t i = 0u; i < nn; ++i) {
+        const double f_alpha = h[i] + J[i] + J[nn + i] - K[i];
+        const double f_beta = h[i] + J[i] + J[nn + i] - K[nn + i];
+        energy += 0.5 * (D_alpha[i] * (h[i] + f_alpha) + D_beta[i] * (h[i] + f_beta));
+    }
+    if (rc == AIM_OK) {
+        if (!isfinite(energy)) rc = AIM_ERR_PRECISION;
+        else *energy_out = energy;
+    }
+    free(S); free(T); free(V); free(h); free(S_eigenvalues); free(S_eigenvectors);
+    free(C); free(D_alpha); free(D_beta); free(D_pair); free(J); free(K);
+    return rc;
+}
+
 static void aim_gasscf_not_run(aim_gasscf_solve_report *report_out, int32_t status, const char *what)
 {
     aim_error_detail_set("%s", what);
     if (!report_out) return;
     report_out->status = status;
     snprintf(report_out->detail, sizeof(report_out->detail), "%s", what);
+}
+
+static void aim_gasscf_report_from_joint(
+    const aim_gasscf_ensemble_report *joint, const aim_wfn *wfn,
+    int32_t two_spin_S, double seed_energy, aim_gasscf_solve_report *report_out)
+{
+    if (!report_out) return;
+    memset(report_out, 0, sizeof(*report_out));
+    if (!joint) {
+        report_out->status = AIM_ERR_ARG;
+        return;
+    }
+    report_out->status = joint->status;
+    report_out->converged = joint->converged;
+    report_out->iterations = joint->iterations;
+    report_out->n_inactive = joint->n_inactive;
+    report_out->n_active_orb = joint->n_active_orbitals;
+    report_out->n_active_elec = joint->n_active_electrons;
+    report_out->seed_energy_ha = seed_energy;
+    if (joint->has_aggregate_energy) {
+        report_out->total_energy_ha = joint->aggregate_energy_hartree;
+        report_out->correlation_energy_ha = joint->aggregate_energy_hartree - seed_energy;
+    }
+    if (joint->has_orbital_grad_max) report_out->orbital_grad_max = joint->orbital_grad_max;
+    if (joint->detail[0]) snprintf(report_out->detail, sizeof(report_out->detail), "%s", joint->detail);
+    const aim_gasscf_state *state = wfn ? wfn->gasscf_state : NULL;
+    if (!state) return;
+    report_out->nao = state->nao;
+    report_out->n_mo = state->n_mo;
+    report_out->n_inactive = state->n_inact;
+    report_out->n_active_orb = state->n_act;
+    report_out->n_gas = state->n_gas;
+    report_out->n_det = state->n_det;
+    report_out->two_spin_S = state->two_spin_S;
+    report_out->total_energy_ha = state->e_inact_plus_vnn + state->e_act_0;
+    report_out->correlation_energy_ha = report_out->total_energy_ha - seed_energy;
+    report_out->s2_expectation = state->s2_val;
+    const double spin = 0.5 * (double)two_spin_S;
+    report_out->spin_contamination = fabs(state->s2_val - spin * (spin + 1.0));
+    report_out->sym_constrained = state->sym.constrained;
+    snprintf(report_out->sym_group, sizeof(report_out->sym_group), "%s",
+        state->sym.label[0] ? state->sym.label : "C1");
+    if (state->sym.blocks)
+        snprintf(report_out->sym_subgroup, sizeof(report_out->sym_subgroup), "%s", state->sym.abelian);
+    report_out->sym_ops_projected = state->sym.rot_full_iters > 0 ? state->sym.rot_full_ops : 0;
+    report_out->sym_ci_dim = state->sym.ci_blocked ? state->sym.n_det_ci : state->n_det;
+    snprintf(report_out->sym_constraint, sizeof(report_out->sym_constraint), "%s", state->sym.constraint);
 }
 
 static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
@@ -3310,11 +3475,134 @@ aim_wfn *aim_wfn_run_gasscf(
 {
     aim_error_detail_clear();
     if (report_out) memset(report_out, 0, sizeof(*report_out));
-    aim_wfn *res = aim_gasscf_run_impl(ctx, seed_wfn, spec_opt, report_out);
-    if (!res && (!report_out || report_out->status == AIM_OK)) {
-        aim_gasscf_not_run(report_out, AIM_ERR_UNSUPPORTED,
-                           "GASSCF did not run: the seed wavefunction or the active-space specification is not supported");
+    if (!ctx || !seed_wfn) {
+        aim_gasscf_not_run(report_out, AIM_ERR_ARG,
+            "GASSCF requires a context and seed wavefunction");
+        return NULL;
     }
+    if (spec_opt && (spec_opt->multiplicity < 0 || spec_opt->n_gas < 0 ||
+                     spec_opt->n_gas > AIM_GASSCF_MAX_SPACES)) {
+        aim_gasscf_not_run(report_out, AIM_ERR_ARG,
+            "GASSCF multiplicity or GAS count is outside the supported range");
+        return NULL;
+    }
+    aim_wfn *owned_seed = NULL;
+    const aim_wfn *rw = NULL;
+    int32_t rc = aim_rsp_recontract_wfx_basis_ext(seed_wfn, 1, &owned_seed, &rw);
+    if (rc != AIM_OK) {
+        aim_gasscf_not_run(report_out, rc,
+            "GASSCF could not reconstruct the exact scalar seed basis");
+        aim_wfn_destroy(owned_seed);
+        return NULL;
+    }
+    if (!rw || rw->n_atoms <= 0 || rw->nao <= 0 || !rw->atomic_Z || !rw->atom_xyz ||
+        !rw->no_C || !rw->no_occ || rw->wfx_is_spinor || rw->mo_C_im || rw->n_edf) {
+        aim_gasscf_not_run(report_out, AIM_ERR_UNSUPPORTED,
+            "GASSCF requires a real scalar seed with a complete orbital frame");
+        aim_wfn_destroy(owned_seed);
+        return NULL;
+    }
+    if (!isfinite(rw->nelec) || rw->nelec < 1.0 || rw->nelec > 2.0 * (double)rw->nao ||
+        (size_t)rw->nao > (size_t)AIM_MAX_SQUARE) {
+        aim_gasscf_not_run(report_out, AIM_ERR_UNSUPPORTED,
+            "GASSCF requires an integer electron count in the supported scalar basis");
+        aim_wfn_destroy(owned_seed);
+        return NULL;
+    }
+    const int32_t n_electrons = (int32_t)llround(rw->nelec);
+    if (fabs(rw->nelec - (double)n_electrons) > 1e-3) {
+        aim_gasscf_not_run(report_out, AIM_ERR_UNSUPPORTED,
+            "GASSCF requires an integer electron count in the supported scalar basis");
+        aim_wfn_destroy(owned_seed);
+        return NULL;
+    }
+    int32_t multiplicity = spec_opt && spec_opt->multiplicity >= 1 ? spec_opt->multiplicity : 0;
+    if (multiplicity == 0) {
+        const aim_gasscf_state *seed_state = seed_wfn->gasscf_state ? seed_wfn->gasscf_state : rw->gasscf_state;
+        if (seed_state && seed_state->two_spin_S >= 0) multiplicity = seed_state->two_spin_S + 1;
+        else if (rw->has_spin_1rdm) multiplicity = rw->spin_two_S + 1;
+        else {
+            int32_t n_somo = 0;
+            for (int32_t i = 0; i < rw->n_no; ++i)
+                if (fabs(rw->no_occ[i] - 1.0) <= 0.35) ++n_somo;
+            if (n_somo > 0 && ((n_electrons - n_somo) & 1) == 0) multiplicity = n_somo + 1;
+            else multiplicity = (n_electrons & 1) ? 2 : 1;
+        }
+    }
+    const int32_t two_spin_S = multiplicity - 1;
+    if (two_spin_S < 0 || two_spin_S > n_electrons || ((n_electrons - two_spin_S) & 1) != 0) {
+        aim_gasscf_not_run(report_out, AIM_ERR_UNSUPPORTED,
+            "GASSCF multiplicity is inconsistent with the integer electron count");
+        aim_wfn_destroy(owned_seed);
+        return NULL;
+    }
+    double seed_energy = 0.0;
+    rc = aim_gasscf_seed_reference_energy(ctx, rw, two_spin_S, &seed_energy);
+    if (rc != AIM_OK) {
+        char detail[200];
+        snprintf(detail, sizeof(detail), "GASSCF could not recompute the matched seed reference energy (status %d)", (int)rc);
+        aim_gasscf_not_run(report_out, rc, detail);
+        aim_wfn_destroy(owned_seed);
+        return NULL;
+    }
+
+    aim_gasscf_spec common;
+    memset(&common, 0, sizeof(common));
+    if (spec_opt) common = *spec_opt;
+    common.multiplicity = 0;
+    common.accept_unconverged = 0;
+    aim_gasscf_state_request request;
+    memset(&request, 0, sizeof(request));
+    request.has_multiplicity = 1;
+    request.multiplicity = multiplicity;
+    request.irrep_component = -1;
+    request.ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL;
+    request.ordinal = 0;
+    request.ordinal_index_base = 0;
+    request.raw_weight = 1.0;
+    request.selected = 1;
+    aim_gasscf_ensemble_options options;
+    options.require_symmetry_restored = 0;
+    aim_gasscf_ensemble_spec *joint_spec = NULL;
+    rc = aim_gasscf_ensemble_spec_create(&common, 1u, &request, &options, &joint_spec);
+    if (rc != AIM_OK || !joint_spec) {
+        aim_gasscf_not_run(report_out, rc != AIM_OK ? rc : AIM_ERR_PRECISION,
+            "GASSCF could not form its exact-spin singleton joint request");
+        aim_gasscf_ensemble_spec_destroy(joint_spec);
+        aim_wfn_destroy(owned_seed);
+        return NULL;
+    }
+    aim_gasscf_ensemble_report joint_report;
+    memset(&joint_report, 0, sizeof(joint_report));
+    aim_wfn *unconverged_wfn = NULL;
+    aim_gasscf_ensemble_result *joint_result = aim_gas_run_ensemble_internal(
+        ctx, rw, joint_spec, spec_opt && spec_opt->accept_unconverged ? 1 : 0,
+        spec_opt && spec_opt->accept_unconverged ? &unconverged_wfn : NULL,
+        NULL, NULL, &joint_report);
+    aim_gasscf_ensemble_spec_destroy(joint_spec);
+    aim_wfn *res = NULL;
+    if (joint_result) {
+        res = aim_gasscf_ensemble_result_take_state_wfn(joint_result, 0u);
+        if (!res) {
+            joint_report.status = AIM_ERR_PRECISION;
+            joint_report.converged = 0;
+            snprintf(joint_report.detail, sizeof(joint_report.detail),
+                "joint GASSCF result did not own its requested state wavefunction");
+        }
+    } else if (unconverged_wfn) {
+        res = unconverged_wfn;
+        unconverged_wfn = NULL;
+    }
+    aim_gasscf_ensemble_result_destroy(joint_result);
+    aim_wfn_destroy(unconverged_wfn);
+    aim_gasscf_report_from_joint(&joint_report, res, two_spin_S, seed_energy, report_out);
+    if (!res && joint_report.status == AIM_OK) {
+        aim_gasscf_not_run(report_out, AIM_ERR_UNSUPPORTED,
+            "GASSCF joint solver did not return its requested state");
+    } else if (joint_report.detail[0]) {
+        aim_error_detail_set("%s", joint_report.detail);
+    }
+    aim_wfn_destroy(owned_seed);
     return res;
 }
 
@@ -3516,15 +3804,18 @@ typedef struct aim_gas_ensemble_shared {
     double *eri_active;
     double *J_active_pairs;
     double *gamma1_zero;
-    double *U_all_ops;
+    const double *U_all_ops;
     int32_t n_ops;
+    aim_gas_sym_stabilizer *stabilizer;
+    aim_gas_sym_stabilizer_view stabilizer_view;
     aim_axial_orbitals *axial;
     int32_t exact_axial;
     char axial_group[16];
     char symmetry_group[16];
+    char symmetry_parent_group[16];
     aim_ints *ints;
     aim_gas_sym *sym;
-    aim_sym_rep *rep;
+    const aim_sym_rep *rep;
 } aim_gas_ensemble_shared;
 
 typedef struct aim_gas_ensemble_resolved_request {
@@ -3557,8 +3848,7 @@ static void aim_gas_ensemble_shared_free(aim_gas_ensemble_shared *shared)
     free(shared->S_ao); free(shared->h_ao); free(shared->C_mo);
     free(shared->F_inactive_ao); free(shared->F_active_ao); free(shared->h_eff_active);
     free(shared->eri_active); free(shared->J_active_pairs); free(shared->gamma1_zero);
-    free(shared->U_all_ops);
-    aim_sym_rep_destroy(shared->rep);
+    aim_gas_sym_stabilizer_destroy(shared->stabilizer);
     aim_axial_orbitals_destroy(shared->axial);
     aim_gas_sym_destroy(shared->sym);
     aim_ints_destroy(shared->ints);
@@ -3953,11 +4243,9 @@ static int32_t aim_gas_ensemble_shared_create(
         (imported->sym.constrained || strcmp(new_sym_report->label, "C1") == 0);
     if (preserve_imported_frame)
         memcpy(shared->C_mo, imported->C_mo, (size_t)n_mo * (size_t)nao * sizeof(double));
-    else {
-        if (failure_stage_out) *failure_stage_out = "symmetry adaptation of the shared orbital frame";
-        rc = aim_gas_sym_adapt(shared->sym, shared->S_ao, n_mo, shared->n_inactive,
-                               shared->n_active, shared->orb_space, shared->C_mo);
-    }
+    if (failure_stage_out) *failure_stage_out = "symmetry adaptation of the shared orbital frame";
+    rc = aim_gas_sym_adapt(shared->sym, shared->S_ao, n_mo, shared->n_inactive,
+                           shared->n_active, shared->orb_space, shared->C_mo);
     if (rc != AIM_OK) { aim_gas_ensemble_shared_free(shared); return rc; }
 
     double nuc_self = 0.0;
@@ -3991,12 +4279,9 @@ static int32_t aim_gas_ensemble_shared_create(
         shared->n_inactive, shared->n_active, shared->C_mo, shared->h_ao, shared->v_nn,
         shared->gamma1_zero, shared->F_inactive_ao, shared->F_active_ao, shared->h_eff_active,
         shared->eri_active, shared->J_active_pairs, &shared->e_inactive_vnn);
-    if (rc == AIM_OK) {
-        if (failure_stage_out) *failure_stage_out = "finite-group representation construction";
-        rc = aim_gas_sym_rep_create(shared->sym, &shared->rep);
-    }
-    if (rc == AIM_ERR_UNSUPPORTED && shared->sym && aim_gas_sym_is_exact_axial(shared->sym) &&
-        aim_gas_sym_report_get(shared->sym)->mode == AIM_SYM_MODE_AUTO) {
+    const int axial_candidate = rc == AIM_OK && shared->sym && aim_gas_sym_is_exact_axial(shared->sym) &&
+        aim_gas_sym_report_get(shared->sym)->mode == AIM_SYM_MODE_AUTO;
+    if (axial_candidate) {
         if (failure_stage_out) *failure_stage_out = "exact axial symmetry construction";
         rc = aim_axial_orbitals_create(seed, shared->S_ao, shared->h_ao, n_mo,
                                        shared->C_mo, shared->orb_space, 1e-10, &shared->axial);
@@ -4014,14 +4299,43 @@ static int32_t aim_gas_ensemble_shared_create(
             }
         }
     }
-    if (rc == AIM_OK && !shared->exact_axial) {
-        if (failure_stage_out) *failure_stage_out = "active-space spatial representation construction";
-        rc = aim_gas_sym_active_rep_actions(shared->sym, shared->n_active, nao, shared->S_ao,
-            shared->C_mo + (size_t)shared->n_inactive * (size_t)nao,
-            &shared->U_all_ops, &shared->n_ops);
+    if (axial_candidate && rc == AIM_ERR_UNSUPPORTED) {
+        /* A split GAS can break the continuous axial representation while
+         * retaining an exact finite subgroup of the certified parent
+         * operations. Continue through that finite stabilizer path. */
+        aim_axial_orbitals_destroy(shared->axial);
+        shared->axial = NULL;
+        shared->exact_axial = 0;
+        aim_error_detail_clear();
+        rc = AIM_OK;
     }
-    if (rc == AIM_OK) snprintf(shared->symmetry_group, sizeof(shared->symmetry_group), "%s",
-        shared->exact_axial ? shared->axial_group : aim_gas_sym_report_get(shared->sym)->label);
+    if (rc == AIM_OK && !shared->exact_axial) {
+        if (failure_stage_out) *failure_stage_out = "exact finite orbital-space stabilizer construction";
+        rc = aim_gas_sym_stabilizer_create(shared->sym, shared->S_ao, n_mo,
+            shared->n_inactive, shared->n_active, shared->orb_space, shared->C_mo,
+            &shared->stabilizer);
+        if (rc == AIM_OK) rc = aim_gas_sym_stabilizer_view_get(shared->stabilizer,
+            &shared->stabilizer_view);
+        if (rc == AIM_OK && (!shared->stabilizer_view.rep || !shared->stabilizer_view.U_all_ops ||
+            shared->stabilizer_view.n_active != shared->n_active ||
+            shared->stabilizer_view.n_ops < 1 ||
+            shared->stabilizer_view.n_ops != shared->stabilizer_view.subgroup_order ||
+            !shared->stabilizer_view.subgroup_label || !shared->stabilizer_view.subgroup_fingerprint))
+            rc = AIM_ERR_PRECISION;
+        if (rc == AIM_OK) {
+            shared->rep = shared->stabilizer_view.rep;
+            shared->U_all_ops = shared->stabilizer_view.U_all_ops;
+            shared->n_ops = shared->stabilizer_view.subgroup_order;
+            snprintf(shared->symmetry_group, sizeof(shared->symmetry_group), "%s",
+                     shared->stabilizer_view.subgroup_label);
+            snprintf(shared->symmetry_parent_group, sizeof(shared->symmetry_parent_group), "%s",
+                     shared->stabilizer_view.parent_geometry_group);
+        }
+    }
+    if (rc == AIM_OK && shared->exact_axial) {
+        snprintf(shared->symmetry_group, sizeof(shared->symmetry_group), "%s", shared->axial_group);
+        snprintf(shared->symmetry_parent_group, sizeof(shared->symmetry_parent_group), "%s", shared->axial_group);
+    }
     if (rc != AIM_OK) { aim_gas_ensemble_shared_free(shared); return rc; }
     return AIM_OK;
 }
@@ -4052,8 +4366,7 @@ static int32_t aim_gas_ensemble_resolve_request(
         if (shared->exact_axial) {
             if (strcmp(request->symmetry_group, shared->axial_group) != 0) return AIM_ERR_UNSUPPORTED;
         } else {
-            const aim_gasscf_sym_report *sym_report = aim_gas_sym_report_get(shared->sym);
-            if (!sym_report || strcmp(request->symmetry_group, sym_report->label) != 0)
+            if (strcmp(request->symmetry_group, shared->symmetry_group) != 0)
                 return AIM_ERR_UNSUPPORTED;
         }
     }
@@ -4109,6 +4422,60 @@ static int32_t aim_gas_ensemble_resolve_request(
     memcpy(resolved->symmetry_fingerprint, request->symmetry_fingerprint, fp_len + 1u);
     memcpy(resolved->irrep_token, request->irrep, token_len + 1u);
     return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_gasscf_ensemble_symmetry_catalog_create_for_spec_internal(
+    aim_ctx *ctx, const aim_wfn *seed_wfn, const aim_gasscf_spec *space_spec,
+    aim_gasscf_ensemble_symmetry_catalog **catalog_out)
+{
+    if (!catalog_out) return AIM_ERR_ARG;
+    *catalog_out = NULL;
+    if (!ctx || !seed_wfn || !space_spec) return AIM_ERR_ARG;
+    if (aim_sym_mode(ctx) != AIM_SYM_MODE_AUTO) {
+        (void)aim_error_detail_set("GAS symmetry identity discovery requires sym.mode=auto");
+        return AIM_ERR_UNSUPPORTED;
+    }
+    if (space_spec->n_gas < 0 || space_spec->n_gas > AIM_GASSCF_MAX_SPACES ||
+        seed_wfn->nao < 1 || !isfinite(seed_wfn->nelec) || seed_wfn->nelec < 1.0 ||
+        seed_wfn->nelec > 2.0 * (double)seed_wfn->nao || seed_wfn->nelec > (double)INT32_MAX)
+        return AIM_ERR_ARG;
+    int32_t auto_two_spin_S = 0;
+    if (seed_wfn->gasscf_state && seed_wfn->gasscf_state->two_spin_S >= 0) {
+        auto_two_spin_S = seed_wfn->gasscf_state->two_spin_S;
+    } else if (seed_wfn->has_spin_1rdm && seed_wfn->spin_two_S >= 0) {
+        auto_two_spin_S = seed_wfn->spin_two_S;
+    } else {
+        int32_t n_somo = 0;
+        if (seed_wfn->no_occ) for (int32_t i = 0; i < seed_wfn->n_no; ++i)
+            if (fabs(seed_wfn->no_occ[i] - 1.0) <= 0.35) ++n_somo;
+        if (n_somo > 0 && ((int32_t)llround(seed_wfn->nelec) - n_somo) % 2 == 0)
+            auto_two_spin_S = n_somo;
+        else auto_two_spin_S = ((int32_t)llround(seed_wfn->nelec) & 1) ? 1 : 0;
+    }
+    if (space_spec->multiplicity > 0 && space_spec->multiplicity - 1 > auto_two_spin_S)
+        auto_two_spin_S = space_spec->multiplicity - 1;
+    if (auto_two_spin_S < 0) return AIM_ERR_ARG;
+    aim_gas_ensemble_shared shared;
+    memset(&shared, 0, sizeof(shared));
+    const char *failure_stage = NULL;
+    int32_t rc = aim_gas_ensemble_shared_create(ctx, seed_wfn, space_spec,
+        auto_two_spin_S, &shared, &failure_stage);
+    if (rc == AIM_OK && shared.exact_axial) {
+        (void)aim_error_detail_set(
+            "the requested active spaces retain an exact continuous axial group; use axial identities or query a finite split-GAS subgroup");
+        rc = AIM_ERR_UNSUPPORTED;
+    }
+    if (rc == AIM_OK) rc = aim_gasscf_ensemble_symmetry_catalog_from_rep_internal(
+        shared.rep, shared.symmetry_group, shared.n_ops,
+        shared.symmetry_parent_group, shared.stabilizer_view.parent_geometry_order, catalog_out);
+    if (rc != AIM_OK && failure_stage) {
+        const char *detail = aim_last_error_detail();
+        if (!detail || !detail[0])
+            (void)aim_error_detail_set("GASSCF symmetry identity discovery failed during %s (status %d)",
+                failure_stage, (int)rc);
+    }
+    aim_gas_ensemble_shared_free(&shared);
+    return rc;
 }
 
 static int aim_gas_ensemble_same_sector_key(
@@ -5428,6 +5795,10 @@ static int32_t aim_gas_ensemble_attach_private_state(
     const aim_gasscf_sym_report *sym_report = aim_gas_sym_report_get(shared->sym);
     if (sym_report) state->sym = *sym_report;
     snprintf(state->sym.label, sizeof(state->sym.label), "%s", shared->symmetry_group);
+    if (!shared->exact_axial) {
+        state->sym.n_verified = shared->stabilizer_view.subgroup_order;
+        state->sym.n_closed = shared->stabilizer_view.subgroup_order;
+    }
     state->sym.constrained = point->project_orbitals;
     state->sym.rot_full_ops = point->project_orbitals && !shared->exact_axial ? shared->n_ops : 0;
     state->sym.rot_full_iters = point->project_orbitals ? 1 : 0;
@@ -6131,7 +6502,34 @@ aim_gasscf_ensemble_result *aim_wfn_run_gasscf_ensemble(
     aim_ctx *ctx, const aim_wfn *seed_wfn, const aim_gasscf_ensemble_spec *spec,
     aim_gasscf_ensemble_report *report_out)
 {
-    return aim_gas_run_ensemble_internal(ctx, seed_wfn, spec, 0, NULL, NULL, NULL, report_out);
+    aim_error_detail_clear();
+    if (!ctx || !seed_wfn || !spec)
+        return aim_gas_run_ensemble_internal(ctx, seed_wfn, spec, 0, NULL, NULL, NULL, report_out);
+    aim_wfn *owned_seed = NULL;
+    const aim_wfn *basis_seed = NULL;
+    int32_t rc = aim_rsp_recontract_wfx_basis_ext(seed_wfn, 1, &owned_seed, &basis_seed);
+    if (rc != AIM_OK || !basis_seed) {
+        if (rc == AIM_OK) rc = AIM_ERR_PRECISION;
+        aim_gasscf_ensemble_report report;
+        memset(&report, 0, sizeof(report));
+        report.n_states = aim_gasscf_ensemble_spec_state_count(spec);
+        report.status = rc;
+        const char *cause = aim_last_error_detail();
+        if (cause && cause[0])
+            snprintf(report.detail, sizeof(report.detail),
+                "GASSCF exact basis reconstruction failed: %.145s", cause);
+        else
+            snprintf(report.detail, sizeof(report.detail),
+                "GASSCF exact basis reconstruction failed (status %d)", (int)rc);
+        if (report_out) *report_out = report;
+        aim_error_detail_set("%s", report.detail);
+        aim_wfn_destroy(owned_seed);
+        return NULL;
+    }
+    aim_gasscf_ensemble_result *result = aim_gas_run_ensemble_internal(
+        ctx, basis_seed, spec, 0, NULL, NULL, NULL, report_out);
+    aim_wfn_destroy(owned_seed);
+    return result;
 }
 
 aim_gasscf_ensemble_result *aim_wfn_run_gasscf_ensemble_electric(
@@ -6139,6 +6537,7 @@ aim_gasscf_ensemble_result *aim_wfn_run_gasscf_ensemble_electric(
     size_t state_capacity, aim_gasscf_electric_state *states_out,
     aim_gasscf_electric_report *electric_out, aim_gasscf_ensemble_report *report_out)
 {
+    aim_error_detail_clear();
     size_t count = aim_gasscf_ensemble_spec_state_count(spec);
     if (!electric_out || !states_out || state_capacity < count) {
         int32_t status = state_capacity < count ? AIM_ERR_RANGE : AIM_ERR_ARG;
@@ -6148,10 +6547,39 @@ aim_gasscf_ensemble_result *aim_wfn_run_gasscf_ensemble_electric(
         return NULL;
     }
     *electric_out = (aim_gasscf_electric_report){.status = AIM_ERR_ARG, .n_states = count};
+    if (!ctx || !seed_wfn || !spec) {
+        aim_gasscf_ensemble_report solve = {0};
+        aim_gasscf_ensemble_result *result = aim_gas_run_ensemble_internal(ctx, seed_wfn, spec, 0, NULL,
+            states_out, electric_out, &solve);
+        if (!result && solve.status != AIM_OK) electric_out->status = solve.status;
+        if (report_out) *report_out = solve;
+        return result;
+    }
+    aim_wfn *owned_seed = NULL;
+    const aim_wfn *basis_seed = NULL;
+    int32_t basis_rc = aim_rsp_recontract_wfx_basis_ext(seed_wfn, 1, &owned_seed, &basis_seed);
+    if (basis_rc != AIM_OK || !basis_seed) {
+        if (basis_rc == AIM_OK) basis_rc = AIM_ERR_PRECISION;
+        *electric_out = (aim_gasscf_electric_report){.status = basis_rc, .n_states = count};
+        aim_gasscf_ensemble_report solve;
+        memset(&solve, 0, sizeof(solve));
+        solve.status = basis_rc;
+        solve.n_states = count;
+        const char *cause = aim_last_error_detail();
+        if (cause && cause[0]) snprintf(solve.detail, sizeof(solve.detail),
+            "GASSCF exact basis reconstruction failed: %.145s", cause);
+        else snprintf(solve.detail, sizeof(solve.detail),
+            "GASSCF exact basis reconstruction failed (status %d)", (int)basis_rc);
+        if (report_out) *report_out = solve;
+        aim_error_detail_set("%s", solve.detail);
+        aim_wfn_destroy(owned_seed);
+        return NULL;
+    }
     aim_gasscf_ensemble_report solve = {0};
-    aim_gasscf_ensemble_result *result = aim_gas_run_ensemble_internal(ctx, seed_wfn, spec, 0, NULL,
+    aim_gasscf_ensemble_result *result = aim_gas_run_ensemble_internal(ctx, basis_seed, spec, 0, NULL,
         states_out, electric_out, &solve);
     if (!result && solve.status != AIM_OK) electric_out->status = solve.status;
     if (report_out) *report_out = solve;
+    aim_wfn_destroy(owned_seed);
     return result;
 }

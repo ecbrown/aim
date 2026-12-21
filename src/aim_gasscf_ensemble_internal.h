@@ -12,6 +12,13 @@
 
 AIM_INTERNAL AIM_MAYBE_UNUSED const aim_gasscf_spec *aim_gasscf_ensemble_spec_common_internal(
     const aim_gasscf_ensemble_spec *spec);
+AIM_INTERNAL int32_t aim_gasscf_ensemble_symmetry_catalog_from_rep_internal(
+    const aim_sym_rep *rep, const char *group, int32_t operation_count,
+    const char *parent_group, int32_t parent_order,
+    aim_gasscf_ensemble_symmetry_catalog **catalog_out);
+AIM_INTERNAL int32_t aim_gasscf_ensemble_symmetry_catalog_create_for_spec_internal(
+    aim_ctx *ctx, const aim_wfn *seed_wfn, const aim_gasscf_spec *space_spec,
+    aim_gasscf_ensemble_symmetry_catalog **catalog_out);
 
 typedef struct aim_gasscf_ensemble_state_output {
     size_t request_index;
@@ -60,5 +67,10 @@ AIM_INTERNAL AIM_MAYBE_UNUSED aim_gasscf_ensemble_result *aim_gasscf_ensemble_re
     aim_wfn *const *state_wfns,
     aim_wfn *aggregate_wfn,
     const aim_gasscf_ensemble_report *report);
+
+/* Transfer one state wavefunction to an internal scalar caller. The result
+ * keeps every other state and the aggregate WFN under its normal ownership. */
+AIM_INTERNAL aim_wfn *aim_gasscf_ensemble_result_take_state_wfn(
+    aim_gasscf_ensemble_result *result, size_t index);
 
 #endif /* AIM_GASSCF_ENSEMBLE_INTERNAL_H */
