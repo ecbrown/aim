@@ -2,15 +2,27 @@
 
 Eric C. Brown, Ph.D. (`ecbrown`).
 
-[**Download the latest public release**](https://github.com/ecbrown/aim/releases/tag/v0.0.4) · [GitLab release](https://gitlab.com/ecbrown/aim/-/releases/v0.0.4) · [Gitea release](https://git.ericcbrown.com/ecbrown/aim/releases/tag/v0.0.4) · [**Rolling QC Zoo**](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/) · [Manual and program guides](https://ericcbrown.com/aim/) · [Interactive gallery](https://ericcbrown.com/aim/gallery/)
+[**Download the latest public release**](https://github.com/ecbrown/aim/releases/tag/v0.0.4) · [GitLab release](https://gitlab.com/ecbrown/aim/-/releases/v0.0.4) · [Gitea release](https://git.ericcbrown.com/ecbrown/aim/releases/tag/v0.0.4) · [**All program qualification progress**](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html) · [Manual and program guides](https://ericcbrown.com/aim/) · [Interactive gallery](https://ericcbrown.com/aim/gallery/)
 
 **Background theory:** [QTAIM — foundational theory and derivations](https://ecbrown.github.io/QTAIM/) introduces the selector postulate, field-variational regional partitioning, and the Dirac–Maxwell foundations of AIM.
 
 [Analyze a WFX or WFN file in your browser](https://ericcbrown.com/aim/playground.html) to see its molecular graph and atomic basin properties and save an AIM-augmented WFX.
 
-[**Install AIM for your QC program**](#install-aim-for-your-qc-program)
+AIM is a portable **ISO C17 scientific library** for real-space atomic partitioning across molecular and periodic quantum chemistry. Embed `libaim` or the hosted `aim.h` and `aim.c` directly in your own application. The `aim` command-line program is a convenient frontend to the library. Supported interchange formats include WFX, AIM-H5 (`.aimh5`), and JSON. Researchers and software agents are welcome to develop their own features independently or contribute them upstream.
 
-Portable **ISO C17 (`libaim`, `hosted/{aim.h,aim.c}`)** library, CLI (`aim`), and binary **AIM HDF5 (`aim_h5 v1.0`, `.aimh5`)**, **AIM-WFX-3.0 (`.wfx`)**, **flexible `.xyz`**, and streaming **JSON (`aim.container.v1` / `aim.result.v1`)** toolchain for real-space atomic partitioning across molecular and periodic quantum chemistry.
+## Quick start: analyze a WFX file
+
+With `aim` installed, take a WFX file from any compatible quantum chemistry program and run:
+
+```sh
+aim inspect molecule.wfx
+aim run molecule.wfx --h5 molecule.aimh5 --json molecule.json --bie off --symmetry auto
+aim verify --audit molecule.aimh5
+```
+
+The analysis writes the molecular graph and basin properties to `molecule.aimh5` and a machine-readable summary to `molecule.json`. The audit reports which checks passed and which observables remain unavailable. To request basin interaction energies, use `--bie auto` when the wavefunction supplies the required pair density and operator data.
+
+[Install the standalone library and CLI](#already-have-your-qc-program-installed). The first full QC bridge qualification target for 1.1.0 is [ChronusQ](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html#chronusq). [Follow all program qualification progress](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html).
 
 | [Water · density contours and basin boundaries](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/lsdalton/h2o-rhf-631g-star/6c5c5930f678bd4da84c11a1e6afe734f21f2879eaaeb6fc434adfc58de20db9/) | [Tetrahedrane · critical points and paths](https://ericcbrown.com/aim/gallery/#tetrahedrane) |
 | :--: | :--: |
@@ -40,14 +52,7 @@ cmake --install build --prefix "$HOME/.local"
 "$HOME/.local/bin/aim" --version
 ```
 
-Export a supported WFX or AIM-H5 file from your QC program using its guide, then try a density/topology analysis:
-
-```sh
-"$HOME/.local/bin/aim" run molecule.wfx --h5 molecule.aimh5 --json molecule.json --bie off --ints 0 --symmetry auto
-"$HOME/.local/bin/aim" verify --audit molecule.aimh5
-```
-
-For an existing AIM-H5 input, give it a different result filename. Use `--bie auto` for energy decomposition when the state supplies the required pair density and operator data.
+Use the installed CLI from any directory with the [WFX quick start](#quick-start-analyze-a-wfx-file), or use the absolute path `$HOME/.local/bin/aim` if that directory is outside your `PATH`. For an existing AIM-H5 input, give it a different result filename.
 
 ### Build AIM together with your QC program
 
@@ -165,11 +170,11 @@ Full nonlinear HF/GASSCF/KR qualification, complete relativistic atomic spectra,
 
 ## AIM 1.0.0 release target
 
-AIM 1.0.0 is a standalone collection of validated algorithms for analyzing WFX and AIM-H5 wavefunctions. Use the installed CLI, C library, or hosted distribution directly with a compatible wavefunction; a checkout of the source repository is optional. Researchers and software agents can implement or extend any favorite feature in their own code, following the scientific contracts and using the reusable C17 implementation and test fixtures as references. Upstream contributions to this implementation are welcome.
+AIM 1.0.0 is a standalone scientific library of validated algorithms for analyzing WFX and AIM-H5 wavefunctions, with a CLI frontend and hosted distribution. Use the library directly from your own software or run the CLI against a compatible wavefunction. Researchers and software agents can implement or extend features in their own code using the scientific contracts, C17 implementation, and test fixtures as references. Upstream contributions are welcome.
 
-The current 0.0.5 development tree is the qualification branch for AIM 1.0.0, the standalone scientific library and CLI release. The release gates are native analytic second-order HF, fully coupled CI/orbital state-averaged GASSCF including mixed multiplicities and supported Kramers-restricted regimes, full spatial and appropriate double-group symmetry, representative matched finite-basis and isotope controls, representative independent ChronusQ state and observable comparisons, and measured adaptive scalar/four-component BIE performance. The release also requires stable documented public APIs and file formats, working installation, curated verification, portability checks and a signed release.
+The current 0.0.5 development tree is the qualification branch for AIM 1.0.0, the standalone scientific library release with its CLI frontend. The release gates are native analytic second-order HF, fully coupled CI/orbital state-averaged GASSCF including mixed multiplicities and supported Kramers-restricted regimes, full spatial and appropriate double-group symmetry, representative matched finite-basis and isotope controls, representative independent ChronusQ state and observable comparisons, and measured adaptive scalar/four-component BIE performance. The release also requires stable documented public APIs and file formats, working installation, curated verification, portability checks and a signed release.
 
-AIM 1.1.0 is the complete ChronusQ qualification milestone: the entire configured native inventory, independent AIM analysis of every eligible state, WFX/AIM-H5 parity, supported operator and regional closure, and verified in-process integration. Continue that campaign in bounded batches and publish scoped rolling Zoo results as they qualify, prioritizing the AIM 1.0.0 native scientific gates. Complete MADNESS, LSDalton, Dalton, DIRAC, openLOWDIN, PySCF, BAGEL and GRASP qualification and the full H–Og atomic campaign remain subsequent releases. Existing verified cases remain in the rolling Zoo with exact source, state and observable scope. Broader adaptive H4 wavepacket, spacetime/EM, full relativistic spectra and advanced sparse linear-scaling research have separate milestones.
+AIM 1.1.0 starts with [complete ChronusQ qualification](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html#chronusq): the entire configured native inventory, independent AIM analysis of every eligible state, WFX/AIM-H5 parity, supported operator and regional closure, and verified in-process integration. Continue that campaign in bounded batches and publish scoped rolling Zoo results as they qualify, prioritizing the AIM 1.0.0 native scientific gates. Complete MADNESS, LSDalton, Dalton, DIRAC, openLOWDIN, PySCF, BAGEL and GRASP qualification and the full H–Og atomic campaign remain subsequent releases. Existing verified cases remain in the rolling Zoo with exact source, state and observable scope. Broader adaptive H4 wavepacket, spacetime/EM, full relativistic spectra and advanced sparse linear-scaling research have separate milestones.
 
 ## Quick Build & Verification
 
