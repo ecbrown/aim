@@ -2029,6 +2029,28 @@ int32_t aim_cps_check_source(const aim_density_source *src)
     return AIM_OK;
 }
 
+/* The source-based search and its bounded-source form must use exactly the same box. */
+static int32_t aim_cps_source_box(const aim_ctx *ctx, const aim_density_source *src,
+                                  const aim_cp_search_options *options, double lo[3], double hi[3])
+{
+    if (!src || !lo || !hi || aim_cps_check_source(src) != AIM_OK) return AIM_ERR_ARG;
+    const double margin = (options && options->box_margin > 0.0) ? options->box_margin
+        : aim_ctx_param_f64_or(ctx, "cp.box_margin", AIM_CPS_BOX_MARGIN);
+    if (!isfinite(margin)) return AIM_ERR_ARG;
+    for (int i = 0; i < 3; ++i) {
+        double a = src->center_xyz[i], b = src->center_xyz[i];
+        for (int32_t j = 1; j < src->n_centers; ++j) {
+            const double x = src->center_xyz[3 * j + i];
+            a = fmin(a, x);
+            b = fmax(b, x);
+        }
+        lo[i] = a - margin;
+        hi[i] = b + margin;
+        if (!isfinite(lo[i]) || !isfinite(hi[i])) return AIM_ERR_RANGE;
+    }
+    return AIM_OK;
+}
+
 /* After the points that a run of seeds reached have been unfolded: the orbits that failed their check are searched at their
  * images, as seeds that start without being asked about (they are the points of an orbit that the group does not explain).
  * The points that this finds are representatives, and are not unfolded. */
@@ -2078,8 +2100,6 @@ int32_t aim_cps_search_ext(
     memset(&rep, 0, sizeof(rep));
     rep.rho_floor = (options && options->rho_floor > 0.0) ? options->rho_floor
         : aim_ctx_param_f64_or(ctx, "cp.rho_floor", AIM_CPS_RHO_FLOOR);
-    double margin = (options && options->box_margin > 0.0) ? options->box_margin
-        : aim_ctx_param_f64_or(ctx, "cp.box_margin", AIM_CPS_BOX_MARGIN);
     int32_t max_rounds = (options && options->max_rounds > 0) ? options->max_rounds
         : (int32_t)aim_ctx_param_i64_or(ctx, "cp.max_rounds", AIM_CPS_MAX_ROUNDS);
     int32_t effective_max_cps = max_cps;
@@ -2087,7 +2107,7 @@ int32_t aim_cps_search_ext(
         int32_t param_cap = (int32_t)aim_ctx_param_i64_or(ctx, "cp.max_cps", 0);
         if (param_cap > 0 && param_cap < effective_max_cps) effective_max_cps = param_cap;
     }
-    if (!isfinite(rep.rho_floor) || !isfinite(margin)) return AIM_ERR_ARG;
+    if (!isfinite(rep.rho_floor)) return AIM_ERR_ARG;
     memset(report, 0, sizeof(*report));
 
     aim_cps_job jb;
@@ -2101,15 +2121,10 @@ int32_t aim_cps_search_ext(
     jb.krawczyk_hw = aim_ctx_param_is_set_key(ctx, "cp.krawczyk_halfwidth")
         ? aim_ctx_param_f64_or(ctx, "cp.krawczyk_halfwidth", 1e-4) : 0.0;
     jb.eigen_tol = aim_ctx_param_f64_or(ctx, "cp.eigen_tol", 1e-10);
-    for (int i = 0; i < 3; ++i) {
-        double lo = src->center_xyz[i], hi = src->center_xyz[i];
-        for (int32_t a = 1; a < src->n_centers; ++a) {
-            lo = fmin(lo, src->center_xyz[3 * a + i]);
-            hi = fmax(hi, src->center_xyz[3 * a + i]);
-        }
-        jb.lo[i] = rep.box_lo[i] = lo - margin;
-        jb.hi[i] = rep.box_hi[i] = hi + margin;
-    }
+    int32_t box_rc = aim_cps_source_box(ctx, src, options, jb.lo, jb.hi);
+    if (box_rc != AIM_OK) return box_rc;
+    memcpy(rep.box_lo, jb.lo, sizeof(jb.lo));
+    memcpy(rep.box_hi, jb.hi, sizeof(jb.hi));
 
     /* the group: the caller's, or the run's (the trivial group in report and off mode); the certificate of a source that
      * the run does not hold calls the density, and those calls are the search's */
@@ -2308,6 +2323,86 @@ int32_t aim_search_critical_points_source(
     aim_cp_search_report *report)
 {
     return aim_cps_search_ext(ctx, src, options, max_cps, cps_out, report, NULL);
+}
+
+typedef struct aim_cps_bounded_source {
+    const aim_density_source *base;
+    double source_lo[3];
+    double source_hi[3];
+    double cp_lo[3];
+    double cp_hi[3];
+} aim_cps_bounded_source;
+
+static int aim_cps_point_in_box(const double xyz[3], const double lo[3], const double hi[3])
+{
+    if (!xyz || !lo || !hi) return 0;
+    for (int i = 0; i < 3; ++i) {
+        if (!isfinite(xyz[i]) || xyz[i] < lo[i] || xyz[i] > hi[i]) return 0;
+    }
+    return 1;
+}
+
+static int32_t aim_cps_bounded_source_eval(void *user, const double xyz[3], int32_t deriv_order, double *scratch,
+                                            double *rho, double grad[3], double hess[9])
+{
+    const aim_cps_bounded_source *bounded = (const aim_cps_bounded_source *)user;
+    if (!bounded || !bounded->base || !aim_cps_point_in_box(xyz, bounded->source_lo, bounded->source_hi))
+        return AIM_ERR_RANGE;
+    return bounded->base->eval(bounded->base->user, xyz, deriv_order, scratch, rho, grad, hess);
+}
+
+static int32_t aim_cps_bounded_seed_admit(void *user, const double xyz[3])
+{
+    const aim_cps_bounded_source *bounded = (const aim_cps_bounded_source *)user;
+    return bounded && aim_cps_point_in_box(xyz, bounded->cp_lo, bounded->cp_hi) &&
+           aim_cps_point_in_box(xyz, bounded->source_lo, bounded->source_hi);
+}
+
+int32_t aim_search_critical_points_bounded_source(
+    aim_ctx *ctx,
+    const aim_density_source *src,
+    const double source_lo[3],
+    const double source_hi[3],
+    const aim_cp_search_options *options,
+    int32_t max_cps,
+    aim_cp *cps_out,
+    aim_cp_search_report *report)
+{
+    if (!report) return AIM_ERR_ARG;
+    memset(report, 0, sizeof(*report));
+    if (max_cps < 0 || (max_cps > 0 && !cps_out) || !source_lo || !source_hi || aim_cps_check_source(src) != AIM_OK)
+        return AIM_ERR_ARG;
+
+    aim_cps_bounded_source bounded;
+    memset(&bounded, 0, sizeof(bounded));
+    bounded.base = src;
+    int32_t rc = aim_cps_source_box(ctx, src, options, bounded.cp_lo, bounded.cp_hi);
+    if (rc != AIM_OK) return rc;
+    for (int i = 0; i < 3; ++i) {
+        if (!isfinite(source_lo[i]) || !isfinite(source_hi[i]) || source_lo[i] > source_hi[i]) return AIM_ERR_ARG;
+        if (bounded.cp_lo[i] < source_lo[i] || bounded.cp_hi[i] > source_hi[i]) return AIM_ERR_RANGE;
+        bounded.source_lo[i] = source_lo[i];
+        bounded.source_hi[i] = source_hi[i];
+    }
+
+    /* Centres and caller-named seeds are exempt from aim_cps_ext.admit, so reject them before any callback. */
+    const aim_int n_centres = (aim_int)src->n_centers;
+    const aim_int n_named = n_centres + (aim_int)src->n_extra_seeds;
+    for (aim_int i = 0; i < n_named; ++i) {
+        const double *xyz = i < n_centres ? &src->center_xyz[3 * (size_t)i]
+                                           : &src->extra_seed_xyz[3 * (size_t)(i - n_centres)];
+        if (!aim_cps_point_in_box(xyz, bounded.cp_lo, bounded.cp_hi) ||
+            !aim_cps_point_in_box(xyz, bounded.source_lo, bounded.source_hi)) return AIM_ERR_RANGE;
+    }
+
+    aim_density_source guarded = *src;
+    guarded.eval = aim_cps_bounded_source_eval;
+    guarded.user = &bounded;
+    aim_cps_ext ext;
+    memset(&ext, 0, sizeof(ext));
+    ext.admit = aim_cps_bounded_seed_admit;
+    ext.admit_user = &bounded;
+    return aim_cps_search_ext(ctx, &guarded, options, max_cps, cps_out, report, &ext);
 }
 
 /* The aim_wfn density as a source */

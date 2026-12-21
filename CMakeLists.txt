@@ -1616,6 +1616,7 @@ target_include_directories(test_cps_guards_c PRIVATE src)
 aim_apply_c_flags(test_cps_guards_c FALSE)
 add_test(NAME c_cps_guards COMMAND test_cps_guards_c)
 aim_add_c_test_pair(c_cps_regions_scale cps_regions_scale)
+aim_add_c_test_pair(c_cps_bounded_source cps_bounded_source)
 
 # 20. The public header compiles as C++17. No C++ source is committed: the compiler reads the header, as it is and as the
 #     hosted copy has it, as C++17 with warnings as errors. A GNU build needs g++ beside gcc; with no C++ front end the

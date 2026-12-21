@@ -173,6 +173,22 @@ AIM_API int32_t aim_search_critical_points_source(
     aim_cp *cps_out,
     aim_cp_search_report *report);
 
+/* As aim_search_critical_points_source for a source defined on a closed rectangular cell. The cell bounds are in bohr.
+ * The full CP search box must lie in the cell; an insufficient cell or a named seed outside the search box returns
+ * AIM_ERR_RANGE before the callback is called. Generated seeds outside the search box or cell are refused. The callback
+ * is guarded against every out-of-cell query, including symmetry checks. This function does not extend or approximate
+ * the source outside its declared cell. The existing unbounded source entry point and aim_density_source layout are
+ * unchanged. */
+AIM_API int32_t aim_search_critical_points_bounded_source(
+    aim_ctx *ctx,
+    const aim_density_source *source,
+    const double source_lo_bohr[3],
+    const double source_hi_bohr[3],
+    const aim_cp_search_options *options,
+    int32_t max_cps,
+    aim_cp *cps_out,
+    aim_cp_search_report *report);
+
 /* options may be NULL. Returns AIM_OK, AIM_ERR_RANGE if truncated, else AIM_ERR_CONVERGE if the Poincare-Hopf
  * sum is not 1; in all three cases cps_out (up to max_cps points, in order of discovery) and report are filled.
  * Past the argument checks report is always written (zeroed first); on any other failure it holds no result, and
