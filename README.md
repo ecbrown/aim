@@ -72,7 +72,7 @@ For external C clients linking the installed modular library manually, use the d
 
 The CMake registry has 60 programs. Public `aim` branch links below were checked on 21 December 2026; the program guides describe host-specific dependencies, source licensing, supported exports, and current qualification. For a host awaiting publication, a permitted local checkout with its AIM integration branch can be selected at configuration using `-DAIM_QC_SOURCE_CACHE_DIR=/path/to/qc-checkouts` (the directory must contain the host repository name from [the CMake registry](cmake/aim_qc_programs.cmake)). If the host integration is unavailable, install standalone AIM and use supported existing exports.
 
-**ChronusQ and the eight deferred host campaigns**
+**ChronusQ and the eight subsequent host campaigns**
 
 | QC program and guide | Select in the commands | Host source |
 | --- | --- | --- |
@@ -163,9 +163,9 @@ The H4 anchors remain explicit about their limits. `c_h4_coulomb_explosion` reco
 
 Full nonlinear HF/GASSCF/KR qualification, complete relativistic atomic spectra, adaptive nuclear packet/EM/spacetime qualification, and sparse linear-scaling QC remain outside the v0.0.4 release scope.
 
-## v0.0.5 Development Scope
+## AIM 1.0.0 release target
 
-The v0.0.5 release gates are the complete configured ChronusQ inventory and native AIM: analytic second-order HF, fully coupled CI/orbital state-averaged GASSCF including mixed multiplicities and supported Kramers-restricted regimes, full spatial and appropriate double-group symmetry, representative matched finite-basis and isotope controls, and measured adaptive BIE performance. Complete MADNESS, LSDalton, Dalton, DIRAC, openLOWDIN, PySCF, BAGEL and GRASP qualification and the full H–Og atomic campaign move to v0.0.6 or later. Existing verified cases remain in the rolling Zoo with exact source, state and observable scope. Broader adaptive H4 wavepacket, spacetime/EM, full relativistic spectra and advanced sparse linear-scaling research have separate milestones.
+The current 0.0.5 development tree is the qualification branch for AIM 1.0.0. The release gates are ChronusQ's complete configured native inventory and full independent AIM analysis of every eligible state, plus native analytic second-order HF, fully coupled CI/orbital state-averaged GASSCF including mixed multiplicities and supported Kramers-restricted regimes, full spatial and appropriate double-group symmetry, representative matched finite-basis and isotope controls, and measured adaptive BIE performance. The release also requires stable documented public APIs and file formats, working installation, curated verification, portability checks and a signed release. Complete MADNESS, LSDalton, Dalton, DIRAC, openLOWDIN, PySCF, BAGEL and GRASP qualification and the full H–Og atomic campaign move to subsequent releases. Existing verified cases remain in the rolling Zoo with exact source, state and observable scope. Broader adaptive H4 wavepacket, spacetime/EM, full relativistic spectra and advanced sparse linear-scaling research have separate milestones.
 
 ## Quick Build & Verification
 

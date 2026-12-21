@@ -1,18 +1,18 @@
 # Remaining QC programs — AIM scientific coverage
 
-*Planning inventory, 21 December 2026.* The [active registry](cmake/aim_qc_programs.cmake) contains **60 program registrations**, excluding the `ALL` and `STAGE_ONLY` controls. The following reconciliation uses the [current release roadmap](QC_INTEGRATION_ROADMAP.md) in the active v0.0.5 worktree.
+*Planning inventory, 21 December 2026.* The [active registry](cmake/aim_qc_programs.cmake) contains **60 program registrations**, excluding the `ALL` and `STAGE_ONLY` controls. The following reconciliation uses the [current release roadmap](QC_INTEGRATION_ROADMAP.md) in the active development worktree for AIM 1.0.0.
 
 ## Recorded assignments
 
 | Release | Programs | Count |
 | --- | --- | ---: |
-| v0.0.5 | ChronusQ | 1 |
-| v0.0.6 or later (deferred qualification) | BAGEL, Dalton, DIRAC, GRASP, LSDalton, MADNESS, openLOWDIN, PySCF | 8 |
-| v0.0.6 | CP2K, Elk, Quantum ESPRESSO | 3 |
+| v1.0.0 | ChronusQ | 1 |
+| Post-1.0.0 (deferred qualification) | BAGEL, Dalton, DIRAC, GRASP, LSDalton, MADNESS, openLOWDIN, PySCF | 8 |
+| Planned subsequent periodic milestone | CP2K, Elk, Quantum ESPRESSO | 3 |
 | Remaining in the recorded roadmap | Ranked below | **48** |
 | Total registered | | **60** |
 
-Additional v0.0.6 assignments were mentioned but their names are not yet recorded in the local roadmap or release checklist. The remaining count and order are provisional against the **12 identifiable assignments**. The table distinguishes PySCF-CNEO from PySCF because they are separately registered hosts. ReSpect is a local-output registration; its distribution restrictions require separate handling. AIM analysis programs such as critic2, Multiwfn and TOPOND are not part of this 60-host count. The complete neutral H–Og DIRAC–GRASP reference campaign and AIM analysis move to a later release with GRASP and DIRAC qualification. Preserve the existing rolling evidence. Earlier preview bridges do not establish host qualification.
+Additional future-release assignments were mentioned but their names have not yet been recorded in the local roadmap or release checklist. The remaining count and order are provisional against the **12 identifiable assignments**. The table distinguishes PySCF-CNEO from PySCF because they are separately registered hosts. ReSpect is a local-output registration; its distribution restrictions require separate handling. AIM analysis programs such as critic2, Multiwfn and TOPOND are not part of this 60-host count. The complete neutral H–Og DIRAC–GRASP reference campaign and AIM analysis move to a later release with GRASP and DIRAC qualification. Preserve the existing rolling evidence. Earlier preview bridges do not establish host qualification.
 
 ## Ranking criteria
 
