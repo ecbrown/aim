@@ -361,6 +361,7 @@ static int write_fixture(const char *path, native_mra_fixture_kind kind)
             n_nodes = 25u;
             n_coeff = 22u;
             flags[0] = 1u;
+            flags[1] = 0u;
             for (size_t child = 0u; child < 8u; ++child) {
                 const size_t node = child + 1u;
                 const int bx = (int)((child >> 2u) & 1u);
