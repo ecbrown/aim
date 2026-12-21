@@ -68,6 +68,8 @@ cmake --build "$aim_build" --target "aim_qc_${qc_slug}-build" --parallel 1
 
 The installed CLI is `$HOME/.local/bin/aim`. The hosted `aim.h` and `aim.c` are in `$HOME/.local/share/aim/hosted/`. The integrated QC source and build stay in `$aim_build/_qc_repos/` and `$aim_build/qc_external/` respectively. Follow the host guide for its native launcher, optional installation, and export keywords. Use `cmake --build "$aim_build" --target "aim_qc_${qc_slug}" --parallel 1` only when you want the configured host verification step. Change the build job count for your machine.
 
+For external C clients linking the installed modular library manually, use the default ILP64 headers, or compile with `-DAIM_HOSTED_LP64=1` when AIM was configured with `-DAIM_INT_MODEL=LP64`. A legacy-literature-enabled build also requires `-DAIM_ENABLE_LEGACY_LITERATURE=1` for clients using the legacy API. The generated hosted pair carries its configured integer model.
+
 The CMake registry has 60 programs. Public `aim` branch links below were checked on 21 December 2026; the program guides describe host-specific dependencies, source licensing, supported exports, and current qualification. For a host awaiting publication, a permitted local checkout with its AIM integration branch can be selected at configuration using `-DAIM_QC_SOURCE_CACHE_DIR=/path/to/qc-checkouts` (the directory must contain the host repository name from [the CMake registry](cmake/aim_qc_programs.cmake)). If the host integration is unavailable, install standalone AIM and use supported existing exports.
 
 **v0.0.5 qualification campaign**
