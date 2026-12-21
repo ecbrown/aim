@@ -1311,8 +1311,8 @@ int32_t aim_gasscf_ci_positive_stiefel_intersection_project(
                 roots + (size_t)i * (size_t)n_det, (size_t)n_det * sizeof(double));
         }
         rc = base_project(base_context, n_det, n_roots, raw, normal);
-        if (rc == AIM_OK) for (size_t i = 0u; i < count; ++i)
-            tangent_out[i] -= multipliers[a] * normal[i];
+        if (rc == AIM_OK) for (size_t vector_index = 0u; vector_index < count; ++vector_index)
+            tangent_out[vector_index] -= multipliers[a] * normal[vector_index];
     }
     double scale = 1.0;
     if (rc == AIM_OK) {
