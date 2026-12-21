@@ -189,6 +189,47 @@ AIM_API int32_t aim_search_critical_points_bounded_source(
     aim_cp *cps_out,
     aim_cp_search_report *report);
 
+/* Metadata for a loaded native multiwavelet density snapshot. The density handle evaluates only the stored real
+ * density. Native orbital arrays may be archived in the file, but this handle does not reconstruct or evaluate them.
+ * Pair density, one-/two-electron integrals, and BIE operators are explicitly unavailable in this density-only v1
+ * reader. cell_bohr is [xlo,xhi,ylo,yhi,zlo,zhi]; boundary_condition_codes uses the same face order and MADNESS
+ * boundary enum values. The currently evaluated snapshot requires BC_FREE (2) on every face. */
+typedef struct aim_native_mra_density_info {
+    int64_t state_id;
+    int32_t basis_order;
+    int32_t n_centers;
+    int64_t n_nodes;
+    int64_t n_coeff_nodes;
+    double mra_threshold;
+    int32_t native_orbitals_in_file;
+    int64_t native_orbital_count_in_file;
+    int32_t pair_density_available;
+    int32_t integrals_available;
+    int32_t bie_available;
+    double cell_bohr[6];
+    int32_t boundary_condition_codes[6];
+} aim_native_mra_density_info;
+
+/* Read-only, thread-safe access to a reconstructed real MADNESS 3D density. Every coordinate and derivative uses the
+ * normalized shifted-Legendre coefficients stored in the native tree; no grid projection or finite difference is
+ * performed. Coordinates outside the closed native cell return AIM_ERR_RANGE. */
+AIM_API void aim_native_mra_density_destroy(aim_native_mra_density *density);
+AIM_API int32_t aim_native_mra_density_get_info(
+    const aim_native_mra_density *density,
+    aim_native_mra_density_info *info_out);
+AIM_API int32_t aim_native_mra_density_eval_point(
+    const aim_native_mra_density *density,
+    const double xyz_bohr[3],
+    int32_t deriv_order,
+    double *rho_out,
+    double grad_out[3],
+    double hess_out[9]);
+/* The handle must outlive every use of source_out. Use info.cell_bohr to bound a subsequent
+ * aim_search_critical_points_bounded_source call. */
+AIM_API int32_t aim_native_mra_density_as_source(
+    const aim_native_mra_density *density,
+    aim_density_source *source_out);
+
 /* options may be NULL. Returns AIM_OK, AIM_ERR_RANGE if truncated, else AIM_ERR_CONVERGE if the Poincare-Hopf
  * sum is not 1; in all three cases cps_out (up to max_cps points, in order of discovery) and report are filled.
  * Past the argument checks report is always written (zeroed first); on any other failure it holds no result, and

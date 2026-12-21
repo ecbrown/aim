@@ -31,6 +31,7 @@ typedef struct aim_ctx     aim_ctx;
 typedef struct aim_wfn     aim_wfn;
 typedef struct aim_crystal aim_crystal;
 typedef struct aim_wfx_4c_density aim_wfx_4c_density;
+typedef struct aim_native_mra_density aim_native_mra_density;
 typedef struct aim_multipole_approx_density aim_multipole_approx_density;
 typedef struct aim_gaussian_df aim_gaussian_df;
 

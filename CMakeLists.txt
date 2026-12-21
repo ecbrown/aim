@@ -837,6 +837,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_wfx_write.c"
   "src/aim_wfx_em_frames.c"
   "src/aim_h5_io.c"
+  "src/aim_h5_native_mra.c"
   "src/aim_h5_wfx.c"
   "src/aim_h5_project.c"
   "src/aim_h5_diagnostics.c"

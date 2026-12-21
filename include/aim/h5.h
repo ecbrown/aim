@@ -63,6 +63,12 @@ AIM_API int32_t aim_h5_extract_molecule_wfx(
     const char *h5_path, const char *mol_id, const char *wfx_out_path);
 AIM_API aim_wfn *aim_h5_load_molecule(
     const char *h5_path, const char *mol_id, double *ortho_err_out, int32_t *status_out);
+/* Load a selected density-only native MADNESS MRA snapshot from /fields/native_mra. The returned immutable handle
+ * owns its coefficients and must be released with aim_native_mra_density_destroy. state_id must match the sole
+ * selected, solved, converged record. AIM_ERR_UNSUPPORTED means the schema or a declared physical capability is not
+ * supported; AIM_ERR_PARSE means the recorded tree or metadata is malformed. Without HDF5 this returns unsupported. */
+AIM_API aim_native_mra_density *aim_h5_load_native_mra_density(
+    const char *h5_path, int64_t state_id, int32_t *status_out);
 AIM_API int32_t aim_h5_run_all_molecules(
     aim_ctx *ctx, const char *h5_path, int32_t compute_bie, int32_t populate_integrals,
     int32_t *n_done_out);
