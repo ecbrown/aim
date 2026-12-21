@@ -805,7 +805,6 @@ static int run_zero_weight_h2plus_response(void)
         double expected_re[N_SPINORS] = {0.0}, expected_im[N_SPINORS] = {0.0};
         /* The exact one-electron determinant list is a permutation of spinor
          * basis vectors; map it explicitly before checking the public result. */
-        double cdet_re[N_DETERMINANTS], cdet_im[N_DETERMINANTS];
         double actual_re[N_DETERMINANTS], actual_im[N_DETERMINANTS];
         for (int32_t det = 0; det < N_DETERMINANTS; ++det) {
             int32_t spinor = -1;
@@ -816,8 +815,6 @@ static int run_zero_weight_h2plus_response(void)
                 free(primitive); free(basis_re); free(basis_im);
                 goto cleanup;
             }
-            cdet_re[det] = ci_re[root][spinor];
-            cdet_im[det] = ci_im[root][spinor];
             actual_re[det] = response_re[(size_t)det * N_ROOTS + (size_t)root];
             actual_im[det] = response_im[(size_t)det * N_ROOTS + (size_t)root];
         }
