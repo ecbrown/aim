@@ -321,6 +321,8 @@ static int run_split_gas_joint_response(void)
     CHECK(report.n_kramers_pairs == N_PAIRS && report.n_determinants == N_DET &&
           report.ensemble.n_states == N_STATES,
           "split-GAS sector has four Kramers pairs and all five determinants/roots");
+    CHECK(report.n_ci_tangents == 4,
+          "complete square five-root frame has exactly four unequal-weight Kramers-covariant CI coordinates");
 
     double weight_sum = 0.0, root_energy[N_STATES];
     for (size_t k = 0u; k < N_STATES; ++k) {
@@ -397,9 +399,9 @@ static int run_split_gas_joint_response(void)
         nvec, ci_re, ci_im, &response);
     CHECK(response_status == AIM_OK && response.status == AIM_OK,
           "analytic split-GAS operator response succeeds (status=%d, %s)", response_status, response.detail);
-    CHECK(response.n_orbital_coordinates > 0 && response.n_ci_tangents > 0 &&
+    CHECK(response.n_orbital_coordinates > 0 && response.n_ci_tangents == 4 &&
           response.n_zero_weight_cp_roots == 0 && response.full_double_group_preserved == 1,
-          "complete positive-weight bundle retains orbital/CI tangents and no zero-weight external roots");
+          "complete positive-weight bundle retains all four CI response coordinates and no zero-weight external roots");
     CHECK(response.orbital_generator_count == n2 && response.ci_coefficient_count == nvec,
           "analytic response reports the full spinor-generator and five-root CI output shapes");
     double orbital_norm2 = 0.0, ci_norm2 = 0.0, direct_derivative = 0.0, archive_derivative = 0.0;

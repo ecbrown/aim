@@ -2354,6 +2354,40 @@ static double aim_kr_ci_time_reverse_defect(
     return defect;
 }
 
+static void aim_kr_ci_time_reverse_project(
+    int32_t dimension,
+    int32_t n_states,
+    const int32_t *det_partner,
+    const double *det_phase_re,
+    const double *det_phase_im,
+    const int32_t *root_partner,
+    const double *root_phase_re,
+    const double *root_phase_im,
+    const double *source_re,
+    const double *source_im,
+    double *projected_re,
+    double *projected_im)
+{
+    /* T acts on the determinant and root indices with complex conjugation;
+     * the root partner phase enters through its inverse. */
+    const size_t nr = (size_t)n_states;
+    for (int32_t row = 0; row < dimension; ++row)
+        for (int32_t root = 0; root < n_states; ++root) {
+            const int32_t br = det_partner[row];
+            const int32_t bi = root_partner[root];
+            const size_t target = (size_t)row * nr + (size_t)root;
+            const size_t source = (size_t)br * nr + (size_t)bi;
+            const double phase_re = det_phase_re[br] * root_phase_re[bi] +
+                                    det_phase_im[br] * root_phase_im[bi];
+            const double phase_im = det_phase_im[br] * root_phase_re[bi] -
+                                    det_phase_re[br] * root_phase_im[bi];
+            const double tr_re = phase_re * source_re[source] + phase_im * source_im[source];
+            const double tr_im = phase_im * source_re[source] - phase_re * source_im[source];
+            projected_re[target] = 0.5 * (source_re[target] + tr_re);
+            projected_im[target] = 0.5 * (source_im[target] + tr_im);
+        }
+}
+
 static int32_t aim_kr_ci_map_validate(
     int32_t n,
     int32_t square,
@@ -3076,21 +3110,10 @@ static int32_t aim_kr_ci_tangent_basis_impl(
             memset(seed_im, 0, nvec * sizeof(double));
             if (component == 0) seed_re[seed] = 1.0;
             else seed_im[seed] = 1.0;
-            for (int32_t root = 0; root < n_states; ++root)
-                for (int32_t row = 0; row < dimension; ++row) {
-                    const int32_t br = det_time_reverse_partner[row];
-                    const int32_t bi = root_time_reverse_partner[root];
-                    const size_t source = (size_t)br * nr + (size_t)bi;
-                    const size_t target = (size_t)row * nr + (size_t)root;
-                    const double cr = det_time_reverse_phase_re[br] * root_time_reverse_phase_re[bi] +
-                                      det_time_reverse_phase_im[br] * root_time_reverse_phase_im[bi];
-                    const double ci = det_time_reverse_phase_im[br] * root_time_reverse_phase_re[bi] -
-                                      det_time_reverse_phase_re[br] * root_time_reverse_phase_im[bi];
-                    const double tr_re = cr * seed_re[source] + ci * seed_im[source];
-                    const double tr_im = ci * seed_re[source] - cr * seed_im[source];
-                    projected_re[target] = 0.5 * (seed_re[target] + tr_re);
-                    projected_im[target] = 0.5 * (seed_im[target] + tr_im);
-                }
+            aim_kr_ci_time_reverse_project(
+                dimension, n_states, det_time_reverse_partner, det_time_reverse_phase_re,
+                det_time_reverse_phase_im, root_time_reverse_partner, root_time_reverse_phase_re,
+                root_time_reverse_phase_im, seed_re, seed_im, projected_re, projected_im);
             for (int32_t i = 0; i < n_states; ++i)
                 for (int32_t j = 0; j < n_states; ++j) {
                     double rr = 0.0, ri = 0.0;
@@ -3278,6 +3301,8 @@ int32_t aim_kr_group_ci_tangent_basis(
         root_partner, root_phase_re, root_phase_im, ci_re, ci_im, weights, max_tangents,
         tolerance, tangent_re_out, tangent_im_out, &n_tangents);
     if (rc != AIM_OK || n_tangents == 0) { *n_tangents_out = n_tangents; return rc; }
+    AIM_KR_JOINT_DIAG("stage=ci_tangent_seed_basis n_seed=%d n_states=%d n_det=%d tolerance=%.3g\n",
+                      n_tangents, n_states, dimension, tolerance);
     const size_t nd = (size_t)dimension, nr = (size_t)n_states, nvec = nd * nr;
     const size_t nr2 = nr * nr;
     if ((size_t)n_elements > SIZE_MAX / nr2 / sizeof(double)) return AIM_ERR_RANGE;
@@ -3303,6 +3328,10 @@ int32_t aim_kr_group_ci_tangent_basis(
     int32_t kept = 0;
     for (int32_t tangent = 0; tangent < n_tangents; ++tangent) {
         const size_t candidate_off = (size_t)tangent * nvec;
+        const double seed_tr_defect = aim_kr_ci_time_reverse_defect(
+            dimension, n_states, tangent_re_out + candidate_off, tangent_im_out + candidate_off,
+            det_partner, det_phase_re, det_phase_im, root_partner, root_phase_re, root_phase_im);
+        (void)seed_tr_defect;
         memset(projected_re, 0, nvec * sizeof(double));
         memset(projected_im, 0, nvec * sizeof(double));
         for (int32_t g = 0; g < n_elements; ++g) {
@@ -3360,18 +3389,26 @@ int32_t aim_kr_group_ci_tangent_basis(
             }
         aim_kr_ci_weighted_tangent(dimension, n_states, ci_re, ci_im, weights,
                                    projected_re, projected_im, matrix_re, matrix_im);
-        for (int pass = 0; pass < 2; ++pass)
-            for (int32_t prior = 0; prior < kept; ++prior) {
-                const size_t prior_off = (size_t)prior * nvec;
-                double dot = 0.0;
-                for (size_t ix = 0; ix < nvec; ++ix)
-                    dot += projected_re[ix] * tangent_re_out[prior_off + ix] +
-                           projected_im[ix] * tangent_im_out[prior_off + ix];
-                for (size_t ix = 0; ix < nvec; ++ix) {
-                    projected_re[ix] -= dot * tangent_re_out[prior_off + ix];
-                    projected_im[ix] -= dot * tangent_im_out[prior_off + ix];
+        for (int cycle = 0; cycle < 2; ++cycle) {
+            aim_kr_ci_time_reverse_project(
+                dimension, n_states, det_partner, det_phase_re, det_phase_im,
+                root_partner, root_phase_re, root_phase_im,
+                projected_re, projected_im, temporary_re, temporary_im);
+            memcpy(projected_re, temporary_re, nvec * sizeof(double));
+            memcpy(projected_im, temporary_im, nvec * sizeof(double));
+            for (int pass = 0; pass < 2; ++pass)
+                for (int32_t prior = 0; prior < kept; ++prior) {
+                    const size_t prior_off = (size_t)prior * nvec;
+                    double dot = 0.0;
+                    for (size_t ix = 0; ix < nvec; ++ix)
+                        dot += projected_re[ix] * tangent_re_out[prior_off + ix] +
+                               projected_im[ix] * tangent_im_out[prior_off + ix];
+                    for (size_t ix = 0; ix < nvec; ++ix) {
+                        projected_re[ix] -= dot * tangent_re_out[prior_off + ix];
+                        projected_im[ix] -= dot * tangent_im_out[prior_off + ix];
+                    }
                 }
-            }
+        }
         double norm2 = 0.0;
         double positive_norm2 = 0.0;
         for (int32_t row = 0; row < dimension; ++row)
@@ -3381,13 +3418,32 @@ int32_t aim_kr_group_ci_tangent_basis(
                 norm2 += term;
                 if (weights[root] > 0.0) positive_norm2 += term;
             }
-        if (positive_norm2 <= tolerance * tolerance * fmax(1.0, norm2)) continue;
+        if (positive_norm2 <= tolerance * tolerance * fmax(1.0, norm2)) {
+            AIM_KR_JOINT_DIAG("stage=ci_tangent_rank_discard seed=%d reason=zero_positive_weight_norm "
+                              "positive_norm=%.17g total_norm=%.17g limit=%.17g\n",
+                              tangent, sqrt(positive_norm2), sqrt(norm2), tolerance);
+            continue;
+        }
         const double norm = sqrt(norm2);
-        if (norm <= tolerance) continue;
+        if (norm <= tolerance) {
+            AIM_KR_JOINT_DIAG("stage=ci_tangent_rank_discard seed=%d reason=numerical_null "
+                              "norm=%.17g limit=%.17g\n", tangent, norm, tolerance);
+            continue;
+        }
         const size_t kept_off = (size_t)kept * nvec;
         for (size_t ix = 0; ix < nvec; ++ix) {
             tangent_re_out[kept_off + ix] = projected_re[ix] / norm;
             tangent_im_out[kept_off + ix] = projected_im[ix] / norm;
+        }
+        const double tangent_tr_defect = aim_kr_ci_time_reverse_defect(
+            dimension, n_states, tangent_re_out + kept_off, tangent_im_out + kept_off,
+            det_partner, det_phase_re, det_phase_im, root_partner, root_phase_re, root_phase_im);
+        AIM_KR_JOINT_DIAG("stage=ci_tangent_rank_candidate seed=%d kept=%d seed_tr=%.17g "
+                          "projected_norm=%.17g positive_norm=%.17g normalized_tr=%.17g\n",
+                          tangent, kept, seed_tr_defect, norm, sqrt(positive_norm2), tangent_tr_defect);
+        if (tangent_tr_defect > tolerance) {
+            rc = AIM_ERR_UNSUPPORTED;
+            goto group_ci_tangent_cleanup;
         }
         ++kept;
     }
