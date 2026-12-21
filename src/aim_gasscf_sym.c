@@ -159,7 +159,7 @@ AIM_INTERNAL int32_t aim_gas_sym_rep_create(const aim_gas_sym *gs, aim_sym_rep *
     return rc;
 }
 
-AIM_INTERNAL int32_t aim_gas_sym_active_rep_actions(
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gas_sym_active_rep_actions(
     const aim_gas_sym *gs, int32_t n_active, int32_t nao, const double *S_ao,
     const double *C_active, double **U_all_ops_out, int32_t *n_ops_out)
 {
