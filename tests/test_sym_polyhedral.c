@@ -12,6 +12,7 @@
 
 #include "aim_internal.h"
 #include "aim_test_threads.h"
+#include "aim_gasscf_multiroot.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -258,6 +259,257 @@ static int reduced_hamiltonian(cage *p, aim_ctx *ctx, const double *u)
     return 0;
 }
 
+enum { TD_CI_ORB = 4, TD_CI_DET = 6 };
+
+typedef struct td_ci_solver_context {
+    aim_sym_rep_ci_projector_plan *projector;
+    uint32_t det_a[TD_CI_DET];
+    double h_det[TD_CI_DET * TD_CI_DET];
+} td_ci_solver_context;
+
+static int td_ci_det_index(const td_ci_solver_context *model, uint32_t mask)
+{
+    for (int i = 0; i < TD_CI_DET; ++i) if (model->det_a[i] == mask) return i;
+    return -1;
+}
+
+static int td_ci_lower_count(uint32_t mask, int orbital)
+{
+    int count = 0;
+    for (int i = 0; i < orbital; ++i) if (mask & (UINT32_C(1) << i)) ++count;
+    return count;
+}
+
+static int td_ci_annihilate(uint32_t *mask, int orbital, int *sign)
+{
+    const uint32_t bit = UINT32_C(1) << orbital;
+    if (!(*mask & bit)) return 0;
+    if (td_ci_lower_count(*mask, orbital) & 1) *sign = -*sign;
+    *mask &= ~bit;
+    return 1;
+}
+
+static int td_ci_create(uint32_t *mask, int orbital, int *sign)
+{
+    const uint32_t bit = UINT32_C(1) << orbital;
+    if (*mask & bit) return 0;
+    if (td_ci_lower_count(*mask, orbital) & 1) *sign = -*sign;
+    *mask |= bit;
+    return 1;
+}
+
+static int td_ci_apply_one(uint32_t source, int p, int q, uint32_t *target, int *sign)
+{
+    int phase = 1;
+    if (!td_ci_annihilate(&source, q, &phase) || !td_ci_create(&source, p, &phase)) return 0;
+    *target = source;
+    *sign = phase;
+    return 1;
+}
+
+static int td_ci_apply_two(uint32_t source, int p, int q, int r, int s, uint32_t *target, int *sign)
+{
+    int phase = 1;
+    if (!td_ci_annihilate(&source, q, &phase) || !td_ci_annihilate(&source, s, &phase) ||
+        !td_ci_create(&source, r, &phase) || !td_ci_create(&source, p, &phase)) return 0;
+    *target = source;
+    *sign = phase;
+    return 1;
+}
+
+static int32_t td_ci_h_apply(void *context, int32_t n_det, int32_t n_vec, const double *in, double *out)
+{
+    const td_ci_solver_context *model = (const td_ci_solver_context *)context;
+    if (!model || n_det != TD_CI_DET || n_vec < 1 || !in || !out) return AIM_ERR_ARG;
+    for (int32_t root = 0; root < n_vec; ++root) {
+        double x[TD_CI_DET];
+        memcpy(x, in + (size_t)root * TD_CI_DET, sizeof(x));
+        for (int32_t i = 0; i < TD_CI_DET; ++i) {
+            double value = 0.0;
+            for (int32_t j = 0; j < TD_CI_DET; ++j)
+                value += model->h_det[(size_t)i * TD_CI_DET + (size_t)j] * x[j];
+            out[(size_t)root * TD_CI_DET + (size_t)i] = value;
+        }
+    }
+    return AIM_OK;
+}
+
+static int32_t td_ci_project(void *context, int32_t n_det, int32_t n_vec, const double *in, double *out)
+{
+    td_ci_solver_context *model = (td_ci_solver_context *)context;
+    if (!model || !model->projector) return AIM_ERR_ARG;
+    return aim_sym_rep_ci_projector_callback(model->projector, n_det, n_vec, in, out);
+}
+
+static int td_ci_rdms(const td_ci_solver_context *model, int32_t n_state, const double *ci,
+                      double *rdm1, double *rdm2)
+{
+    const size_t m2 = (size_t)TD_CI_ORB * TD_CI_ORB;
+    memset(rdm1, 0, (size_t)n_state * m2 * sizeof(double));
+    memset(rdm2, 0, (size_t)n_state * m2 * m2 * sizeof(double));
+    for (int32_t state = 0; state < n_state; ++state) {
+        const double *c = ci + (size_t)state * TD_CI_DET;
+        double *g1 = rdm1 + (size_t)state * m2;
+        double *g2 = rdm2 + (size_t)state * m2 * m2;
+        for (int p = 0; p < TD_CI_ORB; ++p)
+            for (int q = 0; q < TD_CI_ORB; ++q)
+                for (int source = 0; source < TD_CI_DET; ++source) {
+                    uint32_t target_mask = 0;
+                    int sign = 1;
+                    if (!td_ci_apply_one(model->det_a[source], p, q, &target_mask, &sign)) continue;
+                    const int target = td_ci_det_index(model, target_mask);
+                    if (target < 0) return 1;
+                    g1[(size_t)p * TD_CI_ORB + (size_t)q] += sign * c[source] * c[target];
+                }
+        for (int p = 0; p < TD_CI_ORB; ++p)
+            for (int q = 0; q < TD_CI_ORB; ++q)
+                for (int r = 0; r < TD_CI_ORB; ++r)
+                    for (int s = 0; s < TD_CI_ORB; ++s) {
+                        const size_t index = ((size_t)p * TD_CI_ORB + (size_t)q) * m2 +
+                                             (size_t)r * TD_CI_ORB + (size_t)s;
+                        for (int source = 0; source < TD_CI_DET; ++source) {
+                            uint32_t target_mask = 0;
+                            int sign = 1;
+                            if (!td_ci_apply_two(model->det_a[source], p, q, r, s, &target_mask, &sign)) continue;
+                            const int target = td_ci_det_index(model, target_mask);
+                            if (target < 0) return 1;
+                            g2[index] += sign * c[source] * c[target];
+                        }
+                    }
+    }
+    return 0;
+}
+
+/* Exercise the actual multi-root CI callback solver on the Td T2 sector. The
+ * effective one-electron matrix is the same reduced Coulomb/exchange operator
+ * used above; the constant removes the frozen A1 orbital contribution. This
+ * isolates exact sector membership without claiming a coupled GASSCF solve. */
+static int td_solver_membership(const cage *p, int ir, const double *basis, const double *W,
+                                const int32_t *space, const double *reference_energy,
+                                const double *reference_rdm1, const double *reference_rdm2)
+{
+    td_ci_solver_context model;
+    memset(&model, 0, sizeof(model));
+    int32_t n_det = 0;
+    for (int i = 0; i < TD_CI_ORB; ++i)
+        for (int j = i + 1; j < TD_CI_ORB; ++j)
+            model.det_a[n_det++] = (UINT32_C(1) << i) | (UINT32_C(1) << j);
+    CHECK(n_det == TD_CI_DET);
+
+    double h1[TD_CI_ORB * TD_CI_ORB] = {0};
+    double frozen = 0.0;
+    for (int i = 0; i < p->n; ++i)
+        for (int j = 0; j < p->n; ++j) frozen += basis[i] * p->f[i * p->n + j] * basis[j];
+    for (int a = 0; a < TD_CI_ORB; ++a)
+        for (int b = 0; b < TD_CI_ORB; ++b)
+            for (int i = 0; i < p->n; ++i)
+                for (int j = 0; j < p->n; ++j)
+                    h1[a * TD_CI_ORB + b] += basis[a * p->n + i] * p->f[i * p->n + j] *
+                                                basis[b * p->n + j];
+    for (int source = 0; source < TD_CI_DET; ++source) {
+        model.h_det[(size_t)source * TD_CI_DET + (size_t)source] -= frozen;
+        for (int q = 0; q < TD_CI_ORB; ++q)
+            for (int r = 0; r < TD_CI_ORB; ++r) {
+                uint32_t target_mask = 0;
+                int sign = 1;
+                if (!td_ci_apply_one(model.det_a[source], r, q, &target_mask, &sign)) continue;
+                const int target = td_ci_det_index(&model, target_mask);
+                CHECK(target >= 0);
+                model.h_det[(size_t)target * TD_CI_DET + (size_t)source] +=
+                    sign * h1[r * TD_CI_ORB + q];
+            }
+    }
+
+    uint32_t beta[TD_CI_DET] = {0};
+    double ci[MAX_DIM * TD_CI_DET] = {0}, solver_ci[3 * TD_CI_DET];
+    double energy[MAX_DIM], residual[MAX_DIM], weight[MAX_DIM];
+    double solver_energy[3], solver_residual[3];
+    int32_t family[MAX_DIM] = {0}, irrep[MAX_DIM], partner[MAX_DIM], labels[3] = {0, 1, 2};
+    int32_t ordinals[3], root_labels[3], space4[TD_CI_ORB];
+    double rdm1[MAX_DIM * TD_CI_ORB * TD_CI_ORB];
+    double rdm2[MAX_DIM * TD_CI_ORB * TD_CI_ORB * TD_CI_ORB * TD_CI_ORB];
+    double initial[3 * TD_CI_DET] = {0}, overlaps[3];
+    memcpy(space4, space, sizeof(space4));
+    for (int component = 0; component < 3; ++component) initial[(size_t)component * TD_CI_DET + (size_t)component] = 1.0;
+    aim_sym_rep_ci_projector_plan *central = NULL;
+    CHECK(aim_sym_rep_ci_projector_plan_create(p->rep, ir, TD_CI_ORB, TD_CI_DET, model.det_a, beta,
+          space4, W, &central) == AIM_OK);
+    model.projector = central;
+    aim_gas_ci_multiroot_options options;
+    memset(&options, 0, sizeof(options));
+    options.n_roots = 3;
+    options.n_initial_vectors = 3;
+    options.initial_vectors = initial;
+    options.initial_labels = labels;
+    options.residual_tolerance = 1e-11;
+    options.projector_tolerance = 1e-10;
+    options.dense_limit = TD_CI_DET;
+    aim_gas_ci_multiroot_report report;
+    const int32_t solve_rc = aim_gas_ci_multiroot_solve(TD_CI_DET, td_ci_h_apply, td_ci_project, &model,
+        &options, solver_energy, solver_ci, solver_residual, ordinals, root_labels, overlaps, &report);
+    aim_sym_rep_ci_projector_plan_destroy(central);
+    model.projector = NULL;
+    CHECK(solve_rc == AIM_OK && report.used_dense && report.sector_dimension == 3 &&
+          report.converged_roots == 3 && report.max_residual <= options.residual_tolerance);
+    uint8_t seen_label[3] = {0}, seen_ordinal[3] = {0};
+    for (int root = 0; root < 3; ++root) {
+        const int component = root_labels[root];
+        CHECK(component >= 0 && component < 3 && !seen_label[component]);
+        CHECK(ordinals[root] >= 0 && ordinals[root] < 3 && !seen_ordinal[ordinals[root]]);
+        CHECK(fabs(solver_energy[root] - reference_energy[0]) < 2e-9 && overlaps[root] > 1.0 - 1e-9);
+        seen_label[component] = 1;
+        seen_ordinal[ordinals[root]] = 1;
+        energy[component] = solver_energy[root];
+        residual[component] = solver_residual[root];
+        memcpy(ci + (size_t)component * TD_CI_DET, solver_ci + (size_t)root * TD_CI_DET,
+               TD_CI_DET * sizeof(double));
+    }
+    for (int component = 0; component < 3; ++component) {
+        weight[component] = 1.0 / 3.0;
+        family[component] = 0;
+        irrep[component] = ir;
+        partner[component] = component;
+        aim_sym_rep_ci_projector_plan *component_plan = NULL;
+        CHECK(aim_sym_rep_ci_component_projector_plan_create(p->rep, ir, component, TD_CI_ORB, TD_CI_DET,
+              model.det_a, beta, space4, W, &component_plan) == AIM_OK);
+        double projected[3 * TD_CI_DET];
+        CHECK(aim_sym_rep_ci_projector_plan_apply(component_plan, 3, ci, projected) == AIM_OK);
+        aim_sym_rep_ci_projector_plan_destroy(component_plan);
+        for (int root = 0; root < 3; ++root)
+            for (int k = 0; k < TD_CI_DET; ++k) {
+                const double expected = root == component ? ci[(size_t)root * TD_CI_DET + (size_t)k] : 0.0;
+                CHECK(fabs(projected[(size_t)root * TD_CI_DET + (size_t)k] - expected) < 1e-8);
+            }
+    }
+    CHECK(td_ci_rdms(&model, 3, ci, rdm1, rdm2) == 0);
+    for (int state = 0; state < 3; ++state) {
+        double trace1 = 0.0, trace2 = 0.0;
+        for (int p_orb = 0; p_orb < TD_CI_ORB; ++p_orb) {
+            trace1 += rdm1[(size_t)state * TD_CI_ORB * TD_CI_ORB +
+                           (size_t)p_orb * TD_CI_ORB + (size_t)p_orb];
+            for (int r_orb = 0; r_orb < TD_CI_ORB; ++r_orb) {
+                const size_t index = ((size_t)state * TD_CI_ORB * TD_CI_ORB +
+                                      (size_t)p_orb * TD_CI_ORB + (size_t)p_orb) *
+                                     TD_CI_ORB * TD_CI_ORB + (size_t)r_orb * TD_CI_ORB + (size_t)r_orb;
+                trace2 += rdm2[index];
+            }
+        }
+        CHECK(fabs(trace1 - 2.0) < 1e-10 && fabs(trace2 - 2.0) < 1e-10);
+    }
+    for (int i = 0; i < 3 * TD_CI_ORB * TD_CI_ORB; ++i)
+        CHECK(fabs(rdm1[i] - reference_rdm1[i]) < 1e-9);
+    for (int i = 0; i < 3 * TD_CI_ORB * TD_CI_ORB * TD_CI_ORB * TD_CI_ORB; ++i)
+        CHECK(fabs(rdm2[i] - reference_rdm2[i]) < 1e-9);
+    double defect = INFINITY;
+    CHECK(aim_sym_rep_ci_multiplet_check(p->rep, TD_CI_ORB, TD_CI_DET, model.det_a, beta, space4, W,
+          3, family, irrep, partner, ci, 1e-8, &defect) == AIM_OK && defect < 1e-8);
+    CHECK(aim_sym_rep_multiplet_check(p->rep, TD_CI_ORB, W, 3, family, irrep, partner, energy, weight,
+          rdm1, rdm2, 1e-8, &defect) == AIM_OK && defect < 1e-8);
+    printf("  Td T2 solver membership: 3 components, 6 determinants, residual %.3e\n",
+           report.max_residual);
+    return 0;
+}
+
 /* Measure the action on the actual orbitals [u,v_1,...,v_d]. The
  * spin-polarized determinants u wedge v_j form one complete multiplet.
  * Construct their 1- and 2-RDMs before averaging and test both. */
@@ -318,6 +570,8 @@ static int multiplet(cage *p, int ir, int label, int d, const double *u, const d
     weight[0] += 0.01; weight[1] -= 0.01;
     CHECK(aim_sym_rep_multiplet_check(p->rep,m,W,d,family,irrep,member,energy,weight,dm1,dm2,
                                       1e-9,NULL) == AIM_ERR_PRECISION);
+    if (!p->ih && label == 4)
+        CHECK(td_solver_membership(p,ir,basis,W,space,energy,dm1,dm2) == 0);
     static const char *const ih[10] = {"Ag","T1g","T2g","Gg","Hg","Au","T1u","T2u","Gu","Hu"};
     static const char *const td[5] = {"A1","A2","E","T1","T2"};
     printf("  %s  %d members  restricted two-electron energy %.12f Ha (electronic)\n",
