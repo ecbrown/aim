@@ -719,6 +719,13 @@ int main(int argc, char **argv)
         aim_ctx_destroy(ctx);
         return ok ? EXIT_SUCCESS : EXIT_FAILURE;
     }
+    int32_t path_rc = aim_ctx_set_param_f64(ctx, "scene.path_max_step", 0.005);
+    if (path_rc == AIM_OK) path_rc = aim_ctx_set_param_i64(ctx, "scene.path_max_steps", 4096);
+    if (path_rc != AIM_OK) {
+        fprintf(stderr, "aim_gallery_gen: unable to set gallery bond-path resolution (status %d)\n", path_rc);
+        aim_ctx_destroy(ctx);
+        return EXIT_FAILURE;
+    }
     FILE *out = fopen(argv[2], "w");
     if (!out) { perror(argv[2]); aim_ctx_destroy(ctx); return EXIT_FAILURE; }
     fputs("{\"tetrahedrane\":", out);
