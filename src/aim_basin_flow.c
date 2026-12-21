@@ -13,6 +13,12 @@
 
 #include "aim_internal.h"
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#  include <intrin.h>
+#else
+#  include <stdatomic.h>
+#endif
+
 enum { AIM_FLOW_BASE_PROPERTIES = 6, AIM_FLOW_DIM = 11, AIM_FLOW_PROPERTIES = 7, AIM_BECKE_BATCH = 64,
        AIM_FLOW_ANGULAR_ORDER = 7, AIM_FLOW_REFINE_BATCH = 8, AIM_FLOW_DENSE_MAX_SEGMENTS = 128,
        AIM_FLOW_DENSE_MAX_SAMPLES = 3 * AIM_FLOW_DENSE_MAX_SEGMENTS + 1 };
@@ -28,6 +34,56 @@ typedef struct aim_flow_state {
     double *maxwell_scratch;
     int32_t scalar_bie_enabled;
 } aim_flow_state;
+
+typedef struct aim_flow_bounded_source {
+    const aim_density_source *base;
+    double lo[3];
+    double hi[3];
+#if defined(_MSC_VER) && !defined(__clang__)
+    volatile long outside_cell;
+#else
+    atomic_int outside_cell;
+#endif
+} aim_flow_bounded_source;
+
+static int aim_flow_point_in_cell(const double xyz[3], const double lo[3], const double hi[3])
+{
+    if (!xyz || !lo || !hi) return 0;
+    for (int32_t d = 0; d < 3; ++d) {
+        if (!isfinite(xyz[d]) || xyz[d] < lo[d] || xyz[d] > hi[d]) return 0;
+    }
+    return 1;
+}
+
+static void aim_flow_bounded_mark_outside(aim_flow_bounded_source *bounded)
+{
+#if defined(_MSC_VER) && !defined(__clang__)
+    (void)_InterlockedExchange(&bounded->outside_cell, 1L);
+#else
+    atomic_store_explicit(&bounded->outside_cell, 1, memory_order_relaxed);
+#endif
+}
+
+static int aim_flow_bounded_left_cell(const aim_flow_bounded_source *bounded)
+{
+#if defined(_MSC_VER) && !defined(__clang__)
+    return _InterlockedCompareExchange((volatile long *)&bounded->outside_cell, 0L, 0L) != 0L;
+#else
+    return atomic_load_explicit(&bounded->outside_cell, memory_order_relaxed) != 0;
+#endif
+}
+
+static int32_t aim_flow_bounded_source_eval(void *user, const double xyz[3], int32_t deriv_order,
+                                             double *scratch, double *rho, double grad[3], double hess[9])
+{
+    aim_flow_bounded_source *bounded = (aim_flow_bounded_source *)user;
+    if (!bounded || !bounded->base || !bounded->base->eval) return AIM_ERR_ARG;
+    if (!aim_flow_point_in_cell(xyz, bounded->lo, bounded->hi)) {
+        aim_flow_bounded_mark_outside(bounded);
+        return AIM_ERR_RANGE;
+    }
+    return bounded->base->eval(bounded->base->user, xyz, deriv_order, scratch, rho, grad, hess);
+}
 
 static int32_t aim_flow_property_count(const aim_flow_state *state)
 {
@@ -5289,7 +5345,8 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
                                                         void *sample_user,
                                                         double becke_scale_factor,
                                                         aim_flow_sink_contract *contract,
-                                                        aim_flow_scalar_bie_control *scalar_bie)
+                                                        aim_flow_scalar_bie_control *scalar_bie,
+                                                        const aim_flow_bounded_source *bounded_source)
 {
     if (n_unique_computed_out) *n_unique_computed_out = 0;
     if (contract) {
@@ -5424,7 +5481,9 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
         return AIM_ERR_NOMEM;
     }
     int32_t search_status = AIM_OK;
-    if (source && ctx && ctx->has_guide && ctx->guide.eval) {
+    if (source && bounded_source) {
+        search_status = aim_search_critical_points_source(ctx, source, cp_options, max_cps, cps, &report->search);
+    } else if (source && ctx && ctx->has_guide && ctx->guide.eval) {
         search_status = aim_multipole_approx_density_search_guide(ctx, source, &ctx->guide, cp_options, max_cps, cps, &report->search);
         if (search_status == AIM_ERR_UNSUPPORTED) {
             aim_cp *guide_cps = (aim_cp *)calloc((size_t)max_cps, sizeof(*guide_cps));
@@ -5950,7 +6009,7 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_integrate_wfn_basins_flow_scalar_bie(
     if (!wfn || !scalar_bie) return AIM_ERR_ARG;
     return aim_integrate_density_basins_flow_mode(
         ctx, wfn, NULL, cp_options, flow_options, AIM_SYM_MAXIMAL,
-        max_basins, basins_out, report, NULL, NULL, NULL, 1.0, NULL, scalar_bie);
+        max_basins, basins_out, report, NULL, NULL, NULL, 1.0, NULL, scalar_bie, NULL);
 }
 
 int32_t aim_integrate_density_basins_flow(aim_ctx *ctx, const aim_wfn *wfn,
@@ -5960,7 +6019,7 @@ int32_t aim_integrate_density_basins_flow(aim_ctx *ctx, const aim_wfn *wfn,
                                             aim_density_basins_report *report)
 {
     return aim_integrate_density_basins_flow_mode(ctx, wfn, NULL, cp_options, flow_options, AIM_SYM_MAXIMAL,
-                                                    max_basins, basins_out, report, NULL, NULL, NULL, 1.0, NULL, NULL);
+                                                    max_basins, basins_out, report, NULL, NULL, NULL, 1.0, NULL, NULL, NULL);
 }
 
 #ifdef AIM_HAVE_HDF5
@@ -5972,7 +6031,7 @@ AIM_INTERNAL int32_t aim_integrate_density_basins_flow_scaled(
 {
     if (!wfn) return AIM_ERR_ARG;
     return aim_integrate_density_basins_flow_mode(ctx, wfn, NULL, cp_options, flow_options, AIM_SYM_MAXIMAL,
-        max_basins, basins_out, report, NULL, NULL, NULL, becke_scale_factor, NULL, NULL);
+        max_basins, basins_out, report, NULL, NULL, NULL, becke_scale_factor, NULL, NULL, NULL);
 }
 #endif
 
@@ -5983,7 +6042,128 @@ int32_t aim_integrate_density_basins_flow_source(aim_ctx *ctx, const aim_density
                                                    aim_density_basins_report *report)
 {
     return aim_integrate_density_basins_flow_mode(ctx, NULL, source, cp_options, flow_options, AIM_SYM_MAXIMAL,
-                                                    max_basins, basins_out, report, NULL, NULL, NULL, 1.0, NULL, NULL);
+                                                    max_basins, basins_out, report, NULL, NULL, NULL, 1.0, NULL, NULL, NULL);
+}
+
+int32_t aim_integrate_density_basins_flow_bounded_source(
+    aim_ctx *ctx, const aim_density_source *source, const double source_lo_bohr[3], const double source_hi_bohr[3],
+    double certified_omitted_population_abs_bound, const aim_cp_search_options *cp_options,
+    const aim_basin_flow_options *flow_options, int32_t max_basins, aim_basin_flow_result *basins_out,
+    aim_bounded_density_basins_report *report)
+{
+    if (!report) return AIM_ERR_ARG;
+    memset(report, 0, sizeof(*report));
+    report->flow.n_electrons = NAN;
+    report->flow.closure_residual = NAN;
+    report->flow.sum_L = NAN;
+    report->flow.max_abs_L = NAN;
+    report->certified_omitted_population_abs_bound = certified_omitted_population_abs_bound;
+    if (!source_lo_bohr || !source_hi_bohr || !isfinite(certified_omitted_population_abs_bound) ||
+        certified_omitted_population_abs_bound < 0.0 || max_basins < 1 || !basins_out ||
+        aim_cps_check_source(source) != AIM_OK) return AIM_ERR_ARG;
+    for (int32_t d = 0; d < 3; ++d) {
+        if (!isfinite(source_lo_bohr[d]) || !isfinite(source_hi_bohr[d]) || source_lo_bohr[d] > source_hi_bohr[d])
+            return AIM_ERR_ARG;
+        report->source_cell_lo_bohr[d] = source_lo_bohr[d];
+        report->source_cell_hi_bohr[d] = source_hi_bohr[d];
+    }
+    for (int32_t a = 0; a < source->n_centers; ++a) {
+        if (!aim_flow_point_in_cell(&source->center_xyz[3u * (size_t)a], source_lo_bohr, source_hi_bohr)) {
+            report->source_cell_respected = 0;
+            return AIM_ERR_RANGE;
+        }
+    }
+    report->source_cell_respected = 1;
+    const double search_margin = (cp_options && cp_options->box_margin > 0.0) ? cp_options->box_margin
+        : aim_ctx_param_f64_or(ctx, "cp.box_margin", 12.0);
+    if (!isfinite(search_margin) || search_margin < 0.0) return AIM_ERR_ARG;
+    double search_lo[3], search_hi[3];
+    report->critical_point_search_box_fits_cell = 1;
+    for (int32_t d = 0; d < 3; ++d) {
+        double center_lo = source->center_xyz[d];
+        double center_hi = center_lo;
+        for (int32_t a = 1; a < source->n_centers; ++a) {
+            const double value = source->center_xyz[3u * (size_t)a + (size_t)d];
+            center_lo = fmin(center_lo, value);
+            center_hi = fmax(center_hi, value);
+        }
+        search_lo[d] = center_lo - search_margin;
+        search_hi[d] = center_hi + search_margin;
+        if (!isfinite(search_lo[d]) || !isfinite(search_hi[d]) || search_lo[d] > search_hi[d]) return AIM_ERR_RANGE;
+        if (search_lo[d] < source_lo_bohr[d] || search_hi[d] > source_hi_bohr[d]) {
+            report->critical_point_search_box_fits_cell = 0;
+            return AIM_ERR_RANGE;
+        }
+    }
+    for (int32_t i = 0; i < source->n_extra_seeds; ++i) {
+        const double *seed = &source->extra_seed_xyz[3u * (size_t)i];
+        if (!aim_flow_point_in_cell(seed, source_lo_bohr, source_hi_bohr)) {
+            report->source_cell_respected = 0;
+            return AIM_ERR_RANGE;
+        }
+        if (!aim_flow_point_in_cell(seed, search_lo, search_hi)) {
+            return AIM_ERR_RANGE;
+        }
+    }
+    if (ctx && ((ctx->has_guide && ctx->guide.eval) || ctx->kinetic_eval)) return AIM_ERR_UNSUPPORTED;
+
+    double requested_tolerance = 5e-5;
+    if (flow_options && flow_options->population_tolerance > 0.0) {
+        requested_tolerance = flow_options->population_tolerance;
+    }
+    const double population_tolerance = aim_basin_effective_population_tolerance(ctx, requested_tolerance);
+    if (!isfinite(population_tolerance) || !(population_tolerance > 0.0)) return AIM_ERR_ARG;
+    if (certified_omitted_population_abs_bound > population_tolerance) return AIM_ERR_CONVERGE;
+
+    aim_flow_bounded_source bounded;
+    memset(&bounded, 0, sizeof(bounded));
+    bounded.base = source;
+    memcpy(bounded.lo, source_lo_bohr, sizeof(bounded.lo));
+    memcpy(bounded.hi, source_hi_bohr, sizeof(bounded.hi));
+#if !defined(_MSC_VER) || defined(__clang__)
+    atomic_init(&bounded.outside_cell, 0);
+#endif
+    aim_density_source guarded = *source;
+    guarded.eval = aim_flow_bounded_source_eval;
+    guarded.user = &bounded;
+
+    int32_t rc = aim_integrate_density_basins_flow_mode(ctx, NULL, &guarded, cp_options, flow_options,
+        AIM_SYM_MAXIMAL, max_basins, basins_out, &report->flow, NULL, NULL, NULL, 1.0, NULL, NULL, &bounded);
+    if (aim_flow_bounded_left_cell(&bounded)) {
+        report->source_cell_respected = 0;
+        report->population_error_budget_satisfied = 0;
+        if (report->flow.n_basins > 0 && report->flow.n_basins <= max_basins) {
+            report->flow.n_unconverged_basins = report->flow.n_basins;
+            report->flow.status_flags |= AIM_DBAS_UNCONVERGED_BASIN;
+            for (int32_t a = 0; a < report->flow.n_basins; ++a) {
+                basins_out[a].converged = 0;
+                basins_out[a].status = AIM_ERR_RANGE;
+            }
+        }
+        return AIM_ERR_RANGE;
+    }
+
+    if (report->flow.n_basins < 1 || report->flow.n_basins > max_basins) {
+        report->population_error_budget_satisfied = 0;
+        return rc;
+    }
+    int32_t unconverged = 0;
+    for (int32_t a = 0; a < report->flow.n_basins; ++a) {
+        const double embedded_population_error = basins_out[a].estimated_error[0];
+        if (!isfinite(embedded_population_error) ||
+            embedded_population_error + certified_omitted_population_abs_bound > population_tolerance) {
+            basins_out[a].converged = 0;
+            basins_out[a].status = AIM_ERR_CONVERGE;
+        }
+        if (!basins_out[a].converged) ++unconverged;
+    }
+    report->flow.n_unconverged_basins = unconverged;
+    report->population_error_budget_satisfied = unconverged == 0;
+    if (unconverged > 0) {
+        report->flow.status_flags |= AIM_DBAS_UNCONVERGED_BASIN;
+        if (rc == AIM_OK) rc = AIM_ERR_CONVERGE;
+    }
+    return rc;
 }
 
 #ifdef AIM_HAVE_HDF5
@@ -5995,7 +6175,7 @@ AIM_INTERNAL int32_t aim_integrate_density_basins_flow_source_scaled(
 {
     if (!source) return AIM_ERR_ARG;
     return aim_integrate_density_basins_flow_mode(ctx, NULL, source, cp_options, flow_options, AIM_SYM_MAXIMAL,
-        max_basins, basins_out, report, NULL, NULL, NULL, becke_scale_factor, NULL, NULL);
+        max_basins, basins_out, report, NULL, NULL, NULL, becke_scale_factor, NULL, NULL, NULL);
 }
 #endif
 
@@ -6008,7 +6188,7 @@ int32_t aim_integrate_density_basins_flow_sym(aim_ctx *ctx, const aim_wfn *wfn,
                                                 int32_t *n_unique_computed_out)
 {
     return aim_integrate_density_basins_flow_mode(ctx, wfn, NULL, cp_options, flow_options, sym_mode, max_basins,
-                                                    basins_out, report, n_unique_computed_out, NULL, NULL, 1.0, NULL, NULL);
+                                                    basins_out, report, n_unique_computed_out, NULL, NULL, 1.0, NULL, NULL, NULL);
 }
 
 AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled(
@@ -6024,7 +6204,7 @@ AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled(
 {
     if (!source || !sample_sink) return AIM_ERR_ARG;
     return aim_integrate_density_basins_flow_mode(ctx, NULL, source, cp_options, flow_options, AIM_SYM_MAXIMAL,
-                                                    max_basins, basins_out, report, NULL, sample_sink, sample_user, 1.0, NULL, NULL);
+                                                    max_basins, basins_out, report, NULL, sample_sink, sample_user, 1.0, NULL, NULL, NULL);
 }
 
 AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled_sym(
@@ -6041,7 +6221,7 @@ AIM_INTERNAL int32_t aim_integrate_density_basins_flow_sampled_sym(
 {
     if (!source || !sample_sink) return AIM_ERR_ARG;
     return aim_integrate_density_basins_flow_mode(ctx, NULL, source, cp_options, flow_options, sym_mode,
-                                                    max_basins, basins_out, report, NULL, sample_sink, sample_user, 1.0, NULL, NULL);
+                                                    max_basins, basins_out, report, NULL, sample_sink, sample_user, 1.0, NULL, NULL, NULL);
 }
 
 #ifdef AIM_HAVE_HDF5
@@ -6054,7 +6234,7 @@ AIM_INTERNAL int32_t aim_integrate_wfn_basins_flow_sampled_contract(
 {
     if (!wfn || !sample_sink) return AIM_ERR_ARG;
     return aim_integrate_density_basins_flow_mode(ctx, wfn, NULL, cp_options, flow_options, AIM_SYM_MAXIMAL,
-        max_basins, basins_out, report, NULL, sample_sink, sample_user, becke_scale_factor, contract, NULL);
+        max_basins, basins_out, report, NULL, sample_sink, sample_user, becke_scale_factor, contract, NULL, NULL);
 }
 #endif
 

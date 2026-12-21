@@ -339,6 +339,27 @@ typedef struct aim_density_basins_report {
     aim_cp_search_report search;      /* of the critical-point search */
 } aim_density_basins_report;
 
+/* Additional evidence for aim_integrate_density_basins_flow_bounded_source.
+ * source_cell_respected is 1 only if every density callback used by the
+ * critical-point search and basin integration stayed inside the supplied
+ * closed cell; critical_point_search_box_fits_cell records the stricter
+ * critical-point-box preflight. certified_omitted_population_abs_bound is supplied by the
+ * caller and must bound the integral of |rho| over every part omitted by the
+ * finite cell or the density cutoff. population_error_budget_satisfied also
+ * requires each basin's embedded population estimate plus that certified tail
+ * bound to fit the effective population tolerance. The embedded integration
+ * estimates remain estimates, not rigorous bounds on unresolved angular
+ * regions. No population is normalized or corrected by this entry point. */
+typedef struct aim_bounded_density_basins_report {
+    aim_density_basins_report flow;
+    double source_cell_lo_bohr[3];
+    double source_cell_hi_bohr[3];
+    double certified_omitted_population_abs_bound;
+    int32_t source_cell_respected;
+    int32_t critical_point_search_box_fits_cell;
+    int32_t population_error_budget_satisfied;
+} aim_bounded_density_basins_report;
+
 /* Per-basin Biegler–König natural-flow result. The natural atom is the same
  * density-gradient basin used by the other AIM integrators; beta_radius is
  * the inner sphere from which the flow coordinates cover its exterior. Radial
@@ -488,6 +509,29 @@ AIM_API int32_t aim_integrate_density_basins_flow_source(
     int32_t max_basins,
     aim_basin_flow_result *basins_out,   /* [max_basins] */
     aim_density_basins_report *report);
+
+/* Bounded-domain form for a density source defined only on a closed
+ * rectangular cell. The critical-point search box and every later density
+ * callback must fit in the cell; a callback outside it returns AIM_ERR_RANGE.
+ * The caller must supply a certified upper bound on integral(|rho|) over all
+ * density omitted by the cutoff and over the rest of space outside the cell.
+ * An invalid bound returns AIM_ERR_ARG; a bound exceeding the effective
+ * population tolerance returns AIM_ERR_CONVERGE. The flow's embedded
+ * radial/angular differences are still estimates, so the returned report
+ * records that limitation instead of claiming a rigorous total error. A
+ * context basin guide or kinetic callback makes this entry point unsupported.
+ * Results remain raw, and no closure correction or renormalization is applied. */
+AIM_API int32_t aim_integrate_density_basins_flow_bounded_source(
+    aim_ctx *ctx,
+    const aim_density_source *source,
+    const double source_lo_bohr[3],
+    const double source_hi_bohr[3],
+    double certified_omitted_population_abs_bound,
+    const aim_cp_search_options *cp_options,
+    const aim_basin_flow_options *flow_options,
+    int32_t max_basins,
+    aim_basin_flow_result *basins_out,   /* [max_basins] */
+    aim_bounded_density_basins_report *report);
 
 /* Optional kinetic energy density callback (G, K) for aim_integrate_density_basins_flow_source.
  * Pass eval = NULL to clear. */

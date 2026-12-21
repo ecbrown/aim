@@ -1910,6 +1910,7 @@ aim_apply_c_flags(test_basin_flow_source_c FALSE)
 add_test(NAME c_basin_flow_source COMMAND test_basin_flow_source_c)
 add_test(NAME c_basin_flow_cancellation COMMAND test_basin_flow_source_c cancellation)
 add_test(NAME c_basin_population_tolerance COMMAND test_basin_flow_source_c population_tolerance)
+add_test(NAME c_basin_flow_bounded_source COMMAND test_basin_flow_source_c bounded_contract)
 
 # The strict azimuthal cell comparison retains a fine child-sum estimate, separates its error components, and unions
 # hard statuses from every sampled level. This source-only arithmetic regression uses the same internal helper.
