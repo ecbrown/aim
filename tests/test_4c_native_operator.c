@@ -448,6 +448,258 @@ static void test_chronusq_dcb_state(double one_electron, double nuclear_repulsio
     aim_wfx_4c_density_destroy(wrong_symmetry);
 }
 
+static void test_correlated_4c_dcb_active_2rdm(double c_au, const char *dcb_label)
+{
+    static const char *const tags[3] = {"corr_dcb_real", "corr_dcb_phase", "corr_dcb_minus"};
+    const double c0 = 0.8;
+    const double c1_re[3] = {0.6, 0.6 * cos(-0.7), -0.6};
+    const double c1_im[3] = {0.0, 0.6 * sin(-0.7),  0.0};
+    const double ph_re[3] = {1.0, cos(0.7), 1.0};
+    const double ph_im[3] = {0.0, sin(0.7), 0.0};
+    double e_dc[3] = {NAN, NAN, NAN};
+    double e_dcg[3] = {NAN, NAN, NAN};
+    double e_dcb[3] = {NAN, NAN, NAN};
+    double t_dcb[3][4];
+    const double s = 1.0 / sqrt(2.0);
+    const double a = 60.287512548271849 * s, b = 45.215634411203887 * s;
+    const double a2 = 0.85 * a, b2 = 1.15 * b, a2s = -0.35 * a, b2s = 0.95 * b;
+    const aim_wfx_state_selector sel = {
+        AIM_WFX_SELECT_STATE_ID, AIM_WFX_CI_UNRELAXED, 0, -1, -1, NULL
+    };
+
+    for (int v = 0; v < 3; ++v) {
+        char *text = build_wfx_with_hamiltonian("1 1 1 1", "NONE", 0, 0, dcb_label);
+        CHECK(text != NULL, "build correlated DCB template %s", tags[v]);
+        if (!text) continue;
+        text = remove_first_block(text, "Kramers State Specific Spinor 1-RDMs");
+        text = replace_first(text, "<Kramers Spinor Count>\n2\n", "<Kramers Spinor Count>\n4\n");
+        text = replace_first(text, "<Kramers Pair Spinor Count>\n1\n", "<Kramers Pair Spinor Count>\n2\n");
+        const char *q_open = strstr(text, "<Quaternion Kramers Spinor Basis>");
+        CHECK(q_open != NULL, "correlated template spinor basis %s", tags[v]);
+        if (!q_open) { free(text); continue; }
+        const size_t head_len = (size_t)(q_open - text);
+        char *out = (char *)calloc(65536, 1);
+        CHECK(out != NULL, "alloc correlated variant %s", tags[v]);
+        if (!out) { free(text); continue; }
+        memcpy(out, text, head_len);
+        free(text);
+        size_t pos = head_len;
+        const double d0 = c0 * c0;
+        const double d1 = c1_re[v] * c1_re[v] + c1_im[v] * c1_im[v];
+        const double g01_r = c0 * c1_re[v], g01_i = c0 * c1_im[v];
+        double k2r[256] = {0.0}, k2i[256] = {0.0};
+        #define K2(p,q,r,s_,vr,vi) do { \
+            const size_t idx_ = (size_t)((((p)*4+(q))*4+(r))*4+(s_)); \
+            k2r[idx_] = (vr); k2i[idx_] = (vi); \
+        } while (0)
+        K2(0,0,1,1, d0, 0.0); K2(1,1,0,0, d0, 0.0);
+        K2(0,1,1,0,-d0, 0.0); K2(1,0,0,1,-d0, 0.0);
+        K2(2,2,3,3, d1, 0.0); K2(3,3,2,2, d1, 0.0);
+        K2(2,3,3,2,-d1, 0.0); K2(3,2,2,3,-d1, 0.0);
+        K2(0,2,1,3, g01_r, g01_i); K2(1,3,0,2, g01_r, g01_i);
+        K2(0,3,1,2,-g01_r,-g01_i); K2(1,2,0,3,-g01_r,-g01_i);
+        K2(2,0,3,1, g01_r,-g01_i); K2(3,1,2,0, g01_r,-g01_i);
+        K2(3,0,2,1,-g01_r, g01_i); K2(2,1,3,0,-g01_r, g01_i);
+        #undef K2
+
+        pos += (size_t)snprintf(out + pos, 65536 - pos,
+            "<Quaternion Kramers Spinor Basis>\n"
+            "<Spinor Number>\n1\n</Spinor Number>\n 1 1 -0.5 %.17g 1\n"
+            "<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n%.17g 0 0 0\n0 0 %.17g 0\n</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
+            "<Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n%.17g 0 0 0\n0 0 %.17g 0\n</Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
+            "<Spinor Number>\n2\n</Spinor Number>\n 1 -1 -0.5 %.17g 1\n"
+            "<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n0 0 %.17g 0\n%.17g 0 0 0\n</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
+            "<Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n0 0 %.17g 0\n%.17g 0 0 0\n</Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
+            "<Spinor Number>\n3\n</Spinor Number>\n 2 1 0.5 %.17g 1\n"
+            "<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n%.17g %.17g 0 0\n0 0 %.17g %.17g\n</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
+            "<Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n%.17g %.17g 0 0\n0 0 %.17g %.17g\n</Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
+            "<Spinor Number>\n4\n</Spinor Number>\n 2 -1 0.5 %.17g 1\n"
+            "<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n0 0 %.17g 0\n%.17g 0 0 0\n</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
+            "<Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n0 0 %.17g 0\n%.17g 0 0 0\n</Small Spinor AlphaRe AlphaIm BetaRe BetaIm>\n"
+            "</Quaternion Kramers Spinor Basis>\n"
+            "<Kramers State Specific Spinor 1-RDMs>\n<KRDM Block>\n 1 CI_UNRELAXED 4\n<Real Part>\n"
+            " %.17g 0 0 0\n 0 %.17g 0 0\n 0 0 %.17g 0\n 0 0 0 %.17g\n</Real Part>\n"
+            "<Imag Part>\n 0 0 0 0\n 0 0 0 0\n 0 0 0 0\n 0 0 0 0\n</Imag Part>\n"
+            "</KRDM Block>\n</Kramers State Specific Spinor 1-RDMs>\n"
+            "<Kramers State Specific Active 2-RDMs>\n 1 4 4\n<Active Spinor Map>\n 1 2 3 4\n</Active Spinor Map>\n"
+            "<K2RDM Block>\n 1 CI_UNRELAXED 4\n<Real Part>\n",
+            d0, a, b, a, b,
+            d0, a, -b, a, -b,
+            d1, a2 * ph_re[v], a2 * ph_im[v], b2 * ph_re[v], b2 * ph_im[v],
+            a2s * ph_re[v], a2s * ph_im[v], b2s * ph_re[v], b2s * ph_im[v],
+            d1, a2, -b2, a2s, -b2s,
+            d0, d0, d1, d1);
+        for (size_t k = 0; k < 256; ++k) pos += (size_t)snprintf(out + pos, 65536 - pos, " %.17g%c", k2r[k], (k % 8 == 7) ? '\n' : ' ');
+        pos += (size_t)snprintf(out + pos, 65536 - pos, "</Real Part>\n<Imag Part>\n");
+        for (size_t k = 0; k < 256; ++k) pos += (size_t)snprintf(out + pos, 65536 - pos, " %.17g%c", k2i[k], (k % 8 == 7) ? '\n' : ' ');
+        pos += (size_t)snprintf(out + pos, 65536 - pos, "</Imag Part>\n</K2RDM Block>\n</Kramers State Specific Active 2-RDMs>\n</Relativistic 4c and X2C Spinor Blocks>\n<End of WFX File>\n");
+
+        char raw_path[1024];
+        snprintf(raw_path, sizeof(raw_path), "%s/test_4c_native_%s.wfx", AIM_BINARY_DIR, tags[v]);
+        FILE *raw_fp = fopen(raw_path, "wb");
+        if (raw_fp) { fputs(out, raw_fp); fclose(raw_fp); }
+        free(out);
+        int32_t raw_st = AIM_OK;
+        aim_wfx_4c_density *d = raw_fp ? aim_wfx_4c_density_load_state(raw_path, 1, "CI_UNRELAXED", &raw_st) : NULL;
+        if (!d) fprintf(stderr, "load %s failed: %d\n", tags[v], (int)raw_st);
+        CHECK(d != NULL, "load correlated 4c-DCB %s", tags[v]);
+        if (!d) continue;
+        CHECK(aim_4c_mol_ref_energy(NULL, d, AIM_4C_BIE_COULOMB, &e_dc[v]) == AIM_OK, "corr DC %s", tags[v]);
+        CHECK(aim_4c_mol_ref_energy(NULL, d, AIM_4C_BIE_GAUNT, &e_dcg[v]) == AIM_OK, "corr DCG %s", tags[v]);
+        CHECK(aim_4c_mol_ref_energy(NULL, d, AIM_4C_BIE_BREIT, &e_dcb[v]) == AIM_OK, "corr DCB %s", tags[v]);
+        aim_wfx_4c_density_destroy(d);
+
+        /* Bind a native 4C-DCB manifest to check aim_4c_mol_ref_native_terms end-to-end. */
+        double ref_n = 0.0, ref_t = 0.0, ref_vne = 0.0, ref_dip[3] = {0.0, 0.0, 0.0};
+        char path[1024];
+        snprintf(path, sizeof(path), "%s/test_4c_native_%s.wfx", AIM_BINARY_DIR, tags[v]);
+        FILE *fp = fopen(path, "rb");
+        char *buf = fp ? (char *)calloc(65536, 1) : NULL;
+        const size_t nread = (fp && buf) ? fread(buf, 1, 65535, fp) : 0;
+        if (fp) fclose(fp);
+        CHECK(buf != NULL && nread > 0, "reread %s", tags[v]);
+        if (buf && nread > 0) {
+            int32_t st = AIM_OK;
+            aim_wfx_4c_density *d0h = aim_wfx_4c_density_load_state(path, 1, "CI_UNRELAXED", &st);
+            CHECK(d0h && aim_4c_mol_ref_1e(NULL, d0h, &ref_n, &ref_t, &ref_vne, ref_dip) == AIM_OK, "corr 1e %s", tags[v]);
+            aim_wfx_4c_density_destroy(d0h);
+            const double e1 = ref_t + ref_vne;
+            const double vnn = 1.0 / sqrt(k_r2[0] * k_r2[0] + k_r2[1] * k_r2[1] + k_r2[2] * k_r2[2]);
+            const double e2 = e_dcb[v] - e1 - vnn;
+            char meta[32768];
+            int mpos = snprintf(meta, sizeof(meta),
+                "<AIM Native Energy Terms>\n STATE CI_UNRELAXED_ROOT_0\n IDENTITY exact correlated DCB test\n"
+                " total %.17g\n nuclear_repulsion %.17g\n one_electron %.17g\n two_electron %.17g\n exchange_correlation 0.0\n"
+                "</AIM Native Energy Terms>\n"
+                "<AIM RDM State Catalog>\n<AIM State Identity Record>\n"
+                "<AIM State ID>\n0\n</AIM State ID>\n<AIM Has Native Root>\n1\n</AIM Has Native Root>\n"
+                "<AIM Native Root>\n0\n</AIM Native Root>\n<AIM Native Root Index Base>\n0\n</AIM Native Root Index Base>\n"
+                "<AIM Native Root Resolved>\n1\n</AIM Native Root Resolved>\n"
+                "<AIM State Symmetry>\nA\n</AIM State Symmetry>\n<AIM State Spin Sector>\nKRAMERS\n</AIM State Spin Sector>\n"
+                "<AIM Has State Multiplicity>\n0\n</AIM Has State Multiplicity>\n"
+                "<AIM Has State Spin Projection>\n0\n</AIM Has State Spin Projection>\n"
+                "<AIM Has State Energy>\n1\n</AIM Has State Energy>\n<AIM State Energy Hartree>\n%.17g\n</AIM State Energy Hartree>\n"
+                "<AIM Has Ensemble ID>\n0\n</AIM Has Ensemble ID>\n<AIM Has Ensemble Member>\n0\n</AIM Has Ensemble Member>\n"
+                "<AIM Has Ensemble Weight>\n0\n</AIM Has Ensemble Weight>\n"
+                "<AIM State Solved>\n1\n</AIM State Solved>\n<AIM State Converged>\n1\n</AIM State Converged>\n"
+                "<AIM State Selected>\n1\n</AIM State Selected>\n<AIM Method>\nCASCI\n</AIM Method>\n"
+                "<AIM RDM Block Link>\n<AIM RDM Record ID>\n0\n</AIM RDM Record ID>\n"
+                "<AIM RDM Rank>\n1\n</AIM RDM Rank>\n<AIM WFX State Ordinal>\n1\n</AIM WFX State Ordinal>\n"
+                "<AIM Density Kind>\nCI_UNRELAXED\n</AIM Density Kind>\n"
+                "<AIM RDM Storage>\nRDM_BLOCK\n</AIM RDM Storage>\n</AIM RDM Block Link>\n"
+                "<AIM RDM Block Link>\n<AIM RDM Record ID>\n1\n</AIM RDM Record ID>\n"
+                "<AIM RDM Rank>\n2\n</AIM RDM Rank>\n<AIM WFX State Ordinal>\n1\n</AIM WFX State Ordinal>\n"
+                "<AIM Density Kind>\nCI_UNRELAXED\n</AIM Density Kind>\n"
+                "<AIM RDM Storage>\nRDM_BLOCK\n</AIM RDM Storage>\n</AIM RDM Block Link>\n"
+                "</AIM State Identity Record>\n</AIM RDM State Catalog>\n"
+                "<AIM RDM Basis Maps>\n<AIM RDM Basis Root>\n"
+                "<AIM RDM Basis ID>\ncorr_electron_spinors\n</AIM RDM Basis ID>\n"
+                "<AIM RDM Basis Function Count>\n4\n</AIM RDM Basis Function Count>\n"
+                "</AIM RDM Basis Root>\n</AIM RDM Basis Maps>\n"
+                "<AIM RDM Tensor Blocks>\n<AIM RDM Tensor Block>\n"
+                "<AIM RDM Record ID>\n0\n</AIM RDM Record ID>\n<AIM Bra State ID>\n0\n</AIM Bra State ID>\n"
+                "<AIM Ket State ID>\n0\n</AIM Ket State ID>\n<AIM RDM Rank>\n1\n</AIM RDM Rank>\n"
+                "<AIM RDM Species Axis>\nelectron\n</AIM RDM Species Axis>\n"
+                "<AIM RDM Basis Axis>\ncorr_electron_spinors\n</AIM RDM Basis Axis>\n"
+                "<AIM RDM Spin Component Axis>\nspinor\n</AIM RDM Spin Component Axis>\n"
+                "<AIM RDM Axis Dimension>\n4\n</AIM RDM Axis Dimension>\n"
+                "<AIM RDM Species Axis>\nelectron\n</AIM RDM Species Axis>\n"
+                "<AIM RDM Basis Axis>\ncorr_electron_spinors\n</AIM RDM Basis Axis>\n"
+                "<AIM RDM Spin Component Axis>\nspinor\n</AIM RDM Spin Component Axis>\n"
+                "<AIM RDM Axis Dimension>\n4\n</AIM RDM Axis Dimension>\n"
+                "<AIM RDM Density Kind>\nCI_UNRELAXED\n</AIM RDM Density Kind>\n"
+                "<AIM RDM Normalization>\nPARTICLE_COUNTING\n</AIM RDM Normalization>\n"
+                "<AIM RDM Basis Scope>\nfull_space\n</AIM RDM Basis Scope>\n"
+                "<AIM RDM Representation>\nCOMPLEX\n</AIM RDM Representation>\n"
+                "<AIM RDM Index Convention>\naim.rdm.normal_ordered.v1\n</AIM RDM Index Convention>\n"
+                "<AIM RDM Metric Convention>\northonormal_delta\n</AIM RDM Metric Convention>\n"
+                "<AIM RDM Label>\ncorrelated 4c 1-RDM\n</AIM RDM Label>\n"
+                "<AIM RDM Has Trace>\n1\n</AIM RDM Has Trace>\n<AIM RDM Trace>\n2 0\n</AIM RDM Trace>\n"
+                "<AIM RDM Has Expected Trace>\n1\n</AIM RDM Has Expected Trace>\n"
+                "<AIM RDM Expected Trace>\n2 0\n</AIM RDM Expected Trace>\n"
+                "<AIM RDM Trace Tolerance>\n1e-8\n</AIM RDM Trace Tolerance>\n"
+                "<AIM RDM Trace Verified>\n1\n</AIM RDM Trace Verified>\n"
+                "<AIM RDM Real Values>\n%.17g 0 0 0 0 %.17g 0 0 0 0 %.17g 0 0 0 0 %.17g\n</AIM RDM Real Values>\n"
+                "<AIM RDM Imag Values>\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n</AIM RDM Imag Values>\n"
+                "</AIM RDM Tensor Block>\n",
+                e_dcb[v], vnn, e1, e2, e_dcb[v], d0, d0, d1, d1);
+            if (mpos > 0 && (size_t)mpos < sizeof(meta))
+                mpos += snprintf(meta + mpos, sizeof(meta) - (size_t)mpos,
+                "<AIM RDM Tensor Block>\n"
+                "<AIM RDM Record ID>\n1\n</AIM RDM Record ID>\n<AIM Bra State ID>\n0\n</AIM Bra State ID>\n"
+                "<AIM Ket State ID>\n0\n</AIM Ket State ID>\n<AIM RDM Rank>\n2\n</AIM RDM Rank>\n"
+                "<AIM RDM Species Axis>\nelectron\n</AIM RDM Species Axis>\n"
+                "<AIM RDM Basis Axis>\ncorr_electron_spinors\n</AIM RDM Basis Axis>\n"
+                "<AIM RDM Spin Component Axis>\nspinor\n</AIM RDM Spin Component Axis>\n"
+                "<AIM RDM Axis Dimension>\n4\n</AIM RDM Axis Dimension>\n"
+                "<AIM RDM Species Axis>\nelectron\n</AIM RDM Species Axis>\n"
+                "<AIM RDM Basis Axis>\ncorr_electron_spinors\n</AIM RDM Basis Axis>\n"
+                "<AIM RDM Spin Component Axis>\nspinor\n</AIM RDM Spin Component Axis>\n"
+                "<AIM RDM Axis Dimension>\n4\n</AIM RDM Axis Dimension>\n"
+                "<AIM RDM Species Axis>\nelectron\n</AIM RDM Species Axis>\n"
+                "<AIM RDM Basis Axis>\ncorr_electron_spinors\n</AIM RDM Basis Axis>\n"
+                "<AIM RDM Spin Component Axis>\nspinor\n</AIM RDM Spin Component Axis>\n"
+                "<AIM RDM Axis Dimension>\n4\n</AIM RDM Axis Dimension>\n"
+                "<AIM RDM Species Axis>\nelectron\n</AIM RDM Species Axis>\n"
+                "<AIM RDM Basis Axis>\ncorr_electron_spinors\n</AIM RDM Basis Axis>\n"
+                "<AIM RDM Spin Component Axis>\nspinor\n</AIM RDM Spin Component Axis>\n"
+                "<AIM RDM Axis Dimension>\n4\n</AIM RDM Axis Dimension>\n"
+                "<AIM RDM Density Kind>\nCI_UNRELAXED\n</AIM RDM Density Kind>\n"
+                "<AIM RDM Normalization>\nPARTICLE_COUNTING\n</AIM RDM Normalization>\n"
+                "<AIM RDM Basis Scope>\nactive_space\n</AIM RDM Basis Scope>\n"
+                "<AIM RDM Representation>\nCOMPLEX\n</AIM RDM Representation>\n"
+                "<AIM RDM Index Convention>\naim.rdm.normal_ordered.v1\n</AIM RDM Index Convention>\n"
+                "<AIM RDM Metric Convention>\northonormal_delta\n</AIM RDM Metric Convention>\n"
+                "<AIM RDM Label>\ncorrelated 4c 2-RDM\n</AIM RDM Label>\n"
+                "<AIM RDM Has Trace>\n0\n</AIM RDM Has Trace>\n"
+                "<AIM RDM Has Expected Trace>\n0\n</AIM RDM Has Expected Trace>\n"
+                "<AIM RDM Trace Tolerance>\n1e-8\n</AIM RDM Trace Tolerance>\n"
+                "<AIM RDM Trace Verified>\n0\n</AIM RDM Trace Verified>\n"
+                "<AIM RDM Real Values>\n");
+            for (size_t k = 0; k < 256 && mpos > 0 && (size_t)mpos < sizeof(meta); ++k) {
+                const size_t p_ = (k >> 6) & 3u, r_ = (k >> 4) & 3u, q_ = (k >> 2) & 3u, s_ = k & 3u;
+                const size_t leg = (((p_ * 4u + q_) * 4u + r_) * 4u + s_);
+                mpos += snprintf(meta + mpos, sizeof(meta) - (size_t)mpos, " %.17g%c", k2r[leg], (k % 8 == 7) ? '\n' : ' ');
+            }
+            mpos += snprintf(meta + mpos, sizeof(meta) - (size_t)mpos, "</AIM RDM Real Values>\n<AIM RDM Imag Values>\n");
+            for (size_t k = 0; k < 256 && mpos > 0 && (size_t)mpos < sizeof(meta); ++k) {
+                const size_t p_ = (k >> 6) & 3u, r_ = (k >> 4) & 3u, q_ = (k >> 2) & 3u, s_ = k & 3u;
+                const size_t leg = (((p_ * 4u + q_) * 4u + r_) * 4u + s_);
+                mpos += snprintf(meta + mpos, sizeof(meta) - (size_t)mpos, " %.17g%c", k2i[leg], (k % 8 == 7) ? '\n' : ' ');
+            }
+            (void)snprintf(meta + mpos, sizeof(meta) - (size_t)mpos,
+                "</AIM RDM Imag Values>\n</AIM RDM Tensor Block>\n</AIM RDM Tensor Blocks>\n"
+                "<AIM Native 4C Operator Metadata>\n"
+                "VERSION 1\nOPERATOR 4C-DCB\nKERNEL AIM_4C_BREIT_INSTANTANEOUS_V1\n"
+                "FREQUENCY_MODEL INSTANTANEOUS\nSIGN_CONVENTION AIM_4C_BIE_V1\nTREATMENT VARIATIONAL\n"
+                "TERM_SOURCE AIM_NATIVE_ENERGY_TERMS\nWFX_STATE 1\nSTATE_ID 0\nDENSITY_KIND CI_UNRELAXED\n"
+                "MANIFEST_STATE CI_UNRELAXED_ROOT_0\nNATIVE_ROOT 0\nROOT_INDEX_BASE 0\nMETHOD CASCI\nSYMMETRY A\n"
+                "SPIN_SECTOR KRAMERS\nSTATE_ENERGY_HARTREE %.17g\nC_AU %.17g\nSCALE 1\n"
+                "GAUNT_CURRENT_SCOPE FULL_4C\nRETARDATION_CURRENT_SCOPE FULL_4C\n"
+                "GAUNT_INCLUDED 1\nRETARDATION_INCLUDED 1\nOPERATOR_MATCH EXACT\nCOMPLETE 1\n"
+                "</AIM Native 4C Operator Metadata>\n<Relativistic 4c and X2C Spinor Blocks>",
+                e_dcb[v], c_au);
+            char *bound = replace_first(buf, "<Relativistic 4c and X2C Spinor Blocks>", meta);
+            aim_wfx_4c_density *db = load_text_identity_variant("corr_dcb_bound", bound, &sel);
+            CHECK(db != NULL, "load bound correlated 4c-DCB %s", tags[v]);
+            if (db) {
+                CHECK(aim_4c_mol_ref_native_terms(NULL, db, t_dcb[v]) == AIM_OK &&
+                          close_rel(t_dcb[v][2], e2, 1e-13) && t_dcb[v][3] == 0.0,
+                      "correlated native DCB terms %s: got %.17g vs %.17g", tags[v], t_dcb[v][2], e2);
+                aim_wfx_4c_density_destroy(db);
+            }
+        } else {
+            free(buf);
+        }
+    }
+    CHECK(close_rel(e_dc[0], e_dc[1], 1e-13) && close_rel(e_dcg[0], e_dcg[1], 1e-13) &&
+              close_rel(e_dcb[0], e_dcb[1], 1e-13),
+          "complex orbital/CI phase invariance (DC %.17g/%.17g, DCG %.17g/%.17g, DCB %.17g/%.17g)",
+          e_dc[0], e_dc[1], e_dcg[0], e_dcg[1], e_dcb[0], e_dcb[1]);
+    CHECK(fabs(e_dcb[0] - e_dcb[2]) > 1e-4,
+          "off-diagonal active 2-RDM cumulant contributes materially: %.17g vs %.17g", e_dcb[0], e_dcb[2]);
+}
+
 int main(void)
 {
     /* All variants retain the fixture's standalone speed-of-light declaration. */
@@ -766,6 +1018,7 @@ int main(void)
     }
 
     test_malformed_records();
+    test_correlated_4c_dcb_active_2rdm(c_au, dcb_label);
 
     aim_wfx_4c_density_destroy(full);
     aim_wfx_4c_density_destroy(ll);

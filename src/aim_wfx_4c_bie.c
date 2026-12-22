@@ -855,9 +855,12 @@ static void aim_4c_ref_hartree_worker(aim_int begin, aim_int end, int32_t tid, v
     free(F); free(seed); free(RC); free(RK);
 }
 
-static int32_t aim_4c_mol_ref_2e_hartree(
+static int32_t aim_4c_mol_ref_2e_hartree_tables(
     const aim_ctx *ctx, const aim_4c_bie_engine *eng,
     const aim_4c_ref_herm_tab *htab,
+    const size_t *sp_h_off,
+    const double *h_coul_tab, const uint8_t *sp_has_hc,
+    const double *h_jx_tab, const double *h_jy_tab, const double *h_jz_tab, const uint8_t *sp_has_hg,
     double *h_coul_out, double *h_gaunt_out, double *h_breit_out)
 {
     *h_coul_out = 0.0;
@@ -872,16 +875,19 @@ static int32_t aim_4c_mol_ref_2e_hartree(
 
     for (size_t i = 0; i < n_sp; ++i) {
         const aim_4c_sp_pair *sp = &eng->sp_pairs[i];
+        const size_t h_off = sp_h_off ? sp_h_off[i] : sp->h_off;
+        const int has_hc = sp_has_hc ? (sp_has_hc[i] != 0u) : (sp->has_h_coul != 0u);
+        const int has_hg = sp_has_hg ? (sp_has_hg[i] != 0u) : (sp->has_h_gaunt != 0u);
         size_t nc = 0, ng = 0;
-        if (eng->need_coul && sp->has_h_coul) {
-            const double *hc = eng->h_coul_tab + sp->h_off;
+        if (eng->need_coul && has_hc && h_coul_tab) {
+            const double *hc = h_coul_tab + h_off;
             const int32_t n_tuv_c = aim_tuv_idx(sp->L_c + 1, 0, 0);
             for (int32_t tuv = 0; tuv < n_tuv_c; ++tuv) if (hc[tuv] != 0.0) ++nc;
         }
-        if (eng->need_gaunt && sp->has_h_gaunt) {
-            const double *hx = eng->h_jx_tab + sp->h_off;
-            const double *hy = eng->h_jy_tab + sp->h_off;
-            const double *hz = eng->h_jz_tab + sp->h_off;
+        if (eng->need_gaunt && has_hg && h_jx_tab && h_jy_tab && h_jz_tab) {
+            const double *hx = h_jx_tab + h_off;
+            const double *hy = h_jy_tab + h_off;
+            const double *hz = h_jz_tab + h_off;
             const int32_t n_tuv_g = aim_tuv_idx(sp->L_ls + 1, 0, 0);
             for (int32_t tuv = 0; tuv < n_tuv_g; ++tuv) {
                 if (hx[tuv] != 0.0 || hy[tuv] != 0.0 || hz[tuv] != 0.0) ++ng;
@@ -926,8 +932,11 @@ static int32_t aim_4c_mol_ref_2e_hartree(
     size_t pc = 0, pg = 0;
     for (size_t i = 0; i < n_sp; ++i) {
         const aim_4c_sp_pair *sp = &eng->sp_pairs[i];
-        if (eng->need_coul && sp->has_h_coul) {
-            const double *hc = eng->h_coul_tab + sp->h_off;
+        const size_t h_off = sp_h_off ? sp_h_off[i] : sp->h_off;
+        const int has_hc = sp_has_hc ? (sp_has_hc[i] != 0u) : (sp->has_h_coul != 0u);
+        const int has_hg = sp_has_hg ? (sp_has_hg[i] != 0u) : (sp->has_h_gaunt != 0u);
+        if (eng->need_coul && has_hc && h_coul_tab) {
+            const double *hc = h_coul_tab + h_off;
             for (int32_t s = 0; s <= sp->L_c; ++s) {
                 const double sgn = (s & 1) ? -1.0 : 1.0;
                 for (int32_t t = s; t >= 0; --t) {
@@ -943,10 +952,10 @@ static int32_t aim_4c_mol_ref_2e_hartree(
                 }
             }
         }
-        if (eng->need_gaunt && sp->has_h_gaunt) {
-            const double *hx = eng->h_jx_tab + sp->h_off;
-            const double *hy = eng->h_jy_tab + sp->h_off;
-            const double *hz = eng->h_jz_tab + sp->h_off;
+        if (eng->need_gaunt && has_hg && h_jx_tab && h_jy_tab && h_jz_tab) {
+            const double *hx = h_jx_tab + h_off;
+            const double *hy = h_jy_tab + h_off;
+            const double *hz = h_jz_tab + h_off;
             for (int32_t s = 0; s <= sp->L_ls; ++s) {
                 const double sgn = (s & 1) ? -1.0 : 1.0;
                 for (int32_t t = s; t >= 0; --t) {
@@ -991,6 +1000,299 @@ static int32_t aim_4c_mol_ref_2e_hartree(
     return AIM_OK;
 }
 
+static int32_t aim_4c_mol_ref_2e_hartree(
+    const aim_ctx *ctx, const aim_4c_bie_engine *eng,
+    const aim_4c_ref_herm_tab *htab,
+    double *h_coul_out, double *h_gaunt_out, double *h_breit_out)
+{
+    return aim_4c_mol_ref_2e_hartree_tables(
+        ctx, eng, htab, NULL,
+        eng->h_coul_tab, NULL,
+        eng->h_jx_tab, eng->h_jy_tab, eng->h_jz_tab, NULL,
+        h_coul_out, h_gaunt_out, h_breit_out);
+}
+
+static int aim_4c_k2_mode_hits(
+    int32_t nk, const int32_t *pair_idx,
+    int32_t u, int32_t v, int32_t idx_out[2], double re_out[2], double im_out[2])
+{
+    static const double inv_sqrt2 = 0.70710678118654752440;
+    if (u == v) {
+        idx_out[0] = u;
+        re_out[0] = 1.0;
+        im_out[0] = 0.0;
+        return 1;
+    }
+    if (u < v) {
+        const int32_t pid = pair_idx[u * 32 + v];
+        idx_out[0] = nk + 2 * pid;
+        re_out[0] = inv_sqrt2;
+        im_out[0] = 0.0;
+        idx_out[1] = nk + 2 * pid + 1;
+        re_out[1] = 0.0;
+        im_out[1] = inv_sqrt2;
+        return 2;
+    }
+    const int32_t pid = pair_idx[v * 32 + u];
+    idx_out[0] = nk + 2 * pid;
+    re_out[0] = inv_sqrt2;
+    im_out[0] = 0.0;
+    idx_out[1] = nk + 2 * pid + 1;
+    re_out[1] = 0.0;
+    im_out[1] = -inv_sqrt2;
+    return 2;
+}
+
+/* Exact O(n_k^2 N_sp^2) Hermite Hartree-mode contraction of the active 2-RDM cumulant. */
+static int32_t aim_4c_mol_ref_2e_k2_cumulant_modes(
+    const aim_ctx *ctx, const aim_4c_bie_engine *eng,
+    const aim_4c_ref_herm_tab *htab,
+    double *cum_c_out, double *cum_g_out, double *cum_b_out)
+{
+    *cum_c_out = 0.0;
+    *cum_g_out = 0.0;
+    *cum_b_out = 0.0;
+    const int32_t nk = eng->n_k2_act;
+    if (nk <= 0 || eng->n_k2_nz == 0u || eng->n_k2_prims <= 0 || !eng->c_k2_pack || !eng->k2_nz)
+        return AIM_OK;
+    if (nk > 32) return AIM_ERR_UNSUPPORTED;
+    const size_t n_sp = eng->n_sp_pairs;
+    if (n_sp == 0u) return AIM_OK;
+
+    static const double inv_sqrt2 = 0.70710678118654752440;
+    const size_t m_dim = (size_t)nk * (size_t)nk;
+    const size_t nk_sz = (size_t)nk;
+    int32_t pair_idx[32 * 32];
+    memset(pair_idx, 0, sizeof(pair_idx));
+    int32_t pair_id = 0;
+    for (int32_t u = 0; u < nk; ++u) {
+        for (int32_t v = u + 1; v < nk; ++v) pair_idx[u * 32 + v] = pair_id++;
+    }
+
+    double *W = (double *)calloc(m_dim * m_dim, sizeof(double));
+    double *evals = (double *)malloc(m_dim * sizeof(double));
+    double *evecs = (double *)malloc(m_dim * m_dim * sizeof(double));
+    if (!W || !evals || !evecs) {
+        free(W); free(evals); free(evecs);
+        return AIM_ERR_NOMEM;
+    }
+
+    for (size_t nz = 0; nz < eng->n_k2_nz; ++nz) {
+        const aim_4c_k2_nz *knz = &eng->k2_nz[nz];
+        int32_t a_idx[2], b_idx[2];
+        double a_re[2], a_im[2], b_re[2], b_im[2];
+        const int na = aim_4c_k2_mode_hits(nk, pair_idx, (int32_t)knz->u, (int32_t)knz->v, a_idx, a_re, a_im);
+        const int nb = aim_4c_k2_mode_hits(nk, pair_idx, (int32_t)knz->x, (int32_t)knz->y, b_idx, b_re, b_im);
+        for (int ia = 0; ia < na; ++ia) {
+            for (int ib = 0; ib < nb; ++ib) {
+                const double pr = a_re[ia] * b_re[ib] - a_im[ia] * b_im[ib];
+                const double pi = a_re[ia] * b_im[ib] + a_im[ia] * b_re[ib];
+                W[(size_t)a_idx[ia] * m_dim + (size_t)b_idx[ib]] += knz->lr * pr - knz->li * pi;
+            }
+        }
+    }
+    for (size_t a = 0; a < m_dim; ++a) {
+        for (size_t b = a + 1u; b < m_dim; ++b) {
+            const double sym = 0.5 * (W[a * m_dim + b] + W[b * m_dim + a]);
+            W[a * m_dim + b] = sym;
+            W[b * m_dim + a] = sym;
+        }
+    }
+
+    int32_t rc = aim_dsyev((int32_t)m_dim, W, evals, evecs);
+    free(W);
+    if (rc != AIM_OK) { free(evals); free(evecs); return rc; }
+
+    double w_max = 0.0;
+    for (size_t m = 0; m < m_dim; ++m) {
+        const double aw = fabs(evals[m]);
+        if (aw > w_max) w_max = aw;
+    }
+    if (!(w_max > 0.0)) { free(evals); free(evecs); return AIM_OK; }
+
+    size_t *sp_h_off = (size_t *)calloc(n_sp + 1u, sizeof(size_t));
+    uint8_t *sp_has_hc = (uint8_t *)calloc(n_sp, sizeof(uint8_t));
+    uint8_t *sp_has_hg = (uint8_t *)calloc(n_sp, sizeof(uint8_t));
+    double *hr = (double *)calloc(m_dim, sizeof(double));
+    double *hi = (double *)calloc(m_dim, sizeof(double));
+    const size_t f_span = (size_t)eng->n_k2_prims * 2u * nk_sz;
+    double *f_re = (double *)calloc(f_span, sizeof(double));
+    double *f_im = (double *)calloc(f_span, sizeof(double));
+    if (!sp_h_off || !sp_has_hc || !sp_has_hg || !hr || !hi || !f_re || !f_im) {
+        free(evals); free(evecs); free(sp_h_off); free(sp_has_hc); free(sp_has_hg);
+        free(hr); free(hi); free(f_re); free(f_im);
+        return AIM_ERR_NOMEM;
+    }
+    for (size_t i = 0; i < n_sp; ++i) sp_h_off[i + 1u] = sp_h_off[i] + (size_t)eng->sp_pairs[i].n_tuv;
+    const size_t total_h = sp_h_off[n_sp];
+    double *h_c_buf = (eng->need_coul && total_h > 0u) ? (double *)calloc(total_h, sizeof(double)) : NULL;
+    double *h_jx_buf = (eng->need_gaunt && total_h > 0u) ? (double *)calloc(total_h, sizeof(double)) : NULL;
+    double *h_jy_buf = (eng->need_gaunt && total_h > 0u) ? (double *)calloc(total_h, sizeof(double)) : NULL;
+    double *h_jz_buf = (eng->need_gaunt && total_h > 0u) ? (double *)calloc(total_h, sizeof(double)) : NULL;
+    if ((eng->need_coul && total_h > 0u && !h_c_buf) ||
+        (eng->need_gaunt && total_h > 0u && (!h_jx_buf || !h_jy_buf || !h_jz_buf))) {
+        free(evals); free(evecs); free(sp_h_off); free(sp_has_hc); free(sp_has_hg);
+        free(hr); free(hi); free(f_re); free(f_im);
+        free(h_c_buf); free(h_jx_buf); free(h_jy_buf); free(h_jz_buf);
+        return AIM_ERR_NOMEM;
+    }
+
+    const double w_cut = 1e-16 * w_max;
+    for (size_t m = 0; m < m_dim; ++m) {
+        const double wm = evals[m];
+        if (fabs(wm) <= w_cut) continue;
+
+        for (int32_t u = 0; u < nk; ++u) {
+            hr[(size_t)u * nk_sz + (size_t)u] = evecs[(size_t)u * m_dim + m];
+            hi[(size_t)u * nk_sz + (size_t)u] = 0.0;
+            for (int32_t v = u + 1; v < nk; ++v) {
+                const int32_t pid = pair_idx[u * 32 + v];
+                const double qp = evecs[(size_t)(nk + 2 * pid) * m_dim + m] * inv_sqrt2;
+                const double qm = evecs[(size_t)(nk + 2 * pid + 1) * m_dim + m] * inv_sqrt2;
+                hr[(size_t)u * nk_sz + (size_t)v] = qp;
+                hi[(size_t)u * nk_sz + (size_t)v] = -qm;
+                hr[(size_t)v * nk_sz + (size_t)u] = qp;
+                hi[(size_t)v * nk_sz + (size_t)u] = qm;
+            }
+        }
+
+        for (int32_t kp = 0; kp < eng->n_k2_prims; ++kp) {
+            const double *pack = eng->c_k2_pack + (size_t)kp * 4u * nk_sz;
+            for (int32_t sp_c = 0; sp_c < 2; ++sp_c) {
+                const double *cr = pack + (size_t)(sp_c * 2) * nk_sz;
+                const double *ci = cr + nk_sz;
+                double *fr = f_re + ((size_t)kp * 2u + (size_t)sp_c) * nk_sz;
+                double *fi = f_im + ((size_t)kp * 2u + (size_t)sp_c) * nk_sz;
+                for (int32_t v = 0; v < nk; ++v) {
+                    double sr = 0.0, si = 0.0;
+                    for (int32_t u = 0; u < nk; ++u) {
+                        const double hru = hr[(size_t)u * nk_sz + (size_t)v];
+                        const double hiu = hi[(size_t)u * nk_sz + (size_t)v];
+                        sr += cr[u] * hru + ci[u] * hiu;
+                        si += cr[u] * hiu - ci[u] * hru;
+                    }
+                    fr[v] = sr;
+                    fi[v] = si;
+                }
+            }
+        }
+
+        if (h_c_buf) memset(h_c_buf, 0, total_h * sizeof(double));
+        if (h_jx_buf) {
+            memset(h_jx_buf, 0, total_h * sizeof(double));
+            memset(h_jy_buf, 0, total_h * sizeof(double));
+            memset(h_jz_buf, 0, total_h * sizeof(double));
+        }
+        memset(sp_has_hc, 0, n_sp);
+        memset(sp_has_hg, 0, n_sp);
+
+        for (size_t i = 0; i < n_sp; ++i) {
+            const aim_4c_sp_pair *sp = &eng->sp_pairs[i];
+            const size_t h_pos = sp_h_off[i];
+            const int32_t n_tuv = sp->n_tuv;
+            const size_t sx = aim_4c_bie_e1d_stride(sp->max_la[0], sp->max_lb[0]);
+            const size_t sy = aim_4c_bie_e1d_stride(sp->max_la[1], sp->max_lb[1]);
+            const double *ex_t = eng->e_tab + sp->e_off, *ey_t = ex_t + sx, *ez_t = ey_t + sy;
+            const int32_t ntx = sp->max_la[0] + sp->max_lb[0] + 1;
+            const int32_t nty = sp->max_la[1] + sp->max_lb[1] + 1;
+            const int32_t ntz = sp->max_la[2] + sp->max_lb[2] + 1;
+            const double sym_mult = sp->sym_mult;
+            int any_k2_c = 0, any_k2_g = 0;
+
+            for (uint32_t a = 0; a < sp->n_prim_pairs; ++a) {
+                const aim_4c_prim_pair *pp = &eng->prim_pairs[sp->prim_pair_off + (size_t)a];
+                if (!pp->is_k2) continue;
+                const double *fr0 = f_re + ((size_t)pp->kap * 2u + 0u) * nk_sz;
+                const double *fi0 = f_im + ((size_t)pp->kap * 2u + 0u) * nk_sz;
+                const double *fr1 = f_re + ((size_t)pp->kap * 2u + 1u) * nk_sz;
+                const double *fi1 = f_im + ((size_t)pp->kap * 2u + 1u) * nk_sz;
+                const double *bpack = eng->c_k2_pack + (size_t)pp->kbp * 4u * nk_sz;
+                const double *cr0 = bpack + 0u * nk_sz, *ci0 = bpack + 1u * nk_sz;
+                const double *cr1 = bpack + 2u * nk_sz, *ci1 = bpack + 3u * nk_sz;
+
+                double w_c = 0.0, w_jx = 0.0, w_jy = 0.0, w_jz = 0.0;
+                if (!pp->is_ls) {
+                    if (!eng->need_coul) continue;
+                    for (int32_t q = 0; q < nk; ++q) {
+                        w_c += (fr0[q] * cr0[q] - fi0[q] * ci0[q]) +
+                               (fr1[q] * cr1[q] - fi1[q] * ci1[q]);
+                    }
+                    w_c *= sym_mult;
+                    if (w_c == 0.0) continue;
+                    any_k2_c = 1;
+                } else {
+                    if (!eng->need_gaunt) continue;
+                    double g00_r = 0.0, g11_r = 0.0, g01_r = 0.0, g01_i = 0.0, g10_r = 0.0, g10_i = 0.0;
+                    for (int32_t q = 0; q < nk; ++q) {
+                        g00_r += fr0[q] * cr0[q] - fi0[q] * ci0[q];
+                        g11_r += fr1[q] * cr1[q] - fi1[q] * ci1[q];
+                        g01_r += fr0[q] * cr1[q] - fi0[q] * ci1[q];
+                        g01_i += fr0[q] * ci1[q] + fi0[q] * cr1[q];
+                        g10_r += fr1[q] * cr0[q] - fi1[q] * ci0[q];
+                        g10_i += fr1[q] * ci0[q] + fi1[q] * cr0[q];
+                    }
+                    w_jx = sym_mult * (g01_r + g10_r);
+                    w_jy = sym_mult * (g01_i - g10_i);
+                    w_jz = sym_mult * (g00_r - g11_r);
+                    if (w_jx == 0.0 && w_jy == 0.0 && w_jz == 0.0) continue;
+                    any_k2_g = 1;
+                }
+
+                for (int32_t t = 0; t <= (int32_t)pp->lxa + (int32_t)pp->lxb; ++t) {
+                    const double ex = aim_4c_bie_e1d(ex_t, sp->max_lb[0], ntx, pp->lxa, pp->lxb, t);
+                    if (ex == 0.0) continue;
+                    for (int32_t u = 0; u <= (int32_t)pp->lya + (int32_t)pp->lyb; ++u) {
+                        const double exy = ex * aim_4c_bie_e1d(ey_t, sp->max_lb[1], nty, pp->lya, pp->lyb, u);
+                        if (exy == 0.0) continue;
+                        for (int32_t v = 0; v <= (int32_t)pp->lza + (int32_t)pp->lzb; ++v) {
+                            const double e = exy * aim_4c_bie_e1d(ez_t, sp->max_lb[2], ntz, pp->lza, pp->lzb, v);
+                            if (e == 0.0) continue;
+                            const size_t hid = h_pos + (size_t)aim_tuv_idx(t, u, v);
+                            if (!pp->is_ls) {
+                                h_c_buf[hid] += w_c * e;
+                            } else {
+                                h_jx_buf[hid] += w_jx * e;
+                                h_jy_buf[hid] += w_jy * e;
+                                h_jz_buf[hid] += w_jz * e;
+                            }
+                        }
+                    }
+                }
+            }
+            if (any_k2_c && h_c_buf) {
+                for (int32_t tuv = 0; tuv < n_tuv; ++tuv) {
+                    if (h_c_buf[h_pos + (size_t)tuv] != 0.0) { sp_has_hc[i] = 1u; break; }
+                }
+            }
+            if (any_k2_g && h_jx_buf) {
+                for (int32_t tuv = 0; tuv < n_tuv; ++tuv) {
+                    const size_t hid = h_pos + (size_t)tuv;
+                    if (h_jx_buf[hid] != 0.0 || h_jy_buf[hid] != 0.0 || h_jz_buf[hid] != 0.0) {
+                        sp_has_hg[i] = 1u;
+                        break;
+                    }
+                }
+            }
+        }
+
+        double mc = 0.0, mg = 0.0, mb = 0.0;
+        rc = aim_4c_mol_ref_2e_hartree_tables(
+            ctx, eng, htab, sp_h_off,
+            h_c_buf, sp_has_hc,
+            h_jx_buf, h_jy_buf, h_jz_buf, sp_has_hg,
+            &mc, &mg, &mb);
+        if (rc != AIM_OK) break;
+        *cum_c_out += wm * mc;
+        *cum_g_out += wm * mg;
+        *cum_b_out += wm * mb;
+    }
+
+    free(evals); free(evecs); free(sp_h_off); free(sp_has_hc); free(sp_has_hg);
+    free(hr); free(hi); free(f_re); free(f_im);
+    free(h_c_buf); free(h_jx_buf); free(h_jy_buf); free(h_jz_buf);
+    return rc;
+}
+
 typedef struct aim_4c_pp_nz_term {
     uint8_t t, u, v;
     double w;
@@ -1009,6 +1311,7 @@ typedef struct aim_4c_ref_eri_ctx {
     double screen_tol;
     const size_t *pp_term_off;
     const aim_4c_pp_nz_term *pp_terms;
+    int32_t skip_k2;
     int32_t n_threads;
     double *thr_xc_c, *thr_xc_g, *thr_xc_b;
 } aim_4c_ref_eri_ctx;
@@ -1062,7 +1365,7 @@ static void aim_4c_ref_eri_accum_pair(
     const aim_4c_sp_pair *sp1 = &eng->sp_pairs[i];
     const double p1 = sp1->p;
     const int sym1 = (sp1->sa < sp1->sb);
-    const int have_k2 = (eng->n_k2_act > 0 && eng->n_k2_nz > 0 && eng->c_k2_pack != NULL);
+    const int have_k2 = !ec->skip_k2 && (eng->n_k2_act > 0 && eng->n_k2_nz > 0 && eng->c_k2_pack != NULL);
     const int32_t nk = eng->n_k2_act;
 
     for (size_t j = i; j < eng->n_sp_pairs; ++j) {
@@ -1826,8 +2129,9 @@ static int32_t aim_4c_mol_ref_2e(
     size_t est_quartets = 0;
     const size_t q_budget = 25000000u;
     const int have_k2 = (eng->n_k2_act > 0 && eng->n_k2_nz > 0 && eng->c_k2_pack != NULL);
-    const size_t k2_c_mul = have_k2 ? (1u + (size_t)eng->n_k2_nz) : 1u;
-    const size_t k2_ls_mul = have_k2 ? (1u + (size_t)eng->n_k2_nz * (eng->need_breit ? 9u : 3u)) : 1u;
+    const int use_k2_modes = have_k2 && eng->n_k2_act <= 32 && eng->n_k2_prims > 0;
+    const size_t k2_c_mul = (have_k2 && !use_k2_modes) ? (1u + (size_t)eng->n_k2_nz) : 1u;
+    const size_t k2_ls_mul = (have_k2 && !use_k2_modes) ? (1u + (size_t)eng->n_k2_nz * (eng->need_breit ? 9u : 3u)) : 1u;
     for (size_t i = 0; i < n_sp && est_quartets <= q_budget; ++i) {
         const aim_4c_sp_pair *sp1 = &eng->sp_pairs[i];
         const size_t nc1 = (size_t)sp1->n_pp_ll + (size_t)sp1->n_pp_ss;
@@ -1984,7 +2288,7 @@ static int32_t aim_4c_mol_ref_2e(
         aim_4c_ref_eri_ctx ectx = {
             eng, &htab, P_re, P_im, p_dim, q_sp_c, q_sp_ls,
             p_bound, screen_tol, pp_term_off, pp_terms,
-            n_threads, thr_xc_c, thr_xc_g, thr_xc_b
+            use_k2_modes ? 1 : 0, n_threads, thr_xc_c, thr_xc_g, thr_xc_b
         };
         const size_t n_pairs = (n_sp + 1u) / 2u;
         aim_parallel_for(ctx, (aim_int)n_pairs, aim_4c_ref_eri_worker, &ectx);
@@ -1993,6 +2297,15 @@ static int32_t aim_4c_mol_ref_2e(
         }
         free(pp_terms); free(pp_term_off); free(thr_xc_c); free(thr_xc_g); free(thr_xc_b);
         free(P_re); free(P_im);
+        if (use_k2_modes) {
+            double kc = 0.0, kg = 0.0, kb = 0.0;
+            status = aim_4c_mol_ref_2e_k2_cumulant_modes(ctx, eng, &htab, &kc, &kg, &kb);
+            if (status == AIM_OK) {
+                xc_c += kc;
+                xc_g += kg;
+                xc_b += kb;
+            }
+        }
     } else {
         *exact_analytical_out = 0;
         status = aim_4c_mol_ref_2e_becke_xc(ctx, d, eng, h_c, pop_tol, &xc_c, &xc_g, &xc_b);
@@ -2571,7 +2884,12 @@ static int32_t aim_4c_masked_ref(aim_ctx *ctx, const aim_wfx_4c_density *d, uint
     double c = 0.0, g = 0.0, b = 0.0, hc = 0.0, xcc = 0.0;
     st = aim_4c_mol_ref_2e(ctx, d, &meng, pop_tol, 1, &exact, &c, &g, &b, &hc, &xcc, NULL, NULL, NULL, NULL);
     aim_4c_bie_engine_free(&meng);
-    if (st == AIM_OK || st == AIM_ERR_CONVERGE) { *h_out = hc; *xc_out = xcc; }
+    if ((st == AIM_OK || st == AIM_ERR_CONVERGE) && exact != 0) {
+        *h_out = hc;
+        *xc_out = xcc;
+        return st;
+    }
+    if (st == AIM_OK || st == AIM_ERR_CONVERGE) return AIM_ERR_UNSUPPORTED;
     return st;
 }
 
@@ -2643,6 +2961,7 @@ static void aim_4c_native_host_terms(const aim_wfx_4c_density *d, aim_4c_bie_rep
 
 /* Molecular native totals and residuals in the report. */
 static void aim_4c_native_finish_report(const aim_wfx_4c_density *d, const aim_4c_native_plan *pl,
+                                        int32_t ref_vee_exact,
                                         double ref_T, double ref_Vne, double ref_vee_c, double ref_vee_g,
                                         double ref_vee_b, double ref_ll, double ref_ss, double sum_vee_native,
                                         double sum_E_native, aim_4c_bie_report *r)
@@ -2671,24 +2990,29 @@ static void aim_4c_native_finish_report(const aim_wfx_4c_density *d, const aim_4
     r->native_term_aim[1] = vnn_all;
     r->native_term_aim[2] = NAN;
     r->native_term_aim[3] = pl->status == 1 ? model : NAN;
-    if (pl->status == 1) {
-        double v2 = pl->need_ll ? ref_ll : (pl->need_ss ? ref_vee_c - ref_ss : ref_vee_c);
-        if (pl->gaunt) v2 += ref_vee_g;
-        if (pl->breit_retardation) v2 += ref_vee_b;
-        r->native_term_aim[2] = v2;
-    }
     if (pl->status != 1) {
         r->sum_V_ee_native = NAN; r->sum_E_native = NAN; r->ref_V_ee_native = NAN;
         r->ref_E_native = NAN; r->closure_residual_E_native = NAN; r->native_minus_host = NAN;
         return;
     }
-    double vee = pl->need_ll ? ref_ll : (pl->need_ss ? ref_vee_c - ref_ss : ref_vee_c);
-    if (pl->gaunt) vee += ref_vee_g;
-    if (pl->breit_retardation) vee += ref_vee_b;
-    double vnn = 0.0;
-    for (int32_t a = 0; a < d->n_atoms; ++a) vnn += aim_4c_vnn_half_atom(d, a);
     r->sum_V_ee_native = sum_vee_native;
     r->sum_E_native = sum_E_native;
+    double vee = NAN;
+    if (ref_vee_exact != 0) {
+        vee = pl->need_ll ? ref_ll : (pl->need_ss ? ref_vee_c - ref_ss : ref_vee_c);
+        if (pl->gaunt) vee += ref_vee_g;
+        if (pl->breit_retardation) vee += ref_vee_b;
+    }
+    if (ref_vee_exact == 0 || !isfinite(vee)) {
+        r->ref_V_ee_native = NAN;
+        r->ref_E_native = NAN;
+        r->closure_residual_E_native = NAN;
+        r->native_minus_host = NAN;
+        return;
+    }
+    r->native_term_aim[2] = vee;
+    double vnn = 0.0;
+    for (int32_t a = 0; a < d->n_atoms; ++a) vnn += aim_4c_vnn_half_atom(d, a);
     r->ref_V_ee_native = vee;
     r->ref_E_native = ref_T + ref_Vne + vnn + vee + model;
     r->closure_residual_E_native = sum_E_native - r->ref_E_native;
@@ -2841,7 +3165,7 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors_work(
             sum_en0 += atoms_out[a].E_native;
         }
         if (report_out) {
-            aim_4c_native_finish_report(density, &nplan, 0.0, 0.0, 0.0, 0.0, 0.0,
+            aim_4c_native_finish_report(density, &nplan, 1, 0.0, 0.0, 0.0, 0.0, 0.0,
                                         nplan.need_ll ? 0.0 : NAN, nplan.need_ss ? 0.0 : NAN,
                                         nplan.status == 1 ? 0.0 : NAN, sum_en0, report_out);
         }
@@ -3306,7 +3630,7 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors_work(
                 report_out->ref_V_ee_gaunt = ref_vee_g;
                 report_out->ref_V_ee_breit_retard = ref_vee_b;
                 report_out->ref_V_ee_breit_total = ref_vee_g + ref_vee_b;
-                aim_4c_native_finish_report(density, &nplan, ref_T, ref_Vne, ref_vee_c, ref_vee_g, ref_vee_b,
+                aim_4c_native_finish_report(density, &nplan, ref_vee_exact, ref_T, ref_Vne, ref_vee_c, ref_vee_g, ref_vee_b,
                                             sa_ll_h + sa_ll_xc, sa_ss_h + sa_ss_xc,
                                             sa_sum_vee_native, sa_sum_E_native, report_out);
             }
@@ -3913,9 +4237,9 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors_work(
             nplan.status = -1;
             (void)snprintf(nplan.reason, sizeof(nplan.reason), "masked_reference_failed");
         } else if (k == 0) {
-            ref_ll = mc;
+            if (ex != 0) ref_ll = mc;
         } else {
-            ref_ss = mc;
+            if (ex != 0) ref_ss = mc;
         }
     }
     aim_4c_bie_engine_free(&eng_ll);
@@ -4202,7 +4526,7 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors_work(
         report_out->closure_residual_V_ee_coulomb = res_Vee_c;
         report_out->closure_residual_V_ee_gaunt = res_Vee_g;
         report_out->closure_residual_V_ee_breit_retard = res_Vee_b;
-        aim_4c_native_finish_report(density, &nplan, ref_T, ref_Vne, ref_vee_c, ref_vee_g, ref_vee_b, ref_ll, ref_ss,
+        aim_4c_native_finish_report(density, &nplan, ref_vee_exact, ref_T, ref_Vne, ref_vee_c, ref_vee_g, ref_vee_b, ref_ll, ref_ss,
                                     sum_vee_native, sum_E_native, report_out);
     }
 
