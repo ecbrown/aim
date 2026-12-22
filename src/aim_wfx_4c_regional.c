@@ -357,7 +357,8 @@ static void aim_4c_regional_field_params(aim_ctx *ctx, aim_basin_field *field)
 /* Physical coordinates, fitted capture balls, and the completed topology.  No
  * minimum/maximum of a model fit is substituted for a listed J0 attractor. */
 static int32_t aim_4c_regional_attractors(
-    const aim_cp *cps, const aim_cp_search_report *search, double *xyz, double *cap)
+    const aim_wfx_4c_density *density, const aim_cp *cps, const aim_cp_search_report *search,
+    double *xyz, double *cap)
 {
     int32_t n = 0;
     for (int32_t k = 0; k < search->n_written; ++k) {
@@ -383,7 +384,47 @@ static int32_t aim_4c_regional_attractors(
             if (!(r2 > 1e-12) || !isfinite(r2)) return AIM_ERR_CONVERGE;
             nearest = fmin(nearest, sqrt(r2));
         }
-        cap[a] = fmin(0.04, 0.12 * nearest);
+        cap[a] = fmin(0.28, 0.25 * nearest);
+        if (density && density->atom_xyz) {
+            int32_t own_atom = -1;
+            double best_own = 0.35 * 0.35;
+            for (int32_t c = 0; c < density->n_atoms; ++c) {
+                double r2 = 0.0;
+                for (int32_t q = 0; q < 3; ++q) {
+                    const double x = xyz[3u * (size_t)a + (size_t)q] -
+                                     density->atom_xyz[3u * (size_t)c + (size_t)q];
+                    r2 += x * x;
+                }
+                if (!isfinite(r2)) return AIM_ERR_CONVERGE;
+                if (r2 > best_own) continue;
+                int closest_attr = 1;
+                for (int32_t b = 0; b < n; ++b) {
+                    if (b == a) continue;
+                    double b2 = 0.0;
+                    for (int32_t q = 0; q < 3; ++q) {
+                        const double x = xyz[3u * (size_t)b + (size_t)q] -
+                                         density->atom_xyz[3u * (size_t)c + (size_t)q];
+                        b2 += x * x;
+                    }
+                    if (!(r2 < b2)) { closest_attr = 0; break; }
+                }
+                if (closest_attr) {
+                    best_own = r2;
+                    own_atom = c;
+                }
+            }
+            for (int32_t c = 0; c < density->n_atoms; ++c) {
+                if (c == own_atom) continue;
+                double r2 = 0.0;
+                for (int32_t q = 0; q < 3; ++q) {
+                    const double x = xyz[3u * (size_t)a + (size_t)q] -
+                                     density->atom_xyz[3u * (size_t)c + (size_t)q];
+                    r2 += x * x;
+                }
+                if (!isfinite(r2)) return AIM_ERR_CONVERGE;
+                if (r2 > 1e-6) cap[a] = fmin(cap[a], 0.18 * sqrt(r2));
+            }
+        }
         /* Keep the trial ball away from the listed non-attractor critical
          * points as well, particularly the saddle of a close pitchfork. */
         for (int32_t b = 0; b < search->n_written; ++b) {
@@ -395,7 +436,7 @@ static int32_t aim_4c_regional_attractors(
                 r2 += x * x;
             }
             if (!(r2 > 0.0) || !isfinite(r2)) return AIM_ERR_CONVERGE;
-            cap[a] = fmin(cap[a], 0.1 * sqrt(r2));
+            cap[a] = fmin(cap[a], 0.38 * sqrt(r2));
         }
         if (!(cap[a] > 0.0) || !isfinite(cap[a])) return AIM_ERR_CONVERGE;
     }
@@ -425,7 +466,7 @@ static double aim_4c_regional_length_unit(const aim_basin_field *field)
 static int32_t aim_4c_regional_fit_capture(const aim_basin_field *field, double *cap, double unit)
 {
     for (int32_t k = 0; k < field->n_attr; ++k) {
-        cap[k] = fmin(cap[k], 0.04 * unit);
+        cap[k] = fmin(cap[k], 0.28 * unit);
         if (!(cap[k] >= 1e-5 * unit)) return AIM_ERR_CONVERGE;
     }
     if (unit >= 1.0) return aim_basin_fit_capture(field, cap);
@@ -638,6 +679,57 @@ static int32_t aim_4c_regional_prepare_fold_mode(
         aim_sym_site_wedge_free(&wedge);
         return 1;
     }
+    if (allow_mirror && wedge.n_fold_phi == 1 && !wedge.mirror_phi && wedge.mirror_z) {
+        double n_mir[3] = {wedge.frame[6], wedge.frame[7], wedge.frame[8]};
+        const double n_norm = aim_hypot3(n_mir[0], n_mir[1], n_mir[2]);
+        if (n_norm > 0.5) {
+            for (int q = 0; q < 3; ++q) n_mir[q] /= n_norm;
+            double best_d2 = DBL_MAX;
+            double v[3] = {0.0, 0.0, 0.0};
+            for (int32_t b = 0; b < field->n_attr; ++b) {
+                if (b == field->target) continue;
+                const double dx = field->attr_xyz[3 * b + 0] - origin->center[0];
+                const double dy = field->attr_xyz[3 * b + 1] - origin->center[1];
+                const double dz = field->attr_xyz[3 * b + 2] - origin->center[2];
+                const double d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 > 1e-12 && d2 < best_d2) {
+                    const double dot = dx * n_mir[0] + dy * n_mir[1] + dz * n_mir[2];
+                    const double px = dx - dot * n_mir[0];
+                    const double py = dy - dot * n_mir[1];
+                    const double pz = dz - dot * n_mir[2];
+                    if (aim_hypot3(px, py, pz) > 1e-6) {
+                        best_d2 = d2;
+                        v[0] = px; v[1] = py; v[2] = pz;
+                    }
+                }
+            }
+            if (best_d2 == DBL_MAX) {
+                const double dot = wedge.frame[0] * n_mir[0] + wedge.frame[1] * n_mir[1] +
+                                   wedge.frame[2] * n_mir[2];
+                v[0] = wedge.frame[0] - dot * n_mir[0];
+                v[1] = wedge.frame[1] - dot * n_mir[1];
+                v[2] = wedge.frame[2] - dot * n_mir[2];
+            }
+            const double p_norm = aim_hypot3(v[0], v[1], v[2]);
+            if (p_norm > 1e-6) {
+                const double pole_cs[3] = {v[0] / p_norm, v[1] / p_norm, v[2] / p_norm};
+                const double e2_cs[3] = {n_mir[0], n_mir[1], n_mir[2]};
+                const double e1_cs[3] = {
+                    e2_cs[1] * pole_cs[2] - e2_cs[2] * pole_cs[1],
+                    e2_cs[2] * pole_cs[0] - e2_cs[0] * pole_cs[2],
+                    e2_cs[0] * pole_cs[1] - e2_cs[1] * pole_cs[0]
+                };
+                memcpy(&wedge.frame[0], e1_cs, sizeof(e1_cs));
+                memcpy(&wedge.frame[3], e2_cs, sizeof(e2_cs));
+                memcpy(&wedge.frame[6], pole_cs, sizeof(pole_cs));
+                wedge.mirror_phi = 1;
+                wedge.mirror_z = 0;
+                wedge.has_wedge_sector = 1;
+                wedge.phi_min = 0.0;
+                wedge.phi_max = AIM_PI;
+            }
+        }
+    }
     const double *e1 = &wedge.frame[0], *e2 = &wedge.frame[3], *pole = &wedge.frame[6];
     const int32_t use_phi_mirror = allow_mirror && wedge.mirror_phi;
     if (use_phi_mirror) {
@@ -765,6 +857,72 @@ static int32_t aim_4c_regional_prepare_fold(
     return aim_4c_regional_prepare_fold_mode(group, field, sampler, channels, 0);
 }
 
+static int32_t aim_4c_regional_extract_mirrors(
+    const aim_sym_group *group, double normals_out[32][3])
+{
+    if (!group || group->n_ops < 2 || !group->ops || !normals_out) return 0;
+    int32_t n_mirror = 0;
+    for (int32_t k = 0; k < group->n_ops && n_mirror < 32; ++k) {
+        const aim_sym_op *op = &group->ops[k];
+        if (!(op->det < 0.0)) continue;
+        const double t2 = op->t[0] * op->t[0] + op->t[1] * op->t[1] + op->t[2] * op->t[2];
+        if (!isfinite(t2) || t2 > 1e-20) continue;
+        const double *R = op->R;
+        int sym_ok = 1;
+        for (int i = 0; i < 3 && sym_ok; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                if (!isfinite(R[3 * i + j]) || fabs(R[3 * i + j] - R[3 * j + i]) > 1e-8) {
+                    sym_ok = 0;
+                    break;
+                }
+            }
+        }
+        if (!sym_ok) continue;
+        const double trace = R[0] + R[4] + R[8];
+        if (fabs(trace - 1.0) > 1e-7) continue;
+        double P[9];
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                P[3 * i + j] = 0.5 * ((i == j ? 1.0 : 0.0) - R[3 * i + j]);
+            }
+        }
+        double proj_err = 0.0;
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                double sq = 0.0;
+                for (int q = 0; q < 3; ++q) sq += P[3 * i + q] * P[3 * q + j];
+                proj_err += (sq - P[3 * i + j]) * (sq - P[3 * i + j]);
+            }
+        }
+        if (!isfinite(proj_err) || sqrt(proj_err) > 1e-7) continue;
+        int best_col = 0;
+        double best_n2 = 0.0;
+        for (int j = 0; j < 3; ++j) {
+            const double n2 = P[j] * P[j] + P[3 + j] * P[3 + j] + P[6 + j] * P[6 + j];
+            if (n2 > best_n2) { best_n2 = n2; best_col = j; }
+        }
+        if (!(best_n2 > 1e-12)) continue;
+        const double inv_n = 1.0 / sqrt(best_n2);
+        const double n[3] = {
+            P[best_col] * inv_n,
+            P[3 + best_col] * inv_n,
+            P[6 + best_col] * inv_n
+        };
+        int dup = 0;
+        for (int32_t m = 0; m < n_mirror; ++m) {
+            const double dot = n[0] * normals_out[m][0] + n[1] * normals_out[m][1] + n[2] * normals_out[m][2];
+            if (fabs(dot) > 1.0 - 1e-8) { dup = 1; break; }
+        }
+        if (!dup) {
+            normals_out[n_mirror][0] = n[0];
+            normals_out[n_mirror][1] = n[1];
+            normals_out[n_mirror][2] = n[2];
+            ++n_mirror;
+        }
+    }
+    return n_mirror;
+}
+
 static void aim_4c_regional_set_atom(
     aim_atom_result *atom, const aim_h5_4c_field_region *field)
 {
@@ -881,6 +1039,8 @@ static int32_t aim_4c_regional_integrate_one(
         const aim_atom_result *ray_origin = &result->atoms[origins[i]];
         memcpy(field.origin, ray_origin->center, sizeof(field.origin));
         field.origin_Z = ray_origin->atom_index >= 0 ? plan->density->atomic_Z[ray_origin->atom_index] : 0.0;
+        field.origin_zeta = (ray_origin->atom_index >= 0 && plan->density->nuclear_zeta)
+            ? plan->density->nuclear_zeta[ray_origin->atom_index] : 0.0;
         aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
                                       "origin-fold-begin", AIM_OK, row, target, origins[i]);
         const int32_t fold = aim_4c_regional_prepare_fold(group, &field, &sampler, &channels);
@@ -1087,6 +1247,50 @@ static int32_t aim_4c_regional_sum(
     return AIM_OK;
 }
 
+typedef struct aim_4c_guide_user {
+    const aim_density_source *src;
+} aim_4c_guide_user;
+
+static void aim_4c_guide_log_density(
+    const void *user, const double x[3], double *scratch, double *ln_rho, double g[3])
+{
+    const aim_4c_guide_user *u = (const aim_4c_guide_user *)user;
+    aim_basin_stats_add(AIM_STAT_GUIDE_CALLS, 1);
+    double rho = 0.0, grad[3] = {0.0, 0.0, 0.0};
+    const int32_t st = u->src->eval(u->src->user, x, 1, scratch, &rho, grad, NULL);
+    if (st != AIM_OK || !(rho > 0.0) || !isfinite(rho) || !aim_all_finite(grad, 3)) {
+        *ln_rho = -1e300;
+        g[0] = g[1] = g[2] = 0.0;
+        return;
+    }
+    *ln_rho = log(rho);
+    for (int q = 0; q < 3; ++q) g[q] = grad[q] / rho;
+}
+
+static int32_t aim_4c_guide_log_hessian(
+    const void *user, const double x[3], double *scratch, double H[9])
+{
+    const aim_4c_guide_user *u = (const aim_4c_guide_user *)user;
+    aim_basin_stats_add(AIM_STAT_GUIDE_CALLS, 1);
+    double rho = 0.0, grad[3], hess[9];
+    const int32_t rc = u->src->eval(u->src->user, x, 2, scratch, &rho, grad, hess);
+    if (rc != AIM_OK) return rc;
+    if (!(rho > 1e-300) || !isfinite(rho) || !aim_all_finite(grad, 3) || !aim_all_finite(hess, 9))
+        return AIM_ERR_RANGE;
+    for (int i = 0; i < 3; ++i) {
+        const double gi = grad[i] / rho;
+        for (int j = 0; j < 3; ++j) H[3 * i + j] = hess[3 * i + j] / rho - gi * (grad[j] / rho);
+    }
+    return aim_all_finite(H, 9) ? AIM_OK : AIM_ERR_RANGE;
+}
+
+static double aim_4c_guide_density(const void *user, const double x[3], double *scratch)
+{
+    const aim_4c_guide_user *u = (const aim_4c_guide_user *)user;
+    double rho = 0.0;
+    return u->src->eval(u->src->user, x, 0, scratch, &rho, NULL, NULL) == AIM_OK && isfinite(rho) ? rho : 0.0;
+}
+
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
     aim_ctx *ctx, const aim_wfx_4c_density *density, const aim_cp *cps,
     const aim_cp_search_report *search, uint32_t operator_flag,
@@ -1116,6 +1320,10 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
     aim_sym_group group = {0};
     aim_sym_orbits orbits = {0};
     double *attr_xyz = NULL, *cap = NULL;
+    double *guide_att_xyz = NULL, *guide_att_cap = NULL;
+    aim_4c_guide_user guide_user = {0};
+    aim_basin_field guide_field = {0};
+    double mirror_normals[32][3];
     int32_t *rows = NULL, *rep = NULL, *operations = NULL;
     int32_t rc = aim_4c_field_plan_init(&plan, density);
     aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
@@ -1132,7 +1340,7 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
         rc = AIM_ERR_NOMEM;
         goto done;
     }
-    rc = aim_4c_regional_attractors(cps, search, attr_xyz, cap);
+    rc = aim_4c_regional_attractors(density, cps, search, attr_xyz, cap);
     aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
                                   "attractors-ready", rc, -1, -1, -1);
     if (rc != AIM_OK) goto done;
@@ -1212,6 +1420,14 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
                 aim_sym_state_note_text(ctx, "4c canonical adaptive fields",
                     "Independent basin cubature for origins or operator fields failing the partner sentinel");
         }
+        if (group.n_ops > 1) {
+            const int32_t n_mirror = aim_4c_regional_extract_mirrors(&group, mirror_normals);
+            if (n_mirror > 0) {
+                field.n_mirror = n_mirror;
+                field.mirror_normals = &mirror_normals[0][0];
+                field.mirror_point = group.com;
+            }
+        }
     } else if (aim_sym_mode(ctx) == AIM_SYM_MODE_AUTO && state && state->kind == AIM_SYM_KIND_4C &&
                state->object == density && state->used.n_ops > 1) {
         aim_sym_state_note_text(ctx, "4c canonical adaptive fields",
@@ -1219,6 +1435,91 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
     }
     aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
                                   "symmetry-ready", AIM_OK, -1, -1, -1);
+    if (ctx->has_guide && nattr > 0) {
+        guide_user.src = &ctx->guide;
+        if (ctx->guide.n_scratch > field.n_scratch) field.n_scratch = ctx->guide.n_scratch;
+        guide_field = field;
+        guide_field.guide = NULL;
+        guide_field.phi_fold = 0;
+        guide_field.symmetry_certified = 0;
+        guide_field.user = &guide_user;
+        guide_field.log_density = aim_4c_guide_log_density;
+        guide_field.log_hessian = aim_4c_guide_log_hessian;
+        guide_field.density = aim_4c_guide_density;
+        guide_field.sample = NULL;
+        int guide_ok = 1;
+        guide_att_xyz = (double *)malloc(3u * (size_t)nattr * sizeof(double));
+        guide_att_cap = (double *)malloc((size_t)nattr * sizeof(double));
+        double *g_scr = (double *)malloc((size_t)(ctx->guide.n_scratch > 0 ? ctx->guide.n_scratch : 1) * sizeof(double));
+        if (!guide_att_xyz || !guide_att_cap || !g_scr) {
+            guide_ok = 0;
+        } else {
+            const double leash = 0.15 * unit;
+            for (int32_t a = 0; a < nattr && guide_ok; ++a) {
+                const double *orig_a = &attr_xyz[3 * a];
+                const double rho_check = aim_4c_guide_density(&guide_user, orig_a, g_scr);
+                if (!(rho_check > 0.0) || !isfinite(rho_check)) {
+                    guide_ok = 0;
+                    break;
+                }
+                double cur[3] = {orig_a[0], orig_a[1], orig_a[2]};
+                double ln0 = -1e300, gg[3] = {0.0, 0.0, 0.0};
+                aim_4c_guide_log_density(&guide_user, cur, g_scr, &ln0, gg);
+                double step_h = 0.25 * leash;
+                if (step_h > 0.015 * unit) step_h = 0.015 * unit;
+                for (int it = 0; it < 30; ++it) {
+                    const double gn = aim_hypot3(gg[0], gg[1], gg[2]);
+                    if (!(gn > 1e-12) || step_h < 1e-5 * unit) break;
+                    const double cand[3] = {
+                        cur[0] + step_h * (gg[0] / gn),
+                        cur[1] + step_h * (gg[1] / gn),
+                        cur[2] + step_h * (gg[2] / gn)
+                    };
+                    const double sx = cand[0] - orig_a[0];
+                    const double sy = cand[1] - orig_a[1];
+                    const double sz = cand[2] - orig_a[2];
+                    if (sx * sx + sy * sy + sz * sz > leash * leash) {
+                        step_h *= 0.5;
+                        continue;
+                    }
+                    double lnc = -1e300, gc[3] = {0.0, 0.0, 0.0};
+                    aim_4c_guide_log_density(&guide_user, cand, g_scr, &lnc, gc);
+                    if (isfinite(lnc) && lnc > ln0) {
+                        cur[0] = cand[0]; cur[1] = cand[1]; cur[2] = cand[2];
+                        ln0 = lnc;
+                        gg[0] = gc[0]; gg[1] = gc[1]; gg[2] = gc[2];
+                    } else {
+                        step_h *= 0.5;
+                    }
+                }
+                guide_att_xyz[3 * a + 0] = cur[0];
+                guide_att_xyz[3 * a + 1] = cur[1];
+                guide_att_xyz[3 * a + 2] = cur[2];
+            }
+            if (guide_ok) {
+                for (int32_t a = 0; a < nattr; ++a) {
+                    double min_nn = 1e30;
+                    for (int32_t b = 0; b < nattr; ++b) {
+                        if (b == a) continue;
+                        const double dx = guide_att_xyz[3 * a + 0] - guide_att_xyz[3 * b + 0];
+                        const double dy = guide_att_xyz[3 * a + 1] - guide_att_xyz[3 * b + 1];
+                        const double dz = guide_att_xyz[3 * a + 2] - guide_att_xyz[3 * b + 2];
+                        const double d = sqrt(dx * dx + dy * dy + dz * dz);
+                        if (d < min_nn) min_nn = d;
+                    }
+                    double r_cap = (nattr > 1) ? (0.12 * min_nn) : (0.04 * unit);
+                    if (r_cap > 0.04 * unit) r_cap = 0.04 * unit;
+                    if (r_cap < 0.008 * unit) r_cap = 0.008 * unit;
+                    if (cap[a] > 0.0 && cap[a] < r_cap) r_cap = cap[a];
+                    guide_att_cap[a] = r_cap;
+                }
+                guide_field.attr_xyz = guide_att_xyz;
+                guide_field.attr_cap = guide_att_cap;
+                field.guide = &guide_field;
+            }
+        }
+        free(g_scr);
+    }
     /* Budget all physical regions, including correlated symmetry copies. */
     for (int32_t k = 0; k < nattr; ++k) {
         if (rep[k] != k) continue;
@@ -1258,6 +1559,8 @@ done:
     aim_4c_field_workspace_free(&symmetry_workspace);
     aim_sym_orbits_free(&orbits);
     aim_sym_group_free(&group);
+    free(guide_att_xyz);
+    free(guide_att_cap);
     free(attr_xyz);
     free(cap);
     free(rows);

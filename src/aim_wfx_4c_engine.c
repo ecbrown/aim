@@ -330,6 +330,33 @@ AIM_INTERNAL int32_t aim_4c_bie_engine_build(
         eng->d_dense_re[idx] = d->nz_re[k];
         eng->d_dense_im[idx] = d->nz_im[k];
     }
+    {
+        int d_ok = 1, d_id = 1;
+        const size_t na = (size_t)n_act;
+        for (size_t p = 0u; p < na && d_ok; ++p) {
+            for (size_t q = 0u; q < na; ++q) {
+                const size_t pq = p * na + q;
+                const size_t qp = q * na + p;
+                const double dr = eng->d_dense_re[pq];
+                const double di = eng->d_dense_im[pq];
+                const double tr = eng->d_dense_re[qp];
+                const double ti = eng->d_dense_im[qp];
+                if (!isfinite(dr) || !isfinite(di) || !isfinite(tr) || !isfinite(ti)) {
+                    d_ok = 0;
+                    break;
+                }
+                if (dr != (p == q ? 1.0 : 0.0) || di != 0.0) d_id = 0;
+                const double scale = fmax(1.0, fmax(fmax(fabs(dr), fabs(di)), fmax(fabs(tr), fabs(ti))));
+                if (fabs(dr - tr) > 128.0 * DBL_EPSILON * scale ||
+                    fabs(di + ti) > 128.0 * DBL_EPSILON * scale) {
+                    d_ok = 0;
+                    break;
+                }
+            }
+        }
+        eng->d_checked = (uint8_t)d_ok;
+        eng->d_is_identity = (uint8_t)(d_ok && d_id);
+    }
     for (int32_t ap = 0; ap < n_act_prims; ++ap) {
         int32_t mu = eng->sh_act_prims[ap];
         for (int32_t sp = 0; sp < 2; ++sp) {

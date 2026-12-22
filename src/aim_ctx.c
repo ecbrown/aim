@@ -18,11 +18,6 @@
  * ------------------------------------------------------------------------- */
 
 /* The detail of the last failure on this thread (aim_last_error_detail) */
-#if defined(_MSC_VER)
-#  define AIM_THREAD_LOCAL __declspec(thread)
-#else
-#  define AIM_THREAD_LOCAL _Thread_local
-#endif
 static AIM_THREAD_LOCAL char g_aim_error_detail[512];
 
 void aim_error_detail_set(const char *fmt, ...)
@@ -350,6 +345,7 @@ static aim_int aim_min_grain(aim_int n_items, int32_t nt)
 
 static void aim_osqueue_run(aim_osqueue *q, int32_t tid)
 {
+    int32_t saved_blas = aim_linalg_parallel_worker_enter();
     for (;;) {
 #if defined(_WIN32)
         EnterCriticalSection(&q->lock);
@@ -366,9 +362,10 @@ static void aim_osqueue_run(aim_osqueue *q, int32_t tid)
 #else
         pthread_mutex_unlock(&q->lock);
 #endif
-        if (b >= q->n_items) return;
+        if (b >= q->n_items) break;
         q->fn(b, e, tid, q->arg);
     }
+    aim_linalg_parallel_worker_leave(saved_blas);
 }
 
 #if defined(_WIN32)
@@ -642,7 +639,11 @@ static void aim_gcd_worker(void *opaque, size_t worker_id)
     aim_int extra = q->n_items % (aim_int)q->n_workers;
     aim_int begin = tid * width + ((tid < extra) ? tid : extra);
     aim_int end = begin + width + ((tid < extra) ? 1 : 0);
-    if (begin < end) q->fn(begin, end, (int32_t)worker_id, q->arg);
+    if (begin < end) {
+        int32_t saved_blas = aim_linalg_parallel_worker_enter();
+        q->fn(begin, end, (int32_t)worker_id, q->arg);
+        aim_linalg_parallel_worker_leave(saved_blas);
+    }
 }
 #endif
 
@@ -663,7 +664,9 @@ AIM_INTERNAL void aim_parallel_for(const aim_ctx *ctx, aim_int n_items, aim_rang
     }
 
     if (nt <= 1) {
+        int32_t saved_blas = (ctx && ctx->n_threads == 1) ? aim_linalg_parallel_worker_enter() : -1;
         fn(0, n_items, 0, arg);
+        if (ctx && ctx->n_threads == 1) aim_linalg_parallel_worker_leave(saved_blas);
         return;
     }
 
@@ -688,6 +691,7 @@ AIM_INTERNAL void aim_parallel_for(const aim_ctx *ctx, aim_int n_items, aim_rang
 #pragma omp parallel num_threads(nt)
         {
             int32_t tid = (int32_t)omp_get_thread_num();
+            int32_t saved_blas = aim_linalg_parallel_worker_enter();
             for (;;) {
                 aim_int b, e;
 #pragma omp critical(aim_chunk_queue)
@@ -699,6 +703,7 @@ AIM_INTERNAL void aim_parallel_for(const aim_ctx *ctx, aim_int n_items, aim_rang
                 if (b >= n_items) break;
                 fn(b, e, tid, arg);
             }
+            aim_linalg_parallel_worker_leave(saved_blas);
         }
         return;
     }
@@ -812,6 +817,154 @@ AIM_INTERNAL void aim_hermite_seeded_quartet_R(
     int L_top, double X_PC, double Y_PC, double Z_PC, const double *seed_n, double *R0_out)
 {
     if (L_top < 0 || L_top > 4 * AIM_MAX_PRIM_L || !seed_n || !R0_out) return;
+    if (L_top == 0) {
+        R0_out[0] = seed_n[0];
+        return;
+    }
+    if (L_top == 1) {
+        const double s1 = seed_n[1];
+        R0_out[1] = X_PC * s1;
+        R0_out[2] = Y_PC * s1;
+        R0_out[3] = Z_PC * s1;
+        R0_out[0] = seed_n[0];
+        return;
+    }
+    if (L_top == 2) {
+        const double s2 = seed_n[2], s1 = seed_n[1];
+        const double r1 = X_PC * s2, r2 = Y_PC * s2, r3 = Z_PC * s2;
+        R0_out[4] = X_PC * r1 + s1;
+        R0_out[5] = X_PC * r2;
+        R0_out[6] = X_PC * r3;
+        R0_out[7] = Y_PC * r2 + s1;
+        R0_out[8] = Y_PC * r3;
+        R0_out[9] = Z_PC * r3 + s1;
+        R0_out[1] = X_PC * s1;
+        R0_out[2] = Y_PC * s1;
+        R0_out[3] = Z_PC * s1;
+        R0_out[0] = seed_n[0];
+        return;
+    }
+    if (L_top == 3) {
+        const double s3 = seed_n[3], s2 = seed_n[2], s1 = seed_n[1];
+        const double p1 = X_PC * s3, p2 = Y_PC * s3, p3 = Z_PC * s3;
+        const double r4 = X_PC * p1 + s2;
+        const double r5 = X_PC * p2;
+        const double r6 = X_PC * p3;
+        const double r7 = Y_PC * p2 + s2;
+        const double r8 = Y_PC * p3;
+        const double r9 = Z_PC * p3 + s2;
+        const double q1 = X_PC * s2, q2 = Y_PC * s2, q3 = Z_PC * s2;
+        R0_out[10] = X_PC * r4 + 2.0 * q1;
+        R0_out[11] = X_PC * r5 + q2;
+        R0_out[12] = X_PC * r6 + q3;
+        R0_out[13] = X_PC * r7;
+        R0_out[14] = X_PC * r8;
+        R0_out[15] = X_PC * r9;
+        R0_out[16] = Y_PC * r7 + 2.0 * q2;
+        R0_out[17] = Y_PC * r8 + q3;
+        R0_out[18] = Y_PC * r9;
+        R0_out[19] = Z_PC * r9 + 2.0 * q3;
+        R0_out[4] = X_PC * q1 + s1;
+        R0_out[5] = X_PC * q2;
+        R0_out[6] = X_PC * q3;
+        R0_out[7] = Y_PC * q2 + s1;
+        R0_out[8] = Y_PC * q3;
+        R0_out[9] = Z_PC * q3 + s1;
+        R0_out[1] = X_PC * s1;
+        R0_out[2] = Y_PC * s1;
+        R0_out[3] = Z_PC * s1;
+        R0_out[0] = seed_n[0];
+        return;
+    }
+    if (L_top == 4 || L_top == 5) {
+        const double x = X_PC, y = Y_PC, z = Z_PC;
+        if (L_top == 5) {
+            R0_out[0] = seed_n[5];
+            R0_out[1] = x * R0_out[0]; R0_out[2] = y * R0_out[0]; R0_out[3] = z * R0_out[0];
+            R0_out[0] = seed_n[4];
+            R0_out[4] = x * R0_out[1] + R0_out[0]; R0_out[5] = x * R0_out[2]; R0_out[6] = x * R0_out[3];
+            R0_out[7] = y * R0_out[2] + R0_out[0]; R0_out[8] = y * R0_out[3];
+            R0_out[9] = z * R0_out[3] + R0_out[0];
+            R0_out[1] = x * R0_out[0]; R0_out[2] = y * R0_out[0]; R0_out[3] = z * R0_out[0];
+            R0_out[0] = seed_n[3];
+            R0_out[10] = x * R0_out[4] + 2.0 * R0_out[1]; R0_out[11] = x * R0_out[5] + R0_out[2];
+            R0_out[12] = x * R0_out[6] + R0_out[3]; R0_out[13] = x * R0_out[7];
+            R0_out[14] = x * R0_out[8]; R0_out[15] = x * R0_out[9];
+            R0_out[16] = y * R0_out[7] + 2.0 * R0_out[2]; R0_out[17] = y * R0_out[8] + R0_out[3];
+            R0_out[18] = y * R0_out[9]; R0_out[19] = z * R0_out[9] + 2.0 * R0_out[3];
+            R0_out[4] = x * R0_out[1] + R0_out[0]; R0_out[5] = x * R0_out[2]; R0_out[6] = x * R0_out[3];
+            R0_out[7] = y * R0_out[2] + R0_out[0]; R0_out[8] = y * R0_out[3];
+            R0_out[9] = z * R0_out[3] + R0_out[0];
+            R0_out[1] = x * R0_out[0]; R0_out[2] = y * R0_out[0]; R0_out[3] = z * R0_out[0];
+            R0_out[0] = seed_n[2];
+            R0_out[20] = x * R0_out[10] + 3.0 * R0_out[4]; R0_out[21] = x * R0_out[11] + 2.0 * R0_out[5];
+            R0_out[22] = x * R0_out[12] + 2.0 * R0_out[6]; R0_out[23] = x * R0_out[13] + R0_out[7];
+            R0_out[24] = x * R0_out[14] + R0_out[8]; R0_out[25] = x * R0_out[15] + R0_out[9];
+            R0_out[26] = x * R0_out[16]; R0_out[27] = x * R0_out[17];
+            R0_out[28] = x * R0_out[18]; R0_out[29] = x * R0_out[19];
+            R0_out[30] = y * R0_out[16] + 3.0 * R0_out[7]; R0_out[31] = y * R0_out[17] + 2.0 * R0_out[8];
+            R0_out[32] = y * R0_out[18] + R0_out[9]; R0_out[33] = y * R0_out[19];
+            R0_out[34] = z * R0_out[19] + 3.0 * R0_out[9];
+            R0_out[10] = x * R0_out[4] + 2.0 * R0_out[1]; R0_out[11] = x * R0_out[5] + R0_out[2];
+            R0_out[12] = x * R0_out[6] + R0_out[3]; R0_out[13] = x * R0_out[7];
+            R0_out[14] = x * R0_out[8]; R0_out[15] = x * R0_out[9];
+            R0_out[16] = y * R0_out[7] + 2.0 * R0_out[2]; R0_out[17] = y * R0_out[8] + R0_out[3];
+            R0_out[18] = y * R0_out[9]; R0_out[19] = z * R0_out[9] + 2.0 * R0_out[3];
+            R0_out[4] = x * R0_out[1] + R0_out[0]; R0_out[5] = x * R0_out[2]; R0_out[6] = x * R0_out[3];
+            R0_out[7] = y * R0_out[2] + R0_out[0]; R0_out[8] = y * R0_out[3];
+            R0_out[9] = z * R0_out[3] + R0_out[0];
+            R0_out[1] = x * R0_out[0]; R0_out[2] = y * R0_out[0]; R0_out[3] = z * R0_out[0];
+            R0_out[0] = seed_n[1];
+            R0_out[35] = x * R0_out[20] + 4.0 * R0_out[10]; R0_out[36] = x * R0_out[21] + 3.0 * R0_out[11];
+            R0_out[37] = x * R0_out[22] + 3.0 * R0_out[12]; R0_out[38] = x * R0_out[23] + 2.0 * R0_out[13];
+            R0_out[39] = x * R0_out[24] + 2.0 * R0_out[14]; R0_out[40] = x * R0_out[25] + 2.0 * R0_out[15];
+            R0_out[41] = x * R0_out[26] + R0_out[16]; R0_out[42] = x * R0_out[27] + R0_out[17];
+            R0_out[43] = x * R0_out[28] + R0_out[18]; R0_out[44] = x * R0_out[29] + R0_out[19];
+            R0_out[45] = x * R0_out[30]; R0_out[46] = x * R0_out[31];
+            R0_out[47] = x * R0_out[32]; R0_out[48] = x * R0_out[33]; R0_out[49] = x * R0_out[34];
+            R0_out[50] = y * R0_out[30] + 4.0 * R0_out[16]; R0_out[51] = y * R0_out[31] + 3.0 * R0_out[17];
+            R0_out[52] = y * R0_out[32] + 2.0 * R0_out[18]; R0_out[53] = y * R0_out[33] + R0_out[19];
+            R0_out[54] = y * R0_out[34]; R0_out[55] = z * R0_out[34] + 4.0 * R0_out[19];
+        } else {
+            R0_out[0] = seed_n[4];
+            R0_out[1] = x * R0_out[0]; R0_out[2] = y * R0_out[0]; R0_out[3] = z * R0_out[0];
+            R0_out[0] = seed_n[3];
+            R0_out[4] = x * R0_out[1] + R0_out[0]; R0_out[5] = x * R0_out[2]; R0_out[6] = x * R0_out[3];
+            R0_out[7] = y * R0_out[2] + R0_out[0]; R0_out[8] = y * R0_out[3];
+            R0_out[9] = z * R0_out[3] + R0_out[0];
+            R0_out[1] = x * R0_out[0]; R0_out[2] = y * R0_out[0]; R0_out[3] = z * R0_out[0];
+            R0_out[0] = seed_n[2];
+            R0_out[10] = x * R0_out[4] + 2.0 * R0_out[1]; R0_out[11] = x * R0_out[5] + R0_out[2];
+            R0_out[12] = x * R0_out[6] + R0_out[3]; R0_out[13] = x * R0_out[7];
+            R0_out[14] = x * R0_out[8]; R0_out[15] = x * R0_out[9];
+            R0_out[16] = y * R0_out[7] + 2.0 * R0_out[2]; R0_out[17] = y * R0_out[8] + R0_out[3];
+            R0_out[18] = y * R0_out[9]; R0_out[19] = z * R0_out[9] + 2.0 * R0_out[3];
+            R0_out[4] = x * R0_out[1] + R0_out[0]; R0_out[5] = x * R0_out[2]; R0_out[6] = x * R0_out[3];
+            R0_out[7] = y * R0_out[2] + R0_out[0]; R0_out[8] = y * R0_out[3];
+            R0_out[9] = z * R0_out[3] + R0_out[0];
+            R0_out[1] = x * R0_out[0]; R0_out[2] = y * R0_out[0]; R0_out[3] = z * R0_out[0];
+            R0_out[0] = seed_n[1];
+        }
+        R0_out[20] = x * R0_out[10] + 3.0 * R0_out[4]; R0_out[21] = x * R0_out[11] + 2.0 * R0_out[5];
+        R0_out[22] = x * R0_out[12] + 2.0 * R0_out[6]; R0_out[23] = x * R0_out[13] + R0_out[7];
+        R0_out[24] = x * R0_out[14] + R0_out[8]; R0_out[25] = x * R0_out[15] + R0_out[9];
+        R0_out[26] = x * R0_out[16]; R0_out[27] = x * R0_out[17];
+        R0_out[28] = x * R0_out[18]; R0_out[29] = x * R0_out[19];
+        R0_out[30] = y * R0_out[16] + 3.0 * R0_out[7]; R0_out[31] = y * R0_out[17] + 2.0 * R0_out[8];
+        R0_out[32] = y * R0_out[18] + R0_out[9]; R0_out[33] = y * R0_out[19];
+        R0_out[34] = z * R0_out[19] + 3.0 * R0_out[9];
+        R0_out[10] = x * R0_out[4] + 2.0 * R0_out[1]; R0_out[11] = x * R0_out[5] + R0_out[2];
+        R0_out[12] = x * R0_out[6] + R0_out[3]; R0_out[13] = x * R0_out[7];
+        R0_out[14] = x * R0_out[8]; R0_out[15] = x * R0_out[9];
+        R0_out[16] = y * R0_out[7] + 2.0 * R0_out[2]; R0_out[17] = y * R0_out[8] + R0_out[3];
+        R0_out[18] = y * R0_out[9]; R0_out[19] = z * R0_out[9] + 2.0 * R0_out[3];
+        R0_out[4] = x * R0_out[1] + R0_out[0]; R0_out[5] = x * R0_out[2]; R0_out[6] = x * R0_out[3];
+        R0_out[7] = y * R0_out[2] + R0_out[0]; R0_out[8] = y * R0_out[3];
+        R0_out[9] = z * R0_out[3] + R0_out[0];
+        R0_out[1] = x * R0_out[0]; R0_out[2] = y * R0_out[0]; R0_out[3] = z * R0_out[0];
+        R0_out[0] = seed_n[0];
+        return;
+    }
     R0_out[0] = seed_n[L_top];
     for (int n = L_top - 1; n >= 0; --n) {
         for (int s = L_top - n; s >= 1; --s) {

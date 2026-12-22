@@ -545,6 +545,60 @@ static void aim_internal_dgemm(
     }
 }
 
+#if defined(AIM_HAVE_MKL) && !defined(AIM_FORCE_INTERNAL_MATHLIB)
+extern int MKL_Set_Num_Threads_Local(int nth);
+#endif
+
+static AIM_THREAD_LOCAL int g_aim_in_parallel_worker = 0;
+
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_linalg_parallel_worker_enter(void)
+{
+    int32_t saved = -1;
+    if (g_aim_in_parallel_worker++ == 0) {
+#if defined(AIM_HAVE_MKL) && !defined(AIM_FORCE_INTERNAL_MATHLIB)
+        saved = (int32_t)MKL_Set_Num_Threads_Local(1);
+#endif
+    }
+    return saved;
+}
+
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_linalg_parallel_worker_leave(int32_t saved)
+{
+    if (g_aim_in_parallel_worker <= 0) return;
+    if (--g_aim_in_parallel_worker == 0 && saved >= 0) {
+#if defined(AIM_HAVE_MKL) && !defined(AIM_FORCE_INTERNAL_MATHLIB)
+        (void)MKL_Set_Num_Threads_Local((int)saved);
+#endif
+    }
+}
+
+static AIM_MAYBE_UNUSED int32_t aim_mkl_serial_guard_enter(int force_serial)
+{
+#if defined(AIM_HAVE_MKL) && !defined(AIM_FORCE_INTERNAL_MATHLIB)
+    if (!g_aim_in_parallel_worker) {
+        int in_par = 0;
+#  if defined(_OPENMP)
+        in_par = omp_in_parallel();
+#  endif
+        if (force_serial || in_par) {
+            return (int32_t)MKL_Set_Num_Threads_Local(1);
+        }
+    }
+#else
+    (void)force_serial;
+#endif
+    return -1;
+}
+
+static AIM_MAYBE_UNUSED void aim_mkl_serial_guard_leave(int32_t saved)
+{
+#if defined(AIM_HAVE_MKL) && !defined(AIM_FORCE_INTERNAL_MATHLIB)
+    if (saved >= 0) (void)MKL_Set_Num_Threads_Local((int)saved);
+#else
+    (void)saved;
+#endif
+}
+
 int32_t aim_dgemm(
     int32_t trans_a, int32_t trans_b,
     int32_t m, int32_t n, int32_t k,
@@ -572,6 +626,8 @@ int32_t aim_dgemm(
     /* Check the cached BLAS integer width so LP64 and ILP64 interfaces never mix pointers. */
     int32_t bits = aim_linalg_int_bits();
     if (bits <= 0) goto internal;
+    int32_t aim_mkl_saved = aim_mkl_serial_guard_enter(
+        (int64_t)m * (int64_t)n <= INT64_C(2000000) / (int64_t)(k > 0 ? k : 1));
     /* Row-major C[m x n] = op(A) * op(B) <=> Col-major C^T[n x m] = op(B)^T * op(A)^T */
     char tb_f = trans_b ? 'T' : 'N';
     char ta_f = trans_a ? 'T' : 'N';
@@ -596,6 +652,7 @@ int32_t aim_dgemm(
         aim_ext_dgemm(&tb_f, &ta_f, &n_f, &m_f, &k_f, &alpha, B, &ldb_f, A, &lda_f,
                       &beta, C, &ldc_f, (size_t)1, (size_t)1);
     }
+    aim_mkl_serial_guard_leave(aim_mkl_saved);
     return AIM_OK;
 #endif
 #ifdef AIM_USE_EXTERNAL_LINALG
@@ -661,6 +718,9 @@ int32_t aim_dgemm_batch(int32_t trans_a, int32_t trans_b, int32_t m, int32_t n, 
         double alphas[1] = {alpha}, betas[1] = {beta};
 #  if defined(AIM_HAVE_MKL)
         if (aim_linalg_int_bits() == (int32_t)(sizeof(MKL_INT) * CHAR_BIT)) {
+            int64_t mn = (int64_t)m * (int64_t)n;
+            int64_t bk = (int64_t)batch_count * (int64_t)(k > 0 ? k : 1);
+            int32_t aim_mkl_saved = aim_mkl_serial_guard_enter(mn <= INT64_C(2000000) / (bk > 0 ? bk : 1));
             MKL_INT m_v[1] = {(MKL_INT)m}, n_v[1] = {(MKL_INT)n}, k_v[1] = {(MKL_INT)k};
             MKL_INT lda_v[1] = {(MKL_INT)(trans_a ? m : k)};
             MKL_INT ldb_v[1] = {(MKL_INT)(trans_b ? k : n)};
@@ -668,6 +728,7 @@ int32_t aim_dgemm_batch(int32_t trans_a, int32_t trans_b, int32_t m, int32_t n, 
             cblas_dgemm_batch(CblasRowMajor, ta, tb, m_v, n_v, k_v, alphas,
                               (const double **)A_batch, lda_v, (const double **)B_batch, ldb_v,
                               betas, (double **)C_batch, ldc_v, group_count, group_size);
+            aim_mkl_serial_guard_leave(aim_mkl_saved);
             return AIM_OK;
         }
 #  else
@@ -713,6 +774,7 @@ int32_t aim_dgemv(int32_t trans_a, int32_t m, int32_t n, double alpha, const dou
     if (m > 4 || n > 4) {
         int32_t bits = aim_linalg_int_bits();
         if (bits > 0) {
+            int32_t aim_mkl_saved = aim_mkl_serial_guard_enter((int64_t)m * (int64_t)n < INT64_C(1000000));
             char trans_f = trans_a ? 'N' : 'T';
             int32_t inc = 1;
             if (bits == 32) {
@@ -722,6 +784,7 @@ int32_t aim_dgemv(int32_t trans_a, int32_t m, int32_t n, double alpha, const dou
                 int64_t m_f = n, n_f = m, lda = (n > 0) ? n : 1, inc64 = 1;
                 aim_ext_dgemv(&trans_f, &m_f, &n_f, &alpha, A, &lda, x, &inc64, &beta, y, &inc64, (size_t)1);
             }
+            aim_mkl_serial_guard_leave(aim_mkl_saved);
             return AIM_OK;
         }
     }
@@ -988,7 +1051,9 @@ int32_t aim_dgetrf(int32_t n, double *A_lu, int32_t *pivots, int32_t *bad_pivot_
     int32_t bits = aim_linalg_int_bits();
     if (bits == 32) {
         int32_t info = 0, lda = n;
+        int32_t aim_mkl_saved = aim_mkl_serial_guard_enter(n <= 128);
         aim_ext_dgetrf(&n, &n, A_lu, &lda, pivots, &info);
+        aim_mkl_serial_guard_leave(aim_mkl_saved);
         if (info > 0) { if (bad_pivot_out) *bad_pivot_out = info - 1; return AIM_ERR_CONVERGE; }
         if (info != 0) return AIM_ERR_ARG;
         for (int32_t i = 0; i < n; ++i) if (pivots[i] < 1 || pivots[i] > n) return AIM_ERR_RANGE;
@@ -999,7 +1064,9 @@ int32_t aim_dgetrf(int32_t n, double *A_lu, int32_t *pivots, int32_t *bad_pivot_
         int64_t *piv64 = (int64_t *)malloc((size_t)n * sizeof(*piv64));
         if (!piv64) return AIM_ERR_NOMEM;
         int64_t nn = n, lda = n, info = 0;
+        int32_t aim_mkl_saved = aim_mkl_serial_guard_enter(n <= 128);
         aim_ext_dgetrf(&nn, &nn, A_lu, &lda, piv64, &info);
+        aim_mkl_serial_guard_leave(aim_mkl_saved);
         if (info > 0) { if (bad_pivot_out) *bad_pivot_out = (int32_t)(info - 1); free(piv64); return AIM_ERR_CONVERGE; }
         if (info != 0) { free(piv64); return AIM_ERR_ARG; }
         for (int32_t i = 0; i < n; ++i) {
@@ -1120,7 +1187,9 @@ int32_t aim_dpotrf(int32_t n, double *A_lower, int32_t *bad_pivot_out)
     if (bits == 32) {
         char uplo = 'U';
         int32_t info = 0, lda = n;
+        int32_t aim_mkl_saved = aim_mkl_serial_guard_enter(n <= 128);
         aim_ext_dpotrf(&uplo, &n, A_lower, &lda, &info, (size_t)1);
+        aim_mkl_serial_guard_leave(aim_mkl_saved);
         if (info > 0) { if (bad_pivot_out) *bad_pivot_out = info - 1; return AIM_ERR_CONVERGE; }
         if (info != 0) return AIM_ERR_ARG;
         return aim_lower_finite(n, A_lower) ? AIM_OK : AIM_ERR_RANGE;
@@ -1128,7 +1197,9 @@ int32_t aim_dpotrf(int32_t n, double *A_lower, int32_t *bad_pivot_out)
     if (bits == 64) {
         char uplo = 'U';
         int64_t nn = n, lda = n, info = 0;
+        int32_t aim_mkl_saved = aim_mkl_serial_guard_enter(n <= 128);
         aim_ext_dpotrf(&uplo, &nn, A_lower, &lda, &info, (size_t)1);
+        aim_mkl_serial_guard_leave(aim_mkl_saved);
         if (info > 0) { if (bad_pivot_out) *bad_pivot_out = (int32_t)(info - 1); return AIM_ERR_CONVERGE; }
         if (info != 0) return AIM_ERR_ARG;
         return aim_lower_finite(n, A_lower) ? AIM_OK : AIM_ERR_RANGE;
@@ -1522,23 +1593,27 @@ int32_t aim_dsyev(int32_t n, const double *A_sym, double *evals_out, double *eve
     char jobz = evecs_out ? 'V' : 'N';
     char uplo = 'U';
     int64_t info_out = 0;
+    int32_t aim_mkl_saved = aim_mkl_serial_guard_enter(n <= 128);
     if (bits == 32) {
         int32_t n_f = n, lda = n, info = 0, lwork = -1;
         double wk_opt = 0.0;
         aim_ext_dsyev(&jobz, &uplo, &n_f, A_col, &lda, evals_out, &wk_opt, &lwork, &info, (size_t)1, (size_t)1);
         if (info != 0 || !isfinite(wk_opt) || wk_opt < 1.0 || wk_opt > INT32_MAX) {
+            aim_mkl_serial_guard_leave(aim_mkl_saved);
             free(A_col);
             return aim_internal_dsyev(n, A_sym, evals_out, evecs_out);
         }
         int64_t lw64 = (int64_t)ceil(wk_opt);
         if (lw64 < 3 * (int64_t)n) lw64 = 3 * (int64_t)n;
         if (lw64 > INT32_MAX || !aim_matrix_fits(1, lw64)) {
+            aim_mkl_serial_guard_leave(aim_mkl_saved);
             free(A_col);
             return aim_internal_dsyev(n, A_sym, evals_out, evecs_out);
         }
         lwork = (int32_t)lw64;
         double *work = (double *)malloc((size_t)lwork * sizeof(double));
         if (!work) {
+            aim_mkl_serial_guard_leave(aim_mkl_saved);
             free(A_col);
             return AIM_ERR_NOMEM;
         }
@@ -1551,17 +1626,20 @@ int32_t aim_dsyev(int32_t n, const double *A_sym, double *evals_out, double *eve
         double wk_opt = 0.0;
         aim_ext_dsyev(&jobz, &uplo, &n_f, A_col, &lda, evals_out, &wk_opt, &lwork, &info, (size_t)1, (size_t)1);
         if (info != 0 || !isfinite(wk_opt) || wk_opt < 1.0 || wk_opt >= 0x1p63) {
+            aim_mkl_serial_guard_leave(aim_mkl_saved);
             free(A_col);
             return aim_internal_dsyev(n, A_sym, evals_out, evecs_out);
         }
         lwork = (int64_t)ceil(wk_opt);
         if (lwork < 3 * n_f) lwork = 3 * n_f;
         if (!aim_matrix_fits(1, lwork)) {
+            aim_mkl_serial_guard_leave(aim_mkl_saved);
             free(A_col);
             return aim_internal_dsyev(n, A_sym, evals_out, evecs_out);
         }
         double *work = (double *)malloc((size_t)lwork * sizeof(double));
         if (!work) {
+            aim_mkl_serial_guard_leave(aim_mkl_saved);
             free(A_col);
             return AIM_ERR_NOMEM;
         }
@@ -1570,6 +1648,7 @@ int32_t aim_dsyev(int32_t n, const double *A_sym, double *evals_out, double *eve
         free(work);
         info_out = info;
     }
+    aim_mkl_serial_guard_leave(aim_mkl_saved);
     if (info_out != 0) {
         free(A_col);
         return aim_internal_dsyev(n, A_sym, evals_out, evecs_out);
@@ -1975,6 +2054,7 @@ int32_t aim_dgemm_i64(
     }
 #ifdef AIM_USE_EXTERNAL_LINALG
     if (aim_linalg_int_bits() == 64) {
+        int32_t aim_mkl_saved = aim_mkl_serial_guard_enter(0);
         char tb_f = trans_b ? 'T' : 'N';
         char ta_f = trans_a ? 'T' : 'N';
         int64_t ldb_f = trans_b ? k : n;
@@ -1985,6 +2065,7 @@ int32_t aim_dgemm_i64(
         if (ldc_f < 1) ldc_f = 1;
         aim_ext_dgemm(&tb_f, &ta_f, &n, &m, &k, &alpha, B, &ldb_f, A, &lda_f,
                       &beta, C, &ldc_f, (size_t)1, (size_t)1);
+        aim_mkl_serial_guard_leave(aim_mkl_saved);
         return AIM_OK;
     }
     if (aim_linalg_int_bits() == 32)

@@ -260,7 +260,12 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      space and spin does not carry through an operation that the certificate accepts: the copy of the two-electron terms is
      therefore checked at run time, at a few of the representative's points of largest $w\rho$ and at their images, term by
      term on its own scale (a difference above $10^{-4}$ refuses the operation, its basins are computed on their own, and the
-     summary line of the run says how many).
+     summary line of the run says how many). The installed four-component Dirac-Coulomb-Breit water example
+     (`h2o_4c_dcb.wfx`) gates the automatic field partition: `c_4c_h2o_dcb_bie_auto` runs it through `aim_h5_run_project`
+     with the BIE on automatic and requires three converged regions whose populations add up to the ten electrons within
+     $5\times10^{-3}$, equal hydrogen regions, a verified stored closure and, in the modular build, an audit that passes the
+     field mapping, the field energy closure and the native terms. A region may count panels that reached their local depth
+     while its summed estimates met the region tolerance; such a region is converged (`aim_h5_4c_adaptive_region`).
    - **Native SCF and integrals** (`src/aim_ints_sym.c`, `src/aim_ints_md.c`). The Coulomb and exchange matrices of
      `aim_wfn_from_geometry` come from one shell quartet per orbit of the group that the nuclei, the field, the basis, $S$ and
      the core Hamiltonian share. The group is that of the nuclear frame and the field (the engine of the symmetry state),

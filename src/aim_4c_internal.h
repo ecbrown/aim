@@ -128,6 +128,8 @@ typedef struct aim_4c_bie_engine {
     double *c_act_im;
     double *d_dense_re; /* [n_act * n_act] */
     double *d_dense_im; /* [n_act * n_act] */
+    uint8_t d_checked;
+    uint8_t d_is_identity;
 
     /* Optional k2 active spinor dense slice packed [prim_k2][0=re0,1=im0,2=re1,3=im1][nk] */
     int32_t  n_k2_act;
@@ -234,6 +236,42 @@ typedef struct aim_4c_pair_transition_basis {
     int32_t n_prims;
     double *coef_re;
     double *coef_im;
+    uint8_t *prim_comp_mask; /* [n_prims] bit 0 = nonzero L (0,1), bit 1 = nonzero S (2,3) */
+    size_t *chan_nz_off;     /* [4 * n_prims + 1] sparse nonzero spinor CSR per (prim, comp) */
+    int32_t *chan_nz_q;
+    double *chan_nz_re;
+    double *chan_nz_im;
+    int32_t n_prim_l_act;
+    int32_t n_prim_s_act;
+    int32_t *prim_l_idx;
+    int32_t *prim_s_idx;
+    double *dense_cl;
+    double *dense_cs;
+    double *dense_cl_half; /* [2 * n_prim_l_act * 2 * n_spinors]: half 0 then half 1, each [nl x 2n] */
+    double *dense_cs_half; /* [2 * n_prim_s_act * 2 * n_spinors]: half 0 then half 1, each [ns x 2n] */
+    int32_t n_cl_cols;
+    int32_t n_cs_cols;
+    int32_t n_clh_cols[2];
+    int32_t n_csh_cols[2];
+    int32_t *cl_col_idx;
+    int32_t *cs_col_idx;
+    int32_t *clh_col_idx[2];
+    int32_t *csh_col_idx[2];
+    double *dense_cl_act;
+    double *dense_cs_act;
+    double *dense_cl_half_act[2];
+    double *dense_cs_half_act[2];
+    int32_t n_grp_l;
+    int32_t n_grp_s;
+    int32_t *prim_l_grp;
+    int32_t *prim_s_grp;
+    double *prim_l_w;
+    double *prim_s_w;
+    double *dense_cl_grp;
+    double *dense_cs_grp;
+    double *dense_cl_tilde; /* [4 * n_grp_l * 2 * n_spinors] */
+    double *dense_clh_grp[2];
+    double *dense_csh_grp[2];
     struct aim_4c_pair_preparation *prepared;
 } aim_4c_pair_transition_basis;
 
@@ -260,11 +298,17 @@ typedef struct aim_4c_pair_transition_fields {
     int32_t n_spinors;
     aim_4c_pair_complex *values;
     aim_4c_pair_complex *correction;
+    aim_4c_pair_complex *row_work;
+    aim_4c_pair_complex *row_corr;
+    double *dgemm_work;
+    size_t dgemm_work_count;
     const aim_wfx_4c_density *radial_density;
     struct aim_4c_pair_radial_entry *radial_pairs;
     double *radial_values;
+    int32_t *radial_slot_map; /* [n_prims * n_prims] -> slot in radial_pairs, or -1 */
     size_t radial_pair_count;
     size_t radial_value_count;
+    size_t radial_slot_map_count;
 } aim_4c_pair_transition_fields;
 
 /* One real source mode and its exact free-space Coulomb convolutions at a point. The electric
@@ -636,6 +680,9 @@ AIM_INTERNAL AIM_MAYBE_UNUSED void aim_4c_pair_transition_fields_free(
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_fields_at(
     const aim_wfx_4c_density *density, const aim_4c_pair_transition_basis *basis,
     const double xyz[3], aim_4c_pair_transition_fields *fields);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_field_contract_ext(
+    const aim_4c_bie_engine *eng, const aim_4c_pair_transition_fields *fields,
+    int need_flux, aim_4c_pair_field_result *out);
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_field_contract(
     const aim_4c_bie_engine *eng, const aim_4c_pair_transition_fields *fields,
     aim_4c_pair_field_result *out);

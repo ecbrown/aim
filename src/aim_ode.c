@@ -68,7 +68,7 @@ int32_t aim_ode3_unit_jacobian(
     double jac_out[3][3], double *norm_inf_out)
 {
     if (!g || !hess || !jac_out || direction_sign == 0) return AIM_ERR_ARG;
-    const double gn = hypot(hypot(g[0], g[1]), g[2]);
+    const double gn = aim_hypot3(g[0], g[1], g[2]);
     const double gfloor = (grad_floor > 0.0) ? grad_floor : 1e-13;
     if (!(gn > gfloor) || !isfinite(gn)) return AIM_ERR_CONVERGE;
     const double inv_gn = 1.0 / gn;
@@ -101,7 +101,7 @@ int32_t aim_ode3_eval_unit(
     const int32_t rc = prob->eval_jet(prob->user, xyz, 1, &val, g, NULL);
     if (evals_io) ++(*evals_io);
     if (rc != AIM_OK) return rc;
-    const double gn = hypot(hypot(g[0], g[1]), g[2]);
+    const double gn = aim_hypot3(g[0], g[1], g[2]);
     const double gfloor = (prob->grad_floor > 0.0) ? prob->grad_floor : 1e-13;
     if (!isfinite(val) || !isfinite(gn) || !(gn > gfloor) ||
         !isfinite(g[0]) || !isfinite(g[1]) || !isfinite(g[2])) {

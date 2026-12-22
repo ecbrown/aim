@@ -8490,8 +8490,6 @@ static int32_t aim_h5_run_project_4c(
             (source_op ? aim_wfx_4c_bie_basin_errors(use_ctx, d4, &iopt, max_basins,
                                                      a4c, delta_ab, &rep4c, errs)
                        : AIM_ERR_UNSUPPORTED);
-        use_ctx->has_guide = saved_has_guide4;
-        use_ctx->guide = saved_guide4;
         if (field_partition_requested) {
             int32_t field_rc = AIM_ERR_UNSUPPORTED;
             if (field_one_candidate)
@@ -8534,6 +8532,8 @@ static int32_t aim_h5_run_project_4c(
                     bie_status_result = "unavailable";
                     bie_status_reason = code;
                 } else {
+                    use_ctx->has_guide = saved_has_guide4;
+                    use_ctx->guide = saved_guide4;
                     const char *status = field_rc == AIM_ERR_CONVERGE
                         ? "convergence_unresolved" : "unsupported";
                     const int32_t status_rc = aim_h5_write_bie_status(
@@ -8552,6 +8552,8 @@ static int32_t aim_h5_run_project_4c(
                 rc_bas = AIM_OK;
             }
         }
+        use_ctx->has_guide = saved_has_guide4;
+        use_ctx->guide = saved_guide4;
         aim_now_ts(&tb1);
         if (field_partition_requested || rc_bas == AIM_OK ||
             (rc_bas == AIM_ERR_CONVERGE && rep4c.n_atoms == full_nat)) {
@@ -10230,8 +10232,13 @@ static int32_t aim_h5_run_project_selected_core_impl(
     } else {
         int32_t saved_has_guide = use_ctx->has_guide;
         aim_density_source saved_guide = use_ctx->guide;
+        aim_density_source ap_gsrc_ray;
         if (!saved_has_guide && eff_df_mode == AIM_DF_MODE_POLISH && gdf && nat > 1) {
             use_ctx->guide = df_src;
+            use_ctx->has_guide = 1;
+        } else if (!saved_has_guide && ap && nat > 1 && eval_wfn->nao >= 256 &&
+                   aim_multipole_approx_density_as_source(ap, &ap_gsrc_ray) == AIM_OK) {
+            use_ctx->guide = ap_gsrc_ray;
             use_ctx->has_guide = 1;
         }
         rc_bas = aim_integrate_basins_tol_estimates(

@@ -74,6 +74,12 @@
 #include <string.h>
 #include <time.h>
 
+#if defined(__SSE2__) && (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86))
+#  include <emmintrin.h>
+#  include <xmmintrin.h>
+#  define AIM_HAVE_X86_SSE2 1
+#endif
+
 #ifdef _OPENMP
 #  include <omp.h>
 #endif
@@ -102,6 +108,14 @@
 #  define AIM_INTERNAL
 #endif
 
+#ifndef AIM_THREAD_LOCAL
+#  if defined(_MSC_VER)
+#    define AIM_THREAD_LOCAL __declspec(thread)
+#  else
+#    define AIM_THREAD_LOCAL _Thread_local
+#  endif
+#endif
+
 /* A helper that only some configurations call (the HDF5 project runner, the WebAssembly module, the HDF5 reader) is not an
  * unused function in the hosted bundle of the others, where AIM_INTERNAL is static: clang -Werror would refuse it. */
 #if defined(__GNUC__) || defined(__clang__)
@@ -109,6 +123,9 @@
 #else
 #  define AIM_MAYBE_UNUSED
 #endif
+
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_linalg_parallel_worker_enter(void);
+AIM_INTERNAL AIM_MAYBE_UNUSED void    aim_linalg_parallel_worker_leave(int32_t saved);
 
 #define AIM_PI        3.14159265358979323846264338327950288
 #define AIM_TWO_PI    6.28318530717958647692528676655900577
@@ -684,10 +701,35 @@ static inline int aim_coords_ok(const double *x, size_t n)
 
 static inline int aim_all_finite(const double *v, size_t n)
 {
+#if defined(AIM_HAVE_X86_SSE2)
+    const __m128i exp_mask = _mm_set1_epi32(0x7ff00000);
+    __m128i bad = _mm_setzero_si128();
+    size_t k = 0;
+    for (; k + 4u <= n; k += 4u) {
+        const __m128 p0 = _mm_castpd_ps(_mm_loadu_pd(v + k));
+        const __m128 p1 = _mm_castpd_ps(_mm_loadu_pd(v + k + 2u));
+        const __m128i hi = _mm_castps_si128(_mm_shuffle_ps(p0, p1, _MM_SHUFFLE(3, 1, 3, 1)));
+        const __m128i hi_exp = _mm_and_si128(hi, exp_mask);
+        bad = _mm_or_si128(bad, _mm_cmpeq_epi32(hi_exp, exp_mask));
+    }
+    if (_mm_movemask_epi8(bad) != 0) return 0;
+    for (; k < n; ++k) {
+        if (!isfinite(v[k])) return 0;
+    }
+    return 1;
+#else
     for (size_t k = 0; k < n; ++k) {
         if (!isfinite(v[k])) return 0;
     }
     return 1;
+#endif
+}
+
+static inline double aim_hypot3(double x, double y, double z)
+{
+    const double s = x * x + y * y + z * z;
+    if (s > 1e-290 && s < 1e290) return sqrt(s);
+    return hypot(hypot(x, y), z);
 }
 
 /* Error-free sum of two finite binary64 values (Knuth TwoSum). */
@@ -769,9 +811,45 @@ static inline int aim_tuv_idx(int t, int u, int v)
 
 static inline void aim_boys_vec(int m_max, double T, double *F)
 {
+    static const double aim_boys_inv_odd[256] = {
+        1.0 / 1.0, 1.0 / 3.0, 1.0 / 5.0, 1.0 / 7.0, 1.0 / 9.0, 1.0 / 11.0, 1.0 / 13.0, 1.0 / 15.0,
+        1.0 / 17.0, 1.0 / 19.0, 1.0 / 21.0, 1.0 / 23.0, 1.0 / 25.0, 1.0 / 27.0, 1.0 / 29.0, 1.0 / 31.0,
+        1.0 / 33.0, 1.0 / 35.0, 1.0 / 37.0, 1.0 / 39.0, 1.0 / 41.0, 1.0 / 43.0, 1.0 / 45.0, 1.0 / 47.0,
+        1.0 / 49.0, 1.0 / 51.0, 1.0 / 53.0, 1.0 / 55.0, 1.0 / 57.0, 1.0 / 59.0, 1.0 / 61.0, 1.0 / 63.0,
+        1.0 / 65.0, 1.0 / 67.0, 1.0 / 69.0, 1.0 / 71.0, 1.0 / 73.0, 1.0 / 75.0, 1.0 / 77.0, 1.0 / 79.0,
+        1.0 / 81.0, 1.0 / 83.0, 1.0 / 85.0, 1.0 / 87.0, 1.0 / 89.0, 1.0 / 91.0, 1.0 / 93.0, 1.0 / 95.0,
+        1.0 / 97.0, 1.0 / 99.0, 1.0 / 101.0, 1.0 / 103.0, 1.0 / 105.0, 1.0 / 107.0, 1.0 / 109.0, 1.0 / 111.0,
+        1.0 / 113.0, 1.0 / 115.0, 1.0 / 117.0, 1.0 / 119.0, 1.0 / 121.0, 1.0 / 123.0, 1.0 / 125.0, 1.0 / 127.0,
+        1.0 / 129.0, 1.0 / 131.0, 1.0 / 133.0, 1.0 / 135.0, 1.0 / 137.0, 1.0 / 139.0, 1.0 / 141.0, 1.0 / 143.0,
+        1.0 / 145.0, 1.0 / 147.0, 1.0 / 149.0, 1.0 / 151.0, 1.0 / 153.0, 1.0 / 155.0, 1.0 / 157.0, 1.0 / 159.0,
+        1.0 / 161.0, 1.0 / 163.0, 1.0 / 165.0, 1.0 / 167.0, 1.0 / 169.0, 1.0 / 171.0, 1.0 / 173.0, 1.0 / 175.0,
+        1.0 / 177.0, 1.0 / 179.0, 1.0 / 181.0, 1.0 / 183.0, 1.0 / 185.0, 1.0 / 187.0, 1.0 / 189.0, 1.0 / 191.0,
+        1.0 / 193.0, 1.0 / 195.0, 1.0 / 197.0, 1.0 / 199.0, 1.0 / 201.0, 1.0 / 203.0, 1.0 / 205.0, 1.0 / 207.0,
+        1.0 / 209.0, 1.0 / 211.0, 1.0 / 213.0, 1.0 / 215.0, 1.0 / 217.0, 1.0 / 219.0, 1.0 / 221.0, 1.0 / 223.0,
+        1.0 / 225.0, 1.0 / 227.0, 1.0 / 229.0, 1.0 / 231.0, 1.0 / 233.0, 1.0 / 235.0, 1.0 / 237.0, 1.0 / 239.0,
+        1.0 / 241.0, 1.0 / 243.0, 1.0 / 245.0, 1.0 / 247.0, 1.0 / 249.0, 1.0 / 251.0, 1.0 / 253.0, 1.0 / 255.0,
+        1.0 / 257.0, 1.0 / 259.0, 1.0 / 261.0, 1.0 / 263.0, 1.0 / 265.0, 1.0 / 267.0, 1.0 / 269.0, 1.0 / 271.0,
+        1.0 / 273.0, 1.0 / 275.0, 1.0 / 277.0, 1.0 / 279.0, 1.0 / 281.0, 1.0 / 283.0, 1.0 / 285.0, 1.0 / 287.0,
+        1.0 / 289.0, 1.0 / 291.0, 1.0 / 293.0, 1.0 / 295.0, 1.0 / 297.0, 1.0 / 299.0, 1.0 / 301.0, 1.0 / 303.0,
+        1.0 / 305.0, 1.0 / 307.0, 1.0 / 309.0, 1.0 / 311.0, 1.0 / 313.0, 1.0 / 315.0, 1.0 / 317.0, 1.0 / 319.0,
+        1.0 / 321.0, 1.0 / 323.0, 1.0 / 325.0, 1.0 / 327.0, 1.0 / 329.0, 1.0 / 331.0, 1.0 / 333.0, 1.0 / 335.0,
+        1.0 / 337.0, 1.0 / 339.0, 1.0 / 341.0, 1.0 / 343.0, 1.0 / 345.0, 1.0 / 347.0, 1.0 / 349.0, 1.0 / 351.0,
+        1.0 / 353.0, 1.0 / 355.0, 1.0 / 357.0, 1.0 / 359.0, 1.0 / 361.0, 1.0 / 363.0, 1.0 / 365.0, 1.0 / 367.0,
+        1.0 / 369.0, 1.0 / 371.0, 1.0 / 373.0, 1.0 / 375.0, 1.0 / 377.0, 1.0 / 379.0, 1.0 / 381.0, 1.0 / 383.0,
+        1.0 / 385.0, 1.0 / 387.0, 1.0 / 389.0, 1.0 / 391.0, 1.0 / 393.0, 1.0 / 395.0, 1.0 / 397.0, 1.0 / 399.0,
+        1.0 / 401.0, 1.0 / 403.0, 1.0 / 405.0, 1.0 / 407.0, 1.0 / 409.0, 1.0 / 411.0, 1.0 / 413.0, 1.0 / 415.0,
+        1.0 / 417.0, 1.0 / 419.0, 1.0 / 421.0, 1.0 / 423.0, 1.0 / 425.0, 1.0 / 427.0, 1.0 / 429.0, 1.0 / 431.0,
+        1.0 / 433.0, 1.0 / 435.0, 1.0 / 437.0, 1.0 / 439.0, 1.0 / 441.0, 1.0 / 443.0, 1.0 / 445.0, 1.0 / 447.0,
+        1.0 / 449.0, 1.0 / 451.0, 1.0 / 453.0, 1.0 / 455.0, 1.0 / 457.0, 1.0 / 459.0, 1.0 / 461.0, 1.0 / 463.0,
+        1.0 / 465.0, 1.0 / 467.0, 1.0 / 469.0, 1.0 / 471.0, 1.0 / 473.0, 1.0 / 475.0, 1.0 / 477.0, 1.0 / 479.0,
+        1.0 / 481.0, 1.0 / 483.0, 1.0 / 485.0, 1.0 / 487.0, 1.0 / 489.0, 1.0 / 491.0, 1.0 / 493.0, 1.0 / 495.0,
+        1.0 / 497.0, 1.0 / 499.0, 1.0 / 501.0, 1.0 / 503.0, 1.0 / 505.0, 1.0 / 507.0, 1.0 / 509.0, 1.0 / 511.0
+    };
     if (T <= 1e-15) {
         for (int m = 0; m <= m_max; ++m) {
-            F[m] = 1.0 / (double)(2 * m + 1) - T / (double)(2 * m + 3);
+            const double inv0 = (m < 256) ? aim_boys_inv_odd[m] : (1.0 / (double)(2 * m + 1));
+            const double inv1 = (m + 1 < 256) ? aim_boys_inv_odd[m + 1] : (1.0 / (double)(2 * m + 3));
+            F[m] = inv0 - T * inv1;
         }
         return;
     }
@@ -788,25 +866,24 @@ static inline void aim_boys_vec(int m_max, double T, double *F)
     double exp_mT = exp(-T);
     double T_down = (double)m_max + 18.0;
     if (T < T_down) {
-        int m_seed = m_max + 24;
         double two_T = 2.0 * T;
-        double denom = (double)(2 * m_seed + 1);
-        double term = 1.0 / denom;
+        double term = (m_max < 256) ? aim_boys_inv_odd[m_max] : (1.0 / (double)(2 * m_max + 1));
         double sum = term;
         for (int k = 1; k < 260; ++k) {
-            denom += 2.0;
-            term *= two_T / denom;
+            const int idx = m_max + k;
+            const double inv = (idx < 256) ? aim_boys_inv_odd[idx] : (1.0 / (double)(2 * idx + 1));
+            term *= two_T * inv;
             sum += term;
-            if (term <= 1e-16 * sum && denom > two_T) {
+            if (term <= 1e-16 * sum && (double)(2 * idx + 1) > two_T) {
                 break;
             }
         }
         double fm = exp_mT * sum;
-        for (int m = m_seed - 1; m >= 0; --m) {
-            fm = (two_T * fm + exp_mT) / (double)(2 * m + 1);
-            if (m <= m_max) {
-                F[m] = fm;
-            }
+        F[m_max] = fm;
+        for (int m = m_max - 1; m >= 0; --m) {
+            const double inv = (m < 256) ? aim_boys_inv_odd[m] : (1.0 / (double)(2 * m + 1));
+            fm = (two_T * fm + exp_mT) * inv;
+            F[m] = fm;
         }
     } else {
         double sT = sqrt(T);
@@ -942,6 +1019,7 @@ typedef struct aim_basin_field {
     const double  *attr_weight;   /* [n_attr] or NULL: preference in the choice of the polar axis */
     double         origin[3];     /* the rays start here, inside the target basin: its nucleus or attractor */
     double         origin_Z;      /* nuclear charge there, for the radial break points; 0 where there is none */
+    double         origin_zeta;   /* finite Gaussian nuclear exponent there (bohr^-2); 0 for a point nucleus */
     int32_t        compute_bie;
     int32_t        n_center;      /* further centres of the density (nuclei, basis centres); may be 0 */
     const double  *center_xyz;    /* [3 * n_center] */
@@ -960,6 +1038,10 @@ typedef struct aim_basin_field {
     int32_t        line_npanel;      /* 0 uses default 64 */
     int32_t        ascent_max_steps; /* 0 uses default 6000 (Tsit5 explicit step budget) */
     int32_t        stiff_max_steps;  /* 0 uses default 3000 (Rodas5P stiff-step budget) */
+    int32_t        phi_fold;         /* 0 or 1: full sphere; >1: certified axial sectors when channels == NULL */
+    int32_t        symmetry_certified;
+    double         ray_frame[9];
+    double         dipole_projector[9];
     const struct aim_basin_channel_field *channels; /* optional strict vector-valued regional field sampling */
 } aim_basin_field;
 
@@ -2779,6 +2861,60 @@ struct aim_wfx_4c_density {
     double *chunk_c_im;
     double *chunk_row_re_max;
     double *chunk_row_im_max;
+    uint8_t *shell_active;
+    uint8_t *chunk_sp_mask;
+    double max_abs_chunk_c;
+    int32_t j0_ready;
+    int32_t j0_nl;
+    int32_t j0_ns;
+    int32_t j0_stride_l;
+    int32_t j0_stride_s;
+    int32_t j0_rank_l;
+    int32_t j0_rank_s;
+    int32_t j0_rstride_l;
+    int32_t j0_rstride_s;
+    int32_t j0_n_eg;
+    int32_t *j0_slot_mu;
+    uint8_t *j0_sh_lmax;
+    uint16_t *j0_sh_eg;
+    uint8_t *j0_sh_comp;
+    int32_t j0_n_l_runs;
+    int32_t j0_n_s_runs;
+    int32_t *j0_l_runs;
+    int32_t *j0_s_runs;
+    uint8_t *j0_l_lxyz;
+    uint8_t *j0_s_lxyz;
+    int32_t *j0_sh_slot_range;
+    double *j0_eg_meta;
+    double *j0_vec_l;
+    double *j0_vec_s;
+    double *j0_vec_l_T;
+    double *j0_vec_s_T;
+    int32_t j0_grp_ready;
+    int32_t j0_n_ctr;
+    double *j0_ctr_xyz;       /* [3 * j0_n_ctr] unique active centers */
+    uint8_t *j0_eg_cid;       /* [j0_n_eg] center index for each eg */
+    double *j0_eg_alpha;      /* [j0_n_eg] pre-validated positive finite alpha */
+    uint8_t *j0_ctr_lmax;     /* [j0_n_ctr] max angular exponent per center */
+    int32_t j0_n_rprof;
+    int32_t *j0_rad_off;      /* [j0_n_rprof + 1] offsets into rad_eg/rad_w0/rad_w1 */
+    uint16_t *j0_rad_eg;      /* [n_rad_terms] eg index */
+    double *j0_rad_w0;        /* [n_rad_terms] contraction weight w_m */
+    double *j0_rad_w1;        /* [n_rad_terms] -2 * alpha_m * w_m */
+    int32_t j0_ngl;
+    int32_t j0_ngs;
+    int32_t j0_grank_l;
+    int32_t j0_grank_s;
+    int32_t j0_grstride_l;
+    int32_t j0_grstride_s;
+    uint8_t *j0_gl_cid;       /* [j0_ngl] center index */
+    uint8_t *j0_gs_cid;       /* [j0_ngs] center index */
+    uint16_t *j0_gl_rad;      /* [j0_ngl] radial profile index */
+    uint16_t *j0_gs_rad;      /* [j0_ngs] radial profile index */
+    uint8_t *j0_gl_lxyz;      /* [3 * j0_ngl] */
+    uint8_t *j0_gs_lxyz;      /* [3 * j0_ngs] */
+    double *j0_gvec_l_T;      /* [j0_ngl * j0_grstride_l] */
+    double *j0_gvec_s_T;      /* [j0_ngs * j0_grstride_s] */
     double  em_efield[3];
     double  em_bfield[3];
     double  em_gauge_origin[3];

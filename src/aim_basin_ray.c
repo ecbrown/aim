@@ -303,8 +303,17 @@ AIM_INTERNAL int32_t aim_eval_logdensity_ext(
     }
     for (int32_t mu = 0; mu < nao; ++mu) {
         /* Keep the four component sums in registers until the AO row is complete. */
+        const int32_t it_beg = wfn->ao_term_off[mu];
+        const int32_t it_end = wfn->ao_term_off[mu + 1];
+        if (it_end == it_beg + 1 && gauss[group[it_beg]] == 0.0) {
+            scratch[0u * (size_t)nao + (size_t)mu] = 0.0;
+            scratch[1u * (size_t)nao + (size_t)mu] = 0.0;
+            scratch[2u * (size_t)nao + (size_t)mu] = 0.0;
+            scratch[3u * (size_t)nao + (size_t)mu] = 0.0;
+            continue;
+        }
         double a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
-        for (int32_t it = wfn->ao_term_off[mu]; it < wfn->ao_term_off[mu + 1]; ++it) {
+        for (int32_t it = it_beg; it < it_end; ++it) {
             const aim_prim_term *t = &wfn->terms[it];
             double decay = gauss[group[it]];
             if (decay == 0.0) continue;
@@ -317,6 +326,44 @@ AIM_INTERNAL int32_t aim_eval_logdensity_ext(
                 a1 += e * (0.0 - 2.0 * t->alpha * d[0]);
                 a2 += e * (0.0 - 2.0 * t->alpha * d[1]);
                 a3 += e * (0.0 - 2.0 * t->alpha * d[2]);
+                continue;
+            }
+            const int32_t lx = t->exp_xyz[0];
+            const int32_t ly = t->exp_xyz[1];
+            const int32_t lz = t->exp_xyz[2];
+            if ((lx | ly | lz) == 0) {
+                a0 += e;
+                a1 += e * (0.0 - 2.0 * t->alpha * d[0]);
+                a2 += e * (0.0 - 2.0 * t->alpha * d[1]);
+                a3 += e * (0.0 - 2.0 * t->alpha * d[2]);
+                continue;
+            }
+            if (lx >= 0 && ly >= 0 && lz >= 0 && lx + ly + lz == 1) {
+                if (lx == 1) {
+                    const double dv0 = 1.0 - 2.0 * t->alpha * d[0] * d[0];
+                    const double dv1 = 0.0 - 2.0 * t->alpha * d[1];
+                    const double dv2 = 0.0 - 2.0 * t->alpha * d[2];
+                    a0 += e * d[0];
+                    a1 += e * dv0;
+                    a2 += (e * d[0]) * dv1;
+                    a3 += (e * d[0]) * dv2;
+                } else if (ly == 1) {
+                    const double dv0 = 0.0 - 2.0 * t->alpha * d[0];
+                    const double dv1 = 1.0 - 2.0 * t->alpha * d[1] * d[1];
+                    const double dv2 = 0.0 - 2.0 * t->alpha * d[2];
+                    a0 += e * d[1];
+                    a1 += (e * dv0) * d[1];
+                    a2 += e * dv1;
+                    a3 += (e * d[1]) * dv2;
+                } else {
+                    const double dv0 = 0.0 - 2.0 * t->alpha * d[0];
+                    const double dv1 = 0.0 - 2.0 * t->alpha * d[1];
+                    const double dv2 = 1.0 - 2.0 * t->alpha * d[2] * d[2];
+                    a0 += e * d[2];
+                    a1 += (e * dv0) * d[2];
+                    a2 += (e * dv1) * d[2];
+                    a3 += e * dv2;
+                }
                 continue;
             }
             for (int k = 0; k < 3; ++k) aim_cartesian_factor(t->exp_xyz[k], t->alpha, d[k], &v[k], &dv[k]);
@@ -865,6 +912,8 @@ static int32_t aim_basin_integrate(aim_ctx *ctx, const aim_wfn *wfn, aim_basin_f
         if (ctx->guide.n_scratch > fd->n_scratch) fd->n_scratch = ctx->guide.n_scratch;
         guide_field = *fd;
         guide_field.guide = NULL;
+        guide_field.phi_fold = 0;
+        guide_field.symmetry_certified = 0;
         guide_field.user = &guide_user;
         guide_field.log_density = aim_guide_log_density;
         guide_field.log_hessian = aim_guide_log_hessian;
@@ -967,6 +1016,13 @@ static int32_t aim_basin_integrate(aim_ctx *ctx, const aim_wfn *wfn, aim_basin_f
         if (!scratch) {
             status = AIM_ERR_NOMEM;
         } else if (aim_basin_owner(&in_unit, x, 3e-7, scratch, NULL, NULL, NULL) == fd->target) {
+            const double dx = nucleus[0] - fd->origin[0];
+            const double dy = nucleus[1] - fd->origin[1];
+            const double dz = nucleus[2] - fd->origin[2];
+            if (dx * dx + dy * dy + dz * dz > 4e-16) {
+                in_unit.phi_fold = 0;
+                in_unit.symmetry_certified = 0;
+            }
             for (int q = 0; q < 3; ++q) {
                 fd->origin[q] = nucleus[q];
                 in_unit.origin[q] = x[q];
@@ -1024,6 +1080,8 @@ static void aim_atom_from_accum(int32_t index, const double center[3], double Z,
     ar_out->lambda_loc = NAN;
 }
 
+static void aim_wfn_scalar_prepare_fold(aim_ctx *ctx, const aim_wfn *wfn, aim_basin_field *fd);
+
 static int32_t aim_integrate_atom_tol(
     aim_ctx *ctx,
     const aim_wfn *wfn,
@@ -1033,6 +1091,7 @@ static int32_t aim_integrate_atom_tol(
     double tol_E,
     int64_t max_rays,
     int32_t compute_bie,
+    int32_t allow_phi_fold,
     aim_atom_result *ar_out,
     aim_basin_report *rep_out)
 {
@@ -1053,6 +1112,10 @@ static int32_t aim_integrate_atom_tol(
     if (status == AIM_OK) {
         bad_balls = aim_basin_fit(wfn, &fd, att + 3 * wfn->n_atoms);
         if (bad_balls < 0) status = bad_balls;
+    }
+    if (status == AIM_OK && allow_phi_fold &&
+        (!ctx || aim_sym_mode(ctx) == AIM_SYM_MODE_AUTO) && wfn->n_atoms > 1) {
+        aim_wfn_scalar_prepare_fold(ctx, wfn, &fd);
     }
     if (status == AIM_OK) {
         status = aim_basin_integrate(ctx, wfn, &fd, NULL, 0.0, &tol, max_rays,
@@ -1102,7 +1165,7 @@ AIM_INTERNAL int32_t aim_integrate_single_atom(
     const int64_t use_max_rays = aim_ctx_param_is_set_key(ctx, "basin.max_rays")
         ? aim_ctx_param_i64_or(ctx, "basin.max_rays", AIM_BASIN_MAX_RAYS) : AIM_BASIN_MAX_RAYS;
     int32_t rc = aim_integrate_atom_tol(ctx, wfn, a_idx, tol_n, tol_l,
-                                        tol_e, use_max_rays, compute_bie, ar_out, &rep);
+                                        tol_e, use_max_rays, compute_bie, 0, ar_out, &rep);
     if (rc == AIM_OK && !rep.converged) rc = AIM_ERR_CONVERGE;
     return rc;
 }
@@ -1131,7 +1194,7 @@ int32_t aim_integrate_atom_adaptive(
     double tol_L = aim_ctx_param_is_set_key(ctx, "basin.laplacian_tol")
         ? aim_ctx_param_f64_or(ctx, "basin.laplacian_tol", def_tol_L) : def_tol_L;
     return aim_integrate_atom_tol(ctx, wfn, atom, use_tol_N, tol_L, use_tol_E, use_max_rays,
-                                  compute_bie, atom_out, report_out);
+                                  compute_bie, 0, atom_out, report_out);
 }
 
 #define AIM_NUCLEAR_MAXIMUM_RADIUS 0.3 /* bohr */
@@ -1633,16 +1696,202 @@ static int aim_wfn_regional_op_sentinel(
     return 1;
 }
 
-static int32_t aim_wfn_regional_prepare_fold(
+static int aim_wfn_scalar_fixes_point(const aim_sym_group *group, const aim_sym_op *op, const double point[3])
+{
+    double image[3], r2 = 0.0;
+    aim_sym_apply_point(op, group->com, point, image);
+    for (int32_t q = 0; q < 3; ++q) {
+        const double d = image[q] - point[q];
+        r2 += d * d;
+    }
+    return isfinite(r2) && r2 <= 4e-16;
+}
+
+static int aim_wfn_scalar_op_sentinel(
+    const aim_sym_group *group, const aim_basin_field *fd, const aim_wfn *wfn,
+    int32_t op_index, double *scratch)
+{
+    static const double probes[7][3] = {
+        {0.17, 0.08, 0.04}, {-0.11, 0.19, 0.06}, {0.09, -0.07, 0.23},
+        {0.71, 0.24, -0.18}, {-0.43, -0.53, 0.42}, {1.17, -0.85, 1.54},
+        {3.17, 4.71, -2.33}
+    };
+    const aim_sym_op *op = &group->ops[op_index];
+    const double unit = aim_basin_unit(wfn, fd->n_attr, fd->attr_xyz);
+    const double scale = unit < 1.0 ? unit : 1.0;
+    aim_basin_view *view = unit < 1.0 ? aim_basin_view_create(fd, unit) : NULL;
+    const aim_basin_field *owner_fd = view ? aim_basin_view_field(view) : fd;
+    if (unit < 1.0 && !view) return 0;
+    int ok = 1;
+    for (size_t i = 0; i < sizeof(probes) / sizeof(probes[0]) && ok; ++i) {
+        double x[3], y[3], sa[4] = {0.0}, sb[4] = {0.0};
+        for (int32_t q = 0; q < 3; ++q) x[q] = fd->origin[q] + scale * probes[i][q];
+        aim_sym_apply_point(op, group->com, x, y);
+        aim_wfn_sample(fd->user, x, scratch, sa);
+        aim_wfn_sample(fd->user, y, scratch, sb);
+        for (int32_t q = 0; q < 4; ++q) {
+            if (!isfinite(sa[q]) || !isfinite(sb[q]) ||
+                fabs(sa[q] - sb[q]) > 2e-8 * fmax(1.0, fmax(fabs(sa[q]), fabs(sb[q])))) {
+                ok = 0;
+                break;
+            }
+        }
+        if (!ok) break;
+        const double sx[3] = {x[0] / unit, x[1] / unit, x[2] / unit};
+        const double sy[3] = {y[0] / unit, y[1] / unit, y[2] / unit};
+        int ul_x = 0, cap_x = 0, ul_y = 0, cap_y = 0;
+        const int32_t ox = aim_basin_owner(owner_fd, sx, 3e-7, scratch, NULL, &ul_x, &cap_x);
+        const int32_t oy = aim_basin_owner(owner_fd, sy, 3e-7, scratch, NULL, &ul_y, &cap_y);
+        if (!cap_x || !cap_y || ul_x || ul_y || (ox == fd->target) != (oy == fd->target)) {
+            ok = 0;
+        }
+    }
+    aim_basin_view_destroy(view);
+    return ok;
+}
+
+static int32_t aim_wfn_scalar_prepare_fold_mode(
+    const aim_sym_group *group, const aim_wfn *wfn, aim_basin_field *fd, int32_t allow_mirror)
+{
+    fd->phi_fold = 1;
+    fd->symmetry_certified = 0;
+    memset(fd->ray_frame, 0, sizeof(fd->ray_frame));
+    memset(fd->dipole_projector, 0, sizeof(fd->dipole_projector));
+    if (!group || group->n_ops < 2 || group->n_ops > AIM_SYM_MAX_OPS || !group->ops) return 1;
+    aim_sym_site_wedge wedge = {0};
+    if (aim_sym_build_site_wedge(group, fd->target, fd->origin, &wedge) != AIM_OK) {
+        aim_sym_site_wedge_free(&wedge);
+        return 1;
+    }
+    const double *e1 = &wedge.frame[0], *e2 = &wedge.frame[3], *pole = &wedge.frame[6];
+    const int32_t use_phi_mirror = allow_mirror && wedge.mirror_phi;
+    if (use_phi_mirror) {
+        const int32_t expected_fold = 2 * wedge.n_fold_phi;
+        if (!wedge.has_wedge_sector || expected_fold < 2 || expected_fold > AIM_FLOW_WEDGE_MAX_OPS ||
+            fabs(wedge.phi_min) > 2e-8 ||
+            fabs((wedge.phi_max - wedge.phi_min) - 2.0 * AIM_PI / (double)expected_fold) > 2e-8) goto done;
+    }
+    int32_t op_index[AIM_SYM_MAX_OPS], n_ops = 0, n_rot_ops = 0, n_mirror_ops = 0;
+    double op_angle[AIM_SYM_MAX_OPS];
+    uint8_t op_mirror[AIM_SYM_MAX_OPS];
+    uint8_t rot_used[AIM_SYM_MAX_OPS] = {0};
+    uint8_t mirror_used[AIM_SYM_MAX_OPS] = {0};
+    for (int32_t k = 0; k < wedge.n_stab_ops; ++k) {
+        const int32_t i = wedge.stab_op_indices[k];
+        const aim_sym_op *op = &group->ops[i];
+        double local[9], translation2 = 0.0;
+        for (int32_t q = 0; q < 3; ++q) translation2 += op->t[q] * op->t[q];
+        if (translation2 > 1e-20) continue;
+        const double *frame[3] = {e1, e2, pole};
+        for (int32_t a = 0; a < 3; ++a) {
+            for (int32_t b = 0; b < 3; ++b) {
+                double image[3], dot = 0.0;
+                aim_sym_apply_vec(op, frame[b], image);
+                for (int32_t q = 0; q < 3; ++q) dot += frame[a][q] * image[q];
+                local[3 * a + b] = dot;
+            }
+        }
+        if (fabs(local[2]) > 2e-8 || fabs(local[5]) > 2e-8 || fabs(local[6]) > 2e-8 ||
+            fabs(local[7]) > 2e-8 || fabs(local[8] - 1.0) > 2e-8) continue;
+        const double det2 = local[0] * local[4] - local[1] * local[3];
+        const int32_t is_rotation = op->det > 0.0 && fabs(det2 - 1.0) <= 2e-8 &&
+                                    fabs(local[0] - local[4]) <= 2e-8 && fabs(local[1] + local[3]) <= 2e-8;
+        const int32_t is_phi_mirror = use_phi_mirror && op->det < 0.0 && fabs(det2 + 1.0) <= 2e-8 &&
+                                      fabs(local[0] + local[4]) <= 2e-8 && fabs(local[1] - local[3]) <= 2e-8;
+        if (!is_rotation && !is_phi_mirror) continue;
+        if (!aim_wfn_scalar_fixes_point(group, op, fd->origin)) continue;
+        if (!aim_wfn_scalar_fixes_point(group, op, fd->attr_xyz + 3u * (size_t)fd->target)) continue;
+        double angle = atan2(local[3], local[0]);
+        if (angle < 0.0) angle += 2.0 * AIM_PI;
+        if (n_ops >= AIM_SYM_MAX_OPS || !isfinite(angle)) goto done;
+        op_index[n_ops] = i;
+        op_angle[n_ops] = angle;
+        op_mirror[n_ops] = (uint8_t)(is_phi_mirror != 0);
+        ++n_ops;
+        if (is_phi_mirror) ++n_mirror_ops;
+        else ++n_rot_ops;
+    }
+    const int32_t n_rot = use_phi_mirror ? wedge.n_fold_phi : n_rot_ops;
+    const int32_t fold = n_rot * (use_phi_mirror ? 2 : 1);
+    if (fold < 2 || fold > AIM_FLOW_WEDGE_MAX_OPS || n_rot < 1 || n_rot_ops != n_rot ||
+        n_mirror_ops != (use_phi_mirror ? n_rot : 0) || n_ops != fold) goto done;
+    for (int32_t k = 0; k < n_ops; ++k) {
+        const double angle = op_angle[k];
+        const int32_t slot = (int32_t)lround(angle * (double)n_rot / (2.0 * AIM_PI)) % n_rot;
+        if (slot < 0 || slot >= n_rot ||
+            fabs(remainder(angle - 2.0 * AIM_PI * (double)slot / (double)n_rot, 2.0 * AIM_PI)) > 2e-8) goto done;
+        if (op_mirror[k]) {
+            if (mirror_used[slot]) goto done;
+            mirror_used[slot] = 1;
+        } else {
+            if (rot_used[slot]) goto done;
+            rot_used[slot] = 1;
+        }
+    }
+    if (use_phi_mirror && !mirror_used[0]) goto done;
+    for (int32_t k = 0; k < n_rot; ++k)
+        if (!rot_used[k] || (use_phi_mirror && !mirror_used[k])) goto done;
+
+    double average[9] = {0.0};
+    for (int32_t k = 0; k < n_ops; ++k) {
+        const double *rotation = group->ops[op_index[k]].R;
+        for (int32_t q = 0; q < 9; ++q) average[q] += rotation[q] / (double)fold;
+    }
+    for (int32_t i = 0; i < 3; ++i) {
+        double pole_image = 0.0;
+        for (int32_t j = 0; j < 3; ++j) pole_image += average[3 * i + j] * pole[j];
+        if (!isfinite(pole_image) || fabs(pole_image - pole[i]) > 2e-8) goto done;
+        for (int32_t j = 0; j < 3; ++j) {
+            double projected = 0.0;
+            for (int32_t q = 0; q < 3; ++q) projected += average[3 * i + q] * average[3 * q + j];
+            if (!isfinite(average[3 * i + j]) ||
+                fabs(average[3 * i + j] - average[3 * j + i]) > 2e-8 ||
+                fabs(projected - average[3 * i + j]) > 2e-8) goto done;
+        }
+    }
+    double *scratch = (double *)malloc((size_t)(fd->n_scratch > 0 ? fd->n_scratch : 1) * sizeof(*scratch));
+    if (!scratch) goto done;
+    int invariant = 1;
+    for (int32_t k = 0; invariant && k < n_ops; ++k) {
+        if (!group->ops[op_index[k]].is_identity &&
+            !aim_wfn_scalar_op_sentinel(group, fd, wfn, op_index[k], scratch))
+            invariant = 0;
+    }
+    free(scratch);
+    if (invariant) {
+        fd->phi_fold = fold;
+        fd->symmetry_certified = 1;
+        memcpy(fd->ray_frame, wedge.frame, sizeof(fd->ray_frame));
+        memcpy(fd->dipole_projector, average, sizeof(fd->dipole_projector));
+    }
+done:
+    aim_sym_site_wedge_free(&wedge);
+    return fd->phi_fold;
+}
+
+static void aim_wfn_scalar_prepare_fold(aim_ctx *ctx, const aim_wfn *wfn, aim_basin_field *fd)
+{
+    aim_sym_group group;
+    memset(&group, 0, sizeof(group));
+    if (aim_sym_get_wfn(ctx, wfn, &group) != AIM_OK || group.n_ops < 2) {
+        aim_sym_group_free(&group);
+        return;
+    }
+    if (aim_wfn_scalar_prepare_fold_mode(&group, wfn, fd, 1) <= 1)
+        (void)aim_wfn_scalar_prepare_fold_mode(&group, wfn, fd, 0);
+    aim_sym_group_free(&group);
+}
+
+static int32_t aim_wfn_regional_prepare_fold_mode(
     const aim_sym_group *group, const aim_basin_field *field, aim_wfn_regional_sampler *sampler,
-    aim_basin_channel_field *channels)
+    aim_basin_channel_field *channels, int32_t allow_mirror)
 {
     channels->phi_fold = 1;
     channels->symmetry_certified = channels->channels_invariant = 0;
     sampler->project_dipole = 0;
     memset(sampler->dipole_projector, 0, sizeof(sampler->dipole_projector));
     memset(channels->dipole_projector, 0, sizeof(channels->dipole_projector));
-    if (!group || group->n_ops < 2 || !group->ops) return 1;
+    if (!group || group->n_ops < 2 || group->n_ops > AIM_SYM_MAX_OPS || !group->ops) return 1;
     const aim_wfn_regional_origin *origin = &sampler->origins[sampler->origin_slot];
     const double *origin_xyz = sampler->rows[origin->row].center;
     aim_sym_site_wedge wedge = {0};
@@ -1650,93 +1899,171 @@ static int32_t aim_wfn_regional_prepare_fold(
         aim_sym_site_wedge_free(&wedge);
         return 1;
     }
-    double *scratch = (double *)malloc((size_t)sampler->n_scratch * sizeof(*scratch));
-    if (!scratch) {
-        aim_sym_site_wedge_free(&wedge);
-        return 1;
-    }
-
-    int32_t n_stabilizer = 0;
-    double projector[9] = {0.0};
-    int all_sentinels_pass = 1;
-    for (int32_t k = 0; k < wedge.n_stab_ops; ++k) {
-        const int32_t op_index = wedge.stab_op_indices[k];
-        if (!aim_wfn_regional_op_preserves_partition(group, field, sampler, op_index)) continue;
-        if (!group->ops[op_index].is_identity &&
-            !aim_wfn_regional_op_sentinel(group, field, sampler, op_index, scratch)) {
-            all_sentinels_pass = 0;
-            break;
-        }
-        for (int32_t q = 0; q < 9; ++q) projector[q] += group->ops[op_index].R[q];
-        ++n_stabilizer;
-    }
-    free(scratch);
-    if (!all_sentinels_pass || n_stabilizer <= 1) {
-        aim_sym_site_wedge_free(&wedge);
-        return 1;
-    }
-    for (int32_t q = 0; q < 9; ++q) projector[q] /= (double)n_stabilizer;
-    for (int32_t i = 0; i < 3; ++i) {
-        for (int32_t j = 0; j < 3; ++j) {
-            double square = 0.0;
-            for (int32_t q = 0; q < 3; ++q) square += projector[3 * i + q] * projector[3 * q + j];
-            if (!isfinite(projector[3 * i + j]) ||
-                fabs(projector[3 * i + j] - projector[3 * j + i]) > 2e-8 ||
-                fabs(square - projector[3 * i + j]) > 2e-8) {
-                aim_sym_site_wedge_free(&wedge);
-                return 1;
-            }
-        }
-    }
-
-    sampler->project_dipole = 1;
-    memcpy(sampler->dipole_projector, projector, sizeof(projector));
-    memcpy(channels->dipole_projector, projector, sizeof(projector));
-    const int32_t n_rot = wedge.n_fold_phi;
-    if (n_rot > 1 && n_rot <= AIM_FLOW_WEDGE_MAX_OPS) {
-        uint8_t rot_used[AIM_FLOW_WEDGE_MAX_OPS] = {0};
-        int32_t n_rot_ops = 0;
-        for (int32_t k = 0; k < wedge.n_stab_ops; ++k) {
-            const int32_t op_index = wedge.stab_op_indices[k];
-            if (!aim_wfn_regional_op_preserves_partition(group, field, sampler, op_index)) continue;
-            const aim_sym_op *op = &group->ops[op_index];
-            if (op->det <= 0.0) continue;
-            const double *frame[3] = {&wedge.frame[0], &wedge.frame[3], &wedge.frame[6]};
-            double local[9];
-            for (int32_t a = 0; a < 3; ++a) {
-                for (int32_t b = 0; b < 3; ++b) {
-                    double image[3], dot = 0.0;
-                    aim_sym_apply_vec(op, frame[b], image);
-                    for (int32_t q = 0; q < 3; ++q) dot += frame[a][q] * image[q];
-                    local[3 * a + b] = dot;
+    if (allow_mirror && wedge.n_fold_phi == 1 && !wedge.mirror_phi && wedge.mirror_z) {
+        double n_mir[3] = {wedge.frame[6], wedge.frame[7], wedge.frame[8]};
+        const double n_norm = aim_hypot3(n_mir[0], n_mir[1], n_mir[2]);
+        if (n_norm > 0.5) {
+            for (int q = 0; q < 3; ++q) n_mir[q] /= n_norm;
+            double best_d2 = DBL_MAX;
+            double v[3] = {0.0, 0.0, 0.0};
+            for (int32_t b = 0; b < field->n_attr; ++b) {
+                if (b == field->target) continue;
+                const double dx = field->attr_xyz[3 * b + 0] - origin_xyz[0];
+                const double dy = field->attr_xyz[3 * b + 1] - origin_xyz[1];
+                const double dz = field->attr_xyz[3 * b + 2] - origin_xyz[2];
+                const double d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 > 1e-12 && d2 < best_d2) {
+                    const double dot = dx * n_mir[0] + dy * n_mir[1] + dz * n_mir[2];
+                    const double px = dx - dot * n_mir[0];
+                    const double py = dy - dot * n_mir[1];
+                    const double pz = dz - dot * n_mir[2];
+                    if (aim_hypot3(px, py, pz) > 1e-6) {
+                        best_d2 = d2;
+                        v[0] = px; v[1] = py; v[2] = pz;
+                    }
                 }
             }
-            if (fabs(local[2]) > 2e-8 || fabs(local[5]) > 2e-8 || fabs(local[6]) > 2e-8 ||
-                fabs(local[7]) > 2e-8 || fabs(local[8] - 1.0) > 2e-8) continue;
-            const double det2 = local[0] * local[4] - local[1] * local[3];
-            if (fabs(det2 - 1.0) > 2e-8 || fabs(local[0] - local[4]) > 2e-8 ||
-                fabs(local[1] + local[3]) > 2e-8) continue;
-            double angle = atan2(local[3], local[0]);
-            if (angle < 0.0) angle += 2.0 * AIM_PI;
-            const int32_t slot = (int32_t)lround(angle * (double)n_rot / (2.0 * AIM_PI)) % n_rot;
-            if (slot < 0 || slot >= n_rot ||
-                fabs(remainder(angle - 2.0 * AIM_PI * slot / n_rot, 2.0 * AIM_PI)) > 2e-8 || rot_used[slot]) {
-                n_rot_ops = -1;
-                break;
+            if (best_d2 == DBL_MAX) {
+                const double dot = wedge.frame[0] * n_mir[0] + wedge.frame[1] * n_mir[1] +
+                                   wedge.frame[2] * n_mir[2];
+                v[0] = wedge.frame[0] - dot * n_mir[0];
+                v[1] = wedge.frame[1] - dot * n_mir[1];
+                v[2] = wedge.frame[2] - dot * n_mir[2];
             }
-            rot_used[slot] = 1;
-            ++n_rot_ops;
-        }
-        int complete = n_rot_ops == n_rot;
-        for (int32_t slot = 0; complete && slot < n_rot; ++slot) if (!rot_used[slot]) complete = 0;
-        if (complete) {
-            channels->phi_fold = n_rot;
-            channels->symmetry_certified = channels->channels_invariant = 1;
-            memcpy(channels->ray_frame, wedge.frame, sizeof(channels->ray_frame));
+            const double p_norm = aim_hypot3(v[0], v[1], v[2]);
+            if (p_norm > 1e-6) {
+                const double pole_cs[3] = {v[0] / p_norm, v[1] / p_norm, v[2] / p_norm};
+                const double e2_cs[3] = {n_mir[0], n_mir[1], n_mir[2]};
+                const double e1_cs[3] = {
+                    e2_cs[1] * pole_cs[2] - e2_cs[2] * pole_cs[1],
+                    e2_cs[2] * pole_cs[0] - e2_cs[0] * pole_cs[2],
+                    e2_cs[0] * pole_cs[1] - e2_cs[1] * pole_cs[0]
+                };
+                memcpy(&wedge.frame[0], e1_cs, sizeof(e1_cs));
+                memcpy(&wedge.frame[3], e2_cs, sizeof(e2_cs));
+                memcpy(&wedge.frame[6], pole_cs, sizeof(pole_cs));
+                wedge.mirror_phi = 1;
+                wedge.mirror_z = 0;
+                wedge.has_wedge_sector = 1;
+                wedge.phi_min = 0.0;
+                wedge.phi_max = AIM_PI;
+            }
         }
     }
+    const double *e1 = &wedge.frame[0], *e2 = &wedge.frame[3], *pole = &wedge.frame[6];
+    const int32_t use_phi_mirror = allow_mirror && wedge.mirror_phi;
+    if (use_phi_mirror) {
+        const int32_t expected_fold = 2 * wedge.n_fold_phi;
+        if (!wedge.has_wedge_sector || expected_fold < 2 || expected_fold > AIM_FLOW_WEDGE_MAX_OPS ||
+            fabs(wedge.phi_min) > 2e-8 ||
+            fabs((wedge.phi_max - wedge.phi_min) - 2.0 * AIM_PI / (double)expected_fold) > 2e-8) goto done;
+    }
+    int32_t op_index[AIM_SYM_MAX_OPS], n_ops = 0, n_rot_ops = 0, n_mirror_ops = 0;
+    double op_angle[AIM_SYM_MAX_OPS];
+    uint8_t op_mirror[AIM_SYM_MAX_OPS];
+    uint8_t rot_used[AIM_SYM_MAX_OPS] = {0};
+    uint8_t mirror_used[AIM_SYM_MAX_OPS] = {0};
+    for (int32_t k = 0; k < wedge.n_stab_ops; ++k) {
+        const int32_t i = wedge.stab_op_indices[k];
+        if (!aim_wfn_regional_op_preserves_partition(group, field, sampler, i)) continue;
+        const aim_sym_op *op = &group->ops[i];
+        double local[9], translation2 = 0.0;
+        for (int32_t q = 0; q < 3; ++q) translation2 += op->t[q] * op->t[q];
+        if (translation2 > 1e-20) continue;
+        const double *frame[3] = {e1, e2, pole};
+        for (int32_t a = 0; a < 3; ++a) {
+            for (int32_t b = 0; b < 3; ++b) {
+                double image[3], dot = 0.0;
+                aim_sym_apply_vec(op, frame[b], image);
+                for (int32_t q = 0; q < 3; ++q) dot += frame[a][q] * image[q];
+                local[3 * a + b] = dot;
+            }
+        }
+        if (fabs(local[2]) > 2e-8 || fabs(local[5]) > 2e-8 || fabs(local[6]) > 2e-8 ||
+            fabs(local[7]) > 2e-8 || fabs(local[8] - 1.0) > 2e-8) continue;
+        const double det2 = local[0] * local[4] - local[1] * local[3];
+        const int32_t is_rotation = op->det > 0.0 && fabs(det2 - 1.0) <= 2e-8 &&
+                                    fabs(local[0] - local[4]) <= 2e-8 && fabs(local[1] + local[3]) <= 2e-8;
+        const int32_t is_phi_mirror = use_phi_mirror && op->det < 0.0 && fabs(det2 + 1.0) <= 2e-8 &&
+                                      fabs(local[0] + local[4]) <= 2e-8 && fabs(local[1] - local[3]) <= 2e-8;
+        if (!is_rotation && !is_phi_mirror) continue;
+        double angle = atan2(local[3], local[0]);
+        if (angle < 0.0) angle += 2.0 * AIM_PI;
+        if (n_ops >= AIM_SYM_MAX_OPS || !isfinite(angle)) goto done;
+        op_index[n_ops] = i;
+        op_angle[n_ops] = angle;
+        op_mirror[n_ops] = (uint8_t)(is_phi_mirror != 0);
+        ++n_ops;
+        if (is_phi_mirror) ++n_mirror_ops;
+        else ++n_rot_ops;
+    }
+    const int32_t n_rot = use_phi_mirror ? wedge.n_fold_phi : n_rot_ops;
+    const int32_t fold = n_rot * (use_phi_mirror ? 2 : 1);
+    if (fold < 2 || fold > AIM_FLOW_WEDGE_MAX_OPS || n_rot < 1 || n_rot_ops != n_rot ||
+        n_mirror_ops != (use_phi_mirror ? n_rot : 0) || n_ops != fold) goto done;
+    for (int32_t k = 0; k < n_ops; ++k) {
+        const double angle = op_angle[k];
+        const int32_t slot = (int32_t)lround(angle * (double)n_rot / (2.0 * AIM_PI)) % n_rot;
+        if (slot < 0 || slot >= n_rot ||
+            fabs(remainder(angle - 2.0 * AIM_PI * (double)slot / (double)n_rot, 2.0 * AIM_PI)) > 2e-8) goto done;
+        if (op_mirror[k]) {
+            if (mirror_used[slot]) goto done;
+            mirror_used[slot] = 1;
+        } else {
+            if (rot_used[slot]) goto done;
+            rot_used[slot] = 1;
+        }
+    }
+    if (use_phi_mirror && !mirror_used[0]) goto done;
+    for (int32_t k = 0; k < n_rot; ++k)
+        if (!rot_used[k] || (use_phi_mirror && !mirror_used[k])) goto done;
+
+    double average[9] = {0.0};
+    for (int32_t k = 0; k < n_ops; ++k) {
+        const double *rotation = group->ops[op_index[k]].R;
+        for (int32_t q = 0; q < 9; ++q) average[q] += rotation[q] / (double)fold;
+    }
+    for (int32_t i = 0; i < 3; ++i) {
+        double pole_image = 0.0;
+        for (int32_t j = 0; j < 3; ++j) pole_image += average[3 * i + j] * pole[j];
+        if (!isfinite(pole_image) || fabs(pole_image - pole[i]) > 2e-8) goto done;
+        for (int32_t j = 0; j < 3; ++j) {
+            double projected = 0.0;
+            for (int32_t q = 0; q < 3; ++q) projected += average[3 * i + q] * average[3 * q + j];
+            if (!isfinite(average[3 * i + j]) ||
+                fabs(average[3 * i + j] - average[3 * j + i]) > 2e-8 ||
+                fabs(projected - average[3 * i + j]) > 2e-8) goto done;
+        }
+    }
+    double *scratch = (double *)malloc((size_t)sampler->n_scratch * sizeof(*scratch));
+    if (!scratch) goto done;
+    int invariant = 1;
+    for (int32_t k = 0; invariant && k < n_ops; ++k) {
+        if (!group->ops[op_index[k]].is_identity &&
+            !aim_wfn_regional_op_sentinel(group, field, sampler, op_index[k], scratch))
+            invariant = 0;
+    }
+    free(scratch);
+    if (invariant) {
+        channels->phi_fold = fold;
+        channels->symmetry_certified = channels->channels_invariant = 1;
+        sampler->project_dipole = 1;
+        memcpy(sampler->dipole_projector, average, sizeof(average));
+        memcpy(channels->dipole_projector, average, sizeof(average));
+        memcpy(channels->ray_frame, wedge.frame, sizeof(channels->ray_frame));
+    }
+done:
     aim_sym_site_wedge_free(&wedge);
     return channels->phi_fold;
+}
+
+static int32_t aim_wfn_regional_prepare_fold(
+    const aim_sym_group *group, const aim_basin_field *field, aim_wfn_regional_sampler *sampler,
+    aim_basin_channel_field *channels)
+{
+    const int32_t fold = aim_wfn_regional_prepare_fold_mode(group, field, sampler, channels, 1);
+    if (fold > 1) return fold;
+    return aim_wfn_regional_prepare_fold_mode(group, field, sampler, channels, 0);
 }
 
 /* Build a finite cyclic stabilizer for a shared owner-labelled ray origin. Each operation maps attractor owners and
@@ -1753,8 +2080,8 @@ static int32_t aim_wfn_regional_prepare_owner_identity(
     memset(frame_out, 0, 9u * sizeof(*frame_out));
     const int32_t nattr = sampler->n_owner_attrs;
     if ((size_t)nattr > SIZE_MAX / sizeof(int32_t)) return AIM_ERR_RANGE;
-    int32_t *permutation = (int32_t *)malloc((size_t)nattr * sizeof(*permutation));
-    double *rotation = (double *)malloc(9u * sizeof(*rotation));
+    int32_t *permutation = (int32_t *)calloc((size_t)nattr, sizeof(*permutation));
+    double *rotation = (double *)calloc(9u, sizeof(*rotation));
     if (!permutation || !rotation) {
         free(permutation);
         free(rotation);
@@ -2915,6 +3242,12 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_integrate_wfn_regional_adaptive(
         return AIM_ERR_ARG;
     double *theta_population_error_by_row = NULL;
     double *phi_population_error_by_row = NULL;
+    int32_t *rep = NULL;
+    int32_t *rep_op = NULL;
+    uint8_t *row_converged = NULL;
+    aim_sym_group orb_group = {0};
+    aim_sym_orbits orb = {0};
+    int have_orb_group = 0;
     if (wfn->pair_unavailable || wfn->wfx_is_spinor || wfn->n_edf != 0 || wfn->xc_trunc_residual != 0.0)
         return AIM_ERR_UNSUPPORTED;
     const double use_tol_N = aim_basin_effective_population_tolerance(ctx, tol_N);
@@ -3134,8 +3467,92 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_integrate_wfn_regional_adaptive(
             radial_error_E_out, angular_error_E_out, theta_population_error_by_row,
             phi_population_error_by_row, &diagnostics, &sum_population, &sum_energy,
             &sum_population_error, &sum_energy_error, n_basins_out);
-    } else
+    } else {
+        rep = (int32_t *)malloc((size_t)nattr * sizeof(*rep));
+        rep_op = (int32_t *)malloc((size_t)nattr * sizeof(*rep_op));
+        row_converged = (uint8_t *)calloc((size_t)n_rows, sizeof(*row_converged));
+        if (!rep || !rep_op || !row_converged) {
+            status = AIM_ERR_NOMEM;
+            goto regional_done;
+        }
+        for (int32_t k = 0; k < nattr; ++k) {
+            rep[k] = k;
+            rep_op[k] = -1;
+        }
+        if (symmetry && symmetry->n_ops > 1 && (!ctx || aim_sym_mode(ctx) != AIM_SYM_MODE_OFF) &&
+            aim_sym_group_copy(symmetry, &orb_group) == AIM_OK) {
+            have_orb_group = 1;
+            if (aim_sym_group_filter_sites(ctx, &orb_group, nattr, attr_xyz,
+                                           "scalar regional attractors") == AIM_OK &&
+                orb_group.n_ops > 1 &&
+                aim_sym_build_orbits(&orb_group, nattr, attr_xyz, 0.0, &orb) == AIM_OK &&
+                orb.site_rep && orb.site_rep_op) {
+                double *sent_scratch = (double *)malloc(
+                    (size_t)(partition.field.n_scratch > 0 ? partition.field.n_scratch : 1) * sizeof(*sent_scratch));
+                aim_wfn_regional_sampler sent_sampler = {0};
+                sent_sampler.wfn = wfn;
+                if (sent_scratch) {
+                    static const double probes[7][3] = {
+                        {0.17, 0.08, 0.04}, {-0.11, 0.19, 0.06}, {0.09, -0.07, 0.23},
+                        {0.71, 0.24, -0.18}, {-0.43, -0.53, 0.42}, {1.17, -0.85, 1.54},
+                        {3.17, 4.71, -2.33}
+                    };
+                    for (int32_t k = 0; k < nattr; ++k) {
+                        const int32_t r = orb.site_rep[k];
+                        const int32_t op_idx = orb.site_rep_op[k];
+                        if (r == k || r < 0 || r >= nattr || op_idx < 0 || op_idx >= orb_group.n_ops) continue;
+                        const int32_t row_r = row_of_attr[r], row_k = row_of_attr[k];
+                        if (row_r == row_k ||
+                            atoms_out[row_r].nuclear_charge != atoms_out[row_k].nuclear_charge ||
+                            (atoms_out[row_r].atom_index < 0) != (atoms_out[row_k].atom_index < 0)) continue;
+                        const aim_sym_op *op = &orb_group.ops[op_idx];
+                        if (!op->atom_perm || orb_group.n_atoms != nat) continue;
+                        int host_ok = 1;
+                        for (int32_t a = 0; a < nat; ++a) {
+                            const int32_t b = op->atom_perm[a];
+                            if (b < 0 || b >= nat) { host_ok = 0; break; }
+                            const int in_r = (a == row_r || atoms_out[a].host_basin == row_r + 1);
+                            const int in_k = (b == row_k || atoms_out[b].host_basin == row_k + 1);
+                            if (in_r != in_k) { host_ok = 0; break; }
+                        }
+                        if (!host_ok) continue;
+                        int sent_ok = 1;
+                        for (size_t pi = 0; pi < sizeof(probes) / sizeof(probes[0]) && sent_ok; ++pi) {
+                            double x[3], y[3], va[4], vb[4];
+                            for (int32_t q = 0; q < 3; ++q) x[q] = atoms_out[row_r].center[q] + probes[pi][q];
+                            aim_sym_apply_point(op, orb_group.com, x, y);
+                            if (aim_wfn_regional_field_point(&sent_sampler, x, sent_scratch, va) != AIM_OK ||
+                                aim_wfn_regional_field_point(&sent_sampler, y, sent_scratch, vb) != AIM_OK) {
+                                sent_ok = 0;
+                                break;
+                            }
+                            for (int32_t q = 0; q < 4; ++q) {
+                                if (fabs(va[q] - vb[q]) > 2e-8 * fmax(1.0, fmax(fabs(va[q]), fabs(vb[q])))) {
+                                    sent_ok = 0;
+                                    break;
+                                }
+                            }
+                            if (!sent_ok) break;
+                            int32_t ox = -1, oy = -1;
+                            if (aim_wfn_regional_owner(&partition.field, x, sent_scratch, &ox) != AIM_OK ||
+                                aim_wfn_regional_owner(&partition.field, y, sent_scratch, &oy) != AIM_OK ||
+                                (ox == r) != (oy == k)) {
+                                sent_ok = 0;
+                            }
+                        }
+                        if (sent_ok) {
+                            rep[k] = r;
+                            rep_op[k] = op_idx;
+                        }
+                    }
+                    free(sent_scratch);
+                }
+            }
+        }
+    }
+    if (shared_origin_owner < 0)
     for (int32_t k = 0; k < nattr; ++k) {
+        if (rep[k] != k) continue;
         const int32_t row = row_of_attr[k];
         int32_t n_origins = 1;
         for (int32_t a = 0; a < nat; ++a) if (atoms_out[a].host_basin == row + 1) ++n_origins;
@@ -3418,8 +3835,50 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_integrate_wfn_regional_adaptive(
                 radial_error_E_out[row] + angular_error_E_out[row], region_tol_E);
             status = AIM_ERR_CONVERGE;
         }
+        if (row_converged) row_converged[row] = (uint8_t)(region_converged != 0);
         *n_basins_out = n_rows;
         if (status != AIM_OK && status != AIM_ERR_CONVERGE) goto regional_done;
+    }
+    if (shared_origin_owner < 0) {
+        for (int32_t k = 0; k < nattr; ++k) {
+            if (rep[k] == k) continue;
+            const int32_t r = rep[k];
+            const int32_t row_r = row_of_attr[r];
+            const int32_t row_k = row_of_attr[k];
+            const int32_t saved_atom = atoms_out[row_k].atom_index;
+            const int32_t saved_host = atoms_out[row_k].host_basin;
+            const double saved_Z = atoms_out[row_k].nuclear_charge;
+            double saved_center[3];
+            memcpy(saved_center, atoms_out[row_k].center, sizeof(saved_center));
+            atoms_out[row_k] = atoms_out[row_r];
+            atoms_out[row_k].atom_index = saved_atom;
+            atoms_out[row_k].host_basin = saved_host;
+            atoms_out[row_k].nuclear_charge = saved_Z;
+            memcpy(atoms_out[row_k].center, saved_center, sizeof(saved_center));
+            atoms_out[row_k].q = saved_Z - atoms_out[row_k].N;
+            aim_sym_apply_vec(&orb_group.ops[rep_op[k]], atoms_out[row_r].dipole, atoms_out[row_k].dipole);
+            errors_out[row_k] = errors_out[row_r];
+            errors_out[row_k].n_points = 0;
+            radial_error_E_out[row_k] = radial_error_E_out[row_r];
+            angular_error_E_out[row_k] = angular_error_E_out[row_r];
+            theta_population_error_by_row[row_k] = theta_population_error_by_row[row_r];
+            phi_population_error_by_row[row_k] = phi_population_error_by_row[row_r];
+            row_converged[row_k] = row_converged[row_r];
+            if (reports_out) {
+                reports_out[row_k] = reports_out[row_r];
+                reports_out[row_k].n_rays = 0;
+                reports_out[row_k].n_points = 0;
+            }
+            const double pop_err_r = errors_out[row_r].radial_error_N +
+                theta_population_error_by_row[row_r] + phi_population_error_by_row[row_r];
+            const double pop_err_k = reports_out ? (reports_out[row_r].radial_error_N + reports_out[row_r].angular_error_N)
+                                                 : pop_err_r;
+            sum_population += atoms_out[row_k].N;
+            sum_energy += atoms_out[row_k].E_BIE;
+            sum_population_error += pop_err_k;
+            sum_energy_error += radial_error_E_out[row_k] + angular_error_E_out[row_k];
+            *n_basins_out = n_rows;
+        }
     }
     *n_basins_out = n_rows;
     if (status == AIM_OK) {
@@ -3477,6 +3936,11 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_integrate_wfn_regional_adaptive(
     }
 
 regional_done:
+    aim_sym_orbits_free(&orb);
+    if (have_orb_group) aim_sym_group_free(&orb_group);
+    free(rep);
+    free(rep_op);
+    free(row_converged);
     free(theta_population_error_by_row);
     free(phi_population_error_by_row);
     free(nucleus_owner);
@@ -4326,7 +4790,7 @@ int32_t aim_integrate_basins_tol_estimates(
         if (angular_error_E_estimate_out) angular_error_E_estimate_out[a] = NAN;
         aim_basin_report r;
         int32_t rc = aim_integrate_atom_tol(ctx, wfn, a, use_tol_N, use_tol_L, tol_e,
-                                            use_max_rays, compute_bie, &atoms_out[a], &r);
+                                            use_max_rays, compute_bie, 1, &atoms_out[a], &r);
         if (rc != AIM_OK) {
             aim_sym_orbits_free(&sym_orb);
             aim_sym_group_free(&sym_grp);

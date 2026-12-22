@@ -7,6 +7,14 @@
  */
 #include "aim_internal.h"
 
+#if !defined(__wasm__) && !defined(AIM_DISABLE_PTHREADS)
+#  if defined(_MSC_VER) && !defined(__clang__)
+#    include <intrin.h>
+#  else
+#    include <stdatomic.h>
+#  endif
+#endif
+
 #define AIM_RAY_FAR      1e4
 #define AIM_RAY_EMPTY    1e-10 /* beyond every centre, a ray without BIE ends once rho and rho r^2 are below */
 #define AIM_RAY_EMPTY_R2 1e-9
@@ -50,6 +58,30 @@ static int aim_basin_channel_frame_ok(const aim_basin_channel_field *channels)
         }
     }
     const double *f = channels->ray_frame;
+    const double det = f[0] * (f[4] * f[8] - f[5] * f[7]) - f[1] * (f[3] * f[8] - f[5] * f[6]) +
+                       f[2] * (f[3] * f[7] - f[4] * f[6]);
+    return fabs(det - 1.0) <= 1e-10;
+}
+
+static int aim_basin_scalar_symmetry_ok(const aim_basin_field *fd)
+{
+    if (!fd || fd->phi_fold <= 1) return fd && fd->phi_fold >= 0;
+    if (fd->phi_fold > AIM_FLOW_WEDGE_MAX_OPS || !fd->symmetry_certified ||
+        !aim_all_finite(fd->ray_frame, 9) || !aim_all_finite(fd->dipole_projector, 9)) return 0;
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            double dot = 0.0, projected = 0.0;
+            for (int k = 0; k < 3; ++k) {
+                dot += fd->ray_frame[3 * i + k] * fd->ray_frame[3 * j + k];
+                projected += fd->dipole_projector[3 * i + k] * fd->dipole_projector[3 * k + j];
+            }
+            const double want_dot = i == j ? 1.0 : 0.0;
+            if (fabs(dot - want_dot) > 1e-10 ||
+                fabs(fd->dipole_projector[3 * i + j] - fd->dipole_projector[3 * j + i]) > 1e-10 ||
+                fabs(projected - fd->dipole_projector[3 * i + j]) > 1e-10) return 0;
+        }
+    }
+    const double *f = fd->ray_frame;
     const double det = f[0] * (f[4] * f[8] - f[5] * f[7]) - f[1] * (f[3] * f[8] - f[5] * f[6]) +
                        f[2] * (f[3] * f[7] - f[4] * f[6]);
     return fabs(det - 1.0) <= 1e-10;
@@ -253,7 +285,7 @@ static int aim_basin_stationary_gradient_ok(const aim_basin_field *fd, const dou
     double ln_rho = 0.0, g[3] = {0.0, 0.0, 0.0};
     fd->log_density(fd->user, xyz, scratch, &ln_rho, g);
     if (!isfinite(ln_rho) || !aim_all_finite(g, 3)) return 0;
-    const double gn = hypot(hypot(g[0], g[1]), g[2]);
+    const double gn = aim_hypot3(g[0], g[1], g[2]);
     return isfinite(gn) && gn <= AIM_STATIONARY_GRAD_TOL;
 }
 
@@ -276,7 +308,7 @@ static int aim_basin_tau_stiffness(
     if (!(lambda_fast > 0.0) || !isfinite(lambda_fast)) return 0;
 
     double lambda_soft = INFINITY;
-    const double gradient_norm = hypot(hypot(g[0], g[1]), g[2]);
+    const double gradient_norm = aim_hypot3(g[0], g[1], g[2]);
     const double projection_floor = 64.0 * DBL_EPSILON * gradient_norm;
     for (int i = 0; i < 3; ++i) {
         const double rate = fabs(lambda[i]);
@@ -365,7 +397,7 @@ static int32_t aim_basin_trace_stiff_tau(
             if (captured_out) *captured_out = 1;
             return min_a;
         }
-        *gn_io = hypot(hypot(g_io[0], g_io[1]), g_io[2]);
+        *gn_io = aim_hypot3(g_io[0], g_io[1], g_io[2]);
         if (!isfinite(*ln_io) || !isfinite(*gn_io) || !(*gn_io > 2e-15)) return -1;
         if (may_resume && st >= 4 && *gn_io > 0.02 && *gn_io > 8.0 * gn0) return -2;
 
@@ -388,7 +420,7 @@ static int32_t aim_basin_trace_stiff_tau(
             cur, g_io, &h_tau, &rej_tau, &rleft_tau, NULL, &accepted_tau, &used_rodas);
         if (steps_taken_io) ++(*steps_taken_io);
         if (rc != AIM_OK) {
-            *gn_io = hypot(hypot(g_io[0], g_io[1]), g_io[2]);
+            *gn_io = aim_hypot3(g_io[0], g_io[1], g_io[2]);
             return (isfinite(*gn_io) && !(*gn_io > 2e-15)) ? -1 : -3;
         }
         const double h_ratio = (h_max_tau > 0.0) ? accepted_tau / h_max_tau : INFINITY;
@@ -410,9 +442,9 @@ static int32_t aim_basin_trace_stiff_tau(
             continue;
         }
         *ln_io = ln_new;
-        *gn_io = hypot(hypot(g_io[0], g_io[1]), g_io[2]);
+        *gn_io = aim_hypot3(g_io[0], g_io[1], g_io[2]);
         if (gmin_out) aim_gradient_minimum(g_prev, g_io, gmin_out);
-        const double disp = hypot(hypot(cur[0] - y_prev[0], cur[1] - y_prev[1]), cur[2] - y_prev[2]);
+        const double disp = aim_hypot3(cur[0] - y_prev[0], cur[1] - y_prev[1], cur[2] - y_prev[2]);
         const int32_t post_min_a = aim_nearest_attractor(fd, cur, &d1);
         *d1_out = d1;
         *min_a_out = post_min_a;
@@ -426,7 +458,7 @@ static int32_t aim_basin_trace_stiff_tau(
          * distance from it, mark a stationary candidate. On a mirrored interatomic surface the candidate is the saddle
          * whose in-plane gradient is only rounding asymmetry. A flat region can also make small steps; the signed-Hessian
          * check below defers this declaration when a separated, excited slow mode is still active. */
-        const double d_anchor = hypot(hypot(cur[0] - anchor[0], cur[1] - anchor[1]), cur[2] - anchor[2]);
+        const double d_anchor = aim_hypot3(cur[0] - anchor[0], cur[1] - anchor[1], cur[2] - anchor[2]);
         int folded_candidate = 0;
         if (d_anchor <= tol_tau) {
             ++n_still;
@@ -495,7 +527,7 @@ static int32_t aim_basin_trace_ode(
     double cur[3] = {pt_in[0], pt_in[1], pt_in[2]};
     double ln_rho = 0.0, g[3] = {0.0, 0.0, 0.0};
     fd->log_density(fd->user, cur, scratch, &ln_rho, g);
-    double gn = hypot(hypot(g[0], g[1]), g[2]);
+    double gn = aim_hypot3(g[0], g[1], g[2]);
     if (gmin_out && isfinite(gn)) *gmin_out = gn;
 
     const int32_t max_ascent = (fd->ascent_max_steps > 0) ? fd->ascent_max_steps : AIM_ASCENT_STEPS;
@@ -563,6 +595,8 @@ static int32_t aim_basin_trace_ode(
         }
         min_stop = min_a;
         d_stop = d1;
+        if (step == 0 && d1 > 4.0)
+            h = (lat_tol <= AIM_BRACKET_TOL) ? fmin(0.04 * d1, 16.0) : fmin(0.10 * d1, 64.0);
 
         if (!isfinite(ln_rho) || !isfinite(gn)) {
             if (fd->channels) unfinished = 1;
@@ -579,9 +613,11 @@ static int32_t aim_basin_trace_ode(
         int32_t rc = AIM_ERR_CONVERGE;
         if (!switch_stiff) {
             double u[3] = {g[0] / gn, g[1] / gn, g[2] / gn};
+            const int relaxed_probe = fast_only && lat_tol > AIM_BRACKET_TOL;
+            const double near_cap = relaxed_probe ? 0.50 : 0.22;
             const double h_max = (d1 > 4.0)
-                ? (0.18 * d1)
-                : ((0.35 * d1 < 0.22) ? (0.35 * d1) : 0.22);
+                ? ((relaxed_probe ? (d1 > 16.0 ? 0.40 : 0.22) : 0.18) * d1)
+                : ((0.35 * d1 < near_cap) ? (0.35 * d1) : near_cap);
             const double step_tol = (d1 > 4.0) ? (lat_tol * 0.25 * d1) : lat_tol;
             const double h_min = fmin(1e-5, 0.1 * h_max);
             const aim_ode3_ctrl ctrl = {
@@ -610,7 +646,7 @@ static int32_t aim_basin_trace_ode(
         }
 
         if (fast_only) return -1;
-        gn = hypot(hypot(g[0], g[1]), g[2]);
+        gn = aim_hypot3(g[0], g[1], g[2]);
         if (isfinite(gn) && !(gn > 1e-14)) {
             stopped_at_cp = 1;
             stationary_endpoint = 1;
@@ -1052,6 +1088,7 @@ AIM_INTERNAL aim_basin_view *aim_basin_view_create(const aim_basin_field *fd, do
     v->f.attr_cap = cap;
     v->f.center_xyz = nc ? center : NULL;
     v->f.origin_Z = fd->origin_Z * unit;
+    v->f.origin_zeta = fd->origin_zeta * unit * unit;
     for (int q = 0; q < 3; ++q) v->f.origin[q] = fd->origin[q] / unit;
     if (fd->n_mirror > 0) {
         for (int q = 0; q < 3; ++q) v->mirror_point[q] = fd->mirror_point[q] / unit;
@@ -1153,10 +1190,17 @@ static aim_probe aim_ray_probe(aim_ray_scan *s, double r, double lat_tol)
     p.stationary = 0;
     if (s->strict_channels) {
         int resolved = 0, missing_topology = 0;
+        const double use_tol = lat_tol > AIM_BOUNDARY_TOL ? lat_tol : AIM_BOUNDARY_TOL;
         if (s->probe_stage >= 0 && s->probe_stage < AIM_RAY_PROBE_STAGE_COUNT)
             ++s->owner_probe_calls[s->probe_stage];
-        p.owner = aim_basin_owner_channels(s->fd, pt, AIM_BOUNDARY_TOL, s->scratch,
+        p.owner = aim_basin_owner_channels(s->fd, pt, use_tol, s->scratch,
                                             &p.g, &resolved, &p.stationary, &missing_topology);
+        if (!resolved && use_tol > AIM_BOUNDARY_TOL) {
+            p.stationary = 0;
+            missing_topology = 0;
+            p.owner = aim_basin_owner_channels(s->fd, pt, AIM_BOUNDARY_TOL, s->scratch,
+                                                &p.g, &resolved, &p.stationary, &missing_topology);
+        }
         if (missing_topology) s->missing_topology = 1;
         p.captured = resolved;
         if (!resolved) {
@@ -1165,10 +1209,11 @@ static aim_probe aim_ray_probe(aim_ray_scan *s, double r, double lat_tol)
             s->ownership_unresolved = 1;
             s->unlisted = 1;
         }
+        p.fine = (lat_tol <= AIM_BOUNDARY_TOL);
     } else {
         p.owner = aim_basin_owner(s->fd, pt, lat_tol, s->scratch, &p.g, &s->unlisted, &p.captured);
+        p.fine = lat_tol <= AIM_BOUNDARY_TOL;
     }
-    p.fine = s->strict_channels || lat_tol <= AIM_BOUNDARY_TOL;
     return p;
 }
 
@@ -1358,14 +1403,15 @@ static int aim_ray_guide_bracket(aim_ray_scan *s, aim_probe lo, aim_probe hi)
 
 /* Use the fast Tsit5(4) trace only to propose a bracket. Verify the endpoints
  * with the full fine ascent before changing the ray's probe list. */
-static int aim_ray_fast_bracket(aim_ray_scan *s, aim_probe lo, aim_probe hi)
+static int aim_ray_fast_bracket(aim_ray_scan *s, aim_probe lo, aim_probe hi, double stop_w)
 {
-    if (s->n > s->cap - 2 || hi.r - lo.r < 8.0 * aim_ray_bracket_width(lo.r)) return 0;
+    if (s->n > s->cap - 2 || hi.r - lo.r < 8.0 * stop_w) return 0;
     double a = lo.r, b = hi.r;
-    for (int step = 0; step < 32 && b - a > aim_ray_bracket_width(a); ++step) {
+    for (int step = 0; step < 32 && b - a > stop_w; ++step) {
         double mid = 0.5 * (a + b), x[3];
         for (int q = 0; q < 3; ++q) x[q] = s->fd->origin[q] + mid * s->dir[q];
-        int32_t owner = aim_basin_owner_fast(s->fd, x, AIM_BOUNDARY_TOL, s->scratch);
+        const double tol_step = (b - a > 64.0 * stop_w) ? AIM_BRACKET_TOL : AIM_BOUNDARY_TOL;
+        int32_t owner = aim_basin_owner_fast(s->fd, x, tol_step, s->scratch);
         if (owner == lo.owner) a = mid;
         else if (owner == hi.owner) b = mid;
         else if (owner < 0) break;
@@ -1385,10 +1431,20 @@ static int aim_ray_fast_bracket(aim_ray_scan *s, aim_probe lo, aim_probe hi)
  * no more than AIM_RAY_SHEET). A coarse ascent close to a surface can end in the wrong basin, so both probes of a
  * change are first confirmed at AIM_BOUNDARY_TOL. A probe whose owner changes on confirmation makes both of its
  * intervals candidates again; the passes repeat until every change is bracketed by confirmed probes at its width. */
-static void aim_ray_settle(aim_ray_scan *s, double theta, const aim_ray_hint hint[2])
+static int aim_ray_interval_tried(const double *tried, int n_tried, double a, double b)
+{
+    for (int i = 0; i < n_tried; ++i) {
+        if (tried[2 * i] == a && tried[2 * i + 1] == b) return 1;
+    }
+    return 0;
+}
+
+static void aim_ray_settle(aim_ray_scan *s, double theta, const aim_ray_hint hint[2], int32_t integrate)
 {
     int32_t target = s->fd->target;
-    int narrowed = 0, bisected = 0, trial_done = 0, guide_done = 0;
+    int narrowed = 0, bisected = 0;
+    double guide_tried[16][2], fast_tried[16][2];
+    int n_guide_tried = 0, n_fast_tried = 0;
     while (!s->overflow) {
         int changed = 0;
         for (int i = 0; i + 1 < s->n; ++i) {
@@ -1401,7 +1457,7 @@ static void aim_ray_settle(aim_ray_scan *s, double theta, const aim_ray_hint hin
         }
         if (changed) continue;
         /* The first midpoint remains an independent check of the change. */
-        if (hint && bisected && !narrowed) {
+        if (hint && bisected && !narrowed && !(s->strict_channels && !integrate)) {
             aim_ray_narrow(s, theta, hint);
             narrowed = 1;
         }
@@ -1409,23 +1465,36 @@ static void aim_ray_settle(aim_ray_scan *s, double theta, const aim_ray_hint hin
             aim_probe lo = s->p[i], hi = s->p[i + 1];
             if (lo.owner == hi.owner) continue;
             double w = hi.r - lo.r, mid = 0.5 * (lo.r + hi.r);
-            if (w <= aim_ray_bracket_width(lo.r)) continue;
+            const double stop_w = (s->strict_channels && !integrate)
+                ? (2e-3 * (1.0 + lo.r)) : aim_ray_bracket_width(lo.r);
+            if (w <= stop_w) continue;
             if (!s->strict_channels && lo.owner != target && hi.owner != target &&
                 aim_ray_density_max(s, lo.r, mid, hi.r) * w <= AIM_RAY_SHEET) {
                 continue;
             }
-            if (bisected && !guide_done && s->fd->guide && !s->unlisted && (lo.owner == target || hi.owner == target)) {
-                guide_done = 1;
-                if (aim_ray_only_change(s) == i && aim_ray_guide_bracket(s, lo, hi)) {
-                    changed = 1;
-                    break;
+            const int can_bracket_owners = (s->fd->channels && s->fd->channels->sample_owner)
+                ? 1 : (lo.owner == target || hi.owner == target);
+            const double min_bracket_w = 8.0 * stop_w;
+            if (bisected && !s->unlisted && can_bracket_owners && w > min_bracket_w) {
+                if (s->fd->guide && n_guide_tried < 16 &&
+                    !aim_ray_interval_tried(&guide_tried[0][0], n_guide_tried, lo.r, hi.r)) {
+                    guide_tried[n_guide_tried][0] = lo.r;
+                    guide_tried[n_guide_tried][1] = hi.r;
+                    ++n_guide_tried;
+                    if (aim_ray_guide_bracket(s, lo, hi)) {
+                        changed = 1;
+                        break;
+                    }
                 }
-            }
-            if (bisected && !trial_done && !s->unlisted && (lo.owner == target || hi.owner == target)) {
-                trial_done = 1;
-                if (aim_ray_only_change(s) == i && aim_ray_fast_bracket(s, lo, hi)) {
-                    changed = 1;
-                    break;
+                if (n_fast_tried < 16 &&
+                    !aim_ray_interval_tried(&fast_tried[0][0], n_fast_tried, lo.r, hi.r)) {
+                    fast_tried[n_fast_tried][0] = lo.r;
+                    fast_tried[n_fast_tried][1] = hi.r;
+                    ++n_fast_tried;
+                    if (aim_ray_fast_bracket(s, lo, hi, stop_w)) {
+                        changed = 1;
+                        break;
+                    }
                 }
             }
             if (!aim_ray_insert(s, aim_ray_probe(s, mid, AIM_BOUNDARY_TOL))) break;
@@ -1442,6 +1511,8 @@ static void aim_ray_settle(aim_ray_scan *s, double theta, const aim_ray_hint hin
  * finish, strict channel integration refuses the ray instead of treating an unchecked complement as empty. */
 static int aim_ray_complement_pass(aim_ray_scan *s)
 {
+    const double u = aim_unit(s->fd), u_small = u < 1.0 ? u : 1.0;
+    const double r_mol = fmax(2.4 / u_small, aim_basin_reach(s->fd) + 1.2 / u_small);
     int found_any = 0;
     int i = 0;
     while (i + 1 < s->n) {
@@ -1449,13 +1520,49 @@ static int aim_ray_complement_pass(aim_ray_scan *s)
         int inserted = 0;
         if (left.owner == right.owner) {
             const double lo = left.r, hi = right.r;
-            for (int part = 1; part <= 2; ++part) {
+            if (left.captured && right.captured && left.owner >= 0 && left.owner < s->fd->n_attr) {
+                const double *ax = &s->fd->attr_xyz[3 * left.owner];
+                const double cap = s->fd->attr_cap[left.owner];
+                const double cap2 = cap * cap;
+                double dlo2 = 0.0, dhi2 = 0.0;
+                for (int q = 0; q < 3; ++q) {
+                    const double plo = s->fd->origin[q] + lo * s->dir[q] - ax[q];
+                    const double phi = s->fd->origin[q] + hi * s->dir[q] - ax[q];
+                    dlo2 += plo * plo;
+                    dhi2 += phi * phi;
+                }
+                if (dlo2 < cap2 && dhi2 < cap2) {
+                    i += 1;
+                    continue;
+                }
+            }
+            if (left.fine && right.fine && (hi - lo) <= 16.0 * aim_ray_bracket_width(lo)) {
+                i += 1;
+                continue;
+            }
+            const int single_staggered = (lo >= r_mol) ||
+                (left.g >= 1.0 && right.g >= 1.0 && (hi - lo) <= 0.31 / u_small);
+            const int n_parts = single_staggered ? 1 : 2;
+            for (int part = 1; part <= n_parts; ++part) {
                 if (s->complement_checks >= AIM_RAY_COMPLEMENT_CHECK_CAP) {
                     s->complement_limit = 1;
                     return -1;
                 }
                 ++s->complement_checks;
-                aim_probe probe = aim_ray_probe(s, lo + (hi - lo) * ((double)part / 3.0), AIM_BOUNDARY_TOL);
+                const double frac = single_staggered ? 0.381966011250105 : ((double)part / 3.0);
+                const double r_test = lo + (hi - lo) * frac;
+                double pt[3] = {
+                    s->fd->origin[0] + r_test * s->dir[0],
+                    s->fd->origin[1] + r_test * s->dir[1],
+                    s->fd->origin[2] + r_test * s->dir[2]
+                };
+                aim_basin_stats_add(AIM_STAT_PROBES, 1);
+                if (s->probe_stage >= 0 && s->probe_stage < AIM_RAY_PROBE_STAGE_COUNT)
+                    ++s->owner_probe_calls[s->probe_stage];
+                const double screen_tol = (left.g >= 0.5 && right.g >= 0.5) ? AIM_PROBE_TOL : AIM_BRACKET_TOL;
+                const int32_t fast_owner = aim_basin_owner_fast(s->fd, pt, screen_tol, s->scratch);
+                if (left.captured && fast_owner >= 0 && fast_owner == left.owner) continue;
+                aim_probe probe = aim_ray_probe(s, r_test, AIM_BOUNDARY_TOL);
                 if (!probe.captured || probe.owner == left.owner) continue;
                 if (!aim_ray_insert(s, probe)) {
                     s->complement_limit = 1;
@@ -1476,13 +1583,13 @@ static int aim_ray_complement_pass(aim_ray_scan *s)
 static void aim_ray_settle_complements(aim_ray_scan *s, double theta, const aim_ray_hint hint[2])
 {
     s->probe_stage = AIM_RAY_PROBE_SETTLE;
-    aim_ray_settle(s, theta, hint);
+    aim_ray_settle(s, theta, hint, 1);
     while (!s->overflow && !s->complement_limit) {
         s->probe_stage = AIM_RAY_PROBE_COMPLEMENT;
         const int found = aim_ray_complement_pass(s);
         if (found <= 0) break;
         s->probe_stage = AIM_RAY_PROBE_SETTLE;
-        aim_ray_settle(s, theta, hint);
+        aim_ray_settle(s, theta, hint, 1);
     }
 }
 
@@ -1559,7 +1666,7 @@ static void aim_ray_meridian(const aim_ray_scan *s, double axis[3])
 }
 
 static void aim_ray_turn_probe(aim_ray_scan *s, double a, double b, const double ga[3],
-                                 const double gb[3], const double meridian[3])
+                                 const double gb[3], const double meridian[3], int32_t integrate)
 {
     if (s->overflow) return;
     const double *axis = meridian;
@@ -1569,7 +1676,9 @@ static void aim_ray_turn_probe(aim_ray_scan *s, double a, double b, const double
         va = aim_transverse_projection(ga, ga);
         if (aim_transverse_projection(gb, ga) >= 0.0) return;
     }
-    while (b - a > aim_ray_bracket_width(a)) {
+    const double stop_w = (s->strict_channels && !integrate)
+        ? (2e-3 * (1.0 + a)) : aim_ray_bracket_width(a);
+    while (b - a > stop_w) {
         double m = 0.5 * (a + b), gm[3];
         aim_ray_transverse_gradient(s, m, gm);
         if (va * aim_transverse_projection(axis, gm) > 0.0) a = m;
@@ -1578,7 +1687,7 @@ static void aim_ray_turn_probe(aim_ray_scan *s, double a, double b, const double
     aim_ray_insert(s, aim_ray_probe(s, 0.5 * (a + b), AIM_BOUNDARY_TOL));
 }
 
-static void aim_ray_turns(aim_ray_scan *s, const aim_probe *scan, int n)
+static void aim_ray_turns(aim_ray_scan *s, const aim_probe *scan, int n, int32_t integrate)
 {
     if (s->fd->n_attr < 2) return;
     double ga[3], gm[3], gb[3], meridian[3];
@@ -1591,8 +1700,8 @@ static void aim_ray_turns(aim_ray_scan *s, const aim_probe *scan, int n)
         if (s->strict_channels || fmax(fa, fmax(fm, fb)) * (b - a) > AIM_RAY_SHEET) {
             /* Two reversals within one coarse interval can give its ends the
              * same transverse direction. Test each half of the interval. */
-            aim_ray_turn_probe(s, a, m, ga, gm, meridian);
-            aim_ray_turn_probe(s, m, b, gm, gb, meridian);
+            aim_ray_turn_probe(s, a, m, ga, gm, meridian, integrate);
+            aim_ray_turn_probe(s, m, b, gm, gb, meridian, integrate);
         }
         fa = fb;
         memcpy(ga, gb, sizeof(ga));
@@ -1609,8 +1718,13 @@ static double aim_ray_step(const aim_basin_field *fd, const double dir[3], doubl
         double rb = r * u;
         coarsest = (rb < 8.0 ? 0.3 : 0.3 * rb) / u;
     }
-    if (r < 8.0) return 0.3 < coarsest ? 0.3 : coarsest;
-    double h = 0.3 * r < coarsest ? 0.3 * r : coarsest;
+    const double u_small = u < 1.0 ? u : 1.0;
+    const double reach = aim_basin_reach(fd);
+    const double r_mol = fmax(2.4 / u_small, reach + 1.2 / u_small);
+    if (r < r_mol) return 0.3 < coarsest ? 0.3 : coarsest;
+    double h = 0.3 + 0.50 * (r - r_mol);
+    if (0.40 * r < h) h = 0.40 * r;
+    if (coarsest < h) h = coarsest;
     for (int32_t k = 0; k < fd->n_attr + fd->n_center; ++k) {
         const double *c = k < fd->n_attr ? &fd->attr_xyz[3 * k] : &fd->center_xyz[3 * (k - fd->n_attr)];
         double far2 = 0.0, near2 = 0.0;
@@ -1619,7 +1733,7 @@ static double aim_ray_step(const aim_basin_field *fd, const double dir[3], doubl
             far2 += du * du;
             near2 += v * v;
         }
-        if (far2 > 36.0) {
+        if (far2 > 1e-8) {
             double hc = 0.3 * sqrt(near2);
             if (hc < 0.3) hc = 0.3;
             if (hc < h) h = hc;
@@ -1777,7 +1891,7 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
     }
     memcpy(scan, s->p, (size_t)n_scan * sizeof(aim_probe));
     s->probe_stage = AIM_RAY_PROBE_SEARCH;
-    aim_ray_turns(s, scan, n_scan);
+    aim_ray_turns(s, scan, n_scan, integrate);
     for (int i = 1; i + 1 < n_scan && !s->overflow; ++i) {
         const aim_probe *a = &scan[i - 1], *m = &scan[i], *b = &scan[i + 1];
         if (a->owner == m->owner && b->owner == m->owner && m->g < AIM_RAY_DIP && m->g <= a->g && m->g < b->g) {
@@ -1785,13 +1899,11 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
         }
     }
     free(scan);
-    /* All-owner signature-only rays place angular surface breaks but contribute no volume. Their exact coarse scan
-     * and observed crossing settlement remain; integrated rays retain strict complementary probes. Actual radial
-     * quadrature nodes classify their owner independently, and nested angular value comparisons control contribution
-     * errors. The scout signature is not accepted as a basin coverage certificate. */
-    if (strict_channels && all_owner_channels && !integrate) aim_ray_settle(s, theta, hint);
+    /* Signature-only scout rays place angular surface breaks and contribute no volume; integrated rays
+     * retain strict complementary pocket probes. */
+    if (strict_channels && !integrate) aim_ray_settle(s, theta, hint, 0);
     else if (strict_channels) aim_ray_settle_complements(s, theta, hint);
-    else aim_ray_settle(s, theta, hint);
+    else aim_ray_settle(s, theta, hint, integrate);
     int nc = 0, ov = s->overflow;
     const int probe_list_overflow = s->overflow;
     int crossing_limit = 0, segment_limit = 0;
@@ -1890,6 +2002,7 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
 typedef struct aim_rpanel {
     double  a, b;
     double  r0;       /* offset of the unbounded map */
+    double  sc;       /* scale of the unbounded map (0 -> max(2, r0)) */
     int32_t kind;     /* 0: variable ln r, 1: r, 2: unbounded */
     int32_t depth;
 } aim_rpanel;
@@ -2053,6 +2166,29 @@ static void aim_basin_channel_unfold(aim_ray_accum *total, const aim_basin_chann
     }
 }
 
+static void aim_basin_scalar_unfold(aim_ray_accum *total, const aim_basin_field *fd)
+{
+    const int32_t fold = fd->phi_fold > 1 ? fd->phi_fold : 1;
+    if (fold <= 1) return;
+    double dip[3] = {total->dip[0], total->dip[1], total->dip[2]};
+    for (int i = 0; i < 3; ++i) {
+        double projected = 0.0;
+        for (int j = 0; j < 3; ++j) projected += fd->dipole_projector[3 * i + j] * dip[j];
+        total->dip[i] = (double)fold * projected;
+    }
+    total->N *= fold;
+    total->vol *= fold;
+    total->G *= fold;
+    total->K *= fold;
+    total->V_BIE *= fold;
+    total->err_N *= fold;
+    total->err_L *= fold;
+    total->err_V *= fold;
+    total->angular_error_N *= fold;
+    total->theta_error_N *= fold;
+    total->phi_error_N *= fold;
+}
+
 /* adds the integrals over [r0, r1] of one ray to tot (r1 < 0: to infinity) */
 static void aim_ray_radial(const aim_basin_field *fd, const aim_ray_tol *tol, const double *dir, double r0, double r1,
                              double *scratch, aim_ray_accum *tot)
@@ -2067,7 +2203,7 @@ static void aim_ray_radial(const aim_basin_field *fd, const aim_ray_tol *tol, co
     for (int i = 0; i < 9 && lo < r_end; ++i) {
         double hi = brk[i] > r_end ? r_end : brk[i];
         if (hi > lo) {
-            aim_rpanel p = {lo, hi, 0.0, 1, 0};
+            aim_rpanel p = {lo, hi, 0.0, 0.0, 1, 0};
             if (i < 5) { p.a = log(lo); p.b = log(hi); p.kind = 0; }
             stack[n0++] = p;
             lo = hi;
@@ -2075,10 +2211,10 @@ static void aim_ray_radial(const aim_basin_field *fd, const aim_ray_tol *tol, co
     }
     if (lo < r_end) {
         if (r1 < 0.0) {
-            aim_rpanel p = {0.0, 1.0, lo, 2, 0};
+            aim_rpanel p = {0.0, 1.0, lo, 0.0, 2, 0};
             stack[n0++] = p;
         } else {
-            aim_rpanel p = {log(lo), log(r_end), 0.0, 0, 0};
+            aim_rpanel p = {log(lo), log(r_end), 0.0, 0.0, 0, 0};
             stack[n0++] = p;
         }
     }
@@ -2123,71 +2259,342 @@ static void aim_ray_radial(const aim_basin_field *fd, const aim_ray_tol *tol, co
     if (work != work_stack) free(work);
 }
 
+static void aim_ray_panel_rv(const aim_rpanel *pn, double v, double *rv_out, double *drdv_out)
+{
+    if (pn->kind == 0) {
+        const double rv = exp(v);
+        *rv_out = rv;
+        *drdv_out = rv;
+    } else if (pn->kind == 1) {
+        *rv_out = v;
+        *drdv_out = 1.0;
+    } else {
+        const double om = 1.0 - v;
+        const double sc = pn->sc > 0.0 ? pn->sc : (pn->r0 > 2.0 ? pn->r0 : 2.0);
+        *rv_out = pn->r0 + sc * v / om;
+        *drdv_out = sc / (om * om);
+    }
+}
+
+static double aim_ray_tail_scale(const aim_basin_field *fd, const double dir[3], double r0)
+{
+    const double unit = aim_unit(fd);
+    double r_box = DBL_MAX;
+    for (int q = 0; q < 3; ++q) {
+        const double ad = fabs(dir[q]);
+        if (ad <= 1e-18) continue;
+        const double avail = (AIM_COORD_MAX - fabs(unit * fd->origin[q])) / unit;
+        if (!(avail > 0.0) || !isfinite(avail)) return 0.0;
+        const double rq = avail / ad;
+        if (rq < r_box) r_box = rq;
+    }
+    const double r_safe = 0.95 * r_box;
+    const double sc_cap = (r_safe > r0) ? ((r_safe - r0) / 234.0) : 0.0;
+    const double sc_def = r0 > 2.0 ? r0 : 2.0;
+    return sc_def < sc_cap ? sc_def : sc_cap;
+}
+
+static int aim_ray_split_rpanel(
+    const aim_basin_field *fd, const double dir[3], const aim_rpanel *p,
+    double v_cut, int32_t next_depth, aim_rpanel *left_out, aim_rpanel *right_out)
+{
+    static const double xk_outer = 0.991455371120812639206854697526329;
+    if (p->kind == 2 && p->b == 1.0) {
+        double r_lo = p->r0, dr_lo = 0.0, r_cut = 0.0, dr_cut = 0.0;
+        if (p->a > 0.0) aim_ray_panel_rv(p, p->a, &r_lo, &dr_lo);
+        aim_ray_panel_rv(p, v_cut, &r_cut, &dr_cut);
+        if (!(r_lo > 0.0) || !isfinite(r_lo) || !isfinite(r_cut) ||
+            !(r_cut > r_lo * (1.0 + 1e-12))) return 0;
+        const double sc_right = aim_ray_tail_scale(fd, dir, r_cut);
+        if (!(sc_right > 1e-9 * fmax(1.0, r_cut))) return 0;
+        const aim_rpanel right = {0.0, 1.0, r_cut, sc_right, 2, next_depth};
+        const double vm = 0.5 * (right.a + right.b) + 0.5 * (right.b - right.a) * xk_outer;
+        double rv_max = 0.0, dr_max = 0.0;
+        aim_ray_panel_rv(&right, vm, &rv_max, &dr_max);
+        if (!isfinite(rv_max) || !(rv_max >= 0.0)) return 0;
+        const double pt[3] = {
+            fd->origin[0] + rv_max * dir[0],
+            fd->origin[1] + rv_max * dir[1],
+            fd->origin[2] + rv_max * dir[2]
+        };
+        if (!aim_basin_physical_coords_ok(fd, pt)) return 0;
+        const aim_rpanel left = {log(r_lo), log(r_cut), 0.0, 0.0, 0, next_depth};
+        *left_out = left;
+        *right_out = right;
+        return 1;
+    }
+    aim_rpanel left = *p, right = *p;
+    left.b = v_cut;
+    right.a = v_cut;
+    left.depth = right.depth = next_depth;
+    if (p->kind == 2) {
+        const double vm = 0.5 * (right.a + right.b) + 0.5 * (right.b - right.a) * xk_outer;
+        double rv_max = 0.0, dr_max = 0.0;
+        aim_ray_panel_rv(&right, vm, &rv_max, &dr_max);
+        if (!isfinite(rv_max) || !(rv_max >= 0.0)) return 0;
+        const double pt[3] = {
+            fd->origin[0] + rv_max * dir[0],
+            fd->origin[1] + rv_max * dir[1],
+            fd->origin[2] + rv_max * dir[2]
+        };
+        if (!aim_basin_physical_coords_ok(fd, pt)) return 0;
+    }
+    *left_out = left;
+    *right_out = right;
+    return 1;
+}
+
 /* Vector fields use exact point ownership at every radial node. A verified stationary saddle has no volume owner; an
  * ascent that terminates anywhere else without a capture is counted unresolved and contributes no fabricated value. */
 static void aim_ray_channel_panel(const aim_basin_field *fd, void *workspace, const double *dir,
-                                   const aim_rpanel *pn, double *scratch, aim_ray_accum *k_out,
-                                   double *dN, double d_channel[AIM_BASIN_MAX_CHANNELS])
+                                   const aim_rpanel *pn, double cert_lo, double cert_hi,
+                                   double *scratch, int allow_early_owner_cut, int *early_owner_cut_out,
+                                   aim_ray_accum *k_out,
+                                   double *dN, double d_channel[AIM_BASIN_MAX_CHANNELS],
+                                   int *has_owner_change_out, double *chg_v_lo_out,
+                                   int32_t *chg_owner_lo_out, double *chg_v_hi_out,
+                                   int32_t *chg_owner_hi_out)
 {
     const int32_t n_channels = fd->channels->n_channels;
     aim_ray_accum acc;
     double gN = 0.0, g_channel[AIM_BASIN_MAX_CHANNELS] = {0.0};
-    memset(&acc, 0, sizeof(acc));
-    acc.n_channels = n_channels;
     const double mid = 0.5 * (pn->a + pn->b), half = 0.5 * (pn->b - pn->a);
     const double volume_floor = 0.001 * aim_unit(fd) * aim_unit(fd) * aim_unit(fd);
+    memset(&acc, 0, sizeof(acc));
+    acc.n_channels = n_channels;
+    if (early_owner_cut_out) *early_owner_cut_out = 0;
+    if (has_owner_change_out) *has_owner_change_out = 0;
+
+    double wk_arr[15], wg_arr[15], v_arr[15], rv_arr[15], drdv_arr[15], jac_arr[15], pt_arr[15][3];
+    uint8_t node_ok[15], node_done[15], node_resolved[15], node_boundary[15], node_missing[15];
+    int32_t node_owner[15];
+    memset(node_ok, 0, sizeof(node_ok));
+    memset(node_done, 0, sizeof(node_done));
+    memset(node_resolved, 0, sizeof(node_resolved));
+    memset(node_boundary, 0, sizeof(node_boundary));
+    memset(node_missing, 0, sizeof(node_missing));
     for (int i = 0; i < 15; ++i) {
         double x, wk, wg;
         aim_quad_g7k15_node(i, &x, &wk, &wg);
         const double v = mid + half * x;
         double rv, drdv;
-        if (pn->kind == 0) {
-            rv = exp(v);
-            drdv = rv;
-        } else if (pn->kind == 1) {
-            rv = v;
-            drdv = 1.0;
-        } else {
-            const double om = 1.0 - v;
-            const double sc = 2.0;
-            rv = pn->r0 + sc * v / om;
-            drdv = sc / (om * om);
-        }
-        double pt[3] = {0.0, 0.0, 0.0};
+        aim_ray_panel_rv(pn, v, &rv, &drdv);
+        wk_arr[i] = wk;
+        wg_arr[i] = wg;
+        v_arr[i] = v;
+        rv_arr[i] = rv;
+        drdv_arr[i] = drdv;
+        node_owner[i] = -1;
+        jac_arr[i] = 0.0;
         if (!isfinite(rv) || !(rv >= 0.0)) {
             ++acc.n_unresolved_nodes;
             ++acc.n_coordinate_limit_nodes;
             ++acc.n_coordinate_limit_events;
             continue;
         }
-        int point_ok = 1;
-        for (int q = 0; q < 3; ++q) {
-            pt[q] = fd->origin[q] + rv * dir[q];
-        }
-        if (!aim_basin_physical_coords_ok(fd, pt)) point_ok = 0;
-        if (!point_ok) {
+        for (int q = 0; q < 3; ++q) pt_arr[i][q] = fd->origin[q] + rv * dir[q];
+        if (!aim_basin_physical_coords_ok(fd, pt_arr[i])) {
             ++acc.n_unresolved_nodes;
             ++acc.n_coordinate_limit_nodes;
             ++acc.n_coordinate_limit_events;
             continue;
         }
-        int resolved = 0, boundary = 0, missing_topology = 0;
-        ++acc.work.n_radial_owner_calls;
-        const int32_t owner = aim_basin_owner_channels(fd, pt, AIM_BOUNDARY_TOL, scratch, NULL,
-                                                        &resolved, &boundary, &missing_topology);
-        if (missing_topology) ++acc.n_unlisted_max_nodes;
-        if (!resolved) {
+        node_ok[i] = 1u;
+    }
+
+    /* Pass 1: classify ownership at every radial node before evaluating any field sample. */
+    if (!fd->channels->sample_owner && pn->kind == 2) {
+        int anchors_uniform = 1;
+        int have_anchor = 0;
+        int anchor_target = 0;
+        for (int i = 0; i < 15; ++i) {
+            if (!node_ok[i]) continue;
+            if (cert_lo < cert_hi && rv_arr[i] >= cert_lo && rv_arr[i] <= cert_hi) {
+                node_owner[i] = fd->target;
+                node_resolved[i] = 1u;
+                node_boundary[i] = 0u;
+                node_missing[i] = 0u;
+                node_done[i] = 1u;
+                have_anchor = 1;
+                anchor_target = 1;
+            }
+        }
+        int first_u = -1, last_u = -1;
+        for (int i = 0; i < 15; ++i) {
+            if (!node_ok[i]) {
+                anchors_uniform = 0;
+                continue;
+            }
+            if (node_done[i]) continue;
+            if (first_u < 0) first_u = i;
+            last_u = i;
+        }
+        int anchor_idx[2];
+        int n_anchor = 0;
+        if (first_u >= 0) anchor_idx[n_anchor++] = first_u;
+        if (last_u >= 0 && last_u != first_u) anchor_idx[n_anchor++] = last_u;
+        for (int a = 0; a < n_anchor; ++a) {
+            const int idx = anchor_idx[a];
+            int r = 0, b = 0, m = 0;
+            ++acc.work.n_radial_owner_calls;
+            const int32_t o = aim_basin_owner_channels(fd, pt_arr[idx], AIM_BOUNDARY_TOL, scratch, NULL,
+                                                       &r, &b, &m);
+            node_owner[idx] = o;
+            node_resolved[idx] = (uint8_t)(r != 0);
+            node_boundary[idx] = (uint8_t)(b != 0);
+            node_missing[idx] = (uint8_t)(m != 0);
+            node_done[idx] = 1u;
+            if (!r || b || m) {
+                anchors_uniform = 0;
+            } else {
+                const int t = (o == fd->target);
+                if (!have_anchor) {
+                    have_anchor = 1;
+                    anchor_target = t;
+                } else if (t != anchor_target) {
+                    anchors_uniform = 0;
+                }
+            }
+        }
+        if (allow_early_owner_cut && !anchors_uniform && has_owner_change_out &&
+            acc.n_coordinate_limit_nodes == 0 && acc.n_unresolved_nodes == 0) {
+            int done_ok = 1;
+            int prev_idx = -1;
+            int best_lo = -1, best_hi = -1;
+            for (int i = 0; i < 15; ++i) {
+                if (!node_ok[i] || !node_done[i]) continue;
+                if (!node_resolved[i] || node_boundary[i] || node_missing[i]) {
+                    done_ok = 0;
+                    break;
+                }
+                if (prev_idx >= 0 &&
+                    ((node_owner[i] == fd->target) != (node_owner[prev_idx] == fd->target))) {
+                    if (best_lo < 0 || (i - prev_idx) < (best_hi - best_lo)) {
+                        best_lo = prev_idx;
+                        best_hi = i;
+                    }
+                }
+                prev_idx = i;
+            }
+            if (done_ok && best_lo >= 0) {
+                *has_owner_change_out = 1;
+                *chg_v_lo_out = v_arr[best_lo];
+                *chg_owner_lo_out = node_owner[best_lo];
+                *chg_v_hi_out = v_arr[best_hi];
+                *chg_owner_hi_out = node_owner[best_hi];
+                if (early_owner_cut_out) *early_owner_cut_out = 1;
+                acc.n_points = 0;
+                *dN = 0.0;
+                memset(d_channel, 0, sizeof(double) * (size_t)n_channels);
+                *k_out = acc;
+                return;
+            }
+        }
+        const double tail_tol = (pn->kind == 2 && pn->r0 >= fmax(16.0, 4.0 * aim_basin_reach(fd)))
+            ? AIM_PROBE_TOL : AIM_BRACKET_TOL;
+        for (int i = 0; i < 15; ++i) {
+            if (!node_ok[i] || node_done[i]) continue;
+            if (anchors_uniform && have_anchor) {
+                ++acc.work.n_radial_owner_calls;
+                const int32_t fast_owner = aim_basin_owner_fast(fd, pt_arr[i], tail_tol, scratch);
+                if (fast_owner >= 0 && ((fast_owner == fd->target) == anchor_target)) {
+                    node_owner[i] = fast_owner;
+                    node_resolved[i] = 1u;
+                    node_boundary[i] = 0u;
+                    node_missing[i] = 0u;
+                    node_done[i] = 1u;
+                    continue;
+                }
+            }
+            int r = 0, b = 0, m = 0;
+            ++acc.work.n_radial_owner_calls;
+            const int32_t o = aim_basin_owner_channels(fd, pt_arr[i], AIM_BOUNDARY_TOL, scratch, NULL,
+                                                       &r, &b, &m);
+            node_owner[i] = o;
+            node_resolved[i] = (uint8_t)(r != 0);
+            node_boundary[i] = (uint8_t)(b != 0);
+            node_missing[i] = (uint8_t)(m != 0);
+            node_done[i] = 1u;
+        }
+    } else {
+        for (int i = 0; i < 15; ++i) {
+            if (!node_ok[i]) continue;
+            if (!fd->channels->sample_owner && pn->kind != 2 &&
+                cert_lo < cert_hi && rv_arr[i] >= cert_lo && rv_arr[i] <= cert_hi) {
+                node_owner[i] = fd->target;
+                node_resolved[i] = 1u;
+                node_boundary[i] = 0u;
+                node_missing[i] = 0u;
+            } else {
+                int r = 0, b = 0, m = 0;
+                ++acc.work.n_radial_owner_calls;
+                const int32_t o = aim_basin_owner_channels(fd, pt_arr[i], AIM_BOUNDARY_TOL, scratch, NULL,
+                                                           &r, &b, &m);
+                node_owner[i] = o;
+                node_resolved[i] = (uint8_t)(r != 0);
+                node_boundary[i] = (uint8_t)(b != 0);
+                node_missing[i] = (uint8_t)(m != 0);
+            }
+            node_done[i] = 1u;
+        }
+    }
+
+    int prev_have = 0;
+    double prev_v = 0.0;
+    int32_t prev_owner = -1;
+    for (int i = 0; i < 15; ++i) {
+        if (!node_ok[i]) continue;
+        if (node_missing[i]) ++acc.n_unlisted_max_nodes;
+        if (!node_resolved[i]) {
             ++acc.work.n_radial_owner_failures;
             ++acc.n_unresolved_nodes;
             continue;
         }
-        const double jac = half * drdv * rv * rv;
+        const double jac = half * drdv_arr[i] * rv_arr[i] * rv_arr[i];
         if (!(jac >= 0.0) || !isfinite(jac)) {
             ++acc.n_unresolved_nodes;
+            node_ok[i] = 0u;
             continue;
         }
+        jac_arr[i] = jac;
+        if (node_boundary[i]) continue;
+        const int32_t owner = node_owner[i];
+        const int same_class = fd->channels->sample_owner
+            ? (owner == prev_owner)
+            : ((owner == fd->target) == (prev_owner == fd->target));
+        if (prev_have && !same_class && has_owner_change_out && !*has_owner_change_out) {
+            *has_owner_change_out = 1;
+            *chg_v_lo_out = prev_v;
+            *chg_owner_lo_out = prev_owner;
+            *chg_v_hi_out = v_arr[i];
+            *chg_owner_hi_out = owner;
+        }
+        prev_have = 1;
+        prev_v = v_arr[i];
+        prev_owner = owner;
+    }
+
+    if (allow_early_owner_cut && has_owner_change_out && *has_owner_change_out &&
+        acc.n_coordinate_limit_nodes == 0 && acc.n_unresolved_nodes == 0) {
+        if (early_owner_cut_out) *early_owner_cut_out = 1;
+        acc.n_points = 0;
+        *dN = 0.0;
+        memset(d_channel, 0, sizeof(double) * (size_t)n_channels);
+        *k_out = acc;
+        return;
+    }
+
+    /* Pass 2: accumulate field samples in exact node order. */
+    for (int i = 0; i < 15; ++i) {
+        if (!node_ok[i] || !node_resolved[i]) continue;
+        const double jac = jac_arr[i];
+        const double wk = wk_arr[i];
+        const double wg = wg_arr[i];
+        const double rv = rv_arr[i];
+        const double *pt = pt_arr[i];
+        const int32_t owner = node_owner[i];
         double values[AIM_BASIN_MAX_CHANNELS] = {0.0}, rho = NAN;
-        if (boundary) {
+        if (node_boundary[i]) {
             const int32_t sample_status = fd->channels->sample_owner
                 ? fd->channels->sample_owner(fd->channels->shared, workspace, owner, pt, values, &rho)
                 : fd->channels->sample(fd->channels->shared, workspace, pt, values, &rho);
@@ -2226,6 +2633,196 @@ static void aim_ray_channel_panel(const aim_basin_field *fd, void *workspace, co
     *k_out = acc;
 }
 
+static int aim_ray_bisect_panel_owner_change(
+    const aim_basin_field *fd, const double *dir, const aim_rpanel *pn,
+    double v_lo, int32_t owner_lo, double v_hi, int32_t owner_hi,
+    double *scratch, aim_ray_work *work, double *v_cut_out)
+{
+    (void)owner_hi;
+    int hit_boundary = 0;
+    double v_cut = 0.0;
+    {
+        double a = v_lo, b = v_hi;
+        if (fd->guide) {
+            double ga = a, gb = b;
+            int g_ok = 1;
+            for (int step = 0; step < 24; ++step) {
+                const double tol_v = (pn->kind == 2)
+                    ? (1e-8 * fmax(1e-12, 1.0 - ga))
+                    : (1e-8 * (1.0 + fabs(ga)));
+                if (gb - ga <= 16.0 * tol_v) break;
+                const double vm = 0.5 * (ga + gb);
+                double rv, drdv;
+                aim_ray_panel_rv(pn, vm, &rv, &drdv);
+                if (!isfinite(rv) || !(rv >= 0.0)) { g_ok = 0; break; }
+                double pt[3];
+                for (int q = 0; q < 3; ++q) pt[q] = fd->origin[q] + rv * dir[q];
+                if (!aim_basin_physical_coords_ok(fd, pt)) { g_ok = 0; break; }
+                const int32_t og = aim_basin_owner_fast(fd->guide, pt, AIM_BRACKET_TOL, scratch);
+                if (og < 0) { g_ok = 0; break; }
+                const int same_g = fd->channels->sample_owner
+                    ? (og == owner_lo)
+                    : ((og == fd->target) == (owner_lo == fd->target));
+                if (same_g) ga = vm;
+                else gb = vm;
+            }
+            if (g_ok && 8.0 * (gb - ga) <= (b - a)) {
+                double ra, dra, rb, drb, pta[3], ptb[3];
+                aim_ray_panel_rv(pn, ga, &ra, &dra);
+                aim_ray_panel_rv(pn, gb, &rb, &drb);
+                if (isfinite(ra) && ra >= 0.0 && isfinite(rb) && rb >= 0.0) {
+                    for (int q = 0; q < 3; ++q) {
+                        pta[q] = fd->origin[q] + ra * dir[q];
+                        ptb[q] = fd->origin[q] + rb * dir[q];
+                    }
+                    if (aim_basin_physical_coords_ok(fd, pta) && aim_basin_physical_coords_ok(fd, ptb)) {
+                        int r_a = 0, b_a = 0, m_a = 0, r_b = 0, b_b = 0, m_b = 0;
+                        int32_t oa = owner_lo, ob = owner_hi;
+                        if (ga == v_lo) { r_a = 1; }
+                        else {
+                            ++work->n_radial_owner_calls;
+                            oa = aim_basin_owner_channels(fd, pta, AIM_BOUNDARY_TOL, scratch, NULL,
+                                                          &r_a, &b_a, &m_a);
+                            if (!r_a) ++work->n_radial_owner_failures;
+                        }
+                        if (r_a && !b_a && !m_a) {
+                            if (gb == v_hi) { r_b = 1; }
+                            else {
+                                ++work->n_radial_owner_calls;
+                                ob = aim_basin_owner_channels(fd, ptb, AIM_BOUNDARY_TOL, scratch, NULL,
+                                                              &r_b, &b_b, &m_b);
+                                if (!r_b) ++work->n_radial_owner_failures;
+                            }
+                        }
+                        if (r_a && !b_a && !m_a && r_b && !b_b && !m_b) {
+                            const int a_same = fd->channels->sample_owner
+                                ? (oa == owner_lo) : ((oa == fd->target) == (owner_lo == fd->target));
+                            const int b_same = fd->channels->sample_owner
+                                ? (ob == owner_lo) : ((ob == fd->target) == (owner_lo == fd->target));
+                            if (a_same && !b_same) {
+                                a = ga;
+                                b = gb;
+                                v_lo = ga;
+                                v_hi = gb;
+                                owner_hi = ob;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (int step = 0; step < 32; ++step) {
+            const double tol_v = (pn->kind == 2)
+                ? (1e-8 * fmax(1e-12, 1.0 - a))
+                : (1e-8 * (1.0 + fabs(a)));
+            if (b - a <= tol_v) break;
+            const double vm = 0.5 * (a + b);
+            double rv, drdv;
+            aim_ray_panel_rv(pn, vm, &rv, &drdv);
+            if (!isfinite(rv) || !(rv >= 0.0)) break;
+            double pt[3];
+            for (int q = 0; q < 3; ++q) pt[q] = fd->origin[q] + rv * dir[q];
+            if (!aim_basin_physical_coords_ok(fd, pt)) break;
+            const int32_t om_fast = aim_basin_owner_fast(
+                fd, pt, (b - a > 64.0 * tol_v) ? AIM_BRACKET_TOL : AIM_BOUNDARY_TOL, scratch);
+            if (om_fast < 0) break;
+            const int same_fast = fd->channels->sample_owner
+                ? (om_fast == owner_lo)
+                : ((om_fast == fd->target) == (owner_lo == fd->target));
+            if (same_fast) a = vm;
+            else b = vm;
+        }
+        if (8.0 * (b - a) <= (v_hi - v_lo)) {
+            int a_ok = (a == v_lo), b_ok = (b == v_hi);
+            int32_t oa = owner_lo, ob = owner_hi;
+            if (!a_ok) {
+                double rv, drdv, pt[3];
+                aim_ray_panel_rv(pn, a, &rv, &drdv);
+                if (isfinite(rv) && rv >= 0.0) {
+                    for (int q = 0; q < 3; ++q) pt[q] = fd->origin[q] + rv * dir[q];
+                    if (aim_basin_physical_coords_ok(fd, pt)) {
+                        int resolved = 0, boundary = 0, missing_topology = 0;
+                        ++work->n_radial_owner_calls;
+                        oa = aim_basin_owner_channels(fd, pt, AIM_BOUNDARY_TOL, scratch, NULL,
+                                                      &resolved, &boundary, &missing_topology);
+                        if (!resolved) ++work->n_radial_owner_failures;
+                        else if (missing_topology) return 0;
+                        else if (boundary) { v_cut = a; hit_boundary = 1; }
+                        else a_ok = 1;
+                    }
+                }
+            }
+            if (!hit_boundary && !b_ok) {
+                double rv, drdv, pt[3];
+                aim_ray_panel_rv(pn, b, &rv, &drdv);
+                if (isfinite(rv) && rv >= 0.0) {
+                    for (int q = 0; q < 3; ++q) pt[q] = fd->origin[q] + rv * dir[q];
+                    if (aim_basin_physical_coords_ok(fd, pt)) {
+                        int resolved = 0, boundary = 0, missing_topology = 0;
+                        ++work->n_radial_owner_calls;
+                        ob = aim_basin_owner_channels(fd, pt, AIM_BOUNDARY_TOL, scratch, NULL,
+                                                      &resolved, &boundary, &missing_topology);
+                        if (!resolved) ++work->n_radial_owner_failures;
+                        else if (missing_topology) return 0;
+                        else if (boundary) { v_cut = b; hit_boundary = 1; }
+                        else b_ok = 1;
+                    }
+                }
+            }
+            if (!hit_boundary && a_ok && b_ok) {
+                const int a_same = fd->channels->sample_owner
+                    ? (oa == owner_lo) : ((oa == fd->target) == (owner_lo == fd->target));
+                const int b_same = fd->channels->sample_owner
+                    ? (ob == owner_lo) : ((ob == fd->target) == (owner_lo == fd->target));
+                if (a_same && !b_same) {
+                    v_lo = a;
+                    v_hi = b;
+                    owner_hi = ob;
+                }
+            }
+        }
+    }
+    for (int step = 0; !hit_boundary && step < 36; ++step) {
+        const double tol_v = (pn->kind == 2)
+            ? (1e-8 * fmax(1e-12, 1.0 - v_lo))
+            : (1e-8 * (1.0 + fabs(v_lo)));
+        if (v_hi - v_lo <= tol_v) break;
+        const double vm = 0.5 * (v_lo + v_hi);
+        double rv, drdv;
+        aim_ray_panel_rv(pn, vm, &rv, &drdv);
+        if (!isfinite(rv) || !(rv >= 0.0)) return 0;
+        double pt[3];
+        for (int q = 0; q < 3; ++q) pt[q] = fd->origin[q] + rv * dir[q];
+        if (!aim_basin_physical_coords_ok(fd, pt)) return 0;
+        int resolved = 0, boundary = 0, missing_topology = 0;
+        ++work->n_radial_owner_calls;
+        const int32_t om = aim_basin_owner_channels(fd, pt, AIM_BOUNDARY_TOL, scratch, NULL,
+                                                    &resolved, &boundary, &missing_topology);
+        if (!resolved) {
+            ++work->n_radial_owner_failures;
+            return 0;
+        }
+        if (missing_topology) return 0;
+        if (boundary) {
+            v_cut = vm;
+            hit_boundary = 1;
+            break;
+        }
+        if (fd->channels->sample_owner) {
+            if (om == owner_lo) v_lo = vm;
+            else { v_hi = vm; owner_hi = om; }
+        } else {
+            if ((om == fd->target) == (owner_lo == fd->target)) v_lo = vm;
+            else v_hi = vm;
+        }
+    }
+    if (!hit_boundary) v_cut = 0.5 * (v_lo + v_hi);
+    const double span = pn->b - pn->a;
+    if (!(span > 0.0) || !(v_cut > pn->a + 1e-13 * span && v_cut < pn->b - 1e-13 * span)) return 0;
+    *v_cut_out = v_cut;
+    return 1;
+}
+
 /* Adds [r0,r1], or the compactified [r0,infinity) tail when r1 is negative. Every 15-point panel node is classified;
  * no density threshold or last-owner extrapolation limits the vector field. */
 static void aim_basin_channel_panel_progress(
@@ -2242,69 +2839,139 @@ static void aim_basin_channel_panel_progress(
 }
 
 static void aim_ray_radial_channels(const aim_basin_field *fd, const aim_ray_tol *tol, void *workspace,
-                                      const double *dir, double r0, double r1, double *scratch,
+                                      const double *dir, double r0, double r1,
+                                      double cert_lo, double cert_hi, double *scratch,
                                       aim_ray_accum *tot)
 {
     double Z = fd->origin_Z;
     if (!(Z > 1.0)) Z = 1.0;
     const double r_end = r1 < 0.0 ? 1e300 : r1;
-    aim_rpanel initial[16];
+    aim_rpanel initial[24];
     int n_initial = 0;
-    const double brk[9] = {1e-3 / Z, 1e-2 / Z, 0.1 / Z, 0.5 / Z, 2.0 / Z,
-                           8.0 / Z < 1.5 ? 8.0 / Z : 1.5, 1.5, 3.5, 7.0};
     double lo = r0 > AIM_RAY_RMIN ? r0 : AIM_RAY_RMIN;
-    for (int i = 0; i < 9 && lo < r_end; ++i) {
-        const double hi = brk[i] > r_end ? r_end : brk[i];
+    const double pbrk[6] = {0.03 / Z, 0.25 / Z, 1.2 / Z, 0.9, 3.2, 11.0};
+    if (fd->origin_zeta > 0.0 && isfinite(fd->origin_zeta)) {
+        const double r_nuc2 = 2.0 / sqrt(fd->origin_zeta);
+        if (r_nuc2 > lo && r_nuc2 < pbrk[0] && lo < r_end) {
+            const double hi0 = r_nuc2 > r_end ? r_end : r_nuc2;
+            if (hi0 > lo) {
+                const aim_rpanel p = {log(lo), log(hi0), 0.0, 0.0, 0, 0};
+                initial[n_initial++] = p;
+                lo = hi0;
+            }
+            if (lo < r_end && 64.0 * r_nuc2 < pbrk[0]) {
+                const double r_mid = sqrt(r_nuc2 * pbrk[0]);
+                const double hi1 = r_mid > r_end ? r_end : r_mid;
+                if (hi1 > lo) {
+                    const aim_rpanel p = {log(lo), log(hi1), 0.0, 0.0, 0, 0};
+                    initial[n_initial++] = p;
+                    lo = hi1;
+                }
+            }
+        }
+    }
+    for (int i = 0; i < 6 && lo < r_end; ++i) {
+        const double hi = pbrk[i] > r_end ? r_end : pbrk[i];
         if (hi > lo) {
-            aim_rpanel p = {lo, hi, 0.0, 1, 0};
-            if (i < 5) { p.a = log(lo); p.b = log(hi); p.kind = 0; }
+            aim_rpanel p = {lo, hi, 0.0, 0.0, 1, 0};
+            if (i != 4) { p.a = log(lo); p.b = log(hi); p.kind = 0; }
             initial[n_initial++] = p;
             lo = hi;
         }
     }
     if (lo < r_end) {
         if (r1 < 0.0) {
-            const aim_rpanel p = {0.0, 1.0, lo, 2, 0};
-            initial[n_initial++] = p;
+            const double sc_tail = aim_ray_tail_scale(fd, dir, lo);
+            if (sc_tail > 0.0) {
+                const aim_rpanel p = {0.0, 1.0, lo, sc_tail, 2, 0};
+                initial[n_initial++] = p;
+            }
         } else {
-            const aim_rpanel p = {log(lo), log(r_end), 0.0, 0, 0};
+            const aim_rpanel p = {log(lo), log(r_end), 0.0, 0.0, 0, 0};
             initial[n_initial++] = p;
         }
     }
     int32_t max_depth = fd->ray_max_depth > 0 ? fd->ray_max_depth : AIM_RAY_DEPTH;
     if (max_depth < 2) max_depth = 2;
     if (max_depth > 30) max_depth = 30;
-    /* Depth-first bisection retains at most max_depth + 1 pending panels. */
-    aim_rpanel work[32];
+    /* Depth-first bisection retains at most max_depth + 1 pending panels plus bounded owner cuts. */
+    aim_rpanel work[48];
     const double per = 1.0 / (4.0 * AIM_PI) / 8.0;
     const double share_N = tol->N * per;
     for (int ip = 0; ip < n_initial; ++ip) {
+        int32_t owner_cuts = 0;
+        const int32_t max_owner_cuts = 8;
         int sp = 0;
         work[sp++] = initial[ip];
         while (sp > 0) {
             aim_rpanel p = work[--sp];
             aim_ray_accum k;
             double dN, d_channel[AIM_BASIN_MAX_CHANNELS] = {0.0};
-            aim_ray_channel_panel(fd, workspace, dir, &p, scratch, &k, &dN, d_channel);
+            int has_owner_change = 0;
+            double chg_v_lo = 0.0, chg_v_hi = 0.0;
+            int32_t chg_owner_lo = -1, chg_owner_hi = -1;
+            const int allow_early_cut = (owner_cuts < max_owner_cuts && sp + 2 <= 48);
+            int early_owner_cut = 0;
+            aim_ray_channel_panel(fd, workspace, dir, &p, cert_lo, cert_hi, scratch,
+                                  allow_early_cut, &early_owner_cut, &k, &dN, d_channel,
+                                  &has_owner_change, &chg_v_lo, &chg_owner_lo, &chg_v_hi, &chg_owner_hi);
             const double scale = ldexp(1.0, -p.depth);
+            if (early_owner_cut) {
+                double v_cut = 0.0;
+                aim_rpanel left, right;
+                if (aim_ray_bisect_panel_owner_change(fd, dir, &p, chg_v_lo, chg_owner_lo,
+                                                      chg_v_hi, chg_owner_hi, scratch, &tot->work, &v_cut) &&
+                    aim_ray_split_rpanel(fd, dir, &p, v_cut, p.depth, &left, &right)) {
+                    if (fd->channels->panel_progress)
+                        aim_basin_channel_panel_progress(fd, workspace, p.depth, 0, dN, share_N * scale,
+                                                         d_channel, tol, per, scale);
+                    tot->n_points += k.n_points;
+                    aim_ray_work_add(&tot->work, &k.work);
+                    work[sp++] = right;
+                    work[sp++] = left;
+                    ++owner_cuts;
+                    continue;
+                }
+                aim_ray_channel_panel(fd, workspace, dir, &p, cert_lo, cert_hi, scratch,
+                                      0, NULL, &k, &dN, d_channel,
+                                      &has_owner_change, &chg_v_lo, &chg_owner_lo, &chg_v_hi, &chg_owner_hi);
+            }
             int good = k.n_unresolved_nodes == 0 && dN <= share_N * scale;
             for (int32_t ch = 0; ch < fd->channels->n_channels; ++ch)
                 if (d_channel[ch] > tol->channel_abs[ch] * per * scale) good = 0;
+            if (!good && k.n_coordinate_limit_nodes == 0 && k.n_unresolved_nodes == 0 &&
+                has_owner_change && owner_cuts < max_owner_cuts && sp + 2 <= 48) {
+                double v_cut = 0.0;
+                aim_rpanel left, right;
+                if (aim_ray_bisect_panel_owner_change(fd, dir, &p, chg_v_lo, chg_owner_lo,
+                                                      chg_v_hi, chg_owner_hi, scratch, &tot->work, &v_cut) &&
+                    aim_ray_split_rpanel(fd, dir, &p, v_cut, p.depth, &left, &right)) {
+                    if (fd->channels->panel_progress)
+                        aim_basin_channel_panel_progress(fd, workspace, p.depth, 0, dN, share_N * scale,
+                                                         d_channel, tol, per, scale);
+                    tot->n_points += k.n_points;
+                    aim_ray_work_add(&tot->work, &k.work);
+                    work[sp++] = right;
+                    work[sp++] = left;
+                    ++owner_cuts;
+                    continue;
+                }
+            }
             if (!good && k.n_coordinate_limit_nodes == 0 && p.depth < max_depth) {
-                if (fd->channels->panel_progress)
-                    aim_basin_channel_panel_progress(fd, workspace, p.depth, 0, dN, share_N * scale,
-                                                     d_channel, tol, per, scale);
-                tot->n_points += k.n_points;
-                /* The rejected estimate is discarded, but its exact ownership work still happened. Preserve only
-                 * the work counters here; aim_ray_accum_add below remains reserved for accepted physical values. */
-                aim_ray_work_add(&tot->work, &k.work);
+                aim_rpanel left, right;
                 const double mid = 0.5 * (p.a + p.b);
-                aim_rpanel right = p, left = p;
-                right.a = mid; left.b = mid;
-                right.depth = left.depth = p.depth + 1;
-                work[sp++] = right;
-                work[sp++] = left;
-                continue;
+                if (aim_ray_split_rpanel(fd, dir, &p, mid, p.depth + 1, &left, &right)) {
+                    if (fd->channels->panel_progress)
+                        aim_basin_channel_panel_progress(fd, workspace, p.depth, 0, dN, share_N * scale,
+                                                         d_channel, tol, per, scale);
+                    tot->n_points += k.n_points;
+                    /* The rejected estimate is discarded, but its exact ownership work still happened. Preserve only
+                     * the work counters here; aim_ray_accum_add below remains reserved for accepted physical values. */
+                    aim_ray_work_add(&tot->work, &k.work);
+                    work[sp++] = right;
+                    work[sp++] = left;
+                    continue;
+                }
             }
             if (fd->channels->panel_progress)
                 aim_basin_channel_panel_progress(fd, workspace, p.depth, good ? 1 : 2, dN, share_N * scale,
@@ -2364,7 +3031,7 @@ static void aim_ray_eval(const aim_basin_field *fd, const aim_ray_tol *tol, cons
                               &missing_topology, &coordinate_limit, &unresolved_causes,
                               &complement_checks, &complement_pockets, &out->a.work);
     for (int32_t stage = 0; stage < AIM_RAY_PROBE_STAGE_COUNT; ++stage) {
-        if (integrate) {
+        if (integrate == 1) {
             out->a.work.n_integrated_owner_probe_calls[stage] = out->a.work.n_owner_probe_calls[stage];
             out->a.work.n_integrated_owner_probe_failures[stage] = out->a.work.n_owner_probe_failures[stage];
         } else {
@@ -2396,14 +3063,21 @@ static void aim_ray_eval(const aim_basin_field *fd, const aim_ray_tol *tol, cons
         if (coordinate_limit) out->a.n_coordinate_limit_events = 1;
     }
     if (!out->unresolved && n_cross == 1) out->single_crossing = cross[0];
-    if (integrate && fd->channels) {
+    if (integrate == 1 && fd->channels) {
+        const int single_target_cert = !fd->channels->sample_owner && !out->unresolved;
         for (int k = 0; k < ns; ++k) {
-            aim_ray_radial_channels(fd, tol, channel_workspace, dir, seg[2 * k], seg[2 * k + 1], scratch, &out->a);
+            double cert_lo = 1.0, cert_hi = 0.0;
+            if (single_target_cert && seg[2 * k + 1] > seg[2 * k]) {
+                cert_lo = seg[2 * k] == 0.0 ? 0.0 : seg[2 * k] + 16.0 * aim_ray_bracket_width(seg[2 * k]);
+                cert_hi = seg[2 * k + 1] - 16.0 * aim_ray_bracket_width(seg[2 * k + 1]);
+            }
+            aim_ray_radial_channels(fd, tol, channel_workspace, dir, seg[2 * k], seg[2 * k + 1],
+                                    cert_lo, cert_hi, scratch, &out->a);
         }
         /* Every target gets its own compactified exterior. The last finite owner is never extended to infinity. */
-        aim_ray_radial_channels(fd, tol, channel_workspace, dir, r_far, -1.0, scratch, &out->a);
+        aim_ray_radial_channels(fd, tol, channel_workspace, dir, r_far, -1.0, 1.0, 0.0, scratch, &out->a);
     } else {
-        for (int k = 0; integrate && k < ns; ++k) {
+        for (int k = 0; integrate == 1 && k < ns; ++k) {
             aim_ray_radial(fd, tol, dir, seg[2 * k], seg[2 * k + 1], scratch, &out->a);
         }
     }
@@ -2559,10 +3233,10 @@ static void aim_line_ray(const aim_cub *c, aim_line *ln, double theta, int integ
     ln->hint[1] = ln->hint[0];
     ln->hint[0] = (aim_ray_hint){theta, out->single_crossing};
     ln->n_rays += 1;
-    if (integrate) ++ln->work.n_integrated_ray_calls;
+    if (integrate == 1) ++ln->work.n_integrated_ray_calls;
     else ++ln->work.n_signature_ray_calls;
     ln->n_unresolved += out->unresolved;
-    if (!integrate && out->unresolved) ++ln->n_unresolved_signature_rays;
+    if (integrate != 1 && out->unresolved) ++ln->n_unresolved_signature_rays;
     ln->n_unresolved_nodes += out->a.n_unresolved_nodes;
     ln->n_unresolved_probe_evaluations += out->unresolved;
     for (int32_t q = 0; q < AIM_RAY_CAUSE_COUNT; ++q)
@@ -2776,6 +3450,34 @@ static void aim_line_integrate(const aim_cub *c, aim_line *ln, double *scratch, 
             if (ni && brk[0] - p.a > 4.0 * AIM_BREAK_TOL && p.b - brk[0] > 4.0 * AIM_BREAK_TOL) {
                 m = brk[0];
                 at_change = 1;
+            } else if (c->n_channels > 0) {
+                double a_fine = p.ch_t[0], b_fine = p.ch_t[1];
+                uint64_t sa_fine = p.ch_sig;
+                aim_ray_out o_fine;
+                aim_line_ray(c, ln, b_fine, 2, scratch, channel_workspace, &o_fine);
+                uint64_t sb_fine = o_fine.sig;
+                if (sb_fine == sa_fine) {
+                    aim_line_ray(c, ln, a_fine, 2, scratch, channel_workspace, &o_fine);
+                    sa_fine = o_fine.sig;
+                }
+                if (sb_fine != sa_fine) {
+                    for (int it = 0; it < 32 && b_fine - a_fine > AIM_BREAK_TOL; ++it) {
+                        const double mid_fine = 0.5 * (a_fine + b_fine);
+                        aim_ray_out om;
+                        aim_line_ray(c, ln, mid_fine, 2, scratch, channel_workspace, &om);
+                        if (om.sig == sa_fine) a_fine = mid_fine;
+                        else b_fine = mid_fine;
+                    }
+                    double cand = b_fine;
+                    if (p.b - p.a > 8.0 * AIM_BREAK_TOL) {
+                        if (cand < p.a + 4.0 * AIM_BREAK_TOL) cand = p.a + 4.0 * AIM_BREAK_TOL;
+                        if (cand > p.b - 4.0 * AIM_BREAK_TOL) cand = p.b - 4.0 * AIM_BREAK_TOL;
+                    }
+                    if (cand - p.a > 4.0 * AIM_BREAK_TOL && p.b - cand > 4.0 * AIM_BREAK_TOL) {
+                        m = cand;
+                        at_change = 1;
+                    }
+                }
             }
         }
         aim_tpanel *left = &pan[w], *right = &pan[np++];
@@ -2823,10 +3525,14 @@ static void aim_line_integrate(const aim_cub *c, aim_line *ln, double *scratch, 
 typedef struct aim_line_job {
     const aim_cub *c;
     aim_line      *lines;
-#ifdef _OPENMP
-    aim_int       n_lines;
-    aim_int       next_line;
-    int             use_work_queue;
+#if !defined(__wasm__) && !defined(AIM_DISABLE_PTHREADS)
+    aim_int        n_lines;
+#  if defined(_MSC_VER) && !defined(__clang__)
+    volatile long  next_line;
+#  else
+    atomic_int     next_line;
+#  endif
+    int            use_work_queue;
 #endif
 } aim_line_job;
 
@@ -2839,6 +3545,8 @@ static void aim_cub_set_frame(aim_cub *c)
     const aim_basin_channel_field *channels = c->fd->channels;
     if (channels && channels->symmetry_certified && (channels->sample_owner || c->phi_fold > 1))
         memcpy(c->frame, channels->ray_frame, sizeof(c->frame));
+    else if (!channels && c->phi_fold > 1 && c->fd->symmetry_certified)
+        memcpy(c->frame, c->fd->ray_frame, sizeof(c->frame));
     else aim_basin_frame(c->fd, c->frame);
 }
 
@@ -2866,16 +3574,18 @@ static void aim_line_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
         lj->c->fd->channels->workspace_worker_id)
         lj->c->fd->channels->workspace_worker_id(lj->c->fd->channels->shared, channel_workspace, tid);
     {
-#ifdef _OPENMP
+#if !defined(__wasm__) && !defined(AIM_DISABLE_PTHREADS)
         if (lj->use_work_queue) end = lj->n_lines;
 #endif
         for (aim_int i = begin; ; ++i) {
-#ifdef _OPENMP
+#if !defined(__wasm__) && !defined(AIM_DISABLE_PTHREADS)
             /* Meridians refine independently and can have very different costs. */
             if (lj->use_work_queue) {
-/* a named critical section, not atomic capture: the OpenMP 2.0 of MSVC has no atomic capture */
-#pragma omp critical(aim_line_queue)
-                { i = lj->next_line; ++lj->next_line; }
+#  if defined(_MSC_VER) && !defined(__clang__)
+                i = (aim_int)(_InterlockedIncrement(&lj->next_line) - 1);
+#  else
+                i = (aim_int)atomic_fetch_add_explicit(&lj->next_line, 1, memory_order_relaxed);
+#  endif
             }
 #endif
             if (i >= end) break;
@@ -2910,6 +3620,7 @@ int32_t aim_basin_cubature_profile_meridian(const aim_basin_field *fd, const aim
     if (owner_channels && fd->channels->symmetry_certified && !aim_basin_channel_frame_ok(fd->channels))
         return AIM_ERR_ARG;
     if (fd->channels && !owner_channels && !aim_basin_channel_symmetry_ok(fd->channels)) return AIM_ERR_ARG;
+    if (!fd->channels && !aim_basin_scalar_symmetry_ok(fd)) return AIM_ERR_ARG;
     if (fd->channels) {
         if (!(t->N > 0.0) || !isfinite(t->N)) return AIM_ERR_ARG;
         for (int32_t ch = 0; ch < t->n_channels; ++ch)
@@ -2921,7 +3632,9 @@ int32_t aim_basin_cubature_profile_meridian(const aim_basin_field *fd, const aim
     c.fd = fd;
     c.ray_tol = *t;
     c.n_channels = fd->channels ? fd->channels->n_channels : 0;
-    c.phi_fold = fd->channels && fd->channels->phi_fold > 1 ? fd->channels->phi_fold : 1;
+    c.phi_fold = fd->channels
+        ? (fd->channels->phi_fold > 1 ? fd->channels->phi_fold : 1)
+        : (fd->symmetry_certified && fd->phi_fold > 1 ? fd->phi_fold : 1);
     const double fold = (double)c.phi_fold;
     const double line_fold = owner_channels ? fold : 1.0;
     c.tol_N = owner_channels ? t->N : t->N / fold;
@@ -2979,6 +3692,7 @@ static int aim_rank_cmp(const void *a, const void *b)
 
 typedef struct aim_pcell {
     double          a, b; /* phi */
+    int32_t         ba, bb;
     aim_ray_accum val;
     double          out_N, out_L, out_E; /* of the rule in phi */
     double          in_N, in_L, in_E;    /* of the meridians */
@@ -3282,15 +3996,26 @@ static int32_t aim_pcells_evaluate(aim_ctx *ctx, const aim_cub *c, aim_pcell *ce
         for (int i = 0; i < 15; ++i) {
             double x, wk, wg;
             aim_quad_g7k15_node(i, &x, &wk, &wg);
-            lines[15 * k + i].phi = 0.5 * (q->a + q->b) + 0.5 * (q->b - q->a) * x;
+            if (q->ba || q->bb) {
+                double dh;
+                const double h = aim_end_map(0.5 + 0.5 * x, q->ba, q->bb, &dh);
+                lines[15 * k + i].phi = q->a + (q->b - q->a) * h;
+            } else {
+                lines[15 * k + i].phi = 0.5 * (q->a + q->b) + 0.5 * (q->b - q->a) * x;
+            }
             lines[15 * k + i].status = AIM_ERR_NOMEM;
         }
     }
     aim_line_job lj = {.c = c, .lines = lines};
     aim_int ranges = nl;
-#ifdef _OPENMP
+#if !defined(__wasm__) && !defined(AIM_DISABLE_PTHREADS)
     lj.n_lines = nl;
-    lj.use_work_queue = aim_ctx_backend(ctx) == AIM_EXEC_OPENMP;
+#  if defined(_MSC_VER) && !defined(__clang__)
+    lj.next_line = 0;
+#  else
+    atomic_init(&lj.next_line, 0);
+#  endif
+    lj.use_work_queue = (aim_ctx_num_threads(ctx) > 1 && nl > 1 && nl <= (aim_int)INT_MAX);
     if (lj.use_work_queue && ranges > aim_ctx_num_threads(ctx)) {
         ranges = aim_ctx_num_threads(ctx);
     }
@@ -3322,19 +4047,21 @@ static int32_t aim_pcells_evaluate(aim_ctx *ctx, const aim_cub *c, aim_pcell *ce
         memset(q->fine_difference_channel, 0, sizeof(q->fine_difference_channel));
         for (int i = 0; i < 15; ++i) {
             const aim_line *ln = &lines[15 * k + i];
-            double x, wk, wg;
+            double x, wk, wg, dh = 1.0;
             aim_quad_g7k15_node(i, &x, &wk, &wg);
+            if (q->ba || q->bb) (void)aim_end_map(0.5 + 0.5 * x, q->ba, q->bb, &dh);
+            const double jac = (q->ba || q->bb) ? (half * dh) : half;
             aim_ray_accum v = ln->val;
             *n_points += v.n_points;
             v.n_points = 0;
-            aim_ray_accum_add(&q->val, &v, wk * half);
-            gN += wg * half * ln->val.N;
-            gL += wg * half * (ln->val.K - ln->val.G);
-            gE += wg * half * (ln->val.G + ln->val.V_BIE);
-            for (int32_t ch = 0; ch < c->n_channels; ++ch) g_channel[ch] += wg * half * ln->val.channel[ch];
-            q->in_N += wk * half * ln->err_N;
-            q->in_L += wk * half * ln->err_L;
-            q->in_E += wk * half * ln->err_E;
+            aim_ray_accum_add(&q->val, &v, wk * jac);
+            gN += wg * jac * ln->val.N;
+            gL += wg * jac * (ln->val.K - ln->val.G);
+            gE += wg * jac * (ln->val.G + ln->val.V_BIE);
+            for (int32_t ch = 0; ch < c->n_channels; ++ch) g_channel[ch] += wg * jac * ln->val.channel[ch];
+            q->in_N += wk * jac * ln->err_N;
+            q->in_L += wk * jac * ln->err_L;
+            q->in_E += wk * jac * ln->err_E;
             *n_rays += ln->n_rays;
             *n_unresolved += ln->n_unresolved;
         }
@@ -3386,8 +4113,12 @@ static int32_t aim_pcell_compare_children(
         const double mid = 0.5 * (parent->a + parent->b);
         children[2 * k].a = parent->a;
         children[2 * k].b = mid;
+        children[2 * k].ba = parent->ba;
+        children[2 * k].bb = 0;
         children[2 * k + 1].a = mid;
         children[2 * k + 1].b = parent->b;
+        children[2 * k + 1].ba = 0;
+        children[2 * k + 1].bb = parent->bb;
         child_idx[2 * k] = 2 * k;
         child_idx[2 * k + 1] = 2 * k + 1;
     }
@@ -3482,7 +4213,8 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
          t->n_channels != fd->channels->n_channels ||
          (owner_channels && fd->channels->phi_fold > AIM_FLOW_WEDGE_MAX_OPS) ||
          (owner_channels && fd->channels->symmetry_certified && !aim_basin_channel_frame_ok(fd->channels)) ||
-         (!owner_channels && !aim_basin_channel_symmetry_ok(fd->channels))))) return AIM_ERR_ARG;
+         (!owner_channels && !aim_basin_channel_symmetry_ok(fd->channels)))) ||
+        (fd && !fd->channels && !aim_basin_scalar_symmetry_ok(fd))) return AIM_ERR_ARG;
     if (fd->channels) {
         if (!(t->N > 0.0) || !isfinite(t->N)) return AIM_ERR_ARG;
         for (int32_t ch = 0; ch < t->n_channels; ++ch) {
@@ -3492,7 +4224,9 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
     c.fd = fd;
     c.ray_tol = *t;
     c.n_channels = fd->channels ? fd->channels->n_channels : 0;
-    c.phi_fold = fd->channels && fd->channels->phi_fold > 1 ? fd->channels->phi_fold : 1;
+    c.phi_fold = fd->channels
+        ? (fd->channels->phi_fold > 1 ? fd->channels->phi_fold : 1)
+        : (fd->symmetry_certified && fd->phi_fold > 1 ? fd->phi_fold : 1);
     const double fold = (double)c.phi_fold;
     const double line_fold = owner_channels ? fold : 1.0;
     c.tol_N = owner_channels ? t->N : t->N / fold;
@@ -3525,6 +4259,10 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
         for (int32_t k = 0; k < n; ++k) {
             cells[k].a = AIM_TWO_PI * k / ((double)n * fold);
             cells[k].b = AIM_TWO_PI * (k + 1) / ((double)n * fold);
+            if (c.n_channels > 0 && c.phi_fold > 1) {
+                cells[k].ba = (k == 0);
+                cells[k].bb = (k == n - 1);
+            }
             idx[k] = k;
         }
         status = aim_pcells_evaluate(ctx, &c, cells, idx, n, &n_rays, &n_points, &n_unresolved,
@@ -3702,6 +4440,10 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
             aim_basin_channel_unfold(total, fd->channels);
             ang_N *= fold;
             ang_E *= fold;
+        } else if (c.n_channels == 0 && c.phi_fold > 1) {
+            aim_basin_scalar_unfold(total, fd);
+            ang_N *= fold;
+            ang_E *= fold;
         }
         if (c.n_channels > 0) {
             total->n_unlisted_max_nodes = n_unlisted_max_nodes;
@@ -3730,7 +4472,7 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
         } else if (rep) {
             const int population_errors_ok = total->err_N <= t->N;
             result_converged = converged && n_unresolved == 0 && total->n_unresolved_nodes == 0 &&
-                               population_errors_ok && total->err_L <= c.tol_L &&
+                               population_errors_ok && total->err_L <= c.tol_L * fold &&
                                (!fd->compute_bie || total->err_V <= t->E);
         }
         if (rep) {

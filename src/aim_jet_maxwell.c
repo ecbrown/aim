@@ -278,6 +278,94 @@ AIM_INTERNAL void aim_density_contract_mo_batch(int32_t n_mo, int32_t n_ao, int3
      * contractions on the tuned GEMM provider. */
     const uint64_t work = (uint64_t)n_mo * (uint64_t)n_ao * (uint64_t)n_comp;
     if (work <= 4096u) {
+        if (n_comp == 4) {
+            const double * restrict a0 = ao;
+            const double * restrict a1 = ao + (size_t)n_ao;
+            const double * restrict a2 = ao + 2u * (size_t)n_ao;
+            const double * restrict a3 = ao + 3u * (size_t)n_ao;
+            int32_t i = 0;
+            for (; i + 1 < n_mo; i += 2) {
+                const double * restrict c0 = coeff + (size_t)i * (size_t)n_ao;
+                const double * restrict c1 = c0 + (size_t)n_ao;
+                double s00 = 0.0, s01 = 0.0, s02 = 0.0, s03 = 0.0;
+                double s10 = 0.0, s11 = 0.0, s12 = 0.0, s13 = 0.0;
+                for (int32_t mu = 0; mu < n_ao; ++mu) {
+                    const double v0 = c0[mu], v1 = c1[mu];
+                    const double x0 = a0[mu], x1 = a1[mu], x2 = a2[mu], x3 = a3[mu];
+                    s00 += v0 * x0; s01 += v0 * x1; s02 += v0 * x2; s03 += v0 * x3;
+                    s10 += v1 * x0; s11 += v1 * x1; s12 += v1 * x2; s13 += v1 * x3;
+                }
+                double *d = mo_jet + (size_t)i * 4u;
+                d[0] = s00; d[1] = s01; d[2] = s02; d[3] = s03;
+                d[4] = s10; d[5] = s11; d[6] = s12; d[7] = s13;
+            }
+            for (; i < n_mo; ++i) {
+                const double * restrict c0 = coeff + (size_t)i * (size_t)n_ao;
+                double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+                for (int32_t mu = 0; mu < n_ao; ++mu) {
+                    const double v0 = c0[mu];
+                    s0 += v0 * a0[mu]; s1 += v0 * a1[mu]; s2 += v0 * a2[mu]; s3 += v0 * a3[mu];
+                }
+                double *d = mo_jet + (size_t)i * 4u;
+                d[0] = s0; d[1] = s1; d[2] = s2; d[3] = s3;
+            }
+            return;
+        }
+        if (n_comp == 3) {
+            const double * restrict a0 = ao;
+            const double * restrict a1 = ao + (size_t)n_ao;
+            const double * restrict a2 = ao + 2u * (size_t)n_ao;
+            int32_t i = 0;
+            for (; i + 1 < n_mo; i += 2) {
+                const double * restrict c0 = coeff + (size_t)i * (size_t)n_ao;
+                const double * restrict c1 = c0 + (size_t)n_ao;
+                double s00 = 0.0, s01 = 0.0, s02 = 0.0;
+                double s10 = 0.0, s11 = 0.0, s12 = 0.0;
+                for (int32_t mu = 0; mu < n_ao; ++mu) {
+                    const double v0 = c0[mu], v1 = c1[mu];
+                    const double x0 = a0[mu], x1 = a1[mu], x2 = a2[mu];
+                    s00 += v0 * x0; s01 += v0 * x1; s02 += v0 * x2;
+                    s10 += v1 * x0; s11 += v1 * x1; s12 += v1 * x2;
+                }
+                double *d = mo_jet + (size_t)i * 3u;
+                d[0] = s00; d[1] = s01; d[2] = s02;
+                d[3] = s10; d[4] = s11; d[5] = s12;
+            }
+            for (; i < n_mo; ++i) {
+                const double * restrict c0 = coeff + (size_t)i * (size_t)n_ao;
+                double s0 = 0.0, s1 = 0.0, s2 = 0.0;
+                for (int32_t mu = 0; mu < n_ao; ++mu) {
+                    const double v0 = c0[mu];
+                    s0 += v0 * a0[mu]; s1 += v0 * a1[mu]; s2 += v0 * a2[mu];
+                }
+                double *d = mo_jet + (size_t)i * 3u;
+                d[0] = s0; d[1] = s1; d[2] = s2;
+            }
+            return;
+        }
+        if (n_comp == 1) {
+            const double * restrict a0 = ao;
+            int32_t i = 0;
+            for (; i + 3 < n_mo; i += 4) {
+                const double * restrict c0 = coeff + (size_t)i * (size_t)n_ao;
+                const double * restrict c1 = c0 + (size_t)n_ao;
+                const double * restrict c2 = c1 + (size_t)n_ao;
+                const double * restrict c3 = c2 + (size_t)n_ao;
+                double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+                for (int32_t mu = 0; mu < n_ao; ++mu) {
+                    const double x0 = a0[mu];
+                    s0 += c0[mu] * x0; s1 += c1[mu] * x0; s2 += c2[mu] * x0; s3 += c3[mu] * x0;
+                }
+                mo_jet[i] = s0; mo_jet[i + 1] = s1; mo_jet[i + 2] = s2; mo_jet[i + 3] = s3;
+            }
+            for (; i < n_mo; ++i) {
+                const double * restrict c0 = coeff + (size_t)i * (size_t)n_ao;
+                double sum = 0.0;
+                for (int32_t mu = 0; mu < n_ao; ++mu) sum += c0[mu] * a0[mu];
+                mo_jet[i] = sum;
+            }
+            return;
+        }
         for (int32_t i = 0; i < n_mo; ++i) {
             const double *ci = coeff + (size_t)i * (size_t)n_ao;
             for (int32_t c = 0; c < n_comp; ++c) {
@@ -1280,24 +1368,11 @@ int32_t aim_trace_bond_path(
  * 6. Analytical Boys-Hermite Punctured-Maxwell Fields & Basin Integrator
  * ------------------------------------------------------------------------- */
 
-static void aim_tuv_decode(int index, int *t_out, int *u_out, int *v_out)
-{
-    int degree = 0;
-    while (degree < AIM_MAX_LPAIR + 2 &&
-           index >= (degree + 1) * (degree + 2) * (degree + 3) / 6) ++degree;
-    int rem_index = index - degree * (degree + 1) * (degree + 2) / 6;
-    int rem = 0;
-    while (rem < degree && rem_index >= (rem + 1) * (rem + 2) / 2) ++rem;
-    int v = rem_index - rem * (rem + 1) / 2;
-    *t_out = degree - rem;
-    *u_out = rem - v;
-    *v_out = v;
-}
-
 static int32_t aim_eval_hermite_potentials_core(
     const aim_wfn *wfn,
     const double *pt,
     int derivative_order,
+    int need_potential,
     double *mode_scratch)
 {
     if (!wfn || !pt || !mode_scratch || derivative_order < 0 || derivative_order > 2 ||
@@ -1357,19 +1432,28 @@ static int32_t aim_eval_hermite_potentials_core(
                     hyz = m4pi_f2 * Y_PC * Z_PC;
                     hzz = m4pi_f1 + m4pi_f2 * Z_PC * Z_PC;
                 }
-                for (int32_t im = 0; im < n_tot; ++im) {
-                    double w = hc[im];
-                    p_loc[im]  += w * rp;
-                    ex_loc[im] += w * rex;
-                    ey_loc[im] += w * rey;
-                    ez_loc[im] += w * rez;
-                    if (derivative_order >= 2) {
-                        hxx_loc[im] += w * hxx;
-                        hxy_loc[im] += w * hxy;
-                        hxz_loc[im] += w * hxz;
-                        hyy_loc[im] += w * hyy;
-                        hyz_loc[im] += w * hyz;
-                        hzz_loc[im] += w * hzz;
+                if (derivative_order == 1 && !need_potential) {
+                    for (int32_t im = 0; im < n_tot; ++im) {
+                        const double w = hc[im];
+                        ex_loc[im] += w * rex;
+                        ey_loc[im] += w * rey;
+                        ez_loc[im] += w * rez;
+                    }
+                } else {
+                    for (int32_t im = 0; im < n_tot; ++im) {
+                        const double w = hc[im];
+                        p_loc[im]  += w * rp;
+                        ex_loc[im] += w * rex;
+                        ey_loc[im] += w * rey;
+                        ez_loc[im] += w * rez;
+                        if (derivative_order >= 2) {
+                            hxx_loc[im] += w * hxx;
+                            hxy_loc[im] += w * hxy;
+                            hxz_loc[im] += w * hxz;
+                            hyy_loc[im] += w * hyy;
+                            hyz_loc[im] += w * hyz;
+                            hzz_loc[im] += w * hzz;
+                        }
                     }
                 }
             } else {
@@ -1378,43 +1462,95 @@ static int32_t aim_eval_hermite_potentials_core(
             continue;
         }
 
-        aim_hermite_coulomb_R0(Lc + (derivative_order >= 2 ? 2 : (derivative_order == 1 ? 1 : 0)),
-                               ctr->p, X_PC, Y_PC, Z_PC, R0);
-        for (int id0 = 0; id0 < ctr->n_tuv; ++id0) {
-            double rp = R0[id0];
-            const double *row = hc + (aim_int)id0 * n_tot;
-            if (derivative_order >= 1) {
-                int t = 0, u = 0, v = 0;
-                aim_tuv_decode(id0, &t, &u, &v);
-                double rex = R0[aim_tuv_idx(t + 1, u, v)];
-                double rey = R0[aim_tuv_idx(t, u + 1, v)];
-                double rez = R0[aim_tuv_idx(t, u, v + 1)];
-                double hxx = 0.0, hxy = 0.0, hxz = 0.0, hyy = 0.0, hyz = 0.0, hzz = 0.0;
-                if (derivative_order >= 2) {
-                    hxx = R0[aim_tuv_idx(t + 2, u, v)];
-                    hxy = R0[aim_tuv_idx(t + 1, u + 1, v)];
-                    hxz = R0[aim_tuv_idx(t + 1, u, v + 1)];
-                    hyy = R0[aim_tuv_idx(t, u + 2, v)];
-                    hyz = R0[aim_tuv_idx(t, u + 1, v + 1)];
-                    hzz = R0[aim_tuv_idx(t, u, v + 2)];
-                }
+        aim_hermite_coulomb_R0(Lc + deriv_add, ctr->p, X_PC, Y_PC, Z_PC, R0);
+        if (derivative_order == 0) {
+            for (int id0 = 0; id0 < ctr->n_tuv; ++id0) {
+                const double rp = R0[id0];
+                const double *row = hc + (aim_int)id0 * n_tot;
                 for (int32_t im = 0; im < n_tot; ++im) {
-                    double w = row[im];
-                    p_loc[im]  += w * rp;
-                    ex_loc[im] += w * rex;
-                    ey_loc[im] += w * rey;
-                    ez_loc[im] += w * rez;
-                    if (derivative_order >= 2) {
-                        hxx_loc[im] += w * hxx;
-                        hxy_loc[im] += w * hxy;
-                        hxz_loc[im] += w * hxz;
-                        hyy_loc[im] += w * hyy;
-                        hyz_loc[im] += w * hyz;
-                        hzz_loc[im] += w * hzz;
+                    p_loc[im] += row[im] * rp;
+                }
+            }
+        } else if (derivative_order == 1 && !need_potential) {
+            int id0 = 0;
+            for (int deg = 0; deg <= Lc && id0 < ctr->n_tuv; ++deg) {
+                const int d1 = (deg + 1) * (deg + 2) * (deg + 3) / 6;
+                for (int rem = 0; rem <= deg && id0 < ctr->n_tuv; ++rem) {
+                    const int r0 = rem * (rem + 1) / 2;
+                    const int r1 = (rem + 1) * (rem + 2) / 2;
+                    for (int v = 0; v <= rem && id0 < ctr->n_tuv; ++v, ++id0) {
+                        const double rex = R0[d1 + r0 + v];
+                        const double rey = R0[d1 + r1 + v];
+                        const double rez = R0[d1 + r1 + v + 1];
+                        const double *row = hc + (aim_int)id0 * n_tot;
+                        for (int32_t im = 0; im < n_tot; ++im) {
+                            const double w = row[im];
+                            ex_loc[im] += w * rex;
+                            ey_loc[im] += w * rey;
+                            ez_loc[im] += w * rez;
+                        }
                     }
                 }
-            } else {
-                for (int32_t im = 0; im < n_tot; ++im) p_loc[im] += row[im] * rp;
+            }
+        } else if (derivative_order == 1) {
+            int id0 = 0;
+            for (int deg = 0; deg <= Lc && id0 < ctr->n_tuv; ++deg) {
+                const int d1 = (deg + 1) * (deg + 2) * (deg + 3) / 6;
+                for (int rem = 0; rem <= deg && id0 < ctr->n_tuv; ++rem) {
+                    const int r0 = rem * (rem + 1) / 2;
+                    const int r1 = (rem + 1) * (rem + 2) / 2;
+                    for (int v = 0; v <= rem && id0 < ctr->n_tuv; ++v, ++id0) {
+                        const double rp = R0[id0];
+                        const double rex = R0[d1 + r0 + v];
+                        const double rey = R0[d1 + r1 + v];
+                        const double rez = R0[d1 + r1 + v + 1];
+                        const double *row = hc + (aim_int)id0 * n_tot;
+                        for (int32_t im = 0; im < n_tot; ++im) {
+                            const double w = row[im];
+                            p_loc[im]  += w * rp;
+                            ex_loc[im] += w * rex;
+                            ey_loc[im] += w * rey;
+                            ez_loc[im] += w * rez;
+                        }
+                    }
+                }
+            }
+        } else {
+            int id0 = 0;
+            for (int deg = 0; deg <= Lc && id0 < ctr->n_tuv; ++deg) {
+                const int d1 = (deg + 1) * (deg + 2) * (deg + 3) / 6;
+                const int d2 = (deg + 2) * (deg + 3) * (deg + 4) / 6;
+                for (int rem = 0; rem <= deg && id0 < ctr->n_tuv; ++rem) {
+                    const int r0 = rem * (rem + 1) / 2;
+                    const int r1 = (rem + 1) * (rem + 2) / 2;
+                    const int r2 = (rem + 2) * (rem + 3) / 2;
+                    for (int v = 0; v <= rem && id0 < ctr->n_tuv; ++v, ++id0) {
+                        const double rp = R0[id0];
+                        const double rex = R0[d1 + r0 + v];
+                        const double rey = R0[d1 + r1 + v];
+                        const double rez = R0[d1 + r1 + v + 1];
+                        const double hxx = R0[d2 + r0 + v];
+                        const double hxy = R0[d2 + r1 + v];
+                        const double hxz = R0[d2 + r1 + v + 1];
+                        const double hyy = R0[d2 + r2 + v];
+                        const double hyz = R0[d2 + r2 + v + 1];
+                        const double hzz = R0[d2 + r2 + v + 2];
+                        const double *row = hc + (aim_int)id0 * n_tot;
+                        for (int32_t im = 0; im < n_tot; ++im) {
+                            const double w = row[im];
+                            p_loc[im]   += w * rp;
+                            ex_loc[im]  += w * rex;
+                            ey_loc[im]  += w * rey;
+                            ez_loc[im]  += w * rez;
+                            hxx_loc[im] += w * hxx;
+                            hxy_loc[im] += w * hxy;
+                            hxz_loc[im] += w * hxz;
+                            hyy_loc[im] += w * hyy;
+                            hyz_loc[im] += w * hyz;
+                            hzz_loc[im] += w * hzz;
+                        }
+                    }
+                }
             }
         }
     }
@@ -1434,7 +1570,8 @@ AIM_INTERNAL void aim_eval_maxwell_point(
     double *u_bie_p)
 {
     int32_t n_tot = 1 + wfn->n_xc_modes;
-    aim_eval_hermite_potentials_core(wfn, pt, 1, mode_scratch);
+    const int need_potential = (phi_tot_p != NULL || phi_e_p != NULL);
+    aim_eval_hermite_potentials_core(wfn, pt, 1, need_potential, mode_scratch);
     double *p_loc  = mode_scratch + 0 * n_tot;
     double *ex_loc = mode_scratch + 1 * n_tot;
     double *ey_loc = mode_scratch + 2 * n_tot;
@@ -1458,7 +1595,7 @@ AIM_INTERNAL void aim_eval_maxwell_point(
         double r = sqrt(r2);
         double inv_r3 = aim_wfn_nuclear_field_factor(wfn, c, r2, r);
         double ecx = dx * inv_r3, ecy = dy * inv_r3, ecz = dz * inv_r3;
-        phi_nuc += aim_wfn_nuclear_phi(wfn, c, r);
+        if (need_potential) phi_nuc += aim_wfn_nuclear_phi(wfn, c, r);
         En_x += ecx; En_y += ecy; En_z += ecz;
         if (aim_wfn_is_external_charge(wfn, c)) {
             pc_cross += 2.0 * (Epc_x * ecx + Epc_y * ecy + Epc_z * ecz);
@@ -1521,7 +1658,7 @@ AIM_INTERNAL int32_t aim_eval_maxwell_bie_energy_point(
         if (!isfinite(wfn->xc_lambdas[im])) return AIM_ERR_ARG;
     }
 
-    const int32_t rc = aim_eval_hermite_potentials_core(wfn, pt, 1, mode_scratch);
+    const int32_t rc = aim_eval_hermite_potentials_core(wfn, pt, 1, 0, mode_scratch);
     if (rc != AIM_OK) return rc;
     if (!aim_all_finite(mode_scratch, 4u * n_tot_size)) return AIM_ERR_RANGE;
 
@@ -1606,7 +1743,7 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_eval_maxwell_green_flux_point(
         if (!isfinite(wfn->xc_lambdas[im])) return AIM_ERR_ARG;
     }
 
-    int32_t rc = aim_eval_hermite_potentials_core(wfn, pt, 1, mode_scratch);
+    int32_t rc = aim_eval_hermite_potentials_core(wfn, pt, 1, 1, mode_scratch);
     if (rc != AIM_OK) return rc;
     for (size_t k = 0; k < n_scratch; ++k) {
         if (!isfinite(mode_scratch[k])) return AIM_ERR_RANGE;
@@ -1849,7 +1986,7 @@ AIM_INTERNAL void aim_eval_wfn_bie_potentials_point(
         return;
     }
 
-    (void)aim_eval_hermite_potentials_core(wfn, pt, 0, p_loc);
+    (void)aim_eval_hermite_potentials_core(wfn, pt, 0, 1, p_loc);
     double rho = 0.0;
     double phi_nuc = 0.0;
     for (int32_t c = 0; c < wfn->n_atoms; ++c) {
@@ -1990,7 +2127,7 @@ AIM_INTERNAL void aim_eval_wfn_bie_rho_vne_point(
 AIM_INTERNAL int32_t aim_eval_wfn_hermite_potentials_jet2(
     const aim_wfn *wfn, const double pt[3], double *mode_pot_field_hessian10)
 {
-    return aim_eval_hermite_potentials_core(wfn, pt, 2, mode_pot_field_hessian10);
+    return aim_eval_hermite_potentials_core(wfn, pt, 2, 1, mode_pot_field_hessian10);
 }
 
 static double aim_eval_jet2_scalar(const double *jet, int32_t n_tot, int32_t mode,

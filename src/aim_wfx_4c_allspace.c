@@ -158,14 +158,27 @@ static int32_t aim_4c_allspace_onebody_expectation(
     const size_t n = (size_t)plan->density->n_active_spinors;
     if (n == 0u || n > SIZE_MAX / n) return AIM_ERR_RANGE;
     double real = 0.0, real_c = 0.0, imag = 0.0, imag_c = 0.0;
-    for (size_t pq = 0; pq < n * n; ++pq) {
-        const double dr = plan->engine.d_dense_re[pq];
-        const double di = plan->engine.d_dense_im[pq];
-        const double mr = matrix[pq].re;
-        const double mi = matrix[pq].im;
-        if (!isfinite(dr) || !isfinite(di) || !isfinite(mr) || !isfinite(mi)) return AIM_ERR_RANGE;
-        aim_4c_allspace_kahan_add(dr * mr - di * mi, &real, &real_c);
-        aim_4c_allspace_kahan_add(dr * mi + di * mr, &imag, &imag_c);
+    if (plan->engine.d_checked && plan->engine.d_is_identity) {
+        for (size_t p = 0u; p < n; ++p) {
+            const size_t pp = p * n + p;
+            const double mr = matrix[pp].re;
+            const double mi = matrix[pp].im;
+            if (!isfinite(mr) || !isfinite(mi)) return AIM_ERR_RANGE;
+            aim_4c_allspace_kahan_add(mr, &real, &real_c);
+            aim_4c_allspace_kahan_add(mi, &imag, &imag_c);
+        }
+    } else {
+        for (size_t pq = 0; pq < n * n; ++pq) {
+            const double dr = plan->engine.d_dense_re[pq];
+            const double di = plan->engine.d_dense_im[pq];
+            if (!isfinite(dr) || !isfinite(di)) return AIM_ERR_RANGE;
+            if (dr == 0.0 && di == 0.0) continue;
+            const double mr = matrix[pq].re;
+            const double mi = matrix[pq].im;
+            if (!isfinite(mr) || !isfinite(mi)) return AIM_ERR_RANGE;
+            aim_4c_allspace_kahan_add(dr * mr - di * mi, &real, &real_c);
+            aim_4c_allspace_kahan_add(dr * mi + di * mr, &imag, &imag_c);
+        }
     }
     if (!isfinite(real) || !isfinite(imag)) return AIM_ERR_RANGE;
     if (fabs(imag) > 512.0 * DBL_EPSILON * fmax(1.0, fabs(real))) return AIM_ERR_PARSE;
@@ -180,14 +193,19 @@ AIM_INTERNAL int32_t aim_4c_field_point(
     if (!plan || !plan->density || !work || work->plan != plan || !xyz || !values) return AIM_ERR_ARG;
     const aim_wfx_4c_density *density = plan->density;
     double rho = NAN, kinetic = NAN, kinetic_unused = NAN;
-    int32_t rc = plan->source.eval(plan->source.user, xyz, 0, work->source_scratch, &rho, NULL, NULL);
-    if (rc != AIM_OK) return rc;
-    rc = plan->kinetic_eval((void *)density, xyz, work->kinetic_scratch, &kinetic, &kinetic_unused);
+    int32_t rc = AIM_OK;
+    if (!aim_wfx_4c_try_eval_with_kinetic(&plan->source, plan->kinetic_eval, (void *)density,
+                                          xyz, 0, work->kinetic_scratch,
+                                          &rho, NULL, NULL, &kinetic, &kinetic_unused, &rc)) {
+        rc = plan->source.eval(plan->source.user, xyz, 0, work->source_scratch, &rho, NULL, NULL);
+        if (rc == AIM_OK)
+            rc = plan->kinetic_eval((void *)density, xyz, work->kinetic_scratch, &kinetic, &kinetic_unused);
+    }
     if (rc != AIM_OK) return rc;
     rc = aim_4c_pair_transition_fields_at(density, &plan->basis, xyz, &work->fields);
     if (rc != AIM_OK) return rc;
     aim_4c_pair_field_result pair;
-    rc = aim_4c_pair_transition_field_contract(&plan->engine, &work->fields, &pair);
+    rc = aim_4c_pair_transition_field_contract_ext(&plan->engine, &work->fields, 0, &pair);
     if (rc != AIM_OK) return rc;
 
     const size_t n = (size_t)density->n_active_spinors;
