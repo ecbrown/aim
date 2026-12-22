@@ -72,7 +72,7 @@ The result contains critical points, the molecular graph, and basin properties. 
 
 === A reproducible water example
 
-An installed copy of AIM includes the water wavefunction as `share/aim/examples/h2o.wfx` and the tetrahedrane (latexmath:[\mathrm{C}_4\mathrm{H}_4]) wavefunction as `share/aim/examples/c4h4.wfx`, relative to the installation prefix. If `pkg-config` can locate the installed library, the commands below locate the example directory and generate the water analysis and tetrahedrane exact-density molecular graph.
+An installed copy of AIM includes the nonrelativistic water wavefunction as `share/aim/examples/h2o.wfx`, the finite-Gaussian 4C-DCB relativistic water wavefunction as `share/aim/examples/h2o_4c_dcb.wfx` (exported by ChronusQ, SHA-256 `284cf7c007ed2d1139cd2e0e6cfbca90a04d51a483435277b3d7f61767906b8f`), and the tetrahedrane (latexmath:[\mathrm{C}_4\mathrm{H}_4]) wavefunction as `share/aim/examples/c4h4.wfx`, relative to the installation prefix. If `pkg-config` can locate the installed library, the commands below locate the example directory and generate the water analyses and tetrahedrane exact-density molecular graph.
 
 [source,sh]
 ----
@@ -80,10 +80,14 @@ aim_examples=$(pkg-config --variable=examplesdir aim)
 aim run "$aim_examples/h2o.wfx" --h5 h2o.aimh5 --json h2o.json --bie off --symmetry auto
 aim verify --audit h2o.aimh5
 aim scene h2o.aimh5 --format svg --out h2o.svg
+aim run "$aim_examples/h2o_4c_dcb.wfx" --h5 h2o_4c_dcb.aimh5 --json h2o_4c_dcb.json --bie off --symmetry auto
+aim verify --audit h2o_4c_dcb.aimh5
 aim scene "$aim_examples/c4h4.wfx" --df exact --format svg --out c4h4.svg
 ----
 
-Alternatively set `aim_examples=/usr/share/aim/examples` for a system installation or `aim_examples="$HOME/.local/share/aim/examples"` for a user installation at that prefix. The example directory includes the method, basis and source hashes of both WFX files.
+For `h2o_4c_dcb.wfx` (a spatial `J0_space` slice of a stationary `rank4 = 3` 4C-DCB DHF state on fixed Born--Oppenheimer nuclei), `--bie off` completes topology and populations in about 25 s on 4 threads (`C2v`). Requesting `--bie auto` invokes full `punctured_maxwell_field` regional integration (about an hour on 8 cores); `--bie on --bie-partition topological_component_sum` gives a faster molecular-closure comparison (~45 s on 8 performance cores).
+
+Alternatively set `aim_examples=/usr/share/aim/examples` for a system installation or `aim_examples="$HOME/.local/share/aim/examples"` for a user installation at that prefix. The example directory includes the method, basis and source hashes of all three WFX files.
 
 If you want to build the library and command-line program from source, use a C17 compiler, CMake, and the HDF5 development library. Run these commands from the AIM source checkout. The example uses the supplied RHF/6-31G* wavefunction for water.
 

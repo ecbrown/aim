@@ -1281,6 +1281,8 @@ install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
 set(AIM_EXAMPLES_DIR "${CMAKE_INSTALL_DATADIR}/aim/examples")
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/h2o_rhf_631gs.wfx"
   DESTINATION "${AIM_EXAMPLES_DIR}" RENAME h2o.wfx COMPONENT Examples)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/h2o_4c_dcb_sto3g.wfx"
+  DESTINATION "${AIM_EXAMPLES_DIR}" RENAME h2o_4c_dcb.wfx COMPONENT Examples)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/tetrahedrane_rhf_def2tzvp.wfx"
   DESTINATION "${AIM_EXAMPLES_DIR}" RENAME c4h4.wfx COMPONENT Examples)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/examples/wavefunctions.md"

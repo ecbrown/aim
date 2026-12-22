@@ -22,19 +22,21 @@ aim verify --audit molecule.aimh5
 
 The analysis writes the molecular graph and basin properties to `molecule.aimh5` and a machine-readable summary to `molecule.json`. The audit reports which checks passed and which observables remain unavailable. To request basin interaction energies, use `--bie auto` when the wavefunction supplies the required pair density and operator data.
 
-The installation includes two ready-to-run wavefunctions, water and tetrahedrane (C₄H₄). For an installation under `/usr`, try:
+The installation includes three ready-to-run wavefunctions: nonrelativistic water (`h2o.wfx`), finite-Gaussian 4C-DCB relativistic water (`h2o_4c_dcb.wfx`), and tetrahedrane (`c4h4.wfx`). For an installation under `/usr`, try:
 
 ```sh
 aim_examples=/usr/share/aim/examples
 aim run "$aim_examples/h2o.wfx" --h5 h2o.aimh5 --json h2o.json --bie off --symmetry auto
 aim verify --audit h2o.aimh5
 aim scene h2o.aimh5 --format svg --out h2o.svg
+aim run "$aim_examples/h2o_4c_dcb.wfx" --h5 h2o_4c_dcb.aimh5 --json h2o_4c_dcb.json --bie off --symmetry auto
+aim verify --audit h2o_4c_dcb.aimh5
 aim scene "$aim_examples/c4h4.wfx" --df exact --format svg --out c4h4.svg
 ```
 
-Water demonstrates the full spatial basin analysis. Tetrahedrane demonstrates exact density topology and molecular graph generation; full regional integration is a more demanding calculation whose closure must be checked separately.
+Water demonstrates full spatial basin analysis; `h2o_4c_dcb.wfx` demonstrates four-component `J0_space` topology and populations (`--bie off` runs in about 25 s on 4 threads; `--bie auto` invokes full `punctured_maxwell_field` integration and takes roughly an hour on 8 cores, while `--bie on --bie-partition topological_component_sum` runs in under a minute). Tetrahedrane demonstrates exact density topology and molecular graph generation; full regional integration is a more demanding calculation whose closure must be checked separately.
 
-For a user installation under `$HOME/.local`, set `aim_examples="$HOME/.local/share/aim/examples"`. If pkg-config can locate the installation, use `aim_examples=$(pkg-config --variable=examplesdir aim)`. The [example reference](examples/wavefunctions.md) gives the method, basis, provenance and hashes for both inputs.
+For a user installation under `$HOME/.local`, set `aim_examples="$HOME/.local/share/aim/examples"`. If pkg-config can locate the installation, use `aim_examples=$(pkg-config --variable=examplesdir aim)`. The [example reference](examples/wavefunctions.md) gives the method, basis, provenance and hashes for all three inputs.
 
 [Install the standalone library and CLI](#already-have-your-qc-program-installed). The first full QC bridge qualification target for 1.1.0 is [ChronusQ](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html#chronusq). [Follow all program qualification progress](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html).
 
