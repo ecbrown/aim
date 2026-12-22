@@ -1,0 +1,77 @@
+<!doctype html>
+<!-- Copyright (C) 2026 Eric C. Brown. Review-only manual integration. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Water contours and interactive molecular scene</title>
+  <style>
+    :root { color-scheme: light; font: 16px/1.5 system-ui, sans-serif; color: #172b3b; background: #faf9f4; }
+    * { box-sizing: border-box; }
+    body { max-width: 1280px; margin: 0 auto; padding: 20px; }
+    h1 { margin: 0 0 8px; font-size: clamp(1.45rem, 3vw, 2rem); line-height: 1.2; }
+    p { margin: 0; }
+    .intro { max-width: 80ch; color: #485b66; margin-bottom: 18px; }
+    .pair { display: grid; grid-template-columns: minmax(300px, .82fr) minmax(560px, 1.35fr); gap: 18px; align-items: start; }
+    figure, section { min-width: 0; margin: 0; padding: 12px; border: 1px solid #d5dce3; border-radius: 10px; background: #fff; }
+    figure img { display: block; width: 100%; height: auto; }
+    figcaption, .scene-note { margin-top: 10px; color: #485b66; font-size: .82rem; }
+    .scene-title { margin: 0 0 8px; font-size: 1rem; }
+    iframe { display: block; width: 100%; height: 770px; border: 1px solid #d5dce3; border-radius: 8px; background: #f8f7f2; }
+    .data-link { margin-top: 8px; font-size: .82rem; }
+    a { color: #2459a6; }
+    .print-note { display: none; }
+    @media (max-width: 980px) {
+      body { padding: 14px; }
+      .pair { grid-template-columns: minmax(0, 1fr); }
+      iframe { height: 760px; }
+    }
+    @media print {
+      body { max-width: none; padding: 0; background: #fff; }
+      .pair { display: block; }
+      figure, section { margin-bottom: 12pt; padding: 0; border: 0; }
+      iframe { display: none; }
+      .print-note { display: block; font-size: 9pt; }
+    }
+  </style>
+</head>
+<body>
+  <h1>Water: molecular-plane contours and a rotatable 3D graph</h1>
+  <p class="intro">The left panel is the static molecular-plane figure used for print. The right panel loads the saved scene with the existing AIM viewer; drag to rotate, zoom, and select the layer controls.</p>
+  <main class="pair">
+    <figure>
+      <img src="../h2o-contour-basins.svg" alt="Computed water molecular-plane density contours, basin fills, interatomic-surface intersections, bond paths, and a one-bohr scale bar">
+      <figcaption>Computed RHF/6-31G* water plane: density contours and full bounded basin sections, with IAS intersections and O–H bond paths.</figcaption>
+    </figure>
+    <section aria-labelledby="scene-title">
+      <h2 class="scene-title" id="scene-title">Interactive saved scene</h2>
+      <iframe title="Rotatable RHF/6-31G* water scene with selectable AIM layers"
+              src="viewer.html?embed=1&amp;featured=1" loading="lazy"
+              sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+      <p class="scene-note" id="scene-status" role="status">Loading basin and nonbonding-search status from the embedded scene…</p>
+      <p class="data-link"><a href="scene.json">Open the exact scene data</a> · <a href="viewer.html?embed=1&amp;featured=1">Open the viewer directly</a></p>
+      <p class="print-note">The interactive canvas is omitted in print. The computed 2D contour figure at left remains visible.</p>
+    </section>
+  </main>
+  <script>
+    (() => {
+      const frame = document.querySelector("iframe");
+      const status = document.getElementById("scene-status");
+      window.addEventListener("message", (event) => {
+        if (event.source !== frame.contentWindow || !event.data || event.data.type !== "aim-scene-status") return;
+        const sectionText = event.data.sections.length
+          ? event.data.sections.map((section) => `${section.label}: ${section.columns}×${section.rows}, ${section.assigned}/${section.total} owner samples; ${event.data.basinStatus}`).join("; ")
+          : `basin sections: ${event.data.basinStatus}`;
+        const searched = event.data.atomsSearched === null
+          ? ""
+          : ` (${event.data.atomsSearched}/${event.data.atomsRequested} atoms)`;
+        const count = event.data.candidateCount === null
+          ? "candidate count not recorded"
+          : `${event.data.candidateCount} finite candidates`;
+        status.textContent = `${sectionText}. Nonbonding search: ${event.data.lonePairStatus}${searched}; ${count}. Candidates are local maxima of −∇²ρ, not two-electron pair populations.`;
+      });
+    })();
+  </script>
+</body>
+</html>

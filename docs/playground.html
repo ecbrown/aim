@@ -1033,8 +1033,9 @@ $("show-lone-pairs").onchange=()=>{
 new ResizeObserver(draw).observe(canvas);
 new ResizeObserver(drawContourPlot).observe(contourCanvas);
 async function init(){
-  const assetRoot="https://ftp.ericcbrown.com/pub/aim/web/playground/sha256/9dc7b1790f1c8e309f1d7f8d8298ab0619bab7063e04cc10efdf18c7bd5826a4/";
-  const manifestUrl=assetRoot+"SHA256SUMS";
+  const external=location.hostname==="ericcbrown.com"||location.hostname==="www.ericcbrown.com";
+  const assetRoot=external?"https://ftp.ericcbrown.com/pub/aim/latest/":"";
+  const manifestUrl=external?assetRoot+"SHA256SUMS":"assets/SHA256SUMS";
   const manifest=await fetch(manifestUrl);
   if(!manifest.ok) throw Error("The asset manifest could not be loaded");
   const match=(await manifest.text()).match(/^([a-f0-9]{64})  wasm\/aim\.wasm$/m);

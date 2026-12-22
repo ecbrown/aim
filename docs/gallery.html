@@ -238,8 +238,8 @@ class View {
   }
 }
 async function start() {
-  const source='https://ftp.ericcbrown.com/pub/aim/web/gallery/sha256/23e5cc0f8ab9863ed5a884ba9ce7ccd5cedd536bd7714a68f940bc0d02ba8d15/gallery.json';
-  const response=await fetch(source,{integrity:'sha256-VKUrZIe9fY54sZ3DIUx9jPX5V6ATL09ZJ6+FeiS+ygA='});
+  const source=location.hostname==='ericcbrown.com'?'https://ftp.ericcbrown.com/pub/aim/latest/gallery/gallery.json':'gallery.json';
+  const response=await fetch(source);
   if(!response.ok) throw Error(`Data request returned ${response.status}`);
   const data=await response.json(), {water,tetrahedrane:tetra}=data;
   for(const plane of [...tetra.planes,...(water.plane?[water.plane]:[])]) plane.contours=contourSegments(plane);

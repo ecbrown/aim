@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="generator" content="pandoc 3.11" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
-  <meta name="dcterms.date" content="2026-12-20" />
+  <meta name="dcterms.date" content="2026-12-21" />
   <title>AIM User Guide for lsdalton (lsdalton)</title>
   <style>
 
@@ -117,6 +117,10 @@ nav ul { padding-left: 1em; }
 figure { margin: 1.8rem 0; padding: 0.85rem 0; border-block: 1px solid #d9e1df; }
 figure img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
 figcaption { margin: 0.8em auto 0; max-width: 65ch; color: #334955; font-size: 0.96em; }
+.sidebar { margin: 1.3em 0; padding: 0.7em 1.1em; border: 1px solid #78a6a0;
+border-radius: 4px; background: #f2f8f5; }
+.sidebar > .title { font-weight: 700; color: #175c58; margin-bottom: 0.5em; }
+.sidebar > p:last-child { margin-bottom: 0; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 0.55em 0.8em; vertical-align: top; border-bottom: 1px solid #d9e1df; }
 th { background: #eef5f2; }
@@ -134,7 +138,7 @@ figure, pre { break-inside: avoid; }
 <header id="title-block-header">
 <h1 class="title">AIM User Guide for lsdalton
 (<code>lsdalton</code>)</h1>
-<p class="date">2026-12-20</p>
+<p class="date">2026-12-21</p>
 </header>
 <nav id="TOC" role="doc-toc">
 <ul>
@@ -147,19 +151,18 @@ via AIM CMake</a></li>
 Reading</a></li>
 </ul>
 </nav>
-<p>AIM library version <code>0.0.4</code> | CMake toggle
+<p>AIM library version <code>1.0.0</code> | CMake toggle
 <code>-DAIM_QC_LSDALTON=ON</code> | Provenance SHA-256
-<code>52b5217195ac706762fc17700c14e2433e0143cb8dc6761aee088fc4e0be2c6c</code>.</p>
+<code>549ca572db9b196da37f002aee9546873ba4f89463860abbbe0b87d1f2d12a06</code>.</p>
 <h1 data-number="1" id="_scientific_scope_theory_domain"><span class="header-section-number">1</span> Scientific Scope &amp; Theory
 Domain</h1>
 <ul>
 <li><p><strong>Host Software:</strong> <code>lsdalton</code>
 (<code>aim</code> branch)</p></li>
-<li><p><strong>Theory Domain:</strong> Multireference / Coupled-Cluster
-/ DMRG / SA-GASSCF Quantum Chemistry</p></li>
-<li><p><strong>Field for integration:</strong> State-specific natural
-orbitals &amp; correlated 1-RDM + 2-RDM (<code>rho</code>, BIE, GASSCF
-selector)</p></li>
+<li><p><strong>Theory Domain:</strong> Molecular electronic structure
+with Divide—​Expand—​Consolidate correlation methods</p></li>
+<li><p><strong>Field for integration:</strong> State-specific WFX/AIM-H5
+exports and in-process RHF or Kohn—​Sham density analysis.</p></li>
 </ul>
 <p>Qualify each native calculation by checking the particle counts,
 units, state labels, and basis conventions after export. The main manual
@@ -170,11 +173,12 @@ Testing via AIM CMake</h1>
 <div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">-S</span> . <span class="at">-B</span> build-lsdalton <span class="at">-DCMAKE_BUILD_TYPE</span><span class="op">=</span>RelWithDebInfo <span class="at">-DAIM_QC_LSDALTON</span><span class="op">=</span>ON</span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">--build</span> build-lsdalton <span class="at">--target</span> aim_qc_lsdalton <span class="at">-j</span> 8</span></code></pre></div>
 <h1 data-number="3" id="_recommended_aim_workflow"><span class="header-section-number">3</span> Recommended AIM Workflow</h1>
-<p>Use <code>aim gasscf</code> (or
-<code>aim_select_gasscf_active_space</code>) to select active spaces
-directly from real-space basins, compute correlated 1-RDM/2-RDM states,
-and extract BIE + localization/delocalization indices (approximate in
-0.0.2: no error estimate).</p>
+<p>The RHF water BIE3D in-process case checks raw regional closure and
+population parity with a separate standalone analysis of its
+byte-identical WFX. The distinct B3LYP water cases check density,
+topology and basin populations; when the matched exchange-correlation
+pair density is unavailable, BIE explicitly refuses. See the individual
+case records for route-specific quadrature estimates and scope.</p>
 <h1 data-number="4" id="_provenance_anchor_further_reading"><span class="header-section-number">4</span> Provenance Anchor &amp; Further
 Reading</h1>
 <p>See the <a href="https://ecbrown.github.io/aim/manual/">AIM

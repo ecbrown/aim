@@ -7,13 +7,13 @@
     "VECLIB_MAXIMUM_THREADS": "1",
     "OMP_NUM_THREADS": "8"
   },
-  "aim_version": "0.0.4",
+  "aim_version": "1.0.0",
   "sha256": {
-    "cmake_qc_programs": "52b5217195ac706762fc17700c14e2433e0143cb8dc6761aee088fc4e0be2c6c",
+    "cmake_qc_programs": "549ca572db9b196da37f002aee9546873ba4f89463860abbbe0b87d1f2d12a06",
     "selectors_json": "de4cd0aef1148d92ca4789510762ef0a064d67eecf9061b013cb6e4604ccf149",
     "aim_h": "7b61f57bbbeae393bbc4fc33328af4d5917ae29d6a2aaab8c66f91ab5af4ba3d"
   },
-  "n_qc_programs": 59,
+  "n_qc_programs": 60,
   "n_selectors": 11,
   "n_int_operators": 23,
   "n_parameters": 108,
@@ -27,7 +27,7 @@
     "h2o_gasscf_gas2": 2,
     "h2o_chi_iso_mol_au": -0.00007339,
     "h2o_keith_local_frac": 0.736161,
-    "h2o_sigma_iso_O_ppm": -1104.8833,
+    "h2o_sigma_iso_O_ppm": -1104.8834,
     "h2o_si_closure_mu": 1.663e-10,
     "hdp_rho_clamp_H": 0.3111491435,
     "hdp_rho_clamp_D": 0.3111491435,
