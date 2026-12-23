@@ -9,6 +9,7 @@
 #include "aim_4c_internal.h"
 
 #ifdef AIM_HAVE_HDF5
+#include "aim_wfx_internal.h"
 
 enum {
     AIM_H5_BIE_PARTITION_SELECT_AUTO = 0,
@@ -1327,6 +1328,32 @@ int32_t aim_h5_read_two_electron_approximation(const char *h5_path, aim_two_elec
     int32_t rc = AIM_ERR_IO;
     hid_t group = aim_h5_open_mol_subgroup_ro_locked(h5_path, "system", &fid, &mol, &close_mol, &rc);
     if (group >= 0) rc = aim_h5_read_two_electron_approximation_group(group, out) ? AIM_OK : AIM_ERR_UNSUPPORTED;
+    aim_h5_close_mol_handles(fid, mol, close_mol, group);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    return rc;
+}
+
+int32_t aim_h5_read_one_electron_operator(const char *h5_path, aim_one_electron_operator *out)
+{
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1;
+    int close_mol = 0;
+    int32_t rc = AIM_ERR_IO;
+    hid_t group = aim_h5_open_mol_subgroup_ro_locked(h5_path, "system", &fid, &mol, &close_mol, &rc);
+    if (group >= 0) {
+        rc = AIM_ERR_UNSUPPORTED;
+        if (aim_h5_h5_link_exists(group, "one_electron_operator")) {
+            char *body = aim_h5_h5_get_str_scalar_alloc(group, "one_electron_operator");
+            /* a record that is there and cannot be read is a malformed file, not an absent declaration */
+            rc = body ? aim_wfx_parse_one_electron_operator(body, body + strlen(body), out) : AIM_ERR_PARSE;
+            free(body);
+        }
+    }
     aim_h5_close_mol_handles(fid, mol, close_mol, group);
     aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();
@@ -4495,6 +4522,17 @@ static int aim_h5_4c_field_native_manifest_matches_state(
     host_terms_out[2] = two;
     host_terms_out[3] = model;
     return 1;
+}
+
+/* The state declares an X2C one-electron operator: by the one-electron operator record, or by a Hamiltonian label that
+ * names X2C (aim_hamiltonian_one_electron_evaluated names the family) */
+static int aim_h5_declares_x2c_operator(const char *h5_path, const aim_wfx_4c_density *d)
+{
+    aim_one_electron_operator record;
+    if (aim_h5_read_one_electron_operator(h5_path, &record) == AIM_OK) return strcmp(record.kind, "X2C_ONE_ELECTRON") == 0;
+    char reason[96];
+    return d && aim_hamiltonian_one_electron_evaluated(d->hamiltonian, NULL, reason, sizeof(reason)) == 0 &&
+           strcmp(reason, "host_one_electron_operator_x2c_not_evaluated") == 0;
 }
 
 static int32_t aim_h5_4c_field_native_scope(
@@ -8592,6 +8630,13 @@ static int32_t aim_h5_run_project_4c(
         } else if (opt_dc > 0.0) {
             code = "field_density_cutoff_unsupported";
             reason = "punctured_maxwell_field does not accept an explicit density cutoff";
+        } else if (aim_h5_declares_x2c_operator(h5_path, d4)) {
+            /* The state of an X2C one-electron operator is no four-component state: there is no J^0 of the Dirac
+             * operator to partition, whatever the variant (CONVENTIONS.md 4.11.15), so the refusal names the operator
+             * and not a missing pair density that a four-component state would have. */
+            code = "x2c_operator_not_partitionable";
+            reason = "the one-electron operator of this state is an X2C operator: its picture change is not undone, and no Dirac "
+                     "four-current of the operator exists to partition";
         } else if (!has_supported_pair) {
             code = "field_pair_density_unsupported";
             reason = "punctured_maxwell_field requires the exact pair density of the selected state: the determinant pair density of its spinor 1-RDM, plus a loaded exact active 2-RDM cumulant when the state has one; unavailable, approximated or inconsistent pair data are refused";

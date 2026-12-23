@@ -1138,6 +1138,23 @@ static int aim_h5_store_native_operator(hid_t g_sys, const char *buf, const char
         free(body);
         if (!ok) return 0;
     }
+    found = aim_wfx_unique_block(buf, end, "AIM One-Electron Operator", &v, &close);
+    if (found < 0) return 0;
+    if (found) {
+        /* the whole record or a refusal naming the line: the body, trimmed, is kept as written (CONVENTIONS.md 4.11.15) */
+        aim_one_electron_operator record;
+        if (aim_wfx_parse_one_electron_operator(v, close, &record) != AIM_OK) return 0;
+        while (v < close && isspace((unsigned char)*v)) ++v;
+        while (close > v && isspace((unsigned char)close[-1])) --close;
+        const size_t n = (size_t)(close - v);
+        char *body = (char *)malloc(n + 1u);
+        if (!body) return 0;
+        memcpy(body, v, n);
+        body[n] = '\0';
+        const int ok = aim_h5_h5_put_str_scalar(g_sys, "one_electron_operator", body);
+        free(body);
+        if (!ok) return 0;
+    }
     found = aim_wfx_unique_block(buf, end, "AIM Native Energy Terms", &v, &close);
     if (found < 0) return 0;
     if (found) {
@@ -1229,6 +1246,18 @@ static int aim_h5_emit_xc_definition(hid_t g_sys, aim_h5_sbuf *sb)
     aim_h5_sbuf_printf(sb, "<AIM Exchange-Correlation Functional Definition>\n%s</AIM Exchange-Correlation Functional Definition>\n", text);
     free(text);
     return 1;
+}
+
+/* Top-level <AIM One-Electron Operator> from /system/one_electron_operator, the body as it was stored. */
+static int aim_h5_emit_one_electron_operator(hid_t g_sys, aim_h5_sbuf *sb)
+{
+    if (!aim_h5_h5_link_exists(g_sys, "one_electron_operator")) return 1;
+    char *body = aim_h5_h5_get_str_scalar_alloc(g_sys, "one_electron_operator");
+    aim_one_electron_operator record;
+    const int ok = body && aim_wfx_parse_one_electron_operator(body, body + strlen(body), &record) == AIM_OK;
+    if (ok) aim_h5_sbuf_printf(sb, "<AIM One-Electron Operator>\n%s\n</AIM One-Electron Operator>\n", body);
+    free(body);
+    return ok;
 }
 
 /* Top-level <AIM Native Energy Terms> from /system/native_energy_terms. */
@@ -5259,6 +5288,7 @@ static char *aim_h5_read_as_wfx_buf_ex(
         if (!aim_h5_emit_xc_definition(g_sys, &sb)) ok = 0;
         if (!aim_h5_emit_potential_family(g_geom, &sb)) ok = 0;
         if (!aim_h5_emit_two_electron_approximation(g_sys, &sb)) ok = 0;
+        if (!aim_h5_emit_one_electron_operator(g_sys, &sb)) ok = 0;
         if (!aim_h5_emit_native_terms(g_sys, &sb)) ok = 0;
         if (!is_spinor && aim_h5_h5_link_exists(g_sys, "c_au")) {
             aim_h5_sbuf_printf(&sb, "<Speed of Light au>\n %.17e\n</Speed of Light au>\n", c_au);

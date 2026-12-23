@@ -433,6 +433,38 @@ typedef struct aim_two_electron_approximation {
 } aim_two_electron_approximation;
 AIM_API int32_t aim_h5_read_two_electron_approximation(const char *h5_path, aim_two_electron_approximation *out);
 
+/* The one-electron operator a host solved with when it is not the nonrelativistic kinetic energy plus nuclear attraction,
+ * named by what the SCF used, which a Hamiltonian label cannot do: a "2C-X2C" label covers the one-electron decoupling
+ * of the whole molecule, atom-local corrections added to the nonrelativistic molecular Hamiltonian, and the different
+ * screenings of the spin-orbit term, which are different operators (CONVENTIONS.md 4.11.15). AIM-WFX-3.0 <AIM One-Electron
+ * Operator>, a block of lines of KEY value; AIM-H5 /system/one_electron_operator, the validated body as a string scalar.
+ * Version 1 has the keys VERSION (1), KIND (X2C_ONE_ELECTRON), DECOUPLING (FULL, ALH, ALU, DLH, DLU or FOCK),
+ * GLOBAL_PICTURE_CHANGE (1 only when one global pair of picture-change matrices reproduces the operator: never for an
+ * atom-local decoupling), SPIN_ORBIT_SCREENING (NONE, SNSO_BOETTGER, SNSO_DC, SNSO_DCB or SNSO_ROW_DEP_DCB),
+ * NUCLEAR_MODEL (POINT or GAUSSIAN), C_AU, REST_MASS_SUBTRACTED, TWO_ELECTRON_OPERATOR (NONRELATIVISTIC_COULOMB),
+ * TWO_ELECTRON_PICTURE_CHANGE (NONE), OPERATOR_MATCH (HOST_DECLARED) and COMPLETE (0 or 1), and optionally MATRIX_BASIS_ID
+ * and MATRIX_FORM, which name an exported operator matrix. A key outside the list, a value outside its vocabulary or a
+ * key given twice makes the file unreadable (AIM_ERR_PARSE), because a skipped record reads as an operator the host never
+ * described. AIM does not evaluate this operator: it names it in the audit and leaves the one-electron term unresolved.
+ * AIM_ERR_UNSUPPORTED when the container declares none. */
+typedef struct aim_one_electron_operator {
+    int32_t version;
+    char    kind[32];
+    char    decoupling[16];
+    int32_t global_picture_change;
+    char    spin_orbit_screening[24];
+    char    nuclear_model[16];
+    double  c_au;
+    int32_t rest_mass_subtracted;
+    char    two_electron_operator[40];
+    char    two_electron_picture_change[16];
+    char    matrix_basis_id[64];  /* empty when no operator matrix is named */
+    char    matrix_form[48];      /* empty when no operator matrix is named */
+    char    operator_match[24];
+    int32_t complete;
+} aim_one_electron_operator;
+AIM_API int32_t aim_h5_read_one_electron_operator(const char *h5_path, aim_one_electron_operator *out);
+
 /* The quantum species of a multicomponent state (/multicomponent, from <Non-BO Quantum Species>): their number. A state
  * with species has a total energy that includes the species' own terms and their coupling with the electrons, which the
  * electronic energies of AIM (the molecular terms, the basin energies) do not contain, so no energy comparison with a

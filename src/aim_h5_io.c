@@ -489,6 +489,13 @@ int32_t aim_h5_read_two_electron_approximation(const char *h5_path, aim_two_elec
     return AIM_ERR_UNSUPPORTED;
 }
 
+int32_t aim_h5_read_one_electron_operator(const char *h5_path, aim_one_electron_operator *out)
+{
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    return AIM_ERR_UNSUPPORTED;
+}
+
 int32_t aim_h5_audit_native_terms(
     const char *h5_path, const double aim_terms[4], const char *one_electron_reason, aim_native_terms_audit *out)
 {

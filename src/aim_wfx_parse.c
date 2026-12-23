@@ -1223,6 +1223,133 @@ AIM_INTERNAL int32_t aim_wfx_parse_native_4c_operator_metadata(
     return rc;
 }
 
+/* <AIM One-Electron Operator> (CONVENTIONS.md 4.11.15): lines of KEY value, version 1. Every key and every value is of
+ * a closed vocabulary of that version: a value it does not name is another operator, never this one. */
+/* The one-electron operator record is read only on the AIM-H5 routes (conversion, project audit), so it is compiled
+ * with HDF5 only; a build without HDF5 (the WebAssembly bundle) has no caller for it. */
+#ifdef AIM_HAVE_HDF5
+static int aim_wfx_one_electron_word(const char *v0, const char *v1, const char *const *words, size_t n_words, char *out,
+                                     size_t cap)
+{
+    if (!aim_wfx_native_meta_copy(v0, v1, out, cap, 0)) return 0;
+    for (size_t i = 0; i < n_words; ++i) if (strcmp(out, words[i]) == 0) return 1;
+    return 0;
+}
+
+AIM_INTERNAL int32_t aim_wfx_parse_one_electron_operator(const char *begin, const char *end, aim_one_electron_operator *out)
+{
+    static const char *const fields[] = {
+        "VERSION", "KIND", "DECOUPLING", "GLOBAL_PICTURE_CHANGE", "SPIN_ORBIT_SCREENING", "NUCLEAR_MODEL", "C_AU",
+        "REST_MASS_SUBTRACTED", "TWO_ELECTRON_OPERATOR", "TWO_ELECTRON_PICTURE_CHANGE", "OPERATOR_MATCH", "COMPLETE",
+        "MATRIX_BASIS_ID", "MATRIX_FORM"
+    };
+    enum { N_FIELDS = (int)(sizeof(fields) / sizeof(fields[0])), N_REQUIRED = 12 }; /* the last two name a matrix */
+    static const char *const kinds[] = {"X2C_ONE_ELECTRON"};
+    static const char *const decouplings[] = {"FULL", "ALH", "ALU", "DLH", "DLU", "FOCK"};
+    static const char *const screenings[] = {"NONE", "SNSO_BOETTGER", "SNSO_DC", "SNSO_DCB", "SNSO_ROW_DEP_DCB"};
+    static const char *const models[] = {"POINT", "GAUSSIAN"};
+    static const char *const two_electron[] = {"NONRELATIVISTIC_COULOMB"};
+    static const char *const picture_change[] = {"NONE"};
+    static const char *const matches[] = {"HOST_DECLARED"};
+    if (!out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    aim_error_detail_clear();
+    if (!begin || !end || end < begin) return AIM_ERR_ARG;
+
+    uint32_t seen = 0u;
+    size_t line_no = 0u;
+    int32_t rc = AIM_OK;
+    const char *p = begin;
+    while (p < end && rc == AIM_OK) {
+        const char *le = (const char *)memchr(p, '\n', (size_t)(end - p));
+        const char *next = le ? le + 1 : end;
+        if (!le) le = end;
+        const size_t this_line = line_no++;
+        const char *k0 = p;
+        while (k0 < le && isspace((unsigned char)*k0)) ++k0;
+        p = next;
+        if (k0 >= le) continue;
+        const char *k1 = k0;
+        while (k1 < le && !isspace((unsigned char)*k1)) ++k1;
+        const char *v0 = k1;
+        while (v0 < le && isspace((unsigned char)*v0)) ++v0;
+        const char *v1 = le;
+        while (v1 > v0 && isspace((unsigned char)v1[-1])) --v1;
+        const size_t klen = (size_t)(k1 - k0);
+        int field = -1;
+        for (int i = 0; i < N_FIELDS; ++i) {
+            if (strlen(fields[i]) == klen && memcmp(k0, fields[i], klen) == 0) { field = i; break; }
+        }
+        char excerpt[96];
+        aim_wfx_line_excerpt(k0, le, excerpt, sizeof(excerpt));
+        if (field < 0) {
+            aim_error_detail_set("<AIM One-Electron Operator>: line %zu \"%s\": unknown key", this_line, excerpt);
+            rc = AIM_ERR_PARSE;
+            break;
+        }
+        const uint32_t bit = (uint32_t)1u << (uint32_t)field;
+        if (seen & bit) {
+            aim_error_detail_set("<AIM One-Electron Operator>: line %zu \"%s\": %s is given twice", this_line, excerpt,
+                                 fields[field]);
+            rc = AIM_ERR_PARSE;
+            break;
+        }
+        seen |= bit;
+        int ok = 0;
+        switch (field) {
+            case 0: ok = aim_wfx_native_meta_i32(v0, v1, &out->version) && out->version == 1; break;
+            case 1: ok = aim_wfx_one_electron_word(v0, v1, kinds, 1u, out->kind, sizeof(out->kind)); break;
+            case 2: ok = aim_wfx_one_electron_word(v0, v1, decouplings, 6u, out->decoupling, sizeof(out->decoupling)); break;
+            case 3: ok = aim_wfx_native_meta_i32(v0, v1, &out->global_picture_change) &&
+                         (out->global_picture_change == 0 || out->global_picture_change == 1); break;
+            case 4: ok = aim_wfx_one_electron_word(v0, v1, screenings, 5u, out->spin_orbit_screening,
+                                                   sizeof(out->spin_orbit_screening)); break;
+            case 5: ok = aim_wfx_one_electron_word(v0, v1, models, 2u, out->nuclear_model, sizeof(out->nuclear_model)); break;
+            case 6: ok = aim_wfx_native_meta_real(v0, v1, &out->c_au) && out->c_au > 0.0; break;
+            case 7: ok = aim_wfx_native_meta_i32(v0, v1, &out->rest_mass_subtracted) &&
+                         (out->rest_mass_subtracted == 0 || out->rest_mass_subtracted == 1); break;
+            case 8: ok = aim_wfx_one_electron_word(v0, v1, two_electron, 1u, out->two_electron_operator,
+                                                   sizeof(out->two_electron_operator)); break;
+            case 9: ok = aim_wfx_one_electron_word(v0, v1, picture_change, 1u, out->two_electron_picture_change,
+                                                   sizeof(out->two_electron_picture_change)); break;
+            case 10: ok = aim_wfx_one_electron_word(v0, v1, matches, 1u, out->operator_match, sizeof(out->operator_match)); break;
+            case 11: ok = aim_wfx_native_meta_i32(v0, v1, &out->complete) && (out->complete == 0 || out->complete == 1); break;
+            case 12: ok = aim_wfx_native_meta_copy(v0, v1, out->matrix_basis_id, sizeof(out->matrix_basis_id), 0); break;
+            case 13: ok = aim_wfx_native_meta_copy(v0, v1, out->matrix_form, sizeof(out->matrix_form), 0); break;
+            default: ok = 0; break;
+        }
+        if (!ok) {
+            aim_error_detail_set("<AIM One-Electron Operator>: line %zu \"%s\": invalid %s value", this_line, excerpt,
+                                 fields[field]);
+            rc = AIM_ERR_PARSE;
+        }
+    }
+    const uint32_t required = ((uint32_t)1u << (uint32_t)N_REQUIRED) - 1u;
+    if (rc == AIM_OK && (seen & required) != required) {
+        for (int i = 0; i < N_REQUIRED; ++i) {
+            if (!(seen & ((uint32_t)1u << (uint32_t)i))) {
+                aim_error_detail_set("<AIM One-Electron Operator>: required field %s is absent", fields[i]);
+                break;
+            }
+        }
+        rc = AIM_ERR_PARSE;
+    }
+    if (rc == AIM_OK && ((seen >> 12) & 1u) != ((seen >> 13) & 1u)) {
+        aim_error_detail_set("<AIM One-Electron Operator>: MATRIX_BASIS_ID and MATRIX_FORM name one operator matrix together");
+        rc = AIM_ERR_PARSE;
+    }
+    /* one global pair of picture-change matrices cannot reproduce an operator made of atom-local corrections */
+    if (rc == AIM_OK && out->global_picture_change == 1 && strcmp(out->decoupling, "FULL") != 0 &&
+        strcmp(out->decoupling, "FOCK") != 0) {
+        aim_error_detail_set("<AIM One-Electron Operator>: GLOBAL_PICTURE_CHANGE 1 with the atom-local decoupling %s",
+                             out->decoupling);
+        rc = AIM_ERR_PARSE;
+    }
+    if (rc != AIM_OK) memset(out, 0, sizeof(*out));
+    return rc;
+}
+#endif /* AIM_HAVE_HDF5 */
+
 /* ---------------------------------------------------------------------------------------------------------------------
  * Host operator records (CONVENTIONS 4.4): a block is given once, and a record is read whole or the file is refused.
  * A malformed record used to be skipped, and a skipped record reads as an operator the host never described (B34).
@@ -1285,7 +1412,8 @@ AIM_INTERNAL int32_t aim_wfx_check_unique_blocks(const char *buf, const char *en
         "Molecular Orbital Primitive Coefficients Imag", "Extended MO Count", "Extended MO Primitive Coefficients",
         "Number of EDF Primitives", "EDF Primitive Centers", "EDF Primitive Types", "EDF Primitive Exponents",
         "EDF Primitive Coefficients", "EDF Primitive Exponents Lx Ly Lz", "Nuclear Charge Distribution",
-        "Nuclear Gaussian Exponents", "AIM WFX 1-RDM Provenance", "AIM Exchange-Correlation Functional Definition"};
+        "Nuclear Gaussian Exponents", "AIM WFX 1-RDM Provenance", "AIM Exchange-Correlation Functional Definition",
+        "AIM One-Electron Operator"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
         if (aim_wfx_unique_block(buf, end, names[i], NULL, NULL) < 0) return AIM_ERR_PARSE;
     }

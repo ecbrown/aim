@@ -1,0 +1,449 @@
+<AIM Extended WFX Version>
+ AIM-WFX-3.0  ChronusQ
+</AIM Extended WFX Version>
+<PGA Extended WFX Version>
+ PGA-WFX-2.0  ChronusQ
+</PGA Extended WFX Version>
+<Title>
+ ChronusQ Calculation
+</Title>
+<Keywords>
+ GTO
+</Keywords>
+<Number of Nuclei>
+ 2
+</Number of Nuclei>
+<Number of Primitives>
+ 6
+</Number of Primitives>
+<Number of Occupied Molecular Orbitals>
+ 1
+</Number of Occupied Molecular Orbitals>
+<Number of Perturbations>
+ 0
+</Number of Perturbations>
+<Net Charge>
+ 1
+</Net Charge>
+<Spin Multiplicity>
+ 1
+</Spin Multiplicity>
+<Number of Electrons>
+ 2
+</Number of Electrons>
+<Electronic Spin Multiplicity>
+ 1
+</Electronic Spin Multiplicity>
+<Energy = T + Vne + Vee + Vnn>
+ -2.67939756609173241e+00
+</Energy = T + Vne + Vee + Vnn>
+<Nuclear Names>
+ He1
+ H2
+</Nuclear Names>
+<Atomic Numbers>
+ 2 1
+</Atomic Numbers>
+<Nuclear Charges>
+  2.0000000000000000e+00  1.0000000000000000e+00
+</Nuclear Charges>
+<Nuclear Cartesian Coordinates>
+  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00
+  0.0000000000000000e+00  0.0000000000000000e+00  9.9999999996220545e-01
+</Nuclear Cartesian Coordinates>
+<Primitive Centers>
+ 1 1 1 2 2 2
+</Primitive Centers>
+<Primitive Types>
+ 1 1 1 1 1 1
+</Primitive Types>
+<Primitive Exponents>
+  6.3624213899999997e+00  1.1589229999999999e+00  3.1364978999999998e-01  3.4252509099999999e+00  6.2391373000000006e-01
+  1.6885539999999999e-01
+</Primitive Exponents>
+<AIM Large Basis Shell Record Count>
+ 2
+</AIM Large Basis Shell Record Count>
+<AIM Large Basis Shell Records>
+ 1 0 1 0 0 3
+ 2 0 1 1 0 3
+</AIM Large Basis Shell Records>
+<AIM Large Basis Shell Primitive Offsets>
+ 0 3 6
+</AIM Large Basis Shell Primitive Offsets>
+<AIM Large Basis Shell Primitive Exponents>
+  6.3624213899999997e+00  1.1589229999999999e+00  3.1364978999999998e-01  3.4252509099999999e+00  6.2391373000000006e-01
+  1.6885539999999999e-01
+</AIM Large Basis Shell Primitive Exponents>
+<AIM Large Basis Shell Contraction Coefficients>
+  4.4063031537805580e-01  4.2615844885494830e-01  1.3281497374332896e-01  2.7693436095264762e-01  2.6783885175252709e-01
+  8.3473669616925289e-02
+</AIM Large Basis Shell Contraction Coefficients>
+<Molecular Orbital Occupation Numbers>
+  1.9999999999999973e+00
+</Molecular Orbital Occupation Numbers>
+<Molecular Orbital Spin Types>
+ Alpha and Beta
+</Molecular Orbital Spin Types>
+<Molecular Orbital Primitive Coefficients>
+<MO Number>
+ 1
+</MO Number>
+ -3.7901147099498605e-01 -3.6656338644987252e-01 -1.1424179592688664e-01 -5.0989703028374599e-02 -4.9315019860093810e-02
+ -1.5369337375882551e-02
+</Molecular Orbital Primitive Coefficients>
+<AIM Native Energy Terms>
+ STATE SCF
+ IDENTITY total = nuclear_repulsion + one_electron + two_electron + exchange_correlation
+ total -2.6793975660917324e+00
+ nuclear_repulsion 2.0000000000755893e+00
+ one_electron -5.6453069401794824e+00
+ two_electron 9.6590937401216048e-01
+ exchange_correlation 0.0000000000000000e+00
+</AIM Native Energy Terms>
+<AIM SCF Density Convergence>
+ 9.99999999999999955e-08
+</AIM SCF Density Convergence>
+<AIM One-Electron Operator>
+VERSION 1
+KIND X2C_ONE_ELECTRON
+DECOUPLING ALH
+GLOBAL_PICTURE_CHANGE 0
+SPIN_ORBIT_SCREENING SNSO_BOETTGER
+NUCLEAR_MODEL GAUSSIAN
+C_AU 1.37035999073999989e+02
+REST_MASS_SUBTRACTED 1
+TWO_ELECTRON_OPERATOR NONRELATIVISTIC_COULOMB
+TWO_ELECTRON_PICTURE_CHANGE NONE
+OPERATOR_MATCH HOST_DECLARED
+COMPLETE 1
+</AIM One-Electron Operator>
+<Relativistic 4c and X2C Spinor Blocks>
+</Relativistic 4c and X2C Spinor Blocks>
+<Relativistic Hamiltonian>
+ 2C-X2C
+</Relativistic Hamiltonian>
+<Speed of Light au>
+ 1.3703599907399999e+02
+</Speed of Light au>
+<Nuclear Charge Distribution>
+ GAUSSIAN
+</Nuclear Charge Distribution>
+<Nuclear Gaussian Exponents>
+  1.1671537189777808e+09  2.1248236112434478e+09
+</Nuclear Gaussian Exponents>
+<Small Component Primitive Count>
+ 0
+</Small Component Primitive Count>
+<Kramers Spinor Count>
+ 4
+</Kramers Spinor Count>
+<Kramers Pair Spinor Count>
+ 2
+</Kramers Pair Spinor Count>
+<Quaternion Kramers Spinor Basis>
+<Spinor Number>
+ 1
+</Spinor Number>
+ 1 1 -1.8567441161330605e+00 1.0000000000000000e+00 0
+<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>
+ -3.7901147099498605e-01 0.0000000000000000e+00 -1.3444585351535685e-18 0.0000000000000000e+00
+ -3.6656338644987252e-01 0.0000000000000000e+00 -1.3003017357061648e-18 0.0000000000000000e+00
+ -1.1424179592688664e-01 0.0000000000000000e+00 -4.0524725334027378e-19 0.0000000000000000e+00
+ -5.0989703028374564e-02 0.0000000000000000e+00 -2.9330803535675570e-19 0.0000000000000000e+00
+ -4.9315019860093776e-02 0.0000000000000000e+00 -2.8367475646395407e-19 0.0000000000000000e+00
+ -1.5369337375882539e-02 0.0000000000000000e+00 -8.8409029327876157e-20 0.0000000000000000e+00
+</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>
+<Spinor Number>
+ 2
+</Spinor Number>
+ 1 -1 -1.8567441161330605e+00 1.0000000000000000e+00 0
+<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>
+ 1.8771362061442704e-18 0.0000000000000000e+00 3.7901147099498594e-01 0.0000000000000000e+00
+ 1.8154843776773514e-18 0.0000000000000000e+00 3.6656338644987246e-01 0.0000000000000000e+00
+ 5.6580717946697948e-19 0.0000000000000000e+00 1.1424179592688662e-01 0.0000000000000000e+00
+ -2.8079769981382540e-18 0.0000000000000000e+00 5.0989703028374612e-02 0.0000000000000000e+00
+ -2.7157530482736132e-18 0.0000000000000000e+00 4.9315019860093824e-02 0.0000000000000000e+00
+ -8.4638158814317888e-19 0.0000000000000000e+00 1.5369337375882555e-02 0.0000000000000000e+00
+</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>
+<Spinor Number>
+ 3
+</Spinor Number>
+ 2 1 7.5326281387504135e-02 0.0000000000000000e+00 0
+<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>
+ -1.1851331084747922e-19 0.0000000000000000e+00 5.0266917985697046e-01 0.0000000000000000e+00
+ -1.1462091226313597e-19 0.0000000000000000e+00 4.8615973640224919e-01 0.0000000000000000e+00
+ -3.5722331666939217e-20 0.0000000000000000e+00 1.5151475419253257e-01 0.0000000000000000e+00
+ 1.7728210118352694e-19 0.0000000000000000e+00 -3.9236672723892191e-01 0.0000000000000000e+00
+ 1.7145952656048411e-19 0.0000000000000000e+00 -3.7948000864919440e-01 0.0000000000000000e+00
+ 5.3436444261672499e-20 0.0000000000000000e+00 -1.1826734120514662e-01 0.0000000000000000e+00
+</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>
+<Spinor Number>
+ 4
+</Spinor Number>
+ 2 -1 7.5326281387504967e-02 0.0000000000000000e+00 0
+<Large Spinor AlphaRe AlphaIm BetaRe BetaIm>
+ -5.0266917985697057e-01 0.0000000000000000e+00 2.3105621343517570e-18 0.0000000000000000e+00
+ -4.8615973640224930e-01 0.0000000000000000e+00 2.2346750570565975e-18 0.0000000000000000e+00
+ -1.5151475419253260e-01 0.0000000000000000e+00 6.9645060381957951e-19 0.0000000000000000e+00
+ 3.9236672723892191e-01 0.0000000000000000e+00 5.0407388735050573e-19 0.0000000000000000e+00
+ 3.7948000864919440e-01 0.0000000000000000e+00 4.8751830838888675e-19 0.0000000000000000e+00
+ 1.1826734120514662e-01 0.0000000000000000e+00 1.5193815960746731e-19 0.0000000000000000e+00
+</Large Spinor AlphaRe AlphaIm BetaRe BetaIm>
+</Quaternion Kramers Spinor Basis>
+<Kramers State Specific Spinor 1-RDMs>
+<KRDM Block>
+ 1 SCF 4
+<Real Part>
+  1.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00
+  1.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00
+  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00
+  0.0000000000000000e+00
+</Real Part>
+<Imag Part>
+  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00
+  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00
+  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00
+  0.0000000000000000e+00
+</Imag Part>
+</KRDM Block>
+</Kramers State Specific Spinor 1-RDMs>
+<AIM RDM State Catalog>
+<AIM State Identity Record>
+<AIM State ID>
+ 0
+</AIM State ID>
+<AIM Producer>
+ ChronusQ
+</AIM Producer>
+<AIM Method>
+ C-GHF
+</AIM Method>
+<AIM State Solved>
+ 1
+</AIM State Solved>
+<AIM State Converged>
+ 1
+</AIM State Converged>
+<AIM State Selected>
+ 1
+</AIM State Selected>
+<AIM Has Native Root>
+ 0
+</AIM Has Native Root>
+<AIM State Symmetry>
+ UNKNOWN
+</AIM State Symmetry>
+<AIM State Spin Sector>
+ two_component_spinor
+</AIM State Spin Sector>
+<AIM Has State Multiplicity>
+ 0
+</AIM Has State Multiplicity>
+<AIM Has State Spin Projection>
+ 0
+</AIM Has State Spin Projection>
+<AIM State Label>
+ ChronusQ primary state
+</AIM State Label>
+<AIM Has State Energy>
+ 1
+</AIM Has State Energy>
+<AIM State Energy Hartree>
+ -2.67939756609173241e+00
+</AIM State Energy Hartree>
+<AIM Has Ensemble ID>
+ 0
+</AIM Has Ensemble ID>
+<AIM Has Ensemble Member>
+ 0
+</AIM Has Ensemble Member>
+<AIM Has Ensemble Weight>
+ 0
+</AIM Has Ensemble Weight>
+<AIM State Data Status>
+ point-group adaptation is not used; irrep label is unavailable from ChronusQ; additional state details omitted
+</AIM State Data Status>
+<AIM RDM Block Link>
+<AIM RDM Record ID>
+ 0
+</AIM RDM Record ID>
+<AIM RDM Rank>
+ 1
+</AIM RDM Rank>
+<AIM Density Kind>
+ SCF
+</AIM Density Kind>
+<AIM WFX State Ordinal>
+ 1
+</AIM WFX State Ordinal>
+<AIM RDM Storage>
+ RDM_BLOCK
+</AIM RDM Storage>
+</AIM RDM Block Link>
+<AIM RDM Block Link>
+<AIM RDM Record ID>
+ -1
+</AIM RDM Record ID>
+<AIM RDM Rank>
+ 1
+</AIM RDM Rank>
+<AIM Density Kind>
+ PRIMARY_ORBITALS
+</AIM Density Kind>
+<AIM WFX State Ordinal>
+ 1
+</AIM WFX State Ordinal>
+<AIM RDM Storage>
+ PRIMARY_ORBITALS
+</AIM RDM Storage>
+</AIM RDM Block Link>
+</AIM State Identity Record>
+</AIM RDM State Catalog>
+<AIM RDM Basis Maps>
+<AIM RDM Basis Root>
+<AIM RDM Basis ID>
+ chronusq_electron_spinors
+</AIM RDM Basis ID>
+<AIM RDM Basis Function Count>
+ 4
+</AIM RDM Basis Function Count>
+</AIM RDM Basis Root>
+</AIM RDM Basis Maps>
+<AIM RDM Tensor Blocks>
+<AIM RDM Tensor Block>
+<AIM RDM Record ID>
+ 0
+</AIM RDM Record ID>
+<AIM Bra State ID>
+ 0
+</AIM Bra State ID>
+<AIM Ket State ID>
+ 0
+</AIM Ket State ID>
+<AIM RDM Rank>
+ 1
+</AIM RDM Rank>
+<AIM RDM Species Axis>
+ electron
+</AIM RDM Species Axis>
+<AIM RDM Basis Axis>
+ chronusq_electron_spinors
+</AIM RDM Basis Axis>
+<AIM RDM Spin Component Axis>
+ spinor
+</AIM RDM Spin Component Axis>
+<AIM RDM Axis Dimension>
+ 4
+</AIM RDM Axis Dimension>
+<AIM RDM Species Axis>
+ electron
+</AIM RDM Species Axis>
+<AIM RDM Basis Axis>
+ chronusq_electron_spinors
+</AIM RDM Basis Axis>
+<AIM RDM Spin Component Axis>
+ spinor
+</AIM RDM Spin Component Axis>
+<AIM RDM Axis Dimension>
+ 4
+</AIM RDM Axis Dimension>
+<AIM RDM Density Kind>
+ SCF
+</AIM RDM Density Kind>
+<AIM RDM Normalization>
+ PARTICLE_COUNTING
+</AIM RDM Normalization>
+<AIM RDM Basis Scope>
+ full_space
+</AIM RDM Basis Scope>
+<AIM RDM Representation>
+ COMPLEX
+</AIM RDM Representation>
+<AIM RDM Index Convention>
+ aim.rdm.normal_ordered.v1
+</AIM RDM Index Convention>
+<AIM RDM Metric Convention>
+ orthonormal_delta
+</AIM RDM Metric Convention>
+<AIM RDM Label>
+ ChronusQ state-specific 1-RDM
+</AIM RDM Label>
+<AIM RDM Has Trace>
+ 1
+</AIM RDM Has Trace>
+<AIM RDM Trace>
+  2.0000000000000000e+00  0.0000000000000000e+00
+</AIM RDM Trace>
+<AIM RDM Has Expected Trace>
+ 1
+</AIM RDM Has Expected Trace>
+<AIM RDM Expected Trace>
+  2.0000000000000000e+00  0.0000000000000000e+00
+</AIM RDM Expected Trace>
+<AIM RDM Trace Tolerance>
+ 1.00000000000000000e-08
+</AIM RDM Trace Tolerance>
+<AIM RDM Trace Verified>
+ 1
+</AIM RDM Trace Verified>
+<AIM RDM Real Values>
+  1.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00
+  1.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00
+  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00
+  0.0000000000000000e+00
+</AIM RDM Real Values>
+<AIM RDM Imag Values>
+  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00
+  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00
+  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00  0.0000000000000000e+00
+  0.0000000000000000e+00
+</AIM RDM Imag Values>
+</AIM RDM Tensor Block>
+</AIM RDM Tensor Blocks>
+<AIM RDM Coverage>
+<AIM RDM Coverage Record>
+<AIM State ID>
+ 0
+</AIM State ID>
+<AIM RDM Rank>
+ 1
+</AIM RDM Rank>
+<AIM RDM Species Leg>
+ electron
+</AIM RDM Species Leg>
+<AIM Density Kind>
+ SCF
+</AIM Density Kind>
+<AIM RDM Coverage Status>
+ AVAILABLE
+</AIM RDM Coverage Status>
+<AIM RDM Coverage Reason>
+ state-specific one-RDM exported by ChronusQ
+</AIM RDM Coverage Reason>
+</AIM RDM Coverage Record>
+<AIM RDM Coverage Record>
+<AIM State ID>
+ 0
+</AIM State ID>
+<AIM RDM Rank>
+ 2
+</AIM RDM Rank>
+<AIM RDM Species Leg>
+ electron
+</AIM RDM Species Leg>
+<AIM RDM Species Leg>
+ electron
+</AIM RDM Species Leg>
+<AIM Density Kind>
+ SCF
+</AIM Density Kind>
+<AIM RDM Coverage Status>
+ NOT_EXPORTED
+</AIM RDM Coverage Status>
+<AIM RDM Coverage Reason>
+ ChronusQ did not provide a matching state-specific 2-RDM for this root
+</AIM RDM Coverage Reason>
+</AIM RDM Coverage Record>
+</AIM RDM Coverage>
+<End of WFX File>

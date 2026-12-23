@@ -3236,6 +3236,43 @@ static void cli_token_text(const char *in, char *out, size_t cap)
     out[k] = '\0';
 }
 
+/* The one-electron operator of a spinor file that AIM does not evaluate, by the one-electron operator record
+ * (CONVENTIONS.md 4.11.15) or, without it, by the declared Hamiltonian: the reason, or NULL when AIM evaluates the
+ * operator. The labels of the four-component Dirac family are not among the operators it does not evaluate
+ * (aim_4c_mol_ref_1e is that operator), and a two-component label that names none of the families below leaves the
+ * term as it was: unavailable, without a reason that would call the operator exotic. */
+static const char *cli_spinor_one_electron_reason(const aim_wfx_4c_density *d, const aim_one_electron_operator *record,
+                                                  int has_record, char *reason, size_t cap)
+{
+    static const char *const families[] = {"x2c", "dkh", "zora", "bss", "ecp"};
+    if (has_record && strcmp(record->kind, "X2C_ONE_ELECTRON") == 0) {
+        (void)snprintf(reason, cap, "host_one_electron_operator_x2c_not_evaluated");
+        return reason;
+    }
+    char named[96];
+    if (d && aim_hamiltonian_one_electron_evaluated(d->hamiltonian, NULL, named, sizeof(named)) == 0) {
+        for (size_t i = 0; i < sizeof(families) / sizeof(families[0]); ++i) {
+            char want[96];
+            (void)snprintf(want, sizeof(want), "host_one_electron_operator_%s_not_evaluated", families[i]);
+            if (strcmp(named, want) == 0) {
+                (void)snprintf(reason, cap, "%s", want);
+                return reason;
+            }
+        }
+    }
+    return NULL;
+}
+
+/* The X2C operator the host declared, by what its SCF used (the variants of one label are different operators) */
+static void cli_print_one_electron_operator(const aim_one_electron_operator *record)
+{
+    if (strcmp(record->kind, "X2C_ONE_ELECTRON") != 0) return;
+    printf(" x2c_decoupling=%s x2c_global_picture_change=%d x2c_spin_orbit_screening=%s x2c_nuclear_model=%s"
+           " x2c_two_electron_picture_change=%s",
+           record->decoupling, (int)record->global_picture_change, record->spin_orbit_screening, record->nuclear_model,
+           record->two_electron_picture_change);
+}
+
 /* The host's energy manifest, present or not: a cheap read, so that nothing is evaluated for a file that has none */
 static int cli_host_manifest_present(const char *spec)
 {
@@ -4687,6 +4724,9 @@ static int cli_verify_one(
         if (cli_multicomponent_species(spec) > 0) {
             (void)cli_multicomponent_terms_unresolved(unresolved, sizeof(unresolved));
         } else if (!cli_host_manifest_present(spec)) {
+            aim_one_electron_operator operator_record;
+            if (d && aim_h5_read_one_electron_operator(spec, &operator_record) == AIM_OK)
+                cli_print_one_electron_operator(&operator_record);
             printf(" native_terms=unresolved native_terms_reason=host_energy_manifest_absent");
             cli_note_unresolved(unresolved, sizeof(unresolved), "host_energy_manifest_absent");
         } else if (wfn) {
@@ -4706,7 +4746,17 @@ static int cli_verify_one(
             if (aim_wfx_4c_density_external_charge_self_energy(d, &e_ext, &n_ext) == AIM_OK && n_ext > 0) {
                 printf(" external_charges=%d external_charge_self_energy=%+.12f", (int)n_ext, e_ext);
             }
-            if (!cli_native_term_audit(spec, terms, "analytic_partial", NULL, unresolved, sizeof(unresolved))) ok = 0;
+            /* an operator AIM does not evaluate (X2C, ...) is named, and its one-electron term is not compared with a
+             * Dirac one-electron energy, which is another quantity; the repulsion of the nuclei still is */
+            aim_one_electron_operator operator_record;
+            const int has_operator_record = aim_h5_read_one_electron_operator(spec, &operator_record) == AIM_OK;
+            char operator_reason[96] = "";
+            const char *one_electron_reason = cli_spinor_one_electron_reason(
+                d, &operator_record, has_operator_record, operator_reason, sizeof(operator_reason));
+            if (one_electron_reason) terms[0] = NAN;
+            if (has_operator_record) cli_print_one_electron_operator(&operator_record);
+            if (!cli_native_term_audit(spec, terms, "analytic_partial", one_electron_reason, unresolved,
+                                       sizeof(unresolved))) ok = 0;
         }
     }
     if (qc) {

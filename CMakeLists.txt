@@ -1745,6 +1745,10 @@ aim_add_c_test_pair(c_external_charges external_charges LOCK external_charges_sc
 aim_add_c_test_pair(c_native_terms_audit native_terms_audit LOCK native_terms_audit_scratch)
 target_compile_definitions(test_native_terms_audit_c PRIVATE AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
 add_dependencies(test_native_terms_audit_c aim_cli)
+# the X2C one-electron operator a host names (CONVENTIONS.md 4.11.14) and what the audit says of it, in the same way
+aim_add_c_test_pair(c_x2c_operator_audit x2c_operator_audit LOCK x2c_operator_audit_scratch)
+target_compile_definitions(test_x2c_operator_audit_c PRIVATE AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+add_dependencies(test_x2c_operator_audit_c aim_cli)
 aim_add_c_test_pair(c_gaussian_df gaussian_df LOCK gaussian_df_scratch)
 aim_add_c_test_pair(c_auto_scf auto_scf)
 target_include_directories(test_auto_scf_c PRIVATE src)
@@ -3325,7 +3329,7 @@ list(APPEND _aim_worker_tests c_hehp_tail_diagnostic c_h2p_lchem c_loader_4c_li2
      c_basin_flow_cancellation c_basin_population_tolerance c_params_subsystems c_verify_scratch
      c_sym_cli c_sym_orbital c_sym_pairs c_sym_spinor)
 set(_aim_cli_two_processor_tests c_basins_k3_cli c_basins_refusal_cli c_bie_partition_cli c_ks_partition_cli c_cli_contract c_cli_defaults
-    c_native_terms_audit c_one_electron_pair)
+    c_native_terms_audit c_one_electron_pair c_x2c_operator_audit)
 set_tests_properties(c_observables_aromaticity c_observables_aromaticity_hosted PROPERTIES TIMEOUT 43200)
 set_tests_properties(c_keith_bader_oviedo_corpus c_keith_bader_oviedo_corpus_hosted PROPERTIES TIMEOUT 21600)
 
