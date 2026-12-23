@@ -95,4 +95,19 @@ export MKL_NUM_THREADS="$AIM_TEST_BLAS_THREAD_COUNT"
 export BLIS_NUM_THREADS="$AIM_TEST_BLAS_THREAD_COUNT"
 export VECLIB_MAXIMUM_THREADS="$AIM_TEST_BLAS_THREAD_COUNT"
 
+# AIM_CTEST_CPUSET pins the run to a CPU list (taskset syntax, e.g. 24-31 or 0,2,4,6). On a hybrid CPU keep one lane
+# homogeneous (performance or efficiency cores only): a pool that spans both waits on its slowest workers.
+if [ -n "${AIM_CTEST_CPUSET:-}" ]; then
+  case $AIM_CTEST_CPUSET in
+    *[!0-9,-]*|,*|-*)
+      printf '%s\n' "AIM_CTEST_CPUSET must be a CPU list such as 24-31 or 0,2,4,6" >&2
+      exit 2
+      ;;
+  esac
+  if ! command -v taskset >/dev/null 2>&1; then
+    printf '%s\n' "AIM_CTEST_CPUSET needs taskset (util-linux)" >&2
+    exit 2
+  fi
+  exec taskset -c "$AIM_CTEST_CPUSET" ctest --test-dir "$ctest_build_dir" --parallel "$ctest_jobs" "$@"
+fi
 exec ctest --test-dir "$ctest_build_dir" --parallel "$ctest_jobs" "$@"
