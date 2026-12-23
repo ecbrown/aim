@@ -2891,6 +2891,11 @@ static int32_t aim_h5_write_raw_wfx_into_mol_root(
             (void)aim_h5_h5_replace_str_attr(mol_root, "source_format", "PGA-WFX-2.0");
             ok = aim_h5_write_four_component(mol_root, g_geom, g_sys, g_bas, g_orb, g_rdm,
                                             g_fld, g_meta, g_resp, canonical, first_len);
+            /* A multicomponent state exported in the spinor layout (ChronusQ NEO in a four-component frame) carries its
+             * quantum species as the scalar layout does: without them the project of its .wfx would read as an
+             * electronic-only state, and its audit would differ from that of the host's own container. */
+            if (ok && strstr(canonical, "<Non-BO Quantum Species>"))
+                ok = aim_h5_write_multicomp_from_wfx(g_mc, canonical, canonical + first_len);
         } else {
             ok = aim_h5_write_scalar_or_wide(mol_root, g_geom, g_sys, g_bas, g_orb, g_rdm,
                                             g_fld, g_mc, g_meta, canonical, first_len);
