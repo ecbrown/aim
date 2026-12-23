@@ -1390,7 +1390,7 @@ int32_t aim_quad_s2_rule_for_degree(
  * 8. Shared Adaptive Multi-Center Becke/Treutler + Lebedev Grid Builder      *
  * -------------------------------------------------------------------------- */
 
-static double aim_quad_becke_weight(
+double aim_quad_becke_weight(
     int32_t nat, const double *at_xyz, int32_t target, const double r[3])
 {
     if (nat <= 1) return 1.0;

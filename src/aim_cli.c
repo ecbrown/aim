@@ -3158,13 +3158,14 @@ static int cli_multicomponent_terms_unresolved(char *unresolved, size_t unresolv
  * compared and its reason is printed, while the terms AIM does evaluate are compared as usual, so a mismatch there
  * still fails. Every unresolved item is added to the list (the whole comparison, by its reason). Returns 0 when a
  * term fails. */
-static int cli_native_term_audit(const char *spec, const double aim_terms[4], const char *aim_source,
-                                 const char *one_electron_reason, char *unresolved, size_t unresolved_cap)
+static int cli_native_term_audit_xc(const char *spec, const double aim_terms[4], double xc_term, double xc_limit,
+                                    const char *aim_source, const char *one_electron_reason, char *unresolved,
+                                    size_t unresolved_cap)
 {
     static const char *const names[4] = {"one_electron", "nuclear_repulsion", "two_electron", "small_small_model"};
     if (cli_multicomponent_species(spec) > 0) return cli_multicomponent_terms_unresolved(unresolved, unresolved_cap);
     aim_native_terms_audit audit;
-    if (aim_h5_audit_native_terms(spec, aim_terms, one_electron_reason, &audit) != AIM_OK) {
+    if (aim_h5_audit_native_terms_ks(spec, aim_terms, xc_term, xc_limit, one_electron_reason, &audit) != AIM_OK) {
         printf(" native_terms=unresolved native_terms_reason=host_energy_manifest_absent");
         cli_note_unresolved(unresolved, unresolved_cap, "host_energy_manifest_absent");
         return 1;
@@ -3179,6 +3180,7 @@ static int cli_native_term_audit(const char *spec, const double aim_terms[4], co
     for (int q = 0; q < 4; ++q) {
         if (isfinite(audit.residual[q])) printf(" dE_%s=%+.3e", names[q], audit.residual[q]);
     }
+    if (isfinite(audit.xc_residual)) printf(" dE_exchange_correlation=%+.3e xc_limit=%.1e", audit.xc_residual, audit.xc_limit);
     if (audit.aim_unavailable[0]) printf(" native_terms_aim_unavailable=%s", audit.aim_unavailable);
     /* one reason key, the reasons joined when more than one term was left uncompared (X2C and density fitting) */
     char reasons[sizeof(audit.one_electron_reason) + sizeof(audit.two_electron_reason) + 4] = "";
@@ -3220,6 +3222,20 @@ static int cli_native_term_audit(const char *spec, const double aim_terms[4], co
     return audit.status != AIM_NATIVE_TERMS_FAILED;
 }
 
+static int cli_native_term_audit(const char *spec, const double aim_terms[4], const char *aim_source,
+                                 const char *one_electron_reason, char *unresolved, size_t unresolved_cap)
+{
+    return cli_native_term_audit_xc(spec, aim_terms, NAN, 0.0, aim_source, one_electron_reason, unresolved, unresolved_cap);
+}
+
+/* A text as one audit token: no blank inside a value */
+static void cli_token_text(const char *in, char *out, size_t cap)
+{
+    size_t k = 0;
+    for (; in[k] && k + 1 < cap; ++k) out[k] = isspace((unsigned char)in[k]) ? '_' : in[k];
+    out[k] = '\0';
+}
+
 /* The host's energy manifest, present or not: a cheap read, so that nothing is evaluated for a file that has none */
 static int cli_host_manifest_present(const char *spec)
 {
@@ -3251,6 +3267,14 @@ static int cli_scalar_term_audit(const char *spec, const aim_wfn *wfn, const aim
                energy->e_external_charge_self);
     }
     const double terms[4] = {evaluated ? energy->e_1e : NAN, energy->e_Vnn, energy->e_2e, 0.0};
+    if (wfn->ks_defined && isfinite(energy->e_xc_semilocal)) {
+        /* a Kohn-Sham model: the semilocal term is a quadrature, compared with the host's own, under the limit of
+         * CONVENTIONS.md 4.11.14 (the quadrature's error estimate sets it) */
+        const double limit = aim_ks_xc_limit(energy->e_xc_semilocal_error);
+        printf(" xc_semilocal=%+.9f xc_quadrature_error=%.2e", energy->e_xc_semilocal, energy->e_xc_semilocal_error);
+        return cli_native_term_audit_xc(spec, terms, energy->e_xc_semilocal, limit, "analytic_nonrelativistic_coulomb_ks_model",
+                                        evaluated ? NULL : reason, unresolved, unresolved_cap);
+    }
     return cli_native_term_audit(spec, terms, energy_rc == AIM_OK ? "analytic_nonrelativistic_coulomb" : "analytic_density_terms",
                                  evaluated ? NULL : reason, unresolved, unresolved_cap);
 }
@@ -4481,6 +4505,14 @@ static int cli_verify_one(
     /* the closure below is that of the sum, which every partition satisfies; the rows are those of this one */
     if (sum.has_bie && sum.bie_partition[0])
         printf(" bie_partition=%s%s", sum.bie_partition, sum.bie_partition_inferred ? "(inferred)" : "");
+    if (wfn && wfn->ks_defined) {
+        /* the pair density of a Kohn-Sham state is a model: the exact exchange of its orbitals times the exact-exchange
+         * coefficient, and the semilocal energy density of the host's functional (never an exact 2-RDM) */
+        char name[96];
+        cli_token_text(wfn->ks_def.name[0] ? wfn->ks_def.name : "UNNAMED", name, sizeof(name));
+        printf(" pair_density=model pair_density_model=ks_functional xc_functional=%s xc_exact_exchange=%.6g", name,
+               wfn->ks_def.exact_exchange[0]);
+    }
     double molecular = NAN;
     double field_regional = NAN;
     int field_path_audited = 0;
@@ -5092,6 +5124,11 @@ static int cmd_energy(int argc, char **argv)
            "  E_total=%.10f  E_MVD_rel=%.10f\n",
            argv[2], eb.provider, eb.e_kinetic, eb.e_Vnuc, eb.e_1e,
            eb.e_coulomb_J, eb.e_xc_or_K, eb.e_Vnn, eb.e_uniform_electric, eb.e_total, eb.e_mvd_rel_corr);
+    if (isfinite(eb.e_xc_semilocal)) {
+        /* a Kohn-Sham model: K above is the exact exchange of the determinant times the exact-exchange coefficient */
+        printf("  E_xc_semilocal=%.10f (quadrature error estimate %.2e)  pair_density=model pair_density_model=ks_functional\n",
+               eb.e_xc_semilocal, eb.e_xc_semilocal_error);
+    }
     if (eb.n_external_charges > 0) {
         printf("  external_charge_self_energy=%+.10f (%d external point charges; not in V_nn or E_total)\n",
                eb.e_external_charge_self, (int)eb.n_external_charges);

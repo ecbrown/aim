@@ -442,7 +442,7 @@ AIM_INTERNAL int aim_wfx_is_complete(const char *buf)
         "Relativistic 4c and X2C Spinor Blocks", "Relativistic Hamiltonian", "Quaternion Kramers Spinor Basis",
         "Kramers State Specific Spinor 1-RDMs", "Kramers State Specific Active 2-RDMs",
         "Active Spinor Map", "AIM Pair Density Unavailable", "AIM Exchange-Correlation Functional",
-        "AIM Results Summary", "AIM Critical Points", "AIM Atomic Basins",
+        "AIM Exchange-Correlation Functional Definition", "AIM Results Summary", "AIM Critical Points", "AIM Atomic Basins",
         "AIM BIE", "AIM BIE e_intra", "AIM BIE e_inter_matrix", "AIM BIE v_coul_matrix",
         "AIM BIE v_xc_matrix", "AIM BIE v_gaunt_matrix", "AIM BIE v_breit_retard_matrix",
         "AIM BIE v_nuc_rep_matrix", "AIM BIE 4c Delta AB", "AIM BIE 4c Atoms", "AIM BIE 4c Report",
@@ -1285,7 +1285,7 @@ AIM_INTERNAL int32_t aim_wfx_check_unique_blocks(const char *buf, const char *en
         "Molecular Orbital Primitive Coefficients Imag", "Extended MO Count", "Extended MO Primitive Coefficients",
         "Number of EDF Primitives", "EDF Primitive Centers", "EDF Primitive Types", "EDF Primitive Exponents",
         "EDF Primitive Coefficients", "EDF Primitive Exponents Lx Ly Lz", "Nuclear Charge Distribution",
-        "Nuclear Gaussian Exponents", "AIM WFX 1-RDM Provenance"};
+        "Nuclear Gaussian Exponents", "AIM WFX 1-RDM Provenance", "AIM Exchange-Correlation Functional Definition"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
         if (aim_wfx_unique_block(buf, end, names[i], NULL, NULL) < 0) return AIM_ERR_PARSE;
     }
@@ -1638,8 +1638,75 @@ static void aim_wfx_apply_pair_rule(aim_wfn *wfn, const char *buf)
         reason = "declared_by_host";
     }
     if (!reason) return;
+    /* a state with quantum species (NEO) is a multicomponent Kohn-Sham state: its energy holds the species' own terms and
+     * their correlation with the electrons, which no definition of the electronic functional describes */
+    if ((strcmp(reason, "exchange_correlation_functional") == 0 || strcmp(reason, "declared_by_host") == 0) &&
+        strstr(buf, "<Non-BO Quantum Species>")) {
+        reason = "ks_multicomponent_neo_unsupported";
+    }
     if (!one_electron) wfn->no_exchange = 1;
     aim_wfn_mark_pair_unavailable_reason(wfn, reason);
+}
+
+/* A Kohn-Sham state that carries a functional definition (CONVENTIONS.md 4.11.14). When aim partitions the definition
+ * it replaces the host's statement that the pair density is unavailable with the labelled Kohn-Sham model (the determinant
+ * exchange scaled by the exact-exchange coefficient; the semilocal energy density is integrated where basin energies are).
+ * When it does not, the pair density stays unavailable with the name of what blocks it. A file with no record keeps the
+ * reason of the host's own declaration. A malformed record refuses the file. */
+static int32_t aim_wfx_apply_ks_definition(aim_wfn *wfn, const char *buf)
+{
+    const char *v = NULL, *close = NULL;
+    const int found = aim_wfx_unique_block(buf, NULL, "AIM Exchange-Correlation Functional Definition", &v, &close);
+    if (found == 0) return AIM_OK;
+    if (found < 0) {
+        aim_error_detail_set("xc functional definition: the record is given twice or never closed");
+        return AIM_ERR_PARSE;
+    }
+    aim_ks_xc_definition def;
+    const int32_t prc = aim_ks_definition_parse(v, close, &def);
+    if (prc != AIM_OK) return prc;
+    char why[96];
+    if (strstr(buf, "<Non-BO Quantum Species>")) {
+        aim_wfn_mark_pair_unavailable(wfn);
+        (void)snprintf(wfn->pair_unavailable_reason, sizeof(wfn->pair_unavailable_reason), "ks_multicomponent_neo_unsupported");
+        return AIM_OK;
+    }
+    if (aim_ks_definition_support(&def, why, sizeof(why)) != AIM_OK) {
+        aim_wfn_mark_pair_unavailable(wfn);
+        (void)snprintf(wfn->pair_unavailable_reason, sizeof(wfn->pair_unavailable_reason), "%.47s", why);
+        return AIM_OK;
+    }
+    /* The model is the all-electron nonrelativistic Hamiltonian of the orbitals. A state that the pair rule would refuse for a
+     * core potential keeps that reason, and a state that declares another one-electron operator (X2C, DKH, ZORA, a
+     * four-component Hamiltonian) solved a problem the model does not describe and could not close against its terms: it is
+     * refused by name, not partitioned with an operator the state does not have. */
+    {
+        char label[32], norm[40], op_reason[96];
+        aim_wfx_hamiltonian(buf, label, sizeof(label));
+        aim_ham_normalize(label, norm, sizeof(norm));
+        const char *family = aim_ham_family(norm);
+        const char *refuse = NULL;
+        if (wfn->n_edf > 0 || (family && strcmp(family, "ecp") == 0)) refuse = "effective_core_potential";
+        else if (aim_wfx_declares_pseudopotential(buf)) refuse = "pseudopotential";
+        else if (!aim_hamiltonian_one_electron_evaluated(wfn->hamiltonian, wfn->model, op_reason, sizeof(op_reason)))
+            refuse = "ks_one_electron_operator_not_evaluated";
+        if (refuse) {
+            aim_wfn_mark_pair_unavailable(wfn);
+            (void)snprintf(wfn->pair_unavailable_reason, sizeof(wfn->pair_unavailable_reason), "%s", refuse);
+            return AIM_OK;
+        }
+    }
+    if (wfn->xc_tier == AIM_XC_EXACT_2RDM && !wfn->pair_unavailable) {
+        /* a state cannot be both: the definition would replace an exact pair density */
+        aim_wfn_mark_pair_unavailable(wfn);
+        (void)snprintf(wfn->pair_unavailable_reason, sizeof(wfn->pair_unavailable_reason), "ks_definition_with_exact_pair_density");
+        return AIM_OK;
+    }
+    /* the file's own energy decides nothing here: the definition describes the state the orbitals give */
+    if (aim_wfn_set_ks_definition(wfn, &def) != AIM_OK && !wfn->pair_unavailable) {
+        aim_wfn_mark_pair_unavailable_reason(wfn, "ks_determinant_exchange_unavailable");
+    }
+    return AIM_OK;
 }
 
 /* DIRAC can put c in the Hamiltonian header; structured HDF5 exports put it in its own tag. declared_out (nullable)
@@ -4662,10 +4729,13 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
         }
         if (fail == AIM_OK) {
             aim_wfx_apply_pair_rule(wfn, buf);
+            fail = aim_wfx_apply_ks_definition(wfn, buf);
+        }
+        if (fail == AIM_OK) {
             /* Exact full-state CI tensors are installed only after the file's operator declarations and pair rule
              * have been checked. Unsupported or mismatched archives remain available through the archive API and
              * do not replace an unavailable pair density with an orbital-exchange estimate. */
-            (void)aim_wfx_apply_exact_real_scalar_pair_archive(wfn, buf);
+            if (!wfn->ks_defined) (void)aim_wfx_apply_exact_real_scalar_pair_archive(wfn, buf);
         }
         if (fail == AIM_OK && meta_out) {
             aim_wfn_get_frame_meta(wfn, meta_out, NULL);

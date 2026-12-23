@@ -263,6 +263,11 @@ typedef struct aim_energy_breakdown {
     double e_uniform_electric; /* -E dot mu, total electronic and nuclear dipole about the coordinate origin */
     double e_external_charge_self; /* repulsion among external point charges, signed: NOT in e_Vnn or e_total (aim_wfn_center_role) */
     int32_t n_external_charges;    /* centres with charge and no function centred on them */
+    /* A Kohn-Sham model handle (aim_wfn_set_ks_definition, aim/ks_dft.h): e_coulomb_J is J, e_xc_or_K the exact exchange
+     * of the orbitals times the exact-exchange coefficient, e_2e their sum (the host's two_electron term), and the
+     * semilocal exchange-correlation energy below, by atom-centred quadrature, is in e_total. NaN for any other handle. */
+    double e_xc_semilocal;         /* hartree, on the central adaptive multicentre rule at a hundredth of quad.tol */
+    double e_xc_semilocal_error;   /* hartree, that value minus the one on the rule at quad.tol: the quadrature's own estimate of its error */
 } aim_energy_breakdown;
 
 /* e_Vnn is the repulsion of the nuclei with each other and with the external point charges; the repulsion among

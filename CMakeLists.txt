@@ -902,6 +902,8 @@ set(AIM_MODULE_RELPATHS
   "src/aim_ctx.c"
   "src/aim_params.c"
   "src/aim_wfn_core.c"
+  "src/aim_ks_dft.c"
+  "src/aim_ks_wfn.c"
   "src/aim_jet_maxwell.c"
   "src/aim_scalar_tail.c"
   "src/aim_basin_ray.c"
@@ -1599,6 +1601,11 @@ aim_add_c_test_pair(c_solid_h5 solid_h5 LOCK solid_h5_scratch)
 aim_add_c_test_pair(c_legacy_wall legacy_wall)
 aim_add_c_test_pair(c_observables_aromaticity observables_aromaticity)
 aim_add_c_test_pair(c_nuclear_mass nuclear_mass)
+# Kohn-Sham semilocal energy densities: the seven leaf functionals against the published formulas, the hosts' libxc and the limits.
+aim_add_c_test_pair(c_ks_dft ks_dft)
+# The basin energy partition of a Kohn-Sham state against the host's own terms (ChronusQ exports with the functional definition).
+aim_add_c_test_pair(c_ks_partition ks_partition LOCK ks_partition_scratch
+  CASES definition b3lyp_water lsda_water pbe0_water ublyp_atom ublyp_oh ub3lyp_oh)
 aim_add_c_test_pair(c_vxc_pair vxc_pair)
 aim_add_c_test_pair(c_keith_bader_oviedo_corpus keith_bader_oviedo_corpus)
 aim_add_c_test_pair(c_spin_coupling_abx spin_coupling_abx)
@@ -2771,6 +2778,15 @@ if(AIM_HDF5_FOUND)
   aim_apply_c_flags(test_bie_partition_cli_c FALSE)
   add_test(NAME c_bie_partition_cli COMMAND test_bie_partition_cli_c)
   add_dependencies(test_bie_partition_cli_c aim_cli)
+  add_executable(test_ks_partition_cli_c tests/test_ks_partition_cli.c)
+  target_link_libraries(test_ks_partition_cli_c PRIVATE aim)
+  target_compile_definitions(test_ks_partition_cli_c PRIVATE
+    AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+    AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>" AIM_CLI_NAME="${AIM_CLI_NAME}")
+  aim_apply_c_flags(test_ks_partition_cli_c FALSE)
+  add_test(NAME c_ks_partition_cli COMMAND test_ks_partition_cli_c)
+  add_dependencies(test_ks_partition_cli_c aim_cli)
 endif()
 
 # 9. Optional external integral providers (never linked into libaim; see cmake/aim_integral_providers.cmake)
@@ -3193,7 +3209,9 @@ set(_aim_worker_tests c_warning_levels c_angular_bounds c_auto_scf c_geometry_ba
     c_lchem_comprehensive c_loader c_mc_aim c_observables_aromaticity c_pool c_signed_occupation_support c_vxc_pair
     c_symmetry_off c_sym_inversion c_sym_state c_bie_sector c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid
     c_basins_k3)
-list(APPEND _aim_worker_tests c_cps_orbit c_cps_orbit_nonbenzene c_cps_orbit_benzene c_bie_partition_hehyd c_bie_partition_held
+list(APPEND _aim_worker_tests c_ks_partition_b3lyp_water c_ks_partition_lsda_water c_ks_partition_pbe0_water
+     c_ks_partition_ublyp_atom c_ks_partition_ublyp_oh c_ks_partition_ub3lyp_oh
+     c_cps_orbit c_cps_orbit_nonbenzene c_cps_orbit_benzene c_bie_partition_hehyd c_bie_partition_held
      c_bie_partition_h4 c_bie_partition_water c_bie_partition_asymmetric_nna)
 set(_aim_configurable_worker_tests c_fci_stark c_fci_eto_jets c_fci_eto_jets_cli c_fci_pair_archive c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
@@ -3245,7 +3263,9 @@ list(APPEND AIM_SLOW_TESTS c_vxc_pair c_spin_coupling_abx c_basin_flow_source
 # reference 0.18/0.17 s. The automatic H4 shared-owner diagnostic completed in
 # under five minutes. The held fixtures and naturally asymmetric NNA require
 # dedicated slow runs; refresh the latter's measured cost after qualification.
-list(APPEND AIM_SLOW_TESTS c_bie_partition_held c_bie_partition_water c_bie_partition_h4
+list(APPEND AIM_SLOW_TESTS c_ks_partition_cli c_ks_partition_b3lyp_water c_ks_partition_lsda_water c_ks_partition_pbe0_water
+     c_ks_partition_ublyp_atom c_ks_partition_ublyp_oh c_ks_partition_ub3lyp_oh
+     c_bie_partition_held c_bie_partition_water c_bie_partition_h4
      c_bie_partition_asymmetric_nna)
 # This test selects its outer worker count at runtime; reserve the configured cap.
 list(APPEND _aim_worker_tests c_sym_pairs)
@@ -3278,7 +3298,7 @@ list(APPEND _aim_worker_tests c_hehp_tail_diagnostic c_h2p_lchem c_loader_4c_li2
      c_4c_adaptive_project c_4c_h2o_dcb_bie_auto
      c_basin_flow_cancellation c_basin_population_tolerance c_params_subsystems c_verify_scratch
      c_sym_cli c_sym_orbital c_sym_pairs c_sym_spinor)
-set(_aim_cli_two_processor_tests c_basins_k3_cli c_basins_refusal_cli c_bie_partition_cli c_cli_contract c_cli_defaults
+set(_aim_cli_two_processor_tests c_basins_k3_cli c_basins_refusal_cli c_bie_partition_cli c_ks_partition_cli c_cli_contract c_cli_defaults
     c_native_terms_audit c_one_electron_pair)
 set_tests_properties(c_observables_aromaticity c_observables_aromaticity_hosted PROPERTIES TIMEOUT 43200)
 set_tests_properties(c_keith_bader_oviedo_corpus c_keith_bader_oviedo_corpus_hosted PROPERTIES TIMEOUT 21600)

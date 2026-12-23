@@ -357,6 +357,7 @@ int32_t aim_recompute_total_energy(
 {
     if (!wfn || !out) return AIM_ERR_ARG;
     memset(out, 0, sizeof(*out));
+    out->e_xc_semilocal = out->e_xc_semilocal_error = NAN;
     int32_t nao = wfn->nao;
     int32_t nat = wfn->n_atoms;
     if (nao <= 0 || nat <= 0 || !wfn->no_C || !wfn->no_occ) return AIM_ERR_ARG;
@@ -448,6 +449,19 @@ int32_t aim_recompute_total_energy(
                 out->e_uniform_electric -= wfn->ext_efield[d] * dipole[d];
         }
         out->e_total = out->e_1e + out->e_2e + out->e_Vnn + out->e_uniform_electric;
+        if (rc == AIM_OK && wfn->ks_defined) {
+            /* a Kohn-Sham model: the semilocal exchange-correlation energy of the density, by atom-centred quadrature that
+             * does not use the basin partition (CONVENTIONS.md 4.11.14) */
+            double exc = NAN, err = NAN;
+            rc = aim_ks_molecular_xc_energy(ctx, wfn, &exc, &err);
+            if (rc == AIM_OK) {
+                out->e_xc_semilocal = exc;
+                out->e_xc_semilocal_error = err;
+                out->e_total += exc;
+            } else {
+                out->e_total = NAN;
+            }
+        }
         out->e_mvd_rel_corr = NAN;
         if (aim_md_int1e_rel_scalar(wfn, MV, DW) == AIM_OK) {
             double emv = 0.0, edw = 0.0;

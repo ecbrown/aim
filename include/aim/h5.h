@@ -12,6 +12,7 @@
 
 #include "aim/basin.h"
 #include "aim/diagnostics.h"
+#include "aim/ks_dft.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -402,6 +403,11 @@ typedef struct aim_native_energy_terms {
     double *values;
 } aim_native_energy_terms;
 AIM_API int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_terms *out);
+
+/* The functional definition of a Kohn-Sham state (`<AIM Exchange-Correlation Functional Definition>`,
+ * /system/xc_definition; CONVENTIONS.md 4.11.14, aim/ks_dft.h). AIM_ERR_UNSUPPORTED when the file has none (or a build
+ * without HDF5), AIM_ERR_PARSE when the group is present and malformed. */
+AIM_API int32_t aim_h5_read_xc_definition(const char *h5_path, aim_ks_xc_definition *out);
 AIM_API void aim_native_energy_terms_free(aim_native_energy_terms *terms);
 
 /* A two-electron approximation a host solved with and declared: density fitting (DF), PARI, MOPARI, FMM, a long-range
@@ -463,9 +469,21 @@ typedef struct aim_native_terms_audit {
     double  approximation_difference; /* AIM minus host two_electron when the file declares an approximation, for information
                                          only (it is not judged); NaN otherwise or when AIM did not supply the term */
     char    unevaluated[160];      /* nonzero host terms outside the four AIM compares, comma separated */
+    double  xc_residual;           /* AIM minus host exchange_correlation (aim_h5_audit_native_terms_ks); NaN when it was not compared */
+    double  xc_limit;              /* the limit that residual was held to, hartree; NaN when it was not compared */
 } aim_native_terms_audit;
 AIM_API int32_t aim_h5_audit_native_terms(
     const char *h5_path, const double aim_terms[4], const char *one_electron_reason, aim_native_terms_audit *out);
+
+/* The same for a Kohn-Sham model (aim/ks_dft.h): xc_term is AIM's semilocal exchange-correlation energy of the state
+ * (aim_energy_breakdown.e_xc_semilocal), compared with the host's exchange_correlation term, which is no longer left
+ * unevaluated, and two_electron holds J and the exact exchange. The exchange-correlation term is a quadrature and not an
+ * analytic integral: it fails when |AIM - host| exceeds xc_limit (hartree), which the caller derives from the
+ * quadrature's own error estimate and the host's grid (CONVENTIONS.md 4.11.14). A NaN xc_term, or a manifest with no
+ * exchange_correlation term, leaves the term unresolved and named. */
+AIM_API int32_t aim_h5_audit_native_terms_ks(
+    const char *h5_path, const double aim_terms[4], double xc_term, double xc_limit,
+    const char *one_electron_reason, aim_native_terms_audit *out);
 
 /* The symmetry the run used and what it measured (/aim/symmetry): the group of the nuclear frame and the declared
  * fields, the subgroup that the state certifies, the tolerances and where the state tolerance came from, and the

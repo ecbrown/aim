@@ -143,6 +143,9 @@ AIM_INTERNAL char *aim_h5_h5_read_str_arr(hid_t loc, const char *name, size_t *n
  * and PyBERTHA. Returns 1 when the group is present, which is the declaration whatever it holds (out->n_records >= 1),
  * and 0 when it is absent. */
 AIM_INTERNAL int aim_h5_read_two_electron_approximation_group(hid_t g_sys, aim_two_electron_approximation *out);
+/* The /system/xc_definition group (CONVENTIONS.md 4.11.14): 1 when it is present and read, 0 when it is absent, -1 when it is
+ * present and malformed (a missing dataset, a count that disagrees with its arrays, a component past the limit). */
+AIM_INTERNAL int aim_h5_read_xc_definition_group(hid_t g_sys, aim_ks_xc_definition *out);
 
 AIM_INTERNAL const char *aim_h5_envelope_name(int32_t env);
 AIM_INTERNAL int32_t aim_h5_parse_envelope_name(const char *s);

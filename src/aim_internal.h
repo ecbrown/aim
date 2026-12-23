@@ -597,6 +597,12 @@ struct aim_wfn {
                                 * 0: none declared. The symmetry certificate tolerance is derived from it (aim_sym_state.c). */
     int32_t  pair_unavailable; /* 1: the data do not determine the pair density (AIM_XC_UNAVAILABLE) */
     char     pair_unavailable_reason[48]; /* why, when the loader knows: kohn_sham_functional, pseudopotential, ... */
+    int32_t  ks_defined;       /* 1: a Kohn-Sham model (xc_tier AIM_XC_KS_DFT): the determinant exchange of the orbitals scaled by
+                                * the exact-exchange coefficient of ks_def, and the semilocal energy density of its components
+                                * (CONVENTIONS.md 4.11.14); the pair density is a model, never an exact 2-RDM */
+    aim_ks_xc_definition ks_def;
+    int32_t  ks_xc_only;       /* 1 (a view that aim_ks_basin_xc_energies makes of a Kohn-Sham model): the energy density of the BIE
+                                * channel is the semilocal exchange-correlation energy density alone */
     uint8_t *no_spin;          /* nullable [n_no]: AIM_SPIN_ANY, _ALPHA or _BETA */
     int32_t  no_exchange;      /* 1: the occupations do not describe a determinant here, whatever they are */
     double  *mo_C_im;          /* nullable [n_no * nao]: imaginary part of complex RT-TDDFT MOs */
@@ -983,6 +989,15 @@ AIM_INTERNAL int32_t aim_center_repulsion(
 /* Cross-module internal functions */
 AIM_INTERNAL void    aim_wfn_mark_pair_unavailable(aim_wfn *wfn);
 AIM_INTERNAL void    aim_wfn_mark_pair_unavailable_reason(aim_wfn *wfn, const char *reason); /* the first reason is kept */
+/* Kohn-Sham model (aim_ks_wfn.c, CONVENTIONS.md 4.11.14). aim_ks_definition_parse reads the text between the tags of
+ * `<AIM Exchange-Correlation Functional Definition>` (AIM_ERR_PARSE with aim_last_error_detail naming the line; an unknown
+ * key is kept in unknown_keys, another VERSION returns the version alone); aim_ks_definition_format returns the same text,
+ * malloc'd, one record per line, reals as %.17e. aim_ks_spin_density_point gives the spin densities and the gradient
+ * invariants of the occupied orbitals; aim_ks_energy_density_point the semilocal energy density of the definition. */
+AIM_INTERNAL int32_t aim_ks_definition_parse(const char *begin, const char *end, aim_ks_xc_definition *out);
+AIM_INTERNAL char   *aim_ks_definition_format(const aim_ks_xc_definition *def);
+AIM_INTERNAL int32_t aim_ks_spin_density_point(const aim_wfn *wfn, const double xyz[3], double rho[2], double sigma[3]);
+AIM_INTERNAL int32_t aim_ks_energy_density_point(const aim_wfn *wfn, const double xyz[3], double *e_out);
 /* aim_last_error_detail: set (printf form) by the parser that refuses an input, cleared by the entries that load or convert */
 AIM_INTERNAL void    aim_error_detail_set(const char *fmt, ...);
 AIM_INTERNAL void    aim_error_detail_clear(void);
@@ -3316,6 +3331,9 @@ AIM_INTERNAL int32_t aim_quad_s2_rule_for_degree(
     int32_t *n_pts_out,
     double **dir3_out,
     double **wts_out);
+
+/* Becke's weight of the cell of centre target at r, 1 for one centre: the weight that the multicentre rules below are built for */
+AIM_INTERNAL double  aim_quad_becke_weight(int32_t nat, const double *at_xyz, int32_t target, const double r[3]);
 
 AIM_INTERNAL int32_t aim_quad_build_multicenter_grid(
     aim_ctx *ctx,

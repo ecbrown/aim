@@ -182,7 +182,8 @@ static int aim_pair_density_is_lost(const aim_wfn *wfn)
 {
     return wfn->nelec > 1.0 + 1e-10 &&
            (wfn->pair_unavailable || wfn->no_exchange || wfn->xc_tier == AIM_XC_EXACT_2RDM ||
-            wfn->xc_tier == AIM_XC_LOWRANK_MODES || (wfn->xc_tier == AIM_XC_NONE && wfn->n_xc_modes > 0));
+            wfn->xc_tier == AIM_XC_LOWRANK_MODES || wfn->xc_tier == AIM_XC_KS_DFT ||
+            (wfn->xc_tier == AIM_XC_NONE && wfn->n_xc_modes > 0));
 }
 
 int32_t aim_wfn_write_wide_wfn(const aim_wfn *wfn, const char *path)
@@ -1012,6 +1013,17 @@ static int32_t aim_wfx_write(const aim_wfn *wfn, const char *path, char **buffer
     if (aim_pair_density_is_lost(wfn) &&
         !aim_wfx_has_exact_real_scalar_pair(wfn, n_raw, mo_p, mo_p_im)) {
         aim_wfx_output_printf(out, "<AIM Pair Density Unavailable>\n 1\n</AIM Pair Density Unavailable>\n");
+    }
+    if (wfn->ks_defined) {
+        /* a Kohn-Sham model is written with its definition, so that a reader partitions the same state (4.11.14) */
+        char *definition = aim_ks_definition_format(&wfn->ks_def);
+        if (!definition) {
+            out->status = AIM_ERR_NOMEM;
+            goto done;
+        }
+        aim_wfx_output_printf(out, "<AIM Exchange-Correlation Functional Definition>\n%s</AIM Exchange-Correlation Functional Definition>\n",
+                              definition);
+        free(definition);
     }
     aim_wfx_output_printf(out, "<End of WFX File>\n");
 done:

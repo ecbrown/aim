@@ -1569,6 +1569,20 @@ AIM_INTERNAL void aim_eval_maxwell_point(
     double *E_e_p,
     double *u_bie_p)
 {
+    if (wfn->ks_defined && wfn->ks_xc_only) {
+        /* the view of aim_ks_basin_xc_energies: the energy density of the channel is the semilocal one alone, and the fields
+         * of its other outputs are not part of it */
+        if (phi_e_p) *phi_e_p = 0.0;
+        if (E_e_p) E_e_p[0] = E_e_p[1] = E_e_p[2] = 0.0;
+        if (phi_tot_p) *phi_tot_p = 0.0;
+        if (E_tot_p) E_tot_p[0] = E_tot_p[1] = E_tot_p[2] = 0.0;
+        if (u_bie_p) {
+            double e_only = NAN;
+            if (aim_ks_energy_density_point(wfn, pt, &e_only) != AIM_OK) e_only = NAN;
+            *u_bie_p = e_only;
+        }
+        return;
+    }
     int32_t n_tot = 1 + wfn->n_xc_modes;
     const int need_potential = (phi_tot_p != NULL || phi_e_p != NULL);
     aim_eval_hermite_potentials_core(wfn, pt, 1, need_potential, mode_scratch);
@@ -1625,6 +1639,13 @@ AIM_INTERNAL void aim_eval_maxwell_point(
             u_xc += wfn->xc_lambdas[im] * (exm * exm + eym * eym + ezm * ezm);
         }
         *u_bie_p = (u_cl + u_xc) / AIM_MAXWELL_ENERGY_DIV;
+        if (wfn->ks_defined) {
+            /* a Kohn-Sham model: the semilocal exchange-correlation energy density of the orbitals sits where it is
+             * (CONVENTIONS.md 4.11.14); the exact-exchange part is the weight of the modes above */
+            double e_xc = NAN;
+            if (aim_ks_energy_density_point(wfn, pt, &e_xc) != AIM_OK) e_xc = NAN;
+            *u_bie_p = wfn->ks_xc_only ? e_xc : *u_bie_p + e_xc;
+        }
     } else if (u_bie_p) {
         *u_bie_p = 0.0;
     }
@@ -1656,6 +1677,17 @@ AIM_INTERNAL int32_t aim_eval_maxwell_bie_energy_point(
     }
     for (int32_t im = 0; im < wfn->n_xc_modes; ++im) {
         if (!isfinite(wfn->xc_lambdas[im])) return AIM_ERR_ARG;
+    }
+
+    if (wfn->ks_defined && wfn->ks_xc_only) {
+        /* the view of aim_ks_basin_xc_energies: the energy density of the channel is the semilocal one alone, so the
+         * field is not evaluated */
+        double e_only = NAN;
+        const int32_t orc = aim_ks_energy_density_point(wfn, pt, &e_only);
+        if (orc != AIM_OK) return orc;
+        if (!isfinite(e_only)) return AIM_ERR_RANGE;
+        *u_bie_out = e_only;
+        return AIM_OK;
     }
 
     const int32_t rc = aim_eval_hermite_potentials_core(wfn, pt, 1, 0, mode_scratch);
@@ -1707,7 +1739,13 @@ AIM_INTERNAL int32_t aim_eval_maxwell_bie_energy_point(
         const double exm = ex_loc[1 + im], eym = ey_loc[1 + im], ezm = ez_loc[1 + im];
         u_xc += wfn->xc_lambdas[im] * (exm * exm + eym * eym + ezm * ezm);
     }
-    const double value = (u_cl + u_xc) / AIM_MAXWELL_ENERGY_DIV;
+    double value = (u_cl + u_xc) / AIM_MAXWELL_ENERGY_DIV;
+    if (wfn->ks_defined) {
+        double e_xc = NAN;
+        const int32_t xrc = aim_ks_energy_density_point(wfn, pt, &e_xc);
+        if (xrc != AIM_OK) return xrc;
+        value += e_xc; /* the semilocal exchange-correlation energy density of a Kohn-Sham model (CONVENTIONS.md 4.11.14) */
+    }
     if (!isfinite(value)) return AIM_ERR_RANGE;
     *u_bie_out = value;
     return AIM_OK;

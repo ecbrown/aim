@@ -28,6 +28,7 @@
 #include "aim/types.h"
 #include "aim/ctx.h"
 #include "aim/params.h"
+#include "aim/ks_dft.h"
 #include "aim/wfn.h"
 #include "aim/ints.h"
 #include "aim/jet.h"

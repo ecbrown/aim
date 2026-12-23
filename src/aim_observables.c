@@ -1451,7 +1451,10 @@ static int32_t aim_aom_integrate(
         return AIM_ERR_ARG;
     }
     if (n_atoms != wfn->n_atoms) return AIM_ERR_ARG;
-    if (wfn->n_edf || wfn->pair_unavailable || (wfn->nelec > 1.0 + 1e-6 && !wfn->xc_is_det_exchange))
+    /* the localization and delocalization indices come from the exchange of the determinant; a Kohn-Sham model carries
+     * that exchange scaled by the exact-exchange coefficient, which no index of the determinant is */
+    if (wfn->n_edf || wfn->pair_unavailable || wfn->xc_tier == AIM_XC_KS_DFT ||
+        (wfn->nelec > 1.0 + 1e-6 && !wfn->xc_is_det_exchange))
         return AIM_ERR_UNSUPPORTED;
     for (int32_t i = 0; i < wfn->n_no; ++i)
         if (!(wfn->no_occ[i] >= 0.0 && wfn->no_occ[i] <= 2.0 + AIM_OCC_TOL))
@@ -2377,7 +2380,7 @@ int32_t aim_compute_aromaticity(
     }
     const int32_t nat = wfn->n_atoms;
     if (nat < 3) return AIM_OK;
-    if (wfn->mo_C_im || !wfn->xc_is_det_exchange) return AIM_ERR_UNSUPPORTED;
+    if (wfn->mo_C_im || !wfn->xc_is_det_exchange || wfn->xc_tier == AIM_XC_KS_DFT) return AIM_ERR_UNSUPPORTED;
 
     int32_t max_ring_size = (int32_t)aim_ctx_param_i64_or(
         ctx, "obs.max_ring_size", AIM_DEFAULT_MAX_RING_MEMBERS);

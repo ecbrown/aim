@@ -1,0 +1,319 @@
+<AIM Extended WFX Version>
+ AIM-WFX-3.0  ChronusQ
+</AIM Extended WFX Version>
+<Title>
+ ChronusQ Calculation
+</Title>
+<Keywords>
+ GTO
+</Keywords>
+<Number of Nuclei>
+ 3
+</Number of Nuclei>
+<Number of Primitives>
+ 21
+</Number of Primitives>
+<Number of Occupied Molecular Orbitals>
+ 5
+</Number of Occupied Molecular Orbitals>
+<Number of Perturbations>
+ 0
+</Number of Perturbations>
+<Net Charge>
+ 0
+</Net Charge>
+<Spin Multiplicity>
+ 1
+</Spin Multiplicity>
+<Number of Electrons>
+ 10
+</Number of Electrons>
+<Number of Alpha Electrons>
+ 5
+</Number of Alpha Electrons>
+<Number of Beta Electrons>
+ 5
+</Number of Beta Electrons>
+<Electronic Spin Multiplicity>
+ 1
+</Electronic Spin Multiplicity>
+<Energy = T + Vne + Vee + Vnn>
+ -7.49289919150793651e+01
+</Energy = T + Vne + Vee + Vnn>
+<Nuclear Names>
+ O1
+ H2
+ H3
+</Nuclear Names>
+<Atomic Numbers>
+ 8 1 1
+</Atomic Numbers>
+<Nuclear Charges>
+  8.0000000000000000e+00  1.0000000000000000e+00  1.0000000000000000e+00
+</Nuclear Charges>
+<Nuclear Cartesian Coordinates>
+  0.0000000000000000e+00 -1.4322582686097204e-01  0.0000000000000000e+00
+  1.6380369583433230e+00  1.1365489043913570e+00  0.0000000000000000e+00
+ -1.6380369583433230e+00  1.1365489043913570e+00  0.0000000000000000e+00
+</Nuclear Cartesian Coordinates>
+<Primitive Centers>
+ 1 1 1 1 1 1 1 1 1 1
+ 1 1 1 1 1 2 2 2 3 3
+ 3
+</Primitive Centers>
+<Primitive Types>
+ 1 1 1 1 1 1 2 3 4 2
+ 3 4 2 3 4 1 1 1 1 1
+ 1
+</Primitive Types>
+<Primitive Exponents>
+  1.3070931999999999e+02  2.3808861000000000e+01  6.4436083000000002e+00  5.0331513000000001e+00  1.1695960999999999e+00
+  3.8038899999999998e-01  5.0331513000000001e+00  5.0331513000000001e+00  5.0331513000000001e+00  1.1695960999999999e+00
+  1.1695960999999999e+00  1.1695960999999999e+00  3.8038899999999998e-01  3.8038899999999998e-01  3.8038899999999998e-01
+  3.4252509099999999e+00  6.2391373000000006e-01  1.6885539999999999e-01  3.4252509099999999e+00  6.2391373000000006e-01
+  1.6885539999999999e-01
+</Primitive Exponents>
+<AIM Basis Shell Record Count>
+ 5
+</AIM Basis Shell Record Count>
+<AIM Basis Shell Records>
+ 1 0 1 0 0 3
+ 1 0 1 1 0 3
+ 1 1 1 2 0 3
+ 2 0 1 3 0 3
+ 3 0 1 4 0 3
+</AIM Basis Shell Records>
+<AIM Basis Shell Primitive Offsets>
+ 0 3 6 9 12 15
+</AIM Basis Shell Primitive Offsets>
+<AIM Basis Shell Primitive Exponents>
+  1.3070931999999999e+02  2.3808861000000000e+01  6.4436083000000002e+00  5.0331513000000001e+00  1.1695960999999999e+00
+  3.8038899999999998e-01  5.0331513000000001e+00  1.1695960999999999e+00  3.8038899999999998e-01  3.4252509099999999e+00
+  6.2391373000000006e-01  1.6885539999999999e-01  3.4252509099999999e+00  6.2391373000000006e-01  1.6885539999999999e-01
+</AIM Basis Shell Primitive Exponents>
+<AIM Basis Shell Contraction Coefficients>
+  4.2519432829437198e+00  4.1122937184311841e+00  1.2816225325813408e+00 -2.3941300299447713e-01  3.2023422913389127e-01
+  2.4168557075321614e-01  1.6754501181141903e+00  1.0535680079948460e+00  1.6690289807574887e-01  2.7693436095264762e-01
+  2.6783885175252709e-01  8.3473669616925289e-02  2.7693436095264762e-01  2.6783885175252709e-01  8.3473669616925289e-02
+</AIM Basis Shell Contraction Coefficients>
+<Molecular Orbital Occupation Numbers>
+  2.0000000000000000e+00  2.0000000000000000e+00  2.0000000000000000e+00  2.0000000000000000e+00  2.0000000000000000e+00
+</Molecular Orbital Occupation Numbers>
+<Molecular Orbital Spin Types>
+ Alpha and Beta
+ Alpha and Beta
+ Alpha and Beta
+ Alpha and Beta
+ Alpha and Beta
+</Molecular Orbital Spin Types>
+<Molecular Orbital Energies>
+ -1.8308296591544064e+01 -7.9393204594993594e-01 -3.5263075507287500e-01 -1.8656911712440472e-01 -7.1872305338881684e-02
+</Molecular Orbital Energies>
+<Molecular Orbital Primitive Coefficients>
+<MO Number>
+ 1
+</MO Number>
+ -4.2214805963771678e+00 -4.0828315393102432e+00 -1.2724404567847827e+00  7.3990245086123715e-03 -9.8967929069120365e-03
+ -7.4692578891475975e-03  3.7269819649593774e-16 -6.3968359603256706e-03 -3.3836409072669141e-16  2.3436263020916439e-16
+ -4.0225021606586460e-03 -2.1277242287890726e-16  3.7126983626818654e-17 -6.3723201828008995e-04 -3.3706731544246091e-17
+  1.7926114824107068e-03  1.7337357467511071e-03  5.4032969444280663e-04  1.7926114824110106e-03  1.7337357467514009e-03
+  5.4032969444289824e-04
+<MO Number>
+ 2
+</MO Number>
+ -9.9370814041117794e-01 -9.6107108487526582e-01 -2.9952392560578889e-01 -2.0085222604575129e-01  2.6865607537227626e-01
+  2.0275876532086773e-01  1.1896453654838957e-15  2.9377274231949052e-01 -8.6237380007919733e-17  7.4808093919495901e-16
+  1.8473218604508415e-01 -5.4228379399264330e-17  1.1850860675287090e-16  2.9264686270678589e-02 -8.5906876547192300e-18
+  4.6595706736378098e-02  4.5065338031501811e-02  1.4044897196215477e-02  4.6595706736378160e-02  4.5065338031501874e-02
+  1.4044897196215496e-02
+<MO Number>
+ 3
+</MO Number>
+ -2.1060564596878497e-15 -2.0368857657573793e-15 -6.3480842382162171e-16 -5.4340190234493338e-16  7.2684393550392955e-16
+  5.4856000832857136e-16 -1.0335008354980459e+00 -2.1048404153210893e-15  6.6931022916844336e-16 -6.4989306738792074e-01
+ -1.3235801529041666e-15  4.2088023824264653e-16 -1.0295399591035471e-01 -2.0967736461140620e-16  6.6674510779045006e-17
+ -1.2332586953554089e-01 -1.1927540942970673e-01 -3.7172934602326214e-02  1.2332586953554035e-01  1.1927540942970621e-01
+  3.7172934602326048e-02
+<MO Number>
+ 4
+</MO Number>
+ -5.2456554371254982e-01 -5.0733686852499593e-01 -1.5811476680195521e-01 -1.3975301065246840e-01  1.8693093973874972e-01
+  1.4107958098166157e-01  3.7153744699284151e-15 -1.2056341482060944e+00 -5.5744567054634811e-16  2.3363271976388383e-15
+ -7.5813511495391839e-01 -3.5053680102628946e-16  3.7011353532008787e-16 -1.2010135734818080e-01 -5.5530926840534882e-17
+ -9.0299486408314047e-02 -8.7333730167132348e-02 -2.7218108540581154e-02 -9.0299486408314075e-02 -8.7333730167132376e-02
+ -2.7218108540581164e-02
+<MO Number>
+ 5
+</MO Number>
+ -3.3299459721388126e-16 -3.2205782139363776e-16 -1.0037137153948414e-16 -8.2177626076896795e-17  1.0991921244726743e-16
+  8.2957676538551855e-17  1.9363693129080246e-16 -5.8767030319103307e-16  1.6754501181141896e+00  1.2176410014755291e-16
+ -3.6954286134617443e-16  1.0535680079948455e+00  1.9289482066649578e-17 -5.8541806560040190e-17  1.6690289807574879e-01
+ -9.8180823282468913e-19 -9.4956215912082697e-19 -2.9593704360867909e-19 -5.9951743100555419e-17 -5.7982714667035752e-17
+ -1.8070679201091387e-17
+</Molecular Orbital Primitive Coefficients>
+<AIM Native Energy Terms>
+ STATE SCF
+ IDENTITY total = nuclear_repulsion + one_electron + two_electron + exchange_correlation
+ total -7.4928991915079365e+01
+ nuclear_repulsion 8.0023664856258314e+00
+ one_electron -1.2025327362239612e+02
+ two_electron 4.6293997426374666e+01
+ exchange_correlation -8.9720822046837405e+00
+</AIM Native Energy Terms>
+<AIM Exchange-Correlation Functional Definition>
+ VERSION 1
+ NAME LSDA
+ EVALUATOR libxc 7.0.0
+ SPIN_FORM collinear
+ EXACT_EXCHANGE 0.00000000000000000e+00 0.00000000000000000e+00 0.00000000000000000e+00
+ EXCHANGE_IN_TWO_ELECTRON 1
+ QUADRATURE in-house Becke-partitioned Euler-Maclaurin x Lebedev grid, 100 radial x 302 angular points per atom, screening 1.0e-12
+ COMPONENT 1 1.00000000000000000e+00 XC_LDA_X
+ COMPONENT 8 1.00000000000000000e+00 XC_LDA_C_VWN_RPA
+</AIM Exchange-Correlation Functional Definition>
+<AIM SCF Density Convergence>
+ 9.99999999999999955e-08
+</AIM SCF Density Convergence>
+<AIM Pair Density Unavailable>
+ AIM PAIR_DENSITY UNAVAILABLE
+</AIM Pair Density Unavailable>
+<AIM XC Tier>
+ KS_SCF_UNAVAILABLE
+</AIM XC Tier>
+<AIM RDM State Catalog>
+<AIM State Identity Record>
+<AIM State ID>
+ 0
+</AIM State ID>
+<AIM Producer>
+ ChronusQ
+</AIM Producer>
+<AIM Method>
+ R-RLSDA
+</AIM Method>
+<AIM State Solved>
+ 1
+</AIM State Solved>
+<AIM State Converged>
+ 1
+</AIM State Converged>
+<AIM State Selected>
+ 1
+</AIM State Selected>
+<AIM Has Native Root>
+ 0
+</AIM Has Native Root>
+<AIM State Symmetry>
+ UNKNOWN
+</AIM State Symmetry>
+<AIM State Spin Sector>
+ N_alpha=5;N_beta=5; multiplicity=1
+</AIM State Spin Sector>
+<AIM Has State Multiplicity>
+ 1
+</AIM Has State Multiplicity>
+<AIM State Multiplicity>
+ 1
+</AIM State Multiplicity>
+<AIM Has State Spin Projection>
+ 1
+</AIM Has State Spin Projection>
+<AIM State Spin Projection>
+ 0.00000000000000000e+00
+</AIM State Spin Projection>
+<AIM State Label>
+ ChronusQ primary state
+</AIM State Label>
+<AIM Has State Energy>
+ 1
+</AIM Has State Energy>
+<AIM State Energy Hartree>
+ -7.49289919150793651e+01
+</AIM State Energy Hartree>
+<AIM Has Ensemble ID>
+ 0
+</AIM Has Ensemble ID>
+<AIM Has Ensemble Member>
+ 0
+</AIM Has Ensemble Member>
+<AIM Has Ensemble Weight>
+ 0
+</AIM Has Ensemble Weight>
+<AIM State Data Status>
+ point-group adaptation is not used; irrep label is unavailable from ChronusQ; additional state details omitted
+</AIM State Data Status>
+<AIM RDM Block Link>
+<AIM RDM Record ID>
+ -1
+</AIM RDM Record ID>
+<AIM RDM Rank>
+ 1
+</AIM RDM Rank>
+<AIM Density Kind>
+ PRIMARY_ORBITALS
+</AIM Density Kind>
+<AIM WFX State Ordinal>
+ 1
+</AIM WFX State Ordinal>
+<AIM RDM Storage>
+ PRIMARY_ORBITALS
+</AIM RDM Storage>
+</AIM RDM Block Link>
+</AIM State Identity Record>
+</AIM RDM State Catalog>
+<AIM RDM Basis Maps>
+<AIM RDM Basis Root>
+<AIM RDM Basis ID>
+ chronusq_electron_orbitals
+</AIM RDM Basis ID>
+<AIM RDM Basis Function Count>
+ 7
+</AIM RDM Basis Function Count>
+</AIM RDM Basis Root>
+</AIM RDM Basis Maps>
+<AIM RDM Coverage>
+<AIM RDM Coverage Record>
+<AIM State ID>
+ 0
+</AIM State ID>
+<AIM RDM Rank>
+ 1
+</AIM RDM Rank>
+<AIM RDM Species Leg>
+ electron
+</AIM RDM Species Leg>
+<AIM Density Kind>
+ SCF
+</AIM Density Kind>
+<AIM RDM Coverage Status>
+ NOT_EXPORTED
+</AIM RDM Coverage Status>
+<AIM RDM Coverage Reason>
+ exact determinant RDM export currently supports only real restricted closed-shell Hartree-Fock states
+</AIM RDM Coverage Reason>
+</AIM RDM Coverage Record>
+<AIM RDM Coverage Record>
+<AIM State ID>
+ 0
+</AIM State ID>
+<AIM RDM Rank>
+ 2
+</AIM RDM Rank>
+<AIM RDM Species Leg>
+ electron
+</AIM RDM Species Leg>
+<AIM RDM Species Leg>
+ electron
+</AIM RDM Species Leg>
+<AIM Density Kind>
+ SCF
+</AIM Density Kind>
+<AIM RDM Coverage Status>
+ NOT_EXPORTED
+</AIM RDM Coverage Status>
+<AIM RDM Coverage Reason>
+ exact determinant RDM export currently supports only real restricted closed-shell Hartree-Fock states
+</AIM RDM Coverage Reason>
+</AIM RDM Coverage Record>
+</AIM RDM Coverage>
+<End of WFX File>

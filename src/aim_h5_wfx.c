@@ -1177,6 +1177,60 @@ static int aim_h5_emit_two_electron_approximation(hid_t g_sys, aim_h5_sbuf *sb)
     return 1;
 }
 
+/* <AIM Exchange-Correlation Functional Definition> to /system/xc_definition (CONVENTIONS.md 4.11.14): the whole record or a
+ * refusal that names the line (a part of it, or none, would leave a Kohn-Sham state to be read as a determinant). */
+static int aim_h5_store_xc_definition(hid_t g_sys, const char *buf, const char *end)
+{
+    const char *v = NULL, *close = NULL;
+    const int found = aim_wfx_unique_block(buf, end, "AIM Exchange-Correlation Functional Definition", &v, &close);
+    if (found < 0) {
+        aim_error_detail_set("xc functional definition: the record is given twice or never closed");
+        return 0;
+    }
+    if (!found) return 1;
+    aim_ks_xc_definition d;
+    if (aim_ks_definition_parse(v, close, &d) != AIM_OK) return 0; /* aim_last_error_detail has the line */
+    hid_t g = aim_h5_h5_ensure_group(g_sys, "xc_definition");
+    if (g < 0) return 0;
+    int ok = aim_h5_h5_put_i32_scalar(g, "version", d.version);
+    if (ok && d.version == 1) {
+        hsize_t d3[1] = {3}, dn[1] = {(hsize_t)d.n_components};
+        char names[AIM_KS_MAX_COMPONENTS * 48];
+        memset(names, 0, sizeof(names));
+        for (int32_t k = 0; k < d.n_components; ++k) memcpy(names + (size_t)k * 48u, d.component_name[k], 47u);
+        ok = aim_h5_h5_put_str_scalar(g, "evaluator", d.evaluator) &&
+             aim_h5_h5_put_str_scalar(g, "spin_form", d.noncollinear ? "noncollinear" : "collinear") &&
+             aim_h5_h5_put_f64_arr(g, "exact_exchange", 1, d3, d.exact_exchange) &&
+             aim_h5_h5_put_i32_scalar(g, "exchange_in_two_electron", d.exchange_in_two_electron) &&
+             aim_h5_h5_put_i32_arr(g, "component_libxc_id", 1, dn, d.component_number) &&
+             aim_h5_h5_put_f64_arr(g, "component_coefficient", 1, dn, d.component_coefficient) &&
+             aim_h5_h5_put_str_arr(g, "component_name", (size_t)d.n_components, 48u, names);
+        if (ok && d.name[0]) ok = aim_h5_h5_put_str_scalar(g, "name", d.name);
+        if (ok && d.quadrature[0]) ok = aim_h5_h5_put_str_scalar(g, "quadrature", d.quadrature);
+        if (ok && d.unknown_keys[0]) ok = aim_h5_h5_put_str_scalar(g, "unknown_keys", d.unknown_keys);
+    }
+    H5Gclose(g);
+    if (!ok) aim_error_detail_set("xc functional definition: the record could not be written to /system/xc_definition");
+    return ok;
+}
+
+/* The record again from /system/xc_definition */
+static int aim_h5_emit_xc_definition(hid_t g_sys, aim_h5_sbuf *sb)
+{
+    aim_ks_xc_definition d;
+    const int found = aim_h5_read_xc_definition_group(g_sys, &d);
+    if (found == 0) return 1;
+    if (found < 0) {
+        aim_error_detail_set("xc functional definition: /system/xc_definition is malformed");
+        return 0;
+    }
+    char *text = aim_ks_definition_format(&d);
+    if (!text) return 0;
+    aim_h5_sbuf_printf(sb, "<AIM Exchange-Correlation Functional Definition>\n%s</AIM Exchange-Correlation Functional Definition>\n", text);
+    free(text);
+    return 1;
+}
+
 /* Top-level <AIM Native Energy Terms> from /system/native_energy_terms. */
 static int aim_h5_emit_native_terms(hid_t g_sys, aim_h5_sbuf *sb)
 {
@@ -1891,6 +1945,7 @@ static int aim_h5_write_four_component(
             ok = aim_h5_h5_put_i32_scalar(g_sys, "n_perturbations", npert);
         }
         if (ok) ok = aim_h5_store_xc_functional(g_sys, buf, end);
+        if (ok) ok = aim_h5_store_xc_definition(g_sys, buf, end);
         if (ok) ok = aim_h5_store_native_operator(g_sys, buf, end);
         if (ok && ham[0]) ok = aim_h5_h5_put_str_scalar(g_sys, "relativistic_hamiltonian", ham);
         if (ok && ksm[0]) ok = aim_h5_h5_put_str_scalar(g_sys, "kramers_symmetry_mode", ksm);
@@ -2497,6 +2552,7 @@ static int aim_h5_write_scalar_or_wide(
              aim_h5_h5_put_i32_scalar(g_sys, "no_exchange", file_has_no_exch ? 1 : 0);
         if (ok && wfn->gasscf_constraint[0]) ok = aim_h5_h5_put_str_scalar(g_sys, "gasscf_constraint", wfn->gasscf_constraint);
         if (ok && has_nuclei) ok = aim_h5_store_xc_functional(g_sys, buf, end);
+        if (ok && has_nuclei) ok = aim_h5_store_xc_definition(g_sys, buf, end);
         if (ok && has_nuclei) ok = aim_h5_store_native_operator(g_sys, buf, end);
         if (ok && has_file_xc_tier) {
             ok = aim_h5_h5_put_i32_scalar(g_sys, "xc_tier", file_xc_tier);
@@ -5200,6 +5256,7 @@ static char *aim_h5_read_as_wfx_buf_ex(
         double tmp_r = 0.0;
         int32_t tmp_i = 0;
         if (!aim_h5_emit_xc_functional(g_sys, &sb)) ok = 0;
+        if (!aim_h5_emit_xc_definition(g_sys, &sb)) ok = 0;
         if (!aim_h5_emit_potential_family(g_geom, &sb)) ok = 0;
         if (!aim_h5_emit_two_electron_approximation(g_sys, &sb)) ok = 0;
         if (!aim_h5_emit_native_terms(g_sys, &sb)) ok = 0;

@@ -145,6 +145,75 @@ the same term; only comparison with the native value can.
 | Plane-wave valence grids (Quantum ESPRESSO, CP2K periodic) | FFT grid density with cell and k-point weights | valence-only observables declared as such; all-electron claims need PAW reconstruction |
 | All-electron LAPW (Elk) | muffin-tin radial functions x spherical harmonics + interstitial plane waves | all-electron periodic topology and closure through a native evaluator; sampled grids are not sufficient |
 
+## Kohn-Sham exchange-correlation definition (1.1.0)
+
+A Kohn-Sham state has no physical pair density (silent-failure class 4), so a host that exports one writes `<AIM Pair Density Unavailable>` and, until 1.1.0, aim refused basin interaction energies for it (`bie_reason=declared_by_host`). The energy of such a state is still a sum of terms that aim can partition, $E = T_s + V_{ne} + J + E_{xc} + V_{nn}$: $T_s$, $V_{ne}$, $J$ and $V_{nn}$ come from the orbitals as for any determinant, the exact-exchange part of $E_{xc}$ is the determinant exchange of the Kohn-Sham orbitals scaled by the host's exact-exchange coefficient, and the semilocal part is a local energy density. The last two need the host to say which functional it evaluated. A host writes one record for that, the **functional definition**, and aim partitions the state as a Kohn-Sham model (`xc_tier = AIM_XC_KS_DFT`), never as an exact 2-RDM state and never as Hartree-Fock.
+
+**The WFX record.** Top level, any file kind with a scalar one-component density:
+
+```
+<AIM Exchange-Correlation Functional Definition>
+ VERSION 1
+ NAME B3LYP
+ EVALUATOR libxc 7.0.0
+ SPIN_FORM collinear
+ EXACT_EXCHANGE 2.00000000000000011e-01 0.00000000000000000e+00 0.00000000000000000e+00
+ EXCHANGE_IN_TWO_ELECTRON 1
+ QUADRATURE in-house Becke-partitioned grid, 99 radial x 302 angular points per atom
+ COMPONENT 1 8.00000000000000017e-02 XC_LDA_X
+ COMPONENT 106 7.20000000000000018e-01 XC_GGA_X_B88
+ COMPONENT 8 1.89999999999999991e-01 XC_LDA_C_VWN_RPA
+ COMPONENT 131 8.09999999999999965e-01 XC_GGA_C_LYP
+</AIM Exchange-Correlation Functional Definition>
+```
+
+| Key | Content | Rule |
+| --- | --- | --- |
+| `VERSION` | `1` | required, once; another value is read as an unsupported definition, never as version 1 |
+| `NAME` | the host's name for the functional, rest of the line | informational, optional, at most 95 characters kept |
+| `EVALUATOR` | what evaluated the energy density, rest of the line (`libxc <version>`, `exchcxx-libxc`, `exchcxx-builtin`, ...) | required, once; a record of provenance, not used to choose a formula |
+| `SPIN_FORM` | `collinear` or `noncollinear` | required, once. `collinear`: the density functional is a function of the spin densities and their gradients, $\rho_\alpha,\rho_\beta,\sigma_{\alpha\alpha},\sigma_{\alpha\beta},\sigma_{\beta\beta}$ (restricted and unrestricted Kohn-Sham). `noncollinear`: a generalized or two-component state whose spin axis varies in space; aim refuses it |
+| `EXACT_EXCHANGE` | three finite reals $\alpha,\beta,\omega$ | required, once. The exact-exchange operator of the host is $[\alpha + \beta\,\mathrm{erfc}(\omega r_{12})]/r_{12}$, the convention of libxc (`xc_hyb_cam_coef`): $\alpha$ is the long-range coefficient, $\alpha+\beta$ the short-range one. A global hybrid has $\beta = \omega = 0$ and $\alpha$ its exact-exchange fraction (B3LYP 0.2, PBE0 0.25, BHandH 0.5); a pure functional has all three zero |
+| `EXCHANGE_IN_TWO_ELECTRON` | `1` or `0` | required, once. `1`: the host's `two_electron` term in `<AIM Native Energy Terms>` holds the Coulomb energy and the exact-exchange energy above, so its `exchange_correlation` term is the semilocal part alone (ChronusQ). `0`: the host's `exchange_correlation` already holds the exact-exchange energy; aim 1.1.0 refuses that convention |
+| `QUADRATURE` | rest of the line | optional: the host's numerical integration of the semilocal energy (grid, radial and angular sizes, weight scheme), the reference precision of its `exchange_correlation` term |
+| `COMPONENT` | `<libxc number> <coefficient> <name>` | one line per leaf functional, at least one, at most 16. The semilocal energy is $E_{xc}^{\mathrm{sl}} = \sum_k c_k \int \rho\,\varepsilon_k(\rho_\alpha,\rho_\beta,\sigma_{\alpha\alpha},\sigma_{\alpha\beta},\sigma_{\beta\beta})\,d^3r$, $\varepsilon_k$ the energy per particle of the libxc functional of that number (`exc`, polarized input) and $c_k$ the coefficient. The number is that of a leaf functional (a libxc mixture such as `HYB_GGA_XC_B3LYP` is expanded with `xc_aux_func_ids` and `xc_aux_func_weights`, recursively, and the weights multiplied). A host kernel that has no libxc number is written with number `0` and its own name; aim refuses it by name |
+
+The record is read whole or refused: a value that is not a finite number, a missing required key, a key given twice, an unclosed block or a `COMPONENT` line with the wrong number of fields is `AIM_ERR_PARSE` (`aim_last_error_detail` names the line), and a block given twice is refused. A key aim does not know is not a parse error: the record loads and is named unsupported (`ks_definition_unknown_key`), so a later producer can extend it. AIM-H5 keeps the group `/system/xc_definition`: `version` (int32), `name`, `evaluator`, `spin_form`, `quadrature` (string scalars), `exact_exchange` (float64[3]), `exchange_in_two_electron` (int32), `component_libxc_id` (int32[n]), `component_coefficient` (float64[n]), `component_name` (string array, one row per component), and `unknown_keys` (a string scalar, present only when the record carried a key aim does not know). A WFX written from an AIM-H5 carries the record again, and an `.aimh5` -> WFX -> `.aimh5` round trip keeps every field to the digits written.
+
+**What the host must guarantee.**
+
+1. The record describes the functional that produced the energy of the file, read from the objects the solver evaluated (the libxc handles, the kernel list of the integrator), and not from the method label. Where the solver has a second code path (ChronusQ: the in-house libxc engine and the GauXC engine with its ExchCXX kernels, which define B3LYP, BHandH and CAM-B3LYP in their own tables), the record is written from the path the run used.
+2. Before it writes the record the host evaluates the expanded definition and its own evaluator at a probe set of $(\rho_\alpha,\rho_\beta,\sigma_{\alpha\alpha},\sigma_{\alpha\beta},\sigma_{\beta\beta})$ and compares them; a difference above $10^{-10}$ relative refuses to write the record (the file is still written, without it, and the host says why on its own error stream). This is the check of silent-failure class 5 applied to the functional.
+3. `exchange_correlation` of `<AIM Native Energy Terms>` is the semilocal energy of the record, evaluated on the host's own grid from the converged density that the file's orbitals give, and `two_electron` holds $J$ and the exact exchange (`EXCHANGE_IN_TWO_ELECTRON 1`). The manifest identity says so (`total = nuclear_repulsion + one_electron + two_electron + exchange_correlation`).
+4. A record is written for a state whose density is that of its Kohn-Sham determinant (a converged restricted, unrestricted or generalized SCF), whether or not the host also writes its energy manifest: a two-component or four-component state carries it with `SPIN_FORM noncollinear` so that aim can name the refusal. A real-time frame, a correlated root, a state with quantum species and a dispersion or embedding term outside the record carry no record (a state with quantum species is still named `ks_multicomponent_neo_unsupported` by aim from its `<Non-BO Quantum Species>`); the term stays named unevaluated in the audit. A state with a one-electron operator that is not the nonrelativistic one and that the file does not declare (a one-component scalar X2C or DKH) carries no record either: aim reads the operator from the file, so a record next to an undeclared operator would be a model of another problem.
+5. A host that cannot state any of this omits the record. It never writes a guess, and it keeps `<AIM Pair Density Unavailable>`.
+
+**What aim does with it.** aim 1.1.0 evaluates the semilocal energy density for these leaf functionals, all from the published formulas, in pure C17 (`include/aim/ks_dft.h`):
+
+| libxc number | name | kind |
+| --- | --- | --- |
+| 1 | `XC_LDA_X` | Slater exchange, spin-scaled |
+| 7 | `XC_LDA_C_VWN` | Vosko-Wilk-Nusair fit V (Ceperley-Alder parameters, spin stiffness interpolation) |
+| 8 | `XC_LDA_C_VWN_RPA` | Vosko-Wilk-Nusair with the RPA parameters and the $f(\zeta)$ interpolation |
+| 101 | `XC_GGA_X_PBE` | Perdew-Burke-Ernzerhof exchange |
+| 106 | `XC_GGA_X_B88` | Becke 1988 exchange |
+| 130 | `XC_GGA_C_PBE` | Perdew-Burke-Ernzerhof correlation (modified PW92 local part) |
+| 131 | `XC_GGA_C_LYP` | Lee-Yang-Parr correlation (Miehlich form) |
+
+A definition is **supported** when every component number is in this list, `SPIN_FORM` is `collinear`, `EXCHANGE_IN_TWO_ELECTRON` is 1 and $\beta=\omega=0$. Then aim builds the Kohn-Sham model: the determinant exchange cumulant of the orbitals scaled by $\alpha$, the Coulomb field of the density, and $E_{xc}^{\mathrm{sl}}$ integrated over every basin with the same adaptive rays as the other basin channels. Every other definition is refused by name, never replaced by a neighbour. A Kohn-Sham file that carries no record keeps the reason of 1.0.0 (`exchange_correlation_functional`, `declared_by_host`), so the exports of hosts that do not write it read as before:
+
+| `bie_reason` / `pair_density_reason` | cause |
+| --- | --- |
+| `ks_definition_unknown_key`, `ks_definition_version_unsupported` | the record has a key or a version aim does not know |
+| `ks_component_<libxc number>_not_implemented` | a leaf functional outside the table above (`ks_component_0_not_implemented` for a host kernel without a number) |
+| `ks_range_separated_exchange_not_implemented` | $\beta\ne0$ or $\omega\ne0$ (CAM-B3LYP, HSE06, LC-$\omega$PBE, $\omega$B97X); named before the components, whatever they are |
+| `ks_noncollinear_spinor_functional_unsupported` | `SPIN_FORM noncollinear`, or a two-component Kohn-Sham file |
+| `ks_manifest_exchange_convention_unsupported` | `EXCHANGE_IN_TWO_ELECTRON 0` |
+| `ks_multicomponent_neo_unsupported` | a state with quantum species (NEO) or an electron-proton correlation kernel |
+| `ks_one_electron_operator_not_evaluated` | the file declares a one-electron operator that is not the nonrelativistic one (`<Relativistic Hamiltonian>` or `<Model>` naming X2C, DKH, ZORA, a four-component method): the model is the all-electron nonrelativistic Hamiltonian of the orbitals and could not close against the host's terms. A pseudopotential or an ECP keeps its own reasons, `pseudopotential` and `effective_core_potential` |
+
+`aim verify --audit` prints `pair_density=model pair_density_model=ks_functional` and `xc_functional=<NAME>` for a supported state, closes the regional sum against the Kohn-Sham total (`energy_closure=`), and compares `exchange_correlation` with the host's term next to the four other terms (`dE_exchange_correlation=`). The exchange-correlation term is a quadrature, so its residual limit is not the $10^{-6}$ hartree of the analytic terms: CONVENTIONS.md 4.11.14 states the limit and why. A Kohn-Sham result is never reported as an exact pair-density result, and the comparison route `topological_component_sum` is refused for it (`ks_component_sum_partition_unsupported`).
+
 ## Common WFX writer adoption
 
 The molecular target is [AIM-WFX-3.0](CONVENTIONS.md#44-aim-wfx-30-extended-tags). Assess each native and

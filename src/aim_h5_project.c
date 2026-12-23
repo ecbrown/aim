@@ -1209,6 +1209,27 @@ int32_t aim_h5_read_4c_native(const char *h5_path, aim_h5_4c_native_record *out)
     return rc;
 }
 
+int32_t aim_h5_read_xc_definition(const char *h5_path, aim_ks_xc_definition *out)
+{
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1;
+    int close_mol = 0;
+    int32_t rc = AIM_ERR_IO;
+    hid_t group = aim_h5_open_mol_subgroup_ro_locked(h5_path, "system", &fid, &mol, &close_mol, &rc);
+    if (group >= 0) {
+        const int found = aim_h5_read_xc_definition_group(group, out);
+        rc = found > 0 ? AIM_OK : (found == 0 ? AIM_ERR_UNSUPPORTED : AIM_ERR_PARSE);
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, group);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    return rc;
+}
+
 int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_terms *out)
 {
     if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
@@ -1313,15 +1334,18 @@ int32_t aim_h5_read_two_electron_approximation(const char *h5_path, aim_two_elec
 }
 
 /* The comparison, once the host's manifest is read */
-static int32_t aim_h5_audit_manifest(const char *h5_path, const double aim_terms[4], const char *one_electron_reason,
+static int32_t aim_h5_audit_manifest(const char *h5_path, const double aim_terms[4], double xc_term, double xc_limit,
+                                     const char *one_electron_reason,
                                      const aim_native_energy_terms *man, aim_native_terms_audit *out)
 {
     static const char *const names[4] = {"one_electron", "nuclear_repulsion", "two_electron", "small_small_model"};
-    double host[4] = {NAN, NAN, NAN, NAN}, total = NAN;
+    double host[4] = {NAN, NAN, NAN, NAN}, total = NAN, host_xc = NAN;
+    const int xc_supplied = isfinite(xc_term) && xc_limit > 0.0;
     for (int32_t k = 0; k < man->n_terms; ++k) {
         int audited = 0;
         for (int q = 0; q < 4; ++q) if (strcmp(man->names[k], names[q]) == 0) { host[q] = man->values[k]; audited = 1; }
         if (strcmp(man->names[k], "total") == 0) { total = man->values[k]; audited = 1; }
+        if (xc_supplied && strcmp(man->names[k], "exchange_correlation") == 0) { host_xc = man->values[k]; audited = 1; }
         if (!audited && man->values[k] != 0.0) {
             const size_t used = strlen(out->unevaluated), cap = sizeof(out->unevaluated);
             const size_t need = strlen(man->names[k]) + (used ? 1u : 0u);
@@ -1387,8 +1411,44 @@ static int32_t aim_h5_audit_manifest(const char *h5_path, const double aim_terms
     if (one_electron_reason && strstr(out->aim_unavailable, "one_electron")) {
         (void)snprintf(out->one_electron_reason, sizeof(out->one_electron_reason), "%s", one_electron_reason);
     }
+    if (xc_supplied) {
+        /* a quadrature, not an analytic integral: held to the limit the caller derived, not to 1e-6 hartree */
+        if (isfinite(host_xc)) {
+            out->xc_residual = xc_term - host_xc;
+            out->xc_limit = xc_limit;
+            if (fabs(out->xc_residual) > xc_limit) failed = 1;
+        } else {
+            size_t used = strlen(out->aim_unavailable);
+            (void)snprintf(out->aim_unavailable + used, sizeof(out->aim_unavailable) - used, "%sexchange_correlation",
+                           used ? "," : "");
+            unresolved = 1;
+        }
+    }
     out->status = failed ? AIM_NATIVE_TERMS_FAILED : (unresolved ? AIM_NATIVE_TERMS_UNRESOLVED : AIM_NATIVE_TERMS_PASSED);
     return AIM_OK;
+}
+
+int32_t aim_h5_audit_native_terms_ks(
+    const char *h5_path, const double aim_terms[4], double xc_term, double xc_limit,
+    const char *one_electron_reason, aim_native_terms_audit *out)
+{
+    if (!h5_path || !*h5_path || !aim_terms || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    out->manifest_total = NAN;
+    out->approximation_difference = NAN;
+    out->xc_residual = NAN;
+    out->xc_limit = NAN;
+    for (int q = 0; q < 4; ++q) out->residual[q] = NAN;
+    out->status = AIM_NATIVE_TERMS_UNRESOLVED;
+    aim_native_energy_terms man;
+    if (aim_h5_read_native_energy_terms(h5_path, &man) != AIM_OK || man.n_terms <= 0) {
+        aim_native_energy_terms_free(&man);
+        (void)snprintf(out->reason, sizeof(out->reason), "host_energy_manifest_absent");
+        return AIM_OK;
+    }
+    const int32_t rc = aim_h5_audit_manifest(h5_path, aim_terms, xc_term, xc_limit, one_electron_reason, &man, out);
+    aim_native_energy_terms_free(&man);
+    return rc;
 }
 
 int32_t aim_h5_audit_native_terms(
@@ -1398,6 +1458,8 @@ int32_t aim_h5_audit_native_terms(
     memset(out, 0, sizeof(*out));
     out->manifest_total = NAN;
     out->approximation_difference = NAN;
+    out->xc_residual = NAN;
+    out->xc_limit = NAN;
     for (int q = 0; q < 4; ++q) out->residual[q] = NAN;
     out->status = AIM_NATIVE_TERMS_UNRESOLVED;
 
@@ -1408,7 +1470,7 @@ int32_t aim_h5_audit_native_terms(
         (void)snprintf(out->reason, sizeof(out->reason), "host_energy_manifest_absent");
         return AIM_OK;
     }
-    const int32_t rc = aim_h5_audit_manifest(h5_path, aim_terms, one_electron_reason, &man, out);
+    const int32_t rc = aim_h5_audit_manifest(h5_path, aim_terms, NAN, 0.0, one_electron_reason, &man, out);
     aim_native_energy_terms_free(&man);
     return rc;
 }
@@ -8436,6 +8498,13 @@ static int32_t aim_h5_run_project_4c(
         } else if (!has_supported_pair) {
             code = "field_pair_density_unsupported";
             reason = "punctured_maxwell_field requires a full supported spinor determinant pair density without an active cumulant";
+            aim_ks_xc_definition ks_definition;
+            if (d4->pair_unavailable && aim_h5_read_xc_definition(h5_path, &ks_definition) == AIM_OK) {
+                /* a Kohn-Sham state of spinors: its host gave a functional definition, and the model of CONVENTIONS.md
+                 * 4.11.14 is a collinear one-component model; the refusal names the state, not the pair density */
+                code = "ks_noncollinear_spinor_functional_unsupported";
+                reason = "a two- or four-component Kohn-Sham state has no collinear semilocal model that aim partitions";
+            }
         } else if (!state_source_valid) {
             code = "field_selected_state_unresolved";
             reason = "punctured_maxwell_field requires a selected WFX state ordinal, density kind, and matching finite RDM trace";
@@ -10098,6 +10167,15 @@ static int32_t aim_h5_run_project_selected_core_impl(
     }
     int32_t bie_status_code = compute_bie == AIM_H5_BIE_OFF ? 0 : 1; /* 0: not requested; 1: pending; 2: unavailable */
     char bie_status_reason[128] = {0};
+    /* A Kohn-Sham model has the canonical punctured-Maxwell partition (the semilocal energy density is one more term of
+     * the field energy density located in each basin); the component sum is not defined for it, and is refused by name
+     * rather than computed without that term (CONVENTIONS.md 4.11.14) */
+    const int ks_component_sum_refused = eval_wfn->ks_defined && try_bie &&
+        bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_TOPOLOGICAL_COMPONENT_SUM;
+    if (ks_component_sum_refused) {
+        p2_ray_gate_status = AIM_ERR_UNSUPPORTED;
+        (void)snprintf(bie_status_reason, sizeof(bie_status_reason), "ks_component_sum_partition_unsupported");
+    }
     if (p2_route_requested && opt.n_selected_basins <= 0 && !p2_ray_eligible &&
         (p2_ray_gate_status == AIM_ERR_UNSUPPORTED || p2_ray_gate_status == AIM_ERR_CONVERGE)) {
         aim_h5_p2_ray_gate_reason(eval_wfn, h5_path, gdf_only != NULL, opt.density_cutoff,
@@ -10110,10 +10188,10 @@ static int32_t aim_h5_run_project_selected_core_impl(
             got_bie = 0;
         }
     }
-    const int strict_p2_gate_refusal =
-        p2_route_requested && opt.n_selected_basins <= 0 && !p2_ray_eligible &&
-        (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_RAY ||
-         compute_bie == AIM_H5_BIE_ON);
+    const int strict_p2_gate_refusal = ks_component_sum_refused ||
+        (p2_route_requested && opt.n_selected_basins <= 0 && !p2_ray_eligible &&
+         (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_RAY ||
+          compute_bie == AIM_H5_BIE_ON));
     const int p2_general_regional = p2_ray_eligible && !p2_legacy_one_to_one && opt.n_selected_basins <= 0;
     if (p2_ray_gate_status != AIM_OK && p2_ray_gate_status != AIM_ERR_UNSUPPORTED &&
         p2_ray_gate_status != AIM_ERR_CONVERGE) {
@@ -10366,9 +10444,14 @@ static int32_t aim_h5_run_project_selected_core_impl(
             char refusal[256];
             const char *code = p2_ray_gate_status == AIM_ERR_CONVERGE
                 ? "canonical_bie_topology_unverified" : "canonical_bie_unsupported";
-            (void)snprintf(refusal, sizeof(refusal),
-                           "canonical punctured-Maxwell BIE route refused: %s",
-                           bie_status_reason[0] ? bie_status_reason : "route_not_supported");
+            if (ks_component_sum_refused) {
+                (void)snprintf(refusal, sizeof(refusal),
+                               "the component-sum partition does not cover a Kohn-Sham model: %s", bie_status_reason);
+            } else {
+                (void)snprintf(refusal, sizeof(refusal),
+                               "canonical punctured-Maxwell BIE route refused: %s",
+                               bie_status_reason[0] ? bie_status_reason : "route_not_supported");
+            }
             const int32_t refuse_rc = aim_h5_refuse_partition(
                 use_ctx, h5_path, code, refusal, &t0, &opt, eff_df_mode,
                 eff_density_cutoff, eff_population_tolerance);

@@ -468,6 +468,13 @@ int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_t
     return AIM_ERR_UNSUPPORTED;
 }
 
+int32_t aim_h5_read_xc_definition(const char *h5_path, aim_ks_xc_definition *out)
+{
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    return AIM_ERR_UNSUPPORTED;
+}
+
 int32_t aim_h5_read_species_count(const char *h5_path, int32_t *n_species_out)
 {
     if (!h5_path || !*h5_path || !n_species_out) return AIM_ERR_ARG;
@@ -486,6 +493,16 @@ int32_t aim_h5_audit_native_terms(
     const char *h5_path, const double aim_terms[4], const char *one_electron_reason, aim_native_terms_audit *out)
 {
     (void)aim_terms; (void)one_electron_reason;
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    return AIM_ERR_UNSUPPORTED;
+}
+
+int32_t aim_h5_audit_native_terms_ks(
+    const char *h5_path, const double aim_terms[4], double xc_term, double xc_limit,
+    const char *one_electron_reason, aim_native_terms_audit *out)
+{
+    (void)aim_terms; (void)xc_term; (void)xc_limit; (void)one_electron_reason;
     if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
     memset(out, 0, sizeof(*out));
     return AIM_ERR_UNSUPPORTED;
@@ -1985,6 +2002,72 @@ AIM_INTERNAL int aim_h5_read_two_electron_approximation_group(hid_t g_sys, aim_t
     free(robust);
     H5Gclose(g);
     return 1;
+}
+
+/* A text field of the definition group: whole when it fits, truncated (the field's own limit) when it does not */
+static void aim_h5_xc_text(hid_t g, const char *name, char *dst, size_t cap)
+{
+    dst[0] = '\0';
+    if (!aim_h5_h5_link_exists(g, name)) return;
+    char tmp[512];
+    if (!aim_h5_h5_get_str_scalar(g, name, tmp, sizeof(tmp))) return;
+    tmp[sizeof(tmp) - 1u] = '\0';
+    size_t len = strlen(tmp);
+    if (len >= cap) len = cap - 1u;
+    memcpy(dst, tmp, len);
+    dst[len] = '\0';
+    while (len > 0 && isspace((unsigned char)dst[len - 1u])) dst[--len] = '\0';
+}
+
+AIM_INTERNAL int aim_h5_read_xc_definition_group(hid_t g_sys, aim_ks_xc_definition *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!aim_h5_h5_link_exists(g_sys, "xc_definition")) return 0;
+    hid_t g = aim_h5_h5_group_open_opt(g_sys, "xc_definition");
+    if (g < 0) return -1;
+    int status = -1;
+    int32_t version = -1;
+    if (!aim_h5_h5_get_i32_scalar(g, "version", &version) || version < 0) goto done;
+    out->version = version;
+    if (version != 1) { status = 1; goto done; } /* another version is kept as its number alone */
+    {
+        size_t nx = 0, nid = 0, nc = 0, nn = 0, stride = 0;
+        double *exx = aim_h5_h5_link_exists(g, "exact_exchange") ? aim_h5_h5_read_f64_all(g, "exact_exchange", NULL, NULL, &nx) : NULL;
+        int32_t *ids = aim_h5_h5_link_exists(g, "component_libxc_id") ? aim_h5_h5_read_i32_all(g, "component_libxc_id", NULL, NULL, &nid) : NULL;
+        double *coef = aim_h5_h5_link_exists(g, "component_coefficient") ? aim_h5_h5_read_f64_all(g, "component_coefficient", NULL, NULL, &nc) : NULL;
+        char *names = aim_h5_h5_link_exists(g, "component_name") ? aim_h5_h5_read_str_arr(g, "component_name", &nn, &stride) : NULL;
+        int32_t exch = -1, spin_ok = 0;
+        char spin[32];
+        aim_h5_xc_text(g, "spin_form", spin, sizeof(spin));
+        if (strcmp(spin, "collinear") == 0) spin_ok = 1;
+        else if (strcmp(spin, "noncollinear") == 0) { spin_ok = 1; out->noncollinear = 1; }
+        const int have_exch = aim_h5_h5_get_i32_scalar(g, "exchange_in_two_electron", &exch) && (exch == 0 || exch == 1);
+        if (exx && nx == 3u && ids && coef && nid == nc && nid >= 1u && nid <= (size_t)AIM_KS_MAX_COMPONENTS &&
+            names && nn == nid && stride > 0 && spin_ok && have_exch) {
+            out->n_components = (int32_t)nid;
+            out->exchange_in_two_electron = exch;
+            for (int k = 0; k < 3; ++k) out->exact_exchange[k] = exx[k];
+            for (size_t k = 0; k < nid; ++k) {
+                out->component_number[k] = ids[k];
+                out->component_coefficient[k] = coef[k];
+                size_t len = strnlen(names + k * stride, stride);
+                if (len >= sizeof(out->component_name[k])) len = sizeof(out->component_name[k]) - 1u;
+                memcpy(out->component_name[k], names + k * stride, len);
+                out->component_name[k][len] = '\0';
+                while (len > 0 && isspace((unsigned char)out->component_name[k][len - 1u])) out->component_name[k][--len] = '\0';
+            }
+            aim_h5_xc_text(g, "name", out->name, sizeof(out->name));
+            aim_h5_xc_text(g, "evaluator", out->evaluator, sizeof(out->evaluator));
+            aim_h5_xc_text(g, "quadrature", out->quadrature, sizeof(out->quadrature));
+            aim_h5_xc_text(g, "unknown_keys", out->unknown_keys, sizeof(out->unknown_keys));
+            status = out->evaluator[0] ? 1 : -1;
+        }
+        free(exx); free(ids); free(coef); free(names);
+    }
+done:
+    H5Gclose(g);
+    if (status < 0) memset(out, 0, sizeof(*out));
+    return status;
 }
 
 /* -------------------------------------------------------------------------
