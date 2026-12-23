@@ -148,6 +148,23 @@
       "alias": "Gamma_MC"
     },
     {
+      "id": "gamma_mc_rel",
+      "field": "Gamma_MC^rel = sum_s (m_e/m_s) J_s^0, the mass-weighted sum of the time components J_s^0 = psi_s^dagger psi_s of the species four-currents, a number density on a named slice. One species gives J_e^0, the nonrelativistic limit J_s^0 -> rho_s gives gamma_MC, and Dirac electrons with nonrelativistic quantum nuclei give J_e^0 + sum_s (m_e/m_s) rho_s. The Gamma density and its inverse-mass weights are those of Goli and Shahbazian",
+      "slice": "named u (body_frame or lab_pinned for a stationary state)",
+      "M1": "open",
+      "M2": "open",
+      "M3": "yes",
+      "M4": "open",
+      "M5": "yes",
+      "verdict": "open",
+      "note": "adopted by the maintainer on 2026-12-23 as the selector of relativistic multicomponent states; the marks are those of gamma_MC and none is assessed for it: M1 rests on a sketch of the K3 derivation of the mass weights (a supporting note, not a precondition), M2 on a kinetic closure channel that is nonrelativistic for Gaussian species. The selector density is J^0 = psi^dagger psi, positive and conserved; the scalar density psibar psi is the closure scalar of the second-order Dirac action and is never a selector. The K3 residual that the J^0 zero-flux surface leaves, eps sum_s m_s^-1 d_n rho_S,s with rho_S the density of the small components, is reported as small_component_boundary_flux and never rescaled. Not promoted: a basin result of it is a diagnostic and no claim of the theory",
+      "claims": [],
+      "marks_met": 2,
+      "tier": "red",
+      "best_case_tier": "green",
+      "alias": "Gamma_MC^rel"
+    },
+    {
       "id": "noether_current",
       "field": "the Dirac or probability current J",
       "slice": "none",

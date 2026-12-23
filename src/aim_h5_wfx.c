@@ -1791,6 +1791,9 @@ static double aim_h5_atomic_number_from_charge(double charge)
     return (isfinite(z) && fabs(z) <= (double)AIM_H5_MAX_ATOMIC_NUMBER) ? z : 0.0;
 }
 
+static int aim_h5_put_spin_free_image(hid_t g_sys, hid_t g_orb, hid_t g_rdm, const char *buf, const char *end,
+                                      int32_t n_prims);
+
 static int aim_h5_write_four_component(
     hid_t fid, hid_t g_geom, hid_t g_sys, hid_t g_basis, hid_t g_orb, hid_t g_rdm,
     hid_t g_fields, hid_t g_meta, hid_t g_resp, const char *buf, size_t len)
@@ -2315,7 +2318,228 @@ static int aim_h5_write_four_component(
         }
         aim_wfn_destroy(fields);
     }
+    if (ok) ok = aim_h5_put_spin_free_image(g_sys, g_orb, g_rdm, buf, end, n_prim_l);
     (void)g_resp;
+    return ok;
+}
+
+/* <Extended MO Count> and <Extended MO Primitive Coefficients> -> /orbitals/extended_mo_count and extended_prim_coeffs_re.
+ * Nothing to write is success. */
+static int aim_h5_put_extended_mos(hid_t g_orb, const char *buf, const char *end, int32_t n_prims)
+{
+    int ok = 1;
+    /* Optional Extended MO Primitive Coefficients + State Specific 1-RDMs */
+    int32_t n_ext = 0;
+    const char *ec_c = NULL;
+    const char *ec_b = aim_h5_find_tag_span(buf, end, "Extended MO Primitive Coefficients", &ec_c);
+    if (ok && ec_b && ec_c && aim_h5_block_ints_span(buf, end, "Extended MO Count", 1, &n_ext) && n_ext > 0) {
+        double *ecoef = (double *)calloc((size_t)n_ext * (size_t)n_prims, sizeof(double));
+        if (!ecoef) {
+            ok = 0;
+        } else {
+            const char *cur = ec_b;
+            for (int32_t im = 0; ok && im < n_ext; ++im) {
+                const char *mn_c = NULL;
+                const char *mn_b = aim_h5_find_tag_span(cur, ec_c, "MO Number", &mn_c);
+                int32_t mn = 0;
+                if (!mn_b || !mn_c) { ok = 0; break; }
+                const char *mcur = mn_b;
+                if (!aim_h5_read_ints_cur(&mcur, mn_c, 1, &mn)) { ok = 0; break; }
+                cur = mn_c + strlen("</MO Number>");
+                if (!aim_h5_read_reals_cur(&cur, ec_c, (size_t)n_prims,
+                                          ecoef + (size_t)im * (size_t)n_prims)) {
+                    ok = 0;
+                    break;
+                }
+            }
+            if (ok) {
+                hsize_t d_ex[2] = {(hsize_t)n_ext, (hsize_t)n_prims};
+                ok = aim_h5_h5_put_i32_scalar(g_orb, "extended_mo_count", n_ext) &&
+                     aim_h5_h5_put_f64_arr(g_orb, "extended_prim_coeffs_re", 2, d_ex, ecoef);
+            }
+            free(ecoef);
+        }
+    }
+    return ok;
+}
+
+/* The dimension of the extended orbitals of a file: <Extended MO Count>, else the fallback. */
+static int32_t aim_h5_extended_dimension(const char *buf, const char *end, int32_t fallback)
+{
+    int32_t n_ext_dim = 0;
+    (void)aim_h5_block_ints_span(buf, end, "Extended MO Count", 1, &n_ext_dim);
+    return n_ext_dim > 0 ? n_ext_dim : fallback;
+}
+
+/* <State Specific 1-RDMs> -> /rdm/state_specific_1rdm. Nothing to write is success. */
+static int aim_h5_put_state_specific_1rdm(hid_t g_rdm, const char *buf, const char *end, int32_t n_ext_dim)
+{
+    int ok = 1;
+    /* /rdm: State Specific 1-RDMs */
+    const char *ss_c = NULL;
+    const char *ss_b = aim_h5_find_tag_span(buf, end, "State Specific 1-RDMs", &ss_c);
+    if (ss_b && ss_c) {
+        int32_t nblk = 0;
+        const char *cur = ss_b;
+        while (cur < ss_c) {
+            const char *bc = NULL;
+            const char *bb = aim_h5_find_tag_span(cur, ss_c, "RDM Block", &bc);
+            if (!bb || !bc) break;
+            ++nblk;
+            cur = bc + strlen("</RDM Block>");
+        }
+        if (nblk > 0) {
+            hid_t gss = aim_h5_h5_group_create(g_rdm, "state_specific_1rdm");
+            if (gss < 0) {
+                ok = 0;
+            } else {
+                size_t n2 = 0;
+                int fits = aim_h5_block_size((size_t)(ss_c - ss_b) / (size_t)nblk, n_ext_dim, 2, &n2);
+                int32_t *st_idx = (int32_t *)calloc((size_t)nblk, sizeof(int32_t));
+                char *kbuf = (char *)calloc((size_t)nblk * 32u, 1u);
+                double *mats = fits ? calloc((size_t)nblk * n2, sizeof(double)) : NULL;
+                ok = st_idx && kbuf && mats;
+                cur = ss_b;
+                for (int32_t b = 0; ok && b < nblk; ++b) {
+                    const char *bc = NULL;
+                    const char *bb = aim_h5_find_tag_span(cur, ss_c, "RDM Block", &bc);
+                    if (!bb || !bc) { ok = 0; break; }
+                    const char *hcur = bb;
+                    int32_t sv = 0;
+                    char kd_tok[32];
+                    if (!aim_h5_read_ints_cur(&hcur, bc, 1, &sv) ||
+                        !aim_h5_read_token_cur(&hcur, bc, kd_tok, sizeof(kd_tok))) {
+                        ok = 0;
+                        break;
+                    }
+                    if (sv < 1) { ok = 0; break; }
+                    st_idx[b] = sv - 1;
+                    (void)snprintf(kbuf + (size_t)b * 32u, 32u, "%s", kd_tok);
+                    /* Advance to end of header line in case extra token was present */
+                    const char *nl = strchr(hcur, '\n');
+                    if (nl && nl < bc) hcur = nl + 1;
+                    if (!aim_h5_read_reals_cur(&hcur, bc, n2, mats + (size_t)b * n2)) {
+                        ok = 0;
+                        break;
+                    }
+                    cur = bc + strlen("</RDM Block>");
+                }
+                if (ok) {
+                    hsize_t db1[1] = {(hsize_t)nblk};
+                    hsize_t dm3[3] = {(hsize_t)nblk, (hsize_t)n_ext_dim, (hsize_t)n_ext_dim};
+                    ok = aim_h5_h5_put_i32_scalar(gss, "block_count", nblk) &&
+                         aim_h5_h5_put_i32_scalar(gss, "dimension", n_ext_dim) &&
+                         aim_h5_h5_put_i32_arr(gss, "state_index", 1, db1, st_idx) &&
+                         aim_h5_h5_put_str_arr(gss, "kind", (size_t)nblk, 32u, kbuf) &&
+                         aim_h5_h5_put_f64_arr(gss, "matrices", 3, dm3, mats);
+                }
+                free(st_idx); free(kbuf); free(mats);
+                H5Gclose(gss);
+            }
+        }
+    }
+    return ok;
+}
+
+/* <Active 2-RDMs> -> /rdm/active_2rdm. Nothing to write is success. */
+static int aim_h5_put_active_2rdm(hid_t g_rdm, const char *buf, const char *end, int32_t n_ext_dim)
+{
+    int ok = 1;
+    /* /rdm: Active 2-RDMs */
+    const char *a2_c = NULL;
+    const char *a2_b = aim_h5_find_tag_span(buf, end, "Active 2-RDMs", &a2_c);
+    if (ok && a2_b && a2_c) {
+        const char *cur = a2_b;
+        int32_t n_act = -1;
+        if (!aim_h5_read_ints_cur(&cur, a2_c, 1, &n_act) || n_act < 0 || n_act > 200) {
+            ok = 0;
+        } else {
+            hid_t ga2 = aim_h5_h5_group_create(g_rdm, "active_2rdm");
+            if (ga2 < 0) {
+                ok = 0;
+            } else {
+                ok = aim_h5_h5_put_i32_scalar(ga2, "n_active", n_act);
+                if (ok && n_act > 0) {
+                    int32_t *aidx = (int32_t *)calloc((size_t)n_act, sizeof(int32_t));
+                    if (!aidx || !aim_h5_read_ints_cur(&cur, a2_c, (size_t)n_act, aidx) ||
+                        !aim_h5_valid_indices(aidx, (size_t)n_act, 1, n_ext_dim)) {
+                        ok = 0;
+                    } else {
+                        for (int32_t u = 0; u < n_act; ++u) aidx[u] -= 1;
+                        hsize_t da[1] = {(hsize_t)n_act};
+                        ok = aim_h5_h5_put_i32_arr(ga2, "active_mo_indices", 1, da, aidx);
+                        if (ok) {
+                            int32_t nblk = 0;
+                            const char *bcur = cur;
+                            while (bcur < a2_c) {
+                                const char *bc = NULL;
+                                const char *bb = aim_h5_find_tag_span(bcur, a2_c, "2RDM Block", &bc);
+                                if (!bb || !bc) break;
+                                ++nblk;
+                                bcur = bc + strlen("</2RDM Block>");
+                            }
+                            ok = aim_h5_h5_put_i32_scalar(ga2, "block_count", nblk);
+                            if (ok && nblk > 0) {
+                                size_t n4 = 0;
+                                int fits = aim_h5_block_size((size_t)(a2_c - cur) / (size_t)nblk, n_act, 4, &n4);
+                                int32_t *st_idx = (int32_t *)calloc((size_t)nblk, sizeof(int32_t));
+                                double *tens = fits ? calloc((size_t)nblk * n4, sizeof(double)) : NULL;
+                                ok = st_idx && tens;
+                                bcur = cur;
+                                for (int32_t b = 0; ok && b < nblk; ++b) {
+                                    const char *bc = NULL;
+                                    const char *bb = aim_h5_find_tag_span(bcur, a2_c, "2RDM Block", &bc);
+                                    if (!bb || !bc) { ok = 0; break; }
+                                    const char *tcur = bb;
+                                    int32_t sv = 0;
+                                    if (!aim_h5_read_ints_cur(&tcur, bc, 1, &sv) || sv < 1 ||
+                                        !aim_h5_read_reals_cur(&tcur, bc, n4, tens + (size_t)b * n4)) {
+                                        ok = 0;
+                                        break;
+                                    }
+                                    st_idx[b] = sv - 1;
+                                    bcur = bc + strlen("</2RDM Block>");
+                                }
+                                if (ok) {
+                                    hsize_t db1[1] = {(hsize_t)nblk};
+                                    hsize_t dt2[2] = {(hsize_t)nblk, (hsize_t)n4};
+                                    ok = aim_h5_h5_put_i32_arr(ga2, "state_index", 1, db1, st_idx) &&
+                                         aim_h5_h5_put_f64_arr(ga2, "tensors", 2, dt2, tens);
+                                }
+                                free(st_idx); free(tens);
+                            }
+                        }
+                    }
+                    free(aidx);
+                }
+                H5Gclose(ga2);
+            }
+        }
+    }
+    return ok;
+}
+
+/* <AIM Spin-Free Image> -> /system/spin_free_image_kind and spin_free_image_ordinal, with the scalar sections it declares
+ * (the extended orbitals, the state-specific 1-RDM and the active pair) kept in their groups. A file without the declaration
+ * writes nothing here. The reader returns them as the same tags, so that the declaration survives the container. */
+static int aim_h5_put_spin_free_image(hid_t g_sys, hid_t g_orb, hid_t g_rdm, const char *buf, const char *end,
+                                      int32_t n_prims)
+{
+    const char *c = NULL;
+    const char *b = aim_h5_find_tag_span(buf, end, "AIM Spin-Free Image", &c);
+    if (!b || !c) return 1;
+    const char *cur = b;
+    char kind[64];
+    int32_t ordinal = 0;
+    if (!aim_h5_read_token_cur(&cur, c, kind, sizeof(kind)) || !aim_h5_read_ints_cur(&cur, c, 1, &ordinal) || ordinal < 1)
+        return 0;
+    const int32_t n_ext_dim = aim_h5_extended_dimension(buf, end, 0);
+    if (n_ext_dim <= 0) return 0;
+    int ok = aim_h5_h5_put_str_scalar(g_sys, "spin_free_image_kind", kind) &&
+             aim_h5_h5_put_i32_scalar(g_sys, "spin_free_image_ordinal", ordinal);
+    if (ok) ok = aim_h5_put_extended_mos(g_orb, buf, end, n_prims);
+    if (ok) ok = aim_h5_put_state_specific_1rdm(g_rdm, buf, end, n_ext_dim);
+    if (ok) ok = aim_h5_put_active_2rdm(g_rdm, buf, end, n_ext_dim);
     return ok;
 }
 
@@ -2677,180 +2901,15 @@ static int aim_h5_write_scalar_or_wide(
             }
             free(ene);
 
-            /* Optional Extended MO Primitive Coefficients + State Specific 1-RDMs */
-            int32_t n_ext = 0;
-            const char *ec_c = NULL;
-            const char *ec_b = aim_h5_find_tag_span(buf, end, "Extended MO Primitive Coefficients", &ec_c);
-            if (ok && ec_b && ec_c && aim_h5_block_ints_span(buf, end, "Extended MO Count", 1, &n_ext) && n_ext > 0) {
-                double *ecoef = (double *)calloc((size_t)n_ext * (size_t)n_prims, sizeof(double));
-                if (!ecoef) {
-                    ok = 0;
-                } else {
-                    const char *cur = ec_b;
-                    for (int32_t im = 0; ok && im < n_ext; ++im) {
-                        const char *mn_c = NULL;
-                        const char *mn_b = aim_h5_find_tag_span(cur, ec_c, "MO Number", &mn_c);
-                        int32_t mn = 0;
-                        if (!mn_b || !mn_c) { ok = 0; break; }
-                        const char *mcur = mn_b;
-                        if (!aim_h5_read_ints_cur(&mcur, mn_c, 1, &mn)) { ok = 0; break; }
-                        cur = mn_c + strlen("</MO Number>");
-                        if (!aim_h5_read_reals_cur(&cur, ec_c, (size_t)n_prims,
-                                                  ecoef + (size_t)im * (size_t)n_prims)) {
-                            ok = 0;
-                            break;
-                        }
-                    }
-                    if (ok) {
-                        hsize_t d_ex[2] = {(hsize_t)n_ext, (hsize_t)n_prims};
-                        ok = aim_h5_h5_put_i32_scalar(g_orb, "extended_mo_count", n_ext) &&
-                             aim_h5_h5_put_f64_arr(g_orb, "extended_prim_coeffs_re", 2, d_ex, ecoef);
-                    }
-                    free(ecoef);
-                }
-            }
+            if (ok) ok = aim_h5_put_extended_mos(g_orb, buf, end, n_prims);
         }
     }
 
     if (ok && has_nuclei) {
-        /* /rdm: State Specific 1-RDMs */
-        const char *ss_c = NULL;
-        const char *ss_b = aim_h5_find_tag_span(buf, end, "State Specific 1-RDMs", &ss_c);
-        int32_t n_ext_dim = 0;
-        (void)aim_h5_block_ints_span(buf, end, "Extended MO Count", 1, &n_ext_dim);
-        if (n_ext_dim <= 0) n_ext_dim = n_mo_occ;
-        if (ss_b && ss_c) {
-            int32_t nblk = 0;
-            const char *cur = ss_b;
-            while (cur < ss_c) {
-                const char *bc = NULL;
-                const char *bb = aim_h5_find_tag_span(cur, ss_c, "RDM Block", &bc);
-                if (!bb || !bc) break;
-                ++nblk;
-                cur = bc + strlen("</RDM Block>");
-            }
-            if (nblk > 0) {
-                hid_t gss = aim_h5_h5_group_create(g_rdm, "state_specific_1rdm");
-                if (gss < 0) {
-                    ok = 0;
-                } else {
-                    size_t n2 = 0;
-                    int fits = aim_h5_block_size((size_t)(ss_c - ss_b) / (size_t)nblk, n_ext_dim, 2, &n2);
-                    int32_t *st_idx = (int32_t *)calloc((size_t)nblk, sizeof(int32_t));
-                    char *kbuf = (char *)calloc((size_t)nblk * 32u, 1u);
-                    double *mats = fits ? calloc((size_t)nblk * n2, sizeof(double)) : NULL;
-                    ok = st_idx && kbuf && mats;
-                    cur = ss_b;
-                    for (int32_t b = 0; ok && b < nblk; ++b) {
-                        const char *bc = NULL;
-                        const char *bb = aim_h5_find_tag_span(cur, ss_c, "RDM Block", &bc);
-                        if (!bb || !bc) { ok = 0; break; }
-                        const char *hcur = bb;
-                        int32_t sv = 0;
-                        char kd_tok[32];
-                        if (!aim_h5_read_ints_cur(&hcur, bc, 1, &sv) ||
-                            !aim_h5_read_token_cur(&hcur, bc, kd_tok, sizeof(kd_tok))) {
-                            ok = 0;
-                            break;
-                        }
-                        if (sv < 1) { ok = 0; break; }
-                        st_idx[b] = sv - 1;
-                        (void)snprintf(kbuf + (size_t)b * 32u, 32u, "%s", kd_tok);
-                        /* Advance to end of header line in case extra token was present */
-                        const char *nl = strchr(hcur, '\n');
-                        if (nl && nl < bc) hcur = nl + 1;
-                        if (!aim_h5_read_reals_cur(&hcur, bc, n2, mats + (size_t)b * n2)) {
-                            ok = 0;
-                            break;
-                        }
-                        cur = bc + strlen("</RDM Block>");
-                    }
-                    if (ok) {
-                        hsize_t db1[1] = {(hsize_t)nblk};
-                        hsize_t dm3[3] = {(hsize_t)nblk, (hsize_t)n_ext_dim, (hsize_t)n_ext_dim};
-                        ok = aim_h5_h5_put_i32_scalar(gss, "block_count", nblk) &&
-                             aim_h5_h5_put_i32_scalar(gss, "dimension", n_ext_dim) &&
-                             aim_h5_h5_put_i32_arr(gss, "state_index", 1, db1, st_idx) &&
-                             aim_h5_h5_put_str_arr(gss, "kind", (size_t)nblk, 32u, kbuf) &&
-                             aim_h5_h5_put_f64_arr(gss, "matrices", 3, dm3, mats);
-                    }
-                    free(st_idx); free(kbuf); free(mats);
-                    H5Gclose(gss);
-                }
-            }
-        }
-
-        /* /rdm: Active 2-RDMs */
-        const char *a2_c = NULL;
-        const char *a2_b = aim_h5_find_tag_span(buf, end, "Active 2-RDMs", &a2_c);
-        if (ok && a2_b && a2_c) {
-            const char *cur = a2_b;
-            int32_t n_act = -1;
-            if (!aim_h5_read_ints_cur(&cur, a2_c, 1, &n_act) || n_act < 0 || n_act > 200) {
-                ok = 0;
-            } else {
-                hid_t ga2 = aim_h5_h5_group_create(g_rdm, "active_2rdm");
-                if (ga2 < 0) {
-                    ok = 0;
-                } else {
-                    ok = aim_h5_h5_put_i32_scalar(ga2, "n_active", n_act);
-                    if (ok && n_act > 0) {
-                        int32_t *aidx = (int32_t *)calloc((size_t)n_act, sizeof(int32_t));
-                        if (!aidx || !aim_h5_read_ints_cur(&cur, a2_c, (size_t)n_act, aidx) ||
-                            !aim_h5_valid_indices(aidx, (size_t)n_act, 1, n_ext_dim)) {
-                            ok = 0;
-                        } else {
-                            for (int32_t u = 0; u < n_act; ++u) aidx[u] -= 1;
-                            hsize_t da[1] = {(hsize_t)n_act};
-                            ok = aim_h5_h5_put_i32_arr(ga2, "active_mo_indices", 1, da, aidx);
-                            if (ok) {
-                                int32_t nblk = 0;
-                                const char *bcur = cur;
-                                while (bcur < a2_c) {
-                                    const char *bc = NULL;
-                                    const char *bb = aim_h5_find_tag_span(bcur, a2_c, "2RDM Block", &bc);
-                                    if (!bb || !bc) break;
-                                    ++nblk;
-                                    bcur = bc + strlen("</2RDM Block>");
-                                }
-                                ok = aim_h5_h5_put_i32_scalar(ga2, "block_count", nblk);
-                                if (ok && nblk > 0) {
-                                    size_t n4 = 0;
-                                    int fits = aim_h5_block_size((size_t)(a2_c - cur) / (size_t)nblk, n_act, 4, &n4);
-                                    int32_t *st_idx = (int32_t *)calloc((size_t)nblk, sizeof(int32_t));
-                                    double *tens = fits ? calloc((size_t)nblk * n4, sizeof(double)) : NULL;
-                                    ok = st_idx && tens;
-                                    bcur = cur;
-                                    for (int32_t b = 0; ok && b < nblk; ++b) {
-                                        const char *bc = NULL;
-                                        const char *bb = aim_h5_find_tag_span(bcur, a2_c, "2RDM Block", &bc);
-                                        if (!bb || !bc) { ok = 0; break; }
-                                        const char *tcur = bb;
-                                        int32_t sv = 0;
-                                        if (!aim_h5_read_ints_cur(&tcur, bc, 1, &sv) || sv < 1 ||
-                                            !aim_h5_read_reals_cur(&tcur, bc, n4, tens + (size_t)b * n4)) {
-                                            ok = 0;
-                                            break;
-                                        }
-                                        st_idx[b] = sv - 1;
-                                        bcur = bc + strlen("</2RDM Block>");
-                                    }
-                                    if (ok) {
-                                        hsize_t db1[1] = {(hsize_t)nblk};
-                                        hsize_t dt2[2] = {(hsize_t)nblk, (hsize_t)n4};
-                                        ok = aim_h5_h5_put_i32_arr(ga2, "state_index", 1, db1, st_idx) &&
-                                             aim_h5_h5_put_f64_arr(ga2, "tensors", 2, dt2, tens);
-                                    }
-                                    free(st_idx); free(tens);
-                                }
-                            }
-                        }
-                        free(aidx);
-                    }
-                    H5Gclose(ga2);
-                }
-            }
-        }
+        /* /rdm: the state-specific 1-RDMs and the active 2-RDMs, in the extended orbitals */
+        const int32_t n_ext_dim = aim_h5_extended_dimension(buf, end, n_mo_occ);
+        if (ok) ok = aim_h5_put_state_specific_1rdm(g_rdm, buf, end, n_ext_dim);
+        if (ok) ok = aim_h5_put_active_2rdm(g_rdm, buf, end, n_ext_dim);
     }
 
     if (ok) {
@@ -5352,8 +5411,14 @@ static char *aim_h5_read_as_wfx_buf_ex(
         }
     }
 
-    /* Extended MOs + Scalar State Specific 1-RDMs + Active 2-RDMs */
-    if (!is_spinor && g_orb >= 0 && aim_h5_h5_link_exists(g_orb, "extended_mo_count")) {
+    /* Extended MOs + Scalar State Specific 1-RDMs + Active 2-RDMs. A spinor file whose host declared the spin-free image of
+     * its state (<AIM Spin-Free Image>) has them too: they are the image, and the declaration is written with them. */
+    char image_kind[64] = "";
+    int32_t image_ordinal = 0;
+    const int has_image = is_spinor && g_sys >= 0 &&
+        aim_h5_h5_get_str_scalar(g_sys, "spin_free_image_kind", image_kind, sizeof(image_kind)) && image_kind[0] &&
+        aim_h5_h5_get_i32_scalar(g_sys, "spin_free_image_ordinal", &image_ordinal) && image_ordinal >= 1;
+    if ((!is_spinor || has_image) && g_orb >= 0 && aim_h5_h5_link_exists(g_orb, "extended_mo_count")) {
         int32_t n_ext = 0;
         size_t n_ec = 0;
         double *ec = aim_h5_h5_read_f64_all(g_orb, "extended_prim_coeffs_re", NULL, NULL, &n_ec);
@@ -5372,7 +5437,7 @@ static char *aim_h5_read_as_wfx_buf_ex(
         }
         free(ec);
     }
-    if (!is_spinor && g_rdm >= 0) {
+    if ((!is_spinor || has_image) && g_rdm >= 0) {
         hid_t gss = aim_h5_h5_group_open_opt(g_rdm, "state_specific_1rdm");
         if (gss >= 0) {
             int32_t nblk = 0, dim = 0;
@@ -5437,6 +5502,9 @@ static char *aim_h5_read_as_wfx_buf_ex(
             aim_h5_sbuf_printf(&sb, "</Active 2-RDMs>\n");
             H5Gclose(ga2);
         }
+    }
+    if (has_image) {
+        aim_h5_sbuf_printf(&sb, "<AIM Spin-Free Image>\n %s %d\n</AIM Spin-Free Image>\n", image_kind, (int)image_ordinal);
     }
 
     aim_h5_emit_fields_to_sbuf(&sb, g_fld);

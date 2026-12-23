@@ -333,10 +333,12 @@ static int aim_wfx_4c_rdm_header(const char *header, const char *close, int32_t 
 
 static int aim_wfx_4c_pair_kind_matches(const char *pair_kind, const char *density_kind)
 {
-    /* no pair block belongs to a coupled-cluster 1-RDM: its kind names UNRELAXED, but the pair of a CI or MCSCF state is
-     * not the pair of that density */
+    /* a coupled-cluster 1-RDM belongs to the pair block of its own kind and to none else: its kind names UNRELAXED, but the
+     * pair of a CI or MCSCF state is not the pair of that density, and a coupled-cluster pair is nobody else's */
     const int32_t density = aim_wfx_density_kind_from_token(density_kind);
-    if (density == AIM_WFX_CC_LAMBDA_UNRELAXED || density == AIM_WFX_EOM_CC_UNRELAXED) return 0;
+    const int32_t pair = aim_wfx_density_kind_from_token(pair_kind);
+    if (aim_wfx_density_kind_is_coupled_cluster(density) || aim_wfx_density_kind_is_coupled_cluster(pair))
+        return density == pair;
     const int unrelaxed = strstr(density_kind, "UNRELAXED") != NULL;
     const int relaxed = !unrelaxed && strstr(density_kind, "RELAXED") != NULL;
     const int pair_unrelaxed = strstr(pair_kind, "UNRELAXED") != NULL;
@@ -1964,8 +1966,8 @@ static int32_t aim_wfx_4c_catalog_link(
                 if (seen_ci++) return AIM_ERR_PARSE;
                 prio = has_ci_pair ? 0 : 3;
             } else if (kind == AIM_WFX_CC_LAMBDA_UNRELAXED || kind == AIM_WFX_EOM_CC_UNRELAXED) {
-                /* a coupled-cluster 1-RDM has no pair block; two of them in one state, or one beside a CI 1-RDM
-                 * of the same priority, name no density by themselves */
+                /* a coupled-cluster 1-RDM has the pair block of its own kind only (aim_wfx_4c_pair_kind_matches); two
+                 * of them in one state, or one beside a CI 1-RDM of the same priority, name no density by themselves */
                 if (seen_cc++) return AIM_ERR_PARSE;
                 prio = 3;
             } else {
@@ -2915,12 +2917,17 @@ int32_t aim_wfx_4c_density_eval_pair_density(
     return AIM_OK;
 }
 
-static int32_t aim_wfx_4c_density_eval_internal(
+/* The contraction of the spinor 1-RDM over the components component_lo .. component_hi - 1 of the four (large alpha and beta,
+ * small alpha and beta): 0..4 is J^0, 0..2 the large-component density and 2..4 the small-component density, whose sum
+ * they are. */
+static int32_t aim_wfx_4c_density_eval_components(
     const aim_wfx_4c_density *density, const double xyz[3], int32_t deriv_order, double *scratch,
+    int32_t component_lo, int32_t component_hi,
     double *rho_out, double grad_out[3], double hess_out[9])
 {
     if (!density || !xyz || !scratch || !rho_out || deriv_order < 0 || deriv_order > 2 ||
-        (deriv_order >= 1 && !grad_out) || (deriv_order >= 2 && !hess_out)) return AIM_ERR_ARG;
+        (deriv_order >= 1 && !grad_out) || (deriv_order >= 2 && !hess_out) ||
+        component_lo < 0 || component_hi > 4 || component_lo >= component_hi) return AIM_ERR_ARG;
     if (!aim_coords_ok(xyz, 3)) return AIM_ERR_RANGE;
     const int32_t n_act = density->n_active_spinors;
     if (n_act <= 0) {
@@ -2944,7 +2951,7 @@ static int32_t aim_wfx_4c_density_eval_internal(
         double d_re = density->nz_re[k];
         double d_im = density->nz_im[k];
         if (p == q && d_im == 0.0) {
-            for (int32_t component = 0; component < 4; ++component) {
+            for (int32_t component = component_lo; component < component_hi; ++component) {
                 size_t p_base = ((size_t)p * 4u + (size_t)component) * (size_t)n_jets;
                 const double *pr = psi_re + p_base;
                 const double *pi = psi_im + p_base;
@@ -2969,7 +2976,7 @@ static int32_t aim_wfx_4c_density_eval_internal(
             }
             continue;
         }
-        for (int32_t component = 0; component < 4; ++component) {
+        for (int32_t component = component_lo; component < component_hi; ++component) {
             size_t p0 = aim_wfx_4c_act_jet_index(p, component, 0, n_jets);
             size_t q0 = aim_wfx_4c_act_jet_index(q, component, 0, n_jets);
             rho += aim_wfx_4c_density_product(d_re, d_im, psi_re[p0], psi_im[p0], psi_re[q0], psi_im[q0]);
@@ -3016,6 +3023,22 @@ static int32_t aim_wfx_4c_density_eval_internal(
     return AIM_OK;
 }
 
+static int32_t aim_wfx_4c_density_eval_internal(
+    const aim_wfx_4c_density *density, const double xyz[3], int32_t deriv_order, double *scratch,
+    double *rho_out, double grad_out[3], double hess_out[9])
+{
+    return aim_wfx_4c_density_eval_components(density, xyz, deriv_order, scratch, 0, 4, rho_out, grad_out, hess_out);
+}
+
+/* rho_S = psi_S^dagger psi_S of the small components alone, with its gradient and Hessian: the diagnostic of the boundary flux
+ * of the small component (aim_mc_integrate_basins). scratch holds 80 doubles per active spinor, as for the source. */
+AIM_INTERNAL int32_t aim_wfx_4c_density_eval_small(
+    const aim_wfx_4c_density *density, const double xyz[3], int32_t deriv_order, double *scratch,
+    double *rho_out, double grad_out[3], double hess_out[9])
+{
+    return aim_wfx_4c_density_eval_components(density, xyz, deriv_order, scratch, 2, 4, rho_out, grad_out, hess_out);
+}
+
 int32_t aim_wfx_4c_density_eval_point(
     const aim_wfx_4c_density *density, const double xyz_bohr[3], int32_t deriv_order,
     double *rho_out, double grad_out[3], double hess_out[9])
@@ -3031,6 +3054,24 @@ int32_t aim_wfx_4c_density_eval_point(
     if (!scratch) return AIM_ERR_NOMEM;
     int32_t status = aim_wfx_4c_density_eval_internal(
         density, xyz_bohr, deriv_order, scratch, rho_out, grad_out, hess_out);
+    free(scratch);
+    return status;
+}
+
+int32_t aim_wfx_4c_density_eval_small_point(
+    const aim_wfx_4c_density *density, const double xyz_bohr[3], int32_t deriv_order,
+    double *rho_out, double grad_out[3], double hess_out[9])
+{
+    if (!density || !xyz_bohr || !rho_out || deriv_order < 0 || deriv_order > 2) return AIM_ERR_ARG;
+    if (deriv_order >= 1 && !grad_out) return AIM_ERR_ARG;
+    if (deriv_order >= 2 && !hess_out) return AIM_ERR_ARG;
+    size_t n_scratch = 0;
+    if (!aim_wfx_4c_scratch_doubles(density, &n_scratch) || n_scratch > SIZE_MAX / sizeof(double)) {
+        return AIM_ERR_RANGE;
+    }
+    double *scratch = (double *)malloc(n_scratch * sizeof(double));
+    if (!scratch) return AIM_ERR_NOMEM;
+    int32_t status = aim_wfx_4c_density_eval_small(density, xyz_bohr, deriv_order, scratch, rho_out, grad_out, hess_out);
     free(scratch);
     return status;
 }

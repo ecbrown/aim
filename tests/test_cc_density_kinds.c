@@ -166,8 +166,9 @@ static void test_vocabulary(void)
         {AIM_WFX_DEFAULT_ORBITALS, "PRIMARY_ORBITALS", 0, 0},
         {AIM_WFX_CI_UNRELAXED, "CI_UNRELAXED", 1, 0},
         {AIM_WFX_ZVEC_RELAXED, "ZVEC_RELAXED", 1, 1},
-        {AIM_WFX_CC_LAMBDA_UNRELAXED, "CC_LAMBDA_UNRELAXED", 1, 1},
-        {AIM_WFX_EOM_CC_UNRELAXED, "EOM_CC_UNRELAXED", 1, 1},
+        /* a coupled-cluster 1-RDM has the pair its host wrote of the same kind (test_cc_pair_density.c), not none by its kind */
+        {AIM_WFX_CC_LAMBDA_UNRELAXED, "CC_LAMBDA_UNRELAXED", 1, 0},
+        {AIM_WFX_EOM_CC_UNRELAXED, "EOM_CC_UNRELAXED", 1, 0},
     };
     for (size_t i = 0; i < sizeof(k) / sizeof(k[0]); ++i) {
         const char *t = aim_wfx_density_kind_token(k[i].kind);
@@ -175,6 +176,9 @@ static void test_vocabulary(void)
         CHECK(aim_wfx_density_kind_from_token(k[i].token) == k[i].kind, "kind of token %s", k[i].token);
         CHECK(aim_wfx_density_kind_is_state_rdm(k[i].kind) == k[i].state_rdm, "state RDM kind: %s", k[i].token);
         CHECK(aim_wfx_density_kind_has_no_pair_density(k[i].kind) == k[i].no_pair, "no pair density: %s", k[i].token);
+        CHECK(aim_wfx_density_kind_is_coupled_cluster(k[i].kind) ==
+              (k[i].kind == AIM_WFX_CC_LAMBDA_UNRELAXED || k[i].kind == AIM_WFX_EOM_CC_UNRELAXED),
+              "coupled-cluster kind: %s", k[i].token);
     }
     CHECK(aim_wfx_density_kind_from_token("SCF") == AIM_WFX_DEFAULT_ORBITALS &&
           aim_wfx_density_kind_from_token("DHF") == AIM_WFX_DEFAULT_ORBITALS,
@@ -183,7 +187,8 @@ static void test_vocabulary(void)
           aim_wfx_density_kind_from_token("CCSD_LAMBDA_UNRELAXED") < 0 && aim_wfx_density_kind_from_token("") < 0 &&
           aim_wfx_density_kind_from_token(NULL) < 0, "text outside the vocabulary is no kind (case-sensitive, exact)");
     CHECK(aim_wfx_density_kind_token(5) == NULL && aim_wfx_density_kind_token(-1) == NULL &&
-          aim_wfx_density_kind_is_state_rdm(5) == 0 && aim_wfx_density_kind_has_no_pair_density(-1) == 0,
+          aim_wfx_density_kind_is_state_rdm(5) == 0 && aim_wfx_density_kind_has_no_pair_density(-1) == 0 &&
+          aim_wfx_density_kind_is_coupled_cluster(5) == 0 && aim_wfx_density_kind_is_coupled_cluster(-1) == 0,
           "a value outside the enumeration is no kind");
 }
 

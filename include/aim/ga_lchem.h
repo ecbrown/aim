@@ -287,7 +287,8 @@ AIM_API int32_t aim_h2p_lchem_max_flat(
 /* =========================================================================
  * Multicomponent Non-Born-Oppenheimer (MC-AIM) Prototype (<Non-BO Quantum Species>)
  * =========================================================================
- * Implements Gamma_MC(r) = sum_s (m_e / m_s) rho_s^(1)(r) >= 0 with explicit species
+ * Implements Gamma_MC(r) = sum_s (m_e / m_s) rho_s^(1)(r) >= 0 (the Gamma density and its inverse-mass weights are those of
+ * the multicomponent theory of Goli and Shahbazian) with explicit species
  * metadata, exchange statistics, mass factors, input RDM normalization, and per-species
  * kinetic/basin results kept strictly distinct from aim_atom_result. Densities are used as
  * supplied. Borrowed electronic wavefunctions retain their orbital occupations in either convention.
@@ -307,6 +308,23 @@ enum aim_mc_rdm_norm {
     AIM_MC_NORM_UNIT              = 2
 };
 
+/* What the electron slot of a state holds. It decides which field the state partitions:
+ *   RHO          the nonrelativistic (or Levy-Leblond) number density: the field is Gamma_MC = sum_s (m_e/m_s) rho_s;
+ *   J0           J_e^0 = psi^dagger psi of the Dirac picture, large and small components: the field is
+ *                Gamma_MC^rel = sum_s (m_e/m_s) J_s^0, which with nonrelativistic quantum nuclei is
+ *                J_e^0 + sum_s (m_e/m_s) rho_s, reduces to J_e^0 for one species and to Gamma_MC for c -> infinity;
+ *   2C_PICTURE   the density of an effective two-component picture (X2C): not J^0, never labelled gamma_mc_rel;
+ *   UNSPECIFIED  a callback source whose picture the caller did not declare (aim_mc_state_set_electron_field).
+ * Gamma_MC^rel puts J_s^0 in the place of rho_s of the Gamma density of Goli and Shahbazian. It was adopted on 2026-12-23 and
+ * carries the registry status of gamma_MC (aim_selector_find("gamma_mc_rel"): RED, verdict open): a basin result of it is a
+ * diagnostic. */
+enum aim_mc_electron_field {
+    AIM_MC_ELECTRON_FIELD_UNSPECIFIED = 0,
+    AIM_MC_ELECTRON_FIELD_RHO         = 1,
+    AIM_MC_ELECTRON_FIELD_J0          = 2,
+    AIM_MC_ELECTRON_FIELD_2C_PICTURE  = 3
+};
+
 typedef struct aim_mc_state aim_mc_state;
 
 typedef struct aim_mc_state_info {
@@ -318,6 +336,8 @@ typedef struct aim_mc_state_info {
     int32_t total_species;        /* (has_electrons ? 1 : 0) + n_quantum_species */
     double  n_electrons;
     double  tr_gamma_mc;          /* analytic sum_s (m_e / m_s) tr_s */
+    int32_t electron_field;       /* enum aim_mc_electron_field */
+    char    field_label[32];      /* the field the state partitions: "gamma_mc_rel", "gamma_mc_2c_picture" or "gamma_mc" */
 } aim_mc_state_info;
 
 typedef struct aim_mc_species_info {
@@ -359,16 +379,44 @@ typedef struct aim_mc_basin_result {
     double  K_mc;                 /* sum_s K_s */
     double  L_mc;                 /* K_mc - G_mc */
     double  component_sum_N_diff; /* (sum_s Gamma_N_s) - Gamma_N; independent cubatures leave a finite tolerance-level residual */
+    /* AIM_MC_DIAG_SMALL_COMPONENT_FLUX, four-component electrons only (NaN when not requested). rho_S = psi_S^dagger psi_S is the
+     * density of the small components, J^0 = psi^dagger psi = rho_L + rho_S the selector density, and psibar psi = rho_L - rho_S
+     * the scalar density, which is never a selector. The amplitude boundary term of the second-order Dirac action, on a surface
+     * with outward normal n, is -(eps/2) sum_s m_s^-1 d_n(psibar psi)_s. On the zero-flux surface of Gamma_MC^rel = sum_s
+     * (m_e/m_s) J_s^0, where sum_s m_s^-1 d_n J^0_s vanishes and J^0 = psibar psi + 2 rho_S, it equals
+     * +eps sum_s m_s^-1 d_n rho_S,s: the closure defect of the J^0 selector with respect to K3. It is reported, never
+     * subtracted from the field and never rescaled. The nonrelativistic nuclei have rho_S = 0, so only the electron term
+     * m_e^-1 d_n rho_S,e remains. Atomic units; the three numbers below are the eps = 1 moment over the whole closed boundary
+     * of a basin, computed through the divergence theorem on the sampled basin. */
+    double  small_component_N;             /* int_Omega rho_S d^3r: the small-component population of the basin */
+    double  small_component_boundary_flux; /* oint_{dOmega} sum_s m_s^-1 d_n rho_S,s dS = int_Omega sum_s m_s^-1 Laplacian rho_S,s d^3r.
+                                              A basin with several interatomic surfaces is not decomposed over them, and a defect
+                                              that changes sign on a surface can integrate to zero while it does not vanish */
+    double  total_field_boundary_flux;     /* oint_{dOmega} d_n Gamma dS = int_Omega Laplacian Gamma d^3r, zero for an exact
+                                              zero-flux basin: a control of the partition of the whole field. It carries the cubature
+                                              floor of the Laplacian of the whole field (about 1e-7 per basin for two electrons, the
+                                              same for a Levy-Leblond state), which is not the error of the two numbers above, whose
+                                              integrands are smaller by about N_S / N_e */
     int32_t n_species;
     aim_mc_species_basin species[AIM_MC_MAX_SPECIES];
 } aim_mc_basin_result;
 
 typedef struct aim_mc_report {
-    int32_t selector_tier;        /* AIM_TIER_RED */
+    int32_t selector_tier;        /* AIM_TIER_RED (the registry tier of the field named in field_label) */
+    int32_t electron_field;       /* enum aim_mc_electron_field */
+    char    field_label[32];      /* "gamma_mc_rel", "gamma_mc_2c_picture" or "gamma_mc" */
     int32_t n_basins;
     int32_t n_unconverged_basins;
     int32_t n_species;
     int32_t n_sample_points;
+    uint32_t diagnostics;         /* the diagnostics that were computed: AIM_MC_DIAG_* bits */
+    double  sum_small_component_N;             /* sum over the basins of small_component_N: the small-component population of the
+                                                  state (NaN when not computed) */
+    double  sum_small_component_boundary_flux; /* sum over the basins of small_component_boundary_flux: zero in exact arithmetic,
+                                                  since each interface enters twice with opposite normals, so its size is the
+                                                  quadrature error of the total; misassignment between two basins cancels in it
+                                                  (NaN when not computed) */
+    double  sum_total_field_boundary_flux;     /* the same sum of total_field_boundary_flux (NaN when not computed) */
     double  sum_Gamma_N;
     double  ref_Gamma_N;
     double  closure_residual_Gamma_N;
@@ -410,6 +458,35 @@ AIM_API int32_t aim_mc_state_attach_electrons_source(
     void *kinetic_user,
     aim_int kinetic_n_scratch,
     double n_electrons);
+
+/* Diagnostics of aim_mc_integrate_basins, off by default because they add a pass over the sample points.
+ * AIM_MC_DIAG_SMALL_COMPONENT_FLUX requests small_component_N, small_component_boundary_flux and total_field_boundary_flux
+ * of aim_mc_basin_result, for a state whose electron slot is a four-component density with small-component functions. */
+#define AIM_MC_DIAG_SMALL_COMPONENT_FLUX 1u
+
+/* Attach the four-component electrons of a loaded state (aim_wfx_4c_density_load_* ): the electron slot then holds
+ * J_e^0 = psi^dagger psi, large and small components, with the local Dirac kinetic density when the state has small
+ * components. The caller keeps ownership and must keep the density alive as long as mc. The field is J0 for a four-component
+ * Hamiltonian (4C-DC, 4C-DCG, 4C-DCB) with small components, and 2C_PICTURE for a state without them.
+ * AIM_ERR_UNSUPPORTED when the state is a response density or holds fewer electrons than it declares. */
+AIM_API int32_t aim_mc_state_attach_electrons_4c(aim_mc_state *mc, const aim_wfx_4c_density *density);
+
+/* Declare the picture of the electron slot of a callback source or of a wavefunction that holds a density other than the
+ * nonrelativistic one (enum aim_mc_electron_field): the relativistic NEO-FCI declares the J^0 marginals of its Dirac
+ * spinors this way. AIM_ERR_ARG for a value that is not one of the four, AIM_ERR_UNSUPPORTED when the slot holds a
+ * four-component state, which declares its own picture, or no electrons. */
+AIM_API int32_t aim_mc_state_set_electron_field(aim_mc_state *mc, int32_t field);
+
+/* Request diagnostics (AIM_MC_DIAG_* bits; 0 clears them) for the following aim_mc_integrate_basins. AIM_ERR_ARG for an
+ * unknown bit, AIM_ERR_UNSUPPORTED when AIM_MC_DIAG_SMALL_COMPONENT_FLUX is requested and the electron slot is not a
+ * four-component density with small-component functions (a scalar, Levy-Leblond or two-component-picture electron state has no
+ * rho_S). Attaching another electron source clears the request. */
+AIM_API int32_t aim_mc_state_set_diagnostics(aim_mc_state *mc, uint32_t flags);
+
+/* Drop every quantum species and keep the electron slot: the state then partitions the electron field alone (J_e^0 for
+ * four-component electrons, rho_e for a scalar wavefunction). The comparison of that partition with the one of the
+ * whole state is the one-species limit of the adopted field. */
+AIM_API int32_t aim_mc_state_remove_species(aim_mc_state *mc);
 
 /* Add a quantum nuclear / exotic species in Cartesian GTO basis with natural-orbital (occ, mo_C)
  * OR full primitive-basis symmetric 1-RDM (gamma_prim [n_prims * n_prims]). One of {mo_occ/mo_C, gamma_prim}

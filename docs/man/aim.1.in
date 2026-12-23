@@ -58,6 +58,16 @@ option requests additional checks.
 Inspect or transform data, refine stored basin results, export fields, or
 create graphics and project containers.
 .TP
+.B mc
+Partition the multicomponent field of a state with quantum species into its zero-flux basins and report the
+population of every species in each: Gamma_MC^rel, the mass-weighted sum of the Dirac J^0 of each species (the Gamma
+density of Goli and Shahbazian with J^0 in place of the density), for four-component electrons, and Gamma_MC for scalar
+ones. The field is a diagnostic: it is red in the selector registry.
+For four-component electrons the command also reports small_component_boundary_flux, the net flux of the
+small-component density rho_S through the closed boundary of each basin, sum_s m_s^-1 d_n rho_S,s: the closure residual
+of the J^0 selector with respect to the second-order Dirac boundary term. It is reported and never rescaled; the option
+--no-diagnostics omits it.
+.TP
 .B energy, gasscf, epr, nmr-j, magnetic, polarizability, fci, corpus
 Run the corresponding energy, active-space, response, atomic, or benchmark
 workflows. Availability depends on the build and input data.

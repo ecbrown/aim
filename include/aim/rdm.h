@@ -194,6 +194,35 @@ AIM_API void aim_rdm_coverage_copy_destroy(aim_rdm_coverage *copy);
 /* Return an independent deep copy of the complete state/RDM archive attached to wfn. */
 AIM_API int32_t aim_wfn_rdm_archive_copy(const aim_wfn *wfn, aim_rdm_archive **out);
 
+/* The pair density of the selected coupled-cluster state in an RDM archive (CONVENTIONS.md 4.9): the stored block, which is
+ * the Hermitian part (P+P^+)/2 of the host's raw pair density, and the raw density in the record of kind <KIND>_RAW, which
+ * aim never uses for a result. The norms are measured here, on the raw record, and not taken from the host:
+ * antihermitian_* is (P-P^+)/2 over every element of the canonical tensor, hermitian_residual the largest difference of
+ * the stored block from (P+P^+)/2 of the raw one. A raw record that is absent leaves the norms at -1. When the state has a
+ * coupled-cluster 1-RDM but no stored pair, the host's rank-two coverage entry is reported: its status and the code that
+ * opens its reason (cc_pair_density_too_large, eom_cc_pair_density_unsupported, ...). */
+typedef struct aim_cc_pair_report {
+    int32_t density_kind;          /* AIM_WFX_CC_LAMBDA_UNRELAXED or AIM_WFX_EOM_CC_UNRELAXED, -1 when the state is of no such kind */
+    int32_t has_stored_record;     /* the Hermitian-part record is in the archive */
+    int32_t has_raw_record;        /* the raw record is in the archive */
+    int32_t spin_summed;           /* 1: spatial orbitals, spin summed; 0: spin orbitals (spinors) */
+    uint64_t n_orbitals;           /* extent of each axis of the pair records, 0 when there is none */
+    double antihermitian_max;      /* max |P - P^+|/2 of the raw record, -1 when absent */
+    double antihermitian_fro;      /* Frobenius norm of the same, -1 when absent */
+    double hermitian_residual;     /* max |stored - (P+P^+)/2|, -1 when either record is absent */
+    double raw_trace_real;         /* trace of the raw record (N(N-1)), NaN when absent */
+    char coverage_status[24];      /* status of the rank-two coverage entry of the state ("" when it has none) */
+    char coverage_code[64];        /* the code that opens its reason, "" when the reason has none */
+} aim_cc_pair_report;
+
+/* AIM_OK with the report filled when the selected state of the archive has a coupled-cluster 1-RDM (kind in
+ * report->density_kind); AIM_ERR_UNSUPPORTED for a state of any other kind (the report is then zeroed with kind -1). */
+AIM_API int32_t aim_rdm_archive_cc_pair_report(const aim_rdm_archive *archive, aim_cc_pair_report *report);
+/* The same for the archive of a WFX or AIM-H5 file, on any of its routes (scalar or spinor). */
+AIM_API int32_t aim_cc_pair_report_load(const char *path, aim_cc_pair_report *report);
+/* The same for a loaded scalar handle (the archive it was read with). */
+AIM_API int32_t aim_wfn_cc_pair_report(const aim_wfn *wfn, aim_cc_pair_report *report);
+
 #ifdef __cplusplus
 }
 #endif

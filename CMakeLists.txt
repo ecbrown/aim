@@ -1745,6 +1745,10 @@ aim_add_c_test_pair(c_external_charges external_charges LOCK external_charges_sc
 # The coupled-cluster density kinds (CONVENTIONS.md 4.9) through both loaders, the rewrite and the AIM-H5 conversion;
 # the audit of the converged flag is c_cc_density_kinds_cli.
 aim_add_c_test_pair(c_cc_density_kinds cc_density_kinds LOCK cc_density_kinds_scratch)
+# The pair density of a coupled-cluster state: the fixtures are ChronusQ exports (tests/data/cc_*_pair.wfx), the energy of
+# the pair with aim's own integrals is the host's coupled-cluster energy, and the archive records what its Hermitian part
+# dropped (CONVENTIONS.md 4.9). The audit and the BIE closure of the same fixtures are c_cc_pair_density_cli.
+aim_add_c_test_pair(c_cc_pair_density cc_pair_density LOCK cc_pair_density_scratch)
 aim_add_c_test_pair(c_native_terms_audit native_terms_audit LOCK native_terms_audit_scratch)
 target_compile_definitions(test_native_terms_audit_c PRIVATE AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
 add_dependencies(test_native_terms_audit_c aim_cli)
@@ -1779,6 +1783,19 @@ endif()
 aim_add_c_test_pair(c_crystals crystals)
 aim_add_c_test_pair(c_crystal_ias_grid crystal_ias_grid LOCK crystal_ias_grid_scratch)
 aim_add_c_test_pair(c_mc_aim mc_aim LOCK mc_aim_wfx)
+# Gamma_MC^rel = sum_s (m_e/m_s) J_s^0 of a four-component NEO state of the DIRAC-NEO driver (H2 with one quantum proton) through the
+# file route: the loader, the field label and registry status, the sum rules of every species, the c -> infinity limit, the
+# partition of J_e^0 with the protons removed, and the project of the same file.
+aim_add_c_test_pair(c_mc_rel mc_rel LOCK mc_rel_scratch)
+# The same file route from the command line: `aim mc` and the refusal of the RED selector by `aim run`.
+add_executable(test_mc_rel_cli_c tests/test_mc_rel_cli.c)
+target_link_libraries(test_mc_rel_cli_c PRIVATE aim)
+target_compile_definitions(test_mc_rel_cli_c PRIVATE
+  AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}" AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+add_dependencies(test_mc_rel_cli_c aim_cli)
+aim_apply_c_flags(test_mc_rel_cli_c FALSE)
+add_test(NAME c_mc_rel_cli COMMAND test_mc_rel_cli_c)
 # A multicomponent state in the spinor layout keeps its quantum species through the .wfx conversion.
 if(AIM_HDF5_FOUND)
   aim_add_c_test_pair(c_h5_mc_spinor h5_mc_spinor LOCK h5_mc_spinor_scratch)
@@ -2829,6 +2846,17 @@ if(AIM_HDF5_FOUND)
   aim_apply_c_flags(test_cc_density_kinds_cli_c FALSE)
   add_test(NAME c_cc_density_kinds_cli COMMAND test_cc_density_kinds_cli_c)
   add_dependencies(test_cc_density_kinds_cli_c aim_cli)
+  # BIE closure and the audit of the pair density of coupled-cluster states (the fixtures are ChronusQ exports)
+  add_executable(test_cc_pair_density_cli_c tests/test_cc_pair_density_cli.c)
+  target_link_libraries(test_cc_pair_density_cli_c PRIVATE aim)
+  target_compile_definitions(test_cc_pair_density_cli_c PRIVATE
+    AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+    AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>" AIM_CLI_NAME="${AIM_CLI_NAME}")
+  aim_apply_c_flags(test_cc_pair_density_cli_c FALSE)
+  add_test(NAME c_cc_pair_density_cli COMMAND test_cc_pair_density_cli_c h2)
+  add_test(NAME c_cc_pair_density_water_cli COMMAND test_cc_pair_density_cli_c water)
+  add_dependencies(test_cc_pair_density_cli_c aim_cli)
 endif()
 
 # 9. Optional external integral providers (never linked into libaim; see cmake/aim_integral_providers.cmake)
@@ -3235,7 +3263,7 @@ set_tests_properties(c_basin_cage_cli PROPERTIES RESOURCE_LOCK basin_cage_cli_sc
 # (CONVENTIONS.md, Section 9, item 15 records the same.)
 set(AIM_SLOW_TESTS c_warning_levels c_sym_state c_sym_cli c_bie_sector manual_series_verify manual_provenance_verify c_manual_provenance
     c_integrals_provider_libcint
-    c_fci_stark c_fci_eto_jets c_fci_eto_jets_cli c_fci_joint_shielding c_ion_precision c_mc_aim
+    c_fci_stark c_fci_eto_jets c_fci_eto_jets_cli c_fci_joint_shielding c_ion_precision c_mc_aim c_mc_rel
     c_basin_guide c_basins_h2o c_basins_lih c_basins_li2 c_zero_ode
     c_zero_ode_h2co_critic2 c_density_basins_li2 c_density_basins_h2o
     c_density_basins_pitchfork_0.0003 c_density_basins_pitchfork_0.002 c_density_basins_pitchfork_near
@@ -3305,7 +3333,7 @@ list(APPEND AIM_SLOW_TESTS c_vxc_pair c_spin_coupling_abx c_basin_flow_source
 # reference 0.18/0.17 s. The automatic H4 shared-owner diagnostic completed in
 # under five minutes. The held fixtures and naturally asymmetric NNA require
 # dedicated slow runs; refresh the latter's measured cost after qualification.
-list(APPEND AIM_SLOW_TESTS c_cc_density_kinds_cli c_ks_partition_cli c_ks_partition_b3lyp_water c_ks_partition_lsda_water c_ks_partition_pbe0_water
+list(APPEND AIM_SLOW_TESTS c_cc_density_kinds_cli c_cc_pair_density_cli c_cc_pair_density_water_cli c_ks_partition_cli c_ks_partition_b3lyp_water c_ks_partition_lsda_water c_ks_partition_pbe0_water
      c_ks_partition_ublyp_atom c_ks_partition_ublyp_oh c_ks_partition_ub3lyp_oh
      c_bie_partition_held c_bie_partition_water c_bie_partition_h4
      c_bie_partition_asymmetric_nna)
@@ -3340,7 +3368,7 @@ list(APPEND _aim_worker_tests c_hehp_tail_diagnostic c_h2p_lchem c_loader_4c_li2
      c_4c_adaptive_project c_4c_h2o_dcb_bie_auto c_4c_cumulant_field c_4c_cumulant_regional_internal
      c_basin_flow_cancellation c_basin_population_tolerance c_params_subsystems c_verify_scratch
      c_sym_cli c_sym_orbital c_sym_pairs c_sym_spinor)
-set(_aim_cli_two_processor_tests c_basins_k3_cli c_basins_refusal_cli c_bie_partition_cli c_ks_partition_cli c_cc_density_kinds_cli c_cli_contract c_cli_defaults
+set(_aim_cli_two_processor_tests c_basins_k3_cli c_basins_refusal_cli c_bie_partition_cli c_ks_partition_cli c_cc_density_kinds_cli c_cc_pair_density_cli c_cc_pair_density_water_cli c_cli_contract c_cli_defaults
     c_native_terms_audit c_one_electron_pair c_x2c_operator_audit)
 set_tests_properties(c_observables_aromaticity c_observables_aromaticity_hosted PROPERTIES TIMEOUT 43200)
 set_tests_properties(c_keith_bader_oviedo_corpus c_keith_bader_oviedo_corpus_hosted PROPERTIES TIMEOUT 21600)

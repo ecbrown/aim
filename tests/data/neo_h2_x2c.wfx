@@ -1,0 +1,149 @@
+<AIM Extended WFX Version>
+ AIM-WFX-3.0  DIRAC
+</AIM Extended WFX Version>
+<PGA Extended WFX Version>
+ PGA-WFX-2.0  DIRAC
+</PGA Extended WFX Version>
+<Title>
+ DIRAC NEO-HF, X2C electrons (2c-picture density), quantum nuclei H; E(total) = -1.012707775594 Eh (C) 2026 Eric C. Brown
+</Title>
+<Keywords>
+ GTO
+</Keywords>
+<Model>
+ NEO-HF X2C
+</Model>
+<Number of Nuclei>
+ 2
+</Number of Nuclei>
+<Number of Primitives>
+ 6
+</Number of Primitives>
+<Number of Occupied Molecular Orbitals>
+ 1
+</Number of Occupied Molecular Orbitals>
+<Number of Perturbations>
+ 0
+</Number of Perturbations>
+<Net Charge>
+ 0.0
+</Net Charge>
+<Number of Electrons>
+ 2
+</Number of Electrons>
+<Number of Alpha Electrons>
+ 1
+</Number of Alpha Electrons>
+<Number of Beta Electrons>
+ 1
+</Number of Beta Electrons>
+<Electronic Spin Multiplicity>
+ 1
+</Electronic Spin Multiplicity>
+<Nuclear Names>
+ H1
+ H2
+</Nuclear Names>
+<Atomic Numbers>
+ 1
+ 1
+</Atomic Numbers>
+<Nuclear Charges>
+ 1.00000000000000000e+00
+ 1.00000000000000000e+00
+</Nuclear Charges>
+<Nuclear Cartesian Coordinates>
+ 0.00000000000000000e+00 0.00000000000000000e+00 0.00000000000000000e+00
+ 0.00000000000000000e+00 0.00000000000000000e+00 1.39839733317175874e+00
+</Nuclear Cartesian Coordinates>
+<Primitive Centers>
+          1          1          1          2          2
+          2
+</Primitive Centers>
+<Primitive Types>
+          1          1          1          1          1
+          1
+</Primitive Types>
+<Primitive Exponents>
+ 3.4252509000000000E+00 6.2391370000000002E-01 1.6885539999999999E-01 3.4252509000000000E+00 6.2391370000000002E-01
+ 1.6885539999999999E-01
+</Primitive Exponents>
+<Molecular Orbital Occupation Numbers>
+  1.999999999999999E+00
+</Molecular Orbital Occupation Numbers>
+<Molecular Orbital Energies>
+  0.000000000000000E+00
+</Molecular Orbital Energies>
+<Molecular Orbital Spin Types>
+ Alpha and Beta
+</Molecular Orbital Spin Types>
+<Molecular Orbital Primitive Coefficients>
+<MO Number>
+ 1
+</MO Number>
+ 1.6838444425142188E-01 1.6285409480598326E-01 5.0754508940306940E-02 1.3523144906925397E-01 1.3078996296469836E-01
+ 4.0761519398714620E-02
+</Molecular Orbital Primitive Coefficients>
+<Relativistic 4c and X2C Spinor Blocks>
+<Relativistic Hamiltonian>
+ X2C   1.370359991770000E+02
+</Relativistic Hamiltonian>
+</Relativistic 4c and X2C Spinor Blocks>
+<Non-BO Quantum Species>
+<Number of Quantum Species>
+ 1
+</Number of Quantum Species>
+<Coordinate Frame>
+ lab_pinned
+</Coordinate Frame>
+<RDM Normalization>
+ PARTICLE_COUNTING
+</RDM Normalization>
+<Quantum Species>
+<Species Symbol>
+ H
+</Species Symbol>
+<Species Mass Me>
+ 1.83615267343000005e+03
+</Species Mass Me>
+<Species Charge>
+ 1.0
+</Species Charge>
+<Species Spin>
+ 0.5
+</Species Spin>
+<Species Statistics>
+ FERMION
+</Species Statistics>
+<Species Particle Count>
+ 1.00000000000000000e+00
+</Species Particle Count>
+<Species Number of Primitives>
+ 4
+</Species Number of Primitives>
+<Species Primitive Centers>
+ 0.00000000000000000e+00 0.00000000000000000e+00 1.39839733317175874e+00
+ 0.00000000000000000e+00 0.00000000000000000e+00 1.39839733317175874e+00
+ 0.00000000000000000e+00 0.00000000000000000e+00 1.39839733317175874e+00
+ 0.00000000000000000e+00 0.00000000000000000e+00 1.39839733317175874e+00
+</Species Primitive Centers>
+<Species Primitive Types>
+          1          2          3          4
+</Species Primitive Types>
+<Species Primitive Exponents>
+ 4.0000000000000000E+00 4.0000000000000000E+00 4.0000000000000000E+00 4.0000000000000000E+00
+</Species Primitive Exponents>
+<Species Primitive Exponents Lx Ly Lz>
+          0          0          0          1          0
+          0          0          1          0          0
+          0          1
+</Species Primitive Exponents Lx Ly Lz>
+<Species Primitive 1-RDM>
+ 3.9380054882007980E+00 2.0757995101293018E-14 0.0000000000000000E+00 2.8130072975137619E+00 2.0757995101293018E-14
+ -6.6901986886944361E-18 0.0000000000000000E+00 1.4827910968357835E-14 0.0000000000000000E+00 0.0000000000000000E+00
+ -1.2232540752341524E-17 0.0000000000000000E+00 2.8130072975137619E+00 1.4827910968357835E-14 0.0000000000000000E+00
+ 2.0093953854500066E+00
+</Species Primitive 1-RDM>
+</Quantum Species>
+</Non-BO Quantum Species>
+<End of WFX File>

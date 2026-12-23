@@ -6802,6 +6802,9 @@ static int32_t aim_fci_dirac_coulomb_gaunt(const aim_wfn *geom, int nsp, const i
                     if (!out->mc_state)
                         goto cleanup;
                     rc = aim_mc_state_attach_electrons_wfn(out->mc_state, w);
+                    /* the electron marginal of this route is psi^dagger psi of the positive-energy Dirac spinors (large and
+                     * small components), and so are the nuclear ones: the state partitions Gamma_MC^rel */
+                    if (rc == AIM_OK) rc = aim_mc_state_set_electron_field(out->mc_state, AIM_MC_ELECTRON_FIELD_J0);
                 } else {
                     out->nuclear_species_kinetic_ha[i - 1] = kin;
                     out->nuclear_kinetic_ha += kin;

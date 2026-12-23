@@ -441,7 +441,7 @@ AIM_INTERNAL int aim_wfx_is_complete(const char *buf)
         "EDF Primitive Exponents Lx Ly Lz", "Small Component Primitive Exponents Lx Ly Lz",
         "Relativistic 4c and X2C Spinor Blocks", "Relativistic Hamiltonian", "Quaternion Kramers Spinor Basis",
         "Kramers State Specific Spinor 1-RDMs", "Kramers State Specific Active 2-RDMs",
-        "Active Spinor Map", "AIM Pair Density Unavailable", "AIM Exchange-Correlation Functional",
+        "Active Spinor Map", "AIM Pair Density Unavailable", "AIM Spin-Free Image", "AIM Exchange-Correlation Functional",
         "AIM Exchange-Correlation Functional Definition", "AIM Results Summary", "AIM Critical Points", "AIM Atomic Basins",
         "AIM BIE", "AIM BIE e_intra", "AIM BIE e_inter_matrix", "AIM BIE v_coul_matrix",
         "AIM BIE v_xc_matrix", "AIM BIE v_gaunt_matrix", "AIM BIE v_breit_retard_matrix",
@@ -1677,6 +1677,12 @@ int32_t aim_wfn_one_electron_operator_evaluated(const aim_wfn *wfn, char *reason
         }
         return 0;
     }
+    /* the host writes the declaration of a spin-free image only for a state whose one-electron operator is the kinetic
+     * energy plus the nuclear attraction: the label of the two-component Hamiltonian does not name another operator */
+    if (wfn->wfx_spin_free_image) {
+        if (reason_out && reason_cap > 0) reason_out[0] = '\0';
+        return 1;
+    }
     return aim_hamiltonian_one_electron_evaluated(wfn->hamiltonian, wfn->model, reason_out, reason_cap);
 }
 
@@ -1923,6 +1929,36 @@ static int aim_wfx_is_spin_free(const char *buf)
     char h[32];
     aim_wfx_hamiltonian(buf, h, sizeof(h));
     return strcmp(h, "LEVY-LEBLOND") == 0 || strcmp(h, "LEVY_LEBLOND") == 0 || strcmp(h, "SF-X2C") == 0;
+}
+
+/* <AIM Spin-Free Image>: a two-component file whose host declares that its scalar blocks (primary orbitals, <Extended MO ...>,
+ * <State Specific 1-RDMs>, <Active 2-RDMs>) are the exact spin-free image of its spinor state: the real natural orbitals of
+ * the charge density with the spin summed. The Hamiltonian is spin free, so the file is partitioned through the scalar
+ * route. Two tokens: the density kind of the image and the one-based ordinal of its 1-RDM block. 1 when declared and
+ * well formed, 0 when absent, -1 when malformed or declared twice. */
+AIM_INTERNAL int aim_wfx_declares_spin_free_image(const char *buf, int32_t *kind_out, int32_t *ordinal_out)
+{
+    const char open[] = "<AIM Spin-Free Image>", close[] = "</AIM Spin-Free Image>";
+    const char *p = strstr(buf, open);
+    if (!p) return 0;
+    if (strstr(p + sizeof(open) - 1, open)) return -1;
+    const char *end = strstr(p, close);
+    if (!end) return -1;
+    p += sizeof(open) - 1;
+    char token[64];
+    if (!aim_wfx_4c_read_token(&p, end, token, sizeof(token))) return -1;
+    char count[32];
+    if (!aim_wfx_4c_read_token(&p, end, count, sizeof(count))) return -1;
+    while (p < end && isspace((unsigned char)*p)) ++p;
+    char *tail = NULL;
+    errno = 0;
+    const long ordinal = strtol(count, &tail, 10);
+    const int32_t kind = aim_wfx_density_kind_from_token(token);
+    if (p != end || !tail || *tail || errno || ordinal < 1 || ordinal > INT32_MAX ||
+        !aim_wfx_density_kind_is_state_rdm(kind)) return -1;
+    if (kind_out) *kind_out = kind;
+    if (ordinal_out) *ordinal_out = (int32_t)ordinal;
+    return 1;
 }
 
 /* The preference of an ordinary load among the state-specific 1-RDM blocks of a file: the response density first, then
@@ -3109,8 +3145,150 @@ int32_t aim_wfx_density_kind_is_state_rdm(int32_t density_kind)
 
 int32_t aim_wfx_density_kind_has_no_pair_density(int32_t density_kind)
 {
-    return density_kind == AIM_WFX_ZVEC_RELAXED || density_kind == AIM_WFX_CC_LAMBDA_UNRELAXED ||
-           density_kind == AIM_WFX_EOM_CC_UNRELAXED;
+    /* A coupled-cluster 1-RDM has a pair density when its host writes one of the same kind (CONVENTIONS.md 4.9); the loaders
+     * check for it. Only a response density has none by its kind. */
+    return density_kind == AIM_WFX_ZVEC_RELAXED;
+}
+
+int32_t aim_wfx_density_kind_is_coupled_cluster(int32_t density_kind)
+{
+    return density_kind == AIM_WFX_CC_LAMBDA_UNRELAXED || density_kind == AIM_WFX_EOM_CC_UNRELAXED;
+}
+
+/* The code that opens a host reason: the text up to its first ':' when that is lower-case words joined by '_' */
+static void aim_cc_pair_reason_code(const char *reason, char *code, size_t capacity)
+{
+    code[0] = '\0';
+    if (!reason) return;
+    size_t n = 0u;
+    while (reason[n] && reason[n] != ':' && (islower((unsigned char)reason[n]) || isdigit((unsigned char)reason[n]) ||
+                                              reason[n] == '_')) ++n;
+    if (reason[n] != ':' || n == 0u || n + 1u > capacity) return;
+    memcpy(code, reason, n);
+    code[n] = '\0';
+}
+
+int32_t aim_rdm_archive_cc_pair_report(const aim_rdm_archive *archive, aim_cc_pair_report *report)
+{
+    if (!archive || !report) return AIM_ERR_ARG;
+    memset(report, 0, sizeof(*report));
+    report->density_kind = -1;
+    report->antihermitian_max = report->antihermitian_fro = report->hermitian_residual = -1.0;
+    report->raw_trace_real = NAN;
+    int64_t state_id = -1;
+    size_t selected = 0u;
+    for (size_t i = 0u; i < aim_rdm_archive_state_count(archive); ++i) {
+        aim_rdm_state state;
+        if (aim_rdm_archive_state_info(archive, i, &state) != AIM_OK) return AIM_ERR_PARSE;
+        if (!state.selected) continue;
+        state_id = state.state_id;
+        ++selected;
+    }
+    if (selected != 1u) return AIM_ERR_UNSUPPORTED;
+    /* the kind of the state: its rank-one coupled-cluster link */
+    int32_t kind = -1;
+    for (size_t i = 0u; i < aim_rdm_archive_wfx_link_count(archive); ++i) {
+        aim_rdm_wfx_link link;
+        if (aim_rdm_archive_wfx_link_info(archive, i, &link) != AIM_OK) return AIM_ERR_PARSE;
+        if (link.state_id != state_id || link.rank != 1u || !link.density_kind) continue;
+        const int32_t k = aim_wfx_density_kind_from_token(link.density_kind);
+        if (k >= 0 && aim_wfx_density_kind_is_coupled_cluster(k)) {
+            if (kind >= 0 && kind != k) return AIM_ERR_UNSUPPORTED;
+            kind = k;
+        }
+    }
+    if (kind < 0) return AIM_ERR_UNSUPPORTED;
+    report->density_kind = kind;
+    const char *kind_token = aim_wfx_density_kind_token(kind);
+    char raw_token[64];
+    if (!kind_token || snprintf(raw_token, sizeof(raw_token), "%s_RAW", kind_token) >= (int)sizeof(raw_token))
+        return AIM_ERR_UNSUPPORTED;
+    aim_rdm_record stored, raw;
+    memset(&stored, 0, sizeof(stored));
+    memset(&raw, 0, sizeof(raw));
+    for (size_t i = 0u; i < aim_rdm_archive_record_count(archive); ++i) {
+        aim_rdm_record record;
+        if (aim_rdm_archive_record_info(archive, i, &record) != AIM_OK) return AIM_ERR_PARSE;
+        if (record.rank != 2u || record.bra_state_id != state_id || record.ket_state_id != state_id ||
+            record.n_axes != 4u || !record.density_kind || !record.real_values || !record.dimensions) continue;
+        if (strcmp(record.density_kind, kind_token) == 0) {
+            if (report->has_stored_record) return AIM_ERR_PARSE;
+            stored = record;
+            report->has_stored_record = 1;
+        } else if (strcmp(record.density_kind, raw_token) == 0) {
+            if (report->has_raw_record) return AIM_ERR_PARSE;
+            raw = record;
+            report->has_raw_record = 1;
+        }
+    }
+    if (!report->has_stored_record) {
+        for (size_t i = 0u; i < aim_rdm_archive_coverage_count(archive); ++i) {
+            aim_rdm_coverage coverage;
+            if (aim_rdm_archive_coverage_info(archive, i, &coverage) != AIM_OK) return AIM_ERR_PARSE;
+            if (coverage.state_id != state_id || coverage.rank != 2u || !coverage.density_kind ||
+                strcmp(coverage.density_kind, kind_token) != 0) continue;
+            if (coverage.status) snprintf(report->coverage_status, sizeof(report->coverage_status), "%s", coverage.status);
+            aim_cc_pair_reason_code(coverage.reason, report->coverage_code, sizeof(report->coverage_code));
+        }
+        return AIM_OK;
+    }
+    report->n_orbitals = stored.dimensions[0];
+    report->spin_summed = !(stored.spin_component_by_axis && stored.spin_component_by_axis[0] &&
+                            strcmp(stored.spin_component_by_axis[0], "spinor") == 0);
+    if (!report->has_raw_record) return AIM_OK;
+    const size_t n = (size_t)raw.dimensions[0];
+    if (raw.dimensions[0] != stored.dimensions[0] || n == 0u || n > SIZE_MAX / n || n * n > SIZE_MAX / (n * n) ||
+        raw.value_count != n * n * n * n || stored.value_count != raw.value_count) return AIM_ERR_PARSE;
+    /* canonical axes [a,b,c,d] = <a+ b+ d c>: the Hermitian conjugate swaps (a,b) with (c,d) */
+    double max = 0.0, fro = 0.0, residual = 0.0, trace = 0.0;
+    for (size_t a = 0u; a < n; ++a)
+        for (size_t b = 0u; b < n; ++b)
+            for (size_t c = 0u; c < n; ++c)
+                for (size_t d = 0u; d < n; ++d) {
+                    const size_t i = ((a * n + b) * n + c) * n + d, j = ((c * n + d) * n + a) * n + b;
+                    const double ri = raw.real_values[i], ii = raw.imag_values ? raw.imag_values[i] : 0.0;
+                    const double rj = raw.real_values[j], ij = raw.imag_values ? raw.imag_values[j] : 0.0;
+                    const double ahr = 0.5 * (ri - rj), ahi = 0.5 * (ii + ij);       /* (P - P^+)/2 */
+                    const double hr = 0.5 * (ri + rj), hi = 0.5 * (ii - ij);         /* (P + P^+)/2 */
+                    const double am = hypot(ahr, ahi);
+                    if (am > max) max = am;
+                    fro += am * am;
+                    const double sr = stored.real_values[i], si = stored.imag_values ? stored.imag_values[i] : 0.0;
+                    const double rd = hypot(sr - hr, si - hi);
+                    if (rd > residual) residual = rd;
+                    if (a == c && b == d) trace += ri;
+                }
+    report->antihermitian_max = max;
+    report->antihermitian_fro = sqrt(fro);
+    report->hermitian_residual = residual;
+    report->raw_trace_real = trace;
+    return AIM_OK;
+}
+
+int32_t aim_cc_pair_report_load(const char *path, aim_cc_pair_report *report)
+{
+    if (!path || !report) return AIM_ERR_ARG;
+    aim_rdm_archive *archive = NULL;
+    int32_t status = aim_rdm_archive_load(path, &archive);
+    if (status != AIM_OK || !archive) {
+        memset(report, 0, sizeof(*report));
+        report->density_kind = -1;
+        return status != AIM_OK ? status : AIM_ERR_UNSUPPORTED;
+    }
+    status = aim_rdm_archive_cc_pair_report(archive, report);
+    aim_rdm_archive_destroy(archive);
+    return status;
+}
+
+int32_t aim_wfn_cc_pair_report(const aim_wfn *wfn, aim_cc_pair_report *report)
+{
+    if (!wfn || !report) return AIM_ERR_ARG;
+    if (!wfn->rdm_archive) {
+        memset(report, 0, sizeof(*report));
+        report->density_kind = -1;
+        return AIM_ERR_UNSUPPORTED;
+    }
+    return aim_rdm_archive_cc_pair_report(wfn->rdm_archive, report);
 }
 
 /* The kind of a token as the loaders have always read it: 0 (the primary orbitals) for text that is none. */
@@ -4479,7 +4657,15 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
     }
 
     int spinor = aim_wfx_is_spinor(buf);
-    int spin_free = spinor && aim_wfx_is_spin_free(buf);
+    int32_t image_kind = 0, image_ordinal = 0;
+    const int image_rc = spinor ? aim_wfx_declares_spin_free_image(buf, &image_kind, &image_ordinal) : 0;
+    if (image_rc < 0) {
+        aim_error_detail_set("<AIM Spin-Free Image> must hold one density kind and one positive ordinal, once");
+        free(mat_buf);
+        if (status_out) *status_out = AIM_ERR_PARSE;
+        return NULL;
+    }
+    int spin_free = spinor && (aim_wfx_is_spin_free(buf) || image_rc == 1);
     double c_light;
     if (aim_wfx_hamiltonian_c_light(buf, &c_light) != AIM_OK) {
         free(mat_buf);
@@ -4765,9 +4951,24 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
         }
     }
 
+    if (wfn && image_rc == 1 && (wfx_state != image_ordinal || density_kind != image_kind)) {
+        /* the declaration names the block the scalar sections hold: the kind and the ordinal of the loaded 1-RDM */
+        aim_error_detail_set("<AIM Spin-Free Image> names %s block %d, but the 1-RDM read is block %d of kind %s",
+                             aim_wfx_density_kind_token(image_kind) ? aim_wfx_density_kind_token(image_kind) : "?",
+                             (int)image_ordinal, (int)wfx_state,
+                             aim_wfx_density_kind_token(density_kind) ? aim_wfx_density_kind_token(density_kind) : "primary");
+        aim_wfn_destroy(wfn);
+        wfn = NULL;
+        if (status_out) *status_out = AIM_ERR_PARSE;
+    }
+
     if (wfn) {
         wfn->c_light = c_light;
-        wfn->wfx_is_spinor = spinor;
+        /* A declared spin-free image (<AIM Spin-Free Image>) replaces the spinor state by its exact charge density and
+         * spin-summed pair, which is what the scalar blocks hold: the handle is a scalar one, and every scalar route
+         * (the regional BIE among them) is open to it. */
+        wfn->wfx_is_spinor = spinor && image_rc != 1;
+        wfn->wfx_spin_free_image = image_rc == 1;
         aim_wfx_hamiltonian(buf, wfn->hamiltonian, sizeof(wfn->hamiltonian));
         aim_wfx_tag_text(buf, "<Model>", wfn->model, sizeof(wfn->model));
         wfn->wfx_state = wfx_state;
@@ -4814,6 +5015,16 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
         int pair_unavailable = aim_wfx_density_kind_has_no_pair_density(density_kind) ||
             (wfn->wfx_identity.identity_record_present &&
              aim_wfx_density_kind_has_no_pair_density(wfn->wfx_identity.density_kind));
+        /* A coupled-cluster density has the pair its host wrote for it and none else (CONVENTIONS.md 4.9): the active
+         * 2-RDM block of the ordinal of its 1-RDM, in a file that does not declare the pair unavailable. Never a
+         * determinant exchange: the state is correlated, and its occupations say nothing of its pair density. */
+        const int cc_state = aim_wfx_density_kind_is_coupled_cluster(density_kind) ||
+            (wfn->wfx_identity.identity_record_present &&
+             aim_wfx_density_kind_is_coupled_cluster(wfn->wfx_identity.density_kind));
+        if (cc_state && !pair_unavailable &&
+            (!strstr(buf, "<Active 2-RDMs>") || strstr(buf, "<AIM Pair Density Unavailable>") || !rdm_override ||
+             (spinor && !spin_free)))
+            pair_unavailable = 1;
         if (!pair_unavailable && strstr(buf, "<Active 2-RDMs>") && (!spinor || spin_free)) {
             pair_unavailable = !aim_wfx_apply_active_2rdm(
                 wfn, buf, mo_C_orig, rdm_override, wfx_state);

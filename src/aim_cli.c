@@ -451,6 +451,11 @@ static void print_usage(FILE *fp)
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME);
+    fprintf(fp, "  %s mc <path.wfx|.aimh5|.json> [--electrons-only] [--cp] [--finer] [--max-basins N] [--cpus N]\n"
+                "     Zero-flux basins of the multicomponent field of a state with quantum species, with the population of\n"
+                "     every species in each basin: Gamma_MC^rel = sum_s (m_e/m_s) J_s^0 for four-component electrons,\n"
+                "     Gamma_MC for scalar ones. A diagnostic: the field is RED in the selector registry.\n",
+            AIM_CLI_NAME);
     fprintf(fp, "  %s fci <h2+|d2+|hd+> --eto-jets [--rel|--c AU] [--clamped]\n"
                 "     Clamped equilibrium, energy derivatives and axial polarizability curvature.\n"
                 "     Finite Gaussian nuclear attraction by default. No vibrational averaging.\n",
@@ -4570,6 +4575,35 @@ static int cli_verify_one(
         printf(" pair_density=model pair_density_model=ks_functional xc_functional=%s xc_exact_exchange=%.6g", name,
                wfn->ks_def.exact_exchange[0]);
     }
+    {
+        /* the pair density of a coupled-cluster state is the Hermitian part of a density that is not Hermitian (CONVENTIONS.md
+         * 4.9): the audit measures what the stored block drops on the raw record the host archived, checks that the stored
+         * block is that Hermitian part, and says that the pair need not be N-representable (the closure below is of the
+         * coupled-cluster energy, which the unrelaxed Lambda density reproduces). It reads the archive of the file, so it
+         * holds on the spinor route as well, which keeps no scalar handle. */
+        aim_cc_pair_report cc_pair;
+        if (aim_cc_pair_report_load(spec, &cc_pair) == AIM_OK) {
+            if (cc_pair.has_stored_record) {
+                printf(" cc_pair=%s cc_pair_kind=%s cc_pair_orbitals=%llu cc_pair_spin_summed=%d",
+                       cc_pair.has_raw_record ? "hermitian_part_of_raw" : "hermitian_part_raw_not_archived",
+                       aim_wfx_density_kind_token(cc_pair.density_kind), (unsigned long long)cc_pair.n_orbitals,
+                       cc_pair.spin_summed);
+                if (cc_pair.has_raw_record) {
+                    const int consistent = isfinite(cc_pair.hermitian_residual) && cc_pair.hermitian_residual <= 1e-8;
+                    printf(" cc_pair_antihermitian_max=%.3e cc_pair_antihermitian_fro=%.3e cc_pair_hermitian_residual=%.3e"
+                           " cc_pair_hermitian_check=%s",
+                           cc_pair.antihermitian_max, cc_pair.antihermitian_fro, cc_pair.hermitian_residual,
+                           consistent ? "passed" : "failed");
+                    if (!consistent) ok = 0;
+                }
+                printf(" cc_pair_n_representability=not_required");
+            } else {
+                printf(" cc_pair=unavailable cc_pair_kind=%s cc_pair_status=%s", aim_wfx_density_kind_token(cc_pair.density_kind),
+                       cc_pair.coverage_status[0] ? cc_pair.coverage_status : "absent");
+                if (cc_pair.coverage_code[0]) printf(" cc_pair_reason=%s", cc_pair.coverage_code);
+            }
+        }
+    }
     double molecular = NAN;
     double field_regional = NAN;
     int field_path_audited = 0;
@@ -6096,6 +6130,174 @@ static int cmd_compute(int argc, char **argv)
     }
     printf("COMPUTED %s -> %s (driver=%s)\n", seed_in, out_path, driver);
     return 0;
+}
+
+/* aim mc <path>: the basins of the multicomponent field of a state with quantum species. The electron slot decides the
+ * field (aim_mc_state_info.field_label): J_e^0 of four-component electrons makes it Gamma_MC^rel, a scalar density makes it
+ * Gamma_MC. --electrons-only drops the species: the partition of the electron field alone (J_e^0, the one-species limit).
+ * The registry status of the field (RED, verdict open) is printed with every result: no basin of it is a claim of the theory. */
+static const char *cli_mc_cp_letter(int32_t rank, int32_t signature)
+{
+    if (rank == 3 && signature == -3) return "n";
+    if (rank == 3 && signature == -1) return "b";
+    if (rank == 3 && signature == 1) return "r";
+    if (rank == 3 && signature == 3) return "c";
+    return "?";
+}
+
+static int cmd_mc(int argc, char **argv)
+{
+    if (argc < 3) {
+        fprintf(stderr, "ERROR: usage: %s mc <path.wfx|.aimh5|.json> [--electrons-only] [--cp] [--finer] [--no-diagnostics] [--max-basins N] [--cpus N]\n",
+                AIM_CLI_NAME);
+        return 2;
+    }
+    const char *path = argv[2];
+    int electrons_only = 0, want_cp = 0, finer = 0, no_diagnostics = 0;
+    int32_t max_basins = 16;
+    aim_cli_env_caps caps;
+    aim_cli_probe_env(&caps);
+    int32_t cpus = caps.default_cpus;
+    for (int i = 3; i < argc; ++i) {
+        if (strcmp(argv[i], "--electrons-only") == 0) {
+            electrons_only = 1;
+        } else if (strcmp(argv[i], "--no-diagnostics") == 0) {
+            no_diagnostics = 1;
+        } else if (strcmp(argv[i], "--cp") == 0) {
+            want_cp = 1;
+        } else if (strcmp(argv[i], "--finer") == 0) {
+            finer = 1;
+        } else if (strcmp(argv[i], "--max-basins") == 0 && i + 1 < argc) {
+            if (!cli_parse_count(argv[++i], &max_basins) || max_basins < 1 || max_basins > 64) return 2;
+        } else if ((strcmp(argv[i], "--cpus") == 0 || strcmp(argv[i], "--threads") == 0 || strcmp(argv[i], "-j") == 0) &&
+                   i + 1 < argc) {
+            if (!cli_parse_count(argv[++i], &cpus)) return 2;
+        } else {
+            fprintf(stderr, "ERROR: unknown or incomplete option %s\n", argv[i]);
+            return 2;
+        }
+    }
+    int32_t status = AIM_OK;
+    aim_mc_state *mc = aim_mc_state_load_file(path, &status);
+    if (!mc) {
+        fprintf(stderr, "ERROR: failed to load a multicomponent state from %s (status %d)\n", path, (int)status);
+        cli_print_error_detail();
+        return 1;
+    }
+    if (electrons_only && (status = aim_mc_state_remove_species(mc)) != AIM_OK) {
+        fprintf(stderr, "ERROR: the state has no electron slot to keep (status %d)\n", (int)status);
+        aim_mc_state_destroy(mc);
+        return 1;
+    }
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, cpus);
+    aim_mc_basin_result *basins = (aim_mc_basin_result *)calloc((size_t)max_basins, sizeof(*basins));
+    if (!ctx || !basins) {
+        fprintf(stderr, "ERROR: out of memory\n");
+        free(basins);
+        if (ctx) aim_ctx_destroy(ctx);
+        aim_mc_state_destroy(mc);
+        return 1;
+    }
+    /* the small-component boundary flux is asked wherever it exists: four-component electrons with small components */
+    const int diagnostics_on = !no_diagnostics && aim_mc_state_set_diagnostics(mc, AIM_MC_DIAG_SMALL_COMPONENT_FLUX) == AIM_OK;
+    aim_mc_state_info info;
+    (void)aim_mc_state_get_info(mc, &info);
+    static const char *const picture[4] = {"unspecified", "nonrelativistic rho", "Dirac-picture J0 (large + small)",
+                                           "two-component picture (not J0)"};
+    aim_selector_info sel;
+    const int32_t sel_idx = aim_selector_find(info.electron_field == AIM_MC_ELECTRON_FIELD_J0 ? "gamma_mc_rel" : "gamma_MC");
+    if (aim_selector_get(sel_idx, &sel) != AIM_OK) memset(&sel, 0, sizeof(sel));
+    printf("MC %s\n", path);
+    printf("  FIELD %s electrons=%s species=%d%s frame=%s registry=%s tier=%s verdict=%s status=diagnostic\n", info.field_label,
+           picture[info.electron_field & 3], (int)info.n_quantum_species, electrons_only ? " (removed: electron field alone)" : "",
+           info.coordinate_frame, sel.id ? sel.id : "-", cli_selector_tier_name(info.selector_tier), sel.verdict ? sel.verdict : "-");
+    for (int32_t k = 0; k < info.total_species; ++k) {
+        aim_mc_species_info si;
+        if (aim_mc_state_get_species_info(mc, k, &si) != AIM_OK) continue;
+        printf("  SPECIES %d symbol=%s mass_me=%.10g charge=%+g particles=%.10g weight_me_over_m=%.10g\n", (int)k, si.symbol,
+               si.mass_me, si.charge, si.n_particles, 1.0 / si.mass_me);
+    }
+    int rc_out = 0;
+    if (want_cp) {
+        aim_density_source src;
+        aim_cp *cps = (aim_cp *)calloc(256, sizeof(*cps));
+        aim_cp_search_report cr;
+        memset(&cr, 0, sizeof(cr));
+        int32_t crc = cps && aim_mc_state_as_density_source(mc, &src) == AIM_OK
+                          ? aim_search_critical_points_source(ctx, &src, NULL, 256, cps, &cr) : AIM_ERR_NOMEM;
+        if (crc != AIM_OK && crc != AIM_ERR_CONVERGE) {
+            fprintf(stderr, "ERROR: critical point search failed (status %d)\n", (int)crc);
+            rc_out = 1;
+        } else {
+            printf("  CPS field=%s n=%d b=%d r=%d c=%d euler=%d found=%d flags=0x%x\n", info.field_label, (int)cr.counts_nbrc[0],
+                   (int)cr.counts_nbrc[1], (int)cr.counts_nbrc[2], (int)cr.counts_nbrc[3], (int)cr.euler, (int)cr.n_found,
+                   (unsigned)cr.status_flags);
+            for (int32_t k = 0; k < cr.n_written; ++k) {
+                printf("  CP %d type=%s rank=%d sig=%+d xyz=(%.9f,%.9f,%.9f) gamma=%.12g grad=%.3e laplacian=%.9g\n", (int)k + 1,
+                       cli_mc_cp_letter(cps[k].rank, cps[k].signature), (int)cps[k].rank, (int)cps[k].signature, cps[k].xyz[0],
+                       cps[k].xyz[1], cps[k].xyz[2], cps[k].rho, cps[k].grad_norm, cps[k].laplacian);
+            }
+        }
+        free(cps);
+    }
+    aim_mc_report rep;
+    /* --finer: a second quadrature level (population tolerance and step tolerance ten times tighter, larger budgets), to
+     * report a difference between two fields only where it exceeds the spread between the levels of each */
+    aim_basin_flow_options fine;
+    memset(&fine, 0, sizeof(fine));
+    fine.population_tolerance = 5e-6;
+    fine.flow_step_tolerance = 2e-9;
+    fine.max_angular_patches = 2048;
+    fine.max_radial_panels = 4096;
+    printf("  QUADRATURE level=%s\n", finer ? "finer (population tolerance 5e-6, flow step 2e-9)" : "default (population tolerance 5e-5)");
+    const int32_t brc = aim_mc_integrate_basins(ctx, mc, NULL, finer ? &fine : NULL, max_basins, basins, &rep);
+    if (brc != AIM_OK && brc != AIM_ERR_CONVERGE) {
+        fprintf(stderr, "ERROR: basin integration failed (status %d)\n", (int)brc);
+        cli_print_error_detail();
+        rc_out = 1;
+    } else {
+        for (int32_t b = 0; b < rep.n_basins; ++b) {
+            const aim_mc_basin_result *r = &basins[b];
+            printf("  BASIN %d field=%s attractor=(%.9f,%.9f,%.9f) atom=%d converged=%d Gamma_N=%.12f volume=%.9g G=%.12g K=%.12g L=%.12g\n",
+                   (int)b + 1, rep.field_label, r->attractor_xyz[0], r->attractor_xyz[1], r->attractor_xyz[2], (int)r->atom_index,
+                   (int)r->converged, r->Gamma_N, r->volume, r->G_mc, r->K_mc, r->L_mc);
+            for (int32_t k = 0; k < r->n_species; ++k) {
+                const aim_mc_species_basin *sb = &r->species[k];
+                printf("    SPECIES %s N=%.12f weighted=%.12g G=%.12g K=%.12g L=%.12g\n", sb->symbol, sb->N_s, sb->Gamma_N_s, sb->G_s,
+                       sb->K_s, sb->L_s);
+            }
+        }
+        printf("  CLOSURE field=%s basins=%d unconverged=%d sum_Gamma_N=%.12f reference=%.12f residual=%+.3e points=%d\n", rep.field_label,
+               (int)rep.n_basins, (int)rep.n_unconverged_basins, rep.sum_Gamma_N, rep.ref_Gamma_N, rep.closure_residual_Gamma_N,
+               (int)rep.n_sample_points);
+        for (int32_t k = 0; k < rep.n_species; ++k) {
+            aim_mc_species_info si;
+            const int ok = aim_mc_state_get_species_info(mc, k, &si) == AIM_OK;
+            printf("  CLOSURE species=%s sum_N=%.12f reference=%.12f residual=%+.3e\n", ok ? si.symbol : "?", rep.sum_N_species[k],
+                   rep.ref_N_species[k], rep.sum_N_species[k] - rep.ref_N_species[k]);
+        }
+        if (diagnostics_on && (rep.diagnostics & AIM_MC_DIAG_SMALL_COMPONENT_FLUX)) {
+            printf("  DIAGNOSTIC small_component_boundary_flux field=%s quantity=sum_s m_s^-1 d_n rho_S,s moment=eps=1 unit=electron/bohr "
+                   "normal=outward-from-basin surface=closed-basin-boundary status=K3-residual-of-the-J0-selector-never-rescaled\n",
+                   rep.field_label);
+            for (int32_t b = 0; b < rep.n_basins; ++b) {
+                const aim_mc_basin_result *r = &basins[b];
+                printf("  DIAGNOSTIC small_component_boundary_flux basin=%d atom=%d value=%+.6e small_component_N=%.9e "
+                       "total_field_boundary_flux=%+.3e\n",
+                       (int)b + 1, (int)r->atom_index, r->small_component_boundary_flux, r->small_component_N,
+                       r->total_field_boundary_flux);
+            }
+            printf("  DIAGNOSTIC small_component_boundary_flux sum=%+.3e small_component_N=%.9e total_field_boundary_flux=%+.3e "
+                   "(the sum of the fluxes is zero in exact arithmetic: it is the quadrature error of the total)\n",
+                   rep.sum_small_component_boundary_flux, rep.sum_small_component_N, rep.sum_total_field_boundary_flux);
+        }
+        printf("  RESULT field=%s status=diagnostic: a basin result of a RED field is no claim of the theory\n", rep.field_label);
+        if (brc == AIM_ERR_CONVERGE || rep.n_unconverged_basins > 0) rc_out = 1;
+    }
+    free(basins);
+    aim_ctx_destroy(ctx);
+    aim_mc_state_destroy(mc);
+    return rc_out;
 }
 
 static int cmd_inspect(int argc, char **argv)
@@ -8767,6 +8969,7 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "corpus") == 0) return cmd_corpus(argc, argv);
     if (strcmp(argv[1], "compute") == 0) return cmd_compute(argc, argv);
     if (strcmp(argv[1], "inspect") == 0) return cmd_inspect(argc, argv);
+    if (strcmp(argv[1], "mc") == 0) return cmd_mc(argc, argv);
     if (strcmp(argv[1], "graph") == 0) return cmd_graph(argc, argv);
     if (strcmp(argv[1], "refine") == 0) return cmd_refine(argc, argv);
     if (strcmp(argv[1], "grid") == 0) return cmd_grid(argc, argv);

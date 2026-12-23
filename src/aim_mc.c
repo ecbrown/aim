@@ -15,6 +15,7 @@
  */
 
 #include "aim_internal.h"
+#include "aim_wfx_internal.h"
 
 #define AIM_MC_SQRT_PI 1.77245385090551602729816748334114518
 #define AIM_MC_PI      3.14159265358979323846264338327950288
@@ -62,6 +63,10 @@ struct aim_mc_state {
     /* Optional electronic sector: owned aim_wfn, borrowed aim_wfn, or callback source */
     aim_wfn            *e_owned_wfn;
     const aim_wfn      *e_wfn;
+    const aim_wfx_4c_density *e_4c;          /* four-component electrons behind the source, borrowed or owned */
+    aim_wfx_4c_density *e_owned_4c;          /* the same density when the state owns it (the file loader) */
+    int32_t               e_field;           /* enum aim_mc_electron_field */
+    uint32_t              diagnostics;       /* AIM_MC_DIAG_* bits for aim_mc_integrate_basins; cleared when the electron slot changes */
     int32_t               e_has_source;
     aim_density_source  e_src;
     aim_kinetic_eval_fn e_kin;
@@ -102,6 +107,33 @@ static int32_t aim_mc_resolve_selector_tier(void)
     aim_selector_info info;
     if (aim_selector_get(idx, &info) != AIM_OK) return AIM_TIER_RED;
     return info.tier;
+}
+
+/* The field the state partitions, by the picture of its electron slot (Gamma_MC^rel only for J^0 of a Dirac state) */
+static const char *aim_mc_field_label(int32_t electron_field)
+{
+    if (electron_field == AIM_MC_ELECTRON_FIELD_J0) return "gamma_mc_rel";
+    if (electron_field == AIM_MC_ELECTRON_FIELD_2C_PICTURE) return "gamma_mc_2c_picture";
+    return "gamma_mc";
+}
+
+/* Registry tier of that field; the two-component picture is not in the registry and keeps the tier of gamma_MC */
+static int32_t aim_mc_field_tier(const aim_mc_state *mc)
+{
+    const char *id = mc && mc->e_field == AIM_MC_ELECTRON_FIELD_J0 ? "gamma_mc_rel" : "gamma_MC";
+    int32_t idx = aim_selector_find(id);
+    aim_selector_info info;
+    if (idx < 0 || aim_selector_get(idx, &info) != AIM_OK) return AIM_TIER_RED;
+    return info.tier;
+}
+
+/* The picture of a scalar wavefunction: nonrelativistic unless the file declares a relativistic Hamiltonian other than
+ * the Levy-Leblond limit, which makes it an effective two-component source */
+static int32_t aim_mc_wfn_field(const aim_wfn *w)
+{
+    const char *h = w ? w->hamiltonian : "";
+    if (!h[0] || strcmp(h, "LEVY-LEBLOND") == 0 || strcmp(h, "LEVY_LEBLOND") == 0) return AIM_MC_ELECTRON_FIELD_RHO;
+    return AIM_MC_ELECTRON_FIELD_2C_PICTURE;
 }
 
 static int32_t aim_mc_total_species_count(const aim_mc_state *mc)
@@ -842,6 +874,7 @@ void aim_mc_state_destroy(aim_mc_state *mc)
 {
     if (!mc) return;
     if (mc->e_owned_wfn) aim_wfn_destroy(mc->e_owned_wfn);
+    if (mc->e_owned_4c) aim_wfx_4c_density_destroy(mc->e_owned_4c);
     if (mc->species) {
         for (int32_t i = 0; i < mc->n_species; ++i) aim_mc_species_free(&mc->species[i]);
         free(mc->species);
@@ -859,6 +892,7 @@ static int32_t aim_mc_replace_electrons(aim_mc_state *mc, aim_mc_state *next)
     aim_mc_update_scratch_size(next);
     free(mc->center_xyz);
     if (mc->e_owned_wfn != next->e_owned_wfn) aim_wfn_destroy(mc->e_owned_wfn);
+    if (mc->e_owned_4c && mc->e_owned_4c != next->e_owned_4c) aim_wfx_4c_density_destroy(mc->e_owned_4c);
     *mc = *next;
     return AIM_OK;
 }
@@ -872,6 +906,10 @@ int32_t aim_mc_state_attach_electrons_wfn(aim_mc_state *mc, const aim_wfn *wfn_b
     aim_mc_state next = *mc;
     if (wfn_borrowed != next.e_owned_wfn) next.e_owned_wfn = NULL;
     next.e_wfn = wfn_borrowed;
+    next.e_4c = NULL;
+    next.e_owned_4c = NULL;
+    next.diagnostics = 0;
+    next.e_field = aim_mc_wfn_field(wfn_borrowed);
     next.e_has_source = 0;
     memset(&next.e_src, 0, sizeof(next.e_src));
     next.e_kin = NULL;
@@ -907,6 +945,10 @@ int32_t aim_mc_state_attach_electrons_source(
     aim_mc_state next = *mc;
     next.e_owned_wfn = NULL;
     next.e_wfn = NULL;
+    next.e_4c = NULL;
+    next.e_owned_4c = NULL;
+    next.diagnostics = 0;
+    next.e_field = AIM_MC_ELECTRON_FIELD_UNSPECIFIED;
     next.e_has_source = 1;
     next.e_src = *source;
     next.e_kin = kinetic_eval;
@@ -914,6 +956,86 @@ int32_t aim_mc_state_attach_electrons_source(
     next.e_kin_n_scratch = kinetic_eval ? kinetic_n_scratch : 0;
     next.e_n_electrons = n_electrons;
     return aim_mc_replace_electrons(mc, &next);
+}
+
+int32_t aim_mc_state_attach_electrons_4c(aim_mc_state *mc, const aim_wfx_4c_density *density)
+{
+    if (!mc || !density) return AIM_ERR_ARG;
+    /* a relaxed (response) 1-RDM is not the density of a state, and a declared count must be the one the trace holds */
+    if (strstr(density->density_kind, "RELAXED") != NULL) return AIM_ERR_UNSUPPORTED;
+    if (!isfinite(density->electron_count) || density->electron_count < 0.0 ||
+        fabs(density->rdm_trace - density->electron_count) > 1e-8 * fmax(1.0, density->electron_count)) {
+        return AIM_ERR_UNSUPPORTED;
+    }
+    aim_density_source src;
+    int32_t rc = aim_wfx_4c_density_as_source(density, &src);
+    if (rc != AIM_OK) return rc;
+    aim_kinetic_eval_fn keval = NULL;
+    aim_int kscr = 0;
+    if (density->n_prim_s > 0) {
+        rc = aim_wfx_4c_density_as_kinetic_source(density, &keval, &kscr);
+        if (rc != AIM_OK) return rc;
+    }
+    if (src.n_scratch < 0 || src.n_centers <= 0 || !src.center_xyz) return AIM_ERR_ARG;
+    for (int32_t i = 0; i < mc->n_species; ++i) {
+        if (mc->species[i].has_ea_2rdm) return AIM_ERR_UNSUPPORTED;
+    }
+    if (mc->n_species >= AIM_MC_MAX_SPECIES || !aim_mc_callback_scratch_fits(src.n_scratch, keval ? kscr : 0)) {
+        return AIM_ERR_RANGE;
+    }
+    aim_mc_state next = *mc;
+    next.e_owned_wfn = NULL;
+    next.e_wfn = NULL;
+    next.e_4c = density;
+    next.diagnostics = 0;
+    if ((const aim_wfx_4c_density *)mc->e_owned_4c != density) next.e_owned_4c = NULL;
+    /* J^0 only where both components are there: a four-component label without small-component functions holds the
+     * large component alone */
+    next.e_field = (strncmp(density->hamiltonian, "4C", 2) == 0 && density->n_prim_s > 0)
+                       ? AIM_MC_ELECTRON_FIELD_J0 : AIM_MC_ELECTRON_FIELD_2C_PICTURE;
+    next.e_has_source = 1;
+    next.e_src = src;
+    next.e_kin = keval;
+    next.e_kin_user = keval ? (void *)density : NULL;
+    next.e_kin_n_scratch = keval ? kscr : 0;
+    next.e_n_electrons = density->electron_count;
+    return aim_mc_replace_electrons(mc, &next);
+}
+
+int32_t aim_mc_state_set_electron_field(aim_mc_state *mc, int32_t field)
+{
+    if (!mc || field < AIM_MC_ELECTRON_FIELD_UNSPECIFIED || field > AIM_MC_ELECTRON_FIELD_2C_PICTURE) return AIM_ERR_ARG;
+    /* a four-component density declares its own picture; a wavefunction or a callback is declared by its caller */
+    if (mc->e_4c || !(mc->e_wfn || mc->e_has_source)) return AIM_ERR_UNSUPPORTED;
+    mc->e_field = field;
+    return AIM_OK;
+}
+
+int32_t aim_mc_state_set_diagnostics(aim_mc_state *mc, uint32_t flags)
+{
+    if (!mc || (flags & ~(uint32_t)AIM_MC_DIAG_SMALL_COMPONENT_FLUX)) return AIM_ERR_ARG;
+    /* rho_S exists only where the electron slot is a four-component density that carries small-component functions */
+    if ((flags & AIM_MC_DIAG_SMALL_COMPONENT_FLUX) && !(mc->e_4c && mc->e_4c->n_prim_s > 0)) return AIM_ERR_UNSUPPORTED;
+    mc->diagnostics = flags;
+    return AIM_OK;
+}
+
+int32_t aim_mc_state_remove_species(aim_mc_state *mc)
+{
+    if (!mc) return AIM_ERR_ARG;
+    if (!(mc->e_wfn || mc->e_has_source)) return AIM_ERR_UNSUPPORTED; /* nothing would remain */
+    aim_mc_state next = *mc;
+    next.species = NULL;
+    next.n_species = 0;
+    next.center_xyz = NULL;
+    int32_t rc = aim_mc_rebuild_centers(&next);
+    if (rc != AIM_OK) return rc;
+    aim_mc_update_scratch_size(&next);
+    for (int32_t i = 0; i < mc->n_species; ++i) aim_mc_species_free(&mc->species[i]);
+    free(mc->species);
+    free(mc->center_xyz);
+    *mc = next;
+    return AIM_OK;
 }
 
 static int32_t aim_mc_append_species(aim_mc_state *mc, aim_mc_species *sp)
@@ -1337,8 +1459,25 @@ aim_mc_state *aim_mc_state_load_buffer(const char *buf, size_t len, int32_t *sta
         return NULL;
     }
 
-    /* Optional electronic WFX wavefunction inside the same file */
-    if (aim_mc_find_tag_in_span(buf, buf_end, "<Molecular Orbital Primitive Coefficients>")) {
+    /* Four-component electrons (a four-component Hamiltonian or small-component functions): J_e^0 = psi^dagger psi from the
+     * spinors and their 1-RDM, not the large-component orbitals of the scalar section a producer may also write */
+    if (aim_wfx_is_four_component(buf)) {
+        int32_t est = AIM_OK;
+        aim_wfx_4c_density *d4 = aim_wfx_4c_load_buffer_frame(buf, len, 0, 0, NULL, NULL, &est);
+        if (!d4) {
+            aim_mc_state_destroy(mc);
+            if (status_out) *status_out = est != AIM_OK ? est : AIM_ERR_PARSE;
+            return NULL;
+        }
+        est = aim_mc_state_attach_electrons_4c(mc, d4);
+        if (est != AIM_OK) {
+            aim_wfx_4c_density_destroy(d4);
+            aim_mc_state_destroy(mc);
+            if (status_out) *status_out = est;
+            return NULL;
+        }
+        mc->e_owned_4c = d4;
+    } else if (aim_mc_find_tag_in_span(buf, buf_end, "<Molecular Orbital Primitive Coefficients>")) {
         int32_t est = AIM_OK;
         aim_wfn *wfn = aim_wfx_load_wfn_buffer_internal(buf, len, &est);
         if (!wfn) {
@@ -1531,7 +1670,9 @@ int32_t aim_mc_state_get_info(const aim_mc_state *mc, aim_mc_state_info *info_ou
     memset(info_out, 0, sizeof(*info_out));
     snprintf(info_out->coordinate_frame, sizeof(info_out->coordinate_frame), "%s", mc->coordinate_frame);
     info_out->rdm_norm = mc->rdm_norm;
-    info_out->selector_tier = mc->selector_tier;
+    info_out->selector_tier = aim_mc_field_tier(mc);
+    info_out->electron_field = mc->e_field;
+    snprintf(info_out->field_label, sizeof(info_out->field_label), "%s", aim_mc_field_label(mc->e_field));
     info_out->has_electrons = (mc->e_wfn || mc->e_has_source) ? 1 : 0;
     info_out->n_quantum_species = mc->n_species;
     info_out->total_species = aim_mc_total_species_count(mc);
@@ -2142,6 +2283,11 @@ typedef struct aim_mc_int_job {
     double               *thread_acc;
     double               *thread_vol;
     int32_t              *thread_err;
+    /* AIM_MC_DIAG_SMALL_COMPONENT_FLUX: the four-component electrons, their scratch size, and the per-thread
+     * [n_threads * n_basins * 3] accumulators {int rho_S, int m_e^-1 Laplacian rho_S, int Laplacian Gamma} */
+    const aim_wfx_4c_density *small_density;
+    size_t                small_scratch;
+    double               *thread_diag;
 } aim_mc_int_job;
 
 static void aim_mc_integrate_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
@@ -2158,20 +2304,46 @@ static void aim_mc_integrate_worker(aim_int begin, aim_int end, int32_t tid, voi
     const size_t bs_stride = (size_t)jb->n_species * 3u;
     double *my_acc = jb->thread_acc + (size_t)utid * (size_t)jb->n_basins * bs_stride;
     double *my_vol = jb->thread_vol + (size_t)utid * (size_t)jb->n_basins;
+    /* the small-component density has its own scratch: it never shares the buffer of the species evaluation */
+    double *small_scratch = jb->small_density ? (double *)malloc(jb->small_scratch * sizeof(double)) : NULL;
+    double *my_diag = jb->thread_diag ? jb->thread_diag + (size_t)utid * (size_t)jb->n_basins * 3u : NULL;
+    if (jb->small_density && (!small_scratch || !my_diag)) {
+        free(small_scratch);
+        free(scratch);
+        jb->thread_err[utid] = AIM_ERR_NOMEM;
+        return;
+    }
 
     for (aim_int idx = begin; idx < end; ++idx) {
         int32_t b = jb->basin_ids[idx];
         if (b < 0 || b >= jb->n_basins) continue;
         double w = jb->wts[idx];
         if (!isfinite(w) || w == 0.0) continue;
-        double g_mc = 0.0, g_tot = 0.0, k_tot = 0.0;
+        double g_mc = 0.0, g_tot = 0.0, k_tot = 0.0, hess_mc[9];
         int32_t rc = aim_mc_eval_all_internal(
             jb->mc, jb->xyz + 3 * idx, 2, scratch,
-            &g_mc, NULL, NULL, &g_tot, &k_tot, rho_sp, g_sp, k_sp);
+            &g_mc, NULL, jb->small_density ? hess_mc : NULL, &g_tot, &k_tot, rho_sp, g_sp, k_sp);
         if (rc != AIM_OK) {
             jb->thread_err[utid] = rc;
             free(scratch);
+            free(small_scratch);
             return;
+        }
+        if (jb->small_density) {
+            double rho_small = 0.0, grad_small[3], hess_small[9];
+            rc = aim_wfx_4c_density_eval_small(jb->small_density, jb->xyz + 3 * idx, 2, small_scratch,
+                                               &rho_small, grad_small, hess_small);
+            if (rc != AIM_OK) {
+                jb->thread_err[utid] = rc;
+                free(scratch);
+                free(small_scratch);
+                return;
+            }
+            /* the electron weight m_e / m_e = 1 (the nuclei, nonrelativistic, have no small component) */
+            double *drow = my_diag + (size_t)b * 3u;
+            drow[0] += w * rho_small;
+            drow[1] += w * (hess_small[0] + hess_small[4] + hess_small[8]);
+            drow[2] += w * (hess_mc[0] + hess_mc[4] + hess_mc[8]);
         }
         my_vol[b] += w;
         double *row = my_acc + (size_t)b * bs_stride;
@@ -2182,6 +2354,7 @@ static void aim_mc_integrate_worker(aim_int begin, aim_int end, int32_t tid, voi
         }
     }
     free(scratch);
+    free(small_scratch);
 }
 
 int32_t aim_mc_integrate_basins(
@@ -2199,6 +2372,9 @@ int32_t aim_mc_integrate_basins(
     int32_t status = aim_mc_state_get_info(mc, &sinfo);
     if (status != AIM_OK) return status;
     const int32_t tot_sp = sinfo.total_species;
+    /* a diagnostic that cannot be computed is refused before the quadrature, never reported as zero */
+    const int want_small = (mc->diagnostics & AIM_MC_DIAG_SMALL_COMPONENT_FLUX) != 0;
+    if (want_small && !(mc->e_4c && mc->e_4c->n_prim_s > 0 && mc->e_src.n_scratch > 0)) return AIM_ERR_UNSUPPORTED;
 
     aim_ctx *own_ctx = NULL;
     aim_ctx *use_ctx = ctx;
@@ -2295,8 +2471,11 @@ int32_t aim_mc_integrate_basins(
     double *thread_acc = (double *)calloc(thread_rows * acc_stride, sizeof(double));
     double *thread_vol = (double *)calloc(thread_rows, sizeof(double));
     int32_t *thread_err = (int32_t *)calloc((size_t)n_threads, sizeof(int32_t));
-    if ((total_pts > 0 && (!flat_xyz || !flat_wts || !flat_bas)) || !thread_acc || !thread_vol || !thread_err) {
+    double *thread_diag = want_small ? (double *)calloc(thread_rows * 3u, sizeof(double)) : NULL;
+    if ((total_pts > 0 && (!flat_xyz || !flat_wts || !flat_bas)) || !thread_acc || !thread_vol || !thread_err ||
+        (want_small && !thread_diag)) {
         free(flat_xyz); free(flat_wts); free(flat_bas); free(thread_acc); free(thread_vol); free(thread_err);
+        free(thread_diag);
         for (int32_t t = 0; t < n_threads; ++t) {
             free(col.buckets[t].xyz); free(col.buckets[t].wts); free(col.buckets[t].basin);
         }
@@ -2319,7 +2498,8 @@ int32_t aim_mc_integrate_basins(
     free(col.buckets);
 
     if (total_pts > 0) {
-        aim_mc_int_job jb = {mc, nb, tot_sp, total_pts, flat_xyz, flat_wts, flat_bas, n_threads, thread_acc, thread_vol, thread_err};
+        aim_mc_int_job jb = {mc, nb, tot_sp, total_pts, flat_xyz, flat_wts, flat_bas, n_threads, thread_acc, thread_vol, thread_err,
+                             want_small ? mc->e_4c : NULL, (size_t)mc->e_src.n_scratch, thread_diag};
         aim_parallel_for(use_ctx, total_pts, aim_mc_integrate_worker, &jb);
     }
     free(flat_xyz); free(flat_wts); free(flat_bas);
@@ -2330,7 +2510,7 @@ int32_t aim_mc_integrate_basins(
     }
     free(thread_err);
     if (work_rc != AIM_OK) {
-        free(thread_acc); free(thread_vol); free(bk_res);
+        free(thread_acc); free(thread_vol); free(thread_diag); free(bk_res);
         if (own_ctx) aim_ctx_destroy(own_ctx);
         return work_rc;
     }
@@ -2341,7 +2521,7 @@ int32_t aim_mc_integrate_basins(
     }
 
     memset(basins_out, 0, (size_t)nb * sizeof(*basins_out));
-    double sum_G_N = 0.0, sum_L_tot = 0.0;
+    double sum_G_N = 0.0, sum_L_tot = 0.0, sum_small_N = 0.0, sum_small_flux = 0.0, sum_total_flux = 0.0;
     double sum_sp_N[AIM_MC_MAX_SPECIES] = {0.0};
     double sum_sp_L[AIM_MC_MAX_SPECIES] = {0.0};
     const size_t bs_stride = (size_t)tot_sp * 3u;
@@ -2385,6 +2565,22 @@ int32_t aim_mc_integrate_basins(
             sum_sp_L[s] += sb->L_s;
         }
         out->component_sum_N_diff = gamma_from_sp - out->Gamma_N;
+        out->small_component_N = NAN;
+        out->small_component_boundary_flux = NAN;
+        out->total_field_boundary_flux = NAN;
+        if (want_small) {
+            double d[3] = {0.0, 0.0, 0.0};
+            for (int32_t t = 0; t < n_threads; ++t) {
+                const double *row = thread_diag + ((size_t)t * (size_t)nb + (size_t)b) * 3u;
+                for (int k = 0; k < 3; ++k) d[k] += row[k];
+            }
+            out->small_component_N = d[0];
+            out->small_component_boundary_flux = d[1];
+            out->total_field_boundary_flux = d[2];
+            sum_small_N += d[0];
+            sum_small_flux += d[1];
+            sum_total_flux += d[2];
+        }
         sum_G_N += out->Gamma_N;
         sum_L_tot += out->L_mc;
     }
@@ -2392,6 +2588,8 @@ int32_t aim_mc_integrate_basins(
     if (report_out) {
         memset(report_out, 0, sizeof(*report_out));
         report_out->selector_tier = sinfo.selector_tier;
+        report_out->electron_field = sinfo.electron_field;
+        snprintf(report_out->field_label, sizeof(report_out->field_label), "%s", sinfo.field_label);
         report_out->n_basins = nb;
         report_out->n_unconverged_basins = bk_rep.n_unconverged_basins;
         report_out->n_species = tot_sp;
@@ -2400,6 +2598,10 @@ int32_t aim_mc_integrate_basins(
         report_out->ref_Gamma_N = sinfo.tr_gamma_mc;
         report_out->closure_residual_Gamma_N = sum_G_N - sinfo.tr_gamma_mc;
         report_out->sum_L_mc = sum_L_tot;
+        report_out->diagnostics = want_small ? AIM_MC_DIAG_SMALL_COMPONENT_FLUX : 0u;
+        report_out->sum_small_component_N = want_small ? sum_small_N : NAN;
+        report_out->sum_small_component_boundary_flux = want_small ? sum_small_flux : NAN;
+        report_out->sum_total_field_boundary_flux = want_small ? sum_total_flux : NAN;
         for (int32_t s = 0; s < tot_sp; ++s) {
             report_out->sum_N_species[s] = sum_sp_N[s];
             report_out->ref_N_species[s] = sp_infos[s].tr_rdm1;
@@ -2410,6 +2612,7 @@ int32_t aim_mc_integrate_basins(
 
     free(thread_acc);
     free(thread_vol);
+    free(thread_diag);
     free(bk_res);
     if (own_ctx) aim_ctx_destroy(own_ctx);
     return bk_rc;

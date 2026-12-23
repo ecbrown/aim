@@ -157,6 +157,19 @@ AIM_API int32_t aim_wfx_4c_density_eval_point(
     double grad_out[3],
     double hess_out[9]);
 
+/* The density of the small components alone, rho_S = psi_S^dagger psi_S, at one Cartesian point in bohr, with the same
+ * arguments as aim_wfx_4c_density_eval_point. J^0 = rho_L + rho_S for the large-component density rho_L, so the large
+ * component is the difference of the two evaluations. A density without small-component functions has rho_S = 0
+ * everywhere. rho_S is the density whose boundary flux aim_mc_integrate_basins reports as small_component_boundary_flux.
+ * AIM_ERR_ARG, AIM_ERR_RANGE and AIM_ERR_NOMEM as for aim_wfx_4c_density_eval_point. */
+AIM_API int32_t aim_wfx_4c_density_eval_small_point(
+    const aim_wfx_4c_density *density,
+    const double xyz_bohr[3],
+    int32_t deriv_order,
+    double *rho_out,
+    double grad_out[3],
+    double hess_out[9]);
+
 /* Adapt a loaded 4C J^0 handle to the general density-source interface. source_out's pointers refer into density,
  * so the handle must outlive every use of the source. Each concurrent callback requires n_scratch doubles, as set
  * by this function. This enables density-only critical-point search through aim_search_critical_points_source. */

@@ -64,7 +64,7 @@ Refine stored basin data with the selected controls.
 @end table
 
 Other commands include @code{compute}, @code{graph}, @code{grid},
-@code{scene}, @code{convert}, @code{bundle}, @code{energy}, @code{gasscf},
+@code{scene}, @code{convert}, @code{bundle}, @code{mc}, @code{energy}, @code{gasscf},
 @code{epr}, @code{nmr-j}, @code{magnetic}, @code{polarizability}, @code{fci},
 @code{corpus}, @code{drivers}, @code{selectors}, @code{integrals},
 @code{params}, @code{mcp}, and @code{serve}. Optional features depend on

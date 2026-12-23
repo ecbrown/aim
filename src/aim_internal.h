@@ -537,6 +537,8 @@ struct aim_wfn {
     int32_t  wfx_state;
     int32_t  wfx_density_kind;
     int32_t  wfx_is_spinor; /* source was tagged 2c spinor; scalar stress operators do not cover it */
+    int32_t  wfx_spin_free_image; /* source is a 2c spinor file whose host declared the exact spin-free image of its state
+                                   * (<AIM Spin-Free Image>); the handle is the image, and its one-electron operator is T + V_ne */
     char     hamiltonian[48]; /* first word of <Relativistic Hamiltonian>, upper case; empty when none is declared */
     char     model[64];       /* <Model>, trimmed; empty when none is declared */
     aim_wfx_state_identity wfx_identity;
@@ -3103,6 +3105,13 @@ AIM_INTERNAL uint32_t aim_wfx_4c_operator(const char *hamiltonian);
 AIM_INTERNAL double aim_wfx_4c_density_min_alpha(const aim_wfx_4c_density *density);
 #endif
 
+
+/* The density of the small components alone, rho_S = psi_S^dagger psi_S, with gradient and Hessian by deriv_order (0 to 2). The
+ * scratch holds 80 doubles per active spinor, the size the density source declares. A state without small components has
+ * rho_S = 0. */
+AIM_INTERNAL int32_t aim_wfx_4c_density_eval_small(
+    const aim_wfx_4c_density *density, const double xyz[3], int32_t deriv_order, double *scratch,
+    double *rho_out, double grad_out[3], double hess_out[9]);
 
 /* Combined 4c source + T_Dirac kinetic fast path sharing one jet pass when both match aim_wfx_4c_density.
  * Returns 1 if handled (with status in *rc_out), 0 if caller should use generic source->eval + kinetic_eval. */

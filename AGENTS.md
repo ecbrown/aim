@@ -14,7 +14,7 @@
 Automated engineering tools, independent reviewers, and verifiers operate cleanly through this repository harness (`AGENTS.md`, `CLAUDE.md`, and `.agents/skills/*/SKILL.md`).
 
 - **Tool-neutral:** Workflows specify objective build, verification, and scientific requirements rather than vendor-specific UI mechanics.
-- **Zero attribution in code, commits, and harness files:** Never add AI/model/tool attribution, generated-by notices, or `Co-authored-by:` trailers in commits, source files, headers, tests, or `AGENTS.md` (the manual's historical preface alone notes how computational tooling assisted iterative bisection alongside years of pencil-and-paper and Wolfram Mathematica research).
+- **Zero attribution in code, commits, and harness files:** Never add AI/model/tool attribution, generated-by notices, or `Co-authored-by:` trailers in commits, source files, headers, tests, or `AGENTS.md` (the manual's afterword describes how the work is done with AI).
 
 ## 3. Hard Repository & Scientific Reporting Invariants
 

@@ -547,8 +547,11 @@ AIM_API int32_t aim_wfn_get_spin_1rdm(
  * AIM_XC_UNAVAILABLE. So is any file whose occupations, <Molecular Orbital Spin Types>, alpha/beta electron
  * counts and <Active 2-RDMs> do not determine the pair density (see aim_wfn_set_rhf_exchange_cumulant); an
  * <Active 2-RDMs> section with values missing, non-finite or inconsistent is such a case.
- * A <2RDM Block> is used only with the unrelaxed (CI_UNRELAXED) 1-RDM of the same state ordinal. When the selected
- * 1-RDM is ZVEC_RELAXED (a plain load prefers it) or a coupled-cluster kind, or the ordinals differ, the file's pair density is not used: the
+ * A <2RDM Block> is used only with the unrelaxed (CI_UNRELAXED) 1-RDM of the same state ordinal, or with the
+ * coupled-cluster 1-RDM of that ordinal whose host wrote the pair (a coupled-cluster pair is the Hermitian part of the
+ * host's raw density, CONVENTIONS.md 4.9; a file that does not declare it has none, and none is inferred). When the
+ * selected 1-RDM is ZVEC_RELAXED (a plain load prefers it) or a coupled-cluster kind without a pair of its own, or the
+ * ordinals differ, the file's pair density is not used: the
  * load succeeds, the handle is AIM_XC_UNAVAILABLE (aim_wfn_xc_info), and BIE requests return
  * AIM_ERR_UNSUPPORTED, while the density, its derivatives and the basins stay available.
  * Incomplete one-particle data are refused with AIM_ERR_PARSE: a block with too few or too many or non-finite
@@ -578,7 +581,8 @@ AIM_API aim_wfn *aim_wfn_load_wfx(const char *wfx_path, int32_t *status_out);
  * EOM_CC_UNRELAXED (an EOM-CC state from its left and right vectors, no orbital response).
  * The two coupled-cluster kinds store the Hermitian part of a density that is not Hermitian and need not be
  * N-representable: its natural occupations may leave [0, 1] (spin orbitals) or [0, 2] (spatial orbitals), and AIM keeps
- * them as stored. No pair density follows from them: it is unavailable unless the producer states a pair of its own. */
+ * them as stored. No pair density follows from them: it is unavailable unless the producer states a pair of its own, of the
+ * same kind and the same state (aim_cc_pair_report_load says what that pair is and what its Hermitian part dropped). */
 typedef enum {
     AIM_WFX_DEFAULT_ORBITALS = 0,
     AIM_WFX_CI_UNRELAXED = 1,
@@ -594,9 +598,13 @@ AIM_API const char *aim_wfx_density_kind_token(int32_t density_kind);
 AIM_API int32_t aim_wfx_density_kind_from_token(const char *token);
 /* 1 for a kind that names a state-specific 1-RDM block (every kind but AIM_WFX_DEFAULT_ORBITALS), 0 otherwise. */
 AIM_API int32_t aim_wfx_density_kind_is_state_rdm(int32_t density_kind);
-/* 1 when no pair density follows from a 1-RDM of this kind: a response density (ZVEC_RELAXED) and the
- * coupled-cluster kinds. 0 for the others. */
+/* 1 when no pair density follows from a 1-RDM of this kind: a response density (ZVEC_RELAXED). A coupled-cluster 1-RDM
+ * has a pair density only where its host wrote one of the same kind (aim_wfx_density_kind_is_coupled_cluster). 0 for the
+ * others. */
 AIM_API int32_t aim_wfx_density_kind_has_no_pair_density(int32_t density_kind);
+/* 1 for the two coupled-cluster kinds (AIM_WFX_CC_LAMBDA_UNRELAXED, AIM_WFX_EOM_CC_UNRELAXED), 0 for the others. Their pair
+ * density is the one their host wrote for the same state and kind, never an inferred one. */
+AIM_API int32_t aim_wfx_density_kind_is_coupled_cluster(int32_t density_kind);
 
 typedef enum {
     AIM_WFX_SELECT_STATE_ID = 1,

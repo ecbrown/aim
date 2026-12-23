@@ -1,5 +1,7 @@
 # aim (1.0.0) — Atoms in Molecules
 
+Dirac–Maxwell atoms in molecules, developed and verified as AI-enabled research.
+
 Eric C. Brown, Ph.D. (`ecbrown`).
 
 [GitHub 1.0.0 release page](https://github.com/ecbrown/aim/releases/tag/v1.0.0) · [GitLab 1.0.0 release page](https://gitlab.com/ecbrown/aim/-/releases/v1.0.0) · [Gitea 1.0.0 release page](https://git.ericcbrown.com/ecbrown/aim/releases/tag/v1.0.0) · [**All program qualification progress**](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html) · [Manual and program guides](https://ericcbrown.com/aim/) · [Interactive gallery](https://ericcbrown.com/aim/gallery/)
