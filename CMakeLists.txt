@@ -3140,6 +3140,22 @@ aim_add_c_test_pair(c_input_layout input_layout LOCK input_layout_scratch CASES 
 # a scalar file, and the refusals that must stay.
 aim_add_c_test_pair(c_wfx_roundtrip wfx_roundtrip LOCK wfx_roundtrip_scratch)
 
+# A flow line that settles at a cage critical point (tetrahedrane) is a complete line, and a basin that the flow leaves
+# unconverged never reports less error than the closure residual of its run: the flow of the fixture in the symmetry of
+# the run and in C1, and the project run of water with no radial budget.
+aim_add_c_test_pair(c_basin_cage basin_cage LOCK basin_cage_scratch CASES flow flow_c1 error_floor)
+# The same molecule at the default tolerance, through the command line: `aim run --bie off`, its JSON summary and
+# `aim verify --audit`.
+add_executable(test_basin_cage_cli_c tests/test_basin_cage_cli.c)
+target_link_libraries(test_basin_cage_cli_c PRIVATE aim)
+target_compile_definitions(test_basin_cage_cli_c PRIVATE
+  AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}" AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+add_dependencies(test_basin_cage_cli_c aim_cli)
+aim_apply_c_flags(test_basin_cage_cli_c FALSE)
+add_test(NAME c_basin_cage_cli COMMAND test_basin_cage_cli_c)
+set_tests_properties(c_basin_cage_cli PROPERTIES RESOURCE_LOCK basin_cage_cli_scratch)
+
 # 10. CTest labels (keep last): every test gets exactly one of quick, slow, long or experimental; a hosted copy follows its
 # pair and also gets the label hosted.
 #   quick         every test that is not listed below: the gate (ctest -L quick).
@@ -3225,6 +3241,12 @@ list(APPEND AIM_SLOW_TESTS c_bie_partition_held c_bie_partition_water c_bie_part
      c_bie_partition_asymmetric_nna)
 # This test selects its outer worker count at runtime; reserve the configured cap.
 list(APPEND _aim_worker_tests c_sym_pairs)
+# The cage cases own the configured AIM pool. At eight workers on a machine at load 8 to 13 the tetrahedrane flow takes
+# 1.5 s in the symmetry of the run and 9 s in C1 (loose tolerances: the failed lines fail on the first mesh), water with
+# no radial budget 5 s; the command-line case, which runs the default tolerance and audits the result, takes 80 to 110 s
+# and is slow.
+list(APPEND _aim_worker_tests c_basin_cage_flow c_basin_cage_flow_c1 c_basin_cage_error_floor c_basin_cage_cli)
+list(APPEND AIM_SLOW_TESTS c_basin_cage_cli)
 # With their AIM pools enabled, repeated eight-worker Gaussian DF and K3
 # measurements in both library forms are below ten seconds per case.
 # Long (more than about 15 minutes): c_example_keith_bader_revisited 3969 s; c_basin_exact_no_maximum 1007 s (modular and hosted)

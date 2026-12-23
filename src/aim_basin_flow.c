@@ -927,6 +927,40 @@ static int aim_flow_rodas5p_step(const aim_flow_state *state, const double y[AIM
         fine, coarse, end_derivative, end_rho_out, 4, delta_rho_weighted_out) == AIM_OK;
 }
 
+/* A stream that has come to rest above the density cutoff ends where it stands when the density has a nondegenerate local
+ * minimum there (a cage critical point, signature +3) and the tube of its neighbours has closed. The descent flow converges
+ * to such a minimum from a whole neighbourhood, so a positive measure of the lines of a basin ends there (the inside of
+ * the cage of tetrahedrane: rho = 0.19 at its centre, Hessian eigenvalues 0.1985 three times), and once the regularization
+ * of the speed, |g| + eps rho, takes over the tube closes at the rate tr(H) / (eps rho): the lines of tetrahedrane have
+ * log J (y[3]) = -64 to -76 when their speed falls below 1e-6. With y[3] <= aim_flow_settled_log_j what is left of the tube
+ * integral is bounded by rho exp(y[3]) eps rho / tr(H), which must be below 1e-3 of the tolerance of the line (a shallow
+ * minimum, with a small tr(H), fails that test and stays unresolved). The minimum is read on the
+ * Hessian: every pivot of its LDL^T factorization above aim_flow_minimum_pivot of its trace. A saddle, a point with a flat
+ * direction and a point whose tube is still open are not settled, and their lines stay unresolved. */
+static const double aim_flow_settled_log_j = -30.0;
+static const double aim_flow_minimum_pivot = 1e-3;
+
+static int aim_flow_settled_at_minimum(const aim_flow_state *state, const double y[AIM_FLOW_DIM], double tolerance)
+{
+    double rho = NAN, gradient[3] = {NAN, NAN, NAN}, h[9];
+    aim_flow_fields(state, y, &rho, gradient, h, NULL, NULL, NULL);
+    if (!(rho > 0.0) || !isfinite(rho) || !aim_all_finite(h, 9)) return 0;
+    const double trace = h[0] + h[4] + h[8];
+    if (!(trace > 0.0)) return 0;
+    /* The relative test below does not bound a shallow minimum: the part of the tube integral still open,
+     * rho exp(log J) eps rho / tr(H) with the eps of the speed regularization, must itself be far below the tolerance. */
+    if (!(rho * exp(y[3]) * 1e-5 * rho / trace <= 1e-3 * tolerance)) return 0;
+    const double pivot_floor = aim_flow_minimum_pivot * trace;
+    const double d0 = h[0];
+    if (!(d0 > pivot_floor)) return 0;
+    const double l10 = h[3] / d0, l20 = h[6] / d0;
+    const double d1 = h[4] - l10 * l10 * d0;
+    if (!(d1 > pivot_floor)) return 0;
+    const double l21 = (h[7] - l20 * l10 * d0) / d1;
+    const double d2 = h[8] - l20 * l20 * d0 - l21 * l21 * d1;
+    return d2 > pivot_floor;
+}
+
 static int aim_flow_trace(const aim_flow_state *state, double y[AIM_FLOW_DIM], double cutoff,
                             double tolerance, aim_flow_stream *stream, aim_flow_sample_vec *sample_vec)
 {
@@ -944,7 +978,12 @@ static int aim_flow_trace(const aim_flow_state *state, double y[AIM_FLOW_DIM], d
         const double flow_speed = hypot(hypot(start_derivative[0], start_derivative[1]), start_derivative[2]);
         if (stream->parameter > 0.5 && flow_speed < 1e-6) {
             /* A trajectory that settles above cutoff at a non-attractor stationary set does not cover the exterior.
-             * Mark it unresolved so the default wrapper can use its compatibility ray path. */
+             * Mark it unresolved so the default wrapper can use its compatibility ray path. A trajectory that settles at
+             * a minimum of the density with its tube closed has covered all of its line, and ends. */
+            if (y[3] <= aim_flow_settled_log_j && aim_flow_settled_at_minimum(state, y, tolerance)) {
+                for (int32_t i = 0; i < aim_flow_property_count(state); ++i) stream->value[i] += y[4 + i];
+                return 0;
+            }
             return 8;
         }
         double fine[AIM_FLOW_DIM] = {0.0}, coarse[AIM_FLOW_DIM] = {0.0};

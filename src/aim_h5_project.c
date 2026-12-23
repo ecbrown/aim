@@ -7477,7 +7477,16 @@ static int32_t aim_h5_run_1c_topological_bk(
                 atoms_out[dst].V_BIE = NAN;
                 atoms_out[dst].E_BIE = NAN;
             }
-            errs_out[dst].radial_error_N = fb[k].estimated_error[0];
+            /* The estimates of the flow are differences of embedded rules over the streams that completed: a stream that
+             * failed adds nothing to the rule or to either embedded rule, and the difference cannot see what is missing
+             * (water with a radial budget that no line can meet wrote errors of 0 to 8e-6 for a shortfall of 9.17
+             * electrons, the carbons of tetrahedrane 0.15 for 0.33 each). A basin that the flow
+             * leaves unconverged reports at least the closure residual of the run as its error (CONVENTIONS.md,
+             * Principle 4); the populations stay the raw results. */
+            double error_n = fb[k].estimated_error[0];
+            if (!fb[k].converged && isfinite(frep.closure_residual) && fabs(frep.closure_residual) > error_n)
+                error_n = fabs(frep.closure_residual);
+            errs_out[dst].radial_error_N = error_n;
             errs_out[dst].radial_error_L = fb[k].estimated_error[4] + fb[k].estimated_error[5];
             errs_out[dst].n_points = (b_pts && b_pts[k] > 0) ? (int64_t)b_pts[k] : fb[k].n_streams;
             errs_out[dst].n_unconverged_panels = fb[k].converged ? 0 : 1;
