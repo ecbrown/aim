@@ -4527,15 +4527,78 @@ static int32_t aim_h5_4c_field_native_scope(
     return AIM_OK;
 }
 
+/* The independent analytic molecular references that close the twelve field channels: the
+ * population, signed kinetic, nuclear attraction and electronic dipole, and the whole-molecule
+ * DC, DCG and DCB energies. */
+typedef struct aim_h5_4c_field_references {
+    double n, t, vne, dipole[3];
+    double dc, dcg, dcb;
+} aim_h5_4c_field_references;
+
+/* Evaluate every reference before any field integration. The channels of the field record are
+ * closed against all of them (Coulomb against DC, Gaunt against DCG - DC, retardation against
+ * DCB - DCG and the direct Breit channel against DCB - DC), so a reference the analytic
+ * contraction cannot supply refuses the partition. That is known in seconds, so it is decided
+ * here and not after an integration that can take hours. A refusal names the reference and, when
+ * the contraction was refused for its size, the limit it exceeded; it is never reduced to the
+ * references that could be evaluated. */
+static int32_t aim_h5_4c_field_references_evaluate(
+    aim_ctx *ctx, const aim_wfx_4c_density *density, aim_h5_4c_field_references *refs,
+    const char **code_out, char *reason, size_t reason_cap)
+{
+    if (!ctx || !density || !refs || !code_out || !reason || reason_cap == 0u) return AIM_ERR_ARG;
+    memset(refs, 0, sizeof(*refs));
+    refs->n = refs->t = refs->vne = refs->dc = refs->dcg = refs->dcb = NAN;
+    for (int32_t k = 0; k < 3; ++k) refs->dipole[k] = NAN;
+    *code_out = NULL;
+    reason[0] = '\0';
+    aim_error_detail_clear();
+    const char *failed = NULL;
+    int32_t rc = aim_4c_mol_ref_1e(ctx, density, &refs->n, &refs->t, &refs->vne, refs->dipole);
+    if (rc != AIM_OK) failed = "one-electron (population, kinetic, nuclear attraction and dipole)";
+    if (!failed) {
+        rc = aim_4c_mol_ref_energy(ctx, density, AIM_4C_BIE_COULOMB, &refs->dc);
+        if (rc != AIM_OK) failed = "Dirac-Coulomb (DC)";
+    }
+    if (!failed) {
+        rc = aim_4c_mol_ref_energy(ctx, density, AIM_4C_BIE_GAUNT, &refs->dcg);
+        if (rc != AIM_OK) failed = "Dirac-Coulomb-Gaunt (DCG)";
+    }
+    if (!failed) {
+        rc = aim_4c_mol_ref_energy(ctx, density, AIM_4C_BIE_BREIT, &refs->dcb);
+        if (rc != AIM_OK) failed = "Dirac-Coulomb-Breit (DCB)";
+    }
+    if (!failed && !(isfinite(refs->n) && isfinite(refs->t) && isfinite(refs->vne) && isfinite(refs->dc) &&
+                     isfinite(refs->dcg) && isfinite(refs->dcb) && isfinite(refs->dipole[0]) &&
+                     isfinite(refs->dipole[1]) && isfinite(refs->dipole[2]))) {
+        rc = AIM_ERR_RANGE;
+        failed = "molecular";
+    }
+    if (!failed) return AIM_OK;
+    const char *detail = aim_last_error_detail();
+    const int limited = rc == AIM_ERR_UNSUPPORTED && detail && detail[0] != '\0';
+    *code_out = limited ? "field_reference_too_large" : "field_reference_unavailable";
+    if (limited)
+        (void)snprintf(reason, reason_cap,
+                       "punctured_maxwell_field closes its field channels against independent molecular references "
+                       "and the %s reference could not be evaluated: %s", failed, detail);
+    else
+        (void)snprintf(reason, reason_cap,
+                       "punctured_maxwell_field closes its field channels against independent molecular references "
+                       "and the %s reference could not be evaluated (status %d)", failed, (int)rc);
+    return rc;
+}
+
 static int32_t aim_h5_4c_field_prepare(
     aim_ctx *ctx, const aim_wfx_4c_density *density, uint32_t source_op,
     const aim_4c_allspace_field_result *field, const aim_h5_4c_adaptive_region *regions,
+    const aim_h5_4c_field_references *refs,
     const double native_host_terms[4],
     const double native_aim_terms[4], const double native_host_minus_aim[4],
     int32_t native_status, int32_t native_state_matches,
     aim_h5_4c_field_diagnostics *diag, double *selected_energy_out)
 {
-    if (!ctx || !density || !field || !native_host_terms || !native_aim_terms || !native_host_minus_aim ||
+    if (!ctx || !density || !field || !refs || !native_host_terms || !native_aim_terms || !native_host_minus_aim ||
         !diag || !selected_energy_out) return AIM_ERR_ARG;
     if (source_op != AIM_4C_BIE_COULOMB && source_op != AIM_4C_BIE_GAUNT && source_op != AIM_4C_BIE_BREIT)
         return AIM_ERR_UNSUPPORTED;
@@ -4543,16 +4606,11 @@ static int32_t aim_h5_4c_field_prepare(
     const int has_pair_interaction = density->rdm_trace > 1.0 + 1e-8;
     if (has_pair_interaction && (native_status != 1 || native_state_matches != 1)) return AIM_ERR_UNSUPPORTED;
 
-    double ref_n = NAN, ref_t = NAN, ref_vne = NAN, dipole[3] = {NAN, NAN, NAN};
-    int32_t rc = aim_4c_mol_ref_1e(ctx, density, &ref_n, &ref_t, &ref_vne, dipole);
-    if (rc != AIM_OK) return rc;
-    double ref_dc = NAN, ref_dcg = NAN, ref_dcb = NAN;
-    rc = aim_4c_mol_ref_energy(ctx, density, AIM_4C_BIE_COULOMB, &ref_dc);
-    if (rc != AIM_OK) return rc;
-    rc = aim_4c_mol_ref_energy(ctx, density, AIM_4C_BIE_GAUNT, &ref_dcg);
-    if (rc != AIM_OK) return rc;
-    rc = aim_4c_mol_ref_energy(ctx, density, AIM_4C_BIE_BREIT, &ref_dcb);
-    if (rc != AIM_OK) return rc;
+    /* Evaluated by aim_h5_4c_field_references_evaluate before the integration. */
+    const double ref_n = refs->n, ref_t = refs->t, ref_vne = refs->vne;
+    const double dipole[3] = {refs->dipole[0], refs->dipole[1], refs->dipole[2]};
+    const double ref_dc = refs->dc, ref_dcg = refs->dcg, ref_dcb = refs->dcb;
+    int32_t rc = AIM_OK;
 
     const double ref_c = ref_dc - ref_t - ref_vne - field->reference_V_nn;
     const double ref_g = ref_dcg - ref_dc;
@@ -8505,6 +8563,11 @@ static int32_t aim_h5_run_project_4c(
     }
 
     int field_one_candidate = 0, field_mirror_candidate = 0;
+    aim_h5_4c_field_references field_refs;
+    memset(&field_refs, 0, sizeof(field_refs));
+    int32_t gate_rc = AIM_ERR_UNSUPPORTED;
+    char field_reference_reason[512];
+    field_reference_reason[0] = '\0';
     if (field_partition_requested) {
         field_one_candidate = rc_cp == AIM_OK && nat == 1 && full_nat == 1 && d4->real_n_atoms == 1 &&
             cp_rep.n_written == 1 && cp_rep.n_found == 1 && cp_rep.euler == 1 && cp_rep.n_degenerate == 0 &&
@@ -8514,9 +8577,8 @@ static int32_t aim_h5_run_project_4c(
             cp_rep.n_written == 3 && cp_rep.n_found == 3 && cp_rep.euler == 1 && cp_rep.status_flags == 0 &&
             cp_rep.counts_nbrc[0] == 2 && cp_rep.counts_nbrc[1] == 1 && sym_mode_run == AIM_SYM_MODE_AUTO &&
             source_op == AIM_4C_BIE_BREIT && d4->n_active_spinors == 2 && d4->n_prims <= 48;
-        const int has_supported_pair = eff_df_mode != AIM_DF_MODE_ONLY && d4->n_prim_s > 0 &&
-                                       !d4->has_active_2rdm && !d4->pair_unavailable &&
-                                       d4->xc_tier != AIM_XC_UNAVAILABLE;
+        const int has_supported_pair = eff_df_mode != AIM_DF_MODE_ONLY &&
+                                       aim_4c_field_pair_density_supported(d4);
         const int state_source_valid = st4_val >= 0 && sk4_buf[0] != '\0' && isfinite(n_elec_4c) &&
                                        isfinite(rdm_tr_4c) && fabs(n_elec_4c - rdm_tr_4c) <= 1e-6;
         const int supported_operator = source_op == AIM_4C_BIE_COULOMB ||
@@ -8532,7 +8594,7 @@ static int32_t aim_h5_run_project_4c(
             reason = "punctured_maxwell_field does not accept an explicit density cutoff";
         } else if (!has_supported_pair) {
             code = "field_pair_density_unsupported";
-            reason = "punctured_maxwell_field requires a full supported spinor determinant pair density without an active cumulant";
+            reason = "punctured_maxwell_field requires the exact pair density of the selected state: the determinant pair density of its spinor 1-RDM, plus a loaded exact active 2-RDM cumulant when the state has one; unavailable, approximated or inconsistent pair data are refused";
             aim_ks_xc_definition ks_definition;
             if (d4->pair_unavailable && aim_h5_read_xc_definition(h5_path, &ks_definition) == AIM_OK) {
                 /* a Kohn-Sham state of spinors: its host gave a functional definition, and the model of CONVENTIONS.md
@@ -8546,6 +8608,16 @@ static int32_t aim_h5_run_project_4c(
         } else if (!supported_operator) {
             code = "field_operator_unresolved";
             reason = "punctured_maxwell_field requires a recognized 4C-DC, 4C-DCG, or fully supported 4C-DCB operator";
+        }
+        if (!reason) {
+            /* Before the native scope, which runs the same contraction and would otherwise report
+             * a size refusal as an operator-scope failure. */
+            const int32_t refs_rc = aim_h5_4c_field_references_evaluate(
+                use_ctx, d4, &field_refs, &code, field_reference_reason, sizeof(field_reference_reason));
+            if (refs_rc != AIM_OK) {
+                reason = field_reference_reason;
+                if (refs_rc != AIM_ERR_UNSUPPORTED) gate_rc = refs_rc;
+            }
         }
         if (!reason && rdm_tr_4c > 1.0 + 1e-8) {
             const int32_t native_rc = aim_h5_4c_field_native_scope(
@@ -8567,7 +8639,7 @@ static int32_t aim_h5_run_project_4c(
         if (reason) {
             aim_error_detail_set("%s", reason);
             const int native_terms_mismatch = strcmp(code, "field_native_terms_mismatch") == 0;
-            if (automatic_field_optional && !native_terms_mismatch) {
+            if (automatic_field_optional && !native_terms_mismatch && gate_rc == AIM_ERR_UNSUPPORTED) {
                 field_partition_requested = 0;
                 compute_bie = AIM_H5_BIE_OFF;
                 bie_status_result = topology_unresolved ? "convergence_unresolved" : "unavailable";
@@ -8587,7 +8659,7 @@ static int32_t aim_h5_run_project_4c(
                 if (native_terms_mismatch) return refuse_rc == AIM_OK ? AIM_ERR_UNSUPPORTED : refuse_rc;
                 if (topology_unresolved && rc_cp == AIM_ERR_CONVERGE)
                     return refuse_rc == AIM_OK ? AIM_ERR_CONVERGE : refuse_rc;
-                return refuse_rc == AIM_OK ? AIM_ERR_UNSUPPORTED : refuse_rc;
+                return refuse_rc == AIM_OK ? gate_rc : refuse_rc;
             }
         }
     }
@@ -8657,6 +8729,7 @@ static int32_t aim_h5_run_project_4c(
             }
             if (field_rc == AIM_OK) {
                 field_rc = aim_h5_4c_field_prepare(use_ctx, d4, source_op, &field_result, regional_result.regions,
+                                                   &field_refs,
                                                    field_native_host_terms, field_native_aim_terms,
                                                    field_native_residual, field_native_status,
                                                    field_native_state_matches, &field_diag,

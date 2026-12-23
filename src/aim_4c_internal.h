@@ -390,6 +390,27 @@ typedef struct aim_4c_field_workspace {
 
 /* Zero-initialize before first use. Share the plan, with a separate workspace for each worker. */
 AIM_INTERNAL int32_t aim_4c_field_operator_supported(const aim_wfx_4c_density *density);
+/* One definition of the pair densities the field kernel contracts, shared by the project gate and
+ * the plan. It is the selected state's determinant pair density D_pq D_rs - D_ps D_rq of its
+ * 1-RDM or, when the loader accepted an exact active 2-RDM for that state, that determinant part
+ * plus the loaded active cumulant kappa (the same bilinear contraction in every C, G, R and B
+ * endpoint, volume and flux channel). It returns 1 when the pair data are available, in an
+ * exact tier, and structurally consistent (cumulant arrays and active map well formed), and 0
+ * otherwise. A state that returns 0 is refused; it is never reduced to its determinant part. */
+AIM_INTERNAL int32_t aim_4c_field_pair_density_supported(const aim_wfx_4c_density *density);
+/* Resource limits of the exact analytic molecular reference (aim_4c_mol_ref_energy and the native
+ * terms). The contraction visits one primitive-pair quartet for every pair of primitive
+ * shell-pair products that survives its screen, and holds the primitive pair density as a dense
+ * complex (2 n)^2 matrix. A zero member selects the default. Above a limit the reference is
+ * refused with AIM_ERR_UNSUPPORTED and aim_last_error_detail() names the limit; it is never
+ * replaced by quadrature or reduced in accuracy. */
+typedef struct aim_4c_ref_limits {
+    uint64_t max_quartets;
+    uint64_t max_matrix_bytes;
+} aim_4c_ref_limits;
+AIM_INTERNAL int32_t aim_4c_mol_ref_energy_limited(
+    aim_ctx *ctx, const aim_wfx_4c_density *density, uint32_t operator_flag,
+    const aim_4c_ref_limits *limits, double *energy_out);
 AIM_INTERNAL int32_t aim_4c_field_plan_init(aim_4c_field_plan *plan, const aim_wfx_4c_density *density);
 AIM_INTERNAL void aim_4c_field_plan_free(aim_4c_field_plan *plan);
 AIM_INTERNAL int32_t aim_4c_field_workspace_init(aim_4c_field_workspace *work, const aim_4c_field_plan *plan);

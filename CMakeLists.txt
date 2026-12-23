@@ -1668,6 +1668,17 @@ add_test(NAME c_4c_h2_regional_internal COMMAND test_4c_h2_regional_c)
 set_tests_properties(c_4c_h2_regional_internal PROPERTIES
   TIMEOUT 120
   ENVIRONMENT "AIM_TEST_4C_H2_WFX=;AIM_SCRATCH_DIR=${CMAKE_CURRENT_BINARY_DIR}")
+# The adaptive regional driver on the correlated one-centre fixture of c_4c_cumulant_field: an internal test, so it links
+# the static library and has no hosted twin.
+add_executable(test_4c_cumulant_regional_c tests/test_4c_cumulant_regional.c)
+target_include_directories(test_4c_cumulant_regional_c PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_4c_cumulant_regional_c PRIVATE aim_static)
+target_compile_definitions(test_4c_cumulant_regional_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+aim_apply_c_flags(test_4c_cumulant_regional_c FALSE)
+add_test(NAME c_4c_cumulant_regional_internal COMMAND test_4c_cumulant_regional_c)
+set_tests_properties(c_4c_cumulant_regional_internal PROPERTIES
+  TIMEOUT 300
+  ENVIRONMENT "AIM_SCRATCH_DIR=${CMAKE_CURRENT_BINARY_DIR}")
 add_executable(test_4c_adaptive_regional_c tests/test_4c_adaptive_regional.c)
 target_include_directories(test_4c_adaptive_regional_c PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(test_4c_adaptive_regional_c PRIVATE aim_static)
@@ -1695,13 +1706,24 @@ if(AIM_HDF5_FOUND)
     ENVIRONMENT "AIM_SCRATCH_DIR=${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 if(AIM_HDF5_FOUND)
-  # The installed 4C-DCB water example through the automatic field partition (about 4 minutes on 8 workers).
+  # The exact active-space cumulant through the public automatic field route, on a one-centre J = 0 CI state with a
+  # radial known answer. Only the modular case invokes the CLI audit.
+  aim_add_c_test_pair(c_4c_cumulant_field 4c_cumulant_field LOCK 4c_cumulant_field_scratch)
+  target_compile_definitions(test_4c_cumulant_field_c PRIVATE AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+  add_dependencies(test_4c_cumulant_field_c aim_cli)
+  set_tests_properties(c_4c_cumulant_field c_4c_cumulant_field_hosted PROPERTIES
+    TIMEOUT 300
+    ENVIRONMENT "AIM_SCRATCH_DIR=${CMAKE_CURRENT_BINARY_DIR}")
+endif()
+if(AIM_HDF5_FOUND)
+  # The installed 4C-DCB water example through the automatic field partition (about 6 minutes on 8 workers; the
+  # timeout leaves room for a loaded machine, since the gate is correctness, not time).
   # Only the modular case invokes the CLI audit.
   aim_add_c_test_pair(c_4c_h2o_dcb_bie_auto 4c_h2o_dcb_bie_auto LOCK 4c_h2o_dcb_bie_auto_scratch)
   target_compile_definitions(test_4c_h2o_dcb_bie_auto_c PRIVATE AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
   add_dependencies(test_4c_h2o_dcb_bie_auto_c aim_cli)
   set_tests_properties(c_4c_h2o_dcb_bie_auto c_4c_h2o_dcb_bie_auto_hosted PROPERTIES
-    TIMEOUT 900
+    TIMEOUT 1800
     ENVIRONMENT "AIM_SCRATCH_DIR=${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 add_executable(test_4c_adaptive_regional_d3h_c tests/test_4c_adaptive_regional_d3h.c)
@@ -3299,7 +3321,7 @@ list(APPEND _aim_worker_tests c_hehp_tail_diagnostic c_h2p_lchem c_loader_4c_li2
      c_h4_fedvr_physical_ladder_internal
      c_atomic_gasscf_canary
      c_4c_adaptive_two_internal c_4c_adaptive_three_internal c_4c_adaptive_held_internal c_4c_adaptive_regional_d3h_internal
-     c_4c_adaptive_project c_4c_h2o_dcb_bie_auto
+     c_4c_adaptive_project c_4c_h2o_dcb_bie_auto c_4c_cumulant_field c_4c_cumulant_regional_internal
      c_basin_flow_cancellation c_basin_population_tolerance c_params_subsystems c_verify_scratch
      c_sym_cli c_sym_orbital c_sym_pairs c_sym_spinor)
 set(_aim_cli_two_processor_tests c_basins_k3_cli c_basins_refusal_cli c_bie_partition_cli c_ks_partition_cli c_cli_contract c_cli_defaults

@@ -49,14 +49,44 @@ AIM_INTERNAL void aim_4c_field_workspace_free(aim_4c_field_workspace *work)
     memset(work, 0, sizeof(*work));
 }
 
+/* The pair density is Gamma_pqrs = D_pq D_rs - D_ps D_rq + kappa_pqrs. The determinant part follows
+ * from the selected 1-RDM alone. kappa is the cumulant that aim_wfx_4c.c forms on the active block
+ * as the loaded exact 2-RDM minus that same determinant expression, so it is zero outside the
+ * active spinors and for a determinant. Every contraction of the field kernel is linear in Gamma,
+ * and aim_4c_pair_contract_fast streams kappa from the engine's nonzero list into each of them. */
+AIM_INTERNAL int32_t aim_4c_field_pair_density_supported(const aim_wfx_4c_density *density)
+{
+    if (!density || density->pair_unavailable || density->xc_tier == AIM_XC_UNAVAILABLE ||
+        density->n_prim_s <= 0 || density->n_active_spinors <= 0 ||
+        !isfinite(density->electron_count) || density->electron_count < 0.0) return 0;
+    if (!density->has_active_2rdm) {
+        /* The same tiers that the pair kernel accepts without a cumulant: Hartree-only exactness
+         * holds for at most one electron, and a determinant's exchange follows from D alone. */
+        if (density->xc_tier != AIM_XC_NONE && density->xc_tier != AIM_XC_HF_EXCHANGE) return 0;
+        if (density->xc_tier == AIM_XC_NONE && density->electron_count > 1.0 + 1e-12) return 0;
+        return density->n_k2_act == 0 && !density->k2_act_spinors && !density->k2_cum_re &&
+               !density->k2_cum_im;
+    }
+    if (density->xc_tier != AIM_XC_EXACT_2RDM || density->n_k2_act <= 0 ||
+        density->n_k2_act > density->n_active_spinors || density->n_k2_act > (int32_t)UINT16_MAX + 1 ||
+        !density->k2_act_spinors || !density->k2_cum_re || !density->k2_cum_im ||
+        !isfinite(density->rdm2_trace)) return 0;
+    for (int32_t u = 0; u < density->n_k2_act; ++u) {
+        const int32_t p = density->k2_act_spinors[u];
+        if (p < 0 || p >= density->n_active_spinors) return 0;
+        for (int32_t v = 0; v < u; ++v)
+            if (density->k2_act_spinors[v] == p) return 0;
+    }
+    return 1;
+}
+
 AIM_INTERNAL int32_t aim_4c_field_plan_init(aim_4c_field_plan *plan, const aim_wfx_4c_density *density)
 {
     if (!plan || !density || plan->density) return AIM_ERR_ARG;
     const int32_t centers = density->n_atoms;
     if (centers <= 0 || centers > INT32_MAX / 3 || density->real_n_atoms != centers ||
         !density->atomic_Z || !density->atom_xyz || !density->real_atom_xyz || !density->center_role ||
-        density->has_active_2rdm || density->pair_unavailable || density->xc_tier == AIM_XC_UNAVAILABLE ||
-        density->n_active_spinors <= 0 || density->n_prim_s <= 0 ||
+        !aim_4c_field_pair_density_supported(density) ||
         !isfinite(density->c_light) || density->c_light <= 0.0 ||
         !isfinite(density->electron_count) || density->electron_count <= 0.0 ||
         !isfinite(density->rdm_trace) || fabs(density->rdm_trace - density->electron_count) > 1e-6 ||
@@ -101,6 +131,19 @@ AIM_INTERNAL int32_t aim_4c_field_plan_init(aim_4c_field_plan *plan, const aim_w
         rc = aim_4c_bie_engine_build(density, AIM_4C_BIE_COULOMB | AIM_4C_BIE_GAUNT | AIM_4C_BIE_BREIT,
                                      &plan->engine);
     if (rc == AIM_OK && (!plan->engine.d_dense_re || !plan->engine.d_dense_im)) rc = AIM_ERR_UNSUPPORTED;
+    if (rc == AIM_OK && density->has_active_2rdm) {
+        /* The engine must carry exactly the loaded cumulant: its active dimension and every nonzero
+         * entry (an index into the active map and a finite value). A refusal here is at plan time;
+         * a cumulant that the kernel could not stream is never replaced by its determinant part. */
+        const aim_4c_bie_engine *eng = &plan->engine;
+        if (eng->n_k2_act != density->n_k2_act || (eng->n_k2_nz > 0u && !eng->k2_nz)) rc = AIM_ERR_PARSE;
+        for (size_t nz = 0u; rc == AIM_OK && nz < eng->n_k2_nz; ++nz) {
+            const aim_4c_k2_nz *k = &eng->k2_nz[nz];
+            if ((int32_t)k->u >= density->n_k2_act || (int32_t)k->v >= density->n_k2_act ||
+                (int32_t)k->x >= density->n_k2_act || (int32_t)k->y >= density->n_k2_act ||
+                !isfinite(k->lr) || !isfinite(k->li)) rc = AIM_ERR_PARSE;
+        }
+    }
     if (rc == AIM_OK) rc = aim_4c_pair_transition_basis_build(density, &plan->basis);
     if (rc == AIM_OK) aim_4c_pair_transition_basis_prepare(&plan->basis, SIZE_MAX);
     if (rc != AIM_OK) aim_4c_field_plan_free(plan);

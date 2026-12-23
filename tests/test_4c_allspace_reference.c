@@ -87,6 +87,165 @@ static void check_signed_point(const aim_wfx_4c_density *one, double a)
     aim_4c_field_plan_free(&plan);
 }
 
+/* The exact pair density of the field kernel is Gamma = D_pq D_rs - D_ps D_rq + kappa_pqrs, with
+ * kappa the loaded active cumulant. A model cumulant on the two occupied spinors of the determinant
+ * (kappa_pqrs = kappa_rspq = conj kappa_qpsr, complex entries so that phase and index order matter)
+ * must (1) leave every channel bit-for-bit unchanged when it is exactly zero, (2) change the Coulomb,
+ * Gaunt and Breit channels, endpoint and volume, when it is not (the retardation channel of this balanced
+ * model is zero to rounding either way), and agree in all eight pair channels with the dense signed
+ * reference Gamma = D (x) D - exchange + kappa, and (3) be refused, never reduced to its determinant
+ * part, when its data are unavailable, in the wrong tier or malformed. */
+#define CUM_N 2
+#define CUM_IDX(p, q, r, s) ((((p) * CUM_N + (q)) * CUM_N + (r)) * CUM_N + (s))
+
+static void check_active_cumulant(const aim_wfx_4c_density *loaded)
+{
+    double kre[CUM_N * CUM_N * CUM_N * CUM_N] = {0.0}, kim[CUM_N * CUM_N * CUM_N * CUM_N] = {0.0};
+    double zre[CUM_N * CUM_N * CUM_N * CUM_N] = {0.0}, zim[CUM_N * CUM_N * CUM_N * CUM_N] = {0.0};
+    int32_t map[CUM_N] = {0, 1};
+    kre[CUM_IDX(0, 0, 1, 1)] = kre[CUM_IDX(1, 1, 0, 0)] = 0.031;
+    kre[CUM_IDX(0, 1, 1, 0)] = kre[CUM_IDX(1, 0, 0, 1)] = -0.031;
+    kre[CUM_IDX(0, 0, 0, 0)] = kre[CUM_IDX(1, 1, 1, 1)] = 0.017;
+    kre[CUM_IDX(0, 1, 0, 1)] = 0.013; kim[CUM_IDX(0, 1, 0, 1)] = 0.021;
+    kre[CUM_IDX(1, 0, 1, 0)] = 0.013; kim[CUM_IDX(1, 0, 1, 0)] = -0.021;
+    kre[CUM_IDX(0, 0, 0, 1)] = kre[CUM_IDX(0, 1, 0, 0)] = 0.011;
+    kim[CUM_IDX(0, 0, 0, 1)] = kim[CUM_IDX(0, 1, 0, 0)] = -0.007;
+    kre[CUM_IDX(0, 0, 1, 0)] = kre[CUM_IDX(1, 0, 0, 0)] = 0.011;
+    kim[CUM_IDX(0, 0, 1, 0)] = kim[CUM_IDX(1, 0, 0, 0)] = 0.007;
+
+    aim_wfx_4c_density zero = *loaded, model = *loaded;
+    zero.has_active_2rdm = model.has_active_2rdm = 1;
+    zero.xc_tier = model.xc_tier = AIM_XC_EXACT_2RDM;
+    zero.n_k2_act = model.n_k2_act = CUM_N;
+    zero.rdm2_trace = model.rdm2_trace = loaded->electron_count * (loaded->electron_count - 1.0);
+    zero.k2_act_spinors = model.k2_act_spinors = map;
+    zero.k2_cum_re = zre; zero.k2_cum_im = zim;
+    model.k2_cum_re = kre; model.k2_cum_im = kim;
+    CHECK(aim_4c_field_pair_density_supported(loaded) == 1 && aim_4c_field_pair_density_supported(&zero) == 1 &&
+          aim_4c_field_pair_density_supported(&model) == 1,
+          "determinant, explicit zero cumulant and model cumulant are all supported pair densities");
+
+    aim_4c_field_plan plan_det = {0}, plan_zero = {0}, plan_model = {0};
+    aim_4c_field_workspace work_det = {0}, work_zero = {0}, work_model = {0};
+    aim_4c_pair_mode_basis basis = {0};
+    int32_t rc = aim_4c_field_plan_init(&plan_det, loaded);
+    if (rc == AIM_OK) rc = aim_4c_field_plan_init(&plan_zero, &zero);
+    if (rc == AIM_OK) rc = aim_4c_field_plan_init(&plan_model, &model);
+    if (rc == AIM_OK) rc = aim_4c_field_workspace_init(&work_det, &plan_det);
+    if (rc == AIM_OK) rc = aim_4c_field_workspace_init(&work_zero, &plan_zero);
+    if (rc == AIM_OK) rc = aim_4c_field_workspace_init(&work_model, &plan_model);
+    if (rc == AIM_OK) rc = aim_4c_pair_mode_basis_build(&model, &basis);
+    CHECK(rc == AIM_OK && plan_zero.engine.n_k2_nz == 0u && plan_model.engine.n_k2_nz > 0u,
+          "plans for the determinant, the zero cumulant and the model cumulant (%d)", rc);
+    if (rc == AIM_OK) {
+        static const double points[3][3] = {{0.25, 0.1, 0.4}, {-0.6, 0.35, 0.9}, {1.3, -0.8, -0.5}};
+        for (int ip = 0; ip < 3; ++ip) {
+            double det[REF_COUNT], zer[REF_COUNT], mod[REF_COUNT], nn_det = NAN, nn_zero = NAN, nn_model = NAN;
+            aim_4c_pair_field_mode modes[CUM_N * CUM_N];
+            aim_4c_pair_field_result pair;
+            int32_t prc = aim_4c_field_point(&plan_det, &work_det, points[ip], det, &nn_det);
+            if (prc == AIM_OK) prc = aim_4c_field_point(&plan_zero, &work_zero, points[ip], zer, &nn_zero);
+            if (prc == AIM_OK) prc = aim_4c_field_point(&plan_model, &work_model, points[ip], mod, &nn_model);
+            if (prc == AIM_OK) prc = aim_4c_pair_mode_fields_at(&model, &basis, points[ip], CUM_N * CUM_N, modes);
+            if (prc == AIM_OK) prc = aim_4c_pair_field_contract(CUM_N * CUM_N, basis.ordered_pair_weights, modes, &pair);
+            CHECK(prc == AIM_OK, "cumulant point %d evaluates (%d)", ip, prc);
+            if (prc != AIM_OK) continue;
+            CHECK(memcmp(det, zer, sizeof(det)) == 0 && memcmp(&nn_det, &nn_zero, sizeof(nn_det)) == 0,
+                  "an explicit zero cumulant reproduces the determinant channels bit for bit at point %d", ip);
+            const double expected[] = {pair.coulomb.endpoint, pair.coulomb.volume, pair.gaunt.endpoint,
+                pair.gaunt.volume, pair.retardation.endpoint, pair.retardation.volume, pair.breit.endpoint,
+                pair.breit.volume};
+            for (int k = REF_C_ENDPOINT; k < REF_COUNT; ++k) {
+                const double want = expected[k - REF_C_ENDPOINT];
+                CHECK(close_scaled(mod[k], want, 2e-13, 2e-12),
+                      "model cumulant channel %d at point %d equals the dense signed reference", k, ip);
+                /* The balanced model determinant has solenoidal currents, so its retardation channel is zero to
+                 * rounding with or without a cumulant; the other six channels must move. */
+                if (k != REF_R_ENDPOINT && k != REF_R_VOLUME)
+                    CHECK(fabs(mod[k] - det[k]) > 1e-3 * fmax(fabs(mod[k]), fabs(det[k])) && fabs(mod[k] - det[k]) > 1e-12,
+                          "model cumulant changes channel %d at point %d (%.6e vs %.6e)", k, ip, mod[k], det[k]);
+            }
+            for (int k = REF_N; k <= REF_VNE_FIELD; ++k)
+                CHECK(mod[k] == det[k], "one-body channel %d is independent of the cumulant at point %d", k, ip);
+            CHECK(nn_model == nn_det, "nuclear cross field is independent of the cumulant at point %d", ip);
+        }
+    }
+    aim_4c_pair_mode_basis_free(&basis);
+    aim_4c_field_workspace_free(&work_model);
+    aim_4c_field_workspace_free(&work_zero);
+    aim_4c_field_workspace_free(&work_det);
+    aim_4c_field_plan_free(&plan_model);
+    aim_4c_field_plan_free(&plan_zero);
+    aim_4c_field_plan_free(&plan_det);
+
+    /* Refusals. None of these reduces the state to its determinant part. */
+    aim_wfx_4c_density bad = *loaded;
+    aim_4c_field_plan plan = {0};
+    bad.has_active_2rdm = 1;
+    CHECK(aim_4c_field_pair_density_supported(&bad) == 0 && aim_4c_field_plan_init(&plan, &bad) == AIM_ERR_UNSUPPORTED,
+          "a declared cumulant without data in the determinant tier");
+    aim_4c_field_plan_free(&plan);
+    bad = model;
+    bad.k2_cum_im = NULL;
+    CHECK(aim_4c_field_pair_density_supported(&bad) == 0 && aim_4c_field_plan_init(&plan, &bad) == AIM_ERR_UNSUPPORTED,
+          "a cumulant without its imaginary array");
+    aim_4c_field_plan_free(&plan);
+    bad = model;
+    bad.xc_tier = AIM_XC_HF_EXCHANGE;
+    CHECK(aim_4c_field_pair_density_supported(&bad) == 0 && aim_4c_field_plan_init(&plan, &bad) == AIM_ERR_UNSUPPORTED,
+          "a cumulant in a tier that does not carry it");
+    aim_4c_field_plan_free(&plan);
+    bad = *loaded;
+    bad.xc_tier = AIM_XC_EXACT_2RDM;
+    CHECK(aim_4c_field_pair_density_supported(&bad) == 0 && aim_4c_field_plan_init(&plan, &bad) == AIM_ERR_UNSUPPORTED,
+          "the exact-2RDM tier without a loaded cumulant");
+    aim_4c_field_plan_free(&plan);
+    bad = *loaded;
+    bad.xc_tier = AIM_XC_NONE;
+    CHECK(aim_4c_field_pair_density_supported(&bad) == 0 && aim_4c_field_plan_init(&plan, &bad) == AIM_ERR_UNSUPPORTED,
+          "a Hartree-only tier is not an exact pair density for two electrons");
+    aim_4c_field_plan_free(&plan);
+    bad = *loaded;
+    bad.xc_tier = AIM_XC_KS_DFT;
+    CHECK(aim_4c_field_pair_density_supported(&bad) == 0 && aim_4c_field_plan_init(&plan, &bad) == AIM_ERR_UNSUPPORTED,
+          "a Kohn-Sham tier carries no exact pair density");
+    aim_4c_field_plan_free(&plan);
+    bad = *loaded;
+    bad.k2_act_spinors = map;
+    CHECK(aim_4c_field_pair_density_supported(&bad) == 0 && aim_4c_field_plan_init(&plan, &bad) == AIM_ERR_UNSUPPORTED,
+          "a determinant that also carries a stray active map is inconsistent");
+    aim_4c_field_plan_free(&plan);
+    bad = model;
+    bad.pair_unavailable = 1;
+    CHECK(aim_4c_field_pair_density_supported(&bad) == 0 && aim_4c_field_plan_init(&plan, &bad) == AIM_ERR_UNSUPPORTED,
+          "pair data declared unavailable stay unavailable although a cumulant is attached");
+    aim_4c_field_plan_free(&plan);
+    int32_t repeated[CUM_N] = {1, 1}, outside[CUM_N] = {0, CUM_N};
+    bad = model;
+    bad.k2_act_spinors = repeated;
+    CHECK(aim_4c_field_pair_density_supported(&bad) == 0 && aim_4c_field_plan_init(&plan, &bad) == AIM_ERR_UNSUPPORTED,
+          "an active map that repeats a spinor");
+    aim_4c_field_plan_free(&plan);
+    bad.k2_act_spinors = outside;
+    CHECK(aim_4c_field_pair_density_supported(&bad) == 0 && aim_4c_field_plan_init(&plan, &bad) == AIM_ERR_UNSUPPORTED,
+          "an active map outside the active spinors");
+    aim_4c_field_plan_free(&plan);
+    bad = model;
+    bad.n_k2_act = CUM_N + 1;
+    CHECK(aim_4c_field_pair_density_supported(&bad) == 0 && aim_4c_field_plan_init(&plan, &bad) == AIM_ERR_UNSUPPORTED,
+          "more cumulant spinors than active spinors");
+    aim_4c_field_plan_free(&plan);
+    double nonfinite[CUM_N * CUM_N * CUM_N * CUM_N];
+    memcpy(nonfinite, kre, sizeof(nonfinite));
+    nonfinite[CUM_IDX(0, 0, 1, 1)] = NAN;
+    bad = model;
+    bad.k2_cum_re = nonfinite;
+    CHECK(aim_4c_field_plan_init(&plan, &bad) == AIM_ERR_PARSE, "a non-finite cumulant entry is refused when the plan is built");
+    aim_4c_field_plan_free(&plan);
+}
+#undef CUM_IDX
+#undef CUM_N
+
 static void check_three_center_point(const char *path)
 {
     if (aim_test_write_4c_c2v(path, 0) != 0) {
@@ -167,10 +326,7 @@ static void check_three_center_point(const char *path)
     d.em_efield[0] = 1e-3;
     CHECK(aim_4c_field_plan_init(&plan, &d) == AIM_ERR_UNSUPPORTED, "applied electric field refused");
     aim_4c_field_plan_free(&plan);
-    d = *loaded;
-    d.has_active_2rdm = 1;
-    CHECK(aim_4c_field_plan_init(&plan, &d) == AIM_ERR_UNSUPPORTED, "active cumulant outside the field plan");
-    aim_4c_field_plan_free(&plan);
+    check_active_cumulant(loaded);
     d = *loaded;
     uint8_t roles[3] = {AIM_CENTER_NUCLEUS, AIM_CENTER_NUCLEUS, AIM_CENTER_EXTERNAL_CHARGE};
     d.center_role = roles;
@@ -322,6 +478,78 @@ static void check_log_density_jet(const aim_wfx_4c_density *density)
     free(scratch);
 }
 
+/* The exact analytic molecular reference refuses a size it will not contract, never replacing the
+ * contraction by quadrature, and it names the limit it stopped at. The smallest quartet limit that
+ * lets each reference through is found by bisection, so the boundary itself is tested: the
+ * reference closes exactly at the limit and is refused one quartet below it. */
+static uint64_t reference_quartet_threshold(aim_ctx *ctx, const aim_wfx_4c_density *density, uint32_t op,
+                                            double *energy_at_threshold)
+{
+    uint64_t lo = 1u, hi = UINT64_C(1) << 40;
+    double energy = NAN;
+    aim_4c_ref_limits limits = {hi, 0u};
+    if (aim_4c_mol_ref_energy_limited(ctx, density, op, &limits, &energy) != AIM_OK) return 0u;
+    limits.max_quartets = lo;
+    if (aim_4c_mol_ref_energy_limited(ctx, density, op, &limits, &energy) == AIM_OK) return 0u;
+    while (hi - lo > 1u) {
+        const uint64_t mid = lo + (hi - lo) / 2u;
+        limits.max_quartets = mid;
+        if (aim_4c_mol_ref_energy_limited(ctx, density, op, &limits, &energy) == AIM_OK) hi = mid;
+        else lo = mid;
+    }
+    limits.max_quartets = hi;
+    if (aim_4c_mol_ref_energy_limited(ctx, density, op, &limits, energy_at_threshold) != AIM_OK) return 0u;
+    return hi;
+}
+
+static void check_reference_limits(aim_ctx *ctx, const aim_wfx_4c_density *density, const char *label)
+{
+    if (density->xc_tier == AIM_XC_NONE) return; /* no pair interaction: nothing to contract */
+    static const struct { uint32_t op; const char *name; const char *operator_label; } ops[3] = {
+        {AIM_4C_BIE_COULOMB, "DC", "Coulomb molecular"},
+        {AIM_4C_BIE_GAUNT, "DCG", "Coulomb+Gaunt molecular"},
+        {AIM_4C_BIE_BREIT, "DCB", "Coulomb+Gaunt+retardation molecular"}};
+    uint64_t threshold[3] = {0u, 0u, 0u};
+    for (int32_t i = 0; i < 3; ++i) {
+        double default_energy = NAN, at_threshold = NAN, below = 123.0;
+        CHECK(aim_4c_mol_ref_energy(ctx, density, ops[i].op, &default_energy) == AIM_OK && isfinite(default_energy),
+              "%s default limits evaluate the %s reference", label, ops[i].name);
+        threshold[i] = reference_quartet_threshold(ctx, density, ops[i].op, &at_threshold);
+        CHECK(threshold[i] > 1u, "%s %s reference has a finite quartet threshold (%llu)", label, ops[i].name,
+              (unsigned long long)threshold[i]);
+        if (threshold[i] <= 1u) continue;
+        CHECK(fabs(at_threshold - default_energy) <= 1e-12 * fmax(1.0, fabs(default_energy)),
+              "%s %s reference at its limit equals the default result (%.16g vs %.16g)", label, ops[i].name,
+              at_threshold, default_energy);
+        aim_error_detail_clear();
+        aim_4c_ref_limits limits = {threshold[i] - 1u, 0u};
+        const int32_t rc = aim_4c_mol_ref_energy_limited(ctx, density, ops[i].op, &limits, &below);
+        char want[96];
+        (void)snprintf(want, sizeof(want), "limit of %llu", (unsigned long long)(threshold[i] - 1u));
+        const char *detail = aim_last_error_detail();
+        CHECK(rc == AIM_ERR_UNSUPPORTED && isnan(below) && strstr(detail, ops[i].operator_label) != NULL &&
+              strstr(detail, "primitive-pair quartets") != NULL && strstr(detail, "more than") != NULL &&
+              strstr(detail, want) != NULL,
+              "%s %s reference one quartet below its limit is refused and names it (%d): %s", label, ops[i].name,
+              (int)rc, detail);
+        aim_error_detail_clear();
+        limits.max_quartets = 0u;
+        limits.max_matrix_bytes = 1u;
+        below = 123.0;
+        const int32_t mrc = aim_4c_mol_ref_energy_limited(ctx, density, ops[i].op, &limits, &below);
+        detail = aim_last_error_detail();
+        CHECK(mrc == AIM_ERR_UNSUPPORTED && isnan(below) && strstr(detail, ops[i].operator_label) != NULL &&
+              strstr(detail, "pair-density matrix") != NULL && strstr(detail, "limit of") != NULL,
+              "%s %s reference above its matrix limit is refused and names it (%d): %s", label, ops[i].name,
+              (int)mrc, detail);
+    }
+    CHECK(threshold[0] <= threshold[1] && threshold[1] <= threshold[2],
+          "%s the quartet work grows with the operator: DC %llu <= DCG %llu <= DCB %llu", label,
+          (unsigned long long)threshold[0], (unsigned long long)threshold[1], (unsigned long long)threshold[2]);
+    printf("%s exact reference quartet limits that admit DC %llu, DCG %llu, DCB %llu\n", label,
+           (unsigned long long)threshold[0], (unsigned long long)threshold[1], (unsigned long long)threshold[2]);
+}
+
 static int compare_integrals(aim_ctx *ctx, const aim_wfx_4c_density *density, const char *label,
                              int check_native_manifest)
 {
@@ -358,6 +586,7 @@ static int compare_integrals(aim_ctx *ctx, const aim_wfx_4c_density *density, co
         CHECK(aim_4c_mol_ref_energy(ctx, density, AIM_4C_BIE_BREIT, &ref_dcb) == AIM_OK,
               "%s independent full-Breit molecular reference", label);
     }
+    check_reference_limits(ctx, density, label);
     const double ref_ee_c = ref_dc - ref_t - ref_vne;
     const double ref_ee_g = ref_dcg - ref_dc;
     const double ref_ee_r = ref_dcb - ref_dcg;

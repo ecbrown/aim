@@ -1990,12 +1990,30 @@ static int32_t aim_4c_mol_ref_2e_becke_xc(
     return converged ? AIM_OK : AIM_ERR_CONVERGE;
 }
 
+/* Cost guards of the analytic exchange contraction. The primitive pair density is held as a dense
+ * complex (2 n)^2 matrix and the contraction visits one primitive-pair quartet for each pair of
+ * primitive shell-pair products that survives the screen below. A caller that allows quadrature
+ * switches to the Becke exchange when either quadrature limit is passed (the component-sum route
+ * relies on that switch and keeps its limits). An exact reference (no quadrature allowed) is
+ * never replaced by it: its larger limits are sized from the measured cost of the contraction
+ * (CONVENTIONS.md) and past them the reference is refused with a message naming the limit. */
+#define AIM_4C_REF_QUADRATURE_MAX_QUARTETS UINT64_C(25000000)
+#define AIM_4C_REF_QUADRATURE_MAX_PRIMS 512
+#define AIM_4C_REF_EXACT_MAX_QUARTETS UINT64_C(10000000000)
+#define AIM_4C_REF_EXACT_MAX_MATRIX_BYTES (UINT64_C(1) << 30)
+
+static const char *aim_4c_ref_operator_label(const aim_4c_bie_engine *eng)
+{
+    return eng->need_breit ? "Coulomb+Gaunt+retardation" : eng->need_gaunt ? "Coulomb+Gaunt" : "Coulomb";
+}
+
 static int32_t aim_4c_mol_ref_2e(
     const aim_ctx *ctx, const aim_wfx_4c_density *d,
     const aim_4c_bie_engine *eng, double pop_tol, int allow_quadrature,
     int32_t *exact_analytical_out,
     double *ref_coul_out, double *ref_gaunt_out, double *ref_breit_retard_out,
-    double *hc_out, double *xcc_out, double *hg_out, double *xcg_out, double *hb_out, double *xcb_out)
+    double *hc_out, double *xcc_out, double *hg_out, double *xcg_out, double *hb_out, double *xcb_out,
+    const aim_4c_ref_limits *limits)
 {
     *exact_analytical_out = 1;
     *ref_coul_out = 0.0;
@@ -2012,7 +2030,21 @@ static int32_t aim_4c_mol_ref_2e(
     }
     if (d->fixed_number_zero_pair && !hc_out && !xcc_out && !hg_out && !xcg_out && !hb_out && !xcb_out)
         return AIM_OK;
-    if (!allow_quadrature && eng->n_act_prims > 512) return AIM_ERR_UNSUPPORTED;
+    uint64_t exact_quartets = AIM_4C_REF_EXACT_MAX_QUARTETS;
+    uint64_t exact_matrix_bytes = AIM_4C_REF_EXACT_MAX_MATRIX_BYTES;
+    if (limits && limits->max_quartets) exact_quartets = limits->max_quartets;
+    if (limits && limits->max_matrix_bytes) exact_matrix_bytes = limits->max_matrix_bytes;
+    if (!allow_quadrature) {
+        const double dim = 2.0 * (double)eng->n_act_prims;
+        const double matrix_bytes = 2.0 * dim * dim * (double)sizeof(double);
+        if (matrix_bytes > (double)exact_matrix_bytes) {
+            aim_error_detail_set("the exact analytic %s molecular reference holds a dense pair-density matrix of "
+                                 "%.0f MiB for %d active primitives, above its limit of %.0f MiB",
+                                 aim_4c_ref_operator_label(eng), matrix_bytes / 1048576.0,
+                                 (int)eng->n_act_prims, (double)exact_matrix_bytes / 1048576.0);
+            return AIM_ERR_UNSUPPORTED;
+        }
+    }
 
     int32_t max_L_top = 0;
     for (size_t i = 0; i < eng->n_sp_pairs; ++i) {
@@ -2126,26 +2158,27 @@ static int32_t aim_4c_mol_ref_2e(
     free(sh_cmax); free(F_buf); free(seed_buf); free(RC_buf);
 
     const double screen_tol = 1e-13;
-    size_t est_quartets = 0;
-    const size_t q_budget = 25000000u;
+    uint64_t est_quartets = 0;
+    const uint64_t q_budget = allow_quadrature ? AIM_4C_REF_QUADRATURE_MAX_QUARTETS : exact_quartets;
     const int have_k2 = (eng->n_k2_act > 0 && eng->n_k2_nz > 0 && eng->c_k2_pack != NULL);
     const int use_k2_modes = have_k2 && eng->n_k2_act <= 32 && eng->n_k2_prims > 0;
-    const size_t k2_c_mul = (have_k2 && !use_k2_modes) ? (1u + (size_t)eng->n_k2_nz) : 1u;
-    const size_t k2_ls_mul = (have_k2 && !use_k2_modes) ? (1u + (size_t)eng->n_k2_nz * (eng->need_breit ? 9u : 3u)) : 1u;
+    const uint64_t k2_c_mul = (have_k2 && !use_k2_modes) ? (UINT64_C(1) + (uint64_t)eng->n_k2_nz) : UINT64_C(1);
+    const uint64_t k2_ls_mul = (have_k2 && !use_k2_modes)
+        ? (UINT64_C(1) + (uint64_t)eng->n_k2_nz * (eng->need_breit ? UINT64_C(9) : UINT64_C(3))) : UINT64_C(1);
     for (size_t i = 0; i < n_sp && est_quartets <= q_budget; ++i) {
         const aim_4c_sp_pair *sp1 = &eng->sp_pairs[i];
-        const size_t nc1 = (size_t)sp1->n_pp_ll + (size_t)sp1->n_pp_ss;
-        const size_t nl1 = (size_t)sp1->n_pp_ls;
+        const uint64_t nc1 = (uint64_t)sp1->n_pp_ll + (uint64_t)sp1->n_pp_ss;
+        const uint64_t nl1 = (uint64_t)sp1->n_pp_ls;
         for (size_t j = i; j < n_sp; ++j) {
             const aim_4c_sp_pair *sp2 = &eng->sp_pairs[j];
             if (eng->need_coul && nc1 > 0u && (sp2->n_pp_ll + sp2->n_pp_ss) > 0u &&
                 (q_sp_c[i] * q_sp_c[j] * p_bound >= screen_tol)) {
-                const size_t add_c = nc1 * ((size_t)sp2->n_pp_ll + (size_t)sp2->n_pp_ss);
+                const uint64_t add_c = nc1 * ((uint64_t)sp2->n_pp_ll + (uint64_t)sp2->n_pp_ss);
                 est_quartets += (add_c > q_budget / k2_c_mul) ? (q_budget + 1u) : (add_c * k2_c_mul);
             }
             if (eng->need_gaunt && nl1 > 0u && sp2->n_pp_ls > 0u &&
                 (q_sp_ls[i] * q_sp_ls[j] * p_bound >= screen_tol)) {
-                const size_t add_l = nl1 * (size_t)sp2->n_pp_ls;
+                const uint64_t add_l = nl1 * (uint64_t)sp2->n_pp_ls;
                 est_quartets += (add_l > q_budget / k2_ls_mul) ? (q_budget + 1u) : (add_l * k2_ls_mul);
             }
             if (est_quartets > q_budget) break;
@@ -2153,8 +2186,16 @@ static int32_t aim_4c_mol_ref_2e(
     }
 
     double h_c = 0.0, h_g = 0.0, h_b = 0.0;
-    status = est_quartets > q_budget && !allow_quadrature ? AIM_ERR_UNSUPPORTED :
-             aim_4c_mol_ref_2e_hartree(ctx, eng, &htab, &h_c, &h_g, &h_b);
+    if (est_quartets > q_budget && !allow_quadrature) {
+        /* The estimate stops at the limit, so the count is a lower bound. */
+        aim_error_detail_set("the exact analytic %s molecular reference needs more than %llu primitive-pair "
+                             "quartets, above its limit of %llu",
+                             aim_4c_ref_operator_label(eng), (unsigned long long)q_budget,
+                             (unsigned long long)q_budget);
+        status = AIM_ERR_UNSUPPORTED;
+    } else {
+        status = aim_4c_mol_ref_2e_hartree(ctx, eng, &htab, &h_c, &h_g, &h_b);
+    }
     if (status != AIM_OK) {
         free(q_sp_c); free(q_sp_ls);
         aim_4c_ref_herm_tab_free(&htab);
@@ -2165,7 +2206,8 @@ static int32_t aim_4c_mol_ref_2e(
         xc_c = -h_c;
         xc_g = -h_g;
         xc_b = -h_b;
-    } else if (est_quartets <= q_budget && eng->n_act_prims <= 512) {
+    } else if (est_quartets <= q_budget &&
+               (!allow_quadrature || eng->n_act_prims <= AIM_4C_REF_QUADRATURE_MAX_PRIMS)) {
         *exact_analytical_out = 1;
         const int32_t n_ap = eng->n_act_prims;
         const int32_t n_act = d->n_active_spinors;
@@ -2306,6 +2348,9 @@ static int32_t aim_4c_mol_ref_2e(
                 xc_b += kb;
             }
         }
+    } else if (!allow_quadrature) {
+        /* Not reachable: an exact reference past a limit was refused above. It is never quadrature. */
+        status = AIM_ERR_UNSUPPORTED;
     } else {
         *exact_analytical_out = 0;
         status = aim_4c_mol_ref_2e_becke_xc(ctx, d, eng, h_c, pop_tol, &xc_c, &xc_g, &xc_b);
@@ -2627,8 +2672,9 @@ static double aim_4c_vnn_half_atom(const aim_wfx_4c_density *density, int32_t a)
     return vnn;
 }
 
-int32_t aim_4c_mol_ref_energy(
-    aim_ctx *ctx, const aim_wfx_4c_density *d, uint32_t operator_flag, double *energy_out)
+AIM_INTERNAL int32_t aim_4c_mol_ref_energy_limited(
+    aim_ctx *ctx, const aim_wfx_4c_density *d, uint32_t operator_flag,
+    const aim_4c_ref_limits *limits, double *energy_out)
 {
     if (!d || !energy_out) return AIM_ERR_ARG;
     *energy_out = NAN;
@@ -2648,7 +2694,7 @@ int32_t aim_4c_mol_ref_energy(
         int32_t analytic;
         double coulomb, gaunt, retardation;
         status = aim_4c_mol_ref_2e(ctx, d, &eng, 0.0, 0, &analytic, &coulomb, &gaunt, &retardation,
-                                   NULL, NULL, NULL, NULL, NULL, NULL);
+                                   NULL, NULL, NULL, NULL, NULL, NULL, limits);
         aim_4c_bie_engine_free(&eng);
         if (status != AIM_OK) return status;
         energy += coulomb + gaunt + retardation;
@@ -2656,6 +2702,12 @@ int32_t aim_4c_mol_ref_energy(
     if (!isfinite(energy)) return AIM_ERR_RANGE;
     *energy_out = energy;
     return AIM_OK;
+}
+
+int32_t aim_4c_mol_ref_energy(
+    aim_ctx *ctx, const aim_wfx_4c_density *d, uint32_t operator_flag, double *energy_out)
+{
+    return aim_4c_mol_ref_energy_limited(ctx, d, operator_flag, NULL, energy_out);
 }
 
 /* ---- Native host operator (CONVENTIONS.md 4.2, 4.4) ------------------------------------ */
@@ -2882,7 +2934,7 @@ static int32_t aim_4c_masked_ref(aim_ctx *ctx, const aim_wfx_4c_density *d, uint
     if (st != AIM_OK) return st;
     int32_t exact = 1;
     double c = 0.0, g = 0.0, b = 0.0, hc = 0.0, xcc = 0.0;
-    st = aim_4c_mol_ref_2e(ctx, d, &meng, pop_tol, 1, &exact, &c, &g, &b, &hc, &xcc, NULL, NULL, NULL, NULL);
+    st = aim_4c_mol_ref_2e(ctx, d, &meng, pop_tol, 1, &exact, &c, &g, &b, &hc, &xcc, NULL, NULL, NULL, NULL, NULL);
     aim_4c_bie_engine_free(&meng);
     if ((st == AIM_OK || st == AIM_ERR_CONVERGE) && exact != 0) {
         *h_out = hc;
@@ -3045,7 +3097,7 @@ int32_t aim_4c_mol_ref_native_terms(aim_ctx *ctx, const aim_wfx_4c_density *d, d
     if (st != AIM_OK) return st;
     int32_t exact;
     double coul = 0.0, gaunt = 0.0, ret = 0.0;
-    st = aim_4c_mol_ref_2e(ctx, d, &eng, 0.0, 0, &exact, &coul, &gaunt, &ret, NULL, NULL, NULL, NULL, NULL, NULL);
+    st = aim_4c_mol_ref_2e(ctx, d, &eng, 0.0, 0, &exact, &coul, &gaunt, &ret, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
     aim_4c_bie_engine_free(&eng);
     if (st != AIM_OK) return st;
     double block = 0.0;
@@ -3054,7 +3106,7 @@ int32_t aim_4c_mol_ref_native_terms(aim_ctx *ctx, const aim_wfx_4c_density *d, d
                                      (pl.need_ll ? AIM_4C_BIE_INT_KEEP_L : AIM_4C_BIE_INT_KEEP_S), &eng);
         if (st != AIM_OK) return st;
         double mg = 0.0, mb = 0.0;
-        st = aim_4c_mol_ref_2e(ctx, d, &eng, 0.0, 0, &exact, &block, &mg, &mb, NULL, NULL, NULL, NULL, NULL, NULL);
+        st = aim_4c_mol_ref_2e(ctx, d, &eng, 0.0, 0, &exact, &block, &mg, &mb, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
         aim_4c_bie_engine_free(&eng);
         if (st != AIM_OK) return st;
     }
@@ -3308,7 +3360,7 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors_work(
             if (eng.need_coul || eng.need_gaunt || eng.need_breit) {
                 reference_status = aim_4c_mol_ref_2e(
                     use_ctx, density, &eng, outer_tol, 1, &ref_vee_exact,
-                    &ref_vee_c, &ref_vee_g, &ref_vee_b, &hc, &xcc, &hg, &xcg, &hb, &xcb);
+                    &ref_vee_c, &ref_vee_g, &ref_vee_b, &hc, &xcc, &hg, &xcg, &hb, &xcb, NULL);
                 if (reference_status != AIM_OK && reference_status != AIM_ERR_CONVERGE) {
                     status = reference_status; aim_4c_bie_engine_free(&eng); free(basins); goto cleanup_ctx;
                 }
@@ -4215,7 +4267,7 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors_work(
     if (eng_need_coul || eng_need_gaunt || eng_need_breit) {
         reference_status = aim_4c_mol_ref_2e(use_ctx, density, &eng, outer_pop_tol, 1,
                                      &ref_vee_exact, &ref_vee_c, &ref_vee_g, &ref_vee_b,
-                                     NULL, NULL, NULL, NULL, NULL, NULL);
+                                     NULL, NULL, NULL, NULL, NULL, NULL, NULL);
         if (reference_status != AIM_OK && reference_status != AIM_ERR_CONVERGE) {
             status = reference_status;
             aim_4c_bie_engine_free(&eng);
@@ -4232,7 +4284,7 @@ AIM_INTERNAL int32_t aim_wfx_4c_bie_basin_errors_work(
         int32_t ex = 1;
         double mc = 0.0, mg = 0.0, mb = 0.0;
         int32_t ms = aim_4c_mol_ref_2e(use_ctx, density, me, outer_pop_tol, 1, &ex, &mc, &mg, &mb,
-                                       NULL, NULL, NULL, NULL, NULL, NULL);
+                                       NULL, NULL, NULL, NULL, NULL, NULL, NULL);
         if (ms != AIM_OK && ms != AIM_ERR_CONVERGE) {
             nplan.status = -1;
             (void)snprintf(nplan.reason, sizeof(nplan.reason), "masked_reference_failed");

@@ -794,7 +794,10 @@ typedef struct aim_4c_bie_options {
  * nuclear repulsion. Select exactly one of AIM_4C_BIE_COULOMB (DC),
  * AIM_4C_BIE_GAUNT (DC plus Gaunt), or AIM_4C_BIE_BREIT (DC plus full Breit).
  * The selected state must supply both spinor components and a pair density.
- * AIM_ERR_UNSUPPORTED means an analytic contraction is unavailable. */
+ * AIM_ERR_UNSUPPORTED means an analytic contraction is unavailable. When the contraction is
+ * refused for its size (primitive-pair quartets or the dense primitive pair-density matrix)
+ * aim_last_error_detail() names the limit that was exceeded; the reference is never replaced
+ * by quadrature and the result, when returned, is the exact analytic contraction. */
 AIM_API int32_t aim_4c_mol_ref_energy(
     aim_ctx *ctx, const aim_wfx_4c_density *density, uint32_t operator_flag, double *energy_out);
 
