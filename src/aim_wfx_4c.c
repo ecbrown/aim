@@ -333,6 +333,10 @@ static int aim_wfx_4c_rdm_header(const char *header, const char *close, int32_t 
 
 static int aim_wfx_4c_pair_kind_matches(const char *pair_kind, const char *density_kind)
 {
+    /* no pair block belongs to a coupled-cluster 1-RDM: its kind names UNRELAXED, but the pair of a CI or MCSCF state is
+     * not the pair of that density */
+    const int32_t density = aim_wfx_density_kind_from_token(density_kind);
+    if (density == AIM_WFX_CC_LAMBDA_UNRELAXED || density == AIM_WFX_EOM_CC_UNRELAXED) return 0;
     const int unrelaxed = strstr(density_kind, "UNRELAXED") != NULL;
     const int relaxed = !unrelaxed && strstr(density_kind, "RELAXED") != NULL;
     const int pair_unrelaxed = strstr(pair_kind, "UNRELAXED") != NULL;
@@ -1912,11 +1916,7 @@ cleanup:
 
 static int aim_wfx_4c_kind(const char *kind)
 {
-    if (strcmp(kind, "CI_UNRELAXED") == 0) return AIM_WFX_CI_UNRELAXED;
-    if (strcmp(kind, "ZVEC_RELAXED") == 0) return AIM_WFX_ZVEC_RELAXED;
-    if (strcmp(kind, "DHF") == 0 || strcmp(kind, "SCF") == 0 ||
-        strcmp(kind, "PRIMARY_ORBITALS") == 0) return AIM_WFX_DEFAULT_ORBITALS;
-    return -1;
+    return (int)aim_wfx_density_kind_from_token(kind);
 }
 
 static int32_t aim_wfx_4c_catalog_link(
@@ -1924,7 +1924,7 @@ static int32_t aim_wfx_4c_catalog_link(
     int has_spinor_rdm, aim_rdm_wfx_link *one, aim_rdm_wfx_link *pair)
 {
     int has_ci_pair = 0;
-    int seen_default = 0, seen_ci = 0, seen_zvec = 0;
+    int seen_default = 0, seen_ci = 0, seen_zvec = 0, seen_cc = 0;
     int best_prio = 4;
 
     if (!selector) {
@@ -1963,9 +1963,15 @@ static int32_t aim_wfx_4c_catalog_link(
             } else if (kind == AIM_WFX_CI_UNRELAXED) {
                 if (seen_ci++) return AIM_ERR_PARSE;
                 prio = has_ci_pair ? 0 : 3;
+            } else if (kind == AIM_WFX_CC_LAMBDA_UNRELAXED || kind == AIM_WFX_EOM_CC_UNRELAXED) {
+                /* a coupled-cluster 1-RDM has no pair block; two of them in one state, or one beside a CI 1-RDM
+                 * of the same priority, name no density by themselves */
+                if (seen_cc++) return AIM_ERR_PARSE;
+                prio = 3;
             } else {
                 continue;
             }
+            if (prio == best_prio && one->wfx_ordinal) return AIM_ERR_PARSE;
             if (prio < best_prio) {
                 best_prio = prio;
                 *one = link;

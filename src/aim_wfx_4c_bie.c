@@ -2777,10 +2777,7 @@ static int aim_4c_native_dcb_state_matches(const aim_wfx_4c_density *d,
 {
     if (!d || !m || !m->has_state_id || m->wfx_state != d->wfx_state ||
         strcmp(m->density_kind, d->density_kind) != 0) return 0;
-    const int metadata_kind = strcmp(m->density_kind, "CI_UNRELAXED") == 0 ? AIM_WFX_CI_UNRELAXED :
-                              strcmp(m->density_kind, "ZVEC_RELAXED") == 0 ? AIM_WFX_ZVEC_RELAXED :
-                              (strcmp(m->density_kind, "DHF") == 0 || strcmp(m->density_kind, "SCF") == 0 ||
-                               strcmp(m->density_kind, "PRIMARY_ORBITALS") == 0) ? AIM_WFX_DEFAULT_ORBITALS : -1;
+    const int metadata_kind = (int)aim_wfx_density_kind_from_token(m->density_kind);
     const aim_wfx_state_identity *id = &d->state_identity;
     if (!id->identity_record_present || !id->selected || !id->solved || !id->converged ||
         id->state_id != m->state_id || id->wfx_state != d->wfx_state || id->density_kind != metadata_kind ||

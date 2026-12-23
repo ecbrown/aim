@@ -553,6 +553,10 @@ static int mcp_parse_run_request(const char *args, mcp_run_request *r)
         r->state_selector.density_kind = AIM_WFX_CI_UNRELAXED;
     else if (strcmp(density_kind, "ZVEC_RELAXED") == 0)
         r->state_selector.density_kind = AIM_WFX_ZVEC_RELAXED;
+    else if (strcmp(density_kind, "CC_LAMBDA_UNRELAXED") == 0)
+        r->state_selector.density_kind = AIM_WFX_CC_LAMBDA_UNRELAXED;
+    else if (strcmp(density_kind, "EOM_CC_UNRELAXED") == 0)
+        r->state_selector.density_kind = AIM_WFX_EOM_CC_UNRELAXED;
     else return 0;
     if (r->has_reservation_id && strlen(r->reservation_id) != 64u) return 0;
     if (r->has_output_paths && !mcp_output_paths_valid(r->output_path, r->receipt_path)) return 0;
@@ -748,8 +752,8 @@ static int mcp_build_receipt(
     mcp_json_raw(&b, ",\"wfx_state\":");
     mcp_json_i32(&b, state->wfx_state);
     mcp_json_raw(&b, ",\"density_kind\":");
-    mcp_json_quoted(&b, state->density_kind == AIM_WFX_DEFAULT_ORBITALS ? "PRIMARY_ORBITALS" :
-                       state->density_kind == AIM_WFX_CI_UNRELAXED ? "CI_UNRELAXED" : "ZVEC_RELAXED");
+    mcp_json_quoted(&b, aim_wfx_density_kind_token(state->density_kind) ? aim_wfx_density_kind_token(state->density_kind)
+                                                                         : "PRIMARY_ORBITALS");
     mcp_json_raw(&b, ",\"producer\":");
     if (state->producer[0]) mcp_json_quoted(&b, state->producer); else mcp_json_raw(&b, "null");
     mcp_json_raw(&b, ",\"method\":");

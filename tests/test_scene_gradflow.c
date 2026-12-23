@@ -264,9 +264,65 @@ static int water_case(void)
     return 0;
 }
 
+/* The presentation fan (scene.flow_directions, scene.flow_rings = 0): around the oxygen of water, the in-plane lines
+ * leave at the multiples of pi/36 from the certified C2 axis, so the rays at 0, 30, 45, 60 and 90 degrees from that
+ * axis exist exactly. Water has no ring critical point, so every in-plane line is a fan line; the O-H directions
+ * are drawn by the bond paths, not by gradient lines. */
+static int fan_case(void)
+{
+    const double z[3] = {8.0, 1.0, 1.0};
+    const double xyz[9] = {0.0, 0.0, 0.2217, 0.0, 1.4309, -0.8867, 0.0, -1.4309, -0.8867};
+    const double pi = 3.14159265358979323846;
+    aim_ctx *ctx = new_context();
+    double energy = 0.0;
+    aim_wfn *wfn = ctx ? aim_wfn_from_geometry(ctx, 3, z, xyz, 0, 1, &energy) : NULL;
+    CHECK(ctx && wfn, "fan: native density construction");
+    CHECK(aim_ctx_set_param_i64(ctx, "scene.flow_rings", 0) == AIM_OK &&
+          aim_ctx_set_param_i64(ctx, "scene.flow_directions", 72) == AIM_OK, "fan: set the fan parameters");
+    aim_scene scene;
+    memset(&scene, 0, sizeof(scene));
+    CHECK(aim_scene_build(ctx, wfn, "Water fan", AIM_SCENE_INCLUDE_GRADFLOW, &scene) == AIM_OK, "fan: scene build");
+    /* The C2 axis of this geometry is z; the molecular plane is yz, so the in-plane angle is atan2(y, z). */
+    int32_t n_o = 0, n_off_fan = 0, hit[5] = {0, 0, 0, 0, 0};
+    const double wanted[5] = {0.0, pi / 6.0, pi / 4.0, pi / 3.0, pi / 2.0};
+    const double step = 2.0 * pi / 72.0;
+    for (int32_t i = 0; i < scene.n_lines; ++i) {
+        const aim_scene_polyline *line = &scene.lines[i];
+        if (line->kind != AIM_SCENE_LINE_GRAD_FLOW || line->n_pts < 2) continue;
+        const double *p0 = scene.line_pts_xyz + 3 * (size_t)line->pt_offset;
+        const double d[3] = {p0[0] - xyz[0], p0[1] - xyz[1], p0[2] - xyz[2]};
+        const double r = hypot(hypot(d[0], d[1]), d[2]);
+        if (!(r < 0.6) || fabs(d[0]) > 1e-9 * fmax(1.0, r)) continue; /* in-plane lines that start at the oxygen */
+        ++n_o;
+        double ang = atan2(d[1], d[2]);
+        double off = fmod(ang, step);
+        if (off < 0.0) off += step;
+        /* The stored polyline starts one integration step out from the exact seed, so allow 2e-4 rad. */
+        if (off > 2e-4 && step - off > 2e-4) {
+            /* Water has no ring critical point, so no line may leave the fan. */
+            CHECK(0, "fan: a line leaves the oxygen at %.6f rad, off the pi/36 fan", ang);
+            ++n_off_fan;
+        }
+        for (int k = 0; k < 5; ++k) {
+            double dk = fabs(fabs(ang) - wanted[k]);
+            if (dk < 2e-4) hit[k] = 1;
+        }
+    }
+    CHECK(n_o >= 72, "fan: %d in-plane lines leave the oxygen, expected at least 72", (int)n_o);
+    for (int k = 0; k < 5; ++k)
+        CHECK(hit[k], "fan: no ray at %.0f degrees from the C2 axis", wanted[k] * 180.0 / pi);
+    printf("fan: %d in-plane lines at the oxygen, rays at 0/30/45/60/90 degrees from C2, %d off-fan lines\n",
+           (int)n_o, (int)n_off_fan);
+    aim_scene_free(&scene);
+    aim_wfn_destroy(wfn);
+    aim_ctx_destroy(ctx);
+    return 0;
+}
+
 int main(void)
 {
     if (bent_hydride_svg_orientation_case(8.0) || bent_hydride_svg_orientation_case(16.0)) return 1;
     if (o2_case()) return 1;
+    if (fan_case()) return 1;
     return water_case();
 }

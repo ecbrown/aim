@@ -565,8 +565,8 @@ static int32_t aim_scene_add_contours(aim_ctx *ctx, aim_scene *sc, const aim_wfn
 }
 
 enum {
-    AIM_SCENE_FLOW_AZIMUTH = 12,
-    AIM_SCENE_FLOW_N_DIRECTIONS = 3 * AIM_SCENE_FLOW_AZIMUTH + 2,
+    AIM_SCENE_FLOW_RING_AZIMUTH = 12, /* the optional out-of-plane rings (scene.flow_rings) */
+    AIM_SCENE_FLOW_MAX_FEATURES = 64, /* exact rays at in-plane bond and ring critical points, per attractor */
     AIM_SCENE_FLOW_MAX_POINTS = 256
 };
 
@@ -1035,7 +1035,47 @@ static int aim_scene_flow_seed_exists(const aim_scene_flow_seed *seeds, int32_t 
     return 0;
 }
 
+/* The phase of the presentation fan of an attractor: its zero direction in the plane (u, v) of the scene. It is the
+ * bisector of the directions to the nearest bond critical points in the plane (all those within a relative 1e-6 of the
+ * least distance), so it depends on the density alone and not on whether the run uses the symmetry of the molecule.
+ * The set of nearest bond critical points is mapped onto itself by every operation that fixes the attractor, so the
+ * bisector lies on every in-plane mirror line of the site: the fan starts on the symmetry element (the two-fold axis
+ * of the oxygen in water, the diagonal of a corner of a square). When the bisector vanishes (bonds in balanced
+ * directions) the fan starts on the first of them; when no bond lies in the plane it starts on u. */
+static double aim_scene_flow_phase(const double center[3], const double u[3], const double v[3],
+                                   const aim_cp *cps, int32_t n_cps)
+{
+    double best = INFINITY;
+    for (int32_t i = 0; i < n_cps; ++i) {
+        if (cps[i].type != AIM_CP_BOND) continue;
+        double d[3];
+        for (int k = 0; k < 3; ++k) d[k] = cps[i].xyz[k] - center[k];
+        const double du = d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
+        const double dv = d[0] * v[0] + d[1] * v[1] + d[2] * v[2];
+        const double r = hypot(du, dv);
+        if (r > 1e-6 && r < best) best = r;
+    }
+    if (!isfinite(best)) return 0.0;
+    double su = 0.0, sv = 0.0, first = 0.0;
+    int have_first = 0;
+    for (int32_t i = 0; i < n_cps; ++i) {
+        if (cps[i].type != AIM_CP_BOND) continue;
+        double d[3];
+        for (int k = 0; k < 3; ++k) d[k] = cps[i].xyz[k] - center[k];
+        const double du = d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
+        const double dv = d[0] * v[0] + d[1] * v[1] + d[2] * v[2];
+        const double r = hypot(du, dv);
+        if (!(r > 1e-6) || r > best * (1.0 + 1e-6)) continue;
+        su += du / r;
+        sv += dv / r;
+        if (!have_first) { first = atan2(dv, du); have_first = 1; }
+    }
+    if (hypot(su, sv) > 1e-6) return atan2(sv, su);
+    return first;
+}
+
 static int32_t aim_scene_add_gradflow(aim_scene *sc, const aim_wfn *wfn,
+                                      int32_t n_fan, int32_t rings,
                                       const aim_cp *cps, int32_t n_cps,
                                       const aim_sym_group *state_grp, int have_state_sym,
                                       const aim_sym_group *seed_grp, int have_seed_sym)
@@ -1155,16 +1195,18 @@ static int32_t aim_scene_add_gradflow(aim_scene *sc, const aim_wfn *wfn,
     }
     for (int k = 0; k < 3; ++k) normal[k] /= nrm;
     const double pi = 3.14159265358979323846;
-    const double elevations[3] = {-0.78539816339744830962, 0.0, 0.78539816339744830962};
+    /* The presentation fan: n_fan lines at equal angles in the plane of the scene around every attractor, as in the
+     * classical gradient-path figures; scene.flow_rings adds the out-of-plane rings at +-45 degrees and the poles. */
+    const int32_t n_directions = n_fan + AIM_SCENE_FLOW_MAX_FEATURES + (rings ? 2 * AIM_SCENE_FLOW_RING_AZIMUTH + 2 : 0);
     size_t source_reps = 0;
     for (int32_t i = 0; i < n_sources; ++i) if (sources[i].rep == i) ++source_reps;
     const size_t max_ops = (size_t)n_seed_ops;
-    if (source_reps > SIZE_MAX / AIM_SCENE_FLOW_N_DIRECTIONS ||
-        source_reps * AIM_SCENE_FLOW_N_DIRECTIONS > SIZE_MAX / max_ops) {
+    if (n_fan < 1 || source_reps > SIZE_MAX / (size_t)n_directions ||
+        source_reps * (size_t)n_directions > SIZE_MAX / max_ops) {
         free(atom_cp); free(cp_owner); free(atom_cp_dist); free(sources);
         return AIM_ERR_RANGE;
     }
-    const size_t max_seeds = source_reps * AIM_SCENE_FLOW_N_DIRECTIONS * max_ops;
+    const size_t max_seeds = source_reps * (size_t)n_directions * max_ops;
     if (max_seeds > (size_t)INT32_MAX || max_seeds > SIZE_MAX / sizeof(aim_scene_flow_seed)) {
         free(atom_cp); free(cp_owner); free(atom_cp_dist); free(sources);
         return AIM_ERR_RANGE;
@@ -1179,11 +1221,63 @@ static int32_t aim_scene_add_gradflow(aim_scene *sc, const aim_wfn *wfn,
     for (int32_t si = 0; si < n_sources; ++si) {
         if (sources[si].rep != si) continue;
         const int32_t ng = sources[si].orbit_complete ? n_seed_ops : 1;
-        for (int32_t ie = 0; ie < 3; ++ie) {
-            const double elev = elevations[ie];
+        const double phase = aim_scene_flow_phase(sources[si].center, u, v, cps, n_cps);
+        /* The in-plane angles: the regular fan from the phase (n_fan a multiple of 24, so the multiples of pi/12 from
+         * the symmetry element -- 0, 30, 45, 60, 90 degrees -- are all rays), then an exact ray at every ring critical
+         * point of the plane that the fan does not already hit. A direction towards a bond critical point of the plane
+         * is the bond path itself, which the scene draws; a gradient line started on it ends on the saddle and any
+         * rounding sends it to one side or the other, so the fan leaves those directions to the bond path. */
+        double feature[AIM_SCENE_FLOW_MAX_FEATURES];
+        int32_t n_feature = 0;
+        double bond_dir[AIM_SCENE_FLOW_MAX_FEATURES];
+        int32_t n_bond_dir = 0;
+        for (int32_t c = 0; c < n_cps && n_bond_dir < AIM_SCENE_FLOW_MAX_FEATURES; ++c) {
+            if (cps[c].type != AIM_CP_BOND) continue;
+            double d[3];
+            for (int k = 0; k < 3; ++k) d[k] = cps[c].xyz[k] - sources[si].center[k];
+            const double du = d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
+            const double dv = d[0] * v[0] + d[1] * v[1] + d[2] * v[2];
+            const double dn = d[0] * normal[0] + d[1] * normal[1] + d[2] * normal[2];
+            const double r = hypot(du, dv);
+            if (!(r > 1e-6) || fabs(dn) > 1e-6 * fmax(1.0, r)) continue;
+            bond_dir[n_bond_dir++] = atan2(dv, du);
+        }
+        for (int32_t c = 0; c < n_cps && n_feature < AIM_SCENE_FLOW_MAX_FEATURES; ++c) {
+            if (cps[c].type != AIM_CP_RING) continue;
+            double d[3];
+            for (int k = 0; k < 3; ++k) d[k] = cps[c].xyz[k] - sources[si].center[k];
+            const double du = d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
+            const double dv = d[0] * v[0] + d[1] * v[1] + d[2] * v[2];
+            const double dn = d[0] * normal[0] + d[1] * normal[1] + d[2] * normal[2];
+            const double r = hypot(du, dv);
+            if (!(r > 1e-6) || fabs(dn) > 1e-6 * fmax(1.0, r)) continue; /* in the plane only */
+            const double ang = atan2(dv, du);
+            double off = fmod(ang - phase, 2.0 * pi / (double)n_fan);
+            if (off < 0.0) off += 2.0 * pi / (double)n_fan;
+            if (off < 1e-6 || 2.0 * pi / (double)n_fan - off < 1e-6) continue; /* already a fan ray */
+            int dup = 0;
+            for (int32_t f = 0; f < n_feature; ++f) {
+                double df = fabs(feature[f] - ang);
+                if (df > pi) df = 2.0 * pi - df;
+                if (df < 1e-6) { dup = 1; break; }
+            }
+            if (!dup) feature[n_feature++] = ang;
+        }
+        for (int32_t ie = 0; ie < (rings ? 3 : 1); ++ie) {
+            const double elev = ie == 0 ? 0.0 : (ie == 1 ? -0.78539816339744830962 : 0.78539816339744830962);
             const double ce = cos(elev), se = sin(elev);
-            for (int ir = 0; ir < AIM_SCENE_FLOW_AZIMUTH; ++ir) {
-                const double az = 2.0 * pi * (double)ir / (double)AIM_SCENE_FLOW_AZIMUTH;
+            const int32_t n_az = ie == 0 ? n_fan + n_feature : AIM_SCENE_FLOW_RING_AZIMUTH;
+            for (int ir = 0; ir < n_az; ++ir) {
+                const double az = ie == 0 && ir >= n_fan ? feature[ir - n_fan]
+                                : phase + 2.0 * pi * (double)ir / (double)(ie == 0 ? n_fan : n_az);
+                if (ie == 0) {
+                    int on_bond = 0;
+                    for (int32_t b = 0; b < n_bond_dir; ++b) {
+                        double db = fabs(remainder(az - bond_dir[b], 2.0 * pi));
+                        if (db < 1e-6) { on_bond = 1; break; }
+                    }
+                    if (on_bond) continue; /* the bond path */
+                }
                 const double ca = cos(az), sa = sin(az);
                 double direction[3];
                 for (int k = 0; k < 3; ++k) direction[k] = ce * (ca * u[k] + sa * v[k]) + se * normal[k];
@@ -1208,7 +1302,7 @@ static int32_t aim_scene_add_gradflow(aim_scene *sc, const aim_wfn *wfn,
                 }
             }
         }
-        for (int32_t pole = -1; pole <= 1; pole += 2) {
+        for (int32_t pole = -1; rings && pole <= 1; pole += 2) {
             double start[3];
             for (int k = 0; k < 3; ++k) start[k] = sources[si].center[k] + (double)pole * sources[si].radius * normal[k];
             for (int32_t g = 0; g < ng; ++g) {
@@ -1625,7 +1719,11 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
         }
         if (status != AIM_OK) goto finish_scene;
         const int have_flow_seed_sym = flow_seed_grp.n_ops > 1;
-        status = aim_scene_add_gradflow(out, eval_wfn, cps, n_cps,
+        /* a multiple of 24, so that every multiple of pi/12 from the fan's symmetry element is a ray */
+        const int32_t n_fan_req = (int32_t)aim_ctx_param_i64_or(ctx, "scene.flow_directions", 72);
+        const int32_t n_fan = ((n_fan_req + 23) / 24) * 24;
+        const int32_t flow_rings = (int32_t)aim_ctx_param_i64_or(ctx, "scene.flow_rings", 1);
+        status = aim_scene_add_gradflow(out, eval_wfn, n_fan, flow_rings, cps, n_cps,
                                         &sc_grp, have_sc_sym, &flow_seed_grp, have_flow_seed_sym);
         if (status != AIM_OK) goto finish_scene;
     }

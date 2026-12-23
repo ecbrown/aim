@@ -555,9 +555,9 @@ static int aim_wfx_has_exact_real_scalar_pair(const aim_wfn *wfn, int32_t n_prim
                                                const double *mo_prim, const double *mo_prim_im)
 {
     if (!wfn || !wfn->rdm_archive || wfn->wfx_is_spinor || wfn->pair_unavailable || wfn->no_exchange ||
-        wfn->xc_tier != AIM_XC_EXACT_2RDM || wfn->wfx_density_kind == AIM_WFX_ZVEC_RELAXED ||
+        wfn->xc_tier != AIM_XC_EXACT_2RDM || aim_wfx_density_kind_has_no_pair_density(wfn->wfx_density_kind) ||
         (wfn->wfx_identity.identity_record_present &&
-         wfn->wfx_identity.density_kind == AIM_WFX_ZVEC_RELAXED)) return 0;
+         aim_wfx_density_kind_has_no_pair_density(wfn->wfx_identity.density_kind))) return 0;
     const aim_rdm_archive *archive = wfn->rdm_archive;
     const char *orbital_basis_id = NULL;
     if (aim_rdm_archive_get_wfx_orbital_basis_id(archive, &orbital_basis_id) != AIM_OK || !orbital_basis_id)
@@ -797,9 +797,8 @@ static int32_t aim_wfx_write_rdm_archive(aim_wfx_output *out, const aim_wfn *wfn
 static int32_t aim_wfx_write_1rdm_provenance(aim_wfx_output *out, const aim_wfn *wfn)
 {
     if (wfn->wfx_state == 0 && wfn->wfx_density_kind == AIM_WFX_DEFAULT_ORBITALS) return AIM_OK;
-    if (wfn->wfx_state <= 0 || (wfn->wfx_density_kind != AIM_WFX_CI_UNRELAXED &&
-                                wfn->wfx_density_kind != AIM_WFX_ZVEC_RELAXED)) return AIM_ERR_ARG;
-    const char *kind = wfn->wfx_density_kind == AIM_WFX_CI_UNRELAXED ? "CI_UNRELAXED" : "ZVEC_RELAXED";
+    if (wfn->wfx_state <= 0 || !aim_wfx_density_kind_is_state_rdm(wfn->wfx_density_kind)) return AIM_ERR_ARG;
+    const char *kind = aim_wfx_density_kind_token(wfn->wfx_density_kind);
     aim_wfx_output_printf(out, "<AIM WFX 1-RDM Provenance>\n %d %s\n</AIM WFX 1-RDM Provenance>\n",
                           (int)wfn->wfx_state, kind);
     return out->status;

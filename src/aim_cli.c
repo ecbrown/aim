@@ -4479,6 +4479,26 @@ static int cli_verify_one(
             }
         }
     }
+    /* The convergence the host recorded for the selected state. A state the host did not converge is an input AIM
+     * can analyse but not qualify: the audit says so and stays partial (an input without a state record has no flag
+     * to report, and keeps the status it had). */
+    if (!sum.periodic && !sum.has_route && (wfn || d)) {
+        aim_wfx_state_identity identity;
+        memset(&identity, 0, sizeof(identity));
+        const int32_t identity_rc = wfn ? aim_wfn_get_wfx_state_identity(wfn, &identity)
+                                        : aim_wfx_4c_density_get_state_identity(d, &identity);
+        if (identity_rc == AIM_OK && identity.identity_record_present) {
+            printf(" state_converged=%d", identity.converged ? 1 : 0);
+            if (!identity.converged)
+                cli_note_unresolved(unresolved, sizeof(unresolved), "state_not_converged");
+            if (!identity.solved) {
+                printf(" state_solved=0");
+                cli_note_unresolved(unresolved, sizeof(unresolved), "state_not_solved");
+            }
+        } else {
+            printf(" state_converged=unavailable");
+        }
+    }
     double residual = sum.sum_N - electrons;
     double tol_n = (vctx && aim_ctx_param_is_set(vctx, aim_param_find("verify.audit_pop_tol")))
         ? cli_ctx_param_f64_or(vctx, "verify.audit_pop_tol", 2e-2)
@@ -7695,6 +7715,9 @@ static int cmd_scene(int argc, char **argv)
     aim_ctx *ctx = cli_ctx_create_with_bag(0, 0, &bag);
     cli_param_bag_free(&bag);
     if (!ctx) return 1;
+    /* A flat SVG figure shows the regular in-plane fan only, unless the rings are asked for. */
+    if (strcmp(fmt, "svg") == 0 && !aim_ctx_param_is_set(ctx, aim_param_find("scene.flow_rings")))
+        (void)aim_ctx_set_param_i64(ctx, "scene.flow_rings", 0);
     aim_wfn *wfn = NULL;
     aim_gaussian_df *gdf = NULL;
     const aim_wfn *eval_wfn = NULL;
@@ -7964,10 +7987,7 @@ static int mcp_json_i64(const char *value, int64_t *out)
 
 static const char *mcp_density_kind_name(int32_t density_kind)
 {
-    if (density_kind == AIM_WFX_DEFAULT_ORBITALS) return "PRIMARY_ORBITALS";
-    if (density_kind == AIM_WFX_CI_UNRELAXED) return "CI_UNRELAXED";
-    if (density_kind == AIM_WFX_ZVEC_RELAXED) return "ZVEC_RELAXED";
-    return NULL;
+    return aim_wfx_density_kind_token(density_kind);
 }
 
 static void mcp_state_tool_error(const char *id, const char *code, const char *message, int32_t status)
@@ -8229,6 +8249,10 @@ static int mcp_parse_state_selector(const char *args, char *path, size_t path_ca
         if (aim_json_string_equal(density_value, "PRIMARY_ORBITALS")) selector->density_kind = AIM_WFX_DEFAULT_ORBITALS;
         else if (aim_json_string_equal(density_value, "CI_UNRELAXED")) selector->density_kind = AIM_WFX_CI_UNRELAXED;
         else if (aim_json_string_equal(density_value, "ZVEC_RELAXED")) selector->density_kind = AIM_WFX_ZVEC_RELAXED;
+        else if (aim_json_string_equal(density_value, "CC_LAMBDA_UNRELAXED"))
+            selector->density_kind = AIM_WFX_CC_LAMBDA_UNRELAXED;
+        else if (aim_json_string_equal(density_value, "EOM_CC_UNRELAXED"))
+            selector->density_kind = AIM_WFX_EOM_CC_UNRELAXED;
         else return 0;
     }
     if (id_found == 1) {
@@ -8475,7 +8499,8 @@ static void mcp_list_tools(const char *id)
           "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},"
           "\"state_id\":{\"type\":\"integer\",\"minimum\":0},\"native_root\":{\"type\":\"integer\",\"minimum\":0},"
           "\"native_root_index_base\":{\"type\":\"integer\",\"enum\":[0,1]},\"symmetry\":{\"type\":\"string\",\"minLength\":1},"
-          "\"density_kind\":{\"type\":\"string\",\"enum\":[\"PRIMARY_ORBITALS\",\"CI_UNRELAXED\",\"ZVEC_RELAXED\"]}},"
+          "\"density_kind\":{\"type\":\"string\",\"enum\":[\"PRIMARY_ORBITALS\",\"CI_UNRELAXED\",\"ZVEC_RELAXED\","
+          "\"CC_LAMBDA_UNRELAXED\",\"EOM_CC_UNRELAXED\"]}},"
           "\"oneOf\":[{\"required\":[\"path\",\"state_id\"]},{\"required\":[\"path\",\"native_root\",\"native_root_index_base\",\"symmetry\"]}],\"additionalProperties\":false}},"
           "{\"name\":\"aim_reserve\",\"description\":\"Atomically reserve fresh paired AIM-H5 and receipt paths\","
           "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"out_aimh5\":{\"type\":\"string\"},\"receipt_json\":{\"type\":\"string\"}},"
@@ -8484,7 +8509,8 @@ static void mcp_list_tools(const char *id)
           "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"input_path\":{\"type\":\"string\"},"
           "\"state_id\":{\"type\":\"integer\",\"minimum\":0},\"native_root\":{\"type\":\"integer\",\"minimum\":0},"
           "\"native_root_index_base\":{\"type\":\"integer\",\"enum\":[0,1]},\"symmetry\":{\"type\":\"string\",\"minLength\":1},"
-          "\"density_kind\":{\"type\":\"string\",\"enum\":[\"PRIMARY_ORBITALS\",\"CI_UNRELAXED\"]},"
+          "\"density_kind\":{\"type\":\"string\",\"enum\":[\"PRIMARY_ORBITALS\",\"CI_UNRELAXED\","
+          "\"CC_LAMBDA_UNRELAXED\",\"EOM_CC_UNRELAXED\"]},"
           "\"out_aimh5\":{\"type\":\"string\"},\"receipt_json\":{\"type\":\"string\"},\"reservation_id\":{\"type\":\"string\"},"
           "\"bie\":{\"type\":\"string\",\"enum\":[\"off\",\"on\",\"auto\"]},"
           "\"integrals\":{\"type\":\"string\",\"enum\":[\"auto\",\"none\",\"one_electron\",\"one_electron_and_two_electron\"]},"

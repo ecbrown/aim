@@ -4,7 +4,7 @@ Eric C. Brown, Ph.D. (`ecbrown`).
 
 [GitHub 1.0.0 release page](https://github.com/ecbrown/aim/releases/tag/v1.0.0) · [GitLab 1.0.0 release page](https://gitlab.com/ecbrown/aim/-/releases/v1.0.0) · [Gitea 1.0.0 release page](https://git.ericcbrown.com/ecbrown/aim/releases/tag/v1.0.0) · [**All program qualification progress**](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html) · [Manual and program guides](https://ericcbrown.com/aim/) · [Interactive gallery](https://ericcbrown.com/aim/gallery/)
 
-**Background theory:** [QTAIM — foundational theory and derivations](https://ecbrown.github.io/QTAIM/) introduces the selector postulate, field-variational regional partitioning, and the Dirac–Maxwell foundations of AIM.
+**Background theory:** [QTAIM — foundational theory and derivations](https://ecbrown.github.io/QTAIM/) introduces the selector postulate, field-variational regional partitioning, and the Dirac–Maxwell foundations of AIM. Its [relativistic multicomponent selector page](https://ecbrown.github.io/QTAIM/flagship-h2p-hdp/) adds the adopted field Γ_MC^rel, the square of the four selector fields, and a comparison of basin interaction energies with MC-IQA.
 
 [Analyze a WFX or WFN file in your browser](https://ericcbrown.com/aim/playground.html) to see its molecular graph and atomic basin properties and save an AIM-augmented WFX.
 

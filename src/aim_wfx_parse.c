@@ -697,7 +697,7 @@ AIM_INTERNAL aim_wfn *aim_finalize_raw_prim_wfn(
     }
     wfn->ao_term_off[n_prims] = n_prims;
 
-    /* If an explicit non-diagonal 1-RDM (<State Specific 1-RDMs> ZVEC_RELAXED / CI_UNRELAXED) was supplied,
+    /* If an explicit non-diagonal 1-RDM (<State Specific 1-RDMs> ZVEC_RELAXED / CI_UNRELAXED / coupled cluster) was supplied,
      * diagonalize it via aim_dsyev to obtain exact natural orbitals & occupations! */
     if (rdm1_mo_override) {
         double *ev = (double *)calloc((size_t)n_mo, sizeof(double));
@@ -1925,6 +1925,19 @@ static int aim_wfx_is_spin_free(const char *buf)
     return strcmp(h, "LEVY-LEBLOND") == 0 || strcmp(h, "LEVY_LEBLOND") == 0 || strcmp(h, "SF-X2C") == 0;
 }
 
+/* The preference of an ordinary load among the state-specific 1-RDM blocks of a file: the response density first, then
+ * the CI expectation value, then a coupled-cluster density. A kind that is none of them has none. */
+static int aim_wfx_kind_plain_priority(int32_t kind)
+{
+    switch (kind) {
+    case AIM_WFX_ZVEC_RELAXED: return 3;
+    case AIM_WFX_CI_UNRELAXED: return 2;
+    case AIM_WFX_CC_LAMBDA_UNRELAXED:
+    case AIM_WFX_EOM_CC_UNRELAXED: return 1;
+    default: return 0;
+    }
+}
+
 static int32_t aim_wfx_select_rdm(const char *section, int32_t want_state, int32_t want_kind,
                                     const char **data, int32_t *state, int32_t *kind)
 {
@@ -1964,14 +1977,17 @@ static int32_t aim_wfx_select_rdm(const char *section, int32_t want_state, int32
 
         size_t len = (size_t)(word_end - word);
         int32_t found_kind = 0;
-        if (len == sizeof("CI_UNRELAXED") - 1 && memcmp(word, "CI_UNRELAXED", len) == 0) {
-            found_kind = AIM_WFX_CI_UNRELAXED;
-        } else if (len == sizeof("ZVEC_RELAXED") - 1 && memcmp(word, "ZVEC_RELAXED", len) == 0) {
-            found_kind = AIM_WFX_ZVEC_RELAXED;
+        if (len < 64u) {
+            char token[64];
+            memcpy(token, word, len);
+            token[len] = '\0';
+            found_kind = aim_wfx_density_kind_from_token(token);
+            if (!aim_wfx_density_kind_is_state_rdm(found_kind)) found_kind = 0;
         }
         if (want_state && !found_kind) return AIM_ERR_PARSE;
 
-        if (want_state ? ordinal == want_state && found_kind == want_kind : found_kind > *kind) {
+        if (want_state ? ordinal == want_state && found_kind == want_kind
+                       : aim_wfx_kind_plain_priority(found_kind) > aim_wfx_kind_plain_priority(*kind)) {
             if (want_state && *data) return AIM_ERR_PARSE;
             *data = line + 1;
             *state = (int32_t)ordinal;
@@ -2034,12 +2050,15 @@ static int32_t aim_wfx_parse_1rdm_provenance(const char *buf, int *present_out,
     while (p < end && !isspace((unsigned char)*p)) ++p;
     size_t kind_len = (size_t)(p - kind_begin);
     int32_t kind = AIM_WFX_DEFAULT_ORBITALS;
-    if (kind_len == sizeof("CI_UNRELAXED") - 1u &&
-        memcmp(kind_begin, "CI_UNRELAXED", kind_len) == 0) kind = AIM_WFX_CI_UNRELAXED;
-    else if (kind_len == sizeof("ZVEC_RELAXED") - 1u &&
-             memcmp(kind_begin, "ZVEC_RELAXED", kind_len) == 0) kind = AIM_WFX_ZVEC_RELAXED;
-    else {
-        aim_error_detail_set("<AIM WFX 1-RDM Provenance>: density kind must be CI_UNRELAXED or ZVEC_RELAXED");
+    if (kind_len < 64u) {
+        char token[64];
+        memcpy(token, kind_begin, kind_len);
+        token[kind_len] = '\0';
+        kind = aim_wfx_density_kind_from_token(token);
+    }
+    if (!aim_wfx_density_kind_is_state_rdm(kind)) {
+        aim_error_detail_set("<AIM WFX 1-RDM Provenance>: density kind must be CI_UNRELAXED, ZVEC_RELAXED, "
+                             "CC_LAMBDA_UNRELAXED or EOM_CC_UNRELAXED");
         return AIM_ERR_PARSE;
     }
     while (p < end && isspace((unsigned char)*p)) ++p;
@@ -3058,13 +3077,47 @@ static int aim_wfx_identity_copy_text(char *destination, size_t capacity, const 
     return 1;
 }
 
-static int aim_wfx_kind_from_token(const char *token)
+const char *aim_wfx_density_kind_token(int32_t density_kind)
 {
+    switch (density_kind) {
+    case AIM_WFX_DEFAULT_ORBITALS: return "PRIMARY_ORBITALS";
+    case AIM_WFX_CI_UNRELAXED: return "CI_UNRELAXED";
+    case AIM_WFX_ZVEC_RELAXED: return "ZVEC_RELAXED";
+    case AIM_WFX_CC_LAMBDA_UNRELAXED: return "CC_LAMBDA_UNRELAXED";
+    case AIM_WFX_EOM_CC_UNRELAXED: return "EOM_CC_UNRELAXED";
+    default: return NULL;
+    }
+}
+
+int32_t aim_wfx_density_kind_from_token(const char *token)
+{
+    if (!token) return -1;
     if (strcmp(token, "PRIMARY_ORBITALS") == 0 ||
         strcmp(token, "DHF") == 0 || strcmp(token, "SCF") == 0) return AIM_WFX_DEFAULT_ORBITALS;
     if (strcmp(token, "CI_UNRELAXED") == 0) return AIM_WFX_CI_UNRELAXED;
     if (strcmp(token, "ZVEC_RELAXED") == 0) return AIM_WFX_ZVEC_RELAXED;
-    return 0;
+    if (strcmp(token, "CC_LAMBDA_UNRELAXED") == 0) return AIM_WFX_CC_LAMBDA_UNRELAXED;
+    if (strcmp(token, "EOM_CC_UNRELAXED") == 0) return AIM_WFX_EOM_CC_UNRELAXED;
+    return -1;
+}
+
+int32_t aim_wfx_density_kind_is_state_rdm(int32_t density_kind)
+{
+    return density_kind == AIM_WFX_CI_UNRELAXED || density_kind == AIM_WFX_ZVEC_RELAXED ||
+           density_kind == AIM_WFX_CC_LAMBDA_UNRELAXED || density_kind == AIM_WFX_EOM_CC_UNRELAXED;
+}
+
+int32_t aim_wfx_density_kind_has_no_pair_density(int32_t density_kind)
+{
+    return density_kind == AIM_WFX_ZVEC_RELAXED || density_kind == AIM_WFX_CC_LAMBDA_UNRELAXED ||
+           density_kind == AIM_WFX_EOM_CC_UNRELAXED;
+}
+
+/* The kind of a token as the loaders have always read it: 0 (the primary orbitals) for text that is none. */
+static int aim_wfx_kind_from_token(const char *token)
+{
+    const int32_t kind = aim_wfx_density_kind_from_token(token);
+    return kind < 0 ? 0 : (int)kind;
 }
 
 static int aim_wfx_symmetric_rdm(const double *rdm, int32_t n_mo);
@@ -3224,7 +3277,7 @@ static int32_t aim_wfx_archive_selected_1rdm(const char *buf, int32_t wfx_state,
                                              int32_t n_mo, double **values_out)
 {
     if (!buf || wfx_state <= 0 || n_mo <= 0 || !values_out ||
-        (density_kind != AIM_WFX_CI_UNRELAXED && density_kind != AIM_WFX_ZVEC_RELAXED)) return AIM_ERR_ARG;
+        !aim_wfx_density_kind_is_state_rdm(density_kind)) return AIM_ERR_ARG;
     *values_out = NULL;
     aim_rdm_archive *archive = NULL;
     int32_t status = aim_wfx_parse_rdm_archive(buf, &archive);
@@ -3235,7 +3288,7 @@ static int32_t aim_wfx_archive_selected_1rdm(const char *buf, int32_t wfx_state,
     size_t basis_count = 0u;
     if (status == AIM_OK) status = aim_wfx_archive_mo_basis_count(archive, orbital_basis_id, &basis_count);
     if (status == AIM_OK && basis_count != (size_t)n_mo) status = AIM_ERR_UNSUPPORTED;
-    const char *wanted_kind = density_kind == AIM_WFX_CI_UNRELAXED ? "CI_UNRELAXED" : "ZVEC_RELAXED";
+    const char *wanted_kind = aim_wfx_density_kind_token(density_kind);
     int64_t record_id = -1, state_id = -1;
     size_t matches = 0u;
     for (size_t i = 0u; status == AIM_OK && i < aim_rdm_archive_wfx_link_count(archive); ++i) {
@@ -3719,9 +3772,9 @@ static int aim_wfx_apply_exact_real_scalar_pair_archive(aim_wfn *wfn, const char
     static const char source_order[] = "chemist_spin_summed_spatial_pqrs.v1";
     static const uint64_t source_axis_permutation[4] = {0u, 2u, 1u, 3u};
     if (!wfn || !buf || !wfn->rdm_archive || wfn->wfx_is_spinor || wfn->n_no <= 0 || !wfn->no_C ||
-        wfn->wfx_density_kind == AIM_WFX_ZVEC_RELAXED ||
+        aim_wfx_density_kind_has_no_pair_density(wfn->wfx_density_kind) ||
         (wfn->wfx_identity.identity_record_present &&
-         wfn->wfx_identity.density_kind == AIM_WFX_ZVEC_RELAXED) ||
+         aim_wfx_density_kind_has_no_pair_density(wfn->wfx_identity.density_kind)) ||
         strstr(buf, "<AIM Pair Density Unavailable>")) return 0;
     if (wfn->mo_C_im) {
         if (wfn->nao <= 0 || (size_t)wfn->n_no > SIZE_MAX / (size_t)wfn->nao) return 0;
@@ -4490,7 +4543,7 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
                     if (strcmp(link.storage, "PRIMARY_ORBITALS") == 0) ++primary_count;
                     else if (strcmp(link.storage, "RDM_BLOCK") == 0) {
                         int kind = aim_wfx_kind_from_token(link.density_kind);
-                        if (kind == AIM_WFX_CI_UNRELAXED || kind == AIM_WFX_ZVEC_RELAXED) {
+                        if (aim_wfx_density_kind_is_state_rdm(kind)) {
                             selected_ordinal = link.wfx_ordinal;
                             selected_kind = kind;
                             ++rdm1_count;
@@ -4758,9 +4811,9 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
             }
         }
         /* Active pair data belong to the expectation density and the same WFX state. */
-        int pair_unavailable = (density_kind == AIM_WFX_ZVEC_RELAXED) ||
+        int pair_unavailable = aim_wfx_density_kind_has_no_pair_density(density_kind) ||
             (wfn->wfx_identity.identity_record_present &&
-             wfn->wfx_identity.density_kind == AIM_WFX_ZVEC_RELAXED);
+             aim_wfx_density_kind_has_no_pair_density(wfn->wfx_identity.density_kind));
         if (!pair_unavailable && strstr(buf, "<Active 2-RDMs>") && (!spinor || spin_free)) {
             pair_unavailable = !aim_wfx_apply_active_2rdm(
                 wfn, buf, mo_C_orig, rdm_override, wfx_state);
@@ -4960,7 +5013,7 @@ AIM_INTERNAL aim_wfn *aim_wfx_load_wfn_buffer_internal(
 aim_wfn *aim_wfn_load_wfx_state(const char *path, int32_t wfx_state, int32_t density_kind,
                                    int32_t *status_out)
 {
-    if (wfx_state <= 0 || (density_kind != AIM_WFX_CI_UNRELAXED && density_kind != AIM_WFX_ZVEC_RELAXED)) {
+    if (wfx_state <= 0 || !aim_wfx_density_kind_is_state_rdm(density_kind)) {
         if (status_out) *status_out = AIM_ERR_ARG;
         return NULL;
     }
@@ -4971,7 +5024,7 @@ AIM_INTERNAL int aim_wfx_state_selector_valid(const aim_wfx_state_selector *sele
 {
     if (!selector ||
         (selector->density_kind != AIM_WFX_DEFAULT_ORBITALS &&
-         selector->density_kind != AIM_WFX_CI_UNRELAXED && selector->density_kind != AIM_WFX_ZVEC_RELAXED)) return 0;
+         !aim_wfx_density_kind_is_state_rdm(selector->density_kind))) return 0;
     if (selector->mode == AIM_WFX_SELECT_STATE_ID) return selector->state_id >= 0;
     return selector->mode == AIM_WFX_SELECT_NATIVE_ROOT && selector->native_root >= 0 &&
            (selector->native_root_index_base == 0 || selector->native_root_index_base == 1) &&
@@ -5033,8 +5086,7 @@ aim_wfn *aim_wfn_load_wfx_state_identity(
     size_t matches = 0u;
     int64_t selected_state_id = -1;
     int32_t selected_ordinal = 0;
-    const char *wanted_kind = selector->density_kind == AIM_WFX_DEFAULT_ORBITALS ? "PRIMARY_ORBITALS" :
-                              selector->density_kind == AIM_WFX_CI_UNRELAXED ? "CI_UNRELAXED" : "ZVEC_RELAXED";
+    const char *wanted_kind = aim_wfx_density_kind_token(selector->density_kind);
     if (status == AIM_OK && catalog == NULL) status = AIM_ERR_UNSUPPORTED;
     for (size_t i = 0u; status == AIM_OK && i < aim_rdm_archive_state_count(catalog); ++i) {
         aim_rdm_state candidate;

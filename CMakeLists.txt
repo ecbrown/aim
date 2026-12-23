@@ -1742,6 +1742,9 @@ set_tests_properties(c_4c_adaptive_regional_d3h_internal PROPERTIES
 aim_add_c_test_pair(c_nuclear_model nuclear_model LOCK nuclear_model_scratch)
 aim_add_c_test_pair(c_external_charges external_charges LOCK external_charges_scratch)
 # the audit test also drives the CLI (aim run, aim verify --audit) in its modular build
+# The coupled-cluster density kinds (CONVENTIONS.md 4.9) through both loaders, the rewrite and the AIM-H5 conversion;
+# the audit of the converged flag is c_cc_density_kinds_cli.
+aim_add_c_test_pair(c_cc_density_kinds cc_density_kinds LOCK cc_density_kinds_scratch)
 aim_add_c_test_pair(c_native_terms_audit native_terms_audit LOCK native_terms_audit_scratch)
 target_compile_definitions(test_native_terms_audit_c PRIVATE AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
 add_dependencies(test_native_terms_audit_c aim_cli)
@@ -2817,6 +2820,15 @@ if(AIM_HDF5_FOUND)
   aim_apply_c_flags(test_ks_partition_cli_c FALSE)
   add_test(NAME c_ks_partition_cli COMMAND test_ks_partition_cli_c)
   add_dependencies(test_ks_partition_cli_c aim_cli)
+  add_executable(test_cc_density_kinds_cli_c tests/test_cc_density_kinds_cli.c)
+  target_link_libraries(test_cc_density_kinds_cli_c PRIVATE aim)
+  target_compile_definitions(test_cc_density_kinds_cli_c PRIVATE
+    AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+    AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>" AIM_CLI_NAME="${AIM_CLI_NAME}")
+  aim_apply_c_flags(test_cc_density_kinds_cli_c FALSE)
+  add_test(NAME c_cc_density_kinds_cli COMMAND test_cc_density_kinds_cli_c)
+  add_dependencies(test_cc_density_kinds_cli_c aim_cli)
 endif()
 
 # 9. Optional external integral providers (never linked into libaim; see cmake/aim_integral_providers.cmake)
@@ -3293,7 +3305,7 @@ list(APPEND AIM_SLOW_TESTS c_vxc_pair c_spin_coupling_abx c_basin_flow_source
 # reference 0.18/0.17 s. The automatic H4 shared-owner diagnostic completed in
 # under five minutes. The held fixtures and naturally asymmetric NNA require
 # dedicated slow runs; refresh the latter's measured cost after qualification.
-list(APPEND AIM_SLOW_TESTS c_ks_partition_cli c_ks_partition_b3lyp_water c_ks_partition_lsda_water c_ks_partition_pbe0_water
+list(APPEND AIM_SLOW_TESTS c_cc_density_kinds_cli c_ks_partition_cli c_ks_partition_b3lyp_water c_ks_partition_lsda_water c_ks_partition_pbe0_water
      c_ks_partition_ublyp_atom c_ks_partition_ublyp_oh c_ks_partition_ub3lyp_oh
      c_bie_partition_held c_bie_partition_water c_bie_partition_h4
      c_bie_partition_asymmetric_nna)
@@ -3328,7 +3340,7 @@ list(APPEND _aim_worker_tests c_hehp_tail_diagnostic c_h2p_lchem c_loader_4c_li2
      c_4c_adaptive_project c_4c_h2o_dcb_bie_auto c_4c_cumulant_field c_4c_cumulant_regional_internal
      c_basin_flow_cancellation c_basin_population_tolerance c_params_subsystems c_verify_scratch
      c_sym_cli c_sym_orbital c_sym_pairs c_sym_spinor)
-set(_aim_cli_two_processor_tests c_basins_k3_cli c_basins_refusal_cli c_bie_partition_cli c_ks_partition_cli c_cli_contract c_cli_defaults
+set(_aim_cli_two_processor_tests c_basins_k3_cli c_basins_refusal_cli c_bie_partition_cli c_ks_partition_cli c_cc_density_kinds_cli c_cli_contract c_cli_defaults
     c_native_terms_audit c_one_electron_pair c_x2c_operator_audit)
 set_tests_properties(c_observables_aromaticity c_observables_aromaticity_hosted PROPERTIES TIMEOUT 43200)
 set_tests_properties(c_keith_bader_oviedo_corpus c_keith_bader_oviedo_corpus_hosted PROPERTIES TIMEOUT 21600)

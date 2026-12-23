@@ -67,7 +67,7 @@ AIM_API int32_t aim_wfn_set_basis_shells(aim_wfn *wfn, const aim_wfn_basis_shell
  *   prim_exponents     : [n_prims] Gaussian exponents alpha_p
  *   mo_occ             : [n_mo] spin-summed orbital/channel occupations
  *   mo_prim_coeffs     : [n_mo * n_prims] row-major unnormalized primitive coefficients
- *   rdm1_mo_optional   : nullable [n_mo * n_mo] non-diagonal 1-RDM (e.g. ZVEC_RELAXED / CI_UNRELAXED)
+ *   rdm1_mo_optional   : nullable [n_mo * n_mo] non-diagonal 1-RDM (e.g. ZVEC_RELAXED / CI_UNRELAXED / CC_LAMBDA_UNRELAXED)
  *   check_unit_mos     : 1 checks scalar MO orthonormality and allows construction of a determinant exchange
  *                        cumulant when the occupation and overlap checks pass. Use 1 only for a host-certified
  *                        determinant; orthonormal KS orbitals and natural orbitals alone do not determine its pair
@@ -548,7 +548,7 @@ AIM_API int32_t aim_wfn_get_spin_1rdm(
  * counts and <Active 2-RDMs> do not determine the pair density (see aim_wfn_set_rhf_exchange_cumulant); an
  * <Active 2-RDMs> section with values missing, non-finite or inconsistent is such a case.
  * A <2RDM Block> is used only with the unrelaxed (CI_UNRELAXED) 1-RDM of the same state ordinal. When the selected
- * 1-RDM is ZVEC_RELAXED (a plain load prefers it), or the ordinals differ, the file's pair density is not used: the
+ * 1-RDM is ZVEC_RELAXED (a plain load prefers it) or a coupled-cluster kind, or the ordinals differ, the file's pair density is not used: the
  * load succeeds, the handle is AIM_XC_UNAVAILABLE (aim_wfn_xc_info), and BIE requests return
  * AIM_ERR_UNSUPPORTED, while the density, its derivatives and the basins stay available.
  * Incomplete one-particle data are refused with AIM_ERR_PARSE: a block with too few or too many or non-finite
@@ -570,11 +570,33 @@ AIM_API aim_wfn *aim_wfn_load_file(
 
 AIM_API aim_wfn *aim_wfn_load_wfx(const char *wfx_path, int32_t *status_out);
 
+/* The density kinds of a state-specific one-particle density (CONVENTIONS.md 4.9, "Density kinds"). The tokens are
+ * PRIMARY_ORBITALS (the file's primary orbital payload; SCF and DHF name the same selection),
+ * CI_UNRELAXED (expectation value of a variational wavefunction, no orbital response),
+ * ZVEC_RELAXED (response density with orbital relaxation),
+ * CC_LAMBDA_UNRELAXED (a coupled-cluster ground state from its Lambda and T amplitudes, no orbital response) and
+ * EOM_CC_UNRELAXED (an EOM-CC state from its left and right vectors, no orbital response).
+ * The two coupled-cluster kinds store the Hermitian part of a density that is not Hermitian and need not be
+ * N-representable: its natural occupations may leave [0, 1] (spin orbitals) or [0, 2] (spatial orbitals), and AIM keeps
+ * them as stored. No pair density follows from them: it is unavailable unless the producer states a pair of its own. */
 typedef enum {
     AIM_WFX_DEFAULT_ORBITALS = 0,
     AIM_WFX_CI_UNRELAXED = 1,
-    AIM_WFX_ZVEC_RELAXED = 2
+    AIM_WFX_ZVEC_RELAXED = 2,
+    AIM_WFX_CC_LAMBDA_UNRELAXED = 3,
+    AIM_WFX_EOM_CC_UNRELAXED = 4
 } aim_wfx_density_kind;
+
+/* The token of a density kind in WFX and AIM-H5 files (exact, case-sensitive; PRIMARY_ORBITALS for
+ * AIM_WFX_DEFAULT_ORBITALS), NULL for a value that is no kind. */
+AIM_API const char *aim_wfx_density_kind_token(int32_t density_kind);
+/* The kind a token names, -1 for any other text. PRIMARY_ORBITALS, SCF and DHF name AIM_WFX_DEFAULT_ORBITALS. */
+AIM_API int32_t aim_wfx_density_kind_from_token(const char *token);
+/* 1 for a kind that names a state-specific 1-RDM block (every kind but AIM_WFX_DEFAULT_ORBITALS), 0 otherwise. */
+AIM_API int32_t aim_wfx_density_kind_is_state_rdm(int32_t density_kind);
+/* 1 when no pair density follows from a 1-RDM of this kind: a response density (ZVEC_RELAXED) and the
+ * coupled-cluster kinds. 0 for the others. */
+AIM_API int32_t aim_wfx_density_kind_has_no_pair_density(int32_t density_kind);
 
 typedef enum {
     AIM_WFX_SELECT_STATE_ID = 1,
@@ -637,7 +659,8 @@ typedef struct aim_wfx_state_identity {
  * wfx_state is the positive file-local ordinal in the RDM block header. Solver root and symmetry belong to
  * the producer's state metadata. AIM_ERR_UNSUPPORTED means the requested state/kind is absent or the file
  * representation is unsupported. AIM_ERR_PARSE means the records are malformed or the selection is duplicated.
- * The ordinary loader continues to prefer the first ZVEC_RELAXED block, followed by the first CI_UNRELAXED block. */
+ * The ordinary loader continues to prefer the first ZVEC_RELAXED block, followed by the first CI_UNRELAXED block and
+ * then the first coupled-cluster block (CC_LAMBDA_UNRELAXED or EOM_CC_UNRELAXED, whichever comes first). */
 AIM_API aim_wfn *aim_wfn_load_wfx_state(const char *path, int32_t wfx_state, int32_t density_kind,
                                              int32_t *status_out);
 
