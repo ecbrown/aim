@@ -9838,6 +9838,34 @@ static int32_t aim_h5_run_project_selected_core_impl(
                  (double)AIM_XC_HERM_MODE_BUDGET_BYTES / 1e9);
         aim_report_progress(use_ctx, "bie", 0.0, 0, 1, why);
     }
+    /* London (GIAO) orbitals carry the phase exp(-(i/2) (B x (R_mu - O)) . r) of their centre. The evaluators of the
+     * density, its derivatives and the energy terms here do not apply it, so with a nonzero field every observable
+     * would be wrong at first order in B (a GIAO water at the field of the ChronusQ tests lacks 0.079 electron). Such a
+     * state is refused before its topology, with its own reason, until the phase is implemented. */
+    if (wfn && eval_wfn == wfn && wfn->em_london_giao &&
+        (wfn->ext_bfield[0] != 0.0 || wfn->ext_bfield[1] != 0.0 || wfn->ext_bfield[2] != 0.0)) {
+        const double london_cutoff = (opt.density_cutoff > 0.0) ? opt.density_cutoff : 1e-12;
+        const double london_tolerance = (opt.population_tolerance > 0.0) ? opt.population_tolerance : 1e-4;
+        char why[256];
+        (void)snprintf(why, sizeof(why), "London (GIAO) orbitals in a magnetic field (B = %.6g, %.6g, %.6g au): the "
+                       "phase factors of the orbitals are not applied by the evaluators, so no observable is reported",
+                       wfn->ext_bfield[0], wfn->ext_bfield[1], wfn->ext_bfield[2]);
+        int32_t refuse_rc = aim_h5_refuse_partition(use_ctx, h5_path, "london_orbitals_unsupported", why, &t0, &opt,
+                                                    eff_df_mode, london_cutoff, london_tolerance);
+        if (refuse_rc == AIM_OK) {
+            refuse_rc = aim_h5_write_bie_status(h5_path, compute_bie != AIM_H5_BIE_OFF ? "unsupported" : "not_requested",
+                                                compute_bie != AIM_H5_BIE_OFF ? "london_orbitals_unsupported" : "bie_disabled");
+        }
+        free(cps); free(atoms); free(errs); free(energy_error_estimates);
+        aim_h5_1c_bie_components_free(&bie_components);
+        if (own_ctx) aim_ctx_destroy(own_ctx);
+        aim_gaussian_df_destroy(gdf);
+        aim_wfn_destroy(wfn);
+        if (n_atoms_out) *n_atoms_out = 0;
+        if (n_cps_out) *n_cps_out = 0;
+        aim_error_detail_set("London (GIAO) orbitals in a magnetic field are not supported");
+        return refuse_rc != AIM_OK ? refuse_rc : AIM_ERR_UNSUPPORTED;
+    }
     aim_report_progress(use_ctx, "topology", 0.0, 0, 1, "starting critical-point search");
     aim_cp_search_report cp_rep;
     memset(&cp_rep, 0, sizeof(cp_rep));
