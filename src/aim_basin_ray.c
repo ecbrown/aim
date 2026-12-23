@@ -378,7 +378,42 @@ AIM_INTERNAL int32_t aim_eval_logdensity_ext(
         scratch[3u * (size_t)nao + (size_t)mu] = a3;
     }
     double rho = 0.0, gx = 0.0, gy = 0.0, gz = 0.0;
-    if (orbital_offsets) {
+    if (aim_wfn_london_active(wfn)) {
+        /* London orbitals: the shifted Gaussian factors in scratch get their phases (the shift is one constant factor of
+         * every function, which the derivative rule d(g exp(i k.r)) = (dg + i k g) exp(i k.r) leaves alone), and the
+         * orbitals psi_s = sum C chi are complex: rho_s = sum n |psi_s|^2, grad rho_s = 2 sum n Re(psi_s* grad psi_s). */
+        const size_t un = (size_t)nao;
+        double cstack[2u * 4u * 128u];
+        double *cbuf = cstack;
+        if (un > 128u) cbuf = (double *)malloc(2u * 4u * un * sizeof(double));
+        if (!cbuf || aim_london_apply_jets(wfn, x, 1, scratch, cbuf, cbuf + 4u * un) != AIM_OK) {
+            if (cbuf && cbuf != cstack) free(cbuf);
+            *ln_rho = NAN;
+            g[0] = g[1] = g[2] = NAN;
+            return 0;
+        }
+        const double *a_re = cbuf, *a_im = cbuf + 4u * un;
+        enum { AIM_BASIN_LONDON_BATCH = 32 };
+        double vr[AIM_BASIN_LONDON_BATCH], vi[AIM_BASIN_LONDON_BATCH];
+        double gr[3 * AIM_BASIN_LONDON_BATCH], gi[3 * AIM_BASIN_LONDON_BATCH];
+        for (int32_t first = 0; first < wfn->n_no; first += AIM_BASIN_LONDON_BATCH) {
+            int32_t count = wfn->n_no - first;
+            if (count > AIM_BASIN_LONDON_BATCH) count = AIM_BASIN_LONDON_BATCH;
+            const double *cr = wfn->no_C + (size_t)first * un;
+            const double *ci = wfn->mo_C_im ? wfn->mo_C_im + (size_t)first * un : NULL;
+            aim_london_contract_mo_batch(count, nao, 1, cr, ci, a_re, a_im, vr, vi);
+            aim_london_contract_mo_batch(count, nao, 3, cr, ci, a_re + un, a_im + un, gr, gi);
+            for (int32_t i = 0; i < count; ++i) {
+                const double occ = wfn->no_occ[first + i];
+                if (occ == 0.0) continue;
+                rho += occ * (vr[i] * vr[i] + vi[i] * vi[i]);
+                gx += 2.0 * occ * (vr[i] * gr[3 * i] + vi[i] * gi[3 * i]);
+                gy += 2.0 * occ * (vr[i] * gr[3 * i + 1] + vi[i] * gi[3 * i + 1]);
+                gz += 2.0 * occ * (vr[i] * gr[3 * i + 2] + vi[i] * gi[3 * i + 2]);
+            }
+        }
+        if (cbuf != cstack) free(cbuf);
+    } else if (orbital_offsets) {
         for (int32_t i = 0; i < wfn->n_no; ++i) {
             double occ = wfn->no_occ[i];
             if (occ == 0.0) continue;
@@ -670,7 +705,7 @@ static void aim_wfn_field_detect_ecp_core(aim_wfn_field *u)
 static void aim_wfn_field_pack_orbitals(aim_wfn_field *u)
 {
     const aim_wfn *wfn = u->wfn;
-    if (wfn->mo_C_im) return;
+    if (wfn->mo_C_im || aim_wfn_london_active(wfn)) return;
     size_t total = (size_t)wfn->n_no * (size_t)wfn->nao, count = 0;
     for (size_t k = 0; k < total; ++k) count += wfn->no_C[k] != 0.0;
     if (count > total / 2) return;

@@ -427,7 +427,7 @@ static int32_t aim_mc_validate_ea_2rdm(
     if (!mc || !sp || !gamma_ea || n_e_orb <= 0 || n_sp_orb <= 0) return AIM_ERR_ARG;
     const aim_wfn *ew = mc->e_wfn;
     if (mc->rdm_norm != AIM_MC_NORM_PARTICLE_COUNTING || !ew || mc->e_has_source ||
-        ew->mo_C_im || ew->n_no <= 0 || ew->nao <= 0 || !ew->no_C || !ew->dm1_ao ||
+        ew->mo_C_im || aim_wfn_london_active(ew) || ew->n_no <= 0 || ew->nao <= 0 || !ew->no_C || !ew->dm1_ao ||
         sp->is_callback || sp->n_orb <= 0 || !sp->mo_C || !sp->gamma_prim ||
         n_e_orb != ew->n_no || n_sp_orb != sp->n_orb ||
         !aim_mc_integer_particle_count(mc->e_n_electrons) ||
@@ -1796,7 +1796,7 @@ int32_t aim_mc_state_eval_species_ea_pair_density(
     }
     const aim_mc_species *sp = &mc->species[quantum_species_idx];
     const aim_wfn *ew = mc->e_wfn;
-    if (!sp->has_ea_2rdm || !sp->gamma_ea || !ew || ew->mo_C_im || !ew->no_C || ew->nao <= 0 ||
+    if (!sp->has_ea_2rdm || !sp->gamma_ea || !ew || ew->mo_C_im || aim_wfn_london_active(ew) || !ew->no_C || ew->nao <= 0 ||
         sp->is_callback || sp->n_prims <= 0 || !sp->mo_C || ew->n_no <= 0 || sp->n_orb <= 0 ||
         ew->n_no != sp->ea_n_e_orb || sp->n_orb != sp->ea_n_sp_orb) {
         return AIM_ERR_UNSUPPORTED;
@@ -1860,7 +1860,7 @@ int32_t aim_mc_state_eval_species_ea_coulomb(
     const aim_mc_species *sp = &mc->species[quantum_species_idx];
     const aim_wfn *ew = mc->e_wfn;
     if (!sp->has_ea_2rdm || !sp->gamma_ea || !ew || sp->is_callback || sp->n_orb <= 0 || !sp->mo_C ||
-        ew->mo_C_im) return AIM_ERR_UNSUPPORTED;
+        ew->mo_C_im || aim_wfn_london_active(ew)) return AIM_ERR_UNSUPPORTED;
     int32_t rc = aim_mc_validate_ea_2rdm(mc, sp, sp->ea_n_e_orb, sp->ea_n_sp_orb, sp->gamma_ea);
     if (rc != AIM_OK) return rc;
     if (sp->charge == 0.0) {

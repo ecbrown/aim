@@ -670,6 +670,19 @@ struct aim_wfn {
  * Every quantity of a loaded state that contains c uses this and never AIM_C_AU directly (CONVENTIONS.md Section 3.2). */
 static inline double aim_wfn_c_au(const aim_wfn *w) { return (w && w->c_light > 0.0) ? w->c_light : AIM_C_AU; }
 
+/* London (GIAO) orbitals in a uniform magnetic field (aim_london.c, CONVENTIONS.md Section 4.12). The orbitals of a
+ * state that declares the London flag and a nonzero field carry the phase exp(i k_mu . r) of the centre R_mu of each
+ * basis function, k_mu = -(1/2) B x (R_mu - O), and the kinetic energy of the electron (charge -1) is that of the
+ * mechanical momentum -i grad + A(r), A(r) = (1/2) B x (r - O). O is the <Field Gauge Origin> that the state declares, the
+ * origin of the frame otherwise. */
+static inline int aim_wfn_london_active(const aim_wfn *w)
+{
+    return w && w->em_london_giao && (w->ext_bfield[0] != 0.0 || w->ext_bfield[1] != 0.0 || w->ext_bfield[2] != 0.0);
+}
+/* The reason that such a state gives for the basin interaction energies and the pair density that it does not have
+ * (at most 47 characters: pair_unavailable_reason). */
+#define AIM_LONDON_BIE_CODE "magnetic_field_energy_unsupported"
+
 /* Angular momentum bounds of a primitive, lx + ly + lz. The density code (Hermite expansion of aim_md_1d_gen,
  * the R^0_{tuv} tables and the fields built on them) holds pairs up to total 12, so a primitive that carries density
  * is limited to AIM_MAX_ANGULAR_MOMENTUM in total, not merely in each of lx, ly, lz. The integral engine goes to
@@ -2329,6 +2342,36 @@ AIM_INTERNAL struct aim_gasscf_ensemble_spec *aim_gasscf_ensemble_spec_clone_int
 AIM_INTERNAL void    aim_density_contract_mo_batch(
     int32_t n_mo, int32_t n_ao, int32_t n_comp,
     const double *coeff, const double *ao, double *mo_jet);
+/* The basis functions as aim_eval_ao_jet gives them for a state without London phases, and for one with them the real
+ * Gaussian factors alone, which aim_london_apply_jets completes (aim_eval_ao_jet refuses such a state). */
+AIM_INTERNAL int32_t aim_eval_ao_jet_raw(const aim_wfn *wfn, const double *xyz, int32_t deriv_order, double *ao_out);
+/* London orbitals (aim_london.c). Support: AIM_OK where the state can be evaluated, AIM_ERR_UNSUPPORTED with the reason
+ * in why (nullable) where it cannot (an effective-core density, an explicit vector potential or a pulse, a basis
+ * function with terms on more than one centre). */
+AIM_INTERNAL int32_t aim_wfn_london_supported(const aim_wfn *wfn, char *why, size_t why_cap);
+/* The vector potential A(r) = (1/2) B x (r - O) of the field of the state, in the gauge of its phases. */
+AIM_INTERNAL void    aim_london_vector_potential(const aim_wfn *wfn, const double xyz[3], double a[3]);
+/* The real and imaginary parts of the basis functions and of their derivatives to order (the layout of aim_eval_ao_jet,
+ * [comp * nao + mu]) from the real Gaussian jets ao of aim_eval_ao_jet_raw: d^a (g exp(i k.r)) = exp(i k.r) sum_b
+ * C(a, b) (i k)^(a - b) d^b g. Orders above 2 allocate; AIM_ERR_NOMEM then, with the outputs unspecified. */
+AIM_INTERNAL int32_t aim_london_apply_jets(const aim_wfn *wfn, const double xyz[3], int32_t order, const double *ao,
+                                           double *ao_re, double *ao_im);
+/* The bounds ba and the estimates ea of the rounding error of each part of aim_london_apply_jets' output, from the real jets
+ * g and their bounds bv and estimates ev (aim_ao_jet_rounding): the Leibniz sum of the bounds, and the rounding of the
+ * sum, of the argument k.r of the phase and of its sine and cosine. */
+AIM_INTERNAL int32_t aim_london_jet_bounds(const aim_wfn *wfn, const double xyz[3], int32_t order, const double *g,
+                                           const double *bv, const double *ev, double *ba, double *ea);
+/* psi = (cr + i ci) (a_re + i a_im) for count <= 32 orbitals (the rows of cr and of ci, nullable) and n_comp <= 10
+ * consecutive components of the complex jets: out_re and out_im are [count * n_comp]. */
+AIM_INTERNAL void    aim_london_contract_mo_batch(int32_t count, int32_t nao, int32_t n_comp, const double *cr,
+                                                  const double *ci, const double *a_re, const double *a_im,
+                                                  double *out_re, double *out_im);
+/* The overlap <chi_mu|chi_nu> of the London basis functions, nao x nao row-major, real and imaginary parts (analytic). */
+AIM_INTERNAL int32_t aim_london_overlap(const aim_wfn *wfn, double *s_re, double *s_im);
+/* After a state has been given its field or has been loaded: the orbitals' overlap with the London metric replaces the
+ * field-free one (norm_n and the orthonormality error, which ortho_err_out, nullable, receives), and the pair density is
+ * withheld with its reason. Nothing for a state without London phases. */
+AIM_INTERNAL int32_t aim_wfn_london_refresh(aim_wfn *wfn, double *ortho_err_out);
 AIM_INTERNAL void    aim_eval_density_point_buf(
     const aim_wfn *wfn,
     const double *xyz,

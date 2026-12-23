@@ -1539,6 +1539,16 @@ int32_t aim_wfn_get_hamiltonian(
 int32_t aim_wfn_one_electron_operator_evaluated(const aim_wfn *wfn, char *reason_out, size_t reason_cap)
 {
     if (!wfn) return AIM_ERR_ARG;
+    /* in a magnetic field of London orbitals the kinetic term is that of the mechanical momentum and the Zeeman terms
+     * are added: not the nonrelativistic T + V_ne that the integral engine evaluates, which has no London phases */
+    if (aim_wfn_london_active(wfn)) {
+        if (reason_out && reason_cap > 0) {
+            (void)snprintf(reason_out, reason_cap, "host_one_electron_operator_magnetic_field_not_evaluated");
+        } else if (reason_out && reason_cap == 0) {
+            return AIM_ERR_ARG;
+        }
+        return 0;
+    }
     return aim_hamiltonian_one_electron_evaluated(wfn->hamiltonian, wfn->model, reason_out, reason_cap);
 }
 
@@ -4736,6 +4746,13 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
              * have been checked. Unsupported or mismatched archives remain available through the archive API and
              * do not replace an unavailable pair density with an orbital-exchange estimate. */
             if (!wfn->ks_defined) (void)aim_wfx_apply_exact_real_scalar_pair_archive(wfn, buf);
+        }
+        /* London orbitals (CONVENTIONS.md Section 4.12): the electron count and the orthonormality are those of the
+         * phased functions, and the pair density is withheld, whatever the declarations above made of it. */
+        if (fail == AIM_OK && aim_wfn_london_active(wfn)) {
+            double london_err = NAN;
+            fail = aim_wfn_london_refresh(wfn, &london_err);
+            if (fail == AIM_OK && ortho_err_out && isfinite(london_err)) *ortho_err_out = london_err;
         }
         if (fail == AIM_OK && meta_out) {
             aim_wfn_get_frame_meta(wfn, meta_out, NULL);

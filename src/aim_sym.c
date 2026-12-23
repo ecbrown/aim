@@ -1110,7 +1110,7 @@ static void sym_build_probe_stencil(
 static int sym_wfn_has_spin_channels(const aim_wfn *wfn)
 {
     if (!wfn) return 0;
-    if (wfn->has_spin_1rdm && wfn->dm_spin_ao) return 1;
+    if (wfn->has_spin_1rdm && wfn->dm_spin_ao && !aim_wfn_london_active(wfn)) return 1;
     if (wfn->no_spin && wfn->no_C && wfn->no_occ && wfn->n_no > 0) {
         for (int32_t i = 0; i < wfn->n_no; ++i) {
             if (wfn->no_spin[i] == AIM_SPIN_ALPHA || wfn->no_spin[i] == AIM_SPIN_BETA) return 1;
@@ -1152,6 +1152,41 @@ static double sym_eval_spin_point(const aim_wfn *wfn, const double *ao_val)
     return 0.0;
 }
 
+
+/* The spin density sum_i sgn_i n_i |psi_i|^2 of London orbitals at xyz: the orbitals are complex with the phased basis
+ * functions (aim_london_apply_jets), whatever their coefficients. NAN where it cannot be formed. */
+static double sym_eval_spin_point_london(const aim_wfn *wfn, const double xyz[3])
+{
+    const int32_t nao = wfn->nao;
+    const size_t un = (size_t)nao;
+    double *buf = (double *)malloc(3u * un * sizeof(double));
+    if (!buf) return NAN;
+    if (aim_eval_ao_jet_raw(wfn, xyz, 0, buf) != AIM_OK ||
+        aim_london_apply_jets(wfn, xyz, 0, buf, buf + un, buf + 2u * un) != AIM_OK) {
+        free(buf);
+        return NAN;
+    }
+    double sp = 0.0;
+    for (int32_t i = 0; i < wfn->n_no; ++i) {
+        const double sgn = (wfn->no_spin && wfn->no_spin[i] == AIM_SPIN_ALPHA) ? 1.0
+                         : ((wfn->no_spin && wfn->no_spin[i] == AIM_SPIN_BETA) ? -1.0 : 0.0);
+        if (sgn == 0.0 || wfn->no_occ[i] == 0.0) continue;
+        const double *cre = wfn->no_C + (size_t)i * un;
+        const double *cim = wfn->mo_C_im ? wfn->mo_C_im + (size_t)i * un : NULL;
+        double vr = 0.0, vi = 0.0;
+        for (int32_t mu = 0; mu < nao; ++mu) {
+            vr += cre[mu] * buf[un + (size_t)mu];
+            vi += cre[mu] * buf[2u * un + (size_t)mu];
+            if (cim) {
+                vr -= cim[mu] * buf[2u * un + (size_t)mu];
+                vi += cim[mu] * buf[un + (size_t)mu];
+            }
+        }
+        sp += sgn * wfn->no_occ[i] * (vr * vr + vi * vi);
+    }
+    free(buf);
+    return sp;
+}
 
 /* c1^T X_m c2 for cumulant mode m, stored densely or as a factorized orbital pair (NAN if neither). */
 static double sym_xc_mode_bilinear(const aim_wfn *wfn, int32_t m, const double *c1, const double *c2)
@@ -1246,7 +1281,9 @@ static int sym_verify_wfn_op(
     if (res->gross) return 0;
 
     const int32_t nao = wfn->nao;
-    int32_t n_pair_check = n_pts < 12 ? n_pts : 12;
+    /* London orbitals: the one-electron and pair densities are those of real Gaussians, and have no phases to test */
+    const int london = aim_wfn_london_active(wfn);
+    int32_t n_pair_check = london ? 0 : (n_pts < 12 ? n_pts : 12);
     for (int32_t q = 0; q < n_pts && !res->gross; ++q) {
         const double *x = pts + 3 * q;
         double d_in[3] = {x[0] - com[0], x[1] - com[1], x[2] - com[2]};
@@ -1278,7 +1315,7 @@ static int sym_verify_wfn_op(
         sym_resid_note(res, AIM_SYM_OBS_G, fabs(Gv - G_ref[q]), state_tol * 10.0 * (1.0 + fabs(G_ref[q])));
         sym_resid_note(res, AIM_SYM_OBS_K, fabs(Kv - K_ref[q]), state_tol * 10.0 * (1.0 + fabs(K_ref[q])));
 
-        if (wfn->mo_C_im && curr_ref) {
+        if ((wfn->mo_C_im || london) && curr_ref) {
             double r2, g2[3], j2[3] = {0}, divj2 = 0.0;
             if (aim_eval_wfn_current_point(wfn, wfn->em_time_au, xp, ao_scratch, &r2, g2, j2, &divj2) != AIM_OK) {
                 res->ratio = INFINITY; res->obs = AIM_SYM_OBS_CURRENT; res->gross = 1;
@@ -1291,7 +1328,10 @@ static int sym_verify_wfn_op(
         }
 
         const int check_spin = sym_wfn_has_spin_channels(wfn) && spin_ref != NULL;
-        if (check_spin || q < n_pair_check) {
+        if (london && check_spin) {
+            const double sp = sym_eval_spin_point_london(wfn, xp);
+            sym_resid_note(res, AIM_SYM_OBS_SPIN, fabs(sp - spin_ref[q]), state_tol * (1.0 + fabs(spin_ref[q])));
+        } else if (check_spin || q < n_pair_check) {
             if (aim_eval_ao_jet(wfn, xp, 0, ao_tmp) != AIM_OK) {
                 res->ratio = INFINITY; res->obs = AIM_SYM_OBS_RHO; res->gross = 1;
                 return 0;
@@ -1544,7 +1584,8 @@ AIM_INTERNAL int32_t aim_sym_certify_wfn(
 
     const int32_t nao = wfn->nao;
     const int have_spin = sym_wfn_has_spin_channels(wfn);
-    int32_t n_pair_check = n_pts < 12 ? n_pts : 12;
+    const int london = aim_wfn_london_active(wfn);
+    int32_t n_pair_check = london ? 0 : (n_pts < 12 ? n_pts : 12);
     size_t ao_sc_len = (size_t)(nao > 0 ? nao : 1) * 10u + 256u;
     double *ao_scratch = (double *)calloc(ao_sc_len, sizeof(double));
     double *rho_ref = (double *)calloc((size_t)n_pts, sizeof(double));
@@ -1553,17 +1594,18 @@ AIM_INTERNAL int32_t aim_sym_certify_wfn(
     double *G_ref = (double *)calloc((size_t)n_pts, sizeof(double));
     double *K_ref = (double *)calloc((size_t)n_pts, sizeof(double));
     double *spin_ref = have_spin ? (double *)calloc((size_t)n_pts, sizeof(double)) : NULL;
-    double *curr_ref = wfn->mo_C_im ? (double *)calloc((size_t)n_pts * 3u, sizeof(double)) : NULL;
-    double *ao_ref = (double *)calloc((size_t)n_pair_check * (size_t)(nao > 0 ? nao : 1), sizeof(double));
-    double *ao_rot = (double *)calloc((size_t)n_pair_check * (size_t)(nao > 0 ? nao : 1), sizeof(double));
+    double *curr_ref = (wfn->mo_C_im || london) ? (double *)calloc((size_t)n_pts * 3u, sizeof(double)) : NULL;
+    const size_t n_pair_alloc = (size_t)(n_pair_check > 0 ? n_pair_check : 1);
+    double *ao_ref = (double *)calloc(n_pair_alloc * (size_t)(nao > 0 ? nao : 1), sizeof(double));
+    double *ao_rot = (double *)calloc(n_pair_alloc * (size_t)(nao > 0 ? nao : 1), sizeof(double));
     double *ao_tmp = (double *)calloc((size_t)(nao > 0 ? nao : 1), sizeof(double));
-    double *rho1_pair_ref = (double *)calloc((size_t)n_pair_check, sizeof(double));
-    double *xc_pair_ref = (wfn->n_xc_modes > 0) ? (double *)calloc((size_t)n_pair_check, sizeof(double)) : NULL;
+    double *rho1_pair_ref = (double *)calloc(n_pair_alloc, sizeof(double));
+    double *xc_pair_ref = (wfn->n_xc_modes > 0) ? (double *)calloc(n_pair_alloc, sizeof(double)) : NULL;
 
     if (!ao_scratch || !rho_ref || !grad_ref || !hess_ref || !G_ref || !K_ref ||
         !ao_ref || !ao_rot || !ao_tmp || !rho1_pair_ref ||
         (have_spin && !spin_ref) ||
-        (wfn->mo_C_im && !curr_ref) || (wfn->n_xc_modes > 0 && !xc_pair_ref)) {
+        ((wfn->mo_C_im || london) && !curr_ref) || (wfn->n_xc_modes > 0 && !xc_pair_ref)) {
         free(pts); free(ao_scratch); free(rho_ref); free(grad_ref); free(hess_ref);
         free(G_ref); free(K_ref); free(spin_ref); free(curr_ref); free(ao_ref);
         free(ao_rot); free(ao_tmp); free(rho1_pair_ref); free(xc_pair_ref);
@@ -1576,11 +1618,13 @@ AIM_INTERNAL int32_t aim_sym_certify_wfn(
         double lap = 0.0;
         aim_eval_density_point_buf(wfn, x, 2, ao_scratch,
                                    &rho_ref[q], grad_ref + 3 * q, hess_ref + 9 * q, &lap, &G_ref[q], &K_ref[q]);
-        if (wfn->mo_C_im && curr_ref) {
+        if ((wfn->mo_C_im || london) && curr_ref) {
             double r2, g2[3], divj2;
             (void)aim_eval_wfn_current_point(wfn, wfn->em_time_au, x, ao_scratch, &r2, g2, curr_ref + 3 * q, &divj2);
         }
-        if (have_spin || q < n_pair_check) {
+        if (london && have_spin && spin_ref) {
+            spin_ref[q] = sym_eval_spin_point_london(wfn, x);
+        } else if (have_spin || q < n_pair_check) {
             if (aim_eval_ao_jet(wfn, x, 0, ao_tmp) == AIM_OK) {
                 if (have_spin && spin_ref) spin_ref[q] = sym_eval_spin_point(wfn, ao_tmp);
                 if (q < n_pair_check) memcpy(ao_ref + (size_t)q * (size_t)nao, ao_tmp, (size_t)nao * sizeof(double));

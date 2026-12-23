@@ -646,6 +646,7 @@ AIM_INTERNAL int32_t aim_sym_orbital_create(const aim_wfn *wfn, aim_sym_orbital 
         return AIM_ERR_UNSUPPORTED;
     }
     if (wfn->mo_C_im) { sym_orb_why(why, why_cap, "complex orbitals"); return AIM_ERR_UNSUPPORTED; }
+    if (aim_wfn_london_active(wfn)) { sym_orb_why(why, why_cap, "complex orbitals"); return AIM_ERR_UNSUPPORTED; }
     if (wfn->n_edf > 0) { sym_orb_why(why, why_cap, "EDF core densities"); return AIM_ERR_UNSUPPORTED; }
     if (wfn->has_spin_1rdm) { sym_orb_why(why, why_cap, "a correlated spin density matrix"); return AIM_ERR_UNSUPPORTED; }
     if (wfn->n_xc_modes > 0 && !wfn->xc_is_det_exchange && wfn->nelec > 1.0 + 1e-6) {

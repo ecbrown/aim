@@ -229,7 +229,7 @@ static int32_t aim_ao_jet_higher(const aim_wfn *wfn, const double *xyz, int orde
     return AIM_OK;
 }
 
-int32_t aim_eval_ao_jet(const aim_wfn *wfn, const double *xyz, int32_t deriv_order, double *ao_out)
+AIM_INTERNAL int32_t aim_eval_ao_jet_raw(const aim_wfn *wfn, const double *xyz, int32_t deriv_order, double *ao_out)
 {
     if (!wfn || !xyz || !ao_out || deriv_order < 0 || deriv_order > AIM_AO_JET_MAX_ORDER) {
         return AIM_ERR_ARG;
@@ -265,6 +265,21 @@ int32_t aim_eval_ao_jet(const aim_wfn *wfn, const double *xyz, int32_t deriv_ord
     if (deriv_order > 2) rc = aim_ao_jet_higher(wfn, xyz, deriv_order, ao_out, gaussian_cache, deriv_order);
     if (cache_owned) free(gaussian_cache);
     return rc;
+}
+
+/* The basis functions of a state whose orbitals carry London phases are complex; the real Gaussian factors alone are
+ * not them, so no state of that kind is answered here (aim_eval_density_jet and aim_eval_density_batch apply the phases). */
+int32_t aim_eval_ao_jet(const aim_wfn *wfn, const double *xyz, int32_t deriv_order, double *ao_out)
+{
+    if (!wfn || !xyz || !ao_out || deriv_order < 0 || deriv_order > AIM_AO_JET_MAX_ORDER) {
+        return AIM_ERR_ARG;
+    }
+    if (aim_wfn_london_active(wfn)) {
+        aim_error_detail_set("London (GIAO) orbitals in a magnetic field: the basis functions are complex (aim_eval_density_batch "
+                             "and aim_eval_density_jet apply the phases)");
+        return AIM_ERR_UNSUPPORTED;
+    }
+    return aim_eval_ao_jet_raw(wfn, xyz, deriv_order, ao_out);
 }
 
 AIM_INTERNAL void aim_density_contract_mo_batch(int32_t n_mo, int32_t n_ao, int32_t n_comp,
@@ -391,6 +406,94 @@ AIM_INTERNAL void aim_density_contract_mo_batch(int32_t n_mo, int32_t n_ao, int3
     }
 }
 
+/* The molecular-orbital part of aim_eval_density_point_buf for London orbitals. The orbitals psi_i = sum_mu C_mu,i chi_mu
+ * are complex, with chi_mu = g_mu exp(i k_mu . r) (aim_london_apply_jets); rho = sum n |psi|^2 and its derivatives
+ * follow, and the kinetic energy densities are those of the mechanical momentum pi = -i grad + A of the electron,
+ * A(r) = (1/2) B x (r - O):
+ *   G = (1/2) sum n |pi psi|^2 = (1/2) sum n |(grad + i A) psi|^2,
+ *   K = -(1/2) sum n Re[psi* (grad + i A)^2 psi],  (grad + i A)^2 psi = lap psi + 2 i A . grad psi - |A|^2 psi (div A = 0),
+ * so that K - G = -lap rho / 4 holds as it does without a field, and both are independent of O (a change of O multiplies
+ * every basis function by one phase and A by its gradient). The outputs rho, g[3], h[6] (xx, xy, xz, yy, yz, zz), gk and
+ * kk are accumulated from zero; a failure to allocate gives NaN in every one of them. */
+static void aim_eval_density_point_london(
+    const aim_wfn *wfn, const double *xyz, int32_t ao_order, int32_t n_no_act, int need_hess, int need_gkin,
+    int need_kkin, double *ao_scratch, double *rho_out, double g_out[3], double h_out[6], double *gk_out, double *kk_out)
+{
+    const int32_t nao = wfn->nao;
+    const size_t un = (size_t)nao;
+    const size_t nc = (ao_order == 0) ? 1u : ((ao_order == 1) ? 4u : 10u);
+    double cstack[2u * 10u * 128u];
+    double *cbuf = cstack;
+    if (un > 128u) cbuf = (double *)malloc(2u * nc * un * sizeof(double));
+    int ok = cbuf != NULL;
+    double *ao_re = cbuf, *ao_im = cbuf ? cbuf + nc * un : NULL;
+    if (ok) ok = aim_eval_ao_jet_raw(wfn, xyz, ao_order, ao_scratch) == AIM_OK;
+    if (ok) ok = aim_london_apply_jets(wfn, xyz, ao_order, ao_scratch, ao_re, ao_im) == AIM_OK;
+    if (!ok) {
+        *rho_out = NAN;
+        for (int q = 0; q < 3; ++q) g_out[q] = NAN;
+        for (int q = 0; q < 6; ++q) h_out[q] = NAN;
+        *gk_out = NAN;
+        *kk_out = NAN;
+        if (cbuf && cbuf != cstack) free(cbuf);
+        return;
+    }
+    double a[3];
+    aim_london_vector_potential(wfn, xyz, a);
+    const double a2 = a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
+    enum { AIM_LONDON_MO_BATCH = 32 };
+    double vr[AIM_LONDON_MO_BATCH], vi[AIM_LONDON_MO_BATCH];
+    double gr[3 * AIM_LONDON_MO_BATCH], gi[3 * AIM_LONDON_MO_BATCH];
+    double hr[6 * AIM_LONDON_MO_BATCH], hi[6 * AIM_LONDON_MO_BATCH];
+    double rho = 0.0, g[3] = {0.0, 0.0, 0.0}, h[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0}, gk = 0.0, kk = 0.0;
+    for (int32_t first = 0; first < n_no_act; first += AIM_LONDON_MO_BATCH) {
+        int32_t count = n_no_act - first;
+        if (count > AIM_LONDON_MO_BATCH) count = AIM_LONDON_MO_BATCH;
+        const double *cr = wfn->no_C + (size_t)first * un;
+        const double *ci = wfn->mo_C_im ? wfn->mo_C_im + (size_t)first * un : NULL;
+        aim_london_contract_mo_batch(count, nao, 1, cr, ci, ao_re, ao_im, vr, vi);
+        if (ao_order >= 1) aim_london_contract_mo_batch(count, nao, 3, cr, ci, ao_re + un, ao_im + un, gr, gi);
+        if (ao_order >= 2) aim_london_contract_mo_batch(count, nao, 6, cr, ci, ao_re + 4u * un, ao_im + 4u * un, hr, hi);
+        for (int32_t i = 0; i < count; ++i) {
+            const double occ = wfn->no_occ[first + i];
+            if (occ == 0.0) continue;
+            const double pr = vr[i], pi = vi[i];
+            rho += occ * (pr * pr + pi * pi);
+            if (ao_order < 1) continue;
+            const double *gri = gr + 3 * i, *gii = gi + 3 * i;
+            for (int q = 0; q < 3; ++q) g[q] += 2.0 * occ * (pr * gri[q] + pi * gii[q]);
+            if (need_gkin) {
+                for (int q = 0; q < 3; ++q) {
+                    const double dr = gri[q] - a[q] * pi, di = gii[q] + a[q] * pr;
+                    gk += 0.5 * occ * (dr * dr + di * di);
+                }
+            }
+            if (ao_order < 2) continue;
+            const double *hri = hr + 6 * i, *hii = hi + 6 * i;
+            if (need_hess) {
+                static const int ia[6] = {0, 0, 0, 1, 1, 2};
+                static const int ib[6] = {0, 1, 2, 1, 2, 2};
+                for (int m = 0; m < 6; ++m) {
+                    const int p0 = ia[m], p1 = ib[m];
+                    h[m] += 2.0 * occ * (gri[p0] * gri[p1] + gii[p0] * gii[p1] + pr * hri[m] + pi * hii[m]);
+                }
+            }
+            if (need_kkin) {
+                const double lap_r = hri[0] + hri[3] + hri[5], lap_i = hii[0] + hii[3] + hii[5];
+                const double ag_r = a[0] * gri[0] + a[1] * gri[1] + a[2] * gri[2];
+                const double ag_i = a[0] * gii[0] + a[1] * gii[1] + a[2] * gii[2];
+                kk += -0.5 * occ * (pr * (lap_r - 2.0 * ag_i - a2 * pr) + pi * (lap_i + 2.0 * ag_r - a2 * pi));
+            }
+        }
+    }
+    if (cbuf != cstack) free(cbuf);
+    *rho_out = rho;
+    for (int q = 0; q < 3; ++q) g_out[q] = g[q];
+    for (int q = 0; q < 6; ++q) h_out[q] = h[q];
+    *gk_out = gk;
+    *kk_out = kk;
+}
+
 AIM_INTERNAL void aim_eval_density_point_buf(
     const aim_wfn *wfn,
     const double *xyz,
@@ -426,8 +529,15 @@ AIM_INTERNAL void aim_eval_density_point_buf(
     double rho = 0.0, gx = 0.0, gy = 0.0, gz = 0.0;
     double hxx = 0.0, hxy = 0.0, hxz = 0.0, hyy = 0.0, hyz = 0.0, hzz = 0.0;
     double g_kin = 0.0, k_kin = 0.0;
-    if (n_no_act > 0) {
-        (void)aim_eval_ao_jet(wfn, xyz, ao_order, ao_scratch);
+    const int london = n_no_act > 0 && aim_wfn_london_active(wfn);
+    if (london) {
+        double lg[3], lh[6];
+        aim_eval_density_point_london(wfn, xyz, ao_order, n_no_act, need_hess, need_gkin, need_kkin, ao_scratch,
+                                      &rho, lg, lh, &g_kin, &k_kin);
+        gx = lg[0]; gy = lg[1]; gz = lg[2];
+        hxx = lh[0]; hxy = lh[1]; hxz = lh[2]; hyy = lh[3]; hyz = lh[4]; hzz = lh[5];
+    } else if (n_no_act > 0) {
+        (void)aim_eval_ao_jet_raw(wfn, xyz, ao_order, ao_scratch);
         double *ao_lap = ao_scratch + 4u * (size_t)nao;
         if (need_second && !need_hess) {
             const double *ao_yy = ao_scratch + 7u * (size_t)nao;
@@ -682,6 +792,7 @@ int32_t aim_eval_density_batch(
         return AIM_ERR_ARG;
     }
     if (n_pts == 0) return AIM_OK;
+    if (aim_wfn_london_active(wfn) && aim_wfn_london_supported(wfn, NULL, 0) != AIM_OK) return AIM_ERR_UNSUPPORTED;
     unsigned char *failed = aim_batch_failed_new(n_pts);
     if (!failed) return AIM_ERR_NOMEM;
     aim_dens_job jb = {
@@ -811,9 +922,23 @@ static int32_t aim_density_jet_eval(const aim_wfn *wfn, const double *xyz, int o
     double *psi = R + nc, *del = R + 2 * nc, *eta = R + 3 * nc;
     double *binom = use_stack ? b_st : (dbuf + 4u * (size_t)nc);
 
-    int32_t rc = aim_eval_ao_jet(wfn, xyz, order, v);
+    /* London orbitals: the basis functions are complex (their real and imaginary parts, a_re and a_im, with the bounds ba
+     * and the estimates ea of the rounding error of each), so each orbital has a real and an imaginary part in place of
+     * its real and imaginary coefficients */
+    const int london = aim_wfn_london_active(wfn);
+    double *lbuf = london ? (double *)malloc(4u * m * sizeof(double)) : NULL;
+    if (london && !lbuf) {
+        free(ibuf);
+        free(dbuf);
+        return AIM_ERR_NOMEM;
+    }
+    double *a_re = lbuf, *a_im = lbuf ? lbuf + m : NULL, *ba = lbuf ? lbuf + 2u * m : NULL, *ea = lbuf ? lbuf + 3u * m : NULL;
+    int32_t rc = london ? aim_eval_ao_jet_raw(wfn, xyz, order, v) : aim_eval_ao_jet(wfn, xyz, order, v);
     if (rc == AIM_OK) rc = aim_ao_jet_rounding(wfn, xyz, order, bv, ev);
+    if (rc == AIM_OK && london) rc = aim_london_apply_jets(wfn, xyz, order, v, a_re, a_im);
+    if (rc == AIM_OK && london) rc = aim_london_jet_bounds(wfn, xyz, order, v, bv, ev, ba, ea);
     if (rc != AIM_OK) {
+        free(lbuf);
         free(ibuf);
         free(dbuf);
         return rc;
@@ -842,18 +967,40 @@ static int32_t aim_density_jet_eval(const aim_wfn *wfn, const double *xyz, int o
     for (int32_t i = 0; i < wfn->n_no; ++i) {
         double occ = wfn->no_occ[i];
         if (occ == 0.0) continue; /* as the density batch skips them: only an occupation of exactly zero */
-        for (int comp = 0; comp < (wfn->mo_C_im ? 2 : 1); ++comp) {
-            const double *ci = (comp == 0 ? wfn->no_C : wfn->mo_C_im) + (size_t)i * (size_t)nao;
+        for (int comp = 0; comp < ((london || wfn->mo_C_im) ? 2 : 1); ++comp) {
+            const double *ci = london ? NULL : (comp == 0 ? wfn->no_C : wfn->mo_C_im) + (size_t)i * (size_t)nao;
             /* the orbital's derivatives, and the errors of each from the basis functions and from the contraction */
             for (int k = 0; k < nc; ++k) {
                 double p = 0.0, rnd = 0.0, eb = 0.0, es = 0.0;
-                for (int32_t mu = 0; mu < nao; ++mu) {
-                    size_t j = (size_t)k * (size_t)nao + (size_t)mu;
-                    double t = ci[mu] * v[j];
-                    p += t;
-                    rnd += fabs(t) + fabs(p);
-                    eb += fabs(ci[mu]) * bv[j];
-                    es += fabs(ci[mu]) * ev[j];
+                if (london) {
+                    /* comp 0 the real part of psi, (Cr + i Ci)(A_re + i A_im): Cr A_re - Ci A_im; comp 1 the imaginary
+                     * part: Cr A_im + Ci A_re. Both parts carry the bound of a basis function's part. */
+                    const double *cr = wfn->no_C + (size_t)i * (size_t)nao;
+                    const double *cm = wfn->mo_C_im ? wfn->mo_C_im + (size_t)i * (size_t)nao : NULL;
+                    for (int32_t mu = 0; mu < nao; ++mu) {
+                        size_t j = (size_t)k * (size_t)nao + (size_t)mu;
+                        double t = cr[mu] * (comp == 0 ? a_re[j] : a_im[j]);
+                        p += t;
+                        rnd += fabs(t) + fabs(p);
+                        double cab = fabs(cr[mu]);
+                        if (cm) {
+                            t = (comp == 0 ? -cm[mu] * a_im[j] : cm[mu] * a_re[j]);
+                            p += t;
+                            rnd += fabs(t) + fabs(p);
+                            cab += fabs(cm[mu]);
+                        }
+                        eb += cab * ba[j];
+                        es += cab * ea[j];
+                    }
+                } else {
+                    for (int32_t mu = 0; mu < nao; ++mu) {
+                        size_t j = (size_t)k * (size_t)nao + (size_t)mu;
+                        double t = ci[mu] * v[j];
+                        p += t;
+                        rnd += fabs(t) + fabs(p);
+                        eb += fabs(ci[mu]) * bv[j];
+                        es += fabs(ci[mu]) * ev[j];
+                    }
                 }
                 psi[k] = p;
                 del[k] = eb + AIM_JET_UNIT_ROUNDOFF * rnd;
@@ -910,6 +1057,7 @@ static int32_t aim_density_jet_eval(const aim_wfn *wfn, const double *xyz, int o
     D[0] = rho;
     if (order >= 1) { D[1] = g[0]; D[2] = g[1]; D[3] = g[2]; }
     if (order >= 2) { D[4] = H[0]; D[5] = H[1]; D[6] = H[2]; D[7] = H[4]; D[8] = H[5]; D[9] = H[8]; }
+    free(lbuf);
     free(ibuf);
     free(dbuf);
     return AIM_OK;
@@ -984,6 +1132,7 @@ AIM_INTERNAL int32_t aim_eval_density_jet_with_len(const aim_wfn *wfn, const dou
         !aim_all_finite(xyz, 3) || !(jet_length_bohr > 0.0) || !isfinite(jet_length_bohr)) {
         return AIM_ERR_ARG;
     }
+    if (aim_wfn_london_active(wfn) && aim_wfn_london_supported(wfn, NULL, 0) != AIM_OK) return AIM_ERR_UNSUPPORTED;
     const int judge_order = (deriv_order <= AIM_AO_JET_STACK_ORDER)
         ? AIM_AO_JET_STACK_ORDER
         : ((deriv_order + 4 <= AIM_AO_JET_MAX_ORDER) ? (deriv_order + 4) : AIM_AO_JET_MAX_ORDER);
@@ -1198,6 +1347,57 @@ AIM_INTERNAL void aim_spline1d_eval(
     if (d2_out) *d2_out = 2.0 * q[2] + 6.0 * q[3] * h;
 }
 
+/* rho, grad rho, the paramagnetic probability current j_p = sum n Im(psi* grad psi) and its divergence
+ * sum n Im(psi* lap psi) of London orbitals (the phased basis functions of aim_london_apply_jets), at xyz. */
+static int aim_eval_current_point_london(const aim_wfn *wfn, const double xyz[3], double *ao_scratch, double *rho_out,
+                                         double g_out[3], double jp_out[3], double *div_jp_out)
+{
+    const int32_t nao = wfn->nao;
+    const size_t un = (size_t)nao;
+    double cstack[2u * 10u * 128u];
+    double *cbuf = cstack;
+    if (un > 128u) cbuf = (double *)malloc(2u * 10u * un * sizeof(double));
+    if (!cbuf) return AIM_ERR_NOMEM;
+    int32_t rc = aim_eval_ao_jet_raw(wfn, xyz, 2, ao_scratch);
+    if (rc == AIM_OK) rc = aim_london_apply_jets(wfn, xyz, 2, ao_scratch, cbuf, cbuf + 10u * un);
+    if (rc != AIM_OK) {
+        if (cbuf != cstack) free(cbuf);
+        return rc;
+    }
+    const double *a_re = cbuf, *a_im = cbuf + 10u * un;
+    enum { AIM_LONDON_CUR_BATCH = 32 };
+    double vr[AIM_LONDON_CUR_BATCH], vi[AIM_LONDON_CUR_BATCH];
+    double gr[3 * AIM_LONDON_CUR_BATCH], gi[3 * AIM_LONDON_CUR_BATCH];
+    double hr[6 * AIM_LONDON_CUR_BATCH], hi[6 * AIM_LONDON_CUR_BATCH];
+    double rho = 0.0, g[3] = {0.0, 0.0, 0.0}, jp[3] = {0.0, 0.0, 0.0}, div_jp = 0.0;
+    for (int32_t first = 0; first < wfn->n_no; first += AIM_LONDON_CUR_BATCH) {
+        int32_t count = wfn->n_no - first;
+        if (count > AIM_LONDON_CUR_BATCH) count = AIM_LONDON_CUR_BATCH;
+        const double *cr = wfn->no_C + (size_t)first * un;
+        const double *ci = wfn->mo_C_im ? wfn->mo_C_im + (size_t)first * un : NULL;
+        aim_london_contract_mo_batch(count, nao, 1, cr, ci, a_re, a_im, vr, vi);
+        aim_london_contract_mo_batch(count, nao, 3, cr, ci, a_re + un, a_im + un, gr, gi);
+        aim_london_contract_mo_batch(count, nao, 6, cr, ci, a_re + 4u * un, a_im + 4u * un, hr, hi);
+        for (int32_t i = 0; i < count; ++i) {
+            const double occ = wfn->no_occ[first + i];
+            if (occ == 0.0) continue;
+            rho += occ * (vr[i] * vr[i] + vi[i] * vi[i]);
+            for (int q = 0; q < 3; ++q) {
+                g[q] += 2.0 * occ * (vr[i] * gr[3 * i + q] + vi[i] * gi[3 * i + q]);
+                jp[q] += occ * (vr[i] * gi[3 * i + q] - vi[i] * gr[3 * i + q]);
+            }
+            const double lap_r = hr[6 * i] + hr[6 * i + 3] + hr[6 * i + 5];
+            const double lap_i = hi[6 * i] + hi[6 * i + 3] + hi[6 * i + 5];
+            div_jp += occ * (vr[i] * lap_i - vi[i] * lap_r);
+        }
+    }
+    if (cbuf != cstack) free(cbuf);
+    *rho_out = rho;
+    for (int q = 0; q < 3; ++q) { g_out[q] = g[q]; jp_out[q] = jp[q]; }
+    *div_jp_out = div_jp;
+    return AIM_OK;
+}
+
 AIM_INTERNAL int32_t aim_eval_wfn_current_point(
     const aim_wfn *wfn,
     double time_au,
@@ -1211,6 +1411,25 @@ AIM_INTERNAL int32_t aim_eval_wfn_current_point(
     if (!wfn || !xyz || !ao_scratch) return AIM_ERR_ARG;
     const int32_t nao = wfn->nao;
     double rho = 0.0, g[3] = {0.0, 0.0, 0.0}, jp[3] = {0.0, 0.0, 0.0}, div_jp = 0.0;
+    if (aim_wfn_london_active(wfn) && nao > 0 && wfn->n_no > 0 && wfn->no_C && wfn->no_occ) {
+        /* London orbitals in the field B: the probability current of the mechanical momentum, j = j_p + rho A with
+         * A = (1/2) B x (r - O) in hartree atomic units (the phases and the vector potential share one gauge, so j does
+         * not depend on O), and div j = div j_p + A . grad rho since div A = 0. */
+        if (aim_wfn_london_supported(wfn, NULL, 0) != AIM_OK) return AIM_ERR_UNSUPPORTED;
+        int32_t rc = aim_eval_current_point_london(wfn, xyz, ao_scratch, &rho, g, jp, &div_jp);
+        if (rc != AIM_OK) return rc;
+        double a_vec[3];
+        aim_london_vector_potential(wfn, xyz, a_vec);
+        for (int k = 0; k < 3; ++k) {
+            jp[k] += a_vec[k] * rho;
+            div_jp += a_vec[k] * g[k];
+        }
+        if (rho_out) *rho_out = rho;
+        if (grad_out) { grad_out[0] = g[0]; grad_out[1] = g[1]; grad_out[2] = g[2]; }
+        if (current_out) { current_out[0] = jp[0]; current_out[1] = jp[1]; current_out[2] = jp[2]; }
+        if (div_current_out) *div_current_out = div_jp;
+        return AIM_OK;
+    }
     if (wfn->mo_C_im && nao > 0 && wfn->n_no > 0 && wfn->no_C && wfn->no_occ) {
         int32_t rc = aim_eval_ao_jet(wfn, xyz, 2, ao_scratch);
         if (rc != AIM_OK) return rc;
@@ -2341,6 +2560,12 @@ int32_t aim_eval_maxwell_fields_batch(
         if (wfn->pair_unavailable) return AIM_ERR_UNSUPPORTED;
     }
     if (n_pts == 0) return AIM_OK;
+    /* the Hermite tables of the density are those of real Gaussian pair products; the density of London orbitals is not */
+    if (aim_wfn_london_active(wfn)) {
+        aim_error_detail_set("London (GIAO) orbitals in a magnetic field: the Maxwell fields of the density are built from "
+                             "real Gaussian pair products and are not evaluated");
+        return AIM_ERR_UNSUPPORTED;
+    }
     unsigned char *failed = aim_batch_failed_new(n_pts);
     if (!failed) return AIM_ERR_NOMEM;
     aim_maxwell_job jb;

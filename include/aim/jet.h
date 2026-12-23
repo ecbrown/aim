@@ -25,7 +25,9 @@ extern "C" {
  * The components of orders 0 to 2 are computed as for deriv_order 2 whatever the order asked for (the same bits under
  * the floating-point model of Section 4.6). This function makes no precision
  * judgment: AIM_OK says nothing about how many digits survive where terms cancel (aim_eval_density_jet judges the
- * density's derivatives). AIM_ERR_ARG, with nothing written, for a NULL pointer or deriv_order outside the range. */
+ * density's derivatives). AIM_ERR_ARG, with nothing written, for a NULL pointer or deriv_order outside the range;
+ * AIM_ERR_UNSUPPORTED, with nothing written, for a state of London orbitals (a nonzero field and the London flag): its
+ * basis functions are complex, with the phase factors of their centres, and the real Gaussians are not them. */
 AIM_API int32_t aim_eval_ao_jet(
     const aim_wfn *wfn,
     const double *xyz,
@@ -52,6 +54,12 @@ AIM_API int32_t aim_eval_density_batch(
     double *lap_out,
     double *G_out,
     double *K_out);
+
+/* For a state of London orbitals (CONVENTIONS.md Section 4.12) the orbitals are complex with the phased basis functions, the
+ * density and its derivatives are those of the phased orbitals, and G and K are those of the mechanical momentum
+ * -i grad + A, A = (1/2) B x (r - O): K - G = -lap rho / 4 still holds, and none of them depends on the gauge origin O.
+ * The same holds for aim_eval_density_jet below. AIM_ERR_UNSUPPORTED, with nothing written, for such a state that cannot
+ * be phased (an effective-core density, an explicit vector potential or pulse, a basis function on several centres). */
 
 /* The density rho = sum_i n_i |psi_i|^2, with <EDF> core densities, and its derivatives at one point, to order
  * deriv_order = 0 .. AIM_AO_JET_MAX_ORDER, judged by a bound of their rounding error (CONVENTIONS.md Section 4.6):

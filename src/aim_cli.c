@@ -6337,7 +6337,7 @@ static int cmd_grid(int argc, char **argv)
     int32_t rc = aim_h5_generate_grid(ctx, argv[2], gname, field, spacing, cube);
     aim_ctx_destroy(ctx);
     if (rc != AIM_OK) {
-        fprintf(stderr, "ERROR: aim_h5_generate_grid rc=%d\n", (int)rc);
+        fprintf(stderr, "ERROR: aim_h5_generate_grid rc=%d%s%s\n", (int)rc, aim_last_error_detail()[0] ? ": " : "", aim_last_error_detail());
         return 1;
     }
     printf("GRID %s name=%s field=%s spacing=%.4f cube=%s\n",

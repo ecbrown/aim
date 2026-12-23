@@ -155,6 +155,8 @@ static int32_t aim_sel_eval_current_jet2(
         return AIM_OK;
     }
 
+    /* the current of London orbitals is that of the mechanical momentum, which this evaluator does not form */
+    if (aim_wfn_london_active(h->primary_wfn)) return AIM_ERR_UNSUPPORTED;
     if (h->primary_wfn->n_no > 0) {
         const aim_wfn *w = h->primary_wfn;
         const int32_t nao = w->nao;

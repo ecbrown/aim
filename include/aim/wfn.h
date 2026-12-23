@@ -952,6 +952,10 @@ typedef struct aim_em_pulse_mode {
     double  a_im[3];
 } aim_em_pulse_mode;
 
+/* A state with london_giao set and a nonzero bfield has London orbitals: each basis function carries the phase
+ * exp(-(i/2) (B x (R - O)) . r) of its centre R, O the gauge origin (the origin of the frame without one), and its kinetic
+ * energy is that of the mechanical momentum -i grad + (1/2) B x (r - O) (CONVENTIONS.md Section 4.12). aim_wfn_set_em_field
+ * then takes the electron count and the orthonormality of the state from the London overlap and withholds its pair density. */
 typedef struct aim_em_field_spec {
     double   efield[3];
     double   bfield[3];

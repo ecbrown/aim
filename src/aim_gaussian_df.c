@@ -1989,6 +1989,11 @@ aim_gaussian_df *aim_gaussian_df_build_wfn(
         if (status_out_opt) *status_out_opt = AIM_ERR_ARG;
         return NULL;
     }
+    /* the fit is built from the density matrix in the field-free basis; the density of London orbitals is not that */
+    if (aim_wfn_london_active(wfn)) {
+        if (status_out_opt) *status_out_opt = AIM_ERR_UNSUPPORTED;
+        return NULL;
+    }
 
     aim_gaussian_df *gdf = (aim_gaussian_df *)calloc(1u, sizeof(*gdf));
     if (!gdf) {

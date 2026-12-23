@@ -7990,6 +7990,34 @@ static int32_t aim_h5_refuse_partition(
     return rc;
 }
 
+/* London (GIAO) spinors in a magnetic field: the two- and four-component evaluators (the spinor amplitudes, the low-rank
+ * J0 factorizations and shifted-Gaussian log-density caches built from the real Gaussian jets, the spinor symmetry
+ * proofs) do not apply the phase factors, so no observable of such a state is reported (CONVENTIONS.md Section 4.12). */
+static int aim_h5_4c_london_active(const aim_wfx_4c_density *d)
+{
+    return d && d->em_london_giao && (d->em_bfield[0] != 0.0 || d->em_bfield[1] != 0.0 || d->em_bfield[2] != 0.0);
+}
+
+static int32_t aim_h5_refuse_london_spinor(aim_ctx *ctx, const char *h5_path, const aim_h5_project_options *opt,
+                                           const struct timespec *t0, int32_t eff_df_mode, int32_t compute_bie,
+                                           const double bfield[3])
+{
+    char why[256];
+    (void)snprintf(why, sizeof(why), "London (GIAO) spinors in a magnetic field (B = %.6g, %.6g, %.6g au): the "
+                   "two- and four-component evaluators do not apply the phase factors of the basis functions, so no "
+                   "observable is reported", bfield[0], bfield[1], bfield[2]);
+    const double cutoff = (opt->density_cutoff > 0.0) ? opt->density_cutoff : 1e-12;
+    const double tolerance = (opt->population_tolerance > 0.0) ? opt->population_tolerance : 1e-4;
+    int32_t rc = aim_h5_refuse_partition(ctx, h5_path, "london_spinor_unsupported", why, t0, opt, eff_df_mode, cutoff,
+                                         tolerance);
+    if (rc == AIM_OK) {
+        rc = aim_h5_write_bie_status(h5_path, compute_bie != AIM_H5_BIE_OFF ? "unsupported" : "not_requested",
+                                     compute_bie != AIM_H5_BIE_OFF ? "london_spinor_unsupported" : "bie_disabled");
+    }
+    aim_error_detail_set("London (GIAO) spinors in a magnetic field are not supported");
+    return rc != AIM_OK ? rc : AIM_ERR_UNSUPPORTED;
+}
+
 static int32_t aim_h5_selector_report_set(
     const char *requested_selector, const char *representation_id,
     aim_h5_selector_report *report)
@@ -8213,6 +8241,13 @@ static int32_t aim_h5_run_project_4c(
     int32_t st = AIM_OK;
     aim_wfx_4c_density *d4 = aim_wfx_4c_density_load_project_state(h5_path, &st);
     if (!d4) return (st != AIM_OK) ? st : AIM_ERR_PARSE;
+    if (aim_h5_4c_london_active(d4)) {
+        const double bf[3] = {d4->em_bfield[0], d4->em_bfield[1], d4->em_bfield[2]};
+        const int32_t refuse_rc = aim_h5_refuse_london_spinor(
+            use_ctx, h5_path, opt, t0_total, aim_ctx_df_mode(use_ctx), opt->compute_bie, bf);
+        aim_wfx_4c_density_destroy(d4);
+        return refuse_rc;
+    }
     int population_closure_ok = 0;
     int field_closure_ok = 0;
 
@@ -9618,7 +9653,7 @@ static int32_t aim_h5_run_project_selected_core_impl(
             }
         }
     }
-    if (wfn && aim_ctx_param_is_set_key(use_ctx, "ints.det_ortho_tol") &&
+    if (wfn && aim_ctx_param_is_set_key(use_ctx, "ints.det_ortho_tol") && !aim_wfn_london_active(wfn) &&
         isfinite(ortho_err) && fabs(wfn->nelec - 1.0) >= 1e-10 && wfn->n_edf == 0) {
         double det_tol = aim_ctx_param_f64_or(use_ctx, "ints.det_ortho_tol", 1e-3);
         if (ortho_err > det_tol && !wfn->pair_unavailable) {
@@ -9640,6 +9675,15 @@ static int32_t aim_h5_run_project_selected_core_impl(
     if (wfn && wfn->pair_unavailable && wfn->n_edf == 0 &&
         !aim_h5_wfn_is_hollow_ecp(wfn) && !aim_h5_h5_has_ecp_pseudopotential(h5_path)) {
         aim_wfx_4c_density *d2c = aim_wfx_4c_density_load_project_state(h5_path, NULL);
+        if (d2c && aim_h5_4c_london_active(d2c)) {
+            const double bf[3] = {d2c->em_bfield[0], d2c->em_bfield[1], d2c->em_bfield[2]};
+            aim_wfx_4c_density_destroy(d2c);
+            aim_wfn_destroy(wfn);
+            const int32_t refuse_rc = aim_h5_refuse_london_spinor(use_ctx, h5_path, &opt, &t0, eff_df_mode,
+                                                                  compute_bie, bf);
+            if (own_ctx) aim_ctx_destroy(own_ctx);
+            return refuse_rc;
+        }
         if (d2c) {
             const int32_t is_dirac_4c = d2c->n_prim_s > 0;
             int32_t select_rc = aim_h5_selector_report_set(
@@ -9674,6 +9718,60 @@ static int32_t aim_h5_run_project_selected_core_impl(
         aim_wfn_destroy(wfn);
         if (own_ctx) aim_ctx_destroy(own_ctx);
         return AIM_ERR_UNSUPPORTED;
+    }
+    /* London (GIAO) orbitals in a magnetic field (CONVENTIONS.md Section 4.12). The topology and the populations are
+     * those of the phased orbitals (aim_london.c, the density evaluators) and are reported. What needs more than the
+     * density is refused, each with its own code: the pair density and the energy terms of the London orbitals, the field-free
+     * integrals that would be stored as theirs, the Gaussian density fit built from the field-free density matrix, a
+     * state that the evaluators cannot phase (an explicit vector potential or pulse, an effective-core density, a basis
+     * function on more than one centre), and the quantum species of a multicomponent state, whose phases are those of
+     * their own charge. */
+    if (wfn && aim_wfn_london_active(wfn)) {
+        char support[128];
+        int32_t n_species = 0;
+        const char *london_code = NULL;
+        const char *london_why = NULL;
+        char why[300];
+        if (aim_wfn_london_supported(wfn, support, sizeof(support)) != AIM_OK) {
+            (void)snprintf(why, sizeof(why), "London (GIAO) orbitals in a magnetic field cannot be phased: %s", support);
+            london_code = "london_orbitals_unsupported";
+            london_why = why;
+        } else if (aim_h5_read_species_count(h5_path, &n_species) == AIM_OK && n_species > 0) {
+            london_code = "london_multicomponent_unsupported";
+            london_why = "London (GIAO) orbitals of a multicomponent state: the quantum species carry the phases of their "
+                         "own charge, which are not applied";
+        } else if (eff_df_mode == AIM_DF_MODE_POLISH || eff_df_mode == AIM_DF_MODE_ONLY) {
+            london_code = "london_density_fit_unsupported";
+            london_why = "London (GIAO) orbitals in a magnetic field: the Gaussian density fit is built from the "
+                         "field-free density matrix, which has no phases";
+        } else if (compute_bie == AIM_H5_BIE_ON || bie_partition_selection != AIM_H5_BIE_PARTITION_SELECT_AUTO) {
+            london_code = AIM_LONDON_BIE_CODE;
+            london_why = "basin interaction energies of London (GIAO) orbitals in a magnetic field: the pair density of the "
+                         "phased orbitals and the energy terms of the field (kinetic energy of the mechanical momentum, "
+                         "Zeeman terms) are not evaluated; run without --bie on";
+        } else if (!populate_integrals_auto && populate_integrals > 0) {
+            london_code = "london_integrals_unsupported";
+            london_why = "London (GIAO) orbitals in a magnetic field: the stored overlap, kinetic and potential integrals "
+                         "would be those of the field-free basis, not the London one";
+        }
+        if (london_code) {
+            const double london_cutoff = (opt.density_cutoff > 0.0) ? opt.density_cutoff : 1e-12;
+            const double london_tolerance = (opt.population_tolerance > 0.0) ? opt.population_tolerance : 1e-4;
+            int32_t refuse_rc = aim_h5_refuse_partition(use_ctx, h5_path, london_code, london_why, &t0, &opt,
+                                                        eff_df_mode, london_cutoff, london_tolerance);
+            if (refuse_rc == AIM_OK) {
+                refuse_rc = aim_h5_write_bie_status(h5_path, compute_bie != AIM_H5_BIE_OFF ? "unsupported" : "not_requested",
+                                                    compute_bie != AIM_H5_BIE_OFF ? london_code : "bie_disabled");
+            }
+            if (own_ctx) aim_ctx_destroy(own_ctx);
+            aim_wfn_destroy(wfn);
+            if (n_atoms_out) *n_atoms_out = 0;
+            if (n_cps_out) *n_cps_out = 0;
+            aim_error_detail_set("%s", london_why);
+            return refuse_rc != AIM_OK ? refuse_rc : AIM_ERR_UNSUPPORTED;
+        }
+        /* the pair density of the state was withheld by the loader (aim_wfn_london_refresh), so an automatic BIE request
+         * is answered unavailable with its reason by the pair gate below */
     }
     if (!wfn) {
         if (aim_h5_periodic_grid_info(h5_path, NULL, NULL) == AIM_OK) {
@@ -9819,7 +9917,9 @@ static int32_t aim_h5_run_project_selected_core_impl(
 
     int32_t select_rc = aim_h5_selector_report_set(
         requested_selector, (wfn && wfn->wfx_is_spinor) ? "pauli_2c" : "scalar", selector_report);
-    if (populate_integrals_auto) populate_integrals = (wfn && !gdf_only) ? 1 : 0;
+    /* the integrals of a London state are not the field-free ones that the engine evaluates: none are stored on request of
+     * the default (an explicit request was refused above) */
+    if (populate_integrals_auto) populate_integrals = (wfn && !gdf_only && !aim_wfn_london_active(wfn)) ? 1 : 0;
     if (standalone_df) populate_integrals = 0;
     opt.populate_integrals = populate_integrals;
     selector_report->n_selected_basins = opt.graph_only ? 0 : opt.n_selected_basins;
@@ -9906,34 +10006,6 @@ static int32_t aim_h5_run_project_selected_core_impl(
                  "(budget %.3g GB)", (double)eval_wfn->xc_herm_bytes_refused / 1e9,
                  (double)AIM_XC_HERM_MODE_BUDGET_BYTES / 1e9);
         aim_report_progress(use_ctx, "bie", 0.0, 0, 1, why);
-    }
-    /* London (GIAO) orbitals carry the phase exp(-(i/2) (B x (R_mu - O)) . r) of their centre. The evaluators of the
-     * density, its derivatives and the energy terms here do not apply it, so with a nonzero field every observable
-     * would be wrong at first order in B (a GIAO water at the field of the ChronusQ tests lacks 0.079 electron). Such a
-     * state is refused before its topology, with its own reason, until the phase is implemented. */
-    if (wfn && eval_wfn == wfn && wfn->em_london_giao &&
-        (wfn->ext_bfield[0] != 0.0 || wfn->ext_bfield[1] != 0.0 || wfn->ext_bfield[2] != 0.0)) {
-        const double london_cutoff = (opt.density_cutoff > 0.0) ? opt.density_cutoff : 1e-12;
-        const double london_tolerance = (opt.population_tolerance > 0.0) ? opt.population_tolerance : 1e-4;
-        char why[256];
-        (void)snprintf(why, sizeof(why), "London (GIAO) orbitals in a magnetic field (B = %.6g, %.6g, %.6g au): the "
-                       "phase factors of the orbitals are not applied by the evaluators, so no observable is reported",
-                       wfn->ext_bfield[0], wfn->ext_bfield[1], wfn->ext_bfield[2]);
-        int32_t refuse_rc = aim_h5_refuse_partition(use_ctx, h5_path, "london_orbitals_unsupported", why, &t0, &opt,
-                                                    eff_df_mode, london_cutoff, london_tolerance);
-        if (refuse_rc == AIM_OK) {
-            refuse_rc = aim_h5_write_bie_status(h5_path, compute_bie != AIM_H5_BIE_OFF ? "unsupported" : "not_requested",
-                                                compute_bie != AIM_H5_BIE_OFF ? "london_orbitals_unsupported" : "bie_disabled");
-        }
-        free(cps); free(atoms); free(errs); free(energy_error_estimates);
-        aim_h5_1c_bie_components_free(&bie_components);
-        if (own_ctx) aim_ctx_destroy(own_ctx);
-        aim_gaussian_df_destroy(gdf);
-        aim_wfn_destroy(wfn);
-        if (n_atoms_out) *n_atoms_out = 0;
-        if (n_cps_out) *n_cps_out = 0;
-        aim_error_detail_set("London (GIAO) orbitals in a magnetic field are not supported");
-        return refuse_rc != AIM_OK ? refuse_rc : AIM_ERR_UNSUPPORTED;
     }
     aim_report_progress(use_ctx, "topology", 0.0, 0, 1, "starting critical-point search");
     aim_cp_search_report cp_rep;

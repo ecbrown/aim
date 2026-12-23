@@ -303,6 +303,12 @@ int32_t aim_eval_observables_batch(
 {
     if (!wfn || n_pts < 0 || (n_pts > 0 && (!xyz_pts || !out))) return AIM_ERR_ARG;
     if (n_pts == 0) return AIM_OK;
+    /* the observables are formed from the real Gaussian jets of orbitals without phases: not the London orbitals */
+    if (aim_wfn_london_active(wfn)) {
+        aim_error_detail_set("London (GIAO) orbitals in a magnetic field: the point observables are formed from real Gaussian "
+                             "jets and are not evaluated");
+        return AIM_ERR_UNSUPPORTED;
+    }
     if ((uint64_t)n_pts > SIZE_MAX / sizeof(aim_point_observables) ||
         (uint64_t)n_pts > SIZE_MAX / (3u * sizeof(double))) return AIM_ERR_RANGE;
 

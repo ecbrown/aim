@@ -905,6 +905,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_ks_dft.c"
   "src/aim_ks_wfn.c"
   "src/aim_jet_maxwell.c"
+  "src/aim_london.c"
   "src/aim_scalar_tail.c"
   "src/aim_basin_ray.c"
   "src/aim_basin.c"
@@ -1754,8 +1755,11 @@ if(AIM_HDF5_FOUND)
   aim_add_c_test_pair(c_h5_mc_spinor h5_mc_spinor LOCK h5_mc_spinor_scratch)
   # The scene of a project from what it stores (nuclei, critical points, bond paths), for four-component projects.
   aim_add_c_test_pair(c_scene_stored scene_stored LOCK scene_stored_scratch)
-  # London (GIAO) orbitals in a magnetic field are refused before their topology until their phases are applied.
+  # London (GIAO) orbitals in a magnetic field: the topology and populations are those of the phased orbitals, and what needs
+  # more is refused with its own code.
   aim_add_c_test_pair(c_london_refusal london_refusal LOCK london_refusal_scratch)
+  # London orbitals against closed forms: the phased density, G and K of the mechanical momentum, the electron count.
+  aim_add_c_test_pair(c_london_density london_density LOCK london_density_scratch)
 endif()
 aim_add_c_test_pair(c_ga44 ga44 PLUGIN)
 aim_add_c_test_pair(c_h2p_lchem h2p_lchem)

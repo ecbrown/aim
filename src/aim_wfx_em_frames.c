@@ -858,7 +858,8 @@ int32_t aim_wfn_set_em_field(aim_wfn *wfn, const aim_em_field_spec *spec)
     wfn->em_time_au = spec->time_au;
     wfn->em_time_step_index = spec->time_step_index;
     wfn->has_ext_field_frame = 1;
-    return AIM_OK;
+    /* London orbitals: the electron count of the state is that of the phased functions, and the pair density goes */
+    return aim_wfn_london_refresh(wfn, NULL);
 }
 
 int32_t aim_wfn_get_em_pulse_modes(
