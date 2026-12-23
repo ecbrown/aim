@@ -3389,6 +3389,10 @@ AIM_INTERNAL char *aim_h5_read_as_wfx_buf(const char *h5_path, size_t *len_out, 
 AIM_INTERNAL int32_t aim_h5_read_completed_scene_topology(
     const char *h5_spec, aim_cp **cps_out, int32_t *n_cps_out,
     int32_t *saved_out, int32_t *eval_mode_out, int32_t *pauli_2c_out);
+/* The nuclei of a project (/geometry): atomic numbers and coordinates in bohr, newly allocated; *n_out is their count.
+ * AIM_ERR_UNSUPPORTED without HDF5 or without a geometry group. */
+AIM_INTERNAL int32_t aim_h5_read_project_nuclei(
+    const char *h5_path, int32_t *n_out, double **atomic_numbers_out, double **xyz_out);
 
 /* Cross-module helpers exposed from modular AIM core splits */
 AIM_INTERNAL void aim_eval_maxwell_point(

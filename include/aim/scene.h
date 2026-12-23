@@ -147,6 +147,16 @@ AIM_API int32_t aim_scene_build(
     uint32_t flags,
     aim_scene *out);
 
+/* A scene from what a completed project stores (nuclei, critical points, traced bond paths), without evaluating its
+ * density: for projects aim_scene_build cannot evaluate, such as four-component J0 projects. Only
+ * AIM_SCENE_INCLUDE_CPS and AIM_SCENE_INCLUDE_BONDS are available; any other layer returns AIM_ERR_UNSUPPORTED, as does a
+ * project without stored topology or bond paths. */
+AIM_API int32_t aim_scene_build_stored(
+    const char *h5_path,
+    const char *title_opt,
+    uint32_t flags,
+    aim_scene *out);
+
 AIM_API void aim_scene_free(aim_scene *sc);
 
 AIM_API int32_t aim_scene_export_json(

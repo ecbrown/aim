@@ -1879,6 +1879,116 @@ int32_t aim_scene_build(aim_ctx *ctx, const aim_wfn *wfn, const char *title_opt,
     return rc;
 }
 
+/* A scene from what a completed project stores, with no evaluation of its density: the nuclei of /geometry, the critical
+ * points of /aim/topology and the bond paths of /aim/debug/traced_paths (the two ascending branches of each bond critical
+ * point, joined at the saddle). It is the scene of a project whose density aim_scene_build cannot evaluate, such as a
+ * four-component J0 project; the layers that need the density (gradient flow, interatomic surfaces, contours, basin
+ * sections, symmetry planes, lone pairs) are not stored and are refused. */
+int32_t aim_scene_build_stored(const char *h5_path, const char *title_opt, uint32_t flags, aim_scene *out)
+{
+    const uint32_t stored = (uint32_t)AIM_SCENE_INCLUDE_CPS | (uint32_t)AIM_SCENE_INCLUDE_BONDS;
+    if (!h5_path || !*h5_path || !out || (flags & ~((uint32_t)AIM_SCENE_ALL_WITH_BASINS_AND_SYMMETRY_AND_LONE_PAIRS)))
+        return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    if (flags & ~stored) return AIM_ERR_UNSUPPORTED;
+    const char *title = title_opt && *title_opt ? title_opt : "AIM Molecular Graph";
+    if (!aim_scene_utf8(title)) return AIM_ERR_ARG;
+    size_t len = strlen(title);
+    if (len >= sizeof(out->title)) {
+        len = sizeof(out->title) - 1;
+        while (((unsigned char)title[len] & 0xc0u) == 0x80u) --len;
+    }
+    memcpy(out->title, title, len);
+    out->bounds_min[0] = out->bounds_min[1] = out->bounds_min[2] = DBL_MAX;
+    out->bounds_max[0] = out->bounds_max[1] = out->bounds_max[2] = -DBL_MAX;
+    out->eval_mode = AIM_DF_MODE_EXACT;
+
+    int32_t rc = aim_h5_read_project_nuclei(h5_path, &out->n_atoms, &out->atom_Z, &out->atom_xyz);
+    if (rc != AIM_OK) {
+        aim_scene_free(out);
+        return rc;
+    }
+    for (int32_t a = 0; a < out->n_atoms; ++a) aim_scene_expand_bounds(out, out->atom_xyz + 3 * a);
+
+    int32_t n_cps = 0;
+    aim_cp *cps = NULL;
+    rc = aim_h5_read_topology(h5_path, &n_cps, 0, NULL, NULL);
+    if (rc == AIM_OK && n_cps <= 0) rc = AIM_ERR_UNSUPPORTED;
+    if (rc == AIM_OK) {
+        cps = (aim_cp *)calloc((size_t)n_cps, sizeof(*cps));
+        int32_t n_read = 0;
+        rc = cps ? aim_h5_read_topology(h5_path, &n_read, n_cps, cps, NULL) : AIM_ERR_NOMEM;
+        if (rc == AIM_OK && n_read != n_cps) rc = AIM_ERR_PARSE;
+    }
+    if (rc == AIM_OK && (flags & AIM_SCENE_INCLUDE_CPS)) {
+        out->cps = (aim_scene_cp *)calloc((size_t)n_cps, sizeof(aim_scene_cp));
+        if (!out->cps) rc = AIM_ERR_NOMEM;
+        for (int32_t i = 0; rc == AIM_OK && i < n_cps; ++i) {
+            out->cps[i].signature = cps[i].signature;
+            out->cps[i].rank = cps[i].rank;
+            memcpy(out->cps[i].xyz, cps[i].xyz, 3u * sizeof(double));
+            out->cps[i].rho = cps[i].rho;
+            snprintf(out->cps[i].label, sizeof(out->cps[i].label), "%s", aim_cp_signature_label(cps[i].signature));
+            aim_scene_expand_bounds(out, cps[i].xyz);
+        }
+        if (rc == AIM_OK) out->n_cps = n_cps;
+    }
+
+    aim_h5_traced_path_meta *meta = NULL;
+    double *pts = NULL, *joined = NULL;
+    if (rc == AIM_OK && (flags & AIM_SCENE_INCLUDE_BONDS)) {
+        int32_t n_paths = 0, total = 0;
+        rc = aim_h5_read_traced_paths(h5_path, &n_paths, &total, 0, NULL, 0, NULL, NULL, NULL);
+        if (rc == AIM_OK && (n_paths <= 0 || total <= 0)) rc = AIM_ERR_UNSUPPORTED;
+        if (rc == AIM_OK) {
+            meta = (aim_h5_traced_path_meta *)calloc((size_t)n_paths, sizeof(*meta));
+            pts = (double *)calloc(3u * (size_t)total, sizeof(double));
+            joined = (double *)calloc(3u * (size_t)total, sizeof(double));
+            int32_t n_read = 0, total_read = 0;
+            rc = (meta && pts && joined)
+                ? aim_h5_read_traced_paths(h5_path, &n_read, &total_read, n_paths, meta, (size_t)total, pts, NULL, NULL)
+                : AIM_ERR_NOMEM;
+            if (rc == AIM_OK && (n_read != n_paths || total_read != total)) rc = AIM_ERR_PARSE;
+        }
+        for (int32_t m = 0; rc == AIM_OK && m < n_paths; ++m) {
+            const aim_h5_traced_path_meta *lo = &meta[m];
+            if (lo->path_kind != AIM_H5_PATH_BOND_BRANCH || lo->branch_sign != -1) continue;
+            const aim_h5_traced_path_meta *hi = NULL;
+            for (int32_t k = 0; k < n_paths; ++k) {
+                if (meta[k].path_kind == AIM_H5_PATH_BOND_BRANCH && meta[k].branch_sign == 1 &&
+                    meta[k].source_cp_index == lo->source_cp_index) { hi = &meta[k]; break; }
+            }
+            if (!hi) continue;
+            if (lo->n_points < 1 || hi->n_points < 1 || lo->point_offset < 0 || hi->point_offset < 0 ||
+                lo->n_points > total - lo->point_offset || hi->n_points > total - hi->point_offset) {
+                rc = AIM_ERR_PARSE;
+                break;
+            }
+            /* The descending half is reversed so that the line runs from one attractor through the saddle to the other;
+             * both halves start at the saddle, which is kept once. */
+            int32_t tot = 0;
+            for (int32_t k = lo->n_points - 1; k >= 0; --k, ++tot)
+                memcpy(joined + 3 * tot, pts + 3 * ((size_t)lo->point_offset + (size_t)k), 3u * sizeof(double));
+            const double *h0 = pts + 3 * (size_t)hi->point_offset;
+            const double *l0 = pts + 3 * (size_t)lo->point_offset;
+            const int32_t skip = (h0[0] == l0[0] && h0[1] == l0[1] && h0[2] == l0[2]) ? 1 : 0;
+            for (int32_t k = skip; k < hi->n_points; ++k, ++tot)
+                memcpy(joined + 3 * tot, pts + 3 * ((size_t)hi->point_offset + (size_t)k), 3u * sizeof(double));
+            const int32_t s = lo->source_cp_index;
+            const double level = (s >= 0 && s < n_cps) ? cps[s].rho : 0.0;
+            if (tot >= 2 && !aim_scene_append_line(out, AIM_SCENE_LINE_BOND_PATH, lo->terminus_atom_index,
+                                                   hi->terminus_atom_index, level, tot, joined))
+                rc = AIM_ERR_NOMEM;
+        }
+    }
+    free(meta);
+    free(pts);
+    free(joined);
+    free(cps);
+    if (rc != AIM_OK) aim_scene_free(out);
+    return rc;
+}
+
 static int aim_scene_normalize(double v[3])
 {
     const double n = hypot(hypot(v[0], v[1]), v[2]);

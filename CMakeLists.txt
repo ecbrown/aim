@@ -1745,6 +1745,8 @@ aim_add_c_test_pair(c_mc_aim mc_aim LOCK mc_aim_wfx)
 # A multicomponent state in the spinor layout keeps its quantum species through the .wfx conversion.
 if(AIM_HDF5_FOUND)
   aim_add_c_test_pair(c_h5_mc_spinor h5_mc_spinor LOCK h5_mc_spinor_scratch)
+  # The scene of a project from what it stores (nuclei, critical points, bond paths), for four-component projects.
+  aim_add_c_test_pair(c_scene_stored scene_stored LOCK scene_stored_scratch)
 endif()
 aim_add_c_test_pair(c_ga44 ga44 PLUGIN)
 aim_add_c_test_pair(c_h2p_lchem h2p_lchem)

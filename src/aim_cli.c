@@ -7641,6 +7641,36 @@ static int cmd_scene(int argc, char **argv)
             eval_wfn = aim_gaussian_df_cartoon_wfn(gdf);
         }
     }
+    if (ctx && !eval_wfn && is_h5_path_like(in_path)) {
+        /* A four-component project has no scalar wavefunction to evaluate: its scene is the graph the run stored
+         * (nuclei, critical points, bond paths), and the line below says so. */
+        int32_t st4 = AIM_ERR_ARG;
+        aim_wfx_4c_density *d4 = aim_wfx_4c_density_load_project_state(in_path, &st4);
+        const int is_4c = d4 != NULL && st4 == AIM_OK;
+        aim_wfx_4c_density_destroy(d4);
+        if (is_4c) {
+            aim_scene sc;
+            memset(&sc, 0, sizeof(sc));
+            int32_t rc = aim_scene_build_stored(in_path, title, AIM_SCENE_INCLUDE_CPS | AIM_SCENE_INCLUDE_BONDS, &sc);
+            aim_ctx_destroy(ctx);
+            if (rc == AIM_OK) {
+                if (strcmp(fmt, "js") == 0) rc = aim_scene_export_web_js(&sc, "mol", 0, out_path);
+                else if (strcmp(fmt, "svg") == 0) rc = aim_scene_export_svg(&sc, out_path);
+                else if (strcmp(fmt, "u3d") == 0) rc = aim_scene_export_u3d(&sc, out_path);
+                else rc = aim_scene_export_json(&sc, out_path);
+            }
+            const int32_t ncps = sc.n_cps, nlines = sc.n_lines;
+            aim_scene_free(&sc);
+            if (rc != AIM_OK) {
+                fprintf(stderr, "ERROR: scene export of the stored four-component graph of %s failed (rc=%d)\n",
+                        in_path, (int)rc);
+                return 1;
+            }
+            printf("SCENE %s -> %s (format=%s, cps=%d, lines=%d, layers=stored_graph: four-component J0 project)\n",
+                   in_path, out_path, fmt, (int)ncps, (int)nlines);
+            return 0;
+        }
+    }
     if (!ctx || !eval_wfn) {
         aim_gaussian_df_destroy(gdf);
         if (wfn) aim_wfn_destroy(wfn);

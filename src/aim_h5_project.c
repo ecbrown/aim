@@ -2184,6 +2184,43 @@ static int aim_h5_scene_cp_valid(const aim_cp *cp)
             (cp->signature == 3 && cp->type == AIM_CP_CAGE));
 }
 
+int32_t aim_h5_read_project_nuclei(
+    const char *h5_path, int32_t *n_out, double **atomic_numbers_out, double **xyz_out)
+{
+    if (!h5_path || !*h5_path || !n_out || !atomic_numbers_out || !xyz_out) return AIM_ERR_ARG;
+    *n_out = 0;
+    *atomic_numbers_out = NULL;
+    *xyz_out = NULL;
+    aim_h5_io_lock();
+    H5E_auto2_t old_f = NULL; void *old_c = NULL;
+    aim_h5_silence_h5_errors_begin(&old_f, &old_c);
+    hid_t fid = -1, mol = -1; int close_mol = 0; int32_t open_rc = AIM_ERR_IO;
+    hid_t ggeom = aim_h5_open_mol_subgroup_ro_locked(h5_path, "geometry", &fid, &mol, &close_mol, &open_rc);
+    int32_t rc = ggeom >= 0 ? AIM_ERR_PARSE : (fid >= 0 ? AIM_ERR_UNSUPPORTED : open_rc);
+    double *z = NULL, *xyz = NULL;
+    if (ggeom >= 0) {
+        size_t n_z = 0, n_xyz = 0;
+        int rank = 0;
+        hsize_t dims[8] = {0};
+        z = aim_h5_h5_read_f64_all(ggeom, "atomic_numbers", NULL, NULL, &n_z);
+        xyz = aim_h5_h5_read_f64_all(ggeom, "coordinates_bohr", &rank, dims, &n_xyz);
+        if (z && xyz && n_z > 0 && n_z <= (size_t)INT32_MAX && rank == 2 && dims[0] == (hsize_t)n_z && dims[1] == 3 &&
+            n_xyz == 3u * n_z && aim_all_finite(z, n_z) && aim_all_finite(xyz, n_xyz)) {
+            *n_out = (int32_t)n_z;
+            *atomic_numbers_out = z;
+            *xyz_out = xyz;
+            z = xyz = NULL;
+            rc = AIM_OK;
+        }
+    }
+    free(z);
+    free(xyz);
+    aim_h5_close_mol_handles(fid, mol, close_mol, ggeom);
+    aim_h5_silence_h5_errors_end(old_f, old_c);
+    aim_h5_io_unlock();
+    return rc;
+}
+
 /* Read only a completed scalar/Pauli-2c rho topology with a complete report and intact CP records. Files without
  * this compatible saved form retain the historical scene path, which searches the loaded WFN. */
 int32_t aim_h5_read_completed_scene_topology(
@@ -10845,6 +10882,16 @@ int32_t aim_h5_run_all_molecules(
 }
 
 #else /* AIM_HAVE_HDF5 */
+
+int32_t aim_h5_read_project_nuclei(
+    const char *h5_path, int32_t *n_out, double **atomic_numbers_out, double **xyz_out)
+{
+    if (!h5_path || !*h5_path || !n_out || !atomic_numbers_out || !xyz_out) return AIM_ERR_ARG;
+    *n_out = 0;
+    *atomic_numbers_out = NULL;
+    *xyz_out = NULL;
+    return AIM_ERR_UNSUPPORTED;
+}
 
 int32_t aim_h5_read_completed_scene_topology(
     const char *h5_spec, aim_cp **cps_out, int32_t *n_cps_out,
