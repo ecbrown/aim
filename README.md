@@ -1,10 +1,10 @@
-# aim (1.0.0) — Atoms in Molecules
+# aim (1.1.0) — Atoms in Molecules
 
 Dirac–Maxwell atoms in molecules, developed and verified as AI-enabled research.
 
 Eric C. Brown, Ph.D. (`ecbrown`).
 
-[GitHub 1.0.0 release page](https://github.com/ecbrown/aim/releases/tag/v1.0.0) · [GitLab 1.0.0 release page](https://gitlab.com/ecbrown/aim/-/releases/v1.0.0) · [Gitea 1.0.0 release page](https://git.ericcbrown.com/ecbrown/aim/releases/tag/v1.0.0) · [**All program qualification progress**](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html) · [Manual and program guides](https://ericcbrown.com/aim/) · [Interactive gallery](https://ericcbrown.com/aim/gallery/)
+[GitHub 1.1.0 release page](https://github.com/ecbrown/aim/releases/tag/v1.1.0) · [GitLab 1.1.0 release page](https://gitlab.com/ecbrown/aim/-/releases/v1.1.0) · [Gitea 1.1.0 release page](https://git.ericcbrown.com/ecbrown/aim/releases/tag/v1.1.0) · [**All program qualification progress**](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html) · [Manual and program guides](https://ericcbrown.com/aim/) · [Interactive gallery](https://ericcbrown.com/aim/gallery/)
 
 **Background theory:** [QTAIM — foundational theory and derivations](https://ecbrown.github.io/QTAIM/) introduces the selector postulate, field-variational regional partitioning, and the Dirac–Maxwell foundations of AIM. Its [relativistic multicomponent selector page](https://ecbrown.github.io/QTAIM/flagship-h2p-hdp/) adds the adopted field Γ_MC^rel, the square of the four selector fields, and a comparison of basin interaction energies with MC-IQA.
 
@@ -53,7 +53,7 @@ ChronusQ is the first integration target because its relativistic spinor methods
 | [<img src="https://ftp.ericcbrown.com/pub/aim/zoo/rolling/lsdalton/h2o-rhf-631g-star/6c5c5930f678bd4da84c11a1e6afe734f21f2879eaaeb6fc434adfc58de20db9/visuals/molecular-plane-b2.svg" width="400" alt="Verified upright RHF water basin section, density contours, gradient paths and interatomic boundaries">](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/lsdalton/h2o-rhf-631g-star/6c5c5930f678bd4da84c11a1e6afe734f21f2879eaaeb6fc434adfc58de20db9/) | [<img src="https://ftp.ericcbrown.com/pub/aim/latest/gallery/tetrahedrane.svg" width="400" alt="Computed tetrahedrane molecular graph and critical points">](https://ericcbrown.com/aim/gallery/#tetrahedrane) |
 | Inspect the molecular-plane basin section of RHF water, or [explore bending and O insertion](https://ericcbrown.com/aim/gallery/#water). | Rotate the computed graph and toggle bond, ring and cage connections and density contours. |
 
-AIM 1.0.0 is the standalone scientific library and CLI release. The QC program bridges ship as previews pending their own qualification. Each integration receipt identifies what the host computed and what AIM read and analyzed. Where a case provides a matching observable, AIM independently computes its molecular value and checks that the regional decomposition closes to the native result. The [rolling QC Zoo](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/) publishes individually verified cases with exact source revisions, inputs, results, and checksums. Use the public [issues](https://github.com/ecbrown/aim/issues), [milestones](https://github.com/ecbrown/aim/milestones), and [project board](https://github.com/users/ecbrown/projects/1) for release and contribution tracking.
+AIM 1.1.0 computes the first atoms of the relativistic multicomponent selector Γ_MC^rel and qualifies ChronusQ as the first complete quantum-chemistry host. The other QC program bridges ship as previews pending their own qualification. Each integration receipt identifies what the host computed and what AIM read and analyzed. Where a case provides a matching observable, AIM independently computes its molecular value and checks that the regional decomposition closes to the native result. The [rolling QC Zoo](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/) publishes individually verified cases with exact source revisions, inputs, results, and checksums. Use the public [issues](https://github.com/ecbrown/aim/issues), [milestones](https://github.com/ecbrown/aim/milestones), and [project board](https://github.com/users/ecbrown/projects/1) for release and contribution tracking.
 
 The QC exporters are useful on their own. Take a compatible molecular WFX to AIMAll, critic2, or Multiwfn and run the analysis there. For periodic fields, use a native grid format supported by your chosen analyzer. Keep the native checkpoint or AIM-H5 when the analysis needs state identities, extra RDMs, spinors, currents, or time-dependent data. [AIMAll input formats](https://www.aim.tkgristmill.com/readme.html) · [critic2 input formats](https://aoterodelaroza.github.io/critic2/softwarecompat/) · [Multiwfn input formats](https://www.umsyar.com/multiwfn/overview.html)
 
@@ -61,7 +61,7 @@ The QC exporters are useful on their own. Take a compatible molecular WFX to AIM
 
 Start here if you want to use AIM with an existing calculation or build an AIM-enabled QC host. Install Git, CMake 3.20 or later, Ninja, a C17 compiler, and HDF5 development libraries. For an integrated host, install the usual dependencies from its program guide as well.
 
-These commands apply to AIM v1.0.0. The published v0.0.4 release has its own build instructions. To obtain the same release from Gitea, substitute `git clone --branch v1.0.0 https://git.ericcbrown.com/ecbrown/aim.git` for the public clone.
+These commands apply to AIM v1.1.0. The published v0.0.4 release has its own build instructions. To obtain the same release from Gitea, substitute `git clone --branch v1.1.0 https://git.ericcbrown.com/ecbrown/aim.git` for the public clone.
 
 ### Already have your QC program installed?
 
@@ -102,7 +102,7 @@ The installed CLI is `$HOME/.local/bin/aim`. The hosted `aim.h` and `aim.c` are 
 External CMake projects can use the installed package targets. The selected AIM integer model and enabled legacy declarations are carried by the target interface:
 
 ```cmake
-find_package(aim 1.0.0 EXACT CONFIG REQUIRED)
+find_package(aim 1.1.0 EXACT CONFIG REQUIRED)
 target_link_libraries(my_program PRIVATE aim::aim)
 # Use aim::aim_static when a static library is preferred and available.
 ```
@@ -206,13 +206,13 @@ The H4 anchors remain explicit about their limits. `c_h4_coulomb_explosion` reco
 
 Full nonlinear HF/GASSCF/KR qualification, complete relativistic atomic spectra, adaptive nuclear packet/EM/spacetime qualification, and sparse linear-scaling QC remain outside the v0.0.4 release scope.
 
-## AIM 1.0.0 standalone release scope
+## Release scope
 
 AIM 1.0.0 is a standalone scientific library of validated algorithms for analyzing WFX and AIM-H5 wavefunctions, with a CLI frontend and hosted distribution. Use the library directly from your own software or run the CLI against a compatible wavefunction. Researchers and software agents can implement or extend features in their own code using the scientific contracts, C17 implementation, and test fixtures as references. Upstream contributions are welcome.
 
 AIM 1.0.0 provides the standalone scientific library with its CLI frontend. The release scope is native analytic second-order HF, fully coupled CI/orbital state-averaged GASSCF including mixed multiplicities and supported Kramers-restricted regimes, full spatial and appropriate double-group symmetry, representative matched finite-basis and isotope controls, representative independent ChronusQ state and observable comparisons, and measured adaptive scalar/four-component BIE performance. It also requires stable documented public APIs and file formats, working installation, curated verification, portability checks and a signed release.
 
-AIM 1.1.0 starts with [complete ChronusQ qualification](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html#chronusq): the entire configured native inventory, independent AIM analysis of every eligible state, WFX/AIM-H5 parity, supported operator and regional closure, and verified in-process integration. Continue that campaign in bounded batches and publish scoped rolling Zoo results as they qualify, prioritizing the AIM 1.0.0 native scientific gates. Complete MADNESS, LSDalton, Dalton, DIRAC, openLOWDIN, PySCF, BAGEL and GRASP qualification and the full H–Og atomic campaign remain subsequent releases. Existing verified cases remain in the rolling Zoo with exact source, state and observable scope. Broader adaptive H4 wavepacket, spacetime/EM, full relativistic spectra and advanced sparse linear-scaling research have separate milestones.
+AIM 1.1.0 adds the basins of the relativistic multicomponent selector Γ_MC^rel (`aim mc`), the coupled-cluster pair density for the basin interaction energies, and [ChronusQ qualification](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html#chronusq): the native test inventory with independent AIM analysis, WFX/AIM-H5 parity, operator and regional closure, and in-process integration. The remaining four-component water states, the multicomponent host fixes, and the theory-cell stamp follow in 1.1.1.
 
 ## Quick Build & Verification
 
