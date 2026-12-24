@@ -1524,6 +1524,7 @@ AIM_INTERNAL AIM_MAYBE_UNUSED void aim_4c_pair_transition_basis_free(
 {
     if (!basis) return;
     aim_4c_pair_preparation_free(basis->prepared);
+    aim_4c_fast_plan_free(basis->fast);
     free(basis->prim_comp_mask);
     free(basis->chan_nz_off);
     free(basis->chan_nz_q);
@@ -2063,6 +2064,7 @@ AIM_INTERNAL AIM_MAYBE_UNUSED void aim_4c_pair_transition_fields_free(
     free(fields->radial_pairs);
     free(fields->radial_values);
     free(fields->radial_slot_map);
+    aim_4c_fast_work_free(fields->fast_work);
     memset(fields, 0, sizeof(*fields));
 }
 
@@ -2682,6 +2684,47 @@ static void aim_4c_pair_gemm_tn(
 #endif
 }
 
+/* Complete a matrix set whose upper triangles are final: copy each upper triangle into the lower one, conjugated, and apply
+ * the Hermiticity gate to every matrix. The generic path and the fast engine end the same way. */
+static int32_t aim_4c_pair_mirror_and_check(aim_4c_pair_complex *values, size_t n)
+{
+    const size_t n2 = n * n;
+    for (size_t field = 0; field < (size_t)AIM_4C_PAIR_TRANSITION_FIELD_COUNT; ++field) {
+        aim_4c_pair_complex *mat = values + field * n2;
+        for (size_t p = 0; p < n; ++p) {
+            for (size_t q = p + 1u; q < n; ++q) {
+                const size_t pq = p * n + q;
+                const size_t qp = q * n + p;
+                mat[qp].re = mat[pq].re;
+                mat[qp].im = -mat[pq].im;
+            }
+        }
+        const int32_t rc = aim_4c_pair_transition_matrix_hermitian(mat, n);
+        if (rc != AIM_OK) return rc;
+    }
+    return AIM_OK;
+}
+
+/* The same 18 matrices by the fast exact engine of aim_wfx_4c_fast.c: its upper triangles, mirrored and gated as the
+ * generic path does. Used as the primary engine of a large basis and as the named retry of the legacy engine. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_fields_fast_at(
+    const aim_wfx_4c_density *d, const aim_4c_pair_transition_basis *basis,
+    const double xyz[3], aim_4c_pair_transition_fields *fields)
+{
+    if (!d || !basis || !xyz || !fields || !basis->fast || !fields->fast_work || basis->density != d ||
+        fields->n_spinors != d->n_active_spinors || !fields->values) return AIM_ERR_ARG;
+    int32_t rc = aim_4c_pair_transition_state_validate(d);
+    if (rc != AIM_OK) return rc;
+    if (!aim_coords_ok(xyz, 3)) return AIM_ERR_RANGE;
+    fields->density = NULL;
+    rc = aim_4c_fast_fields_policy_at(basis->fast, fields->fast_work, xyz, fields->values);
+    if (rc != AIM_OK) return rc;
+    rc = aim_4c_pair_mirror_and_check(fields->values, (size_t)d->n_active_spinors);
+    if (rc != AIM_OK) return rc;
+    fields->density = d;
+    return AIM_OK;
+}
+
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_fields_at(
     const aim_wfx_4c_density *d, const aim_4c_pair_transition_basis *basis,
     const double xyz[3], aim_4c_pair_transition_fields *fields)
@@ -2698,6 +2741,8 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_fields_at(
     int32_t rc = aim_4c_pair_transition_state_validate(d);
     if (rc != AIM_OK) return rc;
     if (!aim_coords_ok(xyz, 3)) return AIM_ERR_RANGE;
+    if (basis->fast && basis->fast_primary && fields->fast_work)
+        return aim_4c_pair_transition_fields_fast_at(d, basis, xyz, fields);
 
     const size_t n = (size_t)d->n_active_spinors;
     const size_t n2 = n * n;
@@ -4463,19 +4508,8 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_fields_at(
         }
     }
     if (prim_val != prim_val_stack) free(prim_val);
-    for (size_t field = 0; field < (size_t)AIM_4C_PAIR_TRANSITION_FIELD_COUNT; ++field) {
-        aim_4c_pair_complex *mat = fields->values + field * n2;
-        for (size_t p = 0; p < n; ++p) {
-            for (size_t q = p + 1u; q < n; ++q) {
-                const size_t pq = p * n + q;
-                const size_t qp = q * n + p;
-                mat[qp].re = mat[pq].re;
-                mat[qp].im = -mat[pq].im;
-            }
-        }
-        rc = aim_4c_pair_transition_matrix_hermitian(mat, n);
-        if (rc != AIM_OK) return rc;
-    }
+    rc = aim_4c_pair_mirror_and_check(fields->values, n);
+    if (rc != AIM_OK) return rc;
     fields->density = d;
     return AIM_OK;
 

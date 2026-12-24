@@ -144,6 +144,9 @@ static void aim_4c_regional_workspace_worker_id(const void *shared, void *worksp
     const aim_4c_regional_sampler *sampler = (const aim_4c_regional_sampler *)shared;
     aim_4c_field_workspace *work = (aim_4c_field_workspace *)workspace;
     if (!sampler || !work) return;
+    /* the fast engine's counters: one slot per worker, so that no lock is needed */
+    if (work->fields.fast_work && sampler->plan && sampler->plan->basis.fast)
+        aim_4c_fast_work_bind(work->fields.fast_work, sampler->plan->basis.fast, worker_id);
     if (work->regional_profile) {
         work->regional_profile->worker_id = worker_id;
         return;
@@ -274,6 +277,57 @@ static double aim_4c_regional_origin_weight(const aim_4c_regional_sampler *sampl
         if (i == sampler->origin_slot) weight = w;
     }
     return weight / sum;
+}
+
+/* The words of the run note that names the engine of the transition fields: which engine is primary, its bounds and, once the run has
+ * finished, what the double-double check found; when the legacy engine of a small basis refused points that the fast exact engine then
+ * evaluated (the named fallback), how many. */
+static void aim_4c_regional_field_engine_note(
+    const aim_4c_field_plan *plan, const aim_wfx_4c_density *density, int64_t n_fallback, int finished, char *note, size_t cap)
+{
+    char dd[256];
+    dd[0] = '\0';
+    if (plan->basis.fast) {
+        if (finished) {
+            (void)aim_4c_fast_dd_report(plan->basis.fast, dd, sizeof(dd));
+        } else if (aim_4c_fast_dd_policy_text(plan->basis.fast, dd, sizeof(dd)) <= 0) {
+            dd[0] = '\0';
+        }
+    }
+    if (plan->basis.fast && plan->basis.fast_primary)
+        (void)snprintf(note, cap,
+            "field engine fast exact (%d primitives, %d spinors; %.1f MiB shared, %.1f MiB per worker)%s%s",
+            (int)density->n_prims, (int)density->n_active_spinors,
+            (double)aim_4c_fast_plan_bytes(plan->basis.fast) / 1048576.0,
+            (double)aim_4c_fast_work_bytes(plan->basis.fast) / 1048576.0, dd[0] ? "; " : "", dd);
+    else if (plan->basis.fast && n_fallback > 0)
+        (void)snprintf(note, cap,
+            "field engine legacy (%d primitives) with NAMED FALLBACK: its Hermiticity or contraction gate refused %lld field "
+            "points, which the fast exact engine evaluated%s%s",
+            (int)density->n_prims, (long long)n_fallback, dd[0] ? "; " : "", dd);
+    else if (plan->basis.fast)
+        (void)snprintf(note, cap,
+            "field engine legacy (%d primitives); the fast exact engine is the named retry of a point that the legacy "
+            "Hermiticity or contraction gate refuses", (int)density->n_prims);
+    else
+        (void)snprintf(note, cap, "field engine legacy (%d primitives)%s%s", (int)density->n_prims,
+            plan->basis.fast_reason ? "; the fast exact engine is not used: " : "",
+            plan->basis.fast_reason ? plan->basis.fast_reason : "");
+}
+
+/* A run note of stage `stage`. The notes live in the symmetry state (aim_sym_state_note_text); there is none when the symmetry is off, and
+ * it keeps four. A note that matters (a named fallback, a DD correction) that cannot be stored goes to stderr instead of being lost. */
+static void aim_4c_regional_note(const aim_ctx *ctx, const char *stage, const char *text, int important)
+{
+    const aim_sym_state *st = ctx ? ctx->sym_state : NULL;
+    int stored = 0;
+    if (st) {
+        for (int32_t i = 0; i < st->n_site_notes && !stored; ++i)
+            stored = strncmp(st->site_notes[i].stage, stage, sizeof(st->site_notes[i].stage) - 1u) == 0;
+        if (!stored && st->n_site_notes < 4) stored = 1;
+    }
+    if (stored) aim_sym_state_note_text(ctx, stage, text);
+    else if (important) fprintf(stderr, "aim: %s: %s\n", stage, text);
 }
 
 static int32_t aim_4c_regional_sample(
@@ -977,8 +1031,8 @@ static int32_t aim_4c_regional_integrate_one(
     channels.workspace_create = aim_4c_regional_workspace_create;
     channels.workspace_destroy = aim_4c_regional_workspace_destroy;
     channels.sample = aim_4c_regional_sample;
+    channels.workspace_worker_id = aim_4c_regional_workspace_worker_id;
     if (profile_enabled) {
-        channels.workspace_worker_id = aim_4c_regional_workspace_worker_id;
         channels.workspace_work = aim_4c_regional_workspace_work;
         channels.panel_progress = aim_4c_regional_panel_progress;
     }
@@ -1334,6 +1388,12 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
     aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
                                   "plan-ready", rc, -1, -1, -1);
     if (rc != AIM_OK) goto done;
+    if (plan.basis.fast && plan.basis.fast_primary) {
+        /* The fast engine, when it is the primary one, is named in the run notes (CONVENTIONS.md) */
+        char note[320];
+        aim_4c_regional_field_engine_note(&plan, density, 0, 0, note, sizeof(note));
+        aim_4c_regional_note(ctx, "4c field engine", note, 0);
+    }
     aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
                                   "attractors-begin", AIM_OK, -1, -1, -1);
     attr_xyz = (double *)malloc(3u * (size_t)nattr * sizeof(double));
@@ -1353,6 +1413,7 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
     aim_basin_field field = {0};
     field.user = &plan;
     field.n_scratch = plan.source.n_scratch;
+    if (plan.basis.fast) plan.basis.fast_retry = 1; /* this driver counts a retry and names it in the run note */
     field.log_density = aim_4c_regional_log_density;
     field.log_hessian = aim_4c_regional_log_hessian;
     field.density = aim_4c_regional_density;
@@ -1557,6 +1618,20 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
         (void)snprintf(report, sizeof(report), "Certified finite site-stabilizer sectors for %d ray origins, maximum fold %d",
                        (int)result->n_folded_origins, (int)result->max_phi_fold);
         aim_sym_state_note_text(ctx, "4c canonical angular symmetry", report);
+    }
+    if (rc == AIM_OK && profile_enabled && plan.basis.fast) {
+        int64_t pc[4];
+        if (aim_4c_fast_point_counts(plan.basis.fast, pc))
+            fprintf(stderr,
+                    "aim-4c-regional-profile stage=fast-engine-points status=0 evaluated=%lld within_0.01=%lld within_0.03=%lld within_0.1=%lld\n",
+                    (long long)pc[0], (long long)pc[1], (long long)pc[2], (long long)pc[3]);
+    }
+    if (rc == AIM_OK && plan.basis.fast && (plan.basis.fast_primary || aim_4c_fast_retry_count(plan.basis.fast) > 0)) {
+        /* the same stage name replaces the note of the start of the run, so the one note says both */
+        char note[320];
+        const int64_t fallback = aim_4c_fast_retry_count(plan.basis.fast);
+        aim_4c_regional_field_engine_note(&plan, density, fallback, 1, note, sizeof(note));
+        aim_4c_regional_note(ctx, "4c field engine", note, fallback > 0 || aim_4c_fast_dd_events(plan.basis.fast) > 0);
     }
 done:
     aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,

@@ -1314,6 +1314,7 @@ typedef struct aim_4c_ref_eri_ctx {
     int32_t skip_k2;
     int32_t n_threads;
     double *thr_xc_c, *thr_xc_g, *thr_xc_b;
+    size_t item_base; /* the work items of a call are item_base + [begin, end): the rounds of a contraction that reports progress */
 } aim_4c_ref_eri_ctx;
 
 static void aim_4c_eval_pp_eri(
@@ -1640,7 +1641,7 @@ static void aim_4c_ref_eri_worker(aim_int begin, aim_int end, int32_t tid, void 
     }
     double ac = 0.0, ag = 0.0, ab = 0.0;
     for (aim_int item = begin; item < end; ++item) {
-        const size_t i0 = (size_t)item;
+        const size_t i0 = (size_t)item + ec->item_base;
         aim_4c_ref_eri_accum_pair(ec, i0, F, seed, RC, RK, &ac, &ag, &ab);
         const size_t i1 = n_sp - 1u - i0;
         if (i1 != i0) aim_4c_ref_eri_accum_pair(ec, i1, F, seed, RC, RK, &ac, &ag, &ab);
@@ -1999,12 +2000,155 @@ static int32_t aim_4c_mol_ref_2e_becke_xc(
  * (CONVENTIONS.md) and past them the reference is refused with a message naming the limit. */
 #define AIM_4C_REF_QUADRATURE_MAX_QUARTETS UINT64_C(25000000)
 #define AIM_4C_REF_QUADRATURE_MAX_PRIMS 512
-#define AIM_4C_REF_EXACT_MAX_QUARTETS UINT64_C(10000000000)
+/* 1e12 quartets (1e10 until 1.2.0). AuH needs 2.0e10 (Dirac-Coulomb) and 3.1e10 (Gaunt, Breit), Au2 about 3.2e11 and 4.9e11.
+ * The contraction costs 27 to 190 ns per quartet on one thread, so a reference at the limit is 7.5 to 53 CPU-hours (four
+ * references: DC, DCG, DCB and the native terms) spread over the work-item pool; the dense pair matrix has its own limit
+ * below. Above the limit the reference is refused with a message that names the count and the limit. */
+#define AIM_4C_REF_EXACT_MAX_QUARTETS UINT64_C(1000000000000)
 #define AIM_4C_REF_EXACT_MAX_MATRIX_BYTES (UINT64_C(1) << 30)
 
 static const char *aim_4c_ref_operator_label(const aim_4c_bie_engine *eng)
 {
     return eng->need_breit ? "Coulomb+Gaunt+retardation" : eng->need_gaunt ? "Coulomb+Gaunt" : "Coulomb";
+}
+
+/* ---- Progress of a long exact contraction ------------------------------------------------------------------------------
+ * A reference at the size of AuH is 2.0e10 to 3.1e10 quartets per operator, which is tens of CPU-minutes to hours; the maintainer's rule is that long
+ * work reports progress. A contraction of at least AIM_4C_REF_PROGRESS_MIN_QUARTETS runs its work items (the "blocks": the pairs of shell-pair
+ * products (i, n - 1 - i) that balance the triangle) in rounds, and after every round the coordinating thread, the only thread that may call the
+ * progress callback, reports the blocks and quartets done of the total, the elapsed time, the rate and the time that remains: through the
+ * callback (phase "ref DC", "ref DCG", "ref DCB", "ref native DC", ...) and, when the context has a progress callback, as a line on stderr
+ * (the CLI sets one unless progress is switched off). A round is sized from the measured rate to last a fiftieth of the projected time, between
+ * 20 and 180 seconds, so that the synchronisation at its end (less than one block per thread) costs 1% or less. A shorter contraction is one parallel
+ * loop, as it always was, and gives its result to the bit. The weights are the screened quartets of each row, the same count that the limit uses. */
+#define AIM_4C_REF_PROGRESS_MIN_QUARTETS UINT64_C(2000000000)
+
+/* AIM_4C_REF_PROGRESS_ROUNDS=N (a test and diagnostic knob): split any contraction that has a progress callback into N rounds of equal numbers of
+ * blocks, however short; unset or anything that is not an integer from 1 to 100000: the rule above. */
+static long aim_4c_ref_progress_rounds_env(void)
+{
+    const char *e = getenv("AIM_4C_REF_PROGRESS_ROUNDS");
+    if (!e || !e[0]) return 0;
+    char *end = NULL;
+    const long v = strtol(e, &end, 10);
+    return (end && *end == '\0' && v >= 1 && v <= 100000) ? v : 0;
+}
+
+static void aim_4c_ref_progress_label(const aim_4c_bie_engine *eng, char *label, size_t cap)
+{
+    const char *base = eng->need_breit ? "DCB" : eng->need_gaunt ? "DCG" : "DC";
+    const char *kept = eng->comp_keep == 1u ? " LL" : eng->comp_keep == 2u ? " SS" : "";
+    (void)snprintf(label, cap, "%s%s%s%s", eng->progress_tag ? eng->progress_tag : "", eng->progress_tag ? " " : "", base, kept);
+}
+
+/* the screened quartets of every row i of the contraction (the pairs (i, j >= i) that survive the screen), and their sum */
+static uint64_t aim_4c_ref_row_quartets(
+    const aim_4c_bie_engine *eng, const double *q_sp_c, const double *q_sp_ls, double p_bound, double screen_tol,
+    uint64_t k2_c_mul, uint64_t k2_ls_mul, uint64_t *row_q)
+{
+    const size_t n_sp = eng->n_sp_pairs;
+    uint64_t total = 0;
+    for (size_t i = 0; i < n_sp; ++i) {
+        const aim_4c_sp_pair *sp1 = &eng->sp_pairs[i];
+        const uint64_t nc1 = (uint64_t)sp1->n_pp_ll + (uint64_t)sp1->n_pp_ss;
+        const uint64_t nl1 = (uint64_t)sp1->n_pp_ls;
+        uint64_t row = 0;
+        for (size_t j = i; j < n_sp; ++j) {
+            const aim_4c_sp_pair *sp2 = &eng->sp_pairs[j];
+            if (eng->need_coul && nc1 > 0u && (sp2->n_pp_ll + sp2->n_pp_ss) > 0u && (q_sp_c[i] * q_sp_c[j] * p_bound >= screen_tol))
+                row += nc1 * ((uint64_t)sp2->n_pp_ll + (uint64_t)sp2->n_pp_ss) * k2_c_mul;
+            if (eng->need_gaunt && nl1 > 0u && sp2->n_pp_ls > 0u && (q_sp_ls[i] * q_sp_ls[j] * p_bound >= screen_tol))
+                row += nl1 * (uint64_t)sp2->n_pp_ls * k2_ls_mul;
+        }
+        row_q[i] = row;
+        total += row;
+    }
+    return total;
+}
+
+/* one report: the callback event and the stderr line (both only when the context has a progress callback) */
+static void aim_4c_ref_progress_emit(
+    const aim_ctx *ctx, const char *label, size_t done, size_t total, double qdone, double qtotal, double elapsed_s, int final)
+{
+    if (!ctx || !ctx->progress_fn) return;
+    const double fraction = qtotal > 0.0 ? qdone / qtotal : (total > 0u ? (double)done / (double)total : 0.0);
+    const double rate = elapsed_s > 0.0 ? qdone / elapsed_s : 0.0;
+    const double remain = rate > 0.0 ? (qtotal - qdone) / rate : -1.0;
+    char phase[48], detail[160];
+    (void)snprintf(phase, sizeof(phase), "ref %s", label);
+    if (final)
+        (void)snprintf(detail, sizeof(detail), "%zu blocks, %.3g quartets, %.3g quartets/s", done, qdone, rate);
+    else
+        (void)snprintf(detail, sizeof(detail), "blocks %zu/%zu, quartets %.3g/%.3g, %.3g quartets/s", done, total, qdone, qtotal, rate);
+    if (final)
+        fprintf(stderr, "\naim: 4c molecular reference %s done: %zu blocks, %.3g quartets in %.0f s (%.3g quartets/s)\n",
+                label, done, qdone, elapsed_s, rate);
+    else if (done == 0u)
+        fprintf(stderr, "\naim: 4c molecular reference %s: %zu blocks, %.3g quartets (screened count)\n", label, total, qtotal);
+    else
+        fprintf(stderr, "\naim: 4c molecular reference %s: block %zu/%zu (%.1f%%), quartets %.3g/%.3g, %.0f s elapsed, %.3g quartets/s, about %.0f s remain\n",
+                label, done, total, 100.0 * fraction, qdone, qtotal, elapsed_s, rate, remain);
+    aim_report_progress(ctx, phase, final ? 1.0 : fraction, (int32_t)(done < (size_t)INT32_MAX ? done : (size_t)INT32_MAX),
+                        (int32_t)(total < (size_t)INT32_MAX ? total : (size_t)INT32_MAX), detail);
+}
+
+/* the parallel contraction of the work items [0, n_pairs): one loop when it is short, rounds with reports when it is long */
+static void aim_4c_ref_eri_run(
+    const aim_ctx *ctx, aim_4c_ref_eri_ctx *ec, size_t n_pairs, const uint64_t *row_q, uint64_t total_quartets,
+    const aim_4c_bie_engine *eng)
+{
+    const size_t n_sp = ec->eng->n_sp_pairs;
+    const int64_t t_start = aim_sym_now_ns();
+    const long fixed_rounds = aim_4c_ref_progress_rounds_env();
+    int32_t nth = ctx ? aim_ctx_num_threads(ctx) : 1;
+    if (nth < 1) nth = 1;
+    if (!row_q || (total_quartets < AIM_4C_REF_PROGRESS_MIN_QUARTETS && fixed_rounds == 0) || t_start <= 0 || !ctx || !ctx->progress_fn) {
+        ec->item_base = 0u;
+        aim_parallel_for(ctx, (aim_int)n_pairs, aim_4c_ref_eri_worker, ec);
+        return;
+    }
+    char label[40];
+    aim_4c_ref_progress_label(eng, label, sizeof(label));
+    const double qtotal = (double)total_quartets;
+    double qdone = 0.0;
+    size_t done = 0u;
+    size_t take = n_pairs / 64u;
+    if (take < 4u * (size_t)nth) take = 4u * (size_t)nth;
+    if (fixed_rounds > 0) take = (n_pairs + (size_t)fixed_rounds - 1u) / (size_t)fixed_rounds;
+    aim_4c_ref_progress_emit(ctx, label, 0u, n_pairs, 0.0, qtotal, 0.0, 0);
+    while (done < n_pairs) {
+        if (take > n_pairs - done) take = n_pairs - done;
+        ec->item_base = done;
+        aim_parallel_for(ctx, (aim_int)take, aim_4c_ref_eri_worker, ec);
+        for (size_t k = 0; k < take; ++k) {
+            const size_t i0 = done + k, i1 = n_sp - 1u - i0;
+            qdone += (double)row_q[i0] + (i1 != i0 ? (double)row_q[i1] : 0.0);
+        }
+        done += take;
+        const double elapsed = (double)(aim_sym_now_ns() - t_start) * 1e-9;
+        if (done >= n_pairs) break;
+        if (fixed_rounds > 0) {
+            aim_4c_ref_progress_emit(ctx, label, done, n_pairs, qdone, qtotal, elapsed, 0);
+            continue;
+        }
+        const double rate = elapsed > 0.0 ? qdone / elapsed : 0.0;
+        /* the next round: a fiftieth of the projected total time, within 20 to 180 s, and all that remains when that is within 1.5 rounds */
+        double target = rate > 0.0 ? (qtotal / rate) / 50.0 : 20.0;
+        if (target < 20.0) target = 20.0;
+        if (target > 180.0) target = 180.0;
+        const double want = rate > 0.0 ? rate * target : 0.0;
+        const double remain_q = qtotal - qdone;
+        size_t next = 0u;
+        double acc = 0.0;
+        while (done + next < n_pairs && (acc < want || next < 4u * (size_t)nth)) {
+            const size_t i0 = done + next, i1 = n_sp - 1u - i0;
+            acc += (double)row_q[i0] + (i1 != i0 ? (double)row_q[i1] : 0.0);
+            ++next;
+        }
+        take = (remain_q <= 1.5 * want || next == 0u) ? n_pairs - done : next;
+        aim_4c_ref_progress_emit(ctx, label, done, n_pairs, qdone, qtotal, elapsed, 0);
+    }
+    aim_4c_ref_progress_emit(ctx, label, n_pairs, n_pairs, qdone, qtotal, (double)(aim_sym_now_ns() - t_start) * 1e-9, 1);
 }
 
 static int32_t aim_4c_mol_ref_2e(
@@ -2330,10 +2474,17 @@ static int32_t aim_4c_mol_ref_2e(
         aim_4c_ref_eri_ctx ectx = {
             eng, &htab, P_re, P_im, p_dim, q_sp_c, q_sp_ls,
             p_bound, screen_tol, pp_term_off, pp_terms,
-            use_k2_modes ? 1 : 0, n_threads, thr_xc_c, thr_xc_g, thr_xc_b
+            use_k2_modes ? 1 : 0, n_threads, thr_xc_c, thr_xc_g, thr_xc_b, 0u
         };
         const size_t n_pairs = (n_sp + 1u) / 2u;
-        aim_parallel_for(ctx, (aim_int)n_pairs, aim_4c_ref_eri_worker, &ectx);
+        uint64_t *row_q = (est_quartets >= AIM_4C_REF_PROGRESS_MIN_QUARTETS || aim_4c_ref_progress_rounds_env() > 0)
+            ? (uint64_t *)calloc(n_sp, sizeof(uint64_t)) : NULL;
+        if (row_q && aim_4c_ref_row_quartets(eng, q_sp_c, q_sp_ls, p_bound, screen_tol, k2_c_mul, k2_ls_mul, row_q) != est_quartets) {
+            free(row_q); /* the weights must add up to the count that the limit used; if they do not, there is no progress, not a wrong one */
+            row_q = NULL;
+        }
+        aim_4c_ref_eri_run(ctx, &ectx, n_pairs, row_q, est_quartets, eng);
+        free(row_q);
         for (int32_t t = 0; t < n_threads; ++t) {
             xc_c += thr_xc_c[t]; xc_g += thr_xc_g[t]; xc_b += thr_xc_b[t];
         }
@@ -3092,6 +3243,7 @@ int32_t aim_4c_mol_ref_native_terms(aim_ctx *ctx, const aim_wfx_4c_density *d, d
     st = aim_4c_bie_engine_build(d, AIM_4C_BIE_COULOMB | (pl.gaunt ? AIM_4C_BIE_GAUNT : 0u) |
                                 (pl.breit_retardation ? AIM_4C_BIE_BREIT : 0u), &eng);
     if (st != AIM_OK) return st;
+    eng.progress_tag = "native";
     int32_t exact;
     double coul = 0.0, gaunt = 0.0, ret = 0.0;
     st = aim_4c_mol_ref_2e(ctx, d, &eng, 0.0, 0, &exact, &coul, &gaunt, &ret, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
@@ -3102,6 +3254,7 @@ int32_t aim_4c_mol_ref_native_terms(aim_ctx *ctx, const aim_wfx_4c_density *d, d
         st = aim_4c_bie_engine_build(d, AIM_4C_BIE_COULOMB |
                                      (pl.need_ll ? AIM_4C_BIE_INT_KEEP_L : AIM_4C_BIE_INT_KEEP_S), &eng);
         if (st != AIM_OK) return st;
+        eng.progress_tag = "native";
         double mg = 0.0, mb = 0.0;
         st = aim_4c_mol_ref_2e(ctx, d, &eng, 0.0, 0, &exact, &block, &mg, &mb, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
         aim_4c_bie_engine_free(&eng);

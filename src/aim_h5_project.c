@@ -4592,6 +4592,13 @@ static int32_t aim_h5_4c_field_references_evaluate(
     reason[0] = '\0';
     aim_error_detail_clear();
     const char *failed = NULL;
+    /* These are the first long contractions of the integration (primitive-pair quartets: tens of minutes to hours at the size of a heavy-element
+     * state), so they report as phase 4 of 4, the integration, each operator with its blocks done of the total, the elapsed time and the rate
+     * (aim_4c_ref_eri_run); the native terms, which repeat the contraction, report the same way from aim_h5_4c_field_native_scope. */
+    aim_ctx_set_progress_phase(ctx, 4, 4);
+    if (ctx->progress_fn)
+        fprintf(stderr, "\naim: 4c field references: one-electron, then DC, DCG and DCB by exact primitive-pair quartets"
+                        " (the native terms follow for a correlated pair density)\n");
     int32_t rc = aim_4c_mol_ref_1e(ctx, density, &refs->n, &refs->t, &refs->vne, refs->dipole);
     if (rc != AIM_OK) failed = "one-electron (population, kinetic, nuclear attraction and dipole)";
     if (!failed) {

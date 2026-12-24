@@ -42,20 +42,20 @@ enum {
 /* --------------------------------------------------------------------------
  * Double-double compensated accumulator
  * -------------------------------------------------------------------------- */
-typedef struct aim_dd {
+typedef struct ip_dd {
     double hi;
     double lo;
-} aim_dd;
+} ip_dd;
 
-static aim_dd ip_dd_two_sum(double a, double b)
+static ip_dd ip_dd_two_sum(double a, double b)
 {
     double s = 0.0, e = 0.0;
     aim_two_sum(a, b, &s, &e);
-    aim_dd r = {s, e};
+    ip_dd r = {s, e};
     return r;
 }
 
-static aim_dd ip_dd_two_prod(double a, double b)
+static ip_dd ip_dd_two_prod(double a, double b)
 {
     const double split = 134217729.0;
     double p = a * b;
@@ -66,26 +66,26 @@ static aim_dd ip_dd_two_prod(double a, double b)
     double hb = cb - (cb - b);
     double lb = b - hb;
     double e = ((ha * hb - p) + ha * lb + la * hb) + la * lb;
-    aim_dd r = {p, e};
+    ip_dd r = {p, e};
     return r;
 }
 
-static void ip_dd_add_d(aim_dd *acc, double x)
+static void ip_dd_add_d(ip_dd *acc, double x)
 {
-    aim_dd s = ip_dd_two_sum(acc->hi, x);
+    ip_dd s = ip_dd_two_sum(acc->hi, x);
     s.lo += acc->lo;
     *acc = ip_dd_two_sum(s.hi, s.lo);
 }
 
-static void ip_dd_add_prod(aim_dd *acc, double a, double b)
+static void ip_dd_add_prod(ip_dd *acc, double a, double b)
 {
-    aim_dd p = ip_dd_two_prod(a, b);
-    aim_dd s = ip_dd_two_sum(acc->hi, p.hi);
+    ip_dd p = ip_dd_two_prod(a, b);
+    ip_dd s = ip_dd_two_sum(acc->hi, p.hi);
     s.lo += acc->lo + p.lo;
     *acc = ip_dd_two_sum(s.hi, s.lo);
 }
 
-static double ip_dd_val(aim_dd acc)
+static double ip_dd_val(ip_dd acc)
 {
     return acc.hi + acc.lo;
 }
@@ -1483,10 +1483,10 @@ static int32_t ip_integrate_row12(const aim_ip_consts *c, const aim_ip_j0_sol *s
         OP_R, OP_INVR,
         OP_COUNT
     };
-    aim_dd acc[4][OP_COUNT];
+    ip_dd acc[4][OP_COUNT];
     memset(acc, 0, sizeof(acc));
-    aim_dd (*slice_acc)[4][OP_COUNT] =
-        (aim_dd (*)[4][OP_COUNT])calloc((size_t)sol->grid, sizeof(*slice_acc));
+    ip_dd (*slice_acc)[4][OP_COUNT] =
+        (ip_dd (*)[4][OP_COUNT])calloc((size_t)sol->grid, sizeof(*slice_acc));
     if (!slice_acc) return AIM_ERR_NOMEM;
 
     const double base_edges[5] = {0.0, 0.025, 0.5 * AIM_PI, AIM_PI - 0.025, AIM_PI};
@@ -1588,7 +1588,7 @@ static int32_t ip_integrate_row12(const aim_ip_consts *c, const aim_ip_j0_sol *s
     }
     free(slice_acc);
 
-    aim_dd dd_delta_a = {0.0, 0.0}, dd_delta_b = {0.0, 0.0};
+    ip_dd dd_delta_a = {0.0, 0.0}, dd_delta_b = {0.0, 0.0};
     for (int32_t j = 0; j < sol->grid; ++j) {
         double R = sol->lo + sol->width * ((double)j + 1.0) / ((double)sol->grid + 1.0);
         double a = 0.5 * R, zeta = a * (1.0 + exp(-a));
@@ -1616,7 +1616,7 @@ static int32_t ip_integrate_row12(const aim_ip_consts *c, const aim_ip_j0_sol *s
         geom_om[1][k] = ip_dd_val(acc[1][k]);
         ias_om[0][k] = ip_dd_val(acc[2][k]);
         ias_om[1][k] = ip_dd_val(acc[3][k]);
-        aim_dd ts = ip_dd_two_sum(acc[2][k].hi, acc[3][k].hi);
+        ip_dd ts = ip_dd_two_sum(acc[2][k].hi, acc[3][k].hi);
         ip_dd_add_d(&ts, acc[2][k].lo + acc[3][k].lo);
         tot[k] = ip_dd_val(ts);
     }
@@ -1730,8 +1730,8 @@ static double ip_araki_punctured_ball(const aim_ip_consts *c, const aim_ip_j0_so
         return NAN;
     }
 
-    aim_dd sum = {0.0, 0.0};
-    aim_dd slice_sum[AIM_IP_MAX_GRID];
+    ip_dd sum = {0.0, 0.0};
+    ip_dd slice_sum[AIM_IP_MAX_GRID];
     memset(slice_sum, 0, sizeof(slice_sum));
     const double sgn = (atom == 0) ? -1.0 : 1.0;
     {
@@ -1742,7 +1742,7 @@ static double ip_araki_punctured_ball(const aim_ip_consts *c, const aim_ip_j0_so
         for (j = 0; j < sol->grid; ++j) {
             double R = sol->lo + sol->width * ((double)j + 1.0) / ((double)sol->grid + 1.0);
             double z0 = 0.5 * sgn * R;
-            aim_dd s_j = {0.0, 0.0};
+            ip_dd s_j = {0.0, 0.0};
             for (int32_t ir = 0; ir < n_r_araki; ++ir) {
                 double r_k = rn[ir];
                 double rfac = 0.5 * rw[ir] / r_k;

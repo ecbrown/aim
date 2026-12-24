@@ -164,6 +164,7 @@ typedef struct aim_4c_bie_engine {
     double *h_jz_tab;
     double  mol_hc_cap;
     double  mol_hg_cap;
+    const char *progress_tag; /* nullable, names the reference that the engine serves in the progress lines ("native") */
 } aim_4c_bie_engine;
 
 
@@ -227,6 +228,9 @@ typedef struct aim_4c_pair_mode_basis {
     double *coef_im;
 } aim_4c_pair_mode_basis;
 
+struct aim_4c_fast_plan; /* src/aim_wfx_4c_fast.c */
+struct aim_4c_fast_work;
+
 /* Primitive spinor coefficients without the small-reference O(n^4) ordered-mode matrix. The
  * density and its arrays must remain immutable for the lifetime of the basis. Prepare once
  * before sharing it with workers. Destroy and rebuild for any geometry, basis or state change. */
@@ -273,6 +277,13 @@ typedef struct aim_4c_pair_transition_basis {
     double *dense_clh_grp[2];
     double *dense_csh_grp[2];
     struct aim_4c_pair_preparation *prepared;
+    /* The fast exact engine of src/aim_wfx_4c_fast.c, shared and read-only like the rest of the basis; NULL when it was
+     * not requested or does not fit its bound. fast_primary: 1 when it replaces the generic path (more than 512
+     * primitives, or AIM_4C_FIELD_ENGINE=fast), 0 when the legacy path stays primary and it only serves a retry. */
+    struct aim_4c_fast_plan *fast;
+    int32_t fast_primary;
+    const char *fast_reason; /* why no fast plan exists although the policy wanted one, or NULL: a static string */
+    int32_t fast_retry;      /* the regional driver, which counts and names a retry, has set it: a legacy-primary plan then retries a refused point */
 } aim_4c_pair_transition_basis;
 
 enum {
@@ -309,6 +320,7 @@ typedef struct aim_4c_pair_transition_fields {
     size_t radial_pair_count;
     size_t radial_value_count;
     size_t radial_slot_map_count;
+    struct aim_4c_fast_work *fast_work; /* private to this workspace, created with the fast plan */
 } aim_4c_pair_transition_fields;
 
 /* One real source mode and its exact free-space Coulomb convolutions at a point. The electric
@@ -712,6 +724,50 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_field_contract_ext(
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_4c_pair_transition_field_contract(
     const aim_4c_bie_engine *eng, const aim_4c_pair_transition_fields *fields,
     aim_4c_pair_field_result *out);
+
+/* ---- Fast exact engine for the transition fields of a large basis (src/aim_wfx_4c_fast.c) -------------------------------
+ * The plan is built from a prepared basis (coefficients, masks) and is shared and read-only; a work object belongs to one
+ * worker. aim_4c_fast_fields_at writes the 18 matrices in the layout of aim_4c_pair_transition_fields (all of fields 0 and
+ * 5-7, the upper triangle p <= q of the others; every one exactly Hermitian): the caller mirrors the upper triangle and
+ * applies its gates. AIM_ERR_UNSUPPORTED from the build (also when the plan exceeds AIM_4C_FAST_PLAN_MAX_BYTES or the
+ * work AIM_4C_FAST_WORK_MAX_BYTES) leaves the caller on the legacy engine. */
+AIM_INTERNAL int32_t aim_4c_fast_plan_build(
+    const aim_wfx_4c_density *d, const aim_4c_pair_transition_basis *basis, struct aim_4c_fast_plan **plan_out);
+AIM_INTERNAL void aim_4c_fast_plan_free(struct aim_4c_fast_plan *plan);
+AIM_INTERNAL int32_t aim_4c_fast_work_create(const struct aim_4c_fast_plan *plan, struct aim_4c_fast_work **work_out);
+AIM_INTERNAL void aim_4c_fast_work_free(struct aim_4c_fast_work *work);
+/* The engine policy of a plan (AIM_4C_FIELD_ENGINE = legacy | fast | auto, default auto): builds basis->fast and sets
+ * basis->fast_primary (1: it replaces the legacy engine, that is for more than 512 primitives or more than 256 spinors, or
+ * when forced; 0: the legacy engine stays primary and the fast one only serves a retry of a point that the legacy gates
+ * refused). In auto mode a plan that does not fit its bound leaves the legacy engine and names the reason in
+ * basis->fast_reason; in fast mode it is an error. */
+AIM_INTERNAL int32_t aim_4c_fast_select(const aim_wfx_4c_density *d, aim_4c_pair_transition_basis *basis);
+/* Retries of the legacy engine by the fast one are counted per plan (reentrant). */
+AIM_INTERNAL void aim_4c_fast_note_retry(struct aim_4c_fast_work *work);
+AIM_INTERNAL void aim_4c_fast_work_bind(struct aim_4c_fast_work *work, const struct aim_4c_fast_plan *plan, int32_t worker_id);
+AIM_INTERNAL int64_t aim_4c_fast_retry_count(const struct aim_4c_fast_plan *plan);
+AIM_INTERNAL int32_t aim_4c_fast_point_counts(const struct aim_4c_fast_plan *plan, int64_t out[4]);
+AIM_INTERNAL uint64_t aim_4c_fast_plan_bytes(const struct aim_4c_fast_plan *plan);
+AIM_INTERNAL int32_t aim_4c_fast_dd_enable(struct aim_4c_fast_plan *plan);
+AIM_INTERNAL int32_t aim_4c_fast_fields_policy_at(
+    const struct aim_4c_fast_plan *plan, struct aim_4c_fast_work *work, const double xyz[3], aim_4c_pair_complex *values);
+AIM_INTERNAL int32_t aim_4c_fast_dd_report(const struct aim_4c_fast_plan *plan, char *buf, size_t cap);
+AIM_INTERNAL int64_t aim_4c_fast_dd_events(const struct aim_4c_fast_plan *plan);
+/* the double-double check of one point (the upper triangles of the eighteen matrices `values` are compared with the DD ones and replaced by
+ * them when they differ by more than 1e-11 of max(1, the largest element)); a test calls it with perturbed matrices */
+AIM_INTERNAL void aim_4c_fast_dd_certify(
+    const struct aim_4c_fast_plan *plan, struct aim_4c_fast_work *work, const double xyz[3], aim_4c_pair_complex *values, int32_t near_nucleus);
+AIM_INTERNAL int32_t aim_4c_fast_dd_policy_text(const struct aim_4c_fast_plan *plan, char *buf, size_t cap);
+AIM_INTERNAL int32_t aim_4c_fast_fields_at_dd(
+    const struct aim_4c_fast_plan *plan, struct aim_4c_fast_work *work, const double xyz[3],
+    aim_4c_pair_complex *values, aim_4c_pair_complex *values_lo);
+AIM_INTERNAL uint64_t aim_4c_fast_work_bytes(const struct aim_4c_fast_plan *plan);
+/* The 18 matrices by the fast engine into fields->values, mirrored and gated (pair_modes.c). */
+AIM_INTERNAL int32_t aim_4c_pair_transition_fields_fast_at(
+    const aim_wfx_4c_density *d, const aim_4c_pair_transition_basis *basis,
+    const double xyz[3], aim_4c_pair_transition_fields *fields);
+AIM_INTERNAL int32_t aim_4c_fast_fields_at(
+    const struct aim_4c_fast_plan *plan, struct aim_4c_fast_work *work, const double xyz[3], aim_4c_pair_complex *values);
 
 /* ---- Partner basins of a four-component run (src/aim_wfx_4c_partner.c) -------------------------------------------
  * A basin that is the image of another under the certified group has the values of its representative: V_ne, V_ee and

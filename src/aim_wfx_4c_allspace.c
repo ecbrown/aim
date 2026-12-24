@@ -146,6 +146,7 @@ AIM_INTERNAL int32_t aim_4c_field_plan_init(aim_4c_field_plan *plan, const aim_w
     }
     if (rc == AIM_OK) rc = aim_4c_pair_transition_basis_build(density, &plan->basis);
     if (rc == AIM_OK) aim_4c_pair_transition_basis_prepare(&plan->basis, SIZE_MAX);
+    if (rc == AIM_OK) rc = aim_4c_fast_select(density, &plan->basis);
     if (rc != AIM_OK) aim_4c_field_plan_free(plan);
     return rc;
 }
@@ -155,7 +156,16 @@ AIM_INTERNAL int32_t aim_4c_field_workspace_init(aim_4c_field_workspace *work, c
     if (!work || !plan || !plan->density || work->plan) return AIM_ERR_ARG;
     int32_t rc = aim_4c_pair_transition_fields_init(plan->density->n_active_spinors, &work->fields);
     if (rc != AIM_OK) return rc;
-    aim_4c_pair_transition_fields_prepare_radial(&work->fields, plan->density);
+    if (plan->basis.fast) {
+        rc = aim_4c_fast_work_create(plan->basis.fast, &work->fields.fast_work);
+        if (rc != AIM_OK) {
+            aim_4c_pair_transition_fields_free(&work->fields);
+            return rc;
+        }
+    }
+    /* The per-worker radial cache (1 MiB cap) belongs to the legacy engine only; the fast engine keeps none. */
+    if (!(plan->basis.fast && plan->basis.fast_primary))
+        aim_4c_pair_transition_fields_prepare_radial(&work->fields, plan->density);
     work->source_scratch = (double *)calloc((size_t)plan->source.n_scratch, sizeof(double));
     work->kinetic_scratch = (double *)calloc((size_t)plan->kinetic_scratch, sizeof(double));
     if (!work->source_scratch || !work->kinetic_scratch) {
@@ -245,11 +255,25 @@ AIM_INTERNAL int32_t aim_4c_field_point_ext(
             rc = plan->kinetic_eval((void *)density, xyz, work->kinetic_scratch, &kinetic, &kinetic_unused);
     }
     if (rc != AIM_OK) return rc;
+    /* A legacy-primary plan whose Hermiticity or contraction gate refuses a point retries it once with the fast engine; the
+     * retry is counted and named by the caller (AIM_ERR_PARSE is the code of both gates). */
+    const int can_retry = plan->basis.fast && plan->basis.fast_retry && !plan->basis.fast_primary && work->fields.fast_work;
+    int retried = 0;
     rc = aim_4c_pair_transition_fields_at(density, &plan->basis, xyz, &work->fields);
+    if (rc == AIM_ERR_PARSE && can_retry) {
+        rc = aim_4c_pair_transition_fields_fast_at(density, &plan->basis, xyz, &work->fields);
+        retried = 1;
+    }
     if (rc != AIM_OK) return rc;
     aim_4c_pair_field_result pair;
     rc = aim_4c_pair_transition_field_contract_ext(&plan->engine, &work->fields, 0, &pair);
+    if (rc == AIM_ERR_PARSE && can_retry && !retried) {
+        rc = aim_4c_pair_transition_fields_fast_at(density, &plan->basis, xyz, &work->fields);
+        if (rc == AIM_OK) rc = aim_4c_pair_transition_field_contract_ext(&plan->engine, &work->fields, 0, &pair);
+        retried = 1;
+    }
     if (rc != AIM_OK) return rc;
+    if (retried) aim_4c_fast_note_retry(work->fields.fast_work);
 
     const size_t n = (size_t)density->n_active_spinors;
     if (n == 0u || n > SIZE_MAX / n) return AIM_ERR_RANGE;
