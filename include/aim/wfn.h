@@ -327,6 +327,20 @@ typedef enum aim_scf_state_target {
     AIM_SCF_TARGET_FULL_GROUP = 1
 } aim_scf_state_target;
 
+/* The compact built-in basis of aim_wfn_from_geometry with an explicit SCF target. AIM_SCF_TARGET_FULL_GROUP is the stationary
+ * determinant that keeps the whole certified group of the geometry (the cylindrical state of a linear molecule), which can be a
+ * saddle above a lower symmetry-broken one (HF and CO in this basis); it returns NULL where that state cannot be certified. The
+ * seed of a symmetric GASSCF ground state (aim_gasscf_ensemble_spec_create_symmetric_ground) is this determinant. */
+AIM_API aim_wfn *aim_wfn_from_geometry_target(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *nuclear_charges,
+    const double *atom_xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    aim_scf_state_target target,
+    double *scf_energy_out);
+
 /* Native nonrelativistic point-nucleus scalar RHF/ROHF from a named Gaussian basis. The
  * built-in contracted names are sto-3g, cc-pvdz, aug-cc-pvdz, 6-31g**, epr-ii, and
  * epr-iii, with catalog-specific element coverage. The uncontracted dyall-v2z basis

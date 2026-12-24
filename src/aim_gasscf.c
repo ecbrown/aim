@@ -9710,12 +9710,21 @@ static int32_t aim_gas_ensemble_electric(
     return rc;
 }
 
+/* A response that needs the live converged workspaces (the electric block below, and the magnetic one of
+ * aim_gasscf_magnetic_glue.inc) runs once, after the state WFNs and the aggregate WFN exist and before they are handed
+ * to the result. A non-OK status is recorded by the callee in its own report and leaves the converged optimization
+ * itself unchanged; the result is then not created, as for the electric response. */
+typedef struct aim_gas_post_solve {
+    int32_t (*run)(void *user, aim_gas_ensemble_joint_work *work, aim_wfn *const *state_wfns, aim_wfn *aggregate_wfn);
+    void *user;
+} aim_gas_post_solve;
+
 /* Shared normal entry: one shared orbital frame, dynamic exact spin/symmetry
  * CI blocks, and one simultaneous CI/orbital stationarity solve. Initial
  * multiroot diagonalizations define the root identities at the starting frame;
  * no CI re-solve occurs on orbital trials. A final non-mutating multiroot
  * check verifies the requested root ordinals against the accepted Hamiltonian. */
-static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
+static aim_gasscf_ensemble_result *aim_gas_run_ensemble_post(
     aim_ctx *ctx,
     const aim_wfn *seed_wfn,
     const aim_gasscf_ensemble_spec *spec,
@@ -9723,6 +9732,7 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
     aim_wfn **unconverged_wfn_out,
     aim_gasscf_electric_state *electric_states,
     aim_gasscf_electric_report *electric,
+    const aim_gas_post_solve *post,
     aim_gasscf_ensemble_report *report_out)
 {
     aim_error_detail_clear();
@@ -10171,7 +10181,16 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
             aim_error_detail_set("%s", report.detail);
         }
     }
-    if (rc == AIM_OK && !partial && (!electric || electric->status == AIM_OK)) {
+    int32_t post_rc = AIM_OK;
+    if (rc == AIM_OK && !partial && post && post->run) {
+        post_rc = post->run(post->user, &work, state_wfns, aggregate_wfn);
+        if (post_rc != AIM_OK) {
+            snprintf(report.detail, sizeof(report.detail),
+                     "GASSCF converged but the post-solve response was unavailable (status %d)", (int)post_rc);
+            aim_error_detail_set("%s", report.detail);
+        }
+    }
+    if (rc == AIM_OK && !partial && (!electric || electric->status == AIM_OK) && post_rc == AIM_OK) {
         result = aim_gasscf_ensemble_result_create_owned(spec, state_outputs, state_wfns,
             aggregate_wfn, &report);
         if (!result) rc = AIM_ERR_PRECISION;
@@ -10252,6 +10271,20 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
     if (report_out) *report_out = report;
     if (partial) return NULL;
     return result;
+}
+
+static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
+    aim_ctx *ctx,
+    const aim_wfn *seed_wfn,
+    const aim_gasscf_ensemble_spec *spec,
+    int allow_unconverged,
+    aim_wfn **unconverged_wfn_out,
+    aim_gasscf_electric_state *electric_states,
+    aim_gasscf_electric_report *electric,
+    aim_gasscf_ensemble_report *report_out)
+{
+    return aim_gas_run_ensemble_post(ctx, seed_wfn, spec, allow_unconverged, unconverged_wfn_out,
+                                     electric_states, electric, NULL, report_out);
 }
 
 aim_gasscf_ensemble_result *aim_wfn_run_gasscf_ensemble(
@@ -10339,3 +10372,7 @@ aim_gasscf_ensemble_result *aim_wfn_run_gasscf_ensemble_electric(
     aim_wfn_destroy(owned_seed);
     return result;
 }
+
+#ifdef AIM_GASSCF_MAGNETIC_GLUE
+#include "aim_gasscf_magnetic_glue.inc"
+#endif

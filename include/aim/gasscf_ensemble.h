@@ -184,6 +184,17 @@ AIM_API int32_t aim_gasscf_ensemble_spec_create_multiplets(
     size_t n_multiplets,
     const aim_gasscf_multiplet_request *multiplets,
     aim_gasscf_ensemble_spec **spec_out);
+/* One request: the lowest state of the totally symmetric irrep (Sigma+, or Sigma_g+) of the exact axial group of the seed,
+ * of the given multiplicity, with weight one: "the symmetric ground state" of a linear molecule, by name. The seed must keep
+ * the group on its orbitals: use aim_wfn_from_geometry_target(..., AIM_SCF_TARGET_FULL_GROUP, ...) for the compact built-in
+ * basis, where the lowest stationary determinant of HF, CO and the like breaks it (a seed that does not keep it, or a
+ * molecule that is not linear, returns AIM_ERR_UNSUPPORTED with the detail "symmetric_ground_unavailable"). The common
+ * specification has multiplicity zero, as for aim_gasscf_ensemble_spec_create. The lowest root of the whole spin sector can
+ * belong to another irrep and then is not the state of the molecule (a Delta state of HF in CAS(8,5) of the compact basis);
+ * this request is the one that the symmetric partitions of the library mean. */
+AIM_API int32_t aim_gasscf_ensemble_spec_create_symmetric_ground(
+    const aim_wfn *seed_wfn, const aim_gasscf_spec *common_spec, int32_t multiplicity,
+    aim_gasscf_ensemble_spec **spec_out);
 AIM_API void aim_gasscf_ensemble_spec_destroy(aim_gasscf_ensemble_spec *spec);
 AIM_API size_t aim_gasscf_ensemble_spec_state_count(const aim_gasscf_ensemble_spec *spec);
 /* A multiplet's request and expanded state range are stable for the lifetime
@@ -338,8 +349,9 @@ typedef struct aim_gasscf_electric_report {
  * report_out still records convergence and electric_out->status gives
  * the response failure. Unresolved same-spin degeneracy or singular
  * physical response sets that status to AIM_ERR_PRECISION.
- * This dense reference route is bounded to 256 determinants per spin
- * block and 256 nonredundant orbital rotations. */
+ * This dense route is bounded to 4096 determinants per spin block (the
+ * library maximum; the CI resolvent is the full spectrum of the block, which
+ * costs minutes at the bound) and 4096 nonredundant orbital rotations. */
 AIM_API aim_gasscf_ensemble_result *aim_wfn_run_gasscf_ensemble_electric(
     aim_ctx *ctx, const aim_wfn *seed_wfn, const aim_gasscf_ensemble_spec *spec,
     size_t state_capacity, aim_gasscf_electric_state *states_out,

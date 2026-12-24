@@ -444,16 +444,18 @@ static void print_usage(FILE *fp)
             "  %s energy <path> | gasscf <path> [--basins 1,2] [--max-active N] [--host dirac|pyscf|openmolcas] | [--solve --charge Q --mult M --inactive N --gas n1:min1:max1,... --wfx out.wfx]\n"
             "  %s epr <path> [--gasscf] [--mult M] [--charge Q] [--inactive N] [--gas ...] [--isotopes m1,m2,...]\n"
             "  %s nmr-j <path> [--gasscf] [--inactive N] [--gas ...] [--isotopes m1,m2,...] [--field T] [--atoms 1,2,...] [--host-sigma s1,s2,...] [--host-j ...]\n"
-            "  %s magnetic [--qc-current-moment <iso|zz> <native_field_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
+            "  %s magnetic [--qc-current-moment <iso|zz> <native_field_au> <tol_mol> <tol_reg> <tol_end>] [--gasscf [--symmetric-ground] [--mult M] [--charge Q] [--inactive N] [--gas ...] [--max-iter N] [--grad-tol T] [--no-london] [--origin x,y,z] [--resolvent <auto|dense|matrix-free>] [--h5 out.aimh5]] <path>\n",
+            AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
+            AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
+            AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
+            AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME);
+    /* the second call: one format string of the usage would pass 4095 characters, the limit of ISO C99 (-Woverlength-strings) */
+    fprintf(fp,
             "  %s polarizability [--origin x,y,z] [--legacy <keith-response|all>] [--qc-polarizability <iso|zz> <native_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
             "  %s corpus [--list] [--class 1..5] [--entry <slug>] [--ch2] [--no-bie] [--zero-ode] [--no-electric] [--origin-shift] [--bie-curvature]\n"
             "  %s fci <mol.xyz|h|h2+|d2+|hd+|h2> [--basis epr-iii|epr-ii|cc-pvdz|dyall-v2z] [--neo-basis prot-sp-iso|nakai-3-sp] [--eto] [--neo] [--neo-matrix-free] [--rel] [--breit] [--series] [--precision] [--codata 2018|2014|2022] [--clamped|--cm] [--c AU] [--field Fx,Fy,Fz] [--bfield Bx,By,Bz] [--out FILE]\n"
             "  %s mcp | serve --port <PORT> [--once] [--file <path>]\n",
-            AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
-            AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
-            AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
-            AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
-            AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME);
+            AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME);
     fprintf(fp, "  %s mc <path.wfx|.aimh5|.json> [--electrons-only] [--cp] [--finer] [--max-basins N] [--cpus N]\n"
                 "     [--bie [--bie-operator dc|dcg|dcb] [--bie-product] [--host-energy HA] [--bie-tol HA]]\n"
                 "     Zero-flux basins of the multicomponent field of a state with quantum species, with the population of\n"
@@ -7776,6 +7778,99 @@ static int cmd_fci(int argc, char **argv)
     return rc;
 }
 
+/* aim magnetic --gasscf: the symmetric or lowest GASSCF state of a geometry or a seed wavefunction and its static magnetic response
+ * (aim_wfn_run_gasscf_ensemble_magnetic: London orbitals, coupled-perturbed state-averaged GASSCF), then the current moment, the
+ * basin chi and the shieldings of aim_eval_magnetic_response, and, with --h5, the response and the tables in an aim_h5 file. */
+typedef struct cli_gas_magnetic {
+    int on, symmetric_ground, london, has_charge, has_origin, resolvent;
+    int32_t charge;
+    double origin[3];
+    const char *h5_out;
+    aim_gasscf_spec spec;
+} cli_gas_magnetic;
+
+static int cli_gas_magnetic_run(aim_ctx *ctx, const char *path, const cli_gas_magnetic *g, aim_gasscf_ensemble_result **res_out,
+                                aim_wfn **w_out)
+{
+    aim_wfn *seed = NULL;
+    int32_t mult = g->spec.multiplicity > 0 ? g->spec.multiplicity : 0;
+    if (ends_with_ci(path, ".xyz")) {
+        aim_xyz_geometry geo;
+        if (aim_xyz_parse_file(path, 0, &geo) != AIM_OK) {
+            fprintf(stderr, "ERROR: failed to parse %s\n", path);
+            return 1;
+        }
+        const int32_t q = g->has_charge ? g->charge : geo.net_charge;
+        if (mult == 0) mult = geo.multiplicity;
+        seed = aim_wfn_from_geometry_target(ctx, geo.n_atoms, geo.atomic_Z, geo.atom_xyz_bohr, q, mult,
+                                            g->symmetric_ground ? AIM_SCF_TARGET_FULL_GROUP : AIM_SCF_TARGET_LOWEST, NULL);
+        aim_xyz_geometry_free(&geo);
+        if (!seed) {
+            fprintf(stderr, "ERROR: no %s determinant of the compact basis for the seed of %s\n",
+                    g->symmetric_ground ? "cylindrical (full-group)" : "lowest", path);
+            cli_print_error_detail();
+            return 1;
+        }
+    } else {
+        seed = cli_load_any_wfn(ctx, path);
+        if (!seed) { fprintf(stderr, "ERROR: failed to load %s\n", path); cli_print_error_detail(); return 1; }
+    }
+    if (mult == 0) mult = (aim_wfn_nelec(seed) > 0.5 && ((int32_t)llround(aim_wfn_nelec(seed)) & 1)) ? 2 : 1;
+    aim_gasscf_spec common = g->spec;
+    common.multiplicity = 0;
+    aim_gasscf_ensemble_spec *spec = NULL;
+    int32_t rc = AIM_OK;
+    if (g->symmetric_ground) {
+        rc = aim_gasscf_ensemble_spec_create_symmetric_ground(seed, &common, mult, &spec);
+    } else {
+        aim_gasscf_state_request request;
+        memset(&request, 0, sizeof(request));
+        request.has_multiplicity = 1;
+        request.multiplicity = mult;
+        request.irrep_component = -1;
+        request.ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL;
+        request.ordinal = 0;
+        request.ordinal_index_base = 0;
+        request.raw_weight = 1.0;
+        request.selected = 1;
+        aim_gasscf_ensemble_options options;
+        memset(&options, 0, sizeof(options));
+        rc = aim_gasscf_ensemble_spec_create(&common, 1u, &request, &options, &spec);
+    }
+    if (rc != AIM_OK || !spec) {
+        fprintf(stderr, "ERROR: the GASSCF state request was refused (status %d)\n", (int)rc);
+        cli_print_error_detail();
+        aim_wfn_destroy(seed);
+        return 1;
+    }
+    aim_gasscf_magnetic_options opt;
+    aim_gasscf_magnetic_options_default(&opt);
+    opt.london = g->london;
+    opt.use_gauge_origin = g->has_origin;
+    for (int d = 0; d < 3; ++d) opt.gauge_origin[d] = g->origin[d];
+    opt.resolvent = g->resolvent;
+    aim_gasscf_magnetic_report mrep;
+    aim_gasscf_ensemble_report solve;
+    memset(&solve, 0, sizeof(solve));
+    aim_gasscf_ensemble_result *res = aim_wfn_run_gasscf_ensemble_magnetic(ctx, seed, spec, &opt, &mrep, &solve);
+    aim_gasscf_ensemble_spec_destroy(spec);
+    aim_wfn_destroy(seed);
+    if (!res) {
+        fprintf(stderr, "ERROR: GASSCF magnetic response failed: %s (status %d)\n",
+                mrep.detail[0] ? mrep.detail : solve.detail, (int)(mrep.status ? mrep.status : solve.status));
+        return 1;
+    }
+    printf("GASSCF_MAGNETIC converged=%d iter=%d E=%.10f n_pairs=%d n_negative_curvatures=%d min_abs_curvature=%.6g"
+           " london=%d origin=%.6f,%.6f,%.6f grad=%.2e residual=%.2e hessian_asym=%.2e ci_residual=%.2e\n",
+           (int)solve.converged, (int)solve.iterations, solve.aggregate_energy_hartree, (int)mrep.n_orbital_pairs,
+           (int)mrep.negative_orbital_curvatures, mrep.minimum_abs_orbital_curvature, (int)mrep.london, mrep.gauge_origin[0],
+           mrep.gauge_origin[1], mrep.gauge_origin[2], mrep.orbital_gradient_max, mrep.max_equation_residual,
+           mrep.hessian_asymmetry, mrep.max_ci_residual);
+    *res_out = res;
+    *w_out = (aim_wfn *)aim_gasscf_ensemble_result_aggregate_wfn(res);
+    return *w_out ? 0 : 1;
+}
+
 static int cmd_magnetic(int argc, char **argv)
 {
     int qc = 0;
@@ -7783,6 +7878,11 @@ static int cmd_magnetic(int argc, char **argv)
     const char *path = NULL;
     cli_qc_reference ref;
     memset(&ref, 0, sizeof(ref));
+    cli_gas_magnetic gm;
+    memset(&gm, 0, sizeof(gm));
+    gm.london = 1;
+    gm.spec.n_inactive = -1;
+    gm.spec.grad_tol = 1e-8;      /* the response refuses a state above 1e-6, and the default of the solver leaves 3e-6 (HF CAS(2,2)) */
     cli_param_bag bag;
     cli_param_bag_init(&bag);
     for (int i = 2; i < argc; ++i) {
@@ -7800,6 +7900,50 @@ static int cmd_magnetic(int argc, char **argv)
             }
             i += 4;
             qc = 1;
+        } else if (strcmp(argv[i], "--gasscf") == 0) {
+            gm.on = 1;
+        } else if (strcmp(argv[i], "--symmetric-ground") == 0) {
+            gm.on = gm.symmetric_ground = 1;
+        } else if (strcmp(argv[i], "--no-london") == 0) {
+            gm.on = 1;
+            gm.london = 0;
+        } else if (strcmp(argv[i], "--inactive") == 0 && i + 1 < argc) {
+            if (!cli_parse_int_range(argv[++i], 0, 1024, &gm.spec.n_inactive)) { cli_param_bag_free(&bag); return 2; }
+            gm.on = 1;
+        } else if (strcmp(argv[i], "--gas") == 0 && i + 1 < argc) {
+            if (!cli_parse_gas_spec(argv[++i], &gm.spec)) { cli_param_bag_free(&bag); return 2; }
+            gm.on = 1;
+        } else if (strcmp(argv[i], "--mult") == 0 && i + 1 < argc) {
+            if (!cli_parse_int_range(argv[++i], 1, 16, &gm.spec.multiplicity)) { cli_param_bag_free(&bag); return 2; }
+            gm.on = 1;
+        } else if (strcmp(argv[i], "--charge") == 0 && i + 1 < argc) {
+            if (!cli_parse_int_range(argv[++i], -16, 16, &gm.charge)) { cli_param_bag_free(&bag); return 2; }
+            gm.has_charge = gm.on = 1;
+        } else if (strcmp(argv[i], "--max-iter") == 0 && i + 1 < argc) {
+            if (!cli_parse_int_range(argv[++i], 1, 500, &gm.spec.max_iterations)) { cli_param_bag_free(&bag); return 2; }
+            gm.on = 1;
+        } else if (strcmp(argv[i], "--grad-tol") == 0 && i + 1 < argc) {
+            if (!cli_parse_positive_real(argv[++i], &gm.spec.grad_tol)) { cli_param_bag_free(&bag); return 2; }
+            gm.on = 1;
+        } else if (strcmp(argv[i], "--origin") == 0 && i + 1 < argc) {
+            if (!cli_parse_vector(argv[++i], gm.origin)) {
+                cli_param_bag_free(&bag);
+                fprintf(stderr, "ERROR: --origin requires x,y,z bohr coordinates\n");
+                return 2;
+            }
+            gm.has_origin = gm.on = 1;
+        } else if (strcmp(argv[i], "--resolvent") == 0 && i + 1 < argc) {
+            const char *v = argv[++i];
+            gm.resolvent = strcmp(v, "auto") == 0 ? 0 : strcmp(v, "dense") == 0 ? 1 : strcmp(v, "matrix-free") == 0 ? 2 : -1;
+            if (gm.resolvent < 0) {
+                cli_param_bag_free(&bag);
+                fprintf(stderr, "ERROR: --resolvent expects auto, dense or matrix-free\n");
+                return 2;
+            }
+            gm.on = 1;
+        } else if ((strcmp(argv[i], "--h5") == 0 || strcmp(argv[i], "--aim_h5") == 0 || strcmp(argv[i], "--aim-h5") == 0 ||
+                    strcmp(argv[i], "--aimh5") == 0) && i + 1 < argc) {
+            gm.h5_out = argv[++i];
         } else if (argv[i][0] != '-' && !path) {
             path = argv[i];
         } else {
@@ -7808,33 +7952,78 @@ static int cmd_magnetic(int argc, char **argv)
             break;
         }
     }
-    if (!path) {
+    if (!path || (gm.on && (gm.spec.n_gas < 1 || gm.spec.n_inactive < 0))) {
         cli_param_bag_free(&bag);
         fprintf(stderr, "Usage: %s magnetic [--qc-current-moment <iso|zz> <native_field_au>"
-                        " <tol_mol> <tol_reg> <tol_end>] <path>\n", AIM_CLI_NAME);
+                        " <tol_mol> <tol_reg> <tol_end>] <path>\n"
+                        "       %s magnetic --gasscf [--symmetric-ground] --inactive N --gas n:min:max[,...] [--mult M]"
+                        " [--charge Q] [--max-iter N] [--grad-tol T] [--no-london] [--origin x,y,z]"
+                        " [--resolvent <auto|dense|matrix-free>] [--h5 out.aimh5] <geometry.xyz|wavefunction>\n",
+                AIM_CLI_NAME, AIM_CLI_NAME);
+        return 2;
+    }
+    if (gm.h5_out && !gm.on) {
+        cli_param_bag_free(&bag);
+        fprintf(stderr, "ERROR: --h5 stores the response of a GASSCF run: give --gasscf\n");
         return 2;
     }
     int zz = qc && strcmp(comp_tok, "zz") == 0;
     aim_ctx *ctx = cli_ctx_create_with_bag(0, 0, &bag);
     cli_param_bag_free(&bag);
-    aim_wfn *w = cli_load_any_wfn(ctx, path);
+    aim_wfn *w = NULL;
+    aim_gasscf_ensemble_result *gas_result = NULL;
+    if (gm.on) {
+        if (!ctx || cli_gas_magnetic_run(ctx, path, &gm, &gas_result, &w) != 0) {
+            if (gas_result) aim_gasscf_ensemble_result_destroy(gas_result);
+            if (ctx) aim_ctx_destroy(ctx);
+            return 1;
+        }
+    } else {
+        w = cli_load_any_wfn(ctx, path);
+    }
     if (!ctx || !w) {
-        if (w) aim_wfn_destroy(w);
+        if (w && !gas_result) aim_wfn_destroy(w);
+        if (gas_result) aim_gasscf_ensemble_result_destroy(gas_result);
         if (ctx) aim_ctx_destroy(ctx);
         return 1;
     }
     int32_t nat = aim_wfn_natoms(w);
     aim_magnetic_atom_result *ats = (aim_magnetic_atom_result *)calloc((size_t)(nat > 0 ? nat : 1), sizeof(*ats));
+    double *basin_matrix = gm.h5_out ? (double *)calloc((size_t)(nat > 0 ? nat : 1) * (size_t)(nat > 0 ? nat : 1), sizeof(double)) : NULL;
     aim_magnetic_response_report rep = {0};
-    int32_t rc = ats ? aim_eval_magnetic_response(ctx, w, ats, NULL, &rep) : AIM_ERR_NOMEM;
+    int32_t rc = ats && (!gm.h5_out || basin_matrix) ? aim_eval_magnetic_response(ctx, w, ats, basin_matrix, &rep) : AIM_ERR_NOMEM;
     if (rc == AIM_OK) {
-        printf("GIAO_CPHF_CURRENT_MOMENT chi_iso=%.9g Gaussian_au (local=%.9g + flux=%.9g) keith_frac=%.3f closure=%.2e n_negative_rotation_curvatures=%d\n",
-               rep.chi_iso_mol_au, rep.chi_iso_keith_local_sum_au, rep.chi_iso_flux_corr_sum_au,
-               rep.keith_local_fraction, rep.closure_error_chi, (int)rep.n_negative_rotation_curvatures);
-        for (int32_t a = 0; a < nat; ++a) {
-            printf("  atom %d: chi_iso=%.6f nmr_sigma_iso=%.4f ppm (intra=%.4f + neigh_flux=%.4f)\n",
-                   (int)(a + 1), ats[a].chi_iso_total_au, ats[a].nmr_sigma_iso_ppm,
-                   ats[a].nmr_sigma_intra_basin_ppm, ats[a].nmr_sigma_neighbor_flux_ppm);
+        if (gm.on) {
+            /* the chi of the response of a correlated state is always named for what it is: the current-moment magnetizability
+             * (London), (1/2c) int (r - R_charge) x j, not the energy curvature d2E/dB2 (CONVENTIONS.md, Section 9, Magnetic coupled-perturbed state-averaged GASSCF) */
+            printf("GIAO_GASSCF_CURRENT_MOMENT quantity=\"current-moment magnetizability (London)\" chi_current_moment_iso=%.9g Gaussian_au"
+                   " (local=%.9g + flux=%.9g) keith_frac=%.3f closure=%.2e n_negative_rotation_curvatures=%d\n",
+                   rep.chi_iso_mol_au, rep.chi_iso_keith_local_sum_au, rep.chi_iso_flux_corr_sum_au,
+                   rep.keith_local_fraction, rep.closure_error_chi, (int)rep.n_negative_rotation_curvatures);
+            for (int32_t a = 0; a < nat; ++a)
+                printf("  atom %d: chi_current_moment_iso=%.6f nmr_sigma_iso=%.4f ppm (intra=%.4f + neigh_flux=%.4f)\n",
+                       (int)(a + 1), ats[a].chi_iso_total_au, ats[a].nmr_sigma_iso_ppm,
+                       ats[a].nmr_sigma_intra_basin_ppm, ats[a].nmr_sigma_neighbor_flux_ppm);
+        } else {
+            printf("GIAO_CPHF_CURRENT_MOMENT chi_iso=%.9g Gaussian_au (local=%.9g + flux=%.9g) keith_frac=%.3f closure=%.2e n_negative_rotation_curvatures=%d\n",
+                   rep.chi_iso_mol_au, rep.chi_iso_keith_local_sum_au, rep.chi_iso_flux_corr_sum_au,
+                   rep.keith_local_fraction, rep.closure_error_chi, (int)rep.n_negative_rotation_curvatures);
+            for (int32_t a = 0; a < nat; ++a) {
+                printf("  atom %d: chi_iso=%.6f nmr_sigma_iso=%.4f ppm (intra=%.4f + neigh_flux=%.4f)\n",
+                       (int)(a + 1), ats[a].chi_iso_total_au, ats[a].nmr_sigma_iso_ppm,
+                       ats[a].nmr_sigma_intra_basin_ppm, ats[a].nmr_sigma_neighbor_flux_ppm);
+            }
+        }
+        if (gm.h5_out) {
+            int32_t hrc = aim_has_hdf5() ? aim_h5_project_create(gm.h5_out, "aim magnetic GASSCF response") : AIM_ERR_UNSUPPORTED;
+            if (hrc == AIM_OK) hrc = aim_h5_add_wfn_molecule(gm.h5_out, "state", w, "GASSCF state with its magnetic response");
+            if (hrc == AIM_OK) hrc = aim_h5_write_magnetic_response(gm.h5_out, w, nat, ats, basin_matrix, &rep);
+            if (hrc != AIM_OK) {
+                fprintf(stderr, "ERROR: failed to write %s (status %d)\n", gm.h5_out, (int)hrc);
+                rc = hrc;
+            } else {
+                printf("MAGNETIC_RESPONSE_H5 file=%s molecule=state group=/response/magnetic\n", gm.h5_out);
+            }
         }
         if (qc) {
             double regional = 0.0;
@@ -7860,7 +8049,9 @@ static int cmd_magnetic(int argc, char **argv)
         }
     }
     free(ats);
-    aim_wfn_destroy(w);
+    free(basin_matrix);
+    if (gas_result) aim_gasscf_ensemble_result_destroy(gas_result);
+    else aim_wfn_destroy(w);
     aim_ctx_destroy(ctx);
     return (rc == AIM_OK) ? 0 : 1;
 }

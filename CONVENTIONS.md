@@ -2444,7 +2444,7 @@ The public analytic operator response accepts Hermitian time-reversal-even $dh$ 
     is the symmetry-broken minimum (E $=-105.772603696$ Ha, not the saddle $-105.753519806$): its references, $\chi_{\mathrm{iso}}$,
     $\chi_{zz}$ and the two shieldings, are PySCF's on the stability-followed state (`ref[3]` and its comment give the
     provenance and the spread over the orbit), $\alpha_{zz}$ of Part I is 4.14120 (the saddle: 4.4548; PySCF at $\pm0.002$ au
-    4.14121). (b) `c_keith_bader_oviedo_corpus` and Part III of the example: the entries named in Section 5, Molecular Auto Mode,
+    4.14121). In 1.2.0 the CO and the HF of Parts I and II are no longer these determinants but the symmetric GASSCF states of the item Magnetic coupled-perturbed state-averaged GASSCF (Section 9), whose references are Dalton's: a proved-broken single determinant is not the state of the molecule, and the maintainer's standing policy sends it to the GASSCF route; the PySCF numbers above remain the statement about the determinant and the example no longer asserts them. (b) `c_keith_bader_oviedo_corpus` and Part III of the example: the entries named in Section 5, Molecular Auto Mode,
     take the full-group state by name; the expectations of the test are unchanged, including the refusal of the response of HF,
     OH$^-$ and HCO$^+$. (c) `c_scf_state` (`small`): the clean cylindrical case N$_2$ (2.074 bohr, whose lowest state breaks the axial
     group: -102.141132374 Ha against the saddle -102.125155507) is HCl, and N$_2$ is a case of `broken` (`axial_case`) with CO and
@@ -2759,3 +2759,120 @@ The public analytic operator response accepts Hermitian time-reversal-even $dh$ 
     and the idealized D14h ring: about 30 CPU minutes for the SCF of pyridine alone) and `c_example_annulene_aromaticity` were not run
     to the end for this item: the first row of the example (the [4] D4h state) reproduces the numbers of the test to the digits printed.
 20. **Basin interaction energies of multicomponent states (1.2.0): the DIRAC-NEO operator record is a DIRAC-side gap.** The partition `punctured_maxwell_mc_field` (Section 3) never takes the operator of a four-component electron sector from the label of the file: a state of more than one electron is refused until the caller declares it (`mc_bie_native_operator_absent`), because no record covers the terms of the species (a state of electrons only with a state-bound record has the route `punctured_maxwell_field`). The NEO exports of DIRAC-NEO carry none: NEO jobs skip the property module, so the converter writes the WFX with no `<AIM Native Energy Terms>` and no integral-class record (the clamped exports do, since DIRAC `aim` is merged into `aim-neo-gammarel`). Until the NEO writer emits the manifest (the one-electron, nuclear-repulsion and two-electron terms of the retained integral classes, the small-small model, and the species terms $T_p$, $V_{pe}$, $V_{pc}$, $V_{pp}$ of the NEO Hamiltonian), a caller may declare the operator (`--bie-operator dc|dcg|dcb`, `aim_mc_bie_options.operator_declaration`): the report then says `declared_by_caller`, and with the host total (`--host-energy`) the analytic energy of the declared operator must reproduce it to $10^{-6}$ hartree or the route is refused before any integration (`mc_bie_operator_not_reproduced`); without a host total the provenance is `declared_by_caller_unverified`. Nothing is substituted silently. One-electron four-component states and the nonrelativistic corner need no manifest: the Levy-Leblond and nonrelativistic electrons of a NEO state have the nonrelativistic Coulomb operator by their declared Hamiltonian (`nonrelativistic_hamiltonian`), and an operator declared for them is refused. Evidence: `c_mc_bie_four_component` refuses `tests/data/neo_h2_4c.wfx` without a declaration, refuses a declared DCB operator against the Dirac-Coulomb total of DIRAC, and with the declared Dirac-Coulomb operator reproduces that total ($-1.012707775520$ hartree, the `E(total)` of the file) and closes the basin rows against it; the c = 16 and c = 8 exports do the same at their own totals (`c_mc_bie_four_component_speed`). Open work, DIRAC side: the NEO energy-term manifest in the NEO WFX writer. When it exists the rule extends to it by name, and the declaration remains only for exports without one.
+21. **Magnetic coupled-perturbed state-averaged GASSCF, London orbitals, and the symmetric states of HF and CO (1.2.0, stream 7a):**
+    (a) *What it is.* `aim_wfn_run_gasscf_ensemble_magnetic` (`include/aim/gasscf_magnetic.h`; its options start from
+    `aim_gasscf_magnetic_options_default`: London orbitals on, the gauge origin at the centre of nuclear charge, the resolvent chosen by size) runs the state-averaged GASSCF optimization of the
+    specification once and, before the converged integral and determinant workspaces are released, solves the static response of the
+    average and of every state to a uniform magnetic field. $b=B$ in atomic units (no $1/c$; the Gaussian field is $B_G=c\,b$). In the
+    orthonormal basis of the field the Hamiltonian is $H(b)=H_0+\mathrm{i}\,b\,H_1$ with real $H_1$ built from three first-order tensors of the
+    AO basis, the overlap $s$, the one-electron $t$ and the two-electron $G$ (`aim_london_family_build`): London phases
+    $\exp(\mathrm{i} b\,\mathbf{k}_\mu\!\cdot(\mathbf r-\mathbf R_\mu))$, $\mathbf k_\mu=\tfrac12(\mathbf R_\mu-\mathbf O)\times\mathbf e_b$, on every
+    function (the dropped-phase convention of the Hartree-Fock code: the AO tensors are covariant, not invariant, under the gauge
+    origin $\mathbf O$, and the gauge-invariant results are $\mathbf O$-independent to rounding, test T7), the Zeeman term
+    $-\mathbf L_b/2$ in $t$, and the symmetric connection $C\to C(1-\tfrac12 b\tilde S_1)$ that orthonormalizes the orbitals. $\mathbf O$ is the
+    centre of nuclear charge (option `use_gauge_origin` sets another). The response is purely imaginary: its variables are the
+    imaginary-symmetric rotations $\mathrm{i}(E_{pq}+E_{qp})$ of the non-redundant orbital pairs (the pairs are the structural ones:
+    a rotation whose generator never leaves the CI space of any sector is dropped, never damped) and one imaginary CI tangent per root.
+    With $X_k$ the real antisymmetric CI matrices of the rotations, $Z^b$ that of the field, $A$ the real fixed-CI orbital Hessian,
+    $g^b$ its mixed derivative with the field and $R_i$ the signed resolvent of $H-E_i$ on the exact-spin space with the degenerate multiplet of
+    root $i$ removed, $\delta_i=-R_i(\sum_kS_kX_kc_i+Z^bc_i)$ and
+    $[A-2\sum_iw_iX_i^{\mathsf T}R_i^{\rm SA}X_i]S^b=\sum_iw_i(2X_i^{\mathsf T}R_i^{\rm SA}Z^bc_i-g_i^b)$, where $R^{\rm SA}$ also removes the
+    other equal-weight roots of the sector (their mutual terms cancel at any gap). The first-order AO density is
+    $D_1=C_0[\tfrac12\{\tilde s,\gamma_0\}+[\gamma_0,S]+\gamma_1]C_0^{\mathsf T}$ plus the London blocks of $D_0$, stored as
+    $-D_1/c$ in the extended basis, the convention of `aim_rsp_london_cphf`, so that `aim_eval_magnetic_response` consumes the attached
+    response of a state (`aim_wfn.mag_response`) exactly as it consumes the Hartree-Fock one (current, shielding, basin partition,
+    current-moment magnetizability (London), see (b)). (b) *Verification.* A CAS(2,1) of a closed shell is the determinant: the first-order density equals that of the
+    coupled-perturbed Hartree-Fock code entry by entry, $2.6\times10^{-13}$ (H$_2$), $9.3\times10^{-14}$ (LiH), $2.1\times10^{-13}$
+    (H$_2$O), shielding $1.4\times10^{-10}$ ppm (`c_gasscf_magnetic_ref`, T4). The correlated parts (CI response, state average,
+    zero-weight roots, a split GAS) agree with the numpy harness of the design note (analytic CP, itself checked against finite-field
+    complex SA-CASSCF at $10^{-8}$) on the same Hamiltonian family to $4\times10^{-10}$ to $1.4\times10^{-8}$ (its finite-difference
+    Hessian limits the comparison); the constants are in the test. Against Dalton 2020 MCSCF with the same basis (the recipe of
+    `src/aim_wfx_write.c` written as an INTGRL input; the Hartree-Fock energies of H$_2$ and LiH agree with PySCF to all printed
+    digits, and the lowest C$_{2v}$ occupation of H$_2$O, $4a_1\,0b_1\,1b_2$, to $-72.909786636516$): the energies of HF CAS(2,2),
+    CO CAS(10,8) and H$_2$ CAS(2,2) agree to $10^{-12}$, the GIAO shieldings to $2\times10^{-3}$ ppm or better ($\sigma_{\rm F}$
+    $-1173.4708$ against $-1173.4702$, $\sigma_{\rm H}$ $119.5039$ against $119.5038$; CO $\sigma_{\rm C}$ $13.3231$ against $13.3249$,
+    $\sigma_{\rm O}$ $-306.3146$ against $-306.3179$), $\chi_{zz}$ equal, the polarizability of the electric response against the
+    MCSCF linear response to $4\times10^{-7}$. A shielding is the Hellmann-Feynman derivative of a perturbation that does not
+    move the basis, so the current and the energy derivative are one number; $\chi$ is not (item 9). **Every $\chi$ of this stream is the *current-moment magnetizability (London)***,
+    $\chi_{ab}=(1/2c)\int(\mathbf r-\mathbf R_{\rm charge})\times\mathbf j^{(b)}\,\mathrm d^3r$ from the induced current of the first-order density (the aim definition), in
+    Gaussian atomic units (field units are $\chi c^2$); it is named so in the command line (`quantity="current-moment magnetizability (London)"`,
+    `chi_current_moment_iso=`), in the aim_h5 record (`chi_current_moment_*` and the dataset `chi_definition`), in the report (`chi_current_moment_au`), in the
+    example and in the manual, and is never called just "the magnetizability". It is not the *energy-curvature magnetizability* $-\partial^2E/\partial B^2$ that Dalton prints:
+    in a finite London basis the energy curvature adds the second-order London basis-derivative term (the Pulay-type term that the Hellmann-Feynman theorem leaves out when the
+    basis moves with the field), and the two are equal along the axis of a linear molecule and without London orbitals (below). The energy-curvature $\chi$ needs second-order London integrals and
+    arrives with stream 7b in 1.3.0. Perpendicular to the axis the difference is
+    0.7\% to 1.4\% for H$_2$ (CAS(2,2): current moment $-0.8433$, energy curvature (Dalton) $-0.8550$; the restricted determinant: $-0.8610$ and $-0.8682$), 0.10 for CO
+    CAS(10,8) ($0.2493$ and $0.3538$) and 1.8 for HF CAS(2,2) ($-1.2502$ and $+0.5139$: the poor 2p space of the compact basis makes the paramagnetic
+    term of HF large, and the basis derivatives scale with it). Without London orbitals (one gauge origin, `london = 0`) the basis does not move, the
+    Hellmann-Feynman theorem holds and the two are one number, which is the independent check of the perpendicular response: H$_2$ CAS(2,2) with the origin at the
+    centre gives $\chi_{xx}=-0.861175$ and $\sigma=26.7615$ ppm here and $-0.8611749$ and $26.7615$ ppm in Dalton's `.NOLOND`; HF CAS(2,2) with the origin at the centre
+    of nuclear charge (0, 0, 0.173) gives $\chi_{xx}=-2.452964$, $\sigma_{\rm F}=683.7812$ and $\sigma_{\rm H}=23.1661$ ppm here and $-2.452964$, $683.7812$ and $23.1660$ ppm in
+    `.NOLOND` with `.GAUGEO` at the same point ($\chi_{zz}$ equal to all printed digits). The $\chi_{\rm iso}$ of the states of the example is therefore pinned, under the name of the current-moment magnetizability (London), to the
+    value of this library at the converged state, whose density is verified as above, not to Dalton's energy curvature; $\chi_{zz}$ is Dalton's. (c) *Refused, by name*
+    (`AIM_ERR_PRECISION` unless stated; `aim_gasscf_magnetic_report.detail` carries the name): `degenerate_cluster_unequal_weights` (a
+    degenerate multiplet whose members have different weights: the response of the ensemble is not analytic), `degenerate_partner_outside_ensemble`
+    (a degenerate state of the exact-spin sector that the ensemble does not hold: the lowest singlet root of HF in CAS(8,5) of the
+    compact basis is a Delta pair), `mag_null_orbital_mode` (a mode of the Schur-complemented Hessian at or below $10^{-8}$ of its largest
+    eigenvalue, or below $128\,\epsilon$ of the operand scale), `mag_state_not_stationary` (`AIM_ERR_CONVERGE`, orbital gradient above $10^{-6}$),
+    `mag_ci_residual`, `mag_integral_mismatch` and `mag_orbitals_not_orthonormal` (the engine's MO integrals or orbitals differ
+    from the solver's at $10^{-8}$), `mag_density_mismatch`, `mag_sector_basis_mismatch`, `mag_no_orbital_pairs`, `mag_ci_dimension`,
+    `mag_schur_residual`, `mag_hessian_asymmetric`, `mag_roots_not_orthonormal`, `mag_multiplet_size`, `magnetic_reference_unsupported`
+    (a spinor, a field, an EDF or an electromagnetic frame on the seed), `london_family_memory` (the dense integral tensor of the
+    extended basis exceeds `max_bytes`, 6 GiB by default; CO needs 1.7 GiB). Diagnosed, not refused: negative curvature of the imaginary
+    Hessian (a closed-shell state with a triplet instability; HF CAS(2,2) has two), `mag_small_gap_unequal_weights`,
+    `mag_quasi_degenerate_multiplet`. The CI resolvent is dense up to 1024 determinants (the full spectrum of the exact-spin space,
+    the reference) and matrix-free above, a Davidson spectrum for the gaps and a batched projected preconditioned MINRES (`resolvent` 0, 1, 2); the
+    two agree to $2\times10^{-16}$ (LiH CAS(4,4)) and $2\times10^{-17}$ (H$_2$ CAS(2,2) with two equal-weight singlets and a zero-weight triplet). Every right-hand side is
+    solved to $10^{-12}$ of its projected norm in the preconditioned metric, with the preconditioner applied inside the projected space (the Lanczos vectors are
+    $P\,M^{-1}r$, not $M^{-1}r$): $P(H-E)P$ is then the symmetric operator that MINRES requires. With the unprojected $M^{-1}r$ the component of the Lanczos vectors along the excluded
+    root is not small, $(H-E)c$ is the residual of the CI vector, which is not zero for a state at which the orbital optimization stopped at
+    a gradient of $3\times10^{-7}$, and the one-sided projection of the product is asymmetric by that residual: MINRES stopped at its recursive residual of $10^{-12}$ with a true
+    residual of $10^{-9}$ (maximum norm) and refused CO CAS(10,8) (`mag_ci_residual`, $1.8\times10^{-8}$ of the source), where LiH and H$_2$, whose CI vectors are exact to $10^{-14}$, never showed it. The true residual of the projected
+    equation, recomputed with the final $x$ in the metric that MINRES minimizes, must be below $10^{-9}$ of the source (the larger of its projected norm and its norm as given); the `max_ci_residual` of the report (the `ci_residual` of the command line) is the larger of that and the maximum-norm residual of the CI vectors of the roots, which the optimization leaves at $1.2\times10^{-8}$ for CO CAS(10,8) and which is refused above $10^{-6}$. For CO CAS(10,8) the true residuals of the three MINRES batches are $1.0\times10^{-12}$ (216 right-hand sides),
+    $8\times10^{-13}$ and $8\times10^{-13}$ of their sources with the preconditioner inside the projected space, three orders below the limit, where they were $1.8\times10^{-8}$ without it. A
+    source that the projections reduce below $10^{-12}$ of its own norm as it was given (before the projections, same metric) is zero to the accuracy that is asked of
+    the solve and is not iterated: it is the rounding of the projections, and MINRES would only amplify it along the null directions of the projected operator (the
+    equal-weight case above failed without this rule: the sources of the rotations that the symmetry forbids are $10^{-15}$ to $10^{-18}$ there, where those of the allowed ones are
+    $10^{-3}$ to $10^{-1}$). (d) *The symmetric states.* The lowest determinant of HF and CO in the compact basis breaks the
+    axial group (item 17), and the lowest root of the singlet sector of a correlated space need not be the state of the molecule (HF CAS(8,5):
+    a Delta pair is 0.116 Ha below the Sigma$^+$ state). `aim_gasscf_ensemble_spec_create_symmetric_ground` names the lowest root of the totally symmetric
+    irrep of the exact axial group, on orbitals that keep it (the seed is `aim_wfn_from_geometry_target` with `AIM_SCF_TARGET_FULL_GROUP`);
+    the example takes HF in CAS(2,2) (the $3\sigma/4\sigma^*$ bond; $1\sigma$, $2\sigma$ and the $1\pi$ pair inactive, so the closed-shell
+    state of the molecule is the only candidate, and C$_{2v}$ Dalton's lowest A$_1$ root is the same state) and CO in the full valence CAS(10,8)
+    ($1\sigma$, $2\sigma$ inactive; $E=-106.215158225618$ Ha, no negative curvature). The GASSCF solver of 1.1.1 reaches an orbital gradient of $10^{-8}$ for both states, and the response is refused above $10^{-6}$ (the electric one above $10^{-7}$). The gradient
+    at which a state of this basis stops depends on the path (the thread count, the rounding of the placement of the molecule), and the electric response refuses a gradient above $10^{-7}$, whereas the CO
+    state, asked for $3\times10^{-7}$, happened to stop at $4\times10^{-8}$. The example therefore asks the solver for $10^{-8}$ for both states and both
+    responses, as the command line does by default, and makes one request: no result depends on where the solver happens to stop, and a solver that does not
+    reach $10^{-8}$ makes the piece fail with the status of the solver instead of passing on a looser value. Every response is first order in the residual gradient (the HF CAS(2,2) polarizability
+    moves by $1.4\times10^{-7}$ between the tolerances $10^{-8}$ and $10^{-7}$; the comparisons with Dalton are made at $10^{-5}$ for $\alpha$ and 0.05 ppm for $\sigma$). A single-state minimum is certified
+    by the dense tangent test, whose rank bound is 1024 in 1.1.1 (512 before; the CO CAS(10,8) state has rank 711 under its group of order two); a
+    state-averaged ensemble does not use it. (e) *The electric response.*
+    The dense route of `aim_gasscf_electric` is bounded at 4096 determinants and orbital rotations (it was 256); CO CAS(10,8) needs 3136
+    and 216. Part I of the example takes HF and CO from it (no basin sum: the partition of a response density over basins exists for
+    determinants only). (f) *Persistence and the command line.* `aim_h5_write_magnetic_response` stores the response that a run attached to a wavefunction in
+    `/response/magnetic` of the molecule group of an aim_h5 file, schema `aim.magnetic_response.v1`: the first-order density $D_1$ ($3\times m\times m$,
+    $m=4\,n_{\rm AO}$ with London orbitals, $n_{\rm AO}$ without; the sign, the units and the index layout are in the dataset `convention`),
+    the zero-order AO density it belongs to, the gauge origin (bohr, the frame of the file), $c$, the current-moment magnetizability tensor (`chi_current_moment_au`; every chi dataset of the record carries `chi_current_moment` in its name and the dataset `chi_definition` says what it is), the number of
+    orbital pairs and negative curvatures, the lowest curvature, the diagnostics bitmask and the residual, and, when the caller passes them, the
+    tables of `aim_eval_magnetic_response` in `tables/` (the basin $\chi$ moments, the shieldings, the target-by-source shielding matrix and the molecular
+    report). `aim_h5_read_magnetic_response` restores them bit for bit and attaches the response to a wavefunction, which then gives the current,
+    shielding and partition without the GASSCF run; the zero-order density is the identity check (a response whose density is not that of the
+    wavefunction, seen in the basis that the response code sees, is refused: `magnetic_response_state_mismatch`, and one of another AO count:
+    `magnetic_response_basis_mismatch`). A wavefunction loaded from an aim_h5 file is the raw primitive basis plus its shell archive and the response code
+    recontracts it, so the round trip needs no other bridge. `aim magnetic --gasscf` (`--inactive`, `--gas`, `--mult`, `--charge`, `--max-iter`,
+    `--grad-tol` as in `aim gasscf --solve` but defaulting to $10^{-8}$ (the response refuses a gradient above $10^{-6}$; the full valence CAS(10,8) of CO reaches $10^{-8}$); `--symmetric-ground`, `--no-london`, `--origin x,y,z`, `--resolvent auto|dense|matrix-free`, `--h5` or its synonyms `--aim_h5`, `--aim-h5`, `--aimh5`) runs the
+    chain from a geometry, prints `GASSCF_MAGNETIC` and `GIAO_GASSCF_CURRENT_MOMENT` and writes the file; without `--gasscf` the command is the
+    Hartree-Fock one of before. (g) *The repaired example* (`examples/example_keith_bader_revisited.c`, Parts I and II; the pieces `c_example_kb_p1_HF`, `p2_HF`, `p1_CO`, `p2_CO`).
+    HF and CO take the symmetric GASSCF states of (d) in place of the symmetry-broken determinants, with references from Dalton in the same basis. Part I (electric
+    response of `aim_gasscf_electric`, at the geometry and translated by +10 bohr in z; no basin sum, which exists for determinants only): HF CAS(2,2) $E=-94.049217468$,
+    $\alpha_{zz}=3.927700714$ (Dalton 3.927700338), four negative real orbital curvatures (the state is a saddle of the real rotations, as well as of the imaginary ones),
+    translation difference $2\times10^{-10}$; CO CAS(10,8) $E=-106.215158226$ (Dalton $-106.215158225617$), $\alpha_{zz}=3.333046901$ (3.333046763), no negative curvature,
+    translation difference $4.6\times10^{-9}$. Part II (London orbitals, the induced current, at the geometry and translated by $(+7,-5,+10)$): HF $\sigma_{\rm F}=-1173.4708$,
+    $\sigma_{\rm H}=119.5039$ ppm (Dalton $-1173.4702$, $119.5038$), two negative imaginary curvatures (lowest $-2.055$ Ha); CO $\sigma_{\rm C}=13.3231$,
+    $\sigma_{\rm O}=-306.3146$ ppm ($13.3249$, $-306.3179$), no negative curvature (lowest 0.0486 Ha); closure of the local and flux moments $9\times10^{-15}$ (HF) and $5\times10^{-13}$ (CO), the shift to
+    $(+7,-5,+10)$ changes $\chi$ by $6\times10^{-14}$ and $1\times10^{-13}$ and $\sigma$ by at most $5\times10^{-6}$ ppm. The checks are the ones of the other rows (energy $2\times10^{-8}$, $\alpha_{zz}$ and the translation $10^{-5}$,
+    $\sigma$ 0.05 ppm, $\chi_{zz}$ and $\chi_{\rm iso}$ $2\times10^{-5}$ in field units). $\chi_{zz}$ is Dalton's; $\chi_{\rm iso}$, the current-moment magnetizability (London), ($-1.276720$ for HF, $-0.413472$ for CO) is the value of this
+    library at the converged state, because Dalton's energy-curvature magnetizability is another quantity in a finite London basis (b): the independent evidence for it is the common-gauge
+    agreement of $\chi_{xx}$ and $\sigma$ with Dalton, the finite-field harness for the first-order density, and the equality of $\sigma$ and $\chi_{zz}$ with Dalton in London orbitals. HF and
+    CO of Parts I and II are the only rows that need the state-averaged solver; H$_2$, LiH and H$_2$O stay restricted determinants, which are minima in this basis. (h) *Not covered.* Spinor, relativistic and multicomponent states; spin-Zeeman and open-shell multiplets;
+    finite-field GASSCF (the solver refuses a seed with a field); the response of a state to a nuclear spin or to a frequency (7b).

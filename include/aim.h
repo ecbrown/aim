@@ -38,6 +38,7 @@
 #include "aim/h5.h"
 #include "aim/observables.h"
 #include "aim/gasscf_ensemble.h"
+#include "aim/gasscf_magnetic.h"
 #include "aim/scene.h"
 #include "aim/crystal.h"
 #include "aim/ga_lchem.h"

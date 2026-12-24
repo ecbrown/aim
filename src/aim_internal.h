@@ -579,6 +579,8 @@ AIM_INTERNAL int32_t aim_scf_hf_trial_delta_accept(
     double stable_energy_change, double predicted_reduction, int direct_comparable,
     int32_t *accepted_out, double *direct_roundoff_out, double *ratio_out);
 
+struct aim_mag_response;
+
 struct aim_wfn {
     int32_t  wfx_state;
     int32_t  wfx_density_kind;
@@ -621,6 +623,7 @@ struct aim_wfn {
     double  *no_occ;
     double  *no_C;         /* [n_no * nao] */
     double  *dm1_ao;       /* [nao * nao] */
+    struct aim_mag_response *mag_response; /* owned: the static magnetic response of a correlated (GASSCF) state, or NULL */
     double   nelec;
     /* The integral of the density from the represented orbitals' AO overlap, computed by a loader or native SCF when it
      * checked the state (nelec at that time in norm_nelec): the value the basin populations must add up to. norm_known is 0
@@ -712,6 +715,10 @@ struct aim_wfn {
                                       * aim_gasscf_sym_report.constraint, kept in the WFX (<AIM GASSCF Constraint>), the AIM-H5 file
                                       * (/system/gasscf_constraint) and the JSON container */
 };
+
+/* The magnetic (time-odd) coupled-perturbed SA-GASSCF glue lives in aim_gasscf_magnetic_glue.inc, which aim_gasscf.c
+ * includes when this macro is defined (CONVENTIONS.md, Section 9, Magnetic coupled-perturbed state-averaged GASSCF). */
+#define AIM_GASSCF_MAGNETIC_GLUE 1
 
 /* The speed of light, in atomic units, that a state is evaluated with: the value that the state declares (the second
  * field of <Relativistic Hamiltonian>, <Speed of Light au>, or /system/c_au), AIM_C_AU for a state that declares none.
@@ -4678,6 +4685,57 @@ AIM_INTERNAL int32_t aim_rsp_recontract_wfx_basis_ext(
     int allow_open_shell,
     aim_wfn **owned_out,
     const aim_wfn **basis_out);
+
+/* ---- static magnetic response of a correlated state (CONVENTIONS.md, Section 9, Magnetic coupled-perturbed state-averaged GASSCF) ----
+ * D1 is the first-order density per unit Gaussian field in the extended London basis, the matrices aim_rsp_london_cphf
+ * produces for a determinant, so aim_eval_magnetic_response consumes both alike. The gauge origin is in the frame of the
+ * wfn that carries the response. */
+typedef struct aim_mag_response {
+    int32_t nao;               /* AO count n of the basis; D1 is over m = 4 n extended functions (london) or n */
+    int32_t london;            /* 1: London (GIAO) orbitals; 0: one common gauge origin */
+    int32_t kind;              /* 1: one state, 2: state average */
+    double  gauge_origin[3];
+    double  c_au;
+    double *D1;                /* [3][m][m] */
+    double *D0;                /* [nao][nao]: the zero-order AO density of the state the response belongs to (an identity check) */
+    double  chi[9];            /* current-moment magnetizability (London) from D1, Gaussian atomic units, entry 3 a + b = d m_a / d B_b */
+    double  min_curvature;     /* smallest eigenvalue of the Schur-complemented orbital Hessian, NaN without pairs */
+    int32_t n_negative;        /* its negative eigenvalues */
+    int32_t n_pair;
+    int32_t diagnostics;       /* bitmask of enum aim_gas_mag_diagnostic */
+    double  max_equation_residual;
+} aim_mag_response;
+AIM_INTERNAL void aim_mag_response_destroy(aim_mag_response *r);
+
+/* First-order tensors of the Hamiltonian family of a uniform magnetic field b (atomic units, b = B, no 1/c) in the AO
+ * basis of w, with London phases exp(i b k_mu.(r - R_mu)) on every function (the dropped-phase convention of the HF code,
+ * k = (R_mu - O) x e_b / 2) or without them (london = 0: one gauge origin). In an orthonormalized basis of the field the
+ * Hamiltonian is H(b) = H0 + i b H1 with
+ *   S(b) = S0 + i b s,  h(b) = h0 + i b t,  (mu nu|rho sigma)(b) = g0 + i b G,
+ * s, t real antisymmetric, G antisymmetric under (mu nu, rho sigma) -> (nu mu, sigma rho) and symmetric under pair
+ * exchange. t carries the London part of T + V and the Zeeman term -L_b / 2 (L about the gauge origin). */
+typedef struct aim_london_family {
+    int32_t n;                 /* nao of w */
+    int32_t m;                 /* 4 n with London orbitals, n without */
+    int32_t london;
+    double  origin[3];
+    double  c_au;
+    double *S0, *h0, *g0;      /* [n*n], [n*n], [n^4] */
+    double *s[3], *t[3], *G[3];/* [n*n], [n*n], [n^4] per field direction */
+    double *kvec;              /* [3 b][3 d][n]: k^b_d(mu) */
+    double *ang;               /* [3][m*m]: angular momentum integrals (a.u.) about the origin, extended basis */
+    double *q2;                /* [6][n*n]: second moments about the origin, order xx xy xz yy yz zz */
+} aim_london_family;
+AIM_INTERNAL int32_t aim_london_family_build(
+    aim_ctx *ctx, const aim_wfn *w, const double origin[3], int london, size_t max_bytes, aim_london_family *out);
+AIM_INTERNAL void aim_london_family_destroy(aim_london_family *f);
+/* d m_a / d B_b from the first-order density D1 (convention of aim_mag_response) and the zero-order AO density */
+AIM_INTERNAL void aim_london_chi(const aim_london_family *f, const double *D1, const double *dm1_ao, double chi[9]);
+AIM_INTERNAL void aim_rsp_center_of_charge_wfn(const aim_wfn *wfn, double coc[3]);
+/* the coupled-perturbed Hartree-Fock London response of a closed-shell determinant in the basis of w (no centered view):
+ * D1[3][m][m], m = 4 nao, in the convention of aim_mag_response; chi[9] */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_rsp_hf_london_response(aim_ctx *ctx, const aim_wfn *w, const double origin[3], double *D1, double chi[9],
+                                                double *min_curvature, int32_t *n_negative);
 #ifdef AIM_HAVE_HDF5
 AIM_INTERNAL void aim_eval_wfn_bie_potentials_point(
     const aim_wfn *wfn,

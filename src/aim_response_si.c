@@ -1220,6 +1220,195 @@ done:
     return rc;
 }
 
+/* ---- the static magnetic response of a correlated state (CONVENTIONS.md, Section 9, Magnetic coupled-perturbed state-averaged GASSCF): its attached first-order density, the Hamiltonian family ---- */
+void aim_mag_response_destroy(aim_mag_response *r)
+{
+    if (!r) return;
+    free(r->D1);
+    free(r->D0);
+    free(r);
+}
+
+void aim_rsp_center_of_charge_wfn(const aim_wfn *wfn, double coc[3])
+{
+    aim_rsp_center_of_charge(wfn, coc);
+}
+
+void aim_london_family_destroy(aim_london_family *f)
+{
+    if (!f) return;
+    free(f->S0); free(f->h0); free(f->g0);
+    for (int b = 0; b < 3; ++b) { free(f->s[b]); free(f->t[b]); free(f->G[b]); }
+    free(f->kvec); free(f->ang); free(f->q2);
+    memset(f, 0, sizeof(*f));
+}
+
+/* The Hamiltonian family of a uniform magnetic field, for correlated states (CONVENTIONS.md, Section 9, Magnetic coupled-perturbed state-averaged GASSCF (a)).
+ * The same extended basis, the same dropped-phase London convention and the same angular-momentum integrals as
+ * aim_rsp_london_cphf, but as dense tensors in the AO basis of w, so that a correlated state can be transformed to its own
+ * orbitals. With k^b(mu) = (R_mu - O) x e_b / 2 and eta_{d,mu} = (r - R_mu)_d chi_mu the phase factor of every function is
+ * exp(i b k^b(mu).(r - R_mu)), whose first-order part is i b sum_d k^b_d(mu) eta_{d,mu}. Hence (bra slots conjugate):
+ *   s_{mu nu} = sum_d [ k_d(nu) <chi_mu|eta_{d,nu}> - k_d(mu) <eta_{d,mu}|chi_nu> ]
+ *   t_{mu nu} = the same with h = T + V, minus <chi_mu| L_b |chi_nu> / 2
+ *   G_{mu nu rho sigma} = sum_d [ -k(mu) (eta_mu nu|rho sigma) + k(nu) (mu eta_nu|rho sigma)
+ *                                 -k(rho) (mu nu|eta_rho sigma) + k(sigma) (mu nu|rho eta_sigma) ]. */
+int32_t aim_london_family_build(
+    aim_ctx *ctx, const aim_wfn *w, const double origin[3], int london, size_t max_bytes, aim_london_family *f)
+{
+    if (!f) return AIM_ERR_ARG;
+    memset(f, 0, sizeof(*f));
+    if (!ctx || !w || !origin || w->nao <= 0 || w->nao > (INT32_MAX - 1) / 4) return AIM_ERR_ARG;
+    const int32_t n = w->nao, m = london ? 4 * n : n;
+    const size_t nn = (size_t)n * (size_t)n, mm = (size_t)m * (size_t)m;
+    if (nn > SIZE_MAX / nn || mm > SIZE_MAX / mm || nn * nn > SIZE_MAX / (13u * sizeof(double)) ||
+        mm * mm > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    const size_t n4 = nn * nn, m4 = mm * mm;
+    if (m4 * sizeof(double) + 13u * n4 * sizeof(double) > max_bytes) {
+        aim_error_detail_set("london_family_memory: the dense integral tensor of %d extended functions needs %.0f MiB, "
+                             "the limit is %.0f MiB", (int)m, (double)(m4 * sizeof(double)) / 1048576.0,
+                             (double)max_bytes / 1048576.0);
+        return AIM_ERR_RANGE;
+    }
+    f->n = n; f->m = m; f->london = london ? 1 : 0;
+    for (int d = 0; d < 3; ++d) f->origin[d] = origin[d];
+    f->c_au = aim_wfn_c_au(w);
+    aim_wfn ext;
+    memset(&ext, 0, sizeof(ext));
+    const aim_wfn *e = w;
+    int32_t rc = AIM_OK;
+    if (london) {
+        rc = aim_rsp_london_basis(w, &ext);
+        if (rc != AIM_OK) { free(ext.terms); free(ext.ao_term_off); return rc; }
+        e = &ext;
+    }
+    double *S = malloc(mm * sizeof(double)), *T = malloc(mm * sizeof(double)), *V = malloc(mm * sizeof(double));
+    double *E = malloc(m4 * sizeof(double));
+    aim_ints *ints = NULL;
+    f->S0 = calloc(nn, sizeof(double)); f->h0 = calloc(nn, sizeof(double)); f->g0 = calloc(n4, sizeof(double));
+    f->kvec = calloc(9u * (size_t)n, sizeof(double));
+    f->ang = calloc(3u * mm, sizeof(double)); f->q2 = calloc(6u * nn, sizeof(double));
+    for (int b = 0; b < 3; ++b) {
+        f->s[b] = calloc(nn, sizeof(double)); f->t[b] = calloc(nn, sizeof(double)); f->G[b] = calloc(n4, sizeof(double));
+    }
+    int ok = S && T && V && E && f->S0 && f->h0 && f->g0 && f->kvec && f->ang && f->q2;
+    for (int b = 0; b < 3; ++b) ok = ok && f->s[b] && f->t[b] && f->G[b];
+    if (!ok) { rc = AIM_ERR_NOMEM; goto done; }
+    rc = aim_md_int1e(e, S, T, V);
+    if (rc == AIM_OK) rc = aim_md_int1e_momentum(e, origin, NULL, f->ang);
+    if (rc == AIM_OK) rc = aim_md_int1e_multipole(w, origin, 2, NULL, f->q2);
+    if (rc != AIM_OK) goto done;
+    ints = aim_ints_create(e);
+    if (!ints) { rc = AIM_ERR_NOMEM; goto done; }
+    rc = aim_ints_eri_dense(ctx, ints, 0.0, E, NULL);
+    if (rc != AIM_OK) goto done;
+    for (int32_t mu = 0; mu < n; ++mu) {
+        const double *R = w->terms[w->ao_term_off[mu]].center;
+        for (int b = 0; b < 3; ++b)
+            for (int d = 0; d < 3; ++d) {
+                /* (R - O) x e_b, component d: eps_{d j b} (R - O)_j */
+                const int j = (d + 1) % 3, l = (d + 2) % 3;
+                double comp = 0.0;
+                if (b == l) comp = (R[j] - origin[j]);          /* eps_{d j l} with e_b along l */
+                else if (b == j) comp = -(R[l] - origin[l]);
+                f->kvec[((size_t)b * 3u + (size_t)d) * (size_t)n + (size_t)mu] = london ? 0.5 * comp : 0.0;
+            }
+    }
+    for (int32_t mu = 0; mu < n; ++mu)
+        for (int32_t nu = 0; nu < n; ++nu) {
+            f->S0[(size_t)mu * (size_t)n + (size_t)nu] = S[(size_t)mu * (size_t)m + (size_t)nu];
+            f->h0[(size_t)mu * (size_t)n + (size_t)nu] = T[(size_t)mu * (size_t)m + (size_t)nu] + V[(size_t)mu * (size_t)m + (size_t)nu];
+        }
+    for (int32_t a = 0; a < n; ++a)
+        for (int32_t b = 0; b < n; ++b)
+            for (int32_t c = 0; c < n; ++c)
+                for (int32_t d = 0; d < n; ++d)
+                    f->g0[(((size_t)a * (size_t)n + (size_t)b) * (size_t)n + (size_t)c) * (size_t)n + (size_t)d] =
+                        E[(((size_t)a * (size_t)m + (size_t)b) * (size_t)m + (size_t)c) * (size_t)m + (size_t)d];
+    for (int b = 0; b < 3; ++b) {
+        for (int32_t mu = 0; mu < n; ++mu)
+            for (int32_t nu = 0; nu < n; ++nu) {
+                double sv = 0.0, tv = -0.5 * f->ang[(size_t)b * mm + (size_t)mu * (size_t)m + (size_t)nu];
+                if (london)
+                    for (int d = 0; d < 3; ++d) {
+                        const double km = f->kvec[((size_t)b * 3u + (size_t)d) * (size_t)n + (size_t)mu];
+                        const double kn = f->kvec[((size_t)b * 3u + (size_t)d) * (size_t)n + (size_t)nu];
+                        const size_t u = (size_t)(d + 1) * (size_t)n + (size_t)mu, v = (size_t)(d + 1) * (size_t)n + (size_t)nu;
+                        sv += kn * S[(size_t)mu * (size_t)m + v] - km * S[u * (size_t)m + (size_t)nu];
+                        tv += kn * (T[(size_t)mu * (size_t)m + v] + V[(size_t)mu * (size_t)m + v]) -
+                              km * (T[u * (size_t)m + (size_t)nu] + V[u * (size_t)m + (size_t)nu]);
+                    }
+                f->s[b][(size_t)mu * (size_t)n + (size_t)nu] = sv;
+                f->t[b][(size_t)mu * (size_t)n + (size_t)nu] = tv;
+            }
+        if (!london) continue;
+        for (int32_t a = 0; a < n; ++a)
+            for (int32_t bb = 0; bb < n; ++bb)
+                for (int32_t c = 0; c < n; ++c)
+                    for (int32_t d = 0; d < n; ++d) {
+                        double v = 0.0;
+                        for (int x = 0; x < 3; ++x) {
+                            const double *kx = f->kvec + ((size_t)b * 3u + (size_t)x) * (size_t)n;
+                            const size_t ea = (size_t)(x + 1) * (size_t)n + (size_t)a, eb = (size_t)(x + 1) * (size_t)n + (size_t)bb;
+                            const size_t ec = (size_t)(x + 1) * (size_t)n + (size_t)c, ed = (size_t)(x + 1) * (size_t)n + (size_t)d;
+                            v += -kx[a] * E[((ea * (size_t)m + (size_t)bb) * (size_t)m + (size_t)c) * (size_t)m + (size_t)d]
+                                 + kx[bb] * E[(((size_t)a * (size_t)m + eb) * (size_t)m + (size_t)c) * (size_t)m + (size_t)d]
+                                 - kx[c] * E[(((size_t)a * (size_t)m + (size_t)bb) * (size_t)m + ec) * (size_t)m + (size_t)d]
+                                 + kx[d] * E[(((size_t)a * (size_t)m + (size_t)bb) * (size_t)m + (size_t)c) * (size_t)m + ed];
+                        }
+                        f->G[b][(((size_t)a * (size_t)n + (size_t)bb) * (size_t)n + (size_t)c) * (size_t)n + (size_t)d] = v;
+                    }
+    }
+done:
+    aim_ints_destroy(ints);
+    free(S); free(T); free(V); free(E);
+    free(ext.terms); free(ext.ao_term_off);
+    if (rc != AIM_OK) aim_london_family_destroy(f);
+    return rc;
+}
+
+void aim_london_chi(const aim_london_family *f, const double *D1, const double *dm1_ao, double chi[9])
+{
+    const size_t nn = (size_t)f->n * (size_t)f->n, mm = (size_t)f->m * (size_t)f->m;
+    const double c = f->c_au;
+    const int qi[3][3] = {{0, 1, 2}, {1, 3, 4}, {2, 4, 5}};
+    double q_expect[6];
+    for (int q = 0; q < 6; ++q) {
+        double v = 0.0;
+        for (size_t i = 0; i < nn; ++i) v += dm1_ao[i] * f->q2[(size_t)q * nn + i];
+        q_expect[q] = v;
+    }
+    const double r2 = q_expect[0] + q_expect[3] + q_expect[5];
+    for (int b = 0; b < 3; ++b)
+        for (int a = 0; a < 3; ++a) {
+            double v = 0.0;
+            const double *db = D1 + (size_t)b * mm, *la = f->ang + (size_t)a * mm;
+            for (size_t i = 0; i < mm; ++i) v += db[i] * la[i];
+            v /= (2.0 * c);
+            v += -((a == b ? r2 : 0.0) - q_expect[qi[a][b]]) / (4.0 * c * c);
+            chi[3 * a + b] = v;
+        }
+}
+
+/* The coupled-perturbed Hartree-Fock first-order density of a determinant in the basis of w itself (no centered view), for
+ * tests and for the comparison of the correlated engine with it: D1[3][m][m] with m = 4 nao, chi[9]. */
+int32_t aim_rsp_hf_london_response(aim_ctx *ctx, const aim_wfn *w, const double origin[3], double *D1, double chi[9],
+                                   double *min_curvature, int32_t *n_negative)
+{
+    if (!ctx || !w || !origin || !D1 || !chi) return AIM_ERR_ARG;
+    aim_wfn ext;
+    memset(&ext, 0, sizeof(ext));
+    int32_t rc = aim_rsp_london_basis(w, &ext);
+    if (rc == AIM_OK) {
+        double min_c = NAN;
+        int32_t neg = 0;
+        const size_t mm = (size_t)ext.nao * (size_t)ext.nao;
+        memset(D1, 0, 3u * mm * sizeof(double));
+        rc = aim_rsp_london_cphf(ctx, w, &ext, origin, D1, chi, min_curvature ? min_curvature : &min_c, n_negative ? n_negative : &neg);
+    }
+    free(ext.terms); free(ext.ao_term_off);
+    return rc;
+}
+
 static int aim_rsp_raw_primitive_basis(const aim_wfn *wfn)
 {
     if (!wfn || wfn->nao <= 0 || !wfn->ao_term_off || !wfn->terms) return 0;
@@ -1268,7 +1457,7 @@ AIM_INTERNAL int32_t aim_rsp_recontract_wfx_basis_ext(
     if (source->n_basis_shells <= 0 || source->n_basis_shell_primitives <= 0)
         return AIM_OK; /* An in-memory raw-primitive handle already defines its literal basis. */
     int source_single = fabs(source->nelec - 1.0) < 1e-6;
-    if (source->wfx_is_spinor || source->n_edf || source->mo_C_im || source->no_exchange ||
+    if (source->wfx_is_spinor || source->n_edf || source->mo_C_im || (source->no_exchange && allow_open_shell != 2) ||
         source->n_freq1 || source->n_freq2 || source->nuclear_vel ||
         source->em_n_pulse_modes || source->em_has_vec_potential ||
         source->em_london_giao || source->em_has_gauge_origin || source->has_ext_field_frame ||
@@ -1290,7 +1479,9 @@ AIM_INTERNAL int32_t aim_rsp_recontract_wfx_basis_ext(
         if (!source->no_occ) return AIM_ERR_UNSUPPORTED;
         for (int32_t i = 0; i < source->n_no; ++i) {
             double occ = source->no_occ[i];
-            if (source->xc_tier == AIM_XC_EXACT_2RDM) {
+            /* allow_open_shell == 2: the natural orbitals of a correlated state whose first-order density is attached to it
+             * (aim_mag_response); only the one-electron density is re-expressed, so fractional occupations are fine */
+            if (source->xc_tier == AIM_XC_EXACT_2RDM || allow_open_shell == 2) {
                 if (occ < -1e-6 || occ > 2.0 + 1e-6) return AIM_ERR_UNSUPPORTED;
             } else {
                 if (fabs(occ) > 1e-6 && fabs(occ - 1.0) > 1e-6 && fabs(occ - 2.0) > 1e-6)
@@ -1670,7 +1861,8 @@ int32_t aim_eval_magnetic_response(
     const double c_au = aim_wfn_c_au(wfn); /* the c of the state, also for a basis recontracted below */
     aim_wfn *owned_response = NULL;
     const aim_wfn *response_wfn = wfn;
-    int32_t rc = aim_rsp_recontract_wfx_response_basis(wfn, &owned_response, &response_wfn);
+    /* a state that carries an attached magnetic response may be a correlated one, with fractional natural orbitals (mode 2) */
+    int32_t rc = aim_rsp_recontract_wfx_basis_ext(wfn, wfn->mag_response ? 2 : 0, &owned_response, &response_wfn);
     if (rc != AIM_OK) return rc;
     aim_rsp_centered_wfn_view centered;
     rc = aim_rsp_center_wfn_view(response_wfn, &centered);
@@ -1702,7 +1894,33 @@ int32_t aim_eval_magnetic_response(
     double chi_mol[9] = {0.0}, coc[3], min_curvature = NAN;
     int32_t n_negative = 0;
     aim_rsp_center_of_charge(calculation_wfn, coc);
-    rc = D1 ? aim_rsp_london_cphf(ctx, calculation_wfn, &ext, coc, D1, chi_mol,
+    if (D1 && wfn->mag_response) {
+        /* A correlated state carries the response of its own stationary point (aim_wfn_run_gasscf_ensemble_magnetic);
+         * the gauge origin of that response, in the frame of this view, replaces the centre of charge. */
+        const aim_mag_response *attached = wfn->mag_response;
+        const size_t ma = (size_t)(attached->london ? 4 : 1) * (size_t)attached->nao;
+        const size_t nn_attached = (size_t)attached->nao * (size_t)attached->nao;
+        double d0_defect = 0.0;
+        if (attached->nao == n && attached->D0 && calculation_wfn->dm1_ao)
+            for (size_t i = 0; i < nn_attached; ++i) d0_defect = fmax(d0_defect, fabs(attached->D0[i] - calculation_wfn->dm1_ao[i]));
+        if (attached->nao != n || !attached->D1 || !attached->D0 || fabs(attached->c_au - c_au) > 1e-12 * c_au) {
+            aim_error_detail_set("magnetic_response_basis_mismatch: the attached response belongs to a different basis or c");
+            rc = AIM_ERR_UNSUPPORTED;
+        } else if (!(d0_defect < 1e-7)) {
+            aim_error_detail_set("magnetic_response_state_mismatch: the zero-order density of the attached response differs from the "
+                                 "wavefunction's by %.2e", d0_defect);
+            rc = AIM_ERR_UNSUPPORTED;
+        } else {
+            for (int b = 0; b < 3; ++b)
+                for (size_t mu = 0; mu < ma; ++mu)
+                    memcpy(D1 + (size_t)b * mm + mu * (size_t)m, attached->D1 + ((size_t)b * ma + mu) * ma, ma * sizeof(double));
+            memcpy(chi_mol, attached->chi, sizeof(chi_mol));
+            min_curvature = attached->min_curvature;
+            n_negative = attached->n_negative;
+            for (int d = 0; d < 3; ++d) coc[d] = attached->gauge_origin[d] - response_wfn->atom_xyz[d];
+            rc = AIM_OK;
+        }
+    } else rc = D1 ? aim_rsp_london_cphf(ctx, calculation_wfn, &ext, coc, D1, chi_mol,
                                   &min_curvature, &n_negative) : AIM_ERR_NOMEM;
     if (rc != AIM_OK) {
         free(ext.terms); free(ext.ao_term_off); free(D1);

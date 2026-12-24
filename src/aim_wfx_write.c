@@ -7794,6 +7794,20 @@ aim_wfn *aim_wfn_from_geometry(
         ctx, n_atoms, atomic_Z, atom_xyz, net_charge, multiplicity, NULL, scf_energy_out);
 }
 
+aim_wfn *aim_wfn_from_geometry_target(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *atomic_Z,
+    const double *atom_xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    aim_scf_state_target target,
+    double *scf_energy_out)
+{
+    return aim_wfn_from_geometry_target_field(
+        ctx, n_atoms, atomic_Z, atom_xyz, net_charge, multiplicity, target, NULL, scf_energy_out);
+}
+
 aim_wfn *aim_wfn_from_geometry_shells_target_field(
     aim_ctx *ctx,
     int32_t n_atoms,

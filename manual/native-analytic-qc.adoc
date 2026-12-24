@@ -339,6 +339,176 @@ For zero-weight roots, the energy objective supplies no eigenvector equation. Th
 
 The analytic electric-response module `src/aim_gasscf_electric.c` uses a coupled-perturbed system for the allowed orbital and CI response directions. It keeps state-specific eigenvalue equations, includes the CI–orbital mixed response, and treats opposite spatial irreps as response-allowed even when each zero-field state has a definite irrep. The source includes an exact one-electron H2+ response control and interacting/mixed-root controls in `tests/test_gasscf_electric.c`. Those tests check equation residuals and independent closed-form/model values; they do not certify arbitrary frequency-dependent response or every external operator.
 
+=== Magnetic response of a GASSCF state
+
+The static response of a converged state-average GASSCF state to a uniform magnetic field is computed by the coupled-perturbed equations of the state-averaged functional. The algebra is in `src/aim_gasscf_magnetic.c`, written against callbacks in the manner of `src/aim_gasscf_electric.c`; the integral and determinant workspaces that it needs are those of `src/aim_gasscf.c`, which includes `src/aim_gasscf_magnetic_glue.inc` at its end; the aim_h5 record is `src/aim_h5_magnetic.c`; the command is `aim magnetic --gasscf`. The response is nonrelativistic and spin-free in its orbital part, uses London (GIAO) orbitals, and ends in the induced current, the nuclear shielding and the basin partition of the current. The Zeeman spin term is excluded: it commutes with a spin-free Hamiltonian, does not change an eigenstate of the spin, and shifts levels by an amount that no output of this module uses.
+
+The magnetizability that this module reports is always the _current-moment magnetizability (London)_ defined below, and it is named so in the command line, in the aim_h5 record, in the example and in this manual. In a finite London basis it is not the energy curvature that quantum-chemistry programs print; the subsection "Two magnetizabilities" gives the difference with numbers. The energy-curvature magnetizability needs second-order London integrals and arrives with the nuclear-spin and frequency-dependent response in 1.3.0.
+
+==== The field, the London basis and the units
+
+Atomic units are Hartree units. The field latexmath:[b] is the Hartree field, latexmath:[H=\tfrac12(\mathbf p+\mathbf A)^2+V] with latexmath:[\mathbf A=\tfrac12\,b\,\mathbf e_b\times(\mathbf r-\mathbf O)]; it carries no factor latexmath:[1/c], and the Gaussian field of the Hartree–Fock code is latexmath:[B_G=c\,b]. The gauge origin latexmath:[\mathbf O] is the centre of nuclear charge unless the caller places another. Every basis function carries the London phase
+
+[stem]
+++++
+\chi_\mu(b)=g_\mu(\mathbf r)\,\exp\left(\mathrm{i}\,b\,\mathbf k_\mu\cdot(\mathbf r-\mathbf R_\mu)\right),
+\qquad
+\mathbf k_\mu=\tfrac12(\mathbf R_\mu-\mathbf O)\times\mathbf e_b ,
+++++
+
+in which the constant phase latexmath:[\exp(-\mathrm{i}\,b\,\mathbf k_\mu\cdot\mathbf R_\mu)] is dropped, as in the Hartree–Fock code. The first-order part of the phase is carried by the functions latexmath:[(\mathbf r-\mathbf R_\mu)_d\,g_\mu], so the first-order tensors live in an extended basis of four times the number of functions. In the orthonormalized basis of the field the Hamiltonian is, to first order,
+
+[stem]
+++++
+H(b)=H_0+\mathrm{i}\,b\,H_1+O(b^2),
+++++
+
+with a real latexmath:[H_1] that is built from three first-order tensors of the AO basis and one connection. The tensors are the overlap latexmath:[s], the one-electron operator latexmath:[t] (the London parts of the kinetic and nuclear terms and the Zeeman term latexmath:[-L_b/2]) and the two-electron tensor latexmath:[G]. The connection latexmath:[C\to C\,(1-\tfrac12\,b\,\tilde S_1)] keeps the field-dependent orbitals orthonormal. The diamagnetic operator is of second order and enters no first-order density. The tensors are covariant, not invariant, under the gauge origin (below).
+
+==== Variables and the state-averaged stationarity
+
+The reference is real (real orbitals and CI vectors), so the first-order response to the field is purely imaginary and the real, time-even parameters do not respond at first order. The variables are the amplitudes latexmath:[S_k] of the imaginary symmetric rotations latexmath:[\mathrm{i}\,(E_{pq}+E_{qp})], one for each non-redundant pair latexmath:[k=(p,q)] of orbitals in different spaces (inactive, each GAS space of the active block, virtual), and one imaginary CI tangent latexmath:[\mathrm{i}\,b\,\delta_i] per root in the parallel gauge latexmath:[\langle c_i|\delta_i\rangle=0]. A pair whose generator never leaves the CI space of any sector is structurally redundant and is dropped, never damped.
+
+Let latexmath:[X_k] be the real antisymmetric CI matrix of the generator latexmath:[k] and latexmath:[Z] that of the field (the London, connection and Zeeman terms); let latexmath:[X_i] be the matrix of the columns latexmath:[X_k c_i], latexmath:[A] the real symmetric orbital Hessian of the average at fixed CI vectors, latexmath:[g_i] the mixed derivative of orbital and field, and latexmath:[w_i] the weights. The signed resolvent latexmath:[R_i] of latexmath:[H-E_i] acts in the exact-spin space of root latexmath:[i], with the degenerate multiplet of the root removed:
+
+[stem]
+++++
+R_i=\sum_{j\notin\mathrm{cluster}(i)}\frac{|c_j\rangle\langle c_j|}{E_j-E_i}.
+++++
+
+Stationarity of the state-averaged energy in latexmath:[\delta_i] gives the CI response, and eliminating it gives the Schur complement in the orbital coordinates,
+
+[stem]
+++++
+\delta_i=-R_i\left(X_i S+Z c_i\right),
+++++
+
+[stem]
+++++
+\left(A-2\sum_i w_i X_i^{T}R_i^{\mathrm{SA}}X_i\right)S=\sum_i w_i\left(2X_i^{T}R_i^{\mathrm{SA}}Z c_i-g_i\right).
+++++
+
+The Schur matrix is symmetric. Its negative eigenvalues are the negative magnetic (time-reversal-breaking) rotation curvatures of the ensemble; they are counted and reported, never dropped (the symmetric HF CAS(2,2) state has two, as it has four negative real curvatures). Its smallest eigenvalue in magnitude is the null-mode certificate: a mode at or below latexmath:[10^{-8}] of the largest, or below 128 machine epsilons of the operand scale, is refused by name (`mag_null_orbital_mode`).
+
+Zero-weight roots drop out of latexmath:[A], the Schur matrix and its right-hand side, so the orbital response is that of the weighted roots only; each zero-weight root then takes latexmath:[\delta_i] from the first equation with the shared latexmath:[S]. Nothing is divided by a weight. The per-root densities are expectation derivatives along the state-averaged path and sum to the state-averaged one with the weights. The mutual terms of two ensemble roots of equal weight cancel identically at any gap, but coded as two latexmath:[1/\mathrm{gap}] terms the cancellation loses latexmath:[\epsilon/\mathrm{gap}]; the three state-averaged sums therefore use latexmath:[R_i^{\mathrm{SA}}], which also removes the equal-weight roots of the sector, and only the per-root latexmath:[\delta_i] carry the honest latexmath:[1/\mathrm{gap}] conditioning.
+
+For a complete degenerate multiplet with equal weights the response of the average is analytic: it depends on the cluster only through its eigenprojector, which is invariant under every rotation of the cluster basis and whose first-order change contains the out-of-cluster resolvent only. Two cases have no response and are refused with the status `AIM_ERR_PRECISION` and no damping: a multiplet whose members have different weights, a zero weight included (`degenerate_cluster_unequal_weights`), and a degenerate partner that the ensemble does not hold (`degenerate_partner_outside_ensemble`; the lowest singlet root of HF in CAS(8,5) of the compact basis is a Delta pair, and a request for that root alone is refused). Two situations are diagnosed and not refused: a small gap between ensemble roots of unequal weight, where the term latexmath:[(w_i-w_j)/\mathrm{gap}] is physical (`mag_small_gap_unequal_weights`), and a multiplet that the orbitals or a GAS partition split by a small amount, which is not a cluster and whose linear Zeeman effect is valid only far below the splitting (`mag_quasi_degenerate_multiplet`).
+
+==== The CI resolvent
+
+The resolvent is dense up to 1024 determinants: the full spectrum of the Hamiltonian on the range of the exact spin projector is the reference. Above that size nothing of order latexmath:[n_{\mathrm{det}}^2] is formed. A Davidson search supplies the lowest states, enough of them to pass the highest requested energy by two states and to show a degenerate partner, and the resolvent equations are solved by batched, projected, preconditioned MINRES. The projector removes the exact-spin complement and the span of the excluded roots; the diagonal preconditioner acts inside the projected space (the Lanczos vectors are latexmath:[P M^{-1} r]), so that latexmath:[P(H-E)P] is the symmetric operator that MINRES requires. Each right-hand side is solved to latexmath:[10^{-12}] of its projected norm, a source that the projections reduce below that fraction of its own norm as given is the rounding of the projections and is not iterated, and the true residual, recomputed with the final solution in the norm that MINRES minimizes, must be below latexmath:[10^{-9}] of the source (`mag_ci_residual`). The dense and the matrix-free resolvent agree to latexmath:[2\times10^{-16}] in the first-order density (LiH CAS(4,4)) and latexmath:[2\times10^{-17}] (H~2~ CAS(2,2) with two equal-weight singlets and a zero-weight triplet). For CO CAS(10,8) (3136 determinants, 216 rotation pairs) the true residuals of the three MINRES batches are latexmath:[10^{-12}] of their sources.
+
+==== The first-order density, the current and what follows from them
+
+With latexmath:[C_0] the real zero-order orbital coefficients, latexmath:[\gamma_0] the diagonal of the occupations of the inactive, active and virtual orbitals, latexmath:[\tilde s] the antisymmetric overlap derivative in the MO basis and latexmath:[S_{\mathrm{sym}}] the symmetric matrix of the response amplitudes, the active part of the first-order density matrix is the transition density between the roots and their tangents,
+
+[stem]
+++++
+(\gamma_1)_{tu}=\sum_i w_i\left(\langle c_i|E_{tu}|\delta_i\rangle-\langle\delta_i|E_{tu}|c_i\rangle\right),
+++++
+
+and the first-order AO density, defined by latexmath:[D(b)=D_0+\mathrm{i}\,b\,D_1] with a real antisymmetric latexmath:[D_1], is
+
+[stem]
+++++
+D_1=C_0\left(\tfrac12\{\tilde s,\gamma_0\}+[\gamma_0,S_{\mathrm{sym}}]+\gamma_1\right)C_0^{T},
+++++
+
+to which the London blocks of latexmath:[D_0] in the extended basis are added. It is stored as latexmath:[-D_1/c] in the extended basis, which is the convention of the Hartree–Fock response (`aim_rsp_london_cphf`) and is converted once, on the whole matrix. `aim_eval_magnetic_response` then uses the attached first-order density exactly as it uses the Hartree–Fock one:
+
+* the induced electric current latexmath:[\mathbf j^{(b)}(\mathbf r)=\sum_{\mu\nu}\chi_\mu D_{\mu\nu}\nabla\chi_\nu] over the extended basis plus the explicit diamagnetic term latexmath:[-\rho(\mathbf r)\,\mathbf e_b\times(\mathbf r-\mathbf O)/2c], per unit Gaussian field;
+* the _current-moment magnetizability (London)_
+
+[stem]
+++++
+\chi_{ab}=\left(\frac{1}{2c}\int(\mathbf r-\mathbf R_{\mathrm{charge}})\times\mathbf j^{(b)}(\mathbf r)\,\mathrm d^3r\right)_a ,
+++++
+
+which is latexmath:[\mathrm{d}m_a/\mathrm{d}B_b] of the induced orbital moment, in Gaussian atomic units (the Hartree-field value is latexmath:[\chi c^2]); its Keith–Bader partition into the local moment over each zero-flux basin and the flux term of the basin charge, with the closure of the two as an identity; and
+* the nuclear shielding by Biot–Savart integration of the current, resolved by source basin, with the removable singularity subtracted. For the state average, and for a single-root ensemble, it equals the analytic GIAO shielding of the finite-basis state by the Hellmann–Feynman theorem for the nuclear moment, which is what makes the analytic MCSCF/GIAO shielding of a quantum-chemistry program a direct reference. It does not hold root by root.
+
+For a CAS(2,1) of a closed shell the Schur system is the closed-shell imaginary coupled-perturbed Hartree–Fock system with the symmetric connection, latexmath:[A=4(A-B)] in its notation, and the first-order density equals that of the Hartree–Fock code entry by entry.
+
+==== The gauge origin
+
+Replacing latexmath:[\mathbf O] by latexmath:[\mathbf O+\mathbf a] multiplies every full-phase London function by one phase and changes latexmath:[\mathbf A] by a gradient, so in the form latexmath:[g_\mu\exp(\mathrm{i}\,\mathbf k_\mu\cdot\mathbf r)] the AO matrices of the Hamiltonian are exactly independent of latexmath:[\mathbf O]. The library uses the dropped-phase convention of the Hartree–Fock code, in which the first-order tensors change by a diagonal-phase congruence: with latexmath:[\mathbf q=\tfrac12\mathbf e_b\times\mathbf a],
+
+[stem]
+++++
+\tilde s_{\mu\nu}(\mathbf O+\mathbf a)=\tilde s_{\mu\nu}(\mathbf O)+\mathbf q\cdot(\mathbf R_\mu-\mathbf R_\nu)\,S^{0}_{\mu\nu},
+++++
+
+and likewise for latexmath:[t] with latexmath:[h^0] and for latexmath:[G] with latexmath:[g^0] and the four centres. The response amplitudes, the CI tangents and the AO first-order density are covariant, not invariant; the physical current, the shieldings, the Keith–Bader moments and their closure, and latexmath:[\chi] are invariant, and the test of that is a move of latexmath:[\mathbf O] at fixed geometry (the change of latexmath:[\chi] is latexmath:[2\times10^{-17}] and of the shielding latexmath:[10^{-13}] ppm), not a translation of the molecule. Translating the molecule by (+7, -5, +10) bohr, as the example does, moves latexmath:[\mathbf O] with it and tests the grid.
+
+==== Two magnetizabilities
+
+The current-moment magnetizability (London) latexmath:[\chi] above is a functional of the first-order density. The energy-curvature magnetizability is latexmath:[-\partial^2E/\partial B_a\partial B_b]. For a variational wavefunction in a complete basis the two are one number. In a finite London basis they are not, because the basis functions depend on the field: the second derivative of the energy contains the second-order London basis-derivative term that the Hellmann–Feynman theorem leaves out when the basis moves with the field, and the current-moment definition does not contain it. A shielding is the derivative with respect to a nuclear moment, which does not move the basis, so the shielding is one number in both. The two magnetizabilities are equal along the axis of a linear molecule, where there is no paramagnetic term, and equal without London orbitals (one gauge origin), where the basis does not move; perpendicular to the axis, with London orbitals, they differ:
+
+[cols="3,1,2,2",options="header"]
+|===
+|State (compact basis) |Component |Current-moment (London) |Energy curvature (Dalton)
+|H~2~ CAS(2,2) |xx |-0.8433 |-0.8550
+|H~2~ restricted determinant |xx |-0.8610 |-0.8682
+|CO CAS(10,8) |xx |0.2493 |0.3538
+|HF CAS(2,2) |xx |-1.2502 |+0.5139
+|H~2~ CAS(2,2) |zz |-0.7353 |-0.7353
+|CO CAS(10,8) |zz |-1.7390 |-1.7390
+|HF CAS(2,2) |zz |-1.3298 |-1.3298
+|===
+
+The numbers are in the atomic units of the Hartree field (latexmath:[\chi c^2]). Without London orbitals the two agree perpendicular to the axis too, which is the independent check of the perpendicular response: H~2~ CAS(2,2) with the gauge origin at the centre gives latexmath:[\chi_{xx}=-0.861175] and a shielding of 26.7615 ppm, and Dalton's `.NOLOND` gives -0.8611749 and 26.7615 ppm; HF CAS(2,2) with the gauge origin at the centre of nuclear charge (0, 0, 0.173) gives latexmath:[\chi_{xx}=-2.452964] and shieldings of 683.7812 ppm (F) and 23.1661 ppm (H), and `.NOLOND` with `.GAUGEO` at the same point gives -2.452964, 683.7812 and 23.1660 ppm. The large difference for HF is the size of its paramagnetic term in the poor 2p space of the compact basis, and the basis-derivative term scales with it. The example keeps the current-moment value of latexmath:[\chi_{\mathrm{iso}}] of the converged state as its pin, under that name, and takes latexmath:[\chi_{zz}] from Dalton.
+
+==== The interfaces
+
+`aim_wfn_run_gasscf_ensemble_magnetic` runs the optimization of a state-average specification once and solves the response before the converged integral and determinant workspaces are released; each state wavefunction and the aggregate carry their first-order density. `aim_gasscf_magnetic_options` chooses London orbitals or one gauge origin, the gauge origin, the degeneracy tolerance and the resolvent, and `aim_gasscf_magnetic_options_default` fills it (London orbitals, the gauge origin at the centre of nuclear charge, the resolvent chosen by the size of the space). `aim_gasscf_magnetic_report` carries the status, the number of rotation pairs, the negative curvatures and the smallest and largest in magnitude, the diagnostics, the residuals, the Hessian asymmetry, the gauge origin and the current-moment magnetizability of the average (`chi_current_moment_au`).
+
+The lowest root of a spin sector need not be the state of a molecule, and the lowest determinant of HF and CO breaks the axial symmetry in the compact basis. `aim_gasscf_ensemble_spec_create_symmetric_ground` names the lowest root of the totally symmetric irrep of the exact axial group of the seed, and `aim_wfn_from_geometry_target` with `AIM_SCF_TARGET_FULL_GROUP` supplies orbitals that keep the group. The Keith–Bader example uses them for HF in CAS(2,2) (the sigma bond; the 1sigma, 2sigma and 1pi orbitals inactive, so that no Delta or Pi pair can stand in the place of the state) and for CO in the full valence CAS(10,8), both at an orbital gradient of latexmath:[10^{-8}], so that no result depends on where the solver happens to stop.
+
+`aim_h5_write_magnetic_response` stores the response that a run attached to a wavefunction in the group `/response/magnetic` of its molecule, schema `aim.magnetic_response.v1`: the first-order density, the zero-order AO density it belongs to (which is the identity check of the reader), the gauge origin and the curvature statistics, the current-moment magnetizability of the average (`chi_current_moment_au`, with the dataset `chi_definition` that says what it is), and, when the caller passes them, the tables of `aim_eval_magnetic_response` in `tables/` (every chi dataset there is named `chi_current_moment_...`). `aim_h5_read_magnetic_response` restores them bit for bit and attaches the response to a wavefunction, which then gives the current, the shieldings and the partition without the GASSCF run; a response whose density is not that of the wavefunction, or whose basis has another number of functions, is refused (`magnetic_response_state_mismatch`, `magnetic_response_basis_mismatch`). The command
+
+[source,sh]
+----
+aim magnetic mol.xyz --gasscf --symmetric-ground --inactive 4 --gas 2:2:2 --h5 mol.aimh5
+----
+
+runs the chain from a geometry. `--grad-tol` defaults to latexmath:[10^{-8}] here, `--no-london` and `--origin x,y,z` choose the gauge, `--resolvent auto|dense|matrix-free` the CI resolvent, and `--h5` (or `--aimh5`) writes the record. It prints a `GASSCF_MAGNETIC` line (energy, pairs, negative curvatures, residuals), then `GIAO_GASSCF_CURRENT_MOMENT quantity="current-moment magnetizability (London)"` with the molecular value, its local and flux parts and, for each atom, the basin value and the shielding.
+
+The other refusals are named in `aim_gasscf_magnetic_report.detail`: `mag_state_not_stationary` (an orbital gradient above latexmath:[10^{-6}]), `mag_ci_residual`, `mag_integral_mismatch`, `mag_orbitals_not_orthonormal`, `mag_density_mismatch`, `mag_sector_basis_mismatch`, `mag_no_orbital_pairs`, `mag_ci_dimension`, `mag_schur_residual`, `mag_hessian_asymmetric`, `mag_roots_not_orthonormal`, `mag_multiplet_size`, `magnetic_reference_unsupported` (a spinor, a field, an EDF or an electromagnetic frame on the seed) and `london_family_memory` (the dense integral tensor of the extended basis exceeds `max_bytes`, 6 GiB by default; CO needs 1.7 GiB).
+
+==== The verification chain
+
+The chain has five links, each independent of the next.
+
+. _The kernel._ `c_gasscf_magnetic` solves the algebra on a hand-made model against an independent bordered-system reference: a state average with a zero-weight root (error latexmath:[5\times10^{-17}]), equal weights, a two-fold degenerate multiplet with equal weights, the three refusals above, a small gap and a negative curvature.
+. _The single-determinant limit._ A CAS(2,1) of a closed shell is the determinant, and the first-order density equals that of the coupled-perturbed Hartree–Fock code entry by entry: latexmath:[2.6\times10^{-13}] (H~2~), latexmath:[9.3\times10^{-14}] (LiH), latexmath:[2.1\times10^{-13}] (H~2~O), with the shielding to latexmath:[1.4\times10^{-10}] ppm and the basin matrix to latexmath:[1.2\times10^{-10}] ppm (`c_gasscf_magnetic_ref`).
+. _The finite field._ An independent numpy implementation (analytic coupled-perturbed, outside the repository) is compared with a finite-field complex state-averaged CASSCF at latexmath:[\pm b] with Richardson extrapolation: single root, state average with a zero-weight root, a two-GAS split, singlet and triplet sectors, the degenerate E' pair of H~3~^&#43;^, an inactive core, and the CAS(2,1) limit, all to between latexmath:[3\times10^{-9}] and latexmath:[2\times10^{-8}], which is the floor of the finite difference, except the ensemble of singlet and triplet roots (latexmath:[7\times10^{-8}], the truncation of the Richardson extrapolation). The engine of the library reproduces the entries of that implementation to latexmath:[4.6\times10^{-10}] (H~2~ CAS(2,2)), latexmath:[3.2\times10^{-9}] (H~2~ state average) and latexmath:[9\times10^{-9}] (LiH split GAS), in `c_gasscf_magnetic_ref`.
+. _Structure._ The same test checks that the weighted sum of the per-root densities is the state-averaged density (latexmath:[4\times10^{-19}]), that moving the gauge origin changes latexmath:[\chi] by latexmath:[2\times10^{-17}], the shielding by latexmath:[10^{-13}] ppm and the basin matrix by latexmath:[7\times10^{-14}] ppm, that the dense and the matrix-free resolvents agree, and that a degenerate partner is refused. `c_gasscf_magnetic_io` writes and reads the aim_h5 record bit for bit, with London orbitals and with one gauge origin, and runs the command. The three tests were run under AddressSanitizer and UndefinedBehaviorSanitizer without a report.
+. _An independent program._ Dalton 2020 MCSCF with GIAO orbitals in the same basis, below.
+
+==== The Dalton references
+
+The compact basis of `aim_wfn_from_geometry` is written as an INTGRL input for Dalton 2020 from the recipe of `src/aim_wfx_write.c` (spherical functions, bohr); the geometries are the ones of the example (HF 1.73 bohr, CO 2.13 bohr, H~2~ 1.4 bohr). Dalton runs in C~2v~ with `.MCSCF`, the same inactive and active spaces, orbitals and CI converged to latexmath:[10^{-10}], and `+**PROPERTIES .SHIELD .MAGNET+` (and `.NOLOND` with `.GAUGEO` for the common-gauge control); the dipole-length polarizability is the linear response `+**RESPONSE *LINEAR .DIPLEN+`. The restricted Hartree–Fock energies of H~2~ and LiH agree with PySCF to all printed digits, and the energies of the MCSCF states with the library to latexmath:[10^{-12}], which fixes the zero-order state before any response is compared.
+
+[cols="3,2,2",options="header"]
+|===
+|Quantity |This library |Dalton
+|HF CAS(2,2): energy (Ha) |-94.049217468326 |-94.049217468326
+|HF: sigma(F), sigma(H) (ppm) |-1173.4708, 119.5039 |-1173.4702, 119.5038
+|HF: latexmath:[\chi_{zz}] |-1.329787 |-1.329786695
+|HF: polarizability zz, xx |3.927700714, 0.717737699 |3.927700338, 0.717737674
+|CO CAS(10,8): energy (Ha) |-106.215158225618 |-106.215158225617
+|CO: sigma(C), sigma(O) (ppm) |13.3231, -306.3146 |13.3249, -306.3179
+|CO: latexmath:[\chi_{zz}] |-1.739021 |-1.739020761
+|CO: polarizability zz, xx |3.333046901, 1.237027482 |3.333046763, 1.237027285
+|H~2~ CAS(2,2): energy (Ha), sigma (ppm) |-1.151083718169, 26.9314 |equal, equal
+|===
+
+The shieldings agree to latexmath:[3.3\times10^{-3}] ppm or better, the axial magnetizabilities to all printed digits, and the polarizabilities of the electric response to latexmath:[4\times10^{-7}]. The perpendicular magnetizabilities are compared without London orbitals (the previous subsection), because with them the two definitions differ. The Keith–Bader example (`examples/example_keith_bader_revisited.c`, Parts I and II, the pieces `c_example_kb_p1_HF`, `c_example_kb_p2_HF`, `c_example_kb_p1_CO` and `c_example_kb_p2_CO`) takes HF and CO from these states with these references; the state of the molecule is the symmetric one, and the restricted determinants that break the axial symmetry in the compact basis are not asserted.
+
+==== What is not covered
+
+Spinor, relativistic and multicomponent states; the spin Zeeman term and open-shell multiplets; finite-field GASSCF (the solver refuses a seed with a field); the energy-curvature magnetizability, the response to a nuclear spin and the frequency-dependent response, which are the next stream; and a finite-field London reference built from complex-centre integrals, which would remove the "first-order exact" caveat of the numpy comparison for small molecules.
+
 === What the tests establish
 
 The following tests exercise separate parts of this derivation.
@@ -346,6 +516,7 @@ The following tests exercise separate parts of this derivation.
 * `c_auto_scf` exercises native geometry RHF/ROHF selection and stationary-state reporting. `c_scf_hvp_dense` compares the analytic HVP with an independent dense AO commutator Hessian and checks spin-resolved energy increments.
 * `c_gasscf_sym_ch3_converged` runs the singleton CH3 doublet through the scalar public entry, checks its nontrivial CI vector and exact spin, then runs an equal-weight pair of named D3h E components plus two exact zero-weight roots. It enables test-only analytic-HVP equivalence and bilinear symmetry checks at points in the joint solve.
 * `c_gasscf_electric` covers analytic first-order response controls. `c_gasscf_ci_manifold` covers the exact CI root-frame gradient/HVP and tangent constraints.
+* `c_gasscf_magnetic` solves the magnetic kernel on a hand-made model against an independent bordered-system reference (a zero-weight root, a two-fold equal-weight multiplet, the refusals, a small gap, a negative curvature). `c_gasscf_magnetic_ref` compares the engine with the coupled-perturbed Hartree–Fock response (CAS(2,1)), with the numpy reference of the verification chain above on the same Hamiltonian family, between two gauge origins, between the dense and the matrix-free resolvent, and refuses a degenerate partner. `c_gasscf_magnetic_io` stores the response in aim_h5 (with London orbitals and with one gauge origin) and reads it back bit for bit, and runs the command line.
 
 The tolerances and labels in a test belong to that tested basis, geometry, and sector. A symmetry-constrained stationary solution belongs to its declared orbital domain. Releasing the symmetry constraints can reveal additional stationary solutions or negative Hessian directions. A successful stationary-root calculation is not automatically a ground-state proof. Reports distinguish convergence, root identity, symmetry, and stability rather than collapsing them into a single “converged” label.
 

@@ -9,7 +9,7 @@
 
 #include "aim_gasscf_multiroot.h"
 
-#define AIM_GAS_CP_DENSE_MAX 256
+#define AIM_GAS_CP_DENSE_MAX 4096   /* determinants of one spin block and nonredundant orbital pairs; the dense route of the CI resolvent */
 
 typedef struct aim_gas_cp_root {
     int64_t state_id;

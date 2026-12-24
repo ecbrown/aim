@@ -2120,6 +2120,7 @@ void aim_wfn_destroy(aim_wfn *wfn)
     free(wfn->no_occ);
     free(wfn->no_C);
     free(wfn->dm1_ao);
+    aim_mag_response_destroy(wfn->mag_response);
     free(wfn->edf_terms);
     free(wfn->xc_lambdas);
     free(wfn->xc_ao_mats);

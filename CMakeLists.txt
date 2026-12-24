@@ -950,6 +950,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_h5_native_mra.c"
   "src/aim_h5_wfx.c"
   "src/aim_h5_project.c"
+  "src/aim_h5_magnetic.c"
   "src/aim_h5_diagnostics.c"
   "src/aim_h5_symmetry.c"
   "src/aim_theory_cell.c"
@@ -973,6 +974,8 @@ set(AIM_MODULE_RELPATHS
   "src/aim_gasscf_ensemble.c"
   "src/aim_gasscf_export.c"
   "src/aim_gasscf_electric.c"
+  "src/aim_gasscf_magnetic.c"
+  "src/aim_gasscf_symmetric.c"
   "src/aim_atomic_spectrum.c"
   "src/aim_gasscf_sym.c"
   "src/aim_gasscf_spin_projector.c"
@@ -1074,7 +1077,8 @@ string(REPLACE ";" "," AIM_MODS_CSV "${AIM_MODULE_RELPATHS}")
 
 file(GLOB AIM_PUBLIC_SUBHEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/aim/*.h")
 file(GLOB AIM_PRIVATE_HEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h")
-list(APPEND AIM_PRIVATE_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_nuclear_mass_ame2020.inc")
+list(APPEND AIM_PRIVATE_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_nuclear_mass_ame2020.inc"
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/aim_gasscf_magnetic_glue.inc")
 
 set(AIM_HOSTED_STAMP "${AIM_HOSTED_DIR}/aim_bundle_inputs.txt")
 add_custom_command(
@@ -2032,16 +2036,16 @@ aim_add_kb_piece(c_example_kb_p4_H2p COST 355 WORKERS 1 --part 4 --molecule H2+)
 aim_add_kb_piece(c_example_kb_p4_HDp COST 360 WORKERS 1 --part 4 --molecule HD+)
 aim_add_kb_piece(c_example_kb_p3_H3O COST 320 --part 3 --molecule H3O+)
 aim_add_kb_piece(c_example_kb_p3_NH4 COST 310 --part 3 --molecule NH4+)
-aim_add_kb_piece(c_example_kb_p2_CO COST 260 --part 2 --molecule CO)
+aim_add_kb_piece(c_example_kb_p2_CO COST 550 --part 2 --molecule CO)
 aim_add_kb_piece(c_example_kb_p2_H2O COST 125 --part 2 --molecule H2O)
 aim_add_kb_piece(c_example_kb_p3_Li2 COST 110 --part 3 --molecule Li2)
 aim_add_kb_piece(c_example_kb_p2_LiH COST 70 --part 2 --molecule LiH)
 aim_add_kb_piece(c_example_kb_p1_LiH COST 15 --part 1 --molecule LiH)
 aim_add_kb_piece(c_example_kb_p2_H2 COST 8 --part 2 --molecule H2)
 aim_add_kb_piece(c_example_kb_p1_H2 COST 3 --part 1 --molecule H2)
-aim_add_kb_piece(c_example_kb_p1_HF --part 1 --molecule HF)
-aim_add_kb_piece(c_example_kb_p1_CO --part 1 --molecule CO)
-aim_add_kb_piece(c_example_kb_p2_HF --part 2 --molecule HF)
+aim_add_kb_piece(c_example_kb_p1_HF COST 20 --part 1 --molecule HF)
+aim_add_kb_piece(c_example_kb_p1_CO COST 360 --part 1 --molecule CO)
+aim_add_kb_piece(c_example_kb_p2_HF COST 210 --part 2 --molecule HF)
 aim_add_kb_piece(c_example_kb_p3_CN --part 3 --molecule CN-)
 add_test(NAME c_example_atomless_basins_vs_mulliken COMMAND example_atomless_basins_vs_mulliken_c)
 
@@ -2647,6 +2651,34 @@ target_link_libraries(test_gasscf_electric_c PRIVATE aim_static)
 target_include_directories(test_gasscf_electric_c PRIVATE src)
 aim_apply_c_flags(test_gasscf_electric_c FALSE)
 add_test(NAME c_gasscf_electric COMMAND test_gasscf_electric_c)
+
+add_executable(test_gasscf_magnetic_c tests/test_gasscf_magnetic.c)
+target_link_libraries(test_gasscf_magnetic_c PRIVATE aim_static)
+target_include_directories(test_gasscf_magnetic_c PRIVATE src)
+aim_apply_c_flags(test_gasscf_magnetic_c FALSE)
+add_test(NAME c_gasscf_magnetic COMMAND test_gasscf_magnetic_c)
+
+# the generator of the offline reference input of the numpy harness of CONVENTIONS.md, Section 9, Magnetic coupled-perturbed state-averaged GASSCF (not a test): the harness lives outside the tree
+add_executable(mag_family_dump EXCLUDE_FROM_ALL tests/mag_family_dump.c)
+target_link_libraries(mag_family_dump PRIVATE aim_static)
+target_include_directories(mag_family_dump PRIVATE src tests)
+aim_apply_c_flags(mag_family_dump FALSE)
+
+add_executable(test_gasscf_magnetic_ref_c tests/test_gasscf_magnetic_ref.c)
+target_link_libraries(test_gasscf_magnetic_ref_c PRIVATE aim_static)
+target_include_directories(test_gasscf_magnetic_ref_c PRIVATE src tests)
+aim_apply_c_flags(test_gasscf_magnetic_ref_c FALSE)
+add_test(NAME c_gasscf_magnetic_ref COMMAND test_gasscf_magnetic_ref_c)
+
+add_executable(test_gasscf_magnetic_io_c tests/test_gasscf_magnetic_io.c)
+target_link_libraries(test_gasscf_magnetic_io_c PRIVATE aim_static)
+target_include_directories(test_gasscf_magnetic_io_c PRIVATE src tests)
+target_compile_definitions(test_gasscf_magnetic_io_c PRIVATE
+  AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+add_dependencies(test_gasscf_magnetic_io_c aim_cli)
+aim_apply_c_flags(test_gasscf_magnetic_io_c FALSE)
+add_test(NAME c_gasscf_magnetic_io COMMAND test_gasscf_magnetic_io_c)
 
 add_executable(test_gasscf_ci_manifold_c tests/test_gasscf_ci_manifold.c)
 target_link_libraries(test_gasscf_ci_manifold_c PRIVATE aim_static)
@@ -3526,6 +3558,7 @@ set_tests_properties(c_fci_dirac_clamped_cli PROPERTIES RESOURCE_LOCK fci_dirac_
 #                 AIM_RUN_EXPERIMENTAL=1 is set; AIM_RUN_EXPERIMENTAL=1 ctest -L experimental runs them.
 # (CONVENTIONS.md, Section 9, item 15 records the same.)
 set(AIM_SLOW_TESTS c_warning_levels c_sym_state c_sym_cli c_bie_sector manual_series_verify manual_provenance_verify c_manual_provenance
+    c_gasscf_magnetic_ref c_gasscf_magnetic_io
     c_integrals_provider_libcint
     c_fci_stark c_fci_eto_jets c_fci_eto_jets_cli c_fci_joint_shielding c_ion_precision c_mc_aim c_mc_rel
     c_basin_guide c_basins_h2o c_basins_lih c_basins_li2 c_zero_ode
@@ -3644,9 +3677,11 @@ set(AIM_LONG_TESTS c_keith_bader_oviedo_corpus c_observables_aromaticity c_examp
 # The pieces of c_example_keith_bader_revisited (section 6; they carry the label kb_split as well) are slow, not long: the heaviest, Part I
 # H2O, takes 1718 CPU seconds, about 7 minutes at its four workers when each has a core to itself. CPU seconds (user and system) of each
 # piece alone at two workers (H2+ and HD+ use one), RelWithDebInfo, legacy literature OFF, 723ac6d, on a loaded host: Part I H2 5, LiH 29,
-# H2O 1718; Part II H2 16, LiH 143, CO 521, H2O 252; Part III Li2 224, NH4+ 625, H3O+ 643; Part IV H2+ 352, HD+ 360. HF and CO of Part I,
-# HF of Part II and CN- of Part III stop within 13 s at the SCF of the built-in basis, and c_example_keith_bader_revisited stops with the
-# first of them (HF of Part I) after 36 s.
+# H2O 1718; Part II H2 16, LiH 143, H2O 252; Part III Li2 224, NH4+ 625, H3O+ 643; Part IV H2+ 352, HD+ 360. HF and CO of Parts I and II
+# are the symmetric GASSCF states of CONVENTIONS.md, Section 9, Magnetic coupled-perturbed state-averaged GASSCF (1.2.0); the same measure, at 2 workers, on the development
+# host: Part I HF 20, CO 360; Part II HF 210, CO 550 (783 s of wall time on a loaded host: the optimization of CAS(10,8) twice, the
+# response with the matrix-free CI resolvent twice). CN- of Part III, 146 s of wall time, passes its checks and is skipped for the legacy
+# literature comparison only, as the other ions of that part are.
 get_property(AIM_KB_SPLIT_TESTS GLOBAL PROPERTY AIM_KB_SPLIT_TESTS)
 list(APPEND AIM_SLOW_TESTS ${AIM_KB_SPLIT_TESTS})
 set(AIM_KB_PIECE_WORKERS 2)

@@ -4,7 +4,11 @@
  *
  * The molecules are in aim's built-in compact basis, a code-test basis (CONVENTIONS.md, Section 5, item 3, Molecular
  * Auto Mode): it serves partitioning a density and exercising the code, not energies, states or response properties.
- * Its HF and CO states are symmetry-broken, which the negative magnetic rotation curvatures of Part II show.
+ * The lowest restricted determinants of HF and CO in it break the axial symmetry (a determinant of that kind is not the
+ * state of the molecule), so Parts I and II take the symmetric GASSCF ground states of the two instead: HF in CAS(2,2) and
+ * CO in the full valence CAS(10,8), Sigma+ states on orbitals that keep the group, with the electric response of
+ * aim_gasscf_electric and the magnetic one of aim_wfn_run_gasscf_ensemble_magnetic (London orbitals, coupled-perturbed
+ * state-averaged GASSCF). H2, LiH and H2O stay restricted determinants, which are minima in this basis.
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -332,6 +336,103 @@ static void kb_defer_clear(void)
     g_deferred[0] = '\0';
 }
 
+/* The symmetric GASSCF states of HF and CO (Parts I and II). The lowest restricted determinant of the compact basis breaks the
+ * axial group in both (CONVENTIONS.md, Section 4.14, item 17), so a determinant is not the state of the molecule; these are.
+ * Each is the lowest root of the totally symmetric irrep (Sigma+) of the exact axial group, singlet, on orbitals that keep the
+ * group (the seed is the cylindrical determinant, AIM_SCF_TARGET_FULL_GROUP), optimized to its own stationary point:
+ *   HF  CAS(2,2): the sigma bond 3sigma/4sigma*. 1sigma, 2sigma and the 1pi pair are inactive, so the state is the closed-shell
+ *       state of the molecule and no Delta or Pi-pair state can stand in its place (in CAS(8,5) the lowest root of the
+ *       singlet sector is a degenerate Delta pair 0.116 Ha below the Sigma+ state: the poor 2p lone pairs of this basis).
+ *   CO  CAS(10,8): the full valence space of the molecule (3sigma to 6sigma and 1pi, 2pi), 1sigma and 2sigma inactive.
+ * References: Dalton 2020 MCSCF in C2v with the same basis (the recipe of src/aim_wfx_write.c written as INTGRL input), orbitals
+ * and CI converged to 1e-10: energy, GIAO shieldings (**PROPERTIES .SHIELD), chi_zz (.MAGNET: on the axis there is no
+ * paramagnetic term, and the current moment equals the energy curvature) and the dipole-length linear response alpha_zz
+ * (**RESPONSE *LINEAR .DIPLEN). chi_iso is the current-moment magnetizability (London), the moment of the induced current, which
+ * in a finite London basis differs from the energy-curvature magnetizability that Dalton reports (the second-order London
+ * basis-derivative term; CONVENTIONS.md, Section 9, Magnetic coupled-perturbed state-averaged GASSCF): its pin is the value of this library at the converged state, whose
+ * first-order density is verified against an independent numpy finite-field complex CASSCF on the same Hamiltonian family for the
+ * smaller spaces (tests/test_gasscf_magnetic_ref.c), and whose common-gauge limit equals Dalton's .NOLOND. The energy-curvature
+ * magnetizability comes with stream 7b. The provenance is in CONVENTIONS.md. Both pieces ask the solver for grad_tol 1e-8, so no
+ * result depends on where the solver happens to stop (the electric response refuses a gradient above 1e-7, the magnetic one 1e-6). */
+typedef struct kb_gas_state {
+    int mol;                            /* index into the molecules of Parts I and II */
+    int32_t n_inactive, n_active, n_active_electrons;
+    double grad_tol;
+    const char *space;
+    double energy_ha;                   /* Dalton MCSCF */
+    double alpha_zz;                    /* Dalton linear response */
+    double chi_iso;                     /* current-moment magnetizability (London), field au (times c^2); the library's own value */
+    double chi_zz;                      /* Dalton .MAGNET, equal to the current-moment magnetizability on the axis */
+    double sigma_ppm[2];                /* Dalton .SHIELD */
+} kb_gas_state;
+
+static const kb_gas_state kb_gas[2] = {
+    {2, 4, 2, 2, 1e-8, "CAS(2,2) sigma bond", -94.049217468326, 3.927700338, -1.276720, -1.329786695,
+     {-1173.4702, 119.5038}},
+    {3, 2, 8, 10, 1e-8, "CAS(10,8) full valence", -106.215158225617, 3.333046763, -0.413472, -1.739020761, {13.3249, -306.3179}}
+};
+
+static const kb_gas_state *kb_gas_find(int mol)
+{
+    for (int i = 0; i < 2; ++i) if (kb_gas[i].mol == mol) return kb_gas + i;
+    return NULL;
+}
+
+typedef struct kb_state {
+    aim_wfn *w;                         /* an RHF wavefunction (owned) or the state of a GASSCF result (borrowed) */
+    aim_gasscf_ensemble_result *res;
+} kb_state;
+
+static void kb_state_destroy(kb_state *s)
+{
+    if (s->res) aim_gasscf_ensemble_result_destroy(s->res);
+    else aim_wfn_destroy(s->w);
+    s->w = NULL;
+    s->res = NULL;
+}
+
+/* The symmetric GASSCF state of `gs` at the geometry, with its magnetic response (magnetic != 0, attached to the wavefunction)
+ * or its electric one (erep). Returns 0 and a message on stderr when something is refused. */
+static int kb_gas_run(aim_ctx *ctx, int32_t nat, const double *Z, const double *xyz, const kb_gas_state *gs, int magnetic,
+                      kb_state *out, double *energy_out, aim_gasscf_magnetic_report *mrep, aim_gasscf_electric_report *erep,
+                      const char *where)
+{
+    memset(out, 0, sizeof(*out));
+    aim_wfn *seed = aim_wfn_from_geometry_target(ctx, nat, Z, xyz, 0, 0, AIM_SCF_TARGET_FULL_GROUP, NULL);
+    if (!seed) { fprintf(stderr, "no cylindrical determinant for the seed of the %s state\n", gs->space); return 0; }
+    aim_gasscf_spec common;
+    memset(&common, 0, sizeof(common));
+    common.n_gas = 1;
+    common.gas_norb[0] = gs->n_active;
+    common.cum_min[0] = common.cum_max[0] = gs->n_active_electrons;
+    common.n_inactive = gs->n_inactive;
+    common.grad_tol = gs->grad_tol;
+    common.max_iterations = 300;
+    aim_gasscf_ensemble_spec *spec = NULL;
+    int32_t rc = aim_gasscf_ensemble_spec_create_symmetric_ground(seed, &common, 1, &spec);
+    if (rc != AIM_OK) {
+        fprintf(stderr, "symmetric ground state request refused: %s\n", aim_last_error_detail());
+        aim_wfn_destroy(seed);
+        return 0;
+    }
+    aim_gasscf_ensemble_report solve;
+    memset(&solve, 0, sizeof(solve));
+    if (magnetic) {
+        out->res = aim_wfn_run_gasscf_ensemble_magnetic(ctx, seed, spec, NULL, mrep, &solve);
+        if (!out->res) fprintf(stderr, "%s magnetic response (%s): status %d: %s | %s\n", gs->space, where, (int)mrep->status, mrep->detail, solve.detail);
+    } else {
+        aim_gasscf_electric_state est[1];
+        out->res = aim_wfn_run_gasscf_ensemble_electric(ctx, seed, spec, 1, est, erep, &solve);
+        if (!out->res) fprintf(stderr, "%s electric response (%s): status %d: %s\n", gs->space, where, (int)erep->status, solve.detail);
+    }
+    aim_gasscf_ensemble_spec_destroy(spec);
+    aim_wfn_destroy(seed);
+    if (!out->res) return 0;
+    out->w = (aim_wfn *)aim_gasscf_ensemble_result_aggregate_wfn(out->res);
+    if (energy_out) *energy_out = solve.aggregate_energy_hartree;
+    return out->w != NULL;
+}
+
 int main(int argc, char **argv)
 {
     int arg_status = kb_parse_args(argc, argv);
@@ -392,6 +493,46 @@ int main(int argc, char **argv)
     for (int m = 0; m < 5; ++m) {
         if (!kb_selected(1, mols[m].name)) continue;
         int32_t nat = mols[m].nat;
+        const kb_gas_state *gs = kb_gas_find(m);
+        if (gs) {
+            /* HF and CO: the symmetric GASSCF state, alpha_zz from its coupled-perturbed response (aim_gasscf_electric). The
+             * partition of a response density over basins exists for determinants only: there is no basin sum here. */
+            double xyz_shift[9], e0 = 0.0;
+            memcpy(xyz_shift, mols[m].xyz, sizeof(xyz_shift));
+            for (int a = 0; a < nat; ++a) xyz_shift[3 * a + 2] += 10.0;
+            kb_state s0, s1;
+            aim_gasscf_electric_report er0, er1;
+            memset(&er0, 0, sizeof(er0));
+            memset(&er1, 0, sizeof(er1));
+            int got = kb_gas_run(ctx, nat, mols[m].Z, mols[m].xyz, gs, 0, &s0, &e0, NULL, &er0, "the geometry");
+            if (got) {
+                got = kb_gas_run(ctx, nat, mols[m].Z, xyz_shift, gs, 0, &s1, NULL, NULL, &er1, "the geometry shifted by +10 in z");
+                if (!got) kb_state_destroy(&s0);
+            }
+            if (!got) {
+                aim_ctx_destroy(ctx);
+                kb_fail(1, mols[m].name, "symmetric GASSCF state %s: the electric response was not obtained", gs->space);
+                return 1;
+            }
+            double alpha = er0.polarizability_au[8], shift_diff = fabs(er1.polarizability_au[8] - alpha), n_el = 0.0;
+            for (int a = 0; a < nat; ++a) n_el += mols[m].Z[a];
+            int good = er0.status == AIM_OK && er1.status == AIM_OK && fabs(alpha - gs->alpha_zz) < 1e-5 &&
+                       shift_diff < 1e-5 && fabs(e0 - gs->energy_ha) < 2e-8;
+            printf("%-5s  %8.5f   %12.5f   %14s   %12.3e   %s   (%s: E=%.9f, Dalton alpha_zz %.6f, %d negative orbital curvatures)\n",
+                   mols[m].name, n_el, alpha, "none (GASSCF)", shift_diff, good ? "YES" : "NO", gs->space, e0, gs->alpha_zz,
+                   (int)er0.negative_orbital_curvatures);
+            fflush(stdout);
+            kb_state_destroy(&s0);
+            kb_state_destroy(&s1);
+            if (!good) {
+                aim_ctx_destroy(ctx);
+                kb_fail(1, mols[m].name, "polarizability of the symmetric GASSCF state %s: alpha_zz=%.7f (Dalton %.7f), "
+                        "shift difference %.3e, energy %.9f (Dalton %.9f)", gs->space, alpha, gs->alpha_zz, shift_diff, e0,
+                        gs->energy_ha);
+                return 1;
+            }
+            continue;
+        }
         double ref_p, ref_m, mu_p, mu_m, sum_Np, sum_Nm;
         if (!compute_mu_z_basins(ctx, nat, mols[m].Z, mols[m].xyz, +E_step, &ref_p, &mu_p, &sum_Np) ||
             !compute_mu_z_basins(ctx, nat, mols[m].Z, mols[m].xyz, -E_step, &ref_m, &mu_m, &sum_Nm)) {
@@ -432,27 +573,52 @@ part_1_done:
     if (!kb_part_active(2)) goto part_2_done;
 
     printf("\n=== Part II: Magnetic response (local and interbasin moments) ===\n");
-    printf("Note: built-in compact basis, a code-test basis (CONVENTIONS.md, Section 5, item 3, Molecular Auto Mode): HF and CO are symmetry-broken in it, hence the negative rotation curvatures below; use a host-computed wavefunction for chemistry.\n");
+    printf("Note: built-in compact basis, a code-test basis (CONVENTIONS.md, Section 5, item 3, Molecular Auto Mode). The lowest RHF states of HF and CO break the axial symmetry in it; those two are the symmetric GASSCF states (HF CAS(2,2), CO CAS(10,8)) with the response of the state-averaged functional. A negative curvature of the imaginary (time-odd) orbital rotations is reported, not refused (HF CAS(2,2) has two, being a saddle of the real rotations as well; CO CAS(10,8) has none). Use a host-computed wavefunction for chemistry.\n");
+    printf("chi: the current-moment magnetizability (London), Gaussian atomic units: the moment (1/2c) int (r - R) x j of the induced current. It is not the energy curvature d2E/dB2, which adds the second-order London basis-derivative term (CONVENTIONS.md, Section 9, Magnetic coupled-perturbed state-averaged GASSCF).\n");
     printf("%-5s  chi_iso(mol)  KeithLocal   FluxCorr    sum(L+F)     LocalFrac   Closure     Shift(+7,-5,+10)\n", "Mol");
     for (int m = 0; m < 5; ++m) {
         if (!kb_selected(2, mols[m].name)) continue;
         int32_t nat = mols[m].nat;
+        const kb_gas_state *gs = kb_gas_find(m);
         double energy = 0.0;
-        aim_wfn *w = aim_wfn_from_geometry(ctx, nat, mols[m].Z, mols[m].xyz, 0, 0, &energy);
         double xyz_shift[9];
         for (int a = 0; a < nat; ++a) {
             xyz_shift[3 * a + 0] = mols[m].xyz[3 * a + 0] + 7.0;
             xyz_shift[3 * a + 1] = mols[m].xyz[3 * a + 1] - 5.0;
             xyz_shift[3 * a + 2] = mols[m].xyz[3 * a + 2] + 10.0;
         }
-        aim_wfn *ws = aim_wfn_from_geometry(ctx, nat, mols[m].Z, xyz_shift, 0, 0, NULL);
-        if (!w || !ws || !(fabs(energy - ref[m].rhf_ha) < 2e-9)) {
-            fprintf(stderr, "%s RHF energy %.12f, reference %.12f Ha\n", mols[m].name, energy, ref[m].rhf_ha);
-            kb_fail(2, mols[m].name, "built-in RHF: %s (E=%.12f, reference %.12f Ha)",
+        kb_state S, SS;
+        memset(&S, 0, sizeof(S));
+        memset(&SS, 0, sizeof(SS));
+        aim_gasscf_magnetic_report gas_rep, gas_reps;
+        memset(&gas_rep, 0, sizeof(gas_rep));
+        memset(&gas_reps, 0, sizeof(gas_reps));
+        if (gs) {
+            /* the symmetric GASSCF state, and its response by the coupled-perturbed equations of the state-averaged functional
+             * (aim_wfn_run_gasscf_ensemble_magnetic): London orbitals, imaginary orbital and CI response, induced current */
+            if (!kb_gas_run(ctx, nat, mols[m].Z, mols[m].xyz, gs, 1, &S, &energy, &gas_rep, NULL, "the geometry") ||
+                !kb_gas_run(ctx, nat, mols[m].Z, xyz_shift, gs, 1, &SS, NULL, &gas_reps, NULL, "the geometry shifted by (+7,-5,+10)")) {
+                kb_state_destroy(&S); kb_state_destroy(&SS);
+                kb_fail(2, mols[m].name, "symmetric GASSCF state %s: the magnetic response was not obtained", gs->space);
+                aim_ctx_destroy(ctx); return 1;
+            }
+        } else {
+            S.w = aim_wfn_from_geometry(ctx, nat, mols[m].Z, mols[m].xyz, 0, 0, &energy);
+            SS.w = aim_wfn_from_geometry(ctx, nat, mols[m].Z, xyz_shift, 0, 0, NULL);
+        }
+        aim_wfn *w = S.w, *ws = SS.w;
+        const double ref_energy = gs ? gs->energy_ha : ref[m].rhf_ha;
+        const double ref_chi_iso = gs ? gs->chi_iso : ref[m].chi_iso;
+        const double ref_chi_zz = gs ? gs->chi_zz : ref[m].chi_zz;
+        const double *ref_sigma = gs ? gs->sigma_ppm : ref[m].sigma_ppm;
+        if (!w || !ws || !(fabs(energy - ref_energy) < (gs ? 2e-8 : 2e-9))) {
+            fprintf(stderr, "%s energy %.12f, reference %.12f Ha\n", mols[m].name, energy, ref_energy);
+            kb_fail(2, mols[m].name, "%s: %s (E=%.12f, reference %.12f Ha)", gs ? "symmetric GASSCF state" : "built-in RHF",
                     !w ? "no wavefunction at the original geometry" : !ws ? "no wavefunction at the shifted geometry"
-                                                                         : "energy differs from the PySCF reference",
-                    energy, ref[m].rhf_ha);
-            aim_wfn_destroy(w); aim_wfn_destroy(ws); aim_ctx_destroy(ctx); return 1;
+                                                                         : gs ? "energy differs from the Dalton MCSCF reference"
+                                                                              : "energy differs from the PySCF reference",
+                    energy, ref_energy);
+            kb_state_destroy(&S); kb_state_destroy(&SS); aim_ctx_destroy(ctx); return 1;
         }
 
         aim_magnetic_atom_result at[3], ats[3];
@@ -461,42 +627,43 @@ part_1_done:
         if (response_rc != AIM_OK) {
             fprintf(stderr, "%s unshifted magnetic response failed: status=%d\n", mols[m].name, (int)response_rc);
             kb_fail(2, mols[m].name, "magnetic response at the original geometry: status=%d", (int)response_rc);
-            aim_wfn_destroy(w); aim_wfn_destroy(ws); aim_ctx_destroy(ctx); return 1;
+            kb_state_destroy(&S); kb_state_destroy(&SS); aim_ctx_destroy(ctx); return 1;
         }
         response_rc = aim_eval_magnetic_response(ctx, ws, ats, NULL, &reps);
         if (response_rc != AIM_OK) {
             fprintf(stderr, "%s shifted magnetic response failed: status=%d\n", mols[m].name, (int)response_rc);
             kb_fail(2, mols[m].name, "magnetic response at the shifted geometry: status=%d", (int)response_rc);
-            aim_wfn_destroy(w); aim_wfn_destroy(ws); aim_ctx_destroy(ctx); return 1;
+            kb_state_destroy(&S); kb_state_destroy(&SS); aim_ctx_destroy(ctx); return 1;
         }
         double sum_tot = rep.chi_iso_keith_local_sum_au + rep.chi_iso_flux_corr_sum_au;
         double sdiff = fabs(reps.chi_iso_mol_au - rep.chi_iso_mol_au);
         double c2 = AIM_C_AU * AIM_C_AU;
-        double err_iso = c2 * rep.chi_iso_mol_au - ref[m].chi_iso;
-        double err_zz = c2 * rep.chi_zz_mol_au - ref[m].chi_zz;
+        double err_iso = c2 * rep.chi_iso_mol_au - ref_chi_iso;
+        double err_zz = c2 * rep.chi_zz_mol_au - ref_chi_zz;
         if (!(fabs(err_iso) < 2e-5 && fabs(err_zz) < 2e-5)) {
-            fprintf(stderr, "%s current moment difference from GIAO/CPHF (field au), iso=%+.5g, zz=%+.5g; ",
+            fprintf(stderr, "%s current-moment magnetizability (London) differs from its reference (field au), iso=%+.5g, zz=%+.5g; ",
                     mols[m].name, err_iso, err_zz);
             fprintf(stderr, "chi_iso=%+.12g chi_zz=%+.12g ref_iso=%+.12g ref_zz=%+.12g\n",
-                    c2 * rep.chi_iso_mol_au, c2 * rep.chi_zz_mol_au, ref[m].chi_iso, ref[m].chi_zz);
-            kb_fail(2, mols[m].name, "chi_iso and chi_zz of the current moment against GIAO/CPHF (field au): iso %+.5g, zz %+.5g",
+                    c2 * rep.chi_iso_mol_au, c2 * rep.chi_zz_mol_au, ref_chi_iso, ref_chi_zz);
+            kb_fail(2, mols[m].name, "chi_iso and chi_zz of the current-moment magnetizability (London) against the reference (field au): iso %+.5g, zz %+.5g",
                     err_iso, err_zz);
-            aim_wfn_destroy(w); aim_wfn_destroy(ws); aim_ctx_destroy(ctx); return 1;
+            kb_state_destroy(&S); kb_state_destroy(&SS); aim_ctx_destroy(ctx); return 1;
         }
         printf("%-5s  %11.6f  %11.6f  %10.6f  %11.6f   %8.3f   %9.2e   %9.2e\n",
                mols[m].name, rep.chi_iso_mol_au, rep.chi_iso_keith_local_sum_au,
                rep.chi_iso_flux_corr_sum_au, sum_tot, rep.keith_local_fraction,
                rep.closure_error_chi, sdiff);
-        kb_defer(2, mols[m].name, "closure and origin shift of chi_iso: closure error %.3e, shifted closure error %.3e, "
+        kb_defer(2, mols[m].name, "closure and origin shift of the current-moment chi_iso: closure error %.3e, shifted closure error %.3e, "
                  "chi_iso shift difference (+7,-5,+10) %.3e, |sum(L+F) - chi_iso| %.3e",
                  rep.closure_error_chi, reps.closure_error_chi, sdiff, fabs(sum_tot - rep.chi_iso_mol_au));
         if (rep.n_negative_rotation_curvatures > 0) {
-            printf("   Stationary RHF solution has %d negative magnetic rotation curvatures; lowest %.6g Ha\n",
-                   (int)rep.n_negative_rotation_curvatures, rep.smallest_rotation_curvature_ha);
+            printf("   Stationary %s has %d negative magnetic rotation curvatures; lowest %.6g Ha\n",
+                   gs ? "GASSCF state" : "RHF solution", (int)rep.n_negative_rotation_curvatures,
+                   rep.smallest_rotation_curvature_ha);
         }
         if (!(rep.closure_error_chi < 1e-10 && reps.closure_error_chi < 1e-10 &&
               sdiff < 1e-8 && fabs(sum_tot - rep.chi_iso_mol_au) < 1e-10)) {
-            aim_wfn_destroy(w); aim_wfn_destroy(ws); aim_ctx_destroy(ctx); return 1;
+            kb_state_destroy(&S); kb_state_destroy(&SS); aim_ctx_destroy(ctx); return 1;
         }
         kb_defer_clear();
 
@@ -506,17 +673,22 @@ part_1_done:
             printf("   NMR[%s atom %d Z=%.0f]: sigma_iso=%.4f ppm (intra=%.4f + neighbor_flux=%.4f) | shift_diff=%.2e ppm\n",
                    mols[m].name, a + 1, mols[m].Z[a], at[a].nmr_sigma_iso_ppm,
                    at[a].nmr_sigma_intra_basin_ppm, at[a].nmr_sigma_neighbor_flux_ppm, n_sdiff);
-            double n_err = at[a].nmr_sigma_iso_ppm - ref[m].sigma_ppm[a];
+            double n_err = at[a].nmr_sigma_iso_ppm - ref_sigma[a];
             if (!(n_sdiff < 1e-5 && fabs(n_err) < 0.05)) {
                 fprintf(stderr, "%s atom %d shielding difference from GIAO/CPHF %+.5g ppm\n",
                         mols[m].name, a + 1, n_err);
                 kb_fail(2, mols[m].name, "atom %d isotropic shielding: %+.5g ppm from GIAO/CPHF, %.2e ppm between the original and shifted origin",
                         a + 1, n_err, n_sdiff);
-                aim_wfn_destroy(w); aim_wfn_destroy(ws); aim_ctx_destroy(ctx); return 1;
+                kb_state_destroy(&S); kb_state_destroy(&SS); aim_ctx_destroy(ctx); return 1;
             }
         }
-        aim_wfn_destroy(w);
-        aim_wfn_destroy(ws);
+        if (gs)
+            printf("   GASSCF %s: %d orbital pairs, %d negative imaginary-rotation curvatures (lowest %.4g Ha), orbital gradient %.1e, "
+                   "|CP residual| %.1e, Hessian asymmetry %.1e\n", gs->space, (int)gas_rep.n_orbital_pairs,
+                   (int)gas_rep.negative_orbital_curvatures, rep.smallest_rotation_curvature_ha, gas_rep.orbital_gradient_max,
+                   gas_rep.max_equation_residual, gas_rep.hessian_asymmetry);
+        kb_state_destroy(&S);
+        kb_state_destroy(&SS);
     }
 part_2_done:
     if (!kb_part_active(3)) goto part_3_done;
