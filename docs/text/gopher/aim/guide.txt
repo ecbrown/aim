@@ -38,7 +38,8 @@ Compatible molecular WFX exports are also usable in AIMAll, critic2,
 and Multiwfn. Keep the native archive for state identity, RDMs, and
 fields needed by a more detailed analysis.
 
-AIM 1.1.0 computes the first atoms of the relativistic multicomponent
+AIM 1.1.1 is a fixes release on AIM 1.1.0, which computes the first atoms
+of the relativistic multicomponent
 selector Gamma_MC^rel and qualifies ChronusQ as the first complete
 quantum-chemistry host. Its scope includes canonical scalar and
 four-component BIE, native integral/libcint and finite-basis atomic/FCI

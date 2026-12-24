@@ -3,7 +3,7 @@ iecbrown/aim is an ISO C17 library for real-space partitioning of quantum
 istates and the calculation of atomic and interatomic properties.	
 0Read the AIM text guide	/aim/guide.txt
 hAnalyze WFX or WFN in your browser	URL:https://ericcbrown.com/aim/playground.html	gopher.ericcbrown.com	70
-hPublic source (v1.1.0)	URL:https://github.com/ecbrown/aim/tree/v1.1.0	gopher.ericcbrown.com	70
-hQC contributor guide	URL:https://github.com/ecbrown/aim/blob/v1.1.0/docs/qc-contributing.md	gopher.ericcbrown.com	70
+hPublic source (v1.1.1)	URL:https://github.com/ecbrown/aim/tree/v1.1.1	gopher.ericcbrown.com	70
+hQC contributor guide	URL:https://github.com/ecbrown/aim/blob/v1.1.1/docs/qc-contributing.md	gopher.ericcbrown.com	70
 hIllustrated manual	URL:https://ericcbrown.com/aim/manual/	gopher.ericcbrown.com	70
 hAIM Test Zoo	URL:https://ftp.ericcbrown.com/pub/aim/latest/zoo/aim/tests/	gopher.ericcbrown.com	70

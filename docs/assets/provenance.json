@@ -7,7 +7,7 @@
     "VECLIB_MAXIMUM_THREADS": "1",
     "OMP_NUM_THREADS": "2"
   },
-  "aim_version": "1.1.0",
+  "aim_version": "1.1.1",
   "sha256": {
     "cmake_qc_programs": "549ca572db9b196da37f002aee9546873ba4f89463860abbbe0b87d1f2d12a06",
     "selectors_json": "2c5a3920c7d237fb6c7f9458c2dedd991dc9af19a7ee066fcd66860b8a244577",
