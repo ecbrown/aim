@@ -412,6 +412,8 @@ typedef struct aim_scf_sym_report {
     int32_t rohf_target_aufbau_ok;    /* 1 if the certified candidate is aufbau */
     int32_t rohf_target_unrestricted_stability; /* full unrestricted orbital-Hessian classification */
     double  rohf_target_unrestricted_hessian_min; /* smallest checked unrestricted eigenvalue, Ha */
+    int32_t rohf_target_unrestricted_negative_modes; /* certified negative modes of the unrestricted Hessian (a closed-shell state:
+                                                       * the exact count up to 400 rotations) */
     int32_t rohf_target_constrained_stability; /* symmetry-preserving tangent classification; unclassified if not built */
     double  rohf_target_constrained_hessian_min; /* smallest checked invariant-tangent eigenvalue, Ha */
     double  rohf_target_energy;       /* certified full-group candidate, Ha (0 if none) */
@@ -478,6 +480,19 @@ typedef struct aim_scf_sym_report {
     char    normal_newton_detail[200];
     char    normal_newton_core_detail[200];
     char    normal_newton_fock_detail[200];
+    /* A linear molecule whose state breaks the continuous axial group (HF, CO, HCO+ and N2 in the compact basis) is one of a
+     * continuous orbit of states of equal energy, the rotations about the axis, which is a null mode of the orbital Hessian. It is
+     * returned polished to a thousandth of the declared convergence and in a canonical orientation: the rotation about the axis
+     * for which the occupied space overlaps most with a fixed reference vector of the AO basis. */
+    /* The shell that the symmetric comparison of a split state was made for (the legacy state's own, or that of a Newton state):
+     * the flag names it, whatever state is returned (the symmetric configuration that replaces a broken state has no split shell). */
+    int32_t compared_shell_members, compared_shell_occupied;
+    double  compared_shell_energy, compared_shell_spread;
+    int32_t axial_orbit;      /* 1 when the density breaks the axial group (one of a continuous orbit of equal states) */
+    int32_t axial_oriented;   /* 1 when its orientation about the axis was fixed (a verified rotation was applied) */
+    int32_t axial_polished;   /* 1 when the polish converged and replaced the state */
+    double  axial_variation;  /* range of the orientation functional over a full turn, relative; 0 for an invariant state */
+    double  axial_angle;      /* the rotation about the axis that was applied, radians in [0, 2 pi) */
     char    flag[512];          /* "" or the words of the flag; aim_last_error_detail() returns them after the call that made them */
 } aim_scf_sym_report;
 
@@ -3533,6 +3548,12 @@ AIM_INTERNAL aim_wfn *aim_wfn_scf_shells_field(
     int32_t multiplicity,
     const double electric_field_xyz[3],
     double *scf_energy_out);
+/* The compact built-in basis of aim_wfn_from_geometry_field with an SCF target (AIM_SCF_TARGET_FULL_GROUP asks for the stationary
+ * determinant that keeps the certified group, the cylindrical state of a linear molecule, which can be a saddle). */
+AIM_INTERNAL aim_wfn *aim_wfn_from_geometry_target_field(
+    aim_ctx *ctx, int32_t n_atoms, const double *atomic_Z, const double *atom_xyz, int32_t net_charge, int32_t multiplicity,
+    aim_scf_state_target target, const double electric_field_xyz[3], double *scf_energy_out);
+
 AIM_INTERNAL aim_wfn *aim_wfn_scf_shells_target_field(
     aim_ctx *ctx,
     int32_t n_atoms,

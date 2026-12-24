@@ -153,18 +153,27 @@ AIM_API aim_wfn *aim_wfn_create_raw_prims_i64(
  * one of the effective Fock operator by more than 1e-5 Ha); aim_last_error_detail() says which.
  *
  * A closed-shell state whose density occupies the members of a degenerate shell of the core Hamiltonian unlike one another is
- * a broken-symmetry candidate. Auto mode compares it with the state obtained by occupying whole degenerate levels and returns
- * the lower eligible state only when that branch comparison is certified. If a split-shell branch cannot be resolved or
- * certified, the call can return NULL with the reason in aim_last_error_detail(). Setting sym.mode=off requests a C1
- * calculation; it can return the lower broken-symmetry state without an automatic symmetry-breaking flag. When a branch is
- * certified as broken, aim_wfn_scf_flag(wfn) and, right after the call,
+ * a broken-symmetry candidate. Auto mode compares the symmetric configurations of its shell (the shell completed, the shell
+ * emptied, each with whole degenerate levels) and returns the broken state only when that comparison is certified. If a
+ * split-shell branch cannot be resolved or certified, the call returns NULL with the reason in aim_last_error_detail().
+ * Setting sym.mode=off requests a C1 calculation; it can return the lower broken-symmetry state without an automatic
+ * symmetry-breaking flag. When a branch is certified as broken, aim_wfn_scf_flag(wfn) and, right after the call,
  * aim_last_error_detail() give the words ("symmetry-broken solution: the shell of 2 degenerate orbitals ... the symmetric
- * configuration is higher by 1.09 Ha: genuine broken symmetry"); "" when nothing is flagged.
+ * configurations are not lower (the shell filled: higher by 0.79 Ha; ...): genuine broken symmetry; the symmetric
+ * multiconfigurational state is available through GASSCF"); a state whose density breaks the axial symmetry of a linear
+ * molecule without splitting such a shell says so; "" when nothing is flagged.
  *
- * The basis is a code-test basis (CONVENTIONS.md, Section 5, item 3,
- * Molecular Auto Mode): use the result to partition a density and to exercise the code, not for energies, states or
- * response properties; its lowest RHF state for HF, OH- and HCO+ is a symmetry-broken one. Use a host-computed
- * wavefunction for chemistry. */
+ * A stationary state with a certified negative orbital-Hessian mode (a saddle: the dense inertia up to 64 rotations, a
+ * negative-mode search up to 400 rotations and 120 AOs) is never returned; the call follows the mode to the lower state. A
+ * state that breaks the continuous axial symmetry of a linear molecule is one of a continuous orbit of equal states (the
+ * rotations about the axis) and is returned polished and, when a verified rotation fixes it, in one canonical orientation, so
+ * that the molecule translated or computed with and without symmetry has the same density matrix (the flag says when the
+ * orientation could not be fixed).
+ *
+ * The basis is a code-test basis (CONVENTIONS.md, Section 5, Molecular Auto Mode): use the result to partition a density
+ * and to exercise the code, not for energies, states or response properties; the lowest RHF state of HF, OH-, HNC, and of CO,
+ * N2, HCN, CN-, HCO+ and other linear molecules that CONVENTIONS.md lists (whose cylindrical state is a saddle), is a
+ * symmetry-broken one. Use a host-computed wavefunction for chemistry. */
 AIM_API aim_wfn *aim_wfn_from_geometry(
     aim_ctx *ctx,
     int32_t n_atoms,

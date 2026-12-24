@@ -1758,6 +1758,8 @@ target_compile_definitions(test_x2c_operator_audit_c PRIVATE AIM_CLI_BIN_PATH="$
 add_dependencies(test_x2c_operator_audit_c aim_cli)
 aim_add_c_test_pair(c_gaussian_df gaussian_df LOCK gaussian_df_scratch)
 aim_add_c_test_pair(c_auto_scf auto_scf)
+# the lowest RHF state of the compact basis where the cylindrical state is a saddle (HF, CO, HCO+), public API, both library forms
+aim_add_c_test_pair(c_scf_broken_lowest scf_broken_lowest)
 target_include_directories(test_auto_scf_c PRIVATE src)
 target_include_directories(test_auto_scf_hosted_c PRIVATE src)
 set_tests_properties(c_auto_scf c_auto_scf_hosted PROPERTIES RESOURCE_LOCK auto_scf_wfx)
@@ -3112,6 +3114,8 @@ add_test(NAME c_scf_state COMMAND test_scf_state_c small)
 add_test(NAME c_scf_state_rohf COMMAND test_scf_state_c rohf)
 add_test(NAME c_scf_state_benzene COMMAND test_scf_state_c benzene)
 add_test(NAME c_scf_state_broken COMMAND test_scf_state_c broken)
+add_test(NAME c_scf_state_symmetric COMMAND test_scf_state_c symmetric)
+add_test(NAME c_scf_state_layout COMMAND test_scf_state_c layout)
 
 add_executable(test_threads_env_c tests/test_threads_env.c)
 target_link_libraries(test_threads_env_c PRIVATE aim)
@@ -3303,8 +3307,8 @@ list(APPEND AIM_SLOW_TESTS c_cps_orbit_nonbenzene c_cps_orbit_benzene c_scf_sym_
 list(APPEND AIM_SLOW_TESTS c_sym_inversion c_symmetry_off)
 
 # symmetry item K: these tests own the configured AIM pool; the ethylene one takes about ten seconds
-list(APPEND _aim_worker_tests ${AIM_GASSCF_SYM_TESTS} c_scf_state c_scf_state_rohf c_scf_state_benzene c_scf_state_broken)
-list(APPEND AIM_SLOW_TESTS c_scf_state_benzene c_scf_state_broken)
+list(APPEND _aim_worker_tests ${AIM_GASSCF_SYM_TESTS} c_scf_state c_scf_state_rohf c_scf_state_benzene c_scf_state_broken c_scf_state_symmetric c_scf_state_layout)
+list(APPEND AIM_SLOW_TESTS c_scf_state_benzene c_scf_state_broken c_scf_state_symmetric)
 list(APPEND AIM_SLOW_TESTS c_gasscf_sym_ethylene c_gasscf_sym_ethylene_noisy c_gasscf_sym_ch3_converged)
 # c_sym_parity: atoms 9 s, electric 17 s, magnetic 23 s (6 workers, BLAS at one thread, light load); the others take under 2 s
 list(APPEND AIM_SLOW_TESTS c_sym_parity_electric c_sym_parity_magnetic)
@@ -3319,6 +3323,7 @@ endif()
 # A case that takes more than 300 s at the configured pool of 3 workers (measured one by one on a loaded 32-CPU host) is slow: the
 # quick gate has to be quick. Measured: c_symmetry_off 1022 s; c_response_si 503 s, hosted 514 s (342 s and 339 s in a later
 # run). c_params_subsystems is slow as well (its times are in the commit that names it).
+list(APPEND AIM_SLOW_TESTS c_scf_broken_lowest c_scf_broken_lowest_hosted)
 list(APPEND AIM_SLOW_TESTS c_conventions c_cli_modes c_multipole_approx_density_superbasin_pair_op
      c_params_subsystems c_symmetry_off c_response_si)
 list(APPEND AIM_SLOW_TESTS c_basin_flow_bounded_source) # Provisional slow label until the first modular/hosted timing.

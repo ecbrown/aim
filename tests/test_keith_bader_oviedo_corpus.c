@@ -165,9 +165,14 @@ int main(void)
             free(res); free(res2); aim_ctx_destroy(ctx);
             return 1;
         }
-        if (!expect(res->scf_energy_ha < res2->scf_energy_ha &&
-                    fabs(res->basins[2].q - res2->basins[1].q) > 0.05,
-                    "HCN more stable than HNC with distinct nitrogen basin charge")) {
+        /* The isomers are two different molecules with a distinct nitrogen basin charge. Their order in energy is not asserted: in
+         * the compact built-in basis (a code-test basis, not for energies) HNC lies below HCN, 45 mEh for the symmetric states
+         * that the fixtures take and 235 mEh for the symmetry-broken minima, where HCN is the more stable isomer in every basis of
+         * the chemistry (CONVENTIONS.md, Section 5, Molecular Auto Mode and Section 9, item 17). */
+        if (!expect(fabs(res->basins[2].q - res2->basins[1].q) > 0.05 &&
+                    res->scf_energy_ha < -87.0 && res2->scf_energy_ha < -87.0 &&
+                    fabs(res->scf_energy_ha - res2->scf_energy_ha) > 1e-3,
+                    "HCN and HNC are distinct states with a distinct nitrogen basin charge")) {
             free(res); free(res2); aim_ctx_destroy(ctx);
             return 1;
         }

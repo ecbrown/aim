@@ -103,14 +103,23 @@ int main(void)
      * integrals of (r - R_charge) x j^(B) / 2 from the PySCF occupied
      * London orbitals and their CPHF response (molecular grid level 5).
      * A finite field-dependent basis gives additional terms in d²E/dB².
-     * Field normalization is B_au = B_Gaussian/c. */
+     * Field normalization is B_au = B_Gaussian/c.
+     * HF and CO are the symmetry-broken states of this basis. The cylindrical RHF state of CO (E = -105.753519805951 Ha,
+     * which PySCF's default start reaches) is a saddle: two degenerate Delta modes of its orbital Hessian, at -0.353 Ha,
+     * distort the density into a transverse quadrupole, and the lowest RHF state is the symmetry-broken minimum 0.0191 Ha
+     * below it, which the SCF of this program returns at F = 0 and +-0.002 au. Its references are those of the state that
+     * the stability analysis of PySCF follows to (stability.rhf_internal, two rounds, the same programs as above): the rotations
+     * about the axis make it a continuous orbit of states of equal energy, and chi_iso, chi_zz and the shieldings are the mean
+     * over eight members of the orbit (spread of the members: 8e-7 in chi_iso, 4e-6 in chi_zz, 4e-4 ppm in sigma, the
+     * orientation dependence of the grid). The finite-field alpha_zz of Part I from the dipoles of PySCF at +-0.002 au is 4.14121
+     * on this branch (the cylindrical saddle: 4.45482). */
     static const struct {
         double rhf_ha, chi_iso, chi_zz, sigma_ppm[3];
     } ref[5] = {
         {-1.132363703058, -0.824939810, -0.752892291, {26.697662, 26.697662, 0}},
         {-7.802500926541, -1.300503368, -1.458053961, {89.166650, 27.912354, 0}},
         {-94.817723614961, -4.257128100, -8.912566966, {2596.051751, 90.477701, 0}},
-        {-105.753519805951, 1.757278697, -1.727596968, {-431.659638, -1342.012672, 0}},
+        {-105.772603696322, 2.206481300, 2.433721717, {-524.289255, -1484.633753, 0}},
         {-72.909786636516, -1.378144122, -1.702968372, {-1104.883409, 19.649302, 19.649302}}
     };
 

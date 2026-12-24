@@ -7,12 +7,19 @@
  * a broken symmetry: it is flagged, never refused (it can be the ground state), and the SCF is repeated with whole levels
  * occupied, the symmetric configuration, whose energy against that of the broken state says which it is.
  *
- *   clean   CH4, NH3, H2O, N2, benzene and Li2 at 20 bohr: no shell is split, the state is aufbau, nothing is flagged, and
+ *   clean   CH4, NH3, H2O, HCl, benzene and Li2 at 20 bohr: no shell is split, the state is aufbau, nothing is flagged, and
  *           aim_last_error_detail() is empty after the call.
- *   broken  OH- (R = 1.83 bohr) and HF (R = 1.733 bohr) in the compact basis of the library: the sigma^8 pi^2 determinant is the
- *           RHF ground state there (the basis does not bind the pi shell), below the cylindrical sigma^6 pi^4 (1.09 Ha for OH-).
- *           The shell of the pi pair is flagged, the symmetric configuration is converged and higher, and the words, in the report,
- *           in aim_wfn_scf_flag() and in aim_last_error_detail(), say so.
+ *   broken  OH- (R = 1.83 bohr), HF (R = 1.733 bohr), CO (2.13) and HCO+ (the corpus geometry) in the compact basis of the library:
+ *           the sigma^8 pi^2 determinant is the RHF ground state of OH- and HF there (the basis does not bind the pi shell), below
+ *           the cylindrical sigma^6 pi^4 (1.09 Ha for OH-); the cylindrical state of CO and HCO+ is a saddle with a broken minimum
+ *           19 mEh below it. The shell of the pi pair is flagged, the symmetric configuration is converged and higher, and the
+ *           words, in the report, in aim_wfn_scf_flag() and in aim_last_error_detail(), say so and name the GASSCF route. N2
+ *           (2.074 bohr, 16 mEh) breaks the axial group without splitting the occupation of a level: said, in its orientation.
+ *   symmetric  the cylindrical state of CO, asked for by name (AIM_SCF_TARGET_FULL_GROUP): the saddle that PySCF's default start
+ *           reaches, flagged as the symmetric stationary state that was asked for and not the lowest, with its two certified
+ *           negative modes and the energy of the lowest reference.
+ *   layout  a basis with a linear dependence (HF and a copy of the valence p shell of F: the overlap loses three vectors): the
+ *           effective-Fock start of the LOWEST route is read in the layout of the solver and is already the stationary state.
  *   ROHF    triplet O2: ordinary geometry LOWEST selects the independently matched lower C1 root and records its analytic
  *           Newton route. The older D2h core-H root is a distinct, internally unstable state; unseeded C1 instability-correction
  *           and second-order attempts did not converge. A separate explicit-shell full-group call runs the analytic Newton
@@ -102,7 +109,7 @@ static int clean_case(aim_ctx *ctx, const char *name, int32_t n, const double *Z
     return 0;
 }
 
-static int broken_case(aim_ctx *ctx, const char *name, int32_t n, const double *Z, const double *xyz, int32_t charge)
+static int broken_case(aim_ctx *ctx, const char *name, int32_t n, const double *Z, const double *xyz, int32_t charge, double min_gap)
 {
     double e = 0.0;
     aim_wfn *w = aim_wfn_from_geometry(ctx, n, Z, xyz, charge, 0, &e);
@@ -126,7 +133,7 @@ static int broken_case(aim_ctx *ctx, const char *name, int32_t n, const double *
     CHECK(r->aufbau_ok == 1, "%s: not aufbau", name);
     CHECK(r->n_split >= 1 && r->split_members == 2 && r->split_occupied == 1 && r->split_spread > 0.5, "%s: the pi pair is not flagged as split", name);
     CHECK(r->symmetric_tried == 1 && r->e_symmetric != 0.0 && r->symmetric_used == 0, "%s: the symmetric configuration was not compared", name);
-    CHECK(r->e_symmetric > r->e_broken + 0.1, "%s: the symmetric configuration (%.6f) is not above the broken state (%.6f)", name, r->e_symmetric, r->e_broken);
+    CHECK(r->e_symmetric > r->e_broken + min_gap, "%s: the symmetric configuration (%.6f) is not above the broken state (%.6f) by %.3f Ha", name, r->e_symmetric, r->e_broken, min_gap);
     CHECK((r->e_sym_filled == 0.0 || r->e_sym_filled > r->e_broken) && (r->e_sym_emptied == 0.0 || r->e_sym_emptied > r->e_broken),
           "%s: a symmetric configuration (%.6f, %.6f) is below the broken state (%.6f)", name, r->e_sym_filled, r->e_sym_emptied, r->e_broken);
     CHECK(fabs(e - r->e_broken) < 1e-9, "%s: the energy returned is not that of the broken state", name);
@@ -134,6 +141,125 @@ static int broken_case(aim_ctx *ctx, const char *name, int32_t n, const double *
           strstr(r->flag, "higher by") != NULL, "%s: the flag does not say what it found: %s", name, r->flag);
     CHECK(strcmp(aim_last_error_detail(), r->flag) == 0 && strcmp(aim_wfn_scf_flag(w), r->flag) == 0,
           "%s: aim_last_error_detail() and aim_wfn_scf_flag() are not the flag of the report", name);
+    aim_wfn_destroy(w);
+    return 0;
+}
+
+/* CO and HCO+: the cylindrical state is a saddle, the lowest state breaks the symmetry; energies of PySCF 2.15.1 on the same
+ * integrals, the stability-followed minimum (two rounds) and the state that its default start reaches. */
+static int minimum_case(aim_ctx *ctx, const char *name, int32_t n, const double *Z, const double *xyz, int32_t charge,
+                        double e_minimum, double e_saddle)
+{
+    /* the symmetric configurations of the shell are above the minimum, by less than for the sigma^8 pi^2 states (the saddle is 19 mEh) */
+    if (broken_case(ctx, name, n, Z, xyz, charge, 0.01)) return 1;
+    double e = 0.0;
+    aim_wfn *w = aim_wfn_from_geometry(ctx, n, Z, xyz, charge, 0, &e);
+    CHECK(w != NULL, "%s: the SCF returned nothing: %s", name, aim_last_error_detail());
+    CHECK(fabs(e - e_minimum) < 2e-9, "%s: E %.12f, the minimum of PySCF %.12f", name, e, e_minimum);
+    CHECK(e < e_saddle - 0.015, "%s: E %.12f is not below the cylindrical saddle %.12f by 15 mEh", name, e, e_saddle);
+    CHECK(strstr(w->scf_sym.flag, "available through GASSCF") != NULL, "%s: the flag does not name the GASSCF route: %s", name, w->scf_sym.flag);
+    CHECK(w->scf_sym.axial_orbit == 1 && w->scf_sym.axial_oriented == 1 && w->scf_sym.axial_polished == 1 && w->scf_sym.axial_variation > 1e-3,
+          "%s: the state of a continuous orbit was not polished and oriented (orbit %d, polished %d, variation %.2e)", name,
+          (int)w->scf_sym.axial_orbit, (int)w->scf_sym.axial_polished, w->scf_sym.axial_variation);
+    aim_wfn_destroy(w);
+    return 0;
+}
+
+/* N2: the lowest state breaks the axial group and no level of the core Hamiltonian is occupied unlike its members: no shell is
+ * flagged as split, and the state says that it breaks the symmetry, in its canonical orientation. */
+static int axial_case(aim_ctx *ctx)
+{
+    const double Z[2] = {7, 7}, X[6] = {0, 0, 0, 0, 0, 2.074};
+    double e = 0.0;
+    aim_wfn *w = aim_wfn_from_geometry(ctx, 2, Z, X, 0, 0, &e);
+    CHECK(w != NULL, "N2: the SCF returned nothing: %s", aim_last_error_detail());
+    const aim_scf_sym_report *r = &w->scf_sym;
+    printf("N2       E %.9f (PySCF minimum -102.141132374, cylindrical saddle -102.125155507)  axial orbit %d polished %d variation %.3e angle %.6f\n"
+           "         flag: %s\n", e, (int)r->axial_orbit, (int)r->axial_polished, r->axial_variation, r->axial_angle, r->flag);
+    CHECK(fabs(e + 102.14113237391612) < 2e-9, "N2: E %.12f, the minimum of PySCF -102.141132373916", e);
+    CHECK(e < -102.125155507084 - 0.015, "N2: E %.12f is not below the cylindrical saddle by 15 mEh", e);
+    CHECK(r->aufbau_ok == 1 && r->n_split == 0 && r->axial_orbit == 1 && r->axial_oriented == 1 && r->axial_polished == 1 && r->axial_variation > 1e-3 &&
+          r->symmetric_tried == 0, "N2: aufbau %d, split shells %d, orbit %d, polished %d, variation %.2e", (int)r->aufbau_ok,
+          (int)r->n_split, (int)r->axial_orbit, (int)r->axial_polished, r->axial_variation);
+    CHECK(strstr(r->flag, "symmetry-broken solution") != NULL && strstr(r->flag, "continuous axial symmetry") != NULL &&
+          strstr(r->flag, "available through GASSCF") != NULL && strcmp(aim_wfn_scf_flag(w), r->flag) == 0 &&
+          strcmp(aim_last_error_detail(), r->flag) == 0, "N2: the flag does not say that the density breaks the axial symmetry: %s", r->flag);
+    aim_wfn_destroy(w);
+    return 0;
+}
+
+/* The symmetric state of CO, asked for by name, with its labels. */
+static int symmetric_case(aim_ctx *ctx)
+{
+    const double Z[2] = {6, 8}, X[6] = {0, 0, 0, 0, 0, 2.13};
+    double e = 0.0;
+    aim_wfn *w = aim_wfn_from_geometry_target_field(ctx, 2, Z, X, 0, 0, AIM_SCF_TARGET_FULL_GROUP, NULL, &e);
+    CHECK(w != NULL, "CO: the full-group target returned nothing: %s", aim_last_error_detail());
+    const aim_scf_sym_report *r = &w->scf_sym;
+    printf("CO       full-group E %.12f (PySCF default start -105.753519805951)  reference E %.12f  negative modes %d (lowest curvature %.4f Ha)\n"
+           "         flag: %s\n", e, r->rohf_reference_energy, (int)r->rohf_target_unrestricted_negative_modes,
+           r->rohf_target_unrestricted_hessian_min, r->flag);
+    CHECK(fabs(e + 105.753519805951) < 2e-9, "CO: the symmetric state has E %.12f, PySCF's default start -105.753519805951", e);
+    CHECK(r->rohf_target_used == 1 && r->rohf_target_status == 3 && r->axial_orbit == 0 && r->n_split == 0,
+          "CO: the full-group state was not returned as the target (used %d, status %d, axial orbit %d)", (int)r->rohf_target_used,
+          (int)r->rohf_target_status, (int)r->axial_orbit);
+    CHECK(r->rohf_target_unrestricted_stability == AIM_SCF_STABILITY_UNSTABLE && r->rohf_target_unrestricted_negative_modes == 2 &&
+          r->rohf_target_unrestricted_hessian_min < -0.34 && r->rohf_target_unrestricted_hessian_min > -0.36,
+          "CO: the saddle is not certified with its two negative modes of -0.353 Ha (stability %d, modes %d, lowest %.4f)",
+          (int)r->rohf_target_unrestricted_stability, (int)r->rohf_target_unrestricted_negative_modes, r->rohf_target_unrestricted_hessian_min);
+    CHECK(fabs(r->rohf_reference_energy + 105.772603696322) < 2e-9 && r->rohf_reference_energy < e - 0.019,
+          "CO: the ordinary reference %.12f is not the broken minimum of PySCF -105.772603696322", r->rohf_reference_energy);
+    CHECK(strstr(r->flag, "full-group closed-shell HF candidate returned") != NULL &&
+          strstr(r->flag, "the symmetric stationary state that was asked for, not the lowest state") != NULL &&
+          strstr(r->flag, "a saddle of the energy with 2 certified negative orbital-Hessian modes") != NULL &&
+          strcmp(aim_wfn_scf_flag(w), r->flag) == 0 && strcmp(aim_last_error_detail(), r->flag) == 0,
+          "CO: the full-group state is not labelled as the symmetric state and a saddle: %s", r->flag);
+    aim_wfn_destroy(w);
+    return 0;
+}
+
+/* A linear dependence of three vectors: HF in the compact basis and an exact copy of the valence p shell of F. */
+static int layout_case(aim_ctx *ctx)
+{
+    enum { NSH = 13, NPRIM = 18 };
+    int32_t center[NSH], l[NSH], cart[NSH], group[NSH], norm[NSH], off[NSH + 1];
+    double ex[NPRIM], cf[NPRIM];
+    int ns = 0, np = 0;
+#define SHELL(c_, l_) do { center[ns] = (c_); l[ns] = (l_); cart[ns] = 0; group[ns] = ns; norm[ns] = 1; off[ns] = np; ++ns; } while (0)
+#define PRIM(e_, c_) do { ex[np] = (e_); cf[np] = (c_); ++np; } while (0)
+    const double z = 9.0, z2 = z * z, zeff = 0.35 * (z - 2.0) + 0.65, zv2 = zeff * zeff;
+    SHELL(0, 0); PRIM(180 * z2, 0.0045); PRIM(27 * z2, 0.034); PRIM(5.8 * z2, 0.185); PRIM(1.4 * z2, 0.56);
+    SHELL(0, 0); PRIM(0.45 * z2, 1.0);
+    SHELL(0, 0); PRIM(0.52 * zv2, 1.0);
+    SHELL(0, 0); PRIM(0.14 * zv2, 1.0);
+    SHELL(0, 1); PRIM(1.15 * zv2, 1.0);
+    SHELL(0, 1); PRIM(0.26 * zv2, 1.0);
+    SHELL(0, 2); PRIM(0.55 * zv2, 1.0);
+    SHELL(0, 1); PRIM(1.15 * zv2, 1.0);
+    SHELL(1, 0); PRIM(260.0, 0.0062); PRIM(39.0, 0.046); PRIM(8.8, 0.22);
+    SHELL(1, 0); PRIM(2.10, 1.0);
+    SHELL(1, 0); PRIM(0.58, 1.0);
+    SHELL(1, 0); PRIM(0.165, 1.0);
+    SHELL(1, 1); PRIM(0.85, 1.0);
+    off[ns] = np;
+#undef SHELL
+#undef PRIM
+    CHECK(ns == NSH && np == NPRIM, "layout: the test basis has %d shells and %d primitives", ns, np);
+    aim_wfn_basis_shells basis = {ns, np, center, l, cart, group, norm, off, ex, cf};
+    const double Zn[2] = {9.0, 1.0}, X[6] = {0, 0, 0, 0, 0, 1.73};
+    double e = 0.0;
+    aim_wfn *w = aim_wfn_from_geometry_shells_field(ctx, 2, Zn, X, 0, 0, &basis, NULL, &e);
+    CHECK(w != NULL, "layout: the SCF returned nothing: %s", aim_last_error_detail());
+    const aim_scf_sym_report *r = &w->scf_sym;
+    printf("HF+p     nao %d  E %.12f  core %d it, effective-Fock start %d it (status %d) E %.12f\n", (int)w->nao, e,
+           (int)r->normal_newton_core_iterations, (int)r->normal_newton_fock_iterations, (int)r->normal_newton_fock_status,
+           r->normal_newton_fock_energy);
+    CHECK(w->nao == 25 && fabs(e + 94.817723614961) < 2e-9, "layout: nao %d, E %.12f (the state of the basis without the copy is -94.817723614961)", (int)w->nao, e);
+    /* the effective-Fock determinant of the core-Newton density is already the stationary state; read with the wrong stride (the
+     * overlap keeps m = nao - 3 vectors, the start has the leading dimension m) it was a scrambled determinant that took 15 steps */
+    CHECK(r->normal_newton_fock_status == AIM_OK && r->normal_newton_fock_iterations <= 6,
+          "layout: the effective-Fock start needed %d steps (status %d): it is read in the wrong layout", (int)r->normal_newton_fock_iterations,
+          (int)r->normal_newton_fock_status);
     aim_wfn_destroy(w);
     return 0;
 }
@@ -452,7 +578,9 @@ int main(int argc, char **argv)
     const int rohf = all || strcmp(mode, "rohf") == 0;
     const int benzene = all || strcmp(mode, "benzene") == 0;
     const int broken = all || strcmp(mode, "broken") == 0;
-    CHECK(argc <= 2 && (small || rohf || benzene || broken), "unknown SCF state test case");
+    const int symmetric = all || strcmp(mode, "symmetric") == 0;
+    const int layout = all || strcmp(mode, "layout") == 0;
+    CHECK(argc <= 2 && (small || rohf || benzene || broken || symmetric || layout), "unknown SCF state test case");
     if (strcmp(mode, "rohf") == 0 &&
         aim_test_experimental_skipped("axial ROHF full-group preview deferred to v0.0.5; set AIM_RUN_EXPERIMENTAL=1 to run")) {
         return aim_test_status(0);
@@ -477,8 +605,8 @@ int main(int argc, char **argv)
             rc |= clean_case(ctx, "H2O", 3, Z, X, 0);
         }
         {
-            const double Z[2] = {7, 7}, X[6] = {0, 0, 0, 0, 0, 2.074};
-            rc |= clean_case(ctx, "N2", 2, Z, X, 0);
+            const double Z[2] = {17, 1}, X[6] = {0, 0, 0, 0, 0, 2.41};
+            rc |= clean_case(ctx, "HCl", 2, Z, X, 0);
         }
         {
             /* two atoms far apart: the 2s combinations are a level of the core Hamiltonian to 1e-9, a level and not a shell of the
@@ -503,13 +631,25 @@ int main(int argc, char **argv)
     if (broken) {
         {
             const double Z[2] = {8, 1}, X[6] = {0, 0, 0, 0, 0, 1.83};
-            rc |= broken_case(ctx, "OH-", 2, Z, X, -1);
+            rc |= broken_case(ctx, "OH-", 2, Z, X, -1, 0.1);
         }
         {
             const double Z[2] = {9, 1}, X[6] = {0, 0, 0, 0, 0, 1.733};
-            rc |= broken_case(ctx, "HF", 2, Z, X, 0);
+            rc |= broken_case(ctx, "HF", 2, Z, X, 0, 0.1);
         }
+        {
+            /* the cylindrical state is a saddle (two modes of -0.353 Ha), the minimum 19.1 mEh below it */
+            const double Z[2] = {6, 8}, X[6] = {0, 0, 0, 0, 0, 2.13};
+            rc |= minimum_case(ctx, "CO", 2, Z, X, 0, -105.772603696322, -105.753519805951);
+        }
+        {
+            const double Z[3] = {1, 6, 8}, X[9] = {0, 0, -2.06, 0, 0, 0, 0, 0, 2.09};
+            rc |= minimum_case(ctx, "HCO+", 3, Z, X, +1, -107.385436196284, -107.366325890071);
+        }
+        rc |= axial_case(ctx);
     }
+    if (symmetric) rc |= symmetric_case(ctx);
+    if (layout) rc |= layout_case(ctx);
     aim_ctx_destroy(ctx);
     if (rc) return rc;
     printf("PASS: the native SCF reports the aufbau state and the split shells of what it converged to.\n");

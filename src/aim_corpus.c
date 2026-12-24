@@ -360,6 +360,23 @@ static aim_wfn *aim_corpus_build_li2(
         ctx, 2, Z, xyz, 12, sh_a, sh_l, sh_n, exps, cfs, 0, 1, 0, 1, field_opt, scf_energy_out);
 }
 
+/* In the compact built-in basis (a code-test basis) the cylindrical RHF state of these entries is a saddle of the orbital energy
+ * with a symmetry-broken minimum below it (PySCF stability analysis, mEh below the cylindrical state: N2 14.6, CO2 116.5, N2O 73.3,
+ * HCN 70.6, C2H2 8.6, H2CO 18.0, CN- 12.5, LiF 221.6; HNC's lowest state is itself broken, 260.4 below its symmetric state; CO 19.1
+ * and HCO+ 19.1 as well; CONVENTIONS.md, Section 5, Molecular Auto Mode). The fixtures that partition a density or take a response
+ * on the symmetric density ask for that state by name: AIM_SCF_TARGET_FULL_GROUP, flagged by the SCF as the symmetric stationary
+ * state that was asked for and not the lowest. HF, OH- and HCO+ stay on the lowest state, which breaks the symmetry, as their
+ * tests describe, and so does CO (the state of examples/example_keith_bader_revisited.c). OCS is not in the list: its full-group
+ * state cannot be certified in this basis (the target is refused, status 2), so it takes the lowest, a broken minimum (56.7 mEh
+ * below its cylindrical state), whose response the evaluation refuses with the named null mode. */
+static int aim_corpus_wants_symmetric_state(const char *slug)
+{
+    static const char *const names[] = {"N2", "CO2", "N2O", "HCN", "HNC", "C2H2", "H2CO", "CN-", "LiF"};
+    for (size_t k = 0; k < sizeof(names) / sizeof(names[0]); ++k)
+        if (strcmp(slug, names[k]) == 0) return 1;
+    return 0;
+}
+
 aim_wfn *aim_corpus_build_wfn(
     aim_ctx *ctx,
     int32_t index,
@@ -379,6 +396,14 @@ aim_wfn *aim_corpus_build_wfn(
     if (strcmp(spec.slug, "Li2") == 0) {
         return aim_corpus_build_li2(ctx, spec.nuclear_charges, spec.coordinates_bohr,
                                     electric_field_opt, scf_energy_out);
+    }
+    if (aim_corpus_wants_symmetric_state(spec.slug)) {
+        aim_wfn *symmetric = aim_wfn_from_geometry_target_field(
+            ctx, spec.n_atoms, spec.nuclear_charges, spec.coordinates_bohr,
+            spec.net_charge, spec.multiplicity, AIM_SCF_TARGET_FULL_GROUP, electric_field_opt, scf_energy_out);
+        if (symmetric || aim_sym_mode(ctx) == AIM_SYM_MODE_AUTO) return symmetric;
+        /* the full-group state is certified under the group of the integrals; with the symmetry off (sym.mode=off or report,
+         * --c1) there is none, and the lowest state is built, with its flag */
     }
     return aim_wfn_from_geometry_field(
         ctx, spec.n_atoms, spec.nuclear_charges, spec.coordinates_bohr,

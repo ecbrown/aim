@@ -302,15 +302,83 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      occupation patterns remain outside that entry point. The established legacy multistart can supply an additional
      initializer when the analytic starts do not give two eligible states or a split shell requires an explicit symmetric
      comparison. That initializer is never returned as a final determinant: its analytic Newton result is ranked with the
-     other eligible stationary states, with the same honest stability reporting. A split-shell state is eligible only after
-     the existing symmetric Aufbau comparison identifies its branch. If the split-shell branch cannot be resolved or
-     certified, `aim_wfn_from_geometry` refuses instead of returning an unverified state; setting `sym.mode=off` requests a C1
-     calculation and can return the lower broken-symmetry state without the automatic symmetry-breaking flag. This
-     deterministic selection policy does not establish
-     a global minimum over every orbital solution or spin. Automatic
+     other eligible stationary states, with the same honest stability reporting. A split-shell state is eligible only after the
+     symmetric comparison of its own shell: the shell completed and the shell emptied, each converged with whole degenerate
+     levels, which depends on the shell and the Hamiltonian and not on the broken state, so that every member of a continuous
+     orbit of broken states (below) is compared alike, and every candidate with a split shell has the comparison of its own shell (the
+     restart from the legacy orbitals, or the other Newton start, can find a shell of its own). A run counts as a symmetric
+     configuration only when its density is invariant under the whole group of the integrals (tested on the density itself, as the
+     SCF tests it before it analyses a split: a density can break the group by mixing levels without splitting a degenerate one) and
+     leaves no shell split, and the shell is occupied or empty as the run asked (the weight of the level in the occupied space above
+     or below half of its members); otherwise the attempt is discarded. The comparison of a shell is identified by the shell (its
+     core-Hamiltonian level and its number of members) and by nothing else: a candidate that is the same state in another member of
+     the orbit has the same shell, and a candidate of another shell is compared on its own account. A state is certified when at least one symmetric configuration of the shell
+     converged (a comparison in which none did establishes nothing and is unresolved) and either none of them is an aufbau state or the
+     energy of the state is not above the lowest symmetric aufbau one, and it is then returned with the words "symmetry-broken
+     solution: ... the symmetric configurations are not lower ...: genuine broken symmetry; the symmetric multiconfigurational
+     state is available through GASSCF". If the split-shell branch cannot be resolved or certified, `aim_wfn_from_geometry`
+     refuses instead of returning an unverified state, and the refusal names its reason (the broken symmetry that cannot be
+     certified, its energy and number of split shells, and whether its shell was not compared, a symmetric configuration is lower,
+     or its configurations could not be compared) and the same GASSCF route. A symmetric aufbau configuration that the comparison
+     finds below the lowest state is returned when it is the legacy state's (the comparison made for the first split state), and is
+     not refined when it belongs to the shell of a later candidate: that candidate is then not returned and the state is refused by
+     the reason "a symmetric configuration of its shell is lower". Setting `sym.mode=off` requests a C1 calculation and
+     can return the lower broken-symmetry state without the automatic symmetry-breaking flag. This deterministic selection
+     policy does not establish a global minimum over every orbital solution or spin. Automatic
      symmetry still selects the largest group that leaves each current density invariant. A triplet O$_2$ or a hole in a
      degenerate open-shell set (ROHF) keeps integer occupations: its density is invariant only under the subgroup that
      preserves its occupied component.
+     **The start of the solver, and a saddle of the orbital energy (1.1.0).** The solver reads a start as a packed
+     $[n_{\mathrm{AO}}\times n_{\mathrm{start}}]$ matrix (leading dimension $n_{\mathrm{start}}$) and writes its orbitals with the
+     leading dimension $n_{\mathrm{AO}}$; a caller that restarts from an orbital output repacks its first $n_{\mathrm{start}}$
+     columns (`aim_scf_pack_start`). The restart of the LOWEST route from the legacy orbitals and its effective-Fock start did not
+     (the second only when the overlap dropped vectors), and read a scrambled determinant (the electronic energy of HF, +14 Ha,
+     at the start): for a symmetry-broken closed shell that was another member of its orbit of equal states, which never
+     matched the legacy state, so that HF, OH$^-$, HNC and HCO$^+$ in the compact basis were refused (the unclassified
+     stability in the refusal, `H0/+nan`, was not its reason: an unclassified state is eligible and is never reported as stable).
+     The exact dense inertia of the orbital Hessian classifies a stationary state up to 64 rotations; beyond that, up to 400
+     rotations and 120 AOs (each step is a Fock build), a deterministic Lanczos search of the Hessian in the whitened coordinates of the Newton solver looks for one
+     negative direction. A direction is a certificate when its curvature, the Rayleigh quotient of the Ritz vector with the
+     Hessian itself (one more exact Hessian-vector product, an upper bound of the lowest eigenvalue), is below $-10^{-8}$ of the
+     largest squared scale of the whitened coordinates (the orbital-gap curvature of the preconditioner); the search never certifies a minimum, and a state in which it finds nothing stays unclassified.
+     A stationary state with a certified negative mode is a saddle and is not returned: the energy-lowering escape of the solver
+     follows the mode to the lower stationary state. A symmetric state is returned only when it is asked for by name:
+     `AIM_SCF_TARGET_FULL_GROUP` (for the compact basis the internal `aim_wfn_from_geometry_target_field`) returns the stationary
+     determinant of the certified group, flagged as "the symmetric stationary state that was asked for, not the lowest state",
+     with the count of its certified negative modes when it is a saddle ("a saddle of the energy with 2 certified negative
+     orbital-Hessian modes") and the energy of the ordinary reference, which has followed the escape; it is never reported as the
+     lowest state. In the compact basis the lowest RHF state of a linear molecule is often a symmetry-broken minimum, 8 to 220 mEh
+     below a cylindrical state that is a saddle with two degenerate negative modes of $\Delta$ symmetry (Section 5, item 3 gives
+     the table), and a proved-broken single determinant is not the state of the molecule. 1.1.0 returns it, flagged, with the route named in
+     the flag and in the refusal; from 1.1.1 (not in this release) the symmetric multiconfigurational state, a GASSCF with the
+     near-degenerate space active (`aim_wfn_run_gasscf_ensemble`), is to replace it. The
+     fixtures of 1.1.0 that partition a density or take a response on the symmetric density (the corpus entries named in
+     `aim_corpus_build_wfn`) ask for the symmetric state by name; HF, OH$^-$ and HCO$^+$, whose tests describe the broken state, and
+     the CO of `examples/example_keith_bader_revisited.c` (the minimum, with PySCF references of the stability-followed state) take
+     the lowest.
+     **The orientation of a state that breaks the axial group.** A linear molecule has the continuous axial group, and a state
+     that breaks it (the lowest RHF state of HF, CO, HCO$^+$, N$_2$ in the compact basis, and the triplet O$_2$ of
+     `c_scf_sym_openshell`) is one of a continuous orbit of states of equal energy, the rotations about the axis, which is a null
+     mode of the orbital Hessian: where an SCF stops on the orbit is decided by its start and by rounding, so that the runs of one
+     molecule (translated, with and without symmetry) returned different density matrices of the same state (N$_2$: 0.40, O$_2$:
+     0.10) and different shieldings (HF $\sigma_{\mathrm F}$ in `examples/example_keith_bader_revisited.c`: 1.6e-5 ppm). Such a state
+     is returned polished to a thousandth of the declared convergence and in a canonical orientation that depends on the state
+     alone: of the rotations about the axis (the action of a rotation on the AO coefficients is `aim_sym_axial_ao_matrix`, which
+     is verified to conserve $S$ and $H$ to $10^{-8}$) the one for which the occupied space has the largest overlap with a fixed
+     reference vector of the AO basis, $f(\varphi)=\sum_i n_i\,(\mathbf r\cdot T(\varphi)\mathbf c_i)^2$, a trigonometric polynomial
+     whose exact interpolant from 64 angles is maximized by Newton. A state that is invariant (the range of $f$ below $10^{-9}$ of
+     its size), a molecule that is not linear to rounding, a field across the axis, a basis of angular momentum above 15 ($T(\varphi)$ has the harmonics up to
+     $l_{\max}$, every atom being on the axis, and $f$ is quadratic in it, so that $f$ has those up to $2\,l_{\max}$, and 64 samples
+     resolve 31) and a basis that the AO action does not close on are left as
+     they are (`aim_scf_sym_report.axial_orbit`, `axial_oriented`, `axial_polished`, `axial_variation`, `axial_angle`). The polish and the
+     rotation are transactions: the polished state replaces the state only when it is the same root (stationary, aufbau, the energy
+     within $10^{-10}$ Ha and the occupied space of `aim_scf_lowest_root_match`), and the rotated state is verified to be finite, orthonormal
+     in the metric $S$ and a stationary state of the same energy and root (the solver is asked to converge from it) before it is returned;
+     the two exploratory solves report into a copy, so that they change nothing in the report of the state. The maximum of $f$ is the
+     highest of the refined local maxima of the sampled interpolant, and states of equal maxima that are different densities have
+     no canonical choice (the first angle of the turn is taken), which is a limit of the canonical orientation, not a proof of it. Measured: the AO densities of N$_2$ with and
+     without symmetry agree to $2\times10^{-12}$ (they differed by 0.40), HF translated by $(7,-5,10)$ bohr to $3\times10^{-13}$,
+     and its $\sigma_{\mathrm F}$ to $2\times10^{-10}$ ppm.
      **Explicit native scalar UHF refinement** (`aim_wfn_run_uhf`). The caller supplies integer alpha and beta electron counts,
      $N_\alpha$ and $N_\beta$, which must sum to the seed's electron count and map to its supported integer determinant
      occupations. The solver builds separate S-orthonormal spatial-orbital frames for the two spin sectors. Its spin
@@ -1254,7 +1322,21 @@ $$
      1. **Periodicity Detection (`d ∈ {0, 1, 2, 3}`):** Zero-length lattice vectors are non-periodic. For a cell with atomic coordinates, a vector longer than 18 bohr is also treated as non-periodic when its length minus the atom-coordinate span along that vector exceeds 12 bohr. The remaining active directions define the k-grid dimensionality.
      2. **Point-Group-Preserving Γ-Centered Mesh:** Periodic axes use `N_j = max(1, ceil(R_k |b_j|/(2π)))` with `R_k = 30 bohr` for the insulating mesh; non-orthogonal cells round even counts up to odd Γ-centered values. This selects a mesh; it does not establish that the supplied density has a symmetry.
      3. **BCC Li Metallic Refinement:** The BCC Li built-in model probes the 30-bohr mesh and refines to `R_k = 50 bohr` when its band gap is at or below 0.02 Ha, with Fermi–Dirac smearing at `k_B T = 0.01 Ha`. The rock-salt LiH built-in model uses the 30-bohr mesh.
-     4. **Molecular Auto Mode (`d = 0`):** `aim_wfn_from_geometry` accepts nuclear charges, coordinates, net charge, and multiplicity, uses a built-in compact spherical-harmonic Gaussian basis recipe, and runs native McMurchie–Davidson RHF/ROHF. With neutral charge and zero multiplicity, it uses the parity-based default (singlet for an even electron count, doublet for an odd count); it does not compare other spin states or basis sets. It returns `NULL` if no SCF attempt converges, and it does not guarantee the global electronic minimum. **The built-in basis is a code-test basis.** Use the result to partition a density and to exercise the code, not for energies, states or response properties, and use a host-computed wavefunction (a WFX or an AIM-H5 file from a quantum-chemistry program) for chemistry. Its integrals are exact (overlap, kinetic, nuclear attraction and the whole ERI tensor of HF in it agree with PySCF to 1e-13, and the SCF energy to 4e-14), but for Z = 3 to 10 (`src/aim_wfx_write.c`; the recipe of 0.0.1) it has one tight 1s contraction and two valence p exponents of 1.15 and 0.26 times $z_\mathrm{eff}^2$ (for F 11.05 and 2.50), about 2.5 times too tight for the 2p lone pairs, and a poor 1s core. The lowest RHF state in it is then not the chemical one: HF and OH$^-$ come out as $\sigma^8\pi^2$ determinants 0.79 and 1.09 Ha below the closed-shell $1\pi^4$ state, HCO$^+$ breaks its cylindrical symmetry as well (19 mEh), where in STO-3G, 6-31G, 6-31G* and cc-pVDZ the closed shell is the ground state, by 1.1 to 1.35 Ha for HF. Total energies are about 5 Ha above 6-31G* (HF: $-94.8152$ against $-100.0010$ Ha), and the negative magnetic rotation curvatures that `examples/example_keith_bader_revisited.c` prints in Part II for HF and CO belong to these states, not to the molecules.
+     4. **Molecular Auto Mode (`d = 0`):** `aim_wfn_from_geometry` accepts nuclear charges, coordinates, net charge, and multiplicity, uses a built-in compact spherical-harmonic Gaussian basis recipe, and runs native McMurchie–Davidson RHF/ROHF. With neutral charge and zero multiplicity, it uses the parity-based default (singlet for an even electron count, doublet for an odd count); it does not compare other spin states or basis sets. It returns `NULL` if no SCF attempt converges, and it does not guarantee the global electronic minimum. **The built-in basis is a code-test basis.** Use the result to partition a density and to exercise the code, not for energies, states or response properties, and use a host-computed wavefunction (a WFX or an AIM-H5 file from a quantum-chemistry program) for chemistry. Its integrals are exact (overlap, kinetic, nuclear attraction and the whole ERI tensor of HF in it agree with PySCF to 1e-13, and the SCF energy to 4e-14), but for Z = 3 to 10 (`src/aim_wfx_write.c`; the recipe of 0.0.1) it has one tight 1s contraction and two valence p exponents of 1.15 and 0.26 times $z_\mathrm{eff}^2$ (for F 11.05 and 2.50), about 2.5 times too tight for the 2p lone pairs, and a poor 1s core. The lowest RHF state in it is then not the chemical one: HF and OH$^-$ come out as $\sigma^8\pi^2$ determinants 0.79 and 1.09 Ha below the closed-shell $1\pi^4$ state, HCO$^+$ breaks its cylindrical symmetry as well (19 mEh), where in STO-3G, 6-31G, 6-31G* and cc-pVDZ the closed shell is the ground state, by 1.1 to 1.35 Ha for HF. Total energies are about 5 Ha above 6-31G* (HF: $-94.8152$ against $-100.0010$ Ha), and the negative magnetic rotation curvatures that `examples/example_keith_bader_revisited.c` prints in Part II for HF and CO belong to these states, not to the molecules. The cylindrical RHF state of a linear molecule is a saddle of the orbital energy in that basis, with a symmetry-broken minimum below it
+     (two degenerate negative modes of $\Delta$ symmetry, $-0.353$ Ha for CO and $-0.348$ Ha for HCO$^+$), or the lowest state breaks the
+     symmetry by itself, for fourteen of the 36 entries of the corpus. PySCF 2.15.1 (`stability.rhf_internal` followed to the minimum, two
+     rounds for LiF and C$_2$H$_2$, one for the others) and the native SCF of aim agree on every energy to $10^{-9}$ Ha. Below the
+     cylindrical state, in mEh: N$_2$ (2.07 bohr) 14.6, CO 19.1, CO$_2$ 116.5, OCS 56.7, N$_2$O 73.3, HCN 70.6, C$_2$H$_2$ 8.6,
+     H$_2$CO 18.0, CN$^-$ 12.5, HCO$^+$ 19.1 and LiF 221.6. HF (793.5), OH$^-$ (1090) and HNC (260.4) have a broken determinant as their
+     lowest state and as the state that the default start of PySCF reaches, and the symmetric state of the first two is the saddle
+     above them. The others are stable (H$_2$, LiH, HCl, BeH$_2$, BH$_3$, CH$_4$, NH$_3$, H$_2$O, CS$_2$, C$_2$H$_4$, C$_2$H$_6$, propane,
+     butane, benzene, NaCl, F$_2$, NH$_4^+$ and H$_3$O$^+$; Li$_2$ and Na$_2$ have their own basis). `aim_wfn_from_geometry` returns the
+     lowest state with its flag (Section 2, the native RHF/ROHF paragraph, and Section 9, item 17); the
+     1.1.0 fixtures that partition a density or take a response on the symmetric density (`aim_corpus_build_wfn`: N$_2$, CO$_2$, N$_2$O,
+     HCN, HNC, C$_2$H$_2$, H$_2$CO, CN$^-$ and LiF) ask for the full-group state by name, flagged as the symmetric stationary state
+     that was asked for, a saddle with its count of certified negative modes, and not the lowest; OCS cannot (its full-group target
+     is refused in this basis) and takes the lowest. From 1.1.1 a proved-broken single determinant is replaced by the GASSCF route
+     with the near-degenerate space active (`aim_wfn_run_gasscf_ensemble`).
      5. **Named and Explicit Gaussian Geometry Bases:** `aim_wfn_from_geometry_basis[_field]` runs the same analytic RHF/ROHF core in one of the retained contracted Gaussian catalogs (`sto-3g`, `cc-pvdz`, `aug-cc-pvdz`, `6-31g**`, `epr-ii`, `epr-iii`; an element is supported only where that catalog has an entry). `aim_wfn_from_geometry_shells_field` accepts explicit contracted shells when shells with angular momentum $l \ge 2$ share the spherical/Cartesian convention and all shells share the primitive-normalization convention. The normalized Cartesian and spherical s and p components have identical polynomial expansions and component ordering, so equivalent low-angular-momentum labels may differ. The geometry, response recontraction and GASSCF reconstruction paths choose the actual constructor form from the higher-angular-momentum shells while retaining every original archival label and contraction group. Mixed Cartesian and spherical forms for $l \ge 2$ remain outside this common-convention constructor. The `_target[_field]` variants select the ordinary LOWEST-Aufbau policy or request a stationary determinant with separately certified full-group alpha and beta densities. `FULL_GROUP` returns no result if that state cannot be initialized, converged or certified; it never falls back to a lower symmetry-broken state. Each returned wavefunction retains the exact shell centers, angular momenta, exponents, contraction coefficients, normalization flags and grouping needed to reconstruct that basis; no transformed integrals are stored or reused. These entry points do not change the compact-basis behavior of `aim_wfn_from_geometry`. They return `NULL` when the basis, state or SCF is unsupported or fails to converge, and they do not establish a global minimum over spin or orbital solutions. `aim scf <mol.xyz> --basis NAME --wfx out.wfx` writes the native determinant and exact contracted-shell archive without starting AIM basin integration; `--state-target full-group` selects the strict target. A minimal basis such as STO-3G remains a code control; use a polarized or correlation-consistent basis such as cc-pVDZ for molecular chemistry, and state the basis with every reported value.
      6. **Built-In Crystal Model from Geometry:** `aim_crystal_model_from_geometry` chooses the BCC Li model when `n_atoms = 1` and the rock-salt LiH model otherwise. It derives the model's cubic lattice constant from the supplied cell volume (`a = cbrt(2V)` for BCC Li, `a = cbrt(4V)` for rock-salt LiH) and requests that model constructor's automatic k mesh. Atomic identities and positions are ignored, as is cell shape beyond its volume. These are built-in test-model densities, not calculations on arbitrary crystals or predictions for lithium or lithium hydride. Zero-volume cells and model constants too small for complete lattice sums are refused without a default replacement; large rock-salt LiH cells also have known basin-population and torus-topology errors.
 4. **Universal Certified Symmetry Projection Policy (`src/aim_sym.c`, `AIM_SYM_MAXIMAL` Default):**
@@ -1763,3 +1845,32 @@ Each trial adds the zero roots' analytic coupled-perturbed response from the exa
 The public analytic operator response accepts Hermitian time-reversal-even $dh$ and antisymmetrized $dg$ in the fixed native positive-energy span. It checks both tensors against every certified finite double-group element. An invariant derivative uses the commutant tangent, while a spatial-symmetry-breaking derivative uses the full Kramers-compatible tangent. The response report distinguishes the two. The ground-state symmetry certificate remains in force. The solver refuses time-reversal-odd perturbations, singular tangent modes and unresolved zero-root mixing. Basis, metric, positive-projector and nuclear-geometry derivatives lie outside this fixed-span response. Spin remains unresolved until an operator and result path certifies commutation with $S^2$ and evaluates the spin sector.
 
 16. **Kohn-Sham states: a labelled model with a located semilocal energy (1.1.0):** the basin energies of a Kohn-Sham state (Section 4.11.14) are those of a model, tier `AIM_XC_KS_DFT`, reported as `pair_density=model`, never as an exact pair-density result and never as Hartree-Fock. The semilocal exchange-correlation energy has no pointwise density that the theory fixes (adding the divergence of a vector field changes the energy that a basin holds, not their sum); aim locates it where the host's functional puts it, the integrand $\sum_k c_k\rho\,\varepsilon_k$ that the host's own quadrature sums, and states that choice with every result. The comparison of that term with the host's is a comparison of two quadratures, with the limit of 4.11.14 and not the $10^{-6}$ hartree of the analytic terms. What is not partitioned is refused by name and never replaced by a neighbour: range-separated exchange, a leaf functional outside the table, a noncollinear, spinor or multicomponent (NEO) state, a one-electron operator that is not the nonrelativistic one, a state with no record (it keeps `declared_by_host`), and the comparison route `topological_component_sum`. The exact-exchange coefficient scales the exchange modes of the determinant; no other change of a Hartree-Fock path is made, and `c_bie_partition_water` and the Hartree-Fock exports of this release are bitwise those of 1.0.0.
+17. **The lowest RHF state of the compact basis, symmetric states by name, and the orientation of broken states (1.1.0):**
+    the native `aim_wfn_from_geometry` returns the lowest stationary aufbau state that its starts reach, never a stationary state
+    with a certified negative orbital-Hessian mode (Section 2, the native RHF/ROHF paragraph), certified and flagged where the
+    state breaks the symmetry, and in one orientation (`aim_scf_sym_report.axial_*`). Four fixtures changed their expectation, each
+    for the physical reason above and none by a tolerance. (a) `examples/example_keith_bader_revisited.c`: the CO of Parts I and II
+    is the symmetry-broken minimum (E $=-105.772603696$ Ha, not the saddle $-105.753519806$): its references, $\chi_{\mathrm{iso}}$,
+    $\chi_{zz}$ and the two shieldings, are PySCF's on the stability-followed state (`ref[3]` and its comment give the
+    provenance and the spread over the orbit), $\alpha_{zz}$ of Part I is 4.14120 (the saddle: 4.4548; PySCF at $\pm0.002$ au
+    4.14121). (b) `c_keith_bader_oviedo_corpus` and Part III of the example: the entries named in Section 5, Molecular Auto Mode,
+    take the full-group state by name; the expectations of the test are unchanged, including the refusal of the response of HF,
+    OH$^-$ and HCO$^+$. (c) `c_scf_state` (`small`): the clean cylindrical case N$_2$ (2.074 bohr, whose lowest state breaks the axial
+    group: -102.141132374 Ha against the saddle -102.125155507) is HCl, and N$_2$ is a case of `broken` (`axial_case`) with CO and
+    HCO$^+$. (d) `c_scf_sym_linear` and `c_scf_sym_openshell`: unchanged, their cause was the orientation (the AO densities of N$_2$
+    and of the triplet O$_2$ with and without symmetry were one state rotated about the axis, 0.40 and 0.10 apart, and are now
+    $10^{-12}$ and $10^{-13}$). (e) `c_keith_bader_oviedo_corpus`: "HCN more stable than HNC" is not asserted: in the compact basis HNC
+    lies below HCN, by 45 mEh for the symmetric states the fixtures take (HCN $-87.829896$, HNC $-87.875070$ Ha) and by 235 mEh for
+    the symmetry-broken minima ($-87.900451$, $-88.135436$ Ha), the opposite of every basis of chemistry; the test asks for two distinct
+    states with a distinct nitrogen basin charge. The library of the 1.0.0 release commit, with the corpus builder, refuses HCN, HNC,
+    C$_2$H$_2$ and LiF in this basis (its restart, the start layout above) and builds CN$^-$. New: `c_scf_broken_lowest` (public API, both forms),
+    `c_scf_state_symmetric`, `c_scf_state_layout`.
+    Known limits: the negative-mode search stops at 400 rotations and 120 AOs (larger states remain unclassified, as before); the full-group
+    target of OCS is refused in the compact basis (status 2); a shell is compared only for a closed shell, and its symmetric
+    configurations count only when their density is invariant under the whole group and leaves no shell split, and the shell is
+    occupied or empty as asked; a symmetric
+    aufbau configuration that is found below the lowest state is refined only for the first split state (the legacy state, the
+    core-Hamiltonian or the effective-Fock start), and for the shell of a later candidate it makes that candidate ineligible and,
+    when no other is, the state is refused; the orientation is that of a linear molecule (a finite group has discrete orbits, which
+    are not canonicalized) and is not unique where two maxima of the orientation functional are equal for different densities. These
+    paths are read and reviewed, not exercised by a test: no fixture of the compact basis reaches them.

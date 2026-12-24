@@ -1820,19 +1820,169 @@ static int32_t aim_scf_hvp_callback(void *user, int32_t n, const double *v, doub
     return rc;
 }
 
+/* A stationary point of the energy is a saddle when any direction has negative curvature, and one such direction is a proof: no
+ * eigenvalue has to be converged for it. Beyond the dense limit below the Lanczos process on the preconditioned operator
+ * A = S^-1 H S^-1 (S = diag(coordinate_scale), the whitened coordinates of the Newton solver, in which the spectrum of the
+ * Hessian is compact) searches for one. Its Ritz vector x is mapped back to the rotation coordinates, p = S^-1 x, and the
+ * curvature that is certified is the Rayleigh quotient of p with the Hessian H itself, recomputed with one more exact
+ * Hessian-vector product, below -1e-8 of the largest squared scale of the whitened coordinates (the orbital-gap curvature of the
+ * preconditioner, floored at 0.05; the dense classification measures against its largest eigenvalue). The
+ * Rayleigh quotient is an upper bound of the lowest eigenvalue, so a negative one certifies a negative mode whatever the
+ * convergence of the process. No negative direction in the budget leaves the state unclassified, never stable: the process is
+ * not a minimum certificate. The start vector is a fixed sequence, the process is deterministic, and the vectors are kept
+ * orthonormal (two passes of Gram-Schmidt), the Ritz pair is the lowest of the explicit projection Q^T A Q. */
+#define AIM_SCF_DENSE_STABILITY_MAX      64
+#define AIM_SCF_LANCZOS_MAX_ROTATIONS    400
+#define AIM_SCF_LANCZOS_MAX_AO           120   /* each step is a Fock build: the cost of the search is bounded by the size of the basis as well */
+#define AIM_SCF_LANCZOS_MAX_STEPS        40
+#define AIM_SCF_LANCZOS_MIN_STEPS        10
+
+static int32_t aim_scf_hessian_negative_mode(
+    aim_ctx *ctx, const aim_ints *ints, int32_t nao, int32_t m, int32_t n_closed, int32_t n_open,
+    const double *C, const double *Fa_mo, const double *Fb_mo, const int32_t *pair_p, const int32_t *pair_q,
+    int32_t nrot, const double *coordinate_scale,
+    int32_t *status_out, double *minimum_out, double *negative_vector_out)
+{
+    *status_out = AIM_SCF_STABILITY_UNCLASSIFIED;
+    *minimum_out = NAN;
+    if (!coordinate_scale || nrot < 1 || nrot > AIM_SCF_LANCZOS_MAX_ROTATIONS || nao > AIM_SCF_LANCZOS_MAX_AO) return AIM_OK;
+    const size_t n = (size_t)nrot;
+    const int32_t kmax = (nrot < AIM_SCF_LANCZOS_MAX_STEPS) ? nrot : AIM_SCF_LANCZOS_MAX_STEPS;
+    double hscale = 1.0;
+    for (int32_t k = 0; k < nrot; ++k) {
+        if (!(coordinate_scale[k] > 0.0) || !isfinite(coordinate_scale[k])) return AIM_OK;
+        hscale = fmax(hscale, coordinate_scale[k] * coordinate_scale[k]);
+    }
+    const double tolerance = 1e-8 * hscale;
+    double *Q = (double *)calloc((size_t)(kmax + 1) * n, sizeof(double));
+    double *w = (double *)calloc(n, sizeof(double));
+    double *phys = (double *)calloc(n, sizeof(double));
+    double *prod = (double *)calloc(n, sizeof(double));
+    double *T = (double *)calloc((size_t)kmax * (size_t)kmax, sizeof(double));
+    double *Tw = (double *)calloc((size_t)kmax * (size_t)kmax, sizeof(double));
+    double *Ty = (double *)calloc((size_t)kmax * (size_t)kmax, sizeof(double));
+    double *theta = (double *)calloc((size_t)kmax, sizeof(double));
+    if (!Q || !w || !phys || !prod || !T || !Tw || !Ty || !theta) {
+        free(Q); free(w); free(phys); free(prod); free(T); free(Tw); free(Ty); free(theta);
+        return AIM_ERR_NOMEM;
+    }
+    int32_t rc = AIM_OK;
+    /* The start vector: the rotations of the smallest diagonal curvature, the pairs of the smallest orbital-energy gap, where the
+     * instabilities of a closed shell live (the unit vectors of Davidson's start), and a tenth of a fixed generic sequence, so
+     * that no symmetry block of the Hessian is missed by the start. */
+    {
+        const int32_t n_low = (nrot < 24) ? nrot : 24;
+        for (int32_t t = 0; t < n_low; ++t) {
+            int32_t pick = -1;
+            for (int32_t k = 0; k < nrot; ++k) {
+                if (Q[k] >= 1.0) continue;   /* already taken */
+                if (pick < 0 || coordinate_scale[k] < coordinate_scale[pick]) pick = k;
+            }
+            if (pick >= 0) Q[pick] = 1.0;
+        }
+    }
+    double norm = 0.0;
+    for (int32_t k = 0; k < nrot; ++k) {
+        Q[k] += 0.1 * (sin(0.731 * (double)(k + 1)) + 0.5 * cos(0.417 * (double)(k + 1)));
+        norm += Q[k] * Q[k];
+    }
+    norm = sqrt(norm);
+    for (int32_t k = 0; k < nrot; ++k) Q[k] /= norm;
+    int32_t dim = 0;    /* the dimension of the Krylov space of the last Ritz decomposition */
+    double lowest_prev = 0.0, lowest_prev2 = 0.0;
+    for (int32_t j = 0; j < kmax && rc == AIM_OK; ++j) {
+        const double *qj = Q + (size_t)j * n;
+        for (int32_t k = 0; k < nrot; ++k) phys[k] = qj[k] / coordinate_scale[k];
+        rc = aim_scf_hessian_apply(ctx, ints, nao, m, n_closed, n_open, C, Fa_mo, Fb_mo,
+                                   pair_p, pair_q, nrot, phys, prod);
+        if (rc != AIM_OK) break;
+        for (int32_t k = 0; k < nrot; ++k) w[k] = prod[k] / coordinate_scale[k];   /* w = A q_j */
+        /* column j of the explicit projection Q^T A Q (the upper triangle; A is symmetric), and its Ritz decomposition */
+        for (int32_t i = 0; i <= j; ++i) {
+            double dot = 0.0;
+            for (int32_t k = 0; k < nrot; ++k) dot += Q[(size_t)i * n + (size_t)k] * w[k];
+            T[(size_t)i * (size_t)kmax + (size_t)j] = dot;
+        }
+        dim = j + 1;
+        for (int32_t i = 0; i < dim; ++i)
+            for (int32_t l = 0; l < dim; ++l)
+                Tw[(size_t)i * (size_t)dim + (size_t)l] = (i <= l) ? T[(size_t)i * (size_t)kmax + (size_t)l]
+                                                                   : T[(size_t)l * (size_t)kmax + (size_t)i];
+        rc = aim_dsyev(dim, Tw, theta, Ty);
+        if (rc != AIM_OK) break;
+        /* a Ritz value far below zero ends the search; so does a lowest Ritz value that is not negative and has not moved in
+         * its last two steps after AIM_SCF_LANCZOS_MIN_STEPS (the cost of the search on a stable state: it is not a proof, and
+         * the state stays unclassified); otherwise the budget is spent (or the space is invariant) */
+        const double move1 = (j >= 1) ? fabs(theta[0] - lowest_prev) : INFINITY;
+        const double move2 = (j >= 2) ? fabs(lowest_prev - lowest_prev2) : INFINITY;
+        lowest_prev2 = lowest_prev;
+        lowest_prev = theta[0];
+        if (theta[0] < -1e-3 || j + 1 == kmax) break;
+        if (j + 1 >= AIM_SCF_LANCZOS_MIN_STEPS && theta[0] >= 0.0 && move1 <= 1e-6 * fmax(1.0, fabs(theta[0])) &&
+            move2 <= 1e-6 * fmax(1.0, fabs(theta[0]))) break;
+        /* the next vector: A q_j orthogonalized against all the previous ones, twice */
+        for (int pass = 0; pass < 2; ++pass)
+            for (int32_t i = 0; i <= j; ++i) {
+                double dot = 0.0;
+                for (int32_t k = 0; k < nrot; ++k) dot += Q[(size_t)i * n + (size_t)k] * w[k];
+                for (int32_t k = 0; k < nrot; ++k) w[k] -= dot * Q[(size_t)i * n + (size_t)k];
+            }
+        double beta = 0.0;
+        for (int32_t k = 0; k < nrot; ++k) beta += w[k] * w[k];
+        beta = sqrt(beta);
+        if (!(beta > 1e-12) || !isfinite(beta)) break; /* an invariant subspace: the Ritz values are eigenvalues */
+        for (int32_t k = 0; k < nrot; ++k) Q[(size_t)(j + 1) * n + (size_t)k] = w[k] / beta;
+    }
+    if (rc == AIM_OK && dim > 0 && theta[0] < 0.0) {
+        /* the Ritz vector of the lowest Ritz value, in the rotation coordinates, and its curvature against H itself */
+        double pnorm = 0.0;
+        for (int32_t k = 0; k < nrot; ++k) {
+            double x = 0.0;
+            for (int32_t i = 0; i < dim; ++i) x += Ty[(size_t)i * (size_t)dim] * Q[(size_t)i * n + (size_t)k];
+            phys[k] = x / coordinate_scale[k];
+            pnorm += phys[k] * phys[k];
+        }
+        pnorm = sqrt(pnorm);
+        if (pnorm > 0.0 && isfinite(pnorm)) {
+            for (int32_t k = 0; k < nrot; ++k) phys[k] /= pnorm;
+            rc = aim_scf_hessian_apply(ctx, ints, nao, m, n_closed, n_open, C, Fa_mo, Fb_mo,
+                                       pair_p, pair_q, nrot, phys, prod);
+            if (rc == AIM_OK) {
+                double rayleigh = 0.0;
+                for (int32_t k = 0; k < nrot; ++k) rayleigh += phys[k] * prod[k];
+                if (isfinite(rayleigh) && rayleigh < -tolerance) {
+                    *status_out = AIM_SCF_STABILITY_UNSTABLE;
+                    *minimum_out = rayleigh;
+                    if (negative_vector_out) memcpy(negative_vector_out, phys, n * sizeof(double));
+                }
+            }
+        }
+    }
+    free(Q); free(w); free(phys); free(prod); free(T); free(Tw); free(Ty); free(theta);
+    return rc;
+}
+
 /* Exact dense inertia is inexpensive for small tangent spaces and gives incoming stationary
- * seeds a real minimum/saddle classification. Larger spaces remain explicitly unclassified. */
+ * seeds a real minimum/saddle classification. Larger spaces (up to AIM_SCF_LANCZOS_MAX_ROTATIONS, when the caller
+ * passes the coordinate scale of its whitened coordinates) are searched for a negative mode by
+ * aim_scf_hessian_negative_mode, which certifies an instability and never a minimum; the rest remain explicitly unclassified. */
 static int32_t aim_scf_hessian_stability(
     aim_ctx *ctx, const aim_ints *ints, int32_t nao, int32_t m, int32_t n_closed, int32_t n_open,
     const double *C, const double *Fa_mo, const double *Fb_mo, const int32_t *pair_p, const int32_t *pair_q,
-    int32_t nrot, int32_t *status_out, double *minimum_out, double *symmetry_error_out,
-    double *negative_vector_out)
+    int32_t nrot, const double *coordinate_scale, int32_t dense_limit, int32_t *status_out, double *minimum_out,
+    double *symmetry_error_out, double *negative_vector_out, int32_t *n_negative_out)
 {
     if (!status_out || !minimum_out || !symmetry_error_out || nrot < 1) return AIM_ERR_ARG;
     *status_out = AIM_SCF_STABILITY_UNCLASSIFIED;
     *minimum_out = NAN;
     *symmetry_error_out = NAN;
-    if (nrot > 64) return AIM_OK;
+    if (n_negative_out) *n_negative_out = 0;
+    if (nrot > dense_limit) {
+        const int32_t rc_search = aim_scf_hessian_negative_mode(ctx, ints, nao, m, n_closed, n_open, C, Fa_mo, Fb_mo, pair_p, pair_q,
+                                                                nrot, coordinate_scale, status_out, minimum_out, negative_vector_out);
+        if (rc_search == AIM_OK && *status_out == AIM_SCF_STABILITY_UNSTABLE && n_negative_out) *n_negative_out = 1;
+        return rc_search;
+    }
     if ((size_t)nrot > SIZE_MAX / (size_t)nrot / sizeof(double)) return AIM_ERR_RANGE;
     const size_t nn = (size_t)nrot * (size_t)nrot;
     double *H = (double *)calloc(nn, sizeof(double));
@@ -1884,6 +2034,11 @@ static int32_t aim_scf_hessian_stability(
             *minimum_out = evals[0];
             if (negative_vector_out)
                 for (int32_t i = 0; i < nrot; ++i) negative_vector_out[i] = V[(size_t)i * (size_t)nrot];
+            if (n_negative_out) {
+                int32_t count = 0;
+                while (count < nrot && evals[count] < -tol) ++count;
+                *n_negative_out = count;
+            }
         }
     }
     free(H); free(V); free(evals); free(unit); free(product);
@@ -2069,6 +2224,8 @@ typedef struct aim_scf_quality {
     double  hessian_min_eigenvalue;
     int32_t constrained_stability_status;
     double  constrained_hessian_min_eigenvalue;
+    int32_t n_negative_modes; /* certified negative eigenvalues of the unrestricted orbital Hessian: the exact count of the dense
+                               * inertia, at least one when only the negative-mode search certified the instability */
     int32_t n_split;
     double  split_spread, split_energy;
     int32_t split_members, split_occupied;
@@ -2846,7 +3003,12 @@ static int32_t aim_scf_split_analysis(int32_t nao, int32_t m, const double *S, c
 /* RHF / ROHF (Roothaan effective Fock operator) with a matrix-free analytic Newton Hessian. ints may be NULL for one electron.
  * C_out[nao * nao] holds the orbitals in columns, occupied first; e_out is the electronic energy. Every trial is an
  * orthogonal Cayley rotation in the nonredundant occupation-changing tangent space. The shared trust solver sees
- * whitened Euclidean coordinates and an exact symmetric Hessian-vector product, including exponential-chart curvature. */
+ * whitened Euclidean coordinates and an exact symmetric Hessian-vector product, including exponential-chart curvature.
+ * C_initial (nullable) is the start: a PACKED row-major [nao x n_initial] matrix with the leading dimension n_initial
+ * (orbitals in columns, occupied first; n_initial is the number of occupied orbitals or the retained overlap rank). It is not
+ * the layout of C_out, whose leading dimension is nao: a caller that restarts from an earlier C_out repacks its first
+ * n_initial columns (aim_scf_pack_start), as the legacy-orbital restart of the LOWEST route does and the effective-Fock start
+ * returns. */
 static int32_t aim_scf_rohf_density_certificate(
     const aim_wfn *basis, const aim_ints_sym *sym, int axial_exact, int32_t nao, int32_t m,
     const double *S, const double *H,
@@ -3063,7 +3225,7 @@ static int aim_geometry_scf_newton(
     int whole_levels, const aim_scf_force *force, aim_scf_quality *quality,
     const double *C_initial, int32_t n_initial, aim_scf_solve_report *solve_report,
     const aim_wfn *symmetry_basis, int symmetry_axial, int preserve_seed_identity,
-    int *seed_initially_stationary_out)
+    int *seed_initially_stationary_out, double tolerance_scale)
 {
     if (seed_initially_stationary_out) *seed_initially_stationary_out = 0;
     if (solve_report) {
@@ -3077,8 +3239,13 @@ static int aim_geometry_scf_newton(
     }
     if (!S || !H || !C_out || !e_out || nao < 1 || n_closed < 0 || n_open < 0 ||
         (C_initial && n_initial < n_closed + n_open) || (!C_initial && n_initial != 0) ||
-        !(initial_radius > 0.0) || !isfinite(initial_radius) || max_iter < 1) return 0;
+        !(initial_radius > 0.0) || !isfinite(initial_radius) || max_iter < 1 ||
+        !(tolerance_scale > 0.0) || !(tolerance_scale <= 1.0)) return 0;
     aim_error_detail_clear();
+    /* The stopping criteria are those of the declared convergence (AIM_NATIVE_SCF_GRADIENT_TOL, AIM_NATIVE_SCF_DENSITY_TOL); a
+     * polish of a state whose orientation about an axis is then fixed asks for a fraction of them. */
+    const double gradient_tol = AIM_NATIVE_SCF_GRADIENT_TOL * tolerance_scale;
+    const double density_tol = AIM_NATIVE_SCF_DENSITY_TOL * tolerance_scale;
     const int full_group_target = whole_levels == AIM_SCF_WHOLE_LEVELS_ROHF && sym &&
         aim_ints_sym_n_ops(sym) > 1 && symmetry_basis;
     if (full_group_target && rep) ++rep->rohf_target_solver_calls;
@@ -3486,13 +3653,15 @@ static int aim_geometry_scf_newton(
          * independently rounded C1 and symmetry paths remain within the declared raw-AO density
          * comparison after basis transformation. */
         double density_rotation = INFINITY;
-        if (gmax <= AIM_NATIVE_SCF_GRADIENT_TOL) {
+        if (gmax <= gradient_tol) {
             rc = aim_scf_rotation(m, n_closed, n_occ, Feff, &density_rotation);
             if (rc != AIM_OK) goto out;
         }
 
-        /* Recompute energy and S-orthogonality before declaring the current Hamiltonian stationary. */
-        if (gmax <= AIM_NATIVE_SCF_GRADIENT_TOL && density_rotation < 0.1 * AIM_NATIVE_SCF_DENSITY_TOL) {
+        /* Recompute energy and S-orthogonality before declaring the current Hamiltonian stationary. A polish (a fraction of the
+         * declared convergence) stops on the orbital gradient alone: its density criterion, the rotation that the gradient asks
+         * for over the orbital-energy gap, cannot be met below the gradient that rounding allows when the gap is small. */
+        if (gmax <= gradient_tol && (tolerance_scale < 1.0 || density_rotation < 0.1 * density_tol)) {
             failure_stage = "converged-state validation";
             rc = aim_dgemm(0, 0, nao, m, nao, 1.0, S, C, 0.0, T1);
             if (rc == AIM_OK) rc = aim_dgemm(1, 0, m, m, nao, 1.0, C, T1, 0.0, T2);
@@ -3511,6 +3680,15 @@ static int aim_geometry_scf_newton(
                     rc = aim_scf_check_aufbau(m, n_closed, n_open, Feff, quality);
                     if (rc != AIM_OK) goto out;
                 }
+                /* each stationary state is analysed on its own: a state reached by the escape from a saddle does not inherit the
+                 * split shells of the saddle */
+                quality->n_split = 0;
+                quality->split_spread = 0.0;
+                quality->split_energy = 0.0;
+                quality->split_members = 0;
+                quality->split_occupied = 0;
+                free(quality->split_V);
+                quality->split_V = NULL;
                 if (ev0 && C0 && sym) {
                     uint8_t act_ops[AIM_SYM_MAX_OPS];
                     double dfx = 0.0;
@@ -3528,9 +3706,18 @@ static int aim_geometry_scf_newton(
             if (rc != AIM_OK) goto out;
             int32_t stability = AIM_SCF_STABILITY_UNCLASSIFIED;
             double hessian_min = NAN, hessian_symmetry_error = NAN;
+            /* A state that this solver selects (not an incoming seed whose root is kept, and not a symmetry-preserving
+             * tangent) is also searched for a negative mode beyond the dense limit: a stationary saddle is not returned as
+             * a state, it is escaped below. */
+            const double *search_scale = (!tangent_basis && !preserve_seed_identity && tolerance_scale >= 1.0) ? coordinate_scale : NULL;
+            /* The symmetric closed-shell state that is asked for by name (the full-group target) is not escaped, it is labelled:
+             * its unrestricted inertia is computed densely up to the size of the search, so that a saddle says how many negative
+             * modes it has. The other states keep the dense limit of the classification. */
+            const int32_t dense_limit = (tangent_basis && n_open == 0) ? AIM_SCF_LANCZOS_MAX_ROTATIONS : AIM_SCF_DENSE_STABILITY_MAX;
+            int32_t n_negative = 0;
             rc = aim_scf_hessian_stability(ctx, ints, nao, m, n_closed, n_open, C, Fa_mo, Fb_mo,
-                                           pair_p, pair_q, nrot, &stability, &hessian_min,
-                                           &hessian_symmetry_error, physical_step);
+                                           pair_p, pair_q, nrot, search_scale, dense_limit, &stability, &hessian_min,
+                                           &hessian_symmetry_error, physical_step, &n_negative);
             if (rc != AIM_OK) goto out;
             int32_t constrained_stability = AIM_SCF_STABILITY_UNCLASSIFIED;
             double constrained_min = NAN, constrained_symmetry_error = NAN;
@@ -3544,6 +3731,7 @@ static int aim_geometry_scf_newton(
             if (quality) {
                 quality->stability_status = stability;
                 quality->hessian_min_eigenvalue = hessian_min;
+                quality->n_negative_modes = n_negative;
                 quality->constrained_stability_status = constrained_stability;
                 quality->constrained_hessian_min_eigenvalue = constrained_min;
             }
@@ -3572,20 +3760,41 @@ static int aim_geometry_scf_newton(
             }
             if (stability == AIM_SCF_STABILITY_UNSTABLE && !tangent_basis) {
                 if (solve_report) ++solve_report->iterations;
-                const double amplitude = 0.05;
-                for (int32_t k = 0; k < nrot; ++k) physical_step[k] *= amplitude;
-                rc = aim_scf_apply_cayley_step(m, nrot, pair_p, pair_q, physical_step, U, Utrial, NULL);
-                if (rc == AIM_OK) rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, Utrial, 0.0, Ctrial);
-                if (rc != AIM_OK) goto out;
-                double escape_energy = 0.0;
-                rc = aim_scf_trial_energy(ctx, ints, sym, rep, nao, m, n_closed, n_open, H, Ctrial,
-                                          &escape_energy, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
-                if (rc != AIM_OK) goto out;
-                if (escape_energy < energy - 64.0 * DBL_EPSILON * fmax(1.0, fabs(energy))) {
-                    memcpy(U, Utrial, mm * sizeof(double));
+                /* The mode (a unit vector of rotations) is followed and its opposite is followed too, at three amplitudes, near a
+                 * bifurcation a cubic term can make one sign and a smaller amplitude the lower; the lowest energy under that of the
+                 * saddle is taken. */
+                static const double amplitudes[3] = {0.05, 0.02, 0.005};
+                double *mode = (double *)malloc((size_t)nrot * sizeof(double));
+                double *U_best = (double *)malloc(mm * sizeof(double));
+                if (!mode || !U_best) { free(mode); free(U_best); rc = AIM_ERR_NOMEM; goto out; }
+                memcpy(mode, physical_step, (size_t)nrot * sizeof(double));
+                double best_escape = energy - 64.0 * DBL_EPSILON * fmax(1.0, fabs(energy));
+                int have_escape = 0;
+                for (int ia = 0; ia < 3 && rc == AIM_OK; ++ia) {
+                    for (int sg = 0; sg < 2 && rc == AIM_OK; ++sg) {
+                        for (int32_t k = 0; k < nrot; ++k) physical_step[k] = (sg ? -1.0 : 1.0) * amplitudes[ia] * mode[k];
+                        rc = aim_scf_apply_cayley_step(m, nrot, pair_p, pair_q, physical_step, U, Utrial, NULL);
+                        if (rc == AIM_OK) rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, Utrial, 0.0, Ctrial);
+                        double escape_energy = 0.0;
+                        if (rc == AIM_OK)
+                            rc = aim_scf_trial_energy(ctx, ints, sym, rep, nao, m, n_closed, n_open, H, Ctrial,
+                                                      &escape_energy, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+                        if (rc == AIM_OK && escape_energy < best_escape) {
+                            best_escape = escape_energy;
+                            memcpy(U_best, Utrial, mm * sizeof(double));
+                            have_escape = 1;
+                        }
+                    }
+                }
+                free(mode);
+                if (rc != AIM_OK) { free(U_best); goto out; }
+                if (have_escape) {
+                    memcpy(U, U_best, mm * sizeof(double));
+                    free(U_best);
                     radius = fmax(radius, 0.15);
                     continue;
                 }
+                free(U_best);
                 rc = AIM_ERR_CONVERGE;
                 (void)aim_error_detail_set("the stationary HF point has a negative exact orbital-Hessian mode but an energy-lowering escape step was not resolved");
                 goto out;
@@ -4627,6 +4836,11 @@ out:
     return done;
 }
 
+static int32_t aim_scf_axial_orientation(
+    aim_ctx *ctx, const aim_ints *ints, const aim_ints_sym *sym, aim_scf_sym_report *srep, const aim_wfn *basis,
+    int32_t nao, int32_t n_closed, int32_t n_open, const double *S, const double *H,
+    const double *electric_field_xyz, double *C_orb, double *e_scf);
+
 aim_wfn *aim_wfn_scf_shells_target_field(
     aim_ctx *ctx,
     int32_t n_atoms,
@@ -4810,14 +5024,14 @@ aim_wfn *aim_wfn_scf_shells_target_field(
              * analytic Newton step; the lowest aufbau stationary state is retained. */
             static const double radius[4] = {0.15, 0.45, 1.2, 2.5};
             static const int max_iter[4] = {120, 180, 260, 360};
-            double *C_try = (double *)malloc(nn * sizeof(double));
+            double *C_try = (double *)calloc(nn, sizeof(double)); /* zeroed: with a dependent basis only m columns are written */
             for (int attempt = 0; C_try && attempt < 4 && !(converged && (attempt >= 2 || !ints)); ++attempt) {
                 double e_try = 0.0;
                 aim_scf_quality q_try;
                 memset(&q_try, 0, sizeof(q_try));
                 if (!aim_geometry_scf_newton(ctx, ints, sym, &srep, nao, n_closed, n_open, S, H,
                                               radius[attempt], max_iter[attempt], C_try, &e_try, 0, NULL, &q_try,
-                                              NULL, 0, NULL, seed, axial_exact, 0, NULL)) {
+                                              NULL, 0, NULL, seed, axial_exact, 0, NULL, 1.0)) {
                     free(q_try.split_V);
                     continue;
                 }
@@ -4851,7 +5065,7 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                 int32_t ok_unrestricted_stability = AIM_SCF_STABILITY_UNCLASSIFIED;
                 int32_t ok_constrained_stability = AIM_SCF_STABILITY_UNCLASSIFIED;
                 srep.e_sym_filled = srep.e_sym_emptied = 0.0;
-                double *C_sym = (double *)malloc(nn * sizeof(double));
+                double *C_sym = (double *)calloc(nn, sizeof(double));
                 for (int v = 0; C_sym && v < 2; ++v) {
                     aim_scf_force force;
                     force.V = q_best.split_V;
@@ -4864,7 +5078,7 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                         memset(&q_sym, 0, sizeof(q_sym));
                         const int conv_sym = aim_geometry_scf_newton(ctx, ints, sym, &srep, nao, n_closed, n_open, S, H,
                                                                       radius[a], max_iter[a], C_try, &e_sym, 1, &force, &q_sym,
-                                                                      NULL, 0, NULL, seed, axial_exact, 0, NULL);
+                                                                      NULL, 0, NULL, seed, axial_exact, 0, NULL, 1.0);
                         const int symmetric_density = (q_sym.n_split == 0);
                         free(q_sym.split_V);
                         if (!conv_sym || !symmetric_density) continue;
@@ -4979,7 +5193,7 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                             ctx, ints, sym, &srep, nao, n_closed, n_open, S, H,
                             radius[a], max_iter[a], C_sym, &e_sym,
                             AIM_SCF_WHOLE_LEVELS_ROHF, NULL, &q_sym, C_start, scf_rank,
-                            &solve_attempt, seed, axial_exact, 0, NULL);
+                            &solve_attempt, seed, axial_exact, 0, NULL, 1.0);
                         aim_scf_rohf_rank0_attempt_append(&srep, "core0", attempt, radius[a], max_iter[a], &solve_attempt);
                         if (conv_sym) {
                             double da = NAN, db = NAN;
@@ -5083,7 +5297,7 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                                     ctx, ints, sym, &srep, nao, n_closed, n_open, S, H,
                                     radius[a], max_iter[a], C_sym, &e_try,
                                     AIM_SCF_WHOLE_LEVELS_ROHF, NULL, &q_try,
-                                    C_reseed, scf_rank, &solve_attempt, seed, axial_exact, 0, NULL);
+                                    C_reseed, scf_rank, &solve_attempt, seed, axial_exact, 0, NULL, 1.0);
                                 if (reseed_rank == 0)
                                     aim_scf_rohf_rank0_attempt_append(
                                         &srep, "eff0", attempt, radius[a], max_iter[a], &solve_attempt);
@@ -5153,6 +5367,7 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                     srep.rohf_target_aufbau_ok = q_full.aufbau_ok;
                     srep.rohf_target_unrestricted_stability = q_full.stability_status;
                     srep.rohf_target_unrestricted_hessian_min = q_full.hessian_min_eigenvalue;
+                    srep.rohf_target_unrestricted_negative_modes = q_full.n_negative_modes;
                     srep.rohf_target_constrained_stability = q_full.constrained_stability_status;
                     srep.rohf_target_constrained_hessian_min = q_full.constrained_hessian_min_eigenvalue;
                     if (q_full.aufbau_ok &&
@@ -5180,6 +5395,12 @@ aim_wfn *aim_wfn_scf_shells_target_field(
             if (converged) aim_error_detail_clear();
             free(q_best.split_V);
             q_best.split_V = NULL;
+            /* a state that breaks the continuous axial group is polished and put in its canonical orientation; the full-group
+             * state of the target is invariant and is left alone (aim_scf_axial_orientation) */
+            if (converged && ints) {
+                (void)aim_scf_axial_orientation(ctx, ints, sym, &srep, seed, nao, n_closed, n_open, S, H, electric_field_xyz,
+                                                C_orb, &e_scf);
+            }
         }
         aim_ints_sym_destroy(sym);
         aim_ints_destroy(ints);
@@ -5306,6 +5527,16 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                      (srep.e_sym_filled != 0.0 && srep.e_sym_emptied != 0.0) ? ": genuine broken symmetry" : "");
         }
         aim_error_detail_set("%s", srep.flag);
+    } else if (srep.axial_orbit) {
+        /* a state whose density breaks the continuous axial group without splitting the occupations of a degenerate level of
+         * the core Hamiltonian (N2 in the compact basis, the triplet O2): said, and not compared */
+        snprintf(srep.flag, sizeof(srep.flag),
+                 "symmetry-broken solution: the density breaks the continuous axial symmetry of the molecule (a continuous orbit of "
+                 "states of equal energy, relative range %.3g of the orientation functional) and %s; its symmetric "
+                 "configurations were not compared; the symmetric multiconfigurational state is available through GASSCF",
+                 srep.axial_variation, srep.axial_oriented ? "is returned in a canonical orientation"
+                                                          : "its orientation about the axis could not be fixed");
+        aim_error_detail_set("%s", srep.flag);
     }
     if (srep.rohf_symmetry_group_kind != 0 && (n_open > 0 || target == AIM_SCF_TARGET_FULL_GROUP)) {
         const char *group_kind = (srep.rohf_symmetry_group_kind == 2) ? "continuous axial group" : "finite full group";
@@ -5330,15 +5561,32 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                      srep.rohf_reference_beta_defect, group_kind);
         } else if (srep.rohf_target_status == 3 && srep.rohf_target_used &&
                    isfinite(srep.rohf_reference_energy)) {
+            /* The symmetric stationary state that was asked for by name, not the lowest state. A closed-shell one whose orbital
+             * Hessian has certified negative modes is a saddle of the energy: a lower state exists, and it breaks the symmetry
+             * when the tangent of the symmetry-preserving rotations is stable (otherwise the lowering is also within the symmetric
+             * states). */
+            char saddle[200];
+            if (srep.rohf_target_unrestricted_stability == AIM_SCF_STABILITY_UNSTABLE && n_open == 0)
+                snprintf(saddle, sizeof(saddle), "a saddle of the energy with %d certified negative orbital-Hessian modes (lowest curvature %.3g Ha)%s",
+                         (int)srep.rohf_target_unrestricted_negative_modes, srep.rohf_target_unrestricted_hessian_min,
+                         (srep.rohf_target_constrained_stability == AIM_SCF_STABILITY_STABLE)
+                             ? ", whose lowering directions break the symmetry" : "");
+            else
+                snprintf(saddle, sizeof(saddle), "unrestricted stability %s", unrestricted_stability);
             snprintf(srep.flag, sizeof(srep.flag),
-                     "full-group %s candidate returned (E %.9f Ha, alpha/beta defects %.3g/%.3g); the ordinary %s reference was E %.9f Ha; unrestricted stability %s, symmetry-preserving tangent stability %s",
+                     "full-group %s candidate returned (E %.9f Ha, alpha/beta defects %.3g/%.3g): the symmetric stationary state that was asked for, not the lowest state; the ordinary %s reference was E %.9f Ha; %s; symmetry-preserving tangent stability %s",
                      state_kind, srep.rohf_target_energy, srep.rohf_target_alpha_defect, srep.rohf_target_beta_defect,
-                     reference, srep.rohf_reference_energy, unrestricted_stability, constrained_stability);
+                     reference, srep.rohf_reference_energy, saddle, constrained_stability);
         } else if (srep.rohf_target_status == 3 && srep.rohf_target_used) {
+            char negative[120];
+            negative[0] = '\0';
+            if (srep.rohf_target_unrestricted_stability == AIM_SCF_STABILITY_UNSTABLE && n_open == 0)
+                snprintf(negative, sizeof(negative), " (%d certified negative orbital-Hessian modes, lowest curvature %.3g Ha)",
+                         (int)srep.rohf_target_unrestricted_negative_modes, srep.rohf_target_unrestricted_hessian_min);
             snprintf(srep.flag, sizeof(srep.flag),
-                     "full-group %s candidate returned (E %.9f Ha, alpha/beta defects %.3g/%.3g); ordinary lowest-root attempts did not converge; unrestricted stability %s, symmetry-preserving tangent stability %s",
+                     "full-group %s candidate returned (E %.9f Ha, alpha/beta defects %.3g/%.3g): the symmetric stationary state that was asked for, not the lowest state; ordinary lowest-root attempts did not converge; unrestricted stability %s%s, symmetry-preserving tangent stability %s",
                      state_kind, srep.rohf_target_energy, srep.rohf_target_alpha_defect,
-                     srep.rohf_target_beta_defect, unrestricted_stability, constrained_stability);
+                     srep.rohf_target_beta_defect, unrestricted_stability, negative, constrained_stability);
         } else if (srep.rohf_target_status == 3 &&
                    srep.rohf_target_unrestricted_stability == AIM_SCF_STABILITY_UNSTABLE) {
             snprintf(srep.flag, sizeof(srep.flag),
@@ -5531,20 +5779,252 @@ static int aim_scf_lowest_candidate_precedes(
     return start_id < best_start_id;
 }
 
-static int aim_scf_lowest_split_branch_certified(
-    const aim_scf_quality *quality, int matches_legacy_branch, const aim_scf_sym_report *sym_report)
+/* The symmetric configurations of a split shell: the level V [nao x d] (the core-Hamiltonian orbitals of the most split level)
+ * held occupied (the shell completed) and empty (the shell emptied) in a legacy SCF whose occupations are whole degenerate
+ * levels, so that every density is invariant under the group. e_filled and e_emptied are the electronic energies of the two
+ * configurations (have_filled, have_emptied: the run converged to a symmetric configuration), e_any the lowest of the two, e_ok
+ * the lowest that is an aufbau state, whose orbitals are left in C_sym_best (nullable). C_work [nao x nao] is scratch. The
+ * comparison depends on the shell and the Hamiltonian, not on the broken state.
+ *
+ * A converged run is a symmetric configuration of the comparison only when it is one: its density is invariant under the whole
+ * group of the integrals (checked on the density itself, aim_ints_sym_select, as the legacy SCF does before it analyses a split;
+ * a density can break the group by mixing distinct levels without splitting a degenerate one) and leaves no shell split, and the
+ * level is occupied or empty as the run asked, the weight of the level in the occupied space being more than half of its members
+ * for the shell completed and less than half for the shell emptied. A run that is not (the occupations of whole levels that contain
+ * the level cannot be made with the electrons there are, or the forced pull does not apply: an open shell) is discarded, and the
+ * next attempt is made. */
+typedef struct aim_scf_symmetric_result {
+    int    have_any, any_filled, have_ok, ok_filled, have_filled, have_emptied;
+    double e_any, e_ok, e_filled, e_emptied;
+} aim_scf_symmetric_result;
+
+/* the weight of the level V [nao x d] in the occupied space of the orbitals C (leading dimension nao, the n_occ occupied first):
+ * the sum over the members of the squared norm of their projection, between 0 and d; NAN when it cannot be computed */
+static double aim_scf_level_weight(int32_t nao, int32_t n_occ, int32_t d, const double *S, const double *C, const double *V)
 {
-    if (!quality || !sym_report) return 0;
+    if (nao < 1 || n_occ < 1 || d < 1 || !S || !C || !V) return NAN;
+    double *SV = (double *)malloc((size_t)nao * (size_t)d * sizeof(double));
+    if (!SV) return NAN;
+    double w = NAN;
+    if (aim_dgemm(0, 0, nao, d, nao, 1.0, S, V, 0.0, SV) == AIM_OK) {
+        w = 0.0;
+        for (int32_t i = 0; i < n_occ; ++i)
+            for (int32_t j = 0; j < d; ++j) {
+                double dot = 0.0;
+                for (int32_t mu = 0; mu < nao; ++mu) dot += C[(size_t)mu * (size_t)nao + (size_t)i] * SV[(size_t)mu * (size_t)d + (size_t)j];
+                w += dot * dot;
+            }
+    }
+    free(SV);
+    return w;
+}
+
+static void aim_scf_symmetric_comparison(
+    aim_ctx *ctx, const aim_ints *ints, const aim_ints_sym *sym, aim_scf_sym_report *srep,
+    int32_t nao, int32_t n_closed, int32_t n_open, const double *S, const double *H,
+    const double *split_V, int32_t split_members, double *C_work, double *C_sym_best,
+    aim_scf_symmetric_result *out)
+{
+    static const double shift[4] = {0.0, 0.0, 0.3, 1.0};
+    static const int damped[4] = {1, 0, 1, 1};
+    static const int max_iter[4] = {120, 60, 200, 400};
+    static const int sign_of[2] = {1, -1};
+    static const int sym_attempt[2] = {0, 3};
+    const size_t nn = (size_t)nao * (size_t)nao;
+    memset(out, 0, sizeof(*out));
+    for (int v = 0; v < 2; ++v) {
+        aim_scf_force force;
+        force.V = split_V;
+        force.d = split_members;
+        force.sign = sign_of[v];
+        for (int k = 0; k < 2; ++k) {
+            const int a = sym_attempt[k];
+            double e_sym = 0.0;
+            aim_scf_quality q_sym;
+            memset(&q_sym, 0, sizeof(q_sym));
+            ++srep->normal_newton_legacy_attempts;
+            const int conv_sym = aim_geometry_scf_legacy(
+                ctx, ints, sym, srep, nao, n_closed, n_open, S, H,
+                shift[a], damped[a], max_iter[a], C_work, &e_sym, 1, &force, &q_sym);
+            free(q_sym.split_V);
+            if (!conv_sym || !isfinite(e_sym)) continue;
+            if (q_sym.n_split > 0) continue;       /* a split density is not a symmetric configuration */
+            const double w = aim_scf_level_weight(nao, n_closed + n_open, split_members, S, C_work, split_V);
+            const double half = 0.5 * (double)split_members;
+            if (!isfinite(w) || (sign_of[v] > 0 ? !(w > half) : !(w < half))) continue;   /* the level is not as asked */
+            if (sym) {
+                /* the density of the run, one spin, against the whole group */
+                double *Dc = (double *)malloc(nn * sizeof(double));
+                int invariant = 0;
+                if (Dc) {
+                    const int32_t n_occ_run = n_closed + n_open;
+                    for (int32_t mu = 0; mu < nao; ++mu)
+                        for (int32_t nu = 0; nu < nao; ++nu) {
+                            double d = 0.0;
+                            for (int32_t i = 0; i < n_occ_run; ++i)
+                                d += C_work[(size_t)mu * (size_t)nao + (size_t)i] * C_work[(size_t)nu * (size_t)nao + (size_t)i];
+                            Dc[(size_t)mu * (size_t)nao + (size_t)nu] = d;
+                        }
+                    uint8_t act_ops[AIM_SYM_MAX_OPS];
+                    double dfx = 0.0;
+                    const int32_t n_act = aim_ints_sym_select(sym, 1, Dc, AIM_SCF_SPLIT_DENSITY_TOL, act_ops, &dfx);
+                    invariant = (n_act >= 0 && n_act >= aim_ints_sym_n_ops(sym));
+                }
+                free(Dc);
+                if (!invariant) continue;
+            }
+            if (sign_of[v] > 0) { out->e_filled = e_sym; out->have_filled = 1; }
+            else { out->e_emptied = e_sym; out->have_emptied = 1; }
+            if (!out->have_any || e_sym < out->e_any) {
+                out->e_any = e_sym;
+                out->any_filled = sign_of[v] > 0;
+                out->have_any = 1;
+            }
+            if (q_sym.aufbau_ok && (!out->have_ok || e_sym < out->e_ok)) {
+                out->e_ok = e_sym;
+                out->ok_filled = sign_of[v] > 0;
+                if (C_sym_best) memcpy(C_sym_best, C_work, nn * sizeof(double));
+                out->have_ok = 1;
+            }
+            break;
+        }
+    }
+}
+
+/* A split shell, the symmetric configurations of its comparison, and the energy of the broken state that the shell belongs to.
+ * The comparison belongs to the shell, the level (its core-Hamiltonian energy and its number of members) of the broken state it
+ * was made for, whichever member of the orbit of equal states (the rotations about the axis of a linear molecule) that state is; a
+ * candidate of the same level is the broken state that was compared, and a candidate of another level has not been compared. All
+ * energies are electronic. */
+typedef struct aim_scf_shell_comparison {
+    int     done;          /* a comparison was made */
+    double  level_energy;  /* core-Hamiltonian energy of the compared shell */
+    int32_t level_members, level_occupied;
+    double  level_spread;
+    double  e_source;      /* the energy of the broken state that the comparison was made for */
+    aim_scf_symmetric_result sym;
+} aim_scf_shell_comparison;
+#define AIM_SCF_MAX_COMPARISONS 4
+
+/* the comparison of the shell of the candidate q (the same level); NULL when its shell was not compared */
+static const aim_scf_shell_comparison *aim_scf_find_comparison(
+    const aim_scf_quality *q, const aim_scf_shell_comparison *cmps, int32_t n_cmp)
+{
+    if (!q || !cmps) return NULL;
+    for (int32_t i = 0; i < n_cmp; ++i) {
+        const aim_scf_shell_comparison *c = &cmps[i];
+        if (!c->done) continue;
+        if (c->level_members > 0 && q->split_members == c->level_members && isfinite(c->level_energy) &&
+            fabs(q->split_energy - c->level_energy) <= 1e-9 * fmax(1.0, fabs(c->level_energy))) return c;
+    }
+    return NULL;
+}
+
+/* A state with a split shell (a broken symmetry of a degenerate level of the core Hamiltonian) is returned only after the symmetric
+ * configurations of that shell were compared with it: the shell completed and the shell emptied, converged with whole degenerate
+ * levels (aim_scf_symmetric_comparison). It is certified when at least one symmetric configuration of the shell converged (a
+ * comparison that found none established nothing) and either none is an aufbau state or the energy of the candidate is not above
+ * the lowest symmetric aufbau one. The comparison that applies is returned in *cmp_out (NULL when the shell was not compared). */
+static int aim_scf_lowest_split_branch_certified(
+    const aim_scf_quality *quality, double energy_electronic,
+    const aim_scf_shell_comparison *cmps, int32_t n_cmp, const aim_scf_shell_comparison **cmp_out)
+{
+    if (cmp_out) *cmp_out = NULL;
+    if (!quality) return 0;
     if (quality->n_split == 0) return 1;
-    if (!sym_report->symmetric_tried || !isfinite(sym_report->e_broken) || !matches_legacy_branch) return 0;
-    if (!sym_report->symmetric_aufbau_found) return 1;
-    return isfinite(sym_report->e_symmetric_aufbau) &&
-           sym_report->e_broken <= sym_report->e_symmetric_aufbau + AIM_NATIVE_SCF_ROOT_TIE_TOL;
+    const aim_scf_shell_comparison *c = aim_scf_find_comparison(quality, cmps, n_cmp);
+    if (cmp_out) *cmp_out = c;
+    if (!c || !isfinite(energy_electronic) || !c->sym.have_any) return 0;   /* not compared, or none converged: unresolved */
+    if (!c->sym.have_ok) return 1;
+    return energy_electronic <= c->sym.e_ok + AIM_NATIVE_SCF_ROOT_TIE_TOL;
+}
+
+/* Run the symmetric comparison for the shell of the split state qs (the legacy state, or a Newton state) of electronic energy
+ * source_energy and record it in cmp. C_sym [nao x nao] (nullable) receives the orbitals of the lowest symmetric aufbau
+ * configuration. The runs report into a copy of the report (their symmetry statistics are not those of the state that is returned),
+ * and only the count of their attempts is kept. The report of the state that is returned is written from the comparison that
+ * belongs to it (aim_scf_publish_comparison). */
+static void aim_scf_compare_shell(
+    aim_ctx *ctx, const aim_ints *ints, const aim_ints_sym *sym, aim_scf_sym_report *srep,
+    int32_t nao, int32_t n_closed, int32_t n_open, const double *S, const double *H,
+    const aim_scf_quality *qs, double source_energy, double *C_work, double *C_sym,
+    aim_scf_shell_comparison *cmp)
+{
+    memset(cmp, 0, sizeof(*cmp));
+    aim_scf_sym_report *scratch = (aim_scf_sym_report *)malloc(sizeof(*scratch));
+    if (!scratch) return;                       /* not compared: nothing is certified */
+    memcpy(scratch, srep, sizeof(*scratch));
+    aim_scf_symmetric_comparison(ctx, ints, sym, scratch, nao, n_closed, n_open, S, H, qs->split_V, qs->split_members, C_work, C_sym, &cmp->sym);
+    srep->normal_newton_legacy_attempts = scratch->normal_newton_legacy_attempts;
+    free(scratch);
+    cmp->done = 1;
+    cmp->level_energy = qs->split_energy;
+    cmp->level_members = qs->split_members;
+    cmp->level_occupied = qs->split_occupied;
+    cmp->level_spread = qs->split_spread;
+    cmp->e_source = source_energy;
+}
+
+/* The comparison in the report of the state that is returned: the energies (total) of the two symmetric configurations, the
+ * lowest of them, the lowest aufbau one, the shell. e_broken_electronic is the energy of the broken state that is returned (or, with
+ * used, of the one that the symmetric configuration replaced); with used the aufbau symmetric configuration is the state. */
+static void aim_scf_publish_comparison(
+    aim_scf_sym_report *srep, const aim_scf_shell_comparison *cmp, double v_nn, double e_broken_electronic, int used)
+{
+    const aim_scf_symmetric_result *res = &cmp->sym;
+    srep->symmetric_tried = 1;
+    srep->symmetric_used = used ? 1 : 0;
+    srep->e_broken = e_broken_electronic + v_nn;
+    srep->e_sym_filled = res->have_filled ? res->e_filled + v_nn : 0.0;
+    srep->e_sym_emptied = res->have_emptied ? res->e_emptied + v_nn : 0.0;
+    srep->e_symmetric = res->have_any ? res->e_any + v_nn : 0.0;
+    srep->symmetric_filled = res->have_any ? (res->any_filled ? 1 : 0) : 0;
+    if (used && res->have_ok) {           /* the configuration that is the state: its energy and its occupation */
+        srep->e_symmetric = res->e_ok + v_nn;
+        srep->symmetric_filled = res->ok_filled ? 1 : 0;
+    }
+    srep->symmetric_aufbau_found = res->have_ok ? 1 : 0;
+    srep->e_symmetric_aufbau = res->have_ok ? res->e_ok + v_nn : NAN;
+    srep->compared_shell_members = cmp->level_members;
+    srep->compared_shell_occupied = cmp->level_occupied;
+    srep->compared_shell_energy = cmp->level_energy;
+    srep->compared_shell_spread = cmp->level_spread;
+}
+
+/* no comparison belongs to the state that is returned */
+static void aim_scf_clear_comparison(aim_scf_sym_report *srep)
+{
+    srep->symmetric_tried = 0;
+    srep->symmetric_used = 0;
+    srep->e_broken = 0.0;
+    srep->e_sym_filled = srep->e_sym_emptied = 0.0;
+    srep->e_symmetric = 0.0;
+    srep->symmetric_filled = 0;
+    srep->symmetric_aufbau_found = 0;
+    srep->e_symmetric_aufbau = NAN;
+    srep->compared_shell_members = srep->compared_shell_occupied = 0;
+    srep->compared_shell_energy = srep->compared_shell_spread = 0.0;
+}
+
+/* The two layouts of an orbital matrix in this file. The solver aim_geometry_scf_newton writes its orbitals C_out with the
+ * leading dimension nao (row mu holds the nao columns of AO mu; the first m columns are the retained ones, occupied first)
+ * and reads a start C_initial as a PACKED [nao x n_initial] matrix, whose leading dimension is n_initial. Handing a C_out
+ * back as a start reads it with the wrong stride whenever n_initial < nao, a scrambled determinant (the legacy-orbital restart
+ * of the LOWEST route did, and a symmetry-broken closed shell never matched its own branch again). This copies the first
+ * n_cols columns of a nao-stride matrix into a packed [nao x n_cols] one. */
+static void aim_scf_pack_start(int32_t nao, int32_t n_cols, const double *C_stride_nao, double *C_packed)
+{
+    for (int32_t mu = 0; mu < nao; ++mu)
+        memcpy(C_packed + (size_t)mu * (size_t)n_cols, C_stride_nao + (size_t)mu * (size_t)nao,
+               (size_t)n_cols * sizeof(double));
 }
 
 /* Build a deterministic Roothaan effective-Fock start from the core-Hamiltonian determinant, then return
  * its canonical occupied eigenspace for an independent analytic Newton solve. The integrals and Hamiltonian
- * remain the actual problem; the effective Fock is used only to prepare the initial orbitals. */
+ * remain the actual problem; the effective Fock is used only to prepare the initial orbitals.
+ * C_core is a solver output (leading dimension nao). C_fock is returned PACKED, [nao x m] with the leading dimension m of the
+ * retained overlap rank, which is the layout that the solver reads for a start (aim_scf_pack_start); with nao columns kept
+ * (a basis without linear dependence) the two layouts are one. */
 static int32_t aim_scf_effective_fock_start(
     aim_ctx *ctx, const aim_ints *ints, const aim_ints_sym *sym, aim_scf_sym_report *rep,
     int32_t nao, int32_t n_closed, int32_t n_open, const double *S, const double *H,
@@ -5591,13 +6071,280 @@ static int32_t aim_scf_effective_fock_start(
     if (rc == AIM_OK) rc = aim_dgemm(0, 0, nao, m, m, 1.0, X, U, 0.0, Ctmp);
     if (rc == AIM_OK) {
         memset(C_fock, 0, nn * sizeof(double));
-        for (int32_t mu = 0; mu < nao; ++mu)
-            memcpy(C_fock + (size_t)mu * (size_t)nao,
-                   Ctmp + (size_t)mu * (size_t)m, (size_t)m * sizeof(double));
+        memcpy(C_fock, Ctmp, (size_t)nao * (size_t)m * sizeof(double));
         *m_out = m;
     }
     free(Se); free(Us); free(X); free(Fao); free(T); free(Fmo); free(evals); free(U); free(Ctmp);
     return rc;
+}
+
+/* ---- the orientation of a state with a continuous orbit ---------------------------------------------------------------------
+ * The nuclei of a linear molecule (and a field along its axis) have the continuous axial group. A state that breaks it, as the
+ * lowest RHF state of HF, CO, HCO+ and N2 does in the compact basis (the density is distorted into a transverse multipole), is one
+ * of a continuous orbit of states of equal energy, the rotations about the axis, and the rotation is a null mode of the orbital
+ * Hessian: where on the orbit an SCF stops is decided by its start and by rounding, so that two runs of the one molecule
+ * (translated, with and without symmetry) return different density matrices of the same state. The state is returned polished
+ * (a thousandth of the declared convergence) and in a canonical orientation, which depends on the state alone: of the rotations
+ * about the axis, the one for which the occupied space overlaps most with a fixed reference vector r of the AO basis,
+ * f(phi) = sum_i n_i (r . T(phi) c_i)^2, with T(phi) the action of the rotation on the AO coefficients (aim_sym_axial_ao_matrix).
+ * The functional is a trigonometric polynomial of the angle (the representation of a shell of angular momentum l has the
+ * harmonics up to l); it is sampled at AIM_SCF_AXIAL_SAMPLES angles, interpolated exactly, and its maximum is refined by Newton. A
+ * state that is invariant (the range of f below 1e-9 of its size) is left as it is, and so is a molecule that is not linear to
+ * rounding, a field across the axis, or a basis whose rotations the AO action does not close on: nothing is rotated that has not
+ * been verified, the rotation conserves the overlap and the Hamiltonian to 1e-8, and the reported angle is that applied. */
+#define AIM_SCF_AXIAL_SAMPLES 64
+
+static int32_t aim_scf_axial_orientation(
+    aim_ctx *ctx, const aim_ints *ints, const aim_ints_sym *sym, aim_scf_sym_report *srep, const aim_wfn *basis,
+    int32_t nao, int32_t n_closed, int32_t n_open, const double *S, const double *H,
+    const double *electric_field_xyz, double *C_orb, double *e_scf)
+{
+    if (!ctx || !ints || !srep || !basis || !S || !H || !C_orb || !e_scf || nao < 2 || n_closed + n_open < 1) return AIM_OK;
+    const int32_t n_atoms = basis->n_atoms;
+    if (n_atoms < 2 || !basis->atom_xyz || basis->nao != nao) return AIM_OK;
+    const size_t nn = (size_t)nao * (size_t)nao;
+    const int32_t n_occ = n_closed + n_open;
+    /* the line of the nuclei, to rounding of the coordinates */
+    const double *xyz = basis->atom_xyz;
+    double scale = 1.0, longest = 0.0, axis[3] = {0.0, 0.0, 0.0};
+    for (int32_t i = 0; i < 3 * n_atoms; ++i) scale = fmax(scale, fabs(xyz[i]));
+    const double tol = 128.0 * DBL_EPSILON * scale;
+    for (int32_t i = 1; i < n_atoms; ++i) {
+        double d[3] = {xyz[3 * i] - xyz[0], xyz[3 * i + 1] - xyz[1], xyz[3 * i + 2] - xyz[2]};
+        const double len = sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        if (len > longest) { longest = len; for (int k = 0; k < 3; ++k) axis[k] = d[k] / len; }
+    }
+    if (!(longest > 4.0 * tol)) return AIM_OK;
+    for (int32_t i = 0; i < n_atoms; ++i) {
+        double d[3] = {xyz[3 * i] - xyz[0], xyz[3 * i + 1] - xyz[1], xyz[3 * i + 2] - xyz[2]};
+        const double along = d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2];
+        for (int k = 0; k < 3; ++k) d[k] -= along * axis[k];
+        if (sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) > tol) return AIM_OK;
+    }
+    if (electric_field_xyz) {
+        double f[3] = {electric_field_xyz[0], electric_field_xyz[1], electric_field_xyz[2]};
+        const double along = f[0] * axis[0] + f[1] * axis[1] + f[2] * axis[2];
+        double perp2 = 0.0;
+        for (int k = 0; k < 3; ++k) { f[k] -= along * axis[k]; perp2 += f[k] * f[k]; }
+        if (sqrt(perp2) > 1e-14 * fmax(1.0, fabs(along))) return AIM_OK;
+    }
+    /* T(phi) has the harmonics cos(m phi) and sin(m phi) up to the angular momentum l_max of the basis (every atom is on the axis, so
+     * that the rotation maps a shell into itself), r . T(phi) c is linear in it and the functional is its square, so that it has the
+     * harmonics up to 2 l_max; the sampling resolves 31 of them: a basis of angular momentum above 15 is left alone */
+    {
+        int32_t lmax = 0;
+        if (!basis->ao_term_off || !basis->terms) return AIM_OK;
+        for (int32_t it = 0; it < basis->ao_term_off[nao]; ++it) {
+            const int32_t l = basis->terms[it].exp_xyz[0] + basis->terms[it].exp_xyz[1] + basis->terms[it].exp_xyz[2];
+            if (l > lmax) lmax = l;
+        }
+        if (2 * lmax > AIM_SCF_AXIAL_SAMPLES / 2 - 1) return AIM_OK;
+    }
+    const double pivot[3] = {xyz[0], xyz[1], xyz[2]};
+    /* the rotation by one sample step, and its action on the AO coefficients, verified to conserve S and H */
+    double *T = (double *)calloc(nn, sizeof(double));
+    double *W = (double *)calloc(nn, sizeof(double));
+    double *X = (double *)calloc(nn, sizeof(double));
+    double *v = (double *)calloc((size_t)nao, sizeof(double));
+    double *r = (double *)calloc((size_t)nao, sizeof(double));
+    double *f = (double *)calloc((size_t)AIM_SCF_AXIAL_SAMPLES, sizeof(double));
+    int32_t rc = (T && W && X && v && r && f) ? AIM_OK : AIM_ERR_NOMEM;
+    double *C_pol = NULL, *C_seed = NULL, *C_rot = NULL;
+    aim_scf_sym_report *scratch = NULL;   /* the report of the exploratory solves: the report of the state is not theirs to change */
+    int polished = 0;
+    double variation = 0.0, angle = 0.0;
+    int oriented = 0;
+    const double two_pi = 2.0 * AIM_PI;
+    /* R(axis, phi) by Rodrigues' formula */
+#define AIM_AXIAL_ROT(phi_, R_) do { \
+        const double c_ = cos(phi_), s_ = sin(phi_), o_ = 1.0 - c_; \
+        (R_)[0] = c_ + axis[0] * axis[0] * o_;           (R_)[1] = axis[0] * axis[1] * o_ - axis[2] * s_; (R_)[2] = axis[0] * axis[2] * o_ + axis[1] * s_; \
+        (R_)[3] = axis[1] * axis[0] * o_ + axis[2] * s_; (R_)[4] = c_ + axis[1] * axis[1] * o_;           (R_)[5] = axis[1] * axis[2] * o_ - axis[0] * s_; \
+        (R_)[6] = axis[2] * axis[0] * o_ - axis[1] * s_; (R_)[7] = axis[2] * axis[1] * o_ + axis[0] * s_; (R_)[8] = c_ + axis[2] * axis[2] * o_; \
+    } while (0)
+    if (rc == AIM_OK) {
+        double R[9], closure = 0.0;
+        AIM_AXIAL_ROT(two_pi / (double)AIM_SCF_AXIAL_SAMPLES, R);
+        if (aim_sym_axial_ao_matrix(basis, R, pivot, NULL, tol, T, &closure) != AIM_OK) goto done; /* not representable: left alone */
+        /* T^T S T = S and T^T H T = H */
+        for (int pass = 0; pass < 2; ++pass) {
+            const double *A = pass ? H : S;
+            double amax = 1.0, defect = 0.0;
+            if (aim_dgemm(0, 0, nao, nao, nao, 1.0, A, T, 0.0, W) != AIM_OK ||
+                aim_dgemm(1, 0, nao, nao, nao, 1.0, T, W, 0.0, X) != AIM_OK) { rc = AIM_ERR_PRECISION; goto done; }
+            for (size_t i = 0; i < nn; ++i) { amax = fmax(amax, fabs(A[i])); defect = fmax(defect, fabs(X[i] - A[i])); }
+            if (!(defect <= 1e-8 * amax)) goto done;
+        }
+    }
+    if (rc != AIM_OK) goto done;
+    for (int32_t mu = 0; mu < nao; ++mu) r[mu] = sin(0.731 * (double)(mu + 1)) + 0.5 * cos(0.417 * (double)(mu + 1));
+    /* the orientation functional at the sample angles, v_k = T_k^T r with T_k = T_1^k */
+#define AIM_AXIAL_SAMPLE(Cmat_) do { \
+        memcpy(v, r, (size_t)nao * sizeof(double)); \
+        for (int32_t k_ = 0; k_ < AIM_SCF_AXIAL_SAMPLES; ++k_) { \
+            double fk_ = 0.0; \
+            for (int32_t i_ = 0; i_ < n_occ; ++i_) { \
+                double dot_ = 0.0; \
+                for (int32_t mu_ = 0; mu_ < nao; ++mu_) dot_ += v[mu_] * (Cmat_)[(size_t)mu_ * (size_t)nao + (size_t)i_]; \
+                fk_ += ((i_ < n_closed) ? 2.0 : 1.0) * dot_ * dot_; \
+            } \
+            f[k_] = fk_; \
+            for (int32_t nu_ = 0; nu_ < nao; ++nu_) { \
+                double a_ = 0.0; \
+                for (int32_t mu_ = 0; mu_ < nao; ++mu_) a_ += T[(size_t)mu_ * (size_t)nao + (size_t)nu_] * v[mu_]; \
+                W[nu_] = a_; \
+            } \
+            memcpy(v, W, (size_t)nao * sizeof(double)); \
+        } \
+    } while (0)
+    if (rc == AIM_OK) {
+        AIM_AXIAL_SAMPLE(C_orb);
+        double fmin_ = f[0], fmax_ = f[0];
+        for (int32_t k = 1; k < AIM_SCF_AXIAL_SAMPLES; ++k) { fmin_ = fmin(fmin_, f[k]); fmax_ = fmax(fmax_, f[k]); }
+        variation = (fmax_ - fmin_) / fmax(1.0, fabs(fmax_));
+        srep->axial_variation = variation;
+        if (!(variation > 1e-9)) goto done;      /* axially invariant: nothing to orient */
+        srep->axial_orbit = 1;                   /* the density breaks the axial group: one of a continuous orbit */
+        /* the state is polished before it is oriented, so that the orientation is that of the state and not of its error */
+        C_pol = (double *)calloc(nn, sizeof(double));
+        C_seed = (double *)malloc((size_t)nao * (size_t)n_occ * sizeof(double));
+        C_rot = (double *)calloc(nn, sizeof(double));
+        scratch = (aim_scf_sym_report *)malloc(sizeof(*scratch));
+        if (!C_pol || !C_seed || !C_rot || !scratch) { rc = AIM_ERR_NOMEM; goto done; }
+        aim_scf_pack_start(nao, n_occ, C_orb, C_seed);
+        {
+            aim_scf_quality q_pol;
+            memset(&q_pol, 0, sizeof(q_pol));
+            q_pol.aufbau_ok = 1;
+            aim_scf_solve_report rep_pol;
+            memset(&rep_pol, 0, sizeof(rep_pol));
+            double e_pol = 0.0;
+            memcpy(scratch, srep, sizeof(*scratch));
+            if (aim_geometry_scf_newton(ctx, ints, sym, scratch, nao, n_closed, n_open, S, H, 0.35, 400, C_pol, &e_pol, 0, NULL, &q_pol,
+                                        C_seed, n_occ, &rep_pol, basis, 0, 0, NULL, 1e-3)) {
+                /* the polish replaces the state only when it is the same root: aufbau, stationary, the energy within the
+                 * resolution of the root ties and the occupied space that of the state (aim_scf_lowest_root_match) */
+                double de_pol = NAN, defect_pol = NAN;
+                if (q_pol.aufbau_ok && rep_pol.stationary && isfinite(e_pol) && fabs(e_pol - *e_scf) <= AIM_NATIVE_SCF_ROOT_TIE_TOL &&
+                    aim_scf_lowest_root_match(nao, n_closed, n_open, 0, S, C_orb, C_pol, *e_scf, e_pol, &de_pol, &defect_pol)) {
+                    memcpy(C_orb, C_pol, nn * sizeof(double));
+                    *e_scf = e_pol;
+                    polished = 1;
+                }
+            }
+            free(q_pol.split_V);
+        }
+        AIM_AXIAL_SAMPLE(C_orb);
+        /* the exact trigonometric interpolant and its maximum */
+        enum { NH = AIM_SCF_AXIAL_SAMPLES / 2 - 1, NG = 4096 };
+        double a0 = 0.0, a[NH + 1], b[NH + 1];
+        for (int32_t k = 0; k < AIM_SCF_AXIAL_SAMPLES; ++k) a0 += f[k] / (double)AIM_SCF_AXIAL_SAMPLES;
+        for (int32_t mh = 1; mh <= NH; ++mh) {
+            double ca = 0.0, sb = 0.0;
+            for (int32_t k = 0; k < AIM_SCF_AXIAL_SAMPLES; ++k) {
+                const double ph = two_pi * (double)((int64_t)mh * k % AIM_SCF_AXIAL_SAMPLES) / (double)AIM_SCF_AXIAL_SAMPLES;
+                ca += f[k] * cos(ph);
+                sb += f[k] * sin(ph);
+            }
+            a[mh] = 2.0 * ca / (double)AIM_SCF_AXIAL_SAMPLES;
+            b[mh] = 2.0 * sb / (double)AIM_SCF_AXIAL_SAMPLES;
+        }
+#define AIM_AXIAL_F(phi_, val_, d1_, d2_) do { \
+            double fv_ = a0, f1_ = 0.0, f2_ = 0.0; \
+            for (int32_t mh_ = 1; mh_ <= NH; ++mh_) { \
+                const double c_ = cos(mh_ * (phi_)), s_ = sin(mh_ * (phi_)); \
+                fv_ += a[mh_] * c_ + b[mh_] * s_; \
+                f1_ += mh_ * (-a[mh_] * s_ + b[mh_] * c_); \
+                f2_ -= (double)mh_ * mh_ * (a[mh_] * c_ + b[mh_] * s_); \
+            } \
+            (val_) = fv_; (d1_) = f1_; (d2_) = f2_; \
+        } while (0)
+        /* every local maximum of the grid is refined, and the highest refined maximum is taken; a tie to 1e-12 (the states of a
+         * symmetric orbit repeat the maximum) keeps the first angle of the turn */
+        double fgrid[NG], best = 0.0, phi_best = 0.0;
+        int have_best = 0;
+        for (int32_t g = 0; g < NG; ++g) {
+            double fv, d1, d2;
+            AIM_AXIAL_F(two_pi * (double)g / (double)NG, fv, d1, d2);
+            (void)d1; (void)d2;
+            fgrid[g] = fv;
+        }
+        for (int32_t g = 0; g < NG; ++g) {
+            const double fm = fgrid[(g + NG - 1) % NG], fp = fgrid[(g + 1) % NG];
+            if (!(fgrid[g] >= fm && fgrid[g] > fp)) continue;
+            double ph = two_pi * (double)g / (double)NG;
+            for (int it = 0; it < 12; ++it) {
+                double fv, d1, d2;
+                AIM_AXIAL_F(ph, fv, d1, d2);
+                (void)fv;
+                if (!(d2 < 0.0)) break;
+                const double step = -d1 / d2;
+                if (!isfinite(step) || fabs(step) > two_pi / (double)NG) break;
+                ph += step;
+                if (fabs(step) < 1e-15) break;
+            }
+            double fv, d1, d2;
+            AIM_AXIAL_F(ph, fv, d1, d2);
+            (void)d1; (void)d2;
+            if (!have_best || fv > best + 1e-12 * fmax(1.0, fabs(best))) { best = fv; phi_best = ph; have_best = 1; }
+        }
+        if (!have_best) goto done;
+        angle = fmod(fmod(phi_best, two_pi) + two_pi, two_pi);
+        /* the state at that angle: C <- T(phi) C, verified to be finite and orthonormal in the metric S, and then to be a stationary
+         * state of the same energy and root (the polish solver, one Fock build, asked to converge from it): a rotation that
+         * is not verified is not applied */
+        double R[9], closure = 0.0;
+        AIM_AXIAL_ROT(angle, R);
+        double *Tphi = (double *)calloc(nn, sizeof(double));
+        if (!Tphi) { rc = AIM_ERR_NOMEM; goto done; }
+        int32_t arc = aim_sym_axial_ao_matrix(basis, R, pivot, NULL, tol, Tphi, &closure);
+        if (arc == AIM_OK) arc = aim_dgemm(0, 0, nao, nao, nao, 1.0, Tphi, C_orb, 0.0, C_rot);
+        if (arc == AIM_OK) arc = aim_dgemm(0, 0, nao, nao, nao, 1.0, S, C_rot, 0.0, W);
+        free(Tphi);
+        if (arc == AIM_OK) {
+            int ok_rot = 1;
+            double defect = 0.0;
+            for (size_t i = 0; i < nn && ok_rot; ++i) if (!isfinite(C_rot[i]) || !isfinite(W[i])) ok_rot = 0;
+            for (int32_t p = 0; p < n_occ && ok_rot; ++p)
+                for (int32_t q = 0; q < n_occ && ok_rot; ++q) {
+                    double dot = 0.0;
+                    for (int32_t mu = 0; mu < nao; ++mu) dot += C_rot[(size_t)mu * (size_t)nao + (size_t)p] * W[(size_t)mu * (size_t)nao + (size_t)q];
+                    const double d = fabs(dot - ((p == q) ? 1.0 : 0.0));
+                    if (!isfinite(d)) ok_rot = 0;
+                    defect = fmax(defect, d);
+                }
+            if (ok_rot && defect <= 1e-9) {
+                aim_scf_pack_start(nao, n_occ, C_rot, C_seed);
+                aim_scf_quality q_ver;
+                memset(&q_ver, 0, sizeof(q_ver));
+                q_ver.aufbau_ok = 1;
+                aim_scf_solve_report rep_ver;
+                memset(&rep_ver, 0, sizeof(rep_ver));
+                double e_ver = 0.0, de_ver = NAN, defect_ver = NAN;
+                memcpy(scratch, srep, sizeof(*scratch));
+                if (aim_geometry_scf_newton(ctx, ints, sym, scratch, nao, n_closed, n_open, S, H, 0.35, 400, C_pol, &e_ver, 0, NULL, &q_ver,
+                                            C_seed, n_occ, &rep_ver, basis, 0, 0, NULL, 1e-3) &&
+                    q_ver.aufbau_ok && rep_ver.stationary && isfinite(e_ver) && fabs(e_ver - *e_scf) <= AIM_NATIVE_SCF_ROOT_TIE_TOL &&
+                    aim_scf_lowest_root_match(nao, n_closed, n_open, 0, S, C_rot, C_pol, *e_scf, e_ver, &de_ver, &defect_ver)) {
+                    memcpy(C_orb, C_pol, nn * sizeof(double));
+                    *e_scf = e_ver;
+                    oriented = 1;
+                }
+                free(q_ver.split_V);
+            }
+        }
+    }
+done:
+    if (polished) srep->axial_polished = 1;
+    if (oriented) {
+        srep->axial_oriented = 1;
+        srep->axial_angle = angle;
+    }
+    free(T); free(W); free(X); free(v); free(r); free(f); free(C_pol); free(C_seed); free(C_rot); free(scratch);
+#undef AIM_AXIAL_ROT
+#undef AIM_AXIAL_SAMPLE
+#undef AIM_AXIAL_F
+    return (rc == AIM_ERR_NOMEM) ? rc : AIM_OK;
 }
 
 aim_wfn *aim_wfn_scf_shells_field(
@@ -5775,7 +6522,7 @@ aim_wfn *aim_wfn_scf_shells_field(
             ++srep.normal_newton_core_attempts;
             if (aim_geometry_scf_newton(ctx, NULL, sym, &srep, nao, n_closed, n_open, S, H,
                                         0.35, 400, C_orb, &e_newton, 0, NULL, &newton_quality,
-                                        NULL, 0, &newton_report, seed, 0, 0, NULL)) {
+                                        NULL, 0, &newton_report, seed, 0, 0, NULL, 1.0)) {
                 srep.normal_newton_selected_start = 1;
                 e_scf = e_newton;
                 q_best = newton_quality;
@@ -5842,7 +6589,7 @@ aim_wfn *aim_wfn_scf_shells_field(
                 ++srep.normal_newton_core_attempts;
                 have_core = aim_geometry_scf_newton(
                     ctx, ints, sym, &srep, nao, n_closed, n_open, S, H, 0.35, 400,
-                    C_core, &e_core, 0, NULL, &q_core, NULL, 0, &core_report, seed, 0, 0, NULL);
+                    C_core, &e_core, 0, NULL, &q_core, NULL, 0, &core_report, seed, 0, 0, NULL, 1.0);
                 srep.normal_newton_core_status = core_report.status;
                 srep.normal_newton_core_stationary = core_report.stationary;
                 srep.normal_newton_core_aufbau = q_core.aufbau_ok;
@@ -5870,7 +6617,7 @@ aim_wfn *aim_wfn_scf_shells_field(
                         have_fock = aim_geometry_scf_newton(
                             ctx, ints, sym, &srep, nao, n_closed, n_open, S, H, 0.35, 400,
                             C_fock, &e_fock, 0, NULL, &q_fock, C_fock_start, m_fock,
-                            &fock_report, seed, 0, 0, NULL);
+                            &fock_report, seed, 0, 0, NULL, 1.0);
                         srep.normal_newton_fock_status = fock_report.status;
                         srep.normal_newton_fock_stationary = fock_report.stationary;
                         srep.normal_newton_fock_aufbau = q_fock.aufbau_ok;
@@ -5968,7 +6715,7 @@ aim_wfn *aim_wfn_scf_shells_field(
                 static const double shift[4] = {0.0, 0.0, 0.3, 1.0};
                 static const int damped[4] = {1, 0, 1, 1};
                 static const int max_iter[4] = {120, 60, 200, 400};
-                C_try = (double *)malloc(nn * sizeof(double));
+                C_try = (double *)calloc(nn, sizeof(double));
                 for (int attempt = 0; C_try && attempt < 4 && !(converged && (attempt >= 2 || !ints)); ++attempt) {
                     double e_try = 0.0;
                     aim_scf_quality q_try;
@@ -5991,59 +6738,41 @@ aim_wfn *aim_wfn_scf_shells_field(
                     }
                     converged = 1;
                 }
-                if (converged && n_open == 0 && q_best.n_split > 0 && q_best.split_V && C_try) {
-                    srep.symmetric_tried = 1;
-                    srep.e_broken = e_scf + v_nn;
-                    static const int sign_of[2] = {1, -1};
-                    static const int sym_attempt[2] = {0, 3};
-                    double e_any = 0.0, e_ok = 0.0;
-                    int have_any = 0, have_ok = 0, any_filled = 0;
-                    srep.e_sym_filled = srep.e_sym_emptied = 0.0;
-                    double *C_sym = (double *)malloc(nn * sizeof(double));
-                    for (int v = 0; C_sym && v < 2; ++v) {
-                        aim_scf_force force;
-                        force.V = q_best.split_V;
-                        force.d = q_best.split_members;
-                        force.sign = sign_of[v];
-                        for (int k = 0; k < 2; ++k) {
-                            const int a = sym_attempt[k];
-                            double e_sym = 0.0;
-                            aim_scf_quality q_sym;
-                            memset(&q_sym, 0, sizeof(q_sym));
-                            ++srep.normal_newton_legacy_attempts;
-                            const int conv_sym = aim_geometry_scf_legacy(
-                                ctx, ints, sym, &srep, nao, n_closed, n_open, S, H,
-                                shift[a], damped[a], max_iter[a], C_try, &e_sym, 1, &force, &q_sym);
-                            free(q_sym.split_V);
-                            if (!conv_sym) continue;
-                            if (sign_of[v] > 0) srep.e_sym_filled = e_sym + v_nn;
-                            else srep.e_sym_emptied = e_sym + v_nn;
-                            if (!have_any || e_sym < e_any) {
-                                e_any = e_sym;
-                                any_filled = sign_of[v] > 0;
-                                have_any = 1;
-                            }
-                            if (q_sym.aufbau_ok && (!have_ok || e_sym < e_ok)) {
-                                e_ok = e_sym;
-                                memcpy(C_sym, C_try, nn * sizeof(double));
-                                have_ok = 1;
-                            }
-                            break;
+                /* The symmetric comparison is made for the shell of the lowest split state that the searches found: the legacy
+                 * state when it is split, or a split state of the Newton starts (HF in the compact basis, and CO and HCO+,
+                 * whose legacy search ends on the cylindrical saddle above the symmetry-broken minimum that Newton finds). It
+                 * says whether the symmetric configurations of that shell are lower, and certifies the broken states of the
+                 * same shell, whichever member of their orbit of equal states they are. Every other candidate with a split
+                 * shell of its own (one that only the restart from the legacy orbitals finds, for one) is compared below. */
+                aim_scf_shell_comparison cmps[AIM_SCF_MAX_COMPARISONS];
+                int32_t n_cmp = 0;
+                int symmetric_replaced = 0;       /* the symmetric aufbau configuration of cmps[0] replaced the legacy state */
+                memset(cmps, 0, sizeof(cmps));
+                if (n_open == 0 && C_try) {
+                    int source = 0;               /* 1 legacy, 2 core-Hamiltonian Newton, 3 effective-Fock Newton */
+                    double source_energy = INFINITY;
+                    if (converged && q_best.n_split > 0 && q_best.split_V) { source = 1; source_energy = e_scf; }
+                    if (q_core.n_split > 0 && q_core.split_V && aim_scf_lowest_candidate_eligible(have_core, &core_report, &q_core, 1) &&
+                        e_core < source_energy - AIM_NATIVE_SCF_ROOT_TIE_TOL) { source = 2; source_energy = e_core; }
+                    if (q_fock.n_split > 0 && q_fock.split_V && aim_scf_lowest_candidate_eligible(have_fock, &fock_report, &q_fock, 1) &&
+                        e_fock < source_energy - AIM_NATIVE_SCF_ROOT_TIE_TOL) { source = 3; source_energy = e_fock; }
+                    if (source != 0) {
+                        const aim_scf_quality *qs = (source == 1) ? &q_best : (source == 2) ? &q_core : &q_fock;
+                        double *C_sym = (double *)calloc(nn, sizeof(double));
+                        aim_scf_compare_shell(ctx, ints, sym, &srep, nao, n_closed, n_open, S, H, qs, source_energy,
+                                              C_try, C_sym, &cmps[0]);
+                        n_cmp = 1;
+                        /* a symmetric aufbau configuration below both the broken state and the legacy state is the lowest of
+                         * the three: it replaces the legacy state, which Newton then polishes */
+                        if (C_sym && cmps[0].sym.have_ok && cmps[0].sym.e_ok < source_energy - AIM_NATIVE_SCF_ROOT_TIE_TOL &&
+                            (!converged || cmps[0].sym.e_ok < e_scf - AIM_NATIVE_SCF_ROOT_TIE_TOL)) {
+                            e_scf = cmps[0].sym.e_ok;
+                            memcpy(C_orb, C_sym, nn * sizeof(double));
+                            converged = 1;
+                            symmetric_replaced = 1;
                         }
+                        free(C_sym);
                     }
-                    if (have_any) {
-                        srep.e_symmetric = e_any + v_nn;
-                        srep.symmetric_filled = any_filled;
-                    }
-                    srep.symmetric_aufbau_found = have_ok ? 1 : 0;
-                    srep.e_symmetric_aufbau = have_ok ? e_ok + v_nn : NAN;
-                    if (have_ok && e_ok < e_scf - AIM_NATIVE_SCF_ROOT_TIE_TOL) {
-                        e_scf = e_ok;
-                        memcpy(C_orb, C_sym, nn * sizeof(double));
-                        srep.symmetric_used = 1;
-                        srep.e_symmetric = e_ok + v_nn;
-                    }
-                    free(C_sym);
                 }
 
                 double root_energy_delta = NAN, root_density_defect = NAN;
@@ -6069,44 +6798,71 @@ aim_wfn *aim_wfn_scf_shells_field(
                 restart_quality.stability_status = AIM_SCF_STABILITY_UNCLASSIFIED;
                 double e_restart = NAN;
                 int restart_ok = 0;
-                int restart_matches_legacy = 0;
                 double *C_restart = NULL;
                 if (converged && !legacy_matches_start) {
-                    C_restart = (double *)malloc(nn * sizeof(double));
-                    if (C_restart) {
+                    C_restart = (double *)calloc(nn, sizeof(double));
+                    /* The solver reads its start as a packed [nao x n_seed] matrix and the legacy orbitals C_orb have the
+                     * leading dimension nao of every orbital matrix here: the occupied columns are repacked. Handed over as
+                     * they were they were read with the wrong stride, a scrambled determinant (electronic energy +14 Ha for
+                     * HF) from which Newton took about nineteen steps to some other stationary state; for a symmetry-broken
+                     * closed shell, whose states form a continuous orbit under the rotations about the axis, that was
+                     * another member of the orbit that never matched the legacy branch, so that no candidate was certified
+                     * and the state was refused (HF and OH- in the compact basis). */
+                    const int32_t n_seed = n_closed + n_open;
+                    double *C_seed = (double *)malloc((size_t)nao * (size_t)n_seed * sizeof(double));
+                    if (C_restart && C_seed) {
+                        aim_scf_pack_start(nao, n_seed, C_orb, C_seed);
                         /* The legacy result is only an additional starting determinant. Newton's
                          * stationary result is ranked with the other certified geometry candidates;
                          * normal LOWEST has no explicit state identity to preserve. */
                         restart_ok = aim_geometry_scf_newton(
                             ctx, ints, sym, &srep, nao, n_closed, n_open, S, H,
                             0.35, 400, C_restart, &e_restart, 0, NULL, &restart_quality,
-                            C_orb, n_closed + n_open, &restart_report, seed, 0, 0, NULL);
+                            C_seed, n_seed, &restart_report, seed, 0, 0, NULL, 1.0);
                         srep.normal_newton_refinement_iterations = restart_report.iterations;
                     }
+                    free(C_seed);
                 }
+                /* how far each candidate is from the legacy state, for the report of the root search (a split candidate is
+                 * identified by the comparison of its own shell, not by this) */
                 if (converged && restart_ok) {
-                    restart_matches_legacy = aim_scf_lowest_root_match(
+                    (void)aim_scf_lowest_root_match(
                         nao, n_closed, n_open, 0, S, C_orb, C_restart, legacy_energy, e_restart,
                         &root_energy_delta, &root_density_defect);
                 }
-
-                int core_matches_legacy_branch = 0, fock_matches_legacy_branch = 0;
                 if (converged && have_core && q_core.n_split > 0)
-                    core_matches_legacy_branch = aim_scf_lowest_root_match(
+                    (void)aim_scf_lowest_root_match(
                         nao, n_closed, n_open, 0, S, C_orb, C_core, legacy_energy, e_core,
                         &root_energy_delta, &root_density_defect);
                 if (converged && have_fock && q_fock.n_split > 0)
-                    fock_matches_legacy_branch = aim_scf_lowest_root_match(
+                    (void)aim_scf_lowest_root_match(
                         nao, n_closed, n_open, 0, S, C_orb, C_fock, legacy_energy, e_fock,
                         &root_energy_delta, &root_density_defect);
-                const int core_split_ok = aim_scf_lowest_split_branch_certified(
-                    &q_core, core_matches_legacy_branch, &srep);
-                const int fock_split_ok = aim_scf_lowest_split_branch_certified(
-                    &q_fock, fock_matches_legacy_branch, &srep);
+                /* every other candidate with a split shell that the comparison above did not cover (the restart from the legacy
+                 * orbitals can find a shell of its own, and so can the other Newton start) is compared as well: the shell of a
+                 * candidate that was not compared certifies nothing. A symmetric configuration of such a shell that is lower is
+                 * not refined: its broken candidates are not returned, and the state is refused when no other candidate is. */
+                if (n_open == 0 && C_try) {
+                    const aim_scf_quality *cq[3] = {&q_core, &q_fock, &restart_quality};
+                    const double ce[3] = {e_core, e_fock, e_restart};
+                    const int celigible[3] = {
+                        aim_scf_lowest_candidate_eligible(have_core, &core_report, &q_core, 1),
+                        aim_scf_lowest_candidate_eligible(have_fock, &fock_report, &q_fock, 1),
+                        aim_scf_lowest_candidate_eligible(restart_ok, &restart_report, &restart_quality, 1)};
+                    for (int c = 0; c < 3; ++c) {
+                        if (!celigible[c] || cq[c]->n_split == 0 || !cq[c]->split_V) continue;
+                        if (aim_scf_find_comparison(cq[c], cmps, n_cmp) || n_cmp >= AIM_SCF_MAX_COMPARISONS) continue;
+                        aim_scf_compare_shell(ctx, ints, sym, &srep, nao, n_closed, n_open, S, H, cq[c], ce[c], C_try, NULL,
+                                              &cmps[n_cmp]);
+                        ++n_cmp;
+                    }
+                }
+                const aim_scf_shell_comparison *core_cmp = NULL, *fock_cmp = NULL, *restart_cmp = NULL;
+                const int core_split_ok = aim_scf_lowest_split_branch_certified(&q_core, e_core, cmps, n_cmp, &core_cmp);
+                const int fock_split_ok = aim_scf_lowest_split_branch_certified(&q_fock, e_fock, cmps, n_cmp, &fock_cmp);
                 const int core_eligible = aim_scf_lowest_candidate_eligible(have_core, &core_report, &q_core, core_split_ok);
                 const int fock_eligible = aim_scf_lowest_candidate_eligible(have_fock, &fock_report, &q_fock, fock_split_ok);
-                const int restart_split_ok = aim_scf_lowest_split_branch_certified(
-                    &restart_quality, restart_matches_legacy, &srep);
+                const int restart_split_ok = aim_scf_lowest_split_branch_certified(&restart_quality, e_restart, cmps, n_cmp, &restart_cmp);
                 const int restart_eligible = aim_scf_lowest_candidate_eligible(
                     restart_ok, &restart_report, &restart_quality, restart_split_ok);
 
@@ -6133,6 +6889,19 @@ aim_wfn *aim_wfn_scf_shells_field(
                     selected_energy = e_restart;
                     selected_gradient = restart_report.orbital_gradient_max;
                     selected_stability = restart_quality.stability_status;
+                }
+
+                /* A symmetric aufbau configuration of a compared shell that is below the state selected, and that was not refined
+                 * into a candidate, shows that the state is not the lowest found: the comparison of the first split state is the
+                 * exception when its configuration replaced the legacy state, which the restart then polished. */
+                int32_t lower_symmetric = -1;
+                if (selected_start != 0) {
+                    for (int32_t i = 0; i < n_cmp && lower_symmetric < 0; ++i) {
+                        if (i == 0 && symmetric_replaced) continue;
+                        if (cmps[i].sym.have_ok && cmps[i].sym.e_ok < selected_energy - AIM_NATIVE_SCF_ROOT_TIE_TOL)
+                            lower_symmetric = i;
+                    }
+                    if (lower_symmetric >= 0) selected_start = 0;
                 }
 
                 if (selected_start != 0) {
@@ -6181,20 +6950,60 @@ aim_wfn *aim_wfn_scf_shells_field(
                     srep.normal_newton_gradient_max = selected_gradient;
                     srep.normal_newton_root_energy_delta = root_energy_delta;
                     srep.normal_newton_root_density_defect = root_density_defect;
-                    const int selected_symmetric_branch = srep.symmetric_used &&
-                        isfinite(srep.e_symmetric_aufbau) &&
-                        fabs((e_scf + v_nn) - srep.e_symmetric_aufbau) <= 1e-8;
-                    if (q_best.n_split == 0 && !selected_symmetric_branch) {
-                        srep.symmetric_tried = 0;
-                        srep.symmetric_used = 0;
-                        srep.e_symmetric = 0.0;
-                        srep.e_broken = 0.0;
-                        srep.symmetric_aufbau_found = 0;
-                        srep.e_symmetric_aufbau = NAN;
+                    /* The comparison in the report is that of the state that is returned: of the broken state when it is split
+                     * (its shell was compared, whichever member of the orbit of equal states it is), of the symmetric configuration
+                     * when that replaced the legacy state and is what the solver ended on (a saddle that was escaped to a split
+                     * state was not returned), and none otherwise. */
+                    const aim_scf_shell_comparison *used_cmp = (selected_start == 1) ? core_cmp : (selected_start == 2) ? fock_cmp : restart_cmp;
+                    if (q_best.n_split > 0 && used_cmp) {
+                        aim_scf_publish_comparison(&srep, used_cmp, v_nn, e_scf, 0);
+                    } else if (q_best.n_split == 0 && symmetric_replaced && n_cmp > 0 && cmps[0].sym.have_ok &&
+                               fabs(e_scf - cmps[0].sym.e_ok) <= 1e-8) {
+                        aim_scf_publish_comparison(&srep, &cmps[0], v_nn, cmps[0].e_source, 1);
+                    } else {
+                        aim_scf_clear_comparison(&srep);
                     }
                 } else {
+                    /* The reason, in words, before the numbers: a state that is stationary, aufbau and free of a certified negative
+                     * mode, but whose broken symmetry was not compared with the symmetric configurations of its shell, is the lowest
+                     * one found and is not returned. */
+                    char why[400];
+                    why[0] = '\0';
+                    if (lower_symmetric >= 0) {
+                        snprintf(why, sizeof(why),
+                                 "broken symmetry not certified: a symmetric configuration of a split shell (E %.9f Ha, %d members) is "
+                                 "lower than the state found (E %.9f Ha) and is not refined; not returned; the symmetric "
+                                 "multiconfigurational state is available through GASSCF. ",
+                                 cmps[lower_symmetric].sym.e_ok + v_nn, (int)cmps[lower_symmetric].level_members, selected_energy + v_nn);
+                    }
+                    const int broken_core = have_core && core_report.status == AIM_OK && q_core.n_split > 0 &&
+                                            aim_scf_lowest_candidate_eligible(have_core, &core_report, &q_core, 1);
+                    const int broken_fock = have_fock && fock_report.status == AIM_OK && q_fock.n_split > 0 &&
+                                            aim_scf_lowest_candidate_eligible(have_fock, &fock_report, &q_fock, 1);
+                    const int broken_restart = restart_ok && restart_report.status == AIM_OK && restart_quality.n_split > 0 &&
+                                               aim_scf_lowest_candidate_eligible(restart_ok, &restart_report, &restart_quality, 1);
+                    if (lower_symmetric < 0 && (broken_core || broken_fock || broken_restart)) {
+                        /* the lowest of the broken candidates: the state that the refusal is about, with the comparison of its own shell */
+                        double e_b = INFINITY;
+                        int32_t n_b = 0;
+                        const aim_scf_shell_comparison *cb = NULL;
+                        if (broken_core && e_core + v_nn < e_b) { e_b = e_core + v_nn; n_b = q_core.n_split; cb = core_cmp; }
+                        if (broken_fock && e_fock + v_nn < e_b) { e_b = e_fock + v_nn; n_b = q_fock.n_split; cb = fock_cmp; }
+                        if (broken_restart && e_restart + v_nn < e_b) { e_b = e_restart + v_nn; n_b = restart_quality.n_split; cb = restart_cmp; }
+                        const char *what = (n_open > 0)
+                            ? "the comparison with the symmetric configurations of a split shell exists for a closed shell only"
+                            : !cb ? "the symmetric configurations of its shell were not compared"
+                            : !cb->sym.have_any ? "no symmetric configuration of its shell converged, so that none was compared"
+                            : (cb->sym.have_ok && cb->sym.e_ok + v_nn < e_b - AIM_NATIVE_SCF_ROOT_TIE_TOL)
+                                ? "a symmetric configuration of its shell is lower"
+                                : "its symmetric configurations could not be compared";
+                        snprintf(why, sizeof(why),
+                                 "broken symmetry not certified (E %.9f Ha, %d split shells): %s; not returned; the symmetric "
+                                 "multiconfigurational state is available through GASSCF. ", e_b, (int)n_b, what);
+                    }
                     aim_error_detail_set(
-                        "LOWEST no eligible Newton (legacy=%d): core rc%d it%d g%.1e E%.9f A%d gap%.1e H%d/%+.1e split%d sym%s/%d ov%.1e lin%.1e (%.24s); Fock rc%d it%d g%.1e E%.9f A%d gap%.1e H%d/%+.1e split%d sym%s/%d ov%.1e lin%.1e (%.24s); restart rc%d it%d g%.1e A%d H%d/%+.1e split%d (%.24s)",
+                        "%sLOWEST no eligible Newton (legacy=%d): core rc%d it%d g%.1e E%.9f A%d gap%.1e H%d/%+.1e split%d sym%s/%d ov%.1e lin%.1e (%.24s); Fock rc%d it%d g%.1e E%.9f A%d gap%.1e H%d/%+.1e split%d sym%s/%d ov%.1e lin%.1e (%.24s); restart rc%d it%d g%.1e A%d H%d/%+.1e split%d (%.24s)",
+                        why,
                         (int)converged,
                         (int)core_report.status, (int)core_report.iterations, core_report.orbital_gradient_max,
                         e_core + v_nn, (int)q_core.aufbau_ok, q_core.aufbau_gap,
@@ -6213,6 +7022,12 @@ aim_wfn *aim_wfn_scf_shells_field(
                 }
                 free(C_restart);
                 free(restart_quality.split_V);
+            }
+            /* A state that breaks the continuous axial group of a linear molecule is polished and put in its canonical orientation
+             * (aim_scf_axial_orientation); the other states are left as they are. */
+            if (converged && normal_newton_ok) {
+                if (aim_scf_axial_orientation(ctx, ints, sym, &srep, seed, nao, n_closed, n_open, S, H, electric_field_xyz,
+                                              C_orb, &e_scf) == AIM_ERR_NOMEM) normal_newton_ok = 0;
             }
             free(q_core.split_V);
             free(q_fock.split_V);
@@ -6254,6 +7069,11 @@ aim_wfn *aim_wfn_scf_shells_field(
      * independently certified Newton candidate is the returned LOWEST state. */
     aim_error_detail_clear();
     if (srep.symmetric_tried) {
+        /* the shell that was compared (a symmetric configuration that was returned has no split shell of its own) */
+        const int32_t sh_members = srep.compared_shell_members > 0 ? srep.compared_shell_members : srep.split_members;
+        const int32_t sh_occupied = srep.compared_shell_members > 0 ? srep.compared_shell_occupied : srep.split_occupied;
+        const double sh_energy = srep.compared_shell_members > 0 ? srep.compared_shell_energy : srep.split_energy;
+        const double sh_spread = srep.compared_shell_members > 0 ? srep.compared_shell_spread : srep.split_spread;
         /* "higher by x Ha", "lower by x Ha" or "did not converge" for each of the two symmetric configurations */
         char fill_txt[40], empty_txt[40];
         if (srep.e_sym_filled == 0.0) snprintf(fill_txt, sizeof(fill_txt), "did not converge");
@@ -6267,21 +7087,32 @@ aim_wfn *aim_wfn_scf_shells_field(
             snprintf(srep.flag, sizeof(srep.flag),
                      "the first state had a shell of %d degenerate orbitals (core-Hamiltonian energy %.6g Ha) split across occupied and virtual "
                      "orbitals; a symmetric configuration is lower and is the state returned (the shell filled: %s; the shell emptied: %s)",
-                     (int)srep.split_members, srep.split_energy, fill_txt, empty_txt);
+                     (int)sh_members, sh_energy, fill_txt, empty_txt);
         } else if (any_lower) {
             snprintf(srep.flag, sizeof(srep.flag),
                      "symmetry-broken solution: the shell of %d degenerate orbitals (core-Hamiltonian energy %.6g Ha) is split across occupied "
                      "and virtual orbitals (%d occupied, occupation spread %.3g); a symmetric configuration is lower but not aufbau, so the "
-                     "state returned is not the lowest (the shell filled: %s; the shell emptied: %s)",
-                     (int)srep.split_members, srep.split_energy, (int)srep.split_occupied, srep.split_spread, fill_txt, empty_txt);
+                     "state returned is not the lowest (the shell filled: %s; the shell emptied: %s); the symmetric multiconfigurational "
+                     "state is available through GASSCF",
+                     (int)sh_members, sh_energy, (int)sh_occupied, sh_spread, fill_txt, empty_txt);
         } else {
             snprintf(srep.flag, sizeof(srep.flag),
                      "symmetry-broken solution: the shell of %d degenerate orbitals (core-Hamiltonian energy %.6g Ha) is split across occupied "
                      "and virtual orbitals (%d occupied, occupation spread %.3g); the symmetric configurations are not lower (the shell "
-                     "filled: %s; the shell emptied: %s)%s",
-                     (int)srep.split_members, srep.split_energy, (int)srep.split_occupied, srep.split_spread, fill_txt, empty_txt,
+                     "filled: %s; the shell emptied: %s)%s; the symmetric multiconfigurational state is available through GASSCF",
+                     (int)sh_members, sh_energy, (int)sh_occupied, sh_spread, fill_txt, empty_txt,
                      (srep.e_sym_filled != 0.0 && srep.e_sym_emptied != 0.0) ? ": genuine broken symmetry" : "");
         }
+        aim_error_detail_set("%s", srep.flag);
+    } else if (srep.axial_orbit) {
+        /* a state whose density breaks the continuous axial group without splitting the occupations of a degenerate level of
+         * the core Hamiltonian (N2 in the compact basis, the triplet O2): said, and not compared */
+        snprintf(srep.flag, sizeof(srep.flag),
+                 "symmetry-broken solution: the density breaks the continuous axial symmetry of the molecule (a continuous orbit of "
+                 "states of equal energy, relative range %.3g of the orientation functional) and %s; its symmetric "
+                 "configurations were not compared; the symmetric multiconfigurational state is available through GASSCF",
+                 srep.axial_variation, srep.axial_oriented ? "is returned in a canonical orientation"
+                                                          : "its orientation about the axis could not be fixed");
         aim_error_detail_set("%s", srep.flag);
     }
 
@@ -6366,13 +7197,18 @@ const char *aim_wfn_scf_flag(const aim_wfn *wfn)
     return wfn ? wfn->scf_sym.flag : "";
 }
 
-aim_wfn *aim_wfn_from_geometry_field(
+/* The compact built-in basis with the SCF target of the caller: LOWEST is aim_wfn_from_geometry_field, FULL_GROUP the stationary
+ * determinant that keeps the whole certified group (the cylindrical state of a linear molecule), which is a saddle above the
+ * symmetry-broken minimum where the lowest RHF state of the basis breaks the symmetry. The fixtures that exercise a partition or a
+ * response on a symmetric density ask for it by name (aim_corpus_build_wfn). */
+aim_wfn *aim_wfn_from_geometry_target_field(
     aim_ctx *ctx,
     int32_t n_atoms,
     const double *atomic_Z,
     const double *atom_xyz,
     int32_t net_charge,
     int32_t multiplicity,
+    aim_scf_state_target target,
     const double electric_field_xyz[3],
     double *scf_energy_out)
 {
@@ -6510,11 +7346,29 @@ aim_wfn *aim_wfn_from_geometry_field(
         }
     }
 
-    aim_wfn *res = aim_wfn_scf_shells_field(
-        ctx, n_atoms, atomic_Z, atom_xyz, n_sh, sh_a, sh_l, sh_n, exps, cfs,
-        0, 1, net_charge, multiplicity, electric_field_xyz, scf_energy_out);
+    aim_wfn *res = (target == AIM_SCF_TARGET_LOWEST)
+        ? aim_wfn_scf_shells_field(
+              ctx, n_atoms, atomic_Z, atom_xyz, n_sh, sh_a, sh_l, sh_n, exps, cfs,
+              0, 1, net_charge, multiplicity, electric_field_xyz, scf_energy_out)
+        : aim_wfn_scf_shells_target_field(
+              ctx, n_atoms, atomic_Z, atom_xyz, n_sh, sh_a, sh_l, sh_n, exps, cfs,
+              0, 1, net_charge, multiplicity, target, electric_field_xyz, scf_energy_out);
     free(sh_a); free(sh_l); free(sh_n); free(exps); free(cfs);
     return res;
+}
+
+aim_wfn *aim_wfn_from_geometry_field(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *atomic_Z,
+    const double *atom_xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    const double electric_field_xyz[3],
+    double *scf_energy_out)
+{
+    return aim_wfn_from_geometry_target_field(
+        ctx, n_atoms, atomic_Z, atom_xyz, net_charge, multiplicity, AIM_SCF_TARGET_LOWEST, electric_field_xyz, scf_energy_out);
 }
 
 aim_wfn *aim_wfn_from_geometry(
@@ -7026,7 +7880,7 @@ static aim_wfn *aim_wfn_run_scf_core(
     else if (rc == AIM_OK && !aim_geometry_scf_newton(ctx, solver_ints, sym, &sym_report, seed->nao, n_closed, n_open,
                                                        S, H, 0.35, 400, C_out, &e_electronic, 0, NULL, &quality,
                                                        C_initial, n_occ, use_report, seed, 0, 1,
-                                                       &seed_initially_stationary))
+                                                       &seed_initially_stationary, 1.0))
         rc = use_report->status;
     else if (rc == AIM_OK) rc = AIM_OK;
     /* The Newton driver initializes its own report. Preserve the overlap
@@ -7135,6 +7989,7 @@ static aim_wfn *aim_wfn_run_scf_core(
             (void)aim_error_detail_set("native RHF/ROHF seed refinement failed while evaluating the current Hamiltonian (status %d)", (int)rc);
         if (!report->detail[0]) snprintf(report->detail, sizeof(report->detail), "%.*s", (int)sizeof(report->detail) - 1, aim_last_error_detail());
     }
+    free(quality.split_V);   /* the split analysis of the refinement, allocated by the solver when a shell is split */
     free(C_out); free(C_initial); free(S); free(H); free(V); free(dip); free(ov); free(SC);
     aim_ints_sym_destroy(sym);
     aim_ints_destroy(ints);
