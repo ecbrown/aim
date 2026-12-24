@@ -15,6 +15,13 @@
  *           19 mEh below it. The shell of the pi pair is flagged, the symmetric configuration is converged and higher, and the
  *           words, in the report, in aim_wfn_scf_flag() and in aim_last_error_detail(), say so and name the GASSCF route. N2
  *           (2.074 bohr, 16 mEh) breaks the axial group without splitting the occupation of a level: said, in its orientation.
+ *           N2 and CO in cc-pVDZ, where the cylindrical state is the minimum, come back cylindrical with no flag, an empty
+ *           detail and the certificate of D_infinity_h and C_infinity_v.
+ *   annulene  [4]annulene in the planar rectangle of tests/test_observables_aromaticity.c (D2h, 8 operations), compact basis: the
+ *           lowest closed-shell determinant that the solver finds is invariant under 4 of them (orbital certificate C2v) with no
+ *           shell of the core Hamiltonian split and no continuous group: it is flagged as a broken symmetry that was not compared,
+ *           in the report, in aim_wfn_scf_flag() and in aim_last_error_detail(), with the GASSCF route named, and the count of
+ *           operations of the flag is that of the orbital certificate.
  *   symmetric  the cylindrical state of CO, asked for by name (AIM_SCF_TARGET_FULL_GROUP): the saddle that PySCF's default start
  *           reaches, flagged as the symmetric stationary state that was asked for and not the lowest, with its two certified
  *           negative modes and the energy of the lowest reference.
@@ -184,6 +191,106 @@ static int axial_case(aim_ctx *ctx)
     CHECK(strstr(r->flag, "symmetry-broken solution") != NULL && strstr(r->flag, "continuous axial symmetry") != NULL &&
           strstr(r->flag, "available through GASSCF") != NULL && strcmp(aim_wfn_scf_flag(w), r->flag) == 0 &&
           strcmp(aim_last_error_detail(), r->flag) == 0, "N2: the flag does not say that the density breaks the axial symmetry: %s", r->flag);
+    aim_wfn_destroy(w);
+    return 0;
+}
+
+/* The same molecules in cc-pVDZ, where the cylindrical RHF state is the lowest state (the search for a negative mode of the orbital
+ * Hessian finds none): it has no flag (the report, aim_wfn_scf_flag and aim_last_error_detail() are empty), no continuous orbit of
+ * states, and the orbital certificate keeps the whole group of the molecule, D_infinity_h (32 finite operations) for N2 and C_infinity_v (16)
+ * for CO. The SCF leaves a cylindrical density cylindrical only to about its own convergence (N2: a range of the orientation functional
+ * of 1.4e-9, the size of the tolerance of an invariant state, at the orbital gradient of 1e-9 where the SCF stops), and the broken states
+ * of the compact basis have a range of 0.2 (N2) and more: a flag on the cylindrical state is a false claim that its symmetry is broken. */
+static int cylindrical_case(aim_ctx *ctx, const char *name, int32_t n, const double *Z, const double *xyz, const char *group,
+                            int32_t n_ops)
+{
+    double e = 0.0;
+    aim_wfn *w = aim_wfn_from_geometry_basis(ctx, n, Z, xyz, 0, 0, "cc-pvdz", &e);
+    CHECK(w != NULL, "%s/cc-pVDZ: the SCF returned nothing: %s", name, aim_last_error_detail());
+    const aim_scf_sym_report *r = &w->scf_sym;
+    printf("%-8s cc-pVDZ E %.9f  aufbau %d  split shells %d  axial orbit %d variation %.2e  flag '%s'\n", name, e, (int)r->aufbau_ok,
+           (int)r->n_split, (int)r->axial_orbit, r->axial_variation, r->flag);
+    CHECK(r->aufbau_ok == 1 && r->n_split == 0 && r->axial_orbit == 0 && r->axial_oriented == 0 && r->symmetric_tried == 0 &&
+          r->flag[0] == '\0', "%s/cc-pVDZ: the cylindrical minimum is flagged or oriented (aufbau %d, split shells %d, orbit %d, variation %.2e): %s",
+          name, (int)r->aufbau_ok, (int)r->n_split, (int)r->axial_orbit, r->axial_variation, r->flag);
+    CHECK(aim_wfn_scf_flag(w)[0] == '\0' && aim_last_error_detail()[0] == '\0',
+          "%s/cc-pVDZ: the detail is not empty: '%s' / '%s'", name, aim_wfn_scf_flag(w), aim_last_error_detail());
+    aim_sym_state *st = NULL;
+    CHECK(aim_sym_state_build_wfn(ctx, w, &st) == AIM_OK && st != NULL, "%s/cc-pVDZ: the symmetry certificate", name);
+    CHECK(st->certificate_kind == AIM_SYM_CERT_ORBITAL && strcmp(st->used.schoenflies, group) == 0 && st->n_found == n_ops &&
+          st->n_used == n_ops, "%s/cc-pVDZ: the orbital certificate keeps %d of %d operations, %s; expected %s of %d", name,
+          (int)st->n_used, (int)st->n_found, st->used.schoenflies, group, (int)n_ops);
+    printf("         certificate: %s, %d of %d operations, worst leakage %.2e\n", st->used.schoenflies, (int)st->n_used, (int)st->n_found,
+           st->worst_kept_ratio * st->tols.state_tol);
+    aim_sym_state_free(st);
+    aim_wfn_destroy(w);
+    return 0;
+}
+
+/* [4]annulene in the planar rectangle of tests/test_observables_aromaticity.c, built there by build_ring_annulene(4, 0, 2.53, 2.96, 0, 2.04):
+ * the carbons on a circle at the angles k pi/2 +- 0.28 alt pi/2 (alt the alternation of the two bond lengths), the hydrogens beyond them. */
+static void annulene_geometry(double *Z, double *X)
+{
+    const double r1 = 2.53, r2 = 2.96, r_ch = 2.04;
+    const double dtheta = (2.0 * 3.14159265358979323846) / 4.0;
+    const double radius = 0.5 * (r1 + r2) / (2.0 * sin(0.5 * dtheta));
+    const double alt = (r2 - r1) / (r1 + r2);
+    for (int k = 0; k < 4; ++k) {
+        const double th = (double)k * dtheta + ((k & 1) ? (-0.28 * alt * dtheta) : (0.28 * alt * dtheta));
+        Z[k] = 6.0;
+        X[3 * k + 0] = radius * cos(th);
+        X[3 * k + 1] = radius * sin(th);
+        X[3 * k + 2] = 0.0;
+        Z[4 + k] = 1.0;
+        X[3 * (4 + k) + 0] = (radius + r_ch) * cos(th);
+        X[3 * (4 + k) + 1] = (radius + r_ch) * sin(th);
+        X[3 * (4 + k) + 2] = 0.0;
+    }
+}
+
+/* The lowest closed-shell determinant of the compact basis for that rectangle (E = -147.0303394806 Ha, 88 AOs) is invariant under 4 of the
+ * 8 operations of D2h, its orbital certificate is C2v, no shell of the core Hamiltonian is split (aufbau gap 0.198 Ha) and the group is not
+ * continuous: it came back with no flag. A broken symmetry of the density is said, with the numbers of the operations and of the
+ * defects, whichever way the state is broken, and the orbital certificate agrees with the count. */
+static int annulene_case(aim_ctx *ctx)
+{
+    double Z[8], X[24];
+    annulene_geometry(Z, X);
+    double e = 0.0;
+    aim_wfn *w = aim_wfn_from_geometry(ctx, 8, Z, X, 0, 0, &e);
+    CHECK(w != NULL, "[4]annulene: the SCF returned nothing: %s", aim_last_error_detail());
+    const aim_scf_sym_report *r = &w->scf_sym;
+    printf("C4H4     E %.10f  aufbau %d (gap %.3f)  split shells %d  group of the integrals %s (%d operations)  density group %d of %d operations,\n"
+           "         defect of the kept operations %.2e, of the group %.2e, tolerance %.2e  stability %d  gradient %.2e\n"
+           "         flag: %s\n", e, (int)r->aufbau_ok, r->aufbau_gap, (int)r->n_split, r->label, (int)r->n_verified, (int)r->density_group_ops,
+           (int)r->density_group_total, r->density_group_defect, r->density_group_lost, r->density_group_tol, (int)r->normal_newton_stability,
+           r->normal_newton_gradient_max, r->flag);
+    CHECK(fabs(e + 147.0303394806) < 1e-8, "[4]annulene: E %.10f, the state of 1.1.0 is -147.0303394806", e);
+    CHECK(r->aufbau_ok == 1 && r->n_split == 0 && r->axial_orbit == 0 && r->symmetric_tried == 0 && strcmp(r->label, "D2h") == 0 &&
+          strcmp(r->density_group_label, "D2h") == 0 && r->n_verified == 8, "[4]annulene: the group of the integrals is %s (%d operations), split shells %d, axial orbit %d", r->label,
+          (int)r->n_verified, (int)r->n_split, (int)r->axial_orbit);
+    CHECK(r->density_group_checked == 1 && r->density_group_total == 8 && r->density_group_ops == 4 && r->density_group_broken == 1,
+          "[4]annulene: the density is invariant under %d of %d operations (checked %d, broken %d), not 4 of 8", (int)r->density_group_ops,
+          (int)r->density_group_total, (int)r->density_group_checked, (int)r->density_group_broken);
+    /* the verdict is not borderline: the operations that the density keeps are invariances to the tolerance of the builds, the ones that it
+     * loses are not invariances to any tolerance of the iteration */
+    CHECK(r->density_group_defect <= r->density_group_tol && r->density_group_lost > 1e3 * r->density_group_tol,
+          "[4]annulene: the defect of the kept operations %.2e and of the group %.2e are not separated by the tolerance %.2e",
+          r->density_group_defect, r->density_group_lost, r->density_group_tol);
+    CHECK(strstr(r->flag, "symmetry-broken solution") != NULL && strstr(r->flag, "lower symmetry than the nuclear frame") != NULL &&
+          strstr(r->flag, "4 of the 8 operations") != NULL && strstr(r->flag, "not compared") != NULL &&
+          strstr(r->flag, "available through GASSCF") != NULL, "[4]annulene: the flag does not say that the density breaks the group: '%s'",
+          r->flag);
+    CHECK(strcmp(aim_wfn_scf_flag(w), r->flag) == 0 && strcmp(aim_last_error_detail(), r->flag) == 0,
+          "[4]annulene: aim_last_error_detail() and aim_wfn_scf_flag() are not the flag of the report");
+    aim_sym_state *st = NULL;
+    CHECK(aim_sym_state_build_wfn(ctx, w, &st) == AIM_OK && st != NULL, "[4]annulene: the symmetry certificate");
+    CHECK(st->certificate_kind == AIM_SYM_CERT_ORBITAL && st->n_found == 8 && st->n_used == r->density_group_ops &&
+          strcmp(st->used.schoenflies, "C2v") == 0, "[4]annulene: the orbital certificate keeps %d of %d operations, %s: the flag says %d of 8",
+          (int)st->n_used, (int)st->n_found, st->used.schoenflies, (int)r->density_group_ops);
+    printf("         certificate: %s, %d of %d operations, worst leakage of the kept operations %.2e\n", st->used.schoenflies, (int)st->n_used,
+           (int)st->n_found, st->worst_kept_ratio * st->tols.state_tol);
+    aim_sym_state_free(st);
     aim_wfn_destroy(w);
     return 0;
 }
@@ -580,7 +687,8 @@ int main(int argc, char **argv)
     const int broken = all || strcmp(mode, "broken") == 0;
     const int symmetric = all || strcmp(mode, "symmetric") == 0;
     const int layout = all || strcmp(mode, "layout") == 0;
-    CHECK(argc <= 2 && (small || rohf || benzene || broken || symmetric || layout), "unknown SCF state test case");
+    const int annulene = all || strcmp(mode, "annulene") == 0;
+    CHECK(argc <= 2 && (small || rohf || benzene || broken || symmetric || layout || annulene), "unknown SCF state test case");
     if (strcmp(mode, "rohf") == 0 &&
         aim_test_experimental_skipped("axial ROHF full-group preview deferred to v0.0.5; set AIM_RUN_EXPERIMENTAL=1 to run")) {
         return aim_test_status(0);
@@ -647,7 +755,15 @@ int main(int argc, char **argv)
             rc |= minimum_case(ctx, "HCO+", 3, Z, X, +1, -107.385436196284, -107.366325890071);
         }
         rc |= axial_case(ctx);
+        {
+            /* and the same molecules where the cylindrical state is the minimum */
+            const double Zn[2] = {7, 7}, Xn[6] = {0, 0, 0, 0, 0, 2.074};
+            rc |= cylindrical_case(ctx, "N2", 2, Zn, Xn, "Dinfh", 32);
+            const double Zc[2] = {6, 8}, Xc[6] = {0, 0, 0, 0, 0, 2.13};
+            rc |= cylindrical_case(ctx, "CO", 2, Zc, Xc, "Cinfv", 16);
+        }
     }
+    if (annulene) rc |= annulene_case(ctx);
     if (symmetric) rc |= symmetric_case(ctx);
     if (layout) rc |= layout_case(ctx);
     aim_ctx_destroy(ctx);

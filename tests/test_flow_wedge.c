@@ -19,7 +19,8 @@
  *      moved in its plane under the symmetric frame); the operations that disagree are flagged and the subgroup that
  *      remains is used. The retained representatives agree with the small C1 comparator, and the global closure
  *      gate refuses the deliberately invalid site assignment.
- *   3. full C1 parity for water / N2 / methane, aligned and rigidly rotated; auto-certified group and representative counts
+ *   3. full C1 parity for water / N2 / methane, aligned and rigidly rotated (N2: the symmetric state, asked for by name: in the
+ *      compact built-in basis its cylindrical RHF state is a saddle and the lowest state breaks the group); auto-certified group and representative counts
  *      for ethane / benzene, with scalar observables and dipoles covariant under rigid rotation. Every flow checks electron
  *      population closure; the stabilizer-forbidden dipoles vanish, and aligned / rotated runs use the same representative
  *      count. Small C1 comparisons also check similar stream counts; larger cases report the work of each adaptive refinement.
@@ -575,7 +576,21 @@ typedef struct molecule {
     int32_t c1_parity;
     int32_t fold[16];       /* the order of the stabilizer of each atom's basin that the wedge covers, 0 for a basin that is not computed */
     int32_t forbid[16];     /* bit i: the dipole component i of this atom's basin vanishes by the stabilizer (aligned frame) */
+    int32_t symmetric_state; /* 1: the native RHF is the full-group stationary state, asked for by name */
 } molecule;
+
+/* The native RHF of a test molecule, which is the state whose group the test certifies. In the compact built-in basis (a code-test
+ * basis, CONVENTIONS.md, Section 5, Molecular Auto Mode) the cylindrical RHF state of N2 is a saddle of the orbital energy with a
+ * symmetry-broken minimum 14.6 mEh below it, and the lowest state, which aim_wfn_from_geometry returns, has S4 and not D_infinity_h.
+ * The test is about the wedge of the group of the density, and its tolerances and its density-fitted cartoon were made on the
+ * symmetric state (two basins, those of the nuclei; the cc-pVDZ state, the minimum there, gives a cartoon of four), so that N2 asks
+ * for the symmetric stationary state by name, as the fixtures of the corpus do (aim_corpus_build_wfn). */
+static aim_wfn *native_rhf(aim_ctx *ctx, const molecule *m, const double *xyz, double *e)
+{
+    return m->symmetric_state
+        ? aim_wfn_from_geometry_target_field(ctx, m->n, m->Z, xyz, 0, 1, AIM_SCF_TARGET_FULL_GROUP, NULL, e)
+        : aim_wfn_from_geometry(ctx, m->n, m->Z, xyz, 0, 1, e);
+}
 
 static void set_atom(molecule *m, double z, double x, double y, double zz)
 {
@@ -602,6 +617,7 @@ static int build_molecule(molecule *m, const char *name)
     } else if (!strcmp(name, "n2")) {
         set_atom(m, 7.0, 0.0, 0.0, -0.5485);
         set_atom(m, 7.0, 0.0, 0.0, 0.5485);
+        m->symmetric_state = 1;
         m->tol = 1e-3;
         m->point_group = "Dinfh"; m->group_ops = 32; m->expected_unique = 1; m->c1_parity = 1;
         m->fold[0] = 16; m->fold[1] = 0;
@@ -689,7 +705,7 @@ static int run_flow(const molecule *m, const double R[9], int32_t c1, flow_run *
     memcpy(xyz, m->xyz, 3u * (size_t)m->n * sizeof(double));
     if (R) rotate_points(m->n, xyz, R);
     double e = 0.0;
-    aim_wfn *w = aim_wfn_from_geometry(ctx, m->n, m->Z, xyz, 0, 1, &e);
+    aim_wfn *w = native_rhf(ctx, m, xyz, &e);
     CHECK(w != NULL, "native RHF of %s", m->name);
     double expected_electrons = 0.0;
     for (int32_t b = 0; b < m->n; ++b) expected_electrons += m->Z[b];
@@ -1018,7 +1034,7 @@ static int cartoon_flow(const molecule *m, const double R[9], int32_t c1, double
     memcpy(xyz, m->xyz, 3u * (size_t)m->n * sizeof(double));
     if (R) rotate_points(m->n, xyz, R);
     double e = 0.0;
-    aim_wfn *w = aim_wfn_from_geometry(ctx, m->n, m->Z, xyz, 0, 1, &e);
+    aim_wfn *w = native_rhf(ctx, m, xyz, &e);
     CHECK(w != NULL, "native RHF of %s", m->name);
     aim_gaussian_df_report dfr;
     int32_t st = 0;

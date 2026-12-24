@@ -449,6 +449,8 @@ typedef struct aim_scf_sym_report {
     int32_t normal_newton_selected_start; /* 0 none, 1 core-H, 2 density-derived effective-Fock, 3 legacy initializer */
     int32_t normal_newton_core_attempts;
     int32_t normal_newton_core_iterations;
+    int32_t normal_newton_whole_set_start; /* 1: the orbitals that the core-H Newton start began from are those of the legacy iteration that
+                                            * shares the electrons of the set that the cutoff splits (a closed shell, a group of the integrals) */
     int32_t normal_newton_fock_attempts;
     int32_t normal_newton_fock_iterations;
     int32_t normal_newton_root_search_reason; /* AIM_SCF_NORMAL_ROOT_SEARCH_* diagnostic bitmask; it does not itself force legacy search */
@@ -493,6 +495,13 @@ typedef struct aim_scf_sym_report {
     int32_t axial_polished;   /* 1 when the polish converged and replaced the state */
     double  axial_variation;  /* range of the orientation functional over a full turn, relative; 0 for an invariant state */
     double  axial_angle;      /* the rotation about the axis that was applied, radians in [0, 2 pi) */
+    /* The density of a closed shell against the group of the integrals (aim_scf_density_group): it is invariant under density_group_ops
+     * of the density_group_total operations, to the relative defect density_group_tol, and breaks the group (density_group_broken) when
+     * that is fewer and an operation is lost by a margin of 1e3 over the tolerance. density_group_defect is the largest defect of the
+     * operations that it keeps and density_group_lost the largest of all the operations, the one it loses when it is broken. */
+    int32_t density_group_checked, density_group_ops, density_group_total, density_group_broken;
+    double  density_group_defect, density_group_lost, density_group_tol;
+    char    density_group_label[24]; /* the group of the integrals that the density was compared with */
     char    flag[512];          /* "" or the words of the flag; aim_last_error_detail() returns them after the call that made them */
 } aim_scf_sym_report;
 
@@ -524,6 +533,14 @@ AIM_INTERNAL int32_t aim_scf_uhf_hessian_apply(
     const double *F_alpha_mo, const double *F_beta_mo,
     const int32_t *pair_spin, const int32_t *pair_p, const int32_t *pair_q, int32_t nrot,
     const double *x, double *hx);
+
+/* The estimate of the error of the density that stops the native RHF/ROHF iteration: the rotation of the occupied space that the
+ * next Roothaan step would make, the largest singular value of K_ia = F_ia / (e_a - e_i) for the occupied orbitals i (closed, then
+ * open) and the orbitals a of a higher class (open, virtual), the denominator not below 0.05 Ha. Feff is the m x m effective Fock
+ * matrix in the orbitals of the iterate, which need not be canonical: the e are the eigenvalues of its closed, open and virtual
+ * diagonal blocks and the F_ia its elements between the eigenvectors, so that the result does not depend on how the orbitals of
+ * a class are mixed among themselves. */
+AIM_INTERNAL int32_t aim_scf_rotation(int32_t m, int32_t n_closed, int32_t n_occ, const double *Feff, double *kappa_out);
 
 /* Exact HF energy change for the Cayley-chart delta rotation and base-frame Fock matrices.
  * The returned value is E(trial)-E(base), evaluated as a quadratic density increment. */
@@ -2169,6 +2186,12 @@ AIM_INTERNAL int32_t aim_ints_sym_create(
     double tol_ints, aim_ints_sym **out, aim_scf_sym_report *rep);
 AIM_INTERNAL void    aim_ints_sym_destroy(aim_ints_sym *sy);
 AIM_INTERNAL int32_t aim_ints_sym_n_ops(const aim_ints_sym *sy);
+
+/* The group of the density of the closed shell of the orbitals C (leading dimension nao, the first n_closed occupied) against the group
+ * of the integrals sym, labelled label: the counts and the defects go into the density_group_* fields of srep, which also supplies
+ * the orbital gradient that sets the tolerance (normal_newton_gradient_max). */
+AIM_INTERNAL void aim_scf_density_group(const aim_ints_sym *sym, aim_scf_sym_report *srep, const char *label, int32_t nao,
+                                        int32_t n_closed, const double *C);
 /* Operations of the verified group under which every density of D[n_dm * nao * nao] is invariant to
  * tol (absolute, relative to the largest element), closed to a group: active[n_ops] (identity always set), the number
  * of operations returned; *defect_out receives the worst invariance defect among the active ones. */

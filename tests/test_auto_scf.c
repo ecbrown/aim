@@ -7,6 +7,7 @@
 #include "aim_internal.h"
 #include "aim_test_threads.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -613,9 +614,119 @@ static int test_seed_refinement(aim_ctx *ctx, aim_wfn *seed, double reference_en
     return (!exact_ok || !gauge_ok || !near_ok) ? 1 : 0;
 }
 
+/* The energy of the closed-shell state w from explicit integrals in C1: E = sum Dh (2 h + 2 J[Dh] - K[Dh]) + the nuclear repulsion, Dh half
+ * of the AO density matrix, and the sum of the absolute values of the terms for the rounding unit of the sum. */
+static int exact_closed_shell_energy(const aim_wfn *w, double *e_out, double *abs_terms_out)
+{
+    const size_t nn = (size_t)w->nao * (size_t)w->nao;
+    double *S = (double *)calloc(nn, sizeof(double)), *T = (double *)calloc(nn, sizeof(double));
+    double *V = (double *)calloc(nn, sizeof(double)), *Dh = (double *)calloc(nn, sizeof(double));
+    double *J = (double *)calloc(nn, sizeof(double)), *K = (double *)calloc(nn, sizeof(double));
+    aim_ctx *c = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+    aim_ints *in = aim_ints_create(w);
+    int ok = S && T && V && Dh && J && K && c && in && aim_md_int1e(w, S, T, V) == AIM_OK;
+    if (ok) {
+        for (size_t i = 0; i < nn; ++i) Dh[i] = 0.5 * w->dm1_ao[i];
+        ok = aim_ints_jk(c, in, 1, Dh, 0.0, J, K, NULL) == AIM_OK;
+    }
+    if (ok) {
+        double e = 0.0, vnn = 0.0, abs_terms = 0.0;
+        for (size_t i = 0; i < nn; ++i) {
+            const double term = Dh[i] * (2.0 * (T[i] + V[i]) + 2.0 * J[i] - K[i]);
+            e += term;
+            abs_terms += fabs(term);
+        }
+        for (int32_t a = 0; a < w->n_atoms; ++a)
+            for (int32_t b = a + 1; b < w->n_atoms; ++b) {
+                const double dx = w->atom_xyz[3 * a] - w->atom_xyz[3 * b], dy = w->atom_xyz[3 * a + 1] - w->atom_xyz[3 * b + 1];
+                const double dz = w->atom_xyz[3 * a + 2] - w->atom_xyz[3 * b + 2];
+                vnn += w->atomic_Z[a] * w->atomic_Z[b] / sqrt(dx * dx + dy * dy + dz * dz);
+            }
+        *e_out = e + vnn;
+        *abs_terms_out = abs_terms;
+    }
+    aim_ints_destroy(in);
+    aim_ctx_destroy(c);
+    free(S); free(T); free(V); free(Dh); free(J); free(K);
+    return ok;
+}
+
+/* A restart from a converged state is idempotent. aim_wfn_run_scf takes the natural orbitals of a state as its start, in a basis that is
+ * not the one the iteration ended in (the occupied orbitals mixed among themselves, the virtual ones completed from the unit vectors),
+ * and a state that is stationary and whose rotation estimate is below the criterion stays where it is. The estimate has to be a property
+ * of the state: read from the diagonal of the effective Fock matrix in the orbitals of the iterate it was not. The water of test_gaussian_df
+ * (rotated, with the symmetry of the run) stopped with its density 6e-7 from the solution under the built-in linear algebra, and every
+ * restart moved it by that, the dipole by 6e-7 and then back (1.8e-6 under Accelerate); the same state under oneMKL did not move. */
+static int test_restart_is_idempotent(aim_ctx *ctx)
+{
+    static const double Z[3] = {8.0, 1.0, 1.0};
+    static const double x0[9] = {0.0, 0.0, 0.22, 0.0, 1.43, -0.89, 0.0, -1.43, -0.89};
+    const double al = 0.73, be = 1.11, ga = -0.54;
+    const double ca = cos(al), sa = sin(al), cb = cos(be), sb = sin(be), cg = cos(ga), sg = sin(ga);
+    const double R[3][3] = {{ca * cb * cg - sa * sg, -ca * cb * sg - sa * cg, ca * sb},
+                            {sa * cb * cg + ca * sg, -sa * cb * sg + ca * cg, sa * sb},
+                            {-sb * cg, sb * sg, cb}};
+    double x[9];
+    for (int a = 0; a < 3; ++a)
+        for (int i = 0; i < 3; ++i)
+            x[3 * a + i] = R[i][0] * x0[3 * a] + R[i][1] * x0[3 * a + 1] + R[i][2] * x0[3 * a + 2];
+    double e_prev = 0.0;
+    aim_wfn *w = aim_wfn_from_geometry(ctx, 3, Z, x, 0, 1, &e_prev);
+    if (!w) {
+        fprintf(stderr, "FAIL: restart idempotence: the SCF of the rotated water returned nothing: %s\n", aim_last_error_detail());
+        return 1;
+    }
+    const size_t nn = (size_t)w->nao * (size_t)w->nao;
+    int ok = 1;
+    {
+        /* the energy that the SCF returns is the variational energy of the density that it returns (the build with the group of the
+         * molecule is wrong to the first order of the invariance defect of the density: 2e-9 Ha below it for this state) */
+        double e_exact = 0.0, abs_terms = 0.0;
+        ok = exact_closed_shell_energy(w, &e_exact, &abs_terms) && fabs(e_prev - e_exact) <= fmax(1e-11, 16.0 * DBL_EPSILON * abs_terms);
+        if (!ok)
+            fprintf(stderr, "FAIL: the energy of the SCF of the rotated water, %.12f, is not that of its density, %.12f (%.2e apart)\n",
+                    e_prev, e_exact, fabs(e_prev - e_exact));
+    }
+    for (int k = 1; k <= 3 && ok; ++k) {
+        aim_scf_solve_report report = {0};
+        aim_wfn *next = aim_wfn_run_scf(ctx, w, 0, &report);
+        double dd = INFINITY;
+        if (next) {
+            dd = 0.0;
+            for (size_t i = 0; i < nn; ++i) dd = fmax(dd, fabs(next->dm1_ao[i] - w->dm1_ao[i]));
+        }
+        /* the first restart may refine a state that the criterion left a little short of its solution, by no more than the declared
+         * convergence; the states that follow are fixed points */
+        const double limit = (k == 1) ? AIM_NATIVE_SCF_DENSITY_TOL : 1e-9;
+        double e_exact = 0.0, abs_terms = 0.0;
+        ok = next && report.status == AIM_OK && report.converged && report.stationary && dd <= limit &&
+             fabs(report.energy_ha - e_prev) <= 1e-9 && exact_closed_shell_energy(next, &e_exact, &abs_terms) &&
+             fabs(report.energy_ha - e_exact) <= fmax(1e-11, 16.0 * DBL_EPSILON * abs_terms);
+        if (!ok)
+            fprintf(stderr, "FAIL: restart idempotence, run %d of run_scf on a converged state: max |dD| %.3e (limit %.1e), dE %.3e, "
+                    "reported energy %.2e from that of its density, status %d, converged %d, stationary %d, gradient %.2e\n", k, dd,
+                    limit, next ? fabs(report.energy_ha - e_prev) : INFINITY, next ? fabs(report.energy_ha - e_exact) : INFINITY,
+                    (int)report.status, (int)report.converged, (int)report.stationary, report.orbital_gradient_max);
+        else {
+            printf("restart idempotence, run %d of run_scf on a converged state: max |dD| %.2e, dE %.2e Ha, energy %.1e Ha from that of its "
+                   "density, gradient %.1e\n", k, dd, fabs(report.energy_ha - e_prev), fabs(report.energy_ha - e_exact),
+                   report.orbital_gradient_max);
+            e_prev = report.energy_ha;
+        }
+        aim_wfn_destroy(w);
+        w = next;
+    }
+    aim_wfn_destroy(w);
+    return ok ? 0 : 1;
+}
+
 int main(void)
 {
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    if (test_restart_is_idempotent(ctx)) {
+        aim_ctx_destroy(ctx);
+        return 1;
+    }
     {
         const double z_h2[2] = {1.0, 1.0};
         const double xyz_h2[6] = {0.0, 0.0, 0.0,  0.0, 0.0, 1.401};

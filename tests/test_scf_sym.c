@@ -8,18 +8,27 @@
  *   - the energies to agree to 1e-10 and the AO density matrices to 1e-9 when the two runs take the same number of builds;
  *     if different symmetry roundoff changes the stopping iterate, compare the densities within three times the declared
  *     first-order occupied-space rotation tolerance,
+ *   - the energy of each run without a field (closed shell or open shells, with symmetry and without) to be that of its own density
+ *     with explicit integrals in C1 (tau = 0), to 1e-11 Ha (or sixteen rounding units of the terms of the sum): a reduced build is
+ *     wrong to the first order of the invariance defect of a density that the group leaves invariant to 1e-9 only, and the energy
+ *     that a run returns is the exact one,
  *   - the group the integrals have: its label and order, the operations that survive each test of the report,
+ *   - the density of each closed-shell run, with the group and without, to be invariant under all of its operations (the group of the
+ *     density, aim_scf_density_group), and that function to keep them for the converged density and for the same with its highest
+ *     occupied orbital mixed by 1e-12 rad with a vector that the group does not leave invariant, and to call the group broken when the
+ *     mixing is 0.3 rad,
  *   - the integral work to shrink by about the order of the group in a fixed-density build (both quartet counts are
  *     measured for the same build); cumulative run totals are not compared across independently converged SCF paths,
  *   - for the converged density, the reduced J and K to equal the C1 build (tau = 0) to 1e-11, and to be the same
  *     bits with one thread and with four,
  *   - a density that is not invariant to be built in C1 (the identity alone), bit for bit,
  *   - for benzene and hexane, whose guess from the core Hamiltonian splits a degenerate (benzene) or a nearly degenerate
- *     (hexane) pair at the aufbau cutoff: the orbital certificate of the converged wavefunction to keep the whole group (24 and
- *     4 operations), the leakage of the occupied space under every operation to be within the SCF convergence that the
- *     wavefunction declares (1e-7: the density criterion of the SCF, the rotation of the occupied space that its gradient asks
- *     for, not the gradient), every reduced Fock build of the run to have used the whole group, and the energy to be the one
- *     that the SCF had before (1e-10).
+ *     (hexane) pair at the aufbau cutoff (the Newton start is then the orbitals of the legacy iteration that shares the electrons
+ *     of the set, every Fock build of which is in the whole group): the orbital certificate of the converged wavefunction to keep
+ *     the whole group (24 and 4 operations), the leakage of the occupied space under every operation to be within the SCF
+ *     convergence that the wavefunction declares (1e-7: the density criterion of the SCF, the rotation of the occupied space that
+ *     its gradient asks for, not the gradient), every reduced Fock build of the run to have used the whole group, and the energy
+ *     to be the one that the SCF had before (1e-10).
  * Cases: water, methane, ethylene, benzene (C2v, Td, D2h, D6h), the same water and methane rigidly rotated off the
  * axes, N2 and CO (linear, the finite subgroup of the axial group), an open shell with a density that is not
  * invariant (CH4+), a triplet (O2, ROHF), water in a field along and across its axis, a geometry that is symmetric to
@@ -32,6 +41,7 @@
 #include "aim_internal.h"
 #include "aim_test_threads.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -185,6 +195,146 @@ static double max_diff(const double *a, const double *b, size_t n)
     return d;
 }
 
+/* The densities of a determinant with open shells, from its natural orbitals: occupation 2 without a spin label (both spins) or
+ * occupation 1 with the label of the spin (alpha or beta). 0 when an orbital is of another kind. */
+static int spin_densities(const aim_wfn *w, double *Da, double *Db)
+{
+    const size_t n = (size_t)w->nao;
+    for (int32_t p = 0; p < w->n_no; ++p) {
+        const double occ = w->no_occ[p];
+        const uint8_t spin = w->no_spin[p];
+        int in_a = 0, in_b = 0;
+        if (fabs(occ) <= AIM_OCC_TOL) continue;
+        if (fabs(occ - 2.0) <= AIM_OCC_TOL && spin == AIM_SPIN_ANY) in_a = in_b = 1;
+        else if (fabs(occ - 1.0) <= AIM_OCC_TOL && spin == AIM_SPIN_ALPHA) in_a = 1;
+        else if (fabs(occ - 1.0) <= AIM_OCC_TOL && spin == AIM_SPIN_BETA) in_b = 1;
+        else return 0;
+        for (size_t mu = 0; mu < n; ++mu)
+            for (size_t nu = 0; nu < n; ++nu) {
+                const double t = w->no_C[(size_t)p * n + mu] * w->no_C[(size_t)p * n + nu];
+                if (in_a) Da[mu * n + nu] += t;
+                if (in_b) Db[mu * n + nu] += t;
+            }
+    }
+    return 1;
+}
+
+/* The energy of the density that a wavefunction carries, from explicit integrals in C1 (tau = 0): for a closed shell
+ * E = sum Dh (2 h + 2 J[Dh] - K[Dh]) with Dh half the AO density, for a determinant with open shells (labels of spin on its natural
+ * orbitals) E = sum (Da + Db) h + 1/2 Da (J[Da] + J[Db] - K[Da]) + 1/2 Db (J[Da] + J[Db] - K[Db]), plus the nuclear repulsion. A reduced
+ * Fock build is exact for a density that the group leaves invariant and, for one that it leaves invariant to 1e-9 only (the
+ * selection tolerance of the build), wrong to the first order of the defect: the representative quartets contract a density that is
+ * not symmetrized (benzene at a defect of 5e-10: an energy 1.2e-10 Ha below that of the same density in C1). The energy that a run
+ * returns must be this one. */
+static int exact_energy(const aim_wfn *w, double *e_out, double *abs_terms_out)
+{
+    const int open = w->no_spin != NULL;
+    const size_t nn = (size_t)w->nao * (size_t)w->nao;
+    double *S = (double *)calloc(nn, sizeof(double)), *T = (double *)calloc(nn, sizeof(double));
+    double *V = (double *)calloc(nn, sizeof(double)), *D = (double *)calloc(2 * nn, sizeof(double));
+    double *J = (double *)calloc(2 * nn, sizeof(double)), *K = (double *)calloc(2 * nn, sizeof(double));
+    CHECK(S && T && V && D && J && K, "memory");
+    CHECK(aim_md_int1e(w, S, T, V) == AIM_OK, "one-electron integrals");
+    aim_ctx *c = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    aim_ints *in = aim_ints_create(w);
+    CHECK(c && in, "integral handle");
+    if (open) CHECK(spin_densities(w, D, D + nn), "the natural orbitals are those of a determinant (occupation 2 or 1 with a spin label)");
+    else for (size_t i = 0; i < nn; ++i) D[i] = 0.5 * w->dm1_ao[i];
+    CHECK(aim_ints_jk(c, in, open ? 2 : 1, D, 0.0, J, K, NULL) == AIM_OK, "C1 build");
+    double e = 0.0, vnn = 0.0, abs_terms = 0.0;
+    for (size_t i = 0; i < nn; ++i) {
+        const double h = T[i] + V[i];
+        const double term = open ? (D[i] + D[nn + i]) * h + 0.5 * D[i] * (J[i] + J[nn + i] - K[i]) +
+                                       0.5 * D[nn + i] * (J[i] + J[nn + i] - K[nn + i])
+                                 : D[i] * (2.0 * h + 2.0 * J[i] - K[i]);
+        e += term;
+        abs_terms += fabs(term);
+    }
+    for (int32_t a = 0; a < w->n_atoms; ++a)
+        for (int32_t b = a + 1; b < w->n_atoms; ++b) {
+            const double dx = w->atom_xyz[3 * a] - w->atom_xyz[3 * b], dy = w->atom_xyz[3 * a + 1] - w->atom_xyz[3 * b + 1];
+            const double dz = w->atom_xyz[3 * a + 2] - w->atom_xyz[3 * b + 2];
+            vnn += w->atomic_Z[a] * w->atomic_Z[b] / sqrt(dx * dx + dy * dy + dz * dz);
+        }
+    *e_out = e + vnn;
+    *abs_terms_out = abs_terms;
+    aim_ints_destroy(in);
+    aim_ctx_destroy(c);
+    free(S); free(T); free(V); free(D); free(J); free(K);
+    return 0;
+}
+
+#define AIM_SCF_DENSITY_GROUP_MARGIN_TEST 1e3 /* the margin of aim_scf_density_group over the tolerance */
+
+/* aim_scf_density_group on the converged density of a closed shell, which the group of the integrals leaves invariant, and on two
+ * copies of it whose highest occupied orbital is mixed with a vector that the group does not leave invariant (orthogonal to the
+ * occupied orbitals in the metric S, from a fixed generator): by 1e-12 rad, where the operations are kept within the tolerance of the
+ * builds, and by 0.3 rad, where the group is broken by a margin. The count of operations, the verdict and the defects are those of
+ * the density, with symmetry on and off alike (the function reads only the density and the group). */
+static int check_density_group(const mol *m, const aim_wfn *w, const aim_ints_sym *sy, const double *S, int32_t n_expected)
+{
+    /* a state that breaks its group by its nature (a continuous orbit of the axial group, a split shell: N2 and CO of the compact basis)
+     * keeps fewer operations than the integrals have, which is the verdict that its own flag gives; only the invariant states are mixed */
+    if (w->no_spin || w->scf_sym.axial_orbit || w->scf_sym.n_split > 0 || w->scf_sym.symmetric_tried) return 0;
+    const int32_t nao = w->nao;
+    const size_t n = (size_t)nao;
+    int32_t nc = 0;
+    for (int32_t p = 0; p < w->n_no; ++p) if (fabs(w->no_occ[p] - 2.0) <= AIM_OCC_TOL) ++nc;
+    CHECK(nc >= 1 && nc < nao, "%s: %d doubly occupied orbitals", m->name, (int)nc);
+    double *C = (double *)calloc(n * n, sizeof(double)), *Cm = (double *)calloc(n * n, sizeof(double));
+    double *v = (double *)calloc(n, sizeof(double)), *Sv = (double *)calloc(n, sizeof(double));
+    CHECK(C && Cm && v && Sv, "memory");
+    for (int32_t k = 0; k < nc; ++k)
+        for (int32_t mu = 0; mu < nao; ++mu) C[(size_t)mu * n + (size_t)k] = w->no_C[(size_t)k * n + (size_t)mu];
+    uint64_t seed = 0x9e3779b97f4a7c15ull;
+    for (size_t i = 0; i < n; ++i) {
+        seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+        v[i] = (double)(seed >> 11) / 9007199254740992.0 - 0.5;
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        for (size_t i = 0; i < n; ++i) { Sv[i] = 0.0; for (size_t j = 0; j < n; ++j) Sv[i] += S[i * n + j] * v[j]; }
+        for (int32_t k = 0; k < nc; ++k) {
+            double dot = 0.0;
+            for (size_t mu = 0; mu < n; ++mu) dot += C[mu * n + (size_t)k] * Sv[mu];
+            for (size_t mu = 0; mu < n; ++mu) v[mu] -= dot * C[mu * n + (size_t)k];
+        }
+    }
+    double nrm = 0.0;
+    for (size_t i = 0; i < n; ++i) { Sv[i] = 0.0; for (size_t j = 0; j < n; ++j) Sv[i] += S[i * n + j] * v[j]; nrm += v[i] * Sv[i]; }
+    nrm = sqrt(nrm);
+    CHECK(nrm > 1e-3, "%s: the vector of the mixing is in the occupied space", m->name);
+    for (size_t i = 0; i < n; ++i) v[i] /= nrm;
+    aim_scf_sym_report rep;
+    memset(&rep, 0, sizeof(rep));
+    rep.normal_newton_gradient_max = 1e-9; /* an orbital gradient of 1e-9 at the stop: the tolerance is g / 0.05 = 2e-8 */
+    aim_scf_density_group(sy, &rep, "grp", nao, nc, C);
+    CHECK(rep.density_group_checked == 1 && rep.density_group_ops == n_expected && rep.density_group_total == n_expected &&
+          rep.density_group_broken == 0 && rep.density_group_defect <= rep.density_group_tol,
+          "%s: the converged density is invariant under %d of %d operations (broken %d, defect %.2e, tolerance %.2e), expected %d of %d",
+          m->name, (int)rep.density_group_ops, (int)rep.density_group_total, (int)rep.density_group_broken, rep.density_group_defect,
+          rep.density_group_tol, (int)n_expected, (int)n_expected);
+    static const double theta[2] = {1e-12, 0.3};
+    for (int t = 0; t < 2; ++t) {
+        memcpy(Cm, C, n * n * sizeof(double));
+        for (size_t mu = 0; mu < n; ++mu)
+            Cm[mu * n + (size_t)(nc - 1)] = cos(theta[t]) * C[mu * n + (size_t)(nc - 1)] + sin(theta[t]) * v[mu];
+        aim_scf_density_group(sy, &rep, "grp", nao, nc, Cm);
+        if (t == 0)
+            CHECK(rep.density_group_ops == n_expected && rep.density_group_broken == 0,
+                  "%s: a mixing of %.0e rad leaves %d of %d operations (broken %d, largest defect %.2e, tolerance %.2e)", m->name, theta[t],
+                  (int)rep.density_group_ops, (int)n_expected, (int)rep.density_group_broken, rep.density_group_lost, rep.density_group_tol);
+        else
+            CHECK(rep.density_group_ops < n_expected && rep.density_group_broken == 1 &&
+                  rep.density_group_lost > AIM_SCF_DENSITY_GROUP_MARGIN_TEST * rep.density_group_tol,
+                  "%s: a mixing of %.1f rad leaves %d of %d operations (broken %d, largest defect %.2e, tolerance %.2e)", m->name, theta[t],
+                  (int)rep.density_group_ops, (int)n_expected, (int)rep.density_group_broken, rep.density_group_lost, rep.density_group_tol);
+    }
+    printf("    density group: the converged density keeps %d of %d operations; mixed by 0.3 rad it keeps %d, the largest defect %.2e (tolerance %.1e)\n",
+           (int)n_expected, (int)n_expected, (int)rep.density_group_ops, rep.density_group_lost, rep.density_group_tol);
+    free(C); free(Cm); free(v); free(Sv);
+    return 0;
+}
+
 /* The reduced build against the C1 build for one density of the wavefunction (a symmetric molecule's own density is
  * invariant under its group), and the same bits with one thread and with four. */
 static int check_jk(const mol *m, const aim_wfn *w, const char *label_expected, int32_t n_expected, double min_reduction,
@@ -222,6 +372,7 @@ static int check_jk(const mol *m, const aim_wfn *w, const char *label_expected, 
           "%s: group %s of %d operations, expected %s of %d (%d found, %d map the basis, %d leave S and H invariant)",
           m->name, rep.label, (int)aim_ints_sym_n_ops(sy), label_expected, (int)n_expected, (int)rep.n_found,
           (int)rep.n_basis, (int)rep.n_verified);
+    if (check_density_group(m, w, sy, S, n_expected)) return 1;
     uint8_t act[AIM_SYM_MAX_OPS];
     double defect = 0.0;
     /* the converged density of the SCF is invariant to the convergence of the SCF (benzene: its guess occupies one
@@ -316,6 +467,25 @@ static int run_case(const mol *m, const char *label_expected, int32_t n_expected
           (int)o->mode, (int)o->n_builds_reduced);
     CHECK(a->mode == AIM_SYM_MODE_AUTO, "%s: mode %d", m->name, (int)a->mode);
     CHECK(de <= 1e-10, "%s: the energies differ by %.2e", m->name, de);
+    /* the energy that a run returns is that of its density with explicit integrals in C1, with symmetry as without */
+    if (!m->has_field) {
+        double e_on = 0.0, e_off = 0.0, abs_on = 0.0, abs_off = 0.0;
+        if (exact_energy(on.w, &e_on, &abs_on) || exact_energy(off.w, &e_off, &abs_off)) return 1;
+        /* 1e-11 Ha, or sixteen rounding units of the sum of the absolute values of the terms that make the energy where that is more */
+        const double e_tol = fmax(1e-11, 16.0 * DBL_EPSILON * fmax(abs_on, abs_off));
+        printf("    reported energy against that of its density in C1: auto %.1e, off %.1e (tolerance %.1e)\n", fabs(e_on - on.e),
+               fabs(e_off - off.e), e_tol);
+        CHECK(fabs(e_on - on.e) <= e_tol && fabs(e_off - off.e) <= e_tol,
+              "%s: the reported energy differs from that of its density with explicit integrals by %.2e (auto) and %.2e (off), "
+              "more than %.1e", m->name, fabs(e_on - on.e), fabs(e_off - off.e), e_tol);
+    }
+    /* neither run breaks the group of the integrals: the density of each, in C1 as well as with the group, is invariant under all of its
+     * operations to what the iteration leaves undetermined (a closed shell; the cases of the open shells and of the axial group have
+     * their own states and are not compared) */
+    CHECK(a->density_group_broken == 0 && o->density_group_broken == 0,
+          "%s: the density breaks the group of the integrals (auto: %d of %d operations, defect %.2e; off: %d of %d, %.2e): %s", m->name,
+          (int)a->density_group_ops, (int)a->density_group_total, a->density_group_lost, (int)o->density_group_ops,
+          (int)o->density_group_total, o->density_group_lost, a->flag[0] ? a->flag : o->flag);
     /* a degenerate state (the hole of CH4+ in one component of t2) has the same energy in every orientation, and a
      * different density matrix for each: its runs agree on the energy and on nothing finer */
     /* When rounding changes the stopping iterate, use the wavefunction's declared first-order occupied-space rotation tolerance. */
@@ -333,9 +503,10 @@ static int run_case(const mol *m, const char *label_expected, int32_t n_expected
         CHECK(cc != NULL && aim_sym_state_build_wfn(cc, on.w, &st) == AIM_OK && st != NULL, "%s: the symmetry certificate", m->name);
         const double leak = st->worst_kept_ratio * st->tols.state_tol;
         printf("    orbital certificate: %d of %d operations used (kind %d), worst leakage of the occupied space %.2e against the declared "
-               "convergence %.1e and the tolerance %.1e; all %d reduced builds of the run used %d operations: %d of them the whole group\n",
+               "convergence %.1e and the tolerance %.1e; all %d reduced builds of the run used %d operations: %d of them the whole group "
+               "(whole-set start %d)\n",
                (int)st->n_used, (int)st->n_found, (int)st->certificate_kind, leak, on.w->scf_conv, st->tols.state_tol,
-               (int)a->n_builds_reduced, (int)a->n_used, (int)a->n_builds_full);
+               (int)a->n_builds_reduced, (int)a->n_used, (int)a->n_builds_full, (int)a->normal_newton_whole_set_start);
         CHECK(st->certificate_kind == AIM_SYM_CERT_ORBITAL && st->n_found == n_expected && st->n_used == n_expected,
               "%s: the orbital certificate keeps %d of %d operations, the group of the integrals has %d", m->name, (int)st->n_used,
               (int)st->n_found, (int)n_expected);

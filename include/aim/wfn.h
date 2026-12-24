@@ -161,7 +161,10 @@ AIM_API aim_wfn *aim_wfn_create_raw_prims_i64(
  * aim_last_error_detail() give the words ("symmetry-broken solution: the shell of 2 degenerate orbitals ... the symmetric
  * configurations are not lower (the shell filled: higher by 0.79 Ha; ...): genuine broken symmetry; the symmetric
  * multiconfigurational state is available through GASSCF"); a state whose density breaks the axial symmetry of a linear
- * molecule without splitting such a shell says so; "" when nothing is flagged.
+ * molecule without splitting such a shell says so; so does a closed-shell state whose density keeps fewer of the operations of
+ * the point group of the integrals than they have, with neither of those causes (the lowest closed shell of the planar rectangle
+ * of [4]annulene in the compact basis keeps 4 of the 8 operations of D2h): its symmetric configuration is not compared, and it
+ * is flagged whatever sym.mode is, the group being built for the comparison; "" when nothing is flagged.
  *
  * A stationary state with a certified negative orbital-Hessian mode (a saddle: the dense inertia up to 64 rotations, a
  * negative-mode search up to 400 rotations and 120 AOs) is never returned; the call follows the mode to the lower state. A

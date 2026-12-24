@@ -367,7 +367,11 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      is verified to conserve $S$ and $H$ to $10^{-8}$) the one for which the occupied space has the largest overlap with a fixed
      reference vector of the AO basis, $f(\varphi)=\sum_i n_i\,(\mathbf r\cdot T(\varphi)\mathbf c_i)^2$, a trigonometric polynomial
      whose exact interpolant from 64 angles is maximized by Newton. A state that is invariant (the range of $f$ below $10^{-9}$ of
-     its size), a molecule that is not linear to rounding, a field across the axis, a basis of angular momentum above 15 ($T(\varphi)$ has the harmonics up to
+     its size, or below what the residual of the SCF leaves undetermined: the SCF leaves a cylindrical density cylindrical only to
+     about its own convergence, which is the size of that tolerance, and a state that stopped at the orbital gradient $g$ cannot tell
+     an asymmetry below $g/0.05$, the smallest gap of the rotation estimate below; N$_2$ in cc-pVDZ, whose cylindrical state is its
+     minimum, stops at $g\approx10^{-9}$ with a range of $1.4\times10^{-9}$, where the broken states of the compact basis have $0.2$
+     and more, and the polished state decides when the state is polished), a molecule that is not linear to rounding, a field across the axis, a basis of angular momentum above 15 ($T(\varphi)$ has the harmonics up to
      $l_{\max}$, every atom being on the axis, and $f$ is quadratic in it, so that $f$ has those up to $2\,l_{\max}$, and 64 samples
      resolve 31) and a basis that the AO action does not close on are left as
      they are (`aim_scf_sym_report.axial_orbit`, `axial_oriented`, `axial_polished`, `axial_variation`, `axial_angle`). The polish and the
@@ -378,7 +382,40 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      highest of the refined local maxima of the sampled interpolant, and states of equal maxima that are different densities have
      no canonical choice (the first angle of the turn is taken), which is a limit of the canonical orientation, not a proof of it. Measured: the AO densities of N$_2$ with and
      without symmetry agree to $2\times10^{-12}$ (they differed by 0.40), HF translated by $(7,-5,10)$ bohr to $3\times10^{-13}$,
-     and its $\sigma_{\mathrm F}$ to $2\times10^{-10}$ ppm.
+     and its $\sigma_{\mathrm F}$ to $2\times10^{-10}$ ppm. A cylindrical state is not flagged: N$_2$ and CO in cc-pVDZ, whose
+     cylindrical state is the minimum, come back with no flag, an empty `aim_last_error_detail()` and the orbital certificate of
+     $D_{\infty h}$ (32 operations) and $C_{\infty v}$ (16), and `c_scf_state_broken` checks that beside the flags of the
+     compact-basis states above.
+     **The group of the density of a closed shell.** A closed-shell determinant can break the group of the integrals with no shell of the
+     core Hamiltonian split and no continuous group, the two cases that the flags above name. The lowest closed-shell state that the
+     compact basis gives for the planar rectangle of [4]annulene (`tests/test_observables_aromaticity.c`: 88 AOs, $E=-147.0303394806$
+     Ha, aufbau gap $0.198$ Ha, orbital gradient $8.7\times10^{-10}$) is invariant under 4 of the 8 operations of $D_{2h}$ (orbital
+     certificate $C_{2v}$, worst leakage of the kept operations $7.9\times10^{-10}$), and it was returned with an empty flag: the
+     flags were made from a split shell and from the continuous group only, the candidates of the lowest-state route are eligible
+     when they are stationary, aufbau and free of a certified negative mode (the stability of an 88-orbital state is not
+     classified), and nothing compared the group of the density with the group of the integrals. After the axial orientation the
+     driver now does (`aim_scf_density_group`): an operation of the group of the integrals is kept when the relative defect of the AO
+     density under it is within the tolerance of the builds, $10^{-9}$, or within what the residual of the iteration leaves
+     undetermined, $g/0.05$ for a state that stopped at the orbital gradient $g$, the rule of the axial group above ($1.7\times10^{-8}$
+     for $g=8.7\times10^{-10}$; the kept operations of annulene have a defect of $5.9\times10^{-10}$, and the group, with the
+     operations that are lost, $0.51$), and a closed shell that keeps fewer operations than the integrals have is flagged: "symmetry-broken
+     solution: the density of the closed shell has lower symmetry than the nuclear frame: it is invariant under 4 of the 8 operations
+     of the group of the integrals (D2h) ... its symmetric configuration was not compared ...; the symmetric multiconfigurational
+     state is available through GASSCF", in the report, in `aim_wfn_scf_flag()` and in `aim_last_error_detail()`
+     (`aim_scf_sym_report.density_group_*` has the counts and the defects). The flag does not say that the state is the lowest: the
+     symmetric configuration is not compared (`AIM_SCF_TARGET_FULL_GROUP` returns no state for this molecule, the irreducible-multiplet
+     target not being certified under $D_{2h}$), so that it is the lowest closed-shell state that the solver found, which may be a
+     saddle. The check is made whatever the symmetry mode: with symmetry off or report the group of the integrals is built for the
+     comparison alone, into a report of its own, so that the counters of the run stay those of its C1 builds, and an operation is
+     lost only by a margin of $10^3$ over the tolerance, because a build in C1 leaves a symmetric density as symmetric as the
+     iteration converged it ($10^{-8}$ for benzene against the run with symmetry). The C1 run of annulene reaches another broken
+     state, $E=-147.0240660844$ Ha, 6.3 mEh above that one, with the orbital certificate $C_s$ (2 of 8 operations): the two modes do
+     not return one state for this molecule, and both are flagged. The check is for closed shells (the open shell with a degenerate
+     hole breaks the group by its nature), and a split shell and a continuous orbit have their own flags. `c_scf_state_annulene`
+     (about seven CPU-minutes) checks the flag, the counts, the margin between the defects and the orbital certificate, and
+     `c_scf_sym_*` check that no closed-shell run of its cases, with symmetry or without, is flagged and that
+     `aim_scf_density_group` keeps the operations of a converged density, and of the same with its highest occupied orbital mixed
+     by $10^{-12}$ rad with a vector that the group does not leave invariant, and loses them when the mixing is 0.3 rad.
      **Explicit native scalar UHF refinement** (`aim_wfn_run_uhf`). The caller supplies integer alpha and beta electron counts,
      $N_\alpha$ and $N_\beta$, which must sum to the seed's electron count and map to its supported integer determinant
      occupations. The solver builds separate S-orthonormal spatial-orbital frames for the two spin sectors. Its spin
@@ -450,6 +487,77 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      recomputed from the same current integral handle. A resolved contradictory sign in comparable builds rejects the
      trial; an unresolved subtraction leaves the signed analytic increment to set the trust ratio. The existing trust-ratio,
      orbital-gradient, orthogonality, stationarity and root checks remain in force.
+     The iteration declares a state converged when the largest orbital-gradient element is below $10^{-7}$ and the rotation of the
+     occupied space that the next Roothaan step would make is below $10^{-8}$, a tenth of the declared density convergence
+     (`aim_scf_rotation`): the largest singular value of $K_{ia}=F_{ia}/(\epsilon_a-\epsilon_i)$ over the occupied orbitals $i$ (closed,
+     then open) and the orbitals $a$ of a higher class (open, virtual), the denominator not below $0.05$ Ha. The $\epsilon$ are the
+     energies of the canonical orbitals of the effective Fock operator, the eigenvectors of its closed, open and virtual diagonal
+     blocks, and $F_{ia}$ its elements between them. The orbitals of a Newton iterate are not canonical (each Cayley step mixes the
+     orbitals of a class among themselves); in them the diagonal elements are averages of orbital energies and are not the
+     denominators of the next step. At the benzene iterate that the diagonal accepted (orbital gradient $1.7\times10^{-8}$,
+     estimate $1.3\times10^{-9}$) the canonical estimate is $2.1\times10^{-8}$ and the density was $3.9\times10^{-7}$ from the solution
+     (the root of the sum of the squares of the sines of the principal angles); its occupied space leaked $5.6\times10^{-7}$ under
+     the operations of $D_{6h}$ against the declared $10^{-7}$, and the AO density matrices of the runs with and without symmetry
+     differed by $2.9\times10^{-7}$ to $3.7\times10^{-7}$. The estimate omits the response of the Fock operator to the rotation and
+     reads low where the orbital Hessian is softer than the orbital energy differences (here by a factor of 19). `c_scf_hvp_dense`
+     checks that it does not change under rotations inside the classes.
+     Being a property of the state and not of the basis, the estimate makes a restart from a converged state idempotent:
+     `aim_wfn_run_scf` starts from the natural orbitals of a state, in another basis (the occupied orbitals mixed among themselves, the
+     virtual orbitals completed from the unit vectors), finds the state stationary with a rotation below the criterion, and returns it
+     unchanged. Read from the diagonal in the basis of the iterate, the estimate decided differently in the two bases: the rotated
+     water of `test_gaussian_df` (with the symmetry of the run) stopped $6\times10^{-7}$ from its solution in the AO density matrix
+     under the built-in linear algebra (under oneMKL, whose rounding stopped it at a good iterate, it did not), every restart moved it
+     by that, its dipole by $6\times10^{-7}$, and the next restart moved it back (Accelerate: $1.8\times10^{-6}$). `c_auto_scf` and
+     its hosted twin apply `aim_wfn_run_scf` three times to that state: the density may change by the declared convergence at the
+     first restart and by $10^{-9}$ at the others.
+     A solve that selects a state (not a polish at a fraction of the declared convergence, not an imported seed whose root is kept,
+     not a symmetry-preserving tangent) takes one Newton step more when the criteria first hold if 20 times the estimate exceeds the
+     declared $10^{-7}$ (an estimate between $5\times10^{-9}$ and the criterion $10^{-8}$), 20 being an empirical bound, from one
+     molecule, a little above the largest ratio of the density error to the estimate that was met (19, at the iterate above), and
+     returns the state that step reaches: by the quadratic convergence of the step its error is the square of the one that the
+     estimate allowed. A state whose estimate times 20 is inside the declared convergence is returned as it is, and so is a state
+     at which the step cannot be taken, or whose energy change the Fock
+     builds do not resolve (a predicted reduction near $10^{-18}$ Ha, the first-order error of a reduced build whose density is
+     invariant to $10^{-9}$ only): the step is not accepted and the state at which the criteria held is the result.
+     A Fock build with a subgroup is exact for a density that the group leaves invariant and, for one that it leaves invariant to
+     $10^{-9}$ (`AIM_SCF_SYM_DENSITY_TOL`) only, wrong to the first order of the defect, because the representative quartets contract
+     the density without symmetrizing it: benzene at a defect of $5\times10^{-10}$ had an energy $1.2\times10^{-10}$ Ha below that of
+     the same density in $C_1$. The energy that the iteration returns is that of its density with the explicit integrals (one $C_1$
+     build) when its last build used a subgroup, and `c_scf_sym_*` check each run without a field, of a closed shell or of a
+     determinant with open shells (CH$_4^+$, triplet O$_2$), with and without symmetry, against that energy to $10^{-11}$ Ha (sixteen
+     rounding units of the sum of the absolute values of its terms where that is more). The energy of an imported stationary seed,
+     which `aim_wfn_run_scf` compares with the energy that its solve returns to decide that the root is the same (to $10^{-9}$ Ha), is
+     computed in $C_1$ as well: next to the exact energy of the solve, a reduced build of the seed would differ by the first-order
+     error above. The energy of the explicit UHF refinement (`aim_wfn_run_uhf`) is that of its density in $C_1$ as well. At the
+     release head the water of the restart test returned $2.2\times10^{-9}$ Ha below the variational energy of its density under the
+     built-in linear algebra ($1.5\times10^{-10}$ under oneMKL), and `c_auto_scf` checks the energy of the SCF and of each restart of
+     that water against that of its density.
+     An iteration of orbital rotations cannot change the number of occupied orbitals of an irrep without leaving the densities that
+     the group leaves invariant, and the core Hamiltonian occupies the orbitals of a pair that the aufbau cutoff splits unlike the
+     converged state does. Benzene, whose cutoff falls between the members of an exactly degenerate pair (at most $2\times10^{-12}$ Ha
+     apart in the core Hamiltonian), has no $D_{6h}$-invariant determinant of 21 doubly occupied orbitals: from the core-H
+     determinant its first Fock build has 4 of the 24 operations. Hexane, whose cutoff falls between two orbitals of different
+     irreps of $C_{2h}$ that the core Hamiltonian has $1.1\times10^{-6}$ Ha apart, starts in the group (the invariance defect of the
+     guess, $5\times10^{-10}$, is below the selection tolerance of $10^{-9}$), leaves it in the middle of the iteration and returns
+     to it at convergence: at the release head 27 of its 33 reduced Fock builds had the whole group, the others a subgroup, and a
+     run took 480 s at eight threads, the Hessian-vector products of the Newton iterations being $C_1$ builds. The start of the
+     core-H Newton route is therefore, for a closed shell with a group of the integrals that is not the axial one and a core-H
+     cutoff gap within $10^{-5}$ Ha (`AIM_SCF_DEGENERACY_TOL`), the orbitals of the legacy iteration described above, every Fock build
+     of which is in the whole group, from which Newton solves with the exact Hessian: the same state, certified the same way, with
+     the effective-Fock start and the selection unchanged. It is used when that iteration converges to an aufbau state whose
+     density is invariant under the whole group to $10^{-9}$ (checked on the density); a symmetry-broken shell, or no convergence,
+     leaves the core-H determinant as the start (`aim_scf_sym_report.normal_newton_whole_set_start` says which). Of the entries of
+     the corpus that take the lowest-state route only benzene qualifies, and of the zigzag $n$-alkanes of `c_scf_sym_alkane` hexane
+     and octane (core-H gaps of $1.1\times10^{-6}$ and $6.3\times10^{-6}$ Ha; those of butane and pentane are $1.7\times10^{-4}$ and
+     $7.7\times10^{-3}$). `c_scf_sym_benzene` and `c_scf_sym_alkane` assert
+     the orbital certificate with the whole group, the leakage within the declared convergence, every reduced Fock build in the
+     whole group and the pinned energy, as `c_scf_sym_methane` does for its 19 builds. Measured (RelWithDebInfo, two threads):
+     hexane 60 Fock builds, all of them in the 4 operations, 6 CPU-minutes, a leakage of $3.6\times10^{-14}$; the iteration started
+     from the core-H determinant (the route of the release head with the stopping estimate, measured with the confirmation step
+     taken on every state whose criteria did not hold three decades inside, its first form) took 53 builds, 33 of them reduced
+     and 4 of those with the whole group, and about 70 CPU-minutes, the energies agreeing to $10^{-13}$ Ha; benzene 17 builds, all
+     of them in the 24 operations, under a minute (at the release head 50 builds, 27 reduced, 2 of them with the whole group, and
+     a leakage of $5.6\times10^{-7}$).
    - **Joint scalar GASSCF.** `aim_wfn_run_gasscf_ensemble` uses the joint CI and orbital Newton solver for
      single or multiple state requests. `aim_wfn_run_gasscf` constructs a singleton exact-spin, sector-local
      root-0 request and delegates to the same analytic joint solver, preserving its single-state WFN and report

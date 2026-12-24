@@ -892,6 +892,115 @@ static int check_trial_delta_resolution_policy(void)
     return failures == failures_before;
 }
 
+/* The estimate that stops the native iteration, the rotation of the occupied space that the next Roothaan step would make
+ * (aim_scf_rotation), is a property of the state and not of the basis in which the orbitals of a class are written. The orbitals of a
+ * Newton iterate are mixed among themselves by every Cayley step; the diagonal elements of the effective Fock matrix in them are then
+ * averages of orbital energies and are not the denominators of the next step (benzene: an iterate whose diagonal read 1.3e-9 had a
+ * rotation of 2.1e-8 in its canonical orbitals, and a density 3.9e-7 from the solution). */
+static double rotation_from_diagonal(int32_t m, int32_t n_closed, int32_t n_occ, const double *F)
+{
+    /* the estimate as it was read before: the diagonal elements of F in the orbitals as they are */
+    double *K = (double *)calloc((size_t)n_occ * (size_t)m, sizeof(double));
+    double *G = (double *)calloc((size_t)n_occ * (size_t)n_occ, sizeof(double));
+    double *w = (double *)calloc((size_t)n_occ, sizeof(double));
+    double *V = (double *)calloc((size_t)n_occ * (size_t)n_occ, sizeof(double));
+    double kappa = NAN;
+    if (K && G && w && V) {
+        for (int32_t a = 0; a < n_occ; ++a)
+            for (int32_t b = (a < n_closed) ? n_closed : n_occ; b < m; ++b) {
+                double den = F[(size_t)b * (size_t)m + (size_t)b] - F[(size_t)a * (size_t)m + (size_t)a];
+                if (!(den > 0.05)) den = 0.05;
+                K[(size_t)a * (size_t)m + (size_t)b] = F[(size_t)a * (size_t)m + (size_t)b] / den;
+            }
+        for (int32_t i = 0; i < n_occ; ++i)
+            for (int32_t j = 0; j < n_occ; ++j) {
+                double sum = 0.0;
+                for (int32_t b = 0; b < m; ++b) sum += K[(size_t)i * (size_t)m + (size_t)b] * K[(size_t)j * (size_t)m + (size_t)b];
+                G[(size_t)i * (size_t)n_occ + (size_t)j] = sum;
+            }
+        if (aim_dsyev(n_occ, G, w, V) == AIM_OK) kappa = sqrt(fabs(w[n_occ - 1]));
+    }
+    free(K); free(G); free(w); free(V);
+    return kappa;
+}
+
+static double unit_uniform(uint64_t *state)
+{
+    *state ^= *state << 13; *state ^= *state >> 7; *state ^= *state << 17;
+    return (double)(*state >> 11) / 9007199254740992.0 - 0.5;
+}
+
+static int check_rotation_estimate_canonical(void)
+{
+    const int failures_before = failures;
+    /* one occupied and one empty orbital: the rotation is the element over the gap, and the floor of 0.05 Ha is the denominator of a
+     * smaller gap */
+    {
+        const double wide[4] = {-0.5, 3.0e-4, 3.0e-4, 0.5};
+        const double narrow[4] = {0.0, 1.0e-4, 1.0e-4, 0.01};
+        double k = NAN;
+        CHECK(aim_scf_rotation(2, 1, 1, wide, &k) == AIM_OK && fabs(k - 3.0e-4) < 1e-15,
+              "rotation of a two-orbital Fock matrix: %.17g, expected 3e-4", k);
+        CHECK(aim_scf_rotation(2, 1, 1, narrow, &k) == AIM_OK && fabs(k - 1.0e-4 / 0.05) < 1e-15,
+              "rotation across a gap below the floor: %.17g, expected %.17g", k, 1.0e-4 / 0.05);
+    }
+    /* closed, open and virtual orbitals of an effective Fock matrix; rotations inside each class leave the estimate where it was */
+    enum { M = 14, NC = 3, NO = 2 };
+    const int32_t lo[3] = {0, NC, NC + NO}, hi[3] = {NC, NC + NO, M};
+    double F[M * M], Q[M * M], T[M * M], Fr[M * M];
+    uint64_t rng = 0x9e3779b97f4a7c15ull;
+    for (int32_t i = 0; i < M; ++i) {
+        for (int32_t j = 0; j <= i; ++j) {
+            int32_t ci = 2, cj = 2;
+            for (int c = 0; c < 3; ++c) { if (i >= lo[c] && i < hi[c]) ci = c; if (j >= lo[c] && j < hi[c]) cj = c; }
+            double v = (ci == cj) ? 0.15 * unit_uniform(&rng) : 4.0e-3 * unit_uniform(&rng);
+            if (i == j) v = (ci == 0) ? -2.0 + 0.6 * unit_uniform(&rng) : (ci == 1) ? -0.4 + 0.3 * unit_uniform(&rng)
+                                                                                        : 0.5 + 2.5 * (double)(i - NC - NO) / (double)(M - NC - NO);
+            F[(size_t)i * M + (size_t)j] = F[(size_t)j * M + (size_t)i] = v;
+        }
+    }
+    double k0 = NAN, k1 = NAN;
+    CHECK(aim_scf_rotation(M, NC, NC + NO, F, &k0) == AIM_OK && k0 > 1e-4 && isfinite(k0), "rotation of the model Fock matrix: %.6g", k0);
+    const double old0 = rotation_from_diagonal(M, NC, NC + NO, F);
+    for (int trial = 0; trial < 4; ++trial) {
+        /* an orthogonal matrix that is block diagonal in the three classes: Gram-Schmidt of random columns inside each */
+        memset(Q, 0, sizeof(Q));
+        for (int c = 0; c < 3; ++c) {
+            for (int32_t j = lo[c]; j < hi[c]; ++j) {
+                for (int32_t i = lo[c]; i < hi[c]; ++i) Q[(size_t)i * M + (size_t)j] = unit_uniform(&rng);
+                for (int pass = 0; pass < 2; ++pass)
+                    for (int32_t p = lo[c]; p < j; ++p) {
+                        double dot = 0.0;
+                        for (int32_t i = lo[c]; i < hi[c]; ++i) dot += Q[(size_t)i * M + (size_t)p] * Q[(size_t)i * M + (size_t)j];
+                        for (int32_t i = lo[c]; i < hi[c]; ++i) Q[(size_t)i * M + (size_t)j] -= dot * Q[(size_t)i * M + (size_t)p];
+                    }
+                double nrm = 0.0;
+                for (int32_t i = lo[c]; i < hi[c]; ++i) nrm += Q[(size_t)i * M + (size_t)j] * Q[(size_t)i * M + (size_t)j];
+                nrm = sqrt(nrm);
+                for (int32_t i = lo[c]; i < hi[c]; ++i) Q[(size_t)i * M + (size_t)j] /= nrm;
+            }
+        }
+        for (int32_t i = 0; i < M; ++i)
+            for (int32_t j = 0; j < M; ++j) {
+                double sum = 0.0;
+                for (int32_t p = 0; p < M; ++p) sum += F[(size_t)i * M + (size_t)p] * Q[(size_t)p * M + (size_t)j];
+                T[(size_t)i * M + (size_t)j] = sum;
+            }
+        for (int32_t i = 0; i < M; ++i)
+            for (int32_t j = 0; j < M; ++j) {
+                double sum = 0.0;
+                for (int32_t p = 0; p < M; ++p) sum += Q[(size_t)p * M + (size_t)i] * T[(size_t)p * M + (size_t)j];
+                Fr[(size_t)i * M + (size_t)j] = sum;
+            }
+        const double old1 = rotation_from_diagonal(M, NC, NC + NO, Fr);
+        CHECK(aim_scf_rotation(M, NC, NC + NO, Fr, &k1) == AIM_OK && fabs(k1 - k0) <= 1e-12,
+              "rotation estimate changed under a rotation inside the classes: %.15g, then %.15g (trial %d)", k0, k1, trial);
+        CHECK(fabs(old1 - old0) > 1e-4 * old0,
+              "the diagonal estimate did not change under the rotation (%.6g, %.6g): the model does not exercise the defect", old0, old1);
+    }
+    return failures == failures_before;
+}
+
 static int dense_uhf_fock_mo(
     int32_t nao, int32_t m, int32_t n_alpha, int32_t n_beta,
     const double *C_alpha, const double *C_beta, const double *h, const double *eri,
@@ -1159,6 +1268,7 @@ static int test_uhf_hvp(aim_ctx *ctx)
 int main(void)
 {
     (void)check_trial_delta_resolution_policy();
+    (void)check_rotation_estimate_canonical();
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
     if (!ctx) {
         fprintf(stderr, "FAIL: create serial context\n");
@@ -1173,6 +1283,6 @@ int main(void)
     (void)test_uhf_hvp(ctx);
     aim_ctx_destroy(ctx);
     if (failures) return 1;
-    puts("PASS: exact RHF/ROHF/UHF HVP and stable HF increments match independent dense AO references");
+    puts("PASS: exact RHF/ROHF/UHF HVP and stable HF increments match independent dense AO references; the rotation estimate is independent of the mixing inside a class");
     return 0;
 }
