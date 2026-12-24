@@ -11,7 +11,7 @@ if(CMAKE_HOST_APPLE AND NOT DEFINED CMAKE_TOOLCHAIN_FILE AND NOT DEFINED ENV{CMA
    AND EXISTS "/usr/bin/clang")
   set(CMAKE_C_COMPILER "/usr/bin/clang" CACHE FILEPATH "C compiler")
 endif()
-project(aim VERSION 1.1.0 LANGUAGES C)
+project(aim VERSION 1.1.1 LANGUAGES C)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 

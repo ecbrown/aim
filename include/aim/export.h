@@ -65,7 +65,7 @@ extern "C" {
  * AIM_VERSION_NUMBER of the header it was compiled against. */
 #define AIM_VERSION_MAJOR 1
 #define AIM_VERSION_MINOR 1
-#define AIM_VERSION_PATCH 0
+#define AIM_VERSION_PATCH 1
 #define AIM_VERSION_TWEAK 0
 #define AIM_VERSION_ENCODE(major, minor, patch, tweak) \
     ((major) * 1000000 + (minor) * 10000 + (patch) * 100 + (tweak))
