@@ -35,7 +35,7 @@
 #endif
 
 #define PI_CONST 3.14159265358979323846
-#define ANGSTROM 0.529177210903
+#define ANGSTROM AIM_BOHR_TO_ANGSTROM   /* the library constant: a_0 in angstrom (CODATA 2022) */
 
 /* the hydrogens on the exterior bisector of each CCC angle at the C-H distance rch */
 static void add_hydrogens(int n, double *Z, double *xyz, double rch)

@@ -38,7 +38,7 @@
 #endif
 
 #define PI_CONST 3.14159265358979323846
-#define ANGSTROM 0.529177210903
+#define ANGSTROM AIM_BOHR_TO_ANGSTROM   /* the library constant: a_0 in angstrom (CODATA 2022) */
 
 #define CHECK(c, ...) \
     do { if (!(c)) { fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); return 1; } } while (0)
