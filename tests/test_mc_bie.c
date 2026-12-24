@@ -355,7 +355,7 @@ static int case_synthetic(aim_ctx *ctx)
 {
     const double c0sq = 0.82, c1sq = 0.18;
     const double site[3][3] = {{0.0, 0.0, -1.1}, {0.0, 0.0, 1.1}, {0.0, 1.9, 0.0}};
-    const double masses[3] = {1836.15267343, 3670.48296788, 5497.9};
+    const double masses[3] = {AIM_M_PROTON_AU, AIM_M_DEUTERON_AU, 5497.9 /* a third mass of the synthetic state, not a constant of the library */};
     const double z_nuc[3] = {1.0, 1.0, 1.0};
     double xyz[9];
     for (int s = 0; s < 3; ++s)
@@ -462,7 +462,7 @@ static int case_refusals(aim_ctx *ctx)
         const int32_t types[1] = {1};
         const double occ[1] = {2.0}, coeff[1] = {pow(2.0 * a / 3.14159265358979323846, 0.75)};
         CHECK(aim_mc_state_remove_species(two) == AIM_OK &&
-                  aim_mc_state_add_species_gto(two, "H", 1836.15, 1.0, 0.5, AIM_MC_FERMION, 2.0, 1, ctr, types, &a, 1, occ, coeff, NULL) == AIM_OK,
+                  aim_mc_state_add_species_gto(two, "H", AIM_M_PROTON_AU, 1.0, 0.5, AIM_MC_FERMION, 2.0, 1, ctr, types, &a, 1, occ, coeff, NULL) == AIM_OK,
               "two particles in one species");
         expect_refusal("two identical particles in one species", ctx, two, &opt, "mc_bie_same_species_pair_absent");
         aim_mc_state_destroy(two);
@@ -474,7 +474,7 @@ static int case_refusals(aim_ctx *ctx)
         const double ctr[3] = {0.0, 0.0, 0.0}, a = 4.0;
         const int32_t types[1] = {1};
         const double occ[1] = {1.0}, coeff[1] = {pow(2.0 * a / 3.14159265358979323846, 0.75)};
-        CHECK(aim_mc_state_add_species_gto(none, "H", 1836.15, 1.0, 0.5, AIM_MC_FERMION, 1.0, 1, ctr, types, &a, 1, occ, coeff, NULL) == AIM_OK, "a species alone");
+        CHECK(aim_mc_state_add_species_gto(none, "H", AIM_M_PROTON_AU, 1.0, 0.5, AIM_MC_FERMION, 1.0, 1, ctr, types, &a, 1, occ, coeff, NULL) == AIM_OK, "a species alone");
         expect_refusal("species without electrons", ctx, none, &opt, "mc_bie_electron_slot_absent");
         aim_mc_state_destroy(none);
     }
