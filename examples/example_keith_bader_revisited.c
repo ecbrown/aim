@@ -13,8 +13,11 @@
 #include "aim.h"
 #include "aim_example_threads.h"
 
+#include <ctype.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifndef AIM_EXAMPLE_THREAD_COUNT
@@ -77,8 +80,267 @@ static int compute_mu_z_basins(
     return 1;
 }
 
-int main(void)
+/* Pieces. With no argument the program runs all four parts in order, as it always has. --part N[,N...] chooses parts and
+ * --molecule NAME[,NAME...] chooses molecules (either may be repeated); together they choose those molecules of those parts:
+ * Parts I and II take H2 LiH HF CO H2O, Part III CN- NH4+ H3O+ Li2, Part IV H2+ HD+. A piece builds every wavefunction it
+ * needs, so what it prints is what the full run prints for it. CTest registers the pieces as c_example_kb_* with the label
+ * kb_split (CMakeLists.txt), so that they run side by side.
+ * Exit status: 0 the checks passed, 1 one failed, 2 the arguments are not valid, 77 (EXAMPLE_SKIP_CODE) the checks passed and
+ * the legacy literature comparisons of the piece are not built. A run with a selector names what failed on stderr (kb_fail);
+ * the run without one prints what it always did. */
+#define KB_PARTS 4
+#define KB_MOL_MAX 32
+#define KB_NAME_MAX 16
+
+static const char *const kb_part_name[KB_PARTS + 1] = {"", "I", "II", "III", "IV"};
+static const char *const kb_part_mols[KB_PARTS + 1][6] = {
+    {NULL},
+    {"H2", "LiH", "HF", "CO", "H2O", NULL},
+    {"H2", "LiH", "HF", "CO", "H2O", NULL},
+    {"CN-", "NH4+", "H3O+", "Li2", NULL},
+    {"H2+", "HD+", NULL}
+};
+
+static struct {
+    int chosen;                          /* --part or --molecule was given */
+    int list;                            /* --list: print the pieces that are selected and stop */
+    int n_part;
+    int part_on[KB_PARTS + 1];
+    int n_mol;
+    char mol[KB_MOL_MAX][KB_NAME_MAX];
+} g_sel;
+
+static int kb_same_name(const char *a, const char *b)
 {
+    while (*a && *b) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
+        ++a;
+        ++b;
+    }
+    return *a == *b;
+}
+
+/* does this molecule of this part run? A name that kb_part_mols does not list would run in the full run and in no piece, so it
+ * stops the program instead. */
+static int kb_selected(int part, const char *name)
+{
+    int listed = 0;
+    for (int i = 0; kb_part_mols[part][i]; ++i) listed |= kb_same_name(kb_part_mols[part][i], name);
+    if (!listed) {
+        fprintf(stderr, "internal error: %s of Part %s is not in kb_part_mols\n", name, kb_part_name[part]);
+        exit(2);
+    }
+    if (g_sel.n_part > 0 && !g_sel.part_on[part]) return 0;
+    if (g_sel.n_mol == 0) return 1;
+    for (int i = 0; i < g_sel.n_mol; ++i) {
+        if (kb_same_name(g_sel.mol[i], name)) return 1;
+    }
+    return 0;
+}
+
+static int kb_part_active(int part)
+{
+    for (int i = 0; kb_part_mols[part][i]; ++i) {
+        if (kb_selected(part, kb_part_mols[part][i])) return 1;
+    }
+    return 0;
+}
+
+static int kb_runs_everything(void)
+{
+    for (int p = 1; p <= KB_PARTS; ++p) {
+        for (int i = 0; kb_part_mols[p][i]; ++i) {
+            if (!kb_selected(p, kb_part_mols[p][i])) return 0;
+        }
+    }
+    return 1;
+}
+
+static void kb_usage(FILE *fp)
+{
+    fprintf(fp,
+            "usage: example_keith_bader_revisited [--part N[,N...]]... [--molecule NAME[,NAME...]]... [--list]\n"
+            "  no argument   all four parts, in order\n"
+            "  --part N      Part N (1 to 4)\n"
+            "  --molecule M  Parts I and II: H2 LiH HF CO H2O; Part III: CN- NH4+ H3O+ Li2; Part IV: H2+ HD+\n"
+            "  both          the molecules named, in the parts named\n"
+            "  --list        print the pieces selected (part and molecule), one to a line, and stop\n"
+            "exit status: 0 passed, 1 a check failed, 2 the arguments are not valid, "
+            "77 passed without the legacy literature comparisons\n");
+}
+
+/* 0: run what is selected; 1: the usage was asked for and printed; 2: the arguments are not valid (the reason is on stderr) */
+static int kb_parse_args(int argc, char **argv)
+{
+    for (int i = 1; i < argc; ++i) {
+        const char *arg = argv[i];
+        const char *list = NULL;
+        int is_part = 0;
+        if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0) {
+            kb_usage(stdout);
+            return 1;
+        }
+        if (strcmp(arg, "--list") == 0) {
+            g_sel.list = 1;
+            continue;
+        }
+        if (strcmp(arg, "--part") == 0 || strncmp(arg, "--part=", 7) == 0) {
+            is_part = 1;
+            if (arg[6] == '=') list = arg + 7;
+        } else if (strcmp(arg, "--molecule") == 0 || strncmp(arg, "--molecule=", 11) == 0) {
+            is_part = 0;
+            if (arg[10] == '=') list = arg + 11;
+        } else {
+            fprintf(stderr, "unknown argument '%s'\n", arg);
+            kb_usage(stderr);
+            return 2;
+        }
+        if (!list) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "%s needs a value\n", arg);
+                kb_usage(stderr);
+                return 2;
+            }
+            list = argv[++i];
+        }
+        for (const char *p = list;;) {
+            char item[KB_NAME_MAX];
+            size_t n = strcspn(p, ",");
+            if (n == 0 || n >= sizeof(item)) {
+                fprintf(stderr, "'%s' is not a comma list of %s\n", list, is_part ? "parts (1 to 4)" : "molecule names");
+                kb_usage(stderr);
+                return 2;
+            }
+            memcpy(item, p, n);
+            item[n] = '\0';
+            if (is_part) {
+                if (item[1] != '\0' || item[0] < '1' || item[0] > '0' + KB_PARTS) {
+                    fprintf(stderr, "part '%s': the parts are 1 to %d\n", item, KB_PARTS);
+                    kb_usage(stderr);
+                    return 2;
+                }
+                if (!g_sel.part_on[item[0] - '0']) {
+                    g_sel.part_on[item[0] - '0'] = 1;
+                    ++g_sel.n_part;
+                }
+            } else {
+                if (g_sel.n_mol >= KB_MOL_MAX) {
+                    fprintf(stderr, "more than %d --molecule names\n", KB_MOL_MAX);
+                    return 2;
+                }
+                memcpy(g_sel.mol[g_sel.n_mol++], item, n + 1u);
+            }
+            p += n;
+            if (*p == '\0') break;
+            ++p;
+        }
+    }
+    g_sel.chosen = g_sel.n_part > 0 || g_sel.n_mol > 0;
+    /* a name that no selected part has is a mistake, not an empty selection that passes */
+    for (int i = 0; i < g_sel.n_mol; ++i) {
+        int known = 0;
+        for (int p = 1; p <= KB_PARTS; ++p) {
+            if (g_sel.n_part > 0 && !g_sel.part_on[p]) continue;
+            for (int k = 0; kb_part_mols[p][k]; ++k) {
+                if (kb_same_name(g_sel.mol[i], kb_part_mols[p][k])) known = 1;
+            }
+        }
+        if (!known) {
+            fprintf(stderr, "molecule '%s' is in none of the selected parts\n", g_sel.mol[i]);
+            kb_usage(stderr);
+            return 2;
+        }
+    }
+    return 0;
+}
+
+static void kb_list_pieces(void)
+{
+    for (int p = 1; p <= KB_PARTS; ++p) {
+        for (int i = 0; kb_part_mols[p][i]; ++i) {
+            if (kb_selected(p, kb_part_mols[p][i])) printf("%d %s\n", p, kb_part_mols[p][i]);
+        }
+    }
+}
+
+/* "Part I: H2, LiH; Part II: HF" */
+static void kb_print_selection(void)
+{
+    for (int p = 1, first_part = 1; p <= KB_PARTS; ++p) {
+        if (!kb_part_active(p)) continue;
+        printf("%sPart %s:", first_part ? "" : "; ", kb_part_name[p]);
+        first_part = 0;
+        for (int i = 0, first = 1; kb_part_mols[p][i]; ++i) {
+            if (!kb_selected(p, kb_part_mols[p][i])) continue;
+            printf("%s %s", first ? "" : ",", kb_part_mols[p][i]);
+            first = 0;
+        }
+    }
+}
+
+/* the failed clause of a piece, on stderr, by name and with the values it compares: no tolerance is repeated here */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 3, 4)))
+#endif
+static void kb_fail(int part, const char *piece, const char *fmt, ...)
+{
+    if (!g_sel.chosen) return; /* the run without a selector fails as it always did; remove this line to name the clause there too */
+    va_list ap;
+    fflush(stdout); /* the rows before the failure come first in a log that holds both streams */
+    fprintf(stderr, "FAIL: Part %s, %s: ", kb_part_name[part], piece);
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+}
+
+/* A failure message for a check whose failure path has no room for a line of ours (one line under a condition that carries its
+ * tolerances): kb_defer sets it before the check, kb_defer_clear removes it once the check has passed, and what is left when the
+ * program ends is printed then, by the exit handler. */
+static char g_deferred[640];
+
+static void kb_report_deferred(void)
+{
+    if (g_sel.chosen && g_deferred[0]) {
+        fflush(stdout);
+        fputs(g_deferred, stderr);
+    }
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 3, 4)))
+#endif
+static void kb_defer(int part, const char *piece, const char *fmt, ...)
+{
+    va_list ap;
+    int n = snprintf(g_deferred, sizeof(g_deferred), "FAIL: Part %s, %s: ", kb_part_name[part], piece);
+    if (n < 0 || (size_t)n >= sizeof(g_deferred)) {
+        g_deferred[0] = '\0';
+        return;
+    }
+    va_start(ap, fmt);
+    int m = vsnprintf(g_deferred + n, sizeof(g_deferred) - (size_t)n, fmt, ap);
+    va_end(ap);
+    size_t used = m < 0 ? (size_t)n : (size_t)n + (size_t)m;
+    if (used + 2u > sizeof(g_deferred)) used = sizeof(g_deferred) - 2u;
+    g_deferred[used] = '\n';
+    g_deferred[used + 1u] = '\0';
+}
+
+static void kb_defer_clear(void)
+{
+    g_deferred[0] = '\0';
+}
+
+int main(int argc, char **argv)
+{
+    int arg_status = kb_parse_args(argc, argv);
+    if (arg_status != 0) return arg_status == 1 ? 0 : 2;
+    if (g_sel.list) {
+        kb_list_pieces();
+        return 0;
+    }
+    if (g_sel.chosen) (void)atexit(kb_report_deferred);
     int32_t thread_count = aim_example_thread_count(AIM_EXAMPLE_THREAD_COUNT);
     if (thread_count < 0) return 2;
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, thread_count);
@@ -124,14 +386,18 @@ int main(void)
     };
 
     const double E_step = 0.002;
+    if (!kb_part_active(1)) goto part_1_done;
     printf("=== Part I: Electric polarizability from analytical and integrated dipoles ===\n");
     printf("%-5s  Sum_N      alpha_zz(AO)  alpha_zz(sum A)  Shift+10 diff   Origin-Invariant?\n", "Mol");
     for (int m = 0; m < 5; ++m) {
+        if (!kb_selected(1, mols[m].name)) continue;
         int32_t nat = mols[m].nat;
         double ref_p, ref_m, mu_p, mu_m, sum_Np, sum_Nm;
         if (!compute_mu_z_basins(ctx, nat, mols[m].Z, mols[m].xyz, +E_step, &ref_p, &mu_p, &sum_Np) ||
             !compute_mu_z_basins(ctx, nat, mols[m].Z, mols[m].xyz, -E_step, &ref_m, &mu_m, &sum_Nm)) {
             aim_ctx_destroy(ctx);
+            kb_fail(1, mols[m].name, "basin dipoles at Fz = +-%g, original origin: not obtained "
+                    "(SCF in the field, basin integration or molecular dipole)", E_step);
             return 1;
         }
         double alpha_mol = (ref_p - ref_m) / (2.0 * E_step);
@@ -144,6 +410,8 @@ int main(void)
         if (!compute_mu_z_basins(ctx, nat, mols[m].Z, xyz_shift, +E_step, NULL, &mu_sp, NULL) ||
             !compute_mu_z_basins(ctx, nat, mols[m].Z, xyz_shift, -E_step, NULL, &mu_sm, NULL)) {
             aim_ctx_destroy(ctx);
+            kb_fail(1, mols[m].name, "basin dipoles at Fz = +-%g, shifted by +10: not obtained "
+                    "(SCF in the field, basin integration or molecular dipole)", E_step);
             return 1;
         }
         double alpha_shift = (mu_sp - mu_sm) / (2.0 * E_step);
@@ -154,14 +422,20 @@ int main(void)
         fflush(stdout);
         if (!ok) {
             aim_ctx_destroy(ctx);
+            kb_fail(1, mols[m].name, "polarizability (alpha_zz(AO) positive, alpha_zz(sum A) equal to it, the same after the shift of +10): "
+                    "alpha_zz(AO)=%.6f alpha_zz(sum A)=%.6f |sum A - AO|=%.3e shift diff=%.3e",
+                    alpha_mol, alpha_sum, fabs(alpha_sum - alpha_mol), shift_diff);
             return 1;
         }
     }
+part_1_done:
+    if (!kb_part_active(2)) goto part_2_done;
 
     printf("\n=== Part II: Magnetic response (local and interbasin moments) ===\n");
     printf("Note: built-in compact basis, a code-test basis (CONVENTIONS.md, Section 5, item 3, Molecular Auto Mode): HF and CO are symmetry-broken in it, hence the negative rotation curvatures below; use a host-computed wavefunction for chemistry.\n");
     printf("%-5s  chi_iso(mol)  KeithLocal   FluxCorr    sum(L+F)     LocalFrac   Closure     Shift(+7,-5,+10)\n", "Mol");
     for (int m = 0; m < 5; ++m) {
+        if (!kb_selected(2, mols[m].name)) continue;
         int32_t nat = mols[m].nat;
         double energy = 0.0;
         aim_wfn *w = aim_wfn_from_geometry(ctx, nat, mols[m].Z, mols[m].xyz, 0, 0, &energy);
@@ -174,6 +448,10 @@ int main(void)
         aim_wfn *ws = aim_wfn_from_geometry(ctx, nat, mols[m].Z, xyz_shift, 0, 0, NULL);
         if (!w || !ws || !(fabs(energy - ref[m].rhf_ha) < 2e-9)) {
             fprintf(stderr, "%s RHF energy %.12f, reference %.12f Ha\n", mols[m].name, energy, ref[m].rhf_ha);
+            kb_fail(2, mols[m].name, "built-in RHF: %s (E=%.12f, reference %.12f Ha)",
+                    !w ? "no wavefunction at the original geometry" : !ws ? "no wavefunction at the shifted geometry"
+                                                                         : "energy differs from the PySCF reference",
+                    energy, ref[m].rhf_ha);
             aim_wfn_destroy(w); aim_wfn_destroy(ws); aim_ctx_destroy(ctx); return 1;
         }
 
@@ -182,11 +460,13 @@ int main(void)
         int32_t response_rc = aim_eval_magnetic_response(ctx, w, at, NULL, &rep);
         if (response_rc != AIM_OK) {
             fprintf(stderr, "%s unshifted magnetic response failed: status=%d\n", mols[m].name, (int)response_rc);
+            kb_fail(2, mols[m].name, "magnetic response at the original geometry: status=%d", (int)response_rc);
             aim_wfn_destroy(w); aim_wfn_destroy(ws); aim_ctx_destroy(ctx); return 1;
         }
         response_rc = aim_eval_magnetic_response(ctx, ws, ats, NULL, &reps);
         if (response_rc != AIM_OK) {
             fprintf(stderr, "%s shifted magnetic response failed: status=%d\n", mols[m].name, (int)response_rc);
+            kb_fail(2, mols[m].name, "magnetic response at the shifted geometry: status=%d", (int)response_rc);
             aim_wfn_destroy(w); aim_wfn_destroy(ws); aim_ctx_destroy(ctx); return 1;
         }
         double sum_tot = rep.chi_iso_keith_local_sum_au + rep.chi_iso_flux_corr_sum_au;
@@ -199,12 +479,17 @@ int main(void)
                     mols[m].name, err_iso, err_zz);
             fprintf(stderr, "chi_iso=%+.12g chi_zz=%+.12g ref_iso=%+.12g ref_zz=%+.12g\n",
                     c2 * rep.chi_iso_mol_au, c2 * rep.chi_zz_mol_au, ref[m].chi_iso, ref[m].chi_zz);
+            kb_fail(2, mols[m].name, "chi_iso and chi_zz of the current moment against GIAO/CPHF (field au): iso %+.5g, zz %+.5g",
+                    err_iso, err_zz);
             aim_wfn_destroy(w); aim_wfn_destroy(ws); aim_ctx_destroy(ctx); return 1;
         }
         printf("%-5s  %11.6f  %11.6f  %10.6f  %11.6f   %8.3f   %9.2e   %9.2e\n",
                mols[m].name, rep.chi_iso_mol_au, rep.chi_iso_keith_local_sum_au,
                rep.chi_iso_flux_corr_sum_au, sum_tot, rep.keith_local_fraction,
                rep.closure_error_chi, sdiff);
+        kb_defer(2, mols[m].name, "closure and origin shift of chi_iso: closure error %.3e, shifted closure error %.3e, "
+                 "chi_iso shift difference (+7,-5,+10) %.3e, |sum(L+F) - chi_iso| %.3e",
+                 rep.closure_error_chi, reps.closure_error_chi, sdiff, fabs(sum_tot - rep.chi_iso_mol_au));
         if (rep.n_negative_rotation_curvatures > 0) {
             printf("   Stationary RHF solution has %d negative magnetic rotation curvatures; lowest %.6g Ha\n",
                    (int)rep.n_negative_rotation_curvatures, rep.smallest_rotation_curvature_ha);
@@ -213,6 +498,7 @@ int main(void)
               sdiff < 1e-8 && fabs(sum_tot - rep.chi_iso_mol_au) < 1e-10)) {
             aim_wfn_destroy(w); aim_wfn_destroy(ws); aim_ctx_destroy(ctx); return 1;
         }
+        kb_defer_clear();
 
         /* Isotropic shielding includes induced currents in every basin. */
         for (int a = 0; a < nat; ++a) {
@@ -224,12 +510,16 @@ int main(void)
             if (!(n_sdiff < 1e-5 && fabs(n_err) < 0.05)) {
                 fprintf(stderr, "%s atom %d shielding difference from GIAO/CPHF %+.5g ppm\n",
                         mols[m].name, a + 1, n_err);
+                kb_fail(2, mols[m].name, "atom %d isotropic shielding: %+.5g ppm from GIAO/CPHF, %.2e ppm between the original and shifted origin",
+                        a + 1, n_err, n_sdiff);
                 aim_wfn_destroy(w); aim_wfn_destroy(ws); aim_ctx_destroy(ctx); return 1;
             }
         }
         aim_wfn_destroy(w);
         aim_wfn_destroy(ws);
     }
+part_2_done:
+    if (!kb_part_active(3)) goto part_3_done;
 
     printf("\n=== Part III: Charged-Ion & NNA Origin-Invariant Moving-IAS Electric Polarizability ===\n");
     printf("Ion    nbas  alpha_iso_mol   basin_sum_iso  closure_a    closure_dq   max_shift_diff\n");
@@ -240,15 +530,18 @@ int main(void)
         static const char *const part3_ions[3] = {"CN-", "NH4+", "H3O+"};
         static const double part3_shift[3] = {7.0, -5.0, 10.0};
         for (int m = 0; m < 3; ++m) {
+            if (!kb_selected(3, part3_ions[m])) continue;
             aim_corpus_entry_spec sp;
             if (aim_corpus_find(part3_ions[m], AIM_CORPUS_CLASS_CHARGED_IONS, &sp) != AIM_OK) {
                 aim_ctx_destroy(ctx);
+                kb_fail(3, part3_ions[m], "the ion is not in the corpus of charged ions (aim_corpus_find)");
                 return 1;
             }
             double e0 = 0.0, e1 = 0.0;
             aim_wfn *w0 = aim_corpus_build_wfn(ctx, sp.index, NULL, NULL, &e0);
             aim_wfn *w1 = aim_corpus_build_wfn(ctx, sp.index, part3_shift, NULL, &e1);
             if (!w0 || !w1) {
+                kb_fail(3, part3_ions[m], "no wavefunction at the %s geometry (aim_corpus_build_wfn)", !w0 ? "original" : "shifted");
                 aim_wfn_destroy(w0); aim_wfn_destroy(w1); aim_ctx_destroy(ctx);
                 return 1;
             }
@@ -259,6 +552,7 @@ int main(void)
             if (aim_eval_electric_response(ctx, w0, 8, b0, NULL, &r0) != AIM_OK ||
                 aim_eval_electric_response(ctx, w1, 8, b1, NULL, &r1) != AIM_OK) {
                 aim_wfn_destroy(w0); aim_wfn_destroy(w1); aim_ctx_destroy(ctx);
+                kb_fail(3, part3_ions[m], "electric response at the original or the shifted geometry did not return (aim_eval_electric_response)");
                 return 1;
             }
             double sum_iso = 0.0, max_sdiff = 0.0;
@@ -277,6 +571,10 @@ int main(void)
                   r0.closure_error_charge_deriv < 1e-3 && r1.closure_error_charge_deriv < 1e-3 &&
                   max_sdiff < 5e-3)) {
                 aim_wfn_destroy(w0); aim_wfn_destroy(w1); aim_ctx_destroy(ctx);
+                kb_fail(3, part3_ions[m], "electric response: basins %d (atoms %d, shifted %d), closure error %.3e (shifted %.3e), "
+                        "charge-derivative closure %.3e (shifted %.3e), largest alpha shift difference %.3e",
+                        (int)r0.n_basins, (int)sp.n_atoms, (int)r1.n_basins, r0.closure_error_alpha, r1.closure_error_alpha,
+                        r0.closure_error_charge_deriv, r1.closure_error_charge_deriv, max_sdiff);
                 return 1;
             }
 #ifdef AIM_ENABLE_LEGACY_LITERATURE
@@ -286,6 +584,7 @@ int main(void)
                 if (aim_legacy_reconcile_keith_polarizability(1, r0.n_basins, b0, orig0, k0) != AIM_OK ||
                     aim_legacy_reconcile_keith_polarizability(1, r0.n_basins, b0, part3_shift, k1) != AIM_OK) {
                     aim_wfn_destroy(w0); aim_wfn_destroy(w1); aim_ctx_destroy(ctx);
+                    kb_fail(3, part3_ions[m], "the Keith per-basin polarizability did not return (aim_legacy_reconcile_keith_polarizability)");
                     return 1;
                 }
                 double max_leg_shift = 0.0, max_aim_diff = 0.0;
@@ -299,6 +598,9 @@ int main(void)
                 }
                 if (!(max_leg_shift > 0.1 && max_aim_diff < 1e-10)) {
                     aim_wfn_destroy(w0); aim_wfn_destroy(w1); aim_ctx_destroy(ctx);
+                    kb_fail(3, part3_ions[m], "Keith per-basin polarizability: the legacy form shifts by %.3e with the origin, "
+                            "the AIM form by %.3e (the legacy form must depend on the origin, the AIM form not)",
+                            max_leg_shift, max_aim_diff);
                     return 1;
                 }
             }
@@ -309,9 +611,11 @@ int main(void)
             aim_wfn_destroy(w1);
         }
 
+        if (!kb_selected(3, "Li2")) goto part_3_li2_done;
         aim_corpus_entry_spec li2_sp;
         if (aim_corpus_find("Li2", AIM_CORPUS_CLASS_NNA_IONIC, &li2_sp) != AIM_OK) {
             aim_ctx_destroy(ctx);
+            kb_fail(3, "Li2", "the molecule is not in the corpus of non-nuclear-attractor ionic cases (aim_corpus_find)");
             return 1;
         }
         aim_wfn *w_li2 = aim_corpus_build_wfn(ctx, li2_sp.index, NULL, NULL, NULL);
@@ -319,6 +623,8 @@ int main(void)
         aim_electric_response_report r_li2;
         memset(b_li2, 0, sizeof(b_li2));
         if (!w_li2 || aim_eval_electric_response(ctx, w_li2, 8, b_li2, NULL, &r_li2) != AIM_OK) {
+            kb_fail(3, "Li2", "%s", !w_li2 ? "no wavefunction (aim_corpus_build_wfn)"
+                                           : "electric response did not return (aim_eval_electric_response)");
             aim_wfn_destroy(w_li2); aim_ctx_destroy(ctx);
             return 1;
         }
@@ -327,16 +633,23 @@ int main(void)
                r_li2.closure_error_alpha);
         if (!(r_li2.n_non_nuclear >= 1 && r_li2.n_basins == 3 && r_li2.closure_error_alpha < 1e-2)) {
             aim_wfn_destroy(w_li2); aim_ctx_destroy(ctx);
+            kb_fail(3, "Li2", "electric response: non-nuclear attractors %d, basins %d, closure error %.3e",
+                    (int)r_li2.n_non_nuclear, (int)r_li2.n_basins, r_li2.closure_error_alpha);
             return 1;
         }
         aim_wfn_destroy(w_li2);
+part_3_li2_done: ;
     }
+part_3_done:
+    if (!kb_part_active(4)) goto part_4_done;
 
     printf("\n=== Part IV: H2+ / HD+ 4-Rung Series (Joint Manifold, Space/Spacetime CPs, Classical Comparator Line & Exp Convergence) ===\n");
     for (int is_hd = 0; is_hd <= 1; ++is_hd) {
+        if (!kb_selected(4, is_hd ? "HD+" : "H2+")) continue;
         aim_h2p_series_report srep;
         if (aim_eval_h2p_hd_series(ctx, is_hd, 2.0, "cc-pvdz", "prot-sp-iso", &srep) != AIM_OK) {
             aim_ctx_destroy(ctx);
+            kb_fail(4, is_hd ? "HD+" : "H2+", "the four-rung series did not return (aim_eval_h2p_hd_series)");
             return 1;
         }
         printf("--- %s (References: threshold-derived E0=%.8f Ha, nonadiabatic <R>=%.5f bohr, J=0 interval=%.3f cm^-1 | Comparator Line R_cl=%.2f) ---\n",
@@ -366,9 +679,13 @@ int main(void)
         }
 #ifdef AIM_ENABLE_LEGACY_LITERATURE
         aim_legacy_keith_bader_mc_reconcile kbr;
+        memset(&kbr, 0, sizeof(kbr));
         if (aim_legacy_reconcile_keith_bader_mc(1, &srep, &kbr) != AIM_OK ||
             !(kbr.c2_par_bader_negT > 0.0 && kbr.c2_par_lchem_exact < 0.0 && kbr.raw_cation_shift_10bohr > 5.0)) {
             aim_ctx_destroy(ctx);
+            kb_fail(4, is_hd ? "HD+" : "H2+", "Keith-Bader reconciliation (aim_legacy_reconcile_keith_bader_mc; zeros if it did not return): "
+                    "c2_par Bader with -T %.6g, c2_par exact %.6g, raw cation shift at 10 bohr %.6g",
+                    kbr.c2_par_bader_negT, kbr.c2_par_lchem_exact, kbr.raw_cation_shift_10bohr);
             return 1;
         }
 #else
@@ -379,12 +696,22 @@ int main(void)
         if (!(srep.rungs[3].abs_err_vs_exp_ha < srep.rungs[2].abs_err_vs_exp_ha &&
               srep.rungs[2].abs_err_vs_exp_ha < srep.rungs[0].abs_err_vs_exp_ha)) {
             aim_ctx_destroy(ctx);
+            kb_fail(4, is_hd ? "HD+" : "H2+", "the error against the spectroscopic E0 must fall from rung 0 through rung 2 to rung 3: "
+                    "|dE_exp| of rungs 0 to 3 = %.3e, %.3e, %.3e, %.3e Ha",
+                    srep.rungs[0].abs_err_vs_exp_ha, srep.rungs[1].abs_err_vs_exp_ha,
+                    srep.rungs[2].abs_err_vs_exp_ha, srep.rungs[3].abs_err_vs_exp_ha);
             return 1;
         }
     }
+part_4_done:
 
     aim_ctx_destroy(ctx);
-    printf("PASS: Electric finite-field, magnetic partition and H2+/HD+ series checks passed.\n");
+    if (kb_runs_everything()) printf("PASS: Electric finite-field, magnetic partition and H2+/HD+ series checks passed.\n");
+    else {
+        printf("PASS: the checks of the selected pieces passed (");
+        kb_print_selection();
+        printf(").\n");
+    }
     if (g_legacy_skipped) {
         fprintf(stderr, "SKIP: the legacy literature comparisons (the Keith per-basin polarizability of Part III, the Keith-Bader "
                         "reconciliation of the H2+/HD+ series) were not run: AIM_ENABLE_LEGACY_LITERATURE is OFF "

@@ -1824,6 +1824,41 @@ aim_add_c_test_pair(c_zero_ode_h2co_critic2 zero_ode_h2co_critic2)
 add_test(NAME c_example_h2_bie COMMAND example_h2_bie_c)
 add_test(NAME c_example_annulene_aromaticity COMMAND example_annulene_aromaticity_c)
 add_test(NAME c_example_keith_bader_revisited COMMAND example_keith_bader_revisited_c)
+# The same example in independent pieces, so that CTest runs them side by side: ctest -L kb_split -j N (the full run above stays as it
+# is, in the long list). The program takes --part N and --molecule NAME (examples/example_keith_bader_revisited.c, --help): a piece
+# builds every wavefunction it needs, prints the lines that the full run prints for it, and exits 0, 1, or 77 (its checks passed and
+# its legacy literature comparisons are not built: the ions of Part III and Part IV with AIM_ENABLE_LEGACY_LITERATURE OFF). The
+# pieces together are the full run: `example_keith_bader_revisited_c --list` prints them. Section 10 gives each piece its labels
+# (kb_split here, slow or long there) and SKIP_RETURN_CODE 77. WORKERS is the pool of a piece (and so its PROCESSORS); the default
+# is AIM_KB_PIECE_WORKERS, and COST (seconds) starts the longest first.
+function(aim_add_kb_piece name)
+  cmake_parse_arguments(PARSE_ARGV 1 ARG "" "COST;WORKERS" "")
+  add_test(NAME ${name} COMMAND example_keith_bader_revisited_c ${ARG_UNPARSED_ARGUMENTS})
+  set_tests_properties(${name} PROPERTIES LABELS kb_split)
+  if(ARG_COST)
+    set_tests_properties(${name} PROPERTIES COST ${ARG_COST})
+  endif()
+  set_property(GLOBAL APPEND PROPERTY AIM_KB_SPLIT_TESTS ${name})
+  if(ARG_WORKERS)
+    set_property(GLOBAL PROPERTY AIM_KB_WORKERS_${name} ${ARG_WORKERS})
+  endif()
+endfunction()
+aim_add_kb_piece(c_example_kb_p1_H2O COST 430 WORKERS 4 --part 1 --molecule H2O)
+aim_add_kb_piece(c_example_kb_p4_H2p COST 355 WORKERS 1 --part 4 --molecule H2+)
+aim_add_kb_piece(c_example_kb_p4_HDp COST 360 WORKERS 1 --part 4 --molecule HD+)
+aim_add_kb_piece(c_example_kb_p3_H3O COST 320 --part 3 --molecule H3O+)
+aim_add_kb_piece(c_example_kb_p3_NH4 COST 310 --part 3 --molecule NH4+)
+aim_add_kb_piece(c_example_kb_p2_CO COST 260 --part 2 --molecule CO)
+aim_add_kb_piece(c_example_kb_p2_H2O COST 125 --part 2 --molecule H2O)
+aim_add_kb_piece(c_example_kb_p3_Li2 COST 110 --part 3 --molecule Li2)
+aim_add_kb_piece(c_example_kb_p2_LiH COST 70 --part 2 --molecule LiH)
+aim_add_kb_piece(c_example_kb_p1_LiH COST 15 --part 1 --molecule LiH)
+aim_add_kb_piece(c_example_kb_p2_H2 COST 8 --part 2 --molecule H2)
+aim_add_kb_piece(c_example_kb_p1_H2 COST 3 --part 1 --molecule H2)
+aim_add_kb_piece(c_example_kb_p1_HF --part 1 --molecule HF)
+aim_add_kb_piece(c_example_kb_p1_CO --part 1 --molecule CO)
+aim_add_kb_piece(c_example_kb_p2_HF --part 2 --molecule HF)
+aim_add_kb_piece(c_example_kb_p3_CN --part 3 --molecule CN-)
 add_test(NAME c_example_atomless_basins_vs_mulliken COMMAND example_atomless_basins_vs_mulliken_c)
 
 # 6. Cross-Repo Hosted Synchronizer (DIRAC, Dalton, OpenMolcas, PySCF, CP2K): the five sibling checkouts take the bundle the
@@ -3255,7 +3290,7 @@ add_test(NAME c_basin_cage_cli COMMAND test_basin_cage_cli_c)
 set_tests_properties(c_basin_cage_cli PROPERTIES RESOURCE_LOCK basin_cage_cli_scratch)
 
 # 10. CTest labels (keep last): every test gets exactly one of quick, slow, long or experimental; a hosted copy follows its
-# pair and also gets the label hosted.
+# pair and also gets the label hosted, and a piece of c_example_keith_bader_revisited (section 6) the label kb_split.
 #   quick         every test that is not listed below: the gate (ctest -L quick).
 #   slow          the C tests that take more than 10 s at the configured worker count (AIM_SLOW_TESTS); they get 3 hours
 #                 unless they set a timeout. Outside the quick gate; ctest -L slow runs them.
@@ -3358,6 +3393,15 @@ list(APPEND AIM_SLOW_TESTS c_basin_cage_cli)
 # for c_observables_aromaticity).
 set(AIM_LONG_TESTS c_keith_bader_oviedo_corpus c_observables_aromaticity c_example_annulene_aromaticity
     c_example_keith_bader_revisited c_basin_exact_no_maximum c_geometry_basis_c20-sto3g)
+# The pieces of c_example_keith_bader_revisited (section 6; they carry the label kb_split as well) are slow, not long: the heaviest, Part I
+# H2O, takes 1718 CPU seconds, about 7 minutes at its four workers when each has a core to itself. CPU seconds (user and system) of each
+# piece alone at two workers (H2+ and HD+ use one), RelWithDebInfo, legacy literature OFF, 723ac6d, on a loaded host: Part I H2 5, LiH 29,
+# H2O 1718; Part II H2 16, LiH 143, CO 521, H2O 252; Part III Li2 224, NH4+ 625, H3O+ 643; Part IV H2+ 352, HD+ 360. HF and CO of Part I,
+# HF of Part II and CN- of Part III stop within 13 s at the SCF of the built-in basis, and c_example_keith_bader_revisited stops with the
+# first of them (HF of Part I) after 36 s.
+get_property(AIM_KB_SPLIT_TESTS GLOBAL PROPERTY AIM_KB_SPLIT_TESTS)
+list(APPEND AIM_SLOW_TESTS ${AIM_KB_SPLIT_TESTS})
+set(AIM_KB_PIECE_WORKERS 2)
 # Experimental in 0.0.2: the periodic crystal route (B27, B18/B19). c_crystals ran more than 380 s (it was stopped at 6 min 22 s,
 # and did not finish in 12 min in an earlier run) and c_crystal_ias_grid more than 347 s
 # (not finished when it was stopped). The programs say why they are Skipped (aim_test_experimental_skipped).
@@ -3453,6 +3497,7 @@ foreach(t IN LISTS AIM_ALL_TESTS)
   set(_workers 1)
   set(_aim_serial TRUE)
   set(_omp_serial TRUE)
+  set(_aim_pool "")
   if(t_pair IN_LIST _aim_worker_tests OR t_pair MATCHES "^c_(basin_exact|density_basins|multipole_approx_density)_")
     set(_workers "${AIM_TEST_THREAD_RESERVATION}")
     set(_aim_serial FALSE)
@@ -3475,6 +3520,20 @@ foreach(t IN LISTS AIM_ALL_TESTS)
     set(_omp_serial FALSE)
   elseif(t_pair STREQUAL "c_example_keith_bader_revisited")
     set(_workers "${AIM_TEST_THREAD_RESERVATION}")
+    set(_aim_serial FALSE)
+    set(_omp_serial TRUE)
+  elseif(t_pair IN_LIST AIM_KB_SPLIT_TESTS)
+    # A piece has a pool of its own, small enough for several pieces to share the processors that CTest has (the full run owns
+    # the whole configured pool): its WORKERS (section 6), at most the configured AIM_TEST_THREAD_COUNT, and AIM_TEST_THREAD_COUNT
+    # is set to that for the piece below. Nested OpenMP and BLAS stay serial, as for the full run.
+    get_property(_aim_pool GLOBAL PROPERTY AIM_KB_WORKERS_${t_pair})
+    if(NOT _aim_pool)
+      set(_aim_pool "${AIM_KB_PIECE_WORKERS}")
+    endif()
+    if(_aim_pool GREATER AIM_TEST_THREAD_COUNT)
+      set(_aim_pool "${AIM_TEST_THREAD_COUNT}")
+    endif()
+    set(_workers "${_aim_pool}")
     set(_aim_serial FALSE)
     set(_omp_serial TRUE)
   elseif(t_pair MATCHES "^(manual_series_verify|c_manual_provenance|c_cli_modes)$")
@@ -3525,6 +3584,9 @@ foreach(t IN LISTS AIM_ALL_TESTS)
   endif()
   if(_aim_serial)
     set_property(TEST ${t} APPEND PROPERTY ENVIRONMENT "AIM_TEST_THREAD_COUNT=1")
+  endif()
+  if(_aim_pool)
+    set_property(TEST ${t} APPEND PROPERTY ENVIRONMENT "AIM_TEST_THREAD_COUNT=${_aim_pool}")
   endif()
   if(_omp_serial)
     set_property(TEST ${t} APPEND PROPERTY ENVIRONMENT "OMP_NUM_THREADS=1")

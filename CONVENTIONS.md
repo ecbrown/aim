@@ -1779,7 +1779,10 @@ All intentional exceptions to repository defaults are recorded explicitly here a
     copies (the periodic crystal route, B27 and B18/B19) and `bench_scaling_ladder` (the near-linear gate of the size
     ladder is deferred, B1/B15 and F2). Each reports Skipped, with its reason, unless `AIM_RUN_EXPERIMENTAL=1` is set
     (`tests/aim_test_skip.h`, exit 77); with it set it runs as it did, and `AIM_RUN_EXPERIMENTAL=1 ctest -L
-    experimental` runs all of them. Classify test duration using representative `RelWithDebInfo` measurements with
+    experimental` runs all of them. The sixteen pieces of `c_example_keith_bader_revisited`
+    (`c_example_kb_p<part>_<molecule>`, 1.1.0) carry the label `kb_split` as well as `slow`: `ctest -L kb_split -j N`
+    runs the example in pieces side by side, each with a worker pool of its own, and the sequential test stays
+    registered, in `long`. Classify test duration using representative `RelWithDebInfo` measurements with
     matching fixtures, library form, certified symmetry, thread controls and quiet-machine conditions. Record those
     conditions with the elapsed time. Ordinary verification and timing use `sym.mode=auto`; explicit C1
     (`--symmetry off` or `--c1`) is reserved for small correctness-parity fixtures or targeted diagnosis of a
