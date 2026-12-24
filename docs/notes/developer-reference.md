@@ -47,7 +47,7 @@ cmake --install build-dev --prefix "$HOME/.local"
 "$HOME/.local/bin/aim" --version
 ```
 
-Applications can use `find_package(aim 1.0.0 EXACT CONFIG REQUIRED)` followed by `target_link_libraries(my_program PRIVATE aim::aim)` or `aim::aim_static`. The hosted pair is installed at `share/aim/hosted/` within the chosen prefix. For package creation and native distribution metadata, see the [distribution recipes](../../packaging/README.md).
+Applications can use `find_package(aim 1.1.0 EXACT CONFIG REQUIRED)` followed by `target_link_libraries(my_program PRIVATE aim::aim)` or `aim::aim_static`. The hosted pair is installed at `share/aim/hosted/` within the chosen prefix. For package creation and native distribution metadata, see the [distribution recipes](../../packaging/README.md).
 
 For a plain C build using the installed shared library, `pkg-config --cflags --libs aim` reports the include path, public ABI definitions and link flags. The exported CMake static target carries its configured provider dependencies.
 
