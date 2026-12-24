@@ -1802,6 +1802,22 @@ target_link_libraries(test_4c_fast_fields_c PRIVATE aim_static)
 target_compile_definitions(test_4c_fast_fields_c PRIVATE AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 aim_apply_c_flags(test_4c_fast_fields_c FALSE)
 add_test(NAME c_4c_fast_fields_internal COMMAND test_4c_fast_fields_c)
+if(AIM_HDF5_FOUND)
+  # The axial meridian route of the field partition (H2 against the full azimuthal cubature; the certificate and its refusals).
+  add_executable(test_4c_axial_meridian_c tests/test_4c_axial_meridian.c)
+  target_include_directories(test_4c_axial_meridian_c PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(test_4c_axial_meridian_c PRIVATE aim_static)
+  target_compile_definitions(test_4c_axial_meridian_c PRIVATE
+    AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+    AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+  add_dependencies(test_4c_axial_meridian_c aim_cli)
+  aim_apply_c_flags(test_4c_axial_meridian_c FALSE)
+  add_test(NAME c_4c_axial_meridian_internal COMMAND test_4c_axial_meridian_c)
+  set_tests_properties(c_4c_axial_meridian_internal PROPERTIES
+    TIMEOUT 1800
+    ENVIRONMENT "AIM_SCRATCH_DIR=${CMAKE_CURRENT_BINARY_DIR}")
+endif()
 add_executable(test_sparse_coulomb_c tests/test_sparse_coulomb.c)
 target_include_directories(test_sparse_coulomb_c PRIVATE src)
 target_link_libraries(test_sparse_coulomb_c PRIVATE aim_static)
@@ -2162,6 +2178,12 @@ target_link_libraries(test_basin_vector_fold_c PRIVATE aim_static)
 target_include_directories(test_basin_vector_fold_c PRIVATE src)
 aim_apply_c_flags(test_basin_vector_fold_c FALSE)
 add_test(NAME c_basin_vector_fold COMMAND test_basin_vector_fold_c)
+
+add_executable(test_basin_axial_c tests/test_basin_axial.c)
+target_link_libraries(test_basin_axial_c PRIVATE aim_static)
+target_include_directories(test_basin_axial_c PRIVATE src)
+aim_apply_c_flags(test_basin_axial_c FALSE)
+add_test(NAME c_basin_axial COMMAND test_basin_axial_c)
 
 add_executable(test_basin_flow_signed_permutations_c tests/test_basin_flow_signed_permutations.c)
 target_link_libraries(test_basin_flow_signed_permutations_c PRIVATE aim)
@@ -3632,7 +3654,7 @@ list(APPEND AIM_SLOW_TESTS ${_aim_fci_neo_4c_cases})
 list(APPEND _aim_worker_tests ${_aim_fci_neo_4c_cases} c_fci_neo_4c_density c_fci_neo_4c_nr_limit c_fci_neo_4c_refusals c_fci_neo_4c_bie_refs)
 list(APPEND _aim_worker_tests ${_aim_mc_bie_cases} c_mc_bie_refusals)
 list(APPEND AIM_SLOW_TESTS c_4c_adaptive_two_internal c_4c_adaptive_three_internal c_4c_adaptive_held_internal
-     c_4c_adaptive_regional_d3h_internal c_4c_adaptive_project c_4c_h2o_dcb_bie_auto)
+     c_4c_adaptive_regional_d3h_internal c_4c_adaptive_project c_4c_h2o_dcb_bie_auto c_4c_axial_meridian_internal)
 list(APPEND _aim_worker_tests c_flow_wedge c_flow_determinism c_annulene_gasscf_h2_correlated ${AIM_ANNULENE_GASSCF_TESTS})
 # the four-component partner test runs the BIE of a four-centre state six times
 list(APPEND AIM_SLOW_TESTS c_sym_4c_partner)
@@ -3748,7 +3770,8 @@ list(APPEND _aim_worker_tests c_hehp_tail_diagnostic c_h2p_lchem c_loader_4c_li2
      c_h4_fedvr_physical_ladder_internal
      c_atomic_gasscf_canary
      c_4c_adaptive_two_internal c_4c_adaptive_three_internal c_4c_adaptive_held_internal c_4c_adaptive_regional_d3h_internal
-     c_4c_adaptive_project c_4c_h2o_dcb_bie_auto c_4c_cumulant_field c_4c_cumulant_regional_internal
+     c_4c_adaptive_project c_4c_h2o_dcb_bie_auto c_4c_cumulant_field c_4c_cumulant_regional_internal c_4c_axial_meridian_internal
+     c_basin_axial
      c_basin_flow_cancellation c_basin_population_tolerance c_params_subsystems c_verify_scratch
      c_sym_cli c_sym_orbital c_sym_pairs c_sym_spinor)
 set(_aim_cli_two_processor_tests c_basins_k3_cli c_basins_refusal_cli c_bie_partition_cli c_ks_partition_cli c_cc_density_kinds_cli c_cc_pair_density_cli c_cc_pair_density_water_cli c_cli_contract c_cli_defaults

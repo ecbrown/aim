@@ -1169,6 +1169,12 @@ typedef struct aim_basin_field {
     int32_t        ray_max_segments; /* 0 uses default 16 */
     int32_t        ray_max_depth;    /* 0 uses default 14 */
     int32_t        line_npanel;      /* 0 uses default 64 */
+    double         ray_far_min;      /* channel rays: scanned for ownership at least out to this radius (in the unit of length of
+                                      * the field); 0 keeps the default max(32, 4 reach). Beyond it a ray is taken to stay inside
+                                      * its basin and the algebraic r^-2 tails of the volume channels are integrated to infinity
+                                      * with the ownership of the nodes, so the error of that tail is about eps A / r_far for a
+                                      * tail amplitude A: a caller whose budget is tighter than that sets this (the 4c regional
+                                      * field does, aim_4c_regional_far_radius) */
     int32_t        ascent_max_steps; /* 0 uses default 6000 (Tsit5 explicit step budget) */
     int32_t        stiff_max_steps;  /* 0 uses default 3000 (Rodas5P stiff-step budget) */
     int64_t        deadline_ns;      /* 0: none. Else the aim_sym_now_ns() time after which every owner trace answers
@@ -1222,6 +1228,12 @@ typedef struct aim_basin_channel_field {
     int32_t diagnostic_group_width; /* test-only grouping for per-owner progress output; zero outside diagnostics */
     double ray_frame[9]; /* orthonormal rows: e1, e2, e3; e3 is the certified axis, phi=0 is e1 */
     double dipole_projector[9]; /* group-average projector applied to the density-derived dipole */
+    /* Nonzero: the caller has certified that every channel, the ownership and the ray origin are invariant under EVERY rotation about the
+     * axis e3 of ray_frame (a continuous axial group), not only under the finite phi_fold group. aim_basin_cubature then integrates ONE
+     * meridian and weights it by 2 pi (the route "axial-meridian", aim_cubature_route), after a sentinel check of a few rays at other
+     * azimuths that withdraws the route when they disagree. It requires `sample` (not sample_owner), phi_fold > 1 with
+     * symmetry_certified (they carry the frame and the projector), and the dipole channels already projected on the axis. */
+    int32_t axial_meridian;
 } aim_basin_channel_field;
 
 enum {
@@ -1246,6 +1258,8 @@ typedef struct aim_ray_work {
     int64_t n_channel_point_samples;
     int64_t n_density_evaluations;
     int64_t n_bie_evaluations;
+    int64_t n_far_scan_rays;     /* channel rays scanned for ownership out beyond the default far radius max(32, 4 reach) (a larger ray_far_min) */
+    int64_t n_far_crossing_rays; /* of them, the rays whose ownership changes (the last crossing lies) beyond that radius */
 } aim_ray_work;
 
 typedef struct aim_ray_tol {
@@ -1379,6 +1393,29 @@ AIM_INTERNAL int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd,
 AIM_INTERNAL int32_t aim_basin_cubature_profile_meridian(
     const aim_basin_field *fd, const aim_ray_tol *tol, double phi,
     aim_ray_accum *total_out, aim_basin_report *report_out /* required */);
+/* How a cubature was done: the full azimuthal cubature or, for a channel field that carries axial_meridian, the single meridian. */
+typedef struct aim_cubature_route {
+    int32_t kind;             /* out: 0 the full azimuthal cubature, 1 the axial meridian (one meridian, weight 2 pi) */
+    int32_t withdrawn;        /* out: 1 when the axial meridian was requested and withdrawn: the sentinel disagreed, or the meridian did not meet
+                               * its budgets, or its rays could not be allocated (aim_basin_cubature_ex then ran the full cubature) */
+    int64_t n_lines;          /* out: meridian lines integrated by the axial route (1), 0 for the full cubature */
+    int64_t n_sentinel_rays;  /* out: rays of the sentinel */
+    double  sentinel_worst;   /* out: the largest mismatch of the sentinel in units of its threshold (below 1: agrees) */
+    double  sentinel_delta;   /* out: the largest absolute difference that the sentinel measured between azimuths (a ray, per steradian); 4 pi
+                               * times it is added to the angular errors of the meridian */
+    int64_t discarded_points; /* out: the points of the meridian that was withdrawn (work that the full cubature did not reuse) */
+    double  phi;              /* out: the azimuth of the meridian of the axial route */
+    char    note[200];        /* out: why the route was withdrawn, empty otherwise */
+} aim_cubature_route;
+AIM_INTERNAL int32_t aim_basin_cubature_ex(aim_ctx *ctx, const aim_basin_field *fd, const aim_ray_tol *tol,
+                                            int64_t max_rays, aim_ray_accum *total, aim_basin_report *report /* may be NULL */,
+                                            aim_cubature_route *route /* may be NULL */);
+/* The axial meridian of fd alone (no dispatch, no fallback), for tests: status AIM_OK with a converged result, or AIM_ERR_PRECISION
+ * when the sentinel disagrees or the meridian cannot meet its budgets (route->withdrawn is then 1 and route->note says why; total holds
+ * nothing after a sentinel withdrawal and the unconverged meridian after a budget withdrawal, and must not be used either way);
+ * AIM_ERR_NOMEM when its rays cannot be allocated; AIM_ERR_ARG for a field that does not carry the preconditions of the route. */
+AIM_INTERNAL int32_t aim_basin_cubature_axial(aim_ctx *ctx, const aim_basin_field *fd, const aim_ray_tol *tol,
+                                               aim_ray_accum *total, aim_basin_report *report, aim_cubature_route *route);
 
 AIM_INTERNAL int32_t aim_dgetrf(int32_t n, double *A_lu, int32_t *pivots, int32_t *bad_pivot_out);
 AIM_INTERNAL int32_t aim_dgetrs(int32_t n, int32_t nrhs, const double *A_lu, const int32_t *pivots,
@@ -2233,6 +2270,14 @@ AIM_INTERNAL int32_t aim_sym_spinor_create(const aim_wfx_4c_density *d, aim_sym_
 AIM_INTERNAL void    aim_sym_spinor_destroy(aim_sym_spinor *sp);
 AIM_INTERNAL int32_t aim_sym_spinor_op_matrix(const aim_sym_spinor *sp, const aim_sym_group *grp, int32_t op, double *Ure,
                                               double *Uim, aim_sym_spinor_report *rep);
+/* The continuous axial group of a four-component state about the axis through `com` along `axis`: the SU(2) lift of rotations by two
+ * irrational angles, each applied to the active spinors as for a finite operation, with the leakage of the image out of the occupied
+ * space and the commutator of the rotation with the 1-RDM. `worst` receives the largest residuals of the two angles (closed is 1 only when
+ * the basis is mapped onto itself by both); the state is axially invariant to the tolerance of the caller when closed and both
+ * res_leak and res_occupation are below it. The external E and B fields of the state must lie along the axis (field_tol, relative).
+ * AIM_ERR_UNSUPPORTED (with `why`) for a correlated pair density, an incomplete basis or a field across the axis. */
+AIM_INTERNAL int32_t aim_sym_spinor_axial_check(const aim_wfx_4c_density *d, const double axis[3], const double com[3], double match_tol,
+                                                double field_tol, aim_sym_spinor_report *worst, char *why, size_t why_cap);
 AIM_INTERNAL int32_t aim_sym_spinor_count(const aim_sym_spinor *sp);
 AIM_INTERNAL double  aim_sym_spinor_baseline(const aim_sym_spinor *sp);
 AIM_INTERNAL int32_t aim_sym_certify_4c_orbital(const aim_wfx_4c_density *d, double geom_tol, double field_tol, double density_tol,

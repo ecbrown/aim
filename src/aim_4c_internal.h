@@ -463,9 +463,32 @@ typedef struct aim_4c_regional_field_result {
     int32_t n_rows;
     int32_t n_folded_origins;
     int32_t max_phi_fold;
+    /* the route of the cubature of each origin (aim_cubature_route): the single certified axial meridian or the full azimuthal cubature */
+    int32_t n_axial_origins;      /* origins integrated on ONE axial meridian with weight 2 pi */
+    int32_t n_full_origins;       /* origins integrated by the full azimuthal cubature */
+    int32_t n_axial_withdrawn;    /* origins whose axial meridian was withdrawn (the sentinel disagreed, or it missed its budgets: the full cubature ran) */
+    int64_t axial_lines;          /* meridians integrated by the axial route */
+    double  axial_sentinel_worst; /* the largest mismatch of the sentinel rays, in units of its threshold (below 1: agree) */
+    double  axial_res_leak, axial_res_occupation, axial_tolerance; /* the 1-RDM certificate: the residuals and the tolerance they meet */
+    char    axial_note[240];      /* why the axial route was not used or was withdrawn, for the first origin that did not use it */
 } aim_4c_regional_field_result;
 
 AIM_INTERNAL void aim_4c_regional_field_result_free(aim_4c_regional_field_result *result);
+
+/* The certificate of continuous axial symmetry of the integrand (CONVENTIONS.md, the axial meridian route of the field cubature): the part
+ * that concerns the state and the group, with the 1-RDM tested under rotations about the axis (`tols`: those of the run's symmetry state,
+ * NULL for none), and the part that concerns an origin on the axis, the field channels at the probe points about it. */
+typedef struct aim_4c_axial_cert {
+    int32_t evaluated; /* the state-level checks have been made */
+    int32_t ok;
+    double  res_leak, res_occupation, res_closure, tolerance;
+    char    reason[200];
+} aim_4c_axial_cert;
+AIM_INTERNAL void aim_4c_regional_axial_state_cert(const aim_4c_field_plan *plan, const aim_sym_group *group, const aim_sym_tols *tols,
+                                                    aim_4c_axial_cert *cert);
+/* 1: the channels at the probe points about `origin` are invariant under two rotations about the axis; 0: they differ; -1: the origin is
+ * not on the axis (nothing was evaluated); -2: the field could not be evaluated */
+AIM_INTERNAL int  aim_4c_regional_axial_probe(const aim_4c_field_plan *plan, const aim_sym_group *group, const double origin[3]);
 AIM_INTERNAL int32_t aim_wfx_4c_bie_regional_field(
     aim_ctx *ctx, const aim_wfx_4c_density *density, const aim_cp *cps,
     const aim_cp_search_report *search, uint32_t operator_flag,

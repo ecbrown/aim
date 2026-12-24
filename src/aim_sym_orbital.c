@@ -1333,6 +1333,67 @@ AIM_INTERNAL int32_t aim_sym_spinor_op_matrix(const aim_sym_spinor *sp, const ai
                              grp->ops[op].det < 0.0 ? -1.0 : 1.0, Ure, Uim, rep, NULL);
 }
 
+AIM_INTERNAL int32_t aim_sym_spinor_axial_check(const aim_wfx_4c_density *d, const double axis[3], const double com[3], double match_tol,
+                                                double field_tol, aim_sym_spinor_report *worst, char *why, size_t why_cap)
+{
+    if (!d || !axis || !com || !worst) return AIM_ERR_ARG;
+    memset(worst, 0, sizeof(*worst));
+    worst->closed = 1;
+    if (why && why_cap > 0u) why[0] = '\0';
+    /* the external fields of the state must be invariant: along the axis (or zero) */
+    for (int k = 0; k < 2; ++k) {
+        const double *f = k == 0 ? d->em_efield : d->em_bfield;
+        const double nf = sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+        const double along = f[0] * axis[0] + f[1] * axis[1] + f[2] * axis[2];
+        const double across = sqrt(fmax(nf * nf - along * along, 0.0));
+        if (across > field_tol * (1.0 + nf)) {
+            sym_orb_why(why, why_cap, k == 0 ? "the external electric field of the state is not along the axis"
+                                              : "the external magnetic field of the state is not along the axis");
+            return AIM_ERR_UNSUPPORTED;
+        }
+    }
+    aim_sym_spinor *sp = NULL;
+    int32_t rc = aim_sym_spinor_create(d, &sp, why, why_cap);
+    if (rc != AIM_OK) return rc == AIM_ERR_NOMEM ? rc : AIM_ERR_UNSUPPORTED;
+    const size_t m = (size_t)aim_sym_spinor_count(sp);
+    double *Ur = (double *)malloc(m * m * sizeof(double)), *Ui = (double *)malloc(m * m * sizeof(double));
+    if (!Ur || !Ui) {
+        free(Ur); free(Ui);
+        aim_sym_spinor_destroy(sp);
+        return AIM_ERR_NOMEM;
+    }
+    static const double angles[2] = {0.731829405193728, 2.173654981234567};
+    const double zero[3] = {0.0, 0.0, 0.0};
+    for (int k = 0; k < 2 && rc == AIM_OK; ++k) {
+        double R[9], q[4];
+        sym_orb_axis_angle(axis, angles[k], R);
+        aim_sym_op op;
+        memset(&op, 0, sizeof(op));
+        memcpy(op.R, R, sizeof(R));
+        op.det = 1.0;
+        aim_sym_spinor_quaternion(&op, q);
+        aim_sym_spinor_report r;
+        rc = sym_spinor_matrix(sp, R, com, zero, match_tol, q, 1.0, Ur, Ui, &r, NULL);
+        if (rc == AIM_ERR_UNSUPPORTED) {
+            char msg[200];
+            snprintf(msg, sizeof(msg), "the basis is not mapped onto itself by a rotation of %.3f rad about the axis (best fit of the image shells %.1e)",
+                     angles[k], r.res_closure);
+            sym_orb_why(why, why_cap, msg);
+            break;
+        }
+        if (rc != AIM_OK) break;
+        if (!r.closed) worst->closed = 0;
+        if (r.res_closure > worst->res_closure) worst->res_closure = r.res_closure;
+        if (!(r.res_leak <= worst->res_leak)) worst->res_leak = r.res_leak;
+        if (!(r.res_unitary <= worst->res_unitary)) worst->res_unitary = r.res_unitary;
+        if (!(r.res_occupation <= worst->res_occupation)) worst->res_occupation = r.res_occupation;
+    }
+    free(Ur);
+    free(Ui);
+    aim_sym_spinor_destroy(sp);
+    return rc;
+}
+
 AIM_INTERNAL int32_t aim_sym_axial_spinor_matrices(
     const aim_wfx_4c_density *d, const aim_axial_frame *f, double *Gr, double *Gi,
     double *Fr, double *Fi, double *Ir, double *Ii, double *defect)

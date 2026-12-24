@@ -663,8 +663,10 @@ done:
 
 /* The orbital certificate proves the state representation; this additional
  * local sentinel checks that the operator field channels carry through the
- * same spatial operation.  A failed sentinel leaves that basin independent. */
-static int aim_4c_regional_field_symmetry(
+ * same spatial operation.  A failed sentinel leaves that basin independent.
+ * 1: the channels agree at the probe points; 0: they differ; -1: the operation does not carry the origin onto the target (nothing was
+ * evaluated); -2: a probe point could not be evaluated. */
+static int aim_4c_regional_field_symmetry_status(
     const aim_4c_field_plan *plan, aim_4c_field_workspace *work,
     const aim_sym_group *group, int32_t op_index,
     const double rep_origin[3], const double target_origin[3])
@@ -677,7 +679,7 @@ static int aim_4c_regional_field_symmetry(
         const double d = transformed_origin[q] - target_origin[q];
         distance2 += d * d;
     }
-    if (sqrt(distance2) > group->site_tol) return 0;
+    if (sqrt(distance2) > group->site_tol) return -1;
     static const double probes[7][3] = {
         {0.17, 0.08, 0.04}, {-0.11, 0.19, 0.06}, {0.09, -0.07, 0.23},
         {0.71, 0.24, -0.18}, {-0.43, -0.53, 0.42}, {1.17, -0.85, 1.54},
@@ -689,13 +691,21 @@ static int aim_4c_regional_field_symmetry(
         for (int32_t q = 0; q < 3; ++q) x[q] = rep_origin[q] + probes[i][q];
         aim_sym_apply_point(op, group->com, x, y);
         if (aim_4c_field_point(plan, work, x, a, &nn_a) != AIM_OK ||
-            aim_4c_field_point(plan, work, y, b, &nn_b) != AIM_OK) return 0;
+            aim_4c_field_point(plan, work, y, b, &nn_b) != AIM_OK) return -2;
         for (int32_t k = 0; k < AIM_4C_ALLSPACE_N_VALUES; ++k) {
             if (fabs(a[k] - b[k]) > tol * fmax(1.0, fmax(fabs(a[k]), fabs(b[k])))) return 0;
         }
         if (fabs(nn_a - nn_b) > tol * fmax(1.0, fmax(fabs(nn_a), fabs(nn_b)))) return 0;
     }
     return 1;
+}
+
+static int aim_4c_regional_field_symmetry(
+    const aim_4c_field_plan *plan, aim_4c_field_workspace *work,
+    const aim_sym_group *group, int32_t op_index,
+    const double rep_origin[3], const double target_origin[3])
+{
+    return aim_4c_regional_field_symmetry_status(plan, work, group, op_index, rep_origin, target_origin) == 1;
 }
 
 static int aim_4c_regional_nuclear_symmetry(
@@ -998,6 +1008,173 @@ static void aim_4c_regional_set_atom(
     memcpy(atom->dipole, field->dipole, sizeof(atom->dipole));
 }
 
+/* ---- The axial meridian: the certificate of continuous axial symmetry ------------------------------------------------------------------
+ * A linear molecule in a state that is invariant under every rotation about its axis has the same integrand on every meridian, and the
+ * azimuthal cubature then evaluates 45 identical lines. The single meridian of aim_basin_cubature_ex replaces them (weight 2 pi, its rays on
+ * all the workers) and is used only where that invariance is CERTIFIED here, never assumed from the point group:
+ *   1. the group of the run is linear with an axial candidate, and the pole of the certified finite fold of the origin is its axis;
+ *   2. the ray origins and the attractor of the basin lie on the axis, and the dipole projector is the projector on it;
+ *   3. the 1-RDM of the spinor state is invariant under the SU(2) lifts of rotations by two irrational angles about the axis, measured as for
+ *      the finite operations (the leakage of the image out of the occupied space and the commutator with the 1-RDM, each within the state
+ *      tolerance of the run, and never above 1e-8, the absolute standard that admits the finite operations to this route), and the external
+ *      fields of the state lie along the axis;
+ *   4. the field integrand itself, the channels at the seven probe points of the finite operations about the origin of the basin, is
+ *      invariant under the same two rotations (2e-8, the tolerance of the finite operations);
+ *   5. aim_basin_cubature_axial integrates a few rays at other azimuths and compares them with the meridian (the sentinel); the largest
+ *      difference that it measures is added, times 4 pi, to the error of the result, and a meridian that does not meet its budgets is
+ *      withdrawn.
+ * Anything else, and a state with a correlated pair density, is the full cubature, unchanged, with the reason in the run note.
+ * AIM_4C_AXIAL_MERIDIAN=off forces the full cubature. */
+static int32_t aim_4c_regional_axial_mode(int *enabled)
+{
+    const char *env = getenv("AIM_4C_AXIAL_MERIDIAN");
+    *enabled = 1;
+    if (!env || !env[0] || strcmp(env, "auto") == 0) return AIM_OK;
+    if (strcmp(env, "off") == 0) { *enabled = 0; return AIM_OK; }
+    aim_error_detail_set("AIM_4C_AXIAL_MERIDIAN must be auto or off, not '%s'", env);
+    return AIM_ERR_ARG;
+}
+
+static void aim_4c_regional_axis_rotation(const double axis[3], double angle, double R[9])
+{
+    const double c = cos(angle), s = sin(angle), k = 1.0 - c;
+    const double x = axis[0], y = axis[1], z = axis[2];
+    R[0] = c + k * x * x;     R[1] = k * x * y - s * z; R[2] = k * x * z + s * y;
+    R[3] = k * y * x + s * z; R[4] = c + k * y * y;     R[5] = k * y * z - s * x;
+    R[6] = k * z * x - s * y; R[7] = k * z * y + s * x; R[8] = c + k * z * z;
+}
+
+static double aim_4c_regional_axis_distance(const aim_sym_group *group, const double p[3])
+{
+    const double d[3] = {p[0] - group->com[0], p[1] - group->com[1], p[2] - group->com[2]};
+    const double along = d[0] * group->linear_dir[0] + d[1] * group->linear_dir[1] + d[2] * group->linear_dir[2];
+    return aim_hypot3(d[0] - along * group->linear_dir[0], d[1] - along * group->linear_dir[1], d[2] - along * group->linear_dir[2]);
+}
+
+/* the checks 1 (first half) and 3: those of the state and the group, once per region; `tols` are the tolerances of the run's symmetry state
+ * (NULL: the run has none, and nothing is certified) */
+void aim_4c_regional_axial_state_cert(
+    const aim_4c_field_plan *plan, const aim_sym_group *group, const aim_sym_tols *tols, aim_4c_axial_cert *cert)
+{
+    memset(cert, 0, sizeof(*cert));
+    cert->evaluated = 1;
+    if (!group || group->n_ops < 2 || !group->is_linear || !group->is_axial_exact ||
+        !(fabs(group->linear_dir[0]) + fabs(group->linear_dir[1]) + fabs(group->linear_dir[2]) > 0.0)) {
+        (void)snprintf(cert->reason, sizeof(cert->reason), "the molecule is not linear with an axial candidate group");
+        return;
+    }
+    if (!tols || !(tols->state_tol > 0.0) || !isfinite(tols->state_tol)) {
+        (void)snprintf(cert->reason, sizeof(cert->reason), "the run has no certified four-component symmetry state");
+        return;
+    }
+    /* the finite operations are admitted to this route at 1e-8 absolute whatever the state tolerance: the continuous group is held to that too */
+    const double density_tol = fmin(tols->state_tol, 1e-8);
+    cert->tolerance = density_tol;
+    double geom = group->geom_tol > 0.0 ? 10.0 * group->geom_tol : 1e-6;
+    if (geom < 1e-9) geom = 1e-9;
+    aim_sym_spinor_report rep;
+    char why[200];
+    const int32_t rc = aim_sym_spinor_axial_check(plan->density, group->linear_dir, group->com, geom, tols->field_tol, &rep, why, sizeof(why));
+    if (rc != AIM_OK) {
+        (void)snprintf(cert->reason, sizeof(cert->reason), "the 1-RDM cannot be tested under a continuous rotation: %.120s", why[0] ? why : "no reason given");
+        return;
+    }
+    cert->res_leak = rep.res_leak;
+    cert->res_occupation = rep.res_occupation;
+    cert->res_closure = rep.res_closure;
+    if (!rep.closed || !(rep.res_leak <= density_tol) || !(rep.res_occupation <= density_tol)) {
+        (void)snprintf(cert->reason, sizeof(cert->reason),
+                       "the 1-RDM is not invariant under a rotation about the axis (leakage %.1e, commutator %.1e, tolerance %.1e)",
+                       rep.res_leak, rep.res_occupation, density_tol);
+        return;
+    }
+    cert->ok = 1;
+}
+
+/* the check 4, at one origin (a point of the axis): the field channels at the probe points about it, under two rotations about the axis.
+ * 1: invariant; 0: the channels differ; -1: the origin is not on the axis (the rotation moves it: nothing was evaluated); -2: the field could
+ * not be evaluated. */
+int aim_4c_regional_axial_probe(const aim_4c_field_plan *plan, const aim_sym_group *group, const double origin[3])
+{
+    static const double angles[2] = {0.731829405193728, 2.173654981234567};
+    aim_4c_field_workspace work = {0};
+    if (aim_4c_field_workspace_init(&work, plan) != AIM_OK) return -2;
+    int ok = 1;
+    for (int k = 0; k < 2 && ok == 1; ++k) {
+        aim_sym_op ops[2];
+        memset(ops, 0, sizeof(ops));
+        ops[0] = group->ops[0];
+        aim_4c_regional_axis_rotation(group->linear_dir, angles[k], ops[1].R);
+        ops[1].det = 1.0;
+        aim_sym_group g2 = *group;
+        g2.n_ops = 2;
+        g2.ops = ops;
+        ok = aim_4c_regional_field_symmetry_status(plan, &work, &g2, 1, origin, origin);
+    }
+    aim_4c_field_workspace_free(&work);
+    return ok;
+}
+
+/* the checks 1 (second half) and 2, of one origin: the pole of its certified fold is the axis and its projector the projector on it, the
+ * origins and every attractor lie on the axis */
+static int aim_4c_regional_axial_origin_ok(
+    const aim_sym_group *group, const aim_basin_channel_field *channels, const aim_basin_field *field,
+    const aim_4c_regional_sampler *sampler, char *reason, size_t cap)
+{
+    const double *pole = &channels->ray_frame[6];
+    const double *ax = group->linear_dir;
+    /* the pole is the axis up to sign: their cross product, not the cosine of their angle (which is 1 - 1e-8 at a tilt of 1.4e-4 rad) */
+    if (!(aim_hypot3(pole[1] * ax[2] - pole[2] * ax[1], pole[2] * ax[0] - pole[0] * ax[2], pole[0] * ax[1] - pole[1] * ax[0]) <= 1e-8)) {
+        (void)snprintf(reason, cap, "the pole of the certified fold is not the molecular axis");
+        return 0;
+    }
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            if (fabs(channels->dipole_projector[3 * i + j] - pole[i] * pole[j]) > 1e-8) {
+                (void)snprintf(reason, cap, "the dipole projector of the certified fold is not the projector on the axis");
+                return 0;
+            }
+    const double site_tol = group->site_tol > 0.0 ? group->site_tol : 1e-6;
+    for (int32_t q = 0; q < sampler->n_origins; ++q) {
+        if (aim_4c_regional_axis_distance(group, sampler->atoms[sampler->origin_rows[q]].center) > site_tol) {
+            (void)snprintf(reason, cap, "a ray origin of the basin lies off the axis");
+            return 0;
+        }
+    }
+    /* the ownership of a point depends on every attractor, not only on the target's */
+    for (int32_t a = 0; a < field->n_attr; ++a) {
+        if (aim_4c_regional_axis_distance(group, field->attr_xyz + 3u * (size_t)a) > site_tol) {
+            (void)snprintf(reason, cap, "an attractor of the molecule lies off the axis");
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* The far radius that the channel budget asks for. The rays of a basin are scanned for their ownership out to a far radius, and beyond
+ * it a ray is taken to stay inside its basin; the volume channels (the nuclear attraction, the electron-electron field energy and the
+ * nuclear repulsion) carry the algebraic tails A_k / r^2 of the total charges, so what is integrated beyond that radius, and where the
+ * rays that leave their basin there are cut, has an error that is a fixed fraction of the tail, about eps A / r_far, the same for the
+ * three channels, and it does not shrink with the budget unless the radius grows. The amplitudes are the charge products of the pair
+ * fields (the self terms are not in them): N Z, N (N - 1) / 2 and the sum over i < j of Z_i Z_j; their sum is 9.6e3 for AuH and 4.4e4
+ * for Au2. eps is 1e-3 (measured on H2 over the radii 8 to 3.2e5 bohr: 2e-5 to 3.3e-4 of the tail, the three channels in the ratio of their
+ * amplitudes), and the tail is held to a tenth of the budget of a channel: r = 1e-2 A / budget, up to 3e4 bohr (beyond that the last
+ * panel of the compactified tail is badly conditioned and the coordinate box is near). */
+static double aim_4c_regional_far_radius(const aim_wfx_4c_density *density, double channel_budget)
+{
+    double z_total = 0.0, nn_pairs = 0.0;
+    for (int32_t i = 0; i < density->n_atoms; ++i) {
+        const double z = density->atomic_Z[i];
+        nn_pairs += z_total * z;
+        z_total += z;
+    }
+    const double n = density->electron_count;
+    const double amplitude = fabs(n * z_total) + 0.5 * fabs(n * (n - 1.0)) + fabs(nn_pairs);
+    if (!(channel_budget > 0.0) || !isfinite(amplitude) || !(amplitude > 0.0)) return 0.0;
+    const double r = 1e-2 * amplitude / channel_budget;
+    return r > 3e4 ? 3e4 : r;
+}
+
 static int32_t aim_4c_regional_integrate_one(
     aim_ctx *ctx, const aim_4c_field_plan *plan, const aim_basin_field *ownership,
     const aim_sym_group *group, double unit, int32_t target, uint32_t operator_flag, double population_tolerance,
@@ -1047,6 +1224,11 @@ static int32_t aim_4c_regional_integrate_one(
     aim_basin_field field = *ownership;
     field.target = target;
     field.channels = &channels;
+    {
+        /* per origin the channel budget is energy_tolerance / 5 shared by the origins of the region (below), the same for every origin */
+        const double far = aim_4c_regional_far_radius(plan->density, energy_tolerance / 5.0);
+        if (far > field.ray_far_min) field.ray_far_min = far;
+    }
 
     aim_ray_tol tolerance = {0};
     tolerance.N = population_tolerance;
@@ -1094,6 +1276,8 @@ static int32_t aim_4c_regional_integrate_one(
     total.n_channels = AIM_4C_REGIONAL_CHANNELS;
     report.converged = 1;
     int32_t rc = AIM_OK;
+    aim_4c_axial_cert axial_cert;
+    memset(&axial_cert, 0, sizeof(axial_cert));
     int64_t profile_stage_ns = profile_enabled ? aim_sym_now_ns() : 0;
     aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
                                   "owner-start", AIM_OK, row, target, -1);
@@ -1109,8 +1293,41 @@ static int32_t aim_4c_regional_integrate_one(
         aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
                                       "origin-fold-begin", AIM_OK, row, target, origins[i]);
         const int32_t fold = aim_4c_regional_prepare_fold(group, &field, &sampler, &channels);
+        /* the route of this origin: the single axial meridian where the continuous axial symmetry is certified (see above), else the full cubature */
+        channels.axial_meridian = 0;
+        char axial_reason[200];
+        axial_reason[0] = '\0';
+        if (fold > 1) {
+            int axial_enabled = 1;
+            rc = aim_4c_regional_axial_mode(&axial_enabled);
+            if (rc != AIM_OK) break;
+            if (!axial_enabled) {
+                (void)snprintf(axial_reason, sizeof(axial_reason), "switched off by AIM_4C_AXIAL_MERIDIAN=off");
+            } else {
+                if (!axial_cert.evaluated) {
+                    const aim_sym_state *axial_state = aim_sym_state_installed(ctx);
+                    const int axial_have = axial_state && axial_state->kind == AIM_SYM_KIND_4C;
+                    aim_4c_regional_axial_state_cert(plan, group, axial_have ? &axial_state->tols : NULL, &axial_cert);
+                }
+                if (!axial_cert.ok) (void)snprintf(axial_reason, sizeof(axial_reason), "%s", axial_cert.reason);
+                else if (!aim_4c_regional_axial_origin_ok(group, &channels, &field, &sampler, axial_reason, sizeof(axial_reason))) { /* named */ }
+                else {
+                    const int probe = aim_4c_regional_axial_probe(plan, group, sampler.atoms[sampler.origin_rows[sampler.origin_slot]].center);
+                    if (probe == 1) channels.axial_meridian = 1;
+                    else
+                        (void)snprintf(axial_reason, sizeof(axial_reason), "%s",
+                                       probe == 0 ? "the field channels differ at the probe points under a rotation about the axis"
+                                       : probe == -1 ? "the ray origin lies off the axis"
+                                       : "the field could not be evaluated at the probe points");
+                }
+            }
+        } else {
+            (void)snprintf(axial_reason, sizeof(axial_reason), "no certified finite fold at this origin");
+        }
         aim_ray_accum part = {0};
         aim_basin_report measured = {0};
+        aim_cubature_route route;
+        memset(&route, 0, sizeof(route));
         aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
                                       "origin-fold-ready", AIM_OK, row, target, origins[i]);
         aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
@@ -1118,8 +1335,18 @@ static int32_t aim_4c_regional_integrate_one(
         aim_basin_view *view = unit < 1.0 ? aim_basin_view_create(&field, unit) : NULL;
         if (unit < 1.0 && !view) { rc = AIM_ERR_NOMEM; break; }
         const aim_basin_field *scaled = view ? aim_basin_view_field(view) : &field;
-        rc = aim_basin_cubature(ctx, scaled, &part_tolerance, max_rays / n_origins, &part, &measured);
+        rc = aim_basin_cubature_ex(ctx, scaled, &part_tolerance, max_rays / n_origins, &part, &measured, &route);
         aim_basin_view_destroy(view);
+        channels.axial_meridian = 0;
+        if (profile_enabled)
+            fprintf(stderr, "aim-4c-regional-profile stage=cubature-route region=%d owner=%d origin=%d route=%s meridian_lines=%lld "
+                            "sentinel_rays=%lld sentinel_worst=%.3g ray_far_min=%.4g rays_scanned_past_default_far=%lld "
+                            "rays_with_ownership_change_past_it=%lld status=%d%s%s\n",
+                    (int)row, (int)target, (int)origins[i], route.kind == 1 ? "axial-meridian" : "full-cubature",
+                    (long long)route.n_lines, (long long)route.n_sentinel_rays, route.sentinel_worst, field.ray_far_min,
+                    (long long)part.work.n_far_scan_rays, (long long)part.work.n_far_crossing_rays, (int)rc,
+                    route.withdrawn ? " withdrawn: " : (axial_reason[0] ? " axial not used: " : ""),
+                    route.withdrawn ? route.note : axial_reason);
         const int32_t profile_rc = rc != AIM_OK ? rc : measured.converged ? AIM_OK : AIM_ERR_CONVERGE;
         aim_4c_regional_profile_cubature(profile_enabled, profile_started_ns, profile_rc, row, target,
                                          origins[i], &measured, &part);
@@ -1147,6 +1374,22 @@ static int32_t aim_4c_regional_integrate_one(
             measured.n_unconverged_panels < 0 || measured.n_unconverged_panels > INT32_MAX - report.n_unconverged_panels) {
             rc = AIM_ERR_RANGE;
             break;
+        }
+        if (route.kind == 1) {
+            ++result->n_axial_origins;
+            result->axial_lines += route.n_lines;
+            if (route.sentinel_worst > result->axial_sentinel_worst) result->axial_sentinel_worst = route.sentinel_worst;
+            if (result->axial_tolerance == 0.0) {
+                result->axial_res_leak = axial_cert.res_leak;
+                result->axial_res_occupation = axial_cert.res_occupation;
+                result->axial_tolerance = axial_cert.tolerance;
+            }
+        } else {
+            ++result->n_full_origins;
+            if (route.withdrawn) ++result->n_axial_withdrawn;
+            if (!result->axial_note[0] || (route.withdrawn && strncmp(result->axial_note, "WITHDRAWN", 9) != 0))
+                (void)snprintf(result->axial_note, sizeof(result->axial_note), "%s%s",
+                               route.withdrawn ? "WITHDRAWN: " : "", route.withdrawn ? route.note : axial_reason);
         }
         report.n_points += measured.n_points;
         if (fold > 1) {
@@ -1395,6 +1638,11 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
     aim_4c_regional_profile_stage(profile_enabled, profile_started_ns, &profile_stage_ns,
                                   "plan-ready", rc, -1, -1, -1);
     if (rc != AIM_OK) goto done;
+    {   /* an unknown value of the route switch is a refusal, whatever the symmetry of the run */
+        int axial_switch = 1;
+        rc = aim_4c_regional_axial_mode(&axial_switch);
+        if (rc != AIM_OK) goto done;
+    }
     if (plan.basis.fast && plan.basis.fast_primary) {
         /* The fast engine, when it is the primary one, is named in the run notes (CONVENTIONS.md) */
         char note[320];
@@ -1637,6 +1885,38 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
             fprintf(stderr,
                     "aim-4c-regional-profile stage=fast-engine-points status=0 evaluated=%lld within_0.01=%lld within_0.03=%lld within_0.1=%lld\n",
                     (long long)pc[0], (long long)pc[1], (long long)pc[2], (long long)pc[3]);
+    }
+    if (rc == AIM_OK && (result->n_axial_origins > 0 || result->n_full_origins > 0)) {
+        /* which route integrated the basins. The stored note is short and begins with the route (the symmetry line keeps 768 characters, which
+         * the notes before it already fill, so what is cut is the end of the last note); the explanation goes to stderr as well when the run has
+         * a progress callback, and a note that could not be stored goes there whatever the callback */
+        char route_note[200], route_text[360];
+        const char *route_why = result->axial_note[0] ? result->axial_note : "no reason recorded";
+        if (result->n_axial_origins > 0 && result->n_full_origins == 0) {
+            (void)snprintf(route_note, sizeof(route_note),
+                "route=axial-meridian (certified C-inf, residual %.1e of %.0e, sentinel %.1e): %lld meridian%s, not 45 each",
+                fmax(result->axial_res_leak, result->axial_res_occupation), result->axial_tolerance, result->axial_sentinel_worst,
+                (long long)result->axial_lines, result->axial_lines == 1 ? "" : "s");
+            (void)snprintf(route_text, sizeof(route_text),
+                "route=axial-meridian (certified C-infinity: the 1-RDM is invariant under rotations about the axis, residual %.1e against its "
+                "%.0e tolerance, the integrand probes agree, the sentinel is at %.1e of its threshold): %lld meridian%s for %d origin%s, not 45 each",
+                fmax(result->axial_res_leak, result->axial_res_occupation), result->axial_tolerance, result->axial_sentinel_worst,
+                (long long)result->axial_lines, result->axial_lines == 1 ? "" : "s", (int)result->n_axial_origins,
+                result->n_axial_origins == 1 ? "" : "s");
+        } else if (result->n_axial_origins > 0) {
+            (void)snprintf(route_note, sizeof(route_note), "route=axial-meridian for %d origin%s, full-cubature for %d (%.90s)",
+                (int)result->n_axial_origins, result->n_axial_origins == 1 ? "" : "s", (int)result->n_full_origins, route_why);
+            (void)snprintf(route_text, sizeof(route_text),
+                "route=axial-meridian for %d origin%s (sentinel at %.1e of its threshold), full-cubature for %d (%.200s)",
+                (int)result->n_axial_origins, result->n_axial_origins == 1 ? "" : "s", result->axial_sentinel_worst,
+                (int)result->n_full_origins, route_why);
+        } else {
+            const char *prefix = strncmp(route_why, "WITHDRAWN", 9) == 0 ? "" : "not used: ";
+            (void)snprintf(route_note, sizeof(route_note), "route=full-cubature (axial meridian %s%.100s)", prefix, route_why);
+            (void)snprintf(route_text, sizeof(route_text), "route=full-cubature (axial meridian %s%.240s)", prefix, route_why);
+        }
+        aim_4c_regional_note(ctx, "4c cubature route", route_note, result->n_axial_origins > 0 || result->n_axial_withdrawn > 0);
+        if (ctx->progress_fn) fprintf(stderr, "aim: 4c cubature %s\n", route_text);
     }
     if (rc == AIM_OK && plan.basis.fast && (plan.basis.fast_primary || aim_4c_fast_retry_count(plan.basis.fast) > 0)) {
         /* the same stage name replaces the note of the start of the run, so the one note says both */

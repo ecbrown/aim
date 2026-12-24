@@ -1092,6 +1092,7 @@ AIM_INTERNAL aim_basin_view *aim_basin_view_create(const aim_basin_field *fd, do
     v->f.attr_xyz = attr;
     v->f.attr_cap = cap;
     v->f.center_xyz = nc ? center : NULL;
+    v->f.ray_far_min = fd->ray_far_min / unit;
     v->f.origin_Z = fd->origin_Z * unit;
     v->f.origin_zeta = fd->origin_zeta * unit * unit;
     for (int q = 0; q < 3; ++q) v->f.origin[q] = fd->origin[q] / unit;
@@ -1759,7 +1760,8 @@ static double aim_ray_channel_far_radius(const aim_basin_field *fd, double reach
         if (limited_out) *limited_out = 1;
         return 0.0;
     }
-    const double requested = fmax(32.0 / unit_small, 4.0 * reach);
+    double requested = fmax(32.0 / unit_small, 4.0 * reach);
+    if (fd->ray_far_min > requested) requested = fd->ray_far_min;
     if (requested > margin) {
         if (limited_out) *limited_out = 1;
         return margin;
@@ -1948,6 +1950,12 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
     if (complement_checks_out) *complement_checks_out = s->complement_checks;
     if (complement_pockets_out) *complement_pockets_out = s->complement_pockets;
     aim_ray_scan_copy_work(s, work_out);
+    if (work_out && strict_channels) {
+        /* how far past the default far radius the scan went, and whether any ownership changed out there */
+        const double default_far = fmax(32.0 / u_small, 4.0 * reach);
+        work_out->n_far_scan_rays = r_last > default_far ? 1 : 0;
+        work_out->n_far_crossing_rays = (nc > 0 && cross[nc - 1].r > default_far) ? 1 : 0;
+    }
     free(s->p);
     free(s);
     *n_cross = nc;
@@ -2092,6 +2100,8 @@ static void aim_ray_work_add(aim_ray_work *t, const aim_ray_work *k)
     t->n_channel_point_samples += k->n_channel_point_samples;
     t->n_density_evaluations += k->n_density_evaluations;
     t->n_bie_evaluations += k->n_bie_evaluations;
+    t->n_far_scan_rays += k->n_far_scan_rays;
+    t->n_far_crossing_rays += k->n_far_crossing_rays;
 }
 
 static void aim_ray_accum_add(aim_ray_accum *t, const aim_ray_accum *k, double w)
@@ -3326,15 +3336,12 @@ static void aim_line_panel(const aim_cub *c, aim_line *ln, aim_tpanel *p, double
     for (int32_t ch = 0; ch < c->n_channels; ++ch) p->err_channel[ch] = fabs(k.channel[ch] - g_channel[ch]);
 }
 
-static void aim_line_integrate(const aim_cub *c, aim_line *ln, double *scratch, void *channel_workspace,
-                               aim_tpanel *pan, int32_t max_npanel, double *brk, double *cut, int *isb,
-                               int n_break_cap)
+/* ---- The pieces of one meridian. aim_line_integrate (one worker, the panels refined one at a time, the worst first) and
+ * aim_line_integrate_par (the axial route: the rays of every panel on all the workers, the panels refined in rounds) are made of
+ * the same pieces, so that the two decide alike. ---- */
+
+static void aim_line_reset(const aim_cub *c, aim_line *ln)
 {
-    int nb = 0, ns = c->n_scan;
-    aim_ray_out prev, now;
-    double scan_theta[AIM_LINE_NSCAN + 1];
-    uint64_t scan_sig[AIM_LINE_NSCAN + 1];
-    double tp = AIM_THETA_END;
     memset(&ln->val, 0, sizeof(ln->val));
     ln->val.n_channels = c->n_channels;
     ln->n_rays = 0;
@@ -3351,6 +3358,18 @@ static void aim_line_integrate(const aim_cub *c, aim_line *ln, double *scratch, 
     ln->n_complement_pockets = 0;
     ln->n_meridian_signature_checks = 0;
     ln->n_meridian_hidden_changes = 0;
+}
+
+/* The scan of the polar angle: the signature of ns + 1 rays, the bisection of every change of surfaces, and the staggered probes of the
+ * intervals whose ends agree: the angles of the changes in brk[0 .. *nb_out). */
+static void aim_line_scan(const aim_cub *c, aim_line *ln, double *scratch, void *channel_workspace, double *brk,
+                          int *nb_out, int n_break_cap)
+{
+    int nb = 0, ns = c->n_scan;
+    aim_ray_out prev, now;
+    double scan_theta[AIM_LINE_NSCAN + 1];
+    uint64_t scan_sig[AIM_LINE_NSCAN + 1];
+    double tp = AIM_THETA_END;
     aim_line_ray(c, ln, tp, 0, scratch, channel_workspace, &prev);
     scan_theta[0] = tp;
     scan_sig[0] = prev.sig;
@@ -3383,6 +3402,12 @@ static void aim_line_integrate(const aim_cub *c, aim_line *ln, double *scratch, 
             }
         }
     }
+    *nb_out = nb;
+}
+
+/* The ends of the first panels: the changes, and the thirds of the meridian where no change is near. Returns their number. */
+static int aim_line_cuts(const double *brk, int nb, double *cut, int *isb)
+{
     /* panel ends: the changes, and the thirds of the meridian where no change is near */
     int nc = 0, j = 0;
     for (int k = 1; k <= 2; ++k) {
@@ -3393,105 +3418,105 @@ static void aim_line_integrate(const aim_cub *c, aim_line *ln, double *scratch, 
     while (j < nb) { cut[nc] = brk[j++]; isb[nc++] = 1; }
     cut[nc] = AIM_PI;
     isb[nc++] = 0;
-    int np = 0, blo = 0;
-    double lo = 0.0;
-    for (int k = 0; k < nc; ++k) {
-        aim_tpanel *p = &pan[np++];
-        p->a = lo; p->b = cut[k]; p->ba = blo; p->bb = isb[k];
-        aim_line_panel(c, ln, p, scratch, channel_workspace);
-        lo = cut[k];
-        blo = isb[k];
-    }
-    for (;;) {
-        double eN = 0.0, eL = 0.0, eE = 0.0, worst = 0.0;
-        double e_channel[AIM_BASIN_MAX_CHANNELS] = {0.0};
-        int w = -1;
-        for (int k = 0; k < np; ++k) {
-            eN += pan[k].err_N;
-            eL += pan[k].err_L;
-            eE += pan[k].err_E;
-            for (int32_t ch = 0; ch < c->n_channels; ++ch) {
-                e_channel[ch] += pan[k].err_channel[ch];
+    return nc;
+}
+
+/* Where a panel is cut: the middle, or the change of surfaces that the scan stepped over inside it when that can be placed well inside. */
+static void aim_line_split_point(const aim_cub *c, aim_line *ln, const aim_tpanel *panel, double *scratch,
+                                 void *channel_workspace, double *brk, int n_break_cap, double *m_out, int *at_change_out)
+{
+    const aim_tpanel p = *panel;
+    double m = 0.5 * (p.a + p.b);
+    int at_change = 0;
+    if (p.n_change) {
+        /* a change that the scan stepped over: place it and end the halves on it */
+        int ni = 0;
+        aim_ray_out hi;
+        aim_line_ray(c, ln, p.ch_t[1], 0, scratch, channel_workspace, &hi);
+        aim_line_breaks(c, ln, p.ch_t[0], p.ch_sig, p.ch_t[1], hi.sig, scratch, channel_workspace,
+                        brk, &ni, n_break_cap);
+        if (ni && brk[0] - p.a > 4.0 * AIM_BREAK_TOL && p.b - brk[0] > 4.0 * AIM_BREAK_TOL) {
+            m = brk[0];
+            at_change = 1;
+        } else if (c->n_channels > 0) {
+            double a_fine = p.ch_t[0], b_fine = p.ch_t[1];
+            uint64_t sa_fine = p.ch_sig;
+            aim_ray_out o_fine;
+            aim_line_ray(c, ln, b_fine, 2, scratch, channel_workspace, &o_fine);
+            uint64_t sb_fine = o_fine.sig;
+            if (sb_fine == sa_fine) {
+                aim_line_ray(c, ln, a_fine, 2, scratch, channel_workspace, &o_fine);
+                sa_fine = o_fine.sig;
+            }
+            if (sb_fine != sa_fine) {
+                for (int it = 0; it < 32 && b_fine - a_fine > AIM_BREAK_TOL; ++it) {
+                    const double mid_fine = 0.5 * (a_fine + b_fine);
+                    aim_ray_out om;
+                    aim_line_ray(c, ln, mid_fine, 2, scratch, channel_workspace, &om);
+                    if (om.sig == sa_fine) a_fine = mid_fine;
+                    else b_fine = mid_fine;
+                }
+                double cand = b_fine;
+                if (p.b - p.a > 8.0 * AIM_BREAK_TOL) {
+                    if (cand < p.a + 4.0 * AIM_BREAK_TOL) cand = p.a + 4.0 * AIM_BREAK_TOL;
+                    if (cand > p.b - 4.0 * AIM_BREAK_TOL) cand = p.b - 4.0 * AIM_BREAK_TOL;
+                }
+                if (cand - p.a > 4.0 * AIM_BREAK_TOL && p.b - cand > 4.0 * AIM_BREAK_TOL) {
+                    m = cand;
+                    at_change = 1;
+                }
             }
         }
-        int over_L = eL > c->line_L; /* L joins the choice of panel only where it misses its own bound */
-        int over_channel[AIM_BASIN_MAX_CHANNELS] = {0};
-        int channel_met = 1, topology_pending = 0;
+    }
+    *m_out = m;
+    *at_change_out = at_change;
+}
+
+/* The state of the refinement: the score of every panel (score may be NULL), whether the bounds are met, whether a change of surfaces is still
+ * inside a panel, and the panel with the largest score that can still be cut (-1: none). */
+static void aim_line_assess(const aim_cub *c, const aim_tpanel *pan, int np, double *score, int *met_out,
+                            int *topology_pending_out, int *worst_out)
+{
+    double eN = 0.0, eL = 0.0, eE = 0.0, worst = 0.0;
+    double e_channel[AIM_BASIN_MAX_CHANNELS] = {0.0};
+    int w = -1;
+    for (int k = 0; k < np; ++k) {
+        eN += pan[k].err_N;
+        eL += pan[k].err_L;
+        eE += pan[k].err_E;
         for (int32_t ch = 0; ch < c->n_channels; ++ch) {
-            over_channel[ch] = e_channel[ch] > c->line_channel[ch];
-            if (over_channel[ch]) channel_met = 0;
+            e_channel[ch] += pan[k].err_channel[ch];
         }
-        for (int k = 0; k < np; ++k) {
-            const int has_interior_change = c->n_channels > 0 && pan[k].n_change > 0 &&
-                                            pan[k].b - pan[k].a > 4.0 * AIM_BREAK_TOL;
-            if (has_interior_change) topology_pending = 1;
-            double sc = pan[k].err_N / c->line_N + (c->fd->compute_bie ? pan[k].err_E / c->line_E : 0.0) +
-                        (over_L ? pan[k].err_L / c->line_L : 0.0);
-            for (int32_t ch = 0; ch < c->n_channels; ++ch) {
-                if (over_channel[ch]) sc += pan[k].err_channel[ch] / c->line_channel[ch];
-            }
-            if (has_interior_change) sc += 1.0 + (double)pan[k].n_change;
-            if (pan[k].b - pan[k].a > 4.0 * AIM_BREAK_TOL && sc > worst) { worst = sc; w = k; }
-        }
-        int met = eN <= c->line_N && !over_L && (!c->fd->compute_bie || eE <= c->line_E) &&
-                  channel_met && !topology_pending;
-        if (met) break;
-        if (w < 0 || np >= max_npanel) {
-            if (topology_pending) {
-                ++ln->n_surface_break_limits;
-                ++ln->n_unresolved;
-            }
-            break;
-        }
-        aim_tpanel p = pan[w];
-        double m = 0.5 * (p.a + p.b);
-        int at_change = 0;
-        if (p.n_change) {
-            /* a change that the scan stepped over: place it and end the halves on it */
-            int ni = 0;
-            aim_ray_out hi;
-            aim_line_ray(c, ln, p.ch_t[1], 0, scratch, channel_workspace, &hi);
-            aim_line_breaks(c, ln, p.ch_t[0], p.ch_sig, p.ch_t[1], hi.sig, scratch, channel_workspace,
-                            brk, &ni, n_break_cap);
-            if (ni && brk[0] - p.a > 4.0 * AIM_BREAK_TOL && p.b - brk[0] > 4.0 * AIM_BREAK_TOL) {
-                m = brk[0];
-                at_change = 1;
-            } else if (c->n_channels > 0) {
-                double a_fine = p.ch_t[0], b_fine = p.ch_t[1];
-                uint64_t sa_fine = p.ch_sig;
-                aim_ray_out o_fine;
-                aim_line_ray(c, ln, b_fine, 2, scratch, channel_workspace, &o_fine);
-                uint64_t sb_fine = o_fine.sig;
-                if (sb_fine == sa_fine) {
-                    aim_line_ray(c, ln, a_fine, 2, scratch, channel_workspace, &o_fine);
-                    sa_fine = o_fine.sig;
-                }
-                if (sb_fine != sa_fine) {
-                    for (int it = 0; it < 32 && b_fine - a_fine > AIM_BREAK_TOL; ++it) {
-                        const double mid_fine = 0.5 * (a_fine + b_fine);
-                        aim_ray_out om;
-                        aim_line_ray(c, ln, mid_fine, 2, scratch, channel_workspace, &om);
-                        if (om.sig == sa_fine) a_fine = mid_fine;
-                        else b_fine = mid_fine;
-                    }
-                    double cand = b_fine;
-                    if (p.b - p.a > 8.0 * AIM_BREAK_TOL) {
-                        if (cand < p.a + 4.0 * AIM_BREAK_TOL) cand = p.a + 4.0 * AIM_BREAK_TOL;
-                        if (cand > p.b - 4.0 * AIM_BREAK_TOL) cand = p.b - 4.0 * AIM_BREAK_TOL;
-                    }
-                    if (cand - p.a > 4.0 * AIM_BREAK_TOL && p.b - cand > 4.0 * AIM_BREAK_TOL) {
-                        m = cand;
-                        at_change = 1;
-                    }
-                }
-            }
-        }
-        aim_tpanel *left = &pan[w], *right = &pan[np++];
-        left->a = p.a; left->b = m; left->ba = p.ba; left->bb = at_change;
-        right->a = m; right->b = p.b; right->ba = at_change; right->bb = p.bb;
-        aim_line_panel(c, ln, left, scratch, channel_workspace);
-        aim_line_panel(c, ln, right, scratch, channel_workspace);
     }
+    int over_L = eL > c->line_L; /* L joins the choice of panel only where it misses its own bound */
+    int over_channel[AIM_BASIN_MAX_CHANNELS] = {0};
+    int channel_met = 1, topology_pending = 0;
+    for (int32_t ch = 0; ch < c->n_channels; ++ch) {
+        over_channel[ch] = e_channel[ch] > c->line_channel[ch];
+        if (over_channel[ch]) channel_met = 0;
+    }
+    for (int k = 0; k < np; ++k) {
+        const int has_interior_change = c->n_channels > 0 && pan[k].n_change > 0 &&
+                                        pan[k].b - pan[k].a > 4.0 * AIM_BREAK_TOL;
+        if (has_interior_change) topology_pending = 1;
+        double sc = pan[k].err_N / c->line_N + (c->fd->compute_bie ? pan[k].err_E / c->line_E : 0.0) +
+                    (over_L ? pan[k].err_L / c->line_L : 0.0);
+        for (int32_t ch = 0; ch < c->n_channels; ++ch) {
+            if (over_channel[ch]) sc += pan[k].err_channel[ch] / c->line_channel[ch];
+        }
+        if (has_interior_change) sc += 1.0 + (double)pan[k].n_change;
+        if (score) score[k] = (pan[k].b - pan[k].a > 4.0 * AIM_BREAK_TOL) ? sc : 0.0;
+        if (pan[k].b - pan[k].a > 4.0 * AIM_BREAK_TOL && sc > worst) { worst = sc; w = k; }
+    }
+    *met_out = eN <= c->line_N && !over_L && (!c->fd->compute_bie || eE <= c->line_E) &&
+               channel_met && !topology_pending;
+    *topology_pending_out = topology_pending;
+    *worst_out = w;
+}
+
+/* The meridian from its panels: the sums of their values and errors, and the counters of its rays. */
+static void aim_line_assemble(const aim_cub *c, aim_line *ln, const aim_tpanel *pan, int np)
+{
     int64_t points = ln->val.n_points;
     memset(&ln->val, 0, sizeof(ln->val));
     ln->val.n_channels = c->n_channels;
@@ -3526,6 +3551,48 @@ static void aim_line_integrate(const aim_cub *c, aim_line *ln, double *scratch, 
         ln->val.angular_error_channel[ch] = ln->err_channel[ch];
         ln->val.theta_error_channel[ch] = ln->err_channel[ch];
     }
+}
+
+
+static void aim_line_integrate(const aim_cub *c, aim_line *ln, double *scratch, void *channel_workspace,
+                               aim_tpanel *pan, int32_t max_npanel, double *brk, double *cut, int *isb,
+                               int n_break_cap)
+{
+    int nb = 0;
+    aim_line_reset(c, ln);
+    aim_line_scan(c, ln, scratch, channel_workspace, brk, &nb, n_break_cap);
+    const int nc = aim_line_cuts(brk, nb, cut, isb);
+    int np = 0, blo = 0;
+    double lo = 0.0;
+    for (int k = 0; k < nc; ++k) {
+        aim_tpanel *p = &pan[np++];
+        p->a = lo; p->b = cut[k]; p->ba = blo; p->bb = isb[k];
+        aim_line_panel(c, ln, p, scratch, channel_workspace);
+        lo = cut[k];
+        blo = isb[k];
+    }
+    for (;;) {
+        int met = 0, topology_pending = 0, w = -1;
+        aim_line_assess(c, pan, np, NULL, &met, &topology_pending, &w);
+        if (met) break;
+        if (w < 0 || np >= max_npanel) {
+            if (topology_pending) {
+                ++ln->n_surface_break_limits;
+                ++ln->n_unresolved;
+            }
+            break;
+        }
+        double m = 0.0;
+        int at_change = 0;
+        aim_line_split_point(c, ln, &pan[w], scratch, channel_workspace, brk, n_break_cap, &m, &at_change);
+        const aim_tpanel p = pan[w];
+        aim_tpanel *left = &pan[w], *right = &pan[np++];
+        left->a = p.a; left->b = m; left->ba = p.ba; left->bb = at_change;
+        right->a = m; right->b = p.b; right->ba = at_change; right->bb = p.bb;
+        aim_line_panel(c, ln, left, scratch, channel_workspace);
+        aim_line_panel(c, ln, right, scratch, channel_workspace);
+    }
+    aim_line_assemble(c, ln, pan, np);
 }
 
 typedef struct aim_line_job {
@@ -3612,6 +3679,698 @@ static void aim_line_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
     free(brk);
     free(cut);
     free(isb);
+}
+
+/* ---- The axial route: ONE meridian, with its rays on all the workers ---------------------------------------------------------------
+ * For a channel field that a caller has certified invariant under every rotation about its axis (aim_basin_channel_field.axial_meridian)
+ * all the meridians of the azimuthal cubature are the same line; the cubature evaluates 45 of them (the parent cell's 15 nodes and the 30 of
+ * its two children) and one meridian is a serial job. Here one meridian is integrated, with weight 2 pi, and the parallelism is in its rays:
+ * the 15 rays of every theta-panel, and all the panels of a round of refinement, are a list of independent rays that the workers share
+ * (a worker claims one at a time, so that the schedule does not matter), and the panels are reduced in the order of their nodes, so
+ * the result does not depend on the schedule either. Before the result is used, a sentinel integrates a few rays at other azimuths: if
+ * they disagree with the meridian's own, the certificate was wrong and the route is withdrawn (the full cubature runs). */
+
+/* the polar angle, the weight factor and the Kronrod and Gauss weights of node i of a panel (the nodes of aim_line_panel) */
+static void aim_panel_node(const aim_tpanel *p, int i, double *theta, double *jac, double *wk, double *wg)
+{
+    double x, dh;
+    aim_quad_g7k15_node(i, &x, wk, wg);
+    const double h = aim_end_map(0.5 + 0.5 * x, p->ba, p->bb, &dh);
+    *theta = p->a + (p->b - p->a) * h;
+    *jac = 0.5 * (p->b - p->a) * dh * sin(*theta);
+}
+
+/* the values and errors of a panel from its fifteen rays (the sums of aim_line_panel, in the same order of the nodes) */
+static void aim_panel_reduce(const aim_cub *c, aim_tpanel *p, const aim_ray_out *outs)
+{
+    aim_ray_accum k;
+    double gN = 0.0, gL = 0.0, gE = 0.0, prev_t = 0.0;
+    double g_channel[AIM_BASIN_MAX_CHANNELS] = {0.0};
+    uint64_t prev_sig = 0;
+    memset(&k, 0, sizeof(k));
+    k.n_channels = c->n_channels;
+    p->n_change = 0;
+    for (int i = 0; i < 15; ++i) {
+        double theta, jac, wk, wg;
+        aim_panel_node(p, i, &theta, &jac, &wk, &wg);
+        aim_ray_accum a = outs[i].a;
+        a.n_points = 0;
+        aim_ray_accum_add(&k, &a, wk * jac);
+        gN += wg * jac * a.N;
+        gL += wg * jac * (a.K - a.G);
+        gE += wg * jac * (a.G + a.V_BIE);
+        for (int32_t ch = 0; ch < c->n_channels; ++ch) g_channel[ch] += wg * jac * a.channel[ch];
+        if (i > 0 && outs[i].sig != prev_sig && p->n_change++ == 0) {
+            p->ch_t[0] = prev_t;
+            p->ch_t[1] = theta;
+            p->ch_sig = prev_sig;
+        }
+        prev_sig = outs[i].sig;
+        prev_t = theta;
+    }
+    p->val = k;
+    p->err_N = fabs(k.N - gN);
+    p->err_L = fabs((k.K - k.G) - gL);
+    p->err_E = c->fd->compute_bie ? fabs((k.G + k.V_BIE) - gE) : 0.0;
+    for (int32_t ch = 0; ch < c->n_channels; ++ch) p->err_channel[ch] = fabs(k.channel[ch] - g_channel[ch]);
+}
+
+/* the counters that aim_line_ray keeps, of one ray's private line added to the meridian's */
+static void aim_line_merge(aim_line *dst, const aim_line *src)
+{
+    aim_ray_work_add(&dst->work, &src->work);
+    dst->n_rays += src->n_rays;
+    dst->n_unresolved += src->n_unresolved;
+    dst->n_unresolved_signature_rays += src->n_unresolved_signature_rays;
+    dst->n_unresolved_nodes += src->n_unresolved_nodes;
+    dst->n_unresolved_probe_evaluations += src->n_unresolved_probe_evaluations;
+    for (int32_t q = 0; q < AIM_RAY_CAUSE_COUNT; ++q) dst->n_ray_cause[q] += src->n_ray_cause[q];
+    dst->n_unlisted_max_nodes += src->n_unlisted_max_nodes;
+    dst->n_coordinate_limit_events += src->n_coordinate_limit_events;
+    dst->n_complement_probe_checks += src->n_complement_probe_checks;
+    dst->n_complement_pockets += src->n_complement_pockets;
+    dst->nomem |= src->nomem;
+    dst->val.n_points += src->val.n_points;
+}
+
+/* the scratch and the channel workspace of one worker (as aim_line_worker makes them) */
+typedef struct aim_line_ws {
+    double *scratch;
+    void *channel_workspace;
+    int32_t status;
+} aim_line_ws;
+
+static void aim_line_ws_open(const aim_cub *c, int32_t tid, aim_line_ws *w)
+{
+    memset(w, 0, sizeof(*w));
+    w->scratch = (double *)malloc((size_t)c->fd->n_scratch * sizeof(double));
+    w->status = w->scratch ? AIM_OK : AIM_ERR_NOMEM;
+    if (w->status == AIM_OK && c->fd->channels && c->fd->channels->workspace_create)
+        w->status = c->fd->channels->workspace_create(c->fd->channels->shared, &w->channel_workspace);
+    if (w->status == AIM_OK && w->channel_workspace && c->fd->channels && c->fd->channels->workspace_worker_id)
+        c->fd->channels->workspace_worker_id(c->fd->channels->shared, w->channel_workspace, tid);
+}
+
+static void aim_line_ws_close(const aim_cub *c, aim_line_ws *w)
+{
+    if (c->fd->channels && c->fd->channels->workspace_destroy && w->channel_workspace)
+        c->fd->channels->workspace_destroy(c->fd->channels->shared, w->channel_workspace);
+    free(w->scratch);
+    memset(w, 0, sizeof(*w));
+}
+
+typedef struct aim_ray_job {
+    const aim_cub *c;
+    const double *theta, *phi; /* [n] the rays */
+    aim_ray_out *out;          /* [n] */
+    aim_line *tl;              /* [n] the counters of each ray: a line that only carries aim_line_ray's bookkeeping */
+    int32_t *status;           /* [n] */
+    aim_int n;
+#if !defined(__wasm__) && !defined(AIM_DISABLE_PTHREADS)
+#  if defined(_MSC_VER) && !defined(__clang__)
+    volatile long next_task;
+#  else
+    atomic_int next_task;
+#  endif
+    int use_work_queue;
+#endif
+} aim_ray_job;
+
+static void aim_ray_task_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    aim_ray_job *rj = (aim_ray_job *)arg;
+    aim_line_ws ws;
+    aim_line_ws_open(rj->c, tid, &ws);
+#if !defined(__wasm__) && !defined(AIM_DISABLE_PTHREADS)
+    if (rj->use_work_queue) end = rj->n;
+#endif
+    for (aim_int i = begin; ; ++i) {
+#if !defined(__wasm__) && !defined(AIM_DISABLE_PTHREADS)
+        /* the rays cost alike, and there may be few of them: one at a time */
+        if (rj->use_work_queue) {
+#  if defined(_MSC_VER) && !defined(__clang__)
+            i = (aim_int)(_InterlockedIncrement(&rj->next_task) - 1);
+#  else
+            i = (aim_int)atomic_fetch_add_explicit(&rj->next_task, 1, memory_order_relaxed);
+#  endif
+        }
+#endif
+        if (i >= end) break;
+        if (ws.status != AIM_OK) {
+            rj->status[i] = ws.status;
+            continue;
+        }
+        aim_line *tl = &rj->tl[i];
+        memset(tl, 0, sizeof(*tl));
+        tl->phi = rj->phi[i];
+        aim_line_ray(rj->c, tl, rj->theta[i], 1, ws.scratch, ws.channel_workspace, &rj->out[i]);
+        rj->status[i] = tl->nomem ? AIM_ERR_NOMEM : AIM_OK;
+    }
+    aim_line_ws_close(rj->c, &ws);
+}
+
+/* the rays (theta[i], phi[i]), i < n, on the workers of ctx: out[i] and the counters tl[i] of each */
+static int32_t aim_rays_eval(aim_ctx *ctx, const aim_cub *c, aim_int n, const double *theta, const double *phi,
+                             aim_ray_out *out, aim_line *tl)
+{
+    if (n <= 0) return AIM_OK;
+    /* a ray that no worker took is a failure, not an AIM_OK that nobody wrote: each worker sets the status of the rays it takes */
+    int32_t *status = (int32_t *)malloc((size_t)n * sizeof(int32_t));
+    if (!status) return AIM_ERR_NOMEM;
+    for (aim_int i = 0; i < n; ++i) status[i] = AIM_ERR_CONVERGE;
+    aim_ray_job rj;
+    memset(&rj, 0, sizeof(rj));
+    rj.c = c;
+    rj.theta = theta;
+    rj.phi = phi;
+    rj.out = out;
+    rj.tl = tl;
+    rj.status = status;
+    rj.n = n;
+    aim_int ranges = n;
+#if !defined(__wasm__) && !defined(AIM_DISABLE_PTHREADS)
+#  if defined(_MSC_VER) && !defined(__clang__)
+    rj.next_task = 0;
+#  else
+    atomic_init(&rj.next_task, 0);
+#  endif
+    rj.use_work_queue = (aim_ctx_num_threads(ctx) > 1 && n > 1 && n <= (aim_int)INT_MAX);
+    if (rj.use_work_queue && ranges > aim_ctx_num_threads(ctx)) ranges = aim_ctx_num_threads(ctx);
+#endif
+    aim_parallel_for(ctx, ranges, aim_ray_task_worker, &rj);
+    int32_t rc = AIM_OK;
+    for (aim_int i = 0; i < n && rc == AIM_OK; ++i) rc = status[i];
+    free(status);
+    return rc;
+}
+
+/* the fifteen rays of each panel pan[list[k]] on all workers, then the panels' values and errors; the rays' counters go to ln */
+static int32_t aim_panels_eval(aim_ctx *ctx, const aim_cub *c, aim_line *ln, aim_tpanel *pan, const int32_t *list, int32_t n)
+{
+    if (n <= 0) return AIM_OK;
+    const aim_int nt = (aim_int)n * 15;
+    double *theta = (double *)malloc((size_t)nt * sizeof(double)), *phi = (double *)malloc((size_t)nt * sizeof(double));
+    aim_ray_out *out = (aim_ray_out *)malloc((size_t)nt * sizeof(aim_ray_out));
+    aim_line *tl = (aim_line *)malloc((size_t)nt * sizeof(aim_line));
+    int32_t rc = (theta && phi && out && tl) ? AIM_OK : AIM_ERR_NOMEM;
+    if (rc == AIM_OK) {
+        for (int32_t k = 0; k < n; ++k)
+            for (int i = 0; i < 15; ++i) {
+                double jac, wk, wg;
+                aim_panel_node(&pan[list[k]], i, &theta[15 * k + i], &jac, &wk, &wg);
+                phi[15 * k + i] = ln->phi;
+            }
+        rc = aim_rays_eval(ctx, c, nt, theta, phi, out, tl);
+    }
+    if (rc == AIM_OK) {
+        for (aim_int t = 0; t < nt; ++t) aim_line_merge(ln, &tl[t]);
+        for (int32_t k = 0; k < n; ++k) aim_panel_reduce(c, &pan[list[k]], out + 15 * k);
+    }
+    free(theta);
+    free(phi);
+    free(out);
+    free(tl);
+    return rc;
+}
+
+/* the preparation of a meridian (the signatures and the cut points) and the split points of the panels that have a change of surfaces
+ * inside are serial work of a few rays: one worker, so that they run in a worker's context (workspace, one-thread BLAS) */
+typedef struct aim_axial_serial_job {
+    const aim_cub *c;
+    aim_line *ln;
+    double *brk, *cut;
+    int *isb;
+    int n_break_cap;
+    int nb, nc;
+    const aim_tpanel *pan;
+    const int32_t *sel;
+    int32_t n_sel;
+    double *split_m;
+    int *split_at_change;
+    int32_t status;
+} aim_axial_serial_job;
+
+static void aim_axial_prep_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    aim_axial_serial_job *sj = (aim_axial_serial_job *)arg;
+    (void)begin;
+    (void)end;
+    const int32_t saved_blas = aim_linalg_parallel_worker_enter();
+    aim_line_ws ws;
+    aim_line_ws_open(sj->c, tid, &ws);
+    if (ws.status == AIM_OK) {
+        aim_line_reset(sj->c, sj->ln);
+        aim_line_scan(sj->c, sj->ln, ws.scratch, ws.channel_workspace, sj->brk, &sj->nb, sj->n_break_cap);
+        sj->nc = aim_line_cuts(sj->brk, sj->nb, sj->cut, sj->isb);
+    }
+    sj->status = ws.status;
+    aim_line_ws_close(sj->c, &ws);
+    aim_linalg_parallel_worker_leave(saved_blas);
+}
+
+static void aim_axial_split_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    aim_axial_serial_job *sj = (aim_axial_serial_job *)arg;
+    (void)begin;
+    (void)end;
+    const int32_t saved_blas = aim_linalg_parallel_worker_enter();
+    aim_line_ws ws;
+    aim_line_ws_open(sj->c, tid, &ws);
+    if (ws.status == AIM_OK) {
+        for (int32_t k = 0; k < sj->n_sel; ++k)
+            aim_line_split_point(sj->c, sj->ln, &sj->pan[sj->sel[k]], ws.scratch, ws.channel_workspace, sj->brk,
+                                 sj->n_break_cap, &sj->split_m[k], &sj->split_at_change[k]);
+    }
+    sj->status = ws.status;
+    aim_line_ws_close(sj->c, &ws);
+    aim_linalg_parallel_worker_leave(saved_blas);
+}
+
+/* The panels to cut in a round of refinement: by score, the largest first, the fewest such that the panels that are left meet every budget
+ * of the meridian on their own (as if each cut removed the error of its panel), at least one and at most `room`, and every panel that has
+ * a change of surfaces inside. The serial integrator cuts the worst panel and looks again; this takes as many as that would take if its
+ * cuts removed the whole error of what they cut, so a round is never larger than the work the serial rule would do before it looked again
+ * and the rays of the cuts keep the workers busy. Returns their number; sel is in the order of the scores. */
+static int32_t aim_line_select(const aim_cub *c, const aim_tpanel *pan, int np, const double *score, int32_t room, int32_t *rank, int32_t *sel)
+{
+    double eN = 0.0, eL = 0.0, eE = 0.0;
+    double e_channel[AIM_BASIN_MAX_CHANNELS] = {0.0};
+    int32_t nr = 0;
+    for (int k = 0; k < np; ++k) {
+        eN += pan[k].err_N;
+        eL += pan[k].err_L;
+        eE += pan[k].err_E;
+        for (int32_t ch = 0; ch < c->n_channels; ++ch) e_channel[ch] += pan[k].err_channel[ch];
+        if (score[k] > 0.0) rank[nr++] = k;
+    }
+    for (int32_t a = 1; a < nr; ++a) { /* insertion sort: the largest score first, the lowest index first among equals */
+        const int32_t key = rank[a];
+        int32_t b = a - 1;
+        while (b >= 0 && (score[rank[b]] < score[key] || (score[rank[b]] == score[key] && rank[b] > key))) { rank[b + 1] = rank[b]; --b; }
+        rank[b + 1] = key;
+    }
+    int32_t n_sel = 0, pending = 0;
+    for (int32_t a = 0; a < nr; ++a)
+        if (c->n_channels > 0 && pan[rank[a]].n_change > 0 && pan[rank[a]].b - pan[rank[a]].a > 4.0 * AIM_BREAK_TOL) ++pending;
+    while (n_sel < nr && n_sel < room) {
+        const int32_t k = rank[n_sel];
+        sel[n_sel++] = k;
+        eN -= pan[k].err_N;
+        eL -= pan[k].err_L;
+        eE -= pan[k].err_E;
+        for (int32_t ch = 0; ch < c->n_channels; ++ch) e_channel[ch] -= pan[k].err_channel[ch];
+        if (c->n_channels > 0 && pan[k].n_change > 0 && pan[k].b - pan[k].a > 4.0 * AIM_BREAK_TOL) --pending;
+        int met = eN <= c->line_N && eL <= c->line_L && (!c->fd->compute_bie || eE <= c->line_E) && pending == 0;
+        for (int32_t ch = 0; ch < c->n_channels && met; ++ch) met = e_channel[ch] <= c->line_channel[ch];
+        if (met) break;
+    }
+    return n_sel;
+}
+
+/* One line per round of refinement of an axial meridian, for a run that has a progress callback (the CLI) or the regional profile: the rounds
+ * are minutes apart on a heavy atom, and the budget that is farthest from being met says what the next round is for. stderr, as the
+ * progress of the references. */
+static void aim_line_round_report(const aim_ctx *ctx, const aim_cub *c, const aim_tpanel *pan, int np, int32_t round, const aim_line *ln,
+                                  int64_t t0_ns, int met)
+{
+    const int profile = c->fd->channels && c->fd->channels->panel_progress != NULL;
+    if (!ctx || !(ctx->progress_fn || profile)) return;
+    double eN = 0.0, eL = 0.0, eE = 0.0;
+    double e_channel[AIM_BASIN_MAX_CHANNELS] = {0.0};
+    int pending = 0;
+    for (int k = 0; k < np; ++k) {
+        eN += pan[k].err_N;
+        eL += pan[k].err_L;
+        eE += pan[k].err_E;
+        for (int32_t ch = 0; ch < c->n_channels; ++ch) e_channel[ch] += pan[k].err_channel[ch];
+        if (pan[k].n_change > 0 && pan[k].b - pan[k].a > 4.0 * AIM_BREAK_TOL) ++pending;
+    }
+    double worst = eN / c->line_N;
+    char what[24];
+    (void)snprintf(what, sizeof(what), "population");
+    if (eL / c->line_L > worst) { worst = eL / c->line_L; (void)snprintf(what, sizeof(what), "K - G"); }
+    if (c->fd->compute_bie && eE / c->line_E > worst) { worst = eE / c->line_E; (void)snprintf(what, sizeof(what), "energy"); }
+    for (int32_t ch = 0; ch < c->n_channels; ++ch)
+        if (e_channel[ch] / c->line_channel[ch] > worst) {
+            worst = e_channel[ch] / c->line_channel[ch];
+            (void)snprintf(what, sizeof(what), "channel %d", (int)ch);
+        }
+    fprintf(stderr, "aim: 4c axial meridian round %d: %d panels, %lld rays, %lld points, %.0f s; %s%.3g times the budget of the line (%s)%s\n",
+            (int)round, np, (long long)ln->n_rays, (long long)ln->val.n_points, 1e-9 * (double)(aim_sym_now_ns() - t0_ns),
+            met ? "budgets met: " : "", worst, what, pending ? "; a change of surfaces is still inside a panel" : "");
+}
+
+/* One meridian at azimuth ln->phi: the same panels, errors and stopping rule as aim_line_integrate, with two differences that change
+ * the order of the work and not its standard: the rays of the panels run in parallel, and each round of refinement cuts the panels that
+ * aim_line_select chooses, not only the worst one. `sentinel_theta` receives the polar angle of the middle node of the (up to) three
+ * panels with the largest populations and of the first and the last panel, where the sentinel compares azimuths. */
+static int32_t aim_line_integrate_par(aim_ctx *ctx, const aim_cub *c, aim_line *ln, double sentinel_theta[5], int32_t *n_sentinel)
+{
+    int32_t line_npanel = (c->fd->line_npanel > 0) ? c->fd->line_npanel : AIM_LINE_NPANEL;
+    if (line_npanel < 8) line_npanel = 8;
+    if (line_npanel > 4096) line_npanel = 4096;
+    const size_t break_cap = (size_t)(line_npanel - 3);
+    const size_t cut_cap = break_cap + 3u;
+    const size_t pan_cap = (size_t)line_npanel + 4u;
+    *n_sentinel = 0;
+    aim_tpanel *pan = (aim_tpanel *)malloc(pan_cap * sizeof(aim_tpanel));
+    double *brk = (double *)malloc(break_cap * sizeof(*brk));
+    double *cut = (double *)malloc(cut_cap * sizeof(*cut));
+    int *isb = (int *)malloc(cut_cap * sizeof(*isb));
+    double *score = (double *)malloc(pan_cap * sizeof(double));
+    int32_t *list = (int32_t *)malloc(pan_cap * sizeof(int32_t));
+    int32_t *sel = (int32_t *)malloc(pan_cap * sizeof(int32_t));
+    int32_t *rank = (int32_t *)malloc(pan_cap * sizeof(int32_t));
+    double *split_m = (double *)malloc(pan_cap * sizeof(double));
+    int *split_at = (int *)malloc(pan_cap * sizeof(int));
+    int32_t rc = (pan && brk && cut && isb && score && list && sel && rank && split_m && split_at) ? AIM_OK : AIM_ERR_NOMEM;
+    int np = 0;
+    if (rc == AIM_OK) {
+        aim_axial_serial_job sj;
+        memset(&sj, 0, sizeof(sj));
+        sj.c = c;
+        sj.ln = ln;
+        sj.brk = brk;
+        sj.cut = cut;
+        sj.isb = isb;
+        sj.n_break_cap = (int)break_cap;
+        sj.status = AIM_ERR_CONVERGE; /* the worker sets it: one that never ran is a failure, and a meridian without panels is none */
+        aim_parallel_for(ctx, 1, aim_axial_prep_worker, &sj);
+        rc = sj.status;
+        if (rc == AIM_OK && sj.nc <= 0) rc = AIM_ERR_CONVERGE;
+        if (rc == AIM_OK) {
+            int blo = 0;
+            double lo = 0.0;
+            for (int k = 0; k < sj.nc; ++k) {
+                aim_tpanel *p = &pan[np++];
+                memset(p, 0, sizeof(*p));
+                p->a = lo; p->b = cut[k]; p->ba = blo; p->bb = isb[k];
+                list[k] = k;
+                lo = cut[k];
+                blo = isb[k];
+            }
+            rc = aim_panels_eval(ctx, c, ln, pan, list, np);
+        }
+    }
+    int32_t round = 0;
+    const int64_t t_start_ns = aim_sym_now_ns();
+    while (rc == AIM_OK) {
+        int met = 0, topology_pending = 0, w = -1;
+        aim_line_assess(c, pan, np, score, &met, &topology_pending, &w);
+        aim_line_round_report(ctx, c, pan, np, round++, ln, t_start_ns, met);
+        if (met) break;
+        if (w < 0 || np >= line_npanel) {
+            if (topology_pending) {
+                ++ln->n_surface_break_limits;
+                ++ln->n_unresolved;
+            }
+            break;
+        }
+        /* the panels to cut: the fewest that would leave every budget met, within the room that is left (a cut adds one panel) */
+        int32_t room = line_npanel - np;
+        if (room > np) room = np;
+        const int32_t n_sel = aim_line_select(c, pan, np, score, room, rank, sel);
+        if (n_sel == 0) break;
+        for (int32_t a = 1; a < n_sel; ++a) { /* the cuts are made in the order of the panels */
+            const int32_t key = sel[a];
+            int32_t b = a - 1;
+            while (b >= 0 && sel[b] > key) { sel[b + 1] = sel[b]; --b; }
+            sel[b + 1] = key;
+        }
+        aim_axial_serial_job sj;
+        memset(&sj, 0, sizeof(sj));
+        sj.c = c;
+        sj.ln = ln;
+        sj.brk = brk;
+        sj.n_break_cap = (int)break_cap;
+        sj.pan = pan;
+        sj.sel = sel;
+        sj.n_sel = n_sel;
+        sj.split_m = split_m;
+        sj.split_at_change = split_at;
+        sj.status = AIM_ERR_CONVERGE;
+        aim_parallel_for(ctx, 1, aim_axial_split_worker, &sj);
+        rc = sj.status;
+        if (rc != AIM_OK) break;
+        int32_t n_list = 0;
+        for (int32_t k = 0; k < n_sel; ++k) {
+            const aim_tpanel p = pan[sel[k]];
+            aim_tpanel *left = &pan[sel[k]], *right = &pan[np];
+            memset(right, 0, sizeof(*right));
+            left->a = p.a; left->b = split_m[k]; left->ba = p.ba; left->bb = split_at[k];
+            right->a = split_m[k]; right->b = p.b; right->ba = split_at[k]; right->bb = p.bb;
+            list[n_list++] = sel[k];
+            list[n_list++] = np;
+            ++np;
+        }
+        rc = aim_panels_eval(ctx, c, ln, pan, list, n_list);
+    }
+    if (rc == AIM_OK) {
+        aim_line_assemble(c, ln, pan, np);
+        /* the sentinel's angles: the middle node of the panels that hold the most of the population, and of the panel at each pole */
+        int32_t top[5] = {-1, -1, -1, -1, -1};
+        int32_t first = -1, last = -1;
+        for (int k = 0; k < np; ++k) {
+            if (!(pan[k].b - pan[k].a > 4.0 * AIM_BREAK_TOL)) continue;
+            if (first < 0 || pan[k].a < pan[first].a) first = k;
+            if (last < 0 || pan[k].b > pan[last].b) last = k;
+            const double mag = fabs(pan[k].val.N);
+            for (int q = 0; q < 3; ++q) {
+                if (top[q] < 0 || mag > fabs(pan[top[q]].val.N)) {
+                    for (int r = 2; r > q; --r) top[r] = top[r - 1];
+                    top[q] = k;
+                    break;
+                }
+            }
+        }
+        int32_t n_top = 0;
+        for (int q = 0; q < 3; ++q)
+            if (top[q] >= 0) ++n_top;
+        if (first >= 0) { int dup = 0; for (int q = 0; q < n_top; ++q) dup |= top[q] == first; if (!dup) top[n_top++] = first; }
+        if (last >= 0) { int dup = 0; for (int q = 0; q < n_top; ++q) dup |= top[q] == last; if (!dup) top[n_top++] = last; }
+        for (int q = 0; q < n_top; ++q) {
+            double jac, wk, wg;
+            aim_panel_node(&pan[top[q]], 7, &sentinel_theta[(*n_sentinel)++], &jac, &wk, &wg);
+        }
+    }
+    free(pan); free(brk); free(cut); free(isb); free(score); free(list); free(sel); free(rank); free(split_m); free(split_at);
+    return rc;
+}
+
+/* The sentinel: rays at the polar angles `theta` on the meridian of azimuth phi0 and on two other azimuths must agree on every
+ * integral and every channel, each within four times the sum of their own radial error estimates plus 1e-9 of their size (plus 1e-14,
+ * the floor for a quantity that is zero). Returns the largest mismatch in units of that threshold (below 1: they agree), or INFINITY for
+ * a failure to evaluate, a sentinel ray that did not resolve, or nothing to compare. It also measures what the azimuth costs: delta[0] is the largest
+ * difference of the population of a ray between azimuths, delta[1] of K - G, delta[2] of G + V_BIE and delta[3 + ch] of channel ch, in the
+ * units of one ray (per steradian). The meridian's total carries 4 pi times them (2 pi of azimuth times the 2 of the integral of
+ * sin theta) as an ESTIMATE of what an azimuth dependence could add: it is the largest of a sample of at most ten differences, not a bound
+ * of the supremum over the polar angle, and a dependence confined between the sampled angles is seen by neither the sentinel nor this
+ * term; the certificate (the 1-RDM and the integrand probes) is what excludes it. */
+static double aim_axial_sentinel(aim_ctx *ctx, const aim_cub *c, aim_line *ln, double phi0, const double *theta, int32_t n_polar,
+                                 double *delta, char *note, size_t note_cap)
+{
+    static const double offsets[3] = {0.0, 1.2345678901234567, 3.4567890123456789};
+    const aim_int n = (aim_int)n_polar * 3;
+    for (int32_t q = 0; q < 3 + c->n_channels; ++q) delta[q] = 0.0;
+    if (n <= 0) {
+        if (note && note_cap > 0u) (void)snprintf(note, note_cap, "the meridian has no panel on which the sentinel could compare azimuths");
+        return INFINITY; /* nothing was compared: the route is not certified */
+    }
+    double *th = (double *)malloc((size_t)n * sizeof(double)), *ph = (double *)malloc((size_t)n * sizeof(double));
+    aim_ray_out *out = (aim_ray_out *)malloc((size_t)n * sizeof(aim_ray_out));
+    aim_line *tl = (aim_line *)malloc((size_t)n * sizeof(aim_line));
+    double worst = INFINITY;
+    if (th && ph && out && tl) {
+        for (int32_t s = 0; s < n_polar; ++s)
+            for (int a = 0; a < 3; ++a) { th[3 * s + a] = theta[s]; ph[3 * s + a] = phi0 + offsets[a]; }
+        if (aim_rays_eval(ctx, c, n, th, ph, out, tl) == AIM_OK) {
+            for (aim_int t = 0; t < n; ++t) aim_line_merge(ln, &tl[t]);
+            int bad_ray = 0;
+            for (aim_int t = 0; t < n && !bad_ray; ++t) bad_ray = out[t].unresolved != 0 || out[t].nomem != 0;
+            if (bad_ray && note && note_cap > 0u)
+                (void)snprintf(note, note_cap, "a sentinel ray did not resolve (its radial integral or its surface signature is not certified)");
+            worst = bad_ray ? INFINITY : 0.0;
+            for (int32_t s = 0; s < n_polar && !bad_ray; ++s) {
+                const aim_ray_accum *r0 = &out[3 * s].a;
+                for (int a = 1; a < 3; ++a) {
+                    const aim_ray_accum *r1 = &out[3 * s + a].a;
+                    /* the integrals N, G, K and G + V_BIE, then the channels */
+                    for (int32_t f = 0; f < 4 + c->n_channels; ++f) {
+                        double v0, v1, e0, e1;
+                        switch (f) {
+                        case 0: v0 = r0->N; v1 = r1->N; e0 = r0->err_N; e1 = r1->err_N; break;
+                        case 1: v0 = r0->G; v1 = r1->G; e0 = r0->err_V; e1 = r1->err_V; break;
+                        case 2: v0 = r0->K; v1 = r1->K; e0 = r0->err_L; e1 = r1->err_L; break;
+                        case 3: v0 = r0->V_BIE; v1 = r1->V_BIE; e0 = r0->err_V; e1 = r1->err_V; break;
+                        default:
+                            v0 = r0->channel[f - 4]; v1 = r1->channel[f - 4];
+                            e0 = r0->err_channel[f - 4]; e1 = r1->err_channel[f - 4];
+                            break;
+                        }
+                        const double thr = 4.0 * (e0 + e1) + 1e-9 * (fabs(v0) + fabs(v1)) + 1e-14;
+                        const double ratio = fabs(v1 - v0) / thr;
+                        if (!isfinite(ratio) || ratio > worst) {
+                            worst = isfinite(ratio) ? ratio : INFINITY;
+                            if (note && note_cap > 0u && worst > 1.0)
+                                (void)snprintf(note, note_cap,
+                                    "the sentinel rays at theta = %.6f differ between azimuths %.4f and %.4f in %s %d by %.3e (threshold %.3e)",
+                                    theta[s], phi0, phi0 + offsets[a], f < 4 ? "integral" : "channel", f < 4 ? f : f - 4,
+                                    fabs(v1 - v0), thr);
+                        }
+                        /* the bound slots: N, K - G, G + V_BIE, the channels */
+                        double d = fabs(v1 - v0);
+                        int32_t slot = -1;
+                        if (f == 0) slot = 0;
+                        else if (f >= 4) slot = 3 + (f - 4);
+                        if (slot >= 0 && isfinite(d) && d > delta[slot]) delta[slot] = d;
+                    }
+                    const double dl = fabs((r1->K - r1->G) - (r0->K - r0->G)), de = fabs((r1->G + r1->V_BIE) - (r0->G + r0->V_BIE));
+                    if (isfinite(dl) && dl > delta[1]) delta[1] = dl;
+                    if (isfinite(de) && de > delta[2]) delta[2] = de;
+                }
+            }
+        }
+    }
+    free(th); free(ph); free(out); free(tl);
+    return worst;
+}
+
+int32_t aim_basin_cubature_axial(aim_ctx *ctx, const aim_basin_field *fd, const aim_ray_tol *t, aim_ray_accum *total,
+                                 aim_basin_report *rep, aim_cubature_route *route)
+{
+    aim_cubature_route local;
+    if (!route) route = &local;
+    memset(route, 0, sizeof(*route));
+    if (!fd || !t || !total || !fd->channels || !fd->channels->axial_meridian) return AIM_ERR_ARG;
+    const aim_basin_channel_field *chf = fd->channels;
+    if (chf->sample_owner || !chf->sample || chf->n_channels <= 0 || chf->n_channels > AIM_BASIN_MAX_CHANNELS ||
+        t->n_channels != chf->n_channels || chf->phi_fold <= 1 || !aim_basin_channel_symmetry_ok(chf)) return AIM_ERR_ARG;
+    /* the dipole of the density is unfolded by the projector of the fold: for the meridian's 2 pi it has to be the projector on the axis */
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            if (fabs(chf->dipole_projector[3 * i + j] - chf->ray_frame[6 + i] * chf->ray_frame[6 + j]) > 1e-8) return AIM_ERR_ARG;
+    if (!(t->N > 0.0) || !isfinite(t->N)) return AIM_ERR_ARG;
+    for (int32_t ch = 0; ch < t->n_channels; ++ch)
+        if (!(t->channel_abs[ch] > 0.0) || !isfinite(t->channel_abs[ch])) return AIM_ERR_ARG;
+
+    aim_cub c;
+    memset(&c, 0, sizeof(c));
+    c.fd = fd;
+    c.ray_tol = *t;
+    c.n_channels = chf->n_channels;
+    c.phi_fold = chf->phi_fold;
+    const double fold = (double)c.phi_fold;
+    /* the tolerances of the azimuthal cubature of channel (not owner) fields: the budget of the integrated meridian is that of a meridian
+     * of the full cubature, so that the total error of 2 pi lines is the same */
+    c.tol_N = t->N / fold;
+    c.tol_E = t->E / fold;
+    c.line_N = t->N / (4.0 * AIM_PI);
+    c.line_E = t->E / (4.0 * AIM_PI);
+    c.tol_L = AIM_L_SLACK * t->L / fold;
+    c.line_L = AIM_L_SLACK * t->L / (4.0 * AIM_PI);
+    for (int32_t ch = 0; ch < c.n_channels; ++ch) {
+        c.tol_channel[ch] = t->channel_abs[ch] / fold;
+        c.line_channel[ch] = t->channel_abs[ch] / (4.0 * AIM_PI);
+    }
+    c.n_scan = 8;
+    aim_cub_set_frame(&c);
+
+    aim_line ln;
+    memset(&ln, 0, sizeof(ln));
+    ln.phi = 0.5; /* any azimuth is the same line; not a plane of the finite group (they lie at multiples of pi / n) */
+    double sentinel_theta[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+    int32_t n_sentinel = 0;
+    int32_t status = aim_line_integrate_par(ctx, &c, &ln, sentinel_theta, &n_sentinel);
+    if (status != AIM_OK) return status;
+    if (ln.nomem) return AIM_ERR_NOMEM;
+    route->kind = 1;
+    route->n_lines = 1;
+    route->phi = ln.phi;
+    route->n_sentinel_rays = 3 * (int64_t)n_sentinel;
+    double delta[3 + AIM_BASIN_MAX_CHANNELS];
+    route->sentinel_worst = aim_axial_sentinel(ctx, &c, &ln, ln.phi, sentinel_theta, n_sentinel, delta, route->note, sizeof(route->note));
+    for (int32_t q = 0; q < 3 + c.n_channels; ++q)
+        if (delta[q] > route->sentinel_delta) route->sentinel_delta = delta[q];
+    if (ln.nomem) return AIM_ERR_NOMEM;
+    if (!(route->sentinel_worst <= 1.0)) {
+        route->kind = 0;
+        route->withdrawn = 1;
+        route->discarded_points = ln.val.n_points;
+        if (!route->note[0])
+            (void)snprintf(route->note, sizeof(route->note), "the sentinel rays could not be evaluated");
+        return AIM_ERR_PRECISION;
+    }
+
+    /* the meridian is the integral over 2 pi of itself: in the units of a wedge of 2 pi / fold, unfolded by the fold and the dipole projector */
+    memset(total, 0, sizeof(*total));
+    total->n_channels = c.n_channels;
+    aim_ray_accum_add(total, &ln.val, 2.0 * AIM_PI / fold);
+    total->work = ln.work;
+    total->n_points = ln.val.n_points;
+    aim_basin_channel_unfold(total, chf);
+    total->n_unlisted_max_nodes = ln.n_unlisted_max_nodes;
+    total->n_coordinate_limit_events = ln.n_coordinate_limit_events;
+    /* what the azimuth could still cost, from the largest difference that the sentinel measured: 4 pi of it, added to the angular errors, so
+     * that a dependence on the azimuth that is below the sentinel's threshold but above the tolerance leaves the result unconverged */
+    {
+        const double w = 4.0 * AIM_PI;
+        total->angular_error_N += w * delta[0];
+        total->phi_error_N += w * delta[0];
+        total->err_L += w * delta[1];
+        total->err_V += w * delta[2];
+        for (int32_t ch = 0; ch < c.n_channels; ++ch) {
+            total->angular_error_channel[ch] += w * delta[3 + ch];
+            total->phi_error_channel[ch] += w * delta[3 + ch];
+        }
+    }
+    /* the budgets of the line and the hard counters of its final panels, as the full cubature judges its meridians */
+    int line_met = ln.err_N <= c.line_N && ln.err_L <= c.line_L && (!fd->compute_bie || ln.err_E <= c.line_E);
+    for (int32_t ch = 0; ch < c.n_channels && line_met; ++ch) line_met = ln.err_channel[ch] <= c.line_channel[ch];
+    int channel_errors_ok = 1;
+    for (int32_t ch = 0; ch < c.n_channels; ++ch) {
+        const double channel_error = total->err_channel[ch] + total->angular_error_channel[ch];
+        if (!isfinite(total->channel[ch]) || !isfinite(total->err_channel[ch]) || !isfinite(total->angular_error_channel[ch]) ||
+            !isfinite(channel_error) || channel_error > t->channel_abs[ch]) channel_errors_ok = 0;
+    }
+    const double population_error = total->err_N + total->angular_error_N;
+    const int population_errors_ok = isfinite(total->N) && isfinite(population_error) && population_error <= t->N;
+    const int strict_hard_ok = ln.n_unlisted_max_nodes == 0 && ln.n_coordinate_limit_events == 0 &&
+                               total->n_unresolved_nodes == 0 && total->n_unresolved_rays == 0 &&
+                               total->n_unresolved_signature_rays == 0 && total->n_surface_break_limits == 0;
+    const int result_converged = line_met && strict_hard_ok && population_errors_ok && isfinite(total->err_L) &&
+                                 (!fd->compute_bie || isfinite(total->err_V)) && total->err_L <= c.tol_L * fold &&
+                                 (!fd->compute_bie || total->err_V <= t->E) && channel_errors_ok;
+    if (!result_converged) {
+        /* the full cubature judges a basin that this meridian could not close, as it did before the route existed */
+        route->kind = 0;
+        route->withdrawn = 1;
+        route->discarded_points = ln.val.n_points;
+        (void)snprintf(route->note, sizeof(route->note),
+                       "the meridian did not meet its budgets (line %d, hard counters %d, population %d, channels %d); the sentinel was at %.2e of its threshold",
+                       line_met, strict_hard_ok, population_errors_ok, channel_errors_ok, route->sentinel_worst);
+        return AIM_ERR_PRECISION;
+    }
+    if (rep) {
+        memset(rep, 0, sizeof(*rep));
+        rep->radial_error_N = total->err_N;
+        rep->radial_error_L = total->err_L;
+        rep->radial_error_E = total->err_V;
+        rep->angular_error_N = total->angular_error_N;
+        rep->angular_error_E = 2.0 * AIM_PI * ln.err_E;
+        rep->n_rays = ln.n_rays;
+        rep->n_points = ln.val.n_points;
+        const int64_t bad = total->n_unconverged + total->n_unresolved_nodes + total->n_unresolved_rays +
+                            total->n_unresolved_signature_rays + total->n_surface_break_limits +
+                            (ln.n_unlisted_max_nodes > 0) + (ln.n_coordinate_limit_events > 0);
+        rep->n_unconverged_panels = bad > INT32_MAX ? INT32_MAX : (int32_t)bad;
+        rep->converged = 1;
+    }
+    if (aim_unit(fd) < 1.0) {
+        const double unit = aim_unit(fd);
+        for (int q = 0; q < 3; ++q) total->dip[q] *= unit;
+        total->vol *= unit * unit * unit;
+    }
+    return AIM_OK;
 }
 
 int32_t aim_basin_cubature_profile_meridian(const aim_basin_field *fd, const aim_ray_tol *t, double phi,
@@ -4205,8 +4964,8 @@ static void aim_basin_frame(const aim_basin_field *fd, double e[3][3])
     e[1][2] = e[2][0] * e[0][1] - e[2][1] * e[0][0];
 }
 
-int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ray_tol *t, int64_t max_rays,
-                             aim_ray_accum *total, aim_basin_report *rep)
+static int32_t aim_basin_cubature_full(aim_ctx *ctx, const aim_basin_field *fd, const aim_ray_tol *t, int64_t max_rays,
+                                       aim_ray_accum *total, aim_basin_report *rep)
 {
     /* Vector mode reuses exact ray ownership and meridian crossing machinery. Ordinary channel callbacks return
      * stabilizer-averaged channels; all-owner callbacks explicitly scatter each folded sample through its owner map. */
@@ -4526,4 +5285,51 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
     free(rank);
     aim_pcell_child_cache_free(&cache);
     return status;
+}
+
+/* The cubature of a basin: the single meridian for a channel field that is certified axially invariant (and whose sentinel agrees), the
+ * azimuthal cubature otherwise. `route` says which ran and, when the single meridian was withdrawn, why. */
+int32_t aim_basin_cubature_ex(aim_ctx *ctx, const aim_basin_field *fd, const aim_ray_tol *t, int64_t max_rays,
+                              aim_ray_accum *total, aim_basin_report *rep, aim_cubature_route *route)
+{
+    aim_cubature_route local;
+    if (!route) route = &local;
+    memset(route, 0, sizeof(*route));
+    if (fd && fd->channels && fd->channels->axial_meridian && total) {
+        aim_ray_accum axial_total;
+        aim_basin_report axial_report;
+        memset(&axial_report, 0, sizeof(axial_report));
+        const int32_t rc = aim_basin_cubature_axial(ctx, fd, t, &axial_total, rep ? &axial_report : NULL, route);
+        if (rc == AIM_OK) {
+            *total = axial_total;
+            if (rep) *rep = axial_report;
+            return AIM_OK;
+        }
+        if (rc == AIM_ERR_NOMEM && !route->withdrawn) {
+            /* the rays of the meridian are kept together (a round of refinement at a time), which the full cubature's lines are not: where they
+             * cannot be allocated the full cubature may still run, and the route says so */
+            route->kind = 0;
+            route->withdrawn = 1;
+            (void)snprintf(route->note, sizeof(route->note), "the rays of the meridian could not be allocated");
+        }
+        if (!route->withdrawn) return rc;
+        /* withdrawn (the sentinel disagreed, or the meridian could not meet its budgets): the route record says why, and the full cubature
+         * runs, as it did for this basin before the route existed */
+        const aim_cubature_route withdrawn = *route;
+        memset(route, 0, sizeof(*route));
+        route->withdrawn = 1;
+        route->sentinel_worst = withdrawn.sentinel_worst;
+        route->sentinel_delta = withdrawn.sentinel_delta;
+        route->discarded_points = withdrawn.discarded_points;
+        route->n_sentinel_rays = withdrawn.n_sentinel_rays;
+        route->phi = withdrawn.phi;
+        memcpy(route->note, withdrawn.note, sizeof(route->note));
+    }
+    return aim_basin_cubature_full(ctx, fd, t, max_rays, total, rep);
+}
+
+int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ray_tol *t, int64_t max_rays,
+                           aim_ray_accum *total, aim_basin_report *rep)
+{
+    return aim_basin_cubature_ex(ctx, fd, t, max_rays, total, rep, NULL);
 }
