@@ -9056,8 +9056,9 @@ static int32_t aim_run_qrel_neo_fci_internal(
 
     /* Nuclear species pass Mso_ao == NULL so columns 0..k_q[iq]-1 are guaranteed spin-pure spatial eigenstates */
     if ((int64_t)n2e * k0 * k1 > 1600) {
-        aim_error_detail_set("the dense relativistic NEO-FCI space holds at most 1600 determinants: %lld electronic spinors x nuclear functions "
-                             "(%d x %d x %d) is more; use a smaller electronic basis, for example --basis cc-pvdz (1280 for H2+ and HD+)",
+        aim_error_detail_set("the dense large-component comparator (RKB-LL, nuclear spin frozen) holds at most 1600 determinants: %lld "
+                             "electronic spinors x nuclear functions (%d x %d x %d) is more; use a smaller electronic or nuclear basis "
+                             "(epr-iii with prot-sp-iso is 704) or the Dirac-Coulomb-Gaunt model, whose spaces above 1600 are iterated matrix-free",
                              (long long)n2e * k0 * k1, (int)n2e, (int)k0, (int)k1);
         free(he_re); free(he_im); free(V_qref_mo);
         free(V_e0); free(V_e1); free(V_01); free(tmp_ao); free(contact[0]); free(contact[1]);

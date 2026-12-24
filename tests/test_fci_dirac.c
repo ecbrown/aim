@@ -133,6 +133,137 @@ static int molecular_field_check(aim_ctx *ctx)
     return 1;
 }
 
+/* The ion of the checks below: one electron and two quantum nuclei, a proton and a deuteron treated as spin-1/2 Dirac particles, at
+ * +-1 bohr (the geometry of the molecular probe above), the nuclear basis prot-sp-iso (four functions per nucleus), over the
+ * electronic basis that is passed. model: AIM_FCI_REL_NONE (the independent Schrodinger NEO-FCI), the Dirac-Coulomb-Gaunt or the
+ * Breit model (the spinor spaces of one electron and two nuclei: 4 x 8 x 8 = 256 determinants in STO-3G, 44 x 8 x 8 = 2816 in
+ * epr-iii) or AIM_FCI_REL_RKB_LL (the large-component comparator with a frozen nuclear spin sector: 4 x 4 x 4 and 44 x 4 x 4 = 704).
+ * solver 1 forces the matrix-free Davidson iteration on a space that the dense route holds; spaces above 1600 use it on their own. */
+static int32_t ion_solve(aim_ctx *ctx, const char *basis, int model, double c, int solver, aim_fci_result *out)
+{
+    const double z[2] = {1, 1}, m[2] = {proton_mass, AIM_M_DEUTERON_AU};
+    const double xyz[6] = {0, 0, -1, 0, 0, 1};
+    aim_fci_config cfg;
+    aim_fci_config_default(&cfg);
+    cfg.basis_name = basis;
+    cfg.neo_basis_name = "prot-sp-iso";
+    cfg.net_charge = 1;
+    cfg.multiplicity = 2;
+    cfg.clamped_bo = 0;
+    cfg.enable_neo_fci = 1;
+    cfg.enable_relativistic = model;
+    cfg.finite_nucleus = 0;
+    cfg.c_au = c;
+    cfg.neo_solver = solver;
+    memset(out, 0, sizeof(*out));
+    return aim_run_fci(ctx, 2, z, m, xyz, &cfg, out);
+}
+
+/* The matrix-free iteration of the Dirac-Coulomb-Gaunt and Breit models against the dense CI of the same Hamiltonian, on a space that
+ * both hold (STO-3G, 256 determinants). The tolerances are measured and recorded here, not physical: the energies of the two solvers
+ * differ by 3.2e-10 Ha for both models (the Davidson residual is 3e-7), bound 1e-8; the Breit increment E(Breit) - E(Gaunt) = 2.5e-10 Ha
+ * is a difference of two energies of one solver, in which the iteration error is common, and the two solvers agree on it to 1e-12,
+ * bound 2e-11. */
+static int solver_agreement(aim_ctx *ctx)
+{
+    const int models[2] = {AIM_FCI_REL_DIRAC_COULOMB_GAUNT, AIM_FCI_REL_DIRAC_COULOMB_BREIT};
+    const char *names[2] = {"Dirac-Coulomb-Gaunt", "Breit"};
+    double energy[2][2] = {{0}};
+    int ok = 1;
+    for (int mi = 0; mi < 2; ++mi)
+        for (int solver = 0; solver < 2; ++solver) {
+            aim_fci_result r;
+            int32_t rc = ion_solve(ctx, "sto-3g", models[mi], AIM_C_AU, solver, &r);
+            int good = rc == AIM_OK && r.n_det == 256 && r.energies_ha &&
+                       r.two_rdm_energy_err_ha < 1e-10 &&
+                       (solver == 0 ? r.neo_solver_residual == 0.0 : (r.neo_solver_residual > 0.0 && r.neo_solver_residual < 1e-5));
+            if (good) energy[mi][solver] = r.energies_ha[0];
+            else fprintf(stderr, "%s, %s solver: rc %d, %d determinants, closure %.2e, residual %.2e\n", names[mi],
+                         solver ? "matrix-free" : "dense", (int)rc, (int)r.n_det, r.two_rdm_energy_err_ha, r.neo_solver_residual);
+            aim_fci_result_free(&r);
+            if (!good) ok = 0;
+        }
+    if (!ok) return 0;
+    for (int mi = 0; mi < 2; ++mi) {
+        printf("STO-3G %-19s dense %.12f, matrix-free %.12f, difference %.3e Ha\n", names[mi], energy[mi][0], energy[mi][1],
+               energy[mi][0]-energy[mi][1]);
+        if (!(fabs(energy[mi][0]-energy[mi][1]) < 1e-8)) return 0;
+    }
+    double increment_dense = energy[1][0]-energy[0][0], increment_free = energy[1][1]-energy[0][1];
+    printf("STO-3G Breit increment dense %.4e, matrix-free %.4e Ha\n", increment_dense, increment_free);
+    return fabs(increment_dense-increment_free) < 2e-11 && increment_free > 0.0;
+}
+
+/* The relativistic NEO-FCI over the epr-iii basis, a space of 2816 determinants that the dense route does not hold (1600): the
+ * matrix-free solutions of the Dirac-Coulomb-Gaunt and Breit models against independent references on the same space. The tolerances
+ * are measured and recorded here, not physical.
+ *   1. The nonrelativistic limit. At c = 1e9 the small components are zero and the operator is the Schrodinger one in the RKB large
+ *      span, so the energy must be that of the independent nonrelativistic NEO-FCI of the same bases (a different space, 352
+ *      determinants, a dense CI): measured 4e-15 Ha apart; bound 1e-10.
+ *   2. The matrix-free iteration converged: the residual norm of the Davidson vector is 6.7e-7 at c = 137 and 6.7e-10 at the
+ *      nonrelativistic limit; bounds 1e-5 and 1e-8.
+ *   3. The closure of the energy through the reduced matrices, an identity of the eigenvector that does not depend on the
+ *      iteration having converged: measured 1.4e-13 Ha (Gaunt) and 2.0e-13 (Breit); bound 1e-10.
+ *   4. The relativistic shift E(c) - E(nonrelativistic) = -4.332e-6 Ha at c = 137.036 is negative, equals the shift that the route
+ *      reports, and scales as c^-2: -1.078e-6 at 2c, a ratio of 4.02; bound 0.05 on the ratio's distance from 4.
+ *   5. The Breit retardation, E(Breit) - E(Gaunt) = +1.04e-8 Ha, is positive and smaller than the Gaunt interaction of one pair of
+ *      particles (-3.5e-8 Ha in STO-3G); bound 3e-8, about three times the measured value.
+ *   6. The dense large-component comparator (RKB-LL, nuclear spin frozen, 704 determinants, which the dense route holds) is an
+ *      independent solver of the same bases whose operator leaves out the Gaunt interaction and the small-component Coulomb terms:
+ *      its relativistic shift, -4.511e-6 Ha, is within 4.1% of the full model's; bound 10%.
+ * The solves take 2.4 s each (the Breit one 8.4 s, the comparator 5.9 s) on one core. */
+static int epr_iii_checks(aim_ctx *ctx)
+{
+    aim_fci_result nr = {0}, limit = {0}, gaunt = {0}, faster = {0}, breit = {0}, comparator = {0};
+    int result = 0;
+    const double c = AIM_C_AU;
+    CHECK(ion_solve(ctx, "epr-iii", AIM_FCI_REL_NONE, 0.0, 0, &nr) == AIM_OK && nr.energies_ha, "nonrelativistic NEO-FCI over epr-iii");
+    CHECK(ion_solve(ctx, "epr-iii", AIM_FCI_REL_DIRAC_COULOMB_GAUNT, 1e9, 0, &limit) == AIM_OK && limit.energies_ha,
+          "Dirac-Coulomb-Gaunt NEO-FCI over epr-iii at the nonrelativistic limit");
+    CHECK(limit.n_det > 1600 && limit.neo_solver_residual > 0.0 && limit.neo_solver_residual < 1e-8 &&
+          limit.small_comp_elec == 0.0 && limit.small_comp_nuc == 0.0,
+          "the space over epr-iii is above the dense limit and iterated matrix-free to convergence");
+    printf("epr-iii, %d determinants (Schrodinger NEO-FCI %d): Gaunt model at c = 1e9 %.12f, Schrodinger %.12f, difference %.2e Ha, residual %.2e\n",
+           (int)limit.n_det, (int)nr.n_det, limit.energies_ha[0], nr.energies_ha[0], limit.energies_ha[0]-nr.energies_ha[0],
+           limit.neo_solver_residual);
+    CHECK(fabs(limit.energies_ha[0]-nr.energies_ha[0]) < 1e-10,
+          "matrix-free Dirac-Coulomb-Gaunt at c = 1e9 equals the independent Schrodinger NEO-FCI");
+    CHECK(ion_solve(ctx, "epr-iii", AIM_FCI_REL_DIRAC_COULOMB_GAUNT, c, 0, &gaunt) == AIM_OK && gaunt.energies_ha,
+          "Dirac-Coulomb-Gaunt NEO-FCI over epr-iii");
+    const double shift = gaunt.energies_ha[0]-nr.energies_ha[0];
+    printf("epr-iii, c = %.3f: Gaunt model %.12f, shift %.6e Ha (route %.6e), residual %.2e, closure %.2e, small components %.4e / %.4e\n",
+           c, gaunt.energies_ha[0], shift, gaunt.rel_energy_shift_ha, gaunt.neo_solver_residual, gaunt.two_rdm_energy_err_ha,
+           gaunt.small_comp_elec, gaunt.small_comp_nuc);
+    CHECK(gaunt.n_det == limit.n_det && gaunt.neo_solver_residual > 0.0 && gaunt.neo_solver_residual < 1e-5 &&
+          gaunt.two_rdm_energy_err_ha < 1e-10, "the finite-c solution is converged and closes through the reduced matrices");
+    CHECK(shift < 0.0 && fabs(gaunt.rel_energy_shift_ha-shift) < 1e-10 && gaunt.small_comp_elec > 0.0 && gaunt.small_comp_nuc > 0.0,
+          "the relativistic shift is negative and is the one that the route reports");
+    CHECK(ion_solve(ctx, "epr-iii", AIM_FCI_REL_DIRAC_COULOMB_GAUNT, 2.0*c, 0, &faster) == AIM_OK && faster.energies_ha,
+          "Dirac-Coulomb-Gaunt NEO-FCI over epr-iii at twice the speed of light");
+    printf("epr-iii, 2c: shift %.6e Ha, ratio %.4f\n", faster.rel_energy_shift_ha, shift/faster.rel_energy_shift_ha);
+    CHECK(faster.rel_energy_shift_ha < 0.0 && fabs(shift/faster.rel_energy_shift_ha-4.0) < 0.05,
+          "the relativistic shift scales as c^-2 over epr-iii");
+    CHECK(ion_solve(ctx, "epr-iii", AIM_FCI_REL_DIRAC_COULOMB_BREIT, c, 0, &breit) == AIM_OK && breit.energies_ha,
+          "Breit NEO-FCI over epr-iii");
+    const double retardation = breit.energies_ha[0]-gaunt.energies_ha[0];
+    printf("epr-iii, c = %.3f: Breit model %.12f, retardation %.4e Ha, residual %.2e, closure %.2e\n", c, breit.energies_ha[0], retardation,
+           breit.neo_solver_residual, breit.two_rdm_energy_err_ha);
+    CHECK(breit.n_det == gaunt.n_det && breit.neo_solver_residual > 0.0 && breit.neo_solver_residual < 1e-5 &&
+          breit.two_rdm_energy_err_ha < 1e-10, "the Breit solution is converged and closes through the reduced matrices");
+    CHECK(retardation > 0.0 && retardation < 3e-8, "the Breit retardation is positive and smaller than the Gaunt interaction");
+    CHECK(ion_solve(ctx, "epr-iii", AIM_FCI_REL_RKB_LL, c, 0, &comparator) == AIM_OK && comparator.energies_ha &&
+          comparator.n_det == 704 && comparator.neo_solver_residual == 0.0, "the dense large-component comparator over epr-iii");
+    printf("epr-iii, c = %.3f: dense comparator (%d determinants) shift %.6e Ha, full model %.6e Ha, ratio %.4f\n", c, (int)comparator.n_det,
+           comparator.rel_energy_shift_ha, shift, comparator.rel_energy_shift_ha/shift);
+    CHECK(comparator.rel_energy_shift_ha < 0.0 && fabs(comparator.rel_energy_shift_ha/shift-1.0) < 0.10,
+          "the dense comparator's relativistic shift is the full model's to 10%");
+    result = 1;
+cleanup:
+    aim_fci_result_free(&nr); aim_fci_result_free(&limit); aim_fci_result_free(&gaunt);
+    aim_fci_result_free(&faster); aim_fci_result_free(&breit); aim_fci_result_free(&comparator);
+    return result;
+}
+
 int main(void)
 {
     const int dcg = AIM_FCI_REL_DIRAC_COULOMB_GAUNT;
@@ -149,8 +280,8 @@ int main(void)
         /* the refusal that `aim fci` prints with its words. 1.2.0: --rel without --neo is the clamped one-electron Dirac route
          * (CONVENTIONS.md 4.15 item 1), so what is refused is a second electron. The Dirac-Coulomb-Gaunt and Breit models of the
          * NEO-FCI have no dense cap any more (a space above 1600 is iterated matrix-free), so that the refusal of the relativistic
-         * NEO-FCI over the epr-iii basis, which 1.1.1 tested, is gone; the cap and its message remain in the dense route of the
-         * RKB-LL model, which no basis of the library reaches, and are not tested */
+         * NEO-FCI over the epr-iii basis, which 1.1.1 tested, is gone: epr-iii is solved and checked against independent references
+         * in epr_iii_checks. The cap remains in the dense route of the RKB-LL comparator, and is tested below */
         const double charges[2] = {1.0, 1.0}, masses[2] = {proton_mass, AIM_M_DEUTERON_AU}, ion[6] = {0, 0, -1.0, 0, 0, 1.0};
         aim_fci_config refusal;
         aim_fci_config_default(&refusal);
@@ -163,6 +294,23 @@ int main(void)
         aim_fci_result_free(&refused);
         CHECK(rc_refused == AIM_ERR_UNSUPPORTED && strstr(aim_last_error_detail(), "electron count must be one") != NULL,
               "--rel without --neo and with two electrons is refused with its words");
+        /* the one dense cap that remains, in the large-component comparator (RKB-LL, nuclear spin frozen: electronic spinors times
+         * nuclear functions, at most 1600): a nuclear basis of 12 functions per nucleus over cc-pvdz is 20 x 12 x 12 = 2880, which
+         * is refused with its limit and its model named. The Dirac-Coulomb-Gaunt and Breit models iterate such a space matrix-free,
+         * and epr_iii_checks below solves one. */
+        refusal.net_charge = 1;
+        refusal.multiplicity = 2;
+        refusal.enable_relativistic = AIM_FCI_REL_RKB_LL;
+        refusal.enable_neo_fci = 1;
+        refusal.clamped_bo = 0;
+        refusal.basis_name = "cc-pvdz";
+        refusal.neo_basis_name = "nakai-3-sp";
+        memset(&refused, 0, sizeof(refused));
+        rc_refused = aim_run_fci(ctx, 2, charges, masses, ion, &refusal, &refused);
+        aim_fci_result_free(&refused);
+        CHECK(rc_refused == AIM_ERR_RANGE && strstr(aim_last_error_detail(), "1600") != NULL &&
+              strstr(aim_last_error_detail(), "RKB-LL") != NULL,
+              "the dense comparator above its 1600 determinants is refused with its limit");
     }
     CHECK(atomic_root(ctx, origin, proton_mass, c, AIM_FCI_REL_NONE, &nr) == AIM_OK,
           "nonrelativistic finite-basis control");
@@ -225,6 +373,8 @@ int main(void)
           rho > 0 && fabs(rho-rho_shifted) < 1e-9, "translated four-component electronic density");
     printf("Dirac-Coulomb-Gaunt gap %.9g Ha, Pauli contact %.9g Ha, Gaunt %.9g Ha\n", gap, expected_gap, gaunt);
     CHECK(molecular_field_check(ctx), "HD+ Hellmann-Feynman dipole, origin transformations and 2-RDM energy closure");
+    CHECK(solver_agreement(ctx), "dense and matrix-free Dirac-Coulomb-Gaunt and Breit CI agree on the same space");
+    CHECK(epr_iii_checks(ctx), "matrix-free Dirac-Coulomb-Gaunt and Breit NEO-FCI over epr-iii against independent references");
     result = 0;
 cleanup:
     aim_fci_result_free(&nr); aim_fci_result_free(&h); aim_fci_result_free(&faster);
