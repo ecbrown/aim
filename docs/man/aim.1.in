@@ -64,9 +64,11 @@ population of every species in each: Gamma_MC^rel, the mass-weighted sum of the 
 density of Goli and Shahbazian with J^0 in place of the density), for four-component electrons, and Gamma_MC for scalar
 ones. The field is a diagnostic: it is red in the selector registry.
 For four-component electrons the command also reports small_component_boundary_flux, the net flux of the
-small-component density rho_S through the closed boundary of each basin, sum_s m_s^-1 d_n rho_S,s: the closure residual
-of the J^0 selector with respect to the second-order Dirac boundary term. It is reported and never rescaled; the option
---no-diagnostics omits it.
+small-component density rho_S through the closed boundary of each basin, sum_s m_s^-1 d_n rho_S,s: the boundary term L_2
+of the second-order Dirac representative of the field on the J^0 zero-flux surface (a property of the representative, not a
+residual of the selector). It is reported and never rescaled; the option --no-diagnostics omits it. The status token of the
+line, K3-residual-of-the-J0-selector-never-rescaled in release 1.1.0, is L2-boundary-term-of-the-J0-zero-flux-surface-never-rescaled
+from release 1.2.0.
 With
 .B --bie
 the command reports instead the basin interaction energies of the field (partition

@@ -89,10 +89,13 @@ int main(void)
     CHECK(fabs(value_after(out, "CLOSURE species=H", "sum_N=") - 1.0) < 1e-5, "the proton populations add up to 1");
     CHECK(strstr(out, "no claim of the theory") != NULL, "every result says that a RED field is a diagnostic");
     /* the boundary term of the second-order representative on the J^0 zero-flux surface: labelled, per basin, with the small-component
-     * population, summed to zero (the status token keeps its spelling of 1.1.0) */
+     * population, summed to zero. The status token of 1.1.0 was "K3-residual-of-the-J0-selector-never-rescaled"; from 1.2.0 it is
+     * "L2-boundary-term-of-the-J0-zero-flux-surface-never-rescaled": under option (ii) of K3 the term is the boundary term L_2 of the
+     * representative L_J of the field, no residual of the selector (CONVENTIONS.md, Section 6, item 6, the bullet on the status token) */
     CHECK(strstr(out, "DIAGNOSTIC small_component_boundary_flux field=gamma_mc_rel quantity=sum_s m_s^-1 d_n rho_S,s") != NULL &&
-              strstr(out, "status=K3-residual-of-the-J0-selector-never-rescaled") != NULL,
+              strstr(out, "status=L2-boundary-term-of-the-J0-zero-flux-surface-never-rescaled") != NULL,
           "the diagnostic is labelled small_component_boundary_flux and says that it is never rescaled\n%s", out);
+    CHECK(strstr(out, "K3-residual") == NULL, "the status token of 1.1.0 (K3-residual-of-the-J0-selector-never-rescaled) is no longer printed\n%s", out);
     const double flux1 = value_after(out, "small_component_boundary_flux basin=1 atom=0", "value="),
                  flux2 = value_after(out, "small_component_boundary_flux basin=2 atom=1", "value=");
     CHECK(fabs(flux1 - 6.9106e-7) < 5e-11 && fabs(flux2 + 6.9106e-7) < 5e-11,

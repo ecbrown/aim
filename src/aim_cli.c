@@ -6482,7 +6482,7 @@ static int cmd_mc(int argc, char **argv)
         }
         if (diagnostics_on && (rep.diagnostics & AIM_MC_DIAG_SMALL_COMPONENT_FLUX)) {
             printf("  DIAGNOSTIC small_component_boundary_flux field=%s quantity=sum_s m_s^-1 d_n rho_S,s moment=eps=1 unit=electron/bohr "
-                   "normal=outward-from-basin surface=closed-basin-boundary status=K3-residual-of-the-J0-selector-never-rescaled\n",
+                   "normal=outward-from-basin surface=closed-basin-boundary status=L2-boundary-term-of-the-J0-zero-flux-surface-never-rescaled\n",
                    rep.field_label);
             for (int32_t b = 0; b < rep.n_basins; ++b) {
                 const aim_mc_basin_result *r = &basins[b];
