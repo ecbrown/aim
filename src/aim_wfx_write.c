@@ -6355,15 +6355,30 @@ static int32_t aim_scf_effective_fock_start(
  * about the axis, the one for which the occupied space overlaps most with a fixed reference vector r of the AO basis,
  * f(phi) = sum_i n_i (r . T(phi) c_i)^2, with T(phi) the action of the rotation on the AO coefficients (aim_sym_axial_ao_matrix).
  * The functional is a trigonometric polynomial of the angle (the representation of a shell of angular momentum l has the
- * harmonics up to l); it is sampled at AIM_SCF_AXIAL_SAMPLES angles, interpolated exactly, and its maximum is refined by Newton. A
- * state that is invariant is left as it is and is not flagged: the range of f is below 1e-9 of its size, or below what the residual
- * of the SCF leaves undetermined (the SCF leaves a cylindrical density cylindrical only to about its own convergence, which is the
- * size of the tolerance: a state that stopped at the orbital gradient g cannot tell an asymmetry below g over the smallest gap of
- * the estimate of the rotation, AIM_SCF_GAP_MIN), the range of the polished state deciding when the state is polished. So is a
- * molecule that is not linear to rounding, a field across the axis, or a basis whose rotations the AO action does not close on:
- * nothing is rotated that has not been verified, the rotation conserves the overlap and the Hamiltonian to 1e-8, and the reported
- * angle is that applied. */
+ * harmonics up to l); it is sampled at AIM_SCF_AXIAL_SAMPLES angles, interpolated exactly, and its maximum is refined by Newton.
+ * A state whose range of f is not above AIM_SCF_AXIAL_ROUNDOFF of its size is cylindrical to rounding and is left as it is. Every
+ * other state is polished first, whether it is a broken symmetry or a cylindrical state that the SCF stopped short of its solution:
+ * the Newton iterates of a linear molecule leave the symmetric manifold on their way (the active group of the Fock builds of C2H2
+ * in cc-pVDZ falls from four operations to the identity at the eleventh iteration, where the aufbau order is inverted) and return
+ * to it only as fast as they converge, so that a state that meets the criteria of the declared convergence (orbital gradient 1e-7,
+ * density rotation 1e-8) is cylindrical to a few 1e-9 (C2H2: the range of f 4e-9, the density 5e-9 under the operations of D2h and the
+ * quarter turn, the ellipticity of the bond 4e-10) and not to rounding; the polish, a thousandth of the declared convergence, takes
+ * the one Newton step that squares that error (the range of f 2e-13, the density 5e-14, the ellipticity 1e-14). The polish is a
+ * tighter convergence, not a symmetrization: no component of the state is projected or averaged, and the state it returns is a
+ * stationary state of the same root (aufbau, the energy within the resolution of the root ties, the occupied space that of the
+ * state). The range of the polished state then decides whether the state is a broken symmetry: it is
+ * not flagged and not oriented when it is not above what the residual of the SCF leaves undetermined (a state that stopped at the
+ * orbital gradient g cannot tell an asymmetry below g over the smallest gap of the estimate of the rotation, AIM_SCF_GAP_MIN,
+ * and not below 1e-9), as the cylindrical minimum of N2 in cc-pVDZ is not. A molecule that is not linear to rounding, a field
+ * across the axis, or a basis whose rotations the AO action does not close on is left alone: nothing is rotated that has not been
+ * verified, the rotation conserves the overlap and the Hamiltonian to 1e-8, and the reported angle is that applied. */
 #define AIM_SCF_AXIAL_SAMPLES 64
+/* The range of the orientation functional, relative to its size, above which a state is not cylindrical to rounding. The functional
+ * has its own noise, 5e-14 to 4e-13 for the states of CO, HCN, CO2, N2 and C2H2 in cc-pVDZ whose densities are cylindrical to 3e-15
+ * to 7e-14; the range of the same states at the end of the declared convergence is 2e-10 to 4e-9, with densities cylindrical to
+ * 2e-10 to 6e-9 (C2H2 5e-9, N2 3e-10, CO2 1e-12). The density of a state is cylindrical to 1 to 3 times the range of f, so that a
+ * state under this floor has a density defect, under the quarter turn and the operations of D2h, of 3e-13 at the most. */
+#define AIM_SCF_AXIAL_ROUNDOFF 1e-13
 
 static int32_t aim_scf_axial_orientation(
     aim_ctx *ctx, const aim_ints *ints, const aim_ints_sym *sym, aim_scf_sym_report *srep, const aim_wfn *basis,
@@ -6474,14 +6489,15 @@ static int32_t aim_scf_axial_orientation(
         for (int32_t k = 1; k < AIM_SCF_AXIAL_SAMPLES; ++k) { fmin_ = fmin(fmin_, f[k]); fmax_ = fmax(fmax_, f[k]); }
         variation = (fmax_ - fmin_) / fmax(1.0, fabs(fmax_));
         srep->axial_variation = variation;
-        /* the range below which the density is axially invariant: 1e-9 of its size, or what the residual of the SCF leaves undetermined
-         * (N2 in cc-pVDZ, whose cylindrical state is its minimum, stops at a gradient of 1e-9 and has a range of 1.4e-9; the broken
-         * states of the compact basis have 0.2 and more) */
+        /* the range below which the density is not called a broken symmetry: 1e-9 of its size, or what the residual of the SCF leaves
+         * undetermined (N2 in cc-pVDZ, whose cylindrical state is its minimum, stops at a gradient of 1e-9 and has a range of 1.4e-9;
+         * the broken states of the compact basis have 0.2 and more). It decides the flag, after the polish, and not the polish. */
         double invariant = 1e-9;
         if (isfinite(srep->normal_newton_gradient_max)) invariant = fmax(invariant, srep->normal_newton_gradient_max / AIM_SCF_GAP_MIN);
-        if (!(variation > invariant)) goto done; /* axially invariant: nothing to orient */
-        srep->axial_orbit = 1;                   /* the density breaks the axial group: one of a continuous orbit */
-        /* the state is polished before it is oriented, so that the orientation is that of the state and not of its error */
+        if (!(variation > AIM_SCF_AXIAL_ROUNDOFF)) goto done; /* cylindrical to rounding: nothing to polish or to orient */
+        srep->axial_orbit = 1;                   /* provisional: the polished state decides below whether the density breaks the axial group */
+        /* the state is polished before it is oriented, so that the orientation is that of the state and not of its error; a cylindrical
+         * state that the SCF left short of its solution is made cylindrical to rounding by the same polish */
         C_pol = (double *)calloc(nn, sizeof(double));
         C_seed = (double *)malloc((size_t)nao * (size_t)n_occ * sizeof(double));
         C_rot = (double *)calloc(nn, sizeof(double));
@@ -6496,7 +6512,11 @@ static int32_t aim_scf_axial_orientation(
             memset(&rep_pol, 0, sizeof(rep_pol));
             double e_pol = 0.0;
             memcpy(scratch, srep, sizeof(*scratch));
-            if (aim_geometry_scf_newton(ctx, ints, sym, scratch, nao, n_closed, n_open, S, H, 0.35, 400, C_pol, &e_pol, 0, NULL, &q_pol,
+            /* in C1 (no group): the builds with the group are exact for a density that the group leaves invariant and wrong to the first
+             * order of its defect, and a state that is polished is one whose defect is above rounding. The energies that the test of a
+             * step compares then carry that error, the steps are rejected (N2 in cc-pVDZ: sixteen rejected steps and a radius of 1e-10 at
+             * a gradient of 3e-10, a defect of 3e-11 left), where the explicit build takes the Newton step and leaves 3e-14 */
+            if (aim_geometry_scf_newton(ctx, ints, NULL, scratch, nao, n_closed, n_open, S, H, 0.35, 400, C_pol, &e_pol, 0, NULL, &q_pol,
                                         C_seed, n_occ, &rep_pol, basis, 0, 0, NULL, 1e-3)) {
                 /* the polish replaces the state only when it is the same root: aufbau, stationary, the energy within the
                  * resolution of the root ties and the occupied space that of the state (aim_scf_lowest_root_match) */

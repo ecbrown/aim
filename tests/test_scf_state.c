@@ -16,7 +16,8 @@
  *           words, in the report, in aim_wfn_scf_flag() and in aim_last_error_detail(), say so and name the GASSCF route. N2
  *           (2.074 bohr, 16 mEh) breaks the axial group without splitting the occupation of a level: said, in its orientation.
  *           N2 and CO in cc-pVDZ, where the cylindrical state is the minimum, come back cylindrical with no flag, an empty
- *           detail and the certificate of D_infinity_h and C_infinity_v.
+ *           detail and the certificate of D_infinity_h and C_infinity_v, and cylindrical to rounding (the range of the
+ *           orientation functional of the state at most 1e-12; the density itself is measured by c_scf_linear_symmetry).
  *   annulene  [4]annulene in the planar rectangle of tests/test_observables_aromaticity.c (D2h, 8 operations), compact basis: the
  *           lowest closed-shell determinant that the solver finds is invariant under 4 of them (orbital certificate C2v) with no
  *           shell of the core Hamiltonian split and no continuous group: it is flagged as a broken symmetry that was not compared,
@@ -198,9 +199,11 @@ static int axial_case(aim_ctx *ctx)
 /* The same molecules in cc-pVDZ, where the cylindrical RHF state is the lowest state (the search for a negative mode of the orbital
  * Hessian finds none): it has no flag (the report, aim_wfn_scf_flag and aim_last_error_detail() are empty), no continuous orbit of
  * states, and the orbital certificate keeps the whole group of the molecule, D_infinity_h (32 finite operations) for N2 and C_infinity_v (16)
- * for CO. The SCF leaves a cylindrical density cylindrical only to about its own convergence (N2: a range of the orientation functional
- * of 1.4e-9, the size of the tolerance of an invariant state, at the orbital gradient of 1e-9 where the SCF stops), and the broken states
- * of the compact basis have a range of 0.2 (N2) and more: a flag on the cylindrical state is a false claim that its symmetry is broken. */
+ * for CO. The state that meets the declared convergence is cylindrical to a few 1e-9 only (N2: a range of the orientation functional of
+ * 1.8e-10 at the orbital gradient of 2e-10 where the iteration stops, 1.4e-9 in another run), the size of the tolerance of an invariant
+ * state, and the broken states of the compact basis have a range of 0.2 (N2) and more: a flag on the cylindrical state is a false claim
+ * that its symmetry is broken, and the state is returned polished (aim_scf_axial_orientation), cylindrical to rounding: the range of the
+ * orientation functional of the state that comes back is at most 1e-12 (4.6e-14 for N2, 1.2e-13 for CO). */
 static int cylindrical_case(aim_ctx *ctx, const char *name, int32_t n, const double *Z, const double *xyz, const char *group,
                             int32_t n_ops)
 {
@@ -215,6 +218,8 @@ static int cylindrical_case(aim_ctx *ctx, const char *name, int32_t n, const dou
           name, (int)r->aufbau_ok, (int)r->n_split, (int)r->axial_orbit, r->axial_variation, r->flag);
     CHECK(aim_wfn_scf_flag(w)[0] == '\0' && aim_last_error_detail()[0] == '\0',
           "%s/cc-pVDZ: the detail is not empty: '%s' / '%s'", name, aim_wfn_scf_flag(w), aim_last_error_detail());
+    CHECK(r->axial_variation <= 1e-12, "%s/cc-pVDZ: the cylindrical minimum is cylindrical to %.2e only (range of the orientation functional), not to rounding", name,
+          r->axial_variation);
     aim_sym_state *st = NULL;
     CHECK(aim_sym_state_build_wfn(ctx, w, &st) == AIM_OK && st != NULL, "%s/cc-pVDZ: the symmetry certificate", name);
     CHECK(st->certificate_kind == AIM_SYM_CERT_ORBITAL && strcmp(st->used.schoenflies, group) == 0 && st->n_found == n_ops &&

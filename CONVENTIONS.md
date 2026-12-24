@@ -433,12 +433,30 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      alone: of the rotations about the axis (the action of a rotation on the AO coefficients is `aim_sym_axial_ao_matrix`, which
      is verified to conserve $S$ and $H$ to $10^{-8}$) the one for which the occupied space has the largest overlap with a fixed
      reference vector of the AO basis, $f(\varphi)=\sum_i n_i\,(\mathbf r\cdot T(\varphi)\mathbf c_i)^2$, a trigonometric polynomial
-     whose exact interpolant from 64 angles is maximized by Newton. A state that is invariant (the range of $f$ below $10^{-9}$ of
-     its size, or below what the residual of the SCF leaves undetermined: the SCF leaves a cylindrical density cylindrical only to
-     about its own convergence, which is the size of that tolerance, and a state that stopped at the orbital gradient $g$ cannot tell
-     an asymmetry below $g/0.05$, the smallest gap of the rotation estimate below; N$_2$ in cc-pVDZ, whose cylindrical state is its
-     minimum, stops at $g\approx10^{-9}$ with a range of $1.4\times10^{-9}$, where the broken states of the compact basis have $0.2$
-     and more, and the polished state decides when the state is polished), a molecule that is not linear to rounding, a field across the axis, a basis of angular momentum above 15 ($T(\varphi)$ has the harmonics up to
+     whose exact interpolant from 64 angles is maximized by Newton. A state whose range of $f$ is not above $10^{-13}$ of its size
+     (`AIM_SCF_AXIAL_ROUNDOFF`, above the noise of the functional: $5\times10^{-14}$ to $4\times10^{-13}$ for the states of CO, HCN, CO$_2$,
+     N$_2$ and C$_2$H$_2$ in cc-pVDZ, whose densities are cylindrical to $3\times10^{-15}$ to $7\times10^{-14}$) is cylindrical to
+     rounding and is left as it is. Every other state is polished first, a broken symmetry or a cylindrical state that the SCF stopped
+     short of its solution. The Newton iterates of a linear molecule leave the symmetric manifold on their way (the active group of the
+     Fock builds of C$_2$H$_2$ in cc-pVDZ falls from four operations to the identity at the eleventh iteration, where the aufbau order is
+     inverted) and return to it only as fast as they converge, so that a state that meets the declared convergence (orbital gradient
+     $10^{-7}$, density rotation $10^{-8}$) is cylindrical to a few $10^{-9}$ and not to rounding (C$_2$H$_2$: the range of $f$
+     $4\times10^{-9}$, the density $5\times10^{-9}$ under the operations of $D_{2h}$ and the quarter turn about the axis, the ellipticity
+     of the C-C bond, zero by the axial symmetry, $4\times10^{-10}$; N$_2$ $3\times10^{-10}$ of the density). The polish is a tighter
+     convergence, not a symmetrization: nothing is projected or averaged, and the builds are in C1, because the builds with a group are
+     exact for a density that the group leaves invariant and wrong to the first order of its defect, so that the energies that the test
+     of a step compares carry that error and reject the steps (N$_2$: sixteen rejected steps, a radius of $10^{-10}$ at a gradient of
+     $3\times10^{-10}$, a defect of $3\times10^{-11}$ left), where the explicit build takes the one Newton step that squares the error
+     (C$_2$H$_2$: the range of $f$ $2\times10^{-13}$, the density $5\times10^{-14}$, the ellipticity $10^{-14}$). That is what 1.1.0
+     returned, by the polish of every range above $10^{-9}$; the first 1.1.1 candidate relaxed the threshold below which a state is
+     not called broken to what the residual of the SCF leaves undetermined and used it as the early exit of the function, which
+     skipped the polish and returned C$_2$H$_2$ with $5\times10^{-9}$ (the ray integration of its basins then reported unconverged
+     basins in `c_corpus_c2_C2H2_ccpvdz`). The relaxed threshold decides the flag, after the polish, and not the polish: a
+     polished state whose range is not above $10^{-9}$, or above what the residual of the SCF leaves undetermined (a state that
+     stopped at the orbital gradient $g$ cannot tell an asymmetry below $g/0.05$, the smallest gap of the rotation estimate below;
+     N$_2$ in cc-pVDZ, whose cylindrical state is its minimum, stops at $g\approx10^{-9}$ with a range of $1.4\times10^{-9}$, where the
+     broken states of the compact basis have $0.2$ and more) is not a broken symmetry: it is not flagged and not oriented. A molecule
+     that is not linear to rounding, a field across the axis, a basis of angular momentum above 15 ($T(\varphi)$ has the harmonics up to
      $l_{\max}$, every atom being on the axis, and $f$ is quadratic in it, so that $f$ has those up to $2\,l_{\max}$, and 64 samples
      resolve 31) and a basis that the AO action does not close on are left as
      they are (`aim_scf_sym_report.axial_orbit`, `axial_oriented`, `axial_polished`, `axial_variation`, `axial_angle`). The polish and the
@@ -452,7 +470,12 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      and its $\sigma_{\mathrm F}$ to $2\times10^{-10}$ ppm. A cylindrical state is not flagged: N$_2$ and CO in cc-pVDZ, whose
      cylindrical state is the minimum, come back with no flag, an empty `aim_last_error_detail()` and the orbital certificate of
      $D_{\infty h}$ (32 operations) and $C_{\infty v}$ (16), and `c_scf_state_broken` checks that beside the flags of the
-     compact-basis states above.
+     compact-basis states above. The density of a cylindrical state is cylindrical to rounding: `c_scf_linear_symmetry` (and its hosted
+     twin) measures C$_2$H$_2$, N$_2$, CO$_2$ and CO in cc-pVDZ on the density alone, $|\rho(\mathbf r)-\rho(g\mathbf r)|/\rho$ at
+     most $10^{-12}$ (measured $7\times10^{-14}$) under the reflections in the planes through the axis, the quarter turn about it and,
+     about a centre, the inversion plane and the half turn about an axis across, and the ellipticity at the centre of the C-C bond of
+     C$_2$H$_2$ and of the N-N bond at most $10^{-12}$ in magnitude (measured $10^{-14}$; before the polish of the cylindrical states
+     C$_2$H$_2$ had $4\times10^{-10}$ of ellipticity and $5\times10^{-9}$ of density defect, N$_2$ $3\times10^{-10}$ of density defect).
      **The group of the density of a closed shell.** A closed-shell determinant can break the group of the integrals with no shell of the
      core Hamiltonian split and no continuous group, the two cases that the flags above name. The lowest closed-shell state that the
      compact basis gives for the planar rectangle of [4]annulene (`tests/test_observables_aromaticity.c`: 88 AOs, $E=-147.0303394806$

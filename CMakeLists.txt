@@ -3344,6 +3344,9 @@ add_test(NAME c_scf_state_broken COMMAND test_scf_state_c broken)
 add_test(NAME c_scf_state_annulene COMMAND test_scf_state_c annulene)
 add_test(NAME c_scf_state_symmetric COMMAND test_scf_state_c symmetric)
 add_test(NAME c_scf_state_layout COMMAND test_scf_state_c layout)
+# The density that the SCF returns for a linear molecule (C2H2, N2, CO2, CO in cc-pVDZ) is cylindrical to rounding: public entry points only,
+# so that the hosted copy of the library runs it too.
+aim_add_c_test_pair(c_scf_linear_symmetry scf_linear_symmetry)
 
 add_executable(test_threads_env_c tests/test_threads_env.c)
 target_link_libraries(test_threads_env_c PRIVATE aim)
@@ -3539,6 +3542,7 @@ list(APPEND AIM_SLOW_TESTS c_sym_inversion c_symmetry_off)
 
 # symmetry item K: these tests own the configured AIM pool; the ethylene one takes about ten seconds
 list(APPEND _aim_worker_tests ${AIM_GASSCF_SYM_TESTS} c_scf_state c_scf_state_rohf c_scf_state_benzene c_scf_state_broken c_scf_state_annulene c_scf_state_symmetric c_scf_state_layout)
+list(APPEND _aim_worker_tests c_scf_linear_symmetry c_scf_linear_symmetry_hosted)
 # c_scf_state_annulene: the compact-basis SCF of C4H4 (88 AOs) is about five CPU-minutes
 list(APPEND AIM_SLOW_TESTS c_scf_state_benzene c_scf_state_broken c_scf_state_annulene c_scf_state_symmetric)
 list(APPEND AIM_SLOW_TESTS c_gasscf_sym_ethylene c_gasscf_sym_ethylene_noisy c_gasscf_sym_ch3_converged)
