@@ -2816,7 +2816,13 @@ The public analytic operator response accepts Hermitian time-reversal-even $dh$ 
     (`AIM_ERR_PRECISION` unless stated; `aim_gasscf_magnetic_report.detail` carries the name): `degenerate_cluster_unequal_weights` (a
     degenerate multiplet whose members have different weights: the response of the ensemble is not analytic), `degenerate_partner_outside_ensemble`
     (a degenerate state of the exact-spin sector that the ensemble does not hold: the lowest singlet root of HF in CAS(8,5) of the
-    compact basis is a Delta pair), `mag_null_orbital_mode` (a mode of the Schur-complemented Hessian at or below $10^{-8}$ of its largest
+    compact basis is a Delta pair; the solver of the ensemble refuses the request itself, with the same status and the same name at the
+    head of `aim_gasscf_ensemble_report.detail`, at the starting orbitals and before its first Newton step, whenever the root above the
+    last tracked root of a sector is degenerate with it within $10^{-8}$ hartree, so that the magnetic report carries it whatever the
+    rounding of the start; the final check of the tracked roots of an accepted point compares each degenerate cluster of tracked roots by its span,
+    the weight of each tracked root in the span of the re-solved cluster being at least a quarter, and not by the order, the label and the overlap
+    of single roots, which inside an exactly degenerate cluster are decided by the last digits of the start: they made the same request fail with
+    `AIM_ERR_CONVERGE` at 1.73 bohr and with this name at 1.7300001 bohr), `mag_null_orbital_mode` (a mode of the Schur-complemented Hessian at or below $10^{-8}$ of its largest
     eigenvalue, or below $128\,\epsilon$ of the operand scale), `mag_state_not_stationary` (`AIM_ERR_CONVERGE`, orbital gradient above $10^{-6}$),
     `mag_ci_residual`, `mag_integral_mismatch` and `mag_orbitals_not_orthonormal` (the engine's MO integrals or orbitals differ
     from the solver's at $10^{-8}$), `mag_density_mismatch`, `mag_sector_basis_mismatch`, `mag_no_orbital_pairs`, `mag_ci_dimension`,

@@ -8979,6 +8979,43 @@ static int32_t aim_gas_ensemble_commit(void *user)
     return AIM_OK;
 }
 
+/* The name of the refusal of an ensemble that holds only part of an exactly degenerate multiplet of its sector (the one-root state of one
+ * component of a Delta pair; an ensemble whose last root has a partner above it). The magnetic response of a state refuses the same
+ * request under the same name (aim_gasscf_magnetic.c). */
+#define AIM_GAS_ENSEMBLE_CUT_MULTIPLET "degenerate_partner_outside_ensemble"
+/* Two roots of a sector are degenerate when their energies differ by at most this (hartree): the components of a symmetry-protected multiplet
+ * agree to the rounding of the CI solve, and the magnetic response counts the degenerate states of a root within the same tolerance by
+ * default (aim_gasscf_magnetic_options_default). */
+#define AIM_GAS_ENSEMBLE_DEGENERACY_TOL 1e-8
+
+/* The weight of the reference root `ref` in the span of the re-solved roots first..last-1 of one cluster: the squared length of the projection
+ * of the reference on the span. It does not depend on the basis that the re-solve chose inside an exactly degenerate cluster. */
+static double aim_gas_ensemble_cluster_weight(
+    int32_t n_det, const double *ref, const double *vectors, int32_t first, int32_t last)
+{
+    double weight = 0.0;
+    for (int32_t s = first; s < last; ++s) {
+        const double *v = vectors + (size_t)s * (size_t)n_det;
+        double dot = 0.0;
+        for (int32_t i = 0; i < n_det; ++i) dot += ref[i] * v[i];
+        weight += dot * dot;
+    }
+    return weight;
+}
+
+/* The tracked roots of every sector against a re-solve of its lowest roots at the current Hamiltonian, started from the tracked roots, with
+ * one root more than the ensemble holds, so that a degenerate partner above the last one is seen.
+ *  - A root that is not degenerate with another is determined: its place in the ordering, its label and its energy must be those of the
+ *    tracked root, and the overlap of the two vectors at least one half.
+ *  - The roots of an exactly degenerate cluster (energies within AIM_GAS_ENSEMBLE_DEGENERACY_TOL, consecutive) are not individually
+ *    determined: any rotation among them is an eigenbasis, and a re-solve returns them in an order and a rotation that the rounding of
+ *    the start decides. What is determined is the cluster: its energy, and its span. The check compares the span, through the weight of each
+ *    tracked root in the span of the re-solved cluster (at least a quarter, the square of the one half of a single root), and not labels
+ *    and overlaps of single roots.
+ *  - A cluster that the tracked roots cut (the root above the last tracked one belongs to it) is the state of one component of a
+ *    multiplet: its density and its orbital gradient depend on the rotation inside the cluster and are not determined. It is refused,
+ *    by name (AIM_GAS_ENSEMBLE_CUT_MULTIPLET, AIM_ERR_PRECISION), the same whatever the rounding, unless the ensemble holds the whole
+ *    multiplet. */
 static int32_t aim_gas_ensemble_final_root_check(
     aim_gas_ensemble_joint_work *work, int require_energy_match)
 {
@@ -8986,61 +9023,84 @@ static int32_t aim_gas_ensemble_final_root_check(
     int32_t rc = AIM_OK;
     for (int32_t b = 0; b < work->n_sector && rc == AIM_OK; ++b) {
         aim_gas_ensemble_ci_sector *sector = &work->sectors[b];
-        const size_t count = (size_t)sector->n_det * (size_t)sector->n_roots;
+        const int32_t n_req = sector->n_roots;
+        const int32_t n_solve = sector->n_det > n_req ? n_req + 1 : n_req;
+        const size_t count = (size_t)sector->n_det * (size_t)n_solve;
         const double *reference = work->current->ci_roots + sector->ci_offset;
-        double *energies = (double *)calloc((size_t)sector->n_roots, sizeof(double));
+        double *energies = (double *)calloc((size_t)n_solve, sizeof(double));
         double *vectors = (double *)calloc(count, sizeof(double));
-        double *residuals = (double *)calloc((size_t)sector->n_roots, sizeof(double));
-        int32_t *ordinals = (int32_t *)calloc((size_t)sector->n_roots, sizeof(int32_t));
-        int32_t *labels = (int32_t *)calloc((size_t)sector->n_roots, sizeof(int32_t));
-        double *overlaps = (double *)calloc((size_t)sector->n_roots, sizeof(double));
-        if (!energies || !vectors || !residuals || !ordinals || !labels || !overlaps) {
-            free(energies); free(vectors); free(residuals); free(ordinals); free(labels); free(overlaps);
+        double *residuals = (double *)calloc((size_t)n_solve, sizeof(double));
+        int32_t *ordinals = (int32_t *)calloc((size_t)n_solve, sizeof(int32_t));
+        int32_t *labels = (int32_t *)calloc((size_t)n_solve, sizeof(int32_t));
+        double *overlaps = (double *)calloc((size_t)n_solve, sizeof(double));
+        int32_t *initial_labels = (int32_t *)calloc((size_t)n_req, sizeof(int32_t));
+        if (!energies || !vectors || !residuals || !ordinals || !labels || !overlaps || !initial_labels) {
+            free(energies); free(vectors); free(residuals); free(ordinals); free(labels); free(overlaps); free(initial_labels);
             return AIM_ERR_NOMEM;
         }
-        int32_t *initial_labels = (int32_t *)calloc((size_t)sector->n_roots, sizeof(int32_t));
-        if (!initial_labels) {
-            free(energies); free(vectors); free(residuals); free(ordinals); free(labels); free(overlaps);
-            return AIM_ERR_NOMEM;
+        for (int32_t r = 0; r < n_req; ++r) initial_labels[r] = r;
+        /* with the root above the tracked ones; a sector whose exact-spin and symmetry range holds no more roots than the ensemble (a one-root
+         * sector of a symmetry block) has none above, and its re-solve is the ensemble's alone */
+        int32_t n_found = n_solve;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            n_found = attempt == 0 ? n_solve : n_req;
+            aim_gas_ci_multiroot_options options;
+            memset(&options, 0, sizeof(options));
+            int32_t ci_max_iterations = 0, ci_max_subspace = 0;
+            rc = aim_gas_ensemble_ci_solver_limits(sector->n_det, n_found, &ci_max_iterations, &ci_max_subspace);
+            if (rc != AIM_OK) break;
+            options.n_roots = n_found;
+            options.n_initial_vectors = n_req;
+            options.initial_vectors = reference;
+            options.initial_labels = initial_labels;
+            options.spin_project = aim_gas_ensemble_ci_spin_project;
+            options.diagonal_preconditioner = sector->diagonal;
+            options.max_iterations = ci_max_iterations;
+            options.max_subspace = ci_max_subspace;
+            options.dense_limit = AIM_GASSCF_CI_DENSE_DETERMINANT_LIMIT;
+            options.residual_tolerance = work->residual_tolerance;
+            options.projector_tolerance = 1e-9;
+            aim_gas_ci_multiroot_report solve_report;
+            rc = aim_gas_ci_multiroot_solve(sector->n_det, aim_gas_ensemble_ci_h_apply,
+                aim_gas_ensemble_ci_sector_project, sector, &options, energies, vectors,
+                residuals, ordinals, labels, overlaps, &solve_report);
+            if (rc == AIM_OK || rc == AIM_ERR_NOMEM || n_found == n_req) break;
         }
-        for (int32_t r = 0; r < sector->n_roots; ++r) initial_labels[r] = r;
-        aim_gas_ci_multiroot_options options;
-        memset(&options, 0, sizeof(options));
-        int32_t ci_max_iterations = 0, ci_max_subspace = 0;
-        rc = aim_gas_ensemble_ci_solver_limits(sector->n_det, sector->n_roots,
-            &ci_max_iterations, &ci_max_subspace);
-        if (rc != AIM_OK) {
-            free(energies); free(vectors); free(residuals); free(ordinals); free(labels); free(overlaps);
-            free(initial_labels);
+        if (rc == AIM_ERR_NOMEM) {
+            free(initial_labels); free(energies); free(vectors); free(residuals); free(ordinals); free(labels); free(overlaps);
             return rc;
         }
-        options.n_roots = sector->n_roots;
-        options.n_initial_vectors = sector->n_roots;
-        options.initial_vectors = reference;
-        options.initial_labels = initial_labels;
-        options.spin_project = aim_gas_ensemble_ci_spin_project;
-        options.diagonal_preconditioner = sector->diagonal;
-        options.max_iterations = ci_max_iterations;
-        options.max_subspace = ci_max_subspace;
-        options.dense_limit = AIM_GASSCF_CI_DENSE_DETERMINANT_LIMIT;
-        options.residual_tolerance = work->residual_tolerance;
-        options.projector_tolerance = 1e-9;
-        aim_gas_ci_multiroot_report solve_report;
-        rc = aim_gas_ci_multiroot_solve(sector->n_det, aim_gas_ensemble_ci_h_apply,
-            aim_gas_ensemble_ci_sector_project, sector, &options, energies, vectors,
-            residuals, ordinals, labels, overlaps, &solve_report);
-        for (int32_t r = 0; r < sector->n_roots && rc == AIM_OK; ++r) {
-            double current_energy = 0.0;
-            const size_t root_index = sector->root_offset + (size_t)r;
-            current_energy = work->current->root_energy[root_index];
-            const double energy_tol = 8.0 * work->residual_tolerance *
-                fmax(1.0, fmax(fabs(current_energy), fabs(energies[r])));
-            if (ordinals[r] != r || labels[r] != r || overlaps[r] < 0.5 ||
-                (require_energy_match && fabs(energies[r] - current_energy) > energy_tol)) rc = AIM_ERR_CONVERGE;
-            else {
-                sector->labels[r] = labels[r];
-                sector->overlaps[r] = overlaps[r];
+        for (int32_t first = 0; first < n_req && rc == AIM_OK;) {
+            int32_t last = first + 1;
+            while (last < n_found && energies[last] - energies[last - 1] <= AIM_GAS_ENSEMBLE_DEGENERACY_TOL) ++last;
+            if (last > n_req) {
+                /* the cluster of the last tracked roots reaches the root above them: the ensemble cuts a multiplet */
+                const double gap = energies[n_req] - energies[n_req - 1];
+                aim_error_detail_set("%s: sector %d, the ensemble holds roots %d to %d of a degenerate cluster of %d (E = %.12f, gap to the next "
+                                     "root %.2e): the whole multiplet must be requested", AIM_GAS_ENSEMBLE_CUT_MULTIPLET, (int)b, (int)first,
+                                     (int)(n_req - 1), (int)(last - first), energies[first], gap);
+                aim_gas_ensemble_note_failure(work, AIM_GAS_ENSEMBLE_CUT_MULTIPLET, AIM_ERR_PRECISION, gap, AIM_GAS_ENSEMBLE_DEGENERACY_TOL);
+                rc = AIM_ERR_PRECISION;
+                break;
             }
+            for (int32_t r = first; r < last && rc == AIM_OK; ++r) {
+                const double current_energy = work->current->root_energy[sector->root_offset + (size_t)r];
+                const double energy_tol = 8.0 * work->residual_tolerance * fmax(1.0, fmax(fabs(current_energy), fabs(energies[r])));
+                double overlap = overlaps[r];
+                int tracked = ordinals[r] == r && labels[r] == r && overlap >= 0.5;
+                if (last - first > 1) {
+                    const double weight = aim_gas_ensemble_cluster_weight(sector->n_det, reference + (size_t)r * (size_t)sector->n_det,
+                                                                           vectors, first, last);
+                    tracked = weight >= 0.25;
+                    overlap = sqrt(fmin(weight, 1.0));
+                }
+                if (!tracked || (require_energy_match && fabs(energies[r] - current_energy) > energy_tol)) rc = AIM_ERR_CONVERGE;
+                else {
+                    sector->labels[r] = r;
+                    sector->overlaps[r] = overlap;
+                }
+            }
+            first = last;
         }
         free(initial_labels); free(energies); free(vectors); free(residuals);
         free(ordinals); free(labels); free(overlaps);
@@ -9541,7 +9601,7 @@ static int32_t aim_gas_ensemble_validate_stationary(void *user, double objective
         aim_gas_ensemble_note_failure(work, "weighted state symmetry restoration check", rc, 0.0, 0.0);
     if (rc == AIM_OK) {
         rc = aim_gas_ensemble_final_root_check(work, 1);
-        if (rc != AIM_OK)
+        if (rc != AIM_OK && strcmp(work->diagnostic_stage, AIM_GAS_ENSEMBLE_CUT_MULTIPLET) != 0)
             aim_gas_ensemble_note_failure(work, "tracked CI root eigenpair check", rc, 0.0, 0.0);
     }
     if (rc == AIM_OK) {
@@ -10017,6 +10077,13 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_post(
     aim_gasscf_joint_report joint_report;
     memset(&joint_report, 0, sizeof(joint_report));
     if (rc == AIM_OK) {
+        /* An ensemble that holds part of an exactly degenerate multiplet is refused here, at the starting orbitals and before any
+         * optimization, by the name that the final check of the accepted point gives (aim_gas_ensemble_final_root_check): a symmetry-
+         * protected degeneracy does not depend on the orbitals, and the refusal does not depend on the rounding of a re-solve. */
+        failure_stage = "tracked CI root and degenerate multiplet check";
+        rc = aim_gas_ensemble_final_root_check(&work, 0);
+    }
+    if (rc == AIM_OK) {
         failure_stage = "coupled Newton optimization";
         aim_gasscf_joint_callbacks callbacks;
         callbacks.evaluate = aim_gas_ensemble_reduced_evaluate;
@@ -10218,7 +10285,11 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_post(
     if (rc != AIM_OK) {
         char detail[200];
         const char *cause = aim_last_error_detail();
-        if (work.diagnostic_stage[0] && work.diagnostic_status != AIM_OK)
+        if (rc == AIM_ERR_PRECISION && strcmp(work.diagnostic_stage, AIM_GAS_ENSEMBLE_CUT_MULTIPLET) == 0)
+            snprintf(detail, sizeof(detail),
+                "%s: the ensemble holds part of a degenerate multiplet of its sector (the next root lies %.1e above its last root, "
+                "within %.0e): request the whole multiplet", AIM_GAS_ENSEMBLE_CUT_MULTIPLET, work.diagnostic_value, work.diagnostic_scale);
+        else if (work.diagnostic_stage[0] && work.diagnostic_status != AIM_OK)
             snprintf(detail, sizeof(detail),
                 "joint GASSCF failed at %.68s (status %d; defect/scale %.2e/%.2e; inner %d/%d; g %.2e)",
                 work.diagnostic_stage, (int)work.diagnostic_status,

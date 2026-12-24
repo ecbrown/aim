@@ -243,28 +243,54 @@ static int gauge_origin_covariance(aim_ctx *ctx, const harness_case *c)
 }
 
 /* ---- T10: the lowest root of the singlet sector of HF in CAS(8,5) of the compact basis is a degenerate Delta pair, and
- * only one of its two members is requested: the response is refused, by name ---- */
-static int refuses_delta_partner(aim_ctx *ctx)
+ * only one of its two members is requested: the request is refused, by one name, whatever the rounding of the solve.
+ * The state of one component of an exactly degenerate multiplet is not determined (its density and orbital gradient depend on the
+ * rotation inside the pair), and a re-solve of the pair returns it in an order and a rotation that the last digits of the start decide:
+ * the refusal must not depend on them. It is asked at three bond lengths (the first and the last 1e-7 bohr apart, on either side of
+ * the rounding that used to decide it) and with one and with eight workers, each with a seed of its own, and it is a refusal of the solve
+ * before any Newton step (the report says zero iterations), the name that the magnetic report carries ---- */
+static int refuses_delta_partner(void)
 {
-    const double Z[2] = {9.0, 1.0}, xyz[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 1.73};
-    aim_wfn *w = aim_wfn_from_geometry(ctx, 2, Z, xyz, 0, 0, NULL);
-    aim_gasscf_spec common = {.n_gas = 1, .gas_norb = {5}, .cum_min = {8}, .cum_max = {8}, .n_inactive = 1, .grad_tol = 1e-7, .max_iterations = 300};
-    aim_gasscf_state_request req = {.has_multiplicity = 1, .multiplicity = 1, .irrep_component = -1,
-        .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 0, .ordinal_index_base = 0, .raw_weight = 1.0, .selected = 1};
-    aim_gasscf_ensemble_spec *spec = NULL;
-    const aim_gasscf_ensemble_options eo = {.require_symmetry_restored = 0};
-    int ok = w && aim_gasscf_ensemble_spec_create(&common, 1, &req, &eo, &spec) == AIM_OK;
-    aim_gasscf_magnetic_options opt;
-    aim_gasscf_magnetic_options_default(&opt);
-    aim_gasscf_magnetic_report mrep;
-    aim_gasscf_ensemble_report solve;
-    aim_gasscf_ensemble_result *res = ok ? aim_wfn_run_gasscf_ensemble_magnetic(ctx, w, spec, &opt, &mrep, &solve) : NULL;
-    ok = ok && !res && mrep.status == AIM_ERR_PRECISION && !strncmp(mrep.detail, "degenerate_partner_outside_ensemble", 35);
-    printf("%-18s lowest singlet root of HF CAS(8,5) with one of two degenerate partners: %s%s\n", "refusal", ok ? "refused: " : "NOT REFUSED ",
-           ok ? mrep.detail : "");
-    aim_gasscf_ensemble_result_destroy(res);
-    aim_gasscf_ensemble_spec_destroy(spec);
-    aim_wfn_destroy(w);
+    static const double R_hf[3] = {1.73, 1.72, 1.7300001};
+    static const int32_t workers[2] = {1, 8};
+    int ok = 1;
+    for (int w_i = 0; w_i < 2; ++w_i) {
+        aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, workers[w_i]);
+        if (!ctx) { ok = 0; continue; }
+        for (int r_i = 0; r_i < 3; ++r_i) {
+            const double Z[2] = {9.0, 1.0}, xyz[6] = {0.0, 0.0, 0.0, 0.0, 0.0, R_hf[r_i]};
+            aim_wfn *w = aim_wfn_from_geometry(ctx, 2, Z, xyz, 0, 0, NULL);
+            aim_gasscf_spec common = {.n_gas = 1, .gas_norb = {5}, .cum_min = {8}, .cum_max = {8}, .n_inactive = 1, .grad_tol = 1e-7, .max_iterations = 300};
+            aim_gasscf_state_request req = {.has_multiplicity = 1, .multiplicity = 1, .irrep_component = -1,
+                .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 0, .ordinal_index_base = 0, .raw_weight = 1.0, .selected = 1};
+            aim_gasscf_ensemble_spec *spec = NULL;
+            const aim_gasscf_ensemble_options eo = {.require_symmetry_restored = 0};
+            int one = w && aim_gasscf_ensemble_spec_create(&common, 1, &req, &eo, &spec) == AIM_OK;
+            aim_gasscf_magnetic_options opt;
+            aim_gasscf_magnetic_options_default(&opt);
+            aim_gasscf_magnetic_report mrep;
+            memset(&mrep, 0, sizeof(mrep));
+            aim_gasscf_ensemble_report solve;
+            memset(&solve, 0, sizeof(solve));
+            aim_gasscf_ensemble_result *res = one ? aim_wfn_run_gasscf_ensemble_magnetic(ctx, w, spec, &opt, &mrep, &solve) : NULL;
+            one = one && !res && mrep.status == AIM_ERR_PRECISION && !strncmp(mrep.detail, "degenerate_partner_outside_ensemble", 35) &&
+                  solve.status == AIM_ERR_PRECISION && !strncmp(solve.detail, "degenerate_partner_outside_ensemble", 35) && solve.iterations == 0;
+            /* the solver of the ensemble refuses it by itself, with the same status and name, and its refusal is what the magnetic report carries */
+            aim_gasscf_ensemble_report plain;
+            memset(&plain, 0, sizeof(plain));
+            aim_gasscf_ensemble_result *pres = one ? aim_wfn_run_gasscf_ensemble(ctx, w, spec, &plain) : NULL;
+            one = one && !pres && plain.status == AIM_ERR_PRECISION && !strncmp(plain.detail, "degenerate_partner_outside_ensemble", 35) &&
+                  plain.iterations == 0;
+            aim_gasscf_ensemble_result_destroy(pres);
+            printf("%-18s lowest singlet root of HF CAS(8,5), R = %.7f bohr, %d worker%s, one of two degenerate partners: %s%.60s\n", "refusal",
+                   R_hf[r_i], (int)workers[w_i], workers[w_i] == 1 ? " " : "s", one ? "refused: " : "NOT REFUSED ", one ? mrep.detail : mrep.detail);
+            ok &= one;
+            aim_gasscf_ensemble_result_destroy(res);
+            aim_gasscf_ensemble_spec_destroy(spec);
+            aim_wfn_destroy(w);
+        }
+        aim_ctx_destroy(ctx);
+    }
     return ok;
 }
 
@@ -342,7 +368,7 @@ int main(void)
     ok &= gauge_origin_covariance(ctx, &g_h2_sa);
     ok &= resolvent_agreement(ctx, &g_h2_eq);   /* equal weights: the other roots of the sector are removed from the resolvent */
     ok &= resolvent_agreement(ctx, &g_lih44);   /* 36 determinants: the Davidson gap certificate */
-    ok &= refuses_delta_partner(ctx);
+    ok &= refuses_delta_partner();
     aim_ctx_destroy(ctx);
     if (!ok) fprintf(stderr, "magnetic CP-SA-GASSCF engine tests failed\n");
     return ok ? 0 : 1;
