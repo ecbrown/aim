@@ -29,7 +29,7 @@ static int expect(int cond, const char *msg)
 }
 
 static void build_ring_annulene(
-    int n_ring, int is_pyridine, double r1, double r2, double z_alt, double r_ch,
+    int n_ring, double r1, double r2, double z_alt, double r_ch,
     double *Z_out, double *xyz_out)
 {
     const int tot = 2 * n_ring;
@@ -40,20 +40,87 @@ static void build_ring_annulene(
     for (int k = 0; k < n_ring; ++k) {
         double th = (double)k * dtheta + ((k & 1) ? (-0.28 * alt * dtheta) : (0.28 * alt * dtheta));
         double z = (k & 1) ? z_alt : -z_alt;
-        Z_out[k] = (is_pyridine && k == 0) ? 7.0 : 6.0;
+        Z_out[k] = 6.0;
         xyz_out[3 * k + 0] = radius * cos(th);
         xyz_out[3 * k + 1] = radius * sin(th);
         xyz_out[3 * k + 2] = z;
 
         int hk = n_ring + k;
         Z_out[hk] = 1.0;
-        /* In pyridine, atom 0 is sp2 N lone pair (zero H at k==0), wait: make pyridine N=5 C + 5 H = 11 atoms! */
         double rh = radius + r_ch;
         xyz_out[3 * hk + 0] = rh * cos(th);
         xyz_out[3 * hk + 1] = rh * sin(th);
         xyz_out[3 * hk + 2] = 1.35 * z;
     }
     (void)tot;
+}
+
+/* Pyridine at its gas-phase experimental C2v structure (the microwave structure of Mata, Quintana and Sorensen, J. Mol. Struct. 42, 1
+ * (1977), "Revised molecular structure of pyridine"): N-C2 1.338, C2-C3 1.394, C3-C4 1.392 Angstrom, the angles C6-N-C2 116.9 and N-C2-C3 123.8
+ * degrees; the angles at C3 and C4 follow from the closure of the ring (118.61 and 118.28 degrees against 118.5 and 118.4 measured);
+ * C-H 1.08 Angstrom on the exterior bisector of each CCC angle. Atom 0 is the nitrogen, 1 to 5 are C2 to C6, 6 to 10 their hydrogens; the
+ * C2 axis is y (it runs through N and C4) and the molecule is in the xy plane. The atoms on the left of the axis are the exact mirror
+ * images of those on the right. Z [11] and xyz [33], in bohr. */
+static void build_pyridine_c2v(double *Z, double *xyz)
+{
+    const double pi = 3.14159265358979323846, d1 = 1.338, d2 = 1.394, d3 = 1.392, ch = 1.08;
+    const double t1 = 0.5 * 116.9 * pi / 180.0, a2 = 123.8 * pi / 180.0;
+    double p[6][2], h[6][2];
+    p[0][0] = 0.0;               p[0][1] = 0.0;                 /* N */
+    p[1][0] = d1 * sin(t1);      p[1][1] = -d1 * cos(t1);       /* C2 */
+    const double dir = atan2(cos(t1), -sin(t1)) + a2;           /* the direction C2 -> N, turned by the angle at C2 */
+    p[2][0] = p[1][0] + d2 * cos(dir);
+    p[2][1] = p[1][1] + d2 * sin(dir);                          /* C3 */
+    p[3][0] = 0.0;               p[3][1] = p[2][1] - sqrt(d3 * d3 - p[2][0] * p[2][0]);   /* C4 on the axis */
+    p[4][0] = -p[2][0];          p[4][1] = p[2][1];             /* C5 */
+    p[5][0] = -p[1][0];          p[5][1] = p[1][1];             /* C6 */
+    for (int k = 1; k <= 3; ++k) {                              /* the hydrogens of C2, C3 and C4 (C5 and C6 are their mirror images) */
+        const int a = (k + 5) % 6, b = (k + 1) % 6;
+        double sx = 0.0, sy = 0.0;
+        const int nb[2] = {a, b};
+        for (int m = 0; m < 2; ++m) {
+            const double vx = p[nb[m]][0] - p[k][0], vy = p[nb[m]][1] - p[k][1], l = sqrt(vx * vx + vy * vy);
+            sx -= vx / l;
+            sy -= vy / l;
+        }
+        const double l = sqrt(sx * sx + sy * sy);
+        h[k][0] = (k == 3) ? 0.0 : p[k][0] + ch * sx / l;
+        h[k][1] = p[k][1] + ch * sy / l;
+    }
+    h[4][0] = -h[2][0]; h[4][1] = h[2][1];
+    h[5][0] = -h[1][0]; h[5][1] = h[1][1];
+    for (int k = 0; k < 6; ++k) {
+        Z[k] = (k == 0) ? 7.0 : 6.0;
+        xyz[3 * k + 0] = p[k][0] * AIM_ANGSTROM_TO_BOHR;
+        xyz[3 * k + 1] = p[k][1] * AIM_ANGSTROM_TO_BOHR;
+        xyz[3 * k + 2] = 0.0;
+    }
+    for (int k = 1; k < 6; ++k) {
+        Z[5 + k] = 1.0;
+        xyz[3 * (5 + k) + 0] = h[k][0] * AIM_ANGSTROM_TO_BOHR;
+        xyz[3 * (5 + k) + 1] = h[k][1] * AIM_ANGSTROM_TO_BOHR;
+        xyz[3 * (5 + k) + 2] = 0.0;
+    }
+}
+
+/* 1 when every operation of C2v (the C2 turn about y, the mirror x -> -x, the mirror z -> -z) maps the nuclei onto nuclei of the same
+ * element within tol bohr */
+static int c2v_frame(int n, const double *Z, const double *xyz, double tol)
+{
+    static const double op[3][3] = {{-1.0, 1.0, -1.0}, {-1.0, 1.0, 1.0}, {1.0, 1.0, -1.0}};
+    for (int o = 0; o < 3; ++o) {
+        for (int i = 0; i < n; ++i) {
+            int found = 0;
+            for (int j = 0; j < n && !found; ++j) {
+                if (Z[j] != Z[i]) continue;
+                double d = 0.0;
+                for (int c = 0; c < 3; ++c) d = fmax(d, fabs(op[o][c] * xyz[3 * i + c] - xyz[3 * j + c]));
+                found = d < tol;
+            }
+            if (!found) return 0;
+        }
+    }
+    return 1;
 }
 
 int main(void)
@@ -261,24 +328,27 @@ int main(void)
         aim_wfn_destroy(pair);
     }
 
-    /* 2. Pyridine, the closed-shell RHF determinant of a molecule without a degenerate frontier shell (C2v, a nondegenerate HOMO
-     * above a gap): its lowest RHF state is not flagged as a broken-symmetry or saddle state, and it keeps the determinant formula of
-     * the ring indices. */
-    /* Heterocyclic pyridine C5H5N (remove H at N index 0 -> 11 atoms) */
-    double z_pyr[11], x_pyr[33], z_tmp[12], x_tmp[36];
-    build_ring_annulene(6, 1, 2.61, 2.64, 0.0, 2.05, z_tmp, x_tmp);
-    for (int k = 0; k < 6; ++k) {
-        z_pyr[k] = z_tmp[k];
-        memcpy(x_pyr + 3 * k, x_tmp + 3 * k, 3u * sizeof(double));
-    }
-    for (int k = 1; k < 6; ++k) {
-        z_pyr[5 + k] = z_tmp[6 + k];
-        memcpy(x_pyr + 3 * (5 + k), x_tmp + 3 * (6 + k), 3u * sizeof(double));
-    }
+    /* 2. Pyridine at its experimental C2v structure, the closed-shell RHF determinant of a molecule without a degenerate frontier shell (a
+     * nondegenerate HOMO above a gap), in STO-3G: its lowest RHF state carries no broken-symmetry or saddle flag (the certification of
+     * the native SCF compares the density with the group of the nuclei), agrees with the RHF of PySCF (-243.6373685156 Ha, stable in its
+     * internal stability analysis), and keeps the determinant formula of the ring indices.
+     * Until 1.1.1 this test took pyridine in the compact code-test basis from build_ring_annulene(6, 1, 2.61, 2.64, ...), which applied a
+     * Kekule alternation of the chords around the ring starting at the nitrogen: its two N-C bonds differed (one short, one long), the C2
+     * axis through the nitrogen was lost, the certified group of the frame was Cs, and its hydrogens were radial. At the C2v structure
+     * the compact basis (125 functions) gives -235.7098 Ha, 7.9 Ha above STO-3G (35 functions), and a state that the certification
+     * flags as symmetry-broken (the density is invariant under 1 of the 4 operations of C2v, defect 0.43); the compact basis is a
+     * code-test basis (aim_wfn_from_geometry) and the flag is the certification at work: CONVENTIONS.md, Section 9, the annulene-states
+     * item. The frame is checked to have the four operations of C2v before anything is solved. */
+    double z_pyr[11], x_pyr[33];
+    build_pyridine_c2v(z_pyr, x_pyr);
+    if (!expect(c2v_frame(11, z_pyr, x_pyr, 1e-9), "the nuclei of pyridine have the operations of C2v (C2 about the N-C4 axis, the mirror of the ring and the mirror perpendicular to it)")) return 1;
     double e_pyr = 0.0;
-    aim_wfn *w_pyr = aim_wfn_from_geometry(ctx, 11, z_pyr, x_pyr, 0, 0, &e_pyr);
-    if (!expect(w_pyr != NULL, "pyridine C5H5N RHF")) return 1;
+    aim_wfn *w_pyr = aim_wfn_from_geometry_basis_target(ctx, 11, z_pyr, x_pyr, 0, 1, AIM_SCF_TARGET_LOWEST, "sto-3g", &e_pyr);
+    if (!expect(w_pyr != NULL, "pyridine C5H5N RHF in STO-3G")) return 1;
+    printf("pyridine RHF/STO-3G at the C2v structure: E = %.10f Ha (PySCF -243.6373685156), %d basis functions, flag [%s]\n", e_pyr, (int)aim_wfn_nao(w_pyr),
+           aim_wfn_scf_flag(w_pyr));
     if (!expect(aim_wfn_scf_flag(w_pyr)[0] == '\0', "the RHF state of pyridine carries no broken-symmetry or saddle flag")) return 1;
+    if (!expect(fabs(e_pyr - (-243.6373685156)) < 1e-6, "the RHF energy of pyridine in STO-3G is that of PySCF")) return 1;
     aim_ring_aromaticity r_pyr[4] = {0};
     int32_t nr_pyr = 0;
     if (!expect(aim_compute_aromaticity(ctx, w_pyr, 4, r_pyr, &nr_pyr) == AIM_OK && nr_pyr == 1 &&
@@ -292,7 +362,7 @@ int main(void)
 
     /* Dynamic >12 ring support via obs.max_ring_size: [14]annulene D14h (28 atoms), an idealized ring-size code-path check, not chemistry. */
     double z14[28], x14[84];
-    build_ring_annulene(14, 0, 2.636, 2.636, 0.0, 2.05, z14, x14);
+    build_ring_annulene(14, 2.636, 2.636, 0.0, 2.05, z14, x14);
     double e14 = 0.0;
     aim_wfn *w_14 = aim_wfn_from_geometry(ctx, 28, z14, x14, 0, 0, &e14);
     if (!expect(w_14 != NULL, "[14]annulene D14h RHF")) return 1;

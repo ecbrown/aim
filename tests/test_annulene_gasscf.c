@@ -157,7 +157,7 @@ static const state_def STATES[] = {
     {"benzene_d6h", "[6]annulene (benzene) D6h (C-C 2.636 bohr)", 6, 2.636, 2.636, 0, 1, "D6h", 24,
      -227.8908604920, -227.9967619625, 5e-6, {1.941912, 1.862882, 1.862882, 0.137900, 0.137900, 0.056524}, 1e-4},
     {"octagon_d8h", "[8]annulene D8h (regular octagon, C-C 1.40 A)", 8, 1.40 / ANGSTROM, 1.40 / ANGSTROM, 0, 3, "D8h", 32,
-     -303.7079924209, -303.8986187175, 5e-5, {1.918985, 1.864381, 1.864381, 1.001360, 1.001357, 0.135613, 0.135613, 0.078310}, 2e-3},
+     -303.7079924209, -303.8986187175, 5e-6, {1.918985, 1.864381, 1.864381, 1.001360, 1.001357, 0.135613, 0.135613, 0.078310}, 1e-4},
     {"octagon_d4h", "[8]annulene D4h (planar, C=C 1.34 and C-C 1.47 A)", 8, 1.34 / ANGSTROM, 1.47 / ANGSTROM, 0, 1, "D4h", 16,
      -303.7372049771, -303.9074835099, 5e-6, {1.921152, 1.886005, 1.886005, 1.752211, 0.257915, 0.111705, 0.111705, 0.073301}, 1e-4},
     {"tub_d2d", "[8]annulene D2d (tub, C=C 1.34, C-C 1.47 A, C=C-C 126 deg)", 8, 1.34 / ANGSTROM, 1.47 / ANGSTROM, 1, 1, "D2d", 8,
@@ -437,7 +437,11 @@ static int run_ordering(void)
                num[i].i_ring_norm, num[i].mci, num[i].pdi, num[i].e12, num[i].e_arom, num[i].eta_min, num[i].n_unpaired);
     }
     const state_numbers *rc = &num[0], *sq = &num[1], *bz = &num[2];
-    CHECK(have[0] && have[1] && have[2], "the numbers of the [4] and [6] states are missing: run those cases first (CTest fixture annulene_states)");
+    if (!(have[0] && have[1] && have[2])) {
+        /* the cases of the fixture annulene_states write the numbers: a run that did not make them has nothing to order */
+        aim_test_skip("the numbers of the [4] and [6] states are missing: run their cases first (CTest fixture annulene_states)");
+        return aim_test_status(0);
+    }
 
     /* benzene is aromatic: stabilizing trans-annular exchange, a positive multicenter index, para-delocalization above 0.04, equal bonds */
     CHECK(bz->e_arom < -0.01 && bz->i_ring > 0.0 && bz->i_ring_norm > 0.3 && bz->pdi > 0.04, "benzene is aromatic: E_arom %.4f, I_ring %.3e, PDI %.4f",
@@ -464,6 +468,30 @@ static int run_ordering(void)
     const double gap = sq->e_gasscf - rc->e_gasscf;
     printf("E(D4h) - E(D2h) = %.7f Ha (PySCF %.7f)\n", gap, 0.0044976372);
     CHECK(gap > 0.0 && fabs(gap - 0.0044976372) < 2e-6, "the D4h - D2h energy gap %.8f against the PySCF %.8f", gap, 0.0044976372);
+    /* [8]annulene: the three states of one ring size are compared with one another, not with the [4] and [6] rings (the trans-annular sum
+     * of an 8-ring counts more pairs of atoms than that of a 4-ring or a 6-ring). The regular octagon has equal bonds; the planar
+     * bond-alternated ring and the tub do not, and the more the bonds alternate the less each index of delocalization is: the three
+     * multicenter indices are positive, so the signs of the energies of aromaticity are those of the trans-annular sums. */
+    if (have[3] && have[4] && have[5]) {
+        const state_numbers *d8 = &num[3], *p4 = &num[4], *tb = &num[5];
+        const double g_p4 = p4->e_gasscf - tb->e_gasscf, g_d8 = d8->e_gasscf - tb->e_gasscf;
+        printf("[8]annulene: E(D4h planar) - E(tub) = %.7f Ha (PySCF %.7f), E(D8h) - E(tub) = %.7f Ha (PySCF %.7f)\n", g_p4, 0.0133435823, g_d8,
+               0.0222083747);
+        CHECK(g_p4 > 0.0 && g_d8 > g_p4 && fabs(g_p4 - 0.0133435823) < 1e-4 && fabs(g_d8 - 0.0222083747) < 1e-4,
+              "the order of the [8] states by energy, tub < D4h < D8h, with the PySCF gaps: %.7f and %.7f Ha", g_p4, g_d8);
+        CHECK(fabs(d8->eta_min - 1.0) < 1e-6 && fabs(d8->eta_max - 1.0) < 1e-6 && p4->eta_max < 0.9 && tb->eta_max < 0.9,
+              "bond alternation of [8]: eta of the octagon %.6f to %.6f, of the planar ring %.4f, of the tub %.4f", d8->eta_min, d8->eta_max, p4->eta_max,
+              tb->eta_max);
+        CHECK(d8->i_ring > 0.0 && p4->i_ring > 0.0 && tb->i_ring > 0.0, "the multicenter index of each [8] state is positive: %.3e, %.3e, %.3e", d8->i_ring,
+              p4->i_ring, tb->i_ring);
+        CHECK(d8->i_ring_norm > p4->i_ring_norm && p4->i_ring_norm > tb->i_ring_norm && d8->mci > p4->mci && p4->mci > tb->mci && d8->i_ring > p4->i_ring &&
+              p4->i_ring > tb->i_ring,
+              "the less the bonds are equal, the smaller I_ring, I_ring^(1/8) and MCI: I_ring^(1/8) %.4f %.4f %.4f, MCI %.3e %.3e %.3e", d8->i_ring_norm,
+              p4->i_ring_norm, tb->i_ring_norm, d8->mci, p4->mci, tb->mci);
+        CHECK(fabs(d8->e_arom) > fabs(p4->e_arom) && fabs(d8->e_arom) > fabs(tb->e_arom),
+              "|E_arom| of the regular octagon, %.5f, is the largest of the three [8] states (%.5f, %.5f)", fabs(d8->e_arom), fabs(p4->e_arom),
+              fabs(tb->e_arom));
+    }
     for (int i = 0; i < N_STATES; ++i) {
         if (!have[i]) {
             char reason[200];

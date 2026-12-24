@@ -2640,8 +2640,8 @@ The public analytic operator response accepts Hermitian time-reversal-even $dh$ 
     Fock operator of the determinant, HOMO-3 to LUMO+3, whole degenerate sets (gaps of 0.06 Ha below the window and 0.22 Ha above),
     which is also the space that the CASSCF(8,8) of PySCF takes.
     *The seed and the rows.* An explicit GAS partition draws its spaces by the position of the rows of the seed, and the rows of a
-    native determinant are an arbitrary basis of its closed space, in energy order, with the pi orbitals among the sigma orbitals
-    (benzene: $a_{2u}$ lies below $e_{2g}$). The internal `aim_wfn_place_pi_space` (`src/aim_pi_space.c`; 1.1.1 adds no public
+    native determinant are an arbitrary basis of its closed space (the Newton SCF rotates occupied-virtual pairs only and leaves the rows
+    in the basis of its steps, not in energy order), with the pi orbitals among the sigma orbitals (benzene: $a_{2u}$ lies below $e_{2g}$). The internal `aim_wfn_place_pi_space` (`src/aim_pi_space.c`; 1.1.1 adds no public
     function, and the entry may become public in 1.2.0) rotates the closed rows of an RHF or ROHF seed, which changes neither the
     determinant, its density nor its energy, into the rows even under the mirror of the molecular plane, then the odd ones, each
     block in the basis of the Fock operator of the determinant, $F=h+J(D_\alpha+D_\beta)-\tfrac12(K_\alpha+K_\beta)$, in ascending
@@ -2672,13 +2672,14 @@ The public analytic operator response accepts Hermitian time-reversal-even $dh$ 
         [6] D6h        (6,6)   400  -227.9967619471    -227.9967619625    1.5e-8      2     40 (194), +0.985
         [8] D4h planar (8,8)  4900  -303.9074834918    -303.9074835099    1.8e-8      2     289 (1810), +0.3005
         [8] D2d tub    (8,8)  4900  -303.9208270741    -303.9208270922    1.8e-8      5     329 (1850), +0.0399
-        [8] D8h        (8,8)  4900  running           -303.8986187175    -           -     137 (1789) at the preflight
+        [8] D8h        (8,8)  4900  -303.8986186997    -303.8986187175    1.8e-8      2     137 (1789), +0.7126
 
     The natural occupations of the active space agree with those of PySCF to the digits printed here (the tolerance of the test is
     $10^{-4}$): D4h 1.873091, 1.000000, 1.000000, 0.126909; D2h 1.894838, 1.763579, 0.232249, 0.109334; D6h 1.941912, 1.862882 (twice),
-    0.137900 (twice), 0.056524; planar [8] D4h 1.921152, 1.886005 (twice), 1.752211, 0.257915, 0.111705 (twice), 0.073301; tub 1.903390,
-    1.880667 (twice), 1.855062, 0.154468, 0.115091 (twice), 0.095563. The effective number of unpaired electrons, $\sum n_i(2-n_i)$, is
-    2.4754, 1.2335 and 1.2471 for the [4] D4h, [4] D2h and [6] states and 2.0281 and 1.8025 for the planar [8] and the tub. The
+    0.137900 (twice), 0.056524; [8] D8h 1.918985, 1.864381 (twice), 1.001358 (twice), 0.135613 (twice), 0.078310; planar [8] D4h 1.921152, 1.886005 (twice), 1.752211,
+    0.257915, 0.111705 (twice), 0.073301; tub 1.903390, 1.880667 (twice), 1.855062, 0.154468, 0.115091 (twice), 0.095563. The effective
+    number of unpaired electrons, $\sum n_i(2-n_i)$, is 2.4754, 1.2335 and 1.2471 for the [4] D4h, [4] D2h and [6] states and 3.3173, 2.0281
+    and 1.8025 for the [8] D8h, planar D4h and tub states. The
     square lies 4.4976 mEh above the rectangle, in AIM and in PySCF alike (the seeds, ROHF triplet $-151.7494964280$ and RHF
     $-151.7458744371$ Ha, agree with PySCF to $1.5\times10^{-8}$).
     *The AOM indices of a correlated state.* A state with an exact 2-RDM (`aim_wfn_set_active_2rdm`: the GASSCF and FCI states) carries
@@ -2733,35 +2734,74 @@ The public analytic operator response accepts Hermitian time-reversal-even $dh$ 
     square in all three; the $|E_{\rm arom}|$ of the rectangle is 0.48 of benzene's, which keeps the criterion 0.7 of the former assertion (made
     on an RHF determinant that was not a state of the molecule), and that of the square is 0.72, just above it; the four bonds of the
     square have $\delta=1.1544$, between benzene's 1.2865 and the single bond of the rectangle, 0.9966 (its double bond: 1.4476); the energy
-    of the square above the rectangle is the PySCF 4.4976 mEh to $2\times10^{-6}$ Ha. Pyridine, a closed shell with a nondegenerate frontier, stays the RHF determinant of the compact basis in
-    `c_observables_aromaticity`: its lowest state converges (gradient $1.5\times10^{-8}$, E $=-235.5557299312$ Ha, 125 basis functions) and
-    carries no broken-symmetry or saddle flag, which the test now asserts, but the library cannot classify its stability (the negative-mode
-    search of the native SCF stops at 120 basis functions and 400 rotations, and this state has 125 and 2184: status "unclassified", not
-    "stable"), so it is not certified a minimum; PySCF at its geometry (STO-3G and 6-31G) finds it stable in the internal and in the
-    real-to-complex analyses. The idealized D14h ring of that test is a check of the ring-size code path (`obs.max_ring_size`), not
-    chemistry; both are otherwise unchanged.
+    of the square above the rectangle is the PySCF 4.4976 mEh to $2\times10^{-6}$ Ha. Pyridine, a closed shell with a nondegenerate frontier, stays an RHF determinant in
+    `c_observables_aromaticity`, now in STO-3G at its experimental C2v structure (the gas-phase microwave structure of Mata, Quintana and
+    Sorensen, J. Mol. Struct. 42, 1 (1977), "Revised molecular structure of pyridine": N-C2 1.338, C2-C3 1.394, C3-C4 1.392 Angstrom,
+    C6-N-C2 116.9 and N-C2-C3 123.8 degrees, the angles at C3 and C4 following from the closure of the ring, 118.61 and 118.28 degrees
+    against 118.5 and 118.4 measured, C-H 1.08 Angstrom on the exterior bisectors). The test certifies the four operations of C2v on the
+    nuclei before the SCF, and after it that the state carries no flag (the certification of the native SCF compares the density with the
+    group of the frame, so an unflagged state has the whole of C2v), that its energy is that of PySCF ($-243.6373685210$ Ha against
+    $-243.6373685156$ Ha, the RHF being stable in the internal analysis of PySCF; the SCF takes one second), and PYRIDINE_AROM It does not call
+    `aim_wfn_run_scf` on the state, which takes over a quarter of an hour for 35 functions in a named basis (10 s in the compact basis);
+    a stationary state with a certified negative mode is never returned by the SCF. The test built pyridine until 1.1.1 in the compact
+    code-test basis from `build_ring_annulene(6, 1, 2.61, 2.64, 0.0, 2.05)`, which applied a Kekule alternation of the chords around the
+    ring starting at the nitrogen, so that its two N-C bonds differed, the C2 axis was lost and the group of the frame was Cs, and which put
+    the hydrogens radially. *The compact basis, a finding.* At the C2v structure the compact basis (125 functions, `aim_wfn_from_geometry`)
+    gives $-235.7098406716$ Ha, 7.93 Ha above STO-3G (35 functions) at the same geometry, and the certification of the native SCF flags its
+    lowest state as a symmetry-broken solution ("invariant under 1 of the 4 operations of the group of the integrals (C2v), the largest
+    relative defect of the group 0.43 against the tolerance 9e-8; its symmetric configuration was not compared"); at the old Cs geometry
+    it gives $-235.5557299312$ Ha and the defect 0.59 (1 of 2 operations). Two readings, not chased. (a) The compact basis is a crude
+    code-test basis (the documentation of `aim_wfn_from_geometry` says it is not for energies): the same offset appears for states that are
+    not flagged, H$_2$O at 0.958 Angstrom and 104.5 degrees $-72.9095$ Ha against $-74.9630$ Ha in STO-3G (2.05 Ha), N$_2$ at 2.074 bohr
+    $-102.1411$ against $-107.4958$ (5.35 Ha), the rectangle of [4]annulene of the old test $-147.0303$ against $-151.7459$ at the exact
+    rectangle (4.7 Ha; the two geometries differ slightly), so that
+    the 7.9 Ha of pyridine, six heavy atoms, is of the order of the others and is the basis. (b) The SCF found a high-lying broken state:
+    a broken-symmetry RHF solution lies millihartrees from the symmetric one, not 7.9 Ha, so the offset is not it, but the flag stands
+    (the symmetric configuration was not compared), and whether the symmetric determinant of the compact basis lies below the flagged one
+    was not looked at. On the 1.2.1 backlog: compact-basis energies far above STO-3G for geometry states.
+    The idealized D14h ring of that test is a check of the ring-size code path (`obs.max_ring_size`), not chemistry; it is unchanged.
     *[8]annulene.* The three states are the complete pi space, CAS(8,8): the regular octagon (D8h, a diradical: two natural orbitals at
-    1.0014 in the CASSCF of PySCF), the planar bond-alternated D4h ring and the D2d tub, which the CASSCF(8,8) of PySCF puts in the order
-    tub $<$ D4h ($+13.3$ mEh) $<$ D8h ($+22.2$ mEh, $-303.9208270922$, $-303.9074835099$ and $-303.8986187175$ Ha). The placement of the pi
-    space of the D8h octagon (24 sigma rows, 3 closed and 2 open pi rows, three odd leading virtuals; the mirror leak is $4.5\times10^{-8}$)
-    and of the planar D4h ring (24 sigma rows, 4 closed pi rows, four odd leading virtuals) works, and the tub takes the window of rows 24
-    to 31 of the Fock operator by energy. The joint solver ran them with the cap of 8192 determinants (the cap of 4096 refused them, status
-    $-3$, `GAS determinant enumeration`); their reduced coordinates are 1789, 1810 and 1850, their projected tangents
-    have rank 137 (D8h, at the preflight), 289 and 329, and the scratch estimate of the certificate, 15.9 and 16.1 MB of the 64 MiB, is the
-    one at the floor rank of 512. A solve is 2 to 5 Newton iterations, about 8700 s on one core (the planar D4h and the tub), almost all of it
-    the exact-diagonal preconditioner, one Hessian-vector product (0.9 s) per reduced coordinate at each rebuild. The D8h solve and the
-    ring stages of the three [8] states were still running when this item was written; their numbers (the D8h row of the table, and the
-    aromaticity indices of the three [8] states) are recorded with their assertions in `c_annulene_gasscf_ordering` in the follow-up of
-    this item.
+    1.0014, as in the CASSCF of PySCF), the planar bond-alternated D4h ring and the D2d tub, which the CASSCF(8,8) of PySCF puts in the order
+    tub $<$ D4h ($+13.3$ mEh) $<$ D8h ($+22.2$ mEh, $-303.9208270922$, $-303.9074835099$ and $-303.8986187175$ Ha), the order of AIM. The
+    placement of the pi space of the D8h octagon (24 sigma rows, 3 closed and 2 open pi rows, three odd leading virtuals; the mirror leak is
+    $4.5\times10^{-8}$) and of the planar D4h ring (24 sigma rows, 4 closed pi rows, four odd leading virtuals) works, and the tub takes the
+    window of rows 24 to 31 of the Fock operator by energy. The joint solver ran them with the cap of 8192 determinants (the cap of 4096
+    refused them, status $-3$, `GAS determinant enumeration`); their reduced coordinates are 1789, 1810 and 1850, the ranks of their
+    projected tangents 137, 289 and 329, and the scratch estimate of the certificate, 15.8, 15.9 and 16.1 MB of the 64 MiB, is the one at
+    the floor rank of 512. A solve is 2 to 5 Newton iterations and about 8700 s to 9200 s on one core, almost all of it the exact-diagonal
+    preconditioner (one Hessian-vector product, 0.9 s, per reduced coordinate at each rebuild; two to four rebuilds); the ring stage
+    adds 5800 s (D8h, 32 operations), 9300 s (D4h) and 7500 s (D2d), and a whole case is 4.2, 5.0 and 4.5 hours of wall time on one core.
+    The indices of the three states (the 8-ring, found once by the ring search in each, the tub included; the sum rule holds to
+    $2\times10^{-9}$, $3\times10^{-8}$ and $1\times10^{-8}$):
+
+        quantity                        [8] D8h      [8] D4h      [8] D2d
+        I_ring                          4.0103e-3    1.2824e-3    3.2940e-4
+        I_ring^(1/m)                    0.50165      0.43501      0.36704
+        MCI                             4.5204e-3    9.5466e-4    3.6929e-4
+        E_xc(1,2) / Ha                  -3.05817     -3.08912     -3.08973
+        E_xc(trans) / Ha                -0.05925     -0.05315     -0.06465
+        bond equalization eta           1            0.8593       0.8362
+        E_arom / Ha                     -0.05925     -0.04568     -0.05406
+        delta of the ring bonds         1.2445       1.4430, 1.0871   1.4698, 1.0561
+        delta(C0,C2), (C0,C3), (C0,C4)  0.0496, 0.0099, 0.0054   0.0388, 0.0269, -0.0015   0.0371, 0.0285, -0.0049
+        N(C), lambda(C), sum delta(C)   5.9261, 4.0831, 3.6859   5.9269, 4.0699, 3.7140   5.9355, 4.0767, 3.7177
+
+    The assertions of `c_annulene_gasscf_ordering` on them: the energies in the order tub $<$ D4h $<$ D8h with the PySCF gaps to $10^{-4}$ Ha;
+    $\eta=1$ for the octagon and below 0.9 for the two alternated rings; $I_{\rm ring}>0$ for all three; $I_{\rm ring}$, $I_{\rm ring}^{1/8}$
+    and MCI falling from the octagon to the planar ring to the tub; and the largest $|E_{\rm arom}|$ for the octagon. The tub has the
+    larger trans-annular sum than the planar ring ($-0.0647$ against $-0.0532$, its ring being folded: the 1,4 pairs are closer), so
+    $|E_{\rm arom}|$ is not monotone along the series, and the three are compared with one another and not with the [4] and [6] rings (the
+    trans-annular sum of an 8-ring counts more pairs of atoms).
     *Not done, and limits.* The basis is STO-3G for every state (the full-CI statement of the CAS needs one pi function per carbon; a
     larger basis would need the active space chosen, not found by symmetry). The ring indices of a correlated state are the
     natural-orbital form above, and the AOM of a correlated state is evaluated by the one-quadrature path at the default tolerance (the
     stage grows with the pair kernel). A GASSCF state that is written to `AIM-WFX-3.0` and read back has the pair-density tier
     "unavailable", and the AOM refuses it by name, so these states are built in memory; no public function and no file format is added.
     The tub has no sigma/pi separation: its window is a choice recorded here, and the symmetry certificate of its solve checks the result,
-    not the choice (the smallest eigenvalue of its certificate, 0.0399, is the softest of the states). `c_observables_aromaticity` (pyridine
-    and the idealized D14h ring: about 30 CPU minutes for the SCF of pyridine alone) and `c_example_annulene_aromaticity` were not run
-    to the end for this item: the first row of the example (the [4] D4h state) reproduces the numbers of the test to the digits printed.
+    not the choice (the smallest eigenvalue of its certificate, 0.0399, is the softest of the states). `c_observables_aromaticity` was run for
+    its pyridine part only (the SCF and the aromaticity analysis of the STO-3G determinant, above): the idealized D14h ring of the same test
+    (28 atoms, compact basis) and `c_example_annulene_aromaticity` were not run to the end for this item; the first row of the example
+    (the [4] D4h state) reproduces the numbers of the test to the digits printed.
 20. **Basin interaction energies of multicomponent states (1.2.0): the DIRAC-NEO operator record is a DIRAC-side gap.** The partition `punctured_maxwell_mc_field` (Section 3) never takes the operator of a four-component electron sector from the label of the file: a state of more than one electron is refused until the caller declares it (`mc_bie_native_operator_absent`), because no record covers the terms of the species (a state of electrons only with a state-bound record has the route `punctured_maxwell_field`). The NEO exports of DIRAC-NEO carry none: NEO jobs skip the property module, so the converter writes the WFX with no `<AIM Native Energy Terms>` and no integral-class record (the clamped exports do, since DIRAC `aim` is merged into `aim-neo-gammarel`). Until the NEO writer emits the manifest (the one-electron, nuclear-repulsion and two-electron terms of the retained integral classes, the small-small model, and the species terms $T_p$, $V_{pe}$, $V_{pc}$, $V_{pp}$ of the NEO Hamiltonian), a caller may declare the operator (`--bie-operator dc|dcg|dcb`, `aim_mc_bie_options.operator_declaration`): the report then says `declared_by_caller`, and with the host total (`--host-energy`) the analytic energy of the declared operator must reproduce it to $10^{-6}$ hartree or the route is refused before any integration (`mc_bie_operator_not_reproduced`); without a host total the provenance is `declared_by_caller_unverified`. Nothing is substituted silently. One-electron four-component states and the nonrelativistic corner need no manifest: the Levy-Leblond and nonrelativistic electrons of a NEO state have the nonrelativistic Coulomb operator by their declared Hamiltonian (`nonrelativistic_hamiltonian`), and an operator declared for them is refused. Evidence: `c_mc_bie_four_component` refuses `tests/data/neo_h2_4c.wfx` without a declaration, refuses a declared DCB operator against the Dirac-Coulomb total of DIRAC, and with the declared Dirac-Coulomb operator reproduces that total ($-1.012707775520$ hartree, the `E(total)` of the file) and closes the basin rows against it; the c = 16 and c = 8 exports do the same at their own totals (`c_mc_bie_four_component_speed`). Open work, DIRAC side: the NEO energy-term manifest in the NEO WFX writer. When it exists the rule extends to it by name, and the declaration remains only for exports without one.
 21. **Magnetic coupled-perturbed state-averaged GASSCF, London orbitals, and the symmetric states of HF and CO (1.2.0, stream 7a):**
     (a) *What it is.* `aim_wfn_run_gasscf_ensemble_magnetic` (`include/aim/gasscf_magnetic.h`; its options start from

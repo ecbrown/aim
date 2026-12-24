@@ -5257,7 +5257,15 @@ static int32_t aim_gas_ensemble_ci_solver_limits(
     if (requested < 96) requested = 96;
     if (requested > n_det) requested = n_det;
     const int64_t room = ((int64_t)256 << 20) / (2 * (int64_t)sizeof(double) * (int64_t)n_det);
-    if (requested > room) requested = room;
+    if (requested > room) {
+        requested = room;
+        if (requested < 2 * (int64_t)n_roots) {
+            /* only above 4096 determinants (below it the room is the dimension itself): refused by name, not left to the solver */
+            aim_error_detail_set("the matrix-free CI of %d roots in %d determinants has no room for two search vectors per root "
+                                 "within the 256 MiB of its two arrays (%d vectors)", (int)n_roots, (int)n_det, (int)room);
+            return AIM_ERR_RANGE;
+        }
+    }
     *max_iterations_out = 200;
     *max_subspace_out = (int32_t)requested;
     return AIM_OK;

@@ -12,7 +12,7 @@
  * STO-3G basis (the full-CI of the pi electrons in it), the singlet state of the lowest root, from the lowest determinant (the high-spin
  * ROHF determinant of a diradical, whose density has the whole group of the nuclei); its localization and delocalization indices come from the exact pair density of the state (the
  * 2-RDM) and its ring indices are the natural-orbital form (CONVENTIONS.md, Section 9, the annulene-states item). Pyridine, a closed shell
- * with no near-degenerate frontier shell, stays the RHF determinant of the compact basis.
+ * with no near-degenerate frontier shell, stays an RHF determinant (STO-3G), at its experimental C2v structure.
  *
  * This example uses the internal pi-space placement of 1.1.1 (aim_wfn_place_pi_space, which rotates the closed rows of the seed
  * into sigma and pi rows so that the explicit GASSCF partition is the pi space), and is therefore linked with the static library
@@ -111,15 +111,59 @@ static void tub_ring(double dA, double dB, double angle_deg, double rch, double 
     add_hydrogens(8, Z, xyz, rch);
 }
 
-/* the compact-basis pyridine: the ring of the test with the hydrogen of the nitrogen removed */
+/* Pyridine at its gas-phase experimental C2v structure (the microwave structure of Mata, Quintana and Sorensen, J. Mol. Struct. 42, 1
+ * (1977), "Revised molecular structure of pyridine"): N-C2 1.338, C2-C3 1.394, C3-C4 1.392 Angstrom, the angles C6-N-C2 116.9 and N-C2-C3 123.8
+ * degrees; the angles at C3 and C4 follow from the closure of the ring (118.61 and 118.28 degrees against 118.5 and 118.4 measured);
+ * C-H 1.08 Angstrom on the exterior bisector of each CCC angle. Atom 0 is the nitrogen, 1 to 5 are C2 to C6, 6 to 10 their hydrogens; the
+ * C2 axis is y (it runs through N and C4) and the molecule is in the xy plane. The atoms on the left of the axis are the exact mirror
+ * images of those on the right. Z [11] and xyz [33], in bohr. */
+static void build_pyridine_c2v(double *Z, double *xyz)
+{
+    const double pi = 3.14159265358979323846, d1 = 1.338, d2 = 1.394, d3 = 1.392, ch = 1.08;
+    const double t1 = 0.5 * 116.9 * pi / 180.0, a2 = 123.8 * pi / 180.0;
+    double p[6][2], h[6][2];
+    p[0][0] = 0.0;               p[0][1] = 0.0;                 /* N */
+    p[1][0] = d1 * sin(t1);      p[1][1] = -d1 * cos(t1);       /* C2 */
+    const double dir = atan2(cos(t1), -sin(t1)) + a2;           /* the direction C2 -> N, turned by the angle at C2 */
+    p[2][0] = p[1][0] + d2 * cos(dir);
+    p[2][1] = p[1][1] + d2 * sin(dir);                          /* C3 */
+    p[3][0] = 0.0;               p[3][1] = p[2][1] - sqrt(d3 * d3 - p[2][0] * p[2][0]);   /* C4 on the axis */
+    p[4][0] = -p[2][0];          p[4][1] = p[2][1];             /* C5 */
+    p[5][0] = -p[1][0];          p[5][1] = p[1][1];             /* C6 */
+    for (int k = 1; k <= 3; ++k) {                              /* the hydrogens of C2, C3 and C4 (C5 and C6 are their mirror images) */
+        const int a = (k + 5) % 6, b = (k + 1) % 6;
+        double sx = 0.0, sy = 0.0;
+        const int nb[2] = {a, b};
+        for (int m = 0; m < 2; ++m) {
+            const double vx = p[nb[m]][0] - p[k][0], vy = p[nb[m]][1] - p[k][1], l = sqrt(vx * vx + vy * vy);
+            sx -= vx / l;
+            sy -= vy / l;
+        }
+        const double l = sqrt(sx * sx + sy * sy);
+        h[k][0] = (k == 3) ? 0.0 : p[k][0] + ch * sx / l;
+        h[k][1] = p[k][1] + ch * sy / l;
+    }
+    h[4][0] = -h[2][0]; h[4][1] = h[2][1];
+    h[5][0] = -h[1][0]; h[5][1] = h[1][1];
+    for (int k = 0; k < 6; ++k) {
+        Z[k] = (k == 0) ? 7.0 : 6.0;
+        xyz[3 * k + 0] = p[k][0] * AIM_ANGSTROM_TO_BOHR;
+        xyz[3 * k + 1] = p[k][1] * AIM_ANGSTROM_TO_BOHR;
+        xyz[3 * k + 2] = 0.0;
+    }
+    for (int k = 1; k < 6; ++k) {
+        Z[5 + k] = 1.0;
+        xyz[3 * (5 + k) + 0] = h[k][0] * AIM_ANGSTROM_TO_BOHR;
+        xyz[3 * (5 + k) + 1] = h[k][1] * AIM_ANGSTROM_TO_BOHR;
+        xyz[3 * (5 + k) + 2] = 0.0;
+    }
+}
+
+/* the pyridine of the example: the C2v structure above, an RHF determinant in STO-3G (the compact code-test basis puts it 7.9 Ha
+ * higher and its lowest state is flagged symmetry-broken: CONVENTIONS.md, Section 9, the annulene-states item) */
 static int pyridine(double *Z, double *xyz)
 {
-    planar_ring(6, 2.61, 2.64, 2.05, Z, xyz);          /* 6 carbons, 6 hydrogens */
-    Z[0] = 7.0;                                         /* the nitrogen takes the first ring position */
-    for (int k = 6; k < 11; ++k) {                      /* drop the hydrogen of the nitrogen */
-        Z[k] = Z[k + 1];
-        memcpy(xyz + 3 * k, xyz + 3 * (k + 1), 3u * sizeof(double));
-    }
+    build_pyridine_c2v(Z, xyz);
     return 11;
 }
 
@@ -143,7 +187,7 @@ int main(void)
         {"[4]annulene (D2h)",  0, 4, 2.53, 2.96, 1},
         {"[6]annulene (D6h)",  0, 6, 2.636, 2.636, 1},
         {"[8]annulene (D2d)",  1, 8, 1.34 / ANGSTROM, 1.47 / ANGSTROM, 1},
-        {"pyridine (C2v)",     2, 6, 2.61, 2.64, 0}
+        {"pyridine (C2v)",     2, 6, 0.0, 0.0, 0}
     };
 
     printf("%-20s  %-12s  m  I_ring      I_ring^(1/m)  PDI      E_arom(Eh)   Per-Atom Weights\n", "System", "State");
@@ -155,7 +199,13 @@ int main(void)
         if (cases[c].kind == 2) {
             n_at = pyridine(Z, xyz);
             double e_scf = 0.0;
-            wfn = aim_wfn_from_geometry(ctx, n_at, Z, xyz, 0, 0, &e_scf);
+            wfn = aim_wfn_from_geometry_basis_target(ctx, n_at, Z, xyz, 0, 1, AIM_SCF_TARGET_LOWEST, "sto-3g", &e_scf);
+            if (wfn && aim_wfn_scf_flag(wfn)[0]) {   /* a flagged determinant is not an RHF state of the molecule: named refusal */
+                fprintf(stderr, "the determinant of %s is flagged: %s\n", cases[c].label, aim_wfn_scf_flag(wfn));
+                aim_wfn_destroy(wfn);
+                aim_ctx_destroy(ctx);
+                return 1;
+            }
         } else {
             if (cases[c].kind == 1) tub_ring(cases[c].r1, cases[c].r2, 126.0, 2.04, Z, xyz);
             else planar_ring(cases[c].n_ring, cases[c].r1, cases[c].r2, cases[c].n_ring == 6 ? 2.05 : 2.04, Z, xyz);

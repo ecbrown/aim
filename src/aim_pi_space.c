@@ -3,8 +3,8 @@
  *
  * A planar molecule has the mirror of its plane among the symmetries of its integrals, and its pi orbitals are the ones that are
  * odd under it. The rows of an RHF or ROHF seed are an arbitrary basis of its closed space (a rotation among the doubly occupied
- * rows is the same determinant), and the native SCF leaves them in the order of the Fock operator, the sigma and the pi orbitals
- * interleaved. An explicit GAS partition draws its spaces by the position of the rows, so a window of rows around the Fermi level
+ * rows is the same determinant), and the native Newton SCF leaves them in the basis that its occupied-virtual steps left, not in
+ * energy order, the sigma and the pi orbitals interleaved. An explicit GAS partition draws its spaces by the position of the rows, so a window of rows around the Fermi level
  * is not the pi space (benzene: the pi orbital of a2u lies below the sigma orbitals of e2g). aim_wfn_place_pi_space rotates the
  * closed rows of the seed into the sigma rows and then the pi rows, each block in the basis of the Fock operator of the
  * determinant in ascending energy (the determinant, its density and its energy do not change), and reports how many of the
