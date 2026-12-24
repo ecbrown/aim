@@ -4,7 +4,7 @@ Dirac–Maxwell atoms in molecules, developed and verified as AI-enabled researc
 
 Eric C. Brown, Ph.D. (`ecbrown`).
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25585518.svg)](https://doi.org/10.5281/zenodo.25585518) The concept DOI [10.5281/zenodo.25585518](https://doi.org/10.5281/zenodo.25585518) always resolves to the latest AIM version (AIM 1.1.0 version DOI: [10.5281/zenodo.25585519](https://doi.org/10.5281/zenodo.25585519)).
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25585518.svg)](https://doi.org/10.5281/zenodo.25585518) Cite AIM 1.1.1 as [doi:10.5281/zenodo.25615367](https://doi.org/10.5281/zenodo.25615367); the concept DOI [10.5281/zenodo.25585518](https://doi.org/10.5281/zenodo.25585518) always resolves to the latest version.
 
 [GitHub 1.1.1 release page](https://github.com/ecbrown/aim/releases/tag/v1.1.1) · [GitLab 1.1.1 release page](https://gitlab.com/ecbrown/aim/-/releases/v1.1.1) · [Gitea 1.1.1 release page](https://git.ericcbrown.com/ecbrown/aim/releases/tag/v1.1.1) · [**All program qualification progress**](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html) · [Manual and program guides](https://ericcbrown.com/aim/) · [Interactive gallery](https://ericcbrown.com/aim/gallery/)
 
