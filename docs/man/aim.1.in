@@ -149,10 +149,24 @@ and
 modes use the fitted density without exact fallback and are marked
 non-research-grade.
 .TP
-.BR --legacy " bader-virial|oviedo-iqa|keith-response|all"
+.BR --legacy " bader-virial|oviedo-iqa|keith-response|mc-iqa|all"
 Request literature comparisons. This requires a build configured with
 .B AIM_ENABLE_LEGACY_LITERATURE=ON
-and does not replace the canonical AIM partition.
+and does not replace the canonical AIM partition. The
+.B mc-iqa
+comparison (Shahbazian's multicomponent energy partition) reads the quantum
+species of the input state, runs on the zero-flux basins of the multicomponent
+field, reports AIM's canonical basin interaction energies of the same basins
+beside its own rows (the two totals are the energy of the state), and is not
+part of
+.BR all .
+.TP
+.B --mc-iqa-hartree-product
+With
+.BR "--legacy mc-iqa" ,
+take a pair sector for which the state carries no pair density as a Hartree
+product of distinguishable components (a state whose model is NEO-HF declares
+it itself). Without it such a state is refused.
 .TP
 .BR -q , " --quiet"
 Suppress routine progress output where supported.

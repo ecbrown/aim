@@ -3607,6 +3607,8 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_mc_state_species_view(const aim_mc_sta
 /* The electronic wavefunction of the state (owned or borrowed), NULL for a state with an electron callback source or none */
 AIM_INTERNAL AIM_MAYBE_UNUSED const aim_wfn *aim_mc_state_electron_wfn(const aim_mc_state *mc);
 AIM_INTERNAL AIM_MAYBE_UNUSED double aim_mc_state_electron_count(const aim_mc_state *mc);
+/* aim_mc_bie.c: the classical point charges of the state's energy (the nuclei no quantum species replaces); malloc'ed arrays */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_mc_bie_classical_charges(const aim_mc_state *mc, int32_t *n_out, double **z_out, double **xyz_out);
 /* The four-component electrons of the state (borrowed or owned), NULL when the electron slot is not a four-component density */
 AIM_INTERNAL AIM_MAYBE_UNUSED const aim_wfx_4c_density *aim_mc_state_electron_4c(const aim_mc_state *mc);
 /* The electron-species tensor Gamma[i_e, a_s, j_e, b_s] of the quantum species, with its orbital counts; NULL when none is attached */
@@ -4922,5 +4924,35 @@ AIM_INTERNAL int32_t aim_tp_lowest(const aim_tp_operator *op, int32_t n_roots, d
 /* The one-species reduced density matrix g[i i'] = sum_rest v[i, rest] conj(v[i', rest]) of species `species`. */
 AIM_INTERNAL int32_t aim_tp_marginal(const aim_tp_operator *op, int32_t species, const double *v_re, const double *v_im,
                                      double *g_re, double *g_im);
+
+#ifdef AIM_ENABLE_LEGACY_LITERATURE
+/* aim_mc_iqa_engine.c: the six-dimensional Coulomb sums of the Shahbazian MC-IQA literature comparator on the quadrature
+ * cloud of the Gamma_MC basins (a point, a positive weight and the owning basin per sample). */
+typedef struct aim_mciqa_cloud {
+    aim_int        n;
+    int32_t        n_basins;
+    const double  *xyz;    /* [3 n] */
+    const double  *w;      /* [n] cell volumes of the quadrature */
+    const int32_t *basin;  /* [n] */
+} aim_mciqa_cloud;
+typedef struct aim_mciqa_engine_opts {
+    int32_t order;   /* solid-harmonic order of the multipole expansion, 1 .. 8; <= 0: 4 */
+    double  theta;   /* opening angle, 0 < theta < 1; <= 0: 0.6 */
+    int32_t leaf;    /* points of a leaf; <= 0: 48 */
+    double  prune;   /* fraction of the total |factor| mass of the sources and of the targets that may be dropped; < 0: 1e-11 */
+} aim_mciqa_engine_opts;
+typedef struct aim_mciqa_engine_stats {
+    int64_t n_targets, n_sources, n_far, n_near;
+    int32_t order;
+    double  theta;
+} aim_mciqa_engine_stats;
+/* B[m * nb * nb + p * nb + q] = sum over the cloud points i of basin p and j of basin q (i != j) of tgt[m][i] src[m][j] / |x_i - x_j|,
+ * plus the cell correction (6/5) tgt[m][i] src[m][i] / R_i of the left-out point with itself; the factors already hold the weights. */
+AIM_INTERNAL int32_t aim_mciqa_pair_sums(aim_ctx *ctx, const aim_mciqa_cloud *cl, int32_t n_modes, const double *const *tgt,
+                                         const double *const *src, const aim_mciqa_engine_opts *opts, double *B,
+                                         aim_mciqa_engine_stats *stats);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_mciqa_pair_sums_direct(const aim_mciqa_cloud *cl, int32_t n_modes, const double *const *tgt,
+                                                const double *const *src, double *B);
+#endif
 
 #endif /* AIM_INTERNAL_H */

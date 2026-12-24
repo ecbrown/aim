@@ -2175,3 +2175,60 @@ done:
     if (own_ctx) aim_ctx_destroy(own_ctx);
     return rc;
 }
+
+/* The classical point charges of the energy of a state: the nuclei of its electron wavefunction that no quantum species replaces, with the
+ * assignment of the canonical route above (which refuses the ambiguous ones). The arrays are malloc'ed, n_out is the count; for the
+ * Shahbazian comparator of the legacy wall, which takes the same charges. AIM_ERR_UNSUPPORTED: the assignment is ambiguous or the
+ * electrons are not a wavefunction. */
+AIM_INTERNAL int32_t aim_mc_bie_classical_charges(const aim_mc_state *mc, int32_t *n_out, double **z_out, double **xyz_out)
+{
+    if (!mc || !n_out || !z_out || !xyz_out) return AIM_ERR_ARG;
+    *n_out = 0;
+    *z_out = *xyz_out = NULL;
+    bie_prep P;
+    memset(&P, 0, sizeof(P));
+    P.mc = mc;
+    int32_t rc = aim_mc_state_get_info(mc, &P.info);
+    if (rc != AIM_OK) return rc;
+    const aim_wfn *ew = aim_mc_state_electron_wfn(mc);
+    const aim_wfx_4c_density *d4 = aim_mc_state_electron_4c(mc);
+    if (!ew && !d4) return AIM_ERR_UNSUPPORTED;
+    aim_mc_bie_report scratch;
+    bie_report_init(&scratch);
+    rc = d4 ? bie_prepare_classical(&P, d4->n_atoms, d4->atomic_Z, d4->atom_xyz, d4->nuclear_zeta, &scratch)
+            : bie_prepare_classical(&P, ew->n_atoms, ew->atomic_Z, ew->atom_xyz, ew->nuclear_zeta, &scratch);
+    if (rc == AIM_OK) {
+        /* the guard of the canonical route: the charges must add up to the net charge the file declares, or the nuclei of a model state that uses
+         * light species for them would be counted twice */
+        double declared = 0.0;
+        if (aim_mc_state_declared_net_charge(mc, &declared)) {
+            double net = -aim_mc_state_electron_count(mc);
+            for (int32_t c = 0; c < P.n_classical; ++c) net += P.cl_Z[c];
+            for (int32_t s = 0; s < P.info.n_quantum_species; ++s) {
+                aim_mc_species_view sv;
+                if (aim_mc_state_species_view(mc, s, &sv) == AIM_OK) net += sv.n_particles * sv.charge;
+            }
+            if (fabs(net - declared) > 1e-6) rc = AIM_ERR_UNSUPPORTED;
+        }
+    }
+    if (rc == AIM_OK) {
+        const size_t n = (size_t)P.n_classical;
+        double *z = (double *)malloc((n > 0 ? n : 1) * sizeof(double));
+        double *xyz = (double *)malloc(3u * (n > 0 ? n : 1) * sizeof(double));
+        if (!z || !xyz) {
+            free(z);
+            free(xyz);
+            rc = AIM_ERR_NOMEM;
+        } else {
+            if (n > 0) {
+                memcpy(z, P.cl_Z, n * sizeof(double));
+                memcpy(xyz, P.cl_xyz, 3u * n * sizeof(double));
+            }
+            *n_out = P.n_classical;
+            *z_out = z;
+            *xyz_out = xyz;
+        }
+    }
+    bie_prep_free(&P);
+    return rc;
+}

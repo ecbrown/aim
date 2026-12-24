@@ -18,6 +18,7 @@
 #define AIM_JSON_DECODE_STRING
 #include "aim_json_internal.h"
 #include "aim_cli_mcp_host.h"
+#include "../manual/aim_manual_sha256.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -423,7 +424,7 @@ static void print_usage(FILE *fp)
             "     [--density-cutoff <au>] [--pop-tol <tol>] [--finer|--coarser|--scale <S>]\n"
             "     [--symmetry auto|report|off] [--sym-state-tol <tol>] [--sym-geom-tol <bohr>] [--sym-site-tol <bohr>]\n"
             "     [--diagnostic <noether_current|ehrenfest_force|ias_current_flux>] [--diagnostic-boundary <stationary|moving>]\n"
-            "     [--legacy <bader-virial|oviedo-iqa|keith-response|all>]\n"
+            "     [--legacy <bader-virial|oviedo-iqa|keith-response|mc-iqa|all>] [--mc-iqa-hartree-product]\n"
             "     [--bie off|on|auto] [--bie-partition auto|punctured_maxwell_ray|punctured_maxwell_field|topological_component_sum] [--ints 0|1|2] [--cpus N|--threads N|-j N] [-q|--quiet] [--json <summary.json>]\n"
             "     [--max-seconds N|off] [--bie-auto-seconds N|off]  (budget of the BIE stage: --bie auto defaults to 43200 s and, when it is spent,\n"
             "      keeps the populations and reports the BIE unavailable; --bie on has none; 0 or off removes it)\n"
@@ -2259,6 +2260,8 @@ static int cli_parse_legacy_mask(const char *spec, int32_t *mask_out)
                  (len == 6 && strncmp(p, "oviedo", 6) == 0)) mask |= 2;
         else if ((len == 14 && strncmp(p, "keith-response", 14) == 0) ||
                  (len == 5 && strncmp(p, "keith", 5) == 0)) mask |= 4;
+        else if ((len == 6 && strncmp(p, "mc-iqa", 6) == 0) ||
+                 (len == 10 && strncmp(p, "shahbazian", 10) == 0)) mask |= 8;
         else return 0;
         if (!comma) break;
         p = comma + 1;
@@ -2291,6 +2294,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
     uint32_t diagnostics = 0;
     int32_t diagnostic_boundary = AIM_DIAGNOSTIC_BOUNDARY_UNSPECIFIED;
     int32_t legacy_mask = 0;
+    int mc_iqa_product = 0;
     int suppress_cost = env_caps.quiet;
     int32_t df_mode = -1;
     aim_gaussian_df_options df_opt;
@@ -2414,9 +2418,11 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
                 fprintf(stderr, "ERROR: --diagnostic-boundary requires stationary or moving\n");
                 return 2;
             }
+        } else if (strcmp(arg, "--mc-iqa-hartree-product") == 0) {
+            mc_iqa_product = 1;
         } else if (strcmp(arg, "--legacy") == 0 && i + 1 < argc) {
             if (!cli_parse_legacy_mask(argv[++i], &legacy_mask)) {
-                fprintf(stderr, "ERROR: --legacy expects bader-virial, oviedo-iqa, keith-response, or all\n");
+                fprintf(stderr, "ERROR: --legacy expects bader-virial, oviedo-iqa, keith-response, mc-iqa, or all\n");
                 return 2;
             }
         } else if (strcmp(arg, "--progress") == 0 && i + 1 < argc) {
@@ -2454,6 +2460,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         fprintf(stderr, "ERROR: --legacy literature comparisons require -DAIM_ENABLE_LEGACY_LITERATURE=ON at build time.\n");
         return 2;
     }
+    (void)mc_iqa_product; /* read only by the legacy comparators */
     if (selector_id) {
         aim_selector_info selector;
         if (aim_selector_get(aim_selector_find(selector_id), &selector) != AIM_OK) {
@@ -2708,7 +2715,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
     aim_ctx_destroy(ctx);
 
 #ifdef AIM_ENABLE_LEGACY_LITERATURE
-    if (legacy_mask != 0) {
+    if ((legacy_mask & 7) != 0) {
         int32_t leg_nat = 0, leg_has_bie = 0;
         int32_t qrc = aim_h5_read_basins(out_h5, &leg_nat, &leg_has_bie, 0, NULL, NULL);
         if (qrc != AIM_OK || leg_nat <= 0) {
@@ -2798,6 +2805,54 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         }
         free(e_inter); free(e_intra); free(keith); free(oviedo); free(bader); free(leg_atoms);
         if (lrc != AIM_OK) {
+            if (cleanup_temp_h5) (void)remove(temp_h5_buf);
+            return 1;
+        }
+    }
+    if ((legacy_mask & 8) != 0) {
+        /* Shahbazian's MC-IQA of the species state in the input, on its own basins of Gamma_MC; the tables go to the legacy group of the run */
+        const char *mc_path = (in_wfx && *in_wfx && file_exists_nonempty(in_wfx)) ? in_wfx : in_h5;
+        int32_t mrc = AIM_OK;
+        aim_mc_state *mcs = mc_path ? aim_mc_state_load_file(mc_path, &mrc) : NULL;
+        if (!mcs) {
+            fprintf(stderr, "ERROR: --legacy mc-iqa needs a multicomponent state (<Non-BO Quantum Species>) in %s (rc=%d)\n", mc_path ? mc_path : "(no input)", (int)mrc);
+            if (cleanup_temp_h5) (void)remove(temp_h5_buf);
+            return 1;
+        }
+        char mc_sha[65] = {0};
+        (void)aim_sha256_file_hex(mc_path, mc_sha);
+        aim_legacy_mc_iqa_options mo;
+        memset(&mo, 0, sizeof(mo));
+        mo.declare_hartree_product = mc_iqa_product;
+        mo.provenance_program = "aim run --legacy mc-iqa";
+        mo.provenance_method = mc_iqa_product ? "state of the input file; pair sectors without data declared Hartree products" : "state of the input file; pair sectors from the file";
+        mo.provenance_file = mc_path;
+        mo.provenance_sha256 = mc_sha;
+        aim_ctx *mctx = aim_ctx_create(AIM_EXEC_OSTHREAD, explicit_threads ? n_threads : 0);
+        aim_legacy_mc_iqa_result mr;
+        mrc = aim_legacy_reconcile_mc_iqa(1, mctx, mcs, &mo, &mr);
+        if (mrc == AIM_OK || mrc == AIM_ERR_CONVERGE) {
+            double max_de = 0.0;
+            for (int32_t b = 0; b < mr.n_basins; ++b)
+                if (fabs(mr.basins[b].E_effective_minus_bie_ha) > max_de) max_de = fabs(mr.basins[b].E_effective_minus_bie_ha);
+            printf("LEGACY_MC_IQA basins=%d components=%d sectors=%d E_total=%.9f E_reference=%.9f closure=%.3e sum_E_eff=%.9f sum_E_bie=%.9f max_abs_dE_vs_bie=%.3e T_sum_rule_max=%.3e\n",
+                   (int)mr.n_basins, (int)mr.n_components, (int)mr.n_sectors, mr.E_total_ha, mr.E_reference_ha, mr.closure_residual_ha,
+                   mr.E_total_effective_ha, mr.E_bie_total_ha, max_de, mr.T_sum_rule_max_abs_residual_ha);
+            printf("LEGACY_MC_IQA_BIE partition=%s status=%s reference=%.9f closure=%+.3e estimate=%.2e sum_E_eff_minus_sum_E_bie=%+.3e\n", mr.bie_partition,
+                   mr.bie_status_code[0] ? mr.bie_status_code : "ok", mr.bie_reference_ha, mr.bie_closure_residual_ha, mr.bie_estimate_ha, mr.bie_sum_difference_ha);
+            if (!cleanup_temp_h5 && aim_has_hdf5()) {
+                const int32_t wrc = aim_legacy_write_mc_iqa_h5(1, out_h5, &mr);
+                if (wrc != AIM_OK) fprintf(stderr, "WARNING: writing /aim/legacy_literature/shahbazian_mc_iqa to %s failed (rc=%d)\n", out_h5, (int)wrc);
+            }
+        } else {
+            fprintf(stderr, "REFUSED mc-iqa [%s]: %s\n", mr.refusal_code, mr.refusal_reason);
+            if (strcmp(mr.refusal_code, "mc_iqa_pair_sector_absent") == 0)
+                fprintf(stderr, "  for a state that is a Hartree product of distinguishable components, pass --mc-iqa-hartree-product\n");
+        }
+        aim_legacy_mc_iqa_result_free(&mr);
+        if (mctx) aim_ctx_destroy(mctx);
+        aim_mc_state_destroy(mcs);
+        if (mrc != AIM_OK && mrc != AIM_ERR_CONVERGE) {
             if (cleanup_temp_h5) (void)remove(temp_h5_buf);
             return 1;
         }

@@ -979,6 +979,8 @@ set(AIM_MODULE_RELPATHS
   "src/aim_local_sym_domain.c"
   "src/aim_ints_inventory.c"
   "src/aim_legacy.c"
+  "src/aim_legacy_mc_iqa.c"
+  "src/aim_mc_iqa_engine.c"
   "src/aim_wfx_4c_engine.c"
   "src/aim_wfx_4c_pair_modes.c"
   "src/aim_wfx_4c_allspace.c"
@@ -1632,6 +1634,7 @@ if(AIM_HDF5_FOUND)
 endif()
 aim_add_c_test_pair(c_solid_h5 solid_h5 LOCK solid_h5_scratch)
 aim_add_c_test_pair(c_legacy_wall legacy_wall)
+aim_add_c_test_pair(c_legacy_mc_iqa legacy_mc_iqa CASES refusals neo_fci neo_hf neo_hf_ll kinetic_forms single_component)
 aim_add_c_test_pair(c_observables_aromaticity observables_aromaticity)
 # The [4], [6] and [8]annulene states of the aromaticity analysis: the complete pi space by GASSCF, with the correlated AOM indices of the
 # exact pair density (internal functions: static library, no hosted twin). Each state is a case of its own and writes its numbers to the binary
@@ -3607,6 +3610,10 @@ list(APPEND AIM_SLOW_TESTS c_cc_density_kinds_cli c_cc_pair_density_cli c_cc_pai
      c_bie_partition_asymmetric_nna)
 # This test selects its outer worker count at runtime; reserve the configured cap.
 list(APPEND _aim_worker_tests c_sym_pairs)
+# Shahbazian's MC-IQA comparator: the cases own the configured AIM pool; the three that run the flow, the six-dimensional sums and the
+# analytic references of a state are slow (the refusals run no flow)
+list(APPEND _aim_worker_tests c_legacy_mc_iqa_refusals c_legacy_mc_iqa_neo_fci c_legacy_mc_iqa_neo_hf c_legacy_mc_iqa_neo_hf_ll c_legacy_mc_iqa_kinetic_forms c_legacy_mc_iqa_single_component)
+list(APPEND AIM_SLOW_TESTS c_legacy_mc_iqa_neo_fci c_legacy_mc_iqa_neo_hf c_legacy_mc_iqa_neo_hf_ll c_legacy_mc_iqa_kinetic_forms c_legacy_mc_iqa_single_component)
 # The cage cases own the configured AIM pool. At eight workers on a machine at load 8 to 13 the tetrahedrane flow takes
 # 1.5 s in the symmetry of the run and 9 s in C1 (loose tolerances: the failed lines fail on the first mesh), water with
 # no radial budget 5 s; the command-line case, which runs the default tolerance and audits the result, takes 80 to 110 s

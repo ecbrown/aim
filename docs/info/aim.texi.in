@@ -104,10 +104,18 @@ pair-density data are reported as unsupported.
 @item --df exact|polish|only|cartoon|off
 Select exact evaluation or a density-fit mode. The @code{only} and
 @code{cartoon} modes use no exact fallback and are marked non-research-grade.
-@item --legacy bader-virial|oviedo-iqa|keith-response|all
+@item --legacy bader-virial|oviedo-iqa|keith-response|mc-iqa|all
 Request literature comparisons. This requires
 @code{AIM_ENABLE_LEGACY_LITERATURE=ON} and does not replace the canonical AIM
-partition.
+partition. The @code{mc-iqa} comparison (Shahbazian's multicomponent energy
+partition) reads the quantum species of the input state, runs on the zero-flux
+basins of the multicomponent field, reports AIM's canonical basin interaction
+energies of the same basins beside its own rows (the two totals are the energy
+of the state), and is not part of @code{all}.
+@item --mc-iqa-hartree-product
+With @code{--legacy mc-iqa}, take a pair sector for which the state carries no
+pair density as a Hartree product of distinguishable components (a state whose
+model is NEO-HF declares it itself). Without it such a state is refused.
 @end table
 
 The optional configuration file is
