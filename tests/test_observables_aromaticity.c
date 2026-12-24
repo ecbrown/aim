@@ -1,7 +1,11 @@
 /*
  * test_observables_aromaticity.c — Complete Pointwise Field Observatory, Exact AOM
  *                                  Localization/Delocalization Sum Rules, & AIM Energy-Tied
- *                                  [n]Annulene + Pyridine Aromaticity Tests
+ *                                  Pyridine and Ring-Size Aromaticity Tests
+ *
+ * The [4], [6] and [8]annulenes are not here: their states are the complete pi space by GASSCF (the diradicals have no
+ * closed-shell determinant of their symmetric geometry, and the lowest RHF determinant of the bond-alternated rings is a
+ * broken-symmetry one), tested with their correlated AOM indices in tests/test_annulene_gasscf.c.
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -257,55 +261,9 @@ int main(void)
         aim_wfn_destroy(pair);
     }
 
-    /* 2. [4]annulene, [6]annulene (benzene), [8]annulene (tub), & pyridine AIM aromaticity */
-    double z6[12], x6[36];
-    build_ring_annulene(6, 0, 2.636, 2.636, 0.0, 2.05, z6, x6);
-    double e6 = 0.0;
-    aim_wfn *w_bz = aim_wfn_from_geometry(ctx, 12, z6, x6, 0, 0, &e6);
-    if (!expect(w_bz != NULL, "benzene D6h RHF")) return 1;
-
-    aim_ring_aromaticity r_bz[4] = {0};
-    int32_t nr_bz = 0;
-    if (!expect(aim_compute_aromaticity(ctx, w_bz, 4, r_bz, &nr_bz) == AIM_OK && nr_bz == 1,
-                "detect single 6-ring in benzene")) {
-        aim_ring_aromaticity_free(4, r_bz);
-        return 1;
-    }
-    if (!expect(r_bz[0].n_members == 6 && r_bz[0].I_ring > 1e-3 && r_bz[0].I_ring_norm > 0.30 &&
-                r_bz[0].PDI > 0.04 && r_bz[0].E_arom_total < -0.01,
-                "benzene strongly Hückel aromatic with E_arom_total < 0")) {
-        aim_ring_aromaticity_free(4, r_bz);
-        return 1;
-    }
-    for (int p = 0; p < 6; ++p) {
-        if (!expect(fabs(r_bz[0].per_atom_weight[p] - (1.0 / 6.0)) < 2e-2 &&
-                    fabs(r_bz[0].per_atom_eta_eq[p] - 1.0) < 2e-2,
-                    "benzene symmetry gives equal 1/6 atomic aromaticity shares")) {
-            aim_ring_aromaticity_free(4, r_bz);
-            return 1;
-        }
-    }
-    const double bz_e_arom_abs = fabs(r_bz[0].E_arom_total);
-    aim_ring_aromaticity_free(4, r_bz);
-    aim_wfn_destroy(w_bz);
-
-    /* [4]annulene D2h */
-    double z4[8], x4[24];
-    build_ring_annulene(4, 0, 2.53, 2.96, 0.0, 2.04, z4, x4);
-    double e4 = 0.0;
-    aim_wfn *w_c4 = aim_wfn_from_geometry(ctx, 8, z4, x4, 0, 0, &e4);
-    if (!expect(w_c4 != NULL, "[4]annulene D2h RHF")) return 1;
-    aim_ring_aromaticity r_c4[4] = {0};
-    int32_t nr_c4 = 0;
-    if (!expect(aim_compute_aromaticity(ctx, w_c4, 4, r_c4, &nr_c4) == AIM_OK && nr_c4 == 1 &&
-                r_c4[0].n_members == 4 && fabs(r_c4[0].E_arom_total) < 0.7 * bz_e_arom_abs,
-                "[4]annulene aromaticity sharply suppressed relative to benzene")) {
-        aim_ring_aromaticity_free(4, r_c4);
-        return 1;
-    }
-    aim_ring_aromaticity_free(4, r_c4);
-    aim_wfn_destroy(w_c4);
-
+    /* 2. Pyridine, the closed-shell RHF determinant of a molecule without a degenerate frontier shell (C2v, a nondegenerate HOMO
+     * above a gap): its lowest RHF state is not flagged as a broken-symmetry or saddle state, and it keeps the determinant formula of
+     * the ring indices. */
     /* Heterocyclic pyridine C5H5N (remove H at N index 0 -> 11 atoms) */
     double z_pyr[11], x_pyr[33], z_tmp[12], x_tmp[36];
     build_ring_annulene(6, 1, 2.61, 2.64, 0.0, 2.05, z_tmp, x_tmp);
@@ -320,6 +278,7 @@ int main(void)
     double e_pyr = 0.0;
     aim_wfn *w_pyr = aim_wfn_from_geometry(ctx, 11, z_pyr, x_pyr, 0, 0, &e_pyr);
     if (!expect(w_pyr != NULL, "pyridine C5H5N RHF")) return 1;
+    if (!expect(aim_wfn_scf_flag(w_pyr)[0] == '\0', "the RHF state of pyridine carries no broken-symmetry or saddle flag")) return 1;
     aim_ring_aromaticity r_pyr[4] = {0};
     int32_t nr_pyr = 0;
     if (!expect(aim_compute_aromaticity(ctx, w_pyr, 4, r_pyr, &nr_pyr) == AIM_OK && nr_pyr == 1 &&
@@ -331,7 +290,7 @@ int main(void)
     aim_ring_aromaticity_free(4, r_pyr);
     aim_wfn_destroy(w_pyr);
 
-    /* Dynamic >12 ring support via obs.max_ring_size: [14]annulene D14h (28 atoms) */
+    /* Dynamic >12 ring support via obs.max_ring_size: [14]annulene D14h (28 atoms), an idealized ring-size code-path check, not chemistry. */
     double z14[28], x14[84];
     build_ring_annulene(14, 0, 2.636, 2.636, 0.0, 2.05, z14, x14);
     double e14 = 0.0;
@@ -360,6 +319,6 @@ int main(void)
     aim_wfn_destroy(w_14);
 
     aim_ctx_destroy(ctx);
-    printf("PASS: Observatory (stress/Ehrenfest/ELF/DORI/ESP), AOM sum rules, and [n]annulene + pyridine aromaticity verified.\n");
+    printf("PASS: Observatory (stress/Ehrenfest/ELF/DORI/ESP), AOM sum rules, and pyridine + ring-size aromaticity verified.\n");
     return 0;
 }

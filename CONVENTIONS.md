@@ -417,7 +417,8 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      below a cylindrical state that is a saddle with two degenerate negative modes of $\Delta$ symmetry (Section 5, item 3 gives
      the table), and a proved-broken single determinant is not the state of the molecule. 1.1.0 returns it, flagged, with the route named in
      the flag and in the refusal; from 1.1.1 (not in this release) the symmetric multiconfigurational state, a GASSCF with the
-     near-degenerate space active (`aim_wfn_run_gasscf_ensemble`), is to replace it. The
+     near-degenerate space active (`aim_wfn_run_gasscf_ensemble`), is to replace it (1.1.1 does so for the annulenes, whose complete
+     pi space is the active space: Section 9, the annulene-states item; the general replacement is not in 1.1.1). The
      fixtures of 1.1.0 that partition a density or take a response on the symmetric density (the corpus entries named in
      `aim_corpus_build_wfn`) ask for the symmetric state by name; HF, OH$^-$ and HCO$^+$, whose tests describe the broken state, and
      the CO of `examples/example_keith_bader_revisited.c` (the minimum, with PySCF references of the stability-followed state) take
@@ -2449,3 +2450,149 @@ The public analytic operator response accepts Hermitian time-reversal-even $dh$ 
     the follow-ups for a later release, with the approval of the maintainer since both would change the numbers of the integrator, are
     to evaluate the density from the occupied orbitals, $O(n_{\mathrm{AO}}n_{\mathrm{occ}})$, in place of the density matrix, and to start the
     adaptive rule from a first round that does not overshoot the tolerance on the population by a factor of eighty-five (water, O).
+
+19. **The annulene states: the complete pi space by GASSCF, and the localization and delocalization indices of a correlated state (1.1.1):**
+    the aromaticity analysis of the [4], [6] and [8]annulenes does not take each ring from its lowest RHF determinant, because for
+    these rings that determinant is not the state of the molecule (Section 5, Molecular Auto Mode, and item 17: a proved-broken single
+    determinant goes to the GASSCF route). Square cyclobutadiene (D4h) is a diradical: two electrons occupy the degenerate pair
+    $e_g$ of its $\pi$ orbitals, the shell is half filled, and no closed-shell determinant has the symmetry of the molecule; the
+    regular octagon (D8h) is the same case with the pair $e_{2u}$ (two natural orbitals at 1.0014 in the CASSCF of PySCF). The lowest RHF
+    determinant of the compact basis for the rectangle of the old test (`build_ring_annulene(4, 0, 2.53, 2.96, 0.0, 2.04)`, E
+    $=-147.0303394806$ Ha) certifies as C2v, 4 operations, although the nuclei of that builder are exactly D2h, 8 operations (a brute-force
+    search of the operations that map the nuclei onto themselves, at $10^{-9}$ bohr): the determinant, not the frame, breaks the symmetry. The bonds that
+    builder places are 2.649 and 2.838 bohr, not the 2.53 and 2.96 that it is asked for, and its hydrogens are radial; the builders of
+    `tests/test_annulene_gasscf.c` and of the example solve the chords exactly (the alternating polygon with the radius from
+    $\sin u/\sin(2\pi/n-u)=r_1/r_2$, the hydrogens on the exterior bisector of the CCC angle, the D2d tub from C=C 1.34 and C-C 1.47
+    A with the C=C-C angle of 126 degrees, whose dihedral is 58.1 degrees), and each frame is certified before anything is solved
+    (D2h 8, D4h 16, D6h 24, D8h 32, planar bond-alternated D4h 16 and D2d 8 operations). The builder of `tests/test_observables_aromaticity.c`
+    is unchanged, for pyridine and the idealized D14h ring that the test keeps.
+    The state of each ring is the singlet lowest root of the CAS of its complete pi space, CAS(4,4), CAS(6,6) and CAS(8,8): in
+    the STO-3G basis a carbon has one 2p$_z$ function, so the pi space has as many orbitals as the ring has carbons, and the CAS is the
+    full CI of the pi electrons in it (36, 400 and 4900 determinants), not a truncation of it (the cap of the GASSCF solver on the
+    determinants of a CAS, 4096 until 1.1.1, refused CAS(8,8); it is 8192 from 1.1.1, Section 2). Benzene is treated alike, so that the
+    rings are one family in one basis. The tub of [8]annulene (D2d) has no sigma/pi mirror: its CAS(8,8) is the frontier window of the
+    Fock operator of the determinant, HOMO-3 to LUMO+3, whole degenerate sets (gaps of 0.06 Ha below the window and 0.22 Ha above),
+    which is also the space that the CASSCF(8,8) of PySCF takes.
+    *The seed and the rows.* An explicit GAS partition draws its spaces by the position of the rows of the seed, and the rows of a
+    native determinant are an arbitrary basis of its closed space, in energy order, with the pi orbitals among the sigma orbitals
+    (benzene: $a_{2u}$ lies below $e_{2g}$). The internal `aim_wfn_place_pi_space` (`src/aim_pi_space.c`; 1.1.1 adds no public
+    function, and the entry may become public in 1.2.0) rotates the closed rows of an RHF or ROHF seed, which changes neither the
+    determinant, its density nor its energy, into the rows even under the mirror of the molecular plane, then the odd ones, each
+    block in the basis of the Fock operator of the determinant, $F=h+J(D_\alpha+D_\beta)-\tfrac12(K_\alpha+K_\beta)$, in ascending
+    energy, with the singly occupied rows last, and rebuilds the exchange modes of the seed from the new rows. The parity of a basis
+    function is that of the power of the coordinate normal to the plane in its primitive terms. A nucleus off the plane (above
+    $10^{-8}$ bohr), a closed space that is not invariant under the mirror (an amplitude leak above $10^{-4}$), a singly occupied row
+    that is not odd, or a seed that is not an RHF or ROHF determinant is refused by name. The solver completes the frame with the
+    lowest virtual orbitals of the same Fock operator, and the placement reports how many of the leading ones are odd; a space that
+    needs more is refused by the caller (every state below needs at most the number that the placement finds). The internal
+    `aim_wfn_order_closed_rows` orders the closed rows by the same operator, for the tub. The seed is the lowest determinant of
+    the STO-3G start (`AIM_SCF_TARGET_LOWEST`, 9 to 160 s; the full-group target costs 600 to 770 s and is not needed, the
+    certificate below being the check of the partition), the high-spin ROHF determinant (multiplicity 3) for the two diradicals
+    D4h and D8h, whose density has the whole group of the nuclei, a closed-shell determinant otherwise; a seed that carries a
+    broken-symmetry or saddle flag is refused by name. The solver is the joint GASSCF with an explicit GAS partition, a
+    gradient tolerance of $10^{-7}$ and the spin of the singlet.
+    *Certificates.* Each state is asserted at four levels before its indices are read: (i) the group of the nuclear frame, from the
+    symmetry catalog of the seed, is the intended one; (ii) the solve converged to an orbital gradient of $10^{-7}$ with
+    $\langle S^2\rangle=0$ to $10^{-8}$, constrained to the same group (`sym_group`); (iii) a single lowest-root request runs the
+    joint solver in its MINIMIZE mode, which returns only after the complete projected-Hessian certificate of Section 2 has passed
+    (rank at most 1024, positive minimum eigenvalue), and the rank and smallest eigenvalue of each certificate are in the table;
+    (iv) the density of the state, tested by the symmetry machinery on the state itself, has the whole group of the nuclei.
+    The states, with the CASSCF(n,n) of PySCF in the same basis and geometry (a script outside the repository; singlet, lowest root,
+    orbital gradient $10^{-7}$) beside the energy of AIM:
+
+        state (group)  CAS    dets  E(AIM) / Ha        E(PySCF) / Ha      difference  iter  certificate rank (reduced), min eig
+        [4] D4h        (4,4)    36  -151.8423272689    -151.8423272817    1.3e-8      2     15 (33), +1.570
+        [4] D2h        (4,4)    36  -151.8468249058    -151.8468249189    1.3e-8      3     29 (42), +0.438
+        [6] D6h        (6,6)   400  -227.9967619471    -227.9967619625    1.5e-8      2     40 (194), +0.985
+        [8] D4h planar (8,8)  4900  -303.9074834918    -303.9074835099    1.8e-8      2     289 (1810), +0.3005
+        [8] D2d tub    (8,8)  4900  -303.9208270741    -303.9208270922    1.8e-8      5     329 (1850), +0.0399
+        [8] D8h        (8,8)  4900  running           -303.8986187175    -           -     137 (1789) at the preflight
+
+    The natural occupations of the active space agree with those of PySCF to the digits printed here (the tolerance of the test is
+    $10^{-4}$): D4h 1.873091, 1.000000, 1.000000, 0.126909; D2h 1.894838, 1.763579, 0.232249, 0.109334; D6h 1.941912, 1.862882 (twice),
+    0.137900 (twice), 0.056524; planar [8] D4h 1.921152, 1.886005 (twice), 1.752211, 0.257915, 0.111705 (twice), 0.073301; tub 1.903390,
+    1.880667 (twice), 1.855062, 0.154468, 0.115091 (twice), 0.095563. The effective number of unpaired electrons, $\sum n_i(2-n_i)$, is
+    2.4754, 1.2335 and 1.2471 for the [4] D4h, [4] D2h and [6] states and 2.0281 and 1.8025 for the planar [8] and the tub. The
+    square lies 4.4976 mEh above the rectangle, in AIM and in PySCF alike (the seeds, ROHF triplet $-151.7494964280$ and RHF
+    $-151.7458744371$ Ha, agree with PySCF to $1.5\times10^{-8}$).
+    *The AOM indices of a correlated state.* A state with an exact 2-RDM (`aim_wfn_set_active_2rdm`: the GASSCF and FCI states) carries
+    its pair density as cumulant modes, $\Gamma_c=\sum_m\lambda_mM_m(1)M_m(2)$, each $M_m$ a product of two orbitals. Before 1.1.1
+    `aim_compute_aom_localization` and `aim_compute_aromaticity` refused such a state ("the pair density of a correlated state"); they
+    now accept a state of the pair-density tier `AIM_XC_EXACT_2RDM` whose every mode is expressed in the natural orbitals of the state
+    (the weighted distance of a mode from their span at most $10^{-8}$, and $|\sum_m\lambda_m({\rm tr}X_m)^2+N|\le10^{-6}$, the
+    normalization of the pair density; a state that fails either is refused, with its number in `aim_last_error_detail`), and
+    still refuse a Kohn-Sham model and a low-rank fit with a residual. The indices are the basin integrals of the exchange-correlation
+    cumulant: $\lambda(A)=-\int_A\int_A\Gamma_c$, $\delta(A,B)=-2\int_A\int_B\Gamma_c$ and $V_{xc}(A,B)=\int_A\int_B\Gamma_c/r_{12}$, so that
+    $\lambda(A)+\tfrac12\sum_{B\ne A}\delta(A,B)=N(A)$ holds for the correlated pair density as it does for a determinant (it needs
+    only that $\rho_2$ integrates to $(N-1)\rho$), and the residual of each atom is reported. The cumulant is split as
+    $\Gamma_c=-\tfrac12\gamma(1,2)^2+\Delta$, with $\gamma$ the one-matrix in its natural orbitals: the first term is the determinant formula
+    with the natural occupations, evaluated by the code that evaluates a determinant, and $\Delta$ is the spectral decomposition of the
+    difference in the basis of the pairs of natural orbitals, so that its rank is at most $n_{\rm act}(n_{\rm act}+1)/2$ (10, 21 and 36 for
+    the three CAS) where the cumulant has hundreds of modes; its basin integrals are traces with the AOM, and its $V_{xc}$ is one
+    more mode sum in the pair kernel (the multipole far field of the pair kernel is off for a correlated state). The symmetric reduction
+    of the AOM (`aim_aom_rot_build`) needs only the natural-orbital span of a correlated state. The project writer's automatic AOM
+    stage still skips a correlated state unless `obs.aom_mode` is 1, as before. The path is checked against what two natural
+    occupations and the AOM say by themselves (`c_annulene_gasscf_h2_correlated`): for the CAS(2,2) state $a\,g^2+b\,u^2$ of stretched H$_2$
+    (6-31G**, 3.0 and 5.0 bohr, $a^2=n_g/2$, $b^2=n_u/2$) the pair population between the basins is
+    $2(a^2S^A_{gg}S^B_{gg}+b^2S^A_{uu}S^B_{uu}+2ab\,S^A_{gu}S^B_{gu})$ and $\delta=2(N_AN_B-{}$that$)$ agrees with the delocalization index of
+    the path to $10^{-6}$ (0.445375 and 0.064091, from $n_g=1.767894$, $n_u=0.232106$ at 3.0 bohr), with the sum rule holding to
+    $2\times10^{-5}$, and the pair energy, $-0.0813$ and $-0.0090$ Ha, is that of the monopole estimate $-\delta/2R$ ($-0.0742$ and $-0.0064$)
+    within a factor of two; in the determinant limit (the HF 2-RDM given as an exact 2-RDM of H$_3^+$, $\Delta=0$) $N$, $\lambda$, $\delta$ and
+    $V_{xc}$ equal those of the determinant path exactly. The ring indices of a correlated state: $\delta$, $V_{xc}$ and with them the
+    PDI, $E_{xc}^{(1,2)}$, $E_{xc}^{\rm trans}$ and the bond equalization of $E_{\rm arom}$ are from the exact pair density; $I_{\rm ring}$ and
+    MCI are the natural-orbital form, in which each natural orbital enters each spin channel with the weight $n_i/2$ (the AOM element
+    between two orbitals scaled by the square roots of their weights). It is the determinant formula for the occupations 0 and 2, and for
+    a correlated state it neglects the cumulants of order above the pair, which the multicenter indices need and the solver does not
+    export: an approximation, like every AOM quantity (`AIM_AOM_STATUS`), with no error estimate.
+    *The indices of the [4] and [6] states* (the default quadrature, one worker, RelWithDebInfo: the whole case takes about 18, 27 and 52
+    CPU minutes for the square, the rectangle and benzene, almost all of it in the ring stage; the seeds 9 to 160 s, the solves 3 to 367 s).
+    The sum rule holds to $2\times10^{-9}$, $9\times10^{-9}$ and $10^{-9}$ for the three states.
+
+        quantity                        [6] D6h      [4] D4h      [4] D2h
+        I_ring                          3.3009e-2    3.2172e-2    4.8942e-3
+        I_ring^(1/m)                    0.56638      0.42352      0.26450
+        MCI                             4.6188e-2    3.2034e-2    5.1878e-3
+        PDI (m = 6)                     0.04900      -            -
+        E_xc(1,2) / Ha                  -2.35875     -1.38547     -1.44780
+        E_xc(trans) / Ha                -0.05746     -0.04112     -0.03376
+        bond equalization eta           1            1            0.8155
+        E_arom / Ha                     -0.05746     -0.04112     -0.02753
+        delta of the ring bonds         1.2865       1.1544       1.4476 and 0.9966
+        delta(C0,C2) (meta, 1,3)        0.0450       0.1166       0.0859
+        N(C), lambda(C), sum delta(C)   5.9470, 4.0571, 3.7799   5.9632, 4.2178, 3.4908   5.9625, 4.1650, 3.5949
+
+    The restated assertions (`c_annulene_gasscf_ordering`, from the numbers that the three cases write): benzene has $E_{\rm arom}<-0.01$ Ha,
+    a positive $I_{\rm ring}$ with $I_{\rm ring}^{1/6}>0.3$, PDI above 0.04 and equal bonds ($\eta=1$); the square and the rectangle each have
+    smaller $I_{\rm ring}^{1/m}$, MCI and $|E_{\rm arom}|$ than benzene, and the rectangle (the bond-alternated state, $\eta<0.9$) is below the
+    square in all three; the $|E_{\rm arom}|$ of the rectangle is 0.48 of benzene's, which keeps the criterion 0.7 of the former assertion (made
+    on an RHF determinant that was not a state of the molecule), and that of the square is 0.72, just above it; the four bonds of the
+    square have $\delta=1.1544$, between benzene's 1.2865 and the single bond of the rectangle, 0.9966 (its double bond: 1.4476); the energy
+    of the square above the rectangle is the PySCF 4.4976 mEh to $2\times10^{-6}$ Ha. Pyridine, a closed shell with a nondegenerate frontier, stays the RHF determinant of the compact basis in
+    `c_observables_aromaticity`: its lowest state converges (gradient $1.5\times10^{-8}$, E $=-235.5557299312$ Ha, 125 basis functions) and
+    carries no broken-symmetry or saddle flag, which the test now asserts, but the library cannot classify its stability (the negative-mode
+    search of the native SCF stops at 120 basis functions and 400 rotations, and this state has 125 and 2184: status "unclassified", not
+    "stable"), so it is not certified a minimum; PySCF at its geometry (STO-3G and 6-31G) finds it stable in the internal and in the
+    real-to-complex analyses. The idealized D14h ring of that test is a check of the ring-size code path (`obs.max_ring_size`), not
+    chemistry; both are otherwise unchanged.
+    *[8]annulene.* The three states are the complete pi space, CAS(8,8): the regular octagon (D8h, a diradical: two natural orbitals at
+    1.0014 in the CASSCF of PySCF), the planar bond-alternated D4h ring and the D2d tub, which the CASSCF(8,8) of PySCF puts in the order
+    tub $<$ D4h ($+13.3$ mEh) $<$ D8h ($+22.2$ mEh, $-303.9208270922$, $-303.9074835099$ and $-303.8986187175$ Ha). The placement of the pi
+    space of the D8h octagon (24 sigma rows, 3 closed and 2 open pi rows, three odd leading virtuals; the mirror leak is $4.5\times10^{-8}$)
+    and of the planar D4h ring (24 sigma rows, 4 closed pi rows, four odd leading virtuals) works, and the tub takes the window of rows 24
+    to 31 of the Fock operator by energy. The joint solver ran them with the cap of 8192 determinants (the cap of 4096 refused them, status
+    $-3$, `GAS determinant enumeration`); their reduced coordinates are 1789, 1810 and 1850, their projected tangents
+    have rank 137 (D8h, at the preflight), 289 and 329, and the scratch estimate of the certificate, 15.9 and 16.1 MB of the 64 MiB, is the
+    one at the floor rank of 512. A solve is 2 to 5 Newton iterations, about 8700 s on one core (the planar D4h and the tub), almost all of it
+    the exact-diagonal preconditioner, one Hessian-vector product (0.9 s) per reduced coordinate at each rebuild. The D8h solve and the
+    ring stages of the three [8] states were still running when this item was written; their numbers (the D8h row of the table, and the
+    aromaticity indices of the three [8] states) are recorded with their assertions in `c_annulene_gasscf_ordering` in the follow-up of
+    this item.
+    *Not done, and limits.* The basis is STO-3G for every state (the full-CI statement of the CAS needs one pi function per carbon; a
+    larger basis would need the active space chosen, not found by symmetry). The ring indices of a correlated state are the
+    natural-orbital form above, and the AOM of a correlated state is evaluated by the one-quadrature path at the default tolerance (the
+    stage grows with the pair kernel). A GASSCF state that is written to `AIM-WFX-3.0` and read back has the pair-density tier
+    "unavailable", and the AOM refuses it by name, so these states are built in memory; no public function and no file format is added.
+    The tub has no sigma/pi separation: its window is a choice recorded here, and the symmetry certificate of its solve checks the result,
+    not the choice (the smallest eigenvalue of its certificate, 0.0399, is the softest of the states). `c_observables_aromaticity` (pyridine
+    and the idealized D14h ring: about 30 CPU minutes for the SCF of pyridine alone) and `c_example_annulene_aromaticity` were not run
+    to the end for this item: the first row of the example (the [4] D4h state) reproduces the numbers of the test to the digits printed.

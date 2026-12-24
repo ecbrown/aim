@@ -978,6 +978,10 @@ typedef struct aim_vxc_pair_job {
     const double   *u_b_re;
     const double   *u_b_im;
     double         *vxc_pair_vals; /* symmetric 2-way V_xc(A,B) + V_xc(B,A) */
+    int32_t         spin_equal;    /* the beta factors are the alpha ones (equal occupations, real orbitals): one dot product serves both */
+    int32_t         n_dm;          /* modes of the correlation of a correlated state (0: a determinant) */
+    const double   *dm_val;        /* [n_pts * n_dm] M'_j(r) at the pair points */
+    const double   *dm_lam;        /* [n_dm] */
 } aim_vxc_pair_job;
 
 static void aim_vxc_pair_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
@@ -1024,21 +1028,33 @@ static void aim_vxc_pair_worker(aim_int begin, aim_int end, int32_t tid, void *a
                 const double *vbi = jb->has_im ? (jb->u_b_im + (size_t)kb * (size_t)no) : NULL;
 
                 double ga_r = 0.0, ga_i = 0.0, gb_r = 0.0, gb_i = 0.0;
-                for (int32_t m = 0; m < no; ++m) {
-                    ga_r += uar[m] * var[m];
-                    gb_r += ubr[m] * vbr[m];
-                    if (uai && vai) {
-                        ga_r += uai[m] * vai[m];
-                        ga_i += uar[m] * vai[m] - uai[m] * var[m];
-                    }
-                    if (ubi && vbi) {
-                        gb_r += ubi[m] * vbi[m];
-                        gb_i += ubr[m] * vbi[m] - ubi[m] * vbr[m];
+                if (jb->spin_equal) {
+                    /* the alpha and beta factors are the same numbers: the second sum is the first one, bit for bit */
+                    for (int32_t m = 0; m < no; ++m) ga_r += uar[m] * var[m];
+                    gb_r = ga_r;
+                } else {
+                    for (int32_t m = 0; m < no; ++m) {
+                        ga_r += uar[m] * var[m];
+                        gb_r += ubr[m] * vbr[m];
+                        if (uai && vai) {
+                            ga_r += uai[m] * vai[m];
+                            ga_i += uar[m] * vai[m] - uai[m] * var[m];
+                        }
+                        if (ubi && vbi) {
+                            gb_r += ubi[m] * vbi[m];
+                            gb_i += ubr[m] * vbi[m] - ubi[m] * vbr[m];
+                        }
                     }
                 }
                 double ga2 = ga_r * ga_r + ga_i * ga_i;
                 double gb2 = gb_r * gb_r + gb_i * gb_i;
-                sum_x -= (wa * wb) * 0.5 * (ga2 + gb2) / r12;
+                double gd = 0.0;   /* the correlation of the pair density: sum_j l_j M'_j(1) M'_j(2) */
+                if (jb->n_dm > 0) {
+                    const double *da = jb->dm_val + (size_t)ka * (size_t)jb->n_dm;
+                    const double *db = jb->dm_val + (size_t)kb * (size_t)jb->n_dm;
+                    for (int32_t j = 0; j < jb->n_dm; ++j) gd += jb->dm_lam[j] * da[j] * db[j];
+                }
+                sum_x += (wa * wb) * 0.5 * (gd - (ga2 + gb2)) / r12;
             }
         }
         /* Two-way interatomic XC energy V_xc(A, B) = - (1/2) * 2 sum_sigma int int |gamma|^2 / r12 */
@@ -1289,8 +1305,19 @@ static int32_t aim_aom_rot_build(const aim_wfn *wfn, const aim_sym_group *grp, c
     free(rot->slot); free(rot->U);
     rot->slot = NULL; rot->U = NULL;
     if (wfn->mo_C_im || n_act <= 0) return AIM_ERR_UNSUPPORTED;
+    /* The AOM of an image basin needs only the representation of the operation on the span of the active orbitals (S_gA = U S_A U^T:
+     * the span closed under g and the basins an orbit), and the group is the one that aim_sym_get_wfn certified for the state. The
+     * orbital representation refuses a correlated state because it also certifies the pair density of a determinant, which is not
+     * what is used here: the representation is built on the orbitals of a view of the state without its cumulant modes. */
+    aim_wfn orbitals_view = *wfn;
+    const aim_wfn *orb_wfn = wfn;
+    if (!wfn->xc_is_det_exchange && wfn->n_xc_modes > 0 && wfn->xc_tier == AIM_XC_EXACT_2RDM && !wfn->pair_unavailable) {
+        orbitals_view.n_xc_modes = 0;
+        orbitals_view.has_spin_1rdm = 0;
+        orb_wfn = &orbitals_view;
+    }
     aim_sym_orbital *o = NULL;
-    if (aim_sym_orbital_create(wfn, &o, NULL, 0) != AIM_OK) return AIM_ERR_UNSUPPORTED;
+    if (aim_sym_orbital_create(orb_wfn, &o, NULL, 0) != AIM_OK) return AIM_ERR_UNSUPPORTED;
     const double tol = grp->state_tol > 0.0 ? grp->state_tol : 1e-8;
     const int32_t n_no = aim_sym_orbital_count(o);
     const size_t nn_full = (size_t)n_no * (size_t)n_no, nn = (size_t)n_act * (size_t)n_act;
@@ -1443,6 +1470,201 @@ const char *aim_aom_status(void)
     return AIM_AOM_STATUS;
 }
 
+/* ---------------------------------------------------------------------------------------------------------------
+ * The pair density of a correlated state in the natural orbitals
+ *
+ * An exact 2-RDM reaches the wavefunction as the cumulant modes of aim_wfn_set_active_2rdm: the pair density of the state is
+ *     rho_2(1,2) = rho(1) rho(2) + sum_m lambda_m M_m(1) M_m(2),   M_m(r) = sum_{mu nu} (M_m)_{mu nu} chi_mu(r) chi_nu(r),
+ * and the localization and delocalization indices are the integrals of the cumulant over the basins,
+ *     lambda(A) = - int_A int_A Gamma_c,     delta(A,B) = - 2 int_A int_B Gamma_c   (A != B),
+ * so that lambda(A) + (1/2) sum_{B != A} delta(A,B) = N(A) exactly when the pair density integrates to (N - 1) rho (every
+ * N-representable state), and V_xc(A,B) = int_A int_B Gamma_c / r_12. The modes are products of two orbitals of the reference
+ * frame, which for the states of the solver is the span of the natural orbitals, so every mode is a matrix X_m in the natural
+ * orbitals, M_m = sum_{pq} (X_m)_{pq} psi_p psi_q, and the basin integral of a mode is the trace of X_m with the AOM.
+ *
+ * The cumulant is split as Gamma_c = -(1/2) gamma(1,2)^2 + Delta, where the first term is the exchange of the one-matrix
+ * gamma(1,2) = sum_p n_p psi_p(1) psi_p(2) (the determinant formula with the natural occupations, which the code below it
+ * evaluates exactly as it does for a determinant) and Delta is what the correlation adds. For a CAS state Delta lives in the
+ * pairs of the active natural orbitals alone, so its rank is at most n_act (n_act + 1) / 2 whatever the number of inactive
+ * orbitals: the correction costs a few modes where the cumulant has hundreds. In the basis of the pairs of natural orbitals
+ * (p <= q, phi_pq = psi_p psi_q) the cumulant is a matrix G, the exchange term is diagonal in it, and Delta is the
+ * spectral decomposition of G - G_x: lambda'_j and the pair coefficients v_j.
+ * ------------------------------------------------------------------------------------------------------------ */
+
+typedef struct aim_corr_modes {
+    int32_t  n_mode;        /* modes of Delta */
+    int32_t  n_pair;        /* pairs (p <= q) of natural orbitals in their support */
+    int32_t *pair_p;        /* [n_pair] */
+    int32_t *pair_q;
+    double  *lam;           /* [n_mode] */
+    double  *vec;           /* [n_mode * n_pair]: coefficients of psi_p psi_q in M'_j */
+    double   trace_defect;  /* | sum_m lambda_m (tr X_m)^2 + N |: the cumulant integrates to -N */
+    double   rep_defect;    /* the largest weighted distance of a mode from the span of the natural orbitals */
+} aim_corr_modes;
+
+static void aim_corr_modes_free(aim_corr_modes *cm)
+{
+    if (!cm) return;
+    free(cm->pair_p); free(cm->pair_q); free(cm->lam); free(cm->vec);
+    memset(cm, 0, sizeof(*cm));
+}
+
+#define AIM_CORR_MAX_ORBITALS 90      /* pairs: 4095, the matrix G of the correlation: 134 MB */
+#define AIM_CORR_REP_TOL      1e-8    /* weighted distance of a mode from the span of the natural orbitals */
+#define AIM_CORR_TRACE_TOL    1e-6    /* | tr Gamma_c + N | */
+#define AIM_CORR_MODE_REL     1e-10   /* modes of Delta below this fraction of the largest are dropped */
+#define AIM_CORR_PAIR_TOL     1e-9    /* pair coefficients of the kept modes below this are dropped */
+
+static int32_t aim_corr_modes_build(const aim_wfn *wfn, int32_t n_orb, const int32_t *orb_idx, aim_corr_modes *cm)
+{
+    memset(cm, 0, sizeof(*cm));
+    if (!wfn || n_orb < 1 || !orb_idx || !wfn->xc_lambdas || !wfn->xc_ao_mats || wfn->n_xc_modes < 1) return AIM_ERR_ARG;
+    if (n_orb > AIM_CORR_MAX_ORBITALS) {
+        aim_error_detail_set("the correlated AOM path holds the cumulant in the pairs of the natural orbitals: %d orbitals exceed its "
+                             "limit of %d", (int)n_orb, AIM_CORR_MAX_ORBITALS);
+        return AIM_ERR_UNSUPPORTED;
+    }
+    const int32_t nao = wfn->nao;
+    const size_t n = (size_t)n_orb, nn_ao = (size_t)nao * (size_t)nao;
+    const size_t P = n * (n + 1) / 2u;
+    double *S = (double *)calloc(nn_ao, sizeof(double));
+    double *Cu = (double *)malloc(n * (size_t)nao * sizeof(double));
+    double *CS = (double *)malloc(n * (size_t)nao * sizeof(double));
+    double *t1 = (double *)malloc(n * (size_t)nao * sizeof(double));
+    double *X = (double *)malloc(n * n * sizeof(double));
+    double *Mrec = (double *)malloc(nn_ao * sizeof(double));
+    double *y = (double *)malloc(P * sizeof(double));
+    double *G = (double *)calloc(P * P, sizeof(double));
+    int32_t *pp = (int32_t *)malloc(P * sizeof(int32_t));
+    int32_t *pq = (int32_t *)malloc(P * sizeof(int32_t));
+    double *ev = (double *)malloc(P * sizeof(double));
+    double *Vg = (double *)malloc(P * P * sizeof(double));
+    int32_t rc = (S && Cu && CS && t1 && X && Mrec && y && G && pp && pq && ev && Vg) ? AIM_OK : AIM_ERR_NOMEM;
+    if (rc == AIM_OK) rc = aim_md_int1e(wfn, S, NULL, NULL);
+    if (rc == AIM_OK) {
+        for (size_t p = 0; p < n; ++p) memcpy(Cu + p * (size_t)nao, wfn->no_C + (size_t)orb_idx[p] * (size_t)nao, (size_t)nao * sizeof(double));
+        rc = aim_dgemm(0, 0, n_orb, nao, nao, 1.0, Cu, S, 0.0, CS);
+    }
+    size_t pair_of[AIM_CORR_MAX_ORBITALS][AIM_CORR_MAX_ORBITALS];
+    if (rc == AIM_OK) {
+        size_t k = 0;
+        for (size_t p = 0; p < n; ++p)
+            for (size_t q = p; q < n; ++q) {
+                pair_of[p][q] = k;
+                pp[k] = (int32_t)p;
+                pq[k] = (int32_t)q;
+                ++k;
+            }
+    }
+    double trace_sum = 0.0, rep_worst = 0.0;
+    for (int32_t m = 0; m < wfn->n_xc_modes && rc == AIM_OK; ++m) {
+        const double lam = wfn->xc_lambdas[m];
+        if (!isfinite(lam)) { rc = AIM_ERR_PRECISION; break; }
+        if (fabs(lam) < 1e-14) continue;
+        const double *M = wfn->xc_ao_mats + (size_t)m * nn_ao;
+        rc = aim_dgemm(0, 0, n_orb, nao, nao, 1.0, CS, M, 0.0, t1);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_orb, n_orb, nao, 1.0, t1, CS, 0.0, X);
+        if (rc != AIM_OK) break;
+        for (size_t p = 0; p < n; ++p)
+            for (size_t q = p + 1; q < n; ++q) {
+                const double a = 0.5 * (X[p * n + q] + X[q * n + p]);
+                X[p * n + q] = a;
+                X[q * n + p] = a;
+            }
+        /* the mode that the natural orbitals can express: C^T X C against the mode */
+        rc = aim_dgemm(0, 0, n_orb, nao, n_orb, 1.0, X, Cu, 0.0, t1);
+        if (rc == AIM_OK) rc = aim_dgemm(1, 0, nao, nao, n_orb, 1.0, Cu, t1, 0.0, Mrec);
+        if (rc != AIM_OK) break;
+        double dnorm = 0.0, mnorm = 0.0;
+        for (size_t u = 0; u < nn_ao; ++u) {
+            const double d = M[u] - Mrec[u];
+            dnorm += d * d;
+            mnorm += M[u] * M[u];
+        }
+        rep_worst = fmax(rep_worst, fabs(lam) * fmax(1.0, sqrt(mnorm)) * sqrt(dnorm));
+        double tr = 0.0;
+        for (size_t p = 0; p < n; ++p) tr += X[p * n + p];
+        trace_sum += lam * tr * tr;
+        for (size_t p = 0; p < n; ++p)
+            for (size_t q = p; q < n; ++q) y[pair_of[p][q]] = (p == q) ? X[p * n + p] : 2.0 * X[p * n + q];
+        for (size_t a = 0; a < P; ++a) {
+            const double la = lam * y[a];
+            if (la == 0.0) continue;
+            double *row = G + a * P;
+            for (size_t b = 0; b < P; ++b) row[b] += la * y[b];
+        }
+    }
+    cm->rep_defect = rep_worst;
+    cm->trace_defect = fabs(trace_sum + wfn->nelec);
+    if (rc == AIM_OK && !(rep_worst <= AIM_CORR_REP_TOL)) {
+        aim_error_detail_set("the cumulant modes of this state are not expressed in its natural orbitals (weighted distance %.3e, limit "
+                             "%.0e): the 2-RDM was built in another orbital frame", rep_worst, AIM_CORR_REP_TOL);
+        rc = AIM_ERR_UNSUPPORTED;
+    }
+    if (rc == AIM_OK && !(cm->trace_defect <= AIM_CORR_TRACE_TOL)) {
+        aim_error_detail_set("the pair density of this state does not integrate to the electron number: |tr Gamma_c + N| = %.3e (limit %.0e)",
+                             cm->trace_defect, AIM_CORR_TRACE_TOL);
+        rc = AIM_ERR_PRECISION;
+    }
+    if (rc == AIM_OK) {
+        /* subtract the exchange of the one-matrix: diagonal in the pair basis, -n_p^2/2 on (p,p) and -n_p n_q on (p,q) */
+        for (size_t p = 0; p < n; ++p)
+            for (size_t q = p; q < n; ++q) {
+                const double np = wfn->no_occ[orb_idx[p]], nq = wfn->no_occ[orb_idx[q]];
+                const size_t a = pair_of[p][q];
+                G[a * P + a] -= (p == q) ? (-0.5 * np * np) : (-np * nq);
+            }
+        for (size_t a = 0; a < P; ++a)
+            for (size_t b = a + 1; b < P; ++b) {
+                const double s = 0.5 * (G[a * P + b] + G[b * P + a]);
+                G[a * P + b] = s;
+                G[b * P + a] = s;
+            }
+        rc = aim_dsyev((int32_t)P, G, ev, Vg);
+    }
+    if (rc == AIM_OK) {
+        double emax = 0.0;
+        for (size_t j = 0; j < P; ++j) emax = fmax(emax, fabs(ev[j]));
+        const double thr = fmax(1e-14, AIM_CORR_MODE_REL * emax);
+        int32_t n_keep = 0;
+        for (size_t j = 0; j < P; ++j) if (fabs(ev[j]) > thr) ++n_keep;
+        int32_t *keep = (int32_t *)malloc((size_t)(n_keep > 0 ? n_keep : 1) * sizeof(int32_t));
+        unsigned char *in_support = (unsigned char *)calloc(P, 1u);
+        if (!keep || !in_support) rc = AIM_ERR_NOMEM;
+        if (rc == AIM_OK) {
+            int32_t k = 0;
+            for (size_t j = 0; j < P; ++j) if (fabs(ev[j]) > thr) keep[k++] = (int32_t)j;
+            for (size_t a = 0; a < P; ++a)
+                for (int32_t k2 = 0; k2 < n_keep; ++k2)
+                    if (fabs(Vg[a * P + (size_t)keep[k2]]) > AIM_CORR_PAIR_TOL) { in_support[a] = 1; break; }
+            int32_t n_pair = 0;
+            for (size_t a = 0; a < P; ++a) n_pair += in_support[a] ? 1 : 0;
+            cm->n_mode = n_keep;
+            cm->n_pair = n_pair;
+            cm->pair_p = (int32_t *)malloc((size_t)(n_pair > 0 ? n_pair : 1) * sizeof(int32_t));
+            cm->pair_q = (int32_t *)malloc((size_t)(n_pair > 0 ? n_pair : 1) * sizeof(int32_t));
+            cm->lam = (double *)malloc((size_t)(n_keep > 0 ? n_keep : 1) * sizeof(double));
+            cm->vec = (double *)malloc((size_t)(n_keep > 0 ? n_keep : 1) * (size_t)(n_pair > 0 ? n_pair : 1) * sizeof(double));
+            if (!cm->pair_p || !cm->pair_q || !cm->lam || !cm->vec) rc = AIM_ERR_NOMEM;
+        }
+        if (rc == AIM_OK) {
+            int32_t s = 0;
+            for (size_t a = 0; a < P; ++a) {
+                if (!in_support[a]) continue;
+                cm->pair_p[s] = pp[a];
+                cm->pair_q[s] = pq[a];
+                for (int32_t k = 0; k < cm->n_mode; ++k) cm->vec[(size_t)k * (size_t)cm->n_pair + (size_t)s] = Vg[a * P + (size_t)keep[k]];
+                ++s;
+            }
+            for (int32_t k = 0; k < cm->n_mode; ++k) cm->lam[k] = ev[keep[k]];
+        }
+        free(keep); free(in_support);
+    }
+    free(S); free(Cu); free(CS); free(t1); free(X); free(Mrec); free(y); free(G); free(pp); free(pq); free(ev); free(Vg);
+    if (rc != AIM_OK) aim_corr_modes_free(cm);
+    return rc;
+}
+
 static int32_t aim_aom_integrate(
     aim_ctx *ctx,
     const aim_wfn *wfn,
@@ -1457,14 +1679,34 @@ static int32_t aim_aom_integrate(
         return AIM_ERR_ARG;
     }
     if (n_atoms != wfn->n_atoms) return AIM_ERR_ARG;
-    /* the localization and delocalization indices come from the exchange of the determinant; a Kohn-Sham model carries
-     * that exchange scaled by the exact-exchange coefficient, which no index of the determinant is */
+    /* the localization and delocalization indices come from the exchange of the determinant, or from the exact pair density
+     * of a correlated state (an exact 2-RDM: the cumulant modes of aim_wfn_set_active_2rdm, exactly representable in the
+     * natural orbitals); a Kohn-Sham model carries that exchange scaled by the exact-exchange coefficient, which no index of
+     * the determinant is, and low-rank modes with a residual are not an exact pair density */
+    const int correlated = !wfn->xc_is_det_exchange && wfn->nelec > 1.0 + 1e-6 && wfn->xc_tier == AIM_XC_EXACT_2RDM &&
+                           !wfn->pair_unavailable && wfn->n_xc_modes > 0 && wfn->xc_lambdas && wfn->xc_ao_mats;
+    aim_corr_modes cm;
+    memset(&cm, 0, sizeof(cm));
     if (wfn->n_edf || wfn->pair_unavailable || wfn->xc_tier == AIM_XC_KS_DFT ||
-        (wfn->nelec > 1.0 + 1e-6 && !wfn->xc_is_det_exchange))
+        (wfn->nelec > 1.0 + 1e-6 && !wfn->xc_is_det_exchange && !correlated)) {
+        aim_error_detail_set("AOM localization and delocalization need the exchange of a determinant or the exact pair density "
+                             "of a correlated state (an exact 2-RDM); this state carries neither (pair-density tier %d)",
+                             (int)wfn->xc_tier);
         return AIM_ERR_UNSUPPORTED;
+    }
     for (int32_t i = 0; i < wfn->n_no; ++i)
         if (!(wfn->no_occ[i] >= 0.0 && wfn->no_occ[i] <= 2.0 + AIM_OCC_TOL))
             return AIM_ERR_UNSUPPORTED;
+    if (correlated) {
+        /* the pair density of a correlated state is read before any grid is built: a state whose modes the natural orbitals do not express
+         * is refused by name at once. Every natural orbital is kept (the list below is the identity). */
+        int32_t *all = (int32_t *)malloc((size_t)wfn->n_no * sizeof(int32_t));
+        if (!all) return AIM_ERR_NOMEM;
+        for (int32_t i = 0; i < wfn->n_no; ++i) all[i] = i;
+        const int32_t crc = aim_corr_modes_build(wfn, wfn->n_no, all, &cm);
+        free(all);
+        if (crc != AIM_OK) return crc;
+    }
 
     int64_t t_stage = aim_sym_now_ns();
     const int32_t nno = wfn->n_no;
@@ -1556,10 +1798,15 @@ static int32_t aim_aom_integrate(
     int32_t n_occ_act = 0;
     for (int32_t i = 0; i < nno; ++i) {
         double oc = wfn->no_occ[i];
-        if (oc <= 1e-12 && !aom_re_out) continue;
+        /* a correlated state keeps every natural orbital: the cumulant modes are projected on all of them */
+        if (oc <= 1e-12 && !aom_re_out && !correlated) continue;
         occ_idx[n_occ_act] = i;
         uint8_t sp = oc > 1e-12 && wfn->no_spin ? wfn->no_spin[i] : AIM_SPIN_ANY;
-        if (sp == AIM_SPIN_ALPHA) {
+        if (correlated) {
+            /* the spin-summed one-matrix exchange -(1/2) gamma(1,2)^2 of the natural orbitals, in either spin channel at half the
+             * occupation; the correlation of the pair density is the cumulant correction below */
+            occ_a[n_occ_act] = 0.5 * oc; occ_b[n_occ_act] = 0.5 * oc;
+        } else if (sp == AIM_SPIN_ALPHA) {
             occ_a[n_occ_act] = oc; occ_b[n_occ_act] = 0.0;
         } else if (sp == AIM_SPIN_BETA) {
             occ_a[n_occ_act] = 0.0; occ_b[n_occ_act] = oc;
@@ -1826,7 +2073,10 @@ static int32_t aim_aom_integrate(
     }
 
     double *del = (double *)calloc((size_t)n_atoms * (size_t)n_atoms, sizeof(double));
-    if (!del) {
+    double *lam_corr = correlated ? (double *)calloc((size_t)n_atoms, sizeof(double)) : NULL;
+    double *del_corr = correlated ? (double *)calloc((size_t)n_atoms * (size_t)n_atoms, sizeof(double)) : NULL;
+    if (!del || (correlated && (!lam_corr || !del_corr))) {
+        free(del); free(lam_corr); free(del_corr);
         aim_aom_rot_free(&rot);
         aim_sym_orbits_free(&sym_orb);
         aim_sym_group_free(&sym_grp);
@@ -1835,6 +2085,48 @@ static int32_t aim_aom_integrate(
         free(pts_xyz); free(pts_w); free(pts_owner); free(pts_psi_re); free(pts_psi_im);
         aim_aom_points_free(&pp); free(pp_ctr);
         return AIM_ERR_NOMEM;
+    }
+    if (correlated) {
+        /* the correlation of the pair density on top of the one-matrix exchange that the loops below evaluate: the basin integrals of
+         * its modes are mu_j(A) = sum_pq v_j(pq) S^A_pq, lambda(A) -= sum_j l_j mu_j(A)^2, delta(A,B) -= 2 sum_j l_j mu_j(A) mu_j(B);
+         * the modes were built above on all natural orbitals, which are the active list (n_occ_act = n_no) */
+        if (n_occ_act != wfn->n_no) rc = AIM_ERR_PRECISION;
+        if (rc == AIM_OK && cm.n_mode > 0) {
+            double *mu = (double *)calloc((size_t)n_atoms * (size_t)cm.n_mode, sizeof(double));
+            if (!mu) rc = AIM_ERR_NOMEM;
+            for (int32_t a = 0; rc == AIM_OK && a < n_atoms; ++a) {
+                const double *Sa = S_re + (size_t)a * (size_t)n_occ_act * (size_t)n_occ_act;
+                for (int32_t j = 0; j < cm.n_mode; ++j) {
+                    double v = 0.0;
+                    for (int32_t s = 0; s < cm.n_pair; ++s)
+                        v += cm.vec[(size_t)j * (size_t)cm.n_pair + (size_t)s] *
+                             Sa[(size_t)cm.pair_p[s] * (size_t)n_occ_act + (size_t)cm.pair_q[s]];
+                    mu[(size_t)a * (size_t)cm.n_mode + (size_t)j] = v;
+                }
+            }
+            for (int32_t a = 0; rc == AIM_OK && a < n_atoms; ++a) {
+                for (int32_t b = 0; b < n_atoms; ++b) {
+                    double v = 0.0;
+                    for (int32_t j = 0; j < cm.n_mode; ++j)
+                        v += cm.lam[j] * mu[(size_t)a * (size_t)cm.n_mode + (size_t)j] * mu[(size_t)b * (size_t)cm.n_mode + (size_t)j];
+                    if (a == b) lam_corr[a] = -v;
+                    else del_corr[(size_t)a * (size_t)n_atoms + (size_t)b] = -2.0 * v;
+                }
+            }
+            free(mu);
+        }
+        if (rc != AIM_OK) {
+            free(del); free(lam_corr); free(del_corr);
+            aim_corr_modes_free(&cm);
+            aim_aom_rot_free(&rot);
+            aim_sym_orbits_free(&sym_orb);
+            aim_sym_group_free(&sym_grp);
+            free(S_re); free(S_im); free(Q_acc); free(N_acc);
+            free(occ_idx); free(occ_a); free(occ_b);
+            free(pts_xyz); free(pts_w); free(pts_owner); free(pts_psi_re); free(pts_psi_im);
+            aim_aom_points_free(&pp); free(pp_ctr);
+            return rc;
+        }
     }
 
     /* An at-most-one-electron state has zero pair density even for a mixed
@@ -1854,6 +2146,7 @@ static int32_t aim_aom_integrate(
                 lam += wxc * (sr * sr + si * si);
             }
         }
+        if (correlated) lam += lam_corr[a];
         aom_out[a].atom_index = a;
         aom_out[a].N = N_acc[a];
         aom_out[a].lambda_loc = lam;
@@ -1874,6 +2167,7 @@ static int32_t aim_aom_integrate(
                     dab += 2.0 * wxc * (ar * br - ai * bi);
                 }
             }
+            if (correlated) dab += del_corr[(size_t)a * (size_t)n_atoms + (size_t)b];
             del[(size_t)a * (size_t)n_atoms + (size_t)b] = dab;
             dtot += dab;
         }
@@ -1916,8 +2210,28 @@ static int32_t aim_aom_integrate(
         int32_t npairs = (n_atoms * (n_atoms - 1)) / 2;
         int32_t *pair_ab = (int32_t *)malloc(2u * (size_t)npairs * sizeof(int32_t));
         double *pair_vals = (double *)calloc((size_t)npairs, sizeof(double));
+        /* the modes of the correlation of a correlated state at the pair points: M'_j(r) = sum_pq v_j(pq) psi_p(r) psi_q(r) */
+        const int32_t n_dm = (correlated && cm.n_mode > 0) ? cm.n_mode : 0;
+        double *dm_val = NULL;
+        if (n_dm > 0 && (uint64_t)np_tot <= (uint64_t)SIZE_MAX / sizeof(double) / (uint64_t)n_dm)
+            dm_val = (double *)malloc((size_t)np_tot * (size_t)n_dm * sizeof(double));
         if (atom_start && atom_count && sorted_pts && sig && u_a_re && u_b_re &&
-            (!pair_complex || (u_a_im && u_b_im)) && pair_ab && pair_vals) {
+            (!pair_complex || (u_a_im && u_b_im)) && pair_ab && pair_vals && (n_dm == 0 || dm_val)) {
+            if (n_dm > 0) {
+                double *prod = (double *)malloc((size_t)cm.n_pair * sizeof(double));
+                if (!prod) rc = AIM_ERR_NOMEM;
+                for (aim_int k = 0; prod && k < np_tot; ++k) {
+                    const double *psi = pp.psi_re + (size_t)k * (size_t)n_occ_act;
+                    for (int32_t t = 0; t < cm.n_pair; ++t) prod[t] = psi[cm.pair_p[t]] * psi[cm.pair_q[t]];
+                    for (int32_t j = 0; j < n_dm; ++j) {
+                        const double *v = cm.vec + (size_t)j * (size_t)cm.n_pair;
+                        double acc = 0.0;
+                        for (int32_t t = 0; t < cm.n_pair; ++t) acc += v[t] * prod[t];
+                        dm_val[(size_t)k * (size_t)n_dm + (size_t)j] = acc;
+                    }
+                }
+                free(prod);
+            }
             /* orbital factors and weighted density w*rho per point */
             for (aim_int k = 0; k < np_tot; ++k) {
                 double rho = 0.0;
@@ -2011,7 +2325,7 @@ static int32_t aim_aom_integrate(
                 const size_t n_mn = (size_t)pair_rank * (size_t)(pair_rank + 1) / 2u;
                 double *mom = NULL;
                 int any_far_candidate = 0;
-                if (is_far && radius && far_tol > 0.0 && !pair_complex && pp_ctr) {
+                if (is_far && radius && far_tol > 0.0 && !pair_complex && pp_ctr && n_dm == 0) {
                     for (int32_t a = 0; a < n_atoms; ++a) {
                         double rmax = 0.0;
                         for (aim_int q = atom_start[a]; q < atom_start[a] + atom_count[a]; ++q) {
@@ -2085,10 +2399,14 @@ static int32_t aim_aom_integrate(
                         near_slot[n_near] = q;
                         ++n_near;
                     }
+                    /* equal alpha and beta occupations of real orbitals: the closed shells, and every natural-orbital state */
+                    int spin_equal = !pair_complex && !one_electron;
+                    for (int32_t m = 0; spin_equal && m < n_occ_act; ++m) if (occ_a[m] != occ_b[m]) spin_equal = 0;
                     aim_vxc_pair_job pj = {
                         n_near, near_ab, atom_start, atom_count, sorted_pts,
                         pair_rank, pair_complex,
-                        pp.xyz, pp.w, u_a_re, u_a_im, u_b_re, u_b_im, near_vals
+                        pp.xyz, pp.w, u_a_re, u_a_im, u_b_re, u_b_im, near_vals,
+                        spin_equal, n_dm, dm_val, correlated ? cm.lam : NULL
                     };
                     if (n_near > 0) aim_parallel_for(ctx, n_near, aim_vxc_pair_worker, &pj);
                     for (int32_t i = 0; i < n_near; ++i) pair_vals[near_slot[i]] = near_vals[i];
@@ -2140,13 +2458,14 @@ static int32_t aim_aom_integrate(
         } else rc = AIM_ERR_NOMEM;
         free(atom_start); free(atom_count); free(sorted_pts); free(sig);
         free(u_a_re); free(u_b_re); free(u_a_im); free(u_b_im);
-        free(pair_ab); free(pair_vals);
+        free(pair_ab); free(pair_vals); free(dm_val);
     }
 
     aim_aom_rot_free(&rot);
     aim_sym_orbits_free(&sym_orb);
     aim_sym_group_free(&sym_grp);
-    free(del);
+    free(del); free(lam_corr); free(del_corr);
+    aim_corr_modes_free(&cm);
     free(S_re); free(S_im); free(Q_acc); free(N_acc);
     free(occ_idx); free(occ_a); free(occ_b);
     free(pts_xyz); free(pts_w); free(pts_owner); free(pts_psi_re); free(pts_psi_im);
@@ -2256,11 +2575,12 @@ void aim_ring_aromaticity_free(int32_t n_rings, aim_ring_aromaticity *rings)
  * store the sum over all orders of that subset. Reversed orders have the
  * same trace, giving the remaining factor of one half in MCI. */
 static int32_t aim_obs_ring_indices(const aim_wfn *wfn, const int32_t *members,
-                                    int m, const double *aom, double *iring, double *mci)
+                                    int m, const double *aom, int correlated, double *iring, double *mci)
 {
     int32_t nmo = wfn->n_no;
     int32_t *ids = malloc((size_t)nmo * sizeof(*ids));
-    if (!ids) return AIM_ERR_NOMEM;
+    double *wts = malloc((size_t)nmo * sizeof(*wts));
+    if (!ids || !wts) { free(ids); free(wts); return AIM_ERR_NOMEM; }
     const int do_mci = (m <= 20);
     *iring = 0.0;
     *mci = do_mci ? 0.0 : NAN;
@@ -2271,9 +2591,17 @@ static int32_t aim_obs_ring_indices(const aim_wfn *wfn, const int32_t *members,
         for (int32_t i = 0; i < nmo; ++i) {
             double occ = wfn->no_occ[i];
             if (occ < AIM_OCC_TOL) continue;
+            if (correlated) {
+                /* a correlated state: the natural-orbital (one-matrix) form of the index, in which every natural orbital enters each
+                 * spin channel with the weight n_i / 2 (the square root of it on each side of its AOM element); it is the determinant
+                 * formula when the occupations are 0 and 2 and neglects the higher cumulants otherwise */
+                ids[n] = i;
+                wts[n++] = sqrt(0.5 * occ);
+                continue;
+            }
             int label = wfn->no_spin ? wfn->no_spin[i] : AIM_SPIN_ANY;
             if (occ > 2.0 - AIM_OCC_TOL || label == spin ||
-                (label == AIM_SPIN_ANY && spin == AIM_SPIN_ALPHA)) ids[n++] = i;
+                (label == AIM_SPIN_ANY && spin == AIM_SPIN_ALPHA)) { wts[n] = 1.0; ids[n++] = i; }
         }
         if (n == 0) continue;
         size_t nn = (size_t)n * n;
@@ -2287,7 +2615,8 @@ static int32_t aim_obs_ring_indices(const aim_wfn *wfn, const int32_t *members,
                 const double *src = aom + (size_t)members[a] * nmo * nmo;
                 double *dst = overlaps + (size_t)a * nn;
                 for (int32_t i = 0; i < n; ++i)
-                    for (int32_t j = 0; j < n; ++j) dst[(size_t)i * n + j] = src[(size_t)ids[i] * nmo + ids[j]];
+                    for (int32_t j = 0; j < n; ++j)
+                        dst[(size_t)i * n + j] = wts[i] * wts[j] * src[(size_t)ids[i] * nmo + ids[j]];
             }
             memcpy(ordered, overlaps, nn * sizeof(double));
             double *left = ordered, *right = ordered + nn;
@@ -2321,7 +2650,7 @@ static int32_t aim_obs_ring_indices(const aim_wfn *wfn, const int32_t *members,
         }
         free(sum); free(ordered); free(overlaps);
     }
-    free(ids);
+    free(ids); free(wts);
     return rc;
 }
 
@@ -2372,12 +2701,17 @@ static int aim_obs_find_shortest_cycle_through_edge(
     return 0;
 }
 
-int32_t aim_compute_aromaticity(
+/* The ring analysis and, from the same AOM integration, the per-basin localization record, delta(A,B) and V_xc(A,B) of every atom
+ * (each output nullable): the numbers of a state's aromaticity table and its sum rule cost no second integration. Internal in 1.1.1. */
+int32_t aim_compute_aromaticity_atoms(
     aim_ctx *ctx,
     const aim_wfn *wfn,
     int32_t max_rings,
     aim_ring_aromaticity *rings_out,
-    int32_t *n_rings_out)
+    int32_t *n_rings_out,
+    aim_aom_atom_result *atoms_out,
+    double *delta_out,
+    double *vxc_out)
 {
     if (!wfn || !n_rings_out || max_rings < 0 || (max_rings > 0 && !rings_out)) return AIM_ERR_ARG;
     *n_rings_out = 0;
@@ -2386,7 +2720,15 @@ int32_t aim_compute_aromaticity(
     }
     const int32_t nat = wfn->n_atoms;
     if (nat < 3) return AIM_OK;
-    if (wfn->mo_C_im || !wfn->xc_is_det_exchange || wfn->xc_tier == AIM_XC_KS_DFT) return AIM_ERR_UNSUPPORTED;
+    /* a determinant, or a correlated state with an exact 2-RDM (its delocalization and pair energies from the pair density, its
+     * ring indices in the natural-orbital form); a Kohn-Sham model or a low-rank pair density has neither */
+    const int ring_correlated = !wfn->xc_is_det_exchange && wfn->xc_tier == AIM_XC_EXACT_2RDM && !wfn->pair_unavailable &&
+                                wfn->n_xc_modes > 0;
+    if (wfn->mo_C_im || (!wfn->xc_is_det_exchange && !ring_correlated) || wfn->xc_tier == AIM_XC_KS_DFT) {
+        aim_error_detail_set("ring aromaticity needs the exchange of a determinant or the exact pair density of a correlated state "
+                             "(an exact 2-RDM); this state carries neither (pair-density tier %d)", (int)wfn->xc_tier);
+        return AIM_ERR_UNSUPPORTED;
+    }
 
     int32_t max_ring_size = (int32_t)aim_ctx_param_i64_or(
         ctx, "obs.max_ring_size", AIM_DEFAULT_MAX_RING_MEMBERS);
@@ -2437,6 +2779,9 @@ int32_t aim_compute_aromaticity(
         free(adj); free(cps);
         return rc;
     }
+    if (atoms_out) memcpy(atoms_out, aom_atoms, (size_t)nat * sizeof(*atoms_out));
+    if (delta_out) memcpy(delta_out, delta, (size_t)nat * (size_t)nat * sizeof(double));
+    if (vxc_out) memcpy(vxc_out, vxc, (size_t)nat * (size_t)nat * sizeof(double));
 
     int32_t *cycles = (int32_t *)calloc((size_t)n_rcp * stride, sizeof(*cycles));
     int32_t *scratch = (int32_t *)malloc(3u * (size_t)nat * sizeof(*scratch));
@@ -2517,7 +2862,7 @@ int32_t aim_compute_aromaticity(
             memcpy(ring.ring_center, cps[k].xyz, 3u * sizeof(double));
             ring.PDI = NAN;
 
-            rc = aim_obs_ring_indices(wfn, mem, m, aom_re, &ring.I_ring, &ring.MCI);
+            rc = aim_obs_ring_indices(wfn, mem, m, aom_re, ring_correlated, &ring.I_ring, &ring.MCI);
             if (rc != AIM_OK) {
                 aim_ring_aromaticity_free(1, &ring);
                 break;
@@ -2579,6 +2924,16 @@ int32_t aim_compute_aromaticity(
     free(aom_atoms); free(aom_re); free(delta); free(vxc);
     free(adj); free(cps);
     return rc;
+}
+
+int32_t aim_compute_aromaticity(
+    aim_ctx *ctx,
+    const aim_wfn *wfn,
+    int32_t max_rings,
+    aim_ring_aromaticity *rings_out,
+    int32_t *n_rings_out)
+{
+    return aim_compute_aromaticity_atoms(ctx, wfn, max_rings, rings_out, n_rings_out, NULL, NULL, NULL);
 }
 
 /* -------------------------------------------------------------------------

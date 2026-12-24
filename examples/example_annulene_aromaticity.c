@@ -5,11 +5,24 @@
  * Demonstrates atomic decomposition E_arom(A) in hartrees answering:
  *   "Which atoms contribute to aromaticity, and by how much energy?"
  *
+ * The state of an annulene is not a single determinant. Square cyclobutadiene is a diradical (two electrons in the degenerate
+ * pair e_g of its pi orbitals, so no closed-shell determinant has the symmetry of the molecule), the lowest RHF determinant of the
+ * rectangle breaks the symmetry of the molecule in the compact basis, and the tub of [8]annulene has near-degenerate frontier
+ * orbitals. Each [4], [6] and [8]annulene state here is the complete pi space by GASSCF, CAS(4,4), CAS(6,6) and CAS(8,8) of the
+ * STO-3G basis (the full-CI of the pi electrons in it), the singlet state of the lowest root, from the lowest determinant (the high-spin
+ * ROHF determinant of a diradical, whose density has the whole group of the nuclei); its localization and delocalization indices come from the exact pair density of the state (the
+ * 2-RDM) and its ring indices are the natural-orbital form (CONVENTIONS.md, Section 9, the annulene-states item). Pyridine, a closed shell
+ * with no near-degenerate frontier shell, stays the RHF determinant of the compact basis.
+ *
+ * This example uses the internal pi-space placement of 1.1.1 (aim_wfn_place_pi_space, which rotates the closed rows of the seed
+ * into sigma and pi rows so that the explicit GASSCF partition is the pi space), and is therefore linked with the static library
+ * and the private header; the entry becomes public in 1.2.0. tests/test_annulene_gasscf.c asserts the states.
+ *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
 
-#include "aim.h"
+#include "aim_internal.h"
 #include "aim_example_threads.h"
 
 #include <math.h>
@@ -21,30 +34,102 @@
 #define AIM_EXAMPLE_THREAD_COUNT 0
 #endif
 
-static void build_ring(int n_ring, int is_pyridine, double r1, double r2, double z_alt, double *Z, double *xyz)
+#define PI_CONST 3.14159265358979323846
+#define ANGSTROM 0.529177210903
+
+/* the hydrogens on the exterior bisector of each CCC angle at the C-H distance rch */
+static void add_hydrogens(int n, double *Z, double *xyz, double rch)
 {
-    const double pi = 3.14159265358979323846;
-    const double dth = (2.0 * pi) / (double)n_ring;
-    double radius = 0.5 * (r1 + r2) / (2.0 * sin(0.5 * dth));
-    double alt = (r2 - r1) / (r1 + r2);
-    int hpos = n_ring;
-    for (int k = 0; k < n_ring; ++k) {
-        double th = (double)k * dth + ((k & 1) ? (-0.28 * alt * dth) : (0.28 * alt * dth));
-        double z = (k & 1) ? z_alt : -z_alt;
-        Z[k] = (is_pyridine && k == 0) ? 7.0 : 6.0;
-        xyz[3 * k + 0] = radius * cos(th);
-        xyz[3 * k + 1] = radius * sin(th);
-        xyz[3 * k + 2] = z;
-        if (!(is_pyridine && k == 0)) {
-            double rh = radius + 2.05;
-            Z[hpos] = 1.0;
-            xyz[3 * hpos + 0] = rh * cos(th);
-            xyz[3 * hpos + 1] = rh * sin(th);
-            xyz[3 * hpos + 2] = 1.35 * z;
-            ++hpos;
+    for (int k = 0; k < n; ++k) {
+        const int kp = (k + n - 1) % n, kn = (k + 1) % n;
+        double a[3], b[3], s[3], ls = 0.0, la = 0.0, lb = 0.0;
+        for (int c = 0; c < 3; ++c) {
+            a[c] = xyz[3 * kp + c] - xyz[3 * k + c];
+            b[c] = xyz[3 * kn + c] - xyz[3 * k + c];
+            la += a[c] * a[c];
+            lb += b[c] * b[c];
         }
+        la = sqrt(la);
+        lb = sqrt(lb);
+        for (int c = 0; c < 3; ++c) { s[c] = -(a[c] / la + b[c] / lb); ls += s[c] * s[c]; }
+        ls = sqrt(ls);
+        Z[n + k] = 1.0;
+        for (int c = 0; c < 3; ++c) xyz[3 * (n + k) + c] = xyz[3 * k + c] + rch * s[c] / ls;
     }
 }
+
+/* planar ring of n carbons whose chords alternate between r1 and r2 (regular for r1 = r2), exactly */
+static void planar_ring(int n, double r1, double r2, double rch, double *Z, double *xyz)
+{
+    const double beta = 2.0 * PI_CONST / (double)n, rho = r1 / r2;
+    const double u = atan(rho * sin(beta) / (1.0 + rho * cos(beta)));
+    const double radius = r1 / (2.0 * sin(u)), span1 = 2.0 * u, span2 = 2.0 * (beta - u);
+    double th = -0.5 * span1;
+    for (int k = 0; k < n; ++k) {
+        Z[k] = 6.0;
+        xyz[3 * k + 0] = radius * cos(th);
+        xyz[3 * k + 1] = radius * sin(th);
+        xyz[3 * k + 2] = 0.0;
+        th += (k & 1) ? span2 : span1;
+    }
+    add_hydrogens(n, Z, xyz, rch);
+}
+
+/* the D2d tub of [8]annulene: double bonds dA (same height, alternately up and down), single bonds dB, C=C-C angle angle_deg */
+static void tub_ring(double dA, double dB, double angle_deg, double rch, double *Z, double *xyz)
+{
+    double lo = 0.2, hi = 0.7853, al = 0.0, rc = 0.0, hh = 0.0;
+    const double target = angle_deg * PI_CONST / 180.0;
+    for (int it = 0; it < 200; ++it) {
+        al = 0.5 * (lo + hi);
+        rc = dA / (2.0 * sin(al));
+        const double h2 = 0.25 * (dB * dB - 4.0 * rc * rc * sin(PI_CONST / 4.0 - al) * sin(PI_CONST / 4.0 - al));
+        if (h2 < 0.0) { lo = al; continue; }
+        hh = sqrt(h2);
+        const double p1[3] = {rc * cos(al), rc * sin(al), hh}, p0[3] = {rc * cos(-al), rc * sin(-al), hh};
+        const double p2[3] = {rc * cos(PI_CONST / 2.0 - al), rc * sin(PI_CONST / 2.0 - al), -hh};
+        double na = 0.0, nb = 0.0, dot = 0.0;
+        for (int c = 0; c < 3; ++c) {
+            const double a = p0[c] - p1[c], b = p2[c] - p1[c];
+            na += a * a;
+            nb += b * b;
+            dot += a * b;
+        }
+        if (acos(dot / sqrt(na * nb)) > target) lo = al; else hi = al;
+    }
+    for (int j = 0; j < 4; ++j) {
+        const double phi = (double)j * PI_CONST / 2.0, z = (j & 1) ? -hh : hh;
+        for (int s = 0; s < 2; ++s) {
+            const int k = 2 * j + s;
+            const double a = phi + (s ? al : -al);
+            Z[k] = 6.0;
+            xyz[3 * k + 0] = rc * cos(a);
+            xyz[3 * k + 1] = rc * sin(a);
+            xyz[3 * k + 2] = z;
+        }
+    }
+    add_hydrogens(8, Z, xyz, rch);
+}
+
+/* the compact-basis pyridine: the ring of the test with the hydrogen of the nitrogen removed */
+static int pyridine(double *Z, double *xyz)
+{
+    planar_ring(6, 2.61, 2.64, 2.05, Z, xyz);          /* 6 carbons, 6 hydrogens */
+    Z[0] = 7.0;                                         /* the nitrogen takes the first ring position */
+    for (int k = 6; k < 11; ++k) {                      /* drop the hydrogen of the nitrogen */
+        Z[k] = Z[k + 1];
+        memcpy(xyz + 3 * k, xyz + 3 * (k + 1), 3u * sizeof(double));
+    }
+    return 11;
+}
+
+typedef struct example_case {
+    const char *label;
+    int         kind;      /* 0: planar ring, GASSCF; 1: tub, GASSCF; 2: pyridine, RHF */
+    int         n_ring;
+    double      r1, r2;
+    int         seed_mult;
+} example_case;
 
 int main(void)
 {
@@ -53,46 +138,93 @@ int main(void)
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, thread_count);
     if (!ctx) return 1;
 
-    static const struct {
-        const char *label;
-        int n_ring;
-        int is_pyr;
-        double r1, r2, z_alt;
-    } cases[4] = {
-        {"[4]annulene (D2h)",  4, 0, 2.53, 2.96, 0.00},
-        {"[6]annulene (D6h)",  6, 0, 2.636, 2.636, 0.00},
-        {"[8]annulene (D2d)",  8, 0, 2.53, 2.78, 0.42},
-        {"pyridine (C2v)",     6, 1, 2.61, 2.64, 0.00}
+    static const example_case cases[5] = {
+        {"[4]annulene (D4h)",  0, 4, 2.745, 2.745, 3},
+        {"[4]annulene (D2h)",  0, 4, 2.53, 2.96, 1},
+        {"[6]annulene (D6h)",  0, 6, 2.636, 2.636, 1},
+        {"[8]annulene (D2d)",  1, 8, 1.34 / ANGSTROM, 1.47 / ANGSTROM, 1},
+        {"pyridine (C2v)",     2, 6, 2.61, 2.64, 0}
     };
 
-    printf("%-22s  m  I_ring      I_ring^(1/m)  PDI      E_arom(Eh)   Per-Atom Weights\n", "System");
-    for (int c = 0; c < 4; ++c) {
-        int n_at = 2 * cases[c].n_ring - (cases[c].is_pyr ? 1 : 0);
-        double Z[24], xyz[72];
-        build_ring(cases[c].n_ring, cases[c].is_pyr, cases[c].r1, cases[c].r2, cases[c].z_alt, Z, xyz);
-        double e_scf = 0.0;
-        aim_wfn *wfn = aim_wfn_from_geometry(ctx, n_at, Z, xyz, 0, 0, &e_scf);
+    printf("%-20s  %-12s  m  I_ring      I_ring^(1/m)  PDI      E_arom(Eh)   Per-Atom Weights\n", "System", "State");
+    for (int c = 0; c < 5; ++c) {
+        double Z[32], xyz[96];
+        int n_at = 2 * cases[c].n_ring;
+        aim_wfn *wfn = NULL;
+        const char *state = "RHF";
+        if (cases[c].kind == 2) {
+            n_at = pyridine(Z, xyz);
+            double e_scf = 0.0;
+            wfn = aim_wfn_from_geometry(ctx, n_at, Z, xyz, 0, 0, &e_scf);
+        } else {
+            if (cases[c].kind == 1) tub_ring(cases[c].r1, cases[c].r2, 126.0, 2.04, Z, xyz);
+            else planar_ring(cases[c].n_ring, cases[c].r1, cases[c].r2, cases[c].n_ring == 6 ? 2.05 : 2.04, Z, xyz);
+            double e_seed = 0.0;
+            aim_wfn *seed = aim_wfn_from_geometry_basis_target(ctx, n_at, Z, xyz, 0, cases[c].seed_mult, AIM_SCF_TARGET_LOWEST,
+                                                                "sto-3g", &e_seed);
+            if (!seed) {
+                fprintf(stderr, "seed failed on %s: %s\n", cases[c].label, aim_last_error_detail());
+                aim_ctx_destroy(ctx);
+                return 1;
+            }
+            if (aim_wfn_scf_flag(seed)[0]) {   /* a broken-symmetry or saddle determinant is not a seed of the pi space: named refusal */
+                fprintf(stderr, "the determinant of %s is flagged: %s\n", cases[c].label, aim_wfn_scf_flag(seed));
+                aim_wfn_destroy(seed);
+                aim_ctx_destroy(ctx);
+                return 1;
+            }
+            const int n_act = cases[c].n_ring;
+            aim_gasscf_spec spec;
+            memset(&spec, 0, sizeof(spec));
+            spec.multiplicity = 1;
+            spec.n_gas = 1;
+            spec.gas_norb[0] = n_act;
+            spec.grad_tol = 1e-7;
+            int32_t rc = AIM_OK;
+            if (cases[c].kind == 1) {
+                int32_t n_closed = 0;
+                rc = aim_wfn_order_closed_rows(ctx, seed, &n_closed);
+                spec.n_inactive = n_closed - n_act / 2;
+                spec.cum_min[0] = spec.cum_max[0] = n_act;
+            } else {
+                aim_pi_space_report pr;
+                rc = aim_wfn_place_pi_space(ctx, seed, 2, &pr);
+                if (rc == AIM_OK && pr.n_pi_electrons == n_act &&
+                    pr.n_pi_virtual_lead >= n_act - pr.n_pi_closed - pr.n_pi_open) {
+                    spec.n_inactive = pr.n_inactive;
+                    spec.cum_min[0] = spec.cum_max[0] = pr.n_pi_electrons;
+                } else if (rc == AIM_OK) {
+                    rc = AIM_ERR_UNSUPPORTED;
+                }
+            }
+            aim_gasscf_solve_report rep;
+            memset(&rep, 0, sizeof(rep));
+            if (rc == AIM_OK) wfn = aim_wfn_run_gasscf(ctx, seed, &spec, &rep);
+            aim_wfn_destroy(seed);
+            state = "GASSCF pi";
+        }
         if (!wfn) {
-            fprintf(stderr, "SCF failed on %s\n", cases[c].label);
+            fprintf(stderr, "state failed on %s: %s\n", cases[c].label, aim_last_error_detail());
             aim_ctx_destroy(ctx);
             return 1;
         }
         aim_ring_aromaticity rings[4] = {0};
         int32_t nr = 0;
         if (aim_compute_aromaticity(ctx, wfn, 4, rings, &nr) != AIM_OK || nr < 1) {
-            fprintf(stderr, "Aromaticity analysis failed on %s\n", cases[c].label);
+            fprintf(stderr, "Aromaticity analysis failed on %s: %s\n", cases[c].label, aim_last_error_detail());
             aim_ring_aromaticity_free(4, rings);
             aim_wfn_destroy(wfn);
             aim_ctx_destroy(ctx);
             return 1;
         }
-        printf("%-22s %2d  %+.6f  %.6f      %7.4f  %+.6f  [",
-               cases[c].label, (int)rings[0].n_members, rings[0].I_ring, rings[0].I_ring_norm,
+        printf("%-20s  %-12s %2d  %+.6f  %.6f      %7.4f  %+.6f  [",
+               cases[c].label, state, (int)rings[0].n_members, rings[0].I_ring, rings[0].I_ring_norm,
                rings[0].PDI, rings[0].E_arom_total);
         for (int32_t p = 0; p < rings[0].n_members; ++p) {
             printf("%s%.3f", p ? "," : "", rings[0].per_atom_weight[p]);
         }
         printf("]\n");
+        fflush(stdout);
         aim_ring_aromaticity_free(4, rings);
         aim_wfn_destroy(wfn);
     }

@@ -1065,6 +1065,40 @@ AIM_INTERNAL void    aim_find_basin_attractors(const aim_wfn *wfn, double *att_x
  * The calls of the density that the ascents made are added to *n_calls (may be NULL). */
 AIM_INTERNAL void    aim_find_basin_attractors_sel(const aim_wfn *wfn, const uint8_t *only, double *att_xyz, double *att_cap,
                                                    int64_t *n_calls);
+/* ---- the pi space of a planar molecule as an explicit GASSCF partition (src/aim_pi_space.c; internal in 1.1.1) ----
+ * aim_wfn_place_pi_space rotates the closed rows of an RHF or ROHF seed (the determinant, its density and its energy do not change)
+ * into the rows that are even under the mirror of the plane of the nuclei, the sigma rows, and then the rows that are odd, the pi
+ * rows, each block in the basis of the Fock operator of the determinant in ascending energy, the singly occupied rows last, and
+ * rebuilds the exchange modes of the seed from them. axis is the Cartesian axis (0, 1, 2) perpendicular to the plane. The
+ * complete pi space is then the explicit partition n_inactive = n_inactive, one GAS space of n_pi_closed + n_pi_open +
+ * (virtual pi orbitals) orbitals with the n_pi_electrons electrons: the solver completes the frame with the virtual orbitals of the
+ * Fock operator in ascending energy, and n_pi_virtual_lead says how many of the leading ones are odd (the caller refuses a
+ * space that needs more). A seed whose closed space is not invariant under the mirror is refused by name. */
+typedef struct aim_pi_space_report {
+    int32_t n_inactive;         /* the closed rows that are even under the mirror: aim_gasscf_spec.n_inactive */
+    int32_t n_pi_closed;        /* the closed rows that are odd, next */
+    int32_t n_pi_open;          /* the singly occupied rows, last (all of them odd) */
+    int32_t n_pi_electrons;     /* 2 n_pi_closed + n_pi_open */
+    int32_t n_pi_virtual_lead;  /* leading virtual orbitals of the Fock operator of the determinant that are odd */
+    int32_t n_pi_ao;            /* basis functions that are odd under the mirror */
+    int32_t n_lead;             /* entries of lead_energy_ha and lead_odd that were evaluated (at most 8) */
+    double  plane_coordinate;   /* bohr: the plane, along the axis */
+    double  plane_spread;       /* bohr: the largest distance of a nucleus from it */
+    double  mirror_leak;        /* largest amplitude of a closed row in the parity that is not its own (before the rotation) */
+    double  lumo_energy_ha;     /* the lowest virtual orbital energy of the Fock operator of the determinant */
+    double  lead_energy_ha[8];  /* the energies of the leading virtual orbitals */
+    int32_t lead_odd[8];        /* 1 odd (pi), 0 even, -1 mixed */
+    char    detail[200];
+} aim_pi_space_report;
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfn_place_pi_space(aim_ctx *ctx, aim_wfn *seed, int32_t axis, aim_pi_space_report *report_out);
+/* the closed rows of a seed in the basis of its Fock operator in ascending energy, the determinant unchanged: a frontier window of rows
+ * is then a window of orbitals by energy (for a molecule with no mirror that separates sigma from pi) */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfn_order_closed_rows(aim_ctx *ctx, aim_wfn *seed, int32_t *n_closed_out);
+/* aim_compute_aromaticity with the per-basin localization record, delta(A,B) and V_xc(A,B) of the atoms from the same AOM integration
+ * (atoms_out [n_atoms], delta_out and vxc_out [n_atoms * n_atoms], each nullable): the sum rule of a state costs no second integration */
+AIM_INTERNAL int32_t aim_compute_aromaticity_atoms(
+    aim_ctx *ctx, const aim_wfn *wfn, int32_t max_rings, aim_ring_aromaticity *rings_out, int32_t *n_rings_out,
+    aim_aom_atom_result *atoms_out, double *delta_out, double *vxc_out);
 /* ---- integration over one atomic basin (src/aim_basin.c) ----
  * The density enters only through the callbacks, so any real density with a gradient can use it. The callbacks run
  * concurrently, each caller with its own scratch of n_scratch doubles, and must be deterministic. The attractors are

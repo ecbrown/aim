@@ -957,6 +957,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_grid_sym.c"
   "src/aim_uniform_grid.c"
   "src/aim_observables.c"
+  "src/aim_pi_space.c"
   "src/aim_corpus.c"
   "src/aim_diagnostic_current.c"
   "src/aim_diagnostic_force.c"
@@ -1098,8 +1099,10 @@ target_link_libraries(example_h2_bie_c PRIVATE aim)
 target_compile_definitions(example_h2_bie_c PRIVATE AIM_EXAMPLE_THREAD_COUNT=${AIM_TEST_THREAD_COUNT})
 aim_apply_c_flags(example_h2_bie_c FALSE)
 
+# the states of the annulenes are GASSCF of the pi space, placed by an internal entry of 1.1.1 (src/aim_pi_space.c): static library, private header
 add_executable(example_annulene_aromaticity_c examples/example_annulene_aromaticity.c)
-target_link_libraries(example_annulene_aromaticity_c PRIVATE aim)
+target_link_libraries(example_annulene_aromaticity_c PRIVATE aim_static)
+target_include_directories(example_annulene_aromaticity_c PRIVATE src)
 target_compile_definitions(example_annulene_aromaticity_c PRIVATE AIM_EXAMPLE_THREAD_COUNT=${AIM_TEST_THREAD_COUNT})
 aim_apply_c_flags(example_annulene_aromaticity_c FALSE)
 
@@ -1628,6 +1631,27 @@ endif()
 aim_add_c_test_pair(c_solid_h5 solid_h5 LOCK solid_h5_scratch)
 aim_add_c_test_pair(c_legacy_wall legacy_wall)
 aim_add_c_test_pair(c_observables_aromaticity observables_aromaticity)
+# The [4], [6] and [8]annulene states of the aromaticity analysis: the complete pi space by GASSCF, with the correlated AOM indices of the
+# exact pair density (internal functions: static library, no hosted twin). Each state is a case of its own and writes its numbers to the binary
+# directory; "ordering" reads them (the fixture annulene_states) and asserts the physical order of the indices.
+add_executable(test_annulene_gasscf_c tests/test_annulene_gasscf.c)
+target_link_libraries(test_annulene_gasscf_c PRIVATE aim_static)
+target_include_directories(test_annulene_gasscf_c PRIVATE src)
+target_compile_definitions(test_annulene_gasscf_c PRIVATE AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+aim_apply_c_flags(test_annulene_gasscf_c FALSE)
+set(AIM_ANNULENE_GASSCF_STATES rectangle_d2h square_d4h benzene_d6h octagon_d8h octagon_d4h tub_d2d)
+set(AIM_ANNULENE_GASSCF_TESTS)
+foreach(_aim_annulene_case ${AIM_ANNULENE_GASSCF_STATES})
+  add_test(NAME c_annulene_gasscf_${_aim_annulene_case} COMMAND test_annulene_gasscf_c ${_aim_annulene_case})
+  set_tests_properties(c_annulene_gasscf_${_aim_annulene_case} PROPERTIES FIXTURES_SETUP annulene_states TIMEOUT 43200)
+  list(APPEND AIM_ANNULENE_GASSCF_TESTS c_annulene_gasscf_${_aim_annulene_case})
+endforeach()
+unset(_aim_annulene_case)
+add_test(NAME c_annulene_gasscf_ordering COMMAND test_annulene_gasscf_c ordering)
+set_tests_properties(c_annulene_gasscf_ordering PROPERTIES FIXTURES_REQUIRED annulene_states)
+list(APPEND AIM_ANNULENE_GASSCF_TESTS c_annulene_gasscf_ordering)
+# the correlated AOM path against what the natural occupations and the AOM of a two-electron state say by themselves (minutes)
+add_test(NAME c_annulene_gasscf_h2_correlated COMMAND test_annulene_gasscf_c h2_correlated)
 aim_add_c_test_pair(c_nuclear_mass nuclear_mass)
 # Kohn-Sham semilocal energy densities: the seven leaf functionals against the published formulas, the hosts' libxc and the limits.
 aim_add_c_test_pair(c_ks_dft ks_dft)
@@ -3494,10 +3518,10 @@ list(APPEND _aim_worker_tests c_ks_partition_b3lyp_water c_ks_partition_lsda_wat
      c_bie_partition_h4 c_bie_partition_water c_bie_partition_asymmetric_nna)
 set(_aim_configurable_worker_tests c_fci_stark c_fci_eto_jets c_fci_eto_jets_cli c_fci_pair_archive c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
-list(APPEND AIM_SLOW_TESTS c_flow_wedge c_flow_determinism)
+list(APPEND AIM_SLOW_TESTS c_flow_wedge c_flow_determinism c_annulene_gasscf_h2_correlated)
 list(APPEND AIM_SLOW_TESTS c_4c_adaptive_two_internal c_4c_adaptive_three_internal c_4c_adaptive_held_internal
      c_4c_adaptive_regional_d3h_internal c_4c_adaptive_project c_4c_h2o_dcb_bie_auto)
-list(APPEND _aim_worker_tests c_flow_wedge c_flow_determinism)
+list(APPEND _aim_worker_tests c_flow_wedge c_flow_determinism c_annulene_gasscf_h2_correlated ${AIM_ANNULENE_GASSCF_TESTS})
 # the four-component partner test runs the BIE of a four-centre state six times
 list(APPEND AIM_SLOW_TESTS c_sym_4c_partner)
 list(APPEND _aim_worker_tests c_sym_4c_partner)
@@ -3565,7 +3589,8 @@ list(APPEND AIM_SLOW_TESTS c_basin_cage_cli)
 # comparisons and the aromaticity cases are long as well (their timeouts, set below, are 24 hours for the corpus (from 1.1.1) and 12 hours
 # for c_observables_aromaticity).
 set(AIM_LONG_TESTS c_keith_bader_oviedo_corpus c_observables_aromaticity c_example_annulene_aromaticity
-    c_example_keith_bader_revisited c_basin_exact_no_maximum c_geometry_basis_c20-sto3g)
+    c_example_keith_bader_revisited c_basin_exact_no_maximum c_geometry_basis_c20-sto3g
+    ${AIM_ANNULENE_GASSCF_TESTS})
 # The pieces of c_example_keith_bader_revisited (section 6; they carry the label kb_split as well) are slow, not long: the heaviest, Part I
 # H2O, takes 1718 CPU seconds, about 7 minutes at its four workers when each has a core to itself. CPU seconds (user and system) of each
 # piece alone at two workers (H2+ and HD+ use one), RelWithDebInfo, legacy literature OFF, 723ac6d, on a loaded host: Part I H2 5, LiH 29,
@@ -3605,6 +3630,8 @@ list(APPEND _aim_worker_tests c_hehp_tail_diagnostic c_h2p_lchem c_loader_4c_li2
 set(_aim_cli_two_processor_tests c_basins_k3_cli c_basins_refusal_cli c_bie_partition_cli c_ks_partition_cli c_cc_density_kinds_cli c_cc_pair_density_cli c_cc_pair_density_water_cli c_cli_contract c_cli_defaults
     c_native_terms_audit c_one_electron_pair c_x2c_operator_audit c_theory_cell c_theory_census)
 set_tests_properties(c_observables_aromaticity c_observables_aromaticity_hosted PROPERTIES TIMEOUT 43200)
+# the example runs four GASSCF states of the pi space (the AOM of each is its cost) and the RHF of pyridine
+set_tests_properties(c_example_annulene_aromaticity PROPERTIES TIMEOUT 43200)
 # The sequential test is the sum of the pieces below it (the COST of their registrations, 81 000 s at eight workers, CONVENTIONS.md, Section 9,
 # item 18 (j)): a timeout of 6 hours could not be met by any run, so it is 24 hours from 1.1.1.
 set_tests_properties(c_keith_bader_oviedo_corpus c_keith_bader_oviedo_corpus_hosted PROPERTIES TIMEOUT 86400)

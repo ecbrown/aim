@@ -10666,8 +10666,11 @@ static int32_t aim_h5_run_project_selected_core_impl(
         int64_t aom_mode = aim_ctx_param_i64_or(use_ctx, "obs.aom_mode", 0);
         int32_t aom_max_atoms = (int32_t)aim_ctx_param_i64_or(use_ctx, "obs.aom_max_atoms", 24);
         int32_t aom_max_orbitals = (int32_t)aim_ctx_param_i64_or(use_ctx, "obs.aom_max_orbitals", 200);
+        /* the automatic AOM stage keeps to determinants and one-electron states; the exact pair density of a correlated state is asked
+         * for (obs.aom_mode = 1), as aim_compute_aom_localization takes it from 1.1.1 */
+        const int aom_correlated = wfn && !wfn->xc_is_det_exchange && wfn->nelec > 1.0 + 1e-6;
         int run_aom = (aom_mode == 1) ||
-                      (aom_mode == 0 && nat <= aom_max_atoms && wfn && wfn->n_no <= aom_max_orbitals);
+                      (aom_mode == 0 && !aom_correlated && nat <= aom_max_atoms && wfn && wfn->n_no <= aom_max_orbitals);
         if (wfn && !gdf_only && run_aom && wfn->n_no > 0 && wfn->nelec > 1e-14 && n_out_basins == nat) {
             aim_aom_atom_result *aom_res = (aim_aom_atom_result *)calloc((size_t)nat, sizeof(aim_aom_atom_result));
             double *aom_mat = (double *)calloc((size_t)nat * (size_t)wfn->n_no * (size_t)wfn->n_no, sizeof(double));

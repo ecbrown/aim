@@ -84,7 +84,15 @@ AIM_API int32_t aim_eval_observables_batch(
 #define AIM_AOM_STATUS "approximate: no error estimate in " AIM_VERSION_STRING
 AIM_API const char *aim_aom_status(void);
 
-/* Per-basin Atomic Overlap Matrix (AOM) & Fermion Localization / Delocalization summary. All of it carries AIM_AOM_STATUS. */
+/* Per-basin Atomic Overlap Matrix (AOM) & Fermion Localization / Delocalization summary. All of it carries AIM_AOM_STATUS.
+ *
+ * Which states: a determinant (RHF, ROHF, UHF: the exchange of the occupied orbitals), and a correlated state with an exact 2-RDM
+ * (pair-density tier AIM_XC_EXACT_2RDM: the GASSCF and FCI states of aim). For the second, lambda(A), delta(A,B) and V_xc(A,B) are
+ * the integrals of the exact exchange-correlation cumulant of the pair density over the basins, so that
+ * lambda(A) + (1/2) sum_{B != A} delta(A,B) = N(A) holds with the correlated pair density, up to the quadrature of the AOM, and the
+ * modes of the cumulant must be expressed in the natural orbitals of the state (else AIM_ERR_UNSUPPORTED) and the pair density must
+ * integrate to the electron number (else AIM_ERR_PRECISION), with the reason in aim_last_error_detail(). A state whose pair density
+ * is a Kohn-Sham model or a low-rank fit with a residual is refused (AIM_ERR_UNSUPPORTED). */
 typedef struct aim_aom_atom_result {
     int32_t atom_index;
     double  N;                     /* basin population N(Omega_A) from AOM trace */
@@ -111,7 +119,11 @@ AIM_API int32_t aim_compute_aom_localization(
 #define AIM_DEFAULT_MAX_RING_MEMBERS 12
 #define AIM_MAX_RING_MEMBERS 256
 
-/* Fundamental topological ring & AIM energy-tied atomic aromaticity partition. */
+/* Fundamental topological ring & AIM energy-tied atomic aromaticity partition. For a determinant I_ring and MCI are the determinant
+ * formulas; for a correlated state (an exact 2-RDM) they are the natural-orbital form, in which each natural orbital enters each
+ * spin channel with the weight n_i / 2 (the determinant formula for occupations 0 and 2; the higher cumulants are neglected, an
+ * approximation like the rest of the AOM quantities). PDI, E_xc_12_sum, E_xc_trans_sum and the bond equalization of E_arom_total
+ * are from the exact pair density. */
 typedef struct aim_ring_aromaticity {
     int32_t  n_members;
     int32_t  member_cap;
