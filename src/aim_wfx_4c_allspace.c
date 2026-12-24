@@ -147,6 +147,9 @@ AIM_INTERNAL int32_t aim_4c_field_plan_init(aim_4c_field_plan *plan, const aim_w
     if (rc == AIM_OK) rc = aim_4c_pair_transition_basis_build(density, &plan->basis);
     if (rc == AIM_OK) aim_4c_pair_transition_basis_prepare(&plan->basis, SIZE_MAX);
     if (rc == AIM_OK) rc = aim_4c_fast_select(density, &plan->basis);
+    if (rc == AIM_OK && plan->basis.fast && plan->basis.fast_primary)
+        rc = aim_4c_fast_jet_enable(plan->basis.fast, &plan->basis, plan->engine.d_checked && plan->engine.d_is_identity &&
+                                                                      !density->has_active_2rdm);
     if (rc != AIM_OK) aim_4c_field_plan_free(plan);
     return rc;
 }

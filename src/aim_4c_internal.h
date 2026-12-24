@@ -749,6 +749,13 @@ AIM_INTERNAL int64_t aim_4c_fast_retry_count(const struct aim_4c_fast_plan *plan
 AIM_INTERNAL int32_t aim_4c_fast_point_counts(const struct aim_4c_fast_plan *plan, int64_t out[4]);
 AIM_INTERNAL uint64_t aim_4c_fast_plan_bytes(const struct aim_4c_fast_plan *plan);
 AIM_INTERNAL int32_t aim_4c_fast_dd_enable(struct aim_4c_fast_plan *plan);
+AIM_INTERNAL int32_t aim_4c_fast_structure(const struct aim_4c_fast_plan *plan);
+AIM_INTERNAL size_t aim_4c_fast_jet_scratch(const struct aim_4c_fast_plan *plan);
+AIM_INTERNAL void aim_4c_fast_jet_grant(struct aim_4c_fast_plan *plan, size_t doubles);
+AIM_INTERNAL int32_t aim_4c_fast_jet_enable(
+    struct aim_4c_fast_plan *plan, const aim_4c_pair_transition_basis *basis, int density_is_identity);
+AIM_INTERNAL int32_t aim_4c_fast_log_density_jet1(
+    const struct aim_4c_fast_plan *plan, const double xyz[3], double *scratch, double *ln_rho, double grad_ln_rho[3]);
 AIM_INTERNAL int32_t aim_4c_fast_fields_policy_at(
     const struct aim_4c_fast_plan *plan, struct aim_4c_fast_work *work, const double xyz[3], aim_4c_pair_complex *values);
 AIM_INTERNAL int32_t aim_4c_fast_dd_report(const struct aim_4c_fast_plan *plan, char *buf, size_t cap);

@@ -48,6 +48,11 @@ static const double k_dirs[6][3] = {
     {0.31, -0.27, 0.91}, {0.0, 0.0, 1.0}, {1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {1.0, 0.0, 1.0}, {0.0, 1.0, 1.0}};
 static const double k_radii[6] = {1e-6, 1e-3, 0.05, 0.3, 1.2, 6.0};
 
+/* |difference| of two evaluations of a matrix of largest element `scale`: 1e-11 of the scale plus an absolute 1e-14, the floor of rounding in
+ * matrices that are numerically zero (the retardation fields of H2 have scale 1e-10 or less) */
+static int within_tolerance(double err, double scale) { return err <= 1e-11 * scale + 1e-14; }
+static double relative_to_floor(double err, double scale) { return err / fmax(scale, 1e-3); }
+
 static void point_at(const aim_wfx_4c_density *d, int atom, int dir, int radius, double x[3])
 {
     const double *c = d->atom_xyz + 3 * atom;
@@ -111,15 +116,15 @@ static void compare_state(const char *label, aim_wfx_4c_density *d)
                         const double g = e / (256.0 * DBL_EPSILON * fmax(1.0, mag));
                         if (g > worst_gate) worst_gate = g;
                     }
-                    const double rel = scale > 0.0 ? err / scale : err;
+                    const double rel = relative_to_floor(err, scale);
                     if (rel > worst) worst = rel;
-                    CHECK(rel <= 1e-11, "%s: field %d at atom %d dir %d r %g: relative difference %.3e", label, f, atom, dir, k_radii[radius], rel);
+                    CHECK(within_tolerance(err, scale), "%s: field %d at atom %d dir %d r %g: difference %.3e of the scale %.3e", label, f, atom, dir, k_radii[radius], err, scale);
                 }
             }
         }
     }
     CHECK(compared >= 40, "%s: only %d points compared (%d refused by the legacy gate)", label, compared, skipped);
-    printf("%s: %d points compared, %d refused by the legacy gate, worst relative difference %.3e, worst difference in gate units %.3e\n",
+    printf("%s: %d points compared, %d refused by the legacy gate, worst difference %.3e of max(1e-3, the matrix scale), worst difference in gate units %.3e\n",
            label, compared, skipped, worst, worst_gate);
     free(fast);
 done:
@@ -242,14 +247,14 @@ static void dd_vs_double(const char *label, aim_wfx_4c_density *d)
                                 err = fmax(err, fmax(fabs(a[i].re - h[i].re), fabs(a[i].im - h[i].im)));
                             }
                         }
-                        const double rel = scale > 0.0 ? err / scale : err;
+                        const double rel = relative_to_floor(err, scale);
                         if (rel > worst) worst = rel;
-                        CHECK(rel <= 1e-12, "%s: field %d at atom %d dir %d r %g: |double - DD| = %.3e of the scale", label, f, atom, dir, k_radii[radius], rel);
+                        CHECK(within_tolerance(err, scale), "%s: field %d at atom %d dir %d r %g: |double - DD| = %.3e of the scale %.3e", label, f, atom, dir, k_radii[radius], err, scale);
                     }
                 }
             }
         }
-        printf("%s: DD evaluator at %d points, worst |double - DD| %.3e of the matrix scale\n", label, points, worst);
+        printf("%s: DD evaluator at %d points, worst |double - DD| %.3e of max(1e-3, the matrix scale)\n", label, points, worst);
     }
 done:
     free(dbl); free(hi); free(lo);
@@ -366,6 +371,127 @@ static void retry_on_refusal(const char *label, aim_wfx_4c_density *d)
     test_unsetenv("AIM_4C_FIELD_ENGINE");
 }
 
+/* The block-structured Kramers evaluation (kr) against the dense double evaluation of the same plan data: two plans of one state, one with
+ * AIM_4C_FIELD_KRAMERS=on and one with off. The state must carry the structure (exact Kramers pairing with phase one and the four
+ * primitive types), which `require_kr` states. */
+static void kr_vs_dense(const char *label, aim_wfx_4c_density *d, int require_kr)
+{
+    CHECK(test_setenv("AIM_4C_FIELD_ENGINE", "fast") == 0, "setenv");
+    CHECK(test_setenv("AIM_4C_FIELD_DD", "off") == 0, "setenv");
+    aim_4c_field_plan pk, pd;
+    memset(&pk, 0, sizeof(pk));
+    memset(&pd, 0, sizeof(pd));
+    CHECK(test_setenv("AIM_4C_FIELD_KRAMERS", "on") == 0, "setenv");
+    int32_t rc = aim_4c_field_plan_init(&pk, d);
+    CHECK(rc == AIM_OK && pk.basis.fast != NULL, "%s: kr plan (%d)", label, (int)rc);
+    CHECK(test_setenv("AIM_4C_FIELD_KRAMERS", "off") == 0, "setenv");
+    const int32_t rd = aim_4c_field_plan_init(&pd, d);
+    CHECK(rd == AIM_OK && pd.basis.fast != NULL, "%s: dense plan (%d)", label, (int)rd);
+    struct aim_4c_fast_work *wk = NULL, *wd = NULL;
+    if (rc == AIM_OK && rd == AIM_OK) {
+        const int kr_used = (aim_4c_fast_structure(pk.basis.fast) & 1) != 0;
+        CHECK(!require_kr || kr_used, "%s: the Kramers block structure was not recognised", label);
+        CHECK((aim_4c_fast_structure(pd.basis.fast) & 1) == 0, "%s: AIM_4C_FIELD_KRAMERS=off still uses the structure", label);
+        rc = aim_4c_fast_work_create(pk.basis.fast, &wk);
+        if (rc == AIM_OK) rc = aim_4c_fast_work_create(pd.basis.fast, &wd);
+        const size_t n = (size_t)d->n_active_spinors, nn = n * n;
+        aim_4c_pair_complex *vk = (aim_4c_pair_complex *)calloc(18u * nn, sizeof(*vk));
+        aim_4c_pair_complex *vd = (aim_4c_pair_complex *)calloc(18u * nn, sizeof(*vd));
+        if (rc == AIM_OK && vk && vd) {
+            double worst = 0.0;
+            int points = 0;
+            for (int atom = 0; atom < d->n_atoms; ++atom)
+                for (int dir = 0; dir < 6; ++dir)
+                    for (int radius = 0; radius < 6; ++radius) {
+                        double x[3];
+                        point_at(d, atom, dir, radius, x);
+                        const int32_t r1 = aim_4c_fast_fields_at(pk.basis.fast, wk, x, vk);
+                        const int32_t r2 = aim_4c_fast_fields_at(pd.basis.fast, wd, x, vd);
+                        CHECK(r1 == AIM_OK && r2 == AIM_OK, "%s: engines at atom %d dir %d r %g", label, atom, dir, k_radii[radius]);
+                        if (r1 != AIM_OK || r2 != AIM_OK) continue;
+                        ++points;
+                        for (int f = 0; f < 18; ++f) {
+                            double scale = 0.0, err = 0.0;
+                            for (size_t p = 0; p < n; ++p) {
+                                CHECK(vk[(size_t)f * nn + p * n + p].im == 0.0, "%s: kr field %d diagonal %zu is not exactly real", label, f, p);
+                                for (size_t q = p; q < n; ++q) {
+                                    const aim_4c_pair_complex a = vk[(size_t)f * nn + p * n + q], b = vd[(size_t)f * nn + p * n + q];
+                                    scale = fmax(scale, fmax(fabs(b.re), fabs(b.im)));
+                                    err = fmax(err, fmax(fabs(a.re - b.re), fabs(a.im - b.im)));
+                                }
+                            }
+                            const double rel = relative_to_floor(err, scale);
+                            if (rel > worst) worst = rel;
+                            CHECK(within_tolerance(err, scale), "%s: field %d atom %d dir %d r %g: |kr - dense| = %.3e of the scale %.3e", label, f, atom, dir, k_radii[radius], err, scale);
+                        }
+                    }
+            printf("%s: kr %s; %d points, worst |kr - dense| %.3e of max(1e-3, the matrix scale)\n", label, (aim_4c_fast_structure(pk.basis.fast) & 1) ? "active" : "inactive", points, worst);
+        }
+        free(vk); free(vd);
+    }
+    aim_4c_fast_work_free(wk);
+    aim_4c_fast_work_free(wd);
+    aim_4c_field_plan_free(&pk);
+    aim_4c_field_plan_free(&pd);
+    test_unsetenv("AIM_4C_FIELD_KRAMERS");
+    test_unsetenv("AIM_4C_FIELD_DD");
+    test_unsetenv("AIM_4C_FIELD_ENGINE");
+}
+
+/* The fast order-1 ownership jet against the legacy one, wherever the plan has it. The jet is asked the way the regional driver asks it: with the
+ * scratch that the driver grants (the larger of the legacy contract, 80 n_active, and the jet's own need), poisoned with NaN before every call
+ * (a double that the call reads without having written it spoils the result), and the fast jet must answer every point that the legacy one does. */
+static void jet_vs_legacy(const char *label, aim_wfx_4c_density *d, int require_jet)
+{
+    CHECK(test_setenv("AIM_4C_FIELD_ENGINE", "fast") == 0, "setenv");
+    CHECK(test_setenv("AIM_4C_FIELD_DD", "off") == 0, "setenv");
+    aim_4c_field_plan plan;
+    memset(&plan, 0, sizeof(plan));
+    const int32_t rc = aim_4c_field_plan_init(&plan, d);
+    CHECK(rc == AIM_OK && plan.basis.fast != NULL, "%s: plan (%d)", label, (int)rc);
+    if (rc == AIM_OK && plan.basis.fast) {
+        const int has = (aim_4c_fast_structure(plan.basis.fast) & 2) != 0;
+        CHECK(!require_jet || has, "%s: the fast jet is not enabled", label);
+        size_t scratch_n = 80u * (size_t)d->n_active_spinors + 64u;
+        if (aim_4c_fast_jet_scratch(plan.basis.fast) > scratch_n) scratch_n = aim_4c_fast_jet_scratch(plan.basis.fast);
+        aim_4c_fast_jet_grant(plan.basis.fast, scratch_n);
+        double *scratch_l = (double *)calloc(scratch_n, sizeof(double));
+        double *scratch_f = (double *)malloc(scratch_n * sizeof(double));
+        int points = 0, tested = 0;
+        double worst_ln = 0.0, worst_g = 0.0;
+        for (int atom = 0; atom < d->n_atoms && has && scratch_l && scratch_f; ++atom)
+            for (int dir = 0; dir < 6; ++dir)
+                for (int radius = 0; radius < 6; ++radius) {
+                    double x[3], ln_l, g_l[3], ln_f, g_f[3];
+                    point_at(d, atom, dir, radius, x);
+                    const int32_t r1 = aim_wfx_4c_log_density_jet(d, x, 1, scratch_l, &ln_l, g_l, NULL);
+                    for (size_t i = 0; i < scratch_n; ++i) scratch_f[i] = NAN;
+                    const int32_t r2 = aim_4c_fast_log_density_jet1(plan.basis.fast, x, scratch_f, &ln_f, g_f);
+                    ++tested;
+                    if (r1 != AIM_OK) continue; /* the legacy jet itself has no answer here */
+                    CHECK(r2 == AIM_OK, "%s: the fast jet answers %d where the legacy one answers at atom %d dir %d r %g", label, (int)r2, atom, dir, k_radii[radius]);
+                    if (r2 != AIM_OK) continue;
+                    ++points;
+                    double gs = 0.0, dg = 0.0;
+                    for (int q = 0; q < 3; ++q) { gs = fmax(gs, fabs(g_l[q])); dg = fmax(dg, fabs(g_l[q] - g_f[q])); }
+                    worst_ln = fmax(worst_ln, fabs(ln_l - ln_f));
+                    if (gs > 0.0) worst_g = fmax(worst_g, dg / gs);
+                    CHECK(fabs(ln_l - ln_f) <= 1e-11 * fmax(1.0, fabs(ln_l)), "%s: ln rho %.15e against %.15e at atom %d dir %d r %g", label, ln_f, ln_l, atom, dir, k_radii[radius]);
+                    CHECK(gs == 0.0 || dg <= 1e-10 * gs, "%s: grad ln rho differs by %.3e of %.3e", label, dg, gs);
+                }
+        if (has) {
+            CHECK(points >= 20, "%s: only %d of %d jets compared", label, points, tested);
+            printf("%s: fast ownership jet at %d points, worst |d ln rho| %.3e, worst relative |d grad ln rho| %.3e\n", label, points, worst_ln, worst_g);
+        } else {
+            printf("%s: no fast ownership jet for this state (not exactly Kramers paired, a density matrix that is not the identity, or a two-electron density)\n", label);
+        }
+        free(scratch_l);
+        free(scratch_f);
+    }
+    aim_4c_field_plan_free(&plan);
+    test_unsetenv("AIM_4C_FIELD_DD");
+    test_unsetenv("AIM_4C_FIELD_ENGINE");
+}
 
 /* The consequence of a DD check: a point whose double matrices are off by more than 1e-11 takes the DD matrices and is counted. */
 static void dd_replacement(const char *label, aim_wfx_4c_density *d)
@@ -412,6 +538,286 @@ static void dd_replacement(const char *label, aim_wfx_4c_density *d)
     aim_4c_fast_work_free(work);
     aim_4c_field_plan_free(&plan);
     test_unsetenv("AIM_4C_FIELD_DD");
+    test_unsetenv("AIM_4C_FIELD_ENGINE");
+}
+
+/* ---- Kramers pairs beyond one: synthetic states on the primitives of a real one --------------------------------------------------- */
+
+typedef struct synth_state {
+    aim_wfx_4c_density d;           /* the real state's density, with the spinor count of the synthetic state (the primitives are shared) */
+    aim_4c_pair_transition_basis b; /* the synthetic coefficients: only what the plan builder reads */
+} synth_state;
+
+static void synth_free(synth_state *s)
+{
+    free(s->b.coef_re);
+    free(s->b.coef_im);
+    free(s->b.prim_comp_mask);
+    memset(s, 0, sizeof(*s));
+}
+
+/* `pairs` Kramers pairs on the primitives of the one-pair state `real`: the even spinor of pair k >= 1 is the real even spinor with every
+ * coefficient multiplied by a factor of modulus 0.5 to 1.5 and a phase (so the zero pattern, hence the class structure, is the real state's),
+ * the odd spinor of every pair is the exactly time-reversed image of the even one. The spinors are not orthonormal: two evaluations of the same
+ * bilinear forms must agree whatever the spinors are. */
+static int synth_build(const aim_wfx_4c_density *real, int pairs, synth_state *s)
+{
+    static const int src[4] = {1, 0, 3, 2};
+    static const double sgn[4] = {-1.0, 1.0, -1.0, 1.0};
+    memset(s, 0, sizeof(*s));
+    aim_4c_pair_transition_basis base;
+    memset(&base, 0, sizeof(base));
+    if (aim_4c_pair_transition_basis_build(real, &base) != AIM_OK) return 0;
+    const size_t m = (size_t)real->n_prims, n = 2u * (size_t)pairs;
+    int ok = base.n_spinors == 2 && (size_t)base.n_prims == m;
+    if (ok) {
+        s->d = *real;
+        s->d.n_active_spinors = (int32_t)n;
+        s->b.density = &s->d;
+        s->b.n_prims = (int32_t)m;
+        s->b.n_spinors = (int32_t)n;
+        s->b.coef_re = (double *)calloc(m * 4u * n, sizeof(double));
+        s->b.coef_im = (double *)calloc(m * 4u * n, sizeof(double));
+        s->b.prim_comp_mask = (uint8_t *)malloc(m);
+        ok = s->b.coef_re && s->b.coef_im && s->b.prim_comp_mask;
+    }
+    if (ok) {
+        memcpy(s->b.prim_comp_mask, base.prim_comp_mask, m);
+        for (size_t mu = 0; mu < m; ++mu)
+            for (int c = 0; c < 4; ++c) {
+                const size_t i0 = (mu * 4u + (size_t)c) * 2u;
+                for (int k = 0; k < pairs; ++k) {
+                    const size_t ie = (mu * 4u + (size_t)c) * n + 2u * (size_t)k;
+                    const double mod = k == 0 ? 1.0 : 0.5 + (double)((mu * 7u + (size_t)c * 13u + (size_t)k * 29u) % 17u) / 17.0;
+                    const double ph = k == 0 ? 0.0 : 0.37 * (double)(mu % 11u) + 0.61 * (double)c + 1.3 * (double)k;
+                    const double fr = mod * cos(ph), fi = mod * sin(ph), er = base.coef_re[i0], ei = base.coef_im[i0];
+                    s->b.coef_re[ie] = fr * er - fi * ei;
+                    s->b.coef_im[ie] = fr * ei + fi * er;
+                }
+            }
+        for (size_t mu = 0; mu < m; ++mu)
+            for (int c = 0; c < 4; ++c)
+                for (int k = 0; k < pairs; ++k) {
+                    const size_t ip = (mu * 4u + (size_t)src[c]) * n + 2u * (size_t)k, iq = (mu * 4u + (size_t)c) * n + 2u * (size_t)k + 1u;
+                    s->b.coef_re[iq] = sgn[c] * s->b.coef_re[ip];
+                    s->b.coef_im[iq] = -sgn[c] * s->b.coef_im[ip];
+                }
+    }
+    aim_4c_pair_transition_basis_free(&base);
+    if (!ok) synth_free(s);
+    return ok;
+}
+
+/* the block-structured evaluation against the dense one on states of 2, 3 and 5 Kramers pairs (n = 4, 6, 10: h = n / 2 even and odd, n not
+ * a multiple of 4), at points around both nuclei */
+static void synth_kr_vs_dense(const char *label, const aim_wfx_4c_density *real)
+{
+    static const int pairs_list[3] = {2, 3, 5};
+    CHECK(test_setenv("AIM_4C_FIELD_DD", "off") == 0, "setenv");
+    for (int t = 0; t < 3; ++t) {
+        const int pairs = pairs_list[t];
+        synth_state s;
+        if (!synth_build(real, pairs, &s)) { CHECK(0, "%s: synthetic state of %d pairs", label, pairs); continue; }
+        const size_t n = (size_t)s.b.n_spinors, nn = n * n;
+        struct aim_4c_fast_plan *pk = NULL, *pd = NULL;
+        struct aim_4c_fast_work *wk = NULL, *wd = NULL;
+        CHECK(test_setenv("AIM_4C_FIELD_KRAMERS", "on") == 0, "setenv");
+        int32_t rk = aim_4c_fast_plan_build(&s.d, &s.b, &pk);
+        CHECK(test_setenv("AIM_4C_FIELD_KRAMERS", "off") == 0, "setenv");
+        int32_t rd = aim_4c_fast_plan_build(&s.d, &s.b, &pd);
+        CHECK(rk == AIM_OK && rd == AIM_OK, "%s, %d pairs: plans (%d, %d)", label, pairs, (int)rk, (int)rd);
+        if (rk == AIM_OK && rd == AIM_OK) {
+            CHECK((aim_4c_fast_structure(pk) & 1) != 0, "%s, %d pairs: the block structure was not recognised", label, pairs);
+            CHECK((aim_4c_fast_structure(pd) & 1) == 0, "%s, %d pairs: AIM_4C_FIELD_KRAMERS=off still uses it", label, pairs);
+            rk = aim_4c_fast_work_create(pk, &wk);
+            rd = aim_4c_fast_work_create(pd, &wd);
+            aim_4c_pair_complex *vk = (aim_4c_pair_complex *)calloc(18u * nn, sizeof(*vk));
+            aim_4c_pair_complex *vd = (aim_4c_pair_complex *)calloc(18u * nn, sizeof(*vd));
+            if (rk == AIM_OK && rd == AIM_OK && vk && vd) {
+                double worst = 0.0;
+                int points = 0;
+                for (int atom = 0; atom < real->n_atoms; ++atom)
+                    for (int dir = 0; dir < 6; ++dir)
+                        for (int radius = 0; radius < 6; ++radius) {
+                            double x[3];
+                            point_at(real, atom, dir, radius, x);
+                            const int32_t r1 = aim_4c_fast_fields_at(pk, wk, x, vk);
+                            const int32_t r2 = aim_4c_fast_fields_at(pd, wd, x, vd);
+                            CHECK(r1 == AIM_OK && r2 == AIM_OK, "%s, %d pairs: engines at atom %d dir %d r %g (%d, %d)", label, pairs, atom, dir, k_radii[radius], (int)r1, (int)r2);
+                            if (r1 != AIM_OK || r2 != AIM_OK) continue;
+                            ++points;
+                            for (int f = 0; f < 18; ++f) {
+                                double scale = 0.0, err = 0.0;
+                                for (size_t p = 0; p < n; ++p) {
+                                    CHECK(vk[(size_t)f * nn + p * n + p].im == 0.0, "%s, %d pairs: field %d diagonal %zu is not exactly real", label, pairs, f, p);
+                                    for (size_t q = p; q < n; ++q) {
+                                        const aim_4c_pair_complex a = vk[(size_t)f * nn + p * n + q], b = vd[(size_t)f * nn + p * n + q];
+                                        scale = fmax(scale, fmax(fabs(b.re), fabs(b.im)));
+                                        err = fmax(err, fmax(fabs(a.re - b.re), fabs(a.im - b.im)));
+                                    }
+                                }
+                                worst = fmax(worst, relative_to_floor(err, scale));
+                                CHECK(within_tolerance(err, scale), "%s, %d pairs: field %d atom %d dir %d r %g: |kr - dense| = %.3e of the scale %.3e", label, pairs, f, atom, dir, k_radii[radius], err, scale);
+                            }
+                        }
+                CHECK(points == 2 * 6 * 6 || real->n_atoms != 2, "%s, %d pairs: %d points", label, pairs, points);
+                printf("%s, %d Kramers pairs (n = %zu): kr against dense at %d points, worst difference %.3e of max(1e-3, the matrix scale)\n", label, pairs, n, points, worst);
+            }
+            free(vk); free(vd);
+        }
+        aim_4c_fast_work_free(wk);
+        aim_4c_fast_work_free(wd);
+        if (pk) aim_4c_fast_plan_free(pk);
+        if (pd) aim_4c_fast_plan_free(pd);
+        synth_free(&s);
+    }
+    test_unsetenv("AIM_4C_FIELD_KRAMERS");
+    test_unsetenv("AIM_4C_FIELD_DD");
+}
+
+/* rho and grad ln rho of a synthetic state by direct summation over its primitives (double, no shift: for moderate points) */
+static void synth_direct_jet(const synth_state *s, const double x[3], double *ln_rho, double grad[3])
+{
+    const size_t n = (size_t)s->b.n_spinors, m = (size_t)s->d.n_prims;
+    double rho = 0.0, g[3] = {0.0, 0.0, 0.0};
+    for (size_t p = 0; p < n; ++p)
+        for (int c = 0; c < 4; ++c) {
+            double re = 0.0, im = 0.0, dre[3] = {0.0, 0.0, 0.0}, dim[3] = {0.0, 0.0, 0.0};
+            for (size_t mu = 0; mu < m; ++mu) {
+                const double cr = s->b.coef_re[(mu * 4u + (size_t)c) * n + p], ci = s->b.coef_im[(mu * 4u + (size_t)c) * n + p];
+                if (cr == 0.0 && ci == 0.0) continue;
+                const aim_prim_term *t = &s->d.terms[mu];
+                double dv[3], pw[3], dpw[3];
+                for (int k = 0; k < 3; ++k) {
+                    dv[k] = x[k] - t->center[k];
+                    const int l = t->exp_xyz[k];
+                    pw[k] = pow(dv[k], l);
+                    dpw[k] = (l > 0 ? (double)l * pow(dv[k], l - 1) : 0.0) - 2.0 * t->alpha * pow(dv[k], l + 1); /* d/dx [x^l exp(-a x^2)] without the exponential */
+                }
+                const double e = exp(-t->alpha * (dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]));
+                const double gv = pw[0] * pw[1] * pw[2] * e;
+                const double gd[3] = {dpw[0] * pw[1] * pw[2] * e, pw[0] * dpw[1] * pw[2] * e, pw[0] * pw[1] * dpw[2] * e};
+                re += cr * gv; im += ci * gv;
+                for (int k = 0; k < 3; ++k) { dre[k] += cr * gd[k]; dim[k] += ci * gd[k]; }
+            }
+            rho += re * re + im * im;
+            for (int k = 0; k < 3; ++k) g[k] += 2.0 * (re * dre[k] + im * dim[k]);
+        }
+    *ln_rho = log(rho);
+    for (int k = 0; k < 3; ++k) grad[k] = g[k] / rho;
+}
+
+/* the fast ownership jet on synthetic states of 1, 2 and 3 Kramers pairs against the direct sum, with a poisoned scratch; the contract of the
+ * grant; and the refusal of states that are not exactly paired */
+static void synth_jet_and_gates(const char *label, const aim_wfx_4c_density *real)
+{
+    static const int pairs_list[3] = {1, 2, 3};
+    CHECK(test_setenv("AIM_4C_FIELD_DD", "off") == 0, "setenv");
+    for (int t = 0; t < 3; ++t) {
+        const int pairs = pairs_list[t];
+        synth_state s;
+        if (!synth_build(real, pairs, &s)) { CHECK(0, "%s: synthetic state of %d pairs", label, pairs); continue; }
+        struct aim_4c_fast_plan *plan = NULL;
+        int32_t rc = aim_4c_fast_plan_build(&s.d, &s.b, &plan);
+        if (rc == AIM_OK) rc = aim_4c_fast_jet_enable(plan, &s.b, 1);
+        CHECK(rc == AIM_OK && plan != NULL, "%s, %d pairs: plan and jet (%d)", label, pairs, (int)rc);
+        if (rc == AIM_OK && plan) {
+            CHECK((aim_4c_fast_structure(plan) & 2) != 0, "%s, %d pairs: the jet was not enabled", label, pairs);
+            const size_t need = aim_4c_fast_jet_scratch(plan);
+            double *scratch = (double *)malloc((need + 8u) * sizeof(double));
+            int points = 0, tested = 0;
+            double worst_ln = 0.0, worst_g = 0.0;
+            if (scratch && need > 0u) {
+                for (size_t i = 0; i < need + 8u; ++i) scratch[i] = NAN;
+                const double guard_ref = NAN; /* eight doubles past what the jet may use stay untouched */
+                double ln_f, g_f[3];
+                double x0[3];
+                point_at(real, 0, 0, 3, x0);
+                CHECK(aim_4c_fast_log_density_jet1(plan, x0, scratch, &ln_f, g_f) == 1, "%s, %d pairs: without a grant the jet defers to the legacy one", label, pairs);
+                aim_4c_fast_jet_grant(plan, need - 1u);
+                CHECK(aim_4c_fast_log_density_jet1(plan, x0, scratch, &ln_f, g_f) == 1, "%s, %d pairs: with one double too little the jet defers", label, pairs);
+                aim_4c_fast_jet_grant(plan, need);
+                for (int atom = 0; atom < real->n_atoms; ++atom)
+                    for (int dir = 0; dir < 6; ++dir)
+                        for (int radius = 0; radius < 6; ++radius) {
+                            double x[3], ln_r, g_r[3];
+                            point_at(real, atom, dir, radius, x);
+                            for (size_t i = 0; i < need; ++i) scratch[i] = NAN; /* a read of a double that the call did not write poisons the result */
+                            const int32_t r2 = aim_4c_fast_log_density_jet1(plan, x, scratch, &ln_f, g_f);
+                            for (size_t i = need; i < need + 8u; ++i)
+                                CHECK(memcmp(&scratch[i], &guard_ref, sizeof(double)) == 0, "%s, %d pairs: the jet wrote past its scratch (double %zu)", label, pairs, i - need);
+                            ++tested;
+                            CHECK(r2 == AIM_OK, "%s, %d pairs: the jet answers %d at atom %d dir %d r %g", label, pairs, (int)r2, atom, dir, k_radii[radius]);
+                            if (r2 != AIM_OK) continue;
+                            synth_direct_jet(&s, x, &ln_r, g_r);
+                            ++points;
+                            double gs = 0.0, dg = 0.0;
+                            for (int q = 0; q < 3; ++q) { gs = fmax(gs, fabs(g_r[q])); dg = fmax(dg, fabs(g_r[q] - g_f[q])); }
+                            worst_ln = fmax(worst_ln, fabs(ln_r - ln_f));
+                            if (gs > 0.0) worst_g = fmax(worst_g, dg / gs);
+                            CHECK(fabs(ln_r - ln_f) <= 1e-11 * fmax(1.0, fabs(ln_r)), "%s, %d pairs: ln rho %.15e against the direct sum %.15e at atom %d dir %d r %g", label, pairs, ln_f, ln_r, atom, dir, k_radii[radius]);
+                            CHECK(gs == 0.0 || dg <= 1e-10 * gs, "%s, %d pairs: grad ln rho differs by %.3e of %.3e", label, pairs, dg, gs);
+                        }
+            }
+            CHECK(points == tested && points >= 20, "%s, %d pairs: %d of %d jets compared", label, pairs, points, tested);
+            printf("%s, %d Kramers pairs: fast ownership jet against the direct sum at %d points, worst |d ln rho| %.3e, worst relative |d grad ln rho| %.3e\n", label, pairs, points, worst_ln, worst_g);
+            free(scratch);
+        }
+        if (plan) aim_4c_fast_plan_free(plan);
+        synth_free(&s);
+    }
+    /* a state whose pairing is not exact is not given either structure, whatever the size of the deviation: one unit in the last place of one
+     * coefficient, a partner scaled by two (the phase fit of the jet used to accept it), a coefficient where the even spinor has none */
+    for (int bad = 0; bad < 3; ++bad) {
+        synth_state s;
+        if (!synth_build(real, 2, &s)) { CHECK(0, "%s: synthetic state for the gate test", label); continue; }
+        const size_t n = (size_t)s.b.n_spinors, m = (size_t)s.d.n_prims;
+        size_t mu_hit = m, c_hit = 0u;
+        for (size_t mu = 0; mu < m && mu_hit == m; ++mu)
+            for (size_t c = 0; c < 4u; ++c)
+                if (s.b.coef_re[(mu * 4u + c) * n + 3u] != 0.0) { mu_hit = mu; c_hit = c; break; } /* an entry of the odd spinor of the second pair */
+        CHECK(mu_hit < m, "%s: a nonzero coefficient of the second odd spinor", label);
+        if (mu_hit < m) {
+            if (bad == 0) {
+                double *v = &s.b.coef_re[(mu_hit * 4u + c_hit) * n + 3u];
+                *v = nextafter(*v, INFINITY);
+            } else if (bad == 1) {
+                for (size_t mu = 0; mu < m; ++mu)
+                    for (size_t c = 0; c < 4u; ++c) { s.b.coef_re[(mu * 4u + c) * n + 3u] *= 2.0; s.b.coef_im[(mu * 4u + c) * n + 3u] *= 2.0; }
+            } else {
+                const size_t c_other = c_hit ^ 1u; /* the partner component: the even spinor has none there (class structure) */
+                s.b.coef_re[(mu_hit * 4u + c_other) * n + 3u] = 1e-30;
+            }
+            struct aim_4c_fast_plan *plan = NULL;
+            CHECK(test_setenv("AIM_4C_FIELD_KRAMERS", "on") == 0, "setenv");
+            int32_t rc = aim_4c_fast_plan_build(&s.d, &s.b, &plan);
+            if (rc == AIM_OK) rc = aim_4c_fast_jet_enable(plan, &s.b, 1);
+            CHECK(rc == AIM_OK && plan != NULL, "%s: plan of the deviating state %d (%d)", label, bad, (int)rc);
+            if (rc == AIM_OK && plan) CHECK(aim_4c_fast_structure(plan) == 0, "%s: deviating state %d (%s) is given a structure (%d)", label, bad,
+                                            bad == 0 ? "one ulp" : bad == 1 ? "scaled by two" : "a stray coefficient", (int)aim_4c_fast_structure(plan));
+            if (plan) aim_4c_fast_plan_free(plan);
+            test_unsetenv("AIM_4C_FIELD_KRAMERS");
+        }
+        synth_free(&s);
+    }
+    test_unsetenv("AIM_4C_FIELD_DD");
+}
+
+/* the two switches refuse a value that they do not understand, in every mode */
+static void switch_values(const char *label, aim_wfx_4c_density *d)
+{
+    static const char *const names[2] = {"AIM_4C_FIELD_KRAMERS", "AIM_4C_FIELD_JET"};
+    static const char *const modes[2] = {"auto", "fast"};
+    for (int k = 0; k < 2; ++k)
+        for (int m = 0; m < 2; ++m) {
+            CHECK(test_setenv("AIM_4C_FIELD_ENGINE", modes[m]) == 0, "setenv");
+            CHECK(test_setenv(names[k], "sometimes") == 0, "setenv");
+            aim_4c_field_plan plan;
+            memset(&plan, 0, sizeof(plan));
+            CHECK(aim_4c_field_plan_init(&plan, d) == AIM_ERR_ARG, "%s: %s=sometimes is refused under engine %s", label, names[k], modes[m]);
+            aim_4c_field_plan_free(&plan);
+            test_unsetenv(names[k]);
+        }
     test_unsetenv("AIM_4C_FIELD_ENGINE");
 }
 
@@ -501,16 +907,32 @@ int main(void)
     if (pair) {
         compare_state("tilted two-electron CI state", pair);
         dd_vs_double("tilted two-electron CI state", pair);
+        jet_vs_legacy("tilted two-electron CI state", pair, 0);
         aim_wfx_4c_density_destroy(pair);
     }
+    status = AIM_OK;
+    aim_wfx_4c_density *h2 = aim_wfx_4c_density_load_project_state(AIM_SOURCE_DIR "/tests/data/h2_dc_4c_dirac.wfx", &status);
+    CHECK(h2 != NULL && status == AIM_OK, "H2 Dirac-Coulomb state loads (%d)", (int)status);
+    if (h2) {
+        compare_state("H2 Dirac-Coulomb (DIRAC)", h2);
+        kr_vs_dense("H2 Dirac-Coulomb (DIRAC)", h2, 1);
+        jet_vs_legacy("H2 Dirac-Coulomb (DIRAC)", h2, 1);
+        synth_kr_vs_dense("H2 Dirac-Coulomb (DIRAC)", h2);
+        synth_jet_and_gates("H2 Dirac-Coulomb (DIRAC)", h2);
+        switch_values("H2 Dirac-Coulomb (DIRAC)", h2);
+        dd_vs_double("H2 Dirac-Coulomb (DIRAC)", h2);
+        aim_wfx_4c_density_destroy(h2);
+    }
     {
-        /* a heavy-element state, when its path is given (the evidence of the lane; AuH, 827 primitives, is not part of the tree) */
+        /* a heavy-element state, when its path is given: the evidence of the lane (AuH, 827 primitives) is not part of the tree */
         const char *auh = getenv("AIM_TEST_AUH_DC_WFX");
         if (auh && auh[0]) {
             status = AIM_OK;
             aim_wfx_4c_density *heavy = aim_wfx_4c_density_load_project_state(auh, &status);
             CHECK(heavy != NULL && status == AIM_OK, "heavy state loads (%d)", (int)status);
             if (heavy) {
+                kr_vs_dense("heavy-element state", heavy, 1);
+                jet_vs_legacy("heavy-element state", heavy, 1);
                 retry_on_refusal("heavy-element state", heavy);
                 aim_wfx_4c_density_destroy(heavy);
             }

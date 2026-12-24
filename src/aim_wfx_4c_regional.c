@@ -79,6 +79,10 @@ static void aim_4c_regional_log_density(
     const void *user, const double xyz[3], double *scratch, double *log_density, double grad[3])
 {
     const aim_4c_field_plan *plan = (const aim_4c_field_plan *)user;
+    /* a large basis: the jet of the fast engine (same definition, the even spinors with weight 2); status 1 means that the point
+     * is outside what its shifted evaluation covers, and the legacy jet answers */
+    if (plan->basis.fast && plan->basis.fast_primary &&
+        aim_4c_fast_log_density_jet1(plan->basis.fast, xyz, scratch, log_density, grad) == AIM_OK) return;
     if (aim_wfx_4c_log_density_jet(plan->density, xyz, 1, scratch, log_density, grad, NULL) != AIM_OK) {
         *log_density = NAN;
         grad[0] = grad[1] = grad[2] = NAN;
@@ -294,12 +298,15 @@ static void aim_4c_regional_field_engine_note(
             dd[0] = '\0';
         }
     }
-    if (plan->basis.fast && plan->basis.fast_primary)
+    if (plan->basis.fast && plan->basis.fast_primary) {
+        const int32_t st = aim_4c_fast_structure(plan->basis.fast);
         (void)snprintf(note, cap,
-            "field engine fast exact (%d primitives, %d spinors; %.1f MiB shared, %.1f MiB per worker)%s%s",
+            "field engine fast exact (%d primitives, %d spinors; %.1f MiB shared, %.1f MiB per worker%s%s)%s%s",
             (int)density->n_prims, (int)density->n_active_spinors,
             (double)aim_4c_fast_plan_bytes(plan->basis.fast) / 1048576.0,
-            (double)aim_4c_fast_work_bytes(plan->basis.fast) / 1048576.0, dd[0] ? "; " : "", dd);
+            (double)aim_4c_fast_work_bytes(plan->basis.fast) / 1048576.0,
+            (st & 1) ? "; Kramers block structure" : "", (st & 2) ? "; fast ownership jet" : "", dd[0] ? "; " : "", dd);
+    }
     else if (plan->basis.fast && n_fallback > 0)
         (void)snprintf(note, cap,
             "field engine legacy (%d primitives) with NAMED FALLBACK: its Hermiticity or contraction gate refused %lld field "
@@ -1414,6 +1421,11 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
     field.user = &plan;
     field.n_scratch = plan.source.n_scratch;
     if (plan.basis.fast) plan.basis.fast_retry = 1; /* this driver counts a retry and names it in the run note */
+    if (plan.basis.fast && plan.basis.fast_primary) {
+        if (aim_4c_fast_jet_scratch(plan.basis.fast) > (size_t)field.n_scratch)
+            field.n_scratch = (aim_int)aim_4c_fast_jet_scratch(plan.basis.fast); /* the scratch of the fast ownership jet */
+        aim_4c_fast_jet_grant(plan.basis.fast, (size_t)field.n_scratch); /* the jet answers only with what it was granted */
+    }
     field.log_density = aim_4c_regional_log_density;
     field.log_hessian = aim_4c_regional_log_hessian;
     field.density = aim_4c_regional_density;

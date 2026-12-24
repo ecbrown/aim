@@ -23,6 +23,11 @@
  * is off by more than 1e-11 takes the DD values; the points within a radius of a nucleus can be evaluated in DD throughout. Counters
  * are per worker (slots) and summed after the workers have finished; the file has no system-layer code (CONVENTIONS 1.6).
  *
+ * Plans of a state with the exact block structure of a Kramers-restricted Dirac calculation (two classes of spinors without a shared
+ * coefficient row, every odd spinor the time-reversed partner of the even one before it; plan time, verified) take the "kr" path:
+ * only the even spinors' blocks are multiplied and the other class blocks are read off by sign and conjugation, a quarter of the GEMM
+ * work, the same matrices. The order-1 ownership jet of the zero-flux surface search has the same pairing as its only requirement.
+ *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
  */
@@ -122,6 +127,13 @@ struct aim_4c_fast_plan {
     int32_t *rg_rep;      /* [n_rg] a primitive of each group */
     struct aim_4c_fast_dd_plan *dd; /* the double-double data (aim_4c_fast_dd_enable), NULL when not built */
     aim_4c_fast_dd_policy dd_policy;
+    /* the block-structured Kramers evaluation (aim_4c_fast_fields_at_kr), when the structure of the state allows it: kr is set when the
+     * structure has been verified and used; kr_n[1..4] are the numbers of primitives of the types T1..T4, kr_x[c] the rows of the
+     * type of comp c of the even spinors, [Re | Im] of n/2 columns each (kr_n[c + 1] x n) */
+    int32_t kr;
+    int32_t kr_n[5];
+    double *kr_x[4];
+    struct aim_4c_fast_jet *jet; /* the order-1 J0 log-density jet of the ownership traces, or NULL */
     uint64_t plan_bytes;
     uint64_t work_bytes;
 };
@@ -138,6 +150,10 @@ struct aim_4c_fast_work {
     double *mre[10], *mim[10]; /* current-type accumulators, n x n */
     struct aim_4c_fast_dd_work *dd; /* the double-double workspace of a plan that has DD data */
     aim_4c_fast_stats *stats;       /* this worker's counter slot of the plan (slot 0 until bound to a worker id) */
+    /* kr evaluation (plans with pl->kr): kernel blocks by type, forward and back products, class blocks */
+    double *kll_t[4][3], *kss_t[4][3], *ksl_t[10][4];
+    double *kf[8], *kg[8];
+    double *kblk[10][4][2];
 };
 
 /* Dirac alpha tables of the generic path: component c of the left spinor couples to component alpha_row[axis][c]
@@ -192,6 +208,8 @@ static size_t aim_4c_fast_rg_index(size_t a, size_t b, size_t g)
 struct aim_4c_fast_dd_plan;
 struct aim_4c_fast_dd_work;
 static void aim_4c_fast_dd_plan_free(struct aim_4c_fast_dd_plan *dp);
+struct aim_4c_fast_jet;
+static void aim_4c_fast_jet_free(struct aim_4c_fast_jet *jp);
 static void aim_4c_fast_dd_work_free(struct aim_4c_fast_dd_work *w);
 static int32_t aim_4c_fast_dd_work_create(const struct aim_4c_fast_plan *pl, struct aim_4c_fast_dd_work **out);
 
@@ -207,6 +225,8 @@ AIM_INTERNAL void aim_4c_fast_plan_free(struct aim_4c_fast_plan *plan)
     free(plan->cstack);
     free(plan->rg_of_prim);
     free(plan->rg_rep);
+    for (int c = 0; c < 4; ++c) free(plan->kr_x[c]);
+    aim_4c_fast_jet_free(plan->jet);
     aim_4c_fast_dd_plan_free(plan->dd);
     free(plan->slots);
     free(plan->dd_policy.nuc);
@@ -246,6 +266,96 @@ static double aim_4c_fast_product_center(double alpha_a, double ca, double alpha
     return (alpha_a * ca + alpha_b * cb) / p;
 }
 
+
+/* ================================================================================================================== */
+/* Block-structured, Kramers-paired evaluation of the same eighteen matrices ("kr").
+ *
+ * The spinor coefficients of a closed-shell Dirac state exported by a Kramers-restricted program have an exact structure: the spinors
+ * of even index form one class A and those of odd index a second class B (no primitive-component row carries both), every odd
+ * spinor is the time-reversed partner of the even one before it, C_{2k+1} = Theta C_{2k} with Theta(c0, c1, c2, c3) = (-conj c1,
+ * conj c0, -conj c3, conj c2), and each primitive of the large class is a row of comp 0 for one class and of comp 1 for the other
+ * (types T1 = (A, B), T2 = (B, A)), likewise for the small class (T3, T4). Then every product of the dense transform with the
+ * odd spinors is a sign change or a complex conjugate of a product with the even spinors, and the zero blocks of C are skipped:
+ * only the even spinors' blocks X_c (rows of the type of comp c) are multiplied, four class blocks AA, AB, BA, BB of each matrix
+ * are read off four real products per family with the extraction rules
+ *     X^+ F   : re = P00 + P11, im = P01 - P10       X^+ conj(F) : re = P00 - P11, im = -P01 - P10
+ *     X^T F   : re = P00 - P11, im = P01 + P10       X^T conj(F) : re = P00 + P11, im = P10 - P01
+ * (P = XR^T FR, the real product of the stacked [Re | Im] columns), and the GEMM work falls to about a quarter. Nothing is
+ * approximated: the structure is verified at plan time (exact zeros, Kramers pairing with phase 1 bit for bit in every coefficient)
+ * and the dense path is used when it does not hold. The same matrices as aim_4c_fast_fields_at, to floating-point reassociation. */
+static const int aim_4c_fast_kr_pi[4] = {1, 0, 3, 2};
+static const int aim_4c_fast_kr_sign[4] = {-1, 1, -1, 1};
+
+/* type of each primitive (1..4), 0 when the structure does not hold; counts n_t in cnt[1..4] */
+static int aim_4c_fast_kr_types(const aim_wfx_4c_density *d, const aim_4c_pair_transition_basis *basis, int8_t *ptype, int32_t cnt[5])
+{
+    const int32_t m = d->n_prims, n = d->n_active_spinors;
+    if (n < 2 || (n & 1) != 0) return 0;
+    memset(cnt, 0, 5u * sizeof(int32_t));
+    for (int32_t mu = 0; mu < m; ++mu) {
+        int sig[4];
+        for (int c = 0; c < 4; ++c) {
+            int ev = 0, od = 0;
+            for (int32_t p = 0; p < n; ++p) {
+                const size_t i = (((size_t)mu * 4u + (size_t)c) * (size_t)n) + (size_t)p;
+                if (basis->coef_re[i] != 0.0 || basis->coef_im[i] != 0.0) { if (p & 1) od = 1; else ev = 1; }
+            }
+            sig[c] = ev && od ? 3 : ev ? 1 : od ? 2 : 0; /* 1 even only, 2 odd only */
+        }
+        ptype[mu] = 0;
+        const uint8_t mask = basis->prim_comp_mask[mu];
+        if (mask == 0u) continue;
+        if (mask == 1u && sig[2] == 0 && sig[3] == 0) {
+            if (sig[0] == 1 && sig[1] == 2) ptype[mu] = 1;
+            else if (sig[0] == 2 && sig[1] == 1) ptype[mu] = 2;
+        } else if (mask == 2u && sig[0] == 0 && sig[1] == 0) {
+            if (sig[2] == 1 && sig[3] == 2) ptype[mu] = 3;
+            else if (sig[2] == 2 && sig[3] == 1) ptype[mu] = 4;
+        }
+        if (ptype[mu] == 0) return 0;
+        ++cnt[ptype[mu]];
+    }
+    return cnt[1] > 0 && cnt[2] > 0 && cnt[3] > 0 && cnt[4] > 0;
+}
+
+/* Kramers pairing with phase one, exactly: C_{mu c, 2k+1} = Theta(C_{mu, 2k}) in every coefficient, bit for bit (a coefficient of any
+ * size that differs, however slightly, is a refusal and the dense path serves the state). A tolerance relative to the norm of a spinor
+ * would admit relative errors of 1e-8 in the diffuse coefficients that sit next to core coefficients 1e6 times larger, so none is used;
+ * the exports of Kramers-restricted programs (DIRAC: AuH, Au2, H2) pair exactly. The block structure of the primitives
+ * (aim_4c_fast_kr_types) and the ownership jet (aim_4c_fast_jet_build_rows) both stand on this test. */
+static int aim_4c_fast_kramers_exact(const aim_4c_pair_transition_basis *basis, int32_t m, int32_t n)
+{
+    static const int src[4] = {1, 0, 3, 2};
+    static const double sgn[4] = {-1.0, 1.0, -1.0, 1.0};
+    if (n < 2 || (n & 1) != 0) return 0;
+    for (int32_t k = 0; k + 1 < n; k += 2) {
+        int any = 0;
+        for (int32_t mu = 0; mu < m; ++mu) {
+            for (int c = 0; c < 4; ++c) {
+                const size_t ip = (((size_t)mu * 4u + (size_t)src[c]) * (size_t)n) + (size_t)k;
+                const size_t iq = (((size_t)mu * 4u + (size_t)c) * (size_t)n) + (size_t)(k + 1);
+                const double tr = sgn[c] * basis->coef_re[ip], ti = -sgn[c] * basis->coef_im[ip]; /* Theta of the even spinor */
+                if (!(basis->coef_re[iq] == tr && basis->coef_im[iq] == ti)) return 0; /* also refuses a NaN */
+                if (tr != 0.0 || ti != 0.0) any = 1;
+            }
+        }
+        if (!any) return 0; /* a pair of zero spinors */
+    }
+    return 1;
+}
+
+/* AIM_4C_FIELD_KRAMERS and AIM_4C_FIELD_JET: off (never), on or auto (whenever the exact structure is there, the default); any other
+ * value is a refusal, as for AIM_4C_FIELD_ENGINE and AIM_4C_FIELD_DD. */
+static int32_t aim_4c_fast_env_switch(const char *name, int *wanted)
+{
+    const char *env = getenv(name);
+    *wanted = 1;
+    if (!env || env[0] == '\0' || strcmp(env, "on") == 0 || strcmp(env, "auto") == 0) return AIM_OK;
+    if (strcmp(env, "off") == 0) { *wanted = 0; return AIM_OK; }
+    aim_error_detail_set("%s must be off, on or auto, not '%s'", name, env);
+    return AIM_ERR_ARG;
+}
+
 AIM_INTERNAL int32_t aim_4c_fast_plan_build(
     const aim_wfx_4c_density *d, const aim_4c_pair_transition_basis *basis, struct aim_4c_fast_plan **plan_out)
 {
@@ -261,6 +371,7 @@ AIM_INTERNAL int32_t aim_4c_fast_plan_build(
     int32_t *rg = (int32_t *)malloc((size_t)m * sizeof(int32_t));
     int32_t *rep = (int32_t *)malloc((size_t)m * sizeof(int32_t));
     aim_4c_fast_tmp_pair *tmp = NULL;
+    int8_t *ptype = NULL;
     size_t tmp_cap = 0u, ntmp = 0u;
     double *ex[3] = {NULL, NULL, NULL};
     size_t t16_cap = 0u, t24_cap = 0u;
@@ -270,8 +381,15 @@ AIM_INTERNAL int32_t aim_4c_fast_plan_build(
     pl->n = n;
     pl->slots = (aim_4c_fast_stats *)calloc(AIM_4C_FAST_SLOTS, sizeof(*pl->slots));
     if (!pl->slots) { rc = AIM_ERR_NOMEM; goto done; }
-    /* 1. classes and local indices; primitives without any coefficient are inactive */
+    /* 1. classes and local indices; primitives without any coefficient are inactive. When the block structure of the spinor
+     * coefficients holds (aim_4c_fast_kr_types, Kramers pairing with phase one) the local indices are ordered by type, so that
+     * the rows of every class and component are contiguous. */
     int32_t mL = 0, mS = 0;
+    ptype = (int8_t *)calloc((size_t)m, 1u);
+    int32_t tcnt[5] = {0, 0, 0, 0, 0};
+    int kr_wanted = 1;
+    if (aim_4c_fast_env_switch("AIM_4C_FIELD_KRAMERS", &kr_wanted) != AIM_OK) { rc = AIM_ERR_ARG; goto done; }
+    int kr_ok = ptype && kr_wanted && aim_4c_fast_kr_types(d, basis, ptype, tcnt) && aim_4c_fast_kramers_exact(basis, m, n);
     for (int32_t mu = 0; mu < m; ++mu) {
         const uint8_t mask = basis->prim_comp_mask[mu];
         if (mask == 1u) { cls[mu] = 0; loc[mu] = mL++; }
@@ -280,6 +398,17 @@ AIM_INTERNAL int32_t aim_4c_fast_plan_build(
         else { rc = AIM_ERR_UNSUPPORTED; goto done; } /* a primitive that carries both classes */
     }
     if (mL <= 0 || mS <= 0) { rc = AIM_ERR_UNSUPPORTED; goto done; }
+    if (kr_ok && (tcnt[1] + tcnt[2] != mL || tcnt[3] + tcnt[4] != mS)) kr_ok = 0;
+    if (kr_ok) {
+        int32_t pos[5] = {0, 0, 0, 0, 0};
+        for (int32_t mu = 0; mu < m; ++mu) {
+            const int t = ptype[mu];
+            if (t == 1) loc[mu] = pos[1]++;
+            else if (t == 2) loc[mu] = tcnt[1] + pos[2]++;
+            else if (t == 3) loc[mu] = pos[3]++;
+            else if (t == 4) loc[mu] = tcnt[3] + pos[4]++;
+        }
+    }
     pl->mL = mL;
     pl->mS = mS;
     {   /* the per-worker bytes depend on mL, mS, n alone: refuse before the pair tables are built */
@@ -501,17 +630,58 @@ AIM_INTERNAL int32_t aim_4c_fast_plan_build(
             }
         }
     }
+    if (kr_ok) {
+        const size_t h = (size_t)n / 2u, nsz = (size_t)n;
+        for (int c = 0; c < 4; ++c) {
+            const size_t nc = (size_t)tcnt[c + 1];
+            pl->kr_x[c] = (double *)calloc(nc * nsz, sizeof(double));
+            if (!pl->kr_x[c]) { rc = AIM_ERR_NOMEM; goto done; }
+            const int32_t *prim = c < 2 ? pl->l_prim : pl->s_prim;
+            const size_t base = (c == 1) ? (size_t)tcnt[1] : (c == 3) ? (size_t)tcnt[3] : 0u;
+            for (size_t i = 0; i < nc; ++i) {
+                const int32_t mu = prim[base + i];
+                for (size_t k = 0; k < h; ++k) {
+                    const size_t idx = (((size_t)mu * 4u + (size_t)c) * nsz) + 2u * k;
+                    pl->kr_x[c][i * nsz + k] = basis->coef_re[idx];
+                    pl->kr_x[c][i * nsz + h + k] = basis->coef_im[idx];
+                }
+            }
+        }
+        memcpy(pl->kr_n, tcnt, sizeof(tcnt));
+        pl->kr = 1;
+    }
     /* 6. memory accounting against the two documented bounds */
     pl->plan_bytes = (uint64_t)sizeof(*pl) + (uint64_t)pl->n_rgpair * sizeof(aim_4c_fast_rgpair) +
         (uint64_t)pl->n_pairs * sizeof(aim_4c_fast_pair) + (uint64_t)pl->n_t16 * sizeof(aim_4c_fast_term16) +
         (uint64_t)pl->n_t24 * sizeof(aim_4c_fast_term24) +
         (uint64_t)(2u * (size_t)mL + 2u * (size_t)mS) * 2u * (uint64_t)n * sizeof(double) +
         (uint64_t)(mL + mS) * sizeof(int32_t);
+    if (pl->kr) {
+        /* the operand blocks of the even spinors, (mL + mS) x n doubles, are shared as well: they are counted, and dropped (the dense path
+         * then serves the state) when the plan would exceed its bound with them */
+        const uint64_t kr_x_bytes = (uint64_t)(mL + mS) * (uint64_t)n * sizeof(double);
+        if (pl->plan_bytes + kr_x_bytes > AIM_4C_FAST_PLAN_MAX_BYTES) {
+            for (int c = 0; c < 4; ++c) { free(pl->kr_x[c]); pl->kr_x[c] = NULL; }
+            pl->kr = 0;
+        } else {
+            pl->plan_bytes += kr_x_bytes;
+        }
+    }
     {
         const uint64_t dm = (uint64_t)mL, ds = (uint64_t)mS, nn = (uint64_t)n;
-        pl->work_bytes = ((uint64_t)m + 8u * nn + 2u * (uint64_t)aim_4c_fast_tuv_count(max_lpair + 3) +
-                          4u * dm * dm + 4u * ds * ds + 10u * ds * dm + (2u * dm + 2u * ds) * 2u * nn + 2u * ds * 2u * nn +
-                          4u * nn * nn + 20u * nn * nn) * sizeof(double);
+        if (pl->kr) {
+            /* K blocks by type (K11 K22 K12 and K33 K44 K34 per charge kernel, four blocks per SL kernel: less than the dense
+             * blocks), 8 forward and 8 back products, the class blocks of ten outputs */
+            const uint64_t n1 = (uint64_t)pl->kr_n[1], n2 = (uint64_t)pl->kr_n[2], n3 = (uint64_t)pl->kr_n[3], n4 = (uint64_t)pl->kr_n[4];
+            const uint64_t kdoubles = 4u * (n1 * n1 + n2 * n2 + n1 * n2 + n3 * n3 + n4 * n4 + n3 * n4) + 10u * ds * dm;
+            const uint64_t nmax = n1 > n2 ? (n1 > n3 ? (n1 > n4 ? n1 : n4) : (n3 > n4 ? n3 : n4)) : (n2 > n3 ? (n2 > n4 ? n2 : n4) : (n3 > n4 ? n3 : n4));
+            pl->work_bytes = ((uint64_t)m + 8u * nn + 2u * (uint64_t)aim_4c_fast_tuv_count(max_lpair + 3) + kdoubles +
+                              8u * nmax * nn + 8u * nn * nn + 10u * 4u * 2u * (nn / 2u) * (nn / 2u) + 4u * nn * nn) * sizeof(double);
+        } else {
+            pl->work_bytes = ((uint64_t)m + 8u * nn + 2u * (uint64_t)aim_4c_fast_tuv_count(max_lpair + 3) +
+                              4u * dm * dm + 4u * ds * ds + 10u * ds * dm + (2u * dm + 2u * ds) * 2u * nn + 2u * ds * 2u * nn +
+                              4u * nn * nn + 20u * nn * nn) * sizeof(double);
+        }
     }
     if (pl->plan_bytes > AIM_4C_FAST_PLAN_MAX_BYTES || pl->work_bytes > AIM_4C_FAST_WORK_MAX_BYTES) {
         aim_error_detail_set("the fast four-component field engine needs %.1f MiB shared and %.1f MiB per worker, "
@@ -530,13 +700,18 @@ done:
     free(loc);
     free(rg);
     free(rep);
+    free(ptype);
     aim_4c_fast_plan_free(pl);
     return rc;
 }
 
+static void aim_4c_fast_kr_free(struct aim_4c_fast_work *w);
+static int32_t aim_4c_fast_kr_alloc(const struct aim_4c_fast_plan *pl, struct aim_4c_fast_work *w);
+
 AIM_INTERNAL void aim_4c_fast_work_free(struct aim_4c_fast_work *w)
 {
     if (!w) return;
+    aim_4c_fast_kr_free(w);
     free(w->chi);
     free(w->psi);
     free(w->rc);
@@ -564,21 +739,26 @@ AIM_INTERNAL int32_t aim_4c_fast_work_create(const struct aim_4c_fast_plan *pl, 
     w->psi = (double *)calloc(4u * n2, sizeof(double));
     w->rc = (double *)calloc(rc_n + 8u, sizeof(double));
     w->rk = (double *)calloc(rk_n + 8u, sizeof(double));
-    w->zall = (double *)calloc((2u * mL + 2u * mS) * n2, sizeof(double));
-    w->zs[0] = (double *)calloc(mS * n2, sizeof(double));
-    w->zs[1] = (double *)calloc(mS * n2, sizeof(double));
-    w->g = (double *)calloc(n2 * n2, sizeof(double));
-    ok = w->chi && w->psi && w->rc && w->rk && w->zall && w->zs[0] && w->zs[1] && w->g;
-    for (int k = 0; k < 4 && ok; ++k) {
-        w->kll[k] = (double *)calloc(mL * mL, sizeof(double));
-        w->kss[k] = (double *)calloc(mS * mS, sizeof(double));
-        ok = w->kll[k] && w->kss[k];
-    }
-    for (int k = 0; k < 10 && ok; ++k) {
-        w->ksl[k] = (double *)calloc(mS * mL, sizeof(double));
-        w->mre[k] = (double *)calloc(nn, sizeof(double));
-        w->mim[k] = (double *)calloc(nn, sizeof(double));
-        ok = w->ksl[k] && w->mre[k] && w->mim[k];
+    ok = w->chi && w->psi && w->rc && w->rk;
+    if (pl->kr) {
+        if (ok && aim_4c_fast_kr_alloc(pl, w) != AIM_OK) ok = 0;
+    } else {
+        w->zall = (double *)calloc((2u * mL + 2u * mS) * n2, sizeof(double));
+        w->zs[0] = (double *)calloc(mS * n2, sizeof(double));
+        w->zs[1] = (double *)calloc(mS * n2, sizeof(double));
+        w->g = (double *)calloc(n2 * n2, sizeof(double));
+        ok = ok && w->zall && w->zs[0] && w->zs[1] && w->g;
+        for (int k = 0; k < 4 && ok; ++k) {
+            w->kll[k] = (double *)calloc(mL * mL, sizeof(double));
+            w->kss[k] = (double *)calloc(mS * mS, sizeof(double));
+            ok = w->kll[k] && w->kss[k];
+        }
+        for (int k = 0; k < 10 && ok; ++k) {
+            w->ksl[k] = (double *)calloc(mS * mL, sizeof(double));
+            w->mre[k] = (double *)calloc(nn, sizeof(double));
+            w->mim[k] = (double *)calloc(nn, sizeof(double));
+            ok = w->ksl[k] && w->mre[k] && w->mim[k];
+        }
     }
     if (!ok) { aim_4c_fast_work_free(w); return AIM_ERR_NOMEM; }
     if (pl->dd) {
@@ -748,10 +928,14 @@ static int32_t aim_4c_fast_gemm(int ta, int tb, size_t m, size_t n, size_t k, co
     return aim_dgemm(ta, tb, (int32_t)m, (int32_t)n, (int32_t)k, 1.0, A, B, 0.0, C);
 }
 
+static int32_t aim_4c_fast_fields_at_kr(
+    const struct aim_4c_fast_plan *pl, struct aim_4c_fast_work *w, const double xyz[3], aim_4c_pair_complex *values);
+
 AIM_INTERNAL int32_t aim_4c_fast_fields_at(
     const struct aim_4c_fast_plan *pl, struct aim_4c_fast_work *w, const double xyz[3], aim_4c_pair_complex *values)
 {
     if (!pl || !w || !xyz || !values) return AIM_ERR_ARG;
+    if (pl->kr) return aim_4c_fast_fields_at_kr(pl, w, xyz, values);
     const aim_wfx_4c_density *d = pl->density;
     const size_t n = (size_t)pl->n, n2 = 2u * n, nn = n * n;
     const size_t mL = (size_t)pl->mL, mS = (size_t)pl->mS;
@@ -900,6 +1084,514 @@ AIM_INTERNAL int32_t aim_4c_fast_fields_at(
     return AIM_OK;
 }
 
+
+
+/* class-block extraction of a real product P = XR^T FR (n x n, rows and columns [Re | Im] of h spinors): element (k, l) */
+typedef struct aim_4c_fast_kr_cplx { double re, im; } aim_4c_fast_kr_cplx;
+
+static inline aim_4c_fast_kr_cplx aim_4c_fast_kr_ext(const double *g, size_t n, size_t h, size_t k, size_t l, int mode)
+{
+    const double p00 = g[k * n + l], p01 = g[k * n + h + l], p10 = g[(h + k) * n + l], p11 = g[(h + k) * n + h + l];
+    aim_4c_fast_kr_cplx r;
+    switch (mode) {
+    case 0: r.re = p00 + p11; r.im = p01 - p10; break;  /* X^+ F */
+    case 1: r.re = p00 - p11; r.im = -p01 - p10; break; /* X^+ conj(F) */
+    case 2: r.re = p00 - p11; r.im = p01 + p10; break;  /* X^T F */
+    default: r.re = p00 + p11; r.im = p10 - p01; break; /* X^T conj(F) */
+    }
+    return r;
+}
+
+/* add scale * alpha * ext(g)(k, l) to the class block (re, im) arrays; alpha = ar + i ai with ar, ai in {-1, 0, 1} */
+static void aim_4c_fast_kr_accum(
+    double *re, double *im, const double *g, size_t n, size_t h, int mode, double scale, int ar, int ai)
+{
+    for (size_t k = 0; k < h; ++k) {
+        for (size_t l = 0; l < h; ++l) {
+            const aim_4c_fast_kr_cplx e = aim_4c_fast_kr_ext(g, n, h, k, l, mode);
+            const double xr = (double)ar * e.re - (double)ai * e.im, xi = (double)ar * e.im + (double)ai * e.re;
+            re[k * h + l] += scale * xr;
+            im[k * h + l] += scale * xi;
+        }
+    }
+}
+
+static int32_t aim_4c_fast_kr_alloc(const struct aim_4c_fast_plan *pl, struct aim_4c_fast_work *w)
+{
+    const size_t n = (size_t)pl->n, h = n / 2u;
+    const size_t n1 = (size_t)pl->kr_n[1], n2 = (size_t)pl->kr_n[2], n3 = (size_t)pl->kr_n[3], n4 = (size_t)pl->kr_n[4];
+    size_t nmax = n1;
+    if (n2 > nmax) nmax = n2;
+    if (n3 > nmax) nmax = n3;
+    if (n4 > nmax) nmax = n4;
+    int ok = 1;
+    for (int k = 0; k < 4 && ok; ++k) {
+        w->kll_t[k][0] = (double *)calloc(n1 * n1, sizeof(double));
+        w->kll_t[k][1] = (double *)calloc(n2 * n2, sizeof(double));
+        w->kll_t[k][2] = (double *)calloc(n1 * n2, sizeof(double));
+        w->kss_t[k][0] = (double *)calloc(n3 * n3, sizeof(double));
+        w->kss_t[k][1] = (double *)calloc(n4 * n4, sizeof(double));
+        w->kss_t[k][2] = (double *)calloc(n3 * n4, sizeof(double));
+        ok = w->kll_t[k][0] && w->kll_t[k][1] && w->kll_t[k][2] && w->kss_t[k][0] && w->kss_t[k][1] && w->kss_t[k][2];
+    }
+    for (int k = 0; k < 10 && ok; ++k) {
+        w->ksl_t[k][0] = (double *)calloc(n3 * n1, sizeof(double)); /* T3 x T1 */
+        w->ksl_t[k][1] = (double *)calloc(n3 * n2, sizeof(double)); /* T3 x T2 */
+        w->ksl_t[k][2] = (double *)calloc(n4 * n1, sizeof(double)); /* T4 x T1 */
+        w->ksl_t[k][3] = (double *)calloc(n4 * n2, sizeof(double)); /* T4 x T2 */
+        ok = w->ksl_t[k][0] && w->ksl_t[k][1] && w->ksl_t[k][2] && w->ksl_t[k][3];
+    }
+    for (int k = 0; k < 8 && ok; ++k) {
+        w->kf[k] = (double *)calloc(nmax * n, sizeof(double));
+        w->kg[k] = (double *)calloc(n * n, sizeof(double));
+        ok = w->kf[k] && w->kg[k];
+    }
+    for (int o = 0; o < 10 && ok; ++o)
+        for (int b = 0; b < 4 && ok; ++b)
+            for (int r = 0; r < 2 && ok; ++r) { w->kblk[o][b][r] = (double *)calloc(h * h, sizeof(double)); ok = w->kblk[o][b][r] != NULL; }
+    return ok ? AIM_OK : AIM_ERR_NOMEM;
+}
+
+static void aim_4c_fast_kr_free(struct aim_4c_fast_work *w)
+{
+    for (int k = 0; k < 4; ++k) for (int j = 0; j < 3; ++j) { free(w->kll_t[k][j]); free(w->kss_t[k][j]); }
+    for (int k = 0; k < 10; ++k) for (int j = 0; j < 4; ++j) free(w->ksl_t[k][j]);
+    for (int k = 0; k < 8; ++k) { free(w->kf[k]); free(w->kg[k]); }
+    for (int o = 0; o < 10; ++o) for (int b = 0; b < 4; ++b) for (int r = 0; r < 2; ++r) free(w->kblk[o][b][r]);
+}
+
+/* the kernel blocks of one radial-group pair into the typed blocks */
+static void aim_4c_fast_kr_fill(
+    const struct aim_4c_fast_plan *pl, struct aim_4c_fast_work *w, const aim_4c_fast_rgpair *g, const double *rcv, const double *rkv)
+{
+    const size_t n1 = (size_t)pl->kr_n[1], n2 = (size_t)pl->kr_n[2], n3 = (size_t)pl->kr_n[3], n4 = (size_t)pl->kr_n[4];
+    for (uint32_t ip = g->pair_beg; ip < g->pair_end; ++ip) {
+        const aim_4c_fast_pair *pe = &pl->pairs[ip];
+        const size_t row = pe->row, col = pe->col;
+        if (pe->block == AIM_4C_FAST_SL) {
+            const aim_4c_fast_term24 *t = pl->t24 + pe->term_beg;
+            double v[10] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+            for (uint16_t k = 0; k < pe->n_terms; ++k) {
+                const double e = t[k].e;
+                v[0] += e * rcv[t[k].i000];
+                v[1] += e * rcv[t[k].i100];
+                v[2] += e * rcv[t[k].i010];
+                v[3] += e * rcv[t[k].i010 + 1u];
+                v[4] += e * rkv[t[k].i200];
+                v[5] += e * rkv[t[k].i110];
+                v[6] += e * rkv[t[k].i110 + 1u];
+                v[7] += e * rkv[t[k].i020];
+                v[8] += e * rkv[t[k].i020 + 1u];
+                v[9] += e * rkv[t[k].i020 + 2u];
+            }
+            const int st = row >= n3, lt = col >= n1;
+            const size_t ri = st ? row - n3 : row, ci = lt ? col - n1 : col;
+            const size_t ncol = lt ? n2 : n1;
+            const int blk = (st ? 2 : 0) + (lt ? 1 : 0);
+            for (int k = 0; k < 10; ++k) w->ksl_t[k][blk][ri * ncol + ci] = k >= 4 ? 0.5 * v[k] : v[k];
+        } else {
+            const aim_4c_fast_term16 *t = pl->t16 + pe->term_beg;
+            double v[4] = {0.0, 0.0, 0.0, 0.0};
+            for (uint16_t k = 0; k < pe->n_terms; ++k) {
+                const double e = t[k].e;
+                v[0] += e * rcv[t[k].i000];
+                v[1] += e * rcv[t[k].i100];
+                v[2] += e * rcv[t[k].i010];
+                v[3] += e * rcv[t[k].i010 + 1u];
+            }
+            const int ll = pe->block == AIM_4C_FAST_LL;
+            const size_t na = ll ? n1 : n3, nb = ll ? n2 : n4;
+            double *(*kb)[3] = ll ? w->kll_t : w->kss_t;
+            if (col < na) { /* both in the first type */
+                for (int k = 0; k < 4; ++k) { kb[k][0][row * na + col] = v[k]; kb[k][0][col * na + row] = v[k]; }
+            } else if (row >= na) { /* both in the second type */
+                for (int k = 0; k < 4; ++k) { kb[k][1][(row - na) * nb + (col - na)] = v[k]; kb[k][1][(col - na) * nb + (row - na)] = v[k]; }
+            } else { /* row in the first type, column in the second (rows precede columns in the sorted order) */
+                for (int k = 0; k < 4; ++k) kb[k][2][row * nb + (col - na)] = v[k];
+            }
+        }
+    }
+}
+
+static int32_t aim_4c_fast_fields_at_kr(
+    const struct aim_4c_fast_plan *pl, struct aim_4c_fast_work *w, const double xyz[3], aim_4c_pair_complex *values)
+{
+    const aim_wfx_4c_density *d = pl->density;
+    const size_t n = (size_t)pl->n, n2 = 2u * n, nn = n * n, h = n / 2u, hh = h * h;
+    const size_t mL = (size_t)pl->mL, mS = (size_t)pl->mS;
+    const size_t cnt[4] = {(size_t)pl->kr_n[1], (size_t)pl->kr_n[2], (size_t)pl->kr_n[3], (size_t)pl->kr_n[4]};
+    int32_t rc = aim_4c_fast_prim_values(d, xyz, w->chi);
+    if (rc != AIM_OK) return rc;
+    {
+        double *tmpL = w->kf[0], *tmpS = w->kf[1];
+        for (size_t i = 0; i < mL; ++i) tmpL[i] = w->chi[pl->l_prim[i]];
+        for (size_t i = 0; i < mS; ++i) tmpS[i] = w->chi[pl->s_prim[i]];
+        for (int32_t c = 0; c < 4 && rc == AIM_OK; ++c) {
+            const int32_t is_s = c >= 2;
+            const size_t cn = is_s ? mS : mL;
+            const size_t base = c == 0 ? 0u : c == 1 ? mL : c == 2 ? 2u * mL : 2u * mL + mS;
+            rc = aim_4c_fast_gemm(1, 0, n2, 1u, cn, pl->cstack + base * n2, is_s ? tmpS : tmpL, w->psi + (size_t)c * n2);
+        }
+        if (rc != AIM_OK) return rc;
+    }
+    aim_4c_fast_sources(pl, w, values);
+
+    for (size_t gi = 0; gi < pl->n_rgpair; ++gi) {
+        const aim_4c_fast_rgpair *g = &pl->rgp[gi];
+        if (g->pair_beg == g->pair_end) continue;
+        rc = aim_4c_fast_radial(g, xyz, w->rc, w->rk);
+        if (rc != AIM_OK) return rc;
+        aim_4c_fast_kr_fill(pl, w, g, w->rc, w->rk);
+    }
+
+    /* ---- charge type: fields 1..4, the Hermitian part of -C^+ K C; the two families are (comps 0, 1; blocks K11 K22 K12) and
+     * (comps 2, 3; blocks K33 K44 K34); the products F(f, f') = K[T_f, T_f'] XR_f' and G(f, f') = XR_f^T F(f, f') */
+    for (int32_t k = 0; k < 4; ++k) {
+        for (int fam = 0; fam < 2; ++fam) {
+            const size_t na = cnt[2 * fam], nb = cnt[2 * fam + 1];
+            double *(*kb)[3] = fam == 0 ? w->kll_t : w->kss_t;
+            const double *xa = pl->kr_x[2 * fam], *xb = pl->kr_x[2 * fam + 1];
+            double **f = w->kf + 4 * fam, **gq = w->kg + 4 * fam; /* index f*2 + f' */
+            rc = aim_4c_fast_gemm(0, 0, na, n, na, kb[k][0], xa, f[0]);                     /* F(0,0) = Ka  XRa  (na x n) */
+            if (rc == AIM_OK) rc = aim_4c_fast_gemm(0, 0, nb, n, nb, kb[k][1], xb, f[3]);   /* F(1,1) = Kb  XRb  (nb x n) */
+            if (rc == AIM_OK) rc = aim_4c_fast_gemm(0, 0, na, n, nb, kb[k][2], xb, f[1]);   /* F(0,1) = Kab XRb  (na x n) */
+            if (rc == AIM_OK) rc = aim_4c_fast_gemm(1, 0, nb, n, na, kb[k][2], xa, f[2]);   /* F(1,0) = Kab^T XRa (nb x n) */
+            if (rc == AIM_OK) rc = aim_4c_fast_gemm(1, 0, n, n, na, xa, f[0], gq[0]);
+            if (rc == AIM_OK) rc = aim_4c_fast_gemm(1, 0, n, n, na, xa, f[1], gq[1]);
+            if (rc == AIM_OK) rc = aim_4c_fast_gemm(1, 0, n, n, nb, xb, f[2], gq[2]);
+            if (rc == AIM_OK) rc = aim_4c_fast_gemm(1, 0, n, n, nb, xb, f[3], gq[3]);
+            if (rc != AIM_OK) return rc;
+        }
+        /* class blocks of M = -C^+ K C: AA, AB, BA, BB (re, im), summed over the four comps */
+        for (int b = 0; b < 4; ++b) { memset(w->kblk[0][b][0], 0, hh * sizeof(double)); memset(w->kblk[0][b][1], 0, hh * sizeof(double)); }
+        for (int c = 0; c < 4; ++c) {
+            const int fam = c >> 1, f = c & 1, fp = f ^ 1; /* family-local index of c and of its partner */
+            double **gq = w->kg + 4 * fam;
+            const double sc = (double)aim_4c_fast_kr_sign[c];
+            aim_4c_fast_kr_accum(w->kblk[0][0][0], w->kblk[0][0][1], gq[f * 2 + f], n, h, 0, -1.0, 1, 0);        /* AA  -X^+ K X */
+            aim_4c_fast_kr_accum(w->kblk[0][1][0], w->kblk[0][1][1], gq[f * 2 + fp], n, h, 1, -sc, 1, 0);        /* AB  -s_c X^+ K conj(X') */
+            aim_4c_fast_kr_accum(w->kblk[0][2][0], w->kblk[0][2][1], gq[fp * 2 + f], n, h, 2, -sc, 1, 0);        /* BA  -s_c X'^T K X */
+            aim_4c_fast_kr_accum(w->kblk[0][3][0], w->kblk[0][3][1], gq[fp * 2 + fp], n, h, 3, -1.0, 1, 0);      /* BB  -X'^T K conj(X') */
+        }
+        aim_4c_pair_complex *mat = values + (size_t)(1 + k) * nn;
+        for (size_t p = 0; p < n; ++p) {
+            for (size_t q = p; q < n; ++q) {
+                const size_t kk = p >> 1, a = p & 1u, ll = q >> 1, b = q & 1u;
+                const size_t i1 = kk * h + ll, i2 = ll * h + kk; /* M[p,q] = block (a,b)(kk, ll); M[q,p] = block (b,a)(ll, kk) */
+                const int blk1 = (int)(a * 2u + b), blk2 = (int)(b * 2u + a);
+                const double re = 0.5 * (w->kblk[0][blk1][0][i1] + w->kblk[0][blk2][0][i2]);
+                const double im = 0.5 * (w->kblk[0][blk1][1][i1] - w->kblk[0][blk2][1][i2]);
+                mat[p * n + q].re = re;
+                mat[p * n + q].im = im;
+            }
+        }
+    }
+
+    /* ---- current type: Fa(c, d) = K_SL[T_c, T_d] XR_d and G(c, d) = XR_c^T Fa(c, d) for c in {2, 3}, d in {0, 1} */
+    for (int o = 0; o < 10; ++o)
+        for (int b = 0; b < 4; ++b) { memset(w->kblk[o][b][0], 0, hh * sizeof(double)); memset(w->kblk[o][b][1], 0, hh * sizeof(double)); }
+    for (int32_t kk = 0; kk < 10; ++kk) {
+        int any = 0;
+        for (size_t t = 0; t < aim_4c_fast_n_cterms; ++t) if (aim_4c_fast_cterms[t].kernel == kk) { any = 1; break; }
+        if (!any) continue;
+        for (int c = 2; c <= 3; ++c) {
+            for (int dd = 0; dd < 2; ++dd) {
+                const size_t nc = cnt[c], nd = cnt[dd];
+                const double *kblk = w->ksl_t[kk][(c - 2) * 2 + dd];
+                double *f = w->kf[(c - 2) * 2 + dd], *gg = w->kg[(c - 2) * 2 + dd];
+                rc = aim_4c_fast_gemm(0, 0, nc, n, nd, kblk, pl->kr_x[dd], f);
+                if (rc == AIM_OK) rc = aim_4c_fast_gemm(1, 0, n, n, nc, pl->kr_x[c], f, gg);
+                if (rc != AIM_OK) return rc;
+            }
+        }
+        for (size_t t = 0; t < aim_4c_fast_n_cterms; ++t) {
+            const aim_4c_fast_cterm *ct = &aim_4c_fast_cterms[t];
+            if (ct->kernel != kk) continue;
+            for (int c = 2; c <= 3; ++c) {
+                const int dd = aim_4c_fast_alpha_row[ct->axis][c];
+                const int ar = aim_4c_fast_alpha_re[ct->axis][c], ai = aim_4c_fast_alpha_im[ct->axis][c];
+                const double st = -(double)ct->scale;
+                const int pc = aim_4c_fast_kr_pi[c], pd = aim_4c_fast_kr_pi[dd];
+                const double sc = (double)aim_4c_fast_kr_sign[c], sd = (double)aim_4c_fast_kr_sign[dd];
+                double *(*bl)[2] = w->kblk[ct->out];
+                const double *g_cd = w->kg[(c - 2) * 2 + dd], *g_cpd = w->kg[(c - 2) * 2 + pd];
+                const double *g_pcd = w->kg[(pc - 2) * 2 + dd], *g_pcpd = w->kg[(pc - 2) * 2 + pd];
+                aim_4c_fast_kr_accum(bl[0][0], bl[0][1], g_cd, n, h, 0, st, ar, ai);          /* AA */
+                aim_4c_fast_kr_accum(bl[1][0], bl[1][1], g_cpd, n, h, 1, st * sd, ar, ai);    /* AB */
+                aim_4c_fast_kr_accum(bl[2][0], bl[2][1], g_pcd, n, h, 2, st * sc, ar, ai);    /* BA */
+                aim_4c_fast_kr_accum(bl[3][0], bl[3][1], g_pcpd, n, h, 3, st * sc * sd, ar, ai); /* BB */
+            }
+        }
+    }
+    for (int32_t o = 0; o < 10; ++o) {
+        aim_4c_pair_complex *mat = values + (size_t)aim_4c_fast_out_field[o] * nn;
+        for (size_t p = 0; p < n; ++p) {
+            for (size_t q = p; q < n; ++q) {
+                const size_t kk = p >> 1, a = p & 1u, ll = q >> 1, b = q & 1u;
+                const size_t i1 = kk * h + ll, i2 = ll * h + kk;
+                const int blk1 = (int)(a * 2u + b), blk2 = (int)(b * 2u + a);
+                mat[p * n + q].re = w->kblk[o][blk1][0][i1] + w->kblk[o][blk2][0][i2];
+                mat[p * n + q].im = w->kblk[o][blk1][1][i1] - w->kblk[o][blk2][1][i2];
+            }
+        }
+    }
+    return AIM_OK;
+}
+
+
+/* 1D table of the jet: tab[k][0] = x^k, tab[k][1] = d/dx (x^k exp(-alpha x^2)) / exp(-alpha x^2), as aim_wfx_4c_fill_poly1d_upto (order 1) */
+static void aim_4c_fast_poly1d(double x, double alpha, int32_t lmax, double tab[AIM_MAX_PRIM_L + 1][3])
+{
+    const double a2 = 2.0 * alpha;
+    double xm1 = 0.0, xp = 1.0;
+    for (int k = 0; k <= lmax; ++k) {
+        tab[k][0] = xp;
+        tab[k][1] = (k > 0 ? (double)k * xm1 : 0.0) - a2 * x * xp;
+        xm1 = xp;
+        xp *= x;
+    }
+}
+
+/* ================================================================================================================== */
+/* The order-1 J0 log-density jet of a large basis (the ownership traces of the zero-flux surfaces call it hundreds of thousands of
+ * times per surface search). Same definition as aim_wfx_4c_log_density_jet: rho = sum_p |psi_p|^2 over the occupied spinors, evaluated
+ * with the common exponential shift of the shell nearest to the point (ln rho = -2 shift + ln rho_scaled, grad ln rho = grad rho /
+ * rho), shells whose scaled exponential underflows (exponent difference >= 746) left out. The odd spinors of a Kramers-paired set are
+ * the time-reversed partners of the even ones and have the same density jets, so only the even spinors are summed, with weight 2; the
+ * pairing is verified at plan time to a relative 1e-14 of each spinor's norm and the jet is refused (the legacy jet is used) when it
+ * does not hold, when the density matrix is not the identity, or when the basis is small. The coefficient rows are stored densely
+ * for the (primitive, component) pairs that carry an even spinor: one rank-one update of four accumulators per row. */
+struct aim_4c_fast_jet {
+    int32_t n_rows, nA;       /* rows, even spinors */
+    int32_t *row_prim;        /* primitive of each row */
+    uint8_t *row_comp;        /* component 0..3 of each row */
+    int32_t *row_group;       /* radial group of the row's primitive */
+    uint8_t *row_lx, *row_ly, *row_lz;
+    double *w;                /* n_rows x 2 nA: Re C_{mu c, 2k}, Im C_{mu c, 2k} */
+    int32_t *group_lmax;      /* largest exponent of the group's primitives */
+    int32_t comp_beg[5];      /* rows are grouped by component: component c has rows comp_beg[c] .. comp_beg[c + 1] */
+    int32_t w2p;              /* row length of w: 2 nA padded with zeros to a multiple of four */
+    size_t scratch;           /* doubles of the per-worker scratch that a call needs */
+    size_t granted;           /* doubles of per-worker scratch that the driver has granted (aim_4c_fast_jet_grant): a call refuses with less */
+};
+
+static void aim_4c_fast_jet_free(struct aim_4c_fast_jet *jp)
+{
+    if (!jp) return;
+    free(jp->row_prim); free(jp->row_comp); free(jp->row_group); free(jp->row_lx); free(jp->row_ly); free(jp->row_lz);
+    free(jp->w); free(jp->group_lmax);
+    free(jp);
+}
+
+static int32_t aim_4c_fast_jet_build_rows(struct aim_4c_fast_plan *pl, const aim_4c_pair_transition_basis *basis)
+{
+    const aim_wfx_4c_density *d = pl->density;
+    const int32_t m = d->n_prims, n = pl->n;
+    if (!aim_4c_fast_kramers_exact(basis, m, n)) return AIM_ERR_UNSUPPORTED;
+    /* what a call needs of the shifted evaluation: at most 512 radial groups (its per-call tables) and every exponent finite and
+     * below 1e10 (a point farther than 1e5 bohr from a group goes to the legacy jet) */
+    if (pl->n_rg > 512) return AIM_ERR_UNSUPPORTED;
+    for (int32_t g = 0; g < pl->n_rg; ++g) {
+        const double alpha = d->terms[pl->rg_rep[g]].alpha;
+        if (!(alpha > 0.0 && alpha < 1e10)) return AIM_ERR_UNSUPPORTED;
+    }
+    const int32_t nA = n / 2;
+    const size_t w2 = 2u * (size_t)nA, w2p = (w2 + 3u) & ~(size_t)3u; /* columns, padded to blocks of four */
+    size_t n_rows = 0u;
+    for (int32_t mu = 0; mu < m; ++mu) {
+        if (pl->rg_of_prim[mu] < 0) continue;
+        for (int c = 0; c < 4; ++c) {
+            for (int32_t k = 0; k < nA; ++k) {
+                const size_t i = (((size_t)mu * 4u + (size_t)c) * (size_t)n) + (size_t)(2 * k);
+                if (basis->coef_re[i] != 0.0 || basis->coef_im[i] != 0.0) { ++n_rows; break; }
+            }
+        }
+    }
+    /* the gathered values (4 per row), the row indices (one int per row) and four accumulator rows live in the per-worker scratch of the
+     * ownership field, which the regional driver raises to what the jet needs (aim_4c_fast_jet_scratch) */
+    if (n_rows == 0u || n_rows > (size_t)INT32_MAX / 8u) return AIM_ERR_UNSUPPORTED;
+    /* the rows are shared bytes of the plan and count against its bound; over it the legacy jet stays (the same definition) */
+    const uint64_t jbytes = (uint64_t)n_rows * ((uint64_t)w2p * sizeof(double) + 12u) + (uint64_t)pl->n_rg * sizeof(int32_t) +
+                            sizeof(struct aim_4c_fast_jet);
+    if (pl->plan_bytes + jbytes > AIM_4C_FAST_PLAN_MAX_BYTES) return AIM_ERR_UNSUPPORTED;
+    struct aim_4c_fast_jet *jp = (struct aim_4c_fast_jet *)calloc(1, sizeof(*jp));
+    if (!jp) return AIM_ERR_NOMEM;
+    jp->n_rows = (int32_t)n_rows;
+    jp->nA = nA;
+    jp->row_prim = (int32_t *)malloc(n_rows * sizeof(int32_t));
+    jp->row_comp = (uint8_t *)malloc(n_rows);
+    jp->row_group = (int32_t *)malloc(n_rows * sizeof(int32_t));
+    jp->row_lx = (uint8_t *)malloc(n_rows);
+    jp->row_ly = (uint8_t *)malloc(n_rows);
+    jp->row_lz = (uint8_t *)malloc(n_rows);
+    jp->w = (double *)calloc(n_rows * w2p, sizeof(double));
+    jp->group_lmax = (int32_t *)calloc((size_t)pl->n_rg, sizeof(int32_t));
+    if (!jp->row_prim || !jp->row_comp || !jp->row_group || !jp->row_lx || !jp->row_ly || !jp->row_lz || !jp->w || !jp->group_lmax) {
+        aim_4c_fast_jet_free(jp);
+        return AIM_ERR_NOMEM;
+    }
+    for (int32_t mu = 0; mu < m; ++mu) {
+        if (pl->rg_of_prim[mu] < 0) continue;
+        const aim_prim_term *t = &d->terms[mu];
+        for (int k = 0; k < 3; ++k) if (t->exp_xyz[k] > jp->group_lmax[pl->rg_of_prim[mu]]) jp->group_lmax[pl->rg_of_prim[mu]] = t->exp_xyz[k];
+    }
+    size_t r = 0u;
+    for (int c = 0; c < 4; ++c) {
+        jp->comp_beg[c] = (int32_t)r;
+        for (int32_t mu = 0; mu < m; ++mu) {
+            if (pl->rg_of_prim[mu] < 0) continue;
+            const aim_prim_term *t = &d->terms[mu];
+            int any = 0;
+            for (int32_t k = 0; k < nA && !any; ++k) {
+                const size_t i = (((size_t)mu * 4u + (size_t)c) * (size_t)n) + (size_t)(2 * k);
+                any = basis->coef_re[i] != 0.0 || basis->coef_im[i] != 0.0;
+            }
+            if (!any) continue;
+            jp->row_prim[r] = mu; jp->row_comp[r] = (uint8_t)c; jp->row_group[r] = pl->rg_of_prim[mu];
+            jp->row_lx[r] = (uint8_t)t->exp_xyz[0]; jp->row_ly[r] = (uint8_t)t->exp_xyz[1]; jp->row_lz[r] = (uint8_t)t->exp_xyz[2];
+            double *wr = jp->w + r * w2p;
+            for (int32_t k = 0; k < nA; ++k) {
+                const size_t i = (((size_t)mu * 4u + (size_t)c) * (size_t)n) + (size_t)(2 * k);
+                wr[k] = basis->coef_re[i];
+                wr[(size_t)nA + (size_t)k] = basis->coef_im[i];
+            }
+            ++r;
+        }
+    }
+    jp->comp_beg[4] = (int32_t)r;
+    jp->w2p = (int32_t)w2p;
+    jp->scratch = 4u * n_rows + (n_rows + 1u) / 2u + 4u * w2p + 16u; /* doubles: 4 jet values per row, the row indices as ints, the accumulators */
+    pl->jet = jp;
+    pl->plan_bytes += jbytes;
+    return AIM_OK;
+}
+
+/* a[j][k] += b_a[j] w_a[k] + b_b[j] w_b[k] for the four jets j: a separate function so that its parameters, which do not alias,
+ * are known not to (the loop vectorizer needs that at -O2) */
+static void aim_4c_fast_jet_axpy2(
+    double *restrict a0, double *restrict a1, double *restrict a2, double *restrict a3, const double *restrict w_a,
+    const double *restrict w_b, size_t w2, const double *restrict ba, const double *restrict bb)
+{
+    const double ba0 = ba[0], ba1 = ba[1], ba2 = ba[2], ba3 = ba[3], bb0 = bb[0], bb1 = bb[1], bb2 = bb[2], bb3 = bb[3];
+    for (size_t k = 0; k < w2; ++k) {
+        const double ca = w_a[k], cb = w_b[k];
+        a0[k] += ba0 * ca + bb0 * cb;
+        a1[k] += ba1 * ca + bb1 * cb;
+        a2[k] += ba2 * ca + bb2 * cb;
+        a3[k] += ba3 * ca + bb3 * cb;
+    }
+}
+
+static void aim_4c_fast_jet_axpy1(
+    double *restrict a0, double *restrict a1, double *restrict a2, double *restrict a3, const double *restrict w_a, size_t w2,
+    const double *restrict ba)
+{
+    const double ba0 = ba[0], ba1 = ba[1], ba2 = ba[2], ba3 = ba[3];
+    for (size_t k = 0; k < w2; ++k) {
+        const double ca = w_a[k];
+        a0[k] += ba0 * ca; a1[k] += ba1 * ca; a2[k] += ba2 * ca; a3[k] += ba3 * ca;
+    }
+}
+
+/* AIM_OK with the jet, 1 when the point is outside what the shifted evaluation covers (the caller uses the legacy jet), < 0 for errors.
+ * The rows of the primitives whose shell is not negligible at the point are gathered per component with their four jet values (value
+ * and gradient of the primitive times the shell envelope); then, per block of four spinor columns, four accumulators per jet stay in
+ * registers over the rows of the component and are contracted at once into rho and grad rho. scratch holds the gathered values,
+ * 4.5 n_rows doubles plus four accumulator rows: aim_4c_fast_jet_scratch() doubles, which the driver that calls this must have granted
+ * (aim_4c_fast_jet_grant, once, before the workers start); with less, or without a grant, the call answers 1 and the legacy jet is used. */
+AIM_INTERNAL int32_t aim_4c_fast_log_density_jet1(
+    const struct aim_4c_fast_plan *pl, const double xyz[3], double *scratch, double *ln_rho, double grad_ln_rho[3])
+{
+    if (!pl || !pl->jet || !xyz || !scratch || !ln_rho || !grad_ln_rho) return AIM_ERR_ARG;
+    const struct aim_4c_fast_jet *jp = pl->jet;
+    const aim_wfx_4c_density *d = pl->density;
+    const int32_t G = pl->n_rg;
+    double gdx[512], gdy[512], gdz[512], ge[512], genv[512];
+    if (G > 512 || jp->granted < jp->scratch) return 1;
+    double shift = INFINITY;
+    for (int32_t g = 0; g < G; ++g) {
+        const aim_prim_term *t = &d->terms[pl->rg_rep[g]];
+        const double dx = xyz[0] - t->center[0], dy = xyz[1] - t->center[1], dz = xyz[2] - t->center[2];
+        const double r2 = dx * dx + dy * dy + dz * dz, e = t->alpha * r2;
+        if (!(r2 < 1e10 && t->alpha < 1e10) || !isfinite(e)) return 1;
+        gdx[g] = dx; gdy[g] = dy; gdz[g] = dz; ge[g] = e;
+        if (e < shift) shift = e;
+    }
+    if (!isfinite(shift)) return AIM_ERR_RANGE;
+    for (int32_t g = 0; g < G; ++g) {
+        const double ex = ge[g] - shift;
+        genv[g] = ex >= 746.0 ? 0.0 : exp(-ex);
+    }
+    /* gather: per component the active rows (index) and their four values */
+    const int32_t nr = jp->n_rows;
+    double *bv = scratch;                  /* [row][4 jets] */
+    int32_t *act = (int32_t *)(void *)(scratch + 4u * (size_t)nr); /* [nr] indices; ints stored in the tail of the scratch */
+    int32_t n_act[4] = {0, 0, 0, 0}, beg[4];
+    double tx[AIM_MAX_PRIM_L + 1][3], ty[AIM_MAX_PRIM_L + 1][3], tz[AIM_MAX_PRIM_L + 1][3];
+    size_t pos = 0u;
+    for (int c = 0; c < 4; ++c) {
+        beg[c] = (int32_t)pos;
+        int32_t prev_g = -1;
+        double env = 0.0;
+        for (int32_t r = jp->comp_beg[c]; r < jp->comp_beg[c + 1]; ++r) {
+            const int32_t g = jp->row_group[r];
+            if (g != prev_g) {
+                prev_g = g;
+                env = genv[g];
+                if (env != 0.0) {
+                    const double alpha = d->terms[pl->rg_rep[g]].alpha;
+                    aim_4c_fast_poly1d(gdx[g], alpha, jp->group_lmax[g], tx);
+                    aim_4c_fast_poly1d(gdy[g], alpha, jp->group_lmax[g], ty);
+                    aim_4c_fast_poly1d(gdz[g], alpha, jp->group_lmax[g], tz);
+                }
+            }
+            if (env == 0.0) continue;
+            const double *px = tx[jp->row_lx[r]], *py = ty[jp->row_ly[r]], *pz = tz[jp->row_lz[r]];
+            const double pyz0 = py[0] * pz[0] * env;
+            bv[4u * pos + 0u] = px[0] * pyz0;
+            bv[4u * pos + 1u] = px[1] * pyz0;
+            bv[4u * pos + 2u] = (px[0] * py[1] * pz[0]) * env;
+            bv[4u * pos + 3u] = (px[0] * py[0] * pz[1]) * env;
+            act[pos] = r;
+            ++pos;
+        }
+        n_act[c] = (int32_t)pos - beg[c];
+    }
+    /* per component: rank-one updates of four accumulator rows (value and three derivatives) by two coefficient rows at a time, so that
+     * every pass over the accumulators does two rows of work; the accumulators and the coefficient rows do not alias */
+    const size_t w2 = (size_t)jp->w2p;
+    double *const accbase = scratch + 4u * (size_t)nr + (size_t)nr / 2u + 8u;
+    double *const a0 = accbase, *const a1 = accbase + w2, *const a2 = accbase + 2u * w2, *const a3 = accbase + 3u * w2;
+    double rho = 0.0, g0 = 0.0, g1 = 0.0, g2 = 0.0;
+    for (int c = 0; c < 4; ++c) {
+        memset(a0, 0, 4u * w2 * sizeof(double));
+        int32_t i = beg[c];
+        const int32_t iend = beg[c] + n_act[c];
+        for (; i + 1 < iend; i += 2)
+            aim_4c_fast_jet_axpy2(a0, a1, a2, a3, jp->w + (size_t)act[i] * w2, jp->w + (size_t)act[i + 1] * w2, w2, bv + 4u * (size_t)i, bv + 4u * ((size_t)i + 1u));
+        if (i < iend) aim_4c_fast_jet_axpy1(a0, a1, a2, a3, jp->w + (size_t)act[i] * w2, w2, bv + 4u * (size_t)i);
+        for (size_t k = 0; k < w2; ++k) { rho += a0[k] * a0[k]; g0 += a0[k] * a1[k]; g1 += a0[k] * a2[k]; g2 += a0[k] * a3[k]; }
+    }
+    rho *= 2.0; g0 *= 4.0; g1 *= 4.0; g2 *= 4.0; /* weight 2 for the odd partners; grad rho = 2 sum a0 grad(a0) */
+    if (!(rho > 1e-200 && rho < 1e200) || !isfinite(g0) || !isfinite(g1) || !isfinite(g2)) return 1;
+    *ln_rho = -2.0 * shift + log(rho);
+    grad_ln_rho[0] = g0 / rho; grad_ln_rho[1] = g1 / rho; grad_ln_rho[2] = g2 / rho;
+    return isfinite(*ln_rho) ? AIM_OK : AIM_ERR_RANGE;
+}
+
+/* Enable the order-1 jet of a plan (large basis, closed-shell state with the identity density matrix, Kramers-paired spinors).
+ * AIM_OK also when the jet is not applicable: plan->jet stays NULL and the legacy jet is used. */
+AIM_INTERNAL int32_t aim_4c_fast_jet_enable(struct aim_4c_fast_plan *pl, const aim_4c_pair_transition_basis *basis, int density_is_identity)
+{
+    if (!pl || !basis) return AIM_ERR_ARG;
+    if (pl->jet || !density_is_identity) return AIM_OK;
+    int wanted = 1;
+    const int32_t rc_env = aim_4c_fast_env_switch("AIM_4C_FIELD_JET", &wanted);
+    if (rc_env != AIM_OK) return rc_env;
+    if (!wanted) return AIM_OK;
+    const int32_t rc = aim_4c_fast_jet_build_rows(pl, basis);
+    return rc == AIM_ERR_UNSUPPORTED ? AIM_OK : rc;
+}
 
 /* ================================================================================================================== */
 /* Double-double evaluation of the same eighteen matrices (aim_dd.h).
@@ -1709,6 +2401,26 @@ AIM_INTERNAL int32_t aim_4c_fast_dd_policy_text(const struct aim_4c_fast_plan *p
     return w > 0 ? (int32_t)w : 0;
 }
 
+/* the scratch (doubles) that the fast ownership jet needs per worker, 0 when the plan has none */
+AIM_INTERNAL size_t aim_4c_fast_jet_scratch(const struct aim_4c_fast_plan *pl)
+{
+    return pl && pl->jet ? pl->jet->scratch : 0u;
+}
+
+/* The driver states how many doubles of scratch each worker of its ownership field has: the jet is used only with that much (a driver
+ * that never grants gets the legacy jet). Called before the workers start. */
+AIM_INTERNAL void aim_4c_fast_jet_grant(struct aim_4c_fast_plan *pl, size_t doubles)
+{
+    if (pl && pl->jet) pl->jet->granted = doubles;
+}
+
+/* Which exact structures the plan uses: bit 0 the block-structured Kramers evaluation of the field matrices, bit 1 the fast order-1
+ * ownership jet. */
+AIM_INTERNAL int32_t aim_4c_fast_structure(const struct aim_4c_fast_plan *pl)
+{
+    return pl ? ((pl->kr ? 1 : 0) | (pl->jet ? 2 : 0)) : 0;
+}
+
 AIM_INTERNAL void aim_4c_fast_note_retry(struct aim_4c_fast_work *w)
 {
     if (w && w->stats) ++w->stats->retries;
@@ -1751,6 +2463,11 @@ AIM_INTERNAL int32_t aim_4c_fast_select(const aim_wfx_4c_density *d, aim_4c_pair
     basis->fast_primary = 0;
     basis->fast_reason = NULL;
     if (mode == ENGINE_LEGACY) return AIM_OK;
+    {   /* a value that is not understood is a refusal in every mode, not a silent default */
+        int wanted = 1;
+        if (aim_4c_fast_env_switch("AIM_4C_FIELD_KRAMERS", &wanted) != AIM_OK || aim_4c_fast_env_switch("AIM_4C_FIELD_JET", &wanted) != AIM_OK)
+            return AIM_ERR_ARG;
+    }
     const int large = d->n_prims > 512 || d->n_active_spinors > 256;
     struct aim_4c_fast_plan *pl = NULL;
     const int32_t rc = aim_4c_fast_plan_build(d, basis, &pl);
