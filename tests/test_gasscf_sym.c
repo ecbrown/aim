@@ -10,6 +10,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "aim_internal.h"
+#include "aim_gasscf_ci_manifold.h"
 #include "aim_test_threads.h"
 
 #include <math.h>
@@ -1696,6 +1697,12 @@ static int run_converged(void)
     m.spec.multiplicity = 2;
     m.spec.max_iterations = 200;
     m.spec.grad_tol = 1e-5;
+    /* A long test reports its progress: this one takes hours, nearly all of it in the second phase, where every Hessian-vector
+     * product of the E multiplet is computed twice (fused, and by the reference) and compared. The lines are on stderr, and the
+     * library adds one per 25 products compared and one per accepted Newton step while the products are compared. */
+    const double progress_t0 = wall_s();
+    fprintf(stderr, "gasscf-test ch3_converged: phase 1 of 3, the scalar CH3 doublet solve (%d AIM threads)\n", (int)AIM_TEST_THREAD_COUNT);
+    fflush(stderr);
     aim_wfn *seed = make_seed(&m);
     CHECK(seed != NULL, "ch3: the seed SCF did not converge");
     run scalar = gasscf(&m, seed, "auto");
@@ -1714,6 +1721,10 @@ static int run_converged(void)
     if (check_ci(&m, scalar.w, &ci_energy_error, &ci_overlap)) return 1;
     printf("CH3 scalar: %d joint Newton steps, %d nonzero CI coefficients, E %.10f Ha, exact doublet\n",
            (int)scalar.rep.iterations, (int)n_ci_coeff, scalar.rep.total_energy_ha);
+    const char *stride_text = getenv("AIM_TEST_GASSCF_HVP_VERIFY_STRIDE");
+    fprintf(stderr, "gasscf-test ch3_converged: phase 1 done after %.0f s (%d Newton steps, E %.10f Ha); phase 2 of 3, the E multiplet with two positive and two zero-weight roots; Hessian-vector products compared with the reference: the first 25 and every %s-th after (AIM_TEST_GASSCF_HVP_VERIFY_STRIDE=1 compares every product)\n",
+            wall_s() - progress_t0, (int)scalar.rep.iterations, scalar.rep.total_energy_ha, stride_text ? stride_text : "25");
+    fflush(stderr);
 
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     CHECK(ctx != NULL, "CH3 multiplet context");
@@ -1782,13 +1793,23 @@ static int run_converged(void)
     int64_t explicit_oracle_calls = 0;
     double explicit_oracle_defect = INFINITY, explicit_masked_effect = 0.0;
     int32_t explicit_saw_subgroup = 0, explicit_saw_parent_mixing = 0;
+    /* A reference product costs about 6 s against 0.2 s for the fused one, and the E multiplet takes about 140 products per Newton
+     * step: comparing every one is a run of many hours (AIM_TEST_GASSCF_HVP_VERIFY_STRIDE=1 does). The first 25 and every twenty-fifth
+     * after are compared by default, over the whole solve; the cached Stiefel normals are checked bit for bit on a sample of their
+     * hits (CONVENTIONS.md, joint scalar GASSCF). */
     aim_gasscf_test_hvp_reference_verify_begin(ctx);
+    if (!getenv("AIM_TEST_GASSCF_HVP_VERIFY_STRIDE")) ctx->gasscf_hvp_reference_verify_stride = 25;
+    aim_gasscf_stiefel_cache_default_verify(2);
     aim_gasscf_ensemble_result *result = aim_wfn_run_gasscf_ensemble(ctx, seed, spec, &report);
     const int32_t hvp_verify_rc = aim_gasscf_test_hvp_reference_verify_end(
         ctx, &hvp_comparisons, &hvp_maximum_defect, &hvp_saw_orbital, &hvp_saw_ci,
         &explicit_oracle_calls, &explicit_oracle_defect, &explicit_masked_effect,
         &explicit_saw_subgroup, &explicit_saw_parent_mixing,
         &hvp_symmetry_checks, &hvp_symmetry_maximum_defect);
+    fprintf(stderr, "gasscf-test ch3_converged: phase 2 done after %.0f s (status %d, %d Newton steps, %lld products compared, largest scaled defect %.3e, symmetry defect %.3e); phase 3 of 3, the named E component\n",
+            wall_s() - progress_t0, (int)report.status, (int)report.iterations, (long long)hvp_comparisons,
+            hvp_maximum_defect, hvp_symmetry_maximum_defect);
+    fflush(stderr);
     CHECK(result != NULL, "CH3 E multiplet joint solve failed (status %d, iter %d, g %.2e): %s",
           (int)report.status, (int)report.iterations, report.orbital_grad_max, report.detail);
     CHECK(report.converged == 1 && report.symmetry_restored == 1 && report.iterations > 0 &&
@@ -1845,6 +1866,7 @@ static int run_converged(void)
     aim_gasscf_ensemble_report single_report;
     memset(&single_report, 0, sizeof(single_report));
     aim_gasscf_test_hvp_reference_verify_begin(ctx);
+    if (!getenv("AIM_TEST_GASSCF_HVP_VERIFY_STRIDE")) ctx->gasscf_hvp_reference_verify_stride = 25;
     aim_gasscf_ensemble_result *single_result = aim_wfn_run_gasscf_ensemble(
         ctx, seed, single_spec, &single_report);
     int64_t single_hvp_calls = 0, single_explicit_calls = 0, single_symmetry_calls = 0;
@@ -1890,6 +1912,8 @@ static int run_converged(void)
     aim_ctx_destroy(ctx);
     aim_wfn_destroy(scalar.w);
     aim_wfn_destroy(seed);
+    fprintf(stderr, "gasscf-test ch3_converged: phase 3 done, the test passed after %.0f s\n", wall_s() - progress_t0);
+    fflush(stderr);
     return 0;
 }
 

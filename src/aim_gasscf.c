@@ -4107,6 +4107,11 @@ typedef struct aim_gas_ensemble_ci_symmetry_block {
     aim_gas_ensemble_ci_component_intersection *component_intersections;
     int32_t n_component_intersections;
     int32_t component_intersection_ready;
+    /* The Stiefel constraint normals of this block's projections, kept per set of roots (aim_gasscf_stiefel_cache): of the positive
+     * roots alone, and of the positive and zero-weight roots together. The projectors of a block are fixed for the solve (the
+     * root representation and the component intersections are set once), so an entry depends on the roots alone. */
+    aim_gasscf_stiefel_cache *positive_cache;
+    aim_gasscf_stiefel_cache *zero_cache;
 } aim_gas_ensemble_ci_symmetry_block;
 
 static int32_t aim_gas_ensemble_ci_h_apply(
@@ -5481,6 +5486,7 @@ typedef struct aim_gas_ensemble_joint_work {
     char state_symmetry_group[16];
     int32_t n_projected_tangent;
     int32_t diagnostics_enabled;
+    int64_t progress_t0_ns; /* when the optimization began (the time of the progress lines) */
     int32_t diagnostic_preconditioner_building;
     size_t diagnostic_preconditioner_rebuilds;
     size_t diagnostic_evaluate_calls;
@@ -5534,14 +5540,28 @@ static void aim_gas_ensemble_ci_symmetry_block_free(aim_gas_ensemble_ci_symmetry
         aim_sym_rep_ci_projector_plan_destroy(intersection->parent_irrep_projector);
     }
     free(block->component_intersections);
+    aim_gasscf_stiefel_cache_destroy(block->positive_cache);
+    aim_gasscf_stiefel_cache_destroy(block->zero_cache);
     memset(block, 0, sizeof(*block));
 }
 
 static void aim_gas_ensemble_ci_symmetry_blocks_free(aim_gas_ensemble_joint_work *work)
 {
     if (!work || !work->ci_symmetry_blocks) return;
-    for (int32_t b = 0; b < work->n_ci_symmetry_blocks; ++b)
+    for (int32_t b = 0; b < work->n_ci_symmetry_blocks; ++b) {
+        const aim_gas_ensemble_ci_symmetry_block *block = &work->ci_symmetry_blocks[b];
+        int64_t ph = 0, pm = 0, pv = 0, px = 0, zh = 0, zm = 0, zv = 0, zx = 0;
+        aim_gasscf_stiefel_cache_counters(block->positive_cache, &ph, &pm, &pv, &px);
+        aim_gasscf_stiefel_cache_counters(block->zero_cache, &zh, &zm, &zv, &zx);
+        if (work->diagnostics_enabled || pv + px + zv + zx > 0) {
+            fprintf(stderr, "gasscf-joint stiefel-cache: block %d positive hits=%lld misses=%lld verified=%lld mismatches=%lld; "
+                "zero-weight hits=%lld misses=%lld verified=%lld mismatches=%lld\n", (int)b,
+                (long long)ph, (long long)pm, (long long)pv, (long long)px,
+                (long long)zh, (long long)zm, (long long)zv, (long long)zx);
+            fflush(stderr);
+        }
         aim_gas_ensemble_ci_symmetry_block_free(&work->ci_symmetry_blocks[b]);
+    }
     free(work->ci_symmetry_blocks);
     work->ci_symmetry_blocks = NULL;
     work->n_ci_symmetry_blocks = 0;
@@ -5660,6 +5680,8 @@ static int32_t aim_gas_ensemble_ci_symmetry_blocks_create(aim_gas_ensemble_joint
         block->R_all = (double *)calloc(R_count, sizeof(double));
         if (!block->sector_index || !block->root_index || !block->weights ||
             !block->action || !block->R_all) { rc = AIM_ERR_NOMEM; break; }
+        block->positive_cache = aim_gasscf_stiefel_cache_create(); /* NULL (no memory) is a call without a cache */
+        block->zero_cache = aim_gasscf_stiefel_cache_create();
         size_t column = 0u;
         for (int32_t s = b; s < work->n_sector; ++s) {
             aim_gas_ensemble_ci_sector *sector = &work->sectors[s];
@@ -6394,9 +6416,9 @@ static int32_t aim_gas_ensemble_ci_positive_tangent_project_local(
     }
     int32_t rc = aim_gas_ensemble_ci_symmetry_pack(work, point, block, roots);
     double stiefel_defect = 0.0;
-    if (rc == AIM_OK) rc = aim_gasscf_ci_positive_stiefel_intersection_project(
+    if (rc == AIM_OK) rc = aim_gasscf_ci_positive_stiefel_intersection_project_cached(
         n_det, n_roots, roots, ambient, aim_gas_ensemble_ci_positive_base_project,
-        project_context, 1e-8, tangent, &stiefel_defect);
+        project_context, 1e-8, tangent, &stiefel_defect, block->positive_cache);
     if (rc == AIM_OK) rc = aim_gas_ensemble_ci_positive_gauge_remove(work, block, roots, tangent);
     if (rc == AIM_OK && !aim_all_finite(tangent, count)) rc = AIM_ERR_PRECISION;
     double scale = 1.0, defect = stiefel_defect;
@@ -6577,12 +6599,12 @@ static int32_t aim_gas_ensemble_ci_zero_stiefel_project(
         aim_gas_ensemble_ci_positive_project_context positive_context = {work, point, block};
         aim_gas_ensemble_ci_zero_project_context zero_context = {work, (int32_t)n_zero, zero_sector};
         double defect = 0.0;
-        if (rc == AIM_OK) rc = aim_gasscf_ci_positive_zero_stiefel_project(
+        if (rc == AIM_OK) rc = aim_gasscf_ci_positive_zero_stiefel_project_cached(
             block->n_det, block->n_columns, (int32_t)n_zero,
             positive_roots, zero_roots, positive_ambient, zero_ambient,
             aim_gas_ensemble_ci_positive_tangent_project_local, &positive_context,
             aim_gas_ensemble_ci_zero_batch_project, &zero_context,
-            1e-8, positive_tangent, zero_tangent, &defect);
+            1e-8, positive_tangent, zero_tangent, &defect, block->zero_cache);
         if (rc == AIM_OK) for (int32_t p = 0; p < block->n_columns; ++p) {
             const int32_t s = block->sector_index[p], r = block->root_index[p];
             const aim_gas_ensemble_ci_sector *sector = &work->sectors[s];
@@ -7792,16 +7814,37 @@ static int32_t aim_gas_ensemble_project(void *user, int32_t n, double *vector)
     return aim_gasscf_apply_at_unit_scale(n, vector, aim_gas_ensemble_project_unscaled, user);
 }
 
-static double aim_gas_ensemble_array_scaled_defect(const double *a, const double *b, size_t n)
+/* The power of two that brings a direction of two-norm above one below one, 0 for a direction of at most unit norm. Two
+ * implementations of a linear map are compared at unit scale, as the projections are applied (aim_gasscf_apply_at_unit_scale): the
+ * difference between them is the rounding of cancellations in the larger terms, in proportion to the direction (1e-15 for a
+ * direction of norm 1.1, 4e-11 for one of norm 19 and 1.6e-10 for one of norm 28, with outputs of norm 4e3 and 1.9e3 and entries
+ * compared of 0.2 and 0.7), and the Krylov directions of the solver are of any norm. */
+static int aim_gas_ensemble_unit_scale_exponent(const double *v, size_t n)
+{
+    long double norm2 = 0.0L;
+    for (size_t i = 0u; i < n; ++i) norm2 += (long double)v[i] * (long double)v[i];
+    const double norm = (double)sqrtl(norm2);
+    int exponent = 0;
+    if (isfinite(norm) && norm > 1.0) (void)frexp(norm, &exponent);
+    return exponent > 0 ? exponent : 0;
+}
+
+static double aim_gas_ensemble_array_scaled_defect_at(const double *a, const double *b, size_t n, int exponent)
 {
     if (!a || !b) return INFINITY;
     double defect = 0.0;
     for (size_t i = 0u; i < n; ++i) {
         if (!isfinite(a[i]) || !isfinite(b[i])) return INFINITY;
-        const double scale = fmax(1.0, fmax(fabs(a[i]), fabs(b[i])));
-        defect = fmax(defect, fabs(a[i] - b[i]) / scale);
+        const double ai = ldexp(a[i], -exponent), bi = ldexp(b[i], -exponent);
+        const double scale = fmax(1.0, fmax(fabs(ai), fabs(bi)));
+        defect = fmax(defect, fabs(ai - bi) / scale);
     }
     return defect;
+}
+
+static double aim_gas_ensemble_array_scaled_defect(const double *a, const double *b, size_t n)
+{
+    return aim_gas_ensemble_array_scaled_defect_at(a, b, n, 0);
 }
 
 static int aim_gas_ensemble_test_parent_mixing(
@@ -7849,9 +7892,10 @@ static int32_t aim_gas_ensemble_test_compare_explicit_derivative(
         gamma1_transition, gamma2_transition, 0, K, dh_full, eri_full, dF_full);
     double defect = INFINITY;
     if (rc == AIM_OK) {
-        defect = fmax(aim_gas_ensemble_array_scaled_defect(dh, dh_full, na2),
-            fmax(aim_gas_ensemble_array_scaled_defect(deri, eri_full, na4),
-                 aim_gas_ensemble_array_scaled_defect(dF, dF_full, mm)));
+        const int exponent = aim_gas_ensemble_unit_scale_exponent(K, mm);
+        defect = fmax(aim_gas_ensemble_array_scaled_defect_at(dh, dh_full, na2, exponent),
+            fmax(aim_gas_ensemble_array_scaled_defect_at(deri, eri_full, na4, exponent),
+                 aim_gas_ensemble_array_scaled_defect_at(dF, dF_full, mm, exponent)));
     }
     free(dh_full); free(eri_full); free(dF_full);
     ++ctx->gasscf_hvp_explicit_oracle_calls;
@@ -8054,6 +8098,16 @@ AIM_INTERNAL AIM_MAYBE_UNUSED void aim_gasscf_test_hvp_reference_verify_begin(ai
 {
     if (!ctx) return;
     ctx->gasscf_hvp_reference_verify_enabled = 1;
+    ctx->gasscf_hvp_reference_verify_t0_ns = aim_sym_now_ns();
+    ctx->gasscf_hvp_reference_verify_seen = 0;
+    /* AIM_TEST_GASSCF_HVP_VERIFY_STRIDE=k compares only every k-th product after the first 25 (a run that has to end in an hour); the
+     * default, 1, compares every product */
+    ctx->gasscf_hvp_reference_verify_stride = 1;
+    const char *stride_text = getenv("AIM_TEST_GASSCF_HVP_VERIFY_STRIDE");
+    if (stride_text) {
+        const long stride = strtol(stride_text, NULL, 10);
+        if (stride > 1 && stride < 1000000L) ctx->gasscf_hvp_reference_verify_stride = (int32_t)stride;
+    }
     ctx->gasscf_hvp_reference_verify_calls = 0;
     ctx->gasscf_hvp_reference_verify_max_scaled_defect = 0.0;
     ctx->gasscf_hvp_reference_verify_saw_orbital = 0;
@@ -8410,6 +8464,9 @@ static int32_t aim_gas_ensemble_hvp(void *user, int32_t n, const double *v, doub
     if (!work || n != work->n_variable) return AIM_ERR_ARG;
     aim_ctx *ctx = work->ctx;
     if (!ctx || !ctx->gasscf_hvp_reference_verify_enabled) return AIM_OK;
+    ++ctx->gasscf_hvp_reference_verify_seen;
+    if (ctx->gasscf_hvp_reference_verify_stride > 1 && ctx->gasscf_hvp_reference_verify_seen > 25 &&
+        ctx->gasscf_hvp_reference_verify_seen % ctx->gasscf_hvp_reference_verify_stride != 0) return AIM_OK;
     if (ctx->gasscf_hvp_symmetry_verify_calls == 0) {
         const int32_t symmetry_rc = aim_gas_ensemble_hvp_bilinear_symmetry_check(work, n);
         if (symmetry_rc != AIM_OK) return symmetry_rc;
@@ -8437,9 +8494,11 @@ static int32_t aim_gas_ensemble_hvp(void *user, int32_t n, const double *v, doub
     if (orbital_norm2 > 1e-24) ctx->gasscf_hvp_reference_verify_saw_orbital = 1;
     if (ci_norm2 > 1e-24) ctx->gasscf_hvp_reference_verify_saw_ci = 1;
     if (reference_rc == AIM_OK) {
+        const int exponent = aim_gas_ensemble_unit_scale_exponent(v, (size_t)n);
         for (int32_t i = 0; i < n; ++i) {
-            const double scale = fmax(1.0, fmax(fabs(Hv[i]), fabs(reference[i])));
-            const double d = fabs(Hv[i] - reference[i]) / scale;
+            const double fused_i = ldexp(Hv[i], -exponent), reference_i = ldexp(reference[i], -exponent);
+            const double scale = fmax(1.0, fmax(fabs(fused_i), fabs(reference_i)));
+            const double d = fabs(fused_i - reference_i) / scale;
             if (!isfinite(d)) { defect = INFINITY; break; }
             defect = fmax(defect, d);
         }
@@ -8450,6 +8509,14 @@ static int32_t aim_gas_ensemble_hvp(void *user, int32_t n, const double *v, doub
     free(reference); free(projected_input);
     if (defect > ctx->gasscf_hvp_reference_verify_max_scaled_defect)
         ctx->gasscf_hvp_reference_verify_max_scaled_defect = defect;
+    /* a long run reports its progress: the first comparison and every twenty-fifth */
+    if (ctx->gasscf_hvp_reference_verify_calls == 1 || ctx->gasscf_hvp_reference_verify_calls % 25 == 0) {
+        fprintf(stderr, "gasscf-test hvp-verify: %lld of %lld Hessian-vector products compared with the reference (stride %d), largest scaled defect %.3e (limit 2e-10), %.0f s into the run\n",
+            (long long)ctx->gasscf_hvp_reference_verify_calls, (long long)ctx->gasscf_hvp_reference_verify_seen,
+            (int)ctx->gasscf_hvp_reference_verify_stride, ctx->gasscf_hvp_reference_verify_max_scaled_defect,
+            1e-9 * (double)(aim_sym_now_ns() - ctx->gasscf_hvp_reference_verify_t0_ns));
+        fflush(stderr);
+    }
     if (defect > 2e-10) {
         aim_gas_ensemble_note_failure(work, "fused/reference analytic joint HVP equivalence", AIM_ERR_PRECISION,
             defect, 2e-10);
@@ -9439,6 +9506,19 @@ static int32_t aim_gas_ensemble_stationarity_residual(
     return isfinite(*tolerance_out) && *tolerance_out >= 0.0 ? AIM_OK : AIM_ERR_PRECISION;
 }
 
+/* The progress line of a long solve: shown when the solve is traced and when its Hessian-vector products are verified (a test). */
+static void aim_gas_ensemble_joint_progress(
+    void *user, int32_t iteration, int32_t accepted_steps, int32_t rejected_trials,
+    double objective, double gradient_norm, double trust_radius)
+{
+    aim_gas_ensemble_joint_work *work = (aim_gas_ensemble_joint_work *)user;
+    if (!work || !(work->diagnostics_enabled || (work->ctx && work->ctx->gasscf_hvp_reference_verify_enabled))) return;
+    fprintf(stderr, "gasscf-joint newton: iteration %d, %d steps accepted, %d trials rejected, objective %.12f, projected gradient %.3e, trust radius %.2e, %.0f s\n",
+        (int)iteration, (int)accepted_steps, (int)rejected_trials, objective, gradient_norm, trust_radius,
+        1e-9 * (double)(aim_sym_now_ns() - work->progress_t0_ns));
+    fflush(stderr);
+}
+
 static int32_t aim_gas_ensemble_validate_stationary(void *user, double objective, double gradient_norm)
 {
     aim_gas_ensemble_joint_work *work = (aim_gas_ensemble_joint_work *)user;
@@ -9936,6 +10016,8 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
         callbacks.prepare_trust_preconditioner = aim_gas_ensemble_prepare_trust_preconditioner;
         callbacks.stationarity_residual = aim_gas_ensemble_stationarity_residual;
         callbacks.validate_stationary = aim_gas_ensemble_validate_stationary;
+        callbacks.progress = aim_gas_ensemble_joint_progress;
+        work.progress_t0_ns = aim_sym_now_ns();
         aim_gasscf_joint_options options;
         options.mode = n_state == 1u && requests[0].raw_weight > 0.0 && request_root[0] == 0
             ? AIM_GASSCF_JOINT_MINIMIZE : AIM_GASSCF_JOINT_STATIONARY_ROOT;

@@ -44,6 +44,10 @@ typedef struct aim_gasscf_joint_callbacks {
      * precondition PCG. `hvp_applications_out` reports any exact HVPs used for setup separately from the inner budget. */
     int32_t (*prepare_trust_preconditioner)(void *user, int32_t n, double *positive_diagonal_out,
                                             int32_t *hvp_applications_out);
+    /* Optional. Called once before the first step (iteration 0) and after every accepted step, with the state of the solve: the
+     * progress line of a long run. It must not change the state of the solve. */
+    void (*progress)(void *user, int32_t iteration, int32_t accepted_steps, int32_t rejected_trials,
+                     double objective, double gradient_norm, double trust_radius);
 } aim_gasscf_joint_callbacks;
 
 typedef struct aim_gasscf_joint_options {

@@ -252,6 +252,143 @@ static int ci_test_certificate_range(void)
     return 1;
 }
 
+/* The cache of the Stiefel constraint normals: a call with a cache returns the bits of the call without one, for the vectors that
+ * follow the first at the same roots (hits), after the roots change (misses), and when the two last sets of roots alternate. */
+static int32_t ci_test_identity_project(
+    void *context, int32_t n_det, int32_t n_vec, const double *input, double *output);
+static int32_t ci_test_one_root_tangent_project(
+    void *context, int32_t n_det, int32_t n_vec, const double *input, double *output);
+
+static int32_t ci_test_drop_last_project(
+    void *context, int32_t n_det, int32_t n_vec, const double *input, double *output)
+{
+    (void)context;
+    if (n_det < 2 || n_vec < 1 || !input || !output) return AIM_ERR_ARG;
+    if (input != output) memcpy(output, input, (size_t)n_det * (size_t)n_vec * sizeof(double));
+    for (int32_t r = 0; r < n_vec; ++r) output[(size_t)r * (size_t)n_det + (size_t)n_det - 1u] = 0.0;
+    return AIM_OK;
+}
+
+static void ci_test_cache_vector(int32_t count, int32_t k, double *v)
+{
+    for (int32_t i = 0; i < count; ++i)
+        v[i] = sin(0.37 * (double)(i + 1) * (double)(k + 1)) + 0.2 * cos(0.11 * (double)(i + 3) * (double)(k + 2)) + 0.05 * (double)k;
+}
+
+static int ci_test_stiefel_cache(void)
+{
+    enum { ND = 5 };
+    /* two positive roots; the base projector drops the last determinant, so the normals are not the roots themselves */
+    const double roots_a[2 * ND] = {1, 0, 0, 0, 0,  0, 1, 0, 0, 0};
+    const double roots_b[2 * ND] = {1, 0, 0, 0, 0,  0, 0, 1, 0, 0};
+    const double roots_c[2 * ND] = {0, 1, 0, 0, 0,  0, 0, 1, 0, 0};
+    const double *sets[5] = {roots_a, roots_a, roots_b, roots_a, roots_c}; /* a miss, a hit, a miss, a hit (two entries), a miss */
+    const int expect_hit[5] = {0, 1, 0, 1, 0};
+    aim_gasscf_stiefel_cache *cache = aim_gasscf_stiefel_cache_create();
+    if (!cache) return 0;
+    aim_gasscf_stiefel_cache_set_verify(cache, 1);
+    int64_t hits = 0, misses = 0, verified = 0, mismatches = 0, expected_hits = 0, expected_misses = 0;
+    for (int call = 0; call < 5; ++call) {
+        for (int k = 0; k < 3; ++k) {
+            double u[2 * ND], cached[2 * ND], plain[2 * ND];
+            double cached_defect = -1.0, plain_defect = -2.0;
+            ci_test_cache_vector(2 * ND, 3 * call + k, u);
+            const int32_t rc_plain = aim_gasscf_ci_positive_stiefel_intersection_project(ND, 2, sets[call], u,
+                ci_test_drop_last_project, NULL, 1e-12, plain, &plain_defect);
+            const int32_t rc_cached = aim_gasscf_ci_positive_stiefel_intersection_project_cached(ND, 2, sets[call], u,
+                ci_test_drop_last_project, NULL, 1e-12, cached, &cached_defect, cache);
+            if (rc_plain != AIM_OK || rc_cached != AIM_OK || memcmp(plain, cached, sizeof(plain)) != 0 ||
+                memcmp(&plain_defect, &cached_defect, sizeof(double)) != 0) {
+                fprintf(stderr, "cached Stiefel intersection projection differs from the uncached one (call %d, vector %d, status %d/%d)\n",
+                    call, k, (int)rc_plain, (int)rc_cached);
+                aim_gasscf_stiefel_cache_destroy(cache);
+                return 0;
+            }
+        }
+    }
+    aim_gasscf_stiefel_cache_counters(cache, &hits, &misses, &verified, &mismatches);
+    /* a call at new roots misses once and its next two vectors hit; a call at roots of the last two sets hits for all three */
+    expected_hits = 0; expected_misses = 0;
+    for (int call = 0; call < 5; ++call) { if (expect_hit[call]) expected_hits += 3; else { expected_misses += 1; expected_hits += 2; } }
+    if (hits != expected_hits || misses != expected_misses || verified != hits || mismatches != 0) {
+        fprintf(stderr, "Stiefel intersection cache counters: hits %lld (expected %lld), misses %lld (expected %lld), verified %lld, mismatches %lld\n",
+            (long long)hits, (long long)expected_hits, (long long)misses, (long long)expected_misses,
+            (long long)verified, (long long)mismatches);
+        aim_gasscf_stiefel_cache_destroy(cache);
+        return 0;
+    }
+    aim_gasscf_stiefel_cache_destroy(cache);
+
+    /* two positive and two zero-weight roots (ten constraints) with identity projectors, and the one-plus-one fixture whose projector
+     * reads its context */
+    const double positive_roots[2 * ND] = {1, 0, 0, 0, 0,  0, 1, 0, 0, 0};
+    const double zero_roots[2 * ND] = {0, 0, 1, 0, 0,  0, 0, 0, 1, 0};
+    const double other_zero[2 * ND] = {0, 0, 1, 0, 0,  0, 0, 0, 0, 1};
+    const double *zero_sets[4] = {zero_roots, zero_roots, other_zero, zero_roots}; /* a miss, a hit, a miss, a hit */
+    const int zero_expect_hit[4] = {0, 1, 0, 1};
+    cache = aim_gasscf_stiefel_cache_create();
+    if (!cache) return 0;
+    aim_gasscf_stiefel_cache_set_verify(cache, 1);
+    for (int call = 0; call < 4; ++call) {
+        for (int k = 0; k < 2; ++k) {
+            double up[2 * ND], uz[2 * ND], cp[2 * ND], cz[2 * ND], pp[2 * ND], pz[2 * ND];
+            double cached_defect = -1.0, plain_defect = -2.0;
+            ci_test_cache_vector(2 * ND, 2 * call + k, up);
+            ci_test_cache_vector(2 * ND, 2 * call + k + 7, uz);
+            const int32_t rc_plain = aim_gasscf_ci_positive_zero_stiefel_project(ND, 2, 2, positive_roots, zero_sets[call],
+                up, uz, ci_test_drop_last_project, NULL, ci_test_identity_project, NULL, 1e-12, pp, pz, &plain_defect);
+            const int32_t rc_cached = aim_gasscf_ci_positive_zero_stiefel_project_cached(ND, 2, 2, positive_roots, zero_sets[call],
+                up, uz, ci_test_drop_last_project, NULL, ci_test_identity_project, NULL, 1e-12, cp, cz, &cached_defect, cache);
+            if (rc_plain != AIM_OK || rc_cached != AIM_OK || memcmp(pp, cp, sizeof(pp)) != 0 || memcmp(pz, cz, sizeof(pz)) != 0 ||
+                memcmp(&plain_defect, &cached_defect, sizeof(double)) != 0) {
+                fprintf(stderr, "cached zero-weight Stiefel projection differs from the uncached one (call %d, vector %d, status %d/%d)\n",
+                    call, k, (int)rc_plain, (int)rc_cached);
+                aim_gasscf_stiefel_cache_destroy(cache);
+                return 0;
+            }
+        }
+    }
+    aim_gasscf_stiefel_cache_counters(cache, &hits, &misses, &verified, &mismatches);
+    expected_hits = 0; expected_misses = 0;
+    for (int call = 0; call < 4; ++call) { if (zero_expect_hit[call]) expected_hits += 2; else { expected_misses += 1; expected_hits += 1; } }
+    if (hits != expected_hits || misses != expected_misses || verified != hits || mismatches != 0) {
+        fprintf(stderr, "zero-weight Stiefel cache counters: hits %lld (expected %lld), misses %lld (expected %lld), verified %lld, mismatches %lld\n",
+            (long long)hits, (long long)expected_hits, (long long)misses, (long long)expected_misses,
+            (long long)verified, (long long)mismatches);
+        aim_gasscf_stiefel_cache_destroy(cache);
+        return 0;
+    }
+    aim_gasscf_stiefel_cache_destroy(cache);
+
+    const double positive_root[3] = {1.0, 0.0, 0.0}, zero_root[3] = {0.0, 1.0, 0.0};
+    cache = aim_gasscf_stiefel_cache_create();
+    if (!cache) return 0;
+    aim_gasscf_stiefel_cache_set_verify(cache, 1);
+    for (int k = 0; k < 3; ++k) {
+        const double up[3] = {0.0 + 0.3 * k, 1.0, -0.5 * k}, uz[3] = {2.0, 0.1 * k, 1.0};
+        double cp[3], cz[3], pp[3], pz[3], cached_defect = -1.0, plain_defect = -2.0;
+        const int32_t rc_plain = aim_gasscf_ci_positive_zero_stiefel_project(3, 1, 1, positive_root, zero_root, up, uz,
+            ci_test_one_root_tangent_project, (void *)positive_root, ci_test_identity_project, NULL, 1e-12, pp, pz, &plain_defect);
+        const int32_t rc_cached = aim_gasscf_ci_positive_zero_stiefel_project_cached(3, 1, 1, positive_root, zero_root, up, uz,
+            ci_test_one_root_tangent_project, (void *)positive_root, ci_test_identity_project, NULL, 1e-12, cp, cz, &cached_defect, cache);
+        if (rc_plain != AIM_OK || rc_cached != AIM_OK || memcmp(pp, cp, sizeof(pp)) != 0 || memcmp(pz, cz, sizeof(pz)) != 0 ||
+            memcmp(&plain_defect, &cached_defect, sizeof(double)) != 0) {
+            fprintf(stderr, "cached one-plus-one zero-weight projection differs from the uncached one (vector %d)\n", k);
+            aim_gasscf_stiefel_cache_destroy(cache);
+            return 0;
+        }
+    }
+    aim_gasscf_stiefel_cache_counters(cache, &hits, &misses, &verified, &mismatches);
+    aim_gasscf_stiefel_cache_destroy(cache);
+    if (hits != 2 || misses != 1 || verified != 2 || mismatches != 0) {
+        fprintf(stderr, "one-plus-one Stiefel cache counters: hits %lld, misses %lld, verified %lld, mismatches %lld\n",
+            (long long)hits, (long long)misses, (long long)verified, (long long)mismatches);
+        return 0;
+    }
+    puts("Stiefel normal cache: the cached projections return the bits of the uncached ones at hits, misses and alternating roots");
+    return 1;
+}
+
 typedef struct ci_test_operator {
     double h[9];
 } ci_test_operator;
@@ -636,6 +773,7 @@ int main(void)
     if (!ci_test_complete_projected_hessian_certificate()) return 1;
     if (!ci_test_unit_scale_application()) return 1;
     if (!ci_test_certificate_range()) return 1;
+    if (!ci_test_stiefel_cache()) return 1;
     aim_gasscf_projected_basis *basis = NULL;
     int32_t basis_rank = -1;
     if (aim_gasscf_projected_basis_create_bounded(4, ci_test_projector4, NULL, 1e-12,

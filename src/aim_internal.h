@@ -165,6 +165,9 @@ struct aim_ctx {
                                           * the detectors, which take a const context, can count) */
     int32_t           gasscf_certificate_max_rank; /* test-only: a smaller rank bound of the dense minimum certificate (0: the supported range) */
     int32_t           gasscf_hvp_reference_verify_enabled; /* test-only exact fused/reference Hessian-vector comparison */
+    int64_t           gasscf_hvp_reference_verify_t0_ns; /* test-only: when the comparison began (the progress lines of a long run) */
+    int32_t           gasscf_hvp_reference_verify_stride; /* test-only: after the first 25 products, compare every stride-th (1: every product) */
+    int64_t           gasscf_hvp_reference_verify_seen;   /* test-only: the products seen, compared or not */
     int64_t           gasscf_hvp_reference_verify_calls;
     double            gasscf_hvp_reference_verify_max_scaled_defect;
     int32_t           gasscf_hvp_reference_verify_saw_orbital;

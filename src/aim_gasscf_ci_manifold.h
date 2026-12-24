@@ -181,6 +181,56 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_ci_positive_zero_stiefel_projec
 /* Orthogonal projector onto the Stiefel tangent intersected with an exact
  * per-root projector image. Normals are projected through `base_project` and
  * a rank-aware Gram pseudoinverse imposes all positive-positive constraints. */
+/* A cache of the Stiefel constraint normals of the two projections below, with the eigendecomposition of their Gram matrix. The
+ * normals are the projections of the constraint directions built from the roots, and the Gram matrix is built from the
+ * normals: they depend on the roots and on the projectors, not on the vector that is projected, and a Krylov solver projects a
+ * hundred vectors at the same roots. The projections recomputed all of them for every vector (65 normals, each a nested
+ * projection, for two positive and two zero-weight roots). An entry is addressed by the content of the roots (bit for bit) and
+ * by the projector callbacks; a cache belongs to one family of projectors (one symmetry block of one solve), is not shared
+ * between threads, and holds the last two sets of roots (the current point and a trial). The result of a call with a cache is the
+ * result of a call without one, bit for bit: the cached values are the values that the call would have computed.
+ * With verification on (aim_gasscf_stiefel_cache_set_verify: 1 for every hit, 2 for the first 25 hits and every hundredth) a hit is also
+ * computed without the cache and compared bit for bit, and a difference is a refusal (AIM_ERR_PRECISION) that is counted. The
+ * environment variable AIM_TEST_GASSCF_STIEFEL_CACHE_VERIFY ("1" or "sample") sets it for the caches that a solve creates. */
+typedef struct aim_gasscf_stiefel_cache aim_gasscf_stiefel_cache;
+AIM_INTERNAL AIM_MAYBE_UNUSED aim_gasscf_stiefel_cache *aim_gasscf_stiefel_cache_create(void);
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_gasscf_stiefel_cache_destroy(aim_gasscf_stiefel_cache *cache);
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_gasscf_stiefel_cache_set_verify(aim_gasscf_stiefel_cache *cache, int verify);
+/* The verification of the caches that a solve creates from now on, unless AIM_TEST_GASSCF_STIEFEL_CACHE_VERIFY says otherwise (a test) */
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_gasscf_stiefel_cache_default_verify(int verify);
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_gasscf_stiefel_cache_counters(
+    const aim_gasscf_stiefel_cache *cache, int64_t *hits_out, int64_t *misses_out,
+    int64_t *verified_out, int64_t *mismatches_out);
+
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_ci_positive_zero_stiefel_project_cached(
+    int32_t n_det,
+    int32_t n_positive,
+    int32_t n_zero,
+    const double *positive_roots_root_major,
+    const double *zero_roots_root_major,
+    const double *positive_ambient_root_major,
+    const double *zero_ambient_root_major,
+    aim_gas_ci_batch_op_fn positive_project,
+    void *positive_context,
+    aim_gas_ci_batch_op_fn zero_project,
+    void *zero_context,
+    double tolerance,
+    double *positive_tangent_root_major_out,
+    double *zero_tangent_root_major_out,
+    double *max_defect_out,
+    aim_gasscf_stiefel_cache *cache);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_ci_positive_stiefel_intersection_project_cached(
+    int32_t n_det,
+    int32_t n_roots,
+    const double *roots_root_major,
+    const double *ambient_root_major,
+    aim_gas_ci_batch_op_fn base_project,
+    void *base_context,
+    double tolerance,
+    double *tangent_root_major_out,
+    double *max_defect_out,
+    aim_gasscf_stiefel_cache *cache);
+
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_ci_positive_stiefel_intersection_project(
     int32_t n_det,
     int32_t n_roots,

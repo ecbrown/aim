@@ -1003,6 +1003,147 @@ int32_t aim_gasscf_ci_stiefel_project(
         n_det, n_roots, roots, weights, ambient, mode, sector_project, context, count, tangent_out);
 }
 
+/* ------------------------------------------------------------------------------------------------------------------------------
+ * The cache of the Stiefel constraint normals (see aim_gasscf_stiefel_cache in the header).
+ * ---------------------------------------------------------------------------------------------------------------------------- */
+enum { AIM_GASSCF_STIEFEL_CACHE_ENTRIES = 2 };
+
+typedef struct aim_gasscf_stiefel_entry {
+    int valid;
+    uint64_t stamp;
+    int32_t n_det, n_positive, n_zero;
+    size_t n_constraints, total_count;
+    aim_gas_ci_batch_op_fn positive_project, zero_project;
+    double *roots;        /* the positive roots, then the zero-weight roots */
+    double *normals;      /* [n_constraints][total_count], the positive part of each normal first */
+    double *eigenvalues;  /* [n_constraints] */
+    double *eigenvectors; /* [n_constraints * n_constraints] */
+} aim_gasscf_stiefel_entry;
+
+struct aim_gasscf_stiefel_cache {
+    aim_gasscf_stiefel_entry entry[AIM_GASSCF_STIEFEL_CACHE_ENTRIES];
+    uint64_t clock;
+    int verify; /* 0: off, 1: every hit is recomputed without the cache and compared, 2: the first 25 hits and every 100th */
+    int64_t hits, misses, verified, mismatches;
+};
+
+/* whether this hit is to be checked (the hit has been counted) */
+static int aim_gasscf_stiefel_cache_should_verify(const aim_gasscf_stiefel_cache *cache)
+{
+    if (cache->verify == 1) return 1;
+    if (cache->verify == 2) return cache->hits <= 25 || cache->hits % 100 == 0;
+    return 0;
+}
+
+static int aim_gasscf_stiefel_cache_default = 0;
+
+void aim_gasscf_stiefel_cache_default_verify(int verify)
+{
+    aim_gasscf_stiefel_cache_default = verify == 1 ? 1 : (verify == 2 ? 2 : 0);
+}
+
+aim_gasscf_stiefel_cache *aim_gasscf_stiefel_cache_create(void)
+{
+    aim_gasscf_stiefel_cache *cache = (aim_gasscf_stiefel_cache *)calloc(1u, sizeof(*cache));
+    if (!cache) return NULL;
+    /* the test switch: "1" checks every hit (the family gate), "sample" the first 25 hits and every hundredth (a run of hours); a test
+     * that has no environment to set gives the default with aim_gasscf_stiefel_cache_default_verify */
+    const char *verify = getenv("AIM_TEST_GASSCF_STIEFEL_CACHE_VERIFY");
+    if (verify && strcmp(verify, "1") == 0) cache->verify = 1;
+    else if (verify && strcmp(verify, "sample") == 0) cache->verify = 2;
+    else cache->verify = aim_gasscf_stiefel_cache_default;
+    return cache;
+}
+
+static void aim_gasscf_stiefel_entry_free(aim_gasscf_stiefel_entry *entry)
+{
+    free(entry->roots); free(entry->normals); free(entry->eigenvalues); free(entry->eigenvectors);
+    memset(entry, 0, sizeof(*entry));
+}
+
+void aim_gasscf_stiefel_cache_destroy(aim_gasscf_stiefel_cache *cache)
+{
+    if (!cache) return;
+    for (int k = 0; k < AIM_GASSCF_STIEFEL_CACHE_ENTRIES; ++k) aim_gasscf_stiefel_entry_free(&cache->entry[k]);
+    free(cache);
+}
+
+void aim_gasscf_stiefel_cache_set_verify(aim_gasscf_stiefel_cache *cache, int verify)
+{
+    if (cache) cache->verify = verify == 1 ? 1 : (verify == 2 ? 2 : 0);
+}
+
+void aim_gasscf_stiefel_cache_counters(
+    const aim_gasscf_stiefel_cache *cache, int64_t *hits_out, int64_t *misses_out,
+    int64_t *verified_out, int64_t *mismatches_out)
+{
+    if (hits_out) *hits_out = cache ? cache->hits : 0;
+    if (misses_out) *misses_out = cache ? cache->misses : 0;
+    if (verified_out) *verified_out = cache ? cache->verified : 0;
+    if (mismatches_out) *mismatches_out = cache ? cache->mismatches : 0;
+}
+
+/* The entry of these roots and these projectors (bit for bit), or NULL. */
+static aim_gasscf_stiefel_entry *aim_gasscf_stiefel_cache_find(
+    aim_gasscf_stiefel_cache *cache, int32_t n_det, int32_t n_positive, int32_t n_zero,
+    aim_gas_ci_batch_op_fn positive_project, aim_gas_ci_batch_op_fn zero_project,
+    const double *positive_roots, const double *zero_roots, size_t n_constraints, size_t total_count)
+{
+    const size_t positive_bytes = (size_t)n_det * (size_t)n_positive * sizeof(double);
+    const size_t zero_bytes = (size_t)n_det * (size_t)n_zero * sizeof(double);
+    for (int k = 0; k < AIM_GASSCF_STIEFEL_CACHE_ENTRIES; ++k) {
+        aim_gasscf_stiefel_entry *entry = &cache->entry[k];
+        if (!entry->valid || entry->n_det != n_det || entry->n_positive != n_positive || entry->n_zero != n_zero ||
+            entry->positive_project != positive_project || entry->zero_project != zero_project ||
+            entry->n_constraints != n_constraints || entry->total_count != total_count) continue;
+        if (memcmp(entry->roots, positive_roots, positive_bytes) != 0) continue;
+        if (zero_bytes > 0u && memcmp((const char *)entry->roots + positive_bytes, zero_roots, zero_bytes) != 0) continue;
+        entry->stamp = ++cache->clock;
+        return entry;
+    }
+    return NULL;
+}
+
+/* Store the normals (ownership passes to the cache) with the eigendecomposition of their Gram matrix; returns the entry, or NULL
+ * if there was no memory (the call then goes on without a cache entry, as it would have without a cache). */
+static aim_gasscf_stiefel_entry *aim_gasscf_stiefel_cache_store(
+    aim_gasscf_stiefel_cache *cache, int32_t n_det, int32_t n_positive, int32_t n_zero,
+    aim_gas_ci_batch_op_fn positive_project, aim_gas_ci_batch_op_fn zero_project,
+    const double *positive_roots, const double *zero_roots, size_t n_constraints, size_t total_count,
+    double *normals, const double *eigenvalues, const double *eigenvectors)
+{
+    aim_gasscf_stiefel_entry *slot = NULL;
+    for (int k = 0; k < AIM_GASSCF_STIEFEL_CACHE_ENTRIES && !slot; ++k)
+        if (!cache->entry[k].valid) slot = &cache->entry[k];
+    if (!slot) {
+        slot = &cache->entry[0];
+        for (int k = 1; k < AIM_GASSCF_STIEFEL_CACHE_ENTRIES; ++k)
+            if (cache->entry[k].stamp < slot->stamp) slot = &cache->entry[k];
+    }
+    aim_gasscf_stiefel_entry_free(slot);
+    const size_t positive_bytes = (size_t)n_det * (size_t)n_positive * sizeof(double);
+    const size_t zero_bytes = (size_t)n_det * (size_t)n_zero * sizeof(double);
+    slot->roots = (double *)malloc(positive_bytes + zero_bytes > 0u ? positive_bytes + zero_bytes : 1u);
+    slot->eigenvalues = (double *)malloc(n_constraints * sizeof(double));
+    slot->eigenvectors = (double *)malloc(n_constraints * n_constraints * sizeof(double));
+    if (!slot->roots || !slot->eigenvalues || !slot->eigenvectors) {
+        aim_gasscf_stiefel_entry_free(slot);
+        free(normals);
+        return NULL;
+    }
+    memcpy(slot->roots, positive_roots, positive_bytes);
+    if (zero_bytes > 0u) memcpy((char *)slot->roots + positive_bytes, zero_roots, zero_bytes);
+    memcpy(slot->eigenvalues, eigenvalues, n_constraints * sizeof(double));
+    memcpy(slot->eigenvectors, eigenvectors, n_constraints * n_constraints * sizeof(double));
+    slot->normals = normals;
+    slot->n_det = n_det; slot->n_positive = n_positive; slot->n_zero = n_zero;
+    slot->n_constraints = n_constraints; slot->total_count = total_count;
+    slot->positive_project = positive_project; slot->zero_project = zero_project;
+    slot->stamp = ++cache->clock;
+    slot->valid = 1;
+    return slot;
+}
+
 static int32_t aim_gasscf_ci_intersection_normal(
     int32_t n_det,
     int32_t n_positive,
@@ -1078,7 +1219,7 @@ static int32_t aim_gasscf_ci_intersection_normal(
     return rc;
 }
 
-int32_t aim_gasscf_ci_positive_zero_stiefel_project(
+static int32_t aim_gasscf_ci_positive_zero_stiefel_core(
     int32_t n_det,
     int32_t n_positive,
     int32_t n_zero,
@@ -1093,8 +1234,11 @@ int32_t aim_gasscf_ci_positive_zero_stiefel_project(
     double tolerance,
     double *positive_out,
     double *zero_out,
-    double *max_defect_out)
+    double *max_defect_out,
+    aim_gasscf_stiefel_cache *cache,
+    int *hit_out)
 {
+    if (hit_out) *hit_out = 0;
     size_t positive_count = 0u, zero_count = 0u;
     if (!aim_gasscf_ci_count(n_det, n_positive, &positive_count) ||
         !aim_gasscf_ci_count(n_det, n_zero, &zero_count) || !positive_roots || !zero_roots ||
@@ -1165,6 +1309,31 @@ int32_t aim_gasscf_ci_positive_zero_stiefel_project(
     if (rc == AIM_OK) rc = zero_project(zero_context, n_det, n_zero, zero_ambient, zero_out);
     if (rc == AIM_OK && (!aim_gasscf_ci_finite(positive_count, positive_out) ||
         !aim_gasscf_ci_finite(zero_count, zero_out))) rc = AIM_ERR_PRECISION;
+    /* The normals, their Gram matrix and its eigendecomposition depend on the roots and the projectors alone. */
+    aim_gasscf_stiefel_entry *stored = NULL;
+    if (rc == AIM_OK && cache)
+        stored = aim_gasscf_stiefel_cache_find(cache, n_det, n_positive, n_zero, positive_project, zero_project,
+            positive_roots, zero_roots, n_constraints, total_count);
+    const int cache_hit = stored != NULL;
+    if (hit_out) *hit_out = cache_hit;
+    if (cache_hit) {
+        for (size_t a = 0u; a < n_constraints && rc == AIM_OK; ++a) {
+            const double *cached_normal = stored->normals + a * total_count;
+            long double rhs_sum = 0.0L;
+            for (int32_t p = 0; p < n_positive; ++p)
+                rhs_sum += (long double)aim_gasscf_ci_dot(n_det,
+                    cached_normal + (size_t)p * n_det, positive_out + (size_t)p * n_det);
+            for (int32_t z = 0; z < n_zero; ++z)
+                rhs_sum += (long double)aim_gasscf_ci_dot(n_det,
+                    cached_normal + positive_count + (size_t)z * n_det,
+                    zero_out + (size_t)z * n_det);
+            const double rhs_value = (double)rhs_sum;
+            if (!isfinite(rhs_value)) { rc = AIM_ERR_PRECISION; break; }
+            rhs[a] = rhs_value;
+        }
+        memcpy(eigenvalues, stored->eigenvalues, n_constraints * sizeof(double));
+        memcpy(eigenvectors, stored->eigenvectors, n_constraints * n_constraints * sizeof(double));
+    } else
     for (size_t a = 0u; a < n_constraints && rc == AIM_OK; ++a) {
         rc = aim_gasscf_ci_intersection_normal(n_det, n_positive, n_zero, a,
             positive_roots, zero_roots, positive_project, positive_context,
@@ -1206,7 +1375,24 @@ int32_t aim_gasscf_ci_positive_zero_stiefel_project(
             gram[b * n_constraints + a] = value;
         }
     }
-    if (rc == AIM_OK) rc = aim_dsyev((int32_t)n_constraints, gram, eigenvalues, eigenvectors);
+    if (rc == AIM_OK && !cache_hit) rc = aim_dsyev((int32_t)n_constraints, gram, eigenvalues, eigenvectors);
+    if (rc == AIM_OK && cache && !cache_hit && total_count <= SIZE_MAX / sizeof(double) / n_constraints) {
+        /* the miss fills the cache: the normals once more, in the order of the constraints (the values of the loop above) */
+        double *fresh = (double *)malloc(n_constraints * total_count * sizeof(double));
+        int filled = fresh != NULL;
+        for (size_t a = 0u; a < n_constraints && filled; ++a) {
+            if (aim_gasscf_ci_intersection_normal(n_det, n_positive, n_zero, a,
+                    positive_roots, zero_roots, positive_project, positive_context,
+                    zero_project, zero_context, positive_count, zero_count,
+                    positive_raw, positive_projected, zero_raw, zero_projected) != AIM_OK) { filled = 0; break; }
+            memcpy(fresh + a * total_count, positive_projected, positive_count * sizeof(double));
+            memcpy(fresh + a * total_count + positive_count, zero_projected, zero_count * sizeof(double));
+        }
+        if (filled) stored = aim_gasscf_stiefel_cache_store(cache, n_det, n_positive, n_zero,
+            positive_project, zero_project, positive_roots, zero_roots, n_constraints, total_count,
+            fresh, eigenvalues, eigenvectors);
+        else free(fresh);
+    }
     double largest = 0.0, rhs_norm2 = 0.0;
     if (rc == AIM_OK) {
         for (size_t i = 0u; i < n_constraints; ++i) {
@@ -1242,6 +1428,14 @@ int32_t aim_gasscf_ci_positive_zero_stiefel_project(
     }
     if (rc == AIM_OK) for (size_t a = 0u; a < n_constraints; ++a) {
         if (multipliers[a] == 0.0) continue;
+        if (stored) {
+            const double *cached_normal = stored->normals + a * total_count;
+            for (size_t i = 0u; i < positive_count; ++i)
+                positive_out[i] -= multipliers[a] * cached_normal[i];
+            for (size_t i = 0u; i < zero_count; ++i)
+                zero_out[i] -= multipliers[a] * cached_normal[positive_count + i];
+            continue;
+        }
         rc = aim_gasscf_ci_intersection_normal(n_det, n_positive, n_zero, a,
             positive_roots, zero_roots, positive_project, positive_context,
             zero_project, zero_context, positive_count, zero_count,
@@ -1303,7 +1497,79 @@ int32_t aim_gasscf_ci_positive_zero_stiefel_project(
     return rc;
 }
 
-int32_t aim_gasscf_ci_positive_stiefel_intersection_project(
+int32_t aim_gasscf_ci_positive_zero_stiefel_project_cached(
+    int32_t n_det,
+    int32_t n_positive,
+    int32_t n_zero,
+    const double *positive_roots,
+    const double *zero_roots,
+    const double *positive_ambient,
+    const double *zero_ambient,
+    aim_gas_ci_batch_op_fn positive_project,
+    void *positive_context,
+    aim_gas_ci_batch_op_fn zero_project,
+    void *zero_context,
+    double tolerance,
+    double *positive_out,
+    double *zero_out,
+    double *max_defect_out,
+    aim_gasscf_stiefel_cache *cache)
+{
+    int hit = 0;
+    int32_t rc = aim_gasscf_ci_positive_zero_stiefel_core(n_det, n_positive, n_zero, positive_roots, zero_roots,
+        positive_ambient, zero_ambient, positive_project, positive_context, zero_project, zero_context,
+        tolerance, positive_out, zero_out, max_defect_out, cache, &hit);
+    if (!cache) return rc;
+    if (hit) ++cache->hits; else ++cache->misses;
+    if (hit && rc == AIM_OK && aim_gasscf_stiefel_cache_should_verify(cache)) {
+        /* the same call without the cache, compared bit for bit */
+        const size_t positive_count = (size_t)n_det * (size_t)n_positive, zero_count = (size_t)n_det * (size_t)n_zero;
+        double *check_positive = (double *)calloc(positive_count ? positive_count : 1u, sizeof(double));
+        double *check_zero = (double *)calloc(zero_count ? zero_count : 1u, sizeof(double));
+        double check_defect = 0.0;
+        if (!check_positive || !check_zero) rc = AIM_ERR_NOMEM;
+        else {
+            const int32_t check_rc = aim_gasscf_ci_positive_zero_stiefel_core(n_det, n_positive, n_zero, positive_roots,
+                zero_roots, positive_ambient, zero_ambient, positive_project, positive_context, zero_project,
+                zero_context, tolerance, check_positive, check_zero, &check_defect, NULL, NULL);
+            if (check_rc != rc || memcmp(positive_out, check_positive, positive_count * sizeof(double)) != 0 ||
+                memcmp(zero_out, check_zero, zero_count * sizeof(double)) != 0 ||
+                memcmp(max_defect_out, &check_defect, sizeof(double)) != 0) {
+                ++cache->mismatches;
+                memset(positive_out, 0, positive_count * sizeof(double));
+                memset(zero_out, 0, zero_count * sizeof(double));
+                *max_defect_out = INFINITY;
+                rc = AIM_ERR_PRECISION;
+            } else ++cache->verified;
+        }
+        free(check_positive); free(check_zero);
+    }
+    return rc;
+}
+
+int32_t aim_gasscf_ci_positive_zero_stiefel_project(
+    int32_t n_det,
+    int32_t n_positive,
+    int32_t n_zero,
+    const double *positive_roots,
+    const double *zero_roots,
+    const double *positive_ambient,
+    const double *zero_ambient,
+    aim_gas_ci_batch_op_fn positive_project,
+    void *positive_context,
+    aim_gas_ci_batch_op_fn zero_project,
+    void *zero_context,
+    double tolerance,
+    double *positive_out,
+    double *zero_out,
+    double *max_defect_out)
+{
+    return aim_gasscf_ci_positive_zero_stiefel_project_cached(n_det, n_positive, n_zero, positive_roots, zero_roots,
+        positive_ambient, zero_ambient, positive_project, positive_context, zero_project, zero_context,
+        tolerance, positive_out, zero_out, max_defect_out, NULL);
+}
+
+static int32_t aim_gasscf_ci_positive_stiefel_core(
     int32_t n_det,
     int32_t n_roots,
     const double *roots,
@@ -1312,8 +1578,11 @@ int32_t aim_gasscf_ci_positive_stiefel_intersection_project(
     void *base_context,
     double tolerance,
     double *tangent_out,
-    double *max_defect_out)
+    double *max_defect_out,
+    aim_gasscf_stiefel_cache *cache,
+    int *hit_out)
 {
+    if (hit_out) *hit_out = 0;
     size_t count = 0u;
     if (!aim_gasscf_ci_count(n_det, n_roots, &count) || !roots || !ambient ||
         !base_project || !tangent_out || !max_defect_out || !(tolerance > 0.0) ||
@@ -1348,6 +1617,21 @@ int32_t aim_gasscf_ci_positive_stiefel_intersection_project(
         return AIM_ERR_NOMEM;
     }
     int32_t rc = base_project(base_context, n_det, n_roots, ambient, tangent_out);
+    /* The normals, their Gram matrix and its eigendecomposition depend on the roots and the projector alone. */
+    aim_gasscf_stiefel_entry *stored = NULL;
+    if (rc == AIM_OK && cache)
+        stored = aim_gasscf_stiefel_cache_find(cache, n_det, n_roots, 0, base_project, NULL, roots, NULL,
+            n_constraints, count);
+    const int cache_hit = stored != NULL;
+    if (hit_out) *hit_out = cache_hit;
+    if (cache_hit) {
+        for (size_t a = 0u; a < n_constraints && rc == AIM_OK; ++a) {
+            rhs[a] = aim_gasscf_ci_batch_dot(n_det, n_roots, 0, stored->normals + a * count, tangent_out);
+            if (!isfinite(rhs[a])) rc = AIM_ERR_PRECISION;
+        }
+        memcpy(eigenvalues, stored->eigenvalues, n_constraints * sizeof(double));
+        memcpy(eigenvectors, stored->eigenvectors, n_constraints * n_constraints * sizeof(double));
+    } else
     for (size_t a = 0u; a < n_constraints && rc == AIM_OK; ++a) {
         size_t triangular = a;
         int32_t i = 0, j = 0;
@@ -1404,7 +1688,34 @@ int32_t aim_gasscf_ci_positive_stiefel_intersection_project(
             gram[b * n_constraints + a] = value;
         }
     }
-    if (rc == AIM_OK) rc = aim_dsyev((int32_t)n_constraints, gram, eigenvalues, eigenvectors);
+    if (rc == AIM_OK && !cache_hit) rc = aim_dsyev((int32_t)n_constraints, gram, eigenvalues, eigenvectors);
+    if (rc == AIM_OK && cache && !cache_hit && count <= SIZE_MAX / sizeof(double) / n_constraints) {
+        /* the miss fills the cache: the normals once more, in the order of the constraints (the values of the loop above) */
+        double *fresh = (double *)malloc(n_constraints * count * sizeof(double));
+        int filled = fresh != NULL;
+        for (size_t a = 0u; a < n_constraints && filled; ++a) {
+            size_t triangular = a;
+            int32_t i = 0, j = 0;
+            for (i = 0; i < n_roots; ++i) {
+                const size_t row = (size_t)n_roots - (size_t)i;
+                if (triangular < row) { j = i + (int32_t)triangular; break; }
+                triangular -= row;
+            }
+            memset(raw, 0, count * sizeof(double));
+            if (i == j) memcpy(raw + (size_t)i * (size_t)n_det,
+                roots + (size_t)i * (size_t)n_det, (size_t)n_det * sizeof(double));
+            else {
+                memcpy(raw + (size_t)i * (size_t)n_det,
+                    roots + (size_t)j * (size_t)n_det, (size_t)n_det * sizeof(double));
+                memcpy(raw + (size_t)j * (size_t)n_det,
+                    roots + (size_t)i * (size_t)n_det, (size_t)n_det * sizeof(double));
+            }
+            if (base_project(base_context, n_det, n_roots, raw, fresh + a * count) != AIM_OK) filled = 0;
+        }
+        if (filled) stored = aim_gasscf_stiefel_cache_store(cache, n_det, n_roots, 0, base_project, NULL,
+            roots, NULL, n_constraints, count, fresh, eigenvalues, eigenvectors);
+        else free(fresh);
+    }
     double largest = 0.0, rhs_norm2 = 0.0;
     if (rc == AIM_OK) for (size_t i = 0u; i < n_constraints; ++i) {
         largest = fmax(largest, eigenvalues[i]);
@@ -1433,6 +1744,12 @@ int32_t aim_gasscf_ci_positive_stiefel_intersection_project(
     } else if (rc == AIM_OK && sqrt(rhs_norm2) > tolerance) rc = AIM_ERR_PRECISION;
     for (size_t a = 0u; a < n_constraints && rc == AIM_OK; ++a) {
         if (multipliers[a] == 0.0) continue;
+        if (stored) {
+            const double *cached_normal = stored->normals + a * count;
+            for (size_t vector_index = 0u; vector_index < count; ++vector_index)
+                tangent_out[vector_index] -= multipliers[a] * cached_normal[vector_index];
+            continue;
+        }
         size_t triangular = a;
         int32_t i = 0, j = 0;
         for (i = 0; i < n_roots; ++i) {
@@ -1479,6 +1796,60 @@ int32_t aim_gasscf_ci_positive_stiefel_intersection_project(
     free(raw); free(normal); free(normal_b); free(gram); free(eigenvectors);
     free(eigenvalues); free(rhs); free(multipliers); free(check);
     return rc;
+}
+
+int32_t aim_gasscf_ci_positive_stiefel_intersection_project_cached(
+    int32_t n_det,
+    int32_t n_roots,
+    const double *roots,
+    const double *ambient,
+    aim_gas_ci_batch_op_fn base_project,
+    void *base_context,
+    double tolerance,
+    double *tangent_out,
+    double *max_defect_out,
+    aim_gasscf_stiefel_cache *cache)
+{
+    int hit = 0;
+    int32_t rc = aim_gasscf_ci_positive_stiefel_core(n_det, n_roots, roots, ambient, base_project, base_context,
+        tolerance, tangent_out, max_defect_out, cache, &hit);
+    if (!cache) return rc;
+    if (hit) ++cache->hits; else ++cache->misses;
+    if (hit && rc == AIM_OK && aim_gasscf_stiefel_cache_should_verify(cache)) {
+        /* the same call without the cache, compared bit for bit */
+        const size_t count = (size_t)n_det * (size_t)n_roots;
+        double *check_tangent = (double *)calloc(count ? count : 1u, sizeof(double));
+        double check_defect = 0.0;
+        if (!check_tangent) rc = AIM_ERR_NOMEM;
+        else {
+            const int32_t check_rc = aim_gasscf_ci_positive_stiefel_core(n_det, n_roots, roots, ambient, base_project,
+                base_context, tolerance, check_tangent, &check_defect, NULL, NULL);
+            if (check_rc != rc || memcmp(tangent_out, check_tangent, count * sizeof(double)) != 0 ||
+                memcmp(max_defect_out, &check_defect, sizeof(double)) != 0) {
+                ++cache->mismatches;
+                memset(tangent_out, 0, count * sizeof(double));
+                *max_defect_out = INFINITY;
+                rc = AIM_ERR_PRECISION;
+            } else ++cache->verified;
+        }
+        free(check_tangent);
+    }
+    return rc;
+}
+
+int32_t aim_gasscf_ci_positive_stiefel_intersection_project(
+    int32_t n_det,
+    int32_t n_roots,
+    const double *roots,
+    const double *ambient,
+    aim_gas_ci_batch_op_fn base_project,
+    void *base_context,
+    double tolerance,
+    double *tangent_out,
+    double *max_defect_out)
+{
+    return aim_gasscf_ci_positive_stiefel_intersection_project_cached(n_det, n_roots, roots, ambient, base_project,
+        base_context, tolerance, tangent_out, max_defect_out, NULL);
 }
 
 int32_t aim_gasscf_ci_equal_weight_gauge_project(

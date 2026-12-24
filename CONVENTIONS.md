@@ -746,6 +746,53 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      `c_kr_gasscf_pair_reference` at two BLAS threads (not at one or eight). A combination is a root vector when its norm is at
      least 0.1 (the residue is a million times below that): a structural separation between a vector and a cancellation
      residue, not a tolerance on a residual, and no residual tolerance changes.
+     The test-only comparison of the fused Hessian-vector product with the reference (`aim_gasscf_test_hvp_reference_verify_begin`,
+     tolerance $2\times10^{-10}$ on the scaled difference) is made at unit scale of the direction, as the projections are applied
+     (`aim_gas_ensemble_unit_scale_exponent`). The two are two analytic evaluations of one linear map, so they differ by rounding
+     alone. Each entry of either is a sum of terms $t_{ik}$ (contractions of integrals and densities with the direction $v$) and
+     carries an error of at most $\gamma_N\sum_k|t_{ik}|$ with $\gamma_N\approx Nu$ ($u=1.1\times10^{-16}$), and $\sum_k|t_{ik}|\le
+     A\|v\|$ with $A$ the absolute scale of the Hessian at the point (a property of the point, not of the direction); the
+     difference of the two is bounded by the sum of their errors, linear in $\|v\|$. It is not proportional to the product: a
+     direction that nearly annihilates the Hessian has a small product from large terms. Measured at the first Newton step of the
+     E multiplet of CH3 (the eight products of the run, with and without the integral store of the 1.1.1 `ints-perf` patch, whose
+     products are bit-identical in this respect), the largest entry difference divided by $\|v\|$ is $2.1$ to $5.2\times10^{-12}$
+     at one thread and $3.6$ to $9.2\times10^{-12}$ at two for the four directions of norm 6.4, 19, 28 and 45 (the entry
+     differences $3\times10^{-11}$, $4\times10^{-11}$, $1.4\times10^{-10}$ and $2.3\times10^{-10}$ at one thread; $5.5\times10^{-11}$,
+     $6.8\times10^{-11}$, $2.5\times10^{-10}$ and $4.1\times10^{-10}$ at two), while the same differences divided by the largest entry of
+     the product span $10^{-14}$ to $2\times10^{-12}$ (products of largest entry $4.1\times10^{3}$, $1.8\times10^{3}$, 50 to 60 and
+     150 to 190). The old test, which divided by the larger of one and the entry, refused the 45-norm direction at two threads
+     ($2.65\times10^{-10}$ against $2\times10^{-10}$, status $-9$), and a build of the combined 1.1.1 patches refused a product of
+     the first Newton step at one thread and at two ($2.23\times10^{-10}$). The comparison is therefore of $2^{-e}$ times each product, with $2^{e}$ the
+     power of two that brings the direction below norm one (none for a direction of norm one or less): the comparison that the
+     run would have made for that direction at unit size, whose largest scaled difference over the eight products is
+     $5.9\times10^{-12}$ at two threads and $3.3\times10^{-12}$ at one, thirty-four times below the unchanged tolerance. The
+     explicit derivative oracle compares at the unit scale of its rotation in the same way. Every product is compared by
+     default; `AIM_TEST_GASSCF_HVP_VERIFY_STRIDE=k` compares the first 25 and every $k$-th after. A reference product costs
+     about 6 s against 0.2 s for the fused one and a Newton step of the E multiplet about 140 products, so a full comparison of
+     that solve is a run of many hours: `c_gasscf_sym_ch3_converged` sets $k=25$ unless the variable is set (the first 25 products
+     and every twenty-fifth after, spread over the whole solve), and `AIM_TEST_GASSCF_HVP_VERIFY_STRIDE=1` restores the
+     full comparison.
+     The Stiefel and zero-Stiefel tangent projections of a symmetry block rebuilt, for every vector that they projected, the
+     normals of their constraints, the Gram matrix of the normals and its eigendecomposition: with two positive and two
+     zero-weight roots, ten constraints and 65 normals per call (each normal the projection of a constraint direction, itself a
+     Stiefel projection of the positive roots with three normals of its own), some 800 applications of the group projector per
+     vector, and a trust subproblem projects a hundred vectors at the same roots. They depend on the roots and on the projectors,
+     not on the vector, and the projectors of a block are fixed for the solve (the root representation and the component
+     intersections are set once). `aim_gasscf_stiefel_cache` keeps them for the last two sets of roots of each block (the current
+     point and a trial), addressed by the bits of the roots and by the projector callbacks, and the next vector at the same roots
+     reuses them: a hit applies the projector to the vector twice instead of some 800 times. A call with a cache returns the bits
+     of a call without one, because the values that it reuses are the values that the call would have computed, from the same
+     operations in the same order. That is checked, not assumed: `AIM_TEST_GASSCF_STIEFEL_CACHE_VERIFY=1` recomputes every hit
+     without the cache and compares the outputs bit for bit (a difference is a counted refusal, status $-9$), and `sample`
+     does so for the first 25 hits of each cache and every hundredth after (`c_gasscf_sym_ch3_converged` runs with `sample`
+     unless the variable is set); the counters are printed when the solve ends. The
+     cache cut the first three Newton steps of the E multiplet of CH3 (420 Hessian-vector products) from over twenty minutes
+     to 150 seconds at two threads, on one core.
+     A long test reports its progress. `c_gasscf_sym_ch3_converged`, whose second phase compares every Hessian-vector product of
+     the E multiplet with the reference, prints a line at the start and end of each of its three phases; while the products are
+     compared, or when the solve is traced (`AIM_TEST_GASSCF_JOINT_TRACE=1`), the library prints a line for the first product
+     compared and for every twenty-fifth, and one for every accepted Newton step with its objective, projected gradient, trust
+     radius and the seconds into the solve (`aim_gasscf_joint_callbacks.progress`, optional).
      A pure-state export has its own selected identity and RDMs. The aggregate
      carries the normalized weighted sums of the one- and two-particle RDMs under a separate ensemble identity.
      A restriction on GAS occupations defines a model within the chosen finite basis. The automatic space uses

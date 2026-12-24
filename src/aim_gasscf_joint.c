@@ -163,6 +163,7 @@ int32_t aim_gasscf_joint_optimize(
     report_out->final_objective = objective;
     report_out->projected_gradient_norm = gradient_norm;
     report_out->trust_radius = options->initial_radius;
+    if (callbacks->progress) callbacks->progress(user, 0, 0, 0, objective, gradient_norm, options->initial_radius);
     int32_t additional_stationarity_pending = 0;
     if (gradient_norm <= options->gradient_tolerance) {
         rc = aim_gasscf_joint_stationary_check(user, callbacks, options, objective,
@@ -379,6 +380,8 @@ int32_t aim_gasscf_joint_optimize(
                 report_out->final_objective = objective;
                 report_out->projected_gradient_norm = gradient_norm;
                 report_out->trust_radius = radius;
+                if (callbacks->progress) callbacks->progress(user, report_out->iterations, report_out->accepted_steps,
+                    report_out->rejected_trials, objective, gradient_norm, radius);
                 if (gradient_norm <= options->gradient_tolerance) {
                     rc = aim_gasscf_joint_stationary_check(user, callbacks, options,
                         objective, gradient_norm, report_out, &additional_stationarity_pending);
