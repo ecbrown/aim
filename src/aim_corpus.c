@@ -10,6 +10,7 @@
 #include "aim/observables.h"
 
 #include <ctype.h>
+#include <stdarg.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -230,8 +231,8 @@ static void aim_corpus_build_catalog_item(int32_t index, aim_corpus_entry_spec *
         {AIM_CORPUS_CLASS_NNA_IONIC, 2, 0, 1, 1, "Li2", "Li2",
          "Midpoint (3,-3) non-nuclear attractor (separate NNA basin + Punctured-Maxwell BIE)",
          {3, 3}, {0, 0, -2.5255,  0, 0, 2.5255}},
-        {AIM_CORPUS_CLASS_NNA_IONIC, 2, 0, 1, 1, "Na2", "Na2",
-         "Third-row alkali dimer with midpoint (3,-3) NNA",
+        {AIM_CORPUS_CLASS_NNA_IONIC, 2, 0, 1, 0, "Na2", "Na2",
+         "Third-row alkali dimer, a closure case: its midpoint NNA is a compact-basis feature (a BCP in 6-31G* and cc-pVDZ)",
          {11, 11}, {0, 0, -2.909,  0, 0, 2.909}},
         {AIM_CORPUS_CLASS_NNA_IONIC, 2, 0, 1, 0, "LiF", "LiF",
          "Closed-shell ionic pair (sharp cation/anion BIE transfer)",
@@ -377,9 +378,16 @@ static int aim_corpus_wants_symmetric_state(const char *slug)
     return 0;
 }
 
-aim_wfn *aim_corpus_build_wfn(
+/* The entry in a named Gaussian basis (basis_name_opt, as aim_wfn_from_geometry_basis_field takes it: sto-3g, cc-pvdz, aug-cc-pvdz,
+ * 6-31g**, ...; an element is supported only where the catalog has an entry, and cc-pvdz has H to Ne), or in the compact built-in
+ * basis of aim_wfn_from_geometry (NULL or an empty name: the entry as aim_corpus_build_wfn builds it, with its own shells for Li2 and
+ * the named full-group state of the entries of aim_corpus_wants_symmetric_state). In a standard basis the closed-shell state of every
+ * entry of the corpus that has elements the catalog covers is the stable lowest one (PySCF, CONVENTIONS.md, Section 9, item 18), so
+ * the lowest state is the state. */
+aim_wfn *aim_corpus_build_wfn_basis(
     aim_ctx *ctx,
     int32_t index,
+    const char *basis_name_opt,
     const double shift_bohr_opt[3],
     const double electric_field_opt[3],
     double *scf_energy_out)
@@ -392,6 +400,11 @@ aim_wfn *aim_corpus_build_wfn(
         for (int32_t a = 0; a < spec.n_atoms; ++a) {
             for (int d = 0; d < 3; ++d) spec.coordinates_bohr[3 * a + d] += shift_bohr_opt[d];
         }
+    }
+    if (basis_name_opt && *basis_name_opt) {
+        return aim_wfn_from_geometry_basis_field(
+            ctx, spec.n_atoms, spec.nuclear_charges, spec.coordinates_bohr,
+            spec.net_charge, spec.multiplicity, basis_name_opt, electric_field_opt, scf_energy_out);
     }
     if (strcmp(spec.slug, "Li2") == 0) {
         return aim_corpus_build_li2(ctx, spec.nuclear_charges, spec.coordinates_bohr,
@@ -410,9 +423,39 @@ aim_wfn *aim_corpus_build_wfn(
         spec.net_charge, spec.multiplicity, electric_field_opt, scf_energy_out);
 }
 
-int32_t aim_corpus_evaluate_entry(
+aim_wfn *aim_corpus_build_wfn(
     aim_ctx *ctx,
     int32_t index,
+    const double shift_bohr_opt[3],
+    const double electric_field_opt[3],
+    double *scf_energy_out)
+{
+    return aim_corpus_build_wfn_basis(ctx, index, NULL, shift_bohr_opt, electric_field_opt, scf_energy_out);
+}
+
+/* The stages of an evaluation, for the progress observer of the context (aim_ctx_set_progress; silent when none is set): the phase
+ * "corpus", the step the number of the stage of 7 (1 SCF, 2 critical points, 3 basin integration, 4 Zero-ODE, 5 electric
+ * response, 6 response at the shifted geometry, 7 curvature), and a line of what has begun or ended, so that a long evaluation says
+ * where it is. The integrators report their own phases ("topology", "basins") inside the stages. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 3, 4)))
+#endif
+static void aim_corpus_stage(aim_ctx *ctx, int32_t stage, const char *fmt, ...)
+{
+    if (!ctx || !ctx->progress_fn) return;
+    char buf[192];
+    va_list ap;
+    va_start(ap, fmt);
+    (void)vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    aim_report_progress(ctx, "corpus", (double)stage / 7.0, stage, 7, buf);
+}
+
+/* aim_corpus_evaluate_entry in the basis of aim_corpus_build_wfn_basis (NULL or an empty name: the compact basis, as ever). */
+int32_t aim_corpus_evaluate_entry_basis(
+    aim_ctx *ctx,
+    int32_t index,
+    const char *basis_name_opt,
     int32_t compute_bie,
     int32_t compute_zero_ode,
     int32_t compute_electric,
@@ -441,9 +484,15 @@ int32_t aim_corpus_evaluate_entry(
     res_out->mol_alpha_zz_from_scf = NAN;
     res_out->bie_internal_zz_curvature = NAN;
 
-    aim_wfn *wfn = aim_corpus_build_wfn(ctx, index, NULL, NULL, &res_out->scf_energy_ha);
-    if (!wfn) return AIM_ERR_CONVERGE;
-
+    const char *basis_label = (basis_name_opt && *basis_name_opt) ? basis_name_opt : "compact";
+    aim_corpus_stage(ctx, 1, "SCF %s (%s basis, %d atoms): start", spec.slug, basis_label, (int)spec.n_atoms);
+    aim_wfn *wfn = aim_corpus_build_wfn_basis(ctx, index, basis_name_opt, NULL, NULL, &res_out->scf_energy_ha);
+    if (!wfn) {
+        aim_corpus_stage(ctx, 1, "SCF %s: no wavefunction (the SCF did not converge or the basis has no entry)", spec.slug);
+        return AIM_ERR_CONVERGE;
+    }
+    aim_corpus_stage(ctx, 1, "SCF %s: done, E=%.9f Ha, %.0f electrons, %d AOs", spec.slug, res_out->scf_energy_ha, aim_wfn_nelec(wfn),
+                     (int)wfn->nao);
     res_out->n_electrons = aim_wfn_nelec(wfn);
 
     int32_t max_cps = 512 + 32 * spec.n_atoms;
@@ -451,7 +500,11 @@ int32_t aim_corpus_evaluate_entry(
     if (!cps) { aim_wfn_destroy(wfn); return AIM_ERR_NOMEM; }
     aim_cp_search_report cp_rep;
     memset(&cp_rep, 0, sizeof(cp_rep));
+    aim_corpus_stage(ctx, 2, "critical points %s: start", spec.slug);
     int32_t rc = aim_search_critical_points(ctx, wfn, NULL, max_cps, cps, &cp_rep);
+    aim_corpus_stage(ctx, 2, "critical points %s: done rc=%d, (n,b,r,c)=(%d,%d,%d,%d), %d rounds", spec.slug, (int)rc,
+                     (int)cp_rep.counts_nbrc[0], (int)cp_rep.counts_nbrc[1], (int)cp_rep.counts_nbrc[2], (int)cp_rep.counts_nbrc[3],
+                     (int)cp_rep.rounds);
     if (rc == AIM_OK || rc == AIM_ERR_CONVERGE) {
         memcpy(res_out->cp_counts_nbrc, cp_rep.counts_nbrc, sizeof(res_out->cp_counts_nbrc));
         res_out->cp_euler = cp_rep.euler;
@@ -469,15 +522,33 @@ int32_t aim_corpus_evaluate_entry(
 
     aim_density_basins_report drep;
     memset(&drep, 0, sizeof(drep));
-    if (compute_bie || spec.expected_nna > 0) {
-        double tol_n = compute_bie ? 1e-4 : 5e-4;
+    aim_basin_report basin_reports[16];
+    memset(basin_reports, 0, sizeof(basin_reports));
+    /* compute_bie: 1 the rays with the basin interaction energies, 0 the natural flow (the rays without the energies for an entry with a
+     * non-nuclear attractor), 2 the rays without the energies for any entry (1.1.1) */
+    const int energies = compute_bie == 1;
+    const int ray_route = compute_bie != 0 || spec.expected_nna > 0;
+    aim_corpus_stage(ctx, 3, "basin integration %s: start (%s%s)", spec.slug, ray_route ? "rays" : "natural flow",
+                     energies ? " with the basin interaction energies" : "");
+    if (ray_route) {
+        double tol_n = compute_bie != 0 ? 1e-4 : 5e-4;
         double tol_e = 5e-3;
         rc = aim_integrate_density_basins_bie(ctx, wfn, NULL, tol_n, tol_e, 200000,
-                                              compute_bie ? 1 : 0, 16, res_out->basins, NULL, &drep);
+                                              energies ? 1 : 0, 16, res_out->basins, basin_reports, &drep);
     } else {
         rc = aim_integrate_density_basins(ctx, wfn, NULL, 1e-4, 0, 16,
                                           res_out->basins, NULL, &drep);
     }
+    /* a row with no work is not a second integration: the image of its representative under an operation of the certified group
+     * of the state (aim_integrate_density_basins_bie), or a nucleus that another basin holds */
+    int32_t n_no_work = 0;
+    for (int32_t b = 0; ray_route && b < drep.n_basins && b < 16; ++b)
+        if (basin_reports[b].n_rays == 0 && basin_reports[b].n_points == 0) ++n_no_work;
+    aim_corpus_stage(ctx, 3,
+                     "basin integration %s: done rc=%d, %d basins (%d non-nuclear), %d unconverged, sum N closure %.2e, max |L| %.2e Ha, "
+                     "%d without integration work (images by the certified symmetry, or held nuclei)",
+                     spec.slug, (int)rc, (int)drep.n_basins, (int)drep.n_non_nuclear, (int)drep.n_unconverged_basins, drep.closure_residual,
+                     drep.max_abs_L, (int)n_no_work);
     if (rc != AIM_OK && rc != AIM_ERR_CONVERGE) {
         aim_wfn_destroy(wfn);
         return rc;
@@ -491,7 +562,7 @@ int32_t aim_corpus_evaluate_entry(
     res_out->sum_L_ha = drep.sum_L;
     res_out->max_abs_L_ha = drep.max_abs_L;
 
-    if (compute_bie && drep.n_basins > 0) {
+    if (energies && drep.n_basins > 0) {
         double sum_e = 0.0;
         for (int32_t b = 0; b < drep.n_basins; ++b) sum_e += res_out->basins[b].E_BIE;
         res_out->sum_E_bie_ha = sum_e;
@@ -505,7 +576,9 @@ int32_t aim_corpus_evaluate_entry(
                   spec.coordinates_bohr[4] - spec.coordinates_bohr[1]),
             spec.coordinates_bohr[5] - spec.coordinates_bohr[2]);
         aim_zero_ode_ias_result zr;
+        aim_corpus_stage(ctx, 4, "Zero-ODE flux %s: start", spec.slug);
         int32_t zrc = aim_ias_gauss_maxwell_zero_ode(ctx, wfn, cup, 1 - cup, d12 + 3.8, 10, 2, &zr);
+        aim_corpus_stage(ctx, 4, "Zero-ODE flux %s: done rc=%d", spec.slug, (int)zrc);
         if (zrc == AIM_OK) {
             res_out->zero_ode_rms_zf_cos = zr.rms_zero_flux_cos;
             res_out->zero_ode_N_elec = zr.N_elec;
@@ -514,11 +587,15 @@ int32_t aim_corpus_evaluate_entry(
     }
 
     aim_electric_response_report erep_cache;
+    memset(&erep_cache, 0, sizeof(erep_cache)); /* a response that fails writes none of it; the stage lines read it */
     int have_erep_cache = 0;
 
     if (compute_electric) {
+        aim_corpus_stage(ctx, 5, "electric response %s: start", spec.slug);
         int32_t erc = aim_eval_electric_response(ctx, wfn, 16,
                                                  res_out->electric_basins, NULL, &erep_cache);
+        aim_corpus_stage(ctx, 5, "electric response %s: done rc=%d, %d basins, closure %.2e", spec.slug, (int)erc, (int)erep_cache.n_basins,
+                         erep_cache.closure_error_alpha);
         if (erc != AIM_OK) { aim_wfn_destroy(wfn); return erc; }
         have_erep_cache = 1;
         res_out->alpha_iso_mol_au = erep_cache.alpha_iso_mol_exact;
@@ -526,12 +603,15 @@ int32_t aim_corpus_evaluate_entry(
 
         if (verify_origin_shift) {
             static const double shift[3] = {7.0, -5.0, 10.0};
-            aim_wfn *wsh = aim_corpus_build_wfn(ctx, index, shift, NULL, NULL);
+            aim_corpus_stage(ctx, 6, "origin shift %s: SCF at the shifted geometry, start", spec.slug);
+            aim_wfn *wsh = aim_corpus_build_wfn_basis(ctx, index, basis_name_opt, shift, NULL, NULL);
             if (!wsh) { aim_wfn_destroy(wfn); return AIM_ERR_CONVERGE; }
+            aim_corpus_stage(ctx, 6, "origin shift %s: electric response at the shifted geometry, start", spec.slug);
             aim_electric_basin_result sbas[16];
             aim_electric_response_report srep;
             erc = aim_eval_electric_response(ctx, wsh, 16, sbas, NULL, &srep);
             aim_wfn_destroy(wsh);
+            aim_corpus_stage(ctx, 6, "origin shift %s: done rc=%d", spec.slug, (int)erc);
             if (erc != AIM_OK) { aim_wfn_destroy(wfn); return erc; }
             double max_d = 0.0;
             if (srep.n_basins != erep_cache.n_basins) {
@@ -549,6 +629,7 @@ int32_t aim_corpus_evaluate_entry(
     }
 
     if (compute_bie_curvature) {
+        aim_corpus_stage(ctx, 7, "curvature %s: %s", spec.slug, have_erep_cache ? "from the response" : "response needed");
         if (!have_erep_cache) {
             int32_t erc = aim_eval_electric_response(ctx, wfn, 16,
                                                      res_out->electric_basins, NULL, &erep_cache);
@@ -556,7 +637,7 @@ int32_t aim_corpus_evaluate_entry(
             have_erep_cache = 1;
         }
         res_out->mol_alpha_zz_from_scf = erep_cache.alpha_mol_exact[8];
-        if (compute_bie) {
+        if (energies) {
             double sum_zz = 0.0;
             for (int32_t b = 0; b < erep_cache.n_basins && b < 16; ++b) {
                 sum_zz += res_out->electric_basins[b].alpha_total[8];
@@ -566,7 +647,22 @@ int32_t aim_corpus_evaluate_entry(
     }
 
     aim_wfn_destroy(wfn);
+    aim_corpus_stage(ctx, 7, "evaluation %s: done", spec.slug);
     return AIM_OK;
+}
+
+int32_t aim_corpus_evaluate_entry(
+    aim_ctx *ctx,
+    int32_t index,
+    int32_t compute_bie,
+    int32_t compute_zero_ode,
+    int32_t compute_electric,
+    int32_t verify_origin_shift,
+    int32_t compute_bie_curvature,
+    aim_corpus_entry_result *res_out)
+{
+    return aim_corpus_evaluate_entry_basis(ctx, index, NULL, compute_bie, compute_zero_ode, compute_electric,
+                                           verify_origin_shift, compute_bie_curvature, res_out);
 }
 
 static void aim_corpus_sum_subset(

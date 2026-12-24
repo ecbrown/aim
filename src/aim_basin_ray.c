@@ -4199,6 +4199,109 @@ static int32_t aim_integrate_density_basins_regional_bie(
     return status;
 }
 
+/* The basins that a certified symmetry operation of the state carries onto one another have one integral. The group is the
+ * certificate of the state that aim_integrate_basins uses (aim_sym_get_wfn: it is the identity alone with the symmetry off, or
+ * when the state is not certified), restricted to the operations that map the listed attractors onto themselves
+ * (aim_sym_group_filter_sites), as in the regional route. rep[k] is the attractor of which basin k is the image under the
+ * operation rep_op[k] of the group; both are k and -1 for a basin that is integrated. A basin is taken for an image only where
+ * the operation carries the nucleus of the representative's attractor, if it has one, onto the nucleus of the image's, of the
+ * same charge, and where, at each of seven probe points about the representative, the exact owner is the representative
+ * exactly where the owner of the image point is k and the density, the kinetic integrands and (with the energies) the local
+ * potential agree at the point and its image to 2e-8 (the check of the regional route); a basin that fails is integrated like the
+ * others, and the progress observer is told why. nuc_rep[k] and nuc_img[k] are the nuclei of the two attractors, or -1. The number
+ * of images is returned; with more than none, *group_out holds the group and the caller frees it. */
+static int32_t aim_ray_orbit_reuse_plan(
+    aim_ctx *ctx, const aim_wfn *wfn, const aim_attractor_partition *partition, int32_t n_attr,
+    const double *attr_xyz, double capture_bohr, int32_t compute_bie, int32_t *rep, int32_t *rep_op, int32_t *nuc_rep,
+    int32_t *nuc_img, aim_sym_group *group_out)
+{
+    static const double probes[7][3] = {
+        {0.17, 0.08, 0.04}, {-0.11, 0.19, 0.06}, {0.09, -0.07, 0.23},
+        {0.71, 0.24, -0.18}, {-0.43, -0.53, 0.42}, {1.17, -0.85, 1.54},
+        {3.17, 4.71, -2.33}
+    };
+    int32_t n_images = 0;
+    for (int32_t k = 0; k < n_attr; ++k) {
+        rep[k] = k;
+        rep_op[k] = -1;
+        nuc_rep[k] = nuc_img[k] = -1;
+    }
+    memset(group_out, 0, sizeof(*group_out));
+    if (n_attr < 2 || !wfn || !partition || !attr_xyz) return 0;
+    aim_sym_orbits orbits;
+    memset(&orbits, 0, sizeof(orbits));
+    double *scratch = NULL;
+    if (aim_sym_get_wfn(ctx, wfn, group_out) == AIM_OK && group_out->n_ops > 1 &&
+        aim_sym_group_filter_sites(ctx, group_out, n_attr, attr_xyz, "ray basin integration") == AIM_OK &&
+        group_out->n_ops > 1 &&
+        aim_sym_build_orbits(group_out, n_attr, attr_xyz, 0.0, &orbits) == AIM_OK &&
+        orbits.site_rep && orbits.site_rep_op && orbits.n_orbits < n_attr) {
+        scratch = (double *)calloc((size_t)(partition->field.n_scratch > 0 ? partition->field.n_scratch : 1),
+                                   sizeof(*scratch));
+    }
+    for (int32_t k = 0; scratch && k < n_attr; ++k) {
+        const int32_t r = orbits.site_rep[k], op_index = orbits.site_rep_op[k];
+        if (r == k || r < 0 || r >= n_attr || op_index < 0 || op_index >= group_out->n_ops) continue;
+        const aim_sym_op *op = &group_out->ops[op_index];
+        const int32_t nuc_r = aim_nucleus_of_maximum_radius(wfn, &attr_xyz[3 * (size_t)r], capture_bohr);
+        const int32_t nuc_k = aim_nucleus_of_maximum_radius(wfn, &attr_xyz[3 * (size_t)k], capture_bohr);
+        const char *why = NULL;
+        if ((nuc_r >= 0) != (nuc_k >= 0)) {
+            why = "only one of the two attractors lies at a nucleus";
+        } else if (nuc_r >= 0 && (!op->atom_perm || group_out->n_atoms != wfn->n_atoms || op->atom_perm[nuc_r] != nuc_k ||
+                                   !(fabs(wfn->atomic_Z[nuc_r] - wfn->atomic_Z[nuc_k]) < 1e-12))) {
+            why = "the operation does not carry the nucleus of the one onto the nucleus of the other, of the same charge";
+        }
+        aim_wfn_field user_x = *partition->wavefunction, user_y = *partition->wavefunction;
+        user_x.compute_bie = user_y.compute_bie = compute_bie ? 1 : 0;
+        user_x.a_idx = nuc_r;
+        user_y.a_idx = nuc_k;
+        for (size_t p = 0; !why && p < sizeof(probes) / sizeof(probes[0]); ++p) {
+            double x[3], y[3], sa[4], sb[4];
+            int32_t owner_x = -1, owner_y = -1;
+            for (int32_t q = 0; q < 3; ++q) x[q] = attr_xyz[3 * (size_t)r + (size_t)q] + probes[p][q];
+            aim_sym_apply_point(op, group_out->com, x, y);
+            if (aim_wfn_regional_owner(&partition->field, x, scratch, &owner_x) != AIM_OK ||
+                aim_wfn_regional_owner(&partition->field, y, scratch, &owner_y) != AIM_OK) {
+                why = "the owner of a probe point is not resolved";
+                break;
+            }
+            if ((owner_x == r) != (owner_y == k)) {
+                why = "the owner of a probe point and of its image do not correspond";
+                break;
+            }
+            aim_wfn_sample(&user_x, x, scratch, sa);
+            aim_wfn_sample(&user_y, y, scratch, sb);
+            for (int32_t q = 0; q < (compute_bie ? 4 : 3); ++q) {
+                if (!isfinite(sa[q]) || !isfinite(sb[q]) ||
+                    fabs(sa[q] - sb[q]) > 2e-8 * fmax(1.0, fmax(fabs(sa[q]), fabs(sb[q])))) {
+                    why = "the density or an integrand differs between a probe point and its image";
+                    break;
+                }
+            }
+        }
+        if (why) {
+            char detail[224];
+            (void)snprintf(detail, sizeof(detail), "basin %d of %d is integrated, not taken for the image of basin %d: %s", (int)(k + 1),
+                           (int)n_attr, (int)(r + 1), why);
+            aim_report_progress(ctx, "basins", 0.0, k, n_attr, detail);
+            continue;
+        }
+        rep[k] = r;
+        rep_op[k] = op_index;
+        nuc_rep[k] = nuc_r;
+        nuc_img[k] = nuc_k;
+        ++n_images;
+    }
+    free(scratch);
+    aim_sym_orbits_free(&orbits);
+    if (n_images == 0) {
+        aim_sym_group_free(group_out);
+        memset(group_out, 0, sizeof(*group_out));
+    }
+    return n_images;
+}
+
 static int32_t aim_integrate_density_basins_ray_core(
     aim_ctx *ctx,
     const aim_wfn *wfn,
@@ -4298,19 +4401,90 @@ static int32_t aim_integrate_density_basins_ray_core(
         rc = aim_attractor_partition_prepare(wfn, report->n_attractors, xyz, limit, &partition);
     }
     double sum_N = 0.0, sum_L = 0.0, max_L = 0.0;
-    for (int32_t a = 0; rc == AIM_OK && a < report->n_attractors; ++a) {
-        aim_basin_report r;
+    const int32_t n_attr = report->n_attractors;
+    /* Each basin is integrated once for the attractors that a certified symmetry operation of the state exchanges: the others are
+     * its images (aim_ray_orbit_reuse_plan). An image row has the representative's values, centred where the integrator centres a
+     * basin that owns its nucleus if the representative's row is (its own nucleus and charge), else on its own attractor, with the
+     * dipole turned by the operation and taken about its own centre; its report is the representative's with no rays and no
+     * points, as a reused row of the regional route, and the progress observer is told which basin each image is. */
+    aim_basin_report *basin_reports = rc == AIM_OK ? (aim_basin_report *)calloc((size_t)n_attr, sizeof(*basin_reports)) : NULL;
+    int32_t *rep = rc == AIM_OK ? (int32_t *)malloc(4u * (size_t)n_attr * sizeof(*rep)) : NULL;
+    int32_t *rep_op = rep ? rep + n_attr : NULL;
+    int32_t *nuc_rep = rep ? rep + 2 * (size_t)n_attr : NULL;
+    int32_t *nuc_img = rep ? rep + 3 * (size_t)n_attr : NULL;
+    aim_sym_group reuse_group;
+    memset(&reuse_group, 0, sizeof(reuse_group));
+    int32_t n_images = 0;
+    if (rc == AIM_OK && (!basin_reports || !rep)) rc = AIM_ERR_NOMEM;
+    if (rc == AIM_OK) {
+        n_images = aim_ray_orbit_reuse_plan(ctx, wfn, &partition, n_attr, xyz, capture_bohr, compute_bie, rep, rep_op, nuc_rep,
+                                            nuc_img, &reuse_group);
+    }
+    for (int32_t a = 0; rc == AIM_OK && a < n_attr; ++a) {
+        char detail[192];
+        if (rep[a] != a) {
+            (void)snprintf(detail, sizeof(detail), "basin %d of %d is the image of basin %d under operation %d of the certified group "
+                           "(not integrated)", (int)(a + 1), (int)n_attr, (int)(rep[a] + 1), (int)rep_op[a]);
+            aim_report_progress(ctx, "basins", (double)(a + 1) / (double)n_attr, a + 1, n_attr, detail);
+            continue;
+        }
+        (void)snprintf(detail, sizeof(detail), "basin %d of %d: integrating", (int)(a + 1), (int)n_attr);
+        aim_report_progress(ctx, "basins", (double)a / (double)n_attr, a, n_attr, detail);
         rc = aim_integrate_prepared_attractor_ext(
             ctx, &partition, a, use_tol_N, tol_E, use_max_rays, compute_bie,
-            &basins_out[a], &r);
-        if (rc != AIM_OK) break;
-        if (reports_out) reports_out[a] = r;
-        if (!r.converged || r.n_unconverged_panels > 0) ++report->n_unconverged_basins;
+            &basins_out[a], &basin_reports[a]);
+        if (rc == AIM_OK && reports_out) reports_out[a] = basin_reports[a];
+    }
+    for (int32_t a = 0; rc == AIM_OK && a < n_attr; ++a) {
+        const int32_t r = rep[a];
+        if (r == a) continue;
+        const aim_atom_result *source = &basins_out[r];
+        aim_atom_result *image = &basins_out[a];
+        const aim_sym_op *op = &reuse_group.ops[rep_op[a]];
+        double mapped[3];
+        *image = *source;
+        image->atom_index = a;
+        /* the row of the representative is centred on its nucleus if the integrator found the nucleus in its basin (the origin of
+         * its rays is then that nucleus, bit for bit): the image is centred on the nucleus that the operation gives, with its charge */
+        if (nuc_rep[a] >= 0 && source->nuclear_charge == wfn->atomic_Z[nuc_rep[a]] &&
+            memcmp(source->center, wfn->atom_xyz + 3 * (size_t)nuc_rep[a], sizeof(source->center)) == 0) {
+            memcpy(image->center, wfn->atom_xyz + 3 * (size_t)nuc_img[a], sizeof(image->center));
+            image->nuclear_charge = wfn->atomic_Z[nuc_img[a]];
+        } else {
+            memcpy(image->center, xyz + 3 * (size_t)a, sizeof(image->center));
+            image->nuclear_charge = source->nuclear_charge;
+        }
+        image->q = image->nuclear_charge - image->N;
+        /* the dipole -int (r - c) rho of the representative about its centre c turns into R d about the image of c, and moves to
+         * the centre of the image row by N times the difference of the two */
+        aim_sym_apply_point(op, reuse_group.com, source->center, mapped);
+        aim_sym_apply_vec(op, source->dipole, image->dipole);
+        for (int32_t q = 0; q < 3; ++q) image->dipole[q] += image->N * (image->center[q] - mapped[q]);
+        basin_reports[a] = basin_reports[r];
+        basin_reports[a].n_rays = 0;
+        basin_reports[a].n_points = 0;
+    }
+    /* A row of a non-nuclear attractor is marked atom_index -1 (the regional route marks it so, the other structures of the library say
+     * so, and the readers of the rows take atom_index >= 0 for a nucleus): the BIE-enabled call does not number it as its attractor.
+     * The compute_bie == 0 route keeps its rows (CONVENTIONS.md, Section 5, the standalone scalar ray/BIE row contract). */
+    for (int32_t a = report->n_nuclear; rc == AIM_OK && compute_bie && a < n_attr; ++a) basins_out[a].atom_index = -1;
+    for (int32_t a = 0; rc == AIM_OK && a < n_attr; ++a) {
+        if (reports_out) reports_out[a] = basin_reports[a];
+        if (!basin_reports[a].converged || basin_reports[a].n_unconverged_panels > 0) ++report->n_unconverged_basins;
         sum_N += basins_out[a].N;
         sum_L += basins_out[a].L;
         if (fabs(basins_out[a].L) > max_L) max_L = fabs(basins_out[a].L);
         ++report->n_basins;
     }
+    if (rc == AIM_OK) {
+        char detail[160];
+        (void)snprintf(detail, sizeof(detail), "%d basins integrated, %d taken for images of the others under the certified symmetry "
+                       "of the state", (int)(n_attr - n_images), (int)n_images);
+        aim_report_progress(ctx, "basins", 1.0, n_attr, n_attr, detail);
+    }
+    free(basin_reports);
+    free(rep);
+    aim_sym_group_free(&reuse_group);
     aim_attractor_partition_free(&partition);
     free(xyz);
     if (rc != AIM_OK) {

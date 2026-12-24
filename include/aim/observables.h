@@ -503,6 +503,32 @@ AIM_API int32_t aim_corpus_evaluate_entry(
     int32_t compute_bie_curvature,
     aim_corpus_entry_result *res_out);
 
+/* The same two in a named Gaussian basis (basis_name_opt: as aim_wfn_from_geometry_basis_field takes it, e.g. "cc-pvdz", which has
+ * H to Ne), where the entry's lowest closed-shell state is the stable one; NULL or "" is the compact built-in basis of
+ * aim_wfn_from_geometry, and the two functions above call these with it. They return NULL (AIM_ERR_CONVERGE) when the basis has no
+ * entry for an element of the molecule or the SCF does not converge. compute_bie of the evaluation is 1 for the basin integration
+ * by rays with the basin interaction energies, 0 for the natural flow (by rays without the energies for an entry that expects a
+ * non-nuclear attractor), and 2 for the rays without the energies for any entry, the basin integration that needs only the
+ * populations and the kinetic integrals when the natural flow does not converge in a basis. Added in 1.1.1. */
+AIM_API aim_wfn *aim_corpus_build_wfn_basis(
+    aim_ctx *ctx,
+    int32_t index,
+    const char *basis_name_opt,
+    const double shift_bohr_opt[3],
+    const double electric_field_opt[3],
+    double *scf_energy_out);
+
+AIM_API int32_t aim_corpus_evaluate_entry_basis(
+    aim_ctx *ctx,
+    int32_t index,
+    const char *basis_name_opt,
+    int32_t compute_bie,
+    int32_t compute_zero_ode,
+    int32_t compute_electric,
+    int32_t verify_origin_shift,
+    int32_t compute_bie_curvature,
+    aim_corpus_entry_result *res_out);
+
 AIM_API int32_t aim_corpus_eval_ch2_transferability(
     aim_ctx *ctx,
     int32_t compute_bie,

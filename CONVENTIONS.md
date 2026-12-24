@@ -83,6 +83,29 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      context (`aim_sym_state`, `src/aim_sym_state.c`); critical points, bond paths, the basin flow, the BIE and the AOM take
      their group from it (`aim_sym_get_wfn`, `_source`, `_4c`), and a library call outside a run certifies on its own. A run
      makes one certificate evaluation, which the context counts (`c_sym_state`).
+   - **The ray route of the BIE integrates one basin of each orbit (1.1.1).** `aim_integrate_density_basins_bie` (and the ray
+     route that `aim_integrate_density_basins` falls back on) took every attractor of an ordinary one-to-one nuclear topology
+     through the ray integrator, so that the six hydrogens of ethane or the twelve atoms of benzene were integrated as often as
+     there were atoms, against the rule above that `aim_integrate_basins` and the regional route follow. It takes the group from
+     `aim_sym_get_wfn` as they do (the identity alone with `--symmetry off` or `report`, or for a state that is not certified),
+     keeps the operations that map the listed attractors onto themselves (`aim_sym_group_filter_sites`), builds the orbits of
+     the attractors, and takes a basin for the image of the representative of its orbit only where (i) the operation carries the
+     nucleus of the representative's attractor onto the nucleus of the image's, of the same charge, and (ii) at each of seven probe
+     points about the representative the exact owner is the representative exactly where the owner of the image point is the image,
+     and the density, the kinetic integrands and (with the energies) the local potential agree at the point and at its image to
+     $2\times10^{-8}$, the check of the regional route. The row of an image is the row of its representative, centred on the nucleus
+     that the operation gives, with its charge, where the representative's row is centred on its own nucleus (the integrator moves
+     the origin of its rays to the nucleus that its basin owns) and on its own attractor otherwise, with the dipole turned by the
+     operation and moved to that centre, and a report with no rays and no points, as the regional route reports a reused row; the
+     progress observer is told which basin each image is of which, and why a basin was not taken for one; a basin that fails a
+     check is integrated like the others. `c_basin_entries` asserts that the image rows of an RHF H$_2$ (a reflection) and an RHF
+     H$_3^+$ (the rotations of $D_{3h}$, so a dipole that turns in a plane) are the rows of the integration with the symmetry off
+     to $10^{-9}$ (they are $3\times10^{-13}$ at the tolerances of the corpus), and `c_keith_bader_oviedo_corpus` says on its
+     progress lines how many of its rows had no integration work. Measured in the compact basis on efficiency cores: H$_2$ takes
+     56 s with every atom integrated and 30 s with the reuse (one worker), and its rows differ by at most $3\times10^{-13}$ (the
+     volume); water takes 859 s and 766 s (eight workers), its rows differ by at most $8\times10^{-15}$ in $N$, $G$, $K$, $L$,
+     $V_{\mathrm{BIE}}$, $E_{\mathrm{BIE}}$ and the dipole, and the basin of O carries 8.9 million points against 0.83 million for
+     each H, so that the reuse of the second H saves a tenth of the points; ethane saves one C of two and five H of six.
    - **Certificate and tolerance.** Where orbitals exist the certificate is the orbital-space proof
      (`certificate_kind` orbital, `src/aim_sym_orbital.c`): the matrix of the operation on the orbitals,
      $U_{mn} = \langle\phi_m|g\,\phi_n\rangle = (C^{T} S\,T\,C)_{mn}$ with $T$ the action on the shells (a shell at $a$ goes to
@@ -1738,7 +1761,7 @@ $$
    - **K1 (the law).** The stationary action of $\mathcal{L}_{\mathrm{chem}}$, gauge covariant, on flat spacetime of signature $(+,-,-,-)$; in space, on a named slice, its Pauli–Schrödinger reduction. **K2 (subsystems).** A subsystem is a region of a named slice, its observables are regional integrals of local densities of the slice, and the kinetic energy of every region is nonnegative. **K3 (basins and atoms).** A region is closed when the first variation of its regional action under every local real rescaling of the amplitude, $\delta\psi=\varepsilon\psi$, has no boundary term other than one that is identically zero. $\Omega$ is a **basin** when it is closed, open, and contains exactly one attractor of the positive density $\rho_u=\psi^\dagger\psi$ of the slice and whose closure $\bar\Omega$ contains no other (the attractor lies in $\Omega$ itself; requiring it only in the closure would admit open sectors bounded by gradient lines with their apex at the attractor); attractors need not be at nuclei. A basin is an **atom** when it contains exactly one nucleus, and a **non-nuclear basin** when it contains none. The phase channel is not asked to close: its boundary term is the allowed current.
    - **Basin vocabulary (not part of the axiom).** A *nucleus* is a centre with positive nuclear charge in the Hamiltonian; ghost centres and classical external point charges are not nuclei. A basin that contains more than one nucleus is a *multi-nuclear basin*: it is reported as such and never divided. A union of basins is a *superbasin*, not a basin. A nucleus lying exactly on a zero-flux surface belongs to no atom and is reported, not assigned. Populations and energies are defined on every basin; the charge $q = Z - N$ is defined for an atom, a non-nuclear basin reports $N$ and $q = -N$, and a multi-nuclear basin reports $N$ and the sum of its nuclear charges.
    - **Nuclei and basins in the results of `aim run` (K3 in code).** A nucleus of positive charge with no listed maximum within `0.3` bohr owns no basin. The basin that contains it is the basin of the attractor that the steepest ascent of the density from the nucleus ends at, and the same must hold for the ascents from six points `1e-3` bohr from it on the axes. Where the seven do not end at one attractor, the nucleus lies on a zero-flux surface (or the ascent is unresolved): it is reported, not assigned, and keeps its own nuclear terms so that the energy still closes. Otherwise the basin is multi-nuclear and carries the charge $\sum Z$ of its nuclei, $q=\sum Z-N$ and the nuclear repulsion of every nucleus it holds. The basin table keeps one row per nucleus and then one per non-nuclear attractor; the row of a held nucleus has no population, kinetic integrals, charge or energy (`aim_atom_result.host_basin` is `1 +` the row of its basin, `0` for a basin, negative for an unassigned nucleus; HDF5 `/aim/basins/host_basin`, written only when a nucleus is held; JSON key `host_basin`; WFX `<AIM Atomic Basins>` version `3` with a trailing integer). No empty basin carries energy, and the sum of $E_{\mathrm{BIE}}$ over the rows is still the energy of the molecule; `aim verify --audit` fails with `empty_basin_energy=n` when a basin row without population carries energy, as the files of earlier versions do. A held nucleus is a state to report and not a failed run; `aim run` prints `MULTINUCLEAR basin k (O9+H3)`, the JSON summary has `n_basins`, `multinuclear_basins` and `unassigned_nuclei`, and `aim_h5_read_multinuclear_basins` lists them. The hydroxyl hydrogen of the DIRAC ethanol canary is such a nucleus: its density is $0.2985$ with gradient $0.2489$ toward oxygen and no maximum within $0.3$ bohr (a Gaussian density has no cusp, whose slope $2Z\rho=0.597$ would exceed the gradient), and the ascents from it end on the oxygen attractor. The `MULTINUCLEAR` line (and the `held` list of the JSON summary) carries that cusp test for each held nucleus of a nonrelativistic wavefunction: where $2Z\rho>|\nabla\rho|$ an exact density has a maximum at the nucleus, because the Kato cusp $\rho\approx\rho(0)(1-2Zr)$ turns every direction downhill, and the line says that the missing maximum is an artifact of the basis; where $2Z\rho\le|\nabla\rho|$ it says that an exact density has none either. `aim refine --basins` keeps the same bookkeeping: a nucleus without an attractor of its own is not integrated (it has no basin), the basin that holds it is added to the table, and the table also lists the nuclei held by the basins it contains, so that the multi-nuclear basin is named and the row of a held nucleus is exactly empty.
-   - **Standalone scalar ray/BIE row contract.** On a complete supported scalar topology, the BIE-enabled `aim_integrate_density_basins_bie` uses the same canonical owner assignment: each nucleus retains a row, each non-nuclear attractor adds a row, and a held nucleus's charge is carried by its verified owner row. Consequently `n_basins` may exceed `n_attractors`, and `max_basins` counts the required result rows. `AIM_DBAS_NUCLEUS_WITHOUT_ATTRACTOR` and `AIM_DBAS_NUCLEUS_WITH_SEVERAL` and their counts remain visible but are informational when regional owner mapping verifies every nucleus and maximum and all quadrature gates pass; unresolved owner checks still refuse. The `compute_bie == 0` compatibility route keeps its existing behavior.
+   - **Standalone scalar ray/BIE row contract.** On a complete supported scalar topology, the BIE-enabled `aim_integrate_density_basins_bie` uses the same canonical owner assignment: each nucleus retains a row, each non-nuclear attractor adds a row, and a held nucleus's charge is carried by its verified owner row. Consequently `n_basins` may exceed `n_attractors`, and `max_basins` counts the required result rows. `AIM_DBAS_NUCLEUS_WITHOUT_ATTRACTOR` and `AIM_DBAS_NUCLEUS_WITH_SEVERAL` and their counts remain visible but are informational when regional owner mapping verifies every nucleus and maximum and all quadrature gates pass; unresolved owner checks still refuse. A row of a non-nuclear attractor is marked `atom_index` $-1$ by every route of the BIE-enabled call (1.1.1: the route by attractor, which a state takes when its search box is crossed by the density, `AIM_CPS_DENSITY_AT_BOX`, numbered it as its attractor before). The `compute_bie == 0` compatibility route keeps its existing behavior.
    - **A density with no isolated attractor has no basin.** When the critical-point search finds no maximum, as for a spherical shell of maxima around a cage at the nucleus (a one-electron ion in a p-only basis), the run is refused after the critical-point graph is written: `aim_h5_run_project*` returns `AIM_ERR_UNSUPPORTED`, `/aim/status` is `refused` with `/aim/refusal_code` (`no_isolated_attractor`), `/aim/refusal_reason` (`degenerate maximum manifold` when the search reached degenerate zeros of the gradient) and `/aim/refusal_degenerate_points`, no basin table is written, `aim run` prints `REFUSED [no_isolated_attractor]` and exits with status `2`, the JSON summary has `"status": "refused"` and a `refusal` object, and the MCP `run` tool fails with stage `refused_no_isolated_attractor` and the reason. `aim_h5_read_project_refusal` reads it.
    - **Consequences that code may rely on, each with its status on the page:** the representative of the kinetic density is $G=\tfrac{\hbar^2}{2m}(D\psi)^\dagger\!\cdot D\psi$, not the Laplacian form $K$ (FP-06, Lean); the atomic boundary condition is $\nabla\rho\cdot\mathbf{n}=0$ and no multiple, constant or monotone function of $\rho$ changes it (FP-10, FP-12); a closed region with one attractor is the basin of that attractor up to a set of measure zero (FP-18); the critical points obey $n-b+r-c=1$ (FP-23).
    - **Notation fixed by the page.** $J^0$ always means $\psi^\dagger\psi$ (never $-\tfrac{\hbar^2}{4m}\nabla\rho$); that vector is the *dilation flux* $\mathbf{F}=-\tfrac{\hbar^2}{4m}\nabla\rho$. $J^\mu=\bar\psi\gamma^\mu\psi$ is the Dirac current, so that $J^0=\psi^\dagger\psi$, and $\mathbf{j}=c\,\mathbf{J}$ is the probability current; $\rho_u=u_\mu J^\mu$ is the density of a named slice $u$; $\rho_S=\bar\psi\psi$ (indefinite) and $\rho_{\mathrm{prop}}=\sqrt{J\cdot J}$ are distinct fields and are not interchanged with $\rho_u$; the small-component density is $\rho_\chi=\psi_S^\dagger\psi_S$, so that $J^0=\rho_L+\rho_\chi$ ($\rho_S$ is reserved for the Lorentz scalar, and $\chi$ alone keeps its meaning of a Gaussian primitive). $K-G=-\tfrac{\hbar^2}{4m}\Delta\rho$. A statement is tagged proved in Lean, checked exactly, argued, recalled or open, and no claim in code comments, documentation or the site may be stronger than its tag.
@@ -2124,7 +2147,25 @@ All intentional exceptions to repository defaults are recorded explicitly here a
     experimental` runs all of them. The sixteen pieces of `c_example_keith_bader_revisited`
     (`c_example_kb_p<part>_<molecule>`, 1.1.0) carry the label `kb_split` as well as `slow`: `ctest -L kb_split -j N`
     runs the example in pieces side by side, each with a worker pool of its own, and the sequential test stays
-    registered, in `long`. Classify test duration using representative `RelWithDebInfo` measurements with
+    registered, in `long`. The pieces of `c_keith_bader_oviedo_corpus` (`c_corpus_c<class>_<molecule>[_bie|_resp][_ccpvdz]`
+    with a `_hosted` copy of each, 1.1.1) are registered the same way, with the label `corpus_split` beside `slow` or `long`:
+    the test program takes `--class`, `--molecule`, `--stage bie|response|legacy` and `--basis compact|cc-pvdz`, a piece is one
+    molecule (or the pair that one clause compares: HCN with HNC, propane with butane) in one basis and the stage of it that
+    CTest runs, `ctest -L corpus_split -j N` runs them side by side (`-LE hosted` leaves the hosted copies out),
+    `c_corpus_pieces_registered` (quick) fails when a stage of a piece is not registered, and the sequential test stays
+    registered, in `long`. Run without an argument the program is the sequential test; with a selector it prints a row for each
+    evaluation (its closures, and its wall and CPU seconds) and names the clause that failed. Item 18 records what it asserts.
+    **A test that can run for more than a minute reports its progress (1.1.1).** It flushes a line to stderr when each piece,
+    evaluation and stage begins and ends, with the seconds since it began and since the last line, and the basins of what ended,
+    and appends the same lines to the file `AIM_TEST_PROGRESS_FILE` (CMake sets it to `<build>/Testing/progress/<test>.log`),
+    because CTest holds the output of a test until the test ends: `tail -f` follows a running one. The corpus test does so through
+    `aim_ctx_set_progress`: `aim_corpus_evaluate_entry_basis` reports its stages (the SCF, the critical points, the basin
+    integration, the Zero-ODE flux, the electric response, the response at the shifted geometry, the curvature) in the phase
+    `corpus`, the integrators report their atoms and basins (the rounds of the cubature of each, and which basin is the image of which), and
+    `aim_eval_electric_response` its phases (the CPHF, the attractors, the bulk cubature, the surfaces between the basins) in the phase
+    `response`. Every corpus piece has a timeout of about twice its measured time at its pool (item 18 (j) gives it for each, 300 s at
+    least and 43200 s at most); a piece that reaches it is reported with its last progress line and diagnosed, not waited out. A silent test of hours is a defect
+    of the test. Classify test duration using representative `RelWithDebInfo` measurements with
     matching fixtures, library form, certified symmetry, thread controls and quiet-machine conditions. Record those
     conditions with the elapsed time. Ordinary verification and timing use `sym.mode=auto`; explicit C1
     (`--symmetry off` or `--c1`) is reserved for small correctness-parity fixtures or targeted diagnosis of a
@@ -2219,3 +2260,150 @@ The public analytic operator response accepts Hermitian time-reversal-even $dh$ 
     when no other is, the state is refused; the orientation is that of a linear molecule (a finite group has discrete orbits, which
     are not canonicalized) and is not unique where two maxima of the orientation functional are equal for different densities. These
     paths are read and reviewed, not exercised by a test: no fixture of the compact basis reaches them.
+18. **The corpus test by basis, and what it asserts (1.1.1):** `c_keith_bader_oviedo_corpus` asserts in the compact built-in basis
+    (a code-test basis, Section 5, Molecular Auto Mode) only what is an identity of the method and holds in any basis, and what
+    depends on the chemistry of a molecule in cc-pVDZ, through `aim_corpus_build_wfn_basis` and `aim_corpus_evaluate_entry_basis`
+    (added in 1.1.1: the entry in a named basis of `aim_wfn_from_geometry_basis_field`, cc-pVDZ having H to Ne, and the compact basis
+    for a NULL or empty name, with which `aim_corpus_build_wfn` and `aim_corpus_evaluate_entry` call them). The reference is PySCF
+    2.15.1, RHF, `conv_tol` $10^{-13}$, at the geometries of the corpus; every state below is internally stable
+    (`stability.rhf_internal`) in 6-31G* and in cc-pVDZ: HF, OH$^-$, F$_2$, LiF, NaCl, CN$^-$, HCN, HNC, HCO$^+$, C$_2$H$_2$, CO, N$_2$
+    and CO$_2$, which in the compact basis are the saddles and broken states of Section 5, so that the closed shell is the state
+    in a standard basis and the lowest state is asked for. The changes of expectation, each approved:
+    (a) F$_2$: "$\nabla^2\rho > 0$ at the bond critical point" was asserted in the compact basis, where the bond critical point has
+    $\rho_b = 0.0575$ and $\nabla^2\rho_b = +2.060$, a density that is no bond (6-31G* $0.2791$ and $+0.2878$, cc-pVDZ $0.2639$ and
+    $+0.4644$, aug-cc-pVTZ $0.2970$ and $+0.2002$). It is asserted in cc-pVDZ ($E = -198.685048290064$ Ha) together with
+    $\rho_b > 0.15$, one bond critical point, and $n - b + r - c = 1$. (b) C$_2$H$_4$ against C$_2$H$_2$: the ellipticity of the
+    double bond above 0.15 and of the cylindrical bond below $10^{-3}$ are asserted in cc-pVDZ ($E = -78.039977039585$ and
+    $-76.825738954542$ Ha; $\epsilon = 0.4226$ at the C=C point, $0.4445$ in 6-31G*, $0.4619$ in the compact basis; the C$\equiv$C point
+    has $\rho = 0.39425$, a Hessian of $(-0.5648, -0.5648, +0.1143)$ and $\epsilon = 0$, the only stationary point of the axis between the
+    nuclei). In the compact basis the midpoint of C$_2$H$_2$ is a density maximum $(-0.6354, -0.4020, -0.4020)$ flanked by $(3,+3)$
+    points at $z = \pm 0.321$ bohr (6-31G*: a shallow maximum, $(-0.5578, -0.5578, -0.0681)$, with bond critical points at
+    $\pm 0.298$), the ellipticity of a bond on the axis of a cylindrical density is zero whatever the bond, and no ellipticity is
+    asserted there. (c) HCN against HNC is asserted again, in cc-pVDZ: HCN is the more stable, $-92.883203148851$ against
+    $-92.865982853024$ Ha (17.2 mEh; 19.5 mEh in 6-31G*), with a distinct nitrogen basin charge, as in every basis of chemistry;
+    in the compact basis the order stays unasserted (item 17 (e)), and so does the energy floor of $-87$ Ha, which was a number of
+    that basis. (d) HF, OH$^-$ and HCO$^+$ are entries of their classes in cc-pVDZ ($E = -100.019465590850$, $-75.330832901483$,
+    $-112.978219073987$ Ha). HF and OH$^-$ have the closures of the basin integration, of the energies and of the response, the
+    Zero-ODE flux of HF and the origin invariance of the ion; HCO$^+$ has its response and its origin invariance, and no basin
+    interaction energies (three attractors at 33 AOs, hours of work that NH$_4^+$, H$_3$O$^+$ and CN$^-$ do in the compact basis).
+    Their polarizabilities are asserted against PySCF, central finite differences of the dipole in a field of $10^{-3}$, four
+    decimals, to $5\times10^{-4}$: $\alpha_{\mathrm{iso}}$ ($\alpha_{zz}$) of HF 2.3651 (4.0033), OH$^-$ 5.1649 (9.0311) and
+    HCO$^+$ 8.0752 (12.8799), against 2.36510, 5.16480 (9.03096) and 8.07522 (12.87988) of the coupled-perturbed response of aim. The
+    refusal of their response is the expectation of the compact basis alone, where it stays, because the named null mode is what that
+    basis gives (it goes with the GASSCF route that replaces a proved-broken determinant). (e) Na$_2$: the midpoint non-nuclear attractor is a feature of the compact basis ($\rho = 0.00851$, Hessian
+    $(-0.0035, -0.0015, -0.0015)$; 6-31G*: $(-0.0021, -0.0021, +0.0019)$, cc-pVDZ $(-0.0019, -0.0019, +0.0024)$, STO-3G
+    $(-0.0113, -0.0113, +0.0282)$, bond critical points), so the claim is dropped (`expected_nna` is 0 and the entry says so), and
+    Na$_2$ is a case of the closures; that of Li$_2$ stays ($\rho = 0.01305$, Hessian $(-0.0036, -0.0035, -0.0035)$ in 6-31G*, all
+    negative in cc-pVDZ, cc-pVTZ and STO-3G), as do the signs of H$_2$ ($\nabla^2\rho = -1.28, -1.05, -1.35$ in the compact basis,
+    6-31G*, cc-pVDZ), LiF ($+0.30, +0.79, +0.76$) and NaCl ($+0.245, +0.211, +0.218$) at their bond critical points.
+    (f) Every quantity that an evaluation computes is asserted, against what the integrators were asked of each basin, as many times
+    as there are basins ($n$): no basin unconverged and $|\sum_A N_A - N_{\mathrm{elec}}| < n\times10^{-4}$ (the tolerance on the
+    population of a basin), $|\sum_A E_{\mathrm{BIE},A} - E_{\mathrm{SCF}}| < n\times5\times10^{-3}$ Ha (that on its energy), the basin
+    polarizabilities against the molecular one (nine components summed) $<10^{-3}$, the change of a basin polarizability of an ion
+    moved by $(+7,-5,+10)$ bohr $<2\times10^{-3}$, and the root mean square cosine of the Zero-ODE flux against the zero-flux surface
+    of a diatomic $<5\times10^{-2}$; the original test held the closures to $10^{-2}$, $2.5\times10^{-2}$ and $1.5\times10^{-2}$ and asserted
+    the basin integration of an entry only where it asserted nothing else. The measured values of the run (the table of (j)) are a
+    hundredth of these for the populations by the rays ($\le 8.7\times10^{-7}$, H$_2$O; $6.2\times10^{-5}$ by the flow, C$_2$H$_4$
+    in cc-pVDZ, six basins), a third or less for the energies ($2.8\times10^{-3}$ OH$^-$ in cc-pVDZ, $2.0\times10^{-3}$ HCl,
+    $1.7\times10^{-3}$ HF, $7.7\times10^{-4}$ H$_2$O, $7.4\times10^{-4}$ H$_2$, $2\times10^{-8}$ F$_2$), $2.1\times10^{-5}$ or less for the
+    polarizability closure (Na$_2$), and $8.2\times10^{-4}$ for the shift (NH$_4^+$; $2.3\times10^{-7}$ for HCO$^+$); the bounds are not
+    set at the measured values because the energy of a basin is an estimate with a tolerance of its own. (g) **Not yet measured.**
+    Class 3: the groups of propane and butane are compared in $N$, $G$, $E_{\mathrm{BIE}}$ and $\alpha_{\mathrm{iso}}$, by the
+    bounds $5\times10^{-2}$ electrons, $5\times10^{-2}$ Ha, $10^{-1}$ Ha (new) and 1.5 atomic units. The first, second and fourth are the bounds of the
+    original test and the third is of the same order; none of them has been set from a measured spread, because the pieces that give
+    the spreads (the basin interaction energies and the response of propane and butane, `c_corpus_c3_C3H8_nC4H10_bie` and `_resp`)
+    take hours, were not run in 1.1.1 and are to be run by the long pass or on demand, when the bounds are to be set from them.
+    The five molecules are evaluated one by one (`aim_corpus_eval_ch2_transferability` reports no closure and stays in the library for
+    `aim corpus --ch2`; the test no longer calls it).
+    (h) **Known defect: the natural flow does not converge for C$_2$H$_2$ in cc-pVDZ.** The basin integration without the energies of
+    `aim_integrate_density_basins` (the natural flow, tolerance $10^{-4}$) converges in cc-pVDZ for F$_2$ (2 s), HCN and HNC (35 s
+    each) and C$_2$H$_4$ (486 s for its six basins), as for C$_2$H$_2$ in the compact basis, and does not for C$_2$H$_2$ in cc-pVDZ:
+    the error of its first basin stays at $5.7\times10^{-3}$ from 300 patches to 992 of the second budget of 2048 (the first budget
+    of 1024 ended the same way), 706 s when it was stopped. It is a defect of the integrator, not of the test, and the reproducer is
+    `upload/repro/c2h2_ccpvdz_natural_flow.c` (geometry, basis, options and the progress lines in its header). Until it is fixed the
+    basins of C$_2$H$_2$ in cc-pVDZ are integrated by rays without the energies (`compute_bie` 2 of
+    `aim_corpus_evaluate_entry_basis`, added in 1.1.1; 0 is the natural flow and 1 the rays with the energies), and no other piece
+    takes that route: the row of every evaluation of the test says `basins=natural flow`, `rays with the energies` or `rays without
+    the energies`, and so does its progress line. The piece of each asserts that the populations of its basins sum to the electrons
+    and that no basin is left unconverged. (i) **The non-nuclear attractor row is marked `atom_index` $-1$.** The regional route of the BIE
+    marks it so, and so do the other structures of the library (`aim_basin_flow_result`, `aim_electric_basin_result`, the scene and
+    the diagnostics) and the readers of the rows, which take `atom_index` $\ge 0$ for a nucleus. The route by attractor of
+    `aim_integrate_density_basins_bie`, which a state takes when its search box is crossed by the density
+    (`AIM_CPS_DENSITY_AT_BOX`, flag 0x40, which keeps the regional route out: the compact Li$_2$ does), numbered the row as its
+    attractor, so that Li$_2$ had a non-nuclear attractor and no row of it for the population to be read from. From 1.1.1 that
+    route marks it $-1$ when the energies are taken, as the row contract of Section 6 (K3 in code) asks; the `compute_bie` 0 route keeps its
+    rows as it did. `c_corpus_c4_Li2` asserts the marker $-1$ and the population of the row above 0.3 (it is 1.0646 in the compact basis, 1.053 in
+    def2-TZVP, `c_density_basins`).
+
+    (j) **Measured times and budgets of the pieces (1.1.1).** Seconds of wall clock at four workers on the efficiency cores (16 to 23) of
+    an i9-14900K, which are two to two and a half times slower than its performance cores, RelWithDebInfo, legacy literature OFF,
+    certified symmetry, one piece or two side by side, on a host with a load average of 40 to 55 (so the times are upper bounds of
+    what a quiet host gives, by a fifth to a half), in the compact basis unless the name says `ccpvdz`; "measured" is the time of
+    the piece as registered (the sum of its stages where it has both), "lower bound" a piece that was stopped at its cap with the
+    progress line given, "estimate" a time not measured and taken from the cost of the basin integration, which is the number of points
+    of the rays (0.3 to 9 million for a basin, as many rounds as its error asks) times about $0.45\,\mu\mathrm{s}\times n_{\mathrm{AO}}^2$ of an
+    efficiency core a point (measured 107 $\mu$s at 14 AOs, 214 to 224 at 22, 463 at 29, 790 at 43). The pool is the `WORKERS` of the
+    registration, the time at eight workers being taken as a 1.7th of that at four (H$_2$: 8 s to 5 s; H$_2$O: 1343 s to 766 s); the
+    `TIMEOUT` is twice the time at that pool where it was measured, and four hours (twelve for the basin integration of propane
+    with butane and of benzene, as agreed) where it was not. The label is `long` for what takes more than about 15 minutes at its pool and
+    `slow` for the rest. An estimate that proves too low is a timeout of the piece, which names its last progress line: take the measured time
+    of the first run to replace it.
+
+    | Piece | Stage | Seconds | Pool | Label | `TIMEOUT` |
+    | --- | --- | --- | --- | --- | --- |
+    | `c_corpus_c1_H2` | bie, response | 18 (measured) | 2 | slow | 300 |
+    | `c_corpus_c1_LiH` | bie, response | 150 (measured) | 4 | slow | 400 |
+    | `c_corpus_c1_HF` | bie, response (refused) | 184 (measured) | 4 | slow | 400 |
+    | `c_corpus_c1_HCl` | bie, response | 391 (measured) | 4 | slow | 800 |
+    | `c_corpus_c1_H2O_bie` | bie | 1343 (4 workers), 766 (8) (measured) | 8 | slow | 1800 |
+    | `c_corpus_c1_H2O_resp` | response | 61 (measured) | 4 | slow | 300 |
+    | `c_corpus_c1_HF_ccpvdz` | bie, response | 231 (measured) | 4 | slow | 500 |
+    | `c_corpus_c2_C2H4_bie` | flow | 523 (2 workers, shared cores; 651 CPU s) (measured) | 4 | slow | 700 |
+    | `c_corpus_c2_C2H4_resp` | response | 499 (measured) | 4 | slow | 1000 |
+    | `c_corpus_c2_C2H2_bie` | flow | 665 (2 workers, shared cores; 662 CPU s, 611 of them the SCF by name) (measured) | 4 | slow | 600 |
+    | `c_corpus_c2_C2H2_resp` | response | 424 (measured) | 4 | slow | 900 |
+    | `c_corpus_c2_CS2_bie` | bie | about 45 min (estimate) | 8 | long | 14400 |
+    | `c_corpus_c2_CS2_resp` | response | 395 (measured) | 4 | slow | 800 |
+    | `c_corpus_c2_HCN_HNC_bie` | bie | about 70 min (estimate) | 8 | long | 14400 |
+    | `c_corpus_c2_HCN_HNC_resp` | response | 451 (measured) | 4 | slow | 900 |
+    | `c_corpus_c2_C2H4_ccpvdz` | flow | 471 (measured) | 4 | slow | 1000 |
+    | `c_corpus_c2_C2H2_ccpvdz` | rays without energies | 95 (measured) | 4 | slow | 300 |
+    | `c_corpus_c2_HCN_HNC_ccpvdz` | flow | 62 (measured) | 4 | slow | 300 |
+    | `c_corpus_c3_CH4_bie` | bie | more than 2400, stopped (the carbon basin at 8.6M points, N error 2.3e-4 over 1e-4: about 55 min) (lower bound) | 8 | long | 7200 |
+    | `c_corpus_c3_CH4_resp` | response | 91 (measured) | 4 | slow | 300 |
+    | `c_corpus_c3_C2H6_bie` | bie | about 100 min (estimate) | 8 | long | 14400 |
+    | `c_corpus_c3_C2H6_resp` | response | about 15 min (estimate) | 8 | slow | 3600 |
+    | `c_corpus_c3_C3H8_nC4H10_resp` | response | about 80 min (estimate) | 8 | long | 14400 |
+    | `c_corpus_c3_C3H8_nC4H10_bie` | bie | about 9 h at 8 workers (estimate) | 8 | long | 43200 |
+    | `c_corpus_c3_C6H6_resp` | response | about 55 min (estimate) | 8 | long | 14400 |
+    | `c_corpus_c3_C6H6_bie` | bie | about 3 h at 8 workers (estimate) | 8 | long | 43200 |
+    | `c_corpus_c4_Li2` | bie, response | 389 (measured) | 4 | slow | 800 |
+    | `c_corpus_c4_Na2_bie` | bie | more than 1800, stopped (first atom 1.78M points in 560 s) (lower bound) | 8 | long | 14400 |
+    | `c_corpus_c4_Na2_resp` | response | 255 (measured) | 4 | slow | 600 |
+    | `c_corpus_c4_LiF` | bie, response | 532 (measured) | 4 | slow | 1100 |
+    | `c_corpus_c4_NaCl_bie` | bie | more than 1800, stopped (first atom 2.88M points in 947 s) (lower bound) | 8 | long | 14400 |
+    | `c_corpus_c4_NaCl_resp` | response | 174 (measured) | 4 | slow | 400 |
+    | `c_corpus_c4_F2` | bie, response | 153 (measured) | 4 | slow | 400 |
+    | `c_corpus_c4_F2_ccpvdz` | flow | 6 (measured) | 2 | slow | 300 |
+    | `c_corpus_c5_NH4p_bie` | bie | more than 1800, stopped (4.2M points, N error 5e-4 over 1e-4) (lower bound) | 8 | long | 14400 |
+    | `c_corpus_c5_NH4p_resp` | response | 241 (measured) | 4 | slow | 500 |
+    | `c_corpus_c5_H3Op_bie` | bie | about 30 min (estimate) | 8 | long | 14400 |
+    | `c_corpus_c5_H3Op_resp` | response | 231 (measured) | 4 | slow | 500 |
+    | `c_corpus_c5_CNm_bie` | bie | about 15 min (estimate) | 8 | long | 14400 |
+    | `c_corpus_c5_CNm_resp` | response | 103 (measured) | 4 | slow | 300 |
+    | `c_corpus_c5_CNm_legacy` | legacy (Skipped with the literature comparisons off) | 72 (measured, legacy ON) | 4 | slow | 300 |
+    | `c_corpus_c5_OHm` | response (refused) | 1 (measured) | 2 | slow | 300 |
+    | `c_corpus_c5_HCOp` | response (refused) | 11 (measured) | 2 | slow | 300 |
+    | `c_corpus_c5_OHm_ccpvdz` | bie, response | 190 (measured) | 4 | slow | 400 |
+    | `c_corpus_c5_HCOp_ccpvdz` | response | 339 (measured) | 4 | slow | 700 |
+
+    The hosted copies (`_hosted`) have the same pool, label and timeout. The sequential test `c_keith_bader_oviedo_corpus`, which makes the
+    calls of all the pieces one after the other with the pool that is configured (eight workers), has about the sum of these times
+    (the `COST` of the registrations adds up to 81 000 s, 22.5 hours, of which Class 3 is 49 000 s and the basin integration of propane with
+    butane 27 000 s), against the 6 hours of its timeout before: its `TIMEOUT` is 86400 s from 1.1.1. This is why the blind runs that
+    were left to finish never did: they were neither stuck nor looping, and each of their stages that was watched made progress. What
+    takes the time is the number of points that the rays need for a basin (the heavy atom of a molecule needs several rounds, each of
+    several hundred thousand to a million points) and the cost of a point, which grows as the square of the number of atomic orbitals;
+    the follow-ups for a later release, with the approval of the maintainer since both would change the numbers of the integrator, are
+    to evaluate the density from the occupied orbitals, $O(n_{\mathrm{AO}}n_{\mathrm{occ}})$, in place of the density matrix, and to start the
+    adaptive rule from a first round that does not overshoot the tolerance on the population by a factor of eighty-five (water, O).

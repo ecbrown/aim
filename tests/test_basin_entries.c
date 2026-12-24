@@ -10,6 +10,8 @@
  *  - A wavefunction without a pair density refuses the BIE and still gives its populations.
  *  - On an RHF H2 the symmetry-aware integration with MAXIMAL symmetry computes one atom and unfolds the other, and
  *    agrees with the C1 integration of both.
+ *  - On the same RHF H2 aim_integrate_density_basins_bie integrates one atom and carries the other over by the operation of the
+ *    certified group (a report with no rays and no points), with the numbers of the integration of both with the symmetry off.
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -364,6 +366,100 @@ done:
     return ok;
 }
 
+/* The ray route of aim_integrate_density_basins_bie integrates one attractor of each orbit of the group that the state certifies and
+ * carries the others over by an operation of the group: the row of an image is the row of the integration of the whole, with the
+ * work of its report at zero, its own centre and the dipole that the operation gives, and with the symmetry off (the identity
+ * alone) every attractor is integrated. Two states: RHF H2 (an orbit of two, a reflection) and RHF H3+ (an orbit of three, the
+ * rotations of D3h and so a dipole that turns in a plane). */
+static int ray_orbit_reuse_case(aim_ctx *ctx, const char *name, int32_t n_atoms, const double *Z, const double *xyz, int32_t charge,
+                                int32_t n_images_expected, double tol_n, double tol_e, double tol_laplacian)
+{
+    const int64_t max_rays = 400000;
+    enum { MAXA = 4 };
+    aim_ctx *serial = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+    aim_wfn *w = serial ? aim_wfn_from_geometry(serial, n_atoms, Z, xyz, charge, 1, NULL) : NULL;
+    aim_ctx_destroy(serial);
+    aim_ctx *plain = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    char err[160] = "";
+    int ok = 0;
+    aim_atom_result reused[MAXA], whole[MAXA];
+    aim_basin_report rep_reused[MAXA], rep_whole[MAXA];
+    aim_density_basins_report drep_reused, drep_whole;
+    memset(reused, 0, sizeof(reused));
+    memset(whole, 0, sizeof(whole));
+    memset(rep_reused, 0, sizeof(rep_reused));
+    memset(rep_whole, 0, sizeof(rep_whole));
+    if (!expect(w != NULL && plain != NULL && n_atoms <= MAXA &&
+                aim_ctx_set_param_str(plain, "sym.mode", "off", err, sizeof(err)) == AIM_OK &&
+                (!(tol_laplacian > 0.0) || (aim_ctx_set_param_f64(plain, "basin.laplacian_tol", tol_laplacian) == AIM_OK &&
+                                            aim_ctx_set_param_f64(ctx, "basin.laplacian_tol", tol_laplacian) == AIM_OK)),
+                "an RHF state and a context with the symmetry off")) goto done;
+    if (!expect(aim_integrate_density_basins_bie(ctx, w, NULL, tol_n, tol_e, max_rays, 1, MAXA, reused, rep_reused,
+                                                 &drep_reused) == AIM_OK &&
+                aim_integrate_density_basins_bie(plain, w, NULL, tol_n, tol_e, max_rays, 1, MAXA, whole, rep_whole,
+                                                 &drep_whole) == AIM_OK &&
+                drep_reused.n_basins == n_atoms && drep_whole.n_basins == n_atoms && drep_reused.n_unconverged_basins == 0 &&
+                drep_whole.n_unconverged_basins == 0,
+                "density BIE with the certified symmetry and with it off, both converged")) goto done;
+    int32_t n_with_work = 0, n_whole_with_work = 0;
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        if (rep_reused[a].n_points > 0 && rep_reused[a].n_rays > 0) ++n_with_work;
+        if (rep_whole[a].n_points > 0 && rep_whole[a].n_rays > 0) ++n_whole_with_work;
+        if (!expect(rep_reused[a].converged, "every row of the reused run is converged")) goto done;
+    }
+    if (!expect(rep_reused[0].n_points > 0 &&
+                (n_images_expected < 0 ? n_atoms - n_with_work >= 1 : n_atoms - n_with_work == n_images_expected) &&
+                n_whole_with_work == n_atoms,
+                "an orbit is integrated once and the others are images with no work; with the symmetry off every atom is integrated")) {
+        fprintf(stderr, "      %s: atoms with work: reused %d of %d (images expected %d, -1: at least one), whole %d\n", name,
+                (int)n_with_work, (int)n_atoms, (int)n_images_expected, (int)n_whole_with_work);
+        goto done;
+    }
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        const aim_atom_result *x = &reused[a], *y = &whole[a];
+        if (!expect(x->atom_index == a && y->atom_index == a && fabs(x->nuclear_charge - y->nuclear_charge) < 1e-12 &&
+                    fabs(x->N - y->N) < 1e-9 && fabs(x->G - y->G) < 1e-9 && fabs(x->K - y->K) < 1e-9 &&
+                    fabs(x->L - y->L) < 1e-9 && fabs(x->V_BIE - y->V_BIE) < 1e-9 && fabs(x->E_BIE - y->E_BIE) < 1e-9 &&
+                    fabs(x->volume - y->volume) < 1e-9 && fabs(x->q - y->q) < 1e-9 &&
+                    fabs(x->q - (x->nuclear_charge - x->N)) < 1e-12 &&
+                    fabs(x->center[0] - y->center[0]) < 1e-9 && fabs(x->center[1] - y->center[1]) < 1e-9 &&
+                    fabs(x->center[2] - y->center[2]) < 1e-9 && fabs(x->dipole[0] - y->dipole[0]) < 1e-9 &&
+                    fabs(x->dipole[1] - y->dipole[1]) < 1e-9 && fabs(x->dipole[2] - y->dipole[2]) < 1e-9,
+                    "the image row has the numbers, the centre and the turned dipole of the row integrated without symmetry")) {
+            fprintf(stderr, "      %s atom %d: N %.12f vs %.12f, E_BIE %.12f vs %.12f, center (%.9f %.9f %.9f) vs (%.9f %.9f %.9f),\n"
+                            "      dipole (%.9f %.9f %.9f) vs (%.9f %.9f %.9f)\n",
+                    name, (int)a, x->N, y->N, x->E_BIE, y->E_BIE, x->center[0],
+                    x->center[1], x->center[2], y->center[0], y->center[1], y->center[2], x->dipole[0], x->dipole[1], x->dipole[2],
+                    y->dipole[0], y->dipole[1], y->dipole[2]);
+            goto done;
+        }
+    }
+    if (!expect(fabs(drep_reused.sum_N - drep_whole.sum_N) < 1e-9 &&
+                fabs(drep_reused.closure_residual - drep_whole.closure_residual) < 1e-9 &&
+                fabs(drep_reused.sum_L - drep_whole.sum_L) < 1e-9,
+                "the sums of the report are those of the integration of the whole")) goto done;
+    ok = 1;
+done:
+    if (tol_laplacian > 0.0) (void)aim_ctx_set_param_f64(ctx, "basin.laplacian_tol", 0.0);
+    aim_wfn_destroy(w);
+    aim_ctx_destroy(plain);
+    return ok;
+}
+
+static int test_ray_orbit_reuse(aim_ctx *ctx)
+{
+    const double zh2[2] = {1.0, 1.0};
+    const double xyz_h2[6] = {0.0, 0.0, -0.7, 0.0, 0.0, 0.7};
+    /* H3+ at 2.475 bohr: an equilateral triangle in the xy plane (circumradius 2.475/sqrt(3)), where the compact basis has the three
+     * nuclear attractors, the three bond points and the ring point of the molecule (at 1.65 bohr it has a fourth attractor at the
+     * centre). The group that the state certifies is not asserted: at least one atom is an image, the dipole of which turns in the
+     * plane. The tolerances are loose, one round of the integrator, because it is the rows that are compared. */
+    const double zh3[3] = {1.0, 1.0, 1.0};
+    const double xyz_h3[9] = {0.0, 1.428942, 0.0, -1.2375, -0.714471, 0.0, 1.2375, -0.714471, 0.0};
+    return ray_orbit_reuse_case(ctx, "H2", 2, zh2, xyz_h2, 0, 1, 5e-3, 1e-2, 0.0) &&
+           ray_orbit_reuse_case(ctx, "H3+", 3, zh3, xyz_h3, 1, -1, 5e-2, 1e-1, 0.5);
+}
+
 int main(void)
 {
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
@@ -373,6 +469,7 @@ int main(void)
     if (!test_without_pair_density(ctx)) goto done;
     if (!test_held_nucleus_capacity(ctx)) goto done;
     if (!test_sym_tol(ctx)) goto done;
+    if (!test_ray_orbit_reuse(ctx)) goto done;
     printf("PASS: BIE basin entry points and the symmetry-aware tolerance entry point agree with the atom integrations\n");
     rc = 0;
 done:

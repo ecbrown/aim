@@ -1610,6 +1610,111 @@ aim_add_c_test_pair(c_ks_partition ks_partition LOCK ks_partition_scratch
   CASES definition b3lyp_water lsda_water pbe0_water ublyp_atom ublyp_oh ub3lyp_oh)
 aim_add_c_test_pair(c_vxc_pair vxc_pair)
 aim_add_c_test_pair(c_keith_bader_oviedo_corpus keith_bader_oviedo_corpus)
+# A test that can run for minutes reports its progress (CONVENTIONS.md, Section 9, item 15): the program flushes a line to stderr when a
+# piece and each of its evaluations and stages begins and ends, and appends the same lines to the file AIM_TEST_PROGRESS_FILE, which
+# is <build>/Testing/progress/<test>.log, because CTest holds the output of a test until it ends: `tail -f` follows a running one.
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Testing/progress")
+foreach(_corpus_full c_keith_bader_oviedo_corpus c_keith_bader_oviedo_corpus_hosted)
+  set_property(TEST ${_corpus_full} APPEND PROPERTY ENVIRONMENT
+               "AIM_TEST_PROGRESS_FILE=${CMAKE_CURRENT_BINARY_DIR}/Testing/progress/${_corpus_full}.log")
+endforeach()
+# The same test in independent pieces, so that CTest runs them side by side: ctest -L corpus_split -j N (the full run above stays as it
+# is, in the long list). The program takes --class N, --molecule NAME, --stage bie|response|legacy and --basis compact|cc-pvdz
+# (tests/test_keith_bader_oviedo_corpus.c, --help): a piece builds every wavefunction it needs, prints a row for each evaluation, and
+# exits 0, 1, or 77 (a piece for the legacy stage alone, with AIM_ENABLE_LEGACY_LITERATURE OFF). `test_keith_bader_oviedo_corpus_c
+# --list` prints the pieces of the program, and c_corpus_pieces_registered fails if what is registered here leaves a stage of one of
+# them out. Each piece is registered for the modular library (c_corpus_<tag>) and the hosted one (c_corpus_<tag>_hosted, which also has
+# the label hosted). Section 10 gives each piece its labels (corpus_split here, slow or long there) and SKIP_RETURN_CODE 77. WORKERS is
+# the pool of a piece (and so its PROCESSORS), the default is AIM_CORPUS_PIECE_WORKERS; COST (seconds) starts the longest first;
+# TIMEOUT is in seconds (1800 unless the piece says otherwise: a piece that hits it names its last progress line in
+# <build>/Testing/progress/<test>.log); BASIS is the basis of the piece (the compact built-in basis when it is left out); LONG gives the
+# piece the label long (section 10) in place of slow, for a piece that takes more than about 15 minutes at its pool.
+function(aim_add_corpus_piece tag cls mol)
+  cmake_parse_arguments(PARSE_ARGV 3 ARG "LONG" "STAGE;BASIS;COST;WORKERS;TIMEOUT" "")
+  if(NOT ARG_BASIS)
+    set(ARG_BASIS compact)
+  endif()
+  set(_corpus_args --class ${cls} --molecule ${mol} --basis ${ARG_BASIS})
+  set(_corpus_spec "${cls}:${mol}:${ARG_STAGE}:${ARG_BASIS}")
+  if(ARG_STAGE)
+    list(APPEND _corpus_args --stage ${ARG_STAGE})
+  endif()
+  foreach(_corpus_form IN ITEMS "" "_hosted")
+    set(_corpus_test c_corpus_${tag}${_corpus_form})
+    add_test(NAME ${_corpus_test} COMMAND test_keith_bader_oviedo_corpus${_corpus_form}_c ${_corpus_args})
+    set_tests_properties(${_corpus_test} PROPERTIES LABELS corpus_split)
+    set_property(TEST ${_corpus_test} APPEND PROPERTY ENVIRONMENT
+                 "AIM_TEST_PROGRESS_FILE=${CMAKE_CURRENT_BINARY_DIR}/Testing/progress/${_corpus_test}.log")
+    if(ARG_COST)
+      set_tests_properties(${_corpus_test} PROPERTIES COST ${ARG_COST})
+    endif()
+    if(ARG_TIMEOUT)
+      set_tests_properties(${_corpus_test} PROPERTIES TIMEOUT ${ARG_TIMEOUT})
+    else()
+      set_tests_properties(${_corpus_test} PROPERTIES TIMEOUT 1800)
+    endif()
+  endforeach()
+  set_property(GLOBAL APPEND PROPERTY AIM_CORPUS_SPLIT_TESTS c_corpus_${tag})
+  set_property(GLOBAL APPEND PROPERTY AIM_CORPUS_SPLIT_SPECS "${_corpus_spec}")
+  if(ARG_LONG)
+    set_property(GLOBAL APPEND PROPERTY AIM_CORPUS_LONG_TESTS c_corpus_${tag})
+  endif()
+  if(ARG_WORKERS)
+    set_property(GLOBAL PROPERTY AIM_CORPUS_WORKERS_c_corpus_${tag} ${ARG_WORKERS})
+  endif()
+endfunction()
+# Class 1
+aim_add_corpus_piece(c1_H2 1 H2 WORKERS 2 TIMEOUT 300 COST 20)
+aim_add_corpus_piece(c1_LiH 1 LiH WORKERS 4 TIMEOUT 400 COST 150)
+aim_add_corpus_piece(c1_HF 1 HF WORKERS 4 TIMEOUT 400 COST 190)
+aim_add_corpus_piece(c1_HCl 1 HCl WORKERS 4 TIMEOUT 800 COST 400)
+aim_add_corpus_piece(c1_H2O_bie 1 H2O STAGE bie WORKERS 8 TIMEOUT 1800 COST 800)
+aim_add_corpus_piece(c1_H2O_resp 1 H2O STAGE response WORKERS 4 TIMEOUT 300 COST 61)
+aim_add_corpus_piece(c1_HF_ccpvdz 1 HF BASIS cc-pvdz WORKERS 4 TIMEOUT 500 COST 230)
+# Class 2 (HCN and HNC are one piece, as are propane and butane below: one clause compares the two; the stages of a molecule are pieces of their own where one of them takes minutes)
+aim_add_corpus_piece(c2_C2H4_bie 2 C2H4 STAGE bie WORKERS 4 TIMEOUT 700 COST 250)
+aim_add_corpus_piece(c2_C2H4_resp 2 C2H4 STAGE response WORKERS 4 TIMEOUT 1000 COST 500)
+aim_add_corpus_piece(c2_C2H2_bie 2 C2H2 STAGE bie WORKERS 4 TIMEOUT 600 COST 220)
+aim_add_corpus_piece(c2_C2H2_resp 2 C2H2 STAGE response WORKERS 4 TIMEOUT 900 COST 424)
+aim_add_corpus_piece(c2_CS2_bie 2 CS2 STAGE bie LONG WORKERS 8 TIMEOUT 14400 COST 3000)
+aim_add_corpus_piece(c2_CS2_resp 2 CS2 STAGE response WORKERS 4 TIMEOUT 800 COST 395)
+aim_add_corpus_piece(c2_HCN_HNC_bie 2 HCN STAGE bie LONG WORKERS 8 TIMEOUT 14400 COST 3000)
+aim_add_corpus_piece(c2_HCN_HNC_resp 2 HCN STAGE response WORKERS 4 TIMEOUT 900 COST 451)
+aim_add_corpus_piece(c2_C2H4_ccpvdz 2 C2H4 BASIS cc-pvdz WORKERS 4 TIMEOUT 1000 COST 471)
+aim_add_corpus_piece(c2_C2H2_ccpvdz 2 C2H2 BASIS cc-pvdz WORKERS 4 TIMEOUT 300 COST 95)
+aim_add_corpus_piece(c2_HCN_HNC_ccpvdz 2 HCN BASIS cc-pvdz WORKERS 4 TIMEOUT 300 COST 62)
+# Class 3 (the stages of every molecule are pieces of their own: the energies of the basins take most of the time)
+aim_add_corpus_piece(c3_CH4_bie 3 CH4 STAGE bie LONG WORKERS 8 TIMEOUT 7200 COST 2000)
+aim_add_corpus_piece(c3_CH4_resp 3 CH4 STAGE response WORKERS 4 TIMEOUT 300 COST 91)
+aim_add_corpus_piece(c3_C2H6_bie 3 C2H6 STAGE bie LONG WORKERS 8 TIMEOUT 14400 COST 6000)
+aim_add_corpus_piece(c3_C2H6_resp 3 C2H6 STAGE response WORKERS 8 TIMEOUT 3600 COST 700)
+aim_add_corpus_piece(c3_C3H8_nC4H10_resp 3 C3H8 STAGE response LONG WORKERS 8 TIMEOUT 14400 COST 3000)
+aim_add_corpus_piece(c3_C3H8_nC4H10_bie 3 C3H8 STAGE bie LONG WORKERS 8 TIMEOUT 43200 COST 27000)
+aim_add_corpus_piece(c3_C6H6_resp 3 C6H6 STAGE response LONG WORKERS 8 TIMEOUT 14400 COST 2000)
+aim_add_corpus_piece(c3_C6H6_bie 3 C6H6 STAGE bie LONG WORKERS 8 TIMEOUT 43200 COST 7200)
+# Class 4
+aim_add_corpus_piece(c4_Li2 4 Li2 WORKERS 4 TIMEOUT 800 COST 390)
+aim_add_corpus_piece(c4_Na2_bie 4 Na2 STAGE bie LONG WORKERS 8 TIMEOUT 14400 COST 3600)
+aim_add_corpus_piece(c4_Na2_resp 4 Na2 STAGE response WORKERS 4 TIMEOUT 600 COST 255)
+aim_add_corpus_piece(c4_LiF 4 LiF WORKERS 4 TIMEOUT 1100 COST 530)
+aim_add_corpus_piece(c4_NaCl_bie 4 NaCl STAGE bie LONG WORKERS 8 TIMEOUT 14400 COST 3600)
+aim_add_corpus_piece(c4_NaCl_resp 4 NaCl STAGE response WORKERS 4 TIMEOUT 400 COST 174)
+aim_add_corpus_piece(c4_F2 4 F2 WORKERS 4 TIMEOUT 400 COST 153)
+aim_add_corpus_piece(c4_F2_ccpvdz 4 F2 BASIS cc-pvdz WORKERS 2 TIMEOUT 300 COST 12)
+# Class 5 (the legacy stage of CN- is its own piece: Skipped, not Passed, when AIM_ENABLE_LEGACY_LITERATURE is OFF)
+aim_add_corpus_piece(c5_NH4p_bie 5 NH4+ STAGE bie LONG WORKERS 8 TIMEOUT 14400 COST 3600)
+aim_add_corpus_piece(c5_NH4p_resp 5 NH4+ STAGE response WORKERS 4 TIMEOUT 500 COST 241)
+aim_add_corpus_piece(c5_H3Op_bie 5 H3O+ STAGE bie LONG WORKERS 8 TIMEOUT 14400 COST 3600)
+aim_add_corpus_piece(c5_H3Op_resp 5 H3O+ STAGE response WORKERS 4 TIMEOUT 500 COST 231)
+aim_add_corpus_piece(c5_CNm_bie 5 CN- STAGE bie LONG WORKERS 8 TIMEOUT 14400 COST 3600)
+aim_add_corpus_piece(c5_CNm_resp 5 CN- STAGE response WORKERS 4 TIMEOUT 300 COST 103)
+aim_add_corpus_piece(c5_CNm_legacy 5 CN- STAGE legacy WORKERS 4 TIMEOUT 300 COST 72)
+aim_add_corpus_piece(c5_OHm 5 OH- STAGE response WORKERS 2 TIMEOUT 300 COST 3)
+aim_add_corpus_piece(c5_HCOp 5 HCO+ STAGE response WORKERS 2 TIMEOUT 300 COST 11)
+aim_add_corpus_piece(c5_OHm_ccpvdz 5 OH- BASIS cc-pvdz WORKERS 4 TIMEOUT 400 COST 190)
+aim_add_corpus_piece(c5_HCOp_ccpvdz 5 HCO+ BASIS cc-pvdz WORKERS 4 TIMEOUT 700 COST 340)
+get_property(_corpus_specs GLOBAL PROPERTY AIM_CORPUS_SPLIT_SPECS)
+add_test(NAME c_corpus_pieces_registered COMMAND test_keith_bader_oviedo_corpus_c --verify-registered ${_corpus_specs})
 aim_add_c_test_pair(c_spin_coupling_abx spin_coupling_abx)
 aim_add_c_test_pair(c_params params LOCK params_scratch)
 aim_add_c_test_pair(c_h5_workflows h5_workflows LOCK h5_workflows_scratch)
@@ -3319,7 +3424,8 @@ add_test(NAME c_basin_cage_cli COMMAND test_basin_cage_cli_c)
 set_tests_properties(c_basin_cage_cli PROPERTIES RESOURCE_LOCK basin_cage_cli_scratch)
 
 # 10. CTest labels (keep last): every test gets exactly one of quick, slow, long or experimental; a hosted copy follows its
-# pair and also gets the label hosted, and a piece of c_example_keith_bader_revisited (section 6) the label kb_split.
+# pair and also gets the label hosted, a piece of c_example_keith_bader_revisited (section 6) the label kb_split, and a piece of
+# c_keith_bader_oviedo_corpus (section 5, next to the test) the label corpus_split.
 #   quick         every test that is not listed below: the gate (ctest -L quick).
 #   slow          the C tests that take more than 10 s at the configured worker count (AIM_SLOW_TESTS); they get 3 hours
 #                 unless they set a timeout. Outside the quick gate; ctest -L slow runs them.
@@ -3420,7 +3526,7 @@ list(APPEND AIM_SLOW_TESTS c_basin_cage_cli)
 # measurements in both library forms are below ten seconds per case.
 # Long (more than about 15 minutes): c_example_keith_bader_revisited 3969 s; c_basin_exact_no_maximum 1007 s (modular and hosted)
 # before B45 (the stiff leg takes its steps with Rodas5P from the first), 2069 s after it. The corpus of Keith-Bader/Oviedo
-# comparisons and the aromaticity cases are long as well (their timeouts, set below, are 6 hours for the corpus and 12 hours
+# comparisons and the aromaticity cases are long as well (their timeouts, set below, are 24 hours for the corpus (from 1.1.1) and 12 hours
 # for c_observables_aromaticity).
 set(AIM_LONG_TESTS c_keith_bader_oviedo_corpus c_observables_aromaticity c_example_annulene_aromaticity
     c_example_keith_bader_revisited c_basin_exact_no_maximum c_geometry_basis_c20-sto3g)
@@ -3433,6 +3539,15 @@ set(AIM_LONG_TESTS c_keith_bader_oviedo_corpus c_observables_aromaticity c_examp
 get_property(AIM_KB_SPLIT_TESTS GLOBAL PROPERTY AIM_KB_SPLIT_TESTS)
 list(APPEND AIM_SLOW_TESTS ${AIM_KB_SPLIT_TESTS})
 set(AIM_KB_PIECE_WORKERS 2)
+# The pieces of c_keith_bader_oviedo_corpus (carrying corpus_split as well as slow, or long where a piece takes more than about 15 minutes at
+# its pool) are registered next to the test; the sequential test stays in AIM_LONG_TESTS above. A piece has the pool of its registration
+# (WORKERS, four unless it says otherwise), so that several pieces share the processors that CTest has, and a TIMEOUT of about twice its time
+# at that pool; the measured times, and the estimates for what was not measured, are in CONVENTIONS.md, Section 9, item 18 (j).
+get_property(AIM_CORPUS_SPLIT_TESTS GLOBAL PROPERTY AIM_CORPUS_SPLIT_TESTS)
+list(APPEND AIM_SLOW_TESTS ${AIM_CORPUS_SPLIT_TESTS})
+get_property(AIM_CORPUS_LONG_TESTS GLOBAL PROPERTY AIM_CORPUS_LONG_TESTS)
+list(APPEND AIM_LONG_TESTS ${AIM_CORPUS_LONG_TESTS})
+set(AIM_CORPUS_PIECE_WORKERS 4)
 # Experimental in 0.0.2: the periodic crystal route (B27, B18/B19). c_crystals ran more than 380 s (it was stopped at 6 min 22 s,
 # and did not finish in 12 min in an earlier run) and c_crystal_ias_grid more than 347 s
 # (not finished when it was stopped). The programs say why they are Skipped (aim_test_experimental_skipped).
@@ -3451,7 +3566,9 @@ list(APPEND _aim_worker_tests c_hehp_tail_diagnostic c_h2p_lchem c_loader_4c_li2
 set(_aim_cli_two_processor_tests c_basins_k3_cli c_basins_refusal_cli c_bie_partition_cli c_ks_partition_cli c_cc_density_kinds_cli c_cc_pair_density_cli c_cc_pair_density_water_cli c_cli_contract c_cli_defaults
     c_native_terms_audit c_one_electron_pair c_x2c_operator_audit c_theory_cell c_theory_census)
 set_tests_properties(c_observables_aromaticity c_observables_aromaticity_hosted PROPERTIES TIMEOUT 43200)
-set_tests_properties(c_keith_bader_oviedo_corpus c_keith_bader_oviedo_corpus_hosted PROPERTIES TIMEOUT 21600)
+# The sequential test is the sum of the pieces below it (the COST of their registrations, 81 000 s at eight workers, CONVENTIONS.md, Section 9,
+# item 18 (j)): a timeout of 6 hours could not be met by any run, so it is 24 hours from 1.1.1.
+set_tests_properties(c_keith_bader_oviedo_corpus c_keith_bader_oviedo_corpus_hosted PROPERTIES TIMEOUT 86400)
 
 # Match each threaded verification executable to the configured default; runtime
 # AIM_TEST_THREAD_COUNT / AIM_TEST_BLAS_THREAD_COUNT override at test time.
@@ -3560,6 +3677,19 @@ foreach(t IN LISTS AIM_ALL_TESTS)
     get_property(_aim_pool GLOBAL PROPERTY AIM_KB_WORKERS_${t_pair})
     if(NOT _aim_pool)
       set(_aim_pool "${AIM_KB_PIECE_WORKERS}")
+    endif()
+    if(_aim_pool GREATER AIM_TEST_THREAD_COUNT)
+      set(_aim_pool "${AIM_TEST_THREAD_COUNT}")
+    endif()
+    set(_workers "${_aim_pool}")
+    set(_aim_serial FALSE)
+    set(_omp_serial TRUE)
+  elseif(t_pair IN_LIST AIM_CORPUS_SPLIT_TESTS)
+    # The pool of a piece of the corpus test, as for a piece of the example above: its WORKERS (section 5), at most the configured
+    # AIM_TEST_THREAD_COUNT, which is set to that for the piece below. Nested OpenMP and BLAS stay serial.
+    get_property(_aim_pool GLOBAL PROPERTY AIM_CORPUS_WORKERS_${t_pair})
+    if(NOT _aim_pool)
+      set(_aim_pool "${AIM_CORPUS_PIECE_WORKERS}")
     endif()
     if(_aim_pool GREATER AIM_TEST_THREAD_COUNT)
       set(_aim_pool "${AIM_TEST_THREAD_COUNT}")

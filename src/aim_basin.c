@@ -4311,6 +4311,15 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
         aim_basin_cubature_progress(&c, cells, NULL, n, "frontier", status,
                                     n_rays, n_points, n_unresolved,
                                     n_unlisted_max_nodes, n_coordinate_limit_events);
+        if (ctx && ctx->progress_fn) {
+            /* what the round has reached, against what it needs: the meridian cells, the rays and points so far, and the estimated errors of
+             * the population, the Lagrangian and (with the energies) the energy, each with its tolerance (the observer of the context, if any) */
+            char pbuf[192];
+            (void)snprintf(pbuf, sizeof(pbuf), "round: %d phi cells, %lld rays, %lld points; error N %.1e/%.0e L %.1e/%.0e E %.1e/%.0e",
+                           (int)n, (long long)n_rays, (long long)n_points, eN + inN, c.tol_N, eL + inL, c.tol_L,
+                           fd->compute_bie ? eE + inE : 0.0, c.tol_E);
+            aim_report_progress(ctx, "cubature", 0.0, n, 0, pbuf);
+        }
         converged = hard_panels_ok && isfinite(eN + inN) && eN + inN <= c.tol_N && !over_L &&
                     (!fd->compute_bie || (isfinite(eE + inE) && eE + inE <= c.tol_E)) && channels_met;
         if (converged) break;

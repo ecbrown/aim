@@ -18,6 +18,7 @@
 #include "aim/observables.h"
 
 #include <math.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -3177,6 +3178,21 @@ static void aim_rsp_ias_slot_worker(aim_int begin, aim_int end, int32_t tid, voi
     free(scr);
 }
 
+/* The phases of the response, for the progress observer of the context (phase "response", of 8 steps; silent when none is set). */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 3, 4)))
+#endif
+static void aim_rsp_note(aim_ctx *ctx, int32_t step, const char *fmt, ...)
+{
+    if (!ctx || !ctx->progress_fn) return;
+    char buf[160];
+    va_list ap;
+    va_start(ap, fmt);
+    (void)vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    aim_report_progress(ctx, "response", (double)step / 8.0, step, 8, buf);
+}
+
 int32_t aim_eval_electric_response(
     aim_ctx *ctx,
     const aim_wfn *wfn,
@@ -3210,8 +3226,10 @@ int32_t aim_eval_electric_response(
     double mu_mol[3] = {0.0}, alpha_mol[9] = {0.0}, min_curv = NAN, occ_val = 2.0;
     int32_t n_neg = 0, no = 0;
     aim_rsp_null_mode null_mode;
+    aim_rsp_note(ctx, 0, "CPHF: start (%d AOs, %d atoms)", (int)nao, (int)nat);
     rc = aim_rsp_electric_cphf(ctx, resp_wfn, coc, C_mo, C1_occ, D1, mu_mol, alpha_mol,
                                &min_curv, &n_neg, &no, &occ_val, &null_mode);
+    aim_rsp_note(ctx, 1, "CPHF: done rc=%d", (int)rc);
     if (rc != AIM_OK) {
         if (rc == AIM_ERR_PRECISION && rep_out && null_mode.occupied >= 0) {
             memset(rep_out, 0, sizeof(*rep_out));
@@ -3235,7 +3253,9 @@ int32_t aim_eval_electric_response(
         free(C_mo); free(C1_occ); free(D1); aim_wfn_destroy(owned_response);
         return AIM_ERR_NOMEM;
     }
+    aim_rsp_note(ctx, 1, "attractors: critical-point search, start");
     int32_t src_rc = aim_search_critical_points(ctx, resp_wfn, NULL, max_cps, cps, &cp_rep);
+    aim_rsp_note(ctx, 2, "attractors: critical-point search done rc=%d, %d points", (int)src_rc, (int)cp_rep.n_written);
     if (src_rc != AIM_OK && src_rc != AIM_ERR_CONVERGE) {
         free(cps); free(C_mo); free(C1_occ); free(D1); aim_wfn_destroy(owned_response);
         return src_rc;
@@ -3436,7 +3456,10 @@ int32_t aim_eval_electric_response(
             pts_xyz, pts_w, pts_rho0, pts_rho1, pts_owner,
             have_sym ? &sym_grp : NULL, have_sym ? &sym_orb : NULL, basin_perm, 0
         };
+        aim_rsp_note(ctx, 3, "bulk cubature: %d basins x %d radial x %d angular = %lld points (%d site orbits), start", (int)nb, (int)n_r,
+                     (int)n_ang, (long long)tot_pts, (int)sym_orb_n_orbits);
         aim_parallel_for(ctx, tot_pts, aim_rsp_elec_grid_worker, &gj);
+        aim_rsp_note(ctx, 4, "bulk cubature: first pass done");
         const int64_t n_per_c = (int64_t)n_r * (int64_t)n_ang;
         const int64_t n_rep_pts = (int64_t)(have_sym ? sym_orb_n_orbits : nb) * n_per_c;
         gj.rotate = (have_sym && aim_ctx_param_i64_or(ctx, "obs.partner_rotation", 1) != 0) ? 1 : 0;
@@ -3549,6 +3572,7 @@ int32_t aim_eval_electric_response(
             }
         }
         free(scr);
+        aim_rsp_note(ctx, 4, "IAS: %d adjacent pairs of %d", (int)n_pairs, (int)max_pairs);
 
         if (rc == AIM_OK && n_pairs > 0) {
             const double qtol = aim_quad_ctx_tol(ctx);
@@ -3593,7 +3617,9 @@ int32_t aim_eval_electric_response(
                             n_pairs, nr_ias, n_pts_pair, r_max_ias, u_ias, wu_ias, ring_np, ring_off,
                             &bf0, resp_wfn, nao, no, occ_val, C_mo, C1_occ, tasks, slots, &err_flag
                         };
+                        aim_rsp_note(ctx, 5, "IAS: %lld surface points (%d pairs x %d), start", (long long)n_slots, (int)n_pairs, (int)n_pts_pair);
                         aim_parallel_for(ctx, n_slots, aim_rsp_ias_slot_worker, &sj);
+                        aim_rsp_note(ctx, 6, "IAS: surface points done");
                         if (err_flag) rc = AIM_ERR_NOMEM;
                         for (int32_t p = 0; rc == AIM_OK && p < n_pairs; ++p) {
                             int32_t A = tasks[p].A, B = tasks[p].B;

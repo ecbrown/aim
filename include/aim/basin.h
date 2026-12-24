@@ -134,8 +134,12 @@ typedef struct aim_basin_report {
     double  radial_error_E;       /* hartree, for G + V_BIE; 0 without compute_bie */
     double  angular_error_N;      /* electrons */
     double  angular_error_E;      /* hartree */
-    int64_t n_rays;                    /* ray work; a shared-owner row carries the common batch count, not an apportioned count */
-    int64_t n_points;                  /* point work; a shared-owner row carries the common batch count, not an apportioned count */
+    int64_t n_rays;                    /* ray work; a shared-owner row carries the common batch count, not an apportioned count; 0 for a
+                                        * basin that is the image of another under an operation of the group that the state certifies
+                                        * (aim_integrate_density_basins_bie and _ray, and the ray fallback of aim_integrate_density_basins,
+                                        * as in the regional route): its row has the representative's values, its own centre and its
+                                        * dipole turned by the operation, and nothing was integrated for it */
+    int64_t n_points;                  /* point work; a shared-owner row carries the common batch count, not an apportioned count; 0 for an image */
     int32_t n_unconverged_panels; /* includes rays with more than 16 segments and rays left unresolved */
     int32_t converged;            /* 1: the angular and radial estimates met tol_N, the bound on int (K - G) above (and
                                    * tol_E) within max_rays, no ray was left unresolved (an ascent that could not be
