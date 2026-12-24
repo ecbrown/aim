@@ -10108,7 +10108,13 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_post(
             ? AIM_GASSCF_JOINT_MINIMIZE : AIM_GASSCF_JOINT_STATIONARY_ROOT;
         options.max_iterations = work.max_iterations;
         options.max_backtracks = 16;
-        options.krylov_iterations = 128;
+        /* A root solve takes the Lanczos step of the whole reduced space as its budget (the space cannot be larger, so the budget is also
+         * where the process terminates), with the forcing term of the Newton iteration; a minimization keeps its PCG budget. */
+        const int root_mode = options.mode == AIM_GASSCF_JOINT_STATIONARY_ROOT;
+        options.krylov_iterations = root_mode
+            ? (work.n_variable_reduced < 1 ? 1 : (work.n_variable_reduced < 1024 ? work.n_variable_reduced : 1024)) : 128;
+        options.root_solver = root_mode ? AIM_GASSCF_JOINT_ROOT_LANCZOS : AIM_GASSCF_JOINT_ROOT_CGLS;
+        options.root_forcing = root_mode;
         options.initial_radius = 0.2;
         options.maximum_radius = 2.0;
         options.minimum_radius = 1e-8;

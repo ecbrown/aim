@@ -14,6 +14,18 @@ enum aim_gasscf_joint_mode {
     AIM_GASSCF_JOINT_STATIONARY_ROOT = 2
 };
 
+/* Corrections of a rejected root trial before it is rejected (aim_newton_root_lanczos_correct; measured on the E multiplet of CH3, a
+ * radius of 0.2 needs one and a radius of 0.4 two). */
+#define AIM_GASSCF_JOINT_CORRECTION_PASSES 3
+
+/* The solver of the linearized root equation in STATIONARY_ROOT mode. CGLS is cut where its path leaves the trust ball and
+ * returns a different step for each radius; LANCZOS returns the exact minimizer of the linearized residual over the Krylov space
+ * of the Hessian and the gradient at each radius, and keeps the space through the radii of a rejected trial (aim_newton.c). */
+enum aim_gasscf_joint_root_solver {
+    AIM_GASSCF_JOINT_ROOT_CGLS = 0,
+    AIM_GASSCF_JOINT_ROOT_LANCZOS = 1
+};
+
 /* The caller owns the physical state and tangent packing. `evaluate` returns
  * the current physical objective and its exact tangent gradient (or the
  * stationarity residual for STATIONARY_ROOT). `retract` starts a trial from
@@ -61,6 +73,12 @@ typedef struct aim_gasscf_joint_options {
     double curvature_tolerance;   /* minimizer Steihaug near-null threshold */
     double acceptance_ratio;      /* actual/predicted reduction threshold, in [0,1) */
     int32_t krylov_iterations;    /* positive matrix-free HVP budget per model */
+    /* STATIONARY_ROOT only; zero for both is the plain CGLS root step with the fixed inner tolerance, which is what a caller that
+     * does not set them gets. */
+    int32_t root_solver;          /* enum aim_gasscf_joint_root_solver */
+    int32_t root_forcing;         /* nonzero: the linearized residual that the root step has to reach is max(gradient_tolerance,
+                                   * min(1/2, sqrt(g)) g) for the current projected gradient norm g (Eisenstat-Walker, superlinear),
+                                   * not the final gradient tolerance itself; unchanged while a secondary residual is pending */
 } aim_gasscf_joint_options;
 
 typedef struct aim_gasscf_joint_report {
@@ -72,6 +90,8 @@ typedef struct aim_gasscf_joint_report {
     int32_t accepted_steps;
     int32_t rejected_trials;
     int32_t noise_limited_steps; /* accepted steps whose predicted reduction was below the resolution of the objective and that were judged by the gradient */
+    int32_t corrected_trials;    /* rejected root trials that were corrected in the stiff part of the kept Krylov space and judged again */
+    int32_t corrected_accepted;  /* of those, the corrected steps that were accepted */
     int32_t last_boundary_hit;
     int32_t last_negative_curvature;
     int32_t last_linear_converged;

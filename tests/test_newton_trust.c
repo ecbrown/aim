@@ -370,10 +370,169 @@ static int run_joint_noise_floor_cases(void)
     return ok;
 }
 
+/* A stationary-root model of four coordinates: the symmetric indefinite field F(x) = A x + 0.3 x.x - b of a known root, whose
+ * Jacobian A + 0.6 diag(x) is the Hessian of the root solve. The root of the linear part lies at a distance of about 3, so
+ * that the full step is rejected at large radii and the radius has to find the nonlinearity. */
+typedef struct joint_root_model {
+    double A[16];
+    double b[4];
+    double x[4], trial_x[4];
+    int32_t trial_active;
+    int32_t hvp_calls, retract_calls, commit_calls, validate_calls;
+} joint_root_model;
+
+static void joint_root_field(const joint_root_model *m, const double *x, double *F)
+{
+    for (int32_t i = 0; i < 4; ++i) {
+        double s = -m->b[i] + 0.3 * x[i] * x[i];
+        for (int32_t j = 0; j < 4; ++j) s += m->A[4 * i + j] * x[j];
+        F[i] = s;
+    }
+}
+
+static int32_t joint_root_evaluate(void *user, double *objective_out, double *gradient_out)
+{
+    joint_root_model *m = (joint_root_model *)user;
+    if (!m || !objective_out || !gradient_out) return AIM_ERR_ARG;
+    double F[4];
+    joint_root_field(m, m->trial_active ? m->trial_x : m->x, F);
+    *objective_out = 0.0;
+    for (int32_t i = 0; i < 4; ++i) gradient_out[i] = F[i];
+    return AIM_OK;
+}
+
+static int32_t joint_root_hvp(void *user, int32_t n, const double *v, double *Hv)
+{
+    joint_root_model *m = (joint_root_model *)user;
+    if (!m || n != 4 || !v || !Hv) return AIM_ERR_ARG;
+    ++m->hvp_calls;
+    for (int32_t i = 0; i < 4; ++i) {
+        double s = 0.6 * m->x[i] * v[i];
+        for (int32_t j = 0; j < 4; ++j) s += m->A[4 * i + j] * v[j];
+        Hv[i] = s;
+    }
+    return AIM_OK;
+}
+
+static int32_t joint_root_retract(void *user, int32_t n, const double *step)
+{
+    joint_root_model *m = (joint_root_model *)user;
+    if (!m || n != 4 || !step) return AIM_ERR_ARG;
+    ++m->retract_calls;
+    for (int32_t i = 0; i < 4; ++i) m->trial_x[i] = m->x[i] + step[i];
+    m->trial_active = 1;
+    return AIM_OK;
+}
+
+static int32_t joint_root_commit(void *user)
+{
+    joint_root_model *m = (joint_root_model *)user;
+    if (!m) return AIM_ERR_ARG;
+    ++m->commit_calls;
+    memcpy(m->x, m->trial_x, sizeof(m->x));
+    m->trial_active = 0;
+    return AIM_OK;
+}
+
+static void joint_root_rollback(void *user)
+{
+    joint_root_model *m = (joint_root_model *)user;
+    if (m) m->trial_active = 0;
+}
+
+static int32_t joint_root_validate(void *user, double objective, double gradient_norm)
+{
+    joint_root_model *m = (joint_root_model *)user;
+    (void)objective;
+    if (!m || !isfinite(gradient_norm)) return AIM_ERR_ARG;
+    ++m->validate_calls;
+    return AIM_OK;
+}
+
+static void joint_root_setup(joint_root_model *m)
+{
+    memset(m, 0, sizeof(*m));
+    const double A[16] = { 2.0, 0.3, 0.0, 0.1,
+                           0.3, -1.5, 0.2, 0.0,
+                           0.0, 0.2, 0.05, 0.1,
+                           0.1, 0.0, 0.1, 0.8 };
+    const double root[4] = {1.5, -2.0, 3.0, 0.5};
+    memcpy(m->A, A, sizeof(A));
+    double Fr[4];
+    for (int32_t i = 0; i < 4; ++i) {
+        double s = 0.3 * root[i] * root[i];
+        for (int32_t j = 0; j < 4; ++j) s += A[4 * i + j] * root[j];
+        m->b[i] = s;
+    }
+    (void)Fr;
+}
+
+/* The root solve through the CGLS step and through the Lanczos step, without and with the forcing term: the same root from the same
+ * start (the field has several roots; the iterations follow one path), and the Lanczos solve spends one product per Krylov vector
+ * where CGLS spends two. */
+static int run_joint_root_solver_cases(void)
+{
+    const aim_gasscf_joint_callbacks callbacks = {
+        .evaluate = joint_root_evaluate,
+        .retract = joint_root_retract,
+        .commit = joint_root_commit,
+        .rollback = joint_root_rollback,
+        .validate_stationary = joint_root_validate
+    };
+    aim_gasscf_joint_options options = {
+        .mode = AIM_GASSCF_JOINT_STATIONARY_ROOT,
+        .max_iterations = 60,
+        .max_backtracks = 12,
+        .initial_radius = 0.5,
+        .maximum_radius = 8.0,
+        .minimum_radius = 1e-8,
+        .gradient_tolerance = 1e-10,
+        .curvature_tolerance = 1e-12,
+        .acceptance_ratio = 0.1,
+        .krylov_iterations = 4
+    };
+    const double x0[4] = {0.2, 0.1, -0.3, 0.1};
+    joint_root_model models[3];
+    aim_gasscf_joint_report reports[3];
+    int ok = 1;
+    for (int variant = 0; variant < 3; ++variant) {
+        options.root_solver = variant > 0 ? AIM_GASSCF_JOINT_ROOT_LANCZOS : AIM_GASSCF_JOINT_ROOT_CGLS;
+        options.root_forcing = variant == 2;
+        joint_root_setup(&models[variant]);
+        memcpy(models[variant].x, x0, sizeof(x0));
+        ok &= check(aim_gasscf_joint_optimize(4, joint_root_hvp, NULL, &models[variant], &callbacks, &options, &reports[variant]) == AIM_OK &&
+                    reports[variant].converged && models[variant].validate_calls == 1,
+                    "the root solve of the four-coordinate field converges and validates its root once");
+        double F[4];
+        joint_root_field(&models[variant], models[variant].x, F);
+        ok &= check(sqrt(F[0] * F[0] + F[1] * F[1] + F[2] * F[2] + F[3] * F[3]) <= 1e-9, "the root solve leaves a field below its tolerance");
+    }
+    for (int variant = 1; variant < 3; ++variant) {
+        double d = 0.0;
+        for (int32_t i = 0; i < 4; ++i) d = fmax(d, fabs(models[variant].x[i] - models[0].x[i]));
+        ok &= check(d <= 1e-8, "the Lanczos root solve reaches the root that the CGLS solve reaches");
+        ok &= check(models[variant].hvp_calls < models[0].hvp_calls,
+                    "the Lanczos root solve takes fewer Hessian-vector products than the CGLS solve");
+        ok &= check(models[variant].hvp_calls <= 4 * (reports[variant].accepted_steps + reports[variant].rejected_trials + 1),
+                    "a Lanczos Newton step takes at most the products of its four-vector space, whatever its number of trial radii");
+    }
+
+    /* a root solver that does not exist is refused before any product */
+    options.root_solver = 7;
+    joint_root_model refused;
+    joint_root_setup(&refused);
+    memcpy(refused.x, x0, sizeof(x0));
+    aim_gasscf_joint_report refused_report;
+    ok &= check(aim_gasscf_joint_optimize(4, joint_root_hvp, NULL, &refused, &callbacks, &options, &refused_report) == AIM_ERR_ARG &&
+                refused.hvp_calls == 0, "an unknown root solver is refused before any product");
+    return ok;
+}
+
 int main(void)
 {
     int ok = 1;
     ok &= run_joint_stationarity_gate_cases();
+    ok &= run_joint_root_solver_cases();
     ok &= run_joint_noise_floor_cases();
     double metric_diagonal[3] = {-2.0, 0.0, 1e-30};
     const double metric_floor = sqrt(DBL_EPSILON);

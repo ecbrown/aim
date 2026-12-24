@@ -818,3 +818,433 @@ root_fail:
     free(work);
     return rc;
 }
+
+/* ------------------------------------------------------------------------------------------------------------------------
+ * Trust-region root step by the Lanczos process.
+ *
+ * The root equation g + H s = 0 has a symmetric H, so the Krylov space of H and g, not that of H^2 and H g (the one CGLS
+ * builds from two products per step), is the natural space of its solution, and one product per step extends it. The process
+ * writes H V_k = V_{k+1} T_k with orthonormal V (every vector projected into the caller's tangent and reorthogonalized twice
+ * against all the earlier ones) and a tridiagonal T_k of k + 1 rows, so that for s = V_k y the linearized residual is
+ * g + H s = V_{k+1} rho, rho = b e_1 + T_k y, b = ||g||, and the step norm is ||y||. The trust-region problem
+ * min ||g + H s|| subject to ||s|| <= radius is then a small dense one in y, solved exactly, and the step that is returned is
+ * the minimizer of the model over the whole space at that radius: not an iterate of a recurrence that is cut where its path
+ * leaves the ball (which keeps 74 to 85 % of the reduction that the model allows, a different part of it for each cut), but the
+ * best step of the space. The basis is kept, so a smaller radius after a rejected trial costs no product.
+ *
+ * Where the space may stop growing is decided by the optimality of the step in the full space, not by a plateau of the model
+ * (the residual of a root problem with soft modes stays flat for many steps and then falls), and not by the size of H g (which
+ * the stiffest modes set, orders of magnitude above the soft modes that the root equation is still waiting for). With mu the
+ * multiplier of the ball, the residual of H (g + H s) + mu s vanishes on the space by construction and is spanned by the next
+ * two Lanczos vectors:
+ *     kkt_k = hypot(beta_{k-1} rho_{k-1} + alpha_k rho_k, beta_k rho_k)    (0-based alpha, beta as in the code),
+ * known one step late with no further product (it equals the full-space residual: the offline dense check in CONVENTIONS.md).
+ * The model f = 1/2 ||g + H s||^2 is convex, so f(s_k) - f(s*) <= kkt_k ||s_k - s*|| <= 2 radius kkt_k, and the residual of the
+ * step exceeds the best one of the ball by at most 4 radius kkt_k / ||rho_k||. The step of k vectors is accepted when that bound
+ * is below 5 % of its own predicted reduction plus 1e-4 ||g|| at k and at k - 1 (a dip is not a convergence); when the space is
+ * invariant (the rest of the problem is outside the range of H: the residual is final); when the linearized residual of an
+ * interior step meets the caller's tolerance; or at the cap, which is a budget exhaustion with a valid candidate unless the
+ * same test passes there. A singular value of T below 1e3 times the roundoff of the largest is not resolved and is left out of a
+ * step without a multiplier.
+ * ------------------------------------------------------------------------------------------------------------------------ */
+
+struct aim_newton_root_lanczos {
+    int32_t n;
+    int32_t capacity;               /* most Lanczos steps (= most vectors in y) */
+    int32_t steps;                  /* completed steps: alpha[0..steps-1], beta[0..steps-1] */
+    int32_t invariant;              /* beta[steps-1] vanished: the space is invariant and the solve in it is exact */
+    int32_t hvp_applications;       /* every product of the model, over all the calls */
+    aim_newton_hvp_fn hvp;
+    aim_newton_project_fn project;
+    void *user;
+    double initial_norm;            /* ||projected gradient|| = b */
+    double *basis;                  /* (capacity + 1) vectors of n */
+    double *alpha, *beta;           /* capacity each: the diagonal, and the norm of the residual vector after each step */
+    double *scratch;                /* n */
+    double *normal;                 /* (2 capacity + 1)^2: the symmetric matrix of the singular values of T (and T itself in the correction) */
+    double *vectors;                /* (2 capacity + 1)^2: its eigenvectors */
+    double *values;                 /* 2 capacity + 1 */
+    double *forcing;                /* capacity */
+    double *solution, *spare;       /* capacity each: the step of the last solve, and the one of the check before it */
+};
+
+#define AIM_NEWTON_LANCZOS_RELATIVE_GAIN 0.05   /* the step may be worse than the best of the ball by this fraction of its own reduction */
+#define AIM_NEWTON_LANCZOS_ABSOLUTE_GAIN 1e-4   /* or by this fraction of the gradient, which no outer iteration can resolve */
+
+typedef struct aim_newton_lanczos_eval {
+    double mu;          /* multiplier of the trust ball */
+    double y_norm;      /* ||s|| = ||y|| */
+    double rho_norm;    /* linearized residual norm of the step */
+    double kkt;         /* full-space optimality residual; INFINITY when the step after the last one is not yet known */
+    int32_t active;     /* the step is on the boundary */
+} aim_newton_lanczos_eval;
+
+void aim_newton_root_lanczos_destroy(aim_newton_root_lanczos *model)
+{
+    if (!model) return;
+    free(model->basis);
+    free(model->alpha);
+    free(model->beta);
+    free(model->scratch);
+    free(model->normal);
+    free(model->vectors);
+    free(model->values);
+    free(model->forcing);
+    free(model->solution);
+    free(model->spare);
+    free(model);
+}
+
+int32_t aim_newton_root_lanczos_create(
+    int32_t n, const double *gradient, aim_newton_hvp_fn hvp, aim_newton_project_fn project, void *user,
+    int32_t max_iterations, aim_newton_root_lanczos **model_out)
+{
+    if (!model_out) return AIM_ERR_ARG;
+    *model_out = NULL;
+    if (n < 1 || !gradient || !hvp || max_iterations < 1) return AIM_ERR_ARG;
+    const int32_t capacity = max_iterations < n ? max_iterations : n;
+    const size_t nn = (size_t)n, cc = (size_t)capacity;
+    if ((cc + 1u) > SIZE_MAX / (nn * sizeof(double)) || (2u * cc + 1u) > SIZE_MAX / ((2u * cc + 1u) * sizeof(double))) return AIM_ERR_RANGE;
+    if (!aim_newton_vector_finite(n, gradient)) return AIM_ERR_PRECISION;
+    aim_newton_root_lanczos *m = (aim_newton_root_lanczos *)calloc(1u, sizeof(*m));
+    if (!m) return AIM_ERR_NOMEM;
+    m->basis = (double *)calloc((cc + 1u) * nn, sizeof(double));
+    m->alpha = (double *)calloc(cc, sizeof(double));
+    m->beta = (double *)calloc(cc, sizeof(double));
+    m->scratch = (double *)calloc(nn, sizeof(double));
+    m->normal = (double *)calloc((2u * cc + 1u) * (2u * cc + 1u), sizeof(double));
+    m->vectors = (double *)calloc((2u * cc + 1u) * (2u * cc + 1u), sizeof(double));
+    m->values = (double *)calloc(2u * cc + 1u, sizeof(double));
+    m->forcing = (double *)calloc(cc, sizeof(double));
+    m->solution = (double *)calloc(cc, sizeof(double));
+    m->spare = (double *)calloc(cc, sizeof(double));
+    if (!m->basis || !m->alpha || !m->beta || !m->scratch || !m->normal || !m->vectors || !m->values ||
+        !m->forcing || !m->solution || !m->spare) {
+        aim_newton_root_lanczos_destroy(m);
+        return AIM_ERR_NOMEM;
+    }
+    m->n = n;
+    m->capacity = capacity;
+    m->hvp = hvp;
+    m->project = project;
+    m->user = user;
+    memcpy(m->basis, gradient, nn * sizeof(double));
+    int32_t rc = aim_newton_project_checked(n, project, user, m->basis);
+    if (rc == AIM_OK) rc = aim_newton_norm(n, m->basis, &m->initial_norm);
+    if (rc != AIM_OK) {
+        aim_newton_root_lanczos_destroy(m);
+        return rc;
+    }
+    if (m->initial_norm > 0.0) {
+        const double inverse = 1.0 / m->initial_norm;
+        for (int32_t i = 0; i < n; ++i) m->basis[i] *= inverse;
+    }
+    *model_out = m;
+    return AIM_OK;
+}
+
+/* One Lanczos step: the next vector of the space, with the diagonal alpha and the residual norm beta of the recurrence. */
+static int32_t aim_newton_lanczos_extend(aim_newton_root_lanczos *m)
+{
+    const int32_t n = m->n, j = m->steps;
+    const double *v = m->basis + (size_t)j * (size_t)n;
+    double *w = m->scratch;
+    memset(w, 0, (size_t)n * sizeof(double));
+    int32_t rc = m->hvp(m->user, n, v, w);
+    ++m->hvp_applications;
+    if (rc == AIM_OK) rc = aim_newton_project_checked(n, m->project, m->user, w);
+    if (rc != AIM_OK) return rc;
+    double raw = 0.0, alpha = 0.0;
+    rc = aim_newton_norm(n, w, &raw);
+    if (rc == AIM_OK) rc = aim_newton_dot(n, v, w, &alpha);
+    if (rc != AIM_OK) return rc;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int32_t i = 0; i <= j; ++i) {
+            const double *vi = m->basis + (size_t)i * (size_t)n;
+            double c = 0.0;
+            rc = aim_newton_dot(n, vi, w, &c);
+            if (rc != AIM_OK) return rc;
+            for (int32_t r = 0; r < n; ++r) w[r] -= c * vi[r];
+        }
+    }
+    double beta = 0.0;
+    rc = aim_newton_norm(n, w, &beta);
+    if (rc != AIM_OK) return rc;
+    m->alpha[j] = alpha;
+    m->steps = j + 1;
+    if (!(beta > 64.0 * DBL_EPSILON * raw)) {
+        m->invariant = 1;
+        m->beta[j] = 0.0;
+        return AIM_OK;
+    }
+    m->beta[j] = beta;
+    double *next = m->basis + (size_t)(j + 1) * (size_t)n;
+    const double inverse = 1.0 / beta;
+    for (int32_t r = 0; r < n; ++r) next[r] = w[r] * inverse;
+    return AIM_OK;
+}
+
+/* The trust-region minimizer y (k entries, written to y_out) of ||b e_1 + T_k y|| and the optimality residual of its step, from the
+ * singular value decomposition T_k = sum_j sigma_j u_j v_j^T of the (k + 1) x k tridiagonal matrix, which is read from the symmetric
+ * matrix [[0, T_k], [T_k^T, 0]] (eigenvalues +-sigma_j and one zero; the eigenvectors of the largest k are (u_j; v_j) / sqrt(2)): the
+ * singular values are then resolved to the roundoff of the largest, not to its square (the normal matrix T^T T resolves a singular
+ * value of the size of 1e-7 of the largest only as the noise of its eigenvalue, and discards it: a gradient that lies in a single
+ * soft mode of 4e-5 beside a stiff 253 was then left unresolved, and the solve of the E multiplet of CH3 stalled at 5.8e-5).
+ * With the multiplier mu of the ball, y(mu) = -b sum_j sigma_j u_j[0] / (sigma_j^2 + mu) v_j, ||y(mu)||^2 is a sum of squares, and the
+ * multiplier is found by a monotone scalar search. A singular value below 1e3 times the roundoff of the largest is not resolved and is
+ * left out of a step without a multiplier. */
+static int32_t aim_newton_lanczos_solve(
+    aim_newton_root_lanczos *m, int32_t k, double radius, double *y_out, aim_newton_lanczos_eval *out)
+{
+    const double *alpha = m->alpha, *beta = m->beta;
+    const int32_t m2 = 2 * k + 1;
+    const size_t mm = (size_t)m2;
+    double *W = m->normal;
+    memset(W, 0, mm * mm * sizeof(double));
+    /* rows 0..k of T are the first k + 1 indices, columns 0..k-1 are the indices k + 1 .. 2k */
+    for (int32_t i = 0; i < k; ++i) {
+        const size_t col = (size_t)(k + 1 + i);
+        const double entries[3] = {i > 0 ? beta[i - 1] : 0.0, alpha[i], beta[i]};
+        for (int32_t d = -1; d <= 1; ++d) {
+            const int32_t r = i + d;
+            if (r < 0 || r > k) continue;
+            const double v = entries[d + 1];
+            W[(size_t)r * mm + col] = v;
+            W[col * mm + (size_t)r] = v;
+        }
+    }
+    for (size_t i = 0; i < mm * mm; ++i) if (!isfinite(W[i])) return AIM_ERR_PRECISION;
+    int32_t rc = aim_dsyev(m2, W, m->values, m->vectors);
+    if (rc != AIM_OK) return rc;
+    const double *V = m->vectors;
+    const size_t top = (size_t)(k + 1);               /* the largest k eigenvalues are the singular values */
+    double sigma_max = 0.0;
+    for (int32_t j = 0; j < k; ++j) sigma_max = fmax(sigma_max, m->values[top + (size_t)j]);
+    const double floor_sigma = 1e3 * DBL_EPSILON * sigma_max;
+    const double inv_sqrt2 = 1.0 / sqrt(2.0);
+    double fnorm = 0.0;
+    for (int32_t j = 0; j < k; ++j) {
+        const double sigma = m->values[top + (size_t)j];
+        const double u0 = V[top + (size_t)j] / inv_sqrt2;   /* u_j[0] = sqrt(2) x_u[0] */
+        m->forcing[j] = sigma > floor_sigma ? -m->initial_norm * sigma * u0 : 0.0;
+        fnorm = hypot(fnorm, m->forcing[j]);
+    }
+    /* sigma^2 as the weights of the scalar search; modes below the floor have no forcing, so they never enter */
+    double mu = 0.0;
+    int32_t active = 0;
+    double ss = 0.0;
+    for (int32_t j = 0; j < k; ++j) {
+        const double sigma = m->values[top + (size_t)j];
+        if (sigma > floor_sigma) { const double yj = m->forcing[j] / (sigma * sigma); ss += yj * yj; }
+    }
+    if (sqrt(ss) > radius) {
+        double lo = 1e-30 * (sigma_max > 0.0 ? sigma_max * sigma_max : 1.0), hi = fnorm / radius * (1.0 + 1e-12);
+        if (!(hi > lo)) hi = 2.0 * lo;
+        for (int rep = 0; rep < 200 && hi > lo * (1.0 + 4.0 * DBL_EPSILON); ++rep) {
+            const double mid = sqrt(lo * hi);
+            double s2 = 0.0;
+            for (int32_t j = 0; j < k; ++j) {
+                const double sigma = m->values[top + (size_t)j];
+                const double yj = m->forcing[j] / (sigma * sigma + mid);
+                s2 += yj * yj;
+            }
+            if (sqrt(s2) > radius) lo = mid; else hi = mid;
+        }
+        mu = hi;
+        active = 1;
+    }
+    double ynorm_sq = 0.0;
+    for (int32_t i = 0; i < k; ++i) y_out[i] = 0.0;
+    for (int32_t j = 0; j < k; ++j) {
+        const double sigma = m->values[top + (size_t)j];
+        if (!(m->forcing[j] != 0.0)) continue;
+        const double c = m->forcing[j] / (sigma * sigma + mu);
+        for (int32_t i = 0; i < k; ++i) y_out[i] += c * V[(size_t)(k + 1 + i) * mm + top + (size_t)j] / inv_sqrt2;
+    }
+    for (int32_t i = 0; i < k; ++i) ynorm_sq += y_out[i] * y_out[i];
+    /* rho = b e_1 + T_k y (k + 1 entries); the last two are the ones of the optimality residual */
+    double rho_sq = 0.0, rho_next_to_last = 0.0, rho_last = 0.0;
+    for (int32_t r = 0; r <= k; ++r) {
+        double t = (r == 0) ? m->initial_norm : 0.0;
+        if (r < k) t += alpha[r] * y_out[r];
+        if (r + 1 < k) t += beta[r] * y_out[r + 1];
+        if (r > 0) t += beta[r - 1] * y_out[r - 1];
+        rho_sq += t * t;
+        rho_next_to_last = rho_last;
+        rho_last = t;
+    }
+    out->mu = mu;
+    out->active = active;
+    out->y_norm = sqrt(ynorm_sq);
+    out->rho_norm = sqrt(rho_sq);
+    if (m->invariant && k == m->steps) out->kkt = 0.0;
+    else if (k < m->steps) out->kkt = hypot(beta[k - 1] * rho_next_to_last + alpha[k] * rho_last, beta[k] * rho_last);
+    else out->kkt = INFINITY;
+    return isfinite(out->rho_norm) && isfinite(out->y_norm) ? AIM_OK : AIM_ERR_PRECISION;
+}
+
+/* Second-order correction of a trial in the stiff part of the kept space. A trial at x + s has the residual r = g(x + s), which
+ * differs from the predicted g + H s by the second-order terms of the field; in the modes that the step resolves (the stiff ones) these
+ * are corrected by a simplified Newton step with the old H, whose Ritz pairs the kept space holds (the largest converge first, and the
+ * soft ones, whose Newton step lies beyond the ball and is what the trust region is limiting, are left to the next step). Only the
+ * Ritz modes whose correction is no larger than `limit` * AIM_NEWTON_LANCZOS_CORRECTION_FRACTION are corrected, and the correction is
+ * capped at half of `limit`. No product is taken. */
+#define AIM_NEWTON_LANCZOS_CORRECTION_FRACTION 0.1
+#define AIM_NEWTON_LANCZOS_CORRECTION_CAP 0.5   /* of the radius */
+
+int32_t aim_newton_root_lanczos_correct(
+    aim_newton_root_lanczos *model, const double *residual, double limit, double *correction_out)
+{
+    if (!model || !residual || !correction_out || !(limit > 0.0) || !isfinite(limit)) return AIM_ERR_ARG;
+    const int32_t n = model->n, k = model->steps;
+    memset(correction_out, 0, (size_t)n * sizeof(double));
+    if (k < 2) return AIM_OK;
+    const size_t kk = (size_t)k;
+    double *T = model->normal;
+    double *theta = model->values, *U = model->vectors;
+    memset(T, 0, kk * kk * sizeof(double));
+    for (int32_t i = 0; i < k; ++i) {
+        T[(size_t)i * kk + (size_t)i] = model->alpha[i];
+        if (i + 1 < k) T[(size_t)i * kk + (size_t)(i + 1)] = T[(size_t)(i + 1) * kk + (size_t)i] = model->beta[i];
+    }
+    int32_t rc = aim_dsyev(k, T, theta, U);
+    if (rc != AIM_OK) return rc;
+    double *coefficient = model->forcing, *y = model->spare;
+    for (int32_t i = 0; i < k; ++i) {
+        rc = aim_newton_dot(n, model->basis + (size_t)i * (size_t)n, residual, &coefficient[i]);
+        if (rc != AIM_OK) return rc;
+    }
+    const double allowed = AIM_NEWTON_LANCZOS_CORRECTION_FRACTION * limit;
+    memset(y, 0, kk * sizeof(double));
+    for (int32_t j = 0; j < k; ++j) {
+        double q = 0.0;
+        for (int32_t i = 0; i < k; ++i) q += U[(size_t)i * kk + (size_t)j] * coefficient[i];
+        if (!(fabs(theta[j]) > 0.0) || fabs(q) > allowed * fabs(theta[j])) continue;
+        const double d = -q / theta[j];
+        for (int32_t i = 0; i < k; ++i) y[i] += U[(size_t)i * kk + (size_t)j] * d;
+    }
+    for (int32_t j = 0; j < k; ++j) {
+        const double *vj = model->basis + (size_t)j * (size_t)n;
+        for (int32_t r = 0; r < n; ++r) correction_out[r] += y[j] * vj[r];
+    }
+    double norm = 0.0;
+    rc = aim_newton_project_checked(n, model->project, model->user, correction_out);
+    if (rc == AIM_OK) rc = aim_newton_norm(n, correction_out, &norm);
+    if (rc != AIM_OK) { memset(correction_out, 0, (size_t)n * sizeof(double)); return rc; }
+    if (norm > AIM_NEWTON_LANCZOS_CORRECTION_CAP * limit) {
+        const double scale = AIM_NEWTON_LANCZOS_CORRECTION_CAP * limit / norm;
+        for (int32_t r = 0; r < n; ++r) correction_out[r] *= scale;
+    }
+    return AIM_OK;
+}
+
+/* The step of an evaluation is optimal to within the tolerance of the stopping rule: the convexity bound on how much better the best
+ * step of the ball can be, 4 radius kkt / ||rho||, against the reduction that the step itself predicts. */
+static int aim_newton_lanczos_certified(
+    const aim_newton_root_lanczos *m, double radius, const aim_newton_lanczos_eval *e)
+{
+    if (!isfinite(e->kkt)) return 0;
+    if (e->kkt == 0.0) return 1;
+    if (!(e->rho_norm > 0.0)) return 0;
+    const double possible = 4.0 * radius * e->kkt / e->rho_norm;
+    const double allowed = AIM_NEWTON_LANCZOS_RELATIVE_GAIN * fmax(0.0, m->initial_norm - e->rho_norm) +
+                           AIM_NEWTON_LANCZOS_ABSOLUTE_GAIN * m->initial_norm;
+    return possible <= allowed;
+}
+
+int32_t aim_newton_root_lanczos_step(
+    aim_newton_root_lanczos *model, const aim_newton_root_options *options, double *step,
+    aim_newton_root_report *report_out)
+{
+    if (report_out) memset(report_out, 0, sizeof(*report_out));
+    if (!model || !options || !step || !report_out) return AIM_ERR_ARG;
+    const int32_t n = model->n;
+    const int32_t hvp_at_entry = model->hvp_applications;
+    memset(step, 0, (size_t)n * sizeof(double));
+    if (!(options->radius > 0.0) || !isfinite(options->radius) || !(options->stationarity_tol >= 0.0) ||
+        !isfinite(options->stationarity_tol)) {
+        report_out->status = AIM_ERR_ARG;
+        return AIM_ERR_ARG;
+    }
+    report_out->initial_residual_norm = model->initial_norm;
+    if (model->initial_norm <= options->stationarity_tol) {
+        report_out->status = AIM_OK;
+        report_out->candidate_available = 1;
+        report_out->stationary_candidate = 1;
+        report_out->linear_converged = 1;
+        report_out->linearized_residual_norm = model->initial_norm;
+        return AIM_OK;
+    }
+    int32_t rc = AIM_OK, k = 0, iteration_limited = 0;
+    aim_newton_lanczos_eval last, earlier;
+    memset(&last, 0, sizeof(last));
+    memset(&earlier, 0, sizeof(earlier));
+    for (;;) {
+        const int32_t steps = model->steps;
+        const int32_t at_end = model->invariant || steps >= model->capacity;
+        const int32_t stride = steps < 64 ? 1 : steps < 128 ? 2 : steps < 256 ? 4 : 8;
+        if (steps >= 3 && (at_end || steps % stride == 0)) {
+            /* the step of the space without its last vector is the one that the last step has made known to be optimal or not;
+             * an invariant space has no next step, and its own step is exact */
+            k = model->invariant ? steps : steps - 1;
+            rc = aim_newton_lanczos_solve(model, k, options->radius, model->solution, &last);
+            if (rc != AIM_OK) break;
+            if (model->invariant || (!last.active && last.rho_norm <= options->stationarity_tol)) break;
+            if (aim_newton_lanczos_certified(model, options->radius, &last)) {
+                rc = aim_newton_lanczos_solve(model, k - 1, options->radius, model->spare, &earlier);
+                if (rc != AIM_OK) break;
+                if (aim_newton_lanczos_certified(model, options->radius, &earlier)) break;
+            }
+        }
+        if (at_end) {
+            /* the cap, with no certified step: the step of the whole space is the best that there is */
+            k = steps;
+            rc = aim_newton_lanczos_solve(model, k, options->radius, model->solution, &last);
+            if (rc != AIM_OK) break;
+            iteration_limited = !model->invariant && !(!last.active && last.rho_norm <= options->stationarity_tol);
+            break;
+        }
+        rc = aim_newton_lanczos_extend(model);
+        if (rc != AIM_OK) break;
+    }
+    if (rc != AIM_OK) {
+        memset(step, 0, (size_t)n * sizeof(double));
+        memset(report_out, 0, sizeof(*report_out));
+        report_out->status = rc;
+        report_out->iterations = model->steps;
+        report_out->hvp_applications = model->hvp_applications - hvp_at_entry;
+        return rc;
+    }
+    for (int32_t j = 0; j < k; ++j) {
+        const double *vj = model->basis + (size_t)j * (size_t)n;
+        const double yj = model->solution[j];
+        for (int32_t r = 0; r < n; ++r) step[r] += yj * vj[r];
+    }
+    rc = aim_newton_project_checked(n, model->project, model->user, step);
+    double step_norm = 0.0;
+    if (rc == AIM_OK) rc = aim_newton_norm(n, step, &step_norm);
+    if (rc != AIM_OK) {
+        memset(step, 0, (size_t)n * sizeof(double));
+        memset(report_out, 0, sizeof(*report_out));
+        report_out->status = rc;
+        return rc;
+    }
+    report_out->iterations = model->steps;
+    report_out->hvp_applications = model->hvp_applications - hvp_at_entry;
+    report_out->candidate_available = 1;
+    report_out->initial_residual_norm = model->initial_norm;
+    report_out->linearized_residual_norm = last.rho_norm;
+    report_out->predicted_residual_reduction = model->initial_norm - last.rho_norm;
+    report_out->step_norm = step_norm;
+    report_out->radius_limited = last.active;
+    report_out->linear_converged = last.rho_norm <= options->stationarity_tol;
+    if (model->invariant && !last.active && !report_out->linear_converged) {
+        /* the whole range of H is spanned and the residual is not small: a root equation without a root in the tangent */
+        report_out->least_squares_stationary = 1;
+        report_out->rank_deficient = 1;
+        report_out->status = AIM_ERR_CONVERGE;
+        return AIM_ERR_CONVERGE;
+    }
+    report_out->status = iteration_limited ? AIM_ERR_CONVERGE : AIM_OK;
+    return report_out->status;
+}

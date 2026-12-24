@@ -1450,6 +1450,26 @@ typedef struct aim_newton_root_report {
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_newton_root_step(
     int32_t n, const double *gradient, aim_newton_hvp_fn hvp, aim_newton_project_fn project, void *user,
     const aim_newton_root_options *options, double *step, aim_newton_root_report *report_out /* required */);
+/* Trust-region root step by the Lanczos process, for a symmetric Hessian: the exact minimizer of ||g + H s|| over the Krylov space
+ * of H and the projected gradient at the radius of the call, found by a small dense trust-region solve in an orthonormal basis that
+ * is kept, so that the next radius at the same point (after a rejected trial) costs no product. One product per Lanczos step; the
+ * space grows until the full-space optimality residual of the step is below 1e-3 ||H g|| at two consecutive sizes, the space is
+ * invariant, an interior step meets the tolerance, or `max_iterations` (capped at n) vectors are reached. The projector and HVP
+ * contracts are those of aim_newton_root_step, and the report has the same fields: AIM_OK for a step that is converged (to
+ * stationarity_tol or to the trust ball), AIM_ERR_CONVERGE with candidate_available for a budget exhausted at the cap or for an
+ * invariant space with a residual above the tolerance (a root equation without a root: least_squares_stationary and
+ * rank_deficient). hvp_applications is that of the call; iterations is the size of the space. The model is created at a point
+ * from its gradient and destroyed with it (destroy accepts NULL). */
+typedef struct aim_newton_root_lanczos aim_newton_root_lanczos;
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_newton_root_lanczos_create(
+    int32_t n, const double *gradient, aim_newton_hvp_fn hvp, aim_newton_project_fn project, void *user,
+    int32_t max_iterations, aim_newton_root_lanczos **model_out);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_newton_root_lanczos_step(
+    aim_newton_root_lanczos *model, const aim_newton_root_options *options, double *step,
+    aim_newton_root_report *report_out /* required */);
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_newton_root_lanczos_destroy(aim_newton_root_lanczos *model);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_newton_root_lanczos_correct(
+    aim_newton_root_lanczos *model, const double *residual, double limit, double *correction_out);
 AIM_INTERNAL int     aim_inv3x3(const double M[9], double inv[9]);
 /* Newton step -H^{-1} g in the eigenbasis of H, with no absolute threshold on H: returns 0 if H vanishes */
 AIM_INTERNAL int     aim_newton_step3(const double H[9], const double g[3], double step[3]);

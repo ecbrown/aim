@@ -83,7 +83,15 @@ static int32_t aim_gasscf_joint_forcing_tolerance(
     if (!options || !tolerance_out || !isfinite(gradient_norm) || gradient_norm < 0.0)
         return AIM_ERR_ARG;
     *tolerance_out = options->gradient_tolerance;
-    if (!additional_stationarity_pending) return AIM_OK;
+    if (!additional_stationarity_pending) {
+        /* Far from the root the linear equation need not be solved to the final tolerance: a residual of min(1/2, sqrt(g)) g
+         * (Eisenstat-Walker) keeps the superlinear rate of the Newton iteration and spends the products where they count. */
+        if (options->mode == AIM_GASSCF_JOINT_STATIONARY_ROOT && options->root_forcing && gradient_norm > 0.0) {
+            const double forced = fmin(0.5, sqrt(gradient_norm)) * gradient_norm;
+            if (isfinite(forced) && forced > *tolerance_out) *tolerance_out = forced;
+        }
+        return AIM_OK;
+    }
     if (!(gradient_norm > 0.0)) return AIM_ERR_CONVERGE;
     double tolerance = 0.5 * gradient_norm;
     if (!(tolerance > 0.0)) tolerance = nextafter(gradient_norm, 0.0);
@@ -111,7 +119,9 @@ int32_t aim_gasscf_joint_optimize(
         (options->mode != AIM_GASSCF_JOINT_MINIMIZE &&
          options->mode != AIM_GASSCF_JOINT_STATIONARY_ROOT) ||
         options->max_iterations < 1 || options->max_backtracks < 1 ||
-        options->krylov_iterations < 1 || !(options->initial_radius > 0.0) ||
+        options->krylov_iterations < 1 ||
+        (options->root_solver != AIM_GASSCF_JOINT_ROOT_CGLS && options->root_solver != AIM_GASSCF_JOINT_ROOT_LANCZOS) ||
+        !(options->initial_radius > 0.0) ||
         !(options->maximum_radius >= options->initial_radius) ||
         !(options->minimum_radius > 0.0) || options->minimum_radius > options->initial_radius ||
         !isfinite(options->initial_radius) || !isfinite(options->maximum_radius) ||
@@ -125,7 +135,10 @@ int32_t aim_gasscf_joint_optimize(
     }
     const int32_t use_preconditioner = options->mode == AIM_GASSCF_JOINT_MINIMIZE &&
         callbacks->prepare_trust_preconditioner != NULL;
-    const size_t work_vectors = use_preconditioner ? 4u : 3u;
+    /* the Lanczos root step corrects a rejected trial in the stiff part of its kept space (the second-order correction below) */
+    const int32_t use_correction = options->mode == AIM_GASSCF_JOINT_STATIONARY_ROOT &&
+        options->root_solver == AIM_GASSCF_JOINT_ROOT_LANCZOS;
+    const size_t work_vectors = (use_preconditioner ? 4u : 3u) + (use_correction ? 2u : 0u);
     if ((size_t)n > SIZE_MAX / (work_vectors * sizeof(double))) {
         report_out->status = AIM_ERR_RANGE;
         return AIM_ERR_RANGE;
@@ -142,6 +155,8 @@ int32_t aim_gasscf_joint_optimize(
     double *step = work ? work + 2 * (size_t)n : NULL;
     double *preconditioner = work && use_preconditioner
         ? work + 3 * (size_t)n : NULL;
+    double *correction = work && use_correction ? work + (use_preconditioner ? 4 : 3) * (size_t)n : NULL;
+    double *corrected_step = correction ? correction + (size_t)n : NULL;
     int32_t rc = callbacks->evaluate(user, &objective, gradient);
     if (rc != AIM_OK || !isfinite(objective) ||
         (n > 0 && !aim_gasscf_joint_finite_vector(n, gradient))) {
@@ -186,10 +201,14 @@ int32_t aim_gasscf_joint_optimize(
     }
 
     double radius = options->initial_radius;
+    /* the Krylov space of the root step at the current point, kept through the radii of its rejected trials */
+    aim_newton_root_lanczos *root_model = NULL;
     for (int32_t iteration = 0; iteration < options->max_iterations; ++iteration) {
         report_out->iterations = iteration + 1;
         int32_t accepted = 0;
         int32_t retry_outer_with_forcing = 0;
+        aim_newton_root_lanczos_destroy(root_model);
+        root_model = NULL;
         if (use_preconditioner) {
             if (!preconditioner) { rc = AIM_ERR_PRECISION; goto done; }
             memset(preconditioner, 0, (size_t)n * sizeof(double));
@@ -274,8 +293,17 @@ int32_t aim_gasscf_joint_optimize(
                 root.radius = radius;
                 root.stationarity_tol = inner_stationarity_tolerance;
                 root.max_iterations = options->krylov_iterations;
-                rc = aim_newton_root_step(n, gradient, hessian_vector, project, user,
-                                          &root, step, &newton);
+                if (options->root_solver == AIM_GASSCF_JOINT_ROOT_LANCZOS) {
+                    if (!root_model) {
+                        rc = aim_newton_root_lanczos_create(n, gradient, hessian_vector, project, user,
+                                                            options->krylov_iterations, &root_model);
+                        if (rc != AIM_OK) goto done;
+                    }
+                    rc = aim_newton_root_lanczos_step(root_model, &root, step, &newton);
+                } else {
+                    rc = aim_newton_root_step(n, gradient, hessian_vector, project, user,
+                                              &root, step, &newton);
+                }
                 report_out->last_inner_status = newton.status;
                 report_out->last_inner_iterations = newton.iterations;
                 report_out->last_inner_candidate = newton.candidate_available;
@@ -345,9 +373,68 @@ int32_t aim_gasscf_joint_optimize(
                 callbacks->rollback(user);
                 goto done;
             }
-            const double actual = options->mode == AIM_GASSCF_JOINT_MINIMIZE
+            double actual = options->mode == AIM_GASSCF_JOINT_MINIMIZE
                 ? objective - trial_objective : gradient_norm - trial_norm;
-            const double ratio = actual / predicted;
+            double ratio = actual / predicted;
+            /* Second-order correction (the Maratos remedy). A step that the linear model predicts to lower the residual can raise it
+             * by the second-order terms of the field in the stiff coordinates, which a step that moves along the soft modes of a
+             * flat valley makes larger than the soft gain; the stiff terms are removed by a simplified Newton step with the model's
+             * own stiff Ritz pairs, and the corrected step is judged instead (aim_newton_root_lanczos_correct). A correction leaves
+             * the third-order terms, so a trial that is still rejected is corrected again, up to AIM_GASSCF_JOINT_CORRECTION_PASSES
+             * times; every pass costs one retraction and one evaluation and no product. Only a trial that would be rejected is
+             * corrected, so a step that is accepted without it is taken exactly as before. */
+            if (correction) {
+                memcpy(corrected_step, step, (size_t)n * sizeof(double));
+                int32_t first_pass = 1;
+                for (int32_t pass = 0; pass < AIM_GASSCF_JOINT_CORRECTION_PASSES &&
+                     !(isfinite(ratio) && actual > 0.0 && ratio > options->acceptance_ratio); ++pass) {
+                    double correction_norm = 0.0;
+                    rc = aim_newton_root_lanczos_correct(root_model, trial_gradient, radius, correction);
+                    if (rc == AIM_OK) rc = aim_gasscf_joint_norm(n, correction, &correction_norm);
+                    if (rc != AIM_OK) {
+                        callbacks->rollback(user);
+                        goto done;
+                    }
+                    if (!(correction_norm > 0.0)) break;
+                    callbacks->rollback(user);
+                    for (int32_t i = 0; i < n; ++i) corrected_step[i] += correction[i];
+                    rc = aim_gasscf_joint_project(n, project, user, corrected_step);
+                    if (rc == AIM_OK) rc = callbacks->retract(user, n, corrected_step);
+                    if (first_pass) ++report_out->corrected_trials;
+                    first_pass = 0;
+                    if (rc != AIM_OK) {
+                        callbacks->rollback(user);
+                        if (rc == AIM_ERR_CONVERGE || rc == AIM_ERR_PRECISION) {
+                            radius *= 0.25;
+                            ++report_out->rejected_trials;
+                            rc = AIM_OK;
+                            if (radius < options->minimum_radius) { rc = AIM_ERR_CONVERGE; goto done; }
+                            goto next_attempt;
+                        }
+                        goto done;
+                    }
+                    rc = callbacks->evaluate(user, &trial_objective, trial_gradient);
+                    if (rc != AIM_OK || !isfinite(trial_objective) ||
+                        !aim_gasscf_joint_finite_vector(n, trial_gradient)) {
+                        callbacks->rollback(user);
+                        if (rc != AIM_OK && rc != AIM_ERR_CONVERGE && rc != AIM_ERR_PRECISION) goto done;
+                        radius *= 0.25;
+                        ++report_out->rejected_trials;
+                        rc = AIM_OK;
+                        if (radius < options->minimum_radius) { rc = AIM_ERR_CONVERGE; goto done; }
+                        goto next_attempt;
+                    }
+                    rc = aim_gasscf_joint_project(n, project, user, trial_gradient);
+                    if (rc == AIM_OK) rc = aim_gasscf_joint_norm(n, trial_gradient, &trial_norm);
+                    if (rc != AIM_OK) {
+                        callbacks->rollback(user);
+                        goto done;
+                    }
+                    actual = gradient_norm - trial_norm;
+                    ratio = actual / predicted;
+                    if (isfinite(ratio) && actual > 0.0 && ratio > options->acceptance_ratio) ++report_out->corrected_accepted;
+                }
+            }
             report_out->last_actual_reduction = actual;
             report_out->last_acceptance_ratio = ratio;
             const int resolved_accept = isfinite(ratio) && actual > 0.0 && ratio > options->acceptance_ratio;
@@ -400,6 +487,7 @@ int32_t aim_gasscf_joint_optimize(
             radius *= 0.25;
             ++report_out->rejected_trials;
             if (radius < options->minimum_radius) { rc = AIM_ERR_CONVERGE; goto done; }
+        next_attempt:;
         }
         if (retry_outer_with_forcing) continue;
         if (!accepted) { rc = AIM_ERR_CONVERGE; goto done; }
@@ -407,6 +495,7 @@ int32_t aim_gasscf_joint_optimize(
     rc = report_out->converged ? AIM_OK : AIM_ERR_CONVERGE;
 
 done:
+    aim_newton_root_lanczos_destroy(root_model);
     report_out->status = rc;
     report_out->final_objective = objective;
     report_out->projected_gradient_norm = gradient_norm;

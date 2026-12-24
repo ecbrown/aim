@@ -816,6 +816,57 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      compared, or when the solve is traced (`AIM_TEST_GASSCF_JOINT_TRACE=1`), the library prints a line for the first product
      compared and for every twenty-fifth, and one for every accepted Newton step with its objective, projected gradient, trust
      radius and the seconds into the solve (`aim_gasscf_joint_callbacks.progress`, optional).
+     The linear equation of a stationary-root Newton step ($g+Hs=0$, $H$ symmetric and indefinite, in the caller's tangent) is
+     solved by the Lanczos process, not by CGLS, in the joint solve of a state-averaged or excited root (`AIM_GASSCF_JOINT_ROOT_LANCZOS`;
+     the plain `aim_newton_root_step`, whose cases `c_newton_root` pins, remains, and a minimization is untouched). CGLS spends two
+     products per step on the Krylov space of $H^2$ and $Hg$, and is cut where its path leaves the trust ball, so that it returns
+     another step for every radius, at its own cost, and keeps 74 to 85 percent of the reduction that the linear model allows at the
+     radius (measured on the Hessian of the E multiplet of CH3, 246 tangent coordinates, at its first and third Newton steps: the
+     best step of the ball at radius 0.2 leaves a residual of 0.588 from 1.121, CGLS 0.678 in 24 products; at the third step the
+     best at radius 0.8 leaves 0.154 from 0.250, CGLS 0.179 in 184, and the step that it returns there is rejected, the actual
+     residual 0.298). Its budget (128 products) is exhausted before the boundary in the later steps, which are then a small fraction
+     of the model's reduction, the radius collapses by the fourth power of the rejections, and the solve stalls at a gradient of
+     $6\times10^{-3}$. A Jacobi preconditioner (the Hessian diagonal, or the column norms, on the right of the least-squares
+     problem, with a floor of $10^{-2}$) was tried and is not used: with the Euclidean trust ball, which is the geometry of the
+     problem (the coordinates are rotation angles and CI amplitudes, and the field is nonlinear over about 0.1 to 0.3 of them),
+     the preconditioned path leaves the ball at its first step, with 1.115 from 1.121 against 0.678, and where it reaches the
+     boundary (the later steps, 3 times fewer products) it keeps the quality of the plain path, not of the best step. The
+     Lanczos step writes $HV_k=V_{k+1}T_k$ with orthonormal $V$ (every vector projected, reorthogonalized twice) and a
+     tridiagonal $T_k$, one product per step, so that the residual of $s=V_ky$ is $\|be_1+T_ky\|$ with $b=\|g\|$ and
+     $\|s\|=\|y\|$, and the trust-region problem is a small dense one, solved exactly in the eigenbasis of $T_k^{\mathsf T}T_k$ with
+     the multiplier of the ball found by a monotone scalar search: the step that it returns is the minimizer of the model over the
+     whole space at that radius, and the basis is kept, so that the next radius at the same point (a rejected trial) costs no product.
+     The space stops growing when the step is optimal in the full space, not when the model is flat (a root problem with soft modes is flat
+     for many steps and then falls) and not by the size of $Hg$ (the stiffest modes set it, orders of magnitude above the soft modes
+     that the solve is waiting for; the first rule, $\mathrm{kkt}\le10^{-3}\|Hg\|$, stopped a test model at 28 of 40 vectors with
+     a residual three times the best). The residual of $H(g+Hs)+\mu s$, which vanishes on the space, is spanned by the next two
+     Lanczos vectors, so that it is known one step late with no further product, and equals the full-space residual (offline, on the
+     dumped Hessian of the E multiplet, to every digit printed); the model $\tfrac12\|g+Hs\|^2$ is convex, so the residual of the step
+     exceeds that of the best step of the ball by at most $4\,\mathrm{radius}\,\mathrm{kkt}/\|\rho\|$, and the step is accepted when
+     that bound is below 5 percent of its own predicted reduction plus $10^{-4}\|g\|$ at two successive sizes of the space (a dip is not
+     a convergence), when the space is invariant (the rest of the problem is outside the range of $H$ and the residual is final:
+     a gradient in the null space is a least-squares stationary, rank-deficient refusal), when an interior step meets the
+     tolerance, or at the cap, which is the reduced dimension (the space cannot be larger) up to 1024 and is a budget exhaustion
+     with a valid candidate unless the same test passes there. Measured on the same Hessian, the steps reach at least 99.9 percent of
+     the best predicted reduction at radii 0.05 to 0.8 in 14 to 39 products at the first and the third step (CGLS: 24 to 184
+     products, 74 to 85 percent), and agree with the dense Levenberg-Marquardt solution (an eigendecomposition of the whole
+     reduced Hessian, 322 products) to the printed digits. The normal matrix squares the condition number of the small problem, which limits the residual
+     that the unconstrained solve attains to about $10^{-7}$ of the gradient at a condition number of $1.5\times10^{5}$
+     (`c_newton_root`), far below the tolerances of the Newton iteration that uses it. The inner tolerance of the linear
+     residual follows the gradient (Eisenstat and Walker, $\max(\epsilon_g,\min(\tfrac12,\sqrt{g})\,g)$), so that the products
+     are spent where the iteration needs them; it is not applied while a secondary stationarity residual is pending.
+     A trial that the linear model predicts to lower the residual can raise it by the second-order terms of the field in the stiff
+     coordinates (the Maratos effect): in the flat valley of the E multiplet, where the gradient lies in modes of curvature
+     $10^{-4}$ and the step along them is limited to 0.05 by the field, not by the model, the residual after a step of norm $s$ is
+     $1.7\times10^{-3}+0.03\,s^2$ against a predicted $1.726\times10^{-3}-3\times10^{-4}s$, and the ratio is $0.98$ at $s=0.025$, $-1.07$
+     at 0.1, $-13$ at 0.2 and $-48$ at 0.4 (the same at the exact trust-region step, so that no solver of the linear equation can
+     help). The stiff terms are removed by a simplified Newton step, with the old $H$, in the stiff Ritz modes that the kept space
+     holds (the largest converge first), and a rejected trial is judged again at the corrected step: only a modes whose correction
+     is at most a tenth of the radius is corrected, the correction is capped at half the radius, no product is taken, and a trial
+     that is accepted without it is taken exactly as before (`aim_newton_root_lanczos_correct`, `corrected_trials` and
+     `corrected_accepted` of the report). On the same point it turns the ratios $-0.40$ at 0.1 and $-11$ at 0.2 into $0.92$ and $0.81$ (residuals
+     $1.789\times10^{-3}$ and $1.776\times10^{-3}$ from $1.816\times10^{-3}$), and fails at 0.4 ($-2.8$), so the usable radius of that
+     valley is about four times larger. [E-MULTIPLET RESULT]
      A pure-state export has its own selected identity and RDMs. The aggregate
      carries the normalized weighted sums of the one- and two-particle RDMs under a separate ensemble identity.
      A restriction on GAS occupations defines a model within the chosen finite basis. The automatic space uses
