@@ -902,7 +902,32 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      sufficient), and the cubic B-spline of either route (the isolated box `/fields/uniform_grid`, route `uniform_grid_scalar`,
      shares it and does return `AIM_OK`) takes the grid samples as its B-spline coefficients, so it filters the density at grid
      scale (at a node it returns the $(1,4,1)/6$ average of three samples per axis, a mode $\cos kh$ is attenuated by
-     $(2+\cos kh)/3$) and a nuclear cusp is not representable on a uniform grid (B19). Densities, gradients and Laplacians near
+     $(2+\cos kh)/3$) and a nuclear cusp is not representable on a uniform grid (B19).
+     The critical-point search of the periodic route (its Newton iteration, and the refinement that certifies each point) sums the
+     derivatives of the spline over the differences of the 64 samples of a stencil from the sample at its centre, not over the
+     samples: the weights of a derivative sum to zero along the axes it is taken on, so the sum is the same, and its rounding error
+     follows the variation of the density and not the density. The search stops at $|g| \le 10^{-10} s_{\max}$, with $s_{\max}$ the
+     largest Hessian eigenvalue in magnitude, and the gradient summed over the samples carried more noise than that at the flat
+     points of a crystal whose density is nearly constant there: at the corner (9,0,0) of the tetragonal cell of `c_grid_sym` (the
+     density 0.02, its variation 1e-13, the gradient zero by three mirror planes) its norm was 2.0e-19 (1.4e-19 a component) against
+     4.9e-22, and is 8.7e-29 summed over the variation (a long double sum of the samples gives 0). Before this, (3,0,0) was found
+     only by steps of the iteration that happened to land under the criterion, (9,0,0) by one seed of 12416 in one run (C1 on macOS,
+     at its 99th iteration of 100, the gradient exactly zero), and the two minima near it (at about 8.11 and 9.89 along the cell
+     edge) by none, so that both runs found 13 of the 16 critical points on Linux ($n-b+r-c=1$), and 13 with the group against 14 in
+     C1 on macOS. Both runs find all 16 on both platforms now, at the same positions to the digits printed, with $n-b+r-c=0$ as the
+     torus requires, and `c_grid_sym` asserts that of every periodic run (necessary, not sufficient: B18 stands). Each of the four
+     flat points is reached by many seeds and not by one that happens to land: 397, 170, 708 and 676 of the 2879 seeds that the
+     search with the group runs end at (3,0,0), (9,0,0) and the two minima, 1625, 668, 3032 and 3033 of the 12416 seeds of the C1
+     search, the same counts on Linux and on macOS. The criterion and the value of the density are as they were, and so is every
+     other evaluation of the spline (the flow of basin ownership, the quadrature, `aim_h5_eval_periodic_density`), bit for bit: from
+     a point on a separatrix the flow leaves it by the rounding noise of the sum over the samples. The two nuclei of the cosine case
+     of `c_solid_h5`, (6,6,5.3) and (6,6,6.7), lie on one (the line x = y = 6 through the cell centre, the stable manifold of the
+     saddles at its ends), where the x component of the gradient is 2.1e-16 and 2.3e-16 summed over the samples and 3.6e-18 and
+     9.3e-18 summed over the variation (25 to 57 times smaller). With the sum over the variation, the flow from (6,6,5.3) ends at
+     its step limit (owner status 2) 1.7e-6 bohr from the bond point (0,6,0), and that nucleus is not mapped
+     (`n_unresolved_nuclei=1`, `nuclear_center_mapping_ok=0`, `quadrature_converged=0`), while the flow from (6,6,6.7) reaches the
+     attractor. That a point on a separatrix is resolved by rounding noise is a property of the gradient flow, recorded here and not
+     changed. Densities, gradients and Laplacians near
      the nuclei are unreliable and no population, charge or energy of these routes is qualified; nothing is rescaled. A run
      writes `/aim/route` (`route`, `status = "experimental"`, `release = "0.0.2"`, `blockers`, `b18`, `b19`, `unmet`, `summary`,
      `nuclear_*`, `grid_minus_count`) on every exit that leaves results (a run without an attractor included), a pointer

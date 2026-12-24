@@ -417,8 +417,11 @@ AIM_INTERNAL void aim_h5_solid_bspline_weights(
     aim_solid_bspline_weights(t, scale, w0, w1, w2);
 }
 
-static int32_t aim_periodic_field_eval_point(
-    const aim_periodic_field *pf, const double xyz[3], int32_t deriv_order,
+/* The cubic B-spline of the periodic samples and its derivatives at xyz. The derivatives are summed over the samples themselves, or, with
+ * `variation` set, over their differences from the sample at the centre of the 4 x 4 x 4 stencil (the critical-point search sets it;
+ * see the comment at the sum). The value is summed over the samples in both. */
+static int32_t aim_periodic_field_eval(
+    const aim_periodic_field *pf, const double xyz[3], int32_t deriv_order, int variation,
     double *rho_out, double grad_out[3], double hess_out[9])
 {
     double frac[3];
@@ -442,6 +445,18 @@ static int32_t aim_periodic_field_eval_point(
     }
     const int32_t n12 = pf->mesh[1] * pf->mesh[2];
     const int32_t n2 = pf->mesh[2];
+    /* The weights of a derivative sum to zero along the axes it is taken on, so each derivative is the same sum over the differences of
+     * the samples from any one value, here the sample at the centre of the stencil (a difference of two samples is correctly rounded, and
+     * exact within a factor of two). The terms are then the variation of the density and not the density, and the rounding error of a
+     * derivative follows that variation. Summed over the samples, the gradient at the corner (9,0,0) of the tetragonal cell of c_grid_sym
+     * (the density 0.02, its variation 1e-13, the gradient zero by three mirror planes) had a norm of 2.0e-19, above the 4.9e-22 at which
+     * the critical-point search accepts a point there (1e-10 of the largest Hessian eigenvalue), and has 9e-29 summed over the differences
+     * (CONVENTIONS.md, density grids). Only the search sums over the differences: the flow of basin ownership leaves a separatrix by the
+     * rounding noise of the sum over the samples (one of the two nuclei of the cosine case of c_solid_h5, which lie on one, is unmapped
+     * when that noise is 25 to 57 times smaller), so that sum is as it was, bit for bit (a difference from 0.0 is the sample). */
+    const double c_ref = variation
+        ? pf->rho[((size_t)idx[0][1] * (size_t)pf->mesh[1] + (size_t)idx[1][1]) * (size_t)n2 + (size_t)idx[2][1]]
+        : 0.0;
     double val = 0.0, g_u[3] = {0.0, 0.0, 0.0};
     double h_u[3][3] = {{0.0}};
     for (int k0 = 0; k0 < 4; ++k0) {
@@ -449,20 +464,21 @@ static int32_t aim_periodic_field_eval_point(
         for (int k1 = 0; k1 < 4; ++k1) {
             const double *row1 = slice0 + (size_t)idx[1][k1] * (size_t)n2;
             for (int k2 = 0; k2 < 4; ++k2) {
-                double c = row1[idx[2][k2]];
+                const double c = row1[idx[2][k2]];
+                const double dc = c - c_ref;
                 val += c * b0[0][k0] * b0[1][k1] * b0[2][k2];
                 if (deriv_order >= 1) {
-                    g_u[0] += c * b1[0][k0] * b0[1][k1] * b0[2][k2];
-                    g_u[1] += c * b0[0][k0] * b1[1][k1] * b0[2][k2];
-                    g_u[2] += c * b0[0][k0] * b0[1][k1] * b1[2][k2];
+                    g_u[0] += dc * b1[0][k0] * b0[1][k1] * b0[2][k2];
+                    g_u[1] += dc * b0[0][k0] * b1[1][k1] * b0[2][k2];
+                    g_u[2] += dc * b0[0][k0] * b0[1][k1] * b1[2][k2];
                 }
                 if (deriv_order >= 2) {
-                    h_u[0][0] += c * b2[0][k0] * b0[1][k1] * b0[2][k2];
-                    h_u[1][1] += c * b0[0][k0] * b2[1][k1] * b0[2][k2];
-                    h_u[2][2] += c * b0[0][k0] * b0[1][k1] * b2[2][k2];
-                    h_u[0][1] += c * b1[0][k0] * b1[1][k1] * b0[2][k2];
-                    h_u[0][2] += c * b1[0][k0] * b0[1][k1] * b1[2][k2];
-                    h_u[1][2] += c * b0[0][k0] * b1[1][k1] * b1[2][k2];
+                    h_u[0][0] += dc * b2[0][k0] * b0[1][k1] * b0[2][k2];
+                    h_u[1][1] += dc * b0[0][k0] * b2[1][k1] * b0[2][k2];
+                    h_u[2][2] += dc * b0[0][k0] * b0[1][k1] * b2[2][k2];
+                    h_u[0][1] += dc * b1[0][k0] * b1[1][k1] * b0[2][k2];
+                    h_u[0][2] += dc * b1[0][k0] * b0[1][k1] * b1[2][k2];
+                    h_u[1][2] += dc * b0[0][k0] * b1[1][k1] * b1[2][k2];
                 }
             }
         }
@@ -495,12 +511,28 @@ static int32_t aim_periodic_field_eval_point(
     return AIM_OK;
 }
 
+static int32_t aim_periodic_field_eval_point(
+    const aim_periodic_field *pf, const double xyz[3], int32_t deriv_order,
+    double *rho_out, double grad_out[3], double hess_out[9])
+{
+    return aim_periodic_field_eval(pf, xyz, deriv_order, 0, rho_out, grad_out, hess_out);
+}
+
+/* The evaluation of the critical-point search: the derivatives summed over the variation of the samples. */
+static int32_t aim_periodic_field_eval_search(
+    const aim_periodic_field *pf, const double xyz[3], int32_t deriv_order,
+    double *rho_out, double grad_out[3], double hess_out[9])
+{
+    return aim_periodic_field_eval(pf, xyz, deriv_order, 1, rho_out, grad_out, hess_out);
+}
+
+/* The jet that the search refines and certifies a critical point with (aim_cps_refine_certify_source). */
 static int32_t aim_solid_density_jet(
     void *user, const double xyz[3], int32_t order, double *scratch,
     double *rho, double grad[3], double hess[9])
 {
     (void)scratch;
-    return aim_periodic_field_eval_point(user, xyz, order, rho, grad, hess);
+    return aim_periodic_field_eval_search(user, xyz, order, rho, grad, hess);
 }
 
 /* -------------------------------------------------------------------------
@@ -2677,7 +2709,7 @@ static int aim_solid_newton_cp(
     aim_solid_wrap_cart(pf, seed, x);
     for (int it = 0; it < 100; ++it) {
         double rho = 0.0, g[3], h[9], evals[3], evecs[9];
-        if (aim_periodic_field_eval_point(pf, x, 2, &rho, g, h) != AIM_OK) return 0;
+        if (aim_periodic_field_eval_search(pf, x, 2, &rho, g, h) != AIM_OK) return 0;
         if (aim_dsyev(3, h, evals, evecs) != AIM_OK) return 0;
         double s_max = fmax(fabs(evals[0]), fmax(fabs(evals[1]), fabs(evals[2])));
         double gn = hypot(hypot(g[0], g[1]), g[2]);
@@ -2693,6 +2725,9 @@ static int aim_solid_newton_cp(
             cp_out->type = AIM_CP_DEGENERATE;
             return 2;
         }
+        /* The criterion is relative to the curvature, and a gradient meets it where the rounding error of its evaluation is under it: the
+         * sums of aim_periodic_field_eval_search run over the variation of the samples, so that error is about 1e-16 of the variation and
+         * the criterion is attainable wherever the Hessian is resolved against it (CONVENTIONS.md, density grids). */
         if (gn <= 1e-10 * s_max) {
             int npos = 0, nneg = 0;
             for (int k = 0; k < 3; ++k) {

@@ -352,11 +352,32 @@ static double pdist(const double *lat, const double a[3], const double b[3], int
     return sqrt(d2);
 }
 
+/* n - b + r - c of the critical points of a run: 0 for a complete set of a Morse function on the 3-torus, which the cell of a crystal is.
+ * The periodic search is never declared exhaustive (B18) and this is necessary, not sufficient; but a search that misses a critical point
+ * of these crystals fails it, as the two runs of the tetragonal crystal did that agreed on 13 of its 16 (n - b + r - c = 1) while the
+ * gradient of the spline at the two corners of its cell carried more rounding noise than the search's criterion allows
+ * (CONVENTIONS.md, density grids). */
+static int euler_characteristic(const run_out *r)
+{
+    int chi = 0;
+    for (int32_t i = 0; i < r->n_cps; ++i) {
+        const int32_t t = r->cps[i].type;
+        if (t == AIM_CP_ATTRACTOR || t == AIM_CP_RING) ++chi;
+        else if (t == AIM_CP_BOND || t == AIM_CP_CAGE) --chi;
+    }
+    return chi;
+}
+
 static int same_runs(const char *tag, const run_out *a, const run_out *b, const double *lat, int periodic, double tol_n)
 {
     CHECK(a->rc == b->rc, "%s: return codes differ (%d, %d)", tag, (int)a->rc, (int)b->rc);
     CHECK(a->n_cps == b->n_cps && a->n_basins == b->n_basins, "%s: %d critical points and %d basins against %d and %d", tag,
           (int)a->n_cps, (int)a->n_basins, (int)b->n_cps, (int)b->n_basins);
+    if (periodic) {
+        const int chi_a = euler_characteristic(a), chi_b = euler_characteristic(b);
+        CHECK(chi_a == 0 && chi_b == 0, "%s: n - b + r - c is %d with the group and %d in C1, and 0 for a complete set on the torus: "
+              "the search missed a critical point", tag, chi_a, chi_b);
+    }
     for (int32_t i = 0; i < a->n_cps; ++i) {
         int found = 0;
         for (int32_t j = 0; j < b->n_cps && !found; ++j) {
