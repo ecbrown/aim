@@ -175,6 +175,9 @@ HTML
 if [ -f "$rolling/test-inventory/index.html" ]; then
     printf ' · <a href="test-inventory/index.html">Configured QC test inventory</a>'
 fi
+if [ -f "$rolling/theory-census/index.html" ]; then
+    printf ' · <a href="theory-census/index.html">Theory census</a>'
+fi
 printf '</p>\n'
 cat > "$lock/render-index.jq" <<'JQ'
 def program_label($host):

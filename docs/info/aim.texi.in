@@ -57,8 +57,8 @@ Analyze supported WFX, AIM-H5, or XYZ input.
 Run the internal SCF driver and write WFX data.
 @item @AIM_CLI_NAME@ verify @var{file} [--audit]
 Check a WFX, AIM-H5, or JSON result.
-@item @AIM_CLI_NAME@ inspect @var{file}
-Print input or result metadata.
+@item @AIM_CLI_NAME@ inspect [--stamp] @var{file}
+Print input or result metadata and the theory stamp of the state; with @option{--stamp}, print the stamp alone, read from the records without loading the wavefunction.
 @item @AIM_CLI_NAME@ refine @var{file}
 Refine stored basin data with the selected controls.
 @end table

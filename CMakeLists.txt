@@ -926,6 +926,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_h5_project.c"
   "src/aim_h5_diagnostics.c"
   "src/aim_h5_symmetry.c"
+  "src/aim_theory_cell.c"
   "src/aim_solid_h5.c"
   "src/aim_grid_sym.c"
   "src/aim_uniform_grid.c"
@@ -1612,6 +1613,9 @@ aim_add_c_test_pair(c_keith_bader_oviedo_corpus keith_bader_oviedo_corpus)
 aim_add_c_test_pair(c_spin_coupling_abx spin_coupling_abx)
 aim_add_c_test_pair(c_params params LOCK params_scratch)
 aim_add_c_test_pair(c_h5_workflows h5_workflows LOCK h5_workflows_scratch)
+# The records of a ChronusQ WFX that the import to AIM-H5 has to keep: <Nuclear Velocities AU> (the host's spelling of
+# <Nuclear Velocities>) and <AIM Active 2-RDM Provenance> (CONVENTIONS.md 4.4).
+aim_add_c_test_pair(c_wfx_import_records wfx_import_records LOCK wfx_import_records_scratch)
 aim_add_c_test_pair(c_4c_native_operator 4c_native_operator LOCK 4c_native_operator_scratch)
 # The local 4c pair-field contraction is an internal kernel; link a modular static test so no
 # public symbol or hosted test-only route is introduced.
@@ -1756,6 +1760,20 @@ add_dependencies(test_native_terms_audit_c aim_cli)
 aim_add_c_test_pair(c_x2c_operator_audit x2c_operator_audit LOCK x2c_operator_audit_scratch)
 target_compile_definitions(test_x2c_operator_audit_c PRIVATE AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
 add_dependencies(test_x2c_operator_audit_c aim_cli)
+# The theory stamp (CONVENTIONS.md 4.13): the records of every kind of state, the pure classification, /aim/theory_cell, and
+# the lines of aim inspect and aim verify --audit (the command-line part is built for the modular twin only).
+aim_add_c_test_pair(c_theory_cell theory_cell LOCK theory_cell_scratch)
+target_compile_definitions(test_theory_cell_c PRIVATE AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+add_dependencies(test_theory_cell_c aim_cli)
+# The theory census (CONVENTIONS.md 4.14): tools/build_theory_census.sh stamps fixtures with the CLI, one at a time, and writes
+# the census document, the AsciiDoc tables and the page of the rolling Zoo; tools/publish_aim_zoo_theory_census.sh adds a
+# revision of it to a scratch Zoo. The test needs jq and an HDF5 build of aim, and reports a skip without them.
+if(UNIX)
+  add_test(NAME c_theory_census
+           COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_theory_census.sh" "$<TARGET_FILE:aim_cli>"
+                   "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/test_theory_census_scratch")
+  set_tests_properties(c_theory_census PROPERTIES RESOURCE_LOCK theory_census_scratch)
+endif()
 aim_add_c_test_pair(c_gaussian_df gaussian_df LOCK gaussian_df_scratch)
 aim_add_c_test_pair(c_auto_scf auto_scf)
 # the lowest RHF state of the compact basis where the cylindrical state is a saddle (HF, CO, HCO+), public API, both library forms
@@ -3431,7 +3449,7 @@ list(APPEND _aim_worker_tests c_hehp_tail_diagnostic c_h2p_lchem c_loader_4c_li2
      c_basin_flow_cancellation c_basin_population_tolerance c_params_subsystems c_verify_scratch
      c_sym_cli c_sym_orbital c_sym_pairs c_sym_spinor)
 set(_aim_cli_two_processor_tests c_basins_k3_cli c_basins_refusal_cli c_bie_partition_cli c_ks_partition_cli c_cc_density_kinds_cli c_cc_pair_density_cli c_cc_pair_density_water_cli c_cli_contract c_cli_defaults
-    c_native_terms_audit c_one_electron_pair c_x2c_operator_audit)
+    c_native_terms_audit c_one_electron_pair c_x2c_operator_audit c_theory_cell c_theory_census)
 set_tests_properties(c_observables_aromaticity c_observables_aromaticity_hosted PROPERTIES TIMEOUT 43200)
 set_tests_properties(c_keith_bader_oviedo_corpus c_keith_bader_oviedo_corpus_hosted PROPERTIES TIMEOUT 21600)
 

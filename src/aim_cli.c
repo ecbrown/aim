@@ -427,7 +427,7 @@ static void print_usage(FILE *fp)
             "     [--bie off|on|auto] [--bie-partition auto|punctured_maxwell_ray|punctured_maxwell_field|topological_component_sum] [--ints 0|1|2] [--cpus N|--threads N|-j N] [-q|--quiet] [--json <summary.json>]\n"
             "  %s scf <mol.xyz> --basis <sto-3g|cc-pvdz|aug-cc-pvdz|6-31g**|epr-ii|epr-iii|dyall-v2z> --wfx <out.wfx> [--charge Q] [--mult M] [--state-target lowest|full-group] [--field Fx,Fy,Fz] [--cpus N]\n"
             "  %s compute <seed.wfx|mol.xyz> [--driver internal] [--cpus N] [--graph-only] [--aimh5|--h5|--wfx|--json <out>]\n"
-            "  %s inspect <path.aimh5|path.wfx|path.json|mol.xyz>\n"
+            "  %s inspect [--stamp] <path.aimh5|path.wfx|path.json|mol.xyz>\n"
             "  %s graph <path.aimh5|path.h5> [--df ...] [--df-* ...] [--cpus N]\n"
             "  %s refine <path.aimh5|path.h5> [--basins 1,2] [--finer|--coarser|--scale S] [--density-cutoff <au>] [--pop-tol <tol>] [--df exact|polish|only|cartoon|off] [--cartoon] [--df-* ...] [--symmetry auto|report|off] [--c1] [--bie off|on|auto] [--bie-partition auto|punctured_maxwell_ray|punctured_maxwell_field|topological_component_sum] [--cpus N]\n"
             "  %s grid <path.aimh5|path.h5> --field <rho|laplacian|negative_laplacian|grad_norm|elf|dori|esp|no_1> [--spacing h] [--name g] [--cube out.cube] [--df ...] [--cartoon] [--df-* ...]\n"
@@ -4391,6 +4391,33 @@ static int cli_explain_missing_results(const char *spec, const char *label)
     return 1;
 }
 
+/* The THEORY_CELL and THEORY_CHAIN lines of a state in an AIM-H5 container (CONVENTIONS.md 4.13): the cell and the chain that its
+ * records make, from the container as it is now, which for a run is what /aim/theory_cell holds when this binary made the run. */
+static int cli_print_theory_cell(const char *container_spec)
+{
+    aim_theory_cell cell;
+    char line[1536];
+    const int32_t rc = aim_h5_theory_cell(container_spec, &cell);
+    if (rc != AIM_OK) {
+        printf("  THEORY_CELL unreadable rc=%d\n", (int)rc);
+        return 1;
+    }
+    int bad = 0;
+    if (aim_theory_cell_format(&cell, line, sizeof(line)) != AIM_OK) {
+        printf("  THEORY_CELL unreadable reason=line_too_long\n");
+        bad = 1;
+    } else {
+        printf("  %s\n", line);
+    }
+    if (aim_theory_chain_format(&cell, line, sizeof(line)) != AIM_OK) {
+        printf("  THEORY_CHAIN unreadable reason=line_too_long\n");
+        bad = 1;
+    } else {
+        printf("  %s\n", line);
+    }
+    return bad;
+}
+
 static int cli_verify_one(
     const aim_ctx *vctx, const char *spec, const char *label, int audit, const cli_qc_energy *qc)
 {
@@ -4404,6 +4431,7 @@ static int cli_verify_one(
     print_mol_line(label, &sum);
     print_multinuclear(&sum);
     if (!audit) return 0;
+    cli_print_theory_cell(spec);
     /* a density-grid route writes research_grade = 0 because it is experimental (B18, B19), not because it is a DF fit: its audit
      * goes on and checks what it can check */
     if (sum.eval_mode == AIM_DF_MODE_ONLY || (sum.research_grade == 0 && !sum.has_route)) {
@@ -6300,10 +6328,56 @@ static int cmd_mc(int argc, char **argv)
     return rc_out;
 }
 
+/* The stamp of a state given as a path (CONVENTIONS.md 4.13): an AIM-H5 container as it is, a WFX or JSON file through the
+ * container that its import makes in the run's scratch directory. It reads records, not the wavefunction, so it is printed
+ * whether or not the state itself loads. */
+static int cli_print_theory_cell_of_path(const char *path)
+{
+    if (!aim_has_hdf5()) {
+        printf("  THEORY_CELL unreadable reason=no_hdf5\n");
+        return 1;
+    }
+    if (aim_is_h5_file(path)) return cli_print_theory_cell(path);
+    const int json = ends_with_ci(path, ".json");
+    if (!json && !ends_with_ci(path, ".wfx")) {
+        printf("  THEORY_CELL unreadable reason=format_without_records\n");
+        return 1;
+    }
+    char scratch[2048], tmp_h5[2200];
+    if (!aim_cli_scratch_create(scratch, sizeof(scratch))) {
+        printf("  THEORY_CELL unreadable reason=no_scratch_directory\n");
+        return 1;
+    }
+    const int n = snprintf(tmp_h5, sizeof(tmp_h5), "%s/stamp.aimh5", scratch);
+    if (n < 0 || (size_t)n >= sizeof(tmp_h5) || !cli_reserve_file(tmp_h5)) {
+        printf("  THEORY_CELL unreadable reason=no_scratch_file\n");
+        aim_cli_scratch_remove(scratch, NULL);
+        return 1;
+    }
+    int bad = 1;
+    const int32_t rc = json ? aim_json_import_to_h5(path, tmp_h5) : aim_wfx_to_h5(path, tmp_h5);
+    if (rc != AIM_OK) printf("  THEORY_CELL unreadable reason=import_failed rc=%d\n", (int)rc);
+    else bad = cli_print_theory_cell(tmp_h5);
+    aim_cli_scratch_remove(scratch, tmp_h5);
+    return bad;
+}
+
+static int cmd_inspect_state(int argc, char **argv);
+
+/* aim inspect <path> prints what the state is, then its stamp; aim inspect --stamp <path> prints the stamp alone, from the
+ * records, without loading the wavefunction (CONVENTIONS.md 4.13) */
 static int cmd_inspect(int argc, char **argv)
 {
+    if (argc == 4 && strcmp(argv[2], "--stamp") == 0) return cli_print_theory_cell_of_path(argv[3]);
+    const int rc = cmd_inspect_state(argc, argv);
+    if (argc == 3) (void)cli_print_theory_cell_of_path(argv[2]);
+    return rc;
+}
+
+static int cmd_inspect_state(int argc, char **argv)
+{
     if (argc != 3) {
-        fprintf(stderr, "ERROR: usage: %s inspect <path>\n", AIM_CLI_NAME);
+        fprintf(stderr, "ERROR: usage: %s inspect [--stamp] <path>\n", AIM_CLI_NAME);
         return 2;
     }
     const char *path = argv[2];
@@ -7477,7 +7551,10 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
             }
         }
     }
-    if (rc != AIM_OK) fprintf(stderr, "ERROR: FCI calculation or export failed (rc=%d)\n", (int)rc);
+    if (rc != AIM_OK) {
+        fprintf(stderr, "ERROR: FCI calculation or export failed (rc=%d)\n", (int)rc);
+        cli_print_error_detail(); /* the refusal of aim_run_fci, when it has words for it */
+    }
     aim_fci_result_free(&fres);
     aim_ctx_destroy(ctx);
     return (rc == AIM_OK) ? 0 : 1;

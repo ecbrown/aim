@@ -472,6 +472,137 @@ AIM_API int32_t aim_h5_read_one_electron_operator(const char *h5_path, aim_one_e
  * holds no species (an electronic-only state). */
 AIM_API int32_t aim_h5_read_species_count(const char *h5_path, int32_t *n_species_out);
 
+/* The theory stamp (CONVENTIONS.md 4.13): the cell of a state in the coordinate space of the theory and the chain of limits
+ * and approximations by which the state is reached from the full theory, the Dirac-Maxwell L_chem with the selector
+ * Gamma_MC^rel. Both are made from the records the host wrote into the state and from nothing else: presence is read, never a
+ * default of a converter, and never, for the terms, the Hamiltonian label. aim_theory_records is that evidence, read from a
+ * container by aim_h5_read_theory_records (the container of a WFX or a JSON file is made by aim_wfx_to_h5 or
+ * aim_json_import_to_h5 first). A field that a record would fill reads -1, 0 or "" when the record is absent, as its comment
+ * says. aim_theory_cell_classify turns the evidence into the stamp and is a pure function of it, so that a state of a corner
+ * that no fixture reaches can be classified from a hand-written record set.
+ *
+ * The stamp has the coordinates corner (rho, gamma_mc, j0, gamma_mc_rel: the field that the theory designates for the state,
+ * from its picture and species; the basins of Gamma_MC and Gamma_MC^rel are integrated by `aim mc`, which writes no run
+ * record, and `aim run --selector` refuses them by policy, so that a run partitions on rho or J0_space, which `partition`
+ * records), picture (nonrel, pauli_2c, x2c_2c, dirac_4c, other), terms, species,
+ * pair_density, time and method. Every coordinate or term that no record states is "unrecorded" or is listed in
+ * `unrecorded`. partition (the field that the run of the state used, "unrun" for a container with no run), bie (the run's
+ * basin-energy status), producer and evidence travel with it. The chain has one step per limit, in the fixed order nuclei,
+ * c, picture, ops, twoe, qed, pair, time, basis. AIM_ERR_UNSUPPORTED from a build without HDF5. */
+#define AIM_THEORY_SPECIES_MAX 8
+typedef struct aim_theory_records {
+    int32_t readable;                 /* 1: a container was read; 0: every other field is zero or empty */
+    int32_t has_four_component_flag;  /* /system/is_four_component exists (written by aim from the orbitals) */
+    int32_t is_four_component;
+    int32_t has_spinor_flag;          /* /system/is_spinor exists */
+    int32_t is_spinor;
+    char    producer[64];             /* the host named by <AIM Extended WFX Version>, else /metadata/producer unless it is the converter ("libaim"); "" when neither */
+    char    hamiltonian[48];          /* /system/relativistic_hamiltonian, "" when absent */
+    char    model[96];                /* /system/model, "" when absent or empty */
+    char    method[96];               /* the method of the selected state of the state catalog (AIM Method), "" when none */
+    int32_t n_electrons;              /* /system/n_electrons, -1 when absent */
+    double  c_au;                     /* /system/c_au, 0 when absent */
+    int32_t c_declared;               /* -1 not known (an AIM-H5 declares its c by its format), 0 the WFX text it holds declares none, 1 it does */
+    int32_t has_gaussian_basis;       /* /basis/electronic_scalar or /basis/electronic_large holds primitives */
+    int32_t n_primitives;             /* their number, 0 when none */
+    int32_t has_integral_classes;     /* /system/two_electron_integral_classes */
+    int32_t integral_classes[4];      /* LL, SL, SS, GT */
+    int32_t native4c_gaunt;           /* <AIM Native 4C Operator Metadata>: -1 absent, else GAUNT_INCLUDED 0 or 1 */
+    int32_t native4c_retardation;     /* -1 absent, else RETARDATION_INCLUDED 0 or 1 */
+    int32_t has_one_electron_operator;/* /system/one_electron_operator (4.11.15) */
+    int32_t x2c_bare_coulomb;         /* its TWO_ELECTRON_OPERATOR is NONRELATIVISTIC_COULOMB */
+    int32_t has_native_terms;         /* /system/native_energy_terms */
+    int32_t native_two_electron;      /* the manifest lists a two_electron term */
+    int32_t has_two_electron_approximation; /* /system/two_electron_approximation, whatever it holds */
+    char    approximation_method[32]; /* its first METHOD, "" when it states none */
+    int32_t has_xc_definition;        /* /system/xc_definition (4.11.14) */
+    char    xc_name[64];
+    char    nuclear_model[16];        /* /geometry/nuclear_charge_model, else the X2C record's NUCLEAR_MODEL: "", POINT or GAUSSIAN */
+    int32_t has_field_record;         /* /fields/has_ext_field_frame: an <External Electromagnetic Fields> record exists */
+    double  efield_norm;              /* |E| of that record, hartree atomic units */
+    double  bfield_norm;              /* |B| of that record */
+    int32_t london_giao;              /* /fields/london_giao */
+    int32_t pair_unavailable;         /* /system/pair_density_unavailable is 1: the host's records declare no pair density */
+    char    xc_functional[48];        /* /system/xc_functional, the <AIM Exchange-Correlation Functional> label; "" when absent */
+    int32_t has_core_potential;       /* 1: an ECP (an <EDF> core density, an ECP label); 2: a pseudopotential (/geometry/potential_family); 0: none recorded */
+    char    rank1_kind[48];           /* density kind of the rank-one coverage of the selected state, "" when none */
+    char    rank2_status[24];         /* status of its electron-electron rank-two coverage, "" when it has none */
+    char    rank2_kind[48];           /* the density kind of that coverage (HF_DETERMINANT, CI_UNRELAXED, SCF, ...), "" when it has none */
+    int32_t rank2_reconstruction;     /* -1 no record, else full_space_reconstruction_supported of its pair block */
+    int32_t active_orbitals;          /* the orbitals of the active space of the selected state, -1 when no record states it: the child of its active-to-parent map, else n_active of the four-component pair block */
+    int32_t full_orbitals;            /* the orbitals of the space that it lies in (the parent of the map, else n_spinors), -1 when no record states it */
+    int32_t active_electrons;         /* the electrons that are active, -1 when no record states it: the active particles of the record of the electrons */
+    int32_t species_mixed_pair;       /* a quantum species carries an electron-nucleus pair 2-RDM */
+    int32_t n_species;                /* quantum species besides the electrons (/multicomponent) */
+    char    species_symbol[AIM_THEORY_SPECIES_MAX][16];
+    double  species_mass_me[AIM_THEORY_SPECIES_MAX]; /* in units of the electron mass */
+    char    species_statistics[AIM_THEORY_SPECIES_MAX][12]; /* FERMION or BOSON as recorded, "" when none */
+    /* the record of the active space of each quantum species, /system/species_active_spaces (HOST_SYNC_SPEC.md): the orbitals of
+     * its whole space and of its active space, its particles and the particles that are active, in the units in which the
+     * host counts its orbitals. -1 when the container has no record of the species. The entry of the electrons is read into
+     * active_orbitals, full_orbitals and active_electrons. */
+    int32_t species_orbitals[AIM_THEORY_SPECIES_MAX];
+    int32_t species_active_orbitals[AIM_THEORY_SPECIES_MAX];
+    int32_t species_particles[AIM_THEORY_SPECIES_MAX];
+    int32_t species_active_particles[AIM_THEORY_SPECIES_MAX];
+    int32_t has_velocities;           /* /geometry/nuclear_velocities_au exists */
+    int32_t has_frames;               /* /trajectory/has_frames is 1 */
+    double  time_au;                  /* /trajectory/time_au, 0 when absent */
+    int32_t time_step_index;          /* /trajectory/time_step_index, 0 when absent */
+    int32_t has_run;                  /* /aim/status is not "pending": aim ran this container */
+    char    selector[32];             /* /aim/selector/effective_id of the run, "" when it has none */
+    char    run_status[24];           /* /aim/status: "completed", "refused", ... */
+    char    bie_status[32];           /* /aim/bie_status, "" when none */
+} aim_theory_records;
+
+typedef struct aim_theory_cell {
+    int32_t version;                  /* 1 */
+    char    corner[16];
+    char    picture[16];
+    char    terms[192];               /* the terms recorded present, comma separated, some with a :qualifier; "none" */
+    char    species[320];             /* symbol:mass_me:statistics, comma separated, electrons first */
+    char    pair_density[64];         /* the class, then an optional :qualifier */
+    char    time[24];
+    char    method[96];
+    char    unrecorded[256];          /* the coordinates and terms that no record states, comma separated; "none" */
+    int32_t n_unrecorded;
+    char    partition[24];            /* the field the run used: rho, j0, gamma_mc, gamma_mc_rel, refused, unrun, unrecorded */
+    char    bie[32];                  /* the run's basin-energy status, "unrun" without a run */
+    char    producer[64];
+    char    evidence[64];             /* the coordinates that rest on a label: picture:label, pair_density:label; "records" if none */
+    /* the reduction chain, one string per step in this order (CONVENTIONS.md 4.13.3) */
+    char    chain_nuclei[64];         /* clamped(m->inf), quantum(<symbols joined by +>), unrecorded */
+    char    chain_c[40];              /* physical, inf(nonrel), <value>(scaled), unrecorded */
+    char    chain_picture[40];        /* dirac_4c, x2c_2c(O(a2Z2)), pauli_2c, nonrel, other(<label>), unrecorded */
+    char    chain_ops[40];            /* the operators recorded present joined by +, a ? when one is unrecorded */
+    char    chain_twoe[32];           /* ri, cholesky, <method>, declared, unrecorded (exact is reserved: no record states it) */
+    char    chain_qed[32];            /* none, <terms>, unrecorded */
+    char    chain_pair[24];           /* none, model_ks, exact_det, exact_fci, active_2rdm, cumulant, cc_pair, cc_1rdm_only, unrecorded */
+    char    chain_time[16];           /* stationary, rt_slice, trajectory */
+    char    chain_basis[40];          /* finite(<name>) with the name unrecorded, or unrecorded */
+} aim_theory_cell;
+
+/* Read the evidence from the container spec ("file.aimh5" or "file.aimh5#mol"). AIM_ERR_IO or AIM_ERR_PARSE for a file
+ * that is not an AIM-H5 container; every record that is absent is read as absent. */
+AIM_API int32_t aim_h5_read_theory_records(const char *h5_spec, aim_theory_records *out);
+/* The stamp and the chain of the evidence. Total: it fails only for NULL arguments. */
+AIM_API int32_t aim_theory_cell_classify(const aim_theory_records *records, aim_theory_cell *out);
+/* The THEORY_CELL line of the stamp, without a trailing newline: "THEORY_CELL corner=... picture=... terms=...
+ * species=... pair_density=... time=... method=... unrecorded=... partition=... bie=... producer=...". AIM_ERR_RANGE when
+ * the line does not fit capacity bytes (it is cut and terminated). */
+AIM_API int32_t aim_theory_cell_format(const aim_theory_cell *cell, char *buf, size_t capacity);
+/* The THEORY_CHAIN line of the chain, in the same form: "THEORY_CHAIN nuclei=... c=... picture=... ops=... twoe=... qed=...
+ * pair=... time=... basis=...". */
+AIM_API int32_t aim_theory_chain_format(const aim_theory_cell *cell, char *buf, size_t capacity);
+/* aim_h5_read_theory_records followed by aim_theory_cell_classify: the stamp of the container now. */
+AIM_API int32_t aim_h5_theory_cell(const char *h5_spec, aim_theory_cell *out);
+/* Write the stamp of the container as /aim/theory_cell (one string scalar per coordinate, version, n_unrecorded, and the
+ * subgroup chain with one string per step). aim run does this at the end of every run; the group records the stamp of that
+ * run and is replaced by the next. */
+AIM_API int32_t aim_h5_write_theory_cell(const char *h5_path);
+/* Read the group that a run wrote. AIM_ERR_UNSUPPORTED when the container has none (a run before 1.1.1, or no run). */
+AIM_API int32_t aim_h5_read_theory_cell(const char *h5_spec, aim_theory_cell *out);
+
 /* Term-by-term comparison of AIM's analytic molecular terms with the host's manifest (CONVENTIONS.md 4.4). aim_terms
  * are AIM's one_electron, nuclear_repulsion, two_electron and small_small_model in hartree; NaN marks a term AIM does
  * not supply. one_electron_reason (nullable) names why the one-electron term is NaN when the declared Hamiltonian has

@@ -405,7 +405,7 @@ AIM_INTERNAL int aim_wfx_is_complete(const char *buf)
         "External Vector Potential", "London GIAO Flag",
         "Frequency Dependent Electromagnetic Fields", "Frequency Response 1-RDMs", "Frequency Response 2-RDMs",
         "Time-Dependent Wavefunction Frames", "Number of Frames", "Time", "Time Step Index", "Time Units",
-        "Nuclear Velocities",
+        "Nuclear Velocities", "Nuclear Velocities AU", "AIM Active 2-RDM Provenance", "AIM Species Active Spaces",
         "AIM Basis Shell Record Count", "AIM Basis Shell Records", "AIM Basis Shell Primitive Offsets",
         "AIM Basis Shell Primitive Exponents", "AIM Basis Shell Contraction Coefficients",
         "AIM RDM State Catalog", "AIM State Identity Record", "AIM RDM Block Link", "AIM WFX State Ordinal",
@@ -455,6 +455,7 @@ AIM_INTERNAL int aim_wfx_is_complete(const char *buf)
     static const char *const rep_names[] = {
         "Frame", "EM Mode", "FRDM1 Block", "FRDM2 Block", "KRDM Block", "K2RDM Block",
         "RDM Block", "2RDM Block", "AIM State Identity Record", "AIM RDM Block Link", "AIM RDM Basis Root",
+        "AIM Species Active Space Record",
         "AIM RDM Basis Map", "AIM RDM Tensor Block", "AIM RDM Coverage Record", "Real Part", "Imag Part"};
     char open[96], close[96];
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
@@ -1413,7 +1414,7 @@ AIM_INTERNAL int32_t aim_wfx_check_unique_blocks(const char *buf, const char *en
         "Number of EDF Primitives", "EDF Primitive Centers", "EDF Primitive Types", "EDF Primitive Exponents",
         "EDF Primitive Coefficients", "EDF Primitive Exponents Lx Ly Lz", "Nuclear Charge Distribution",
         "Nuclear Gaussian Exponents", "AIM WFX 1-RDM Provenance", "AIM Exchange-Correlation Functional Definition",
-        "AIM One-Electron Operator"};
+        "AIM One-Electron Operator", "AIM Active 2-RDM Provenance", "AIM Species Active Spaces"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
         if (aim_wfx_unique_block(buf, end, names[i], NULL, NULL) < 0) return AIM_ERR_PARSE;
     }

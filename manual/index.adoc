@@ -439,6 +439,10 @@ include::regional-energies.adoc[]
 
 include::alternative-selectors.adoc[]
 
+include::theory-stamp.adoc[]
+
+include::theory-census.adoc[]
+
 include::symbols.adoc[]
 
 include::numerical-methods.adoc[]

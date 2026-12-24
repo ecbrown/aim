@@ -438,6 +438,9 @@ AIM_INTERNAL int32_t aim_wfx_materialize_frame(
         } else {
             if (strcmp(tag_name, "External Field") == 0) aim_sb_erase_tag(&sb, "External Electromagnetic Fields");
             else if (strcmp(tag_name, "External Electromagnetic Fields") == 0) aim_sb_erase_tag(&sb, "External Field");
+            /* the two spellings of the velocities of the nuclei are one record (4.4, item 7a): the frame's replaces the shared one */
+            else if (strcmp(tag_name, "Nuclear Velocities") == 0) aim_sb_erase_tag(&sb, "Nuclear Velocities AU");
+            else if (strcmp(tag_name, "Nuclear Velocities AU") == 0) aim_sb_erase_tag(&sb, "Nuclear Velocities");
             if (!aim_sb_upsert_tag(&sb, tag_name, p, (size_t)(elem_end - p))) {
                 free(sb.data);
                 if (status_out) *status_out = AIM_ERR_NOMEM;
@@ -683,18 +686,47 @@ AIM_INTERNAL int32_t aim_wfx_parse_em_extensions(const char *buf, size_t len, ai
         if (!aim_block_reals(buf, "<Time>", "</Time>", 1, &t)) return AIM_ERR_PARSE;
         *tgt->time_au = t * time_scale;
     }
-    if (strstr(buf, "<Nuclear Velocities>")) {
-        if (tgt->n_atoms < 1) return AIM_ERR_PARSE;
-        size_t n_vel = 3u * (size_t)tgt->n_atoms;
-        if (n_vel > len) return AIM_ERR_PARSE;
-        double *vel = (double *)calloc(n_vel, sizeof(double));
-        if (!vel) return AIM_ERR_NOMEM;
-        if (!aim_block_reals(buf, "<Nuclear Velocities>", "</Nuclear Velocities>", n_vel, vel)) {
-            free(vel);
-            return AIM_ERR_PARSE;
+    /* The velocities of the nuclei, bohr per atomic unit of time, 3 N reals in atom order. The record of the format is
+     * <Nuclear Velocities>; ChronusQ writes the same array under the name <Nuclear Velocities AU>, which says its unit
+     * (CONVENTIONS.md 4.4). Either tag is read, the standard one first. A file that holds both holds one array twice, and
+     * the two must agree number for number: a file whose two records differ does not say what its nuclei do. */
+    {
+        static const struct { const char *open, *close; } vel_tags[2] = {
+            {"<Nuclear Velocities>", "</Nuclear Velocities>"},
+            {"<Nuclear Velocities AU>", "</Nuclear Velocities AU>"}};
+        double *vel = NULL;
+        size_t n_vel = 0u;
+        for (size_t t = 0u; t < 2u; ++t) {
+            if (!aim_find_xml_tag(buf, vel_tags[t].open)) continue;
+            if (tgt->n_atoms < 1) { free(vel); return AIM_ERR_PARSE; }
+            n_vel = 3u * (size_t)tgt->n_atoms;
+            if (n_vel > len) { free(vel); return AIM_ERR_PARSE; }
+            double *got = (double *)calloc(n_vel, sizeof(double));
+            if (!got) { free(vel); return AIM_ERR_NOMEM; }
+            if (!aim_block_reals(buf, vel_tags[t].open, vel_tags[t].close, n_vel, got)) {
+                free(got);
+                free(vel);
+                return AIM_ERR_PARSE;
+            }
+            if (!vel) {
+                vel = got;
+            } else {
+                int same = 1;
+                for (size_t k = 0u; k < n_vel; ++k) {
+                    if (vel[k] != got[k]) { same = 0; break; }
+                }
+                free(got);
+                if (!same) {
+                    free(vel);
+                    (void)aim_error_detail_set("<Nuclear Velocities> and <Nuclear Velocities AU> are both present and differ");
+                    return AIM_ERR_PARSE;
+                }
+            }
         }
-        free(*tgt->nuclear_vel);
-        *tgt->nuclear_vel = vel;
+        if (vel) {
+            free(*tgt->nuclear_vel);
+            *tgt->nuclear_vel = vel;
+        }
     }
 
     /* 3. Frequency-dependent EM pulse modes */

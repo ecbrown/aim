@@ -57,6 +57,20 @@ static int run_capture(const char *cmd, char *buf, size_t cap)
 #endif
 }
 
+/* Whether the AUDIT line of an output holds a token. The lines that follow it (THEORY_CELL and THEORY_CHAIN, CONVENTIONS.md
+ * 4.13) have tokens of their own, among them pair_density=, which is the stamp's and not the audit's. */
+static int audit_line_has(const char *out, const char *token)
+{
+    const char *a = strstr(out, "AUDIT ");
+    if (!a) return 0;
+    const char *e = strchr(a, '\n');
+    const size_t n = e ? (size_t)(e - a) : strlen(a), len = strlen(token);
+    for (size_t k = 0; k + len <= n; ++k) {
+        if (strncmp(a + k, token, len) == 0) return 1;
+    }
+    return 0;
+}
+
 static void audit_of(const char *bin, const char *h5, char *out, size_t cap, int *status)
 {
     char cmd[2048];
@@ -133,7 +147,7 @@ int main(void)
         CHECK(strstr(out, want) != NULL, "the BIE status of the run names the reason of the refusal");
         audit_of(bin, h5, out, sizeof(out), &rc);
         (void)snprintf(want, sizeof(want), "bie_reason=%s", refused[i].reason);
-        CHECK(rc == 0 && strstr(out, want) != NULL && strstr(out, "pair_density=model") == NULL &&
+        CHECK(rc == 0 && strstr(out, want) != NULL && !audit_line_has(out, "pair_density=model") &&
               strstr(out, " status=partial") != NULL && strstr(out, "bie_partition=") == NULL,
               "the audit names the reason, is partial and not failed, and substitutes no partition");
         (void)remove(h5);

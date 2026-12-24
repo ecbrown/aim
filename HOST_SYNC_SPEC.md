@@ -228,6 +228,100 @@ A coupled-cluster state has a one-particle density (1.1.0) and, from 1.1.1, a pa
 
 **What aim does with it.** The kinds (1.1.0) are accepted by the state selectors of the scalar and the two-component loaders, by the identity selectors and by the MCP tools; a rewritten WFX keeps them in `<AIM WFX 1-RDM Provenance>`. From 1.1.1 a state of either kind has the pair its host wrote for it, of the same kind and ordinal, and nothing else: no determinant exchange, no CI active 2-RDM, no pair of another kind is attached. With the pair, `aim run --bie auto` partitions the state (`bie_status=available`) and the audit closes the regional sum against the host's coupled-cluster energy (`energy_closure=`); the audit also prints `cc_pair=hermitian_part_of_raw` with the anti-Hermitian norms measured on the raw record (`cc_pair_antihermitian_max=`, `cc_pair_antihermitian_fro=`), the residual of the stored block against the Hermitian part of the raw one (`cc_pair_hermitian_residual=`), and `cc_pair_n_representability=not_required`: the unrelaxed Lambda density is not N-representable or positive in general, and aim does not ask it to be (the closure is of the coupled-cluster energy). Without a pair, `bie_status=unavailable` with `bie_reason=declared_by_host` (scalar) or `field_pair_density_unsupported` (two-component), and `energy_closure=unavailable`. A two-component file that declares its spin-free image (`<AIM Spin-Free Image>`, which a host writes only for a state of the kinetic plus nuclear-attraction operator) is analysed as the scalar state it declares, through the scalar route and its regional BIE, in the WFX and in the AIM-H5 container alike (the image is in the scalar groups and the declaration in `/system/spin_free_image_*`); a two-component state without the image has its pair read by the spinor loader, whose route partitions Dirac operators only (`field_operator_unresolved`, `x2c_operator_not_partitionable`). When the file carries a native energy manifest, the molecular route compares `nuclear_repulsion`, `one_electron` and, with the pair, `two_electron` (`native_terms_source=analytic_nonrelativistic_coulomb`); without it the route compares the terms that need only the 1-RDM, `nuclear_repulsion` and `one_electron` (`native_terms_source=analytic_density_terms`), and names `two_electron` unevaluated (`native_terms_unevaluated=two_electron`); the two-component route compares `nuclear_repulsion` alone (`native_terms_source=analytic_partial`) and names `one_electron` and `two_electron` unevaluated. A state whose host withholds the manifest has `native_terms=unresolved` with `native_terms_reason=host_energy_manifest_absent`: ChronusQ withholds it for the states of density-fitted and Cholesky runs (an exact-integral evaluation cannot reproduce their energy) and of core Hamiltonians that are not spin-free scalar operators (X2C among them).
 
+## Two records of a WFX that the import keeps (1.1.1)
+
+The import of a WFX to AIM-H5 (`aim_wfx_to_h5`, and every command that reads a WFX through a container) carries two records that a host writes beside its state, so that the container of the WFX and the host's own container of the same state say the same thing. Neither record changes a value or a refusal of the analysis of the density; both are read where a state is labelled or where its time is read (CONVENTIONS.md 4.4).
+
+| Record | Spelling aim reads | What a host must write | Where the container holds it |
+| --- | --- | --- | --- |
+| velocities of the nuclei | `<Nuclear Velocities>` (the format), or `<Nuclear Velocities AU>` (ChronusQ's spelling of it) | $3N_{\mathrm{atoms}}$ reals in bohr per atomic unit of time, in the atom order of the file; both tags in one file must be equal | `/geometry/nuclear_velocities_au` |
+| provenance of the active pair | `<AIM Active 2-RDM Provenance>` with `<basis_scope>`, `<full_space_reconstruction_supported>` (0 or 1) and `<reconstruction>` | once per file, after the active pair blocks, whenever the host exports an active pair; `1` only for a pair that the host verified to reconstruct the pair of the whole space | `/rdm/kramers_active_2rdm` and `/rdm/active_2rdm`: `state_id`, `basis_scope`, `basis_scope_by_block`, `full_space_reconstruction_supported`, `reconstruction` |
+
+A record that is absent says nothing: a file without velocities is a stationary geometry, and a file without the provenance leaves the reconstruction of the pair unrecorded, and the import writes neither a zero velocity nor a flag of 0. A record that cannot be read refuses the import with `AIM_ERR_PARSE` (the two velocity tags disagree, a block of the wrong length, a flag that is not 0 or 1, no scope). The `state_id` of a block is the state of the rank-two `RDM_BLOCK` link of the catalog whose WFX ordinal and density kind are the block's; a host that wants its blocks tied to their states writes the catalog (CONVENTIONS.md 4.9). A host observation of 1.1.1: ChronusQ writes `<Nuclear Velocities AU>` inside the block of the external-field frame, so that a Born-Oppenheimer trajectory point with no external field has the velocities in its AIM-H5 export (`/geometry/nuclear_velocities_au`) and none in its WFX; the WFX of such a point states a stationary geometry. The velocities belong to the state and not to the field frame, and a host writes them whenever it knows them.
+
+## The active space of each particle species (1.1.1)
+
+A CI over several kinds of particle, the electrons and the quantum nuclei of a NEO calculation, runs over the product of their spaces. Whether it is the full CI of those spaces cannot be read from the electronic space alone: each species has orbitals that its CI includes or leaves out, and particles that are in its active space or in an inactive orbital. A host that runs such a CI writes the record `<AIM Species Active Spaces>` (CONVENTIONS.md 4.4, item 5c), one `<AIM Species Active Space Record>` for the electrons (symbol `electron`) and one for each species of `<Non-BO Quantum Species>` (by its `<Species Symbol>`), each stating the orbitals of the whole space of the species, the orbitals of its active space, its particles and the particles that are active. For the NEO-FCI of HD+ in one electronic space of 20 spinors and nuclear spaces of 4 functions for each of H and D, whole and with every particle active:
+
+```
+<AIM Species Active Spaces>
+<AIM Species Active Space Record>
+<AIM Species Symbol>
+ electron
+</AIM Species Symbol>
+<AIM Species Orbitals>
+ 20
+</AIM Species Orbitals>
+<AIM Species Active Orbitals>
+ 20
+</AIM Species Active Orbitals>
+<AIM Species Particles>
+ 1
+</AIM Species Particles>
+<AIM Species Active Particles>
+ 1
+</AIM Species Active Particles>
+</AIM Species Active Space Record>
+<AIM Species Active Space Record>
+<AIM Species Symbol>
+ H
+</AIM Species Symbol>
+<AIM Species Orbitals>
+ 4
+</AIM Species Orbitals>
+<AIM Species Active Orbitals>
+ 4
+</AIM Species Active Orbitals>
+<AIM Species Particles>
+ 1
+</AIM Species Particles>
+<AIM Species Active Particles>
+ 1
+</AIM Species Active Particles>
+</AIM Species Active Space Record>
+<AIM Species Active Space Record>
+<AIM Species Symbol>
+ D
+</AIM Species Symbol>
+<AIM Species Orbitals>
+ 4
+</AIM Species Orbitals>
+<AIM Species Active Orbitals>
+ 4
+</AIM Species Active Orbitals>
+<AIM Species Particles>
+ 1
+</AIM Species Particles>
+<AIM Species Active Particles>
+ 1
+</AIM Species Active Particles>
+</AIM Species Active Space Record>
+</AIM Species Active Spaces>
+```
+
+The counts of a record are in the unit in which the host counts its orbitals (spatial orbitals for a spin-free CI, spinors or spin orbitals for a spinor CI), the same for the two orbital numbers of one record, and its particle count is the state's own (`<Number of Electrons>`, `<Species Particle Count>`). A host writes the record for every species of the state or for none: the stamp (CONVENTIONS.md 4.13.2) calls the state the full CI of the basis only when the record of every species, and the record of the electrons (or, for the electrons alone, the maps of the RDM basis and the size of the active pair block), state that the whole space is active with every particle, and the method label is a complete-active-space or full-CI label. One species without a record leaves the state at the pair of the space it covers (`exact_active_2rdm:species_mixed` with the electron-nucleus pair block, `unrecorded` without it). A record that contradicts the file (a symbol that is neither `electron` nor a species of the file, a particle count that is not the state's, a number out of range, a symbol twice) refuses the import with `AIM_ERR_PARSE`, and a container whose group `/system/species_active_spaces` contradicts the state is read by the stamp as having no record, while its conversion to a WFX (and so every load that goes through it) refuses it with `AIM_ERR_PARSE` when the group does not read as the record at all. aim does not guess a space from the number of primitives of a species or from its natural orbitals: those are the basis, and the record is what the CI ran over.
+
+## The theory stamp: what an export must state (1.1.1)
+
+`aim verify --audit` and `aim inspect` print, and `aim run` stores as `/aim/theory_cell`, the cell of the state in the coordinate space of the theory and the chain of limits and approximations that reach it (CONVENTIONS.md 4.13). The stamp is read from the records of the export and says `unrecorded` where the export is silent, so a host's exports show, entry by entry, what they leave out. The table says which record closes which entry. Nothing here asks a host for a value that it does not know: a host that does not know writes no record (CONVENTIONS.md 4.11, "Absence is not agreement"). The `THEORY_CELL` line has a `pair_density=` token of its own, the coordinate of the stamp; the `pair_density=` of the audit (`model` for a Kohn-Sham state, above) is on the `AUDIT` line, and a parser of the audit reads that line.
+
+| `unrecorded` entry | The record that states it | Where it is specified |
+| --- | --- | --- |
+| `pair_density` | `<AIM Exchange-Correlation Functional Definition>` (Kohn-Sham); the rank-two `<AIM RDM Coverage Record>` of the selected state with its status, and the sizes of its active space (the `<AIM Species Active Spaces>` record of the electrons, else the active-to-parent map of the RDM basis maps), which decide the full CI (`exact_fci`) against the active-space CI; for a state with quantum species, the record of the active space of each species (`<AIM Species Active Spaces>`, below); `<AIM Pair Density Unavailable>` when there is none; the full-space reconstruction flag of the active pair (`<AIM Active 2-RDM Provenance>`, above); a Hartree-Fock `<Model>` for a determinant | 4.11.14, 4.4 |
+| `method` | `<Model>`, or the `AIM Method` of the state catalog | 4.4 |
+| `coulomb` | `<AIM Native Energy Terms>` with a `two_electron` term, `<AIM Two-Electron Integral Classes>` (four-component), `<AIM One-Electron Operator>` (X2C) | 4.11.1, 4.11.2, 4.11.15 |
+| `gaunt`, `ssss` | `<AIM Two-Electron Integral Classes>` (GT and SS bits); `<AIM Native 4C Operator Metadata>` | 4.11.2, 4.11.13 |
+| `breit` | `RETARDATION_INCLUDED` of `<AIM Native 4C Operator Metadata>`; a `4C-DCB` label and the GT bit do not state it | 4.11.13 |
+| `finite_nucleus` | `<Nuclear Charge Distribution>` and `<Nuclear Gaussian Exponents>` | 4.11.5 |
+| `static_E`, `static_B` | an `<External Electromagnetic Fields>` record, zeros included, and `<London GIAO Flag>` | 4.12 |
+| `ri_cholesky` (`twoe`) | `<AIM Two-Electron Approximation>` when the operator is approximated. No record can state that it is exact; AIM-WFX-3.0 reads the absence of the block as exact and the stamp does not | 4.11.4 |
+| `qed_vp`, `qed_se` (`qed`) | none exists in AIM-WFX-3.0 or AIM-H5: every state stamps `unrecorded` until a record is defined | 4.13.3 |
+| `c` | `<Speed of Light au>`, or the second field of `<Relativistic Hamiltonian>`; the `C_AU` of the X2C record | 3.2, 4.11.15 |
+| `basis` (the name) | none exists: the shell archive records the primitives and their contractions, not the name of the set | 4.4 |
+| `producer` | the second field of `<AIM Extended WFX Version>` (a host's name; `libaim` is the converter) | 4.11 |
+
+The census of CONVENTIONS.md 4.14 (`tools/build_theory_census.sh`) counts these entries over the exports of every host, per host and per coordinate, and names the record that would close each one. A host sees in the next census which of its entries a new record has closed.
+
 ## Common WFX writer adoption
 
 The molecular target is [AIM-WFX-3.0](CONVENTIONS.md#44-aim-wfx-30-extended-tags). Assess each native and
@@ -481,6 +575,12 @@ exits 0: an `unresolved` comparison carries `reason=` (an operator that does not
 declared approximation, no regional energy, a multicomponent state: `multicomponent_operator_not_consumed`) and also ends the line with `status=failed`.
 
 A state with quantum species (a `<Non-BO Quantum Species>` block, `/multicomponent/n_species`) has a host total that contains the species' own terms and their coupling with the electrons, which aim's electronic energies do not (`aim_h5_read_species_count` reads the number; `AIM_ERR_UNSUPPORTED` for an electronic-only state). The audit compares no term with it: `native_terms=unresolved native_terms_reason=multicomponent_operator_not_consumed`, `unresolved=multicomponent_operator_not_consumed`, `status=partial`, whatever the manifest says; `--qc-energy` ends `qc_energy=unresolved ... reason=multicomponent_operator_not_consumed` and prints no residual. The closure of the electronic basin sum against the electronic molecular energy, which compares like with like, is unchanged. The reason gives way to a comparison when aim consumes the multicomponent operator (planned for a later release).
+
+Two more lines follow the molecule line of each molecule, each starting with two blanks: `THEORY_CELL corner=... picture=...
+terms=... species=... pair_density=... time=... method=... unrecorded=... partition=... bie=... producer=...` and
+`THEORY_CHAIN nuclei=... c=... picture=... ops=... twoe=... qed=... pair=... time=... basis=...` (CONVENTIONS.md 4.13). They label the state
+from its records, say `unrecorded` where the export is silent, and change neither `status=` nor the exit status. `aim inspect` prints the
+same two lines after its own, for a WFX, a JSON file or an AIM-H5 container, whether or not the wavefunction itself loads.
 
 ### Experimental density-grid routes
 

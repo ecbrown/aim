@@ -1764,6 +1764,116 @@ static int aim_h5_write_multicomp_from_wfx(hid_t g_mc, const char *buf, const ch
     return ok;
 }
 
+/* ---- <AIM Species Active Spaces> --------------------------------------------------------------------------------------
+ * The active space of the electrons and of each quantum species of a state whose CI runs over all of them (CONVENTIONS.md 4.4,
+ * HOST_SYNC_SPEC.md): one <AIM Species Active Space Record> for each, with its symbol (`electron`, or the symbol of the species
+ * in <Non-BO Quantum Species>), the orbitals of its whole space and of its active space, its particles and the particles that
+ * are active. The import keeps it as /system/species_active_spaces (n_records, symbol, n_orbitals, n_active_orbitals,
+ * n_particles, n_active_particles), and a WFX written back from the container has it again. A file without the record gets no
+ * group: an absent record is not a statement that the spaces are whole. A record that contradicts the file (a symbol that no
+ * species has, a particle count that is not the state's, a number out of range, a symbol twice) refuses the import. */
+#define AIM_H5_ACTIVE_SPACES_MAX (AIM_MC_MAX_SPECIES + 1)
+
+/* the particle count that the species block of the document gives to the species `symbol`; 0 when it has none */
+static int aim_h5_species_particle_count(const char *buf, const char *end, const char *symbol, double *count)
+{
+    const char *sec_close = NULL;
+    const char *sec = aim_h5_find_tag_span(buf, end, "Non-BO Quantum Species", &sec_close);
+    if (!sec || !sec_close) return 0;
+    const char *cur = sec;
+    for (;;) {
+        const char *sp_close = NULL;
+        const char *sp = aim_h5_find_tag_span(cur, sec_close, "Quantum Species", &sp_close);
+        if (!sp || !sp_close) return 0;
+        char name[64] = "";
+        if (aim_h5_copy_trimmed_tag(sp, sp_close, "Species Symbol", name, sizeof(name)) && strcmp(name, symbol) == 0)
+            return aim_h5_block_reals_span(sp, sp_close, "Species Particle Count", 1, count);
+        cur = sp_close;
+    }
+}
+
+/* the number of times `needle` occurs in [from, to) */
+static size_t aim_h5_count_text(const char *from, const char *to, const char *needle)
+{
+    const size_t len = strlen(needle);
+    size_t count = 0u;
+    for (const char *p = from; p + len <= to; ++p) {
+        if (memcmp(p, needle, len) == 0) ++count;
+    }
+    return count;
+}
+
+static int aim_h5_put_species_active_spaces(hid_t g_sys, const char *buf, const char *end)
+{
+    const char *close = NULL;
+    const char *body = aim_h5_find_tag_span(buf, end, "AIM Species Active Spaces", &close);
+    if (!body || !close) {
+        const char *open = strstr(buf, "<AIM Species Active Spaces>");
+        return !(open && open < end);
+    }
+    char symbol[AIM_H5_ACTIVE_SPACES_MAX][32];
+    int32_t value[4][AIM_H5_ACTIVE_SPACES_MAX]; /* orbitals, active orbitals, particles, active particles */
+    int n = 0, ok = 1;
+    const char *cur = body;
+    for (;;) {
+        const char *rec_close = NULL;
+        const char *rec = aim_h5_find_tag_span(cur, close, "AIM Species Active Space Record", &rec_close);
+        if (!rec || !rec_close) break;
+        if (n >= AIM_H5_ACTIVE_SPACES_MAX) { ok = 0; break; }
+        char name[64] = "";
+        int32_t o = 0, ao = 0, p = 0, ap = 0;
+        ok = aim_h5_copy_trimmed_tag(rec, rec_close, "AIM Species Symbol", name, sizeof(name)) && name[0] &&
+             strlen(name) < sizeof(symbol[0]) && !strpbrk(name, " \t\r\n") &&
+             aim_h5_block_ints_span(rec, rec_close, "AIM Species Orbitals", 1, &o) &&
+             aim_h5_block_ints_span(rec, rec_close, "AIM Species Active Orbitals", 1, &ao) &&
+             aim_h5_block_ints_span(rec, rec_close, "AIM Species Particles", 1, &p) &&
+             aim_h5_block_ints_span(rec, rec_close, "AIM Species Active Particles", 1, &ap) &&
+             o >= 1 && p >= 1 && ao >= 0 && ao <= o && ap >= 0 && ap <= p;
+        for (int j = 0; ok && j < n; ++j) {
+            if (strcmp(name, symbol[j]) == 0) ok = 0; /* a symbol twice */
+        }
+        if (!ok) break;
+        (void)snprintf(symbol[n], sizeof(symbol[n]), "%.31s", name);
+        value[0][n] = o; value[1][n] = ao; value[2][n] = p; value[3][n] = ap;
+        ++n;
+        cur = rec_close + strlen("</AIM Species Active Space Record>");
+    }
+    if (ok && n == 0) ok = 0;
+    /* every record is closed once: a record whose closing tag is missing would swallow the next one */
+    if (ok && (aim_h5_count_text(body, close, "<AIM Species Active Space Record>") != (size_t)n ||
+               aim_h5_count_text(body, close, "</AIM Species Active Space Record>") != (size_t)n)) ok = 0;
+    /* the record agrees with the file: the electrons are the electrons of the state, a species is one of its species */
+    for (int k = 0; ok && k < n; ++k) {
+        double have = 0.0;
+        if (strcmp(symbol[k], "electron") == 0) {
+            ok = aim_h5_block_reals_span(buf, end, "Number of Electrons", 1, &have) && isfinite(have) &&
+                 fabs(have - floor(have + 0.5)) < 1e-6;
+        } else {
+            ok = aim_h5_species_particle_count(buf, end, symbol[k], &have) && isfinite(have);
+        }
+        if (ok && fabs(have - (double)value[2][k]) > 1e-6) ok = 0;
+    }
+    if (!ok) {
+        (void)aim_error_detail_set("<AIM Species Active Spaces> does not agree with the file: each record needs a symbol (electron, or "
+                                   "a species of <Non-BO Quantum Species>) once, orbitals and particles of at least one, active numbers "
+                                   "within them, and the particle count of its species");
+        return 0;
+    }
+    char names[AIM_H5_ACTIVE_SPACES_MAX * 32];
+    memset(names, 0, sizeof(names));
+    for (int k = 0; k < n; ++k) (void)snprintf(names + (size_t)k * 32u, 32u, "%.31s", symbol[k]);
+    hsize_t dn[1] = {(hsize_t)n};
+    hid_t g = aim_h5_h5_group_create(g_sys, "species_active_spaces");
+    ok = g >= 0 && aim_h5_h5_put_i32_scalar(g, "n_records", n) &&
+         aim_h5_h5_put_str_arr(g, "symbol", (size_t)n, 32u, names) &&
+         aim_h5_h5_put_i32_arr(g, "n_orbitals", 1, dn, value[0]) &&
+         aim_h5_h5_put_i32_arr(g, "n_active_orbitals", 1, dn, value[1]) &&
+         aim_h5_h5_put_i32_arr(g, "n_particles", 1, dn, value[2]) &&
+         aim_h5_h5_put_i32_arr(g, "n_active_particles", 1, dn, value[3]);
+    if (g >= 0) H5Gclose(g);
+    return ok;
+}
+
 /* /geometry/atomic_numbers holds integers: the element number of a centre (1 to 118, Oganesson), 0 for a ghost centre,
  * and a negative number for a point charge, which is how DIRAC writes the charge of an embedding point (-2, -1). Anything
  * else, NaN, an infinity, a value beyond 118 in magnitude (and so beyond int) or a fraction, is not one of these and
@@ -1789,6 +1899,106 @@ static double aim_h5_atomic_number_from_charge(double charge)
 {
     double z = floor(charge + 0.5);
     return (isfinite(z) && fabs(z) <= (double)AIM_H5_MAX_ATOMIC_NUMBER) ? z : 0.0;
+}
+
+/* ---- <AIM Active 2-RDM Provenance> --------------------------------------------------------------------------------------
+ * A host that exports an active pair block states, once per file, whether the rest of the space is reconstructed exactly: the
+ * scope of the block (`basis_scope`), the flag `full_space_reconstruction_supported` (0 or 1) and a sentence
+ * (`reconstruction`). ChronusQ's own AIM-H5 export keeps the flag per block, with the state of the block, beside the pair
+ * tensors (/rdm/kramers_active_2rdm and /rdm/active_2rdm: state_id, basis_scope, basis_scope_by_block,
+ * full_space_reconstruction_supported). The import of its WFX writes the same datasets, so that the container of a WFX and the
+ * host's own container of the same state say the same thing (CONVENTIONS.md 4.4, item 4). A file without the record gets no
+ * dataset: an absent record is never written as a 0. */
+typedef struct aim_h5_pair_provenance {
+    int     present;
+    int32_t full_space;           /* full_space_reconstruction_supported: 0 or 1 */
+    char    scope[32];            /* basis_scope: a token */
+    char    reconstruction[512];  /* the sentence of <reconstruction>; "" when the record has none */
+} aim_h5_pair_provenance;
+
+/* The record of the document [buf, end). 1 when the file has none (present stays 0) or a readable one; 0 for a record that
+ * cannot be read (no closing tag, a flag that is not 0 or 1, no scope): a record that states a limit is never dropped. */
+static int aim_h5_read_pair_provenance(const char *buf, const char *end, aim_h5_pair_provenance *out)
+{
+    memset(out, 0, sizeof(*out));
+    const char *close = NULL;
+    const char *body = aim_h5_find_tag_span(buf, end, "AIM Active 2-RDM Provenance", &close);
+    if (!body || !close) {
+        const char *open = strstr(buf, "<AIM Active 2-RDM Provenance>");
+        return !(open && open < end);
+    }
+    int32_t flag = -1;
+    if (!aim_h5_block_ints_span(body, close, "full_space_reconstruction_supported", 1, &flag) ||
+        (flag != 0 && flag != 1)) return 0;
+    if (!aim_h5_copy_trimmed_tag(body, close, "basis_scope", out->scope, sizeof(out->scope)) || !out->scope[0] ||
+        strpbrk(out->scope, " \t\r\n")) return 0;
+    (void)aim_h5_copy_trimmed_tag(body, close, "reconstruction", out->reconstruction, sizeof(out->reconstruction));
+    out->full_space = flag;
+    out->present = 1;
+    return 1;
+}
+
+/* The state of each pair block: the state_id of the rank-two RDM_BLOCK link of the catalog whose one-based WFX ordinal is the
+ * block's own (and whose density kind is the block's, when the block names it). -1 when the file has no catalog, no such link,
+ * or two states claim the ordinal. st_idx holds the zero-based ordinals; kinds (nullable) holds the kind of each block in rows
+ * of kstride bytes. */
+static void aim_h5_pair_block_state_ids(const char *buf, size_t nblk, const int32_t *st_idx, const char *kinds, size_t kstride,
+                                        int64_t *ids)
+{
+    for (size_t b = 0u; b < nblk; ++b) ids[b] = -1;
+    aim_rdm_archive *archive = NULL;
+    if (aim_wfx_parse_rdm_archive_buffer(buf, &archive) != AIM_OK || !archive) {
+        aim_rdm_archive_destroy(archive);
+        return;
+    }
+    int *clash = (int *)calloc(nblk ? nblk : 1u, sizeof(int));
+    const size_t nlinks = aim_rdm_archive_wfx_link_count(archive);
+    for (size_t j = 0u; clash && j < nlinks; ++j) {
+        aim_rdm_wfx_link link;
+        if (aim_rdm_archive_wfx_link_info(archive, j, &link) != AIM_OK || link.rank != 2u || link.wfx_ordinal < 1 ||
+            !link.storage || strcmp(link.storage, "RDM_BLOCK") != 0) continue;
+        for (size_t b = 0u; b < nblk; ++b) {
+            if (st_idx[b] + 1 != link.wfx_ordinal) continue;
+            if (kinds && link.density_kind && strcmp(kinds + b * kstride, link.density_kind) != 0) continue;
+            if (ids[b] == -1) ids[b] = link.state_id;
+            else if (ids[b] != link.state_id) clash[b] = 1;
+        }
+    }
+    for (size_t b = 0u; b < nblk; ++b) {
+        if (!clash || clash[b]) ids[b] = -1;
+    }
+    free(clash);
+    aim_rdm_archive_destroy(archive);
+}
+
+/* The provenance of the pair blocks of `group` (/rdm/kramers_active_2rdm or /rdm/active_2rdm), read from the document [buf, end).
+ * Nothing is written when the document has no record. */
+static int aim_h5_put_pair_provenance(hid_t group, const char *buf, const char *end, size_t nblk, const int32_t *st_idx,
+                                      const char *kinds, size_t kstride)
+{
+    aim_h5_pair_provenance prov;
+    if (!aim_h5_read_pair_provenance(buf, end, &prov)) return 0;
+    if (!prov.present || nblk == 0u) return 1;
+    int64_t *ids = (int64_t *)calloc(nblk, sizeof(int64_t));
+    int32_t *flags = (int32_t *)calloc(nblk, sizeof(int32_t));
+    char *scopes = (char *)calloc(nblk, 32u);
+    if (!ids || !flags || !scopes) {
+        free(ids); free(flags); free(scopes);
+        return 0;
+    }
+    aim_h5_pair_block_state_ids(buf, nblk, st_idx, kinds, kstride, ids);
+    for (size_t b = 0u; b < nblk; ++b) {
+        flags[b] = prov.full_space;
+        (void)snprintf(scopes + b * 32u, 32u, "%.31s", prov.scope);
+    }
+    hsize_t db1[1] = {(hsize_t)nblk};
+    int ok = aim_h5_h5_put_i64_arr(group, "state_id", 1, db1, ids) &&
+             aim_h5_h5_put_str_scalar(group, "basis_scope", prov.scope) &&
+             aim_h5_h5_put_str_arr(group, "basis_scope_by_block", nblk, 32u, scopes) &&
+             aim_h5_h5_put_i32_arr(group, "full_space_reconstruction_supported", 1, db1, flags);
+    if (ok && prov.reconstruction[0]) ok = aim_h5_h5_put_str_scalar(group, "reconstruction", prov.reconstruction);
+    free(ids); free(flags); free(scopes);
+    return ok;
 }
 
 static int aim_h5_put_spin_free_image(hid_t g_sys, hid_t g_orb, hid_t g_rdm, const char *buf, const char *end,
@@ -2272,6 +2482,8 @@ static int aim_h5_write_four_component(
                                      aim_h5_h5_put_str_arr(gk2, "kind", (size_t)nblk, 64u, kbuf) &&
                                      aim_h5_h5_put_f64_arr(gk2, "re", 2, d2r, kre) &&
                                      aim_h5_h5_put_f64_arr(gk2, "im", 2, d2r, kim);
+                                /* <AIM Active 2-RDM Provenance>: whether the rest of the space is reconstructed */
+                                if (ok) ok = aim_h5_put_pair_provenance(gk2, buf, end, (size_t)nblk, st_idx, kbuf, 64u);
                             }
                             free(st_idx); free(kbuf); free(kre); free(kim);
                         }
@@ -2441,8 +2653,9 @@ static int aim_h5_put_state_specific_1rdm(hid_t g_rdm, const char *buf, const ch
     return ok;
 }
 
-/* <Active 2-RDMs> -> /rdm/active_2rdm. Nothing to write is success. */
-static int aim_h5_put_active_2rdm(hid_t g_rdm, const char *buf, const char *end, int32_t n_ext_dim)
+/* <Active 2-RDMs> -> /rdm/active_2rdm. Nothing to write is success. with_provenance: the file's <AIM Active 2-RDM Provenance>
+ * describes these blocks (0 for the scalar image of a spinor state, whose record describes the spinor pair block). */
+static int aim_h5_put_active_2rdm(hid_t g_rdm, const char *buf, const char *end, int32_t n_ext_dim, int with_provenance)
 {
     int ok = 1;
     /* /rdm: Active 2-RDMs */
@@ -2505,6 +2718,9 @@ static int aim_h5_put_active_2rdm(hid_t g_rdm, const char *buf, const char *end,
                                     hsize_t dt2[2] = {(hsize_t)nblk, (hsize_t)n4};
                                     ok = aim_h5_h5_put_i32_arr(ga2, "state_index", 1, db1, st_idx) &&
                                          aim_h5_h5_put_f64_arr(ga2, "tensors", 2, dt2, tens);
+                                    /* <AIM Active 2-RDM Provenance>: whether the rest of the space is reconstructed */
+                                    if (ok && with_provenance)
+                                        ok = aim_h5_put_pair_provenance(ga2, buf, end, (size_t)nblk, st_idx, NULL, 0u);
                                 }
                                 free(st_idx); free(tens);
                             }
@@ -2539,7 +2755,7 @@ static int aim_h5_put_spin_free_image(hid_t g_sys, hid_t g_orb, hid_t g_rdm, con
              aim_h5_h5_put_i32_scalar(g_sys, "spin_free_image_ordinal", ordinal);
     if (ok) ok = aim_h5_put_extended_mos(g_orb, buf, end, n_prims);
     if (ok) ok = aim_h5_put_state_specific_1rdm(g_rdm, buf, end, n_ext_dim);
-    if (ok) ok = aim_h5_put_active_2rdm(g_rdm, buf, end, n_ext_dim);
+    if (ok) ok = aim_h5_put_active_2rdm(g_rdm, buf, end, n_ext_dim, 0);
     return ok;
 }
 
@@ -2909,7 +3125,7 @@ static int aim_h5_write_scalar_or_wide(
         /* /rdm: the state-specific 1-RDMs and the active 2-RDMs, in the extended orbitals */
         const int32_t n_ext_dim = aim_h5_extended_dimension(buf, end, n_mo_occ);
         if (ok) ok = aim_h5_put_state_specific_1rdm(g_rdm, buf, end, n_ext_dim);
-        if (ok) ok = aim_h5_put_active_2rdm(g_rdm, buf, end, n_ext_dim);
+        if (ok) ok = aim_h5_put_active_2rdm(g_rdm, buf, end, n_ext_dim, 1);
     }
 
     if (ok) {
@@ -3028,6 +3244,14 @@ static int32_t aim_h5_write_raw_wfx_into_mol_root(
     int is_4c = aim_wfx_is_four_component(canonical) ||
                 (strstr(canonical, "<Small Component Primitive Count>") != NULL);
     if (ok && aim_wfx_check_unique_blocks(canonical, canonical + first_len) != AIM_OK) ok = 0; /* the detail names the block */
+    if (ok) {
+        /* <AIM Active 2-RDM Provenance> that cannot be read refuses the import, whether or not the file has pair blocks */
+        aim_h5_pair_provenance provenance_check;
+        if (!aim_h5_read_pair_provenance(canonical, canonical + first_len, &provenance_check)) {
+            aim_error_detail_set("<AIM Active 2-RDM Provenance> must be closed and hold a scope token and a full_space_reconstruction_supported of 0 or 1");
+            ok = 0;
+        }
+    }
     if (ok && aim_wfx_check_edf_count(canonical, canonical + first_len, NULL) != AIM_OK) ok = 0;
     if (ok) {
         if (is_4c) {
@@ -3046,6 +3270,7 @@ static int32_t aim_h5_write_raw_wfx_into_mol_root(
         }
     }
     if (ok) ok = aim_h5_rdm_write_archive(g_rdm, canonical);
+    if (ok) ok = aim_h5_put_species_active_spaces(g_sys, canonical, canonical + first_len);
 
     free(first);
 
@@ -4680,6 +4905,102 @@ static int aim_h5_emit_basis_shell_archive(
     return ok;
 }
 
+/* <AIM Active 2-RDM Provenance> of the pair blocks of `group` (/rdm/active_2rdm or /rdm/kramers_active_2rdm), when it holds the
+ * flag: the record that the import of a WFX writes there and that a host's own container carries. A WFX has the record once
+ * per file, so the flag is 1 only when every block has it 1 (a container that says it per block says less in a file that says
+ * it once), and the scope is the one that every block names, else the group's own. 0 for a flag that is not 0 or 1. */
+static int aim_h5_emit_pair_provenance(aim_h5_sbuf *sb, hid_t group)
+{
+    if (group < 0 || !aim_h5_h5_link_exists(group, "full_space_reconstruction_supported")) return 1;
+    size_t nf = 0u;
+    int32_t *flags = aim_h5_h5_read_i32_all(group, "full_space_reconstruction_supported", NULL, NULL, &nf);
+    if (!flags || nf == 0u) {
+        free(flags);
+        return 0;
+    }
+    int all = 1;
+    for (size_t b = 0u; b < nf; ++b) {
+        if (flags[b] != 0 && flags[b] != 1) {
+            free(flags);
+            return 0;
+        }
+        if (flags[b] == 0) all = 0;
+    }
+    free(flags);
+    char scope[32] = "active_space";
+    char own[32] = "";
+    if (aim_h5_h5_get_str_scalar(group, "basis_scope", own, sizeof(own)) && own[0] && !strpbrk(own, " \t\r\n"))
+        (void)snprintf(scope, sizeof(scope), "%s", own);
+    size_t ns = 0u, stride = 0u;
+    char *by_block = aim_h5_h5_link_exists(group, "basis_scope_by_block")
+                         ? aim_h5_h5_read_str_arr(group, "basis_scope_by_block", &ns, &stride) : NULL;
+    if (by_block && ns > 0u && stride > 0u && by_block[0] && !strpbrk(by_block, " \t\r\n")) {
+        int same = 1;
+        for (size_t b = 1u; b < ns; ++b) {
+            if (strncmp(by_block, by_block + b * stride, stride) != 0) same = 0;
+        }
+        if (same) (void)snprintf(scope, sizeof(scope), "%.31s", by_block);
+    }
+    free(by_block);
+    char text[512] = "";
+    if (!aim_h5_h5_link_exists(group, "reconstruction") ||
+        !aim_h5_h5_get_str_scalar(group, "reconstruction", text, sizeof(text)) || !text[0] || strchr(text, '<'))
+        (void)snprintf(text, sizeof(text), "%s",
+                       all ? "full-space reconstruction of the active pair supported by the producer"
+                           : "not established; active-space tensor only");
+    aim_h5_sbuf_printf(sb,
+                       "<AIM Active 2-RDM Provenance>\n<basis_scope>\n %s\n</basis_scope>\n"
+                       "<full_space_reconstruction_supported>\n %d\n</full_space_reconstruction_supported>\n"
+                       "<reconstruction>\n %s\n</reconstruction>\n</AIM Active 2-RDM Provenance>\n",
+                       scope, all ? 1 : 0, text);
+    return 1;
+}
+
+/* <AIM Species Active Spaces> from /system/species_active_spaces, when the container has the group. 0 for a group that does not
+ * read as the record (a count that is not the length of its arrays, a number out of range). */
+static int aim_h5_emit_species_active_spaces(aim_h5_sbuf *sb, hid_t g_sys)
+{
+    if (g_sys < 0 || !aim_h5_h5_link_exists(g_sys, "species_active_spaces")) return 1;
+    hid_t g = aim_h5_h5_group_open_opt(g_sys, "species_active_spaces");
+    if (g < 0) return 0;
+    int32_t n = 0;
+    size_t nsym = 0u, stride = 0u, n_o = 0u, n_ao = 0u, n_p = 0u, n_ap = 0u;
+    char *sym = NULL;
+    int32_t *o = NULL, *ao = NULL, *p = NULL, *ap = NULL;
+    int ok = aim_h5_h5_get_i32_scalar(g, "n_records", &n) && n > 0 && n <= AIM_H5_ACTIVE_SPACES_MAX;
+    if (ok) {
+        sym = aim_h5_h5_read_str_arr(g, "symbol", &nsym, &stride);
+        o = aim_h5_h5_read_i32_all(g, "n_orbitals", NULL, NULL, &n_o);
+        ao = aim_h5_h5_read_i32_all(g, "n_active_orbitals", NULL, NULL, &n_ao);
+        p = aim_h5_h5_read_i32_all(g, "n_particles", NULL, NULL, &n_p);
+        ap = aim_h5_h5_read_i32_all(g, "n_active_particles", NULL, NULL, &n_ap);
+        ok = sym && o && ao && p && ap && stride > 1u && nsym == (size_t)n && n_o == (size_t)n && n_ao == (size_t)n &&
+             n_p == (size_t)n && n_ap == (size_t)n;
+    }
+    for (int32_t k = 0; ok && k < n; ++k) {
+        const char *name = sym + (size_t)k * stride;
+        ok = name[0] && strnlen(name, stride) < stride && !strpbrk(name, " \t\r\n<>") &&
+             o[k] >= 1 && p[k] >= 1 && ao[k] >= 0 && ao[k] <= o[k] && ap[k] >= 0 && ap[k] <= p[k];
+    }
+    if (ok) {
+        aim_h5_sbuf_printf(sb, "<AIM Species Active Spaces>\n");
+        for (int32_t k = 0; k < n; ++k) {
+            aim_h5_sbuf_printf(sb,
+                               "<AIM Species Active Space Record>\n<AIM Species Symbol>\n %s\n</AIM Species Symbol>\n"
+                               "<AIM Species Orbitals>\n %d\n</AIM Species Orbitals>\n"
+                               "<AIM Species Active Orbitals>\n %d\n</AIM Species Active Orbitals>\n"
+                               "<AIM Species Particles>\n %d\n</AIM Species Particles>\n"
+                               "<AIM Species Active Particles>\n %d\n</AIM Species Active Particles>\n"
+                               "</AIM Species Active Space Record>\n",
+                               sym + (size_t)k * stride, (int)o[k], (int)ao[k], (int)p[k], (int)ap[k]);
+        }
+        aim_h5_sbuf_printf(sb, "</AIM Species Active Spaces>\n");
+    }
+    free(sym); free(o); free(ao); free(p); free(ap);
+    H5Gclose(g);
+    return ok;
+}
+
 static int aim_h5_emit_multicomp_to_sbuf(aim_h5_sbuf *sb, hid_t g_mc)
 {
     int32_t n_sp = 0;
@@ -4916,10 +5237,9 @@ static void aim_h5_emit_fields_to_sbuf(aim_h5_sbuf *sb, hid_t g_fld)
                     (void)snprintf(bname, sizeof(bname), "block_%d", (int)b);
                     hid_t gb = aim_h5_h5_group_open_opt(gr, bname);
                     if (gb < 0) break;
-                    int32_t bidx = b + 1, is_4c = 0, dim = 0;
+                    int32_t is_4c = 0, dim = 0;
                     double omega = 0.0, damp = 0.0;
                     char lbl[64] = "ALPHA";
-                    (void)aim_h5_h5_get_i32_scalar(gb, "block_index", &bidx);
                     (void)aim_h5_h5_get_str_scalar(gb, "label", lbl, sizeof(lbl));
                     (void)aim_h5_h5_get_f64_scalar(gb, "omega_au", &omega);
                     (void)aim_h5_h5_get_f64_scalar(gb, "damping_au", &damp);
@@ -4928,8 +5248,11 @@ static void aim_h5_emit_fields_to_sbuf(aim_h5_sbuf *sb, hid_t g_fld)
                     size_t nr = 0, ni = 0;
                     double *re = aim_h5_h5_read_f64_all(gb, "re", NULL, NULL, &nr);
                     double *im = aim_h5_h5_read_f64_all(gb, "im", NULL, NULL, &ni);
-                    aim_h5_sbuf_printf(sb, "<%s>\n %d %s %.17e %.17e %d %d\n",
-                                      blk, (int)bidx, lbl, omega, damp, (int)is_4c, (int)dim);
+                    /* the header line of a block is its label, omega, the damping, the four-component flag and the dimension, as
+                     * aim_wfx_parse_freq_blocks reads it and aim_wfx_write_freq_section writes it: a block has no index of its own
+                     * (its place in the section is its index, and the order of the groups block_0, block_1, ... is that place) */
+                    aim_h5_sbuf_printf(sb, "<%s>\n %s %.17e %.17e %d %d\n",
+                                      blk, lbl[0] ? lbl : "RESP", omega, damp, (int)is_4c, (int)dim);
                     if (re && nr > 0) aim_h5_emit_real_list(sb, "Real Part", nr, re);
                     if (im && ni > 0) aim_h5_emit_real_list(sb, "Imag Part", ni, im);
                     aim_h5_sbuf_printf(sb, "</%s>\n", blk);
@@ -5500,6 +5823,8 @@ static char *aim_h5_read_as_wfx_buf_ex(
                 free(aidx); free(st_idx); free(tens);
             }
             aim_h5_sbuf_printf(&sb, "</Active 2-RDMs>\n");
+            /* the record of the pair block of a spinor state is the spinor one: the scalar image has none of its own */
+            if (!has_image && !aim_h5_emit_pair_provenance(&sb, ga2)) ok = 0;
             H5Gclose(ga2);
         }
     }
@@ -5511,6 +5836,7 @@ static char *aim_h5_read_as_wfx_buf_ex(
     if (g_mc >= 0) {
         if (!aim_h5_emit_multicomp_to_sbuf(&sb, g_mc)) ok = 0;
     }
+    if (ok && !aim_h5_emit_species_active_spaces(&sb, g_sys)) ok = 0;
 
     /* Four-component sections */
     if (ok && is_spinor) {
@@ -5723,6 +6049,13 @@ static char *aim_h5_read_as_wfx_buf_ex(
             }
         }
         aim_h5_sbuf_printf(&sb, "</Relativistic 4c and X2C Spinor Blocks>\n");
+        if (ok && g_rdm >= 0) {
+            hid_t gk2p = aim_h5_h5_group_open_opt(g_rdm, "kramers_active_2rdm");
+            if (gk2p >= 0) {
+                if (!aim_h5_emit_pair_provenance(&sb, gk2p)) ok = 0;
+                H5Gclose(gk2p);
+            }
+        }
     }
 
     free(Z); free(xyz); free(atn); free(ctr1); free(ptyp); free(plxyz); free(pexp);

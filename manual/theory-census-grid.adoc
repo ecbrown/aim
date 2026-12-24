@@ -1,0 +1,56 @@
+// Copyright (C) 2026 Eric C. Brown
+// Written by tools/build_theory_census.sh from an aim.theory-census.v1 document; do not edit it by hand.
+
+[[tbl-theory-census-grid]]
+.The theory census of 1372 states in 1048 registered units, stamped by the aim build whose identity, the SHA-256 of the hashes of its executable and libraries, begins d993f0acda91. Each column is a cell, the pair of the corner and the picture. F: the host fills the cell (a state of it is partitioned on the field of the corner, with an available pair density and basin energies). P: the host has states in the cell and none of them fills it. -: the host has no state in the cell. A cell that no host fills is open.
+[cols="3,1,1,1,1,1,1,1,1",options="header"]
+|===
+|Host |`rho` `nonrel` |`rho` `pauli_2c` |`rho` `x2c_2c` |`gamma_mc` `nonrel` |`gamma_mc` `pauli_2c` |`gamma_mc` `x2c_2c` |`j0` `dirac_4c` |`gamma_mc_rel` `dirac_4c`
+|DIRAC |P |P |- |- |- |- |F |-
+|ChronusQ |F |P |P |P |P |P |F |-
+|PySCF |P |- |- |- |- |- |- |-
+|MADNESS |P |- |- |- |- |- |- |-
+|LSDalton |F |- |- |- |- |- |- |-
+|Dalton |F |- |- |- |- |- |- |-
+|AIM |P |- |- |- |- |- |- |-
+|unattr. |P |- |- |P |- |- |P |-
+|No host fills the cell | |open |open |open |open |open | |open
+|===
+
+The census holds no state of openLOWDIN, BAGEL, PyBERTHA, QCMaquis, ElemCo.jl, Elk, Quantum ESPRESSO, CP2K or GRASP. Every cell of these hosts is empty.
+
+[[tbl-theory-census-states]]
+.The states that each host contributed, and what was read from them.
+[cols="2,1,1,1,1,2,2",options="header"]
+|===
+|Host |States |Units |Stamped |No export |Unrecorded entries |Exports differ
+|DIRAC |50 |50 |50 |0 |152 |46
+|ChronusQ |1284 |966 |1187 |97 |6306 |667
+|PySCF |3 |3 |3 |0 |18 |0
+|MADNESS |1 |1 |1 |0 |7 |0
+|LSDalton |11 |9 |11 |0 |65 |9
+|Dalton |2 |2 |1 |0 |4 |0
+|AIM |6 |2 |6 |0 |49 |0
+|unattr. |15 |15 |15 |0 |132 |0
+|===
+
+[[tbl-theory-census-unrecorded]]
+.The coordinates and terms that the exports of each host leave unrecorded, in states.
+[cols="2,2,2,2,2,2,2,1,2",options="header"]
+|===
+|Entry |DIRAC |ChronusQ |PySCF |MADNESS |LSDalton |Dalton |AIM |unattr.
+|`picture` |0 |0 |0 |0 |0 |0 |0 |0
+|`species` |0 |0 |0 |0 |0 |0 |0 |0
+|`pair_density` |0 |2 |1 |0 |0 |0 |1 |10
+|`method` |0 |0 |1 |0 |0 |0 |6 |14
+|`coulomb` |0 |418 |2 |1 |0 |0 |6 |15
+|`gaunt` |0 |245 |0 |0 |0 |0 |0 |1
+|`breit` |0 |250 |0 |0 |0 |0 |0 |1
+|`ssss` |0 |22 |0 |0 |0 |0 |0 |1
+|`finite_nucleus` |0 |10 |3 |1 |11 |1 |6 |15
+|`static_E` |1 |960 |1 |1 |11 |0 |6 |15
+|`static_B` |1 |960 |1 |1 |11 |0 |6 |15
+|`ri_cholesky` |50 |1065 |3 |1 |10 |1 |6 |15
+|`qed_vp` |50 |1187 |3 |1 |11 |1 |6 |15
+|`qed_se` |50 |1187 |3 |1 |11 |1 |6 |15
+|===

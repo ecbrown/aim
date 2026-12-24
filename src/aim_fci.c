@@ -2460,7 +2460,11 @@ static int32_t aim_run_fci_with_rspt(
     /* The multielectron internal kinetic operator also contains pairwise
      * mass polarization. The single-electron reduction does not apply. */
     if (!cfg.clamped_bo && !cfg.enable_neo_fci && electrons != 1.0) return AIM_ERR_UNSUPPORTED;
-    if (cfg.enable_relativistic && !cfg.enable_neo_fci) return AIM_ERR_UNSUPPORTED;
+    if (cfg.enable_relativistic && !cfg.enable_neo_fci) {
+        aim_error_detail_set("--rel needs --neo: the relativistic full CI of aim fci is the NEO-FCI of one electron and one or two quantum "
+                             "nuclei; for clamped nuclei the Dirac solution is aim fci <ion> --eto --rel");
+        return AIM_ERR_UNSUPPORTED;
+    }
     if (!cfg.enable_relativistic && (cfg.b_field_au[0] != 0.0 || cfg.b_field_au[1] != 0.0 ||
                                     cfg.b_field_au[2] != 0.0)) return AIM_ERR_UNSUPPORTED;
     if (cfg.enable_neo_fci && !aim_fci_neo_basis_ok(cfg.neo_basis_name)) return AIM_ERR_UNSUPPORTED;
@@ -3206,6 +3210,7 @@ int32_t aim_run_fci(
     const aim_fci_config *cfg_in,
     aim_fci_result *out)
 {
+    aim_error_detail_clear(); /* what a refusal below says is the refusal of this call */
     return aim_run_fci_with_rspt(ctx, n_atoms, nuclear_charges, nuclear_masses_me,
                                  atom_xyz_bohr, cfg_in, NULL, out);
 }
@@ -6655,8 +6660,12 @@ static int32_t aim_fci_dirac_coulomb_gaunt(const aim_wfn *geom, int nsp, const i
                                            aim_fci_result *out)
 {
     int n[3] = {sp[0]->n2c, sp[1]->n2c, nsp == 3 ? sp[2]->n2c : 1};
-    if ((int64_t)n[0] * n[1] * n[2] > 1600)
+    if ((int64_t)n[0] * n[1] * n[2] > 1600) {
+        aim_error_detail_set("the dense relativistic NEO-FCI space holds at most 1600 states, the product of the spinor counts of the electron "
+                             "and of the quantum nuclei: %d x %d x %d = %lld is more; use a smaller electronic basis, for example --basis cc-pvdz "
+                             "(1280 for H2+ and HD+)", n[0], n[1], n[2], (long long)n[0] * n[1] * n[2]);
         return AIM_ERR_RANGE;
+    }
     int dim = n[0] * n[1] * n[2];
     int nr = cfg->n_roots > 0 && cfg->n_roots <= AIM_FCI_MAX_ROOTS ? cfg->n_roots : 1;
     if (nr > dim)
@@ -7321,6 +7330,9 @@ static int32_t aim_run_qrel_neo_fci_internal(
 
     /* Nuclear species pass Mso_ao == NULL so columns 0..k_q[iq]-1 are guaranteed spin-pure spatial eigenstates */
     if ((int64_t)n2e * k0 * k1 > 1600) {
+        aim_error_detail_set("the dense relativistic NEO-FCI space holds at most 1600 determinants: %lld electronic spinors x nuclear functions "
+                             "(%d x %d x %d) is more; use a smaller electronic basis, for example --basis cc-pvdz (1280 for H2+ and HD+)",
+                             (long long)n2e * k0 * k1, (int)n2e, (int)k0, (int)k1);
         free(he_re); free(he_im); free(V_qref_mo);
         free(V_e0); free(V_e1); free(V_01); free(tmp_ao); free(contact[0]); free(contact[1]);
         aim_fci_4c_spinors_free(&sp_e); aim_fci_4c_spinors_free(&sp_q[0]); aim_fci_4c_spinors_free(&sp_q[1]);

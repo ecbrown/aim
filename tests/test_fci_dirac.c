@@ -8,6 +8,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 static const double pi = 3.14159265358979323846;
 static const double proton_mass = AIM_M_PROTON_AU;
@@ -144,6 +145,33 @@ int main(void)
     aim_fci_result pauli = {0};
     int result = 1;
     CHECK(ctx, "create serial context");
+    {
+        /* the two refusals that `aim fci` prints with their words: the relativistic full CI is the NEO-FCI, and its dense space is
+         * capped (the electronic spinors times the nuclear functions, 1600), so that the electronic basis epr-iii of the command
+         * line does not fit while cc-pvdz (1280 for H2+ and HD+) does */
+        const double charges[2] = {1.0, 1.0}, masses[2] = {proton_mass, AIM_M_DEUTERON_AU}, ion[6] = {0, 0, -1.0, 0, 0, 1.0};
+        aim_fci_config refusal;
+        aim_fci_config_default(&refusal);
+        refusal.basis_name = "cc-pvdz";
+        refusal.net_charge = 1;
+        refusal.multiplicity = 2;
+        refusal.enable_relativistic = dcg;
+        aim_fci_result refused = {0};
+        int32_t rc_refused = aim_run_fci(ctx, 2, charges, masses, ion, &refusal, &refused);
+        aim_fci_result_free(&refused);
+        CHECK(rc_refused == AIM_ERR_UNSUPPORTED && strstr(aim_last_error_detail(), "--rel needs --neo") != NULL,
+              "--rel without --neo is refused with its words");
+        refusal.enable_neo_fci = 1;
+        refusal.clamped_bo = 0;
+        refusal.basis_name = "epr-iii";
+        refusal.neo_basis_name = "prot-sp-iso";
+        memset(&refused, 0, sizeof(refused));
+        rc_refused = aim_run_fci(ctx, 2, charges, masses, ion, &refusal, &refused);
+        aim_fci_result_free(&refused);
+        CHECK(rc_refused == AIM_ERR_RANGE && strstr(aim_last_error_detail(), "1600") != NULL &&
+              strstr(aim_last_error_detail(), "--basis cc-pvdz") != NULL,
+              "the relativistic NEO-FCI over the epr-iii basis exceeds its dense space and says so");
+    }
     CHECK(atomic_root(ctx, origin, proton_mass, c, AIM_FCI_REL_NONE, &nr) == AIM_OK,
           "nonrelativistic finite-basis control");
     CHECK(atomic_root(ctx, origin, proton_mass, 1e9, dcg, &pauli) == AIM_OK &&

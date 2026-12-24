@@ -1,0 +1,33 @@
+// Copyright (C) 2026 Eric C. Brown
+[[sec-theory-stamp]]
+== The theory stamp: where a state sits among the four selector fields
+
+Every state that AIM analyzes can be labelled with its _cell_ in the coordinate space of the theory and with the _chain_ of limits and approximations by which it is reached from the full theory, the Dirac–Maxwell chemistry Lagrangian with the selector latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}]. The label is read from the records that the host wrote into the state and from nothing else. Where the host is silent, the label says `unrecorded`: it is never filled from an energy, an orbital occupation, a converter default, or, for the operator terms, a Hamiltonian label. The label changes no value and no refusal. CONVENTIONS.md section 4.13 is its specification.
+
+The selector of the theory takes four forms, arranged by the species of the state and by its description.
+
+[cols="2,3,3",options="header"]
+|===
+| |One species: the nuclei are classical points |Several species: quantum nuclei, NEO, positrons
+
+|Nonrelativistic, latexmath:[c\to\infty]
+|latexmath:[\rho] (`rho`)
+|latexmath:[\Gamma_{\mathrm{MC}}=\sum_s (m_e/m_s)\,\rho_s] (`gamma_mc`)
+
+|Dirac picture
+|latexmath:[J_e^0=\psi^\dagger\psi] (`j0`)
+|latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}=\sum_s (m_e/m_s)\,J_s^0] (`gamma_mc_rel`)
+|===
+
+The three fields latexmath:[\rho], latexmath:[J_e^0] and latexmath:[\Gamma_{\mathrm{MC}}] are limits of latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}]. Letting every nuclear mass grow without bound takes the weights latexmath:[m_e/m_s] of the species terms to zero and leaves the electronic term, and letting latexmath:[c\to\infty] takes the four-current density latexmath:[J_s^0] to the number density latexmath:[\rho_s]. The first two steps of the chain, `nuclei` and `c`, are these two limits. The field latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}] is adopted. AIM 1.1.1 integrates the basins of latexmath:[\Gamma_{\mathrm{MC}}] and latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}] with `aim mc`, which writes no run record, and `aim run` refuses the selector by policy: a run partitions a host state on latexmath:[\rho] or on latexmath:[J_e^0]. The stamp keeps what the theory designates (`corner`) apart from what the run used (`partition`), so that it never claims a basin of latexmath:[\Gamma_{\mathrm{MC}}] or latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}] that a run did not compute. An X2C density is in the two-component picture and is not the Dirac-picture latexmath:[J^0]: its corner is `rho`, never `j0`.
+
+`aim verify --audit` prints the label as two lines after the molecule line, `aim inspect` prints them after its own line (`aim inspect --stamp` alone, without loading the wavefunction), and `aim run` stores them as the group `/aim/theory_cell`. For the four-component DCB test state of water the lines are:
+
+----
+THEORY_CELL corner=j0 picture=dirac_4c terms=coulomb,gaunt,breit,ssss,finite_nucleus:gaussian species=e:1:fermion pair_density=exact_determinant:label time=stationary method=4C-HF unrecorded=qed_vp,qed_se,static_E,static_B,ri_cholesky partition=unrun bie=unrun producer=ChronusQ
+THEORY_CHAIN nuclei=clamped(m->inf) c=physical picture=dirac_4c ops=coulomb+gaunt+breit+ssss twoe=unrecorded qed=unrecorded pair=exact_det time=stationary basis=finite(unrecorded)
+----
+
+The `unrecorded` entries are findings about the export. No record of the interchange formats states the radiative corrections (`qed_vp`, `qed_se`) or names the basis set, and no record can state that the two-electron operator is exact, so every state stamps `qed=unrecorded` and `twoe=unrecorded` until a host can say so. A `4C-DCB` label and a Gaunt bit do not state the retardation: without the record of CONVENTIONS.md section 4.11.13 a state stamps `ops=coulomb+gaunt?`, the question mark marking the operator that no record states.
+
+The stamp separates the full configuration interaction of the basis from the active-space CI. `pair_density=exact_fci` (with `method=FCI`) is stamped only when the records state that the active space is the whole orbital space and that every electron is active, and the method label says that the expansion is complete (a complete-active-space or full-CI method). A state with quantum species is a CI over the electronic space and the space of every species, and each species has its own record (`<AIM Species Active Spaces>`): the state is `exact_fci` when the records of the electrons and of every species state that the whole space is active with every particle, and one species without a record leaves it at the pair of the space it covers. A complete-active-space calculation over a part of the space, including a ChronusQ `FULLMATRIX` CAS that is the full CI only inside its active space, stays `exact_active_2rdm`, and a state whose records do not give the sizes stamps `unrecorded`. ChronusQ's `FULLMATRIX` CAS over the whole space (the U91+ DCB state, the U90+ srDC and srDCB states) is the full CI.

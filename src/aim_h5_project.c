@@ -10823,6 +10823,9 @@ int32_t aim_h5_run_project_selected(
         if (meta_options.scale_factor <= 0.0) meta_options.scale_factor = 1.0;
         rc = aim_h5_write_selector_result(h5_path, &meta_options, &report);
     }
+    /* The stamp of the run in the theory census (CONVENTIONS.md 4.13), written whatever the outcome, a refusal included:
+     * it is metadata of the run, read from the records of the container, and it never changes the result. */
+    (void)aim_h5_write_theory_cell(h5_path);
     return rc;
 }
 
