@@ -725,7 +725,15 @@ int32_t aim_select_gasscf_active_space(
  * Spin-Pure Generalized Active Space SCF (GASSCF / CASSCF / RASSCF) Solver
  * ------------------------------------------------------------------------- */
 
-#define AIM_GAS_MAX_DETS      4096
+/* The most determinants that the solver enumerates for one (n_alpha, n_beta) block of a CAS. A CAS with more is refused by name,
+ * status AIM_ERR_RANGE, "GAS determinant enumeration". 4096 until 1.1.1 and 8192 from it, for the complete pi space of [8]annulene,
+ * CAS(8,8), whose 4900 determinants the cap refused (CONVENTIONS.md, Section 9, the annulene-states item). What scales with the
+ * cap: the determinant lists (8 bytes each); the excitation topology (built in n_det^2 pair tests and held in n_det times the
+ * connectivity: 14 MB for CAS(8,8), 25 MB for CAS(6,9), 7056 determinants, the largest of the spaces under the cap); the Davidson
+ * subspace of the single-root solver (24 vectors); the search space of the matrix-free ensemble solver (clipped below to 256 MiB
+ * at the cap); the projected-Hessian certificate, which works in the reduced coordinates, with its rank bound and 64 MiB scratch
+ * unchanged (aim_gasscf_ci_manifold.c); and the multiplet bundle check of aim_sym_rep.c (the same cap). */
+#define AIM_GAS_MAX_DETS      8192
 #define AIM_GAS_SPIN_PENALTY  2.0 /* Ha*(S^2 - S(S+1)); preserves pure-spin eigenstates exactly */
 #define AIM_GAS_SQRT2         1.41421356237309504880168872420969808
 
@@ -1213,7 +1221,7 @@ static int32_t aim_gas_ci_solve_ground(
         return rc;
     }
 
-    /* Davidson ground-state CI solver for 257 <= n_det <= 4096 */
+    /* Davidson ground-state CI solver for 257 <= n_det <= AIM_GAS_MAX_DETS */
     int32_t max_sub = 24;
     if (max_sub > nd) max_sub = nd;
     double *B = (double *)calloc((size_t)max_sub * (size_t)nd, sizeof(double));
@@ -5223,11 +5231,12 @@ static int32_t aim_gas_ensemble_ci_exact_project(
  * The result is an initializer for the joint orbital/CI Newton tangent; the
  * solver never re-solves this block on an orbital trial. */
 /* Large exact CI sectors use the matrix-free solver. Give that path enough
- * search space to make progress. The 96-vector floor costs at most 6 MiB for
- * the current 4096-determinant cap (basis plus Hamiltonian images). Larger
+ * search space to make progress. The 96-vector floor costs at most 12 MiB for
+ * the current 8192-determinant cap (basis plus Hamiltonian images). Larger
  * root bundles retain the existing 4*n_roots+8 scaling, clipped to the exact
- * determinant dimension; the configured worst case is 256 MiB for these two
- * arrays. */
+ * determinant dimension and to the room that keeps these two arrays within
+ * 256 MiB (the dimension itself up to 4096 determinants, 2048 vectors at the
+ * cap); the configured worst case is 256 MiB for these two arrays. */
 static int32_t aim_gas_ensemble_ci_solver_limits(
     int32_t n_det,
     int32_t n_roots,
@@ -5242,6 +5251,8 @@ static int32_t aim_gas_ensemble_ci_solver_limits(
     int64_t requested = (int64_t)n_roots * 4 + 8;
     if (requested < 96) requested = 96;
     if (requested > n_det) requested = n_det;
+    const int64_t room = ((int64_t)256 << 20) / (2 * (int64_t)sizeof(double) * (int64_t)n_det);
+    if (requested > room) requested = room;
     *max_iterations_out = 200;
     *max_subspace_out = (int32_t)requested;
     return AIM_OK;

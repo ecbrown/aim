@@ -2528,6 +2528,15 @@ target_link_libraries(test_gasscf_kr_c PRIVATE aim_static)
 target_include_directories(test_gasscf_kr_c PRIVATE src)
 aim_apply_c_flags(test_gasscf_kr_c FALSE)
 add_test(NAME c_gasscf_kr COMMAND test_gasscf_kr_c)
+# a CAS above the old cap of 4096 determinants (4900: the CI solvers on model Hamiltonians, and the joint solver on the complete valence
+# space of methane, CAS(8,8)) and the refusal above the cap of 8192
+add_executable(test_gasscf_many_dets_c tests/test_gasscf_many_dets.c)
+target_link_libraries(test_gasscf_many_dets_c PRIVATE aim_static)
+target_include_directories(test_gasscf_many_dets_c PRIVATE src)
+aim_apply_c_flags(test_gasscf_many_dets_c FALSE)
+add_test(NAME c_gasscf_many_dets_ci COMMAND test_gasscf_many_dets_c ci)
+add_test(NAME c_gasscf_many_dets_methane COMMAND test_gasscf_many_dets_c methane)
+set_tests_properties(c_gasscf_many_dets_methane PROPERTIES TIMEOUT 21600)
 aim_add_c_test_pair(c_kr_gasscf_public kr_gasscf_public)
 add_executable(test_kr_gasscf_pair_reference_c tests/test_kr_gasscf_pair_reference.c)
 target_include_directories(test_kr_gasscf_pair_reference_c PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -3496,6 +3505,7 @@ list(APPEND _aim_worker_tests c_sym_4c_partner)
 list(APPEND _aim_worker_tests ${AIM_SCF_SYM_TESTS})
 list(APPEND _aim_worker_tests c_ints_store)
 list(APPEND _aim_worker_tests c_sym_c20_ih c_sym_methane_td)
+list(APPEND _aim_worker_tests c_gasscf_many_dets_ci c_gasscf_many_dets_methane)
 list(APPEND _aim_worker_tests c_grid_route c_grid_route_cli)
 list(APPEND AIM_SLOW_TESTS c_cps_orbit_nonbenzene c_cps_orbit_benzene c_scf_sym_benzene c_scf_sym_linear c_scf_sym_openshell c_scf_sym_alkane c_grid_sym_tetragonal
      c_grid_sym_supercell c_grid_sym_perturbed c_grid_sym_uniform)
@@ -3574,6 +3584,9 @@ list(APPEND AIM_SLOW_TESTS ${AIM_CORPUS_SPLIT_TESTS})
 get_property(AIM_CORPUS_LONG_TESTS GLOBAL PROPERTY AIM_CORPUS_LONG_TESTS)
 list(APPEND AIM_LONG_TESTS ${AIM_CORPUS_LONG_TESTS})
 set(AIM_CORPUS_PIECE_WORKERS 4)
+# the joint GASSCF solver on the 4900 determinants of CAS(8,8) of methane: its preconditioner and certificate take an exact Hessian-vector
+# product per reduced coordinate (1766): 95 CPU minutes at one worker (117 min of wall), RelWithDebInfo, 4 Newton iterations
+list(APPEND AIM_LONG_TESTS c_gasscf_many_dets_methane)
 # Experimental in 0.0.2: the periodic crystal route (B27, B18/B19). c_crystals ran more than 380 s (it was stopped at 6 min 22 s,
 # and did not finish in 12 min in an earlier run) and c_crystal_ias_grid more than 347 s
 # (not finished when it was stopped). The programs say why they are Skipped (aim_test_experimental_skipped).

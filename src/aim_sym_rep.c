@@ -31,6 +31,8 @@ enum {
     /* The 2I x inversion Ih catalog needs 12 x 4 real tensor intermediates. */
     SYM_REP_MAX_TENSOR_DIM = 48,
     SYM_REP_CI_MAX_DET = 256,
+    /* The multiplet bundle check takes the determinant lists of the GAS solver: its cap (AIM_GAS_MAX_DETS in aim_gasscf.c). */
+    SYM_REP_CI_BUNDLE_MAX_DET = 8192,
     SYM_REP_MAX_SPLIT_TRIALS = 48
 };
 
@@ -1636,7 +1638,7 @@ AIM_INTERNAL int32_t aim_sym_rep_ci_bundle_check(
     const double *rdm1, const double *rdm2, double tol, double *defect_out)
 {
     if (defect_out) *defect_out = 0.0;
-    if (!rep || n_orb < 1 || n_orb > 16 || n_det < 1 || n_det > 4096 || !det_a || !det_b || !U ||
+    if (!rep || n_orb < 1 || n_orb > 16 || n_det < 1 || n_det > SYM_REP_CI_BUNDLE_MAX_DET || !det_a || !det_b || !U ||
         irrep < 0 || irrep >= rep->n_irrep || n_state != rep->irrep[irrep].dim || n_state < 1 ||
         n_state > SYM_REP_MAX_DIM || !ci || !energy || !weight || !rdm1 || !rdm2 ||
         !(tol > 0.0) || !isfinite(tol)) return AIM_ERR_ARG;

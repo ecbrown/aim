@@ -748,8 +748,23 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      A pure-state export has its own selected identity and RDMs. The aggregate
      carries the normalized weighted sums of the one- and two-particle RDMs under a separate ensemble identity.
      A restriction on GAS occupations defines a model within the chosen finite basis. The automatic space uses
-     all orthonormal orbitals when the full CI space fits. The dense reference supports up to 12 active orbitals
-     and 4096 determinants in a spin block. A single lowest-root minimization also requires a projected stability
+     all orthonormal orbitals when the full CI space fits. The solver supports up to 12 active orbitals
+     and 8192 determinants in a spin block (`AIM_GAS_MAX_DETS`; 4096 before 1.1.1, raised for the complete pi space of
+     [8]annulene, CAS(8,8), which has 4900: Section 9, the annulene-states item); a larger CAS is refused by name (status $-3$,
+     `GAS determinant enumeration`). The cap sizes the determinant lists, the excitation topology (built in $n_{\rm det}^2$
+     pair tests and held in $n_{\rm det}$ times the connectivity: 14 MB for CAS(8,8), 25 MB for CAS(6,9) with 7056
+     determinants, the largest space under the cap), the 24-vector Davidson subspace of the single-root solver, the
+     matrix-free search space of the ensemble solver (clipped so that its two arrays stay within the 256 MiB that they had at
+     the old cap: 2048 vectors at the new one, with the floor of 96 vectors costing 12 MiB) and the multiplet bundle check of
+     the symmetry representation. The certificate below is not sized by it: it works in the reduced coordinates (orbital pairs
+     and spin-adapted CI coordinates: 1789 to 1850 for the three [8]annulene states, whose projected tangents have ranks 137,
+     289 and 329), with its rank bound and its 64 MiB scratch unchanged. `c_gasscf_many_dets_ci` tests the CI solvers at 4900
+     determinants (the open Hubbard chain of 8 sites against the FCI of PySCF to $10^{-12}$; the blocked and the full-space
+     solver on random integrals of 8 irreps: one energy and one vector) and the refusal of 15876 determinants, by name, by them
+     and by the joint solver; `c_gasscf_many_dets_methane` (label `long`: the preconditioner and the certificate take an exact
+     Hessian-vector product per reduced coordinate) runs the joint solver on CAS(8,8) of Td methane, 4900 determinants,
+     against the CASSCF of PySCF.
+     A single lowest-root minimization also requires a projected stability
      certificate. It builds the complete projected Hessian with one exact HVP per certified tangent direction,
      checks symmetry, and diagonalizes the full matrix. The current supported range is projected rank at most
      1024 (512 before 1.1.1) and at most 64 MiB of conservative certificate-owned dense scratch. The bound covers the
