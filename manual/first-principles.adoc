@@ -43,7 +43,7 @@ The product rule first gives latexmath:[\partial_i\rho=2\operatorname{Re}(\psi^\
 K-G=-\frac{\hbar^2}{4m}\Delta\rho.
 ++++
 
-For a Pauli spinor this is a componentwise identity for the spatial covariant kinetic term. A Zeeman term is a local multiplication operator; it adds no derivative boundary term. This identity is exact for the stated scalar or Pauli kinetic operator. It does not, by itself, prove an all-orders four-component Dirac regional variational theorem. For a stationary Dirac state K3 (option (ii); <<sec-gamma-mc-rel>>) takes latexmath:[J^0] to be the closure field of the slice representative latexmath:[\mathcal L_J] of the first-order action, a hypothesis of the rank of H5 whose Euler–Lagrange equation, regional first variation and boundary-vector uniqueness remain open.
+For a Pauli spinor this is a componentwise identity for the spatial covariant kinetic term. A Zeeman term is a local multiplication operator; it adds no derivative boundary term. This identity is exact for the stated scalar or Pauli kinetic operator. It does not, by itself, prove an all-orders four-component Dirac regional variational theorem. For a stationary Dirac state K3 (option (ii); <<sec-gamma-mc-rel>>) takes latexmath:[J^0] to be the closure field of the slice representative latexmath:[\mathcal L_J] of the first-order action, a hypothesis of the rank of H5 whose Euler–Lagrange equation, regional first variation and boundary-vector uniqueness remain open (the symbolic checks of 2026-12-23 support them, and the Lean statement L9 is open).
 
 The two densities have the same integral over all space when the surface term at infinity vanishes. They need not agree over a finite region:
 

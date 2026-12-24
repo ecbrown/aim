@@ -22,7 +22,7 @@
  *   6. the project (AIM-H5) of the same file gives the same state;
  *   7. the selector is J^0 = psi^dagger psi (positive, conserved), never the scalar density psibar psi: the populations add up to
  *      the electron number, which psibar psi would miss by twice the small-component population. For four-component
- *      electrons the closure residual of K3 that the J^0 selector leaves, the net flux of the small-component density through
+ *      electrons the boundary term of the second-order representative that the J^0 selector leaves, the net flux of the small-component density through
  *      the boundary of each basin (small_component_boundary_flux), is computed, never rescaled, and checked against the
  *      small-component populations that the DIRAC-NEO export prints for the same states, the sum over the basins, the c^-2
  *      scaling and finite differences of the density of the small components.
@@ -528,7 +528,7 @@ int main(void)
         if (d) aim_wfx_4c_density_destroy(d);
     }
 
-    /* 7. the small-component boundary flux, K3 residual of the J^0 selector */
+    /* 7. the small-component boundary flux, the boundary term of the second-order representative on the J^0 zero-flux surface */
     check_small_component_flux(ctx);
 
     /* 6. the project of the same file */

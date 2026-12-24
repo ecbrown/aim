@@ -384,7 +384,9 @@ typedef struct aim_mc_basin_result {
      * the scalar density, which is never a selector. The amplitude boundary term of the second-order Dirac action, on a surface
      * with outward normal n, is -(eps/2) sum_s m_s^-1 d_n(psibar psi)_s. On the zero-flux surface of Gamma_MC^rel = sum_s
      * (m_e/m_s) J_s^0, where sum_s m_s^-1 d_n J^0_s vanishes and J^0 = psibar psi + 2 rho_S, it equals
-     * +eps sum_s m_s^-1 d_n rho_S,s: the closure defect of the J^0 selector with respect to K3. It is reported, never
+     * +eps sum_s m_s^-1 d_n rho_S,s: the boundary term that the zero-flux surface of the J^0 selector leaves in the
+     * second-order representative, a property of that representative and not of K3 (it is absent for the slice representative
+     * L_J that K3 names; CONVENTIONS.md section 6 item 6). It is reported, never
      * subtracted from the field and never rescaled. The nonrelativistic nuclei have rho_S = 0, so only the electron term
      * m_e^-1 d_n rho_S,e remains. Atomic units; the three numbers below are the eps = 1 moment over the whole closed boundary
      * of a basin, computed through the divergence theorem on the sampled basin. */

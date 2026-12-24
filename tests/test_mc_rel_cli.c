@@ -6,8 +6,8 @@
  *
  * `aim mc tests/data/neo_h2_4c.wfx --cp` prints the field label, the registry status of the field, the critical points of the
  * field, the population of every species in each basin and the closure of each sum; with --electrons-only it partitions
- * J_e^0 alone. For four-component electrons it also prints the DIAGNOSTIC small_component_boundary_flux lines, the closure
- * residual of K3 that the J^0 selector leaves (the net flux of the small-component density through the boundary of each
+ * J_e^0 alone. For four-component electrons it also prints the DIAGNOSTIC small_component_boundary_flux lines, the boundary
+ * term of the second-order representative that the J^0 selector leaves (the net flux of the small-component density through the boundary of each
  * basin), which --no-diagnostics omits and a Levy-Leblond state, with no small component, does not have.
  * `aim run --selector gamma_mc_rel` is refused: the field is RED in the selector registry, a diagnostic until
  * promoted (the same policy that refuses gamma_MC). The fixture is the one of test_mc_rel.c.
@@ -88,7 +88,8 @@ int main(void)
     CHECK(fabs(value_after(out, "CLOSURE species=e", "sum_N=") - 2.0) < 1e-5, "the electron populations add up to 2");
     CHECK(fabs(value_after(out, "CLOSURE species=H", "sum_N=") - 1.0) < 1e-5, "the proton populations add up to 1");
     CHECK(strstr(out, "no claim of the theory") != NULL, "every result says that a RED field is a diagnostic");
-    /* the K3 residual of the J^0 selector: labelled, per basin, with the small-component population, summed to zero */
+    /* the boundary term of the second-order representative on the J^0 zero-flux surface: labelled, per basin, with the small-component
+     * population, summed to zero (the status token keeps its spelling of 1.1.0) */
     CHECK(strstr(out, "DIAGNOSTIC small_component_boundary_flux field=gamma_mc_rel quantity=sum_s m_s^-1 d_n rho_S,s") != NULL &&
               strstr(out, "status=K3-residual-of-the-J0-selector-never-rescaled") != NULL,
           "the diagnostic is labelled small_component_boundary_flux and says that it is never rescaled\n%s", out);
