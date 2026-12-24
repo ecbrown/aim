@@ -97,7 +97,10 @@ typedef struct aim_fci_result {
     double  transition_dipole_01_au[3];
     double  cusp_slope_ratio;      /* measured -(1 / 2 rho) d rho / dr|_{r->0.005} / Z_A */
     aim_wfn **root_wfn;            /* owned [roots_cap] electronic charge marginals; RKB_LL supplies ground-state large components */
-    aim_mc_state *mc_state;        /* ground-state marginal species, available for NR and full DCG NEO-FCI */
+    aim_mc_state *mc_state;        /* ground-state marginal species, available for NR and full DCG NEO-FCI; the electron slot of the
+                                      DCG state (small components not zero) is a four-component density the state owns: the flux of the
+                                      small-component density (AIM_MC_DIAG_SMALL_COMPONENT_FLUX) and the Dirac kinetic energy density are
+                                      available, and the basin interaction energies refuse it (mc_bie_refused_dirac_species) */
     double *transition_rdm_01_ao;  /* owned [nao*nao] spin-summed real <0|a† a|1> in the AO basis */
     aim_fci_state4c *state_4c;     /* owned, clamped one-electron Dirac runs only: the spinor state of every root,
                                     * for aim_fci_write_state_wfx; NULL for every other run */

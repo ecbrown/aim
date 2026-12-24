@@ -474,9 +474,10 @@ AIM_API int32_t aim_mc_state_attach_electrons_source(
 AIM_API int32_t aim_mc_state_attach_electrons_4c(aim_mc_state *mc, const aim_wfx_4c_density *density);
 
 /* Declare the picture of the electron slot of a callback source or of a wavefunction that holds a density other than the
- * nonrelativistic one (enum aim_mc_electron_field): the relativistic NEO-FCI declares the J^0 marginals of its Dirac
- * spinors this way. AIM_ERR_ARG for a value that is not one of the four, AIM_ERR_UNSUPPORTED when the slot holds a
- * four-component state, which declares its own picture, or no electrons. */
+ * nonrelativistic one (enum aim_mc_electron_field): the relativistic NEO-FCI declares the J^0 marginal of its Dirac spinors this
+ * way where its small components are zero (c >= 1e7); otherwise the electron slot of that state is a four-component density that
+ * the state owns (the natural spinors of the electron one-matrix), which declares its own picture. AIM_ERR_ARG for a value that
+ * is not one of the four, AIM_ERR_UNSUPPORTED when the slot holds a four-component state, or no electrons. */
 AIM_API int32_t aim_mc_state_set_electron_field(aim_mc_state *mc, int32_t field);
 
 /* Request diagnostics (AIM_MC_DIAG_* bits; 0 clears them) for the following aim_mc_integrate_basins. AIM_ERR_ARG for an
@@ -693,7 +694,9 @@ AIM_API int32_t aim_mc_integrate_basins(
  * mc_bie_refused_species_callback_density, mc_bie_classical_assignment_ambiguous, mc_bie_multi_puncture_basin,
  * mc_bie_species_without_orbitals, mc_bie_too_many_species, mc_bie_basin_count, mc_bie_field_unresolved,
  * mc_bie_mixed_kinetic_family, mc_bie_reference_unavailable, mc_bie_refused_four_component_state, mc_bie_native_operator_absent,
- * mc_bie_operator_not_reproduced, mc_bie_operator_declaration_inapplicable.
+ * mc_bie_operator_not_reproduced, mc_bie_operator_declaration_inapplicable, mc_bie_refused_dirac_species (the quantum species
+ * are Dirac particles, the relativistic NEO-FCI route: their kinetic energy, Coulomb cumulants over spinors and Gaunt channel are not
+ * located).
  * A pair sector that carries no tensor is never replaced by the product of the 1-RDMs unless the state declares a Hartree
  * product (aim_mc_state_declare_hartree_product, or <Model> NEO-HF in the file). */
 #define AIM_MC_BIE_MAX_BASINS 64

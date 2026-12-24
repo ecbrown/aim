@@ -549,7 +549,8 @@ static int case_refusals(aim_ctx *ctx)
     } else {
         aim_test_skip("the Kohn-Sham NEO fixture does not load as a multicomponent state");
     }
-    /* the full no-pair relativistic NEO-FCI: the electron slot is a J0 marginal without spinors */
+    /* the full no-pair relativistic NEO-FCI: the electron slot is the four-component density of its one-matrix, and the quantum
+     * species are Dirac particles whose kinetic energy, Coulomb cumulants over spinors and Gaunt channel are not located */
     {
         int32_t frc = AIM_OK;
         const double Z[2] = {1.0, 1.0}, m[2] = {AIM_M_PROTON_AU, AIM_M_DEUTERON_AU};
@@ -570,7 +571,31 @@ static int case_refusals(aim_ctx *ctx)
         memset(&res, 0, sizeof(res));
         frc = aim_run_fci(ctx, 2, Z, m, xyz, &cfg, &res);
         CHECK(frc == AIM_OK && res.mc_state != NULL, "the relativistic NEO-FCI state");
-        if (frc == AIM_OK && res.mc_state) expect_refusal("full no-pair NEO-FCI", ctx, res.mc_state, &opt, "mc_bie_refused_electron_callback_density");
+        if (frc == AIM_OK && res.mc_state) expect_refusal("full no-pair NEO-FCI", ctx, res.mc_state, &opt, "mc_bie_refused_dirac_species");
+        aim_fci_result_free(&res);
+    }
+    /* the electrons as the J0 marginal of a model without its spinors, declared by the caller on a scalar wavefunction: not a
+     * density of the operator the host solved */
+    {
+        const double Z[2] = {1.0, 1.0}, m[2] = {AIM_M_PROTON_AU, AIM_M_DEUTERON_AU};
+        const double xyz[6] = {0.0, 0.0, -1.0, 0.0, 0.0, 1.0};
+        aim_fci_config cfg;
+        aim_fci_config_default(&cfg);
+        cfg.basis_name = "sto-3g";
+        cfg.neo_basis_name = "nakai-3-s";
+        cfg.net_charge = 1;
+        cfg.multiplicity = 2;
+        cfg.n_roots = 1;
+        cfg.clamped_bo = 1;
+        cfg.enable_neo_fci = 1;
+        aim_fci_result res;
+        memset(&res, 0, sizeof(res));
+        const int32_t frc = aim_run_fci(ctx, 2, Z, m, xyz, &cfg, &res);
+        CHECK(frc == AIM_OK && res.mc_state != NULL, "the nonrelativistic NEO-FCI state");
+        if (frc == AIM_OK && res.mc_state) {
+            CHECK(aim_mc_state_set_electron_field(res.mc_state, AIM_MC_ELECTRON_FIELD_J0) == AIM_OK, "declare the J0 picture of the scalar electrons");
+            expect_refusal("J0 declared on scalar electrons", ctx, res.mc_state, &opt, "mc_bie_refused_electron_callback_density");
+        }
         aim_fci_result_free(&res);
     }
     return g_fail;

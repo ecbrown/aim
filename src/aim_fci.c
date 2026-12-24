@@ -7307,6 +7307,82 @@ cleanup:
     return rc;
 }
 
+/* The one-matrix g_ij = <a_j^+ a_i> = sum over the other species' configurations of c_i c_j^* of one species of a product-space CI vector
+ * (the layout of aim_fci_species_density: row-major in the species dimensions, an outer block and an inner stride). rho = sum_ij g_ij
+ * u_j^+ u_i for the spinors u. */
+static void aim_fci_species_one_matrix(int ns, int stride, int dim, const double *cr, const double *ci, double *gr, double *gi)
+{
+    const int n_other = dim / ns;
+    memset(gr, 0, (size_t)ns * (size_t)ns * sizeof(double));
+    memset(gi, 0, (size_t)ns * (size_t)ns * sizeof(double));
+    for (int sub = 0; sub < n_other; ++sub) {
+        const size_t outer = (size_t)(sub / stride), inner = (size_t)(sub % stride);
+        for (int i = 0; i < ns; ++i) {
+            const size_t ix = (outer * (size_t)ns + (size_t)i) * (size_t)stride + inner;
+            for (int j = 0; j < ns; ++j) {
+                const size_t jx = (outer * (size_t)ns + (size_t)j) * (size_t)stride + inner;
+                gr[(size_t)i * (size_t)ns + (size_t)j] += cr[ix] * cr[jx] + ci[ix] * ci[jx];
+                gi[(size_t)i * (size_t)ns + (size_t)j] += ci[ix] * cr[jx] - cr[ix] * ci[jx];
+            }
+        }
+    }
+}
+
+/* The electron slot of the multicomponent state of the Dirac-Coulomb-Gaunt route. The electron one-matrix over the positive-energy
+ * spinors is the density of a four-component state, large and small components: aim_fci_4c_density_create makes it, the state owns
+ * it, and the small-component density, its flux through the basins (AIM_MC_DIAG_SMALL_COMPONENT_FLUX) and the Dirac kinetic energy
+ * density are those of the file route. A state whose small components are zero (c >= 1e7: the nonrelativistic limit) has none to
+ * evaluate; its slot is the scalar J^0 marginal w, declared J^0 as before, and the flux is refused for it. Any other failure is
+ * the failure of the run, not a different representation. */
+static int32_t aim_fci_dcg_electron_slot(aim_mc_state *mc, const aim_wfn *w, const aim_wfn *geom,
+                                         const aim_fci_rkb_basis *basis, int ns, int stride, int dim, const double *cr,
+                                         const double *ci, double c, const aim_fci_config *cfg, double energy)
+{
+    const size_t m = (size_t)ns;
+    double *gr = (double *)calloc(m * m, sizeof(double)), *gi = (double *)calloc(m * m, sizeof(double));
+    if (!gr || !gi) {
+        free(gr);
+        free(gi);
+        return AIM_ERR_NOMEM;
+    }
+    aim_fci_species_one_matrix(ns, stride, dim, cr, ci, gr, gi);
+    aim_fci_4c_electron_input in;
+    memset(&in, 0, sizeof(in));
+    in.n_atoms = geom->n_atoms;
+    in.atomic_Z = geom->atomic_Z;
+    in.atom_xyz = geom->atom_xyz;
+    in.n_raw = basis->nraw;
+    in.terms = basis->terms;
+    in.n_spinors = ns;
+    in.re = basis->re;
+    in.im = basis->im;
+    in.g_re = gr;
+    in.g_im = gi;
+    in.c_light = c;
+    in.electron_count = 1.0;
+    in.hamiltonian = "4C-DCG";
+    int32_t st = AIM_OK;
+    aim_wfx_4c_density *d = aim_fci_4c_density_create(&in, &st);
+    free(gr);
+    free(gi);
+    if (!d) {
+        if (st != AIM_ERR_UNSUPPORTED) return st;
+        int32_t rc = aim_mc_state_attach_electrons_wfn(mc, w);
+        if (rc == AIM_OK) rc = aim_mc_state_set_electron_field(mc, AIM_MC_ELECTRON_FIELD_J0);
+        return rc;
+    }
+    /* the state carries the field it was solved in and the energy of its eigenvalue */
+    d->state_energy = energy;
+    for (int k = 0; k < 3; ++k) {
+        d->em_efield[k] = cfg->e_field_au[k];
+        d->em_gauge_origin[k] = cfg->gauge_origin_bohr[k];
+    }
+    d->em_has_gauge_origin = (cfg->e_field_au[0] != 0.0 || cfg->e_field_au[1] != 0.0 || cfg->e_field_au[2] != 0.0) ? 1 : 0;
+    int32_t rc = aim_mc_state_attach_electrons_4c_owned(mc, d);
+    if (rc != AIM_OK) aim_wfx_4c_density_destroy(d);
+    return rc;
+}
+
 /* Uniform electric perturbation projected onto the same zero-field positive-energy
  * spinors for both field signs. The small components enter in their own metric. */
 static int32_t aim_fci_rkb_electric(const aim_wfn *geom, const aim_fci_rkb_basis *b, const double origin[3],
@@ -7611,10 +7687,13 @@ static int32_t aim_fci_dirac_coulomb_gaunt(const aim_wfn *geom, int nsp, const i
                     out->mc_state = aim_mc_state_create("lab_pinned", AIM_MC_NORM_PARTICLE_COUNTING, &rc);
                     if (!out->mc_state)
                         goto cleanup;
-                    rc = aim_mc_state_attach_electrons_wfn(out->mc_state, w);
                     /* the electron marginal of this route is psi^dagger psi of the positive-energy Dirac spinors (large and
-                     * small components), and so are the nuclear ones: the state partitions Gamma_MC^rel */
-                    if (rc == AIM_OK) rc = aim_mc_state_set_electron_field(out->mc_state, AIM_MC_ELECTRON_FIELD_J0);
+                     * small components), and so are the nuclear ones: the state partitions Gamma_MC^rel. The electron
+                     * slot is the four-component density of the one-matrix; the nuclear species are Dirac particles too,
+                     * and the state says so (the basin interaction energies refuse it by name until their channels are located) */
+                    rc = aim_fci_dcg_electron_slot(out->mc_state, w, geom, &basis[0], n[0], stride[0], dim, cr, ci, c, cfg,
+                                                   out->energies_ha[0]);
+                    if (rc == AIM_OK) rc = aim_mc_state_declare_dirac_species(out->mc_state);
                 } else {
                     if (i - 1 < 2)
                         out->nuclear_species_kinetic_ha[i - 1] = kin;

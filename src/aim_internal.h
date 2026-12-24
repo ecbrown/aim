@@ -3611,6 +3611,33 @@ AIM_INTERNAL AIM_MAYBE_UNUSED double aim_mc_state_electron_count(const aim_mc_st
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_mc_bie_classical_charges(const aim_mc_state *mc, int32_t *n_out, double **z_out, double **xyz_out);
 /* The four-component electrons of the state (borrowed or owned), NULL when the electron slot is not a four-component density */
 AIM_INTERNAL AIM_MAYBE_UNUSED const aim_wfx_4c_density *aim_mc_state_electron_4c(const aim_mc_state *mc);
+/* The electron slot as a four-component density that the state owns (a density made in process, aim_fci_4c_density.c): attached as
+ * aim_mc_state_attach_electrons_4c attaches it, and destroyed with the state. On failure nothing is attached and the caller keeps it. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_mc_state_attach_electrons_4c_owned(aim_mc_state *mc, aim_wfx_4c_density *density);
+/* Every quantum species of the state is a positive-energy Dirac particle (the Dirac-Coulomb-Gaunt route of aim_run_fci): its entry holds
+ * the scalar J^0 = psi^dagger psi marginal, not the spinors, so that its kinetic energy, its pair cumulants with the other species and
+ * the Gaunt channel are not those of a Schroedinger particle. The basin interaction energies refuse such a state by name. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_mc_state_declare_dirac_species(aim_mc_state *mc);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_mc_state_species_dirac(const aim_mc_state *mc);
+/* The electron of an in-process relativistic NEO-FCI state as a four-component density (aim_fci_4c_density.c). The positive-energy
+ * spinors u_i of the electron are given by their coefficients on the raw Cartesian primitives, [primitive][component][spinor] with the
+ * components (large alpha, large beta, small alpha, small beta); g is the one-matrix g_ij = <a_j^+ a_i> (trace = the electron number).
+ * Every primitive sits on one of the atoms. The density carries the natural spinors of g. AIM_ERR_UNSUPPORTED: the small components are
+ * zero everywhere (the large component is the whole density; the nonrelativistic limit). */
+typedef struct aim_fci_4c_electron_input {
+    int32_t n_atoms;
+    const double *atomic_Z;      /* [n_atoms] */
+    const double *atom_xyz;      /* [3 n_atoms] */
+    int32_t n_raw;
+    const aim_prim_term *terms;  /* [n_raw] centre, angular exponents, exponent */
+    int32_t n_spinors;
+    const double *re, *im;       /* [n_raw][4][n_spinors] */
+    const double *g_re, *g_im;   /* [n_spinors][n_spinors] */
+    double c_light;
+    double electron_count;       /* an integer; the occupations of the natural spinors add up to it */
+    const char *hamiltonian;     /* the label of the state, first token "4C-" */
+} aim_fci_4c_electron_input;
+AIM_INTERNAL AIM_MAYBE_UNUSED aim_wfx_4c_density *aim_fci_4c_density_create(const aim_fci_4c_electron_input *in, int32_t *status_out);
 /* The electron-species tensor Gamma[i_e, a_s, j_e, b_s] of the quantum species, with its orbital counts; NULL when none is attached */
 AIM_INTERNAL AIM_MAYBE_UNUSED const double *aim_mc_state_ea_tensor(const aim_mc_state *mc, int32_t quantum_species_idx,
                                                                    int32_t *n_e_orb_out, int32_t *n_sp_orb_out);

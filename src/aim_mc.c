@@ -89,6 +89,9 @@ struct aim_mc_state {
     /* The state is a Hartree product of its components (a nuclear-electronic Hartree-Fock state): a pair sector without a tensor
      * then has the zero cumulant. Declared by the model of the file or by the caller; never inferred from missing data. */
     int32_t           product_declared;
+    /* Every quantum species is a positive-energy Dirac particle (the Dirac-Coulomb-Gaunt route of aim_run_fci); the entries of the
+     * species hold the scalar J^0 marginals. Declared by the producer of the state, never inferred. */
+    int32_t           species_dirac;
     /* The net charge the file declares (<Net Charge>), when it does: the guard of the classical-charge assignment of the basin energies */
     int32_t           has_declared_net_charge;
     double            declared_net_charge;
@@ -1051,8 +1054,10 @@ int32_t aim_mc_state_attach_electrons_source(
 int32_t aim_mc_state_attach_electrons_4c(aim_mc_state *mc, const aim_wfx_4c_density *density)
 {
     if (!mc || !density) return AIM_ERR_ARG;
-    /* a relaxed (response) 1-RDM is not the density of a state, and a declared count must be the one the trace holds */
-    if (strstr(density->density_kind, "RELAXED") != NULL) return AIM_ERR_UNSUPPORTED;
+    /* a relaxed (response) 1-RDM is not the density of a state, and a declared count must be the one the trace holds; an UNRELAXED
+     * kind (CI_UNRELAXED, the expectation value of the state) contains the substring and is one */
+    if (strstr(density->density_kind, "RELAXED") != NULL && strstr(density->density_kind, "UNRELAXED") == NULL)
+        return AIM_ERR_UNSUPPORTED;
     if (!isfinite(density->electron_count) || density->electron_count < 0.0 ||
         fabs(density->rdm_trace - density->electron_count) > 1e-8 * fmax(1.0, density->electron_count)) {
         return AIM_ERR_UNSUPPORTED;
@@ -1092,6 +1097,27 @@ int32_t aim_mc_state_attach_electrons_4c(aim_mc_state *mc, const aim_wfx_4c_dens
     return aim_mc_replace_electrons(mc, &next);
 }
 
+AIM_INTERNAL int32_t aim_mc_state_attach_electrons_4c_owned(aim_mc_state *mc, aim_wfx_4c_density *density)
+{
+    int32_t rc = aim_mc_state_attach_electrons_4c(mc, density);
+    if (rc != AIM_OK) return rc;
+    /* the state replaced the density it owned before (aim_mc_replace_electrons) and now owns this one */
+    mc->e_owned_4c = density;
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_mc_state_declare_dirac_species(aim_mc_state *mc)
+{
+    if (!mc) return AIM_ERR_ARG;
+    mc->species_dirac = 1;
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_mc_state_species_dirac(const aim_mc_state *mc)
+{
+    return mc ? mc->species_dirac : 0;
+}
+
 int32_t aim_mc_state_set_electron_field(aim_mc_state *mc, int32_t field)
 {
     if (!mc || field < AIM_MC_ELECTRON_FIELD_UNSPECIFIED || field > AIM_MC_ELECTRON_FIELD_2C_PICTURE) return AIM_ERR_ARG;
@@ -1117,6 +1143,7 @@ int32_t aim_mc_state_remove_species(aim_mc_state *mc)
     aim_mc_state next = *mc;
     next.species = NULL;
     next.n_species = 0;
+    next.species_dirac = 0; /* no species left to be Dirac particles */
     next.center_xyz = NULL;
     int32_t rc = aim_mc_rebuild_centers(&next);
     if (rc != AIM_OK) return rc;

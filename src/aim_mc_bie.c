@@ -705,6 +705,16 @@ static int32_t bie_prepare(const aim_mc_state *mc, const aim_mc_bie_options *opt
     const aim_wfn *ew = aim_mc_state_electron_wfn(mc);
     const aim_wfx_4c_density *d4 = aim_mc_state_electron_4c(mc);
     if (!P->info.has_electrons) return bie_refuse(rep, "mc_bie_electron_slot_absent", "the state has no electrons: the field energy needs the electron slot");
+    if (aim_mc_state_species_dirac(mc)) {
+        /* the Dirac-Coulomb-Gaunt NEO-FCI route: the electron slot is the four-component density, but the nuclei are Dirac particles
+         * too and the species hold their scalar J0 marginals only. The rows would lack the Dirac kinetic energy of the nuclei, their
+         * Coulomb cumulants over the spinors and the Gaunt channel of the Hamiltonian (the Fermi-contact scale 8 pi rho(0) / (3 M c^2),
+         * 8e-8 Ha per proton for the hydrogen atom): a sum that closes against the eigenvalue only to the size of the channels it
+         * omits, and says so in a message, is not a closure, so the state is refused by name. */
+        return bie_refuse(rep, "mc_bie_refused_dirac_species",
+                          "the quantum species are positive-energy Dirac particles (Dirac-Coulomb-Gaunt NEO-FCI): their Dirac kinetic energy, "
+                          "Coulomb cumulants over spinors and the Gaunt channel are not located by this version; the species hold scalar J0 marginals only");
+    }
     if (!ew && !d4) {
         return bie_refuse(rep, "mc_bie_refused_electron_callback_density",
                           "the electron slot is a callback density: it has no wavefunction, so no Coulomb field of its pair density");
@@ -715,8 +725,8 @@ static int32_t bie_prepare(const aim_mc_state *mc, const aim_mc_bie_options *opt
     } else {
     if (P->info.electron_field == AIM_MC_ELECTRON_FIELD_J0) {
         return bie_refuse(rep, "mc_bie_refused_electron_callback_density",
-                          "the electrons are the J0 marginal of a four-component model without its spinors (the full no-pair NEO-FCI route): "
-                          "no operator-matched field energy, and its nuclei are Dirac particles with Gaunt coupling");
+                          "the electrons are the J0 marginal of a four-component model without its spinors (a scalar wavefunction declared J0): "
+                          "no operator-matched field energy");
     }
     if (P->info.electron_field == AIM_MC_ELECTRON_FIELD_2C_PICTURE) {
         return bie_refuse(rep, "mc_bie_refused_two_component_picture",
