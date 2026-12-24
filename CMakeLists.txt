@@ -3061,6 +3061,16 @@ foreach(_aim_scf_sym_case water methane ethylene benzene linear openshell field 
 endforeach()
 unset(_aim_scf_sym_case)
 
+# 9b'. The store of shell-quartet blocks of the direct J/K build and its screening statistics (src/aim_ints_md.c): the
+#      engine evaluates each canonical quartet twice however many tau = 0 builds follow, every later build replays the
+#      blocks in the bits of the direct build, a small budget leaves the handle direct, and the screened fractions stay
+#      above their floors. The test counts work, not time (internal functions: static library, no hosted twin).
+add_executable(test_ints_store_c tests/test_ints_store.c)
+target_link_libraries(test_ints_store_c PRIVATE aim_static)
+target_include_directories(test_ints_store_c PRIVATE src)
+aim_apply_c_flags(test_ints_store_c FALSE)
+add_test(NAME c_ints_store COMMAND test_ints_store_c)
+
 # 9b. Symmetry-closed localized neighbor domains: cell-list graph parity, adaptive coefficient support, and
 #     domain-family equivariance under a finite non-Abelian-capable operation interface (source-only internal test).
 add_executable(test_local_sym_domain_c tests/test_local_sym_domain.c)
@@ -3334,6 +3344,7 @@ list(APPEND AIM_SLOW_TESTS c_sym_4c_partner)
 list(APPEND _aim_worker_tests c_sym_4c_partner)
 # symmetry item J: these tests own the configured AIM pool; the larger ones are slow
 list(APPEND _aim_worker_tests ${AIM_SCF_SYM_TESTS})
+list(APPEND _aim_worker_tests c_ints_store)
 list(APPEND _aim_worker_tests c_sym_c20_ih c_sym_methane_td)
 list(APPEND _aim_worker_tests c_grid_route c_grid_route_cli)
 list(APPEND AIM_SLOW_TESTS c_cps_orbit_nonbenzene c_cps_orbit_benzene c_scf_sym_benzene c_scf_sym_linear c_scf_sym_openshell c_scf_sym_alkane c_grid_sym_tetragonal

@@ -16,6 +16,14 @@
 
 #include "aim_internal.h"
 
+#if !defined(__wasm__) && !defined(AIM_DISABLE_PTHREADS)
+#  if defined(_MSC_VER) && !defined(__clang__)
+#    include <intrin.h>
+#  else
+#    include <stdatomic.h>
+#  endif
+#endif
+
 #define QINTS_LMAX_MAX AIM_MAX_ANGULAR_MOMENTUM /* max angular momentum per shell */
 #define QINTS_LTOT_MAX (4 * QINTS_LMAX_MAX)
 #define QINTS_NCART_MAX (((QINTS_LMAX_MAX + 1) * (QINTS_LMAX_MAX + 2)) / 2)
@@ -42,6 +50,71 @@ typedef struct qints_pair {
     double  Q;          /* the same for the contracted pair: |(ab|cd)| <= Q_ab Q_cd */
 } qints_pair;
 
+/* A flag that threads may read and change at the same time (single-threaded builds: a plain int) */
+#if defined(__wasm__) || defined(AIM_DISABLE_PTHREADS)
+typedef int qints_flag;
+static int  qints_flag_load(const qints_flag *f) { return *f; }
+static void qints_flag_store(qints_flag *f, int v) { *f = v; }
+static int  qints_flag_cas(qints_flag *f, int expected, int desired)
+{
+    if (*f != expected) return 0;
+    *f = desired;
+    return 1;
+}
+#elif defined(_MSC_VER) && !defined(__clang__)
+typedef volatile long qints_flag;
+static int  qints_flag_load(const qints_flag *f) { return (int)_InterlockedCompareExchange((volatile long *)f, 0, 0); }
+static void qints_flag_store(qints_flag *f, int v) { (void)_InterlockedExchange(f, (long)v); }
+static int  qints_flag_cas(qints_flag *f, int expected, int desired)
+{
+    return _InterlockedCompareExchange(f, (long)desired, (long)expected) == (long)expected;
+}
+#else
+typedef atomic_int qints_flag;
+static int  qints_flag_load(const qints_flag *f) { return atomic_load_explicit((qints_flag *)f, memory_order_acquire); }
+static void qints_flag_store(qints_flag *f, int v) { atomic_store_explicit(f, v, memory_order_release); }
+static int  qints_flag_cas(qints_flag *f, int expected, int desired)
+{
+    return atomic_compare_exchange_strong_explicit(f, &expected, desired, memory_order_acq_rel, memory_order_acquire);
+}
+#endif
+
+/* Quartets are dealt into this fixed number of batches, whatever the thread count. Each batch sums into its own
+ * J and K; the batches of one wave (one per thread) run concurrently and are then added in batch order, so the
+ * result does not depend on the number of threads. Memory: threads x (2 n_dm nao^2 + one quartet workspace). */
+#define QINTS_NBATCH 61
+
+/* The store of the shell-quartet blocks of a handle (aim_ints_store_info in aim_internal.h). A J/K build with tau = 0
+ * evaluates every canonical quartet (ab|cd) = pair pb >= pair pk whatever the density, so the blocks can be kept and the
+ * builds that follow only digest them: the Newton solver of the native SCF forms one such build per Hessian-vector
+ * product, dozens per iteration. A block is the engine's own output, nab x ncd doubles in [ij * ncd + kl] order. The blocks
+ * of a batch (the quartets that the walk of one batch meets, in increasing quartet number) follow each other in the order
+ * of that walk, so that a build reads the store from the front to the back, a batch at a time: the segment of batch b
+ * starts at base[b], and a block is found by adding the sizes of the blocks that precede it.
+ * The store is filled by the second C1 build that is eligible (a build with tau = 0, or a response build, which screens but
+ * whose blocks are all kept; the first only counts), in parallel (every quartet owns its block), published with a release
+ * store of state and read-only once READY, so any number of concurrent builds may read it. It is bounded: over its
+ * budget, or without the memory, the handle stays direct. */
+
+enum { QINTS_STORE_EMPTY = 0, QINTS_STORE_FILLING = 1, QINTS_STORE_READY = 2, QINTS_STORE_OFF = 3 };
+#define QINTS_STORE_DEFAULT_BYTES ((uint64_t)2 << 30)   /* 2 GiB: about 215 AOs of the compact code-test basis */
+#define QINTS_STORE_WASM_BYTES ((uint64_t)128 << 20)
+
+typedef struct qints_store {
+    qints_flag state;         /* QINTS_STORE_*; READY publishes the fields below */
+    qints_flag lock;          /* protects the counters and the decision to fill */
+    int64_t    n_builds;      /* builds planned: with tau = 0, or response builds */
+    int64_t    n_evaluated;   /* canonical shell quartets evaluated by builds of the handle (every kind of build) */
+    int64_t    n_replayed;    /* canonical shell quartets digested from the store */
+    int32_t    n_fills;
+    uint64_t   limit;         /* budget in bytes (blocks and tables); 0: no store */
+    uint64_t   bytes;         /* what the store holds now */
+    double    *data;
+    uint64_t   base[QINTS_NBATCH + 1]; /* the segment of batch b is data[base[b] .. base[b + 1] - 1] */
+    struct qints_reps *reps;  /* the representatives of the quartet orbits of the group last used (see qints_reps) */
+    int32_t    reps_refs;     /* builds reading reps */
+} qints_store;
+
 struct aim_ints {
     int32_t      nao, nsh, natom, lmax;
     double      *Z, *xyz;
@@ -49,6 +122,7 @@ struct aim_ints {
     qints_shell *sh;
     int32_t      npair;      /* nsh (nsh + 1) / 2, pair (A >= B) at A (A + 1) / 2 + B */
     qints_pair  *pair;
+    qints_store *store;      /* nullable: the quartet blocks of the tau = 0 builds (see above) */
     /* Hermite Coulomb recursion up to total order 4 lmax */
     int32_t      Ltab;
     int32_t     *rec_i1, *rec_i2;
@@ -271,6 +345,16 @@ static void qints_pair_free(qints_pair *pr)
     free(pr->qp);
 }
 
+static void qints_reps_free(struct qints_reps *rp);
+
+static void qints_store_free(qints_store *st)
+{
+    if (!st) return;
+    qints_reps_free(st->reps);
+    free(st->data);
+    free(st);
+}
+
 void aim_ints_destroy(aim_ints *in)
 {
     if (!in) return;
@@ -278,6 +362,7 @@ void aim_ints_destroy(aim_ints *in)
         for (int32_t k = 0; k < in->npair; ++k) qints_pair_free(&in->pair[k]);
     }
     free(in->pair);
+    qints_store_free(in->store);
     if (in->pstate) in->prov.destroy(in->pstate);
     qints_free_shells(in);
     free(in->Z); free(in->xyz); free(in->zeta);
@@ -860,6 +945,17 @@ static int32_t qints_finish(aim_ints *in)
         }
     }
     qints_work_free(&w);
+    /* A handle that cannot get its store control block simply never stores. */
+    if (rc == AIM_OK) {
+        in->store = (qints_store *)calloc(1, sizeof(qints_store));
+        if (in->store) {
+#if defined(__wasm__)
+            in->store->limit = QINTS_STORE_WASM_BYTES;
+#else
+            in->store->limit = QINTS_STORE_DEFAULT_BYTES;
+#endif
+        }
+    }
     return rc;
 }
 
@@ -1161,8 +1257,10 @@ typedef struct qints_tally {
     aim_ints_stats st;
     int32_t          fail;      /* AIM_OK or the first error */
     int64_t          n_images;  /* quartets that a representative of the group's orbit stands for */
-    int64_t          n_computed;/* evaluated quartets */
+    int64_t          n_computed;/* evaluated quartets: the ones that were digested, from the engine or from the store */
     int64_t          n_equivalent; /* the sum of their orbit sizes: what the build in C1 evaluates */
+    int64_t          n_replayed;/* of the digested quartets, the ones that came from the store */
+    int64_t          n_evaluated;/* quartets that the engine evaluated (digested or not: a filling build keeps the blocks that it screens) */
 } qints_tally;
 
 static void qints_tally_sum(const qints_tally *t, int32_t n, aim_ints_stats *out)
@@ -1291,84 +1389,221 @@ int32_t aim_md_int2e_full(aim_ctx *ctx, const aim_wfn *wfn, double *eri_out)
  * Direct Coulomb and exchange builds
  * ------------------------------------------------------------------------- */
 
-/* Quartets are dealt into this fixed number of batches, whatever the thread count. Each batch sums into its own
- * J and K; the batches of one wave (one per thread) run concurrently and are then added in batch order, so the
- * result does not depend on the number of threads. Memory: threads x (2 n_dm nao^2 + one quartet workspace). */
-#define QINTS_NBATCH 61
+/* The slots of the threads sit side by side in one array and their counters change with every quartet: the padding keeps the
+ * fields that a thread writes off the cache lines of the neighbours' (a line is 64 bytes on x86 and 128 on Apple silicon) */
+#define QINTS_CACHE_PAD 128
 
 typedef struct qints_jk_slot {
+    char        pad_head[QINTS_CACHE_PAD];
     qints_work  w;
     double     *J, *K;
     qints_tally t;
+    double     *cursor;   /* the block of the next quartet of the batch in the store (NULL: no store) */
+    char        pad_tail[QINTS_CACHE_PAD];
 } qints_jk_slot;
+
+enum { QINTS_PLAN_DIRECT = 0, QINTS_PLAN_FILL = 1, QINTS_PLAN_REPLAY = 2 };
 
 typedef struct qints_jk_job {
     const aim_ints *in;
     int32_t           n_dm, want_j, want_k, batch0;
     int32_t           symmetric;
+    int32_t           plan;    /* QINTS_PLAN_*: where the blocks of the quartets come from (tau = 0 builds only) */
+    int32_t           response; /* a response build: its blocks are exact (no primitive screening) in every plan */
     const double     *D;       /* [n_dm * nao * nao] */
     const double     *Ds;      /* [nsh * nsh] largest |D| of a shell block, both triangles, all densities */
     double            tau;
     qints_jk_slot    *slot;
     const aim_ints_sym_view *sv; /* the group in use (point-group reduction of the quartets), or NULL: C1 */
+    const qints_store *store;    /* the store being filled (plan FILL) or read (plan REPLAY) */
+    const struct qints_reps *reps; /* with a group and a store: the representatives of the orbits, found once (nullable) */
 } qints_jk_job;
 
-static void qints_digest(const qints_jk_job *jb, const qints_pair *bra, const qints_pair *ket, qints_jk_slot *sl,
-                         double wq)
+/* The representatives of the quartet orbits of a group, found once. With the blocks in the store a group-reduced build is
+ * mostly the orbit test of the quartets that are images: this is the list of the others, batch by batch and in the order
+ * that the walk of a batch meets them, so that a build that reads the list adds the same terms in the same order. The key
+ * is the table of the permutations of the shells of the active operations; a handle keeps the list of the last group. */
+struct qints_reps {
+    int32_t   n_act, nsh;
+    int32_t  *sperm;                          /* [n_act * nsh]: the key */
+    int32_t  *pb, *pk, *orbit;                /* [n]: the representatives */
+    uint64_t *off;                            /* [n]: and their blocks in the store (doubles from its start) */
+    int64_t   start[QINTS_NBATCH + 1];        /* the representatives of batch b are start[b] .. start[b + 1] - 1 */
+    int64_t   n_visited[QINTS_NBATCH];        /* the canonical quartets of batch b */
+};
+
+/* The same for four different shells: no integral is its own image, no two of the blocks that it updates overlap (the
+ * blocks (A,B), (C,D) and the K blocks (A,C), (B,C), (A,D), (B,D) with their transposes are eight different sets of
+ * elements), so the elements that do not change with the inner AO index can be summed in registers: each of them then
+ * receives the same additions in the same order, only without the trip to memory between them. The quartets of a shell
+ * with itself (a diagonal pair, a shell on both sides) keep the loops of qints_digest. */
+static void qints_digest_distinct(const qints_jk_job *jb, const qints_pair *bra, const qints_pair *ket, const double *blk,
+                                  qints_jk_slot *sl, double wq)
 {
     const aim_ints *in = jb->in;
     const qints_shell *sa = &in->sh[bra->A], *sb = &in->sh[bra->B];
     const qints_shell *sc = &in->sh[ket->A], *sd = &in->sh[ket->B];
-    size_t n = (size_t)in->nao;
-    for (int ij = 0; ij < bra->nab; ++ij) {
-        int i = ij / sb->nfunc, j = ij % sb->nfunc;
-        if (bra->A == bra->B && i < j) continue;
-        for (int kl = 0; kl < ket->nab; ++kl) {
-            int k = kl / sd->nfunc, l = kl % sd->nfunc;
-            if (ket->A == ket->B && k < l) continue;
-            if (bra == ket && ij < kl) continue;
-            size_t m = (size_t)sa->ao[i], q = (size_t)sb->ao[j], r = (size_t)sc->ao[k], s = (size_t)sd->ao[l];
-            double v = sl->w.out[(size_t)ij * ket->nab + kl];
-            if (wq != 1.0) v *= wq;
-            if (m == q) v *= 0.5;
-            if (r == s) v *= 0.5;
-            if (bra == ket && ij == kl) v *= 0.5;
-            for (int32_t d = 0; d < jb->n_dm; ++d) {
-                const double *D = jb->D + (size_t)d * n * n;
-                if (jb->symmetric) {
-                    /* half of the images; the caller adds the transpose */
-                    if (jb->want_j) {
-                        double *J = sl->J + (size_t)d * n * n;
-                        J[m * n + q] += 2.0 * v * D[r * n + s];
-                        J[r * n + s] += 2.0 * v * D[m * n + q];
+    const size_t n = (size_t)in->nao;
+    const int na = sa->nfunc, nb = sb->nfunc, nc = sc->nfunc, nd = sd->nfunc;
+    const size_t ncd = (size_t)ket->nab;
+    const int32_t *aoa = sa->ao, *aob = sb->ao, *aoc = sc->ao, *aod = sd->ao;
+    const int scaled = (wq != 1.0);
+    const int want_j = jb->want_j, want_k = jb->want_k, symmetric = jb->symmetric;
+    for (int32_t d = 0; d < jb->n_dm; ++d) {
+        const double *D = jb->D + (size_t)d * n * n;
+        double *J = want_j ? sl->J + (size_t)d * n * n : NULL;
+        double *K = want_k ? sl->K + (size_t)d * n * n : NULL;
+        for (int i = 0; i < na; ++i) {
+            const size_t m = (size_t)aoa[i];
+            for (int j = 0; j < nb; ++j) {
+                const size_t q = (size_t)aob[j];
+                const double *row = blk + (size_t)(i * nb + j) * ncd;
+                const double d_mq = D[m * n + q], d_qm = D[q * n + m];
+                double a_mq = want_j ? J[m * n + q] : 0.0, a_qm = (want_j && !symmetric) ? J[q * n + m] : 0.0;
+                for (int k = 0; k < nc; ++k) {
+                    const size_t r = (size_t)aoc[k];
+                    const double d_qr = D[q * n + r], d_mr = D[m * n + r], d_rq = D[r * n + q], d_rm = D[r * n + m];
+                    double k_mr = want_k ? K[m * n + r] : 0.0, k_qr = want_k ? K[q * n + r] : 0.0;
+                    double k_rm = (want_k && !symmetric) ? K[r * n + m] : 0.0, k_rq = (want_k && !symmetric) ? K[r * n + q] : 0.0;
+                    const double *rkl = row + (size_t)k * (size_t)nd;
+                    for (int l = 0; l < nd; ++l) {
+                        const size_t s = (size_t)aod[l];
+                        double v = rkl[l];
+                        if (scaled) v *= wq;
+                        if (symmetric) {
+                            if (want_j) {
+                                a_mq += 2.0 * v * D[r * n + s];
+                                J[r * n + s] += 2.0 * v * d_mq;
+                            }
+                            if (want_k) {
+                                k_mr += v * D[q * n + s];
+                                k_qr += v * D[m * n + s];
+                                K[m * n + s] += v * d_qr;
+                                K[q * n + s] += v * d_mr;
+                            }
+                            continue;
+                        }
+                        if (want_j) {
+                            const double jab = v * (D[r * n + s] + D[s * n + r]), jcd = v * (d_mq + d_qm);
+                            a_mq += jab;
+                            a_qm += jab;
+                            J[r * n + s] += jcd;
+                            J[s * n + r] += jcd;
+                        }
+                        if (want_k) {
+                            k_mr += v * D[q * n + s];
+                            k_qr += v * D[m * n + s];
+                            K[m * n + s] += v * d_qr;
+                            K[q * n + s] += v * d_mr;
+                            k_rm += v * D[s * n + q];
+                            K[s * n + m] += v * d_rq;
+                            k_rq += v * D[s * n + m];
+                            K[s * n + q] += v * d_rm;
+                        }
                     }
-                    if (jb->want_k) {
-                        double *K = sl->K + (size_t)d * n * n;
-                        K[m * n + r] += v * D[q * n + s];
-                        K[q * n + r] += v * D[m * n + s];
-                        K[m * n + s] += v * D[q * n + r];
-                        K[q * n + s] += v * D[m * n + r];
+                    if (want_k) {
+                        K[m * n + r] = k_mr;
+                        K[q * n + r] = k_qr;
+                        if (!symmetric) {
+                            K[r * n + m] = k_rm;
+                            K[r * n + q] = k_rq;
+                        }
                     }
-                    continue;
                 }
-                if (jb->want_j) {
-                    double *J = sl->J + (size_t)d * n * n;
-                    double jab = v * (D[r * n + s] + D[s * n + r]), jcd = v * (D[m * n + q] + D[q * n + m]);
-                    J[m * n + q] += jab;
-                    J[q * n + m] += jab;
-                    J[r * n + s] += jcd;
-                    J[s * n + r] += jcd;
+                if (want_j) {
+                    J[m * n + q] = a_mq;
+                    if (!symmetric) J[q * n + m] = a_qm;
                 }
-                if (jb->want_k) {
-                    double *K = sl->K + (size_t)d * n * n;
-                    K[m * n + r] += v * D[q * n + s];
-                    K[q * n + r] += v * D[m * n + s];
-                    K[m * n + s] += v * D[q * n + r];
-                    K[q * n + s] += v * D[m * n + r];
-                    K[r * n + m] += v * D[s * n + q];
-                    K[s * n + m] += v * D[r * n + q];
-                    K[r * n + q] += v * D[s * n + m];
-                    K[s * n + q] += v * D[r * n + m];
+            }
+        }
+    }
+}
+
+/* The contribution of one canonical shell quartet, blk[nab * ncd] in [ij * ncd + kl] order, to J and K (or to their
+ * upper halves, for a symmetric density, which the caller completes). The AO quartets are walked in the order of ij, kl
+ * and the updates of each integral are applied in the same order whatever the block, so that the sum that each element
+ * of J and K receives is the same sequence of additions for every thread count, for the engine and for the store alike.
+ * The loops carry the shell structure (the AO table of each shell, the diagonal pairs i >= j and k >= l, the
+ * bra = ket half) and no division. */
+static void qints_digest(const qints_jk_job *jb, const qints_pair *bra, const qints_pair *ket, const double *blk,
+                         qints_jk_slot *sl, double wq)
+{
+    if (bra->A != bra->B && ket->A != ket->B && bra->A != ket->A && bra->A != ket->B && bra->B != ket->A &&
+        bra->B != ket->B) {
+        qints_digest_distinct(jb, bra, ket, blk, sl, wq);
+        return;
+    }
+    const aim_ints *in = jb->in;
+    const qints_shell *sa = &in->sh[bra->A], *sb = &in->sh[bra->B];
+    const qints_shell *sc = &in->sh[ket->A], *sd = &in->sh[ket->B];
+    const size_t n = (size_t)in->nao;
+    const int na = sa->nfunc, nb = sb->nfunc, nc = sc->nfunc, nd = sd->nfunc;
+    const size_t ncd = (size_t)ket->nab;
+    const int32_t *aoa = sa->ao, *aob = sb->ao, *aoc = sc->ao, *aod = sd->ao;
+    const int ab_same = (bra->A == bra->B), cd_same = (ket->A == ket->B), same_pair = (bra == ket);
+    const int scaled = (wq != 1.0);
+    const int want_j = jb->want_j, want_k = jb->want_k, symmetric = jb->symmetric;
+    for (int32_t d = 0; d < jb->n_dm; ++d) {
+        const double *D = jb->D + (size_t)d * n * n;
+        double *J = want_j ? sl->J + (size_t)d * n * n : NULL;
+        double *K = want_k ? sl->K + (size_t)d * n * n : NULL;
+        for (int i = 0; i < na; ++i) {
+            const size_t m = (size_t)aoa[i];
+            const int jn = ab_same ? i + 1 : nb;
+            for (int j = 0; j < jn; ++j) {
+                const size_t q = (size_t)aob[j];
+                const int ij = i * nb + j;
+                const double *row = blk + (size_t)ij * ncd;
+                const double d_mq = D[m * n + q], d_qm = D[q * n + m];
+                for (int k = 0; k < nc; ++k) {
+                    const size_t r = (size_t)aoc[k];
+                    int ln = cd_same ? k + 1 : nd;
+                    if (same_pair) {
+                        /* kl <= ij: the AO quartets of the other half are the images of these */
+                        const int room = ij - k * nd;
+                        if (room < 0) break;
+                        if (room + 1 < ln) ln = room + 1;
+                    }
+                    const double d_qr = D[q * n + r], d_mr = D[m * n + r], d_rq = D[r * n + q], d_rm = D[r * n + m];
+                    for (int l = 0; l < ln; ++l) {
+                        const size_t s = (size_t)aod[l];
+                        double v = row[k * nd + l];
+                        if (scaled) v *= wq;
+                        if (m == q) v *= 0.5;
+                        if (r == s) v *= 0.5;
+                        if (same_pair && ij == k * nd + l) v *= 0.5;
+                        if (symmetric) {
+                            /* half of the images; the caller adds the transpose */
+                            if (want_j) {
+                                J[m * n + q] += 2.0 * v * D[r * n + s];
+                                J[r * n + s] += 2.0 * v * d_mq;
+                            }
+                            if (want_k) {
+                                K[m * n + r] += v * D[q * n + s];
+                                K[q * n + r] += v * D[m * n + s];
+                                K[m * n + s] += v * d_qr;
+                                K[q * n + s] += v * d_mr;
+                            }
+                            continue;
+                        }
+                        if (want_j) {
+                            const double jab = v * (D[r * n + s] + D[s * n + r]), jcd = v * (d_mq + d_qm);
+                            J[m * n + q] += jab;
+                            J[q * n + m] += jab;
+                            J[r * n + s] += jcd;
+                            J[s * n + r] += jcd;
+                        }
+                        if (want_k) {
+                            K[m * n + r] += v * D[q * n + s];
+                            K[q * n + r] += v * D[m * n + s];
+                            K[m * n + s] += v * d_qr;
+                            K[q * n + s] += v * d_mr;
+                            K[r * n + m] += v * D[s * n + q];
+                            K[s * n + m] += v * d_rq;
+                            K[r * n + q] += v * D[s * n + m];
+                            K[s * n + q] += v * d_rm;
+                        }
+                    }
                 }
             }
         }
@@ -1378,37 +1613,36 @@ static void qints_digest(const qints_jk_job *jb, const qints_pair *bra, const qi
 /* The larger of two finite numbers, without the call that fmax makes in this loop */
 static inline double qints_dmax(double a, double b) { return a > b ? a : b; }
 
-/* One canonical shell quartet of the direct build: with a group the orbit test (most quartets are the image of another
- * and go no further), then screening, then the integrals and their digestion. */
-static void qints_jk_quartet(const qints_jk_job *jb, qints_jk_slot *sl, int32_t pb, int32_t pk)
+/* One canonical quartet per orbit of the group: a quartet stands for its images when no operation takes it to a canonical
+ * quartet that comes before it, and then for as many as the orbit holds. 0: this quartet is the image of an earlier one. */
+static int qints_orbit_rep(const aim_ints_sym_view *sv, const qints_pair *bra, const qints_pair *ket, int32_t pb,
+                           int32_t pk, int32_t *orbit_out)
+{
+    int32_t stab = 1;
+    for (int32_t op = 1; op < sv->n_act; ++op) {
+        const int32_t *sp = sv->sperm + (size_t)op * (size_t)sv->nsh;
+        int32_t a = sp[bra->A], b = sp[bra->B], c = sp[ket->A], e = sp[ket->B];
+        int32_t p1 = a >= b ? qints_pair_id(a, b) : qints_pair_id(b, a);
+        int32_t p2 = c >= e ? qints_pair_id(c, e) : qints_pair_id(e, c);
+        if (p1 < p2) { const int32_t t = p1; p1 = p2; p2 = t; }
+        if (p1 < pb || (p1 == pb && p2 < pk)) return 0;
+        if (p1 == pb && p2 == pk) ++stab;
+    }
+    *orbit_out = sv->n_act / stab;
+    return 1;
+}
+
+/* A representative (orbit = its orbit size, 1 without a group): screening, then the integrals and their digestion; stored
+ * is its block in the store (plans FILL and REPLAY) */
+static void qints_jk_body(const qints_jk_job *jb, qints_jk_slot *sl, int32_t pb, int32_t pk, int32_t orbit,
+                          double *stored)
 {
     const aim_ints *in = jb->in;
     const size_t ns = (size_t)in->nsh;
     const qints_pair *bra = &in->pair[pb], *ket = &in->pair[pk];
-    ++sl->t.st.n_quartets;
-    double wq = 1.0;
-    int32_t orbit = 1;
-    if (jb->sv) {
-        /* one canonical quartet per orbit of the group: this one stands for its images when no operation takes it to a
-         * canonical quartet that comes before it, and then for as many as the orbit holds */
-        const aim_ints_sym_view *sv = jb->sv;
-        int32_t stab = 1;
-        for (int32_t op = 1; op < sv->n_act; ++op) {
-            const int32_t *sp = sv->sperm + (size_t)op * (size_t)sv->nsh;
-            int32_t a = sp[bra->A], b = sp[bra->B], c = sp[ket->A], e = sp[ket->B];
-            int32_t p1 = a >= b ? qints_pair_id(a, b) : qints_pair_id(b, a);
-            int32_t p2 = c >= e ? qints_pair_id(c, e) : qints_pair_id(e, c);
-            if (p1 < p2) { const int32_t t = p1; p1 = p2; p2 = t; }
-            if (p1 < pb || (p1 == pb && p2 < pk)) {
-                ++sl->t.n_images;
-                return;
-            }
-            if (p1 == pb && p2 == pk) ++stab;
-        }
-        orbit = sv->n_act / stab;
-        wq = (double)orbit;
-    }
-    double tau = 0.0;
+    const double wq = jb->sv ? (double)orbit : 1.0;
+    double tau = 0.0, bound = 0.0;
+    int skip = 0;
     if (jb->tau > 0.0) {
         size_t A = (size_t)bra->A, B = (size_t)bra->B, C = (size_t)ket->A, E = (size_t)ket->B;
         double dm = 0.0;
@@ -1417,18 +1651,59 @@ static void qints_jk_quartet(const qints_jk_job *jb, qints_jk_slot *sl, int32_t 
             dm = qints_dmax(dm, qints_dmax(qints_dmax(jb->Ds[A * ns + C], jb->Ds[A * ns + E]),
                                            qints_dmax(jb->Ds[B * ns + C], jb->Ds[B * ns + E])));
         }
-        double bound = bra->Q * ket->Q * dm;
-        if (bound < jb->tau) {
+        bound = bra->Q * ket->Q * dm;
+        skip = (bound < jb->tau);
+        tau = skip ? 0.0 : jb->tau / dm;
+    }
+    if (skip && jb->plan != QINTS_PLAN_FILL) {
+        ++sl->t.st.n_screened;
+        sl->t.st.screened_bound = qints_dmax(sl->t.st.screened_bound, bound);
+        return;
+    }
+    if (jb->plan == QINTS_PLAN_REPLAY) {
+        ++sl->t.n_replayed;
+        ++sl->t.n_computed;
+        sl->t.n_equivalent += orbit;
+        qints_digest(jb, bra, ket, stored, sl, wq);
+    } else if (jb->plan == QINTS_PLAN_FILL) {
+        /* the engine writes the block where it is kept, and the digestion reads it from there; the blocks of every
+         * quartet are kept, so that a quartet that this density screens is still evaluated */
+        double *blk = stored;
+        qints_quartet(in, bra, ket, 0.0, &sl->w, blk);
+        ++sl->t.n_evaluated;
+        if (skip) {
             ++sl->t.st.n_screened;
             sl->t.st.screened_bound = qints_dmax(sl->t.st.screened_bound, bound);
             return;
         }
-        tau = jb->tau / dm;
+        ++sl->t.n_computed;
+        sl->t.n_equivalent += orbit;
+        qints_digest(jb, bra, ket, blk, sl, wq);
+    } else {
+        ++sl->t.n_computed;
+        sl->t.n_equivalent += orbit;
+        /* a response build takes the exact block whether it evaluates or reads the store, so that its bits do not depend on
+         * the store (its budget, the build that fills it): the screening is that of the quartets */
+        qints_quartet(in, bra, ket, jb->response ? 0.0 : tau, &sl->w, sl->w.out);
+        ++sl->t.n_evaluated;
+        qints_digest(jb, bra, ket, sl->w.out, sl, wq);
     }
-    sl->t.n_equivalent += orbit;
-    ++sl->t.n_computed;
-    qints_quartet(in, bra, ket, tau, &sl->w, sl->w.out);
-    qints_digest(jb, bra, ket, sl, wq);
+}
+
+/* One canonical shell quartet of the direct build: with a group the orbit test (most quartets are the image of another
+ * and go no further), then the body. */
+static void qints_jk_quartet(const qints_jk_job *jb, qints_jk_slot *sl, int32_t pb, int32_t pk)
+{
+    const aim_ints *in = jb->in;
+    ++sl->t.st.n_quartets;
+    double *stored = sl->cursor;
+    if (stored) sl->cursor += (size_t)in->pair[pb].nab * (size_t)in->pair[pk].nab;
+    int32_t orbit = 1;
+    if (jb->sv && !qints_orbit_rep(jb->sv, &in->pair[pb], &in->pair[pk], pb, pk, &orbit)) {
+        ++sl->t.n_images;
+        return;
+    }
+    qints_jk_body(jb, sl, pb, pk, orbit, stored);
 }
 
 /* The quartets are numbered count = pb (pb + 1) / 2 + pk (pk <= pb) and dealt to the batches by count modulo
@@ -1440,6 +1715,18 @@ static void qints_jk_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
     const aim_ints *in = jb->in;
     for (aim_int is = begin; is < end; ++is) {
         qints_jk_slot *sl = &jb->slot[is];
+        if (jb->reps) {
+            /* the quartets of this batch that are representatives, in the order of the walk below */
+            const int32_t batch = jb->batch0 + (int32_t)is;
+            const struct qints_reps *rp = jb->reps;
+            sl->t.st.n_quartets += rp->n_visited[batch];
+            sl->t.n_images += rp->n_visited[batch] - (rp->start[batch + 1] - rp->start[batch]);
+            for (int64_t r = rp->start[batch]; r < rp->start[batch + 1]; ++r) {
+                qints_jk_body(jb, sl, rp->pb[r], rp->pk[r], rp->orbit[r], jb->store->data + rp->off[r]);
+            }
+            continue;
+        }
+        sl->cursor = (jb->plan == QINTS_PLAN_DIRECT) ? NULL : jb->store->data + jb->store->base[jb->batch0 + is];
         int64_t pb = 0, pk = jb->batch0 + is;
         while (pk > pb) { pk -= pb + 1; ++pb; }
         while (pb < (int64_t)in->npair) {
@@ -1465,6 +1752,204 @@ static void qints_add_transpose(double *M, int32_t n_dm, size_t n)
     }
 }
 
+static void qints_lock(qints_flag *f)
+{
+    while (!qints_flag_cas(f, 0, 1)) { /* the sections are a few additions long */ }
+}
+
+static void qints_unlock(qints_flag *f)
+{
+    qints_flag_store(f, 0);
+}
+
+static void qints_reps_free(struct qints_reps *rp)
+{
+    if (!rp) return;
+    free(rp->sperm); free(rp->pb); free(rp->pk); free(rp->orbit); free(rp->off);
+    free(rp);
+}
+
+static int qints_reps_match(const struct qints_reps *rp, const aim_ints_sym_view *sv)
+{
+    return rp->n_act == sv->n_act && rp->nsh == sv->nsh &&
+           memcmp(rp->sperm, sv->sperm, (size_t)sv->n_act * (size_t)sv->nsh * sizeof(int32_t)) == 0;
+}
+
+/* One walk over the canonical quartets in the order of the batches (the order of qints_jk_worker). NULL when the
+ * memory is not there or the list would be too large to keep (limit: bytes). */
+static struct qints_reps *qints_reps_build(const aim_ints *in, const aim_ints_sym_view *sv, const qints_store *st,
+                                           uint64_t limit)
+{
+    struct qints_reps *rp = (struct qints_reps *)calloc(1, sizeof(*rp));
+    if (!rp) return NULL;
+    const size_t key = (size_t)sv->n_act * (size_t)sv->nsh;
+    rp->sperm = (int32_t *)malloc(key * sizeof(int32_t));
+    if (!rp->sperm) { qints_reps_free(rp); return NULL; }
+    memcpy(rp->sperm, sv->sperm, key * sizeof(int32_t));
+    rp->n_act = sv->n_act;
+    rp->nsh = sv->nsh;
+    size_t cap = 1024, n = 0;
+    rp->pb = (int32_t *)malloc(cap * sizeof(int32_t));
+    rp->pk = (int32_t *)malloc(cap * sizeof(int32_t));
+    rp->orbit = (int32_t *)malloc(cap * sizeof(int32_t));
+    rp->off = (uint64_t *)malloc(cap * sizeof(uint64_t));
+    if (!rp->pb || !rp->pk || !rp->orbit || !rp->off) { qints_reps_free(rp); return NULL; }
+    for (int32_t b = 0; b < QINTS_NBATCH; ++b) {
+        rp->start[b] = (int64_t)n;
+        int64_t pb = 0, pk = b, visited = 0;
+        uint64_t off = st->base[b];
+        while (pk > pb) { pk -= pb + 1; ++pb; }
+        while (pb < (int64_t)in->npair) {
+            int32_t orbit = 1;
+            ++visited;
+            if (qints_orbit_rep(sv, &in->pair[pb], &in->pair[pk], (int32_t)pb, (int32_t)pk, &orbit)) {
+                if (n == cap) {
+                    cap *= 2;
+                    int32_t *a = (int32_t *)realloc(rp->pb, cap * sizeof(int32_t)); if (a) rp->pb = a;
+                    int32_t *c = (int32_t *)realloc(rp->pk, cap * sizeof(int32_t)); if (c) rp->pk = c;
+                    int32_t *d = (int32_t *)realloc(rp->orbit, cap * sizeof(int32_t)); if (d) rp->orbit = d;
+                    uint64_t *e = (uint64_t *)realloc(rp->off, cap * sizeof(uint64_t)); if (e) rp->off = e;
+                    if (!a || !c || !d || !e || (uint64_t)cap * 20u > limit) { qints_reps_free(rp); return NULL; }
+                }
+                rp->pb[n] = (int32_t)pb;
+                rp->pk[n] = (int32_t)pk;
+                rp->orbit[n] = orbit;
+                rp->off[n] = off;
+                ++n;
+            }
+            off += (uint64_t)in->pair[pb].nab * (uint64_t)in->pair[pk].nab;
+            pk += QINTS_NBATCH;
+            while (pk > pb) { pk -= pb + 1; ++pb; }
+        }
+        rp->n_visited[b] = visited;
+    }
+    rp->start[QINTS_NBATCH] = (int64_t)n;
+    return rp;
+}
+
+/* The list for this group, from the handle or made now. *shared: kept by the handle (release it with
+ * qints_reps_release), else it belongs to the caller. NULL: no list (the build walks all the quartets). */
+static const struct qints_reps *qints_reps_acquire(const aim_ints *in, const aim_ints_sym_view *sv, int *shared)
+{
+    qints_store *st = in->store;
+    *shared = 0;
+    if (!st || sv->n_act < 2) return NULL;
+    qints_lock(&st->lock);
+    if (st->reps && qints_reps_match(st->reps, sv)) {
+        const struct qints_reps *hit = st->reps;
+        ++st->reps_refs;
+        qints_unlock(&st->lock);
+        *shared = 1;
+        return hit;
+    }
+    const uint64_t limit = st->limit / 4u;
+    qints_unlock(&st->lock);
+    struct qints_reps *rp = qints_reps_build(in, sv, st, limit);
+    if (!rp) return NULL;
+    qints_lock(&st->lock);
+    if (st->reps_refs == 0) {
+        qints_reps_free(st->reps);
+        st->reps = rp;
+        ++st->reps_refs;
+        *shared = 1;
+    }
+    qints_unlock(&st->lock);
+    return rp;
+}
+
+static void qints_reps_release(const aim_ints *in, const struct qints_reps *rp, int shared)
+{
+    if (!rp) return;
+    if (shared) {
+        qints_lock(&in->store->lock);
+        --in->store->reps_refs;
+        qints_unlock(&in->store->lock);
+    } else {
+        qints_reps_free((struct qints_reps *)rp);
+    }
+}
+
+/* Offsets of the blocks and memory for them, within the budget: 1 when the store can be filled, 0 when it would not
+ * fit (or the memory is not there) and the handle stays direct. Called with the lock held. */
+static int qints_store_reserve(const aim_ints *in, qints_store *st)
+{
+    const uint64_t cap = st->limit / (uint64_t)sizeof(double);
+    uint64_t base[QINTS_NBATCH + 1];
+    base[0] = 0;
+    /* the segment of each batch: the sizes of the blocks that its walk meets, in the order of the walk */
+    for (int32_t b = 0; b < QINTS_NBATCH; ++b) {
+        uint64_t total = 0;
+        int64_t pb = 0, pk = b;
+        while (pk > pb) { pk -= pb + 1; ++pb; }
+        while (pb < (int64_t)in->npair) {
+            const uint64_t nab = (uint64_t)in->pair[pb].nab, ncd = (uint64_t)in->pair[pk].nab;
+            if (nab == 0 || ncd == 0) return 0;
+            total += nab * ncd;
+            if (total > cap || base[b] > cap - total) return 0;
+            pk += QINTS_NBATCH;
+            while (pk > pb) { pk -= pb + 1; ++pb; }
+        }
+        base[b + 1] = base[b] + total;
+    }
+    const uint64_t all = base[QINTS_NBATCH];
+    if (all == 0 || all > SIZE_MAX / sizeof(double)) return 0;
+    double *data = (double *)malloc((size_t)all * sizeof(double));
+    if (!data) return 0;
+    st->data = data;
+    memcpy(st->base, base, sizeof(base));
+    st->bytes = all * (uint64_t)sizeof(double);
+    return 1;
+}
+
+/* Where the blocks of a build with tau = 0 come from. A handle that has only seen one such build stays direct (a
+ * single build gains nothing from a store); the first C1 build after that evaluates every quartet anyway, so it fills the
+ * store as it goes, and every later build digests the blocks. A group-reduced build evaluates part of the quartets and
+ * cannot fill it, but reads it. A build that finds the store being filled by another thread is direct. */
+static int32_t qints_store_plan(const aim_ints *in, int reduced)
+{
+    qints_store *st = in->store;
+    if (!st || st->limit == 0) return QINTS_PLAN_DIRECT;
+    int32_t plan = QINTS_PLAN_DIRECT;
+    qints_lock(&st->lock);
+    ++st->n_builds;
+    const int state = qints_flag_load(&st->state);
+    if (state == QINTS_STORE_READY) {
+        plan = QINTS_PLAN_REPLAY;
+    } else if (state == QINTS_STORE_EMPTY && !reduced && st->n_builds >= 2) {
+        if (qints_store_reserve(in, st)) {
+            qints_flag_store(&st->state, QINTS_STORE_FILLING);
+            plan = QINTS_PLAN_FILL;
+        } else {
+            qints_flag_store(&st->state, QINTS_STORE_OFF);
+        }
+    }
+    qints_unlock(&st->lock);
+    return plan;
+}
+
+/* The end of a fill: publish the blocks, or give the memory back (an error of the provider leaves them incomplete) */
+static void qints_store_resolve(qints_store *st, int ok)
+{
+    qints_lock(&st->lock);
+    if (ok) {
+        ++st->n_fills;
+    } else {
+        free(st->data);
+        st->data = NULL;
+        st->bytes = 0;
+    }
+    qints_unlock(&st->lock);
+    qints_flag_store(&st->state, ok ? QINTS_STORE_READY : QINTS_STORE_OFF);
+}
+
+static void qints_store_count(qints_store *st, int64_t evaluated, int64_t replayed)
+{
+    qints_lock(&st->lock);
+    st->n_evaluated += evaluated;
+    st->n_replayed += replayed;
+    qints_unlock(&st->lock);
+}
+
 /* The direct build; sv (nullable) is the group in use: only the representatives of the orbits of its operations on the
  * shell quartets are evaluated, each with the weight of its orbit, and the caller projects the result (aim_ints_jk_sym).
  * counts_out (nullable) receives what the build did. */
@@ -1478,7 +1963,8 @@ static int32_t qints_jk_run(
     double *J_out,
     double *K_out,
     aim_ints_stats *stats_out,
-    aim_ints_sym_counts *counts_out)
+    aim_ints_sym_counts *counts_out,
+    int32_t response)
 {
     if (!in || n_dm < 1 || !D || !(tau >= 0.0) || (!J_out && !K_out)) return AIM_ERR_ARG;
     if (sv && (sv->nsh != in->nsh || sv->n_act < 1 || !sv->sperm)) return AIM_ERR_ARG;
@@ -1486,7 +1972,7 @@ static int32_t qints_jk_run(
         int32_t max_l = (int32_t)aim_ctx_param_i64_or(ctx, "ints.max_angular_momentum", AIM_MAX_ANGULAR_MOMENTUM);
         if (in->lmax > max_l) return AIM_ERR_UNSUPPORTED;
     }
-    if (ctx && aim_ctx_param_is_set_key(ctx, "ints.eri_threshold") && tau > 0.0) {
+    if (!response && ctx && aim_ctx_param_is_set_key(ctx, "ints.eri_threshold") && tau > 0.0) {
         tau = aim_ctx_param_f64_or(ctx, "ints.eri_threshold", tau);
     }
     size_t n = (size_t)in->nao, ns = (size_t)in->nsh, len = (size_t)n_dm * n * n;
@@ -1536,6 +2022,13 @@ static int32_t qints_jk_run(
         }
         if (J_out) memset(J_out, 0, len * sizeof(double));
         if (K_out) memset(K_out, 0, len * sizeof(double));
+        /* tau = 0 skips nothing: every canonical quartet is evaluated, whatever the density, and the blocks can be kept; a
+         * response build screens, but takes its integrals from the store (and fills it) all the same */
+        const int32_t plan = (tau == 0.0 || response) ? qints_store_plan(in, sv != NULL) : QINTS_PLAN_DIRECT;
+        /* with the blocks in hand the orbit test is most of what a group-reduced build does: take the list of the
+         * representatives that the handle keeps for this group */
+        int reps_shared = 0;
+        const struct qints_reps *reps = (sv && plan == QINTS_PLAN_REPLAY) ? qints_reps_acquire(in, sv, &reps_shared) : NULL;
         for (int32_t b0 = 0; b0 < QINTS_NBATCH; b0 += nslot) {
             int32_t nw = (QINTS_NBATCH - b0 < nslot) ? QINTS_NBATCH - b0 : nslot;
             for (int32_t s = 0; s < nw; ++s) {
@@ -1544,7 +2037,9 @@ static int32_t qints_jk_run(
                 memset(&slot[s].t, 0, sizeof(slot[s].t));
                 slot[s].w.n_prim_skipped = 0;
             }
-            qints_jk_job jb = {in, n_dm, J_out != NULL, K_out != NULL, b0, symmetric, D, Ds, tau, slot, sv};
+            qints_jk_job jb = {.in = in, .n_dm = n_dm, .want_j = J_out != NULL, .want_k = K_out != NULL, .batch0 = b0,
+                               .symmetric = symmetric, .plan = plan, .response = response, .D = D, .Ds = Ds, .tau = tau, .slot = slot,
+                               .sv = sv, .store = in->store, .reps = reps};
             aim_parallel_for(ctx, (aim_int)nw, qints_jk_worker, &jb);
             for (int32_t s = 0; s < nw; ++s) {
                 if (J_out) {
@@ -1557,6 +2052,16 @@ static int32_t qints_jk_run(
                 tally[b0 + s].st.n_prim_screened = slot[s].w.n_prim_skipped;
                 if (slot[s].w.err != AIM_OK) rc = slot[s].w.err;
             }
+        }
+        qints_reps_release(in, reps, reps_shared);
+        if (plan == QINTS_PLAN_FILL) qints_store_resolve(in->store, rc == AIM_OK);
+        if (in->store) {
+            int64_t evaluated = 0, replayed = 0;
+            for (int32_t b = 0; b < QINTS_NBATCH; ++b) {
+                evaluated += tally[b].n_evaluated;
+                replayed += tally[b].n_replayed;
+            }
+            qints_store_count(in->store, evaluated, replayed);
         }
         if (symmetric) {
             if (J_out) qints_add_transpose(J_out, n_dm, n);
@@ -1596,7 +2101,7 @@ int32_t aim_ints_jk(
     double *K_out,
     aim_ints_stats *stats_out)
 {
-    return qints_jk_run(ctx, in, NULL, n_dm, D, tau, J_out, K_out, stats_out, NULL);
+    return qints_jk_run(ctx, in, NULL, n_dm, D, tau, J_out, K_out, stats_out, NULL, 0);
 }
 
 AIM_INTERNAL int32_t aim_ints_jk_sym(
@@ -1607,7 +2112,7 @@ AIM_INTERNAL int32_t aim_ints_jk_sym(
     aim_ints_sym_view view;
     int32_t rc = aim_ints_sym_view_make(sy, active, &view);
     if (rc != AIM_OK) return rc;
-    rc = qints_jk_run(ctx, in, &view, n_dm, D, tau, J_out, K_out, NULL, counts_out);
+    rc = qints_jk_run(ctx, in, &view, n_dm, D, tau, J_out, K_out, NULL, counts_out, 0);
     if (rc == AIM_OK && view.n_act > 1) {
         if (J_out) rc = aim_ints_sym_project(sy, active, n_dm, J_out);
         if (rc == AIM_OK && K_out) rc = aim_ints_sym_project(sy, active, n_dm, K_out);
@@ -1628,10 +2133,91 @@ AIM_INTERNAL int32_t aim_ints_jk_sym_chi(
     aim_ints_sym_view view;
     int32_t rc = aim_ints_sym_view_make(sy, active, &view);
     if (rc != AIM_OK) return rc;
-    rc = qints_jk_run(ctx, in, &view, n_dm, D, tau, J_out, NULL, NULL, counts_out);
+    rc = qints_jk_run(ctx, in, &view, n_dm, D, tau, J_out, NULL, NULL, counts_out, 0);
     if (rc == AIM_OK && view.n_act > 1) rc = aim_ints_sym_project_chi(sy, active, chi, n_dm, J_out);
     aim_ints_sym_view_free(&view);
     return rc;
+}
+
+/* J and K of a response density (the trial density of a Hessian-vector product: linear in the vector that makes it, so its
+ * scale means nothing), screened relative to that scale. A shell quartet is skipped when its Cauchy-Schwarz bound
+ * Q_ab Q_cd times the largest density element it multiplies is below eps_rel times the largest element of D, so the
+ * decisions, and the error, scale with D: every element of J and K is off by at most the number of quartets it loses
+ * times eps_rel times max|D| times the largest integral, which is relative to the response itself. eps_rel = 0 skips
+ * nothing and gives the build with tau = 0. The blocks are exact (no primitive screening) whether the build reads them
+ * from the store of the handle, fills the store as the builds with tau = 0 do, or evaluates them, so J and K are the same
+ * bits whatever the state and the budget of the store, and for any number of threads. sy and active (both nullable)
+ * reduce the quartets to the orbits of the active group, which D must be invariant under (the caller measures it:
+ * aim_ints_sym_select), as for aim_ints_jk_sym. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_ints_jk_response(
+    aim_ctx *ctx, const aim_ints *in, const aim_ints_sym *sy, const uint8_t *active, int32_t n_dm, const double *D,
+    double eps_rel, double *J_out, double *K_out, aim_ints_sym_counts *counts_out)
+{
+    if (!in || !D || n_dm < 1 || !(eps_rel >= 0.0) || !isfinite(eps_rel) || (!J_out && !K_out)) return AIM_ERR_ARG;
+    const size_t len = (size_t)n_dm * (size_t)in->nao * (size_t)in->nao;
+    double dscale = 0.0;
+    for (size_t i = 0; i < len; ++i) {
+        if (!isfinite(D[i])) return AIM_ERR_ARG;
+        dscale = fmax(dscale, fabs(D[i]));
+    }
+    const double tau = eps_rel * dscale;
+    if (!sy) return qints_jk_run(ctx, in, NULL, n_dm, D, tau, J_out, K_out, NULL, counts_out, 1);
+    aim_ints_sym_view view;
+    int32_t rc = aim_ints_sym_view_make(sy, active, &view);
+    if (rc != AIM_OK) return rc;
+    rc = qints_jk_run(ctx, in, &view, n_dm, D, tau, J_out, K_out, NULL, counts_out, 1);
+    if (rc == AIM_OK && view.n_act > 1) {
+        if (J_out) rc = aim_ints_sym_project(sy, active, n_dm, J_out);
+        if (rc == AIM_OK && K_out) rc = aim_ints_sym_project(sy, active, n_dm, K_out);
+    }
+    aim_ints_sym_view_free(&view);
+    return rc;
+}
+
+/* The store of the quartet blocks of a handle: its state, what it holds, and what the builds on the handle have done
+ * (cumulative: shell quartets evaluated by the engine, shell quartets digested from the store). */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_ints_store_info(const aim_ints *in, aim_ints_store_report *out)
+{
+    if (!in || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    const qints_store *st = in->store;
+    if (!st) {
+        out->state = AIM_INTS_STORE_OFF;
+        return AIM_OK;
+    }
+    qints_store *w = (qints_store *)st;
+    qints_lock(&w->lock);
+    out->state = qints_flag_load(&w->state);
+    out->limit_bytes = st->limit;
+    out->bytes = (out->state == QINTS_STORE_READY || out->state == QINTS_STORE_FILLING) ? st->bytes : 0;
+    out->n_builds = st->n_builds;
+    out->n_evaluated = st->n_evaluated;
+    out->n_replayed = st->n_replayed;
+    out->n_fills = st->n_fills;
+    qints_unlock(&w->lock);
+    return AIM_OK;
+}
+
+/* The budget of the store in bytes (0: no store). Set it between builds, not during one: a store that is larger than the
+ * new budget is freed, and the handle evaluates from then on (a budget of 0) or counts again towards a new store. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_ints_store_set_limit(aim_ints *in, uint64_t bytes)
+{
+    if (!in || !in->store) return AIM_ERR_ARG;
+    qints_store *st = in->store;
+    qints_lock(&st->lock);
+    st->limit = bytes;
+    const int state = qints_flag_load(&st->state);
+    if (state != QINTS_STORE_FILLING && (state == QINTS_STORE_OFF || st->bytes > bytes)) {
+        qints_reps_free(st->reps);
+        st->reps = NULL;
+        free(st->data);
+        st->data = NULL;
+        st->bytes = 0;
+        st->n_builds = 0;
+        qints_flag_store(&st->state, QINTS_STORE_EMPTY);
+    }
+    qints_unlock(&st->lock);
+    return AIM_OK;
 }
 
 /* What the symmetry code reads of a shell. */

@@ -73,10 +73,16 @@ AIM_API int32_t aim_ints_eri_dense(
     double *eri_out,
     aim_ints_stats *stats_out /* nullable */);
 
-/* Direct builds without nao^4 storage: J[d][mn] = sum_kl (mn|kl) D[d][kl], K[d][mn] = sum_kl (mk|nl) D[d][kl] for
- * n_dm densities, row-major [n_dm * nao * nao], D not necessarily symmetric. Screening uses the density elements a
+/* Direct builds, without a nao^4 array for the caller: J[d][mn] = sum_kl (mn|kl) D[d][kl], K[d][mn] = sum_kl (mk|nl) D[d][kl]
+ * for n_dm densities, row-major [n_dm * nao * nao], D not necessarily symmetric. Screening uses the density elements a
  * quartet multiplies; tau bounds each skipped quartet, so the error of an element of J or K is a sum of such terms.
- * Bit-identical for any thread count. Memory: threads x (2 n_dm nao^2 + one quartet) beyond the handle. */
+ * Bit-identical for any thread count. Memory: threads x (2 n_dm nao^2 + one quartet) beyond the handle, and the store below.
+ *
+ * With tau = 0 every canonical shell quartet is evaluated whatever the density, so the handle keeps the blocks of the
+ * quartets once it has seen two such builds (the second evaluates and keeps them) and the builds that follow only digest
+ * them: the same bits as the builds that evaluate, for any thread count. The store is the handle's own memory, at most
+ * 2 GiB (about 215 AOs), freed with the handle; a handle whose blocks do not fit, or that cannot allocate them, evaluates
+ * every build as before. A build with tau > 0 evaluates and never reads the store. */
 AIM_API int32_t aim_ints_jk(
     aim_ctx *ctx,
     const aim_ints *ints,

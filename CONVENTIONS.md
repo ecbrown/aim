@@ -328,6 +328,47 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      symmetry still selects the largest group that leaves each current density invariant. A triplet O$_2$ or a hole in a
      degenerate open-shell set (ROHF) keeps integer occupations: its density is invariant only under the subgroup that
      preserves its occupied component.
+     **The integral store, and what the Newton solver costs (1.1.1).** The Newton solver of the native SCF forms one Coulomb and
+      exchange build with $\tau=0$ for each Hessian-vector product of its conjugate-gradient solves, about 20 for each Newton step
+      (ethane of the size ladder, 72 AOs: 183 products; propane, 101 AOs: 222; benzene, 132 AOs: 750; ethylene: 442), and a build
+      with $\tau=0$ skips nothing: it evaluates every canonical shell quartet, whatever the density. The density of a
+      Hessian-vector product ($C B C^t$) is a rounding off symmetric, so the digestion into $J$ and $K$ took the general route, with
+      twice the updates. Before 1.1.1 each of those builds evaluated all the quartets again (490,545 for ethane), and they were 97
+      percent of the SCF (98.0 of 100.6 s on one worker; the 21 group-reduced builds of the iterations were 2 percent): a build cost
+      about 330 ns per quartet, three quarters of it the quartet kernel and the rest the digestion (a division and a modulo per
+      integral).
+      The integral handle now keeps the blocks (`aim_ints_store_info` in `aim_internal.h`): the first build with $\tau=0$ only
+      counts, the C1 build after it evaluates the quartets into the store (in the fixed batches, each quartet owning its block), and
+      every later build, C1 or group-reduced, digests the kept blocks. The blocks of a batch follow each other in the order of that
+      batch's walk, so a build reads the store from the front to the back (laid out by bra pair, the same builds of propane and
+      benzene were 2.5 and 1.9 times slower, bound by the latency of 61 interleaved streams). The store is the handle's own memory,
+      bounded (2 GiB, about 215 AOs in the compact basis; `aim_ints_store_set_limit`, 0 for none), published with a release store and
+      read-only afterwards, so that concurrent builds may read it; a handle whose blocks do not fit evaluates every build as before,
+      and a build with $\tau>0$ never reads it. The memory is committed as the store fills (hexane, 188 AOs: 1.19 GiB of blocks, 1.69 GB
+      resident at the peak of its symmetric SCF test), so a process under a memory limit smaller than that is killed at the fill
+      rather than falling back to the direct builds: run it with `aim_ints_store_set_limit` set to a budget that the limit covers.
+      The digestion adds the same terms to each element of $J$ and $K$ in the same order
+      (the elements that do not change with the inner AO index are summed in registers for quartets of four different shells), so the
+      result is **bit-identical** to the build that evaluates, to the builds of 1.1.0, and for every number of threads: 108
+      combinations of density (symmetric and not), $n_{\mathrm{dm}}$, J/K selection and threshold, three builds each (the one that
+      evaluates, the one that fills the store, one that reads it), have the same hashes with the library of 1.1.0 at 1, 4 and 7
+      threads (hexane, 188 AOs, 24 hashes of 12 builds with the 1.19 GiB store: the same), and the energy and density bits of the
+      SCF of water, ethane, ethylene, propane, benzene, CH$_4^+$ and triplet O$_2$ are those of 1.1.0. A group-reduced build with the blocks in hand is mostly the orbit test of the quartets that are images of
+      others, so the handle also keeps the representatives of the last group and their blocks, in the order of the batches (the same
+      sums in the same order). The slots of the threads are padded to separate cache lines: their counters change with every
+      quartet, and at four workers the unpadded store ran 1.2 to 1.7 times slower. `aim_ints_jk_response` is the build for a response density
+      (the trial density of a Hessian-vector product, linear in the vector): it screens relative to the largest density element, so
+      its decisions and its error scale with the density, and it reads and fills the store as the builds with $\tau=0$ do; its
+      blocks are exact (no primitive screening) whether it reads, fills or evaluates, so its bits do not depend on the store. The SCF
+      itself is unchanged (its products still call `aim_ints_jk` at $\tau=0$); what the driver may take from the engine is proposed
+      apart. Measured on a quiet core (an E-core of the 14900K, the SCF of the compact basis, seconds, one worker is CPU time): ethane
+      100.6 s (183 builds of 0.535 s) became 9.6 s (0.050 s per build), propane 371.1 s (222 builds of 1.59 s) became 48.3 s (0.207
+      s), and benzene, which takes 1.1.0 about 2,900 s (750 builds of 3.8 s; 944.6 s of wall clock and 2,883 CPU seconds at four
+      workers; not run to the end on one worker), took 443.6 s (0.579 s); at four workers they take 3.4, 16.9 and 185.0 s of wall clock (1.1.0: 29.7, 155.3 and 944.6 s).
+      The four workers are 2.4 to 2.9 times one worker, where the evaluation that the store replaced gave 3.1 to 3.4: the digestion
+      of the kept blocks is bound by memory. `c_ints_store` bounds the work, not the time: 2 NQ shell quartets evaluated however many
+      builds follow (NQ the canonical quartets), NQ replayed by each later build, a floor for the quartets that the default threshold
+      screens, the same bits for every thread count and for the store against the handle without one.
      **The start of the solver, and a saddle of the orbital energy (1.1.0).** The solver reads a start as a packed
      $[n_{\mathrm{AO}}\times n_{\mathrm{start}}]$ matrix (leading dimension $n_{\mathrm{start}}$) and writes its orbitals with the
      leading dimension $n_{\mathrm{AO}}$; a caller that restarts from an orbital output repacks its first $n_{\mathrm{start}}$

@@ -381,6 +381,13 @@ typedef struct aim_scf_sym_report {
     double  block_error;        /* worst difference of the sampled Fock blocks between the reduced and the explicit build */
     int64_t quartets_computed;  /* shell quartets evaluated */
     int64_t quartets_equivalent;/* shell quartets the same builds evaluate in C1 (computed plus the images they stand for) */
+    /* the integral handle of the run (aim_ints_store_info): J/K builds with tau = 0 or a response, shell quartets that the
+     * engine evaluated, and shell quartets that it digested from the store; the evaluated ones are bounded by about two
+     * passes over the canonical quartets whatever the number of builds (tests/test_ints_store.c) */
+    int64_t ints_builds;
+    int64_t ints_evaluated;
+    int64_t ints_replayed;
+    int32_t ints_store_state;   /* AIM_INTS_STORE_* at the end of the run */
     /* the state that the iteration converged to (aim_wfx_write.c) */
     int32_t aufbau_checked;     /* 1: the occupations were compared with the energies of the converged effective Fock operator */
     int32_t aufbau_ok;          /* 1: no occupied orbital lies above a virtual one by more than AIM_SCF_AUFBAU_TOL */
@@ -2210,6 +2217,25 @@ AIM_INTERNAL int32_t aim_ints_sym_n_perm(const aim_ints_sym *sy, const uint8_t *
 /* table of the distinct permutations of the active operations for the quartet loop */
 AIM_INTERNAL int32_t aim_ints_sym_view_make(const aim_ints_sym *sy, const uint8_t *active, aim_ints_sym_view *view);
 AIM_INTERNAL void    aim_ints_sym_view_free(aim_ints_sym_view *view);
+/* The store of the canonical shell-quartet blocks of an integral handle (src/aim_ints_md.c). The J/K builds with tau = 0
+ * evaluate every quartet whatever the density, so the handle keeps the blocks: the first build only counts, the C1 build
+ * after it evaluates and keeps them (every quartet owns its block, filled in parallel), and every later build, C1 or
+ * group-reduced, digests the kept blocks with the arithmetic of the direct build, so J and K are the same bits. The
+ * store is bounded (aim_ints_store_set_limit, bytes, default 2 GiB, 0 for none): a handle whose blocks do not fit stays
+ * direct. A build with tau > 0 never reads it, except aim_ints_jk_response below. The report is cumulative over the
+ * builds of the handle. */
+enum { AIM_INTS_STORE_EMPTY = 0, AIM_INTS_STORE_FILLING = 1, AIM_INTS_STORE_READY = 2, AIM_INTS_STORE_OFF = 3 };
+typedef struct aim_ints_store_report {
+    int32_t  state;          /* AIM_INTS_STORE_*: OFF is a budget that is too small, memory that is not there, or no store */
+    int32_t  n_fills;        /* 1 once filled */
+    uint64_t limit_bytes;    /* the budget */
+    uint64_t bytes;          /* what the store holds */
+    int64_t  n_builds;       /* J/K builds with tau = 0, and response builds, on the handle */
+    int64_t  n_evaluated;    /* canonical shell quartets that the engine evaluated for J/K builds (the filling one included) */
+    int64_t  n_replayed;     /* canonical shell quartets digested from the store */
+} aim_ints_store_report;
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_ints_store_info(const aim_ints *in, aim_ints_store_report *out);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_ints_store_set_limit(aim_ints *in, uint64_t bytes);
 /* aim_ints_jk with the representatives of the orbits of the active group: D must be invariant under it (select) */
 AIM_INTERNAL int32_t aim_ints_jk_sym(
     aim_ctx *ctx, const aim_ints *in, const aim_ints_sym *sy, const uint8_t *active, int32_t n_dm, const double *D,
@@ -2229,6 +2255,15 @@ AIM_INTERNAL int32_t aim_ints_sym_project_chi(
 AIM_INTERNAL int32_t aim_ints_jk_sym_chi(
     aim_ctx *ctx, const aim_ints *in, const aim_ints_sym *sy, const uint8_t *active, const int8_t *chi, int32_t n_dm,
     const double *D, double tau, double *J_out, aim_ints_sym_counts *counts_out);
+/* J and K of a response density (the trial density of a Hessian-vector product, linear in the vector that makes it), with
+ * screening relative to its scale: a shell quartet is skipped when its Cauchy-Schwarz bound times the density elements it
+ * multiplies is below eps_rel max|D| (eps_rel = 0: nothing skipped), so the decisions and the error scale with D. The
+ * blocks are exact, read from the store of the handle (aim_ints_store_info) when it holds them or evaluated, so the result
+ * does not depend on the store. sy and active (nullable) reduce the quartets to the orbits of the active group as
+ * aim_ints_jk_sym does: D must be invariant under it. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_ints_jk_response(
+    aim_ctx *ctx, const aim_ints *in, const aim_ints_sym *sy, const uint8_t *active, int32_t n_dm, const double *D,
+    double eps_rel, double *J_out, double *K_out, aim_ints_sym_counts *counts_out);
 /* explicit (no symmetry, no screening) J and K blocks of a few shell pairs against J_sym and K_sym of a reduced
  * build: the largest difference, absolute */
 AIM_INTERNAL int32_t aim_ints_sym_check_blocks(

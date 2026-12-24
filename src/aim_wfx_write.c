@@ -1207,6 +1207,19 @@ aim_wfn *aim_wfn_create_raw_prims_i64(
  * ------------------------------------------------------------------------- */
 
 
+/* What the integral handle of the SCF did: the shell quartets that its engine evaluated and that it digested from its store
+ * (aim_ints_store_info), for the whole run, whatever the kind of build (tests/test_ints_store.c bounds the first). */
+static void aim_scf_report_ints(const aim_ints *ints, aim_scf_sym_report *rep)
+{
+    aim_ints_store_report sr;
+    if (ints && aim_ints_store_info(ints, &sr) == AIM_OK) {
+        rep->ints_builds = sr.n_builds;
+        rep->ints_evaluated = sr.n_evaluated;
+        rep->ints_replayed = sr.n_replayed;
+        rep->ints_store_state = sr.state;
+    }
+}
+
 /* The Coulomb and exchange matrices of one iteration. With the group of the molecule (sym) the build evaluates one
  * quartet per orbit of the operations under which the density is invariant (measured here, every call, against
  * AIM_SCF_SYM_DENSITY_TOL) and projects J and K onto the invariant matrices; the first reduced build of the run is
@@ -1302,18 +1315,28 @@ static int32_t aim_scf_build_jk(
 }
 
 
+/* The Hessian-vector product of the Newton solver (aim_scf_hvp_callback) may screen its Coulomb and exchange response
+ * relative to the response itself: a shell quartet is skipped when its Cauchy-Schwarz bound times the density elements it
+ * multiplies is below AIM_SCF_CG_HVP_EPS times the largest element of the trial density (aim_ints_jk_response), so every
+ * element of the response is off by at most that fraction of the largest integral times the number of quartets it loses,
+ * about 1e-12 of the response. The conjugate-gradient solve only needs a Newton direction: the step is accepted or refused by
+ * the exact energy of the trial orbitals (aim_scf_trial_energy), and the SCF stops on the orbital gradient and the density
+ * rotation of the exact Fock matrix, none of which comes from this operator. Every certification of a converged state (the
+ * linearity check, the dense inertia, the Lanczos search for a negative mode) calls aim_scf_hessian_apply, which is exact. */
+#define AIM_SCF_CG_HVP_EPS 1e-13
+
 /* Exact Hessian action for the native restricted orbital energy in exponential coordinates.
  * pair_p/pair_q are the nonredundant rotations (different alpha or beta occupations); x is
  * their coefficient vector.  The Hessian contains both the response of J/K to the first-order
  * density and the curvature of C exp(K) P exp(-K) C^T at the current, not necessarily canonical,
  * orbitals.  Keeping the latter term is what distinguishes a Newton Hessian away from the
  * stationary canonical CPHF matrix. */
-AIM_INTERNAL int32_t aim_scf_hessian_apply(
+static int32_t aim_scf_hessian_apply_eps(
     aim_ctx *ctx, const aim_ints *ints,
     int32_t nao, int32_t m, int32_t n_closed, int32_t n_open,
     const double *C, const double *Fa_mo, const double *Fb_mo,
     const int32_t *pair_p, const int32_t *pair_q, int32_t nrot,
-    const double *x, double *hx)
+    const double *x, double *hx, double eps_rel)
 {
     if (!ints || !C || !Fa_mo || !Fb_mo || !pair_p || !pair_q || nrot < 1 || !x || !hx)
         return AIM_ERR_ARG;
@@ -1360,12 +1383,26 @@ AIM_INTERNAL int32_t aim_scf_hessian_apply(
     if (rc == AIM_OK) rc = aim_dgemm(0, 1, nao, nao, m, 1.0, T, C, 0.0, D);
     if (rc == AIM_OK && n_dm == 2) rc = aim_dgemm(0, 0, nao, m, m, 1.0, C, Bb, 0.0, T);
     if (rc == AIM_OK && n_dm == 2) rc = aim_dgemm(0, 1, nao, nao, m, 1.0, T, C, 0.0, D + nn);
+    /* The trial density C B C^t is symmetric, B being the symmetric commutator [K, P]; the two products that form it
+     * round differently, so it is a rounding off symmetric and the J/K build would take its general route, twice the
+     * updates for the same result. Its symmetric part is the density (the antisymmetric part is rounding and makes no
+     * Coulomb response, and its exchange response is antisymmetric and as small). */
+    if (rc == AIM_OK) {
+        for (int32_t d = 0; d < n_dm; ++d) {
+            double *Dd = D + (size_t)d * nn;
+            for (int32_t i = 0; i < nao; ++i) {
+                for (int32_t j = 0; j < i; ++j) {
+                    const double v = 0.5 * (Dd[(size_t)i * (size_t)nao + (size_t)j] + Dd[(size_t)j * (size_t)nao + (size_t)i]);
+                    Dd[(size_t)i * (size_t)nao + (size_t)j] = v;
+                    Dd[(size_t)j * (size_t)nao + (size_t)i] = v;
+                }
+            }
+        }
+    }
     /* A Hessian-vector product must be linear in x. Use the full direct response here rather
      * than selecting a different density stabilizer subgroup for each trial vector. The base
      * Fock builds still use the automatically certified symmetry path. */
-    aim_ints_stats stats;
-    memset(&stats, 0, sizeof(stats));
-    if (rc == AIM_OK) rc = aim_ints_jk(ctx, ints, n_dm, D, 0.0, J, K, &stats);
+    if (rc == AIM_OK) rc = aim_ints_jk_response(ctx, ints, NULL, NULL, n_dm, D, eps_rel, J, K, NULL);
     if (rc == AIM_OK) {
         for (size_t u = 0; u < nn; ++u) {
             if (n_dm == 1) {
@@ -1411,6 +1448,16 @@ AIM_INTERNAL int32_t aim_scf_hessian_apply(
     free(Krot); free(Ba); free(Bb); free(T); free(D); free(J); free(K);
     free(dFa_ao); free(dFb_ao); free(dFa_mo); free(dFb_mo);
     return rc;
+}
+
+AIM_INTERNAL int32_t aim_scf_hessian_apply(
+    aim_ctx *ctx, const aim_ints *ints,
+    int32_t nao, int32_t m, int32_t n_closed, int32_t n_open,
+    const double *C, const double *Fa_mo, const double *Fb_mo,
+    const int32_t *pair_p, const int32_t *pair_q, int32_t nrot,
+    const double *x, double *hx)
+{
+    return aim_scf_hessian_apply_eps(ctx, ints, nao, m, n_closed, n_open, C, Fa_mo, Fb_mo, pair_p, pair_q, nrot, x, hx, 0.0);
 }
 
 /* Exact UHF Hessian action. Alpha and beta use separate MO frames and occupied
@@ -1803,10 +1850,10 @@ static int32_t aim_scf_hvp_callback(void *user, int32_t n, const double *v, doub
         if (n != nfull || !st->coordinate_scale) { free(physical); free(product); return AIM_ERR_ARG; }
         for (int32_t k = 0; k < n; ++k) physical[k] = v[k] / st->coordinate_scale[k];
     }
-    int32_t rc = aim_scf_hessian_apply(st->ctx, st->ints,
-                                       st->nao, st->m, st->n_closed, st->n_open,
-                                       st->C, st->Fa_mo, st->Fb_mo, st->pair_p, st->pair_q, st->nrot,
-                                       physical, product);
+    int32_t rc = aim_scf_hessian_apply_eps(st->ctx, st->ints,
+                                           st->nao, st->m, st->n_closed, st->n_open,
+                                           st->C, st->Fa_mo, st->Fb_mo, st->pair_p, st->pair_q, st->nrot,
+                                           physical, product, AIM_SCF_CG_HVP_EPS);
     if (rc == AIM_OK && st->tangent_basis) {
         for (int32_t j = 0; j < n; ++j) {
             Hv[j] = 0.0;
@@ -5505,6 +5552,7 @@ aim_wfn *aim_wfn_scf_shells_target_field(
             }
         }
         aim_ints_sym_destroy(sym);
+        aim_scf_report_ints(ints, &srep);
         aim_ints_destroy(ints);
     }
     free(H); free(V);
@@ -7362,6 +7410,7 @@ aim_wfn *aim_wfn_scf_shells_field(
             q_best.split_V = NULL;
         }
         aim_ints_sym_destroy(sym);
+        aim_scf_report_ints(ints, &srep);
         aim_ints_destroy(ints);
     }
     free(H); free(V);
