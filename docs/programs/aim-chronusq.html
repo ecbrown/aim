@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="generator" content="pandoc 3.11" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
-  <meta name="dcterms.date" content="2026-12-21" />
+  <meta name="dcterms.date" content="2026-12-23" />
   <title>AIM User Guide for chronusq (chronusq)</title>
   <style>
 
@@ -138,7 +138,7 @@ figure, pre { break-inside: avoid; }
 <header id="title-block-header">
 <h1 class="title">AIM User Guide for chronusq
 (<code>chronusq</code>)</h1>
-<p class="date">2026-12-21</p>
+<p class="date">2026-12-23</p>
 </header>
 <nav id="TOC" role="doc-toc">
 <ul>
@@ -151,7 +151,7 @@ via AIM CMake</a></li>
 Reading</a></li>
 </ul>
 </nav>
-<p>AIM library version <code>1.0.0</code> | CMake toggle
+<p>AIM library version <code>1.1.0</code> | CMake toggle
 <code>-DAIM_QC_CHRONUSQ=ON</code> | Provenance SHA-256
 <code>549ca572db9b196da37f002aee9546873ba4f89463860abbbe0b87d1f2d12a06</code>.</p>
 <h1 data-number="1" id="_scientific_scope_theory_domain"><span class="header-section-number">1</span> Scientific Scope &amp; Theory
@@ -175,25 +175,40 @@ Testing via AIM CMake</h1>
 <div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">-S</span> . <span class="at">-B</span> build-chronusq <span class="at">-DCMAKE_BUILD_TYPE</span><span class="op">=</span>RelWithDebInfo <span class="at">-DAIM_QC_CHRONUSQ</span><span class="op">=</span>ON</span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="fu">cmake</span> <span class="at">--build</span> build-chronusq <span class="at">--target</span> aim_qc_chronusq <span class="at">-j</span> 8</span></code></pre></div>
 <h1 data-number="3" id="_recommended_aim_workflow"><span class="header-section-number">3</span> Recommended AIM Workflow</h1>
-<p>The published H atom WFX/AIM-H5 case checks a selected state and
-one-basin energy audit. A separate finite-basis He triplet comparison
-checks a native atomic 1-RDM density against the host WFX density. The
-registered RHF water control verifies the native checkpoint against both
-exported densities, analytic gradients and molecular energy; the
-population analysis runs with BIE disabled. A separate registered
-finite-nucleus four-component He Dirac—​Coulomb—​Breit state passes WFX
-and AIM-H5 regional and molecular energy audits using an idempotent
-determinant reconstruction of the pair density. A PySCF 2.15.1/libcint
-ROHF oracle in the same 30-AO basis converged to a C1 state at
--138.93568829403114 Ha; the selected native state is -138.93568829403313
-Ha, with alpha and beta occupied-projector defects 8.43e-8 and zero. The
-earlier D2h reference at -138.92787876646713 Ha is a distinct state that
-the oracle finds internally unstable. Native Hessian stability remains
-UNCLASSIFIED, so this result carries no global-minimum certificate. The
-separate experimental FULL_GROUP opt-in passed on AppleClang for this
-basis, with stable constrained Hessian classification and unrestricted
-stability UNCLASSIFIED. Coverage is limited to the documented states and
-operators in each case record.</p>
+<p>AIM 1.1.0 pins ChronusQ branch aim at commit
+38e6ec7c331b1c023c9c0a9b835f179ba5244bce with vendored hosted AIM 1.1.0
+(ILP64, dbf9df7128d7dac79a549a8cb6250735433586d9) and qualifies 11
+runnable showcase decks across five pillars (examples/aim/ in ChronusQ).
+Pillar 1 (01_h2o_1c_casscf_bie, 1c SA-CASSCF(2,2)/6-31G(d)) passes
+punctured_maxwell_ray with dN=-5.16e-8, sum_L=-5.60e-7, dE=0.000328 Ha
+(tol 0.009 Ha), and analytic native residuals below 2e-12 Ha. Pillar 2a
+(02a_h2o_4c_dcb_dhf, finite-Gaussian 4C-DCB DHF/STO-3G, installed as
+share/aim/examples/h2o_4c_dcb.wfx) uses J0_space on the stationary
+rank4=3 worldline ridge (--bie off runs in about 25 s on 4 threads;
+--bie auto invokes full punctured_maxwell_field integration, roughly an
+hour on 8 cores; topological_component_sum runs in under a minute).
+Pillar 2b (02b_h2o_4c_dcb_casci, 4C-DCB CASCI(2,4)/STO-3G) records
+bie_status=unavailable (field_pair_density_unsupported) under --bie auto
+while contracting the correlated active 2-RDM cumulant analytically via
+Hermite Hartree modes (dE_one_electron=-1.705e-13 Ha,
+dE_two_electron=+1.421e-14 Ha under explicit topological_component_sum).
+Pillar 3 (03a HD NEOSS, 03b HD+ 2c NEO-FCI, 03c HCN 1c NEO-CASCI(4,4)
+with quantum proton) verifies mass-conormal zero-flux integrations in
+joint coordinates (closures 5.63e-8, 2.38e-6, and 2.78e-6 against
+classical comparator slices and explicit joint versus marginal
+expectation values). Pillar 4 (04_h2o_rt_tdhf) exports 20 complete AIM
+Full Frame TD snapshots in rt_frames.wfx and rt_frames.aimh5 for driven
+spacetime analysis (frame 0 shows laser-broken C1 symmetry at 1.9e-7
+orbital leakage, dN=-4.89e-8, dE=0.000964 Ha,
+native_terms_reason=host_energy_manifest_absent, status=partial). Pillar
+5 (05a KS-DFT, 05b RI/CD, 05c 2C-X2C Ag2, 05d U91 p-only shell) checks
+honest refusals including declared_by_host, host_energy_manifest_absent,
+and CONVENTIONS K3 no_isolated_attractor (38 degenerate zeros). Earlier
+rolling controls (H atom UHF, registered RHF water, finite-nucleus He
+4C-DCB, He triplet LS, and the O2 30-AO ROHF oracle comparison with
+UNCLASSIFIED native Hessian) remain retained as immutable historical
+revisions. Coverage is limited to the documented states and operators in
+each case record.</p>
 <h1 data-number="4" id="_provenance_anchor_further_reading"><span class="header-section-number">4</span> Provenance Anchor &amp; Further
 Reading</h1>
 <p>See the <a href="https://ecbrown.github.io/aim/manual/">AIM

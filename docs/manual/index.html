@@ -5,7 +5,7 @@
   <meta name="generator" content="pandoc 3.11" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
   <meta name="author" content="Eric C. Brown, Ph.D." />
-  <meta name="dcterms.date" content="2026-12-21" />
+  <meta name="dcterms.date" content="2026-12-23" />
   <title>AIM Library Manual</title>
   <style>
 
@@ -139,18 +139,11 @@ figure, pre { break-inside: avoid; }
 <header id="title-block-header">
 <h1 class="title">AIM Library Manual</h1>
 <p class="author">Eric C. Brown, Ph.D.</p>
-<p class="date">2026-12-21</p>
+<p class="date">2026-12-23</p>
 </header>
 <nav id="TOC" role="doc-toc">
 <ul>
-<li><a href="#_introduction" id="toc-_introduction"><span class="toc-section-number">1</span> Introduction</a>
-<ul>
-<li><a href="#sec-genesis" id="toc-sec-genesis"><span class="toc-section-number">1.1</span> How <code>ecbrown/aim</code>
-began</a>
-<ul>
-<li><a href="#_acknowledgements" id="toc-_acknowledgements"><span class="toc-section-number">1.1.1</span> Acknowledgements</a></li>
-</ul></li>
-</ul></li>
+<li><a href="#_introduction" id="toc-_introduction"><span class="toc-section-number">1</span> Introduction</a></li>
 <li><a href="#sec-quick-start" id="toc-sec-quick-start"><span class="toc-section-number">2</span> Quick start</a>
 <ul>
 <li><a href="#_a_reproducible_water_example" id="toc-_a_reproducible_water_example"><span class="toc-section-number">2.1</span> A reproducible water
@@ -430,11 +423,16 @@ parameters</a></li>
 <li><a href="#sec-manual-build" id="toc-sec-manual-build"><span class="toc-section-number">11.9</span> Building and verifying the
 manual</a></li>
 </ul></li>
+<li><a href="#sec-genesis" id="toc-sec-genesis"><span class="toc-section-number">12</span> Afterword: how
+<code>ecbrown/aim</code> came about</a>
+<ul>
+<li><a href="#_acknowledgements" id="toc-_acknowledgements"><span class="toc-section-number">12.1</span> Acknowledgements</a></li>
+</ul></li>
 <li><a href="#app-aim-benchmarks" id="toc-app-aim-benchmarks"><span class="header-section-number">Appendix A</span> AIM benchmarks and
 provenance</a>
 <ul>
-<li><a href="#_live_computed_library_benchmarks_inventory_1_0_0" id="toc-_live_computed_library_benchmarks_inventory_1_0_0"><span class="header-section-number">A.1</span> Live Computed Library
-Benchmarks &amp; Inventory (<code>1.0.0</code>)</a></li>
+<li><a href="#_live_computed_library_benchmarks_inventory_1_1_0" id="toc-_live_computed_library_benchmarks_inventory_1_1_0"><span class="header-section-number">A.1</span> Live Computed Library
+Benchmarks &amp; Inventory (<code>1.1.0</code>)</a></li>
 <li><a href="#_molecular_ion_comparison" id="toc-_molecular_ion_comparison"><span class="header-section-number">A.2</span> Molecular-ion comparison</a>
 <ul>
 <li><a href="#_h2" id="toc-_h2"><span class="header-section-number">A.2.1</span> H2+</a></li>
@@ -605,6 +603,15 @@ spinors, quantum nuclei, electromagnetic fields, and time-dependent
 states. The theory of the moving worldtube and of genuine spacetime
 critical points also guides our research. The manual distinguishes
 calculations we can verify today from conclusions that remain open.</p>
+<p>AIM is also a working example of AI-enabled research. Its theory is
+developed with AI research partners and checked symbolically and
+formally, its library is built and maintained by AI engineering agents,
+and its interfaces are designed for agents to use: a Model Context
+Protocol server, audit records that state what passed and what was
+refused and why, a theory-cell stamp on every analysed state, and a
+contribution runbook that any AI tool can follow from build to pull
+request. Its results rest on checks that anyone, human or agent, can
+rerun.</p>
 <p>The portable C17 library can be embedded in other programs as
 <code>libaim</code> or as the hosted pair <code>aim.h</code> and
 <code>aim.c</code>. The <code>aim</code> command is a convenient way to
@@ -656,99 +663,8 @@ Start with <a href="#sec-quick-start">Quick start</a> for a first
 calculation, or turn to <a href="#sec-theory">First principles and basin
 geometry</a> for the derivation. The related foundational research is
 available at <a href="https://ecbrown.github.io/QTAIM/">QTAIM</a>.</p>
-<h2 data-number="1.1" id="sec-genesis"><span class="header-section-number">1.1</span> How <code>ecbrown/aim</code>
-began</h2>
-<p>Richard Bader established the modern quantum theory of atoms in
-molecules. This is the story of how my software project,
-<code>ecbrown/aim</code>, came into being. I stumbled back into the
-subject through a rather unexpected chain of events. I was learning
-projective geometric algebra in order to translate scientific concepts
-into computer graphics. This led me to the work of David Hestenes, Chris
-Doran, and Anthony Lasenby. I followed that work back to the
-Dirac–Maxwell equations and found that the economy of geometric algebra
-made the subject much more accessible to me.</p>
-<p>Having worked with Richard Bader and maintained a longstanding
-interest in the Quantum Theory of Atoms in Molecules, I began to wonder
-how relativity was manifest in the atoms we were studying. My reading of
-Cioslowski and Karwowski’s relativistic formulation and the work of
-Anderson and Ayers brought some of the unresolved questions into focus.
-In particular, the freedom to add a divergence
-<math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>∇</mi><mo>⋅</mo><mi mathvariant="bold-italic">𝑸</mi></mrow><annotation encoding="application/x-tex">\nabla\cdot\mathbf Q</annotation></semantics></math>
-to a Lagrangian raises a question about the action of a finite region
-even when the whole-system equations of motion are unaffected. <a href="https://ericcbrown.com/QTAIM/commentary-cioslowski-dirac/">Relativistic
-formulation</a> · <a href="https://ericcbrown.com/QTAIM/commentary-anderson-ayers-divergence/">The
-Anderson–Ayers divergence ambiguity</a></p>
-<p>I wanted to understand why Richard’s treatment gave the right answer
-in its familiar regime, when I had begun to suspect that his argument
-for choosing that answer needed further examination. I also wanted to
-understand why other researchers sought to define basins using the
-electron localization function, the Ehrenfest force, and other physical
-fields. The different approaches pointed to different aspects of the
-physics that atoms in molecules might help us understand.</p>
-<p>The way forward emerged from the full chemical Lagrangian
-<math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msub><mi mathvariant="script">ℒ</mi><mrow><mi mathvariant="normal">c</mi><mi mathvariant="normal">h</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">m</mi></mrow></msub><annotation encoding="application/x-tex">\mathcal L_{\mathrm{chem}}</annotation></semantics></math>.
-Patiently working through the derivations again brought me to the
-selector postulate. The regional action supplies the physical balance
-laws, and the selector postulate specifies the partition whose
-subsystems we study. The resulting framework recovers the historical
-density-based choices in their appropriate physical regimes and provides
-a way to investigate the suitability of other selectors for the physics
-they are intended to probe. The assumptions and unresolved questions are
-part of the formulation presented in this manual. <a href="https://ericcbrown.com/QTAIM/">Research notes and
-derivations</a></p>
-<p>Along the way I worked on Avogadro and <code>QTAIM.wl</code>, as well
-as research codes concerned with the design of adhesives. Adhesion
-presents particularly interesting questions about how forces and
-stresses are transmitted across interfaces. At the atomic scale these
-questions can be expressed through stress tensors and their tractions on
-interatomic surfaces (IAS). Adhesive design and the larger field of
-materials interfaces are among the applications of AIM that I find
-especially promising.</p>
-<p>Realizing that the same way of thinking could be brought to the
-results of many quantum chemistry programs was the next step. Each
-program’s wavefunctions, reduced density matrices, and other physical
-fields could supply a common regional analysis, provided that the state,
-Hamiltonian, and data needed for the observable were known. That is how
-<code>ecbrown/aim</code> began.</p>
-<p>The software grew out of years of pencil-and-paper derivations. I
-worked through and checked the algebra in an extensive collection of
-Wolfram Mathematica notebooks while developing earlier AIM prototypes.
-These prototypes worked dependably on straightforward Born–Oppenheimer
-equilibrium geometries and exposed subtle boundary pathologies, missing
-bond, ring and cage critical points, spurious maxima in diffuse tails,
-and ill-behaved undulating (&quot;wavy&quot;) topologies under strong electric or
-magnetic fields or relativistic kinetic perturbations. AI also helped me
-bring these threads together, exploring connections between geometric
-algebra, field theory, and chemistry, examining derivations and turning
-ideas into computational experiments. AI engineering assistants helped
-to isolate failures across perturbed cases, iterate numerical C17
-kernels, and maintain the quantum chemistry program interfaces.
-First-principles verification and deterministic numerical checks remain
-the basis for the scientific and software results. <a href="https://ecbrown.github.io/QTAIM/">Companion derivations, proofs,
-and open research notes</a></p>
-<p>I also want <code>ecbrown/aim</code> to serve a new generation of
-computational chemists, many of whom will formulate a scientific task in
-a prompt and use an AI assistant to assemble the appropriate
-calculations. AIM’s C library, command-line interface, structured state
-and result records, and Model Context Protocol (MCP) interface provide
-the foundation for a prompt-driven analysis module. Its purpose is to
-translate a scientific question into explicit, reproducible
-calculations, with the state, Hamiltonian, selector, approximations, and
-convergence evidence available for the researcher to inspect. The same
-scientific operations are available to those who work directly with code
-or scripts.</p>
-<p>I welcome critical scrutiny of the scientific assumptions,
-derivations, numerical results, and software. I hope that such scrutiny
-will tighten the conditions under which the theory is applied, reveal
-where the formulation needs further work, and help improve the
-algorithms.</p>
-<h3 data-number="1.1.1" id="_acknowledgements"><span class="header-section-number">1.1.1</span> Acknowledgements</h3>
-<p>The late Professor Richard F. W. Bader inspired me with his advice
-that it is all right to be wrong and that we should avoid “fuzzy
-thinking”. Ángel Martín Pendás helped me see serious limitations in
-taking the Born–Oppenheimer approximation as the foundation for defining
-atoms in molecules. I am grateful for his warmth and encouragement.
-Indeed, some of his scientific insights inform <code>aim</code>.</p>
+<p>The <a href="#sec-genesis">afterword</a> tells how
+<code>ecbrown/aim</code> came about and thanks those who helped.</p>
 <h1 data-number="2" id="sec-quick-start"><span class="header-section-number">2</span> Quick start</h1>
 <p>If you already have the AIM library and command-line program
 installed, analyze a compatible wavefunction directly.</p>
@@ -765,24 +681,40 @@ results</a> and the <a href="https://ftp.ericcbrown.com/pub/aim/zoo/rolling/inde
 cases</a>.</p>
 <h2 data-number="2.1" id="_a_reproducible_water_example"><span class="header-section-number">2.1</span> A reproducible water
 example</h2>
-<p>An installed copy of AIM includes the water wavefunction as
-<code>share/aim/examples/h2o.wfx</code> and the tetrahedrane
+<p>An installed copy of AIM includes the nonrelativistic water
+wavefunction as <code>share/aim/examples/h2o.wfx</code>, the
+finite-Gaussian 4C-DCB relativistic water wavefunction as
+<code>share/aim/examples/h2o_4c_dcb.wfx</code> (exported by ChronusQ,
+SHA-256
+<code>284cf7c007ed2d1139cd2e0e6cfbca90a04d51a483435277b3d7f61767906b8f</code>),
+and the tetrahedrane
 (<math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi mathvariant="normal">C</mi><mn>4</mn></msub><msub><mi mathvariant="normal">H</mi><mn>4</mn></msub></mrow><annotation encoding="application/x-tex">\mathrm{C}_4\mathrm{H}_4</annotation></semantics></math>)
 wavefunction as <code>share/aim/examples/c4h4.wfx</code>, relative to
 the installation prefix. If <code>pkg-config</code> can locate the
 installed library, the commands below locate the example directory and
-generate the water analysis and tetrahedrane exact-density molecular
+generate the water analyses and tetrahedrane exact-density molecular
 graph.</p>
 <div class="sourceCode" id="cb2"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="va">aim_examples</span><span class="op">=</span><span class="va">$(</span><span class="ex">pkg-config</span> <span class="at">--variable</span><span class="op">=</span>examplesdir aim<span class="va">)</span></span>
 <span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> run <span class="st">&quot;</span><span class="va">$aim_examples</span><span class="st">/h2o.wfx&quot;</span> <span class="at">--h5</span> h2o.aimh5 <span class="at">--json</span> h2o.json <span class="at">--bie</span> off <span class="at">--symmetry</span> auto</span>
 <span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> verify <span class="at">--audit</span> h2o.aimh5</span>
 <span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> scene h2o.aimh5 <span class="at">--format</span> svg <span class="at">--out</span> h2o.svg</span>
-<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> scene <span class="st">&quot;</span><span class="va">$aim_examples</span><span class="st">/c4h4.wfx&quot;</span> <span class="at">--df</span> exact <span class="at">--format</span> svg <span class="at">--out</span> c4h4.svg</span></code></pre></div>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> run <span class="st">&quot;</span><span class="va">$aim_examples</span><span class="st">/h2o_4c_dcb.wfx&quot;</span> <span class="at">--h5</span> h2o_4c_dcb.aimh5 <span class="at">--json</span> h2o_4c_dcb.json <span class="at">--bie</span> off <span class="at">--symmetry</span> auto</span>
+<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> verify <span class="at">--audit</span> h2o_4c_dcb.aimh5</span>
+<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a><span class="ex">aim</span> scene <span class="st">&quot;</span><span class="va">$aim_examples</span><span class="st">/c4h4.wfx&quot;</span> <span class="at">--df</span> exact <span class="at">--format</span> svg <span class="at">--out</span> c4h4.svg</span></code></pre></div>
+<p>For <code>h2o_4c_dcb.wfx</code> (a spatial <code>J0_space</code>
+slice of a stationary <code>rank4 = 3</code> 4C-DCB DHF state on fixed
+Born—​Oppenheimer nuclei), <code>--bie off</code> completes topology and
+populations in about 25 s on 4 threads (<code>C2v</code>). Requesting
+<code>--bie auto</code> invokes full
+<code>punctured_maxwell_field</code> regional integration (about an hour
+on 8 cores);
+<code>--bie on --bie-partition topological_component_sum</code> gives a
+faster molecular-closure comparison (~45 s on 8 performance cores).</p>
 <p>Alternatively set <code>aim_examples=/usr/share/aim/examples</code>
 for a system installation or
 <code>aim_examples=&quot;$HOME/.local/share/aim/examples&quot;</code> for a user
 installation at that prefix. The example directory includes the method,
-basis and source hashes of both WFX files.</p>
+basis and source hashes of all three WFX files.</p>
 <p>If you want to build the library and command-line program from
 source, use a C17 compiler, CMake, and the HDF5 development library. Run
 these commands from the AIM source checkout. The example uses the
@@ -866,7 +798,7 @@ run</caption>
 <p>Input WFX SHA-256
 <code>0cc61468e9236f373375feb26a716d08fb638eb20884aab1523c057ed77f0a58</code>.
 Result AIM-H5 SHA-256
-<code>e502e86cc3d6fc4d29336da4fdf36b01da293a8ebe1e7ba59b37414a42fe3626</code>.</p>
+<code>bb5a16fd9e52e4fbe649e324a3498bdf2124943f58857a6c41e08de9f5de6ad7</code>.</p>
 <p>The WFX used here supplies the basin section in <a href="#fig-water-density-topology">Water basin slice from one RHF/6-31G*
 density on the molecular plane. Green dots mark the bond critical
 points; the legend identifies the basin boundaries, paths, and ascent
@@ -2587,16 +2519,29 @@ evaluates that energy with exact integrals, then leaves the two-electron
 term unresolved
 (<code>native_terms_reason=two_electron_approximation_not_evaluated</code>)
 and compares the others; an export that declares nothing keeps the
-strict comparison. A Kohn-Sham state has no pair density, hence no
-energy closure, but its nuclear repulsion and one-electron energy are
-still compared, and the host terms that are not
+strict comparison. A Kohn-Sham state has no physical pair density. When
+its host also writes the definition of its functional
+(<code>&lt;AIM Exchange-Correlation Functional Definition&gt;</code>,
+written by ChronusQ for the collinear functionals built of Slater, VWN,
+B88, LYP and PBE exchange and correlation, with global exact exchange),
+AIM partitions it as a labelled Kohn-Sham model
+(<code>pair_density=model</code>): the exact exchange of the determinant
+times the host’s exchange coefficient, and the semilocal energy density
+of the functional integrated over each basin.
+<code>exchange_correlation</code> and <code>two_electron</code> are then
+compared with the host’s terms like the others (the first is a
+quadrature, so its limit is not 1e-6 hartree), and the energy closure is
+that of any other state. Without the definition, or for a functional
+that AIM does not evaluate (range-separated exchange, a noncollinear or
+multicomponent state), there is no energy closure, the nuclear repulsion
+and one-electron energy are still compared, the host terms that are not
 (<code>two_electron</code>, <code>exchange_correlation</code>, a nonzero
-dispersion, …​) are named in <code>native_terms_unevaluated</code>. A
-multicomponent state, whose total holds the quantum species and their
-coupling with the electrons, is reported unresolved
-(<code>multicomponent_operator_not_consumed</code>) by the audit and by
-<code>--qc-energy</code>, with no residual, until the multicomponent
-operator is consumed.</p></li>
+dispersion, …​) are named in <code>native_terms_unevaluated</code>, and
+<code>bie_reason</code> names why. A multicomponent state, whose total
+holds the quantum species and their coupling with the electrons, is
+reported unresolved (<code>multicomponent_operator_not_consumed</code>)
+by the audit and by <code>--qc-energy</code>, with no residual, until
+the multicomponent operator is consumed.</p></li>
 <li><p><strong>Regional energies.</strong> The <a href="#sec-regional-energy-response">regional energy chapter</a> derives
 the punctured-Maxwell field partition and distinguishes it from the
 component-sum and historical IQA assignments. Each result identifies its
@@ -3612,10 +3557,13 @@ specialized one-center and two-center controls, and the general adaptive
 field route where its state, topology, operator metadata and independent
 energy checks pass, are numerical evidence for those cases. They are not
 a proof of regional positivity or of the all-orders four-component
-selector variation. A determinant pair kernel does not accept an active
-2-RDM cumulant; missing or mismatched pair/operator data must remain
-unavailable or refused rather than inferred from a one-particle
-current.</p>
+selector variation. The pair kernel contracts the exact pair density of
+the selected state, the determinant part of its 1-RDM plus the active
+cumulant of a loaded exact active 2-RDM, with the same transition fields
+in every channel; pair data that the host declares unavailable (a RASCI
+export without a 2-RDM), and missing or mismatched pair/operator data,
+must remain unavailable or refused rather than reduced to the
+determinant part or inferred from a one-particle current.</p>
 <h3 data-number="5.2.6" id="_the_spacetime_balance_remains_a_separate_question"><span class="header-section-number">5.2.6</span> The spacetime balance remains
 a separate question</h3>
 <p>The formula above is an instantaneous spatial field partition. The
@@ -6594,17 +6542,23 @@ with a built-in basis recipe. Its outputs are identified by that model.
 The built-in basis is a code-test basis: use the result to partition a
 density and to exercise the code, not for energies, states or response
 properties. Its integrals are exact, but the basis is poor (for F the p
-exponents are 11.05 and 2.50 only). In C1 mode
-(<code>sym.mode=off</code>), the lowest RHF states of HF and
+exponents are 11.05 and 2.50 only). The lowest RHF states of HF and
 OH<sup>-</sup> are symmetry-broken
 <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>σ</mi><mn>8</mn></msup><msup><mi>π</mi><mn>2</mn></msup></mrow><annotation encoding="application/x-tex">\sigma^8\pi^2</annotation></semantics></math>
 determinants, 0.79 and 1.09 Ha below the closed-shell
 <math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>1</mn><msup><mi>π</mi><mn>4</mn></msup></mrow><annotation encoding="application/x-tex">1\pi^4</annotation></semantics></math>
-state; HCO<sup>+</sup> also has a lower state that breaks cylindrical
-symmetry. AUTO mode returns a split-shell state only after its
-symmetric-Aufbau comparison is certified, and can refuse when that
-branch is unresolved. Total energies are about 5 Ha above 6-31G*. Use a
-host-computed wavefunction for chemistry.
+state, and the cylindrical state of CO, N<sub>2</sub>, HCN,
+CO<sub>2</sub> and several more linear molecules (CONVENTIONS.md,
+Section 5, Molecular Auto Mode, lists them) is a saddle of the orbital
+energy with a symmetry-broken minimum 9 to 220 mHa below it. The call
+returns that minimum, flagged, in one orientation about the axis, and
+never a state with a certified negative orbital-Hessian mode; AUTO mode
+returns a split-shell state only after the symmetric comparison of its
+own shell is certified, can refuse when that branch is unresolved, and
+names the reason. The symmetric stationary state is available by name
+(the full-group target, flagged as not the lowest), and the symmetric
+multiconfigurational state through GASSCF. Total energies are about 5 Ha
+above 6-31G*. Use a host-computed wavefunction for chemistry.
 <code>aim_density_source</code> accepts a caller’s density and analytic
 Cartesian derivatives for critical-point search. The callback can run on
 concurrent workers. It must fill the requested jet consistently, and the
@@ -7566,18 +7520,121 @@ integration begins with ChronusQ; the rolling program index gives the
 current progress.</p>
 <p>Refresh the affected manual section, example, or TikZ drawing
 whenever any interface or selector convention changes.</p>
+<h1 data-number="12" id="sec-genesis"><span class="header-section-number">12</span> Afterword: how
+<code>ecbrown/aim</code> came about</h1>
+<p>Richard Bader established the modern quantum theory of atoms in
+molecules. This is the story of how my software project,
+<code>ecbrown/aim</code>, came into being. I stumbled back into the
+subject through a rather unexpected chain of events. I was learning
+projective geometric algebra in order to translate scientific concepts
+into computer graphics. This led me to the work of David Hestenes, Chris
+Doran, and Anthony Lasenby. I followed that work back to the
+Dirac–Maxwell equations and found that the economy of geometric algebra
+made the subject much more accessible to me.</p>
+<p>Having worked with Richard Bader and maintained a longstanding
+interest in the Quantum Theory of Atoms in Molecules, I began to wonder
+how relativity was manifest in the atoms we were studying. My reading of
+Cioslowski and Karwowski’s relativistic formulation and the work of
+Anderson and Ayers brought some of the unresolved questions into focus.
+In particular, the freedom to add a divergence
+<math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>∇</mi><mo>⋅</mo><mi mathvariant="bold-italic">𝑸</mi></mrow><annotation encoding="application/x-tex">\nabla\cdot\mathbf Q</annotation></semantics></math>
+to a Lagrangian raises a question about the action of a finite region
+even when the whole-system equations of motion are unaffected. <a href="https://ericcbrown.com/QTAIM/commentary-cioslowski-dirac/">Relativistic
+formulation</a> · <a href="https://ericcbrown.com/QTAIM/commentary-anderson-ayers-divergence/">The
+Anderson–Ayers divergence ambiguity</a></p>
+<p>I wanted to understand why Richard’s treatment gave the right answer
+in its familiar regime, when I had begun to suspect that his argument
+for choosing that answer needed further examination. I also wanted to
+understand why other researchers sought to define basins using the
+electron localization function, the Ehrenfest force, and other physical
+fields. The different approaches pointed to different aspects of the
+physics that atoms in molecules might help us understand.</p>
+<p>The way forward emerged from the full chemical Lagrangian
+<math display="inline" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msub><mi mathvariant="script">ℒ</mi><mrow><mi mathvariant="normal">c</mi><mi mathvariant="normal">h</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">m</mi></mrow></msub><annotation encoding="application/x-tex">\mathcal L_{\mathrm{chem}}</annotation></semantics></math>.
+Patiently working through the derivations again brought me to the
+selector postulate. The regional action supplies the physical balance
+laws, and the selector postulate specifies the partition whose
+subsystems we study. The resulting framework recovers the historical
+density-based choices in their appropriate physical regimes and provides
+a way to investigate the suitability of other selectors for the physics
+they are intended to probe. The assumptions and unresolved questions are
+part of the formulation presented in this manual. <a href="https://ericcbrown.com/QTAIM/">Research notes and
+derivations</a></p>
+<p>Along the way I worked on Avogadro and <code>QTAIM.wl</code>, as well
+as research codes concerned with the design of adhesives. Adhesion
+presents particularly interesting questions about how forces and
+stresses are transmitted across interfaces. At the atomic scale these
+questions can be expressed through stress tensors and their tractions on
+interatomic surfaces (IAS). Adhesive design and the larger field of
+materials interfaces are among the applications of AIM that I find
+especially promising.</p>
+<p>Realizing that the same way of thinking could be brought to the
+results of many quantum chemistry programs was the next step. Each
+program’s wavefunctions, reduced density matrices, and other physical
+fields could supply a common regional analysis, provided that the state,
+Hamiltonian, and data needed for the observable were known. That is how
+<code>ecbrown/aim</code> began.</p>
+<p>Here is the part I most want to say plainly. This science was made
+possible by my move into artificial intelligence about a decade ago, and
+AI is how I do it. It is a new era for people who have ideas but not the
+resources to pursue them. Work on this scale used to need a funded
+research group: derivations to check, a big numerical library to write
+and test, and a dozen quantum chemistry programs to keep connected. Now
+one person with an idea, a careful method and AI collaborators can take
+it from a derivation to a verified library.</p>
+<p>In practice I work with AI systems the way you would work with good
+colleagues. We hash out the derivations together, check them
+symbolically in Wolfram Mathematica and formally in Lean, and turn them
+into computational experiments. The early AIM prototypes came out of
+exactly that, in Mathematica notebooks. They behaved well on ordinary
+Born–Oppenheimer equilibrium geometries, and they also turned up the
+hard cases: subtle boundary pathologies, missing bond, ring and cage
+critical points, spurious maxima out in diffuse tails, and wavy
+topologies under strong fields or relativistic perturbations. AI
+engineering agents then built the C17 library and keep it running. They
+chase failures across perturbed cases, iterate the numerical kernels,
+run the verification campaigns, and keep the bridges to the quantum
+chemistry programs current.</p>
+<p>I don’t think it matters who or what wrote a given line. What matters
+is that every claim gets checked: by derivation, by symbolic and formal
+proof, and by deterministic tests that anyone can rerun. <a href="https://ecbrown.github.io/QTAIM/">Companion derivations, proofs,
+and open research notes</a></p>
+<p>I also want <code>ecbrown/aim</code> to serve a new generation of
+computational chemists, many of whom will formulate a scientific task in
+a prompt and use an AI assistant to assemble the appropriate
+calculations. AIM’s C library, command-line interface, structured state
+and result records, and Model Context Protocol (MCP) interface provide
+the foundation for a prompt-driven analysis module. Its purpose is to
+translate a scientific question into explicit, reproducible
+calculations, with the state, Hamiltonian, selector, approximations, and
+convergence evidence available for the researcher to inspect. The same
+scientific operations are available to those who work directly with code
+or scripts.</p>
+<p>I welcome critical scrutiny of the scientific assumptions,
+derivations, numerical results, and software. I hope that such scrutiny
+will tighten the conditions under which the theory is applied, reveal
+where the formulation needs further work, and help improve the
+algorithms.</p>
+<h2 data-number="12.1" id="_acknowledgements"><span class="header-section-number">12.1</span> Acknowledgements</h2>
+<p>The late Professor Richard F. W. Bader inspired me with his advice
+that it is all right to be wrong and that we should avoid “fuzzy
+thinking”. Professor Ángel Martín Pendás helped me see serious
+limitations in taking the Born–Oppenheimer approximation as the
+foundation for defining atoms in molecules. I am grateful for his warmth
+and encouragement. Indeed, some of his scientific insights inform
+<code>aim</code>.</p>
 <h1 class="unnumbered" id="app-aim-benchmarks"><span class="header-section-number">Appendix A</span> AIM benchmarks and
 provenance</h1>
-<h2 class="unnumbered" id="_live_computed_library_benchmarks_inventory_1_0_0"><span class="header-section-number">A.1</span> Live Computed Library
-Benchmarks &amp; Inventory (<code>1.0.0</code>)</h2>
+<h2 class="unnumbered" id="_live_computed_library_benchmarks_inventory_1_1_0"><span class="header-section-number">A.1</span> Live Computed Library
+Benchmarks &amp; Inventory (<code>1.1.0</code>)</h2>
 <p>Every table below is generated directly by executing
 <code>libaim</code> at manual build time (bound to
 <code>cmake/aim_qc_programs.cmake</code> SHA-256
 <code>549ca572db9b196da37f002aee9546873ba4f89463860abbbe0b87d1f2d12a06</code>,
 <code>schemas/selectors.json</code>
-<code>de4cd0aef1148d92ca4789510762ef0a064d67eecf9061b013cb6e4604ccf149</code>,
+<code>2c5a3920c7d237fb6c7f9458c2dedd991dc9af19a7ee066fcd66860b8a244577</code>,
 and <code>include/aim.h</code>
-<code>7b61f57bbbeae393bbc4fc33328af4d5917ae29d6a2aaab8c66f91ab5af4ba3d</code>).</p>
+<code>9c10068a6d90e0e12edddc728c7bcb421f5866764c921dfc1f1ad007e229674d</code>).</p>
 <table>
 <caption>Live Benchmark Values Computed Directly by
 <code>libaim</code></caption>
@@ -7659,7 +7716,7 @@ nuclear densities weighted by inverse isotope mass</p></td>
 </table>
 <table>
 <caption>Live Registered Selector Fields
-(<code>aim_selector_count = 11</code>)</caption>
+(<code>aim_selector_count = 12</code>)</caption>
 <colgroup>
 <col style="width: 25%" />
 <col style="width: 12%" />
@@ -7726,6 +7783,14 @@ foliation)</p></td>
 <td style="text-align: left;"><p>Red</p></td>
 <td style="text-align: left;"><p>Green</p></td>
 <td style="text-align: left;"><p>open (body frame)</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>gamma_mc_rel</code></p></td>
+<td style="text-align: left;"><p><code>??Y?Y</code></p></td>
+<td style="text-align: left;"><p>Red</p></td>
+<td style="text-align: left;"><p>Green</p></td>
+<td style="text-align: left;"><p>open (named u (body_frame or lab_pinned
+for a stationary state))</p></td>
 </tr>
 <tr>
 <td style="text-align: left;"><p><code>noether_current</code></p></td>
@@ -8384,7 +8449,7 @@ lambda)</p></td>
 and manual C sources, public headers, schemas, scientific conventions,
 host specifications, manual formatting inputs and build scripts used by
 this build. Its SHA-256 is
-<code>a26ec4c79d8774dae0e4743ea27d5aa60866633b0084c0a90a64ac09b7121823</code>.</p>
+<code>4d9e627fd2bbf709d65ecb068768c313b104c7e0b4a273e4719d0bef1f51b945</code>.</p>
 <h2 class="unnumbered" id="_molecular_ion_comparison"><span class="header-section-number">A.2</span> Molecular-ion comparison</h2>
 <p>Calculations use exact analytic response at zero field and classical
 comparison geometry (2 bohr) for both ions. A dash marks an unavailable
@@ -9190,7 +9255,7 @@ Hessian)</p></td>
 </tbody>
 </table>
 <p>Raw series records in <code>series-data.tsv</code> have SHA-256
-<code>55e26331dfd1da18143bd04bd5b4209101e38b3668e9dfd6865096e24567eedf</code>.</p>
+<code>f9b6ea7ef2daa1270e4f54406aaa91c3ca14711b9879400bc4614cb2c9e2ff6f</code>.</p>
 <p>The molecular energy reference combines the dissociation energy of
 each ion with the ionization energy of its lowest neutral fragment, H
 for H<sub>2</sub><sup>+</sup> and D for HD<sup>+</sup>. See <a href="https://doi.org/10.1103/PhysRevLett.68.2149">Balakrishnan et al.
@@ -10061,10 +10126,10 @@ and kinetic-positivity arguments remain open. The signed source pin is
 and result receipts</h2>
 <p>This inventory is generated from CTest’s current
 <code>--show-only=json-v1</code> output. Inventory SHA-256:
-<code>06e03846050b56213017763daa5c562b2447649708299588215e31cc8973089b</code>.
+<code>c7c5c92c21c34d1088356d0f4fcf4ade249491a9fc65b27e876f50f4eb1a0152</code>.
 Source-manifest SHA-256:
-<code>a26ec4c79d8774dae0e4743ea27d5aa60866633b0084c0a90a64ac09b7121823</code>.</p>
-<p>Registered cases: 581 (385 modular, 196 hosted-bundle, 193 hosted
+<code>4d9e627fd2bbf709d65ecb068768c313b104c7e0b4a273e4719d0bef1f51b945</code>.</p>
+<p>Registered cases: 650 (432 modular, 218 hosted-bundle, 215 hosted
 cases with a modular name pair). The generator does not execute tests;
 per-case reproduction uses serial <code>ctest -j1</code>.</p>
 <p>The local case Zoo is at <code>zoo/aim/tests/</code> in the build
@@ -10165,11 +10230,46 @@ source and command arguments below</p></td>
 <td style="text-align: left;"><p><code>quick</code></p></td>
 </tr>
 <tr>
+<td style="text-align: left;"><p><code>c_4c_cumulant_field</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_4c_cumulant_field_hosted</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_4c_cumulant_regional_internal</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>quick</code></p></td>
+</tr>
+<tr>
 <td style="text-align: left;"><p><code>c_4c_h2_regional_internal</code></p></td>
 <td style="text-align: left;"><p>the named CTest case; consult its test
 source and command arguments below</p></td>
 <td style="text-align: left;"><p>modular</p></td>
 <td style="text-align: left;"><p><code>quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_4c_h2o_dcb_bie_auto</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_4c_h2o_dcb_bie_auto_hosted</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;slow</code></p></td>
 </tr>
 <tr>
 <td style="text-align: left;"><p><code>c_4c_native_operator</code></p></td>
@@ -10385,6 +10485,55 @@ source and command arguments below</p></td>
 <td style="text-align: left;"><p><code>c_auto_scf_hosted</code></p></td>
 <td style="text-align: left;"><p>the named CTest case; consult its test
 source and command arguments below</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_cage_cli</code></p></td>
+<td style="text-align: left;"><p>basin assignment, zero-flux flow,
+regional integrals, and closure for the named field or fixture</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_cage_error_floor</code></p></td>
+<td style="text-align: left;"><p>basin assignment, zero-flux flow,
+regional integrals, and closure for the named field or fixture</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_cage_error_floor_hosted</code></p></td>
+<td style="text-align: left;"><p>basin assignment, zero-flux flow,
+regional integrals, and closure for the named field or fixture</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_cage_flow</code></p></td>
+<td style="text-align: left;"><p>basin assignment, zero-flux flow,
+regional integrals, and closure for the named field or fixture</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_cage_flow_c1</code></p></td>
+<td style="text-align: left;"><p>basin assignment, zero-flux flow,
+regional integrals, and closure for the named field or fixture</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_cage_flow_c1_hosted</code></p></td>
+<td style="text-align: left;"><p>basin assignment, zero-flux flow,
+regional integrals, and closure for the named field or fixture</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_basin_cage_flow_hosted</code></p></td>
+<td style="text-align: left;"><p>basin assignment, zero-flux flow,
+regional integrals, and closure for the named field or fixture</p></td>
 <td style="text-align: left;"><p>hosted bundle</p></td>
 <td style="text-align: left;"><p><code>hosted;quick</code></p></td>
 </tr>
@@ -10977,6 +11126,55 @@ source and command arguments below</p></td>
 <td style="text-align: left;"><p><code>blas;quick</code></p></td>
 </tr>
 <tr>
+<td style="text-align: left;"><p><code>c_cc_density_kinds</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_cc_density_kinds_cli</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_cc_density_kinds_hosted</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_cc_pair_density</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_cc_pair_density_cli</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_cc_pair_density_hosted</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_cc_pair_density_water_cli</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>slow</code></p></td>
+</tr>
+<tr>
 <td style="text-align: left;"><p><code>c_clang_no_hdf5</code></p></td>
 <td style="text-align: left;"><p>the named CTest case; consult its test
 source and command arguments below</p></td>
@@ -11416,6 +11614,118 @@ reference, and stated closure checks</p></td>
 reference, and stated closure checks</p></td>
 <td style="text-align: left;"><p>modular</p></td>
 <td style="text-align: left;"><p><code>quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_kb_p1_CO</code></p></td>
+<td style="text-align: left;"><p>reader-facing example, scientific
+reference, and stated closure checks</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>kb_split;slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_kb_p1_H2</code></p></td>
+<td style="text-align: left;"><p>reader-facing example, scientific
+reference, and stated closure checks</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>kb_split;slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_kb_p1_H2O</code></p></td>
+<td style="text-align: left;"><p>reader-facing example, scientific
+reference, and stated closure checks</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>kb_split;slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_kb_p1_HF</code></p></td>
+<td style="text-align: left;"><p>reader-facing example, scientific
+reference, and stated closure checks</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>kb_split;slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_kb_p1_LiH</code></p></td>
+<td style="text-align: left;"><p>reader-facing example, scientific
+reference, and stated closure checks</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>kb_split;slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_kb_p2_CO</code></p></td>
+<td style="text-align: left;"><p>reader-facing example, scientific
+reference, and stated closure checks</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>kb_split;slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_kb_p2_H2</code></p></td>
+<td style="text-align: left;"><p>reader-facing example, scientific
+reference, and stated closure checks</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>kb_split;slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_kb_p2_H2O</code></p></td>
+<td style="text-align: left;"><p>reader-facing example, scientific
+reference, and stated closure checks</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>kb_split;slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_kb_p2_HF</code></p></td>
+<td style="text-align: left;"><p>reader-facing example, scientific
+reference, and stated closure checks</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>kb_split;slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_kb_p2_LiH</code></p></td>
+<td style="text-align: left;"><p>reader-facing example, scientific
+reference, and stated closure checks</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>kb_split;slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_kb_p3_CN</code></p></td>
+<td style="text-align: left;"><p>reader-facing example, scientific
+reference, and stated closure checks</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>kb_split;slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_kb_p3_H3O</code></p></td>
+<td style="text-align: left;"><p>reader-facing example, scientific
+reference, and stated closure checks</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>kb_split;slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_kb_p3_Li2</code></p></td>
+<td style="text-align: left;"><p>reader-facing example, scientific
+reference, and stated closure checks</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>kb_split;slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_kb_p3_NH4</code></p></td>
+<td style="text-align: left;"><p>reader-facing example, scientific
+reference, and stated closure checks</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>kb_split;slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_kb_p4_H2p</code></p></td>
+<td style="text-align: left;"><p>reader-facing example, scientific
+reference, and stated closure checks</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>kb_split;slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_example_kb_p4_HDp</code></p></td>
+<td style="text-align: left;"><p>reader-facing example, scientific
+reference, and stated closure checks</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>kb_split;slow</code></p></td>
 </tr>
 <tr>
 <td style="text-align: left;"><p><code>c_example_keith_bader_revisited</code></p></td>
@@ -12062,6 +12372,20 @@ validation, and round-trip behavior</p></td>
 <td style="text-align: left;"><p><code>hosted;quick</code></p></td>
 </tr>
 <tr>
+<td style="text-align: left;"><p><code>c_h5_mc_spinor</code></p></td>
+<td style="text-align: left;"><p>wavefunction/container parsing, dataset
+validation, and round-trip behavior</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_h5_mc_spinor_hosted</code></p></td>
+<td style="text-align: left;"><p>wavefunction/container parsing, dataset
+validation, and round-trip behavior</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;quick</code></p></td>
+</tr>
+<tr>
 <td style="text-align: left;"><p><code>c_h5_native_mra</code></p></td>
 <td style="text-align: left;"><p>wavefunction/container parsing, dataset
 validation, and round-trip behavior</p></td>
@@ -12321,6 +12645,125 @@ source and command arguments below</p></td>
 <td style="text-align: left;"><p><code>hosted;quick</code></p></td>
 </tr>
 <tr>
+<td style="text-align: left;"><p><code>c_ks_dft</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ks_dft_hosted</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ks_partition_b3lyp_water</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ks_partition_b3lyp_water_hosted</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ks_partition_cli</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ks_partition_definition</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ks_partition_definition_hosted</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ks_partition_lsda_water</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ks_partition_lsda_water_hosted</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ks_partition_pbe0_water</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ks_partition_pbe0_water_hosted</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ks_partition_ub3lyp_oh</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ks_partition_ub3lyp_oh_hosted</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ks_partition_ublyp_atom</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ks_partition_ublyp_atom_hosted</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ks_partition_ublyp_oh</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_ks_partition_ublyp_oh_hosted</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;slow</code></p></td>
+</tr>
+<tr>
 <td style="text-align: left;"><p><code>c_lchem_comprehensive</code></p></td>
 <td style="text-align: left;"><p>the named CTest case; consult its test
 source and command arguments below</p></td>
@@ -12405,6 +12848,34 @@ source and command arguments below</p></td>
 <td style="text-align: left;"><p><code>quick</code></p></td>
 </tr>
 <tr>
+<td style="text-align: left;"><p><code>c_london_density</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_london_density_hosted</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_london_refusal</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_london_refusal_hosted</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;quick</code></p></td>
+</tr>
+<tr>
 <td style="text-align: left;"><p><code>c_lp64_ilp64</code></p></td>
 <td style="text-align: left;"><p>the named CTest case; consult its test
 source and command arguments below</p></td>
@@ -12441,6 +12912,27 @@ marginal, and joint-field behavior</p></td>
 </tr>
 <tr>
 <td style="text-align: left;"><p><code>c_mc_aim_hosted</code></p></td>
+<td style="text-align: left;"><p>multicomponent state, selector,
+marginal, and joint-field behavior</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_mc_rel</code></p></td>
+<td style="text-align: left;"><p>multicomponent state, selector,
+marginal, and joint-field behavior</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_mc_rel_cli</code></p></td>
+<td style="text-align: left;"><p>multicomponent state, selector,
+marginal, and joint-field behavior</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_mc_rel_hosted</code></p></td>
 <td style="text-align: left;"><p>multicomponent state, selector,
 marginal, and joint-field behavior</p></td>
 <td style="text-align: left;"><p>hosted bundle</p></td>
@@ -13287,6 +13779,34 @@ source and command arguments below</p></td>
 <td style="text-align: left;"><p><code>quick</code></p></td>
 </tr>
 <tr>
+<td style="text-align: left;"><p><code>c_scene_stored</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_scene_stored_hosted</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_scf_broken_lowest</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>slow</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_scf_broken_lowest_hosted</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;slow</code></p></td>
+</tr>
+<tr>
 <td style="text-align: left;"><p><code>c_scf_hvp_dense</code></p></td>
 <td style="text-align: left;"><p>the named CTest case; consult its test
 source and command arguments below</p></td>
@@ -13315,11 +13835,25 @@ source and command arguments below</p></td>
 <td style="text-align: left;"><p><code>slow</code></p></td>
 </tr>
 <tr>
+<td style="text-align: left;"><p><code>c_scf_state_layout</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>quick</code></p></td>
+</tr>
+<tr>
 <td style="text-align: left;"><p><code>c_scf_state_rohf</code></p></td>
 <td style="text-align: left;"><p>the named CTest case; consult its test
 source and command arguments below</p></td>
 <td style="text-align: left;"><p>modular</p></td>
 <td style="text-align: left;"><p><code>experimental</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_scf_state_symmetric</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>slow</code></p></td>
 </tr>
 <tr>
 <td style="text-align: left;"><p><code>c_scf_sym_alkane</code></p></td>
@@ -14071,6 +14605,20 @@ source and command arguments below</p></td>
 <td style="text-align: left;"><p><code>quick</code></p></td>
 </tr>
 <tr>
+<td style="text-align: left;"><p><code>c_x2c_operator_audit</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>modular</p></td>
+<td style="text-align: left;"><p><code>quick</code></p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>c_x2c_operator_audit_hosted</code></p></td>
+<td style="text-align: left;"><p>the named CTest case; consult its test
+source and command arguments below</p></td>
+<td style="text-align: left;"><p>hosted bundle</p></td>
+<td style="text-align: left;"><p><code>hosted;quick</code></p></td>
+</tr>
+<tr>
 <td style="text-align: left;"><p><code>c_xyz_file</code></p></td>
 <td style="text-align: left;"><p>the named CTest case; consult its test
 source and command arguments below</p></td>
@@ -14343,26 +14891,41 @@ Kramers pairs
 Coulomb/Gaunt/Breit)</p></li>
 <li><p><strong>Visibility Policy:</strong> Public <code>aim</code>
 branch on <code>github.com/ecbrown</code></p></li>
-<li><p><strong>AIM Integration Workflow:</strong> The published H atom
-WFX/AIM-H5 case checks a selected state and one-basin energy audit. A
-separate finite-basis He triplet comparison checks a native atomic 1-RDM
-density against the host WFX density. The registered RHF water control
-verifies the native checkpoint against both exported densities, analytic
-gradients and molecular energy; the population analysis runs with BIE
-disabled. A separate registered finite-nucleus four-component He
-Dirac—​Coulomb—​Breit state passes WFX and AIM-H5 regional and molecular
-energy audits using an idempotent determinant reconstruction of the pair
-density. A PySCF 2.15.1/libcint ROHF oracle in the same 30-AO basis
-converged to a C1 state at -138.93568829403114 Ha; the selected native
-state is -138.93568829403313 Ha, with alpha and beta occupied-projector
-defects 8.43e-8 and zero. The earlier D2h reference at
--138.92787876646713 Ha is a distinct state that the oracle finds
-internally unstable. Native Hessian stability remains UNCLASSIFIED, so
-this result carries no global-minimum certificate. The separate
-experimental FULL_GROUP opt-in passed on AppleClang for this basis, with
-stable constrained Hessian classification and unrestricted stability
-UNCLASSIFIED. Coverage is limited to the documented states and operators
-in each case record.</p></li>
+<li><p><strong>AIM Integration Workflow:</strong> AIM 1.1.0 pins
+ChronusQ branch aim at commit 38e6ec7c331b1c023c9c0a9b835f179ba5244bce
+with vendored hosted AIM 1.1.0 (ILP64,
+dbf9df7128d7dac79a549a8cb6250735433586d9) and qualifies 11 runnable
+showcase decks across five pillars (examples/aim/ in ChronusQ). Pillar 1
+(01_h2o_1c_casscf_bie, 1c SA-CASSCF(2,2)/6-31G(d)) passes
+punctured_maxwell_ray with dN=-5.16e-8, sum_L=-5.60e-7, dE=0.000328 Ha
+(tol 0.009 Ha), and analytic native residuals below 2e-12 Ha. Pillar 2a
+(02a_h2o_4c_dcb_dhf, finite-Gaussian 4C-DCB DHF/STO-3G, installed as
+share/aim/examples/h2o_4c_dcb.wfx) uses J0_space on the stationary
+rank4=3 worldline ridge (--bie off runs in about 25 s on 4 threads;
+--bie auto invokes full punctured_maxwell_field integration, roughly an
+hour on 8 cores; topological_component_sum runs in under a minute).
+Pillar 2b (02b_h2o_4c_dcb_casci, 4C-DCB CASCI(2,4)/STO-3G) records
+bie_status=unavailable (field_pair_density_unsupported) under --bie auto
+while contracting the correlated active 2-RDM cumulant analytically via
+Hermite Hartree modes (dE_one_electron=-1.705e-13 Ha,
+dE_two_electron=+1.421e-14 Ha under explicit topological_component_sum).
+Pillar 3 (03a HD NEOSS, 03b HD+ 2c NEO-FCI, 03c HCN 1c NEO-CASCI(4,4)
+with quantum proton) verifies mass-conormal zero-flux integrations in
+joint coordinates (closures 5.63e-8, 2.38e-6, and 2.78e-6 against
+classical comparator slices and explicit joint versus marginal
+expectation values). Pillar 4 (04_h2o_rt_tdhf) exports 20 complete AIM
+Full Frame TD snapshots in rt_frames.wfx and rt_frames.aimh5 for driven
+spacetime analysis (frame 0 shows laser-broken C1 symmetry at 1.9e-7
+orbital leakage, dN=-4.89e-8, dE=0.000964 Ha,
+native_terms_reason=host_energy_manifest_absent, status=partial). Pillar
+5 (05a KS-DFT, 05b RI/CD, 05c 2C-X2C Ag2, 05d U91 p-only shell) checks
+honest refusals including declared_by_host, host_energy_manifest_absent,
+and CONVENTIONS K3 no_isolated_attractor (38 degenerate zeros). Earlier
+rolling controls (H atom UHF, registered RHF water, finite-nucleus He
+4C-DCB, He triplet LS, and the O2 30-AO ROHF oracle comparison with
+UNCLASSIFIED native Hessian) remain retained as immutable historical
+revisions. Coverage is limited to the documented states and operators in
+each case record.</p></li>
 <li><p><strong>Standalone Guide:</strong> <code>aim-chronusq.html</code>
 / <code>aim-chronusq.pdf</code></p></li>
 </ul>
@@ -15417,9 +15980,9 @@ single-determinant reconstruction.</p></li>
 context parameters</h1>
 <p>Every CLI flag, key, type, default, interval bound, unit, and tuning
 note below is generated directly from <code>libaim</code>
-(<code>aim_param_count() == 108</code> parameters across <code>19</code>
+(<code>aim_param_count() == 110</code> parameters across <code>19</code>
 domains, provenance SHA-256
-<code>7b61f57bbbeae393bbc4fc33328af4d5917ae29d6a2aaab8c66f91ab5af4ba3d</code>).
+<code>9c10068a6d90e0e12edddc728c7bcb421f5866764c921dfc1f1ad007e229674d</code>).
 Pass options via typed <code>--&lt;flag&gt; &lt;value&gt;</code> flags,
 <code>--param &lt;key&gt;=&lt;value&gt;</code>, or
 <code>-P &lt;key&gt;=&lt;value&gt;</code>, set them from C17 via
@@ -16706,6 +17269,37 @@ charge-concentration search.</p></td>
 <td style="text-align: left;"><p><strong>Maximum adaptive polyline step
 size for 3D scene bond-path curves</strong> — Smaller cap produces
 denser smooth U3D/SVG/WebGL spline polylines.</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>scene.flow_directions</code><br />
+<code>--scene-flow-directions</code></p></td>
+<td style="text-align: left;"><p><code>int64</code></p></td>
+<td style="text-align: left;"><p><code>72</code></p></td>
+<td style="text-align: left;"><p><code>[24, 720]</code></p></td>
+<td style="text-align: left;"><p>directions</p></td>
+<td style="text-align: left;"><p><strong>Gradient lines leaving each
+attractor, at equal angles in the plane of the scene (rounded up to a
+multiple of 24)</strong> — The presentation fan of the molecular graph,
+started on the attractor’s site-symmetry element (or its nearest bond):
+72 is a line every pi/36 (5 degrees). A multiple of 24 puts a ray at
+every multiple of pi/12 (0, 30, 45, 60, 90 degrees) from that element
+and divides every in-plane rotation order of the certified groups. Every
+in-plane ring critical point also gets an exact ray; a direction towards
+a bond critical point is drawn by its bond path.</p></td>
+</tr>
+<tr>
+<td style="text-align: left;"><p><code>scene.flow_rings</code><br />
+<code>--scene-flow-rings</code></p></td>
+<td style="text-align: left;"><p><code>int64</code></p></td>
+<td style="text-align: left;"><p><code>1</code></p></td>
+<td style="text-align: left;"><p><code>[0, 1]</code></p></td>
+<td style="text-align: left;"><p>flag</p></td>
+<td style="text-align: left;"><p><strong>Add out-of-plane gradient lines
+(rings at +-45 degrees and the two poles) to the in-plane fan</strong> —
+On by default so that a 3D scene (js, json, u3d) is not confined to one
+plane; <code>aim scene --format svg</code> turns it off unless it is set
+explicitly, since a flat figure shows the regular in-plane fan
+only.</p></td>
 </tr>
 <tr>
 <td style="text-align: left;"><p><code>scene.path_max_steps</code><br />

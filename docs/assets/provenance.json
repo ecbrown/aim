@@ -5,18 +5,18 @@
     "MKL_NUM_THREADS": "1",
     "BLIS_NUM_THREADS": "1",
     "VECLIB_MAXIMUM_THREADS": "1",
-    "OMP_NUM_THREADS": "8"
+    "OMP_NUM_THREADS": "2"
   },
-  "aim_version": "1.0.0",
+  "aim_version": "1.1.0",
   "sha256": {
     "cmake_qc_programs": "549ca572db9b196da37f002aee9546873ba4f89463860abbbe0b87d1f2d12a06",
-    "selectors_json": "de4cd0aef1148d92ca4789510762ef0a064d67eecf9061b013cb6e4604ccf149",
-    "aim_h": "7b61f57bbbeae393bbc4fc33328af4d5917ae29d6a2aaab8c66f91ab5af4ba3d"
+    "selectors_json": "2c5a3920c7d237fb6c7f9458c2dedd991dc9af19a7ee066fcd66860b8a244577",
+    "aim_h": "9c10068a6d90e0e12edddc728c7bcb421f5866764c921dfc1f1ad007e229674d"
   },
   "n_qc_programs": 60,
-  "n_selectors": 11,
+  "n_selectors": 12,
   "n_int_operators": 23,
-  "n_parameters": 108,
+  "n_parameters": 110,
   "live_benchmarks": {
     "h2_e_scf_au": -1.1323637031,
     "h2_sum_N": 2.00004251,

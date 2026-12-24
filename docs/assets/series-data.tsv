@@ -5,7 +5,7 @@ all	setup	OPENBLAS_NUM_THREADS	requested threads	1
 all	setup	MKL_NUM_THREADS	requested threads	1
 all	setup	BLIS_NUM_THREADS	requested threads	1
 all	setup	VECLIB_MAXIMUM_THREADS	requested threads	1
-all	setup	OMP_NUM_THREADS	requested threads	8
+all	setup	OMP_NUM_THREADS	requested threads	2
 H2+	ref	Dissociation energy	cm^-1	21379.360000000001
 H2+	ref	Threshold-derived reference	Ha	-0.59714478584187325
 H2+	ref	Measured fundamental interval	cm^-1	2191.1266139999998
