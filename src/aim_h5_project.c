@@ -8317,6 +8317,33 @@ static int32_t aim_h5_write_selector_result(
     return rc;
 }
 
+/* The wall-clock budget of the BIE stage of a project run (basin.max_seconds, basin.bie_auto_seconds; CONVENTIONS.md 4.15,
+ * item 9): one deadline in the context that every basin field made during the stage reads. */
+static double aim_h5_bie_budget_begin(aim_ctx *ctx, int32_t compute_bie, int32_t *from_default_out)
+{
+    const double seconds = aim_ctx_bie_budget_seconds(ctx, compute_bie == AIM_H5_BIE_AUTO, from_default_out);
+    ctx->bie_budget_cut = 0;
+    ctx->bie_deadline_ns = seconds > 0.0 ? aim_sym_now_ns() + (int64_t)(seconds * 1.0e9) : 0;
+    return seconds;
+}
+
+/* A trace of the stage was answered unresolved because the deadline had passed: its BIE is not converged. A route that
+ * ends after the deadline without a trace being cut (a flow-based integrator, or the last accumulation of a ray route) is
+ * complete, and keeps its result. */
+static int aim_h5_bie_budget_hit(const aim_ctx *ctx)
+{
+    return ctx->bie_deadline_ns > 0 && ctx->bie_budget_cut != 0;
+}
+
+static void aim_h5_bie_budget_reason(char *buf, size_t cap, double seconds, int32_t from_default)
+{
+    if (from_default)
+        (void)snprintf(buf, cap, "bie_budget_spent: no BIE within %g s, the default of --bie auto (--max-seconds 0 or off removes it)",
+                       seconds);
+    else
+        (void)snprintf(buf, cap, "bie_budget_spent: no BIE within --max-seconds %g", seconds);
+}
+
 static int32_t aim_h5_run_project_4c(
     aim_ctx *use_ctx, const char *h5_path, const aim_h5_project_options *opt,
     int32_t *n_cps_out, int32_t *n_atoms_out, const struct timespec *t0_total)
@@ -8740,6 +8767,10 @@ static int32_t aim_h5_run_project_4c(
         return AIM_ERR_UNSUPPORTED;
     }
 
+    int32_t bie4_budget_default = 0;
+    char bie4_budget_reason[160] = {0};
+    const double bie4_budget_s = compute_bie != AIM_H5_BIE_OFF
+        ? aim_h5_bie_budget_begin(use_ctx, compute_bie, &bie4_budget_default) : 0.0;
     if (compute_bie != AIM_H5_BIE_OFF) {
         const int32_t saved_has_guide4 = use_ctx->has_guide;
         const aim_density_source saved_guide4 = use_ctx->guide;
@@ -8782,6 +8813,7 @@ static int32_t aim_h5_run_project_4c(
             }
             if (field_rc != AIM_OK) {
                 const int32_t result_rc = field_rc;
+                const int budget_hit = field_rc == AIM_ERR_CONVERGE && aim_h5_bie_budget_hit(use_ctx);
                 const char *code = result_rc == AIM_ERR_CONVERGE ? "field_reference_closure_failed" :
                                    "field_integration_unavailable";
                 const char *reason = result_rc == AIM_ERR_CONVERGE
@@ -8794,11 +8826,19 @@ static int32_t aim_h5_run_project_4c(
                     reason = detailed_reason;
                 }
                 aim_error_detail_set("%s", reason);
-                if (automatic_field_optional && field_rc == AIM_ERR_UNSUPPORTED) {
+                if (automatic_field_optional && (field_rc == AIM_ERR_UNSUPPORTED || budget_hit)) {
+                    /* a field that the kernels cannot evaluate, or a stage that spent its budget: the populations stay and the
+                     * BIE is unavailable, with the reason */
                     field_partition_requested = 0;
                     rc_bas = AIM_ERR_UNSUPPORTED;
                     bie_status_result = "unavailable";
-                    bie_status_reason = code;
+                    if (budget_hit) {
+                        aim_h5_bie_budget_reason(bie4_budget_reason, sizeof(bie4_budget_reason), bie4_budget_s,
+                                                 bie4_budget_default);
+                        bie_status_reason = bie4_budget_reason;
+                    } else {
+                        bie_status_reason = code;
+                    }
                 } else {
                     use_ctx->has_guide = saved_has_guide4;
                     use_ctx->guide = saved_guide4;
@@ -8822,6 +8862,7 @@ static int32_t aim_h5_run_project_4c(
         }
         use_ctx->has_guide = saved_has_guide4;
         use_ctx->guide = saved_guide4;
+        use_ctx->bie_deadline_ns = 0;
         aim_now_ts(&tb1);
         if (field_partition_requested || rc_bas == AIM_OK ||
             (rc_bas == AIM_ERR_CONVERGE && rep4c.n_atoms == full_nat)) {
@@ -10378,11 +10419,15 @@ static int32_t aim_h5_run_project_selected_core_impl(
             got_bie = 0;
         }
     }
-    const int strict_p2_gate_refusal = ks_component_sum_refused ||
+    int strict_p2_gate_refusal = ks_component_sum_refused ||
         (p2_route_requested && opt.n_selected_basins <= 0 && !p2_ray_eligible &&
          (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_RAY ||
           compute_bie == AIM_H5_BIE_ON));
-    const int p2_general_regional = p2_ray_eligible && !p2_legacy_one_to_one && opt.n_selected_basins <= 0;
+    int p2_general_regional = p2_ray_eligible && !p2_legacy_one_to_one && opt.n_selected_basins <= 0;
+    int p2_regional_retried = 0;
+    int32_t bie_budget_default = 0;
+    const double bie_budget_s = try_bie ? aim_h5_bie_budget_begin(use_ctx, compute_bie, &bie_budget_default) : 0.0;
+p2_route_retry:
     if (p2_ray_gate_status != AIM_OK && p2_ray_gate_status != AIM_ERR_UNSUPPORTED &&
         p2_ray_gate_status != AIM_ERR_CONVERGE) {
         rc_bas = p2_ray_gate_status;
@@ -10627,6 +10672,35 @@ static int32_t aim_h5_run_project_selected_core_impl(
             got_bie = mode_flag;
         }
     }
+    /* The stage ran past its budget: the owner traces after the deadline were answered unresolved, so the BIE of any route
+     * is not converged (and the populations that came with it are not either). Or the regional ray route refused the
+     * topology with a reason (the integrator's own detail, e.g. a left-handed wedge frame at the centre of a tetrahedron
+     * whose held nuclei share one basin). Either way the run ends in a named outcome and not in a bare status: an
+     * automatic request keeps the topology and the populations of the K3 route and records the BIE as unavailable with the
+     * reason; an explicit request is refused by name. */
+    const int bie_budget_hit = !p2_regional_retried && rc_bas != AIM_ERR_NOMEM && aim_h5_bie_budget_hit(use_ctx);
+    use_ctx->bie_deadline_ns = 0; /* the stage is over; later stages and a retry are not budgeted */
+    if (!p2_regional_retried && ((p2_general_regional && rc_bas == AIM_ERR_UNSUPPORTED) || bie_budget_hit)) {
+        const char *detail = aim_last_error_detail();
+        if (bie_budget_hit)
+            aim_h5_bie_budget_reason(bie_status_reason, sizeof(bie_status_reason), bie_budget_s, bie_budget_default);
+        else
+            (void)snprintf(bie_status_reason, sizeof(bie_status_reason), "regional_ray_route_refused%s%.96s",
+                           (detail && detail[0]) ? ": " : "", (detail && detail[0]) ? detail : "");
+        p2_regional_retried = 1;
+        if (compute_bie == AIM_H5_BIE_AUTO && bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_AUTO) {
+            bie_status_code = 2; /* unavailable */
+            try_bie = 0;
+            got_bie = 0;
+            p2_general_regional = 0;
+            p2_ray_eligible = 0;
+            rc_bas = AIM_OK;
+            goto p2_route_retry;
+        }
+        strict_p2_gate_refusal = 1;
+        p2_ray_gate_status = AIM_ERR_UNSUPPORTED;
+        rc_bas = AIM_ERR_UNSUPPORTED; /* routed to the refusal below, which names the reason */
+    }
     if (ap) aim_multipole_approx_density_destroy(ap);
     aim_now_ts(&tb1);
     if (rc_bas != AIM_OK && rc_bas != AIM_ERR_CONVERGE) {
@@ -10798,12 +10872,16 @@ static int32_t aim_h5_run_project_selected_core(
     const char *requested_selector, aim_h5_selector_report *selector_report,
     int32_t *n_cps_out, int32_t *n_atoms_out)
 {
-    if (ctx) aim_sym_state_clear(ctx);
+    if (ctx) {
+        aim_sym_state_clear(ctx);
+        ctx->bie_deadline_ns = 0;
+    }
     int32_t rc = aim_h5_run_project_selected_core_impl(
         ctx, h5_path, options_opt, requested_selector, selector_report, n_cps_out, n_atoms_out);
     if (ctx) {
         aim_sym_run_mode_set(ctx, -1);
         aim_sym_state_clear(ctx);
+        ctx->bie_deadline_ns = 0; /* a later call on the context has no stage of this run */
     }
     return rc;
 }

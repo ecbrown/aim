@@ -449,3 +449,232 @@ AIM_INTERNAL int32_t aim_wfn_london_refresh(aim_wfn *wfn, double *ortho_err_out)
     if (ortho_err_out && rc == AIM_OK) *ortho_err_out = max_err;
     return (rc == AIM_ERR_NOMEM) ? rc : AIM_OK;
 }
+
+/* -------------------------------------------------------------------------
+ * One-electron integrals of the phased functions: kinetic energy of the mechanical momentum, nuclear attraction, position
+ * ------------------------------------------------------------------------- */
+
+#define AIM_LONDON_MAXPOW 40
+
+/* One axis of the integral of two Cartesian primitives, a plane wave and (g > 0) a third Gaussian about xc:
+ *   J = int (x - xa)^i (x - xb)^j exp(-a (x - xa)^2 - b (x - xb)^2 - g (x - xc)^2) exp(i q x) dx.
+ * The three Gaussians are one Gaussian of exponent p' about P' with the product constant K; (x - xa) = y + (P' - xa) with
+ * y = x - P' turns the polynomials into a binomial sum of moments of exp(-p' y^2 + i q y), whose recursion is
+ * mu_0 = 1, mu_1 = i q / (2 p'), mu_{m+1} = (i q / (2 p')) mu_m + m mu_{m-1} / (2 p'). */
+static void aim_london_j1(int32_t i, int32_t j, double a, double xa, double b, double xb, double g, double xc, double q,
+                          double *re, double *im)
+{
+    const double p = a + b, p1 = (a * xa + b * xb) / p;
+    const double pp = p + g, px = g > 0.0 ? (p * p1 + g * xc) / pp : p1;
+    const double k = exp(-a * b * (xa - xb) * (xa - xb) / p) * (g > 0.0 ? exp(-p * g * (p1 - xc) * (p1 - xc) / pp) : 1.0);
+    const double da = px - xa, db = px - xb;
+    double ca[AIM_LONDON_MAXPOW + 1], cb[AIM_LONDON_MAXPOW + 1], c[2 * AIM_LONDON_MAXPOW + 2];
+    double bin[AIM_LONDON_MAXPOW + 1][AIM_LONDON_MAXPOW + 1];
+    for (int32_t n = 0; n <= i + j; ++n) {
+        bin[n][0] = 1.0;
+        for (int32_t m = 1; m <= n; ++m) bin[n][m] = bin[n - 1][m - 1] + (m <= n - 1 ? bin[n - 1][m] : 0.0);
+    }
+    /* c_m = coefficients of y^m in (y + da)^i (y + db)^j */
+    for (int32_t m = 0; m <= i; ++m) ca[m] = bin[i][m] * pow(da, (double)(i - m));
+    for (int32_t m = 0; m <= j; ++m) cb[m] = bin[j][m] * pow(db, (double)(j - m));
+    for (int32_t m = 0; m <= i + j; ++m) c[m] = 0.0;
+    for (int32_t m1 = 0; m1 <= i; ++m1)
+        for (int32_t m2 = 0; m2 <= j; ++m2) c[m1 + m2] += ca[m1] * cb[m2];
+    /* moments */
+    const double h = q / (2.0 * pp);
+    double mr = 1.0, mi = 0.0, pr = 0.0, pi_ = 0.0; /* mu_m and mu_{m-1} */
+    double sr = 0.0, si = 0.0;
+    for (int32_t m = 0; m <= i + j; ++m) {
+        sr += c[m] * mr;
+        si += c[m] * mi;
+        /* mu_{m+1} = i h mu_m + (m / (2 p')) mu_{m-1} */
+        const double nr = -h * mi + (double)m / (2.0 * pp) * pr, ni = h * mr + (double)m / (2.0 * pp) * pi_;
+        pr = mr; pi_ = mi;
+        mr = nr; mi = ni;
+    }
+    const double pref = k * sqrt(AIM_PI / pp) * exp(-q * q / (4.0 * pp));
+    const double ph = q * px, cs = cos(ph), sn = sin(ph);
+    *re = pref * (sr * cs - si * sn);
+    *im = pref * (sr * sn + si * cs);
+}
+
+/* a factor of an operator acting on a primitive: sum of coef * (powers shifted by shift) */
+typedef struct aim_london_opterm {
+    double re, im;
+    int32_t shift[3];
+} aim_london_opterm;
+
+/* terms of  s_d i d/dx_a + b_a  on the primitive t, where b_a = (1/2)(B x (r - R))_a and the derivative term carries the factor
+ * (sd_re + i sd_im): (+i) on the bra, (-i) on the ket */
+static int32_t aim_london_pi_terms(const aim_prim_term *t, int axis, double sd_im, const double *bfield, aim_london_opterm *out)
+{
+    int32_t n = 0;
+    if (t->exp_xyz[axis] > 0) {
+        out[n].re = 0.0; out[n].im = sd_im * (double)t->exp_xyz[axis];
+        out[n].shift[0] = out[n].shift[1] = out[n].shift[2] = 0; out[n].shift[axis] = -1; ++n;
+    }
+    out[n].re = 0.0; out[n].im = sd_im * (-2.0 * t->alpha);
+    out[n].shift[0] = out[n].shift[1] = out[n].shift[2] = 0; out[n].shift[axis] = +1; ++n;
+    /* (B x rho)_a = eps_{abc} B_b rho_c: for a: (b, c) = (a+1, a+2) with +, (a+2, a+1) with - (cyclic) */
+    const int b1 = (axis + 1) % 3, c1 = (axis + 2) % 3;
+    if (bfield[b1] != 0.0) {
+        out[n].re = 0.5 * bfield[b1]; out[n].im = 0.0;
+        out[n].shift[0] = out[n].shift[1] = out[n].shift[2] = 0; out[n].shift[c1] = +1; ++n;
+    }
+    if (bfield[c1] != 0.0) {
+        out[n].re = -0.5 * bfield[c1]; out[n].im = 0.0;
+        out[n].shift[0] = out[n].shift[1] = out[n].shift[2] = 0; out[n].shift[b1] = +1; ++n;
+    }
+    return n;
+}
+
+/* integral of the product of the primitive t with its powers shifted by st, the primitive u shifted by su, the plane wave
+ * exp(i q.r) and, if g > 0, exp(-g |r - C|^2); weights are not applied */
+static void aim_london_prim_pair(const aim_prim_term *t, const int32_t st[3], const aim_prim_term *u, const int32_t su[3],
+                                 const double q[3], double g, const double c[3], double *re, double *im)
+{
+    double fr[3], fi[3];
+    for (int ax = 0; ax < 3; ++ax) {
+        const int32_t i = t->exp_xyz[ax] + st[ax], j = u->exp_xyz[ax] + su[ax];
+        if (i < 0 || j < 0) { fr[0] = fr[1] = fr[2] = fi[0] = fi[1] = fi[2] = 0.0; break; }
+        aim_london_j1(i, j, t->alpha, t->center[ax], u->alpha, u->center[ax], g, c ? c[ax] : 0.0, q[ax], &fr[ax], &fi[ax]);
+    }
+    const double xr = fr[0] * fr[1] - fi[0] * fi[1], xi = fr[0] * fi[1] + fi[0] * fr[1];
+    *re = xr * fr[2] - xi * fi[2];
+    *im = xr * fi[2] + xi * fr[2];
+}
+
+/* The s-integral of the Coulomb kernel, 1/r = (2 / sqrt(pi)) int_0^inf exp(-s^2 r^2) ds, in the variable s = s0 t / (1 - t):
+ * the integrand decays as s^-3, so it vanishes linearly at t = 1. It is integrated by the adaptive engine of aim_quad.c
+ * (error-controlled panels); the split points only seed the first panels. */
+static const double aim_london_s_splits[9] = {0.1, 0.25, 0.45, 0.65, 0.8, 0.9, 0.95, 0.98, 0.995};
+
+typedef struct aim_london_s_integrand {
+    const aim_prim_term *t, *u;
+    double q[3], s0, centre[3];
+} aim_london_s_integrand;
+
+static int32_t aim_london_s_eval(double tt, double *f_out, void *user)
+{
+    const aim_london_s_integrand *c = (const aim_london_s_integrand *)user;
+    const double s = c->s0 * tt / (1.0 - tt), ds = c->s0 / ((1.0 - tt) * (1.0 - tt));
+    const int32_t zero[3] = {0, 0, 0};
+    double jr, ji;
+    aim_london_prim_pair(c->t, zero, c->u, zero, c->q, s * s, c->centre, &jr, &ji);
+    f_out[0] = ds * jr;
+    f_out[1] = ds * ji;
+    return isfinite(f_out[0]) && isfinite(f_out[1]) ? AIM_OK : AIM_ERR_RANGE;
+}
+
+AIM_INTERNAL int32_t aim_london_one_electron(const aim_ctx *ctx, const aim_wfn *wfn, const double dipole_origin[3],
+                                             double *t_re, double *t_im, double *v_re, double *v_im,
+                                             double *d_re, double *d_im)
+{
+    if (!ctx || !wfn || !aim_wfn_london_active(wfn) || wfn->nao <= 0 || !wfn->ao_term_off || !wfn->terms || !dipole_origin)
+        return AIM_ERR_ARG;
+    const int32_t nao = wfn->nao;
+    const size_t un = (size_t)nao, n2 = un * un;
+    for (int32_t it = 0; it < wfn->ao_term_off[nao]; ++it)
+        for (int a = 0; a < 3; ++a)
+            if (wfn->terms[it].exp_xyz[a] > 12) return AIM_ERR_UNSUPPORTED;
+    double o[3];
+    aim_london_origin(wfn, o);
+    const double *bf = wfn->ext_bfield;
+    int32_t n_nuc = 0;
+    for (int32_t a = 0; a < wfn->n_atoms; ++a) if (wfn->atomic_Z[a] != 0.0) ++n_nuc;
+    for (int32_t mu = 0; mu < nao; ++mu) {
+        double k_mu[3];
+        aim_london_wavevector(wfn, o, aim_london_centre(wfn, mu, o), k_mu);
+        for (int32_t nu = mu; nu < nao; ++nu) {
+            double k_nu[3];
+            aim_london_wavevector(wfn, o, aim_london_centre(wfn, nu, o), k_nu);
+            const double q[3] = {k_nu[0] - k_mu[0], k_nu[1] - k_mu[1], k_nu[2] - k_mu[2]};
+            double tr = 0.0, ti = 0.0, vr = 0.0, vi = 0.0, dr[3] = {0, 0, 0}, di[3] = {0, 0, 0};
+            const int32_t zero[3] = {0, 0, 0};
+            for (int32_t it = wfn->ao_term_off[mu]; it < wfn->ao_term_off[mu + 1]; ++it) {
+                const aim_prim_term *t = &wfn->terms[it];
+                for (int32_t iu = wfn->ao_term_off[nu]; iu < wfn->ao_term_off[nu + 1]; ++iu) {
+                    const aim_prim_term *u = &wfn->terms[iu];
+                    const double w = t->weight * u->weight;
+                    const double rab2 = (t->center[0] - u->center[0]) * (t->center[0] - u->center[0]) +
+                                        (t->center[1] - u->center[1]) * (t->center[1] - u->center[1]) +
+                                        (t->center[2] - u->center[2]) * (t->center[2] - u->center[2]);
+                    if (t->alpha * u->alpha / (t->alpha + u->alpha) * rab2 > 700.0) continue;
+                    /* kinetic energy: (1/2) sum_a (bra: +i d_a + b^mu_a)(ket: -i d_a + b^nu_a) */
+                    if (t_re) {
+                        for (int ax = 0; ax < 3; ++ax) {
+                            aim_london_opterm bra[4], ket[4];
+                            const int32_t nb = aim_london_pi_terms(t, ax, +1.0, bf, bra);
+                            const int32_t nk = aim_london_pi_terms(u, ax, -1.0, bf, ket);
+                            for (int32_t x = 0; x < nb; ++x)
+                                for (int32_t y = 0; y < nk; ++y) {
+                                    double jr, ji;
+                                    aim_london_prim_pair(t, bra[x].shift, u, ket[y].shift, q, 0.0, NULL, &jr, &ji);
+                                    const double cr = bra[x].re * ket[y].re - bra[x].im * ket[y].im;
+                                    const double ci = bra[x].re * ket[y].im + bra[x].im * ket[y].re;
+                                    tr += 0.5 * w * (cr * jr - ci * ji);
+                                    ti += 0.5 * w * (cr * ji + ci * jr);
+                                }
+                        }
+                    }
+                    /* position relative to the origin: (x_a - O_a) = (x_a - B_a) + (B_a - O_a) on the ket */
+                    if (d_re) {
+                        double sr, si;
+                        aim_london_prim_pair(t, zero, u, zero, q, 0.0, NULL, &sr, &si);
+                        for (int ax = 0; ax < 3; ++ax) {
+                            int32_t su[3] = {0, 0, 0};
+                            su[ax] = 1;
+                            double jr, ji;
+                            aim_london_prim_pair(t, zero, u, su, q, 0.0, NULL, &jr, &ji);
+                            const double off = u->center[ax] - dipole_origin[ax];
+                            dr[ax] += w * (jr + off * sr);
+                            di[ax] += w * (ji + off * si);
+                        }
+                    }
+                    /* nuclear attraction: -Z (2/sqrt(pi)) int ds prod_ax J(s^2), the s-integral adaptive and error-controlled */
+                    if (v_re && n_nuc > 0) {
+                        aim_london_s_integrand fn;
+                        fn.t = t;
+                        fn.u = u;
+                        memcpy(fn.q, q, sizeof(fn.q));
+                        fn.s0 = sqrt(t->alpha + u->alpha);
+                        for (int32_t a = 0; a < wfn->n_atoms; ++a) {
+                            const double za = wfn->atomic_Z[a];
+                            if (za == 0.0) continue;
+                            const double zeta = aim_wfn_nuclear_zeta(wfn, a);
+                            const double tcap = zeta > 0.0 ? sqrt(zeta) / (sqrt(zeta) + fn.s0) : 1.0;
+                            double splits[9];
+                            for (int k = 0; k < 9; ++k) splits[k] = tcap * aim_london_s_splits[k];
+                            aim_quad_1d_opts qo;
+                            memset(&qo, 0, sizeof(qo));
+                            qo.abs_tol = 1e-14;
+                            qo.rel_tol = 1e-12;
+                            qo.max_panels = 4096;
+                            qo.max_depth = 40;
+                            qo.high_order = 1;
+                            qo.n_splits = 9;
+                            qo.splits = splits;
+                            memcpy(fn.centre, &wfn->atom_xyz[3 * (size_t)a], sizeof(fn.centre));
+                            double acc[2] = {0.0, 0.0};
+                            aim_quad_1d_report qr;
+                            const int32_t qrc = aim_quad_1d_vec(ctx, 0.0, tcap, 2, aim_london_s_eval, &fn, &qo, acc, &qr);
+                            if (qrc != AIM_OK) return qrc;
+                            if (qr.unconverged != 0) return AIM_ERR_CONVERGE;
+                            vr -= w * za * (2.0 / sqrt(AIM_PI)) * acc[0];
+                            vi -= w * za * (2.0 / sqrt(AIM_PI)) * acc[1];
+                        }
+                    }
+                }
+            }
+            const size_t mn = (size_t)mu * un + (size_t)nu, nm = (size_t)nu * un + (size_t)mu;
+            if (t_re) { t_re[mn] = tr; t_im[mn] = ti; t_re[nm] = tr; t_im[nm] = -ti; }
+            if (v_re) { v_re[mn] = vr; v_im[mn] = vi; v_re[nm] = vr; v_im[nm] = -vi; }
+            if (d_re)
+                for (int ax = 0; ax < 3; ++ax) {
+                    d_re[(size_t)ax * n2 + mn] = dr[ax]; d_im[(size_t)ax * n2 + mn] = di[ax];
+                    d_re[(size_t)ax * n2 + nm] = dr[ax]; d_im[(size_t)ax * n2 + nm] = -di[ax];
+                }
+        }
+    }
+    return AIM_OK;
+}

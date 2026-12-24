@@ -487,9 +487,9 @@ The table gives the status of each statement, the order in latexmath:[1/c] at wh
 
 |18
 |Tetrahedral latexmath:[\mathrm H_4^{q+}] in an applied field: the demonstration.
-|Planned. No result.
+|The engine for the static entries is in 1.2.0 (CONVENTIONS.md Section 4.15); the time-dependent drive and the collision are planned. No flagship result is claimed here.
 |none
-|Section 10 of the QTAIM derivation and <<sec-gamma-mc-rel-demo>>. Adopted; implementation planned for 1.2.0.
+|Section 10 of the QTAIM derivation and <<sec-gamma-mc-rel-demo>>. Adopted.
 
 |19
 |The slice representative latexmath:[\mathcal L_J] has latexmath:[J^0] as its closure field for stationary states, and it is unique in the class stated in Step 4.9.
@@ -524,7 +524,7 @@ The grid compares the candidates. The latexmath:[(\alpha Z)^2] column uses latex
 |Small and important: latexmath:[5.3\times10^{-5}] (latexmath:[Z=1]) at the physical speed of light. The scaled-latexmath:[c] dial supplies the strong axis.
 |Fully on: a proton has latexmath:[5.4\times10^{-4}] and a zero-point spread of a few tenths of a bohr.
 |Yes. The tetrahedron shows every kind of critical point. AIM's clamped nonrelativistic FCI of one-electron latexmath:[\mathrm H_4^{3+}] (latexmath:[T_d], edge 3.2 bohr, cc-pVDZ) gives 15 critical points, 4 nuclear, 6 bond, 4 ring and 1 cage, with Euler characteristic 1 (probe of 2026-12-23).
-|Planned for 1.2.0. Today the engine runs clamped, nonrelativistic, and with an electric field. The NEO-FCI takes one electron with one or two quantum protons, a relativistic run requires NEO, and a magnetic field requires the relativistic path.
+|The engine of 1.2.0 runs the clamped nonrelativistic and Dirac routes, a uniform electric field, a uniform magnetic field with London orbitals on the nonrelativistic route, and the NEO-FCI of one electron with up to four quantum protons (CONVENTIONS.md Section 4.15). A magnetic field on a relativistic route and a time-dependent drive are not available.
 |The planned flagship.
 
 |latexmath:[\mathrm{Au}_4^{q+}]
@@ -542,36 +542,36 @@ The grid compares the candidates. The latexmath:[(\alpha Z)^2] column uses latex
 |Rejected. Supercritical, a study in quantum electrodynamics and not a demonstration of AIM.
 |===
 
-The engine limits were found by a probe on 2026-12-23 and live in the argument checks of the FCI driver in `src/aim_fci.c`. The NEO-FCI takes one electron with one or two quantum protons, so four protons are not yet possible. A relativistic run requires NEO, so there is no clamped Dirac run. A magnetic field requires the relativistic path. What works today is clamped, nonrelativistic, and with an electric field. The gaps are the full-component engine for latexmath:[\mathrm H_4], time dependence with a drive, because the scaled-coordinate FE-DVR of `src/aim_h4_scale_fedvr.c` computes no density, and QED terms for latexmath:[\mathrm H_4]. The latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}] basins shipped in 1.1.0. Adopted; implementation planned for 1.2.0: the full-component engine for latexmath:[\mathrm H_4].
+The engine limits were found by a probe on 2026-12-23 and lived in the argument checks of the FCI driver in `src/aim_fci.c`. The NEO-FCI took one electron with one or two quantum protons, so four protons were not possible. A relativistic run required NEO, so there was no clamped Dirac run. A magnetic field required the relativistic path. Release 1.2.0 lifts the first two and gives the nonrelativistic clamped route a magnetic field. The clamped one-electron Dirac route gives the latexmath:[J^0] corner, London orbitals give the nonrelativistic corner in a uniform magnetic field, the matrix-free tensor-product NEO-FCI takes one electron and up to four quantum protons, and the Breit retardation completes the Dirac–Coulomb–Gaunt model. The engine is recorded in `CONVENTIONS.md` Section 4.15, with what it still refuses. The gaps are a magnetic field on a relativistic route, time dependence with a drive, because the scaled-coordinate FE-DVR of `src/aim_h4_scale_fedvr.c` computes no density, and QED terms for latexmath:[\mathrm H_4]. The latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}] basins shipped in 1.1.0.
 
-The flagship has two dials: the scaled speed of light, and the applied field. Static fields lower the symmetry under control and turn the symmetry-degenerate collapses of breathing into generic spacetime events. A time-dependent laser drive supplies the drive that the driven events need. Every entry of the grid is planned for 1.2.0.
+The flagship has two dials: the scaled speed of light, and the applied field. Static fields lower the symmetry under control and turn the symmetry-degenerate collapses of breathing into generic spacetime events. A time-dependent laser drive supplies the drive that the driven events need. The engine of 1.2.0 covers the static entries of the grid (CONVENTIONS.md Section 4.15), and the drive is planned.
 
 [cols="4,2,2,4",options="header"]
 |===
 |Applied field |Physical latexmath:[c] |Scaled latexmath:[c] |Role
 
 |None, latexmath:[T_d]
-|planned for 1.2.0
-|planned for 1.2.0
+|available (Section 4.15)
+|available (Section 4.15)
 |The symmetric reference.
 
 |Static field along a three-fold axis (latexmath:[T_d\to C_{3v}] for an electric field)
-|planned for 1.2.0
-|planned for 1.2.0
+|available (Section 4.15)
+|available (Section 4.15)
 |Lowers the symmetry under control.
 
 |Static field along a two-fold axis (latexmath:[C_{2v}] for an electric field)
-|planned for 1.2.0
-|planned for 1.2.0
+|available, not tabulated
+|available, not tabulated
 |Lowers the symmetry under control.
 
 |Time-dependent laser drive
-|planned for 1.2.0
-|planned for 1.2.0
+|planned
+|planned
 |Supplies the drive that the driven spacetime events need.
 |===
 
-The flagship is planned work for 1.2.0, and no result of the flagship is claimed. The https://ericcbrown.com/QTAIM/flagship-h2p-hdp/#gamma-mc-rel-demo[QTAIM page on the flagship pilot] gives the argument in full.
+The engine for the static entries of the flagship is in 1.2.0, the time-dependent drive and the collision are planned, and no flagship result is claimed here beyond the engine checks of `CONVENTIONS.md` Section 4.15. The https://ericcbrown.com/QTAIM/flagship-h2p-hdp/#gamma-mc-rel-demo[QTAIM page on the flagship pilot] gives the argument in full.
 
 [[sec-gamma-mc-rel-loose-ends]]
 ===== Loose ends

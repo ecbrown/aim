@@ -146,31 +146,23 @@ int main(void)
     int result = 1;
     CHECK(ctx, "create serial context");
     {
-        /* the two refusals that `aim fci` prints with their words: the relativistic full CI is the NEO-FCI, and its dense space is
-         * capped (the electronic spinors times the nuclear functions, 1600), so that the electronic basis epr-iii of the command
-         * line does not fit while cc-pvdz (1280 for H2+ and HD+) does */
+        /* the refusal that `aim fci` prints with its words. 1.2.0: --rel without --neo is the clamped one-electron Dirac route
+         * (CONVENTIONS.md 4.15 item 1), so what is refused is a second electron. The Dirac-Coulomb-Gaunt and Breit models of the
+         * NEO-FCI have no dense cap any more (a space above 1600 is iterated matrix-free), so that the refusal of the relativistic
+         * NEO-FCI over the epr-iii basis, which 1.1.1 tested, is gone; the cap and its message remain in the dense route of the
+         * RKB-LL model, which no basis of the library reaches, and are not tested */
         const double charges[2] = {1.0, 1.0}, masses[2] = {proton_mass, AIM_M_DEUTERON_AU}, ion[6] = {0, 0, -1.0, 0, 0, 1.0};
         aim_fci_config refusal;
         aim_fci_config_default(&refusal);
         refusal.basis_name = "cc-pvdz";
-        refusal.net_charge = 1;
-        refusal.multiplicity = 2;
+        refusal.net_charge = 0;
+        refusal.multiplicity = 1;
         refusal.enable_relativistic = dcg;
         aim_fci_result refused = {0};
         int32_t rc_refused = aim_run_fci(ctx, 2, charges, masses, ion, &refusal, &refused);
         aim_fci_result_free(&refused);
-        CHECK(rc_refused == AIM_ERR_UNSUPPORTED && strstr(aim_last_error_detail(), "--rel needs --neo") != NULL,
-              "--rel without --neo is refused with its words");
-        refusal.enable_neo_fci = 1;
-        refusal.clamped_bo = 0;
-        refusal.basis_name = "epr-iii";
-        refusal.neo_basis_name = "prot-sp-iso";
-        memset(&refused, 0, sizeof(refused));
-        rc_refused = aim_run_fci(ctx, 2, charges, masses, ion, &refusal, &refused);
-        aim_fci_result_free(&refused);
-        CHECK(rc_refused == AIM_ERR_RANGE && strstr(aim_last_error_detail(), "1600") != NULL &&
-              strstr(aim_last_error_detail(), "--basis cc-pvdz") != NULL,
-              "the relativistic NEO-FCI over the epr-iii basis exceeds its dense space and says so");
+        CHECK(rc_refused == AIM_ERR_UNSUPPORTED && strstr(aim_last_error_detail(), "electron count must be one") != NULL,
+              "--rel without --neo and with two electrons is refused with its words");
     }
     CHECK(atomic_root(ctx, origin, proton_mass, c, AIM_FCI_REL_NONE, &nr) == AIM_OK,
           "nonrelativistic finite-basis control");

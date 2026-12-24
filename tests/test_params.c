@@ -247,9 +247,9 @@ int main(int argc, char **argv)
     };
     int seen_domain[19] = {0};
 
-    /* 1. Verify full 110-parameter registry metadata, uniqueness, and lookup */
+    /* 1. Verify full 112-parameter registry metadata, uniqueness, and lookup */
     int32_t np = aim_param_count();
-    if (!expect(np == 110, "registry exposes all 110 documented parameters")) return 1;
+    if (!expect(np == 112, "registry exposes all 112 documented parameters")) return 1;
 
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     if (!expect(ctx != NULL, "create context")) return 1;
@@ -353,6 +353,14 @@ int main(int argc, char **argv)
                 aim_ctx_set_param_f64(ctx, "eto.zeta_scale", 0.0) == AIM_OK &&
                 aim_ctx_set_param_f64(ctx, "eto.zeta_scale", 1.5) == AIM_OK,
                 "enforce ZERO_AUTO behavior on eto.zeta_scale") ||
+        !expect(aim_ctx_set_param_str(ctx, "basin.max_seconds", "off", err, (int32_t)sizeof(err)) == AIM_OK &&
+                aim_ctx_param_is_set(ctx, aim_param_find("basin.max_seconds")) != 0 &&
+                aim_ctx_set_param_str(ctx, "basin.bie_auto_seconds", "None", err, (int32_t)sizeof(err)) == AIM_OK &&
+                aim_ctx_set_param_str(ctx, "basin.max_seconds", "5", err, (int32_t)sizeof(err)) == AIM_OK &&
+                aim_ctx_set_param_str(ctx, "basin.max_seconds", "soon", err, (int32_t)sizeof(err)) == AIM_ERR_ARG &&
+                aim_ctx_set_param_str(ctx, "basin.max_seconds", "-1", err, (int32_t)sizeof(err)) == AIM_ERR_RANGE &&
+                aim_ctx_set_param_str(ctx, "basin.energy_tol", "off", err, (int32_t)sizeof(err)) == AIM_ERR_ARG,
+                "off means 0 on the BIE budgets and only there") ||
         !expect(aim_ctx_set_param_str(ctx, "basin.c1_symmetry", "TRUE", err, (int32_t)sizeof(err)) == AIM_OK &&
                 aim_ctx_set_param_str(ctx, "basin.c1_symmetry", "off", err, (int32_t)sizeof(err)) == AIM_OK &&
                 aim_ctx_set_param_str(ctx, "basin.c1_symmetry", "maybe", err, (int32_t)sizeof(err)) == AIM_ERR_ARG,

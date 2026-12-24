@@ -245,6 +245,19 @@ static const aim_param_spec aim_param_registry[] = {
                   400000, 1, 100000000, "400000", "rays",
                   "Maximum adaptive ray subdivisions per basin (0 evaluates initial mesh only)",
                   "Integer count; increase above 400000 if ray fallback leaves angular error estimates unconverged."),
+    AIM_PARAM_FLT("basin.max_seconds", "--max-seconds", "basin",
+                  AIM_PARAM_MIN_CLOSED | AIM_PARAM_MAX_CLOSED | AIM_PARAM_OFF_ZERO,
+                  0.0, 0.0, 1.0e7, "unset (none; --bie auto: 43200)", "s",
+                  "Wall-clock budget of the BIE stage of a run, seconds; 0 or off: none",
+                  "Unset: none for --bie on, and basin.bie_auto_seconds (43200 s) for --bie auto. When it is spent every owner trace answers "
+                  "unresolved at once, the BIE ends not converged, --bie auto keeps the populations and reports the BIE unavailable "
+                  "(bie_budget_spent), --bie on is refused by name. 0 or off removes the budget of --bie auto."),
+    AIM_PARAM_FLT("basin.bie_auto_seconds", "--bie-auto-seconds", "basin",
+                  AIM_PARAM_MIN_CLOSED | AIM_PARAM_MAX_CLOSED | AIM_PARAM_OFF_ZERO,
+                  43200.0, 0.0, 1.0e7, "43200", "s",
+                  "Default wall-clock budget of the BIE stage of --bie auto when --max-seconds is not given; 0 or off: none",
+                  "12 hours: 3.8 times the longest auto BIE run on record (3.2 h) and 6 times the 7200 s hang guard of the campaign sweeps. "
+                  "An explicit --max-seconds (0 and off included) takes precedence; --bie on has no default budget."),
     AIM_PARAM_INT("basin.ray_nprobe", "--ray-nprobe", "basin",
                   AIM_PARAM_MIN_CLOSED | AIM_PARAM_MAX_CLOSED,
                   512, 32, 65536, "512", "samples",
@@ -897,6 +910,25 @@ AIM_INTERNAL double aim_ctx_param_f64_or(const aim_ctx *ctx, const char *key, do
     return aim_param_registry[idx].default_f64;
 }
 
+/* The wall-clock budget, in seconds, of the BIE stage of one run; 0 means none. An explicit basin.max_seconds decides (0 and
+ * "off" are explicit and mean none). Without it a BIE request of mode auto gets the default basin.bie_auto_seconds and sets
+ * *from_default_out; a request of mode on gets none. (CONVENTIONS.md 4.15, item 9) */
+#ifdef AIM_HAVE_HDF5
+AIM_INTERNAL double aim_ctx_bie_budget_seconds(const aim_ctx *ctx, int32_t bie_mode_is_auto, int32_t *from_default_out)
+{
+    if (from_default_out) *from_default_out = 0;
+    if (ctx && aim_ctx_param_is_set_key(ctx, "basin.max_seconds")) {
+        const double v = aim_ctx_param_f64_or(ctx, "basin.max_seconds", 0.0);
+        return (isfinite(v) && v > 0.0) ? v : 0.0;
+    }
+    if (!bie_mode_is_auto) return 0.0;
+    const double d = aim_ctx_param_f64_or(ctx, "basin.bie_auto_seconds", 0.0);
+    if (!isfinite(d) || !(d > 0.0)) return 0.0;
+    if (from_default_out) *from_default_out = 1;
+    return d;
+}
+#endif
+
 AIM_INTERNAL void aim_params_sync_from_df_options(aim_ctx *ctx, const aim_gaussian_df_options *opt, int32_t is_set)
 {
     if (!ctx || !ctx->params || !opt) return;
@@ -1023,13 +1055,18 @@ int32_t aim_ctx_set_param_str(
         }
         char *pend = NULL;
         errno = 0;
-        double val = strtod(tok, &pend);
-        if (!pend || *pend != '\0' || !isfinite(val)) {
-            char msg[640];
-            snprintf(msg, sizeof(msg), "expected finite real number for %s (%s), got '%s'",
-                     sp->cli_flag, sp->key, tok);
-            aim_param_write_err(err_buf, err_cap, msg);
-            return AIM_ERR_ARG;
+        double val = 0.0;
+        if ((sp->bound_flags & AIM_PARAM_OFF_ZERO) && (aim_param_eq_ci(tok, "off") || aim_param_eq_ci(tok, "none"))) {
+            val = 0.0;
+        } else {
+            val = strtod(tok, &pend);
+            if (!pend || *pend != '\0' || !isfinite(val)) {
+                char msg[640];
+                snprintf(msg, sizeof(msg), "expected finite real number%s for %s (%s), got '%s'",
+                         (sp->bound_flags & AIM_PARAM_OFF_ZERO) ? " (or off)" : "", sp->cli_flag, sp->key, tok);
+                aim_param_write_err(err_buf, err_cap, msg);
+                return AIM_ERR_ARG;
+            }
         }
         if (!aim_param_check_f64_bounds(sp, val)) {
             char msg[640];

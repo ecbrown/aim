@@ -184,6 +184,9 @@ struct aim_ctx {
     double            gasscf_parent_frame_projector_verify_min_subgroup_norm;
     double            gasscf_parent_frame_projector_verify_max_leakage_ratio;
     const char       *scene_saved_topology_spec; /* borrowed exact H5 molecule spec used to load the CLI scene WFN */
+    int64_t           bie_deadline_ns;   /* the BIE stage of the run in progress ends at this aim_sym_now_ns() time (0: no budget);
+                                          * set and cleared by the project run, read when a basin field is made */
+    volatile int32_t  bie_budget_cut;    /* 1 once a trace of the stage was answered unresolved because the deadline had passed */
 };
 
 #ifdef AIM_HAVE_HDF5
@@ -1145,6 +1148,11 @@ typedef struct aim_basin_field {
     int32_t        line_npanel;      /* 0 uses default 64 */
     int32_t        ascent_max_steps; /* 0 uses default 6000 (Tsit5 explicit step budget) */
     int32_t        stiff_max_steps;  /* 0 uses default 3000 (Rodas5P stiff-step budget) */
+    int64_t        deadline_ns;      /* 0: none. Else the aim_sym_now_ns() time after which every owner trace answers
+                                      * "unresolved" at once, so that the ray integration ends with a named, non-converged
+                                      * outcome (basin.max_seconds, CONVENTIONS.md 4.15) */
+    volatile int32_t *deadline_cut;  /* NULL, or a flag of the context that every trace answered after the deadline sets to 1
+                                      * (the same value from every worker): the stage then knows that it was cut */
     int32_t        phi_fold;         /* 0 or 1: full sphere; >1: certified axial sectors when channels == NULL */
     int32_t        symmetry_certified;
     double         ray_frame[9];
@@ -1977,6 +1985,14 @@ static inline int64_t aim_sym_now_ns(void)
 #endif
     return 0; /* no clock (the WebAssembly sandbox): the stage times read zero */
 }
+/* The wall-clock budget of a basin integration that carries the BIE (basin.max_seconds) is spent. Populations-only
+ * integrations (no BIE, no regional channels) are never cut, so that a refused BIE can fall back on them. */
+static inline int aim_basin_budget_spent(const aim_basin_field *fd)
+{
+    if (!(fd->deadline_ns > 0 && (fd->compute_bie || fd->channels != NULL) && aim_sym_now_ns() > fd->deadline_ns)) return 0;
+    if (fd->deadline_cut) *fd->deadline_cut = 1;
+    return 1;
+}
 static inline void aim_sym_stage_add(const aim_ctx *ctx, int32_t which, int64_t t0_ns)
 {
     if (ctx && ctx->sym_count && which >= 0 && which < AIM_SYM_STAGE_N) ctx->sym_count->stage_ns[which] += aim_sym_now_ns() - t0_ns;
@@ -2481,6 +2497,12 @@ AIM_INTERNAL void    aim_london_contract_mo_batch(int32_t count, int32_t nao, in
                                                   double *out_re, double *out_im);
 /* The overlap <chi_mu|chi_nu> of the London basis functions, nao x nao row-major, real and imaginary parts (analytic). */
 AIM_INTERNAL int32_t aim_london_overlap(const aim_wfn *wfn, double *s_re, double *s_im);
+/* Hermitian [nao x nao] kinetic energy of the mechanical momentum (1/2)(-i grad + A)^2, the attraction of the wavefunction's
+ * nuclei (point or Gaussian, as it declares) and the position operator relative to dipole_origin ([3][nao x nao]) of the
+ * phased functions (any output but t may be NULL, as the pair of its parts). The state must be London-active. */
+AIM_INTERNAL int32_t aim_london_one_electron(const aim_ctx *ctx, const aim_wfn *wfn, const double dipole_origin[3],
+                                             double *t_re, double *t_im, double *v_re, double *v_im,
+                                             double *d_re, double *d_im);
 /* After a state has been given its field or has been loaded: the orbitals' overlap with the London metric replaces the
  * field-free one (norm_n and the orthonormality error, which ortho_err_out, nullable, receives), and the pair density is
  * withheld with its reason. Nothing for a state without London phases. */
@@ -4620,6 +4642,11 @@ AIM_INTERNAL int32_t aim_ctx_reconfigure_exec(aim_ctx *ctx, int32_t backend, int
 AIM_INTERNAL int32_t aim_ctx_param_is_set_key(const aim_ctx *ctx, const char *key);
 AIM_INTERNAL int64_t aim_ctx_param_i64_or(const aim_ctx *ctx, const char *key, int64_t fallback);
 AIM_INTERNAL double  aim_ctx_param_f64_or(const aim_ctx *ctx, const char *key, double fallback);
+/* Seconds of the BIE-stage budget of one run (0: none): the explicit basin.max_seconds, else for mode auto the default
+ * basin.bie_auto_seconds (*from_default_out set), else none. */
+#ifdef AIM_HAVE_HDF5
+AIM_INTERNAL double  aim_ctx_bie_budget_seconds(const aim_ctx *ctx, int32_t bie_mode_is_auto, int32_t *from_default_out);
+#endif
 AIM_INTERNAL void    aim_params_sync_from_df_options(aim_ctx *ctx, const aim_gaussian_df_options *opt, int32_t is_set);
 AIM_INTERNAL void    aim_params_sync_df_mode(aim_ctx *ctx, int32_t df_mode);
 
@@ -4791,5 +4818,39 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_test_hvp_reference_verify_end(
     double *explicit_max_masked_effect_out,
     int32_t *explicit_saw_subgroup_out, int32_t *explicit_saw_parent_mixing_out,
     int64_t *symmetry_calls_out, double *symmetry_max_scaled_defect_out);
+
+
+/* Matrix-free tensor-product CI over distinguishable species (aim_tp_ci.c, CONVENTIONS.md 4.15). The product space of S
+ * species of dimensions dim_s[a] carries H = sum_a h_a + sum_{a<b} K_ab + constant, with the one-body matrices h_a (row-major,
+ * Hermitian, imaginary part NULL when real) and the pair kernels K_ab[i, i', j, j'] = <i j | K | i' j'> stored
+ * ((i na + i') nb + j) nb + j'. A vector is the row-major array over (i_0, ..., i_{S-1}). */
+#define AIM_TP_MAX_SPECIES 6
+#define AIM_TP_MAX_PAIRS 15
+typedef struct aim_tp_operator {
+    int32_t n_species;
+    int32_t dim_s[AIM_TP_MAX_SPECIES];
+    const double *h_re[AIM_TP_MAX_SPECIES], *h_im[AIM_TP_MAX_SPECIES];
+    int32_t n_pairs;
+    int32_t pair_a[AIM_TP_MAX_PAIRS], pair_b[AIM_TP_MAX_PAIRS];
+    const double *k_re[AIM_TP_MAX_PAIRS], *k_im[AIM_TP_MAX_PAIRS];
+    double constant;
+} aim_tp_operator;
+typedef struct aim_tp_report {
+    int32_t n_iter, n_matvec, converged;
+    double max_residual;
+    int64_t dim;
+} aim_tp_report;
+/* The dimension of the product space and the bytes of the iteration's own arrays for n_vectors roots (the caller adds its
+ * kernels); AIM_ERR_RANGE for a product that exceeds 4e9 elements. */
+AIM_INTERNAL int32_t aim_tp_dimension(const aim_tp_operator *op, int32_t n_vectors, int64_t *dim_out, double *bytes_out);
+/* The subspace size of aim_tp_lowest for n_roots (pass it as n_vectors to aim_tp_dimension). */
+AIM_INTERNAL int32_t aim_tp_subspace_size(const aim_tp_operator *op, int32_t n_roots);
+/* The n_roots lowest eigenpairs by block Davidson to a residual norm of tol. vec_re (and vec_im, required when any matrix has
+ * an imaginary part) are [n_roots][dim]. AIM_ERR_CONVERGE when max_iter is reached; the vectors are then the last Ritz ones. */
+AIM_INTERNAL int32_t aim_tp_lowest(const aim_tp_operator *op, int32_t n_roots, double tol, int32_t max_iter,
+                                   double *energy, double *vec_re, double *vec_im, aim_tp_report *rep);
+/* The one-species reduced density matrix g[i i'] = sum_rest v[i, rest] conj(v[i', rest]) of species `species`. */
+AIM_INTERNAL int32_t aim_tp_marginal(const aim_tp_operator *op, int32_t species, const double *v_re, const double *v_im,
+                                     double *g_re, double *g_im);
 
 #endif /* AIM_INTERNAL_H */

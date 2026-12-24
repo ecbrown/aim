@@ -926,6 +926,12 @@ static void aim_apply_ctx_basin_field_params(aim_ctx *ctx, aim_basin_field *fd)
     fd->line_npanel = (int32_t)aim_ctx_param_i64_or(ctx, "basin.line_npanel", 64);
     fd->ascent_max_steps = (int32_t)aim_ctx_param_i64_or(ctx, "basin.ascent_max_steps", 6000);
     fd->stiff_max_steps = (int32_t)aim_ctx_param_i64_or(ctx, "basin.stiff_max_steps", 3000);
+    /* the BIE stage of a project run has one deadline for all of its fields; a direct call with basin.max_seconds set gets
+     * one per field */
+    const double budget_s = aim_ctx_param_f64_or(ctx, "basin.max_seconds", 0.0);
+    fd->deadline_ns = ctx->bie_deadline_ns > 0 ? ctx->bie_deadline_ns
+        : ((budget_s > 0.0 && isfinite(budget_s) && budget_s < 1.0e7) ? aim_sym_now_ns() + (int64_t)(budget_s * 1.0e9) : 0);
+    fd->deadline_cut = ctx->bie_deadline_ns > 0 ? &ctx->bie_budget_cut : NULL;
 }
 
 static int32_t aim_basin_integrate(aim_ctx *ctx, const aim_wfn *wfn, aim_basin_field *fd,
@@ -2518,7 +2524,7 @@ static int32_t aim_wfn_regional_build_owner_sing_directions(
     return AIM_OK;
 }
 
-static int32_t aim_wfn_regional_prepare_owner_plan(
+static int32_t aim_wfn_regional_prepare_owner_plan_raw(
     const aim_sym_group *group, const aim_basin_field *field, const aim_wfn_regional_sampler *sampler,
     const double *attr_xyz, const int32_t *owner_to_row, int32_t n_rows, int32_t *fold_out,
     int32_t *action_count_out, int32_t **permutation_out, double **rotation_out, double frame_out[9])
@@ -2638,6 +2644,35 @@ static int32_t aim_wfn_regional_prepare_owner_plan(
     *permutation_out = full_permutation;
     *rotation_out = full_rotation;
     memcpy(frame_out, selected_frame, 9u * sizeof(*frame_out));
+    return AIM_OK;
+}
+
+/* The wedge of a fold is cut in the azimuth of a right-handed ray frame (the cubature refuses any other). A site of high
+ * symmetry (the centre of a tetrahedron, whose sector is bounded by two mirror planes) can hand back a left-handed frame, which
+ * ended a run in a bare AIM_ERR_ARG; it is now a named refusal. */
+static int32_t aim_wfn_regional_prepare_owner_plan(
+    const aim_sym_group *group, const aim_basin_field *field, const aim_wfn_regional_sampler *sampler,
+    const double *attr_xyz, const int32_t *owner_to_row, int32_t n_rows, int32_t *fold_out,
+    int32_t *action_count_out, int32_t **permutation_out, double **rotation_out, double frame_out[9])
+{
+    const int32_t status = aim_wfn_regional_prepare_owner_plan_raw(
+        group, field, sampler, attr_xyz, owner_to_row, n_rows, fold_out, action_count_out, permutation_out, rotation_out,
+        frame_out);
+    if (status != AIM_OK || !fold_out || !frame_out) return status;
+    const double *f = frame_out;
+    const double det = f[0] * (f[4] * f[8] - f[5] * f[7]) - f[1] * (f[3] * f[8] - f[5] * f[6]) +
+                       f[2] * (f[3] * f[7] - f[4] * f[6]);
+    if (*fold_out > 1 && !(fabs(det - 1.0) <= 1e-10)) {
+        /* A full-sphere run (fold 1) is correct but takes hours at such a site (the shared origin of the tetrahedron at
+         * edge 1.3 bohr was still tracing its owners after ten minutes on four workers), so it is not attempted: the
+         * request is refused by name and the caller keeps the populations. */
+        free(*permutation_out);
+        free(*rotation_out);
+        *permutation_out = NULL;
+        *rotation_out = NULL;
+        aim_error_detail_set("left-handed wedge frame at the shared attractor origin (det %.3f, fold %d)", det, (int)*fold_out);
+        return AIM_ERR_UNSUPPORTED;
+    }
     return AIM_OK;
 }
 

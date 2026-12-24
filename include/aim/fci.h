@@ -6,12 +6,19 @@
  * uses a nonrelativistic singlet space in an axial electric field.
  *
  * The GTO solver uses Slater determinants for electronic systems and
- * particle-product states for one electron and one or two quantum protons
- * or deuterons. The full no-pair GTO model uses zero-field positive-energy
+ * species-product (tensor-product) states for one electron and one to four quantum protons
+ * or deuterons (the dense CI for one or two, a matrix-free Davidson iteration
+ * on the tensor-product space for three or four; the protons are distinguishable
+ * lab-pinned sites, CONVENTIONS.md Section 4.15). One electron with clamped
+ * nuclei has the no-pair Dirac route in the RKB span (enable_relativistic
+ * without enable_neo_fci; aim_fci_write_state_wfx exports its four-component
+ * state to `aim run`) and, nonrelativistically, a static magnetic field in a
+ * London (GIAO) orbital basis. The full no-pair GTO model uses zero-field positive-energy
  * RKB projectors, both spin sectors at each distinguishable nuclear site,
- * and four-component Coulomb and Gaunt integrals. Static electric fields
+ * and four-component Coulomb and Gaunt integrals (AIM_FCI_REL_DIRAC_COULOMB_BREIT
+ * adds the Breit retardation). Static electric fields
  * couple to all components. Each quantum nucleus is modeled as a Dirac
- * spin-1/2 particle. The RKB_LL comparator freezes a nuclear spin sector and
+ * spin-1/2 species. The RKB_LL comparator freezes a nuclear spin sector and
  * contracts two-body Coulomb integrals over the large components only.
  *
  * Part of the libaim public API (umbrella header: aim.h).
@@ -29,12 +36,18 @@ extern "C" {
 #endif
 
 #define AIM_FCI_MAX_ROOTS 1024
+/* Most quantum nuclei that the tensor-product NEO-FCI carries (one electron and up to four quantum Z == 1 nuclei). */
+#define AIM_FCI_MAX_QUANTUM 4
 
 enum aim_fci_relativistic_model {
     AIM_FCI_REL_NONE = 0,
     AIM_FCI_REL_DIRAC_COULOMB_GAUNT = 1,
-    AIM_FCI_REL_RKB_LL = 2
+    AIM_FCI_REL_RKB_LL = 2,
+    AIM_FCI_REL_DIRAC_COULOMB_BREIT = 3 /* as 1, with the exact Breit retardation between every pair of species */
 };
+
+/* The four-component spinor state of a clamped-nuclei Dirac calculation (see aim_fci_result::state_4c). Opaque. */
+typedef struct aim_fci_state4c aim_fci_state4c;
 
 typedef struct aim_fci_config {
     const char *basis_name;        /* built-in Gaussian basis name, including "dyall-v2z" */
@@ -51,6 +64,9 @@ typedef struct aim_fci_config {
     int32_t enable_neo_fci;        /* 1 = quantize Z == 1 nuclei in exact tensor-product NEO-FCI */
     int32_t enable_relativistic;   /* enum aim_fci_relativistic_model */
     int32_t finite_nucleus;        /* 1 = leading finite-charge-radius contact correction in finite-c GTO NEO */
+    int32_t neo_solver;            /* nonrelativistic NEO-FCI: 0 = dense CI for one or two quantum nuclei and the matrix-free
+                                    * Davidson iteration (aim_tp_ci.c) for three or four; 1 = the matrix-free iteration for
+                                    * any number, as a cross-check of the dense route */
 } aim_fci_config;
 
 typedef struct aim_fci_result {
@@ -83,6 +99,15 @@ typedef struct aim_fci_result {
     aim_wfn **root_wfn;            /* owned [roots_cap] electronic charge marginals; RKB_LL supplies ground-state large components */
     aim_mc_state *mc_state;        /* ground-state marginal species, available for NR and full DCG NEO-FCI */
     double *transition_rdm_01_ao;  /* owned [nao*nao] spin-summed real <0|a† a|1> in the AO basis */
+    aim_fci_state4c *state_4c;     /* owned, clamped one-electron Dirac runs only: the spinor state of every root,
+                                    * for aim_fci_write_state_wfx; NULL for every other run */
+    /* 1.2.0, appended so that the layout of the members above is that of earlier versions */
+    double  nuclear_species_kinetic_all_ha[AIM_FCI_MAX_QUANTUM]; /* the kinetic energy of every quantum nucleus (zeros
+                                    * beyond n_quantum_nuclei); the first two are repeated in nuclear_species_kinetic_ha */
+    double  nuclear_site_overlap_max; /* tensor-product NEO-FCI: the largest overlap of two basis functions on different
+                                    * quantum nuclei, the bound on the exchange that the Hartree product of distinguishable
+                                    * sites leaves out (0 for one quantum nucleus) */
+    double  neo_solver_residual;   /* matrix-free route: the residual norm of the converged Davidson vector, else 0 */
 } aim_fci_result;
 
 typedef struct aim_eto_dm_config {
@@ -252,6 +277,15 @@ AIM_API int32_t aim_run_fci(
     aim_fci_result *out);
 
 AIM_API void aim_fci_result_free(aim_fci_result *res);
+
+/* Write the four-component state of root `root` of a clamped one-electron Dirac run (enable_relativistic with
+ * enable_neo_fci == 0) as an AIM-WFX-3.0 file that `aim run` reads as a four-component state: the Kramers pair of the
+ * root (the spinor and its time-reversed partner), the spinor alone occupied (a pure state, so the one electron has no
+ * self-interaction in the pair density), the Hamiltonian label 4C-DC, the speed of light and the nuclear charge model
+ * of the run. The scalar J^0 handle root_wfn[root] is the density of this same spinor. Returns AIM_ERR_UNSUPPORTED
+ * (aim_last_error_detail names why) for a run that kept no spinor state (not relativistic, NEO, or the nonrelativistic
+ * limit c >= 1e7, which has no small component). */
+AIM_API int32_t aim_fci_write_state_wfx(const aim_fci_result *res, int32_t root, const char *path);
 
 AIM_API int32_t aim_run_eto_dirac_maxwell(
     aim_ctx *ctx,

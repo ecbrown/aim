@@ -425,6 +425,8 @@ static void print_usage(FILE *fp)
             "     [--diagnostic <noether_current|ehrenfest_force|ias_current_flux>] [--diagnostic-boundary <stationary|moving>]\n"
             "     [--legacy <bader-virial|oviedo-iqa|keith-response|all>]\n"
             "     [--bie off|on|auto] [--bie-partition auto|punctured_maxwell_ray|punctured_maxwell_field|topological_component_sum] [--ints 0|1|2] [--cpus N|--threads N|-j N] [-q|--quiet] [--json <summary.json>]\n"
+            "     [--max-seconds N|off] [--bie-auto-seconds N|off]  (budget of the BIE stage: --bie auto defaults to 43200 s and, when it is spent,\n"
+            "      keeps the populations and reports the BIE unavailable; --bie on has none; 0 or off removes it)\n"
             "  %s scf <mol.xyz> --basis <sto-3g|cc-pvdz|aug-cc-pvdz|6-31g**|epr-ii|epr-iii|dyall-v2z> --wfx <out.wfx> [--charge Q] [--mult M] [--state-target lowest|full-group] [--field Fx,Fy,Fz] [--cpus N]\n"
             "  %s compute <seed.wfx|mol.xyz> [--driver internal] [--cpus N] [--graph-only] [--aimh5|--h5|--wfx|--json <out>]\n"
             "  %s inspect [--stamp] <path.aimh5|path.wfx|path.json|mol.xyz>\n"
@@ -444,7 +446,7 @@ static void print_usage(FILE *fp)
             "  %s magnetic [--qc-current-moment <iso|zz> <native_field_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
             "  %s polarizability [--origin x,y,z] [--legacy <keith-response|all>] [--qc-polarizability <iso|zz> <native_au> <tol_mol> <tol_reg> <tol_end>] <path>\n"
             "  %s corpus [--list] [--class 1..5] [--entry <slug>] [--ch2] [--no-bie] [--zero-ode] [--no-electric] [--origin-shift] [--bie-curvature]\n"
-            "  %s fci <mol.xyz|h|h2+|d2+|hd+|h2> [--basis epr-iii|epr-ii|cc-pvdz|dyall-v2z] [--neo-basis prot-sp-iso|nakai-3-sp] [--eto] [--neo] [--rel] [--series] [--precision] [--codata 2018|2014|2022] [--clamped|--cm] [--c AU] [--field Fx,Fy,Fz] [--bfield Bx,By,Bz] [--out FILE]\n"
+            "  %s fci <mol.xyz|h|h2+|d2+|hd+|h2> [--basis epr-iii|epr-ii|cc-pvdz|dyall-v2z] [--neo-basis prot-sp-iso|nakai-3-sp] [--eto] [--neo] [--neo-matrix-free] [--rel] [--breit] [--series] [--precision] [--codata 2018|2014|2022] [--clamped|--cm] [--c AU] [--field Fx,Fy,Fz] [--bfield Bx,By,Bz] [--out FILE]\n"
             "  %s mcp | serve --port <PORT> [--once] [--file <path>]\n",
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
@@ -2647,6 +2649,11 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
     int32_t run_rc = aim_h5_run_project_selected(ctx, out_h5, &options, selector_id, &selector, &ncps, &nat);
     aim_now_ts(&t1);
     cli_progress_finish(&prog);
+    if (run_rc == AIM_ERR_CONVERGE) {
+        /* a run that ends unconverged keeps the reason: it is what the file lacks when it is incomplete */
+        const char *why = aim_last_error_detail();
+        if (why && *why) fprintf(stderr, "WARNING: the basin run did not converge: %s\n", why);
+    }
 
     if (run_rc == AIM_ERR_UNSUPPORTED) {
         aim_cli_summary refusal;
@@ -2810,7 +2817,9 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
     rc = collect_summary(out_h5, run_rc, &sum);
     if (cleanup_temp_h5) (void)remove(temp_h5_buf);
     if (rc != AIM_OK) {
-        fprintf(stderr, "ERROR: verification failed for %s (rc=%d)\n", out_h5, (int)rc);
+        fprintf(stderr, "ERROR: verification failed for %s (rc=%d); the run itself ended with status %d%s\n",
+                out_h5, (int)rc, (int)run_rc,
+                run_rc == AIM_ERR_CONVERGE ? " (the reason is the WARNING above; a tighter --pop-tol and --energy-tol often closes a four-component run)" : "");
         return 1;
     }
     sum.wall_sec = (double)(t1.tv_sec - t0.tv_sec) + 1e-9 * (double)(t1.tv_nsec - t0.tv_nsec);
@@ -7102,7 +7111,7 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
     const char *neo_basis = "prot-sp-iso";
     const char *out_path = NULL;
     int use_eto = 0, use_neo = 0, use_rel = 0, do_series = 0, do_precision = 0, clamped = 1, clamped_set = 0;
-    int do_eto_jets = 0, codata_set = 0;
+    int do_eto_jets = 0, codata_set = 0, neo_solver = 0;
     int codata_preset = AIM_ION_CONSTANTS_CODATA2018; /* the set of the published references (Korobov et al.) */
     double c_au = AIM_C_AU;
     double ef[3] = {0.0, 0.0, 0.0}, bf[3] = {0.0, 0.0, 0.0};
@@ -7118,6 +7127,8 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
         else if (strcmp(argv[i], "--eto-jets") == 0) do_eto_jets = 1;
         else if (strcmp(argv[i], "--neo") == 0) use_neo = 1;
         else if (strcmp(argv[i], "--rel") == 0) use_rel = 1;
+        else if (strcmp(argv[i], "--breit") == 0) use_rel = AIM_FCI_REL_DIRAC_COULOMB_BREIT;
+        else if (strcmp(argv[i], "--neo-matrix-free") == 0) neo_solver = 1;
         else if (strcmp(argv[i], "--series") == 0) do_series = 1;
         else if (strcmp(argv[i], "--precision") == 0) do_precision = 1;
         else if (strcmp(argv[i], "--codata") == 0 && i + 1 < argc) {
@@ -7521,6 +7532,7 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
     fcfg.clamped_bo = clamped;
     fcfg.enable_neo_fci = use_neo;
     fcfg.enable_relativistic = use_rel;
+    fcfg.neo_solver = neo_solver;
     if (aim_ctx_param_is_set(ctx, aim_param_find("fci.n_roots"))) {
         int64_t nr = fcfg.n_roots;
         if (aim_ctx_get_param_i64(ctx, "fci.n_roots", &nr) == AIM_OK) fcfg.n_roots = (int32_t)nr;
@@ -7541,10 +7553,40 @@ static int cmd_fci_with_bag(int argc, char **argv, cli_param_bag *bag)
                fres.dipole_au[2], fres.alpha_sos_au[8], fres.cusp_slope_ratio,
                fres.nmr_sigma_iso_ppm[0], fres.nmr_sigma_iso_ppm[1]);
         if (out_path && !fres.root_wfn[0]) rc = AIM_ERR_UNSUPPORTED;
-        if (out_path && fres.root_wfn[0]) {
+        if (out_path && fres.state_4c) {
+            /* A clamped Dirac run exports its four-component spinor state, not the scalar J^0 handle, so that
+             * `aim run` partitions the Dirac four-current (is_4c) and not a nonrelativistic density. */
             size_t olen = strlen(out_path);
             if (olen >= 4 && strcmp(out_path + olen - 4, ".wfx") == 0) {
+                rc = aim_fci_write_state_wfx(&fres, 0, out_path);
+            } else if (is_foreign_existing_file(out_path)) {
+                rc = AIM_ERR_ARG;
+            } else {
+                char staged[4096];
+                if (snprintf(staged, sizeof(staged), "%s.4c.wfx", out_path) >= (int)sizeof(staged)) {
+                    rc = AIM_ERR_RANGE;
+                } else {
+                    rc = aim_fci_write_state_wfx(&fres, 0, staged);
+                    if (rc == AIM_OK) rc = aim_wfx_to_h5(staged, out_path);
+                    (void)remove(staged);
+                }
+            }
+        } else if (out_path && fres.root_wfn[0]) {
+            size_t olen = strlen(out_path);
+            aim_em_field_spec london_spec;
+            const int london_state = aim_wfn_get_em_field(fres.root_wfn[0], &london_spec) == AIM_OK && london_spec.london_giao;
+            if (olen >= 4 && strcmp(out_path + olen - 4, ".wfx") == 0) {
                 rc = aim_wfn_write_wfx3(fres.root_wfn[0], out_path);
+            } else if (london_state) {
+                /* complex London orbitals and their field travel in the WFX records; the container is made from them */
+                char staged[4096];
+                if (is_foreign_existing_file(out_path)) rc = AIM_ERR_ARG;
+                else if (snprintf(staged, sizeof(staged), "%s.london.wfx", out_path) >= (int)sizeof(staged)) rc = AIM_ERR_RANGE;
+                else {
+                    rc = aim_wfn_write_wfx3(fres.root_wfn[0], staged);
+                    if (rc == AIM_OK) rc = aim_wfx_to_h5(staged, out_path);
+                    (void)remove(staged);
+                }
             } else {
                 rc = is_foreign_existing_file(out_path) ? AIM_ERR_ARG : aim_h5_project_create(out_path, "AIM Full CI");
                 if (rc == AIM_OK) rc = aim_h5_add_wfn_molecule(out_path, "aim_fci", fres.root_wfn[0], "AIM Full CI");

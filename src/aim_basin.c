@@ -519,6 +519,11 @@ static int32_t aim_basin_trace_ode(
     if (captured_out) *captured_out = 0;
     if (stationary_out) *stationary_out = 0;
     if (stationary_xyz_out) memset(stationary_xyz_out, 0, 3 * sizeof(double));
+    if (aim_basin_budget_spent(fd)) {
+        /* the wall-clock budget of the integration is spent: no trace is run, every owner is unresolved */
+        if (unlisted_out) *unlisted_out = 1;
+        return -1;
+    }
     if (!fast_only && fd->n_attr <= 1 && aim_basin_reach(fd) == 0.0) {
         if (captured_out) *captured_out = 1;
         return 0;
@@ -2910,7 +2915,8 @@ static void aim_ray_radial_channels(const aim_basin_field *fd, const aim_ray_tol
             int has_owner_change = 0;
             double chg_v_lo = 0.0, chg_v_hi = 0.0;
             int32_t chg_owner_lo = -1, chg_owner_hi = -1;
-            const int allow_early_cut = (owner_cuts < max_owner_cuts && sp + 2 <= 48);
+            const int out_of_time = aim_basin_budget_spent(fd); /* later panels are accepted unconverged, not subdivided */
+            const int allow_early_cut = (!out_of_time && owner_cuts < max_owner_cuts && sp + 2 <= 48);
             int early_owner_cut = 0;
             aim_ray_channel_panel(fd, workspace, dir, &p, cert_lo, cert_hi, scratch,
                                   allow_early_cut, &early_owner_cut, &k, &dN, d_channel,
@@ -2939,7 +2945,7 @@ static void aim_ray_radial_channels(const aim_basin_field *fd, const aim_ray_tol
             int good = k.n_unresolved_nodes == 0 && dN <= share_N * scale;
             for (int32_t ch = 0; ch < fd->channels->n_channels; ++ch)
                 if (d_channel[ch] > tol->channel_abs[ch] * per * scale) good = 0;
-            if (!good && k.n_coordinate_limit_nodes == 0 && k.n_unresolved_nodes == 0 &&
+            if (!good && !out_of_time && k.n_coordinate_limit_nodes == 0 && k.n_unresolved_nodes == 0 &&
                 has_owner_change && owner_cuts < max_owner_cuts && sp + 2 <= 48) {
                 double v_cut = 0.0;
                 aim_rpanel left, right;
@@ -2957,7 +2963,7 @@ static void aim_ray_radial_channels(const aim_basin_field *fd, const aim_ray_tol
                     continue;
                 }
             }
-            if (!good && k.n_coordinate_limit_nodes == 0 && p.depth < max_depth) {
+            if (!good && !out_of_time && k.n_coordinate_limit_nodes == 0 && p.depth < max_depth) {
                 aim_rpanel left, right;
                 const double mid = 0.5 * (p.a + p.b);
                 if (aim_ray_split_rpanel(fd, dir, &p, mid, p.depth + 1, &left, &right)) {
@@ -4323,6 +4329,7 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
         converged = hard_panels_ok && isfinite(eN + inN) && eN + inN <= c.tol_N && !over_L &&
                     (!fd->compute_bie || (isfinite(eE + inE) && eE + inE <= c.tol_E)) && channels_met;
         if (converged) break;
+        if (aim_basin_budget_spent(fd)) break;
         if (c.n_channels > 0 && (n_unlisted_max_nodes != 0 || n_coordinate_limit_events != 0)) break;
         /* halving in phi cannot remove what the meridians leave */
         int angular_channel_floor = 1;
@@ -4503,6 +4510,10 @@ int32_t aim_basin_cubature(aim_ctx *ctx, const aim_basin_field *fd, const aim_ra
             rep->n_unconverged_panels = bad > INT32_MAX ? INT32_MAX : (int32_t)bad;
             rep->converged = result_converged;
         }
+        if (aim_basin_budget_spent(fd))
+            aim_error_detail_set("the wall-clock budget of the ray integration (basin.max_seconds, --max-seconds) was spent after "
+                                 "%lld rays: later points are unresolved, the populations and energies are not converged",
+                                 (long long)n_rays);
         if (c.n_channels > 0 && !rep && !result_converged) status = AIM_ERR_CONVERGE;
     }
     if (total_ready && fd->channels && aim_unit(fd) < 1.0) {

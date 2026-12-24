@@ -31,7 +31,8 @@ enum aim_param_bound_flags {
     AIM_PARAM_MIN_OPEN   = 1 << 1,
     AIM_PARAM_MAX_CLOSED = 1 << 2,
     AIM_PARAM_MAX_OPEN   = 1 << 3,
-    AIM_PARAM_ZERO_AUTO  = 1 << 4
+    AIM_PARAM_ZERO_AUTO  = 1 << 4,
+    AIM_PARAM_OFF_ZERO   = 1 << 5  /* REAL: the tokens "off" and "none" are accepted and mean 0 */
 };
 
 typedef struct aim_param_spec {

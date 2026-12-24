@@ -352,6 +352,10 @@ static void aim_4c_regional_field_params(aim_ctx *ctx, aim_basin_field *field)
     field->line_npanel = (int32_t)aim_ctx_param_i64_or(ctx, "basin.line_npanel", 64);
     field->ascent_max_steps = (int32_t)aim_ctx_param_i64_or(ctx, "basin.ascent_max_steps", 6000);
     field->stiff_max_steps = (int32_t)aim_ctx_param_i64_or(ctx, "basin.stiff_max_steps", 3000);
+    const double budget_s = aim_ctx_param_f64_or(ctx, "basin.max_seconds", 0.0);
+    field->deadline_ns = (ctx && ctx->bie_deadline_ns > 0) ? ctx->bie_deadline_ns
+        : ((budget_s > 0.0 && isfinite(budget_s) && budget_s < 1.0e7) ? aim_sym_now_ns() + (int64_t)(budget_s * 1.0e9) : 0);
+    field->deadline_cut = (ctx && ctx->bie_deadline_ns > 0) ? &ctx->bie_budget_cut : NULL;
 }
 
 /* Physical coordinates, fitted capture balls, and the completed topology.  No
@@ -1069,7 +1073,8 @@ static int32_t aim_4c_regional_integrate_one(
                 const double e = (part.err_channel[k] + part.angular_error_channel[k]) / part_tolerance.channel_abs[k];
                 if (e > ratio) { ratio = e; worst = k; }
             }
-            aim_error_detail_set("4c region %d origin %d unresolved: rays=%lld points=%lld panels=%d final_radial_panels=%d owner_nodes=%lld owner_rays=%lld unlisted_maxima=%lld coordinate_events=%lld worst_channel=%d error_over_budget=%.9g",
+            aim_error_detail_set("%s4c region %d origin %d unresolved: rays=%lld points=%lld panels=%d final_radial_panels=%d owner_nodes=%lld owner_rays=%lld unlisted_maxima=%lld coordinate_events=%lld worst_channel=%d error_over_budget=%.9g",
+                aim_basin_budget_spent(&field) ? "the wall-clock budget (--max-seconds) was spent; " : "",
                 (int)row, (int)origins[i], (long long)measured.n_rays, (long long)measured.n_points,
                 (int)measured.n_unconverged_panels, (int)part.n_unconverged,
                 (long long)part.n_unresolved_nodes, (long long)part.n_unresolved_rays,

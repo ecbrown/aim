@@ -1010,6 +1010,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_fci_eto_magnetic.c"
   "src/aim_ion_precision.c"
   "src/aim_fci.c"
+  "src/aim_tp_ci.c"
   "src/aim_h4_scale_fedvr.c"
   "src/aim_rdm.c"
   "src/aim_sym.c"
@@ -2716,6 +2717,12 @@ aim_apply_c_flags(test_flow_scalar_field_volume_c FALSE)
 add_test(NAME c_flow_scalar_field_volume COMMAND test_flow_scalar_field_volume_c)
 set_tests_properties(c_fci_joint_shielding c_fci_joint_shielding_hosted PROPERTIES LABELS release)
 aim_add_c_test_pair(c_fci_dirac fci_dirac)
+# Clamped one-electron Dirac FCI (no quantum nuclei): the J^0 corner of the theory with every operator term on.
+aim_add_c_test_pair(c_fci_dirac_clamped fci_dirac_clamped)
+# One-electron nonrelativistic FCI in a uniform magnetic field with London orbitals (CONVENTIONS.md 4.15).
+aim_add_c_test_pair(c_fci_london fci_london)
+# Tensor-product NEO-FCI of one electron and up to four distinguishable quantum protons (matrix-free Davidson).
+aim_add_c_test_pair(c_fci_neo_nq fci_neo_nq)
 aim_add_c_test_pair(c_fci_dirac_shielding fci_dirac_shielding)
 aim_add_c_test_pair(c_ion_precision ion_precision)
 # The table of physical constants (CODATA 2022), its copy in CONVENTIONS.md, the scan for second copies, and the speed of
@@ -3484,6 +3491,16 @@ add_dependencies(test_basin_cage_cli_c aim_cli)
 aim_apply_c_flags(test_basin_cage_cli_c FALSE)
 add_test(NAME c_basin_cage_cli COMMAND test_basin_cage_cli_c)
 set_tests_properties(c_basin_cage_cli PROPERTIES RESOURCE_LOCK basin_cage_cli_scratch)
+# The clamped one-electron Dirac state through the command line (aim fci --rel --out, then aim run).
+add_executable(test_fci_dirac_clamped_cli_c tests/test_fci_dirac_clamped_cli.c)
+target_link_libraries(test_fci_dirac_clamped_cli_c PRIVATE aim)
+target_compile_definitions(test_fci_dirac_clamped_cli_c PRIVATE
+  AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}" AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+add_dependencies(test_fci_dirac_clamped_cli_c aim_cli)
+aim_apply_c_flags(test_fci_dirac_clamped_cli_c FALSE)
+add_test(NAME c_fci_dirac_clamped_cli COMMAND test_fci_dirac_clamped_cli_c)
+set_tests_properties(c_fci_dirac_clamped_cli PROPERTIES RESOURCE_LOCK fci_dirac_clamped_cli_scratch)
 
 # 10. CTest labels (keep last): every test gets exactly one of quick, slow, long or experimental; a hosted copy follows its
 # pair and also gets the label hosted, a piece of c_example_keith_bader_revisited (section 6) the label kb_split, and a piece of
@@ -3778,7 +3795,7 @@ foreach(t IN LISTS AIM_ALL_TESTS)
     set(_workers "${AIM_TEST_THREAD_RESERVATION}")
     set(_aim_serial FALSE)
     set(_omp_serial FALSE)
-  elseif(t_pair MATCHES "^(c_linalg|c_lp64_ilp64|c_eigensolvers|c_fci_dirac|c_fci_dirac_shielding|c_ion_nr_fundamental|c_ion_precision|c_test_threads_blas)$"
+  elseif(t_pair MATCHES "^(c_linalg|c_lp64_ilp64|c_eigensolvers|c_fci_dirac|c_fci_dirac_clamped|c_fci_london|c_fci_neo_nq|c_fci_dirac_shielding|c_ion_nr_fundamental|c_ion_precision|c_test_threads_blas)$"
          AND NOT t STREQUAL "c_linalg_hosted_internal")
     set(_workers "${AIM_TEST_BLAS_THREAD_COUNT}")
     set(_blas_serial FALSE)
