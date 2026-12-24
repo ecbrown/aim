@@ -1973,7 +1973,7 @@ target_link_libraries(test_scf_hvp_dense_c PRIVATE aim_static)
 aim_apply_c_flags(test_scf_hvp_dense_c FALSE)
 add_test(NAME c_scf_hvp_dense COMMAND test_scf_hvp_dense_c)
 set_tests_properties(c_scf_hvp_dense PROPERTIES TIMEOUT 120)
-aim_add_c_test_pair(c_geometry_basis geometry_basis CASES hydrogen h2 methane c20-sto3g)
+aim_add_c_test_pair(c_geometry_basis geometry_basis CASES hydrogen h2 methane c20-sto3g large-tangent)
 aim_add_c_test_pair(c_state_checks state_checks CASES accessor rdm spectral scf scf_gauge scf_ties scf_input)
 set_tests_properties(c_state_checks_accessor c_state_checks_accessor_hosted PROPERTIES RESOURCE_LOCK state_checks_wfx)
 aim_add_c_test_pair(c_selector selector)
@@ -3395,6 +3395,19 @@ aim_apply_c_flags(test_sym_polyhedral_c FALSE)
 add_test(NAME c_sym_c20_ih COMMAND test_sym_polyhedral_c C20)
 add_test(NAME c_sym_methane_td COMMAND test_sym_polyhedral_c CH4)
 
+# Neutral C20 (Ih) in STO-3G, the all-electron open g_u shell: its average-of-configuration reference and the GASSCF state of the
+# whole group (internal API: static library, no hosted twin). The full-group target refuses the closed-shell determinant by name
+# (c_geometry_basis_c20-sto3g).
+add_executable(test_open_shell_c20_c tests/test_open_shell_c20.c)
+target_link_libraries(test_open_shell_c20_c PRIVATE aim_static)
+target_include_directories(test_open_shell_c20_c PRIVATE src)
+aim_apply_c_flags(test_open_shell_c20_c FALSE)
+add_test(NAME c_open_shell_c20_reference COMMAND test_open_shell_c20_c reference)
+add_test(NAME c_open_shell_c20_dication COMMAND test_open_shell_c20_c dication)
+add_test(NAME c_open_shell_c20_singlet_h COMMAND test_open_shell_c20_c singlet_h)
+# the joint GASSCF of the Ih frame reports its Newton iterations and its Hessian-vector products on stderr when asked
+set_tests_properties(c_open_shell_c20_singlet_h PROPERTIES ENVIRONMENT "AIM_TEST_GASSCF_JOINT_TRACE=1")
+
 # Exact total-spin projectors for scalar fixed-Nalpha/Nbeta GAS-CI sectors.
 add_executable(test_gasscf_spin_projector_c tests/test_gasscf_spin_projector.c)
 target_link_libraries(test_gasscf_spin_projector_c PRIVATE aim_static)
@@ -3590,7 +3603,7 @@ set(AIM_SLOW_TESTS c_warning_levels c_sym_state c_sym_cli c_bie_sector manual_se
     c_basin_exact_planar_pitchfork_0.001 c_basin_exact_pitchfork_3e-5
     c_basin_exact_pitchfork_3e-6_x10)
 set(_aim_worker_tests c_warning_levels c_angular_bounds c_auto_scf c_geometry_basis_hydrogen c_geometry_basis_h2
-    c_geometry_basis_methane c_geometry_basis_c20-sto3g c_nuclear_model c_external_charges c_basin_flow_reflections c_basin_flow_signed_permutations
+    c_geometry_basis_methane c_geometry_basis_c20-sto3g c_geometry_basis_large-tangent c_nuclear_model c_external_charges c_basin_flow_reflections c_basin_flow_signed_permutations
     c_basin_flow_source c_basin_flow_symmetry c_basins_h2o c_basins_h2p c_basins_he c_basins_li2 c_basins_lih
     c_basis c_batch_alloc c_conventions c_cps_regions_scale c_critical_points c_crystals
     c_ga44 c_gaussian_df c_h5_workflows c_hyperfine_layout c_integrals c_integrals_h2p c_integrals_provider_libcint
@@ -3628,6 +3641,11 @@ list(APPEND _aim_worker_tests c_sym_4c_partner)
 list(APPEND _aim_worker_tests ${AIM_SCF_SYM_TESTS})
 list(APPEND _aim_worker_tests c_ints_store)
 list(APPEND _aim_worker_tests c_sym_c20_ih c_sym_methane_td)
+# C20 in STO-3G (CONVENTIONS.md, Section 9, the open-shell C20 item): the reference takes 3 s; the dication (a closed-shell full-group target
+# of 2419 rotations) 8 minutes at two workers; the GASSCF of the whole group 11 minutes at one effective core (the joint solver is
+# serial in its setup); the closed-shell ethane target above 512 rotations 85 s
+list(APPEND _aim_worker_tests c_open_shell_c20_reference c_open_shell_c20_dication c_open_shell_c20_singlet_h)
+list(APPEND AIM_SLOW_TESTS c_geometry_basis_large-tangent c_open_shell_c20_dication)
 list(APPEND _aim_worker_tests c_gasscf_many_dets_ci c_gasscf_many_dets_methane)
 list(APPEND _aim_worker_tests c_grid_route c_grid_route_cli)
 list(APPEND AIM_SLOW_TESTS c_cps_orbit_nonbenzene c_cps_orbit_benzene c_scf_sym_benzene c_scf_sym_linear c_scf_sym_openshell c_scf_sym_alkane c_grid_sym_tetragonal
@@ -3693,7 +3711,7 @@ list(APPEND AIM_SLOW_TESTS c_basin_cage_cli)
 # comparisons and the aromaticity cases are long as well (their timeouts, set below, are 24 hours for the corpus (from 1.1.1) and 12 hours
 # for c_observables_aromaticity).
 set(AIM_LONG_TESTS c_keith_bader_oviedo_corpus c_observables_aromaticity c_example_annulene_aromaticity
-    c_example_keith_bader_revisited c_basin_exact_no_maximum c_geometry_basis_c20-sto3g
+    c_example_keith_bader_revisited c_basin_exact_no_maximum
     ${AIM_ANNULENE_GASSCF_TESTS})
 # The pieces of c_example_keith_bader_revisited (section 6; they carry the label kb_split as well) are slow, not long: the heaviest, Part I
 # H2O, takes 1718 CPU seconds, about 7 minutes at its four workers when each has a core to itself. CPU seconds (user and system) of each
@@ -3717,7 +3735,7 @@ list(APPEND AIM_LONG_TESTS ${AIM_CORPUS_LONG_TESTS})
 set(AIM_CORPUS_PIECE_WORKERS 4)
 # the joint GASSCF solver on the 4900 determinants of CAS(8,8) of methane: its preconditioner and certificate take an exact Hessian-vector
 # product per reduced coordinate (1766): 95 CPU minutes at one worker (117 min of wall), RelWithDebInfo, 4 Newton iterations
-list(APPEND AIM_LONG_TESTS c_gasscf_many_dets_methane)
+list(APPEND AIM_LONG_TESTS c_gasscf_many_dets_methane c_open_shell_c20_singlet_h)
 # Experimental in 0.0.2: the periodic crystal route (B27, B18/B19). c_crystals ran more than 380 s (it was stopped at 6 min 22 s,
 # and did not finish in 12 min in an earlier run) and c_crystal_ias_grid more than 347 s
 # (not finished when it was stopped). The programs say why they are Skipped (aim_test_experimental_skipped).

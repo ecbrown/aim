@@ -908,20 +908,22 @@ static int32_t aim_fci_basis_sizes(int32_t n_atoms, const double *Z, const char 
     return AIM_OK;
 }
 
-aim_wfn *aim_wfn_from_geometry_basis_target_field(
+/* The named-basis entry with the target as a plain integer: the public entry below passes the two public targets, the internal
+ * average-of-configuration reference (aim_wfn_from_geometry_basis_average) passes AIM_SCF_TARGET_AVERAGE_INTERNAL. */
+static aim_wfn *aim_geometry_named_basis_impl(
     aim_ctx *ctx,
     int32_t n_atoms,
     const double *Z,
     const double *xyz,
     int32_t net_charge,
     int32_t multiplicity,
-    aim_scf_state_target target,
+    int32_t target,
     const char *basis_name,
     const double electric_field_xyz[3],
     double *scf_energy_out)
 {
     if (n_atoms < 1 || n_atoms > AIM_MAX_SQUARE / 7 || !Z || !xyz || !basis_name || !*basis_name ||
-        (target != AIM_SCF_TARGET_LOWEST && target != AIM_SCF_TARGET_FULL_GROUP) ||
+        (target != AIM_SCF_TARGET_LOWEST && target != AIM_SCF_TARGET_FULL_GROUP && target != AIM_SCF_TARGET_AVERAGE_INTERNAL) ||
         (electric_field_xyz && !aim_all_finite(electric_field_xyz, 3))) {
         aim_error_detail_set("named-basis geometry HF requires a supported SCF target, geometry and explicit basis name");
         return NULL;
@@ -993,11 +995,44 @@ aim_wfn *aim_wfn_from_geometry_basis_target_field(
     const aim_wfn_basis_shells basis = {
         n_shells, n_primitives, center, angular, cart, group, normalized, offsets, exponents, coefficients
     };
-    aim_wfn *result = aim_wfn_from_geometry_shells_target_field(
+    aim_wfn *result = aim_wfn_from_geometry_shells_target_impl(
         ctx, n_atoms, Z, xyz, net_charge, multiplicity, target, &basis, electric_field_xyz, scf_energy_out);
     free(center); free(angular); free(cart); free(group); free(normalized); free(offsets);
     free(exponents); free(coefficients);
     return result;
+}
+
+aim_wfn *aim_wfn_from_geometry_basis_target_field(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *Z,
+    const double *xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    aim_scf_state_target target,
+    const char *basis_name,
+    const double electric_field_xyz[3],
+    double *scf_energy_out)
+{
+    if (target != AIM_SCF_TARGET_LOWEST && target != AIM_SCF_TARGET_FULL_GROUP) {
+        aim_error_detail_set("named-basis geometry HF requires a supported SCF target, geometry and explicit basis name");
+        return NULL;
+    }
+    return aim_geometry_named_basis_impl(ctx, n_atoms, Z, xyz, net_charge, multiplicity, (int32_t)target, basis_name,
+                                         electric_field_xyz, scf_energy_out);
+}
+
+aim_wfn *aim_wfn_from_geometry_basis_average(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *Z,
+    const double *xyz,
+    int32_t net_charge,
+    const char *basis_name,
+    double *scf_energy_out)
+{
+    return aim_geometry_named_basis_impl(ctx, n_atoms, Z, xyz, net_charge, 1, AIM_SCF_TARGET_AVERAGE_INTERNAL, basis_name,
+                                         NULL, scf_energy_out);
 }
 
 aim_wfn *aim_wfn_from_geometry_basis_field(

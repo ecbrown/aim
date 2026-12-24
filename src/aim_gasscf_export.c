@@ -126,21 +126,26 @@ static int32_t aim_gas_export_catalog(
         const char *group = s->symmetry_group ? s->symmetry_group : req.symmetry_group;
         const char *fp = s->symmetry_fingerprint ? s->symmetry_fingerprint : req.symmetry_fingerprint;
         const char *sector = s->spin_sector ? s->spin_sector : req.spin_sector;
+        /* A member of a complete multiplet bundle (aim_gasscf_ensemble_spec_create_multiplets) has no partner component: its
+         * wavefunction is basis-dependent within the bundle, and the header returns it with irrep_component == -1. */
+        const int bundle_member = aim_gasscf_ensemble_spec_state_multiplet_index(spec, i) >= 0;
+        const int component_ok = bundle_member ? s->irrep_component == -1
+                                               : (s->irrep_component >= 0 && s->irrep_component < s->irrep_dimension);
         if ((req.irrep && strcmp(req.irrep, irrep)) ||
             (req.symmetry_fingerprint && strcmp(req.symmetry_fingerprint, fp)) ||
             (req.symmetry_group && strcmp(req.symmetry_group, group)) ||
             (req.spin_sector && strcmp(req.spin_sector, sector)) ||
             (req.irrep_dimension > 0 && req.irrep_dimension != s->irrep_dimension) ||
             (s->irrep_dimension > 1 && req.irrep_component >= 0 && req.irrep_component != s->irrep_component) ||
-            (s->irrep_dimension > 1 && (!irrep || !fp || s->irrep_component < 0 ||
-                                         s->irrep_component >= s->irrep_dimension)) ||
+            (s->irrep_dimension > 1 && (!irrep || !fp || !component_ok)) ||
             (report->symmetry_restored && (!group || !irrep || s->irrep_dimension < 1)))
             return AIM_ERR_UNSUPPORTED;
-        char label[AIM_WFX_STATE_TEXT_CAP], status[AIM_WFX_STATE_TEXT_CAP];
-        int nl = snprintf(label, sizeof(label), "group=%s fp=%s dim=%d row=%d ordinal=%" PRId64,
+        char label[AIM_WFX_STATE_TEXT_CAP], status[AIM_WFX_STATE_TEXT_CAP], component_text[16];
+        if (bundle_member) snprintf(component_text, sizeof(component_text), "bundle");
+        else snprintf(component_text, sizeof(component_text), "%d", s->irrep_dimension == 1 ? 0 : s->irrep_component);
+        int nl = snprintf(label, sizeof(label), "group=%s fp=%s dim=%d row=%s ordinal=%" PRId64,
                           group ? group : "unspecified", fp ? fp : "unspecified",
-                          s->irrep_dimension, s->irrep_dimension == 1 ? 0 : s->irrep_component,
-                          s->resolved_sector_ordinal);
+                          s->irrep_dimension, component_text, s->resolved_sector_ordinal);
         int ns = snprintf(status, sizeof(status), "%s requested_selected=%d normalized_weight=%.17g solver_status=%d",
                           i == index ? "active RDMs" : "RDMs in separate state WFN",
                           req.selected, s->normalized_weight, (int)s->status);

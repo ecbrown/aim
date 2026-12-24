@@ -367,9 +367,10 @@ static aim_wfn *aim_corpus_build_li2(
  * and HCO+ 19.1 as well; CONVENTIONS.md, Section 5, Molecular Auto Mode). The fixtures that partition a density or take a response
  * on the symmetric density ask for that state by name: AIM_SCF_TARGET_FULL_GROUP, flagged by the SCF as the symmetric stationary
  * state that was asked for and not the lowest. HF, OH- and HCO+ stay on the lowest state, which breaks the symmetry, as their
- * tests describe, and so does CO (the state of examples/example_keith_bader_revisited.c). OCS is not in the list: its full-group
- * state cannot be certified in this basis (the target is refused, status 2), so it takes the lowest, a broken minimum (56.7 mEh
- * below its cylindrical state), whose response the evaluation refuses with the named null mode. */
+ * tests describe, and so does CO (the state of examples/example_keith_bader_revisited.c). OCS is not in the list: it takes the lowest,
+ * a broken minimum (56.7 mEh below its cylindrical state), whose response the evaluation refuses with the named null mode. (Its
+ * full-group target was refused until 1.1.1, status 2: the 592 rotations of its symmetry-preserving tangent were above a cap of 512;
+ * it returns its cylindrical state, E = -492.8779387750 Ha, from 1.1.1; CONVENTIONS.md, Section 9, the open-shell C20 item.) */
 static int aim_corpus_wants_symmetric_state(const char *slug)
 {
     static const char *const names[] = {"N2", "CO2", "N2O", "HCN", "HNC", "C2H2", "H2CO", "CN-", "LiF"};

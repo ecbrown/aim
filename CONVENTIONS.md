@@ -418,8 +418,10 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      the table), and a proved-broken single determinant is not the state of the molecule. 1.1.0 returns it, flagged, with the route named in
      the flag and in the refusal; from 1.1.1 (not in this release) the symmetric multiconfigurational state, a GASSCF with the
      near-degenerate space active (`aim_wfn_run_gasscf_ensemble`), is to replace it (1.1.1 does so for the annulenes, whose complete
-     pi space is the active space: Section 9, the annulene-states item; the general replacement is not in 1.1.1). The
-     fixtures of 1.1.0 that partition a density or take a response on the symmetric density (the corpus entries named in
+     pi space is the active space: Section 9, the annulene-states item; the general replacement is not in 1.1.1). A closed-shell
+     count that ends inside a shell of the group (neutral C$_{20}$, whose last two electrons are in the four-fold $g_u$ shell) has no
+     determinant of the whole group at all, and `AIM_SCF_TARGET_FULL_GROUP` refuses it by name, as an open degenerate shell, before
+     it searches (Section 9, the open-shell C$_{20}$ item). The fixtures of 1.1.0 that partition a density or take a response on the symmetric density (the corpus entries named in
      `aim_corpus_build_wfn`) ask for the symmetric state by name; HF, OH$^-$ and HCO$^+$, whose tests describe the broken state, and
      the CO of `examples/example_keith_bader_revisited.c` (the minimum, with PySCF references of the stability-followed state) take
      the lowest.
@@ -1905,8 +1907,10 @@ $$
      lowest state with its flag (Section 2, the native RHF/ROHF paragraph, and Section 9, item 17); the
      1.1.0 fixtures that partition a density or take a response on the symmetric density (`aim_corpus_build_wfn`: N$_2$, CO$_2$, N$_2$O,
      HCN, HNC, C$_2$H$_2$, H$_2$CO, CN$^-$ and LiF) ask for the full-group state by name, flagged as the symmetric stationary state
-     that was asked for, a saddle with its count of certified negative modes, and not the lowest; OCS cannot (its full-group target
-     is refused in this basis) and takes the lowest. From 1.1.1 a proved-broken single determinant is replaced by the GASSCF route
+     that was asked for, a saddle with its count of certified negative modes, and not the lowest; OCS is not among them and takes the
+     lowest (its full-group target was refused in 1.1.0, status 2, by the cap of 512 rotations of the symmetry-preserving tangent, which
+     its 592 are above; from 1.1.1 it returns the cylindrical state, $-492.8779387750$ Ha, 56.7 mEh above the lowest: Section 9, the open-shell
+     C$_{20}$ item). From 1.1.1 a proved-broken single determinant is replaced by the GASSCF route
      with the near-degenerate space active (`aim_wfn_run_gasscf_ensemble`).
      5. **Named and Explicit Gaussian Geometry Bases:** `aim_wfn_from_geometry_basis[_field]` runs the same analytic RHF/ROHF core in one of the retained contracted Gaussian catalogs (`sto-3g`, `cc-pvdz`, `aug-cc-pvdz`, `6-31g**`, `epr-ii`, `epr-iii`; an element is supported only where that catalog has an entry). `aim_wfn_from_geometry_shells_field` accepts explicit contracted shells when shells with angular momentum $l \ge 2$ share the spherical/Cartesian convention and all shells share the primitive-normalization convention. The normalized Cartesian and spherical s and p components have identical polynomial expansions and component ordering, so equivalent low-angular-momentum labels may differ. The geometry, response recontraction and GASSCF reconstruction paths choose the actual constructor form from the higher-angular-momentum shells while retaining every original archival label and contraction group. Mixed Cartesian and spherical forms for $l \ge 2$ remain outside this common-convention constructor. The `_target[_field]` variants select the ordinary LOWEST-Aufbau policy or request a stationary determinant with separately certified full-group alpha and beta densities. `FULL_GROUP` returns no result if that state cannot be initialized, converged or certified; it never falls back to a lower symmetry-broken state. Each returned wavefunction retains the exact shell centers, angular momenta, exponents, contraction coefficients, normalization flags and grouping needed to reconstruct that basis; no transformed integrals are stored or reused. These entry points do not change the compact-basis behavior of `aim_wfn_from_geometry`. They return `NULL` when the basis, state or SCF is unsupported or fails to converge, and they do not establish a global minimum over spin or orbital solutions. `aim scf <mol.xyz> --basis NAME --wfx out.wfx` writes the native determinant and exact contracted-shell archive without starting AIM basin integration; `--state-target full-group` selects the strict target. A minimal basis such as STO-3G remains a code control; use a polarized or correlation-consistent basis such as cc-pVDZ for molecular chemistry, and state the basis with every reported value.
      6. **Built-In Crystal Model from Geometry:** `aim_crystal_model_from_geometry` chooses the BCC Li model when `n_atoms = 1` and the rock-salt LiH model otherwise. It derives the model's cubic lattice constant from the supplied cell volume (`a = cbrt(2V)` for BCC Li, `a = cbrt(4V)` for rock-salt LiH) and requests that model constructor's automatic k mesh. Atomic identities and positions are ignored, as is cell shape beyond its volume. These are built-in test-model densities, not calculations on arbitrary crystals or predictions for lithium or lithium hydride. Zero-volume cells and model constants too small for complete lattice sums are refused without a default replacement; large rock-salt LiH cells also have known basin-population and torus-topology errors.
@@ -2512,7 +2516,7 @@ The public analytic operator response accepts Hermitian time-reversal-even $dh$ 
     C$_2$H$_2$ and LiF in this basis (its restart, the start layout above) and builds CN$^-$. New: `c_scf_broken_lowest` (public API, both forms),
     `c_scf_state_symmetric`, `c_scf_state_layout`.
     Known limits: the negative-mode search stops at 400 rotations and 120 AOs (larger states remain unclassified, as before); the full-group
-    target of OCS is refused in the compact basis (status 2); a shell is compared only for a closed shell, and its symmetric
+    target of OCS, refused in the compact basis in 1.1.0 (status 2, the cap of the tangent), returns from 1.1.1; a shell is compared only for a closed shell, and its symmetric
     configurations count only when their density is invariant under the whole group and leaves no shell split, and the shell is
     occupied or empty as asked; a symmetric
     aufbau configuration that is found below the lowest state is refined only for the first split state (the legacy state, the
@@ -2977,3 +2981,69 @@ The public analytic operator response accepts Hermitian time-reversal-even $dh$ 
     agreement of $\chi_{xx}$ and $\sigma$ with Dalton, the finite-field harness for the first-order density, and the equality of $\sigma$ and $\chi_{zz}$ with Dalton in London orbitals. HF and
     CO of Parts I and II are the only rows that need the state-averaged solver; H$_2$, LiH and H$_2$O stay restricted determinants, which are minima in this basis. (h) *Not covered.* Spinor, relativistic and multicomponent states; spin-Zeeman and open-shell multiplets;
     finite-field GASSCF (the solver refuses a seed with a field); the response of a state to a nuclear spin or to a frequency (7b).
+22. **The open g_u shell of neutral C20: the full-group target refuses by name, the state of the group is GASSCF, and the limit of the tangent is a size in bytes (1.1.1):**
+    `c_geometry_basis_c20-sto3g` asks for the closed-shell singlet of neutral dodecahedral C$_{20}$ ($I_h$, edge 2.70 bohr, STO-3G, 120
+    electrons) in the full-group target. It failed from the day it was added (2026-12-20, 1.1.0 and before) and not for a numerical
+    reason: after 107 s on one core the target refused with "status 2 ... last=-8 full-group ROHF symmetry-", the status of the
+    symmetry-preserving orbital tangent, whose 2400 rotations (60 occupied times 40 virtual orbitals) were above a cap of 512 that
+    `aim_scf_group_tangent_basis` applied whatever the memory. The cap came before any physics, and it refused every closed-shell
+    full-group target above 512 rotations (C$_{20}^{2+}$ below, 2419) as well.
+    *The physics.* The 60th orbital of neutral C$_{20}$ is the first of a four-fold degenerate $g_u$ shell, the Hückel HOMO of the
+    dodecahedron ($a_g$, $t_{1u}$ and $h_g$ hold 18 $\pi$ electrons and the last two are in $g_u$). The Fock operator of its
+    average-of-configuration density, the electrons of the shell that the cutoff splits shared equally by its four members, has the whole
+    group and its shells end at the 59th orbital (the five-fold $h_g$, $-0.248976$ Ha) and at the 63rd (the $g_u$ quartet, $+0.043624$ Ha,
+    holding exactly two electrons, 0.293 Ha above $h_g$ and 0.187 Ha below the next shell, a three-fold one, $+0.2305$ Ha): PySCF 2.15
+    (fractional-occupation RHF, $E=-746.9729839129$ Ha) and `aim` (the internal `aim_wfn_from_geometry_basis_average`,
+    $E=-746.9729838575$ Ha, the 5.5e-8 of the two STO-3G tables, 10 iterations, 3 s) agree on every number. No closed-shell determinant of the
+    singlet has $I_h$ symmetry with an aufbau occupation, whatever the basis. Closing the shell by two electrons does: C$_{20}^{2+}$ has 59
+    closed orbitals, a boundary, and its full-group target returns a certified aufbau determinant (E $=-746.7024560023$ Ha, PySCF RHF
+    $-746.7024560100$, defects $4\times10^{-14}$, stable in the symmetry-preserving tangent, 2419 rotations, 465 s at two threads:
+    `c_open_shell_c20_dication`).
+    *The refusal.* Before it searches (a trust-region Newton solve per candidate), a closed-shell full-group target iterates the
+    average-of-configuration density (`aim_geometry_scf_legacy` with an `aim_scf_average`, DIIS from the core-H guess, at most 60
+    iterations), splits the levels of its Fock operator into the irreducible units of the group (`aim_scf_rohf_full_group_start`, which
+    now returns them) and asks whether the count of closed orbitals is made of whole units in ascending energy
+    (`aim_scf_open_shell_find`). If the cutoff ends inside a shell that no whole combination of units completes, and the iteration
+    converged, and the shell is isolated by 0.05 Ha below and above (`AIM_SCF_OPEN_SHELL_GAP`), the target returns `NULL` with status 5
+    and "full-group target refused, open degenerate shell: ... a shell of 4 degenerate orbitals (0.043624 Ha; gaps 0.293 below, 0.187
+    above) that holds 2 of its 8 spin orbitals ... GASSCF with that shell active" (`aim_scf_sym_report.rohf_target_open_*`), in 3 s
+    for C$_{20}$ and before the reference solve. Any other outcome of the probe (a boundary of shells, no convergence, a shell
+    that is not isolated) leaves the search unchanged; an Abelian group of the integrals (one-dimensional irreps only) skips the probe,
+    and ROHF counts are not probed. `c_geometry_basis_c20-sto3g` asserts exactly that refusal.
+    *The limit of the tangent.* The three dense arrays of `aim_scf_group_tangent_basis` (the projector of the rotations on the invariant
+    ones, its eigenvectors and the invariant basis, $24\,n_{\rm rot}^2$ bytes) are bounded by `AIM_SCF_TANGENT_SCRATCH_BYTES`, 1 GiB
+    ($n_{\rm rot}\le6688$; C$_{60}$ in STO-3G has 21600 and is refused); a tangent above it returns status 6 with "full-group target
+    refused, tangent above the scratch limit: ... N rotations needs M MiB ..." and the size in the report
+    (`rohf_target_tangent_rotations`, `rohf_target_tangent_bytes`), where the cap of 512 returned the status of the tangent. The
+    only entry that reaches the tangent is the full-group target, closed shell and ROHF, in the core-H start and in the effective-Fock
+    restarts (`aim_geometry_scf_newton` with whole levels); the lowest-state route of the public entries never builds it. The check
+    $P^2=P$ of the projector is one dense product instead of a cubic loop. The negative-mode search and the dense inertia of the
+    Hessian keep their own limits (400 rotations and 120 AOs; 64 coordinates for the tangent), so that the stability of a state
+    above them is "unclassified", as before. `c_geometry_basis_large-tangent` runs a closed-shell target of 549 rotations (staggered ethane,
+    D3d, in 70 even-tempered uncontracted s and p functions; 67 s at one thread) and compares its energy with the lowest-state route
+    ($-78.3644955261$ Ha, and PySCF's RHF in the same basis: $-78.3644955261$).
+    *The state of the group.* The terms of $g_u^2$ are $^1A_g+{}^1G_g+{}^1H_g$ and $^3T_{1g}+{}^3T_{2g}$. PySCF CASCI(2,4) with spin-adapted
+    solvers over the quartet of the average-of-configuration orbitals gives, in Ha: $^3T_{1g}$ and $^3T_{2g}$ (6 states, equal to
+    $10^{-10}$ by the hidden symmetry of the exchange integrals of the quartet) $-747.1456194150$, the ground term (Hund); $^1H_g$ (5)
+    $-747.1203883361$, the lowest singlet, 25.2 mEh above; $^1G_g$ (4) $-747.1172876518$; $^1A_g$ (1) $-747.0657919325$. With the orbitals
+    relaxed for the average over each multiplet (SA-CASSCF(2,4), the five states of $^1H_g$ and the six of the triplet term; the optimum
+    stays in the group: the five and the six states stay degenerate) $^1H_g$ is $-747.1205799031$ and the triplet term $-747.1458838860$ Ha.
+    `c_open_shell_c20_singlet_h` runs the lowest singlet multiplet in the full group: the seed is the average-of-configuration reference
+    (`aim_wfn_from_geometry_basis_average`, internal: the 63 canonical rows of the reference, 59 at occupation 2 and the quartet at 1/2,
+    so that the spaces are closed under $I_h$), the solver the joint GASSCF with the gauge-free multiplet request of the five-dimensional
+    gerade irrep (the opaque tokens of the catalog name two five-dimensional irreps, $h_g$ and $h_u$; the solver says which has the singlet
+    sector of the active space), CAS(2,4) on the 59 closed rows, gradient tolerance $10^{-7}$: the solve converged in three joint Newton iterations (46 reduced coordinates of 2647, the frame and the states in $I_h$, 120
+    operations) to an orbital gradient of $1.9\times10^{-8}$, $E_{\rm ens}=-747.1205798483$ Ha against PySCF's SA-CASSCF(2,4) of the same five states,
+    $-747.1205799031$ (the 5.5e-8 of the two STO-3G tables, as for the reference above); the five members are equal to $10^{-16}$ Ha with
+    $\langle S^2\rangle=0$, the density of their average has the 120 operations of $I_h$, and its natural occupations are 59 at 2 and
+    four at 1/2, as a one-electron density of the group must be on an irreducible quartet. It takes 750 s at two workers, 270 s of them the
+    Newton iterations, the rest the serial setup and the certificate and export of five states (the trace lines of the solver are on stderr
+    with `AIM_TEST_GASSCF_JOINT_TRACE=1`, which the case sets).
+    *Not done, and limits.* The ground term of C$_{20}$ in $I_h$ is the triplet; the test certifies the lowest singlet multiplet that the
+    task asked for and does not run the triplet in `aim`. Only the closed-shell count is probed (the triplet of C$_{20}$, two open
+    electrons in the quartet, takes the search and ends in the "no nested integer occupation" or the not-aufbau refusal of before). The
+    request of the five partner components of the irrep fails the weighted restoration check of the solver (status $-9$, after 9 minutes) where the
+    multiplet request passes it; the multiplet request needed the export of its members, which refused them ($-8$: a bundle member has no
+    partner label, `irrep_component` $-1$, as the header says), and `aim_gas_export_catalog` now accepts it; a bundle of the triplet
+    $T_2$ of the formal CH$_4^{8+}$ of `c_sym_methane_td` fails the tracked-root eigenpair check of the joint solver (status $-6$), which is
+    not changed here.

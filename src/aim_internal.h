@@ -422,7 +422,9 @@ typedef struct aim_scf_sym_report {
     int32_t rohf_reference_symmetry;  /* -1 unverified, 0 broken, 1 full group */
     double  rohf_reference_energy;    /* ordinary candidate before full-group starts, Ha; NaN if it did not converge */
     double  rohf_reference_alpha_defect, rohf_reference_beta_defect;
-    int32_t rohf_target_status;       /* 0 not tried, 1 no complete-irrep occupation, 2 no candidate, 3 certified, 4 no verified group */
+    int32_t rohf_target_status;       /* 0 not tried, 1 no complete-irrep occupation, 2 no candidate, 3 certified, 4 no verified group,
+                                       * 5 open degenerate shell (the aufbau cutoff of a closed shell ends inside a shell of the group), 6 the
+                                       * symmetry-preserving orbital tangent is above the scratch limit */
     int32_t rohf_target_aufbau_ok;    /* 1 if the certified candidate is aufbau */
     int32_t rohf_target_unrestricted_stability; /* full unrestricted orbital-Hessian classification */
     double  rohf_target_unrestricted_hessian_min; /* smallest checked unrestricted eigenvalue, Ha */
@@ -456,6 +458,20 @@ typedef struct aim_scf_sym_report {
     char    rohf_target_reoccupation_trace[1024]; /* effective-Fock multiplet starts and their certified SCF outcomes */
     char    rohf_target_core_rank0_attempts[256]; /* core-H rank-0 trust solves */
     char    rohf_target_rank0_attempts[512]; /* effective-Fock rank-0 trust solves, retained for root-selection diagnostics */
+    /* The open degenerate shell of a closed-shell full-group target (rohf_target_status 5) and the size refusal of the tangent
+     * (status 6), aim_wfx_write.c. The average-of-configuration density of the group (the electrons of the degenerate set that the
+     * aufbau cutoff splits shared equally by its members, whole shells elsewhere) puts the Fermi level inside a shell of
+     * rohf_target_open_dim orbitals that holds rohf_target_open_pairs electron pairs, whatever the irreducible units of the shell. */
+    int32_t rohf_target_open_checked;    /* 1: the average-of-configuration iteration ran for this target */
+    int32_t rohf_target_open_converged;  /* 1: it converged (otherwise the target takes the search of the full-group candidates) */
+    int32_t rohf_target_open_iterations;
+    int32_t rohf_target_open_dim;        /* orbitals of the shell that the cutoff ends in (0: the cutoff is a boundary of shells) */
+    int32_t rohf_target_open_pairs;      /* electron pairs of the count that lie in that shell */
+    double  rohf_target_open_energy;     /* its orbital energy, Ha */
+    double  rohf_target_open_gap_below, rohf_target_open_gap_above; /* to the next shell below and above, Ha */
+    double  rohf_target_open_total_energy; /* total energy of the average-of-configuration density, Ha */
+    int32_t rohf_target_tangent_rotations; /* occupied-virtual rotations of the tangent that was refused for its size (status 6) */
+    double  rohf_target_tangent_bytes;     /* the dense scratch that it needs, bytes */
     /* The ordinary LOWEST route tries independent core-H and density-derived effective-Fock Newton starts.
      * Eligible stationary Aufbau candidates are ranked by energy; energy ties use a deterministic start label.
      * Legacy multistart may add an initializer, but only a separately certified Newton state can be returned. */
@@ -3866,6 +3882,19 @@ AIM_INTERNAL aim_wfn *aim_wfn_scf_shells_target_field(
     int32_t multiplicity,
     aim_scf_state_target target,
     const double electric_field_xyz[3],
+    double *scf_energy_out);
+/* An internal target of the native SCF that the public entry points refuse (their targets are AIM_SCF_TARGET_LOWEST and
+ * AIM_SCF_TARGET_FULL_GROUP): the average-of-configuration reference of a closed-shell count whose cutoff ends inside a shell of
+ * the group (aim_wfx_write.c, the open degenerate shell of the full-group target). The electrons of that shell are shared equally
+ * by its members, the density has the whole group of the integrals, and the wavefunction returned holds the canonical orbitals of
+ * the Fock operator of that density in ascending energy with their occupations (2 below the shell, 2 times the pairs per member in
+ * it, 0 above): a seed whose orbital spaces are closed under the group for GASSCF with the shell active, not a determinant. */
+#define AIM_SCF_TARGET_AVERAGE_INTERNAL 2
+AIM_INTERNAL aim_wfn *aim_wfn_from_geometry_shells_target_impl(
+    aim_ctx *ctx, int32_t n_atoms, const double *atomic_Z, const double *atom_xyz, int32_t net_charge, int32_t multiplicity,
+    int32_t target, const aim_wfn_basis_shells *basis, const double electric_field_xyz[3], double *scf_energy_out);
+AIM_INTERNAL AIM_MAYBE_UNUSED aim_wfn *aim_wfn_from_geometry_basis_average(
+    aim_ctx *ctx, int32_t n_atoms, const double *Z, const double *xyz, int32_t net_charge, const char *basis_name,
     double *scf_energy_out);
 AIM_INTERNAL void aim_gasscf_state_destroy(aim_gasscf_state *st);
 AIM_INTERNAL int32_t aim_gasscf_ci_ground_full(const aim_gasscf_state *st, double *c0_out, double *e_out, double *s2_out);

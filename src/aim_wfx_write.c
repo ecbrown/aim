@@ -2697,6 +2697,17 @@ static int32_t aim_scf_rohf_irrep_pick_rank(
     return rc;
 }
 
+/* The dense scratch of the symmetry-preserving orbital tangent: the projector of the rotations on the invariant ones, its
+ * eigenvectors and the orthonormal basis of the invariant subspace, three nrot x nrot arrays of doubles (24 nrot^2 bytes, nrot the
+ * occupied-virtual rotation pairs of the determinant). The limit is 1 GiB, nrot up to 6688 (C20 in STO-3G has 2400 rotations, C60
+ * in STO-3G 21600); a larger tangent is refused by name, AIM_ERR_RANGE, with the rotations and the bytes in the report
+ * (rohf_target_tangent_rotations, rohf_target_tangent_bytes). Until 1.1.1 the count was capped at 512 whatever the memory, which
+ * refused every full-group target above it and hid the physics of an open shell (CONVENTIONS.md, Section 9, the open-shell C20
+ * item). The only entry that reaches it is the full-group target, closed shell and ROHF, through aim_geometry_scf_newton with
+ * whole levels (the core-H start and the effective-Fock restarts): the lowest-state route of the public entry points is the
+ * driver aim_wfn_scf_shells_field, which never builds the tangent. */
+#define AIM_SCF_TANGENT_SCRATCH_BYTES ((size_t)1u << 30)
+
 /* Build the exact full-group invariant subspace of the nonredundant orbital
  * rotation tangent. Finite groups use their verified operation average on the
  * exterior-square rotation representation. Linear molecules use the exact
@@ -2716,10 +2727,10 @@ static int32_t aim_scf_group_tangent_basis(
         !Q_out || !n_invariant_out || nao < 1 || m < 1 || nrot < 1 ||
         n_closed < 0 || n_open < 0 || n_occ > m || aim_ints_sym_n_ops(sym) <= 1)
         return AIM_ERR_ARG;
-    if (nrot > 512) return AIM_ERR_UNSUPPORTED;
     if ((size_t)nrot > SIZE_MAX / (size_t)nrot / sizeof(double) ||
         (size_t)m > SIZE_MAX / (size_t)m / sizeof(double) ||
         (size_t)nao > SIZE_MAX / (size_t)m / sizeof(double)) return AIM_ERR_RANGE;
+    if (24.0 * (double)nrot * (double)nrot > (double)AIM_SCF_TANGENT_SCRATCH_BYTES) return AIM_ERR_RANGE;
     const size_t mm = (size_t)m * (size_t)m;
     double *Q = (double *)calloc((size_t)nrot * (size_t)nrot, sizeof(double));
     if (!Q) return AIM_ERR_NOMEM;
@@ -2859,6 +2870,12 @@ static int32_t aim_scf_group_tangent_basis(
                 }
             }
         }
+        double *eval = NULL, *V = NULL;
+        if (rc == AIM_OK) {
+            eval = (double *)malloc((size_t)nrot * sizeof(double));
+            V = (double *)malloc((size_t)nrot * (size_t)nrot * sizeof(double));
+            if (!eval || !V) rc = AIM_ERR_NOMEM;
+        }
         if (rc == AIM_OK) {
             double scale = 1.0, defect = 0.0;
             for (int32_t i = 0; i < nrot; ++i) {
@@ -2871,20 +2888,16 @@ static int32_t aim_scf_group_tangent_basis(
                     P[(size_t)j * (size_t)nrot + (size_t)i] = avg;
                 }
             }
-            for (int32_t i = 0; i < nrot; ++i)
-                for (int32_t j = 0; j < nrot; ++j) {
-                    double pp = 0.0;
-                    for (int32_t k = 0; k < nrot; ++k)
-                        pp += P[(size_t)i * (size_t)nrot + (size_t)k] * P[(size_t)k * (size_t)nrot + (size_t)j];
-                    defect = fmax(defect, fabs(pp - P[(size_t)i * (size_t)nrot + (size_t)j]));
-                }
-            if (defect > 1e-7 * scale) rc = AIM_ERR_PRECISION;
+            /* P is a projector: P P = P, by one product (the array of the eigenvectors is its scratch) */
+            rc = aim_dgemm(0, 0, nrot, nrot, nrot, 1.0, P, P, 0.0, V);
+            if (rc == AIM_OK) {
+                const size_t n_elem = (size_t)nrot * (size_t)nrot;
+                for (size_t k = 0; k < n_elem; ++k) defect = fmax(defect, fabs(V[k] - P[k]));
+                if (defect > 1e-7 * scale) rc = AIM_ERR_PRECISION;
+            }
         }
         if (rc == AIM_OK) {
-            double *eval = (double *)malloc((size_t)nrot * sizeof(double));
-            double *V = (double *)malloc((size_t)nrot * (size_t)nrot * sizeof(double));
-            if (!eval || !V) rc = AIM_ERR_NOMEM;
-            if (rc == AIM_OK) rc = aim_dsyev(nrot, P, eval, V);
+            rc = aim_dsyev(nrot, P, eval, V);
             if (rc == AIM_OK) {
                 for (int32_t j = 0; j < nrot; ++j) {
                     if (eval[j] > 0.5) {
@@ -2898,8 +2911,8 @@ static int32_t aim_scf_group_tangent_basis(
                     }
                 }
             }
-            free(eval); free(V);
         }
+        free(eval); free(V);
         free(C_mo); free(Cimage); free(SC); free(Uop); free(P);
     }
     if (rc != AIM_OK) { free(Q); return rc; }
@@ -3584,7 +3597,19 @@ static int aim_geometry_scf_newton(
                                              n_closed, n_open, S, H, C, pair_p, pair_q, nrot,
                                              &tangent_basis, &ncoord);
         if (rc != AIM_OK) {
-            (void)aim_error_detail_set("full-group ROHF symmetry-preserving orbital tangent could not be certified (status %d)", (int)rc);
+            if (rc == AIM_ERR_RANGE) {
+                /* above the scratch limit: refused by name, with the size (AIM_SCF_TANGENT_SCRATCH_BYTES) */
+                const double tangent_bytes = 24.0 * (double)nrot * (double)nrot;
+                if (rep) {
+                    rep->rohf_target_tangent_rotations = nrot;
+                    rep->rohf_target_tangent_bytes = tangent_bytes;
+                }
+                (void)aim_error_detail_set(
+                    "the symmetry-preserving orbital tangent of %d rotations needs %.0f MiB of dense scratch, above the limit of %.0f MiB",
+                    (int)nrot, tangent_bytes / 1048576.0, (double)AIM_SCF_TANGENT_SCRATCH_BYTES / 1048576.0);
+            } else {
+                (void)aim_error_detail_set("full-group ROHF symmetry-preserving orbital tangent could not be certified (status %d)", (int)rc);
+            }
             goto out;
         }
     }
@@ -4163,19 +4188,40 @@ static int32_t aim_scf_retained_rank(int32_t nao, const double *S, int32_t *rank
     return rc;
 }
 
+/* The complete irreducible units that aim_scf_rohf_full_group_start builds from the degenerate levels of an operator, in
+ * ascending energy: the orbitals of each unit and the orbital energy of the level that it lies in. Filled whenever the units
+ * were built, whether or not an occupation of them matched the counts. */
+typedef struct aim_scf_unit_spectrum {
+    int32_t n_unit;
+    int32_t *dim;      /* [n_unit] orbitals of the unit (the dimension of its irrep) */
+    double *energy;    /* [n_unit] orbital energy of its level, Ha */
+} aim_scf_unit_spectrum;
+
+static void aim_scf_unit_spectrum_free(aim_scf_unit_spectrum *sp)
+{
+    if (!sp) return;
+    free(sp->dim);
+    free(sp->energy);
+    memset(sp, 0, sizeof(*sp));
+}
+
 /* Construct an entire symmetry-adapted core-H orbital basis and choose a
  * nested ROHF occupation from its complete finite or exact axial irreps.
  * C_out is AO-major [nao][m], occupied closed orbitals first, then alpha-only
  * multiplets, then virtuals. A no-pattern result is explicitly unsupported;
- * representation or allocation failures retain their distinct status. */
+ * representation or allocation failures retain their distinct status.
+ * H_start is the operator whose levels are the units: the core Hamiltonian, or the Fock operator of a symmetric density
+ * (the units of its levels, in ascending energy, are returned in spectrum_out, which may be NULL). */
 static int32_t aim_scf_rohf_full_group_start(
     const aim_wfn *basis, const aim_ints_sym *sym, int axial_exact, int32_t nao,
     const double *S, const double *H_start, int32_t n_closed, int32_t n_open, int32_t candidate_rank,
-    double **C_out, int32_t *pattern_out, char *unit_map_out, size_t unit_map_cap)
+    double **C_out, int32_t *pattern_out, char *unit_map_out, size_t unit_map_cap,
+    aim_scf_unit_spectrum *spectrum_out)
 {
     if (C_out) *C_out = NULL;
     if (pattern_out) *pattern_out = -1;
     if (unit_map_out && unit_map_cap) unit_map_out[0] = '\0';
+    if (spectrum_out) memset(spectrum_out, 0, sizeof(*spectrum_out));
     if (!basis || !sym || !S || !H_start || !C_out || !pattern_out || nao < 1 || n_closed < 0 || n_open < 0)
         return AIM_ERR_ARG;
     int32_t m = 0;
@@ -4360,6 +4406,20 @@ static int32_t aim_scf_rohf_full_group_start(
     if (rc == AIM_OK) {
         unit_start[n_unit] = m;
         if (n_unit < 1) rc = AIM_ERR_UNSUPPORTED;
+    }
+    if (rc == AIM_OK && spectrum_out) {
+        spectrum_out->dim = (int32_t *)malloc((size_t)n_unit * sizeof(int32_t));
+        spectrum_out->energy = (double *)malloc((size_t)n_unit * sizeof(double));
+        if (!spectrum_out->dim || !spectrum_out->energy) {
+            aim_scf_unit_spectrum_free(spectrum_out);
+            rc = AIM_ERR_NOMEM;
+        } else {
+            for (int32_t u = 0; u < n_unit; ++u) {
+                spectrum_out->dim[u] = unit_start[u + 1] - unit_start[u];
+                spectrum_out->energy[u] = unit_energy[u] / (double)spectrum_out->dim[u];
+            }
+            spectrum_out->n_unit = n_unit;
+        }
     }
     if (rc == AIM_OK) rc = aim_scf_rohf_irrep_pick_rank(m, n_closed, n_open, n_unit,
                                                          unit_start, unit_energy, candidate_rank,
@@ -4715,10 +4775,27 @@ int32_t aim_scf_rotation(int32_t m, int32_t n_closed, int32_t n_occ, const doubl
     free(Uc); free(Tc); free(Fc); free(K); free(Gm); free(w); free(V);
     return rc;
 }
+/* The average-of-configuration density of a closed shell (a symmetric reference of an open shell): the degenerate set that the
+ * aufbau cutoff splits keeps its electrons shared equally by all its members to convergence, where the ordinary iteration shares
+ * them only while the orbitals still move. The density and the Fock operator built from it have the whole group of the integrals
+ * whatever the occupation of the shell, and the shell is the set [first, last) of the orbitals in ascending energy with the
+ * electron pairs of the count that lie in it, (n_closed - first) / (last - first) per member. F is the AO matrix of the Fock
+ * operator of the converged density (the caller's [nao * nao]); the spectrum of its levels, which are shells of the group, is
+ * what says whether the cutoff is a boundary between shells (aim_scf_open_shell_find). */
+typedef struct aim_scf_average {
+    double *F;          /* [nao * nao] out: the Fock operator of the converged density */
+    int32_t first, last;/* out: the shared set of the converged iteration, empty when the cutoff is a boundary of sets */
+    double weight;      /* out: electron pairs per member of the shared set (1 when whole) */
+    int32_t iterations; /* out */
+} aim_scf_average;
+
 /* RHF / ROHF (Roothaan effective Fock operator) with direct J and K and DIIS. ints may be NULL for one electron.
  * C_out[nao * nao]: orbitals in columns, occupied first. e_out: electronic energy. Returns 1 only if the orbital
  * gradient fell below AIM_NATIVE_SCF_GRADIENT_TOL (1e-7), the energy change below 1e-10 and the rotation of the occupied
- * space (aim_scf_rotation) below AIM_NATIVE_SCF_DENSITY_TOL. */
+ * space (aim_scf_rotation) below AIM_NATIVE_SCF_DENSITY_TOL. With avg (a closed shell, whole_levels 0) the iteration is the
+ * average-of-configuration one (aim_scf_average): the shared set is held to convergence, the rotations among its members
+ * are no part of the gradient or of the rotation that the criteria bound, and the Fock operator of the converged density is
+ * returned. */
 static int aim_geometry_scf_legacy(
     aim_ctx *ctx,
     const aim_ints *ints,
@@ -4736,7 +4813,8 @@ static int aim_geometry_scf_legacy(
     double *e_out,
     int whole_levels,
     const aim_scf_force *force,
-    aim_scf_quality *quality)
+    aim_scf_quality *quality,
+    aim_scf_average *avg)
 {
     size_t n = (size_t)nao, nn = n * n;
     int32_t n_occ = n_closed + n_open, n_dm = (n_open > 0) ? 2 : 1;
@@ -4800,7 +4878,7 @@ static int aim_geometry_scf_legacy(
         /* the degenerate set that the cutoff of a closed shell splits: [f_lo, f_hi), occupied alike (an equal share) */
         int32_t f_lo = 0, f_hi = 0;
         double f_w = 1.0;
-        if (!whole_levels && n_open == 0 && n_closed > 0 && n_closed < m && g_prev > AIM_SCF_FRAC_GRADIENT &&
+        if (!whole_levels && n_open == 0 && n_closed > 0 && n_closed < m && (avg || g_prev > AIM_SCF_FRAC_GRADIENT) &&
             ev[n_closed] - ev[n_closed - 1] <= AIM_SCF_DEGENERACY_TOL) {
             f_lo = n_closed - 1;
             f_hi = n_closed + 1;
@@ -4864,12 +4942,32 @@ static int aim_geometry_scf_legacy(
             }
         }
         g_prev = g_max;
-        if (iter > 0 && f_hi == f_lo && g_max < AIM_NATIVE_SCF_GRADIENT_TOL && fabs(e - e_prev) < 1e-10) {
+        if (iter > 0 && (f_hi == f_lo || avg) && g_max < AIM_NATIVE_SCF_GRADIENT_TOL && fabs(e - e_prev) < 1e-10) {
             /* the gradient is small; the density is when the rotation that the gradient asks for is */
             double kappa = 0.0;
-            rc = aim_scf_rotation(m, n_closed, n_occ, Feff, &kappa);
+            const double *F_rot = Feff;
+            if (avg && f_hi > f_lo) {
+                /* the members of the shared set rotate into one another without changing the density: no part of the rotation */
+                rc = aim_dcopy(mm, Feff, T2);
+                if (rc != AIM_OK) goto out;
+                for (int32_t a = f_lo; a < f_hi; ++a)
+                    for (int32_t b = f_lo; b < f_hi; ++b)
+                        if (a != b) T2[(size_t)a * (size_t)m + (size_t)b] = 0.0;
+                F_rot = T2;
+            }
+            rc = aim_scf_rotation(m, n_closed, n_occ, F_rot, &kappa);
             if (rc != AIM_OK) goto out;
             if (kappa < AIM_NATIVE_SCF_DENSITY_TOL) {
+                if (avg) {
+                    if (avg->F) {
+                        rc = aim_dcopy((int32_t)nn, Fa, avg->F);
+                        if (rc != AIM_OK) goto out;
+                    }
+                    avg->first = f_lo;
+                    avg->last = f_hi;
+                    avg->weight = f_w;
+                    avg->iterations = iter + 1;
+                }
                 if (quality) {
                     /* the energies of the effective Fock operator: closed below open below virtual */
                     double hi_closed = -INFINITY, lo_open = INFINITY, hi_open = -INFINITY, lo_virt = INFINITY;
@@ -4985,6 +5083,253 @@ out:
     return done;
 }
 
+/* ---------------------------------------------------------------------------------------------------------------------------
+ * The open degenerate shell of a closed-shell full-group target.
+ *
+ * A closed-shell determinant of the whole group occupies complete shells (irreducible units) of the group, so one with an aufbau
+ * occupation exists only when the n_closed lowest orbitals of its Fock operator end at a boundary between shells. When the cutoff
+ * falls inside a shell the determinant is not a state of the group: neutral dodecahedral C20 (Ih) holds two electrons in the
+ * four-fold g_u shell (the Hueckel HOMO), whose terms are 1A_g + 1G_g + 1H_g and 3T_1g + 3T_2g, and no closed-shell singlet determinant
+ * has Ih symmetry whatever the basis. The state of the group is multiconfigurational (GASSCF with the shell active).
+ *
+ * The test is the average-of-configuration density of the group: the electrons of the shell that the cutoff splits are shared equally
+ * by its members (aim_scf_average), the density and the Fock operator have the whole group, and the levels of that Fock operator, split
+ * into the irreducible units that the target start builds (aim_scf_rohf_full_group_start), say whether the count of closed orbitals can
+ * be made of whole units in ascending energy. It is checked before the search of full-group candidates, which costs a trust-region
+ * Newton solve per candidate and ends with a generic refusal (the orbital rotations of C20 in STO-3G, 2400, were above a cap of 512
+ * until 1.1.1 and the target refused with a status of the tangent before any physics). The verdict is taken only when the iteration
+ * converged and the shell is isolated, a gap of AIM_SCF_OPEN_SHELL_GAP below and above (a near-degenerate pair of shells is the
+ * business of the search, which compares occupations); a closed shell with a gap at the cutoff passes unchanged.
+ * ------------------------------------------------------------------------------------------------------------------------ */
+#define AIM_SCF_OPEN_SHELL_GAP 0.05 /* Ha: the shell that the cutoff ends in is this far from the shells below and above */
+#define AIM_SCF_AVERAGE_MAX_ITER 60 /* the iteration is DIIS from the core-H guess: C20 converges in 10; a count that does not in 60 takes the search of candidates */
+
+typedef struct aim_scf_open_shell {
+    int32_t dim;        /* orbitals of the shell that the cutoff ends in */
+    int32_t pairs;      /* electron pairs of the count that lie in it: n_closed minus the orbitals of the shells below */
+    double  energy;     /* its orbital energy, Ha */
+    double  gap_below, gap_above; /* to the next shell below and above, Ha (INFINITY: none) */
+} aim_scf_open_shell;
+
+/* Whether the n_closed lowest orbitals of the spectrum of units end inside a shell that no whole combination of its units
+ * completes: 1 with the shell in *out, 0 when the cutoff is a boundary between shells, or when the units of the level that it
+ * ends in (an accidental degeneracy of two irreps) add up to the count. */
+static int aim_scf_open_shell_find(const aim_scf_unit_spectrum *sp, int32_t n_closed, aim_scf_open_shell *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->gap_below = out->gap_above = INFINITY;
+    if (!sp || sp->n_unit < 1 || n_closed < 1) return 0;
+    int32_t u = 0, cum = 0;
+    double below = NAN;
+    while (u < sp->n_unit) {
+        const double e = sp->energy[u];
+        int32_t v = u + 1, level_dim = sp->dim[u];
+        while (v < sp->n_unit && fabs(sp->energy[v] - e) <= AIM_SCF_LEVEL_TOL * fmax(1.0, fabs(e))) {
+            level_dim += sp->dim[v];
+            ++v;
+        }
+        if (cum + level_dim < n_closed) {
+            cum += level_dim;
+            below = e;
+            u = v;
+            continue;
+        }
+        if (cum + level_dim == n_closed) return 0;
+        const int32_t r = n_closed - cum;
+        uint8_t *reach = (uint8_t *)calloc((size_t)r + 1u, 1u);
+        if (!reach) return 0;
+        reach[0] = 1u;
+        for (int32_t w = u; w < v; ++w)
+            for (int32_t t = r; t >= sp->dim[w]; --t)
+                if (reach[t - sp->dim[w]]) reach[t] = 1u;
+        const int whole = reach[r];
+        free(reach);
+        if (whole) return 0;
+        out->dim = level_dim;
+        out->pairs = r;
+        out->energy = e;
+        if (isfinite(below)) out->gap_below = e - below;
+        if (v < sp->n_unit) out->gap_above = sp->energy[v] - e;
+        return 1;
+    }
+    return 0;
+}
+
+/* The average-of-configuration density of a closed-shell count and the verdict on its shells. Returns 1 when the cutoff ends inside
+ * an isolated open shell (the report holds it), 0 when it is a boundary of shells, when the iteration did not converge, or when the
+ * shell is not isolated: the search of full-group candidates follows in each of those. v_nn is the nuclear repulsion (and field)
+ * energy that makes the total energy of the report. */
+static int aim_scf_open_shell_probe(
+    aim_ctx *ctx, const aim_ints *ints, const aim_ints_sym *sym, aim_scf_sym_report *srep, const aim_wfn *basis, int axial_exact,
+    int32_t nao, int32_t n_closed, const double *S, const double *H, double v_nn)
+{
+    /* An Abelian finite group has only one-dimensional irreps, so that no shell of it can be split by a count of orbitals (an
+     * accidental degeneracy is the business of the aufbau comparison of the search); the continuous axial group of a linear
+     * molecule has two-dimensional ones whatever the finite group of its integrals. */
+    if (!axial_exact) {
+        const int32_t n_ops = aim_ints_sym_n_ops(sym);
+        int abelian = 1;
+        for (int32_t g = 0; g < n_ops && abelian; ++g)
+            for (int32_t h = g + 1; h < n_ops && abelian; ++h)
+                abelian = aim_ints_sym_mul(sym, g, h) == aim_ints_sym_mul(sym, h, g);
+        if (abelian) return 0;
+    }
+    srep->rohf_target_open_checked = 1;
+    const size_t nn = (size_t)nao * (size_t)nao;
+    double *C = (double *)calloc(nn, sizeof(double));
+    double *F = (double *)calloc(nn, sizeof(double));
+    if (!C || !F) { free(C); free(F); return 0; }
+    aim_scf_average avg;
+    memset(&avg, 0, sizeof(avg));
+    avg.F = F;
+    double e_avg = 0.0;
+    const int ok = aim_geometry_scf_legacy(ctx, ints, sym, srep, nao, n_closed, 0, S, H, 0.0, 1, AIM_SCF_AVERAGE_MAX_ITER,
+                                           C, &e_avg, 0, NULL, NULL, &avg);
+    free(C);
+    srep->rohf_target_open_iterations = avg.iterations;
+    int open = 0;
+    if (ok) {
+        srep->rohf_target_open_converged = 1;
+        srep->rohf_target_open_total_energy = e_avg + v_nn;
+        aim_scf_unit_spectrum sp;
+        memset(&sp, 0, sizeof(sp));
+        double *C_units = NULL;
+        int32_t pattern = -1;
+        /* the units are built whether or not an occupation of them matches the count: the spectrum is what is read */
+        (void)aim_scf_rohf_full_group_start(basis, sym, axial_exact, nao, S, F, n_closed, 0, 0, &C_units, &pattern, NULL, 0, &sp);
+        free(C_units);
+        aim_scf_open_shell shell;
+        if (aim_scf_open_shell_find(&sp, n_closed, &shell) &&
+            shell.gap_below >= AIM_SCF_OPEN_SHELL_GAP && shell.gap_above >= AIM_SCF_OPEN_SHELL_GAP) {
+            open = 1;
+            srep->rohf_target_open_dim = shell.dim;
+            srep->rohf_target_open_pairs = shell.pairs;
+            srep->rohf_target_open_energy = shell.energy;
+            srep->rohf_target_open_gap_below = shell.gap_below;
+            srep->rohf_target_open_gap_above = shell.gap_above;
+        }
+        aim_scf_unit_spectrum_free(&sp);
+    }
+    free(F);
+    return open;
+}
+
+/* The wavefunction of the average-of-configuration reference (the internal target AIM_SCF_TARGET_AVERAGE_INTERNAL): the iteration of
+ * aim_scf_average on a closed-shell count, then the canonical orbitals of the Fock operator of its density in ascending energy, all
+ * of the retained span, with the occupations of the shared set (2 below it, 2 times the electron pairs per member in it, 0 above;
+ * the shared set is the degenerate set of that Fock operator that the cutoff splits, the same rule as the iteration). The rows are
+ * the seed of a GASSCF with the shell active whose orbital spaces are closed under the whole group: the closed rows below the shell
+ * and the shell are complete sets of irreducible units. A count whose cutoff is a boundary of shells returns the closed-shell
+ * determinant (occupations 2 and 0). It is a reference, not a determinant (the exchange cumulant of a determinant is not set). */
+static aim_wfn *aim_scf_average_reference_wfn(
+    aim_ctx *ctx, const aim_ints *ints, const aim_ints_sym *sym, aim_scf_sym_report *srep, int32_t nao, int32_t n_closed,
+    const double *S, const double *H, double v_nn, int32_t n_atoms, const double *atomic_Z, const double *atom_xyz, int32_t n_sh,
+    const int32_t *sh_a, const int32_t *sh_l, const int32_t *sh_n, const double *exps, const double *cfs, int32_t is_cartesian,
+    int32_t coeffs_are_norm, double *energy_out)
+{
+    const size_t n = (size_t)nao, nn = n * n;
+    double *C = (double *)calloc(nn, sizeof(double));
+    double *F = (double *)calloc(nn, sizeof(double));
+    aim_scf_average avg;
+    memset(&avg, 0, sizeof(avg));
+    avg.F = F;
+    double e_avg = 0.0;
+    aim_wfn *res = NULL;
+    double *Us = NULL, *s_ev = NULL, *X = NULL, *T = NULL, *Fx = NULL, *U = NULL, *ev = NULL, *Cc = NULL, *occ = NULL, *rows = NULL;
+    int32_t m = 0;
+    if (!C || !F) goto out;
+    srep->rohf_target_open_checked = 1;
+    if (!aim_geometry_scf_legacy(ctx, ints, sym, srep, nao, n_closed, 0, S, H, 0.0, 1, AIM_SCF_AVERAGE_MAX_ITER, C, &e_avg, 0,
+                                 NULL, NULL, &avg)) {
+        aim_error_detail_set("the average-of-configuration iteration of %d closed orbitals did not converge in %d iterations",
+                             (int)n_closed, (int)AIM_SCF_AVERAGE_MAX_ITER);
+        goto out;
+    }
+    srep->rohf_target_open_converged = 1;
+    srep->rohf_target_open_iterations = avg.iterations;
+    srep->rohf_target_open_total_energy = e_avg + v_nn;
+    /* canonical orbitals of the converged Fock operator in the retained span (canonical orthogonalization, as the iteration) */
+    Us = (double *)calloc(nn, sizeof(double));
+    s_ev = (double *)calloc(n, sizeof(double));
+    if (!Us || !s_ev || aim_dsyev(nao, S, s_ev, Us) != AIM_OK) goto out;
+    const double s_max = (s_ev[nao - 1] > 0.0) ? s_ev[nao - 1] : 1.0;
+    for (int32_t i = 0; i < nao; ++i) m += (s_ev[i] > 1e-9 * s_max);
+    if (m < n_closed + 1) goto out;
+    X = (double *)calloc(n * (size_t)m, sizeof(double));
+    T = (double *)calloc(n * (size_t)m, sizeof(double));
+    Fx = (double *)calloc((size_t)m * (size_t)m, sizeof(double));
+    U = (double *)calloc((size_t)m * (size_t)m, sizeof(double));
+    ev = (double *)calloc((size_t)m, sizeof(double));
+    Cc = (double *)calloc(n * (size_t)m, sizeof(double));
+    occ = (double *)calloc((size_t)m, sizeof(double));
+    rows = (double *)calloc(n * (size_t)m, sizeof(double));
+    if (!X || !T || !Fx || !U || !ev || !Cc || !occ || !rows) goto out;
+    for (int32_t i = 0, k = 0; i < nao; ++i) {
+        if (!(s_ev[i] > 1e-9 * s_max)) continue;
+        for (int32_t mu = 0; mu < nao; ++mu) X[(size_t)mu * (size_t)m + (size_t)k] = Us[(size_t)mu * n + (size_t)i] / sqrt(s_ev[i]);
+        ++k;
+    }
+    if (aim_dgemm(0, 0, nao, m, nao, 1.0, F, X, 0.0, T) != AIM_OK || aim_dgemm(1, 0, m, m, nao, 1.0, X, T, 0.0, Fx) != AIM_OK ||
+        aim_dsyev(m, Fx, ev, U) != AIM_OK || aim_dgemm(0, 0, nao, m, m, 1.0, X, U, 0.0, Cc) != AIM_OK) goto out;
+    /* the shared set of this operator: the degenerate set that the cutoff splits, as in the iteration */
+    int32_t lo = n_closed, hi = n_closed;
+    if (n_closed < m && ev[n_closed] - ev[n_closed - 1] <= AIM_SCF_DEGENERACY_TOL) {
+        lo = n_closed - 1;
+        hi = n_closed + 1;
+        while (lo > 0 && ev[lo] - ev[lo - 1] <= AIM_SCF_DEGENERACY_TOL) --lo;
+        while (hi < m && ev[hi] - ev[hi - 1] <= AIM_SCF_DEGENERACY_TOL) ++hi;
+    }
+    const double pairs_per_member = (hi > lo) ? (double)(n_closed - lo) / (double)(hi - lo) : 1.0;
+    for (int32_t p = 0; p < m; ++p) occ[p] = (p < lo) ? 2.0 : ((p < hi) ? 2.0 * pairs_per_member : 0.0);
+    for (int32_t p = 0; p < m; ++p)
+        for (int32_t mu = 0; mu < nao; ++mu) rows[(size_t)p * n + (size_t)mu] = Cc[(size_t)mu * (size_t)m + (size_t)p];
+    res = aim_wfn_create_gto(n_atoms, atomic_Z, atom_xyz, n_sh, sh_a, sh_l, sh_n, exps, cfs, is_cartesian ? 1 : 0,
+                             coeffs_are_norm ? 1 : 0, m, occ, rows);
+    if (!res) goto out;
+    res->pair_unavailable = 1;
+    res->scf_conv = AIM_NATIVE_SCF_DENSITY_TOL;
+    double norm = 0.0;
+    for (int32_t p = 0; p < m; ++p) {
+        double orbital_norm = 0.0;
+        for (int32_t mu = 0; mu < nao; ++mu) {
+            double overlap_c = 0.0;
+            for (int32_t nu = 0; nu < nao; ++nu) overlap_c += S[(size_t)mu * n + (size_t)nu] * rows[(size_t)p * n + (size_t)nu];
+            orbital_norm += rows[(size_t)p * n + (size_t)mu] * overlap_c;
+        }
+        norm += occ[p] * orbital_norm;
+    }
+    if (!(fabs(norm - res->nelec) <= 1e-8 * fmax(1.0, fabs(res->nelec)))) {
+        aim_error_detail_set("average-of-configuration reference: the density norm %.16g disagrees with %.16g electrons", norm, res->nelec);
+        aim_wfn_destroy(res);
+        res = NULL;
+        goto out;
+    }
+    res->norm_n = norm;
+    res->norm_nelec = res->nelec;
+    res->norm_known = 1;
+    srep->rohf_target_open_dim = (hi > lo) ? hi - lo : 0;
+    srep->rohf_target_open_pairs = (hi > lo) ? n_closed - lo : 0;
+    srep->rohf_target_open_energy = (hi > lo) ? ev[lo] : 0.0;
+    if (hi > lo) {
+        srep->rohf_target_open_gap_below = (lo > 0) ? ev[lo] - ev[lo - 1] : INFINITY;
+        srep->rohf_target_open_gap_above = (hi < m) ? ev[hi] - ev[hi - 1] : INFINITY;
+        snprintf(srep->flag, sizeof(srep->flag),
+                 "average-of-configuration reference, not a determinant: %d closed orbitals below a shell of %d degenerate orbitals "
+                 "(%.6f Ha) that holds %d of its %d spin orbitals, shared equally by its members; the density has the whole group of "
+                 "the integrals; E %.9f Ha of the density (the Hartree-Fock functional of the shared occupations)",
+                 (int)lo, (int)(hi - lo), ev[lo], (int)(2 * (n_closed - lo)), (int)(2 * (hi - lo)), e_avg + v_nn);
+    } else {
+        snprintf(srep->flag, sizeof(srep->flag),
+                 "average-of-configuration reference of a count whose cutoff is a boundary of shells: the closed-shell determinant, E %.9f Ha",
+                 e_avg + v_nn);
+    }
+    res->scf_sym = *srep;
+    if (energy_out) *energy_out = e_avg + v_nn;
+out:
+    free(C); free(F); free(Us); free(s_ev); free(X); free(T); free(Fx); free(U); free(ev); free(Cc); free(occ); free(rows);
+    return res;
+}
+
 static int32_t aim_scf_axial_orientation(
     aim_ctx *ctx, const aim_ints *ints, const aim_ints_sym *sym, aim_scf_sym_report *srep, const aim_wfn *basis,
     int32_t nao, int32_t n_closed, int32_t n_open, const double *S, const double *H,
@@ -5010,7 +5355,8 @@ aim_wfn *aim_wfn_scf_shells_target_field(
     double *scf_energy_out)
 {
     if (!atomic_Z || !atom_xyz || n_atoms < 1 || n_atoms > AIM_MAX_SQUARE / 7 || multiplicity < 0 ||
-        (target != AIM_SCF_TARGET_LOWEST && target != AIM_SCF_TARGET_FULL_GROUP) ||
+        (target != AIM_SCF_TARGET_LOWEST && target != AIM_SCF_TARGET_FULL_GROUP &&
+         (int32_t)target != AIM_SCF_TARGET_AVERAGE_INTERNAL) ||
         n_sh < 1 || !sh_a || !sh_l || !sh_n || !exps || !cfs ||
         !aim_coords_ok(atom_xyz, 3 * (size_t)n_atoms) ||
         (electric_field_xyz && !aim_all_finite(electric_field_xyz, 3))) return NULL;
@@ -5166,9 +5512,32 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                 aim_sym_group_free(&grp);
             }
         }
+        if ((int32_t)target == AIM_SCF_TARGET_AVERAGE_INTERNAL) {
+            /* the internal target: the average-of-configuration reference, a seed of GASSCF with an open shell active */
+            aim_wfn *reference = NULL;
+            if (n_open != 0 || nelec < 2 || !ints || n_closed < 1)
+                aim_error_detail_set("the average-of-configuration reference is a closed-shell count of at least two electrons");
+            else
+                reference = aim_scf_average_reference_wfn(ctx, ints, sym, &srep, nao, n_closed, S, H, v_nn, n_atoms, atomic_Z,
+                                                          atom_xyz, n_sh, sh_a, sh_l, sh_n, exps, cfs, is_cartesian, coeffs_are_norm,
+                                                          scf_energy_out);
+            aim_ints_sym_destroy(sym);
+            aim_ints_destroy((aim_ints *)ints);
+            free(H); free(V); free(S); free(C_orb);
+            aim_wfn_destroy(seed);
+            return reference;
+        }
         if (target == AIM_SCF_TARGET_FULL_GROUP && (!sym || aim_ints_sym_n_ops(sym) <= 1))
             srep.rohf_target_status = 4;
-        if (nelec < 2 || ints) {
+        /* A closed-shell count whose aufbau cutoff ends inside an isolated shell of the group has no determinant of the whole
+         * group (aim_scf_open_shell_probe): refused by name before the search of candidates, which would end in a generic one. */
+        int open_shell = 0;
+        if (target == AIM_SCF_TARGET_FULL_GROUP && n_open == 0 && n_closed > 0 && nelec >= 2 && ints && sym &&
+            aim_ints_sym_n_ops(sym) > 1) {
+            open_shell = aim_scf_open_shell_probe(ctx, ints, sym, &srep, seed, axial_exact, nao, n_closed, S, H, v_nn);
+            if (open_shell) srep.rohf_target_status = 5;
+        }
+        if (!open_shell && (nelec < 2 || ints)) {
             /* Explore multiple trust radii from the same one-electron guess. Each accepted iterate is an
              * analytic Newton step; the lowest aufbau stationary state is retained. */
             static const double radius[4] = {0.15, 0.45, 1.2, 2.5};
@@ -5299,7 +5668,7 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                 aim_error_detail_clear();
                 const int32_t start_rc = aim_scf_rohf_full_group_start(
                     seed, sym, axial_exact, nao, S, H, n_closed, n_open, 0, &C_start, &pattern,
-                    srep.rohf_target_unit_map, sizeof(srep.rohf_target_unit_map));
+                    srep.rohf_target_unit_map, sizeof(srep.rohf_target_unit_map), NULL);
                 srep.rohf_target_irrep_start_status = start_rc;
                 if (start_rc != AIM_OK && aim_last_error_detail()[0])
                     snprintf(srep.rohf_target_start_detail, sizeof(srep.rohf_target_start_detail), "%.*s",
@@ -5393,7 +5762,7 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                             int32_t reseed_pattern = -1;
                             int32_t reseed_rc = aim_scf_rohf_full_group_start(
                                 seed, sym, axial_exact, nao, S, F_effective, n_closed, n_open, reseed_rank,
-                                &C_reseed, &reseed_pattern, candidate_map, sizeof(candidate_map));
+                                &C_reseed, &reseed_pattern, candidate_map, sizeof(candidate_map), NULL);
                             if (reseed_rc == AIM_ERR_UNSUPPORTED) break;
                             if (reseed_rc != AIM_OK || !C_reseed) {
                                 aim_scf_rohf_trace_append(&srep, reseed_rank, reseed_rc, reseed_rc,
@@ -5532,7 +5901,9 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                         converged = 1;
                     }
                 } else {
-                    srep.rohf_target_status = 2;
+                    /* a tangent above the scratch limit is a refusal of its own, by name and with the size (status 6) */
+                    srep.rohf_target_status = (srep.rohf_target_tangent_rotations > 0 &&
+                                               srep.rohf_target_last_solver_status == AIM_ERR_RANGE) ? 6 : 2;
                     srep.rohf_target_alpha_defect = attempt_alpha_defect;
                     srep.rohf_target_beta_defect = attempt_beta_defect;
                 }
@@ -5577,6 +5948,20 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                 srep.rohf_target_last_solver_detail,
                 srep.rohf_target_core_rank0_attempts,
                 srep.rohf_target_rank0_attempts);
+        else if (srep.rohf_target_status == 5)
+            aim_error_detail_set(
+                "full-group target refused, open degenerate shell: the average-of-configuration density of the group puts the "
+                "last of the %d closed orbitals inside a shell of %d degenerate orbitals (%.6f Ha; gaps %.3f below, %.3f above) that holds "
+                "%d of its %d spin orbitals, so no closed-shell determinant of the whole group is aufbau; the state of the group is "
+                "multiconfigurational, GASSCF with that shell active (aim_wfn_run_gasscf_ensemble)",
+                (int)n_closed, (int)srep.rohf_target_open_dim, srep.rohf_target_open_energy, srep.rohf_target_open_gap_below,
+                srep.rohf_target_open_gap_above, (int)(2 * srep.rohf_target_open_pairs), (int)(2 * srep.rohf_target_open_dim));
+        else if (srep.rohf_target_status == 6)
+            aim_error_detail_set(
+                "full-group target refused, tangent above the scratch limit: the symmetry-preserving orbital tangent of %d rotations "
+                "needs %.0f MiB of dense scratch, above the limit of %.0f MiB; no state was returned",
+                (int)srep.rohf_target_tangent_rotations, srep.rohf_target_tangent_bytes / 1048576.0,
+                (double)AIM_SCF_TANGENT_SCRATCH_BYTES / 1048576.0);
         else if (srep.rohf_target_status == 4)
             aim_error_detail_set(
                 "full-group target has no nontrivial verified symmetry object: mode %d, frame status %d, "
@@ -5995,7 +6380,7 @@ static void aim_scf_symmetric_comparison(
             ++srep->normal_newton_legacy_attempts;
             const int conv_sym = aim_geometry_scf_legacy(
                 ctx, ints, sym, srep, nao, n_closed, n_open, S, H,
-                shift[a], damped[a], max_iter[a], C_work, &e_sym, 1, &force, &q_sym);
+                shift[a], damped[a], max_iter[a], C_work, &e_sym, 1, &force, &q_sym, NULL);
             free(q_sym.split_V);
             if (!conv_sym || !isfinite(e_sym)) continue;
             if (q_sym.n_split > 0) continue;       /* a split density is not a symmetric configuration */
@@ -6927,7 +7312,7 @@ aim_wfn *aim_wfn_scf_shells_field(
                         if (C_leg && C_seed) {
                             ++srep.normal_newton_legacy_attempts;
                             if (aim_geometry_scf_legacy(ctx, ints, sym, &srep, nao, n_closed, n_open, S, H, 0.0, 1, 120,
-                                                        C_leg, &e_leg, 0, NULL, &q_leg) &&
+                                                        C_leg, &e_leg, 0, NULL, &q_leg, NULL) &&
                                 q_leg.aufbau_ok && aim_scf_closed_density_invariant(nao, n_closed, C_leg, sym)) {
                                 aim_scf_pack_start(nao, m_ret, C_leg, C_seed);
                                 ++srep.normal_newton_core_attempts;
@@ -7092,7 +7477,7 @@ aim_wfn *aim_wfn_scf_shells_field(
                     ++srep.normal_newton_legacy_attempts;
                     if (!aim_geometry_scf_legacy(ctx, ints, sym, &srep, nao, n_closed, n_open, S, H,
                                                   shift[attempt], damped[attempt], max_iter[attempt], C_try,
-                                                  &e_try, 0, NULL, &q_try)) {
+                                                  &e_try, 0, NULL, &q_try, NULL)) {
                         free(q_try.split_V);
                         continue;
                     }
@@ -7808,20 +8193,22 @@ aim_wfn *aim_wfn_from_geometry_target(
         ctx, n_atoms, atomic_Z, atom_xyz, net_charge, multiplicity, target, NULL, scf_energy_out);
 }
 
-aim_wfn *aim_wfn_from_geometry_shells_target_field(
+/* The shells entry with the target as a plain integer: the public entry below passes the two public targets, the internal
+ * average-of-configuration reference passes AIM_SCF_TARGET_AVERAGE_INTERNAL. */
+aim_wfn *aim_wfn_from_geometry_shells_target_impl(
     aim_ctx *ctx,
     int32_t n_atoms,
     const double *atomic_Z,
     const double *atom_xyz,
     int32_t net_charge,
     int32_t multiplicity,
-    aim_scf_state_target target,
+    int32_t target,
     const aim_wfn_basis_shells *basis,
     const double electric_field_xyz[3],
     double *scf_energy_out)
 {
     if (!basis || n_atoms < 1 || n_atoms > AIM_MAX_SQUARE / 7 || !atomic_Z || !atom_xyz ||
-        (target != AIM_SCF_TARGET_LOWEST && target != AIM_SCF_TARGET_FULL_GROUP) ||
+        (target != AIM_SCF_TARGET_LOWEST && target != AIM_SCF_TARGET_FULL_GROUP && target != AIM_SCF_TARGET_AVERAGE_INTERNAL) ||
         (electric_field_xyz && !aim_all_finite(electric_field_xyz, 3))) {
         aim_error_detail_set("native geometry HF requires a supported SCF target, geometry and nonempty explicit Gaussian shell basis");
         return NULL;
@@ -7875,7 +8262,7 @@ aim_wfn *aim_wfn_from_geometry_shells_target_field(
         result = aim_wfn_scf_shells_target_field(
             ctx, n_atoms, atomic_Z, atom_xyz, basis->n_shells, basis->center_index, basis->angular_momentum,
             shell_nprim, basis->exponents, basis->contraction_coefficients, cart, normalized, net_charge,
-            multiplicity, target, electric_field_xyz, &energy_ha);
+            multiplicity, (aim_scf_state_target)target, electric_field_xyz, &energy_ha);
     }
     free(shell_nprim);
     if (!result) return NULL;
@@ -7897,9 +8284,30 @@ aim_wfn *aim_wfn_from_geometry_shells_target_field(
     for (int32_t a = 0; a < n_atoms; ++a) electron_count += atomic_Z[a];
     const int32_t resolved_mult = multiplicity > 0 ? multiplicity :
                                   ((((int32_t)llround(electron_count)) & 1) ? 2 : 1);
-    (void)snprintf(result->model, sizeof(result->model), "%s", resolved_mult > 1 ? "ROHF" : "RHF");
+    (void)snprintf(result->model, sizeof(result->model), "%s",
+                   target == AIM_SCF_TARGET_AVERAGE_INTERNAL ? "RHF-AOC" : (resolved_mult > 1 ? "ROHF" : "RHF"));
     if (scf_energy_out) *scf_energy_out = energy_ha;
     return result;
+}
+
+aim_wfn *aim_wfn_from_geometry_shells_target_field(
+    aim_ctx *ctx,
+    int32_t n_atoms,
+    const double *atomic_Z,
+    const double *atom_xyz,
+    int32_t net_charge,
+    int32_t multiplicity,
+    aim_scf_state_target target,
+    const aim_wfn_basis_shells *basis,
+    const double electric_field_xyz[3],
+    double *scf_energy_out)
+{
+    if (target != AIM_SCF_TARGET_LOWEST && target != AIM_SCF_TARGET_FULL_GROUP) {
+        aim_error_detail_set("native geometry HF requires a supported SCF target, geometry and nonempty explicit Gaussian shell basis");
+        return NULL;
+    }
+    return aim_wfn_from_geometry_shells_target_impl(ctx, n_atoms, atomic_Z, atom_xyz, net_charge, multiplicity,
+                                                    (int32_t)target, basis, electric_field_xyz, scf_energy_out);
 }
 
 aim_wfn *aim_wfn_from_geometry_shells_field(
