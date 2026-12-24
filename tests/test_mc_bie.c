@@ -98,8 +98,34 @@ static int run_bie(aim_ctx *ctx, const aim_mc_state *mc, const aim_mc_bie_option
     return r->rc == AIM_OK;
 }
 
+/* The bounds of a closure come from the method, not from a residual measured on one fixture, one platform or one thread count. The ray
+ * cubature reports an error estimate for every row (aim_mc_bie_basin.error_E, radial plus angular, summed over the basins in
+ * aim_mc_bie_report.sum_error_E) and for the population of every basin (error_N). The estimate counts the sampling errors that the
+ * cubature can see; it is not a bound, so a factor stands between it and the assertion. A sum of the rows (the energy, one field term, the
+ * kinetic energy) must agree with its analytic reference to BIE_ESTIMATE_FACTOR times the estimate of the sum of the rows, plus
+ * BIE_REFERENCE_FLOOR, the accuracy of the references (contractions of exact integrals, 1e-9 hartree). The estimate of the sum of the rows
+ * is the sum of the non-negative errors of the channels, so it is at least the error of each channel that it counts, and it bounds every
+ * field term the same way. The ratio of a residual to the estimate is printed for every run (the BIE-RATIO lines). Over the fixtures of this
+ * file and of tests/test_fci_neo_4c.c, on Linux x86-64 and on macOS arm64, at two threads (the cubature gives the same rows on both), the
+ * largest ratio is 4.4, the electron-nucleus field term of H2+ NEO-FCI, whose far-field error the estimate does not see; the energy
+ * of H2+ closes to 2.2 times the estimate, HD+ to 1.4 (field term 2.9), and the other fixtures to 0.08 times it or less (CONVENTIONS.md,
+ * Section 3). The factor is a little over twice the largest ratio. */
+#define BIE_ESTIMATE_FACTOR 10.0
+#define BIE_REFERENCE_FLOOR 1e-9
+/* the budget of the tight scalar ray context below (basin.energy_tol), the documented error of the canonical rows that a row is compared with */
+#define BIE_SCALAR_BUDGET 2e-5
+
+static double closure_bound(const aim_mc_bie_report *p) { return BIE_ESTIMATE_FACTOR * p->sum_error_E + BIE_REFERENCE_FLOOR; }
+
+static double basin_population_error(const bie_run *r)
+{
+    double e = 0.0;
+    for (int32_t b = 0; b < r->rep.n_basins; ++b) e += r->basins[b].error_N;
+    return e;
+}
+
 /* the common checks of a state that closes: every basin converged, the populations, the energy and every sector against its reference */
-static void check_closure(const char *name, const bie_run *r, double n_total, double tol_E, double tol_sector)
+static void check_closure(const char *name, const bie_run *r, double n_total)
 {
     const aim_mc_bie_report *p = &r->rep;
     CHECK(r->rc == AIM_OK && p->status == AIM_OK, "%s: aim_mc_integrate_bie rc=%d status=%d refusal=%s: %s", name, (int)r->rc,
@@ -109,21 +135,29 @@ static void check_closure(const char *name, const bie_run *r, double n_total, do
           "%s: the partition and the kinetic form are named", name);
     CHECK(p->n_unconverged_basins == 0, "%s: every basin converged", name);
     CHECK(isfinite(p->ref_E_total) && isfinite(p->closure_residual_E), "%s: the analytic references were evaluated", name);
-    /* The thresholds are absolute and about three times the residuals measured on the fixtures (CONVENTIONS.md, Section 3). They are not
-     * physical tolerances, and the cubature's own estimate is not a bound on them (it counts the sampling errors it can see; the
-     * residual of H2+ is 2.2 times it): the residual is reported raw, never rescaled. */
-    CHECK(fabs(p->closure_residual_E) <= tol_E,
-          "%s: sum of the basin energies minus the analytic energy %+.3e exceeds %.1e (estimate %.1e)", name,
-          p->closure_residual_E, tol_E, p->sum_error_E);
+    const double bound = closure_bound(p), est = fmax(p->sum_error_E, 1e-300);
+    double worst_field = 0.0;
     for (int v = 0; v < 6; ++v)
-        CHECK(!isfinite(p->closure_residual_V[v]) || fabs(p->closure_residual_V[v]) <= tol_sector,
-              "%s: field term %d: sum minus reference %+.3e exceeds %.1e", name, v, p->closure_residual_V[v], tol_sector);
-    CHECK(fabs(p->closure_residual_T) <= tol_sector, "%s: kinetic energy: sum minus reference %+.3e exceeds %.1e", name,
-          p->closure_residual_T, tol_sector);
-    CHECK(fabs(p->sum_N_species[0] - n_total) < 1e-4, "%s: electron population sums to %.9f, not %.9f", name, p->sum_N_species[0],
-          n_total);
+        if (isfinite(p->closure_residual_V[v])) worst_field = fmax(worst_field, fabs(p->closure_residual_V[v]));
+    const double pop_error = basin_population_error(r), pop_bound = BIE_ESTIMATE_FACTOR * pop_error + 1e-9;
+    const double pop_residual = fabs(p->sum_N_species[0] - n_total);
+    printf("BIE-RATIO %s: |residual| / estimate: energy %.3f, worst field term %.3f, kinetic %.3f, kinetic forms %.3f, population %.3f (limit %.1f; estimate %.2e hartree, %.2e electrons)\n",
+           name, fabs(p->closure_residual_E) / est, worst_field / est, fabs(p->closure_residual_T) / est,
+           p->max_abs_T_form_difference / est, pop_residual / fmax(pop_error, 1e-300), BIE_ESTIMATE_FACTOR, p->sum_error_E, pop_error);
+    CHECK(fabs(p->closure_residual_E) <= bound,
+          "%s: sum of the basin energies minus the analytic energy %+.3e exceeds %.1f times the estimate %.1e", name,
+          p->closure_residual_E, BIE_ESTIMATE_FACTOR, p->sum_error_E);
+    for (int v = 0; v < 6; ++v)
+        CHECK(!isfinite(p->closure_residual_V[v]) || fabs(p->closure_residual_V[v]) <= bound,
+              "%s: field term %d: sum minus reference %+.3e exceeds %.1f times the estimate %.1e", name, v, p->closure_residual_V[v],
+              BIE_ESTIMATE_FACTOR, p->sum_error_E);
+    CHECK(fabs(p->closure_residual_T) <= bound, "%s: kinetic energy: sum minus reference %+.3e exceeds %.1f times the estimate %.1e", name,
+          p->closure_residual_T, BIE_ESTIMATE_FACTOR, p->sum_error_E);
+    CHECK(pop_residual <= pop_bound, "%s: electron population sums to %.9f, not %.9f (estimate %.1e)", name, p->sum_N_species[0], n_total,
+          pop_error);
     /* the kinetic sum rule on every basin: sum over the species of (G_s - K_s) is a quarter of the flux of the selector field */
-    CHECK(p->max_abs_T_form_difference < 5e-6, "%s: the two kinetic forms differ by %.2e on a basin", name, p->max_abs_T_form_difference);
+    CHECK(p->max_abs_T_form_difference <= bound, "%s: the two kinetic forms differ by %.2e on a basin (%.1f times the estimate %.1e)", name,
+          p->max_abs_T_form_difference, BIE_ESTIMATE_FACTOR, p->sum_error_E);
 }
 
 /* ------------------------------------------------------------------------------------------------------------------ */
@@ -145,7 +179,7 @@ static int case_product_ll(aim_ctx *ctx)
     opt.has_host_energy = 1;
     run_bie(ctx, mc, &opt, &r);
     print_run("neo_h2_ll (NEO-HF, Gamma_MC)", &r);
-    check_closure("neo_h2_ll", &r, 2.0, 2e-5, 2e-5);
+    check_closure("neo_h2_ll", &r, 2.0);
     CHECK(r.rep.product_declared == 1 && strcmp(r.rep.field_label, "gamma_mc") == 0, "the file declares a Hartree product and the field is gamma_mc");
     CHECK(isfinite(r.rep.host_residual_ref) && fabs(r.rep.host_residual_ref) < 1e-9,
           "the analytic energy of the state is the energy DIRAC reports (%.3e)", r.rep.host_residual_ref);
@@ -202,7 +236,7 @@ static int case_single_component(aim_ctx *ctx)
     opt.population_tolerance = 1e-3;
     run_bie(ctx, mc, &opt, &r);
     print_run("HeH+ determinant, one component", &r);
-    check_closure("HeH+", &r, 2.0, 2e-5, 2e-5);
+    check_closure("HeH+", &r, 2.0);
     /* the canonical scalar ray route of the same wavefunction */
     aim_atom_result atoms[2];
     double summary[16];
@@ -218,11 +252,12 @@ static int case_single_component(aim_ctx *ctx)
             CHECK(atom >= 0 && atom < 2, "basin %d starts at a classical charge", (int)b);
             if (atom < 0 || atom > 1) continue;
             const double d = fabs(x->E_BIE - atoms[atom].E_BIE);
-            printf("  scalar ray route atom %d: E_BIE=%.9f G=%.9f V_BIE=%.9f   multicomponent: E_BIE=%.9f T_G=%.9f V_BIE=%.9f  |diff|=%.2e\n",
-                   (int)atom, atoms[atom].E_BIE, atoms[atom].G, atoms[atom].V_BIE, x->E_BIE, x->T_G, x->V_BIE, d);
-            worst = fmax(worst, d);
+            printf("  scalar ray route atom %d: E_BIE=%.9f G=%.9f V_BIE=%.9f   multicomponent: E_BIE=%.9f T_G=%.9f V_BIE=%.9f  |diff|=%.2e (estimate %.1e)\n",
+                   (int)atom, atoms[atom].E_BIE, atoms[atom].G, atoms[atom].V_BIE, x->E_BIE, x->T_G, x->V_BIE, d, x->error_E);
+            worst = fmax(worst, d / (x->error_E + BIE_SCALAR_BUDGET));
         }
-        CHECK(worst < 5e-5, "the multicomponent route reproduces the canonical scalar row of every basin (worst %.2e)", worst);
+        printf("BIE-RATIO HeH+ rows against the scalar ray route: worst |diff| / (estimate + budget) %.3f (limit %.1f)\n", worst, BIE_ESTIMATE_FACTOR);
+        CHECK(worst <= BIE_ESTIMATE_FACTOR, "the multicomponent route reproduces the canonical scalar row of every basin (worst %.3f of the estimate)", worst);
     }
     if (tight) aim_ctx_destroy(tight);
     aim_mc_state_destroy(mc);
@@ -273,12 +308,12 @@ static int case_neo_fci(aim_ctx *ctx)
         opt.has_host_energy = 1;
         run_bie(ctx, res.mc_state, &opt, &r);
         print_run(iso ? "HD+ NEO-FCI, both nuclei quantum" : "H2+ NEO-FCI, both nuclei quantum", &r);
-        check_closure(iso ? "HD+" : "H2+", &r, 1.0, 5e-5, 1e-4);
+        check_closure(iso ? "HD+" : "H2+", &r, 1.0);
         CHECK(r.rep.n_classical == 0 && r.rep.n_species == 3, "both nuclei are quantum: no classical charge, three components");
         CHECK(isfinite(r.rep.host_residual_ref) && fabs(r.rep.host_residual_ref) < 1e-8,
               "the analytic reference reproduces the FCI eigenvalue (%.3e)", r.rep.host_residual_ref);
-        CHECK(isfinite(r.rep.host_residual_E) && fabs(r.rep.host_residual_E) < 5e-5,
-              "the sum of the basin energies reproduces the FCI eigenvalue (%.3e)", r.rep.host_residual_E);
+        CHECK(isfinite(r.rep.host_residual_E) && fabs(r.rep.host_residual_E) <= closure_bound(&r.rep),
+              "the sum of the basin energies reproduces the FCI eigenvalue (%.3e; estimate %.1e)", r.rep.host_residual_E, r.rep.sum_error_E);
         aim_fci_result_free(&res);
     }
     return g_fail;
@@ -314,7 +349,7 @@ static int case_clamped(aim_ctx *ctx)
     opt.population_tolerance = 1e-3;
     run_bie(ctx, mc, &opt, &r);
     print_run("clamped limit: heavy tight species at H2", &r);
-    check_closure("clamped", &r, 2.0, 2e-5, 2e-5);
+    check_closure("clamped", &r, 2.0);
     /* the electron field of the same wavefunction, the second nucleus a Gaussian charge of exponent 2 a */
     aim_wfn *ref = aim_wfn_load_wfx(path, &rc);
     CHECK(ref != NULL, "load the electrons again for the scalar route");
@@ -333,11 +368,12 @@ static int case_clamped(aim_ctx *ctx)
                 const aim_mc_bie_basin *x = &r.basins[b];
                 const int32_t atom = x->classical_origin >= 0 ? 0 : 1;
                 const double d = fabs(x->E_BIE - atoms[atom].E_BIE);
-                printf("  scalar ray route atom %d: E_BIE=%.9f   clamped species: E_BIE=%.9f  |diff|=%.2e\n", (int)atom, atoms[atom].E_BIE,
-                       x->E_BIE, d);
-                worst = fmax(worst, d);
+                printf("  scalar ray route atom %d: E_BIE=%.9f   clamped species: E_BIE=%.9f  |diff|=%.2e (estimate %.1e)\n", (int)atom, atoms[atom].E_BIE,
+                       x->E_BIE, d, x->error_E);
+                worst = fmax(worst, d / (x->error_E + BIE_SCALAR_BUDGET));
             }
-            CHECK(worst < 5e-5, "the clamped limit reproduces the row of the electron field with the Gaussian charge (worst %.2e)", worst);
+            printf("BIE-RATIO clamped rows against the scalar ray route: worst |diff| / (estimate + budget) %.3f (limit %.1f)\n", worst, BIE_ESTIMATE_FACTOR);
+            CHECK(worst <= BIE_ESTIMATE_FACTOR, "the clamped limit reproduces the row of the electron field with the Gaussian charge (worst %.3f of the estimate)", worst);
         }
         if (tight) aim_ctx_destroy(tight);
         aim_wfn_destroy(ref);
@@ -420,7 +456,7 @@ static int case_synthetic(aim_ctx *ctx)
     opt.population_tolerance = 1e-3;
     run_bie(ctx, mc, &opt, &r);
     print_run("synthetic: one electron, three quantum protons, GHZ-like joint state", &r);
-    check_closure("synthetic", &r, 1.0, 5e-5, 1e-4);
+    check_closure("synthetic", &r, 1.0);
     CHECK(r.rep.n_species == 4 && r.rep.n_classical == 0, "four components and no classical charge");
     aim_mc_state_destroy(mc);
     aim_wfn_destroy(ew);
@@ -640,7 +676,7 @@ static int case_four_component(aim_ctx *ctx)
     bie_run r;
     run_bie(ctx, mc, &opt, &r);
     print_run("neo_h2_4c (NEO-HF, Dirac-Coulomb electrons, Gamma_MC^rel)", &r);
-    check_closure("neo_h2_4c", &r, 2.0, 2e-5, 2e-5);
+    check_closure("neo_h2_4c", &r, 2.0);
     CHECK(strcmp(r.rep.field_label, "gamma_mc_rel") == 0 && strcmp(r.rep.operator_name, "DC") == 0 &&
               strcmp(r.rep.operator_provenance, "declared_by_caller") == 0,
           "the field is gamma_mc_rel and the operator is the declared DC (%s, %s)", r.rep.operator_name, r.rep.operator_provenance);
@@ -675,7 +711,7 @@ static int case_four_component_speed(aim_ctx *ctx)
         bie_run r;
         run_bie(ctx, mc, &opt, &r);
         print_run(k_states[i].file, &r);
-        check_closure(k_states[i].file, &r, 2.0, 2e-5, 2e-5);
+        check_closure(k_states[i].file, &r, 2.0);
         CHECK(isfinite(r.rep.host_residual_ref) && fabs(r.rep.host_residual_ref) < 1e-6,
               "%s: the analytic Dirac-Coulomb energy of the state is the energy DIRAC reports (%.3e)", k_states[i].file, r.rep.host_residual_ref);
         aim_mc_state_destroy(mc);

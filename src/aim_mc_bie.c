@@ -2486,7 +2486,12 @@ int32_t aim_mc_integrate_bie(aim_ctx *ctx, const aim_mc_state *mc, const aim_mc_
     tol.L = fmin(1e-5, opt.population_tolerance);
     tol.n_channels = nch;
     {
-        const double e_abs = opt.energy_tolerance / (double)nattr / (double)(nc + BIE_N_V);
+        /* The energy budget is shared by the kinetic channels and the field channels that carry it: the six Coulomb field channels, and the two Gaunt
+         * channels only in a state of Dirac particles, where they have budgets of their own (below). Every other state is integrated with the share
+         * it had before the Gaunt channels existed, so that its rows do not move with the number of channels of the cubature (they did, by up to
+         * 4e-5 hartree in a field term of HeH+, when the share was taken over all eight). */
+        const int32_t nv_share = P.dirac ? BIE_N_V : BIE_N_V - 2;
+        const double e_abs = opt.energy_tolerance / (double)nattr / (double)(nc + nv_share);
         for (int32_t k = 0; k < nc; ++k) {
             tol.channel_abs[3 * k + 0] = opt.population_tolerance / (double)nattr;
             tol.channel_abs[3 * k + 1] = e_abs;

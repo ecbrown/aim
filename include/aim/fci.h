@@ -101,7 +101,8 @@ typedef struct aim_fci_result {
                                       DCG state (small components not zero) is a four-component density the state owns: the flux of the
                                       small-component density (AIM_MC_DIAG_SMALL_COMPONENT_FLUX) and the Dirac kinetic energy density are
                                       available; with one or two quantum nuclei the state also holds their spinors and the pair 2-RDMs, and
-                                      its basin interaction energies hold the Coulomb channels (the Gaunt interaction is named as not located) */
+                                      its basin interaction energies hold the kinetic energies, the Coulomb channels and the Gaunt interaction of
+                                      each pair (the contact term of a finite nuclear charge radius and the Breit retardation are refused by name) */
     double *transition_rdm_01_ao;  /* owned [nao*nao] spin-summed real <0|a† a|1> in the AO basis */
     aim_fci_state4c *state_4c;     /* owned, clamped one-electron Dirac runs only: the spinor state of every root,
                                     * for aim_fci_write_state_wfx; NULL for every other run */

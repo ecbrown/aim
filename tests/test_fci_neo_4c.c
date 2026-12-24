@@ -29,8 +29,9 @@
  *                 Gamma_MC^rel from the natural spinors, the transition currents and the pair 2-RDMs of the CI; their sum is the energy
  *                 of the CI, the Gaunt channel against its analytic energy, and nothing is left unlocated
  *   bie_hdp       the same for HD+
- * Every number is raw: a sum over the basins minus its reference, never rescaled; the thresholds are absolute and a few times the
- * differences measured, not physical tolerances.
+ * Every number is raw: a sum over the basins minus its reference, never rescaled. The closure of the basin interaction energies is asserted
+ * against the cubature's own error estimate (check_bie); the thresholds of the other cases are absolute and a few times the differences
+ * measured, not physical tolerances.
  */
 #include "aim.h"
 #include "aim_test_skip.h"
@@ -354,8 +355,19 @@ static void case_flux_scaling(aim_ctx *ctx)
     aim_fci_result_free(&half);
 }
 
+/* The bounds of the closure come from the method, as in tests/test_mc_bie.c (read the comment there): the cubature reports an error
+ * estimate for the rows (sum_error_E of the report) that counts the sampling errors it can see and is not a bound, so a sum of the rows must
+ * agree with its analytic reference to BIE_ESTIMATE_FACTOR times the estimate, plus BIE_REFERENCE_FLOOR, the accuracy of the references. A
+ * residual measured on one platform or one thread count is not a bound. The Gaunt channels have budgets of their own, a thousandth of
+ * their analytic energy with a floor of 1e-13 hartree per basin (the driver's own numbers, aim_mc_integrate_bie): their sums are asserted
+ * against BIE_ESTIMATE_FACTOR times those. */
+#define BIE_ESTIMATE_FACTOR 10.0
+#define BIE_REFERENCE_FLOOR 1e-9
+#define BIE_GAUNT_BUDGET_FRACTION 1e-3
+#define BIE_GAUNT_BUDGET_FLOOR 1e-13
+
 /* the rows of the basins of a state of Dirac particles */
-static void check_bie(aim_ctx *ctx, const char *name, aim_fci_result *res, double tol_closure, double tol_sector, double tol_kinetic, double tol_gaunt)
+static void check_bie(aim_ctx *ctx, const char *name, aim_fci_result *res)
 {
     aim_mc_bie_basin basins[AIM_MC_BIE_MAX_BASINS];
     aim_mc_bie_report rep;
@@ -384,21 +396,37 @@ static void check_bie(aim_ctx *ctx, const char *name, aim_fci_result *res, doubl
           "%s: the Gaunt energies of the pairs (electron-nucleus %.6e, nucleus-nucleus %.6e)", name, rep.ref_V_gaunt_es, rep.ref_V_gaunt_ss);
     /* every kinetic energy against the expectation value of the Dirac operator in the CI */
     CHECK(fabs(rep.ref_T_species[0] - res->electronic_kinetic_ha) < 1e-9, "%s: the reference of the electron's kinetic energy", name);
-    /* the sum of the rows against the analytic energy of what they hold: the cubature's own residual, raw */
-    CHECK(fabs(rep.closure_residual_E) <= tol_closure, "%s: sum of the basin energies minus the analytic energy %+.3e exceeds %.1e (estimate %.1e)", name,
-          rep.closure_residual_E, tol_closure, rep.sum_error_E);
-    CHECK(fabs(rep.closure_residual_T) <= tol_kinetic, "%s: kinetic sum minus reference %+.3e exceeds %.1e", name, rep.closure_residual_T, tol_kinetic);
+    /* the sum of the rows against the analytic energy of what they hold: the cubature's own residual, raw, against its own estimate */
+    const double bound = BIE_ESTIMATE_FACTOR * rep.sum_error_E + BIE_REFERENCE_FLOOR, est = fmax(rep.sum_error_E, 1e-300);
+    double worst_field = 0.0;
     for (int v = 0; v < 6; ++v)
-        CHECK(!isfinite(rep.closure_residual_V[v]) || fabs(rep.closure_residual_V[v]) <= tol_sector, "%s: field term %d: sum minus reference %+.3e exceeds %.1e", name, v,
-              rep.closure_residual_V[v], tol_sector);
-    /* the Gaunt channels against their analytic energies, at a thousandth of those (their budget is that); the nucleus-nucleus term is below the cubature floor */
-    CHECK(fabs(rep.closure_residual_V[6]) <= tol_gaunt * fabs(rep.ref_V_gaunt_es), "%s: Gaunt electron-nucleus: sum %.9e minus reference %.9e = %+.3e exceeds %.1e of it", name,
-          rep.sum_V_gaunt_es, rep.ref_V_gaunt_es, rep.closure_residual_V[6], tol_gaunt);
-    CHECK(fabs(rep.closure_residual_V[7]) <= 1e-12, "%s: Gaunt nucleus-nucleus: sum %.3e minus reference %.3e", name, rep.sum_V_gaunt_ss, rep.ref_V_gaunt_ss);
+        if (isfinite(rep.closure_residual_V[v])) worst_field = fmax(worst_field, fabs(rep.closure_residual_V[v]));
+    const double gaunt_budget = BIE_GAUNT_BUDGET_FRACTION * fabs(rep.ref_V_gaunt_es) + BIE_GAUNT_BUDGET_FLOOR * (double)rep.n_basins;
+    const double gaunt_ss_budget = fmax(BIE_GAUNT_BUDGET_FRACTION * fabs(rep.ref_V_gaunt_ss), BIE_GAUNT_BUDGET_FLOOR * (double)rep.n_basins);
+    printf("BIE-RATIO %s: |residual| / estimate: energy %.3f, worst field term %.3f, kinetic %.3f, kinetic forms %.3f; Gaunt electron-nucleus %.3e of its budget, "
+           "nucleus-nucleus %.3e (limit %.1f; estimate %.2e hartree)\n", name, fabs(rep.closure_residual_E) / est, worst_field / est,
+           fabs(rep.closure_residual_T) / est, rep.max_abs_T_form_difference / est, fabs(rep.closure_residual_V[6]) / gaunt_budget,
+           fabs(rep.closure_residual_V[7]) / gaunt_ss_budget, BIE_ESTIMATE_FACTOR, rep.sum_error_E);
+    CHECK(fabs(rep.closure_residual_E) <= bound, "%s: sum of the basin energies minus the analytic energy %+.3e exceeds %.1f times the estimate %.1e", name,
+          rep.closure_residual_E, BIE_ESTIMATE_FACTOR, rep.sum_error_E);
+    CHECK(fabs(rep.closure_residual_T) <= bound, "%s: kinetic sum minus reference %+.3e exceeds %.1f times the estimate %.1e", name, rep.closure_residual_T,
+          BIE_ESTIMATE_FACTOR, rep.sum_error_E);
+    for (int v = 0; v < 6; ++v)
+        CHECK(!isfinite(rep.closure_residual_V[v]) || fabs(rep.closure_residual_V[v]) <= bound,
+              "%s: field term %d: sum minus reference %+.3e exceeds %.1f times the estimate %.1e", name, v, rep.closure_residual_V[v], BIE_ESTIMATE_FACTOR,
+              rep.sum_error_E);
+    /* the Gaunt channels against their analytic energies; the nucleus-nucleus term is below the cubature floor */
+    CHECK(fabs(rep.closure_residual_V[6]) <= BIE_ESTIMATE_FACTOR * gaunt_budget,
+          "%s: Gaunt electron-nucleus: sum %.9e minus reference %.9e = %+.3e exceeds %.1f times its budget %.1e", name, rep.sum_V_gaunt_es,
+          rep.ref_V_gaunt_es, rep.closure_residual_V[6], BIE_ESTIMATE_FACTOR, gaunt_budget);
+    CHECK(fabs(rep.closure_residual_V[7]) <= BIE_ESTIMATE_FACTOR * gaunt_ss_budget,
+          "%s: Gaunt nucleus-nucleus: sum %.3e minus reference %.3e exceeds %.1f times its budget %.1e", name, rep.sum_V_gaunt_ss,
+          rep.ref_V_gaunt_ss, BIE_ESTIMATE_FACTOR, gaunt_ss_budget);
     /* against the host's total the residual is the closure residual: no energy of the operator is left out of the rows */
     CHECK(fabs(rep.host_residual_E - rep.closure_residual_E) < 1e-9, "%s: the residual against the host's total is the closure residual (%+.3e, %+.3e)", name,
           rep.host_residual_E, rep.closure_residual_E);
-    CHECK(rep.max_abs_T_form_difference < 5e-6, "%s: the two kinetic forms agree on the basins (%.3e)", name, rep.max_abs_T_form_difference);
+    CHECK(rep.max_abs_T_form_difference <= bound, "%s: the two kinetic forms agree on the basins (%.3e; %.1f times the estimate %.1e)", name,
+          rep.max_abs_T_form_difference, BIE_ESTIMATE_FACTOR, rep.sum_error_E);
     printf("BIE %s: sum E_BIE = %.10f  analytic (Coulomb part) = %.10f  residual %+.3e (estimate %.1e)\n", name, rep.sum_E_BIE, rep.ref_E_total,
            rep.closure_residual_E, rep.sum_error_E);
     printf("  eigenvalue of the CI %.10f: sum E_BIE - eigenvalue = %+.3e\n", res->energies_ha[0], rep.host_residual_E);
@@ -449,12 +477,12 @@ static void case_bie_refs(aim_ctx *ctx)
     }
 }
 
-static void case_bie(aim_ctx *ctx, int hd, double tol_closure, double tol_sector, double tol_kinetic, double tol_gaunt)
+static void case_bie(aim_ctx *ctx, int hd)
 {
     aim_fci_result res;
     const int32_t rc = solve(ctx, hd, "sto-3g", AIM_C_AU, &res);
     CHECK(rc == AIM_OK && res.mc_state, "%s: the NEO-FCI state (rc=%d)", hd ? "HD+" : "H2+", (int)rc);
-    if (rc == AIM_OK) check_bie(ctx, hd ? "HD+ sto-3g" : "H2+ sto-3g", &res, tol_closure, tol_sector, tol_kinetic, tol_gaunt);
+    if (rc == AIM_OK) check_bie(ctx, hd ? "HD+ sto-3g" : "H2+ sto-3g", &res);
     aim_fci_result_free(&res);
 }
 
@@ -472,13 +500,9 @@ int main(int argc, char **argv)
     else if (strcmp(which, "flux_hdp_dz") == 0) case_flux_hdp_dz(ctx);
     else if (strcmp(which, "flux_scaling") == 0) case_flux_scaling(ctx);
     else if (strcmp(which, "bie_refs") == 0) case_bie_refs(ctx);
-    /* absolute thresholds, not physical tolerances: three times the residuals of H2+ (+1.96e-5 on the sum of the rows and +3.92e-5 on its
-     * electron-nucleus sector, the far-field cubature of the exterior, whose sectors go as the charge products 2 : -1) and of the
-     * kinetic energy of HD+ (3.1e-8; 1.5e-10 for H2+), and bounds for the cubature of HD+ (+3.5e-6 on the sum and +7.0e-6 on the sector,
-     * which changes sign and size with the adaptive budget of the Gaunt channels: -5.8e-6 with the Coulomb channels alone); the Gaunt
-     * electron-nucleus channel, whose own budget is a thousandth of its energy, agrees to 1e-7 of it and is bounded at 1e-4 of it */
-    else if (strcmp(which, "bie_h2p") == 0) case_bie(ctx, 0, 6e-5, 1.2e-4, 1e-7, 1e-4);
-    else if (strcmp(which, "bie_hdp") == 0) case_bie(ctx, 1, 6e-5, 4e-5, 1e-7, 1e-4);
+    /* the closure is asserted against the cubature's own estimate (check_bie); the ratios of the residuals to it are printed */
+    else if (strcmp(which, "bie_h2p") == 0) case_bie(ctx, 0);
+    else if (strcmp(which, "bie_hdp") == 0) case_bie(ctx, 1);
     else {
         fprintf(stderr, "unknown case %s\n", which);
         g_fail = 1;
