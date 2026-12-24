@@ -644,6 +644,35 @@ int main(void)
                          root_partner, root_phase_re, root_phase_im, energy, residual, &gap) == AIM_OK &&
                          fabs(gap) < 1e-12,
                      "final full-spectrum oracle exposes a degeneracy crossing the requested root cutoff");
+        {
+            /* Three levels 1e-6 apart whose eigenvectors are odd under T = -K (real vectors, T v = -v), with a time-reversal
+             * breaking of 1e-12 in the Hamiltonian (an imaginary antisymmetric part). The vector v + Tv of the first
+             * combination is then not zero but the cancellation residue of v with its image: 2e-6, above the tolerance of the
+             * call, a mixture of the two other eigenvectors. It is not a root: the roots are the T-even combination -i (v - Tv)
+             * of each eigenvector, with a residual of the breaking, 1e-12, not of the splitting, 1e-6. */
+            const int32_t odd_partner[3] = {0, 1, 2};
+            const double odd_phase_re[3] = {-1.0, -1.0, -1.0};
+            const double odd_phase_im[3] = {0.0, 0.0, 0.0};
+            const double cluster_h_re[9] = {0.0, 0.0, 0.0, 0.0, 1e-6, 0.0, 0.0, 0.0, 3e-6};
+            const double cluster_h_im[9] = {
+                0.0, 1e-12, 0.7e-12,
+               -1e-12, 0.0, 0.4e-12,
+               -0.7e-12, -0.4e-12, 0.0};
+            const double cluster_weights[3] = {1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0};
+            double cluster_ci_re[9] = {0.0}, cluster_ci_im[9] = {0.0};
+            double cluster_energy[3] = {NAN, NAN, NAN}, cluster_residual[3] = {NAN, NAN, NAN}, cluster_gap = NAN;
+            int32_t cluster_partner[3] = {-1, -1, -1};
+            double cluster_phase_re[3] = {0.0, 0.0, 0.0}, cluster_phase_im[3] = {0.0, 0.0, 0.0};
+            ok &= expect(aim_gasscf_kr_ci_lowest_bundle(
+                             3, 3, 1, odd_partner, odd_phase_re, odd_phase_im,
+                             cluster_h_re, cluster_h_im, 1e-12, 1e-10, cluster_weights, cluster_ci_re, cluster_ci_im,
+                             cluster_partner, cluster_phase_re, cluster_phase_im,
+                             cluster_energy, cluster_residual, &cluster_gap) == AIM_OK &&
+                             fabs(cluster_energy[0]) < 1e-9 && fabs(cluster_energy[1] - 1e-6) < 1e-9 &&
+                             fabs(cluster_energy[2] - 3e-6) < 1e-9 &&
+                             cluster_residual[0] < 1e-10 && cluster_residual[1] < 1e-10 && cluster_residual[2] < 1e-10,
+                         "the cancellation residue of a T-odd eigenvector of a close cluster is not taken for a root");
+        }
         const int32_t kramers_partner[2] = {1, 0};
         const double kramers_phase_re[2] = {1.0, -1.0};
         const double kramers_phase_im[2] = {0.0, 0.0};

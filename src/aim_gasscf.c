@@ -34,7 +34,6 @@
 /* Exact projected diagonalization is inexpensive for the small determinant
  * spaces used by normal GAS controls. Larger spaces remain matrix-free. */
 enum { AIM_GASSCF_CI_DENSE_DETERMINANT_LIMIT = 512 };
-enum { AIM_GASSCF_MINIMUM_CERTIFICATE_MAX_RANK = 512 };
 
 static double aim_gas_ensemble_ci_dot_local(int32_t n, const double *a, const double *b)
 {
@@ -58,21 +57,13 @@ static int aim_gas_is_selected(int32_t atom_idx, int32_t n_sel, const int32_t *s
     return 0;
 }
 
-static int32_t aim_gas_build_full_orthonormal_orbitals(
-    const aim_wfn *wfn, int32_t n_orb_tot, const double *S_ao, double *C_full_out)
+/* The rows 0 .. n_have - 1 of C_full_out are orthonormal in the overlap metric: complete them to n_orb_tot rows by the AO
+ * complement, two-pass Gram-Schmidt in AO order. */
+static int32_t aim_gas_complete_orthonormal_rows(
+    int32_t nao, int32_t n_have, int32_t n_orb_tot, const double *S_ao, double *C_full_out)
 {
-    int32_t nao = wfn->nao;
-    int32_t n_no = wfn->n_no;
-    /* Copy existing MO/NOs first (rows 0 .. n_no - 1) */
-    for (int32_t i = 0; i < n_no && i < n_orb_tot; ++i) {
-        memcpy(C_full_out + (size_t)i * (size_t)nao,
-               wfn->no_C + (size_t)i * (size_t)nao,
-               (size_t)nao * sizeof(double));
-    }
-    if (n_no >= n_orb_tot) return AIM_OK;
-
-    /* Complete the AO complement by two-pass Gram-Schmidt in the overlap metric */
-    int32_t cur = n_no;
+    if (n_have >= n_orb_tot) return AIM_OK;
+    int32_t cur = n_have;
     if ((size_t)nao > SIZE_MAX / (2u * sizeof(double))) return AIM_ERR_RANGE;
     if ((size_t)n_orb_tot > SIZE_MAX / (size_t)nao / sizeof(double)) return AIM_ERR_RANGE;
     double *work = (double *)malloc(2u * (size_t)nao * sizeof(double));
@@ -122,6 +113,237 @@ static int32_t aim_gas_build_full_orthonormal_orbitals(
     return cur == n_orb_tot ? AIM_OK : AIM_ERR_PRECISION;
 }
 
+static int32_t aim_gas_build_full_orthonormal_orbitals(
+    const aim_wfn *wfn, int32_t n_orb_tot, const double *S_ao, double *C_full_out)
+{
+    int32_t nao = wfn->nao;
+    int32_t n_no = wfn->n_no;
+    /* Copy existing MO/NOs first (rows 0 .. n_no - 1) */
+    for (int32_t i = 0; i < n_no && i < n_orb_tot; ++i) {
+        memcpy(C_full_out + (size_t)i * (size_t)nao,
+               wfn->no_C + (size_t)i * (size_t)nao,
+               (size_t)nao * sizeof(double));
+    }
+    return aim_gas_complete_orthonormal_rows(nao, n_no, n_orb_tot, S_ao, C_full_out);
+}
+
+/* A seed that is an exact restricted or restricted-open-shell determinant: the doubly occupied rows, then the singly occupied
+ * rows with their spin, and a density matrix that is the density of those rows. Correlated and otherwise unsupported
+ * occupations have no determinant Fock operator. */
+static int aim_gas_seed_is_determinant(const aim_wfn *seed)
+{
+    return seed && seed->no_C && seed->no_occ && seed->dm1_ao && !seed->mo_C_im && !seed->wfx_is_spinor &&
+           !seed->no_exchange && !seed->pair_unavailable && seed->xc_is_det_exchange &&
+           seed->xc_tier == AIM_XC_HF_EXCHANGE;
+}
+
+/* The Fock operator F = h + J(D) - (K(D_alpha) + K(D_beta)) / 2 of the determinant that the n_no rows describe, in the AO basis.
+ * The densities are the alpha and beta densities of the rows (doubly occupied: both; singly occupied: the spin of the row). They are
+ * the density that the seed carries when the two agree to the tolerance of the symmetry state of the run (ten times the convergence
+ * that the seed declares, at least 1e-8): a seed that is symmetric only to its own convergence is also a determinant only to
+ * that. *supported_out is 0, and F is not formed, when the occupations are not a determinant or the densities do not agree. */
+static int32_t aim_gas_seed_determinant_fock(
+    aim_ctx *ctx, const aim_wfn *seed, const aim_ints *ints, aim_gas_sym *sym, const double *h_ao,
+    const double *rows, double *F, int *supported_out)
+{
+    if (!ctx || !seed || !ints || !sym || !h_ao || !rows || !F || !supported_out || seed->nao < 1) return AIM_ERR_ARG;
+    *supported_out = 0;
+    const int32_t nao = seed->nao;
+    if ((size_t)nao > SIZE_MAX / (size_t)nao / sizeof(double) ||
+        (size_t)nao * (size_t)nao > SIZE_MAX / (6u * sizeof(double))) return AIM_ERR_RANGE;
+    const size_t nn = (size_t)nao * (size_t)nao;
+    double *work = (double *)calloc(6u * nn, sizeof(double));
+    if (!work) return AIM_ERR_NOMEM;
+    double *D_alpha = work;
+    double *D_beta = D_alpha + nn;
+    double *J_alpha = D_beta + nn;
+    double *J_beta = J_alpha + nn;
+    double *K_alpha = J_beta + nn;
+    double *K_beta = K_alpha + nn;
+    int32_t rc = AIM_OK;
+    int supported = 1;
+    for (int32_t i = 0; i < seed->n_no && rc == AIM_OK; ++i) {
+        const double occ = seed->no_occ[i];
+        const double *ci = rows + (size_t)i * (size_t)nao;
+        const uint8_t spin = seed->no_spin ? seed->no_spin[i] : AIM_SPIN_ANY;
+        int alpha = 0, beta = 0;
+        if (fabs(occ) <= 1e-10) continue;
+        if (fabs(occ - 2.0) <= 1e-10) alpha = beta = 1;
+        else if (fabs(occ - 1.0) <= 1e-10 && spin == AIM_SPIN_ALPHA) alpha = 1;
+        else if (fabs(occ - 1.0) <= 1e-10 && spin == AIM_SPIN_BETA) beta = 1;
+        else { supported = 0; break; }
+        if (alpha) rc = aim_dger(nao, nao, 1.0, ci, ci, D_alpha, nao);
+        if (rc == AIM_OK && beta) rc = aim_dger(nao, nao, 1.0, ci, ci, D_beta, nao);
+    }
+    if (rc == AIM_OK && supported) {
+        /* twice the state tolerance: the rows may have been moved by the state tolerance in each spin density by the symmetrization
+         * of the rows (aim_gas_symmetrize_determinant_rows), and the total density is the sum of the two */
+        const double density_tolerance = 2.0 * fmax(1e-8, aim_gas_sym_state_tol(sym));
+        double density_defect = 0.0, density_scale = 1.0;
+        for (size_t u = 0u; u < nn; ++u) {
+            density_defect = fmax(density_defect, fabs(D_alpha[u] + D_beta[u] - seed->dm1_ao[u]));
+            density_scale = fmax(density_scale, fabs(seed->dm1_ao[u]));
+        }
+        if (!(density_defect <= density_tolerance * density_scale)) supported = 0;
+    }
+    if (rc == AIM_OK && supported)
+        rc = aim_gas_sym_jk(sym, ctx, ints, AIM_GAS_PASS_FOCK, 2, D_alpha, J_alpha, K_alpha);
+    if (rc == AIM_OK && supported) {
+        for (size_t u = 0u; u < nn; ++u)
+            F[u] = h_ao[u] + J_alpha[u] + J_beta[u] - 0.5 * (K_alpha[u] + K_beta[u]);
+        *supported_out = 1;
+    }
+    free(work);
+    return rc;
+}
+
+/* The rows [n_have, n_orb_tot) of C_full, the orthogonal complement of the first n_have, replaced by the eigenvectors of the
+ * Fock operator F projected into the complement, in ascending energy. */
+static int32_t aim_gas_canonicalize_complement_rows(
+    const double *F, int32_t nao, int32_t n_have, int32_t n_orb_tot, double *C_full)
+{
+    if (!F || !C_full || nao < 1 || n_have < 0 || n_orb_tot < n_have) return AIM_ERR_ARG;
+    const int32_t n_missing = n_orb_tot - n_have;
+    if (n_missing < 1) return AIM_OK;
+    if ((size_t)n_missing > SIZE_MAX / (size_t)nao / sizeof(double) ||
+        (size_t)n_missing > SIZE_MAX / (size_t)n_missing / sizeof(double)) return AIM_ERR_RANGE;
+    double *tmp = (double *)malloc((size_t)n_missing * (size_t)nao * sizeof(double));
+    double *fsub = (double *)malloc((size_t)n_missing * (size_t)n_missing * sizeof(double));
+    double *eval = (double *)malloc((size_t)n_missing * sizeof(double));
+    double *evec = (double *)malloc((size_t)n_missing * (size_t)n_missing * sizeof(double));
+    double *cnew = (double *)malloc((size_t)n_missing * (size_t)nao * sizeof(double));
+    int32_t rc = (tmp && fsub && eval && evec && cnew) ? AIM_OK : AIM_ERR_NOMEM;
+    double *C_virt = C_full + (size_t)n_have * (size_t)nao;
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_missing, nao, nao, 1.0, C_virt, F, 0.0, tmp);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_missing, n_missing, nao, 1.0, tmp, C_virt, 0.0, fsub);
+    if (rc == AIM_OK) {
+        for (int32_t p = 0; p < n_missing; ++p)
+            for (int32_t q = p + 1; q < n_missing; ++q) {
+                const double average = 0.5 * (fsub[(size_t)p * (size_t)n_missing + (size_t)q] +
+                                              fsub[(size_t)q * (size_t)n_missing + (size_t)p]);
+                fsub[(size_t)p * (size_t)n_missing + (size_t)q] = average;
+                fsub[(size_t)q * (size_t)n_missing + (size_t)p] = average;
+            }
+        rc = aim_dsyev(n_missing, fsub, eval, evec);
+    }
+    if (rc == AIM_OK) rc = aim_dgemm(1, 0, n_missing, nao, n_missing, 1.0, evec, C_virt, 0.0, cnew);
+    if (rc == AIM_OK) memcpy(C_virt, cnew, (size_t)n_missing * (size_t)nao * sizeof(double));
+    free(tmp); free(fsub); free(eval); free(evec); free(cnew);
+    return rc;
+}
+
+/* The seed of a native SCF is symmetric to the convergence that it declares (1e-7), not to rounding: the asymmetry of its density
+ * and of its rows is noise of that size, and the certificates of the solver (the Stiefel projections of the CI tangent at 1e-8,
+ * the idempotence of the orbital projector at 2e-9) are tighter than it. Which of them a given run passes then depends on the
+ * rounding of the seed, that is on the number of threads that made it (the E multiplet of CH3 runs with a frame whose stabilizer
+ * action is defective by 1e-11 from one thread and by 2e-7 from two). A determinant seed whose density is invariant to the state
+ * tolerance under a subgroup of the group of the integrals has its occupied rows replaced by their projections on the range of the
+ * density projected onto the invariant part, orthonormalised in each block (the closed rows, the singly occupied rows) by Loewdin:
+ * the rows keep their positions and their identities (a row moves by the noise that it carried) and the spans that the partition into
+ * spaces draws from them are exactly invariant. A density that is invariant to rounding already (the change is below
+ * AIM_GAS_SEED_SYMMETRY_FLOOR) is left as it is, and so is a state that is not symmetric (a 2Pi radical: no subgroup is left). *changed_out
+ * says whether the rows were replaced. */
+#define AIM_GAS_SEED_SYMMETRY_FLOOR 1e-13
+
+static int32_t aim_gas_symmetrize_determinant_rows(
+    const aim_wfn *seed, aim_gas_sym *sym, const double *S_ao, int32_t n_rows, double *C_rows, int *changed_out)
+{
+    if (!seed || !sym || !S_ao || !C_rows || !changed_out || seed->nao < 1) return AIM_ERR_ARG;
+    *changed_out = 0;
+    if (!aim_gas_seed_is_determinant(seed) || seed->n_no < 1 || seed->n_no > n_rows) return AIM_OK;
+    const int32_t nao = seed->nao, n_no = seed->n_no;
+    int32_t n_closed = 0, n_open = 0;
+    while (n_closed < n_no && fabs(seed->no_occ[n_closed] - 2.0) <= 1e-10) ++n_closed;
+    for (int32_t i = n_closed; i < n_no; ++i) {
+        const uint8_t spin = seed->no_spin ? seed->no_spin[i] : AIM_SPIN_ANY;
+        if (fabs(seed->no_occ[i] - 1.0) > 1e-10 || spin != AIM_SPIN_ALPHA) return AIM_OK;
+        ++n_open;
+    }
+    if ((size_t)nao > SIZE_MAX / (size_t)nao / sizeof(double) ||
+        (size_t)nao * (size_t)nao > SIZE_MAX / (4u * sizeof(double))) return AIM_ERR_RANGE;
+    const size_t nn = (size_t)nao * (size_t)nao;
+    double *work = (double *)calloc(3u * nn + (size_t)n_no * (size_t)nao * 2u, sizeof(double));
+    if (!work) return AIM_ERR_NOMEM;
+    double *D = work;             /* [alpha, beta] densities of the rows, projected in place */
+    double *P_open = work + 2u * nn;
+    double *SC = work + 3u * nn;  /* [n_no * nao] S C */
+    double *Cp = SC + (size_t)n_no * (size_t)nao;
+    int32_t rc = AIM_OK;
+    for (int32_t i = 0; i < n_no && rc == AIM_OK; ++i) {
+        const double *ci = C_rows + (size_t)i * (size_t)nao;
+        rc = aim_dger(nao, nao, 1.0, ci, ci, D, nao);                      /* alpha: closed and open */
+        if (rc == AIM_OK && i < n_closed) rc = aim_dger(nao, nao, 1.0, ci, ci, D + nn, nao); /* beta: closed */
+    }
+    int32_t n_ops_used = 1;
+    double change = 0.0;
+    if (rc == AIM_OK) rc = aim_gas_sym_symmetrize_densities(sym, 2, D, &n_ops_used, &change);
+    if (rc != AIM_OK || n_ops_used <= 1 || !(change > AIM_GAS_SEED_SYMMETRY_FLOOR)) { free(work); return rc; }
+    for (size_t u = 0u; u < nn; ++u) P_open[u] = D[u] - D[nn + u];
+    rc = aim_dgemm(0, 0, n_no, nao, nao, 1.0, C_rows, S_ao, 0.0, SC);
+    /* the rows projected onto the symmetric spans: closed rows on the range of the beta density, open rows on that of alpha - beta */
+    if (rc == AIM_OK && n_closed > 0) rc = aim_dgemm(0, 0, n_closed, nao, nao, 1.0, SC, D + nn, 0.0, Cp);
+    if (rc == AIM_OK && n_open > 0)
+        rc = aim_dgemm(0, 0, n_open, nao, nao, 1.0, SC + (size_t)n_closed * (size_t)nao, P_open, 0.0,
+                       Cp + (size_t)n_closed * (size_t)nao);
+    /* Loewdin orthonormalization of each block in the overlap metric */
+    const int32_t block_first[2] = {0, n_closed}, block_size[2] = {n_closed, n_open};
+    for (int b = 0; b < 2 && rc == AIM_OK; ++b) {
+        const int32_t k = block_size[b];
+        if (k < 1) continue;
+        double *rows = Cp + (size_t)block_first[b] * (size_t)nao;
+        double *Srows = (double *)malloc((size_t)k * (size_t)nao * sizeof(double));
+        double *G = (double *)malloc((size_t)k * (size_t)k * sizeof(double));
+        double *ev = (double *)malloc((size_t)k * sizeof(double));
+        double *V = (double *)malloc((size_t)k * (size_t)k * sizeof(double));
+        double *X = (double *)malloc((size_t)k * (size_t)k * sizeof(double));
+        double *out = (double *)malloc((size_t)k * (size_t)nao * sizeof(double));
+        double *cross = b == 1 && n_closed > 0 ? (double *)malloc((size_t)k * (size_t)n_closed * sizeof(double)) : NULL;
+        if (!Srows || !G || !ev || !V || !X || !out || (b == 1 && n_closed > 0 && !cross)) rc = AIM_ERR_NOMEM;
+        if (rc == AIM_OK) rc = aim_dgemm(0, 0, k, nao, nao, 1.0, rows, S_ao, 0.0, Srows);
+        if (rc == AIM_OK && cross) {
+            /* the projections of the two blocks are orthogonal to the second order of the asymmetry: remove the rest from the open
+             * rows (the closed rows have been orthonormalized) so that the occupied rows are orthonormal to rounding */
+            rc = aim_dgemm(0, 1, k, n_closed, nao, 1.0, Srows, Cp, 0.0, cross);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 0, k, nao, n_closed, -1.0, cross, Cp, 1.0, rows);
+            if (rc == AIM_OK) rc = aim_dgemm(0, 0, k, nao, nao, 1.0, rows, S_ao, 0.0, Srows);
+        }
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, k, k, nao, 1.0, Srows, rows, 0.0, G);
+        if (rc == AIM_OK) {
+            for (int32_t p = 0; p < k; ++p)
+                for (int32_t q = p + 1; q < k; ++q) {
+                    const double average = 0.5 * (G[(size_t)p * (size_t)k + (size_t)q] + G[(size_t)q * (size_t)k + (size_t)p]);
+                    G[(size_t)p * (size_t)k + (size_t)q] = average;
+                    G[(size_t)q * (size_t)k + (size_t)p] = average;
+                }
+            rc = aim_dsyev(k, G, ev, V);
+        }
+        if (rc == AIM_OK) {
+            /* the projected rows differ from the rows by noise: their overlap matrix is the identity to that noise; anything else is
+             * a density that does not describe these rows, and they are left alone */
+            for (int32_t j = 0; j < k; ++j) if (!(ev[j] > 0.5 && ev[j] < 1.5)) { rc = AIM_ERR_UNSUPPORTED; break; }
+        }
+        if (rc == AIM_OK) {
+            for (int32_t p = 0; p < k; ++p)
+                for (int32_t q = 0; q < k; ++q) {
+                    double v = 0.0;
+                    for (int32_t j = 0; j < k; ++j)
+                        v += V[(size_t)p * (size_t)k + (size_t)j] * V[(size_t)q * (size_t)k + (size_t)j] / sqrt(ev[j]);
+                    X[(size_t)p * (size_t)k + (size_t)q] = v;
+                }
+            rc = aim_dgemm(0, 0, k, nao, k, 1.0, X, rows, 0.0, out);
+        }
+        if (rc == AIM_OK) memcpy(rows, out, (size_t)k * (size_t)nao * sizeof(double));
+        free(Srows); free(G); free(ev); free(V); free(X); free(out); free(cross);
+    }
+    if (rc == AIM_ERR_UNSUPPORTED) { free(work); return AIM_OK; }
+    if (rc == AIM_OK) {
+        memcpy(C_rows, Cp, (size_t)n_no * (size_t)nao * sizeof(double));
+        *changed_out = 1;
+    }
+    free(work);
+    return rc;
+}
+
 /* When a determinant seed supplies occupied orbitals but no virtual frame, AO-order
  * completion is not a meaningful active-space ordering. Preserve every supplied row
  * and diagonalize the exact seed RHF/ROHF Fock only inside the appended orthogonal
@@ -135,87 +357,93 @@ static int32_t aim_gas_canonicalize_missing_determinant_virtuals(
         n_orb_tot < 1 || seed->n_no < 0) return AIM_ERR_ARG;
     const int32_t nao = seed->nao;
     if (seed->n_no >= n_orb_tot) return AIM_OK;
-    if (!seed->no_C || !seed->no_occ || !seed->dm1_ao ||
-        seed->mo_C_im || seed->wfx_is_spinor || seed->no_exchange ||
-        seed->pair_unavailable || !seed->xc_is_det_exchange ||
-        seed->xc_tier != AIM_XC_HF_EXCHANGE) return AIM_OK;
+    if (!aim_gas_seed_is_determinant(seed)) return AIM_OK;
     if ((size_t)nao > SIZE_MAX / (size_t)nao / sizeof(double) ||
         (size_t)n_orb_tot > SIZE_MAX / (size_t)nao / sizeof(double)) return AIM_ERR_RANGE;
+    double *F = (double *)calloc((size_t)nao * (size_t)nao, sizeof(double));
+    if (!F) return AIM_ERR_NOMEM;
+    int supported = 0;
+    int32_t rc = aim_gas_seed_determinant_fock(ctx, seed, ints, sym, h_ao, C_full, F, &supported);
+    if (rc == AIM_OK && supported)
+        rc = aim_gas_canonicalize_complement_rows(F, nao, seed->n_no, n_orb_tot, C_full);
+    free(F);
+    return rc;
+}
 
-    const size_t nn = (size_t)nao * (size_t)nao;
-    const int32_t n_missing = n_orb_tot - seed->n_no;
-    if ((size_t)nn > SIZE_MAX / (8u * sizeof(double)) ||
-        (size_t)n_missing > SIZE_MAX / (size_t)nao / sizeof(double) ||
-        (size_t)n_missing > SIZE_MAX / (size_t)n_missing / sizeof(double)) return AIM_ERR_RANGE;
-    double *work = (double *)calloc(8u * nn, sizeof(double));
-    double *tmp = (double *)malloc((size_t)n_missing * (size_t)nao * sizeof(double));
-    double *fsub = (double *)malloc((size_t)n_missing * (size_t)n_missing * sizeof(double));
-    double *eval = (double *)malloc((size_t)n_missing * sizeof(double));
-    double *evec = (double *)malloc((size_t)n_missing * (size_t)n_missing * sizeof(double));
-    double *cnew = (double *)malloc((size_t)n_missing * (size_t)nao * sizeof(double));
-    if (!work || !tmp || !fsub || !eval || !evec || !cnew) {
-        free(work); free(tmp); free(fsub); free(eval); free(evec); free(cnew);
-        return AIM_ERR_NOMEM;
+/* The closed rows of a determinant seed (the leading rows of occupation two), replaced by the eigenvectors of the Fock operator F
+ * in the closed space, in ascending energy. A determinant does not fix a basis of its closed space: any rotation among the
+ * doubly occupied rows is the same state. The native Newton SCF rotates only occupied-virtual pairs, so its closed rows are in
+ * the basis that its steps left them in, neither energy ordered nor adapted to the point group, with the Fock operator coupling
+ * them (0.14 Ha and more for every seed of the point-group tests). The canonical basis is the one in which the highest closed
+ * orbitals are the frontier orbitals and, for a symmetric operator, each row is of one irrep. */
+static int32_t aim_gas_semicanonicalize_closed_rows(
+    const aim_wfn *seed, const double *F, double *C_rows)
+{
+    if (!seed || !F || !C_rows || seed->nao < 1 || !seed->no_occ) return AIM_ERR_ARG;
+    const int32_t nao = seed->nao;
+    int32_t n_closed = 0;
+    while (n_closed < seed->n_no && fabs(seed->no_occ[n_closed] - 2.0) <= 1e-10) ++n_closed;
+    for (int32_t i = n_closed; i < seed->n_no; ++i)
+        if (fabs(seed->no_occ[i] - 2.0) <= 1e-10) return AIM_OK; /* the doubly occupied rows are not the leading block */
+    if (n_closed < 2) return AIM_OK;
+    const size_t nc = (size_t)n_closed;
+    double *tmp = (double *)malloc(nc * (size_t)nao * sizeof(double));
+    double *fsub = (double *)malloc(nc * nc * sizeof(double));
+    double *eval = (double *)malloc(nc * sizeof(double));
+    double *evec = (double *)malloc(nc * nc * sizeof(double));
+    double *cnew = (double *)malloc(nc * (size_t)nao * sizeof(double));
+    int32_t rc = (tmp && fsub && eval && evec && cnew) ? AIM_OK : AIM_ERR_NOMEM;
+    if (rc == AIM_OK) rc = aim_dgemm(0, 0, n_closed, nao, nao, 1.0, C_rows, F, 0.0, tmp);
+    if (rc == AIM_OK) rc = aim_dgemm(0, 1, n_closed, n_closed, nao, 1.0, tmp, C_rows, 0.0, fsub);
+    if (rc == AIM_OK) {
+        for (size_t p = 0u; p < nc; ++p)
+            for (size_t q = p + 1u; q < nc; ++q) {
+                const double average = 0.5 * (fsub[p * nc + q] + fsub[q * nc + p]);
+                fsub[p * nc + q] = average;
+                fsub[q * nc + p] = average;
+            }
+        rc = aim_dsyev(n_closed, fsub, eval, evec);
     }
-    double *D_alpha = work;
-    double *D_beta = D_alpha + nn;
-    double *J_alpha = D_beta + nn;
-    double *J_beta = J_alpha + nn;
-    double *K_alpha = J_beta + nn;
-    double *K_beta = K_alpha + nn;
-    double *F = K_beta + nn;
-    double *density_check = F + nn;
-    int32_t rc = AIM_OK;
-    int supported_spin = 1;
-    for (int32_t i = 0; i < seed->n_no && rc == AIM_OK; ++i) {
-        const double occ = seed->no_occ[i];
-        const double *ci = seed->no_C + (size_t)i * (size_t)nao;
-        const uint8_t spin = seed->no_spin ? seed->no_spin[i] : AIM_SPIN_ANY;
-        int alpha = 0, beta = 0;
-        if (fabs(occ) <= 1e-10) continue;
-        if (fabs(occ - 2.0) <= 1e-10) alpha = beta = 1;
-        else if (fabs(occ - 1.0) <= 1e-10 && spin == AIM_SPIN_ALPHA) alpha = 1;
-        else if (fabs(occ - 1.0) <= 1e-10 && spin == AIM_SPIN_BETA) beta = 1;
-        else { supported_spin = 0; break; }
-        if (alpha) rc = aim_dger(nao, nao, 1.0, ci, ci, D_alpha, nao);
-        if (rc == AIM_OK && beta) rc = aim_dger(nao, nao, 1.0, ci, ci, D_beta, nao);
-    }
-    if (rc == AIM_OK && supported_spin) {
-        for (size_t u = 0u; u < nn; ++u) density_check[u] = D_alpha[u] + D_beta[u];
-        double density_defect = 0.0, density_scale = 1.0;
-        for (size_t u = 0u; u < nn; ++u) {
-            density_defect = fmax(density_defect, fabs(density_check[u] - seed->dm1_ao[u]));
-            density_scale = fmax(density_scale, fabs(seed->dm1_ao[u]));
-        }
-        if (density_defect > 1e-8 * density_scale) supported_spin = 0;
-    }
-    if (rc == AIM_OK && supported_spin)
-        rc = aim_gas_sym_jk(sym, ctx, ints, AIM_GAS_PASS_FOCK, 2,
-                            D_alpha, J_alpha, K_alpha);
-    if (rc == AIM_OK && supported_spin) {
-        for (size_t u = 0u; u < nn; ++u)
-            F[u] = h_ao[u] + J_alpha[u] + J_beta[u] - 0.5 * (K_alpha[u] + K_beta[u]);
-        const double *C_virt = C_full + (size_t)seed->n_no * (size_t)nao;
-        rc = aim_dgemm(0, 0, n_missing, nao, nao, 1.0, C_virt, F, 0.0, tmp);
-        if (rc == AIM_OK)
-            rc = aim_dgemm(0, 1, n_missing, n_missing, nao, 1.0, tmp, C_virt, 0.0, fsub);
-        if (rc == AIM_OK) {
-            for (int32_t p = 0; p < n_missing; ++p)
-                for (int32_t q = p + 1; q < n_missing; ++q) {
-                    const double average = 0.5 * (fsub[(size_t)p * (size_t)n_missing + (size_t)q] +
-                                                  fsub[(size_t)q * (size_t)n_missing + (size_t)p]);
-                    fsub[(size_t)p * (size_t)n_missing + (size_t)q] = average;
-                    fsub[(size_t)q * (size_t)n_missing + (size_t)p] = average;
-                }
-            rc = aim_dsyev(n_missing, fsub, eval, evec);
-        }
-        if (rc == AIM_OK)
-            rc = aim_dgemm(1, 0, n_missing, nao, n_missing, 1.0, evec, C_virt, 0.0, cnew);
-        if (rc == AIM_OK)
-            memcpy(C_full + (size_t)seed->n_no * (size_t)nao, cnew,
-                   (size_t)n_missing * (size_t)nao * sizeof(double));
-    }
-    free(work); free(tmp); free(fsub); free(eval); free(evec); free(cnew);
+    if (rc == AIM_OK) rc = aim_dgemm(1, 0, n_closed, nao, n_closed, 1.0, evec, C_rows, 0.0, cnew);
+    if (rc == AIM_OK) memcpy(C_rows, cnew, nc * (size_t)nao * sizeof(double));
+    free(tmp); free(fsub); free(eval); free(evec); free(cnew);
+    return rc;
+}
+
+/* The frame of a determinant seed in its canonical basis, for a seed whose supplied rows are a poor basis of the spaces that a
+ * GAS partition draws (aim_gas_ensemble_repair_seed_frame): the occupied rows with the symmetry noise of the seed removed (the
+ * adaptation of all of them as one space to the irreps of the group, which projects a row that carries a small admixture of
+ * another irrep and leaves a multiplet in its supplied orientation), the closed rows in the canonical basis of the Fock operator
+ * of that determinant, in ascending energy, and the orthogonal complement as its eigenvectors, in ascending energy. Every
+ * operator is built from the cleaned rows, so a seed that is symmetric to the tolerance of its symmetry state gives a frame
+ * that is symmetric to rounding. *built_out is 0 when the seed is not a supported determinant, supplies virtual rows, or its
+ * density is not that of its rows; C_out [n_orb_tot * nao] is then not written. */
+static int32_t aim_gas_build_canonical_determinant_frame(
+    aim_ctx *ctx, const aim_wfn *seed, const aim_ints *ints, aim_gas_sym *sym,
+    const double *S_ao, const double *h_ao, int32_t n_orb_tot, const double *supplied_rows,
+    double *C_out, int *built_out)
+{
+    if (!ctx || !seed || !ints || !sym || !S_ao || !h_ao || !supplied_rows || !C_out || !built_out || seed->nao < 1 ||
+        n_orb_tot < 1 || seed->n_no < 1) return AIM_ERR_ARG;
+    *built_out = 0;
+    if (!aim_gas_seed_is_determinant(seed) || seed->n_no > n_orb_tot) return AIM_OK;
+    const int32_t nao = seed->nao, n_no = seed->n_no;
+    for (int32_t i = 0; i < n_no; ++i)   /* every supplied row is occupied: the virtual rows are the solver's to build */
+        if (!(seed->no_occ[i] > 0.5)) return AIM_OK;
+    if ((size_t)nao > SIZE_MAX / (size_t)nao / sizeof(double) ||
+        (size_t)n_orb_tot > SIZE_MAX / (size_t)nao / sizeof(double)) return AIM_ERR_RANGE;
+    double *F = (double *)calloc((size_t)nao * (size_t)nao, sizeof(double));
+    if (!F) return AIM_ERR_NOMEM;
+    memcpy(C_out, supplied_rows, (size_t)n_no * (size_t)nao * sizeof(double));
+    /* the adaptation restores the rows and reports success when it cannot adapt them (no group, no verified labels) */
+    int32_t rc = aim_gas_sym_clean_rows(sym, S_ao, n_no, C_out);
+    int supported = 0;
+    if (rc == AIM_OK) rc = aim_gas_seed_determinant_fock(ctx, seed, ints, sym, h_ao, C_out, F, &supported);
+    if (rc == AIM_OK && supported) rc = aim_gas_semicanonicalize_closed_rows(seed, F, C_out);
+    if (rc == AIM_OK && supported) rc = aim_gas_complete_orthonormal_rows(nao, n_no, n_orb_tot, S_ao, C_out);
+    if (rc == AIM_OK && supported) rc = aim_gas_canonicalize_complement_rows(F, nao, n_no, n_orb_tot, C_out);
+    free(F);
+    if (rc == AIM_OK && supported) *built_out = 1;
     return rc;
 }
 
@@ -4391,6 +4619,48 @@ AIM_INTERNAL int32_t aim_gas_ensemble_effective_action_check(
     return rc;
 }
 
+/* An explicit GAS partition draws its spaces by the position of the rows of the seed. The rows of a determinant seed are an
+ * arbitrary basis of its closed space (aim_gas_semicanonicalize_closed_rows), so the partition that they give can fail to be
+ * closed under the point group of the integrals although the determinant is symmetric: the boundary between the inactive and the
+ * active orbitals cuts a row that carries a small admixture of another irrep (3e-3 for the closed rows of the native SCF of
+ * ethylene, against the state tolerance of 1e-6), and the certified stabilizer is then a proper subgroup (Cs, of D2h) of a state
+ * that has the whole group. When the supplied partition is not closed under every operation, and the leak of each operation
+ * that it loses is at the level of the noise of a seed (below AIM_GAS_SEED_FRAME_LEAK_MAX, the amplitude at which the adaptation
+ * itself treats a row as one irrep with noise), the canonical frame of the same determinant (aim_gas_build_canonical_determinant_frame)
+ * replaces the supplied one if its partition is closed under more operations. A leak of order one is a multiplet that the caller
+ * split between two spaces and is never repaired, and a supplied frame that is closed is never touched: the rows that a caller
+ * placed by symmetry (the N2 fixtures) keep their order. The stabilizer that is certified afterwards is, as always, that of the
+ * partition that the solver holds. */
+#define AIM_GAS_SEED_FRAME_LEAK_MAX 3e-2 /* sqrt(1e-3): the amplitude of the admixture at which aim_gas_sym_adapt takes a row for one irrep with noise */
+
+static int32_t aim_gas_ensemble_repair_seed_frame(
+    aim_ctx *ctx, const aim_wfn *seed, aim_gas_ensemble_shared *shared)
+{
+    if (!ctx || !seed || !shared || !shared->sym || !shared->C_mo || !shared->orb_space) return AIM_ERR_ARG;
+    int32_t n_ops = 1, n_closed = 1;
+    double dropped_leak = 0.0;
+    int32_t rc = aim_gas_sym_partition_closure(shared->sym, shared->S_ao, shared->n_mo, shared->n_inactive,
+        shared->n_active, shared->orb_space, shared->C_mo, &n_ops, &n_closed, &dropped_leak);
+    if (rc != AIM_OK) return rc;
+    if (n_ops <= 1 || n_closed >= n_ops || !(dropped_leak <= AIM_GAS_SEED_FRAME_LEAK_MAX)) return AIM_OK;
+    const size_t count = (size_t)shared->n_mo * (size_t)shared->nao;
+    double *candidate = (double *)malloc(count * sizeof(double));
+    if (!candidate) return AIM_ERR_NOMEM;
+    int built = 0;
+    rc = aim_gas_build_canonical_determinant_frame(ctx, seed, shared->ints, shared->sym, shared->S_ao,
+        shared->h_ao, shared->n_mo, shared->C_mo, candidate, &built);
+    if (rc == AIM_OK && built) {
+        int32_t n_ops_candidate = 1, n_closed_candidate = 1;
+        double candidate_leak = 0.0;
+        rc = aim_gas_sym_partition_closure(shared->sym, shared->S_ao, shared->n_mo, shared->n_inactive,
+            shared->n_active, shared->orb_space, candidate, &n_ops_candidate, &n_closed_candidate, &candidate_leak);
+        if (rc == AIM_OK && n_closed_candidate > n_closed)
+            memcpy(shared->C_mo, candidate, count * sizeof(double));
+    }
+    free(candidate);
+    return rc;
+}
+
 static int32_t aim_gas_ensemble_shared_create(
     aim_ctx *ctx, const aim_wfn *seed, const aim_gasscf_spec *spec,
     int32_t auto_two_spin_S, aim_gas_ensemble_shared *shared, const char **failure_stage_out)
@@ -4485,6 +4755,12 @@ static int32_t aim_gas_ensemble_shared_create(
     if (failure_stage_out) *failure_stage_out = "point-group integral plan construction";
     shared->sym = aim_gas_sym_create(ctx, seed, shared->ints, shared->S_ao, shared->h_ao);
     if (!shared->sym) { aim_gas_ensemble_shared_free(shared); return AIM_ERR_NOMEM; }
+    if (failure_stage_out) *failure_stage_out = "symmetrization of the determinant-seed rows";
+    int seed_rows_symmetrized = 0;
+    rc = aim_gas_symmetrize_determinant_rows(seed, shared->sym, shared->S_ao, n_mo, shared->C_mo, &seed_rows_symmetrized);
+    if (rc == AIM_OK && seed_rows_symmetrized && seed->n_no < n_mo)
+        rc = aim_gas_complete_orthonormal_rows(nao, seed->n_no, n_mo, shared->S_ao, shared->C_mo);
+    if (rc != AIM_OK) { aim_gas_ensemble_shared_free(shared); return rc; }
     if (failure_stage_out) *failure_stage_out = "determinant-seed virtual complement canonicalization";
     rc = aim_gas_canonicalize_missing_determinant_virtuals(ctx, seed, shared->ints, shared->sym,
         n_mo, shared->h_ao, shared->C_mo);
@@ -4567,6 +4843,11 @@ static int32_t aim_gas_ensemble_shared_create(
         (imported->sym.constrained || strcmp(new_sym_report->label, "C1") == 0);
     if (preserve_imported_frame)
         memcpy(shared->C_mo, imported->C_mo, (size_t)n_mo * (size_t)nao * sizeof(double));
+    else if (spec->n_gas > 0) {
+        if (failure_stage_out) *failure_stage_out = "closure of the determinant-seed frame under the point group";
+        rc = aim_gas_ensemble_repair_seed_frame(ctx, seed, shared);
+        if (rc != AIM_OK) { aim_gas_ensemble_shared_free(shared); return rc; }
+    }
     if (failure_stage_out) *failure_stage_out = "symmetry adaptation of the shared orbital frame";
     rc = aim_gas_sym_adapt(shared->sym, shared->S_ao, n_mo, shared->n_inactive,
                            shared->n_active, shared->orb_space, shared->C_mo);
@@ -4780,6 +5061,44 @@ static int32_t aim_gas_ensemble_resolve_request(
     memcpy(resolved->symmetry_fingerprint, request->symmetry_fingerprint, fp_len + 1u);
     memcpy(resolved->irrep_token, request->irrep, token_len + 1u);
     return AIM_OK;
+}
+
+/* Test-only: the orbital frame that the solver starts from for a seed and a specification, as the shared setup leaves it (the
+ * supplied rows, the completed virtual rows or the canonical rows of an automatic space, the repaired frame of an explicit
+ * space, all adapted to the irreps of the point group). A seed of the native SCF supplies the occupied rows only, so a test that
+ * needs the initial frame of the run cannot read it from the seed. *C_out [n_mo * nao] is allocated here; the caller frees it. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_test_seed_frame(
+    aim_ctx *ctx, const aim_wfn *seed, const aim_gasscf_spec *spec, int32_t *n_mo_out, double **C_out)
+{
+    if (!ctx || !seed || !spec || !n_mo_out || !C_out || !seed->no_occ) return AIM_ERR_ARG;
+    *n_mo_out = 0;
+    *C_out = NULL;
+    int32_t two_spin_S = 0;
+    if (seed->gasscf_state && seed->gasscf_state->two_spin_S >= 0) two_spin_S = seed->gasscf_state->two_spin_S;
+    else if (seed->has_spin_1rdm && seed->spin_two_S >= 0) two_spin_S = seed->spin_two_S;
+    else {
+        int32_t n_somo = 0;
+        for (int32_t i = 0; i < seed->n_no; ++i) if (fabs(seed->no_occ[i] - 1.0) <= 0.35) ++n_somo;
+        if (n_somo > 0 && ((int32_t)llround(seed->nelec) - n_somo) % 2 == 0) two_spin_S = n_somo;
+        else two_spin_S = ((int32_t)llround(seed->nelec) & 1) ? 1 : 0;
+    }
+    if (spec->multiplicity > 0 && spec->multiplicity - 1 > two_spin_S) two_spin_S = spec->multiplicity - 1;
+    aim_gas_ensemble_shared shared;
+    memset(&shared, 0, sizeof(shared));
+    const char *failure_stage = NULL;
+    int32_t rc = aim_gas_ensemble_shared_create(ctx, seed, spec, two_spin_S, &shared, &failure_stage);
+    if (rc == AIM_OK) {
+        const size_t count = (size_t)shared.n_mo * (size_t)shared.nao;
+        double *frame = (double *)malloc(count * sizeof(double));
+        if (!frame) rc = AIM_ERR_NOMEM;
+        else {
+            memcpy(frame, shared.C_mo, count * sizeof(double));
+            *C_out = frame;
+            *n_mo_out = shared.n_mo;
+        }
+    }
+    aim_gas_ensemble_shared_free(&shared);
+    return rc;
 }
 
 AIM_INTERNAL int32_t aim_gasscf_ensemble_symmetry_catalog_create_for_spec_internal(
@@ -7373,7 +7692,7 @@ static int32_t aim_gas_ensemble_point_evaluate(
     return AIM_OK;
 }
 
-static int32_t aim_gas_ensemble_project(void *user, int32_t n, double *vector)
+static int32_t aim_gas_ensemble_project_unscaled(void *user, int32_t n, double *vector)
 {
     aim_gas_ensemble_joint_work *work = (aim_gas_ensemble_joint_work *)user;
     if (!work || !vector || n != work->n_variable) return AIM_ERR_ARG;
@@ -7446,6 +7765,20 @@ static int32_t aim_gas_ensemble_project(void *user, int32_t n, double *vector)
         }
     }
     return AIM_OK;
+}
+
+/* The tangent projection of the joint solver: linear in its argument, applied at unit scale (aim_gasscf_apply_at_unit_scale). The
+ * Krylov directions and residuals of the trust subproblem are of any norm; the certificates inside the projection (the Stiefel
+ * constraints that are linearly dependent by the symmetry of the roots must be consistent, the gauge and the symmetry action must
+ * leave a defect below the tolerance) are tolerances on quantities that are linear in the vector. With the roots of the E
+ * multiplet of CH3 symmetric to about 1e-10, the consistency component of the null constraints was 0.2 of its absolute tolerance
+ * for a direction whose largest element was 15, in proportion to the norm of the direction, and 5.5 times the tolerance for the
+ * first direction scaled by 100: a refusal of the projection (status -9) that depended on the scale of the direction. */
+static int32_t aim_gas_ensemble_project(void *user, int32_t n, double *vector)
+{
+    aim_gas_ensemble_joint_work *work = (aim_gas_ensemble_joint_work *)user;
+    if (!work || !vector || n != work->n_variable) return AIM_ERR_ARG;
+    return aim_gasscf_apply_at_unit_scale(n, vector, aim_gas_ensemble_project_unscaled, user);
 }
 
 static double aim_gas_ensemble_array_scaled_defect(const double *a, const double *b, size_t n)
@@ -8214,8 +8547,11 @@ static int32_t aim_gas_ensemble_zero_sector_diagonalize(
         }
     }
     if (rc == AIM_OK) {
+        /* the coupling of the zero-weight roots through H, not the asymmetry of its matrix (zero for a Hermitian operator): the
+         * Rayleigh-Ritz rotation is made when the roots are coupled, and a trial point of the optimization has them coupled to
+         * first order in the step */
         for (size_t i = 0u; i < n_zero; ++i) for (size_t j = i + 1u; j < n_zero; ++j)
-            offdiag = fmax(offdiag, fabs(matrix[i * n_zero + j] - matrix[j * n_zero + i]));
+            offdiag = fmax(offdiag, fabs(0.5 * (matrix[i * n_zero + j] + matrix[j * n_zero + i])));
         if (offdiag > work->residual_tolerance || reorder) {
             rc = aim_dsyev((int32_t)n_zero, matrix, eval, evec);
             if (rc == AIM_OK) {
@@ -8315,6 +8651,64 @@ static int32_t aim_gas_ensemble_zero_weight_response(aim_gas_ensemble_joint_work
     }
     return rc;
 }
+
+/* The residual of every exact zero-weight root at the trial point, outside the span of the positive-weight roots of its sector:
+ * the Hamiltonian residual (H - E) c, E the Rayleigh quotient, with its components along the positive roots removed.
+ * A zero-weight root is a tracked eigenvector that the objective does not see, but the objective does see the rotation of a
+ * positive root into it. That rotation is a variable of the joint step, its gradient is the coupling <c_pos|H|c_zero>, and the
+ * step is what drives the coupling to zero; at a trial point that is not stationary the coupling is of first order in the
+ * step. A test of the full residual therefore refuses every trial that is not already converged: the first trial of the E
+ * multiplet of CH3 had a coupling of 7.3e-2 of a residual of 7.3e-2, and every trial down to the minimum radius was refused.
+ * The coupling is certified where it belongs, by the final validation, which checks the full residual of every tracked root.
+ * *worst_out is the largest norm, and sector_out and root_out (nullable) say where it occurs. */
+static int32_t aim_gas_ensemble_zero_root_residual(
+    aim_gas_ensemble_joint_work *work, double *worst_out, int32_t *sector_out, int32_t *root_out)
+{
+    if (!work || !work->trial || !worst_out) return AIM_ERR_ARG;
+    *worst_out = 0.0;
+    if (sector_out) *sector_out = -1;
+    if (root_out) *root_out = -1;
+    int32_t rc = AIM_OK;
+    for (int32_t b = 0; b < work->n_sector && rc == AIM_OK; ++b) {
+        aim_gas_ensemble_ci_sector *sector = &work->sectors[b];
+        if (!sector->global_weights || sector->n_det < 1 || sector->n_roots < 1) continue;
+        const size_t nd = (size_t)sector->n_det;
+        const double *roots = work->trial->ci_roots + sector->ci_offset;
+        double *hroot = (double *)calloc(nd, sizeof(double));
+        double *rho = (double *)calloc(nd, sizeof(double));
+        if (!hroot || !rho) { free(hroot); free(rho); return AIM_ERR_NOMEM; }
+        for (int32_t r = 0; r < sector->n_roots && rc == AIM_OK; ++r) {
+            if (sector->global_weights[r] != 0.0) continue;
+            const double *c = roots + (size_t)r * nd;
+            rc = aim_gas_ensemble_ci_h_apply(sector, sector->n_det, 1, c, hroot);
+            if (rc != AIM_OK) break;
+            const double energy = work->trial->root_energy[sector->root_offset + (size_t)r];
+            for (size_t i = 0u; i < nd; ++i) rho[i] = hroot[i] - energy * c[i];
+            for (int32_t j = 0; j < sector->n_roots && rc == AIM_OK; ++j) {
+                if (!(sector->global_weights[j] > 0.0)) continue;
+                const double *positive = roots + (size_t)j * nd;
+                double overlap = 0.0;
+                rc = aim_ddot(sector->n_det, positive, rho, &overlap);
+                if (rc == AIM_OK) rc = aim_daxpy(sector->n_det, -overlap, positive, rho);
+            }
+            double norm = 0.0;
+            if (rc == AIM_OK) rc = aim_dnrm2(sector->n_det, rho, &norm);
+            if (rc == AIM_OK && !isfinite(norm)) rc = AIM_ERR_PRECISION;
+            if (rc == AIM_OK && norm > *worst_out) {
+                *worst_out = norm;
+                if (sector_out) *sector_out = b;
+                if (root_out) *root_out = r;
+            }
+        }
+        free(hroot); free(rho);
+    }
+    return rc;
+}
+
+/* sweeps of the zero-weight response (the Rayleigh-Ritz of the zero-weight block, then the Newton correction outside the tracked
+ * space) before the trial is refused: the correction is a single Newton step, quadratically convergent, so a few sweeps reach the
+ * tolerance from the residual of any step that the trust region allows */
+#define AIM_GAS_ZERO_RESPONSE_SWEEPS 8
 
 static int32_t aim_gas_ensemble_retract(void *user, int32_t n, const double *step)
 {
@@ -8459,29 +8853,26 @@ static int32_t aim_gas_ensemble_retract(void *user, int32_t n, const double *ste
             aim_gas_ensemble_note_failure(work, "retracted trial Hamiltonian evaluation", rc, trial_objective, 1.0);
     }
     if (rc == AIM_OK) {
-        rc = aim_gas_ensemble_zero_weight_response(work);
-        if (rc != AIM_OK && work->diagnostic_stage[0] == '\0')
-            aim_gas_ensemble_note_failure(work, "zero-weight CI response after retraction", rc, 0.0, 0.0);
-    }
-    if (rc == AIM_OK) {
-        double trial_objective = 0.0;
-        rc = aim_gas_ensemble_point_evaluate(work, work->trial, &trial_objective, NULL);
-        if (rc != AIM_OK && work->diagnostic_stage[0] == '\0')
-            aim_gas_ensemble_note_failure(work, "post-response trial Hamiltonian evaluation", rc, trial_objective, 1.0);
-    }
-    if (rc == AIM_OK) {
+        /* the zero-weight roots follow the trial orbitals: sweeps of the Rayleigh-Ritz of their block and the Newton correction
+         * outside the tracked space, until their residual outside the positive roots is within the root tolerance */
         const double root_limit = fmax(work->residual_tolerance, 0.1 * work->gradient_tolerance);
-        for (int32_t b = 0; b < work->n_sector && rc == AIM_OK; ++b) {
-            const aim_gas_ensemble_ci_sector *sector = &work->sectors[b];
-            for (int32_t r = 0; r < sector->n_roots; ++r) {
-                if (sector->global_weights[r] == 0.0 &&
-                    work->trial->root_residual[sector->root_offset + (size_t)r] > root_limit) {
-                    rc = AIM_ERR_CONVERGE;
-                    aim_gas_ensemble_note_failure(work, "zero-weight root residual after retraction", rc,
-                        work->trial->root_residual[sector->root_offset + (size_t)r], root_limit);
-                    break;
-                }
+        double worst = 0.0;
+        for (int32_t sweep = 0; sweep < AIM_GAS_ZERO_RESPONSE_SWEEPS && rc == AIM_OK; ++sweep) {
+            rc = aim_gas_ensemble_zero_weight_response(work);
+            if (rc != AIM_OK && work->diagnostic_stage[0] == '\0')
+                aim_gas_ensemble_note_failure(work, "zero-weight CI response after retraction", rc, 0.0, 0.0);
+            double trial_objective = 0.0;
+            if (rc == AIM_OK) {
+                rc = aim_gas_ensemble_point_evaluate(work, work->trial, &trial_objective, NULL);
+                if (rc != AIM_OK && work->diagnostic_stage[0] == '\0')
+                    aim_gas_ensemble_note_failure(work, "post-response trial Hamiltonian evaluation", rc, trial_objective, 1.0);
             }
+            if (rc == AIM_OK) rc = aim_gas_ensemble_zero_root_residual(work, &worst, NULL, NULL);
+            if (rc == AIM_OK && worst <= root_limit) break;
+        }
+        if (rc == AIM_OK && !(worst <= root_limit)) {
+            rc = AIM_ERR_CONVERGE;
+            aim_gas_ensemble_note_failure(work, "zero-weight root residual after retraction", rc, worst, root_limit);
         }
     }
     if (rc == AIM_OK) work->trial_active = 1;
@@ -8579,6 +8970,56 @@ static int32_t aim_gas_ensemble_final_root_check(
     return rc;
 }
 
+/* The rank bound of the dense minimum certificate: the supported range (AIM_GASSCF_MINIMUM_CERTIFICATE_MAX_RANK), or the smaller one
+ * that a test asks for. */
+static int32_t aim_gas_ensemble_certificate_rank_bound(const aim_gas_ensemble_joint_work *work)
+{
+    const int32_t supported = AIM_GASSCF_MINIMUM_CERTIFICATE_MAX_RANK;
+    if (work && work->ctx && work->ctx->gasscf_certificate_max_rank > 0 &&
+        work->ctx->gasscf_certificate_max_rank < supported) return work->ctx->gasscf_certificate_max_rank;
+    return supported;
+}
+
+/* A solve whose projected tangent is above the rank bound is refused after the optimization, when the certificate counts it: the
+ * whole solve was then spent on a result that the minimum claim cannot accept. On the finite-group path the group of the state
+ * is locked before the solve, and the rank is a property of the reduced coordinates and of that group, not of the point (a state
+ * whose symmetry is released during the solve can only gain directions), so a count at the initial point that is above the bound is
+ * the count at the end, and the solve is refused before the first step at the price of one application of the projector per
+ * reduced coordinate. The exact-axial path recomputes its orbital projection at every point and is not counted in advance. The
+ * rank is at most the number of reduced coordinates, so a solve with no more coordinates than the bound needs no count. Only a
+ * measured rank above the bound refuses: a count that fails for any other reason leaves the decision to the certificate, which
+ * repeats its checks, and the diagnostic that the failed count left is dropped. */
+static int32_t aim_gas_ensemble_minimum_certificate_preflight(aim_gas_ensemble_joint_work *work)
+{
+    if (!work || !work->require_minimum_certificate || (work->shared && work->shared->exact_axial)) return AIM_OK;
+    const int32_t bound = aim_gas_ensemble_certificate_rank_bound(work);
+    const int32_t n = work->n_variable_reduced;
+    if (n <= bound) return AIM_OK;
+    int32_t rank = -1;
+    char saved_stage[sizeof(work->diagnostic_stage)];
+    memcpy(saved_stage, work->diagnostic_stage, sizeof(saved_stage));
+    const int32_t saved_status = work->diagnostic_status;
+    const double saved_value = work->diagnostic_value, saved_scale = work->diagnostic_scale;
+    const int32_t count_rc = aim_gasscf_projected_rank_count(n, aim_gas_ensemble_reduced_projector_apply, work, 1e-10, &rank);
+    if (work->diagnostics_enabled) {
+        fprintf(stderr, "gasscf-joint tangent preflight: rank=%d bound=%d reduced=%d ambient=%d status=%d\n",
+            (int)rank, (int)bound, (int)n, (int)work->n_variable, (int)count_rc);
+        fflush(stderr);
+    }
+    if (count_rc != AIM_OK) {
+        memcpy(work->diagnostic_stage, saved_stage, sizeof(saved_stage));
+        work->diagnostic_status = saved_status;
+        work->diagnostic_value = saved_value;
+        work->diagnostic_scale = saved_scale;
+        return AIM_OK;
+    }
+    if (rank <= bound) return AIM_OK;
+    work->n_projected_tangent = rank;
+    aim_gas_ensemble_note_failure(work, "projected tangent rank exceeds dense certificate bound (preflight)",
+        AIM_ERR_CONVERGE, (double)rank, (double)bound);
+    return AIM_ERR_CONVERGE;
+}
+
 /* A ground-root return is accepted only after a complete projected Hessian
  * certificate. Large matrix-free Ritz samples cannot rule out an unvisited
  * negative mode, so this source slice refuses a minimum claim above the
@@ -8590,11 +9031,12 @@ static int32_t aim_gas_ensemble_minimum_certificate(aim_gas_ensemble_joint_work 
     const int32_t n = work->n_variable_reduced;
     if (n == 0) { work->n_projected_tangent = 0; return AIM_OK; }
     aim_gasscf_projected_hessian_report certificate;
-    const size_t workspace_limit = (size_t)64u * 1024u * 1024u;
+    const size_t workspace_limit = AIM_GASSCF_MINIMUM_CERTIFICATE_SCRATCH_BYTES;
+    const int32_t rank_bound = aim_gas_ensemble_certificate_rank_bound(work);
     const int32_t rc = aim_gasscf_projected_hessian_certify_minimum(n,
         aim_gas_ensemble_reduced_projector_apply, work,
         aim_gas_ensemble_reduced_hvp, work, 1e-10,
-        AIM_GASSCF_MINIMUM_CERTIFICATE_MAX_RANK, workspace_limit, 1e-7, 1e-8, &certificate);
+        rank_bound, workspace_limit, 1e-7, 1e-8, &certificate);
     if (certificate.rank >= 0) work->n_projected_tangent = certificate.rank;
     if (work->diagnostics_enabled) {
         fprintf(stderr, "gasscf-joint tangent certificate: rank=%d reduced=%d ambient=%d hvp=%d workspace=%zu/%zu symmetry=%.3e/%.3e min-eigenvalue=%.3e max-eigenvalue=%.3e status=%d\n",
@@ -8606,9 +9048,9 @@ static int32_t aim_gas_ensemble_minimum_certificate(aim_gas_ensemble_joint_work 
     }
     if (rc != AIM_OK && certificate.failure_stage) {
         double value = 0.0, scale = 0.0;
-        if (certificate.rank > AIM_GASSCF_MINIMUM_CERTIFICATE_MAX_RANK) {
+        if (certificate.rank > rank_bound) {
             value = (double)certificate.rank;
-            scale = (double)AIM_GASSCF_MINIMUM_CERTIFICATE_MAX_RANK;
+            scale = (double)rank_bound;
         } else if (certificate.workspace_bytes > workspace_limit) {
             value = (double)certificate.workspace_bytes;
             scale = (double)workspace_limit;
@@ -9496,7 +9938,9 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_internal(
         options.curvature_tolerance = 1e-10;
         options.acceptance_ratio = 0.1;
         work.require_minimum_certificate = options.mode == AIM_GASSCF_JOINT_MINIMIZE;
-        rc = aim_gasscf_joint_optimize(work.n_variable_reduced, aim_gas_ensemble_reduced_hvp,
+        /* a caller that accepts an unconverged result is given the stationary state with the refusal of the certificate, as before */
+        rc = allow_unconverged ? AIM_OK : aim_gas_ensemble_minimum_certificate_preflight(&work);
+        if (rc == AIM_OK) rc = aim_gasscf_joint_optimize(work.n_variable_reduced, aim_gas_ensemble_reduced_hvp,
             aim_gas_ensemble_reduced_project, &work, &callbacks, &options, &joint_report);
     }
     if (rc == AIM_OK) failure_stage = "accepted-point stationarity and symmetry certification";

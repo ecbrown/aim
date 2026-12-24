@@ -225,14 +225,23 @@ static int test_epr_h_ch3_and_oh(aim_ctx *ctx)
     if (!expect(ok_ch3_gas && ok_ch3_rohf,
                 "Planar CH3 GASSCF achieves exact S^2=0.75, positive 13C and negative McConnell 1H polarization")) return 0;
 
-    /* 3. OH radical GASSCF rigid-translation origin invariance */
+    /* 3. OH radical GASSCF rigid-translation origin invariance. The contact term is not stationary in the state: its error is
+     * linear in the orbital gradient at which the GASSCF stops, and the default of 1e-5 leaves the 17O coupling 2e-4 MHz apart in
+     * two translated copies (6e-7 of its size) and 0.025 MHz from the converged value. The translation is exact, so what the test
+     * measures is convergence: it asks for the gradient of 1e-8, at which the copies agree to 1e-6 MHz (CONVENTIONS.md, GASSCF
+     * convergence of a property that is not stationary). */
     const double z_oh[2] = {8.0, 1.0};
     const double xyz_oh1[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 1.832};
     const double shift[3] = {3.7, -2.1, 4.5};
     const double xyz_oh2[6] = {shift[0], shift[1], shift[2], shift[0], shift[1], 1.832 + shift[2]};
+    aim_gasscf_spec oh_spec;
+    memset(&oh_spec, 0, sizeof(oh_spec));
+    oh_spec.n_inactive = -1;
+    oh_spec.grad_tol = 1e-8;
+    oh_spec.max_iterations = 200;
     aim_gasscf_solve_report gr1, gr2;
-    aim_wfn *oh1 = aim_wfn_gasscf_from_geometry(ctx, 2, z_oh, xyz_oh1, 0, 2, NULL, &gr1);
-    aim_wfn *oh2 = aim_wfn_gasscf_from_geometry(ctx, 2, z_oh, xyz_oh2, 0, 2, NULL, &gr2);
+    aim_wfn *oh1 = aim_wfn_gasscf_from_geometry(ctx, 2, z_oh, xyz_oh1, 0, 2, &oh_spec, &gr1);
+    aim_wfn *oh2 = aim_wfn_gasscf_from_geometry(ctx, 2, z_oh, xyz_oh2, 0, 2, &oh_spec, &gr2);
     if (!oh1) fprintf(stderr, "GASSCF of OH returned NULL (status %d): %s\n", (int)gr1.status, gr1.detail);
     if (!oh2) fprintf(stderr, "GASSCF of the shifted OH returned NULL (status %d): %s\n", (int)gr2.status, gr2.detail);
     aim_epr_nucleus_result on1[2], on2[2];

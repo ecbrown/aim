@@ -18,6 +18,19 @@ enum aim_gasscf_ci_tangent_mode {
  * ensemble retraction implementations. */
 AIM_INTERNAL double aim_gasscf_ci_dot(int32_t n, const double *a, const double *b);
 
+/* A linear operator applied in place to a vector: the tangent projections of the joint solver. */
+typedef int32_t (*aim_gasscf_inplace_fn)(void *context, int32_t n, double *vector);
+
+/* Apply a linear operator in place to the vector scaled by a power of two to a two-norm below one, and scale the result back. A
+ * vector of at most unit norm is passed as it is, and a vector whose norm is not finite is passed as it is (the operator
+ * refuses it). The certificates of the tangent projections are tolerances on quantities that are linear in the vector they
+ * project, and several are absolute (the consistency of the Stiefel constraints, the defect of the gauge, the defect of the
+ * symmetry action); a Krylov solver rescales its directions freely, so the verdict of an absolute tolerance on a linear quantity
+ * was a verdict on the normalization of the vector and not on the vector. The scaling is exact in binary floating point, so the
+ * result is the one of the unscaled call wherever that call certifies, and only a verdict that depended on the scale changes. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_apply_at_unit_scale(
+    int32_t n, double *vector, aim_gasscf_inplace_fn operation, void *context);
+
 /* Orthonormal coordinates for the exact image of a certified orthogonal
  * projector.  An identity image is stored implicitly.  Non-identity bases
  * use column vectors in ambient coordinates and are certified complete by
@@ -68,6 +81,13 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_projected_basis_defects(
 AIM_INTERNAL AIM_MAYBE_UNUSED void aim_gasscf_projected_basis_destroy(
     aim_gasscf_projected_basis *basis);
 
+/* The supported range of the dense minimum certificate. A projected tangent of at most this rank is certified by one exact
+ * Hessian-vector product per direction and a full eigensolve (the cost is the products); a larger rank, or a scratch estimate
+ * above the byte limit, refuses the minimum claim. Raised from 512 for 1.1.1: the rank bound was a limit of the range, not of
+ * the method (CONVENTIONS.md, joint scalar GASSCF). */
+enum { AIM_GASSCF_MINIMUM_CERTIFICATE_MAX_RANK = 1024 };
+#define AIM_GASSCF_MINIMUM_CERTIFICATE_SCRATCH_BYTES ((size_t)64u * 1024u * 1024u)
+
 typedef struct aim_gasscf_projected_hessian_report {
     int32_t rank;
     int32_t hvp_applications;
@@ -84,6 +104,15 @@ typedef struct aim_gasscf_projected_hessian_report {
  * spectrum. A lowest eigenvalue below the negative relative cutoff returns AIM_ERR_CONVERGE. The rank and workspace
  * bounds are internal resource limits, not approximations to the stability test. Projector/HVP callback scratch and
  * opaque eigensolver-provider allocations are outside the reported certificate-local scratch bound. */
+/* The rank of a certified orthogonal projector: its trace, which must be an integer to the check tolerance of the basis. One
+ * application of the projector per coordinate and no basis; AIM_ERR_PRECISION if the trace is not an integer. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_projected_rank_count(
+    int32_t n_ambient,
+    aim_gas_ci_batch_op_fn projector,
+    void *projector_context,
+    double tolerance,
+    int32_t *rank_out);
+
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_projected_hessian_certify_minimum(
     int32_t n_ambient,
     aim_gas_ci_batch_op_fn projector,

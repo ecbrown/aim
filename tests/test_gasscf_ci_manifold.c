@@ -6,6 +6,7 @@
 
 #include "aim_gasscf_ci_manifold.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -155,6 +156,99 @@ static int ci_test_complete_projected_hessian_certificate(void)
         return 0;
     }
     puts("complete projected Hessian certificate: nonidentity rank-129 restriction, positive spectrum, negative off-diagonal mode, rank/resource refusals");
+    return 1;
+}
+
+/* The supported range of the dense minimum certificate (AIM_GASSCF_MINIMUM_CERTIFICATE_MAX_RANK, raised from 512 to 1024): a
+ * diagonal Hessian on the first `keep` coordinates of an ambient space of `n`, whose exact projected rank is `keep`. */
+typedef struct ci_test_range_model {
+    int32_t n;
+    int32_t keep;
+    int32_t calls;
+} ci_test_range_model;
+
+static int32_t ci_test_range_project(void *context, int32_t n, int32_t n_vec, const double *input, double *output)
+{
+    const ci_test_range_model *model = (const ci_test_range_model *)context;
+    if (!model || n != model->n || n_vec != 1 || !input || !output) return AIM_ERR_ARG;
+    for (int32_t i = 0; i < n; ++i) output[i] = i < model->keep ? input[i] : 0.0;
+    return AIM_OK;
+}
+
+static int32_t ci_test_range_hvp(void *context, int32_t n, const double *input, double *output)
+{
+    ci_test_range_model *model = (ci_test_range_model *)context;
+    if (!model || n != model->n || !input || !output) return AIM_ERR_ARG;
+    ++model->calls;
+    for (int32_t i = 0; i < n; ++i) output[i] = (i < model->keep ? 2.0 * (1.0 + 0.001 * (double)(i % 7)) : 0.0) * input[i];
+    return AIM_OK;
+}
+
+static int ci_test_certificate_range(void)
+{
+    const size_t limit = AIM_GASSCF_MINIMUM_CERTIFICATE_SCRATCH_BYTES;
+    const int32_t cap = AIM_GASSCF_MINIMUM_CERTIFICATE_MAX_RANK;
+    aim_gasscf_projected_hessian_report report;
+    /* rank 700: above the bound of 1.1.0 (512), within the supported range; a non-identity projector, so the basis is built */
+    ci_test_range_model m = {701, 700, 0};
+    int32_t rc = aim_gasscf_projected_hessian_certify_minimum(m.n, ci_test_range_project, &m, ci_test_range_hvp, &m,
+        1e-10, cap, limit, 1e-7, 1e-8, &report);
+    if (cap < 1024 || rc != AIM_OK || report.rank != 700 || report.hvp_applications != 700 || m.calls != 700 ||
+        !ci_test_close(report.minimum_eigenvalue, 2.0, 1e-12) || !ci_test_close(report.maximum_eigenvalue, 2.012, 1e-12) ||
+        report.workspace_bytes == 0u || report.workspace_bytes > limit) {
+        fprintf(stderr, "a projected rank of 700 was not certified (status %d, rank %d, HVP %d, min %.3e, scratch %zu)\n",
+            (int)rc, (int)report.rank, (int)report.hvp_applications, report.minimum_eigenvalue, report.workspace_bytes);
+        return 0;
+    }
+    /* the rank equal to the bound is certified, the next one is refused by name before any product */
+    m = (ci_test_range_model){cap, cap, 0};
+    rc = aim_gasscf_projected_hessian_certify_minimum(m.n, NULL, NULL, ci_test_range_hvp, &m,
+        1e-10, cap, limit, 1e-7, 1e-8, &report);
+    if (rc != AIM_OK || report.rank != cap || m.calls != cap || report.workspace_bytes > limit) {
+        fprintf(stderr, "a projected rank equal to the bound %d was not certified (status %d, rank %d)\n",
+            (int)cap, (int)rc, (int)report.rank);
+        return 0;
+    }
+    m = (ci_test_range_model){cap + 1, cap + 1, 0};
+    rc = aim_gasscf_projected_hessian_certify_minimum(m.n, NULL, NULL, ci_test_range_hvp, &m,
+        1e-10, cap, limit, 1e-7, 1e-8, &report);
+    if (rc != AIM_ERR_CONVERGE || report.rank != cap + 1 || report.hvp_applications != 0 || m.calls != 0 ||
+        !report.failure_stage || strcmp(report.failure_stage, "projected tangent rank exceeds dense certificate bound") != 0) {
+        fprintf(stderr, "a projected rank above the bound %d was not refused by name (status %d, rank %d)\n",
+            (int)cap, (int)rc, (int)report.rank);
+        return 0;
+    }
+    /* a rank within the bound whose scratch is not within the limit: refused by the scratch, with the scratch that it needs */
+    m = (ci_test_range_model){1000, 1000, 0};
+    const size_t small_limit = (size_t)30u * 1024u * 1024u;
+    rc = aim_gasscf_projected_hessian_certify_minimum(m.n, NULL, NULL, ci_test_range_hvp, &m,
+        1e-10, cap, small_limit, 1e-7, 1e-8, &report);
+    if (rc != AIM_ERR_CONVERGE || report.rank != 1000 || report.hvp_applications != 0 || m.calls != 0 ||
+        report.workspace_bytes <= small_limit || !report.failure_stage ||
+        strcmp(report.failure_stage, "dense projected-Hessian workspace bound") != 0) {
+        fprintf(stderr, "a rank of 1000 was not refused by its scratch (status %d, rank %d, scratch %zu)\n",
+            (int)rc, (int)report.rank, report.workspace_bytes);
+        return 0;
+    }
+    /* a small rank in a large ambient space: certified. An estimate of the scratch at the new bound alone (1024 columns of 4110
+     * coordinates and the dense matrices, 68 MB) would have refused what the bound of 512 certified (34 MB) */
+    m = (ci_test_range_model){4110, 4, 0};
+    rc = aim_gasscf_projected_hessian_certify_minimum(m.n, ci_test_range_project, &m, ci_test_range_hvp, &m,
+        1e-10, cap, limit, 1e-7, 1e-8, &report);
+    if (rc != AIM_OK || report.rank != 4 || m.calls != 4 || !ci_test_close(report.minimum_eigenvalue, 2.0, 1e-12)) {
+        fprintf(stderr, "a rank of 4 in an ambient space of 4110 was not certified (status %d, rank %d, scratch %zu)\n",
+            (int)rc, (int)report.rank, report.workspace_bytes);
+        return 0;
+    }
+    /* the count of the rank alone: the trace, one application per coordinate, no basis */
+    m = (ci_test_range_model){701, 700, 0};
+    int32_t counted = -1;
+    if (aim_gasscf_projected_rank_count(m.n, ci_test_range_project, &m, 1e-10, &counted) != AIM_OK || counted != 700 ||
+        aim_gasscf_projected_rank_count(m.n, NULL, NULL, 1e-10, &counted) != AIM_OK || counted != 701) {
+        fprintf(stderr, "the rank count of a projector is %d\n", (int)counted);
+        return 0;
+    }
+    puts("minimum certificate range: rank 700 and the bound certified, the next rank refused by name, scratch refusal, rank 4 in 4110 coordinates, rank count");
     return 1;
 }
 
@@ -386,6 +480,25 @@ static int32_t ci_test_oblique_projector2(
     return AIM_OK;
 }
 
+/* The projector onto the third coordinate with a symmetric coupling of 1e-9 between the first two: idempotent to 1e-9, inside the
+ * check tolerance of 2e-9 of the tolerance 1e-10, and the columns of the first two coordinates are noise of norm 1e-9, above the
+ * Gram-Schmidt threshold of 4e-10. Taken for basis vectors they are two directions of a range whose trace is one. */
+static int32_t ci_test_noisy_projector3(
+    void *context, int32_t n, int32_t n_vec, const double *input, double *output)
+{
+    (void)context;
+    if (n != 3 || n_vec < 1 || !input || !output) return AIM_ERR_ARG;
+    const double noise = 1e-9;
+    for (int32_t r = 0; r < n_vec; ++r) {
+        const double *x = input + (size_t)r * 3u;
+        double *y = output + (size_t)r * 3u;
+        y[0] = noise * x[1];
+        y[1] = noise * x[0];
+        y[2] = x[2];
+    }
+    return AIM_OK;
+}
+
 static int32_t ci_test_hvp4(void *context, const double *input, double *output)
 {
     const double *h = (const double *)context;
@@ -395,6 +508,101 @@ static int32_t ci_test_hvp4(void *context, const double *input, double *output)
         for (int32_t j = 0; j < 4; ++j) output[i] += h[(size_t)i * 4u + (size_t)j] * input[j];
     }
     return AIM_OK;
+}
+
+/* An operator with an absolute certificate on a linear quantity, the kind that the tangent projections carry: it doubles its
+ * argument in place and refuses (as a projection failure) if the overlap of the argument with a fixed direction that is
+ * null only to 1e-10 exceeds 1e-8. */
+typedef struct ci_test_scale_probe {
+    int32_t calls;
+    double largest_seen;
+} ci_test_scale_probe;
+
+static int32_t ci_test_absolute_certificate(void *context, int32_t n, double *vector)
+{
+    ci_test_scale_probe *probe = (ci_test_scale_probe *)context;
+    if (!probe || !vector || n != 4) return AIM_ERR_ARG;
+    ++probe->calls;
+    double overlap = 0.0, largest = 0.0;
+    for (int32_t i = 0; i < n; ++i) {
+        overlap += 1e-10 * vector[i];
+        largest = fmax(largest, fabs(vector[i]));
+    }
+    probe->largest_seen = largest;
+    if (fabs(overlap) > 1e-8) return AIM_ERR_PRECISION;
+    for (int32_t i = 0; i < n; ++i) vector[i] *= 2.0;
+    return AIM_OK;
+}
+
+static int ci_test_unit_scale_application(void)
+{
+    ci_test_scale_probe probe = {0, 0.0};
+    const double unit[4] = {0.3, -0.4, 0.5, 0.25};
+    double direct[4];
+    memcpy(direct, unit, sizeof(direct));
+    if (ci_test_absolute_certificate(&probe, 4, direct) != AIM_OK) {
+        fprintf(stderr, "unit-scale control: the certificate refused a vector of unit size\n");
+        return 0;
+    }
+    /* a vector of at most unit norm is passed as it is, bit for bit */
+    double small[4];
+    memcpy(small, unit, sizeof(small));
+    probe.calls = 0;
+    if (aim_gasscf_apply_at_unit_scale(4, small, ci_test_absolute_certificate, &probe) != AIM_OK ||
+        probe.calls != 1 || memcmp(small, direct, sizeof(small)) != 0 || probe.largest_seen != 0.5) {
+        fprintf(stderr, "unit-scale control: a vector of norm below one was changed on its way to the operator\n");
+        return 0;
+    }
+    /* the same direction a thousand and a billion times larger: the absolute certificate refuses it applied directly,
+     * and the call at unit scale returns the result of the direction, scaled back exactly */
+    const double factors[3] = {1e3, 1e6, 1.0e9};
+    for (int k = 0; k < 3; ++k) {
+        double big[4], expected[4];
+        for (int i = 0; i < 4; ++i) { big[i] = unit[i] * factors[k]; expected[i] = direct[i] * factors[k]; }
+        double refused[4];
+        memcpy(refused, big, sizeof(refused));
+        if (ci_test_absolute_certificate(&probe, 4, refused) != AIM_ERR_PRECISION) {
+            fprintf(stderr, "unit-scale control: the absolute certificate accepted a direction of scale %.0e\n", factors[k]);
+            return 0;
+        }
+        probe.calls = 0;
+        const int32_t rc = aim_gasscf_apply_at_unit_scale(4, big, ci_test_absolute_certificate, &probe);
+        if (rc != AIM_OK || probe.calls != 1 || probe.largest_seen >= 1.0 || probe.largest_seen < 0.0625) {
+            fprintf(stderr, "unit-scale control: the operator saw a vector of size %.3e at scale %.0e (status %d)\n",
+                probe.largest_seen, factors[k], (int)rc);
+            return 0;
+        }
+        for (int i = 0; i < 4; ++i) {
+            /* the scaling is by a power of two, so the scaled-back result is the unit result times the factor to a rounding */
+            if (fabs(big[i] - expected[i]) > 4.0 * DBL_EPSILON * fabs(expected[i])) {
+                fprintf(stderr, "unit-scale control: element %d of the scaled-back result is %.17g, expected %.17g\n",
+                    i, big[i], expected[i]);
+                return 0;
+            }
+        }
+    }
+    /* a power-of-two scaling is exact: a direction that is itself a power of two times a unit one is returned exactly */
+    double exact[4] = {0.3 * 1024.0, -0.4 * 1024.0, 0.5 * 1024.0, 0.25 * 1024.0};
+    if (aim_gasscf_apply_at_unit_scale(4, exact, ci_test_absolute_certificate, &probe) != AIM_OK) {
+        fprintf(stderr, "unit-scale control: a power-of-two multiple was refused\n");
+        return 0;
+    }
+    for (int i = 0; i < 4; ++i)
+        if (exact[i] != direct[i] * 1024.0) {
+            fprintf(stderr, "unit-scale control: a power-of-two multiple was not returned exactly\n");
+            return 0;
+        }
+    /* a vector that is not finite is passed to the operator, which refuses it; the empty and malformed calls are arguments errors */
+    double bad[4] = {1.0, INFINITY, 0.0, 0.0};
+    probe.calls = 0;
+    (void)aim_gasscf_apply_at_unit_scale(4, bad, ci_test_absolute_certificate, &probe);
+    if (probe.calls != 1 || aim_gasscf_apply_at_unit_scale(4, NULL, ci_test_absolute_certificate, &probe) != AIM_ERR_ARG ||
+        aim_gasscf_apply_at_unit_scale(4, small, NULL, &probe) != AIM_ERR_ARG) {
+        fprintf(stderr, "unit-scale control: a non-finite or malformed call was not handled as an argument error\n");
+        return 0;
+    }
+    puts("unit-scale application: a direction of any norm reaches the absolute certificate at unit size and returns scaled back exactly");
+    return 1;
 }
 
 static int ci_test_close(double actual, double expected, double tolerance)
@@ -426,6 +634,8 @@ static void ci_test_set_h(ci_test_operator *op, double h00, double h01, double h
 int main(void)
 {
     if (!ci_test_complete_projected_hessian_certificate()) return 1;
+    if (!ci_test_unit_scale_application()) return 1;
+    if (!ci_test_certificate_range()) return 1;
     aim_gasscf_projected_basis *basis = NULL;
     int32_t basis_rank = -1;
     if (aim_gasscf_projected_basis_create_bounded(4, ci_test_projector4, NULL, 1e-12,
@@ -524,6 +734,26 @@ int main(void)
         fprintf(stderr, "non-orthogonal idempotent projector was accepted as a range projector\n");
         aim_gasscf_projected_basis_destroy(basis);
         return 1;
+    }
+    {
+        /* noise of the projector at its check tolerance must not make spurious basis vectors: the range has the rank of its
+         * trace, and its basis is found from the large columns (the pivoted Cholesky), not from the noise columns */
+        const double unit_range[1] = {1.0};
+        const double expected_range[3] = {0.0, 0.0, 1.0};
+        double actual_range[3] = {0.0, 0.0, 0.0};
+        basis = NULL;
+        basis_rank = -1;
+        if (aim_gasscf_projected_basis_create_bounded(3, ci_test_noisy_projector3, NULL, 1e-10, 3,
+                &basis, &basis_rank) != AIM_OK || !basis || basis_rank != 1 ||
+            aim_gasscf_projected_basis_rank(basis) != 1 ||
+            aim_gasscf_projected_basis_lift(basis, 1, unit_range, actual_range) != AIM_OK ||
+            fabs(actual_range[0]) > 2e-9 || fabs(actual_range[1]) > 2e-9 || fabs(actual_range[2] - expected_range[2]) > 2e-9) {
+            fprintf(stderr, "a projector with noise at its check tolerance did not expose its rank-one range\n");
+            aim_gasscf_projected_basis_destroy(basis);
+            return 1;
+        }
+        aim_gasscf_projected_basis_destroy(basis);
+        printf("noisy rank-one projector: range from the pivoted Cholesky, no spurious Gram-Schmidt vector\n");
     }
 
     {

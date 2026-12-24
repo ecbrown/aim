@@ -6,9 +6,18 @@
 
 #include "aim_gasscf_joint.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* The resolution of the objective, in units of DBL_EPSILON times its size. The energy of a state is a sum of terms as large as, and
+ * larger than, the total (the nuclear repulsion and the one- and two-electron energies of a molecule of 75 hartree), so the
+ * difference of two energies of nearby states carries a few units of that rounding: 3.4 times 2.2e-16 times 75 hartree (5.7e-14) was the
+ * largest difference seen in the full-valence water, whose steps below the resolution (a predicted reduction of 2e-16 at a gradient
+ * of 5e-8) were rejected for lack of an energy decrease until the trust radius had collapsed. Sixteen units is above that by a
+ * factor of almost five. */
+enum { AIM_GASSCF_JOINT_OBJECTIVE_NOISE_UNITS = 16 };
 
 static int32_t aim_gasscf_joint_finite_vector(int32_t n, const double *v)
 {
@@ -340,7 +349,19 @@ int32_t aim_gasscf_joint_optimize(
             const double ratio = actual / predicted;
             report_out->last_actual_reduction = actual;
             report_out->last_acceptance_ratio = ratio;
-            if (isfinite(ratio) && actual > 0.0 && ratio > options->acceptance_ratio) {
+            const int resolved_accept = isfinite(ratio) && actual > 0.0 && ratio > options->acceptance_ratio;
+            /* A step whose predicted reduction is below the resolution of the objective cannot be judged by the objective: the
+             * energy that it should lower is not resolved, and the ratio of two noises is not a measure of the model. It is
+             * judged by the gradient, the quantity that the solve has to make small: it is accepted if the objective is not
+             * worse than its own resolution and the projected gradient has fallen by the acceptance ratio. A step that the
+             * objective accepts is accepted as before, and a step that lowers neither is rejected as before. */
+            const double noise = options->mode == AIM_GASSCF_JOINT_MINIMIZE
+                ? (double)AIM_GASSCF_JOINT_OBJECTIVE_NOISE_UNITS * DBL_EPSILON *
+                  fmax(1.0, fmax(fabs(objective), fabs(trial_objective)))
+                : 0.0;
+            const int noise_accept = !resolved_accept && noise > 0.0 && predicted <= noise && actual >= -noise &&
+                trial_norm < (1.0 - options->acceptance_ratio) * gradient_norm;
+            if (resolved_accept || noise_accept) {
                 rc = callbacks->commit(user);
                 if (rc != AIM_OK) {
                     callbacks->rollback(user);
@@ -351,7 +372,8 @@ int32_t aim_gasscf_joint_optimize(
                 memcpy(gradient, trial_gradient, (size_t)n * sizeof(double));
                 ++report_out->accepted_steps;
                 accepted = 1;
-                if (ratio > 0.75 && boundary_hit)
+                if (noise_accept) ++report_out->noise_limited_steps; /* the objective says nothing of the model: the radius stays */
+                else if (ratio > 0.75 && boundary_hit)
                     radius = fmin(options->maximum_radius, 2.0 * radius);
                 else if (ratio < 0.25) radius = fmax(options->minimum_radius, 0.25 * radius);
                 report_out->final_objective = objective;

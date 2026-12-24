@@ -1285,6 +1285,8 @@ static int run_ci_model(void)
 }
 
 
+static int check_seed_frame_symmetrized(const aim_wfn *seed, const aim_gasscf_spec *spec, int32_t expected_ops, double noise);
+
 static int run_case(const char *name)
 {
     mol m;
@@ -1323,6 +1325,11 @@ static int run_case(const char *name)
         }
     }
     if (m.seed_noise > 0.0 && perturb_seed(seed, m.seed_noise)) {
+        aim_wfn_destroy(seed);
+        return 1;
+    }
+    if (m.seed_noise > 0.0 && check_seed_frame_symmetrized(seed, &m.spec, (int32_t)m.order, m.seed_noise) != 0) {
+        fprintf(stderr, "%s: the frame built from a seed with host noise is not symmetric to rounding\n", name);
         aim_wfn_destroy(seed);
         return 1;
     }
@@ -1443,14 +1450,65 @@ static int run_case(const char *name)
     return 0;
 }
 
+/* A seed that carries the noise of a host SCF stopped on a gradient (every coefficient perturbed, within the state tolerance of the
+ * run) is symmetric to that noise, and the frame that the solver builds from it is symmetric to rounding: the density of its
+ * occupied rows is a fixed point of the symmetrization over the group of the integrals, and the density of the seed is not (the
+ * change is the noise). An RHF determinant seed: every row is doubly occupied. */
+static int check_seed_frame_symmetrized(const aim_wfn *seed, const aim_gasscf_spec *spec, int32_t expected_ops, double noise)
+{
+    if (!seed || !spec || !seed->no_C || seed->n_no < 1 || expected_ops < 2) return 1;
+    const int32_t nao = seed->nao, n_occ = seed->n_no;
+    const size_t nn = (size_t)nao * (size_t)nao;
+    double *S = (double *)calloc(nn, sizeof(double)), *T = (double *)calloc(nn, sizeof(double));
+    double *V = (double *)calloc(nn, sizeof(double)), *h = (double *)calloc(nn, sizeof(double));
+    double *D_seed = (double *)calloc(nn, sizeof(double)), *D_frame = (double *)calloc(nn, sizeof(double));
+    double *frame = NULL;
+    int32_t n_mo = 0;
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    aim_ints *ints = NULL;
+    aim_gas_sym *gs = NULL;
+    int rc = 1;
+    if (!S || !T || !V || !h || !D_seed || !D_frame || !ctx) goto done;
+    if (aim_ctx_set_param_str(ctx, "sym.mode", "auto", NULL, 0) != AIM_OK || aim_md_int1e(seed, S, T, V) != AIM_OK) goto done;
+    for (size_t i = 0u; i < nn; ++i) h[i] = T[i] + V[i];
+    ints = aim_ints_create(seed);
+    if (!ints) goto done;
+    gs = aim_gas_sym_create(ctx, seed, ints, S, h);
+    if (!gs || aim_gasscf_test_seed_frame(ctx, seed, spec, &n_mo, &frame) != AIM_OK || !frame || n_mo < n_occ) goto done;
+    for (int32_t i = 0; i < n_occ; ++i) {
+        const double *cs = seed->no_C + (size_t)i * (size_t)nao, *cf = frame + (size_t)i * (size_t)nao;
+        for (int32_t p = 0; p < nao; ++p) for (int32_t q = 0; q < nao; ++q) {
+            D_seed[(size_t)p * (size_t)nao + (size_t)q] += cs[p] * cs[q];
+            D_frame[(size_t)p * (size_t)nao + (size_t)q] += cf[p] * cf[q];
+        }
+    }
+    int32_t ops_seed = 0, ops_frame = 0;
+    double change_seed = 0.0, change_frame = 0.0;
+    if (aim_gas_sym_symmetrize_densities(gs, 1, D_seed, &ops_seed, &change_seed) != AIM_OK ||
+        aim_gas_sym_symmetrize_densities(gs, 1, D_frame, &ops_frame, &change_frame) != AIM_OK) goto done;
+    fprintf(stderr, "seed frame symmetrization: noise %.1e, seed density changes %.2e over %d operations, frame density %.2e over %d\n",
+        noise, change_seed, (int)ops_seed, change_frame, (int)ops_frame);
+    if (ops_seed != expected_ops || ops_frame != expected_ops || !(change_seed > 1e-3 * noise) || change_frame > 1e-12) goto done;
+    rc = 0;
+done:
+    aim_gas_sym_destroy(gs);
+    aim_ints_destroy(ints);
+    aim_ctx_destroy(ctx);
+    free(S); free(T); free(V); free(h); free(D_seed); free(D_frame); free(frame);
+    return rc;
+}
+
+/* The initial parent frame is the frame that the solver started from (aim_gasscf_test_seed_frame): the native SCF seed supplies the
+ * occupied rows only, and the virtual rows of the frame are the solver's to build. */
 static int check_labeled_parent_frame(
     const aim_wfn *seed,
-    const aim_wfn *result_wfn)
+    const aim_wfn *result_wfn,
+    const aim_gasscf_spec *spec)
 {
-    if (!seed || !result_wfn || !result_wfn->gasscf_state || !seed->no_C) return 1;
+    if (!seed || !result_wfn || !result_wfn->gasscf_state || !seed->no_C || !spec) return 1;
     const aim_gasscf_state *state = result_wfn->gasscf_state;
     const int32_t n_mo = state->n_mo, nao = state->nao;
-    if (n_mo < 1 || nao < 1 || seed->n_no < n_mo || seed->nao != nao) return 1;
+    if (n_mo < 1 || nao < 1 || seed->nao != nao) return 1;
     const size_t nn = (size_t)nao * (size_t)nao;
     const size_t mo_count = (size_t)n_mo * (size_t)nao;
     double *S = (double *)calloc(nn, sizeof(double));
@@ -1480,7 +1538,19 @@ static int check_labeled_parent_frame(
     if (!S || !T || !V || !h || !C_initial || !orb_space || !K_h || !K_g) goto done;
     if (aim_md_int1e(seed, S, T, V) != AIM_OK) goto done;
     for (size_t i = 0u; i < nn; ++i) h[i] = T[i] + V[i];
-    memcpy(C_initial, seed->no_C, mo_count * sizeof(double));
+    {
+        aim_ctx *frame_ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+        int32_t frame_n_mo = 0;
+        double *frame = NULL;
+        const int frame_ok = frame_ctx &&
+            aim_ctx_set_param_str(frame_ctx, "sym.mode", "auto", NULL, 0) == AIM_OK &&
+            aim_gasscf_test_seed_frame(frame_ctx, seed, spec, &frame_n_mo, &frame) == AIM_OK &&
+            frame && frame_n_mo == n_mo;
+        if (frame_ok) memcpy(C_initial, frame, mo_count * sizeof(double));
+        free(frame);
+        aim_ctx_destroy(frame_ctx);
+        if (!frame_ok) goto done;
+    }
     for (int32_t p = 0; p < state->n_inact; ++p) orb_space[p] = -1;
     int32_t orbital = state->n_inact;
     for (int32_t gas = 0; gas < state->n_gas; ++gas)
@@ -1808,7 +1878,7 @@ static int run_converged(void)
           single_wfn->gasscf_state && single_wfn->gasscf_state->sym.rot_full_ops == 12 &&
           single_wfn->gasscf_state->sym.constrained == 1,
           "CH3 named E-component result lost exact parent identity or full-frame restriction");
-    CHECK(check_labeled_parent_frame(seed, single_wfn) == 0,
+    CHECK(check_labeled_parent_frame(seed, single_wfn, &common) == 0,
           "CH3 named E-component did not preserve its initial parent representation while its state subgroup is proper");
     aim_gasscf_ensemble_result_destroy(single_result);
     aim_gasscf_ensemble_spec_destroy(single_spec);
@@ -2151,12 +2221,102 @@ static int run_action_tolerance(void)
     return 0;
 }
 
+/* The solve of a single state is refused before its first step when the projected tangent that its minimum certificate will have to
+ * count is above the bound of the certificate (a smaller bound than the supported range is set on the context for the control),
+ * not after the optimization: the rank is counted at the initial point, which costs one application of the projector per reduced
+ * coordinate. The bound at the rank of the tangent still certifies it. */
+static int run_certificate_preflight(void)
+{
+    mol m;
+    CHECK(build_mol(&m, "water_full_valence_sto3g"), "unknown case");
+    m.spec.max_iterations = 200;
+    m.spec.grad_tol = 1e-5;
+    m.spec.accept_unconverged = 0;
+    aim_wfn *seed = make_seed(&m);
+    CHECK(seed != NULL, "the seed SCF did not converge");
+    if (water_prepare_valence_and_check_stabilizer(&m, seed) != 0) { aim_wfn_destroy(seed); return 1; }
+
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    CHECK(ctx && aim_ctx_set_param_str(ctx, "sym.mode", "auto", NULL, 0) == AIM_OK, "context");
+    ctx->gasscf_certificate_max_rank = 30; /* the fixture has 108 reduced coordinates and a tangent of rank 39 */
+    aim_gasscf_solve_report rep;
+    memset(&rep, 0, sizeof(rep));
+    const double t0 = wall_s();
+    aim_wfn *refused = aim_wfn_run_gasscf(ctx, seed, &m.spec, &rep);
+    const double refused_seconds = wall_s() - t0;
+    const char *at = strstr(rep.detail, "defect/scale ");
+    double rank = 0.0, bound = 0.0;
+    CHECK(refused == NULL && rep.status == AIM_ERR_CONVERGE && rep.iterations == 0 && at &&
+          strstr(rep.detail, "projected tangent rank exceeds dense certificate bound (preflight)") &&
+          sscanf(at + 13, "%lf/%lf", &rank, &bound) == 2 && bound == 30.0 && rank > 30.0,
+          "a rank above the bound was not refused before the first step (status %d, iterations %d): %s",
+          (int)rep.status, (int)rep.iterations, rep.detail);
+    fprintf(stderr, "certificate preflight: rank %.0f against the bound of 30, refused before the first step in %.1f s\n",
+        rank, refused_seconds);
+
+    /* the control: the bound at the rank certifies the same tangent after the solve */
+    ctx->gasscf_certificate_max_rank = (int32_t)rank;
+    memset(&rep, 0, sizeof(rep));
+    aim_wfn *w = aim_wfn_run_gasscf(ctx, seed, &m.spec, &rep);
+    CHECK(w != NULL && rep.status == AIM_OK && rep.converged == 1 && rep.iterations > 0,
+          "the bound at the rank did not certify the tangent (status %d, iterations %d): %s",
+          (int)rep.status, (int)rep.iterations, rep.detail);
+    fprintf(stderr, "certificate preflight: bound %d certifies the tangent, converged in %d iterations\n",
+        (int)ctx->gasscf_certificate_max_rank, (int)rep.iterations);
+
+    /* and a bound one below the rank refuses the converged tangent by name, as a count before the solve if the coordinates exceed it */
+    ctx->gasscf_certificate_max_rank = (int32_t)rank - 1;
+    aim_gasscf_solve_report rep_below;
+    memset(&rep_below, 0, sizeof(rep_below));
+    aim_wfn *below = aim_wfn_run_gasscf(ctx, seed, &m.spec, &rep_below);
+    CHECK(below == NULL && rep_below.status == AIM_ERR_CONVERGE &&
+          strstr(rep_below.detail, "projected tangent rank exceeds dense certificate bound"),
+          "a bound below the rank did not refuse by name (status %d): %s", (int)rep_below.status, rep_below.detail);
+
+    aim_wfn_destroy(w);
+    aim_ctx_destroy(ctx);
+    aim_wfn_destroy(seed);
+    puts("certificate preflight: a rank above the bound is refused before the first step, the bound at the rank certifies, one below refuses");
+    return 0;
+}
+
+/* The energy of a nearly stationary state is not resolved (a rounding of a few 1e-14 hartree at 75 hartree), and a Newton step whose
+ * predicted reduction is below it cannot be judged by the energy: from a gradient of 5e-8 the full-valence water predicted 2e-16 and
+ * found -6e-14, rejected every step until the trust radius had collapsed, and stopped at 4.9e-8 with a tolerance of 1e-8. The step is
+ * judged by the gradient there (aim_gasscf_joint_optimize). */
+static int run_noise_floor(void)
+{
+    const double tolerances[3] = {1e-8, 1e-10, 1e-12};
+    mol m;
+    CHECK(build_mol(&m, "water_full_valence_sto3g"), "unknown case");
+    m.spec.max_iterations = 200;
+    m.spec.accept_unconverged = 0;
+    aim_wfn *seed = make_seed(&m);
+    CHECK(seed != NULL, "the seed SCF did not converge");
+    if (water_prepare_valence_and_check_stabilizer(&m, seed) != 0) { aim_wfn_destroy(seed); return 1; }
+    for (int k = 0; k < 3; ++k) {
+        m.spec.grad_tol = tolerances[k];
+        run r = gasscf(&m, seed, "auto");
+        fprintf(stderr, "noise floor: grad_tol %.0e, status %d, converged %d, iterations %d, gradient %.2e, %s\n",
+            tolerances[k], (int)r.rep.status, (int)r.rep.converged, (int)r.rep.iterations, r.rep.orbital_grad_max, r.rep.detail);
+        CHECK(r.w != NULL && r.rep.status == AIM_OK && r.rep.converged == 1 && r.rep.orbital_grad_max <= tolerances[k],
+              "the full-valence water did not converge to %.0e (status %d, iterations %d, gradient %.2e): %s",
+              tolerances[k], (int)r.rep.status, (int)r.rep.iterations, r.rep.orbital_grad_max, r.rep.detail);
+        aim_wfn_destroy(r.w);
+    }
+    aim_wfn_destroy(seed);
+    puts("noise floor: the full-valence water converges to 1e-8, 1e-10 and 1e-12 from a seed converged to its own tolerance");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s water_full_valence_sto3g|ethylene|ethylene_noisy|n2|n2_66|o2|ch2|oh_pi|methane_ras|ch3_default|ci_model|ch3_converged|subgroup_catalog|honest|constraint_io|projection_error|action_tolerance\n", argv[0]);
+        fprintf(stderr, "usage: %s water_full_valence_sto3g|noise_floor|certificate_preflight|ethylene|ethylene_noisy|n2|n2_66|o2|ch2|oh_pi|methane_ras|ch3_default|ci_model|ch3_converged|subgroup_catalog|honest|constraint_io|projection_error|action_tolerance\n", argv[0]);
         return 2;
     }
+    if (strcmp(argv[1], "certificate_preflight") == 0) return run_certificate_preflight();
+    if (strcmp(argv[1], "noise_floor") == 0) return run_noise_floor();
     if (strcmp(argv[1], "ci_model") == 0) return run_ci_model();
     if (strcmp(argv[1], "ch3_converged") == 0) return run_converged();
     if (strcmp(argv[1], "subgroup_catalog") == 0) return run_subgroup_catalog();

@@ -1910,6 +1910,121 @@ static int32_t gas_adapt_mixed(const aim_gas_sym *gs, const double *S, int32_t m
     return rc;
 }
 
+/* The AO densities D [n_dm * nao * nao] (the alpha and beta densities of a determinant seed), each projected onto its part that is
+ * invariant under the largest subgroup of the group of the integrals under which all of them are invariant to the state tolerance
+ * (relative to the largest element): D -> (1/|H|) sum_{g in H} T(g) D T(g)^t. *n_ops_out is the order of that subgroup (1: nothing
+ * to project on, D is left alone) and *change_out the largest element that the projection changed, relative to the largest element
+ * of D. A seed that is symmetric only to its own convergence has this much asymmetry in its density; the projection is the
+ * symmetric density that the asymmetry is noise of. Without the group, D is left alone. */
+AIM_INTERNAL int32_t aim_gas_sym_symmetrize_densities(
+    const aim_gas_sym *gs, int32_t n_dm, double *D, int32_t *n_ops_out, double *change_out)
+{
+    if (!gs || !D || n_dm < 1 || !n_ops_out || !change_out) return AIM_ERR_ARG;
+    *n_ops_out = 1;
+    *change_out = 0.0;
+    if (!gs->sy || gs->nao < 1) return AIM_OK;
+    const size_t nn = (size_t)gs->nao * (size_t)gs->nao;
+    if ((size_t)n_dm > SIZE_MAX / nn / sizeof(double)) return AIM_ERR_RANGE;
+    const double tol = gs->state_tol > 0.0 ? gs->state_tol : 1e-8;
+    uint8_t active[AIM_SYM_MAX_OPS];
+    memset(active, 0, sizeof(active));
+    double defect = 0.0;
+    const int32_t n_active = aim_ints_sym_select(gs->sy, n_dm, D, tol, active, &defect);
+    if (n_active < 0) return n_active;
+    if (n_active <= 1) return AIM_OK;
+    double *before = (double *)malloc((size_t)n_dm * nn * sizeof(double));
+    if (!before) return AIM_ERR_NOMEM;
+    memcpy(before, D, (size_t)n_dm * nn * sizeof(double));
+    int32_t rc = aim_ints_sym_project_density(gs->sy, active, n_dm, D);
+    double scale = 1.0, change = 0.0;
+    for (size_t i = 0u; rc == AIM_OK && i < (size_t)n_dm * nn; ++i) {
+        scale = fmax(scale, fabs(before[i]));
+        change = fmax(change, fabs(D[i] - before[i]));
+    }
+    if (rc != AIM_OK) memcpy(D, before, (size_t)n_dm * nn * sizeof(double));
+    free(before);
+    if (rc != AIM_OK) return rc;
+    *n_ops_out = n_active;
+    *change_out = change / scale;
+    return AIM_OK;
+}
+
+/* The rows C [m * nao] adapted, as one space, to the irreps of the largest Abelian subgroup of the group of the integrals, as a
+ * trial: the rows that carry the noise of a seed (an admixture of another irrep up to a few hundredths) are replaced by their
+ * projections and orthonormalised within each irrep, the members of a multiplet in an orientation the subgroup does not share are
+ * rotated to one it does, and the rows are restored when that does not verify. The labels, counts and note that the adaptation of
+ * the run itself sets are left exactly as they were: this is a preparation of the seed, not the adaptation of the spaces. */
+AIM_INTERNAL int32_t aim_gas_sym_clean_rows(aim_gas_sym *gs, const double *S, int32_t m, double *C)
+{
+    if (!gs || !S || !C || m < 1) return AIM_ERR_ARG;
+    if (!gs->sy) return AIM_OK;
+    int32_t *one_space = (int32_t *)calloc((size_t)m, sizeof(int32_t));
+    if (!one_space) return AIM_ERR_NOMEM;
+    const aim_gas_sym saved = *gs;
+    gs->irrep = NULL; /* the adaptation frees the labels it replaces; the saved ones are restored below */
+    const int32_t rc = aim_gas_sym_adapt(gs, S, m, m, 0, one_space, C);
+    free(gs->irrep);
+    *gs = saved;
+    free(one_space);
+    return rc;
+}
+
+/* The closure of a partition into orbital spaces under the group of the integrals, measured as aim_gas_sym_adapt measures it
+ * but without adapting anything: of the n_ops operations, n_closed leave every space closed to the state tolerance (the
+ * identity included, and the product of two of them is one of them), and dropped_leak is the largest element of U(g) between
+ * orbitals of different spaces among the operations that do not. A leak at the level of the noise of a seed (below 1e-2, say)
+ * says that the supplied orbitals are a poor basis of spaces that a better basis would keep closed; a leak of order one
+ * says that a multiplet is split between two spaces. Without the group: one operation, closed, leak zero. */
+AIM_INTERNAL int32_t aim_gas_sym_partition_closure(
+    const aim_gas_sym *gs, const double *S, int32_t m, int32_t n_inact, int32_t n_act, const int32_t *orb_space,
+    const double *C, int32_t *n_ops_out, int32_t *n_closed_out, double *dropped_leak_out)
+{
+    if (!n_ops_out || !n_closed_out || !dropped_leak_out) return AIM_ERR_ARG;
+    *n_ops_out = 1;
+    *n_closed_out = 1;
+    *dropped_leak_out = 0.0;
+    if (!gs || !S || !orb_space || !C || m < 1 || n_inact < 0 || n_act < 0 || n_inact + n_act > m) return AIM_ERR_ARG;
+    if (!gs->sy) return AIM_OK;
+    const int32_t nao = gs->nao, n_ops = aim_ints_sym_n_ops(gs->sy), nb = n_inact + n_act;
+    if (n_ops < 1 || n_ops > AIM_SYM_MAX_OPS) return AIM_ERR_UNSUPPORTED;
+    *n_ops_out = n_ops;
+    if (nb < 1) { *n_closed_out = n_ops; return AIM_OK; }
+    if ((size_t)m > SIZE_MAX / (size_t)nao / sizeof(double)) return AIM_ERR_RANGE;
+    const double tol = gs->state_tol > 0.0 ? gs->state_tol : 1e-8;
+    double *SC = (double *)malloc((size_t)m * (size_t)nao * sizeof(double));
+    double *TCb = (double *)malloc((size_t)nb * (size_t)nao * sizeof(double));
+    double *Ucols = (double *)malloc((size_t)m * (size_t)nb * sizeof(double));
+    if (!SC || !TCb || !Ucols) { free(SC); free(TCb); free(Ucols); return AIM_ERR_NOMEM; }
+    uint8_t keep[AIM_SYM_MAX_OPS];
+    double leak[AIM_SYM_MAX_OPS];
+    memset(keep, 0, sizeof(keep));
+    memset(leak, 0, sizeof(leak));
+    keep[0] = 1;
+    int32_t rc = aim_dgemm(0, 0, m, nao, nao, 1.0, C, S, 0.0, SC);
+    for (int32_t k = 1; k < n_ops && rc == AIM_OK; ++k) {
+        rc = aim_ints_sym_ao_image(gs->sy, k, nb, C, TCb);
+        if (rc == AIM_OK) rc = aim_dgemm(0, 1, m, nb, nao, 1.0, SC, TCb, 0.0, Ucols);
+        double lk = 0.0;
+        for (int32_t p = 0; rc == AIM_OK && p < m; ++p)
+            for (int32_t q = 0; q < nb; ++q)
+                if (orb_space[p] != orb_space[q]) lk = fmax(lk, fabs(Ucols[(size_t)p * (size_t)nb + (size_t)q]));
+        leak[k] = lk;
+        keep[k] = (uint8_t)(lk <= tol);
+    }
+    free(SC); free(TCb); free(Ucols);
+    if (rc != AIM_OK) return rc;
+    gas_keep_closure(gs->sy, keep, leak);
+    int32_t n_closed = 0;
+    double dropped = 0.0;
+    for (int32_t k = 0; k < n_ops; ++k) {
+        n_closed += keep[k] ? 1 : 0;
+        if (!keep[k] && isfinite(leak[k])) dropped = fmax(dropped, leak[k]);
+    }
+    *n_closed_out = n_closed;
+    *dropped_leak_out = dropped;
+    return AIM_OK;
+}
+
 /* Adapts the orbitals C [m * nao] (rows) of the orbital spaces orb_space[m] (the inactive, each GAS space, the secondary orbitals)
  * to the irreps of the Abelian subgroup A of the operations under which every space is closed, and labels them. The orbitals
  * that are of one irrep to AIM_GAS_PURE_TOL are not touched; the others are replaced by their projections (the members of a

@@ -60,6 +60,8 @@ typedef struct joint_gate_model {
     double trial_x;
     int32_t trial_active;
     double target;
+    double offset;   /* a constant added to the objective: the size of an energy */
+    int32_t reverse; /* the retraction moves against the step: a model that lowers neither the objective nor the gradient */
     double residual_floor;
     double residual_tolerance;
     int32_t hvp_calls;
@@ -105,7 +107,7 @@ static int32_t joint_gate_evaluate(void *user, double *objective_out, double *gr
     if (!m || !objective_out || m->n < 0 || (m->n == 1 && !gradient_out)) return AIM_ERR_ARG;
     const double x = m->trial_active ? m->trial_x : m->x;
     const double delta = x - m->target;
-    *objective_out = 0.5 * delta * delta;
+    *objective_out = m->offset + 0.5 * delta * delta;
     if (m->n == 1) gradient_out[0] = delta;
     return AIM_OK;
 }
@@ -115,7 +117,7 @@ static int32_t joint_gate_retract(void *user, int32_t n, const double *step)
     joint_gate_model *m = (joint_gate_model *)user;
     if (!m || n != m->n || n != 1 || !step) return AIM_ERR_ARG;
     ++m->retract_calls;
-    m->trial_x = m->x + step[0];
+    m->trial_x = m->reverse ? m->x - step[0] : m->x + step[0];
     m->trial_active = 1;
     return isfinite(m->trial_x) ? AIM_OK : AIM_ERR_PRECISION;
 }
@@ -295,10 +297,84 @@ static int run_joint_stationarity_gate_cases(void)
     return ok;
 }
 
+/* The objective of a nearly stationary state is not resolved: a state of 75 hartree has a rounding of a few 1e-14, and a Newton step from
+ * a gradient of 5e-8 predicts a reduction of 1e-15. The step is judged by the gradient there. */
+static int run_joint_noise_floor_cases(void)
+{
+    const aim_gasscf_joint_callbacks callbacks = {
+        .evaluate = joint_gate_evaluate,
+        .retract = joint_gate_retract,
+        .commit = joint_gate_commit,
+        .rollback = joint_gate_rollback,
+        .validate_stationary = joint_gate_validate
+    };
+    const aim_gasscf_joint_options options = {
+        .mode = AIM_GASSCF_JOINT_MINIMIZE,
+        .max_iterations = 20,
+        .max_backtracks = 16,
+        .initial_radius = 0.2,
+        .maximum_radius = 2.0,
+        .minimum_radius = 1e-8,
+        .gradient_tolerance = 1e-8,
+        .curvature_tolerance = 1e-10,
+        .acceptance_ratio = 0.1,
+        .krylov_iterations = 8
+    };
+    aim_gasscf_joint_report report;
+    joint_gate_model model;
+    memset(&model, 0, sizeof(model));
+    model.n = 1;
+    model.offset = -75.0;
+    model.target = 0.0;
+    model.x = 5e-8; /* the gradient of the full-valence water that stalled: 4.9e-8 */
+    int ok = check(aim_gasscf_joint_optimize(1, joint_gate_hvp, NULL, &model,
+        &callbacks, &options, &report) == AIM_OK,
+        "a step below the resolution of the objective is accepted on the gradient");
+    ok &= check(report.converged && report.accepted_steps == 1 && report.noise_limited_steps == 1 &&
+        report.rejected_trials == 0 && fabs(model.x) <= 1e-14 && model.validate_calls == 1 &&
+        report.trust_radius == options.initial_radius,
+        "the step that the objective cannot resolve is taken once, whole, and leaves the radius alone");
+
+    /* the objective alone never accepts: a retraction that does not lower the gradient is refused, the radius collapses, as before */
+    memset(&model, 0, sizeof(model));
+    model.n = 1;
+    model.offset = -75.0;
+    model.reverse = 1;
+    model.x = 5e-8;
+    ok &= check(aim_gasscf_joint_optimize(1, joint_gate_hvp, NULL, &model,
+        &callbacks, &options, &report) == AIM_ERR_CONVERGE,
+        "a step that raises the gradient is refused although the objective cannot resolve it");
+    ok &= check(!report.converged && report.accepted_steps == 0 && report.noise_limited_steps == 0 &&
+        report.rejected_trials > 0 && model.commit_calls == 0 && model.validate_calls == 0,
+        "no step is committed on the noise of the objective");
+
+    /* a resolved step is judged by the objective as before: no step of the same model counts as noise-limited */
+    memset(&model, 0, sizeof(model));
+    model.n = 1;
+    model.offset = -75.0;
+    model.x = 0.5;
+    ok &= check(aim_gasscf_joint_optimize(1, joint_gate_hvp, NULL, &model,
+        &callbacks, &options, &report) == AIM_OK && report.converged && report.accepted_steps >= 1 &&
+        report.noise_limited_steps == 0 && fabs(model.x) <= 1e-8,
+        "a step of a resolved reduction is judged by the objective as before");
+
+    /* the stationary-root mode has no objective: its steps are judged by the residual alone */
+    memset(&model, 0, sizeof(model));
+    model.n = 1;
+    model.offset = -75.0;
+    model.x = 5e-8;
+    aim_gasscf_joint_options root_options = options;
+    root_options.mode = AIM_GASSCF_JOINT_STATIONARY_ROOT;
+    (void)aim_gasscf_joint_optimize(1, joint_gate_hvp, NULL, &model, &callbacks, &root_options, &report);
+    ok &= check(report.noise_limited_steps == 0, "the stationary-root mode has no objective resolution");
+    return ok;
+}
+
 int main(void)
 {
     int ok = 1;
     ok &= run_joint_stationarity_gate_cases();
+    ok &= run_joint_noise_floor_cases();
     double metric_diagonal[3] = {-2.0, 0.0, 1e-30};
     const double metric_floor = sqrt(DBL_EPSILON);
     ok &= check(aim_newton_abs_diagonal_metric(3, metric_diagonal, metric_diagonal) == AIM_OK,

@@ -4471,6 +4471,46 @@ static void aim_kr_ci_vector_time_reverse(
     }
 }
 
+/* The two time-reversal-even combinations of a unit vector v and its image Tv when T^2 = +1: v + Tv (which = 0) and
+ * -i (v - Tv) (which = 1). Their squared norms sum to four, so one of them is a vector (norm of at least sqrt(2)). The other is a
+ * vector only when v is not an eigenvector of T: for an eigenvector, Tv = exp(i theta) v, and it is the cancellation residue of
+ * v with its own image, whose size is the error of v. The error of an eigenvector of a cluster of levels 1e-6 apart is 5e-9
+ * (the dense solver's residual is 1e-15, but its direction within the cluster is not), and a tolerance of 1e-9 on the norm
+ * takes that residue for a vector: normalised, it is an arbitrary mixture of the cluster, and the root it makes has a residual
+ * of the splitting (1.5e-6 for the H4(2+) split-GAS fixture of c_kr_gasscf_pair_reference, at two BLAS threads and not at one
+ * or eight). A combination is a vector when its norm is at least AIM_KR_CI_COMBINATION_FLOOR; the residue of a cluster is a
+ * million times below it. */
+#define AIM_KR_CI_COMBINATION_FLOOR 0.1
+
+static void aim_kr_ci_even_combination(
+    int32_t dimension, const double *candidate_re, const double *candidate_im,
+    const double *reverse_re, const double *reverse_im, int32_t which,
+    double *out_re, double *out_im)
+{
+    for (int32_t row = 0; row < dimension; ++row) {
+        if (which == 0) {
+            out_re[row] = candidate_re[row] + reverse_re[row];
+            out_im[row] = candidate_im[row] + reverse_im[row];
+        } else {
+            out_re[row] = -candidate_im[row] + reverse_im[row];
+            out_im[row] = candidate_re[row] - reverse_re[row];
+        }
+    }
+}
+
+static double aim_kr_ci_even_combination_norm(
+    int32_t dimension, const double *candidate_re, const double *candidate_im,
+    const double *reverse_re, const double *reverse_im, int32_t which)
+{
+    double sum = 0.0;
+    for (int32_t row = 0; row < dimension; ++row) {
+        const double re = which == 0 ? candidate_re[row] + reverse_re[row] : -candidate_im[row] + reverse_im[row];
+        const double im = which == 0 ? candidate_im[row] + reverse_im[row] : candidate_re[row] - reverse_re[row];
+        sum += re * re + im * im;
+    }
+    return sqrt(sum);
+}
+
 static int32_t aim_kr_ci_orthogonalize_vector(
     int32_t dimension,
     int32_t n_roots,
@@ -4616,19 +4656,22 @@ int32_t aim_gasscf_kr_ci_lowest_bundle(
                 root_phase_im_out[selected + 1] = 0.0;
                 selected += 2;
             } else {
-                for (int32_t row = 0; row < dimension; ++row) {
-                    alternate_re[row] = candidate_re[row] + reverse_re[row];
-                    alternate_im[row] = candidate_im[row] + reverse_im[row];
-                }
+                /* v + Tv first, unless it is the cancellation residue of an eigenvector of T with its own image */
+                const double sum_norm = aim_kr_ci_even_combination_norm(
+                    dimension, candidate_re, candidate_im, reverse_re, reverse_im, 0);
+                const double difference_norm = aim_kr_ci_even_combination_norm(
+                    dimension, candidate_re, candidate_im, reverse_re, reverse_im, 1);
+                const int32_t first_combination = sum_norm >= AIM_KR_CI_COMBINATION_FLOOR ? 0 : 1;
+                const double second_norm = first_combination == 0 ? difference_norm : sum_norm;
+                aim_kr_ci_even_combination(dimension, candidate_re, candidate_im, reverse_re, reverse_im,
+                                           first_combination, alternate_re, alternate_im);
                 int32_t even_rc = aim_kr_ci_orthogonalize_vector(
                     dimension, n_states, ci_re_out, ci_im_out, selected, NULL, NULL,
                     alternate_re, alternate_im, tolerance);
                 if (even_rc != AIM_OK && even_rc != AIM_ERR_CONVERGE) { rc = even_rc; break; }
-                if (even_rc == AIM_ERR_CONVERGE) {
-                    for (int32_t row = 0; row < dimension; ++row) {
-                        alternate_re[row] = -candidate_im[row] + reverse_im[row];
-                        alternate_im[row] = candidate_re[row] - reverse_re[row];
-                    }
+                if (even_rc == AIM_ERR_CONVERGE && second_norm >= AIM_KR_CI_COMBINATION_FLOOR) {
+                    aim_kr_ci_even_combination(dimension, candidate_re, candidate_im, reverse_re, reverse_im,
+                                               1 - first_combination, alternate_re, alternate_im);
                     even_rc = aim_kr_ci_orthogonalize_vector(
                         dimension, n_states, ci_re_out, ci_im_out, selected, NULL, NULL,
                         alternate_re, alternate_im, tolerance);
@@ -4937,17 +4980,19 @@ int32_t aim_gasscf_kr_ci_corepresentation_bundle(
             root_phase_im_out[first_state + selected + 1] = 0.0;
             selected += 2;
         } else {
-            for (int32_t row = 0; row < n_determinants; ++row) {
-                alternate_re[row] = candidate_re[row] + reverse_re[row];
-                alternate_im[row] = candidate_im[row] + reverse_im[row];
-            }
+            const double sum_norm = aim_kr_ci_even_combination_norm(
+                n_determinants, candidate_re, candidate_im, reverse_re, reverse_im, 0);
+            const double difference_norm = aim_kr_ci_even_combination_norm(
+                n_determinants, candidate_re, candidate_im, reverse_re, reverse_im, 1);
+            const int32_t first_combination = sum_norm >= AIM_KR_CI_COMBINATION_FLOOR ? 0 : 1;
+            const double second_norm = first_combination == 0 ? difference_norm : sum_norm;
+            aim_kr_ci_even_combination(n_determinants, candidate_re, candidate_im, reverse_re, reverse_im,
+                                       first_combination, alternate_re, alternate_im);
             int32_t real_rc = aim_kr_ci_orthogonalize_vector(n_determinants, state_count,
                 bundle_re, bundle_im, selected, NULL, NULL, alternate_re, alternate_im, tolerance);
-            if (real_rc == AIM_ERR_CONVERGE) {
-                for (int32_t row = 0; row < n_determinants; ++row) {
-                    alternate_re[row] = -candidate_im[row] + reverse_im[row];
-                    alternate_im[row] = candidate_re[row] - reverse_re[row];
-                }
+            if (real_rc == AIM_ERR_CONVERGE && second_norm >= AIM_KR_CI_COMBINATION_FLOOR) {
+                aim_kr_ci_even_combination(n_determinants, candidate_re, candidate_im, reverse_re, reverse_im,
+                                           1 - first_combination, alternate_re, alternate_im);
                 real_rc = aim_kr_ci_orthogonalize_vector(n_determinants, state_count,
                     bundle_re, bundle_im, selected, NULL, NULL, alternate_re, alternate_im, tolerance);
             }

@@ -67,6 +67,7 @@ typedef struct aim_gasscf_joint_report {
     int32_t iterations;
     int32_t accepted_steps;
     int32_t rejected_trials;
+    int32_t noise_limited_steps; /* accepted steps whose predicted reduction was below the resolution of the objective and that were judged by the gradient */
     int32_t last_boundary_hit;
     int32_t last_negative_curvature;
     int32_t last_linear_converged;

@@ -163,6 +163,7 @@ struct aim_ctx {
     int32_t           sym_mode_override; /* 1 + AIM_SYM_MODE_* of the run in progress, or 0 for none */
     struct aim_sym_counters *sym_count;  /* certificate evaluations made through this context, owned (a pointer so that
                                           * the detectors, which take a const context, can count) */
+    int32_t           gasscf_certificate_max_rank; /* test-only: a smaller rank bound of the dense minimum certificate (0: the supported range) */
     int32_t           gasscf_hvp_reference_verify_enabled; /* test-only exact fused/reference Hessian-vector comparison */
     int64_t           gasscf_hvp_reference_verify_calls;
     double            gasscf_hvp_reference_verify_max_scaled_defect;
@@ -3690,6 +3691,16 @@ AIM_INTERNAL void aim_gas_sym_orbital_projector_destroy(aim_gas_sym_orbital_proj
  * of their irreps (aim_gas_sym_pair_j). */
 AIM_INTERNAL int32_t aim_gas_sym_adapt(
     aim_gas_sym *gs, const double *S, int32_t m, int32_t n_inact, int32_t n_act, const int32_t *orb_space, double *C);
+AIM_INTERNAL int32_t aim_gas_sym_clean_rows(aim_gas_sym *gs, const double *S, int32_t m, double *C);
+/* AO densities projected onto their part that is invariant under the subgroup of the group of the integrals that they are invariant
+ * under to the state tolerance; the order of that subgroup and the largest relative change are returned. */
+AIM_INTERNAL int32_t aim_gas_sym_symmetrize_densities(
+    const aim_gas_sym *gs, int32_t n_dm, double *D, int32_t *n_ops_out, double *change_out);
+/* The operations of the group of the integrals under which the spaces of a partition are closed to the state tolerance, and the
+ * largest leak between spaces among the others, measured as _adapt measures them but without adapting anything. */
+AIM_INTERNAL int32_t aim_gas_sym_partition_closure(
+    const aim_gas_sym *gs, const double *S, int32_t m, int32_t n_inact, int32_t n_act, const int32_t *orb_space,
+    const double *C, int32_t *n_ops_out, int32_t *n_closed_out, double *dropped_leak_out);
 AIM_INTERNAL int32_t aim_gas_sym_label(const aim_gas_sym *gs, int32_t p);
 AIM_INTERNAL int32_t aim_gas_sym_n_irrep(const aim_gas_sym *gs);
 AIM_INTERNAL double  aim_gas_sym_mask_eri(aim_gas_sym *gs, int32_t n_act, double *eri);
@@ -4697,6 +4708,10 @@ AIM_INTERNAL aim_gaussian_df *aim_gaussian_df_from_raw(
  * assembly on each production Krylov direction plus one projected-HVP
  * bilinear-symmetry check; end() disables it and returns those receipts. */
 AIM_INTERNAL AIM_MAYBE_UNUSED void aim_gasscf_test_hvp_reference_verify_begin(aim_ctx *ctx);
+/* Test-only: the orbital frame [n_mo * nao] that the joint solver starts from for a seed and a specification, allocated for the
+ * caller (free), as the shared setup leaves it. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_test_seed_frame(
+    aim_ctx *ctx, const aim_wfn *seed, const aim_gasscf_spec *spec, int32_t *n_mo_out, double **C_out);
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_test_hvp_reference_verify_end(
     aim_ctx *ctx, int64_t *calls_out, double *max_scaled_defect_out,
     int32_t *saw_orbital_out, int32_t *saw_ci_out,

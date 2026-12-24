@@ -33,6 +33,66 @@ static int32_t aim_gasscf_basis_apply(
     return projector(context, n, 1, input, output);
 }
 
+/* The orthonormal basis of the range of a symmetric projector P of rank r, by the pivoted Cholesky factorization P = L L^t:
+ * the columns of L are orthonormal and span the range (L^t L = I because P^2 = P and L has full column rank), and the
+ * factorization needs the diagonal of P (known from the trace pass) and r of its columns, one per pivot. The pivot is the largest
+ * remaining diagonal element, never below (r - k) / n (the remaining trace is r - k), so a column is normalized by at least
+ * sqrt(1 / n) and the noise of a projector that is symmetric only to 1e-9 is not amplified. The Gram-Schmidt of the columns in
+ * index order that the caller tries first divides a column by its norm, and a column whose norm is at the noise of the
+ * projector (a coordinate that belongs to the range by 1e-9) becomes a spurious basis vector: the (r+1)-th, refused. */
+static int32_t aim_gasscf_basis_pivoted_cholesky(
+    int32_t n_ambient, aim_gas_ci_batch_op_fn projector, void *projector_context,
+    const double *diagonal, int32_t rank, double *vectors)
+{
+    const size_t n = (size_t)n_ambient;
+    double *storage = (double *)calloc(3u * n, sizeof(double));
+    if (!storage) return AIM_ERR_NOMEM;
+    double *remaining = storage, *unit = storage + n, *column = storage + 2u * n;
+    memcpy(remaining, diagonal, n * sizeof(double));
+    int32_t rc = AIM_OK;
+    for (int32_t k = 0; k < rank && rc == AIM_OK; ++k) {
+        size_t pivot = 0u;
+        for (size_t i = 1u; i < n; ++i) if (remaining[i] > remaining[pivot]) pivot = i;
+        const double largest = remaining[pivot];
+        if (!isfinite(largest) || !(largest > 0.1 * (double)(rank - k) / (double)n_ambient)) { rc = AIM_ERR_PRECISION; break; }
+        memset(unit, 0, n * sizeof(double));
+        unit[pivot] = 1.0;
+        rc = aim_gasscf_basis_apply(n_ambient, projector, projector_context, unit, column);
+        if (rc != AIM_OK) break;
+        double *next = vectors + (size_t)k * n;
+        for (int32_t pass = 0; pass < 2; ++pass) for (int32_t q = 0; q < k; ++q) {
+            const double *previous = vectors + (size_t)q * n;
+            const double coefficient = pass == 0 ? previous[pivot] : aim_gasscf_ci_dot(n_ambient, previous, column);
+            for (size_t i = 0u; i < n; ++i) column[i] -= coefficient * previous[i];
+        }
+        const double norm2 = aim_gasscf_ci_dot(n_ambient, column, column);
+        if (!isfinite(norm2) || !(norm2 > 0.1 * largest)) { rc = AIM_ERR_PRECISION; break; }
+        const double inverse = 1.0 / sqrt(norm2);
+        for (size_t i = 0u; i < n; ++i) {
+            next[i] = column[i] * inverse;
+            remaining[i] -= next[i] * next[i];
+        }
+        remaining[pivot] = 0.0;
+    }
+    free(storage);
+    return rc;
+}
+
+int32_t aim_gasscf_apply_at_unit_scale(
+    int32_t n, double *vector, aim_gasscf_inplace_fn operation, void *context)
+{
+    if (n < 0 || (n > 0 && !vector) || !operation) return AIM_ERR_ARG;
+    long double norm2 = 0.0L;
+    for (int32_t i = 0; i < n; ++i) norm2 += (long double)vector[i] * (long double)vector[i];
+    const double norm = (double)sqrtl(norm2);
+    int exponent = 0;
+    if (isfinite(norm) && norm > 1.0) (void)frexp(norm, &exponent); /* norm = f 2^exponent, 0.5 <= f < 1 */
+    if (exponent > 0) for (int32_t i = 0; i < n; ++i) vector[i] = ldexp(vector[i], -exponent);
+    const int32_t rc = operation(context, n, vector);
+    if (exponent > 0) for (int32_t i = 0; i < n; ++i) vector[i] = ldexp(vector[i], exponent);
+    return rc;
+}
+
 int32_t aim_gasscf_projected_basis_create_bounded(
     int32_t n_ambient,
     aim_gas_ci_batch_op_fn projector,
@@ -47,13 +107,14 @@ int32_t aim_gasscf_projected_basis_create_bounded(
     if (!basis_out || n_ambient <= 0 || maximum_rank < 0 ||
         !(tolerance > 0.0) || !isfinite(tolerance)) return AIM_ERR_ARG;
     const size_t n = (size_t)n_ambient;
-    if (n > SIZE_MAX / (3u * sizeof(double))) return AIM_ERR_RANGE;
+    if (n > SIZE_MAX / (4u * sizeof(double))) return AIM_ERR_RANGE;
     const double check_tolerance = fmax(1e-13, 20.0 * tolerance);
-    double *storage = (double *)calloc(3u * n, sizeof(double));
+    double *storage = (double *)calloc(4u * n, sizeof(double));
     if (!storage) return AIM_ERR_NOMEM;
     double *unit = storage;
     double *projected = storage + n;
     double *twice = storage + 2u * n;
+    double *diagonal = storage + 3u * n;
     long double trace = 0.0L;
     double idempotence_defect = 0.0;
     double identity_defect = 0.0;
@@ -71,6 +132,7 @@ int32_t aim_gasscf_projected_basis_create_bounded(
             identity_defect = fmax(identity_defect, fabs(projected[k] - unit[k]));
         }
         trace += (long double)projected[i];
+        diagonal[i] = projected[i];
     }
     if (rc == AIM_OK && idempotence_defect > check_tolerance) rc = AIM_ERR_PRECISION;
     if (rc != AIM_OK) { free(storage); return rc; }
@@ -108,6 +170,7 @@ int32_t aim_gasscf_projected_basis_create_bounded(
         if (!basis->vectors) { free(storage); free(basis); return AIM_ERR_NOMEM; }
     }
     int32_t found = 0;
+    int count_failed = 0;
     const double basis_tolerance = fmax(1e-13, 4.0 * tolerance);
     for (int32_t i = 0; i < n_ambient && rc == AIM_OK; ++i) {
         memset(unit, 0, n * sizeof(double));
@@ -123,12 +186,20 @@ int32_t aim_gasscf_projected_basis_create_bounded(
         if (!isfinite(norm2) || norm2 < -check_tolerance) { rc = AIM_ERR_PRECISION; break; }
         const double norm = sqrt(fmax(0.0, norm2));
         if (norm <= basis_tolerance) continue;
-        if (found >= rank) { rc = AIM_ERR_PRECISION; break; }
+        if (found >= rank) { count_failed = 1; rc = AIM_ERR_PRECISION; break; }
         double *next = basis->vectors + (size_t)found * n;
         for (size_t k = 0u; k < n; ++k) next[k] = projected[k] / norm;
         ++found;
     }
-    if (rc == AIM_OK && found != rank) rc = AIM_ERR_PRECISION;
+    if (rc == AIM_OK && found != rank) { count_failed = 1; rc = AIM_ERR_PRECISION; }
+    if (rc == AIM_ERR_PRECISION && count_failed) {
+        /* the columns held more directions than the trace counts: columns at the noise of the projector were taken for basis
+         * vectors. The projector is idempotent to the check tolerance (the first pass), so its range has the dimension that its
+         * trace says; the pivoted Cholesky finds that range from the large columns first. The checks below judge the result. */
+        memset(basis->vectors, 0, (size_t)rank * n * sizeof(double));
+        rc = aim_gasscf_basis_pivoted_cholesky(n_ambient, projector, projector_context, diagonal, rank, basis->vectors);
+        if (rc == AIM_OK) found = rank;
+    }
     double orthogonality_defect = 0.0;
     for (int32_t i = 0; i < found && rc == AIM_OK; ++i) {
         const double *qi = basis->vectors + (size_t)i * n;
@@ -269,6 +340,47 @@ void aim_gasscf_projected_basis_destroy(aim_gasscf_projected_basis *basis)
     free(basis);
 }
 
+int32_t aim_gasscf_projected_rank_count(
+    int32_t n_ambient,
+    aim_gas_ci_batch_op_fn projector,
+    void *projector_context,
+    double tolerance,
+    int32_t *rank_out)
+{
+    if (rank_out) *rank_out = -1;
+    if (!rank_out || n_ambient <= 0 || !(tolerance > 0.0) || !isfinite(tolerance)) return AIM_ERR_ARG;
+    const size_t n = (size_t)n_ambient;
+    if (n > SIZE_MAX / (2u * sizeof(double))) return AIM_ERR_RANGE;
+    const double check_tolerance = fmax(1e-13, 20.0 * tolerance);
+    double *storage = (double *)calloc(2u * n, sizeof(double));
+    if (!storage) return AIM_ERR_NOMEM;
+    double *unit = storage;
+    double *projected = storage + n;
+    long double trace = 0.0L;
+    int32_t rc = AIM_OK;
+    for (int32_t i = 0; i < n_ambient && rc == AIM_OK; ++i) {
+        unit[i] = 1.0;
+        rc = aim_gasscf_basis_apply(n_ambient, projector, projector_context, unit, projected);
+        unit[i] = 0.0;
+        if (rc != AIM_OK) break;
+        if (!isfinite(projected[i])) { rc = AIM_ERR_PRECISION; break; }
+        trace += (long double)projected[i];
+    }
+    free(storage);
+    if (rc != AIM_OK) return rc;
+    const double trace_value = (double)trace;
+    const double rounded_trace = floor(trace_value + 0.5);
+    if (!isfinite(trace_value) || rounded_trace < 0.0 || rounded_trace > (double)n_ambient ||
+        fabs(trace_value - rounded_trace) > check_tolerance * fmax(1.0, (double)n_ambient)) return AIM_ERR_PRECISION;
+    *rank_out = (int32_t)rounded_trace;
+    return AIM_OK;
+}
+
+/* The rank at which the scratch of the certificate was estimated, and refused, before the rank bound was raised to 1024: a size of the
+ * ambient space whose scratch does not fit at this rank is refused up front, and one that fits is certified up to the rank that its
+ * scratch permits. */
+enum { AIM_GASSCF_CERTIFICATE_SCRATCH_FLOOR_RANK = 512 };
+
 static int32_t aim_gasscf_projected_hessian_workspace_bound(
     int32_t n_ambient, int32_t maximum_rank, size_t *bytes_out)
 {
@@ -319,8 +431,15 @@ int32_t aim_gasscf_projected_hessian_certify_minimum(
         !(symmetry_relative_tolerance > 0.0) || !isfinite(symmetry_relative_tolerance) ||
         !(negative_relative_tolerance >= 0.0) || !isfinite(negative_relative_tolerance)) return AIM_ERR_ARG;
 
+    /* The scratch is a function of the rank, which is known only after the projector has been counted, and the count costs one
+     * application of the projector per coordinate: a size of the ambient space that cannot fit even the range that was
+     * supported before the bound was raised is refused before any application (the estimate at that rank, as it has always been
+     * reported). The rank that is then allowed is the largest one whose scratch fits: a case that fitted at the old bound still
+     * fits, at any size of the ambient space, and the new range is available where the scratch permits it. */
+    const int32_t floor_rank = maximum_rank < AIM_GASSCF_CERTIFICATE_SCRATCH_FLOOR_RANK
+        ? maximum_rank : AIM_GASSCF_CERTIFICATE_SCRATCH_FLOOR_RANK;
     int32_t rc = aim_gasscf_projected_hessian_workspace_bound(
-        n_ambient, maximum_rank, &report_out->workspace_bytes);
+        n_ambient, floor_rank, &report_out->workspace_bytes);
     if (rc != AIM_OK) {
         report_out->failure_stage = "dense projected-Hessian workspace size";
         return rc;
@@ -329,15 +448,35 @@ int32_t aim_gasscf_projected_hessian_certify_minimum(
         report_out->failure_stage = "dense projected-Hessian workspace bound";
         return AIM_ERR_CONVERGE;
     }
+    int32_t allowed_rank = maximum_rank < n_ambient ? maximum_rank : n_ambient;
+    for (; allowed_rank > floor_rank; --allowed_rank) {
+        size_t bytes = 0u;
+        if (aim_gasscf_projected_hessian_workspace_bound(n_ambient, allowed_rank, &bytes) == AIM_OK &&
+            bytes <= maximum_workspace_bytes) break;
+    }
 
     aim_gasscf_projected_basis *tangent = NULL;
     rc = aim_gasscf_projected_basis_create_bounded(n_ambient, projector, projector_context,
-        projector_tolerance, maximum_rank, &tangent, &report_out->rank);
+        projector_tolerance, allowed_rank, &tangent, &report_out->rank);
     if (rc != AIM_OK) {
-        report_out->failure_stage = rc == AIM_ERR_CONVERGE
-            ? "projected tangent rank exceeds dense certificate bound"
-            : "projected tangent basis construction";
+        if (rc == AIM_ERR_CONVERGE && report_out->rank > maximum_rank) {
+            report_out->failure_stage = "projected tangent rank exceeds dense certificate bound";
+        } else if (rc == AIM_ERR_CONVERGE && report_out->rank > allowed_rank) {
+            /* the rank is within the bound, and its scratch is not within the limit */
+            size_t bytes = 0u;
+            if (aim_gasscf_projected_hessian_workspace_bound(n_ambient, report_out->rank, &bytes) == AIM_OK)
+                report_out->workspace_bytes = bytes;
+            report_out->failure_stage = "dense projected-Hessian workspace bound";
+        } else {
+            /* the projector or the basis construction failed (a non-converged eigensolve in the projector is also AIM_ERR_CONVERGE) */
+            report_out->failure_stage = "projected tangent basis construction";
+        }
         return rc;
+    }
+    if (report_out->rank > floor_rank) {
+        size_t bytes = 0u;
+        if (aim_gasscf_projected_hessian_workspace_bound(n_ambient, report_out->rank, &bytes) == AIM_OK)
+            report_out->workspace_bytes = bytes;
     }
     const int32_t rank = report_out->rank;
     if (rank == 0) {

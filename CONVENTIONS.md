@@ -572,6 +572,14 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      cannot reduce the positive-weight symmetry subgroup, and retains a separately checked eigenvector with its
      exact sector identity. In a positive sector, zero-weight roots remain orthonormal to the weighted roots;
      zero-weight roots within one sector are diagonalized together before their residual response is solved.
+     After a retraction a zero-weight root is followed by sweeps (at most 8) of the Rayleigh-Ritz of the zero-weight block and
+     the Newton correction outside the tracked root space, and the trial is accepted when the residual of every zero-weight
+     root outside the span of the positive-weight roots of its sector is within the root tolerance (the larger of the CI
+     residual tolerance and a tenth of the gradient tolerance). The coupling of a zero-weight root to a positive-weight root is
+     not part of that acceptance: it is the gradient of the objective with respect to the rotation of the positive root into
+     the zero-weight root, it is of first order in the step at a trial point that is not stationary (7e-2 in the first trial of
+     the E multiplet of CH3, whose acceptance by the full residual refused every trial down to the minimum radius), and the step
+     is what drives it to zero. The final validation checks the full residual of every tracked root, positive and zero-weight.
      For a finite group, any tracked request with an explicit parent irrep/component keeps the orbital frame in
      the full certified orbital/GAS stabilizer used to define that exact CI projector. This frame-feasibility
      condition applies to a named zero-weight root too, but that root still contributes no objective or density
@@ -594,6 +602,83 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      remains in force. Since a truncated GAS model depends on its orbital ordering, a full-symmetry active space must
      include complete symmetry multiplets; the solver certifies the actual orbital/GAS stabilizer and does not infer
      symmetry from the molecular geometry alone.
+     The consistency of a seed with its determinant (the density matrix that it carries against the density of its rows) is
+     checked at twice the state tolerance of the run (the state tolerance is ten times the convergence that the seed declares and
+     at least $10^{-8}$; the factor two is the two spin densities, which the symmetrization below may each have moved by that
+     tolerance), not at $10^{-8}$ in every case: a seed is a determinant, and symmetric, to the convergence that it declares.
+     The rows of an RHF or ROHF determinant seed are an arbitrary basis of its closed space (a rotation among the doubly
+     occupied orbitals is the same determinant), and the native Newton SCF, which rotates occupied-virtual pairs only,
+     returns them in the basis its steps left: not in energy order, with the Fock operator of the seed coupling them (0.14 Ha
+     and more for every seed of the point-group fixtures) and with an admixture of another irrep (3e-3 between two closed rows
+     of ethylene, against the state tolerance of $10^{-6}$). An explicit GAS partition draws its spaces by row position, so the
+     partition of a supplied seed can fail to be closed under the point group although the determinant is symmetric, and the
+     certified stabilizer is then a proper subgroup (Cs of D2h for the CAS(2,4) on seven inactive orbitals of ethylene). That is
+     the honest certificate of the partition, but not of the state. When the supplied partition is closed under fewer
+     operations than the group of the integrals, and the leak of each operation that it loses (the largest element of its
+     orbital action between two spaces) is below $3\times10^{-2}$ (the amplitude $\sqrt{10^{-3}}$ of the admixture at which the
+     adaptation itself treats a row as one irrep with noise), the solver builds the canonical frame of the same determinant: the occupied rows with the symmetry
+     noise removed (their adaptation as one space to the irreps of the group), the closed rows as the eigenvectors of the Fock
+     operator of the determinant in ascending energy, and the orthogonal complement as its eigenvectors in ascending energy,
+     every operator built from the cleaned rows. It uses that frame if its partition is closed under more operations. A leak
+     of order one is a multiplet that the caller split between two spaces, and is not repaired; a supplied partition that is
+     closed to the state tolerance is not touched, so rows that a caller placed by symmetry (the N2 fixtures) keep their order.
+     An automatic space always uses the canonical closed rows and the exchange-ranked virtuals, as before.
+     A seed is symmetric to the convergence that it declares ($10^{-7}$ for the native SCF), not to rounding, and the
+     certificates of the solver (the Stiefel projections of the CI tangent at $10^{-8}$, the idempotence of the orbital
+     projector) are tighter than that noise. Which of them a run passed then depended on the rounding of the seed, that is on
+     the number of threads that made it: the stabilizer action of the frame of the E multiplet of CH3 was defective by
+     $1.2\times10^{-11}$ from one thread and by $1.6\times10^{-7}$ from two, and the second was refused at the first tangent
+     projection (status $-9$). A determinant seed whose alpha and beta densities are both invariant to the state tolerance
+     under a subgroup $H$ of the group of the integrals therefore has its occupied rows replaced by their projections onto
+     the range of its density projected onto the $H$-invariant part, $D\to|H|^{-1}\sum_{g\in H}T(g)DT(g)^{t}$, orthonormalized
+     by Loewdin in the closed block and in the singly occupied block, the open rows first made orthogonal to the closed ones
+     (`aim_gas_sym_symmetrize_densities`,
+     `aim_gas_symmetrize_determinant_rows`). A row keeps its position and its identity and moves by the noise that it carried
+     (at most the state tolerance), the frame that the partition draws from the rows is invariant to rounding, and the
+     frame defect of that fixture is $9\times10^{-12}$ from two threads. A density that is invariant to $10^{-13}$ already is
+     not changed; a state that no operation leaves invariant is not touched; rows whose projections do not have an overlap
+     matrix with eigenvalues in (0.5, 1.5) are left as supplied. No tolerance is loosened: the seed is brought to the symmetry
+     that it declares.
+     The tangent projections of the joint solver certify their result with tolerances on quantities that are linear in the
+     vector that they project: the consistency of the Stiefel constraints that the symmetry of the roots makes linearly
+     dependent, the defect of the equal-weight gauge, the defect of the symmetry action. Several of those tolerances are
+     absolute ($10^{-8}$). A Krylov solver rescales its directions freely, so the verdict of an absolute tolerance on a linear
+     quantity was a verdict on the normalization of the vector and not on the vector. With the roots of the E multiplet of CH3
+     symmetric to about $10^{-10}$ the consistency component of the null constraints was 0.2 of its tolerance for a direction
+     whose largest element was 15, in proportion to the norm of the direction, and 5.5 times its tolerance for the first
+     direction scaled by 100; a trust subproblem whose Krylov vectors were large enough was refused at two threads
+     (`weighted CI subgroup-equivariant Stiefel tangent projection`, status $-9$), once in about thirty runs. The projection is
+     therefore applied at unit scale (`aim_gasscf_apply_at_unit_scale`): a vector of two-norm above one is scaled by a power
+     of two to a two-norm below one, projected and scaled back, and a vector of at most unit norm is not touched. The scaling
+     is exact, so the result is that of the unscaled call wherever that call certifies, and a tolerance on a linear quantity is
+     a tolerance relative to the vector, as the other defects of these projections already were. No tolerance changes for a
+     vector of unit size.
+     The energy of a nearly stationary state is not resolved: the objective is a sum of terms as large as, and larger than, its total
+     (the nuclear repulsion and the one- and two-electron energies of a molecule of 75 hartree), so the difference of the
+     energies of two nearby states carries a few units of $\epsilon_{\mathrm{mach}}$ times that size (at most $6\times10^{-14}$
+     hartree in the full-valence water, 3.4 units). A Newton step from a gradient of $5\times10^{-8}$ predicts a reduction of
+     $2\times10^{-16}$, and the trial energy came out $6\times10^{-14}$ higher, by rounding: the acceptance test, which
+     requires a decrease of the energy, rejected every trial until the trust radius had collapsed below its minimum
+     ("Newton it/accept/reject 3/2/13; g 4.9e-08; radius 3.0e-09; pred/actual 2.0e-16/-5.7e-14"), and a solve that had only to
+     lower its gradient from $5\times10^{-8}$ to $10^{-8}$ was refused as unconverged. It passed in the fixtures only when a step
+     happened to land lower. A minimization step whose predicted reduction is at most $16\,\epsilon_{\mathrm{mach}}\max(1,|E|)$ (almost
+     five times the largest difference seen) is therefore judged by the gradient, the quantity that the solve has to make small: it is
+     accepted if the trial energy is not above the current one by more than that resolution and the projected gradient norm has
+     fallen by at least the acceptance ratio (a tenth), and the trust radius is left alone because the energy says nothing of
+     the model. A step that the energy accepts is accepted as before, and a step that lowers neither the energy nor the
+     gradient is rejected as before; the stationary-root mode, whose merit function is the residual, is unchanged. The water
+     converges to $10^{-8}$, $10^{-10}$ and $10^{-12}$ in three Newton steps each (`noise_floor`), and the optimizer test
+     refuses a retraction that raises the gradient although the objective cannot resolve it.
+     The time-reversal-even roots of a Kramers-restricted CI ($T^2=+1$, `aim_gasscf_kr_ci_lowest_bundle` and the corepresentation
+     bundle) are made from a root $v$ and its image $Tv$ as $v+Tv$ or $-i(v-Tv)$, whose squared norms sum to four, so that one
+     of them is a vector. For an eigenvector of $T$ ($Tv=e^{i\theta}v$) the other is only the cancellation residue of $v$ with
+     its own image, of the size of the error of $v$ (5e-9 for a cluster of levels $10^{-6}$ apart, whose directions the dense
+     solver, with a residual of $10^{-15}$, does not fix). The absolute threshold of $10^{-9}$ on its norm took that residue for
+     a vector, and the normalized residue is an arbitrary mixture of the cluster: a second root with a residual of the splitting
+     ($1.5\times10^{-6}$ against $2\times10^{-7}$) and status $-9$ in the split-GAS certification of
+     `c_kr_gasscf_pair_reference` at two BLAS threads (not at one or eight). A combination is a root vector when its norm is at
+     least 0.1 (the residue is a million times below that): a structural separation between a vector and a cancellation
+     residue, not a tolerance on a residual, and no residual tolerance changes.
      A pure-state export has its own selected identity and RDMs. The aggregate
      carries the normalized weighted sums of the one- and two-particle RDMs under a separate ensemble identity.
      A restriction on GAS occupations defines a model within the chosen finite basis. The automatic space uses
@@ -601,14 +686,40 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      and 4096 determinants in a spin block. A single lowest-root minimization also requires a projected stability
      certificate. It builds the complete projected Hessian with one exact HVP per certified tangent direction,
      checks symmetry, and diagonalizes the full matrix. The current supported range is projected rank at most
-     512 and at most 64 MiB of conservative certificate-owned dense scratch. The bound covers the projected basis,
-     Hessian and eigensolver arrays owned by the certificate; projector/HVP callback scratch and opaque
+     1024 (512 before 1.1.1) and at most 64 MiB of conservative certificate-owned dense scratch. The bound covers the
+     projected basis, Hessian and eigensolver arrays owned by the certificate; projector/HVP callback scratch and opaque
      eigensolver-provider allocations lie outside this certificate-local bound.
      A larger rank or scratch estimate refuses the minimum claim; it does not use an incomplete Ritz sample.
+     The rank bound is a limit of the supported range, not of the method: the cost of the certificate is one exact HVP per
+     direction (a thousand at the bound) and an eigensolve that is negligible beside them, and the scratch at the bound is
+     44 MB (42 MiB) for 1288 reduced coordinates. The rank is known only after the projector has been counted, one application of it
+     per coordinate, so the scratch is estimated in two steps: an ambient space whose scratch does not fit at rank 512 is
+     refused before any application, as it always was, and any other is allowed the largest rank whose scratch fits, which
+     is the rank bound unless the ambient space is above about 4100 coordinates. A case that fitted at the old bound
+     therefore still fits at any size of the ambient space, and the new range is available where the scratch permits it. The
+     reported estimate is unchanged for a rank of at most 512 (3,794,520 bytes below) and is the scratch of the rank above it.
+     A single-state solve whose reduced coordinates are more numerous than the rank bound has its projected tangent counted at
+     the initial point (the same trace as the certificate, one application of the reduced projector per coordinate) and is
+     refused before its first step, `projected tangent rank exceeds dense certificate bound (preflight)`, if the rank is above
+     the bound, instead of after the optimization: the rank is a property of the reduced coordinates and of the symmetry of the
+     state, and a state whose symmetry is released during the solve can only gain directions, so the count at the end is not
+     smaller. A solve with no more coordinates than the bound is not counted (its rank cannot exceed it), nor is a solve on the
+     exact-axial path (which recomputes its orbital projection at every point) or one whose caller accepts an unconverged result
+     (which is given the stationary state with the refusal of the certificate, as before), and a count that fails for another
+     reason leaves the decision to the certificate. The CAS(10,8) of CO in a basis of 30 functions with a
+     state group of order two has 1288 reduced coordinates and a tangent of rank 711: the bound of 512 refused it, after the
+     optimization, at its certificate.
      For the 307-coordinate water AUTO tangent (rank 306), the preflight scratch estimate is 3,794,520 bytes
      and the complete projected matrix requires 306 exact HVPs. State-average and excited-state requests use
      stationarity checks. The defaults are 200 joint steps and a projected gradient norm of
      $10^{-5}$ hartree. A failed solve returns no converged result.
+     The gradient of $10^{-5}$ converges the energy (quadratic in the orbital error) to $10^{-10}$ Ha and no property that is
+     not stationary in the state. The contact term of the hyperfine coupling, a shielding, a current density, are linear in the
+     residual orbital gradient: the OH radical GASSCF with the default leaves its 17O Fermi-contact coupling (-209 MHz) 2e-4 MHz
+     apart in two copies of the molecule translated rigidly (both stop at a gradient near $5\times10^{-6}$, at different points
+     of the cone of convergence) and 0.025 MHz ($1.2\times10^{-4}$) from its converged value, and $10^{-8}$ brings the copies to
+     $10^{-6}$ MHz. A request that reports such a property to better than $10^{-4}$ of its size sets `grad_tol` to $10^{-8}$ or
+     less; the origin-invariance test of the hyperfine coupling does, and the default of the library is unchanged.
      The single-root minimizer forms a scale-free positive Jacobi metric from the absolute diagonal of the exact
      reduced Hessian, obtained by exact Hessian-vector products on the current reduced tangent basis. The metric
      is rebuilt at each accepted current state and held through that model's backtracks; a relative
