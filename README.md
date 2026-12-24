@@ -4,6 +4,8 @@ Dirac–Maxwell atoms in molecules, developed and verified as AI-enabled researc
 
 Eric C. Brown, Ph.D. (`ecbrown`).
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25585518.svg)](https://doi.org/10.5281/zenodo.25585518) Cite AIM 1.1.0 as [doi:10.5281/zenodo.25585519](https://doi.org/10.5281/zenodo.25585519); the concept DOI [10.5281/zenodo.25585518](https://doi.org/10.5281/zenodo.25585518) always resolves to the latest version.
+
 [GitHub 1.1.0 release page](https://github.com/ecbrown/aim/releases/tag/v1.1.0) · [GitLab 1.1.0 release page](https://gitlab.com/ecbrown/aim/-/releases/v1.1.0) · [Gitea 1.1.0 release page](https://git.ericcbrown.com/ecbrown/aim/releases/tag/v1.1.0) · [**All program qualification progress**](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html) · [Manual and program guides](https://ericcbrown.com/aim/) · [Interactive gallery](https://ericcbrown.com/aim/gallery/)
 
 **Background theory:** [QTAIM — foundational theory and derivations](https://ecbrown.github.io/QTAIM/) introduces the selector postulate, field-variational regional partitioning, and the Dirac–Maxwell foundations of AIM. Its [relativistic multicomponent selector page](https://ecbrown.github.io/QTAIM/flagship-h2p-hdp/) adds the adopted field Γ_MC^rel, the square of the four selector fields, and a comparison of basin interaction energies with MC-IQA.

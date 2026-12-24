@@ -3,6 +3,10 @@ message: "If you use libaim, please cite the AIM version you used."
 title: "Atoms in Molecules (AIM) in ISO C17"
 version: "1.1.0"
 date-released: "2026-12-23"
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.25585518"
+    description: "Concept DOI: all versions of AIM (resolves to the latest)"
 abstract: >-
   AIM is a portable ISO C17 library and command-line tool for Dirac-Maxwell atoms in molecules:
   regional quantum subsystems of molecules and materials defined by the selector postulate, with
