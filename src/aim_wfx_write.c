@@ -6351,7 +6351,7 @@ static int32_t aim_scf_effective_fock_start(
  * of a continuous orbit of states of equal energy, the rotations about the axis, and the rotation is a null mode of the orbital
  * Hessian: where on the orbit an SCF stops is decided by its start and by rounding, so that two runs of the one molecule
  * (translated, with and without symmetry) return different density matrices of the same state. The state is returned polished
- * (a thousandth of the declared convergence) and in a canonical orientation, which depends on the state alone: of the rotations
+ * (a hundred-thousandth of the declared convergence) and in a canonical orientation, which depends on the state alone: of the rotations
  * about the axis, the one for which the occupied space overlaps most with a fixed reference vector r of the AO basis,
  * f(phi) = sum_i n_i (r . T(phi) c_i)^2, with T(phi) the action of the rotation on the AO coefficients (aim_sym_axial_ao_matrix).
  * The functional is a trigonometric polynomial of the angle (the representation of a shell of angular momentum l has the
@@ -6362,7 +6362,7 @@ static int32_t aim_scf_effective_fock_start(
  * in cc-pVDZ falls from four operations to the identity at the eleventh iteration, where the aufbau order is inverted) and return
  * to it only as fast as they converge, so that a state that meets the criteria of the declared convergence (orbital gradient 1e-7,
  * density rotation 1e-8) is cylindrical to a few 1e-9 (C2H2: the range of f 4e-9, the density 5e-9 under the operations of D2h and the
- * quarter turn, the ellipticity of the bond 4e-10) and not to rounding; the polish, a thousandth of the declared convergence, takes
+ * quarter turn, the ellipticity of the bond 4e-10) and not to rounding; the polish, a hundred-thousandth of the declared convergence, takes
  * the one Newton step that squares that error (the range of f 2e-13, the density 5e-14, the ellipticity 1e-14). The polish is a
  * tighter convergence, not a symmetrization: no component of the state is projected or averaged, and the state it returns is a
  * stationary state of the same root (aufbau, the energy within the resolution of the root ties, the occupied space that of the
@@ -6515,9 +6515,12 @@ static int32_t aim_scf_axial_orientation(
             /* in C1 (no group): the builds with the group are exact for a density that the group leaves invariant and wrong to the first
              * order of its defect, and a state that is polished is one whose defect is above rounding. The energies that the test of a
              * step compares then carry that error, the steps are rejected (N2 in cc-pVDZ: sixteen rejected steps and a radius of 1e-10 at
-             * a gradient of 3e-10, a defect of 3e-11 left), where the explicit build takes the Newton step and leaves 3e-14 */
+             * a gradient of 3e-10, a defect of 3e-11 left), where the explicit build takes the Newton step and leaves 3e-14.
+             * A tolerance scale of 1e-5 (gradient_tol = 1e-12, below the 1e-12 density-symmetry defect threshold) ensures an incoming
+             * state that stopped near g = 1e-11 with a 5e-12 density defect (N2 cc-pVDZ on Accelerate) still takes its Newton step
+             * rather than exiting at iteration 0 under 1e-10. */
             if (aim_geometry_scf_newton(ctx, ints, NULL, scratch, nao, n_closed, n_open, S, H, 0.35, 400, C_pol, &e_pol, 0, NULL, &q_pol,
-                                        C_seed, n_occ, &rep_pol, basis, 0, 0, NULL, 1e-3)) {
+                                        C_seed, n_occ, &rep_pol, basis, 0, 0, NULL, 1e-5)) {
                 /* the polish replaces the state only when it is the same root: aufbau, stationary, the energy within the
                  * resolution of the root ties and the occupied space that of the state (aim_scf_lowest_root_match) */
                 double de_pol = NAN, defect_pol = NAN;

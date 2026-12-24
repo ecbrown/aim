@@ -495,7 +495,7 @@ typedef struct aim_scf_sym_report {
     char    normal_newton_fock_detail[200];
     /* A linear molecule whose state breaks the continuous axial group (HF, CO, HCO+ and N2 in the compact basis) is one of a
      * continuous orbit of states of equal energy, the rotations about the axis, which is a null mode of the orbital Hessian. It is
-     * returned polished to a thousandth of the declared convergence and in a canonical orientation: the rotation about the axis
+     * returned polished to a hundred-thousandth of the declared convergence and in a canonical orientation: the rotation about the axis
      * for which the occupied space overlaps most with a fixed reference vector of the AO basis. */
     /* The shell that the symmetric comparison of a split state was made for (the legacy state's own, or that of a Newton state):
      * the flag names it, whatever state is returned (the symmetric configuration that replaces a broken state has no split shell). */

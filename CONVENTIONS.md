@@ -429,7 +429,7 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      mode of the orbital Hessian: where an SCF stops on the orbit is decided by its start and by rounding, so that the runs of one
      molecule (translated, with and without symmetry) returned different density matrices of the same state (N$_2$: 0.40, O$_2$:
      0.10) and different shieldings (HF $\sigma_{\mathrm F}$ in `examples/example_keith_bader_revisited.c`: 1.6e-5 ppm). Such a state
-     is returned polished to a thousandth of the declared convergence and in a canonical orientation that depends on the state
+     is returned polished to a hundred-thousandth of the declared convergence ($10^{-12}$ in the orbital gradient, so an iterate that already stopped near $10^{-11}$ with a $5\times10^{-12}$ density defect still takes the Newton step) and in a canonical orientation that depends on the state
      alone: of the rotations about the axis (the action of a rotation on the AO coefficients is `aim_sym_axial_ao_matrix`, which
      is verified to conserve $S$ and $H$ to $10^{-8}$) the one for which the occupied space has the largest overlap with a fixed
      reference vector of the AO basis, $f(\varphi)=\sum_i n_i\,(\mathbf r\cdot T(\varphi)\mathbf c_i)^2$, a trigonometric polynomial

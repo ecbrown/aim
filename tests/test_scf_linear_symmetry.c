@@ -8,7 +8,7 @@
  * declared convergence (orbital gradient 1e-7, density rotation 1e-8) is cylindrical to a few 1e-9 (C2H2: 5e-9 of the density
  * under the operations of D2h and the quarter turn about the axis, 3.7e-10 of ellipticity at the centre of the C-C bond, where
  * the two transverse curvatures are equal by the axial symmetry). The SCF returns the state polished
- * (aim_scf_axial_orientation, a thousandth of the declared convergence, the one Newton step that squares that error), and the test
+ * (aim_scf_axial_orientation, a hundred-thousandth of the declared convergence, the one Newton step that squares that error), and the test
  * measures what comes back, on the density alone (the public entry points):
  *   - the largest |rho(r) - rho(g r)| / rho(r) over 24 points about the molecule, for the reflections in the two planes
  *     through the axis, the quarter turn about it and, for the molecules that are symmetric about a centre, the reflection in
