@@ -352,6 +352,9 @@ typedef struct bie_prep {
     char                operator_name[8];
     char                operator_provenance[40];
     int32_t             operator_declared;
+    /* a state whose quantum species are Dirac particles (the relativistic NEO-FCI route): every component is built from its natural spinors */
+    int32_t             dirac;
+    aim_mc_dirac_refs   dirac_refs;
 } bie_prep;
 
 static void bie_prep_free(bie_prep *P)
@@ -692,6 +695,352 @@ static int bie_wfn_has_external_field(const aim_wfn *w)
     return 0;
 }
 
+static int32_t bie_pair_ao_sum(const bie_comp *X, const bie_comp *Y, const double *G, double *sum_out);
+
+/* ------------------------------------------------------------------------------------------------------------------ *
+ * Dirac particles: the natural spinors of every component, the real transition functions of a pair of spinors, the cumulants of the
+ * pair sectors in that basis
+ *
+ * A component is a Dirac particle of one particle with the natural spinors chi_a (four components on the raw primitives) and the
+ * occupations n_a. The transition density of two spinors, T_ca(r) = chi_c^+ chi_a, is complex; for the pairs lo <= hi the real functions
+ * R_p = Re T_{lo,hi} and, for lo < hi, I_p = Im T_{lo,hi}, are the real basis in which the pair cumulant of two components x, y is a real
+ * matrix: with the 2-RDM Gamma[(a b),(c d)] of the state, rho_2(r1, r2) = sum Gamma_{ab,cd} T^x_{ca}(r1) T^y_{db}(r2), and T_ca = R + i sigma I
+ * (sigma = +1 for c < a, -1 for c > a), the cumulant K = Gamma - n_a n_b delta_ac delta_bd gives
+ *     C(r1, r2) = sum_{pq} kappa[p][q] F^x_p(r1) F^y_q(r2),
+ *     kappa[R_p][R_q] += Re K,   kappa[I_p][I_q] -= sigma_x sigma_y Re K,   kappa[R_p][I_q] -= sigma_y Im K,   kappa[I_p][R_q] -= sigma_x Im K.
+ * Every function is a symmetric matrix over the raw primitives (the primitives of the Hermite tables of the component), and the sector
+ * is the engine's own: the smaller side's functions are the plain modes, and the partner of each is the cumulant-weighted sum of the
+ * other side's functions.
+ * ------------------------------------------------------------------------------------------------------------------ */
+
+/* the J^0 density matrix of a Dirac particle over its raw primitives: D[mu][nu] = sum_a n_a sum_comp Re[conj(c[mu comp a]) c[nu comp a]] */
+static int32_t bie_dirac_density_matrix(const aim_mc_dirac_view *v, double **D_out)
+{
+    const size_t n = (size_t)v->n_raw, nn = (size_t)v->n_nat;
+    if (n > SIZE_MAX / n / sizeof(double)) return AIM_ERR_RANGE;
+    double *D = (double *)calloc(n * n, sizeof(double));
+    if (!D) return AIM_ERR_NOMEM;
+    for (size_t k = 0; k < nn; ++k)
+        for (size_t comp = 0; comp < 4u; ++comp)
+            for (size_t mu = 0; mu < n; ++mu) {
+                const size_t a = (mu * 4u + comp) * nn + k;
+                if (v->re[a] == 0.0 && v->im[a] == 0.0) continue;
+                for (size_t nu = 0; nu < n; ++nu) {
+                    const size_t b = (nu * 4u + comp) * nn + k;
+                    D[mu * n + nu] += v->occ[k] * (v->re[a] * v->re[b] + v->im[a] * v->im[b]);
+                }
+            }
+    *D_out = D;
+    return AIM_OK;
+}
+
+static size_t bie_dirac_n_functions(int32_t n_nat) { return (size_t)n_nat * (size_t)n_nat; }
+
+/* the matrix of the real function with index f of the natural spinors of a particle: f < n (n + 1) / 2 is R of the pair (lo <= hi) with the
+ * index hi (hi + 1) / 2 + lo, the rest are I of the pairs lo < hi with the index hi (hi - 1) / 2 + lo */
+static void bie_dirac_function_matrix(const aim_mc_dirac_view *v, size_t f, double *M)
+{
+    const size_t n = (size_t)v->n_raw, nn = (size_t)v->n_nat, npr = nn * (nn + 1u) / 2u;
+    int kind = 0;
+    size_t q = f;
+    if (f >= npr) {
+        kind = 1;
+        q = f - npr;
+    }
+    size_t lo, hi;
+    if (kind == 0) {
+        size_t h = 0;
+        while ((h + 1u) * (h + 2u) / 2u <= q) ++h;
+        hi = h;
+        lo = q - h * (h + 1u) / 2u;
+    } else {
+        size_t h = 1;
+        while ((h + 1u) * h / 2u <= q) ++h;
+        hi = h;
+        lo = q - h * (h - 1u) / 2u;
+    }
+    for (size_t mu = 0; mu < n; ++mu)
+        for (size_t nu = 0; nu < n; ++nu) {
+            double acc = 0.0;
+            for (size_t comp = 0; comp < 4u; ++comp) {
+                const size_t a_lo = (mu * 4u + comp) * nn + lo, a_hi = (mu * 4u + comp) * nn + hi;
+                const size_t b_lo = (nu * 4u + comp) * nn + lo, b_hi = (nu * 4u + comp) * nn + hi;
+                /* conj(c[mu lo]) c[nu hi] and, for the symmetrized matrix, conj(c[nu lo]) c[mu hi] */
+                if (kind == 0)
+                    acc += v->re[a_lo] * v->re[b_hi] + v->im[a_lo] * v->im[b_hi] + v->re[b_lo] * v->re[a_hi] + v->im[b_lo] * v->im[a_hi];
+                else
+                    acc += v->re[a_lo] * v->im[b_hi] - v->im[a_lo] * v->re[b_hi] + v->re[b_lo] * v->im[a_hi] - v->im[b_lo] * v->re[a_hi];
+            }
+            M[mu * n + nu] = 0.5 * acc;
+        }
+}
+
+/* the cumulant of a pair sector in the real transition basis: kappa[p][q], p over the n_x^2 functions of x, q over the n_y^2 of y.
+ * The pair 2-RDM must be consistent with the one-matrices, diagonal in the natural spinors: its two partial traces are checked. */
+static int32_t bie_dirac_cumulant(const aim_mc_dirac_view *X, const aim_mc_dirac_view *Y, const double *Gr, const double *Gi,
+                                  double **kappa_out, double *trace_err_out)
+{
+    const size_t nx = (size_t)X->n_nat, ny = (size_t)Y->n_nat, fx = nx * nx, fy = ny * ny, npx = nx * (nx + 1u) / 2u, npy = ny * (ny + 1u) / 2u;
+    if (fx > 8192u || fy > 8192u || fx > ((size_t)1 << 28) / fy) return AIM_ERR_RANGE;
+    double *kap = (double *)calloc(fx * fy, sizeof(double));
+    if (!kap) return AIM_ERR_NOMEM;
+    double err = 0.0;
+    /* partial traces: sum_b Gamma[(a b),(c b)] = n^x_a delta_ac, sum_a Gamma[(a b),(a d)] = n^y_b delta_bd */
+    for (size_t a = 0; a < nx; ++a)
+        for (size_t c = 0; c < nx; ++c) {
+            double sr = 0.0, si = 0.0;
+            for (size_t b = 0; b < ny; ++b) {
+                sr += Gr[((a * ny + b) * nx + c) * ny + b];
+                si += Gi[((a * ny + b) * nx + c) * ny + b];
+            }
+            err = fmax(err, hypot(sr - (a == c ? X->occ[a] : 0.0), si));
+        }
+    for (size_t b = 0; b < ny; ++b)
+        for (size_t d = 0; d < ny; ++d) {
+            double sr = 0.0, si = 0.0;
+            for (size_t a = 0; a < nx; ++a) {
+                sr += Gr[((a * ny + b) * nx + a) * ny + d];
+                si += Gi[((a * ny + b) * nx + a) * ny + d];
+            }
+            err = fmax(err, hypot(sr - (b == d ? Y->occ[b] : 0.0), si));
+        }
+    *trace_err_out = err;
+    for (size_t a = 0; a < nx; ++a)
+        for (size_t b = 0; b < ny; ++b)
+            for (size_t c = 0; c < nx; ++c)
+                for (size_t d = 0; d < ny; ++d) {
+                    const size_t ix = ((a * ny + b) * nx + c) * ny + d;
+                    double kr = Gr[ix], ki = Gi[ix];
+                    if (a == c && b == d) kr -= X->occ[a] * Y->occ[b];
+                    if (kr == 0.0 && ki == 0.0) continue;
+                    /* T^x_{ca}: the pair (c, a) of the first particle, T^y_{db}: the pair (d, b) of the second */
+                    const size_t plo = c < a ? c : a, phi = c < a ? a : c, qlo = d < b ? d : b, qhi = d < b ? b : d;
+                    const size_t pr = phi * (phi + 1u) / 2u + plo, qr = qhi * (qhi + 1u) / 2u + qlo;
+                    const int px = c != a, qx = d != b;
+                    const double sx = c < a ? 1.0 : -1.0, sy = d < b ? 1.0 : -1.0;
+                    const size_t pi_ = px ? npx + phi * (phi - 1u) / 2u + plo : 0u, qi_ = qx ? npy + qhi * (qhi - 1u) / 2u + qlo : 0u;
+                    kap[pr * fy + qr] += kr;
+                    if (px && qx) kap[pi_ * fy + qi_] -= sx * sy * kr;
+                    if (qx) kap[pr * fy + qi_] -= sy * ki;
+                    if (px) kap[pi_ * fy + qr] -= sx * ki;
+                }
+    *kappa_out = kap;
+    return AIM_OK;
+}
+
+/* A state of Dirac particles (the relativistic NEO-FCI route): the components, the classical charges, the sectors and the tables, from
+ * the natural spinors of the particles. The route fixes the operator (Dirac-Coulomb-Gaunt): nothing is declared and nothing is read from a label. */
+static int32_t bie_prepare_dirac(const aim_mc_state *mc, const aim_mc_bie_options *opt, bie_prep *P, aim_mc_bie_report *rep)
+{
+    const aim_wfx_4c_density *d4 = aim_mc_state_electron_4c(mc);
+    if (!d4 || aim_mc_state_dirac_refs(mc, &P->dirac_refs) != AIM_OK || P->dirac_refs.n_comp != 1 + P->info.n_quantum_species)
+        return bie_refuse(rep, "mc_bie_refused_dirac_species",
+                          "the Dirac data of the state are absent: the spinors of the particles, their pair 2-RDMs and the references are attached for one electron and "
+                          "one or two quantum nuclei with small components, and this state has none of them");
+    if (bie_4c_has_external_field(d4))
+        return bie_refuse(rep, "mc_bie_refused_external_field", "an electromagnetic field, a gauge, a pulse or a time is declared: the partition of a static field-free state only");
+    if (P->dirac_refs.has_contact)
+        return bie_refuse(rep, "mc_bie_refused_finite_nucleus",
+                          "the pair operator holds the contact term of a finite nuclear charge radius, which this version does not locate: use point nuclei (finite_nucleus = 0)");
+    if (opt && opt->operator_declaration)
+        return bie_refuse(rep, "mc_bie_operator_declaration_inapplicable",
+                          "an operator is declared for a state whose route fixes it (Dirac-Coulomb-Gaunt): the declaration applies to states read from files");
+    if (!bie_integer(aim_mc_state_electron_count(mc)) || fabs(aim_mc_state_electron_count(mc) - 1.0) > 1e-9)
+        return bie_refuse(rep, "mc_bie_same_species_pair_absent", "the state holds %g electrons and its pair 2-RDMs are those of distinguishable single particles", aim_mc_state_electron_count(mc));
+    P->dirac = 1;
+    P->op_flag = AIM_4C_BIE_GAUNT;
+    snprintf(P->operator_name, sizeof(P->operator_name), "DCG");
+    snprintf(P->operator_provenance, sizeof(P->operator_provenance), "fixed_by_producing_route");
+    P->n_comp = 1 + P->info.n_quantum_species;
+    if (P->n_comp > AIM_MC_MAX_SPECIES) return bie_refuse(rep, "mc_bie_too_many_species", "%d components", (int)P->n_comp);
+    P->n_channels = 3 * P->n_comp + 6;
+    if (P->n_channels > AIM_BASIN_MAX_CHANNELS) return bie_refuse(rep, "mc_bie_too_many_species", "%d channels need more than the %d of one cubature", (int)P->n_channels, AIM_BASIN_MAX_CHANNELS);
+    aim_mc_dirac_view view[AIM_MC_MAX_SPECIES];
+    int32_t rc = AIM_OK;
+    for (int32_t k = 0; k < P->n_comp && rc == AIM_OK; ++k) {
+        bie_comp *c = &P->comp[k];
+        rc = aim_mc_state_dirac_view(mc, k, &view[k]);
+        if (rc != AIM_OK) return bie_refuse(rep, "mc_bie_refused_dirac_species", "component %d has no natural spinors", (int)k);
+        c->is_electron = k == 0;
+        c->species = k - 1;
+        c->n_part = 1.0;
+        if (k == 0) {
+            snprintf(c->symbol, sizeof(c->symbol), "e");
+            c->charge = -1.0;
+            c->mass = 1.0;
+        } else {
+            aim_mc_species_view sv;
+            rc = aim_mc_state_species_view(mc, k - 1, &sv);
+            if (rc != AIM_OK) return rc;
+            if (sv.is_callback || !bie_integer(sv.n_particles) || fabs(sv.n_particles - 1.0) > 1e-9)
+                return bie_refuse(rep, "mc_bie_same_species_pair_absent", "species %s has %g particles", sv.symbol, sv.n_particles);
+            snprintf(c->symbol, sizeof(c->symbol), "%s", sv.symbol);
+            c->charge = sv.charge;
+            c->mass = sv.mass_me;
+        }
+        c->nao = view[k].n_raw;
+        c->terms = view[k].terms;
+        c->own_off = (int32_t *)malloc(((size_t)c->nao + 1u) * sizeof(int32_t));
+        if (!c->own_off) return AIM_ERR_NOMEM;
+        for (int32_t m = 0; m <= c->nao; ++m) c->own_off[m] = m;
+        c->ao_term_off = c->own_off;
+        rc = bie_dirac_density_matrix(&view[k], &c->own_dm);
+        if (rc != AIM_OK) return rc;
+        c->dm_ao = c->own_dm;
+        c->n_xc = 0;
+    }
+    rc = bie_prepare_classical(P, d4->n_atoms, d4->atomic_Z, d4->atom_xyz, d4->nuclear_zeta, rep);
+    if (rc != AIM_OK) return rc;
+    {
+        double net = -P->comp[0].n_part;
+        for (int32_t c = 0; c < P->n_classical; ++c) net += P->cl_Z[c];
+        for (int32_t k = 1; k < P->n_comp; ++k) net += P->comp[k].n_part * P->comp[k].charge;
+        rep->net_charge = net;
+        double declared = 0.0;
+        if (aim_mc_state_declared_net_charge(mc, &declared) && fabs(net - declared) > 1e-6)
+            return bie_refuse(rep, "mc_bie_classical_assignment_ambiguous", "the charges the energy contains sum to %+g, the state declares %+g", net, declared);
+        if (opt && opt->has_net_charge && fabs(net - opt->net_charge) > 1e-6)
+            return bie_refuse(rep, "mc_bie_classical_assignment_ambiguous", "the charges the energy contains sum to %+g, the caller declares %+g", net, opt->net_charge);
+    }
+    /* the sectors: every pair of charged components; the pair 2-RDM carries the correlation, no tensor is ever replaced by a product */
+    double *kap[BIE_MAX_SECTORS] = {NULL};
+    int32_t plain_x[BIE_MAX_SECTORS] = {0};
+    for (int32_t x = 0; x < P->n_comp && rc == AIM_OK; ++x)
+        for (int32_t y = x + 1; y < P->n_comp && rc == AIM_OK; ++y) {
+            if (P->comp[x].charge * P->comp[y].charge == 0.0) continue;
+            int32_t nx = 0, ny = 0;
+            const double *Gi = NULL;
+            const double *Gr = aim_mc_state_dirac_pair_view(mc, x, y, &nx, &ny, &Gi);
+            if (!Gr || nx != view[x].n_nat || ny != view[y].n_nat) {
+                rc = bie_refuse(rep, "mc_bie_pair_sector_absent", "the %s-%s pair 2-RDM of the Dirac particles is absent or does not match their spinors", P->comp[x].symbol, P->comp[y].symbol);
+                break;
+            }
+            double trace_err = 0.0;
+            rc = bie_dirac_cumulant(&view[x], &view[y], Gr, Gi, &kap[P->n_sector], &trace_err);
+            if (rc == AIM_ERR_RANGE) {
+                rc = bie_refuse(rep, "mc_bie_pair_sector_absent", "the %s-%s pair 2-RDM is too large for its transition modes", P->comp[x].symbol, P->comp[y].symbol);
+                break;
+            }
+            if (rc != AIM_OK) break;
+            if (!(trace_err <= 1e-8)) {
+                rc = bie_refuse(rep, "mc_bie_pair_sector_absent",
+                                "the %s-%s pair 2-RDM is not consistent with the one-matrices of the natural spinors (partial traces differ by %.3e)",
+                                P->comp[x].symbol, P->comp[y].symbol, trace_err);
+                break;
+            }
+            bie_sector *S = &P->sector[P->n_sector];
+            S->x = x;
+            S->y = y;
+            S->qq = P->comp[x].charge * P->comp[y].charge;
+            S->is_ea = (x == 0);
+            const size_t fxn = bie_dirac_n_functions(view[x].n_nat), fyn = bie_dirac_n_functions(view[y].n_nat);
+            plain_x[P->n_sector] = (fxn <= fyn);
+            S->n_pairs = (int32_t)(fxn <= fyn ? fxn : fyn);
+            ++P->n_sector;
+        }
+    if (rc != AIM_OK) {
+        for (int32_t k = 0; k < BIE_MAX_SECTORS; ++k) free(kap[k]);
+        return rc;
+    }
+    for (int32_t k = 0; k < P->n_comp; ++k) {
+        bie_comp *c = &P->comp[k];
+        c->active = (uint8_t *)calloc((size_t)c->nao, 1);
+        if (!c->active) { rc = AIM_ERR_NOMEM; break; }
+        for (int32_t m = 0; m < c->nao; ++m)
+            for (int32_t n = 0; n < c->nao; ++n)
+                if (c->dm_ao[(size_t)m * (size_t)c->nao + (size_t)n] != 0.0) { c->active[m] = 1; break; }
+        c->n_modes = 1;
+    }
+    if (rc != AIM_OK) {
+        for (int32_t k = 0; k < BIE_MAX_SECTORS; ++k) free(kap[k]);
+        return rc;
+    }
+    for (int32_t k = 0; k < P->n_sector; ++k) {
+        bie_sector *S = &P->sector[k];
+        S->col_x = P->comp[S->x].n_modes;
+        S->col_y = P->comp[S->y].n_modes;
+        P->comp[S->x].n_modes += S->n_pairs;
+        P->comp[S->y].n_modes += S->n_pairs;
+    }
+    for (int32_t k = 0; k < P->n_comp && rc == AIM_OK; ++k) {
+        bie_comp *c = &P->comp[k];
+        const size_t nn = (size_t)c->nao * (size_t)c->nao;
+        if (c->n_modes > P->max_modes) P->max_modes = c->n_modes;
+        if (nn > SIZE_MAX / sizeof(double) / (size_t)c->n_modes) { rc = AIM_ERR_RANGE; break; }
+        c->mats = (double *)calloc((size_t)c->n_modes * nn, sizeof(double));
+        if (!c->mats) { rc = AIM_ERR_NOMEM; break; }
+        memcpy(c->mats, c->dm_ao, nn * sizeof(double));
+    }
+    for (int32_t k = 0; k < P->n_sector && rc == AIM_OK; ++k) {
+        bie_sector *S = &P->sector[k];
+        const aim_mc_dirac_view *Vx = &view[S->x], *Vy = &view[S->y];
+        bie_comp *X = &P->comp[S->x], *Y = &P->comp[S->y];
+        const size_t fx = bie_dirac_n_functions(Vx->n_nat), fy = bie_dirac_n_functions(Vy->n_nat);
+        const int px = plain_x[k];
+        const aim_mc_dirac_view *Vpl = px ? Vx : Vy, *Vco = px ? Vy : Vx;
+        bie_comp *Pl = px ? X : Y, *Co = px ? Y : X;
+        const int32_t col_pl = px ? S->col_x : S->col_y, col_co = px ? S->col_y : S->col_x;
+        const size_t n_pl = px ? fx : fy, n_co = px ? fy : fx;
+        const size_t nn_pl = (size_t)Pl->nao * (size_t)Pl->nao, nn_co = (size_t)Co->nao * (size_t)Co->nao;
+        double *F = (double *)malloc(nn_co * sizeof(double));
+        if (!F) { rc = AIM_ERR_NOMEM; break; }
+        for (size_t m = 0; m < n_pl; ++m) {
+            bie_dirac_function_matrix(Vpl, m, Pl->mats + (size_t)(col_pl + (int32_t)m) * nn_pl);
+            double *partner = Co->mats + (size_t)(col_co + (int32_t)m) * nn_co;
+            for (size_t q = 0; q < n_co; ++q) {
+                const double cv = px ? kap[k][m * fy + q] : kap[k][q * fy + m];
+                if (cv == 0.0) continue;
+                bie_dirac_function_matrix(Vco, q, F);
+                for (size_t t = 0; t < nn_co; ++t) partner[t] += cv * F[t];
+            }
+        }
+        free(F);
+    }
+    for (int32_t k = 0; k < BIE_MAX_SECTORS; ++k) free(kap[k]);
+    /* The modes of every sector, contracted with the electron repulsion integrals of the primitives, must give the Coulomb expectation value of
+     * the pair that the producing route computed from its CI vector and its own pair integrals: the product of the one-matrices plus the cumulant
+     * in the real transition basis. A mismatch means that the natural spinors, the pair 2-RDM and the modes do not describe one state. */
+    for (int32_t k = 0; k < P->n_sector && rc == AIM_OK; ++k) {
+        const bie_sector *S = &P->sector[k];
+        const bie_comp *X = &P->comp[S->x], *Y = &P->comp[S->y];
+        const size_t nx2 = (size_t)X->nao * (size_t)X->nao, ny2 = (size_t)Y->nao * (size_t)Y->nao;
+        if (nx2 > ((size_t)1 << 28) / ny2) continue; /* a pair too large for the dense check: the references of the producing route stand alone */
+        double *G = (double *)calloc(nx2 * ny2, sizeof(double));
+        if (!G) { rc = AIM_ERR_NOMEM; break; }
+        for (size_t a = 0; a < nx2; ++a)
+            for (size_t b = 0; b < ny2; ++b) G[a * ny2 + b] = X->dm_ao[a] * Y->dm_ao[b];
+        for (int32_t m = 0; m < S->n_pairs; ++m) {
+            const double *MX = X->mats + (size_t)(S->col_x + m) * nx2, *MY = Y->mats + (size_t)(S->col_y + m) * ny2;
+            for (size_t a = 0; a < nx2; ++a) {
+                if (MX[a] == 0.0) continue;
+                for (size_t b = 0; b < ny2; ++b) G[a * ny2 + b] += MX[a] * MY[b];
+            }
+        }
+        double sum = 0.0;
+        const int32_t src = bie_pair_ao_sum(X, Y, G, &sum);
+        free(G);
+        if (src == AIM_ERR_NOMEM) { rc = src; break; }
+        if (src != AIM_OK) continue;
+        const double e_modes = S->qq * sum, e_ref = P->dirac_refs.coulomb[S->x][S->y];
+        if (!(fabs(e_modes - e_ref) <= 1e-8 * (1.0 + fabs(e_ref)))) {
+            rc = bie_refuse(rep, "mc_bie_pair_sector_absent",
+                            "the %s-%s modes give the Coulomb energy %.12f of the pair and the CI vector %.12f: the natural spinors and the pair 2-RDM do not describe one state",
+                            P->comp[S->x].symbol, P->comp[S->y].symbol, e_modes, e_ref);
+            break;
+        }
+    }
+    for (int32_t k = 0; k < P->n_comp && rc == AIM_OK; ++k) {
+        bie_comp *c = &P->comp[k];
+        rc = bie_hset_build(c->terms, c->ao_term_off, c->nao, c->n_modes, c->mats, &c->hs);
+        if (rc != AIM_OK && rc != AIM_ERR_NOMEM)
+            rc = bie_refuse(rep, "mc_bie_pair_sector_absent", "the Hermite table of %s has %d modes and could not be built (status %d)", c->symbol, (int)c->n_modes, (int)rc);
+        free(c->mats);
+        c->mats = NULL;
+    }
+    P->mc_scratch = aim_mc_state_scratch_doubles(mc);
+    return rc;
+}
+
 /* the electrons or a species as a component of the state; the natural orbitals are attached only where a tensor needs them */
 static int32_t bie_prepare(const aim_mc_state *mc, const aim_mc_bie_options *opt, bie_prep *P, aim_mc_bie_report *rep)
 {
@@ -705,16 +1054,7 @@ static int32_t bie_prepare(const aim_mc_state *mc, const aim_mc_bie_options *opt
     const aim_wfn *ew = aim_mc_state_electron_wfn(mc);
     const aim_wfx_4c_density *d4 = aim_mc_state_electron_4c(mc);
     if (!P->info.has_electrons) return bie_refuse(rep, "mc_bie_electron_slot_absent", "the state has no electrons: the field energy needs the electron slot");
-    if (aim_mc_state_species_dirac(mc)) {
-        /* the Dirac-Coulomb-Gaunt NEO-FCI route: the electron slot is the four-component density, but the nuclei are Dirac particles
-         * too and the species hold their scalar J0 marginals only. The rows would lack the Dirac kinetic energy of the nuclei, their
-         * Coulomb cumulants over the spinors and the Gaunt channel of the Hamiltonian (the Fermi-contact scale 8 pi rho(0) / (3 M c^2),
-         * 8e-8 Ha per proton for the hydrogen atom): a sum that closes against the eigenvalue only to the size of the channels it
-         * omits, and says so in a message, is not a closure, so the state is refused by name. */
-        return bie_refuse(rep, "mc_bie_refused_dirac_species",
-                          "the quantum species are positive-energy Dirac particles (Dirac-Coulomb-Gaunt NEO-FCI): their Dirac kinetic energy, "
-                          "Coulomb cumulants over spinors and the Gaunt channel are not located by this version; the species hold scalar J0 marginals only");
-    }
+    if (aim_mc_state_species_dirac(mc)) return bie_prepare_dirac(mc, opt, P, rep);
     if (!ew && !d4) {
         return bie_refuse(rep, "mc_bie_refused_electron_callback_density",
                           "the electron slot is a callback density: it has no wavefunction, so no Coulomb field of its pair density");
@@ -1124,6 +1464,18 @@ static int32_t bie_sample(const void *shared, void *workspace, const double x[3]
         if (rc != AIM_OK) return rc;
         ws->G[0] = ws->K[0] + 0.25 * (hess_j[0] + hess_j[4] + hess_j[8]);
     }
+    if (P->dirac) {
+        /* every component is a Dirac particle: its gradient family is G_D = K_D + (1/4 m) Laplacian J0 with its own four-component density,
+         * the K of the evaluator being K_D itself */
+        for (int32_t k = 0; k < nc; ++k) {
+            const aim_wfx_4c_density *dk = aim_mc_state_dirac_d4(P->mc, k);
+            if (!dk) return AIM_ERR_ARG;
+            double rho_j = 0.0, grad_j[3], hess_j[9];
+            rc = aim_wfx_4c_density_eval_point(dk, x, 2, &rho_j, grad_j, hess_j);
+            if (rc != AIM_OK) return rc;
+            ws->G[k] = ws->K[k] + 0.25 / P->comp[k].mass * (hess_j[0] + hess_j[4] + hess_j[8]);
+        }
+    }
     /* One kinetic family for every species: G_s - K_s = (1/4 m_s) Laplacian n_s pointwise, so the sum over the species is a quarter
      * of the Laplacian of the selector field. A mixed family (the evaluator's G of a Dirac electron is K_D itself) fails here. */
     {
@@ -1186,6 +1538,9 @@ static int32_t bie_sample(const void *shared, void *workspace, const double x[3]
         V[BIE_V_EE] = plan_values[AIM_4C_ALLSPACE_C_VOLUME] +
                       (P->op_flag == AIM_4C_BIE_GAUNT ? plan_values[AIM_4C_ALLSPACE_G_VOLUME] :
                        P->op_flag == AIM_4C_BIE_BREIT ? plan_values[AIM_4C_ALLSPACE_B_VOLUME] : 0.0);
+    } else if (P->dirac) {
+        /* one electron: its self-field energy and the hole that removes it cancel exactly (a distinguishable particle has no pair with itself) */
+        V[BIE_V_EE] = 0.0;
     } else {
         const bie_comp *e = &P->comp[0];
         const int32_t n = e->n_modes;
@@ -1709,6 +2064,24 @@ static int32_t bie_pair_ao_matrix(const bie_comp *X, const bie_comp *Y, const do
 static int32_t bie_reference(aim_ctx *ctx, const bie_prep *P, const aim_wfn *ew, bie_ref *ref)
 {
     memset(ref, 0, sizeof(*ref));
+    if (P->dirac) {
+        /* Dirac particles: the expectation values the producing route computed from its CI vector and its own integrals, kinetic energy of
+         * every particle and Coulomb part of every pair; the rest of the pair operators (Gaunt) is what the rows do not yet hold. The
+         * split must add up to the eigenvalue of the state. */
+        const aim_mc_dirac_refs *r = &P->dirac_refs;
+        double other = 0.0;
+        for (int32_t k = 0; k < P->n_comp; ++k) ref->T[k] = r->kinetic[k];
+        for (int32_t x = 0; x < P->n_comp; ++x)
+            for (int32_t y = x + 1; y < P->n_comp; ++y) {
+                ref->V[x == 0 ? BIE_V_ES : BIE_V_SS] += r->coulomb[x][y];
+                other += r->other[x][y];
+            }
+        ref->total = 0.0;
+        for (int32_t k = 0; k < P->n_comp; ++k) ref->total += ref->T[k];
+        for (int32_t v = 0; v < BIE_N_V; ++v) ref->total += ref->V[v];
+        if (!isfinite(ref->total + other) || !(fabs(ref->total + other - r->total) <= 1e-9 * (1.0 + fabs(r->total)))) return AIM_ERR_RANGE;
+        return AIM_OK;
+    }
     if (P->e4c) {
         /* four-component electrons: the analytic contractions of the field route, with the replaced nuclei at zero charge */
         const aim_wfx_4c_density *d = P->e4c;
@@ -1830,6 +2203,8 @@ static void bie_report_init(aim_mc_bie_report *rep)
     for (int v = 0; v < 6; ++v) rep->closure_residual_V[v] = NAN;
     rep->host_energy_ha = rep->host_residual_ref = rep->host_residual_E = NAN;
     rep->net_charge = NAN;
+    rep->unlocated_terms[0] = '\0';
+    rep->unlocated_energy_ha = 0.0;
     snprintf(rep->expectation_definition, sizeof(rep->expectation_definition),
              "joint_energy_expectation_located_by_3d_one_body_marginal_basins");
     snprintf(rep->rungs, sizeof(rep->rungs),
@@ -1876,6 +2251,20 @@ int32_t aim_mc_integrate_bie(aim_ctx *ctx, const aim_mc_state *mc, const aim_mc_
     if (rc != AIM_OK) goto done;
     snprintf(rep->operator_name, sizeof(rep->operator_name), "%s", P.operator_name);
     snprintf(rep->operator_provenance, sizeof(rep->operator_provenance), "%s", P.operator_provenance);
+    if (P.dirac) {
+        /* the Gaunt interaction of every pair is in the operator of the state and not yet in the rows: named, with its analytic energy */
+        size_t used = (size_t)snprintf(rep->unlocated_terms, sizeof(rep->unlocated_terms), "gaunt(");
+        int first = 1;
+        for (int32_t x = 0; x < P.n_comp; ++x)
+            for (int32_t y = x + 1; y < P.n_comp; ++y) {
+                rep->unlocated_energy_ha += P.dirac_refs.other[x][y];
+                if (used + 2u + strlen(P.comp[x].symbol) + strlen(P.comp[y].symbol) + 2u < sizeof(rep->unlocated_terms))
+                    used += (size_t)snprintf(rep->unlocated_terms + used, sizeof(rep->unlocated_terms) - used, "%s%s-%s", first ? "" : ",",
+                                             P.comp[x].symbol, P.comp[y].symbol);
+                first = 0;
+            }
+        if (used + 2u < sizeof(rep->unlocated_terms)) snprintf(rep->unlocated_terms + used, sizeof(rep->unlocated_terms) - used, ")");
+    }
     bie_profile(prof, t_begin, "prepared", -1, P.n_channels);
     if (prof && getenv("AIM_MC_BIE_PROFILE") && strcmp(getenv("AIM_MC_BIE_PROFILE"), "2") == 0) bie_debug_samples(&P);
     rep->n_species = P.n_comp;

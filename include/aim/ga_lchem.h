@@ -388,9 +388,11 @@ typedef struct aim_mc_basin_result {
      * second-order representative, a property of that representative and not of K3 (it is absent for the slice representative
      * L_J that K3 names; CONVENTIONS.md section 6 item 6). It is reported, never
      * subtracted from the field and never rescaled. The nonrelativistic nuclei have rho_S = 0, so only the electron term
-     * m_e^-1 d_n rho_S,e remains. Atomic units; the three numbers below are the eps = 1 moment over the whole closed boundary
+     * m_e^-1 d_n rho_S,e remains; the nuclei of the relativistic NEO-FCI are Dirac particles and add their own terms
+     * m_s^-1 d_n rho_S,s. Atomic units; the three numbers below are the eps = 1 moment over the whole closed boundary
      * of a basin, computed through the divergence theorem on the sampled basin. */
-    double  small_component_N;             /* int_Omega rho_S d^3r: the small-component population of the basin */
+    double  small_component_N;             /* int_Omega rho_S d^3r: the small-component population of the basin, summed over the species (the
+                                              electrons', and those of the quantum species that are Dirac particles) */
     double  small_component_boundary_flux; /* oint_{dOmega} sum_s m_s^-1 d_n rho_S,s dS = int_Omega sum_s m_s^-1 Laplacian rho_S,s d^3r.
                                               A basin with several interatomic surfaces is not decomposed over them, and a defect
                                               that changes sign on a surface can integrate to zero while it does not vanish */
@@ -694,9 +696,13 @@ AIM_API int32_t aim_mc_integrate_basins(
  * mc_bie_refused_species_callback_density, mc_bie_classical_assignment_ambiguous, mc_bie_multi_puncture_basin,
  * mc_bie_species_without_orbitals, mc_bie_too_many_species, mc_bie_basin_count, mc_bie_field_unresolved,
  * mc_bie_mixed_kinetic_family, mc_bie_reference_unavailable, mc_bie_refused_four_component_state, mc_bie_native_operator_absent,
- * mc_bie_operator_not_reproduced, mc_bie_operator_declaration_inapplicable, mc_bie_refused_dirac_species (the quantum species
- * are Dirac particles, the relativistic NEO-FCI route: their kinetic energy, Coulomb cumulants over spinors and Gaunt channel are not
- * located).
+ * mc_bie_operator_not_reproduced, mc_bie_operator_declaration_inapplicable, mc_bie_refused_dirac_species (the Dirac data of a
+ * relativistic NEO-FCI state are absent: more than two quantum nuclei, or small components that are zero), mc_bie_refused_finite_nucleus
+ * (the contact term of a finite nuclear charge radius is in the pair operator and is not located).
+ * The state of the Dirac-Coulomb-Gaunt route of aim_run_fci (one electron, one or two quantum nuclei, all Dirac particles) is partitioned
+ * with the Dirac kinetic energy density of every particle, G_D = K_D + (1/4 M) Laplacian J^0, and the Coulomb channels from the transition
+ * densities of the natural spinors and the pair 2-RDMs; its operator is the route's (DCG). The Gaunt interaction of each pair is not in
+ * the rows: aim_mc_bie_report.unlocated_terms names it and unlocated_energy_ha is its analytic energy.
  * A pair sector that carries no tensor is never replaced by the product of the 1-RDMs unless the state declares a Hartree
  * product (aim_mc_state_declare_hartree_product, or <Model> NEO-HF in the file). */
 #define AIM_MC_BIE_MAX_BASINS 64
@@ -788,6 +794,13 @@ typedef struct aim_mc_bie_report {
     int32_t status;                  /* AIM_OK, AIM_ERR_UNSUPPORTED (refused), AIM_ERR_CONVERGE */
     char    refusal_code[48];        /* the name of the refusal, empty when none */
     char    refusal_reason[256];
+    /* the terms of the operator of the state whose energy the rows do not contain, by name, and their analytic energy: the rows of a
+     * state of Dirac particles hold the kinetic energies and the Coulomb pair channels, and the Gaunt interaction of each pair is
+     * listed here until it is located. host_residual_E is then sum_E_BIE - host_energy_ha, which contains minus unlocated_energy_ha, and
+     * closure_residual_E is the sum against the analytic energy of what the rows hold: neither is rescaled. Empty and 0 when every
+     * term of the operator is located. */
+    char    unlocated_terms[96];
+    double  unlocated_energy_ha;
 } aim_mc_bie_report;
 
 AIM_API void aim_mc_bie_options_default(aim_mc_bie_options *opt);

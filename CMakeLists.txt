@@ -1972,7 +1972,7 @@ aim_add_c_test_pair(c_mc_rel mc_rel LOCK mc_rel_scratch)
 # against the analytic energy of the state, term by term, on Hartree-product, NEO-FCI, clamped-limit and synthetic states, and the
 # named refusals.
 aim_add_c_test_pair(c_mc_bie mc_bie CASES refusals product_ll single_component neo_fci clamped synthetic four_component four_component_speed references_dcb)
-aim_add_c_test_pair(c_fci_neo_4c fci_neo_4c CASES density nr_limit refusal flux_h2p flux_hdp flux_hdp_dz flux_scaling)
+aim_add_c_test_pair(c_fci_neo_4c fci_neo_4c CASES density nr_limit refusals bie_refs flux_h2p flux_hdp flux_hdp_dz flux_scaling bie_h2p bie_hdp)
 # The same file route from the command line: `aim mc` and the refusal of the RED selector by `aim run`.
 add_executable(test_mc_rel_cli_c tests/test_mc_rel_cli.c)
 target_link_libraries(test_mc_rel_cli_c PRIVATE aim)
@@ -3554,9 +3554,10 @@ set(_aim_mc_bie_cases c_mc_bie_product_ll c_mc_bie_single_component c_mc_bie_neo
     c_mc_bie_four_component_speed c_mc_bie_references_dcb)
 list(APPEND AIM_SLOW_TESTS ${_aim_mc_bie_cases})
 # the electron of a relativistic NEO-FCI state is a four-component density: its flux through the basins integrates the small-component density
-set(_aim_fci_neo_4c_cases c_fci_neo_4c_flux_h2p c_fci_neo_4c_flux_hdp c_fci_neo_4c_flux_hdp_dz c_fci_neo_4c_flux_scaling)
+set(_aim_fci_neo_4c_cases c_fci_neo_4c_flux_h2p c_fci_neo_4c_flux_hdp c_fci_neo_4c_flux_hdp_dz c_fci_neo_4c_flux_scaling c_fci_neo_4c_bie_h2p
+    c_fci_neo_4c_bie_hdp)
 list(APPEND AIM_SLOW_TESTS ${_aim_fci_neo_4c_cases})
-list(APPEND _aim_worker_tests ${_aim_fci_neo_4c_cases} c_fci_neo_4c_density c_fci_neo_4c_nr_limit c_fci_neo_4c_refusal)
+list(APPEND _aim_worker_tests ${_aim_fci_neo_4c_cases} c_fci_neo_4c_density c_fci_neo_4c_nr_limit c_fci_neo_4c_refusals c_fci_neo_4c_bie_refs)
 list(APPEND _aim_worker_tests ${_aim_mc_bie_cases} c_mc_bie_refusals)
 list(APPEND AIM_SLOW_TESTS c_4c_adaptive_two_internal c_4c_adaptive_three_internal c_4c_adaptive_held_internal
      c_4c_adaptive_regional_d3h_internal c_4c_adaptive_project c_4c_h2o_dcb_bie_auto)

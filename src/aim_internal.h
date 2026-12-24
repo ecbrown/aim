@@ -3030,6 +3030,7 @@ struct aim_wfx_4c_density {
     double electron_count;
     double rdm_trace;
     double c_light;
+    double mass_me;          /* the mass of the Dirac particle in electron masses; 0 (a file's electrons) is 1 */
     int32_t xc_tier;
     int32_t pair_unavailable;
     int32_t fixed_number_zero_pair;
@@ -3619,25 +3620,74 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_mc_state_attach_electrons_4c_owned(aim
  * the Gaunt channel are not those of a Schroedinger particle. The basin interaction energies refuse such a state by name. */
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_mc_state_declare_dirac_species(aim_mc_state *mc);
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_mc_state_species_dirac(const aim_mc_state *mc);
-/* The electron of an in-process relativistic NEO-FCI state as a four-component density (aim_fci_4c_density.c). The positive-energy
- * spinors u_i of the electron are given by their coefficients on the raw Cartesian primitives, [primitive][component][spinor] with the
- * components (large alpha, large beta, small alpha, small beta); g is the one-matrix g_ij = <a_j^+ a_i> (trace = the electron number).
- * Every primitive sits on one of the atoms. The density carries the natural spinors of g. AIM_ERR_UNSUPPORTED: the small components are
- * zero everywhere (the large component is the whole density; the nonrelativistic limit). */
-typedef struct aim_fci_4c_electron_input {
+/* The Dirac particles of the state: the natural spinors of each component (0 the electrons, k >= 1 the species k - 1) on its raw primitives,
+ * [primitive][component][spinor] with the components (large alpha, large beta, small alpha, small beta); a species also hands over its
+ * four-component density (the state owns it: the Dirac kinetic energy density and the small-component density of the species come from it).
+ * The pair 2-RDM of two components x < y in their natural spinors, Gamma[(a b),(c d)] = sum_rest C_{a b rest} C^*_{c d rest} with a, c the
+ * spinors of x and b, d those of y, stored [nx][ny][nx][ny] complex; and the references of the producing route: the expectation values
+ * of its kinetic operators and of the Coulomb and the remaining pair operators, hartree. */
+typedef struct aim_mc_dirac_input {
+    int32_t n_raw, n_nat;
+    const aim_prim_term *terms;  /* [n_raw] */
+    const double *occ;           /* [n_nat] */
+    const double *re, *im;       /* [n_raw][4][n_nat] */
+} aim_mc_dirac_input;
+typedef struct aim_mc_dirac_view {
+    int32_t n_raw, n_nat;
+    const aim_prim_term *terms;
+    const double *occ, *re, *im;
+} aim_mc_dirac_view;
+typedef struct aim_mc_dirac_refs {
+    int32_t n_comp;                                               /* the electrons and the species */
+    double  kinetic[AIM_MC_MAX_SPECIES];                          /* <c alpha.p + (beta - 1) m c^2> of each component */
+    double  coulomb[AIM_MC_MAX_SPECIES][AIM_MC_MAX_SPECIES];      /* <q_x q_y / r_xy> of the pair x < y */
+    double  other[AIM_MC_MAX_SPECIES][AIM_MC_MAX_SPECIES];        /* the rest of the pair operator, x < y: the Gaunt term (and the contact term of a finite charge radius) */
+    int32_t has_contact;                                          /* a finite nuclear charge radius is in the pair operator */
+    double  total;                                                /* the eigenvalue of the state */
+} aim_mc_dirac_refs;
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_mc_state_set_dirac_spinors(aim_mc_state *mc, int32_t comp, const aim_mc_dirac_input *in,
+                                                                      aim_wfx_4c_density *species_density);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_mc_state_set_dirac_pair(aim_mc_state *mc, int32_t x, int32_t y, int32_t nx, int32_t ny,
+                                                                   const double *g_re, const double *g_im);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_mc_state_set_dirac_refs(aim_mc_state *mc, const aim_mc_dirac_refs *refs);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_mc_state_dirac_view(const aim_mc_state *mc, int32_t comp, aim_mc_dirac_view *out);
+AIM_INTERNAL AIM_MAYBE_UNUSED const double *aim_mc_state_dirac_pair_view(const aim_mc_state *mc, int32_t x, int32_t y, int32_t *nx_out,
+                                                                          int32_t *ny_out, const double **im_out);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_mc_state_dirac_refs(const aim_mc_state *mc, aim_mc_dirac_refs *out);
+AIM_INTERNAL AIM_MAYBE_UNUSED const aim_wfx_4c_density *aim_mc_state_dirac_d4(const aim_mc_state *mc, int32_t comp);
+/* The natural spinors of the one-matrix of a particle of an in-process relativistic NEO-FCI state (aim_fci_4c_density.c). The
+ * positive-energy spinors u_j of the particle are given by their complex coefficients on the raw Cartesian primitives,
+ * [primitive][component][spinor] with the components (large alpha, large beta, small alpha, small beta); g_ij = <a_j^+ a_i> is the
+ * one-matrix over them (trace = the number of particles, 1 for a distinguishable particle). g = V diag(n) V^+; the natural spinors
+ * chi_a = sum_j V[j][a] u_j with n_a > 0, in decreasing order of n_a, carry the density rho = sum_a n_a chi_a^+ chi_a. */
+typedef struct aim_fci_natural_spinors {
+    int32_t n_raw, n_spinors, n_nat;
+    double *occ;          /* [n_nat] */
+    double *v_re, *v_im;  /* [n_spinors][n_nat] */
+    double *re, *im;      /* [n_raw][4][n_nat]: the natural spinors on the raw primitives */
+} aim_fci_natural_spinors;
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_fci_natural_spinors_build(int32_t n_raw, int32_t n_spinors, const double *re, const double *im,
+                                                                      const double *g_re, const double *g_im, double particle_count,
+                                                                      aim_fci_natural_spinors *out);
+AIM_INTERNAL AIM_MAYBE_UNUSED void aim_fci_natural_spinors_free(aim_fci_natural_spinors *n);
+/* The natural spinors of a particle as a four-component density: the text of an extended WFX state (kind CI_UNRELAXED, the label of the
+ * route, every double with 17 significant digits) read by the loader of the files, so that the density of an in-process state is the
+ * density its file would load as. Every primitive sits on one of the atoms. mass_me is the mass of the Dirac particle in electron masses
+ * (the Dirac kinetic energy density of the density carries it). AIM_ERR_UNSUPPORTED: the small components are zero everywhere (the large
+ * component is the whole density; the nonrelativistic limit). */
+typedef struct aim_fci_4c_density_input {
     int32_t n_atoms;
     const double *atomic_Z;      /* [n_atoms] */
     const double *atom_xyz;      /* [3 n_atoms] */
     int32_t n_raw;
     const aim_prim_term *terms;  /* [n_raw] centre, angular exponents, exponent */
-    int32_t n_spinors;
-    const double *re, *im;       /* [n_raw][4][n_spinors] */
-    const double *g_re, *g_im;   /* [n_spinors][n_spinors] */
+    const aim_fci_natural_spinors *nat;
     double c_light;
-    double electron_count;       /* an integer; the occupations of the natural spinors add up to it */
+    double mass_me;
+    double particle_count;       /* an integer; the occupations of the natural spinors add up to it */
     const char *hamiltonian;     /* the label of the state, first token "4C-" */
-} aim_fci_4c_electron_input;
-AIM_INTERNAL AIM_MAYBE_UNUSED aim_wfx_4c_density *aim_fci_4c_density_create(const aim_fci_4c_electron_input *in, int32_t *status_out);
+} aim_fci_4c_density_input;
+AIM_INTERNAL AIM_MAYBE_UNUSED aim_wfx_4c_density *aim_fci_4c_density_create(const aim_fci_4c_density_input *in, int32_t *status_out);
 /* The electron-species tensor Gamma[i_e, a_s, j_e, b_s] of the quantum species, with its orbital counts; NULL when none is attached */
 AIM_INTERNAL AIM_MAYBE_UNUSED const double *aim_mc_state_ea_tensor(const aim_mc_state *mc, int32_t quantum_species_idx,
                                                                    int32_t *n_e_orb_out, int32_t *n_sp_orb_out);

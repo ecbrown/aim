@@ -5574,6 +5574,8 @@ static int32_t aim_wfx_4c_kinetic_from_scratch(
     const double *psi_re = scratch;
     const double *psi_im = psi_re + (size_t)n_act * 4u * (size_t)n_jets;
     const double c = (density->c_light > 0.0) ? density->c_light : AIM_C_AU;
+    /* the kinetic operator c alpha.p + (beta - 1) m c^2 of a particle of mass m: only the second term carries the mass */
+    const double m = (density->mass_me > 0.0) ? density->mass_me : 1.0;
     double t_dirac = 0.0;
 
     if (density->n_prim_s == 0) return AIM_ERR_UNSUPPORTED;
@@ -5589,7 +5591,7 @@ static int32_t aim_wfx_4c_kinetic_from_scratch(
             const double *pr1 = pr + nj,      *pi1 = pi + nj;
             const double *pr2 = pr + 2u * nj, *pi2 = pi + 2u * nj;
             const double *pr3 = pr + 3u * nj, *pi3 = pi + 3u * nj;
-            t_dirac -= 2.0 * c * c * d_re *
+            t_dirac -= 2.0 * m * c * c * d_re *
                        (pr2[0] * pr2[0] + pi2[0] * pi2[0] + pr3[0] * pr3[0] + pi3[0] * pi3[0]);
             const double k0_re = pr3[1] + pi3[2] + pr2[3];
             const double k0_im = pi3[1] - pr3[2] + pi2[3];
@@ -5611,7 +5613,7 @@ static int32_t aim_wfx_4c_kinetic_from_scratch(
         for (int32_t sc = 2; sc < 4; ++sc) {
             size_t p0 = aim_wfx_4c_act_jet_index(p, sc, 0, n_jets);
             size_t q0 = aim_wfx_4c_act_jet_index(q, sc, 0, n_jets);
-            t_dirac -= 2.0 * c * c * aim_wfx_4c_density_product(
+            t_dirac -= 2.0 * m * c * c * aim_wfx_4c_density_product(
                 d_re, d_im, psi_re[p0], psi_im[p0], psi_re[q0], psi_im[q0]);
         }
 

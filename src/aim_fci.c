@@ -7346,25 +7346,25 @@ static int32_t aim_fci_dcg_electron_slot(aim_mc_state *mc, const aim_wfn *w, con
         return AIM_ERR_NOMEM;
     }
     aim_fci_species_one_matrix(ns, stride, dim, cr, ci, gr, gi);
-    aim_fci_4c_electron_input in;
+    aim_fci_natural_spinors nat;
+    int32_t st = aim_fci_natural_spinors_build(basis->nraw, ns, basis->re, basis->im, gr, gi, 1.0, &nat);
+    free(gr);
+    free(gi);
+    if (st != AIM_OK) return st;
+    aim_fci_4c_density_input in;
     memset(&in, 0, sizeof(in));
     in.n_atoms = geom->n_atoms;
     in.atomic_Z = geom->atomic_Z;
     in.atom_xyz = geom->atom_xyz;
     in.n_raw = basis->nraw;
     in.terms = basis->terms;
-    in.n_spinors = ns;
-    in.re = basis->re;
-    in.im = basis->im;
-    in.g_re = gr;
-    in.g_im = gi;
+    in.nat = &nat;
     in.c_light = c;
-    in.electron_count = 1.0;
+    in.mass_me = 1.0;
+    in.particle_count = 1.0;
     in.hamiltonian = "4C-DCG";
-    int32_t st = AIM_OK;
     aim_wfx_4c_density *d = aim_fci_4c_density_create(&in, &st);
-    free(gr);
-    free(gi);
+    aim_fci_natural_spinors_free(&nat);
     if (!d) {
         if (st != AIM_ERR_UNSUPPORTED) return st;
         int32_t rc = aim_mc_state_attach_electrons_wfn(mc, w);
@@ -7380,6 +7380,179 @@ static int32_t aim_fci_dcg_electron_slot(aim_mc_state *mc, const aim_wfn *w, con
     d->em_has_gauge_origin = (cfg->e_field_au[0] != 0.0 || cfg->e_field_au[1] != 0.0 || cfg->e_field_au[2] != 0.0) ? 1 : 0;
     int32_t rc = aim_mc_state_attach_electrons_4c_owned(mc, d);
     if (rc != AIM_OK) aim_wfx_4c_density_destroy(d);
+    return rc;
+}
+
+/* y[b][k][a] = sum_j conj(V[j][k]) x[b][j][a]: the amplitudes of a product-space vector in the natural spinors of one species (axis
+ * with n_in functions, n_out natural spinors), n_before the product of the dimensions before the axis and n_after after it */
+static void aim_fci_rotate_axis(const double *xr, const double *xi, size_t n_before, size_t n_in, size_t n_out, size_t n_after,
+                                const double *vr, const double *vi, double *yr, double *yi)
+{
+    for (size_t b = 0; b < n_before; ++b)
+        for (size_t k = 0; k < n_out; ++k)
+            for (size_t a = 0; a < n_after; ++a) {
+                double sr = 0.0, si = 0.0;
+                for (size_t j = 0; j < n_in; ++j) {
+                    const size_t ix = (b * n_in + j) * n_after + a;
+                    const double wr = vr[j * n_out + k], wi = vi[j * n_out + k];
+                    /* conj(V) x */
+                    sr += wr * xr[ix] + wi * xi[ix];
+                    si += wr * xi[ix] - wi * xr[ix];
+                }
+                yr[(b * n_out + k) * n_after + a] = sr;
+                yi[(b * n_out + k) * n_after + a] = si;
+            }
+}
+
+/* The Dirac particles of the state of the Dirac-Coulomb-Gaunt route, for the basin interaction energies: the natural spinors of every
+ * particle on its raw primitives, the four-component density of every nucleus (its Dirac kinetic energy density and its small-component
+ * density), the pair 2-RDM of every two particles in their natural spinors, and the references of the route: the expectation value of
+ * each kinetic operator and of each pair operator split into its Coulomb part and the rest (the Gaunt term; the contact term of a finite
+ * nuclear charge radius when there is one). One electron and one or two quantum nuclei; with more the state is flagged and nothing is
+ * attached. The natural spinors are those of the one-matrices, so every one-matrix is diagonal in them. */
+static int32_t aim_fci_dcg_attach_dirac(aim_mc_state *mc, const aim_wfn *geom, int nsp, const aim_fci_rkb_basis *basis,
+                                        aim_fci_4c_spinors *const sp[3], const int n[3], const int stride[3], int dim, const double *cr,
+                                        const double *ci, double c, const double mass[3], const double charge[3], int pairs,
+                                        const int left[3], const int right[3], double *const pr[3], double *const pim[3],
+                                        double *const jr[3], double *const ji[3], int has_contact, double energy)
+{
+    if (nsp < 2 || nsp > 3 || !aim_mc_state_electron_4c(mc)) return AIM_OK;
+    aim_fci_natural_spinors nat[3];
+    memset(nat, 0, sizeof(nat));
+    double kin[3] = {0.0, 0.0, 0.0}, *wr[2] = {NULL, NULL}, *wi[2] = {NULL, NULL};
+    double *xr = NULL, *xi = NULL, *gre = NULL, *gim = NULL;
+    int32_t rc = AIM_OK;
+    for (int i = 0; i < nsp && rc == AIM_OK; ++i) {
+        const size_t m = (size_t)n[i];
+        double *gr = (double *)calloc(m * m, sizeof(double)), *gi = (double *)calloc(m * m, sizeof(double));
+        if (!gr || !gi) {
+            free(gr);
+            free(gi);
+            rc = AIM_ERR_NOMEM;
+            break;
+        }
+        aim_fci_species_one_matrix(n[i], stride[i], dim, cr, ci, gr, gi);
+        for (size_t q = 0; q < m * m; ++q) kin[i] += gr[q] * sp[i]->kin_re[q] + gi[q] * sp[i]->kin_im[q];
+        rc = aim_fci_natural_spinors_build(basis[i].nraw, n[i], basis[i].re, basis[i].im, gr, gi, 1.0, &nat[i]);
+        free(gr);
+        free(gi);
+    }
+    /* the amplitudes in the natural spinors of every particle: C'[a'][b'][c'] = sum conj(V0) conj(V1) conj(V2) C[a][b][c] */
+    const size_t nn[3] = {rc == AIM_OK ? (size_t)nat[0].n_nat : 0u, rc == AIM_OK ? (size_t)nat[1].n_nat : 0u,
+                          rc == AIM_OK ? (nsp == 3 ? (size_t)nat[2].n_nat : 1u) : 0u};
+    const size_t nin[3] = {(size_t)n[0], (size_t)n[1], nsp == 3 ? (size_t)n[2] : 1u};
+    size_t big = 0;
+    if (rc == AIM_OK) {
+        big = (size_t)dim;
+        for (int k = 0; k < 3; ++k) {
+            const size_t a = nn[k] * nin[(k + 1) % 3] * nin[(k + 2) % 3];
+            if (a > big) big = a;
+        }
+        xr = (double *)malloc(big * sizeof(double));
+        xi = (double *)malloc(big * sizeof(double));
+        wr[0] = (double *)malloc(big * sizeof(double));
+        wi[0] = (double *)malloc(big * sizeof(double));
+        wr[1] = (double *)malloc(big * sizeof(double));
+        wi[1] = (double *)malloc(big * sizeof(double));
+        if (!xr || !xi || !wr[0] || !wi[0] || !wr[1] || !wi[1]) rc = AIM_ERR_NOMEM;
+    }
+    if (rc == AIM_OK) {
+        memcpy(xr, cr, (size_t)dim * sizeof(double));
+        memcpy(xi, ci, (size_t)dim * sizeof(double));
+        /* axis 0, then 1, then 2 (a single dummy index for the missing third particle) */
+        aim_fci_rotate_axis(xr, xi, 1u, nin[0], nn[0], nin[1] * nin[2], nat[0].v_re, nat[0].v_im, wr[0], wi[0]);
+        aim_fci_rotate_axis(wr[0], wi[0], nn[0], nin[1], nn[1], nin[2], nat[1].v_re, nat[1].v_im, wr[1], wi[1]);
+        if (nsp == 3) aim_fci_rotate_axis(wr[1], wi[1], nn[0] * nn[1], nin[2], nn[2], 1u, nat[2].v_re, nat[2].v_im, xr, xi);
+        else { memcpy(xr, wr[1], nn[0] * nn[1] * sizeof(double)); memcpy(xi, wi[1], nn[0] * nn[1] * sizeof(double)); }
+    }
+    /* the pair 2-RDMs of the natural spinors: Gamma[(a b),(c d)] = sum_rest W[a b rest] conj(W[c d rest]) */
+    const size_t sn[3] = {nn[1] * nn[2], nn[2], 1u};
+    for (int k = 0; k < pairs && rc == AIM_OK; ++k) {
+        const int ax = left[k], ay = right[k], ar = 3 - ax - ay;
+        const size_t nx = nn[ax], ny = nn[ay], nr = nn[ar], pd = nx * ny;
+        if (pd > 4096u) { rc = AIM_ERR_RANGE; break; }
+        gre = (double *)calloc(pd * pd, sizeof(double));
+        gim = (double *)calloc(pd * pd, sizeof(double));
+        if (!gre || !gim) { rc = AIM_ERR_NOMEM; break; }
+        for (size_t a = 0; a < nx; ++a)
+            for (size_t b = 0; b < ny; ++b)
+                for (size_t cc = 0; cc < nx; ++cc)
+                    for (size_t d = 0; d < ny; ++d) {
+                        double sr = 0.0, si = 0.0;
+                        for (size_t r = 0; r < nr; ++r) {
+                            const size_t i1 = a * sn[ax] + b * sn[ay] + r * sn[ar], i2 = cc * sn[ax] + d * sn[ay] + r * sn[ar];
+                            sr += xr[i1] * xr[i2] + xi[i1] * xi[i2];
+                            si += xi[i1] * xr[i2] - xr[i1] * xi[i2];
+                        }
+                        gre[((a * ny + b) * nx + cc) * ny + d] = sr;
+                        gim[((a * ny + b) * nx + cc) * ny + d] = si;
+                    }
+        rc = aim_mc_state_set_dirac_pair(mc, ax, ay, (int32_t)nx, (int32_t)ny, gre, gim);
+        free(gre);
+        free(gim);
+        gre = gim = NULL;
+    }
+    /* the Dirac data of every component: the electrons by their spinors, a nucleus by its spinors and its four-component density */
+    for (int i = 0; i < nsp && rc == AIM_OK; ++i) {
+        aim_mc_dirac_input din;
+        memset(&din, 0, sizeof(din));
+        din.n_raw = basis[i].nraw;
+        din.n_nat = nat[i].n_nat;
+        din.terms = basis[i].terms;
+        din.occ = nat[i].occ;
+        din.re = nat[i].re;
+        din.im = nat[i].im;
+        if (i == 0) {
+            rc = aim_mc_state_set_dirac_spinors(mc, 0, &din, NULL);
+            continue;
+        }
+        aim_fci_4c_density_input in;
+        memset(&in, 0, sizeof(in));
+        in.n_atoms = geom->n_atoms;
+        in.atomic_Z = geom->atomic_Z;
+        in.atom_xyz = geom->atom_xyz;
+        in.n_raw = basis[i].nraw;
+        in.terms = basis[i].terms;
+        in.nat = &nat[i];
+        in.c_light = c;
+        in.mass_me = mass[i];
+        in.particle_count = 1.0;
+        in.hamiltonian = "4C-DCG";
+        aim_wfx_4c_density *d4 = aim_fci_4c_density_create(&in, &rc);
+        if (!d4) break;
+        rc = aim_mc_state_set_dirac_spinors(mc, i, &din, d4);
+        if (rc != AIM_OK) aim_wfx_4c_density_destroy(d4);
+    }
+    /* the references: the expectation values of the kinetic operators and of the Coulomb and the remaining parts of the pair operators */
+    if (rc == AIM_OK) {
+        aim_mc_dirac_refs refs;
+        memset(&refs, 0, sizeof(refs));
+        refs.n_comp = nsp;
+        for (int i = 0; i < nsp; ++i) refs.kinetic[i] = kin[i];
+        for (int k = 0; k < pairs; ++k) {
+            const int a = left[k], b = right[k];
+            double total = 0.0, coul = 0.0;
+            for (int i = 0; i < dim; ++i) {
+                const int ia = (i / stride[a]) % n[a], ib = (i / stride[b]) % n[b];
+                for (int ja = 0; ja < n[a]; ++ja)
+                    for (int jb = 0; jb < n[b]; ++jb) {
+                        const int j = i + (ja - ia) * stride[a] + (jb - ib) * stride[b];
+                        const size_t ix = (((size_t)ia * n[a] + ja) * n[b] + ib) * n[b] + jb;
+                        const double ar = cr[i] * cr[j] + ci[i] * ci[j], ai = cr[i] * ci[j] - ci[i] * cr[j];
+                        total += ar * pr[k][ix] - ai * pim[k][ix];
+                        coul += ar * jr[k][ix] - ai * ji[k][ix];
+                    }
+            }
+            coul *= charge[a] * charge[b];
+            refs.coulomb[a][b] = coul;
+            refs.other[a][b] = total - coul;
+        }
+        refs.has_contact = has_contact;
+        refs.total = energy;
+        rc = aim_mc_state_set_dirac_refs(mc, &refs);
+    }
+    for (int i = 0; i < 3; ++i) aim_fci_natural_spinors_free(&nat[i]);
+    free(xr); free(xi); free(wr[0]); free(wi[0]); free(wr[1]); free(wi[1]); free(gre); free(gim);
     return rc;
 }
 
@@ -7535,15 +7708,13 @@ static int32_t aim_fci_dirac_coulomb_gaunt(const aim_wfn *geom, int nsp, const i
         size_t count = (size_t)n[a] * n[b] * n[a] * n[b];
         pr[k] = calloc(count, sizeof(double));
         pi[k] = calloc(count, sizeof(double));
-        if (a == 0) {
-            jr[k] = calloc(count, sizeof(double));
-            ji[k] = calloc(count, sizeof(double));
-        }
+        jr[k] = calloc(count, sizeof(double)); /* the Coulomb part of every pair operator: its expectation value is a reference of the basin interaction energies */
+        ji[k] = calloc(count, sizeof(double));
         if (breit) {
             br_re[k] = calloc(count, sizeof(double));
             br_im[k] = calloc(count, sizeof(double));
         }
-        if (!pr[k] || !pi[k] || (a == 0 && (!jr[k] || !ji[k])) || (breit && (!br_re[k] || !br_im[k]))) {
+        if (!pr[k] || !pi[k] || !jr[k] || !ji[k] || (breit && (!br_re[k] || !br_im[k]))) {
             rc = AIM_ERR_NOMEM;
             goto cleanup;
         }
@@ -7747,6 +7918,9 @@ static int32_t aim_fci_dirac_coulomb_gaunt(const aim_wfn *geom, int nsp, const i
     for (int d = 0; d < 3; ++d)
         reconstructed -= cfg->e_field_au[d] * out->dipole_au[d];
     out->two_rdm_energy_err_ha = fabs(reconstructed - out->energies_ha[0]);
+    if (rc == AIM_OK && out->mc_state)
+        rc = aim_fci_dcg_attach_dirac(out->mc_state, geom, nsp, basis, sp, n, stride, dim, cr, ci, c, mass, charge, pairs, left, right,
+                                      pr, pi, jr, ji, cfg->finite_nucleus != 0, out->energies_ha[0]);
 cleanup:
     if (rc != AIM_OK)
         aim_fci_result_free(out);

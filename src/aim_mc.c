@@ -20,6 +20,21 @@
 #define AIM_MC_SQRT_PI 1.77245385090551602729816748334114518
 #define AIM_MC_PI      3.14159265358979323846264338327950288
 
+/* The natural spinors of a Dirac particle of the state, copied: [n_raw] primitives, [n_nat] occupations, the complex coefficients
+ * [n_raw][4][n_nat] (large alpha, large beta, small alpha, small beta) */
+typedef struct aim_mc_dirac_spinors {
+    int32_t n_raw, n_nat;
+    aim_prim_term *terms;
+    double *occ, *re, *im;
+} aim_mc_dirac_spinors;
+
+/* The pair 2-RDM of two Dirac particles in their natural spinors, Gamma[(a b),(c d)] = sum over the rest of C_{a b rest} C^*_{c d rest},
+ * stored [nx][ny][nx][ny] with a, c the spinors of the component x and b, d those of y; component 0 is the electron, k >= 1 the species k - 1 */
+typedef struct aim_mc_dirac_pair {
+    int32_t x, y, nx, ny;
+    double *re, *im;
+} aim_mc_dirac_pair;
+
 typedef struct aim_mc_species {
     char    symbol[32];
     double  mass_me;
@@ -53,6 +68,14 @@ typedef struct aim_mc_species {
     int32_t  ea_n_sp_orb;
     double   tr_ea_2rdm;
     double  *gamma_ea;
+
+    /* A Dirac particle (the relativistic NEO-FCI route): its natural spinors on the raw primitives, and a four-component density
+     * (owned) for its Dirac kinetic energy density and its small-component density; the scalar entries above keep its J^0 marginal */
+    int32_t  has_dirac;
+    aim_mc_dirac_spinors dirac;
+    aim_wfx_4c_density *dirac_d4;
+    aim_kinetic_eval_fn dirac_kin;
+    aim_int  dirac_kin_n_scratch;
 } aim_mc_species;
 
 /* A species-species pair 2-RDM Gamma[a1, b1, a2, b2] of the quantum species a < b, in the natural orbitals of both */
@@ -92,6 +115,13 @@ struct aim_mc_state {
     /* Every quantum species is a positive-energy Dirac particle (the Dirac-Coulomb-Gaunt route of aim_run_fci); the entries of the
      * species hold the scalar J^0 marginals. Declared by the producer of the state, never inferred. */
     int32_t           species_dirac;
+    /* the Dirac data of the electrons, of the pairs of components and the analytic references of the producing route (aim_internal.h) */
+    int32_t           has_e_dirac;
+    aim_mc_dirac_spinors e_dirac;
+    aim_mc_dirac_pair *dirac_pair;
+    int32_t           n_dirac_pair;
+    aim_mc_dirac_refs dirac_refs;
+    int32_t           has_dirac_refs;
     /* The net charge the file declares (<Net Charge>), when it does: the guard of the classical-charge assignment of the basin energies */
     int32_t           has_declared_net_charge;
     double            declared_net_charge;
@@ -191,6 +221,8 @@ static void aim_mc_update_scratch_size(aim_mc_state *mc)
         if (!sp->is_callback) {
             size_t ps = 0;
             if (aim_mc_mul_size(10u, (size_t)sp->n_prims, &ps) && ps + 16u > scr) scr = ps + 16u;
+            if (sp->dirac_kin && sp->dirac_kin_n_scratch > 0 && (size_t)sp->dirac_kin_n_scratch + 16u > scr)
+                scr = (size_t)sp->dirac_kin_n_scratch + 16u;
         } else {
             size_t ds = (sp->cb_src.n_scratch > 0) ? (size_t)sp->cb_src.n_scratch : 1u;
             size_t ks = (sp->cb_kin && sp->cb_kin_n_scratch > 0) ? (size_t)sp->cb_kin_n_scratch : 0u;
@@ -274,6 +306,13 @@ static int32_t aim_mc_rebuild_centers(aim_mc_state *mc)
     return AIM_OK;
 }
 
+static void aim_mc_dirac_spinors_free(aim_mc_dirac_spinors *d)
+{
+    if (!d) return;
+    free(d->terms); free(d->occ); free(d->re); free(d->im);
+    memset(d, 0, sizeof(*d));
+}
+
 static void aim_mc_species_free(aim_mc_species *sp)
 {
     if (!sp) return;
@@ -285,6 +324,8 @@ static void aim_mc_species_free(aim_mc_species *sp)
     free(sp->mo_C);
     free(sp->gamma_prim);
     free(sp->gamma_ea);
+    aim_mc_dirac_spinors_free(&sp->dirac);
+    if (sp->dirac_d4) aim_wfx_4c_density_destroy(sp->dirac_d4);
     memset(sp, 0, sizeof(*sp));
 }
 
@@ -873,12 +914,19 @@ static int32_t aim_mc_eval_all_internal(
         const double inv_m = 1.0 / sp->mass_me;
         double r_s = 0.0, gs[3] = {0.0}, hs[9] = {0.0}, g_s = NAN, k_s = NAN;
         if (!sp->is_callback) {
+            const int dirac_kin = sp->dirac_kin != NULL;
             aim_mc_eval_species_gto(
                 sp, xyz, deriv_order, scratch, &r_s,
                 deriv_order >= 1 ? gs : NULL,
                 deriv_order >= 2 ? hs : NULL,
-                (G_tot_out || G_sp_out) ? &g_s : NULL,
-                (K_tot_out || K_sp_out) ? &k_s : NULL);
+                (G_tot_out || G_sp_out) && !dirac_kin ? &g_s : NULL,
+                (K_tot_out || K_sp_out) && !dirac_kin ? &k_s : NULL);
+            /* a Dirac particle: the kinetic energy density is that of its four-component density (its G and K are the one density,
+             * as the electrons' of a four-component state); the orbital evaluation above is finished with the buffer */
+            if (dirac_kin && (G_tot_out || K_tot_out || G_sp_out || K_sp_out)) {
+                const int32_t krc = sp->dirac_kin(sp->dirac_d4, xyz, scratch, &g_s, &k_s);
+                if (krc != AIM_OK) { g_s = NAN; k_s = NAN; have_kin_all = 0; }
+            }
         } else {
             size_t d_scr = (sp->cb_src.n_scratch > 0) ? (size_t)sp->cb_src.n_scratch : 1u;
             int32_t rc = sp->cb_src.eval(
@@ -959,11 +1007,25 @@ aim_mc_state *aim_mc_state_create(
     return mc;
 }
 
+static void aim_mc_dirac_pairs_free(aim_mc_state *mc)
+{
+    for (int32_t k = 0; k < mc->n_dirac_pair; ++k) {
+        free(mc->dirac_pair[k].re);
+        free(mc->dirac_pair[k].im);
+    }
+    free(mc->dirac_pair);
+    mc->dirac_pair = NULL;
+    mc->n_dirac_pair = 0;
+    mc->has_dirac_refs = 0;
+}
+
 void aim_mc_state_destroy(aim_mc_state *mc)
 {
     if (!mc) return;
     if (mc->e_owned_wfn) aim_wfn_destroy(mc->e_owned_wfn);
     if (mc->e_owned_4c) aim_wfx_4c_density_destroy(mc->e_owned_4c);
+    aim_mc_dirac_spinors_free(&mc->e_dirac);
+    aim_mc_dirac_pairs_free(mc);
     if (mc->species) {
         for (int32_t i = 0; i < mc->n_species; ++i) aim_mc_species_free(&mc->species[i]);
         free(mc->species);
@@ -1118,6 +1180,141 @@ AIM_INTERNAL int32_t aim_mc_state_species_dirac(const aim_mc_state *mc)
     return mc ? mc->species_dirac : 0;
 }
 
+static int32_t aim_mc_dirac_spinors_copy(aim_mc_dirac_spinors *dst, const aim_mc_dirac_input *in)
+{
+    size_t n_c = 0, n_o = 0;
+    if (!in || in->n_raw < 1 || in->n_nat < 1 || !in->terms || !in->occ || !in->re || !in->im) return AIM_ERR_ARG;
+    if (!aim_mc_mul_size((size_t)in->n_raw, 4u, &n_c) || !aim_mc_mul_size(n_c, (size_t)in->n_nat, &n_o) ||
+        n_o > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    aim_mc_dirac_spinors d;
+    memset(&d, 0, sizeof(d));
+    d.n_raw = in->n_raw;
+    d.n_nat = in->n_nat;
+    d.terms = (aim_prim_term *)malloc((size_t)in->n_raw * sizeof(aim_prim_term));
+    d.occ = (double *)malloc((size_t)in->n_nat * sizeof(double));
+    d.re = (double *)malloc(n_o * sizeof(double));
+    d.im = (double *)malloc(n_o * sizeof(double));
+    if (!d.terms || !d.occ || !d.re || !d.im) {
+        aim_mc_dirac_spinors_free(&d);
+        return AIM_ERR_NOMEM;
+    }
+    memcpy(d.terms, in->terms, (size_t)in->n_raw * sizeof(aim_prim_term));
+    memcpy(d.occ, in->occ, (size_t)in->n_nat * sizeof(double));
+    memcpy(d.re, in->re, n_o * sizeof(double));
+    memcpy(d.im, in->im, n_o * sizeof(double));
+    aim_mc_dirac_spinors_free(dst);
+    *dst = d;
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_mc_state_set_dirac_spinors(aim_mc_state *mc, int32_t comp, const aim_mc_dirac_input *in, aim_wfx_4c_density *d4)
+{
+    if (!mc || comp < 0 || comp > mc->n_species || !in) return AIM_ERR_ARG;
+    if (comp == 0) {
+        if (d4) return AIM_ERR_ARG; /* the electrons' four-component density is the slot itself */
+        const int32_t rc = aim_mc_dirac_spinors_copy(&mc->e_dirac, in);
+        if (rc == AIM_OK) mc->has_e_dirac = 1;
+        return rc;
+    }
+    aim_mc_species *sp = &mc->species[comp - 1];
+    if (!d4 || sp->is_callback) return AIM_ERR_ARG;
+    aim_kinetic_eval_fn keval = NULL;
+    aim_int kscr = 0;
+    int32_t rc = aim_wfx_4c_density_as_kinetic_source(d4, &keval, &kscr);
+    if (rc != AIM_OK) return rc;
+    if (!aim_mc_callback_scratch_fits(1, kscr)) return AIM_ERR_RANGE;
+    rc = aim_mc_dirac_spinors_copy(&sp->dirac, in);
+    if (rc != AIM_OK) return rc;
+    if (sp->dirac_d4) aim_wfx_4c_density_destroy(sp->dirac_d4);
+    sp->dirac_d4 = d4;
+    sp->dirac_kin = keval;
+    sp->dirac_kin_n_scratch = kscr;
+    sp->has_dirac = 1;
+    aim_mc_update_scratch_size(mc);
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_mc_state_set_dirac_pair(aim_mc_state *mc, int32_t x, int32_t y, int32_t nx, int32_t ny,
+                                                 const double *g_re, const double *g_im)
+{
+    if (!mc || x < 0 || y <= x || y > mc->n_species || nx < 1 || ny < 1 || !g_re || !g_im) return AIM_ERR_ARG;
+    size_t pd = 0, total = 0;
+    if (!aim_mc_mul_size((size_t)nx, (size_t)ny, &pd) || !aim_mc_mul_size(pd, pd, &total) || total > SIZE_MAX / sizeof(double))
+        return AIM_ERR_RANGE;
+    aim_mc_dirac_pair *grown = (aim_mc_dirac_pair *)realloc(mc->dirac_pair, ((size_t)mc->n_dirac_pair + 1u) * sizeof(*grown));
+    if (!grown) return AIM_ERR_NOMEM;
+    mc->dirac_pair = grown;
+    aim_mc_dirac_pair *p = &mc->dirac_pair[mc->n_dirac_pair];
+    p->x = x;
+    p->y = y;
+    p->nx = nx;
+    p->ny = ny;
+    p->re = (double *)malloc(total * sizeof(double));
+    p->im = (double *)malloc(total * sizeof(double));
+    if (!p->re || !p->im) {
+        free(p->re);
+        free(p->im);
+        return AIM_ERR_NOMEM;
+    }
+    memcpy(p->re, g_re, total * sizeof(double));
+    memcpy(p->im, g_im, total * sizeof(double));
+    ++mc->n_dirac_pair;
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_mc_state_set_dirac_refs(aim_mc_state *mc, const aim_mc_dirac_refs *refs)
+{
+    if (!mc || !refs || refs->n_comp < 1 || refs->n_comp > AIM_MC_MAX_SPECIES) return AIM_ERR_ARG;
+    mc->dirac_refs = *refs;
+    mc->has_dirac_refs = 1;
+    return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_mc_state_dirac_view(const aim_mc_state *mc, int32_t comp, aim_mc_dirac_view *out)
+{
+    if (!mc || !out || comp < 0 || comp > mc->n_species) return AIM_ERR_ARG;
+    const aim_mc_dirac_spinors *d = NULL;
+    if (comp == 0) d = mc->has_e_dirac ? &mc->e_dirac : NULL;
+    else d = mc->species[comp - 1].has_dirac ? &mc->species[comp - 1].dirac : NULL;
+    if (!d) return AIM_ERR_UNSUPPORTED;
+    out->n_raw = d->n_raw;
+    out->n_nat = d->n_nat;
+    out->terms = d->terms;
+    out->occ = d->occ;
+    out->re = d->re;
+    out->im = d->im;
+    return AIM_OK;
+}
+
+AIM_INTERNAL const double *aim_mc_state_dirac_pair_view(const aim_mc_state *mc, int32_t x, int32_t y, int32_t *nx_out, int32_t *ny_out,
+                                                        const double **im_out)
+{
+    if (!mc) return NULL;
+    for (int32_t k = 0; k < mc->n_dirac_pair; ++k) {
+        const aim_mc_dirac_pair *p = &mc->dirac_pair[k];
+        if (p->x != x || p->y != y) continue;
+        if (nx_out) *nx_out = p->nx;
+        if (ny_out) *ny_out = p->ny;
+        if (im_out) *im_out = p->im;
+        return p->re;
+    }
+    return NULL;
+}
+
+AIM_INTERNAL int32_t aim_mc_state_dirac_refs(const aim_mc_state *mc, aim_mc_dirac_refs *out)
+{
+    if (!mc || !out) return AIM_ERR_ARG;
+    if (!mc->has_dirac_refs) return AIM_ERR_UNSUPPORTED;
+    *out = mc->dirac_refs;
+    return AIM_OK;
+}
+
+AIM_INTERNAL const aim_wfx_4c_density *aim_mc_state_dirac_d4(const aim_mc_state *mc, int32_t comp)
+{
+    if (!mc || comp < 0 || comp > mc->n_species) return NULL;
+    return comp == 0 ? mc->e_4c : mc->species[comp - 1].dirac_d4;
+}
+
 int32_t aim_mc_state_set_electron_field(aim_mc_state *mc, int32_t field)
 {
     if (!mc || field < AIM_MC_ELECTRON_FIELD_UNSPECIFIED || field > AIM_MC_ELECTRON_FIELD_2C_PICTURE) return AIM_ERR_ARG;
@@ -1144,12 +1341,16 @@ int32_t aim_mc_state_remove_species(aim_mc_state *mc)
     next.species = NULL;
     next.n_species = 0;
     next.species_dirac = 0; /* no species left to be Dirac particles */
+    next.dirac_pair = NULL;
+    next.n_dirac_pair = 0;
+    next.has_dirac_refs = 0;
     next.center_xyz = NULL;
     int32_t rc = aim_mc_rebuild_centers(&next);
     if (rc != AIM_OK) return rc;
     aim_mc_update_scratch_size(&next);
     for (int32_t i = 0; i < mc->n_species; ++i) aim_mc_species_free(&mc->species[i]);
     free(mc->species);
+    aim_mc_dirac_pairs_free(mc);
     free(mc->center_xyz);
     *mc = next;
     return AIM_OK;
@@ -2664,6 +2865,8 @@ typedef struct aim_mc_int_job {
     const aim_wfx_4c_density *small_density;
     size_t                small_scratch;
     double               *thread_diag;
+    /* the quantum species that are Dirac particles (their small-component densities enter the flux with the weight 1/m_s) */
+    const aim_wfx_4c_density *small_species[AIM_MC_MAX_SPECIES];
 } aim_mc_int_job;
 
 static void aim_mc_integrate_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
@@ -2715,11 +2918,26 @@ static void aim_mc_integrate_worker(aim_int begin, aim_int end, int32_t tid, voi
                 free(small_scratch);
                 return;
             }
-            /* the electron weight m_e / m_e = 1 (the nuclei, nonrelativistic, have no small component) */
+            /* the electron weight m_e / m_e = 1; a quantum species that is a Dirac particle adds its own small-component density with the
+             * weight m_e / m_s (a nonrelativistic species has none) */
             double *drow = my_diag + (size_t)b * 3u;
             drow[0] += w * rho_small;
             drow[1] += w * (hess_small[0] + hess_small[4] + hess_small[8]);
             drow[2] += w * (hess_mc[0] + hess_mc[4] + hess_mc[8]);
+            for (int32_t k = 0; k < jb->mc->n_species; ++k) {
+                const aim_wfx_4c_density *dk = jb->small_species[k];
+                if (!dk) continue;
+                double rho_k = 0.0, grad_k[3], hess_k[9];
+                rc = aim_wfx_4c_density_eval_small(dk, jb->xyz + 3 * idx, 2, small_scratch, &rho_k, grad_k, hess_k);
+                if (rc != AIM_OK) {
+                    jb->thread_err[utid] = rc;
+                    free(scratch);
+                    free(small_scratch);
+                    return;
+                }
+                drow[0] += w * rho_k;
+                drow[1] += w * (hess_k[0] + hess_k[4] + hess_k[8]) / jb->mc->species[k].mass_me;
+            }
         }
         my_vol[b] += w;
         double *row = my_acc + (size_t)b * bs_stride;
@@ -2874,8 +3092,20 @@ int32_t aim_mc_integrate_basins(
     free(col.buckets);
 
     if (total_pts > 0) {
-        aim_mc_int_job jb = {mc, nb, tot_sp, total_pts, flat_xyz, flat_wts, flat_bas, n_threads, thread_acc, thread_vol, thread_err,
-                             want_small ? mc->e_4c : NULL, (size_t)mc->e_src.n_scratch, thread_diag};
+        aim_mc_int_job jb;
+        memset(&jb, 0, sizeof(jb));
+        jb.mc = mc; jb.n_basins = nb; jb.n_species = tot_sp; jb.n_pts = total_pts; jb.xyz = flat_xyz; jb.wts = flat_wts;
+        jb.basin_ids = flat_bas; jb.n_threads = n_threads; jb.thread_acc = thread_acc; jb.thread_vol = thread_vol;
+        jb.thread_err = thread_err; jb.small_density = want_small ? mc->e_4c : NULL; jb.small_scratch = (size_t)mc->e_src.n_scratch;
+        jb.thread_diag = thread_diag;
+        if (want_small) {
+            for (int32_t k = 0; k < mc->n_species; ++k) {
+                const aim_mc_species *spk = &mc->species[k];
+                if (!spk->has_dirac || !spk->dirac_d4 || spk->dirac_d4->n_prim_s <= 0) continue;
+                jb.small_species[k] = spk->dirac_d4;
+                if ((size_t)spk->dirac_kin_n_scratch > jb.small_scratch) jb.small_scratch = (size_t)spk->dirac_kin_n_scratch;
+            }
+        }
         aim_parallel_for(use_ctx, total_pts, aim_mc_integrate_worker, &jb);
     }
     free(flat_xyz); free(flat_wts); free(flat_bas);

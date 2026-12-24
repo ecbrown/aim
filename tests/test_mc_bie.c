@@ -549,8 +549,8 @@ static int case_refusals(aim_ctx *ctx)
     } else {
         aim_test_skip("the Kohn-Sham NEO fixture does not load as a multicomponent state");
     }
-    /* the full no-pair relativistic NEO-FCI: the electron slot is the four-component density of its one-matrix, and the quantum
-     * species are Dirac particles whose kinetic energy, Coulomb cumulants over spinors and Gaunt channel are not located */
+    /* the relativistic NEO-FCI at the nonrelativistic limit: the Dirac-Coulomb-Gaunt state whose small components are zero holds no spinors
+     * of its particles, so that the Dirac route of the basin interaction energies (c_fci_neo_4c_bie_*) has nothing to partition */
     {
         int32_t frc = AIM_OK;
         const double Z[2] = {1.0, 1.0}, m[2] = {AIM_M_PROTON_AU, AIM_M_DEUTERON_AU};
@@ -566,12 +566,12 @@ static int case_refusals(aim_ctx *ctx)
         cfg.enable_neo_fci = 1;
         cfg.enable_relativistic = AIM_FCI_REL_DIRAC_COULOMB_GAUNT;
         cfg.finite_nucleus = 0;
-        cfg.c_au = 64.0;
+        cfg.c_au = 1e9;
         aim_fci_result res;
         memset(&res, 0, sizeof(res));
         frc = aim_run_fci(ctx, 2, Z, m, xyz, &cfg, &res);
-        CHECK(frc == AIM_OK && res.mc_state != NULL, "the relativistic NEO-FCI state");
-        if (frc == AIM_OK && res.mc_state) expect_refusal("full no-pair NEO-FCI", ctx, res.mc_state, &opt, "mc_bie_refused_dirac_species");
+        CHECK(frc == AIM_OK && res.mc_state != NULL, "the relativistic NEO-FCI state at the nonrelativistic limit");
+        if (frc == AIM_OK && res.mc_state) expect_refusal("Dirac state without small components", ctx, res.mc_state, &opt, "mc_bie_refused_dirac_species");
         aim_fci_result_free(&res);
     }
     /* the electrons as the J0 marginal of a model without its spinors, declared by the caller on a scalar wavefunction: not a

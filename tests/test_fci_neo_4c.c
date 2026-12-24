@@ -12,14 +12,23 @@
  *   density       the electron density of the state against the J^0 marginal that aim_run_fci also returns (root_wfn[0]), point by point
  *                 and to rounding, its derivatives against finite differences, the field label, the requests that the slot refuses
  *   nr_limit      c = 1e9: the small components are zero, the slot is the scalar J^0 marginal and the flux is refused, not reported as 0
- *   refusal       the basin interaction energies of the state are refused by name (the quantum species are Dirac particles whose
- *                 kinetic energy, Coulomb cumulants over spinors and Gaunt channel this version does not locate)
+ *   refusals      the basin interaction energies of the states that the Dirac route does not locate are refused by name: a finite nuclear
+ *                 charge radius (its contact term), a field, a state whose small components are zero
  *   flux_h2p      H2+ (sto-3g electrons, a Gaussian s set for each proton): the populations of the basins, the small-component population
  *                 and the Dirac kinetic energy of the electron against the FCI's own numbers, and the flux through the mid-plane,
  *                 which the inversion symmetry makes zero
  *   flux_hdp      HD+ in the same bases: the flux does not vanish, the two basins have opposite fluxes, the populations and the energy hold
  *   flux_hdp_dz   HD+ with cc-pVDZ electrons: the same checks in a larger basis
  *   flux_scaling  the flux and the small-component population of HD+ at c = 137.036 and half of it: both are O(c^-2)
+ *   bie_refs      the analytic references of the Dirac state (references_only: nothing is integrated): the kinetic energy of the three Dirac
+ *                 particles and the Coulomb energy of the three pairs from the CI, the Gaunt interaction named as not located, and the
+ *                 modes of the pair sectors, built from the natural spinors and the pair 2-RDMs, reproduce the Coulomb energy of every
+ *                 pair through the electron repulsion integrals of the primitives (a refusal otherwise)
+ *   bie_h2p       the basin interaction energies of H2+ (STO-3G): the rows hold the Dirac kinetic energy of the electron and of both
+ *                 nuclei and the Coulomb channels of the three pairs, located in the zero-flux basins of Gamma_MC^rel from the natural
+ *                 spinors and the pair 2-RDMs of the CI; their sum is the analytic energy of what they hold, and the Gaunt interaction of
+ *                 the pairs is named as not located: the energy of the CI is the sum plus it
+ *   bie_hdp       the same for HD+
  * Every number is raw: a sum over the basins minus its reference, never rescaled; the thresholds are absolute and a few times the
  * differences measured, not physical tolerances.
  */
@@ -45,8 +54,9 @@ static int g_fail = 0;
 
 #define MAX_BASINS 8
 
-/* the lab-pinned ion: protons at +-R/2 on z, one electron, one quantum proton or deuteron at each */
-static int32_t solve(aim_ctx *ctx, int hd, const char *basis, double c, aim_fci_result *res)
+/* the lab-pinned ion: protons at +-R/2 on z, one electron, one quantum proton or deuteron at each; field_z (au along z) and the finite
+ * nuclear charge radius are options of the refusal tests */
+static int32_t solve_with(aim_ctx *ctx, int hd, const char *basis, double c, double field_z, int finite_nucleus, aim_fci_result *res)
 {
     const double z[2] = {1.0, 1.0}, m[2] = {AIM_M_PROTON_AU, hd ? AIM_M_DEUTERON_AU : AIM_M_PROTON_AU};
     const double R = 2.0, xyz[6] = {0.0, 0.0, -0.5 * R, 0.0, 0.0, 0.5 * R};
@@ -60,10 +70,16 @@ static int32_t solve(aim_ctx *ctx, int hd, const char *basis, double c, aim_fci_
     cfg.clamped_bo = 0;
     cfg.enable_neo_fci = 1;
     cfg.enable_relativistic = AIM_FCI_REL_DIRAC_COULOMB_GAUNT;
-    cfg.finite_nucleus = 0;
+    cfg.finite_nucleus = finite_nucleus;
     cfg.c_au = c;
+    cfg.e_field_au[2] = field_z;
     memset(res, 0, sizeof(*res));
     return aim_run_fci(ctx, 2, z, m, xyz, &cfg, res);
+}
+
+static int32_t solve(aim_ctx *ctx, int hd, const char *basis, double c, aim_fci_result *res)
+{
+    return solve_with(ctx, hd, basis, c, 0.0, 0, res);
 }
 
 static const double probes[30][3] = {
@@ -172,24 +188,38 @@ static void case_nr_limit(aim_ctx *ctx)
     aim_fci_result_free(&res);
 }
 
-static void case_refusal(aim_ctx *ctx)
+static void expect_refused(aim_ctx *ctx, const char *name, aim_fci_result *res, const char *code)
 {
-    aim_fci_result res;
-    const int32_t rc = solve(ctx, 1, "sto-3g", AIM_C_AU, &res);
-    CHECK(rc == AIM_OK && res.mc_state, "the NEO-FCI state (rc=%d)", (int)rc);
-    if (rc != AIM_OK) return;
     aim_mc_bie_basin basins[AIM_MC_BIE_MAX_BASINS];
     aim_mc_bie_report rep;
     memset(&rep, 0, sizeof(rep));
     aim_mc_bie_options opt;
     aim_mc_bie_options_default(&opt);
     opt.has_host_energy = 1;
-    opt.host_energy_ha = res.energies_ha[0];
-    const int32_t brc = aim_mc_integrate_bie(ctx, res.mc_state, &opt, AIM_MC_BIE_MAX_BASINS, basins, &rep);
-    CHECK(brc == AIM_ERR_UNSUPPORTED && rep.status == AIM_ERR_UNSUPPORTED && strcmp(rep.refusal_code, "mc_bie_refused_dirac_species") == 0 &&
-              rep.n_basins == 0,
-          "the basin interaction energies of a state of Dirac species are refused by name (rc=%d, %s)", (int)brc, rep.refusal_code);
-    printf("BIE of the relativistic NEO-FCI state: %s\n  %s\n", rep.refusal_code, rep.refusal_reason);
+    opt.host_energy_ha = res->energies_ha[0];
+    const int32_t brc = aim_mc_integrate_bie(ctx, res->mc_state, &opt, AIM_MC_BIE_MAX_BASINS, basins, &rep);
+    CHECK(brc == AIM_ERR_UNSUPPORTED && rep.status == AIM_ERR_UNSUPPORTED && strcmp(rep.refusal_code, code) == 0 && rep.n_basins == 0,
+          "%s: refused as %s (rc=%d, code '%s')", name, code, (int)brc, rep.refusal_code);
+    printf("BIE refusal %s -> %s: %s\n", name, rep.refusal_code, rep.refusal_reason);
+}
+
+static void case_refusals(aim_ctx *ctx)
+{
+    aim_fci_result res;
+    /* a finite nuclear charge radius adds a contact term to the pair operator that this version does not locate */
+    int32_t rc = solve_with(ctx, 1, "sto-3g", AIM_C_AU, 0.0, 1, &res);
+    CHECK(rc == AIM_OK && res.mc_state, "the NEO-FCI state with finite nuclei (rc=%d)", (int)rc);
+    if (rc == AIM_OK) expect_refused(ctx, "finite nuclear charge radius", &res, "mc_bie_refused_finite_nucleus");
+    aim_fci_result_free(&res);
+    /* an applied electric field: a state of the Hamiltonian with the term of the field, which no field density describes */
+    rc = solve_with(ctx, 1, "sto-3g", AIM_C_AU, 1e-3, 0, &res);
+    CHECK(rc == AIM_OK && res.mc_state, "the NEO-FCI state in a field (rc=%d)", (int)rc);
+    if (rc == AIM_OK) expect_refused(ctx, "applied electric field", &res, "mc_bie_refused_external_field");
+    aim_fci_result_free(&res);
+    /* c = 1e9: the electron slot is the scalar J^0 marginal, the species hold no four-component data */
+    rc = solve(ctx, 1, "sto-3g", 1e9, &res);
+    CHECK(rc == AIM_OK && res.mc_state, "the NEO-FCI state at c = 1e9 (rc=%d)", (int)rc);
+    if (rc == AIM_OK) expect_refused(ctx, "no small components", &res, "mc_bie_refused_dirac_species");
     aim_fci_result_free(&res);
 }
 
@@ -229,11 +259,11 @@ static void integrate_flux(aim_ctx *ctx, const char *name, aim_fci_result *res, 
     /* the particle numbers: one electron, one of each nucleus, in the zero-flux basins */
     for (int s = 0; s < 3; ++s)
         CHECK(fabs(r->rep.sum_N_species[s] - 1.0) < 2e-5, "%s: species %d, %.9f particles in the basins", name, s, r->rep.sum_N_species[s]);
-    /* the small-component population: the independent decomposition of the one-matrix into natural spinors and components (the
-     * state's own small_comp_elec) against the integral of the small-component density of the evaluator */
-    const double n_small = r->rep.sum_small_component_N;
-    CHECK(fabs(n_small - res->small_comp_elec) <= tol_small, "%s: small-component population %.9e against the FCI's %.9e", name, n_small,
-          res->small_comp_elec);
+    /* the small-component population: the independent decomposition of the one-matrix of every particle into natural spinors and
+     * components (the state's own small_comp_elec and small_comp_nuc) against the integral of the small-component densities of the
+     * evaluators, the electrons' and those of the quantum nuclei, which are Dirac particles too */
+    const double n_small = r->rep.sum_small_component_N, n_ref = res->small_comp_elec + res->small_comp_nuc;
+    CHECK(fabs(n_small - n_ref) <= tol_small, "%s: small-component population %.9e against the FCI's %.9e", name, n_small, n_ref);
     CHECK(fabs(a->small_component_N + b->small_component_N - n_small) < 1e-18 && a->small_component_N > 0.0 && b->small_component_N > 0.0,
           "%s: the report sums the basins, and both hold some", name);
     /* the Dirac kinetic energy density of the slot: its integral over the basins is the kinetic energy of the electron in the FCI */
@@ -244,7 +274,7 @@ static void integrate_flux(aim_ctx *ctx, const char *name, aim_fci_result *res, 
     /* a closed surface: every interface enters twice with opposite normals, so the sum is the quadrature error of the total */
     CHECK(r->rep.sum_small_component_boundary_flux == r->flux[0] + r->flux[1], "%s: the report sums the basins", name);
     printf("%-14s N_e %.9f %.9f  N_S %.9e (FCI %.9e)  T_D %.10f (FCI %.10f)  flux %+.6e %+.6e  sum %+.2e\n", name, r->electrons[0], r->electrons[1],
-           n_small, res->small_comp_elec, r->kinetic, res->electronic_kinetic_ha, r->flux[0], r->flux[1], r->flux[0] + r->flux[1]);
+           n_small, n_ref, r->kinetic, res->electronic_kinetic_ha, r->flux[0], r->flux[1], r->flux[0] + r->flux[1]);
 }
 
 static void case_flux_h2p(aim_ctx *ctx)
@@ -324,6 +354,104 @@ static void case_flux_scaling(aim_ctx *ctx)
     aim_fci_result_free(&half);
 }
 
+/* the rows of the basins of a state of Dirac particles */
+static void check_bie(aim_ctx *ctx, const char *name, aim_fci_result *res, double tol_closure, double tol_sector, double tol_kinetic)
+{
+    aim_mc_bie_basin basins[AIM_MC_BIE_MAX_BASINS];
+    aim_mc_bie_report rep;
+    memset(&rep, 0, sizeof(rep));
+    aim_mc_bie_options opt;
+    aim_mc_bie_options_default(&opt);
+    opt.has_host_energy = 1;
+    opt.host_energy_ha = res->energies_ha[0];
+    const int32_t rc = aim_mc_integrate_bie(ctx, res->mc_state, &opt, AIM_MC_BIE_MAX_BASINS, basins, &rep);
+    CHECK(rc == AIM_OK && rep.status == AIM_OK, "%s: aim_mc_integrate_bie rc=%d status=%d refusal=%s: %s", name, (int)rc, (int)rep.status,
+          rep.refusal_code, rep.refusal_reason);
+    if (rc != AIM_OK) return;
+    CHECK(strcmp(rep.partition, "punctured_maxwell_mc_field") == 0 && strcmp(rep.field_label, "gamma_mc_rel") == 0 &&
+              strcmp(rep.kinetic_form, "gradient") == 0 && strcmp(rep.operator_name, "DCG") == 0 &&
+              strcmp(rep.operator_provenance, "fixed_by_producing_route") == 0,
+          "%s: the partition, the field, the kinetic form and the operator are named (%s, %s, %s, %s)", name, rep.partition, rep.field_label,
+          rep.kinetic_form, rep.operator_name);
+    CHECK(rep.n_basins == 2 && rep.n_unconverged_basins == 0 && rep.n_species == 3 && rep.n_classical == 0,
+          "%s: two converged basins, one electron and two quantum nuclei, no classical charge", name);
+    /* the Gaunt interaction of the three pairs is in the operator of the state and not in the rows: named, with its analytic energy */
+    CHECK(strncmp(rep.unlocated_terms, "gaunt(e-", 8) == 0 && isfinite(rep.unlocated_energy_ha) && fabs(rep.unlocated_energy_ha) > 1e-9 &&
+              fabs(rep.unlocated_energy_ha) < 1e-5,
+          "%s: the unlocated terms are named: %s, %.6e hartree", name, rep.unlocated_terms, rep.unlocated_energy_ha);
+    /* the analytic references split the eigenvalue: the energy of what the rows hold plus the energy of what they do not */
+    CHECK(fabs(rep.ref_E_total + rep.unlocated_energy_ha - res->energies_ha[0]) < 1e-9,
+          "%s: references %.12f plus the unlocated %.6e is not the eigenvalue %.12f", name, rep.ref_E_total, rep.unlocated_energy_ha,
+          res->energies_ha[0]);
+    /* every kinetic energy against the expectation value of the Dirac operator in the CI */
+    CHECK(fabs(rep.ref_T_species[0] - res->electronic_kinetic_ha) < 1e-9, "%s: the reference of the electron's kinetic energy", name);
+    /* the sum of the rows against the analytic energy of what they hold: the cubature's own residual, raw */
+    CHECK(fabs(rep.closure_residual_E) <= tol_closure, "%s: sum of the basin energies minus the analytic energy %+.3e exceeds %.1e (estimate %.1e)", name,
+          rep.closure_residual_E, tol_closure, rep.sum_error_E);
+    CHECK(fabs(rep.closure_residual_T) <= tol_kinetic, "%s: kinetic sum minus reference %+.3e exceeds %.1e", name, rep.closure_residual_T, tol_kinetic);
+    for (int v = 0; v < 6; ++v)
+        CHECK(!isfinite(rep.closure_residual_V[v]) || fabs(rep.closure_residual_V[v]) <= tol_sector, "%s: field term %d: sum minus reference %+.3e exceeds %.1e", name, v,
+              rep.closure_residual_V[v], tol_sector);
+    /* against the host's total the residual holds the Gaunt energy, named and not rescaled */
+    CHECK(fabs(rep.host_residual_E - (rep.closure_residual_E - rep.unlocated_energy_ha)) < 1e-12,
+          "%s: the residual against the host's total is the closure residual minus the unlocated energy", name);
+    CHECK(rep.max_abs_T_form_difference < 5e-6, "%s: the two kinetic forms agree on the basins (%.3e)", name, rep.max_abs_T_form_difference);
+    printf("BIE %s: sum E_BIE = %.10f  analytic (Coulomb part) = %.10f  residual %+.3e (estimate %.1e)\n", name, rep.sum_E_BIE, rep.ref_E_total,
+           rep.closure_residual_E, rep.sum_error_E);
+    printf("  eigenvalue of the CI %.10f: sum E_BIE - eigenvalue = %+.3e = residual %+.3e - %s %+.3e\n", res->energies_ha[0], rep.host_residual_E,
+           rep.closure_residual_E, rep.unlocated_terms, rep.unlocated_energy_ha);
+    printf("  sectors (sum - reference): ec=%+.2e ee=%+.2e sc=%+.2e es=%+.2e ss=%+.2e  T=%+.2e  max|T_G-T_K|=%.2e\n", rep.closure_residual_V[1],
+           rep.closure_residual_V[2], rep.closure_residual_V[3], rep.closure_residual_V[4], rep.closure_residual_V[5], rep.closure_residual_T,
+           rep.max_abs_T_form_difference);
+    for (int32_t b = 0; b < rep.n_basins; ++b)
+        printf("  basin %d: N_e %.9f  T_G %.9f  V_es %+.9f  V_ss %+.9f  E_BIE %+.9f +/- %.1e\n", (int)b + 1, basins[b].species[0].N_s, basins[b].T_G, basins[b].V_es,
+               basins[b].V_ss, basins[b].E_BIE, basins[b].error_E);
+    fflush(stdout);
+}
+
+/* the references of the Dirac state, and the modes of its pair sectors against them: seconds, no integration */
+static void case_bie_refs(aim_ctx *ctx)
+{
+    for (int hd = 0; hd < 2; ++hd) {
+        const char *name = hd ? "HD+ sto-3g" : "H2+ sto-3g";
+        aim_fci_result res;
+        int32_t rc = solve(ctx, hd, "sto-3g", AIM_C_AU, &res);
+        CHECK(rc == AIM_OK && res.mc_state, "%s: the NEO-FCI state (rc=%d)", name, (int)rc);
+        if (rc != AIM_OK) continue;
+        aim_mc_bie_basin basins[AIM_MC_BIE_MAX_BASINS];
+        aim_mc_bie_report rep;
+        memset(&rep, 0, sizeof(rep));
+        aim_mc_bie_options opt;
+        aim_mc_bie_options_default(&opt);
+        opt.references_only = 1;
+        opt.has_host_energy = 1;
+        opt.host_energy_ha = res.energies_ha[0];
+        rc = aim_mc_integrate_bie(ctx, res.mc_state, &opt, AIM_MC_BIE_MAX_BASINS, basins, &rep);
+        CHECK(rc == AIM_OK && rep.status == AIM_OK && rep.n_basins == 0, "%s: references only (rc=%d, %s: %s)", name, (int)rc, rep.refusal_code, rep.refusal_reason);
+        if (rc == AIM_OK) {
+            CHECK(strcmp(rep.operator_name, "DCG") == 0 && strcmp(rep.operator_provenance, "fixed_by_producing_route") == 0, "%s: the operator is the route's", name);
+            CHECK(fabs(rep.ref_T_species[0] - res.electronic_kinetic_ha) < 1e-9 && fabs(rep.ref_T_species[1] + rep.ref_T_species[2] - res.nuclear_kinetic_ha) < 1e-9,
+                  "%s: the kinetic references are the expectation values of the Dirac operators of the CI", name);
+            CHECK(rep.ref_V_cc == 0.0 && rep.ref_V_ec == 0.0 && rep.ref_V_ee == 0.0 && rep.ref_V_sc == 0.0, "%s: no classical charge and no pair of electrons", name);
+            CHECK(rep.ref_V_es < -0.5 && rep.ref_V_ss > 0.0, "%s: electron-nucleus attraction %.9f, nucleus-nucleus repulsion %.9f", name, rep.ref_V_es, rep.ref_V_ss);
+            CHECK(fabs(rep.ref_E_total + rep.unlocated_energy_ha - res.energies_ha[0]) < 1e-9, "%s: the references and the unlocated Gaunt interaction split the eigenvalue", name);
+            CHECK(fabs(rep.host_residual_ref + rep.unlocated_energy_ha) < 1e-9, "%s: the host residual of the references is minus the Gaunt energy", name);
+            printf("%s: T_e %.10f, T_nuclei %.10f %.10f, V_es %.10f, V_ss %.10f; Coulomb part %.10f, %s %.6e, eigenvalue %.10f\n", name, rep.ref_T_species[0],
+                   rep.ref_T_species[1], rep.ref_T_species[2], rep.ref_V_es, rep.ref_V_ss, rep.ref_E_total, rep.unlocated_terms, rep.unlocated_energy_ha, res.energies_ha[0]);
+        }
+        aim_fci_result_free(&res);
+    }
+}
+
+static void case_bie(aim_ctx *ctx, int hd, double tol_closure, double tol_sector, double tol_kinetic)
+{
+    aim_fci_result res;
+    const int32_t rc = solve(ctx, hd, "sto-3g", AIM_C_AU, &res);
+    CHECK(rc == AIM_OK && res.mc_state, "%s: the NEO-FCI state (rc=%d)", hd ? "HD+" : "H2+", (int)rc);
+    if (rc == AIM_OK) check_bie(ctx, hd ? "HD+ sto-3g" : "H2+ sto-3g", &res, tol_closure, tol_sector, tol_kinetic);
+    aim_fci_result_free(&res);
+}
+
 int main(int argc, char **argv)
 {
     const char *which = argc > 1 ? argv[1] : "density";
@@ -332,11 +460,16 @@ int main(int argc, char **argv)
     if (!ctx) return aim_test_status(1);
     if (strcmp(which, "density") == 0) case_density(ctx);
     else if (strcmp(which, "nr_limit") == 0) case_nr_limit(ctx);
-    else if (strcmp(which, "refusal") == 0) case_refusal(ctx);
+    else if (strcmp(which, "refusals") == 0) case_refusals(ctx);
     else if (strcmp(which, "flux_h2p") == 0) case_flux_h2p(ctx);
     else if (strcmp(which, "flux_hdp") == 0) case_flux_hdp(ctx);
     else if (strcmp(which, "flux_hdp_dz") == 0) case_flux_hdp_dz(ctx);
     else if (strcmp(which, "flux_scaling") == 0) case_flux_scaling(ctx);
+    else if (strcmp(which, "bie_refs") == 0) case_bie_refs(ctx);
+    /* absolute thresholds, about three times the residuals measured (+1.96e-5 and -5.8e-6 on the sums, the far-field cubature of the
+     * exterior, whose sectors go as the charge products 2 : -1; 1.5e-10 and 3.1e-8 on the kinetic energies); not physical tolerances */
+    else if (strcmp(which, "bie_h2p") == 0) case_bie(ctx, 0, 6e-5, 1.2e-4, 1e-7);
+    else if (strcmp(which, "bie_hdp") == 0) case_bie(ctx, 1, 6e-5, 4e-5, 1e-7);
     else {
         fprintf(stderr, "unknown case %s\n", which);
         g_fail = 1;
