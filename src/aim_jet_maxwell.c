@@ -1587,16 +1587,22 @@ int32_t aim_trace_bond_path(
  * 6. Analytical Boys-Hermite Punctured-Maxwell Fields & Basin Integrator
  * ------------------------------------------------------------------------- */
 
-static int32_t aim_eval_hermite_potentials_core(
-    const aim_wfn *wfn,
+/* The potentials and fields of the n_tot modes of a Hermite table (centres, then rows of n_tot coefficients per Hermite function),
+ * at one point: mode_scratch holds 1, 4 or 10 planes of n_tot doubles for the derivative order 0, 1 or 2 (potential, then the
+ * field components E = -grad phi of each mode as a positive source, then the second derivatives). A wavefunction's table is
+ * 1 + n_xc_modes modes wide; the multicomponent basin energy builds tables of its own. */
+AIM_INTERNAL int32_t aim_hermite_table_potentials(
+    int32_t n_hcenters,
+    const aim_hermite_ctr *hcenters,
+    const double *herm_coeffs,
+    int32_t n_tot,
     const double *pt,
     int derivative_order,
     int need_potential,
     double *mode_scratch)
 {
-    if (!wfn || !pt || !mode_scratch || derivative_order < 0 || derivative_order > 2 ||
-        wfn->n_xc_modes < 0 || wfn->n_hcenters < 0) return AIM_ERR_ARG;
-    int32_t n_tot = 1 + wfn->n_xc_modes;
+    if (!pt || !mode_scratch || derivative_order < 0 || derivative_order > 2 || n_tot < 1 || n_hcenters < 0 ||
+        (n_hcenters > 0 && (!hcenters || !herm_coeffs))) return AIM_ERR_ARG;
     const int n_planes = derivative_order >= 2 ? 10 : (derivative_order == 1 ? 4 : 1);
     memset(mode_scratch, 0, (size_t)n_planes * (size_t)n_tot * sizeof(double));
     double *p_loc  = mode_scratch + 0 * n_tot;
@@ -1612,8 +1618,8 @@ static int32_t aim_eval_hermite_potentials_core(
 
     int32_t deriv_add = derivative_order >= 2 ? 2 : (derivative_order == 1 ? 1 : 0);
     int32_t max_L_need = 0;
-    for (int32_t ic = 0; ic < wfn->n_hcenters; ++ic) {
-        int Lc = wfn->hcenters[ic].L_max;
+    for (int32_t ic = 0; ic < n_hcenters; ++ic) {
+        int Lc = hcenters[ic].L_max;
         if (Lc < 0 || Lc > AIM_MAX_LPAIR || Lc + deriv_add > AIM_MAX_LPAIR + 1) return AIM_ERR_UNSUPPORTED;
         if (Lc > 0 && Lc + deriv_add > max_L_need) max_L_need = Lc + deriv_add;
     }
@@ -1625,13 +1631,13 @@ static int32_t aim_eval_hermite_potentials_core(
         if (!R0_heap) return AIM_ERR_NOMEM;
     }
     double *R0 = R0_heap ? R0_heap : R0_stack;
-    for (int32_t ic = 0; ic < wfn->n_hcenters; ++ic) {
-        const aim_hermite_ctr *ctr = &wfn->hcenters[ic];
+    for (int32_t ic = 0; ic < n_hcenters; ++ic) {
+        const aim_hermite_ctr *ctr = &hcenters[ic];
         int Lc = ctr->L_max;
         double X_PC = ctr->P[0] - pt[0];
         double Y_PC = ctr->P[1] - pt[1];
         double Z_PC = ctr->P[2] - pt[2];
-        const double *hc = wfn->herm_coeffs + ctr->coeff_off;
+        const double *hc = herm_coeffs + ctr->coeff_off;
 
         if (Lc == 0) {
             double F0to2[3];
@@ -1775,6 +1781,18 @@ static int32_t aim_eval_hermite_potentials_core(
     }
     free(R0_heap);
     return AIM_OK;
+}
+
+static int32_t aim_eval_hermite_potentials_core(
+    const aim_wfn *wfn,
+    const double *pt,
+    int derivative_order,
+    int need_potential,
+    double *mode_scratch)
+{
+    if (!wfn || wfn->n_xc_modes < 0 || wfn->n_hcenters < 0) return AIM_ERR_ARG;
+    return aim_hermite_table_potentials(wfn->n_hcenters, wfn->hcenters, wfn->herm_coeffs, 1 + wfn->n_xc_modes, pt,
+                                        derivative_order, need_potential, mode_scratch);
 }
 
 AIM_INTERNAL void aim_eval_maxwell_point(

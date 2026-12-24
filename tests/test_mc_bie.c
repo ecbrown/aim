@@ -1,0 +1,728 @@
+/*
+ * test_mc_bie.c - canonical basin interaction energies of the multicomponent selector fields (aim_mc_integrate_bie)
+ *
+ * Copyright (C) 2026 Eric C. Brown
+ * SPDX-License-Identifier: MIT
+ *
+ * The row of a basin is the gradient-form kinetic energy of every species plus the field energy of the slice located in the basin
+ * (partition punctured_maxwell_mc_field). The sum over the basins must be the energy of the state, term by term, against references
+ * that do not use the field densities: the energy of the electron wavefunction from aim_recompute_total_energy with the nuclei that
+ * quantum species replace at zero charge, the primitive-basis kinetic and nuclear-attraction matrices of each species, and the
+ * pair sectors as sum Gamma^AO (mu nu|lam sig) over the shell quartets of the composite basis. Cases (argument):
+ *   single_component  one component, classical nuclei: the multicomponent route against the canonical scalar ray route, basin by basin
+ *   product_ll        tests/data/neo_h2_ll.wfx, a nuclear-electronic Hartree-Fock state (the file declares the product), Gamma_MC
+ *   neo_fci           HD+ and H2+ NEO-FCI (exact electron-nucleus and nucleus-nucleus tensors), both nuclei quantum, against the
+ *                     eigenvalue of the FCI as well
+ *   clamped           the quantum proton of neo_h2_ll replaced by a very heavy tight one: the row of the electron field of the same
+ *                     wavefunction with a Gaussian classical nucleus
+ *   synthetic         one electron and three quantum species in a correlated joint state (the general-species-count control)
+ *   refusals          the named refusals: nothing is substituted
+ *   four_component    tests/data/neo_h2_4c.wfx (DIRAC-NEO, Dirac-Coulomb electrons, quantum proton), Gamma_MC^rel, against the host's total;
+ *                     the operator is declared (the export has no operator record) and a declaration that the host total refutes is refused
+ *   four_component_speed  its c = 16 and c = 8 siblings, the relativistic shift of the rows
+ *   references_dcb    the DCB water of ChronusQ: the analytic Dirac-Coulomb-Breit energy against the host's total, and a refused wrong operator
+ * Every residual is raw: a sum over the basins minus its reference, never rescaled.
+ */
+#include "aim.h"
+#include "aim_test_skip.h"
+#include "aim_test_threads.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int g_fail = 0;
+#define CHECK(ok, ...)                                         \
+    do {                                                       \
+        if (!(ok)) {                                           \
+            fprintf(stderr, "FAIL line %d: ", __LINE__);       \
+            fprintf(stderr, __VA_ARGS__);                      \
+            fputc('\n', stderr);                               \
+            g_fail = 1;                                        \
+        }                                                      \
+    } while (0)
+
+typedef struct bie_run {
+    aim_mc_bie_basin basins[AIM_MC_BIE_MAX_BASINS];
+    aim_mc_bie_report rep;
+    int32_t rc;
+} bie_run;
+
+static void fixture_path(char *buf, size_t cap, const char *name)
+{
+    (void)snprintf(buf, cap, "%s/tests/data/%s", AIM_SOURCE_DIR, name);
+}
+
+static void print_run(const char *title, const bie_run *r)
+{
+    const aim_mc_bie_report *p = &r->rep;
+    printf("BIE %s partition=%s field=%s form=%s species=%d classical=%d basins=%d unconverged=%d points=%lld\n", title, p->partition,
+           p->field_label, p->kinetic_form, (int)p->n_species, (int)p->n_classical, (int)p->n_basins, (int)p->n_unconverged_basins,
+           (long long)p->n_points);
+    for (int32_t b = 0; b < p->n_basins; ++b) {
+        const aim_mc_bie_basin *x = &r->basins[b];
+        printf("  basin %d attractor=(%.6f,%.6f,%.6f) origin=%d converged=%d zero_flux=%d Gamma_N=%.9f T_G=%.9f T_K=%.9f\n", (int)b + 1,
+               x->attractor_xyz[0], x->attractor_xyz[1], x->attractor_xyz[2], (int)x->classical_origin, (int)x->converged,
+               (int)x->zero_flux, x->Gamma_N, x->T_G, x->T_K);
+        printf("    V_cc=%.9f V_ec=%.9f V_ee=%.9f V_sc=%.9f V_es=%.9f V_ss=%.9f V_BIE=%.9f E_BIE=%.9f +/- %.1e\n", x->V_cc, x->V_ec,
+               x->V_ee, x->V_sc, x->V_es, x->V_ss, x->V_BIE, x->E_BIE, x->error_E);
+        for (int32_t k = 0; k < x->n_species; ++k)
+            printf("    %s N=%.9f G=%.9f K=%.9f L=%+.3e\n", x->species[k].symbol, x->species[k].N_s, x->species[k].G_s,
+                   x->species[k].K_s, x->species[k].L_s);
+    }
+    printf("  sum E_BIE=%.12f reference=%.12f residual=%+.3e (estimate %.1e)  host=%.12f residual=%+.3e\n", p->sum_E_BIE, p->ref_E_total,
+           p->closure_residual_E, p->sum_error_E, p->host_energy_ha, p->host_residual_E);
+    printf("  sectors (sum - reference): cc=%+.2e ec=%+.2e ee=%+.2e sc=%+.2e es=%+.2e ss=%+.2e  T=%+.2e  max|T_G-T_K|=%.2e\n",
+           p->closure_residual_V[0], p->closure_residual_V[1], p->closure_residual_V[2], p->closure_residual_V[3],
+           p->closure_residual_V[4], p->closure_residual_V[5], p->closure_residual_T, p->max_abs_T_form_difference);
+    fflush(stdout);
+}
+
+/* a context for the canonical scalar ray route at a tolerance that makes its rows comparable: its defaults (5e-5 electrons, 3e-3 hartree)
+ * leave 1e-4 to 4e-4 hartree on a row, more than the closure of the route under test */
+static aim_ctx *tight_scalar_context(void)
+{
+    aim_ctx *c = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    if (c) {
+        (void)aim_ctx_set_param_f64(c, "basin.energy_tol", 2e-5);
+        (void)aim_ctx_set_param_f64(c, "basin.population_tolerance", 2e-6);
+    }
+    return c;
+}
+
+static int run_bie(aim_ctx *ctx, const aim_mc_state *mc, const aim_mc_bie_options *opt, bie_run *r)
+{
+    memset(r, 0, sizeof(*r));
+    r->rc = aim_mc_integrate_bie(ctx, mc, opt, AIM_MC_BIE_MAX_BASINS, r->basins, &r->rep);
+    return r->rc == AIM_OK;
+}
+
+/* the common checks of a state that closes: every basin converged, the populations, the energy and every sector against its reference */
+static void check_closure(const char *name, const bie_run *r, double n_total, double tol_E, double tol_sector)
+{
+    const aim_mc_bie_report *p = &r->rep;
+    CHECK(r->rc == AIM_OK && p->status == AIM_OK, "%s: aim_mc_integrate_bie rc=%d status=%d refusal=%s: %s", name, (int)r->rc,
+          (int)p->status, p->refusal_code, aim_last_error_detail());
+    if (r->rc != AIM_OK) return;
+    CHECK(strcmp(p->partition, "punctured_maxwell_mc_field") == 0 && strcmp(p->kinetic_form, "gradient") == 0,
+          "%s: the partition and the kinetic form are named", name);
+    CHECK(p->n_unconverged_basins == 0, "%s: every basin converged", name);
+    CHECK(isfinite(p->ref_E_total) && isfinite(p->closure_residual_E), "%s: the analytic references were evaluated", name);
+    /* The thresholds are absolute and about three times the residuals measured on the fixtures (CONVENTIONS.md, Section 3). They are not
+     * physical tolerances, and the cubature's own estimate is not a bound on them (it counts the sampling errors it can see; the
+     * residual of H2+ is 2.2 times it): the residual is reported raw, never rescaled. */
+    CHECK(fabs(p->closure_residual_E) <= tol_E,
+          "%s: sum of the basin energies minus the analytic energy %+.3e exceeds %.1e (estimate %.1e)", name,
+          p->closure_residual_E, tol_E, p->sum_error_E);
+    for (int v = 0; v < 6; ++v)
+        CHECK(!isfinite(p->closure_residual_V[v]) || fabs(p->closure_residual_V[v]) <= tol_sector,
+              "%s: field term %d: sum minus reference %+.3e exceeds %.1e", name, v, p->closure_residual_V[v], tol_sector);
+    CHECK(fabs(p->closure_residual_T) <= tol_sector, "%s: kinetic energy: sum minus reference %+.3e exceeds %.1e", name,
+          p->closure_residual_T, tol_sector);
+    CHECK(fabs(p->sum_N_species[0] - n_total) < 1e-4, "%s: electron population sums to %.9f, not %.9f", name, p->sum_N_species[0],
+          n_total);
+    /* the kinetic sum rule on every basin: sum over the species of (G_s - K_s) is a quarter of the flux of the selector field */
+    CHECK(p->max_abs_T_form_difference < 5e-6, "%s: the two kinetic forms differ by %.2e on a basin", name, p->max_abs_T_form_difference);
+}
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+static int case_product_ll(aim_ctx *ctx)
+{
+    char path[1024];
+    fixture_path(path, sizeof(path), "neo_h2_ll.wfx");
+    int32_t rc = AIM_OK;
+    aim_mc_state *mc = aim_mc_state_load_file(path, &rc);
+    CHECK(mc != NULL && rc == AIM_OK, "load neo_h2_ll.wfx (rc=%d): %s", (int)rc, aim_last_error_detail());
+    if (!mc) return 1;
+    bie_run r;
+    aim_mc_bie_options opt;
+    aim_mc_bie_options_default(&opt);
+    opt.energy_tolerance = 1e-2;
+    opt.population_tolerance = 1e-3;
+    opt.host_energy_ha = -1.012692974130; /* the E(total) of the DIRAC NEO-HF Levy-Leblond run, from the title of the file */
+    opt.has_host_energy = 1;
+    run_bie(ctx, mc, &opt, &r);
+    print_run("neo_h2_ll (NEO-HF, Gamma_MC)", &r);
+    check_closure("neo_h2_ll", &r, 2.0, 2e-5, 2e-5);
+    CHECK(r.rep.product_declared == 1 && strcmp(r.rep.field_label, "gamma_mc") == 0, "the file declares a Hartree product and the field is gamma_mc");
+    CHECK(isfinite(r.rep.host_residual_ref) && fabs(r.rep.host_residual_ref) < 1e-9,
+          "the analytic energy of the state is the energy DIRAC reports (%.3e)", r.rep.host_residual_ref);
+    aim_mc_state_destroy(mc);
+    return g_fail;
+}
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+/* HeH+ as one component: a closed-shell determinant, classical nuclei. The multicomponent route with no quantum species is the
+ * canonical scalar ray route: the same basins and the same rows, basin by basin. */
+static const double k_heh_z[2] = {2.0, 1.0};
+static const double k_heh_xyz[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 1.46};
+static const int32_t k_heh_sh_atom[3] = {0, 0, 1}, k_heh_sh_l[3] = {0, 0, 0}, k_heh_sh_n[3] = {1, 1, 1};
+static const double k_heh_exps[3] = {3.2, 0.7, 1.0}, k_heh_cfs[3] = {1.0, 1.0, 1.0};
+
+static aim_wfn *make_heh_plus(void)
+{
+    static const double occ[1] = {2.0};
+    double raw[3] = {0.7, 0.1, 0.7};
+    aim_wfn *w0 = aim_wfn_create_gto(2, k_heh_z, k_heh_xyz, 3, k_heh_sh_atom, k_heh_sh_l, k_heh_sh_n, k_heh_exps, k_heh_cfs, 0, 1, 1, occ, raw);
+    if (!w0) return NULL;
+    double S[9];
+    if (aim_md_int1e(w0, S, NULL, NULL) != AIM_OK) {
+        aim_wfn_destroy(w0);
+        return NULL;
+    }
+    aim_wfn_destroy(w0);
+    double n2 = 0.0;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) n2 += raw[i] * S[3 * i + j] * raw[j];
+    for (int i = 0; i < 3; ++i) raw[i] /= sqrt(n2);
+    aim_wfn *w = aim_wfn_create_gto(2, k_heh_z, k_heh_xyz, 3, k_heh_sh_atom, k_heh_sh_l, k_heh_sh_n, k_heh_exps, k_heh_cfs, 0, 1, 1, occ, raw);
+    if (w && aim_wfn_set_rhf_exchange_cumulant(w) != AIM_OK) {
+        aim_wfn_destroy(w);
+        return NULL;
+    }
+    return w;
+}
+
+static int case_single_component(aim_ctx *ctx)
+{
+    aim_wfn *w = make_heh_plus();
+    CHECK(w != NULL, "create the model HeH+ determinant");
+    if (!w) return 1;
+    int32_t rc = AIM_OK;
+    aim_mc_state *mc = aim_mc_state_create("lab_pinned", AIM_MC_NORM_PARTICLE_COUNTING, &rc);
+    CHECK(mc && rc == AIM_OK && aim_mc_state_attach_electrons_wfn(mc, w) == AIM_OK, "a state of one component: the electrons");
+    if (!mc) return 1;
+    bie_run r;
+    aim_mc_bie_options opt;
+    aim_mc_bie_options_default(&opt);
+    opt.energy_tolerance = 1e-2;
+    opt.population_tolerance = 1e-3;
+    run_bie(ctx, mc, &opt, &r);
+    print_run("HeH+ determinant, one component", &r);
+    check_closure("HeH+", &r, 2.0, 2e-5, 2e-5);
+    /* the canonical scalar ray route of the same wavefunction */
+    aim_atom_result atoms[2];
+    double summary[16];
+    memset(atoms, 0, sizeof(atoms));
+    aim_ctx *tight = tight_scalar_context();
+    const int32_t src = tight ? aim_integrate_basins(tight, w, 1, atoms, NULL, summary) : AIM_ERR_NOMEM;
+    CHECK(src == AIM_OK || src == AIM_ERR_CONVERGE, "the scalar ray route of HeH+ (rc=%d)", (int)src);
+    if (src == AIM_OK || src == AIM_ERR_CONVERGE) {
+        double worst = 0.0;
+        for (int32_t b = 0; b < r.rep.n_basins; ++b) {
+            const aim_mc_bie_basin *x = &r.basins[b];
+            const int32_t atom = x->classical_origin;
+            CHECK(atom >= 0 && atom < 2, "basin %d starts at a classical charge", (int)b);
+            if (atom < 0 || atom > 1) continue;
+            const double d = fabs(x->E_BIE - atoms[atom].E_BIE);
+            printf("  scalar ray route atom %d: E_BIE=%.9f G=%.9f V_BIE=%.9f   multicomponent: E_BIE=%.9f T_G=%.9f V_BIE=%.9f  |diff|=%.2e\n",
+                   (int)atom, atoms[atom].E_BIE, atoms[atom].G, atoms[atom].V_BIE, x->E_BIE, x->T_G, x->V_BIE, d);
+            worst = fmax(worst, d);
+        }
+        CHECK(worst < 5e-5, "the multicomponent route reproduces the canonical scalar row of every basin (worst %.2e)", worst);
+    }
+    if (tight) aim_ctx_destroy(tight);
+    aim_mc_state_destroy(mc);
+    aim_wfn_destroy(w);
+    return g_fail;
+}
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+static aim_fci_result neo_fci_state(aim_ctx *ctx, int isotopes, int32_t *rc)
+{
+    const double Z[2] = {1.0, 1.0};
+    const double m_hd[2] = {AIM_M_PROTON_AU, AIM_M_DEUTERON_AU};
+    const double m_hh[2] = {AIM_M_PROTON_AU, AIM_M_PROTON_AU};
+    const double xyz[6] = {0.0, 0.0, -1.0, 0.0, 0.0, 1.0};
+    aim_fci_config cfg;
+    aim_fci_config_default(&cfg);
+    cfg.basis_name = "sto-3g";
+    cfg.neo_basis_name = "prot-sp";
+    cfg.net_charge = 1;
+    cfg.multiplicity = 2;
+    cfg.n_roots = 1;
+    cfg.clamped_bo = 1;
+    cfg.enable_neo_fci = 1;
+    cfg.enable_relativistic = AIM_FCI_REL_NONE;
+    aim_fci_result res;
+    memset(&res, 0, sizeof(res));
+    *rc = aim_run_fci(ctx, 2, Z, isotopes ? m_hd : m_hh, xyz, &cfg, &res);
+    return res;
+}
+
+static int case_neo_fci(aim_ctx *ctx)
+{
+    for (int iso = 1; iso >= 0; --iso) {
+        int32_t rc = AIM_OK;
+        aim_fci_result res = neo_fci_state(ctx, iso, &rc);
+        CHECK(rc == AIM_OK && res.mc_state != NULL, "%s NEO-FCI (rc=%d)", iso ? "HD+" : "H2+", (int)rc);
+        if (rc != AIM_OK || !res.mc_state) {
+            aim_fci_result_free(&res);
+            continue;
+        }
+        bie_run r;
+        aim_mc_bie_options opt;
+        aim_mc_bie_options_default(&opt);
+        opt.energy_tolerance = 1e-2;
+        opt.population_tolerance = 1e-3;
+        opt.host_energy_ha = res.energies_ha[0];
+        opt.has_host_energy = 1;
+        run_bie(ctx, res.mc_state, &opt, &r);
+        print_run(iso ? "HD+ NEO-FCI, both nuclei quantum" : "H2+ NEO-FCI, both nuclei quantum", &r);
+        check_closure(iso ? "HD+" : "H2+", &r, 1.0, 5e-5, 1e-4);
+        CHECK(r.rep.n_classical == 0 && r.rep.n_species == 3, "both nuclei are quantum: no classical charge, three components");
+        CHECK(isfinite(r.rep.host_residual_ref) && fabs(r.rep.host_residual_ref) < 1e-8,
+              "the analytic reference reproduces the FCI eigenvalue (%.3e)", r.rep.host_residual_ref);
+        CHECK(isfinite(r.rep.host_residual_E) && fabs(r.rep.host_residual_E) < 5e-5,
+              "the sum of the basin energies reproduces the FCI eigenvalue (%.3e)", r.rep.host_residual_E);
+        aim_fci_result_free(&res);
+    }
+    return g_fail;
+}
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+/* The clamped limit: the quantum proton of neo_h2_ll replaced by a very heavy one with a tight Gaussian density. The multicomponent
+ * field then tends to the density of the electrons, and the rows to the rows of the electron field with the Gaussian classical charge
+ * of the same shape (the scalar ray route of the same wavefunction, one nucleus a point and one a Gaussian of exponent zeta = 2 a). */
+static int case_clamped(aim_ctx *ctx)
+{
+    char path[1024];
+    fixture_path(path, sizeof(path), "neo_h2_ll.wfx");
+    int32_t rc = AIM_OK;
+    aim_wfn *w = aim_wfn_load_wfx(path, &rc);
+    CHECK(w != NULL && rc == AIM_OK, "load the electrons of neo_h2_ll.wfx");
+    if (!w) return 1;
+    const double a = 40.0, mass = 1e10; /* the density has exponent 2a; a^2 / m = 1.6e-7: the maximum of the field stays that of the electrons */
+    const double center[3] = {0.0, 0.0, 1.39839733317175874};
+    const int32_t types[1] = {1};
+    const double occ[1] = {1.0}, coeff[1] = {pow(2.0 * a / 3.14159265358979323846, 0.75)};
+    aim_mc_state *mc = aim_mc_state_create("lab_pinned", AIM_MC_NORM_PARTICLE_COUNTING, &rc);
+    CHECK(mc && rc == AIM_OK && aim_mc_state_attach_electrons_wfn(mc, w) == AIM_OK &&
+              aim_mc_state_add_species_gto(mc, "X", mass, 1.0, 0.5, AIM_MC_FERMION, 1.0, 1, center, types, &a, 1, occ, coeff, NULL) == AIM_OK &&
+              aim_mc_state_declare_hartree_product(mc, 1) == AIM_OK,
+          "the state: the electrons of neo_h2_ll and a heavy tight species at the second nucleus");
+    if (!mc) return 1;
+    bie_run r;
+    aim_mc_bie_options opt;
+    aim_mc_bie_options_default(&opt);
+    opt.energy_tolerance = 1e-2;
+    opt.population_tolerance = 1e-3;
+    run_bie(ctx, mc, &opt, &r);
+    print_run("clamped limit: heavy tight species at H2", &r);
+    check_closure("clamped", &r, 2.0, 2e-5, 2e-5);
+    /* the electron field of the same wavefunction, the second nucleus a Gaussian charge of exponent 2 a */
+    aim_wfn *ref = aim_wfn_load_wfx(path, &rc);
+    CHECK(ref != NULL, "load the electrons again for the scalar route");
+    if (ref) {
+        double zeta[2] = {0.0, 2.0 * a};
+        CHECK(aim_wfn_set_nuclear_gaussian_exponents(ref, zeta) == AIM_OK, "the second nucleus a Gaussian charge");
+        aim_atom_result atoms[2];
+        double summary[16];
+        memset(atoms, 0, sizeof(atoms));
+        aim_ctx *tight = tight_scalar_context();
+        const int32_t src = tight ? aim_integrate_basins(tight, ref, 1, atoms, NULL, summary) : AIM_ERR_NOMEM;
+        CHECK(src == AIM_OK || src == AIM_ERR_CONVERGE, "the scalar ray route with a Gaussian nucleus (rc=%d)", (int)src);
+        if (src == AIM_OK || src == AIM_ERR_CONVERGE) {
+            double worst = 0.0;
+            for (int32_t b = 0; b < r.rep.n_basins; ++b) {
+                const aim_mc_bie_basin *x = &r.basins[b];
+                const int32_t atom = x->classical_origin >= 0 ? 0 : 1;
+                const double d = fabs(x->E_BIE - atoms[atom].E_BIE);
+                printf("  scalar ray route atom %d: E_BIE=%.9f   clamped species: E_BIE=%.9f  |diff|=%.2e\n", (int)atom, atoms[atom].E_BIE,
+                       x->E_BIE, d);
+                worst = fmax(worst, d);
+            }
+            CHECK(worst < 5e-5, "the clamped limit reproduces the row of the electron field with the Gaussian charge (worst %.2e)", worst);
+        }
+        if (tight) aim_ctx_destroy(tight);
+        aim_wfn_destroy(ref);
+    }
+    aim_mc_state_destroy(mc);
+    aim_wfn_destroy(w);
+    return g_fail;
+}
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+/* One electron and three quantum protons in a correlated joint state, the general-species-count control. The joint state is
+ * c0 |0,0,0,0> + c1 |1,1,1,1> over the orbitals of the four particles, so every pair tensor is diagonal and has a cumulant. */
+static int case_synthetic(aim_ctx *ctx)
+{
+    const double c0sq = 0.82, c1sq = 0.18;
+    const double site[3][3] = {{0.0, 0.0, -1.1}, {0.0, 0.0, 1.1}, {0.0, 1.9, 0.0}};
+    const double masses[3] = {1836.15267343, 3670.48296788, 5497.9};
+    const double z_nuc[3] = {1.0, 1.0, 1.0};
+    double xyz[9];
+    for (int s = 0; s < 3; ++s)
+        for (int d = 0; d < 3; ++d) xyz[3 * s + d] = site[s][d];
+    /* the electron: three s shells (one per nucleus), two orthonormal natural orbitals of fixed combinations */
+    const int32_t sh_atom[3] = {0, 1, 2}, sh_l[3] = {0, 0, 0}, sh_n[3] = {1, 1, 1};
+    const double exps[3] = {0.8, 0.8, 0.8}, cfs[3] = {1.0, 1.0, 1.0};
+    const double occ_dummy[1] = {1.0};
+    double v[2][3] = {{1.0, 1.0, 1.0}, {1.0, -1.0, 0.0}};
+    aim_wfn *w0 = aim_wfn_create_gto(3, z_nuc, xyz, 3, sh_atom, sh_l, sh_n, exps, cfs, 0, 1, 1, occ_dummy, v[0]);
+    CHECK(w0 != NULL, "the electron basis");
+    if (!w0) return 1;
+    double S[9];
+    CHECK(aim_md_int1e(w0, S, NULL, NULL) == AIM_OK, "the overlap of the electron basis");
+    aim_wfn_destroy(w0);
+    /* Gram-Schmidt in the metric S */
+    double no[2][3];
+    double n1 = 0.0;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) n1 += v[0][i] * S[3 * i + j] * v[0][j];
+    for (int i = 0; i < 3; ++i) no[0][i] = v[0][i] / sqrt(n1);
+    double proj = 0.0;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) proj += no[0][i] * S[3 * i + j] * v[1][j];
+    double u[3], n2 = 0.0;
+    for (int i = 0; i < 3; ++i) u[i] = v[1][i] - proj * no[0][i];
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) n2 += u[i] * S[3 * i + j] * u[j];
+    for (int i = 0; i < 3; ++i) no[1][i] = u[i] / sqrt(n2);
+    const double occ_e[2] = {c0sq, c1sq};
+    aim_wfn *ew = aim_wfn_create_gto(3, z_nuc, xyz, 3, sh_atom, sh_l, sh_n, exps, cfs, 0, 1, 2, occ_e, &no[0][0]);
+    CHECK(ew != NULL && aim_wfn_set_1e_exact_cumulant(ew) == AIM_OK, "the one-electron wavefunction with its exact cumulant");
+    if (!ew) return 1;
+    int32_t rc = AIM_OK;
+    aim_mc_state *mc = aim_mc_state_create("lab_pinned", AIM_MC_NORM_PARTICLE_COUNTING, &rc);
+    CHECK(mc && aim_mc_state_attach_electrons_wfn(mc, ew) == AIM_OK, "the electrons are attached");
+    if (!mc) return 1;
+    /* the species: s and p_z of exponent 6 at each site, orthonormal by symmetry */
+    const double a = 6.0;
+    const double Ns = pow(2.0 * a / 3.14159265358979323846, 0.75), Np = pow(128.0 * a * a * a * a * a / (3.14159265358979323846 * 3.14159265358979323846 * 3.14159265358979323846), 0.25);
+    const char *names[3] = {"A", "B", "C"};
+    for (int s = 0; s < 3; ++s) {
+        double cxyz[6] = {site[s][0], site[s][1], site[s][2], site[s][0], site[s][1], site[s][2]};
+        const int32_t t[2] = {1, 4};
+        const double ex[2] = {a, a};
+        const double occ[2] = {c0sq, c1sq};
+        const double C[4] = {Ns, 0.0, 0.0, Np};
+        CHECK(aim_mc_state_add_species_gto(mc, names[s], masses[s], 1.0, 0.5, AIM_MC_DISTINGUISHABLE, 1.0, 2, cxyz, t, ex, 2, occ, C, NULL) == AIM_OK,
+              "species %s", names[s]);
+    }
+    /* the pair tensors of the joint state: Gamma[k,k,k,k] = c_k^2 (4 x 4 matrix with entries at 0 and 15) */
+    double G[16] = {0.0};
+    G[0] = c0sq;
+    G[15] = c1sq;
+    for (int s = 0; s < 3; ++s) CHECK(aim_mc_state_set_species_ea_2rdm(mc, s, 2, 2, G) == AIM_OK, "the electron-species tensor of %s", names[s]);
+    for (int s = 0; s < 3; ++s)
+        for (int t = s + 1; t < 3; ++t) CHECK(aim_mc_state_set_species_pair_2rdm(mc, s, t, 2, 2, G) == AIM_OK, "the species tensor of %s-%s", names[s], names[t]);
+    bie_run r;
+    aim_mc_bie_options opt;
+    aim_mc_bie_options_default(&opt);
+    opt.energy_tolerance = 1e-2;
+    opt.population_tolerance = 1e-3;
+    run_bie(ctx, mc, &opt, &r);
+    print_run("synthetic: one electron, three quantum protons, GHZ-like joint state", &r);
+    check_closure("synthetic", &r, 1.0, 5e-5, 1e-4);
+    CHECK(r.rep.n_species == 4 && r.rep.n_classical == 0, "four components and no classical charge");
+    aim_mc_state_destroy(mc);
+    aim_wfn_destroy(ew);
+    return g_fail;
+}
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+static void expect_refusal(const char *name, aim_ctx *ctx, const aim_mc_state *mc, const aim_mc_bie_options *opt, const char *code)
+{
+    bie_run r;
+    run_bie(ctx, mc, opt, &r);
+    CHECK(r.rc == AIM_ERR_UNSUPPORTED && r.rep.status == AIM_ERR_UNSUPPORTED && strcmp(r.rep.refusal_code, code) == 0,
+          "%s: refused as %s (rc=%d, code '%s')", name, code, (int)r.rc, r.rep.refusal_code);
+    CHECK(r.rep.n_basins == 0, "%s: nothing is computed after a refusal", name);
+    printf("refusal %s -> %s: %s\n", name, r.rep.refusal_code, r.rep.refusal_reason);
+}
+
+static int case_refusals(aim_ctx *ctx)
+{
+    aim_mc_bie_options opt;
+    aim_mc_bie_options_default(&opt);
+    char path[1024];
+    int32_t rc = AIM_OK;
+    /* a pair sector without a tensor and no declared product: the H-D sector of the two-species fixture */
+    fixture_path(path, sizeof(path), "hdp_mc_species.wfx");
+    aim_mc_state *hdp = aim_mc_state_load_file(path, &rc);
+    CHECK(hdp != NULL, "load hdp_mc_species.wfx");
+    if (hdp) {
+        expect_refusal("hdp without the H-D tensor", ctx, hdp, &opt, "mc_bie_pair_sector_absent");
+        aim_mc_state_destroy(hdp);
+    }
+    /* two identical particles in one species */
+    fixture_path(path, sizeof(path), "neo_h2_ll.wfx");
+    aim_mc_state *two = aim_mc_state_load_file(path, &rc);
+    CHECK(two != NULL, "load neo_h2_ll.wfx");
+    if (two) {
+        const double ctr[3] = {0.0, 0.0, 1.4}, a = 4.0;
+        const int32_t types[1] = {1};
+        const double occ[1] = {2.0}, coeff[1] = {pow(2.0 * a / 3.14159265358979323846, 0.75)};
+        CHECK(aim_mc_state_remove_species(two) == AIM_OK &&
+                  aim_mc_state_add_species_gto(two, "H", 1836.15, 1.0, 0.5, AIM_MC_FERMION, 2.0, 1, ctr, types, &a, 1, occ, coeff, NULL) == AIM_OK,
+              "two particles in one species");
+        expect_refusal("two identical particles in one species", ctx, two, &opt, "mc_bie_same_species_pair_absent");
+        aim_mc_state_destroy(two);
+    }
+    /* the electrons without any species are the state of one component: it must run, not be refused (checked by single_component);
+     * a state with no electron wavefunction is refused */
+    aim_mc_state *none = aim_mc_state_create("lab_pinned", AIM_MC_NORM_PARTICLE_COUNTING, &rc);
+    if (none) {
+        const double ctr[3] = {0.0, 0.0, 0.0}, a = 4.0;
+        const int32_t types[1] = {1};
+        const double occ[1] = {1.0}, coeff[1] = {pow(2.0 * a / 3.14159265358979323846, 0.75)};
+        CHECK(aim_mc_state_add_species_gto(none, "H", 1836.15, 1.0, 0.5, AIM_MC_FERMION, 1.0, 1, ctr, types, &a, 1, occ, coeff, NULL) == AIM_OK, "a species alone");
+        expect_refusal("species without electrons", ctx, none, &opt, "mc_bie_electron_slot_absent");
+        aim_mc_state_destroy(none);
+    }
+    /* the two-component picture: the X2C state of the DIRAC-NEO driver */
+    fixture_path(path, sizeof(path), "neo_h2_x2c.wfx");
+    aim_mc_state *x2c = aim_mc_state_load_file(path, &rc);
+    CHECK(x2c != NULL, "load neo_h2_x2c.wfx");
+    if (x2c) {
+        expect_refusal("X2C electrons", ctx, x2c, &opt, "mc_bie_refused_two_component_picture");
+        aim_mc_state_destroy(x2c);
+    }
+    /* the declarations the caller makes: an operator for nonrelativistic electrons, a net charge that the charges do not add up to, a table of
+     * one basin for two */
+    fixture_path(path, sizeof(path), "neo_h2_ll.wfx");
+    aim_mc_state *ll = aim_mc_state_load_file(path, &rc);
+    CHECK(ll != NULL, "load neo_h2_ll.wfx for the declarations");
+    if (ll) {
+        aim_mc_bie_options o2 = opt;
+        o2.operator_declaration = AIM_4C_BIE_COULOMB;
+        expect_refusal("an operator declared for nonrelativistic electrons", ctx, ll, &o2, "mc_bie_operator_declaration_inapplicable");
+        o2 = opt;
+        o2.has_net_charge = 1;
+        o2.net_charge = 3.0;
+        expect_refusal("a net charge the charges do not add up to", ctx, ll, &o2, "mc_bie_classical_assignment_ambiguous");
+        o2 = opt;
+        o2.skip_reference = 1;
+        aim_mc_bie_basin one[1];
+        aim_mc_bie_report rp;
+        const int32_t brc = aim_mc_integrate_bie(ctx, ll, &o2, 1, one, &rp);
+        CHECK(brc == AIM_ERR_UNSUPPORTED && strcmp(rp.refusal_code, "mc_bie_basin_count") == 0, "a table of one basin for two attractors: rc=%d code '%s'", (int)brc,
+              rp.refusal_code);
+        aim_mc_state_destroy(ll);
+    }
+    /* a four-component state of two electrons: the label of the file is not its operator, so it is refused until declared; an operator that is not
+     * one of the three is an argument error, not a refusal */
+    fixture_path(path, sizeof(path), "neo_h2_4c.wfx");
+    aim_mc_state *dc = aim_mc_state_load_file(path, &rc);
+    CHECK(dc != NULL, "load neo_h2_4c.wfx for the declarations");
+    if (dc) {
+        expect_refusal("a four-component state without a declared operator", ctx, dc, &opt, "mc_bie_native_operator_absent");
+        aim_mc_bie_options o2 = opt;
+        o2.operator_declaration = 7u;
+        bie_run r;
+        run_bie(ctx, dc, &o2, &r);
+        CHECK(r.rc == AIM_ERR_ARG, "an operator that is none of DC, DCG and DCB is an argument error (rc=%d)", (int)r.rc);
+        aim_mc_state_destroy(dc);
+    }
+    /* a static electric field on the electrons: neither the rows nor the references would hold its term, and the sum would look closed */
+    {
+        aim_wfn *hw = make_heh_plus();
+        CHECK(hw != NULL, "the HeH+ determinant for the field");
+        if (hw) {
+            aim_em_field_spec em;
+            memset(&em, 0, sizeof(em));
+            em.efield[2] = 0.01;
+            CHECK(aim_wfn_set_em_field(hw, &em) == AIM_OK, "a static electric field on the wavefunction");
+            aim_mc_state *hs = aim_mc_state_create("lab_pinned", AIM_MC_NORM_PARTICLE_COUNTING, &rc);
+            CHECK(hs && aim_mc_state_attach_electrons_wfn(hs, hw) == AIM_OK, "the electrons are attached");
+            if (hs) {
+                expect_refusal("a static electric field", ctx, hs, &opt, "mc_bie_refused_external_field");
+                aim_mc_state_destroy(hs);
+            }
+            aim_wfn_destroy(hw);
+        }
+    }
+    /* a Kohn-Sham multicomponent state */
+    fixture_path(path, sizeof(path), "ks_neo_rb3lyp_h2o_sto3g.wfx");
+    aim_mc_state *ks = aim_mc_state_load_file(path, &rc);
+    if (ks) {
+        expect_refusal("Kohn-Sham NEO", ctx, ks, &opt, "mc_bie_refused_ks_multicomponent");
+        aim_mc_state_destroy(ks);
+    } else {
+        aim_test_skip("the Kohn-Sham NEO fixture does not load as a multicomponent state");
+    }
+    /* the full no-pair relativistic NEO-FCI: the electron slot is a J0 marginal without spinors */
+    {
+        int32_t frc = AIM_OK;
+        const double Z[2] = {1.0, 1.0}, m[2] = {AIM_M_PROTON_AU, AIM_M_DEUTERON_AU};
+        const double xyz[6] = {0.0, 0.0, -1.0, 0.0, 0.0, 1.0};
+        aim_fci_config cfg;
+        aim_fci_config_default(&cfg);
+        cfg.basis_name = "sto-3g";
+        cfg.neo_basis_name = "nakai-3-s";
+        cfg.net_charge = 1;
+        cfg.multiplicity = 2;
+        cfg.n_roots = 1;
+        cfg.clamped_bo = 1;
+        cfg.enable_neo_fci = 1;
+        cfg.enable_relativistic = AIM_FCI_REL_DIRAC_COULOMB_GAUNT;
+        cfg.finite_nucleus = 0;
+        cfg.c_au = 64.0;
+        aim_fci_result res;
+        memset(&res, 0, sizeof(res));
+        frc = aim_run_fci(ctx, 2, Z, m, xyz, &cfg, &res);
+        CHECK(frc == AIM_OK && res.mc_state != NULL, "the relativistic NEO-FCI state");
+        if (frc == AIM_OK && res.mc_state) expect_refusal("full no-pair NEO-FCI", ctx, res.mc_state, &opt, "mc_bie_refused_electron_callback_density");
+        aim_fci_result_free(&res);
+    }
+    return g_fail;
+}
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+/* Gamma_MC^rel: Dirac-Coulomb electrons (the DIRAC-NEO driver) with one quantum proton and one classical nucleus. The export carries no
+ * operator record (NEO jobs skip the property module), so the BIE is refused until the caller declares the operator, and then it
+ * must reproduce the host's total. With the Levy-Leblond state of the same case the totals differ by the relativistic shift. */
+static int case_four_component(aim_ctx *ctx)
+{
+    char path[1024];
+    int32_t rc = AIM_OK;
+    fixture_path(path, sizeof(path), "neo_h2_4c.wfx");
+    aim_mc_state *mc = aim_mc_state_load_file(path, &rc);
+    CHECK(mc != NULL && rc == AIM_OK, "load neo_h2_4c.wfx (rc=%d): %s", (int)rc, aim_last_error_detail());
+    if (!mc) return 1;
+    aim_mc_bie_options opt;
+    aim_mc_bie_options_default(&opt);
+    expect_refusal("DIRAC-NEO 4C-DC without the operator record", ctx, mc, &opt, "mc_bie_native_operator_absent");
+    /* a wrong declaration is refused by the host total: the DCB operator is not the one DIRAC solved */
+    {
+        aim_mc_bie_options wrong = opt;
+        wrong.operator_declaration = AIM_4C_BIE_BREIT;
+        wrong.host_energy_ha = -1.012707775520;
+        wrong.has_host_energy = 1;
+        wrong.energy_tolerance = 1e-1;
+        wrong.population_tolerance = 1e-2;
+        bie_run r;
+        run_bie(ctx, mc, &wrong, &r);
+        printf("declared DCB against the DC total of the host: rc=%d code=%s\n", (int)r.rc, r.rep.refusal_code);
+        CHECK(r.rc == AIM_ERR_UNSUPPORTED && strcmp(r.rep.refusal_code, "mc_bie_operator_not_reproduced") == 0,
+              "a declared operator that does not reproduce the host total is refused (code '%s')", r.rep.refusal_code);
+    }
+    /* the declared Dirac-Coulomb operator, with the host's total (the E(total) of the title of the file) */
+    opt.operator_declaration = AIM_4C_BIE_COULOMB;
+    opt.host_energy_ha = -1.012707775520;
+    opt.has_host_energy = 1;
+    opt.energy_tolerance = 3e-2;
+    opt.population_tolerance = 3e-3;
+    bie_run r;
+    run_bie(ctx, mc, &opt, &r);
+    print_run("neo_h2_4c (NEO-HF, Dirac-Coulomb electrons, Gamma_MC^rel)", &r);
+    check_closure("neo_h2_4c", &r, 2.0, 2e-5, 2e-5);
+    CHECK(strcmp(r.rep.field_label, "gamma_mc_rel") == 0 && strcmp(r.rep.operator_name, "DC") == 0 &&
+              strcmp(r.rep.operator_provenance, "declared_by_caller") == 0,
+          "the field is gamma_mc_rel and the operator is the declared DC (%s, %s)", r.rep.operator_name, r.rep.operator_provenance);
+    CHECK(isfinite(r.rep.host_residual_ref) && fabs(r.rep.host_residual_ref) < 1e-6,
+          "the analytic Dirac-Coulomb energy of the state is the energy DIRAC reports (%.3e)", r.rep.host_residual_ref);
+    aim_mc_state_destroy(mc);
+    return g_fail;
+}
+
+/* The same state at c = 16 and c = 8 (DIRAC-NEO exports of the same H2): the rows move with the speed of light, and the declared
+ * Dirac-Coulomb operator reproduces the host's total of each export. */
+static int case_four_component_speed(aim_ctx *ctx)
+{
+    static const struct { const char *file; double host; } k_states[2] = {
+        {"neo_h2_4c_c16.wfx", -1.013776557733},
+        {"neo_h2_4c_c8.wfx", -1.017001150554}
+    };
+    for (int i = 0; i < 2; ++i) {
+        char path[1024];
+        int32_t rc = AIM_OK;
+        fixture_path(path, sizeof(path), k_states[i].file);
+        aim_mc_state *mc = aim_mc_state_load_file(path, &rc);
+        CHECK(mc != NULL && rc == AIM_OK, "load %s (rc=%d): %s", k_states[i].file, (int)rc, aim_last_error_detail());
+        if (!mc) continue;
+        aim_mc_bie_options opt;
+        aim_mc_bie_options_default(&opt);
+        opt.operator_declaration = AIM_4C_BIE_COULOMB;
+        opt.host_energy_ha = k_states[i].host;
+        opt.has_host_energy = 1;
+        opt.energy_tolerance = 3e-2;
+        opt.population_tolerance = 3e-3;
+        bie_run r;
+        run_bie(ctx, mc, &opt, &r);
+        print_run(k_states[i].file, &r);
+        check_closure(k_states[i].file, &r, 2.0, 2e-5, 2e-5);
+        CHECK(isfinite(r.rep.host_residual_ref) && fabs(r.rep.host_residual_ref) < 1e-6,
+              "%s: the analytic Dirac-Coulomb energy of the state is the energy DIRAC reports (%.3e)", k_states[i].file, r.rep.host_residual_ref);
+        aim_mc_state_destroy(mc);
+    }
+    return g_fail;
+}
+
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+/* The analytic references of a four-component state with the Gaunt and Breit channels: the DCB water of ChronusQ (a state of electrons
+ * only, ten of them), with the host's total from its record. The references come first, so that a declaration the host's total refutes
+ * is refused before anything is integrated, and the integration of this state is not asked for (references_only). */
+static int case_references_dcb(aim_ctx *ctx)
+{
+    char path[1024];
+    int32_t rc = AIM_OK;
+    fixture_path(path, sizeof(path), "h2o_4c_dcb_sto3g.wfx");
+    aim_wfx_4c_density *d4 = aim_wfx_4c_density_load_project_state(path, &rc);
+    CHECK(d4 != NULL && rc == AIM_OK, "load h2o_4c_dcb_sto3g.wfx (rc=%d): %s", (int)rc, aim_last_error_detail());
+    if (!d4) return 1;
+    aim_mc_state *mc = aim_mc_state_create("lab_pinned", AIM_MC_NORM_PARTICLE_COUNTING, &rc);
+    CHECK(mc && rc == AIM_OK && aim_mc_state_attach_electrons_4c(mc, d4) == AIM_OK, "a state of the four-component electrons alone");
+    if (!mc) {
+        aim_wfx_4c_density_destroy(d4);
+        return 1;
+    }
+    const double host = -7.49980374439819144e+01; /* STATE_ENERGY_HARTREE of the file's operator metadata */
+    aim_mc_bie_options opt;
+    aim_mc_bie_options_default(&opt);
+    expect_refusal("ten four-component electrons without a declaration", ctx, mc, &opt, "mc_bie_native_operator_absent");
+    opt.host_energy_ha = host;
+    opt.has_host_energy = 1;
+    opt.operator_declaration = AIM_4C_BIE_COULOMB;
+    expect_refusal("Dirac-Coulomb declared against a Dirac-Coulomb-Breit total", ctx, mc, &opt, "mc_bie_operator_not_reproduced");
+    opt.operator_declaration = AIM_4C_BIE_BREIT;
+    opt.references_only = 1;
+    bie_run r;
+    run_bie(ctx, mc, &opt, &r);
+    printf("DCB declared, references only: rc=%d status=%d code '%s' reference %.12f host %.12f difference %+.3e\n", (int)r.rc, (int)r.rep.status,
+           r.rep.refusal_code, r.rep.ref_E_total, host, r.rep.host_residual_ref);
+    printf("  T %.9f V_ec %.9f V_ee %.9f V_cc %.9f\n", r.rep.ref_T_species[0], r.rep.ref_V_ec, r.rep.ref_V_ee, r.rep.ref_V_cc);
+    CHECK(r.rc == AIM_OK && r.rep.n_basins == 0 && r.rep.refusal_code[0] == '\0' && isfinite(r.rep.ref_E_total),
+          "the declared Dirac-Coulomb-Breit operator is not refused and nothing is integrated (rc=%d, code '%s')", (int)r.rc, r.rep.refusal_code);
+    CHECK(isfinite(r.rep.host_residual_ref) && fabs(r.rep.host_residual_ref) < 1e-6,
+          "the analytic Dirac-Coulomb-Breit energy of the state is the host's total (%.3e)", r.rep.host_residual_ref);
+    CHECK(strcmp(r.rep.operator_name, "DCB") == 0 && strcmp(r.rep.operator_provenance, "declared_by_caller") == 0, "the operator is the declared DCB (%s, %s)",
+          r.rep.operator_name, r.rep.operator_provenance);
+    aim_mc_state_destroy(mc);
+    aim_wfx_4c_density_destroy(d4);
+    return g_fail;
+}
+
+int main(int argc, char **argv)
+{
+    const char *what = argc > 1 ? argv[1] : "all";
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    if (!ctx) {
+        fprintf(stderr, "FAIL: context\n");
+        return 1;
+    }
+    const int all = strcmp(what, "all") == 0;
+    if (all || strcmp(what, "refusals") == 0) case_refusals(ctx);
+    if (all || strcmp(what, "product_ll") == 0) case_product_ll(ctx);
+    if (all || strcmp(what, "single_component") == 0) case_single_component(ctx);
+    if (all || strcmp(what, "neo_fci") == 0) case_neo_fci(ctx);
+    if (all || strcmp(what, "clamped") == 0) case_clamped(ctx);
+    if (all || strcmp(what, "synthetic") == 0) case_synthetic(ctx);
+    if (all || strcmp(what, "four_component") == 0) case_four_component(ctx);
+    if (all || strcmp(what, "four_component_speed") == 0) case_four_component_speed(ctx);
+    if (all || strcmp(what, "references_dcb") == 0) case_references_dcb(ctx);
+    aim_ctx_destroy(ctx);
+    if (!g_fail) printf("PASS: canonical basin interaction energies of the multicomponent selector fields (%s)\n", what);
+    return aim_test_status(g_fail);
+}

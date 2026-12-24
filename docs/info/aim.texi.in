@@ -61,6 +61,20 @@ Check a WFX, AIM-H5, or JSON result.
 Print input or result metadata and the theory stamp of the state; with @option{--stamp}, print the stamp alone, read from the records without loading the wavefunction.
 @item @AIM_CLI_NAME@ refine @var{file}
 Refine stored basin data with the selected controls.
+@item @AIM_CLI_NAME@ mc @var{file} --bie
+Basin interaction energies of a multicomponent selector field (partition
+@code{punctured_maxwell_mc_field}): per basin the gradient-form kinetic energy
+of every species plus the field energy located in the basin, closed against the
+analytic energy of the state. @code{--bie-operator dc|dcg|dcb} declares the
+operator of a four-component state of more than one electron (the label of the
+file is never taken for it; the host total of @code{--host-energy} must then be
+reproduced to 1e-6 hartree, before anything is integrated);
+@code{--bie-product} declares a Hartree product of the components;
+@code{--bie-tol} sets the energy budget in hartree and the population budget in
+electrons; @code{--bie-net-charge} declares the net charge the charges must add
+up to; @code{--bie-references-only} evaluates the analytic references and the
+declaration checks and integrates nothing. A state outside the definition is
+refused by name with exit status 2.
 @end table
 
 Other commands include @code{compute}, @code{graph}, @code{grid},

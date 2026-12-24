@@ -1543,6 +1543,30 @@ AIM_INTERNAL const double *aim_wfn_xc_mode_dense(const aim_wfn *wfn, int32_t m, 
 /* Bytes the Hermite tables of the density and the cumulant modes would occupy are refused above this budget;
  * the pair density is then reported unavailable (reason recorded) instead of exhausting memory. */
 #define AIM_XC_HERM_MODE_BUDGET_BYTES ((uint64_t)8u << 30)
+/* Hermite product centres are keyed by the exact bits of the exponent sum p and the centre P quantised to 1e-11 bohr (aim_wfn_core.c);
+ * aim_mc_bie.c builds tables of its own with the same keys. aim_hctr_map is zero-initialized, grows by aim_hctr_insert and is freed
+ * by the caller (free(map.slots)). */
+typedef struct aim_hctr_slot {
+    uint64_t kp;
+    int64_t  q[3];
+    int32_t  idx;
+} aim_hctr_slot;
+
+typedef struct aim_hctr_map {
+    aim_hctr_slot *slots;
+    size_t cap;  /* power of two */
+    size_t n;
+} aim_hctr_map;
+
+AIM_INTERNAL int     aim_hctr_key(double p, double Px, double Py, double Pz, uint64_t *kp, int64_t q[3]);
+AIM_INTERNAL int32_t aim_hctr_find(const aim_hctr_map *m, uint64_t kp, const int64_t q[3]);
+AIM_INTERNAL int32_t aim_hctr_insert(aim_hctr_map *m, uint64_t kp, const int64_t q[3], int32_t idx);
+
+/* The potentials and fields of the n_tot modes of a Hermite table at a point (src/aim_jet_maxwell.c): the table of a wavefunction is
+ * 1 + n_xc_modes wide; aim_mc_bie.c builds tables of its own. See the definition for the layout of mode_scratch. */
+AIM_INTERNAL int32_t aim_hermite_table_potentials(int32_t n_hcenters, const aim_hermite_ctr *hcenters, const double *herm_coeffs,
+                                                  int32_t n_tot, const double *pt, int derivative_order, int need_potential,
+                                                  double *mode_scratch);
 AIM_INTERNAL int32_t aim_wfn_build_jet_plan(aim_wfn *wfn);
 AIM_INTERNAL void    aim_wfn_detect_mirror_planes(aim_wfn *wfn);
 AIM_INTERNAL void    aim_wfn_detect_bk_reflections(aim_wfn *wfn);
@@ -3564,6 +3588,52 @@ AIM_INTERNAL aim_wfn *aim_wfx_load_wfn_buffer_internal(
     const char *buf,
     size_t len,
     int32_t *status_out);
+
+/* aim_mc.c: read-only views of a multicomponent state for the basin-energy module (aim_mc_bie.c) and the comparators. The arrays
+ * belong to the state and live as long as it does. A species supplied by callbacks has no primitives (is_callback, n_prims 0). */
+typedef struct aim_mc_species_view {
+    const char   *symbol;
+    double        mass_me, charge, spin, n_particles;
+    int32_t       statistics, is_callback, n_prims, n_orb;
+    const double *center_xyz;   /* [3 * n_prims] */
+    const int32_t *prim_lxyz;   /* [3 * n_prims] */
+    const double *prim_exp;     /* [n_prims] */
+    const double *gamma_prim;   /* [n_prims * n_prims] symmetric 1-RDM in the primitive basis */
+    const double *mo_occ;       /* [n_orb] natural-orbital occupations, NULL when the species has only a primitive 1-RDM */
+    const double *mo_C;         /* [n_orb * n_prims] natural-orbital coefficients on the primitives */
+    int32_t       has_ea_2rdm;  /* the electron-species pair tensor is attached */
+} aim_mc_species_view;
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_mc_state_species_view(const aim_mc_state *mc, int32_t quantum_species_idx, aim_mc_species_view *out);
+/* The electronic wavefunction of the state (owned or borrowed), NULL for a state with an electron callback source or none */
+AIM_INTERNAL AIM_MAYBE_UNUSED const aim_wfn *aim_mc_state_electron_wfn(const aim_mc_state *mc);
+AIM_INTERNAL AIM_MAYBE_UNUSED double aim_mc_state_electron_count(const aim_mc_state *mc);
+/* The four-component electrons of the state (borrowed or owned), NULL when the electron slot is not a four-component density */
+AIM_INTERNAL AIM_MAYBE_UNUSED const aim_wfx_4c_density *aim_mc_state_electron_4c(const aim_mc_state *mc);
+/* The electron-species tensor Gamma[i_e, a_s, j_e, b_s] of the quantum species, with its orbital counts; NULL when none is attached */
+AIM_INTERNAL AIM_MAYBE_UNUSED const double *aim_mc_state_ea_tensor(const aim_mc_state *mc, int32_t quantum_species_idx,
+                                                                   int32_t *n_e_orb_out, int32_t *n_sp_orb_out);
+/* The species-species tensor Gamma[a1, b1, a2, b2] of the pair a < b with its orbital counts; NULL when none is attached */
+AIM_INTERNAL AIM_MAYBE_UNUSED const double *aim_mc_state_ss_tensor(const aim_mc_state *mc, int32_t a, int32_t b,
+                                                                   int32_t *n_a_orb_out, int32_t *n_b_orb_out);
+/* A Hartree product of the distinguishable components is declared for the pair sectors that carry no tensor (the NEO-HF models) */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_mc_state_product_declared(const aim_mc_state *mc);
+/* 1 and *q_out when the file declares a net charge, else 0 */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_mc_state_declared_net_charge(const aim_mc_state *mc, double *q_out);
+/* Scratch size (doubles) of aim_mc_state_eval_all, and the evaluation of every species at a point with a caller's scratch */
+AIM_INTERNAL AIM_MAYBE_UNUSED size_t aim_mc_state_scratch_doubles(const aim_mc_state *mc);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_mc_state_eval_all(const aim_mc_state *mc, const double xyz[3], int32_t deriv_order,
+                                                            double *scratch, double *gamma_out, double grad_out[3],
+                                                            double hess_out[9], double *rho_sp_out, double *G_sp_out,
+                                                            double *K_sp_out);
+/* The orbital 1-RDM (n x n, row-major, n = natural orbitals) of the electrons (component -1) or of quantum species `component`
+ * in the orbitals that the pair tensors use; the caller frees *D_out */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_mc_state_orbital_rdm(const aim_mc_state *mc, int32_t component, double **D_out,
+                                                               int32_t *n_orb_out);
+/* The overlap of a Cartesian Gaussian primitive basis and the orbital 1-RDM C S P S C^T of orthonormal orbitals (aim_mc.c) */
+AIM_INTERNAL int32_t aim_mc_gto_overlap_matrix(int32_t n_prims, const double *center_xyz, const int32_t *prim_lxyz,
+                                               const double *prim_exp, double *overlap_out);
+AIM_INTERNAL int32_t aim_mc_build_orbital_rdm(int32_t n_ao, int32_t n_orb, const double *C, const double *P, const double *S,
+                                              double *rdm_out);
 AIM_INTERNAL int32_t aim_unfold_raw_primitives_ex(
     const aim_wfn *wfn,
     int32_t **ctr_out,

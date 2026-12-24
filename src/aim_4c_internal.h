@@ -421,6 +421,11 @@ AIM_INTERNAL void aim_4c_field_workspace_free(aim_4c_field_workspace *work);
 AIM_INTERNAL int32_t aim_4c_field_point(
     const aim_4c_field_plan *plan, aim_4c_field_workspace *work, const double xyz[3],
     double values[AIM_4C_ALLSPACE_N_VALUES], double *nn_out);
+/* As aim_4c_field_point, and electron_field_out (optional) receives the electric field E_e = -grad phi_e of the signed electron
+ * charge density (the field that its Vne field channel dots into the nuclear fields), in hartree/(e bohr). */
+AIM_INTERNAL int32_t aim_4c_field_point_ext(
+    const aim_4c_field_plan *plan, aim_4c_field_workspace *work, const double xyz[3],
+    double values[AIM_4C_ALLSPACE_N_VALUES], double *nn_out, double electron_field_out[3]);
 
 typedef struct aim_4c_allspace_field_result {
     double value[AIM_4C_ALLSPACE_N_VALUES];

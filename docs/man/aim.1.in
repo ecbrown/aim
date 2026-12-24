@@ -67,6 +67,29 @@ For four-component electrons the command also reports small_component_boundary_f
 small-component density rho_S through the closed boundary of each basin, sum_s m_s^-1 d_n rho_S,s: the closure residual
 of the J^0 selector with respect to the second-order Dirac boundary term. It is reported and never rescaled; the option
 --no-diagnostics omits it.
+With
+.B --bie
+the command reports instead the basin interaction energies of the field (partition
+.BR punctured_maxwell_mc_field ):
+for every basin the gradient-form kinetic energy of every species plus the field energy located in the basin,
+the species-resolved kinetic energies in both forms, and the closure of the sum over the basins against the analytic
+energy of the state, term by term. A state that the definition does not cover is refused by name with exit status 2
+(a pair sector with no tensor and no Hartree product declared by the file's NEO-HF model or by
+.BR --bie-product ,
+identical particles in one species, a callback or two-component-picture electron density, Kohn-Sham or Dirac-nuclei models,
+two classical charges in one basin). A four-component state of more than one electron is refused until its operator is declared with
+.BR "--bie-operator dc|dcg|dcb"
+(the label of the file is never taken for the operator, and the DIRAC-NEO exports carry no operator record);
+the report then says declared_by_caller, and with
+.B --host-energy
+the analytic energy of the declared operator must reproduce the host's total to 1e-6 hartree, or the command is refused before
+anything is integrated.
+.B --bie-tol
+sets the population and energy budget (default 5e-5 electrons and 3e-3 hartree, the canonical ray routes' defaults).
+.B --bie-net-charge
+declares the net charge that the classical charges, the species and the electrons must add up to.
+.B --bie-references-only
+evaluates the analytic references and the operator and charge checks and integrates nothing (seconds).
 .TP
 .B energy, gasscf, epr, nmr-j, magnetic, polarizability, fci, corpus
 Run the corresponding energy, active-space, response, atomic, or benchmark

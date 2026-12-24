@@ -1648,6 +1648,129 @@ static void aim_neo_accum_sym_rdm1(
     }
 }
 
+/* out[(k, x), (l, y)] = sum W1[i][k] W2[a][x] W1[j][l] W2[b][y] G[(i, a), (j, b)] for a tensor of two particles with n1 and n2
+ * orbitals: the pair tensor of the orthonormal MO bases in the natural orbitals of the two marginals. */
+static int32_t aim_fci_neo_pair_to_no(int32_t n1, int32_t n2, const double *G, const double *W1, const double *W2, double *out)
+{
+    if (n1 <= 0 || n2 <= 0 || n1 > 8192 || n2 > 8192) return AIM_ERR_RANGE;
+    const size_t d = (size_t)n1 * (size_t)n2;
+    if (d > ((size_t)1 << 14)) return AIM_ERR_RANGE; /* d^2 doubles: at most 2 GiB, and no wrap of the size on a 32-bit target */
+    double *t1 = (double *)malloc(d * d * sizeof(double));
+    double *t2 = (double *)malloc(d * d * sizeof(double));
+    if (!t1 || !t2) {
+        free(t1);
+        free(t2);
+        return AIM_ERR_NOMEM;
+    }
+    /* t1[(k,a),(j,b)] = sum_i W1[i][k] G[(i,a),(j,b)] */
+    for (int32_t k = 0; k < n1; ++k)
+        for (int32_t a = 0; a < n2; ++a)
+            for (size_t c = 0; c < d; ++c) {
+                double v = 0.0;
+                for (int32_t i = 0; i < n1; ++i) v += W1[(size_t)i * (size_t)n1 + (size_t)k] * G[((size_t)i * (size_t)n2 + (size_t)a) * d + c];
+                t1[((size_t)k * (size_t)n2 + (size_t)a) * d + c] = v;
+            }
+    /* t2[(k,x),(j,b)] = sum_a W2[a][x] t1[(k,a),(j,b)] */
+    for (int32_t k = 0; k < n1; ++k)
+        for (int32_t x = 0; x < n2; ++x)
+            for (size_t c = 0; c < d; ++c) {
+                double v = 0.0;
+                for (int32_t a = 0; a < n2; ++a) v += W2[(size_t)a * (size_t)n2 + (size_t)x] * t1[((size_t)k * (size_t)n2 + (size_t)a) * d + c];
+                t2[((size_t)k * (size_t)n2 + (size_t)x) * d + c] = v;
+            }
+    /* t1[(k,x),(l,b)] = sum_j W1[j][l] t2[(k,x),(j,b)] */
+    for (size_t r = 0; r < d; ++r)
+        for (int32_t l = 0; l < n1; ++l)
+            for (int32_t b = 0; b < n2; ++b) {
+                double v = 0.0;
+                for (int32_t j = 0; j < n1; ++j) v += W1[(size_t)j * (size_t)n1 + (size_t)l] * t2[r * d + (size_t)j * (size_t)n2 + (size_t)b];
+                t1[r * d + (size_t)l * (size_t)n2 + (size_t)b] = v;
+            }
+    /* out[(k,x),(l,y)] = sum_b W2[b][y] t1[(k,x),(l,b)] */
+    for (size_t r = 0; r < d; ++r)
+        for (int32_t l = 0; l < n1; ++l)
+            for (int32_t y = 0; y < n2; ++y) {
+                double v = 0.0;
+                for (int32_t b = 0; b < n2; ++b) v += W2[(size_t)b * (size_t)n2 + (size_t)y] * t1[r * d + (size_t)l * (size_t)n2 + (size_t)b];
+                out[r * d + (size_t)l * (size_t)n2 + (size_t)y] = v;
+            }
+    free(t1);
+    free(t2);
+    return AIM_OK;
+}
+
+/* The exact pair sectors of the NEO-FCI ground state c(e, a, b) = U[((e k0 + a) k1 + b) dim]: electron-nucleus for every quantum
+ * nucleus and, for two, nucleus-nucleus, as ordered particle-counting tensors in the natural orbitals of the attached marginals
+ * (Ue, Uq0, Uq1: the natural orbitals in the orthonormal bases, in the order the marginals use). The setters check the traces and
+ * both contractions against the marginals. */
+static int32_t aim_fci_neo_attach_pair_rdms(aim_mc_state *mcs, const double *U, int32_t dim, int32_t ne, int32_t k0, int32_t k1,
+                                            int32_t nq, const double *Ue, const double *Uq0, const double *Uq1)
+{
+    if (!mcs || !U || !Ue || !Uq0 || (nq == 2 && !Uq1) || ne <= 0 || k0 <= 0 || k1 <= 0) return AIM_ERR_ARG;
+    /* The tensors are dense in the product of the two orbital counts: past 2^14 (2 GiB for a pair) the state keeps its marginals and carries no
+     * pair tensor, as before they existed; the canonical basin energies then refuse it by name (mc_bie_pair_sector_absent). */
+    if ((size_t)ne * (size_t)k0 > ((size_t)1 << 14) || (nq == 2 && ((size_t)ne * (size_t)k1 > ((size_t)1 << 14) ||
+                                                                       (size_t)k0 * (size_t)k1 > ((size_t)1 << 14)))) return AIM_OK;
+    #define AIM_NEO_C(e, a, b) U[(size_t)(((e) * k0 + (a)) * k1 + (b)) * (size_t)dim]
+    int32_t rc = AIM_OK;
+    {
+        const size_t d = (size_t)ne * (size_t)k0;
+        double *G = (double *)calloc(d * d, sizeof(double));
+        double *N = (double *)calloc(d * d, sizeof(double));
+        if (!G || !N) rc = AIM_ERR_NOMEM;
+        for (int32_t i = 0; i < ne && rc == AIM_OK; ++i)
+            for (int32_t a = 0; a < k0; ++a)
+                for (int32_t j = 0; j < ne; ++j)
+                    for (int32_t b = 0; b < k0; ++b) {
+                        double v = 0.0;
+                        for (int32_t c = 0; c < k1; ++c) v += AIM_NEO_C(i, a, c) * AIM_NEO_C(j, b, c);
+                        G[((size_t)i * (size_t)k0 + (size_t)a) * d + (size_t)j * (size_t)k0 + (size_t)b] = v;
+                    }
+        if (rc == AIM_OK) rc = aim_fci_neo_pair_to_no(ne, k0, G, Ue, Uq0, N);
+        if (rc == AIM_OK) rc = aim_mc_state_set_species_ea_2rdm(mcs, 0, ne, k0, N);
+        free(G);
+        free(N);
+    }
+    if (rc == AIM_OK && nq == 2) {
+        const size_t d = (size_t)ne * (size_t)k1;
+        double *G = (double *)calloc(d * d, sizeof(double));
+        double *N = (double *)calloc(d * d, sizeof(double));
+        if (!G || !N) rc = AIM_ERR_NOMEM;
+        for (int32_t i = 0; i < ne && rc == AIM_OK; ++i)
+            for (int32_t c = 0; c < k1; ++c)
+                for (int32_t j = 0; j < ne; ++j)
+                    for (int32_t dd = 0; dd < k1; ++dd) {
+                        double v = 0.0;
+                        for (int32_t a = 0; a < k0; ++a) v += AIM_NEO_C(i, a, c) * AIM_NEO_C(j, a, dd);
+                        G[((size_t)i * (size_t)k1 + (size_t)c) * d + (size_t)j * (size_t)k1 + (size_t)dd] = v;
+                    }
+        if (rc == AIM_OK) rc = aim_fci_neo_pair_to_no(ne, k1, G, Ue, Uq1, N);
+        if (rc == AIM_OK) rc = aim_mc_state_set_species_ea_2rdm(mcs, 1, ne, k1, N);
+        free(G);
+        free(N);
+        if (rc == AIM_OK) {
+            const size_t d2 = (size_t)k0 * (size_t)k1;
+            double *H = (double *)calloc(d2 * d2, sizeof(double));
+            double *M = (double *)calloc(d2 * d2, sizeof(double));
+            if (!H || !M) rc = AIM_ERR_NOMEM;
+            for (int32_t a = 0; a < k0 && rc == AIM_OK; ++a)
+                for (int32_t c = 0; c < k1; ++c)
+                    for (int32_t b = 0; b < k0; ++b)
+                        for (int32_t dd = 0; dd < k1; ++dd) {
+                            double v = 0.0;
+                            for (int32_t i = 0; i < ne; ++i) v += AIM_NEO_C(i, a, c) * AIM_NEO_C(i, b, dd);
+                            H[((size_t)a * (size_t)k1 + (size_t)c) * d2 + (size_t)b * (size_t)k1 + (size_t)dd] = v;
+                        }
+            if (rc == AIM_OK) rc = aim_fci_neo_pair_to_no(k0, k1, H, Uq0, Uq1, M);
+            if (rc == AIM_OK) rc = aim_mc_state_set_species_pair_2rdm(mcs, 0, 1, k0, k1, M);
+            free(H);
+            free(M);
+        }
+    }
+    #undef AIM_NEO_C
+    return rc;
+}
+
 /* Compute exact tensor-product NEO-FCI for 1 electron + 1 or 2 Z==1 quantum nuclei */
 static int32_t aim_run_neo_fci_internal(
     aim_ctx *ctx,
@@ -2143,7 +2266,8 @@ static int32_t aim_run_neo_fci_internal(
                 out->cusp_slope_ratio = aim_fci_measure_cusp_ratio(out->root_wfn[0], xyz, Z[0]);
             }
         }
-        free(occ_s); free(no_ev); free(no_U); free(C_mo_e);
+        free(occ_s); free(no_ev); free(C_mo_e);
+        double *qU_keep[2] = {NULL, NULL};
 
         /* Populate aim_mc_state when out->root_wfn[0] is valid */
         if (out->root_wfn[0]) {
@@ -2208,8 +2332,11 @@ static int32_t aim_run_neo_fci_internal(
                             free(dc);
                             if (have_shells) aim_fci_sl_free(&qsl);
                         }
-                        free(Cq_ao); free(oq); free(qe); free(qU);
+                        free(Cq_ao); free(oq); free(qe);
+                        qU_keep[iq] = qU;
                     }
+                    if (rc == AIM_OK && no_U && qU_keep[0] && (nq_nuc == 1 || qU_keep[1]))
+                        rc = aim_fci_neo_attach_pair_rdms(mcs, U, dim, n_mo_e, k0, k1, nq_nuc, no_U, qU_keep[0], qU_keep[1]);
                     out->mc_state = mcs;
                 } else {
                     aim_mc_state_destroy(mcs);
@@ -2219,6 +2346,9 @@ static int32_t aim_run_neo_fci_internal(
                 aim_mc_state_destroy(mcs);
             }
         }
+        free(no_U);
+        free(qU_keep[0]);
+        free(qU_keep[1]);
         if (rc == AIM_OK) {
             aim_mc_state_info info;
             if (!out->mc_state || aim_mc_state_get_info(out->mc_state, &info) != AIM_OK ||

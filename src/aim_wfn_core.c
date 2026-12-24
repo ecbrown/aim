@@ -693,18 +693,6 @@ int32_t aim_wfn_set_basis_shells(aim_wfn *wfn, const aim_wfn_basis_shells *basis
 
 /* Hermite product centres are keyed by the exact bits of the exponent sum p and the centre P quantised to 1e-11
  * bohr (the tolerance of the former linear search), so both passes find a centre in constant expected time. */
-typedef struct aim_hctr_slot {
-    uint64_t kp;
-    int64_t  q[3];
-    int32_t  idx;
-} aim_hctr_slot;
-
-typedef struct aim_hctr_map {
-    aim_hctr_slot *slots;
-    size_t cap;  /* power of two */
-    size_t n;
-} aim_hctr_map;
-
 static uint64_t aim_hctr_mix(uint64_t x)
 {
     x += 0x9e3779b97f4a7c15ULL;
@@ -713,7 +701,7 @@ static uint64_t aim_hctr_mix(uint64_t x)
     return x ^ (x >> 31);
 }
 
-static int aim_hctr_key(double p, double Px, double Py, double Pz, uint64_t *kp, int64_t q[3])
+AIM_INTERNAL int aim_hctr_key(double p, double Px, double Py, double Pz, uint64_t *kp, int64_t q[3])
 {
     const double P[3] = {Px, Py, Pz};
     memcpy(kp, &p, sizeof(*kp));
@@ -732,7 +720,7 @@ static size_t aim_hctr_home(const aim_hctr_map *m, uint64_t kp, const int64_t q[
     return (size_t)h & (m->cap - 1u);
 }
 
-static int32_t aim_hctr_find(const aim_hctr_map *m, uint64_t kp, const int64_t q[3])
+AIM_INTERNAL int32_t aim_hctr_find(const aim_hctr_map *m, uint64_t kp, const int64_t q[3])
 {
     if (!m->slots) return -1;
     size_t i = aim_hctr_home(m, kp, q);
@@ -744,7 +732,7 @@ static int32_t aim_hctr_find(const aim_hctr_map *m, uint64_t kp, const int64_t q
     }
 }
 
-static int32_t aim_hctr_insert(aim_hctr_map *m, uint64_t kp, const int64_t q[3], int32_t idx)
+AIM_INTERNAL int32_t aim_hctr_insert(aim_hctr_map *m, uint64_t kp, const int64_t q[3], int32_t idx)
 {
     if (!m->slots || 2u * (m->n + 1u) > m->cap) {
         size_t ncap = m->cap ? 2u * m->cap : 1024u;

@@ -229,9 +229,9 @@ static int32_t aim_4c_allspace_onebody_expectation(
     return AIM_OK;
 }
 
-AIM_INTERNAL int32_t aim_4c_field_point(
+AIM_INTERNAL int32_t aim_4c_field_point_ext(
     const aim_4c_field_plan *plan, aim_4c_field_workspace *work, const double xyz[3],
-    double values[AIM_4C_ALLSPACE_N_VALUES], double *nn_out)
+    double values[AIM_4C_ALLSPACE_N_VALUES], double *nn_out, double electron_field_out[3])
 {
     if (!plan || !plan->density || !work || work->plan != plan || !xyz || !values) return AIM_ERR_ARG;
     const aim_wfx_4c_density *density = plan->density;
@@ -300,6 +300,7 @@ AIM_INTERNAL int32_t aim_4c_field_point(
         }
     }
     if (!isfinite(nuclear_phi) || !isfinite(cross) || !isfinite(nn)) return AIM_ERR_RANGE;
+    if (electron_field_out) memcpy(electron_field_out, electron_field, 3u * sizeof(double));
     const double point[AIM_4C_ALLSPACE_N_VALUES] = {
         [AIM_4C_ALLSPACE_N] = rho,
         [AIM_4C_ALLSPACE_T_DIRAC_SIGNED] = kinetic,
@@ -318,6 +319,13 @@ AIM_INTERNAL int32_t aim_4c_field_point(
     memcpy(values, point, sizeof(point));
     if (nn_out) *nn_out = nn / (4.0 * AIM_PI);
     return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_4c_field_point(
+    const aim_4c_field_plan *plan, aim_4c_field_workspace *work, const double xyz[3],
+    double values[AIM_4C_ALLSPACE_N_VALUES], double *nn_out)
+{
+    return aim_4c_field_point_ext(plan, work, xyz, values, nn_out, NULL);
 }
 
 static int32_t aim_4c_allspace_panel(

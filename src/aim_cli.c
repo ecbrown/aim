@@ -454,9 +454,13 @@ static void print_usage(FILE *fp)
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME,
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME);
     fprintf(fp, "  %s mc <path.wfx|.aimh5|.json> [--electrons-only] [--cp] [--finer] [--max-basins N] [--cpus N]\n"
+                "     [--bie [--bie-operator dc|dcg|dcb] [--bie-product] [--host-energy HA] [--bie-tol HA]]\n"
                 "     Zero-flux basins of the multicomponent field of a state with quantum species, with the population of\n"
                 "     every species in each basin: Gamma_MC^rel = sum_s (m_e/m_s) J_s^0 for four-component electrons,\n"
-                "     Gamma_MC for scalar ones. A diagnostic: the field is RED in the selector registry.\n",
+                "     Gamma_MC for scalar ones. A diagnostic: the field is RED in the selector registry. --bie replaces the\n"
+                "     populations by the basin interaction energies of the field (partition punctured_maxwell_mc_field):\n"
+                "     gradient-form kinetic energy of every species plus the field energy located in the basin, closed against\n"
+                "     the analytic energy of the state; a state outside the definition is refused by name (exit status 2).\n",
             AIM_CLI_NAME);
     fprintf(fp, "  %s fci <h2+|d2+|hd+> --eto-jets [--rel|--c AU] [--clamped]\n"
                 "     Clamped equilibrium, energy derivatives and axial polarizability curvature.\n"
@@ -6185,12 +6189,16 @@ static const char *cli_mc_cp_letter(int32_t rank, int32_t signature)
 static int cmd_mc(int argc, char **argv)
 {
     if (argc < 3) {
-        fprintf(stderr, "ERROR: usage: %s mc <path.wfx|.aimh5|.json> [--electrons-only] [--cp] [--finer] [--no-diagnostics] [--max-basins N] [--cpus N]\n",
+        fprintf(stderr, "ERROR: usage: %s mc <path.wfx|.aimh5|.json> [--electrons-only] [--cp] [--finer] [--no-diagnostics] [--max-basins N] [--cpus N] "
+                        "[--bie [--bie-operator dc|dcg|dcb] [--bie-product] [--host-energy HA] [--bie-tol HA] [--bie-net-charge Q] [--bie-references-only]]\n",
                 AIM_CLI_NAME);
         return 2;
     }
     const char *path = argv[2];
-    int electrons_only = 0, want_cp = 0, finer = 0, no_diagnostics = 0;
+    int electrons_only = 0, want_cp = 0, finer = 0, no_diagnostics = 0, want_bie = 0, bie_product = 0, has_host_energy = 0;
+    int bie_references_only = 0, has_net_charge = 0;
+    uint32_t bie_operator = 0;
+    double host_energy = NAN, bie_tol = 0.0, net_charge = 0.0;
     int32_t max_basins = 16;
     aim_cli_env_caps caps;
     aim_cli_probe_env(&caps);
@@ -6202,6 +6210,40 @@ static int cmd_mc(int argc, char **argv)
             no_diagnostics = 1;
         } else if (strcmp(argv[i], "--cp") == 0) {
             want_cp = 1;
+        } else if (strcmp(argv[i], "--bie") == 0) {
+            want_bie = 1;
+        } else if (strcmp(argv[i], "--bie-product") == 0) {
+            bie_product = 1;
+        } else if (strcmp(argv[i], "--bie-references-only") == 0) {
+            want_bie = 1;
+            bie_references_only = 1;
+        } else if (strcmp(argv[i], "--bie-net-charge") == 0 && i + 1 < argc) {
+            char *end = NULL;
+            const double v = strtod(argv[++i], &end);
+            if (end == argv[i] || *end != '\0' || !isfinite(v)) {
+                fprintf(stderr, "ERROR: --bie-net-charge takes a finite number\n");
+                return 2;
+            }
+            net_charge = v;
+            has_net_charge = 1;
+        } else if (strcmp(argv[i], "--bie-operator") == 0 && i + 1 < argc) {
+            ++i;
+            if (strcmp(argv[i], "dc") == 0) bie_operator = AIM_4C_BIE_COULOMB;
+            else if (strcmp(argv[i], "dcg") == 0) bie_operator = AIM_4C_BIE_GAUNT;
+            else if (strcmp(argv[i], "dcb") == 0) bie_operator = AIM_4C_BIE_BREIT;
+            else {
+                fprintf(stderr, "ERROR: --bie-operator takes dc, dcg or dcb\n");
+                return 2;
+            }
+        } else if ((strcmp(argv[i], "--host-energy") == 0 || strcmp(argv[i], "--bie-tol") == 0) && i + 1 < argc) {
+            const int is_host = strcmp(argv[i], "--host-energy") == 0;
+            char *end = NULL;
+            const double v = strtod(argv[++i], &end);
+            if (end == argv[i] || *end != '\0' || !isfinite(v) || (!is_host && !(v > 0.0))) {
+                fprintf(stderr, "ERROR: %s takes a finite number%s\n", is_host ? "--host-energy" : "--bie-tol", is_host ? "" : " above zero");
+                return 2;
+            }
+            if (is_host) { host_energy = v; has_host_energy = 1; } else bie_tol = v;
         } else if (strcmp(argv[i], "--finer") == 0) {
             finer = 1;
         } else if (strcmp(argv[i], "--max-basins") == 0 && i + 1 < argc) {
@@ -6276,6 +6318,74 @@ static int cmd_mc(int argc, char **argv)
             }
         }
         free(cps);
+    }
+    if (want_bie) {
+        aim_mc_bie_options bo;
+        aim_mc_bie_options_default(&bo);
+        bo.declare_hartree_product = bie_product;
+        bo.operator_declaration = bie_operator;
+        bo.host_energy_ha = host_energy;
+        bo.has_host_energy = has_host_energy;
+        bo.has_net_charge = has_net_charge;
+        bo.net_charge = net_charge;
+        bo.references_only = bie_references_only;
+        if (bie_tol > 0.0) bo.energy_tolerance = bo.population_tolerance = bie_tol;
+        aim_mc_bie_basin *bb = (aim_mc_bie_basin *)calloc((size_t)AIM_MC_BIE_MAX_BASINS, sizeof(*bb));
+        aim_mc_bie_report brep;
+        const int32_t brc = bb ? aim_mc_integrate_bie(ctx, mc, &bo, AIM_MC_BIE_MAX_BASINS, bb, &brep) : AIM_ERR_NOMEM;
+        if (brc == AIM_ERR_UNSUPPORTED && brep.refusal_code[0]) {
+            fprintf(stderr, "ERROR: refused %s: %s\n", brep.refusal_code, brep.refusal_reason);
+            printf("  BIE refused partition=%s field=%s code=%s\n", brep.partition, info.field_label, brep.refusal_code);
+            rc_out = 2;
+        } else if (brc != AIM_OK && brc != AIM_ERR_CONVERGE) {
+            fprintf(stderr, "ERROR: basin interaction energies failed (status %d)\n", (int)brc);
+            cli_print_error_detail();
+            rc_out = 1;
+        } else {
+            printf("  BIE partition=%s field=%s kinetic_form=%s frame=%s operator=%s provenance=%s species=%d classical=%d "
+                   "product_declared=%d net_charge=%+g\n",
+                   brep.partition, brep.field_label, brep.kinetic_form, brep.coordinate_frame, brep.operator_name,
+                   brep.operator_provenance, (int)brep.n_species, (int)brep.n_classical, (int)brep.product_declared, brep.net_charge);
+            printf("  BIE_RUNGS expectation=%s | %s\n", brep.expectation_definition, brep.rungs);
+            if (bie_references_only) {
+                double ref_T = 0.0;
+                for (int32_t k = 0; k < brep.n_species && k < AIM_MC_MAX_SPECIES; ++k) ref_T += brep.ref_T_species[k];
+                printf("  BIE_REFERENCES reference=%.12f host=%.12f reference_minus_host=%+.3e T=%.12f V_cc=%.12f V_ec=%.12f V_ee=%.12f V_sc=%.12f V_es=%.12f "
+                       "V_ss=%.12f (nothing integrated)\n",
+                       brep.ref_E_total, brep.host_energy_ha, brep.host_residual_ref, ref_T, brep.ref_V_cc, brep.ref_V_ec, brep.ref_V_ee, brep.ref_V_sc,
+                       brep.ref_V_es, brep.ref_V_ss);
+            }
+            for (int32_t b = 0; b < brep.n_basins; ++b) {
+                const aim_mc_bie_basin *x = &bb[b];
+                printf("  BIE_BASIN %d attractor=(%.9f,%.9f,%.9f) classical_origin=%d classical_atom=%d converged=%d zero_flux=%d Gamma_N=%.12f "
+                       "T_G=%.12f T_K=%.12f T_form_difference=%+.3e V_cc=%.12f V_ec=%.12f V_ee=%.12f V_sc=%.12f V_es=%.12f V_ss=%.12f "
+                       "V_BIE=%.12f E_BIE=%.12f error=%.2e\n",
+                       (int)b + 1, x->attractor_xyz[0], x->attractor_xyz[1], x->attractor_xyz[2], (int)x->classical_origin,
+                       (int)x->classical_atom, (int)x->converged, (int)x->zero_flux, x->Gamma_N, x->T_G, x->T_K, x->T_form_difference, x->V_cc, x->V_ec,
+                       x->V_ee, x->V_sc, x->V_es, x->V_ss, x->V_BIE, x->E_BIE, x->error_E);
+                for (int32_t k = 0; k < x->n_species; ++k)
+                    printf("    BIE_SPECIES %s N=%.12f G=%.12g K=%.12g L=%+.3e\n", x->species[k].symbol, x->species[k].N_s,
+                           x->species[k].G_s, x->species[k].K_s, x->species[k].L_s);
+            }
+            if (!bie_references_only) {
+            printf("  BIE_CLOSURE basins=%d unconverged=%d sum_E_BIE=%.12f reference=%.12f residual=%+.3e estimate=%.2e "
+                   "host=%.12f host_residual=%+.3e reference_minus_host=%+.3e\n",
+                   (int)brep.n_basins, (int)brep.n_unconverged_basins, brep.sum_E_BIE, brep.ref_E_total, brep.closure_residual_E,
+                   brep.sum_error_E, brep.host_energy_ha, brep.host_residual_E, brep.host_residual_ref);
+            printf("  BIE_SECTORS sum_minus_reference cc=%+.3e ec=%+.3e ee=%+.3e sc=%+.3e es=%+.3e ss=%+.3e T=%+.3e "
+                   "max_abs_T_form_difference=%.3e\n",
+                   brep.closure_residual_V[0], brep.closure_residual_V[1], brep.closure_residual_V[2], brep.closure_residual_V[3],
+                   brep.closure_residual_V[4], brep.closure_residual_V[5], brep.closure_residual_T, brep.max_abs_T_form_difference);
+            printf("  RESULT partition=%s field=%s status=diagnostic: a basin result of a RED field is no claim of the theory\n",
+                   brep.partition, brep.field_label);
+            }
+            if (brc == AIM_ERR_CONVERGE || brep.n_unconverged_basins > 0) rc_out = 1;
+        }
+        free(bb);
+        free(basins);
+        aim_ctx_destroy(ctx);
+        aim_mc_state_destroy(mc);
+        return rc_out;
     }
     aim_mc_report rep;
     /* --finer: a second quadrature level (population tolerance and step tolerance ten times tighter, larger budgets), to

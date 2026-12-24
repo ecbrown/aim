@@ -55,6 +55,13 @@ typedef struct aim_mc_species {
     double  *gamma_ea;
 } aim_mc_species;
 
+/* A species-species pair 2-RDM Gamma[a1, b1, a2, b2] of the quantum species a < b, in the natural orbitals of both */
+typedef struct aim_mc_ss_sector {
+    int32_t  a, b;
+    int32_t  n_a, n_b;
+    double  *gamma;   /* [n_a * n_b * n_a * n_b] */
+} aim_mc_ss_sector;
+
 struct aim_mc_state {
     char    coordinate_frame[64];
     int32_t rdm_norm;
@@ -77,6 +84,14 @@ struct aim_mc_state {
     /* Non-electronic quantum species */
     int32_t           n_species;
     aim_mc_species *species;
+    int32_t           n_ss;
+    aim_mc_ss_sector *ss;
+    /* The state is a Hartree product of its components (a nuclear-electronic Hartree-Fock state): a pair sector without a tensor
+     * then has the zero cumulant. Declared by the model of the file or by the caller; never inferred from missing data. */
+    int32_t           product_declared;
+    /* The net charge the file declares (<Net Charge>), when it does: the guard of the classical-charge assignment of the basin energies */
+    int32_t           has_declared_net_charge;
+    double            declared_net_charge;
 
     /* Combined unique centers for CP seeding / BK integration */
     int32_t n_centers;
@@ -321,7 +336,7 @@ static double aim_mc_gto_overlap_trace(
     return tr;
 }
 
-static int32_t aim_mc_gto_overlap_matrix(
+AIM_INTERNAL int32_t aim_mc_gto_overlap_matrix(
     int32_t n_prims, const double *center_xyz, const int32_t *prim_lxyz,
     const double *prim_exp, double *overlap_out)
 {
@@ -386,7 +401,7 @@ static int32_t aim_mc_gto_overlap_matrix(
  * orthonormal in the same metric. The pair-tensor API has no room for a
  * nonorthogonal metric, so accepting such an orbital basis would make its
  * contraction test mathematically ambiguous. */
-static int32_t aim_mc_build_orbital_rdm(
+AIM_INTERNAL int32_t aim_mc_build_orbital_rdm(
     int32_t n_ao, int32_t n_orb, const double *C, const double *P,
     const double *S, double *rdm_out)
 {
@@ -557,6 +572,77 @@ static int32_t aim_mc_validate_ea_2rdm(
     }
     free(Se); free(Ss); free(De); free(Ds);
     return AIM_OK;
+}
+
+/* The species-species pair tensor of two quantum species checked against their own orbital 1-RDMs: the trace N_a N_b, the
+ * Hermiticity, and both contractions. The same checks, and the same tolerance, as the mixed electron-species tensor. */
+static int32_t aim_mc_validate_ss_2rdm(
+    const aim_mc_state *mc, const aim_mc_species *sa, const aim_mc_species *sb,
+    int32_t n_a, int32_t n_b, const double *gamma)
+{
+    if (!mc || !sa || !sb || !gamma || n_a <= 0 || n_b <= 0) return AIM_ERR_ARG;
+    if (mc->rdm_norm != AIM_MC_NORM_PARTICLE_COUNTING ||
+        sa->is_callback || sa->n_orb <= 0 || !sa->mo_C || !sa->gamma_prim ||
+        sb->is_callback || sb->n_orb <= 0 || !sb->mo_C || !sb->gamma_prim ||
+        n_a != sa->n_orb || n_b != sb->n_orb ||
+        !aim_mc_integer_particle_count(sa->n_particles) || !aim_mc_integer_particle_count(sb->n_particles) ||
+        !aim_mc_rdm_close(sa->tr_rdm1, sa->n_particles) || !aim_mc_rdm_close(sb->tr_rdm1, sb->n_particles)) {
+        return AIM_ERR_UNSUPPORTED;
+    }
+    size_t na2 = 0, nb2 = 0, pair_dim = 0, total = 0;
+    if (!aim_mc_mul_size((size_t)n_a, (size_t)n_a, &na2) || !aim_mc_mul_size((size_t)n_b, (size_t)n_b, &nb2) ||
+        !aim_mc_mul_size((size_t)n_a, (size_t)n_b, &pair_dim) || !aim_mc_mul_size(pair_dim, pair_dim, &total) ||
+        total > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    if (!aim_mc_coords_ok(gamma, total)) return AIM_ERR_PARSE;
+    size_t pa2 = 0, pb2 = 0;
+    if (!aim_mc_mul_size((size_t)sa->n_prims, (size_t)sa->n_prims, &pa2) ||
+        !aim_mc_mul_size((size_t)sb->n_prims, (size_t)sb->n_prims, &pb2) ||
+        pa2 > SIZE_MAX / sizeof(double) || pb2 > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    double *Sa = (double *)malloc(pa2 * sizeof(double));
+    double *Sb = (double *)malloc(pb2 * sizeof(double));
+    double *Da = (double *)malloc(na2 * sizeof(double));
+    double *Db = (double *)malloc(nb2 * sizeof(double));
+    if (!Sa || !Sb || !Da || !Db) {
+        free(Sa); free(Sb); free(Da); free(Db);
+        return AIM_ERR_NOMEM;
+    }
+    int32_t rc = aim_mc_gto_overlap_matrix(sa->n_prims, sa->center_xyz, sa->prim_lxyz, sa->prim_exp, Sa);
+    if (rc == AIM_OK) rc = aim_mc_gto_overlap_matrix(sb->n_prims, sb->center_xyz, sb->prim_lxyz, sb->prim_exp, Sb);
+    if (rc == AIM_OK) rc = aim_mc_build_orbital_rdm(sa->n_prims, sa->n_orb, sa->mo_C, sa->gamma_prim, Sa, Da);
+    if (rc == AIM_OK) rc = aim_mc_build_orbital_rdm(sb->n_prims, sb->n_orb, sb->mo_C, sb->gamma_prim, Sb, Db);
+    free(Sa); free(Sb);
+    if (rc != AIM_OK) {
+        free(Da); free(Db);
+        return rc;
+    }
+    double trace = 0.0;
+    int ok = 1;
+    for (size_t row = 0; row < pair_dim && ok; ++row) {
+        for (size_t col = 0; col < pair_dim; ++col) {
+            const double v = gamma[row * pair_dim + col];
+            if (!aim_mc_rdm_close(v, gamma[col * pair_dim + row])) { ok = 0; break; }
+            if (row == col) trace += v;
+        }
+    }
+    if (ok && !aim_mc_rdm_close(trace, sa->n_particles * sb->n_particles)) ok = 0;
+    for (int32_t a1 = 0; a1 < n_a && ok; ++a1) {
+        for (int32_t a2 = 0; a2 < n_a && ok; ++a2) {
+            double c = 0.0;
+            for (int32_t b = 0; b < n_b; ++b)
+                c += gamma[((size_t)a1 * (size_t)n_b + (size_t)b) * pair_dim + ((size_t)a2 * (size_t)n_b + (size_t)b)];
+            if (!aim_mc_rdm_close(c, sb->n_particles * Da[(size_t)a1 * (size_t)n_a + (size_t)a2])) ok = 0;
+        }
+    }
+    for (int32_t b1 = 0; b1 < n_b && ok; ++b1) {
+        for (int32_t b2 = 0; b2 < n_b && ok; ++b2) {
+            double c = 0.0;
+            for (int32_t a = 0; a < n_a; ++a)
+                c += gamma[((size_t)a * (size_t)n_b + (size_t)b1) * pair_dim + ((size_t)a * (size_t)n_b + (size_t)b2)];
+            if (!aim_mc_rdm_close(c, sa->n_particles * Db[(size_t)b1 * (size_t)n_b + (size_t)b2])) ok = 0;
+        }
+    }
+    free(Da); free(Db);
+    return ok ? AIM_OK : AIM_ERR_UNSUPPORTED;
 }
 
 static void aim_mc_monom_jet(int32_t k, double a, double x, int32_t order, double out[3])
@@ -878,6 +964,10 @@ void aim_mc_state_destroy(aim_mc_state *mc)
     if (mc->species) {
         for (int32_t i = 0; i < mc->n_species; ++i) aim_mc_species_free(&mc->species[i]);
         free(mc->species);
+    }
+    if (mc->ss) {
+        for (int32_t i = 0; i < mc->n_ss; ++i) free(mc->ss[i].gamma);
+        free(mc->ss);
     }
     free(mc->center_xyz);
     free(mc);
@@ -1288,6 +1378,52 @@ int32_t aim_mc_state_set_species_ea_2rdm(
     return AIM_OK;
 }
 
+/* Attach a species-species pair tensor Gamma[a1, b1, a2, b2] (row-major) of the quantum species a < b, in the natural orbitals of
+ * both: the ordered particle-counting density <a+_{a1} a+_{b1} a_{b2} a_{a2}> whose trace is N_a N_b and whose two contractions
+ * are N_b gamma_a and N_a gamma_b. A tensor already attached for the pair is replaced only after the new one has passed. */
+int32_t aim_mc_state_set_species_pair_2rdm(
+    aim_mc_state *mc, int32_t quantum_species_a, int32_t quantum_species_b,
+    int32_t n_a_orb, int32_t n_b_orb, const double *gamma_ab)
+{
+    if (!mc || quantum_species_a < 0 || quantum_species_b <= quantum_species_a || quantum_species_b >= mc->n_species ||
+        n_a_orb <= 0 || n_b_orb <= 0 || !gamma_ab) {
+        return AIM_ERR_ARG;
+    }
+    size_t pair_dim = 0, total = 0;
+    if (!aim_mc_mul_size((size_t)n_a_orb, (size_t)n_b_orb, &pair_dim) || !aim_mc_mul_size(pair_dim, pair_dim, &total) ||
+        total > SIZE_MAX / sizeof(double)) {
+        return AIM_ERR_RANGE;
+    }
+    int32_t rc = aim_mc_validate_ss_2rdm(mc, &mc->species[quantum_species_a], &mc->species[quantum_species_b],
+                                         n_a_orb, n_b_orb, gamma_ab);
+    if (rc != AIM_OK) return rc;
+    double *copy = (double *)malloc(total * sizeof(double));
+    if (!copy) return AIM_ERR_NOMEM;
+    memcpy(copy, gamma_ab, total * sizeof(double));
+    for (int32_t k = 0; k < mc->n_ss; ++k) {
+        if (mc->ss[k].a == quantum_species_a && mc->ss[k].b == quantum_species_b) {
+            free(mc->ss[k].gamma);
+            mc->ss[k].gamma = copy;
+            mc->ss[k].n_a = n_a_orb;
+            mc->ss[k].n_b = n_b_orb;
+            return AIM_OK;
+        }
+    }
+    aim_mc_ss_sector *grown = (aim_mc_ss_sector *)realloc(mc->ss, ((size_t)mc->n_ss + 1u) * sizeof(*grown));
+    if (!grown) {
+        free(copy);
+        return AIM_ERR_NOMEM;
+    }
+    mc->ss = grown;
+    mc->ss[mc->n_ss].a = quantum_species_a;
+    mc->ss[mc->n_ss].b = quantum_species_b;
+    mc->ss[mc->n_ss].n_a = n_a_orb;
+    mc->ss[mc->n_ss].n_b = n_b_orb;
+    mc->ss[mc->n_ss].gamma = copy;
+    ++mc->n_ss;
+    return AIM_OK;
+}
+
 /* ---- XML-like WFX sub-block helpers for <Non-BO Quantum Species> ---- */
 static const char *aim_mc_find_tag_in_span(const char *start, const char *end, const char *tag)
 {
@@ -1402,6 +1538,25 @@ static int32_t aim_mc_parse_stats_token(const char *tok)
     return 0;
 }
 
+/* The model line of the file declares a nuclear-electronic Hartree-Fock state: "<Model> NEO-HF ... </Model>". Only that declaration
+ * makes the pair sectors without a tensor a Hartree product (the zero cumulant); a file without it is never taken for one. */
+static int aim_mc_model_declares_product(const char *buf, const char *buf_end)
+{
+    const char *open = aim_mc_find_tag_in_span(buf, buf_end, "<Model>");
+    const char *close = open ? aim_mc_find_literal_in_span(open, buf_end, "</Model>") : NULL;
+    if (!open || !close) return 0;
+    /* the first word of the model is the method, the rest the electronic Hamiltonian ("NEO-HF 4C-DC"): only an exact NEO-HF is a Hartree product
+     * (NEO-HF-MP2 and the like are correlated) */
+    const char *p = open; /* the tag finder returns the text after the tag */
+    while (p < close && isspace((unsigned char)*p)) ++p;
+    char word[16];
+    size_t n = 0;
+    while (p < close && !isspace((unsigned char)*p) && *p != '<' && n + 1 < sizeof(word)) word[n++] = (char)toupper((unsigned char)*p++);
+    word[n] = '\0';
+    if (p < close && !isspace((unsigned char)*p) && *p != '<') return 0; /* a longer word than any method name here */
+    return strcmp(word, "NEO-HF") == 0 || strcmp(word, "NEO_HF") == 0;
+}
+
 aim_mc_state *aim_mc_state_load_buffer(const char *buf, size_t len, int32_t *status_out)
 {
     if (!buf || len == 0) {
@@ -1457,6 +1612,15 @@ aim_mc_state *aim_mc_state_load_buffer(const char *buf, size_t len, int32_t *sta
     if (!mc) {
         if (status_out) *status_out = st;
         return NULL;
+    }
+    mc->product_declared = aim_mc_model_declares_product(buf, buf_end);
+    {
+        double q = 0.0;
+        if (aim_mc_find_tag_in_span(buf, buf_end, "<Net Charge>") &&
+            aim_mc_block_reals_span(buf, buf_end, "<Net Charge>", "</Net Charge>", 1, &q)) {
+            mc->has_declared_net_charge = 1;
+            mc->declared_net_charge = q;
+        }
     }
 
     /* Four-component electrons (a four-component Hamiltonian or small-component functions): J_e^0 = psi^dagger psi from the
@@ -1685,6 +1849,160 @@ int32_t aim_mc_state_get_info(const aim_mc_state *mc, aim_mc_state_info *info_ou
     return AIM_OK;
 }
 
+AIM_INTERNAL int32_t aim_mc_state_species_view(const aim_mc_state *mc, int32_t quantum_species_idx, aim_mc_species_view *out)
+{
+    if (!mc || !out || quantum_species_idx < 0 || quantum_species_idx >= mc->n_species) return AIM_ERR_ARG;
+    const aim_mc_species *sp = &mc->species[quantum_species_idx];
+    out->symbol = sp->symbol;
+    out->mass_me = sp->mass_me;
+    out->charge = sp->charge;
+    out->spin = sp->spin;
+    out->n_particles = sp->n_particles;
+    out->statistics = sp->statistics;
+    out->is_callback = sp->is_callback;
+    out->n_prims = sp->is_callback ? 0 : sp->n_prims;
+    out->n_orb = sp->n_orb;
+    out->center_xyz = sp->center_xyz;
+    out->prim_lxyz = sp->prim_lxyz;
+    out->prim_exp = sp->prim_exp;
+    out->gamma_prim = sp->gamma_prim;
+    out->mo_occ = sp->mo_occ;
+    out->mo_C = sp->mo_C;
+    out->has_ea_2rdm = sp->has_ea_2rdm;
+    return AIM_OK;
+}
+
+AIM_INTERNAL const aim_wfn *aim_mc_state_electron_wfn(const aim_mc_state *mc)
+{
+    return mc ? mc->e_wfn : NULL;
+}
+
+AIM_INTERNAL double aim_mc_state_electron_count(const aim_mc_state *mc)
+{
+    return mc ? mc->e_n_electrons : NAN;
+}
+
+AIM_INTERNAL const aim_wfx_4c_density *aim_mc_state_electron_4c(const aim_mc_state *mc)
+{
+    return mc ? mc->e_4c : NULL;
+}
+
+AIM_INTERNAL const double *aim_mc_state_ea_tensor(const aim_mc_state *mc, int32_t quantum_species_idx,
+                                                  int32_t *n_e_orb_out, int32_t *n_sp_orb_out)
+{
+    if (!mc || quantum_species_idx < 0 || quantum_species_idx >= mc->n_species) return NULL;
+    const aim_mc_species *sp = &mc->species[quantum_species_idx];
+    if (!sp->has_ea_2rdm || !sp->gamma_ea) return NULL;
+    if (n_e_orb_out) *n_e_orb_out = sp->ea_n_e_orb;
+    if (n_sp_orb_out) *n_sp_orb_out = sp->ea_n_sp_orb;
+    return sp->gamma_ea;
+}
+
+AIM_INTERNAL const double *aim_mc_state_ss_tensor(const aim_mc_state *mc, int32_t a, int32_t b,
+                                                  int32_t *n_a_orb_out, int32_t *n_b_orb_out)
+{
+    if (!mc) return NULL;
+    for (int32_t k = 0; k < mc->n_ss; ++k) {
+        const aim_mc_ss_sector *sec = &mc->ss[k];
+        if (sec->a != a || sec->b != b) continue;
+        if (n_a_orb_out) *n_a_orb_out = sec->n_a;
+        if (n_b_orb_out) *n_b_orb_out = sec->n_b;
+        return sec->gamma;
+    }
+    return NULL;
+}
+
+AIM_INTERNAL int32_t aim_mc_state_product_declared(const aim_mc_state *mc)
+{
+    return mc ? mc->product_declared : 0;
+}
+
+AIM_INTERNAL int32_t aim_mc_state_declared_net_charge(const aim_mc_state *mc, double *q_out)
+{
+    if (!mc || !mc->has_declared_net_charge) return 0;
+    if (q_out) *q_out = mc->declared_net_charge;
+    return 1;
+}
+
+int32_t aim_mc_state_declare_hartree_product(aim_mc_state *mc, int32_t declared)
+{
+    if (!mc || (declared != 0 && declared != 1)) return AIM_ERR_ARG;
+    mc->product_declared = declared;
+    return AIM_OK;
+}
+
+AIM_INTERNAL size_t aim_mc_state_scratch_doubles(const aim_mc_state *mc)
+{
+    return mc ? (mc->scratch_doubles > 0 ? mc->scratch_doubles : 16u) : 0u;
+}
+
+/* Every species at a point with a caller's scratch (aim_mc_state_scratch_doubles doubles): the selector field Gamma and its
+ * derivatives of the order asked, and the density and both kinetic forms of each species in the order of the state (the
+ * electrons first). Any output may be NULL. G and K are NaN for a species without a kinetic form. */
+AIM_INTERNAL int32_t aim_mc_state_eval_all(
+    const aim_mc_state *mc, const double xyz[3], int32_t deriv_order, double *scratch,
+    double *gamma_out, double grad_out[3], double hess_out[9],
+    double *rho_sp_out, double *G_sp_out, double *K_sp_out)
+{
+    double g_tot = 0.0, k_tot = 0.0;
+    const int want_kin = G_sp_out || K_sp_out;
+    return aim_mc_eval_all_internal(mc, xyz, deriv_order, scratch, gamma_out, grad_out, hess_out,
+                                    want_kin ? &g_tot : NULL, want_kin ? &k_tot : NULL, rho_sp_out, G_sp_out, K_sp_out);
+}
+
+/* The orbital 1-RDM D[i * n + j] of the natural orbitals that the pair tensors of the state use for one component: the
+ * electrons (component -1, the natural orbitals of the wavefunction) or a quantum species (its index). D is the transform
+ * C S P S C^T of the stored density matrix; the routine checks that the orbitals are orthonormal in the metric of the basis. The
+ * caller frees *D_out. AIM_ERR_UNSUPPORTED for a component that has no natural orbitals or is supplied by callbacks. */
+AIM_INTERNAL int32_t aim_mc_state_orbital_rdm(const aim_mc_state *mc, int32_t component, double **D_out, int32_t *n_orb_out)
+{
+    if (!mc || !D_out || !n_orb_out || component < -1 || component >= mc->n_species) return AIM_ERR_ARG;
+    *D_out = NULL;
+    *n_orb_out = 0;
+    int32_t rc = AIM_OK;
+    if (component < 0) {
+        const aim_wfn *ew = mc->e_wfn;
+        if (!ew || ew->mo_C_im || aim_wfn_london_active(ew) || ew->n_no <= 0 || ew->nao <= 0 || !ew->no_C || !ew->dm1_ao)
+            return AIM_ERR_UNSUPPORTED;
+        const size_t nn = (size_t)ew->nao * (size_t)ew->nao, no2 = (size_t)ew->n_no * (size_t)ew->n_no;
+        double *S = (double *)malloc(nn * sizeof(double));
+        double *D = (double *)malloc(no2 * sizeof(double));
+        if (!S || !D) {
+            free(S); free(D);
+            return AIM_ERR_NOMEM;
+        }
+        rc = aim_md_int1e(ew, S, NULL, NULL);
+        if (rc == AIM_OK) rc = aim_mc_build_orbital_rdm(ew->nao, ew->n_no, ew->no_C, ew->dm1_ao, S, D);
+        free(S);
+        if (rc != AIM_OK) {
+            free(D);
+            return rc;
+        }
+        *D_out = D;
+        *n_orb_out = ew->n_no;
+        return AIM_OK;
+    }
+    const aim_mc_species *sp = &mc->species[component];
+    if (sp->is_callback || sp->n_orb <= 0 || !sp->mo_C || !sp->gamma_prim || sp->n_prims <= 0) return AIM_ERR_UNSUPPORTED;
+    const size_t pp = (size_t)sp->n_prims * (size_t)sp->n_prims, oo = (size_t)sp->n_orb * (size_t)sp->n_orb;
+    double *S = (double *)malloc(pp * sizeof(double));
+    double *D = (double *)malloc(oo * sizeof(double));
+    if (!S || !D) {
+        free(S); free(D);
+        return AIM_ERR_NOMEM;
+    }
+    rc = aim_mc_gto_overlap_matrix(sp->n_prims, sp->center_xyz, sp->prim_lxyz, sp->prim_exp, S);
+    if (rc == AIM_OK) rc = aim_mc_build_orbital_rdm(sp->n_prims, sp->n_orb, sp->mo_C, sp->gamma_prim, S, D);
+    free(S);
+    if (rc != AIM_OK) {
+        free(D);
+        return rc;
+    }
+    *D_out = D;
+    *n_orb_out = sp->n_orb;
+    return AIM_OK;
+}
+
 int32_t aim_mc_state_get_species_info(
     const aim_mc_state *mc, int32_t total_species_idx, aim_mc_species_info *info_out)
 {
@@ -1754,6 +2072,37 @@ int32_t aim_mc_state_get_species_ea_2rdm(
     if (capacity < total) return AIM_ERR_RANGE;
     memcpy(gamma_ea_out, sp->gamma_ea, total * sizeof(double));
     return AIM_OK;
+}
+
+/* Copy an attached species-species pair tensor. With gamma_ab_out == NULL and capacity == 0 the orbital counts and the extent are
+ * queried. AIM_ERR_UNSUPPORTED when no tensor is attached for the pair; a short buffer returns AIM_ERR_RANGE with nothing copied. */
+int32_t aim_mc_state_get_species_pair_2rdm(
+    const aim_mc_state *mc, int32_t quantum_species_a, int32_t quantum_species_b,
+    int32_t *n_a_orb_out, int32_t *n_b_orb_out, size_t capacity, double *gamma_ab_out, size_t *n_values_out)
+{
+    if (!mc || quantum_species_a < 0 || quantum_species_b <= quantum_species_a || quantum_species_b >= mc->n_species ||
+        !n_values_out || (!gamma_ab_out && capacity != 0u)) {
+        return AIM_ERR_ARG;
+    }
+    for (int32_t k = 0; k < mc->n_ss; ++k) {
+        const aim_mc_ss_sector *sec = &mc->ss[k];
+        if (sec->a != quantum_species_a || sec->b != quantum_species_b) continue;
+        size_t pair_dim = 0, total = 0;
+        if (!aim_mc_mul_size((size_t)sec->n_a, (size_t)sec->n_b, &pair_dim) || !aim_mc_mul_size(pair_dim, pair_dim, &total) ||
+            total > SIZE_MAX / sizeof(double)) {
+            *n_values_out = 0u;
+            return AIM_ERR_RANGE;
+        }
+        if (n_a_orb_out) *n_a_orb_out = sec->n_a;
+        if (n_b_orb_out) *n_b_orb_out = sec->n_b;
+        *n_values_out = total;
+        if (!gamma_ab_out) return AIM_OK;
+        if (capacity < total) return AIM_ERR_RANGE;
+        memcpy(gamma_ab_out, sec->gamma, total * sizeof(double));
+        return AIM_OK;
+    }
+    *n_values_out = 0u;
+    return AIM_ERR_UNSUPPORTED;
 }
 
 typedef struct aim_mc_ea_shell {

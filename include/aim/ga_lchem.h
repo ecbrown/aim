@@ -546,6 +546,41 @@ AIM_API int32_t aim_mc_state_set_species_ea_2rdm(
     int32_t n_sp_orb,
     const double *gamma_ea);
 
+/* Attach a real species-species pair tensor of the quantum species a < b (zero-based among the non-electronic species) in canonical
+ * axis order Gamma[a1, b1, a2, b2], flattened row-major, in the natural orbitals of both species: the ordered particle-counting
+ * density <a+_{a1} a+_{b1} a_{b2} a_{a2}>. Both species must be Gaussian species with fixed integer particle counts and the state
+ * must use PARTICLE_COUNTING normalization. The setter checks Hermiticity, Tr(Gamma) == N_a N_b and the two contractions
+ * sum_b Gamma[a1,b,a2,b] == N_b gamma_a[a1,a2] and sum_a Gamma[a,b1,a,b2] == N_a gamma_b[b1,b2], and returns AIM_ERR_UNSUPPORTED when
+ * they fail. These checks cannot establish state provenance (see aim_mc_state_set_species_ea_2rdm). A tensor that is not
+ * attached is never replaced by a product of the 1-RDMs. */
+AIM_API int32_t aim_mc_state_set_species_pair_2rdm(
+    aim_mc_state *mc,
+    int32_t quantum_species_a,
+    int32_t quantum_species_b,
+    int32_t n_a_orb,
+    int32_t n_b_orb,
+    const double *gamma_ab);
+
+/* Copy an attached species-species pair tensor. With gamma_ab_out == NULL and capacity == 0 the orbital counts and the
+ * extent *n_values_out are queried. AIM_ERR_UNSUPPORTED when the pair has no tensor; a short buffer returns AIM_ERR_RANGE and
+ * copies nothing. */
+AIM_API int32_t aim_mc_state_get_species_pair_2rdm(
+    const aim_mc_state *mc,
+    int32_t quantum_species_a,
+    int32_t quantum_species_b,
+    int32_t *n_a_orb_out,
+    int32_t *n_b_orb_out,
+    size_t capacity,
+    double *gamma_ab_out,
+    size_t *n_values_out);
+
+/* Declare that the state is a Hartree product of its components (a nuclear-electronic Hartree-Fock state): every pair sector
+ * of the state that carries no tensor then has the zero cumulant, rho2_st = rho_s rho_t. A file whose <Model> line names NEO-HF
+ * makes the declaration when it loads. Nothing else makes it: a sector without a tensor of a state that does not declare a
+ * product has no pair data, and is never replaced by the product of the 1-RDMs (aim_mc_integrate_bie refuses it by name). The
+ * declaration does not alter a sector that has a tensor. declared is 0 or 1; AIM_ERR_ARG otherwise. */
+AIM_API int32_t aim_mc_state_declare_hartree_product(aim_mc_state *mc, int32_t declared);
+
 AIM_API int32_t aim_mc_state_get_info(
     const aim_mc_state *mc,
     aim_mc_state_info *info_out);
@@ -635,6 +670,132 @@ AIM_API int32_t aim_mc_integrate_basins(
     int32_t max_basins,
     aim_mc_basin_result *basins_out,
     aim_mc_report *report_out);
+
+/* =========================================================================
+ * Canonical basin interaction energies of the multicomponent selector fields (CONVENTIONS.md section 3, partition
+ * punctured_maxwell_mc_field)
+ * =========================================================================
+ * The basins are the zero-flux basins of the field the state partitions (Gamma_MC for scalar electrons, Gamma_MC^rel for
+ * four-component electrons), integrated by the adaptive ray integrator of the canonical routes, with the exterior to infinity.
+ * The energy of a basin Omega is
+ *     E_BIE(Omega) = T(Omega) + V(Omega),   T = sum_s G_s,   V = int_Omega u d3r,
+ * with the gradient form G_s of every species (a Dirac electron: G_D = K_D + (1/4 m_e) Laplacian J^0_e) and u the field-energy
+ * density of the slice: (1/8 pi)(|E_tot|^2 - sum_c |E_c|^2) over the species and the classical point charges c, plus the hole
+ * terms (1/8 pi) q^2 sum lambda |E_nu|^2 of the electron pair density and (1/4 pi) q_s q_t sum E_a . E_b of the pair tensor
+ * between two species (the non-product part of the pair density). Every row is a 3D density of the slice. The sum over all
+ * basins is the energy of the state for any partition of space; the sum over the species of the two kinetic forms agrees on every
+ * basin whose boundary has zero flux of the field, so the basin row is the same for the gradient and the Laplacian form. The
+ * species-resolved G_s, K_s and L_s = K_s - G_s are reported with their forms; only their sum is defined. Raw sums only: nothing
+ * is rescaled. A state that is outside the definition is refused by name (aim_mc_bie_report.refusal_code) with
+ * AIM_ERR_UNSUPPORTED: mc_bie_pair_sector_absent, mc_bie_same_species_pair_absent, mc_bie_electron_slot_absent,
+ * mc_bie_refused_electron_callback_density, mc_bie_refused_two_component_picture,
+ * mc_bie_refused_ks_multicomponent, mc_bie_refused_external_field, mc_bie_refused_external_charges, mc_bie_refused_effective_core,
+ * mc_bie_refused_species_callback_density, mc_bie_classical_assignment_ambiguous, mc_bie_multi_puncture_basin,
+ * mc_bie_species_without_orbitals, mc_bie_too_many_species, mc_bie_basin_count, mc_bie_field_unresolved,
+ * mc_bie_mixed_kinetic_family, mc_bie_reference_unavailable, mc_bie_refused_four_component_state, mc_bie_native_operator_absent,
+ * mc_bie_operator_not_reproduced, mc_bie_operator_declaration_inapplicable.
+ * A pair sector that carries no tensor is never replaced by the product of the 1-RDMs unless the state declares a Hartree
+ * product (aim_mc_state_declare_hartree_product, or <Model> NEO-HF in the file). */
+#define AIM_MC_BIE_MAX_BASINS 64
+
+typedef struct aim_mc_bie_options {
+    double  population_tolerance;    /* electrons of Gamma, summed over the basins; <= 0 selects 5e-5, the canonical ray routes' default */
+    double  energy_tolerance;        /* hartree, summed over the basins and the channels; <= 0 selects 3e-3. The cubature estimate counts the sampling errors it sees and is not a bound: the residuals of the fixtures are 1e-7 to 2e-5 at 1e-2 */
+    int64_t max_rays;                /* per basin; <= 0 selects the integrator's budget */
+    int32_t declare_hartree_product; /* 1: take a pair sector without a tensor as a Hartree product for this call */
+    int32_t skip_reference;          /* 1: do not evaluate the independent analytic references */
+    double  host_energy_ha;          /* the energy the host reports for the state (the NEO-FCI eigenvalue, the NEO-HF total) */
+    int32_t has_host_energy;         /* 1: host_energy_ha is valid */
+    int32_t has_net_charge;          /* 1: net_charge is valid; a state read from a file may declare its own (<Net Charge>) */
+    double  net_charge;              /* the net charge of the state in elementary charges: the charges the energy contains (classical charges, species and electrons)
+                                      * must add up to it, or the classical assignment is refused (mc_bie_classical_assignment_ambiguous) */
+    /* The operator of a four-component electron sector. The operator is never read off the label of the file: 0 is accepted for a state of one
+     * electron (no electron-electron interaction) and refused for any other (mc_bie_native_operator_absent: the exports of DIRAC-NEO carry no
+     * operator record); AIM_4C_BIE_COULOMB, _GAUNT or _BREIT declares it, with provenance declared_by_caller in the report. With a host
+     * energy the analytic energy of the declared operator must reproduce it to 1e-6 hartree before anything is integrated
+     * (mc_bie_operator_not_reproduced); without one the row is marked declared_by_caller_unverified. Declaring an operator for nonrelativistic
+     * electrons is refused (mc_bie_operator_declaration_inapplicable). */
+    uint32_t operator_declaration;
+    int32_t references_only;         /* 1: evaluate the analytic references and the operator and charge checks, integrate nothing: the report holds ref_*,
+                                      * host_residual_ref and the operator provenance, and no basin (n_basins 0). Seconds, where the integration takes hours */
+} aim_mc_bie_options;
+
+typedef struct aim_mc_bie_basin {
+    int32_t attractor_index;
+    int32_t classical_origin;        /* the classical point charge at which the rays start (its number among the classical charges), -1: the attractor */
+    int32_t classical_atom;          /* the nucleus of the electron wavefunction that charge is (its index in the file's nucleus list), -1 when none */
+    int32_t converged;
+    int32_t zero_flux;               /* 1: |T_G - T_K| is within the cubature estimate, the basin boundary is a zero-flux surface */
+    double  attractor_xyz[3];
+    double  Gamma_N;                 /* integral of the selector field */
+    double  T_G;                     /* sum_s G_s: the kinetic term of the row */
+    double  T_K;                     /* sum_s K_s */
+    double  T_form_difference;       /* T_G - T_K = (1/4) oint d_n Gamma dS: zero on a zero-flux basin */
+    double  V_cc;                    /* classical point charges with each other */
+    double  V_ec;                    /* electrons with the classical charges */
+    double  V_ee;                    /* electron self field and exchange-correlation holes */
+    double  V_sc;                    /* quantum species with the classical charges */
+    double  V_es;                    /* electrons with the quantum species, their fields and their cumulants */
+    double  V_ss;                    /* quantum species with each other, their fields and their cumulants */
+    double  V_BIE;                   /* the sum of the six field terms */
+    double  E_BIE;                   /* T_G + V_BIE */
+    double  error_E;                 /* estimated cubature error of E_BIE (radial plus angular), hartree */
+    double  error_N;
+    int32_t n_species;
+    aim_mc_species_basin species[AIM_MC_MAX_SPECIES]; /* N_s, G_s, K_s, L_s = K_s - G_s per species, the electrons first */
+} aim_mc_bie_basin;
+
+typedef struct aim_mc_bie_report {
+    char    partition[32];           /* "punctured_maxwell_mc_field" */
+    char    field_label[32];         /* "gamma_mc" or "gamma_mc_rel" */
+    char    kinetic_form[16];        /* "gradient" */
+    char    coordinate_frame[64];    /* the frame the state declares; only a lab_pinned state is the operator of a host total */
+    char    operator_name[8];        /* "NR" (nonrelativistic Coulomb), "DC", "DCG" or "DCB" */
+    char    operator_provenance[40]; /* nonrelativistic_hamiltonian, one_electron_state, declared_by_caller, declared_by_caller_unverified */
+    char    expectation_definition[96]; /* AGENTS.md item 9 (d): what the rows partition */
+    char    rungs[192];              /* AGENTS.md item 9: which of the four rungs this result computes, and which it does not */
+    double  net_charge;              /* sum of the charges the energy contains; NaN when the state declares none */
+    int32_t n_basins;
+    int32_t n_unconverged_basins;
+    int32_t n_species;
+    int32_t n_classical;             /* classical point charges the energy contains */
+    int32_t product_declared;        /* the pair sectors without a tensor were taken as a Hartree product */
+    int32_t selector_tier;
+    int64_t n_points;
+    /* sums over the basins, raw */
+    double  sum_Gamma_N;
+    double  sum_T_G, sum_T_K;
+    double  sum_V_cc, sum_V_ec, sum_V_ee, sum_V_sc, sum_V_es, sum_V_ss;
+    double  sum_V_BIE, sum_E_BIE;
+    double  sum_error_E;             /* sum of the estimated errors of the basins */
+    double  sum_N_species[AIM_MC_MAX_SPECIES];
+    double  sum_G_species[AIM_MC_MAX_SPECIES];
+    /* independent analytic references (aim_ints contractions of the state's own tensors; NaN when not evaluated) */
+    double  ref_T_species[AIM_MC_MAX_SPECIES];
+    double  ref_V_cc, ref_V_ec, ref_V_ee, ref_V_sc, ref_V_es, ref_V_ss;
+    double  ref_E_total;             /* the analytic energy of the state: sum of the above */
+    double  closure_residual_E;      /* sum_E_BIE - ref_E_total, raw */
+    double  closure_residual_V[6];   /* sum of each field term minus its reference: cc, ec, ee, sc, es, ss */
+    double  closure_residual_T;      /* sum_T_G - the sum of ref_T_species */
+    double  host_energy_ha;          /* the host's total, NaN when none was given */
+    double  host_residual_ref;       /* ref_E_total - host_energy_ha */
+    double  host_residual_E;         /* sum_E_BIE - host_energy_ha */
+    /* the kinetic sum rule: sum over the species of (G_s - K_s) on every basin, the largest absolute value */
+    double  max_abs_T_form_difference;
+    int32_t status;                  /* AIM_OK, AIM_ERR_UNSUPPORTED (refused), AIM_ERR_CONVERGE */
+    char    refusal_code[48];        /* the name of the refusal, empty when none */
+    char    refusal_reason[256];
+} aim_mc_bie_report;
+
+AIM_API void aim_mc_bie_options_default(aim_mc_bie_options *opt);
+
+AIM_API int32_t aim_mc_integrate_bie(
+    aim_ctx *ctx,
+    const aim_mc_state *mc,
+    const aim_mc_bie_options *opt,   /* NULL: defaults */
+    int32_t max_basins,              /* at most AIM_MC_BIE_MAX_BASINS */
+    aim_mc_bie_basin *basins_out,
+    aim_mc_bie_report *report_out);  /* required */
 
 #ifdef __cplusplus
 }

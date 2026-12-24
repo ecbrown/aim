@@ -985,6 +985,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_wfx_4c_regional.c"
   "src/aim_wfx_4c_bie.c"
   "src/aim_mc.c"
+  "src/aim_mc_bie.c"
   "src/aim_sym_crystal.c"
   "src/aim_ga44_plugin.c"
   "src/aim_zero_ode.c"
@@ -1963,6 +1964,10 @@ aim_add_c_test_pair(c_mc_aim mc_aim LOCK mc_aim_wfx)
 # file route: the loader, the field label and registry status, the sum rules of every species, the c -> infinity limit, the
 # partition of J_e^0 with the protons removed, and the project of the same file.
 aim_add_c_test_pair(c_mc_rel mc_rel LOCK mc_rel_scratch)
+# Canonical basin interaction energies of the multicomponent selector fields (punctured_maxwell_mc_field): the sum over the basins
+# against the analytic energy of the state, term by term, on Hartree-product, NEO-FCI, clamped-limit and synthetic states, and the
+# named refusals.
+aim_add_c_test_pair(c_mc_bie mc_bie CASES refusals product_ll single_component neo_fci clamped synthetic four_component four_component_speed references_dcb)
 # The same file route from the command line: `aim mc` and the refusal of the RED selector by `aim run`.
 add_executable(test_mc_rel_cli_c tests/test_mc_rel_cli.c)
 target_link_libraries(test_mc_rel_cli_c PRIVATE aim)
@@ -3539,6 +3544,11 @@ list(APPEND _aim_worker_tests c_ks_partition_b3lyp_water c_ks_partition_lsda_wat
 set(_aim_configurable_worker_tests c_fci_stark c_fci_eto_jets c_fci_eto_jets_cli c_fci_pair_archive c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
 list(APPEND AIM_SLOW_TESTS c_flow_wedge c_flow_determinism c_annulene_gasscf_h2_correlated)
+# The multicomponent basin interaction energies integrate every term as a channel of one adaptive ray cubature: minutes per case on one core.
+set(_aim_mc_bie_cases c_mc_bie_product_ll c_mc_bie_single_component c_mc_bie_neo_fci c_mc_bie_clamped c_mc_bie_synthetic c_mc_bie_four_component
+    c_mc_bie_four_component_speed c_mc_bie_references_dcb)
+list(APPEND AIM_SLOW_TESTS ${_aim_mc_bie_cases})
+list(APPEND _aim_worker_tests ${_aim_mc_bie_cases} c_mc_bie_refusals)
 list(APPEND AIM_SLOW_TESTS c_4c_adaptive_two_internal c_4c_adaptive_three_internal c_4c_adaptive_held_internal
      c_4c_adaptive_regional_d3h_internal c_4c_adaptive_project c_4c_h2o_dcb_bie_auto)
 list(APPEND _aim_worker_tests c_flow_wedge c_flow_determinism c_annulene_gasscf_h2_correlated ${AIM_ANNULENE_GASSCF_TESTS})
