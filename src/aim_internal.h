@@ -1280,8 +1280,17 @@ enum {
     AIM_RAY_CAUSE_CROSSING_LIMIT,
     AIM_RAY_CAUSE_SEGMENT_LIMIT,
     AIM_RAY_CAUSE_COMPLEMENT_LIMIT,
+    AIM_RAY_CAUSE_ASCENT_UNFINISHED, /* an ascent used its whole budget of steps (the stiff leg near a saddle) and neither reached a listed attractor nor stopped */
     AIM_RAY_CAUSE_COUNT
 };
+
+/* The bits of the flag that aim_basin_owner and the ascents of the surface search return as `unlisted`: a non-zero flag leaves the ascent
+ * not vouched for, and the bits say why (the callers that only test it for zero are unchanged). AIM_ASCENT_UNLISTED is the flag that
+ * the caller explains itself (the maximum that missing_topology names, the ownership of the strict route); the other bits name the
+ * ascent's own conditions. */
+#define AIM_ASCENT_UNLISTED           1
+#define AIM_ASCENT_UNFINISHED         2 /* the budget of the steps ran out before the ascent reached a listed attractor or a stationary point */
+#define AIM_ASCENT_STATIONARY_MAXIMUM 4 /* the ascent stopped at a maximum of the density, near a listed attractor, that did not capture it */
 
 typedef struct aim_ray_accum {
     double N;

@@ -575,6 +575,11 @@ typedef struct aim_wfn_field {
     aim_logdensity_term *orbital_terms;
     aim_edf_term    *ecp_core_terms;
     int32_t          n_ecp_core;
+    /* the mirror planes of the certified group of the state that guard its ascents (aim_wfn_select_mirror_guards) */
+    int32_t          n_mirror_guard;
+    int32_t          n_mirror_withdrawn;
+    double           mirror_guard_normals[16][3];
+    double           mirror_withdrawn_worst; /* the largest normal component of grad ln rho met on a plane that is not a guard (1/bohr) */
 } aim_wfn_field;
 
 static void aim_wfn_log_density(const void *user, const double x[3], double *scratch, double *ln_rho, double g[3])
@@ -732,6 +737,87 @@ static void aim_wfn_field_pack_orbitals(aim_wfn_field *u)
     u->orbital_terms = terms;
 }
 
+/* A mirror plane of the certified group is a guard of the ascents: a trajectory that would cross it is projected onto it, and its normal
+ * gradient is taken for zero there. That holds where the density is symmetric about the plane to rounding, and the certificate of a state
+ * does not say so: it holds the density to the tolerance of the declared convergence of the state (aim_sym_tolerances, 1e-8 to 1e-7), and
+ * a state that stopped at its criteria is symmetric to a few 1e-9 only (C2H2 in cc-pVDZ, at the end of the declared convergence: the
+ * normal component of grad ln rho on the C-C plane 1.9e-9). A probe of the surface search within the shift of the zero-flux surface from
+ * the plane, about the normal component over the curvature of ln rho across the plane, is then pushed through it and clamped on it, where
+ * the ascent converges in the plane to the saddle and sits in the numerical cycle of the natural-time steps at the tolerance of their
+ * error; its ascent does not finish, and the ray is unresolved. A plane is therefore a guard where the normal component of grad ln rho
+ * on it is at most AIM_MIRROR_GUARD_TOL at every sample of the plane, a shift of the surface of about 1e-11 bohr at the normal curvatures
+ * of 0.1 and above met at the probes, 5e-4 of the 2e-8 bohr bracket of the surface search (aim_ray_bracket_width), so that a probe is
+ * within it once in 2000. The densities that the SCF returns cylindrical or symmetric to rounding have 1e-14 to 1e-13 and keep their
+ * guards bit for bit. A plane that is not a guard is withdrawn by name: the ascents follow the density, which is the ownership that
+ * the density has; fewer than three samples of a plane are not a verification and withdraw it. */
+#define AIM_MIRROR_GUARD_TOL 1e-12
+
+static void aim_wfn_select_mirror_guards(const aim_wfn *wfn, aim_wfn_field *u, const aim_basin_field *fd)
+{
+    u->n_mirror_guard = 0;
+    u->n_mirror_withdrawn = 0;
+    u->mirror_withdrawn_worst = 0.0;
+    const int32_t n_cert = (wfn->n_mirror_planes < 16) ? wfn->n_mirror_planes : 16;
+    if (n_cert <= 0 || !fd->log_density) return;
+    double *scratch = (double *)malloc((size_t)(fd->n_scratch > 0 ? fd->n_scratch : 1) * sizeof(double));
+    static const double radius[4] = {0.3, 0.9, 2.1, 4.3};
+    static const double angle[5] = {0.41, 1.57, 2.73, 4.12, 5.51};
+    for (int32_t im = 0; im < n_cert; ++im) {
+        const double *n = wfn->mirror_normals[im];
+        /* an orthonormal frame of the plane */
+        double e1[3], e2[3];
+        const int pick = (fabs(n[0]) <= fabs(n[1]) && fabs(n[0]) <= fabs(n[2])) ? 0 : ((fabs(n[1]) <= fabs(n[2])) ? 1 : 2);
+        double t[3] = {0.0, 0.0, 0.0};
+        t[pick] = 1.0;
+        e1[0] = t[1] * n[2] - t[2] * n[1];
+        e1[1] = t[2] * n[0] - t[0] * n[2];
+        e1[2] = t[0] * n[1] - t[1] * n[0];
+        const double l1 = sqrt(e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]);
+        int guard = scratch != NULL && l1 > 0.0;
+        double worst = 0.0;
+        int32_t n_sampled = 0;
+        if (guard) {
+            for (int q = 0; q < 3; ++q) e1[q] /= l1;
+            e2[0] = n[1] * e1[2] - n[2] * e1[1];
+            e2[1] = n[2] * e1[0] - n[0] * e1[2];
+            e2[2] = n[0] * e1[1] - n[1] * e1[0];
+            for (int ir = 0; ir < 4; ++ir) {
+                for (int ia = 0; ia < 5; ++ia) {
+                    const double ca = cos(angle[ia] + 0.37 * ir), sa = sin(angle[ia] + 0.37 * ir);
+                    double x[3], ln_rho = 0.0, g[3] = {0.0, 0.0, 0.0};
+                    for (int q = 0; q < 3; ++q) x[q] = wfn->mirror_cbar[q] + radius[ir] * (ca * e1[q] + sa * e2[q]);
+                    fd->log_density(fd->user, x, scratch, &ln_rho, g);
+                    if (!isfinite(ln_rho) || !isfinite(g[0]) || !isfinite(g[1]) || !isfinite(g[2])) continue;
+                    ++n_sampled;
+                    const double gn = fabs(n[0] * g[0] + n[1] * g[1] + n[2] * g[2]);
+                    if (gn > worst) worst = gn;
+                }
+            }
+            if (n_sampled < 3 || !(worst <= AIM_MIRROR_GUARD_TOL)) guard = 0;
+        }
+        if (guard) {
+            memcpy(u->mirror_guard_normals[u->n_mirror_guard++], n, 3u * sizeof(double));
+        } else {
+            ++u->n_mirror_withdrawn;
+            if (n_sampled < 3) worst = INFINITY;
+            if (worst > u->mirror_withdrawn_worst) u->mirror_withdrawn_worst = worst;
+        }
+    }
+    free(scratch);
+}
+
+/* the observer of the context is told which certified planes are not guards, once for the field */
+static void aim_report_mirror_guards(const aim_ctx *ctx, const aim_wfn_field *u)
+{
+    if (!ctx || !u || u->n_mirror_withdrawn <= 0) return;
+    char detail[300];
+    (void)snprintf(detail, sizeof(detail),
+                   "%d of the %d mirror planes that the state certifies are not guards of the ascents: the normal component of grad ln rho on "
+                   "them is %.2e at the worst of %d samples each, above the %.0e that a guard needs, so that the ascents follow the density",
+                   (int)u->n_mirror_withdrawn, (int)(u->n_mirror_guard + u->n_mirror_withdrawn), u->mirror_withdrawn_worst, 20, AIM_MIRROR_GUARD_TOL);
+    aim_report_progress(ctx, "basins", 0.0, 0, 0, detail);
+}
+
 /* the field of nucleus a_idx with one attractor per nucleus; att[4 nat] holds their positions and capture radii */
 static int32_t aim_wfn_basin_field(const aim_wfn *wfn, int32_t a_idx, int32_t compute_bie, double *att,
                                      aim_wfn_field *u, aim_basin_field *fd)
@@ -786,8 +872,9 @@ static int32_t aim_wfn_basin_field(const aim_wfn *wfn, int32_t a_idx, int32_t co
     fd->compute_bie = compute_bie;
     fd->n_center = wfn->n_atoms;
     fd->center_xyz = wfn->atom_xyz;
-    fd->n_mirror = wfn->n_mirror_planes;
-    fd->mirror_normals = &wfn->mirror_normals[0][0];
+    aim_wfn_select_mirror_guards(wfn, u, fd);
+    fd->n_mirror = u->n_mirror_guard;
+    fd->mirror_normals = &u->mirror_guard_normals[0][0];
     fd->mirror_point = wfn->mirror_cbar;
     return AIM_OK;
 }
@@ -3375,6 +3462,7 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_integrate_wfn_regional_adaptive(
         aim_attractor_partition_free(&partition);
         return status;
     }
+    aim_report_mirror_guards(ctx, partition.wavefunction);
     if (partition.unverified_balls != 0) {
         aim_error_detail_set("scalar regional field has %d unverified attractor capture ball(s)",
                              (int)partition.unverified_balls);
@@ -3879,7 +3967,7 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_integrate_wfn_regional_adaptive(
         if (!region_converged) {
             aim_error_detail_set("regional basin %d unresolved: origins=%d radial_depth=%d rays=%lld final_rays=%lld "
                 "signature_unresolved=%lld probes=%lld nodes=%lld panels=%d breaks=%lld "
-                "causes=[origin=%lld,capture=%lld,unlisted=%lld,scan=%lld,coord=%lld,probe=%lld,cross=%lld,segment=%lld,complement=%lld] "
+                "causes=[origin=%lld,capture=%lld,unlisted=%lld,scan=%lld,coord=%lld,probe=%lld,cross=%lld,segment=%lld,complement=%lld,ascent=%lld] "
                 "complement_checks=%lld pockets=%lld theta_checks=%lld theta_hidden=%lld stationary=%lld/%.3g "
                 "population=%.6g/%.6g(radial=%.3g,theta=%.3g,phi=%.3g) channel=%s %.6g/%.6g energy=%.6g/%.6g",
                 (int)row, (int)n_origins, (int)field.ray_max_depth,
@@ -3896,6 +3984,7 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_integrate_wfn_regional_adaptive(
                 (long long)total.n_ray_cause[AIM_RAY_CAUSE_CROSSING_LIMIT],
                 (long long)total.n_ray_cause[AIM_RAY_CAUSE_SEGMENT_LIMIT],
                 (long long)total.n_ray_cause[AIM_RAY_CAUSE_COMPLEMENT_LIMIT],
+                (long long)total.n_ray_cause[AIM_RAY_CAUSE_ASCENT_UNFINISHED],
                 (long long)total.n_complement_probe_checks, (long long)total.n_complement_pockets,
                 (long long)total.n_meridian_signature_checks, (long long)total.n_meridian_hidden_changes,
                 (long long)total.n_stationary_boundary_nodes, total.stationary_boundary_weight,
@@ -4065,6 +4154,7 @@ int32_t aim_integrate_attractor_basin_bie(
         ? aim_ctx_param_i64_or(ctx, "basin.max_rays", max_rays) : max_rays;
     aim_attractor_partition partition = {0};
     int32_t status = aim_attractor_partition_prepare(wfn, n_attractors, attractor_xyz, NULL, &partition);
+    if (status == AIM_OK) aim_report_mirror_guards(ctx, partition.wavefunction);
     if (status == AIM_OK) {
         status = aim_integrate_prepared_attractor_ext(ctx, &partition, target, use_tol_N, tol_E,
                                                       use_max_rays, compute_bie, atom_out, report_out);
@@ -4088,6 +4178,7 @@ int32_t aim_integrate_attractor_basin_ray(
         !(tol_N > 0.0) || max_rays < 0) return AIM_ERR_ARG;
     aim_attractor_partition partition = {0};
     int32_t status = aim_attractor_partition_prepare(wfn, n_attractors, attractor_xyz, NULL, &partition);
+    if (status == AIM_OK) aim_report_mirror_guards(ctx, partition.wavefunction);
     if (status == AIM_OK) {
         status = aim_integrate_prepared_attractor(ctx, &partition, target, tol_N, max_rays,
                                                   atom_out, report_out);
@@ -4434,6 +4525,7 @@ static int32_t aim_integrate_density_basins_ray_core(
     aim_attractor_partition partition = {0};
     if (rc == AIM_OK) {
         rc = aim_attractor_partition_prepare(wfn, report->n_attractors, xyz, limit, &partition);
+        if (rc == AIM_OK) aim_report_mirror_guards(ctx, partition.wavefunction);
     }
     double sum_N = 0.0, sum_L = 0.0, max_L = 0.0;
     const int32_t n_attr = report->n_attractors;

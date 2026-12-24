@@ -697,7 +697,7 @@ static int32_t aim_basin_trace_ode(
             maximum = isfinite(v) && (v < top);
         }
         if (maximum) {
-            if (unlisted_out) *unlisted_out = 1;
+            if (unlisted_out) *unlisted_out |= AIM_ASCENT_UNLISTED;
             if (missing_topology_out) *missing_topology_out = 1;
             return aim_nearest_attractor(fd, pt_in, NULL);
         }
@@ -707,7 +707,7 @@ static int32_t aim_basin_trace_ode(
         aim_log_hessian(fd, cur, scratch, lam, V);
         int concave = lam[0] < 0.0 && lam[1] < 0.0 && lam[2] < 0.0;
         if (concave && isfinite(ln_rho) && ln_rho >= log(aim_unlisted_rho(fd))) {
-            if (unlisted_out) *unlisted_out = 1;
+            if (unlisted_out) *unlisted_out |= (d_stop > AIM_UNLISTED) ? AIM_ASCENT_UNLISTED : AIM_ASCENT_STATIONARY_MAXIMUM;
             if (d_stop > AIM_UNLISTED) {
                 if (missing_topology_out) *missing_topology_out = 1;
                 return aim_nearest_attractor(fd, pt_in, NULL);
@@ -715,7 +715,7 @@ static int32_t aim_basin_trace_ode(
         }
         return min_stop;
     }
-    if (unfinished && unlisted_out) *unlisted_out = 1;
+    if (unfinished && unlisted_out) *unlisted_out |= AIM_ASCENT_UNFINISHED;
     return min_stop;
 }
 
@@ -1934,8 +1934,10 @@ static int aim_ray_segments(const aim_basin_field *fd, const double dir[3], int3
     if (unresolved_causes_out) {
         if (s->ownership_unresolved)
             *unresolved_causes_out |= UINT32_C(1) << AIM_RAY_CAUSE_CAPTURE_UNRESOLVED;
-        if (s->missing_topology)
+        if (s->missing_topology || (s->unlisted & AIM_ASCENT_STATIONARY_MAXIMUM))
             *unresolved_causes_out |= UINT32_C(1) << AIM_RAY_CAUSE_UNLISTED_MAXIMUM;
+        if (s->unlisted & AIM_ASCENT_UNFINISHED)
+            *unresolved_causes_out |= UINT32_C(1) << AIM_RAY_CAUSE_ASCENT_UNFINISHED;
         if (!ended && !far_limited)
             *unresolved_causes_out |= UINT32_C(1) << AIM_RAY_CAUSE_SCAN_LIMIT;
         if (far_limited)
@@ -4964,6 +4966,33 @@ static void aim_basin_frame(const aim_basin_field *fd, double e[3][3])
     e[1][2] = e[2][0] * e[0][1] - e[2][1] * e[0][0];
 }
 
+/* A basin whose estimates are met and that is nevertheless not converged says which condition failed: no basin is reported unconverged
+ * without a name. The rays that cannot be vouched for are counted per cause (aim_ray_segments); the observer of the context, if any, is
+ * told once for the basin. */
+static void aim_basin_report_met_but_unresolved(aim_ctx *ctx, const aim_basin_field *fd, const aim_ray_tol *t, const aim_ray_accum *total,
+                                                int64_t n_unresolved, double tol_L)
+{
+    if (!ctx || !ctx->progress_fn || !fd || !t || !total) return;
+    static const char *const names[AIM_RAY_CAUSE_COUNT] = {
+        "origin owner", "capture unresolved", "unlisted maximum", "scan limit", "coordinate limit", "probe list overflow",
+        "crossing limit", "segment limit", "complement limit", "ascent unfinished"
+    };
+    char causes[200];
+    size_t used = 0;
+    causes[0] = '\0';
+    for (int32_t q = 0; q < AIM_RAY_CAUSE_COUNT && used + 40 < sizeof(causes); ++q) {
+        if (total->n_ray_cause[q] <= 0) continue;
+        used += (size_t)snprintf(causes + used, sizeof(causes) - used, "%s%s %lld", used ? ", " : "", names[q], (long long)total->n_ray_cause[q]);
+    }
+    char detail[420];
+    (void)snprintf(detail, sizeof(detail),
+                   "basin %d: the estimates are met (N %.1e of %.0e, L %.1e of %.0e) but the basin is not converged: %lld unresolved rays (%s), "
+                   "%lld unresolved nodes, %lld unconverged panels",
+                   (int)fd->target + 1, total->err_N, t->N, total->err_L, tol_L, (long long)n_unresolved, causes[0] ? causes : "no cause recorded",
+                   (long long)total->n_unresolved_nodes, (long long)total->n_unconverged);
+    aim_report_progress(ctx, "cubature", 0.0, 0, 0, detail);
+}
+
 static int32_t aim_basin_cubature_full(aim_ctx *ctx, const aim_basin_field *fd, const aim_ray_tol *t, int64_t max_rays,
                                        aim_ray_accum *total, aim_basin_report *rep)
 {
@@ -5268,6 +5297,8 @@ static int32_t aim_basin_cubature_full(aim_ctx *ctx, const aim_basin_field *fd, 
             }
             rep->n_unconverged_panels = bad > INT32_MAX ? INT32_MAX : (int32_t)bad;
             rep->converged = result_converged;
+            if (c.n_channels == 0 && converged && !result_converged)
+                aim_basin_report_met_but_unresolved(ctx, fd, t, total, n_unresolved, c.tol_L * fold);
         }
         if (aim_basin_budget_spent(fd))
             aim_error_detail_set("the wall-clock budget of the ray integration (basin.max_seconds, --max-seconds) was spent after "

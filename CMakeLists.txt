@@ -2185,6 +2185,12 @@ target_include_directories(test_basin_axial_c PRIVATE src)
 aim_apply_c_flags(test_basin_axial_c FALSE)
 add_test(NAME c_basin_axial COMMAND test_basin_axial_c)
 
+add_executable(test_mirror_guard_c tests/test_mirror_guard.c)
+target_link_libraries(test_mirror_guard_c PRIVATE aim_static)
+target_include_directories(test_mirror_guard_c PRIVATE src)
+aim_apply_c_flags(test_mirror_guard_c FALSE)
+add_test(NAME c_mirror_guard COMMAND test_mirror_guard_c)
+
 add_executable(test_basin_flow_signed_permutations_c tests/test_basin_flow_signed_permutations.c)
 target_link_libraries(test_basin_flow_signed_permutations_c PRIVATE aim)
 target_include_directories(test_basin_flow_signed_permutations_c PRIVATE src)
@@ -3771,7 +3777,7 @@ list(APPEND _aim_worker_tests c_hehp_tail_diagnostic c_h2p_lchem c_loader_4c_li2
      c_atomic_gasscf_canary
      c_4c_adaptive_two_internal c_4c_adaptive_three_internal c_4c_adaptive_held_internal c_4c_adaptive_regional_d3h_internal
      c_4c_adaptive_project c_4c_h2o_dcb_bie_auto c_4c_cumulant_field c_4c_cumulant_regional_internal c_4c_axial_meridian_internal
-     c_basin_axial
+     c_basin_axial c_mirror_guard
      c_basin_flow_cancellation c_basin_population_tolerance c_params_subsystems c_verify_scratch
      c_sym_cli c_sym_orbital c_sym_pairs c_sym_spinor)
 set(_aim_cli_two_processor_tests c_basins_k3_cli c_basins_refusal_cli c_bie_partition_cli c_ks_partition_cli c_cc_density_kinds_cli c_cc_pair_density_cli c_cc_pair_density_water_cli c_cli_contract c_cli_defaults
