@@ -2733,6 +2733,7 @@ aim_add_c_test_pair(c_fci_dirac_clamped fci_dirac_clamped)
 aim_add_c_test_pair(c_fci_london fci_london)
 # Tensor-product NEO-FCI of one electron and up to four distinguishable quantum protons (matrix-free Davidson).
 aim_add_c_test_pair(c_fci_neo_nq fci_neo_nq)
+aim_add_c_test_pair(c_fci_neo_4c_h4 fci_neo_4c_h4 CASES td field breit)
 aim_add_c_test_pair(c_fci_dirac_shielding fci_dirac_shielding)
 aim_add_c_test_pair(c_ion_precision ion_precision)
 # The table of physical constants (CODATA 2022), its copy in CONVENTIONS.md, the scan for second copies, and the speed of
@@ -3549,6 +3550,10 @@ list(APPEND _aim_worker_tests c_ks_partition_b3lyp_water c_ks_partition_lsda_wat
 set(_aim_configurable_worker_tests c_fci_stark c_fci_eto_jets c_fci_eto_jets_cli c_fci_pair_archive c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
 list(APPEND AIM_SLOW_TESTS c_flow_wedge c_flow_determinism c_annulene_gasscf_h2_correlated)
+# the H4^3+ corner with a four-component electron slot: the flux of the small-component density integrates four basins of a 163840-dimensional state
+set(_aim_fci_neo_4c_h4_cases c_fci_neo_4c_h4_td c_fci_neo_4c_h4_field)
+list(APPEND AIM_SLOW_TESTS ${_aim_fci_neo_4c_h4_cases})
+list(APPEND _aim_worker_tests ${_aim_fci_neo_4c_h4_cases} c_fci_neo_4c_h4_breit)
 # The multicomponent basin interaction energies integrate every term as a channel of one adaptive ray cubature: minutes per case on one core.
 set(_aim_mc_bie_cases c_mc_bie_product_ll c_mc_bie_single_component c_mc_bie_neo_fci c_mc_bie_clamped c_mc_bie_synthetic c_mc_bie_four_component
     c_mc_bie_four_component_speed c_mc_bie_references_dcb)

@@ -7362,7 +7362,7 @@ static int32_t aim_fci_dcg_electron_slot(aim_mc_state *mc, const aim_wfn *w, con
     in.c_light = c;
     in.mass_me = 1.0;
     in.particle_count = 1.0;
-    in.hamiltonian = "4C-DCG";
+    in.hamiltonian = cfg->enable_relativistic == AIM_FCI_REL_DIRAC_COULOMB_BREIT ? "4C-DCB" : "4C-DCG";
     aim_wfx_4c_density *d = aim_fci_4c_density_create(&in, &st);
     aim_fci_natural_spinors_free(&nat);
     if (!d) {
@@ -7517,7 +7517,7 @@ static int32_t aim_fci_dcg_attach_dirac(aim_mc_state *mc, const aim_wfn *geom, i
         in.c_light = c;
         in.mass_me = mass[i];
         in.particle_count = 1.0;
-        in.hamiltonian = "4C-DCG";
+        in.hamiltonian = (unlocated & 2) ? "4C-DCB" : "4C-DCG";
         aim_wfx_4c_density *d4 = aim_fci_4c_density_create(&in, &rc);
         if (!d4) break;
         rc = aim_mc_state_set_dirac_spinors(mc, i, &din, d4);
@@ -7920,7 +7920,7 @@ static int32_t aim_fci_dirac_coulomb_gaunt(const aim_wfn *geom, int nsp, const i
     out->two_rdm_energy_err_ha = fabs(reconstructed - out->energies_ha[0]);
     if (rc == AIM_OK && out->mc_state)
         rc = aim_fci_dcg_attach_dirac(out->mc_state, geom, nsp, basis, sp, n, stride, dim, cr, ci, c, mass, charge, pairs, left, right,
-                                      pr, pi, jr, ji, cfg->finite_nucleus != 0 ? 1 : 0, out->energies_ha[0]);
+                                      pr, pi, jr, ji, (cfg->finite_nucleus != 0 ? 1 : 0) | (breit ? 2 : 0), out->energies_ha[0]);
 cleanup:
     if (rc != AIM_OK)
         aim_fci_result_free(out);
