@@ -64,6 +64,31 @@ if(MODE STREQUAL "build")
     message(FATAL_ERROR "the ISO-only configuration does not compile (status ${_rc}): a POSIX header or call outside "
                         "its guard, or a warning; CONVENTIONS.md Section 1.6 lists what each switch removes")
   endif()
+  # The gate itself, on every platform: with the stub headers in front, standard headers compile alone and a POSIX header
+  # after them stops the compile with the stub's message. (On Apple the SDK's own <stdlib.h> includes <sys/wait.h>, which
+  # the stubs admit there only while a standard header is being read; CONVENTIONS.md Section 1.6.)
+  set(_probe_dir "${BIN}/iso_only/probe")
+  file(WRITE "${_probe_dir}/accepted.c"
+       "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <math.h>\n#include <time.h>\n"
+       "int aim_iso_probe_accepted;\n")
+  file(WRITE "${_probe_dir}/refused.c" "#include <stdlib.h>\n#include <sys/wait.h>\nint aim_iso_probe_refused;\n")
+  separate_arguments(_probe_flags UNIX_COMMAND "${C_FLAGS}")
+  file(STRINGS "${BIN}/CMakeCache.txt" _probe_sysroot REGEX "^CMAKE_OSX_SYSROOT:[A-Z]+=.")
+  if(_probe_sysroot)
+    string(REGEX REPLACE "^CMAKE_OSX_SYSROOT:[A-Z]+=" "" _probe_sysroot "${_probe_sysroot}")
+    list(APPEND _probe_flags -isysroot "${_probe_sysroot}")
+  endif()
+  set(_probe_cmd "${CC}" ${_probe_flags} -std=c17 -Wall -Wextra -Wpedantic -Werror -DAIM_DISABLE_POSIX=1
+                 "-I${BIN}/iso_only/posix_headers" -fsyntax-only)
+  execute_process(COMMAND ${_probe_cmd} "${_probe_dir}/accepted.c" RESULT_VARIABLE _rc ERROR_VARIABLE _err)
+  if(NOT _rc EQUAL 0)
+    message(FATAL_ERROR "the ISO-only stub headers refuse the standard headers (status ${_rc}):\n${_err}")
+  endif()
+  execute_process(COMMAND ${_probe_cmd} "${_probe_dir}/refused.c" RESULT_VARIABLE _rc ERROR_VARIABLE _err)
+  if(_rc EQUAL 0 OR NOT "${_err}" MATCHES "POSIX header <sys/wait.h> in the strict ISO C17 configuration")
+    message(FATAL_ERROR "the ISO-only stub headers no longer stop a library source that includes <sys/wait.h> itself "
+                        "(status ${_rc}):\n${_err}")
+  endif()
 elseif(MODE STREQUAL "smoke")
   if(NOT DEFINED TESTS OR "${TESTS}" STREQUAL "")
     message(FATAL_ERROR "aim_iso_only_run.cmake: TESTS is not set")

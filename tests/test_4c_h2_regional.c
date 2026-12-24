@@ -622,6 +622,13 @@ static int wrap_current_wfx_as_zero_time_frame(const char *path)
     return fclose(fp) == 0 && ok;
 }
 
+/* values[] is laid out as v[] of check_references: the AIM_4C_ALLSPACE_N_VALUES (12) channels that aim_4c_field_point
+ * writes, then in the last of the REF_COUNT (13) slots the nuclear-nuclear volume that it returns apart. Every slot is
+ * set on success, so that two evaluations compare byte for byte with memcmp; the last slot used to be left as stack
+ * garbage, which two evaluations share by luck on Linux and do not share on macOS. */
+_Static_assert((int)REF_NN_VOLUME == (int)AIM_4C_ALLSPACE_N_VALUES,
+               "aim_4c_field_point fills exactly the channels before REF_NN_VOLUME");
+
 static int field_point_values(const aim_wfx_4c_density *density, double values[REF_COUNT], double *nn)
 {
     aim_4c_field_plan plan = {0};
@@ -630,6 +637,7 @@ static int field_point_values(const aim_wfx_4c_density *density, double values[R
     int32_t rc = aim_4c_field_plan_init(&plan, density);
     if (rc == AIM_OK) rc = aim_4c_field_workspace_init(&work, &plan);
     if (rc == AIM_OK) rc = aim_4c_field_point(&plan, &work, xyz, values, nn);
+    if (rc == AIM_OK) values[REF_NN_VOLUME] = *nn;
     aim_4c_field_workspace_free(&work);
     aim_4c_field_plan_free(&plan);
     return rc == AIM_OK;
@@ -648,7 +656,7 @@ static void check_zero_static_field_metadata(const char *path)
     static const char time_dependent_model[] = "\n<Model>\nRT-TDDFT final snapshot\n</Model>\n";
     static const char zero_time[] = "\n<Time>\n0\n</Time>\n";
     static const char nonzero_time[] = "\n<Time>\n0.125\n</Time>\n";
-    double base[REF_COUNT], zero[REF_COUNT], nn_base = NAN, nn_zero = NAN;
+    double base[REF_COUNT] = {0.0}, zero[REF_COUNT] = {0.0}, nn_base = NAN, nn_zero = NAN;
     char h5_path[1200];
     const int h5_path_len = snprintf(h5_path, sizeof(h5_path), "%s-zero-fields.aimh5", path);
     CHECK(h5_path_len >= 0 && (size_t)h5_path_len < sizeof(h5_path), "form the static metadata AIM-H5 path");

@@ -68,6 +68,11 @@ static double vec3_diff_norm(const double a[3], const double b[3])
     return vec3_norm(d);
 }
 
+static void vec3_sub(const double a[3], const double b[3], double out[3])
+{
+    for (int i = 0; i < 3; ++i) out[i] = a[i] - b[i];
+}
+
 static char *read_text_file(const char *path, size_t *len_out)
 {
     FILE *f = fopen(path, "rb");
@@ -163,24 +168,44 @@ static int test_autoaux_rotation_and_host_aux(aim_ctx *ctx)
     CHECK(rep_orig.used_host_aux == 0 && rep_rot.used_host_aux == 0, "AutoAux reported");
     CHECK(rep_orig.n_aux_shells == rep_rot.n_aux_shells, "SO(3)-invariant aux shell count");
     CHECK(rep_orig.n_aux_funcs == rep_rot.n_aux_funcs, "SO(3)-invariant aux function count");
-    CHECK(fabs(rep_orig.coulomb_self_fit_ha - rep_rot.coulomb_self_fit_ha) < 1e-8,
+
+    /* The two wavefunctions are separate SCF solutions, each converged only to the declared 1e-7 of the native SCF
+     * (CONVENTIONS.md Section 4.4, item 5a), and where a run stops inside that band follows the rounding of the build.
+     * A quantity that is first order in the density (the dipole, the self energy, the density and the gradient at a point)
+     * then differs between the orientations by the noise of the two stops: up to 7e-8 with Accelerate on macOS, against
+     * the tolerances of 1e-8 and 1e-7 these checks had. What the fit owns of the self energy, the density and the
+     * gradient is the part that the density does not carry, the fit minus the exact value of the same density (the exact
+     * self energy of the report, the density jet of the wavefunction), and the noise cancels from it to first order: those
+     * checks compare that part between the orientations, with the tolerances they have always had. The fit makes its
+     * dipole equal to the exact dipole of its density, so there is nothing to subtract from it: it is checked for that
+     * conservation in each orientation, and compared raw between them to ten times the declared convergence. */
+    CHECK(fabs((rep_orig.coulomb_self_fit_ha - rep_orig.coulomb_self_exact_ha) -
+               (rep_rot.coulomb_self_fit_ha - rep_rot.coulomb_self_exact_ha)) < 1e-8,
           "SO(3)-invariant Coulomb self energy");
 
+    CHECK(vec3_diff_norm(rep_orig.dipole_coulomb_fit, rep_orig.dipole_exact) < 2e-11 &&
+          vec3_diff_norm(rep_rot.dipole_coulomb_fit, rep_rot.dipole_exact) < 2e-11,
+          "AutoAux fitted dipole conserved in both orientations");
     double dip_expected[3];
     mat3_mul_vec(R, rep_orig.dipole_coulomb_fit, dip_expected);
-    CHECK(vec3_diff_norm(dip_expected, rep_rot.dipole_coulomb_fit) < 1e-8,
+    CHECK(vec3_diff_norm(dip_expected, rep_rot.dipole_coulomb_fit) < 1e-6,
           "SO(3)-covariant fitted dipole");
 
     static const double pt[3] = {0.42, 0.55, -0.31};
     double pt_rot[3];
     mat3_mul_vec(R, pt, pt_rot);
-    double jet_orig[4], jet_rot[4];
+    double jet_orig[4], jet_rot[4], exact_orig[4], exact_rot[4];
     CHECK(aim_gaussian_df_eval_jet(gdf_orig, pt, 1, jet_orig) == AIM_OK, "H2O jet(1)");
     CHECK(aim_gaussian_df_eval_jet(gdf_rot, pt_rot, 1, jet_rot) == AIM_OK, "rotated H2O jet(1)");
-    CHECK(fabs(jet_orig[0] - jet_rot[0]) < 1e-8, "SO(3)-invariant DF density");
-    double grad_expected[3];
-    mat3_mul_vec(R, jet_orig + 1, grad_expected);
-    CHECK(vec3_diff_norm(grad_expected, jet_rot + 1) < 1e-7, "SO(3)-covariant DF gradient");
+    CHECK(aim_eval_density_jet(wfn, pt, 1, exact_orig, NULL, NULL, NULL) == AIM_OK, "H2O exact density jet(1)");
+    CHECK(aim_eval_density_jet(wfn_rot, pt_rot, 1, exact_rot, NULL, NULL, NULL) == AIM_OK,
+          "rotated H2O exact density jet(1)");
+    CHECK(fabs((jet_orig[0] - exact_orig[0]) - (jet_rot[0] - exact_rot[0])) < 1e-8, "SO(3)-invariant DF density");
+    double grad_err_orig[3], grad_err_rot[3], grad_err_expected[3];
+    vec3_sub(jet_orig + 1, exact_orig + 1, grad_err_orig);
+    vec3_sub(jet_rot + 1, exact_rot + 1, grad_err_rot);
+    mat3_mul_vec(R, grad_err_orig, grad_err_expected);
+    CHECK(vec3_diff_norm(grad_err_expected, grad_err_rot) < 1e-7, "SO(3)-covariant DF gradient");
 
     /* Explicit spherical host auxiliary basis */
     static const int32_t h_atom[16] = {

@@ -107,7 +107,10 @@ static void mtime_of(const char *path, long long *sec, long *nsec)
     *nsec = 0;
     if (stat(path, &st) != 0) return;
     *sec = (long long)st.st_mtime;
-#  if defined(__APPLE__)
+#  if defined(__APPLE__) && defined(_POSIX_C_SOURCE) && !defined(_DARWIN_C_SOURCE)
+    /* Under _POSIX_C_SOURCE the macOS SDK hides st_mtimespec and exposes st_mtimensec. */
+    *nsec = (long)st.st_mtimensec;
+#  elif defined(__APPLE__)
     *nsec = (long)st.st_mtimespec.tv_nsec;
 #  elif defined(st_mtime)
     *nsec = (long)st.st_mtim.tv_nsec;

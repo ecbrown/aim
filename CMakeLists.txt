@@ -253,9 +253,35 @@ if(AIM_ISO_ONLY)
   set(AIM_ISO_STUB_DIR "${CMAKE_CURRENT_BINARY_DIR}/iso_only/posix_headers")
   foreach(_aim_iso_header pthread.h dlfcn.h unistd.h strings.h fcntl.h dirent.h sched.h semaphore.h poll.h libgen.h
                           sys/stat.h sys/time.h sys/resource.h sys/wait.h sys/socket.h sys/mman.h netinet/in.h arpa/inet.h)
-    file(WRITE "${AIM_ISO_STUB_DIR}/${_aim_iso_header}"
-         "#error \"POSIX header <${_aim_iso_header}> in the strict ISO C17 configuration (CONVENTIONS.md Section 1.6)\"\n")
+    set(_aim_iso_refusal
+        "#error \"POSIX header <${_aim_iso_header}> in the strict ISO C17 configuration (CONVENTIONS.md Section 1.6)\"\n")
+    if(APPLE)
+      # The macOS SDK's own <stdlib.h> includes <sys/wait.h>, and that <sys/resource.h>, whatever -std says: the SDK
+      # hides them only under _ANSI_SOURCE, which hides C99's snprintf as well. The stub therefore lets an inclusion
+      # through to the SDK while a standard header is being read (the wrappers below define AIM_ISO_SDK_WINDOW for that
+      # time and no other) and refuses every other, so a library source that includes the header itself still stops.
+      string(CONCAT _aim_iso_stub
+             "#if defined(AIM_ISO_SDK_WINDOW)\n#pragma GCC system_header\n#include_next <${_aim_iso_header}>\n#else\n"
+             "${_aim_iso_refusal}#endif\n")
+      file(GENERATE OUTPUT "${AIM_ISO_STUB_DIR}/${_aim_iso_header}" CONTENT "${_aim_iso_stub}")
+    else()
+      file(WRITE "${AIM_ISO_STUB_DIR}/${_aim_iso_header}" "${_aim_iso_refusal}")
+    endif()
   endforeach()
+  if(APPLE)
+    # A wrapper for each header of the C17 library that the SDK supplies (the compiler's own <stddef.h>, <stdarg.h> and
+    # <stdbool.h> need none): it opens the window around the SDK's own header, nested wrappers restore the state they
+    # found, and the header is read exactly as without the wrapper. Both kinds of file are generated, not written, so
+    # that a second configure leaves them (and the objects that include them) alone.
+    foreach(_aim_iso_std_header assert.h complex.h ctype.h errno.h fenv.h float.h inttypes.h limits.h locale.h math.h
+                                setjmp.h signal.h stdint.h stdio.h stdlib.h string.h tgmath.h time.h wchar.h wctype.h)
+      string(CONCAT _aim_iso_wrapper
+             "#pragma GCC system_header\n#pragma push_macro(\"AIM_ISO_SDK_WINDOW\")\n#undef AIM_ISO_SDK_WINDOW\n"
+             "#define AIM_ISO_SDK_WINDOW 1\n#include_next <${_aim_iso_std_header}>\n"
+             "#pragma pop_macro(\"AIM_ISO_SDK_WINDOW\")\n")
+      file(GENERATE OUTPUT "${AIM_ISO_STUB_DIR}/${_aim_iso_std_header}" CONTENT "${_aim_iso_wrapper}")
+    endforeach()
+  endif()
 endif()
 
 find_package(Threads REQUIRED)

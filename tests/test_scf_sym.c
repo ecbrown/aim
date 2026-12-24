@@ -489,7 +489,13 @@ static int run_case(const mol *m, const char *label_expected, int32_t n_expected
     /* a degenerate state (the hole of CH4+ in one component of t2) has the same energy in every orientation, and a
      * different density matrix for each: its runs agree on the energy and on nothing finer */
     /* When rounding changes the stopping iterate, use the wavefunction's declared first-order occupied-space rotation tolerance. */
-    const double dd_tol = (a->n_builds == o->n_builds) ? 1e-9 : 3.0 * on.w->scf_conv;
+    /* The runs with and without the group are two independent SCFs, each stopped inside the declared convergence of its solution,
+     * and the same number of builds, or of Newton iterations, does not make their stopping iterates equally close to it: water in a
+     * field along C2 takes 39 builds and 18 iterations in both runs on macOS and ends with orbital gradients of 2.7e-11 and 4.7e-9,
+     * the densities 1.6e-8 apart (with the tolerances of the SCF at 1e-10 they agree to 6e-13). The densities are compared to three
+     * times the declared convergence whatever the number of builds; that the reduced build is the C1 build is checked for one
+     * density at tau = 0 in check_jk (CONVENTIONS.md, item 5a of Section 4.4). */
+    const double dd_tol = 3.0 * on.w->scf_conv;
     CHECK(!compare_density || dd <= dd_tol, "%s: the AO density matrices differ by %.2e (%d and %d builds)", m->name, dd, (int)a->n_builds,
           (int)o->n_builds);
     /* Quartet totals are cumulative over different SCF trajectories. Check their accounting locally; fixed-density
