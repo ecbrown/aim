@@ -7414,7 +7414,7 @@ static int32_t aim_fci_dcg_attach_dirac(aim_mc_state *mc, const aim_wfn *geom, i
                                         aim_fci_4c_spinors *const sp[3], const int n[3], const int stride[3], int dim, const double *cr,
                                         const double *ci, double c, const double mass[3], const double charge[3], int pairs,
                                         const int left[3], const int right[3], double *const pr[3], double *const pim[3],
-                                        double *const jr[3], double *const ji[3], int has_contact, double energy)
+                                        double *const jr[3], double *const ji[3], int unlocated, double energy)
 {
     if (nsp < 2 || nsp > 3 || !aim_mc_state_electron_4c(mc)) return AIM_OK;
     aim_fci_natural_spinors nat[3];
@@ -7547,7 +7547,7 @@ static int32_t aim_fci_dcg_attach_dirac(aim_mc_state *mc, const aim_wfn *geom, i
             refs.coulomb[a][b] = coul;
             refs.other[a][b] = total - coul;
         }
-        refs.has_contact = has_contact;
+        refs.unlocated = unlocated;
         refs.total = energy;
         rc = aim_mc_state_set_dirac_refs(mc, &refs);
     }
@@ -7920,7 +7920,7 @@ static int32_t aim_fci_dirac_coulomb_gaunt(const aim_wfn *geom, int nsp, const i
     out->two_rdm_energy_err_ha = fabs(reconstructed - out->energies_ha[0]);
     if (rc == AIM_OK && out->mc_state)
         rc = aim_fci_dcg_attach_dirac(out->mc_state, geom, nsp, basis, sp, n, stride, dim, cr, ci, c, mass, charge, pairs, left, right,
-                                      pr, pi, jr, ji, cfg->finite_nucleus != 0, out->energies_ha[0]);
+                                      pr, pi, jr, ji, cfg->finite_nucleus != 0 ? 1 : 0, out->energies_ha[0]);
 cleanup:
     if (rc != AIM_OK)
         aim_fci_result_free(out);

@@ -295,6 +295,11 @@ static int32_t bie_hset_fields(const bie_hset *h, const double x[3], double *pla
  * The state: components, classical charges, sectors
  * ------------------------------------------------------------------------------------------------------------------ */
 
+/* the field terms of a row: the classical charges with each other, the electrons with the classical charges, the electrons (self field and holes), the
+ * species with the classical charges, the electrons with the species, the species with each other, and the Gaunt interaction of the electrons with the
+ * species and of the species with each other (Dirac particles) */
+enum { BIE_V_CC = 0, BIE_V_EC, BIE_V_EE, BIE_V_SC, BIE_V_ES, BIE_V_SS, BIE_V_GES, BIE_V_GSS, BIE_N_V };
+
 typedef struct bie_comp {
     int32_t         is_electron;
     int32_t         species;        /* the index among the quantum species, -1 for the electrons */
@@ -324,6 +329,8 @@ typedef struct bie_sector {
     int32_t n_pairs;                /* modes that pair one to one */
     int32_t col_x, col_y;           /* first table column of the sector's modes in each space */
     int32_t is_ea;                  /* the sector is electron-species */
+    int32_t col_gx[3], col_gy[3];   /* the first table column of the modes of the three Cartesian currents (the Gaunt channel of Dirac particles) */
+    int32_t has_gaunt;
 } bie_sector;
 
 #define BIE_MAX_SECTORS ((AIM_MC_MAX_SPECIES * (AIM_MC_MAX_SPECIES + 1)) / 2)
@@ -736,9 +743,19 @@ static int32_t bie_dirac_density_matrix(const aim_mc_dirac_view *v, double **D_o
 
 static size_t bie_dirac_n_functions(int32_t n_nat) { return (size_t)n_nat * (size_t)n_nat; }
 
-/* the matrix of the real function with index f of the natural spinors of a particle: f < n (n + 1) / 2 is R of the pair (lo <= hi) with the
- * index hi (hi + 1) / 2 + lo, the rest are I of the pairs lo < hi with the index hi (hi - 1) / 2 + lo */
-static void bie_dirac_function_matrix(const aim_mc_dirac_view *v, size_t f, double *M)
+/* The entries of the Dirac matrices alpha_x, alpha_y, alpha_z in the components (large alpha, large beta, small alpha, small beta): alpha_k couples
+ * the large and the small components through the Pauli matrix sigma_k. The density is the identity. */
+typedef struct bie_dirac_entry { int a, b; double wr, wi; } bie_dirac_entry;
+static const bie_dirac_entry bie_dirac_identity[4] = {{0, 0, 1.0, 0.0}, {1, 1, 1.0, 0.0}, {2, 2, 1.0, 0.0}, {3, 3, 1.0, 0.0}};
+static const bie_dirac_entry bie_dirac_alpha[3][4] = {
+    {{0, 3, 1.0, 0.0}, {1, 2, 1.0, 0.0}, {2, 1, 1.0, 0.0}, {3, 0, 1.0, 0.0}},
+    {{0, 3, 0.0, -1.0}, {1, 2, 0.0, 1.0}, {2, 1, 0.0, -1.0}, {3, 0, 0.0, 1.0}},
+    {{0, 2, 1.0, 0.0}, {1, 3, -1.0, 0.0}, {2, 0, 1.0, 0.0}, {3, 1, -1.0, 0.0}}};
+
+/* the matrix of the real function with index f of the natural spinors of a particle, for the operator op (0: the density chi_c^+ chi_a, k = 1, 2, 3:
+ * the current chi_c^+ alpha_k chi_a): f < n (n + 1) / 2 is R of the pair (lo <= hi) with the index hi (hi + 1) / 2 + lo, the rest are I of the pairs
+ * lo < hi with the index hi (hi - 1) / 2 + lo; R and I are the real and the imaginary part of the function of the pair (lo, hi) */
+static void bie_dirac_function_matrix(const aim_mc_dirac_view *v, int op, size_t f, double *M)
 {
     const size_t n = (size_t)v->n_raw, nn = (size_t)v->n_nat, npr = nn * (nn + 1u) / 2u;
     int kind = 0;
@@ -759,17 +776,18 @@ static void bie_dirac_function_matrix(const aim_mc_dirac_view *v, size_t f, doub
         hi = h;
         lo = q - h * (h - 1u) / 2u;
     }
+    const bie_dirac_entry *ent = op == 0 ? bie_dirac_identity : bie_dirac_alpha[op - 1];
     for (size_t mu = 0; mu < n; ++mu)
         for (size_t nu = 0; nu < n; ++nu) {
             double acc = 0.0;
-            for (size_t comp = 0; comp < 4u; ++comp) {
-                const size_t a_lo = (mu * 4u + comp) * nn + lo, a_hi = (mu * 4u + comp) * nn + hi;
-                const size_t b_lo = (nu * 4u + comp) * nn + lo, b_hi = (nu * 4u + comp) * nn + hi;
-                /* conj(c[mu lo]) c[nu hi] and, for the symmetrized matrix, conj(c[nu lo]) c[mu hi] */
-                if (kind == 0)
-                    acc += v->re[a_lo] * v->re[b_hi] + v->im[a_lo] * v->im[b_hi] + v->re[b_lo] * v->re[a_hi] + v->im[b_lo] * v->im[a_hi];
-                else
-                    acc += v->re[a_lo] * v->im[b_hi] - v->im[a_lo] * v->re[b_hi] + v->re[b_lo] * v->im[a_hi] - v->im[b_lo] * v->re[a_hi];
+            for (int e = 0; e < 4; ++e) {
+                /* W conj(c[mu a lo]) c[nu b hi] and, for the symmetrized matrix, W conj(c[nu a lo]) c[mu b hi] */
+                for (int side = 0; side < 2; ++side) {
+                    const size_t m1 = side ? nu : mu, m2 = side ? mu : nu;
+                    const size_t i1 = (m1 * 4u + (size_t)ent[e].a) * nn + lo, i2 = (m2 * 4u + (size_t)ent[e].b) * nn + hi;
+                    const double cr = v->re[i1] * v->re[i2] + v->im[i1] * v->im[i2], ci = v->re[i1] * v->im[i2] - v->im[i1] * v->re[i2];
+                    acc += kind == 0 ? ent[e].wr * cr - ent[e].wi * ci : ent[e].wr * ci + ent[e].wi * cr;
+                }
             }
             M[mu * n + nu] = 0.5 * acc;
         }
@@ -777,7 +795,7 @@ static void bie_dirac_function_matrix(const aim_mc_dirac_view *v, size_t f, doub
 
 /* the cumulant of a pair sector in the real transition basis: kappa[p][q], p over the n_x^2 functions of x, q over the n_y^2 of y.
  * The pair 2-RDM must be consistent with the one-matrices, diagonal in the natural spinors: its two partial traces are checked. */
-static int32_t bie_dirac_cumulant(const aim_mc_dirac_view *X, const aim_mc_dirac_view *Y, const double *Gr, const double *Gi,
+static int32_t bie_dirac_cumulant(const aim_mc_dirac_view *X, const aim_mc_dirac_view *Y, const double *Gr, const double *Gi, int subtract_product,
                                   double **kappa_out, double *trace_err_out)
 {
     const size_t nx = (size_t)X->n_nat, ny = (size_t)Y->n_nat, fx = nx * nx, fy = ny * ny, npx = nx * (nx + 1u) / 2u, npy = ny * (ny + 1u) / 2u;
@@ -811,7 +829,7 @@ static int32_t bie_dirac_cumulant(const aim_mc_dirac_view *X, const aim_mc_dirac
                 for (size_t d = 0; d < ny; ++d) {
                     const size_t ix = ((a * ny + b) * nx + c) * ny + d;
                     double kr = Gr[ix], ki = Gi[ix];
-                    if (a == c && b == d) kr -= X->occ[a] * Y->occ[b];
+                    if (subtract_product && a == c && b == d) kr -= X->occ[a] * Y->occ[b];
                     if (kr == 0.0 && ki == 0.0) continue;
                     /* T^x_{ca}: the pair (c, a) of the first particle, T^y_{db}: the pair (d, b) of the second */
                     const size_t plo = c < a ? c : a, phi = c < a ? a : c, qlo = d < b ? d : b, qhi = d < b ? b : d;
@@ -839,9 +857,12 @@ static int32_t bie_prepare_dirac(const aim_mc_state *mc, const aim_mc_bie_option
                           "one or two quantum nuclei with small components, and this state has none of them");
     if (bie_4c_has_external_field(d4))
         return bie_refuse(rep, "mc_bie_refused_external_field", "an electromagnetic field, a gauge, a pulse or a time is declared: the partition of a static field-free state only");
-    if (P->dirac_refs.has_contact)
+    if (P->dirac_refs.unlocated & 1)
         return bie_refuse(rep, "mc_bie_refused_finite_nucleus",
                           "the pair operator holds the contact term of a finite nuclear charge radius, which this version does not locate: use point nuclei (finite_nucleus = 0)");
+    if (P->dirac_refs.unlocated & 2)
+        return bie_refuse(rep, "mc_bie_refused_breit_retardation",
+                          "the pair operator holds the retardation of the Breit interaction, which this version does not locate: the Gaunt interaction is located, its retardation is not");
     if (opt && opt->operator_declaration)
         return bie_refuse(rep, "mc_bie_operator_declaration_inapplicable",
                           "an operator is declared for a state whose route fixes it (Dirac-Coulomb-Gaunt): the declaration applies to states read from files");
@@ -853,7 +874,7 @@ static int32_t bie_prepare_dirac(const aim_mc_state *mc, const aim_mc_bie_option
     snprintf(P->operator_provenance, sizeof(P->operator_provenance), "fixed_by_producing_route");
     P->n_comp = 1 + P->info.n_quantum_species;
     if (P->n_comp > AIM_MC_MAX_SPECIES) return bie_refuse(rep, "mc_bie_too_many_species", "%d components", (int)P->n_comp);
-    P->n_channels = 3 * P->n_comp + 6;
+    P->n_channels = 3 * P->n_comp + BIE_N_V;
     if (P->n_channels > AIM_BASIN_MAX_CHANNELS) return bie_refuse(rep, "mc_bie_too_many_species", "%d channels need more than the %d of one cubature", (int)P->n_channels, AIM_BASIN_MAX_CHANNELS);
     aim_mc_dirac_view view[AIM_MC_MAX_SPECIES];
     int32_t rc = AIM_OK;
@@ -903,7 +924,7 @@ static int32_t bie_prepare_dirac(const aim_mc_state *mc, const aim_mc_bie_option
             return bie_refuse(rep, "mc_bie_classical_assignment_ambiguous", "the charges the energy contains sum to %+g, the caller declares %+g", net, opt->net_charge);
     }
     /* the sectors: every pair of charged components; the pair 2-RDM carries the correlation, no tensor is ever replaced by a product */
-    double *kap[BIE_MAX_SECTORS] = {NULL};
+    double *kap[BIE_MAX_SECTORS] = {NULL}, *kapg[BIE_MAX_SECTORS] = {NULL};
     int32_t plain_x[BIE_MAX_SECTORS] = {0};
     for (int32_t x = 0; x < P->n_comp && rc == AIM_OK; ++x)
         for (int32_t y = x + 1; y < P->n_comp && rc == AIM_OK; ++y) {
@@ -916,7 +937,9 @@ static int32_t bie_prepare_dirac(const aim_mc_state *mc, const aim_mc_bie_option
                 break;
             }
             double trace_err = 0.0;
-            rc = bie_dirac_cumulant(&view[x], &view[y], Gr, Gi, &kap[P->n_sector], &trace_err);
+            rc = bie_dirac_cumulant(&view[x], &view[y], Gr, Gi, 1, &kap[P->n_sector], &trace_err);
+            /* the Gaunt operator is bilinear in the currents of the two particles: the full pair 2-RDM, with no product of one-matrices removed */
+            if (rc == AIM_OK) { double unused = 0.0; rc = bie_dirac_cumulant(&view[x], &view[y], Gr, Gi, 0, &kapg[P->n_sector], &unused); }
             if (rc == AIM_ERR_RANGE) {
                 rc = bie_refuse(rep, "mc_bie_pair_sector_absent", "the %s-%s pair 2-RDM is too large for its transition modes", P->comp[x].symbol, P->comp[y].symbol);
                 break;
@@ -933,13 +956,14 @@ static int32_t bie_prepare_dirac(const aim_mc_state *mc, const aim_mc_bie_option
             S->y = y;
             S->qq = P->comp[x].charge * P->comp[y].charge;
             S->is_ea = (x == 0);
+            S->has_gaunt = 1;
             const size_t fxn = bie_dirac_n_functions(view[x].n_nat), fyn = bie_dirac_n_functions(view[y].n_nat);
             plain_x[P->n_sector] = (fxn <= fyn);
             S->n_pairs = (int32_t)(fxn <= fyn ? fxn : fyn);
             ++P->n_sector;
         }
     if (rc != AIM_OK) {
-        for (int32_t k = 0; k < BIE_MAX_SECTORS; ++k) free(kap[k]);
+        for (int32_t k = 0; k < BIE_MAX_SECTORS; ++k) { free(kap[k]); free(kapg[k]); }
         return rc;
     }
     for (int32_t k = 0; k < P->n_comp; ++k) {
@@ -952,7 +976,7 @@ static int32_t bie_prepare_dirac(const aim_mc_state *mc, const aim_mc_bie_option
         c->n_modes = 1;
     }
     if (rc != AIM_OK) {
-        for (int32_t k = 0; k < BIE_MAX_SECTORS; ++k) free(kap[k]);
+        for (int32_t k = 0; k < BIE_MAX_SECTORS; ++k) { free(kap[k]); free(kapg[k]); }
         return rc;
     }
     for (int32_t k = 0; k < P->n_sector; ++k) {
@@ -961,6 +985,12 @@ static int32_t bie_prepare_dirac(const aim_mc_state *mc, const aim_mc_bie_option
         S->col_y = P->comp[S->y].n_modes;
         P->comp[S->x].n_modes += S->n_pairs;
         P->comp[S->y].n_modes += S->n_pairs;
+        for (int op = 0; op < 3; ++op) { /* the modes of the three Cartesian currents */
+            S->col_gx[op] = P->comp[S->x].n_modes;
+            S->col_gy[op] = P->comp[S->y].n_modes;
+            P->comp[S->x].n_modes += S->n_pairs;
+            P->comp[S->y].n_modes += S->n_pairs;
+        }
     }
     for (int32_t k = 0; k < P->n_comp && rc == AIM_OK; ++k) {
         bie_comp *c = &P->comp[k];
@@ -985,18 +1015,33 @@ static int32_t bie_prepare_dirac(const aim_mc_state *mc, const aim_mc_bie_option
         double *F = (double *)malloc(nn_co * sizeof(double));
         if (!F) { rc = AIM_ERR_NOMEM; break; }
         for (size_t m = 0; m < n_pl; ++m) {
-            bie_dirac_function_matrix(Vpl, m, Pl->mats + (size_t)(col_pl + (int32_t)m) * nn_pl);
+            bie_dirac_function_matrix(Vpl, 0, m, Pl->mats + (size_t)(col_pl + (int32_t)m) * nn_pl);
             double *partner = Co->mats + (size_t)(col_co + (int32_t)m) * nn_co;
             for (size_t q = 0; q < n_co; ++q) {
                 const double cv = px ? kap[k][m * fy + q] : kap[k][q * fy + m];
                 if (cv == 0.0) continue;
-                bie_dirac_function_matrix(Vco, q, F);
+                bie_dirac_function_matrix(Vco, 0, q, F);
                 for (size_t t = 0; t < nn_co; ++t) partner[t] += cv * F[t];
+            }
+        }
+        /* the modes of the currents: the plain side's current functions and, as their partner, the sum of the other side's current functions
+         * weighted by the full pair 2-RDM in the real transition basis */
+        for (int op = 1; op <= 3; ++op) {
+            const int32_t cgp = px ? S->col_gx[op - 1] : S->col_gy[op - 1], cgc = px ? S->col_gy[op - 1] : S->col_gx[op - 1];
+            for (size_t m = 0; m < n_pl; ++m) {
+                bie_dirac_function_matrix(Vpl, op, m, Pl->mats + (size_t)(cgp + (int32_t)m) * nn_pl);
+                double *partner = Co->mats + (size_t)(cgc + (int32_t)m) * nn_co;
+                for (size_t q = 0; q < n_co; ++q) {
+                    const double cv = px ? kapg[k][m * fy + q] : kapg[k][q * fy + m];
+                    if (cv == 0.0) continue;
+                    bie_dirac_function_matrix(Vco, op, q, F);
+                    for (size_t t = 0; t < nn_co; ++t) partner[t] += cv * F[t];
+                }
             }
         }
         free(F);
     }
-    for (int32_t k = 0; k < BIE_MAX_SECTORS; ++k) free(kap[k]);
+    for (int32_t k = 0; k < BIE_MAX_SECTORS; ++k) { free(kap[k]); free(kapg[k]); }
     /* The modes of every sector, contracted with the electron repulsion integrals of the primitives, must give the Coulomb expectation value of
      * the pair that the producing route computed from its CI vector and its own pair integrals: the product of the one-matrices plus the cumulant
      * in the real transition basis. A mismatch means that the natural spinors, the pair 2-RDM and the modes do not describe one state. */
@@ -1026,6 +1071,29 @@ static int32_t bie_prepare_dirac(const aim_mc_state *mc, const aim_mc_bie_option
             rc = bie_refuse(rep, "mc_bie_pair_sector_absent",
                             "the %s-%s modes give the Coulomb energy %.12f of the pair and the CI vector %.12f: the natural spinors and the pair 2-RDM do not describe one state",
                             P->comp[S->x].symbol, P->comp[S->y].symbol, e_modes, e_ref);
+            break;
+        }
+        /* and the modes of the currents give the Gaunt energy of the pair, -q q' sum_k (J_k | J'_k), that the route computed from its CI vector */
+        double *Gg = (double *)calloc(nx2 * ny2, sizeof(double));
+        if (!Gg) { rc = AIM_ERR_NOMEM; break; }
+        for (int op = 0; op < 3; ++op)
+            for (int32_t m = 0; m < S->n_pairs; ++m) {
+                const double *MX = X->mats + (size_t)(S->col_gx[op] + m) * nx2, *MY = Y->mats + (size_t)(S->col_gy[op] + m) * ny2;
+                for (size_t a = 0; a < nx2; ++a) {
+                    if (MX[a] == 0.0) continue;
+                    for (size_t b = 0; b < ny2; ++b) Gg[a * ny2 + b] += MX[a] * MY[b];
+                }
+            }
+        double sum_g = 0.0;
+        const int32_t grc = bie_pair_ao_sum(X, Y, Gg, &sum_g);
+        free(Gg);
+        if (grc == AIM_ERR_NOMEM) { rc = grc; break; }
+        if (grc != AIM_OK) continue;
+        const double eg_modes = -S->qq * sum_g, eg_ref = P->dirac_refs.other[S->x][S->y];
+        if (!(fabs(eg_modes - eg_ref) <= 1e-6 * fabs(eg_ref) + 5e-15)) {
+            rc = bie_refuse(rep, "mc_bie_pair_sector_absent",
+                            "the %s-%s current modes give the Gaunt energy %.12e of the pair and the CI vector %.12e: the natural spinors and the pair 2-RDM do not describe one state",
+                            P->comp[S->x].symbol, P->comp[S->y].symbol, eg_modes, eg_ref);
             break;
         }
     }
@@ -1096,7 +1164,7 @@ static int32_t bie_prepare(const aim_mc_state *mc, const aim_mc_bie_options *opt
 
     P->n_comp = 1 + P->info.n_quantum_species;
     if (P->n_comp > AIM_MC_MAX_SPECIES) return bie_refuse(rep, "mc_bie_too_many_species", "%d components", (int)P->n_comp);
-    P->n_channels = 3 * P->n_comp + 6;
+    P->n_channels = 3 * P->n_comp + BIE_N_V;
     if (P->n_channels > AIM_BASIN_MAX_CHANNELS) return bie_refuse(rep, "mc_bie_too_many_species", "%d channels need more than the %d of one cubature", (int)P->n_channels, AIM_BASIN_MAX_CHANNELS);
 
     bie_comp *E = &P->comp[0];
@@ -1363,7 +1431,6 @@ static int32_t bie_prepare(const aim_mc_state *mc, const aim_mc_bie_options *opt
  * |E_tot|^2 - sum_c |E_c|^2 = 2 E_A . E_reg + |E_reg|^2 - sum_{c != A} |E_c|^2.
  * ------------------------------------------------------------------------------------------------------------------ */
 
-enum { BIE_V_CC = 0, BIE_V_EC, BIE_V_EE, BIE_V_SC, BIE_V_ES, BIE_V_SS, BIE_N_V };
 
 typedef struct bie_shared {
     const bie_prep *P;
@@ -1569,6 +1636,18 @@ static int32_t bie_sample(const void *shared, void *workspace, const double x[3]
                    px[3u * (size_t)nx + (size_t)cx] * py[3u * (size_t)ny + (size_t)cy];
         }
         V[S->is_ea ? BIE_V_ES : BIE_V_SS] += S->qq * sum / BIE_FOUR_PI;
+        if (S->has_gaunt) {
+            /* the Gaunt interaction -q q' alpha . alpha' / r of the pair: the field energy density of the three Cartesian currents,
+             * -(q q' / 4 pi) sum_k E[J_k] . E[J'_k], summed over the modes of each */
+            double sumg = 0.0;
+            for (int op = 0; op < 3; ++op)
+                for (int32_t m = 0; m < S->n_pairs; ++m) {
+                    const int32_t cx = S->col_gx[op] + m, cy = S->col_gy[op] + m;
+                    sumg += px[(size_t)nx + (size_t)cx] * py[(size_t)ny + (size_t)cy] + px[2u * (size_t)nx + (size_t)cx] * py[2u * (size_t)ny + (size_t)cy] +
+                            px[3u * (size_t)nx + (size_t)cx] * py[3u * (size_t)ny + (size_t)cy];
+                }
+            V[S->is_ea ? BIE_V_GES : BIE_V_GSS] -= S->qq * sumg / BIE_FOUR_PI;
+        }
     }
     for (int32_t k = 0; k < nc; ++k) {
         ch[3 * k + 0] = ws->rho[k];
@@ -1603,7 +1682,7 @@ static void bie_debug_samples(const bie_prep *P)
             for (int32_t k = 0; k < nc; ++k) fprintf(stderr, " [%s n=%.3e G=%.3e K=%.3e]", P->comp[k].symbol, ch[3 * k], ch[3 * k + 1], ch[3 * k + 2]);
             fprintf(stderr, " V=[cc %.3e ec %.3e ee %.3e sc %.3e es %.3e ss %.3e]", ch[3 * nc], ch[3 * nc + 1], ch[3 * nc + 2], ch[3 * nc + 3], ch[3 * nc + 4], ch[3 * nc + 5]);
             double vsum = 0.0;
-            for (int v = 0; v < 6; ++v) vsum += ch[3 * nc + v];
+            for (int v = 0; v < BIE_N_V; ++v) vsum += ch[3 * nc + v];
             fprintf(stderr, " sumV*r^4=%.5f", vsum * pow(zs[i] * zs[i] + 0.05, 2.0));
         }
         fprintf(stderr, " mixed=%d\n", (int)mixed);
@@ -2074,12 +2153,15 @@ static int32_t bie_reference(aim_ctx *ctx, const bie_prep *P, const aim_wfn *ew,
         for (int32_t x = 0; x < P->n_comp; ++x)
             for (int32_t y = x + 1; y < P->n_comp; ++y) {
                 ref->V[x == 0 ? BIE_V_ES : BIE_V_SS] += r->coulomb[x][y];
+                ref->V[x == 0 ? BIE_V_GES : BIE_V_GSS] += r->other[x][y];
                 other += r->other[x][y];
             }
         ref->total = 0.0;
         for (int32_t k = 0; k < P->n_comp; ++k) ref->total += ref->T[k];
         for (int32_t v = 0; v < BIE_N_V; ++v) ref->total += ref->V[v];
-        if (!isfinite(ref->total + other) || !(fabs(ref->total + other - r->total) <= 1e-9 * (1.0 + fabs(r->total)))) return AIM_ERR_RANGE;
+        (void)other;
+        /* the kinetic energies, the Coulomb and the Gaunt parts of the pairs add up to the eigenvalue of the state */
+        if (!isfinite(ref->total) || !(fabs(ref->total - r->total) <= 1e-9 * (1.0 + fabs(r->total)))) return AIM_ERR_RANGE;
         return AIM_OK;
     }
     if (P->e4c) {
@@ -2198,9 +2280,9 @@ static void bie_report_init(aim_mc_bie_report *rep)
     snprintf(rep->partition, sizeof(rep->partition), "%s", BIE_PARTITION);
     snprintf(rep->kinetic_form, sizeof(rep->kinetic_form), "gradient");
     for (int32_t k = 0; k < AIM_MC_MAX_SPECIES; ++k) rep->ref_T_species[k] = NAN;
-    rep->ref_V_cc = rep->ref_V_ec = rep->ref_V_ee = rep->ref_V_sc = rep->ref_V_es = rep->ref_V_ss = NAN;
+    rep->ref_V_cc = rep->ref_V_ec = rep->ref_V_ee = rep->ref_V_sc = rep->ref_V_es = rep->ref_V_ss = rep->ref_V_gaunt_es = rep->ref_V_gaunt_ss = NAN;
     rep->ref_E_total = rep->closure_residual_E = rep->closure_residual_T = NAN;
-    for (int v = 0; v < 6; ++v) rep->closure_residual_V[v] = NAN;
+    for (int v = 0; v < 8; ++v) rep->closure_residual_V[v] = NAN;
     rep->host_energy_ha = rep->host_residual_ref = rep->host_residual_E = NAN;
     rep->net_charge = NAN;
     rep->unlocated_terms[0] = '\0';
@@ -2251,20 +2333,6 @@ int32_t aim_mc_integrate_bie(aim_ctx *ctx, const aim_mc_state *mc, const aim_mc_
     if (rc != AIM_OK) goto done;
     snprintf(rep->operator_name, sizeof(rep->operator_name), "%s", P.operator_name);
     snprintf(rep->operator_provenance, sizeof(rep->operator_provenance), "%s", P.operator_provenance);
-    if (P.dirac) {
-        /* the Gaunt interaction of every pair is in the operator of the state and not yet in the rows: named, with its analytic energy */
-        size_t used = (size_t)snprintf(rep->unlocated_terms, sizeof(rep->unlocated_terms), "gaunt(");
-        int first = 1;
-        for (int32_t x = 0; x < P.n_comp; ++x)
-            for (int32_t y = x + 1; y < P.n_comp; ++y) {
-                rep->unlocated_energy_ha += P.dirac_refs.other[x][y];
-                if (used + 2u + strlen(P.comp[x].symbol) + strlen(P.comp[y].symbol) + 2u < sizeof(rep->unlocated_terms))
-                    used += (size_t)snprintf(rep->unlocated_terms + used, sizeof(rep->unlocated_terms) - used, "%s%s-%s", first ? "" : ",",
-                                             P.comp[x].symbol, P.comp[y].symbol);
-                first = 0;
-            }
-        if (used + 2u < sizeof(rep->unlocated_terms)) snprintf(rep->unlocated_terms + used, sizeof(rep->unlocated_terms) - used, ")");
-    }
     bie_profile(prof, t_begin, "prepared", -1, P.n_channels);
     if (prof && getenv("AIM_MC_BIE_PROFILE") && strcmp(getenv("AIM_MC_BIE_PROFILE"), "2") == 0) bie_debug_samples(&P);
     rep->n_species = P.n_comp;
@@ -2294,6 +2362,7 @@ int32_t aim_mc_integrate_bie(aim_ctx *ctx, const aim_mc_state *mc, const aim_mc_
             (void)ref_T_sum;
             rep->ref_V_cc = ref.V[BIE_V_CC]; rep->ref_V_ec = ref.V[BIE_V_EC]; rep->ref_V_ee = ref.V[BIE_V_EE];
             rep->ref_V_sc = ref.V[BIE_V_SC]; rep->ref_V_es = ref.V[BIE_V_ES]; rep->ref_V_ss = ref.V[BIE_V_SS];
+            rep->ref_V_gaunt_es = ref.V[BIE_V_GES]; rep->ref_V_gaunt_ss = ref.V[BIE_V_GSS];
         }
         if (opt.has_host_energy && isfinite(opt.host_energy_ha)) {
             rep->host_energy_ha = opt.host_energy_ha;
@@ -2424,6 +2493,12 @@ int32_t aim_mc_integrate_bie(aim_ctx *ctx, const aim_mc_state *mc, const aim_mc_
             tol.channel_abs[3 * k + 2] = e_abs;
         }
         for (int32_t v = 0; v < BIE_N_V; ++v) tol.channel_abs[3 * nc + v] = e_abs;
+        /* the Gaunt channels of Dirac particles are about 1e-8 hartree and below: their budget is a thousandth of their analytic energy (and
+         * never above the others), a floor of 1e-13 hartree per basin, so that the cubature resolves them instead of reading them as zero */
+        if (P.dirac && have_ref) {
+            const int32_t gv[2] = {BIE_V_GES, BIE_V_GSS};
+            for (int g = 0; g < 2; ++g) tol.channel_abs[3 * nc + gv[g]] = fmin(e_abs, fmax(1e-3 * fabs(ref.V[gv[g]]) / (double)nattr, 1e-13));
+        }
     }
     int32_t n_unconverged = 0;
     bie_flag mixed_flag;
@@ -2507,8 +2582,10 @@ int32_t aim_mc_integrate_bie(aim_ctx *ctx, const aim_mc_state *mc, const aim_mc_
         B->V_sc = part.channel[3 * nc + BIE_V_SC];
         B->V_es = part.channel[3 * nc + BIE_V_ES];
         B->V_ss = part.channel[3 * nc + BIE_V_SS];
+        B->V_gaunt_es = part.channel[3 * nc + BIE_V_GES];
+        B->V_gaunt_ss = part.channel[3 * nc + BIE_V_GSS];
         for (int32_t v = 0; v < BIE_N_V; ++v) err_V += part.err_channel[3 * nc + v] + part.angular_error_channel[3 * nc + v];
-        B->V_BIE = B->V_cc + B->V_ec + B->V_ee + B->V_sc + B->V_es + B->V_ss;
+        B->V_BIE = B->V_cc + B->V_ec + B->V_ee + B->V_sc + B->V_es + B->V_ss + B->V_gaunt_es + B->V_gaunt_ss;
         B->E_BIE = B->T_G + B->V_BIE;
         B->error_E = err_T + err_V;
         B->T_form_difference = B->T_G - B->T_K;
@@ -2525,6 +2602,7 @@ int32_t aim_mc_integrate_bie(aim_ctx *ctx, const aim_mc_state *mc, const aim_mc_
         rep->sum_T_K += B->T_K;
         rep->sum_V_cc += B->V_cc; rep->sum_V_ec += B->V_ec; rep->sum_V_ee += B->V_ee;
         rep->sum_V_sc += B->V_sc; rep->sum_V_es += B->V_es; rep->sum_V_ss += B->V_ss;
+        rep->sum_V_gaunt_es += B->V_gaunt_es; rep->sum_V_gaunt_ss += B->V_gaunt_ss;
         rep->sum_V_BIE += B->V_BIE;
         rep->sum_E_BIE += B->E_BIE;
         rep->sum_error_E += B->error_E;
@@ -2545,6 +2623,7 @@ int32_t aim_mc_integrate_bie(aim_ctx *ctx, const aim_mc_state *mc, const aim_mc_
         }
         rep->ref_V_cc = ref.V[BIE_V_CC]; rep->ref_V_ec = ref.V[BIE_V_EC]; rep->ref_V_ee = ref.V[BIE_V_EE];
         rep->ref_V_sc = ref.V[BIE_V_SC]; rep->ref_V_es = ref.V[BIE_V_ES]; rep->ref_V_ss = ref.V[BIE_V_SS];
+        rep->ref_V_gaunt_es = ref.V[BIE_V_GES]; rep->ref_V_gaunt_ss = ref.V[BIE_V_GSS];
         rep->ref_E_total = ref.total;
         if (n_unconverged == 0) {
             rep->closure_residual_E = rep->sum_E_BIE - ref.total;
@@ -2555,6 +2634,8 @@ int32_t aim_mc_integrate_bie(aim_ctx *ctx, const aim_mc_state *mc, const aim_mc_
             rep->closure_residual_V[3] = rep->sum_V_sc - ref.V[BIE_V_SC];
             rep->closure_residual_V[4] = rep->sum_V_es - ref.V[BIE_V_ES];
             rep->closure_residual_V[5] = rep->sum_V_ss - ref.V[BIE_V_SS];
+            rep->closure_residual_V[6] = rep->sum_V_gaunt_es - ref.V[BIE_V_GES];
+            rep->closure_residual_V[7] = rep->sum_V_gaunt_ss - ref.V[BIE_V_GSS];
         }
     }
     if (opt.has_host_energy && isfinite(opt.host_energy_ha)) {

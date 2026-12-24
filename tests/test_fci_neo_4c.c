@@ -21,13 +21,13 @@
  *   flux_hdp_dz   HD+ with cc-pVDZ electrons: the same checks in a larger basis
  *   flux_scaling  the flux and the small-component population of HD+ at c = 137.036 and half of it: both are O(c^-2)
  *   bie_refs      the analytic references of the Dirac state (references_only: nothing is integrated): the kinetic energy of the three Dirac
- *                 particles and the Coulomb energy of the three pairs from the CI, the Gaunt interaction named as not located, and the
- *                 modes of the pair sectors, built from the natural spinors and the pair 2-RDMs, reproduce the Coulomb energy of every
- *                 pair through the electron repulsion integrals of the primitives (a refusal otherwise)
+ *                 particles and the Coulomb and the Gaunt energy of the three pairs from the CI, which add up to the eigenvalue, and the
+ *                 modes of the pair sectors, built from the natural spinors and the pair 2-RDMs, reproduce the Coulomb energy and the
+ *                 Gaunt energy of every pair through the electron repulsion integrals of the primitives (a refusal otherwise)
  *   bie_h2p       the basin interaction energies of H2+ (STO-3G): the rows hold the Dirac kinetic energy of the electron and of both
- *                 nuclei and the Coulomb channels of the three pairs, located in the zero-flux basins of Gamma_MC^rel from the natural
- *                 spinors and the pair 2-RDMs of the CI; their sum is the analytic energy of what they hold, and the Gaunt interaction of
- *                 the pairs is named as not located: the energy of the CI is the sum plus it
+ *                 nuclei, the Coulomb channels and the Gaunt channels of the three pairs, located in the zero-flux basins of
+ *                 Gamma_MC^rel from the natural spinors, the transition currents and the pair 2-RDMs of the CI; their sum is the energy
+ *                 of the CI, the Gaunt channel against its analytic energy, and nothing is left unlocated
  *   bie_hdp       the same for HD+
  * Every number is raw: a sum over the basins minus its reference, never rescaled; the thresholds are absolute and a few times the
  * differences measured, not physical tolerances.
@@ -355,7 +355,7 @@ static void case_flux_scaling(aim_ctx *ctx)
 }
 
 /* the rows of the basins of a state of Dirac particles */
-static void check_bie(aim_ctx *ctx, const char *name, aim_fci_result *res, double tol_closure, double tol_sector, double tol_kinetic)
+static void check_bie(aim_ctx *ctx, const char *name, aim_fci_result *res, double tol_closure, double tol_sector, double tol_kinetic, double tol_gaunt)
 {
     aim_mc_bie_basin basins[AIM_MC_BIE_MAX_BASINS];
     aim_mc_bie_report rep;
@@ -375,14 +375,13 @@ static void check_bie(aim_ctx *ctx, const char *name, aim_fci_result *res, doubl
           rep.kinetic_form, rep.operator_name);
     CHECK(rep.n_basins == 2 && rep.n_unconverged_basins == 0 && rep.n_species == 3 && rep.n_classical == 0,
           "%s: two converged basins, one electron and two quantum nuclei, no classical charge", name);
-    /* the Gaunt interaction of the three pairs is in the operator of the state and not in the rows: named, with its analytic energy */
-    CHECK(strncmp(rep.unlocated_terms, "gaunt(e-", 8) == 0 && isfinite(rep.unlocated_energy_ha) && fabs(rep.unlocated_energy_ha) > 1e-9 &&
-              fabs(rep.unlocated_energy_ha) < 1e-5,
-          "%s: the unlocated terms are named: %s, %.6e hartree", name, rep.unlocated_terms, rep.unlocated_energy_ha);
-    /* the analytic references split the eigenvalue: the energy of what the rows hold plus the energy of what they do not */
-    CHECK(fabs(rep.ref_E_total + rep.unlocated_energy_ha - res->energies_ha[0]) < 1e-9,
-          "%s: references %.12f plus the unlocated %.6e is not the eigenvalue %.12f", name, rep.ref_E_total, rep.unlocated_energy_ha,
+    /* every term of the operator is in the rows: nothing is named as unlocated, and the analytic references add up to the eigenvalue */
+    CHECK(rep.unlocated_terms[0] == '\0' && rep.unlocated_energy_ha == 0.0, "%s: nothing is unlocated (%s, %.3e)", name, rep.unlocated_terms,
+          rep.unlocated_energy_ha);
+    CHECK(fabs(rep.ref_E_total - res->energies_ha[0]) < 1e-9, "%s: the references %.12f are not the eigenvalue %.12f", name, rep.ref_E_total,
           res->energies_ha[0]);
+    CHECK(rep.ref_V_gaunt_es < 0.0 && fabs(rep.ref_V_gaunt_es) > 1e-9 && fabs(rep.ref_V_gaunt_es) < 1e-6 && fabs(rep.ref_V_gaunt_ss) < 1e-9,
+          "%s: the Gaunt energies of the pairs (electron-nucleus %.6e, nucleus-nucleus %.6e)", name, rep.ref_V_gaunt_es, rep.ref_V_gaunt_ss);
     /* every kinetic energy against the expectation value of the Dirac operator in the CI */
     CHECK(fabs(rep.ref_T_species[0] - res->electronic_kinetic_ha) < 1e-9, "%s: the reference of the electron's kinetic energy", name);
     /* the sum of the rows against the analytic energy of what they hold: the cubature's own residual, raw */
@@ -392,14 +391,19 @@ static void check_bie(aim_ctx *ctx, const char *name, aim_fci_result *res, doubl
     for (int v = 0; v < 6; ++v)
         CHECK(!isfinite(rep.closure_residual_V[v]) || fabs(rep.closure_residual_V[v]) <= tol_sector, "%s: field term %d: sum minus reference %+.3e exceeds %.1e", name, v,
               rep.closure_residual_V[v], tol_sector);
-    /* against the host's total the residual holds the Gaunt energy, named and not rescaled */
-    CHECK(fabs(rep.host_residual_E - (rep.closure_residual_E - rep.unlocated_energy_ha)) < 1e-12,
-          "%s: the residual against the host's total is the closure residual minus the unlocated energy", name);
+    /* the Gaunt channels against their analytic energies, at a thousandth of those (their budget is that); the nucleus-nucleus term is below the cubature floor */
+    CHECK(fabs(rep.closure_residual_V[6]) <= tol_gaunt * fabs(rep.ref_V_gaunt_es), "%s: Gaunt electron-nucleus: sum %.9e minus reference %.9e = %+.3e exceeds %.1e of it", name,
+          rep.sum_V_gaunt_es, rep.ref_V_gaunt_es, rep.closure_residual_V[6], tol_gaunt);
+    CHECK(fabs(rep.closure_residual_V[7]) <= 1e-12, "%s: Gaunt nucleus-nucleus: sum %.3e minus reference %.3e", name, rep.sum_V_gaunt_ss, rep.ref_V_gaunt_ss);
+    /* against the host's total the residual is the closure residual: no energy of the operator is left out of the rows */
+    CHECK(fabs(rep.host_residual_E - rep.closure_residual_E) < 1e-9, "%s: the residual against the host's total is the closure residual (%+.3e, %+.3e)", name,
+          rep.host_residual_E, rep.closure_residual_E);
     CHECK(rep.max_abs_T_form_difference < 5e-6, "%s: the two kinetic forms agree on the basins (%.3e)", name, rep.max_abs_T_form_difference);
     printf("BIE %s: sum E_BIE = %.10f  analytic (Coulomb part) = %.10f  residual %+.3e (estimate %.1e)\n", name, rep.sum_E_BIE, rep.ref_E_total,
            rep.closure_residual_E, rep.sum_error_E);
-    printf("  eigenvalue of the CI %.10f: sum E_BIE - eigenvalue = %+.3e = residual %+.3e - %s %+.3e\n", res->energies_ha[0], rep.host_residual_E,
-           rep.closure_residual_E, rep.unlocated_terms, rep.unlocated_energy_ha);
+    printf("  eigenvalue of the CI %.10f: sum E_BIE - eigenvalue = %+.3e\n", res->energies_ha[0], rep.host_residual_E);
+    printf("  Gaunt: electron-nucleus sum %.9e reference %.9e (%+.2e); nucleus-nucleus sum %.3e reference %.3e\n", rep.sum_V_gaunt_es, rep.ref_V_gaunt_es,
+           rep.closure_residual_V[6], rep.sum_V_gaunt_ss, rep.ref_V_gaunt_ss);
     printf("  sectors (sum - reference): ec=%+.2e ee=%+.2e sc=%+.2e es=%+.2e ss=%+.2e  T=%+.2e  max|T_G-T_K|=%.2e\n", rep.closure_residual_V[1],
            rep.closure_residual_V[2], rep.closure_residual_V[3], rep.closure_residual_V[4], rep.closure_residual_V[5], rep.closure_residual_T,
            rep.max_abs_T_form_difference);
@@ -434,21 +438,23 @@ static void case_bie_refs(aim_ctx *ctx)
                   "%s: the kinetic references are the expectation values of the Dirac operators of the CI", name);
             CHECK(rep.ref_V_cc == 0.0 && rep.ref_V_ec == 0.0 && rep.ref_V_ee == 0.0 && rep.ref_V_sc == 0.0, "%s: no classical charge and no pair of electrons", name);
             CHECK(rep.ref_V_es < -0.5 && rep.ref_V_ss > 0.0, "%s: electron-nucleus attraction %.9f, nucleus-nucleus repulsion %.9f", name, rep.ref_V_es, rep.ref_V_ss);
-            CHECK(fabs(rep.ref_E_total + rep.unlocated_energy_ha - res.energies_ha[0]) < 1e-9, "%s: the references and the unlocated Gaunt interaction split the eigenvalue", name);
-            CHECK(fabs(rep.host_residual_ref + rep.unlocated_energy_ha) < 1e-9, "%s: the host residual of the references is minus the Gaunt energy", name);
-            printf("%s: T_e %.10f, T_nuclei %.10f %.10f, V_es %.10f, V_ss %.10f; Coulomb part %.10f, %s %.6e, eigenvalue %.10f\n", name, rep.ref_T_species[0],
-                   rep.ref_T_species[1], rep.ref_T_species[2], rep.ref_V_es, rep.ref_V_ss, rep.ref_E_total, rep.unlocated_terms, rep.unlocated_energy_ha, res.energies_ha[0]);
+            CHECK(fabs(rep.ref_E_total - res.energies_ha[0]) < 1e-9, "%s: the references add up to the eigenvalue", name);
+            CHECK(fabs(rep.host_residual_ref) < 1e-9, "%s: the host residual of the references (%.3e)", name, rep.host_residual_ref);
+            CHECK(rep.ref_V_gaunt_es < 0.0 && fabs(rep.ref_V_gaunt_es) < 1e-6 && fabs(rep.ref_V_gaunt_ss) < 1e-9, "%s: Gaunt energies of the pairs %.6e (electron-nucleus), %.6e (nucleus-nucleus)", name,
+                  rep.ref_V_gaunt_es, rep.ref_V_gaunt_ss);
+            printf("%s: T_e %.10f, T_nuclei %.10f %.10f, V_es %.10f, V_ss %.10f, Gaunt %.6e %.6e; sum %.10f, eigenvalue %.10f\n", name, rep.ref_T_species[0],
+                   rep.ref_T_species[1], rep.ref_T_species[2], rep.ref_V_es, rep.ref_V_ss, rep.ref_V_gaunt_es, rep.ref_V_gaunt_ss, rep.ref_E_total, res.energies_ha[0]);
         }
         aim_fci_result_free(&res);
     }
 }
 
-static void case_bie(aim_ctx *ctx, int hd, double tol_closure, double tol_sector, double tol_kinetic)
+static void case_bie(aim_ctx *ctx, int hd, double tol_closure, double tol_sector, double tol_kinetic, double tol_gaunt)
 {
     aim_fci_result res;
     const int32_t rc = solve(ctx, hd, "sto-3g", AIM_C_AU, &res);
     CHECK(rc == AIM_OK && res.mc_state, "%s: the NEO-FCI state (rc=%d)", hd ? "HD+" : "H2+", (int)rc);
-    if (rc == AIM_OK) check_bie(ctx, hd ? "HD+ sto-3g" : "H2+ sto-3g", &res, tol_closure, tol_sector, tol_kinetic);
+    if (rc == AIM_OK) check_bie(ctx, hd ? "HD+ sto-3g" : "H2+ sto-3g", &res, tol_closure, tol_sector, tol_kinetic, tol_gaunt);
     aim_fci_result_free(&res);
 }
 
@@ -466,10 +472,13 @@ int main(int argc, char **argv)
     else if (strcmp(which, "flux_hdp_dz") == 0) case_flux_hdp_dz(ctx);
     else if (strcmp(which, "flux_scaling") == 0) case_flux_scaling(ctx);
     else if (strcmp(which, "bie_refs") == 0) case_bie_refs(ctx);
-    /* absolute thresholds, about three times the residuals measured (+1.96e-5 and -5.8e-6 on the sums, the far-field cubature of the
-     * exterior, whose sectors go as the charge products 2 : -1; 1.5e-10 and 3.1e-8 on the kinetic energies); not physical tolerances */
-    else if (strcmp(which, "bie_h2p") == 0) case_bie(ctx, 0, 6e-5, 1.2e-4, 1e-7);
-    else if (strcmp(which, "bie_hdp") == 0) case_bie(ctx, 1, 6e-5, 4e-5, 1e-7);
+    /* absolute thresholds, not physical tolerances: three times the residuals of H2+ (+1.96e-5 on the sum of the rows and +3.92e-5 on its
+     * electron-nucleus sector, the far-field cubature of the exterior, whose sectors go as the charge products 2 : -1) and of the
+     * kinetic energy of HD+ (3.1e-8; 1.5e-10 for H2+), and bounds for the cubature of HD+ (+3.5e-6 on the sum and +7.0e-6 on the sector,
+     * which changes sign and size with the adaptive budget of the Gaunt channels: -5.8e-6 with the Coulomb channels alone); the Gaunt
+     * electron-nucleus channel, whose own budget is a thousandth of its energy, agrees to 1e-7 of it and is bounded at 1e-4 of it */
+    else if (strcmp(which, "bie_h2p") == 0) case_bie(ctx, 0, 6e-5, 1.2e-4, 1e-7, 1e-4);
+    else if (strcmp(which, "bie_hdp") == 0) case_bie(ctx, 1, 6e-5, 4e-5, 1e-7, 1e-4);
     else {
         fprintf(stderr, "unknown case %s\n", which);
         g_fail = 1;

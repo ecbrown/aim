@@ -3642,7 +3642,8 @@ typedef struct aim_mc_dirac_refs {
     double  kinetic[AIM_MC_MAX_SPECIES];                          /* <c alpha.p + (beta - 1) m c^2> of each component */
     double  coulomb[AIM_MC_MAX_SPECIES][AIM_MC_MAX_SPECIES];      /* <q_x q_y / r_xy> of the pair x < y */
     double  other[AIM_MC_MAX_SPECIES][AIM_MC_MAX_SPECIES];        /* the rest of the pair operator, x < y: the Gaunt term (and the contact term of a finite charge radius) */
-    int32_t has_contact;                                          /* a finite nuclear charge radius is in the pair operator */
+    int32_t unlocated;                                            /* terms of the pair operator that the rows do not locate: bit 1 the contact term of a finite
+                                                                     nuclear charge radius, bit 2 the Breit retardation; the state is refused by name when set */
     double  total;                                                /* the eigenvalue of the state */
 } aim_mc_dirac_refs;
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_mc_state_set_dirac_spinors(aim_mc_state *mc, int32_t comp, const aim_mc_dirac_input *in,
