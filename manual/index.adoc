@@ -243,6 +243,573 @@ External quantum-chemistry integrations expose exactly which of these data each 
 
 AIM is intended to serve the full range of quantum-chemistry practice. Some researchers seek systematically converged few-particle wavefunctions with very few physical or numerical approximations. Others tackle large molecules, materials and environments through local correlation, reduced active spaces, density fitting, sparse density matrices, linear-scaling methods and effective Hamiltonians. Both groups can ask the same well-defined regional questions of the states they calculate. The small reference systems help establish what is lost when a representation or Hamiltonian is simplified. For larger systems we record the approximation, the matched independent whole-system expectation, convergence of the field and basin populations, and the uncertainty of the regional result. Comparing a controlled approximate state with a more complete reference wherever feasible helps determine when its atomic description remains useful. A calculation can provide valuable density topology even when its pair-energy or current data do not support every regional observable.
 
+[[sec-gamma-mc-rel]]
+==== The relativistic multicomponent field
+
+The field latexmath:[\Gamma_{\mathrm{MC}}] and its mass weights are the work of Goli, Nasertayoob and Shahbazian. The maintainer adopted the relativistic counterpart on 2026-12-23. Let latexmath:[J_s^\mu] be the number four-current of species latexmath:[s], taken from the same many-particle state and common molecular frame as the nonrelativistic field. Its time component latexmath:[J_s^0=\psi_s^\dagger\psi_s] is the number density of that species on a named slice. The field is the mass-weighted sum
+
+[stem]
+++++
+\Gamma_{\mathrm{MC}}^{\mathrm{rel}}(\mathbf r)
+=\sum_s\frac{m_e}{m_s}J_s^0(\mathbf r).
+++++
+
+One species gives latexmath:[J_e^0], and the nonrelativistic limit latexmath:[J_s^0\to\rho_s] gives latexmath:[\Gamma_{\mathrm{MC}}], so the four selector fields form a square. The grid shows the four fields at its corners. Each edge carries the step that leads along it and the limit that leads back. In the grid latexmath:[\rho_s] is the species marginal latexmath:[\rho_s^{(1)}] defined above.
+
+[cols="2,4,4,4",options="header"]
+|===
+| |One species (electrons) |Multicomponent edge |Several species (quantum nuclei)
+
+|Nonrelativistic
+|latexmath:[\rho]
+|Step, left to right: sum over species with the weights latexmath:[m_e/m_s]. Limit, right to left: keep one species.
+|latexmath:[\Gamma_{\mathrm{MC}}=\sum_s(m_e/m_s)\rho_s]
+
+|Relativistic edge
+|Step, downward: latexmath:[\rho] becomes latexmath:[J^0]. Limit, upward: latexmath:[c\to\infty] and latexmath:[J^0\to\rho].
+|
+|Step, downward: latexmath:[\rho_s] becomes latexmath:[J_s^0]. Limit, upward: latexmath:[c\to\infty] and latexmath:[J_s^0\to\rho_s].
+
+|Relativistic
+|latexmath:[J_e^0=\psi_e^\dagger\psi_e=\lvert\psi_L\rvert^2+\lvert\psi_S\rvert^2]
+|Step, left to right: sum over species with the weights latexmath:[m_e/m_s]. Limit, right to left: keep one species.
+|latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}=\sum_s(m_e/m_s)J_s^0]
+|===
+
+The step from latexmath:[\rho] to latexmath:[\Gamma_{\mathrm{MC}}] is the multicomponent step, the step from latexmath:[\rho] to latexmath:[J^0] is the relativistic step, and latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}] closes the square. The fields remain distinct. The electron-sector density latexmath:[\Gamma_e=J_e^0] is not the all-particle field latexmath:[\Gamma_{\mathrm{MC}}], and latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}] reduces to one or the other only in the limits named in the grid. Four-component electrons with nonrelativistic quantum protons, as in a nuclear–electronic orbital calculation with Dirac electrons, give latexmath:[J_e^0+(m_e/m_p)\rho_p]. On a general slice with unit timelike normal latexmath:[u] the covariant form is latexmath:[\sum_s(m_e/m_s)J_s^\mu u_\mu], which is the expression above in the frame latexmath:[u=(1,\mathbf 0)]. The field is a number density, not a charge density. It is nonnegative and is not guaranteed to be strictly positive.
+
+The mass weights were adopted by decision. The derivation below shows that they follow from the https://ericcbrown.com/QTAIM/first-principles/#closure[closure condition on basins and atoms (K3)] for a common rescaling of the amplitudes of all species, under the hypotheses it states. In the relativistic case one hypothesis, H5, is the hypothesis that closure is applied to one named representative of the Dirac action. The adopted K3 names the slice representative latexmath:[\mathcal L_J] of the first-order action, and K1 and K2 do not force that choice. The derivation is not a precondition of the definition. Two decisions go with the adoption, both approved on 2026-12-23. The Gordon spin-magnetization current is an allowed current alongside the phase channel. This is a statement about the phase channel only: it removes nothing from the amplitude condition. The selector density is latexmath:[J^0=\psi^\dagger\psi]. It was adopted first as a convention, and the maintainer then adopted option (ii) of the K3 wording: for a stationary state latexmath:[J^0] is the closure field of the slice representative latexmath:[\mathcal L_J]. Naming that representative is a hypothesis of the rank of H5. latexmath:[J^0] differs from the Pauli (Foldy–Wouthuysen) density by latexmath:[\mathcal O((\alpha Z)^2)] outside a Compton wavelength latexmath:[\lambda_C] of the nuclei and by latexmath:[\mathcal O(\alpha Z\ln(\lambda_C/R_N))] at them, with latexmath:[R_N] the nuclear radius. The closure of the second-order representative of the Dirac action acts on latexmath:[\bar\psi\psi], which differs from latexmath:[J^0] by twice the small-component density.
+
+A further decision of the same day keeps latexmath:[J^0] as the selector density. It is nonnegative, conserved and normalized to the particle number, as a number density (see the number-density decision below). The scalar density latexmath:[\bar\psi\psi] is recorded as the closure scalar of the second-order representative only. It is a Lorentz scalar and not a particle density, it can be negative (near the nucleus for a latexmath:[p_{1/2}] electron, for example), and it is never used as a selector. Relative to that representative, the zero-flux surface of latexmath:[J^0] satisfies closure up to the small-component boundary term latexmath:[\varepsilon\sum_s m_s^{-1}\partial_n\rho_{\chi,s}], with latexmath:[\rho_{\chi,s}] the small-component density of species latexmath:[s]. The term is a property of the second-order representative and not of the axiom, and it is absent for latexmath:[\mathcal L_J]. It is the recorded audit diagnostic of the second-order representative: AIM reports it for each basin as `small_component_boundary_flux` and never rescales it (decision of 2026-12-23; shipped in 1.1.0, see below). The report is the flux of latexmath:[\sum_s m_s^{-1}\nabla\rho_{\chi,s}] through the whole boundary of the basin for latexmath:[\varepsilon=1], which the headers, the registry and the command line write with latexmath:[\rho_S]; a basin with several interatomic surfaces is not decomposed over them. For latexmath:[\mathcal L_J] and an approximate state the independent verification proposes the remainder latexmath:[\frac{\hbar}{mc}\,\varepsilon\,\mathrm{Im}(\psi^\dagger\alpha_nR)], linear in the residual latexmath:[R] of the Dirac equation, as the natural diagnostic. Which quantity AIM reports for latexmath:[\mathcal L_J] is open.
+
+Three decisions on the scope of the field were approved on the same day. Nuclear species enter as latexmath:[\rho_s], their nonrelativistic latexmath:[J^0], at the stated order. For a Klein–Gordon species latexmath:[J^0] is a charge density and is not positive, so a relativistic bosonic species would need the Feshbach–Villars positive-norm density. Every species enters through its number density, and the choice is recorded with the result. A positron has the weight latexmath:[m_e/m_s=1], and its number density latexmath:[\psi^\dagger\psi\ge0] enters, not its charge, in agreement with MC-QTAIM. The field is defined in the no-pair, subcritical regime. Above the critical charge latexmath:[Z_{\mathrm{cr}}\approx173] a single bound-state latexmath:[J^0] is undefined, and a supercritical system such as latexmath:[\mathrm U_4^{367+}] at contact gets a named refusal. The field is implemented since 1.1.0 (next paragraph) without that refusal: no routine compares the nuclear charges with latexmath:[Z_{\mathrm{cr}}] today, and the named refusal remains to be implemented.
+
+Release 1.1.0 evaluates the field and integrates its zero-flux basins. `aim_mc_state_eval_point` evaluates latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}] and `aim_mc_integrate_basins` partitions it, as the command `aim mc` does for a WFX or AIM-H5 file, when the electrons of the state are the four-component latexmath:[J_e^0] with its large and small components, or the latexmath:[J^0] marginals that the relativistic NEO-FCI declares. A state with scalar or Lévy-Leblond electrons partitions latexmath:[\Gamma_{\mathrm{MC}}] and says so, and the density of an X2C two-component picture is labelled as such and is never latexmath:[J^0]. For four-component electrons the report carries `small_component_boundary_flux` for every basin, with the small-component population of the basin (the command prints it unless `--no-diagnostics` is given). The selector registry of <<sec-alternative-selectors>> lists `gamma_mc_rel` with the marks of latexmath:[\Gamma_{\mathrm{MC}}], none assessed for it, the verdict open and the Red tier, and `aim run --selector` refuses it by policy: a basin result of the field is a diagnostic and no claim of the theory. The tests use latexmath:[\mathrm H_2] with one quantum proton in the Lévy-Leblond, X2C and four-component pictures, at the physical speed of light and at two scaled values. Not implemented: the named refusal of the supercritical regime, a report of the small-component flux for each interatomic surface, and the reporting of the spacetime critical points of the field (rows G3 and G4 below). The basin interaction energies of the latexmath:[\Gamma_{\mathrm{MC}}] and latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}] partitions are planned for 1.2.0; `aim mc` reports populations and the kinetic energies of the species.
+
+// GAMMA_MC_REL_DERIVATION_BEGIN
+===== Derivation of the mass weights
+
+The weights follow from the closure condition on basins and atoms (K3) for a common rescaling of the amplitudes of all species, under five hypotheses. This subsection condenses the derivation of 2026-12-23, which the https://ericcbrown.com/QTAIM/flagship-h2p-hdp/#gamma-mc-rel-derivation[QTAIM page on the flagship pilot] gives in full. An independent review of 2026-12-23 re-derived the algebra of the derivation with separate scripts and reproduced every number, and the corrections of that review are in the text below. An independent verification of the slice representative latexmath:[\mathcal L_J] of Step 4.9 re-derived its identities with scripts that share no code with the review. Section and step numbers refer to the QTAIM page. The check labels (c01 to c15, c08b and c12b) and the labels of the review scripts (r01 to r10) and of the verification scripts (v01 to v07) name Wolfram Language checks that are kept outside this repository. The derivation is not a precondition of the definition, and it adds no computation to release 1.1.0.
+
+* *H1, field level.* The action is the field action of K1 with a dynamical latexmath:[A_\mu] that is not rescaled, the densities are species marginals latexmath:[\rho_s], and the couplings are contact couplings, which contain no derivative of the fields and so add no boundary term. An instantaneous Coulomb pair term gives a nonlocal term that is not a boundary term, and its treatment is outside the derivation. These statements are for the nonrelativistic action and for the second-order representative, whose boundary terms are identities. For the slice representative latexmath:[\mathcal L_J] the kind of coupling matters: a density–density coupling leaves no remainder, and a Lorentz-scalar coupling does (Step 4.9).
+* *H2, common rescaling.* One real function latexmath:[\varepsilon] rescales all species, latexmath:[\delta\psi_s=\varepsilon\psi_s]. This is the uniform dilation of the matter fields, the classical-field counterpart of latexmath:[\int\varepsilon\,\hat n_{\mathrm{tot}}\,d^3r]. Independent rescalings would require every species density to have zero flux separately, and a species-weighted dilation would give the weights latexmath:[w_s/m_s] in place of latexmath:[1/m_s].
+* *H3, number normalization.* The Noether charge of the global phase of each species action is the particle number.
+* *H4, slice and tube.* A named slice, the frame of stationarity for a stationary state, and a static tube between two times latexmath:[t_1] and latexmath:[t_2].
+* *H5, representative.* Closure is applied to one named representative of the Dirac action, and K1 and K2 do not force the choice. The adopted K3 names the slice representative latexmath:[\mathcal L_J] of the paragraph below. The second-order representative latexmath:[\mathcal L_2] is the Lorentz-scalar alternative. On shell the amplitude boundary term of either is the variation of a local surface density, latexmath:[\delta Y^\mu=2\varepsilon Y^\mu] for latexmath:[\mathcal L_2] and latexmath:[\delta Z^i=2\varepsilon Z^i] for latexmath:[\mathcal L_J], with latexmath:[Y^\mu] and latexmath:[Z^i] real bilinears defined in Steps 4.8 and 4.9 of the QTAIM derivation. The latexmath:[\mathbf W] term of the Pauli form latexmath:[\lvert\boldsymbol\sigma\cdot\boldsymbol\pi\phi\rvert^2/2m] is of the same kind. The extra term of the Laplacian form, which carries a gradient of latexmath:[\varepsilon], is not. The relativistic form of K2 is open for the Dirac field.
+
+*Nonrelativistic case.* For the Schrödinger action of each species and the common rescaling, the boundary term of the first variation on the static tube is
+
+[stem]
+++++
+\delta W_{\partial\Omega}
+=-\frac{\hbar^2}{2m_e}\int_{t_1}^{t_2}dt\oint_{\partial\Omega}
+\varepsilon\,\nabla\Gamma_{\mathrm{MC}}\cdot\mathbf n\,dS,
+\qquad
+\Gamma_{\mathrm{MC}}=\sum_s\frac{m_e}{m_s}\,\rho_s .
+++++
+
+The weights are the ratios of the coefficients latexmath:[1/m_s] of the kinetic terms, so they are derived and not chosen. Closure is latexmath:[\nabla\Gamma_{\mathrm{MC}}\cdot\mathbf n=0] on every regular patch. This holds for the gradient (Bader) form of the kinetic term, the representative that K1 and K2 name. The Laplacian form has a different strict condition, latexmath:[\rho=0], which a positive density never meets. Closure up to the variation of a surface functional is not a criterion, because every sphere about a hydrogenic nucleus has latexmath:[-\tfrac12\varepsilon\partial_r\rho=Z\varepsilon\rho=\delta\bigl(\tfrac Z2\rho\bigr)] in atomic units. The representative has to be named.
+
+*First-order Dirac action.* For the Hermitian first-order action, latexmath:[\delta\psi=\varepsilon\psi] gives latexmath:[\delta\mathcal L_H=2\varepsilon\mathcal L_H], with no derivative of latexmath:[\varepsilon]. It has no amplitude boundary term, so K3 selects no surface from it for any four-component density, including the single-species latexmath:[J^0]. A zero-flux condition has to come from a representative that carries an amplitude boundary term.
+
+*Second-order Dirac action.* The squared Dirac (Feynman and Gell-Mann) action latexmath:[\mathcal L_2], taken as one representative, does have one. In units latexmath:[\hbar=c=1], for Dirac species with mass parameters latexmath:[m_s] in the same latexmath:[A_\mu], with a contact interaction and one common latexmath:[\varepsilon], the boundary current and the closure field of latexmath:[\mathcal L_2] are
+
+[stem]
+++++
+\mathcal B^\mu=\varepsilon\sum_s\frac{1}{2m_s}\,\partial^\mu(\bar\psi_s\psi_s),
+\qquad
+\Gamma^{(2)}=\sum_s\frac{m_e}{m_s}\,\bar\psi_s\psi_s ,
+++++
+
+with latexmath:[\bar\psi_s=\psi_s^\dagger\gamma^0]. On a static tube closure of latexmath:[\mathcal L_2] is latexmath:[\nabla\Gamma^{(2)}\cdot\mathbf n=0]. The weights are latexmath:[1/m_s] with the mass parameter of the Lagrangian, the rest mass, at every order in latexmath:[1/c], for every representative that is normalized to the nonrelativistic gradient form. The bilinear of the closure condition depends on the representative. For latexmath:[\mathcal L_2] it is the closure scalar latexmath:[\bar\psi\psi]. The adopted K3 does not name latexmath:[\mathcal L_2].
+
+*Small component.* With latexmath:[\rho_L] and latexmath:[\rho_\chi] the large- and small-component densities of a Dirac species,
+
+[stem]
+++++
+J^0=\rho_L+\rho_\chi,
+\qquad
+\bar\psi\psi=\rho_L-\rho_\chi,
+\qquad
+J^0=\bar\psi\psi+2\rho_\chi .
+++++
+
+*Slice representative.* The first-order action has a second representative that is built from slice data only. With the residual latexmath:[R] of the Dirac equation, latexmath:[\mathcal L_H=\mathrm{Re}\,\psi^\dagger R] and
+
+[stem]
+++++
+\mathcal L_J=\mathcal L_H+\nabla\!\cdot\!\mathbf Z,
+\qquad
+\mathbf Z=-\tfrac{\hbar c}{2}\,\bar\psi\sigma^{0i}\psi\,\mathbf e_i
++\tfrac{\hbar}{2m}\,\mathrm{Re}\bigl(\psi^\dagger(\boldsymbol\Sigma\times\boldsymbol\pi)\psi\bigr).
+++++
+
+The independent review constructed it, and the independent verification proved its identities symbolically with latexmath:[\hbar] and latexmath:[c] explicit, in two gamma representations, and checked them on exact states: hydrogenic 1s, latexmath:[2s_{1/2}] and latexmath:[2p_{1/2}] at a point nucleus, latexmath:[2p_{1/2}] and 1s at a finite nucleus, latexmath:[j=3/2] states of a central potential, and superpositions that are neither spherical nor stationary. The divergence does not change the field equation, which is the Dirac equation. The variation is latexmath:[\delta Z^i=2\varepsilon Z^i], with no gradient of latexmath:[\varepsilon]. Off shell, latexmath:[Z^i=-\frac{\hbar^2}{4m}(\partial_iJ^0+c^{-2}\partial_tj^i)+\frac{\hbar}{2mc}\mathrm{Im}(\psi^\dagger\alpha_iR)], so on a solution the boundary term is
+
+[stem]
+++++
+-\varepsilon\sum_s\frac{\hbar^2}{2m_s}\,\mathbf n\cdot\bigl(\nabla J_s^0+c^{-2}\partial_t\mathbf j_s\bigr),
+++++
+
+which for a stationary state is latexmath:[-\frac{\hbar^2}{2m_e}\varepsilon\,\partial_n\Gamma_{\mathrm{MC}}^{\mathrm{rel}}]. Strict closure is then the zero flux of latexmath:[J^0] for latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}], with the weights latexmath:[1/m_s]. The limit latexmath:[c\to\infty] is the gradient form, and it fixes the coefficient of the added divergence to one. latexmath:[\mathbf Z] is the only boundary vector in the class stated in K3, by an exact enumeration of 192 real parameters in both gamma representations. The boundary vectors that interpolate between latexmath:[\mathbf Z] and the boundary vector of latexmath:[\mathcal L_2] close latexmath:[\rho_L+\lambda\rho_\chi], with latexmath:[\lambda=1] giving latexmath:[J^0] and latexmath:[\lambda=-1] giving latexmath:[\bar\psi\psi], and latexmath:[\bar\psi\psi] is unreachable in the class. Naming latexmath:[\mathcal L_J] is hypothesis H5. The adopted K3 names it, and the statement holds under these conditions.
+
+* *Strict closure.* Because latexmath:[\delta Z^i=2\varepsilon Z^i], the whole boundary term is the variation of a surface density, and a weaker notion of closure would close every region.
+* *On shell, with minimal coupling.* A local scalar potential, latexmath:[\mathbf A] inside latexmath:[\boldsymbol\pi] and a density–density coupling leave no remainder. A Gaunt or Breit term outside latexmath:[\boldsymbol\pi], or a finite-basis residual, leaves the remainder latexmath:[\frac{\hbar}{mc}\,\varepsilon\,\mathrm{Im}(\psi^\dagger\alpha_nR)], linear in the Dirac residual latexmath:[R].
+* *Stationary states.* This is for the zero-flux form. Otherwise the condition is latexmath:[\mathbf n\cdot\sum_sm_s^{-1}(\nabla J_s^0+c^{-2}\partial_t\mathbf j_s)=0]. The states of the planned demonstration are time dependent, so the full condition applies there, and with a scaled speed of light the second term grows. A result has to state which condition it reports.
+* *Normalization.* The coefficient of the added divergence is one for every species. H3 cannot fix it, and the limit latexmath:[c\to\infty] does.
+* *A named representative.* latexmath:[\mathcal L_J] is a hypothesis of the rank of H5, unique in the class above, and not forced by K1 and K2.
+* *Positivity.* K2 positivity is not established for latexmath:[\mathcal L_J]. Its kinetic density is negative within a Compton wavelength of a nucleus.
+* *Slice covariance only.* latexmath:[\mathcal L_J] depends on the slice normal, as the selector latexmath:[\rho_u=u_\mu J^\mu] does.
+* *Regularity.* At a point nucleus the divergence theorem holds without a term at the nucleus for latexmath:[Z\le118] (hand-derived, not machine-checked). A finite nucleus needs no condition.
+* *Wording.* latexmath:[\mathcal L_J] is of degree two in first derivatives. It is the slice representative of the first-order action and not a first-order Lagrangian.
+
+*(a) Which bilinear.* The bilinear of the closure condition depends on the representative of the action. It is the closure scalar latexmath:[\bar\psi\psi] for latexmath:[\mathcal L_2], latexmath:[J^0] for the slice representative latexmath:[\mathcal L_J], latexmath:[\rho_L+\lambda\rho_\chi] for the family between them, and the large-component density for the elimination action. K1 and K2 do not choose among them. The adopted K3 names latexmath:[\mathcal L_J], so for a stationary state latexmath:[J^0] is the closure field of a named representative, which is a hypothesis of the rank of H5. The scalar latexmath:[\bar\psi\psi] is the closure scalar of latexmath:[\mathcal L_2] only, and latexmath:[J^0-\bar\psi\psi=2\rho_\chi]. Within the family latexmath:[\psi^\dagger M\mathcal O\psi] of Lagrangians for the squared Dirac operator latexmath:[\mathcal O], the pairing is latexmath:[M\propto\gamma^0], up to a pseudoscalar term that parity excludes, and latexmath:[M=1], which would give latexmath:[\psi^\dagger\psi], fails wherever the electric field is nonzero. Relative to the representative latexmath:[\mathcal L_2], the amplitude boundary term on a zero-flux surface of latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}] equals latexmath:[\varepsilon\sum_s m_s^{-1}\partial_n\rho_{\chi,s}]. This residual of latexmath:[\mathcal L_2] is of order latexmath:[c^{-2}], it is a property of that representative and not of the axiom, and it is absent for latexmath:[\mathcal L_J]. The selector field is built from number densities, which are nonnegative, and latexmath:[\bar\psi\psi] is not. It is negative for one-particle states: near the nucleus for every state with latexmath:[\kappa>0], and exactly latexmath:[-\rho_\chi(0)] at the origin for a latexmath:[p_{1/2}] state at a finite nucleus. In hydrogenic-shell models of closed-shell Pb the total scalar stays positive, not below latexmath:[0.749\,J^0]. No Dirac–Fock atom was computed.
+
+*(b) The spin term.* The Gordon spin-magnetization current is identically conserved and does not enter the amplitude boundary term of the second-order action, where the Pauli coupling is a multiplication term. It enters the phase channel as an allowed current of K3 (decision D1) and imposes no pointwise condition. The componentwise Pauli form that K1 and K2 name has only the amplitude term latexmath:[-(\varepsilon/2m)\nabla\rho]. In the form latexmath:[\lvert\boldsymbol\sigma\cdot\boldsymbol\pi\phi\rvert^2/2m] the curl of the spin density appears in the phase channel, as an allowed current: it is divergence-free and has zero net flux, though it is not zero pointwise. The amplitude channel of that representative has the extra term latexmath:[-(\varepsilon/m)\mathbf W]. It is built from the spin-current vector latexmath:[\mathbf W] (the real part of the spin-current bilinear), not from the curl of the spin density (the imaginary part). latexmath:[\mathbf W] is not divergence-free, so that term is not an allowed current. The strict condition of that representative is latexmath:[\mathbf n\cdot(\nabla\rho+2\mathbf W)=0], and the componentwise representative has neither the term nor the condition. K2 does not choose between the two forms, because both are pointwise nonnegative. The componentwise form is a designation of the First Principles page (FP-06).
+
+*(c) The mass.* The coefficient is latexmath:[1/2m_s] with the mass parameter of the Lagrangian, the rest mass, for representatives that are normalized to the nonrelativistic gradient form, for stationary and nonstationary states alike. The factor latexmath:[(E-V)/m] multiplies latexmath:[\bar\psi\psi] only in the phase-channel density. The energy-dependent mass belongs to the action that eliminates the small component exactly, whose coefficient depends on energy and position and cannot be assigned to one species of a correlated state. K3 is not applied to that action. This is the laboratory-frame field action. After separation of the center of mass there are reduced masses and mass-polarization cross terms, which the derivation does not treat.
+
+*(d) The mixed case.* For Dirac electrons with Schrödinger nuclei the slice representative latexmath:[\mathcal L_J] closes on latexmath:[J_e^0+\sum_p(m_e/m_p)\rho_p], which is the adopted field. Its nuclear term is that of a Schrödinger species in the gradient form, latexmath:[-\frac{\hbar^2}{2m_p}\varepsilon\,\partial_i\rho_p]. The second-order representative latexmath:[\mathcal L_2] closes on latexmath:[\bar\psi_e\psi_e+\sum_p(m_e/m_p)\rho_p]. The Schrödinger nucleus neglects corrections of relative size latexmath:[T/(m_pc^2)], about latexmath:[10^{-9}] for 1 eV.
+
+*Scope.* Every species enters through its number density, and the weights depend on the mass only, so a positron has the weight 1. Its closure bilinear is formed from its own positive-energy spinor and not from the conjugate of an electron solution. A spin-0 species has the same structure with the closure bilinear latexmath:[\lvert\varphi\rvert^2], and a relativistic boson would need the Feshbach–Villars positive-norm density. The derivation holds in the no-pair, subcritical regime, below the critical charge latexmath:[Z_{\mathrm{cr}}\approx173], and says nothing outside it.
+
+*Size of the picture change.* The picture change from latexmath:[J^0] to the Pauli (Foldy–Wouthuysen) density is, at leading order, a pure divergence, so it integrates to zero and moves the population of a region only through a surface term. Its relative size is latexmath:[\mathcal O((\alpha Z)^2)] for populations and outside a Compton wavelength of the nuclei. Within about a Compton wavelength of a nucleus the relative difference is larger and is not of that order: it is of first order in latexmath:[\alpha Z]. To first order in the potential, latexmath:[(J^0-\rho_{\mathrm{FW}})/\rho_{\mathrm{FW}}\approx-\tfrac4\pi(\sqrt2-1)\,\alpha Z\ln(\lambda_C/R_N)+\mathcal O(\alpha Z)] at the nucleus, and for a point nucleus the relative difference is bounded only by latexmath:[-1]. For light atoms that region holds very little population, and for a heavy core it is a large part of the 1s shell. Section 6 of the https://ericcbrown.com/QTAIM/flagship-h2p-hdp/#gamma-mc-rel-derivation[QTAIM derivation] gives the numbers, which are not repeated here: the picture-change differences for hydrogenic 1s ions with latexmath:[Z=1], 8, 82 and 92, exact and at leading order, and the displacement of the zero-flux point of a two-center model.
+
+*Decisions of 2026-12-23.* D1 makes the Gordon spin-magnetization current an allowed current of the phase channel, and it removes nothing from the amplitude condition. D2 fixes the selector density as latexmath:[J^0] in the Dirac picture. It was adopted first as a convention, and the maintainer then adopted option (ii) of K3: for a stationary state latexmath:[J^0] is the closure field of the slice representative latexmath:[\mathcal L_J], a hypothesis of the rank of H5. D3 names the planned showcase, tetrahedral latexmath:[\mathrm H_4^{q+}] in an applied field. The showcase is planned work, and no result is claimed.
+
+The table gives the status of each statement, the order in latexmath:[1/c] at which it holds, and its basis on the QTAIM page. A derived statement follows from the stated hypotheses by the steps cited.
+
+[cols="1,7,4,2,5",options="header"]
+|===
+|Row |Statement |Status |Order in 1/c |Basis
+
+|1
+|Nonrelativistic closure is latexmath:[\nabla\Gamma_{\mathrm{MC}}\cdot\mathbf n=0] with the weights latexmath:[m_e/m_s].
+|Derived
+|latexmath:[c^0]
+|H1, H2, H3 and the gradient form (Steps 2.1 to 2.3; c01, c02).
+
+|2
+|The Laplacian form has a different strict condition, latexmath:[\rho=0], which a positive density never meets.
+|Derived
+|latexmath:[c^0]
+|Step 2.4 (c01).
+
+|3
+|The first-order Hermitian Dirac action has no amplitude boundary term. K3 selects nothing from it, for any four-component density, including the single-species latexmath:[J^0].
+|Derived
+|all orders
+|Section 3 (c03).
+
+|4
+|For the representative latexmath:[\mathcal L_2] the amplitude boundary term is latexmath:[(\varepsilon/2m)\,\partial^\mu(\bar\psi\psi)]. The weights are latexmath:[1/m_s].
+|Derived
+|all orders
+|H1 to H3 and H5 (Steps 4.5 and 4.6; c05, c06).
+
+|5
+|K3 is applied to a named representative of the Dirac action: latexmath:[\mathcal L_J] in the adopted wording, latexmath:[\mathcal L_2] as the Lorentz-scalar alternative.
+|Hypothesis (H5)
+|none
+|K2 is open for the Dirac field. The choice is that of one surface functional among several (Steps 4.8 and 4.9).
+
+|6
+|Within the family latexmath:[\psi^\dagger M\mathcal O\psi] the pairing is latexmath:[\gamma^0], with the bilinear latexmath:[\bar\psi\psi], and latexmath:[M=1] fails.
+|Derived
+|all orders
+|A nonzero electric field (Step 4.4; c05).
+
+|7
+|latexmath:[m_s] is the rest mass, for representatives that are normalized to the nonrelativistic gradient form.
+|Derived, conditional on the representative
+|all orders
+|Step 4.5. The elimination action, with the coefficient latexmath:[1/(E-V+m)], is not used (c14).
+
+|8
+|One common latexmath:[\varepsilon] for all species.
+|Hypothesis (H2)
+|none
+|It defines one multicomponent region (c02).
+
+|9
+|The selector density is latexmath:[J^0], the closure field of the slice representative latexmath:[\mathcal L_J] for a stationary state (option (ii) of Section 9). latexmath:[\bar\psi\psi] is the closure scalar of latexmath:[\mathcal L_2] only.
+|Hypothesis (H5), with latexmath:[\mathcal L_J] named. Derived under the conditions of Step 4.9
+|all orders, on shell, minimal coupling
+|Step 4.9 (identity (Zs); symbolic proof; exact states). latexmath:[J^0-\bar\psi\psi=2\rho_\chi] (Section 5, part a, and Section 6).
+
+|10
+|The picture change from latexmath:[J^0] to the Pauli density latexmath:[\rho_{\mathrm{FW}}] is a divergence, latexmath:[J^0-\rho_{\mathrm{FW}}=\tfrac{\alpha^2}{8}\nabla^2\rho+\tfrac{\alpha^2}{4}\nabla\cdot\mathbf W+\mathcal O(\alpha^4)] in atomic units.
+|Approximation, derived. A derivative expansion in the electron Compton wavelength, valid beyond about two Compton wavelengths of a nucleus.
+|latexmath:[c^{-2}]
+|Smooth densities (c09, c12, c12b).
+
+|11
+|Exact Foldy–Wouthuysen densities of hydrogenic 1s ions, the displacement of the zero-flux point of a two-center model, and the first-order law at the nucleus.
+|Computed in the derivation, model. Not computed by the library.
+|all orders in latexmath:[\alpha Z]
+|Gaussian nucleus and the Eriksen transformation (c12, c13; r05b of the independent review).
+
+|12
+|The Gordon spin current is an allowed current. It adds nothing to the amplitude boundary term of the second-order action. The curl of the spin density is the phase-channel boundary term of the latexmath:[\lvert\boldsymbol\sigma\cdot\boldsymbol\pi\phi\rvert^2/2m] form.
+|Decision D1 and derived properties
+|all orders
+|c04, c05, c08, c08b.
+
+|13
+|In the Pauli form latexmath:[\lvert\boldsymbol\sigma\cdot\boldsymbol\pi\phi\rvert^2/2m] the extra amplitude term is latexmath:[-(\varepsilon/m)W_k]: not divergence-free, and not the curl of the spin density. The strict condition of that representative is latexmath:[\mathbf n\cdot(\nabla\rho+2\mathbf W)=0].
+|Derived
+|latexmath:[c^0]
+|c08, c08b.
+
+|14
+|Mixed treatment, Dirac electrons with Schrödinger nuclei: latexmath:[J_e^0+\sum_p(m_e/m_p)\rho_p].
+|Weights derived. The Schrödinger nucleus is an approximation of relative size latexmath:[T/(m_pc^2)\sim10^{-9}]. The electron bilinear is latexmath:[J^0], the closure field of latexmath:[\mathcal L_J] (row 9).
+|latexmath:[c^{-2}] in the nuclear sector
+|c06; Step 4.9.
+
+|15
+|Spin-0 species have the same structure, with latexmath:[\lvert\varphi\rvert^2] as the closure bilinear.
+|Derived
+|all orders
+|c15.
+
+|16
+|The slice form latexmath:[\sum_s(m_e/m_s)J_s^\mu u_\mu] exceeds the closure field latexmath:[\Gamma^{(2)}] of latexmath:[\mathcal L_2] by latexmath:[2\sum_s(m_e/m_s)\rho_{\chi,s}^{(u)}\ge0].
+|Derived relation, proved for a general spinor and for any positive one-body density matrix. In the rest frame of a stationary state the slice form is the closure field of latexmath:[\mathcal L_J].
+|latexmath:[c^{-2}]
+|c07; r07 of the independent review; Step 4.9.
+
+|17
+|The field is defined in the no-pair, subcritical regime.
+|Scope
+|none
+|Charge below the critical charge latexmath:[Z_{\mathrm{cr}}\approx173].
+
+|18
+|Tetrahedral latexmath:[\mathrm H_4^{q+}] in an applied field: the demonstration.
+|Planned. No result.
+|none
+|Section 10 of the QTAIM derivation and <<sec-gamma-mc-rel-demo>>. Adopted; implementation planned for 1.2.0.
+
+|19
+|The slice representative latexmath:[\mathcal L_J] has latexmath:[J^0] as its closure field for stationary states, and it is unique in the class stated in Step 4.9.
+|Derived and verified: symbolic proof in two gamma representations, an exact enumeration of the class, and exact-state tests. Named in K3 as a hypothesis of the rank of H5.
+|all orders, on shell, minimal coupling
+|Step 4.9; Section 9, option (ii). Independent verification, scripts v01 to v07.
+
+|20
+|K2 positivity for latexmath:[\mathcal L_J]; the algebraic identity of latexmath:[\mathcal L_J] in Lean.
+|Open
+|none
+|Step 4.9 (positivity fails at the Compton scale); the register of loose ends.
+|===
+
+No row of this table is computed by the library: the rows are statements of the derivation. The basins of latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}] that `aim mc` computes (1.1.0) are a diagnostic of a Red field and no claim of the theory. The demonstration of row 18 is planned for 1.2.0.
+// GAMMA_MC_REL_DERIVATION_END
+
+[[sec-gamma-mc-rel-demo]]
+===== Demonstration system
+
+A demonstration needs relativistic electrons, quantum nuclei and a molecular graph that changes in real time, and each must change the field visibly in the same state. At the physical speed of light the two axes oppose each other. The relativistic corrections scale as latexmath:[(\alpha Z)^2], so a heavy element has a strong relativistic axis. A species enters latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}] with the weight latexmath:[m_e/m_s] and changes the field only where its density is delocalized, so heavy nuclei leave no visible trace in it. Hydrogen has the multicomponent axis fully on and a relativistic term that is small and important. A scaled speed of light on hydrogen supplies the strong relativistic axis, as a model device.
+
+The planned flagship is therefore tetrahedral latexmath:[\mathrm H_4^{q+}] in an applied electromagnetic field, with one-electron latexmath:[\mathrm H_4^{3+}] first, computed by AIM itself in full-component Dirac–Maxwell form. The model has one Dirac electron (relativistic NEO-FCI), four quantum protons, the electron–proton Gaunt and Breit terms, a scaled-latexmath:[c] dial, static and time-dependent electric and magnetic fields, the latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}] basins and the punctured-Maxwell basin interaction energies. Three reasons favor it. The tetrahedron gives symmetry to work with and shows every kind of critical point. The term latexmath:[\alpha^2\approx5.3\times10^{-5}] of hydrogen is small and important: it separates the reporting rungs from one another and from spectroscopy, and AIM's integration resolves it, since the closure of water is good to latexmath:[10^{-7}] e. The applied field completes the Dirac–Maxwell form, lowers the symmetry under control, and as a laser supplies the drive that the driven spacetime events need.
+
+The grid compares the candidates. The latexmath:[(\alpha Z)^2] column uses latexmath:[\alpha] from CODATA 2022, and the weights use the CODATA 2022 proton–electron mass ratio and standard atomic masses. For Au the value is 0.33, since latexmath:[(79\alpha)^2=0.332].
+
+[cols="2,3,3,3,4,3",options="header"]
+|===
+|System |Relativistic axis, latexmath:[(\alpha Z)^2] |Multicomponent axis, latexmath:[m_e/m_s] and delocalization |Molecular graph |Tractability |Verdict
+
+|latexmath:[\mathrm H_4^{q+}] in an applied field
+|Small and important: latexmath:[5.3\times10^{-5}] (latexmath:[Z=1]) at the physical speed of light. The scaled-latexmath:[c] dial supplies the strong axis.
+|Fully on: a proton has latexmath:[5.4\times10^{-4}] and a zero-point spread of a few tenths of a bohr.
+|Yes. The tetrahedron shows every kind of critical point. AIM's clamped nonrelativistic FCI of one-electron latexmath:[\mathrm H_4^{3+}] (latexmath:[T_d], edge 3.2 bohr, cc-pVDZ) gives 15 critical points, 4 nuclear, 6 bond, 4 ring and 1 cage, with Euler characteristic 1 (probe of 2026-12-23).
+|Planned for 1.2.0. Today the engine runs clamped, nonrelativistic, and with an electric field. The NEO-FCI takes one electron with one or two quantum protons, a relativistic run requires NEO, and a magnetic field requires the relativistic path.
+|The planned flagship.
+
+|latexmath:[\mathrm{Au}_4^{q+}]
+|Strong: 0.33 (latexmath:[Z=79]).
+|Off: latexmath:[^{197}\mathrm{Au}] has latexmath:[2.8\times10^{-6}], and the nuclei leave no visible trace in the field.
+|Yes, planar. Relativity itself produces the shape, so it lies outside the tetrahedral breathing model.
+|Its 316 electrons exclude an exact time-dependent treatment. Static clamped-nucleus work is possible.
+|Rejected as the showcase. A good static demonstration of latexmath:[\rho] against latexmath:[J^0]. It cannot show the multicomponent column.
+
+|latexmath:[\mathrm U_4^{367+}] (four U nuclei, one electron)
+|Strong: 0.45 (latexmath:[Z=92]). The united charge, 368, exceeds the critical charge latexmath:[Z_{\mathrm{cr}}\approx173].
+|Off: latexmath:[^{238}\mathrm U] has latexmath:[2.3\times10^{-6}], with spreads of a few hundredths of a bohr.
+|No. At chemical separations the topology is four isolated maxima.
+|An exact one-body Dirac problem. Shared density needs separations near latexmath:[10^{-2}] bohr, where the problem is supercritical and a single bound-state latexmath:[J^0] is not defined.
+|Rejected. Supercritical, a study in quantum electrodynamics and not a demonstration of AIM.
+|===
+
+The engine limits were found by a probe on 2026-12-23 and live in the argument checks of the FCI driver in `src/aim_fci.c`. The NEO-FCI takes one electron with one or two quantum protons, so four protons are not yet possible. A relativistic run requires NEO, so there is no clamped Dirac run. A magnetic field requires the relativistic path. What works today is clamped, nonrelativistic, and with an electric field. The gaps are the full-component engine for latexmath:[\mathrm H_4], time dependence with a drive, because the scaled-coordinate FE-DVR of `src/aim_h4_scale_fedvr.c` computes no density, and QED terms for latexmath:[\mathrm H_4]. The latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}] basins shipped in 1.1.0. Adopted; implementation planned for 1.2.0: the full-component engine for latexmath:[\mathrm H_4].
+
+The flagship has two dials: the scaled speed of light, and the applied field. Static fields lower the symmetry under control and turn the symmetry-degenerate collapses of breathing into generic spacetime events. A time-dependent laser drive supplies the drive that the driven events need. Every entry of the grid is planned for 1.2.0.
+
+[cols="4,2,2,4",options="header"]
+|===
+|Applied field |Physical latexmath:[c] |Scaled latexmath:[c] |Role
+
+|None, latexmath:[T_d]
+|planned for 1.2.0
+|planned for 1.2.0
+|The symmetric reference.
+
+|Static field along a three-fold axis (latexmath:[T_d\to C_{3v}] for an electric field)
+|planned for 1.2.0
+|planned for 1.2.0
+|Lowers the symmetry under control.
+
+|Static field along a two-fold axis (latexmath:[C_{2v}] for an electric field)
+|planned for 1.2.0
+|planned for 1.2.0
+|Lowers the symmetry under control.
+
+|Time-dependent laser drive
+|planned for 1.2.0
+|planned for 1.2.0
+|Supplies the drive that the driven spacetime events need.
+|===
+
+The flagship is planned work for 1.2.0, and no result of the flagship is claimed. The https://ericcbrown.com/QTAIM/flagship-h2p-hdp/#gamma-mc-rel-demo[QTAIM page on the flagship pilot] gives the argument in full.
+
+[[sec-gamma-mc-rel-loose-ends]]
+===== Loose ends
+
+The register of loose ends records, for each theoretical point behind the field, how it closes, who owns it and its status. An item closes only by a proof, a computed number or a recorded maintainer decision. The rows below are the theoretical items of the register. Lean items are in progress. In the status column, "derived" means derived from the stated hypotheses and checked in Wolfram Language outside this repository, and section numbers refer to the derivation on the https://ericcbrown.com/QTAIM/flagship-h2p-hdp/#gamma-mc-rel-derivation[QTAIM page], which the previous subsection condenses. Rows G1 to G6 concern spacetime critical points, the two H rows record the decision on the selector density and the closure scalar, and the three rows labelled J concern the slice representative of option (ii) of K3.
+
+[cols="1,5,4,2,3",options="header"]
+|===
+|Item |Loose end |How it closes |Owner |Status
+
+|A1
+|Under a real rescaling the first-order Dirac action has no boundary term, so the closure condition (K3) alone selects no surface.
+|A proof, pointwise and in box form. The First Principles page already carries the earlier statement, that the first-order Dirac action leaves no amplitude boundary term, as a claim (FP-26) that Lean checks.
+|Lean L1
+|derived and checked in Wolfram Language (derivation, Section 3); Lean in progress
+
+|A2
+|The componentwise Pauli form, which K1 and K2 name, has the amplitude boundary term latexmath:[-\frac{\varepsilon}{2m}\nabla\rho]. The form with the squared operator adds the term latexmath:[-\frac{\varepsilon}{m}\mathbf W], built from the spin-current vector latexmath:[\mathbf W], which is not the curl of the spin density. The curl sits in the phase channel as an allowed current.
+|A proof and an exact check. This corrects the earlier statement of the loose end in terms of the curl of the spin density.
+|Lean L2, derivation
+|derived and checked in Wolfram Language (derivation, Section 5, part b); Lean in progress
+
+|A3
+|The Gordon spin-magnetization current, and the curl of the spin density in the phase channel of the Pauli form, are conserved with zero net flux through a closed surface, so they are allowed currents. Neither enters the amplitude boundary term of the second-order action. Both are statements about the phase channel.
+|A proof.
+|Lean L3
+|derived and checked in Wolfram Language (derivation, Sections 4 and 5); decision recorded on 2026-12-23; Lean in progress
+
+|A4
+|A common rescaling gives inverse-mass weights, so the condition is the zero flux of latexmath:[\Gamma].
+|A proof.
+|Lean L4
+|derived and checked in Wolfram Language (derivation, Sections 2 and 4); Lean in progress
+
+|A5
+|The wording of the closure axiom (K3) must name the representative of the reduction that the law (K1) designates on the slice, the normalization of the species fields, the common rescaling and the selector field latexmath:[\Gamma].
+|Register revision of K3, with a new row in the revision history of the first-principles source.
+|Maintainer
+|approved 2026-12-23 and replaced the same day by the wording of the independent review of the derivation. Its convention of option (i) was then replaced by option (ii), the slice representative (derivation, Section 9). Entered on the First Principles page; register version 1.9.
+
+|B1
+|Picture change: the Dirac-picture latexmath:[J^0] against the Pauli (Foldy–Wouthuysen) density, at order latexmath:[\mathcal O((\alpha Z)^2)] outside a Compton wavelength of the nuclei and at order latexmath:[\mathcal O(\alpha Z\ln(\lambda_C/R_N))] at them.
+|No longer a convention: latexmath:[J^0] is the closure field of the named slice representative, which is a hypothesis, and the Pauli-picture density is that of the reduction. The numbers are in Section 6 of the derivation: the hydrogenic 1s differences for latexmath:[Z=1], 8, 82 and 92, exact and at leading order, and the displacement of the zero-flux point of a two-center model.
+|Derivation, with an exact check
+|numbers computed (derivation, Section 6)
+
+|B3
+|Which bilinear carries the second-order boundary term: latexmath:[\bar\psi\psi], latexmath:[\psi^\dagger\psi] or the large-component density.
+|A derivation. The bilinear depends on the representative of the action: latexmath:[\bar\psi\psi] for the second-order one, latexmath:[J^0] for the slice representative, the large-component density for the elimination action. K1 and K2 do not choose, and K3 names the slice representative.
+|Derivation
+|derived (derivation, Section 5, part a, and Steps 4.8 and 4.9); latexmath:[J^0] is the closure field of the named representative (derivation, Section 9)
+
+|B4
+|The rest mass latexmath:[m_s] for bound stationary states.
+|A derivation.
+|Derivation
+|derived (derivation, Section 5, part c) for representatives that are normalized to the nonrelativistic gradient form
+
+|C1
+|Spin-0 and integer-spin nuclei. For a Klein–Gordon species latexmath:[J^0] is a charge density and is not positive. Nuclei are nonrelativistic in every host.
+|Nuclear species enter as latexmath:[\rho_s], their nonrelativistic latexmath:[J^0], at the stated order. A relativistic bosonic species needs the Feshbach–Villars positive-norm density (derivation, Section 5, part e).
+|Maintainer
+|approved 2026-12-23
+
+|C2
+|Number, not charge; positrons. The weight is latexmath:[m_e/m_s=1] for a positron. Its number density latexmath:[\psi^\dagger\psi\ge0] enters, not its charge.
+|Number densities for every species, recorded. It agrees with the treatment of positrons in MC-QTAIM.
+|Maintainer
+|approved 2026-12-23
+
+|C3
+|The supercritical regime. Above latexmath:[Z_{\mathrm{cr}}\approx173] a single bound-state latexmath:[J^0] is undefined.
+|latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}] is defined in the no-pair, subcritical regime. Supercritical systems (latexmath:[\mathrm U_4^{367+}] at contact) get a named refusal.
+|Maintainer
+|approved 2026-12-23
+
+|C4
+|The mixed treatment, Dirac electrons with Schrödinger nuclei, latexmath:[J_e^0+(m_e/m_p)\rho_p].
+|A derivation of one explicit case.
+|Derivation
+|derived (derivation, Section 5, part d)
+
+|C5
+|The covariant form on a general slice, latexmath:[\sum_s(m_e/m_s)J_s^\mu u_\mu], and its link to the dilation-flux view.
+|A derivation.
+|Derivation
+|derived (derivation, Section 7)
+
+|C6
+|The body frame is required (the rotationally averaged density is spherical).
+|Proof if tractable; otherwise a recorded statement.
+|Lean L8
+|in progress
+
+|D1
+|Species kinetic energy depends on its form; only the sum is defined.
+|Proof with counterexample, plus numbers in AIM.
+|Lean L5, AIM
+|in progress
+
+|D2
+|Exact closure of the MC-IQA partition.
+|Proof, plus numerical residuals.
+|Lean L6, AIM
+|in progress
+
+|D3
+|Hartree-product species have latexmath:[\rho_{c,kl}=0].
+|Proof.
+|Lean L7
+|in progress
+
+|G1
+|The Schur form of a four-dimensional critical point. At a point with latexmath:[\nabla\rho=0], latexmath:[\partial_t\rho=0] and a nondegenerate spatial Hessian latexmath:[H_3], write latexmath:[h=\partial_t\nabla\rho]. The four-by-four Hessian is congruent to the block form with latexmath:[H_3] and the Schur complement latexmath:[\rho_{tt}-h^{\mathsf T}H_3^{-1}h]. So latexmath:[\mathrm{rank}_4] is 3 plus 1 if the Schur complement is not zero, and latexmath:[\mathrm{sig}_4] is the spatial signature plus the sign of the Schur complement.
+|A proof in finite-dimensional linear algebra, by Sylvester's law.
+|Lean
+|in progress
+
+|G2
+|The Schur complement is the second total time derivative of the density carried by the moving three-dimensional critical point, latexmath:[\tfrac{d^2}{dt^2}\rho(\mathbf r_{\mathrm{cp}}(t),t)=\rho_{tt}-h^{\mathsf T}H_3^{-1}h], with the velocity of the point equal to minus latexmath:[H_3^{-1}h] (implicit function theorem). A four-dimensional critical point is therefore a temporal extremum of the density on a critical-point worldline. The driven (coherent) spacetime event with latexmath:[\mathrm{rank}_4=4] and latexmath:[\mathrm{sig}_4=-2] is a bond critical point at a temporal maximum of its density.
+|A proof.
+|Lean
+|in progress
+
+|G3
+|Stationary states. latexmath:[\partial_t\rho=0] everywhere makes every three-dimensional critical point a worldline of four-dimensional critical points of latexmath:[\mathrm{rank}_4=3], the stationary ridge. They are reported and never searched for.
+|A trivial proof and a reporting rule. For the relativistic multicomponent field the rule is adopted; implementation planned for 1.2.0.
+|Lean and AIM
+|in progress
+
+|G4
+|Bond breaking is not a four-dimensional critical point. Creation and annihilation of critical points happens where the spatial Hessian is singular on a slice, generically with a nonzero time derivative of the density. The two event classes are reported separately, as turning points (births and deaths, folds) and as spacetime critical points (latexmath:[\nabla\rho=0] and latexmath:[\partial_t\rho=0]).
+|A statement with a generic counterexample, an explicit density, and a reporting rule. For the relativistic multicomponent field the rule is adopted; implementation planned for 1.2.0.
+|Lean and AIM
+|in progress
+
+|G5
+|A real initial state. If the wavefunction is real at the first time, the current and the time derivative of the density vanish everywhere on that slice, so the first slice is degenerate. A monotone explosion from rest may have no spacetime critical points. The latexmath:[\mathrm{rank}_4=4] events need a drive, such as a laser, or a bounce.
+|A proof from the continuity equation.
+|Lean
+|in progress
+
+|G6
+|Invariance and slicing. Under an affine change of spacetime coordinates the rank and signature at a critical point are invariant (Sylvester). The selector field depends on the slicing, since latexmath:[J^{0\prime}=\gamma(J^0-\mathbf v\cdot\mathbf J)]. Events therefore belong to a named slicing family.
+|A proof of the invariance part and a recorded statement.
+|Lean
+|in progress
+
+|H (selector)
+|The selector density stays latexmath:[J^0], and the scalar density latexmath:[\bar\psi\psi] is recorded as the closure scalar of the second-order representative only. It is not a particle density, it can be negative, and it is never used as a selector.
+|A recorded decision, stated with the decisions above.
+|Maintainer
+|decided on 2026-12-23
+
+|H (residual)
+|Relative to the second-order representative, the zero-flux surface of latexmath:[J^0] satisfies closure up to the small-component boundary term latexmath:[\varepsilon\sum_s m_s^{-1}\partial_n\rho_{\chi,s}]. The term is a property of the second-order representative and is absent for latexmath:[\mathcal L_J]. It is the recorded audit diagnostic of the second-order representative: AIM reports it for each basin and never rescales it. In the two-center model of the derivation (Section 6) the zero-flux point moves by about latexmath:[1.3\times10^{-3}] bohr between latexmath:[J^0] and latexmath:[\bar\psi\psi]. For latexmath:[\mathcal L_J] and an approximate state the independent verification proposes the remainder latexmath:[\frac{\hbar}{mc}\,\varepsilon\,\mathrm{Im}(\psi^\dagger\alpha_nR)] of Step 4.9 as the natural diagnostic. Which quantity AIM reports for latexmath:[\mathcal L_J] is open.
+|A recorded decision for the second-order term, and an audit diagnostic in AIM. The term is a property of the representative and not of the axiom. The reporting shipped in 1.1.0 (`small_component_boundary_flux`, for each basin).
+|Maintainer and AIM
+|decided on 2026-12-23 for the second-order term; reported for each basin since 1.1.0; the quantity reported for latexmath:[\mathcal L_J] is open
+
+|J (representative)
+|The slice representative latexmath:[\mathcal L_J] has latexmath:[J^0] as its closure field for stationary states. Its amplitude boundary current on shell is latexmath:[-\frac{\varepsilon}{2m}(\partial_iJ^0+c^{-2}\partial_tj^i)], and it is unique in the class stated in Step 4.9.
+|An independent verification: a symbolic proof in two gamma representations, an exact enumeration of the class in which it is unique, and tests on exact states (Step 4.9).
+|Derivation
+|verified under the conditions of Step 4.9; adopted in K3 as option (ii)
+
+|J (Lean L9)
+|The algebraic identity of the slice representative latexmath:[\mathcal L_J]: the Euler–Lagrange expression of the added divergence vanishes, the added vector is homogeneous under the rescaling, and its on-shell form.
+|A proof (Lean).
+|Lean
+|can proceed; verified symbolically
+
+|J (positivity)
+|Regional K2 positivity for the slice representative latexmath:[\mathcal L_J].
+|A positivity argument for the four-component case. The kinetic density of latexmath:[\mathcal L_J] is negative within a Compton wavelength of a nucleus (Step 4.9).
+|Derivation
+|open
+|===
+
+[[sec-two-paths-gamma-mc]]
+==== Two paths from the multicomponent field
+
+The field latexmath:[\Gamma_{\mathrm{MC}}] and its mass weights are the work of Goli, Nasertayoob and Shahbazian (2011 onward), who obtained them from the regional and local virial theorem of multicomponent systems. AIM has adopted an extension of the field to relativistic states, and two programs then lead from the same basins to an energy partition. Shahbazian's preprint, https://arxiv.org/abs/2611.23159[The MC-QTAIM: Why, How, and When?] (arXiv:2611.23159, 17 November 2026, sections 3.3 and 3.4), carries the https://doi.org/10.1021/ct0501093[interacting quantum atoms] method of Blanco, Martín Pendás and Francisco over to the basins of latexmath:[\Gamma_{\mathrm{MC}}] and calls the result MC-IQA. It dissects the energy of the nonrelativistic multicomponent Coulomb Hamiltonian in real space. Its two-particle terms are six-dimensional integrals over pairs of basins, and a charge-transfer reorganization energy takes the place of the deformation energy. It names inter-component electrostatics, as when a positron binds two hydrides, and inter-component correlation as new bonding resources. AIM builds the energy on the selector postulate and the punctured Maxwell field, which gives the basin interaction energy (BIE) of the Dirac–Maxwell theory. The preprint is cited as a preprint, and the table describes it in outline.
+
+[cols="2,5,5",options="header"]
+|===
+|Question |MC-IQA, the IQA path |BIE, the Dirac–Maxwell path
+
+|Atom definition
+|The zero-flux basins of latexmath:[\Gamma_{\mathrm{MC}}], which the preprint writes latexmath:[\Gamma^{(M)}].
+|The selector postulate (K1 to K3). On a named slice the closure condition (K3) gives the zero-flux surface of latexmath:[\Gamma_{\mathrm{MC}}], the same field, with the name and the weights of Goli and Shahbazian. The slice representative of the Dirac action extends it to latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}], with the decisions of 2026-12-23.
+
+|Locality of the interactions
+|Pairwise six-dimensional integrals over two basins. They are built from the same-species pair density latexmath:[\rho^{(2)}_{kk}] and the mixed-species pair density latexmath:[\rho^{(2)}_{kl}], each split into a classical part and an exchange–correlation part.
+|Regional integrals of local field-energy densities, which are three-dimensional densities of the slice, as the axiom on subsystems (K2) requires. The two agree exactly in total and in the sum over every partition (closure), and not term by term.
+
+|Relativity and magnetism
+|The nonrelativistic Coulomb Hamiltonian only.
+|The electric field energy and the Gaunt and Breit magnetic and retardation channels of the Dirac current, with the compactified tail beyond latexmath:[r_{\mathrm{far}}] evaluated explicitly and the molecular closure exact. The selector of the Dirac–Maxwell partition of a molecule is latexmath:[J^0], and latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}] is adopted for relativistic multicomponent states, whose basins `aim mc` computes since 1.1.0 (the basin interaction energies of that partition are planned for 1.2.0).
+
+|Species kinetic energy
+|The Laplacian form, species by species. The per-species values depend on the form, so only their sum is defined.
+|Both forms are reported for each species, with the gradient form latexmath:[G] as the representative that K2 requires. On a zero-flux surface of latexmath:[\Gamma_{\mathrm{MC}}] the sum over species is the same in both forms.
+
+|Statistics
+|Every component is taken to be a fermion.
+|Each species declares its statistics, fermion, boson or distinguishable, and its pair density comes from the state. Bosonic nuclei such as deuterons and latexmath:[^{4}\mathrm{He}], and distinguishable Hartree-product nuclei (NEO-HF), need their own exchange term or none.
+
+|Frame and time
+|A fixed body frame. The preprint does not apply it to fully nonadiabatic wavefunctions in its present form.
+|A body frame on a named slice, and beyond it joint-manifold searches, mass-conormal integration and spacetime (worldtube) events.
+
+|Deformation reference
+|The charge-transfer reorganization energy needs free-atom references.
+|Closure needs no reference. Where a deformation-type quantity is reported, its reference is stated.
+|===
+
+The row on species kinetic energy has a short derivation. With latexmath:[K_k] the Laplacian form and latexmath:[G_k] the gradient form of the kinetic energy density of species latexmath:[k], in atomic units, the difference of the two forms is a Laplacian, and the difference of the regional integrals is a surface term.
+
+[stem]
+++++
+K_k-G_k=-\frac{1}{4m_k}\nabla^2\rho_k,
+\qquad
+K_k(\Omega_p)-G_k(\Omega_p)=-\frac{1}{4m_k}\oint_{\partial\Omega_p}\nabla\rho_k\cdot\mathbf n\,dS.
+++++
+
+Zero flux of latexmath:[\Gamma_{\mathrm{MC}}] removes the surface term from the sum over species and not from any single species.
+
+[stem]
+++++
+\sum_k\bigl(K_k(\Omega_p)-G_k(\Omega_p)\bigr)
+=-\frac{1}{4m_e}\oint_{\partial\Omega_p}\nabla\Gamma_{\mathrm{MC}}\cdot\mathbf n\,dS=0.
+++++
+
+The species-resolved kinetic energies of MC-IQA therefore depend on the form, and only their sum is defined. A comparison must report both forms, or only the sum.
+
+MC-IQA is a planned walled-off literature comparator, adopted for the comparison and planned for 1.2.0. It would join the Keith–Bader and Oviedo IQA routines in `include/aim/legacy.h`, behind `AIM_ENABLE_LEGACY_LITERATURE`, as the proposed `aim_legacy_reconcile_mc_iqa`, with an exact sum-closure reconciliation to the BIE partition of the same state. It would use the same latexmath:[\Gamma_{\mathrm{MC}}] basins as BIE, take the species one-particle density matrices and the same-species and mixed-species pair densities, and report the intra-basin and basin-pair terms, their intra-component and inter-component parts, and the species kinetic energies in both forms. It would be defined for nonrelativistic multicomponent states only. A relativistic state would get a named refusal, because MC-IQA has no Gaunt or Breit channel and its source does not define a Coulomb dissection of a Dirac state. The first test states are AIM's own NEO-FCI, ChronusQ NEO-HF, DIRAC-NEO in its LL mode, and a positronic case from the literature if a published reference state can be reproduced. It is not implemented yet: release 1.1.0 has no such routine, and `include/aim/legacy.h` declares none. Adopted; implementation planned for 1.2.0.
+
 ==== The calculation and its AIM structure
 
 This relation between the quantum calculation and its regional interpretation is expressed by the project's working notation
@@ -324,7 +891,7 @@ image::figures/three-fields.{figure-format}[Matter field, selector current, and 
 
 The expression is the chemical Lagrangian with minimally coupled Dirac matter species in Gaussian electromagnetic units. Depending on the physical model, the nuclear matter can be represented by its own quantum reduction or by prescribed clamped sources. The Born–Oppenheimer calculation in a prescribed field uses the Pauli–Schrödinger reduction and fixed nuclear positions. When taking a limit or varying a regional action, identify the chosen Lagrangian representative and retain its surface terms. The kinetic-representative result below concerns the Pauli–Schrödinger slice and its stated family of divergence shifts. The punctured-Maxwell regional energy partition treats self terms and boundary contributions in the specified energy operator. It does not remove the Maxwell field from the chemical Lagrangian.
 
-The selector comparison records which physical and geometric criteria have been established for each field. Scalar and Pauli basin runs use latexmath:[\nabla\rho]. An increasing transform latexmath:[f(\rho)] preserves the orientation of those trajectories and supplies a descriptor of the same partition. Four-component runs use the spatial gradient of latexmath:[J^{0}] on the named source slice and report that the all-orders variational boundary derivation remains open alongside their result. The pointwise API also evaluates candidate quantities such as proper density and the mass-weighted multicomponent field. Testing a pointwise field or finding a spacetime event is a separate calculation from moving-boundary balance.
+The selector comparison records which physical and geometric criteria have been established for each field. Scalar and Pauli basin runs use latexmath:[\nabla\rho]. An increasing transform latexmath:[f(\rho)] preserves the orientation of those trajectories and supplies a descriptor of the same partition. Four-component runs use the spatial gradient of latexmath:[J^{0}] on the named source slice and report the selector mark M1 as open alongside their result: K3 (option (ii)) takes latexmath:[J^0] to be the closure field of the slice representative latexmath:[\mathcal L_J] of the first-order Dirac action for a stationary state, a hypothesis of the rank of H5, and the Euler–Lagrange equation of latexmath:[\mathcal L_J], its regional first variation and the uniqueness of its boundary vector remain open. The pointwise API also evaluates candidate quantities such as proper density and the mass-weighted multicomponent field. Testing a pointwise field or finding a spacetime event is a separate calculation from moving-boundary balance.
 
 ==== Space, time, and spacetime
 

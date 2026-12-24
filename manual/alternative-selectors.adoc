@@ -45,6 +45,11 @@ The registry scores alternatives against five marks. The five criteria are varia
 |2/5, Red
 |Green
 
+|Relativistic multicomponent density latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}]
+|open / open / yes / open / yes
+|2/5, Red
+|Green
+
 |Spatial probability current
 |yes / no / no / no / no
 |1/5, Red
@@ -66,7 +71,7 @@ The registry scores alternatives against five marks. The five criteria are varia
 |Red
 |===
 
-The table reports the current evidence marks. The status of each underlying derivation is given in First Principles. For example, the First Principles page labels some entries counted as `yes` as argued. The detailed claim status still controls what can be said. An `open` mark is missing evidence; it is not a failed test. The current registry gives `\rho_{\mathrm{prop}}` and `\Gamma_{\mathrm{MC}}` an `open` verdict because their remaining marks are open. By contrast, `\rho_S` has a definite failure of nonnegative density: it is indefinite. Resolving its open basin-geometry question cannot remove that failure. `\Gamma_{\mathrm{MC}}` has a special scope note below: its marks are present in the machine-readable registry, but the First Principles page says the historical construction has not been assessed there.
+The table reports the current evidence marks. The status of each underlying derivation is given in First Principles. For example, the First Principles page labels some entries counted as `yes` as argued. The detailed claim status still controls what can be said. An `open` mark is missing evidence; it is not a failed test. The current registry gives `\rho_{\mathrm{prop}}`, `\Gamma_{\mathrm{MC}}` and `\Gamma_{\mathrm{MC}}^{\mathrm{rel}}` an `open` verdict because their remaining marks are open. By contrast, `\rho_S` has a definite failure of nonnegative density: it is indefinite. Resolving its open basin-geometry question cannot remove that failure. `\Gamma_{\mathrm{MC}}` has a special scope note below: its marks are present in the machine-readable registry, but the First Principles page says the historical construction has not been assessed there.
 
 === Increasing transforms preserve one partition
 
@@ -83,7 +88,7 @@ The sign and zero cases matter. If latexmath:[f'<0] throughout the range, ascent
 
 === Relativistic density choices
 
-On a named observer slice, the four-component density latexmath:[\rho_u=u_\mu J^\mu] (latexmath:[J^0=\psi^\dagger\psi] in the observer's rest frame) counts electrons on that slice and includes both large and small spinor components. Its basins depend on latexmath:[u]. The spatial latexmath:[J^0] selector is Yellow because its all-orders four-component boundary derivation is open; the first-order Dirac amplitude term cancels, and the Pauli slice reduction supports the condition but does not establish that all-orders result. A time-dependent worldtube adds a separate open moving-region energy-balance question when the Maxwell field is dynamical. Report the observer, slice or foliation, state, current normalization, and the open mark with every result.
+On a named observer slice, the four-component density latexmath:[\rho_u=u_\mu J^\mu] (latexmath:[J^0=\psi^\dagger\psi] in the observer's rest frame) counts electrons on that slice and includes both large and small spinor components. Its basins depend on latexmath:[u]. The spatial latexmath:[J^0] selector is Yellow because the mark M1 stays open, by decision of the maintainer. The first-order Dirac action has no amplitude boundary term, so the closure condition of K3 selects nothing from it until a representative is named, and the selection is made at second order, where the amplitude channel carries a gradient. For a stationary state K3 (option (ii); <<sec-gamma-mc-rel>>) takes latexmath:[J^0] to be the closure field of the slice representative latexmath:[\mathcal L_J] of that action, under strict closure, on shell and for minimal coupling. Naming that representative is a hypothesis of the rank of H5 that K1 and K2 do not force. The Euler–Lagrange equation of latexmath:[\mathcal L_J], the regional first variation of its action and the uniqueness of its boundary vector remain open (the symbolic checks of 2026-12-23 support them, and the Lean statement is open), and so does K2 positivity of latexmath:[\mathcal L_J]. The Pauli slice reduction supports the condition for the Pauli density, which differs from latexmath:[J^0] by latexmath:[\mathcal O((\alpha Z)^2)] outside a Compton wavelength of the nuclei. A time-dependent worldtube adds a separate open moving-region energy-balance question when the Maxwell field is dynamical. Report the observer, slice or foliation, state, current normalization, and the open mark with every result.
 
 The scalar bilinear latexmath:[\rho_S=\bar\psi\psi] is Lorentz invariant, but it can have either sign. It therefore fails the nonnegative-density mark. The page also leaves its four-dimensional basin assignment open because Hessian inertia can vary. Its invariance does not repair the positivity failure.
 
@@ -111,6 +116,8 @@ The local Ehrenfest force density latexmath:[-\nabla\cdot\boldsymbol\sigma] is o
 The historical MC-QTAIM field latexmath:[\Gamma_{\mathrm{MC}}=\sum_s(m_e/m_s)\rho_s^{(1)}] is an inverse-mass-weighted sum of one-body species marginals in a body-frame three-dimensional description. It is not the electron density latexmath:[\Gamma_e], and it is not the joint electron–nuclear probability density. A joint-manifold partition is built from the full joint density over its configuration coordinates; a marginal selector instead sums or weights one-body densities. They answer different questions and must be named separately in results. `CONVENTIONS.md` §6 explicitly keeps three-dimensional latexmath:[\Gamma_{\mathrm{MC}}] topology distinct from joint-manifold topology.
 
 The First Principles §9 row calls latexmath:[\Gamma_{\mathrm{MC}}] “not assessed on this page.” The machine-readable registry records the boundary derivation, regional energy balance and basin geometry as open, with nonnegative density and openness met, and a best-case Green tier. This is a request for a separate assessment of the historical variational construction, The historical MC-QTAIM derivation stands on its own assumptions; see the pioneering Goli–Shahbazian work cited in <<sec-mcqtaim>>. For a quantum-nuclear calculation, state whether the analysis uses this one-body marginal or a joint-space selector; if another species-weighted spatial field is used, give its formula. Record the state and the coordinates of the partition.
+
+For relativistic multicomponent states the adopted selector is latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}=\sum_s(m_e/m_s)J_s^0], defined in <<sec-gamma-mc-rel>>. It reduces to latexmath:[J_e^0] for one species and to latexmath:[\Gamma_{\mathrm{MC}}] in the nonrelativistic limit. The registry lists it as `gamma_mc_rel` with the marks of latexmath:[\Gamma_{\mathrm{MC}}], none of them assessed for it: the tier is Red, the best case Green and the verdict open, and `aim run --selector` refuses it by policy. The library evaluates it for four-component electrons beside quantum species and integrates its basins as a diagnostic since 1.1.0 (`aim mc`, <<sec-gamma-mc-rel>>).
 
 === Choose the field for the observable
 

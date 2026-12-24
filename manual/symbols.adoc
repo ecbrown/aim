@@ -16,6 +16,7 @@ The following symbols are used in the theory and results of AIM. Unless a formul
 | latexmath:[\rho_L,\rho_\chi] | Large- and small-component densities of a Dirac spinor. Their sum is latexmath:[J^0].
 | latexmath:[\rho_S,\rho_{\mathrm{prop}}] | The Lorentz scalar and proper density, considered as separate selector candidates.
 | [[sym-mc]]latexmath:[\Gamma_{\mathrm{MC}}] | Mass-weighted multicomponent density constructed from species number-density marginals.
+| [[sym-mc-rel]]latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}},J_s^0] | Adopted relativistic multicomponent selector field, the mass-weighted sum of the species number densities latexmath:[J_s^0=\psi_s^\dagger\psi_s] on a named slice. The library evaluates it for four-component electrons beside quantum species and integrates its basins as a diagnostic of a Red field since 1.1.0 (`aim mc`); see <<sec-gamma-mc-rel>>.
 | latexmath:[p(X),A] | Normalized joint density and the inverse-mass matrix in joint configuration coordinates.
 |===
 
