@@ -840,8 +840,9 @@ AIM_API int32_t aim_h5_read_multinuclear_basins(
  *                                plus the electrostatic field energy located in the basin, (8 pi)^-1 integral over the basin
  *                                of |E_tot|^2 minus the self fields of the nuclei, with the nucleus of the basin punctured
  *                                (and the exchange-correlation field energy). The energy follows the field in space, not the
- *                                charges. Integrated by the adaptive ray integrator (aim refine --basins, a molecule of two
- *                                atoms with a maximum on each).
+ *                                charges. Integrated by the adaptive ray integrator, or by the lines of the natural flow
+ *                                when the ray route cannot verify or refuses the topology of a state that it supports: the
+ *                                name is that of the energy, and the rows of the two compare.
  *  "topological_component_sum"   The energy follows the charges, with the electron as the owner of what it feels: G plus the
  *                                attraction of the electrons of the basin to all the nuclei in full, one half of their
  *                                Hartree energy with all the electrons, their exchange-correlation energy, and one half of

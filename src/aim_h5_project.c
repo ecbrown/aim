@@ -6091,6 +6091,26 @@ static int aim_h5_wfn_is_hollow_ecp(const aim_wfn *wfn)
     return hollow;
 }
 
+/* 1 when every centre is a nucleus with a maximum of the density within the capture radius. The field energy density is
+ * singular (r^-2) at a nucleus: the lines of the flow start at the maximum and resolve that singularity there only, and a
+ * nucleus held by the basin of another maximum would be refined without end. */
+static int aim_h5_field_flow_supported(
+    const aim_wfn *wfn, const aim_cp_search_report *cp_rep, const aim_cp *cps, const aim_ctx *ctx)
+{
+    const double capture = aim_ctx_param_f64_or(ctx, "cp.atom_capture_bohr", 0.30);
+    for (int32_t a = 0; a < wfn->n_atoms; ++a) {
+        if (!(wfn->atomic_Z[a] > 0.0) || aim_wfn_center_role(wfn, a) != AIM_CENTER_NUCLEUS) return 0;
+        int owned = 0;
+        for (int32_t j = 0; j < cp_rep->n_written && !owned; ++j) {
+            if (cps[j].type != AIM_CP_ATTRACTOR) continue;
+            const double *x = cps[j].xyz, *r = &wfn->atom_xyz[3u * (size_t)a];
+            owned = hypot(hypot(x[0] - r[0], x[1] - r[1]), x[2] - r[2]) < capture;
+        }
+        if (!owned) return 0;
+    }
+    return 1;
+}
+
 static int32_t aim_h5_p2_legacy_map_is_one_to_one(
     const aim_wfn *wfn, const aim_cp_search_report *cp_rep, const aim_cp *cps,
     const aim_ctx *ctx, int32_t *one_to_one_out)
@@ -7146,14 +7166,24 @@ static int32_t aim_h5_project_wfn_source_eval(
     void *user, const double xyz[3], int32_t deriv_order, double *scratch,
     double *rho, double grad[3], double hess[9]);
 
+/* The partition that the field energy integrated on the natural flow is recorded as: the basins and the energy of a
+ * basin are those of the ray route, the cubature is not. */
+#define AIM_H5_FIELD_FLOW_PARTITION AIM_BIE_PARTITION_PUNCTURED_MAXWELL_RAY
+#define AIM_H5_FIELD_FLOW_TOL_E 1e-3 /* hartree for each basin, basin.energy_tol overrides it */
+
 static int32_t aim_h5_run_1c_topological_bk(
     aim_ctx *use_ctx, const aim_wfn *wfn, const aim_cp_search_options *cp_opt,
     int has_nna, double scale, double eff_density_cutoff, double eff_population_tolerance,
     int32_t try_bie, int32_t *got_bie_io,
     int32_t max_basins, aim_atom_result *atoms_out, aim_basin_error *errs_out,
     aim_h5_1c_bie_components *components_out, int32_t *n_out_basins,
-    int32_t force_c1_symmetry, const aim_gaussian_df *gdf_only_opt)
+    int32_t force_c1_symmetry, const aim_gaussian_df *gdf_only_opt,
+    double *field_radial_E_opt, double *field_angular_E_opt)
 {
+    /* With the two error arrays the energy is that of the field in the basin (its exterior included), an integral of the
+     * flow itself; try_bie is then 0, since the component sum on the samples of the flow is another partition. */
+    const int field_flow = field_radial_E_opt != NULL && field_angular_E_opt != NULL;
+    if (field_flow && (try_bie || gdf_only_opt)) return AIM_ERR_ARG;
     (void)force_c1_symmetry; /* the run's symmetry mode reaches the flow, whose map this stage uses */
     if (components_out) memset(components_out, 0, sizeof(*components_out));
     const int32_t nat = aim_wfn_natoms(wfn);
@@ -7221,7 +7251,24 @@ static int32_t aim_h5_run_1c_topological_bk(
         contract.operation_index = map_op;
         contract.fold = map_fold;
     }
-    int32_t rc_bas = do_bie
+    aim_flow_scalar_bie_result *field = NULL;
+    aim_flow_scalar_bie_control field_control;
+    memset(&field_control, 0, sizeof(field_control));
+    if (field_flow) {
+        field = (aim_flow_scalar_bie_result *)calloc((size_t)max_basins, sizeof(*field));
+        if (!field) { free(fb); return AIM_ERR_NOMEM; }
+        field_control.enabled = 1;
+        field_control.close_exterior = 1;
+        field_control.absolute_tolerance = aim_ctx_param_f64_or(use_ctx, "basin.energy_tol", AIM_H5_FIELD_FLOW_TOL_E);
+        field_control.tail_radius = 1.0; /* no common sphere: the exterior is integrated */
+        field_control.outer_field_abs_bound = NAN;
+        field_control.capacity = max_basins;
+        field_control.basins = field;
+    }
+    int32_t rc_bas = field_flow
+        ? aim_integrate_wfn_basins_flow_scalar_bie(
+              use_ctx, wfn, cp_opt, &fo1, max_basins, fb, &frep, &field_control)
+        : do_bie
         ? aim_integrate_wfn_basins_flow_sampled_contract(
               use_ctx, wfn, cp_opt, &fo1, max_basins, fb, &frep,
               aim_h5_1c_sample_sink, &col, flow_scale, &contract)
@@ -7666,10 +7713,11 @@ static int32_t aim_h5_run_1c_topological_bk(
             memcpy(atoms_out[a].center, &wfn->atom_xyz[3 * a], 3 * sizeof(double));
             atoms_out[a].q = wfn->atomic_Z[a];
             atoms_out[a].volume = NAN;
-            atoms_out[a].V_BIE = do_bie ? vnn_a : NAN;
+            atoms_out[a].V_BIE = do_bie ? vnn_a : (field_flow ? 0.0 : NAN);
             atoms_out[a].reserved_energy = NAN;
-            atoms_out[a].E_BIE = do_bie ? vnn_a : NAN;
+            atoms_out[a].E_BIE = do_bie ? vnn_a : (field_flow ? 0.0 : NAN);
             atoms_out[a].lambda_loc = NAN;
+            if (field_flow) field_radial_E_opt[a] = field_angular_E_opt[a] = 0.0;
             if (do_bie && components_out) {
                 components_out->v_nn_half[a] = vnn_a;
                 components_out->vee_converged[a] = 1;
@@ -7714,6 +7762,12 @@ static int32_t aim_h5_run_1c_topological_bk(
                     components_out->vee_converged[dst] = b_vee_converged[k];
                     components_out->method[dst] = b_method[k];
                 }
+            } else if (field_flow) {
+                /* the repulsion of the nuclei is in the field: no term is added for a nucleus */
+                atoms_out[dst].V_BIE = field[k].finite_volume;
+                atoms_out[dst].E_BIE = fb[k].G + field[k].finite_volume;
+                field_radial_E_opt[dst] = field[k].radial_error_estimate + field[k].trajectory_error_estimate;
+                field_angular_E_opt[dst] = field[k].angular_error_estimate;
             } else {
                 atoms_out[dst].V_BIE = NAN;
                 atoms_out[dst].E_BIE = NAN;
@@ -7730,7 +7784,7 @@ static int32_t aim_h5_run_1c_topological_bk(
             errs_out[dst].radial_error_N = error_n;
             errs_out[dst].radial_error_L = fb[k].estimated_error[4] + fb[k].estimated_error[5];
             errs_out[dst].n_points = (b_pts && b_pts[k] > 0) ? (int64_t)b_pts[k] : fb[k].n_streams;
-            errs_out[dst].n_unconverged_panels = fb[k].converged ? 0 : 1;
+            errs_out[dst].n_unconverged_panels = (fb[k].converged && (!field_flow || field[k].converged)) ? 0 : 1;
         }
         /* CONVENTIONS.md K3. A nucleus that owns no attractor lies inside the basin of the attractor that the
          * steepest ascent from it reaches: that basin is multi-nuclear, and the charge and the nuclear repulsion of
@@ -7805,6 +7859,7 @@ cleanup_1c:
     free(b_vne); free(b_vh); free(b_vxc);
     free(b_err_vh); free(b_err_vxc); free(b_err_available);
     free(b_vee_converged); free(b_method); free(b_pts);
+    free(field);
     free(fb);
     return rc_bas;
 }
@@ -10453,7 +10508,12 @@ static int32_t aim_h5_run_project_selected_core_impl(
         p2_ray_gate_status = AIM_ERR_UNSUPPORTED;
         (void)snprintf(bie_status_reason, sizeof(bie_status_reason), "ks_component_sum_partition_unsupported");
     }
-    if (p2_route_requested && opt.n_selected_basins <= 0 && !p2_ray_eligible &&
+    /* The rays need a complete list of isolated critical points; the flow needs the maxima only. A supported state whose
+     * graph the gate cannot accept (rings of minima in LiF) has its field energy integrated on the flow. */
+    const int field_flow_supported = aim_h5_field_flow_supported(eval_wfn, &cp_rep, cps, use_ctx);
+    int p2_field_flow = p2_route_requested && opt.n_selected_basins <= 0 && !p2_ray_eligible && try_bie &&
+        !ks_component_sum_refused && p2_ray_gate_status == AIM_ERR_CONVERGE && field_flow_supported;
+    if (p2_route_requested && opt.n_selected_basins <= 0 && !p2_ray_eligible && !p2_field_flow &&
         (p2_ray_gate_status == AIM_ERR_UNSUPPORTED || p2_ray_gate_status == AIM_ERR_CONVERGE)) {
         aim_h5_p2_ray_gate_reason(eval_wfn, h5_path, gdf_only != NULL, opt.density_cutoff,
                                         p2_ray_gate_status, bie_status_reason, sizeof(bie_status_reason));
@@ -10466,7 +10526,7 @@ static int32_t aim_h5_run_project_selected_core_impl(
         }
     }
     int strict_p2_gate_refusal = ks_component_sum_refused ||
-        (p2_route_requested && opt.n_selected_basins <= 0 && !p2_ray_eligible &&
+        (p2_route_requested && opt.n_selected_basins <= 0 && !p2_ray_eligible && !p2_field_flow &&
          (bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_PUNCTURED_MAXWELL_RAY ||
           compute_bie == AIM_H5_BIE_ON));
     int p2_general_regional = p2_ray_eligible && !p2_legacy_one_to_one && opt.n_selected_basins <= 0;
@@ -10608,6 +10668,15 @@ p2_route_retry:
         }
         free(host_nuc);
         free(row_atom);
+    } else if (p2_field_flow) {
+        bie_partition = AIM_H5_FIELD_FLOW_PARTITION;
+        int32_t no_component_sum = 0;
+        rc_bas = aim_h5_run_1c_topological_bk(
+            use_ctx, eval_wfn, &cp_opt, has_nna, opt.scale_factor, eff_density_cutoff,
+            eff_population_tolerance, 0, &no_component_sum, max_basins,
+            atoms, errs, NULL, &n_out_basins, opt.force_c1_symmetry, NULL,
+            radial_error_E_estimate, angular_error_E_estimate);
+        got_bie = 1;
     } else if (p2_general_regional) {
         /* The regional ray cubature counts traced rays, including angular refinement. */
         const int64_t mr = aim_ctx_param_i64_or(use_ctx, "basin.max_rays", 400000);
@@ -10658,7 +10727,7 @@ p2_route_retry:
         rc_bas = aim_h5_run_1c_topological_bk(
             use_ctx, eval_wfn, &cp_opt, has_nna, opt.scale_factor, eff_density_cutoff,
             eff_population_tolerance, try_bie, &mode_flag, max_basins,
-            atoms, errs, &bie_components, &n_out_basins, opt.force_c1_symmetry, gdf_only);
+            atoms, errs, &bie_components, &n_out_basins, opt.force_c1_symmetry, gdf_only, NULL, NULL);
         use_ctx->has_guide = saved_has_guide;
         use_ctx->guide = saved_guide;
         got_bie = mode_flag;
@@ -10712,7 +10781,7 @@ p2_route_retry:
             rc_bas = aim_h5_run_1c_topological_bk(
                 use_ctx, eval_wfn, &cp_opt, has_nna, opt.scale_factor, eff_density_cutoff,
                 eff_population_tolerance, try_bie, &mode_flag, max_basins,
-                atoms, errs, &bie_components, &n_out_basins, opt.force_c1_symmetry, NULL);
+                atoms, errs, &bie_components, &n_out_basins, opt.force_c1_symmetry, NULL, NULL, NULL);
             use_ctx->has_guide = saved_has_guide;
             use_ctx->guide = saved_guide;
             got_bie = mode_flag;
@@ -10724,6 +10793,25 @@ p2_route_retry:
      * whose held nuclei share one basin). Either way the run ends in a named outcome and not in a bare status: an
      * automatic request keeps the topology and the populations of the K3 route and records the BIE as unavailable with the
      * reason; an explicit request is refused by name. */
+    if (p2_general_regional && field_flow_supported && !p2_regional_retried && rc_bas == AIM_ERR_UNSUPPORTED && try_bie &&
+        !aim_h5_bie_budget_hit(use_ctx)) {
+        p2_general_regional = 0;
+        p2_field_flow = 1;
+        rc_bas = AIM_OK;
+        goto p2_route_retry;
+    }
+    if (p2_field_flow && rc_bas != AIM_OK && !aim_h5_bie_budget_hit(use_ctx) && compute_bie == AIM_H5_BIE_AUTO &&
+        bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_AUTO && (rc_bas == AIM_ERR_CONVERGE || rc_bas == AIM_ERR_UNSUPPORTED)) {
+        /* an automatic run keeps its populations, which the flow without the field energy gives */
+        (void)snprintf(bie_status_reason, sizeof(bie_status_reason), "field_flow_not_converged");
+        for (int32_t a = 0; a < max_basins; ++a) radial_error_E_estimate[a] = angular_error_E_estimate[a] = NAN;
+        bie_status_code = 2;
+        try_bie = got_bie = 0;
+        p2_field_flow = 0;
+        p2_ray_eligible = 0;
+        rc_bas = AIM_OK;
+        goto p2_route_retry;
+    }
     const int bie_budget_hit = !p2_regional_retried && rc_bas != AIM_ERR_NOMEM && aim_h5_bie_budget_hit(use_ctx);
     use_ctx->bie_deadline_ns = 0; /* the stage is over; later stages and a retry are not budgeted */
     if (!p2_regional_retried && ((p2_general_regional && rc_bas == AIM_ERR_UNSUPPORTED) || bie_budget_hit)) {
@@ -10739,7 +10827,9 @@ p2_route_retry:
             try_bie = 0;
             got_bie = 0;
             p2_general_regional = 0;
+            p2_field_flow = 0;
             p2_ray_eligible = 0;
+            for (int32_t a = 0; a < max_basins; ++a) radial_error_E_estimate[a] = angular_error_E_estimate[a] = NAN;
             rc_bas = AIM_OK;
             goto p2_route_retry;
         }

@@ -2145,6 +2145,9 @@ aim_add_c_test_pair(c_density_basins density_basins CASES
   lih_grazing_ray li2 h2o pitchfork_0.0003 pitchfork_0.002 pitchfork_near tail_lif_631gd tail_lih_631gs tail_lih_def2tzvp
   flow_ring_lif flow_two_poles_c2h2 separated_he2_8bohr separated_he2_34bohr separated_he3_far)
 
+# 11a. The field energy of the basins on the natural flow, where the ray route refuses the molecule
+aim_add_c_test_pair(c_field_flow_bie field_flow_bie CASES lif c2h2)
+
 # 11b. The multipole approximate density and the critical-point search it seeds (C17 modules and the hosted copy), one test per
 #      case: the multipole approximate density against analytic and numerical derivatives, and the seeded search against the exact search on
 #      every wavefunction file of tests/data
@@ -3674,6 +3677,9 @@ list(APPEND _aim_worker_tests c_ks_partition_b3lyp_water c_ks_partition_lsda_wat
 set(_aim_configurable_worker_tests c_fci_stark c_fci_eto_jets c_fci_eto_jets_cli c_fci_pair_archive c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
     c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_prepare manual_provenance_verify)
 list(APPEND AIM_SLOW_TESTS c_flow_wedge c_flow_determinism c_annulene_gasscf_h2_correlated)
+# the field energy of LiF and acetylene on the natural flow, its exterior included: 7 to 15 minutes at four workers
+list(APPEND AIM_SLOW_TESTS c_field_flow_bie_lif c_field_flow_bie_c2h2)
+list(APPEND _aim_worker_tests c_field_flow_bie_lif c_field_flow_bie_c2h2)
 # the H4^3+ corner with a four-component electron slot: the flux of the small-component density integrates four basins of a 163840-dimensional state
 set(_aim_fci_neo_4c_h4_cases c_fci_neo_4c_h4_td c_fci_neo_4c_h4_field)
 list(APPEND AIM_SLOW_TESTS ${_aim_fci_neo_4c_h4_cases})

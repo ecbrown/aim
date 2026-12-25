@@ -3017,6 +3017,7 @@ typedef struct aim_flow_scalar_bie_result {
 
 typedef struct aim_flow_scalar_bie_control {
     int32_t enabled;                      /* in: add the scalar field volume to adaptive flow properties */
+    int32_t close_exterior;               /* in: 1 integrates the field energy outside the density cutoff on cones to infinity */
     double absolute_tolerance;            /* in: Hartree error allocation for one basin row */
     double tail_origin[3];                /* in: common origin associated with the supplied outer bound */
     double tail_radius;                   /* in: common origin-centered radius associated with the supplied bound */
