@@ -329,6 +329,59 @@ static int test_pitchfork_near(aim_ctx *threaded)
     return 0;
 }
 
+/* The flow alone, at its default options, on two linear molecules whose populations were computed without aim: Gauss
+ * quadrature in cylindrical coordinates between the separatrices traced from the bond saddles.
+ * LiF, RHF/6-31G(d,p), has a ring of density minima behind the lithium (radius 2.067 bohr, two positive eigenvalues of the
+ * Hessian and a zero along the ring), on which a whole neighbourhood of flow lines ends. While such a line counted as
+ * failed its electrons were left out, and the populations summed to 9.16 of 12. The reference does not separate the
+ * diffuse region beyond the ring, hence the bound of 1e-3 on F.
+ * C2H2, RHF/6-31G(d,p), has a carbon with bond paths in opposite directions, one at either pole of the angular chart (and a
+ * maximum at the midpoint of the C-C bond, a property of this wavefunction). With nodes clustered at one pole the error
+ * estimate stayed near 6e-3 however many patches were spent. */
+static int test_flow_linear(aim_ctx *threaded, const char *name, int n, const double *z, const double *pop, const double *tol,
+                            int32_t max_patches)
+{
+    aim_wfn *w = load(name);
+    CHECK(w, "cannot load %s", name);
+    aim_basin_flow_options fo = {0};
+    aim_basin_flow_result fr[8];
+    aim_density_basins_report rep;
+    memset(fr, 0, sizeof(fr));
+    const int32_t rc = aim_integrate_density_basins_flow(threaded, w, NULL, &fo, 8, fr, &rep);
+    printf("%s: flow rc=%d closure %.3e\n", name, (int)rc, rep.closure_residual);
+    CHECK(rc == AIM_OK && rep.n_basins == n && rep.n_unconverged_basins == 0 && fabs(rep.closure_residual) < 5e-4,
+          "%s flow: rc=%d n=%d unconverged=%d closure=%.3e", name, (int)rc, (int)rep.n_basins,
+          (int)rep.n_unconverged_basins, rep.closure_residual);
+    for (int a = 0; a < n; ++a) {
+        int found = 0;
+        for (int b = 0; b < n; ++b) {
+            if (fabs(fr[a].attractor_xyz[2] - z[b]) > 0.1) continue;
+            found = 1;
+            printf("  z=%.3f N=%.6f (reference %.6f) patches=%d failed=%d\n", z[b], fr[a].N, pop[b],
+                   (int)fr[a].n_angular_patches, (int)fr[a].n_failed_streams);
+            CHECK(fabs(fr[a].N - pop[b]) < tol[b] && fr[a].n_failed_streams == 0 && fr[a].n_angular_patches <= max_patches,
+                  "%s basin at %.3f: N=%.6f, reference %.6f, %d patches, %d failed lines", name, z[b], fr[a].N, pop[b],
+                  (int)fr[a].n_angular_patches, (int)fr[a].n_failed_streams);
+        }
+        CHECK(found, "%s: no reference for the basin at z=%.3f", name, fr[a].attractor_xyz[2]);
+    }
+    aim_wfn_destroy(w);
+    return 0;
+}
+
+static int test_flow_ring_lif(aim_ctx *threaded)
+{
+    static const double z[3] = {0.0, 2.9555, -7.097}, pop[3] = {2.05323, 9.94622, 5.5e-4}, tol[3] = {1e-3, 1e-3, 5e-5};
+    return test_flow_linear(threaded, "lif_rhf_631gdp.wfx", 3, z, pop, tol, 1024);
+}
+
+static int test_flow_two_poles_c2h2(aim_ctx *threaded)
+{
+    static const double z[5] = {1.1363, -1.1363, 3.096, -3.096, 0.0};
+    static const double pop[5] = {5.359146, 5.359146, 0.872421, 0.872421, 1.536866}, tol[5] = {1e-4, 1e-4, 1e-4, 1e-4, 1e-4};
+    return test_flow_linear(threaded, "c2h2_rhf_631gdp.wfx", 5, z, pop, tol, 256);
+}
+
 /* With no argument every case runs in turn; with the name of a case only that one runs, which is how CTest runs them. */
 int main(int argc, char **argv)
 {
@@ -352,9 +405,11 @@ int main(int argc, char **argv)
     CASE("pitchfork_0.0003", test_pitchfork(threaded, "toy_nna_0.0003.wfx", 0.010062, 1.5556248));
     CASE("pitchfork_0.002", test_pitchfork(threaded, "toy_nna_0.002.wfx", 0.025977, 1.5575830));
     CASE("pitchfork_near", test_pitchfork_near(threaded));
-    CASE("tail_lif_631gd", test_tail(threaded, "lif_rhf_631gd.wfx", 5.5e-4, 2e-5, 1));
+    CASE("tail_lif_631gd", test_tail(threaded, "lif_rhf_631gd.wfx", 5.5e-4, 2e-5, 0));
     CASE("tail_lih_631gs", test_tail(threaded, "lih_rhf_631gs.wfx", 8.84e-5, 5e-6, -1));
     CASE("tail_lih_def2tzvp", test_tail(threaded, "lih_rhf_def2tzvp.wfx", 1.71e-5, 2e-6, -1));
+    CASE("flow_ring_lif", test_flow_ring_lif(threaded));
+    CASE("flow_two_poles_c2h2", test_flow_two_poles_c2h2(threaded));
     CASE("separated_he2_8bohr", test_separated(threaded, "he2_8bohr_631g.wfx", 2, AIM_OK));
     /* far apart the search finds no bond point, and the status says so */
     CASE("separated_he2_34bohr", test_separated(threaded, "he2_34bohr_631g.wfx", 2, AIM_ERR_CONVERGE));

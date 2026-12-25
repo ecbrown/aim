@@ -119,10 +119,88 @@ static int fw_wedge_tiles(const aim_flow_sector *sec)
     return used >= 24;
 }
 
+/* The polar map of the chart. A line launched at the angle theta from a bond path leaves the saddle at a distance
+ * theta^q from the interatomic surface, q = lambda_parallel / |lambda_perp| at the bond critical point, so the integrand
+ * diverges as theta^(q - 2) along every bond direction. The map z = 2 I_t(a, b) - 1, with the regularized incomplete beta
+ * function I_t, has theta ~ t^(a/2) at z = -1 and (1 - t)^(b/2) at z = +1 and leaves t^(a q / 2 - 1) and
+ * (1 - t)^(b q / 2 - 1) of the singularity: a pole with a bond takes the power that makes this exponent nonnegative. The
+ * basic map z = 2 t^4 - 1 is (4, 1): right for one bond with q >= 1/2, at z = -1. An atom with bonds in opposite directions
+ * needs both poles, and a flat bond critical point a higher power (acetylene in cc-pVDZ has q = 0.20 between the carbons). */
+static double fw_beta_i(int32_t a, int32_t b, double t, double s)
+{
+    /* sum over j = a .. a + b - 1 of C(n, j) t^j s^(n - j), n = a + b - 1, s = 1 - t: every term is positive */
+    const int32_t n = a + b - 1;
+    double c = 1.0;
+    for (int32_t j = 1; j <= b - 1; ++j) c *= (double)(n - b + 1 + j) / (double)j; /* C(n, a) = C(n, b - 1) */
+    double sum = 0.0, tj = pow(t, (double)a);
+    for (int32_t j = a; j <= n; ++j) {
+        sum += c * tj * pow(s, (double)(n - j));
+        tj *= t;
+        c *= (double)(n - j) / (double)(j + 1);
+    }
+    return sum;
+}
+
+AIM_INTERNAL void aim_flow_chart_polar(int32_t n_lo, int32_t n_hi, double t, double *z, double *r, double *dz_dt)
+{
+    if (n_lo == 4 && n_hi == 1) {
+        const double t2 = t * t, t4 = t2 * t2;
+        *z = 2.0 * t4 - 1.0;
+        *r = 2.0 * t2 * sqrt(fmax(0.0, 1.0 - t4));
+        *dz_dt = 8.0 * t * t2;
+        return;
+    }
+    if (!(t > 0.0) || !(t < 1.0)) { /* the poles exactly */
+        *z = t > 0.0 ? 1.0 : -1.0;
+        *r = 0.0;
+        *dz_dt = (t > 0.0 ? n_hi : n_lo) > 1 ? 0.0 : 2.0 * (double)(t > 0.0 ? n_lo : n_hi);
+        return;
+    }
+    const double s = 1.0 - t;
+    const double p = fw_beta_i(n_lo, n_hi, t, s), q = fw_beta_i(n_hi, n_lo, s, t);
+    double inv_beta = (double)n_lo; /* 1 / B(a, b) = a C(a + b - 1, b - 1) */
+    for (int32_t j = 1; j <= n_hi - 1; ++j) inv_beta *= (double)(n_lo + j) / (double)j;
+    *z = p - q;
+    *r = 2.0 * sqrt(fmax(0.0, p * q));
+    *dz_dt = 2.0 * inv_beta * pow(t, (double)(n_lo - 1)) * pow(s, (double)(n_hi - 1));
+}
+
+AIM_INTERNAL int32_t aim_flow_chart_power(double q)
+{
+    if (!(q > 0.0) || !isfinite(q)) return 4;
+    const double n = ceil(2.0 / q - 1e-6);
+    return n <= 4.0 ? 4 : (n >= (double)AIM_FLOW_CHART_MAX_POWER ? AIM_FLOW_CHART_MAX_POWER : (int32_t)n);
+}
+
+static double fw_chart_t(const aim_flow_sector *sec, double z)
+{
+    if (sec->n_lo == 4 && sec->n_hi == 1) return pow(0.5 * (1.0 + (z < -1.0 ? -1.0 : (z > 1.0 ? 1.0 : z))), 0.25);
+    if (!(z > -1.0)) return 0.0;
+    if (!(z < 1.0)) return 1.0;
+    double lo = 0.0, hi = 1.0;
+    for (int i = 0; i < 80; ++i) {
+        const double mid = 0.5 * (lo + hi);
+        if (mid <= lo || mid >= hi) break;
+        double zm, r, d;
+        aim_flow_chart_polar(sec->n_lo, sec->n_hi, mid, &zm, &r, &d);
+        if (zm < z) lo = mid; else hi = mid;
+    }
+    return 0.5 * (lo + hi);
+}
+
 static void fw_chart_range(aim_flow_sector *sec)
 {
-    sec->t_lo = pow(0.5 * (sec->z_lo + 1.0), 0.25);
-    sec->t_hi = pow(0.5 * (sec->z_hi + 1.0), 0.25);
+    if (sec->n_lo < 1) { sec->n_lo = 4; sec->n_hi = 1; }
+    sec->t_lo = fw_chart_t(sec, sec->z_lo);
+    sec->t_hi = fw_chart_t(sec, sec->z_hi);
+}
+
+AIM_INTERNAL void aim_flow_sector_set_chart(aim_flow_sector *sec, int32_t n_lo, int32_t n_hi)
+{
+    if (!sec || n_lo < 1 || n_hi < 1 || n_lo > AIM_FLOW_CHART_MAX_POWER || n_hi > AIM_FLOW_CHART_MAX_POWER) return;
+    sec->n_lo = n_lo;
+    sec->n_hi = n_hi;
+    fw_chart_range(sec);
 }
 
 /* the projector onto the vectors that every operation of the stabilizer fixes, and the same with |.| for the errors */
@@ -589,7 +667,7 @@ AIM_INTERNAL void aim_flow_sector_cuts(const aim_flow_sector *sec, const double 
             while (ph > sec->phi_lo + twopi - eps) ph -= twopi;
             if (ph > sec->phi_hi + eps) continue;
             if (1.0 - zl * zl < 1e-10) continue;                            /* at a pole of the chart */
-            const double t = pow(0.5 * (1.0 + (zl < -1.0 ? -1.0 : (zl > 1.0 ? 1.0 : zl))), 0.25);
+            const double t = fw_chart_t(sec, zl);
             if (t > sec->t_lo + 1e-6 && t < sec->t_hi - 1e-6 && *n_t < cap) {
                 int dup = 0;
                 for (int32_t j = 0; j < *n_t; ++j) if (fabs(t_cuts[j] - t) < 1e-6) dup = 1;
@@ -713,9 +791,8 @@ AIM_INTERNAL void aim_flow_sector_project_error(const aim_flow_sector *sec, cons
 /* the direction of the chart point (t, phi) */
 AIM_INTERNAL void aim_flow_sector_direction(const aim_flow_sector *sec, double t, double phi, double out[3])
 {
-    const double t2 = t * t, t4 = t2 * t2;
-    const double z = 2.0 * t4 - 1.0;
-    const double r = 2.0 * t2 * sqrt(fmax(0.0, 1.0 - t4));
+    double z, r, dz_dt;
+    aim_flow_chart_polar(sec->n_lo, sec->n_hi, t, &z, &r, &dz_dt);
     const double x = r * cos(phi), y = r * sin(phi);
     for (int k = 0; k < 3; ++k) out[k] = z * sec->frame[6 + k] + x * sec->frame[k] + y * sec->frame[3 + k];
 }

@@ -23,6 +23,8 @@ enum { AIM_FLOW_BASE_PROPERTIES = 6, AIM_FLOW_DIM = 11, AIM_FLOW_PROPERTIES = 7,
        AIM_FLOW_ANGULAR_ORDER = 7, AIM_FLOW_REFINE_BATCH = 8, AIM_FLOW_DENSE_MAX_SEGMENTS = 128,
        AIM_FLOW_DENSE_MAX_SAMPLES = 3 * AIM_FLOW_DENSE_MAX_SEGMENTS + 1 };
 
+static const double aim_flow_axis_angle = 1e-10;       /* the smallest angle from a straight bond path at which a line is traced */
+
 typedef struct aim_flow_state {
     const aim_wfn *wfn;
     const aim_density_source *source;
@@ -136,6 +138,8 @@ typedef struct aim_flow_site {
     int32_t n_stab;
     const double *sing;       /* unit directions from the attractor towards the other attractors that it can share a surface with */
     int32_t n_sing;
+    const aim_cp *cps;        /* the critical points of the search: the chart takes its powers from the saddles at its poles */
+    int32_t n_cps;
 } aim_flow_site;
 
 typedef struct aim_flow_patch_rank {
@@ -939,6 +943,7 @@ static int aim_flow_rodas5p_step(const aim_flow_state *state, const double y[AIM
  * direction and a point whose tube is still open are not settled, and their lines stay unresolved. */
 static const double aim_flow_settled_log_j = -30.0;
 static const double aim_flow_minimum_pivot = 1e-3;
+static const double aim_flow_ring_zero = 1e-6;       /* of the trace: the eigenvalue along a ring of minima */
 
 static int aim_flow_settled_at_minimum(const aim_flow_state *state, const double y[AIM_FLOW_DIM], double tolerance)
 {
@@ -950,6 +955,14 @@ static int aim_flow_settled_at_minimum(const aim_flow_state *state, const double
     /* The relative test below does not bound a shallow minimum: the part of the tube integral still open,
      * rho exp(log J) eps rho / tr(H) with the eps of the speed regularization, must itself be far below the tolerance. */
     if (!(rho * exp(y[3]) * 1e-5 * rho / trace <= 1e-3 * tolerance)) return 0;
+    /* A molecule with an axis has rings of minima: two eigenvalues of the Hessian are positive and the third, along the
+     * ring, is zero. The lines of a neighbourhood of the ring end on it, as those of a cage end at its point, and the
+     * bound above covers what is left of the tube. The zero is read on the invariants: det H / e2 is the small
+     * eigenvalue when the other two are not small. */
+    const double e2 = h[0] * h[4] - h[1] * h[3] + h[0] * h[8] - h[2] * h[6] + h[4] * h[8] - h[5] * h[7];
+    const double det = h[0] * (h[4] * h[8] - h[5] * h[7]) - h[1] * (h[3] * h[8] - h[5] * h[6]) +
+                       h[2] * (h[3] * h[7] - h[4] * h[6]);
+    if (e2 > aim_flow_minimum_pivot * trace * trace && fabs(det) <= aim_flow_ring_zero * trace * e2) return 1;
     const double pivot_floor = aim_flow_minimum_pivot * trace;
     const double d0 = h[0];
     if (!(d0 > pivot_floor)) return 0;
@@ -1461,9 +1474,16 @@ static void aim_flow_eval_range(aim_int begin, aim_int end, int32_t tid, void *a
         const double t = aim_flow_angular_coordinate(patch->lo[0], patch->hi[0], polar_node);
         const double phi = job->rotation +
             aim_flow_angular_coordinate(patch->lo[1], patch->hi[1], azimuth_node);
-        const double t2 = t * t, t4 = t2 * t2;
-        const double z = 2.0 * t4 - 1.0;
-        const double r = 2.0 * t2 * sqrt(fmax(0.0, 1.0 - t4));
+        double z, r, angular_jacobian;
+        aim_flow_chart_polar(sector->n_lo, sector->n_hi, t, &z, &r, &angular_jacobian);
+        /* Closer to a bond path than aim_flow_axis_angle the rounding of the gradient, not the angle, decides where a line
+         * leaves the saddle, and with q = 0.2 these lines still carry 5e-4 electrons. The integrals of a line go as
+         * theta^(q - 2) there: the line is traced at aim_flow_axis_angle and weighted by that power. */
+        const double q_axis = z < 0.0 ? sector->q_lo : sector->q_hi;
+        if (q_axis > 0.0 && r < aim_flow_axis_angle) {
+            angular_jacobian *= pow(r / aim_flow_axis_angle, q_axis - 2.0);
+            r = aim_flow_axis_angle;
+        }
         const double x = r * cos(phi), y = r * sin(phi);
         double normal[3];
         for (int32_t k = 0; k < 3; ++k) {
@@ -1488,7 +1508,6 @@ static void aim_flow_eval_range(aim_int begin, aim_int end, int32_t tid, void *a
                                                         radial_tolerance, job->max_radial_panels,
                                                         radial_panels, stream, active_vec);
             if (stream->status) continue;
-            const double angular_jacobian = 8.0 * t * t2;
             for (int32_t m = 0; m < AIM_FLOW_PROPERTIES; ++m) {
                 stream->value[m] *= angular_jacobian;
                 stream->radial_error[m] *= angular_jacobian;
@@ -2149,6 +2168,69 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int aim_flow_sector_spot_check(aim_ctx *ctx, const
         radial_tolerance, max_radial_panels, tolerance, sector, bad, worst_out, 0);
 }
 
+static double aim_flow_distance(const double a[3], const double b[3]);
+
+/* The powers of the chart at its two poles, from the bond critical points that lie there. The basic power of 4 is raised only
+ * where the bond path is the straight line from the attractor to the saddle (the transverse gradient vanishes along it), since
+ * a curved path leaves the attractor in another direction than the pole. */
+static void aim_flow_fit_chart(const aim_wfn *wfn, const aim_density_source *source, const double center[3],
+                               const aim_flow_site *site, aim_flow_sector *sec)
+{
+    if (!site->cps || site->n_cps < 1) return;
+    const size_t scratch_elems = source ? (source->n_scratch > 0 ? (size_t)source->n_scratch : 1u)
+                                        : (wfn && wfn->nao > 0 ? 10u * (size_t)wfn->nao : 0u);
+    double *scratch = scratch_elems ? (double *)malloc(scratch_elems * sizeof(double)) : NULL;
+    if (!scratch) return;
+    const aim_flow_state state = {.wfn = wfn, .source = source, .origin = center, .scratch = scratch};
+    int32_t power[2] = {4, 1};
+    double axis_q[2] = {0.0, 0.0};
+    for (int32_t end = 0; end < 2; ++end) {
+        if (end == 1 && sec->z_hi < 1.0) break;
+        const double sign = end == 0 ? -1.0 : 1.0;
+        double nearest = DBL_MAX;
+        const aim_cp *saddle = NULL;
+        for (int32_t i = 0; i < site->n_cps; ++i) {
+            const aim_cp *cp = &site->cps[i];
+            if (cp->type != AIM_CP_BOND) continue;
+            const double d = aim_flow_distance(cp->xyz, center);
+            if (!(d > 1e-9) || d >= nearest) continue;
+            double along = 0.0;
+            for (int32_t k = 0; k < 3; ++k) along += (cp->xyz[k] - center[k]) * sec->frame[6 + k] / d;
+            /* a wedge that is cut at the equator holds the images of both directions of its axis at z = -1 */
+            const double c = sec->z_hi < 1.0 ? fabs(along) : sign * along;
+            if (c > 0.0 && 1.0 - c * c < 1e-10) { nearest = d; saddle = cp; }
+        }
+        if (!saddle) continue;
+        power[end] = 4;
+        double bend = 0.0;
+        for (int32_t s = 1; s <= 3; ++s) {
+            double x[3], g[3], rho = NAN, dot = 0.0, norm2 = 0.0, off2 = 0.0;
+            for (int32_t k = 0; k < 3; ++k) x[k] = center[k] + 0.25 * (double)s * (saddle->xyz[k] - center[k]);
+            aim_flow_fields(&state, x, &rho, g, NULL, NULL, NULL, NULL);
+            for (int32_t k = 0; k < 3; ++k) {
+                dot += g[k] * (saddle->xyz[k] - center[k]) / nearest;
+                norm2 += g[k] * g[k];
+            }
+            for (int32_t k = 0; k < 3; ++k) {
+                const double off = g[k] - dot * (saddle->xyz[k] - center[k]) / nearest;
+                off2 += off * off;
+            }
+            bend = fmax(bend, norm2 > 0.0 ? sqrt(off2 / norm2) : 1.0);
+        }
+        if (bend <= 1e-6 && saddle->hess_eig[0] < 0.0) {
+            const double *eig = saddle->hess_eig;
+            const double q = eig[2] / -eig[0];
+            power[end] = aim_flow_chart_power(q);
+            /* one power of the angle for every azimuth: an axial saddle, on a path that is straight to the rounding */
+            if (bend <= 1e-12 && eig[1] - eig[0] <= 1e-6 * -eig[0]) axis_q[end] = q;
+        }
+    }
+    free(scratch);
+    if (power[0] != 4 || power[1] != 1) aim_flow_sector_set_chart(sec, power[0], power[1]);
+    sec->q_lo = axis_q[0];
+    sec->q_hi = axis_q[1];
+}
+
 static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
                                     const aim_density_source *source,
                                     const double center[3], const double origin[3], double beta,
@@ -2219,6 +2301,7 @@ static int aim_flow_integrate_one(aim_ctx *ctx, const aim_wfn *wfn,
             aim_sym_state_note_wedge(ctx, n_stab_start, n_stab, worst_rel);
         }
         if (!proved) aim_flow_sector_full(center, chart_direction, &sec);
+        if (site) aim_flow_fit_chart(wfn, source, center, site, &sec);
     }
     if (fold_used) *fold_used = sec.fold;
     const double span_fraction = (sec.phi_hi - sec.phi_lo) / (2.0 * AIM_PI);
@@ -5773,7 +5856,7 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
         if (n_unique_computed_out) *n_unique_computed_out = n_integrations_started;
         int32_t stab_buf[AIM_SYM_MAX_OPS];
         double sing_buf[3 * 64];
-        aim_flow_site site = {symmetry_enabled ? &sym_grp : NULL, stab_buf, 0, sing_buf, 0};
+        aim_flow_site site = {symmetry_enabled ? &sym_grp : NULL, stab_buf, 0, sing_buf, 0, cps, report->search.n_written};
         if (symmetry_enabled) site.n_stab = aim_flow_attractor_stabilizer(&sym_grp, cp->xyz, nucleus[a], stab_buf);
         site.n_sing = aim_flow_singular_directions(cps, order, n_attractors, a, sing_buf, 64);
         const int32_t rc = aim_flow_integrate_one(ctx, wfn, source, cp->xyz, result->moment_origin_xyz,
@@ -5903,7 +5986,7 @@ static int32_t aim_integrate_density_basins_flow_mode(aim_ctx *ctx, const aim_wf
                 basins_out[a].minimum_launch_outward = saved.minimum_launch_outward;
                 int32_t stab_buf[AIM_SYM_MAX_OPS];
                 double sing_buf[3 * 64];
-                aim_flow_site site = {symmetry_enabled ? &sym_grp : NULL, stab_buf, 0, sing_buf, 0};
+                aim_flow_site site = {symmetry_enabled ? &sym_grp : NULL, stab_buf, 0, sing_buf, 0, cps, report->search.n_written};
                 if (symmetry_enabled) site.n_stab = aim_flow_attractor_stabilizer(&sym_grp, cps[order[a]].xyz, nucleus[a], stab_buf);
                 site.n_sing = aim_flow_singular_directions(cps, order, n_attractors, a, sing_buf, 64);
                 const int32_t rc = aim_flow_integrate_one(

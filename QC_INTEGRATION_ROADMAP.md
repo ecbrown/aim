@@ -62,8 +62,6 @@ The examples are installed with AIM, appear in the manual and on the site, and c
 
 *Two routes from PySCF.* The examples use an unmodified PySCF and its Molden files, so that nobody needs a modified program to try AIM. The PySCF branch with the AIM bridge, which runs AIM in memory and writes AIM-WFX and AIM-H5 files, is qualified on the same molecules and must give the same numbers.
 
-*Before the examples.* The basins of LiF lose electrons: 2.8 of 12 in `6-31G**` and 0.36 in `cc-pVDZ`. The audit reports the failure; the integration has to be corrected before the ionic example.
-
 *Atomic polarizabilities.* One worked example divides the static polarizability of an ordinary molecule into atomic contributions. The contributions must sum to AIM's molecular value, and that value must agree with finite-field calculations of the same state and basis in PySCF.
 
 ### 1.4.0: host programs

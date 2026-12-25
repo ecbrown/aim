@@ -1152,8 +1152,51 @@ static int thin_basin(void)
     return 0;
 }
 
+/* The polar maps: r^2 + z^2 = 1, dz/dt against a difference, the ends, the inverse at the ends of a half range, and the
+ * power law at each pole; and the power that a ratio of curvatures asks for. */
+static int test_chart_polar(void)
+{
+    static const int32_t powers[5][2] = {{4, 1}, {4, 4}, {10, 6}, {6, 1}, {32, 32}};
+    for (int m = 0; m < 5; ++m) {
+        const int32_t a = powers[m][0], b = powers[m][1];
+        double z, r, d, zp, zm, rr, dd;
+        aim_flow_chart_polar(a, b, 0.0, &z, &r, &d);
+        CHECK(z == -1.0 && r == 0.0 && d == 0.0, "chart (%d,%d) at t = 0", (int)a, (int)b);
+        aim_flow_chart_polar(a, b, 1.0, &z, &r, &d);
+        CHECK(z == 1.0 && r == 0.0, "chart (%d,%d) at t = 1", (int)a, (int)b);
+        for (int i = 1; i < 50; ++i) {
+            const double t = i / 50.0, h = 1e-6;
+            aim_flow_chart_polar(a, b, t, &z, &r, &d);
+            aim_flow_chart_polar(a, b, t + h, &zp, &rr, &dd);
+            aim_flow_chart_polar(a, b, t - h, &zm, &rr, &dd);
+            CHECK(fabs(z * z + r * r - 1.0) < 1e-13 && fabs((zp - zm) / (2.0 * h) - d) < 1e-6 * fmax(1.0, d),
+                  "chart (%d,%d) at t = %.2f", (int)a, (int)b, t);
+        }
+        double r1, r2;
+        aim_flow_chart_polar(a, b, 1e-4, &z, &r1, &d);
+        aim_flow_chart_polar(a, b, 2e-4, &z, &r2, &d);
+        CHECK(fabs(log2(r2 / r1) - 0.5 * a) < 2e-2, "chart (%d,%d): power at z = -1", (int)a, (int)b);
+        aim_flow_chart_polar(a, b, 1.0 - 0x1p-14, &z, &r1, &d);
+        aim_flow_chart_polar(a, b, 1.0 - 0x1p-13, &z, &r2, &d);
+        CHECK(fabs(log2(r2 / r1) - 0.5 * b) < 2e-2, "chart (%d,%d): power at z = +1", (int)a, (int)b);
+    }
+    CHECK(aim_flow_chart_power(0.8) == 4 && aim_flow_chart_power(0.5) == 4 && aim_flow_chart_power(0.2) == 10 &&
+              aim_flow_chart_power(1e-3) == 32 && aim_flow_chart_power(-1.0) == 4, "chart powers");
+    const double c[3] = {0.0, 0.0, 0.0}, prefer[3] = {0.0, 0.0, 1.0};
+    aim_flow_sector sec;
+    aim_flow_sector_full(c, prefer, &sec);
+    CHECK(sec.n_lo == 4 && sec.n_hi == 1 && sec.t_lo == 0.0 && sec.t_hi == 1.0, "the basic chart");
+    sec.z_hi = 0.0;
+    aim_flow_sector_set_chart(&sec, 10, 4);
+    double z, r, d;
+    aim_flow_chart_polar(10, 4, sec.t_hi, &z, &r, &d);
+    CHECK(sec.n_lo == 10 && sec.t_lo == 0.0 && fabs(z) < 1e-13, "the inverse of the chart: z = %.3e", z);
+    return 0;
+}
+
 int main(void)
 {
+    if (test_chart_polar()) return 1;
     if (geometry_zoo()) return 1;
     if (proof_on_streams()) return 1;
     if (lying_state()) return 1;

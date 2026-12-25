@@ -2920,12 +2920,20 @@ typedef struct aim_flow_sector {
     double  ops[9 * AIM_FLOW_WEDGE_MAX_OPS];      /* row-major matrices that fix `center` */
     double  frame[9];                             /* rows e1, e2, e3 */
     double  z_lo, z_hi, t_lo, t_hi, phi_lo, phi_hi;
+    int32_t n_lo, n_hi;                           /* the powers of the chart at z = -1 and z = +1: z = 2 I_t(n_lo, n_hi) - 1 */
+    double q_lo, q_hi;                            /* lambda_parallel / |lambda_perp| of an axial saddle straight along the pole, or 0 */
     double  center[3];
     double  proj[9], abs_proj[9];
     int32_t stab_pos[AIM_FLOW_WEDGE_MAX_OPS];     /* position of each operation in the stabilizer list the wedge was built from */
     char    label[16];
 } aim_flow_sector;
 AIM_INTERNAL void aim_flow_sector_full(const double center[3], const double prefer[3], aim_flow_sector *out);
+/* The polar map z(t) = 2 I_t(n_lo, n_hi) - 1 of the chart on [0, 1], with r = sqrt(1 - z^2) and dz/dt. */
+enum { AIM_FLOW_CHART_MAX_POWER = 32 };
+AIM_INTERNAL void aim_flow_chart_polar(int32_t n_lo, int32_t n_hi, double t, double *z, double *r, double *dz_dt);
+/* The power that a pole needs for a bond critical point whose Hessian has the ratio q = lambda_parallel / |lambda_perp|. */
+AIM_INTERNAL int32_t aim_flow_chart_power(double q);
+AIM_INTERNAL void aim_flow_sector_set_chart(aim_flow_sector *sec, int32_t n_lo, int32_t n_hi);
 AIM_INTERNAL void aim_flow_sector_cuts(const aim_flow_sector *sec, const double *dirs, int32_t n_dirs, double *t_cuts,
                                        int32_t *n_t, double *phi_cuts, int32_t *n_az, int32_t cap);
 /* The run-time proof of a wedge: streams launched along the images of eight directions of the wedge under every

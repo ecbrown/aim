@@ -2143,7 +2143,7 @@ add_test(NAME c_symmetric_inertia COMMAND test_inertia_c)
 # 11. Basins of the maxima listed by the critical-point search (C17 modules and the hosted copy), one test per case
 aim_add_c_test_pair(c_density_basins density_basins CASES
   lih_grazing_ray li2 h2o pitchfork_0.0003 pitchfork_0.002 pitchfork_near tail_lif_631gd tail_lih_631gs tail_lih_def2tzvp
-  separated_he2_8bohr separated_he2_34bohr separated_he3_far)
+  flow_ring_lif flow_two_poles_c2h2 separated_he2_8bohr separated_he2_34bohr separated_he3_far)
 
 # 11b. The multipole approximate density and the critical-point search it seeds (C17 modules and the hosted copy), one test per
 #      case: the multipole approximate density against analytic and numerical derivatives, and the seeded search against the exact search on
@@ -3655,7 +3655,7 @@ set(AIM_SLOW_TESTS c_warning_levels c_sym_state c_sym_cli c_bie_sector manual_pr
     c_basin_guide c_basins_h2o c_basins_lih c_basins_li2 c_zero_ode
     c_zero_ode_h2co_critic2 c_density_basins_li2 c_density_basins_h2o
     c_density_basins_pitchfork_0.0003 c_density_basins_pitchfork_0.002 c_density_basins_pitchfork_near
-    c_density_basins_tail_lif_631gd
+    c_density_basins_tail_lif_631gd c_density_basins_flow_ring_lif c_density_basins_flow_two_poles_c2h2
     c_density_basins_tail_lih_631gs c_density_basins_tail_lih_def2tzvp
     c_basin_exact_planar_pitchfork_0.001 c_basin_exact_pitchfork_3e-5
     c_basin_exact_pitchfork_3e-6_x10)

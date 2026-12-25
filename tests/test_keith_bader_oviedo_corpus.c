@@ -46,8 +46,7 @@
  * Both stages of a piece in one run (the default) make the one call of the full run, with the same flags. Alone, each takes
  * what its checks read from the same functions and nothing else: the basin integrator of the bie stage is that of the call
  * of the full run (aim_integrate_density_basins_bie with the energies where that call has them, the natural-flow integrator
- * where it does not, and the rays without the energies for C2H2 in cc-pVDZ alone, whose natural flow does not converge: a known
- * defect of the integrator, named in the row of the evaluation), and the response stage does not integrate the basins at all.
+ * where it does not), and the response stage does not integrate the basins at all.
  * CTest registers the pieces as c_corpus_c<class>_<molecule>[_bie|_resp][_ccpvdz] (and _hosted) with the label corpus_split
  * (CMakeLists.txt), so that they run side by side; --verify-registered CLASS:MOLECULE[:STAGE[,STAGE][:BASIS]]... (the
  * c_corpus_pieces_registered test) checks that what CTest runs is every stage of every piece in every basis.
@@ -686,12 +685,8 @@ static int piece_bond_physics(corpus_env *e, const corpus_piece *p, unsigned st)
     const int is_c2h4 = strcmp(slug, "C2H4") == 0;
     const int32_t want_n = is_f2 ? 2 : is_c2h4 ? 6 : 4;
     const int32_t want_b = is_f2 ? 1 : is_c2h4 ? 5 : 3;
-    /* The basins are integrated by the natural flow, as in the compact basis, except for C2H2: in cc-pVDZ the flow of the library does
-     * not converge for it (the error of its first basin stays at 5.7e-3, for a tolerance of 1e-4, from 300 patches to 992 of 2048:
-     * a defect of the integrator, reproducer upload/repro/c2h2_ccpvdz_natural_flow.c, CONVENTIONS.md Section 9 item 18 (h)), and its
-     * basins are integrated by rays without the energies (compute_bie 2) instead. The route is named in the row of the evaluation. */
-    const int32_t basin_route = strcmp(slug, "C2H2") == 0 ? 2 : 0;
-    if (!corpus_eval(e, slug, p->cls, STAGE_BIE, basin_route, 0, 0, 0, 0, res)) return 0;
+    /* The basins are integrated by the natural flow, as in the compact basis (C2H2 since 1.2.0: CONVENTIONS.md Section 9 item 18 (h)) */
+    if (!corpus_eval(e, slug, p->cls, STAGE_BIE, 0, 0, 0, 0, 0, res)) return 0;
     if (!corpus_energy_ref(e, p->cls, slug, res->scf_energy_ha)) return 0;
     if (!corpus_basins_close(p->cls, slug, res)) return 0;
     if (!expect_piece(res->cp_counts_nbrc[0] == want_n && res->cp_counts_nbrc[1] == want_b && res->cp_counts_nbrc[2] == 0 &&
