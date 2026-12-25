@@ -72,6 +72,8 @@ The examples are installed with AIM, appear in the manual and on the site, and c
 
 *LSDalton.* Full qualification as a host, beyond the bundle refresh of 1.2.0: a complete build and its AIM export tests, the acceptance case of the table above, the comparison of its energy with AIM's for the same operator, and large molecules that show the locality of the AIM analysis.
 
+*Atomic polarizabilities.* One worked example divides the static polarizability of an ordinary molecule into atomic contributions. AIM computes the response itself, and LSDalton computes the molecular polarizability of the same state in the same basis. The atomic contributions must sum to AIM's molecular value, and that value must agree with LSDalton's. This needs no new LSDalton export.
+
 ### 1.4.0: H₂, AuH and Au₂ in an electromagnetic field
 
 The molecules of 1.2.0 and 1.2.1 are placed in external electric and magnetic fields, and AIM reports how their critical points, basins, charge and current, and basin interaction energies (BIE) respond.
@@ -102,6 +104,8 @@ Mixed electric–magnetic response is outside this release.
 | AuH and Au₂, clamped | The internal engine stops at 32 spinors, and these molecules have 80 and 158 electrons. Planned: the perturbed states of DIRAC, from finite electric fields or from its linear response, read by AIM | Open: export and operator matching have to be designed |
 | H₂ and AuH with quantum protons | Finite electric fields in DIRAC-NEO first; a magnetic field needs the coupled response of electrons and proton | Open: no design yet |
 
+*Nonrelativistic comparison from LSDalton.* LSDalton computes the response to electric fields (static and frequency dependent) and to magnetic fields (shieldings, magnetic circular dichroism), but its AIM exporter writes only the unperturbed state. The export is extended to the perturbed density matrices and, for magnetic fields, to the derivatives of the London orbitals. AIM then partitions the response of ordinary molecules from an independent program. LSDalton is nonrelativistic, so this is the comparison for the series and not a source of its AuH or Au₂ results.
+
 *Work, in order*
 
 1. Independent references: a small Fock-space oracle, a Kramers-unrestricted brute-force solver, and one-electron finite-field states.
@@ -110,7 +114,8 @@ Mixed electric–magnetic response is outside this release.
 4. First-order response of the two-particle density and of the BIE.
 5. Second-order static magnetic response and its BIE.
 6. Import of the perturbed AuH and Au₂ states, and the quantum-proton states in an electric field.
-7. The H₂, AuH and Au₂ series and its manual chapter.
+7. Export of the perturbed densities of LSDalton, first for the static electric field, where the 1.3.0 polarizability example is the check, and then for the magnetic field.
+8. The H₂, AuH and Au₂ series and its manual chapter.
 
 *Acceptance*
 
