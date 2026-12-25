@@ -5,7 +5,7 @@
  * a basin is the gradient-form kinetic energy of every species plus the field energy of the slice located in the basin,
  *
  *     u = (1/8 pi) [ |E_tot|^2 - sum_c |E_c|^2 ]                                   the fields of the species and of the classical charges c
- *       + (1/8 pi) sum_nu lambda_nu |E_nu|^2                                       the hole modes of the electron pair density
+ *       + (1/8 pi) sum_s q_s^2 sum_nu lambda_nu^s |E[g_nu^s]|^2                    the hole modes of each species' pair density (N_s = 1 cancels self-Hartree)
  *       + (1/4 pi) sum_{s<t} q_s q_t sum_m E[X_m] . E[Y_m]                          the cumulant of the pair tensor of two species,
  *
  * each term a three-dimensional density of the slice (axiom K2), evaluated at a point from Boys-Hermite tables that this file
@@ -343,6 +343,7 @@ typedef struct bie_prep {
     int32_t             n_sector;
     bie_sector          sector[BIE_MAX_SECTORS];
     int32_t             n_classical;
+    int32_t             classical_needs_net_charge;
     double             *cl_Z;       /* [n_classical] */
     double             *cl_xyz;     /* [3 * n_classical] */
     double             *cl_zeta;    /* [n_classical], 0 for a point charge */
@@ -475,25 +476,18 @@ static int32_t bie_prepare_classical(bie_prep *P, int32_t nat, const double *Zs,
     const int32_t n_sp = P->info.n_quantum_species;
     uint8_t *replaced = (uint8_t *)calloc((size_t)(nat > 0 ? nat : 1), 1);
     if (!replaced) return AIM_ERR_NOMEM;
+    int32_t unmatched_heavy_positive = 0;
     for (int32_t s = 0; s < n_sp; ++s) {
         aim_mc_species_view sv;
         if (aim_mc_state_species_view(P->mc, s, &sv) != AIM_OK || sv.is_callback) continue;
-        if (sv.mass_me < 1000.0) continue; /* lighter than any nucleus (a positron on a proton site): it replaces nothing */
+        if (sv.mass_me < 10.0) continue; /* leptons (positrons, m ~ 1 m_e) replace nothing; muons (~207 m_e) and nuclei do */
         double c[3];
         const int one_centre = bie_species_centre(&sv, c);
-        int32_t hits = 0, hit_atom = -1, n_close = 0;
+        int32_t hits = 0, hit_atom = -1;
         for (int32_t a = 0; a < nat; ++a) {
             if (Zs[a] == 0.0) continue;
-            double dmin = 1e300;
-            for (int32_t k = 0; k < sv.n_prims; ++k) {
-                const double *q = sv.center_xyz + 3 * (size_t)k;
-                const double d = aim_hypot3(q[0] - xyzs[3 * a], q[1] - xyzs[3 * a + 1],
-                                            q[2] - xyzs[3 * a + 2]);
-                if (d < dmin) dmin = d;
-            }
-            if (dmin < 0.5 && fabs(Zs[a] - sv.charge) < 1e-9) ++n_close;
             if (one_centre && aim_hypot3(c[0] - xyzs[3 * a], c[1] - xyzs[3 * a + 1],
-                                         c[2] - xyzs[3 * a + 2]) < 1e-6 &&
+                                         c[2] - xyzs[3 * a + 2]) <= 1e-3 &&
                 fabs(Zs[a] - sv.charge) < 1e-9 && !replaced[a]) {
                 ++hits;
                 hit_atom = a;
@@ -501,17 +495,24 @@ static int32_t bie_prepare_classical(bie_prep *P, int32_t nat, const double *Zs,
         }
         if (one_centre && hits == 1) {
             replaced[hit_atom] = 1;
-        } else if (n_close > 0) {
-            /* a classical charge of the species' own charge lies within 0.5 bohr of its primitives, and the two cannot be paired */
+        } else if (one_centre && hits > 1) {
             free(replaced);
             return bie_refuse(rep, "mc_bie_classical_assignment_ambiguous",
-                              "species %s has %d classical charge(s) of its charge near its primitives and %d at their common centre",
-                              sv.symbol, (int)n_close, (int)hits);
+                              "species %s matches %d classical charges of charge %g at its common centre",
+                              sv.symbol, (int)hits, sv.charge);
+        } else if (sv.charge > 0.0) {
+            unmatched_heavy_positive = 1;
         }
     }
     int32_t n = 0;
-    for (int32_t a = 0; a < nat; ++a)
-        if (Zs[a] != 0.0 && !replaced[a]) ++n;
+    int32_t n_positive_unreplaced = 0;
+    for (int32_t a = 0; a < nat; ++a) {
+        if (Zs[a] != 0.0 && !replaced[a]) {
+            ++n;
+            if (Zs[a] > 0.0) ++n_positive_unreplaced;
+        }
+    }
+    P->classical_needs_net_charge = (unmatched_heavy_positive && n_positive_unreplaced > 0) ? 1 : 0;
     P->n_classical = n;
     P->cl_Z = (double *)malloc((size_t)(n > 0 ? n : 1) * sizeof(double));
     P->cl_xyz = (double *)malloc(3u * (size_t)(n > 0 ? n : 1) * sizeof(double));
@@ -634,6 +635,56 @@ static int bie_4c_has_external_field(const aim_wfx_4c_density *d)
  * choice carries no energy), and any other state needs the caller's declaration, which the analytic energy of the declared operator
  * must confirm against the host's total when the caller gives one. The record of DIRAC-NEO exports is absent (NEO jobs skip the
  * property module), and the many-electron states that do carry one have their own canonical route, punctured_maxwell_field. */
+/* Refuse point nuclei with Z >= (sqrt(3)/2) c (gamma <= 1/2), where Dirac densities become non-integrable. */
+static int32_t bie_4c_check_supercritical(const aim_wfx_4c_density *d, aim_mc_bie_report *rep)
+{
+    if (!d || d->n_atoms <= 0 || !d->atomic_Z) return AIM_OK;
+    const double c_au = (d->c_light > 0.0) ? d->c_light : AIM_C_AU;
+    const double z_crit = 0.5 * sqrt(3.0) * c_au;
+    for (int32_t a = 0; a < d->n_atoms; ++a) {
+        const double zeta = d->nuclear_zeta ? d->nuclear_zeta[a] : 0.0;
+        if (zeta <= 0.0 && d->atomic_Z[a] >= z_crit) {
+            return bie_refuse(rep, "mc_bie_supercritical_point_nucleus",
+                              "point nucleus %d has Z = %g >= (sqrt(3)/2) c = %.6g (gamma <= 1/2): point-nucleus relativistic densities are not integrable",
+                              (int)a, d->atomic_Z[a], z_crit);
+        }
+    }
+    return AIM_OK;
+}
+
+/* 0: nonrelativistic, 1: Dirac/4c relativistic, 2: two-component relativistic picture */
+static int bie_wfn_hamiltonian_relativity(const char *h)
+{
+    if (!h || !h[0]) return 0;
+    char low[64];
+    size_t i = 0;
+    for (; h[i] && i + 1u < sizeof(low); ++i) {
+        const unsigned char ch = (unsigned char)h[i];
+        low[i] = (char)((ch >= 'A' && ch <= 'Z') ? (ch + ('a' - 'A')) : ch);
+    }
+    low[i] = '\0';
+    if (strcmp(low, "nr") == 0 || strcmp(low, "coulomb") == 0 || strcmp(low, "schrodinger") == 0 ||
+        strstr(low, "nonrel") != NULL || strstr(low, "non-rel") != NULL ||
+        strstr(low, "non_rel") != NULL || strstr(low, "levy-leblond") != NULL ||
+        strstr(low, "levy_leblond") != NULL) {
+        return 0;
+    }
+    if (strstr(low, "x2c") != NULL || strstr(low, "2c") != NULL ||
+        strstr(low, "two-component") != NULL || strstr(low, "two_component") != NULL ||
+        strstr(low, "dkh") != NULL || strstr(low, "zora") != NULL ||
+        strstr(low, "iora") != NULL || strstr(low, "bss") != NULL ||
+        strstr(low, "iotc") != NULL || strstr(low, "douglas-kroll") != NULL) {
+        return 2;
+    }
+    if (strstr(low, "dirac") != NULL || strstr(low, "4c") != NULL ||
+        strstr(low, "four-component") != NULL || strstr(low, "four_component") != NULL ||
+        strstr(low, "dcb") != NULL || strstr(low, "dcg") != NULL ||
+        strstr(low, "relativ") != NULL) {
+        return 1;
+    }
+    return 0;
+}
+
 static int32_t bie_prepare_4c(const aim_mc_bie_options *opt, const aim_wfx_4c_density *d4, bie_prep *P, aim_mc_bie_report *rep)
 {
     if (P->info.electron_field != AIM_MC_ELECTRON_FIELD_J0 || d4->n_prim_s <= 0)
@@ -645,6 +696,10 @@ static int32_t bie_prepare_4c(const aim_mc_bie_options *opt, const aim_wfx_4c_de
         for (int32_t a = 0; a < d4->n_atoms; ++a)
             if (d4->center_role[a] == AIM_CENTER_EXTERNAL_CHARGE)
                 return bie_refuse(rep, "mc_bie_refused_external_charges", "centre %d is an external point charge without a function", (int)a);
+    {
+        const int32_t src = bie_4c_check_supercritical(d4, rep);
+        if (src != AIM_OK) return src;
+    }
     if (d4->pair_unavailable || !aim_4c_field_pair_density_supported(d4))
         return bie_refuse(rep, "mc_bie_pair_sector_absent",
                           "the pair density of the four-component electrons is unavailable, approximated or inconsistent: the electron-electron field channels need the exact one");
@@ -684,6 +739,11 @@ static int32_t bie_4c_plan(bie_prep *P, aim_mc_bie_report *rep)
         return bie_refuse(rep, "mc_bie_refused_four_component_state",
                           "the four-component field plan refuses the state (status %d): a static state of nuclei only, with an exact pair density, an "
                           "operator scope the field route supports and no coincident nuclei, is required", (int)prc);
+    if (!P->plan.kinetic_eval) {
+        aim_4c_field_plan_free(&P->plan);
+        return bie_refuse(rep, "mc_bie_refused_four_component_state",
+                          "the four-component field plan provides no signed Dirac kinetic evaluator");
+    }
     P->plan_ready = 1;
     return AIM_OK;
 }
@@ -857,6 +917,10 @@ static int32_t bie_prepare_dirac(const aim_mc_state *mc, const aim_mc_bie_option
                           "one or two quantum nuclei with small components, and this state has none of them");
     if (bie_4c_has_external_field(d4))
         return bie_refuse(rep, "mc_bie_refused_external_field", "an electromagnetic field, a gauge, a pulse or a time is declared: the partition of a static field-free state only");
+    {
+        const int32_t src = bie_4c_check_supercritical(d4, rep);
+        if (src != AIM_OK) return src;
+    }
     if (P->dirac_refs.unlocated & 1)
         return bie_refuse(rep, "mc_bie_refused_finite_nucleus",
                           "the pair operator holds the contact term of a finite nuclear charge radius, which this version does not locate: use point nuclei (finite_nucleus = 0)");
@@ -866,8 +930,13 @@ static int32_t bie_prepare_dirac(const aim_mc_state *mc, const aim_mc_bie_option
     if (opt && opt->operator_declaration)
         return bie_refuse(rep, "mc_bie_operator_declaration_inapplicable",
                           "an operator is declared for a state whose route fixes it (Dirac-Coulomb-Gaunt): the declaration applies to states read from files");
-    if (!bie_integer(aim_mc_state_electron_count(mc)) || fabs(aim_mc_state_electron_count(mc) - 1.0) > 1e-9)
-        return bie_refuse(rep, "mc_bie_same_species_pair_absent", "the state holds %g electrons and its pair 2-RDMs are those of distinguishable single particles", aim_mc_state_electron_count(mc));
+    {
+        const double ne = aim_mc_state_electron_count(mc);
+        if (!bie_integer(ne) || ne < 1.0 - 1e-9)
+            return bie_refuse(rep, "mc_bie_noninteger_particle_count", "the state holds %g electrons (expected an integer >= 1)", ne);
+        if (fabs(ne - 1.0) > 1e-9)
+            return bie_refuse(rep, "mc_bie_same_species_pair_absent", "the state holds %g electrons and its pair 2-RDMs are those of distinguishable single particles", ne);
+    }
     P->dirac = 1;
     P->op_flag = AIM_4C_BIE_GAUNT;
     snprintf(P->operator_name, sizeof(P->operator_name), "DCG");
@@ -893,7 +962,11 @@ static int32_t bie_prepare_dirac(const aim_mc_state *mc, const aim_mc_bie_option
             aim_mc_species_view sv;
             rc = aim_mc_state_species_view(mc, k - 1, &sv);
             if (rc != AIM_OK) return rc;
-            if (sv.is_callback || !bie_integer(sv.n_particles) || fabs(sv.n_particles - 1.0) > 1e-9)
+            if (sv.is_callback)
+                return bie_refuse(rep, "mc_bie_refused_species_callback_density", "species %s is supplied by a density callback", sv.symbol);
+            if (!bie_integer(sv.n_particles) || sv.n_particles < 1.0 - 1e-9)
+                return bie_refuse(rep, "mc_bie_noninteger_particle_count", "species %s has %g particles (expected an integer >= 1)", sv.symbol, sv.n_particles);
+            if (fabs(sv.n_particles - 1.0) > 1e-9)
                 return bie_refuse(rep, "mc_bie_same_species_pair_absent", "species %s has %g particles", sv.symbol, sv.n_particles);
             snprintf(c->symbol, sizeof(c->symbol), "%s", sv.symbol);
             c->charge = sv.charge;
@@ -916,9 +989,14 @@ static int32_t bie_prepare_dirac(const aim_mc_state *mc, const aim_mc_bie_option
         double net = -P->comp[0].n_part;
         for (int32_t c = 0; c < P->n_classical; ++c) net += P->cl_Z[c];
         for (int32_t k = 1; k < P->n_comp; ++k) net += P->comp[k].n_part * P->comp[k].charge;
-        rep->net_charge = net;
         double declared = 0.0;
-        if (aim_mc_state_declared_net_charge(mc, &declared) && fabs(net - declared) > 1e-6)
+        const int from_file = aim_mc_state_declared_net_charge(mc, &declared);
+        const int has_decl = from_file || (opt && opt->has_net_charge);
+        if (P->classical_needs_net_charge && !has_decl)
+            return bie_refuse(rep, "mc_bie_classical_assignment_ambiguous",
+                              "quantum positive species failed to match a classical nucleus and no net charge was declared to verify the classical assignment");
+        rep->net_charge = has_decl ? net : NAN;
+        if (from_file && fabs(net - declared) > 1e-6)
             return bie_refuse(rep, "mc_bie_classical_assignment_ambiguous", "the charges the energy contains sum to %+g, the state declares %+g", net, declared);
         if (opt && opt->has_net_charge && fabs(net - opt->net_charge) > 1e-6)
             return bie_refuse(rep, "mc_bie_classical_assignment_ambiguous", "the charges the energy contains sum to %+g, the caller declares %+g", net, opt->net_charge);
@@ -1140,6 +1218,15 @@ static int32_t bie_prepare(const aim_mc_state *mc, const aim_mc_bie_options *opt
         return bie_refuse(rep, "mc_bie_refused_two_component_picture",
                           "the electrons are the density of an effective two-component picture: not the density of the operator the host solved");
     }
+    {
+        const int hrel = bie_wfn_hamiltonian_relativity(ew->hamiltonian);
+        if (hrel == 2)
+            return bie_refuse(rep, "mc_bie_refused_two_component_picture",
+                              "the scalar electronic wavefunction declares a two-component relativistic Hamiltonian ('%s')", ew->hamiltonian);
+        if (hrel == 1)
+            return bie_refuse(rep, "mc_bie_refused_four_component_state",
+                              "the scalar electronic wavefunction declares a relativistic Hamiltonian ('%s') without four-component spinors", ew->hamiltonian);
+    }
     if (ew->ks_defined || (ew->pair_unavailable && strstr(ew->pair_unavailable_reason, "ks_") != NULL)) {
         return bie_refuse(rep, "mc_bie_refused_ks_multicomponent", "a Kohn-Sham multicomponent state: its energy holds terms of the functional that no field density describes");
     }
@@ -1204,8 +1291,8 @@ static int32_t bie_prepare(const aim_mc_state *mc, const aim_mc_bie_options *opt
         if (rc != AIM_OK) return rc;
         if (sv.is_callback)
             return bie_refuse(rep, "mc_bie_refused_species_callback_density", "species %s is supplied by a density callback", sv.symbol);
-        if (!bie_integer(sv.n_particles) || sv.n_particles < 0.5)
-            return bie_refuse(rep, "mc_bie_same_species_pair_absent", "species %s has %g particles", sv.symbol, sv.n_particles);
+        if (!bie_integer(sv.n_particles) || sv.n_particles < 1.0 - 1e-9)
+            return bie_refuse(rep, "mc_bie_noninteger_particle_count", "species %s has %g particles (expected an integer >= 1)", sv.symbol, sv.n_particles);
         if (sv.n_particles > 1.5)
             return bie_refuse(rep, "mc_bie_same_species_pair_absent",
                               "species %s has %g identical particles and the state carries no same-species pair density", sv.symbol, sv.n_particles);
@@ -1242,10 +1329,14 @@ static int32_t bie_prepare(const aim_mc_state *mc, const aim_mc_bie_options *opt
         double net = -P->comp[0].n_part; /* the electrons: N_e of charge -1 */
         for (int32_t c = 0; c < P->n_classical; ++c) net += P->cl_Z[c];
         for (int32_t k = 1; k < P->n_comp; ++k) net += P->comp[k].n_part * P->comp[k].charge;
-        rep->net_charge = net;
         /* the charges the energy contains must add up to the net charge that the file or the caller declares, each when given */
         double declared = 0.0;
         const int from_file = aim_mc_state_declared_net_charge(mc, &declared);
+        const int has_decl = from_file || (opt && opt->has_net_charge);
+        if (P->classical_needs_net_charge && !has_decl)
+            return bie_refuse(rep, "mc_bie_classical_assignment_ambiguous",
+                              "quantum positive species failed to match a classical nucleus and no net charge was declared to verify the classical assignment");
+        rep->net_charge = has_decl ? net : NAN;
         if (from_file && fabs(net - declared) > 1e-6)
             return bie_refuse(rep, "mc_bie_classical_assignment_ambiguous",
                               "the charges the energy contains (%d classical charges, %d species, %g electrons) sum to %+g, the state declares %+g",
@@ -1522,27 +1613,40 @@ static int32_t bie_sample(const void *shared, void *workspace, const double x[3]
     double gamma = 0.0, hess[9];
     int32_t rc = aim_mc_state_eval_all(P->mc, x, 2, ws->mcs, &gamma, NULL, hess, ws->rho, ws->G, ws->K);
     if (rc != AIM_OK) return rc;
-    if (!isfinite(gamma) || gamma < 0.0) return AIM_ERR_RANGE;
+    if (!isfinite(gamma) || gamma < 0.0 || !aim_all_finite(hess, 9u) ||
+        !aim_all_finite(ws->rho, (size_t)nc) || !aim_all_finite(ws->G, (size_t)nc) || !aim_all_finite(ws->K, (size_t)nc))
+        return AIM_ERR_RANGE;
     if (P->e4c) {
         /* the gradient family of a Dirac electron: G_D = K_D + (1/4 m_e) Laplacian J0. The evaluator's G of this slot is K_D itself
          * (its two forms are not told apart), so the row is never built from it. */
         double rho_j = 0.0, grad_j[3], hess_j[9];
         rc = aim_wfx_4c_density_eval_point(P->e4c, x, 2, &rho_j, grad_j, hess_j);
         if (rc != AIM_OK) return rc;
+        if (!isfinite(rho_j) || !aim_all_finite(hess_j, 9u)) return AIM_ERR_RANGE;
         ws->G[0] = ws->K[0] + 0.25 * (hess_j[0] + hess_j[4] + hess_j[8]);
     }
     if (P->dirac) {
         /* every component is a Dirac particle: its gradient family is G_D = K_D + (1/4 m) Laplacian J0 with its own four-component density,
-         * the K of the evaluator being K_D itself */
+         * the K of the evaluator being K_D itself (verified against the evaluator's own G before overwrite and against rho_j) */
         for (int32_t k = 0; k < nc; ++k) {
             const aim_wfx_4c_density *dk = aim_mc_state_dirac_d4(P->mc, k);
             if (!dk) return AIM_ERR_ARG;
+            if (!(fabs(ws->G[k] - ws->K[k]) <= 1e-9 * (1.0 + fabs(ws->K[k])))) {
+                bie_flag_set(sh->mixed_flag);
+                return AIM_ERR_RANGE;
+            }
             double rho_j = 0.0, grad_j[3], hess_j[9];
             rc = aim_wfx_4c_density_eval_point(dk, x, 2, &rho_j, grad_j, hess_j);
             if (rc != AIM_OK) return rc;
+            if (!isfinite(rho_j) || !aim_all_finite(hess_j, 9u)) return AIM_ERR_RANGE;
+            if (!(fabs(rho_j - ws->rho[k]) <= 1e-9 * (1.0 + fabs(rho_j)))) {
+                bie_flag_set(sh->mixed_flag);
+                return AIM_ERR_RANGE;
+            }
             ws->G[k] = ws->K[k] + 0.25 / P->comp[k].mass * (hess_j[0] + hess_j[4] + hess_j[8]);
         }
     }
+    if (!aim_all_finite(ws->G, (size_t)nc)) return AIM_ERR_RANGE;
     /* One kinetic family for every species: G_s - K_s = (1/4 m_s) Laplacian n_s pointwise, so the sum over the species is a quarter
      * of the Laplacian of the selector field. A mixed family (the evaluator's G of a Dirac electron is K_D itself) fails here. */
     {
@@ -1552,7 +1656,8 @@ static int32_t bie_sample(const void *shared, void *workspace, const double x[3]
             mag += fabs(ws->G[k]) + fabs(ws->K[k]);
         }
         const double rhs = 0.25 * (hess[0] + hess[4] + hess[8]);
-        if (!isfinite(lhs) || !isfinite(rhs) || fabs(lhs - rhs) > 1e-7 * (1.0 + mag + fabs(rhs))) {
+        if (!isfinite(lhs) || !isfinite(rhs)) return AIM_ERR_RANGE;
+        if (fabs(lhs - rhs) > 1e-7 * (1.0 + mag + fabs(rhs))) {
             bie_flag_set(sh->mixed_flag);
             return AIM_ERR_RANGE;
         }
@@ -2308,6 +2413,10 @@ int32_t aim_mc_integrate_bie(aim_ctx *ctx, const aim_mc_state *mc, const aim_mc_
     aim_mc_bie_options opt;
     aim_mc_bie_options_default(&opt);
     if (opt_in) opt = *opt_in;
+    if (opt.has_host_energy && !isfinite(opt.host_energy_ha)) {
+        rep->status = AIM_ERR_ARG;
+        return AIM_ERR_ARG;
+    }
     if (!(opt.population_tolerance > 0.0)) opt.population_tolerance = 5e-5;
     if (!(opt.energy_tolerance > 0.0)) opt.energy_tolerance = 3e-3;
     aim_ctx *own_ctx = NULL;
@@ -2341,6 +2450,10 @@ int32_t aim_mc_integrate_bie(aim_ctx *ctx, const aim_mc_state *mc, const aim_mc_
     rep->selector_tier = P.info.selector_tier;
     const aim_wfn *ew = aim_mc_state_electron_wfn(mc);
 
+    if (P.e4c && !P.dirac) {
+        rc = bie_4c_plan(&P, rep);
+        if (rc != AIM_OK) goto done;
+    }
     /* The analytic references come first: they cost seconds where the integration costs hours, and a declared operator that the host's
      * total does not confirm is refused before any of it. */
     int have_ref = 0;
@@ -2364,18 +2477,27 @@ int32_t aim_mc_integrate_bie(aim_ctx *ctx, const aim_mc_state *mc, const aim_mc_
             rep->ref_V_sc = ref.V[BIE_V_SC]; rep->ref_V_es = ref.V[BIE_V_ES]; rep->ref_V_ss = ref.V[BIE_V_SS];
             rep->ref_V_gaunt_es = ref.V[BIE_V_GES]; rep->ref_V_gaunt_ss = ref.V[BIE_V_GSS];
         }
-        if (opt.has_host_energy && isfinite(opt.host_energy_ha)) {
+        if (opt.has_host_energy) {
+            const double total_with_unlocated = ref.total + rep->unlocated_energy_ha;
             rep->host_energy_ha = opt.host_energy_ha;
-            rep->host_residual_ref = ref.total - opt.host_energy_ha;
-            /* a declared operator is accepted only if it reproduces the host's total (the tolerance of the native-terms check) */
-            if (P.operator_declared && fabs(rep->host_residual_ref) > 1e-6) {
-                rc = bie_refuse(rep, "mc_bie_operator_not_reproduced",
-                                "the declared operator %s gives %.10f hartree for the state, the host reports %.10f (difference %+.3e): the host solved another operator",
-                                P.operator_name, ref.total, opt.host_energy_ha, rep->host_residual_ref);
-                goto done;
+            rep->host_residual_ref = total_with_unlocated - opt.host_energy_ha;
+            /* a declared operator is accepted only if it reproduces the host's total on a lab_pinned state */
+            if (P.operator_declared) {
+                if (strcmp(rep->coordinate_frame, "lab_pinned") != 0) {
+                    rc = bie_refuse(rep, "mc_bie_operator_not_reproduced",
+                                    "comparing a declared operator %s against --host-energy requires a lab_pinned state (coordinate frame is '%s')",
+                                    P.operator_name, rep->coordinate_frame);
+                    goto done;
+                }
+                if (fabs(rep->host_residual_ref) > 1e-6) {
+                    rc = bie_refuse(rep, "mc_bie_operator_not_reproduced",
+                                    "the declared operator %s gives %.10f hartree for the state, the host reports %.10f (difference %+.3e): the host solved another operator",
+                                    P.operator_name, total_with_unlocated, opt.host_energy_ha, rep->host_residual_ref);
+                    goto done;
+                }
             }
         }
-    } else if (P.operator_declared && opt.has_host_energy && isfinite(opt.host_energy_ha)) {
+    } else if (P.operator_declared && opt.has_host_energy) {
         rc = bie_refuse(rep, "mc_bie_reference_unavailable",
                         "a declared operator is confirmed against the host's total only through the analytic energy of the state, and the references were skipped");
         goto done;
@@ -2390,8 +2512,6 @@ int32_t aim_mc_integrate_bie(aim_ctx *ctx, const aim_mc_state *mc, const aim_mc_
         }
         goto done;
     }
-    rc = bie_4c_plan(&P, rep);
-    if (rc != AIM_OK) goto done;
     rc = aim_mc_state_as_density_source(mc, &src);
     if (rc != AIM_OK) goto done;
     cps = (aim_cp *)calloc(256, sizeof(*cps));
@@ -2686,7 +2806,11 @@ AIM_INTERNAL int32_t aim_mc_bie_classical_charges(const aim_mc_state *mc, int32_
         /* the guard of the canonical route: the charges must add up to the net charge the file declares, or the nuclei of a model state that uses
          * light species for them would be counted twice */
         double declared = 0.0;
-        if (aim_mc_state_declared_net_charge(mc, &declared)) {
+        const int from_file = aim_mc_state_declared_net_charge(mc, &declared);
+        if (P.classical_needs_net_charge && !from_file) {
+            rc = AIM_ERR_UNSUPPORTED;
+            aim_error_detail_set("mc_bie_classical_assignment_ambiguous: quantum positive species failed to match a classical nucleus and no net charge was declared");
+        } else if (from_file) {
             double net = -aim_mc_state_electron_count(mc);
             for (int32_t c = 0; c < P.n_classical; ++c) net += P.cl_Z[c];
             for (int32_t s = 0; s < P.info.n_quantum_species; ++s) {

@@ -70,11 +70,15 @@ operator of a four-component state of more than one electron (the label of the
 file is never taken for it; the host total of @code{--host-energy} must then be
 reproduced to 1e-6 hartree, before anything is integrated);
 @code{--bie-product} declares a Hartree product of the components;
-@code{--bie-tol} sets the energy budget in hartree and the population budget in
-electrons; @code{--bie-net-charge} declares the net charge the charges must add
-up to; @code{--bie-references-only} evaluates the analytic references and the
-declaration checks and integrates nothing. A state outside the definition is
-refused by name with exit status 2.
+@code{--bie-tol} takes a single positive number setting both the energy budget
+in hartree and the population budget in electrons (defaults: 3e-3 hartree and
+5e-5 electrons); @code{--bie-net-charge} declares the net charge the charges
+must add up to; @code{--bie-references-only} evaluates the analytic references
+and the declaration checks and integrates nothing. All-Dirac NEO-FCI states
+from @code{aim fci} carry their producing-route DCG operator; external
+Dirac-nuclei files without spinors and pair 2-RDMs and point-nucleus charges
+Z >= (sqrt(3)/2) c are refused. A state outside the definition is refused by
+name with exit status 2.
 @end table
 
 Other commands include @code{compute}, @code{graph}, @code{grid},

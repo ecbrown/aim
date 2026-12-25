@@ -60,9 +60,9 @@ create graphics and project containers.
 .TP
 .B mc
 Partition the multicomponent field of a state with quantum species into its zero-flux basins and report the
-population of every species in each: Gamma_MC^rel, the mass-weighted sum of the Dirac J^0 of each species (the Gamma
-density of Goli and Shahbazian with J^0 in place of the density), for four-component electrons, and Gamma_MC for scalar
-ones. The field is a diagnostic: it is red in the selector registry.
+population of every species in each: Gamma_MC^rel, the mass-weighted sum of the four-component J_e^0 and scalar nuclear rho_s
+for mixed Dirac-electron/scalar-nuclear NEO states (or J_s^0 for every particle in all-Dirac NEO-FCI), and Gamma_MC for scalar
+electrons. The field is a diagnostic: it is red in the selector registry.
 For four-component electrons the command also reports small_component_boundary_flux, the net flux of the
 small-component density rho_S through the closed boundary of each basin, sum_s m_s^-1 d_n rho_S,s: the boundary term L_2
 of the second-order Dirac representative of the field on the J^0 zero-flux surface (a property of the representative, not a
@@ -78,8 +78,11 @@ the species-resolved kinetic energies in both forms, and the closure of the sum 
 energy of the state, term by term. A state that the definition does not cover is refused by name with exit status 2
 (a pair sector with no tensor and no Hartree product declared by the file's NEO-HF model or by
 .BR --bie-product ,
-identical particles in one species, a callback or two-component-picture electron density, Kohn-Sham or Dirac-nuclei models,
-two classical charges in one basin). A four-component state of more than one electron is refused until its operator is declared with
+identical particles in one species, a callback or two-component-picture electron density, Kohn-Sham models,
+external Dirac-nuclei files without spinors and pair 2-RDMs, point-nucleus supercritical charges Z >= (sqrt(3)/2) c,
+or two classical charges in one basin). All-Dirac NEO-FCI states produced by
+.B aim fci
+are supported with their producing-route DCG operator. A four-component state of more than one electron read from a file is refused until its operator is declared with
 .BR "--bie-operator dc|dcg|dcb"
 (the label of the file is never taken for the operator, and the DIRAC-NEO exports carry no operator record);
 the report then says declared_by_caller, and with
@@ -87,7 +90,7 @@ the report then says declared_by_caller, and with
 the analytic energy of the declared operator must reproduce the host's total to 1e-6 hartree, or the command is refused before
 anything is integrated.
 .B --bie-tol
-sets the population and energy budget (default 5e-5 electrons and 3e-3 hartree, the canonical ray routes' defaults).
+takes a single positive number setting both the energy budget (hartree) and the population budget (electrons); defaults are 3e-3 hartree and 5e-5 electrons.
 .B --bie-net-charge
 declares the net charge that the classical charges, the species and the electrons must add up to.
 .B --bie-references-only

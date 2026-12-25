@@ -475,6 +475,34 @@ static void expect_refusal(const char *name, aim_ctx *ctx, const aim_mc_state *m
     printf("refusal %s -> %s: %s\n", name, r.rep.refusal_code, r.rep.refusal_reason);
 }
 
+/* Copy tests/data/<src_name> to <dst_path> replacing the first occurrence of <needle> with <replacement>. */
+static int write_patched_fixture(const char *src_name, const char *dst_path, const char *needle, const char *replacement)
+{
+    char path[1024];
+    fixture_path(path, sizeof(path), src_name);
+    FILE *fi = fopen(path, "rb");
+    if (!fi) return 0;
+    if (fseek(fi, 0, SEEK_END) != 0) { fclose(fi); return 0; }
+    const long sz = ftell(fi);
+    if (sz <= 0 || fseek(fi, 0, SEEK_SET) != 0) { fclose(fi); return 0; }
+    char *buf = (char *)malloc((size_t)sz + 1u);
+    if (!buf) { fclose(fi); return 0; }
+    const size_t nr = fread(buf, 1u, (size_t)sz, fi);
+    fclose(fi);
+    buf[nr] = '\0';
+    const char *hit = strstr(buf, needle);
+    if (!hit) { free(buf); return 0; }
+    FILE *fo = fopen(dst_path, "wb");
+    if (!fo) { free(buf); return 0; }
+    const size_t pre = (size_t)(hit - buf);
+    const int ok = (fwrite(buf, 1u, pre, fo) == pre) &&
+                   (fwrite(replacement, 1u, strlen(replacement), fo) == strlen(replacement)) &&
+                   (fwrite(hit + strlen(needle), 1u, nr - pre - strlen(needle), fo) == nr - pre - strlen(needle));
+    fclose(fo);
+    free(buf);
+    return ok;
+}
+
 static int case_refusals(aim_ctx *ctx)
 {
     aim_mc_bie_options opt;
@@ -633,6 +661,156 @@ static int case_refusals(aim_ctx *ctx)
             expect_refusal("J0 declared on scalar electrons", ctx, res.mc_state, &opt, "mc_bie_refused_electron_callback_density");
         }
         aim_fci_result_free(&res);
+    }
+    /* Stream 4 checks: muon classical replacement, compressed bond non-refusal, displaced unmatched species with undeclared net charge,
+     * NaN net_charge when undeclared, noninteger particle count, nonfinite host_energy_ha, supercritical point nucleus, scalar DKH2. */
+    {
+        fixture_path(path, sizeof(path), "neo_h2_ll.wfx");
+        aim_wfn *ew = aim_wfn_load_wfx(path, &rc);
+        CHECK(ew != NULL && rc == AIM_OK, "load neo_h2_ll.wfx electrons for Stream 4 checks");
+        if (ew) {
+            const double a = 4.0, ctr_on[3] = {0.0, 0.0, 1.39839733317175874}, ctr_off[3] = {0.0, 0.0, 1.50};
+            const int32_t types[1] = {1};
+            const double occ1[1] = {1.0}, coeff[1] = {pow(2.0 * a / 3.14159265358979323846, 0.75)};
+            /* 1. Positive muon replaces matching classical centre; undeclared net_charge reports NaN. */
+            aim_mc_state *mu = aim_mc_state_create("lab_pinned", AIM_MC_NORM_PARTICLE_COUNTING, &rc);
+            if (mu && aim_mc_state_attach_electrons_wfn(mu, ew) == AIM_OK &&
+                aim_mc_state_add_species_gto(mu, "mu+", AIM_M_MUON_AU, 1.0, 0.5, AIM_MC_FERMION, 1.0, 1, ctr_on, types, &a, 1, occ1, coeff, NULL) == AIM_OK &&
+                aim_mc_state_declare_hartree_product(mu, 1) == AIM_OK) {
+                aim_mc_bie_options ro = opt;
+                ro.references_only = 1;
+                bie_run r;
+                run_bie(ctx, mu, &ro, &r);
+                CHECK(r.rc == AIM_OK && r.rep.n_classical == 1 && isnan(r.rep.net_charge),
+                      "muon replaces classical proton (rc=%d, n_classical=%d, net_charge=%g, code='%s')",
+                      (int)r.rc, (int)r.rep.n_classical, r.rep.net_charge, r.rep.refusal_code);
+            } else {
+                CHECK(0, "build muon Stream 4 fixture");
+            }
+            if (mu) aim_mc_state_destroy(mu);
+            /* 2. Displaced heavy positive species with no declared net charge is refused as ambiguous. */
+            aim_mc_state *disp = aim_mc_state_create("lab_pinned", AIM_MC_NORM_PARTICLE_COUNTING, &rc);
+            if (disp && aim_mc_state_attach_electrons_wfn(disp, ew) == AIM_OK &&
+                aim_mc_state_add_species_gto(disp, "H", AIM_M_PROTON_AU, 1.0, 0.5, AIM_MC_FERMION, 1.0, 1, ctr_off, types, &a, 1, occ1, coeff, NULL) == AIM_OK &&
+                aim_mc_state_declare_hartree_product(disp, 1) == AIM_OK) {
+                aim_mc_bie_options ro = opt;
+                ro.references_only = 1;
+                expect_refusal("displaced positive species without net charge", ctx, disp, &ro, "mc_bie_classical_assignment_ambiguous");
+            } else {
+                CHECK(0, "build displaced species fixture");
+            }
+            if (disp) aim_mc_state_destroy(disp);
+            /* 3. Fractional particle count (< 1) gets mc_bie_noninteger_particle_count. */
+            aim_mc_state *frac = aim_mc_state_create("lab_pinned", AIM_MC_NORM_PARTICLE_COUNTING, &rc);
+            const double occ_half[1] = {0.5};
+            if (frac && aim_mc_state_attach_electrons_wfn(frac, ew) == AIM_OK &&
+                aim_mc_state_add_species_gto(frac, "H", AIM_M_PROTON_AU, 1.0, 0.5, AIM_MC_FERMION, 0.5, 1, ctr_on, types, &a, 1, occ_half, coeff, NULL) == AIM_OK &&
+                aim_mc_state_declare_hartree_product(frac, 1) == AIM_OK) {
+                expect_refusal("fractional particle count", ctx, frac, &opt, "mc_bie_noninteger_particle_count");
+            } else {
+                CHECK(0, "build fractional particle fixture");
+            }
+            if (frac) aim_mc_state_destroy(frac);
+            /* 4. Nonfinite host_energy_ha returns AIM_ERR_ARG. */
+            aim_mc_state *nan_h = aim_mc_state_create("lab_pinned", AIM_MC_NORM_PARTICLE_COUNTING, &rc);
+            if (nan_h && aim_mc_state_attach_electrons_wfn(nan_h, ew) == AIM_OK) {
+                aim_mc_bie_options ro = opt;
+                ro.references_only = 1;
+                ro.has_host_energy = 1;
+                ro.host_energy_ha = NAN;
+                bie_run r;
+                run_bie(ctx, nan_h, &ro, &r);
+                CHECK(r.rc == AIM_ERR_ARG && r.rep.status == AIM_ERR_ARG,
+                      "nonfinite host_energy_ha returns AIM_ERR_ARG (rc=%d)", (int)r.rc);
+            } else {
+                CHECK(0, "build nan host energy fixture");
+            }
+            if (nan_h) aim_mc_state_destroy(nan_h);
+            aim_wfn_destroy(ew);
+        }
+        /* 5. Compressed internuclear bond (R = 0.45 bohr) is not falsely refused as ambiguous. */
+        {
+            const double z2[2] = {1.0, 1.0}, xyz2[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.45};
+            const int32_t sa[2] = {0, 1}, sl[2] = {0, 0}, sn[2] = {1, 1};
+            const double ex[2] = {1.2, 1.2}, cf[2] = {1.0, 1.0}, occ2[1] = {2.0};
+            double raw[2] = {1.0, 1.0};
+            aim_wfn *w0 = aim_wfn_create_gto(2, z2, xyz2, 2, sa, sl, sn, ex, cf, 0, 1, 1, occ2, raw);
+            double S4[4] = {0.0};
+            if (w0 && aim_md_int1e(w0, S4, NULL, NULL) == AIM_OK) {
+                aim_wfn_destroy(w0);
+                const double nrm = sqrt(S4[0] + S4[1] + S4[2] + S4[3]);
+                raw[0] /= nrm;
+                raw[1] /= nrm;
+                aim_wfn *wc = aim_wfn_create_gto(2, z2, xyz2, 2, sa, sl, sn, ex, cf, 0, 1, 1, occ2, raw);
+                if (wc && aim_wfn_set_rhf_exchange_cumulant(wc) == AIM_OK) {
+                    const double a = 6.0, c1[3] = {0.0, 0.0, 0.45};
+                    const int32_t t1[1] = {1};
+                    const double o1[1] = {1.0}, co1[1] = {pow(2.0 * a / 3.14159265358979323846, 0.75)};
+                    aim_mc_state *cm = aim_mc_state_create("lab_pinned", AIM_MC_NORM_PARTICLE_COUNTING, &rc);
+                    if (cm && aim_mc_state_attach_electrons_wfn(cm, wc) == AIM_OK &&
+                        aim_mc_state_add_species_gto(cm, "H", AIM_M_PROTON_AU, 1.0, 0.5, AIM_MC_FERMION, 1.0, 1, c1, t1, &a, 1, o1, co1, NULL) == AIM_OK &&
+                        aim_mc_state_declare_hartree_product(cm, 1) == AIM_OK) {
+                        aim_mc_bie_options ro = opt;
+                        ro.references_only = 1;
+                        ro.has_net_charge = 1;
+                        ro.net_charge = 0.0;
+                        bie_run r;
+                        run_bie(ctx, cm, &ro, &r);
+                        CHECK(r.rc == AIM_OK && r.rep.n_classical == 1,
+                              "compressed R=0.45 bohr bond accepted (rc=%d, n_classical=%d, code='%s')",
+                              (int)r.rc, (int)r.rep.n_classical, r.rep.refusal_code);
+                    } else {
+                        CHECK(0, "build compressed-bond fixture");
+                    }
+                    if (cm) aim_mc_state_destroy(cm);
+                }
+                if (wc) aim_wfn_destroy(wc);
+            } else {
+                if (w0) aim_wfn_destroy(w0);
+                CHECK(0, "create compressed-bond baseline wfn");
+            }
+        }
+        /* 6. Supercritical point nucleus (c = 1.1 so Z = 1 >= sqrt(3)/2 * c) is refused under references_only. */
+        {
+            const char *tmp_sc = "tmp_mc_bie_supercrit.wfx";
+            if (write_patched_fixture("neo_h2_4c.wfx", tmp_sc,
+                                      "4C-DC   1.370359991770000E+02", "4C-DC   1.100000000000000E+00")) {
+                aim_mc_state *sc = aim_mc_state_load_file(tmp_sc, &rc);
+                (void)remove(tmp_sc);
+                CHECK(sc != NULL && rc == AIM_OK, "load supercritical point-nucleus test copy");
+                if (sc) {
+                    aim_mc_bie_options ro = opt;
+                    ro.operator_declaration = AIM_4C_BIE_COULOMB;
+                    ro.references_only = 1;
+                    expect_refusal("supercritical point nucleus Z >= (sqrt(3)/2) c", ctx, sc, &ro, "mc_bie_supercritical_point_nucleus");
+                    aim_mc_state_destroy(sc);
+                }
+            } else {
+                (void)remove(tmp_sc);
+                CHECK(0, "write supercritical point-nucleus test copy");
+            }
+        }
+        /* 7. Scalar wavefunction carrying <Relativistic Hamiltonian> DKH2 is refused by name. */
+        {
+            const char *tmp_dkh = "tmp_mc_bie_dkh2.wfx";
+            if (write_patched_fixture("neo_h2_ll.wfx", tmp_dkh,
+                                      "<Model>\n NEO-HF LEVY-LEBLOND\n</Model>",
+                                      "<Model>\n NEO-HF DKH2\n</Model>\n<Relativistic Hamiltonian>\n DKH2\n</Relativistic Hamiltonian>")) {
+                aim_mc_state *dk = aim_mc_state_load_file(tmp_dkh, &rc);
+                (void)remove(tmp_dkh);
+                if (dk) {
+                    aim_mc_bie_options ro = opt;
+                    ro.references_only = 1;
+                    expect_refusal("scalar DKH2 Hamiltonian", ctx, dk, &ro, "mc_bie_refused_two_component_picture");
+                    aim_mc_state_destroy(dk);
+                } else {
+                    aim_test_skip("loader rejected synthetic scalar DKH2 WFX copy before BIE check");
+                }
+            } else {
+                (void)remove(tmp_dkh);
+                CHECK(0, "write scalar DKH2 test copy");
+            }
+        }
     }
     return g_fail;
 }

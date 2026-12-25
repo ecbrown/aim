@@ -684,22 +684,27 @@ AIM_API int32_t aim_mc_integrate_basins(
  *     E_BIE(Omega) = T(Omega) + V(Omega),   T = sum_s G_s,   V = int_Omega u d3r,
  * with the gradient form G_s of every species (a Dirac electron: G_D = K_D + (1/4 m_e) Laplacian J^0_e) and u the field-energy
  * density of the slice: (1/8 pi)(|E_tot|^2 - sum_c |E_c|^2) over the species and the classical point charges c, plus the hole
- * terms (1/8 pi) q^2 sum lambda |E_nu|^2 of the electron pair density and (1/4 pi) q_s q_t sum E_a . E_b of the pair tensor
+ * terms (1/8 pi) sum_s q_s^2 sum_nu lambda_nu^s |E[g_nu^s]|^2 of each species' pair density (for N_s = 1 the hole cancels the
+ * species' own Hartree self-field pointwise) and (1/4 pi) sum_{s<t} q_s q_t sum_m E[X_m^st] . E[Y_m^st] of the pair tensor
  * between two species (the non-product part of the pair density). Every row is a 3D density of the slice. The sum over all
  * basins is the energy of the state for any partition of space; the sum over the species of the two kinetic forms agrees on every
  * basin whose boundary has zero flux of the field, so the basin row is the same for the gradient and the Laplacian form. The
  * species-resolved G_s, K_s and L_s = K_s - G_s are reported with their forms; only their sum is defined. Raw sums only: nothing
  * is rescaled. A state that is outside the definition is refused by name (aim_mc_bie_report.refusal_code) with
- * AIM_ERR_UNSUPPORTED: mc_bie_pair_sector_absent, mc_bie_same_species_pair_absent, mc_bie_electron_slot_absent,
- * mc_bie_refused_electron_callback_density, mc_bie_refused_two_component_picture,
+ * AIM_ERR_UNSUPPORTED: mc_bie_pair_sector_absent, mc_bie_same_species_pair_absent, mc_bie_noninteger_particle_count,
+ * mc_bie_electron_slot_absent, mc_bie_refused_electron_callback_density, mc_bie_refused_two_component_picture,
  * mc_bie_refused_ks_multicomponent, mc_bie_refused_external_field, mc_bie_refused_external_charges, mc_bie_refused_effective_core,
  * mc_bie_refused_species_callback_density, mc_bie_classical_assignment_ambiguous, mc_bie_multi_puncture_basin,
  * mc_bie_species_without_orbitals, mc_bie_too_many_species, mc_bie_basin_count, mc_bie_field_unresolved,
- * mc_bie_mixed_kinetic_family, mc_bie_reference_unavailable, mc_bie_refused_four_component_state, mc_bie_native_operator_absent,
+ * mc_bie_mixed_kinetic_family, mc_bie_reference_unavailable, mc_bie_refused_four_component_state,
+ * mc_bie_supercritical_point_nucleus (point nucleus with Z >= (sqrt(3)/2) c on a 4c state), mc_bie_native_operator_absent,
  * mc_bie_operator_not_reproduced, mc_bie_operator_declaration_inapplicable, mc_bie_refused_dirac_species (the Dirac data of a
  * relativistic NEO-FCI state are absent: more than two quantum nuclei, or small components that are zero), mc_bie_refused_finite_nucleus
  * (the contact term of a finite nuclear charge radius is in the pair operator and is not located), mc_bie_refused_breit_retardation (the
  * retardation of the Breit interaction is in the pair operator and is not located).
+ * Classical-charge replacement matches single-centre quantum species with mass >= 10 m_e (muons and nuclei, excluding positrons)
+ * to unreplaced classical centres of equal positive charge within 1e-3 bohr; if any heavy positive species fails to replace a
+ * classical nucleus while positive classical charges remain, a declared net charge (file or options) is required.
  * The state of the Dirac-Coulomb-Gaunt route of aim_run_fci (one electron, one or two quantum nuclei, all Dirac particles) is partitioned
  * with the Dirac kinetic energy density of every particle, G_D = K_D + (1/4 M) Laplacian J^0, and the Coulomb channels from the transition
  * densities of the natural spinors and the pair 2-RDMs, and the Gaunt interaction of each pair from the transition currents psi^+ alpha psi
@@ -764,7 +769,7 @@ typedef struct aim_mc_bie_report {
     char    kinetic_form[16];        /* "gradient" */
     char    coordinate_frame[64];    /* the frame the state declares; only a lab_pinned state is the operator of a host total */
     char    operator_name[8];        /* "NR" (nonrelativistic Coulomb), "DC", "DCG" or "DCB" */
-    char    operator_provenance[40]; /* nonrelativistic_hamiltonian, one_electron_state, declared_by_caller, declared_by_caller_unverified */
+    char    operator_provenance[40]; /* nonrelativistic_hamiltonian, one_electron_state, fixed_by_producing_route, declared_by_caller, declared_by_caller_unverified */
     char    expectation_definition[96]; /* AGENTS.md item 9 (d): what the rows partition */
     char    rungs[192];              /* AGENTS.md item 9: which of the four rungs this result computes, and which it does not */
     double  net_charge;              /* sum of the charges the energy contains; NaN when the state declares none */
