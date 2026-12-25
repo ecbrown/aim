@@ -41,9 +41,40 @@ The proposed subsequent periodic host focus is CP2K, Quantum ESPRESSO and Elk. E
 
 A capability is listed here as planned work, not as a result.
 
-### 1.3.0: H₂, AuH and Au₂ in an electromagnetic field, and LSDalton
+### 1.2.1: AuH with a quantum proton
 
-**Part A: the field series.** The molecules of 1.2.0 are placed in external electric and magnetic fields, and AIM reports how their critical points, basins, charge and current, and basin interaction energies (BIE) respond.
+The four-component state of AuH with clamped gold and a quantum proton, and its AIM analysis in $\Gamma_{MC}^{rel}$, after the H₂ states of 1.2.0. It needs:
+
+- the state itself, from the DIRAC-NEO driver with its integrals on several threads, after the threaded result is reconciled with the serial one for a heavy atom;
+- a critical-point search box in `aim mc` that follows the most diffuse basis function, as in `aim run`: with the fixed box the nonrelativistic state is refused because its density is above the floor at the faces;
+- the BIE of the nonrelativistic and four-component states, with closure against the analytic energy.
+
+Au₂ stays clamped.
+
+### 1.3.0: everyday AIM
+
+Most users have a Born–Oppenheimer wavefunction from a standard program and a chemical question. This release is for them: worked examples of ordinary molecules, and LSDalton as a qualified host.
+
+*Examples.* Each has the input, one command, a figure, a table of the numbers, a short explanation of how to read them, and a test that keeps the numbers current.
+
+| Question | Molecules |
+|---|---|
+| Single, double, triple and aromatic bonds | ethane, ethene, ethyne, benzene |
+| Ionic or covalent? | LiF, HF, N₂ |
+| Hydrogen bond | water dimer |
+| Dative bond | H₃N–BH₃ |
+| Rings and cages | cyclopropane, tetrahedrane |
+| Charges in an organic molecule | formamide |
+| Does the basis set matter? | water in several basis sets |
+| A wavefunction from another program | Molden files, for example from PySCF or ORCA |
+
+The examples are installed with AIM, appear in the manual and on the site, and come first in the quick start. The Dirac–Maxwell theory keeps its own chapters.
+
+*LSDalton.* Full qualification as a host, beyond the bundle refresh of 1.2.0: a complete build and its AIM export tests, the acceptance case of the table above, the comparison of its energy with AIM's for the same operator, and large molecules that show the locality of the AIM analysis.
+
+### 1.4.0: H₂, AuH and Au₂ in an electromagnetic field
+
+The molecules of 1.2.0 and 1.2.1 are placed in external electric and magnetic fields, and AIM reports how their critical points, basins, charge and current, and basin interaction energies (BIE) respond.
 
 | Molecule | Nuclei | Field that defines the basins | Purpose |
 |---|---|---|---|
@@ -90,8 +121,6 @@ Mixed electric–magnetic response is outside this release.
 - An unstable reference state, a degenerate state-specific magnetic response, or a system above an engine limit is refused by name.
 
 *Decisions needed before the start:* the route for AuH and Au₂; the route for quantum protons; the treatment of the projector in a time-dependent field; which polarizability definition is the default; Gaussian or point nuclei for shieldings; and the size of the active space for which the BIE response is offered.
-
-**Part B: LSDalton.** Full qualification of LSDalton as a host, beyond the bundle refresh of 1.2.0: a complete build and its AIM export tests, the acceptance case of the table above, the comparison of its energy with AIM's for the same operator, and large molecules that show the locality of the AIM analysis. Part B does not depend on Part A.
 
 ### Later, no release assigned
 
