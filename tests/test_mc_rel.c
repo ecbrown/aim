@@ -12,6 +12,7 @@
  *     tests/data/neo_h2_4c.wfx        Dirac-Coulomb electrons at the physical c (AIM_C_AU): J_e^0 = psi^dagger psi
  *     tests/data/neo_h2_4c_c16.wfx    the same at c = 16 and
  *     tests/data/neo_h2_4c_c8.wfx     at c = 8 (a model device: the driver scales c, and the energy follows c^-2)
+ *     tests/data/neo_water_{ll,x2c,4c}.wfx and tests/data/neo_hcn_{ll,x2c,4c}.wfx  polyatomic water (10 e, quantum H2) and HCN (14 e, quantum H1)
  * Only the copyright notice at the end of each title line was added by hand. The checks:
  *   1. the loader attaches the four-component electrons, names the field (gamma_mc_rel, gamma_mc, gamma_mc_2c_picture),
  *      and the registry holds gamma_mc_rel at the status of gamma_MC: RED, verdict open, no promotion;
@@ -393,6 +394,113 @@ static void check_small_component_flux(aim_ctx *ctx)
           "the flux scales as the population does (%.4f, %.4f)", f_16_137 / n_16_137, f_8_16 / n_8_16);
 }
 
+/* Polyatomic DIRAC-NEO states: water (10 e, 3 atoms O1/H2/H3, quantum H2) and HCN (14 e, 3 atoms H1/C2/N3, quantum H1)
+ * across Levy-Leblond, X2C, and 4C-DC. */
+static void check_polyatomic_neo(aim_ctx *ctx)
+{
+    static const struct {
+        const char *name;
+        const char *f_ll;
+        const char *f_x2c;
+        const char *f_4c;
+        double n_elec;
+        int32_t q_atom;
+        double e_ll;
+        double e_4c;
+        double probe[3];
+    } mols[2] = {
+        {"water", "neo_water_ll.wfx", "neo_water_x2c.wfx", "neo_water_4c.wfx", 10.0, 1,
+         -74.841249640271, -74.883547591750, {0.4, 0.3, 0.2}},
+        {"HCN", "neo_hcn_ll.wfx", "neo_hcn_x2c.wfx", "neo_hcn_4c.wfx", 14.0, 0,
+         -91.585421527753, -91.621528128241, {0.2, 0.1, -0.5}}
+    };
+    for (int m = 0; m < 2; ++m) {
+        const char *files[3] = {mols[m].f_ll, mols[m].f_x2c, mols[m].f_4c};
+        const int32_t fields[3] = {AIM_MC_ELECTRON_FIELD_RHO, AIM_MC_ELECTRON_FIELD_2C_PICTURE, AIM_MC_ELECTRON_FIELD_J0};
+        const char *labels[3] = {"gamma_mc", "gamma_mc_2c_picture", "gamma_mc_rel"};
+        for (int k = 0; k < 3; ++k) {
+            aim_mc_state *mc = load_state(files[k]);
+            if (!mc) continue;
+            aim_mc_state_info info;
+            CHECK(aim_mc_state_get_info(mc, &info) == AIM_OK, "%s: get_info", files[k]);
+            CHECK(info.electron_field == fields[k] && strcmp(info.field_label, labels[k]) == 0 &&
+                      info.selector_tier == AIM_TIER_RED && strcmp(info.coordinate_frame, "lab_pinned") == 0 &&
+                      info.n_quantum_species == 1 && fabs(info.n_electrons - mols[m].n_elec) < 1e-12,
+                  "%s: metadata/field label '%s'", files[k], info.field_label);
+            aim_mc_species_info el, sp;
+            CHECK(aim_mc_state_get_species_info(mc, 0, &el) == AIM_OK && fabs(el.tr_rdm1 - mols[m].n_elec) < 1e-10,
+                  "%s: electron tr_rdm1 %.12f (expected %.1f)", files[k], el.tr_rdm1, mols[m].n_elec);
+            CHECK(aim_mc_state_get_species_info(mc, 1, &sp) == AIM_OK && strcmp(sp.symbol, "H") == 0 &&
+                      fabs(sp.mass_me - AIM_M_PROTON_AU) < 1e-8 && sp.charge == 1.0 && fabs(sp.tr_rdm1 - 1.0) < 1e-12,
+                  "%s: quantum proton species metadata", files[k]);
+            if (k < 2) {
+                CHECK(aim_mc_state_set_diagnostics(mc, AIM_MC_DIAG_SMALL_COMPONENT_FLUX) == AIM_ERR_UNSUPPORTED,
+                      "%s: small-component flux refused without small components", files[k]);
+            } else {
+                double g = 0.0, rho[2] = {0.0, 0.0};
+                CHECK(aim_mc_state_eval_point(mc, mols[m].probe, &g, NULL, NULL, rho, NULL, NULL) == AIM_OK,
+                      "%s: eval Gamma_MC^rel", files[k]);
+                const double expect = rho[0] + rho[1] / AIM_M_PROTON_AU;
+                CHECK(fabs(g - expect) <= 1e-13 * fmax(1.0, g) && rho[0] > 0.0 && rho[1] >= 0.0,
+                      "%s: Gamma_MC^rel = J_e^0 + rho_p / M_p (%.15g vs %.15g)", files[k], g, expect);
+                CHECK(aim_mc_state_set_diagnostics(mc, AIM_MC_DIAG_SMALL_COMPONENT_FLUX) == AIM_OK,
+                      "%s: request small-component flux", files[k]);
+            }
+            if (k == 0 || k == 2) {
+                run r;
+                if (integrate(ctx, mc, &r)) {
+                    CHECK(r.rep.n_basins == 3 && r.rep.n_unconverged_basins == 0,
+                          "%s: three converged basins (%d, %d unconverged)", files[k],
+                          (int)r.rep.n_basins, (int)r.rep.n_unconverged_basins);
+                    CHECK(fabs(r.rep.sum_N_species[0] - mols[m].n_elec) < 2e-4 &&
+                              fabs(r.rep.sum_N_species[1] - 1.0) < 2e-4,
+                          "%s: population closure e=%.9f p=%.9f", files[k],
+                          r.rep.sum_N_species[0], r.rep.sum_N_species[1]);
+                    const aim_mc_basin_result *qb = basin_of_atom(&r, mols[m].q_atom);
+                    const double q_min = (m == 0) ? 0.95 : 0.98;
+                    CHECK(qb && qb->species[1].N_s > q_min,
+                          "%s: quantum H localized in atom %d (N_p=%.6f, min %.2f)", files[k],
+                          (int)mols[m].q_atom, qb ? qb->species[1].N_s : -1.0, q_min);
+                    if (m == 0) {
+                        const aim_mc_basin_result *ob = basin_of_atom(&r, 0);
+                        CHECK(ob && ob->species[1].N_s > 0.02 && ob->species[1].N_s < 0.05,
+                              "%s: oxygen captures polar O-H proton tail (N_p(O)=%.6f)", files[k],
+                              ob ? ob->species[1].N_s : -1.0);
+                    }
+                    if (k == 2) {
+                        double max_flux = 0.0;
+                        for (int32_t b = 0; b < r.rep.n_basins; ++b)
+                            max_flux = fmax(max_flux, fabs(r.basins[b].small_component_boundary_flux));
+                        CHECK(r.rep.sum_small_component_N > 0.0 &&
+                                  fabs(r.rep.sum_small_component_boundary_flux) < fmax(5e-6, 5e-3 * max_flux),
+                              "%s: small-component N=%.6e flux sum=%+.3e (max|flux|=%.3e)", files[k],
+                              r.rep.sum_small_component_N, r.rep.sum_small_component_boundary_flux, max_flux);
+                        printf("%-18s basins=%d N_e=%.9f N_p=%.9f N_S=%.6e flux_sum=%+.2e\n", files[k],
+                               (int)r.rep.n_basins, r.rep.sum_N_species[0], r.rep.sum_N_species[1],
+                               r.rep.sum_small_component_N, r.rep.sum_small_component_boundary_flux);
+                    } else {
+                        printf("%-18s basins=%d N_e=%.9f N_p=%.9f\n", files[k],
+                               (int)r.rep.n_basins, r.rep.sum_N_species[0], r.rep.sum_N_species[1]);
+                    }
+                }
+                aim_mc_bie_options bopt;
+                aim_mc_bie_options_default(&bopt);
+                bopt.references_only = 1;
+                bopt.has_host_energy = 1;
+                bopt.host_energy_ha = (k == 0) ? mols[m].e_ll : mols[m].e_4c;
+                if (k == 2) bopt.operator_declaration = AIM_4C_BIE_COULOMB;
+                aim_mc_bie_basin bb[8];
+                aim_mc_bie_report brep;
+                const int32_t brc = aim_mc_integrate_bie(ctx, mc, &bopt, 8, bb, &brep);
+                CHECK(brc == AIM_OK && isfinite(brep.host_residual_ref) && fabs(brep.host_residual_ref) < 1e-6,
+                      "%s: BIE references reproduce DIRAC E(total) (rc=%d, code='%s', diff=%+.3e)",
+                      files[k], (int)brc, brep.refusal_code, brep.host_residual_ref);
+            }
+            aim_mc_state_destroy(mc);
+        }
+    }
+}
+
 int main(void)
 {
     check_registry();
@@ -530,6 +638,9 @@ int main(void)
 
     /* 7. the small-component boundary flux, the boundary term of the second-order representative on the J^0 zero-flux surface */
     check_small_component_flux(ctx);
+
+    /* 8. polyatomic DIRAC-NEO states: water and HCN across Levy-Leblond, X2C, and 4C-DC */
+    check_polyatomic_neo(ctx);
 
     /* 6. the project of the same file */
     if (!aim_has_hdf5()) {

@@ -3641,7 +3641,7 @@ set(_aim_worker_tests c_warning_levels c_angular_bounds c_auto_scf c_geometry_ba
     c_basin_flow_source c_basin_flow_symmetry c_basins_h2o c_basins_h2p c_basins_he c_basins_li2 c_basins_lih
     c_basis c_batch_alloc c_conventions c_cps_regions_scale c_critical_points c_crystals
     c_ga44 c_gaussian_df c_h5_workflows c_hyperfine_layout c_integrals c_integrals_h2p c_integrals_provider_libcint
-    c_lchem_comprehensive c_loader c_mc_aim c_observables_aromaticity c_pool c_signed_occupation_support c_vxc_pair
+    c_lchem_comprehensive c_loader c_mc_aim c_mc_rel c_observables_aromaticity c_pool c_signed_occupation_support c_vxc_pair
     c_symmetry_off c_sym_inversion c_sym_state c_bie_sector c_wfn_formats c_zero_ode c_zero_ode_h2co_critic2 c_crystal_ias_grid
     c_basins_k3)
 list(APPEND _aim_worker_tests c_ks_partition_b3lyp_water c_ks_partition_lsda_water c_ks_partition_pbe0_water
