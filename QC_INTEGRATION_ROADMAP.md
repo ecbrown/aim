@@ -41,16 +41,6 @@ The proposed subsequent periodic host focus is CP2K, Quantum ESPRESSO and Elk. E
 
 A capability is listed here as planned work, not as a result.
 
-### 1.2.1: AuH with a quantum proton
-
-The four-component state of AuH with clamped gold and a quantum proton, and its AIM analysis in $\Gamma_{MC}^{rel}$, after the H₂ states of 1.2.0. It needs:
-
-- the state itself, from the DIRAC-NEO driver with its integrals on several threads, after the threaded result is reconciled with the serial one for a heavy atom;
-- a critical-point search box in `aim mc` that follows the most diffuse basis function, as in `aim run`: with the fixed box the nonrelativistic state is refused because its density is above the floor at the faces;
-- the BIE of the nonrelativistic and four-component states, with closure against the analytic energy.
-
-Au₂ stays clamped.
-
 ### 1.3.0: everyday AIM
 
 Most users have a Born–Oppenheimer wavefunction from a standard program and a chemical question. This release is for them: worked examples of ordinary molecules, and LSDalton as a qualified host.
@@ -76,13 +66,19 @@ The examples are installed with AIM, appear in the manual and on the site, and c
 
 ### 1.4.0: H₂, AuH and Au₂ in an electromagnetic field
 
-The molecules of 1.2.0 and 1.2.1 are placed in external electric and magnetic fields, and AIM reports how their critical points, basins, charge and current, and basin interaction energies (BIE) respond.
+The molecules of 1.2.0 are placed in external electric and magnetic fields, and AIM reports how their critical points, basins, charge and current, and basin interaction energies (BIE) respond.
 
 | Molecule | Nuclei | Field that defines the basins | Purpose |
 |---|---|---|---|
 | H₂ | clamped, and one or two quantum protons | $J^0$; $\Gamma_{MC}^{rel}$ with quantum protons | Reference case, small enough for independent checks |
 | AuH | gold clamped; proton clamped and quantum | $J^0$; $\Gamma_{MC}^{rel}$ with the quantum proton | Main case: a heavy atom, a polar bond and a quantum proton together |
 | Au₂ | clamped | $J^0$ | Heavy-element limit; quantum gold nuclei are not planned |
+
+*First step: AuH with a quantum proton, without a field.* The four-component state with clamped gold and a quantum proton, and its AIM analysis in $\Gamma_{MC}^{rel}$, follow the H₂ states of 1.2.0 and are the reference for the state in a field. They need:
+
+- the state itself, from the DIRAC-NEO driver with its integrals on several threads, after the threaded result is reconciled with the serial one for a heavy atom;
+- a critical-point search box in `aim mc` that follows the most diffuse basis function, as in `aim run`: with the fixed box the nonrelativistic state is refused because its density is above the floor at the faces;
+- the BIE of the nonrelativistic and four-component states, with closure against the analytic energy.
 
 *Results reported for each basin*
 
