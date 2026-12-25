@@ -347,6 +347,8 @@ int32_t aim_gasscf_joint_optimize(
                 continue;
             }
 
+            rc = aim_gasscf_joint_project(n, project, user, step);
+            if (rc != AIM_OK) goto done;
             rc = callbacks->retract(user, n, step);
             report_out->last_retract_status = rc;
             if (rc != AIM_OK) {

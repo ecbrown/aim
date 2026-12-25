@@ -7141,9 +7141,16 @@ static int32_t aim_gas_ensemble_prepare_trust_preconditioner(
             const double e_r = point->root_energy[sector->root_offset + (size_t)r];
             for (int32_t i = 0; i < sector->n_det; ++i)
                 d_ci[i] = w_r > 0.0 ? fabs(2.0 * w_r * (sector->diagonal[i] - e_r)) : 0.0;
-            rc = aim_gasscf_projected_basis_restrict_diagonal(sector->ci_basis, d_ci,
-                positive_diagonal_out + work->n_pair_reduced + sector->reduced_tangent_offset +
-                (size_t)r * (size_t)sector->ci_rank);
+            double *dst = positive_diagonal_out + work->n_pair_reduced +
+                sector->reduced_tangent_offset + (size_t)r * (size_t)sector->ci_rank;
+            rc = aim_gasscf_projected_basis_restrict_diagonal(sector->ci_basis, d_ci, dst);
+            if (rc == AIM_OK && shared->exact_axial && point->project_orbitals &&
+                !sector->axial_projector && sector->ci_rank > 1) {
+                long double sum = 0.0L;
+                for (int32_t q = 0; q < sector->ci_rank; ++q) sum += (long double)dst[q];
+                const double mean = (double)(sum / (long double)sector->ci_rank);
+                for (int32_t q = 0; q < sector->ci_rank; ++q) dst[q] = mean;
+            }
         }
         free(d_ci);
     }

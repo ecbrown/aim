@@ -1850,6 +1850,7 @@ aim_apply_c_flags(test_4c_allspace_reference_c FALSE)
 add_test(NAME c_4c_allspace_reference_internal COMMAND test_4c_allspace_reference_c)
 set_tests_properties(c_4c_allspace_reference_internal PROPERTIES
   TIMEOUT 120
+  RESOURCE_LOCK aim_4c_allspace_reference_files
   ENVIRONMENT "AIM_TEST_4C_HE_WFX=;AIM_SCRATCH_DIR=${CMAKE_CURRENT_BINARY_DIR}")
 add_executable(test_4c_h2_regional_c tests/test_4c_h2_regional.c)
 target_include_directories(test_4c_h2_regional_c PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -1862,6 +1863,7 @@ aim_apply_c_flags(test_4c_h2_regional_c FALSE)
 add_test(NAME c_4c_h2_regional_internal COMMAND test_4c_h2_regional_c)
 set_tests_properties(c_4c_h2_regional_internal PROPERTIES
   TIMEOUT 120
+  RESOURCE_LOCK aim_4c_h2_regional_files
   ENVIRONMENT "AIM_TEST_4C_H2_WFX=;AIM_SCRATCH_DIR=${CMAKE_CURRENT_BINARY_DIR}")
 # The two quick internal tests that build a field plan (aim_4c_field_plan_init), with the fast field engine forced (AIM_4C_FIELD_ENGINE=fast):
 # the engine of aim_wfx_4c_fast.c is then the primary one for every point of their fixtures, and each must pass as it does with the legacy engine.
@@ -1869,6 +1871,7 @@ foreach(_aim_4c_fast_twin allspace_reference h2_regional)
   add_test(NAME c_4c_${_aim_4c_fast_twin}_internal_fast COMMAND test_4c_${_aim_4c_fast_twin}_c)
   set_tests_properties(c_4c_${_aim_4c_fast_twin}_internal_fast PROPERTIES
     TIMEOUT 240
+    RESOURCE_LOCK aim_4c_${_aim_4c_fast_twin}_files
     ENVIRONMENT "AIM_4C_FIELD_ENGINE=fast;AIM_TEST_4C_H2_WFX=;AIM_SCRATCH_DIR=${CMAKE_CURRENT_BINARY_DIR}")
 endforeach()
 # The adaptive regional driver on the correlated one-centre fixture of c_4c_cumulant_field: an internal test, so it links

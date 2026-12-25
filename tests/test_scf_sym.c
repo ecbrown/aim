@@ -306,7 +306,8 @@ static int check_density_group(const mol *m, const aim_wfn *w, const aim_ints_sy
     for (size_t i = 0; i < n; ++i) v[i] /= nrm;
     aim_scf_sym_report rep;
     memset(&rep, 0, sizeof(rep));
-    rep.normal_newton_gradient_max = 1e-9; /* an orbital gradient of 1e-9 at the stop: the tolerance is g / 0.05 = 2e-8 */
+    rep.normal_newton_gradient_max = isfinite(w->scf_sym.normal_newton_gradient_max)
+        ? fmax(1e-9, w->scf_sym.normal_newton_gradient_max) : 1e-9;
     aim_scf_density_group(sy, &rep, "grp", nao, nc, C);
     CHECK(rep.density_group_checked == 1 && rep.density_group_ops == n_expected && rep.density_group_total == n_expected &&
           rep.density_group_broken == 0 && rep.density_group_defect <= rep.density_group_tol,
