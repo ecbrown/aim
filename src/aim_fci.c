@@ -2930,7 +2930,7 @@ static int32_t aim_run_neo_fci_nq_internal(
                 double *qe = (double *)calloc((size_t)kq, sizeof(double)), *qU = (double *)calloc((size_t)kq * (size_t)kq, sizeof(double));
                 rc = (Cq_ao && oq && qe && qU) ? aim_dsyev(kq, gq[iq], qe, qU) : AIM_ERR_NOMEM;
                 if (rc == AIM_OK) rc = aim_fci_no_to_ao(kq, na, X_q[iq], qe, qU, oq, Cq_ao);
-                aim_fci_shell_list qsl;
+                aim_fci_shell_list qsl = {0};
                 const int have = rc == AIM_OK && aim_fci_sl_init(&qsl, 16, 32);
                 if (have) aim_fci_add_neo_shells(&qsl, 0, nb_name, m_arr[a_idx]);
                 double one_z = 1.0, dummy_o = 1.0;

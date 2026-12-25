@@ -8742,7 +8742,7 @@ static int32_t aim_h5_run_project_4c(
     aim_h5_4c_field_references field_refs;
     memset(&field_refs, 0, sizeof(field_refs));
     int32_t gate_rc = AIM_ERR_UNSUPPORTED;
-    char field_reference_reason[512];
+    char field_reference_reason[768]; /* the sentence and an error detail of 511 characters */
     field_reference_reason[0] = '\0';
     if (field_partition_requested) {
         field_one_candidate = rc_cp == AIM_OK && nat == 1 && full_nat == 1 && d4->real_n_atoms == 1 &&
@@ -8930,7 +8930,7 @@ static int32_t aim_h5_run_project_4c(
                 const char *reason = result_rc == AIM_ERR_CONVERGE
                     ? "punctured_maxwell_field did not establish converged regional ownership, quadrature and independent molecular closure"
                     : "punctured_maxwell_field could not evaluate the selected operator and state with its supported field kernels";
-                char detailed_reason[640];
+                char detailed_reason[1024];
                 const char *detail = aim_last_error_detail();
                 if (result_rc == AIM_ERR_CONVERGE && detail && detail[0] != '\0') {
                     (void)snprintf(detailed_reason, sizeof(detailed_reason), "%s: %s", reason, detail);

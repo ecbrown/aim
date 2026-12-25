@@ -50,9 +50,13 @@
 
 static double wall_s(void)
 {
+#if defined(TIME_UTC)
     struct timespec t;
     if (timespec_get(&t, TIME_UTC) != TIME_UTC) return 0.0;
     return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec;
+#else
+    return (double)time(NULL); /* DragonFly has no timespec_get */
+#endif
 }
 
 /* Vertices of the regular dodecahedron, edge length 2.70 bohr (the same as tests/test_geometry_basis.c). */

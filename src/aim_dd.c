@@ -246,8 +246,9 @@ AIM_INTERNAL AIM_MAYBE_UNUSED aim_dd aim_dd_exp(aim_dd x)
     for (int j = 0; j < 8; ++j) s = aim_dd_mul(s, aim_dd_add_d(s, 2.0));
     s = aim_dd_add_d(s, 1.0);
     const int k = (int)kd;
-    res.hi = ldexp(s.hi, k);
-    res.lo = ldexp(s.lo, k);
+    /* scalbn, not ldexp: the ldexp of NetBSD 10 returns 0 for a value that rounds up to the smallest subnormal */
+    res.hi = scalbn(s.hi, k);
+    res.lo = scalbn(s.lo, k);
     return res;
 }
 

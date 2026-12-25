@@ -1226,8 +1226,8 @@ static int32_t aim_4c_regional_integrate_one(
     field.channels = &channels;
     {
         /* per origin the channel budget is energy_tolerance / 5 shared by the origins of the region (below), the same for every origin */
-        const double far = aim_4c_regional_far_radius(plan->density, energy_tolerance / 5.0);
-        if (far > field.ray_far_min) field.ray_far_min = far;
+        const double far_radius = aim_4c_regional_far_radius(plan->density, energy_tolerance / 5.0);
+        if (far_radius > field.ray_far_min) field.ray_far_min = far_radius;
     }
 
     aim_ray_tol tolerance = {0};
@@ -1645,7 +1645,7 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
     }
     if (plan.basis.fast && plan.basis.fast_primary) {
         /* The fast engine, when it is the primary one, is named in the run notes (CONVENTIONS.md) */
-        char note[320];
+        char note[640]; /* the longest text with the 255 characters of the double-double check */
         aim_4c_regional_field_engine_note(&plan, density, 0, 0, note, sizeof(note));
         aim_4c_regional_note(ctx, "4c field engine", note, 0);
     }
@@ -1920,7 +1920,7 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_wfx_4c_bie_regional_field(
     }
     if (rc == AIM_OK && plan.basis.fast && (plan.basis.fast_primary || aim_4c_fast_retry_count(plan.basis.fast) > 0)) {
         /* the same stage name replaces the note of the start of the run, so the one note says both */
-        char note[320];
+        char note[640]; /* the longest text with the 255 characters of the double-double check */
         const int64_t fallback = aim_4c_fast_retry_count(plan.basis.fast);
         aim_4c_regional_field_engine_note(&plan, density, fallback, 1, note, sizeof(note));
         aim_4c_regional_note(ctx, "4c field engine", note, fallback > 0 || aim_4c_fast_dd_events(plan.basis.fast) > 0);

@@ -144,6 +144,7 @@ done:
 
 static void run_subsystem_job(int32_t job, subsystem_results *results)
 {
+    if (job < 0 || job >= SUBSYSTEM_JOB_COUNT) return;
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
     results->status[job] = ctx ? AIM_OK : AIM_ERR_NOMEM;
     if (!ctx) return;

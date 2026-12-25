@@ -5040,11 +5040,11 @@ static int cli_verify_one(
             aim_one_electron_operator operator_record;
             const int has_operator_record = aim_h5_read_one_electron_operator(spec, &operator_record) == AIM_OK;
             char operator_reason[96] = "";
-            const char *one_electron_reason = cli_spinor_one_electron_reason(
+            const char *spinor_reason = cli_spinor_one_electron_reason(
                 d, &operator_record, has_operator_record, operator_reason, sizeof(operator_reason));
-            if (one_electron_reason) terms[0] = NAN;
+            if (spinor_reason) terms[0] = NAN;
             if (has_operator_record) cli_print_one_electron_operator(&operator_record);
-            if (!cli_native_term_audit(spec, terms, "analytic_partial", one_electron_reason, unresolved,
+            if (!cli_native_term_audit(spec, terms, "analytic_partial", spinor_reason, unresolved,
                                        sizeof(unresolved))) ok = 0;
         }
     }
@@ -6533,7 +6533,7 @@ static int cmd_mc(int argc, char **argv)
         bo.references_only = bie_references_only;
         if (bie_tol > 0.0) bo.energy_tolerance = bo.population_tolerance = bie_tol;
         aim_mc_bie_basin *bb = (aim_mc_bie_basin *)calloc((size_t)AIM_MC_BIE_MAX_BASINS, sizeof(*bb));
-        aim_mc_bie_report brep;
+        aim_mc_bie_report brep = {0};
         const int32_t brc = bb ? aim_mc_integrate_bie(ctx, mc, &bo, AIM_MC_BIE_MAX_BASINS, bb, &brep) : AIM_ERR_NOMEM;
         if (brc == AIM_ERR_UNSUPPORTED && brep.refusal_code[0]) {
             fprintf(stderr, "ERROR: refused %s: %s\n", brep.refusal_code, brep.refusal_reason);

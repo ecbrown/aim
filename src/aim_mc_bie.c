@@ -2434,7 +2434,7 @@ int32_t aim_mc_integrate_bie(aim_ctx *ctx, const aim_mc_state *mc, const aim_mc_
     const int prof = bie_profile_on();
     const int64_t t_begin = prof ? aim_sym_now_ns() : 0;
     bie_prep P;
-    bie_ref ref;
+    bie_ref ref = {0};
     aim_cp *cps = NULL;
     double *attr_xyz = NULL, *cap = NULL, *scratch = NULL;
     int32_t *origin_cl = NULL;
