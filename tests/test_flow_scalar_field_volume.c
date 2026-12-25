@@ -14,6 +14,17 @@ static int same_base_result(const aim_basin_flow_result *a, const aim_basin_flow
     return memcmp(a, b, sizeof(*a)) == 0;
 }
 
+/* Energy of the H2+ state below: normalized s Gaussians of one exponent a on unit charges at the distance r. */
+static double h2p_energy(double a, double r)
+{
+    const double pi = acos(-1.0), s = exp(-0.5 * a * r * r), p = 2.0 * a;
+    const double far = 0.5 * sqrt(pi / (p * r * r)) * erf(sqrt(p * r * r));
+    const double mid = 0.5 * sqrt(pi / (0.25 * p * r * r)) * erf(sqrt(0.25 * p * r * r));
+    const double t = 1.5 * a + 0.5 * a * (3.0 - a * r * r) * s;
+    const double v = -2.0 * sqrt(p / pi) * (1.0 + far + 2.0 * s * mid);
+    return (t + v) / (1.0 + s) + 1.0 / r;
+}
+
 int main(void)
 {
     const double charges[2] = {1.0, 1.0};
@@ -124,6 +135,32 @@ int main(void)
             field[basin].tail_abs_bound != enabled_control.outer_field_abs_bound ||
             !isinf(field[basin].total_error_estimate)) {
             fprintf(stderr, "scalar sidecar mistook a supplied bound for covered tail geometry\n");
+            aim_wfn_destroy(wfn);
+            aim_ctx_destroy(ctx);
+            aim_ctx_destroy(ctx_disabled);
+            return 1;
+        }
+    }
+
+    /* With the exterior closed the rows cover all space: converged, equal by reflection, and their sum is the energy. */
+    {
+        aim_flow_scalar_bie_control closed = {
+            .enabled = 1, .close_exterior = 1, .absolute_tolerance = 1e-3, .tail_radius = 1.0,
+            .outer_field_abs_bound = NAN, .capacity = 2, .basins = field
+        };
+        const aim_basin_flow_options fine = {1e-8, 1e-6, 1e-4, 256, 128};
+        aim_ctx *ctx_closed = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+        const int32_t closed_status = !ctx_closed ? AIM_ERR_NOMEM : aim_integrate_wfn_basins_flow_scalar_bie(
+            ctx_closed, wfn, NULL, &fine, 2, with_field, &field_report, &closed);
+        const double sum = with_field[0].G + with_field[1].G + field[0].finite_volume + field[1].finite_volume;
+        const double reference = h2p_energy(exponent[0], 2.0);
+        printf("H2+ with the exterior: status %d, sum E %.8f, analytic %.8f\n", (int)closed_status, sum, reference);
+        const int good = closed_status == AIM_OK && field[0].tail_covered && field[1].tail_covered &&
+            field[0].converged && field[1].converged && fabs(sum - reference) < 1e-3 &&
+            fabs(field[0].finite_volume - field[1].finite_volume) < 1e-10;
+        aim_ctx_destroy(ctx_closed);
+        if (!good) {
+            fprintf(stderr, "the field energy with the exterior is not the energy of the state\n");
             aim_wfn_destroy(wfn);
             aim_ctx_destroy(ctx);
             aim_ctx_destroy(ctx_disabled);

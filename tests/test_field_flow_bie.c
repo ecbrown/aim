@@ -91,6 +91,44 @@ static int run_case(const field_case *c, const char *tag)
     return bad;
 }
 
+/* LiF with one limit that cannot be met: the explicit request must end unresolved, with the reason, not as available. */
+static int run_unresolved(const char *name, const char *tag)
+{
+    char wfx[1024], h5[256];
+    (void)snprintf(wfx, sizeof(wfx), "%s/tests/data/lif_rhf_631gdp.wfx", AIM_SOURCE_DIR);
+    (void)snprintf(h5, sizeof(h5), "test_field_flow_bie_%s_%s.aimh5", name, tag);
+    (void)remove(h5);
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    if (!ctx) return 1;
+    const int truncated = strcmp(name, "truncated") == 0;
+    int32_t rc;
+    if (truncated) { /* the search stops at 4 of the 5 points: the list of maxima is not known to be complete */
+        rc = aim_ctx_set_param_i64(ctx, "cp.max_cps", 4);
+    } else { /* the populations converge, the field energy cannot */
+        rc = aim_ctx_set_param_f64(ctx, "basin.energy_tol", 1e-4);
+        if (rc == AIM_OK) rc = aim_ctx_set_param_f64(ctx, "basin.population_tolerance", 5e-2);
+        if (rc == AIM_OK) rc = aim_ctx_set_param_i64(ctx, "basin.max_angular_patches", 32);
+    }
+    int32_t n_cps = 0, n_rows = 0;
+    if (rc == AIM_OK) rc = aim_wfx_to_h5(wfx, h5);
+    if (rc == AIM_OK && !truncated) {
+        rc = aim_h5_run_project(ctx, h5, AIM_H5_BIE_OFF, 0, &n_cps, &n_rows);
+        if (rc != AIM_OK) fprintf(stderr, "FAIL %s: the populations do not converge at these limits (%d)\n", name, (int)rc);
+    }
+    if (rc == AIM_OK) rc = aim_h5_run_project(ctx, h5, AIM_H5_BIE_ON, 0, &n_cps, &n_rows);
+    else rc = AIM_ERR_ARG;
+    aim_h5_bie_status_record status;
+    memset(&status, 0, sizeof(status));
+    const int32_t read = aim_h5_read_bie_status(h5, &status);
+    printf("%s: run %d, status '%s' reason '%s'\n", name, (int)rc, status.status, status.reason);
+    aim_ctx_destroy(ctx);
+    (void)remove(h5);
+    const int good = rc == AIM_ERR_CONVERGE && read == AIM_OK && strcmp(status.status, "convergence_unresolved") == 0 &&
+        (!truncated || strcmp(status.reason, "canonical_topology_unverified") == 0);
+    if (!good) fprintf(stderr, "FAIL %s\n", name);
+    return !good;
+}
+
 int main(int argc, char **argv)
 {
     const char *base = strrchr(argv[0], '/');
@@ -99,6 +137,12 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         if (argc > 1 && strcmp(argv[1], cases[i].name) != 0) continue;
         bad += run_case(&cases[i], tag);
+        ++ran;
+    }
+    static const char *const unresolved[] = {"starved", "truncated"};
+    for (size_t i = 0; i < 2; ++i) {
+        if (argc > 1 && strcmp(argv[1], unresolved[i]) != 0) continue;
+        bad += run_unresolved(unresolved[i], tag);
         ++ran;
     }
     if (!ran) { fprintf(stderr, "unknown case\n"); return 2; }

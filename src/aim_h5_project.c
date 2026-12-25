@@ -6098,6 +6098,14 @@ static int aim_h5_field_flow_supported(
     const aim_wfn *wfn, const aim_cp_search_report *cp_rep, const aim_cp *cps, const aim_ctx *ctx)
 {
     const double capture = aim_ctx_param_f64_or(ctx, "cp.atom_capture_bohr", 0.30);
+    /* The list of maxima must be complete: a remote one without electrons may own half a hartree of field energy, and no
+     * sum over the populations shows that it is missing. Rings of degenerate points, and regions that no bond point
+     * joins, say nothing against the maxima; every other flag of the search does. */
+    if (cp_rep->euler != 1 || cp_rep->n_written != cp_rep->n_found ||
+        (cp_rep->status_flags & (AIM_CPS_PH_MISMATCH | AIM_CPS_TRUNCATED | AIM_CPS_LOCAL_TEST_FAILED | AIM_CPS_STILL_FINDING |
+                                 AIM_CPS_DENSITY_AT_BOX | AIM_CPS_SOURCE_FAILED)) != 0) return 0;
+    for (int32_t j = 0; j < cp_rep->n_written; ++j)
+        if (cps[j].type == AIM_CP_ATTRACTOR && (!cps[j].local_test_passed || cps[j].rank != 3)) return 0;
     for (int32_t a = 0; a < wfn->n_atoms; ++a) {
         if (!(wfn->atomic_Z[a] > 0.0) || aim_wfn_center_role(wfn, a) != AIM_CENTER_NUCLEUS) return 0;
         int owned = 0;
@@ -7839,7 +7847,9 @@ static int32_t aim_h5_run_1c_topological_bk(
                 /* A nucleus that a basin holds is a state to report, not a failure: the flow flags it, and the
                  * report names the basin. Anything else the flow flagged, and any nucleus left unassigned, still
                  * makes the run a warning. */
-                if (rc_bas == AIM_ERR_CONVERGE && flow_rc == AIM_ERR_CONVERGE && n_unassigned == 0 &&
+                int32_t field_unconverged = 0; /* not counted by the report of the flow */
+                for (int32_t k = 0; field_flow && k < nb; ++k) if (!field[k].converged) ++field_unconverged;
+                if (rc_bas == AIM_ERR_CONVERGE && flow_rc == AIM_ERR_CONVERGE && n_unassigned == 0 && field_unconverged == 0 &&
                     frep.n_unconverged_basins == 0 &&
                     (frep.status_flags & ~AIM_DBAS_NUCLEUS_WITHOUT_ATTRACTOR) == 0) {
                     rc_bas = AIM_OK;
@@ -10814,12 +10824,13 @@ p2_route_retry:
     }
     const int bie_budget_hit = !p2_regional_retried && rc_bas != AIM_ERR_NOMEM && aim_h5_bie_budget_hit(use_ctx);
     use_ctx->bie_deadline_ns = 0; /* the stage is over; later stages and a retry are not budgeted */
-    if (!p2_regional_retried && ((p2_general_regional && rc_bas == AIM_ERR_UNSUPPORTED) || bie_budget_hit)) {
+    if (!p2_regional_retried && (((p2_general_regional || p2_field_flow) && rc_bas == AIM_ERR_UNSUPPORTED) || bie_budget_hit)) {
         const char *detail = aim_last_error_detail();
         if (bie_budget_hit)
             aim_h5_bie_budget_reason(bie_status_reason, sizeof(bie_status_reason), bie_budget_s, bie_budget_default);
         else
-            (void)snprintf(bie_status_reason, sizeof(bie_status_reason), "regional_ray_route_refused%s%.96s",
+            (void)snprintf(bie_status_reason, sizeof(bie_status_reason), "%s%s%.96s",
+                           p2_field_flow ? "field_flow_refused" : "regional_ray_route_refused",
                            (detail && detail[0]) ? ": " : "", (detail && detail[0]) ? detail : "");
         p2_regional_retried = 1;
         if (compute_bie == AIM_H5_BIE_AUTO && bie_partition_selection == AIM_H5_BIE_PARTITION_SELECT_AUTO) {
