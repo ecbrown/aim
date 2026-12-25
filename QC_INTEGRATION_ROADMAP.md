@@ -39,11 +39,11 @@ The proposed subsequent periodic host focus is CP2K, Quantum ESPRESSO and Elk. E
 
 ## Release plan after 1.2.0
 
-Each release has one theme. A capability is listed here as planned work, not as a result.
+A capability is listed here as planned work, not as a result.
 
-### 1.3.0: H₂, AuH and Au₂ in an electromagnetic field
+### 1.3.0: H₂, AuH and Au₂ in an electromagnetic field, and LSDalton
 
-The series of 1.2.0 (H₂, AuH, Au₂) is placed in external electric and magnetic fields, and AIM reports how its critical points, basins, charge and current, and basin interaction energies (BIE) respond.
+**Part A: the field series.** The molecules of 1.2.0 are placed in external electric and magnetic fields, and AIM reports how their critical points, basins, charge and current, and basin interaction energies (BIE) respond.
 
 | Molecule | Nuclei | Field that defines the basins | Purpose |
 |---|---|---|---|
@@ -51,19 +51,47 @@ The series of 1.2.0 (H₂, AuH, Au₂) is placed in external electric and magnet
 | AuH | gold clamped; proton clamped and quantum | $J^0$; $\Gamma_{MC}^{rel}$ with the quantum proton | Main case: a heavy atom, a polar bond and a quantum proton together |
 | Au₂ | clamped | $J^0$ | Heavy-element limit; quantum gold nuclei are not planned |
 
-The response engine is the relativistic coupled-perturbed Kramers-restricted GASSCF, whose single-determinant limit is the coupled-perturbed Dirac–Hartree–Fock response:
+*Results reported for each basin*
 
-- first-order electric and magnetic response, static and frequency dependent, with London orbitals for the magnetic field;
-- the induced density and four-current, and the first-order response of the two-particle density and of the BIE;
-- the static second-order magnetic response, which supplies the term that the current-moment magnetizability of 1.2.0 lacks.
+| Perturbation | First order | Second order |
+|---|---|---|
+| Static electric field | induced density and dipole, polarizability with the motion of the basin boundary, BIE | outside this release |
+| Static magnetic field | induced current, shielding, current-moment magnetizability; the BIE vanishes in every basin by time-reversal parity, which is tested | BIE as a symmetric tensor for each basin and basin pair; energy-curvature magnetizability, with the term that the current-moment value of 1.2.0 lacks |
+| Frequency-dependent electric or magnetic field | induced density, current and BIE | outside this release |
 
-Dynamic second-order, second-order electric and mixed electric–magnetic response are outside this release.
+Mixed electric–magnetic response is outside this release.
 
-Open: the response design covers electrons with clamped nuclei. The response of a state with a quantum proton (H₂ and AuH in $\Gamma_{MC}^{rel}$) needs the coupled response of the electrons and the proton, or finite-field states from the host; the route has to be chosen before the work starts.
+*Model.* The no-pair Dirac–Coulomb, Dirac–Coulomb–Gaunt or Dirac–Coulomb–Breit Hamiltonian, with the exact projector onto the positive-energy states of the one-electron Dirac operator in the field. Magnetic fields use London orbitals with restricted magnetic balance, so that the results do not depend on the gauge origin. The basins are those of the field-free selector, and their first-order motion is included.
 
-### 1.4.0: LSDalton
+*Routes to the perturbed states*
 
-Full qualification of LSDalton as a host, beyond the bundle refresh of 1.2.0: a complete build and its AIM export tests, the acceptance cases of the table above, the native-operator energy comparison, and large molecules that show the locality of the AIM analysis.
+| States | Route | Status |
+|---|---|---|
+| H₂, clamped | Internal coupled-perturbed Kramers-restricted GASSCF: response of the orbitals, configurations and one- and two-particle densities | Designed, not implemented |
+| AuH and Au₂, clamped | The internal engine stops at 32 spinors, and these molecules have 80 and 158 electrons. Planned: the perturbed states of DIRAC, from finite electric fields or from its linear response, read by AIM | Open: export and operator matching have to be designed |
+| H₂ and AuH with quantum protons | Finite electric fields in DIRAC-NEO first; a magnetic field needs the coupled response of electrons and proton | Open: no design yet |
+
+*Work, in order*
+
+1. Independent references: a small Fock-space oracle, a Kramers-unrestricted brute-force solver, and one-electron finite-field states.
+2. First-order response of the density and current, static and then dynamic, with its integrals.
+3. Basin partition of the induced density and current, with the moving boundary.
+4. First-order response of the two-particle density and of the BIE.
+5. Second-order static magnetic response and its BIE.
+6. Import of the perturbed AuH and Au₂ states, and the quantum-proton states in an electric field.
+7. The H₂, AuH and Au₂ series and its manual chapter.
+
+*Acceptance*
+
+- Basin responses sum to the molecular response, and the BIE response sums to the derivative of the molecular energy, without rescaling.
+- Analytic response agrees with finite-field calculations that partition the field-dependent density again. This is the independent test of the boundary term.
+- Results are independent of the gauge origin and of the thread count, and dynamic results reach the static ones at zero frequency.
+- For large values of the speed of light the results reach the nonrelativistic magnetic response of 1.2.0.
+- An unstable reference state, a degenerate state-specific magnetic response, or a system above an engine limit is refused by name.
+
+*Decisions needed before the start:* the route for AuH and Au₂; the route for quantum protons; the treatment of the projector in a time-dependent field; which polarizability definition is the default; Gaussian or point nuclei for shieldings; and the size of the active space for which the BIE response is offered.
+
+**Part B: LSDalton.** Full qualification of LSDalton as a host, beyond the bundle refresh of 1.2.0: a complete build and its AIM export tests, the acceptance case of the table above, the comparison of its energy with AIM's for the same operator, and large molecules that show the locality of the AIM analysis. Part B does not depend on Part A.
 
 ### Later, no release assigned
 
