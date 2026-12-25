@@ -90,6 +90,8 @@ The molecules of 1.2.0 are placed in external electric and magnetic fields, and 
 - a critical-point search box in `aim mc` that follows the most diffuse basis function, as in `aim run`: with the fixed box the nonrelativistic state is refused because its density is above the floor at the faces;
 - the BIE of the nonrelativistic and four-component states, with closure against the analytic energy.
 
+*Second step: the BIE of Au₂, without a field.* Release 1.2.0 has the energies, critical points and basin populations of clamped Au₂, but not its BIE. The four-component Dirac–Coulomb BIE is computed first, with closure against the energy of DIRAC, and is the reference for Au₂ in a field.
+
 *Results reported for each basin*
 
 | Perturbation | First order | Second order |
