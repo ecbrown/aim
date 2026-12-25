@@ -37,6 +37,38 @@ The proposed subsequent periodic host focus is CP2K, Quantum ESPRESSO and Elk. E
 | [CP2K](https://www.cp2k.org/) | `QS/regtest-aim/h2p_asym.inp`, a molecular GAPW calculation of H₂⁺. | Compare WFX and AIM-H5 readback, verify the one-electron density and regional closure, and record the native energy and its functional. Use matched positions, velocities, and native fields for the later trajectory comparison. |
 | [Psi4](https://github.com/psi4/psi4) | Start with an H₂ FCI root in a small basis, then qualify a coupled-cluster density. | Export WFX from the chosen native 1-RDM or its natural orbitals and occupations. Preserve its relaxation convention, orbital ordering and metric. Check it against the solver's pointwise density. |
 
+## Release plan after 1.2.0
+
+Each release has one theme. A capability is listed here as planned work, not as a result.
+
+### 1.3.0: H₂, AuH and Au₂ in an electromagnetic field
+
+The series of 1.2.0 (H₂, AuH, Au₂) is placed in external electric and magnetic fields, and AIM reports how its critical points, basins, charge and current, and basin interaction energies (BIE) respond.
+
+| Molecule | Nuclei | Field that defines the basins | Purpose |
+|---|---|---|---|
+| H₂ | clamped, and one or two quantum protons | $J^0$; $\Gamma_{MC}^{rel}$ with quantum protons | Reference case, small enough for independent checks |
+| AuH | gold clamped; proton clamped and quantum | $J^0$; $\Gamma_{MC}^{rel}$ with the quantum proton | Main case: a heavy atom, a polar bond and a quantum proton together |
+| Au₂ | clamped | $J^0$ | Heavy-element limit; quantum gold nuclei are not planned |
+
+The response engine is the relativistic coupled-perturbed Kramers-restricted GASSCF, whose single-determinant limit is the coupled-perturbed Dirac–Hartree–Fock response:
+
+- first-order electric and magnetic response, static and frequency dependent, with London orbitals for the magnetic field;
+- the induced density and four-current, and the first-order response of the two-particle density and of the BIE;
+- the static second-order magnetic response, which supplies the term that the current-moment magnetizability of 1.2.0 lacks.
+
+Dynamic second-order, second-order electric and mixed electric–magnetic response are outside this release.
+
+Open: the response design covers electrons with clamped nuclei. The response of a state with a quantum proton (H₂ and AuH in $\Gamma_{MC}^{rel}$) needs the coupled response of the electrons and the proton, or finite-field states from the host; the route has to be chosen before the work starts.
+
+### 1.4.0: LSDalton
+
+Full qualification of LSDalton as a host, beyond the bundle refresh of 1.2.0: a complete build and its AIM export tests, the acceptance cases of the table above, the native-operator energy comparison, and large molecules that show the locality of the AIM analysis.
+
+### Later, no release assigned
+
+The general host on-ramp (fchk reader, SDK and export guide), and the qualification of Dalton and MADNESS.
+
 ## Three host integration deliverables
 
 - **WFX export.** Support standard WFX interoperability with AIM and other AIM/QTAIM programs and document the optional [AIM-WFX-3.0](CONVENTIONS.md) extensions. Verify the representable native state and the exported density independently of any libaim integration.
