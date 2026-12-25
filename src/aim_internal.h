@@ -573,6 +573,11 @@ AIM_INTERNAL int32_t aim_scf_uhf_hessian_apply(
  * a class are mixed among themselves. */
 AIM_INTERNAL int32_t aim_scf_rotation(int32_t m, int32_t n_closed, int32_t n_occ, const double *Feff, double *kappa_out);
 
+/* Complete the n_have orthonormal columns of U (m x m, row-major) to an orthonormal basis with projected unit vectors, to
+ * rounding however close to the span of the columns before it a unit vector lies. work holds m values. AIM_ERR_PRECISION when the
+ * columns cannot be completed. */
+AIM_INTERNAL int32_t aim_scf_complete_orthonormal(int32_t m, int32_t n_have, double *U, double *work);
+
 /* Exact HF energy change for the Cayley-chart delta rotation and base-frame Fock matrices.
  * The returned value is E(trial)-E(base), evaluated as a quadratic density increment. */
 AIM_INTERNAL int32_t aim_scf_hf_energy_change(

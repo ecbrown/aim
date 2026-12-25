@@ -1617,6 +1617,38 @@ static int32_t aim_scf_apply_cayley_step(
     return rc;
 }
 
+/* Complete the n_have orthonormal columns of U (m x m, row-major) with projected unit vectors. One pass of Gram-Schmidt leaves a
+ * column whose residual norm is r with an overlap of about eps / r on the others: up to 1e-6 at the residuals that are met, which
+ * the SCF gradient then reads as a rotation. The projection is repeated until it no longer shortens the column. work holds m. */
+AIM_INTERNAL int32_t aim_scf_complete_orthonormal(int32_t m, int32_t n_have, double *U, double *work)
+{
+    if (m < 1 || n_have < 0 || n_have > m || !U || !work) return AIM_ERR_ARG;
+    const size_t ld = (size_t)m;
+    int32_t next = n_have;
+    for (int32_t col = 0; col < m && next < m; ++col) {
+        for (int32_t r = 0; r < m; ++r) work[r] = (r == col) ? 1.0 : 0.0;
+        int accepted = 0;
+        for (int pass = 0; pass < 4 && !accepted; ++pass) {
+            for (int32_t k = 0; k < next; ++k) {
+                double dot = 0.0;
+                for (int32_t r = 0; r < m; ++r) dot += U[(size_t)r * ld + (size_t)k] * work[r];
+                for (int32_t r = 0; r < m; ++r) work[r] -= dot * U[(size_t)r * ld + (size_t)k];
+            }
+            double norm2 = 0.0;
+            for (int32_t r = 0; r < m; ++r) norm2 += work[r] * work[r];
+            if (!isfinite(norm2)) return AIM_ERR_PRECISION;
+            if (!(norm2 > 1e-16)) break; /* the unit vector lies in the span of the columns */
+            const double inv_norm = 1.0 / sqrt(norm2);
+            for (int32_t r = 0; r < m; ++r) work[r] *= inv_norm;
+            accepted = pass > 0 && norm2 > 0.5;
+        }
+        if (!accepted) continue;
+        for (int32_t r = 0; r < m; ++r) U[(size_t)r * ld + (size_t)next] = work[r];
+        ++next;
+    }
+    return (next == m) ? AIM_OK : AIM_ERR_PRECISION;
+}
+
 static void aim_scf_compensated_add(double value, double *sum, double *correction)
 {
     const double adjusted = value - *correction;
@@ -3445,23 +3477,7 @@ static int aim_geometry_scf_newton(
                 const double inv_norm = 1.0 / sqrt(norm2);
                 for (int32_t r = 0; r < m; ++r) col[(size_t)r * (size_t)m] *= inv_norm;
             }
-            int32_t next = n_initial;
-            for (int32_t basis_col = 0; rc == AIM_OK && basis_col < m && next < m; ++basis_col) {
-                for (int32_t r = 0; r < m; ++r) T1[r] = (r == basis_col) ? 1.0 : 0.0;
-                for (int32_t k = 0; k < next; ++k) {
-                    double dot = 0.0;
-                    for (int32_t r = 0; r < m; ++r) dot += U[(size_t)r * (size_t)m + (size_t)k] * T1[r];
-                    for (int32_t r = 0; r < m; ++r) T1[r] -= dot * U[(size_t)r * (size_t)m + (size_t)k];
-                }
-                double norm2 = 0.0;
-                for (int32_t r = 0; r < m; ++r) norm2 += T1[r] * T1[r];
-                if (norm2 > 1e-16) {
-                    const double inv_norm = 1.0 / sqrt(norm2);
-                    for (int32_t r = 0; r < m; ++r) U[(size_t)r * (size_t)m + (size_t)next] = T1[r] * inv_norm;
-                    ++next;
-                }
-            }
-            if (rc == AIM_OK && next != m) rc = AIM_ERR_PRECISION;
+            if (rc == AIM_OK) rc = aim_scf_complete_orthonormal(m, n_initial, U, T1);
         }
     }
     if (rc == AIM_OK && !C_initial && whole_levels == AIM_SCF_WHOLE_LEVELS_ROHF && n_open > 0) {
@@ -4939,8 +4955,7 @@ static int aim_geometry_scf_legacy(
             int ca = (a < n_closed) ? 0 : ((a < n_occ) ? 1 : 2);
             for (int b = 0; b < m; ++b) {
                 int cb = (b < n_closed) ? 0 : ((b < n_occ) ? 1 : 2);
-                double avg = 0.5 * (fa[a * m + b] + fb[a * m + b]);
-                double v = avg;
+                double v = 0.5 * (fa[a * m + b] + fb[a * m + b]);
                 if (ca + cb == 1) v = fb[a * m + b];        /* closed-open */
                 else if (ca + cb == 3) v = fa[a * m + b];   /* open-virtual */
                 Feff[a * m + b] = v;
@@ -9151,23 +9166,7 @@ static int32_t aim_scf_uhf_make_frame(
             for (int32_t r = 0; r < m; ++r) U[(size_t)r * (size_t)m + (size_t)j] = candidate[r] * scale;
         }
     }
-    int32_t next = nocc;
-    for (int32_t col = 0; rc == AIM_OK && col < m && next < m; ++col) {
-        for (int32_t r = 0; r < m; ++r) candidate[r] = (r == col) ? 1.0 : 0.0;
-        for (int32_t k = 0; k < next; ++k) {
-            double dot = 0.0;
-            for (int32_t r = 0; r < m; ++r) dot += U[(size_t)r * (size_t)m + (size_t)k] * candidate[r];
-            for (int32_t r = 0; r < m; ++r) candidate[r] -= dot * U[(size_t)r * (size_t)m + (size_t)k];
-        }
-        double norm2 = 0.0;
-        for (int32_t r = 0; r < m; ++r) norm2 += candidate[r] * candidate[r];
-        if (norm2 > 1e-16) {
-            const double scale = 1.0 / sqrt(norm2);
-            for (int32_t r = 0; r < m; ++r) U[(size_t)r * (size_t)m + (size_t)next] = candidate[r] * scale;
-            ++next;
-        }
-    }
-    if (rc == AIM_OK && next != m) rc = AIM_ERR_PRECISION;
+    if (rc == AIM_OK) rc = aim_scf_complete_orthonormal(m, nocc, U, candidate);
     free(work);
     return rc;
 }

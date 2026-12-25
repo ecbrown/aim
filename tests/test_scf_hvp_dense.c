@@ -1265,8 +1265,41 @@ static int test_uhf_hvp(aim_ctx *ctx)
     return failures == failures_before && ok;
 }
 
+/* unit vectors at a distance delta from the span of the given columns: a single projection leaves an overlap of about eps/delta */
+static void check_complete_orthonormal(void)
+{
+    enum { M = 7, HAVE = 2 };
+    double worst = 0.0;
+    int completed = 1;
+    for (int k = 0; k < 24; ++k) {
+        const double delta = pow(10.0, -3.0 - 0.2 * k); /* down to 4e-8 */
+        double U[M * M] = {0.0}, work[M];
+        for (int j = 0; j < HAVE; ++j) {
+            double v[M], dot = 0.0, norm2 = 0.0;
+            for (int r = 0; r < M; ++r) v[r] = (r == j) ? 1.0 : delta * sin(1.7 * r + 0.9 * j + 0.3 * k + 0.4);
+            for (int pass = 0; pass < 2; ++pass) {
+                dot = 0.0;
+                for (int r = 0; j && r < M; ++r) dot += U[r * M] * v[r];
+                for (int r = 0; j && r < M; ++r) v[r] -= dot * U[r * M];
+            }
+            for (int r = 0; r < M; ++r) norm2 += v[r] * v[r];
+            for (int r = 0; r < M; ++r) U[r * M + j] = v[r] / sqrt(norm2);
+        }
+        completed = completed && aim_scf_complete_orthonormal(M, HAVE, U, work) == AIM_OK;
+        for (int p = 0; p < M; ++p)
+            for (int q = 0; q <= p; ++q) {
+                double overlap = 0.0;
+                for (int r = 0; r < M; ++r) overlap += U[r * M + p] * U[r * M + q];
+                worst = fmax(worst, fabs(overlap - (p == q ? 1.0 : 0.0)));
+            }
+    }
+    printf("orthonormal completion: worst overlap defect %.2e\n", worst);
+    CHECK(completed && worst <= 1e-14, "the completed orbitals are orthonormal to rounding");
+}
+
 int main(void)
 {
+    check_complete_orthonormal();
     (void)check_trial_delta_resolution_policy();
     (void)check_rotation_estimate_canonical();
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_SERIAL, 1);
