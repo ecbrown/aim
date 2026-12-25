@@ -131,6 +131,7 @@ static void aim_gas_ci_rdm1_sym(const aim_gas_ci_topo *tp, const uint32_t *det_a
 #define AIM_MAG_DENSE_DET_MAX 4096
 
 typedef struct aim_mag_space {
+    aim_ctx *ctx;                               /* borrowed: worker pool for batched column matvecs and projections */
     int32_t two_S;
     int32_t n_det, d;
     int32_t mode;                               /* 0: dense spectrum of H on ran P_S; 1: matrix-free (Davidson gaps, MINRES) */
@@ -153,19 +154,42 @@ static void aim_mag_space_free(aim_mag_space *sp)
     memset(sp, 0, sizeof(*sp));
 }
 
+typedef struct aim_mag_matvec_job {
+    const aim_mag_space *sp;
+    const double *in;
+    double *out;
+} aim_mag_matvec_job;
+
+static void aim_mag_matvec_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    const aim_mag_matvec_job *job = arg;
+    const aim_mag_space *sp = job->sp;
+    const size_t n = (size_t)sp->n_det;
+    const int32_t cnt = (int32_t)(end - begin);
+    aim_gas_ci_matvec(&sp->sector->topo, sp->sector->det_a, sp->sector->det_b, sp->diag, sp->h_eff, sp->eri, 0.0,
+                      cnt, job->in + (size_t)begin * n, job->out + (size_t)begin * n);
+}
+
 static void aim_mag_space_matvec(const aim_mag_space *sp, int32_t n_vec, const double *in, double *out)
 {
+    if (sp->ctx && n_vec > 1) {
+        aim_mag_matvec_job job = {sp, in, out};
+        aim_parallel_for(sp->ctx, (aim_int)n_vec, aim_mag_matvec_worker, &job);
+        return;
+    }
     aim_gas_ci_matvec(&sp->sector->topo, sp->sector->det_a, sp->sector->det_b, sp->diag, sp->h_eff, sp->eri, 0.0,
                       n_vec, in, out);
 }
 
 /* Dense reference resolvent: H on the range of the exact spin projector, fully diagonalised. */
-static int32_t aim_mag_space_build_dense(aim_mag_space *sp, const aim_gas_ensemble_ci_sector *sector,
+static int32_t aim_mag_space_build_dense(aim_ctx *ctx, aim_mag_space *sp, const aim_gas_ensemble_ci_sector *sector,
                                          const double *h_eff, const double *eri, double tol)
 {
     const int32_t n = sector->n_det;
     if (n > AIM_MAG_DENSE_DET_MAX) return AIM_ERR_RANGE;
     memset(sp, 0, sizeof(*sp));
+    sp->ctx = ctx;
     sp->two_S = sector->two_spin_S; sp->n_det = n; sp->sector = sector; sp->h_eff = h_eff; sp->eri = eri; sp->tol = tol;
     const size_t nn = (size_t)n * (size_t)n;
     double *Id = calloc(nn, sizeof(double)), *P = calloc(nn, sizeof(double)), *PU = calloc(nn, sizeof(double));
@@ -242,6 +266,26 @@ static int32_t aim_mag_space_count_near(void *context, double energy, double tol
     return AIM_OK;
 }
 
+static int32_t aim_mag_space_min_outside_gap(void *context, double energy, double tol, double soft, int32_t n_ens,
+                                              const double *ens_E, double *gap_out)
+{
+    const aim_mag_space *sp = context;
+    const int32_t n = sp->mode ? sp->n_eig : sp->d;
+    *gap_out = NAN;
+    if (sp->mode && !sp->complete && !(sp->E[n - 1] > energy + soft)) return AIM_ERR_RANGE;
+    double best = INFINITY;
+    for (int32_t j = 0; j < n; ++j) {
+        const double g = fabs(sp->E[j] - energy);
+        if (!(g > tol && g < soft)) continue;
+        int in_ens = 0;
+        for (int32_t e = 0; e < n_ens; ++e)
+            if (fabs(sp->E[j] - ens_E[e]) <= tol) { in_ens = 1; break; }
+        if (!in_ens && g < best) best = g;
+    }
+    if (isfinite(best)) *gap_out = best;
+    return AIM_OK;
+}
+
 /* out = R rhs on the dense spectrum: sum over the eigenstates that are neither in the span of the excluded vectors nor
  * degenerate with `energy` (they are the excluded cluster, and its components of rhs and out vanish by projection). */
 static int32_t aim_mag_space_apply_R_dense(void *context, double energy, int32_t n_excl, const double *excl, int32_t n_vec,
@@ -253,6 +297,7 @@ static int32_t aim_mag_space_apply_R_dense(void *context, double energy, int32_t
     double *coef = malloc((size_t)sp->d * sizeof(double));
     if (!perp || !hx || !coef) { free(perp); free(hx); free(coef); return AIM_ERR_NOMEM; }
     double worst = 0.0;
+    int32_t status = AIM_OK;
     for (int32_t v = 0; v < n_vec; ++v) {
         const double *r = rhs + (size_t)v * (size_t)n;
         double *x = out + (size_t)v * (size_t)n;
@@ -264,8 +309,9 @@ static int32_t aim_mag_space_apply_R_dense(void *context, double energy, int32_t
             for (int32_t i = 0; i < n; ++i) perp[i] -= dot * ev[i];
         }
         memset(x, 0, (size_t)n * sizeof(double));
-        double rmax = 0.0;
-        for (int32_t i = 0; i < n; ++i) rmax = fmax(rmax, fabs(r[i]));
+        double rmax = 0.0, pmax = 0.0;
+        for (int32_t i = 0; i < n; ++i) { rmax = fmax(rmax, fabs(r[i])); pmax = fmax(pmax, fabs(perp[i])); }
+        if (!(pmax > 0.0) || pmax <= 1e-12 * fmax(rmax, 1.0)) continue;
         for (int32_t j = 0; j < sp->d; ++j) {
             const double *vj = sp->V + (size_t)j * (size_t)n;
             double dot = 0.0;
@@ -281,6 +327,12 @@ static int32_t aim_mag_space_apply_R_dense(void *context, double energy, int32_t
             for (int32_t i = 0; i < n; ++i) dot += ev[i] * x[i];
             for (int32_t i = 0; i < n; ++i) x[i] -= dot * ev[i];
         }
+        int finite_ok = 1;
+        double xnorm = 0.0;
+        for (int32_t i = 0; i < n; ++i) {
+            if (!isfinite(x[i])) { finite_ok = 0; break; }
+            xnorm = fmax(xnorm, fabs(x[i]));
+        }
         /* the residual of (H - energy) x = perp - (its components on the skipped eigenstates), by an independent matvec */
         aim_mag_space_matvec(sp, 1, x, hx);
         double res = 0.0;
@@ -288,15 +340,22 @@ static int32_t aim_mag_space_apply_R_dense(void *context, double energy, int32_t
             double target = perp[i];
             for (int32_t j = 0; j < sp->d; ++j)
                 if (fabs(sp->E[j] - energy) <= sp->tol) target -= coef[j] * sp->V[(size_t)j * (size_t)n + (size_t)i];
-            res = fmax(res, fabs(hx[i] - energy * x[i] - target));
+            const double d = fabs(hx[i] - energy * x[i] - target);
+            if (!isfinite(d)) { finite_ok = 0; res = NAN; break; }
+            if (d > res) res = d;
         }
-        (void)rmax;
+        const double ref_scale = fmax(pmax, rmax);
+        if (!finite_ok || !(ref_scale > 0.0 ? (res <= 1e-9 * ref_scale + 1e-12 * (1.0 + fabs(energy)) * xnorm) : (res <= 1e-12))) {
+            aim_error_detail_set("mag_ci_residual: dense resolvent residual %.3e (rhs %.3e)", res, ref_scale);
+            status = AIM_ERR_PRECISION;
+            break;
+        }
         worst = fmax(worst, res);
     }
     sp->residual_max = fmax(sp->residual_max, worst);
     *residual_max = worst;
     free(perp); free(hx); free(coef);
-    return AIM_OK;
+    return status;
 }
 
 
@@ -325,21 +384,23 @@ static int32_t aim_mag_identity_apply(void *context, int32_t n_det, int32_t n_ve
     return AIM_OK;
 }
 
-/* the lowest states of the exact-spin space, enough of them to pass e_max by at least 1e-6 and two more states */
-static int32_t aim_mag_space_build_free(aim_mag_space *sp, const aim_gas_ensemble_ci_sector *sector, const double *h_eff,
+/* the lowest states of the exact-spin space, enough of them to pass e_max by at least max(1e-4, tol) and two more states */
+static int32_t aim_mag_space_build_free(aim_ctx *ctx, aim_mag_space *sp, const aim_gas_ensemble_ci_sector *sector, const double *h_eff,
                                         const double *eri, double tol, double e_max)
 {
     const int32_t n = sector->n_det;
-    if (n <= 24) {
-        /* too small for a Davidson search of the roots it needs: the spectrum is the whole of it, the resolvent is the iterative one */
-        const int32_t drc = aim_mag_space_build_dense(sp, sector, h_eff, eri, tol);
+    if (n <= 128) {
+        /* Matches mo.dense_limit so small exact-spin subspaces (e.g. n=36, S=2 with dim 1) never ask Davidson for too many roots. */
+        const int32_t drc = aim_mag_space_build_dense(ctx, sp, sector, h_eff, eri, tol);
         if (drc != AIM_OK) return drc;
         free(sp->V);
         sp->V = NULL;
         sp->mode = 1; sp->n_eig = sp->d; sp->complete = 1;
         return AIM_OK;
     }
+    const double margin = fmax(1e-4, tol);
     memset(sp, 0, sizeof(*sp));
+    sp->ctx = ctx;
     sp->two_S = sector->two_spin_S; sp->n_det = n; sp->mode = 1; sp->sector = sector; sp->h_eff = h_eff; sp->eri = eri; sp->tol = tol;
     sp->diag = malloc((size_t)n * sizeof(double));
     if (!sp->diag) return AIM_ERR_NOMEM;
@@ -358,10 +419,10 @@ static int32_t aim_mag_space_build_free(aim_mag_space *sp, const aim_gas_ensembl
         mo.dense_limit = 128; mo.residual_tolerance = 1e-10;
         aim_gas_ci_multiroot_report mr;
         int32_t src = aim_gas_ci_multiroot_solve(n, aim_mag_h_apply, aim_mag_identity_apply, sp, &mo, E, V, res, ord, lab, ov, &mr);
-        if (src == AIM_OK && (want == n || E[want - 1] > e_max + 1e-6)) {
-            /* two states beyond the highest requested one, so that a degenerate partner above it is seen */
+        if (src == AIM_OK && (want == n || E[want - 1] > e_max + margin)) {
+            /* two states beyond e_max + max(1e-4, tol), so degenerate partners and soft-gap outside states are visible */
             int32_t above = 0;
-            for (int32_t k = 0; k < want; ++k) if (E[k] > e_max + 1e-6) ++above;
+            for (int32_t k = 0; k < want; ++k) if (E[k] > e_max + margin) ++above;
             if (want == n || above >= 2) {
                 sp->E = E; sp->n_eig = want; sp->d = want; sp->complete = want == n;
                 free(V); free(res); free(ov); free(ord); free(lab);
@@ -377,9 +438,50 @@ static int32_t aim_mag_space_build_free(aim_mag_space *sp, const aim_gas_ensembl
     return rc;
 }
 
+typedef struct aim_mag_project_job {
+    const aim_mag_space *sp;
+    int32_t n_excl;
+    const double *excl;
+    double *v;
+    double *work;
+    int32_t *errs;
+} aim_mag_project_job;
+
+static void aim_mag_project_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    aim_mag_project_job *job = arg;
+    const aim_mag_space *sp = job->sp;
+    const int32_t n = sp->n_det;
+    const int32_t cnt = (int32_t)(end - begin);
+    const size_t off = (size_t)begin * (size_t)n;
+    const int32_t rc = aim_gas_ensemble_ci_spin_project((void *)sp->sector, n, cnt, job->v + off, job->work + off);
+    if (rc != AIM_OK) { job->errs[begin] = rc; return; }
+    memcpy(job->v + off, job->work + off, (size_t)n * (size_t)cnt * sizeof(double));
+    for (int32_t k = 0; k < cnt; ++k)
+        for (int32_t e = 0; e < job->n_excl; ++e) {
+            const double *ev = job->excl + (size_t)e * (size_t)n;
+            double *vk = job->v + off + (size_t)k * (size_t)n, dot = 0.0;
+            for (int32_t i = 0; i < n; ++i) dot += ev[i] * vk[i];
+            for (int32_t i = 0; i < n; ++i) vk[i] -= dot * ev[i];
+        }
+}
+
 /* P v for a batch: the exact spin projector, then the span of the excluded orthonormal vectors removed */
 static int32_t aim_mag_project_batch(const aim_mag_space *sp, int32_t n_excl, const double *excl, int32_t n_vec, double *v, double *work)
 {
+    if (sp->ctx && n_vec > 1) {
+        int32_t *errs = calloc((size_t)n_vec, sizeof(int32_t));
+        if (errs) {
+            aim_mag_project_job job = {sp, n_excl, excl, v, work, errs};
+            aim_parallel_for(sp->ctx, (aim_int)n_vec, aim_mag_project_worker, &job);
+            int32_t rc = AIM_OK;
+            for (int32_t k = 0; k < n_vec; ++k)
+                if (errs[k] != AIM_OK) { rc = errs[k]; break; }
+            free(errs);
+            return rc;
+        }
+    }
     const int32_t n = sp->n_det;
     int32_t rc = aim_gas_ensemble_ci_spin_project((void *)sp->sector, n, n_vec, v, work);
     if (rc != AIM_OK) return rc;
@@ -901,7 +1003,83 @@ static int aim_mag_active_orbital_occupations(const aim_gas_ensemble_ci_sector *
     return 0;
 }
 
-static int32_t aim_mag_pair_list(const aim_gas_ensemble_joint_work *w, int32_t **pp_out, int32_t **pq_out, int32_t *n_out)
+typedef struct aim_mag_leak_det {
+    uint32_t a;
+    uint32_t b;
+    double amp;
+} aim_mag_leak_det;
+
+static int aim_mag_leak_det_cmp(const void *lhs, const void *rhs)
+{
+    const aim_mag_leak_det *x = lhs, *y = rhs;
+    if (x->a != y->a) return x->a < y->a ? -1 : 1;
+    if (x->b != y->b) return x->b < y->b ? -1 : 1;
+    return 0;
+}
+
+/* Check whether (E_{ap,aq} + E_{aq,ap}) c_i leaks outside the GAS bounds after cancelling across opposite spins. */
+static int aim_mag_active_pair_leaks_state(const aim_gas_ensemble_shared *s, const aim_gas_ensemble_ci_sector *sec,
+                                           const aim_gas_ensemble_point *point, int ap, int aq, int *rc_out)
+{
+    uint32_t cum_mask[AIM_GASSCF_MAX_SPACES];
+    int sh = 0;
+    for (int g = 0; g < s->n_gas; ++g) {
+        sh += s->gas_norb[g];
+        cum_mask[g] = sh >= 32 ? UINT32_MAX : ((1u << sh) - 1u);
+    }
+    const int lo = ap < aq ? ap : aq, hi = ap < aq ? aq : ap;
+    const uint32_t between = (hi > lo + 1) ? (((1u << (hi - lo - 1)) - 1u) << (lo + 1)) : 0u;
+    size_t cap = 0, cnt = 0;
+    aim_mag_leak_det *list = NULL;
+    for (int32_t r = 0; r < sec->n_roots; ++r) {
+        if (sec->global_weights[r] <= 0.0) continue;
+        const double *ci = point->ci_roots + sec->ci_offset + (size_t)r * (size_t)sec->n_det;
+        cnt = 0;
+        for (int32_t d = 0; d < sec->n_det; ++d) {
+            const double cd = ci[d];
+            if (fabs(cd) <= 1e-14) continue;
+            for (int dir = 0; dir < 2; ++dir) {
+                const int to = dir ? aq : ap, from = dir ? ap : aq;
+                for (int spin = 0; spin < 2; ++spin) {
+                    uint32_t a = sec->det_a[d], b = sec->det_b[d];
+                    uint32_t *str = spin ? &b : &a;
+                    if (!((*str >> from) & 1u) || ((*str >> to) & 1u)) continue;
+                    const double sgn = (aim_gas_popcnt32(*str & between) & 1) ? -1.0 : 1.0;
+                    *str = (*str & ~(1u << from)) | (1u << to);
+                    int leaks = 0;
+                    for (int g = 0; g < s->n_gas; ++g) {
+                        const int ce = aim_gas_popcnt32(a & cum_mask[g]) + aim_gas_popcnt32(b & cum_mask[g]);
+                        if (ce < s->cum_min[g] || ce > s->cum_max[g]) { leaks = 1; break; }
+                    }
+                    if (!leaks) continue;
+                    if (cnt == cap) {
+                        const size_t ncap = cap ? cap * 2u : 32u;
+                        aim_mag_leak_det *tmp = realloc(list, ncap * sizeof(*tmp));
+                        if (!tmp) { free(list); *rc_out = AIM_ERR_NOMEM; return 0; }
+                        list = tmp;
+                        cap = ncap;
+                    }
+                    list[cnt++] = (aim_mag_leak_det){.a = a, .b = b, .amp = sgn * cd};
+                }
+            }
+        }
+        if (cnt > 0) {
+            qsort(list, cnt, sizeof(*list), aim_mag_leak_det_cmp);
+            for (size_t i = 0; i < cnt; ) {
+                double sum = list[i].amp;
+                size_t j = i + 1u;
+                while (j < cnt && list[j].a == list[i].a && list[j].b == list[i].b) { sum += list[j].amp; ++j; }
+                if (fabs(sum) > 1e-12) { free(list); return 1; }
+                i = j;
+            }
+        }
+    }
+    free(list);
+    return 0;
+}
+
+static int32_t aim_mag_pair_list(const aim_gas_ensemble_joint_work *w, const aim_gas_ensemble_point *point,
+                                 int32_t **pp_out, int32_t **pq_out, int32_t *n_out)
 {
     const aim_gas_ensemble_shared *s = w->shared;
     const int n = s->n_mo, ni = s->n_inactive, na = s->n_active;
@@ -918,8 +1096,19 @@ static int32_t aim_mag_pair_list(const aim_gas_ensemble_joint_work *w, int32_t *
             else {
                 for (int32_t b = 0; b < w->n_sector && !keep; ++b) {
                     const aim_gas_ensemble_ci_sector *sec = w->sectors + b;
-                    if (act_p && act_q) keep = aim_mag_active_pair_leaks(s, sec, p - ni, q - ni);
-                    else {
+                    int has_pos_weight = 0;
+                    for (int32_t r = 0; r < sec->n_roots; ++r)
+                        if (sec->global_weights[r] > 0.0) { has_pos_weight = 1; break; }
+                    if (!has_pos_weight) continue;
+                    if (act_p && act_q) {
+                        if (sec->two_spin_S > 0 && point && point->ci_roots) {
+                            int leak_rc = AIM_OK;
+                            keep = aim_mag_active_pair_leaks_state(s, sec, point, p - ni, q - ni, &leak_rc);
+                            if (leak_rc != AIM_OK) { free(pp); free(pq); return leak_rc; }
+                        } else {
+                            keep = aim_mag_active_pair_leaks(s, sec, p - ni, q - ni);
+                        }
+                    } else {
                         int not_full = 0, not_empty = 0;
                         aim_mag_active_orbital_occupations(sec, (act_p ? p : q) - ni, &not_full, &not_empty);
                         keep = act_q ? not_full : not_empty;      /* inactive-active fills q; active-virtual empties p */
@@ -1011,7 +1200,7 @@ static int32_t aim_mag_make_response(const aim_mag_engine *e, const aim_london_f
     if (!r->D0) { aim_mag_response_destroy(r); free(D0); return AIM_ERR_NOMEM; }
     memcpy(r->D0, D0, nao2 * sizeof(double));
     r->nao = e->nao; r->london = f->london; r->kind = kind;
-    for (int d = 0; d < 3; ++d) r->gauge_origin[d] = f->origin[d];
+    for (int d = 0; d < 3; ++d) { r->gauge_origin[d] = f->origin[d]; r->moment_origin[d] = f->moment_origin[d]; }
     r->c_au = f->c_au;
     aim_london_chi(f, r->D1, D0, r->chi);
     r->min_curvature = kr->n_pair ? kr->minimum_curvature : NAN;
@@ -1019,6 +1208,8 @@ static int32_t aim_mag_make_response(const aim_mag_engine *e, const aim_london_f
     r->n_pair = kr->n_pair;
     r->diagnostics = kr->diagnostics;
     r->max_equation_residual = kr->max_equation_residual;
+    r->n_multiplets = kr->n_multiplets;
+    r->max_multiplet_zeeman_norm = kr->max_multiplet_zeeman_norm;
     free(D0);
     *out = r;
     return AIM_OK;
@@ -1069,6 +1260,7 @@ static int32_t aim_gas_ensemble_magnetic(
     memset(rep, 0, sizeof(*rep));
     rep->status = AIM_ERR_ARG; rep->n_states = count; rep->london = opt.london ? 1 : 0;
     rep->minimum_abs_orbital_curvature = rep->maximum_abs_orbital_curvature = NAN;
+    rep->min_unequal_weight_gap = rep->outside_min_gap = NAN;
     if (!proto || !s || !point || count == 0u || count > (size_t)INT32_MAX || opt.resolvent < 0 || opt.resolvent > 2)
         return aim_mag_fail(rep, AIM_ERR_ARG, "mag_arguments", "no converged point or a bad option");
     if (proto->wfx_is_spinor || proto->n_freq1 || proto->n_freq2 || proto->nuclear_vel || proto->em_n_pulse_modes ||
@@ -1102,13 +1294,20 @@ static int32_t aim_gas_ensemble_magnetic(
     const double **rci = NULL;
     double *rw = NULL, *renergy = NULL;
     int32_t rc = AIM_OK;
-    double origin[3];
+    double origin[3], moment_origin[3];
+    /* Resolve degeneracy tolerance once before building dense or matrix-free spaces (<= 0 selects 1e-8). */
+    const double deg_tol = opt.degeneracy_tolerance > 0.0 ? opt.degeneracy_tolerance : 1e-8;
+    /* London (london=1): the gauge origin O enters the London phases, Zeeman term and diamagnetic current; the moment of
+     * the current stays about R_charge. Common gauge (london=0): both origins are O so chi equals -d2E/dB2 about O. */
+    aim_rsp_center_of_charge_wfn(proto, moment_origin);
     if (opt.use_gauge_origin) for (int d = 0; d < 3; ++d) origin[d] = opt.gauge_origin[d];
-    else aim_rsp_center_of_charge_wfn(proto, origin);
-    for (int d = 0; d < 3; ++d) rep->gauge_origin[d] = origin[d];
+    else for (int d = 0; d < 3; ++d) origin[d] = moment_origin[d];
+    if (!opt.london) for (int d = 0; d < 3; ++d) moment_origin[d] = origin[d];
+    for (int d = 0; d < 3; ++d) { rep->gauge_origin[d] = origin[d]; rep->moment_origin[d] = moment_origin[d]; }
 
     /* ---- the Hamiltonian family in the AO basis, and its MO tensors ---- */
-    rc = aim_london_family_build(w->ctx, proto, origin, opt.london ? 1 : 0, opt.max_bytes ? opt.max_bytes : ((size_t)6 << 30), &fam);
+    rc = aim_london_family_build(w->ctx, proto, origin, moment_origin, opt.london ? 1 : 0,
+                                 opt.max_bytes ? opt.max_bytes : ((size_t)6 << 30), &fam);
     if (rc != AIM_OK) {
         const char *cause = aim_last_error_detail();
         aim_mag_fail(rep, rc, "mag_family", "%.130s", cause && cause[0] ? cause : "the London integrals failed");
@@ -1205,8 +1404,8 @@ static int32_t aim_gas_ensemble_magnetic(
         double e_max = -INFINITY;
         for (size_t i = 0; i < count; ++i) if (E.root_group[i] == g) e_max = fmax(e_max, renergy[i]);
         const int use_free = opt.resolvent == 2 || (opt.resolvent == 0 && sec->n_det > 1024);
-        rc = use_free ? aim_mag_space_build_free(&grp->space, sec, point->h_eff_active, point->eri_active, opt.degeneracy_tolerance, e_max)
-                      : aim_mag_space_build_dense(&grp->space, sec, point->h_eff_active, point->eri_active, opt.degeneracy_tolerance);
+        rc = use_free ? aim_mag_space_build_free(w->ctx, &grp->space, sec, point->h_eff_active, point->eri_active, deg_tol, e_max)
+                      : aim_mag_space_build_dense(w->ctx, &grp->space, sec, point->h_eff_active, point->eri_active, deg_tol);
         if (rc != AIM_OK) {
             const char *cause = aim_last_error_detail();
             aim_mag_fail(rep, rc == AIM_ERR_RANGE ? AIM_ERR_UNSUPPORTED : rc, "mag_ci_dimension",
@@ -1252,12 +1451,25 @@ static int32_t aim_gas_ensemble_magnetic(
         rep->max_ci_residual = fmax(rep->max_ci_residual, res);
     }
     if (rc != AIM_OK) { goto done; }
+    /* Floor effective degeneracy tolerance against the actual CI solver residual scale so noise-split pairs are caught. */
+    const double deg_eff = fmax(deg_tol, fmin(1e-6, 10.0 * rep->max_ci_residual));
+    for (int32_t g = 0; g < E.n_group; ++g) E.group[g].space.tol = deg_eff;
+    int32_t max_two_S = 0;
+    for (size_t i = 0; i < count; ++i)
+        if (rw[i] > 0.0 && E.group[E.root_group[i]].space.two_S > max_two_S)
+            max_two_S = E.group[E.root_group[i]].space.two_S;
+    rep->max_two_spin_S = max_two_S;
+    rep->orbital_only = max_two_S > 0 ? 1 : 0;
 
     /* ---- non-redundant pairs, stationarity ---- */
-    rc = aim_mag_pair_list(w, &E.pp, &E.pq, &E.n_pair);
+    rc = aim_mag_pair_list(w, point, &E.pp, &E.pq, &E.n_pair);
     if (rc != AIM_OK) { aim_mag_fail(rep, rc, "mag_pairs", "pair list failed"); goto done; }
     rep->n_orbital_pairs = E.n_pair;
-    if (E.n_pair < 1) { rc = aim_mag_fail(rep, AIM_ERR_UNSUPPORTED, "mag_no_orbital_pairs", "no non-redundant rotation"); goto done; }
+    const int is_fci_in_basis = (ni == 0 && na == n && s->n_gas == 1);
+    if (E.n_pair < 1 && !is_fci_in_basis) {
+        rc = aim_mag_fail(rep, AIM_ERR_UNSUPPORTED, "mag_no_orbital_pairs", "no non-redundant rotation");
+        goto done;
+    }
     for (int32_t k = 0; k < E.n_pair; ++k) {
         const int p = E.pp[k], q = E.pq[k];
         const double gk = sqrt(2.0) * (point->F_generalized_mo[(size_t)q * (size_t)n + (size_t)p] - point->F_generalized_mo[(size_t)p * (size_t)n + (size_t)q]);
@@ -1269,6 +1481,7 @@ static int32_t aim_gas_ensemble_magnetic(
         goto done;
     }
     const size_t np = (size_t)E.n_pair;
+    const size_t npa = np > 0 ? np : 1u;
     if (np > (size_t)INT32_MAX / 4u) { rc = aim_mag_fail(rep, AIM_ERR_UNSUPPORTED, "mag_pair_limit", "too many pairs"); goto done; }
 
     /* ---- sources X_k c_i, Z^b c_i ---- */
@@ -1278,17 +1491,17 @@ static int32_t aim_gas_ensemble_magnetic(
         E.x_offset[i] = x_total; x_total += np * nd;
         E.z_offset[i] = z_total; z_total += 3u * nd;
     }
-    E.X = malloc(x_total * sizeof(double)); E.Z = malloc(z_total * sizeof(double));
-    E.A = malloc(np * np * sizeof(double)); E.gvec = malloc(3u * np * sizeof(double));
-    Asym = malloc(np * np * sizeof(double));
+    E.X = malloc((x_total ? x_total : 1u) * sizeof(double)); E.Z = malloc(z_total * sizeof(double));
+    E.A = malloc(npa * npa * sizeof(double)); E.gvec = malloc(3u * npa * sizeof(double));
+    Asym = malloc(npa * npa * sizeof(double));
     scratch = calloc((size_t)E.n_thread + 1u, sizeof(aim_mag_scratch));
     if (!E.X || !E.Z || !E.A || !E.gvec || !Asym || !scratch) { rc = AIM_ERR_NOMEM; goto done; }
     for (int32_t t = 0; t <= E.n_thread && rc == AIM_OK; ++t) rc = aim_mag_scratch_alloc(&E, scratch + t);
     if (rc != AIM_OK) { goto done; }
-    E.full_hessian = np <= 96u;
-    for (size_t i = 0; i < np * np; ++i) E.A[i] = NAN;
+    E.full_hessian = np <= 512u;
+    if (np > 0) for (size_t i = 0; i < np * np; ++i) E.A[i] = NAN;
     aim_mag_task task = {&E, scratch};
-    aim_parallel_for(w->ctx, (aim_int)np, aim_mag_x_range, &task);
+    if (np > 0) aim_parallel_for(w->ctx, (aim_int)np, aim_mag_x_range, &task);
     for (int b = 0; b < 3; ++b) {
         aim_mag_core_eff(n, ni, na, E.t_tot[b], E.u_tot[b], NULL, scratch[0].dh, scratch[0].dg);
         for (int32_t g = 0; g < E.n_group; ++g) {
@@ -1300,24 +1513,35 @@ static int32_t aim_gas_ensemble_magnetic(
                 memcpy(E.Z + E.z_offset[grp->root[r]] + (size_t)b * (size_t)nd, scratch[0].vout + (size_t)r * (size_t)nd, (size_t)nd * sizeof(double));
         }
     }
-    aim_parallel_for(w->ctx, (aim_int)np, aim_mag_a_range, &task);
-    aim_parallel_for(w->ctx, (aim_int)np, aim_mag_g_range, &task);
-    /* A: the symmetric part; the asymmetry is the gradient of the point, not noise */
+    if (np > 0) {
+        aim_parallel_for(w->ctx, (aim_int)np, aim_mag_a_range, &task);
+        aim_parallel_for(w->ctx, (aim_int)np, aim_mag_g_range, &task);
+    }
+    /* A: check asymmetry before symmetrizing; a large asymmetry indicates a non-stationary point or inconsistent Hessian */
+    double a_scale = 0.0;
     for (size_t k = 0; k < np; ++k)
         for (size_t l = 0; l < np; ++l) {
             const double kl = E.A[k * np + l], lk = E.A[l * np + k];
             if (isnan(kl) && isnan(lk)) { rc = aim_mag_fail(rep, AIM_ERR_PRECISION, "mag_hessian", "an entry of A was not computed"); break; }
-            if (isnan(kl)) Asym[k * np + l] = lk;
-            else if (isnan(lk)) Asym[k * np + l] = kl;
-            else { Asym[k * np + l] = 0.5 * (kl + lk); rep->hessian_asymmetry = fmax(rep->hessian_asymmetry, fabs(kl - lk)); }
+            if (isnan(kl)) { Asym[k * np + l] = lk; a_scale = fmax(a_scale, fabs(lk)); }
+            else if (isnan(lk)) { Asym[k * np + l] = kl; a_scale = fmax(a_scale, fabs(kl)); }
+            else {
+                Asym[k * np + l] = 0.5 * (kl + lk);
+                a_scale = fmax(a_scale, fmax(fabs(kl), fabs(lk)));
+                rep->hessian_asymmetry = fmax(rep->hessian_asymmetry, fabs(kl - lk));
+            }
         }
+    if (rc == AIM_OK && !(rep->hessian_asymmetry <= 1e-6 * (1.0 + a_scale)))
+        rc = aim_mag_fail(rep, AIM_ERR_PRECISION, "mag_hessian_asymmetric",
+                          "|A - A^T| = %.3e (largest element %.3e)", rep->hessian_asymmetry, a_scale);
     if (rc != AIM_OK) { goto done; }
 
     /* ---- the kernel ---- */
     kops = calloc((size_t)E.n_group, sizeof(*kops));
     if (!kops) { rc = AIM_ERR_NOMEM; goto done; }
     for (int32_t g = 0; g < E.n_group; ++g)
-        kops[g] = (aim_gas_mag_sector_ops){.context = &E.group[g].space, .count_near = aim_mag_space_count_near, .apply_R = aim_mag_space_apply_R};
+        kops[g] = (aim_gas_mag_sector_ops){.context = &E.group[g].space, .count_near = aim_mag_space_count_near,
+                                           .min_outside_gap = aim_mag_space_min_outside_gap, .apply_R = aim_mag_space_apply_R};
     for (size_t i = 0; i < count; ++i) {
         const int64_t id = w->requests[i].has_state_id ? w->requests[i].state_id : (int64_t)i;
         kroots[i] = (aim_gas_mag_root){
@@ -1328,7 +1552,7 @@ static int32_t aim_gas_ensemble_magnetic(
     }
     aim_gas_mag_problem problem = {
         .n_states = count, .n_pair = np, .n_sector = (size_t)E.n_group, .n_active = na, .roots = kroots, .sectors = kops,
-        .A = Asym, .g = E.gvec, .degeneracy_tolerance = opt.degeneracy_tolerance
+        .A = Asym, .g = E.gvec, .degeneracy_tolerance = deg_eff
     };
     aim_gas_mag_report kr;
     memset(&kr, 0, sizeof(kr));
@@ -1337,6 +1561,11 @@ static int32_t aim_gas_ensemble_magnetic(
     rep->minimum_abs_orbital_curvature = kr.minimum_abs_curvature;
     rep->maximum_abs_orbital_curvature = kr.maximum_abs_curvature;
     rep->n_multiplets = kr.n_multiplets; rep->diagnostics = kr.diagnostics;
+    rep->min_unequal_weight_gap = kr.min_unequal_weight_gap;
+    rep->min_weight_difference_at_gap = kr.min_weight_difference_at_gap;
+    rep->quasi_degenerate_ratio = kr.quasi_degenerate_ratio;
+    rep->outside_min_gap = kr.outside_min_gap;
+    rep->max_multiplet_zeeman_norm = kr.max_multiplet_zeeman_norm;
     rep->max_equation_residual = kr.max_equation_residual;
     rep->max_ci_residual = fmax(rep->max_ci_residual, kr.max_ci_residual);
     if (rc != AIM_OK) {
@@ -1373,11 +1602,17 @@ static int32_t aim_gas_ensemble_magnetic(
         const double *Sc[3] = {Sfull[0], Sfull[1], Sfull[2]};
         for (int i = 0; i < ni; ++i) gamma0_full[(size_t)i * (size_t)n + (size_t)i] = 2.0;
         for (size_t i = 0; i < count && rc == AIM_OK; ++i) {
+            /* Degenerate multiplet members have no basis-independent individual response: leave resp_state[i] NULL. */
+            if (kres.multiplet_of[i] >= 0) continue;
             for (int t = 0; t < na; ++t) for (int u = 0; u < na; ++u)
                 gamma0_full[(size_t)(ni + t) * (size_t)n + (size_t)(ni + u)] = gamma_root[i * na2 + (size_t)t * (size_t)na + (size_t)u];
             const double *g1[3] = {kres.gamma1 + (i * 3u + 0u) * na2, kres.gamma1 + (i * 3u + 1u) * na2, kres.gamma1 + (i * 3u + 2u) * na2};
             rc = aim_mag_make_response(&E, &fam, 1, gamma0_full, Sc, g1, smo_c, &kr, state_wfns[i] ? state_wfns[i]->dm1_ao : NULL,
                                        &density_defect, &resp_state[i]);
+            if (rc == AIM_OK && resp_state[i]) {
+                resp_state[i]->two_spin_S = E.group[E.root_group[i]].space.two_S;
+                resp_state[i]->orbital_only = resp_state[i]->two_spin_S > 0 ? 1 : 0;
+            }
         }
         if (rc == AIM_OK) {
             for (int t = 0; t < na; ++t) for (int u = 0; u < na; ++u)
@@ -1385,6 +1620,10 @@ static int32_t aim_gas_ensemble_magnetic(
             const double *g1[3] = {kres.gamma1_sa, kres.gamma1_sa + na2, kres.gamma1_sa + 2u * na2};
             rc = aim_mag_make_response(&E, &fam, 2, gamma0_full, Sc, g1, smo_c, &kr, aggregate_wfn ? aggregate_wfn->dm1_ao : NULL,
                                        &density_defect, &resp_sa);
+            if (rc == AIM_OK && resp_sa) {
+                resp_sa->two_spin_S = max_two_S;
+                resp_sa->orbital_only = rep->orbital_only;
+            }
         }
         rep->max_density_defect = fmax(rep->max_density_defect, density_defect);
     }
@@ -1398,8 +1637,14 @@ static int32_t aim_gas_ensemble_magnetic(
     for (size_t i = 0; i < count; ++i) {
         if (!state_wfns[i]) continue;
         aim_mag_response_destroy(state_wfns[i]->mag_response);
-        state_wfns[i]->mag_response = resp_state[i];
-        resp_state[i] = NULL;
+        if (kres.multiplet_of[i] >= 0) {
+            state_wfns[i]->mag_response = NULL;
+            state_wfns[i]->mag_multiplet_size = kres.multiplets[kres.multiplet_of[i]].n_members;
+        } else {
+            state_wfns[i]->mag_response = resp_state[i];
+            state_wfns[i]->mag_multiplet_size = 0;
+            resp_state[i] = NULL;
+        }
     }
     if (aggregate_wfn) {
         aim_mag_response_destroy(aggregate_wfn->mag_response);

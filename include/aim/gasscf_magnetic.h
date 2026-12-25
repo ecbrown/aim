@@ -25,10 +25,19 @@ extern "C" {
  * aim_eval_magnetic_response to rounding.
  *
  * The magnetizability that comes out is always the current-moment magnetizability (London): chi_ab = (1/2c) int (r - R_charge) x
- * j^(b) d3r, from the induced current of the first-order density (the aim definition). In a finite London basis it is not the
- * energy curvature d2E/dB2, which adds the second-order London basis-derivative term; the two are equal along the axis of a
- * linear molecule and without London orbitals, and differ perpendicular to it (CONVENTIONS.md, Section 9, Magnetic coupled-perturbed state-averaged GASSCF and the manual
- * give H2, CO and HF against Dalton). The energy curvature comes with stream 7b.
+ * j^(b) d3r, the moment of the induced current of the first-order density about the centre of nuclear charge R_charge, whatever
+ * the gauge origin O (the aim definition). The induced current is a property of the state, but its integral does not vanish in a
+ * finite basis, so a moment about O would follow O: O enters the London phases, the Zeeman term and the diamagnetic term of the
+ * current only, and chi, the flux term of the Keith-Bader partition (its lever arm is about R_charge) and every shielding are the
+ * same for every O. When london = 0 (common gauge origin), the moment is taken about the gauge origin O so it equals the
+ * energy-curvature magnetizability -d2E/dB2 about O. In a finite London basis chi is not -d2E/dB2, which adds the field dependence
+ * of the basis (dE/dB = -m + P with a Pulay-type term P; its derivative holds second-order London integrals and the first-order
+ * London tensors contracted with the Zeeman term and the first-order density). The two are equal when the basis does not move
+ * and the moments are about one point: for the field along the axis of a linear molecule when every centre and O are on the axis
+ * and the state keeps the axial symmetry (the London phases vanish for collinear centres in an axial field); and, without London
+ * orbitals, for the common gauge origin O. They differ otherwise, perpendicular to the axis with London orbitals (CONVENTIONS.md,
+ * Section 9, Magnetic coupled-perturbed state-averaged GASSCF, and the manual give H2, CO and HF against Dalton 2026.0-dev). The
+ * energy curvature comes with stream 7b.
  *
  * Degenerate multiplets of the ensemble follow the electric response: equal-weight complete multiplets are analytic, a
  * multiplet with unequal weights (status AIM_ERR_PRECISION, detail "degenerate_cluster_unequal_weights") or with a partner
@@ -37,7 +46,8 @@ extern "C" {
 
 typedef struct aim_gasscf_magnetic_options {
     int32_t london;                 /* 1: London (GIAO) orbitals; 0: one common gauge origin. Default 1 */
-    int32_t use_gauge_origin;       /* 0: the centre of nuclear charge; 1: gauge_origin (frame of the seed) */
+    int32_t use_gauge_origin;       /* 0: the centre of nuclear charge; 1: gauge_origin (frame of the seed): the origin O of the vector
+                                       potential and the London phases; with london=1 the moment stays about R_charge, with london=0 about O */
     double  gauge_origin[3];
     double  degeneracy_tolerance;   /* hartree; <= 0 selects 1e-8 */
     size_t  max_bytes;              /* limit of the dense integral tensor of the extended basis; 0 selects 6 GiB */
@@ -59,7 +69,7 @@ typedef struct aim_gasscf_magnetic_report {
     double  maximum_abs_orbital_curvature;
     int32_t n_multiplets;                    /* degenerate equal-weight multiplets inside the ensemble */
     int32_t diagnostics;                     /* bit 0: negative curvature; 1: mag_small_gap_unequal_weights;
-                                                2: mag_quasi_degenerate_multiplet */
+                                                2: mag_quasi_degenerate_multiplet; 3: mag_small_gap_outside_ensemble */
     double  max_equation_residual;           /* orbital equation with the final CI response */
     double  max_ci_residual;                 /* the larger of (a) the residual max|H c - E c| of the CI vectors of the roots (refused
                                                 above 1e-6) and (b) the residual of the resolvent equations: absolute (max-norm) with
@@ -73,6 +83,14 @@ typedef struct aim_gasscf_magnetic_report {
                                                 entry 3 a + b = d m_a / d B_b; not the energy curvature (see above) */
     double  gauge_origin[3];
     int32_t london;
+    double  moment_origin[3];                /* origin of the current moment: R_charge for london=1, gauge_origin for london=0 */
+    double  min_unequal_weight_gap;          /* smallest gap between ensemble roots of unequal weight, NaN if none */
+    double  min_weight_difference_at_gap;    /* weight difference at that gap */
+    double  quasi_degenerate_ratio;          /* largest |M_ij| / gap for tol < gap < 1e-4 Ha inside the ensemble */
+    double  outside_min_gap;                 /* smallest gap in (tol, 1e-4 Ha) to an outside sector eigenstate, NaN if none */
+    double  max_multiplet_zeeman_norm;       /* largest Frobenius norm of a multiplet Zeeman matrix */
+    int32_t max_two_spin_S;                  /* largest 2S among weighted roots */
+    int32_t orbital_only;                    /* 1 when max_two_spin_S > 0: spin-Zeeman and spin currents are excluded */
     char    detail[200];
 } aim_gasscf_magnetic_report;
 

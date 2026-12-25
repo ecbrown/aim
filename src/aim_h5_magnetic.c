@@ -22,10 +22,14 @@
     "rho1(r) = sum_AB chi_A(r) D1[A][B] chi_B(r); the gauge origin is in the frame of the file"
 
 /* what every chi of the record is: the aim definition, from the induced current, not the energy curvature */
-#define AIM_H5_MAG_CHI_DEFINITION \
-    "current-moment magnetizability (London): chi_ab = (1/2c) int (r - R_charge) x j^(b) d3r from the first-order density, " \
-    "Gaussian atomic units (field au = chi c^2). In a finite London basis it is not the energy curvature d2E/dB2, which adds " \
-    "the second-order London basis-derivative term; the two agree along the axis of a linear molecule and without London orbitals"
+#define AIM_H5_MAG_CHI_DEFINITION_LONDON \
+    "current-moment magnetizability (London): chi_ab = (1/2c) int (r - R_charge) x j^(b) d3r, the moment about the centre of " \
+    "nuclear charge R_charge of the induced current of the first-order density, whatever the gauge origin O, Gaussian atomic units " \
+    "(field au = chi c^2). In a finite London basis it is not the energy curvature -d2E/dB2, which adds the field dependence of the " \
+    "basis; the two agree along the axis of a linear molecule with collinear centres and O on the axis"
+#define AIM_H5_MAG_CHI_DEFINITION_COMMON_GAUGE \
+    "current-moment magnetizability (common gauge): chi_ab = (1/2c) int (r - O) x j^(b) d3r, the moment about the common gauge " \
+    "origin O of the induced current of the first-order density, Gaussian atomic units (field au = chi c^2), equal to -d2E/dB2 about O"
 
 static int mag_put_vec(hid_t g, const char *name, size_t n, const double *v)
 {
@@ -55,28 +59,38 @@ int32_t aim_h5_write_magnetic_response(
         aim_h5_io_unlock();
         return rc;
     }
-    aim_h5_h5_delete_if_exists(gresp, "magnetic");
-    hid_t g = aim_h5_h5_group_create(gresp, "magnetic");
+    aim_h5_h5_delete_if_exists(gresp, "magnetic.tmp");
+    hid_t g = aim_h5_h5_group_create(gresp, "magnetic.tmp");
     int ok = g >= 0;
     if (ok) {
         const hsize_t d3[3] = {3, (hsize_t)m, (hsize_t)m}, d33[2] = {3, 3}, d33n[2] = {(hsize_t)r->nao, (hsize_t)r->nao};
         ok = aim_h5_h5_put_str_scalar(g, "schema", AIM_H5_MAG_SCHEMA) &&
              aim_h5_h5_put_str_scalar(g, "convention", AIM_H5_MAG_CONVENTION) &&
-             aim_h5_h5_put_str_scalar(g, "chi_definition", AIM_H5_MAG_CHI_DEFINITION) &&
+             aim_h5_h5_put_str_scalar(g, "chi_definition", r->london ? AIM_H5_MAG_CHI_DEFINITION_LONDON : AIM_H5_MAG_CHI_DEFINITION_COMMON_GAUGE) &&
              aim_h5_h5_put_i32_scalar(g, "kind", r->kind) &&
              aim_h5_h5_put_i32_scalar(g, "london", r->london) &&
              aim_h5_h5_put_i32_scalar(g, "nao", r->nao) &&
              aim_h5_h5_put_i32_scalar(g, "n_extended", (int32_t)m) &&
              aim_h5_h5_put_f64_scalar(g, "c_au", r->c_au) &&
              mag_put_vec(g, "gauge_origin_bohr", 3, r->gauge_origin) &&
+             mag_put_vec(g, "moment_origin_bohr", 3, r->moment_origin) &&
              aim_h5_h5_put_i32_scalar(g, "n_orbital_pairs", r->n_pair) &&
              aim_h5_h5_put_i32_scalar(g, "n_negative_curvatures", r->n_negative) &&
              aim_h5_h5_put_f64_scalar(g, "minimum_curvature_ha", r->min_curvature) &&
              aim_h5_h5_put_i32_scalar(g, "diagnostics", r->diagnostics) &&
              aim_h5_h5_put_f64_scalar(g, "max_equation_residual", r->max_equation_residual) &&
+             aim_h5_h5_put_i32_scalar(g, "two_spin_S", r->two_spin_S) &&
+             aim_h5_h5_put_i32_scalar(g, "orbital_only", r->orbital_only) &&
+             aim_h5_h5_put_i32_scalar(g, "n_multiplets", r->n_multiplets) &&
+             aim_h5_h5_put_f64_scalar(g, "max_multiplet_zeeman_norm", r->max_multiplet_zeeman_norm) &&
+             aim_h5_h5_put_i32_scalar(g, "n_nuclei", wfn->n_atoms) &&
              aim_h5_h5_put_f64_arr(g, "chi_current_moment_au", 2, d33, r->chi) &&
              aim_h5_h5_put_f64_arr(g, "D1", 3, d3, r->D1) &&
              aim_h5_h5_put_f64_arr(g, "D0", 2, d33n, r->D0);
+        if (ok && wfn->n_atoms > 0 && wfn->atom_xyz) {
+            const hsize_t dxyz[2] = {(hsize_t)wfn->n_atoms, 3};
+            ok = aim_h5_h5_put_f64_arr(g, "atom_xyz_bohr", 2, dxyz, wfn->atom_xyz);
+        }
     }
     if (ok && n_atoms > 0) {
         const size_t n = (size_t)n_atoms;
@@ -120,7 +134,15 @@ int32_t aim_h5_write_magnetic_response(
         }
         free(col); free(idx);
     }
-    if (g >= 0) H5Gclose(g);
+    if (g >= 0) {
+        H5Gclose(g);
+    }
+    if (ok) {
+        aim_h5_h5_delete_if_exists(gresp, "magnetic");
+        ok = H5Lmove(gresp, "magnetic.tmp", gresp, "magnetic", H5P_DEFAULT, H5P_DEFAULT) >= 0;
+    } else {
+        aim_h5_h5_delete_if_exists(gresp, "magnetic.tmp");
+    }
     aim_h5_close_mol_handles(fid, mol, close_mol, gresp);
     aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();
@@ -157,6 +179,9 @@ int32_t aim_h5_read_magnetic_response(
     }
     int32_t rc = AIM_ERR_UNSUPPORTED;     /* no magnetic response recorded */
     aim_mag_response *resp = NULL;
+    int32_t n_nuc = -1;
+    double *file_xyz = NULL;
+    size_t n_file_xyz = 0;
     hid_t g = gresp >= 0 ? aim_h5_h5_group_open_opt(gresp, "magnetic") : -1;
     if (g >= 0) {
         char schema[64] = {0};
@@ -164,17 +189,22 @@ int32_t aim_h5_read_magnetic_response(
         if (!aim_h5_h5_get_str_scalar(g, "schema", schema, sizeof(schema)) || strcmp(schema, AIM_H5_MAG_SCHEMA) != 0 ||
             !aim_h5_h5_get_i32_scalar(g, "kind", &kind) || !aim_h5_h5_get_i32_scalar(g, "london", &london) ||
             !aim_h5_h5_get_i32_scalar(g, "nao", &nao) || !aim_h5_h5_get_i32_scalar(g, "n_extended", &next) ||
+            (kind != 1 && kind != 2) ||
             nao < 1 || nao > INT32_MAX / 4 || (london != 0 && london != 1) || next != (london ? 4 : 1) * nao) {
             rc = AIM_ERR_PARSE;
         } else {
             resp = (aim_mag_response *)calloc(1, sizeof(*resp));
             const size_t m = (size_t)next;
             size_t nd = 0, n0 = 0;
-            double *d1 = resp ? aim_h5_h5_read_f64_all(g, "D1", NULL, NULL, &nd) : NULL;
-            double *d0 = resp ? aim_h5_h5_read_f64_all(g, "D0", NULL, NULL, &n0) : NULL;
+            int rkd = 0, rk0 = 0;
+            hsize_t dd[8] = {0}, d0d[8] = {0};
+            double *d1 = resp ? aim_h5_h5_read_f64_all(g, "D1", &rkd, dd, &nd) : NULL;
+            double *d0 = resp ? aim_h5_h5_read_f64_all(g, "D0", &rk0, d0d, &n0) : NULL;
             rc = AIM_OK;
             if (!resp) rc = AIM_ERR_NOMEM;
-            else if (!d1 || nd != 3u * m * m || !d0 || n0 != (size_t)nao * (size_t)nao) rc = AIM_ERR_PARSE;
+            else if (!d1 || rkd != 3 || dd[0] != 3u || dd[1] != m || dd[2] != m || nd != 3u * m * m ||
+                     !d0 || rk0 != 2 || d0d[0] != (hsize_t)nao || d0d[1] != (hsize_t)nao || n0 != (size_t)nao * (size_t)nao)
+                rc = AIM_ERR_PARSE;
             else {
                 resp->D1 = d1;
                 resp->D0 = d0;
@@ -188,6 +218,30 @@ int32_t aim_h5_read_magnetic_response(
                     !aim_h5_h5_get_i32_scalar(g, "diagnostics", &resp->diagnostics) ||
                     !aim_h5_h5_get_f64_scalar(g, "max_equation_residual", &resp->max_equation_residual))
                     rc = AIM_ERR_PARSE;
+                if (rc == AIM_OK) {
+                    if (aim_h5_h5_link_exists(g, "moment_origin_bohr")) {
+                        if (!mag_get_vec(g, "moment_origin_bohr", 3, resp->moment_origin)) rc = AIM_ERR_PARSE;
+                    } else {
+                        for (int d = 0; d < 3; ++d) resp->moment_origin[d] = resp->gauge_origin[d];
+                    }
+                    if (rc == AIM_OK && aim_h5_h5_link_exists(g, "two_spin_S"))
+                        if (!aim_h5_h5_get_i32_scalar(g, "two_spin_S", &resp->two_spin_S)) rc = AIM_ERR_PARSE;
+                    if (rc == AIM_OK && aim_h5_h5_link_exists(g, "orbital_only"))
+                        if (!aim_h5_h5_get_i32_scalar(g, "orbital_only", &resp->orbital_only)) rc = AIM_ERR_PARSE;
+                    if (rc == AIM_OK && aim_h5_h5_link_exists(g, "n_multiplets"))
+                        if (!aim_h5_h5_get_i32_scalar(g, "n_multiplets", &resp->n_multiplets)) rc = AIM_ERR_PARSE;
+                    if (rc == AIM_OK && aim_h5_h5_link_exists(g, "max_multiplet_zeeman_norm"))
+                        if (!aim_h5_h5_get_f64_scalar(g, "max_multiplet_zeeman_norm", &resp->max_multiplet_zeeman_norm)) rc = AIM_ERR_PARSE;
+                    if (rc == AIM_OK && aim_h5_h5_link_exists(g, "n_nuclei")) {
+                        if (!aim_h5_h5_get_i32_scalar(g, "n_nuclei", &n_nuc) || n_nuc < 0) rc = AIM_ERR_PARSE;
+                        else if (n_nuc > 0 && aim_h5_h5_link_exists(g, "atom_xyz_bohr")) {
+                            int rkx = 0;
+                            hsize_t dx[8] = {0};
+                            file_xyz = aim_h5_h5_read_f64_all(g, "atom_xyz_bohr", &rkx, dx, &n_file_xyz);
+                            if (!file_xyz || rkx != 2 || dx[0] != (hsize_t)n_nuc || dx[1] != 3u) rc = AIM_ERR_PARSE;
+                        }
+                    }
+                }
             }
             free(d1);
             free(d0);
@@ -251,26 +305,51 @@ int32_t aim_h5_read_magnetic_response(
         }
         H5Gclose(g);
     }
+    if (rc != AIM_OK) { free(file_xyz); file_xyz = NULL; }
     aim_h5_close_mol_handles(fid, mol, close_mol, gresp);
     aim_h5_silence_h5_errors_end(old_func, old_client);
     aim_h5_io_unlock();
     if (rc == AIM_OK && wfn) {
-        /* the response belongs to this wavefunction only if its basis, seen as the response code sees it, has the same AOs and its
-         * density is the zero-order density of the response */
+        /* the response belongs to this wavefunction only if its basis, seen as the response code sees it, has the same AOs and c,
+         * its nuclear coordinates match, and its density is the zero-order density of the response */
         aim_wfn *owned = NULL;
         const aim_wfn *view = NULL;
         int32_t brc = aim_rsp_recontract_wfx_basis_ext(wfn, 2, &owned, &view);
-        double defect = INFINITY;
-        if (brc == AIM_OK && view && view->nao == resp->nao && view->dm1_ao) {
-            defect = 0.0;
-            for (size_t i = 0; i < (size_t)resp->nao * (size_t)resp->nao; ++i) defect = fmax(defect, fabs(resp->D0[i] - view->dm1_ao[i]));
-        }
-        aim_wfn_destroy(owned);
-        if (!(defect < 1e-7)) {
-            aim_error_detail_set("magnetic_response_state_mismatch: the response is not that of this wavefunction (density difference %.2e)", defect);
+        const double c_wfn = aim_wfn_c_au(wfn);
+        if (brc != AIM_OK || !view || view->nao != resp->nao || fabs(resp->c_au - c_wfn) > 1e-12 * c_wfn) {
+            aim_wfn_destroy(owned);
+            aim_error_detail_set("magnetic_response_basis_mismatch: the response belongs to another basis or speed of light");
             rc = AIM_ERR_RANGE;
+        } else {
+            double geom_defect = 0.0;
+            if (n_nuc >= 0) {
+                if (n_nuc != wfn->n_atoms) geom_defect = INFINITY;
+                else if (file_xyz && wfn->atom_xyz)
+                    for (size_t i = 0; i < (size_t)n_nuc * 3u; ++i)
+                        geom_defect = fmax(geom_defect, fabs(file_xyz[i] - wfn->atom_xyz[i]));
+            }
+            double defect = INFINITY;
+            if (view->dm1_ao) {
+                defect = 0.0;
+                for (size_t i = 0; i < (size_t)resp->nao * (size_t)resp->nao; ++i)
+                    defect = fmax(defect, fabs(resp->D0[i] - view->dm1_ao[i]));
+            }
+            aim_wfn_destroy(owned);
+            if (!(geom_defect < 1e-7)) {
+                aim_error_detail_set("magnetic_response_geometry_mismatch: nuclear geometry differs (%.2e bohr)", geom_defect);
+                rc = AIM_ERR_RANGE;
+            } else if (wfn->has_spin_1rdm && resp->two_spin_S >= 0 && wfn->spin_two_S >= 0 &&
+                       resp->two_spin_S != wfn->spin_two_S) {
+                aim_error_detail_set("magnetic_response_spin_mismatch: response has 2S=%d, wavefunction has 2S=%d",
+                                     (int)resp->two_spin_S, (int)wfn->spin_two_S);
+                rc = AIM_ERR_RANGE;
+            } else if (!(defect < 1e-7)) {
+                aim_error_detail_set("magnetic_response_state_mismatch: the response is not that of this wavefunction (density difference %.2e)", defect);
+                rc = AIM_ERR_RANGE;
+            }
         }
     }
+    free(file_xyz);
     if (rc == AIM_OK && wfn) {
         aim_mag_response_destroy(wfn->mag_response);
         wfn->mag_response = resp;

@@ -28,6 +28,10 @@ typedef struct aim_gas_mag_sector_ops {
     void *context;
     /* number of eigenstates of the exact-spin sector (all of them, ensemble or not) with |E - energy| <= tol */
     int32_t (*count_near)(void *context, double energy, double tol, int32_t *count_out);
+    /* optional: smallest |E_j - energy| strictly in (tol, soft) for an eigenstate E_j not within tol of any ensemble root
+     * in ens_E[0..n_ens); sets *gap_out = NAN when none or when spectrum cannot reach energy + soft. */
+    int32_t (*min_outside_gap)(void *context, double energy, double tol, double soft, int32_t n_ens, const double *ens_E,
+                               double *gap_out);
     /* out = R rhs for n_vec right-hand sides: R = sum_{j not excluded} |c_j><c_j| / (E_j - energy) on the exact-spin
      * sector, signed. The n_excl orthonormal vectors excl[n_excl][n_det] (ensemble roots, among them the degenerate
      * multiplet of the root) are removed from the range; their energies are not used. */
@@ -64,7 +68,8 @@ typedef struct aim_gas_mag_problem {
 enum aim_gas_mag_diagnostic {
     AIM_GAS_MAG_DIAG_NEGATIVE_CURVATURE = 1,   /* the Schur matrix has negative eigenvalues */
     AIM_GAS_MAG_DIAG_SMALL_GAP_UNEQUAL = 2,    /* mag_small_gap_unequal_weights */
-    AIM_GAS_MAG_DIAG_QUASI_DEGENERATE = 4      /* mag_quasi_degenerate_multiplet */
+    AIM_GAS_MAG_DIAG_QUASI_DEGENERATE = 4,     /* mag_quasi_degenerate_multiplet */
+    AIM_GAS_MAG_DIAG_SMALL_GAP_OUTSIDE = 8     /* mag_small_gap_outside_ensemble */
 };
 
 typedef struct aim_gas_mag_report {
@@ -78,6 +83,8 @@ typedef struct aim_gas_mag_report {
     double min_unequal_weight_gap;          /* smallest gap between ensemble roots of unequal weight, NaN if none */
     double min_weight_difference_at_gap;    /* the weight difference at that gap */
     double quasi_degenerate_ratio;          /* largest |M_ij| / gap over ensemble pairs with gap < soft_gap, 0 if none */
+    double outside_min_gap;                 /* smallest gap in (tol, soft_gap) to an outside eigenstate, NaN if none */
+    double max_multiplet_zeeman_norm;       /* largest Frobenius norm of a multiplet Zeeman matrix */
     double max_equation_residual;           /* orbital equation (b) with the final delta */
     double max_ci_residual;                 /* largest residual reported by the resolvent callbacks */
     char detail[200];

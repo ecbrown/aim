@@ -12,7 +12,7 @@
  * antisymmetric CI actions X_k c_i and Z^b c_i, the fixed-CI Hessian A and the mixed gradient g, and the resolvent of
  * every exact-spin sector; this file never sees a determinant. */
 
-#define AIM_GAS_MAG_WEIGHT_TOL 1e-12
+#define AIM_GAS_MAG_WEIGHT_TOL 1e-14
 #define AIM_GAS_MAG_MAX_MEMBERS 16
 #define AIM_GAS_MAG_RESIDUAL_TOL 1e-8
 
@@ -75,7 +75,7 @@ static double aim_gas_mag_dot(size_t n, const double *a, const double *b)
 int32_t aim_gas_cp_magnetic(const aim_gas_mag_problem *p, aim_gas_mag_result *res, aim_gas_mag_report *rep)
 {
     if (!rep) return AIM_ERR_ARG;
-    *rep = (aim_gas_mag_report){.status = AIM_ERR_ARG, .min_unequal_weight_gap = NAN};
+    *rep = (aim_gas_mag_report){.status = AIM_ERR_ARG, .min_unequal_weight_gap = NAN, .outside_min_gap = NAN};
     if (res) memset(res, 0, sizeof(*res));
     if (!p || !res || !p->roots || !p->sectors || p->n_states < 1 || p->n_sector < 1 || p->n_active < 1 ||
         (p->n_pair > 0 && (!p->A || !p->g))) {
@@ -138,7 +138,7 @@ int32_t aim_gas_cp_magnetic(const aim_gas_mag_problem *p, aim_gas_mag_result *re
         }
     }
 
-    /* ---- multiplets, equal-weight sets, refusals, small-gap diagnostics ------------------------------------- */
+    /* ---- multiplets (transitive single-linkage partition), equal-weight sets, refusals, small-gap diagnostics ---- */
     for (size_t i = 0; i < ns; ++i) {
         const aim_gas_mag_root *ri = p->roots + i;
         for (size_t j = 0; j < ns; ++j) {
@@ -153,14 +153,48 @@ int32_t aim_gas_cp_magnetic(const aim_gas_mag_problem *p, aim_gas_mag_result *re
                 rc = aim_gas_mag_fail(rep, AIM_ERR_PRECISION, "mag_roots_not_orthonormal", "<c_%zu|c_%zu> = %.3e", i, j, dot);
                 goto done;
             }
-            if (fabs(rj->energy - ri->energy) <= w.tol && w.cluster_n[i] < AIM_GAS_MAG_MAX_MEMBERS)
-                w.cluster[i * ns + (size_t)w.cluster_n[i]++] = (int32_t)j;
-            else if (fabs(rj->energy - ri->energy) <= w.tol) {
+            if (fabs(rj->weight - ri->weight) <= AIM_GAS_MAG_WEIGHT_TOL) w.wset[i * ns + (size_t)w.wset_n[i]++] = (int32_t)j;
+        }
+    }
+    /* Connected components of |E_i - E_j| <= tol inside each sector partition overlapping chains consistently. */
+    {
+        unsigned char *seen = calloc(ns, sizeof(unsigned char));
+        int32_t *queue = malloc(ns * sizeof(int32_t));
+        if (!seen || !queue) { free(seen); free(queue); rc = AIM_ERR_NOMEM; goto done; }
+        for (size_t i = 0; i < ns; ++i) {
+            if (seen[i]) continue;
+            int32_t head = 0, tail = 0;
+            seen[i] = 1;
+            queue[tail++] = (int32_t)i;
+            while (head < tail) {
+                const int32_t cur = queue[head++];
+                for (size_t j = 0; j < ns; ++j) {
+                    if (seen[j] || p->roots[j].sector != p->roots[cur].sector) continue;
+                    if (fabs(p->roots[j].energy - p->roots[cur].energy) <= w.tol) {
+                        seen[j] = 1;
+                        queue[tail++] = (int32_t)j;
+                    }
+                }
+            }
+            if (tail > AIM_GAS_MAG_MAX_MEMBERS) {
+                free(seen); free(queue);
                 rc = aim_gas_mag_fail(rep, AIM_ERR_UNSUPPORTED, "mag_multiplet_size", "more than %d members", AIM_GAS_MAG_MAX_MEMBERS);
                 goto done;
             }
-            if (fabs(rj->weight - ri->weight) <= AIM_GAS_MAG_WEIGHT_TOL) w.wset[i * ns + (size_t)w.wset_n[i]++] = (int32_t)j;
+            /* Sort component indices ascending for deterministic multiplet member ordering. */
+            for (int32_t a = 0; a < tail; ++a)
+                for (int32_t b = a + 1; b < tail; ++b)
+                    if (queue[b] < queue[a]) { const int32_t t = queue[a]; queue[a] = queue[b]; queue[b] = t; }
+            for (int32_t a = 0; a < tail; ++a) {
+                const size_t ri_idx = (size_t)queue[a];
+                w.cluster_n[ri_idx] = tail;
+                memcpy(w.cluster + ri_idx * ns, queue, (size_t)tail * sizeof(int32_t));
+            }
         }
+        free(seen); free(queue);
+    }
+    for (size_t i = 0; i < ns; ++i) {
+        const aim_gas_mag_root *ri = p->roots + i;
         int32_t count = 0;
         const aim_gas_mag_sector_ops *ops = p->sectors + ri->sector;
         rc = ops->count_near(ops->context, ri->energy, w.tol, &count);
@@ -170,6 +204,24 @@ int32_t aim_gas_cp_magnetic(const aim_gas_mag_problem *p, aim_gas_mag_result *re
                                   "root %zu (E = %.12f) has %d degenerate states in its sector, %d in the ensemble",
                                   i, ri->energy, (int)count, (int)w.cluster_n[i]);
             goto done;
+        }
+        if (ops->min_outside_gap) {
+            double ens_E[64];
+            int32_t n_ens = 0;
+            for (size_t j = 0; j < ns && n_ens < 64; ++j)
+                if (p->roots[j].sector == ri->sector) ens_E[n_ens++] = p->roots[j].energy;
+            double og = NAN;
+            if (n_ens < 64 && ops->min_outside_gap(ops->context, ri->energy, w.tol, w.soft, n_ens, ens_E, &og) == AIM_OK &&
+                isfinite(og) && og > w.tol && og < w.soft) {
+                rep->diagnostics |= AIM_GAS_MAG_DIAG_SMALL_GAP_OUTSIDE;
+                if (!(og >= rep->outside_min_gap)) rep->outside_min_gap = og;
+            }
+        } else {
+            int32_t soft_count = 0, soft_ens = 0;
+            for (size_t j = 0; j < ns; ++j)
+                if (p->roots[j].sector == ri->sector && fabs(p->roots[j].energy - ri->energy) <= w.soft) ++soft_ens;
+            if (ops->count_near(ops->context, ri->energy, w.soft, &soft_count) == AIM_OK && soft_count > soft_ens)
+                rep->diagnostics |= AIM_GAS_MAG_DIAG_SMALL_GAP_OUTSIDE;
         }
         for (int32_t m = 0; m < w.cluster_n[i]; ++m) {
             const aim_gas_mag_root *rm = p->roots + w.cluster[i * ns + (size_t)m];
@@ -376,6 +428,15 @@ int32_t aim_gas_cp_magnetic(const aim_gas_mag_problem *p, aim_gas_mag_result *re
                         aim_gas_mag_dot(nd, p->roots[mp->members[pm]].ci, uq);
                 free(uq);
             }
+            for (size_t b = 0; b < nf; ++b) {
+                double norm2 = 0.0;
+                for (int32_t pm = 0; pm < mp->n_members; ++pm)
+                    for (int32_t q = 0; q < mp->n_members; ++q) {
+                        const double z = mp->zeeman[b][(size_t)pm * AIM_GAS_MAG_MAX_MEMBERS + (size_t)q];
+                        norm2 += z * z;
+                    }
+                rep->max_multiplet_zeeman_norm = fmax(rep->max_multiplet_zeeman_norm, sqrt(norm2));
+            }
         }
         double ratio = 0.0;
         for (size_t i = 0; i < ns; ++i) for (size_t j = i + 1; j < ns; ++j) {
@@ -393,7 +454,7 @@ int32_t aim_gas_cp_magnetic(const aim_gas_mag_problem *p, aim_gas_mag_result *re
             ratio = fmax(ratio, mmax / gap);
         }
         rep->quasi_degenerate_ratio = ratio;
-        if (ratio > 0.0) rep->diagnostics |= AIM_GAS_MAG_DIAG_QUASI_DEGENERATE;
+        if (ratio > 1e-6) rep->diagnostics |= AIM_GAS_MAG_DIAG_QUASI_DEGENERATE;
     }
     rc = AIM_OK;
 done:

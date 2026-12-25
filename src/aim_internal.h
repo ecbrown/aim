@@ -640,6 +640,7 @@ struct aim_wfn {
     double  *no_C;         /* [n_no * nao] */
     double  *dm1_ao;       /* [nao * nao] */
     struct aim_mag_response *mag_response; /* owned: the static magnetic response of a correlated (GASSCF) state, or NULL */
+    int32_t  mag_multiplet_size;           /* > 1 when this state WFN is one member of a degenerate multiplet (no individual response) */
     double   nelec;
     /* The integral of the density from the represented orbitals' AO overlap, computed by a loader or native SCF when it
      * checked the state (nelec at that time in norm_nelec): the value the basin populations must add up to. norm_known is 0
@@ -4806,15 +4807,20 @@ typedef struct aim_mag_response {
     int32_t london;            /* 1: London (GIAO) orbitals; 0: one common gauge origin */
     int32_t kind;              /* 1: one state, 2: state average */
     double  gauge_origin[3];
+    double  moment_origin[3];  /* origin of the current moment: R_charge when london=1, gauge_origin when london=0 */
     double  c_au;
     double *D1;                /* [3][m][m] */
     double *D0;                /* [nao][nao]: the zero-order AO density of the state the response belongs to (an identity check) */
-    double  chi[9];            /* current-moment magnetizability (London) from D1, Gaussian atomic units, entry 3 a + b = d m_a / d B_b */
+    double  chi[9];            /* current-moment magnetizability from D1, Gaussian atomic units, entry 3 a + b = d m_a / d B_b */
     double  min_curvature;     /* smallest eigenvalue of the Schur-complemented orbital Hessian, NaN without pairs */
     int32_t n_negative;        /* its negative eigenvalues */
     int32_t n_pair;
     int32_t diagnostics;       /* bitmask of enum aim_gas_mag_diagnostic */
     double  max_equation_residual;
+    int32_t two_spin_S;        /* 2S (largest among weighted roots for kind=2) */
+    int32_t orbital_only;      /* 1 when two_spin_S > 0: spin-Zeeman excluded */
+    int32_t n_multiplets;
+    double  max_multiplet_zeeman_norm;
 } aim_mag_response;
 AIM_INTERNAL void aim_mag_response_destroy(aim_mag_response *r);
 
@@ -4824,23 +4830,30 @@ AIM_INTERNAL void aim_mag_response_destroy(aim_mag_response *r);
  * Hamiltonian is H(b) = H0 + i b H1 with
  *   S(b) = S0 + i b s,  h(b) = h0 + i b t,  (mu nu|rho sigma)(b) = g0 + i b G,
  * s, t real antisymmetric, G antisymmetric under (mu nu, rho sigma) -> (nu mu, sigma rho) and symmetric under pair
- * exchange. t carries the London part of T + V and the Zeeman term -L_b / 2 (L about the gauge origin). */
+ * exchange. t carries the London part of T + V and the real Zeeman term -(i/2) L_b = -(1/2) ((r - O) x grad)_b.
+ * The gauge origin O enters the London phases, the Zeeman term and the diamagnetic term of the current; moment_origin
+ * enters the current-moment magnetizability and the flux lever arm (R_charge when london=1, O when london=0). */
 typedef struct aim_london_family {
     int32_t n;                 /* nao of w */
     int32_t m;                 /* 4 n with London orbitals, n without */
     int32_t london;
-    double  origin[3];
+    double  origin[3];         /* the gauge origin O */
+    double  moment_origin[3];  /* the origin of the moment of the current */
     double  c_au;
     double *S0, *h0, *g0;      /* [n*n], [n*n], [n^4] */
     double *s[3], *t[3], *G[3];/* [n*n], [n*n], [n^4] per field direction */
     double *kvec;              /* [3 b][3 d][n]: k^b_d(mu) */
-    double *ang;               /* [3][m*m]: angular momentum integrals (a.u.) about the origin, extended basis */
-    double *q2;                /* [6][n*n]: second moments about the origin, order xx xy xz yy yz zz */
+    double *ang;               /* [3][m*m]: angular momentum integrals (a.u.) about the gauge origin, extended basis: the Zeeman term */
+    double *ang_m;             /* [3][m*m]: the same about the moment origin: the paramagnetic part of the moment of the current */
+    double *d1;                /* [3][n*n]: first moments about the moment origin */
+    double *q2;                /* [6][n*n]: second moments about the moment origin, order xx xy xz yy yz zz */
 } aim_london_family;
 AIM_INTERNAL int32_t aim_london_family_build(
-    aim_ctx *ctx, const aim_wfn *w, const double origin[3], int london, size_t max_bytes, aim_london_family *out);
+    aim_ctx *ctx, const aim_wfn *w, const double origin[3], const double moment_origin[3], int london, size_t max_bytes,
+    aim_london_family *out);
 AIM_INTERNAL void aim_london_family_destroy(aim_london_family *f);
-/* d m_a / d B_b from the first-order density D1 (convention of aim_mag_response) and the zero-order AO density */
+/* d m_a / d B_b of the moment about f->moment_origin of the current of the first-order density D1 (convention of aim_mag_response)
+ * and the zero-order AO density */
 AIM_INTERNAL void aim_london_chi(const aim_london_family *f, const double *D1, const double *dm1_ao, double chi[9]);
 AIM_INTERNAL void aim_rsp_center_of_charge_wfn(const aim_wfn *wfn, double coc[3]);
 /* the coupled-perturbed Hartree-Fock London response of a closed-shell determinant in the basis of w (no centered view):

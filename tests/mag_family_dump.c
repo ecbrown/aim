@@ -99,7 +99,7 @@ int main(int argc, char **argv)
     double origin[3];
     aim_rsp_center_of_charge_wfn(w, origin);
     aim_london_family fam;
-    int32_t rc = aim_london_family_build(ctx, w, origin, 1, (size_t)6 << 30, &fam);
+    int32_t rc = aim_london_family_build(ctx, w, origin, origin, 1, (size_t)6 << 30, &fam);
     if (rc != AIM_OK) { fprintf(stderr, "family: %d %s\n", (int)rc, aim_last_error_detail()); return 1; }
     double e_kept = 0.0, e_ext = 0.0;
     int32_t n_ext = 0;

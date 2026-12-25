@@ -1239,8 +1239,46 @@ void aim_london_family_destroy(aim_london_family *f)
     if (!f) return;
     free(f->S0); free(f->h0); free(f->g0);
     for (int b = 0; b < 3; ++b) { free(f->s[b]); free(f->t[b]); free(f->G[b]); }
-    free(f->kvec); free(f->ang); free(f->q2);
+    free(f->kvec); free(f->ang); free(f->ang_m); free(f->d1); free(f->q2);
     memset(f, 0, sizeof(*f));
+}
+
+typedef struct aim_london_G_job {
+    aim_london_family *f;
+    const double *E;
+    int32_t n;
+    int32_t m;
+} aim_london_G_job;
+
+static void aim_london_G_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    const aim_london_G_job *job = arg;
+    aim_london_family *f = job->f;
+    const double *E = job->E;
+    const int32_t n = job->n, m = job->m;
+    for (int b = 0; b < 3; ++b) {
+        const double *kbase = f->kvec + (size_t)b * 3u * (size_t)n;
+        double *Gb = f->G[b];
+        for (aim_int ai = begin; ai < end; ++ai) {
+            const int32_t a = (int32_t)ai;
+            for (int32_t bb = 0; bb < n; ++bb)
+                for (int32_t c = 0; c < n; ++c)
+                    for (int32_t d = 0; d < n; ++d) {
+                        double v = 0.0;
+                        for (int x = 0; x < 3; ++x) {
+                            const double *kx = kbase + (size_t)x * (size_t)n;
+                            const size_t ea = (size_t)(x + 1) * (size_t)n + (size_t)a, eb = (size_t)(x + 1) * (size_t)n + (size_t)bb;
+                            const size_t ec = (size_t)(x + 1) * (size_t)n + (size_t)c, ed = (size_t)(x + 1) * (size_t)n + (size_t)d;
+                            v += -kx[a] * E[((ea * (size_t)m + (size_t)bb) * (size_t)m + (size_t)c) * (size_t)m + (size_t)d]
+                                 + kx[bb] * E[(((size_t)a * (size_t)m + eb) * (size_t)m + (size_t)c) * (size_t)m + (size_t)d]
+                                 - kx[c] * E[(((size_t)a * (size_t)m + (size_t)bb) * (size_t)m + ec) * (size_t)m + (size_t)d]
+                                 + kx[d] * E[(((size_t)a * (size_t)m + (size_t)bb) * (size_t)m + (size_t)c) * (size_t)m + ed];
+                        }
+                        Gb[(((size_t)a * (size_t)n + (size_t)bb) * (size_t)n + (size_t)c) * (size_t)n + (size_t)d] = v;
+                    }
+        }
+    }
 }
 
 /* The Hamiltonian family of a uniform magnetic field, for correlated states (CONVENTIONS.md, Section 9, Magnetic coupled-perturbed state-averaged GASSCF (a)).
@@ -1249,28 +1287,32 @@ void aim_london_family_destroy(aim_london_family *f)
  * orbitals. With k^b(mu) = (R_mu - O) x e_b / 2 and eta_{d,mu} = (r - R_mu)_d chi_mu the phase factor of every function is
  * exp(i b k^b(mu).(r - R_mu)), whose first-order part is i b sum_d k^b_d(mu) eta_{d,mu}. Hence (bra slots conjugate):
  *   s_{mu nu} = sum_d [ k_d(nu) <chi_mu|eta_{d,nu}> - k_d(mu) <eta_{d,mu}|chi_nu> ]
- *   t_{mu nu} = the same with h = T + V, minus <chi_mu| L_b |chi_nu> / 2
+ *   t_{mu nu} = the same with h = T + V, minus <chi_mu| ((r - O) x grad)_b |chi_nu> / 2
  *   G_{mu nu rho sigma} = sum_d [ -k(mu) (eta_mu nu|rho sigma) + k(nu) (mu eta_nu|rho sigma)
- *                                 -k(rho) (mu nu|eta_rho sigma) + k(sigma) (mu nu|rho eta_sigma) ]. */
+ *                                 -k(rho) (mu nu|eta_rho sigma) + k(sigma) (mu nu|rho eta_sigma) ].
+ * Two origins are kept distinct: origin (gauge origin O) for London phases and Zeeman term, and moment_origin for the
+ * current-moment magnetizability (R_charge for london=1, O for london=0). */
 int32_t aim_london_family_build(
-    aim_ctx *ctx, const aim_wfn *w, const double origin[3], int london, size_t max_bytes, aim_london_family *f)
+    aim_ctx *ctx, const aim_wfn *w, const double origin[3], const double moment_origin[3], int london, size_t max_bytes,
+    aim_london_family *f)
 {
     if (!f) return AIM_ERR_ARG;
     memset(f, 0, sizeof(*f));
-    if (!ctx || !w || !origin || w->nao <= 0 || w->nao > (INT32_MAX - 1) / 4) return AIM_ERR_ARG;
+    if (!ctx || !w || !origin || !moment_origin || w->nao <= 0 || w->nao > (INT32_MAX - 1) / 4) return AIM_ERR_ARG;
     const int32_t n = w->nao, m = london ? 4 * n : n;
     const size_t nn = (size_t)n * (size_t)n, mm = (size_t)m * (size_t)m;
     if (nn > SIZE_MAX / nn || mm > SIZE_MAX / mm || nn * nn > SIZE_MAX / (13u * sizeof(double)) ||
         mm * mm > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
     const size_t n4 = nn * nn, m4 = mm * mm;
-    if (m4 * sizeof(double) + 13u * n4 * sizeof(double) > max_bytes) {
-        aim_error_detail_set("london_family_memory: the dense integral tensor of %d extended functions needs %.0f MiB, "
-                             "the limit is %.0f MiB", (int)m, (double)(m4 * sizeof(double)) / 1048576.0,
+    const size_t total_bytes = m4 * sizeof(double) + 13u * n4 * sizeof(double);
+    if (total_bytes > max_bytes) {
+        aim_error_detail_set("london_family_memory: the dense integral working footprint of %d extended functions (%d AO) needs %.0f MiB, "
+                             "the limit is %.0f MiB", (int)m, (int)n, (double)total_bytes / 1048576.0,
                              (double)max_bytes / 1048576.0);
         return AIM_ERR_RANGE;
     }
     f->n = n; f->m = m; f->london = london ? 1 : 0;
-    for (int d = 0; d < 3; ++d) f->origin[d] = origin[d];
+    for (int d = 0; d < 3; ++d) { f->origin[d] = origin[d]; f->moment_origin[d] = moment_origin[d]; }
     f->c_au = aim_wfn_c_au(w);
     aim_wfn ext;
     memset(&ext, 0, sizeof(ext));
@@ -1286,16 +1328,18 @@ int32_t aim_london_family_build(
     aim_ints *ints = NULL;
     f->S0 = calloc(nn, sizeof(double)); f->h0 = calloc(nn, sizeof(double)); f->g0 = calloc(n4, sizeof(double));
     f->kvec = calloc(9u * (size_t)n, sizeof(double));
-    f->ang = calloc(3u * mm, sizeof(double)); f->q2 = calloc(6u * nn, sizeof(double));
+    f->ang = calloc(3u * mm, sizeof(double)); f->ang_m = calloc(3u * mm, sizeof(double));
+    f->d1 = calloc(3u * nn, sizeof(double)); f->q2 = calloc(6u * nn, sizeof(double));
     for (int b = 0; b < 3; ++b) {
         f->s[b] = calloc(nn, sizeof(double)); f->t[b] = calloc(nn, sizeof(double)); f->G[b] = calloc(n4, sizeof(double));
     }
-    int ok = S && T && V && E && f->S0 && f->h0 && f->g0 && f->kvec && f->ang && f->q2;
+    int ok = S && T && V && E && f->S0 && f->h0 && f->g0 && f->kvec && f->ang && f->ang_m && f->d1 && f->q2;
     for (int b = 0; b < 3; ++b) ok = ok && f->s[b] && f->t[b] && f->G[b];
     if (!ok) { rc = AIM_ERR_NOMEM; goto done; }
     rc = aim_md_int1e(e, S, T, V);
     if (rc == AIM_OK) rc = aim_md_int1e_momentum(e, origin, NULL, f->ang);
-    if (rc == AIM_OK) rc = aim_md_int1e_multipole(w, origin, 2, NULL, f->q2);
+    if (rc == AIM_OK) rc = aim_md_int1e_momentum(e, moment_origin, NULL, f->ang_m);
+    if (rc == AIM_OK) rc = aim_md_int1e_multipole(w, moment_origin, 2, f->d1, f->q2);
     if (rc != AIM_OK) goto done;
     ints = aim_ints_create(e);
     if (!ints) { rc = AIM_ERR_NOMEM; goto done; }
@@ -1340,23 +1384,10 @@ int32_t aim_london_family_build(
                 f->s[b][(size_t)mu * (size_t)n + (size_t)nu] = sv;
                 f->t[b][(size_t)mu * (size_t)n + (size_t)nu] = tv;
             }
-        if (!london) continue;
-        for (int32_t a = 0; a < n; ++a)
-            for (int32_t bb = 0; bb < n; ++bb)
-                for (int32_t c = 0; c < n; ++c)
-                    for (int32_t d = 0; d < n; ++d) {
-                        double v = 0.0;
-                        for (int x = 0; x < 3; ++x) {
-                            const double *kx = f->kvec + ((size_t)b * 3u + (size_t)x) * (size_t)n;
-                            const size_t ea = (size_t)(x + 1) * (size_t)n + (size_t)a, eb = (size_t)(x + 1) * (size_t)n + (size_t)bb;
-                            const size_t ec = (size_t)(x + 1) * (size_t)n + (size_t)c, ed = (size_t)(x + 1) * (size_t)n + (size_t)d;
-                            v += -kx[a] * E[((ea * (size_t)m + (size_t)bb) * (size_t)m + (size_t)c) * (size_t)m + (size_t)d]
-                                 + kx[bb] * E[(((size_t)a * (size_t)m + eb) * (size_t)m + (size_t)c) * (size_t)m + (size_t)d]
-                                 - kx[c] * E[(((size_t)a * (size_t)m + (size_t)bb) * (size_t)m + ec) * (size_t)m + (size_t)d]
-                                 + kx[d] * E[(((size_t)a * (size_t)m + (size_t)bb) * (size_t)m + (size_t)c) * (size_t)m + ed];
-                        }
-                        f->G[b][(((size_t)a * (size_t)n + (size_t)bb) * (size_t)n + (size_t)c) * (size_t)n + (size_t)d] = v;
-                    }
+    }
+    if (london && n > 0) {
+        aim_london_G_job gjob = {f, E, n, m};
+        aim_parallel_for(ctx, (aim_int)n, aim_london_G_worker, &gjob);
     }
 done:
     aim_ints_destroy(ints);
@@ -1371,20 +1402,27 @@ void aim_london_chi(const aim_london_family *f, const double *D1, const double *
     const size_t nn = (size_t)f->n * (size_t)f->n, mm = (size_t)f->m * (size_t)f->m;
     const double c = f->c_au;
     const int qi[3][3] = {{0, 1, 2}, {1, 3, 4}, {2, 4, 5}};
-    double q_expect[6];
+    double q_expect[6], d_expect[3], shift[3];
     for (int q = 0; q < 6; ++q) {
         double v = 0.0;
         for (size_t i = 0; i < nn; ++i) v += dm1_ao[i] * f->q2[(size_t)q * nn + i];
         q_expect[q] = v;
     }
+    for (int d = 0; d < 3; ++d) {
+        double v = 0.0;
+        for (size_t i = 0; i < nn; ++i) v += dm1_ao[i] * f->d1[(size_t)d * nn + i];
+        d_expect[d] = v;
+        shift[d] = f->moment_origin[d] - f->origin[d];
+    }
     const double r2 = q_expect[0] + q_expect[3] + q_expect[5];
+    const double s_dot_d = shift[0] * d_expect[0] + shift[1] * d_expect[1] + shift[2] * d_expect[2];
     for (int b = 0; b < 3; ++b)
         for (int a = 0; a < 3; ++a) {
             double v = 0.0;
-            const double *db = D1 + (size_t)b * mm, *la = f->ang + (size_t)a * mm;
+            const double *db = D1 + (size_t)b * mm, *la = f->ang_m + (size_t)a * mm;
             for (size_t i = 0; i < mm; ++i) v += db[i] * la[i];
             v /= (2.0 * c);
-            v += -((a == b ? r2 : 0.0) - q_expect[qi[a][b]]) / (4.0 * c * c);
+            v += -((a == b ? r2 + s_dot_d : 0.0) - (q_expect[qi[a][b]] + shift[a] * d_expect[b])) / (4.0 * c * c);
             chi[3 * a + b] = v;
         }
 }
@@ -1850,6 +1888,133 @@ static int32_t aim_rsp_center_wfn_view(const aim_wfn *source, aim_rsp_centered_w
     return AIM_OK;
 }
 
+#define AIM_MAG_GRID_BLOCK 256
+
+typedef struct aim_mag_grid_block_job {
+    const aim_wfn *ext;
+    const aim_wfn *calculation_wfn;
+    const aim_rsp_grid *grid;
+    const double *D1;
+    const double *gauge;
+    const double *target_current;
+    const int32_t *target_owned_shells;
+    double c_au;
+    int32_t nat;
+    int32_t n;
+    int32_t m;
+    double *blk_chi_loc;
+    double *blk_F_flux;
+    double *blk_sig_mat;
+    int32_t *blk_status;
+} aim_mag_grid_block_job;
+
+static void aim_mag_grid_block_worker(aim_int b_begin, aim_int b_end, int32_t tid, void *arg)
+{
+    (void)tid;
+    aim_mag_grid_block_job *job = arg;
+    const int32_t nat = job->nat, n = job->n, m = job->m;
+    const size_t mm = (size_t)m * (size_t)m;
+    const size_t nat9 = (size_t)nat * 9u, nat2 = (size_t)nat * (size_t)nat;
+    const double c_au = job->c_au;
+    const double inv_2c = 1.0 / (2.0 * c_au);
+    const double *gauge = job->gauge;
+    const aim_rsp_grid *grid = job->grid;
+    double *ao_j = calloc(4u * (size_t)m, sizeof(double));
+    if (!ao_j) {
+        for (aim_int b = b_begin; b < b_end; ++b) job->blk_status[b] = AIM_ERR_NOMEM;
+        return;
+    }
+    for (aim_int blk = b_begin; blk < b_end; ++blk) {
+        const aim_int k_begin = blk * (aim_int)AIM_MAG_GRID_BLOCK;
+        const aim_int k_end = (k_begin + (aim_int)AIM_MAG_GRID_BLOCK < grid->n_pts)
+                              ? (k_begin + (aim_int)AIM_MAG_GRID_BLOCK) : grid->n_pts;
+        double *chi_loc = job->blk_chi_loc + (size_t)blk * nat9;
+        double *F_flux = job->blk_F_flux + (size_t)blk * nat9;
+        double *sig_mat = job->blk_sig_mat + (size_t)blk * nat2;
+        int32_t brc = AIM_OK;
+        for (aim_int k = k_begin; k < k_end; ++k) {
+            const double weight = grid->pts_w[k];
+            if (weight == 0.0) continue;
+            const double *pt = grid->pts_xyz + 3 * k;
+            const int32_t a = grid->pts_owner[k];
+            brc = aim_eval_ao_jet(job->ext, pt, 1, ao_j);
+            if (brc != AIM_OK) break;
+
+            /* Electric current response in the augmented real AO representation.
+             * D1 already includes both London phases and coupled orbital rotations. */
+            double J[9] = {0.0}, rho = 0.0;
+            for (int mu = 0; mu < m; ++mu) {
+                if (ao_j[mu] == 0.0) continue;
+                const int nket = mu < n ? m : n;
+                for (int nu = 0; nu < nket; ++nu) {
+                    if (mu < n && nu < n)
+                        rho += ao_j[mu] * ao_j[nu] * job->calculation_wfn->dm1_ao[(size_t)mu * (size_t)n + (size_t)nu];
+                    for (int bb = 0; bb < 3; ++bb) {
+                        const double v = weight * ao_j[mu] * job->D1[(size_t)bb * mm + (size_t)mu * (size_t)m + (size_t)nu];
+                        for (int d = 0; d < 3; ++d) J[3 * d + bb] += v * ao_j[(size_t)(d + 1) * (size_t)m + (size_t)nu];
+                    }
+                }
+            }
+            for (int bb = 0; bb < 3; ++bb) {
+                const int j = (bb + 1) % 3, l = (bb + 2) % 3;
+                const double coeff = weight * rho / (2.0 * c_au);
+                J[3 * j + bb] += coeff * (pt[l] - gauge[l]);
+                J[3 * l + bb] -= coeff * (pt[j] - gauge[j]);
+            }
+            const double dra[3] = {
+                pt[0] - job->calculation_wfn->atom_xyz[3 * a],
+                pt[1] - job->calculation_wfn->atom_xyz[3 * a + 1],
+                pt[2] - job->calculation_wfn->atom_xyz[3 * a + 2]
+            };
+            for (int bb = 0; bb < 3; ++bb) {
+                F_flux[(size_t)a * 9u + 0u * 3u + (size_t)bb] += J[0 * 3 + bb];
+                F_flux[(size_t)a * 9u + 1u * 3u + (size_t)bb] += J[1 * 3 + bb];
+                F_flux[(size_t)a * 9u + 2u * 3u + (size_t)bb] += J[2 * 3 + bb];
+
+                chi_loc[(size_t)a * 9u + 0u * 3u + (size_t)bb] += inv_2c * (dra[1] * J[2 * 3 + bb] - dra[2] * J[1 * 3 + bb]);
+                chi_loc[(size_t)a * 9u + 1u * 3u + (size_t)bb] += inv_2c * (dra[2] * J[0 * 3 + bb] - dra[0] * J[2 * 3 + bb]);
+                chi_loc[(size_t)a * 9u + 2u * 3u + (size_t)bb] += inv_2c * (dra[0] * J[1 * 3 + bb] - dra[1] * J[0 * 3 + bb]);
+            }
+
+            /* Biot-Savart NMR isotropic shielding at every target nucleus N from basin A */
+            const int32_t generator = (int32_t)(k / grid->n_per_center);
+            const aim_int local_point = k % grid->n_per_center;
+            const int32_t radial_shell = (int32_t)(local_point / grid->n_angular);
+            for (int32_t nuc = 0; nuc < nat; ++nuc) {
+                double drn[3] = {
+                    pt[0] - job->calculation_wfn->atom_xyz[3 * nuc + 0],
+                    pt[1] - job->calculation_wfn->atom_xyz[3 * nuc + 1],
+                    pt[2] - job->calculation_wfn->atom_xyz[3 * nuc + 2]
+                };
+                if (generator == nuc) {
+                    memcpy(drn, grid->pts_offset_xyz + 3 * k, 3u * sizeof(double));
+                }
+                const double r2 = drn[0] * drn[0] + drn[1] * drn[1] + drn[2] * drn[2];
+                const double r = sqrt(r2);
+                if (r == 0.0) continue;
+                const double r3 = r2 * r;
+                double trace_bs =
+                    (drn[1] * J[2 * 3 + 0] - drn[2] * J[1 * 3 + 0]) +
+                    (drn[2] * J[0 * 3 + 1] - drn[0] * J[2 * 3 + 1]) +
+                    (drn[0] * J[1 * 3 + 2] - drn[1] * J[0 * 3 + 2]);
+                if (a == nuc && generator == nuc && radial_shell < job->target_owned_shells[nuc]) {
+                    const double *J0 = job->target_current + 9u * (size_t)nuc;
+                    const double constant_trace =
+                        (drn[1] * J0[2 * 3 + 0] - drn[2] * J0[1 * 3 + 0]) +
+                        (drn[2] * J0[0 * 3 + 1] - drn[0] * J0[2 * 3 + 1]) +
+                        (drn[0] * J0[1 * 3 + 2] - drn[1] * J0[0 * 3 + 2]);
+                    trace_bs -= grid->pts_raw_w[k] * constant_trace;
+                }
+                /* Convert induced B_ind(N)/B_0 to ppm shielding tensor trace/3 (sign: opposing B_0 is +) */
+                sig_mat[(size_t)nuc * (size_t)nat + (size_t)a] -=
+                    (AIM_RSP_PPM / (3.0 * c_au * r3)) * trace_bs;
+            }
+        }
+        job->blk_status[blk] = brc;
+    }
+    free(ao_j);
+}
+
 int32_t aim_eval_magnetic_response(
     aim_ctx *ctx,
     const aim_wfn *wfn,
@@ -1881,22 +2046,36 @@ int32_t aim_eval_magnetic_response(
     }
     aim_wfn ext;
     memset(&ext, 0, sizeof(ext));
-    rc = aim_rsp_london_basis(calculation_wfn, &ext);
-    if (rc != AIM_OK) {
-        free(ext.terms); free(ext.ao_term_off);
-        aim_rsp_centered_wfn_view_destroy(&centered);
-        aim_wfn_destroy(owned_response);
-        return rc;
+    int ext_owned = 0;
+    if (!wfn->mag_response || wfn->mag_response->london != 0) {
+        rc = aim_rsp_london_basis(calculation_wfn, &ext);
+        if (rc != AIM_OK) {
+            free(ext.terms); free(ext.ao_term_off);
+            aim_rsp_centered_wfn_view_destroy(&centered);
+            aim_wfn_destroy(owned_response);
+            return rc;
+        }
+        ext_owned = 1;
+    } else {
+        ext = *calculation_wfn;
+        ext.jet_group_count = 0;
+        ext.jet_group_rep = NULL;
+        ext.jet_term_group = NULL;
     }
     int32_t m = ext.nao;
     size_t mm = (size_t)m*m;
     double *D1 = calloc(3u*mm, sizeof(double));
-    double chi_mol[9] = {0.0}, coc[3], min_curvature = NAN;
+    double chi_mol[9] = {0.0}, coc[3], gauge[3], min_curvature = NAN;
     int32_t n_negative = 0;
+    /* London (london=1): coc stays R_charge (moment origin and flux lever arm), gauge is O (diamagnetic term only).
+     * Common gauge (london=0): both coc and gauge are attached->moment_origin (= O). */
     aim_rsp_center_of_charge(calculation_wfn, coc);
-    if (D1 && wfn->mag_response) {
-        /* A correlated state carries the response of its own stationary point (aim_wfn_run_gasscf_ensemble_magnetic);
-         * the gauge origin of that response, in the frame of this view, replaces the centre of charge. */
+    for (int d = 0; d < 3; ++d) gauge[d] = coc[d];
+    if (wfn->mag_multiplet_size > 1) {
+        aim_error_detail_set("degenerate_root_individual_response: root belongs to a degenerate multiplet of %d states; "
+                             "evaluate the ensemble aggregate instead", (int)wfn->mag_multiplet_size);
+        rc = AIM_ERR_UNSUPPORTED;
+    } else if (D1 && wfn->mag_response) {
         const aim_mag_response *attached = wfn->mag_response;
         const size_t ma = (size_t)(attached->london ? 4 : 1) * (size_t)attached->nao;
         const size_t nn_attached = (size_t)attached->nao * (size_t)attached->nao;
@@ -1917,13 +2096,16 @@ int32_t aim_eval_magnetic_response(
             memcpy(chi_mol, attached->chi, sizeof(chi_mol));
             min_curvature = attached->min_curvature;
             n_negative = attached->n_negative;
-            for (int d = 0; d < 3; ++d) coc[d] = attached->gauge_origin[d] - response_wfn->atom_xyz[d];
+            for (int d = 0; d < 3; ++d) gauge[d] = attached->gauge_origin[d] - response_wfn->atom_xyz[d];
+            if (!attached->london)
+                for (int d = 0; d < 3; ++d) coc[d] = attached->moment_origin[d] - response_wfn->atom_xyz[d];
             rc = AIM_OK;
         }
     } else rc = D1 ? aim_rsp_london_cphf(ctx, calculation_wfn, &ext, coc, D1, chi_mol,
                                   &min_curvature, &n_negative) : AIM_ERR_NOMEM;
     if (rc != AIM_OK) {
-        free(ext.terms); free(ext.ao_term_off); free(D1);
+        if (ext_owned) { free(ext.terms); free(ext.ao_term_off); }
+        free(D1);
         aim_rsp_centered_wfn_view_destroy(&centered);
         aim_wfn_destroy(owned_response);
         return rc;
@@ -1932,7 +2114,8 @@ int32_t aim_eval_magnetic_response(
     aim_rsp_grid grid;
     rc = aim_rsp_build_grid(ctx, calculation_wfn, calculation_wfn, 1, &grid);
     if (rc != AIM_OK) {
-        free(ext.terms); free(ext.ao_term_off); free(D1);
+        if (ext_owned) { free(ext.terms); free(ext.ao_term_off); }
+        free(D1);
         aim_rsp_centered_wfn_view_destroy(&centered);
         aim_wfn_destroy(owned_response);
         return rc;
@@ -1947,7 +2130,8 @@ int32_t aim_eval_magnetic_response(
     if (!ao_j || !chi_loc || !F_flux || !sig_mat || !target_current || !target_owned_shells) {
         free(ao_j); free(chi_loc); free(F_flux); free(sig_mat); free(target_current); free(target_owned_shells);
         aim_rsp_free_grid(&grid);
-        free(ext.terms); free(ext.ao_term_off); free(D1);
+        if (ext_owned) { free(ext.terms); free(ext.ao_term_off); }
+        free(D1);
         aim_rsp_centered_wfn_view_destroy(&centered);
         aim_wfn_destroy(owned_response);
         return AIM_ERR_NOMEM;
@@ -1981,8 +2165,8 @@ int32_t aim_eval_magnetic_response(
         for (int b = 0; b < 3; ++b) {
             const int j = (b + 1) % 3, l = (b + 2) % 3;
             const double coeff = rho0 / (2.0 * c_au);
-            J0[3 * j + b] += coeff * (center[l] - coc[l]);
-            J0[3 * l + b] -= coeff * (center[j] - coc[j]);
+            J0[3 * j + b] += coeff * (center[l] - gauge[l]);
+            J0[3 * l + b] -= coeff * (center[j] - gauge[j]);
         }
         if (!isfinite(rho0) || !aim_all_finite(J0, 9)) {
             rc = AIM_ERR_RANGE;
@@ -2020,84 +2204,43 @@ int32_t aim_eval_magnetic_response(
         }
     }
 
-    for (aim_int k = 0; k < grid.n_pts; ++k) {
-        double weight = grid.pts_w[k];
-        if (weight == 0.0) continue;
-        const double *pt = grid.pts_xyz + 3*k;
-        int32_t a = grid.pts_owner[k];
-        rc = aim_eval_ao_jet(&ext, pt, 1, ao_j);
-        if (rc != AIM_OK) goto finish_response;
-
-        /* Electric current response in the augmented real AO representation.
-         * D1 already includes both London phases and coupled orbital rotations. */
-        double J[9] = {0.0}, rho = 0.0;
-        for (int mu=0; mu<m; ++mu) {
-            if (ao_j[mu] == 0.0) continue;
-            int nket = mu<n ? m : n;
-            for (int nu=0; nu<nket; ++nu) {
-                if (mu<n && nu<n) rho += ao_j[mu]*ao_j[nu]*calculation_wfn->dm1_ao[(size_t)mu*n+nu];
-                for (int b=0; b<3; ++b) {
-                    double v=weight*ao_j[mu]*D1[(size_t)b*mm+(size_t)mu*m+nu];
-                    for (int d=0; d<3; ++d) J[3*d+b]+=v*ao_j[(size_t)(d+1)*m+nu];
-                }
-            }
+    /* Partition [0, grid.n_pts) into fixed-size blocks independent of thread count and reduce in block order
+     * so 1-thread and N-thread evaluations produce identical IEEE-754 sums. */
+    if (grid.n_pts > 0) {
+        const size_t nat9 = (size_t)nat * 9u, nat2 = (size_t)nat * (size_t)nat;
+        const aim_int n_blocks = (grid.n_pts + (aim_int)AIM_MAG_GRID_BLOCK - 1) / (aim_int)AIM_MAG_GRID_BLOCK;
+        const size_t nb = (size_t)n_blocks;
+        if (nb > SIZE_MAX / nat9 / sizeof(double) || nb > SIZE_MAX / nat2 / sizeof(double) ||
+            nb > SIZE_MAX / sizeof(int32_t)) {
+            rc = AIM_ERR_RANGE;
+            goto finish_response;
         }
-        for (int b=0; b<3; ++b) {
-            int j=(b+1)%3, l=(b+2)%3;
-            double coeff=weight*rho/(2*c_au);
-            J[3*j+b]+=coeff*(pt[l]-coc[l]);
-            J[3*l+b]-=coeff*(pt[j]-coc[j]);
+        double *blk_chi_loc = calloc(nb * nat9, sizeof(double));
+        double *blk_F_flux = calloc(nb * nat9, sizeof(double));
+        double *blk_sig_mat = calloc(nb * nat2, sizeof(double));
+        int32_t *blk_status = calloc(nb, sizeof(int32_t));
+        if (!blk_chi_loc || !blk_F_flux || !blk_sig_mat || !blk_status) {
+            free(blk_chi_loc); free(blk_F_flux); free(blk_sig_mat); free(blk_status);
+            rc = AIM_ERR_NOMEM;
+            goto finish_response;
         }
-        double dra[3] = {
-            pt[0] - calculation_wfn->atom_xyz[3*a],
-            pt[1] - calculation_wfn->atom_xyz[3*a+1],
-            pt[2] - calculation_wfn->atom_xyz[3*a+2]
+        aim_mag_grid_block_job mjob = {
+            &ext, calculation_wfn, &grid, D1, gauge, target_current, target_owned_shells,
+            c_au, nat, n, m, blk_chi_loc, blk_F_flux, blk_sig_mat, blk_status
         };
-        double inv_2c = 1.0 / (2.0 * c_au);
-        for (int b = 0; b < 3; ++b) {
-            F_flux[(size_t)a * 9u + 0u * 3u + (size_t)b] += J[0 * 3 + b];
-            F_flux[(size_t)a * 9u + 1u * 3u + (size_t)b] += J[1 * 3 + b];
-            F_flux[(size_t)a * 9u + 2u * 3u + (size_t)b] += J[2 * 3 + b];
-
-            chi_loc[(size_t)a * 9u + 0u * 3u + (size_t)b] += inv_2c * (dra[1] * J[2 * 3 + b] - dra[2] * J[1 * 3 + b]);
-            chi_loc[(size_t)a * 9u + 1u * 3u + (size_t)b] += inv_2c * (dra[2] * J[0 * 3 + b] - dra[0] * J[2 * 3 + b]);
-            chi_loc[(size_t)a * 9u + 2u * 3u + (size_t)b] += inv_2c * (dra[0] * J[1 * 3 + b] - dra[1] * J[0 * 3 + b]);
-
-        }
-
-        /* Biot-Savart NMR isotropic shielding at every target nucleus N from basin A */
-        for (int32_t nuc = 0; nuc < nat; ++nuc) {
-            double drn[3] = {
-                pt[0] - calculation_wfn->atom_xyz[3 * nuc + 0],
-                pt[1] - calculation_wfn->atom_xyz[3 * nuc + 1],
-                pt[2] - calculation_wfn->atom_xyz[3 * nuc + 2]
-            };
-            const int32_t generator = (int32_t)(k / grid.n_per_center);
-            const aim_int local_point = k % grid.n_per_center;
-            const int32_t radial_shell = (int32_t)(local_point / grid.n_angular);
-            if (generator == nuc) {
-                memcpy(drn, grid.pts_offset_xyz + 3 * k, 3u * sizeof(double));
+        aim_parallel_for(ctx, n_blocks, aim_mag_grid_block_worker, &mjob);
+        for (size_t blk = 0; blk < nb; ++blk) {
+            if (blk_status[blk] != AIM_OK) { rc = blk_status[blk]; break; }
+            for (size_t i = 0; i < nat9; ++i) {
+                chi_loc[i] += blk_chi_loc[blk * nat9 + i];
+                F_flux[i] += blk_F_flux[blk * nat9 + i];
             }
-            double r2 = drn[0] * drn[0] + drn[1] * drn[1] + drn[2] * drn[2];
-            double r = sqrt(r2);
-            if (r == 0.0) continue;
-            double r3 = r2 * r;
-            double trace_bs =
-                (drn[1] * J[2 * 3 + 0] - drn[2] * J[1 * 3 + 0]) +
-                (drn[2] * J[0 * 3 + 1] - drn[0] * J[2 * 3 + 1]) +
-                (drn[0] * J[1 * 3 + 2] - drn[1] * J[0 * 3 + 2]);
-            if (a == nuc && generator == nuc && radial_shell < target_owned_shells[nuc]) {
-                const double *J0 = target_current + 9u * (size_t)nuc;
-                const double constant_trace =
-                    (drn[1] * J0[2 * 3 + 0] - drn[2] * J0[1 * 3 + 0]) +
-                    (drn[2] * J0[0 * 3 + 1] - drn[0] * J0[2 * 3 + 1]) +
-                    (drn[0] * J0[1 * 3 + 2] - drn[1] * J0[0 * 3 + 2]);
-                trace_bs -= grid.pts_raw_w[k] * constant_trace;
+            for (size_t i = 0; i < nat2; ++i) {
+                sig_mat[i] += blk_sig_mat[blk * nat2 + i];
             }
-            /* Convert induced B_ind(N)/B_0 to ppm shielding tensor trace/3 (sign: opposing B_0 is +) */
-            sig_mat[(size_t)nuc * (size_t)nat + (size_t)a] -=
-                (AIM_RSP_PPM / (3.0 * c_au * r3)) * trace_bs;
         }
+        free(blk_chi_loc); free(blk_F_flux); free(blk_sig_mat); free(blk_status);
+        if (rc != AIM_OK) goto finish_response;
     }
 
     double sum_chi_loc[9] = {0.0};
@@ -2169,7 +2312,8 @@ finish_response:
     free(ao_j); free(chi_loc); free(F_flux); free(sig_mat);
     free(target_current); free(target_owned_shells);
     aim_rsp_free_grid(&grid);
-    free(ext.terms); free(ext.ao_term_off); free(D1);
+    if (ext_owned) { free(ext.terms); free(ext.ao_term_off); }
+    free(D1);
     aim_rsp_centered_wfn_view_destroy(&centered);
     aim_wfn_destroy(owned_response);
     return rc;

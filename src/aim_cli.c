@@ -7861,11 +7861,17 @@ static int cli_gas_magnetic_run(aim_ctx *ctx, const char *path, const cli_gas_ma
         return 1;
     }
     printf("GASSCF_MAGNETIC converged=%d iter=%d E=%.10f n_pairs=%d n_negative_curvatures=%d min_abs_curvature=%.6g"
-           " london=%d origin=%.6f,%.6f,%.6f grad=%.2e residual=%.2e hessian_asym=%.2e ci_residual=%.2e\n",
+           " london=%d origin=%.6f,%.6f,%.6f moment_origin=%.6f,%.6f,%.6f grad=%.2e residual=%.2e hessian_asym=%.2e ci_residual=%.2e"
+           " diag=0x%x n_multiplets=%d",
            (int)solve.converged, (int)solve.iterations, solve.aggregate_energy_hartree, (int)mrep.n_orbital_pairs,
            (int)mrep.negative_orbital_curvatures, mrep.minimum_abs_orbital_curvature, (int)mrep.london, mrep.gauge_origin[0],
-           mrep.gauge_origin[1], mrep.gauge_origin[2], mrep.orbital_gradient_max, mrep.max_equation_residual,
-           mrep.hessian_asymmetry, mrep.max_ci_residual);
+           mrep.gauge_origin[1], mrep.gauge_origin[2], mrep.moment_origin[0], mrep.moment_origin[1], mrep.moment_origin[2],
+           mrep.orbital_gradient_max, mrep.max_equation_residual, mrep.hessian_asymmetry, mrep.max_ci_residual,
+           (unsigned)mrep.diagnostics, (int)mrep.n_multiplets);
+    if (mrep.n_multiplets > 0) printf(" max_multiplet_zeeman_norm=%.3e", mrep.max_multiplet_zeeman_norm);
+    if (isfinite(mrep.outside_min_gap)) printf(" outside_min_gap=%.3e", mrep.outside_min_gap);
+    if (mrep.orbital_only) printf(" orbital_only=1 spin_zeeman=excluded");
+    putchar('\n');
     *res_out = res;
     *w_out = (aim_wfn *)aim_gasscf_ensemble_result_aggregate_wfn(res);
     return *w_out ? 0 : 1;
@@ -7996,8 +8002,9 @@ static int cmd_magnetic(int argc, char **argv)
         if (gm.on) {
             /* the chi of the response of a correlated state is always named for what it is: the current-moment magnetizability
              * (London), (1/2c) int (r - R_charge) x j, not the energy curvature d2E/dB2 (CONVENTIONS.md, Section 9, Magnetic coupled-perturbed state-averaged GASSCF) */
-            printf("GIAO_GASSCF_CURRENT_MOMENT quantity=\"current-moment magnetizability (London)\" chi_current_moment_iso=%.9g Gaussian_au"
+            printf("GIAO_GASSCF_CURRENT_MOMENT quantity=\"current-moment magnetizability (%s)\" chi_current_moment_iso=%.9g Gaussian_au"
                    " (local=%.9g + flux=%.9g) keith_frac=%.3f closure=%.2e n_negative_rotation_curvatures=%d\n",
+                   gm.london ? "London" : "common gauge",
                    rep.chi_iso_mol_au, rep.chi_iso_keith_local_sum_au, rep.chi_iso_flux_corr_sum_au,
                    rep.keith_local_fraction, rep.closure_error_chi, (int)rep.n_negative_rotation_curvatures);
             for (int32_t a = 0; a < nat; ++a)

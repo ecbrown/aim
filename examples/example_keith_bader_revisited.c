@@ -344,7 +344,7 @@ static void kb_defer_clear(void)
  *       state of the molecule and no Delta or Pi-pair state can stand in its place (in CAS(8,5) the lowest root of the
  *       singlet sector is a degenerate Delta pair 0.116 Ha below the Sigma+ state: the poor 2p lone pairs of this basis).
  *   CO  CAS(10,8): the full valence space of the molecule (3sigma to 6sigma and 1pi, 2pi), 1sigma and 2sigma inactive.
- * References: Dalton 2020 MCSCF in C2v with the same basis (the recipe of src/aim_wfx_write.c written as INTGRL input), orbitals
+ * References: Dalton 2026.0-dev MCSCF in C2v with the same basis (the recipe of src/aim_wfx_write.c written as INTGRL input), orbitals
  * and CI converged to 1e-10: energy, GIAO shieldings (**PROPERTIES .SHIELD), chi_zz (.MAGNET: on the axis there is no
  * paramagnetic term, and the current moment equals the energy curvature) and the dipole-length linear response alpha_zz
  * (**RESPONSE *LINEAR .DIPLEN). chi_iso is the current-moment magnetizability (London), the moment of the induced current, which
@@ -367,7 +367,7 @@ typedef struct kb_gas_state {
 } kb_gas_state;
 
 static const kb_gas_state kb_gas[2] = {
-    {2, 4, 2, 2, 1e-8, "CAS(2,2) sigma bond", -94.049217468326, 3.927700338, -1.276720, -1.329786695,
+    {2, 4, 2, 2, 1e-10, "CAS(2,2) sigma bond", -94.049217468326, 3.927700338, -1.276720, -1.329786695,
      {-1173.4702, 119.5038}},
     {3, 2, 8, 10, 1e-8, "CAS(10,8) full valence", -106.215158225617, 3.333046763, -0.413472, -1.739020761, {13.3249, -306.3179}}
 };

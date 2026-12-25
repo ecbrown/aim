@@ -2888,8 +2888,8 @@ The public analytic operator response accepts Hermitian time-reversal-even $dh$ 
     AO basis, the overlap $s$, the one-electron $t$ and the two-electron $G$ (`aim_london_family_build`): London phases
     $\exp(\mathrm{i} b\,\mathbf{k}_\mu\!\cdot(\mathbf r-\mathbf R_\mu))$, $\mathbf k_\mu=\tfrac12(\mathbf R_\mu-\mathbf O)\times\mathbf e_b$, on every
     function (the dropped-phase convention of the Hartree-Fock code: the AO tensors are covariant, not invariant, under the gauge
-    origin $\mathbf O$, and the gauge-invariant results are $\mathbf O$-independent to rounding, test T7), the Zeeman term
-    $-\mathbf L_b/2$ in $t$, and the symmetric connection $C\to C(1-\tfrac12 b\tilde S_1)$ that orthonormalizes the orbitals. $\mathbf O$ is the
+    origin $\mathbf O$, and the gauge-invariant results are $\mathbf O$-independent to rounding, test T7), the real differential Zeeman term
+    $-\tfrac12((\mathbf r-\mathbf O)\times\nabla)_b$ (representing $+\tfrac{\mathrm i}{2}L_b$ in $H=H_0+\mathrm i b H_1$, with $\mathbf L=-\mathrm i(\mathbf r-\mathbf O)\times\nabla$) in $t$, and the symmetric connection $C\to C(1-\tfrac12 b\tilde s)$ that orthonormalizes the orbitals (where $\tilde s=C_0^{\mathsf T}sC_0$). $\mathbf O$ is the
     centre of nuclear charge (option `use_gauge_origin` sets another). The response is purely imaginary: its variables are the
     imaginary-symmetric rotations $\mathrm{i}(E_{pq}+E_{qp})$ of the non-redundant orbital pairs (the pairs are the structural ones:
     a rotation whose generator never leaves the CI space of any sector is dropped, never damped) and one imaginary CI tangent per root.
@@ -2898,39 +2898,38 @@ The public analytic operator response accepts Hermitian time-reversal-even $dh$ 
     root $i$ removed, $\delta_i=-R_i(\sum_kS_kX_kc_i+Z^bc_i)$ and
     $[A-2\sum_iw_iX_i^{\mathsf T}R_i^{\rm SA}X_i]S^b=\sum_iw_i(2X_i^{\mathsf T}R_i^{\rm SA}Z^bc_i-g_i^b)$, where $R^{\rm SA}$ also removes the
     other equal-weight roots of the sector (their mutual terms cancel at any gap). The first-order AO density is
-    $D_1=C_0[\tfrac12\{\tilde s,\gamma_0\}+[\gamma_0,S]+\gamma_1]C_0^{\mathsf T}$ plus the London blocks of $D_0$, stored as
+    $D_1=C_0[\tfrac12\{\tilde s,\gamma_0\}+[\gamma_0,S]+\gamma_1]C_0^{\mathsf T}$ (where $\gamma_0$ is the full active 1-RDM plus $2I$ on inactive orbitals) plus the London blocks of $D_0$, stored as
     $-D_1/c$ in the extended basis, the convention of `aim_rsp_london_cphf`, so that `aim_eval_magnetic_response` consumes the attached
     response of a state (`aim_wfn.mag_response`) exactly as it consumes the Hartree-Fock one (current, shielding, basin partition,
-    current-moment magnetizability (London), see (b)). (b) *Verification.* A CAS(2,1) of a closed shell is the determinant: the first-order density equals that of the
+    current-moment magnetizability (London), see (b)). For a complete retained MO space ($n_{\rm MO}=n_{\rm AO}$) and angular momentum $l\le 3$, gauge-origin shifts are exact congruences on the AO tensors; for truncated spaces ($n_{\rm MO}<n_{\rm AO}$) origin invariance requires $(I-CC^{\mathsf T}S_0)KC=0$. (b) *Verification.* A CAS(2,1) of a closed shell is the determinant: the first-order density equals that of the
     coupled-perturbed Hartree-Fock code entry by entry, $2.6\times10^{-13}$ (H$_2$), $9.3\times10^{-14}$ (LiH), $2.1\times10^{-13}$
     (H$_2$O), shielding $1.4\times10^{-10}$ ppm (`c_gasscf_magnetic_ref`, T4). The correlated parts (CI response, state average,
     zero-weight roots, a split GAS) agree with the numpy harness of the design note (analytic CP, itself checked against finite-field
     complex SA-CASSCF at $10^{-8}$) on the same Hamiltonian family to $4\times10^{-10}$ to $1.4\times10^{-8}$ (its finite-difference
-    Hessian limits the comparison); the constants are in the test. Against Dalton 2020 MCSCF with the same basis (the recipe of
+    Hessian limits the comparison); the constants are in the test. Against Dalton2026.0-dev MCSCF with the same basis (the recipe of
     `src/aim_wfx_write.c` written as an INTGRL input; the Hartree-Fock energies of H$_2$ and LiH agree with PySCF to all printed
     digits, and the lowest C$_{2v}$ occupation of H$_2$O, $4a_1\,0b_1\,1b_2$, to $-72.909786636516$): the energies of HF CAS(2,2),
-    CO CAS(10,8) and H$_2$ CAS(2,2) agree to $10^{-12}$, the GIAO shieldings to $2\times10^{-3}$ ppm or better ($\sigma_{\rm F}$
+    CO CAS(10,8) and H$_2$ CAS(2,2) agree to $10^{-12}$, the GIAO shieldings to $3.3\times10^{-3}$ ppm or better ($\sigma_{\rm F}$
     $-1173.4708$ against $-1173.4702$, $\sigma_{\rm H}$ $119.5039$ against $119.5038$; CO $\sigma_{\rm C}$ $13.3231$ against $13.3249$,
     $\sigma_{\rm O}$ $-306.3146$ against $-306.3179$), $\chi_{zz}$ equal, the polarizability of the electric response against the
     MCSCF linear response to $4\times10^{-7}$. A shielding is the Hellmann-Feynman derivative of a perturbation that does not
     move the basis, so the current and the energy derivative are one number; $\chi$ is not (item 9). **Every $\chi$ of this stream is the *current-moment magnetizability (London)***,
-    $\chi_{ab}=(1/2c)\int(\mathbf r-\mathbf R_{\rm charge})\times\mathbf j^{(b)}\,\mathrm d^3r$ from the induced current of the first-order density (the aim definition), in
+    $\chi_{ab}=(1/2c)\int(\mathbf r-\mathbf R_{\rm charge})\times\mathbf j^{(b)}\,\mathrm d^3r$ from the induced current of the first-order density (the aim definition, `moment_origin_bohr` $=\mathbf R_{\rm charge}$ while $\mathbf A(\mathbf r)$ and GIAO phases use `gauge_origin_bohr` $=\mathbf O$; for `--no-london`, `moment_origin_bohr` $=\mathbf O$), in
     Gaussian atomic units (field units are $\chi c^2$); it is named so in the command line (`quantity="current-moment magnetizability (London)"`,
-    `chi_current_moment_iso=`), in the aim_h5 record (`chi_current_moment_*` and the dataset `chi_definition`), in the report (`chi_current_moment_au`), in the
-    example and in the manual, and is never called just "the magnetizability". It is not the *energy-curvature magnetizability* $-\partial^2E/\partial B^2$ that Dalton prints:
-    in a finite London basis the energy curvature adds the second-order London basis-derivative term (the Pulay-type term that the Hellmann-Feynman theorem leaves out when the
-    basis moves with the field), and the two are equal along the axis of a linear molecule and without London orbitals (below). The energy-curvature $\chi$ needs second-order London integrals and
-    arrives with stream 7b in 1.3.0. Perpendicular to the axis the difference is
+    `chi_current_moment_iso=`), in the aim_h5 record (`chi_current_moment_*`, `moment_origin_bohr`, and the dataset `chi_definition`), in the report (`chi_current_moment_au`), in the
+    example and in the manual, and is never called just "the magnetizability". It is not the *energy-curvature magnetizability* $-\partial^2E/\partial B_G^2$ that Dalton prints:
+    in a finite London basis the energy curvature adds the moving-basis Pulay derivative (second-order London integrals, first-order London$\times$Zeeman cross terms, and first-order London/connection couplings to $(S^{(b)},\delta^{(b)})$), and the two agree for the axial field of a linear molecule with collinear centres, on-axis $\mathbf O$ and $\mathbf R_{\rm charge}$, and an axially symmetric state (where relative London phases vanish), and without London orbitals when both moments are taken about the common origin $\mathbf O$ (not root by root along an SA path). The energy-curvature $\chi$ needs second-order London integrals and
+    arrives with stream 7b in 1.3.0. In Hartree-field units ($\chi c^2$), perpendicular to the axis the difference is
     0.7\% to 1.4\% for H$_2$ (CAS(2,2): current moment $-0.8433$, energy curvature (Dalton) $-0.8550$; the restricted determinant: $-0.8610$ and $-0.8682$), 0.10 for CO
     CAS(10,8) ($0.2493$ and $0.3538$) and 1.8 for HF CAS(2,2) ($-1.2502$ and $+0.5139$: the poor 2p space of the compact basis makes the paramagnetic
-    term of HF large, and the basis derivatives scale with it). Without London orbitals (one gauge origin, `london = 0`) the basis does not move, the
-    Hellmann-Feynman theorem holds and the two are one number, which is the independent check of the perpendicular response: H$_2$ CAS(2,2) with the origin at the
-    centre gives $\chi_{xx}=-0.861175$ and $\sigma=26.7615$ ppm here and $-0.8611749$ and $26.7615$ ppm in Dalton's `.NOLOND`; HF CAS(2,2) with the origin at the centre
-    of nuclear charge (0, 0, 0.173) gives $\chi_{xx}=-2.452964$, $\sigma_{\rm F}=683.7812$ and $\sigma_{\rm H}=23.1661$ ppm here and $-2.452964$, $683.7812$ and $23.1660$ ppm in
-    `.NOLOND` with `.GAUGEO` at the same point ($\chi_{zz}$ equal to all printed digits). The $\chi_{\rm iso}$ of the states of the example is therefore pinned, under the name of the current-moment magnetizability (London), to the
+    term of HF large, and the moving-basis response terms scale with it). Without London orbitals (one gauge origin, `london = 0`, moment origin $\mathbf O$) the basis does not move, the
+    Hellmann-Feynman theorem holds for the stationary functional and the two are one number about $\mathbf O$, which is the independent check of the perpendicular response: H$_2$ CAS(2,2) with the origin at the
+    centre gives $\chi_{xx}c^2=-0.861175$ and $\sigma=26.7615$ ppm here and $-0.8611749$ and $26.7615$ ppm in Dalton's `.NOLOND`; HF CAS(2,2) with the origin at the centre
+    of nuclear charge (0, 0, 0.173) gives $\chi_{xx}c^2=-2.452964$, $\sigma_{\rm F}=683.7812$ and $\sigma_{\rm H}=23.1661$ ppm here and $-2.452964$, $683.7812$ and $23.1660$ ppm in
+    `.NOLOND` with `.GAUGEO` at the same point ($\chi_{zz}c^2$ equal to all printed digits). For a heteronuclear molecule $\int\mathbf j^{(b)}\,\mathrm d^3r$ need not vanish in a finite AO basis, so fixing `moment_origin_bohr` at $\mathbf R_{\rm charge}$ keeps London $\chi$ and basin flux moments independent of $\mathbf O$ (`c_gasscf_magnetic_origin`). The $\chi_{\rm iso}$ of the states of the example is therefore pinned, under the name of the current-moment magnetizability (London), to the
     value of this library at the converged state, whose density is verified as above, not to Dalton's energy curvature; $\chi_{zz}$ is Dalton's. (c) *Refused, by name*
     (`AIM_ERR_PRECISION` unless stated; `aim_gasscf_magnetic_report.detail` carries the name): `degenerate_cluster_unequal_weights` (a
-    degenerate multiplet whose members have different weights: the response of the ensemble is not analytic), `degenerate_partner_outside_ensemble`
+    degenerate multiplet whose members have different weights beyond $10^{-14}$: the conservative equal-weight policy; clusters are formed by transitive single-linkage closure of $|E_i-E_j|\le\tau_{\rm eff}$, $\tau_{\rm eff}=\max(\tau,\min(10^{-6},10\,r_{\rm CI}))$, $\tau=10^{-8}$ Ha when $\le 0$, and multiplet members receive no individual `resp_state[i]`—`aim_eval_magnetic_response` refuses them by name `degenerate_root_individual_response` while reporting `n_multiplets`, `max_multiplet_zeeman_norm`, and the Hermitian splittings of $\mathrm i M^b$), `degenerate_partner_outside_ensemble`
     (a degenerate state of the exact-spin sector that the ensemble does not hold: the lowest singlet root of HF in CAS(8,5) of the
     compact basis is a Delta pair; the solver of the ensemble refuses the request itself, with the same status and the same name at the
     head of `aim_gasscf_ensemble_report.detail`, at the starting orbitals and before its first Newton step, whenever the root above the
@@ -2943,10 +2942,9 @@ The public analytic operator response accepts Hermitian time-reversal-even $dh$ 
     `mag_ci_residual`, `mag_integral_mismatch` and `mag_orbitals_not_orthonormal` (the engine's MO integrals or orbitals differ
     from the solver's at $10^{-8}$), `mag_density_mismatch`, `mag_sector_basis_mismatch`, `mag_no_orbital_pairs`, `mag_ci_dimension`,
     `mag_schur_residual`, `mag_hessian_asymmetric`, `mag_roots_not_orthonormal`, `mag_multiplet_size`, `magnetic_reference_unsupported`
-    (a spinor, a field, an EDF or an electromagnetic frame on the seed), `london_family_memory` (the dense integral tensor of the
-    extended basis exceeds `max_bytes`, 6 GiB by default; CO needs 1.7 GiB). Diagnosed, not refused: negative curvature of the imaginary
-    Hessian (a closed-shell state with a triplet instability; HF CAS(2,2) has two), `mag_small_gap_unequal_weights`,
-    `mag_quasi_degenerate_multiplet`. The CI resolvent is dense up to 1024 determinants (the full spectrum of the exact-spin space,
+    (a spinor, a field, an EDF or an electromagnetic frame on the seed), `london_family_memory` (`AIM_ERR_RANGE`; the checked dense integral working footprint $8(m^4+13n^4)$ bytes exceeds `max_bytes`, 6 GiB by default; CO needs 1.7 GiB). Diagnosed, not refused: negative curvature of the imaginary
+    Hessian (a closed-shell state with a triplet instability in the spin-scalar orbital block; HF CAS(2,2) has two), `mag_small_gap_unequal_weights` (`min_unequal_weight_gap`),
+    `mag_quasi_degenerate_multiplet` (`quasi_degenerate_ratio > 1e-6`), `mag_small_gap_outside_ensemble` (`outside_min_gap`). Open-shell weighted states ($S>0$) are stamped `orbital_only=1` (`spin_zeeman=excluded`). The CI resolvent is dense up to 1024 determinants (the full spectrum of the exact-spin space,
     the reference) and matrix-free above, a Davidson spectrum for the gaps and a batched projected preconditioned MINRES (`resolvent` 0, 1, 2); the
     two agree to $2\times10^{-16}$ (LiH CAS(4,4)) and $2\times10^{-17}$ (H$_2$ CAS(2,2) with two equal-weight singlets and a zero-weight triplet). Every right-hand side is
     solved to $10^{-12}$ of its projected norm in the preconditioned metric, with the preconditioner applied inside the projected space (the Lanczos vectors are

@@ -153,6 +153,117 @@ static int round_trip(aim_ctx *ctx, const char *h5, int london)
         CHECK(aim_h5_write_magnetic_response(other, seed, 0, NULL, NULL, NULL) == AIM_ERR_ARG, "a wavefunction without a response is refused");
         remove(other);
     }
+    /* shifted moment_origin != gauge_origin (london=1), geometry mismatch, spin mismatch, tol=0, and outside_min_gap */
+    if (london == 1) {
+        aim_gasscf_magnetic_options o2;
+        aim_gasscf_magnetic_options_default(&o2);
+        o2.london = 1;
+        o2.use_gauge_origin = 1;
+        o2.gauge_origin[0] = 0.2; o2.gauge_origin[1] = -0.3; o2.gauge_origin[2] = 0.5;
+        o2.degeneracy_tolerance = 0.0;
+        aim_gasscf_magnetic_report mr2;
+        aim_gasscf_ensemble_report sr2;
+        aim_gasscf_ensemble_result *r2 = aim_wfn_run_gasscf_ensemble_magnetic(ctx, seed, spec, &o2, &mr2, &sr2);
+        const aim_wfn *a2 = r2 ? aim_gasscf_ensemble_result_aggregate_wfn(r2) : NULL;
+        CHECK(a2 && a2->mag_response, "shifted origin + tol=0 run succeeded (%s)", mr2.detail);
+        if (a2 && a2->mag_response) {
+            CHECK(a2->mag_response->gauge_origin[0] == 0.2 && fabs(a2->mag_response->moment_origin[0]) < 1e-12,
+                  "london=1 keeps moment_origin at R_charge while gauge_origin is O");
+            CHECK(aim_h5_write_magnetic_response(h5, a2, 0, NULL, NULL, NULL) == AIM_OK, "write shifted-origin response");
+            aim_wfn *l2 = aim_h5_load_molecule(h5, "state", NULL, NULL);
+            CHECK(l2 && aim_h5_read_magnetic_response(h5, l2, 0, NULL, NULL, NULL, NULL) == AIM_OK &&
+                  bitwise_equal(a2->mag_response->moment_origin, l2->mag_response->moment_origin, 3) &&
+                  bitwise_equal(a2->mag_response->gauge_origin, l2->mag_response->gauge_origin, 3),
+                  "moment_origin_bohr round-trips distinctly from gauge_origin_bohr");
+            if (l2) {
+                /* spin mismatch refusal */
+                l2->has_spin_1rdm = 1;
+                l2->spin_two_S = 2;
+                CHECK(aim_h5_read_magnetic_response(h5, l2, 0, NULL, NULL, NULL, NULL) == AIM_ERR_RANGE &&
+                      strncmp(aim_last_error_detail(), "magnetic_response_spin_mismatch", 31) == 0,
+                      "spin mismatch refused (%s)", aim_last_error_detail());
+                l2->has_spin_1rdm = 0;
+                l2->spin_two_S = 0;
+                /* geometry mismatch refusal: rigid translation keeps AO centers locked to nuclei */
+                const int32_t n_terms = l2->ao_term_off[l2->nao];
+                for (int32_t a = 0; a < l2->n_atoms; ++a) l2->atom_xyz[3 * a + 2] += 0.01;
+                for (int32_t t = 0; t < n_terms; ++t) l2->terms[t].center[2] += 0.01;
+                CHECK(aim_h5_read_magnetic_response(h5, l2, 0, NULL, NULL, NULL, NULL) == AIM_ERR_RANGE &&
+                      strncmp(aim_last_error_detail(), "magnetic_response_geometry_mismatch", 35) == 0,
+                      "geometry mismatch refused (%s)", aim_last_error_detail());
+                for (int32_t a = 0; a < l2->n_atoms; ++a) l2->atom_xyz[3 * a + 2] -= 0.01;
+                for (int32_t t = 0; t < n_terms; ++t) l2->terms[t].center[2] -= 0.01;
+            }
+            aim_wfn_destroy(l2);
+        }
+        aim_gasscf_ensemble_result_destroy(r2);
+    }
+    /* open-shell S > 0 sets orbital_only == 1 and max_two_spin_S == 2 */
+    if (london == 1) {
+        aim_gasscf_spec common = {.n_gas = 1, .gas_norb = {2}, .cum_min = {2}, .cum_max = {2}, .n_inactive = 0, .grad_tol = 1e-8, .max_iterations = 200};
+        aim_gasscf_state_request req = {.has_multiplicity = 1, .multiplicity = 3, .irrep_component = -1,
+            .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 0, .ordinal_index_base = 0, .raw_weight = 1.0, .selected = 1};
+        aim_gasscf_ensemble_spec *tspec = NULL;
+        const aim_gasscf_ensemble_options eo = {.require_symmetry_restored = 0};
+        if (aim_gasscf_ensemble_spec_create(&common, 1, &req, &eo, &tspec) == AIM_OK) {
+            aim_gasscf_magnetic_options topt;
+            aim_gasscf_magnetic_options_default(&topt);
+            aim_gasscf_magnetic_report tmrep;
+            aim_gasscf_ensemble_report tsolve;
+            aim_gasscf_ensemble_result *tres = aim_wfn_run_gasscf_ensemble_magnetic(ctx, seed, tspec, &topt, &tmrep, &tsolve);
+            if (tres) {
+                const aim_wfn *tagg = aim_gasscf_ensemble_result_aggregate_wfn(tres);
+                CHECK(tmrep.orbital_only == 1 && tmrep.max_two_spin_S == 2 && tagg && tagg->mag_response &&
+                      tagg->mag_response->orbital_only == 1 && tagg->mag_response->two_spin_S == 2,
+                      "triplet sets orbital_only=1 and two_spin_S=2");
+                aim_gasscf_ensemble_result_destroy(tres);
+            } else {
+                fprintf(stderr, "NOTE: H2 triplet CAS(2,2) skipped (%s | %s)\n", tmrep.detail, tsolve.detail);
+            }
+            aim_gasscf_ensemble_spec_destroy(tspec);
+        }
+    }
+    /* degenerate multiplet member refuses individual evaluation while ensemble aggregate succeeds */
+    if (london == 1) {
+        const double Zh3[3] = {1.0, 1.0, 1.0};
+        const double Xh3[9] = {0.0, 1.0, 0.0, -0.8660254037844386, -0.5, 0.0, 0.8660254037844386, -0.5, 0.0};
+        aim_wfn *sh3 = aim_wfn_from_geometry(ctx, 3, Zh3, Xh3, 1, 0, NULL);
+        if (sh3) {
+            aim_gasscf_spec common = {.n_gas = 1, .gas_norb = {3}, .cum_min = {2}, .cum_max = {2}, .n_inactive = 0, .grad_tol = 1e-8, .max_iterations = 300};
+            aim_gasscf_state_request reqs[3] = {
+                {.has_multiplicity = 1, .multiplicity = 1, .irrep_component = -1, .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 0, .ordinal_index_base = 0, .raw_weight = 0.4, .selected = 1},
+                {.has_multiplicity = 1, .multiplicity = 1, .irrep_component = -1, .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 1, .ordinal_index_base = 0, .raw_weight = 0.3, .selected = 1},
+                {.has_multiplicity = 1, .multiplicity = 1, .irrep_component = -1, .ordinal_kind = AIM_GASSCF_ORDINAL_SECTOR_LOCAL, .ordinal = 2, .ordinal_index_base = 0, .raw_weight = 0.3, .selected = 1},
+            };
+            aim_gasscf_ensemble_spec *h3spec = NULL;
+            const aim_gasscf_ensemble_options eo = {.require_symmetry_restored = 0};
+            if (aim_gasscf_ensemble_spec_create(&common, 3, reqs, &eo, &h3spec) == AIM_OK) {
+                aim_gasscf_magnetic_options h3opt;
+                aim_gasscf_magnetic_options_default(&h3opt);
+                aim_gasscf_magnetic_report h3mr;
+                aim_gasscf_ensemble_report h3sr;
+                aim_gasscf_ensemble_result *h3res = aim_wfn_run_gasscf_ensemble_magnetic(ctx, sh3, h3spec, &h3opt, &h3mr, &h3sr);
+                CHECK(h3res != NULL && h3mr.n_multiplets >= 1, "H3+ E' multiplet solved (n_multiplets=%d, %s | %s)",
+                      (int)h3mr.n_multiplets, h3mr.detail, h3sr.detail);
+                if (h3res) {
+                    const aim_wfn *m1 = aim_gasscf_ensemble_result_state_wfn(h3res, 1);
+                    const aim_wfn *agg3 = aim_gasscf_ensemble_result_aggregate_wfn(h3res);
+                    aim_magnetic_atom_result at3[3];
+                    aim_magnetic_response_report rp3;
+                    memset(at3, 0, sizeof(at3));
+                    CHECK(m1 && !m1->mag_response && m1->mag_multiplet_size == 2, "multiplet member carries no individual response");
+                    CHECK(m1 && aim_eval_magnetic_response(ctx, m1, at3, NULL, &rp3) == AIM_ERR_UNSUPPORTED &&
+                          strncmp(aim_last_error_detail(), "degenerate_root_individual_response", 35) == 0,
+                          "individual eval on multiplet member refused (%s)", aim_last_error_detail());
+                    CHECK(agg3 && agg3->mag_response && aim_eval_magnetic_response(ctx, agg3, at3, NULL, &rp3) == AIM_OK,
+                          "ensemble aggregate eval on H3+ multiplet succeeds");
+                    aim_gasscf_ensemble_result_destroy(h3res);
+                }
+                aim_gasscf_ensemble_spec_destroy(h3spec);
+            }
+            aim_wfn_destroy(sh3);
+        }
+    }
     aim_wfn_destroy(loaded);
     aim_gasscf_ensemble_result_destroy(res);
     aim_gasscf_ensemble_spec_destroy(spec);

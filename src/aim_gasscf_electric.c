@@ -162,7 +162,7 @@ done:
 
 typedef struct aim_gas_cp_chart {
     size_t n;
-    size_t p[AIM_GAS_CP_DENSE_MAX], q[AIM_GAS_CP_DENSE_MAX];
+    size_t *p, *q;
     size_t total;
     aim_gas_cp_block *blocks;
     double *A;
@@ -285,7 +285,8 @@ static int32_t aim_gas_cp_schur(const aim_gas_cp_view *v, const aim_gas_cp_chart
     size_t n = t->n;
     if (!n) return AIM_OK;
     double *S = malloc(n*n * sizeof(double)), *rhs = calloc(3*n, sizeof(double));
-    if (!S || !rhs) { free(S); free(rhs); return AIM_ERR_NOMEM; }
+    double *gradient = malloc(n * sizeof(double));
+    if (!S || !rhs || !gradient) { free(S); free(rhs); free(gradient); return AIM_ERR_NOMEM; }
     memcpy(S, t->A, n*n*sizeof(double));
     double operand_scale = fmax(aim_gas_cp_max(n*n, t->A),
                                 aim_gas_cp_max((size_t)v->n_mo*(size_t)v->n_mo, v->F_gen));
@@ -306,20 +307,19 @@ static int32_t aim_gas_cp_schur(const aim_gas_cp_view *v, const aim_gas_cp_chart
             /* A successful callback must write all requested entries. The
              * NaN sentinels make that contract explicit despite the indirect
              * call and let us reject any omitted component deterministically. */
-            double gradient[AIM_GAS_CP_DENSE_MAX] = {0.0};
             for (size_t k = 0; k < n; ++k) gradient[k] = NAN;
             const double *response = d->inverse + (n+a)*nd;
             if (v->mixed) {
                 int32_t rc = v->mixed(v->work, i, response, n, gradient);
-                if (rc != AIM_OK) { free(S); free(rhs); return rc; }
+                if (rc != AIM_OK) { free(gradient); free(S); free(rhs); return rc; }
             }
             for (size_t k = 0; k < n; ++k) {
                 const double mixed = 2.0 * aim_gas_cp_dot(nd, d->rhs+k*nd, response);
                 if (v->mixed) {
-                    if (!isfinite(gradient[k])) { free(S); free(rhs); return AIM_ERR_PRECISION; }
+                    if (!isfinite(gradient[k])) { free(gradient); free(S); free(rhs); return AIM_ERR_PRECISION; }
                     double error = fabs(mixed - gradient[k]);
                     if (!(error <= 1e-8 * (1.0 + fabs(mixed)))) {
-                        free(S); free(rhs); return AIM_ERR_PRECISION;
+                        free(gradient); free(S); free(rhs); return AIM_ERR_PRECISION;
                     }
                     rep->max_mixed_defect = fmax(rep->max_mixed_defect, error);
                 }
@@ -334,7 +334,7 @@ static int32_t aim_gas_cp_schur(const aim_gas_cp_view *v, const aim_gas_cp_chart
      * consisting of roundoff, even in a one-dimensional tangent. */
     if (rc == AIM_OK && rep->minimum_abs_orbital_curvature <= 128.0 * DBL_EPSILON * operand_scale)
         rc = AIM_ERR_PRECISION;
-    free(S); free(rhs);
+    free(gradient); free(S); free(rhs);
     return rc;
 }
 
@@ -356,9 +356,10 @@ static int32_t aim_gas_cp_contract(const aim_gas_cp_view *v, const aim_gas_cp_ch
             /* Reapply H to the actual combined field and orbital solution.
              * A well-conditioned inverse on each separate column alone
              * need not control the final residual after cancellation. */
-            double lhs[AIM_GAS_CP_DENSE_MAX], rhs[AIM_GAS_CP_DENSE_MAX];
+            double *lhs = malloc(nd * sizeof(double)), *rhs = malloc(nd * sizeof(double));
+            if (!lhs || !rhs) { free(lhs); free(rhs); return AIM_ERR_NOMEM; }
             int32_t rc = r->hamiltonian(r->sector, r->n_det, 1, dc, lhs);
-            if (rc != AIM_OK) return rc;
+            if (rc != AIM_OK) { free(lhs); free(rhs); return rc; }
             for (size_t j = 0; j < nd; ++j) {
                 rhs[j] = d->rhs[(n+b)*nd+j];
                 for (size_t k = 0; k < n; ++k) rhs[j] += d->rhs[k*nd+j] * dx[b*n+k];
@@ -367,9 +368,10 @@ static int32_t aim_gas_cp_contract(const aim_gas_cp_view *v, const aim_gas_cp_ch
             double scale = aim_gas_cp_max(nd, rhs);
             for (size_t j = 0; j < nd; ++j) {
                 double err = fabs((lhs[j] - r->energy * dc[j]) + (rhs[j] - parallel * r->ci[j]));
-                if (!(err <= 1e-8 * (1.0 + scale))) return AIM_ERR_PRECISION;
+                if (!(err <= 1e-8 * (1.0 + scale))) { free(lhs); free(rhs); return AIM_ERR_PRECISION; }
                 rep->max_equation_residual = fmax(rep->max_equation_residual, err);
             }
+            free(lhs); free(rhs);
             for (size_t h = 0; h <= i; ++h) {
                 const aim_gas_cp_root *s = v->roots + h;
                 if (s->two_S != r->two_S) continue;
@@ -429,22 +431,25 @@ AIM_INTERNAL int32_t aim_gas_cp_electric(
         return rep->status = AIM_ERR_RANGE;
     if (!aim_all_finite(v->F_gen, m*m)) return rep->status = AIM_ERR_PRECISION;
     aim_gas_cp_chart t = {0};
+    t.p = malloc(AIM_GAS_CP_DENSE_MAX * sizeof(size_t));
+    t.q = malloc(AIM_GAS_CP_DENSE_MAX * sizeof(size_t));
+    if (!t.p || !t.q) { free(t.p); free(t.q); return rep->status = AIM_ERR_NOMEM; }
     for (size_t p = 0; p < m; ++p) for (size_t q = p+1; q < m; ++q) {
         double g = sqrt(2.0) * (v->F_gen[q*m+p] - v->F_gen[p*m+q]);
         rep->orbital_gradient_max = fmax(rep->orbital_gradient_max, fabs(g));
         if (v->space[p] == v->space[q]) continue;
-        if (t.n == AIM_GAS_CP_DENSE_MAX) return rep->status = AIM_ERR_UNSUPPORTED;
+        if (t.n == AIM_GAS_CP_DENSE_MAX) { free(t.p); free(t.q); return rep->status = AIM_ERR_UNSUPPORTED; }
         t.p[t.n] = p;
         t.q[t.n++] = q;
     }
-    if (t.n && !v->orbital) return AIM_ERR_ARG;
-    if (rep->orbital_gradient_max > 1e-7) return rep->status = AIM_ERR_CONVERGE;
+    if (t.n && !v->orbital) { free(t.p); free(t.q); return AIM_ERR_ARG; }
+    if (rep->orbital_gradient_max > 1e-7) { free(t.p); free(t.q); return rep->status = AIM_ERR_CONVERGE; }
     rep->n_orbital_pairs = (int32_t)t.n;
     const size_t size = t.n > 0 ? t.n : 1;
-    double dx[3 * AIM_GAS_CP_DENSE_MAX] = {0.0};
+    double *dx = calloc(3 * size, sizeof(double));
     t.A = malloc(size*size * sizeof(*t.A));
     t.blocks = calloc(v->n_states, sizeof(*t.blocks));
-    int32_t rc = t.A && t.blocks ? AIM_OK : AIM_ERR_NOMEM;
+    int32_t rc = dx && t.A && t.blocks ? AIM_OK : AIM_ERR_NOMEM;
     double weights = 0.0;
     for (size_t i = 0; i < v->n_states && rc == AIM_OK; ++i) {
         const aim_gas_cp_root *r = v->roots + i;
@@ -473,7 +478,7 @@ AIM_INTERNAL int32_t aim_gas_cp_electric(
     for (size_t i = 0; t.blocks && i < v->n_states; ++i) {
         free(t.blocks[i].g); free(t.blocks[i].rhs); free(t.blocks[i].inverse); free(t.blocks[i].dc);
     }
-    free(t.A); free(t.blocks);
+    free(dx); free(t.p); free(t.q); free(t.A); free(t.blocks);
     rep->status = rc;
     return rc;
 }

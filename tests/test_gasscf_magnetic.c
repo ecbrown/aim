@@ -460,6 +460,62 @@ int main(void)
         const double w2[] = {0.6, 0.4};
         ok &= diag_case("negative curvature of the Schur complement", &q, 2, idx, w2, AIM_GAS_MAG_DIAG_NEGATIVE_CURVATURE, 1);
     }
+    /* 7. degeneracy_tolerance <= 0 selects 1e-8, transitive chain clustering, and outside_min_gap diagnostic */
+    {
+        model q;
+        const double spec5[] = {-3.0, -3.0 + 0.75e-8, -3.0 + 1.5e-8, -0.4, 0.9, 1.8};
+        build_model(&q, 6, 2, spec5);
+        const int idx[] = {0, 1, 2};
+        const double w[] = {1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0};
+        double Xrows[MAXN * MAXP * MAXN], Zrows[MAXN * NF * MAXN], ci[MAXN][MAXN];
+        fill_rows(&q, 3, idx, Xrows, Zrows);
+        aim_gas_mag_root roots[MAXN];
+        for (int i = 0; i < 3; ++i) {
+            eigenvector(&q, idx[i], ci[i]);
+            roots[i] = (aim_gas_mag_root){.state_id = i, .weight = w[i], .energy = q.E[idx[i]], .sector = 0, .n_det = 6,
+                                          .ci = ci[i], .X = Xrows + (size_t)i * 2u * 6u, .Z = Zrows + (size_t)i * NF * 6u,
+                                          .transition = op_transition, .transition_context = &q};
+        }
+        aim_gas_mag_sector_ops ops = {.context = &q, .count_near = op_count, .apply_R = op_apply_R};
+        double g[NF * MAXP];
+        for (int b = 0; b < NF; ++b) for (int k = 0; k < 2; ++k) g[b * 2 + k] = q.g[b][k];
+        aim_gas_mag_problem pr = {.n_states = 3, .n_pair = 2, .n_sector = 1, .n_active = 2, .roots = roots,
+                                  .sectors = &ops, .A = q.A, .g = g, .degeneracy_tolerance = 0.0};
+        aim_gas_mag_result res;
+        aim_gas_mag_report rep;
+        const int32_t rc = aim_gas_cp_magnetic(&pr, &res, &rep);
+        const int pass = rc == AIM_OK && rep.n_multiplets == 1 && res.multiplet_of[0] == 0 &&
+                         res.multiplet_of[1] == 0 && res.multiplet_of[2] == 0 && res.multiplets[0].n_members == 3 &&
+                         isfinite(rep.max_multiplet_zeeman_norm);
+        printf("%-52s rc %d multiplets %d members %d %s\n", "transitive chain clustering (tol=0 -> 1e-8)", (int)rc,
+               (int)rep.n_multiplets, res.multiplets ? (int)res.multiplets[0].n_members : -1, pass ? "ok" : "FAILED");
+        ok &= pass;
+        if (rc == AIM_OK) aim_gas_mag_result_destroy(&res);
+    }
+    {
+        model q;
+        const double spec6[] = {-3.0, -2.99995, -0.4, 0.9, 1.8, 3.0};
+        build_model(&q, 6, 2, spec6);
+        const int idx[] = {0};
+        double Xrows[MAXN * MAXP * MAXN], Zrows[MAXN * NF * MAXN], ci[MAXN][MAXN];
+        fill_rows(&q, 1, idx, Xrows, Zrows);
+        eigenvector(&q, idx[0], ci[0]);
+        aim_gas_mag_root root = {.state_id = 0, .weight = 1.0, .energy = q.E[0], .sector = 0, .n_det = 6,
+                                 .ci = ci[0], .X = Xrows, .Z = Zrows, .transition = op_transition, .transition_context = &q};
+        aim_gas_mag_sector_ops ops = {.context = &q, .count_near = op_count, .apply_R = op_apply_R};
+        double g[NF * MAXP];
+        for (int b = 0; b < NF; ++b) for (int k = 0; k < 2; ++k) g[b * 2 + k] = q.g[b][k];
+        aim_gas_mag_problem pr = {.n_states = 1, .n_pair = 2, .n_sector = 1, .n_active = 2, .roots = &root,
+                                  .sectors = &ops, .A = q.A, .g = g, .degeneracy_tolerance = 0.0};
+        aim_gas_mag_result res;
+        aim_gas_mag_report rep;
+        const int32_t rc = aim_gas_cp_magnetic(&pr, &res, &rep);
+        const int pass = rc == AIM_OK && (rep.diagnostics & AIM_GAS_MAG_DIAG_SMALL_GAP_OUTSIDE) != 0;
+        printf("%-52s rc %d diag 0x%x %s\n", "outside near-degenerate diagnostic", (int)rc,
+               (unsigned)rep.diagnostics, pass ? "ok" : "FAILED");
+        ok &= pass;
+        if (rc == AIM_OK) aim_gas_mag_result_destroy(&res);
+    }
     if (!ok) fprintf(stderr, "magnetic CP kernel model test failed\n");
     return ok ? 0 : 1;
 }
