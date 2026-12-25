@@ -39,9 +39,19 @@ foreach(_case_dir IN ITEMS "${_aim_test_zoo_h2}" "${_aim_test_zoo_water}" "${_ai
   add_custom_command(OUTPUT "${_topology}" "${_graph}" "${_scene}"
     COMMAND "${CMAKE_COMMAND}" -E rm -f "${_topology}"
     COMMAND $<TARGET_FILE:aim_cli> convert "${_case_dir}/input.wfx" "${_topology}"
-    COMMAND $<TARGET_FILE:aim_cli> graph "${_topology}" --cpus "${AIM_TEST_THREAD_COUNT}"
-    COMMAND $<TARGET_FILE:aim_cli> scene "${_topology}" --scene-layers 127 --format svg --out "${_graph}" --title "${_scene_title}"
-    COMMAND $<TARGET_FILE:aim_cli> scene "${_topology}" --scene-layers 127 --format json --out "${_scene}" --title "${_scene_title}"
+    COMMAND "${CMAKE_COMMAND}" -E env
+            "AIM_TEST_THREAD_COUNT=${AIM_TEST_THREAD_COUNT}"
+            "OMP_NUM_THREADS=${AIM_TEST_THREAD_COUNT}"
+            "OPENBLAS_NUM_THREADS=1" "MKL_NUM_THREADS=1" "BLIS_NUM_THREADS=1" "VECLIB_MAXIMUM_THREADS=1"
+            $<TARGET_FILE:aim_cli> graph "${_topology}" --cpus "${AIM_TEST_THREAD_COUNT}"
+    COMMAND "${CMAKE_COMMAND}" -E env
+            "AIM_TEST_THREAD_COUNT=${AIM_TEST_THREAD_COUNT}"
+            "OMP_NUM_THREADS=${AIM_TEST_THREAD_COUNT}"
+            "OPENBLAS_NUM_THREADS=1" "MKL_NUM_THREADS=1" "BLIS_NUM_THREADS=1" "VECLIB_MAXIMUM_THREADS=1"
+            $<TARGET_FILE:aim_cli> scene "${_topology}" --scene-layers 127
+            --threads "${AIM_TEST_THREAD_COUNT}" --title "${_scene_title}"
+            --format svg --out "${_graph}"
+            --format json --out "${_scene}"
     DEPENDS aim_cli "${_case_dir}/input.wfx"
     VERBATIM)
   add_custom_command(OUTPUT "${_viewer}"

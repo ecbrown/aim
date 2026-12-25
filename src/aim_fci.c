@@ -9562,6 +9562,122 @@ static void aim_fci_series_joint(const aim_eto_joint3_summary *j, int rel,
     aim_fci_series_topology(rg, &j->marginal_topology);
 }
 
+static aim_ctx *aim_fci_clone_serial_ctx(const aim_ctx *parent)
+{
+    aim_ctx *sub = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+    if (!sub || !parent) return sub;
+    sub->df_mode = parent->df_mode;
+    sub->df_mode_explicit = parent->df_mode_explicit;
+    sub->df_options = parent->df_options;
+    sub->has_df_options = parent->has_df_options;
+    const int32_t idx_threads = aim_param_find("exec.threads");
+    const int32_t idx_backend = aim_param_find("exec.backend");
+    const int32_t n = (parent->n_params < sub->n_params) ? parent->n_params : sub->n_params;
+    if (parent->params && sub->params) {
+        for (int32_t k = 0; k < n; ++k) {
+            if (k == idx_threads || k == idx_backend) continue;
+            sub->params[k] = parent->params[k];
+        }
+    }
+    return sub;
+}
+
+typedef struct aim_h2p_series_job {
+    int32_t is_hd_plus;
+    double R_cl;
+    double mA;
+    double mB;
+    const char *eb;
+    const char *nb;
+    aim_ctx *sub_ctx[7];
+    int32_t status[7];
+    double gto_nr_E0;
+    double gto_4c_E0;
+    aim_h2p_series_rung rungs[4];
+    aim_eto_joint3_summary magnetic;
+} aim_h2p_series_job;
+
+static void aim_h2p_series_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    aim_h2p_series_job *job = (aim_h2p_series_job *)arg;
+    const double Z[2] = {1.0, 1.0};
+    const double m_vec[2] = {job->mA, job->mB};
+    const double xyz[6] = {0.0, 0.0, -0.5 * job->R_cl, 0.0, 0.0, +0.5 * job->R_cl};
+    /* Heavy jobs run first so dynamic chunk-1 scheduling avoids a long tail. */
+    for (aim_int idx = begin; idx < end; ++idx) {
+        if (idx == 0) {
+            aim_fci_config fc;
+            aim_fci_config_default(&fc);
+            fc.basis_name = job->eb;
+            fc.neo_basis_name = job->nb;
+            fc.net_charge = 1;
+            fc.multiplicity = 2;
+            fc.clamped_bo = 0;
+            fc.enable_neo_fci = 1;
+            fc.enable_relativistic = AIM_FCI_REL_DIRAC_COULOMB_GAUNT;
+            fc.c_au = AIM_C_AU;
+            fc.finite_nucleus = 1;
+            aim_fci_result rn = {0};
+            int32_t rc = aim_run_fci(job->sub_ctx[0], 2, Z, m_vec, xyz, &fc, &rn);
+            if (rc == AIM_OK) {
+                job->gto_4c_E0 = rn.energies_ha[0];
+                aim_fci_result_free(&rn);
+            }
+            job->status[0] = rc;
+        } else if (idx == 1) {
+            job->status[1] = aim_eto_joint_pauli_shielding(job->is_hd_plus ? 1 : 0, &job->magnetic);
+        } else if (idx == 2 || idx == 3) {
+            const int r = (idx == 2) ? 3 : 2;
+            const int rel = (r == AIM_H2P_RUNG_AIM_QUANTUM_REL);
+            const double c = rel ? AIM_C_AU : 1e9;
+            aim_eto_joint3_summary j;
+            memset(&j, 0, sizeof(j));
+            int32_t rc = aim_eto_solve_joint_3body(job->sub_ctx[idx], job->is_hd_plus, job->R_cl, c, rel, 1, &j);
+            if (rc == AIM_OK) aim_fci_series_joint(&j, rel, &job->rungs[r]);
+            job->status[idx] = rc;
+        } else if (idx == 4 || idx == 5) {
+            const int r = (idx == 4) ? 1 : 0;
+            const int rel = (r == AIM_H2P_RUNG_AIM_ETO);
+            aim_eto_dm_config cfg;
+            aim_eto_dm_config_default(&cfg);
+            cfg.R_bohr = job->R_cl;
+            cfg.Z_A = cfg.Z_B = 1.0;
+            cfg.mass_A_me = job->mA;
+            cfg.mass_B_me = job->mB;
+            cfg.c_au = rel ? AIM_C_AU : 1e9;
+            cfg.finite_nucleus = rel;
+            cfg.clamped_bo = 1;
+            cfg.n_xi = 9;
+            cfg.n_eta = 6;
+            aim_h2p_series_rung *rg = &job->rungs[r];
+            int32_t rc = aim_fci_series_clamped(job->sub_ctx[idx], cfg, rel, rg);
+            rg->nu01_cm1 = NAN;
+            rg->joint_R_star_bohr = rg->joint_ze_rel_star_bohr = NAN;
+            rg->joint_N_A = rg->joint_N_B = rg->joint_delta_N_BA = NAN;
+            rg->joint_hess_rank = -1;
+            job->status[idx] = rc;
+        } else if (idx == 6) {
+            aim_fci_config fc;
+            aim_fci_config_default(&fc);
+            fc.basis_name = job->eb;
+            fc.neo_basis_name = job->nb;
+            fc.net_charge = 1;
+            fc.multiplicity = 2;
+            fc.clamped_bo = 0;
+            fc.enable_neo_fci = 1;
+            fc.enable_relativistic = 0;
+            aim_fci_result rn = {0};
+            int32_t rc = aim_run_fci(job->sub_ctx[6], 2, Z, m_vec, xyz, &fc, &rn);
+            if (rc == AIM_OK) {
+                job->gto_nr_E0 = rn.energies_ha[0];
+                aim_fci_result_free(&rn);
+            }
+            job->status[6] = rc;
+        }
+    }
+}
+
 int32_t aim_eval_h2p_hd_series(
     aim_ctx *ctx,
     int32_t is_hd_plus,
@@ -9603,36 +9719,16 @@ int32_t aim_eval_h2p_hd_series(
     out->R_exp_bohr = is_hd_plus ? 2.054803238 : 2.063913867;
     out->nu01_exp_cm1 = is_hd_plus ? 1912.99455 : 2191.126614;
 
-    /* Lab-pinned GTO energies computed locally with the selected bases. */
-    {
-        const double Z[2] = {1.0, 1.0};
-        const double m_vec[2] = {mA, mB};
-        const double xyz[6] = {0.0, 0.0, -0.5 * R_cl, 0.0, 0.0, +0.5 * R_cl};
-        aim_fci_config fc;
-        aim_fci_config_default(&fc);
-        fc.basis_name = eb;
-        fc.neo_basis_name = nb;
-        fc.net_charge = 1;
-        fc.multiplicity = 2;
-        fc.clamped_bo = 0;
-        fc.enable_neo_fci = 1;
-        fc.enable_relativistic = 0;
-        aim_fci_result rn = {0};
-        int32_t rc = aim_run_fci(ctx, 2, Z, m_vec, xyz, &fc, &rn);
-        if (rc != AIM_OK) return rc;
-        out->gto_neo_fci_nr_E0_ha = rn.energies_ha[0];
-        aim_fci_result_free(&rn);
-        fc.enable_relativistic = AIM_FCI_REL_DIRAC_COULOMB_GAUNT;
-        fc.c_au = AIM_C_AU;
-        fc.finite_nucleus = 1;
-        rc = aim_run_fci(ctx, 2, Z, m_vec, xyz, &fc, &rn);
-        if (rc != AIM_OK) return rc;
-        out->gto_neo_fci_4c_E0_ha = rn.energies_ha[0];
-        aim_fci_result_free(&rn);
-    }
-
+    aim_h2p_series_job *job = (aim_h2p_series_job *)calloc(1u, sizeof(*job));
+    if (!job) return AIM_ERR_NOMEM;
+    job->is_hd_plus = is_hd_plus;
+    job->R_cl = R_cl;
+    job->mA = mA;
+    job->mB = mB;
+    job->eb = eb;
+    job->nb = nb;
     for (int r = 0; r < 4; ++r) {
-        aim_h2p_series_rung *rg = &out->rungs[r];
+        aim_h2p_series_rung *rg = &job->rungs[r];
         rg->rung_id = r;
         for (int i = 0; i < 4; ++i) {
             rg->space_cp_nbrc[i] = -1;
@@ -9641,44 +9737,42 @@ int32_t aim_eval_h2p_hd_series(
         rg->spacetime_stationary_rank4 = -1;
         rg->spacetime_event_rank4 = -1;
         rg->spacetime_event_sig4 = 0;
-        int rel = (r == AIM_H2P_RUNG_AIM_ETO || r == AIM_H2P_RUNG_AIM_QUANTUM_REL);
-        double c = rel ? AIM_C_AU : 1e9;
-        int32_t rc;
-        if (r < AIM_H2P_RUNG_AIM_QUANTUM_NR) {
-            aim_eto_dm_config cfg;
-            aim_eto_dm_config_default(&cfg);
-            cfg.R_bohr = R_cl;
-            cfg.Z_A = cfg.Z_B = 1.0;
-            cfg.mass_A_me = mA;
-            cfg.mass_B_me = mB;
-            cfg.c_au = c;
-            cfg.finite_nucleus = rel;
-            cfg.clamped_bo = 1;
-            cfg.n_xi = 9;
-            cfg.n_eta = 6;
-            rc = aim_fci_series_clamped(ctx, cfg, rel, rg);
-            rg->nu01_cm1 = NAN;
-            rg->joint_R_star_bohr = rg->joint_ze_rel_star_bohr = NAN;
-            rg->joint_N_A = rg->joint_N_B = rg->joint_delta_N_BA = NAN;
-            rg->joint_hess_rank = -1;
-        } else {
-            aim_eto_joint3_summary j;
-            rc = aim_eto_solve_joint_3body(ctx, is_hd_plus, R_cl, c, rel, 1, &j);
-            if (rc == AIM_OK) aim_fci_series_joint(&j, rel, rg);
+    }
+    for (int k = 0; k < 7; ++k) {
+        job->sub_ctx[k] = aim_fci_clone_serial_ctx(ctx);
+        if (!job->sub_ctx[k]) {
+            for (int j = 0; j < k; ++j) aim_ctx_destroy(job->sub_ctx[j]);
+            free(job);
+            return AIM_ERR_NOMEM;
         }
-        if (rc != AIM_OK) return rc;
+    }
+    aim_parallel_for(ctx, 7, aim_h2p_series_worker, job);
+    for (int k = 0; k < 7; ++k) aim_ctx_destroy(job->sub_ctx[k]);
+
+    static const int check_order[7] = {6, 0, 5, 4, 3, 2, 1};
+    for (int k = 0; k < 7; ++k) {
+        if (job->status[check_order[k]] != AIM_OK) {
+            int32_t rc = job->status[check_order[k]];
+            free(job);
+            return rc;
+        }
+    }
+    out->gto_neo_fci_nr_E0_ha = job->gto_nr_E0;
+    out->gto_neo_fci_4c_E0_ha = job->gto_4c_E0;
+    for (int r = 0; r < 4; ++r) {
+        out->rungs[r] = job->rungs[r];
+        aim_h2p_series_rung *rg = &out->rungs[r];
+        int rel = (r == AIM_H2P_RUNG_AIM_ETO || r == AIM_H2P_RUNG_AIM_QUANTUM_REL);
         rg->rel_shift_ha = rel ? rg->E0_ha - out->rungs[r - 1].E0_ha : 0.0;
         rg->abs_err_vs_exp_ha = fabs(rg->E0_ha - out->E_exp_ha);
         rg->abs_err_vs_exp_cm1 = rg->abs_err_vs_exp_ha * cm1_per_ha;
     }
-    aim_eto_joint3_summary magnetic = {0};
-    int32_t rc = aim_eto_joint_pauli_shielding(out->is_hd_plus, &magnetic);
-    if (rc != AIM_OK) return rc;
-    memcpy(out->sigma_pauli_ppm, magnetic.sigma_pauli_ppm, sizeof(out->sigma_pauli_ppm));
-    out->sigma_pauli_electron_ppm = magnetic.sigma_pauli_electron_ppm;
-    out->sigma_pauli_ground_energy_ha = magnetic.sigma_pauli_ground_energy_ha;
-    out->sigma_pauli_modes_radial = magnetic.sigma_pauli_modes_radial;
-    out->sigma_pauli_nxi = magnetic.sigma_pauli_nxi;
-    out->sigma_pauli_neta = magnetic.sigma_pauli_neta;
+    memcpy(out->sigma_pauli_ppm, job->magnetic.sigma_pauli_ppm, sizeof(out->sigma_pauli_ppm));
+    out->sigma_pauli_electron_ppm = job->magnetic.sigma_pauli_electron_ppm;
+    out->sigma_pauli_ground_energy_ha = job->magnetic.sigma_pauli_ground_energy_ha;
+    out->sigma_pauli_modes_radial = job->magnetic.sigma_pauli_modes_radial;
+    out->sigma_pauli_nxi = job->magnetic.sigma_pauli_nxi;
+    out->sigma_pauli_neta = job->magnetic.sigma_pauli_neta;
+    free(job);
     return AIM_OK;
 }

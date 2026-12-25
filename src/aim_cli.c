@@ -4883,7 +4883,7 @@ static int cli_verify_one(
             cli_note_unresolved(unresolved, sizeof(unresolved), "host_energy_manifest_absent");
         } else if (wfn) {
             aim_energy_breakdown energy;
-            const int32_t energy_rc = aim_recompute_total_energy(NULL, wfn, NULL, &energy);
+            const int32_t energy_rc = aim_recompute_total_energy((aim_ctx *)vctx, wfn, NULL, &energy);
             if (energy_rc == AIM_OK || energy_rc == AIM_ERR_UNSUPPORTED) {
                 if (!cli_scalar_term_audit(spec, wfn, &energy, energy_rc, unresolved, sizeof(unresolved))) ok = 0;
             } else {
@@ -4892,7 +4892,7 @@ static int cli_verify_one(
             }
         } else if (d) {
             double terms[4] = {NAN, NAN, NAN, NAN};
-            (void)aim_4c_mol_ref_native_terms(NULL, d, terms);
+            (void)aim_4c_mol_ref_native_terms((aim_ctx *)vctx, d, terms);
             double e_ext = 0.0;
             int32_t n_ext = 0;
             if (aim_wfx_4c_density_external_charge_self_energy(d, &e_ext, &n_ext) == AIM_OK && n_ext > 0) {
@@ -4995,7 +4995,7 @@ static int cmd_verify(int argc, char **argv)
     cli_param_bag_init(&bag);
 
     for (int i = 2; i < argc; ++i) {
-        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_VERIFY | CLI_DOM_SYM | CLI_DOM_JET, argc, argv, &i);
+        int prc = cli_param_bag_try_parse(&bag, CLI_DOM_EXEC | CLI_DOM_VERIFY | CLI_DOM_SYM | CLI_DOM_JET, argc, argv, &i);
         if (prc < 0) { cli_param_bag_free(&bag); return 2; }
         if (prc > 0) continue;
         if (strcmp(argv[i], "--audit") == 0) {
@@ -5041,7 +5041,7 @@ static int cmd_verify(int argc, char **argv)
                 AIM_CLI_NAME, AIM_CLI_NAME);
         return 2;
     }
-    aim_ctx *vctx = cli_ctx_create_with_bag(1, 0, &bag);
+    aim_ctx *vctx = cli_ctx_create_with_bag(0, 0, &bag);
     cli_param_bag_free(&bag);
     if (!vctx) return 1;
     const cli_qc_energy *qc = compare_energy ? &energy : NULL;
@@ -8350,15 +8350,25 @@ static int cmd_corpus(int argc, char **argv)
     return (rc == AIM_OK) ? 0 : 1;
 }
 
+static int32_t cli_scene_export_one(const aim_scene *sc, const char *fmt, const char *out_path)
+{
+    if (strcmp(fmt, "js") == 0) return aim_scene_export_web_js(sc, "mol", 0, out_path);
+    if (strcmp(fmt, "svg") == 0) return aim_scene_export_svg(sc, out_path);
+    if (strcmp(fmt, "u3d") == 0) return aim_scene_export_u3d(sc, out_path);
+    return aim_scene_export_json(sc, out_path);
+}
+
 static int cmd_scene(int argc, char **argv)
 {
+    enum { MAX_SCENE_OUTS = 16 };
     if (argc < 3) {
-        fprintf(stderr, "Usage: %s scene <path> [--format js|json|svg|u3d] [--out file] [--title title] [--df exact|polish|only|cartoon|off] [--cartoon] [--df-* ...]\n", AIM_CLI_NAME);
+        fprintf(stderr, "Usage: %s scene <path> [--format js|json|svg|u3d] [--out file]... [--title title] [--df exact|polish|only|cartoon|off] [--cartoon] [--df-* ...]\n", AIM_CLI_NAME);
         return 2;
     }
     const char *in_path = argv[2];
-    const char *fmt = "json";
-    const char *out_path = NULL;
+    const char *fmts[MAX_SCENE_OUTS];
+    const char *outs[MAX_SCENE_OUTS];
+    int n_fmts = 0, n_outs = 0;
     const char *title = NULL;
     int32_t df_mode = -1;
     aim_gaussian_df_options df_opt;
@@ -8373,10 +8383,15 @@ static int cmd_scene(int argc, char **argv)
         int drc = cli_parse_df_arg(argc, argv, &i, &df_mode, &df_opt, &has_df_opt, &bag);
         if (drc < 0) { cli_param_bag_free(&bag); return 2; }
         if (drc > 0) continue;
-        if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) fmt = argv[++i];
-        else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) out_path = argv[++i];
-        else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) title = argv[++i];
-        else {
+        if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
+            if (n_fmts >= MAX_SCENE_OUTS) { cli_param_bag_free(&bag); return 2; }
+            fmts[n_fmts++] = argv[++i];
+        } else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
+            if (n_outs >= MAX_SCENE_OUTS) { cli_param_bag_free(&bag); return 2; }
+            outs[n_outs++] = argv[++i];
+        } else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) {
+            title = argv[++i];
+        } else {
             int prc = cli_param_bag_try_parse(&bag, scene_doms, argc, argv, &i);
             if (prc < 0) { cli_param_bag_free(&bag); return 2; }
             if (prc > 0) continue;
@@ -8387,20 +8402,35 @@ static int cmd_scene(int argc, char **argv)
     (void)df_mode;
     (void)df_opt;
     (void)has_df_opt;
-    if (strcmp(fmt, "json") && strcmp(fmt, "js") && strcmp(fmt, "svg") && strcmp(fmt, "u3d")) {
-        cli_param_bag_free(&bag);
-        return 2;
+    if (n_fmts == 0) fmts[n_fmts++] = "json";
+    for (int k = 0; k < n_fmts; ++k) {
+        if (strcmp(fmts[k], "json") && strcmp(fmts[k], "js") && strcmp(fmts[k], "svg") && strcmp(fmts[k], "u3d")) {
+            cli_param_bag_free(&bag);
+            return 2;
+        }
     }
-    if (!out_path) {
-        int n = snprintf(out_buf, sizeof(out_buf), "%s.%s", in_path, fmt);
+    if (n_fmts > 1 || n_outs > 1) {
+        if (n_fmts != n_outs) {
+            fprintf(stderr, "ERROR: multiple scene outputs require matching --format and --out pairs\n");
+            cli_param_bag_free(&bag);
+            return 2;
+        }
+    } else if (n_outs == 0) {
+        int n = snprintf(out_buf, sizeof(out_buf), "%s.%s", in_path, fmts[0]);
         if (n < 0 || (size_t)n >= sizeof(out_buf)) { cli_param_bag_free(&bag); return 2; }
-        out_path = out_buf;
+        outs[n_outs++] = out_buf;
+    }
+    int has_svg = 0, has_nonsvg = 0;
+    for (int k = 0; k < n_fmts; ++k) {
+        if (strcmp(fmts[k], "svg") == 0) has_svg = 1;
+        else has_nonsvg = 1;
     }
     aim_ctx *ctx = cli_ctx_create_with_bag(0, 0, &bag);
     cli_param_bag_free(&bag);
     if (!ctx) return 1;
+    const int explicit_flow_rings = aim_ctx_param_is_set(ctx, aim_param_find("scene.flow_rings"));
     /* A flat SVG figure shows the regular in-plane fan only, unless the rings are asked for. */
-    if (strcmp(fmt, "svg") == 0 && !aim_ctx_param_is_set(ctx, aim_param_find("scene.flow_rings")))
+    if (has_svg && !has_nonsvg && !explicit_flow_rings)
         (void)aim_ctx_set_param_i64(ctx, "scene.flow_rings", 0);
     aim_wfn *wfn = NULL;
     aim_gaussian_df *gdf = NULL;
@@ -8447,11 +8477,8 @@ static int cmd_scene(int argc, char **argv)
             memset(&sc, 0, sizeof(sc));
             int32_t rc = aim_scene_build_stored(in_path, title, AIM_SCENE_INCLUDE_CPS | AIM_SCENE_INCLUDE_BONDS, &sc);
             aim_ctx_destroy(ctx);
-            if (rc == AIM_OK) {
-                if (strcmp(fmt, "js") == 0) rc = aim_scene_export_web_js(&sc, "mol", 0, out_path);
-                else if (strcmp(fmt, "svg") == 0) rc = aim_scene_export_svg(&sc, out_path);
-                else if (strcmp(fmt, "u3d") == 0) rc = aim_scene_export_u3d(&sc, out_path);
-                else rc = aim_scene_export_json(&sc, out_path);
+            for (int k = 0; rc == AIM_OK && k < n_fmts; ++k) {
+                rc = cli_scene_export_one(&sc, fmts[k], outs[k]);
             }
             const int32_t ncps = sc.n_cps, nlines = sc.n_lines;
             aim_scene_free(&sc);
@@ -8460,8 +8487,10 @@ static int cmd_scene(int argc, char **argv)
                         in_path, (int)rc);
                 return 1;
             }
-            printf("SCENE %s -> %s (format=%s, cps=%d, lines=%d, layers=stored_graph: four-component J0 project)\n",
-                   in_path, out_path, fmt, (int)ncps, (int)nlines);
+            for (int k = 0; k < n_fmts; ++k) {
+                printf("SCENE %s -> %s (format=%s, cps=%d, lines=%d, layers=stored_graph: four-component J0 project)\n",
+                       in_path, outs[k], fmts[k], (int)ncps, (int)nlines);
+            }
             return 0;
         }
     }
@@ -8473,31 +8502,48 @@ static int cmd_scene(int argc, char **argv)
         return 1;
     }
     aim_scene sc;
+    int64_t eff_layers_i64 = AIM_SCENE_ALL;
+    (void)aim_ctx_get_param_i64(ctx, "scene.layers", &eff_layers_i64);
+    uint32_t eff_flags = (uint32_t)eff_layers_i64;
     /* The scene command has no independent state selector; both readers consume this exact H5 molecule spec. */
     ctx->scene_saved_topology_spec = is_h5_path_like(in_path) ? in_path : NULL;
     int32_t rc = aim_scene_build(ctx, eval_wfn, in_path, AIM_SCENE_ALL, &sc);
     ctx->scene_saved_topology_spec = NULL;
-    aim_gaussian_df_destroy(gdf);
-    aim_wfn_destroy(wfn);
-    aim_ctx_destroy(ctx);
     if (rc == AIM_OK && title) {
         size_t length = strlen(title);
         if (length >= sizeof(sc.title)) rc = AIM_ERR_RANGE;
         else memcpy(sc.title, title, length + 1);
     }
-    if (rc == AIM_OK) {
-        if (strcmp(fmt, "js") == 0) rc = aim_scene_export_web_js(&sc, "mol", 0, out_path);
-        else if (strcmp(fmt, "svg") == 0) rc = aim_scene_export_svg(&sc, out_path);
-        else if (strcmp(fmt, "u3d") == 0) rc = aim_scene_export_u3d(&sc, out_path);
-        else rc = aim_scene_export_json(&sc, out_path);
+    aim_scene sc_svg;
+    int have_svg_clone = 0;
+    memset(&sc_svg, 0, sizeof(sc_svg));
+    if (rc == AIM_OK && has_svg && has_nonsvg && !explicit_flow_rings) {
+        (void)aim_ctx_set_param_i64(ctx, "scene.flow_rings", 0);
+        ctx->scene_reuse_base = &sc;
+        rc = aim_scene_build(ctx, eval_wfn, in_path, eff_flags, &sc_svg);
+        ctx->scene_reuse_base = NULL;
+        if (rc == AIM_OK) have_svg_clone = 1;
     }
-    int32_t ncps = sc.n_cps, nlines = sc.n_lines;
+    int32_t out_cps[MAX_SCENE_OUTS], out_lines[MAX_SCENE_OUTS];
+    for (int k = 0; rc == AIM_OK && k < n_fmts; ++k) {
+        const aim_scene *use_sc = (have_svg_clone && strcmp(fmts[k], "svg") == 0) ? &sc_svg : &sc;
+        out_cps[k] = use_sc->n_cps;
+        out_lines[k] = use_sc->n_lines;
+        rc = cli_scene_export_one(use_sc, fmts[k], outs[k]);
+    }
+    if (have_svg_clone) aim_scene_free(&sc_svg);
     aim_scene_free(&sc);
+    aim_gaussian_df_destroy(gdf);
+    aim_wfn_destroy(wfn);
+    aim_ctx_destroy(ctx);
     if (rc != AIM_OK) {
         fprintf(stderr, "ERROR: scene export failed (rc=%d)\n", (int)rc);
         return 1;
     }
-    printf("SCENE %s -> %s (format=%s, cps=%d, lines=%d)\n", in_path, out_path, fmt, (int)ncps, (int)nlines);
+    for (int k = 0; k < n_fmts; ++k) {
+        printf("SCENE %s -> %s (format=%s, cps=%d, lines=%d)\n",
+               in_path, outs[k], fmts[k], (int)out_cps[k], (int)out_lines[k]);
+    }
     return 0;
 }
 

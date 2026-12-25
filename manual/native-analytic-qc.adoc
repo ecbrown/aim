@@ -363,7 +363,7 @@ in which the constant phase latexmath:[\exp(-\mathrm{i}\,b\,\mathbf k_\mu\cdot\m
 H(b)=H_0+\mathrm{i}\,b\,H_1+O(b^2),
 ++++
 
-with a real latexmath:[H_1] that is built from three first-order tensors of the AO basis and one connection. The tensors are the overlap latexmath:[s], the one-electron operator latexmath:[t] (the London parts of the kinetic and nuclear terms and the real differential Zeeman term latexmath:[-\tfrac12((\mathbf r-\mathbf O)\times\nabla)_b], representing latexmath:[+\tfrac{\mathrm i}{2}L_b] in latexmath:[H_0+\mathrm i b H_1]) and the two-electron tensor latexmath:[G]. The connection latexmath:[C\to C\,(1-\tfrac12\,b\,\tilde s)] (with latexmath:[\tilde s=C_0^T s C_0]) keeps the field-dependent orbitals orthonormal. The diamagnetic operator is of second order and enters no first-order density. The tensors are covariant, not invariant, under the gauge origin (below).
+with a real latexmath:[H_1] that is built from three first-order tensors of the AO basis and one connection. The tensors are the overlap latexmath:[s], the one-electron operator latexmath:[t] (the London parts of the kinetic and nuclear terms and the real differential Zeeman term latexmath:[-\tfrac12((\mathbf r-\mathbf O)\times\nabla)_b], representing latexmath:[+\tfrac{\mathrm i}{2}L_b] in latexmath:[H_0 + \mathrm i b H_1]) and the two-electron tensor latexmath:[G]. The connection latexmath:[C\to C\,(1-\tfrac12\,b\,\tilde s)] (with latexmath:[\tilde s=C_0^T s C_0]) keeps the field-dependent orbitals orthonormal. The diamagnetic operator is of second order and enters no first-order density. The tensors are covariant, not invariant, under the gauge origin (below).
 
 ==== Variables and the state-averaged stationarity
 

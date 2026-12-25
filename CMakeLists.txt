@@ -3205,7 +3205,10 @@ set(_aim_tetrahedrane "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/tetrahedrane_rhf_d
 add_custom_command(
   OUTPUT "${_aim_gallery}/gallery.json" "${_aim_gallery}/water.svg" "${_aim_gallery}/tetrahedrane.svg"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${_aim_gallery}"
-  COMMAND "${CMAKE_COMMAND}" -E env OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+  COMMAND "${CMAKE_COMMAND}" -E env
+          "AIM_TEST_THREAD_COUNT=${AIM_TEST_THREAD_COUNT}"
+          "OMP_NUM_THREADS=${AIM_TEST_THREAD_COUNT}"
+          "MKL_NUM_THREADS=1" "OPENBLAS_NUM_THREADS=1" "BLIS_NUM_THREADS=1" "VECLIB_MAXIMUM_THREADS=1"
           "$<TARGET_FILE:aim_gallery_gen>" "${_aim_tetrahedrane}" "${_aim_gallery}/gallery.json"
           "${_aim_gallery}/water.svg" "${_aim_gallery}/tetrahedrane.svg"
   DEPENDS aim_gallery_gen "${_aim_tetrahedrane}"
@@ -3622,7 +3625,7 @@ set_tests_properties(c_fci_dirac_clamped_cli PROPERTIES RESOURCE_LOCK fci_dirac_
 #                 built, in no gate, and Skipped (exit 77, tests/aim_test_skip.h) with their reason unless
 #                 AIM_RUN_EXPERIMENTAL=1 is set; AIM_RUN_EXPERIMENTAL=1 ctest -L experimental runs them.
 # (CONVENTIONS.md, Section 9, item 15 records the same.)
-set(AIM_SLOW_TESTS c_warning_levels c_sym_state c_sym_cli c_bie_sector manual_series_verify manual_provenance_verify c_manual_provenance
+set(AIM_SLOW_TESTS c_warning_levels c_sym_state c_sym_cli c_bie_sector manual_provenance_prepare manual_series_verify manual_provenance_verify c_manual_provenance
     c_gasscf_magnetic_ref c_gasscf_magnetic_io
     c_integrals_provider_libcint
     c_fci_stark c_fci_eto_jets c_fci_eto_jets_cli c_fci_joint_shielding c_ion_precision c_mc_aim c_mc_rel
@@ -3646,7 +3649,7 @@ list(APPEND _aim_worker_tests c_ks_partition_b3lyp_water c_ks_partition_lsda_wat
      c_cps_orbit c_cps_orbit_nonbenzene c_cps_orbit_benzene c_bie_partition_hehyd c_bie_partition_held
      c_bie_partition_h4 c_bie_partition_water c_bie_partition_asymmetric_nna)
 set(_aim_configurable_worker_tests c_fci_stark c_fci_eto_jets c_fci_eto_jets_cli c_fci_pair_archive c_fci_joint_shielding c_gasscf_xyz_ints c_h5_graph_refine c_legacy_wall c_response_si
-    c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_verify)
+    c_selector_fields c_spin_coupling_abx c_keith_bader_oviedo_corpus c_example_annulene_aromaticity c_example_atomless_basins_vs_mulliken manual_provenance_prepare manual_provenance_verify)
 list(APPEND AIM_SLOW_TESTS c_flow_wedge c_flow_determinism c_annulene_gasscf_h2_correlated)
 # the H4^3+ corner with a four-component electron slot: the flux of the small-component density integrates four basins of a 163840-dimensional state
 set(_aim_fci_neo_4c_h4_cases c_fci_neo_4c_h4_td c_fci_neo_4c_h4_field)

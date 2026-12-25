@@ -25,7 +25,12 @@ trap 'rm -rf "$work"' EXIT
 (
     cd "$work"
     "$latex" -halt-on-error -interaction=nonstopmode -file-line-error "$name.tex" > "$name.output" || { tail -50 "$name.output" >&2; exit 1; }
-    "$latex" -halt-on-error -interaction=nonstopmode -file-line-error "$name.tex" > "$name.output" || { tail -50 "$name.output" >&2; exit 1; }
+    if [ -s "$name.toc" ] || grep -Eq 'Rerun to get|Label\(s\) may have changed|Table widths have changed|rerunfilecheck' "$name.output"; then
+        "$latex" -halt-on-error -interaction=nonstopmode -file-line-error "$name.tex" > "$name.output" || { tail -50 "$name.output" >&2; exit 1; }
+        if grep -Eq 'Rerun to get|Label\(s\) may have changed|Table widths have changed' "$name.output"; then
+            "$latex" -halt-on-error -interaction=nonstopmode -file-line-error "$name.tex" > "$name.output" || { tail -50 "$name.output" >&2; exit 1; }
+        fi
+    fi
 )
 mv -f "$work/$name.pdf" "$base.pdf"
 mv -f "$work/$name.html" "$base.html"

@@ -475,6 +475,43 @@ static struct water_frame *water_frame_at(struct water_frames *frames, double t)
     return NULL;
 }
 
+static aim_ctx *gallery_serial_child_ctx(void)
+{
+    aim_ctx *sub = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+    if (!sub) return NULL;
+    if (aim_ctx_set_param_f64(sub, "scene.path_max_step", 0.005) != AIM_OK ||
+        aim_ctx_set_param_i64(sub, "scene.path_max_steps", 4096) != AIM_OK) {
+        aim_ctx_destroy(sub);
+        return NULL;
+    }
+    return sub;
+}
+
+typedef struct water_batch_job {
+    struct water_frame *items;
+    int insertion;
+    int *status;
+} water_batch_job;
+
+static void water_batch_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    water_batch_job *job = (water_batch_job *)arg;
+    aim_ctx *sub = gallery_serial_child_ctx();
+    if (!sub) {
+        for (aim_int i = begin; i < end; ++i) job->status[i] = 0;
+        return;
+    }
+    const double denom = job->insertion ? (double)(WATER_UNIFORM_FRAMES - 1) : 6.0;
+    for (aim_int i = begin; i < end; ++i) {
+        memset(&job->items[i], 0, sizeof(job->items[i]));
+        aim_wfn *wfn = water(sub, &job->items[i], (double)i / denom, job->insertion);
+        job->status[i] = wfn != NULL ? 1 : 0;
+        aim_wfn_destroy(wfn);
+    }
+    aim_ctx_destroy(sub);
+}
+
 static int water_series(FILE *out, aim_ctx *ctx, const char *svg)
 {
     struct water_frames frames = {0};
@@ -482,25 +519,31 @@ static int water_series(FILE *out, aim_ctx *ctx, const char *svg)
     size_t event_count = 0, hh_event = WATER_EVENT_CAPACITY;
     int ok = 0;
     fputs("{\"scissor\":[", out);
+    struct water_frame scissor[7];
+    int scissor_ok[7] = {0};
+    memset(scissor, 0, sizeof(scissor));
+    water_batch_job scissor_job = {scissor, 0, scissor_ok};
+    aim_parallel_for(ctx, 7, water_batch_worker, &scissor_job);
     for (int i = 0; i < 7; ++i) {
-        struct water_frame f = {0};
-        aim_wfn *wfn = water(ctx, &f, i / 6.0, 0);
         if (i) fputc(',', out);
-        water_record(out, &f);
-        if (i == 3 && (!wfn || aim_scene_export_svg(&f.scene, svg) != AIM_OK)) {
-            aim_wfn_destroy(wfn);
-            aim_scene_free(&f.scene);
-            return 0;
-        }
-        aim_wfn_destroy(wfn);
-        aim_scene_free(&f.scene);
+        water_record(out, &scissor[i]);
     }
+    if (!scissor_ok[3] || aim_scene_export_svg(&scissor[3].scene, svg) != AIM_OK) {
+        for (int i = 0; i < 7; ++i) aim_scene_free(&scissor[i].scene);
+        return 0;
+    }
+    for (int i = 0; i < 7; ++i) aim_scene_free(&scissor[i].scene);
+
     const size_t uniform_count = WATER_UNIFORM_FRAMES;
+    frames.capacity = uniform_count + (size_t)WATER_MAX_EVENT_STEPS * 16u;
+    frames.items = calloc(frames.capacity, sizeof(*frames.items));
+    int uniform_ok[WATER_UNIFORM_FRAMES] = {0};
+    if (!frames.items) goto done;
+    frames.count = uniform_count;
+    water_batch_job uniform_job = {frames.items, 1, uniform_ok};
+    aim_parallel_for(ctx, (aim_int)uniform_count, water_batch_worker, &uniform_job);
     for (size_t i = 0; i < uniform_count; ++i) {
-        size_t index = 0;
-        const double t = (double)i / (double)(uniform_count - 1);
-        if (!water_frames_add(ctx, &frames, t, &index)) goto done;
-        const struct water_frame *f = &frames.items[index];
+        const struct water_frame *f = &frames.items[i];
         fprintf(stderr, "Insertion uniform t=%.6f computed=%d H-H=%d CPs=%d\n",
                 f->t, f->computed, f->hh, f->scene.n_cps);
     }
@@ -996,7 +1039,16 @@ int main(int argc, char **argv)
               "       aim_gallery_gen --water-contour-basins water.wfx figure.svg\n", stderr);
         return EXIT_FAILURE;
     }
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 4);
+    int32_t n_workers = 4;
+    const char *env_t = getenv("AIM_TEST_THREAD_COUNT");
+    if (env_t && *env_t) {
+        char *end = NULL;
+        long parsed = strtol(env_t, &end, 10);
+        if (end != env_t && *end == '\0' && parsed >= 1L && parsed <= (long)INT32_MAX) {
+            n_workers = (int32_t)parsed;
+        }
+    }
+    aim_ctx *ctx = aim_ctx_create(n_workers > 1 ? AIM_EXEC_OSTHREAD : AIM_EXEC_SERIAL, n_workers);
     if (!ctx) return EXIT_FAILURE;
     if (intro || basins || contours) {
         int ok = intro ? water_intro(ctx, argv[2], argv[3]) :

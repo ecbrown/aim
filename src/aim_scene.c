@@ -383,7 +383,28 @@ static int32_t aim_scene_contour_add_segment(aim_scene_contour_node *nodes, aim_
     return AIM_OK;
 }
 
-static int32_t aim_scene_contour_emit_path(aim_scene *sc, double level,
+typedef struct aim_scene_contour_path_buf {
+    int32_t n_pts;
+    double *pts_xyz;
+} aim_scene_contour_path_buf;
+
+typedef struct aim_scene_contour_level_out {
+    aim_scene_contour_path_buf *paths;
+    int32_t n_paths;
+    int32_t cap_paths;
+    int32_t status;
+} aim_scene_contour_level_out;
+
+static void aim_scene_contour_level_out_free(aim_scene_contour_level_out *lo)
+{
+    if (!lo || !lo->paths) return;
+    for (int32_t i = 0; i < lo->n_paths; ++i) free(lo->paths[i].pts_xyz);
+    free(lo->paths);
+    lo->paths = NULL;
+    lo->n_paths = lo->cap_paths = 0;
+}
+
+static int32_t aim_scene_contour_emit_path(aim_scene_contour_level_out *lo,
                                            aim_scene_contour_node *nodes, aim_scene_contour_segment *segments,
                                            int32_t start_node, int32_t first_segment, double *path_xyz,
                                            int32_t max_path_pts)
@@ -408,55 +429,76 @@ static int32_t aim_scene_contour_emit_path(aim_scene *sc, double level,
         }
     }
     if (n_pts < 2) return AIM_OK;
-    return aim_scene_append_line(sc, AIM_SCENE_LINE_CONTOUR, -1, -1, level, n_pts, path_xyz)
-        ? AIM_OK : AIM_ERR_NOMEM;
+    if (lo->n_paths == lo->cap_paths) {
+        int32_t ncap = lo->cap_paths ? lo->cap_paths * 2 : 16;
+        if (ncap < lo->cap_paths || (size_t)ncap > SIZE_MAX / sizeof(*lo->paths)) return AIM_ERR_RANGE;
+        aim_scene_contour_path_buf *np =
+            (aim_scene_contour_path_buf *)realloc(lo->paths, (size_t)ncap * sizeof(*np));
+        if (!np) return AIM_ERR_NOMEM;
+        lo->paths = np;
+        lo->cap_paths = ncap;
+    }
+    double *copy = (double *)malloc((size_t)n_pts * 3u * sizeof(double));
+    if (!copy) return AIM_ERR_NOMEM;
+    memcpy(copy, path_xyz, (size_t)n_pts * 3u * sizeof(double));
+    lo->paths[lo->n_paths].n_pts = n_pts;
+    lo->paths[lo->n_paths].pts_xyz = copy;
+    ++lo->n_paths;
+    return AIM_OK;
 }
 
-static int32_t aim_scene_trace_plane_contours(aim_scene *sc, const double *grid,
-                                              const double org[3], const double u_ax[3], const double v_ax[3],
-                                              double span, const double *levels, size_t n_levels)
-{
-    enum { NG = AIM_SCENE_CONTOUR_GRID };
-    const size_t edge_count = (size_t)NG * (size_t)(NG - 1);
-    const size_t max_nodes_sz = 2u * edge_count;
-    const size_t max_segments_sz = 2u * (size_t)(NG - 1) * (size_t)(NG - 1);
-    if (max_nodes_sz > (size_t)INT32_MAX || max_segments_sz > (size_t)INT32_MAX) return AIM_ERR_RANGE;
-    const int32_t max_nodes = (int32_t)max_nodes_sz;
-    const int32_t max_segments = (int32_t)max_segments_sz;
-    const double range = 2.0 * span;
-    double axis[NG];
-    for (int i = 0; i < NG; ++i) axis[i] = -span + (range * (double)i) / (double)(NG - 1);
+typedef struct aim_scene_contour_job {
+    const double *grid;
+    const double *org;
+    const double *u_ax;
+    const double *v_ax;
+    const double *axis;
+    const double *levels;
+    size_t edge_count;
+    size_t max_nodes_sz;
+    size_t max_segments_sz;
+    int32_t max_nodes;
+    int32_t max_segments;
+    aim_scene_contour_level_out *outs;
+} aim_scene_contour_job;
 
-    for (size_t il = 0; il < n_levels; ++il) {
-        const double lv = levels[il];
-        int32_t *horizontal = (int32_t *)malloc(edge_count * sizeof(int32_t));
-        int32_t *vertical = (int32_t *)malloc(edge_count * sizeof(int32_t));
-        aim_scene_contour_node *nodes = (aim_scene_contour_node *)calloc(max_nodes_sz, sizeof(*nodes));
-        aim_scene_contour_segment *segments = (aim_scene_contour_segment *)malloc(max_segments_sz * sizeof(*segments));
-        double *path_xyz = (double *)malloc((max_segments_sz + 1u) * 3u * sizeof(double));
+static void aim_scene_contour_level_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    enum { NG = AIM_SCENE_CONTOUR_GRID };
+    aim_scene_contour_job *job = (aim_scene_contour_job *)arg;
+    for (aim_int il = begin; il < end; ++il) {
+        aim_scene_contour_level_out *lo = &job->outs[il];
+        const double lv = job->levels[il];
+        int32_t *horizontal = (int32_t *)malloc(job->edge_count * sizeof(int32_t));
+        int32_t *vertical = (int32_t *)malloc(job->edge_count * sizeof(int32_t));
+        aim_scene_contour_node *nodes = (aim_scene_contour_node *)calloc(job->max_nodes_sz, sizeof(*nodes));
+        aim_scene_contour_segment *segments = (aim_scene_contour_segment *)malloc(job->max_segments_sz * sizeof(*segments));
+        double *path_xyz = (double *)malloc((job->max_segments_sz + 1u) * 3u * sizeof(double));
         if (!horizontal || !vertical || !nodes || !segments || !path_xyz) {
             free(horizontal); free(vertical); free(nodes); free(segments); free(path_xyz);
-            return AIM_ERR_NOMEM;
+            lo->status = AIM_ERR_NOMEM;
+            continue;
         }
-        for (size_t e = 0; e < edge_count; ++e) horizontal[e] = vertical[e] = -1;
+        for (size_t e = 0; e < job->edge_count; ++e) horizontal[e] = vertical[e] = -1;
         int32_t n_nodes = 0, n_segments = 0, rc = AIM_OK;
         for (int iy = 0; iy < NG - 1 && rc == AIM_OK; ++iy) {
-            const double y0 = axis[iy], y1 = axis[iy + 1];
+            const double y0 = job->axis[iy], y1 = job->axis[iy + 1];
             for (int ix = 0; ix < NG - 1 && rc == AIM_OK; ++ix) {
-                const double x0 = axis[ix], x1 = axis[ix + 1];
-                const double f00 = grid[(size_t)iy * NG + ix] - lv;
-                const double f10 = grid[(size_t)iy * NG + ix + 1] - lv;
-                const double f11 = grid[(size_t)(iy + 1) * NG + ix + 1] - lv;
-                const double f01 = grid[(size_t)(iy + 1) * NG + ix] - lv;
+                const double x0 = job->axis[ix], x1 = job->axis[ix + 1];
+                const double f00 = job->grid[(size_t)iy * NG + ix] - lv;
+                const double f10 = job->grid[(size_t)iy * NG + ix + 1] - lv;
+                const double f11 = job->grid[(size_t)(iy + 1) * NG + ix + 1] - lv;
+                const double f01 = job->grid[(size_t)(iy + 1) * NG + ix] - lv;
                 int32_t crossing[4] = {-1, -1, -1, -1};
                 rc = aim_scene_contour_edge_node(horizontal, (size_t)iy * (NG - 1) + ix,
-                    f00, f10, x0, y0, x1, y0, org, u_ax, v_ax, nodes, &n_nodes, max_nodes, &crossing[0]);
+                    f00, f10, x0, y0, x1, y0, job->org, job->u_ax, job->v_ax, nodes, &n_nodes, job->max_nodes, &crossing[0]);
                 if (rc == AIM_OK) rc = aim_scene_contour_edge_node(vertical, (size_t)iy * NG + ix + 1u,
-                    f10, f11, x1, y0, x1, y1, org, u_ax, v_ax, nodes, &n_nodes, max_nodes, &crossing[1]);
+                    f10, f11, x1, y0, x1, y1, job->org, job->u_ax, job->v_ax, nodes, &n_nodes, job->max_nodes, &crossing[1]);
                 if (rc == AIM_OK) rc = aim_scene_contour_edge_node(horizontal, (size_t)(iy + 1) * (NG - 1) + ix,
-                    f01, f11, x0, y1, x1, y1, org, u_ax, v_ax, nodes, &n_nodes, max_nodes, &crossing[2]);
+                    f01, f11, x0, y1, x1, y1, job->org, job->u_ax, job->v_ax, nodes, &n_nodes, job->max_nodes, &crossing[2]);
                 if (rc == AIM_OK) rc = aim_scene_contour_edge_node(vertical, (size_t)iy * NG + ix,
-                    f00, f01, x0, y0, x0, y1, org, u_ax, v_ax, nodes, &n_nodes, max_nodes, &crossing[3]);
+                    f00, f01, x0, y0, x0, y1, job->org, job->u_ax, job->v_ax, nodes, &n_nodes, job->max_nodes, &crossing[3]);
                 if (rc != AIM_OK) break;
 
                 int ncross = 0;
@@ -464,7 +506,7 @@ static int32_t aim_scene_trace_plane_contours(aim_scene *sc, const double *grid,
                 if (ncross == 2) {
                     int32_t a = -1, b = -1;
                     for (int e = 0; e < 4; ++e) if (crossing[e] >= 0) { if (a < 0) a = crossing[e]; else b = crossing[e]; }
-                    rc = aim_scene_contour_add_segment(nodes, segments, &n_segments, max_segments, a, b);
+                    rc = aim_scene_contour_add_segment(nodes, segments, &n_segments, job->max_segments, a, b);
                 } else if (ncross == 4) {
                     /* The normalized bilinear determinant is the asymptotic
                      * decider. Its strict tie rule matches the zero-saddle case. */
@@ -472,15 +514,15 @@ static int32_t aim_scene_trace_plane_contours(aim_scene *sc, const double *grid,
                     const long double q = ((long double)f00 / scale) * ((long double)f11 / scale) -
                                           ((long double)f10 / scale) * ((long double)f01 / scale);
                     if (q < 0.0L) {
-                        rc = aim_scene_contour_add_segment(nodes, segments, &n_segments, max_segments,
+                        rc = aim_scene_contour_add_segment(nodes, segments, &n_segments, job->max_segments,
                                                            crossing[0], crossing[3]);
                         if (rc == AIM_OK) rc = aim_scene_contour_add_segment(nodes, segments, &n_segments,
-                                                                             max_segments, crossing[1], crossing[2]);
+                                                                             job->max_segments, crossing[1], crossing[2]);
                     } else {
-                        rc = aim_scene_contour_add_segment(nodes, segments, &n_segments, max_segments,
+                        rc = aim_scene_contour_add_segment(nodes, segments, &n_segments, job->max_segments,
                                                            crossing[0], crossing[1]);
                         if (rc == AIM_OK) rc = aim_scene_contour_add_segment(nodes, segments, &n_segments,
-                                                                             max_segments, crossing[2], crossing[3]);
+                                                                             job->max_segments, crossing[2], crossing[3]);
                     }
                 } else if (ncross != 0) {
                     rc = AIM_ERR_RANGE;
@@ -490,21 +532,57 @@ static int32_t aim_scene_trace_plane_contours(aim_scene *sc, const double *grid,
         if (rc == AIM_OK) {
             for (int32_t n = 0; n < n_nodes && rc == AIM_OK; ++n) {
                 if (nodes[n].degree == 1) {
-                    rc = aim_scene_contour_emit_path(sc, lv, nodes, segments, n,
-                                                     nodes[n].incident[0], path_xyz, max_segments + 1);
+                    rc = aim_scene_contour_emit_path(lo, nodes, segments, n,
+                                                     nodes[n].incident[0], path_xyz, job->max_segments + 1);
                 }
             }
         }
         for (int32_t s = 0; s < n_segments && rc == AIM_OK; ++s) {
             if (!segments[s].visited) {
-                rc = aim_scene_contour_emit_path(sc, lv, nodes, segments, segments[s].node_a,
-                                                 s, path_xyz, max_segments + 1);
+                rc = aim_scene_contour_emit_path(lo, nodes, segments, segments[s].node_a,
+                                                 s, path_xyz, job->max_segments + 1);
             }
         }
         free(horizontal); free(vertical); free(nodes); free(segments); free(path_xyz);
-        if (rc != AIM_OK) return rc;
+        lo->status = rc;
     }
-    return AIM_OK;
+}
+
+static int32_t aim_scene_trace_plane_contours(aim_ctx *ctx, aim_scene *sc, const double *grid,
+                                              const double org[3], const double u_ax[3], const double v_ax[3],
+                                              double span, const double *levels, size_t n_levels)
+{
+    enum { NG = AIM_SCENE_CONTOUR_GRID };
+    const size_t edge_count = (size_t)NG * (size_t)(NG - 1);
+    const size_t max_nodes_sz = 2u * edge_count;
+    const size_t max_segments_sz = 2u * (size_t)(NG - 1) * (size_t)(NG - 1);
+    if (max_nodes_sz > (size_t)INT32_MAX || max_segments_sz > (size_t)INT32_MAX) return AIM_ERR_RANGE;
+    if (n_levels == 0) return AIM_OK;
+    const double range = 2.0 * span;
+    double axis[NG];
+    for (int i = 0; i < NG; ++i) axis[i] = -span + (range * (double)i) / (double)(NG - 1);
+    aim_scene_contour_level_out *outs = (aim_scene_contour_level_out *)calloc(n_levels, sizeof(*outs));
+    if (!outs) return AIM_ERR_NOMEM;
+    aim_scene_contour_job job = {
+        grid, org, u_ax, v_ax, axis, levels,
+        edge_count, max_nodes_sz, max_segments_sz,
+        (int32_t)max_nodes_sz, (int32_t)max_segments_sz, outs
+    };
+    aim_parallel_for(ctx, (aim_int)n_levels, aim_scene_contour_level_worker, &job);
+    int32_t rc = AIM_OK;
+    for (size_t il = 0; il < n_levels && rc == AIM_OK; ++il) {
+        if (outs[il].status != AIM_OK) { rc = outs[il].status; break; }
+        for (int32_t p = 0; p < outs[il].n_paths; ++p) {
+            if (!aim_scene_append_line(sc, AIM_SCENE_LINE_CONTOUR, -1, -1, levels[il],
+                                       outs[il].paths[p].n_pts, outs[il].paths[p].pts_xyz)) {
+                rc = AIM_ERR_NOMEM;
+                break;
+            }
+        }
+    }
+    for (size_t il = 0; il < n_levels; ++il) aim_scene_contour_level_out_free(&outs[il]);
+    free(outs);
+    return rc;
 }
 
 static int32_t aim_scene_add_plane_contours(aim_ctx *ctx, aim_scene *sc, aim_scene *negative_laplacian,
@@ -540,14 +618,14 @@ static int32_t aim_scene_add_plane_contours(aim_ctx *ctx, aim_scene *sc, aim_sce
             if (!isfinite(grid[i])) { rc = AIM_ERR_RANGE; break; }
         }
     }
-    if (rc == AIM_OK) rc = aim_scene_trace_plane_contours(sc, grid, org, u_ax, v_ax, span, levels, n_levels);
+    if (rc == AIM_OK) rc = aim_scene_trace_plane_contours(ctx, sc, grid, org, u_ax, v_ax, span, levels, n_levels);
     if (rc == AIM_OK && negative_laplacian) {
         for (size_t i = 0; i < n_grid; ++i) {
             if (!isfinite(laplacian_grid[i])) { rc = AIM_ERR_RANGE; break; }
             laplacian_grid[i] = -laplacian_grid[i];
         }
         if (rc == AIM_OK) {
-            rc = aim_scene_trace_plane_contours(negative_laplacian, laplacian_grid, org, u_ax, v_ax, span,
+            rc = aim_scene_trace_plane_contours(ctx, negative_laplacian, laplacian_grid, org, u_ax, v_ax, span,
                 laplacian_levels, sizeof(laplacian_levels) / sizeof(laplacian_levels[0]));
         }
     }
@@ -688,7 +766,88 @@ static int32_t aim_scene_append_lone_pair(aim_scene *sc, int32_t atom_index, con
     return AIM_OK;
 }
 
-static void aim_scene_search_lone_pairs(const aim_wfn *wfn, aim_scene *sc)
+typedef struct aim_scene_lone_pair_job {
+    const aim_wfn *wfn;
+    const aim_scene *sc;
+    int32_t atom;
+    const double *center;
+    double rmin;
+    double rmax;
+    const double *radii;
+    const double *xyz;
+    const double *lap;
+    double **scratches;
+    int32_t n_workers;
+    int32_t dir_status[AIM_SCENE_LONE_PAIR_DIRECTIONS];
+    int32_t dir_valid[AIM_SCENE_LONE_PAIR_DIRECTIONS];
+    double dir_radius[AIM_SCENE_LONE_PAIR_DIRECTIONS];
+    double dir_value[AIM_SCENE_LONE_PAIR_DIRECTIONS];
+    double dir_hit[3 * AIM_SCENE_LONE_PAIR_DIRECTIONS];
+} aim_scene_lone_pair_job;
+
+static void aim_scene_lone_pair_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    enum { RADII = AIM_SCENE_LONE_PAIR_RADIAL_SAMPLES };
+    aim_scene_lone_pair_job *job = (aim_scene_lone_pair_job *)arg;
+    if (!job || tid < 0 || tid >= job->n_workers) return;
+    double *scratch = job->scratches[tid];
+    aim_density_source source = {
+        .eval = aim_scene_negative_laplacian_eval,
+        .user = (void *)job->wfn,
+        .n_centers = 1,
+        .center_xyz = job->center
+    };
+    for (aim_int direction = begin; direction < end; ++direction) {
+        job->dir_status[direction] = AIM_OK;
+        job->dir_valid[direction] = 0;
+        int radial = RADII - 2;
+        for (; radial > 0; --radial) {
+            const double *ray = job->lap + direction * RADII;
+            if (ray[radial] < -1e-4 && ray[radial] < ray[radial - 1] && ray[radial] < ray[radial + 1]) break;
+        }
+        if (radial == 0) continue;
+        const double *seed = job->xyz + 3 * (direction * RADII + radial);
+        const double reach = 0.58 * job->radii[radial];
+        double lo[3], hi[3], hit[3];
+        for (int axis = 0; axis < 3; ++axis) {
+            lo[axis] = seed[axis] - reach;
+            hi[axis] = seed[axis] + reach;
+        }
+        int64_t n_eval = 0;
+        int32_t source_status = AIM_OK;
+        const int32_t refine = aim_cps_refine_point(&source, 1e-4, lo, hi, seed, scratch,
+                                                    hit, &n_eval, &source_status);
+        if (refine < 0) {
+            job->dir_status[direction] = (source_status < 0) ? source_status : AIM_ERR_CONVERGE;
+            continue;
+        }
+        if (refine != 1) continue;
+        const double r = aim_scene_dist3(hit, job->center);
+        if (!(r > job->rmin && r < job->rmax) || r < 0.72 * job->radii[radial]) continue;
+        int nearest_center = 1;
+        for (int32_t other = 0; other < job->sc->n_atoms; ++other) {
+            if (other != job->atom && aim_scene_dist3(hit, job->sc->atom_xyz + 3 * other) <= r) {
+                nearest_center = 0;
+                break;
+            }
+        }
+        if (!nearest_center) continue;
+        double L, g[3], H[9], eigenvalues[3];
+        const int32_t rc = aim_scene_negative_laplacian_eval((void *)job->wfn, hit, 2, scratch, &L, g, H);
+        if (rc != AIM_OK) {
+            job->dir_status[direction] = rc;
+            continue;
+        }
+        aim_jacobi_sym(3, H, eigenvalues, NULL);
+        if (!(L > 1e-4 && eigenvalues[2] < 1e-8 * eigenvalues[0])) continue;
+        job->dir_valid[direction] = 1;
+        job->dir_radius[direction] = r;
+        job->dir_value[direction] = L;
+        memcpy(job->dir_hit + 3 * direction, hit, 3u * sizeof(double));
+    }
+}
+
+static void aim_scene_search_lone_pairs(aim_ctx *ctx, const aim_wfn *wfn, aim_scene *sc)
 {
     enum {
         DIRECTIONS = AIM_SCENE_LONE_PAIR_DIRECTIONS,
@@ -697,7 +856,10 @@ static void aim_scene_search_lone_pairs(const aim_wfn *wfn, aim_scene *sc)
     };
     double xyz[3 * N_POINTS], lap[N_POINTS];
     aim_density_source source = {.eval = aim_scene_negative_laplacian_eval, .user = (void *)wfn, .n_centers = 1};
-    double *scratch = NULL;
+    double **scratches = NULL;
+    int32_t n_workers = ctx ? aim_ctx_num_threads(ctx) : 1;
+    if (n_workers < 1) n_workers = 1;
+    if (n_workers > DIRECTIONS) n_workers = DIRECTIONS;
     int32_t status = AIM_OK;
     if (!sc) return;
     sc->lone_pair_search_state = AIM_SCENE_LONE_PAIR_NOT_REQUESTED;
@@ -722,11 +884,21 @@ static void aim_scene_search_lone_pairs(const aim_wfn *wfn, aim_scene *sc)
         sc->lone_pair_search_state = AIM_SCENE_LONE_PAIR_NOT_APPLICABLE;
         return;
     }
-    scratch = aim_cps_scratch_new(&source);
-    if (!scratch) {
+    scratches = (double **)calloc((size_t)n_workers, sizeof(*scratches));
+    if (!scratches) {
         sc->lone_pair_status = AIM_ERR_NOMEM;
         sc->lone_pair_search_state = AIM_SCENE_LONE_PAIR_FAILED;
         return;
+    }
+    for (int32_t t = 0; t < n_workers; ++t) {
+        scratches[t] = aim_cps_scratch_new(&source);
+        if (!scratches[t]) {
+            for (int32_t j = 0; j < t; ++j) free(scratches[j]);
+            free(scratches);
+            sc->lone_pair_status = AIM_ERR_NOMEM;
+            sc->lone_pair_search_state = AIM_SCENE_LONE_PAIR_FAILED;
+            return;
+        }
     }
     for (int32_t atom = 0; atom < sc->n_atoms && status == AIM_OK; ++atom) {
         const double *center = sc->atom_xyz + 3 * atom;
@@ -740,7 +912,6 @@ static void aim_scene_search_lone_pairs(const aim_wfn *wfn, aim_scene *sc)
             ++sc->n_lone_pair_atoms_searched;
             continue;
         }
-        source.center_xyz = center;
         double radii[RADII];
         for (int j = 0; j < RADII; ++j) radii[j] = rmin * pow(rmax / rmin, (double)j / (RADII - 1));
         for (int direction = 0; direction < DIRECTIONS; ++direction) {
@@ -754,57 +925,43 @@ static void aim_scene_search_lone_pairs(const aim_wfn *wfn, aim_scene *sc)
                 }
             }
         }
-        status = aim_eval_density_batch(NULL, wfn, N_POINTS, xyz, 2, 0, NULL, NULL, NULL, lap, NULL, NULL);
+        status = aim_eval_density_batch(ctx, wfn, N_POINTS, xyz, 2, 0, NULL, NULL, NULL, lap, NULL, NULL);
         if (status != AIM_OK) break;
+        aim_scene_lone_pair_job job;
+        memset(&job, 0, sizeof(job));
+        job.wfn = wfn;
+        job.sc = sc;
+        job.atom = atom;
+        job.center = center;
+        job.rmin = rmin;
+        job.rmax = rmax;
+        job.radii = radii;
+        job.xyz = xyz;
+        job.lap = lap;
+        job.scratches = scratches;
+        job.n_workers = n_workers;
+        aim_parallel_for(ctx, DIRECTIONS, aim_scene_lone_pair_worker, &job);
         double radius[DIRECTIONS], value[DIRECTIONS], maxima[3 * DIRECTIONS], outermost = 0.0;
         int count = 0;
         for (int direction = 0; direction < DIRECTIONS; ++direction) {
-            int radial = RADII - 2;
-            for (; radial > 0; --radial) {
-                const double *ray = lap + direction * RADII;
-                if (ray[radial] < -1e-4 && ray[radial] < ray[radial - 1] && ray[radial] < ray[radial + 1]) break;
-            }
-            if (radial == 0) continue;
-            const double *seed = xyz + 3 * (direction * RADII + radial);
-            const double reach = 0.58 * radii[radial];
-            double lo[3], hi[3], hit[3];
-            for (int axis = 0; axis < 3; ++axis) {
-                lo[axis] = seed[axis] - reach;
-                hi[axis] = seed[axis] + reach;
-            }
-            int64_t n_eval = 0;
-            int32_t source_status = AIM_OK;
-            const int32_t refine = aim_cps_refine_point(&source, 1e-4, lo, hi, seed, scratch,
-                                                        hit, &n_eval, &source_status);
-            if (refine < 0) {
-                status = (source_status < 0) ? source_status : AIM_ERR_CONVERGE;
+            if (job.dir_status[direction] != AIM_OK) {
+                status = job.dir_status[direction];
                 break;
             }
-            if (refine != 1) continue;
-            const double r = aim_scene_dist3(hit, center);
-            if (!(r > rmin && r < rmax) || r < 0.72 * radii[radial]) continue;
-            int unique = 1, nearest_center = 1;
+            if (!job.dir_valid[direction]) continue;
+            const double *hit = job.dir_hit + 3 * direction;
+            int unique = 1;
             for (int k = 0; k < count; ++k) {
-                if (aim_scene_dist3(hit, maxima + 3 * k) < 1e-5) unique = 0;
+                if (aim_scene_dist3(hit, maxima + 3 * k) < 1e-5) { unique = 0; break; }
             }
-            for (int32_t other = 0; other < sc->n_atoms; ++other) {
-                if (other != atom && aim_scene_dist3(hit, sc->atom_xyz + 3 * other) <= r) nearest_center = 0;
-            }
-            if (!unique || !nearest_center) continue;
-            double L, g[3], H[9], eigenvalues[3];
-            const int32_t rc = aim_scene_negative_laplacian_eval((void *)wfn, hit, 2, scratch, &L, g, H);
-            if (rc != AIM_OK) {
-                status = rc;
-                break;
-            }
-            aim_jacobi_sym(3, H, eigenvalues, NULL);
-            if (!(L > 1e-4 && eigenvalues[2] < 1e-8 * eigenvalues[0])) continue;
-            radius[count] = r;
-            value[count] = L;
+            if (!unique) continue;
+            radius[count] = job.dir_radius[direction];
+            value[count] = job.dir_value[direction];
             memcpy(maxima + 3 * count, hit, 3u * sizeof(double));
             ++count;
-            outermost = fmax(outermost, r);
+            outermost = fmax(outermost, radius[count - 1]);
         }
+        if (status != AIM_OK) break;
         for (int i = 0; i < count; ++i) {
             const double *point = maxima + 3 * i;
             if (radius[i] < 0.65 * outermost || aim_scene_lone_pair_in_bond_direction(sc, atom, point, radius[i])) continue;
@@ -816,7 +973,8 @@ static void aim_scene_search_lone_pairs(const aim_wfn *wfn, aim_scene *sc)
         }
         if (status == AIM_OK) ++sc->n_lone_pair_atoms_searched;
     }
-    free(scratch);
+    for (int32_t t = 0; t < n_workers; ++t) free(scratches[t]);
+    free(scratches);
     sc->lone_pair_status = status;
     if (status == AIM_OK) {
         sc->lone_pair_search_state = AIM_SCENE_LONE_PAIR_COMPLETED_FINITE_SEARCH;
@@ -1074,7 +1232,54 @@ static double aim_scene_flow_phase(const double center[3], const double u[3], co
     return first;
 }
 
-static int32_t aim_scene_add_gradflow(aim_scene *sc, const aim_wfn *wfn,
+typedef struct aim_scene_gradflow_job {
+    const aim_wfn *wfn;
+    const aim_scene_flow_source *sources;
+    int32_t n_sources;
+    const aim_scene_flow_seed *seeds;
+    const aim_sym_group *state_grp;
+    int have_state_sym;
+    const int32_t *rep_indices;
+    double *rep_paths;
+    int32_t *rep_npts;
+    int32_t *rep_status;
+} aim_scene_gradflow_job;
+
+static void aim_scene_gradflow_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    aim_scene_gradflow_job *job = (aim_scene_gradflow_job *)arg;
+    for (aim_int r = begin; r < end; ++r) {
+        const int32_t i = job->rep_indices[r];
+        int32_t stabilizer[AIM_SYM_MAX_OPS], n_stabilizer = 0;
+        if (job->have_state_sym && job->state_grp->is_linear) {
+            const double state_match = job->state_grp->site_tol > 0.0 ? job->state_grp->site_tol : 1e-5;
+            const double scale = 1.0 + fmax(fabs(job->seeds[i].xyz[0]),
+                                            fmax(fabs(job->seeds[i].xyz[1]), fabs(job->seeds[i].xyz[2])));
+            /* A located attractor and its derived pole seed have finite positional error.
+             * Allow a sub-nanobohr correction to the certified fixed subspace. */
+            const double fixed_tol = fmax(128.0 * DBL_EPSILON * scale, 1e-9);
+            for (int32_t g = 0; g < job->state_grp->n_ops && n_stabilizer < AIM_SYM_MAX_OPS; ++g) {
+                int32_t image_source = job->seeds[i].source;
+                if (aim_scene_flow_source_image(job->state_grp, job->have_state_sym, job->sources, job->n_sources,
+                                                job->seeds[i].source, g, state_match, &image_source) != AIM_OK ||
+                    image_source != job->seeds[i].source) continue;
+                double image_xyz[3];
+                aim_sym_apply_point(&job->state_grp->ops[g], job->state_grp->com, job->seeds[i].xyz, image_xyz);
+                if (aim_scene_dist3(image_xyz, job->seeds[i].xyz) <= fixed_tol) {
+                    stabilizer[n_stabilizer++] = g;
+                }
+            }
+        }
+        double *path = job->rep_paths + (size_t)r * 3u * AIM_SCENE_FLOW_MAX_POINTS;
+        int32_t n_pts = 0;
+        job->rep_status[r] = aim_scene_trace_gradflow(job->wfn, job->seeds[i].xyz, job->state_grp,
+                                                      stabilizer, n_stabilizer, path, &n_pts);
+        job->rep_npts[r] = n_pts;
+    }
+}
+
+static int32_t aim_scene_add_gradflow(aim_ctx *ctx, aim_scene *sc, const aim_wfn *wfn,
                                       int32_t n_fan, int32_t rings,
                                       const aim_cp *cps, int32_t n_cps,
                                       const aim_sym_group *state_grp, int have_state_sym,
@@ -1347,56 +1552,63 @@ static int32_t aim_scene_add_gradflow(aim_scene *sc, const aim_wfn *wfn,
             }
         }
     }
-    double path[3 * AIM_SCENE_FLOW_MAX_POINTS], image_path[3 * AIM_SCENE_FLOW_MAX_POINTS];
-    int32_t status = AIM_OK;
+    int32_t n_reps = 0;
     for (int32_t i = 0; i < n_seeds; ++i) {
-        if (seeds[i].rep != i) continue;
-        int32_t stabilizer[AIM_SYM_MAX_OPS], n_stabilizer = 0;
-        if (have_state_sym && state_grp->is_linear) {
-            const double state_match = state_grp->site_tol > 0.0 ? state_grp->site_tol : 1e-5;
-            const double scale = 1.0 + fmax(fabs(seeds[i].xyz[0]),
-                                            fmax(fabs(seeds[i].xyz[1]), fabs(seeds[i].xyz[2])));
-            /* A located attractor and its derived pole seed have finite positional error.
-             * Allow a sub-nanobohr correction to the certified fixed subspace. */
-            const double fixed_tol = fmax(128.0 * DBL_EPSILON * scale, 1e-9);
-            for (int32_t g = 0; g < state_grp->n_ops && n_stabilizer < AIM_SYM_MAX_OPS; ++g) {
-                int32_t image_source = seeds[i].source;
-                if (aim_scene_flow_source_image(state_grp, have_state_sym, sources, n_sources,
-                                                seeds[i].source, g, state_match, &image_source) != AIM_OK ||
-                    image_source != seeds[i].source) continue;
-                double image_xyz[3];
-                aim_sym_apply_point(&state_grp->ops[g], state_grp->com, seeds[i].xyz, image_xyz);
-                if (aim_scene_dist3(image_xyz, seeds[i].xyz) <= fixed_tol) {
-                    stabilizer[n_stabilizer++] = g;
-                }
-            }
-        }
-        int32_t n_pts = 0;
-        status = aim_scene_trace_gradflow(wfn, seeds[i].xyz, state_grp, stabilizer,
-                                          n_stabilizer, path, &n_pts);
-        if (status != AIM_OK) break;
-        if (n_pts < 3) continue;
-        for (int32_t j = i; j < n_seeds; ++j) {
-            if (seeds[j].rep != i) continue;
-            const int32_t op_id = seeds[j].rep_op;
-            if (op_id == 0 || !have_state_sym) {
-                if (!aim_scene_append_line(sc, AIM_SCENE_LINE_GRAD_FLOW, seeds[j].atom, -1, 0.0, n_pts, path)) {
-                    status = AIM_ERR_NOMEM;
-                    break;
-                }
-            } else {
-                for (int32_t k = 0; k < n_pts; ++k) {
-                    aim_sym_apply_point(&state_grp->ops[op_id], state_grp->com, path + 3 * k, image_path + 3 * k);
-                }
-                if (!aim_scene_append_line(sc, AIM_SCENE_LINE_GRAD_FLOW, seeds[j].atom, -1,
-                                           0.0, n_pts, image_path)) {
-                    status = AIM_ERR_NOMEM;
-                    break;
-                }
-            }
-        }
-        if (status != AIM_OK) break;
+        if (seeds[i].rep == i) ++n_reps;
     }
+    int32_t *rep_indices = n_reps > 0 ? (int32_t *)malloc((size_t)n_reps * sizeof(*rep_indices)) : NULL;
+    int32_t *rep_npts = n_reps > 0 ? (int32_t *)calloc((size_t)n_reps, sizeof(*rep_npts)) : NULL;
+    int32_t *rep_status = n_reps > 0 ? (int32_t *)calloc((size_t)n_reps, sizeof(*rep_status)) : NULL;
+    double *rep_paths = NULL;
+    if (n_reps > 0 && (size_t)n_reps <= SIZE_MAX / (3u * (size_t)AIM_SCENE_FLOW_MAX_POINTS * sizeof(double))) {
+        rep_paths = (double *)malloc((size_t)n_reps * 3u * (size_t)AIM_SCENE_FLOW_MAX_POINTS * sizeof(double));
+    }
+    int32_t status = AIM_OK;
+    if (n_reps > 0 && (!rep_indices || !rep_npts || !rep_status || !rep_paths)) {
+        status = AIM_ERR_NOMEM;
+    } else if (n_reps > 0) {
+        int32_t ri = 0;
+        for (int32_t i = 0; i < n_seeds; ++i) {
+            if (seeds[i].rep == i) rep_indices[ri++] = i;
+        }
+        aim_scene_gradflow_job job = {
+            wfn, sources, n_sources, seeds, state_grp, have_state_sym,
+            rep_indices, rep_paths, rep_npts, rep_status
+        };
+        aim_parallel_for(ctx, (aim_int)n_reps, aim_scene_gradflow_worker, &job);
+        double image_path[3 * AIM_SCENE_FLOW_MAX_POINTS];
+        for (int32_t r = 0; r < n_reps; ++r) {
+            if (rep_status[r] != AIM_OK) { status = rep_status[r]; break; }
+            const int32_t i = rep_indices[r];
+            const int32_t n_pts = rep_npts[r];
+            if (n_pts < 3) continue;
+            const double *path = rep_paths + (size_t)r * 3u * AIM_SCENE_FLOW_MAX_POINTS;
+            for (int32_t j = i; j < n_seeds; ++j) {
+                if (seeds[j].rep != i) continue;
+                const int32_t op_id = seeds[j].rep_op;
+                if (op_id == 0 || !have_state_sym) {
+                    if (!aim_scene_append_line(sc, AIM_SCENE_LINE_GRAD_FLOW, seeds[j].atom, -1, 0.0, n_pts, path)) {
+                        status = AIM_ERR_NOMEM;
+                        break;
+                    }
+                } else {
+                    for (int32_t k = 0; k < n_pts; ++k) {
+                        aim_sym_apply_point(&state_grp->ops[op_id], state_grp->com, path + 3 * k, image_path + 3 * k);
+                    }
+                    if (!aim_scene_append_line(sc, AIM_SCENE_LINE_GRAD_FLOW, seeds[j].atom, -1,
+                                               0.0, n_pts, image_path)) {
+                        status = AIM_ERR_NOMEM;
+                        break;
+                    }
+                }
+            }
+            if (status != AIM_OK) break;
+        }
+    }
+    free(rep_indices);
+    free(rep_npts);
+    free(rep_status);
+    free(rep_paths);
     free(seeds);
     free(atom_cp); free(cp_owner); free(atom_cp_dist); free(sources);
     return status;
@@ -1723,7 +1935,7 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
         const int32_t n_fan_req = (int32_t)aim_ctx_param_i64_or(ctx, "scene.flow_directions", 72);
         const int32_t n_fan = ((n_fan_req + 23) / 24) * 24;
         const int32_t flow_rings = (int32_t)aim_ctx_param_i64_or(ctx, "scene.flow_rings", 1);
-        status = aim_scene_add_gradflow(out, eval_wfn, n_fan, flow_rings, cps, n_cps,
+        status = aim_scene_add_gradflow(ctx, out, eval_wfn, n_fan, flow_rings, cps, n_cps,
                                         &sc_grp, have_sc_sym, &flow_seed_grp, have_flow_seed_sym);
         if (status != AIM_OK) goto finish_scene;
     }
@@ -1901,7 +2113,7 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
         }
     }
     if (flags & AIM_SCENE_INCLUDE_LONE_PAIRS) {
-        aim_scene_search_lone_pairs(eval_wfn, out);
+        aim_scene_search_lone_pairs(ctx, eval_wfn, out);
     }
 
     if (out->bounds_min[0] > out->bounds_max[0]) {
@@ -1936,10 +2148,201 @@ static int aim_scene_has_explicit_cp_search_override(const aim_ctx *ctx)
     return 0;
 }
 
+static void *aim_scene_dup_buf(const void *src, size_t nbytes)
+{
+    if (!src || nbytes == 0) return NULL;
+    void *copy = malloc(nbytes);
+    if (copy) memcpy(copy, src, nbytes);
+    return copy;
+}
+
+static int32_t aim_scene_clone_with_flow_rings(
+    aim_ctx *ctx, const aim_wfn *wfn, const aim_scene *src, uint32_t flags,
+    int32_t flow_rings, aim_scene *dst)
+{
+    if (!wfn || !src || !dst) return AIM_ERR_ARG;
+    memset(dst, 0, sizeof(*dst));
+    memcpy(dst->title, src->title, sizeof(dst->title));
+    dst->eval_mode = src->eval_mode;
+    dst->n_atoms = src->n_atoms;
+    dst->n_cps = src->n_cps;
+    dst->n_meshes = src->n_meshes;
+    dst->n_basin_attractors = src->n_basin_attractors;
+    dst->n_basin_sections = src->n_basin_sections;
+    dst->symmetry_operations = src->symmetry_operations;
+    memcpy(dst->symmetry_group, src->symmetry_group, sizeof(dst->symmetry_group));
+    dst->lone_pair_search_state = src->lone_pair_search_state;
+    dst->lone_pair_status = src->lone_pair_status;
+    dst->n_lone_pair_atoms_searched = src->n_lone_pair_atoms_searched;
+    dst->n_lone_pair_candidates = src->n_lone_pair_candidates;
+
+    int32_t status = AIM_OK;
+    if (src->n_atoms > 0) {
+        dst->atom_Z = (double *)aim_scene_dup_buf(src->atom_Z, (size_t)src->n_atoms * sizeof(*dst->atom_Z));
+        dst->atom_xyz = (double *)aim_scene_dup_buf(src->atom_xyz, (size_t)src->n_atoms * 3u * sizeof(*dst->atom_xyz));
+        if (!dst->atom_Z || !dst->atom_xyz) status = AIM_ERR_NOMEM;
+    }
+    if (status == AIM_OK && src->n_cps > 0) {
+        dst->cps = (aim_scene_cp *)aim_scene_dup_buf(src->cps, (size_t)src->n_cps * sizeof(*dst->cps));
+        if (!dst->cps) status = AIM_ERR_NOMEM;
+    }
+    if (status == AIM_OK && src->n_meshes > 0) {
+        dst->meshes = (aim_scene_mesh *)calloc((size_t)src->n_meshes, sizeof(*dst->meshes));
+        if (!dst->meshes) {
+            status = AIM_ERR_NOMEM;
+        } else {
+            for (int32_t m = 0; m < src->n_meshes; ++m) {
+                dst->meshes[m].atom_a = src->meshes[m].atom_a;
+                dst->meshes[m].atom_b = src->meshes[m].atom_b;
+                dst->meshes[m].bcp_index = src->meshes[m].bcp_index;
+                dst->meshes[m].n_verts = src->meshes[m].n_verts;
+                dst->meshes[m].n_tris = src->meshes[m].n_tris;
+                if (src->meshes[m].n_verts > 0) {
+                    dst->meshes[m].verts_xyz = (double *)aim_scene_dup_buf(
+                        src->meshes[m].verts_xyz, (size_t)src->meshes[m].n_verts * 3u * sizeof(double));
+                    if (!dst->meshes[m].verts_xyz) { status = AIM_ERR_NOMEM; break; }
+                }
+                if (src->meshes[m].n_tris > 0) {
+                    dst->meshes[m].tris_idx = (int32_t *)aim_scene_dup_buf(
+                        src->meshes[m].tris_idx, (size_t)src->meshes[m].n_tris * 3u * sizeof(int32_t));
+                    if (!dst->meshes[m].tris_idx) { status = AIM_ERR_NOMEM; break; }
+                }
+            }
+        }
+    }
+    if (status == AIM_OK && src->n_basin_attractors > 0) {
+        dst->basin_attractors = (aim_scene_basin_attractor *)aim_scene_dup_buf(
+            src->basin_attractors, (size_t)src->n_basin_attractors * sizeof(*dst->basin_attractors));
+        if (!dst->basin_attractors) status = AIM_ERR_NOMEM;
+    }
+    if (status == AIM_OK && src->n_basin_sections > 0) {
+        dst->basin_sections = (aim_scene_basin_section *)calloc((size_t)src->n_basin_sections, sizeof(*dst->basin_sections));
+        if (!dst->basin_sections) {
+            status = AIM_ERR_NOMEM;
+        } else {
+            for (int32_t s = 0; s < src->n_basin_sections; ++s) {
+                dst->basin_sections[s] = src->basin_sections[s];
+                dst->basin_sections[s].owners = NULL;
+                size_t n_own = (size_t)src->basin_sections[s].columns * (size_t)src->basin_sections[s].rows;
+                if (src->basin_sections[s].owners && n_own > 0) {
+                    dst->basin_sections[s].owners = (int32_t *)aim_scene_dup_buf(
+                        src->basin_sections[s].owners, n_own * sizeof(int32_t));
+                    if (!dst->basin_sections[s].owners) { status = AIM_ERR_NOMEM; break; }
+                }
+            }
+        }
+    }
+    if (status == AIM_OK && src->n_lone_pair_candidates > 0) {
+        dst->lone_pair_candidates = (aim_scene_lone_pair_candidate *)aim_scene_dup_buf(
+            src->lone_pair_candidates, (size_t)src->n_lone_pair_candidates * sizeof(*dst->lone_pair_candidates));
+        if (!dst->lone_pair_candidates) status = AIM_ERR_NOMEM;
+    }
+    if (status != AIM_OK) {
+        aim_scene_free(dst);
+        return status;
+    }
+
+    dst->bounds_min[0] = dst->bounds_min[1] = dst->bounds_min[2] = DBL_MAX;
+    dst->bounds_max[0] = dst->bounds_max[1] = dst->bounds_max[2] = -DBL_MAX;
+    for (int32_t a = 0; a < dst->n_atoms; ++a) aim_scene_expand_bounds(dst, dst->atom_xyz + 3 * a);
+    for (int32_t i = 0; i < dst->n_cps; ++i) aim_scene_expand_bounds(dst, dst->cps[i].xyz);
+    for (int32_t i = 0; i < src->n_lines; ++i) {
+        const aim_scene_polyline *l = &src->lines[i];
+        if (l->kind != AIM_SCENE_LINE_BOND_PATH) continue;
+        if (!aim_scene_append_line(dst, l->kind, l->atom_a, l->atom_b, l->level_val,
+                                   l->n_pts, src->line_pts_xyz + 3 * (size_t)l->pt_offset)) {
+            aim_scene_free(dst);
+            return AIM_ERR_NOMEM;
+        }
+    }
+    aim_sym_group sc_grp, flow_seed_grp;
+    memset(&sc_grp, 0, sizeof(sc_grp));
+    memset(&flow_seed_grp, 0, sizeof(flow_seed_grp));
+    int have_sc_sym = (aim_sym_get_wfn(ctx, wfn, &sc_grp) == AIM_OK && sc_grp.n_ops > 1);
+    if ((flags & AIM_SCENE_INCLUDE_GRADFLOW) && dst->n_atoms > 0) {
+        aim_cp *cps = dst->n_cps > 0 ? (aim_cp *)calloc((size_t)dst->n_cps, sizeof(*cps)) : NULL;
+        if (dst->n_cps > 0 && !cps) {
+            status = AIM_ERR_NOMEM;
+        } else {
+            for (int32_t i = 0; i < dst->n_cps; ++i) {
+                cps[i].signature = dst->cps[i].signature;
+                cps[i].rank = dst->cps[i].rank;
+                cps[i].rho = dst->cps[i].rho;
+                memcpy(cps[i].xyz, dst->cps[i].xyz, 3u * sizeof(double));
+                cps[i].type = dst->cps[i].signature == -3 ? AIM_CP_ATTRACTOR
+                            : dst->cps[i].signature == -1 ? AIM_CP_BOND
+                            : dst->cps[i].signature == 1  ? AIM_CP_RING : AIM_CP_CAGE;
+            }
+            aim_sym_tols flow_tols;
+            status = aim_sym_tolerances(ctx, wfn->scf_conv, &flow_tols);
+            if (status == AIM_OK) {
+                status = aim_sym_detect_atoms(wfn->atomic_Z, wfn->nuclear_zeta,
+                                              wfn->ext_efield, wfn->ext_bfield,
+                                              dst->n_atoms, dst->atom_xyz, flow_tols.geom_tol,
+                                              flow_tols.state_tol, &flow_seed_grp);
+            }
+            if (status == AIM_OK) {
+                const int have_flow_seed_sym = flow_seed_grp.n_ops > 1;
+                const int32_t n_fan_req = (int32_t)aim_ctx_param_i64_or(ctx, "scene.flow_directions", 72);
+                const int32_t n_fan = ((n_fan_req + 23) / 24) * 24;
+                status = aim_scene_add_gradflow(ctx, dst, wfn, n_fan, flow_rings, cps, dst->n_cps,
+                                                &sc_grp, have_sc_sym, &flow_seed_grp, have_flow_seed_sym);
+            }
+        }
+        free(cps);
+    }
+    if (status == AIM_OK) {
+        for (int32_t m = 0; m < dst->n_meshes; ++m) {
+            for (int32_t v = 0; v < dst->meshes[m].n_verts; ++v) {
+                aim_scene_expand_bounds(dst, dst->meshes[m].verts_xyz + 3 * (size_t)v);
+            }
+        }
+        for (int32_t i = 0; i < src->n_lines; ++i) {
+            const aim_scene_polyline *l = &src->lines[i];
+            if (l->kind != AIM_SCENE_LINE_CONTOUR) continue;
+            if (!aim_scene_append_line(dst, l->kind, l->atom_a, l->atom_b, l->level_val,
+                                       l->n_pts, src->line_pts_xyz + 3 * (size_t)l->pt_offset)) {
+                status = AIM_ERR_NOMEM;
+                break;
+            }
+        }
+    }
+    if (status == AIM_OK && (flags & AIM_SCENE_INCLUDE_SYMMETRY_PLANES)) {
+        status = aim_scene_add_symmetry_planes(have_sc_sym ? &sc_grp : NULL, dst);
+    }
+    if (status == AIM_OK) {
+        for (int32_t s = 0; s < dst->n_basin_sections; ++s) {
+            const aim_scene_basin_section *sec = &dst->basin_sections[s];
+            for (int corner = 0; corner < 4; ++corner) {
+                const double su = (corner == 0 || corner == 3) ? sec->u_min : sec->u_max;
+                const double sv = (corner == 0 || corner == 1) ? sec->v_min : sec->v_max;
+                double pt[3];
+                for (int k = 0; k < 3; ++k) pt[k] = sec->origin[k] + su * sec->u[k] + sv * sec->v[k];
+                aim_scene_expand_bounds(dst, pt);
+            }
+        }
+        for (int32_t i = 0; i < dst->n_lone_pair_candidates; ++i) {
+            aim_scene_expand_bounds(dst, dst->lone_pair_candidates[i].xyz);
+        }
+        if (dst->bounds_min[0] > dst->bounds_max[0]) {
+            dst->bounds_min[0] = dst->bounds_min[1] = dst->bounds_min[2] = -2.0;
+            dst->bounds_max[0] = dst->bounds_max[1] = dst->bounds_max[2] = 2.0;
+        }
+    }
+    aim_sym_group_free(&sc_grp);
+    aim_sym_group_free(&flow_seed_grp);
+    if (status != AIM_OK) aim_scene_free(dst);
+    return status;
+}
+
 int32_t aim_scene_build(aim_ctx *ctx, const aim_wfn *wfn, const char *title_opt, uint32_t flags, aim_scene *out)
 {
     if (!wfn || !out) return AIM_ERR_ARG;
     memset(out, 0, sizeof(*out));
+    if (ctx && ctx->scene_reuse_base) {
+        const int32_t rings = (int32_t)aim_ctx_param_i64_or(ctx, "scene.flow_rings", 1);
+        return aim_scene_clone_with_flow_rings(ctx, wfn, ctx->scene_reuse_base, flags, rings, out);
+    }
     const char *h5_spec = ctx ? ctx->scene_saved_topology_spec : NULL;
     if (!h5_spec || !*h5_spec) return aim_scene_build_with_points(ctx, wfn, title_opt, flags, NULL, 0, out);
     /* The saved H5 report does not bind these search settings. Honor an explicit search request by searching again. */

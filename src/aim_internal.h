@@ -184,6 +184,7 @@ struct aim_ctx {
     double            gasscf_parent_frame_projector_verify_min_subgroup_norm;
     double            gasscf_parent_frame_projector_verify_max_leakage_ratio;
     const char       *scene_saved_topology_spec; /* borrowed exact H5 molecule spec used to load the CLI scene WFN */
+    const aim_scene  *scene_reuse_base;          /* borrowed built scene reused when exporting another flow_rings mode */
     int64_t           bie_deadline_ns;   /* the BIE stage of the run in progress ends at this aim_sym_now_ns() time (0: no budget);
                                           * set and cleared by the project run, read when a basin field is made */
     volatile int32_t  bie_budget_cut;    /* 1 once a trace of the stage was answered unresolved because the deadline had passed */

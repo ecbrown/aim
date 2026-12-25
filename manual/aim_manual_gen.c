@@ -297,30 +297,48 @@ static int make_manifest(const char *root, const char *destination,
     }
     qsort(sorted, (size_t)n_artifacts, sizeof(*sorted), artifact_compare);
 
-    FILE *manifest = fopen(temporary, "wb");
-    if (!manifest) { perror(temporary); free(sorted); return 1; }
+    char (*digests)[65] = calloc(n_artifacts ? (size_t)n_artifacts : 1u, sizeof(*digests));
+    int *ok_flags = calloc(n_artifacts ? (size_t)n_artifacts : 1u, sizeof(*ok_flags));
+    if (!digests || !ok_flags) {
+        free(digests);
+        free(ok_flags);
+        free(sorted);
+        return 1;
+    }
+    int hash_idx;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 4)
+#endif
+    for (hash_idx = 0; hash_idx < n_artifacts; ++hash_idx) {
+        char path[4096];
+        if (join_path(path, sizeof(path), root, sorted[hash_idx]) &&
+            aim_sha256_file_hex(path, digests[hash_idx]) == 0) {
+            ok_flags[hash_idx] = 1;
+        }
+    }
     for (int i = 0; i < n_artifacts; ++i) {
-        char path[4096], digest[65];
-        if (!join_path(path, sizeof(path), root, sorted[i])) {
-            fclose(manifest);
-            remove(temporary);
-            free(sorted);
-            return 1;
-        }
-        if (aim_sha256_file_hex(path, digest) != 0) {
-            perror(path);
-            fclose(manifest);
-            remove(temporary);
-            free(sorted);
-            return 1;
-        }
-        if (fprintf(manifest, "%s  %s\n", digest, sorted[i]) < 0) {
-            fclose(manifest);
-            remove(temporary);
+        if (!ok_flags[i]) {
+            fprintf(stderr, "Failed hashing provenance artifact: %s/%s\n", root, sorted[i]);
+            free(digests);
+            free(ok_flags);
             free(sorted);
             return 1;
         }
     }
+    free(ok_flags);
+
+    FILE *manifest = fopen(temporary, "wb");
+    if (!manifest) { perror(temporary); free(digests); free(sorted); return 1; }
+    for (int i = 0; i < n_artifacts; ++i) {
+        if (fprintf(manifest, "%s  %s\n", digests[i], sorted[i]) < 0) {
+            fclose(manifest);
+            remove(temporary);
+            free(digests);
+            free(sorted);
+            return 1;
+        }
+    }
+    free(digests);
     int failed = ferror(manifest);
     if (fclose(manifest) != 0 || failed) {
         remove(temporary);
@@ -1854,16 +1872,33 @@ static int generate_test_zoo(const char *inventory_path, const char *source_mani
             return 1;
         }
     }
+    int *entry_ok = calloc(n_tests ? n_tests : 1u, sizeof(*entry_ok));
+    if (!entry_ok) {
+        free(readme_hashes); free(case_hashes);
+        for (size_t r = 0; r < n_receipts; ++r) free_manual_receipt(&receipts[r]);
+        free(receipts); free(tests);
+        return 1;
+    }
+    long long entry_i;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 8)
+#endif
+    for (entry_i = 0; entry_i < (long long)n_tests; ++entry_i) {
+        const size_t i = (size_t)entry_i;
+        entry_ok[i] = write_zoo_case_entry(zoo_root, &tests[i], source_sha256, inventory_sha256,
+                                           receipts, n_receipts, tests, n_tests,
+                                           readme_hashes[i], case_hashes[i]);
+    }
     for (size_t i = 0; i < n_tests; ++i) {
-        if (!write_zoo_case_entry(zoo_root, &tests[i], source_sha256, inventory_sha256,
-                                  receipts, n_receipts, tests, n_tests,
-                                  readme_hashes[i], case_hashes[i])) {
+        if (!entry_ok[i]) {
+            free(entry_ok);
             free(readme_hashes); free(case_hashes);
             for (size_t r = 0; r < n_receipts; ++r) free_manual_receipt(&receipts[r]);
             free(receipts); free(tests);
             return 1;
         }
     }
+    free(entry_ok);
     char index_sha256[65], root_manifest_path[4096];
     if (!write_zoo_index(zoo_root, tests, n_tests, receipts, n_receipts,
                          source_sha256, inventory_sha256, index_sha256) ||
@@ -2148,14 +2183,10 @@ static const char *thread_setting(const char *name)
     return strlen(value) <= 20 && value[strspn(value, "0123456789")] == 0 ? value : "non-numeric";
 }
 
-static int series_outer_worker_budget(int *budget_out)
+static int manual_worker_budget(int *budget_out, int fallback)
 {
     if (!budget_out) return 0;
-    int budget = 1;
-#ifdef _OPENMP
-    budget = omp_get_max_threads();
-    if (budget < 1) budget = 1;
-#endif
+    int budget = fallback > 0 ? fallback : 1;
     const char *runtime_budget = getenv("AIM_TEST_THREAD_COUNT");
     if (runtime_budget && *runtime_budget) {
         for (const unsigned char *p = (const unsigned char *)runtime_budget; *p; ++p) {
@@ -2172,13 +2203,34 @@ static int series_outer_worker_budget(int *budget_out)
                     runtime_budget);
             return 0;
         }
-        if (parsed < (long)budget) budget = (int)parsed;
+        budget = (int)parsed;
     }
-#ifndef _OPENMP
-    budget = 1;
-#endif
-    if (budget > 2) budget = 2;
     *budget_out = budget;
+    return 1;
+}
+
+static int series_worker_budgets(int *outer_out, int *inner_out)
+{
+    if (!outer_out || !inner_out) return 0;
+    int total = 1;
+#ifdef _OPENMP
+    total = omp_get_max_threads();
+    if (total < 1) total = 1;
+#endif
+    int env_threads = total;
+    if (!manual_worker_budget(&env_threads, total)) return 0;
+    if (getenv("AIM_TEST_THREAD_COUNT") && *getenv("AIM_TEST_THREAD_COUNT")) {
+        total = env_threads;
+    }
+    int outer = 1;
+#ifdef _OPENMP
+    if (total >= 2) outer = 2;
+#endif
+    int inner = total / outer;
+    if (inner < 1) inner = 1;
+    if (inner > 7) inner = 7;
+    *outer_out = outer;
+    *inner_out = inner;
     return 1;
 }
 
@@ -2207,22 +2259,19 @@ static int generate_series(const char *out_dir, int require_both)
     aim_h2p_series_report reports[2];
     memset(reports, 0, sizeof(reports));
     const char *species[] = {"H2+", "HD+"};
+    int outer_worker_budget = 1, inner_workers = 1;
+    if (!series_worker_budgets(&outer_worker_budget, &inner_workers)) return 1;
     aim_ctx *contexts[2] = {NULL, NULL};
     for (int i = 0; i < 2; ++i) {
-        contexts[i] = aim_ctx_create(AIM_EXEC_SERIAL, 1);
+        contexts[i] = aim_ctx_create(inner_workers > 1 ? AIM_EXEC_OSTHREAD : AIM_EXEC_SERIAL, inner_workers);
         if (!contexts[i]) {
-            fprintf(stderr, "Could not create the private serial AIM context for %s; series outputs were not opened\n",
+            fprintf(stderr, "Could not create the private AIM context for %s; series outputs were not opened\n",
                     species[i]);
             for (int j = 0; j < 2; ++j) aim_ctx_destroy(contexts[j]);
             return 1;
         }
     }
     int32_t status[2] = {AIM_ERR_ARG, AIM_ERR_ARG};
-    int outer_worker_budget = 1;
-    if (!series_outer_worker_budget(&outer_worker_budget)) {
-        for (int i = 0; i < 2; ++i) aim_ctx_destroy(contexts[i]);
-        return 1;
-    }
     int outer_concurrency = 1;
     int i;
 #ifdef _OPENMP
@@ -2250,7 +2299,7 @@ static int generate_series(const char *out_dir, int require_both)
     FILE *fr = fopen(records_path, "wb");
     if (!fr) { perror(records_path); fclose(ft); return 1; }
     fputs("species\trung\tquantity\tunit\tvalue\n", fr);
-    fputs("all\tsetup\tAIM context workers per species\tthreads\t1\n", fr);
+    fprintf(fr, "all\tsetup\tAIM context workers per species\tthreads\t%d\n", inner_workers);
     fprintf(fr, "all\tsetup\tActual outer species concurrency\tjobs\t%d\n", outer_concurrency);
     for (size_t i = 0; i < sizeof(thread_controls)/sizeof(thread_controls[0]); ++i)
         fprintf(fr, "all\tsetup\t%s\trequested threads\t%s\n", thread_controls[i], thread_setting(thread_controls[i]));
@@ -2573,7 +2622,9 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 4);
+    int ctx_workers = 4;
+    if (!manual_worker_budget(&ctx_workers, 4)) return 1;
+    aim_ctx *ctx = aim_ctx_create(ctx_workers > 1 ? AIM_EXEC_OSTHREAD : AIM_EXEC_SERIAL, ctx_workers);
     if (!ctx) return 1;
 
     /* Live Model 1: H2 at R=1.4 bohr (HF/minimal geometry seed + exact basins + E_tot) */
@@ -2694,7 +2745,7 @@ int main(int argc, char **argv)
         aim_ctx_destroy(ctx);
         return 1;
     }
-    fputs("{\n  \"thread_settings\": {\n    \"aim_context_workers\": 4", fj);
+    fprintf(fj, "{\n  \"thread_settings\": {\n    \"aim_context_workers\": %d", ctx_workers);
     for (size_t i = 0; i < sizeof(thread_controls)/sizeof(thread_controls[0]); ++i)
         fprintf(fj, ",\n    \"%s\": \"%s\"", thread_controls[i], thread_setting(thread_controls[i]));
     fprintf(fj, "\n  },\n  \"aim_version\": \"%s\",\n"

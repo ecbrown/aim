@@ -84,7 +84,8 @@ aim_manual_figure(joint-newton-blocks)
 # Pure C17 provenance & QC appendix/guide generator (no stale values policy)
 # Match CTest replay: manual calculations own the configured OpenMP pool while
 # nested BLAS stays serial, avoiding a second thread pool and fixing reduction order.
-set(_manual_math_env "OPENBLAS_NUM_THREADS=1" "OMP_NUM_THREADS=${AIM_TEST_THREAD_COUNT}"
+set(_manual_math_env "AIM_TEST_THREAD_COUNT=${AIM_TEST_THREAD_COUNT}"
+                     "OPENBLAS_NUM_THREADS=1" "OMP_NUM_THREADS=${AIM_TEST_THREAD_COUNT}"
                      "MKL_NUM_THREADS=1" "BLIS_NUM_THREADS=1" "VECLIB_MAXIMUM_THREADS=1")
 set(_prov_dir "${_out}/generated")
 set(_guides_dir "${_out}/programs")
@@ -271,8 +272,10 @@ if(AIM_HDF5_FOUND)
     COMMAND "${CMAKE_COMMAND}" -E env ${_manual_math_env} "$<TARGET_FILE:aim_cli>" run
             "${_quickstart_dir}/h2o.wfx" --out-h5 "${_quickstart_dir}/h2o.aimh5"
             --bie off --ints 0 --json "${_quickstart_dir}/h2o.json" --cpus "${AIM_TEST_THREAD_COUNT}"
-    COMMAND "$<TARGET_FILE:aim_cli>" verify --audit "${_quickstart_dir}/h2o.aimh5"
-    COMMAND "$<TARGET_FILE:aim_cli>" scene "${_quickstart_dir}/h2o.aimh5" --format svg
+    COMMAND "${CMAKE_COMMAND}" -E env ${_manual_math_env} "$<TARGET_FILE:aim_cli>" verify --audit
+            --threads "${AIM_TEST_THREAD_COUNT}" "${_quickstart_dir}/h2o.aimh5"
+    COMMAND "${CMAKE_COMMAND}" -E env ${_manual_math_env} "$<TARGET_FILE:aim_cli>" scene
+            "${_quickstart_dir}/h2o.aimh5" --format svg --threads "${AIM_TEST_THREAD_COUNT}"
             --out "${_quickstart_dir}/h2o.svg" --title "Water RHF/6-31G*"
     COMMAND "$<TARGET_FILE:aim_manual_gen>" --water-quickstart "${_quickstart_dir}/h2o.wfx"
             "${_quickstart_dir}/h2o.aimh5" "${_quickstart_table}"
@@ -295,7 +298,8 @@ if(AIM_RSVG_CONVERT)
   set(_test_graph_input "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/h2o_rhf_631gs.wfx")
   add_custom_command(
     OUTPUT "${_test_graph_svg}" "${_test_graph_pdf}"
-    COMMAND "$<TARGET_FILE:aim_gallery_gen>" --water-basins "${_test_graph_input}" "${_test_graph_svg}"
+    COMMAND "${CMAKE_COMMAND}" -E env ${_manual_math_env} "$<TARGET_FILE:aim_gallery_gen>"
+            --water-basins "${_test_graph_input}" "${_test_graph_svg}"
     COMMAND "${AIM_RSVG_CONVERT}" -f pdf -o "${_test_graph_pdf}" "${_test_graph_svg}"
     DEPENDS aim_gallery_gen "${_test_graph_input}" "${AIM_RSVG_CONVERT}"
     COMMENT "Tracing the water basin boundaries and gradient paths for the manual"
@@ -307,7 +311,8 @@ if(AIM_RSVG_CONVERT)
   set(_water_contour_pdf "${_figures}/h2o-contour-basins.pdf")
   add_custom_command(
     OUTPUT "${_water_contour_svg}" "${_water_contour_pdf}"
-    COMMAND "$<TARGET_FILE:aim_gallery_gen>" --water-contour-basins "${_test_graph_input}" "${_water_contour_svg}"
+    COMMAND "${CMAKE_COMMAND}" -E env ${_manual_math_env} "$<TARGET_FILE:aim_gallery_gen>"
+            --water-contour-basins "${_test_graph_input}" "${_water_contour_svg}"
     COMMAND "${AIM_RSVG_CONVERT}" -f pdf -o "${_water_contour_pdf}" "${_water_contour_svg}"
     DEPENDS aim_gallery_gen "${_test_graph_input}" "${AIM_RSVG_CONVERT}"
     COMMENT "Tracing density contours on the water molecular plane"
@@ -336,6 +341,16 @@ if(AIM_RSVG_CONVERT)
   list(APPEND _test_graph_dependencies "${_h4_event_graph_svg}" "${_h4_event_graph_pdf}")
   set(_h4_event_graph_attribute_option --attribute "aim-h4-spacetime-graph=figures/h4-spacetime-events.pdf")
 endif()
+find_program(AIM_KPSEWHICH kpsewhich)
+find_program(AIM_QPDF qpdf)
+set(_aim_live_pdf_enabled FALSE)
+if(AIM_KPSEWHICH AND AIM_HDF5_FOUND AND AIM_RSVG_CONVERT AND AIM_MANUAL_LATEX MATCHES "lualatex$")
+  execute_process(COMMAND "${AIM_KPSEWHICH}" pdfbase.sty
+    RESULT_VARIABLE _pdfbase_status OUTPUT_QUIET ERROR_QUIET)
+  if(_pdfbase_status EQUAL 0)
+    set(_aim_live_pdf_enabled TRUE)
+  endif()
+endif()
 if(AIM_HDF5_FOUND AND AIM_RSVG_CONVERT)
   set(_water_view_dir "${_figures}/h2o-scene")
   set(_water_scene_json "${_water_view_dir}/scene.json")
@@ -344,19 +359,37 @@ if(AIM_HDF5_FOUND AND AIM_RSVG_CONVERT)
   set(_water_view_template "${_manual}/water-scene.html")
   set(_scene_viewer_template "${CMAKE_CURRENT_SOURCE_DIR}/docs/zoo-viewer.html")
   set(_scene_viewer_script "${CMAKE_CURRENT_LIST_DIR}/aim_manual_scene_viewer.cmake")
-  add_custom_command(OUTPUT "${_water_scene_json}" "${_water_scene_viewer}" "${_water_view_index}"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${_water_view_dir}"
-    COMMAND "${CMAKE_COMMAND}" -E env ${_manual_math_env} "$<TARGET_FILE:aim_cli>"
-            scene "${_quickstart_dir}/h2o.aimh5" --format json --scene-layers 255
-            --threads "${AIM_TEST_THREAD_COUNT}" --title "Water RHF/6-31G*"
-            --out "${_water_scene_json}"
-    COMMAND "${CMAKE_COMMAND}" "-DVIEWER=${_scene_viewer_template}" "-DSCENE=${_water_scene_json}"
-            "-DOUTPUT=${_water_scene_viewer}" -P "${_scene_viewer_script}"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_water_view_template}" "${_water_view_index}"
-    DEPENDS aim_cli "${_quickstart_dir}/h2o.aimh5" "${_water_view_template}"
-            "${_scene_viewer_template}" "${_scene_viewer_script}"
-    COMMENT "Building the offline interactive water scene from the quick-start state"
-    VERBATIM)
+  set(_live_model "${_figures}/h2o-live-graph.u3d")
+  if(_aim_live_pdf_enabled)
+    add_custom_command(OUTPUT "${_water_scene_json}" "${_live_model}" "${_water_scene_viewer}" "${_water_view_index}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${_water_view_dir}"
+      COMMAND "${CMAKE_COMMAND}" -E env ${_manual_math_env} "$<TARGET_FILE:aim_cli>"
+              scene "${_quickstart_dir}/h2o.aimh5" --scene-layers 255
+              --threads "${AIM_TEST_THREAD_COUNT}" --title "Water RHF/6-31G*"
+              --format json --out "${_water_scene_json}"
+              --format u3d --out "${_live_model}"
+      COMMAND "${CMAKE_COMMAND}" "-DVIEWER=${_scene_viewer_template}" "-DSCENE=${_water_scene_json}"
+              "-DOUTPUT=${_water_scene_viewer}" -P "${_scene_viewer_script}"
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_water_view_template}" "${_water_view_index}"
+      DEPENDS aim_cli "${_quickstart_dir}/h2o.aimh5" "${_water_view_template}"
+              "${_scene_viewer_template}" "${_scene_viewer_script}"
+      COMMENT "Building the offline interactive water scene and U3D model from the quick-start state"
+      VERBATIM)
+  else()
+    add_custom_command(OUTPUT "${_water_scene_json}" "${_water_scene_viewer}" "${_water_view_index}"
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${_water_view_dir}"
+      COMMAND "${CMAKE_COMMAND}" -E env ${_manual_math_env} "$<TARGET_FILE:aim_cli>"
+              scene "${_quickstart_dir}/h2o.aimh5" --format json --scene-layers 255
+              --threads "${AIM_TEST_THREAD_COUNT}" --title "Water RHF/6-31G*"
+              --out "${_water_scene_json}"
+      COMMAND "${CMAKE_COMMAND}" "-DVIEWER=${_scene_viewer_template}" "-DSCENE=${_water_scene_json}"
+              "-DOUTPUT=${_water_scene_viewer}" -P "${_scene_viewer_script}"
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_water_view_template}" "${_water_view_index}"
+      DEPENDS aim_cli "${_quickstart_dir}/h2o.aimh5" "${_water_view_template}"
+              "${_scene_viewer_template}" "${_scene_viewer_script}"
+      COMMENT "Building the offline interactive water scene from the quick-start state"
+      VERBATIM)
+  endif()
   add_custom_target(aim_manual_water_scene DEPENDS "${_water_scene_json}" "${_water_scene_viewer}"
                     "${_water_view_index}" "${_water_contour_svg}")
   set(_water_view_attribute --attribute "aim-water-live-viewer=figures/h2o-scene/index.html")
@@ -443,25 +476,12 @@ add_custom_command(
 
 # The separately built live PDF keeps the regular vector poster as page
 # artwork and uses a native PDF 3D annotation for the saved water state.
-find_program(AIM_KPSEWHICH kpsewhich)
-find_program(AIM_QPDF qpdf)
-if(AIM_KPSEWHICH AND AIM_HDF5_FOUND AND AIM_RSVG_CONVERT AND AIM_MANUAL_LATEX MATCHES "lualatex$")
-  execute_process(COMMAND "${AIM_KPSEWHICH}" pdfbase.sty
-    RESULT_VARIABLE _pdfbase_status OUTPUT_QUIET ERROR_QUIET)
-  if(_pdfbase_status EQUAL 0)
-    set(_live_model "${_figures}/h2o-live-graph.u3d")
+if(_aim_live_pdf_enabled)
     set(_live_tex "${_out}/aim-manual-live.tex")
     set(_live_raw_pdf "${_out}/aim-manual-live-raw.pdf")
     set(_live_pdf "${_out}/aim-manual-live.pdf")
     set(_live_filter "${_manual}/live-pdf.lua")
     set(_live_header "${_manual}/live-pdf.tex")
-    add_custom_command(OUTPUT "${_live_model}"
-      COMMAND "${CMAKE_COMMAND}" -E env ${_manual_math_env} "$<TARGET_FILE:aim_cli>"
-              scene "${_quickstart_dir}/h2o.aimh5" --format u3d --scene-layers 255 --threads "${AIM_TEST_THREAD_COUNT}"
-              --out "${_live_model}" --title "Water RHF/6-31G*"
-      DEPENDS aim_cli "${_quickstart_dir}/h2o.aimh5"
-      COMMENT "Exporting the water molecular graph for the live PDF"
-      VERBATIM)
     add_custom_command(OUTPUT "${_live_tex}"
       COMMAND "${AIM_PANDOC}" ${_pandoc_flags} --to=latex --top-level-division=chapter --toc-depth=1
               --variable=documentclass=report --variable=geometry:margin=25mm --variable=fontsize=11pt
@@ -490,7 +510,6 @@ if(AIM_KPSEWHICH AND AIM_HDF5_FOUND AND AIM_RSVG_CONVERT AND AIM_MANUAL_LATEX MA
         DEPENDS "${_live_raw_pdf}" VERBATIM)
     endif()
     add_custom_target(aim_manual_live_pdf DEPENDS "${_live_pdf}")
-  endif()
 endif()
 
 set(_context_src "${_out}/aim-manual-context.tex")
@@ -544,26 +563,29 @@ if(TARGET aim_manual_context)
   add_dependencies(aim_manual aim_manual_context)
 endif()
 
-# The Makefile generator repeats shared custom-output rules in each consumer's
-# build.make. Fan out only after common DocBook/API/figure outputs are complete,
-# or a clean parallel aggregate build can run the same generator more than once.
-add_custom_target(aim_manual_shared_inputs DEPENDS "${_docbook}" ${_figure_pdfs})
 add_custom_target(aim_manual_html_figures DEPENDS ${_figure_svgs})
-add_dependencies(aim_manual_html_figures aim_manual_shared_inputs)
-if(TARGET aim_manual_water_scene)
-  add_dependencies(aim_manual_water_scene aim_manual_shared_inputs)
-endif()
-if(TARGET aim_manual_live_pdf)
-  add_dependencies(aim_manual_live_pdf aim_manual_shared_inputs)
-endif()
 add_dependencies(aim_manual_html aim_manual_html_figures)
 if(TARGET aim_manual_water_scene)
   add_dependencies(aim_manual_html aim_manual_water_scene)
 endif()
-add_dependencies(aim_manual_pdf aim_manual_shared_inputs)
-add_dependencies(aim_manual_context_source aim_manual_shared_inputs)
 if(TARGET aim_manual_context)
   add_dependencies(aim_manual_context aim_manual_context_source)
+endif()
+# The Makefile generator repeats shared custom-output rules in each consumer's
+# build.make. Fan out only after common DocBook/API/figure outputs are complete,
+# or a clean parallel aggregate build can run the same generator more than once.
+# Ninja uses a single global DAG and schedules independent streams concurrently.
+if(NOT CMAKE_GENERATOR MATCHES "^Ninja")
+  add_custom_target(aim_manual_shared_inputs DEPENDS "${_docbook}" ${_figure_pdfs})
+  add_dependencies(aim_manual_html_figures aim_manual_shared_inputs)
+  if(TARGET aim_manual_water_scene)
+    add_dependencies(aim_manual_water_scene aim_manual_shared_inputs)
+  endif()
+  if(TARGET aim_manual_live_pdf)
+    add_dependencies(aim_manual_live_pdf aim_manual_shared_inputs)
+  endif()
+  add_dependencies(aim_manual_pdf aim_manual_shared_inputs)
+  add_dependencies(aim_manual_context_source aim_manual_shared_inputs)
 endif()
 
 add_executable(aim_manual_example EXCLUDE_FROM_ALL "${_example}")
@@ -587,11 +609,12 @@ add_custom_target(aim_manual_check
   COMMENT "Checking the C callers documented in the manual"
   VERBATIM)
 
+add_custom_target(aim_manual_quick_locks DEPENDS aim_manual_gen aim_manual_source_lock "${_neo_table}")
 add_executable(test_manual_provenance_c "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_manual_provenance.c")
 target_link_libraries(test_manual_provenance_c PRIVATE aim)
 target_include_directories(test_manual_provenance_c PRIVATE "${_manual}")
 aim_apply_c_flags(test_manual_provenance_c FALSE)
-add_dependencies(test_manual_provenance_c aim_manual_provenance_gen)
+add_dependencies(test_manual_provenance_c aim_manual_quick_locks)
 file(GENERATE OUTPUT "${_out}/sha256-abc.txt" CONTENT "abc")
 add_test(NAME c_manual_provenance COMMAND test_manual_provenance_c "${CMAKE_CURRENT_SOURCE_DIR}" "${_prov_json}" "${_out}/sha256-abc.txt")
 
@@ -600,12 +623,19 @@ file(MAKE_DIRECTORY "${_replay}/generated" "${_replay}/programs")
 add_test(NAME manual_native_comparison_verify COMMAND "${CMAKE_COMMAND}"
          ${_neo_args} -DVERIFY=ON -P "${_neo_script}")
 add_custom_target(aim_manual_series_data DEPENDS "${_neo_table}" "${_series_table}" "${_series_data}")
-add_dependencies(test_manual_provenance_c aim_manual_series_data)
+add_dependencies(aim_manual aim_manual_provenance_gen aim_manual_series_data)
+add_test(NAME manual_provenance_prepare
+         COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --config "$<CONFIG>"
+                 --target aim_manual_provenance_gen aim_manual_series_data)
+set_tests_properties(manual_provenance_prepare PROPERTIES
+                     FIXTURES_SETUP aim_manual_provenance_ready
+                     RESOURCE_LOCK manual_replay)
 add_test(NAME manual_series_verify COMMAND aim_manual_gen --verify-series "${_replay}/generated" "${_prov_dir}")
 add_test(NAME manual_provenance_verify COMMAND aim_manual_gen --verify
          "${CMAKE_CURRENT_SOURCE_DIR}" "${_replay}" "${_out}")
 set_tests_properties(c_manual_provenance manual_series_verify manual_provenance_verify
-                     PROPERTIES ENVIRONMENT "${_manual_math_env}")
+                     PROPERTIES ENVIRONMENT "${_manual_math_env}"
+                                FIXTURES_REQUIRED aim_manual_provenance_ready)
 
 add_custom_target(aim_manual_native_check
   COMMAND "${CMAKE_COMMAND}" ${_neo_args} -DVERIFY=ON -P "${_neo_script}"
