@@ -1,12 +1,12 @@
-# aim (1.1.1) — Atoms in Molecules
+# aim (1.2.0) — Atoms in Molecules
 
 Dirac–Maxwell atoms in molecules, developed and verified as AI-enabled research.
 
 Eric C. Brown, Ph.D. (`ecbrown`).
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25585518.svg)](https://doi.org/10.5281/zenodo.25585518) Cite AIM 1.1.1 as [doi:10.5281/zenodo.25615367](https://doi.org/10.5281/zenodo.25615367); the concept DOI [10.5281/zenodo.25585518](https://doi.org/10.5281/zenodo.25585518) always resolves to the latest version.
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25585518.svg)](https://doi.org/10.5281/zenodo.25585518) The concept DOI [10.5281/zenodo.25585518](https://doi.org/10.5281/zenodo.25585518) always resolves to the latest version (prior release AIM 1.1.1: [doi:10.5281/zenodo.25615367](https://doi.org/10.5281/zenodo.25615367)).
 
-[GitHub 1.1.1 release page](https://github.com/ecbrown/aim/releases/tag/v1.1.1) · [GitLab 1.1.1 release page](https://gitlab.com/ecbrown/aim/-/releases/v1.1.1) · [Gitea 1.1.1 release page](https://git.ericcbrown.com/ecbrown/aim/releases/tag/v1.1.1) · [**All program qualification progress**](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html) · [Manual and program guides](https://ericcbrown.com/aim/) · [Interactive gallery](https://ericcbrown.com/aim/gallery/)
+[GitHub 1.2.0 release page](https://github.com/ecbrown/aim/releases/tag/v1.2.0) · [GitLab 1.2.0 release page](https://gitlab.com/ecbrown/aim/-/releases/v1.2.0) · [Gitea 1.2.0 release page](https://git.ericcbrown.com/ecbrown/aim/releases/tag/v1.2.0) · [**All program qualification progress**](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html) · [Manual and program guides](https://ericcbrown.com/aim/) · [Interactive gallery](https://ericcbrown.com/aim/gallery/)
 
 **Background theory:** [QTAIM — foundational theory and derivations](https://ecbrown.github.io/QTAIM/) introduces the selector postulate, field-variational regional partitioning, and the Dirac–Maxwell foundations of AIM. Its [relativistic multicomponent selector page](https://ecbrown.github.io/QTAIM/flagship-h2p-hdp/) adds the adopted field Γ_MC^rel, the square of the four selector fields, and a comparison of basin interaction energies with MC-IQA.
 
@@ -65,7 +65,7 @@ The QC exporters are useful on their own. Take a compatible molecular WFX to AIM
 
 Start here if you want to use AIM with an existing calculation or build an AIM-enabled QC host. Install Git, CMake 3.20 or later, Ninja, a C17 compiler, and HDF5 development libraries. For an integrated host, install the usual dependencies from its program guide as well.
 
-These commands apply to AIM v1.1.1. The published v0.0.4 release has its own build instructions. To obtain the same release from Gitea, substitute `git clone --branch v1.1.1 https://git.ericcbrown.com/ecbrown/aim.git` for the public clone.
+These commands apply to AIM v1.2.0. The published v0.0.4 release has its own build instructions. To obtain the same release from Gitea, substitute `git clone --branch v1.2.0 https://git.ericcbrown.com/ecbrown/aim.git` for the public clone.
 
 ### Already have your QC program installed?
 
@@ -106,7 +106,7 @@ The installed CLI is `$HOME/.local/bin/aim`. The hosted `aim.h` and `aim.c` are 
 External CMake projects can use the installed package targets. The selected AIM integer model and enabled legacy declarations are carried by the target interface:
 
 ```cmake
-find_package(aim 1.1.1 EXACT CONFIG REQUIRED)
+find_package(aim 1.2.0 EXACT CONFIG REQUIRED)
 target_link_libraries(my_program PRIVATE aim::aim)
 # Use aim::aim_static when a static library is preferred and available.
 ```
@@ -219,6 +219,8 @@ AIM 1.0.0 provides the standalone scientific library with its CLI frontend. The 
 AIM 1.1.0 adds the basins of the relativistic multicomponent selector Γ_MC^rel (`aim mc`), the coupled-cluster pair density for the basin interaction energies, and [ChronusQ qualification](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/index.html#chronusq): the native test inventory with independent AIM analysis, WFX/AIM-H5 parity, operator and regional closure, and in-process integration. The remaining four-component water states, the multicomponent host fixes, and the theory-cell stamp follow in 1.1.1.
 
 AIM 1.1.1 is a fixes release on 1.1.0: it certifies lowest and axial symmetric SCF states and symmetric GASSCF solves, raises the GASSCF spin-block determinant cap to 8192 with correlated annulene pi spaces, reuses a bounded integral store, adds WFX reconstruction and theory-cell stamps, splits the Keith–Bader–Oviedo corpus into parallel CTest pieces, and ports the test suite to macOS.
+
+AIM 1.2.0 completes all four corners of the selector square (ρ, Γ_MC, J⁰, Γ_MC^rel) as working static and response physics: it adds canonical multicomponent basin interaction energies (`aim mc --bie`, `punctured_maxwell_mc_field`), the walled-off MC-IQA literature comparator (`include/aim/legacy.h`), the fast exact four-component transition-field engine with double-double verification and the certified axial-meridian cubature route (closing all-electron Dyall v2z 4C-DC AuH), magnetic coupled-perturbed state-averaged GASSCF with London orbitals, Ky-Fan ensemble / Eisenstat–Walker GASSCF convergence for D₃h CH₃, Ih C₂₀ named Jahn–Teller refusal and C₂₀²⁺ / ¹H_g states, STO-3G C₂v pyridine aromaticity, polyatomic DIRAC-NEO water and HCN coverage, the Molden importer with convention guard, and parallelized manual/series/scene/gallery build pipelines.
 
 ## Quick Build & Verification
 

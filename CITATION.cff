@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use libaim, please cite the AIM version you used."
 title: "Atoms in Molecules (AIM) in ISO C17"
 version: "1.2.0"
-date-released: "2026-12-24"
+date-released: "2026-12-25"
 identifiers:
   - type: doi
     value: "10.5281/zenodo.25585518"
