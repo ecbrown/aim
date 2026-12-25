@@ -1667,7 +1667,7 @@ static int32_t bie_sample(const void *shared, void *workspace, const double x[3]
 
     /* the field of every source: the species through their tables, the classical charges by their closed forms */
     double E[AIM_MC_MAX_SPECIES][3];
-    double plan_values[AIM_4C_ALLSPACE_N_VALUES], plan_nn = 0.0;
+    double plan_values[AIM_4C_ALLSPACE_N_VALUES] = {0}, plan_nn = 0.0;
     for (int32_t k = 0; k < nc; ++k) {
         const bie_comp *c = &P->comp[k];
         if (k == 0 && P->e4c) {
