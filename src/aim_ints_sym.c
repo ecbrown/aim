@@ -647,21 +647,35 @@ AIM_INTERNAL int32_t aim_ints_sym_select(
     const size_t n = (size_t)sy->nao, nn = n * n, mf = (size_t)sy->max_nf;
     const int32_t nops = sy->n_ops;
     double *defect = (double *)calloc((size_t)nops, sizeof(double));
+    double *dscale = (double *)calloc((size_t)n_dm, sizeof(double));
     double *w1 = (double *)malloc(mf * mf * sizeof(double));
     double *w2 = (double *)malloc(mf * mf * sizeof(double));
-    if (!defect || !w1 || !w2) { free(defect); free(w1); free(w2); return AIM_ERR_NOMEM; }
-    double scale = 1.0;
-    for (size_t i = 0; i < (size_t)n_dm * nn; ++i) {
-        if (!isfinite(D[i])) { free(defect); free(w1); free(w2); return AIM_ERR_ARG; }
-        if (fabs(D[i]) > scale) scale = fabs(D[i]);
+    if (!defect || !dscale || !w1 || !w2) { free(defect); free(dscale); free(w1); free(w2); return AIM_ERR_NOMEM; }
+    double total_scale = 0.0;
+    for (int32_t d = 0; d < n_dm; ++d) {
+        double ds = 0.0;
+        const double *Dd = D + (size_t)d * nn;
+        for (size_t i = 0; i < nn; ++i) {
+            if (!isfinite(Dd[i])) { free(defect); free(dscale); free(w1); free(w2); return AIM_ERR_ARG; }
+            const double av = fabs(Dd[i]);
+            if (av > ds) ds = av;
+        }
+        dscale[d] = ds;
+        if (ds > total_scale) total_scale = ds;
     }
+    const double noise_floor = 1e-14 * total_scale;
     for (int32_t k = 1; k < nops; ++k) {
         double worst = 0.0;
-        for (int32_t d = 0; d < n_dm; ++d) {
-            const double v = qsym_contra_defect(sy, k, D + (size_t)d * nn, w1, w2);
-            if (v > worst) worst = v;
+        if (total_scale > 0.0) {
+            for (int32_t d = 0; d < n_dm; ++d) {
+                const double v = qsym_contra_defect(sy, k, D + (size_t)d * nn, w1, w2);
+                const double rel = (dscale[d] <= noise_floor)
+                    ? ((v <= noise_floor) ? 0.0 : (v / noise_floor))
+                    : (v / dscale[d]);
+                if (rel > worst) worst = rel;
+            }
         }
-        defect[k] = worst / scale;
+        defect[k] = worst;
         active[k] = (uint8_t)(defect[k] <= tol);
     }
     active[0] = 1;
@@ -688,7 +702,7 @@ AIM_INTERNAL int32_t aim_ints_sym_select(
         if (defect[k] > worst) worst = defect[k];
     }
     if (defect_out) *defect_out = worst;
-    free(defect); free(w1); free(w2);
+    free(defect); free(dscale); free(w1); free(w2);
     return n_act;
 }
 
@@ -1171,30 +1185,44 @@ static double qsym_contra_defect_chi(const aim_ints_sym *sy, int32_t op, double 
 
 /* The defect of n_dm densities that should each transform as a one-dimensional representation of the active operations:
  * chi[d * n_ops + k] = +-1 is the character of density d under operation k. *defect_out: the worst |T D T^t - chi D|
- * over all, relative to the largest element of the densities (at least 1). */
+ * relative to each density's own largest element (entries at or below 1e-14 of the batch maximum are treated as roundoff). */
 AIM_INTERNAL int32_t aim_ints_sym_defect_chi(
     const aim_ints_sym *sy, const uint8_t *active, const int8_t *chi, int32_t n_dm, const double *D, double *defect_out)
 {
     if (!sy || !chi || !D || n_dm < 1 || !defect_out) return AIM_ERR_ARG;
     const size_t n = (size_t)sy->nao, nn = n * n, mf = (size_t)sy->max_nf;
+    double *dscale = (double *)calloc((size_t)n_dm, sizeof(double));
     double *w1 = (double *)malloc(mf * mf * sizeof(double));
     double *w2 = (double *)malloc(mf * mf * sizeof(double));
-    if (!w1 || !w2) { free(w1); free(w2); return AIM_ERR_NOMEM; }
-    double scale = 1.0, worst = 0.0;
-    for (size_t i = 0; i < (size_t)n_dm * nn; ++i) {
-        if (!isfinite(D[i])) { free(w1); free(w2); return AIM_ERR_ARG; }
-        if (fabs(D[i]) > scale) scale = fabs(D[i]);
+    if (!dscale || !w1 || !w2) { free(dscale); free(w1); free(w2); return AIM_ERR_NOMEM; }
+    double total_scale = 0.0, worst = 0.0;
+    for (int32_t d = 0; d < n_dm; ++d) {
+        double ds = 0.0;
+        const double *Dd = D + (size_t)d * nn;
+        for (size_t i = 0; i < nn; ++i) {
+            if (!isfinite(Dd[i])) { free(dscale); free(w1); free(w2); return AIM_ERR_ARG; }
+            const double av = fabs(Dd[i]);
+            if (av > ds) ds = av;
+        }
+        dscale[d] = ds;
+        if (ds > total_scale) total_scale = ds;
     }
-    for (int32_t k = 1; k < sy->n_ops; ++k) {
-        if (active && !active[k]) continue;
-        for (int32_t d = 0; d < n_dm; ++d) {
-            const double v = qsym_contra_defect_chi(sy, k, (double)chi[(size_t)d * (size_t)sy->n_ops + (size_t)k],
-                                                    D + (size_t)d * nn, w1, w2);
-            if (v > worst) worst = v;
+    if (total_scale > 0.0) {
+        const double noise_floor = 1e-14 * total_scale;
+        for (int32_t k = 1; k < sy->n_ops; ++k) {
+            if (active && !active[k]) continue;
+            for (int32_t d = 0; d < n_dm; ++d) {
+                const double v = qsym_contra_defect_chi(sy, k, (double)chi[(size_t)d * (size_t)sy->n_ops + (size_t)k],
+                                                        D + (size_t)d * nn, w1, w2);
+                const double rel = (dscale[d] <= noise_floor)
+                    ? ((v <= noise_floor) ? 0.0 : (v / noise_floor))
+                    : (v / dscale[d]);
+                if (rel > worst) worst = rel;
+            }
         }
     }
-    free(w1); free(w2);
-    *defect_out = worst / scale;
+    free(dscale); free(w1); free(w2);
+    *defect_out = worst;
     return AIM_OK;
 }
 

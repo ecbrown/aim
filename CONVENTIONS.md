@@ -819,8 +819,17 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      compared and for every twenty-fifth, and one for every accepted Newton step with its objective, projected gradient, trust
      radius and the seconds into the solve (`aim_gasscf_joint_callbacks.progress`, optional).
      The linear equation of a stationary-root Newton step ($g+Hs=0$, $H$ symmetric and indefinite, in the caller's tangent) is
-     solved by the Lanczos process, not by CGLS, in the joint solve of a state-averaged or excited root (`AIM_GASSCF_JOINT_ROOT_LANCZOS`;
-     the plain `aim_newton_root_step`, whose cases `c_newton_root` pins, remains, and a minimization is untouched). CGLS spends two
+     solved by the Lanczos process, not by CGLS, in the joint solve of a non-Ky-Fan excited or state-averaged root (`AIM_GASSCF_JOINT_ROOT_LANCZOS`;
+     the plain `aim_newton_root_step`, whose cases `c_newton_root` pins, remains, and a minimization is untouched). Whenever every
+     positive-weight sector forms a variational Ky-Fan prefix (contiguous lowest roots $0,\dots,k_b-1$ with non-increasing global
+     weights $w_0\ge\dots\ge w_{k_b-1}>0$, ignoring zero-weight spectator roots; `aim_gas_ensemble_is_ky_fan_minimum`), the ensemble
+     objective is a variational minimum and uses `AIM_GASSCF_JOINT_MINIMIZE` with the analytic Fock/CI diagonal preconditioner
+     (`aim_gas_ensemble_prepare_trust_preconditioner`) and Rayleigh--Ritz canonicalization inside multi-root equal-weight positive
+     sub-blocks of non-intertwined sectors. Single-root ground solves always require the dense projected-Hessian minimum certificate;
+     multi-state Ky-Fan minima evaluate it automatically whenever the projected tangent rank is at most
+     `AIM_GASSCF_MINIMUM_CERTIFICATE_MAX_RANK` (1024) and its workspace fits in 64 MiB, skipping it otherwise so large ensembles are
+     not refused. Single-thread contexts (`n_threads <= 1`) pin BLAS/OpenMP to one thread across the solve, and reduced HVPs reuse
+     preallocated ambient scratch buffers. CGLS spends two
      products per step on the Krylov space of $H^2$ and $Hg$, and is cut where its path leaves the trust ball, so that it returns
      another step for every radius, at its own cost, and keeps 74 to 85 percent of the reduction that the linear model allows at the
      radius (measured on the Hessian of the E multiplet of CH3, 246 tangent coordinates, at its first and third Newton steps: the
@@ -863,12 +872,21 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      $1.7\times10^{-3}+0.03\,s^2$ against a predicted $1.726\times10^{-3}-3\times10^{-4}s$, and the ratio is $0.98$ at $s=0.025$, $-1.07$
      at 0.1, $-13$ at 0.2 and $-48$ at 0.4 (the same at the exact trust-region step, so that no solver of the linear equation can
      help). The stiff terms are removed by a simplified Newton step, with the old $H$, in the stiff Ritz modes that the kept space
-     holds (the largest converge first), and a rejected trial is judged again at the corrected step: only a modes whose correction
+     holds (the largest converge first), and a rejected trial is judged again at the corrected step: only a mode whose correction
      is at most a tenth of the radius is corrected, the correction is capped at half the radius, no product is taken, and a trial
      that is accepted without it is taken exactly as before (`aim_newton_root_lanczos_correct`, `corrected_trials` and
      `corrected_accepted` of the report). On the same point it turns the ratios $-0.40$ at 0.1 and $-11$ at 0.2 into $0.92$ and $0.81$ (residuals
      $1.789\times10^{-3}$ and $1.776\times10^{-3}$ from $1.816\times10^{-3}$), and fails at 0.4 ($-2.8$), so the usable radius of that
-     valley is about four times larger. [E-MULTIPLET RESULT]
+     valley is about four times larger. On `c_gasscf_sym_ch3_converged` (`D3h` CH$_3$ full-valence `CAS(7,7)` with `1s C` inactive
+     in the 36-AO built-in geometry basis of `aim_wfn_from_geometry`), Phase 1 ($^2A_2''$ ground doublet) converges in 7 Newton steps
+     ($E=-38.5135661245$ Ha, 4 s at 1 thread, 3 s at 4 threads), Phase 2 (complete equal-weight $^2E'$ multiplet plus two
+     zero-weight spectator roots, solved as a Ky-Fan minimum with the 453-coordinate dense projected-Hessian minimum certificate)
+     converges in 24 Newton steps ($E=-38.3120414502$ Ha, $g=7.87\times10^{-6}$ at 1 thread / $7.72\times10^{-6}$ at 4 threads,
+     47 reference-verified HVPs, largest scaled defect $1.25\times10^{-14}$ / $1.12\times10^{-14}$, symmetry defect
+     $3.33\times10^{-16}$ / $7.77\times10^{-16}$, 0 Stiefel cache mismatches, 16 s / 12 s), and Phase 3 (single named $^2E'$ component
+     in the `D3h` parent orbital frame with `C2v` state subgroup order 4 in 12) converges in 13 Newton steps
+     ($E=-38.3120414502$ Ha, $g=8.38\times10^{-6}$, matching Phase 2 to $3\times10^{-12}$ Ha), for 25 s total at 1 thread and 18 s
+     at 4 threads (`c_gasscf_sym_ch3_default` stays on the automatic `(3,1,5)` `CAS(7,9)` layout).
      A pure-state export has its own selected identity and RDMs. The aggregate
      carries the normalized weighted sums of the one- and two-particle RDMs under a separate ensemble identity.
      A restriction on GAS occupations defines a model within the chosen finite basis. The automatic space uses
@@ -3013,6 +3031,10 @@ The public analytic operator response accepts Hermitian time-reversal-even $dh$ 
     for C$_{20}$ and before the reference solve. Any other outcome of the probe (a boundary of shells, no convergence, a shell
     that is not isolated) leaves the search unchanged; an Abelian group of the integrals (one-dimensional irreps only) skips the probe,
     and ROHF counts are not probed. `c_geometry_basis_c20-sto3g` asserts exactly that refusal.
+    The refusal checks whether inverting a contiguous valence frontier block below or above the split average-of-configuration level
+    (within `AIM_SCF_OPEN_SHELL_SWAP_WINDOW`, 2.0 Ha) yields a whole-unit closed-shell boundary (`aim_scf_units_reach`), rather than
+    rejecting any accidental sub-frontier degeneracy, so cylindrical closed-shell seeds (`HF`, `C20^{2+}`) are not falsely refused
+    while the open `g_u` shell of neutral `C20` (`h_g` dim 5 and `t_2u` dim 3 flanking `g_u^2`) is still refused by name.
     *The limit of the tangent.* The three dense arrays of `aim_scf_group_tangent_basis` (the projector of the rotations on the invariant
     ones, its eigenvectors and the invariant basis, $24\,n_{\rm rot}^2$ bytes) are bounded by `AIM_SCF_TANGENT_SCRATCH_BYTES`, 1 GiB
     ($n_{\rm rot}\le6688$; C$_{60}$ in STO-3G has 21600 and is refused); a tangent above it returns status 6 with "full-group target

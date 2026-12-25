@@ -254,9 +254,9 @@ AIM_INTERNAL int32_t aim_gas_sym_is_exact_axial(const aim_gas_sym *gs)
  * the pass evaluates one quartet per orbit of the operations under which every density is invariant (measured here, in
  * every call) and projects the matrices onto the invariant ones; the first reduced pass of each group is checked on
  * sampled blocks against explicit integrals and, if it differs, the run drops the group. */
-AIM_INTERNAL int32_t aim_gas_sym_jk(
-    aim_gas_sym *gs, aim_ctx *ctx, const aim_ints *ints, int32_t pass, int32_t n_dm, const double *D, double *J,
-    double *K)
+AIM_INTERNAL int32_t aim_gas_sym_jk_tol(
+    aim_gas_sym *gs, aim_ctx *ctx, const aim_ints *ints, int32_t pass, int32_t n_dm, const double *D,
+    double density_tol, double *J, double *K)
 {
     if (!ints || !D || n_dm < 1 || (!J && !K)) return AIM_ERR_ARG;
     aim_gasscf_sym_report *rep = gs ? &gs->rep : NULL;
@@ -269,7 +269,7 @@ AIM_INTERNAL int32_t aim_gas_sym_jk(
         const size_t nn = (size_t)gs->nao * (size_t)gs->nao;
         uint8_t act[AIM_SYM_MAX_OPS];
         double defect = 0.0;
-        const int32_t n_act = aim_ints_sym_select(gs->sy, n_dm, D, AIM_GAS_SYM_DENSITY_TOL, act, &defect);
+        const int32_t n_act = aim_ints_sym_select(gs->sy, n_dm, D, density_tol, act, &defect);
         if (n_act < 0) return n_act;
         /* operations that move no shell leave the quartets where they are: with only those, the build is the C1 build */
         if (n_act > 1 && aim_ints_sym_n_perm(gs->sy, act) > 1) {
@@ -329,6 +329,13 @@ AIM_INTERNAL int32_t aim_gas_sym_jk(
         else { rep->fock_computed += n; rep->fock_equivalent += n; }
     }
     return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_gas_sym_jk(
+    aim_gas_sym *gs, aim_ctx *ctx, const aim_ints *ints, int32_t pass, int32_t n_dm, const double *D, double *J,
+    double *K)
+{
+    return aim_gas_sym_jk_tol(gs, ctx, ints, pass, n_dm, D, AIM_GAS_SYM_DENSITY_TOL, J, K);
 }
 
 /* ---------------------------------------------------------------------------------------------------------------
@@ -2323,9 +2330,9 @@ static int32_t gas_pair_sample(
  * matrix: with the labels the pass evaluates one quartet per orbit of A and projects each matrix onto its own irrep (the
  * representations are verified on the densities, and the first reduced pass is compared with explicit integrals); without them,
  * or when a check fails, it is the plain pass. */
-AIM_INTERNAL int32_t aim_gas_sym_pair_j(
+AIM_INTERNAL int32_t aim_gas_sym_pair_j_tol(
     aim_gas_sym *gs, aim_ctx *ctx, const aim_ints *ints, int32_t n_act, const double *C_act, int32_t n_ap, const double *M_ap,
-    double *J_ap)
+    double density_tol, double *J_ap)
 {
     if (!ints || !M_ap || !J_ap || n_ap < 1) return AIM_ERR_ARG;
     aim_gasscf_sym_report *rep = gs ? &gs->rep : NULL;
@@ -2352,7 +2359,7 @@ AIM_INTERNAL int32_t aim_gas_sym_pair_j(
         double defect = 0.0;
         rc = aim_ints_sym_defect_chi(gs->sy, gs->act_A, chi, n_ap, M_ap, &defect);
         if (rc != AIM_OK) { free(chi); free(cls); return rc; }
-        if (defect > AIM_GAS_SYM_DENSITY_TOL) {
+        if (defect > density_tol) {
             use = 0;
             ++rep->pair_rejected;
             if (defect > rep->pair_defect_rejected) rep->pair_defect_rejected = defect;
@@ -2399,6 +2406,13 @@ AIM_INTERNAL int32_t aim_gas_sym_pair_j(
         rep->pair_equivalent += n;
     }
     return AIM_OK;
+}
+
+AIM_INTERNAL int32_t aim_gas_sym_pair_j(
+    aim_gas_sym *gs, aim_ctx *ctx, const aim_ints *ints, int32_t n_act, const double *C_act, int32_t n_ap, const double *M_ap,
+    double *J_ap)
+{
+    return aim_gas_sym_pair_j_tol(gs, ctx, ints, n_act, C_act, n_ap, M_ap, AIM_GAS_SYM_DENSITY_TOL, J_ap);
 }
 
 /* the residuals of the orbitals against the labels at the end of the run: U of the elements of A diagonal, orthonormality */

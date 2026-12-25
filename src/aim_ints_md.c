@@ -2220,6 +2220,94 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_ints_store_set_limit(aim_ints *in, uin
     return AIM_OK;
 }
 
+typedef struct qints_warm_slot {
+    char       pad_head[QINTS_CACHE_PAD];
+    qints_work w;
+    int64_t    n_evaluated;
+    char       pad_tail[QINTS_CACHE_PAD];
+} qints_warm_slot;
+
+typedef struct qints_warm_job {
+    const aim_ints  *in;
+    qints_store     *store;
+    int32_t          batch0;
+    qints_warm_slot *slot;
+} qints_warm_job;
+
+static void qints_warm_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    (void)tid;
+    qints_warm_job *jb = (qints_warm_job *)arg;
+    const aim_ints *in = jb->in;
+    for (aim_int is = begin; is < end; ++is) {
+        qints_warm_slot *sl = &jb->slot[is];
+        const int32_t batch = jb->batch0 + (int32_t)is;
+        double *cursor = jb->store->data + jb->store->base[batch];
+        int64_t pb = 0, pk = batch;
+        while (pk > pb) { pk -= pb + 1; ++pb; }
+        while (pb < (int64_t)in->npair) {
+            const qints_pair *bra = &in->pair[pb], *ket = &in->pair[pk];
+            qints_quartet(in, bra, ket, 0.0, &sl->w, cursor);
+            cursor += (size_t)bra->nab * (size_t)ket->nab;
+            ++sl->n_evaluated;
+            pk += QINTS_NBATCH;
+            while (pk > pb) { pk -= pb + 1; ++pb; }
+        }
+    }
+}
+
+/* Pre-populate the canonical shell-quartet store in parallel for multi-build callers (such as
+ * symmetry-reduced GASSCF, where every J/K build enters with sv != NULL and would otherwise never
+ * trigger QINTS_PLAN_FILL). Leaves the store untouched if it is already non-empty or disabled. */
+AIM_INTERNAL int32_t aim_ints_store_warm(aim_ctx *ctx, const aim_ints *in)
+{
+    if (!in) return AIM_ERR_ARG;
+    qints_store *st = in->store;
+    if (!st || st->limit == 0) return AIM_OK;
+    qints_lock(&st->lock);
+    const int state = qints_flag_load(&st->state);
+    if (state != QINTS_STORE_EMPTY) {
+        qints_unlock(&st->lock);
+        return AIM_OK;
+    }
+    if (!qints_store_reserve(in, st)) {
+        qints_flag_store(&st->state, QINTS_STORE_OFF);
+        qints_unlock(&st->lock);
+        return AIM_OK;
+    }
+    qints_flag_store(&st->state, QINTS_STORE_FILLING);
+    qints_unlock(&st->lock);
+
+    int32_t nslot = (ctx && ctx->n_threads > 1) ? ctx->n_threads : 1;
+    if (nslot > QINTS_NBATCH) nslot = QINTS_NBATCH;
+    qints_warm_slot *slot = (qints_warm_slot *)calloc((size_t)nslot, sizeof(qints_warm_slot));
+    int32_t rc = slot ? AIM_OK : AIM_ERR_NOMEM;
+    for (int32_t s = 0; s < nslot && rc == AIM_OK; ++s) {
+        if (!qints_work_alloc(in, qints_nab_max(in), &slot[s].w)) rc = AIM_ERR_NOMEM;
+    }
+    int64_t evaluated = 0;
+    if (rc == AIM_OK) {
+        for (int32_t b0 = 0; b0 < QINTS_NBATCH; b0 += nslot) {
+            const int32_t nw = (QINTS_NBATCH - b0 < nslot) ? QINTS_NBATCH - b0 : nslot;
+            for (int32_t s = 0; s < nw; ++s) {
+                slot[s].w.err = AIM_OK;
+                slot[s].n_evaluated = 0;
+            }
+            qints_warm_job jb = {.in = in, .store = st, .batch0 = b0, .slot = slot};
+            aim_parallel_for(ctx, (aim_int)nw, qints_warm_worker, &jb);
+            for (int32_t s = 0; s < nw; ++s) {
+                evaluated += slot[s].n_evaluated;
+                if (slot[s].w.err != AIM_OK) rc = slot[s].w.err;
+            }
+        }
+    }
+    qints_store_resolve(st, rc == AIM_OK);
+    if (rc == AIM_OK) qints_store_count(st, evaluated, 0);
+    for (int32_t s = 0; slot && s < nslot; ++s) qints_work_free(&slot[s].w);
+    free(slot);
+    return rc;
+}
+
 /* What the symmetry code reads of a shell. */
 AIM_INTERNAL int32_t aim_ints_shell_data_get(const aim_ints *in, int32_t shell, aim_ints_shell_data *out)
 {

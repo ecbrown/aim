@@ -93,6 +93,47 @@ int32_t aim_gasscf_apply_at_unit_scale(
     return rc;
 }
 
+static int32_t aim_gasscf_basis_pivoted_cholesky_dense(
+    int32_t n_ambient, const double *P_mat,
+    const double *diagonal, int32_t rank, double *vectors)
+{
+    const size_t n = (size_t)n_ambient;
+    double *storage = (double *)calloc(2u * n, sizeof(double));
+    if (!storage) return AIM_ERR_NOMEM;
+    double *remaining = storage, *column = storage + n;
+    memcpy(remaining, diagonal, n * sizeof(double));
+    int32_t rc = AIM_OK;
+    for (int32_t k = 0; k < rank && rc == AIM_OK; ++k) {
+        size_t pivot = 0u;
+        for (size_t i = 1u; i < n; ++i) if (remaining[i] > remaining[pivot]) pivot = i;
+        const double largest = remaining[pivot];
+        if (!isfinite(largest) || !(largest > 0.1 * (double)(rank - k) / (double)n_ambient)) { rc = AIM_ERR_PRECISION; break; }
+        memcpy(column, P_mat + pivot * n, n * sizeof(double));
+        double *next = vectors + (size_t)k * n;
+        for (int32_t pass = 0; pass < 2; ++pass) for (int32_t q = 0; q < k; ++q) {
+            const double *previous = vectors + (size_t)q * n;
+            double coefficient = 0.0;
+            if (pass == 0) {
+                coefficient = previous[pivot];
+            } else {
+                for (size_t i = 0u; i < n; ++i) coefficient += previous[i] * column[i];
+            }
+            for (size_t i = 0u; i < n; ++i) column[i] -= coefficient * previous[i];
+        }
+        double norm2 = 0.0;
+        for (size_t i = 0u; i < n; ++i) norm2 += column[i] * column[i];
+        if (!isfinite(norm2) || !(norm2 > 0.1 * largest)) { rc = AIM_ERR_PRECISION; break; }
+        const double inverse = 1.0 / sqrt(norm2);
+        for (size_t i = 0u; i < n; ++i) {
+            next[i] = column[i] * inverse;
+            remaining[i] -= next[i] * next[i];
+        }
+        remaining[pivot] = 0.0;
+    }
+    free(storage);
+    return rc;
+}
+
 int32_t aim_gasscf_projected_basis_create_bounded(
     int32_t n_ambient,
     aim_gas_ci_batch_op_fn projector,
@@ -107,8 +148,161 @@ int32_t aim_gasscf_projected_basis_create_bounded(
     if (!basis_out || n_ambient <= 0 || maximum_rank < 0 ||
         !(tolerance > 0.0) || !isfinite(tolerance)) return AIM_ERR_ARG;
     const size_t n = (size_t)n_ambient;
-    if (n > SIZE_MAX / (4u * sizeof(double))) return AIM_ERR_RANGE;
     const double check_tolerance = fmax(1e-13, 20.0 * tolerance);
+    const double basis_tolerance = fmax(1e-13, 4.0 * tolerance);
+    if (n_ambient <= 2048) {
+        const size_t n2 = n * n;
+        const int32_t batch_cap = n_ambient < 64 ? n_ambient : 64;
+        double *P_mat = (double *)calloc(n2, sizeof(double));
+        double *P2 = (double *)calloc(n2, sizeof(double));
+        double *eye = (double *)calloc((size_t)batch_cap * n, sizeof(double));
+        double *diagonal = (double *)calloc(n, sizeof(double));
+        if (!P_mat || !P2 || !eye || !diagonal) {
+            free(P_mat); free(P2); free(eye); free(diagonal);
+            return AIM_ERR_NOMEM;
+        }
+        int32_t rc = AIM_OK;
+        int32_t active_batch_cap = batch_cap;
+        for (int32_t i0 = 0; i0 < n_ambient && rc == AIM_OK; ) {
+            const int32_t nb = (n_ambient - i0 < active_batch_cap) ? (n_ambient - i0) : active_batch_cap;
+            if (!projector) {
+                for (int32_t b = 0; b < nb; ++b) P_mat[(size_t)(i0 + b) * n + (size_t)(i0 + b)] = 1.0;
+                i0 += nb;
+            } else {
+                memset(eye, 0, (size_t)nb * n * sizeof(double));
+                for (int32_t b = 0; b < nb; ++b) eye[(size_t)b * n + (size_t)(i0 + b)] = 1.0;
+                rc = projector(projector_context, n_ambient, nb, eye, P_mat + (size_t)i0 * n);
+                if (rc == AIM_ERR_ARG && i0 == 0 && nb > 1) {
+                    active_batch_cap = 1;
+                    rc = AIM_OK;
+                    continue;
+                }
+                if (rc == AIM_OK) i0 += nb;
+            }
+        }
+        free(eye);
+        long double trace = 0.0L;
+        double identity_defect = 0.0;
+        for (size_t i = 0u; i < n && rc == AIM_OK; ++i) {
+            const double *row = P_mat + i * n;
+            for (size_t k = 0u; k < n; ++k) {
+                if (!isfinite(row[k])) { rc = AIM_ERR_PRECISION; break; }
+                identity_defect = fmax(identity_defect, fabs(row[k] - (i == k ? 1.0 : 0.0)));
+            }
+            trace += (long double)row[i];
+            diagonal[i] = row[i];
+        }
+        if (rc == AIM_OK)
+            rc = aim_dgemm(0, 0, n_ambient, n_ambient, n_ambient, 1.0, P_mat, P_mat, 0.0, P2);
+        double idempotence_defect = 0.0;
+        for (size_t idx = 0u; idx < n2 && rc == AIM_OK; ++idx) {
+            if (!isfinite(P2[idx])) { rc = AIM_ERR_PRECISION; break; }
+            idempotence_defect = fmax(idempotence_defect, fabs(P2[idx] - P_mat[idx]));
+        }
+        if (rc == AIM_OK && idempotence_defect > check_tolerance) rc = AIM_ERR_PRECISION;
+        if (rc != AIM_OK) { free(P_mat); free(P2); free(diagonal); return rc; }
+        const double trace_value = (double)trace;
+        const double rounded_trace = floor(trace_value + 0.5);
+        const double trace_defect = fabs(trace_value - rounded_trace);
+        if (!isfinite(trace_value) || rounded_trace < 0.0 || rounded_trace > (double)n_ambient ||
+            trace_defect > check_tolerance * fmax(1.0, (double)n_ambient)) {
+            free(P_mat); free(P2); free(diagonal);
+            return AIM_ERR_PRECISION;
+        }
+        const int32_t rank = (int32_t)rounded_trace;
+        if (rank_out) *rank_out = rank;
+        if (maximum_rank > 0 && rank > maximum_rank) {
+            free(P_mat); free(P2); free(diagonal);
+            return AIM_ERR_CONVERGE;
+        }
+        aim_gasscf_projected_basis *basis = (aim_gasscf_projected_basis *)calloc(1u, sizeof(*basis));
+        if (!basis) { free(P_mat); free(P2); free(diagonal); return AIM_ERR_NOMEM; }
+        basis->n_ambient = n_ambient;
+        basis->rank = rank;
+        basis->idempotence_defect = idempotence_defect;
+        basis->trace_defect = trace_defect;
+        if (identity_defect <= check_tolerance && rank == n_ambient) {
+            basis->identity = 1;
+            free(P_mat); free(P2); free(diagonal);
+            *basis_out = basis;
+            return AIM_OK;
+        }
+        double *col = NULL;
+        if (rank > 0) {
+            basis->vectors = (double *)calloc((size_t)rank * n, sizeof(double));
+            col = (double *)calloc(n, sizeof(double));
+            if (!basis->vectors || !col) {
+                free(P_mat); free(P2); free(diagonal); free(col);
+                aim_gasscf_projected_basis_destroy(basis);
+                return AIM_ERR_NOMEM;
+            }
+        }
+        int32_t found = 0;
+        int count_failed = 0;
+        for (size_t i = 0u; i < n && rc == AIM_OK && rank > 0; ++i) {
+            memcpy(col, P_mat + i * n, n * sizeof(double));
+            for (int32_t pass = 0; pass < 2; ++pass) for (int32_t q = 0; q < found; ++q) {
+                const double *previous = basis->vectors + (size_t)q * n;
+                double overlap = 0.0;
+                for (size_t k = 0u; k < n; ++k) overlap += previous[k] * col[k];
+                for (size_t k = 0u; k < n; ++k) col[k] -= overlap * previous[k];
+            }
+            double norm2 = 0.0;
+            for (size_t k = 0u; k < n; ++k) norm2 += col[k] * col[k];
+            if (!isfinite(norm2) || norm2 < -check_tolerance) { rc = AIM_ERR_PRECISION; break; }
+            const double norm = sqrt(fmax(0.0, norm2));
+            if (norm <= basis_tolerance) continue;
+            if (found >= rank) { count_failed = 1; rc = AIM_ERR_PRECISION; break; }
+            double *next = basis->vectors + (size_t)found * n;
+            const double inv = 1.0 / norm;
+            for (size_t k = 0u; k < n; ++k) next[k] = col[k] * inv;
+            ++found;
+        }
+        free(col);
+        if (rc == AIM_OK && found != rank) { count_failed = 1; rc = AIM_ERR_PRECISION; }
+        if (rc == AIM_ERR_PRECISION && count_failed && rank > 0) {
+            memset(basis->vectors, 0, (size_t)rank * n * sizeof(double));
+            rc = aim_gasscf_basis_pivoted_cholesky_dense(n_ambient, P_mat, diagonal, rank, basis->vectors);
+            if (rc == AIM_OK) found = rank;
+        }
+        double orthogonality_defect = 0.0;
+        double completeness_defect = 0.0;
+        if (rc == AIM_OK && found > 0) {
+            double *G_q = (double *)calloc((size_t)found * (size_t)found, sizeof(double));
+            double *QP = (double *)calloc((size_t)found * n, sizeof(double));
+            if (!G_q || !QP) { free(G_q); free(QP); rc = AIM_ERR_NOMEM; }
+            if (rc == AIM_OK)
+                rc = aim_dgemm(0, 1, found, found, n_ambient, 1.0, basis->vectors, basis->vectors, 0.0, G_q);
+            for (int32_t i = 0; i < found && rc == AIM_OK; ++i)
+                for (int32_t j = 0; j <= i; ++j)
+                    orthogonality_defect = fmax(orthogonality_defect,
+                        fabs(G_q[(size_t)i * (size_t)found + (size_t)j] - (i == j ? 1.0 : 0.0)));
+            if (rc == AIM_OK)
+                rc = aim_dgemm(0, 0, found, n_ambient, n_ambient, 1.0, basis->vectors, P_mat, 0.0, QP);
+            for (size_t idx = 0u; idx < (size_t)found * n && rc == AIM_OK; ++idx) {
+                if (!isfinite(QP[idx]) || fabs(QP[idx] - basis->vectors[idx]) > check_tolerance) {
+                    rc = AIM_ERR_PRECISION;
+                    break;
+                }
+            }
+            if (rc == AIM_OK)
+                rc = aim_dgemm(1, 0, n_ambient, n_ambient, found, 1.0, basis->vectors, basis->vectors, 0.0, P2);
+            free(G_q); free(QP);
+        } else if (rc == AIM_OK) {
+            memset(P2, 0, n2 * sizeof(double));
+        }
+        for (size_t idx = 0u; idx < n2 && rc == AIM_OK; ++idx)
+            completeness_defect = fmax(completeness_defect, fabs(P_mat[idx] - P2[idx]));
+        free(P_mat); free(P2); free(diagonal);
+        if (rc == AIM_OK && (orthogonality_defect > check_tolerance || completeness_defect > check_tolerance))
+            rc = AIM_ERR_PRECISION;
+        if (rc != AIM_OK) { aim_gasscf_projected_basis_destroy(basis); return rc; }
+        basis->orthogonality_defect = orthogonality_defect;
+        basis->completeness_defect = completeness_defect;
+        *basis_out = basis;
+        return AIM_OK;
+    }
+    if (n > SIZE_MAX / (4u * sizeof(double))) return AIM_ERR_RANGE;
     double *storage = (double *)calloc(4u * n, sizeof(double));
     if (!storage) return AIM_ERR_NOMEM;
     double *unit = storage;
@@ -171,7 +365,6 @@ int32_t aim_gasscf_projected_basis_create_bounded(
     }
     int32_t found = 0;
     int count_failed = 0;
-    const double basis_tolerance = fmax(1e-13, 4.0 * tolerance);
     for (int32_t i = 0; i < n_ambient && rc == AIM_OK; ++i) {
         memset(unit, 0, n * sizeof(double));
         unit[i] = 1.0;
@@ -224,7 +417,7 @@ int32_t aim_gasscf_projected_basis_create_bounded(
         if (rc != AIM_OK) break;
         for (int32_t q = 0; q < found; ++q) {
             const double *vector = basis->vectors + (size_t)q * n;
-            const double overlap = aim_gasscf_ci_dot(n_ambient, vector, unit);
+            const double overlap = vector[i];
             for (size_t k = 0u; k < n; ++k) twice[k] += overlap * vector[k];
         }
         for (size_t k = 0u; k < n; ++k)
@@ -288,13 +481,7 @@ int32_t aim_gasscf_projected_basis_lift(
         memcpy(ambient, reduced, (size_t)n_vec * na * sizeof(double));
         return AIM_OK;
     }
-    for (int32_t r = 0; r < n_vec; ++r) for (size_t i = 0u; i < na; ++i) {
-        double value = 0.0;
-        for (size_t q = 0u; q < nr; ++q)
-            value += basis->vectors[q * na + i] * reduced[(size_t)r * nr + q];
-        ambient[(size_t)r * na + i] = value;
-    }
-    return AIM_OK;
+    return aim_dgemm(0, 0, n_vec, basis->n_ambient, basis->rank, 1.0, reduced, basis->vectors, 0.0, ambient);
 }
 
 int32_t aim_gasscf_projected_basis_restrict(
@@ -312,9 +499,28 @@ int32_t aim_gasscf_projected_basis_restrict(
         memcpy(reduced, ambient, (size_t)n_vec * na * sizeof(double));
         return AIM_OK;
     }
-    for (int32_t r = 0; r < n_vec; ++r) for (size_t q = 0u; q < nr; ++q)
-        reduced[(size_t)r * nr + q] = aim_gasscf_ci_dot(basis->n_ambient,
-            basis->vectors + q * na, ambient + (size_t)r * na);
+    return aim_dgemm(0, 1, n_vec, basis->rank, basis->n_ambient, 1.0, ambient, basis->vectors, 0.0, reduced);
+}
+
+int32_t aim_gasscf_projected_basis_restrict_diagonal(
+    const aim_gasscf_projected_basis *basis,
+    const double *ambient_diagonal,
+    double *reduced_diagonal)
+{
+    if (!basis || !ambient_diagonal || !reduced_diagonal) return AIM_ERR_ARG;
+    const size_t nr = (size_t)basis->rank, na = (size_t)basis->n_ambient;
+    if (nr == 0u) return AIM_ERR_UNSUPPORTED;
+    if (basis->identity) {
+        if (reduced_diagonal != ambient_diagonal)
+            memcpy(reduced_diagonal, ambient_diagonal, na * sizeof(double));
+        return AIM_OK;
+    }
+    for (size_t q = 0u; q < nr; ++q) {
+        const double *vq = basis->vectors + q * na;
+        double sum = 0.0;
+        for (size_t i = 0u; i < na; ++i) sum += (vq[i] * vq[i]) * ambient_diagonal[i];
+        reduced_diagonal[q] = sum;
+    }
     return AIM_OK;
 }
 
@@ -1333,66 +1539,95 @@ static int32_t aim_gasscf_ci_positive_zero_stiefel_core(
         }
         memcpy(eigenvalues, stored->eigenvalues, n_constraints * sizeof(double));
         memcpy(eigenvectors, stored->eigenvectors, n_constraints * n_constraints * sizeof(double));
-    } else
-    for (size_t a = 0u; a < n_constraints && rc == AIM_OK; ++a) {
-        rc = aim_gasscf_ci_intersection_normal(n_det, n_positive, n_zero, a,
-            positive_roots, zero_roots, positive_project, positive_context,
-            zero_project, zero_context, positive_count, zero_count,
-            positive_raw, positive_projected, zero_raw, zero_projected);
-        if (rc != AIM_OK) break;
-        memcpy(normal_a, positive_projected, positive_count * sizeof(double));
-        memcpy(normal_a + positive_count, zero_projected, zero_count * sizeof(double));
-        long double rhs_sum = 0.0L;
-        for (int32_t p = 0; p < n_positive; ++p)
-            rhs_sum += (long double)aim_gasscf_ci_dot(n_det,
-                normal_a + (size_t)p * n_det, positive_out + (size_t)p * n_det);
-        for (int32_t z = 0; z < n_zero; ++z)
-            rhs_sum += (long double)aim_gasscf_ci_dot(n_det,
-                normal_a + positive_count + (size_t)z * n_det,
-                zero_out + (size_t)z * n_det);
-        const double rhs_value = (double)rhs_sum;
-        if (!isfinite(rhs_value)) { rc = AIM_ERR_PRECISION; break; }
-        rhs[a] = rhs_value;
-        for (size_t b = 0u; b <= a && rc == AIM_OK; ++b) {
-            if (b == a) {
-                const double norm2 = aim_gasscf_ci_batch_dot(n_det, n_positive, n_zero,
-                    normal_a, normal_a);
-                if (!isfinite(norm2) || norm2 < 0.0) { rc = AIM_ERR_PRECISION; break; }
-                gram[a * n_constraints + a] = norm2;
-                continue;
+    }
+    double *all_normals = NULL;
+    if (rc == AIM_OK && !cache_hit && total_count <= SIZE_MAX / sizeof(double) / n_constraints) {
+        all_normals = (double *)malloc(n_constraints * total_count * sizeof(double));
+        if (!all_normals) rc = AIM_ERR_NOMEM;
+    }
+    if (rc == AIM_OK && !cache_hit) {
+        if (all_normals) {
+            for (size_t a = 0u; a < n_constraints && rc == AIM_OK; ++a) {
+                rc = aim_gasscf_ci_intersection_normal(n_det, n_positive, n_zero, a,
+                    positive_roots, zero_roots, positive_project, positive_context,
+                    zero_project, zero_context, positive_count, zero_count,
+                    positive_raw, positive_projected, zero_raw, zero_projected);
+                if (rc != AIM_OK) break;
+                double *na = all_normals + a * total_count;
+                memcpy(na, positive_projected, positive_count * sizeof(double));
+                memcpy(na + positive_count, zero_projected, zero_count * sizeof(double));
+                long double rhs_sum = 0.0L;
+                for (int32_t p = 0; p < n_positive; ++p)
+                    rhs_sum += (long double)aim_gasscf_ci_dot(n_det,
+                        na + (size_t)p * n_det, positive_out + (size_t)p * n_det);
+                for (int32_t z = 0; z < n_zero; ++z)
+                    rhs_sum += (long double)aim_gasscf_ci_dot(n_det,
+                        na + positive_count + (size_t)z * n_det,
+                        zero_out + (size_t)z * n_det);
+                const double rhs_value = (double)rhs_sum;
+                if (!isfinite(rhs_value)) { rc = AIM_ERR_PRECISION; break; }
+                rhs[a] = rhs_value;
+                for (size_t b = 0u; b <= a && rc == AIM_OK; ++b) {
+                    const double *nb = all_normals + b * total_count;
+                    const double value = aim_gasscf_ci_batch_dot(n_det, n_positive, n_zero, na, nb);
+                    if (!isfinite(value) || (b == a && value < 0.0)) { rc = AIM_ERR_PRECISION; break; }
+                    gram[a * n_constraints + b] = value;
+                    gram[b * n_constraints + a] = value;
+                }
             }
-            rc = aim_gasscf_ci_intersection_normal(n_det, n_positive, n_zero, b,
-                positive_roots, zero_roots, positive_project, positive_context,
-                zero_project, zero_context, positive_count, zero_count,
-                positive_raw, positive_projected, zero_raw, zero_projected);
-            if (rc != AIM_OK) break;
-            memcpy(normal_b, positive_projected, positive_count * sizeof(double));
-            memcpy(normal_b + positive_count, zero_projected, zero_count * sizeof(double));
-            const double value = aim_gasscf_ci_batch_dot(n_det, n_positive, n_zero,
-                normal_a, normal_b);
-            if (!isfinite(value)) { rc = AIM_ERR_PRECISION; break; }
-            gram[a * n_constraints + b] = value;
-            gram[b * n_constraints + a] = value;
+        } else {
+            for (size_t a = 0u; a < n_constraints && rc == AIM_OK; ++a) {
+                rc = aim_gasscf_ci_intersection_normal(n_det, n_positive, n_zero, a,
+                    positive_roots, zero_roots, positive_project, positive_context,
+                    zero_project, zero_context, positive_count, zero_count,
+                    positive_raw, positive_projected, zero_raw, zero_projected);
+                if (rc != AIM_OK) break;
+                memcpy(normal_a, positive_projected, positive_count * sizeof(double));
+                memcpy(normal_a + positive_count, zero_projected, zero_count * sizeof(double));
+                long double rhs_sum = 0.0L;
+                for (int32_t p = 0; p < n_positive; ++p)
+                    rhs_sum += (long double)aim_gasscf_ci_dot(n_det,
+                        normal_a + (size_t)p * n_det, positive_out + (size_t)p * n_det);
+                for (int32_t z = 0; z < n_zero; ++z)
+                    rhs_sum += (long double)aim_gasscf_ci_dot(n_det,
+                        normal_a + positive_count + (size_t)z * n_det,
+                        zero_out + (size_t)z * n_det);
+                const double rhs_value = (double)rhs_sum;
+                if (!isfinite(rhs_value)) { rc = AIM_ERR_PRECISION; break; }
+                rhs[a] = rhs_value;
+                for (size_t b = 0u; b <= a && rc == AIM_OK; ++b) {
+                    if (b == a) {
+                        const double norm2 = aim_gasscf_ci_batch_dot(n_det, n_positive, n_zero,
+                            normal_a, normal_a);
+                        if (!isfinite(norm2) || norm2 < 0.0) { rc = AIM_ERR_PRECISION; break; }
+                        gram[a * n_constraints + a] = norm2;
+                        continue;
+                    }
+                    rc = aim_gasscf_ci_intersection_normal(n_det, n_positive, n_zero, b,
+                        positive_roots, zero_roots, positive_project, positive_context,
+                        zero_project, zero_context, positive_count, zero_count,
+                        positive_raw, positive_projected, zero_raw, zero_projected);
+                    if (rc != AIM_OK) break;
+                    memcpy(normal_b, positive_projected, positive_count * sizeof(double));
+                    memcpy(normal_b + positive_count, zero_projected, zero_count * sizeof(double));
+                    const double value = aim_gasscf_ci_batch_dot(n_det, n_positive, n_zero,
+                        normal_a, normal_b);
+                    if (!isfinite(value)) { rc = AIM_ERR_PRECISION; break; }
+                    gram[a * n_constraints + b] = value;
+                    gram[b * n_constraints + a] = value;
+                }
+            }
         }
     }
     if (rc == AIM_OK && !cache_hit) rc = aim_dsyev((int32_t)n_constraints, gram, eigenvalues, eigenvectors);
-    if (rc == AIM_OK && cache && !cache_hit && total_count <= SIZE_MAX / sizeof(double) / n_constraints) {
-        /* the miss fills the cache: the normals once more, in the order of the constraints (the values of the loop above) */
-        double *fresh = (double *)malloc(n_constraints * total_count * sizeof(double));
-        int filled = fresh != NULL;
-        for (size_t a = 0u; a < n_constraints && filled; ++a) {
-            if (aim_gasscf_ci_intersection_normal(n_det, n_positive, n_zero, a,
-                    positive_roots, zero_roots, positive_project, positive_context,
-                    zero_project, zero_context, positive_count, zero_count,
-                    positive_raw, positive_projected, zero_raw, zero_projected) != AIM_OK) { filled = 0; break; }
-            memcpy(fresh + a * total_count, positive_projected, positive_count * sizeof(double));
-            memcpy(fresh + a * total_count + positive_count, zero_projected, zero_count * sizeof(double));
-        }
-        if (filled) stored = aim_gasscf_stiefel_cache_store(cache, n_det, n_positive, n_zero,
+    if (rc == AIM_OK && cache && !cache_hit && all_normals) {
+        stored = aim_gasscf_stiefel_cache_store(cache, n_det, n_positive, n_zero,
             positive_project, zero_project, positive_roots, zero_roots, n_constraints, total_count,
-            fresh, eigenvalues, eigenvectors);
-        else free(fresh);
+            all_normals, eigenvalues, eigenvectors);
+        all_normals = NULL;
     }
+    free(all_normals);
+    all_normals = NULL;
     double largest = 0.0, rhs_norm2 = 0.0;
     if (rc == AIM_OK) {
         for (size_t i = 0u; i < n_constraints; ++i) {

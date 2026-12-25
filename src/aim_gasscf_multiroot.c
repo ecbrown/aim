@@ -354,6 +354,33 @@ static int32_t aim_gas_mr_davidson(
             refs + (size_t)k * (size_t)n_det, candidate, check, project, h_apply, context, projector_tolerance);
         if (rc != AIM_OK) break;
     }
+    if (diag && rc == AIM_OK && n_basis < max_subspace) {
+        int32_t n_diag_seeds = n_roots * 4 < 16 ? 16 : n_roots * 4;
+        if (n_diag_seeds > max_subspace - n_basis) n_diag_seeds = max_subspace - n_basis;
+        if (n_diag_seeds > n_det) n_diag_seeds = n_det;
+        uint8_t *picked = (uint8_t *)calloc((size_t)n_det, sizeof(uint8_t));
+        if (!picked) {
+            rc = AIM_ERR_NOMEM;
+        } else {
+            for (int32_t s = 0; s < n_diag_seeds && rc == AIM_OK && n_basis < max_subspace; ++s) {
+                int32_t best = -1;
+                double best_val = INFINITY;
+                for (int32_t i = 0; i < n_det; ++i) {
+                    if (!picked[i] && diag[i] < best_val) {
+                        best_val = diag[i];
+                        best = i;
+                    }
+                }
+                if (best < 0) break;
+                picked[best] = 1u;
+                memset(random_input, 0, (size_t)n_det * sizeof(double));
+                random_input[best] = 1.0;
+                rc = aim_gas_mr_add_candidate(n_det, basis, h_basis, &n_basis, max_subspace,
+                    random_input, candidate, check, project, h_apply, context, projector_tolerance);
+            }
+            free(picked);
+        }
+    }
     uint64_t seed = UINT64_C(0x9e3779b97f4a7c15);
     int32_t attempts = 0;
     int64_t attempts64 = (int64_t)n_roots * 8 + 32;

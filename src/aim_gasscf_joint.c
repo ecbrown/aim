@@ -85,10 +85,15 @@ static int32_t aim_gasscf_joint_forcing_tolerance(
     *tolerance_out = options->gradient_tolerance;
     if (!additional_stationarity_pending) {
         /* Far from the root the linear equation need not be solved to the final tolerance: a residual of min(1/2, sqrt(g)) g
-         * (Eisenstat-Walker) keeps the superlinear rate of the Newton iteration and spends the products where they count. */
+         * (Eisenstat-Walker) keeps the superlinear rate of the Newton iteration and spends the products where they count.
+         * Near a Ky-Fan minimum, tightening the inner linear residual below gradient_tolerance recovers the quadratic step
+         * so exact-axial zero-curvature gauge modes are certified cleanly at the final point. */
         if (options->mode == AIM_GASSCF_JOINT_STATIONARY_ROOT && options->root_forcing && gradient_norm > 0.0) {
             const double forced = fmin(0.5, sqrt(gradient_norm)) * gradient_norm;
             if (isfinite(forced) && forced > *tolerance_out) *tolerance_out = forced;
+        } else if (options->mode == AIM_GASSCF_JOINT_MINIMIZE && gradient_norm > 0.0) {
+            const double forced = fmax(1e-12, fmin(0.1, sqrt(gradient_norm)) * gradient_norm);
+            if (isfinite(forced) && forced < *tolerance_out) *tolerance_out = forced;
         }
         return AIM_OK;
     }

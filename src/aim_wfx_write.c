@@ -5102,6 +5102,7 @@ out:
  * business of the search, which compares occupations); a closed shell with a gap at the cutoff passes unchanged.
  * ------------------------------------------------------------------------------------------------------------------------ */
 #define AIM_SCF_OPEN_SHELL_GAP 0.05 /* Ha: the shell that the cutoff ends in is this far from the shells below and above */
+#define AIM_SCF_OPEN_SHELL_SWAP_WINDOW 2.0 /* Ha: valence frontier window around the open AOC level for whole-unit inversion */
 #define AIM_SCF_AVERAGE_MAX_ITER 60 /* the iteration is DIIS from the core-H guess: C20 converges in 10; a count that does not in 60 takes the search of candidates */
 
 typedef struct aim_scf_open_shell {
@@ -5109,7 +5110,23 @@ typedef struct aim_scf_open_shell {
     int32_t pairs;      /* electron pairs of the count that lie in it: n_closed minus the orbitals of the shells below */
     double  energy;     /* its orbital energy, Ha */
     double  gap_below, gap_above; /* to the next shell below and above, Ha (INFINITY: none) */
+    int     invertible; /* 1 when a contiguous valence frontier block below or above matches the hole/particle deficit */
 } aim_scf_open_shell;
+
+static int aim_scf_units_reach(const int32_t *dims, int32_t lo, int32_t hi, int32_t target)
+{
+    if (target == 0) return 1;
+    if (target < 0 || lo >= hi) return 0;
+    uint8_t *reach = (uint8_t *)calloc((size_t)target + 1u, 1u);
+    if (!reach) return 1;
+    reach[0] = 1u;
+    for (int32_t w = lo; w < hi; ++w)
+        for (int32_t t = target; t >= dims[w]; --t)
+            if (reach[t - dims[w]]) reach[t] = 1u;
+    const int ok = reach[target];
+    free(reach);
+    return ok;
+}
 
 /* Whether the n_closed lowest orbitals of the spectrum of units end inside a shell that no whole combination of its units
  * completes: 1 with the shell in *out, 0 when the cutoff is a boundary between shells, or when the units of the level that it
@@ -5150,6 +5167,53 @@ static int aim_scf_open_shell_find(const aim_scf_unit_spectrum *sp, int32_t n_cl
         out->energy = e;
         if (isfinite(below)) out->gap_below = e - below;
         if (v < sp->n_unit) out->gap_above = sp->energy[v] - e;
+        /* Check whether inverting a contiguous valence frontier block below or above the split AOC level can yield a
+         * whole-unit closed-shell boundary (e.g. compact-basis HF: 4s^2 1p^2 can vacate 4s to fill 1p^4, whereas Ih C20
+         * g_u^2 is flanked by h_g of dim 5 != 3 and t_2u of dim 3 != 1 and cannot invert). */
+        const int32_t need_hole = level_dim - r;
+        int invertible = 0;
+        int32_t b_hi = u, hole_sum = 0;
+        while (b_hi > 0 && hole_sum < need_hole) {
+            const double eb = sp->energy[b_hi - 1];
+            if (e - eb > AIM_SCF_OPEN_SHELL_SWAP_WINDOW) break;
+            int32_t b_lo = b_hi - 1, b_dim = sp->dim[b_lo];
+            while (b_lo > 0 && fabs(eb - sp->energy[b_lo - 1]) <= AIM_SCF_LEVEL_TOL * fmax(1.0, fabs(eb))) {
+                --b_lo;
+                b_dim += sp->dim[b_lo];
+            }
+            if (aim_scf_units_reach(sp->dim, b_lo, b_hi, need_hole - hole_sum)) {
+                invertible = 1;
+                break;
+            }
+            hole_sum += b_dim;
+            if (hole_sum == need_hole) {
+                invertible = 1;
+                break;
+            }
+            b_hi = b_lo;
+        }
+        const int32_t need_part = r;
+        int32_t a_lo = v, part_sum = 0;
+        while (!invertible && a_lo < sp->n_unit && part_sum < need_part) {
+            const double ea = sp->energy[a_lo];
+            if (ea - e > AIM_SCF_OPEN_SHELL_SWAP_WINDOW) break;
+            int32_t a_hi = a_lo + 1, a_dim = sp->dim[a_lo];
+            while (a_hi < sp->n_unit && fabs(sp->energy[a_hi] - ea) <= AIM_SCF_LEVEL_TOL * fmax(1.0, fabs(ea))) {
+                a_dim += sp->dim[a_hi];
+                ++a_hi;
+            }
+            if (aim_scf_units_reach(sp->dim, a_lo, a_hi, need_part - part_sum)) {
+                invertible = 1;
+                break;
+            }
+            part_sum += a_dim;
+            if (part_sum == need_part) {
+                invertible = 1;
+                break;
+            }
+            a_lo = a_hi;
+        }
+        out->invertible = invertible;
         return 1;
     }
     return 0;
@@ -5201,7 +5265,7 @@ static int aim_scf_open_shell_probe(
         aim_scf_open_shell shell;
         if (aim_scf_open_shell_find(&sp, n_closed, &shell) &&
             shell.gap_below >= AIM_SCF_OPEN_SHELL_GAP && shell.gap_above >= AIM_SCF_OPEN_SHELL_GAP) {
-            open = 1;
+            open = shell.invertible ? 2 : 1;
             srep->rohf_target_open_dim = shell.dim;
             srep->rohf_target_open_pairs = shell.pairs;
             srep->rohf_target_open_energy = shell.energy;
@@ -5529,15 +5593,17 @@ aim_wfn *aim_wfn_scf_shells_target_field(
         }
         if (target == AIM_SCF_TARGET_FULL_GROUP && (!sym || aim_ints_sym_n_ops(sym) <= 1))
             srep.rohf_target_status = 4;
-        /* A closed-shell count whose aufbau cutoff ends inside an isolated shell of the group has no determinant of the whole
-         * group (aim_scf_open_shell_probe): refused by name before the search of candidates, which would end in a generic one. */
+        /* A closed-shell count whose aufbau cutoff ends inside an isolated non-invertible shell of the group has no
+         * determinant of the whole group (aim_scf_open_shell_probe returns 1): refused by name before the search of
+         * candidates. When an adjacent valence frontier block matches the hole/particle deficit (returns 2), the search
+         * runs first and falls back to status 5 only if no aufbau full-group determinant exists. */
         int open_shell = 0;
         if (target == AIM_SCF_TARGET_FULL_GROUP && n_open == 0 && n_closed > 0 && nelec >= 2 && ints && sym &&
             aim_ints_sym_n_ops(sym) > 1) {
             open_shell = aim_scf_open_shell_probe(ctx, ints, sym, &srep, seed, axial_exact, nao, n_closed, S, H, v_nn);
-            if (open_shell) srep.rohf_target_status = 5;
+            if (open_shell == 1) srep.rohf_target_status = 5;
         }
-        if (!open_shell && (nelec < 2 || ints)) {
+        if (open_shell != 1 && (nelec < 2 || ints)) {
             /* Explore multiple trust radii from the same one-electron guess. Each accepted iterate is an
              * analytic Newton step; the lowest aufbau stationary state is retained. */
             static const double radius[4] = {0.15, 0.45, 1.2, 2.5};
@@ -5907,6 +5973,8 @@ aim_wfn *aim_wfn_scf_shells_target_field(
                     srep.rohf_target_alpha_defect = attempt_alpha_defect;
                     srep.rohf_target_beta_defect = attempt_beta_defect;
                 }
+                if (open_shell == 2 && !srep.rohf_target_used && srep.rohf_target_status != 6)
+                    srep.rohf_target_status = 5;
                 free(C_sym);
                 free(C_full);
                 free(C_start);

@@ -72,6 +72,10 @@ AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_projected_basis_restrict(
     int32_t n_vec,
     const double *ambient_root_major,
     double *reduced_root_major);
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_projected_basis_restrict_diagonal(
+    const aim_gasscf_projected_basis *basis,
+    const double *ambient_diagonal,
+    double *reduced_diagonal);
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_gasscf_projected_basis_defects(
     const aim_gasscf_projected_basis *basis,
     double *idempotence_out,

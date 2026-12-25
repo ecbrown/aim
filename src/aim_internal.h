@@ -2410,6 +2410,7 @@ typedef struct aim_ints_store_report {
 } aim_ints_store_report;
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_ints_store_info(const aim_ints *in, aim_ints_store_report *out);
 AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_ints_store_set_limit(aim_ints *in, uint64_t bytes);
+AIM_INTERNAL int32_t aim_ints_store_warm(aim_ctx *ctx, const aim_ints *in);
 /* aim_ints_jk with the representatives of the orbits of the active group: D must be invariant under it (select) */
 AIM_INTERNAL int32_t aim_ints_jk_sym(
     aim_ctx *ctx, const aim_ints *in, const aim_ints_sym *sy, const uint8_t *active, int32_t n_dm, const double *D,
@@ -4059,6 +4060,10 @@ AIM_INTERNAL int32_t aim_gas_sym_label(const aim_gas_sym *gs, int32_t p);
 AIM_INTERNAL int32_t aim_gas_sym_n_irrep(const aim_gas_sym *gs);
 AIM_INTERNAL double  aim_gas_sym_mask_eri(aim_gas_sym *gs, int32_t n_act, double *eri);
 AIM_INTERNAL double  aim_gas_sym_mask_h(aim_gas_sym *gs, int32_t n_act, double *h);
+#define AIM_GAS_SYM_DERIV_DENSITY_TOL 1e-12
+AIM_INTERNAL int32_t aim_gas_sym_pair_j_tol(
+    aim_gas_sym *gs, aim_ctx *ctx, const aim_ints *ints, int32_t n_act, const double *C_act, int32_t n_ap, const double *M_ap,
+    double density_tol, double *J_ap);
 AIM_INTERNAL int32_t aim_gas_sym_pair_j(
     aim_gas_sym *gs, aim_ctx *ctx, const aim_ints *ints, int32_t n_act, const double *C_act, int32_t n_ap, const double *M_ap,
     double *J_ap);
@@ -4079,6 +4084,9 @@ AIM_INTERNAL double aim_gas_sym_state_tol(const aim_gas_sym *gs);
  * optimization, and the words say which group it was constrained to */
 AIM_INTERNAL void aim_gas_sym_constraint_text(aim_gasscf_sym_report *rep, int32_t iterations);
 /* aim_ints_jk at tau = 0 (J or K may be NULL), with the group of the densities when they are invariant */
+AIM_INTERNAL int32_t aim_gas_sym_jk_tol(
+    aim_gas_sym *gs, aim_ctx *ctx, const aim_ints *ints, int32_t pass, int32_t n_dm, const double *D,
+    double density_tol, double *J, double *K);
 AIM_INTERNAL int32_t aim_gas_sym_jk(
     aim_gas_sym *gs, aim_ctx *ctx, const aim_ints *ints, int32_t pass, int32_t n_dm, const double *D, double *J,
     double *K);

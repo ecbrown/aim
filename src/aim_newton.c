@@ -1145,10 +1145,13 @@ static int aim_newton_lanczos_certified(
 {
     if (!isfinite(e->kkt)) return 0;
     if (e->kkt == 0.0) return 1;
-    if (!(e->rho_norm > 0.0)) return 0;
+    if (!(e->rho_norm > 0.0) || !(e->rho_norm < m->initial_norm)) return 0;
+    const double gain = m->initial_norm - e->rho_norm;
     const double possible = 4.0 * radius * e->kkt / e->rho_norm;
-    const double allowed = AIM_NEWTON_LANCZOS_RELATIVE_GAIN * fmax(0.0, m->initial_norm - e->rho_norm) +
-                           AIM_NEWTON_LANCZOS_ABSOLUTE_GAIN * m->initial_norm;
+    const double abs_floor = (gain > AIM_NEWTON_LANCZOS_ABSOLUTE_GAIN * m->initial_norm)
+        ? AIM_NEWTON_LANCZOS_ABSOLUTE_GAIN * m->initial_norm
+        : 0.0;
+    const double allowed = AIM_NEWTON_LANCZOS_RELATIVE_GAIN * gain + abs_floor;
     return possible <= allowed;
 }
 

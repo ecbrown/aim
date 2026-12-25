@@ -1220,6 +1220,7 @@ static int32_t aim_integrate_atom_tol(
     int64_t max_rays,
     int32_t compute_bie,
     int32_t allow_phi_fold,
+    int32_t report_guards,
     aim_atom_result *ar_out,
     aim_basin_report *rep_out)
 {
@@ -1233,6 +1234,8 @@ static int32_t aim_integrate_atom_tol(
         fd.n_mirror = 0;
         fd.mirror_normals = NULL;
         fd.mirror_point = NULL;
+    } else if (status == AIM_OK && report_guards) {
+        aim_report_mirror_guards(ctx, u);
     }
     aim_ray_tol tol = {.N = tol_N, .L = tol_L, .E = tol_E};
     aim_ray_accum tot;
@@ -1293,7 +1296,7 @@ AIM_INTERNAL int32_t aim_integrate_single_atom(
     const int64_t use_max_rays = aim_ctx_param_is_set_key(ctx, "basin.max_rays")
         ? aim_ctx_param_i64_or(ctx, "basin.max_rays", AIM_BASIN_MAX_RAYS) : AIM_BASIN_MAX_RAYS;
     int32_t rc = aim_integrate_atom_tol(ctx, wfn, a_idx, tol_n, tol_l,
-                                        tol_e, use_max_rays, compute_bie, 0, ar_out, &rep);
+                                        tol_e, use_max_rays, compute_bie, 0, 1, ar_out, &rep);
     if (rc == AIM_OK && !rep.converged) rc = AIM_ERR_CONVERGE;
     return rc;
 }
@@ -1322,7 +1325,7 @@ int32_t aim_integrate_atom_adaptive(
     double tol_L = aim_ctx_param_is_set_key(ctx, "basin.laplacian_tol")
         ? aim_ctx_param_f64_or(ctx, "basin.laplacian_tol", def_tol_L) : def_tol_L;
     return aim_integrate_atom_tol(ctx, wfn, atom, use_tol_N, tol_L, use_tol_E, use_max_rays,
-                                  compute_bie, 0, atom_out, report_out);
+                                  compute_bie, 0, 1, atom_out, report_out);
 }
 
 #define AIM_NUCLEAR_MAXIMUM_RADIUS 0.3 /* bohr */
@@ -5120,13 +5123,15 @@ int32_t aim_integrate_basins_tol_estimates(
         have_orbits = 1;
     }
 
+    int reported_guards = 0;
     for (int32_t a = 0; a < wfn->n_atoms; ++a) {
         if (have_orbits && sym_orb.site_rep[a] != a) continue;
         if (radial_error_E_estimate_out) radial_error_E_estimate_out[a] = NAN;
         if (angular_error_E_estimate_out) angular_error_E_estimate_out[a] = NAN;
         aim_basin_report r;
         int32_t rc = aim_integrate_atom_tol(ctx, wfn, a, use_tol_N, use_tol_L, tol_e,
-                                            use_max_rays, compute_bie, 1, &atoms_out[a], &r);
+                                            use_max_rays, compute_bie, 1, !reported_guards, &atoms_out[a], &r);
+        reported_guards = 1;
         if (rc != AIM_OK) {
             aim_sym_orbits_free(&sym_orb);
             aim_sym_group_free(&sym_grp);

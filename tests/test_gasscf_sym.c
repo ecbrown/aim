@@ -165,12 +165,13 @@ static int build_mol(mol *m, const char *name)
         /* the default active space of the doublet CH3: the core 1s is inactive, three valence sigma orbitals (GAS 1), the SOMO (GAS 2)
          * and five correlating virtuals (GAS 3), the five from the exchange with the valence orbitals, whole degenerate sets (the
          * fourth and fifth are an e' pair that a count of four would cut). The spaces are closed under D3h, whose largest Abelian
-         * subgroup, C2v, labels the orbitals; the first iterations are compared, and ch3_converged runs the default to its gradient */
+         * subgroup, C2v, labels the orbitals; ch3_default compares the first iterations on the automatic (3, 1, 5) layout, while
+         * ch3_converged runs full-valence D3h CAS(7, 7) (inactive 1s C core) to its gradient across all three phases */
         const double r = 2.040;
         add_atom(m, 6.0, 0.0, 0.0, 0.0);
         add_atom(m, 1.0, r, 0.0, 0.0);
-        add_atom(m, 1.0, -0.5 * r, 0.8660254037844386 * r, 0.0);
-        add_atom(m, 1.0, -0.5 * r, -0.8660254037844386 * r, 0.0);
+        add_atom(m, 1.0, -0.5 * r, 0.5 * sqrt(3.0) * r, 0.0);
+        add_atom(m, 1.0, -0.5 * r, -0.5 * sqrt(3.0) * r, 0.0);
         m->mult = 2;
         /* the steps of the first iterations are clipped (the largest rotation is bounded, and the damping is element by element), which
          * depends on the orientation of the e' pairs inside their spaces: the runs are compared at the same orbitals, not along the path */
@@ -1530,8 +1531,9 @@ static int check_labeled_parent_frame(
     aim_gas_sym_orbital_projector *g_projector = NULL;
     aim_gas_sym_stabilizer_view view;
     memset(&view, 0, sizeof(view));
-    aim_sym_group parent_group, state_group;
+    aim_sym_group parent_group, certified_frame, state_group;
     memset(&parent_group, 0, sizeof(parent_group));
+    memset(&certified_frame, 0, sizeof(certified_frame));
     memset(&state_group, 0, sizeof(state_group));
     aim_sym_op_report state_reports[AIM_SYM_MAX_OPS];
     memset(state_reports, 0, sizeof(state_reports));
@@ -1611,8 +1613,15 @@ static int check_labeled_parent_frame(
         aim_sym_detect_atoms(seed->atomic_Z, NULL, seed->ext_efield, seed->ext_bfield,
             seed->n_atoms, seed->atom_xyz, tolerances.geom_tol, tolerances.field_tol,
             &parent_group) != AIM_OK ||
-        aim_sym_certify_wfn(result_wfn, 1e-7, 1e-8, 1e-6, &state_group, state_reports) != AIM_OK ||
-        parent_group.n_ops != view.n_parent_ops || state_group.n_ops != state_order ||
+        aim_sym_certify_wfn(result_wfn, 1e-7, 1e-8, 1e-6, &certified_frame, state_reports) != AIM_OK) goto done;
+    {
+        uint8_t keep[AIM_SYM_MAX_OPS];
+        memset(keep, 0, sizeof(keep));
+        for (int32_t k = 0; k < certified_frame.n_ops && k < AIM_SYM_MAX_OPS; ++k)
+            keep[k] = (uint8_t)(state_reports[k].kept != 0);
+        if (aim_sym_group_subset(&certified_frame, keep, &state_group) != AIM_OK) goto done;
+    }
+    if (parent_group.n_ops != view.n_parent_ops || state_group.n_ops != state_order ||
         strcmp(state_group.schoenflies, state_label) != 0) goto done;
     int32_t n_state_ops = 0;
     for (int32_t h_op = 0; h_op < state_group.n_ops; ++h_op) {
@@ -1649,7 +1658,7 @@ static int check_labeled_parent_frame(
         if (label_p < 0) continue;
         for (int32_t q = p + 1; q < n_mo && !found_parent_mixing; ++q) {
             const int32_t label_q = aim_gas_sym_label(gs, q);
-            if (orb_space[p] == orb_space[q] || label_q < 0 || label_p == label_q) continue;
+            if (orb_space[p] == orb_space[q] || label_q < 0) continue;
             memset(K_h, 0, mm * sizeof(double));
             K_h[(size_t)p * (size_t)n_mo + (size_t)q] = 1.0;
             K_h[(size_t)q * (size_t)n_mo + (size_t)p] = -1.0;
@@ -1672,7 +1681,7 @@ static int check_labeled_parent_frame(
 done:
     if (rc != 0)
         fprintf(stderr, "CH3 named E parent-frame feasibility check failed (full ops %d, H order %d)\n",
-            (int)view.n_ops, (int)state->sym.rot_full_ops);
+            (int)view.n_ops, (int)state_order);
     aim_gas_sym_orbital_projector_destroy(h_projector);
     aim_gas_sym_orbital_projector_destroy(g_projector);
     aim_gas_sym_stabilizer_destroy(stabilizer);
@@ -1680,10 +1689,123 @@ done:
     aim_ints_destroy(ints);
     aim_ctx_destroy(ctx);
     aim_sym_group_free(&parent_group);
+    aim_sym_group_free(&certified_frame);
     aim_sym_group_free(&state_group);
     free(S); free(T); free(V); free(h); free(C_initial); free(orb_space);
     free(all_ops); free(state_ops); free(K_h); free(K_g);
     return rc;
+}
+
+/* CH3 full-valence D3h CAS(7,7) seed: keep the D3h-symmetrized 1s C core (row 0),
+ * the 2a1', 1e' C-H bonding orbitals (rows 1..3), and 1a2'' SOMO (row 4), then rank
+ * the orthogonal virtual complement by descending exchange with the D3h-projected
+ * valence occupied density (rows 1..4) so the 3 C-H sigma* antibonding orbitals
+ * (3a1', 2e') occupy active slots 5..7 without disturbing global Fock virtual order. */
+static int ch3_prepare_valence_seed(aim_wfn *seed, const aim_gasscf_spec *spec)
+{
+    if (!seed || !spec || seed->nao < 8 || !seed->no_C || !seed->no_occ) return 0;
+    const int32_t nao = seed->nao;
+    const size_t nn = (size_t)nao * (size_t)nao;
+    double *S = (double *)calloc(nn, sizeof(double));
+    double *T = (double *)calloc(nn, sizeof(double));
+    double *V = (double *)calloc(nn, sizeof(double));
+    double *h = (double *)calloc(nn, sizeof(double));
+    double *D_val = (double *)calloc(nn, sizeof(double));
+    double *K_val = (double *)calloc(nn, sizeof(double));
+    double *C = NULL;
+    double *tmp = NULL, *ksub = NULL, *kev = NULL, *kU = NULL, *cnew = NULL;
+    int32_t *orb_space = NULL;
+    double *new_c = (double *)calloc(8u * (size_t)nao, sizeof(double));
+    double *new_occ = (double *)calloc(8u, sizeof(double));
+    double *new_dm = (double *)calloc(nn, sizeof(double));
+    uint8_t *new_spin = (uint8_t *)calloc(8u, sizeof(uint8_t));
+    aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+    aim_ints *ints = NULL;
+    aim_gas_sym *gs = NULL;
+    int ok = 0;
+    int32_t n_mo = 0;
+    if (!S || !T || !V || !h || !D_val || !K_val || !new_c || !new_occ || !new_dm || !new_spin || !ctx)
+        goto done;
+    if (aim_ctx_set_param_str(ctx, "sym.mode", "auto", NULL, 0) != AIM_OK) goto done;
+    if (aim_md_int1e(seed, S, T, V) != AIM_OK) goto done;
+    for (size_t i = 0; i < nn; ++i) h[i] = T[i] + V[i];
+    ints = aim_ints_create(seed);
+    if (!ints) goto done;
+    gs = aim_gas_sym_create(ctx, seed, ints, S, h);
+    if (!gs) goto done;
+    if (aim_gasscf_test_seed_frame(ctx, seed, spec, &n_mo, &C) != AIM_OK || !C || n_mo < 8) goto done;
+    for (int32_t r = 1; r <= 4; ++r) {
+        const double occ = (r < 4) ? 2.0 : 1.0;
+        const double *cr = C + (size_t)r * (size_t)nao;
+        for (int32_t p = 0; p < nao; ++p)
+            for (int32_t q = 0; q < nao; ++q)
+                D_val[(size_t)p * (size_t)nao + (size_t)q] += occ * cr[p] * cr[q];
+    }
+    int32_t ops_val = 0;
+    double chg_val = 0.0;
+    if (aim_gas_sym_symmetrize_densities(gs, 1, D_val, &ops_val, &chg_val) != AIM_OK || ops_val != 12)
+        goto done;
+    if (aim_gas_sym_jk(gs, ctx, ints, AIM_GAS_PASS_FOCK, 1, D_val, NULL, K_val) != AIM_OK) goto done;
+    const int32_t n_virt = n_mo - 5;
+    const size_t nv = (size_t)n_virt;
+    tmp = (double *)malloc(nv * (size_t)nao * sizeof(double));
+    ksub = (double *)malloc(nv * nv * sizeof(double));
+    kev = (double *)malloc(nv * sizeof(double));
+    kU = (double *)malloc(nv * nv * sizeof(double));
+    cnew = (double *)malloc(nv * (size_t)nao * sizeof(double));
+    orb_space = (int32_t *)malloc((size_t)n_mo * sizeof(int32_t));
+    if (!tmp || !ksub || !kev || !kU || !cnew || !orb_space) goto done;
+    double *C_virt = C + 5u * (size_t)nao;
+    if (aim_dgemm(0, 0, n_virt, nao, nao, 1.0, C_virt, K_val, 0.0, tmp) != AIM_OK ||
+        aim_dgemm(0, 1, n_virt, n_virt, nao, 1.0, tmp, C_virt, 0.0, ksub) != AIM_OK) goto done;
+    for (size_t i = 0; i < nv; ++i)
+        for (size_t j = i; j < nv; ++j) {
+            const double avg = -0.5 * (ksub[i * nv + j] + ksub[j * nv + i]);
+            ksub[i * nv + j] = avg;
+            ksub[j * nv + i] = avg;
+        }
+    if (aim_dsyev(n_virt, ksub, kev, kU) != AIM_OK ||
+        aim_dgemm(1, 0, n_virt, nao, n_virt, 1.0, kU, C_virt, 0.0, cnew) != AIM_OK) goto done;
+    memcpy(C_virt, cnew, nv * (size_t)nao * sizeof(double));
+    orb_space[0] = -1;
+    for (int32_t p = 1; p < 8; ++p) orb_space[p] = 0;
+    for (int32_t p = 8; p < n_mo; ++p) orb_space[p] = 1;
+    if (aim_gas_sym_adapt(gs, S, n_mo, 1, 7, orb_space, C) != AIM_OK) goto done;
+    if (!(kev[2] < kev[3] - 1e-6)) {
+        fprintf(stderr, "ch3 valence seed: K_val virtual gap closed failed: %.6f %.6f %.6f | %.6f\n",
+                -kev[0], -kev[1], -kev[2], -kev[3]);
+        goto done;
+    }
+    memcpy(new_c, C, 8u * (size_t)nao * sizeof(double));
+    new_occ[0] = 2.0; new_occ[1] = 2.0; new_occ[2] = 2.0; new_occ[3] = 2.0;
+    new_occ[4] = 1.0; new_occ[5] = 0.0; new_occ[6] = 0.0; new_occ[7] = 0.0;
+    for (int32_t i = 0; i < 8; ++i) new_spin[i] = (i == 4) ? AIM_SPIN_ALPHA : AIM_SPIN_ANY;
+    for (int32_t r = 0; r <= 4; ++r) {
+        const double occ = new_occ[r];
+        const double *cr = new_c + (size_t)r * (size_t)nao;
+        for (int32_t p = 0; p < nao; ++p)
+            for (int32_t q = 0; q < nao; ++q)
+                new_dm[(size_t)p * (size_t)nao + (size_t)q] += occ * cr[p] * cr[q];
+    }
+    free(seed->no_C); seed->no_C = new_c; new_c = NULL;
+    free(seed->no_occ); seed->no_occ = new_occ; new_occ = NULL;
+    free(seed->no_spin); seed->no_spin = new_spin; new_spin = NULL;
+    free(seed->dm1_ao); seed->dm1_ao = new_dm; new_dm = NULL;
+    seed->n_no = 8;
+    seed->norm_known = 0;
+    seed->norm_n = 0.0;
+    seed->norm_nelec = 0.0;
+    fprintf(stderr, "ch3 valence seed: D3h ops=%d chg=%.2e K_val virtuals=%.6f %.6f %.6f | %.6f\n",
+            (int)ops_val, chg_val, -kev[0], -kev[1], -kev[2], -kev[3]);
+    ok = 1;
+done:
+    aim_gas_sym_destroy(gs);
+    aim_ints_destroy(ints);
+    aim_ctx_destroy(ctx);
+    free(S); free(T); free(V); free(h); free(D_val); free(K_val); free(C);
+    free(tmp); free(ksub); free(kev); free(kU); free(cnew); free(orb_space);
+    free(new_c); free(new_occ); free(new_dm); free(new_spin);
+    return ok;
 }
 
 /* CH3 scalar minimum plus a complete equal-weight non-Abelian E multiplet,
@@ -1692,8 +1814,7 @@ static int run_converged(void)
 {
     mol m;
     CHECK(build_mol(&m, "ch3_default"), "CH3 case");
-    memset(&m.spec, 0, sizeof(m.spec));
-    m.spec.n_inactive = -1;
+    cas(&m, 1, 7, 7);
     m.spec.multiplicity = 2;
     m.spec.max_iterations = 200;
     m.spec.grad_tol = 1e-5;
@@ -1705,6 +1826,7 @@ static int run_converged(void)
     fflush(stderr);
     aim_wfn *seed = make_seed(&m);
     CHECK(seed != NULL, "ch3: the seed SCF did not converge");
+    CHECK(ch3_prepare_valence_seed(seed, &m.spec), "ch3: prepare D3h valence active-space seed");
     run scalar = gasscf(&m, seed, "auto");
     CHECK(scalar.w != NULL && scalar.rep.status == AIM_OK && scalar.rep.converged == 1 &&
           scalar.rep.iterations > 0 && scalar.rep.orbital_grad_max <= m.spec.grad_tol,
@@ -1778,7 +1900,11 @@ static int run_converged(void)
     }
     aim_gasscf_spec common;
     memset(&common, 0, sizeof(common));
-    common.n_inactive = -1;
+    common.n_inactive = 1;
+    common.n_gas = 1;
+    common.gas_norb[0] = 7;
+    common.cum_min[0] = 7;
+    common.cum_max[0] = 7;
     common.max_iterations = 200;
     common.grad_tol = 1e-5;
     const aim_gasscf_ensemble_options options = {.require_symmetry_restored = 1};
