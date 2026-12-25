@@ -41,11 +41,11 @@ The proposed subsequent periodic host focus is CP2K, Quantum ESPRESSO and Elk. E
 
 A capability is listed here as planned work, not as a result.
 
-### 1.3.0: everyday AIM
+### 1.3.0: everyday molecules with PySCF
 
-Most users have a Born–Oppenheimer wavefunction from a standard program and a chemical question. This release is for them: worked examples of ordinary molecules, and LSDalton as a qualified host.
+Most users have a Born–Oppenheimer wavefunction from a standard program and a chemical question. This release is for them: worked examples of ordinary molecules that start from PySCF.
 
-*Examples.* Each has the input, one command, a figure, a table of the numbers, a short explanation of how to read them, and a test that keeps the numbers current.
+*Examples.* Each has a short PySCF script, one `aim` command, a figure, a table of the numbers, a short explanation of how to read them, and a test that keeps the numbers current.
 
 | Question | Molecules |
 |---|---|
@@ -56,15 +56,25 @@ Most users have a Born–Oppenheimer wavefunction from a standard program and a 
 | Rings and cages | cyclopropane, tetrahedrane |
 | Charges in an organic molecule | formamide |
 | Does the basis set matter? | water in several basis sets |
-| A wavefunction from another program | Molden files, for example from PySCF or ORCA |
+| A wavefunction from another program | Molden files, for example from ORCA |
 
 The examples are installed with AIM, appear in the manual and on the site, and come first in the quick start. The Dirac–Maxwell theory keeps its own chapters.
 
-*LSDalton.* Full qualification as a host, beyond the bundle refresh of 1.2.0: a complete build and its AIM export tests, the acceptance case of the table above, the comparison of its energy with AIM's for the same operator, and large molecules that show the locality of the AIM analysis.
+*Two routes from PySCF.* The examples use an unmodified PySCF and its Molden files, so that nobody needs a modified program to try AIM. The PySCF branch with the AIM bridge, which runs AIM in memory and writes AIM-WFX and AIM-H5 files, is qualified on the same molecules and must give the same numbers.
 
-*Atomic polarizabilities.* One worked example divides the static polarizability of an ordinary molecule into atomic contributions. AIM computes the response itself, and LSDalton computes the molecular polarizability of the same state in the same basis. The atomic contributions must sum to AIM's molecular value, and that value must agree with LSDalton's. This needs no new LSDalton export.
+*Before the examples.* The basins of LiF lose electrons: 2.8 of 12 in `6-31G**` and 0.36 in `cc-pVDZ`. The audit reports the failure; the integration has to be corrected before the ionic example.
 
-### 1.4.0: H₂, AuH and Au₂ in an electromagnetic field
+*Atomic polarizabilities.* One worked example divides the static polarizability of an ordinary molecule into atomic contributions. The contributions must sum to AIM's molecular value, and that value must agree with finite-field calculations of the same state and basis in PySCF.
+
+### 1.4.0: host programs
+
+LSDalton, Dalton, DIRAC and the other host programs. For each one: a complete build and its AIM export tests, the acceptance case of the table above, and the comparison of its energy with AIM's for the same operator.
+
+- LSDalton: also its molecular polarizability against the 1.3.0 example, and large molecules that show the locality of the AIM analysis.
+- DIRAC: also the update of `aim_4c_qualification`, which expects basin energies that AIM now refuses by name for the approximated integrals of DIRAC's default Hamiltonian.
+- The general host on-ramp: the fchk reader, the SDK and the export guide.
+
+### 1.5.0: H₂, AuH and Au₂ in an electromagnetic field
 
 The molecules of 1.2.0 are placed in external electric and magnetic fields, and AIM reports how their critical points, basins, charge and current, and basin interaction energies (BIE) respond.
 
@@ -110,7 +120,7 @@ Mixed electric–magnetic response is outside this release.
 4. First-order response of the two-particle density and of the BIE.
 5. Second-order static magnetic response and its BIE.
 6. Import of the perturbed AuH and Au₂ states, and the quantum-proton states in an electric field.
-7. Export of the perturbed densities of LSDalton, first for the static electric field, where the 1.3.0 polarizability example is the check, and then for the magnetic field.
+7. Export of the perturbed densities of LSDalton, first for the static electric field, where the polarizability example of 1.3.0 is the check, and then for the magnetic field.
 8. The H₂, AuH and Au₂ series and its manual chapter.
 
 *Acceptance*
@@ -122,10 +132,6 @@ Mixed electric–magnetic response is outside this release.
 - An unstable reference state, a degenerate state-specific magnetic response, or a system above an engine limit is refused by name.
 
 *Decisions needed before the start:* the route for AuH and Au₂; the route for quantum protons; the treatment of the projector in a time-dependent field; which polarizability definition is the default; Gaussian or point nuclei for shieldings; and the size of the active space for which the BIE response is offered.
-
-### Later, no release assigned
-
-The general host on-ramp (fchk reader, SDK and export guide), and the qualification of Dalton and MADNESS.
 
 ## Three host integration deliverables
 
