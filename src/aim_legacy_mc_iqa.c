@@ -712,6 +712,96 @@ static void aim_mciqa_label(const aim_mciqa_comp *comps, int32_t nc, int32_t i, 
     else snprintf(out, cap, "%s", comps[i].symbol);
 }
 
+static int aim_mciqa_wfn_has_external_field(const aim_wfn *w)
+{
+    if (w->mo_C_im || aim_wfn_london_active(w) || w->em_london_giao || w->em_n_pulse_modes || w->n_freq1 || w->n_freq2 ||
+        w->em_time_au != 0.0 || w->em_time_step_index != 0 || w->em_frame_index != 0) return 1;
+    for (int k = 0; k < 3; ++k)
+        if (w->ext_efield[k] != 0.0 || w->ext_bfield[k] != 0.0 || w->em_vec_potential[k] != 0.0 || w->em_gauge_origin[k] != 0.0) return 1;
+    if (w->nuclear_vel)
+        for (int32_t k = 0; k < 3 * w->n_atoms; ++k)
+            if (w->nuclear_vel[k] != 0.0) return 1;
+    return 0;
+}
+
+static int aim_mciqa_match_bijective(int32_t nb, const double *a_xyz, const double *b_xyz, double tol2, int32_t *match_out)
+{
+    if (nb < 0 || nb > AIM_LEGACY_MC_IQA_MAX_BASINS) return 0;
+    for (int32_t p = 0; p < nb; ++p) {
+        int32_t hits = 0, best_q = -1;
+        double best_d2 = INFINITY;
+        for (int32_t q = 0; q < nb; ++q) {
+            const double dx = a_xyz[3 * p] - b_xyz[3 * q];
+            const double dy = a_xyz[3 * p + 1] - b_xyz[3 * q + 1];
+            const double dz = a_xyz[3 * p + 2] - b_xyz[3 * q + 2];
+            const double d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < tol2) {
+                ++hits;
+                if (d2 < best_d2) { best_d2 = d2; best_q = q; }
+            }
+        }
+        if (hits != 1 || best_q < 0) return 0;
+        for (int32_t t = 0; t < p; ++t)
+            if (match_out[t] == best_q) return 0;
+        match_out[p] = best_q;
+    }
+    return 1;
+}
+
+static int32_t aim_mciqa_classical_owner(const aim_mc_state *mc, int32_t nb, const aim_basin_flow_result *bk, const double start_xyz[3])
+{
+    double x[3] = {start_xyz[0], start_xyz[1], start_xyz[2]};
+    for (int32_t b = 0; b < nb; ++b) {
+        const double d = aim_hypot3(x[0] - bk[b].attractor_xyz[0], x[1] - bk[b].attractor_xyz[1], x[2] - bk[b].attractor_xyz[2]);
+        if (d <= 1e-3) {
+            for (int32_t t = b + 1; t < nb; ++t) {
+                if (aim_hypot3(x[0] - bk[t].attractor_xyz[0], x[1] - bk[t].attractor_xyz[1], x[2] - bk[t].attractor_xyz[2]) <= 1e-3)
+                    return -1;
+            }
+            return b;
+        }
+    }
+    for (int32_t step = 0; step < 4000; ++step) {
+        double g = 0.0, grad[3] = {0.0, 0.0, 0.0};
+        if (aim_mc_state_eval_point(mc, x, &g, grad, NULL, NULL, NULL, NULL) != AIM_OK ||
+            !isfinite(g) || !isfinite(grad[0]) || !isfinite(grad[1]) || !isfinite(grad[2]))
+            return -1;
+        int32_t best_b = -1;
+        double best_d = INFINITY, second_d = INFINITY;
+        for (int32_t b = 0; b < nb; ++b) {
+            const double d = aim_hypot3(x[0] - bk[b].attractor_xyz[0], x[1] - bk[b].attractor_xyz[1], x[2] - bk[b].attractor_xyz[2]);
+            if (d < best_d) { second_d = best_d; best_d = d; best_b = b; }
+            else if (d < second_d) { second_d = d; }
+        }
+        if (best_b >= 0 && best_d <= 0.02 && best_d < 0.25 * second_d) return best_b;
+        const double gn = aim_hypot3(grad[0], grad[1], grad[2]);
+        if (gn < 1e-12) return (best_b >= 0 && best_d <= 0.05 && best_d < 0.25 * second_d) ? best_b : -1;
+        double h = fmin(0.05, fmax(1e-4, 0.25 * best_d));
+        const double u[3] = {grad[0] / gn, grad[1] / gn, grad[2] / gn};
+        int accepted = 0;
+        for (int retry = 0; retry < 20; ++retry) {
+            double dir[3] = {u[0], u[1], u[2]};
+            double xm[3] = {x[0] + 0.5 * h * u[0], x[1] + 0.5 * h * u[1], x[2] + 0.5 * h * u[2]};
+            double gm = 0.0, gradm[3] = {0.0, 0.0, 0.0};
+            if (aim_mc_state_eval_point(mc, xm, &gm, gradm, NULL, NULL, NULL, NULL) == AIM_OK &&
+                isfinite(gm) && isfinite(gradm[0]) && isfinite(gradm[1]) && isfinite(gradm[2])) {
+                const double gnm = aim_hypot3(gradm[0], gradm[1], gradm[2]);
+                if (gnm >= 1e-12) { dir[0] = gradm[0] / gnm; dir[1] = gradm[1] / gnm; dir[2] = gradm[2] / gnm; }
+            }
+            double xn[3] = {x[0] + h * dir[0], x[1] + h * dir[1], x[2] + h * dir[2]};
+            double gn_val = 0.0;
+            if (aim_mc_state_eval_point(mc, xn, &gn_val, NULL, NULL, NULL, NULL, NULL) == AIM_OK && isfinite(gn_val) && gn_val >= g) {
+                memcpy(x, xn, sizeof(x));
+                accepted = 1;
+                break;
+            }
+            h *= 0.5;
+        }
+        if (!accepted) return (best_b >= 0 && best_d <= 0.05 && best_d < 0.25 * second_d) ? best_b : -1;
+    }
+    return -1;
+}
+
 static int32_t aim_mciqa_collect(const aim_mc_state *mc, aim_legacy_mc_iqa_result *r, aim_mciqa_comp *comps, int32_t *nc_out)
 {
     *nc_out = 0;
@@ -727,13 +817,27 @@ static int32_t aim_mciqa_collect(const aim_mc_state *mc, aim_legacy_mc_iqa_resul
         return AIM_ERR_UNSUPPORTED;
     }
     snprintf(r->frame, sizeof(r->frame), "%s", info.coordinate_frame);
+    if (aim_mc_state_electron_4c(mc) != NULL || aim_mc_state_species_dirac(mc)) {
+        aim_mciqa_refuse(r, AIM_ERR_UNSUPPORTED, "mc_iqa_refused_relativistic_state",
+                         "the state carries four-component Dirac spinor densities: MC-IQA has no Gaunt or Breit channel and does not dissect a Dirac state");
+        return AIM_ERR_UNSUPPORTED;
+    }
+    if (info.electron_field == AIM_MC_ELECTRON_FIELD_2C_PICTURE) {
+        aim_mciqa_refuse(r, AIM_ERR_UNSUPPORTED, "mc_iqa_refused_two_component_picture",
+                         "the electrons are the density of an effective two-component relativistic picture");
+        return AIM_ERR_UNSUPPORTED;
+    }
+    if (info.electron_field == AIM_MC_ELECTRON_FIELD_J0) {
+        aim_mciqa_refuse(r, AIM_ERR_UNSUPPORTED, "mc_iqa_refused_relativistic_j0",
+                         "the electronic state is declared as the relativistic Dirac density J^0");
+        return AIM_ERR_UNSUPPORTED;
+    }
     int32_t nc = 0;
     if (info.has_electrons) {
         const aim_wfn *ew = aim_mc_state_electron_wfn(mc);
         if (!ew) {
             aim_mciqa_refuse(r, AIM_ERR_UNSUPPORTED, "mc_iqa_refused_electron_callback_density",
-                             "the electrons are a callback density (a four-component Dirac density J^0 is one): it has no natural orbitals "
-                             "to take pair densities from, and MC-IQA has no Gaunt or Breit channel and no Coulomb dissection of a Dirac state");
+                             "the electrons are supplied by a density callback without orbitals, 1-RDM, or 2-RDM");
             return AIM_ERR_UNSUPPORTED;
         }
         if (ew->wfx_is_spinor || aim_mciqa_hamiltonian_is_relativistic(ew->hamiltonian)) {
@@ -743,7 +847,29 @@ static int32_t aim_mciqa_collect(const aim_mc_state *mc, aim_legacy_mc_iqa_resul
                              ew->wfx_is_spinor ? "a spinor state" : "relativistic", ew->hamiltonian);
             return AIM_ERR_UNSUPPORTED;
         }
-        if (ew->mo_C_im || aim_wfn_london_active(ew) || ew->n_no <= 0 || !ew->no_C || !ew->no_occ || ew->nao <= 0) {
+        if (ew->ks_defined || (ew->pair_unavailable && strstr(ew->pair_unavailable_reason, "ks_") != NULL)) {
+            aim_mciqa_refuse(r, AIM_ERR_UNSUPPORTED, "mc_iqa_refused_ks_multicomponent",
+                             "a Kohn-Sham multicomponent state carries functional terms outside the Coulomb MC-IQA dissection");
+            return AIM_ERR_UNSUPPORTED;
+        }
+        if (ew->n_edf > 0) {
+            aim_mciqa_refuse(r, AIM_ERR_UNSUPPORTED, "mc_iqa_refused_effective_core",
+                             "an effective core potential is outside the MC-IQA Coulomb dissection");
+            return AIM_ERR_UNSUPPORTED;
+        }
+        if (aim_mciqa_wfn_has_external_field(ew)) {
+            aim_mciqa_refuse(r, AIM_ERR_UNSUPPORTED, "mc_iqa_refused_external_field",
+                             "complex or London orbitals, an electromagnetic field, a gauge, a pulse, a time, or moving nuclei are outside static field-free MC-IQA");
+            return AIM_ERR_UNSUPPORTED;
+        }
+        for (int32_t a = 0; a < ew->n_atoms; ++a) {
+            if (aim_wfn_is_external_charge(ew, a)) {
+                aim_mciqa_refuse(r, AIM_ERR_UNSUPPORTED, "mc_iqa_refused_external_charges",
+                                 "centre %d is an external point charge without basis functions", (int)a);
+                return AIM_ERR_UNSUPPORTED;
+            }
+        }
+        if (ew->n_no <= 0 || !ew->no_C || !ew->no_occ || ew->nao <= 0) {
             aim_mciqa_refuse(r, AIM_ERR_UNSUPPORTED, "mc_iqa_electron_orbitals_unavailable",
                              "the electrons need real natural orbitals without London phases");
             return AIM_ERR_UNSUPPORTED;
@@ -801,9 +927,9 @@ static int32_t aim_mciqa_collect(const aim_mc_state *mc, aim_legacy_mc_iqa_resul
         *nc_out = nc;
     }
     for (int32_t i = 0; i < nc; ++i) {
-        if (!aim_mciqa_is_integer(comps[i].n_part)) {
+        if (!aim_mciqa_is_integer(comps[i].n_part) || comps[i].n_part < 1.0 - 1e-9) {
             aim_mciqa_refuse(r, AIM_ERR_UNSUPPORTED, "mc_iqa_noninteger_particle_count",
-                             "component %s has %.12g particles; the pair densities need a fixed integer count", comps[i].symbol, comps[i].n_part);
+                             "component %s has %.12g particles; the pair densities need an integer count >= 1", comps[i].symbol, comps[i].n_part);
             return AIM_ERR_UNSUPPORTED;
         }
     }
@@ -905,7 +1031,9 @@ static int32_t aim_mciqa_build_sector(const aim_mc_state *mc, const aim_legacy_m
         if (ck->is_electron && aim_mciqa_electron_is_determinant(ck->ew)) {
             int32_t nm = 0;
             double *u = NULL, *v = NULL;
-            if (aim_mciqa_det_modes(ck->ew, &nm, &u, &v) != AIM_OK) {
+            const int32_t drc = aim_mciqa_det_modes(ck->ew, &nm, &u, &v);
+            if (drc == AIM_ERR_NOMEM) return AIM_ERR_NOMEM;
+            if (drc != AIM_OK) {
                 aim_mciqa_refuse(r, AIM_ERR_UNSUPPORTED, "mc_iqa_electron_pair_density_not_a_determinant",
                                  "the occupations of the electrons are not those of one determinant");
                 return AIM_ERR_UNSUPPORTED;
@@ -1080,28 +1208,28 @@ static void aim_mciqa_canonical_bie(aim_ctx *ctx, const aim_mc_state *mc, const 
     } else if (rep->n_basins != nb) {
         snprintf(r->bie_status_code, sizeof(r->bie_status_code), "mc_iqa_bie_basins_differ");
     } else {
-        /* the basin of the canonical route that each attractor of this comparator belongs to: the same attractor to 1e-4 bohr, once each */
+        /* the basin of the canonical route that each attractor of this comparator belongs to: bijective nearest match to 1e-4 bohr */
+        double ax[3 * AIM_LEGACY_MC_IQA_MAX_BASINS], bx[3 * AIM_LEGACY_MC_IQA_MAX_BASINS];
         int32_t match[AIM_LEGACY_MC_IQA_MAX_BASINS];
-        int ok = nb <= AIM_LEGACY_MC_IQA_MAX_BASINS;
-        for (int32_t p = 0; ok && p < nb; ++p) {
-            match[p] = -1;
-            for (int32_t q = 0; q < rep->n_basins; ++q) {
-                double d2 = 0.0;
-                for (int d = 0; d < 3; ++d) d2 += (flow[p].attractor_xyz[d] - bb[q].attractor_xyz[d]) * (flow[p].attractor_xyz[d] - bb[q].attractor_xyz[d]);
-                if (d2 < 1e-8) match[p] = q;
+        int ok = (nb <= AIM_LEGACY_MC_IQA_MAX_BASINS);
+        if (ok) {
+            for (int32_t p = 0; p < nb; ++p) {
+                memcpy(ax + 3 * (size_t)p, flow[p].attractor_xyz, 3u * sizeof(double));
+                memcpy(bx + 3 * (size_t)p, bb[p].attractor_xyz, 3u * sizeof(double));
             }
-            for (int32_t t = 0; t < p; ++t)
-                if (match[t] == match[p]) match[p] = -1;
-            if (match[p] < 0) ok = 0;
+            ok = aim_mciqa_match_bijective(nb, ax, bx, 1e-8, match);
         }
         if (!ok) {
             snprintf(r->bie_status_code, sizeof(r->bie_status_code), "mc_iqa_bie_basins_differ");
+        } else if (brc == AIM_ERR_CONVERGE || rep->n_unconverged_basins > 0) {
+            r->bie_n_unconverged = rep->n_unconverged_basins;
+            snprintf(r->bie_status_code, sizeof(r->bie_status_code), "mc_iqa_bie_unconverged");
         } else {
             r->E_bie_total_ha = rep->sum_E_BIE;
             r->bie_reference_ha = rep->ref_E_total;
             r->bie_closure_residual_ha = rep->closure_residual_E;
             r->bie_estimate_ha = rep->sum_error_E;
-            r->bie_n_unconverged = rep->n_unconverged_basins;
+            r->bie_n_unconverged = 0;
             for (int32_t p = 0; p < nb; ++p) {
                 aim_legacy_mc_iqa_basin *B = &r->basins[p];
                 B->bie_basin_index = match[p];
@@ -1110,7 +1238,7 @@ static void aim_mciqa_canonical_bie(aim_ctx *ctx, const aim_mc_state *mc, const 
                 B->E_effective_minus_bie_ha = B->E_effective_ha - B->E_bie_ha;
             }
             r->bie_sum_difference_ha = r->E_total_effective_ha - r->E_bie_total_ha;
-            snprintf(r->bie_status_code, sizeof(r->bie_status_code), "%s", rep->n_unconverged_basins > 0 ? "mc_iqa_bie_unconverged" : "");
+            r->bie_status_code[0] = '\0';
         }
     }
     free(bb);
@@ -1121,11 +1249,19 @@ int32_t aim_legacy_reconcile_mc_iqa(
     int32_t legacy_opt_in, aim_ctx *ctx, const aim_mc_state *mc, const aim_legacy_mc_iqa_options *options,
     aim_legacy_mc_iqa_result *result)
 {
-    if (!legacy_opt_in) return AIM_ERR_LEGACY_WALLED;
-    if (!mc || !result) return AIM_ERR_ARG;
-    memset(result, 0, sizeof(*result));
+    if (result) {
+        memset(result, 0, sizeof(*result));
+        aim_mciqa_set_nan(result);
+    }
+    if (!legacy_opt_in) {
+        if (result) result->status = AIM_ERR_LEGACY_WALLED;
+        return AIM_ERR_LEGACY_WALLED;
+    }
+    if (!mc || !result) {
+        if (result) result->status = AIM_ERR_ARG;
+        return AIM_ERR_ARG;
+    }
     aim_legacy_mc_iqa_result *r = result;
-    aim_mciqa_set_nan(r);
     aim_legacy_mc_iqa_options o;
     memset(&o, 0, sizeof(o));
     if (options) o = *options;
@@ -1192,7 +1328,14 @@ int32_t aim_legacy_reconcile_mc_iqa(
     /* classical point charges: those the caller gives, else the nuclei of the electron wavefunction that no quantum species replaces */
     aim_mciqa_classical cl;
     memset(&cl, 0, sizeof(cl));
-    if (o.n_classical > 0 && o.classical_charge && o.classical_xyz) {
+    if (o.n_classical < 0 || (o.n_classical > 0 && (!o.classical_charge || !o.classical_xyz))) {
+        for (int32_t s = 0; s < ns; ++s) aim_mciqa_sector_free(&sectors[s]);
+        free(sectors);
+        aim_mciqa_comps_free(comps, nc);
+        r->status = AIM_ERR_ARG;
+        return AIM_ERR_ARG;
+    }
+    if (o.n_classical > 0) {
         cl.n = o.n_classical;
         cl.z = (double *)malloc((size_t)cl.n * sizeof(double));
         cl.xyz = (double *)malloc(3u * (size_t)cl.n * sizeof(double));
@@ -1218,11 +1361,31 @@ int32_t aim_legacy_reconcile_mc_iqa(
             cl.xyz = cxyz;
         }
     }
-    if (cl.n > 0 && (!cl.z || !cl.xyz)) {
+    if (rc == AIM_OK && cl.n > 0 && (!cl.z || !cl.xyz)) {
         for (int32_t s = 0; s < ns; ++s) aim_mciqa_sector_free(&sectors[s]);
         free(sectors); free(cl.z); free(cl.xyz);
         aim_mciqa_comps_free(comps, nc);
+        r->status = AIM_ERR_NOMEM;
         return AIM_ERR_NOMEM;
+    }
+    for (int32_t k = 0; rc == AIM_OK && k < cl.n; ++k) {
+        if (!isfinite(cl.z[k]) || !isfinite(cl.xyz[3 * (size_t)k]) || !isfinite(cl.xyz[3 * (size_t)k + 1]) || !isfinite(cl.xyz[3 * (size_t)k + 2])) {
+            aim_mciqa_refuse(r, AIM_ERR_ARG, "mc_iqa_invalid_classical_charges", "classical charge %d has nonfinite charge or coordinate", (int)k);
+            rc = AIM_ERR_ARG;
+            break;
+        }
+        for (int32_t m = k + 1; m < cl.n; ++m) {
+            if (cl.z[k] == 0.0 || cl.z[m] == 0.0) continue;
+            const double d = aim_hypot3(cl.xyz[3 * (size_t)k] - cl.xyz[3 * (size_t)m],
+                                        cl.xyz[3 * (size_t)k + 1] - cl.xyz[3 * (size_t)m + 1],
+                                        cl.xyz[3 * (size_t)k + 2] - cl.xyz[3 * (size_t)m + 2]);
+            if (!(d > 1e-6)) {
+                aim_mciqa_refuse(r, AIM_ERR_UNSUPPORTED, "mc_iqa_classical_charges_coincident",
+                                 "nonzero classical charges %d and %d coincide (distance %.3e bohr)", (int)k, (int)m, d);
+                rc = AIM_ERR_UNSUPPORTED;
+                break;
+            }
+        }
     }
     cl.owner = (int32_t *)calloc((size_t)(cl.n > 0 ? cl.n : 1), sizeof(int32_t));
     r->n_classical = cl.n;
@@ -1256,7 +1419,9 @@ int32_t aim_legacy_reconcile_mc_iqa(
     ob.per_basin = (size_t)nc * (size_t)(3 + cl.n);
     ob.acc = (double *)calloc((size_t)n_threads * (size_t)nb_cap * ob.per_basin, sizeof(double));
     ob.err = (int32_t *)calloc((size_t)n_threads, sizeof(int32_t));
-    int32_t flow_rc = AIM_OK;
+    int32_t flow_rc = AIM_OK, pair_flow_rc = AIM_OK;
+    int32_t bk2_match[AIM_MCIQA_MAXB];
+    for (int32_t b = 0; b < AIM_MCIQA_MAXB; ++b) bk2_match[b] = b;
     int32_t nb = 0;
     aim_density_source src;
     if (rc == AIM_OK && (!ob.acc || !ob.err || !cl.owner)) rc = AIM_ERR_NOMEM;
@@ -1290,17 +1455,22 @@ int32_t aim_legacy_reconcile_mc_iqa(
         r->pair_flow_population_tolerance = pf.population_tolerance > 0.0 ? pf.population_tolerance : 5e-5;
         const int32_t rc2 = aim_integrate_density_basins_flow_sampled_sym(use_ctx, &src, o.cp_options, &pf, AIM_SYM_C1, nb_cap, bk2, &rep2,
                                                                           aim_mciqa_store_sink, &st);
+        pair_flow_rc = rc2;
         if (rc2 != AIM_OK && rc2 != AIM_ERR_CONVERGE) rc = rc2;
         if (rc == AIM_OK && rep2.n_basins != nb) {
             aim_mciqa_refuse(r, AIM_ERR_UNSUPPORTED, "mc_iqa_pair_cloud_basins_differ", "the pair cloud found %d basins, the one-body pass %d",
                              (int)rep2.n_basins, (int)nb);
             rc = AIM_ERR_UNSUPPORTED;
         }
-        for (int32_t b = 0; b < nb && rc == AIM_OK; ++b) {
-            double d2 = 0.0;
-            for (int d = 0; d < 3; ++d) d2 += (bk1[b].attractor_xyz[d] - bk2[b].attractor_xyz[d]) * (bk1[b].attractor_xyz[d] - bk2[b].attractor_xyz[d]);
-            if (!(d2 < 1e-12)) {
-                aim_mciqa_refuse(r, AIM_ERR_UNSUPPORTED, "mc_iqa_pair_cloud_basins_differ", "the attractor of basin %d differs between the passes", (int)b);
+        if (rc == AIM_OK) {
+            double xyz1[3 * AIM_MCIQA_MAXB], xyz2[3 * AIM_MCIQA_MAXB];
+            for (int32_t b = 0; b < nb; ++b) {
+                memcpy(xyz1 + 3 * (size_t)b, bk1[b].attractor_xyz, 3u * sizeof(double));
+                memcpy(xyz2 + 3 * (size_t)b, bk2[b].attractor_xyz, 3u * sizeof(double));
+            }
+            if (!aim_mciqa_match_bijective(nb, xyz1, xyz2, 1e-12, bk2_match)) {
+                aim_mciqa_refuse(r, AIM_ERR_UNSUPPORTED, "mc_iqa_pair_cloud_basins_differ",
+                                 "the attractors of the %d basins do not match bijectively between the passes to 1e-6 bohr", (int)nb);
                 rc = AIM_ERR_UNSUPPORTED;
             }
         }
@@ -1309,7 +1479,10 @@ int32_t aim_legacy_reconcile_mc_iqa(
     if (rc == AIM_OK) {
         for (int32_t t = 0; t < n_threads; ++t) npts += (int64_t)st.b[t].len;
         const int64_t cap = o.max_pair_points > 0 ? o.max_pair_points : INT64_C(4000000);
-        if (npts < 1 || npts > cap) {
+        if (npts < 1) {
+            aim_mciqa_refuse(r, AIM_ERR_RANGE, "mc_iqa_pair_cloud_empty", "the pair cloud has 0 points");
+            rc = AIM_ERR_RANGE;
+        } else if (npts > cap) {
             aim_mciqa_refuse(r, AIM_ERR_RANGE, "mc_iqa_pair_cloud_exceeds_cap", "the pair cloud has %lld points; the cap is %lld (loosen pair_flow_options)",
                              (long long)npts, (long long)cap);
             rc = AIM_ERR_RANGE;
@@ -1322,13 +1495,18 @@ int32_t aim_legacy_reconcile_mc_iqa(
         if (!cx || !cw || !cb) rc = AIM_ERR_NOMEM;
     }
     if (rc == AIM_OK) {
+        int32_t inv_bk2[AIM_MCIQA_MAXB];
+        for (int32_t b = 0; b < nb; ++b) inv_bk2[bk2_match[b]] = b;
         size_t pos = 0;
         for (int32_t t = 0; t < n_threads; ++t) {
             const size_t len = st.b[t].len;
             if (len == 0) continue;
             memcpy(cx + pos * 3u, st.b[t].xyz, len * 3u * sizeof(double));
             memcpy(cw + pos, st.b[t].w, len * sizeof(double));
-            memcpy(cb + pos, st.b[t].basin, len * sizeof(int32_t));
+            for (size_t i = 0; i < len; ++i) {
+                const int32_t b2 = st.b[t].basin[i];
+                cb[pos + i] = (b2 >= 0 && b2 < nb) ? inv_bk2[b2] : b2;
+            }
             pos += len;
         }
         r->pair_cloud_points = npts;
@@ -1378,16 +1556,15 @@ int32_t aim_legacy_reconcile_mc_iqa(
             r->pair_cloud_population_residual[c] = sum - comps[c].n_part;
         }
     }
-    /* the basin of each classical charge: that of the nearest point of the cloud */
+    /* the basin of each classical charge: gradient ascent on Gamma_MC from the charge position */
     if (rc == AIM_OK) {
         for (int32_t k = 0; k < cl.n; ++k) {
-            double best = INFINITY;
-            int32_t who = 0;
-            for (int64_t i = 0; i < npts; ++i) {
-                const double dx = cx[3 * (size_t)i] - cl.xyz[3 * (size_t)k], dy = cx[3 * (size_t)i + 1] - cl.xyz[3 * (size_t)k + 1],
-                             dz = cx[3 * (size_t)i + 2] - cl.xyz[3 * (size_t)k + 2];
-                const double d2 = dx * dx + dy * dy + dz * dz;
-                if (d2 < best) { best = d2; who = cb[i]; }
+            const int32_t who = aim_mciqa_classical_owner(mc, nb, bk1, cl.xyz + 3 * (size_t)k);
+            if (who < 0 || who >= nb) {
+                aim_mciqa_refuse(r, AIM_ERR_UNSUPPORTED, "mc_iqa_classical_basin_ambiguous",
+                                 "classical charge %d does not ascend unambiguously to a Gamma_MC attractor", (int)k);
+                rc = AIM_ERR_UNSUPPORTED;
+                break;
             }
             cl.owner[k] = who;
         }
@@ -1464,7 +1641,7 @@ int32_t aim_legacy_reconcile_mc_iqa(
             aim_legacy_mc_iqa_basin *B = &r->basins[b];
             B->basin_index = b;
             B->atom_index = bk1[b].atom_index;
-            B->converged = bk1[b].converged;
+            B->converged = (bk1[b].converged && bk2[bk2_match[b]].converged) ? 1 : 0;
             memcpy(B->attractor_xyz, bk1[b].attractor_xyz, sizeof(B->attractor_xyz));
             B->E_bie_supplied_ha = NAN;
             for (int32_t c = 0; c < nc; ++c) {
@@ -1502,10 +1679,17 @@ int32_t aim_legacy_reconcile_mc_iqa(
                 P->V_ext_ha = vext;
                 P->V_nuclear_ha = vnn;
                 for (int32_t s = 0; s < ns; ++s) {
-                    const double vc = r->sector_V_cl_ha[(size_t)s * nbb + (size_t)p * (size_t)nb + (size_t)q];
-                    const double vx = r->sector_V_xc_ha[(size_t)s * nbb + (size_t)p * (size_t)nb + (size_t)q];
-                    if (sectors[s].k == sectors[s].l) { P->V_cl_intra_component_ha += vc; P->V_xc_intra_component_ha += vx; }
-                    else { P->V_cl_inter_component_ha += vc; P->V_xc_inter_component_ha += vx; }
+                    const double vc_pq = r->sector_V_cl_ha[(size_t)s * nbb + (size_t)p * (size_t)nb + (size_t)q];
+                    const double vx_pq = r->sector_V_xc_ha[(size_t)s * nbb + (size_t)p * (size_t)nb + (size_t)q];
+                    if (sectors[s].k == sectors[s].l) {
+                        P->V_cl_intra_component_ha += vc_pq;
+                        P->V_xc_intra_component_ha += vx_pq;
+                    } else {
+                        const double vc_qp = r->sector_V_cl_ha[(size_t)s * nbb + (size_t)q * (size_t)nb + (size_t)p];
+                        const double vx_qp = r->sector_V_xc_ha[(size_t)s * nbb + (size_t)q * (size_t)nb + (size_t)p];
+                        P->V_cl_inter_component_ha += 0.5 * (vc_pq + vc_qp);
+                        P->V_xc_inter_component_ha += 0.5 * (vx_pq + vx_qp);
+                    }
                 }
                 P->V_elec_ha = P->V_ext_ha + P->V_nuclear_ha + P->V_cl_intra_component_ha + P->V_cl_inter_component_ha;
                 P->V_xc_ha = P->V_xc_intra_component_ha + P->V_xc_inter_component_ha;
@@ -1660,7 +1844,19 @@ int32_t aim_legacy_reconcile_mc_iqa(
         if (r->refusal_code[0] == '\0') aim_mciqa_refuse(r, rc, "mc_iqa_failed", "the comparator failed with status %d", (int)rc);
         return rc;
     }
-    r->status = (flow_rc == AIM_ERR_CONVERGE) ? AIM_ERR_CONVERGE : AIM_OK;
+    int32_t any_unconverged = (flow_rc == AIM_ERR_CONVERGE || pair_flow_rc == AIM_ERR_CONVERGE);
+    if (r->basins) {
+        for (int32_t b = 0; b < r->n_basins; ++b)
+            if (!r->basins[b].converged) any_unconverged = 1;
+    }
+    if (any_unconverged) {
+        r->closure_residual_ha = NAN;
+        r->one_body_closure_residual_ha = NAN;
+        r->pair_closure_residual_ha = NAN;
+        r->status = AIM_ERR_CONVERGE;
+    } else {
+        r->status = AIM_OK;
+    }
     return r->status;
 }
 

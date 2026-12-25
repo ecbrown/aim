@@ -45,7 +45,9 @@ enum aim_legacy_wall_bits {
  *   E_intra(p) = T(p) + V_ext(p, p) + V_nn(p, p) + V_int^cl(p, p) + V_int^xc(p, p),
  *   E_inter(p, q) = V_elec(p, q) + V_int^xc(p, q),   V_elec = V_ext + V_nn + V_int^cl,
  *
- * with the directed integrals of Eq. 14 (the first particle of a sector in basin p, the second in basin q):
+ * with the sector integrals stored directed in sector_V_cl_ha / sector_V_xc_ha (the first component of each sector in basin p,
+ * the second in basin q), and inter-component (k != l) contributions symmetrized into pairs[p, q].V_{cl,xc}_inter_component_ha
+ * as 0.5 * (M[p, q] + M[q, p]) so that E_inter(p, q) and E_inter_row_ha(p) are invariant under species permutation:
  *   T(p) = sum_k (-1 / 2 m_k) int_p nabla^2 rho^(1)_k(r', r)|_{r' = r}                        (the Laplacian form, Eq. 13)
  *   V_ext(p, q) = sum_k q_k sum_{C in q} Z_C int_p rho_k(r) / |r - R_C|                      (classical point charges C)
  *   V_int^cl(p, q) = (1/2) sum_k q_k^2 int_p int_q rho_k rho_k / r + sum_{k<l} q_k q_l int_p int_q rho_k rho_l / r
@@ -70,13 +72,15 @@ enum aim_legacy_wall_bits {
  * CONVENTIONS.md, Section 3) runs on the same attractors, and its row E_bie of each basin stands beside the effective energy
  * E_eff(p) = E_intra(p) + (1/2) sum_{q != p} (E_inter(p, q) + E_inter(q, p)) that MC-IQA assigns it. E_eff locates the potential
  * energy of every pair at the particles, u_pot = (1/2)(sigma_a phi_b + sigma_b phi_a); the canonical row locates it as the field
- * energy u_field = (1/4 pi) E_a . E_b, and since nabla^2 (phi_a phi_b) = -4 pi (sigma_a phi_b + sigma_b phi_a) + 2 nabla phi_a . nabla phi_b
- * the two densities differ by a divergence, u_field = u_pot + (1/8 pi) nabla^2 (phi_a phi_b): E_eff(p) - E_bie(p) is minus the flux
- * of (1/8 pi) nabla (phi_a phi_b), summed over the pairs, through the zero-flux surface of the basin (the surface term of
- * aim_legacy_reconcile_oviedo for one component), and its sum over the basins vanishes: both rows add up to the energy of the state. Each total is reported against the analytic energy of the
- * state with its own residual, raw (the six-dimensional sums are as good as the cloud's quadrature, the field route as its cubature),
- * and no row is ever replaced by the other: when the canonical route refuses the state its columns are NaN and bie_status_code
- * holds its refusal code.
+ * energy u_field = (1/4 pi) E_a . E_b (or (1/8 pi) E_k^2 + (1/8 pi) sum_nu lambda_nu^k E[g_nu^k]^2 for same-species k == l
+ * sectors). Since u_field - u_pot = (1/8 pi) nabla^2 (phi_k phi_l) for distinct k < l and (1/16 pi) nabla^2 (phi_k^2 +
+ * sum_nu lambda_nu^k phi[g_nu^k]^2) for same-species k == l, E_eff(p) - E_bie(p) is minus the outward surface flux of the
+ * corresponding gradient summed over all pairs through the zero-flux surface of the basin (the surface term of
+ * aim_legacy_reconcile_oviedo for one component). Under localized L^1 decay and an exhaustive partition as R -> infinity,
+ * its sum over the basins vanishes: both rows add up to the energy of the state. Each total is reported against the analytic
+ * energy of the state with its own residual, raw (the six-dimensional sums are as good as the cloud's quadrature, the field
+ * route as its cubature), and no row is ever replaced by the other: when the canonical route refuses the state or leaves any
+ * basin unconverged, its columns are NaN and bie_status_code holds its status code.
  *
  * A relativistic state (a Dirac density J^0, Gamma_MC^rel = sum_s (m_e / m_s) J_s^0, a spinor or a declared relativistic
  * Hamiltonian, an electron source that is a callback density) is refused by name: the scheme has no Gaunt or Breit channel and
@@ -109,7 +113,7 @@ typedef struct aim_legacy_mc_iqa_options {
     int32_t max_basins;                   /* <= 0: 8, at most AIM_LEGACY_MC_IQA_MAX_BASINS */
     int64_t max_pair_points;              /* cap of the stored cloud; <= 0: 4000000 */
     int32_t declare_hartree_product;      /* 1: a pair sector the state has no tensor for is a Hartree product (rho_c,kl = 0) */
-    int32_t n_classical;                  /* classical point charges (clamped nuclei); with no quantum species and 0 given, those of the wavefunction */
+    int32_t n_classical;                  /* classical point charges (clamped nuclei); 0 derives them via aim_mc_bie_classical_charges */
     const double *classical_charge;       /* [n_classical] */
     const double *classical_xyz;          /* [3 n_classical], bohr */
     int32_t multipole_order;              /* of the pair sums: 1 .. 8; <= 0: 5 */

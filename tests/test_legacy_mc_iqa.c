@@ -239,6 +239,7 @@ static int32_t unit_density_kinetic(void *user, const double xyz[3], double *scr
 }
 
 static int build_light_species_wfx(char *buf, size_t capacity);
+static aim_wfn *make_heh_plus(double c_out[3]);
 
 static int test_refusals(aim_ctx *ctx)
 {
@@ -328,7 +329,7 @@ static int test_refusals(aim_ctx *ctx)
         aim_wfn_destroy(he);
     }
     /* a model state whose nuclei keep their charge in the electronic part of the file while light species stand for the same nuclei: a species lighter
-     * than 1e3 m_e replaces no nucleus, the charges would be counted twice, and the net charge the file declares says so */
+     * than 10 m_e replaces no nucleus, the charges would be counted twice, and the net charge the file declares says so */
     {
         char text[16384];
         aim_legacy_mc_iqa_options o2;
@@ -350,6 +351,220 @@ static int test_refusals(aim_ctx *ctx)
                 aim_mc_state_destroy(ml);
             }
         }
+    }
+    /* Stream 5 checks: legacy_opt_in == 0 and NULL state initialize result safely for free. */
+    {
+        aim_legacy_mc_iqa_result rw;
+        memset(&rw, 0x5A, sizeof(rw));
+        expect(aim_legacy_reconcile_mc_iqa(0, ctx, NULL, &o, &rw) == AIM_ERR_LEGACY_WALLED && rw.basins == NULL &&
+               rw.status == AIM_ERR_LEGACY_WALLED && isnan(rw.E_total_ha),
+               "legacy_opt_in == 0 initializes result safely");
+        aim_legacy_mc_iqa_result_free(&rw);
+        memset(&rw, 0x5A, sizeof(rw));
+        expect(aim_legacy_reconcile_mc_iqa(1, ctx, NULL, &o, &rw) == AIM_ERR_ARG && rw.basins == NULL &&
+               rw.status == AIM_ERR_ARG && isnan(rw.E_total_ha),
+               "NULL state initializes result safely");
+        aim_legacy_mc_iqa_result_free(&rw);
+    }
+    /* Invalid and coincident caller-supplied classical charges. */
+    {
+        aim_mc_state *hdp = aim_mc_state_load_file(AIM_SOURCE_DIR "/tests/data/hdp_mc_species.wfx", &st);
+        if (expect(hdp != NULL && st == AIM_OK, "load HD+ for classical-charge checks")) {
+            aim_legacy_mc_iqa_options oc;
+            aim_basin_flow_options pfc;
+            fill_options(&oc, &pfc);
+            oc.declare_hartree_product = 1;
+            oc.n_classical = -1;
+            expect(aim_legacy_reconcile_mc_iqa(1, ctx, hdp, &oc, &r) == AIM_ERR_ARG && r.basins == NULL,
+                   "negative n_classical returns AIM_ERR_ARG");
+            aim_legacy_mc_iqa_result_free(&r);
+            oc.n_classical = 1;
+            oc.classical_charge = NULL;
+            oc.classical_xyz = NULL;
+            expect(aim_legacy_reconcile_mc_iqa(1, ctx, hdp, &oc, &r) == AIM_ERR_ARG && r.basins == NULL,
+                   "n_classical > 0 with NULL pointers returns AIM_ERR_ARG");
+            aim_legacy_mc_iqa_result_free(&r);
+            const double cz[2] = {1.0, 1.0}, cxyz[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+            oc.n_classical = 2;
+            oc.classical_charge = cz;
+            oc.classical_xyz = cxyz;
+            st = aim_legacy_reconcile_mc_iqa(1, ctx, hdp, &oc, &r);
+            expect(st == AIM_ERR_UNSUPPORTED && strcmp(r.refusal_code, "mc_iqa_classical_charges_coincident") == 0,
+                   "coincident nonzero classical charges refused by name");
+            aim_legacy_mc_iqa_result_free(&r);
+            aim_mc_state_destroy(hdp);
+        }
+    }
+    /* KS multicomponent state and external static electric field are refused by name. */
+    {
+        aim_mc_state *ks = aim_mc_state_load_file(AIM_SOURCE_DIR "/tests/data/ks_neo_rb3lyp_h2o_sto3g.wfx", &st);
+        if (ks) {
+            st = aim_legacy_reconcile_mc_iqa(1, ctx, ks, &o, &r);
+            expect(st == AIM_ERR_UNSUPPORTED && strcmp(r.refusal_code, "mc_iqa_refused_ks_multicomponent") == 0,
+                   "KS multicomponent state refused by name");
+            aim_legacy_mc_iqa_result_free(&r);
+            aim_mc_state_destroy(ks);
+        }
+        const double z[1] = {1.0}, xyz[3] = {0.0, 0.0, 0.0};
+        const int32_t sh_atom[1] = {0}, sh_l[1] = {0}, sh_n[1] = {1};
+        const double exps[1] = {1.0}, cfs[1] = {1.0}, occ1[1] = {1.0}, c1[1] = {1.0};
+        aim_wfn *ef = aim_wfn_create_gto(1, z, xyz, 1, sh_atom, sh_l, sh_n, exps, cfs, 0, 1, 1, occ1, c1);
+        aim_em_field_spec em;
+        memset(&em, 0, sizeof(em));
+        em.efield[2] = 0.01;
+        int32_t rc = AIM_OK;
+        aim_mc_state *mf = aim_mc_state_create("body_frame", AIM_MC_NORM_PARTICLE_COUNTING, &rc);
+        if (expect(ef && mf && aim_wfn_set_em_field(ef, &em) == AIM_OK && aim_mc_state_attach_electrons_wfn(mf, ef) == AIM_OK,
+                   "attach static-field wavefunction")) {
+            st = aim_legacy_reconcile_mc_iqa(1, ctx, mf, &o, &r);
+            expect(st == AIM_ERR_UNSUPPORTED && strcmp(r.refusal_code, "mc_iqa_refused_external_field") == 0,
+                   "static electric field refused by name");
+            aim_legacy_mc_iqa_result_free(&r);
+        }
+        aim_mc_state_destroy(mf);
+        aim_wfn_destroy(ef);
+    }
+    /* Species-order permutation invariance: [e, H, D] vs [e, D, H] produce identical E_inter_ha and E_inter_row_ha. */
+    {
+        const double Z2[2] = {1.0, 1.0}, xyz2[6] = {0.0, 0.0, -1.0, 0.0, 0.0, 1.2};
+        const int32_t sa[2] = {0, 1}, sl[2] = {0, 0}, sn[2] = {1, 1};
+        const double ex[2] = {0.65, 0.65}, cf[2] = {1.0, 1.0}, occ_e[1] = {1.0};
+        double v_raw[2] = {1.0, 0.85};
+        aim_wfn *w0 = aim_wfn_create_gto(2, Z2, xyz2, 2, sa, sl, sn, ex, cf, 0, 1, 1, occ_e, v_raw);
+        double S[4] = {0.0};
+        if (expect(w0 && aim_md_int1e(w0, S, NULL, NULL) == AIM_OK, "build overlap for permutation check")) {
+            aim_wfn_destroy(w0);
+            const double nrm = sqrt(v_raw[0] * v_raw[0] * S[0] + 2.0 * v_raw[0] * v_raw[1] * S[1] + v_raw[1] * v_raw[1] * S[3]);
+            v_raw[0] /= nrm;
+            v_raw[1] /= nrm;
+            aim_wfn *we = aim_wfn_create_gto(2, Z2, xyz2, 2, sa, sl, sn, ex, cf, 0, 1, 1, occ_e, v_raw);
+            if (expect(we != NULL, "create electron wfn for permutation check")) {
+                const double pi = 3.14159265358979323846;
+                const double aH = 8.0, aD = 12.0;
+                const double cH = pow(2.0 * aH / pi, 0.75), cD = pow(2.0 * aD / pi, 0.75);
+                const double pH[3] = {0.0, 0.0, -1.0}, pD[3] = {0.0, 0.0, 1.2};
+                const int32_t t1[1] = {1};
+                const double o1[1] = {1.0};
+                int32_t rc1 = AIM_OK, rc2 = AIM_OK;
+                aim_mc_state *m_hd = aim_mc_state_create("lab_pinned", AIM_MC_NORM_PARTICLE_COUNTING, &rc1);
+                aim_mc_state *m_dh = aim_mc_state_create("lab_pinned", AIM_MC_NORM_PARTICLE_COUNTING, &rc2);
+                if (expect(m_hd && m_dh &&
+                           aim_mc_state_attach_electrons_wfn(m_hd, we) == AIM_OK &&
+                           aim_mc_state_add_species_gto(m_hd, "H", AIM_M_PROTON_AU, 1.0, 0.5, AIM_MC_FERMION, 1.0, 1, pH, t1, &aH, 1, o1, &cH, NULL) == AIM_OK &&
+                           aim_mc_state_add_species_gto(m_hd, "D", AIM_M_DEUTERON_AU, 1.0, 1.0, AIM_MC_BOSON, 1.0, 1, pD, t1, &aD, 1, o1, &cD, NULL) == AIM_OK &&
+                           aim_mc_state_declare_hartree_product(m_hd, 1) == AIM_OK &&
+                           aim_mc_state_attach_electrons_wfn(m_dh, we) == AIM_OK &&
+                           aim_mc_state_add_species_gto(m_dh, "D", AIM_M_DEUTERON_AU, 1.0, 1.0, AIM_MC_BOSON, 1.0, 1, pD, t1, &aD, 1, o1, &cD, NULL) == AIM_OK &&
+                           aim_mc_state_add_species_gto(m_dh, "H", AIM_M_PROTON_AU, 1.0, 0.5, AIM_MC_FERMION, 1.0, 1, pH, t1, &aH, 1, o1, &cH, NULL) == AIM_OK &&
+                           aim_mc_state_declare_hartree_product(m_dh, 1) == AIM_OK,
+                           "build [e,H,D] and [e,D,H] states")) {
+                    aim_legacy_mc_iqa_options op;
+                    aim_basin_flow_options f_fast = {0.0, 0.0, 5e-3, 0, 0};
+                    aim_basin_flow_options pfp;
+                    fill_options(&op, &pfp);
+                    op.flow_options = &f_fast;
+                    pfp.population_tolerance = 2e-3;
+                    op.skip_bie = 1;
+                    op.declare_hartree_product = 1;
+                    aim_legacy_mc_iqa_result r_hd, r_dh;
+                    const int32_t s1 = aim_legacy_reconcile_mc_iqa(1, ctx, m_hd, &op, &r_hd);
+                    const int32_t s2 = aim_legacy_reconcile_mc_iqa(1, ctx, m_dh, &op, &r_dh);
+                    expect(s1 == AIM_OK && s2 == AIM_OK && r_hd.n_basins == 2 && r_dh.n_basins == 2, "permutation runs completed");
+                    if (s1 == AIM_OK && s2 == AIM_OK && r_hd.n_basins == 2 && r_dh.n_basins == 2) {
+                        expect(fabs(r_hd.pairs[1].V_cl_inter_component_ha - r_hd.pairs[2].V_cl_inter_component_ha) < 1e-14,
+                               "inter-component pair block is symmetric");
+                        int map[2] = {-1, -1};
+                        for (int p = 0; p < 2; ++p)
+                            for (int q = 0; q < 2; ++q) {
+                                double d2 = 0.0;
+                                for (int d = 0; d < 3; ++d) d2 += pow(r_hd.basins[p].attractor_xyz[d] - r_dh.basins[q].attractor_xyz[d], 2.0);
+                                if (d2 < 1e-8) map[p] = q;
+                            }
+                        expect(map[0] >= 0 && map[1] >= 0 && map[0] != map[1], "permutation attractors match");
+                        if (map[0] >= 0 && map[1] >= 0 && map[0] != map[1]) {
+                            for (int p = 0; p < 2; ++p) {
+                                const double dr = r_hd.basins[p].E_inter_row_ha - r_dh.basins[map[p]].E_inter_row_ha;
+                                expect(fabs(dr) < 1e-4, "E_inter_row_ha invariant under species permutation");
+                                for (int q = 0; q < 2; ++q) {
+                                    const double dp = r_hd.pairs[p * 2 + q].E_inter_ha - r_dh.pairs[map[p] * 2 + map[q]].E_inter_ha;
+                                    expect(fabs(dp) < 1e-4, "E_inter_ha(p, q) invariant under species permutation");
+                                }
+                            }
+                        }
+                    }
+                    aim_legacy_mc_iqa_result_free(&r_hd);
+                    aim_legacy_mc_iqa_result_free(&r_dh);
+                }
+                aim_mc_state_destroy(m_hd);
+                aim_mc_state_destroy(m_dh);
+                aim_wfn_destroy(we);
+            }
+        } else if (w0) {
+            aim_wfn_destroy(w0);
+        }
+    }
+    /* Unconverged canonical BIE (ray_max_depth=2, line_npanel=8) sets mc_iqa_bie_unconverged with NaN canonical columns. */
+    {
+        double c_heh[3] = {0.0, 0.0, 0.0};
+        aim_wfn *hw = make_heh_plus(c_heh);
+        int32_t rc = AIM_OK;
+        aim_mc_state *mna = hw ? aim_mc_state_create("body_frame", AIM_MC_NORM_PARTICLE_COUNTING, &rc) : NULL;
+        aim_ctx *c_bie = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+        if (expect(hw != NULL && mna != NULL && rc == AIM_OK && c_bie != NULL &&
+                   aim_mc_state_attach_electrons_wfn(mna, hw) == AIM_OK &&
+                   aim_ctx_set_param_i64(c_bie, "basin.ray_max_depth", 2) == AIM_OK &&
+                   aim_ctx_set_param_i64(c_bie, "basin.line_npanel", 8) == AIM_OK,
+                   "prepare capped-ray context and HeH+ for unconverged-BIE check")) {
+            aim_legacy_mc_iqa_options ou;
+            aim_basin_flow_options f_fast = {0.0, 0.0, 5e-3, 0, 0};
+            aim_basin_flow_options pfu;
+            aim_mc_bie_options bou;
+            fill_options(&ou, &pfu);
+            ou.flow_options = &f_fast;
+            pfu.population_tolerance = 5e-3;
+            aim_mc_bie_options_default(&bou);
+            bou.max_rays = 1;
+            bou.energy_tolerance = 1e-6;
+            bou.population_tolerance = 1e-6;
+            bou.skip_reference = 1;
+            ou.bie_options = &bou;
+            st = aim_legacy_reconcile_mc_iqa(1, c_bie, mna, &ou, &r);
+            expect(st == AIM_OK && strcmp(r.bie_status_code, "mc_iqa_bie_unconverged") == 0 && r.bie_n_unconverged > 0 &&
+                   isnan(r.E_bie_total_ha) && isnan(r.bie_closure_residual_ha) && isnan(r.bie_sum_difference_ha) &&
+                   r.basins && isnan(r.basins[0].E_bie_ha),
+                   "unconverged canonical BIE sets mc_iqa_bie_unconverged and keeps canonical columns NaN");
+            aim_legacy_mc_iqa_result_free(&r);
+        }
+        if (c_bie) aim_ctx_destroy(c_bie);
+        aim_mc_state_destroy(mna);
+        aim_wfn_destroy(hw);
+    }
+    /* Unconverged pair cloud (explicit context caps disable retry) returns AIM_ERR_CONVERGE with NaN closure residuals. */
+    {
+        aim_mc_state *hdp = aim_mc_state_load_file(AIM_SOURCE_DIR "/tests/data/hdp_mc_species.wfx", &st);
+        aim_ctx *c_cap = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
+        if (expect(hdp != NULL && st == AIM_OK && c_cap != NULL &&
+                   aim_ctx_set_param_i64(c_cap, "basin.max_angular_patches", 4) == AIM_OK &&
+                   aim_ctx_set_param_i64(c_cap, "basin.max_radial_panels", 4) == AIM_OK,
+                   "prepare capped context and HD+ for unconverged pair-cloud check")) {
+            aim_legacy_mc_iqa_options ou;
+            aim_basin_flow_options f_loose = {0.0, 0.0, 10.0, 4, 4};
+            aim_basin_flow_options pfu;
+            fill_options(&ou, &pfu);
+            ou.flow_options = &f_loose;
+            ou.declare_hartree_product = 1;
+            ou.skip_bie = 1;
+            pfu.population_tolerance = 1e-12;
+            pfu.max_angular_patches = 4;
+            pfu.max_radial_panels = 4;
+            st = aim_legacy_reconcile_mc_iqa(1, c_cap, hdp, &ou, &r);
+            expect(st == AIM_ERR_CONVERGE && r.status == AIM_ERR_CONVERGE &&
+                   isnan(r.closure_residual_ha) && isnan(r.one_body_closure_residual_ha) && isnan(r.pair_closure_residual_ha),
+                   "unconverged pair cloud returns AIM_ERR_CONVERGE with NaN residuals");
+            aim_legacy_mc_iqa_result_free(&r);
+        }
+        if (c_cap) aim_ctx_destroy(c_cap);
+        aim_mc_state_destroy(hdp);
     }
     return g_fail;
 }
@@ -576,7 +791,7 @@ static int test_neo_hf_ll(aim_ctx *ctx)
 /* The electron orbital of the HD+ fixture with two light quantum species (masses 5 and 8): a Gamma_MC whose zero-flux surface cuts the
  * densities of the light species, so that the two forms of their kinetic energies differ by a visible amount. */
 /* The two nuclei carry no charge in the electronic part of the file (their charge is the species'): the light species are the nuclei, and the state has no
- * classical point charge. A species lighter than 1e3 m_e replaces no nucleus of a file, so the charges of the nuclei would be counted twice. */
+ * classical point charge. A species lighter than 10 m_e replaces no nucleus of a file, so the charges of the nuclei would be counted twice. */
 static int build_light_species_wfx(char *buf, size_t capacity)
 {
     const double pi = 3.14159265358979323846;
