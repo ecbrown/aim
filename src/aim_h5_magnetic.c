@@ -325,14 +325,18 @@ int32_t aim_h5_read_magnetic_response(
             if (n_nuc >= 0) {
                 if (n_nuc != wfn->n_atoms) geom_defect = INFINITY;
                 else if (file_xyz && wfn->atom_xyz)
-                    for (size_t i = 0; i < (size_t)n_nuc * 3u; ++i)
-                        geom_defect = fmax(geom_defect, fabs(file_xyz[i] - wfn->atom_xyz[i]));
+                    for (size_t i = 0; i < (size_t)n_nuc * 3u; ++i) {
+                        const double d = fabs(file_xyz[i] - wfn->atom_xyz[i]);
+                        geom_defect = isfinite(d) ? fmax(geom_defect, d) : INFINITY;
+                    }
             }
             double defect = INFINITY;
             if (view->dm1_ao) {
                 defect = 0.0;
-                for (size_t i = 0; i < (size_t)resp->nao * (size_t)resp->nao; ++i)
-                    defect = fmax(defect, fabs(resp->D0[i] - view->dm1_ao[i]));
+                for (size_t i = 0; i < (size_t)resp->nao * (size_t)resp->nao; ++i) {
+                    const double d = fabs(resp->D0[i] - view->dm1_ao[i]);
+                    defect = isfinite(d) ? fmax(defect, d) : INFINITY;
+                }
             }
             aim_wfn_destroy(owned);
             if (!(geom_defect < 1e-7)) {

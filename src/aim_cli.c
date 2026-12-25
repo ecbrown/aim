@@ -6390,7 +6390,7 @@ static int cmd_mc(int argc, char **argv)
     }
     const char *path = argv[2];
     int electrons_only = 0, want_cp = 0, finer = 0, no_diagnostics = 0, want_bie = 0, bie_product = 0, has_host_energy = 0;
-    int bie_references_only = 0, has_net_charge = 0;
+    int bie_references_only = 0, has_net_charge = 0, bie_opt_seen = 0;
     uint32_t bie_operator = 0;
     double host_energy = NAN, bie_tol = 0.0, net_charge = 0.0;
     int32_t max_basins = 16;
@@ -6408,6 +6408,7 @@ static int cmd_mc(int argc, char **argv)
             want_bie = 1;
         } else if (strcmp(argv[i], "--bie-product") == 0) {
             bie_product = 1;
+            bie_opt_seen = 1;
         } else if (strcmp(argv[i], "--bie-references-only") == 0) {
             want_bie = 1;
             bie_references_only = 1;
@@ -6420,6 +6421,7 @@ static int cmd_mc(int argc, char **argv)
             }
             net_charge = v;
             has_net_charge = 1;
+            bie_opt_seen = 1;
         } else if (strcmp(argv[i], "--bie-operator") == 0 && i + 1 < argc) {
             ++i;
             if (strcmp(argv[i], "dc") == 0) bie_operator = AIM_4C_BIE_COULOMB;
@@ -6429,6 +6431,7 @@ static int cmd_mc(int argc, char **argv)
                 fprintf(stderr, "ERROR: --bie-operator takes dc, dcg or dcb\n");
                 return 2;
             }
+            bie_opt_seen = 1;
         } else if ((strcmp(argv[i], "--host-energy") == 0 || strcmp(argv[i], "--bie-tol") == 0) && i + 1 < argc) {
             const int is_host = strcmp(argv[i], "--host-energy") == 0;
             char *end = NULL;
@@ -6438,6 +6441,7 @@ static int cmd_mc(int argc, char **argv)
                 return 2;
             }
             if (is_host) { host_energy = v; has_host_energy = 1; } else bie_tol = v;
+            bie_opt_seen = 1;
         } else if (strcmp(argv[i], "--finer") == 0) {
             finer = 1;
         } else if (strcmp(argv[i], "--max-basins") == 0 && i + 1 < argc) {
@@ -6449,6 +6453,10 @@ static int cmd_mc(int argc, char **argv)
             fprintf(stderr, "ERROR: unknown or incomplete option %s\n", argv[i]);
             return 2;
         }
+    }
+    if (bie_opt_seen && !want_bie) {
+        fprintf(stderr, "ERROR: --bie-operator, --bie-product, --host-energy, --bie-tol, and --bie-net-charge require --bie or --bie-references-only\n");
+        return 2;
     }
     int32_t status = AIM_OK;
     aim_mc_state *mc = aim_mc_state_load_file(path, &status);

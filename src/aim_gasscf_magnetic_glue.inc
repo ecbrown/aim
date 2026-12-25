@@ -272,7 +272,7 @@ static int32_t aim_mag_space_min_outside_gap(void *context, double energy, doubl
     const aim_mag_space *sp = context;
     const int32_t n = sp->mode ? sp->n_eig : sp->d;
     *gap_out = NAN;
-    if (sp->mode && !sp->complete && !(sp->E[n - 1] > energy + soft)) return AIM_ERR_RANGE;
+    if (sp->mode && !sp->complete && (n <= 0 || !(sp->E[n - 1] > energy + soft))) return AIM_ERR_RANGE;
     double best = INFINITY;
     for (int32_t j = 0; j < n; ++j) {
         const double g = fabs(sp->E[j] - energy);

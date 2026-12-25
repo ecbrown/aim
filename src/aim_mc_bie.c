@@ -488,7 +488,7 @@ static int32_t bie_prepare_classical(bie_prep *P, int32_t nat, const double *Zs,
             if (Zs[a] == 0.0) continue;
             if (one_centre && aim_hypot3(c[0] - xyzs[3 * a], c[1] - xyzs[3 * a + 1],
                                          c[2] - xyzs[3 * a + 2]) <= 1e-3 &&
-                fabs(Zs[a] - sv.charge) < 1e-9 && !replaced[a]) {
+                sv.charge > 0.0 && fabs(Zs[a] - sv.charge) < 1e-9 && !replaced[a]) {
                 ++hits;
                 hit_atom = a;
             }
@@ -676,7 +676,9 @@ static int bie_wfn_hamiltonian_relativity(const char *h)
         strstr(low, "iotc") != NULL || strstr(low, "douglas-kroll") != NULL) {
         return 2;
     }
-    if (strstr(low, "dirac") != NULL || strstr(low, "4c") != NULL ||
+    if (strcmp(low, "dc") == 0 || strncmp(low, "dc ", 3) == 0 ||
+        strncmp(low, "dc-", 3) == 0 || strncmp(low, "dc_", 3) == 0 ||
+        strstr(low, "dirac") != NULL || strstr(low, "4c") != NULL ||
         strstr(low, "four-component") != NULL || strstr(low, "four_component") != NULL ||
         strstr(low, "dcb") != NULL || strstr(low, "dcg") != NULL ||
         strstr(low, "relativ") != NULL) {
@@ -2489,7 +2491,7 @@ int32_t aim_mc_integrate_bie(aim_ctx *ctx, const aim_mc_state *mc, const aim_mc_
                                     P.operator_name, rep->coordinate_frame);
                     goto done;
                 }
-                if (fabs(rep->host_residual_ref) > 1e-6) {
+                if (!isfinite(rep->host_residual_ref) || fabs(rep->host_residual_ref) > 1e-6) {
                     rc = bie_refuse(rep, "mc_bie_operator_not_reproduced",
                                     "the declared operator %s gives %.10f hartree for the state, the host reports %.10f (difference %+.3e): the host solved another operator",
                                     P.operator_name, total_with_unlocated, opt.host_energy_ha, rep->host_residual_ref);

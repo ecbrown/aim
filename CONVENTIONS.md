@@ -1943,7 +1943,7 @@ No file of ORCA, Molpro, Turbomole, CFOUR, BDF or Gaussian (through Multiwfn or 
 | `ecp_core_basis` | unsupported | an atom of $Z\ge3$ whose tightest s exponent is below $1.0\,Z^2$: a basis that cannot describe a 1s core, which is the basis of a pseudopotential or of a valence-only method (a water file of xtb has six electrons on the oxygen and would import as a dication). The measurements behind the threshold are in the table after this one. This is the third of three rules about cores (the section, the charge column, then the basis), not the only one: the small-core cc-pVDZ-PP sets keep their 3s functions and reach $2.96\,Z^2$ |
 | `non_integer_electrons` | unsupported | the occupations add up to a number that is not an integer to $10^{-3}$, or to nothing |
 | `atom_without_basis` | unsupported | an atom of nonzero charge has no `[GTO]` block: a point charge, which the import does not represent |
-| `unsupported_shell` | unsupported | a shell above h, or more than 4096 primitives in a shell, or more than 12000 basis functions, or more than $46340$ distinct primitives |
+| `unsupported_shell` | unsupported | a shell above h, or more than 4096 primitives in a shell, or more than 12000 basis functions, or more than $46340$ distinct primitives, or more than 2500 orbitals |
 | `cartesian_h` | unsupported | an h shell that the keywords do not make spherical (`[9G]` or `[11H]`) |
 | `sto_basis` | unsupported | a `[STO]` section |
 | `atoms_unit` | parse | `[Atoms]` without `(AU)` or `(Angs)` |

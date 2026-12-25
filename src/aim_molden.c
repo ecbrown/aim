@@ -564,6 +564,9 @@ static int32_t aim_molden_parse_gto_line(aim_molden_model *m, aim_molden_parse_s
         return aim_molden_refuse(AIM_ERR_UNSUPPORTED, "unsupported_shell", "a shell of %d primitives", (int)nprim);
     }
     const int nsh = is_sp ? 2 : 1;
+    if (nprim <= 0 || m->n_shells > INT32_MAX - nsh || nprim > (INT32_MAX - m->n_prim) / nsh) {
+        return aim_molden_refuse(AIM_ERR_RANGE, "unsupported_shell", "shell or primitive count exceeds INT32_MAX");
+    }
     if (!aim_molden_reserve(&m->shells, &ps->cap_shells, (size_t)m->n_shells + (size_t)nsh, sizeof(*m->shells))) return AIM_ERR_NOMEM;
     {
         const size_t need = (size_t)m->n_prim + (size_t)nsh * (size_t)nprim;
@@ -1290,7 +1293,10 @@ static int32_t aim_molden_unroll(const aim_molden_model *m, const aim_molden_pre
     u->lxyz = (int8_t *)malloc(3u * slots);
     u->alpha = (double *)malloc(slots * sizeof(double));
     u->shell0 = (int32_t *)malloc(((size_t)m->n_shells + 1u) * sizeof(int32_t));
-    if (n_sel > 0 && slots > SIZE_MAX / sizeof(double) / (size_t)n_sel) return AIM_ERR_RANGE;
+    if (n_sel > 0 && slots > SIZE_MAX / sizeof(double) / (size_t)n_sel) {
+        aim_molden_unrolled_free(u);
+        return AIM_ERR_RANGE;
+    }
     u->coef = (double *)calloc(slots * (size_t)(n_sel ? n_sel : 1), sizeof(double));
     double *B = (double *)malloc((size_t)(n_sel ? n_sel : 1) * (size_t)m->n_ao * sizeof(double));
     if (!u->atom || !u->lxyz || !u->alpha || !u->shell0 || !u->coef || !B) {
@@ -1336,16 +1342,13 @@ static int32_t aim_molden_unroll(const aim_molden_model *m, const aim_molden_pre
 }
 
 /* The density sum_i n_i |phi_i(r)|^2 at the points, for the orbitals of an unrolled set */
-static void aim_molden_density_points(const aim_molden_model *m, const aim_molden_unrolled *u, const double *occ, int32_t n_sel,
-                                      const double *pts, int32_t n_pts, double *rho)
+static int32_t aim_molden_density_points(const aim_molden_model *m, const aim_molden_unrolled *u, const double *occ, int32_t n_sel,
+                                         const double *pts, int32_t n_pts, double *rho)
 {
     for (int32_t ip = 0; ip < n_pts; ++ip) {
         const double *r = pts + 3 * ip;
         double *phi = (double *)calloc((size_t)(n_sel ? n_sel : 1), sizeof(double));
-        if (!phi) {
-            rho[ip] = NAN;
-            continue;
-        }
+        if (!phi) return AIM_ERR_NOMEM;
         for (int32_t sl = 0; sl < u->n_slots; ++sl) {
             const double *R = m->atoms[u->atom[sl]].xyz;
             const double x = r[0] - R[0], y = r[1] - R[1], z = r[2] - R[2];
@@ -1359,6 +1362,7 @@ static void aim_molden_density_points(const aim_molden_model *m, const aim_molde
         rho[ip] = v;
         free(phi);
     }
+    return AIM_OK;
 }
 
 /* ---------------------------------------------------------------------------------------------------------------------------
@@ -1480,14 +1484,16 @@ typedef struct aim_molden_decision {
 static int32_t aim_molden_decide(const aim_molden_model *m, aim_molden_prep *pr, const int32_t *occ_sel, int32_t n_occ_sel,
                                  const double *occ, aim_molden_decision *dec)
 {
-    /* every orbital of the file, up to the number whose work arrays fit comfortably (a file with more is tested on an even spread of them) */
+    /* validate every orbital of the file; refuse files exceeding the bounded Gram-matrix cap */
     const int32_t n_all_cap = 2500;
-    int32_t *all = (int32_t *)malloc((size_t)(m->n_mo < n_all_cap ? m->n_mo : n_all_cap) * sizeof(int32_t));
-    if (!all) return AIM_ERR_NOMEM;
-    const int32_t n_mo = m->n_mo <= n_all_cap ? m->n_mo : aim_molden_screen_set(m, all, n_all_cap);
-    if (m->n_mo <= n_all_cap) {
-        for (int32_t i = 0; i < n_mo; ++i) all[i] = i;
+    if (m->n_mo > n_all_cap) {
+        return aim_molden_refuse(AIM_ERR_RANGE, "unsupported_shell",
+                                 "file has %d orbitals (exceeds full orthonormality check limit of %d)", (int)m->n_mo, (int)n_all_cap);
     }
+    int32_t *all = (int32_t *)malloc((size_t)m->n_mo * sizeof(int32_t));
+    if (!all) return AIM_ERR_NOMEM;
+    const int32_t n_mo = m->n_mo;
+    for (int32_t i = 0; i < n_mo; ++i) all[i] = i;
     /* the work array of aim_molden_eps: B (n n_ao), T1 (n n_ao) and G (n n) for n orbitals */
     double *work = (double *)malloc((2u * (size_t)n_mo * (size_t)m->n_ao + (size_t)n_mo * (size_t)n_mo) * sizeof(double));
     if (!work) {
@@ -1559,14 +1565,15 @@ static int32_t aim_molden_decide(const aim_molden_model *m, aim_molden_prep *pr,
         aim_molden_unrolled uref;
         memset(&uref, 0, sizeof(uref));
         if (rc == AIM_OK) rc = aim_molden_unroll(m, pr, &cand[pick].cv, occ_sel, n_occ_sel, &uref);
-        if (rc == AIM_OK) aim_molden_density_points(m, &uref, occ_sel_v, n_occ_sel, pts, n_pts, rho_ref);
+        if (rc == AIM_OK) rc = aim_molden_density_points(m, &uref, occ_sel_v, n_occ_sel, pts, n_pts, rho_ref);
         for (int32_t i = 0; rc == AIM_OK && i < n_good; ++i) {
             if (i == pick) continue;
             aim_molden_unrolled uc;
             rc = aim_molden_unroll(m, pr, &cand[i].cv, occ_sel, n_occ_sel, &uc);
             if (rc != AIM_OK) break;
-            aim_molden_density_points(m, &uc, occ_sel_v, n_occ_sel, pts, n_pts, rho_cur);
+            rc = aim_molden_density_points(m, &uc, occ_sel_v, n_occ_sel, pts, n_pts, rho_cur);
             aim_molden_unrolled_free(&uc);
+            if (rc != AIM_OK) break;
             double scale = 1e-12;
             for (int32_t ip = 0; ip < n_pts; ++ip) scale = fmax(scale, fabs(rho_ref[ip]));
             for (int32_t ip = 0; ip < n_pts; ++ip) {
