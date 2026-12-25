@@ -101,6 +101,10 @@ static void cli_print_pair_reason(const char *path)
     if (w && aim_wfn_pair_density_unavailable(w, reason, sizeof(reason)) == 1) {
         fprintf(stderr, "       the pair density is unavailable%s%s%s, so basin interaction energies are refused\n",
                 reason[0] ? " (" : "", reason, reason[0] ? ")" : "");
+        if (strcmp(reason, "molden_no_method_record") == 0) {
+            fprintf(stderr, "       a Molden file names no method; for a Hartree-Fock determinant with integer occupations, import it with "
+                            "--declare-determinant hf\n");
+        }
     }
     aim_wfn_destroy(w);
 }
@@ -110,6 +114,29 @@ static void cli_print_error_detail(void)
 {
     const char *detail = aim_last_error_detail();
     if (detail && *detail) fprintf(stderr, "       %s\n", detail);
+}
+
+/* The value of --declare-determinant: hf, the state is one Hartree-Fock determinant */
+static int cli_parse_declaration(const char *text, int32_t *out)
+{
+    if (!text) return 0;
+    if (tolower((unsigned char)text[0]) == 'h' && tolower((unsigned char)text[1]) == 'f' && text[2] == '\0') {
+        *out = AIM_MOLDEN_DECLARE_HF;
+        return 1;
+    }
+    return 0;
+}
+
+/* The line that says what the Molden import did, from the record that the container of the import carries */
+static void cli_print_import_line(const char *h5_path)
+{
+    aim_import_record rec;
+    if (aim_h5_read_import_record(h5_path, &rec) != AIM_OK || !rec.present) return;
+    fprintf(stderr, "MOLDEN IMPORT %s: program=%s dialect=%s %s; %s; ortho_error before=%.3g after=%.3g; implied_charge=%+g; "
+            "pair_density=%s\n",
+            h5_path, rec.program[0] ? rec.program : "unnamed", rec.dialect, rec.normalization, rec.ordering, rec.ortho_error_before,
+            rec.ortho_error_after, rec.implied_charge,
+            rec.declared_determinant ? "user_declared_single_determinant" : "unavailable (molden_no_method_record)");
 }
 
 static int32_t aim_cli_replace_file(const char *stage, const char *dst)
@@ -417,7 +444,7 @@ static void print_usage(FILE *fp)
     fprintf(fp,
             "Usage:\n"
             "  %s --version\n"
-            "  %s run [<input.wfx|input.aimh5|mol.xyz>] [--in ...] [--aimh5|--aim_h5|--h5 [out.aimh5]] [--wfx [out.wfx]]\n"
+            "  %s run [<input.wfx|input.molden|input.aimh5|mol.xyz>] [--in ...] [--molden <in.molden>] [--aimh5|--aim_h5|--h5 [out.aimh5]] [--wfx [out.wfx]]\n"
             "     [--df exact|polish|only|cartoon|off] [--cartoon] [--selector <rho|f_of_rho|J0_space>]\n"
             "     [--df-max-l 0..16] [--df-aux-lindep <tol>] [--df-metric-lindep <tol>] [--df-tau <bohr2>]\n"
             "     [--df-xc-tol <tol>] [--df-tier2 on|off|--df-no-tier2] [--df-tier2-tol <tol>] [--df-validate-samples <N>]\n"
@@ -435,7 +462,7 @@ static void print_usage(FILE *fp)
             "  %s refine <path.aimh5|path.h5> [--basins 1,2] [--finer|--coarser|--scale S] [--density-cutoff <au>] [--pop-tol <tol>] [--df exact|polish|only|cartoon|off] [--cartoon] [--df-* ...] [--symmetry auto|report|off] [--c1] [--bie off|on|auto] [--bie-partition auto|punctured_maxwell_ray|punctured_maxwell_field|topological_component_sum] [--cpus N]\n"
             "  %s grid <path.aimh5|path.h5> --field <rho|laplacian|negative_laplacian|grad_norm|elf|dori|esp|no_1> [--spacing h] [--name g] [--cube out.cube] [--df ...] [--cartoon] [--df-* ...]\n"
             "  %s scene <path> --format <js|json|svg|u3d> --out <file> [--title <title>] [--df exact|polish|only|cartoon|off] [--cartoon] [--df-* ...]\n"
-            "  %s convert <src> <dst>\n"
+            "  %s convert <src> <dst> [--declare-determinant hf]\n"
             "  %s bundle <out.h5> <title> <mol_id> <in.wfx> <bie_0_1_2> <ints_0_1_2> [...]\n"
             "  %s verify [--audit] <path.aimh5[#mol]|path.wfx|container.json>\n"
             "  %s verify --qc-energy <NATIVE|nonrelativistic_coulomb|DC|DCG|DCB> <native_Ha> <tol_mol> <tol_reg> <tol_end> <path.aimh5[#mol]>\n"
@@ -456,6 +483,13 @@ static void print_usage(FILE *fp)
             "  %s fci <mol.xyz|h|h2+|d2+|hd+|h2> [--basis epr-iii|epr-ii|cc-pvdz|dyall-v2z] [--neo-basis prot-sp-iso|nakai-3-sp] [--eto] [--neo] [--neo-matrix-free] [--rel] [--breit] [--series] [--precision] [--codata 2018|2014|2022] [--clamped|--cm] [--c AU] [--field Fx,Fy,Fz] [--bfield Bx,By,Bz] [--out FILE]\n"
             "  %s mcp | serve --port <PORT> [--once] [--file <path>]\n",
             AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME, AIM_CLI_NAME);
+    fprintf(fp, "  %s run <input.molden> [--declare-determinant hf]\n"
+                "     A Molden file (.molden, .molden.input, or a first line [Molden Format]) is read wherever a .wfx is; --molden and\n"
+                "     --in-molden name it like --in-wfx. The file names no method, so its pair density is unavailable and basin\n"
+                "     interaction energies are refused (reason molden_no_method_record). --declare-determinant hf (run, convert) states that\n"
+                "     the state is one Hartree-Fock determinant, and is refused for fractional occupations. The import tests the orbitals for\n"
+                "     orthonormality under the format's conventions and prints the one it used (MOLDEN IMPORT) or refuses by name.\n",
+            AIM_CLI_NAME);
     fprintf(fp, "  %s mc <path.wfx|.aimh5|.json> [--electrons-only] [--cp] [--finer] [--max-basins N] [--cpus N]\n"
                 "     [--bie [--bie-operator dc|dcg|dcb] [--bie-product] [--host-energy HA] [--bie-tol HA]]\n"
                 "     Zero-flux basins of the multicomponent field of a state with quantum species, with the population of\n"
@@ -602,6 +636,7 @@ typedef struct aim_cli_summary {
     int32_t has_bie;
     int32_t bie_status_rc;
     aim_h5_bie_status_record bie_status;
+    aim_import_record import;   /* the record of a foreign-format import that the container carries (present 0: none) */
     int32_t is_4c;
     int32_t periodic_count_reported;
     int     periodic;
@@ -1230,6 +1265,7 @@ static int collect_summary(const char *spec, int32_t run_rc, aim_cli_summary *su
     }
     sum->bie_status_rc = aim_h5_read_bie_status(spec, &sum->bie_status);
     if (sum->bie_status_rc != AIM_OK && sum->bie_status_rc != AIM_ERR_UNSUPPORTED) return AIM_ERR_PARSE;
+    if (aim_h5_read_import_record(spec, &sum->import) != AIM_OK) memset(&sum->import, 0, sizeof(sum->import));
 
     int32_t ncps_q = 0, nat_q = 0, has_bie_q = 0, np_q = 0, npts_q = 0;
     if (aim_h5_read_topology(spec, &ncps_q, 0, NULL, NULL) != AIM_OK) return AIM_ERR_PARSE;
@@ -1506,6 +1542,7 @@ static void print_mol_line(const char *label, const aim_cli_summary *s)
         printf("  BIE_STATUS %-17s | status=%s", label, s->bie_status.status);
         if (s->bie_status.reason[0]) printf(" reason=%s", s->bie_status.reason);
         if (s->bie_status.inferred) printf(" inferred=1");
+        if (s->import.present && s->import.declared_determinant) printf(" pair_density=user_declared_single_determinant");
         putchar('\n');
     }
     if (s->n_aom > 0) { /* the AOM-derived outputs of the file are approximations with no error estimate in 0.0.2 */
@@ -1840,6 +1877,24 @@ static int write_run_json(
     write_json_str(fp, s->bie_status_rc == AIM_OK && s->bie_status.reason[0] ? s->bie_status.reason : NULL);
     fprintf(fp, ",\n  \"bie_status_inferred\": %d,\n",
             (int)(s->bie_status_rc == AIM_OK && s->bie_status.inferred));
+    fputs("  \"pair_density_declaration\": ", fp);
+    write_json_str(fp, s->import.present && s->import.declared_determinant ? "user_declared_single_determinant" : NULL);
+    fputs(",\n  \"import\": ", fp);
+    if (s->import.present) {
+        fputs("{\"source_format\": ", fp); write_json_str(fp, s->import.source_format);
+        fputs(", \"program\": ", fp); write_json_str(fp, s->import.program);
+        fputs(", \"dialect\": ", fp); write_json_str(fp, s->import.dialect);
+        fputs(", \"normalization\": ", fp); write_json_str(fp, s->import.normalization);
+        fputs(", \"ordering\": ", fp); write_json_str(fp, s->import.ordering);
+        fputs(", \"ortho_error_before\": ", fp); write_json_f64(fp, s->import.ortho_error_before);
+        fputs(", \"ortho_error_after\": ", fp); write_json_f64(fp, s->import.ortho_error_after);
+        fprintf(fp, ", \"repaired\": %d, \"n_orbitals_file\": %d, \"declared_determinant\": %d, \"implied_charge\": ",
+                (int)s->import.repaired, (int)s->import.n_orbitals_file, (int)s->import.declared_determinant);
+        write_json_f64(fp, s->import.implied_charge);
+        fputs("},\n", fp);
+    } else {
+        fputs("null,\n", fp);
+    }
     fputs("  \"sum_E_BIE\": ", fp); write_json_f64(fp, s->sum_E_BIE); fputs(",\n", fp);
     /* the AOM-derived outputs of the file, one field per quantity group (AIM_AOM_STATUS) */
     fputs("  \"approximation\": {", fp);
@@ -2214,7 +2269,7 @@ static int derive_input_stem(const char *in_path, char *stem_buf, size_t cap)
 
     static const char *const suffixes[] = {
         ".in.aimh5", ".in.h5", ".aim.h5", ".in.wfx", ".in.wfn",
-        ".out.aimh5", ".out.h5", ".out.wfx", ".aimh5", ".h5", ".wfx", ".wfn"
+        ".out.aimh5", ".out.h5", ".out.wfx", ".aimh5", ".h5", ".wfx", ".wfn", ".molden.input", ".molden"
     };
     for (size_t s = 0; s < sizeof(suffixes) / sizeof(suffixes[0]); ++s) {
         size_t slen = strlen(suffixes[s]);
@@ -2280,6 +2335,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
     const char *out_h5 = NULL;
     const char *out_wfx = NULL;
     const char *json_path = NULL;
+    int32_t declare_determinant = AIM_MOLDEN_DECLARE_NONE;
     int32_t bie_mode = AIM_H5_BIE_AUTO;
     int bie_explicit = 0;
     int32_t ints_mode = -1;
@@ -2317,7 +2373,8 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
 
     int has_explicit_in = 0;
     for (int i = 2; i < argc; ++i) {
-        if (strcmp(argv[i], "--in") == 0 || strcmp(argv[i], "--in-wfx") == 0 ||
+        if (strcmp(argv[i], "--in") == 0 || strcmp(argv[i], "--in-wfx") == 0 || strcmp(argv[i], "--molden") == 0 ||
+            strcmp(argv[i], "--in-molden") == 0 ||
             strcmp(argv[i], "--in-h5") == 0 || strcmp(argv[i], "--in-aim_h5") == 0 ||
             strcmp(argv[i], "--in-aim-h5") == 0 || strcmp(argv[i], "--in-aimh5") == 0) {
             has_explicit_in = 1;
@@ -2327,8 +2384,13 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
 
     for (int i = 2; i < argc; ++i) {
         const char *arg = argv[i];
-        if (strcmp(arg, "--in-wfx") == 0 && i + 1 < argc) {
+        if ((strcmp(arg, "--in-wfx") == 0 || strcmp(arg, "--molden") == 0 || strcmp(arg, "--in-molden") == 0) && i + 1 < argc) {
             in_wfx = argv[++i];
+        } else if (strcmp(arg, "--declare-determinant") == 0 && i + 1 < argc) {
+            if (!cli_parse_declaration(argv[++i], &declare_determinant)) {
+                fprintf(stderr, "ERROR: --declare-determinant takes hf (the state is one Hartree-Fock determinant)\n");
+                return 2;
+            }
         } else if ((strcmp(arg, "--in-h5") == 0 || strcmp(arg, "--in-aim_h5") == 0 ||
                     strcmp(arg, "--in-aim-h5") == 0 || strcmp(arg, "--in-aimh5") == 0) &&
                    i + 1 < argc) {
@@ -2349,7 +2411,8 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
             want_h5 = 1;
             if (i + 1 < argc && argv[i + 1][0] != '-') {
                 const char *nxt = argv[i + 1];
-                int nxt_is_in = ends_with_ci(nxt, ".wfx") || ends_with_ci(nxt, ".wfn") ||
+                int nxt_is_in = ends_with_ci(nxt, ".wfx") || ends_with_ci(nxt, ".wfn") || ends_with_ci(nxt, ".molden") ||
+                                ends_with_ci(nxt, ".molden.input") ||
                                 (!has_explicit_in && !in_h5 && !in_wfx &&
                                  (i + 2 == argc || argv[i + 2][0] == '-') &&
                                  file_exists_nonempty(nxt) && aim_is_h5_file(nxt));
@@ -2366,7 +2429,8 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
             want_wfx = 1;
             if (i + 1 < argc && argv[i + 1][0] != '-') {
                 const char *nxt = argv[i + 1];
-                int nxt_is_in = ends_with_ci(nxt, ".h5") || ends_with_ci(nxt, ".aimh5") ||
+                int nxt_is_in = ends_with_ci(nxt, ".h5") || ends_with_ci(nxt, ".aimh5") || ends_with_ci(nxt, ".molden") ||
+                                ends_with_ci(nxt, ".molden.input") ||
                                 (!has_explicit_in && !in_h5 && !in_wfx &&
                                  (i + 2 == argc || argv[i + 2][0] == '-') &&
                                  file_exists_nonempty(nxt) && aim_is_h5_file(nxt));
@@ -2551,22 +2615,63 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
     }
 
     int32_t rc = AIM_OK;
+    /* A Molden input that declares its state (--declare-determinant) is converted first, with the declaration, to a WFX of its own beside
+     * the output; without a declaration the import reads the Molden file where it stands (aim_wfx_read_raw_file_buf) */
+    char molden_wfx_buf[2048] = {0};
+    const char *molden_orig = NULL;
+    if (declare_determinant != AIM_MOLDEN_DECLARE_NONE) {
+        if (!in_wfx || !aim_is_molden_file(in_wfx)) {
+            fprintf(stderr, "ERROR: --declare-determinant applies to a Molden input (.molden, .molden.input, or a first line [Molden Format])\n");
+            if (cleanup_xyz_wfx) (void)remove(xyz_wfx_buf);
+            if (cleanup_temp_h5) (void)remove(temp_h5_buf);
+            return 2;
+        }
+        const int mn = snprintf(molden_wfx_buf, sizeof(molden_wfx_buf), "%s.molden_seed.%d.wfx", out_h5, aim_cli_pid());
+        aim_molden_options mopt;
+        memset(&mopt, 0, sizeof(mopt));
+        mopt.declare_determinant = declare_determinant;
+        rc = (mn < 0 || (size_t)mn >= sizeof(molden_wfx_buf) || !cli_reserve_file(molden_wfx_buf)) ? AIM_ERR_IO
+             : aim_molden_to_wfx(in_wfx, molden_wfx_buf, &mopt, NULL);
+        if (rc != AIM_OK) {
+            fprintf(stderr, "ERROR: the Molden file %s is not imported (rc=%d)\n", in_wfx, (int)rc);
+            cli_print_error_detail();
+            if (molden_wfx_buf[0]) (void)remove(molden_wfx_buf);
+            if (cleanup_xyz_wfx) (void)remove(xyz_wfx_buf);
+            if (cleanup_temp_h5) (void)remove(temp_h5_buf);
+            return 1;
+        }
+        molden_orig = in_wfx;
+        in_wfx = molden_wfx_buf;
+    }
+    if (in_wfx && !molden_orig && aim_is_molden_file(in_wfx) && !file_exists_nonempty(in_wfx)) {
+        fprintf(stderr, "ERROR: the Molden file %s does not exist (a Molden file is only read, never written)\n", in_wfx);
+        if (cleanup_xyz_wfx) (void)remove(xyz_wfx_buf);
+        if (cleanup_temp_h5) (void)remove(temp_h5_buf);
+        return 1;
+    }
     if (in_h5 && file_exists_nonempty(in_h5) && aim_is_h5_file(in_h5)) {
         rc = copy_file_bytes(in_h5, out_h5);
         if (rc != AIM_OK) {
             fprintf(stderr, "ERROR: failed to copy %s -> %s (rc=%d)\n", in_h5, out_h5, (int)rc);
+            if (molden_wfx_buf[0]) (void)remove(molden_wfx_buf);
             if (cleanup_xyz_wfx) (void)remove(xyz_wfx_buf);
             if (cleanup_temp_h5) (void)remove(temp_h5_buf);
             return 1;
         }
     } else if (in_wfx && file_exists_nonempty(in_wfx)) {
         rc = aim_wfx_to_h5(in_wfx, out_h5);
+        if (molden_wfx_buf[0]) {
+            (void)remove(molden_wfx_buf);
+            in_wfx = molden_orig; /* the name of the file the user gave, for what follows */
+        }
         if (rc != AIM_OK) {
             fprintf(stderr, "ERROR: aim_wfx_to_h5(%s -> %s) failed (rc=%d)\n", in_wfx, out_h5, (int)rc);
+            cli_print_error_detail();
             if (cleanup_xyz_wfx) (void)remove(xyz_wfx_buf);
             if (cleanup_temp_h5) (void)remove(temp_h5_buf);
             return 1;
         }
+        if (in_wfx && aim_is_molden_file(in_wfx)) cli_print_import_line(out_h5);
         if (in_h5 && !file_exists_nonempty(in_h5)) {
             rc = copy_file_bytes(out_h5, in_h5);
             if (rc != AIM_OK) {
@@ -3024,11 +3129,42 @@ static int ends_with_ci(const char *s, const char *suf)
 
 static int cmd_convert(int argc, char **argv)
 {
+    int32_t declare = AIM_MOLDEN_DECLARE_NONE;
+    if (argc == 6 && strcmp(argv[4], "--declare-determinant") == 0) {
+        if (!cli_parse_declaration(argv[5], &declare)) {
+            fprintf(stderr, "ERROR: --declare-determinant takes hf (the state is one Hartree-Fock determinant)\n");
+            return 2;
+        }
+        argc = 4;
+    }
     if (argc != 4) {
-        fprintf(stderr, "ERROR: usage: %s convert <src> <dst>\n", AIM_CLI_NAME);
+        fprintf(stderr, "ERROR: usage: %s convert <src> <dst> [--declare-determinant hf]\n", AIM_CLI_NAME);
         return 2;
     }
     const char *src = argv[2], *dst = argv[3];
+    if (declare != AIM_MOLDEN_DECLARE_NONE) {
+        /* a Molden file with its state declared: converted to a WFX of its own first, which the container conversion reads */
+        if (!aim_is_molden_file(src)) {
+            fprintf(stderr, "ERROR: --declare-determinant applies to a Molden input (.molden, .molden.input, or a first line [Molden Format])\n");
+            return 2;
+        }
+        char tmp_wfx[2048];
+        const int tn = snprintf(tmp_wfx, sizeof(tmp_wfx), "%s.molden_conv.%d.wfx", dst, aim_cli_pid());
+        aim_molden_options mopt;
+        memset(&mopt, 0, sizeof(mopt));
+        mopt.declare_determinant = declare;
+        int32_t crc = (tn < 0 || (size_t)tn >= sizeof(tmp_wfx) || !cli_reserve_file(tmp_wfx)) ? AIM_ERR_IO
+                      : aim_molden_to_wfx(src, tmp_wfx, &mopt, NULL);
+        if (crc == AIM_OK) crc = aim_convert_container(tmp_wfx, dst);
+        (void)remove(tmp_wfx);
+        if (crc != AIM_OK) {
+            fprintf(stderr, "ERROR: aim_convert_container(%s -> %s) rc=%d\n", src, dst, (int)crc);
+            cli_print_error_detail();
+            return 1;
+        }
+        printf("CONVERTED %s -> %s\n", src, dst);
+        return 0;
+    }
     if (ends_with_ci(src, ".xyz")) {
         aim_wfn *wx = aim_wfn_from_xyz_file(NULL, src, 0, 0, 0, NULL, NULL);
         if (!wx) {
@@ -4531,6 +4667,7 @@ static int cli_verify_one(
     if (sum.bie_status_rc == AIM_OK) {
         printf(" bie_status=%s", sum.bie_status.status);
         if (sum.bie_status.reason[0]) printf(" bie_reason=%s", sum.bie_status.reason);
+        if (sum.import.present && sum.import.declared_determinant) printf(" pair_density_source=user_declared_single_determinant");
         if (strcmp(sum.bie_status.status, "convergence_unresolved") == 0) ok = 0;
         if (strcmp(sum.bie_status.status, "unsupported") == 0 ||
             strcmp(sum.bie_status.status, "unavailable") == 0 ||
@@ -5046,7 +5183,7 @@ static int cmd_verify(int argc, char **argv)
     if (!vctx) return 1;
     const cli_qc_energy *qc = compare_energy ? &energy : NULL;
     int json = ends_with_ci(target, ".json");
-    if (json || ends_with_ci(target, ".wfx") || ends_with_ci(target, ".wfn")) {
+    if (json || ends_with_ci(target, ".wfx") || ends_with_ci(target, ".wfn") || aim_is_molden_file(target)) {
         cli_notice_assumed_c(target);
         if (qc) {
             aim_ctx_destroy(vctx);
@@ -6515,7 +6652,7 @@ static int cli_print_theory_cell_of_path(const char *path)
     }
     if (aim_is_h5_file(path)) return cli_print_theory_cell(path);
     const int json = ends_with_ci(path, ".json");
-    if (!json && !ends_with_ci(path, ".wfx")) {
+    if (!json && !ends_with_ci(path, ".wfx") && !aim_is_molden_file(path)) {
         printf("  THEORY_CELL unreadable reason=format_without_records\n");
         return 1;
     }

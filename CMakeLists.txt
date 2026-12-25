@@ -946,6 +946,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_wfx_4c.c"
   "src/aim_wfx_write.c"
   "src/aim_wfx_em_frames.c"
+  "src/aim_molden.c"
   "src/aim_h5_io.c"
   "src/aim_h5_native_mra.c"
   "src/aim_h5_wfx.c"
@@ -3613,6 +3614,25 @@ aim_apply_c_flags(test_fci_dirac_clamped_cli_c FALSE)
 add_test(NAME c_fci_dirac_clamped_cli COMMAND test_fci_dirac_clamped_cli_c)
 set_tests_properties(c_fci_dirac_clamped_cli PROPERTIES RESOURCE_LOCK fci_dirac_clamped_cli_scratch)
 
+# 9f. The Molden import (src/aim_molden.c; CONVENTIONS.md, "Molden Import and Its Convention Guard"). One CTest case per argument of
+# tests/test_molden.c, each also against the hosted copy. exporter_* cases read files that a real program wrote (PySCF, OpenMolcas, Dalton, NWChem, BAGEL, CP2K, Psi4);
+# constructed_dialects reads hand-made variants, which verify the guard by construction and no exporter's behaviour.
+aim_add_c_test_pair(c_molden molden LOCK molden_scratch
+  CASES exporter_pyscf uhf_s2 exporter_openmolcas exporter_dalton exporter_nwchem exporter_bagel exporter_cp2k exporter_psi4 sp_shell constructed_dialects refusals declaration containers layout sniff)
+
+# The command line on Molden input (tests/test_molden_cli.c; no hosted copy, it runs the CLI). `water` runs aim run twice on water and is slow.
+add_executable(test_molden_cli_c tests/test_molden_cli.c)
+target_link_libraries(test_molden_cli_c PRIVATE aim)
+target_compile_definitions(test_molden_cli_c PRIVATE
+  AIM_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}" AIM_BINARY_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+  AIM_CLI_BIN_PATH="$<TARGET_FILE:aim_cli>")
+add_dependencies(test_molden_cli_c aim_cli)
+aim_apply_c_flags(test_molden_cli_c FALSE)
+foreach(_molden_cli_case water declaration refusals inputs)
+  add_test(NAME c_molden_cli_${_molden_cli_case} COMMAND test_molden_cli_c ${_molden_cli_case})
+endforeach()
+set_tests_properties(c_molden_cli_water c_molden_cli_declaration c_molden_cli_refusals c_molden_cli_inputs PROPERTIES RESOURCE_LOCK molden_cli_scratch)
+
 # 10. CTest labels (keep last): every test gets exactly one of quick, slow, long or experimental; a hosted copy follows its
 # pair and also gets the label hosted, a piece of c_example_keith_bader_revisited (section 6) the label kb_split, and a piece of
 # c_keith_bader_oviedo_corpus (section 5, next to the test) the label corpus_split.
@@ -3738,6 +3758,8 @@ list(APPEND AIM_SLOW_TESTS c_legacy_mc_iqa_neo_fci c_legacy_mc_iqa_neo_hf c_lega
 # and is slow.
 list(APPEND _aim_worker_tests c_basin_cage_flow c_basin_cage_flow_c1 c_basin_cage_error_floor c_basin_cage_cli)
 list(APPEND AIM_SLOW_TESTS c_basin_cage_cli)
+# The command-line comparison of water (Molden against WFX, two runs of aim run at two workers) is slow; the other Molden CLI cases take seconds.
+list(APPEND AIM_SLOW_TESTS c_molden_cli_water)
 # With their AIM pools enabled, repeated eight-worker Gaussian DF and K3
 # measurements in both library forms are below ten seconds per case.
 # Long (more than about 15 minutes): c_example_keith_bader_revisited 3969 s; c_basin_exact_no_maximum 1007 s (modular and hosted)
@@ -3788,6 +3810,7 @@ list(APPEND _aim_worker_tests c_hehp_tail_diagnostic c_h2p_lchem c_loader_4c_li2
      c_sym_cli c_sym_orbital c_sym_pairs c_sym_spinor)
 set(_aim_cli_two_processor_tests c_basins_k3_cli c_basins_refusal_cli c_bie_partition_cli c_ks_partition_cli c_cc_density_kinds_cli c_cc_pair_density_cli c_cc_pair_density_water_cli c_cli_contract c_cli_defaults
     c_native_terms_audit c_one_electron_pair c_x2c_operator_audit c_theory_cell c_theory_census)
+list(APPEND _aim_cli_two_processor_tests c_molden_cli_water)
 set_tests_properties(c_observables_aromaticity c_observables_aromaticity_hosted PROPERTIES TIMEOUT 43200)
 # the example runs four GASSCF states of the pi space (the AOM of each is its cost) and the RHF of pyridine
 set_tests_properties(c_example_annulene_aromaticity PROPERTIES TIMEOUT 43200)

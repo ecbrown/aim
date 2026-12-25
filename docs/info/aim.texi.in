@@ -95,6 +95,17 @@ Read or write an AIM-H5 container. The @file{.aimh5} extension distinguishes
 it from host-program @file{.h5} files.
 @item --wfx [@var{file.wfx}]
 Read or write WFX data where supported.
+@item --molden @var{file.molden}, --in-molden @var{file.molden}
+Read a Molden file (@file{.molden}, @file{.molden.input}, or a file that begins
+@code{[Molden Format]}) as the input of @command{@AIM_CLI_NAME@ run}, like
+@option{--in-wfx}; a positional Molden path works wherever a WFX does. The import
+tests the orbitals for orthonormality under the format's conventions and refuses
+by name what it cannot represent. A Molden file names no method, so its pair
+density is unavailable.
+@item --declare-determinant hf
+With a Molden input of @command{@AIM_CLI_NAME@ run} or @command{@AIM_CLI_NAME@ convert}:
+the state is one Hartree--Fock determinant (integer occupations only), which
+makes the pair density available and is recorded with the energies.
 @item --json @var{file.json}
 Write a JSON summary or result where supported.
 @item --symmetry auto|report|off

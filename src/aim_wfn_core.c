@@ -250,6 +250,33 @@ static int aim_build_shell_polys(int32_t l, int32_t cart, aim_sh_poly_set *ps)
     return n_out;
 }
 
+/* The combination of a shell's components into the lexicographic Cartesian monomials (see aim_internal.h). The Molden reader
+ * (aim_molden.c) and aim_wfn_create_gto expand a contracted function with the same polynomials. */
+int32_t aim_wfn_shell_expansion(int32_t l, int32_t cart, double *out, size_t cap)
+{
+    if (l < 0 || l > AIM_MAX_ANGULAR_MOMENTUM || (cart != 0 && cart != 1) || !out) return AIM_ERR_ARG;
+    const int32_t n_cart = (l + 1) * (l + 2) / 2;
+    const int32_t n_comp = cart ? n_cart : 2 * l + 1;
+    if ((size_t)n_comp * (size_t)n_cart > cap) return AIM_ERR_RANGE;
+    aim_sh_poly_set ps;
+    memset(&ps, 0, sizeof(ps));
+    if (aim_build_shell_polys(l, cart, &ps) != n_comp) {
+        aim_sh_poly_set_free(&ps);
+        return AIM_ERR_NOMEM;
+    }
+    memset(out, 0, (size_t)n_comp * (size_t)n_cart * sizeof(double));
+    for (int32_t k = 0; k < n_comp; ++k) {
+        const aim_sh_poly *pk = &ps.polys[k];
+        for (int32_t t = 0; t < pk->n_terms; ++t) {
+            const int32_t lx = pk->lx[t], ly = pk->ly[t];
+            const int32_t idx = (l - lx) * (l - lx + 1) / 2 + (l - lx - ly);
+            out[(size_t)k * (size_t)n_cart + (size_t)idx] += pk->c[t];
+        }
+    }
+    aim_sh_poly_set_free(&ps);
+    return n_comp;
+}
+
 static void aim_wfn_clear_basis_shells(aim_wfn *wfn)
 {
     free(wfn->basis_shell_center);

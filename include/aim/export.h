@@ -157,7 +157,8 @@ enum aim_wfn_format {
     AIM_FMT_PGA_WFX_2_0 = 4,
     AIM_FMT_WFX_3_0 = 5,
     AIM_FMT_H5       = 6,
-    AIM_FMT_JSON     = 7
+    AIM_FMT_JSON     = 7,
+    AIM_FMT_MOLDEN   = 8  /* a Molden file (CONVENTIONS.md, "Molden Import and Its Convention Guard") */
 };
 
 /* Status codes */

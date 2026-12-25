@@ -1,0 +1,188 @@
+<Title>
+ PySCF Expanded WFX
+</Title>
+
+<Keywords>
+ GTO
+</Keywords>
+
+<Number of Nuclei>
+ 2
+</Number of Nuclei>
+
+<Number of Primitives>
+ 8
+</Number of Primitives>
+
+<Number of Occupied Molecular Orbitals>
+ 1
+</Number of Occupied Molecular Orbitals>
+
+<Number of Perturbations>
+ 0
+</Number of Perturbations>
+
+<Net Charge>
+ 0
+</Net Charge>
+
+<Number of Electrons>
+ 2
+</Number of Electrons>
+
+<Number of Alpha Electrons>
+ 1
+</Number of Alpha Electrons>
+
+<Number of Beta Electrons>
+ 1
+</Number of Beta Electrons>
+
+<Electronic Spin Multiplicity>
+ 1
+</Electronic Spin Multiplicity>
+
+<Model>
+ RHF
+</Model>
+
+<Nuclear Names>
+ H1
+ H2
+</Nuclear Names>
+
+<Atomic Numbers>
+ 1
+ 1
+</Atomic Numbers>
+
+<Nuclear Charges>
+   1.0000000000000000E+00
+   1.0000000000000000E+00
+</Nuclear Charges>
+
+<Nuclear Cartesian Coordinates>
+   0.0000000000000000E+00   0.0000000000000000E+00  -6.9919866608907288E-01
+   0.0000000000000000E+00   0.0000000000000000E+00   6.9919866608907288E-01
+</Nuclear Cartesian Coordinates>
+
+<Primitive Centers>
+      1      1      1      1      2
+      2      2      2
+</Primitive Centers>
+
+<Primitive Types>
+      1      1      1      1      1
+      1      1      1
+</Primitive Types>
+
+<Primitive Exponents>
+   1.8731137000000000E+01   2.8253936999999998E+00   6.4012170000000002E-01   1.6127780000000000E-01   1.8731137000000000E+01
+   2.8253936999999998E+00   6.4012170000000002E-01   1.6127780000000000E-01
+</Primitive Exponents>
+
+<Molecular Orbital Occupation Numbers>
+   2.0000000000000000E+00
+</Molecular Orbital Occupation Numbers>
+
+<Molecular Orbital Energies>
+  -5.9581760498399194E-01
+</Molecular Orbital Energies>
+
+<Molecular Orbital Spin Types>
+ Alpha and Beta
+</Molecular Orbital Spin Types>
+
+<Molecular Orbital Primitive Coefficients>
+<MO Number>
+ 1
+</MO Number>
+   7.0269916918622097E-02   1.1919107152942138E-01   1.3569484994822598E-01   4.9300367915721920E-02   7.0269916918622083E-02
+   1.1919107152942136E-01   1.3569484994822595E-01   4.9300367915722565E-02
+</Molecular Orbital Primitive Coefficients>
+
+<Energy = T + Vne + Vee + Vnn>
+ -1.126755317196932E+00
+</Energy = T + Vne + Vee + Vnn>
+
+<Virial Ratio (-V/T)>
+  2.001350956922922E+00
+</Virial Ratio (-V/T)>
+
+<AIM Extended WFX Version>
+ AIM-WFX-3.0  PYSCF
+</AIM Extended WFX Version>
+
+<PGA Extended WFX Version>
+ PGA-WFX-2.0  PYSCF
+</PGA Extended WFX Version>
+
+<Primitive Exponents Lx Ly Lz>
+   0   0   0
+   0   0   0
+   0   0   0
+   0   0   0
+   0   0   0
+   0   0   0
+   0   0   0
+   0   0   0
+</Primitive Exponents Lx Ly Lz>
+
+<AIM Basis Shell Record Count>
+ 4
+</AIM Basis Shell Record Count>
+
+<AIM Basis Shell Records>
+      1      0      0      0      1      3
+      1      0      0      1      1      1
+      2      0      0      2      1      3
+      2      0      0      3      1      1
+</AIM Basis Shell Records>
+
+<AIM Basis Shell Primitive Offsets>
+      0      3      4      7      8
+</AIM Basis Shell Primitive Offsets>
+
+<AIM Basis Shell Primitive Exponents>
+   1.8731137000000000E+01   2.8253936999999998E+00   6.4012170000000002E-01   1.6127780000000000E-01   1.8731137000000000E+01
+   2.8253936999999998E+00   6.4012170000000002E-01   1.6127780000000000E-01
+</AIM Basis Shell Primitive Exponents>
+
+<AIM Basis Shell Contraction Coefficients>
+   3.3494599523090078E-02   2.3472694665786090E-01   8.1375731841338761E-01   1.0000000000000002E+00   3.3494599523090078E-02
+   2.3472694665786090E-01   8.1375731841338761E-01   1.0000000000000002E+00
+</AIM Basis Shell Contraction Coefficients>
+
+<Extended MO Count>
+ 4
+</Extended MO Count>
+
+<Extended MO Primitive Coefficients>
+<MO Number>
+ 1
+</MO Number>
+   7.0269916918622097E-02   1.1919107152942138E-01   1.3569484994822598E-01   4.9300367915721920E-02   7.0269916918622083E-02
+   1.1919107152942136E-01   1.3569484994822595E-01   4.9300367915722565E-02
+<MO Number>
+ 2
+</MO Number>
+   2.6361621579784840E-02   4.4714296830412205E-02   5.0905656951372454E-02   3.1104878030302835E-01  -2.6361621579785166E-02
+  -4.4714296830412760E-02  -5.0905656951373085E-02  -3.1104878030302807E-01
+<MO Number>
+ 3
+</MO Number>
+   1.6470819658899474E-01   2.7937625803451466E-01   3.1806006042770207E-01  -1.2447289775335391E-01   1.6470819658899477E-01
+   2.7937625803451466E-01   3.1806006042770213E-01  -1.2447289775335497E-01
+<MO Number>
+ 4
+</MO Number>
+   2.4129392431054672E-01   4.0928013940047098E-01   4.6595106823103771E-01  -2.4476095056835809E-01  -2.4129392431054672E-01
+  -4.0928013940047098E-01  -4.6595106823103771E-01   2.4476095056835817E-01
+</Extended MO Primitive Coefficients>
+
+<External Electromagnetic Fields>
+  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+  0.000000000000000E+00  0.000000000000000E+00  0.000000000000000E+00
+</External Electromagnetic Fields>
+
+<End of WFX File>

@@ -429,8 +429,12 @@ int32_t aim_theory_cell_classify(const aim_theory_records *r, aim_theory_cell *c
              * functional other than Hartree-Fock, a Kohn-Sham model label, a pseudopotential or an ECP */
             const char *why = (xc_label || ks_label) ? "exchange_correlation_functional"
                               : (r->has_core_potential == 2 ? "pseudopotential"
-                                 : (r->has_core_potential ? "effective_core_potential" : "declared_by_host"));
+                                 : (r->has_core_potential ? "effective_core_potential"
+                                    : (strcmp(r->import_source, "molden") == 0 ? "molden_no_method_record" : "declared_by_host")));
             (void)snprintf(pair, sizeof(pair), "none:%s", why);
+        } else if (r->import_declared_determinant == 1) {
+            /* an import was told that the state is one Hartree-Fock determinant (aim_molden_options): its exchange is the pair density */
+            aim_tc_set(pair, sizeof(pair), "exact_determinant:user_declared");
         } else if (r->n_electrons == 1 && r->n_species == 0) {
             /* one electron and clamped nuclei: no electron pair. With quantum nuclei the electron-nucleus pair is not recorded. */
             if (full_ci) {
@@ -738,6 +742,15 @@ static void aim_tc_read_system(hid_t g_sys, aim_theory_records *r)
     }
     int32_t pu = 0;
     r->pair_unavailable = (aim_tc_int_scalar(g_sys, "pair_density_unavailable", &pu) && pu == 1) ? 1 : 0;
+    {
+        /* what a foreign-format import (the Molden reader) says of the state it made: the source, and a declared determinant */
+        aim_import_record import;
+        int present = 0;
+        if (aim_h5_get_import_record(g_sys, &import, &present) && present) {
+            (void)snprintf(r->import_source, sizeof(r->import_source), "%s", import.source_format);
+            r->import_declared_determinant = import.declared_determinant;
+        }
+    }
 
     /* the host's operator records */
     size_t n = 0u;

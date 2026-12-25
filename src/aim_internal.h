@@ -732,6 +732,8 @@ struct aim_wfn {
     char     gasscf_constraint[256]; /* what the point group did to the GASSCF that made this wavefunction ("": it is not one); the words of
                                       * aim_gasscf_sym_report.constraint, kept in the WFX (<AIM GASSCF Constraint>), the AIM-H5 file
                                       * (/system/gasscf_constraint) and the JSON container */
+    aim_import_record import;        /* what a foreign-format import did (present == 0: nothing): the Molden reader, aim_molden.c; kept in the
+                                      * WFX (<AIM Import Record>) and the AIM-H5 file (/system/import_record) */
 };
 
 /* The magnetic (time-odd) coupled-perturbed SA-GASSCF glue lives in aim_gasscf_magnetic_glue.inc, which aim_gasscf.c
@@ -3681,6 +3683,29 @@ AIM_INTERNAL int32_t aim_quad_build_multicenter_grid_tol(
 
 AIM_INTERNAL char *aim_wfx_read_file_buf(const char *path, size_t *len_out, int32_t *status_out);
 AIM_INTERNAL char *aim_wfx_read_raw_file_buf(const char *path, size_t *len_out, int32_t *status_out);
+/* The Molden reader (aim_molden.c). aim_molden_buffer_looks_like: the first non-blank line of the text is [Molden Format].
+ * aim_molden_buffer_to_wfx: the AIM-WFX-3.0 text (malloc'd, NUL-terminated; its length in len_out) of the Molden text buf[0..len),
+ * with the import record that it carries (rec_out nullable), or NULL with a status and aim_last_error_detail. The conversion is
+ * the only route from a Molden file to a handle: every consumer (the loader, the AIM-H5 import, the JSON container) reads this text. */
+AIM_INTERNAL int aim_molden_buffer_looks_like(const char *buf, size_t len);
+/* 1 when the file at path is to be read as Molden: its name ends .molden or .molden.input, or the text begins [Molden Format]. */
+AIM_INTERNAL int aim_molden_wants_path(const char *path, const char *buf, size_t len);
+/* The bytes of the file, as they are on disk (aim_wfx_read_raw_file_buf converts a Molden file to its WFX text). */
+AIM_INTERNAL char *aim_wfx_read_plain_file_buf(const char *path, size_t *len_out, int32_t *status_out);
+AIM_INTERNAL char *aim_molden_buffer_to_wfx(
+    const char *buf, size_t len, const aim_molden_options *options, size_t *len_out, aim_import_record *rec_out,
+    int32_t *status_out);
+/* The WFX record <AIM Import Record>: aim_import_record_format writes the tag (opening line to closing line, newline-ended) into
+ * out and returns its length, or -1 when cap is too small; aim_wfx_parse_import_record reads the one in the WFX text buf
+ * (AIM_OK with present 0 when there is none, AIM_ERR_PARSE and a detail for a record that cannot be read). */
+AIM_INTERNAL int aim_import_record_format(const aim_import_record *rec, char *out, size_t cap);
+AIM_INTERNAL int32_t aim_wfx_parse_import_record(const char *buf, aim_import_record *out);
+/* The combination of the shell of angular momentum l into the lexicographic Cartesian monomials (lx from l down to 0, then ly from
+ * l - lx down to 0): out[component * n_cart + monomial], component in the order of the basis (m = -l..l for a spherical shell,
+ * the monomials themselves for a Cartesian one). It is what aim_wfn_create_gto expands a normalized primitive with: the primitive
+ * N(alpha, l) c x^lx y^ly z^lz exp(-alpha r^2) with N = (2 alpha / pi)^(3/4) ((4 alpha)^l / (2l-1)!!)^(1/2). Returns the number of
+ * components (2l + 1 or (l + 1)(l + 2)/2), or a negative status; cap is the number of doubles out can hold. */
+AIM_INTERNAL int32_t aim_wfn_shell_expansion(int32_t l, int32_t cart, double *out, size_t cap);
 AIM_INTERNAL double aim_wfx_strtod_fortran(const char *s, char **endptr);
 /* Why the block open ("<name>") could not be read as n values (a value that is not a decimal number, too few, text where
  * the block should end), into aim_last_error_detail; p starts the values, end ends the block's text (NULL: the string's end). */

@@ -564,9 +564,16 @@ AIM_API int32_t aim_wfn_get_spin_1rdm(
     int32_t capacity,
     double *dm_spin_ao_out);
 
-/* Unified loader for classic .wfn, arbitrary-width free-form Wide-WFN, and .wfx / AIM-WFX-3.0:
+/* Unified loader for classic .wfn, arbitrary-width free-form Wide-WFN, .wfx / AIM-WFX-3.0 and Molden files:
  * automatically computes analytic primitive overlap S and verifies MO/NO orthonormality
  * (detecting and repairing third-party f/g/h shell permutations when present).
+ * A Molden file (a path ending .molden or .molden.input, or any file whose first line is [Molden Format]) is
+ * read by the Molden import below: format_out is AIM_FMT_MOLDEN, ortho_err_out the orthonormality error of the
+ * orbitals under the convention that the import used, perm_repaired_out 1 when that is not the format's own
+ * (aim_wfn_get_import_record says which one and what the error was under the standard one). A Molden file names no
+ * method, so its pair density is unavailable (aim_molden_options declares a determinant); a refused file returns
+ * NULL with AIM_ERR_UNSUPPORTED (what the import cannot represent) or AIM_ERR_PARSE (a file that contradicts itself)
+ * and a named reason in aim_last_error_detail().
  * Files with small-component (four-component) spinor blocks are refused with AIM_ERR_UNSUPPORTED: the scalar
  * orbitals hold the large component only. Two-component spinor files load (density and kinetic energy), but unless
  * the Hamiltonian is spin free and the shells are closed (or a spin-free file carries <Active 2-RDMs>) the handle is
@@ -1128,6 +1135,71 @@ AIM_API double  aim_wfn_nelec(const aim_wfn *wfn);
  * label) and declared_by_host (<AIM Pair Density Unavailable>), CONVENTIONS 4.2. Negative on a null handle. */
 AIM_API int32_t aim_wfn_pair_density_unavailable(const aim_wfn *wfn, char *reason_out, size_t cap);
 AIM_API void    aim_wfn_destroy(aim_wfn *wfn);
+
+/* ---- Foreign-format import: the Molden reader (CONVENTIONS.md, "Molden Import and Its Convention Guard") -------------------
+ * A Molden file holds the basis shells, the orbitals and their occupations, and nothing of the method, the charge or the
+ * multiplicity. The import turns it into the raw Cartesian-primitive handle that a WFX file gives, with the spin labels of
+ * its Alpha and Beta orbitals, the contracted-shell archive, and a record of what it did (aim_import_record).
+ * Supported: [Atoms] (AU or Angs), [GTO] with s, p, d, f, g, h and sp shells, [MO] with Sym=, Ene=, Spin= and Occup=
+ * (restricted, unrestricted and natural-orbital files), and the shell-type keywords [5D], [5D7F], [5D10F], [7F], [9G]
+ * and the explicit [6D], [10F], [15G] (a keyword that is absent means Cartesian d, f and g, as the format says). The h
+ * shell is spherical when [9G] is given. The orbitals are first read in the convention of the format's page (normalized
+ * contracted functions, Cartesian d, f, g in the order listed there, spherical functions in the order m = 0, +1, -1, +2, -2,
+ * ... with no sign change). If their overlap matrix is not the unit matrix (largest deviation above 1e-6), the
+ * convention guard tries the listed variants of the normalization, of the Cartesian order and of the spherical signs
+ * (CONVENTIONS.md lists them, and which of them a real exporter file has verified), over every orbital of the file,
+ * virtual ones included. It takes the variant that restores orthonormality when exactly one density results; when none
+ * does, or several give different densities, the file is refused by name.
+ * Refused by name (aim_last_error_detail begins "molden refused [<code>]"): ecp_section, ecp_charge_column,
+ * ecp_core_basis (a [Pseudo], [Core] or [Nval] section, an [Atoms] charge column that differs from the element's, an atom of
+ * Z >= 3 whose basis has no s function tight enough for its 1s core), charge_out_of_range, non_integer_electrons,
+ * sto_basis, unsupported_shell, cartesian_h, missing_section, ao_count, orthonormality, ambiguous_convention,
+ * declaration_refused. */
+#define AIM_IMPORT_TEXT_CAP 128
+
+/* What an import did. present is 0 for a handle that did not come from a foreign format (every other field is then zero or
+ * empty). The record is kept in the WFX (<AIM Import Record>) and AIM-H5 (/system/import_record) the import writes. */
+typedef struct aim_import_record {
+    int32_t present;
+    char    source_format[24];   /* "molden" */
+    char    program[64];         /* the exporter the file names ([Program] or a recognized title line); "" if it names none */
+    char    dialect[24];         /* "standard": the format's own convention; "variant": another convention of the guard's list */
+    char    normalization[AIM_IMPORT_TEXT_CAP]; /* primitives=normalized|unnormalized contraction=unit|as-given cartesian=unit|axial|unity */
+    char    ordering[AIM_IMPORT_TEXT_CAP];      /* e.g. "cartesian d,f,g=molden,molden,molden spherical signs=molden" */
+    double  ortho_error_before;  /* eps_ovlp of the standard convention: max |<i|j> - delta_ij| over the orbitals of each spin */
+    double  ortho_error_after;   /* eps_ovlp of the convention used (equal to ortho_error_before when dialect is standard) */
+    int32_t repaired;            /* 1 when the convention used is not the standard one */
+    double  implied_charge;      /* sum of the nuclear charges minus the sum of the occupations */
+    int32_t n_orbitals_file;     /* orbitals in the file, occupied or not */
+    int32_t declared_determinant;/* 1: the caller declared the state a single Hartree-Fock determinant and the occupations are
+                                  * integers: the pair density is that determinant's ("pair density from a user-declared single
+                                  * determinant"); 0: the file names no method and the pair density is unavailable */
+} aim_import_record;
+
+enum aim_molden_declaration {
+    AIM_MOLDEN_DECLARE_NONE = 0, /* the pair density of the state is unavailable (reason molden_no_method_record) */
+    AIM_MOLDEN_DECLARE_HF   = 1  /* the state is one Hartree-Fock determinant: closed shell (occupations 0 and 2, at most one 1)
+                                  * or spin-labelled (Alpha and Beta orbitals, occupations 0 and 1). Anything else, fractional
+                                  * occupations included, is refused with AIM_ERR_UNSUPPORTED (declaration_refused) */
+};
+
+typedef struct aim_molden_options {
+    int32_t declare_determinant; /* enum aim_molden_declaration */
+} aim_molden_options;
+
+/* 1 when the file is a Molden file: its name ends in .molden or .molden.input (any case), or its first non-blank line is
+ * [Molden Format]. 0 for anything else, a missing file included. The test reads at most the first kilobyte. */
+AIM_API int32_t aim_is_molden_file(const char *path);
+
+/* Read a Molden file and write the AIM-WFX-3.0 file that aim_wfn_load_file reads from it (the same text that every
+ * command that takes a .molden path works on). options may be NULL (no declaration). record_out (nullable) receives the
+ * import record. AIM_OK, or AIM_ERR_ARG, AIM_ERR_IO, AIM_ERR_PARSE, AIM_ERR_UNSUPPORTED (refused by name: see above). */
+AIM_API int32_t aim_molden_to_wfx(
+    const char *molden_path, const char *wfx_path, const aim_molden_options *options, aim_import_record *record_out);
+
+/* The record of the import that made the handle (from a .molden, or a WFX or AIM-H5 that the import wrote). AIM_OK with
+ * present 0 for a handle that has none; AIM_ERR_ARG for a null argument. */
+AIM_API int32_t aim_wfn_get_import_record(const aim_wfn *wfn, aim_import_record *record_out);
 
 /* Flexible .xyz Parser (0, 1, 2, or arbitrary comment/header lines; Angstrom default or Bohr keyword) */
 typedef struct aim_xyz_geometry {

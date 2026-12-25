@@ -26,6 +26,8 @@ aim verify --audit molecule.aimh5
 
 The analysis writes the molecular graph and basin properties to `molecule.aimh5` and a machine-readable summary to `molecule.json`. The audit reports which checks passed and which observables remain unavailable. To request basin interaction energies, use `--bie auto` when the wavefunction supplies the required pair density and operator data.
 
+A **Molden** file (`.molden`, `.molden.input`, or any file that begins `[Molden Format]`) from any program that writes one is read wherever a WFX is: `aim run molecule.molden --h5 molecule.aimh5 --bie off`. The importer tests the orbitals for orthonormality under the format's conventions, reports the convention that it used and refuses by name what it cannot represent (pseudopotentials and valence-only bases, charges beyond ±4, shells above h). A Molden file names no method, so the density, topology and basin populations are analyzed and the basin interaction energies are refused; for a Hartree–Fock determinant with integer occupations, `--declare-determinant hf` states that and enables them. See [CONVENTIONS.md](./CONVENTIONS.md), Molden Import and Its Convention Guard, for the conventions that were checked against files that PySCF, OpenMolcas, Dalton, NWChem, BAGEL, CP2K and Psi4 wrote and the ones that were checked only by construction.
+
 The installation includes three ready-to-run wavefunctions: nonrelativistic water (`h2o.wfx`), finite-Gaussian 4C-DCB relativistic water (`h2o_4c_dcb.wfx`), and tetrahedrane (`c4h4.wfx`). For an installation under `/usr`, try:
 
 ```sh

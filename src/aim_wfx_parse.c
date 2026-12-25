@@ -430,6 +430,7 @@ AIM_INTERNAL int aim_wfx_is_complete(const char *buf)
         "AIM RDM Trace Verified", "AIM RDM Real Values", "AIM RDM Imag Values", "AIM RDM Storage",
         "AIM RDM Coverage", "AIM RDM Coverage Record", "AIM RDM Species Leg", "AIM RDM Coverage Status",
         "AIM RDM Coverage Reason", "AIM RDM WFX Orbital Basis ID",
+        "AIM Import Record",
         "AIM Large Basis Shell Record Count", "AIM Large Basis Shell Records",
         "AIM Large Basis Shell Primitive Offsets", "AIM Large Basis Shell Primitive Exponents",
         "AIM Large Basis Shell Contraction Coefficients",
@@ -1414,7 +1415,7 @@ AIM_INTERNAL int32_t aim_wfx_check_unique_blocks(const char *buf, const char *en
         "Number of EDF Primitives", "EDF Primitive Centers", "EDF Primitive Types", "EDF Primitive Exponents",
         "EDF Primitive Coefficients", "EDF Primitive Exponents Lx Ly Lz", "Nuclear Charge Distribution",
         "Nuclear Gaussian Exponents", "AIM WFX 1-RDM Provenance", "AIM Exchange-Correlation Functional Definition",
-        "AIM One-Electron Operator", "AIM Active 2-RDM Provenance", "AIM Species Active Spaces"};
+        "AIM One-Electron Operator", "AIM Active 2-RDM Provenance", "AIM Species Active Spaces", "AIM Import Record"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
         if (aim_wfx_unique_block(buf, end, names[i], NULL, NULL) < 0) return AIM_ERR_PARSE;
     }
@@ -1780,7 +1781,10 @@ static void aim_wfx_apply_pair_rule(aim_wfn *wfn, const char *buf)
     } else if (aim_wfx_declares_pseudopotential(buf)) {
         reason = "pseudopotential";
     } else if (declared) {
-        reason = "declared_by_host";
+        /* a Molden file names no method: its pair density is unavailable unless the import was told that the state is one
+         * Hartree-Fock determinant (aim_molden_options), which leaves the tag out */
+        reason = (wfn->import.present && strcmp(wfn->import.source_format, "molden") == 0) ? "molden_no_method_record"
+                                                                                           : "declared_by_host";
     }
     if (!reason) return;
     /* a state with quantum species (NEO) is a multicomponent Kohn-Sham state: its energy holds the species' own terms and
@@ -4980,6 +4984,7 @@ AIM_INTERNAL aim_wfn *aim_wfn_load_buffer_selected(
             wfn->wfx_density_kind = provenance_kind;
         }
         wfn->em_frame_index = has_frames ? frame_index : 0;
+        if (fail == AIM_OK) fail = aim_wfx_parse_import_record(buf, &wfn->import);
         aim_rdm_archive *rdm_archive = NULL;
         if (fail == AIM_OK) fail = aim_wfx_parse_rdm_archive(buf, &rdm_archive);
         if (fail == AIM_OK && rdm_archive) {
@@ -5186,6 +5191,13 @@ static aim_wfn *aim_wfn_load_file_selected(
     if (wfn && format_out) {
         if (is_h5) *format_out = AIM_FMT_H5;
         else if (aim_json_is_path(path)) *format_out = AIM_FMT_JSON;
+    }
+    if (wfn && !is_h5 && !aim_json_is_path(path) && wfn->import.present && strcmp(wfn->import.source_format, "molden") == 0 &&
+        aim_is_molden_file(path)) {
+        /* the text that was loaded is the conversion of the Molden file (aim_wfx_read_raw_file_buf): the format is the file's, and the
+         * repair flag says whether the convention of the format's own had to be left */
+        if (format_out) *format_out = AIM_FMT_MOLDEN;
+        if (perm_repaired_out) *perm_repaired_out = wfn->import.repaired;
     }
     free(buf);
     return wfn;

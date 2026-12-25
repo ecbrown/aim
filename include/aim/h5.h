@@ -24,6 +24,8 @@ extern "C" {
  * When HDF5 is disabled, aim_wfx_to_h5 / aim_h5_to_wfx return AIM_ERR_UNSUPPORTED. */
 AIM_API int32_t aim_has_hdf5(void);
 AIM_API int32_t aim_is_h5_file(const char *path);
+/* Import a WFX, a classic or Wide .wfn, or a Molden file (CONVENTIONS.md, "Molden Import and Its Convention Guard"; the container then
+ * holds /system/import_record) into an AIM-H5 container. */
 AIM_API int32_t aim_wfx_to_h5(const char *wfx_path, const char *h5_path);
 AIM_API int32_t aim_h5_to_wfx(const char *h5_path, const char *wfx_path);
 
@@ -472,6 +474,12 @@ AIM_API int32_t aim_h5_read_one_electron_operator(const char *h5_path, aim_one_e
  * holds no species (an electronic-only state). */
 AIM_API int32_t aim_h5_read_species_count(const char *h5_path, int32_t *n_species_out);
 
+/* The record of a foreign-format import that a container holds (/system/import_record: the Molden reader, CONVENTIONS.md,
+ * "Molden Import and Its Convention Guard"): AIM_OK with out->present 1 for a container made from such a file, with present 0
+ * for any other (an absent record says nothing), AIM_ERR_PARSE for a group that does not read as the record, AIM_ERR_UNSUPPORTED
+ * without HDF5, AIM_ERR_IO for a container that cannot be opened. */
+AIM_API int32_t aim_h5_read_import_record(const char *h5_path, aim_import_record *out);
+
 /* The theory stamp (CONVENTIONS.md 4.13): the cell of a state in the coordinate space of the theory and the chain of limits
  * and approximations by which the state is reached from the full theory, the Dirac-Maxwell L_chem with the selector
  * Gamma_MC^rel. Both are made from the records the host wrote into the state and from nothing else: presence is read, never a
@@ -553,6 +561,8 @@ typedef struct aim_theory_records {
     char    selector[32];             /* /aim/selector/effective_id of the run, "" when it has none */
     char    run_status[24];           /* /aim/status: "completed", "refused", ... */
     char    bie_status[32];           /* /aim/bie_status, "" when none */
+    char    import_source[24];        /* /system/import_record/source_format ("molden"), "" when the container is no import */
+    int32_t import_declared_determinant; /* /system/import_record/declared_determinant: the caller declared the state one Hartree-Fock determinant */
 } aim_theory_records;
 
 typedef struct aim_theory_cell {

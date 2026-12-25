@@ -2001,6 +2001,30 @@ static int aim_h5_put_pair_provenance(hid_t group, const char *buf, const char *
     return ok;
 }
 
+/* ---- <AIM Import Record> -> /system/import_record ---------------------------------------------------------------------------
+ * What a foreign-format import (the Molden reader, aim_molden.c) did to the file it read: the source format, the exporter the file
+ * names, the convention that the orbitals turned out to be written in and the largest overlap deviation before and after (CONVENTIONS.md,
+ * "Molden Import and Its Convention Guard"). A handle that did not come from an import has no group: an absent record says nothing. */
+static int aim_h5_put_import_record(hid_t g_sys, const aim_import_record *rec)
+{
+    if (!rec || !rec->present) return 1;
+    hid_t g = aim_h5_h5_group_create(g_sys, "import_record");
+    if (g < 0) return 0;
+    int ok = aim_h5_h5_put_str_scalar(g, "source_format", rec->source_format) &&
+             aim_h5_h5_put_str_scalar(g, "program", rec->program) &&
+             aim_h5_h5_put_str_scalar(g, "dialect", rec->dialect) &&
+             aim_h5_h5_put_str_scalar(g, "normalization", rec->normalization) &&
+             aim_h5_h5_put_str_scalar(g, "ordering", rec->ordering) &&
+             aim_h5_h5_put_f64_scalar(g, "ortho_error_before", rec->ortho_error_before) &&
+             aim_h5_h5_put_f64_scalar(g, "ortho_error_after", rec->ortho_error_after) &&
+             aim_h5_h5_put_i32_scalar(g, "repaired", rec->repaired) &&
+             aim_h5_h5_put_f64_scalar(g, "implied_charge", rec->implied_charge) &&
+             aim_h5_h5_put_i32_scalar(g, "n_orbitals_file", rec->n_orbitals_file) &&
+             aim_h5_h5_put_i32_scalar(g, "declared_determinant", rec->declared_determinant);
+    H5Gclose(g);
+    return ok;
+}
+
 static int aim_h5_put_spin_free_image(hid_t g_sys, hid_t g_orb, hid_t g_rdm, const char *buf, const char *end,
                                       int32_t n_prims);
 
@@ -2801,6 +2825,8 @@ static int aim_h5_write_scalar_or_wide(
                             : (fmt == AIM_FMT_WFX_1_0)     ? "WFX-1.0"
                             : (fmt == AIM_FMT_PGA_WFX_2_0) ? "PGA-WFX-2.0"
                                                              : "AIM-WFX-3.0";
+    /* the state of a Molden import keeps the format it came from, whatever text it travelled in */
+    if (wfn->import.present && wfn->import.source_format[0]) src_fmt_str = wfn->import.source_format;
     (void)aim_h5_h5_put_str_attr(fid, "source_format", src_fmt_str);
 
     /* Determine raw primitive set & unfurled (lx, ly, lz) */
@@ -3040,6 +3066,7 @@ static int aim_h5_write_scalar_or_wide(
                 ok = aim_h5_h5_put_i32_scalar(g_sys, "multiplicity", mult);
             }
         }
+        if (ok) ok = aim_h5_put_import_record(g_sys, &wfn->import);
         if (ok && pga_ver[0]) ok = aim_h5_h5_put_str_scalar(g_sys, "pga_extended_wfx_version", pga_ver);
         if (ok && aim_ver[0]) ok = aim_h5_h5_put_str_scalar(g_sys, "aim_extended_wfx_version", aim_ver);
         if (ok) (void)aim_h5_h5_put_str_scalar(g_meta, "wfx_source_tag", aim_ver[0] ? aim_ver : pga_ver);
@@ -4956,6 +4983,52 @@ static int aim_h5_emit_pair_provenance(aim_h5_sbuf *sb, hid_t group)
     return 1;
 }
 
+/* The record of /system/import_record, when the container has the group. 0 for a group that does not read as the record (a missing
+ * member, a flag that is not 0 or 1). */
+int aim_h5_get_import_record(hid_t g_sys, aim_import_record *rec, int *present)
+{
+    memset(rec, 0, sizeof(*rec));
+    *present = 0;
+    if (g_sys < 0 || !aim_h5_h5_link_exists(g_sys, "import_record")) return 1;
+    hid_t g = aim_h5_h5_group_open_opt(g_sys, "import_record");
+    if (g < 0) return 0;
+    rec->present = 1;
+    int ok = aim_h5_h5_get_str_scalar(g, "source_format", rec->source_format, sizeof(rec->source_format)) && rec->source_format[0] &&
+             aim_h5_h5_get_str_scalar(g, "program", rec->program, sizeof(rec->program)) &&
+             aim_h5_h5_get_str_scalar(g, "dialect", rec->dialect, sizeof(rec->dialect)) && rec->dialect[0] &&
+             aim_h5_h5_get_str_scalar(g, "normalization", rec->normalization, sizeof(rec->normalization)) &&
+             aim_h5_h5_get_str_scalar(g, "ordering", rec->ordering, sizeof(rec->ordering)) &&
+             aim_h5_h5_get_f64_scalar(g, "ortho_error_before", &rec->ortho_error_before) &&
+             aim_h5_h5_get_f64_scalar(g, "ortho_error_after", &rec->ortho_error_after) &&
+             aim_h5_h5_get_i32_scalar(g, "repaired", &rec->repaired) &&
+             aim_h5_h5_get_f64_scalar(g, "implied_charge", &rec->implied_charge) &&
+             aim_h5_h5_get_i32_scalar(g, "n_orbitals_file", &rec->n_orbitals_file) &&
+             aim_h5_h5_get_i32_scalar(g, "declared_determinant", &rec->declared_determinant);
+    H5Gclose(g);
+    ok = ok && (rec->repaired == 0 || rec->repaired == 1) && (rec->declared_determinant == 0 || rec->declared_determinant == 1) &&
+         rec->n_orbitals_file >= 0 && isfinite(rec->ortho_error_before) && isfinite(rec->ortho_error_after) &&
+         isfinite(rec->implied_charge);
+    if (!ok) {
+        memset(rec, 0, sizeof(*rec));
+        return 0;
+    }
+    *present = 1;
+    return 1;
+}
+
+/* <AIM Import Record> from /system/import_record, when the container has the group */
+static int aim_h5_emit_import_record(aim_h5_sbuf *sb, hid_t g_sys)
+{
+    aim_import_record rec;
+    int present = 0;
+    if (!aim_h5_get_import_record(g_sys, &rec, &present)) return 0;
+    if (!present) return 1;
+    char text[1024];
+    if (aim_import_record_format(&rec, text, sizeof(text)) < 0) return 0;
+    aim_h5_sbuf_printf(sb, "%s", text);
+    return 1;
+}
+
 /* <AIM Species Active Spaces> from /system/species_active_spaces, when the container has the group. 0 for a group that does not
  * read as the record (a count that is not the length of its arrays, a number out of range). */
 static int aim_h5_emit_species_active_spaces(aim_h5_sbuf *sb, hid_t g_sys)
@@ -5837,6 +5910,7 @@ static char *aim_h5_read_as_wfx_buf_ex(
         if (!aim_h5_emit_multicomp_to_sbuf(&sb, g_mc)) ok = 0;
     }
     if (ok && !aim_h5_emit_species_active_spaces(&sb, g_sys)) ok = 0;
+    if (ok && !aim_h5_emit_import_record(&sb, g_sys)) ok = 0;
 
     /* Four-component sections */
     if (ok && is_spinor) {

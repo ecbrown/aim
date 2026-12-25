@@ -14,7 +14,7 @@
  * Nuclear Velocities & Multi-Frame Time Trajectories
  * ------------------------------------------------------------------------- */
 
-AIM_INTERNAL char *aim_wfx_read_raw_file_buf(const char *path, size_t *len_out, int32_t *status_out)
+AIM_INTERNAL char *aim_wfx_read_plain_file_buf(const char *path, size_t *len_out, int32_t *status_out)
 {
     if (len_out) *len_out = 0;
     if (status_out) *status_out = AIM_OK;
@@ -60,6 +60,29 @@ AIM_INTERNAL char *aim_wfx_read_raw_file_buf(const char *path, size_t *len_out, 
     buf[nread] = '\0';
     if (len_out) *len_out = nread;
     return buf;
+}
+
+/* The text that every WFX consumer reads from a path. A Molden file (a name ending .molden or .molden.input, or a first line
+ * [Molden Format]) is converted to its AIM-WFX-3.0 text on the way (aim_molden.c), so that the loader, the AIM-H5 import and the
+ * JSON container all see the one text that the import produced. */
+AIM_INTERNAL char *aim_wfx_read_raw_file_buf(const char *path, size_t *len_out, int32_t *status_out)
+{
+    size_t n = 0;
+    char *buf = aim_wfx_read_plain_file_buf(path, &n, status_out);
+    if (len_out) *len_out = n;
+    if (!buf || !aim_molden_wants_path(path, buf, n)) return buf;
+    size_t out_len = 0;
+    int32_t rc = AIM_OK;
+    char *text = aim_molden_buffer_to_wfx(buf, n, NULL, &out_len, NULL, &rc);
+    free(buf);
+    if (!text) {
+        if (len_out) *len_out = 0;
+        if (status_out) *status_out = rc != AIM_OK ? rc : AIM_ERR_PARSE;
+        return NULL;
+    }
+    if (len_out) *len_out = out_len;
+    if (status_out) *status_out = AIM_OK;
+    return text;
 }
 
 AIM_INTERNAL char *aim_wfx_read_entire_file(const char *path, size_t *len_out, int32_t *status_out)

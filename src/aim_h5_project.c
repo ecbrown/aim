@@ -1292,6 +1292,29 @@ int32_t aim_h5_read_native_energy_terms(const char *h5_path, aim_native_energy_t
     return rc;
 }
 
+int32_t aim_h5_read_import_record(const char *h5_path, aim_import_record *out)
+{
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    aim_h5_io_lock();
+    H5E_auto2_t old_func = NULL; void *old_client = NULL;
+    aim_h5_silence_h5_errors_begin(&old_func, &old_client);
+    hid_t fid = -1, mol = -1;
+    int close_mol = 0;
+    int32_t open_rc = AIM_ERR_IO, rc = AIM_ERR_IO;
+    hid_t group = aim_h5_open_mol_subgroup_ro_locked(h5_path, "system", &fid, &mol, &close_mol, &open_rc);
+    if (group >= 0) {
+        int present = 0;
+        rc = aim_h5_get_import_record(group, out, &present) ? AIM_OK : AIM_ERR_PARSE;
+    } else {
+        rc = open_rc != AIM_OK ? open_rc : AIM_ERR_IO;
+    }
+    aim_h5_close_mol_handles(fid, mol, close_mol, group);
+    aim_h5_silence_h5_errors_end(old_func, old_client);
+    aim_h5_io_unlock();
+    return rc;
+}
+
 int32_t aim_h5_read_species_count(const char *h5_path, int32_t *n_species_out)
 {
     if (!h5_path || !*h5_path || !n_species_out) return AIM_ERR_ARG;
@@ -2814,6 +2837,18 @@ int32_t aim_h5_read_basins(
     return rc;
 }
 
+/* 1 when the import record of the molecule root `mol` says that the caller declared the state a single Hartree-Fock determinant */
+static int aim_h5_declared_determinant(hid_t mol)
+{
+    hid_t gs = aim_h5_h5_group_open_opt(mol, "system");
+    if (gs < 0) return 0;
+    aim_import_record rec;
+    int present = 0;
+    const int yes = aim_h5_get_import_record(gs, &rec, &present) && present && rec.declared_determinant == 1;
+    H5Gclose(gs);
+    return yes;
+}
+
 int32_t aim_h5_write_bie(const char *h5_path, const aim_h5_bie_data *bie)
 {
     if (!h5_path || !*h5_path || !bie || bie->n_atoms <= 0) return AIM_ERR_ARG;
@@ -2836,6 +2871,10 @@ int32_t aim_h5_write_bie(const char *h5_path, const aim_h5_bie_data *bie)
              aim_h5_h5_replace_i32_scalar(g_aim, "has_bie", 1) &&
              aim_h5_h5_replace_i32_scalar(gbie, "n_atoms", bie->n_atoms) &&
              aim_h5_h5_replace_i32_scalar(gbie, "is_four_component", bie->is_four_component ? 1 : 0);
+    /* a Molden state names no method: the pair density of its energies is the one that the caller declared at the import */
+    if (ok && aim_h5_declared_determinant(mol)) {
+        ok = aim_h5_h5_replace_str_scalar(gbie, "pair_density_basis", "user_declared_single_determinant");
+    }
 
     size_t n = (size_t)bie->n_atoms;
     hsize_t d1[1] = {(hsize_t)n};

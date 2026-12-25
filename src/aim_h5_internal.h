@@ -160,6 +160,9 @@ AIM_INTERNAL int32_t aim_h5_list_molecules_nolock(hid_t fid, char ***ids_out, in
 AIM_INTERNAL void    aim_h5_free_molecule_list(char **ids, int32_t count);
 AIM_INTERNAL hid_t   aim_h5_open_mol_root_ro_nolock(
     hid_t fid, const char *mol_id_opt, int *close_mol_out, int32_t *status_out);
+/* The import record of the /system group g_sys: 1 with *present 0 when there is none, 1 with *present 1 and the record, 0 for a group that
+ * does not read as the record. */
+AIM_INTERNAL int aim_h5_get_import_record(hid_t g_sys, aim_import_record *rec, int *present);
 AIM_INTERNAL hid_t   aim_h5_open_mol_subgroup_ro_locked(
     const char *h5_spec, const char *subgroup,
     hid_t *fid_out, hid_t *mol_out, int *close_mol_out, int32_t *status_out);

@@ -610,6 +610,8 @@ static int32_t aim_json_export_impl(const char *src_path, const char *json_out_p
             fclose(native);
         }
         kind = c == '<' ? "wfx" : "wfn";
+        /* a Molden file keeps its own bytes as the image, typed so that restoring it converts it again (aim_wfx_read_raw_file_buf) */
+        if (aim_is_molden_file(src_path)) kind = "molden";
     }
     int32_t image_status;
 #ifdef AIM_HAVE_HDF5
@@ -755,7 +757,8 @@ static int32_t aim_json_restore_image(const char *src, const char *dst, int *fou
             *found = 1;
             const char *suffix = aim_json_string_equal(kind, "aimh5") ? ".aimh5" :
                                  aim_json_string_equal(kind, "wfx") ? ".wfx" :
-                                 aim_json_string_equal(kind, "wfn") ? ".wfn" : NULL;
+                                 aim_json_string_equal(kind, "wfn") ? ".wfn" :
+                                 aim_json_string_equal(kind, "molden") ? ".molden" : NULL;
             char *tail = NULL;
             errno = 0;
             uintmax_t count = size ? strtoumax(size, &tail, 10) : 0;
@@ -1103,6 +1106,8 @@ static int32_t aim_json_convert_impl(const char *src_path, const char *dst_path)
         aim_wfn_destroy(wfn);
         return status;
     }
+    /* a Molden file is no WFX: the destination holds the AIM-WFX text of its conversion, with the import record */
+    if (dst_wfx && !src_json && aim_is_molden_file(src_path)) return aim_molden_to_wfx(src_path, dst_path, NULL, NULL);
 copy_file:;
     FILE *in = fopen(src_path, "rb");
     if (!in) return AIM_ERR_IO;

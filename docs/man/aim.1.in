@@ -7,7 +7,7 @@
 .B @AIM_CLI_NAME@ --version
 .br
 .B @AIM_CLI_NAME@ run
-.B [input.wfx|input.aimh5|molecule.xyz] [options]
+.B [input.wfx|input.molden|input.aimh5|molecule.xyz] [options]
 .br
 .B @AIM_CLI_NAME@ scf
 .I molecule.xyz
@@ -41,7 +41,7 @@ or rescale basin values to force closure.
 .SH COMMANDS
 .TP
 .B run
-Analyze a supported WFX, AIM-H5, or XYZ input.
+Analyze a supported WFX, Molden, AIM-H5, or XYZ input.
 .TP
 .B scf
 Run the internal molecular SCF driver for an XYZ geometry and write WFX data.
@@ -124,6 +124,32 @@ files.
 .BR --wfx " [ file.wfx ]"
 Read or write WFX data where supported.
 .TP
+.BR --molden ", " --in-molden " file.molden"
+Read a Molden file
+.RB ( .molden ,
+.BR .molden.input ,
+or any file that begins
+.BR "[Molden Format]" )
+as the input of
+.BR run ,
+like
+.BR --in-wfx ;
+a positional Molden path works wherever a WFX does. The orbitals are tested for
+orthonormality under the conventions of the programs that write Molden files,
+the convention that was used is reported, and what cannot be represented
+(pseudopotentials, valence-only bases, charges beyond 4, shells above h) is
+refused by name. A Molden file names no method, so its pair density is
+unavailable and basin interaction energies are refused.
+.TP
+.BR --declare-determinant " hf"
+With a Molden input of
+.B run
+or
+.BR convert :
+state that the state is one Hartree\(enFock determinant. Accepted only for integer
+occupations; it makes the pair density available and is recorded with the
+energies.
+.TP
 .BR --json " file.json"
 Write a JSON summary or result where supported.
 .TP
@@ -196,7 +222,9 @@ For another prefix, replace
 with that prefix followed by
 .IR /share .
 .SH INPUT AND FILES
-WFX, AIM-H5
+WFX, Molden
+.RB ( .molden ),
+AIM-H5
 .RB ( .aimh5 ),
 and XYZ inputs are accepted by commands that advertise them. Incomplete or
 inconsistent wavefunction data and unsupported state selections are rejected

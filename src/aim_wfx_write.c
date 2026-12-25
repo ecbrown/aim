@@ -1009,6 +1009,15 @@ static int32_t aim_wfx_write(const aim_wfn *wfn, const char *path, char **buffer
         out->status = rdm_status;
         goto done;
     }
+    if (wfn->import.present) {
+        /* what a foreign-format import did (the Molden reader): kept with the state, so that a rewrite names it again */
+        char record[1024];
+        if (aim_import_record_format(&wfn->import, record, sizeof(record)) < 0) {
+            out->status = AIM_ERR_RANGE;
+            goto done;
+        }
+        aim_wfx_output_printf(out, "%s", record);
+    }
     if (aim_pair_density_is_lost(wfn) &&
         !aim_wfx_has_exact_real_scalar_pair(wfn, n_raw, mo_p, mo_p_im)) {
         aim_wfx_output_printf(out, "<AIM Pair Density Unavailable>\n 1\n</AIM Pair Density Unavailable>\n");

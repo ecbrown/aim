@@ -475,6 +475,13 @@ int32_t aim_h5_read_xc_definition(const char *h5_path, aim_ks_xc_definition *out
     return AIM_ERR_UNSUPPORTED;
 }
 
+int32_t aim_h5_read_import_record(const char *h5_path, aim_import_record *out)
+{
+    if (!h5_path || !*h5_path || !out) return AIM_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    return AIM_ERR_UNSUPPORTED;
+}
+
 int32_t aim_h5_read_species_count(const char *h5_path, int32_t *n_species_out)
 {
     if (!h5_path || !*h5_path || !n_species_out) return AIM_ERR_ARG;
