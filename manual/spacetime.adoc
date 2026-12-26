@@ -235,6 +235,14 @@ ifdef::aim-h4-spacetime-graph[]
 image::{aim-h4-spacetime-graph}[Schematic tetrahedral H4 three plus spatial critical-point graphs and four-dimensional events, width=100%]
 endif::[]
 
+ifdef::backend-html5[]
+++++
+<div class="videoblock"><div class="content"><video src="https://ftp.ericcbrown.com/pub/QTAIM/h4-explode/h4-explosion.mp4" controls muted loop playsinline preload="metadata" style="width:100%;height:auto" aria-label="Animation of the tetrahedral ion flying apart, with its critical points marked"></video></div></div>
+++++
+endif::[]
+
+The same research model is available as two short films: link:https://ftp.ericcbrown.com/pub/QTAIM/h4-explode/h4-explosion.mp4[the explosion in space], with the spatial and spacetime critical points marked, and link:https://ftp.ericcbrown.com/pub/QTAIM/h4-explode/h4-spacetime.mp4[a plane slice with time as a direction], where each line is the life of one critical point. A link:https://ftp.ericcbrown.com/pub/QTAIM/h4-explode/h4-explosion-for-blender.zip[Blender package] contains both scenes. The films illustrate the QTAIM calculation and are not output of this release.
+
 The controls establish the named examples and support the distinctions. A general driven Dirac–Maxwell theorem remains open. A general physical event search needs a time-resolved state, the full temporal and mixed derivative provenance, and a separate moving-boundary balance. The four-dimensional geometry is a target for that program; it does not close the still-open worldtube action question.
 
 === Joint configuration-space mass-conormal

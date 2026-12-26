@@ -79,6 +79,10 @@ The CTest entry is labeled slow because it also checks the neighboring ETO, FCI,
 
 The historical [H₄³⁺ Coulomb-explosion scene](https://ericcbrown.com/QTAIM/h4-explode/) is a research anchor, not a claim that the experimental dynamics have been regenerated in this release. The C17 regression [`tests/test_h4_coulomb_explosion.c`](../../tests/test_h4_coulomb_explosion.c), SHA-256 `54a35c9c2e461d6f2202b1bf183a6cec614017e02ae474900aee8ef3a67374ae`, pins the historical scene JSON hash `9b8848065277174b5f567b1e8d6dccc6170b35fe95c2e4c5d8867dd41f7f927a` and checks embedded event/topology references, clamped one-electron invariance controls, and a separate finite-space H₄²⁺ correlated control. It does not load that JSON file. At this audit (2026-12-21), the live page's JSON bytes hashed to `92f85b4f009ac84e227b66c7faa625bf38e3440e87e438de6db02fdc4474fa20`, so the live file is not the exact test source anchor. The test does not reproduce the historical Born–Huang wavepacket, swept-cusp field, or all five spacetime signatures. Its connectors are schematic where the historical scene has no gradient paths.
 
+[<img src="https://ftp.ericcbrown.com/pub/QTAIM/h4-explode/h4-explosion.gif" width="640" alt="Animation of the H₄³⁺ research model flying apart, with its critical points marked">](https://ftp.ericcbrown.com/pub/QTAIM/h4-explode/h4-explosion.mp4)
+
+Films of the historical scene: [the explosion](https://ftp.ericcbrown.com/pub/QTAIM/h4-explode/h4-explosion.mp4) and [a slice with time as a direction](https://ftp.ericcbrown.com/pub/QTAIM/h4-explode/h4-spacetime.mp4). Both scenes are also available [for Blender](https://ftp.ericcbrown.com/pub/QTAIM/h4-explode/h4-explosion-for-blender.zip).
+
 Run the experimental pair only when you intend to run that anchor:
 
 ```sh
