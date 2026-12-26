@@ -40,7 +40,7 @@ static int aim_corpus_strieq(const char *a, const char *b)
     return *a == '\0' && *b == '\0';
 }
 
-/* Exact sp3 staggered all-trans alkane coordinates in bohr (r_CC=2.89, r_CH=2.06).
+/* Tetrahedral, staggered, all-trans alkanes in bohr (r_CC=2.89, r_CH=2.06): ethane D3d, propane C2v, butane C2h.
  * Carbon backbone sits in the yz plane; interior -CH2- atoms precede terminal methyls cleanly:
  *   n_c=2 -> C2H6   (8 atoms):  C1..C2, H1a..c, H2a..c
  *   n_c=3 -> C3H8   (11 atoms): C1..C3, H1a..c(3..5), H2a..b(6..7), H3a..c(8..10)
@@ -81,12 +81,15 @@ static void aim_corpus_fill_alkane(int32_t n_c, double Z[16], double xyz[48])
             };
             double un = sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
             u[0] /= un; u[1] /= un; u[2] /= un;
-            /* Orthogonal frame in yz plane (t0) and +x (t1); flip y sign so staggered with inner C */
-            double sgn_y = (k == 0) ? -1.0 : 1.0;
-            double t0[3] = {0.0, sgn_y * u[2], -sgn_y * u[1]};
-            double t1[3] = {1.0, 0.0, 0.0};
-            /* Rotate t0 anti-aligned with next C-C staggered trans vector when k==0 or k==n_c-1 */
-            if ((k == n_c - 1) && (n_c & 1)) { t0[1] = -t0[1]; t0[2] = -t0[2]; }
+            /* The first hydrogen lies in the plane of the carbons (yz), anti to the next bond of the chain; the other two follow at
+             * +-120 degrees. In ethane, which has no next bond, the hydrogen of one end is anti to the hydrogen of the other. */
+            double t0[3], t1[3] = {1.0, 0.0, 0.0};
+            const int32_t next = (k == 0) ? 2 : (n_c - 3);
+            for (int d = 0; d < 3; ++d) t0[d] = (n_c > 2) ? c_pts[nbr][d] - c_pts[next][d] : (k == 0 ? 1.0 : -1.0) * (d == 1 ? 1.0 : 0.0);
+            const double along = t0[0] * u[0] + t0[1] * u[1] + t0[2] * u[2];
+            for (int d = 0; d < 3; ++d) t0[d] -= along * u[d];
+            const double tn = sqrt(t0[0] * t0[0] + t0[1] * t0[1] + t0[2] * t0[2]);
+            for (int d = 0; d < 3; ++d) t0[d] /= tn;
             for (int m = 0; m < 3; ++m) {
                 double ang = (AIM_TWO_PI * (double)m) / 3.0;
                 double ca = cos(ang), sa = sin(ang);
@@ -159,7 +162,7 @@ static void aim_corpus_build_catalog_item(int32_t index, aim_corpus_entry_spec *
         {AIM_CORPUS_CLASS_DIATOMICS_HYDRIDES, 4, 0, 1, 0, "NH3", "NH3",
          "Trigonal pyramidal hydride with VSCC lone-pair",
          {7, 1, 1, 1},
-         {0, 0, 0,  1.774, 0, -0.715,  -0.887, 1.536329, -0.715,  -0.887, -1.536329, -0.715}},
+         {0, 0, 0,  1.774, 0, -0.715,  -0.887, 1.536329066313594, -0.715,  -0.887, -1.536329066313594, -0.715}},
         {AIM_CORPUS_CLASS_DIATOMICS_HYDRIDES, 3, 0, 1, 0, "H2O", "H2O",
          "Bent triatomic hydride (energy closure & polarizability)",
          {8, 1, 1}, {0, 0, 0,  0, 1.43, 1.11,  0, -1.43, 1.11}},
@@ -258,7 +261,7 @@ static void aim_corpus_build_catalog_item(int32_t index, aim_corpus_entry_spec *
         {AIM_CORPUS_CLASS_CHARGED_IONS, 4, +1, 1, 0, "H3O+", "H3O+",
          "Hydronium cation origin-invariance testbed",
          {8, 1, 1, 1},
-         {0, 0, 0,  1.748, 0, -0.575,  -0.874, 1.5138124, -0.575,  -0.874, -1.5138124, -0.575}},
+         {0, 0, 0,  1.748, 0, -0.575,  -0.874, 1.5138124058151987, -0.575,  -0.874, -1.5138124058151987, -0.575}},
         {AIM_CORPUS_CLASS_CHARGED_IONS, 2, -1, 1, 0, "CN-", "CN-",
          "Cyanide anion origin-invariance testbed",
          {6, 7}, {0, 0, 0.0,  0, 0, 2.22}},
