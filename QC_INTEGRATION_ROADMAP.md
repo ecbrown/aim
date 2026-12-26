@@ -70,6 +70,8 @@ Caffeine and aspirin are timed before they are promised. If AIM refuses the basi
 
 The examples are installed with AIM, appear in the manual and on the site, and come first in the quick start. The Dirac–Maxwell theory keeps its own chapters.
 
+*The molecules in the browser.* The analyzer page (`docs/playground.html`) gets a menu of these molecules, grouped by question, in place of its three buttons. Choosing one loads the RHF wavefunction that PySCF computed for the example and shows its stored AIM results at once, so the page and the manual give the same numbers; the analysis can also be run again in the browser. The page states the method, the basis set and the source of the geometry, and offers the wavefunction file for download. Typing a geometry stays possible for small molecules. That route uses the built-in code-test basis, and the page says that it is not for chemistry. A test checks that every entry of the menu loads and that its stored results agree with a new analysis.
+
 *Two routes from PySCF.* The examples use an unmodified PySCF and its Molden files, so that nobody needs a modified program to try AIM. The PySCF branch with the AIM bridge, which runs AIM in memory and writes AIM-WFX and AIM-H5 files, is qualified on the same molecules and must give the same numbers.
 
 *Atomic polarizabilities.* One worked example divides the static polarizability of an ordinary molecule into atomic contributions. The contributions must sum to AIM's molecular value, and that value must agree with finite-field calculations of the same state and basis in PySCF.
