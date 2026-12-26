@@ -473,8 +473,10 @@ static int32_t aim_basin_trace_stiff_tau(
         }
 
         /* Arm only after eight accepted explicit steps use <5% of the local cap and the exact Hessian resolves a slow
-         * mode against a contracting mode (ratio >=32, cap times fast rate >=10). The existing high-gradient resume rule
-         * can still end this natural-time leg. */
+         * mode against a contracting mode (ratio >=32, cap times fast rate >=10), or after a folded candidate with the same
+         * spectrum: at the edge of explicit stability the path bounces across the slow mode in steps that now and then exceed
+         * 5% of the cap, and a run of eight never completes. The existing high-gradient resume rule can still end this
+         * natural-time leg. */
         const int crawl = !rodas_armed && !used_rodas && h_ratio < 0.05;
         if (crawl) ++crawl_steps;
         else if (!rodas_armed) crawl_steps = 0;
@@ -486,7 +488,7 @@ static int32_t aim_basin_trace_stiff_tau(
                 ode_ctx, cur, g_io, tol_tau, att_cap[post_min_a], &kappa, &lambda_fast);
             const double cap_curvature = separated_slow ? h_max_tau * lambda_fast : 0.0;
             active_stiff_slow = separated_slow && kappa >= 32.0 && cap_curvature >= 10.0;
-            if (crawl_candidate && active_stiff_slow) {
+            if ((crawl_candidate || folded_candidate) && active_stiff_slow) {
                 rodas_armed = 1;
                 rleft_tau = 1 << 20;
             }
