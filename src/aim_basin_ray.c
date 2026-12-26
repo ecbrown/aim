@@ -1208,7 +1208,7 @@ static void aim_atom_from_accum(int32_t index, const double center[3], double Z,
     ar_out->lambda_loc = NAN;
 }
 
-static void aim_wfn_scalar_prepare_fold(aim_ctx *ctx, const aim_wfn *wfn, aim_basin_field *fd);
+static void aim_wfn_scalar_prepare_fold(aim_ctx *ctx, const aim_wfn *wfn, int32_t site, aim_basin_field *fd);
 
 static int32_t aim_integrate_atom_tol(
     aim_ctx *ctx,
@@ -1246,7 +1246,7 @@ static int32_t aim_integrate_atom_tol(
     }
     if (status == AIM_OK && allow_phi_fold &&
         (!ctx || aim_sym_mode(ctx) == AIM_SYM_MODE_AUTO) && wfn->n_atoms > 1) {
-        aim_wfn_scalar_prepare_fold(ctx, wfn, &fd);
+        aim_wfn_scalar_prepare_fold(ctx, wfn, a_idx, &fd);
     }
     if (status == AIM_OK) {
         status = aim_basin_integrate(ctx, wfn, &fd, NULL, 0.0, &tol, max_rays,
@@ -1458,6 +1458,16 @@ static int32_t aim_integrate_prepared_attractor_ext(
         ? aim_ctx_param_f64_or(ctx, "basin.energy_tol", tol_E) : tol_E;
     aim_ray_tol tol = {.N = tol_N, .L = tol_l, .E = use_tol_e};
     aim_ray_accum tot;
+    /* The stabilizer of the nucleus leaves one wedge of azimuths to integrate. The rays start from the nucleus, not from the maximum
+     * beside it, so the fold is certified about the nucleus: only where it lies in the ball that is known to belong to the basin. */
+    if (nucleus >= 0 && wfn->n_atoms > 1 && fd.attr_cap && (!ctx || aim_sym_mode(ctx) == AIM_SYM_MODE_AUTO)) {
+        const double *center = &wfn->atom_xyz[3 * nucleus];
+        if (aim_hypot3(center[0] - maximum[0], center[1] - maximum[1], center[2] - maximum[2]) < fd.attr_cap[target]) {
+            for (int q = 0; q < 3; ++q) fd.origin[q] = center[q];
+            aim_wfn_scalar_prepare_fold(ctx, wfn, nucleus, &fd);
+            if (fd.phi_fold <= 1) for (int q = 0; q < 3; ++q) fd.origin[q] = maximum[q];
+        }
+    }
     int32_t status = aim_basin_integrate(ctx, wfn, &fd, nucleus >= 0 ? &wfn->atom_xyz[3 * nucleus] : NULL,
                                          nucleus >= 0 ? wfn->atomic_Z[nucleus] : 0.0, &tol,
                                          max_rays, NULL, &tot, report_out);
@@ -1881,8 +1891,65 @@ static int aim_wfn_scalar_op_sentinel(
     return ok;
 }
 
+/* A site whose only symmetry is one mirror plane has the normal of the plane for its pole. The fold in the azimuth needs the pole in
+ * the plane: towards the nearest attractor, seen along the plane, with the normal across it, so that the mirror takes phi to -phi and
+ * the wedge is half a turn. */
+static void aim_wfn_mirror_site_frame(const aim_basin_field *field, const double origin_xyz[3], aim_sym_site_wedge *wedge)
+{
+    if (wedge->n_fold_phi != 1 || wedge->mirror_phi || !wedge->mirror_z) return;
+    double n_mir[3] = {wedge->frame[6], wedge->frame[7], wedge->frame[8]};
+    const double n_norm = aim_hypot3(n_mir[0], n_mir[1], n_mir[2]);
+    if (n_norm > 0.5) {
+        for (int q = 0; q < 3; ++q) n_mir[q] /= n_norm;
+        double best_d2 = DBL_MAX;
+        double v[3] = {0.0, 0.0, 0.0};
+        for (int32_t b = 0; b < field->n_attr; ++b) {
+            if (b == field->target) continue;
+            const double dx = field->attr_xyz[3 * b + 0] - origin_xyz[0];
+            const double dy = field->attr_xyz[3 * b + 1] - origin_xyz[1];
+            const double dz = field->attr_xyz[3 * b + 2] - origin_xyz[2];
+            const double d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 > 1e-12 && d2 < best_d2) {
+                const double dot = dx * n_mir[0] + dy * n_mir[1] + dz * n_mir[2];
+                const double px = dx - dot * n_mir[0];
+                const double py = dy - dot * n_mir[1];
+                const double pz = dz - dot * n_mir[2];
+                if (aim_hypot3(px, py, pz) > 1e-6) {
+                    best_d2 = d2;
+                    v[0] = px; v[1] = py; v[2] = pz;
+                }
+            }
+        }
+        if (best_d2 == DBL_MAX) {
+            const double dot = wedge->frame[0] * n_mir[0] + wedge->frame[1] * n_mir[1] +
+                               wedge->frame[2] * n_mir[2];
+            v[0] = wedge->frame[0] - dot * n_mir[0];
+            v[1] = wedge->frame[1] - dot * n_mir[1];
+            v[2] = wedge->frame[2] - dot * n_mir[2];
+        }
+        const double p_norm = aim_hypot3(v[0], v[1], v[2]);
+        if (p_norm > 1e-6) {
+            const double pole_cs[3] = {v[0] / p_norm, v[1] / p_norm, v[2] / p_norm};
+            const double e2_cs[3] = {n_mir[0], n_mir[1], n_mir[2]};
+            const double e1_cs[3] = {
+                e2_cs[1] * pole_cs[2] - e2_cs[2] * pole_cs[1],
+                e2_cs[2] * pole_cs[0] - e2_cs[0] * pole_cs[2],
+                e2_cs[0] * pole_cs[1] - e2_cs[1] * pole_cs[0]
+            };
+            memcpy(&wedge->frame[0], e1_cs, sizeof(e1_cs));
+            memcpy(&wedge->frame[3], e2_cs, sizeof(e2_cs));
+            memcpy(&wedge->frame[6], pole_cs, sizeof(pole_cs));
+            wedge->mirror_phi = 1;
+            wedge->mirror_z = 0;
+            wedge->has_wedge_sector = 1;
+            wedge->phi_min = 0.0;
+            wedge->phi_max = AIM_PI;
+        }
+    }
+}
+
 static int32_t aim_wfn_scalar_prepare_fold_mode(
-    const aim_sym_group *group, const aim_wfn *wfn, aim_basin_field *fd, int32_t allow_mirror)
+    const aim_sym_group *group, const aim_wfn *wfn, int32_t site, aim_basin_field *fd, int32_t allow_mirror)
 {
     fd->phi_fold = 1;
     fd->symmetry_certified = 0;
@@ -1890,10 +1957,11 @@ static int32_t aim_wfn_scalar_prepare_fold_mode(
     memset(fd->dipole_projector, 0, sizeof(fd->dipole_projector));
     if (!group || group->n_ops < 2 || group->n_ops > AIM_SYM_MAX_OPS || !group->ops) return 1;
     aim_sym_site_wedge wedge = {0};
-    if (aim_sym_build_site_wedge(group, fd->target, fd->origin, &wedge) != AIM_OK) {
+    if (aim_sym_build_site_wedge(group, site, fd->origin, &wedge) != AIM_OK) {
         aim_sym_site_wedge_free(&wedge);
         return 1;
     }
+    if (allow_mirror) aim_wfn_mirror_site_frame(fd, fd->origin, &wedge);
     const double *e1 = &wedge.frame[0], *e2 = &wedge.frame[3], *pole = &wedge.frame[6];
     const int32_t use_phi_mirror = allow_mirror && wedge.mirror_phi;
     if (use_phi_mirror) {
@@ -2000,7 +2068,7 @@ done:
     return fd->phi_fold;
 }
 
-static void aim_wfn_scalar_prepare_fold(aim_ctx *ctx, const aim_wfn *wfn, aim_basin_field *fd)
+static void aim_wfn_scalar_prepare_fold(aim_ctx *ctx, const aim_wfn *wfn, int32_t site, aim_basin_field *fd)
 {
     aim_sym_group group;
     memset(&group, 0, sizeof(group));
@@ -2008,8 +2076,8 @@ static void aim_wfn_scalar_prepare_fold(aim_ctx *ctx, const aim_wfn *wfn, aim_ba
         aim_sym_group_free(&group);
         return;
     }
-    if (aim_wfn_scalar_prepare_fold_mode(&group, wfn, fd, 1) <= 1)
-        (void)aim_wfn_scalar_prepare_fold_mode(&group, wfn, fd, 0);
+    if (aim_wfn_scalar_prepare_fold_mode(&group, wfn, site, fd, 1) <= 1)
+        (void)aim_wfn_scalar_prepare_fold_mode(&group, wfn, site, fd, 0);
     aim_sym_group_free(&group);
 }
 
@@ -2030,57 +2098,7 @@ static int32_t aim_wfn_regional_prepare_fold_mode(
         aim_sym_site_wedge_free(&wedge);
         return 1;
     }
-    if (allow_mirror && wedge.n_fold_phi == 1 && !wedge.mirror_phi && wedge.mirror_z) {
-        double n_mir[3] = {wedge.frame[6], wedge.frame[7], wedge.frame[8]};
-        const double n_norm = aim_hypot3(n_mir[0], n_mir[1], n_mir[2]);
-        if (n_norm > 0.5) {
-            for (int q = 0; q < 3; ++q) n_mir[q] /= n_norm;
-            double best_d2 = DBL_MAX;
-            double v[3] = {0.0, 0.0, 0.0};
-            for (int32_t b = 0; b < field->n_attr; ++b) {
-                if (b == field->target) continue;
-                const double dx = field->attr_xyz[3 * b + 0] - origin_xyz[0];
-                const double dy = field->attr_xyz[3 * b + 1] - origin_xyz[1];
-                const double dz = field->attr_xyz[3 * b + 2] - origin_xyz[2];
-                const double d2 = dx * dx + dy * dy + dz * dz;
-                if (d2 > 1e-12 && d2 < best_d2) {
-                    const double dot = dx * n_mir[0] + dy * n_mir[1] + dz * n_mir[2];
-                    const double px = dx - dot * n_mir[0];
-                    const double py = dy - dot * n_mir[1];
-                    const double pz = dz - dot * n_mir[2];
-                    if (aim_hypot3(px, py, pz) > 1e-6) {
-                        best_d2 = d2;
-                        v[0] = px; v[1] = py; v[2] = pz;
-                    }
-                }
-            }
-            if (best_d2 == DBL_MAX) {
-                const double dot = wedge.frame[0] * n_mir[0] + wedge.frame[1] * n_mir[1] +
-                                   wedge.frame[2] * n_mir[2];
-                v[0] = wedge.frame[0] - dot * n_mir[0];
-                v[1] = wedge.frame[1] - dot * n_mir[1];
-                v[2] = wedge.frame[2] - dot * n_mir[2];
-            }
-            const double p_norm = aim_hypot3(v[0], v[1], v[2]);
-            if (p_norm > 1e-6) {
-                const double pole_cs[3] = {v[0] / p_norm, v[1] / p_norm, v[2] / p_norm};
-                const double e2_cs[3] = {n_mir[0], n_mir[1], n_mir[2]};
-                const double e1_cs[3] = {
-                    e2_cs[1] * pole_cs[2] - e2_cs[2] * pole_cs[1],
-                    e2_cs[2] * pole_cs[0] - e2_cs[0] * pole_cs[2],
-                    e2_cs[0] * pole_cs[1] - e2_cs[1] * pole_cs[0]
-                };
-                memcpy(&wedge.frame[0], e1_cs, sizeof(e1_cs));
-                memcpy(&wedge.frame[3], e2_cs, sizeof(e2_cs));
-                memcpy(&wedge.frame[6], pole_cs, sizeof(pole_cs));
-                wedge.mirror_phi = 1;
-                wedge.mirror_z = 0;
-                wedge.has_wedge_sector = 1;
-                wedge.phi_min = 0.0;
-                wedge.phi_max = AIM_PI;
-            }
-        }
-    }
+    if (allow_mirror) aim_wfn_mirror_site_frame(field, origin_xyz, &wedge);
     const double *e1 = &wedge.frame[0], *e2 = &wedge.frame[3], *pole = &wedge.frame[6];
     const int32_t use_phi_mirror = allow_mirror && wedge.mirror_phi;
     if (use_phi_mirror) {

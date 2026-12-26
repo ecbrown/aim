@@ -108,6 +108,17 @@ Items 1 and 2 above call the library ISO C17. This section says what that covers
      volume); water takes 859 s and 766 s (eight workers), its rows differ by at most $8\times10^{-15}$ in $N$, $G$, $K$, $L$,
      $V_{\mathrm{BIE}}$, $E_{\mathrm{BIE}}$ and the dipole, and the basin of O carries 8.9 million points against 0.83 million for
      each H, so that the reuse of the second H saves a tenth of the points; ethane saves one C of two and five H of six.
+   - **The ray route integrates one wedge of azimuths about each nucleus (1.2.0).** The attractor and density entry points
+     (`aim_integrate_attractor_basin_bie`, `aim_integrate_density_basins_bie` and the ray fallback) reused the images of a basin but
+     integrated the representative over the whole circle. They now ask for the fold of `aim_integrate_basins`: the operations of the
+     certified group that fix the nucleus and the pole leave a wedge, which is integrated and unfolded with its multiplicity (the dipole
+     by the projector of the stabilizer). The fold is certified about the nucleus, the origin of the rays, and only where the nucleus lies
+     in the capture ball of its attractor; otherwise, for a non-nuclear attractor, and with `--symmetry off` or `report`, the whole circle
+     is integrated. A site whose only symmetry is one mirror plane takes its pole in the plane (`aim_wfn_mirror_site_frame`, shared with
+     the regional route), so that half a turn is left. The wedge and the circle trace different rays and agree to the quadrature, not to
+     rounding: in the compact basis the atoms of benzene differ by $10^{-6}$ electrons, with 2,119 rays for a carbon against 13,658, and those
+     of a butane with one mirror plane by at most $10^{-5}$ (each held to $10^{-4}$).
+     `c_basin_entries` holds the equivalent atoms of H$_2$ and H$_3^+$ to equal shares of the electrons.
    - **Certificate and tolerance.** Where orbitals exist the certificate is the orbital-space proof
      (`certificate_kind` orbital, `src/aim_sym_orbital.c`): the matrix of the operation on the orbitals,
      $U_{mn} = \langle\phi_m|g\,\phi_n\rangle = (C^{T} S\,T\,C)_{mn}$ with $T$ the action on the shells (a shell at $a$ goes to

@@ -11,7 +11,8 @@
  *  - On an RHF H2 the symmetry-aware integration with MAXIMAL symmetry computes one atom and unfolds the other, and
  *    agrees with the C1 integration of both.
  *  - On the same RHF H2 aim_integrate_density_basins_bie integrates one atom and carries the other over by the operation of the
- *    certified group (a report with no rays and no points), with the numbers of the integration of both with the symmetry off.
+ *    certified group (a report with no rays and no points), with the numbers of the integration of both with the symmetry off to
+ *    the quadrature; the equivalent atoms of H2 and H3+ hold equal shares of the electrons.
  *
  * Copyright (C) 2026 Eric C. Brown
  * SPDX-License-Identifier: MIT
@@ -98,6 +99,11 @@ static aim_wfn *make_held_shoulder_pair(void)
     return w;
 }
 
+/* A basin of the attractor and density entry points is integrated over the wedge of azimuths that the symmetry of its site leaves; the atom
+ * integration, and any run with the symmetry off, over the whole circle. The two trace different rays and agree to the quadrature, not to
+ * rounding: 1e-7, far below the tolerances asked for. */
+#define TOL_FOLD 1e-7
+
 static int test_attractor_and_density_bie(aim_ctx *ctx)
 {
     const double tol_n = 5e-3, tol_e = 1e-2;
@@ -144,8 +150,8 @@ static int test_attractor_and_density_bie(aim_ctx *ctx)
         if (!expect(aim_integrate_attractor_basin_bie(ctx, w, 2, att, a, tol_n, tol_e, max_rays, 1, &one, &rep1) == AIM_OK &&
                     rep1.converged && rep1.n_rays > 0,
                     "attractor BIE of each nucleus converges")) goto done;
-        if (!expect(fabs(one.N - ref[a].N) < 1e-9 && fabs(one.E_BIE - ref[a].E_BIE) < 1e-9 &&
-                    fabs(one.V_BIE - ref[a].V_BIE) < 1e-9 && fabs(one.G - ref[a].G) < 1e-9,
+        if (!expect(fabs(one.N - ref[a].N) < TOL_FOLD && fabs(one.E_BIE - ref[a].E_BIE) < TOL_FOLD &&
+                    fabs(one.V_BIE - ref[a].V_BIE) < TOL_FOLD && fabs(one.G - ref[a].G) < TOL_FOLD,
                     "attractor BIE gives the N, G, V_BIE and E_BIE of the atom of the same basin")) {
             fprintf(stderr, "      attractor %d: N %.12f vs %.12f, E_BIE %.12f vs %.12f\n", a, one.N, ref[a].N, one.E_BIE,
                     ref[a].E_BIE);
@@ -155,7 +161,7 @@ static int test_attractor_and_density_bie(aim_ctx *ctx)
         aim_atom_result nobie;
         memset(&nobie, 0, sizeof(nobie));
         if (!expect(aim_integrate_attractor_basin_bie(ctx, w, 2, att, a, tol_n, tol_e, max_rays, 0, &nobie, NULL) == AIM_OK &&
-                    isnan(nobie.E_BIE) && fabs(nobie.N - ref[a].N) < 1e-9,
+                    isnan(nobie.E_BIE) && fabs(nobie.N - ref[a].N) < TOL_FOLD,
                     "without compute_bie the energy is NaN and the population is that of the BIE run")) goto done;
     }
 
@@ -168,7 +174,7 @@ static int test_attractor_and_density_bie(aim_ctx *ctx)
     double sum_n = 0.0, sum_e = 0.0;
     for (int a = 0; a < 2; ++a) {
         if (!expect(basins[a].atom_index == a && fabs(basins[a].nuclear_charge - (a == 0 ? 3.0 : 1.0)) < 1e-12 &&
-                    fabs(basins[a].N - ref[a].N) < 1e-9 && fabs(basins[a].E_BIE - ref[a].E_BIE) < 1e-9 && reps[a].converged,
+                    fabs(basins[a].N - ref[a].N) < TOL_FOLD && fabs(basins[a].E_BIE - ref[a].E_BIE) < TOL_FOLD && reps[a].converged,
                     "density BIE: basin a is the basin of atom a, with the numbers of the atom integration")) goto done;
         sum_n += basins[a].N;
         sum_e += basins[a].E_BIE;
@@ -367,12 +373,12 @@ done:
 }
 
 /* The ray route of aim_integrate_density_basins_bie integrates one attractor of each orbit of the group that the state certifies and
- * carries the others over by an operation of the group: the row of an image is the row of the integration of the whole, with the
+ * carries the others over by an operation of the group: the row of an image is that of its representative, with the
  * work of its report at zero, its own centre and the dipole that the operation gives, and with the symmetry off (the identity
  * alone) every attractor is integrated. Two states: RHF H2 (an orbit of two, a reflection) and RHF H3+ (an orbit of three, the
  * rotations of D3h and so a dipole that turns in a plane). */
 static int ray_orbit_reuse_case(aim_ctx *ctx, const char *name, int32_t n_atoms, const double *Z, const double *xyz, int32_t charge,
-                                int32_t n_images_expected, double tol_n, double tol_e, double tol_laplacian)
+                                int32_t n_images_expected, double tol_n, double tol_e, double tol_laplacian, double agree)
 {
     const int64_t max_rays = 400000;
     enum { MAXA = 4 };
@@ -415,28 +421,57 @@ static int ray_orbit_reuse_case(aim_ctx *ctx, const char *name, int32_t n_atoms,
                 (int)n_with_work, (int)n_atoms, (int)n_images_expected, (int)n_whole_with_work);
         goto done;
     }
+    /* no tolerance governs the volume: it follows the boundary and is held ten times looser, relative */
     for (int32_t a = 0; a < n_atoms; ++a) {
         const aim_atom_result *x = &reused[a], *y = &whole[a];
         if (!expect(x->atom_index == a && y->atom_index == a && fabs(x->nuclear_charge - y->nuclear_charge) < 1e-12 &&
-                    fabs(x->N - y->N) < 1e-9 && fabs(x->G - y->G) < 1e-9 && fabs(x->K - y->K) < 1e-9 &&
-                    fabs(x->L - y->L) < 1e-9 && fabs(x->V_BIE - y->V_BIE) < 1e-9 && fabs(x->E_BIE - y->E_BIE) < 1e-9 &&
-                    fabs(x->volume - y->volume) < 1e-9 && fabs(x->q - y->q) < 1e-9 &&
+                    fabs(x->N - y->N) < agree && fabs(x->G - y->G) < agree && fabs(x->K - y->K) < agree &&
+                    fabs(x->L - y->L) < agree && fabs(x->V_BIE - y->V_BIE) < agree && fabs(x->E_BIE - y->E_BIE) < agree &&
+                    fabs(x->volume - y->volume) < 10.0 * agree * y->volume && fabs(x->q - y->q) < agree &&
                     fabs(x->q - (x->nuclear_charge - x->N)) < 1e-12 &&
                     fabs(x->center[0] - y->center[0]) < 1e-9 && fabs(x->center[1] - y->center[1]) < 1e-9 &&
-                    fabs(x->center[2] - y->center[2]) < 1e-9 && fabs(x->dipole[0] - y->dipole[0]) < 1e-9 &&
-                    fabs(x->dipole[1] - y->dipole[1]) < 1e-9 && fabs(x->dipole[2] - y->dipole[2]) < 1e-9,
+                    fabs(x->center[2] - y->center[2]) < 1e-9 && fabs(x->dipole[0] - y->dipole[0]) < agree &&
+                    fabs(x->dipole[1] - y->dipole[1]) < agree && fabs(x->dipole[2] - y->dipole[2]) < agree,
                     "the image row has the numbers, the centre and the turned dipole of the row integrated without symmetry")) {
             fprintf(stderr, "      %s atom %d: N %.12f vs %.12f, E_BIE %.12f vs %.12f, center (%.9f %.9f %.9f) vs (%.9f %.9f %.9f),\n"
-                            "      dipole (%.9f %.9f %.9f) vs (%.9f %.9f %.9f)\n",
+                            "      dipole (%.9f %.9f %.9f) vs (%.9f %.9f %.9f),\n"
+                            "      G %.9f vs %.9f, K %.9f vs %.9f, V_BIE %.9f vs %.9f, volume %.6f vs %.6f\n",
                     name, (int)a, x->N, y->N, x->E_BIE, y->E_BIE, x->center[0],
                     x->center[1], x->center[2], y->center[0], y->center[1], y->center[2], x->dipole[0], x->dipole[1], x->dipole[2],
-                    y->dipole[0], y->dipole[1], y->dipole[2]);
+                    y->dipole[0], y->dipole[1], y->dipole[2], x->G, y->G, x->K, y->K, x->V_BIE, y->V_BIE, x->volume, y->volume);
             goto done;
         }
     }
-    if (!expect(fabs(drep_reused.sum_N - drep_whole.sum_N) < 1e-9 &&
-                fabs(drep_reused.closure_residual - drep_whole.closure_residual) < 1e-9 &&
-                fabs(drep_reused.sum_L - drep_whole.sum_L) < 1e-9,
+    /* An image is its representative turned by an operation: the same numbers to rounding, a dipole of the same length and the same
+     * component along the line to the centre of the molecule. The atoms of one orbit share the electrons equally, which the wedge must
+     * meet much more closely than the tolerance that was asked for. */
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        if (rep_reused[a].n_points > 0) continue;
+        int found = 0;
+        for (int32_t b = 0; b < n_atoms && !found; ++b) {
+            const aim_atom_result *x = &reused[a], *y = &reused[b];
+            if (!(rep_reused[b].n_points > 0)) continue;
+            double xx = 0.0, yy = 0.0, xc = 0.0, yc = 0.0;
+            for (int q = 0; q < 3; ++q) {
+                xx += x->dipole[q] * x->dipole[q]; yy += y->dipole[q] * y->dipole[q];
+                xc += x->dipole[q] * x->center[q]; yc += y->dipole[q] * y->center[q];
+            }
+            found = fabs(x->N - y->N) < 1e-12 && fabs(x->E_BIE - y->E_BIE) < 1e-12 && fabs(sqrt(xx) - sqrt(yy)) < 1e-6 &&
+                    fabs(xc - yc) < 1e-6;
+        }
+        if (!expect(found, "an image row is a row that was integrated, turned by an operation of the group")) goto done;
+    }
+    const double electrons = aim_wfn_nelec(w);
+    for (int32_t a = 0; a < n_atoms; ++a) {
+        if (!expect(fabs(reused[a].N - electrons / n_atoms) < 1e-6, "equivalent atoms hold equal shares of the electrons")) {
+            fprintf(stderr, "      %s atom %d: N %.12f, share %.12f (whole circle %.12f)\n", name, (int)a, reused[a].N,
+                    electrons / n_atoms, whole[a].N);
+            goto done;
+        }
+    }
+    if (!expect(fabs(drep_reused.sum_N - drep_whole.sum_N) < agree &&
+                fabs(drep_reused.closure_residual - drep_whole.closure_residual) < agree &&
+                fabs(drep_reused.sum_L - drep_whole.sum_L) < agree,
                 "the sums of the report are those of the integration of the whole")) goto done;
     ok = 1;
 done:
@@ -452,12 +487,13 @@ static int test_ray_orbit_reuse(aim_ctx *ctx)
     const double xyz_h2[6] = {0.0, 0.0, -0.7, 0.0, 0.0, 0.7};
     /* H3+ at 2.475 bohr: an equilateral triangle in the xy plane (circumradius 2.475/sqrt(3)), where the compact basis has the three
      * nuclear attractors, the three bond points and the ring point of the molecule (at 1.65 bohr it has a fourth attractor at the
-     * centre). The group that the state certifies is not asserted: at least one atom is an image, the dipole of which turns in the
-     * plane. The tolerances are loose, one round of the integrator, because it is the rows that are compared. */
+     * centre). The coordinates carry the full D3h (rounded to 1e-6 the triangle is only C2v to the symmetry tolerance): one atom is
+     * integrated and two are images, the dipoles of which turn in the plane. The tolerances are loose, one round of the integrator,
+     * because it is the rows that are compared: the whole circle is then 6e-5 electrons off the exact 2/3. */
     const double zh3[3] = {1.0, 1.0, 1.0};
-    const double xyz_h3[9] = {0.0, 1.428942, 0.0, -1.2375, -0.714471, 0.0, 1.2375, -0.714471, 0.0};
-    return ray_orbit_reuse_case(ctx, "H2", 2, zh2, xyz_h2, 0, 1, 5e-3, 1e-2, 0.0) &&
-           ray_orbit_reuse_case(ctx, "H3+", 3, zh3, xyz_h3, 1, -1, 5e-2, 1e-1, 0.5);
+    const double xyz_h3[9] = {0.0, 1.428941916244324, 0.0, -1.2375, -0.714470958122162, 0.0, 1.2375, -0.714470958122162, 0.0};
+    return ray_orbit_reuse_case(ctx, "H2", 2, zh2, xyz_h2, 0, 1, 5e-3, 1e-2, 0.0, 1e-7) &&
+           ray_orbit_reuse_case(ctx, "H3+", 3, zh3, xyz_h3, 1, 2, 5e-2, 1e-1, 0.5, 1e-3);
 }
 
 int main(void)
