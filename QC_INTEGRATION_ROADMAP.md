@@ -45,18 +45,28 @@ A capability is listed here as planned work, not as a result.
 
 Most users have a Born–Oppenheimer wavefunction from a standard program and a chemical question. This release is for them: worked examples of ordinary molecules that start from PySCF.
 
-*Examples.* Each has a short PySCF script, one `aim` command, a figure, a table of the numbers, a short explanation of how to read them, and a test that keeps the numbers current.
+*Examples.* The worked examples each have a short PySCF script, one `aim` command, a figure, a table of the numbers, a short explanation of how to read them, and a test that keeps the numbers current. The comparison rows use the same script and command and appear together in one table for each question. All of these molecules are closed-shell and use restricted Hartree–Fock (RHF) in one common basis set, so that the numbers can be compared; acetate is also checked with diffuse functions.
 
-| Question | Molecules |
-|---|---|
-| Single, double, triple and aromatic bonds | ethane, ethene, ethyne, benzene |
-| Ionic or covalent? | LiF, HF, N₂ |
-| Hydrogen bond | water dimer |
-| Dative bond | H₃N–BH₃ |
-| Rings and cages | cyclopropane, tetrahedrane |
-| Charges in an organic molecule | formamide |
-| Does the basis set matter? | water in several basis sets |
-| A wavefunction from another program | Molden files, for example from ORCA |
+| Question | Worked examples | Comparison rows |
+|---|---|---|
+| Single, double and triple bonds, conjugation | ethane, ethene, ethyne | methane, propane, 1,3-butadiene |
+| Aromatic bonds | benzene | naphthalene |
+| Strained rings and cages | cyclopropane, tetrahedrane | cyclobutane, cubane |
+| Carbon and oxygen | methanol, acetic acid | dimethyl ether, formaldehyde, acetone, methyl acetate |
+| Carbon and nitrogen | formamide | methylamine, acetonitrile, nitromethane |
+| Sulfur | | methanethiol, dimethyl sulfoxide |
+| Halogens: the charge of carbon as fluorine is added | CH₃F, CH₂F₂, CHF₃, CF₄ | CH₃Cl |
+| Heterocycles | pyridine, pyrrole | furan, thiophene, imidazole |
+| Donating and withdrawing groups on benzene | phenol | aniline, fluorobenzene, nitrobenzene |
+| Organic ions | | acetate, methylammonium |
+| Hydrogen bonds | malonaldehyde, water dimer | formic acid dimer |
+| Familiar molecules | glycine, caffeine | uracil, aspirin |
+| Ionic or covalent? | LiF, HF, N₂ | |
+| Dative bond | H₃N–BH₃ | |
+| Does the basis set matter? | water in several basis sets | |
+| A wavefunction from another program | Molden files, for example from ORCA | |
+
+Caffeine and aspirin are timed before they are promised. If AIM refuses the basin interaction energies of a molecule, its table gives the named reason.
 
 The examples are installed with AIM, appear in the manual and on the site, and come first in the quick start. The Dirac–Maxwell theory keeps its own chapters.
 
