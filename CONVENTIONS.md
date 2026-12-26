@@ -2700,12 +2700,15 @@ The public analytic operator response accepts Hermitian time-reversal-even $dh$ 
     in cc-pVDZ, six basins), a third or less for the energies ($2.8\times10^{-3}$ OH$^-$ in cc-pVDZ, $2.0\times10^{-3}$ HCl,
     $1.7\times10^{-3}$ HF, $7.7\times10^{-4}$ H$_2$O, $7.4\times10^{-4}$ H$_2$, $2\times10^{-8}$ F$_2$), $2.1\times10^{-5}$ or less for the
     polarizability closure (Na$_2$), and $8.2\times10^{-4}$ for the shift (NH$_4^+$; $2.3\times10^{-7}$ for HCO$^+$); the bounds are not
-    set at the measured values because the energy of a basin is an estimate with a tolerance of its own. (g) **Not yet measured.**
-    Class 3: the groups of propane and butane are compared in $N$, $G$, $E_{\mathrm{BIE}}$ and $\alpha_{\mathrm{iso}}$, by the
-    bounds $5\times10^{-2}$ electrons, $5\times10^{-2}$ Ha, $10^{-1}$ Ha (new) and 1.5 atomic units. The first, second and fourth are the bounds of the
-    original test and the third is of the same order; none of them has been set from a measured spread, because the pieces that give
-    the spreads (the basin interaction energies and the response of propane and butane, `c_corpus_c3_C3H8_nC4H10_bie` and `_resp`)
-    take hours, were not run in 1.1.1 and are to be run by the long pass or on demand, when the bounds are to be set from them.
+    set at the measured values because the energy of a basin is an estimate with a tolerance of its own. (g) **The CH$_2$ groups of propane and butane.**
+    Class 3 compares the interior CH$_2$ of propane with the two of n-butane, which are equal by symmetry. Measured for 1.2.0 on the
+    staggered geometries in the compact basis: $N$ = 7.8775 and 7.9317 electrons (difference $5.4\times10^{-2}$), $G$ = 40.469 and 40.584 Ha
+    ($1.15\times10^{-1}$), $E_{\mathrm{BIE}}$ = $-36.316$ and $-36.303$ Ha ($1.4\times10^{-2}$), $\alpha_{\mathrm{iso}}$ = 6.198 and 6.640
+    atomic units ($4.4\times10^{-1}$). The bounds are $10^{-1}$ electrons, $2\times10^{-1}$ Ha, $10^{-1}$ Ha and 1.5 atomic units. The
+    original test bounded $N$ and $G$ by $5\times10^{-2}$ without a measurement, and the compact basis exceeds both. The excess belongs to
+    the basis: in cc-pVDZ the same groups have $N$ = 7.9605 and 7.9777 electrons ($1.7\times10^{-2}$) and $G$ = 38.981 and 39.005 Ha
+    ($2.4\times10^{-2}$), inside the original bounds (basins by the rays, every basin converged, populations closed to
+    $4.1\times10^{-5}$ electrons). The cc-pVDZ comparison was made once and is not a registered test.
     The five molecules are evaluated one by one (`aim_corpus_eval_ch2_transferability` reports no closure and stays in the library for
     `aim corpus --ch2`; the test no longer calls it).
     (h) **C$_2$H$_2$ in cc-pVDZ takes the natural flow since 1.2.0.** In 1.1.1 the natural flow did not converge for it (the error of
