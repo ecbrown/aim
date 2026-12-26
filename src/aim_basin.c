@@ -690,9 +690,13 @@ static int32_t aim_basin_trace_ode(
         double top = 0.0, gtmp[3] = {0.0, 0.0, 0.0};
         fd->log_density(fd->user, cur, scratch, &top, gtmp);
         int maximum = isfinite(top) && top >= log(aim_unlisted_rho(fd));
+        /* The neighbours lie along the principal curvatures, not along x, y, z: at a bond critical point whose bond runs diagonally to
+         * the axes, the density falls along all three axes and the saddle would pass for a maximum. */
+        double H[9], lam[3], V[9] = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
+        if (maximum && aim_basin_eval_hessian_raw(fd, cur, scratch, H) == AIM_OK) aim_jacobi_sym(3, H, lam, V);
         for (int k = 0; k < 6 && maximum; ++k) {
             double x[3] = {cur[0], cur[1], cur[2]}, v = 0.0;
-            x[k / 2] += (k % 2) ? 0.05 : -0.05;
+            for (int q = 0; q < 3; ++q) x[q] += ((k % 2) ? 0.05 : -0.05) * V[3 * q + k / 2];
             fd->log_density(fd->user, x, scratch, &v, gtmp);
             maximum = isfinite(v) && (v < top);
         }

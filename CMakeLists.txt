@@ -2188,6 +2188,12 @@ target_include_directories(test_basin_axial_c PRIVATE src)
 aim_apply_c_flags(test_basin_axial_c FALSE)
 add_test(NAME c_basin_axial COMMAND test_basin_axial_c)
 
+add_executable(test_ascent_saddle_c tests/test_ascent_saddle.c)
+target_link_libraries(test_ascent_saddle_c PRIVATE aim_static)
+target_include_directories(test_ascent_saddle_c PRIVATE src)
+aim_apply_c_flags(test_ascent_saddle_c FALSE)
+add_test(NAME c_ascent_saddle COMMAND test_ascent_saddle_c)
+
 add_executable(test_mirror_guard_c tests/test_mirror_guard.c)
 target_link_libraries(test_mirror_guard_c PRIVATE aim_static)
 target_include_directories(test_mirror_guard_c PRIVATE src)
