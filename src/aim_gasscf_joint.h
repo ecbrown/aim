@@ -43,6 +43,10 @@ typedef struct aim_gasscf_joint_callbacks {
     int32_t (*retract)(void *user, int32_t n, const double *step);
     int32_t (*commit)(void *user);
     void (*rollback)(void *user);
+    /* Optional. The sum of the magnitudes of the terms that were added to give the objective of the point evaluated last (hartree).
+     * The rounding of the objective follows the size of its terms, which can be many times the size of the total. Without it, the
+     * size of the objective itself is used. */
+    double (*objective_scale)(void *user);
     /* Optional second stationarity residual (for example, tracked CI-root
      * eigenpair residuals). When the projected gradient meets its tolerance
      * but this residual does not, the driver continues coupled Newton steps

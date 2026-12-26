@@ -5527,6 +5527,7 @@ typedef struct aim_gas_ensemble_point {
     double *root_s2;
     double *root_residual;
     double e_inact_vnn;
+    double objective_terms; /* |nuclear repulsion| + |one-electron energy| + |two-electron energy|: the size that rounds the objective */
     double e_active_weighted;
     double objective;
     double orbital_symmetry_defect;
@@ -7749,6 +7750,25 @@ static int32_t aim_gas_ensemble_point_gradient(
     aim_gas_ensemble_point *point,
     double *gradient_out);
 
+/* The one-electron energy of the doubly occupied inactive rows and of the active density matrix over the active rows of C_mo. */
+static double aim_gas_one_electron_energy(
+    int32_t nao, int32_t n_inact, int32_t n_act, const double *C_mo, const double *h_ao, const double *gamma1)
+{
+    const size_t n = (size_t)nao, ni = (size_t)n_inact, na = (size_t)n_act;
+    double energy = 0.0;
+    for (size_t u = 0; u < ni + na; ++u) {
+        const double *cu = C_mo + u * n;
+        for (size_t mu = 0; mu < n; ++mu) {
+            double hc = 0.0, d = 0.0;
+            for (size_t nu = 0; nu < n; ++nu) hc += h_ao[mu * n + nu] * cu[nu];
+            if (u < ni) d = 2.0 * cu[mu];
+            else for (size_t t = 0; t < na; ++t) d += gamma1[t * na + (u - ni)] * C_mo[(ni + t) * n + mu];
+            energy += d * hc;
+        }
+    }
+    return energy;
+}
+
 static int32_t aim_gas_ensemble_point_evaluate(
     aim_gas_ensemble_joint_work *work,
     aim_gas_ensemble_point *point,
@@ -7820,6 +7840,8 @@ static int32_t aim_gas_ensemble_point_evaluate(
     point->e_active_weighted = weighted_active;
     point->objective = point->e_inact_vnn + weighted_active;
     if (!isfinite(point->objective)) return AIM_ERR_PRECISION;
+    const double e_one = aim_gas_one_electron_energy(nao, shared->n_inactive, n_act, point->C_mo, shared->h_ao, point->gamma1);
+    point->objective_terms = fabs(shared->v_nn) + fabs(e_one) + fabs(point->objective - shared->v_nn - e_one);
     rc = aim_gas_build_fock_gen(nao, n_mo, shared->n_inactive, n_act, point->C_mo,
         point->F_inact_ao, point->F_act_ao, point->gamma1, point->gamma2,
         point->J_active_pairs, point->F_total_mo, point->F_generalized_mo);
@@ -9886,6 +9908,12 @@ static int32_t aim_gas_ensemble_evaluate(void *user, double *objective_out, doub
     return rc;
 }
 
+static double aim_gas_ensemble_objective_scale(void *user)
+{
+    const aim_gas_ensemble_point *point = aim_gas_ensemble_current_point((aim_gas_ensemble_joint_work *)user);
+    return point ? point->objective_terms : 0.0;
+}
+
 static int32_t aim_gas_ensemble_commit(void *user)
 {
     aim_gas_ensemble_joint_work *work = (aim_gas_ensemble_joint_work *)user;
@@ -11035,6 +11063,7 @@ static aim_gasscf_ensemble_result *aim_gas_run_ensemble_post(
         failure_stage = "coupled Newton optimization";
         aim_gasscf_joint_callbacks callbacks;
         callbacks.evaluate = aim_gas_ensemble_reduced_evaluate;
+        callbacks.objective_scale = aim_gas_ensemble_objective_scale;
         callbacks.retract = aim_gas_ensemble_reduced_retract;
         callbacks.commit = aim_gas_ensemble_commit;
         callbacks.rollback = aim_gas_ensemble_rollback;

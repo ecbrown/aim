@@ -61,6 +61,8 @@ typedef struct joint_gate_model {
     int32_t trial_active;
     double target;
     double offset;   /* a constant added to the objective: the size of an energy */
+    double rounding; /* added to the objective of a trial: the rounding of the terms of an energy */
+    double terms;    /* the size of the terms of the objective */
     int32_t reverse; /* the retraction moves against the step: a model that lowers neither the objective nor the gradient */
     double residual_floor;
     double residual_tolerance;
@@ -107,9 +109,14 @@ static int32_t joint_gate_evaluate(void *user, double *objective_out, double *gr
     if (!m || !objective_out || m->n < 0 || (m->n == 1 && !gradient_out)) return AIM_ERR_ARG;
     const double x = m->trial_active ? m->trial_x : m->x;
     const double delta = x - m->target;
-    *objective_out = m->offset + 0.5 * delta * delta;
+    *objective_out = m->offset + 0.5 * delta * delta + (m->trial_active ? m->rounding : 0.0);
     if (m->n == 1) gradient_out[0] = delta;
     return AIM_OK;
+}
+
+static double joint_gate_objective_scale(void *user)
+{
+    return ((const joint_gate_model *)user)->terms;
 }
 
 static int32_t joint_gate_retract(void *user, int32_t n, const double *step)
@@ -347,6 +354,29 @@ static int run_joint_noise_floor_cases(void)
     ok &= check(!report.converged && report.accepted_steps == 0 && report.noise_limited_steps == 0 &&
         report.rejected_trials > 0 && model.commit_calls == 0 && model.validate_calls == 0,
         "no step is committed on the noise of the objective");
+
+    /* the rounding follows the terms of the energy and not their total: the [8]annulene of D4h (304 hartree, terms of more than 2000)
+     * found its energy 2.8e-12 higher after a step that lowered the gradient */
+    aim_gasscf_joint_callbacks scaled = callbacks;
+    scaled.objective_scale = joint_gate_objective_scale;
+    for (int variant = 0; variant < 3; ++variant) {
+        memset(&model, 0, sizeof(model));
+        model.n = 1;
+        model.offset = -304.0;
+        model.rounding = 2.8e-12;
+        model.terms = 2000.0;
+        model.x = 5e-7;
+        model.reverse = variant == 2;
+        const int32_t status = aim_gasscf_joint_optimize(1, joint_gate_hvp, NULL, &model,
+            variant == 0 ? &callbacks : &scaled, &options, &report);
+        if (variant == 1)
+            ok &= check(status == AIM_OK && report.converged && report.noise_limited_steps == 1 && fabs(model.x) <= 1e-14,
+                "a step below the resolution of the terms of the objective is accepted on the gradient");
+        else
+            ok &= check(status == AIM_ERR_CONVERGE && report.accepted_steps == 0 && model.commit_calls == 0, variant == 0
+                ? "without the terms the same step is above the resolution of the total and is refused"
+                : "a step that raises the gradient is refused whatever the size of the terms");
+    }
 
     /* a resolved step is judged by the objective as before: no step of the same model counts as noise-limited */
     memset(&model, 0, sizeof(model));

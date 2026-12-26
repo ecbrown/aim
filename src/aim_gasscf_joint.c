@@ -16,7 +16,9 @@
  * difference of two energies of nearby states carries a few units of that rounding: 3.4 times 2.2e-16 times 75 hartree (5.7e-14) was the
  * largest difference seen in the full-valence water, whose steps below the resolution (a predicted reduction of 2e-16 at a gradient
  * of 5e-8) were rejected for lack of an energy decrease until the trust radius had collapsed. Sixteen units is above that by a
- * factor of almost five. */
+ * factor of almost five. The size is that of the terms where the caller gives it (objective_scale): the total of a larger molecule is a
+ * smaller part of its terms, and in the [8]annulene of D4h (304 hartree) a difference of 2.8e-12 was above sixteen units of the
+ * total and stopped the solve at a gradient of 5e-7. */
 enum { AIM_GASSCF_JOINT_OBJECTIVE_NOISE_UNITS = 16 };
 
 static int32_t aim_gasscf_joint_finite_vector(int32_t n, const double *v)
@@ -450,10 +452,13 @@ int32_t aim_gasscf_joint_optimize(
              * judged by the gradient, the quantity that the solve has to make small: it is accepted if the objective is not
              * worse than its own resolution and the projected gradient has fallen by the acceptance ratio. A step that the
              * objective accepts is accepted as before, and a step that lowers neither is rejected as before. */
+            double objective_size = fmax(1.0, fmax(fabs(objective), fabs(trial_objective)));
+            if (callbacks->objective_scale) {
+                const double terms = callbacks->objective_scale(user);
+                if (isfinite(terms) && terms > objective_size) objective_size = terms;
+            }
             const double noise = options->mode == AIM_GASSCF_JOINT_MINIMIZE
-                ? (double)AIM_GASSCF_JOINT_OBJECTIVE_NOISE_UNITS * DBL_EPSILON *
-                  fmax(1.0, fmax(fabs(objective), fabs(trial_objective)))
-                : 0.0;
+                ? (double)AIM_GASSCF_JOINT_OBJECTIVE_NOISE_UNITS * DBL_EPSILON * objective_size : 0.0;
             const int noise_accept = !resolved_accept && noise > 0.0 && predicted <= noise && actual >= -noise &&
                 trial_norm < (1.0 - options->acceptance_ratio) * gradient_norm;
             if (resolved_accept || noise_accept) {
