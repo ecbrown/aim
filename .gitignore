@@ -75,7 +75,7 @@ docs/assets/scenes.js
 *.nb
 *.wl
 *.wls
-*.lean
+/lean/.lake/
 __pycache__/
 *.pyc
 *.swp

@@ -4,7 +4,7 @@
  * Parses CONVENTIONS.md directly in portable ISO C17 and asserts:
  *   1. Version, physical constants, signs, Keith 1..84 table, and Spherical/Cartesian
  *      shell sizes (s..i, l = 0..6) in aim.h match aim.conventions.v1;
- *   2. Zero Wolfram Notebook/source (.nb, .wl, .wls) or Lean (.lean) files exist anywhere in source directories,
+ *   2. Zero Wolfram Notebook/source (.nb, .wl, .wls) files exist anywhere in source directories, and Lean (.lean) files only in lean/,
  *      zero Python files exist under tools/ outside the C-code generators gen_selector_registry.py,
  *      gen_ints_reference.py, gen_lebedev.py, gen_nuclear_mass_table.py and gen_dyall_v2z.py,
  *      all C/header filenames in include/src/tests/examples are lowercase without case collisions,
@@ -60,7 +60,7 @@ static int contains_word_ci(const char *buf, size_t len, const char *needle)
     return 0;
 }
 
-enum lang_dir { LANG_ROOT, LANG_TOOLS, LANG_OTHER };
+enum lang_dir { LANG_ROOT, LANG_TOOLS, LANG_LEAN, LANG_OTHER };
 
 static int check_language_entry(const char *name, const char *path, int directory, enum lang_dir parent);
 
@@ -113,12 +113,16 @@ static int check_language_entry(const char *name, const char *path, int director
         if (parent == LANG_ROOT && (strcmp(name, ".git") == 0 || strcmp(name, "upload") == 0 ||
                                     strcmp(name, "build") == 0 || strncmp(name, "build-", 6) == 0))
             return 0;
+        if (parent == LANG_ROOT && strcmp(name, "lean") == 0) return check_languages(path, LANG_LEAN);
+        if (parent == LANG_LEAN && strcmp(name, ".lake") == 0) return 0; /* untracked build products */
+        if (parent == LANG_LEAN && strcmp(name, "AimProofs") == 0) return check_languages(path, LANG_LEAN);
         if (strcmp(name, "lean") == 0) {
             fprintf(stderr, "FAIL: forbidden Lean source directory: %s\n", path);
             return 1;
         }
         return check_languages(path, parent == LANG_ROOT && strcmp(name, "tools") == 0 ? LANG_TOOLS : LANG_OTHER);
     }
+    if (parent == LANG_LEAN && has_ext_ci(name, ".lean")) return 0;
     if (has_ext_ci(name, ".py")) {
         if (parent == LANG_TOOLS && (strcmp(name, "gen_selector_registry.py") == 0 ||
                                     strcmp(name, "gen_ints_reference.py") == 0 ||
