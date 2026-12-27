@@ -1,5 +1,6 @@
 # Copyright (C) 2026 Eric C. Brown
 # Vendored upstream basis data is kept byte-exact; whitespace checks do not apply to it.
 tools/data/dyall-v2z/dyall.v2z -whitespace
-# Molden files are kept as the programs that wrote them left them.
+# Files written by other programs are kept as those programs left them.
 tests/data/molden/*.molden -whitespace
+tests/data/psh2_dimer_openlowdin.wfx -whitespace
