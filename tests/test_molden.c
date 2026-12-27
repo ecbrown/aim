@@ -806,6 +806,46 @@ static void case_declaration(void)
         }
         (void)remove(out);
     }
+    /* the names and element numbers that critic2 requires, from the import and from a rewrite of its WFX */
+    {
+        const char *files[2] = {SCRATCH "elements.wfx", SCRATCH "elements_again.wfx"};
+        CHECK(aim_molden_to_wfx(DATA "pyscf_h2o_rhf_631g.molden", files[0], NULL, NULL) == AIM_OK, "conversion for the element sections");
+        aim_wfn *w = load(files[0], NULL, NULL, NULL, NULL);
+        CHECK(w && aim_wfn_write_wfx3(w, files[1]) == AIM_OK, "rewrite for the element sections");
+        if (w) aim_wfn_destroy(w);
+        for (int k = 0; k < 2; ++k) {
+            size_t len = 0;
+            char *doc = read_all(files[k], &len);
+            const char *end = NULL, *names = doc ? tag_span(doc, "Nuclear Names", &end) : NULL;
+            char sym[3][8] = {"", "", ""};
+            int z[3] = {0, 0, 0};
+            CHECK(names && sscanf(names, "%7s %7s %7s", sym[0], sym[1], sym[2]) == 3 && strcmp(sym[0], "O1") == 0 &&
+                      strcmp(sym[1], "H2") == 0 && strcmp(sym[2], "H3") == 0, "%s: names %s %s %s", files[k], sym[0], sym[1], sym[2]);
+            const char *numbers = doc ? tag_span(doc, "Atomic Numbers", &end) : NULL;
+            CHECK(numbers && sscanf(numbers, "%d %d %d", &z[0], &z[1], &z[2]) == 3 && z[0] == 8 && z[1] == 1 && z[2] == 1,
+                  "%s: element numbers %d %d %d", files[k], z[0], z[1], z[2]);
+            /* a ghost centre has no element number: the rewrite then has neither section */
+            if (k == 1 && doc) {
+                char *ghost = with_replaced(doc, "<Nuclear Charges>\n 8.0000000000000000e+00", "<Nuclear Charges>\n 0.0000000000000000e+00");
+                char *bare = ghost ? with_replaced(ghost, "<Atomic Numbers>\n 8", "<Atomic Numbers>\n 0") : NULL;
+                const char *in = SCRATCH "elements_ghost.wfx", *back = SCRATCH "elements_ghost_again.wfx";
+                CHECK(bare && write_text(in, bare), "cannot write the file with a ghost centre");
+                aim_wfn *g = load(in, NULL, NULL, NULL, NULL);
+                CHECK(g && aim_wfn_write_wfx3(g, back) == AIM_OK, "rewrite of the file with a ghost centre");
+                if (g) aim_wfn_destroy(g);
+                char *text = read_all(back, &len);
+                CHECK(text && !strstr(text, "<Nuclear Names>") && !strstr(text, "<Atomic Numbers>"),
+                      "a file with a ghost centre was given element names or numbers");
+                free(text);
+                free(bare);
+                free(ghost);
+                (void)remove(in);
+                (void)remove(back);
+            }
+            free(doc);
+            (void)remove(files[k]);
+        }
+    }
     /* the same file without a declaration: unavailable, whatever its occupations */
     {
         const char *out = SCRATCH "undeclared.wfx";

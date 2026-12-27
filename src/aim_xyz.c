@@ -58,6 +58,16 @@ AIM_INTERNAL AIM_MAYBE_UNUSED const char *aim_element_symbol(int32_t z)
     return (z >= 1 && z <= 118) ? aim_xyz_sym[z] : NULL;
 }
 
+/* Whether every nuclear charge is that of an element. critic2 and other readers of WFX files require the sections <Nuclear Names> and
+ * <Atomic Numbers>; AIM writes them where this holds. A ghost centre, a fractional charge or an antinucleus has no element number, and
+ * the file then has neither section. */
+AIM_INTERNAL AIM_MAYBE_UNUSED int32_t aim_charges_are_elements(const double *Z, int32_t n)
+{
+    for (int32_t a = 0; a < n; ++a)
+        if (!(Z[a] >= 1.0 && Z[a] <= 118.0 && Z[a] == trunc(Z[a]))) return 0;
+    return n > 0;
+}
+
 static int aim_xyz_lookup_element(const char *tok, double *z_out, double *mass_out)
 {
     const char *const *sym = aim_xyz_sym;

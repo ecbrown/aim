@@ -913,6 +913,14 @@ static int32_t aim_wfx_write(const aim_wfn *wfn, const char *path, char **buffer
         }
         aim_wfx_output_printf(out, "</Molecular Orbital Spin Types>\n");
     }
+    if (aim_charges_are_elements(wfn->atomic_Z, wfn->n_atoms)) {
+        aim_wfx_output_printf(out, "<Nuclear Names>\n");
+        for (int32_t a = 0; a < wfn->n_atoms; ++a)
+            aim_wfx_output_printf(out, " %s%d\n", aim_element_symbol((int32_t)wfn->atomic_Z[a]), (int)a + 1);
+        aim_wfx_output_printf(out, "</Nuclear Names>\n<Atomic Numbers>\n");
+        for (int32_t a = 0; a < wfn->n_atoms; ++a) aim_wfx_output_printf(out, " %d\n", (int)wfn->atomic_Z[a]);
+        aim_wfx_output_printf(out, "</Atomic Numbers>\n");
+    }
     aim_wfx_output_printf(out, "<Nuclear Charges>\n");
     for (int32_t a = 0; a < wfn->n_atoms; ++a) aim_wfx_output_printf(out, " %.16e\n", wfn->atomic_Z[a]);
     aim_wfx_output_printf(out, "</Nuclear Charges>\n<Nuclear Cartesian Coordinates>\n");

@@ -1976,6 +1976,16 @@ char *aim_molden_buffer_to_wfx(const char *buf, size_t len, const aim_molden_opt
             for (int32_t i = 0; i < n_sel; ++i) aim_molden_sb_printf(&sb, " %s\n", m.mos[sel[i]].spin == AIM_SPIN_BETA ? "Beta" : "Alpha");
             aim_molden_sb_printf(&sb, "</Molecular Orbital Spin Types>\n");
         }
+        int elements = m.n_atoms > 0;
+        for (int32_t a = 0; a < m.n_atoms; ++a) elements = elements && aim_charges_are_elements(&m.atoms[a].z_col, 1);
+        if (elements) {
+            aim_molden_sb_printf(&sb, "<Nuclear Names>\n");
+            for (int32_t a = 0; a < m.n_atoms; ++a)
+                aim_molden_sb_printf(&sb, " %s%d\n", aim_element_symbol((int32_t)m.atoms[a].z_col), (int)a + 1);
+            aim_molden_sb_printf(&sb, "</Nuclear Names>\n<Atomic Numbers>\n");
+            for (int32_t a = 0; a < m.n_atoms; ++a) aim_molden_sb_printf(&sb, " %d\n", (int)m.atoms[a].z_col);
+            aim_molden_sb_printf(&sb, "</Atomic Numbers>\n");
+        }
         aim_molden_sb_printf(&sb, "<Nuclear Charges>\n");
         for (int32_t a = 0; a < m.n_atoms; ++a) aim_molden_sb_printf(&sb, " %.16e\n", m.atoms[a].z_col);
         aim_molden_sb_printf(&sb, "</Nuclear Charges>\n<Nuclear Cartesian Coordinates>\n");
