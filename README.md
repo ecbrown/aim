@@ -1,7 +1,7 @@
 # aim (1.2.0) — Atoms in Molecules
 
-> **Development branch.** This is unfinished work toward AIM 1.3.0. It is built on AIM 1.2.0, which has not been released yet, so the
-> 1.2.0 release links below do not work until it is. For a finished version, use the latest tagged release. To try this branch:
+> **Development branch.** This is unfinished work toward AIM 1.3.0. It is built on AIM 1.2.0, the latest
+> release. For a finished version, use that release. To try this branch:
 > `git clone --branch dev https://github.com/ecbrown/aim.git`, then follow the build steps below and, for a first calculation,
 > "From nothing to a first analysis" in the manual.
 
