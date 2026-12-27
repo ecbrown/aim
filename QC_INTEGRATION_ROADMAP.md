@@ -63,6 +63,7 @@ Most users have a Born–Oppenheimer wavefunction from a standard program and a 
 | Familiar molecules | glycine, caffeine | uracil, aspirin |
 | Ionic or covalent? | LiF, HF, N₂ | |
 | Dative bond | H₃N–BH₃ | |
+| Is there a boron–boron bond? | diborane | |
 | Does the basis set matter? | water in several basis sets | |
 | A wavefunction from another program | Molden files, for example from ORCA | |
 
@@ -73,6 +74,15 @@ The examples are installed with AIM, appear in the manual and on the site, and c
 *The molecules in the browser.* The analyzer page (`docs/playground.html`) gets a menu of these molecules, grouped by question, in place of its three buttons. Choosing one loads the RHF wavefunction that PySCF computed for the example and shows its stored AIM results at once, so the page and the manual give the same numbers; the analysis can also be run again in the browser. The page states the method, the basis set and the source of the geometry, and offers the wavefunction file for download. Typing a geometry stays possible for small molecules. That route uses the built-in code-test basis, and the page says that it is not for chemistry. A test checks that every entry of the menu loads and that its stored results agree with a new analysis.
 
 *Two routes from PySCF.* The examples use an unmodified PySCF and its Molden files, so that nobody needs a modified program to try AIM. The PySCF branch with the AIM bridge, which runs AIM in memory and writes AIM-WFX and AIM-H5 files, is qualified on the same molecules and must give the same numbers.
+
+*Any PySCF calculation, by a newcomer or an AI agent.* Somebody who has only the public repository must be able to take a finished PySCF calculation and get either a correct result or a clear reason why there is none.
+
+- `AGENTS.md` opens with a section on using AIM, apart from the rules for developing it: how to install it, the commands, and a table of what each kind of calculation can give (RHF and UHF; Kohn–Sham; MP2, CCSD and CASSCF; effective core potentials; periodic and four-component states).
+- A PySCF guide for users, and a short script that takes a finished calculation, exports the density that belongs to its method, records the method, and says what AIM can and cannot compute from it. The script works with an unmodified PySCF.
+- Basin interaction energies of Kohn–Sham states from an unmodified PySCF. A Molden file does not name the functional, so AIM refuses them today. A functional that AIM does not support is refused by name.
+- The check: an agent that has not seen the project gets the repository and a set of PySCF calculations, some of which AIM must refuse. What stops it is corrected, and the check is repeated before the release.
+
+*Bond paths.* A picture shows a bond path dashed where the Laplacian of the density is positive at its bond critical point, and solid where it is negative, in the SVG, 3D PDF and browser views. The two bridges of diborane are the example.
 
 *Atomic polarizabilities.* One worked example divides the static polarizability of an ordinary molecule into atomic contributions. The contributions must sum to AIM's molecular value, and that value must agree with finite-field calculations of the same state and basis in PySCF.
 
