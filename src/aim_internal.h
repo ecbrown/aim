@@ -3303,6 +3303,7 @@ AIM_INTERNAL void aim_freq_rdm_blocks_free(void *blocks, int32_t count);
 /* Element symbol of atomic number z in 1..118, else NULL. */
 AIM_INTERNAL const char *aim_element_symbol(int32_t z);
 AIM_INTERNAL int32_t aim_charges_are_elements(const double *Z, int32_t n);
+AIM_INTERNAL int aim_det_spin_occ(const aim_wfn *wfn, int32_t i, int *na, int *nb);
 
 AIM_INTERNAL int32_t aim_flow_center_for_attractor(const aim_density_source *source, const double xyz[3]);
 

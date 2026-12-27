@@ -1428,7 +1428,7 @@ static int32_t aim_setter_failed(aim_wfn *wfn, int32_t rc)
 }
 
 /* Alpha and beta occupations of orbital i in the determinant: returns 0 if the occupation is not that of one */
-static int aim_det_spin_occ(const aim_wfn *wfn, int32_t i, int *na, int *nb)
+AIM_INTERNAL int aim_det_spin_occ(const aim_wfn *wfn, int32_t i, int *na, int *nb)
 {
     double occ = wfn->no_occ[i];
     int spin = wfn->no_spin ? wfn->no_spin[i] : AIM_SPIN_ANY;

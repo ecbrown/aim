@@ -1976,6 +1976,15 @@ char *aim_molden_buffer_to_wfx(const char *buf, size_t len, const aim_molden_opt
             for (int32_t i = 0; i < n_sel; ++i) aim_molden_sb_printf(&sb, " %s\n", m.mos[sel[i]].spin == AIM_SPIN_BETA ? "Beta" : "Alpha");
             aim_molden_sb_printf(&sb, "</Molecular Orbital Spin Types>\n");
         }
+        int closed_shell = !unrestricted && n_sel > 0;
+        for (int32_t i = 0; i < n_sel; ++i) closed_shell = closed_shell && fabs(m.mos[sel[i]].occ - 2.0) <= AIM_OCC_TOL;
+        if (closed_shell) { /* as aim_wfx_write.c does: Multiwfn requires these sections */
+            aim_molden_sb_printf(&sb, "<Number of Alpha Electrons>\n %d\n</Number of Alpha Electrons>\n", (int)n_sel);
+            aim_molden_sb_printf(&sb, "<Number of Beta Electrons>\n %d\n</Number of Beta Electrons>\n", (int)n_sel);
+            aim_molden_sb_printf(&sb, "<Molecular Orbital Spin Types>\n");
+            for (int32_t i = 0; i < n_sel; ++i) aim_molden_sb_printf(&sb, " Alpha and Beta\n");
+            aim_molden_sb_printf(&sb, "</Molecular Orbital Spin Types>\n");
+        }
         int elements = m.n_atoms > 0;
         for (int32_t a = 0; a < m.n_atoms; ++a) elements = elements && aim_charges_are_elements(&m.atoms[a].z_col, 1);
         if (elements) {

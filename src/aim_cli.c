@@ -3127,6 +3127,90 @@ static int ends_with_ci(const char *s, const char *suf)
     return 1;
 }
 
+/* Multiwfn reads the total energy and the virial ratio of a WFX file without asking whether they are there, and stops at the end of
+ * the file when they are not. A converted file that names no energy is given AIM's own, computed from the orbitals, where AIM evaluates the
+ * Hamiltonian of the state and has its pair density. <AIM Computed Energy> marks both numbers as AIM's, so that no later step takes them for the energy
+ * of the source program (aim_h5_wfx.c leaves them out of a container). Otherwise the file is left as it is and the reason is printed. */
+static int32_t cli_wfx_add_energy(const char *path)
+{
+    static const char end_tag[] = "<End of WFX File>";
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return AIM_ERR_IO;
+    long size = fseek(fp, 0, SEEK_END) == 0 ? ftell(fp) : -1;
+    char *text = size >= 0 && fseek(fp, 0, SEEK_SET) == 0 ? (char *)malloc((size_t)size + 1u) : NULL;
+    const int read_ok = text && fread(text, 1, (size_t)size, fp) == (size_t)size;
+    (void)fclose(fp);
+    if (!read_ok) {
+        free(text);
+        return AIM_ERR_IO;
+    }
+    text[size] = '\0';
+    char *end = strstr(text, end_tag);
+    if (end) { /* these come from the source or not at all; a value is never made up for them */
+        static const char *const required[] = {"Nuclear Names", "Atomic Numbers", "Number of Alpha Electrons", "Number of Beta Electrons",
+                                               "Molecular Orbital Energies", "Molecular Orbital Spin Types"};
+        int missing = 0;
+        for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); ++i) {
+            char tag[64];
+            (void)snprintf(tag, sizeof(tag), "<%s>", required[i]);
+            if (strstr(text, tag)) continue;
+            printf("%s%s", missing++ ? ", " : "NOTE: the source does not give sections that Multiwfn requires: ", tag);
+        }
+        if (missing) printf("\n");
+    }
+    if (!end || strstr(text, "<Energy = T + Vne + Vee + Vnn>") || strstr(text, "<Virial Ratio (-V/T)>")) {
+        free(text);
+        return AIM_OK;
+    }
+    const char *why = "AIM cannot evaluate the energy of this state";
+    aim_energy_breakdown e;
+    memset(&e, 0, sizeof(e));
+    int have = 0;
+    char reason[96] = "";
+    /* several states or frames in one file: no single energy belongs to it */
+    if (!strstr(text, "<State Specific 1-RDMs>") && !strstr(text, "<Time-Dependent Wavefunction Frames>")) {
+        aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, 0);
+        aim_wfn *w = aim_wfn_load_file(path, NULL, NULL, NULL, NULL);
+        if (w && aim_wfn_pair_density_unavailable(w, reason, sizeof(reason)) != 0) {
+            why = strcmp(reason, "molden_no_method_record") == 0
+                      ? "the file does not say that its state is Hartree-Fock; if it is, convert with --declare-determinant hf"
+                      : "the state has no pair density";
+        } else if (w && aim_wfn_one_electron_operator_evaluated(w, NULL, 0) == 1 && aim_recompute_total_energy(ctx, w, NULL, &e) == AIM_OK) {
+            have = isfinite(e.e_total) && isfinite(e.e_kinetic) && e.e_kinetic > 0.0 && e.e_uniform_electric == 0.0 && e.n_external_charges == 0;
+        }
+        if (w) aim_wfn_destroy(w);
+        if (ctx) aim_ctx_destroy(ctx);
+    }
+    int32_t rc = AIM_OK;
+    if (!have) {
+        printf("NOTE: %s has no total energy or virial ratio, which Multiwfn requires: %s\n", path, why);
+    } else {
+        char stage[2048];
+        const int n = snprintf(stage, sizeof(stage), "%s.energy.%d", path, aim_cli_pid());
+        if (n < 0 || (size_t)n >= sizeof(stage) || !cli_reserve_file(stage)) {
+            free(text);
+            return AIM_ERR_IO;
+        }
+        fp = fopen(stage, "wb");
+        int ok = fp != NULL;
+        if (fp) {
+            ok = fwrite(text, 1, (size_t)(end - text), fp) == (size_t)(end - text) &&
+                 fprintf(fp, "<Energy = T + Vne + Vee + Vnn>\n %.16e\n</Energy = T + Vne + Vee + Vnn>\n"
+                             "<Virial Ratio (-V/T)>\n %.16e\n</Virial Ratio (-V/T)>\n<AIM Computed Energy>\n 1\n</AIM Computed Energy>\n",
+                         e.e_total, (e.e_kinetic - e.e_total) / e.e_kinetic) > 0 &&
+                 fputs(end, fp) >= 0;
+            if (fclose(fp) != 0) ok = 0;
+        }
+        if (ok) ok = aim_cli_replace_file(stage, path) == AIM_OK;
+        if (!ok) {
+            (void)remove(stage);
+            rc = AIM_ERR_IO;
+        }
+    }
+    free(text);
+    return rc;
+}
+
 static int cmd_convert(int argc, char **argv)
 {
     int32_t declare = AIM_MOLDEN_DECLARE_NONE;
@@ -3156,6 +3240,7 @@ static int cmd_convert(int argc, char **argv)
         int32_t crc = (tn < 0 || (size_t)tn >= sizeof(tmp_wfx) || !cli_reserve_file(tmp_wfx)) ? AIM_ERR_IO
                       : aim_molden_to_wfx(src, tmp_wfx, &mopt, NULL);
         if (crc == AIM_OK) crc = aim_convert_container(tmp_wfx, dst);
+        if (crc == AIM_OK && ends_with_ci(dst, ".wfx")) crc = cli_wfx_add_energy(dst);
         (void)remove(tmp_wfx);
         if (crc != AIM_OK) {
             fprintf(stderr, "ERROR: aim_convert_container(%s -> %s) rc=%d\n", src, dst, (int)crc);
@@ -3180,6 +3265,7 @@ static int cmd_convert(int argc, char **argv)
         int32_t rc = aim_wfn_write_wfx3(wx, tmp_wfx);
         aim_wfn_destroy(wx);
         if (rc == AIM_OK) rc = aim_convert_container(tmp_wfx, dst);
+        if (rc == AIM_OK && ends_with_ci(dst, ".wfx")) rc = cli_wfx_add_energy(dst);
         (void)remove(tmp_wfx);
         if (rc != AIM_OK) {
             fprintf(stderr, "ERROR: aim_convert_container(%s -> %s) rc=%d\n", src, dst, (int)rc);
@@ -3191,6 +3277,7 @@ static int cmd_convert(int argc, char **argv)
     }
 
     int32_t rc = aim_convert_container(src, dst);
+    if (rc == AIM_OK && ends_with_ci(dst, ".wfx") && !ends_with_ci(src, ".wfx")) rc = cli_wfx_add_energy(dst); /* a WFX is copied as it is */
     if (rc != AIM_OK) {
         fprintf(stderr, "ERROR: aim_convert_container(%s -> %s) rc=%d\n", src, dst, (int)rc);
         cli_print_error_detail();

@@ -351,6 +351,40 @@ int32_t aim_md_int1e_rel_scalar(
     return AIM_OK;
 }
 
+/* The exchange energy of a determinant of real orbitals (xc_is_det_exchange), from the exchange matrices of its spin densities */
+static int32_t aim_det_exchange_energy(aim_ctx *ctx, const aim_ints *ints, const aim_wfn *wfn, double *ex_out)
+{
+    const size_t n = (size_t)wfn->nao, n2 = n * n;
+    if (n2 > SIZE_MAX / sizeof(double) / 2u) return AIM_ERR_RANGE;
+    double *D = (double *)calloc(2u * n2, sizeof(double)), *K = (double *)calloc(2u * n2, sizeof(double));
+    int32_t rc = (D && K) ? AIM_OK : AIM_ERR_NOMEM;
+    int equal = 1; /* the two spins have the same density */
+    for (int32_t i = 0; i < wfn->n_no && rc == AIM_OK; ++i) {
+        int occ[2];
+        if (!aim_det_spin_occ(wfn, i, &occ[0], &occ[1])) {
+            rc = AIM_ERR_UNSUPPORTED;
+            break;
+        }
+        if (occ[0] != occ[1]) equal = 0;
+        const double *c = wfn->no_C + (size_t)i * n;
+        for (int s = 0; s < 2 && rc == AIM_OK; ++s) {
+            if (occ[s] != 0) rc = aim_dger(wfn->nao, wfn->nao, (double)occ[s], c, c, D + (size_t)s * n2, wfn->nao);
+        }
+    }
+    const int32_t n_dm = equal ? 1 : 2;
+    if (rc == AIM_OK) rc = aim_ints_jk(ctx, ints, n_dm, D, AIM_INTS_TAU_DEFAULT, NULL, K, NULL);
+    double sum = 0.0;
+    for (int32_t s = 0; s < n_dm && rc == AIM_OK; ++s) {
+        double t = 0.0;
+        rc = aim_md_dot_span(n2, D + (size_t)s * n2, K + (size_t)s * n2, &t);
+        sum += t;
+    }
+    if (rc == AIM_OK) *ex_out = -0.5 * (equal ? 2.0 : 1.0) * sum;
+    free(D);
+    free(K);
+    return rc;
+}
+
 int32_t aim_recompute_total_energy(
     aim_ctx *ctx, const aim_wfn *wfn, const aim_ints *ints_opt,
     aim_energy_breakdown *out)
@@ -415,9 +449,18 @@ int32_t aim_recompute_total_energy(
 
         /* Each signed pair mode contributes lambda/2 times its Coulomb self integral.
          * The determinant and active 2-RDM constructors both use this representation. */
-        double *mode_scr = (!wfn->xc_ao_mats && wfn->n_xc_modes > 0) ? (double *)malloc(n2 * sizeof(double)) : NULL;
-        if (!wfn->xc_ao_mats && wfn->n_xc_modes > 0 && !mode_scr) rc = AIM_ERR_NOMEM;
-        for (int32_t m = -1; m < wfn->n_xc_modes && rc == AIM_OK && !pair_missing; ++m) {
+        int32_t n_modes = wfn->n_xc_modes;
+        if (rc == AIM_OK && !pair_missing && n_modes > 0 && wfn->xc_is_det_exchange && !wfn->mo_C_im) {
+            /* One determinant of real orbitals: the sum over the n (n + 1) / 2 pairs of orbitals is -1/2 tr(P_s K[P_s]) over the spins s,
+             * from one pass over the integrals in place of one for each pair. The modes of a Kohn-Sham model carry the coefficient of
+             * exact exchange in their weights (aim_ks_wfn.c); the orbitals do not, so it is applied here. */
+            rc = aim_det_exchange_energy(ctx, use_ints, wfn, &out->e_xc_or_K);
+            if (wfn->ks_defined) out->e_xc_or_K *= wfn->ks_def.exact_exchange[0];
+            n_modes = 0;
+        }
+        double *mode_scr = (!wfn->xc_ao_mats && n_modes > 0) ? (double *)malloc(n2 * sizeof(double)) : NULL;
+        if (!wfn->xc_ao_mats && n_modes > 0 && !mode_scr) rc = AIM_ERR_NOMEM;
+        for (int32_t m = -1; m < n_modes && rc == AIM_OK && !pair_missing; ++m) {
             const double *mode = m < 0 ? P : aim_wfn_xc_mode_dense(wfn, m, mode_scr);
             if (!mode) { rc = AIM_ERR_UNSUPPORTED; break; }
             rc = aim_ints_jk(ctx, use_ints, 1, mode, AIM_INTS_TAU_DEFAULT, J, NULL, NULL);

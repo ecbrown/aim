@@ -3018,8 +3018,10 @@ static int aim_h5_write_scalar_or_wide(
         double net_chg = z_tot - wfn->nelec;
         if (has_nuclei) (void)aim_h5_block_reals_span(buf, end, "Net Charge", 1, &net_chg);
         double etot = 0.0, vir = 2.0;
-        int has_e = has_nuclei && aim_h5_block_reals_span(buf, end, "Energy = T + Vne + Vee + Vnn", 1, &etot);
-        int has_v = has_nuclei && aim_h5_block_reals_span(buf, end, "Virial Ratio (-V/T)", 1, &vir);
+        /* an energy that AIM computed for a converted WFX (aim convert) is not the source program's and is not stored as such */
+        const int own_e = has_nuclei && strstr(buf, "<AIM Computed Energy>") != NULL;
+        int has_e = has_nuclei && !own_e && aim_h5_block_reals_span(buf, end, "Energy = T + Vne + Vee + Vnn", 1, &etot);
+        int has_v = has_nuclei && !own_e && aim_h5_block_reals_span(buf, end, "Virial Ratio (-V/T)", 1, &vir);
 
         (void)aim_h5_h5_put_str_attr(fid, "title", title);
         int file_has_pair_unavail = has_nuclei ? (strstr(buf, "<AIM Pair Density Unavailable>") != NULL)
@@ -5634,6 +5636,11 @@ static char *aim_h5_read_as_wfx_buf_ex(
     if (has_nb) aim_h5_sbuf_printf(&sb, "<Number of Beta Electrons>\n %d\n</Number of Beta Electrons>\n", (int)nb);
     if (has_mult) aim_h5_sbuf_printf(&sb, "<Electronic Spin Multiplicity>\n %d\n</Electronic Spin Multiplicity>\n", (int)mult);
     aim_h5_sbuf_printf(&sb, "<Model>\n %s\n</Model>\n", model);
+    if (atn && n_atn == (size_t)n_atoms && aim_charges_are_elements(atn, n_atoms)) {
+        aim_h5_sbuf_printf(&sb, "<Nuclear Names>\n");
+        for (int32_t a = 0; a < n_atoms; ++a) aim_h5_sbuf_printf(&sb, " %s%d\n", aim_element_symbol((int32_t)atn[a]), (int)a + 1);
+        aim_h5_sbuf_printf(&sb, "</Nuclear Names>\n");
+    }
     if (atn && n_atn == (size_t)n_atoms) {
         aim_h5_sbuf_printf(&sb, "<Atomic Numbers>\n");
         for (int32_t a = 0; a < n_atoms; ++a) aim_h5_sbuf_printf(&sb, " %d\n", (int)floor(atn[a] + 0.5));
@@ -5691,6 +5698,15 @@ static char *aim_h5_read_as_wfx_buf_ex(
                 aim_h5_sbuf_printf(&sb, "</Molecular Orbital Spin Types>\n");
             }
             free(sp_arr);
+        } else if (!is_spinor && has_na && has_nb && na == nb && (int64_t)na == (int64_t)n_mo_occ) {
+            /* every orbital doubly occupied: the labels, which Multiwfn requires, follow from the occupations */
+            int closed_shell = 1;
+            for (int64_t im = 0; im < (int64_t)n_mo_occ; ++im) closed_shell = closed_shell && fabs(occ[im] - 2.0) <= AIM_OCC_TOL;
+            if (closed_shell) {
+                aim_h5_sbuf_printf(&sb, "<Molecular Orbital Spin Types>\n");
+                for (int64_t im = 0; im < (int64_t)n_mo_occ; ++im) aim_h5_sbuf_printf(&sb, " Alpha and Beta\n");
+                aim_h5_sbuf_printf(&sb, "</Molecular Orbital Spin Types>\n");
+            }
         }
         aim_h5_sbuf_printf(&sb, "<Molecular Orbital Primitive Coefficients>\n");
         for (int32_t im = 0; im < n_mo_occ; ++im) {

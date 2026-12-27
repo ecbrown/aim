@@ -1424,6 +1424,8 @@ Select *Negative Laplacian* to plot latexmath:[L] or *Zero Laplacian* to see the
 
 With an AIM-H5 file, `aim grid molecule.aimh5 --field negative_laplacian --cube concentration.cube` exports the three-dimensional field in electrons per bohr to the fifth power. Choose `--field laplacian` for the opposite sign. Both fields have the same zero surface.
 
+To take a wavefunction to critic2 or Multiwfn, convert it to a WFX: `aim convert water.molden water.wfx --declare-determinant hf`. Multiwfn requires the total energy and the virial ratio in the file; AIM computes them from the orbitals of a Hartree–Fock state, and for any other state it says that they are missing.
+
 Use `aim convert` to exchange wavefunction data among `.aimh5`, `.wfx`, and supported JSON containers. An XYZ geometry can seed a calculation with the built-in basis, which is a code-test basis: it serves partitioning a density and exercising the code, not energies, states or response properties (use a host-computed wavefunction for chemistry). Regional integrals and calculation metadata require an output format that represents those fields. `aim graph`, `refine` and `grid` update the container they are given; copy it first to keep the original. Every output name that AIM chooses ends in `.aimh5` (`aim run molecule.wfx` writes `molecule.aimh5`, also with a bare `--h5`); a path you type with `.h5` or `.aimh5` is written as typed, and a host program's `<job>.h5` is never overwritten.
 
 [source,sh]

@@ -912,6 +912,18 @@ static int32_t aim_wfx_write(const aim_wfn *wfn, const char *path, char **buffer
                                                                         : "Alpha and Beta");
         }
         aim_wfx_output_printf(out, "</Molecular Orbital Spin Types>\n");
+    } else {
+        /* every orbital doubly occupied: the counts and labels follow from the occupations. Multiwfn reads them without asking
+         * whether they are there. AIM itself reads "Alpha and Beta" as no label. */
+        int closed_shell = wfn->n_no > 0 && wfn->nelec == 2.0 * wfn->n_no;
+        for (int32_t im = 0; im < wfn->n_no; ++im) closed_shell = closed_shell && wfn->no_occ[im] == 2.0;
+        if (closed_shell) {
+            aim_wfx_output_printf(out, "<Number of Alpha Electrons>\n %d\n</Number of Alpha Electrons>\n", (int)wfn->n_no);
+            aim_wfx_output_printf(out, "<Number of Beta Electrons>\n %d\n</Number of Beta Electrons>\n", (int)wfn->n_no);
+            aim_wfx_output_printf(out, "<Molecular Orbital Spin Types>\n");
+            for (int32_t im = 0; im < wfn->n_no; ++im) aim_wfx_output_printf(out, " Alpha and Beta\n");
+            aim_wfx_output_printf(out, "</Molecular Orbital Spin Types>\n");
+        }
     }
     if (aim_charges_are_elements(wfn->atomic_Z, wfn->n_atoms)) {
         aim_wfx_output_printf(out, "<Nuclear Names>\n");

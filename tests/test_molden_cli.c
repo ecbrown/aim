@@ -299,6 +299,58 @@ static void case_inputs(void)
               "the WFX made from a Molden file has no import record");
         if (wx) aim_wfn_destroy(wx);
     }
+    /* its state is not declared: no energy is written, and the way to one is named */
+    CHECK(strstr(out, "--declare-determinant hf") != NULL, "aim convert does not say why the WFX has no energy:\n%s", out);
+    (void)remove(h5);
+    /* declared Hartree-Fock: the energy and the virial ratio that Multiwfn requires, marked as AIM's and kept out of a container */
+    (void)snprintf(cmd, sizeof(cmd), "\"%s\" convert \"%s\" \"%s\" --declare-determinant hf 2>&1", AIM_CLI_BIN_PATH, h2, h5);
+    CHECK(run_capture(cmd, out, sizeof(out)) == 0 && exists(h5), "aim convert of a declared Molden file to WFX:\n%s", out);
+    {
+        static char text[400000];
+        FILE *fp = fopen(h5, "rb");
+        const size_t got = fp ? fread(text, 1, sizeof(text) - 1u, fp) : 0;
+        if (fp) (void)fclose(fp);
+        text[got] = '\0';
+        const char *pe = strstr(text, "<Energy = T + Vne + Vee + Vnn>"), *pv = strstr(text, "<Virial Ratio (-V/T)>");
+        const char *pc = strstr(text, "</Molecular Orbital Primitive Coefficients>");
+        CHECK(pe && pv && pc && pc < pe && pe < pv && strstr(text, "<AIM Computed Energy>") != NULL, "the declared WFX has no marked energy after the orbitals");
+        aim_wfn *wd = aim_wfn_load_file(h5, NULL, NULL, NULL, NULL);
+        aim_energy_breakdown eb;
+        CHECK(wd && aim_recompute_total_energy(NULL, wd, NULL, &eb) == AIM_OK, "the declared WFX has no computable energy");
+        if (wd && pe && pv) {
+            const double e = strtod(strchr(pe, '\n'), NULL), v = strtod(strchr(pv, '\n'), NULL);
+            CHECK(fabs(e - eb.e_total) < 1e-10 && e < -1.0 && e > -1.2, "energy %.12f, recomputed %.12f", e, eb.e_total);
+            CHECK(fabs(v - (eb.e_kinetic - eb.e_total) / eb.e_kinetic) < 1e-10 && v > 1.5 && v < 2.5, "virial ratio %.12f", v);
+        }
+        if (wd) aim_wfn_destroy(wd);
+        CHECK(strstr(text, "<Number of Alpha Electrons>\n 1\n") && strstr(text, "<Number of Beta Electrons>\n 1\n") &&
+                  strstr(text, "<Molecular Orbital Spin Types>\n Alpha and Beta\n"), "the closed-shell WFX has no electron counts or spin labels");
+        const char *box = SCRATCH "inputs_convert_energy.aimh5";
+        (void)remove(box);
+        (void)snprintf(cmd, sizeof(cmd), "\"%s\" convert \"%s\" \"%s\" 2>&1", AIM_CLI_BIN_PATH, h5, box);
+        double source = 0.0;
+        CHECK(run_capture(cmd, out, sizeof(out)) == 0 && aim_h5_read_source_energy(box, &source) != AIM_OK,
+              "the container took AIM's own energy (%.12f) for the source program's", source);
+        (void)remove(box);
+    }
+    /* a source without orbital energies: the converted file is named as one that Multiwfn does not read, and no energies are made up */
+    {
+        const char *xyz = SCRATCH "inputs_convert.xyz";
+        FILE *fx = fopen(xyz, "wb");
+        CHECK(fx != NULL && fputs("2\n\nH 0.0 0.0 0.0\nH 0.0 0.0 0.74\n", fx) >= 0, "cannot write %s", xyz);
+        if (fx) (void)fclose(fx);
+        (void)snprintf(cmd, sizeof(cmd), "\"%s\" convert \"%s\" \"%s\" 2>&1", AIM_CLI_BIN_PATH, xyz, h5);
+        CHECK(run_capture(cmd, out, sizeof(out)) == 0 && exists(h5), "aim convert of a geometry to WFX:\n%s", out);
+        static char text[400000];
+        FILE *fp = fopen(h5, "rb");
+        const size_t got = fp ? fread(text, 1, sizeof(text) - 1u, fp) : 0;
+        if (fp) (void)fclose(fp);
+        text[got] = '\0';
+        const int has = strstr(text, "<Molecular Orbital Energies>") != NULL;
+        const int named = strstr(out, "sections that Multiwfn requires") != NULL && strstr(out, "<Molecular Orbital Energies>") != NULL;
+        CHECK(got > 0 && has != named, "orbital energies %s the file, and aim convert says:\n%s", has ? "in" : "not in", out);
+        (void)remove(xyz);
+    }
     (void)remove(h5);
     (void)snprintf(h5, sizeof(h5), SCRATCH "inputs_convert.json");
     (void)remove(h5);
