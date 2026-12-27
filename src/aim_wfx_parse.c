@@ -3683,6 +3683,21 @@ typedef struct {
     aim_rdm_record rank2;
 } aim_wfx_primary_hf_pair_binding;
 
+/* 1 when the record names a species other than the electrons on every axis: the pair data of a quantum species of a multicomponent
+ * state (two positrons, say), which say nothing of the electrons and do not make their record ambiguous */
+static int aim_wfx_record_is_of_other_species(const aim_rdm_archive *archive, int64_t record_id)
+{
+    for (size_t i = 0u; i < aim_rdm_archive_record_count(archive); ++i) {
+        aim_rdm_record record;
+        if (aim_rdm_archive_record_info(archive, i, &record) != AIM_OK || record.record_id != record_id) continue;
+        if (record.n_axes == 0u || !record.species_by_axis) return 0;
+        for (size_t axis = 0u; axis < record.n_axes; ++axis)
+            if (!record.species_by_axis[axis] || strcmp(record.species_by_axis[axis], "electron") == 0) return 0;
+        return 1;
+    }
+    return 0;
+}
+
 /* A default primary-orbital load can use an attached HF_DETERMINANT pair only when the archive binds the selected,
  * converged state, primary MO basis, rank-2 record, and legacy active block to the same file-local ordinal. */
 static int aim_wfx_primary_hf_pair_binding_read(const aim_wfn *wfn, const char *buf, int32_t n_act,
@@ -3724,7 +3739,8 @@ static int aim_wfx_primary_hf_pair_binding_read(const aim_wfn *wfn, const char *
                 strcmp(link.density_kind, "PRIMARY_ORBITALS") == 0 &&
                 strcmp(link.storage, "PRIMARY_ORBITALS") == 0;
         }
-        if (link.rank == 2u && strcmp(link.density_kind, "HF_DETERMINANT") == 0) {
+        if (link.rank == 2u && strcmp(link.density_kind, "HF_DETERMINANT") == 0 &&
+            !aim_wfx_record_is_of_other_species(archive, link.record_id)) {
             ++pair_link_count;
             if (strcmp(link.storage, "RDM_BLOCK") == 0 && link.record_id >= 0 &&
                 link.wfx_ordinal == wfn->wfx_identity.wfx_state) pair_record_id = link.record_id;
@@ -3796,6 +3812,8 @@ static int aim_wfx_primary_hf_pair_binding_read(const aim_wfn *wfn, const char *
         if (aim_rdm_archive_coverage_info(archive, i, &coverage) != AIM_OK) return 0;
         if (coverage.state_id != wfn->wfx_identity.state_id || coverage.rank != 2u ||
             !coverage.density_kind || strcmp(coverage.density_kind, "HF_DETERMINANT") != 0) continue;
+        if (coverage.species_count == 2u && coverage.species_by_leg && coverage.species_by_leg[0] && coverage.species_by_leg[1] &&
+            strcmp(coverage.species_by_leg[0], "electron") != 0 && strcmp(coverage.species_by_leg[1], "electron") != 0) continue;
         if (!coverage.status || strcmp(coverage.status, AIM_RDM_COVERAGE_AVAILABLE) != 0 ||
             coverage.species_count != 2u || !coverage.species_by_leg ||
             !coverage.species_by_leg[0] || strcmp(coverage.species_by_leg[0], "electron") != 0 ||

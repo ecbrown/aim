@@ -943,6 +943,150 @@ static int case_references_dcb(aim_ctx *ctx)
     return g_fail;
 }
 
+/* Two or more identical quantum particles of one species. (1) Two positrons in the orbital of the two electrons of the HeH+ model:
+ * their pair density is the electrons', so V_ss is the V_ee of the electron route, basin by basin. (2) Two positrons in one s
+ * Gaussian of exponent a: V_ss = 2 sqrt(a / pi). (3) Correlated pairs over two orbitals, a singlet (c0^2 |00> - c1^2 |11>) and a
+ * triplet, and a species of three bosons, against the integral references. */
+static int case_identical(aim_ctx *ctx)
+{
+    const double pi = 3.14159265358979323846;
+    aim_mc_bie_options opt;
+    aim_mc_bie_options_default(&opt);
+    opt.energy_tolerance = 1e-2;
+    opt.population_tolerance = 1e-3;
+    opt.declare_hartree_product = 1; /* the electron-species pairs; never the identical particles */
+    aim_wfn *w = make_heh_plus();
+    CHECK(w != NULL, "the electrons");
+    if (!w) return 1;
+    int32_t rc = AIM_OK;
+    /* the orbital of make_heh_plus on primitives, with its overlaps in closed form */
+    double cp[3];
+    {
+        double raw[3] = {0.7, 0.1, 0.7}, n2 = 0.0;
+        const double *z = k_heh_xyz;
+        double N[3];
+        for (int i = 0; i < 3; ++i) N[i] = pow(2.0 * k_heh_exps[i] / pi, 0.75);
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) {
+                const double p = k_heh_exps[i] + k_heh_exps[j], dz = z[3 * k_heh_sh_atom[i] + 2] - z[3 * k_heh_sh_atom[j] + 2];
+                n2 += raw[i] * raw[j] * N[i] * N[j] * pow(pi / p, 1.5) * exp(-k_heh_exps[i] * k_heh_exps[j] / p * dz * dz);
+            }
+        for (int i = 0; i < 3; ++i) cp[i] = raw[i] * N[i] / sqrt(n2);
+    }
+    double cxyz[9];
+    for (int i = 0; i < 3; ++i)
+        for (int d = 0; d < 3; ++d) cxyz[3 * i + d] = k_heh_xyz[3 * k_heh_sh_atom[i] + d];
+    const int32_t s3[3] = {1, 1, 1};
+    const double occ2[1] = {2.0}, two[1] = {2.0};
+    {
+        aim_mc_state *mc = aim_mc_state_create("lab_pinned", AIM_MC_NORM_PARTICLE_COUNTING, &rc);
+        CHECK(mc && aim_mc_state_attach_electrons_wfn(mc, w) == AIM_OK &&
+                  aim_mc_state_add_species_gto(mc, "e+", 1.0, 1.0, 0.5, AIM_MC_FERMION, 2.0, 3, cxyz, s3, k_heh_exps, 1, occ2, cp, NULL) == AIM_OK,
+              "two positrons in the orbital of the electrons");
+        const double bad[1] = {1.0};
+        CHECK(aim_mc_state_set_species_pair_2rdm(mc, 0, 0, 1, 1, bad) == AIM_ERR_UNSUPPORTED, "a pair tensor of the wrong trace is refused");
+        expect_refusal("two positrons without their pair density", ctx, mc, &opt, "mc_bie_same_species_pair_absent");
+        CHECK(aim_mc_state_set_species_pair_2rdm(mc, 0, 0, 1, 1, two) == AIM_OK, "the pair density of the two positrons");
+        bie_run r;
+        run_bie(ctx, mc, &opt, &r);
+        print_run("two electrons and two positrons in one orbital", &r);
+        check_closure("mirror", &r, 2.0);
+        CHECK(fabs(r.rep.ref_V_ss - r.rep.ref_V_ee) < 1e-10, "V_ss of the positrons is V_ee of the electrons in the references (%.3e)", r.rep.ref_V_ss - r.rep.ref_V_ee);
+        for (int32_t b = 0; b < r.rep.n_basins; ++b)
+            CHECK(fabs(r.basins[b].V_ss - r.basins[b].V_ee) < 1e-9, "basin %d: V_ss %.12f, V_ee %.12f", (int)b, r.basins[b].V_ss, r.basins[b].V_ee);
+        aim_mc_state_destroy(mc);
+    }
+    for (int kind = 0; kind < 4; ++kind) {
+        /* 0: a pair in one Gaussian; 1: a correlated singlet; 2: a triplet; 3: three bosons in one Gaussian */
+        const double a = kind == 2 ? 0.15 : 0.9, c0sq = 0.82, c1sq = 0.18, N_s = kind == 3 ? 3.0 : 2.0; /* the triplet diffuse: each nucleus keeps its basin */
+        const int32_t n_orb = (kind == 1 || kind == 2) ? 2 : 1, t[2] = {1, 4};
+        const double x2[6] = {0.0, 0.0, 1.46, 0.0, 0.0, 1.46}, ex[2] = {a, a};
+        const double C[4] = {pow(2.0 * a / pi, 0.75), 0.0, 0.0, pow(128.0 * a * a * a * a * a / (pi * pi * pi), 0.25)};
+        double occ[2] = {N_s, 0.0}, G[16] = {0.0};
+        if (kind == 0) G[0] = 2.0;
+        if (kind == 3) G[0] = 6.0;
+        if (kind == 1) {
+            occ[0] = 2.0 * c0sq;
+            occ[1] = 2.0 * c1sq;
+            G[0] = 2.0 * c0sq;                              /* [0,0,0,0] */
+            G[15] = 2.0 * c1sq;                             /* [1,1,1,1] */
+            G[3] = G[12] = -2.0 * sqrt(c0sq * c1sq);        /* [0,0,1,1] and its adjoint */
+        }
+        if (kind == 2) {
+            occ[0] = occ[1] = 1.0;
+            G[1 * 4 + 1] = G[2 * 4 + 2] = 1.0;              /* [0,1,0,1], [1,0,1,0] */
+            G[1 * 4 + 2] = G[2 * 4 + 1] = -1.0;             /* the exchange */
+        }
+        aim_mc_state *mc = aim_mc_state_create("lab_pinned", AIM_MC_NORM_PARTICLE_COUNTING, &rc);
+        CHECK(mc && aim_mc_state_attach_electrons_wfn(mc, w) == AIM_OK &&
+                  aim_mc_state_add_species_gto(mc, "x+", 1.0, 1.0, kind == 3 ? 0.0 : 0.5, kind == 3 ? AIM_MC_BOSON : AIM_MC_FERMION, N_s, n_orb, x2, t, ex,
+                                               n_orb, occ, C, NULL) == AIM_OK, "species of kind %d", kind);
+        if (kind == 1) {
+            double bad[16];
+            memcpy(bad, G, sizeof(bad));
+            bad[1 * 4 + 1] += 0.1; /* [0,1,0,1] without [1,0,1,0] */
+            CHECK(aim_mc_state_set_species_pair_2rdm(mc, 0, 0, 2, 2, bad) == AIM_ERR_UNSUPPORTED, "a tensor without the symmetry of identical particles is refused");
+        }
+        CHECK(aim_mc_state_set_species_pair_2rdm(mc, 0, 0, n_orb, n_orb, G) == AIM_OK, "the pair density of kind %d", kind);
+        bie_run r;
+        run_bie(ctx, mc, &opt, &r);
+        print_run(kind == 0 ? "two positrons in one Gaussian" : kind == 1 ? "a correlated singlet pair" : kind == 2 ? "a triplet pair" : "three bosons", &r);
+        check_closure("identical particles", &r, 2.0);
+        if (kind == 0 || kind == 3) {
+            const double exact = 0.5 * N_s * (N_s - 1.0) * 2.0 * sqrt(a / pi);
+            CHECK(fabs(r.rep.ref_V_ss - exact) < 1e-11, "V_ss reference %.12f, closed form %.12f", r.rep.ref_V_ss, exact);
+        }
+        CHECK(fabs(r.rep.sum_V_ss - r.rep.ref_V_ss) < 1e-3, "V_ss of the basins %.9f, reference %.9f", r.rep.sum_V_ss, r.rep.ref_V_ss);
+        aim_mc_state_destroy(mc);
+    }
+    aim_wfn_destroy(w);
+    return g_fail;
+}
+
+/* The file route: openLOWDIN's RHF state of two hydride ions and two positrons of parallel spin, 6.4 bohr apart. The pair density of the
+ * positrons comes from the RDM archive of the file. The electrons are closed shells, whose pair density follows from their orbitals: their
+ * active block is set aside, because this export names them "E-" and does not bind it. The energy is openLOWDIN's own. */
+static int case_positron_file(aim_ctx *ctx)
+{
+    char path[1024];
+    int32_t rc = AIM_OK, na = 0, nb = 0;
+    size_t nv = 0u;
+    char patched[64]; /* the modular and the hosted test may run together */
+    (void)snprintf(patched, sizeof(patched), "tmp_mc_bie_psh2_%p.wfx", (void *)ctx);
+    fixture_path(path, sizeof(path), "psh2_dimer_openlowdin.wfx");
+    aim_mc_state *mc = aim_mc_state_load_file(path, &rc);
+    CHECK(mc != NULL, "load psh2_dimer_openlowdin.wfx (rc=%d)", (int)rc);
+    if (!mc) return 1;
+    double G[16] = {0.0};
+    CHECK(aim_mc_state_get_species_pair_2rdm(mc, 0, 0, &na, &nb, 16u, G, &nv) == AIM_OK && na == 2 && nb == 2 && nv == 16u,
+          "the pair density of the two positrons is read from the archive");
+    CHECK(fabs(G[1 * 4 + 1] - 1.0) < 1e-12 && fabs(G[1 * 4 + 2] + 1.0) < 1e-12 && fabs(G[0]) < 1e-12, "a triplet: direct 1, exchange -1");
+    aim_mc_state_destroy(mc);
+    /* the archive's basis root no longer has the orbitals of the species: the record is not attached */
+    CHECK(write_patched_fixture("psh2_dimer_openlowdin.wfx", patched, "openLOWDIN:species:E+:natural_orbitals", "openLOWDIN:species:E+:another_basis"), "write the altered file");
+    mc = aim_mc_state_load_file(patched, &rc);
+    CHECK(!mc || aim_mc_state_get_species_pair_2rdm(mc, 0, 0, &na, &nb, 0u, NULL, &nv) == AIM_ERR_UNSUPPORTED, "a record in an undeclared basis is not used");
+    if (mc) aim_mc_state_destroy(mc);
+    CHECK(write_patched_fixture("psh2_dimer_openlowdin.wfx", patched, "<Active 2-RDMs>", "<Set Aside 2-RDMs>"), "set the active block of the electrons aside");
+    mc = aim_mc_state_load_file(patched, &rc);
+    CHECK(mc != NULL, "load the file without the active block (rc=%d)", (int)rc);
+    if (mc) {
+        bie_run r;
+        aim_mc_bie_options opt;
+        aim_mc_bie_options_default(&opt);
+        opt.energy_tolerance = 1e-2;
+        opt.population_tolerance = 1e-3;
+        opt.declare_hartree_product = 1;
+        run_bie(ctx, mc, &opt, &r);
+        print_run("openLOWDIN: two hydride ions and two positrons", &r);
+        check_closure("two positrons", &r, 4.0);
+        CHECK(fabs(r.rep.ref_E_total - (-1.317482045251)) < 1e-9, "the energy of the state %.12f is openLOWDIN's -1.317482045251", r.rep.ref_E_total);
+        aim_mc_state_destroy(mc);
+    }
+    remove(patched);
+    return g_fail;
+}
+
 int main(int argc, char **argv)
 {
     const char *what = argc > 1 ? argv[1] : "all";
@@ -955,6 +1099,8 @@ int main(int argc, char **argv)
     if (all || strcmp(what, "refusals") == 0) case_refusals(ctx);
     if (all || strcmp(what, "product_ll") == 0) case_product_ll(ctx);
     if (all || strcmp(what, "single_component") == 0) case_single_component(ctx);
+    if (all || strcmp(what, "identical") == 0) case_identical(ctx);
+    if (all || strcmp(what, "positron_file") == 0) case_positron_file(ctx);
     if (all || strcmp(what, "neo_fci") == 0) case_neo_fci(ctx);
     if (all || strcmp(what, "clamped") == 0) case_clamped(ctx);
     if (all || strcmp(what, "synthetic") == 0) case_synthetic(ctx);

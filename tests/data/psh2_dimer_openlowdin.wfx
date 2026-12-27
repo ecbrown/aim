@@ -1,0 +1,1409 @@
+<Title>
+ PsH2dimer
+</Title>
+<Keywords>
+ GTO
+</Keywords>
+<Model>
+ APMO-RHF
+</Model>
+<Number of Nuclei>
+ 2
+</Number of Nuclei>
+<Number of Primitives>
+ 22
+</Number of Primitives>
+<Number of Occupied Molecular Orbitals>
+ 2
+</Number of Occupied Molecular Orbitals>
+<Number of Perturbations>
+ 0
+</Number of Perturbations>
+<Net Charge>
+  0.000000000000000E+000
+</Net Charge>
+<Number of Electrons>
+ 4
+</Number of Electrons>
+<Number of Alpha Electrons>
+ 2
+</Number of Alpha Electrons>
+<Number of Beta Electrons>
+ 2
+</Number of Beta Electrons>
+<Electronic Spin Multiplicity>
+ 1
+</Electronic Spin Multiplicity>
+<Molecular Orbital Spin Types>
+ Alpha and Beta
+ Alpha and Beta
+</Molecular Orbital Spin Types>
+<Atomic Numbers>
+ 1
+ 1
+</Atomic Numbers>
+<Nuclear Charges>
+  1.000000000000000E+000
+  1.000000000000000E+000
+</Nuclear Charges>
+<Nuclear Cartesian Coordinates>
+  0.000000000000000E+000  0.000000000000000E+000 -3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000  3.200000002171673E+000
+</Nuclear Cartesian Coordinates>
+<Primitive Centers>
+ 1 1 1 1 1
+ 1 1 1 1 1
+ 1 2 2 2 2
+ 2 2 2 2 2
+ 2 2
+</Primitive Centers>
+<Primitive Types>
+ 1 1 1 1 1
+ 2 3 4 2 3
+ 4 1 1 1 1
+ 1 2 3 4 2
+ 3 4
+</Primitive Types>
+<Primitive Exponents>
+  1.301000000000000E+001  1.962000000000000E+000  4.446000000000000E-001  1.220000000000000E-001  2.974000000000000E-002
+  7.270000000000000E-001  7.270000000000000E-001  7.270000000000000E-001  1.410000000000000E-001  1.410000000000000E-001
+  1.410000000000000E-001  1.301000000000000E+001  1.962000000000000E+000  4.446000000000000E-001  1.220000000000000E-001
+  2.974000000000000E-002  7.270000000000000E-001  7.270000000000000E-001  7.270000000000000E-001  1.410000000000000E-001
+  1.410000000000000E-001  1.410000000000000E-001
+</Primitive Exponents>
+<Molecular Orbital Occupation Numbers>
+  2.000000000000000E+000
+  2.000000000000000E+000
+</Molecular Orbital Occupation Numbers>
+<Molecular Orbital Energies>
+ -3.016592449255575E-001
+ -2.743935003014646E-001
+</Molecular Orbital Energies>
+<Molecular Orbital Primitive Coefficients>
+<MO Number>
+ 1
+</MO Number>
+  4.301165025292792E-002  7.295812502607409E-002  8.303900782864157E-002  5.418893996498289E-002  6.819740128786581E-003
+  0.000000000000000E+000  0.000000000000000E+000  7.161417121286850E-004  0.000000000000000E+000  0.000000000000000E+000
+ -1.964295027725702E-003  4.301165025293478E-002  7.295812502608572E-002  8.303900782865481E-002  5.418893996499131E-002
+  6.819740128788114E-003  0.000000000000000E+000  0.000000000000000E+000 -7.161417121286629E-004  0.000000000000000E+000
+  0.000000000000000E+000  1.964295027726205E-003
+<MO Number>
+ 2
+</MO Number>
+ -4.544674970700765E-002 -7.708864058120743E-002 -8.774025136246953E-002 -5.926314472507253E-002 -1.072581059810150E-002
+  0.000000000000000E+000  0.000000000000000E+000  8.868365983300900E-004  0.000000000000000E+000  0.000000000000000E+000
+  2.183771867835421E-003  4.544674970700172E-002  7.708864058119737E-002  8.774025136245810E-002  5.926314472506494E-002
+  1.072581059810055E-002  0.000000000000000E+000  0.000000000000000E+000  8.868365983299099E-004  0.000000000000000E+000
+  0.000000000000000E+000  2.183771867835817E-003
+</Molecular Orbital Primitive Coefficients>
+<Energy = T + Vne + Vee + Vnn>
+ -1.317482045251107E+000
+</Energy = T + Vne + Vee + Vnn>
+<Virial Ratio (-V/T)>
+  1.974808813482465E+000
+</Virial Ratio (-V/T)>
+<AIM Extended WFX Version>
+ AIM-WFX-3.0  openLOWDIN
+</AIM Extended WFX Version>
+<AIM XC Tier>
+ 1
+</AIM XC Tier>
+<Primitive Exponents Lx Ly Lz>
+ 0 0 0
+ 0 0 0
+ 0 0 0
+ 0 0 0
+ 0 0 0
+ 1 0 0
+ 0 1 0
+ 0 0 1
+ 1 0 0
+ 0 1 0
+ 0 0 1
+ 0 0 0
+ 0 0 0
+ 0 0 0
+ 0 0 0
+ 0 0 0
+ 1 0 0
+ 0 1 0
+ 0 0 1
+ 1 0 0
+ 0 1 0
+ 0 0 1
+</Primitive Exponents Lx Ly Lz>
+<AIM Basis Shell Record Count>
+ 10
+</AIM Basis Shell Record Count>
+<AIM Basis Shell Records>
+ 1 0 1 0 0 3
+ 1 0 1 1 0 1
+ 1 0 1 2 0 1
+ 1 1 1 3 0 1
+ 1 1 1 4 0 1
+ 2 0 1 5 0 3
+ 2 0 1 6 0 1
+ 2 0 1 7 0 1
+ 2 1 1 8 0 1
+ 2 1 1 9 0 1
+</AIM Basis Shell Records>
+<AIM Basis Shell Primitive Offsets>
+ 0 3 4 5 6
+ 7 10 11 12 13
+ 14
+</AIM Basis Shell Primitive Offsets>
+<AIM Basis Shell Primitive Exponents>
+  1.301000000000000E+001  1.962000000000000E+000  4.446000000000000E-001  1.220000000000000E-001  2.974000000000000E-002
+  7.270000000000000E-001  1.410000000000000E-001  1.301000000000000E+001  1.962000000000000E+000  4.446000000000000E-001
+  1.220000000000000E-001  2.974000000000000E-002  7.270000000000000E-001  1.410000000000000E-001
+</AIM Basis Shell Primitive Exponents>
+<AIM Basis Shell Contraction Coefficients>
+  1.968500000000000E-002  1.379770000000000E-001  4.781480000000000E-001  1.000000000000000E+000  1.000000000000000E+000
+  1.000000000000000E+000  1.000000000000000E+000  1.968500000000000E-002  1.379770000000000E-001  4.781480000000000E-001
+  1.000000000000000E+000  1.000000000000000E+000  1.000000000000000E+000  1.000000000000000E+000
+</AIM Basis Shell Contraction Coefficients>
+<Extended MO Count>
+ 2
+</Extended MO Count>
+<Extended MO Primitive Coefficients>
+<MO Number>
+ 1
+</MO Number>
+  4.301165025292792E-002  7.295812502607409E-002  8.303900782864157E-002  5.418893996498289E-002  6.819740128786581E-003
+  0.000000000000000E+000  0.000000000000000E+000  7.161417121286850E-004  0.000000000000000E+000  0.000000000000000E+000
+ -1.964295027725702E-003  4.301165025293478E-002  7.295812502608572E-002  8.303900782865481E-002  5.418893996499131E-002
+  6.819740128788114E-003  0.000000000000000E+000  0.000000000000000E+000 -7.161417121286629E-004  0.000000000000000E+000
+  0.000000000000000E+000  1.964295027726205E-003
+<MO Number>
+ 2
+</MO Number>
+ -4.544674970700765E-002 -7.708864058120743E-002 -8.774025136246953E-002 -5.926314472507253E-002 -1.072581059810150E-002
+  0.000000000000000E+000  0.000000000000000E+000  8.868365983300900E-004  0.000000000000000E+000  0.000000000000000E+000
+  2.183771867835421E-003  4.544674970700172E-002  7.708864058119737E-002  8.774025136245810E-002  5.926314472506494E-002
+  1.072581059810055E-002  0.000000000000000E+000  0.000000000000000E+000  8.868365983299099E-004  0.000000000000000E+000
+  0.000000000000000E+000  2.183771867835817E-003
+</Extended MO Primitive Coefficients>
+<State Specific 1-RDMs>
+<RDM Block>
+ 1 CI_UNRELAXED
+  2.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000  2.000000000000000E+000
+</RDM Block>
+</State Specific 1-RDMs>
+<Active 2-RDMs>
+ 2
+ 1 2
+<2RDM Block>
+ 1
+  2.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000  4.000000000000000E+000  0.000000000000000E+000
+  0.000000000000000E+000 -2.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000 -2.000000000000000E+000
+  0.000000000000000E+000  0.000000000000000E+000  4.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000
+  2.000000000000000E+000
+</2RDM Block>
+</Active 2-RDMs>
+<Non-BO Quantum Species>
+<Number of Quantum Species>
+ 1
+</Number of Quantum Species>
+<Coordinate Frame>
+ body_frame
+</Coordinate Frame>
+<RDM Normalization>
+ PARTICLE_COUNTING
+</RDM Normalization>
+<Quantum Species>
+<Species Symbol>
+ E+
+</Species Symbol>
+<Species Mass Me>
+  1.000000000000000E+000
+</Species Mass Me>
+<Species Charge>
+  1.000000000000000E+000
+</Species Charge>
+<Species Spin>
+  5.000000000000000E-001
+</Species Spin>
+<Species Statistics>
+ FERMION
+</Species Statistics>
+<Species Particle Count>
+  2.000000000000000E+000
+</Species Particle Count>
+<Species Number of Primitives>
+ 22
+</Species Number of Primitives>
+<Species Primitive Centers>
+  0.000000000000000E+000  0.000000000000000E+000 -3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000 -3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000 -3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000 -3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000 -3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000 -3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000 -3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000 -3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000 -3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000 -3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000 -3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000  3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000  3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000  3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000  3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000  3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000  3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000  3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000  3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000  3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000  3.200000002171673E+000
+  0.000000000000000E+000  0.000000000000000E+000  3.200000002171673E+000
+</Species Primitive Centers>
+<Species Primitive Types>
+ 1 1 1 1 1
+ 2 3 4 2 3
+ 4 1 1 1 1
+ 1 2 3 4 2
+ 3 4
+</Species Primitive Types>
+<Species Primitive Exponents>
+  1.301000000000000E+001  1.962000000000000E+000  4.446000000000000E-001  1.220000000000000E-001  2.974000000000000E-002
+  7.270000000000000E-001  7.270000000000000E-001  7.270000000000000E-001  1.410000000000000E-001  1.410000000000000E-001
+  1.410000000000000E-001  1.301000000000000E+001  1.962000000000000E+000  4.446000000000000E-001  1.220000000000000E-001
+  2.974000000000000E-002  7.270000000000000E-001  7.270000000000000E-001  7.270000000000000E-001  1.410000000000000E-001
+  1.410000000000000E-001  1.410000000000000E-001
+</Species Primitive Exponents>
+<Species Primitive Exponents Lx Ly Lz>
+ 0 0 0
+ 0 0 0
+ 0 0 0
+ 0 0 0
+ 0 0 0
+ 1 0 0
+ 0 1 0
+ 0 0 1
+ 1 0 0
+ 0 1 0
+ 0 0 1
+ 0 0 0
+ 0 0 0
+ 0 0 0
+ 0 0 0
+ 0 0 0
+ 1 0 0
+ 0 1 0
+ 0 0 1
+ 1 0 0
+ 0 1 0
+ 0 0 1
+</Species Primitive Exponents Lx Ly Lz>
+<AIM Species Basis Shell Record Count>
+ 10
+</AIM Species Basis Shell Record Count>
+<AIM Species Basis Shell Records>
+ 1 0 1 0 0 3
+ 1 0 1 1 0 1
+ 1 0 1 2 0 1
+ 1 1 1 3 0 1
+ 1 1 1 4 0 1
+ 2 0 1 5 0 3
+ 2 0 1 6 0 1
+ 2 0 1 7 0 1
+ 2 1 1 8 0 1
+ 2 1 1 9 0 1
+</AIM Species Basis Shell Records>
+<AIM Species Basis Shell Primitive Offsets>
+ 0 3 4 5 6
+ 7 10 11 12 13
+ 14
+</AIM Species Basis Shell Primitive Offsets>
+<AIM Species Basis Shell Primitive Exponents>
+  1.301000000000000E+001  1.962000000000000E+000  4.446000000000000E-001  1.220000000000000E-001  2.974000000000000E-002
+  7.270000000000000E-001  1.410000000000000E-001  1.301000000000000E+001  1.962000000000000E+000  4.446000000000000E-001
+  1.220000000000000E-001  2.974000000000000E-002  7.270000000000000E-001  1.410000000000000E-001
+</AIM Species Basis Shell Primitive Exponents>
+<AIM Species Basis Shell Contraction Coefficients>
+  1.968500000000000E-002  1.379770000000000E-001  4.781480000000000E-001  1.000000000000000E+000  1.000000000000000E+000
+  1.000000000000000E+000  1.000000000000000E+000  1.968500000000000E-002  1.379770000000000E-001  4.781480000000000E-001
+  1.000000000000000E+000  1.000000000000000E+000  1.000000000000000E+000  1.000000000000000E+000
+</AIM Species Basis Shell Contraction Coefficients>
+<Species Natural Orbitals Count>
+ 2
+</Species Natural Orbitals Count>
+<Species Natural Orbital Occupations>
+  1.000000000000000E+000  1.000000000000000E+000
+</Species Natural Orbital Occupations>
+<Species Natural Orbital Coefficients>
+  9.384453432718121E-003  1.591829476012749E-002  1.811778198428820E-002 -3.674754540868939E-002 -2.114258403994590E-002
+  0.000000000000000E+000  0.000000000000000E+000  1.687122945265853E-003  0.000000000000000E+000  0.000000000000000E+000
+ -9.932358999038304E-004  9.384453432718180E-003  1.591829476012759E-002  1.811778198428831E-002 -3.674754540868923E-002
+ -2.114258403994585E-002  0.000000000000000E+000  0.000000000000000E+000 -1.687122945265455E-003  0.000000000000000E+000
+  0.000000000000000E+000  9.932358999033529E-004
+  8.877669675206286E-003  1.505866736791379E-002  1.713937682754606E-002 -3.431388291706710E-002 -4.127894894915653E-002
+  0.000000000000000E+000  0.000000000000000E+000 -3.097095080517128E-003  0.000000000000000E+000  0.000000000000000E+000
+  5.107090706248348E-003 -8.877669675206428E-003 -1.505866736791404E-002 -1.713937682754634E-002  3.431388291706752E-002
+  4.127894894915659E-002  0.000000000000000E+000  0.000000000000000E+000 -3.097095080516939E-003  0.000000000000000E+000
+  0.000000000000000E+000  5.107090706249515E-003
+</Species Natural Orbital Coefficients>
+</Quantum Species>
+</Non-BO Quantum Species>
+<AIM Multicomponent Operator>
+<AIM Operator Layout Version>
+ AIM-MC-EXPORT-1 openLOWDIN proposed
+</AIM Operator Layout Version>
+<AIM Operator Class>
+ NONRELATIVISTIC_COULOMB
+</AIM Operator Class>
+<AIM Operator Nuclear Treatment>
+ NON_BORN_OPPENHEIMER
+</AIM Operator Nuclear Treatment>
+<AIM Operator Method>
+ RHF
+</AIM Operator Method>
+<AIM Operator Model Label>
+ APMO-RHF
+</AIM Operator Model Label>
+<AIM Operator Quantum Nuclei Are Point Charges>
+ 0
+</AIM Operator Quantum Nuclei Are Point Charges>
+<AIM Operator Exchange Fraction>
+ 1.0
+</AIM Operator Exchange Fraction>
+<AIM Operator Density Functional>
+ NONE
+</AIM Operator Density Functional>
+<AIM Operator Interspecies Correlation>
+ NUCLEAR_ELECTRON=NONE POSITRON_ELECTRON=NONE MUON_ELECTRON=NONE
+</AIM Operator Interspecies Correlation>
+<AIM Operator Solvent>
+ NONE
+</AIM Operator Solvent>
+<AIM Operator External Terms>
+ NONE
+</AIM Operator External Terms>
+<AIM Operator Kinetic Modifiers>
+ NONE
+</AIM Operator Kinetic Modifiers>
+<AIM Operator Fixed Charge Count>
+ 2
+</AIM Operator Fixed Charge Count>
+<AIM Operator Energy Terms Status>
+ complete
+</AIM Operator Energy Terms Status>
+<AIM Operator Electron Orbital Set>
+ RESTRICTED_NATURAL_ORBITALS
+</AIM Operator Electron Orbital Set>
+<AIM Operator Electron Orbital Set Check>
+ gram_deviation  0.000000000000000E+000
+ projection_residual  0.000000000000000E+000
+ alpha_orbitals 0
+ beta_orbitals 0
+ exported_orbitals 2
+</AIM Operator Electron Orbital Set Check>
+<AIM Operator Species Count>
+ 2
+</AIM Operator Species Count>
+<AIM Operator Species>
+<AIM Species Index>
+ 1
+</AIM Species Index>
+<AIM Species Symbol>
+ E-
+</AIM Species Symbol>
+<AIM Species Kind>
+ ELECTRON
+</AIM Species Kind>
+<AIM Species Mass Me>
+  1.000000000000000E+000
+</AIM Species Mass Me>
+<AIM Species Charge>
+ -1.000000000000000E+000
+</AIM Species Charge>
+<AIM Species Spin>
+  5.000000000000000E-001
+</AIM Species Spin>
+<AIM Species Statistics>
+ FERMION
+</AIM Species Statistics>
+<AIM Species Particle Count>
+  4.000000000000000E+000
+</AIM Species Particle Count>
+<AIM Species Spin Sector>
+ ALPHA_BETA_SUMMED
+</AIM Species Spin Sector>
+<AIM Species Spin Counts>
+ 2 2
+</AIM Species Spin Counts>
+</AIM Operator Species>
+<AIM Operator Species>
+<AIM Species Index>
+ 2
+</AIM Species Index>
+<AIM Species Symbol>
+ E+
+</AIM Species Symbol>
+<AIM Species Kind>
+ POSITRON
+</AIM Species Kind>
+<AIM Species Mass Me>
+  1.000000000000000E+000
+</AIM Species Mass Me>
+<AIM Species Charge>
+  1.000000000000000E+000
+</AIM Species Charge>
+<AIM Species Spin>
+  5.000000000000000E-001
+</AIM Species Spin>
+<AIM Species Statistics>
+ FERMION
+</AIM Species Statistics>
+<AIM Species Particle Count>
+  2.000000000000000E+000
+</AIM Species Particle Count>
+<AIM Species Spin Sector>
+ NOT_APPLICABLE
+</AIM Species Spin Sector>
+</AIM Operator Species>
+</AIM Multicomponent Operator>
+<AIM Native Energy Terms>
+ STATE SCF
+ IDENTITY total = nuclear_repulsion + one_electron + two_electron + exchange_correlation + kinetic_s<q> + fixed_s<q> + coulomb_* + exchange_s<q> + pair_* + xc_s<q> + epc_* + external_potential + cosmo + two_body_remainder; s<k> = row k of the operator table
+ nuclear_repulsion  1.5624999989396127E-001
+ one_electron -2.4982132554436722E+000
+ two_electron  1.5428106378990578E+000
+ kinetic_s2  1.4622580103756697E-001
+ fixed_s2  9.4975458159852011E-001
+ coulomb_s2  3.6587046207890611E-001
+ exchange_s2 -2.4066654171053278E-001
+ coulomb_s1_s2 -1.7395137306049147E+000
+ total -1.3174820452511073E+000
+</AIM Native Energy Terms>
+<AIM Multicomponent Energy Components>
+ STATE SCF
+ IDENTITY total = sum of the lines below; species are symbols of the operator table, - when unused
+ CLASSICAL_REPULSION - -  1.5624999989396127E-001
+ COSMO3 - -  0.0000000000000000E+000
+ KINETIC E- -  1.2053028546630888E+000
+ FIXED_ATTRACTION E- - -3.7035161101067611E+000
+ EXTERNAL E- -  0.0000000000000000E+000
+ EXCHANGE E- - -9.4523032371451565E-001
+ COSMO E- -  0.0000000000000000E+000
+ COULOMB E- E-  2.4880409616135735E+000
+ XC E- E-  0.0000000000000000E+000
+ COULOMB E- E+ -1.7395137306049147E+000
+ XC E- E+  0.0000000000000000E+000
+ KINETIC E+ -  1.4622580103756697E-001
+ FIXED_ATTRACTION E+ -  9.4975458159852011E-001
+ EXTERNAL E+ -  0.0000000000000000E+000
+ EXCHANGE E+ - -2.4066654171053278E-001
+ COSMO E+ -  0.0000000000000000E+000
+ COULOMB E+ E+  3.6587046207890611E-001
+ XC E+ E+  0.0000000000000000E+000
+</AIM Multicomponent Energy Components>
+<AIM RDM State Catalog>
+<AIM State Identity Record>
+<AIM State ID>
+ 0
+</AIM State ID>
+<AIM Producer>
+ openLOWDIN
+</AIM Producer>
+<AIM Method>
+ APMO-RHF
+</AIM Method>
+<AIM Has Native Root>
+ 0
+</AIM Has Native Root>
+<AIM State Symmetry>
+ UNRESOLVED
+</AIM State Symmetry>
+<AIM State Spin Sector>
+ RESTRICTED_CLOSED_SHELL
+</AIM State Spin Sector>
+<AIM Has State Multiplicity>
+ 1
+</AIM Has State Multiplicity>
+<AIM State Multiplicity>
+ 1
+</AIM State Multiplicity>
+<AIM Has State Spin Projection>
+ 0
+</AIM Has State Spin Projection>
+<AIM State Label>
+ Selected HF determinant
+</AIM State Label>
+<AIM Has State Energy>
+ 1
+</AIM Has State Energy>
+<AIM State Energy Hartree>
+ -1.317482045251107E+000
+</AIM State Energy Hartree>
+<AIM Has Ensemble ID>
+ 0
+</AIM Has Ensemble ID>
+<AIM Ensemble Label>
+ 
+</AIM Ensemble Label>
+<AIM Has Ensemble Member>
+ 0
+</AIM Has Ensemble Member>
+<AIM Has Ensemble Weight>
+ 0
+</AIM Has Ensemble Weight>
+<AIM State Solved>
+ 1
+</AIM State Solved>
+<AIM State Converged>
+ 1
+</AIM State Converged>
+<AIM State Selected>
+ 1
+</AIM State Selected>
+<AIM State Data Status>
+ Selected SCF determinant; no CI root or ensemble; native SCF convergence criterion met.
+</AIM State Data Status>
+<AIM RDM Block Link>
+<AIM RDM Record ID>
+ -1
+</AIM RDM Record ID>
+<AIM RDM Rank>
+ 1
+</AIM RDM Rank>
+<AIM Density Kind>
+ PRIMARY_ORBITALS
+</AIM Density Kind>
+<AIM WFX State Ordinal>
+ 1
+</AIM WFX State Ordinal>
+<AIM RDM Storage>
+ PRIMARY_ORBITALS
+</AIM RDM Storage>
+</AIM RDM Block Link>
+<AIM RDM Block Link>
+<AIM RDM Record ID>
+ 0
+</AIM RDM Record ID>
+<AIM RDM Rank>
+ 1
+</AIM RDM Rank>
+<AIM Density Kind>
+ HF_DETERMINANT
+</AIM Density Kind>
+<AIM WFX State Ordinal>
+ 1
+</AIM WFX State Ordinal>
+<AIM RDM Storage>
+ RDM_BLOCK
+</AIM RDM Storage>
+</AIM RDM Block Link>
+<AIM RDM Block Link>
+<AIM RDM Record ID>
+ 1
+</AIM RDM Record ID>
+<AIM RDM Rank>
+ 1
+</AIM RDM Rank>
+<AIM Density Kind>
+ HF_DETERMINANT
+</AIM Density Kind>
+<AIM WFX State Ordinal>
+ 2
+</AIM WFX State Ordinal>
+<AIM RDM Storage>
+ RDM_BLOCK
+</AIM RDM Storage>
+</AIM RDM Block Link>
+<AIM RDM Block Link>
+<AIM RDM Record ID>
+ 2
+</AIM RDM Record ID>
+<AIM RDM Rank>
+ 2
+</AIM RDM Rank>
+<AIM Density Kind>
+ HF_DETERMINANT
+</AIM Density Kind>
+<AIM WFX State Ordinal>
+ 1
+</AIM WFX State Ordinal>
+<AIM RDM Storage>
+ RDM_BLOCK
+</AIM RDM Storage>
+</AIM RDM Block Link>
+<AIM RDM Block Link>
+<AIM RDM Record ID>
+ 3
+</AIM RDM Record ID>
+<AIM RDM Rank>
+ 2
+</AIM RDM Rank>
+<AIM Density Kind>
+ HF_DETERMINANT
+</AIM Density Kind>
+<AIM WFX State Ordinal>
+ 2
+</AIM WFX State Ordinal>
+<AIM RDM Storage>
+ RDM_BLOCK
+</AIM RDM Storage>
+</AIM RDM Block Link>
+<AIM RDM Block Link>
+<AIM RDM Record ID>
+ 4
+</AIM RDM Record ID>
+<AIM RDM Rank>
+ 2
+</AIM RDM Rank>
+<AIM Density Kind>
+ PRODUCT_ANSATZ
+</AIM Density Kind>
+<AIM WFX State Ordinal>
+ 3
+</AIM WFX State Ordinal>
+<AIM RDM Storage>
+ RDM_BLOCK
+</AIM RDM Storage>
+</AIM RDM Block Link>
+</AIM State Identity Record>
+</AIM RDM State Catalog>
+<AIM RDM Basis Maps>
+<AIM RDM Basis Root>
+<AIM RDM Basis ID>
+ openLOWDIN:electronic:natural_orbitals
+</AIM RDM Basis ID>
+<AIM RDM Basis Function Count>
+ 2
+</AIM RDM Basis Function Count>
+</AIM RDM Basis Root>
+<AIM RDM Basis Root>
+<AIM RDM Basis ID>
+ openLOWDIN:species:E+:natural_orbitals
+</AIM RDM Basis ID>
+<AIM RDM Basis Function Count>
+ 2
+</AIM RDM Basis Function Count>
+</AIM RDM Basis Root>
+</AIM RDM Basis Maps>
+<AIM RDM Tensor Blocks>
+<AIM RDM Tensor Block>
+<AIM RDM Record ID>
+ 0
+</AIM RDM Record ID>
+<AIM Bra State ID>
+ 0
+</AIM Bra State ID>
+<AIM Ket State ID>
+ 0
+</AIM Ket State ID>
+<AIM RDM Rank>
+ 1
+</AIM RDM Rank>
+<AIM RDM Species Axis>
+ E-
+</AIM RDM Species Axis>
+<AIM RDM Basis Axis>
+ openLOWDIN:electronic:natural_orbitals
+</AIM RDM Basis Axis>
+<AIM RDM Spin Component Axis>
+ SPIN_SUM
+</AIM RDM Spin Component Axis>
+<AIM RDM Axis Dimension>
+ 2
+</AIM RDM Axis Dimension>
+<AIM RDM Species Axis>
+ E-
+</AIM RDM Species Axis>
+<AIM RDM Basis Axis>
+ openLOWDIN:electronic:natural_orbitals
+</AIM RDM Basis Axis>
+<AIM RDM Spin Component Axis>
+ SPIN_SUM
+</AIM RDM Spin Component Axis>
+<AIM RDM Axis Dimension>
+ 2
+</AIM RDM Axis Dimension>
+<AIM RDM Density Kind>
+ HF_DETERMINANT
+</AIM RDM Density Kind>
+<AIM RDM Normalization>
+ PARTICLE_COUNTING
+</AIM RDM Normalization>
+<AIM RDM Basis Scope>
+ full_determinant
+</AIM RDM Basis Scope>
+<AIM RDM Representation>
+ dense_real_row_major
+</AIM RDM Representation>
+<AIM RDM Index Convention>
+ aim.rdm.normal_ordered.v1
+</AIM RDM Index Convention>
+<AIM RDM Metric Convention>
+ orthonormal_delta
+</AIM RDM Metric Convention>
+<AIM RDM Label>
+ Electronic 1-RDM in the exported natural orbitals
+</AIM RDM Label>
+<AIM RDM Has Trace>
+ 1
+</AIM RDM Has Trace>
+<AIM RDM Trace>
+  4.000000000000000E+000  0.000000000000000E+000
+</AIM RDM Trace>
+<AIM RDM Has Expected Trace>
+ 1
+</AIM RDM Has Expected Trace>
+<AIM RDM Expected Trace>
+  4.000000000000000E+000  0.000000000000000E+000
+</AIM RDM Expected Trace>
+<AIM RDM Trace Tolerance>
+  1.000000000000000E-008
+</AIM RDM Trace Tolerance>
+<AIM RDM Trace Verified>
+ 1
+</AIM RDM Trace Verified>
+<AIM RDM Real Values>
+  2.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000  2.000000000000000E+000
+</AIM RDM Real Values>
+</AIM RDM Tensor Block>
+<AIM RDM Tensor Block>
+<AIM RDM Record ID>
+ 1
+</AIM RDM Record ID>
+<AIM Bra State ID>
+ 0
+</AIM Bra State ID>
+<AIM Ket State ID>
+ 0
+</AIM Ket State ID>
+<AIM RDM Rank>
+ 1
+</AIM RDM Rank>
+<AIM RDM Species Axis>
+ E+
+</AIM RDM Species Axis>
+<AIM RDM Basis Axis>
+ openLOWDIN:species:E+:natural_orbitals
+</AIM RDM Basis Axis>
+<AIM RDM Spin Component Axis>
+ NOT_APPLICABLE
+</AIM RDM Spin Component Axis>
+<AIM RDM Axis Dimension>
+ 2
+</AIM RDM Axis Dimension>
+<AIM RDM Species Axis>
+ E+
+</AIM RDM Species Axis>
+<AIM RDM Basis Axis>
+ openLOWDIN:species:E+:natural_orbitals
+</AIM RDM Basis Axis>
+<AIM RDM Spin Component Axis>
+ NOT_APPLICABLE
+</AIM RDM Spin Component Axis>
+<AIM RDM Axis Dimension>
+ 2
+</AIM RDM Axis Dimension>
+<AIM RDM Density Kind>
+ HF_DETERMINANT
+</AIM RDM Density Kind>
+<AIM RDM Normalization>
+ PARTICLE_COUNTING
+</AIM RDM Normalization>
+<AIM RDM Basis Scope>
+ full_determinant
+</AIM RDM Basis Scope>
+<AIM RDM Representation>
+ dense_real_row_major
+</AIM RDM Representation>
+<AIM RDM Index Convention>
+ aim.rdm.normal_ordered.v1
+</AIM RDM Index Convention>
+<AIM RDM Metric Convention>
+ orthonormal_delta
+</AIM RDM Metric Convention>
+<AIM RDM Label>
+ Quantum-species 1-RDM in the exported natural orbitals
+</AIM RDM Label>
+<AIM RDM Has Trace>
+ 1
+</AIM RDM Has Trace>
+<AIM RDM Trace>
+  2.000000000000000E+000  0.000000000000000E+000
+</AIM RDM Trace>
+<AIM RDM Has Expected Trace>
+ 1
+</AIM RDM Has Expected Trace>
+<AIM RDM Expected Trace>
+  2.000000000000000E+000  0.000000000000000E+000
+</AIM RDM Expected Trace>
+<AIM RDM Trace Tolerance>
+  1.000000000000000E-008
+</AIM RDM Trace Tolerance>
+<AIM RDM Trace Verified>
+ 1
+</AIM RDM Trace Verified>
+<AIM RDM Real Values>
+  1.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000  1.000000000000000E+000
+</AIM RDM Real Values>
+</AIM RDM Tensor Block>
+<AIM RDM Tensor Block>
+<AIM RDM Record ID>
+ 2
+</AIM RDM Record ID>
+<AIM Bra State ID>
+ 0
+</AIM Bra State ID>
+<AIM Ket State ID>
+ 0
+</AIM Ket State ID>
+<AIM RDM Rank>
+ 2
+</AIM RDM Rank>
+<AIM RDM Species Axis>
+ E-
+</AIM RDM Species Axis>
+<AIM RDM Basis Axis>
+ openLOWDIN:electronic:natural_orbitals
+</AIM RDM Basis Axis>
+<AIM RDM Spin Component Axis>
+ SPIN_SUM
+</AIM RDM Spin Component Axis>
+<AIM RDM Axis Dimension>
+ 2
+</AIM RDM Axis Dimension>
+<AIM RDM Species Axis>
+ E-
+</AIM RDM Species Axis>
+<AIM RDM Basis Axis>
+ openLOWDIN:electronic:natural_orbitals
+</AIM RDM Basis Axis>
+<AIM RDM Spin Component Axis>
+ SPIN_SUM
+</AIM RDM Spin Component Axis>
+<AIM RDM Axis Dimension>
+ 2
+</AIM RDM Axis Dimension>
+<AIM RDM Species Axis>
+ E-
+</AIM RDM Species Axis>
+<AIM RDM Basis Axis>
+ openLOWDIN:electronic:natural_orbitals
+</AIM RDM Basis Axis>
+<AIM RDM Spin Component Axis>
+ SPIN_SUM
+</AIM RDM Spin Component Axis>
+<AIM RDM Axis Dimension>
+ 2
+</AIM RDM Axis Dimension>
+<AIM RDM Species Axis>
+ E-
+</AIM RDM Species Axis>
+<AIM RDM Basis Axis>
+ openLOWDIN:electronic:natural_orbitals
+</AIM RDM Basis Axis>
+<AIM RDM Spin Component Axis>
+ SPIN_SUM
+</AIM RDM Spin Component Axis>
+<AIM RDM Axis Dimension>
+ 2
+</AIM RDM Axis Dimension>
+<AIM RDM Density Kind>
+ HF_DETERMINANT
+</AIM RDM Density Kind>
+<AIM RDM Normalization>
+ PARTICLE_COUNTING
+</AIM RDM Normalization>
+<AIM RDM Basis Scope>
+ full_determinant
+</AIM RDM Basis Scope>
+<AIM RDM Representation>
+ dense_real_row_major
+</AIM RDM Representation>
+<AIM RDM Index Convention>
+ aim.rdm.normal_ordered.v1
+</AIM RDM Index Convention>
+<AIM RDM Source Index Convention>
+ openlowdin.rdm2.pqrs.v1
+</AIM RDM Source Index Convention>
+<AIM RDM Source Axis Permutation>
+ 0 2 1 3
+</AIM RDM Source Axis Permutation>
+<AIM RDM Metric Convention>
+ orthonormal_delta
+</AIM RDM Metric Convention>
+<AIM RDM Label>
+ Electronic 2-RDM in the exported natural orbitals
+</AIM RDM Label>
+<AIM RDM Has Trace>
+ 1
+</AIM RDM Has Trace>
+<AIM RDM Trace>
+  1.200000000000000E+001  0.000000000000000E+000
+</AIM RDM Trace>
+<AIM RDM Has Expected Trace>
+ 1
+</AIM RDM Has Expected Trace>
+<AIM RDM Expected Trace>
+  1.200000000000000E+001  0.000000000000000E+000
+</AIM RDM Expected Trace>
+<AIM RDM Trace Tolerance>
+  1.000000000000000E-008
+</AIM RDM Trace Tolerance>
+<AIM RDM Trace Verified>
+ 1
+</AIM RDM Trace Verified>
+<AIM RDM Real Values>
+  2.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000
+  4.000000000000000E+000 -2.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000 -2.000000000000000E+000
+  4.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000
+  2.000000000000000E+000
+</AIM RDM Real Values>
+</AIM RDM Tensor Block>
+<AIM RDM Tensor Block>
+<AIM RDM Record ID>
+ 3
+</AIM RDM Record ID>
+<AIM Bra State ID>
+ 0
+</AIM Bra State ID>
+<AIM Ket State ID>
+ 0
+</AIM Ket State ID>
+<AIM RDM Rank>
+ 2
+</AIM RDM Rank>
+<AIM RDM Species Axis>
+ E+
+</AIM RDM Species Axis>
+<AIM RDM Basis Axis>
+ openLOWDIN:species:E+:natural_orbitals
+</AIM RDM Basis Axis>
+<AIM RDM Spin Component Axis>
+ NOT_APPLICABLE
+</AIM RDM Spin Component Axis>
+<AIM RDM Axis Dimension>
+ 2
+</AIM RDM Axis Dimension>
+<AIM RDM Species Axis>
+ E+
+</AIM RDM Species Axis>
+<AIM RDM Basis Axis>
+ openLOWDIN:species:E+:natural_orbitals
+</AIM RDM Basis Axis>
+<AIM RDM Spin Component Axis>
+ NOT_APPLICABLE
+</AIM RDM Spin Component Axis>
+<AIM RDM Axis Dimension>
+ 2
+</AIM RDM Axis Dimension>
+<AIM RDM Species Axis>
+ E+
+</AIM RDM Species Axis>
+<AIM RDM Basis Axis>
+ openLOWDIN:species:E+:natural_orbitals
+</AIM RDM Basis Axis>
+<AIM RDM Spin Component Axis>
+ NOT_APPLICABLE
+</AIM RDM Spin Component Axis>
+<AIM RDM Axis Dimension>
+ 2
+</AIM RDM Axis Dimension>
+<AIM RDM Species Axis>
+ E+
+</AIM RDM Species Axis>
+<AIM RDM Basis Axis>
+ openLOWDIN:species:E+:natural_orbitals
+</AIM RDM Basis Axis>
+<AIM RDM Spin Component Axis>
+ NOT_APPLICABLE
+</AIM RDM Spin Component Axis>
+<AIM RDM Axis Dimension>
+ 2
+</AIM RDM Axis Dimension>
+<AIM RDM Density Kind>
+ HF_DETERMINANT
+</AIM RDM Density Kind>
+<AIM RDM Normalization>
+ PARTICLE_COUNTING
+</AIM RDM Normalization>
+<AIM RDM Basis Scope>
+ full_determinant
+</AIM RDM Basis Scope>
+<AIM RDM Representation>
+ dense_real_row_major
+</AIM RDM Representation>
+<AIM RDM Index Convention>
+ aim.rdm.normal_ordered.v1
+</AIM RDM Index Convention>
+<AIM RDM Metric Convention>
+ orthonormal_delta
+</AIM RDM Metric Convention>
+<AIM RDM Label>
+ Same-species 2-RDM of a quantum species (determinant)
+</AIM RDM Label>
+<AIM RDM Has Trace>
+ 1
+</AIM RDM Has Trace>
+<AIM RDM Trace>
+  2.000000000000000E+000  0.000000000000000E+000
+</AIM RDM Trace>
+<AIM RDM Has Expected Trace>
+ 1
+</AIM RDM Has Expected Trace>
+<AIM RDM Expected Trace>
+  2.000000000000000E+000  0.000000000000000E+000
+</AIM RDM Expected Trace>
+<AIM RDM Trace Tolerance>
+  1.000000000000000E-008
+</AIM RDM Trace Tolerance>
+<AIM RDM Trace Verified>
+ 1
+</AIM RDM Trace Verified>
+<AIM RDM Real Values>
+  0.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000
+  1.000000000000000E+000 -1.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000 -1.000000000000000E+000
+  1.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000
+  0.000000000000000E+000
+</AIM RDM Real Values>
+</AIM RDM Tensor Block>
+<AIM RDM Tensor Block>
+<AIM RDM Record ID>
+ 4
+</AIM RDM Record ID>
+<AIM Bra State ID>
+ 0
+</AIM Bra State ID>
+<AIM Ket State ID>
+ 0
+</AIM Ket State ID>
+<AIM RDM Rank>
+ 2
+</AIM RDM Rank>
+<AIM RDM Species Axis>
+ E-
+</AIM RDM Species Axis>
+<AIM RDM Basis Axis>
+ openLOWDIN:electronic:natural_orbitals
+</AIM RDM Basis Axis>
+<AIM RDM Spin Component Axis>
+ SPIN_SUM
+</AIM RDM Spin Component Axis>
+<AIM RDM Axis Dimension>
+ 2
+</AIM RDM Axis Dimension>
+<AIM RDM Species Axis>
+ E+
+</AIM RDM Species Axis>
+<AIM RDM Basis Axis>
+ openLOWDIN:species:E+:natural_orbitals
+</AIM RDM Basis Axis>
+<AIM RDM Spin Component Axis>
+ NOT_APPLICABLE
+</AIM RDM Spin Component Axis>
+<AIM RDM Axis Dimension>
+ 2
+</AIM RDM Axis Dimension>
+<AIM RDM Species Axis>
+ E-
+</AIM RDM Species Axis>
+<AIM RDM Basis Axis>
+ openLOWDIN:electronic:natural_orbitals
+</AIM RDM Basis Axis>
+<AIM RDM Spin Component Axis>
+ SPIN_SUM
+</AIM RDM Spin Component Axis>
+<AIM RDM Axis Dimension>
+ 2
+</AIM RDM Axis Dimension>
+<AIM RDM Species Axis>
+ E+
+</AIM RDM Species Axis>
+<AIM RDM Basis Axis>
+ openLOWDIN:species:E+:natural_orbitals
+</AIM RDM Basis Axis>
+<AIM RDM Spin Component Axis>
+ NOT_APPLICABLE
+</AIM RDM Spin Component Axis>
+<AIM RDM Axis Dimension>
+ 2
+</AIM RDM Axis Dimension>
+<AIM RDM Density Kind>
+ PRODUCT_ANSATZ
+</AIM RDM Density Kind>
+<AIM RDM Normalization>
+ PARTICLE_COUNTING
+</AIM RDM Normalization>
+<AIM RDM Basis Scope>
+ product_ansatz
+</AIM RDM Basis Scope>
+<AIM RDM Representation>
+ dense_real_row_major
+</AIM RDM Representation>
+<AIM RDM Index Convention>
+ aim.rdm.normal_ordered.v1
+</AIM RDM Index Convention>
+<AIM RDM Metric Convention>
+ orthonormal_delta
+</AIM RDM Metric Convention>
+<AIM RDM Label>
+ Electron-quantum-species 2-RDM, product ansatz
+</AIM RDM Label>
+<AIM RDM Has Trace>
+ 1
+</AIM RDM Has Trace>
+<AIM RDM Trace>
+  8.000000000000000E+000  0.000000000000000E+000
+</AIM RDM Trace>
+<AIM RDM Has Expected Trace>
+ 1
+</AIM RDM Has Expected Trace>
+<AIM RDM Expected Trace>
+  8.000000000000000E+000  0.000000000000000E+000
+</AIM RDM Expected Trace>
+<AIM RDM Trace Tolerance>
+  1.000000000000000E-008
+</AIM RDM Trace Tolerance>
+<AIM RDM Trace Verified>
+ 1
+</AIM RDM Trace Verified>
+<AIM RDM Real Values>
+  2.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000
+  2.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000
+  2.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000  0.000000000000000E+000
+  2.000000000000000E+000
+</AIM RDM Real Values>
+</AIM RDM Tensor Block>
+</AIM RDM Tensor Blocks>
+<AIM RDM Coverage>
+<AIM RDM Coverage Record>
+<AIM State ID>
+ 0
+</AIM State ID>
+<AIM RDM Rank>
+ 1
+</AIM RDM Rank>
+<AIM RDM Species Leg>
+ E-
+</AIM RDM Species Leg>
+<AIM Density Kind>
+ HF_DETERMINANT
+</AIM Density Kind>
+<AIM RDM Coverage Status>
+ AVAILABLE
+</AIM RDM Coverage Status>
+<AIM RDM Coverage Reason>
+ Natural-orbital 1-RDM of all electrons, spin-summed; the occupations are the WFX occupations.
+</AIM RDM Coverage Reason>
+</AIM RDM Coverage Record>
+<AIM RDM Coverage Record>
+<AIM State ID>
+ 0
+</AIM State ID>
+<AIM RDM Rank>
+ 1
+</AIM RDM Rank>
+<AIM RDM Species Leg>
+ E+
+</AIM RDM Species Leg>
+<AIM Density Kind>
+ HF_DETERMINANT
+</AIM Density Kind>
+<AIM RDM Coverage Status>
+ AVAILABLE
+</AIM RDM Coverage Status>
+<AIM RDM Coverage Reason>
+ Natural-orbital 1-RDM of this quantum species; the occupations are the species occupations.
+</AIM RDM Coverage Reason>
+</AIM RDM Coverage Record>
+<AIM RDM Coverage Record>
+<AIM State ID>
+ 0
+</AIM State ID>
+<AIM RDM Rank>
+ 2
+</AIM RDM Rank>
+<AIM RDM Species Leg>
+ E-
+</AIM RDM Species Leg>
+<AIM RDM Species Leg>
+ E-
+</AIM RDM Species Leg>
+<AIM Density Kind>
+ HF_DETERMINANT
+</AIM Density Kind>
+<AIM RDM Coverage Status>
+ AVAILABLE
+</AIM RDM Coverage Status>
+<AIM RDM Coverage Reason>
+ Pair density of the single-determinant model state, spin-summed; exact for that state only.
+</AIM RDM Coverage Reason>
+</AIM RDM Coverage Record>
+<AIM RDM Coverage Record>
+<AIM State ID>
+ 0
+</AIM State ID>
+<AIM RDM Rank>
+ 2
+</AIM RDM Rank>
+<AIM RDM Species Leg>
+ E+
+</AIM RDM Species Leg>
+<AIM RDM Species Leg>
+ E+
+</AIM RDM Species Leg>
+<AIM Density Kind>
+ HF_DETERMINANT
+</AIM Density Kind>
+<AIM RDM Coverage Status>
+ AVAILABLE
+</AIM RDM Coverage Status>
+<AIM RDM Coverage Reason>
+ Pair density of the single-determinant model state of this fermion species; exact for that state only.
+</AIM RDM Coverage Reason>
+</AIM RDM Coverage Record>
+<AIM RDM Coverage Record>
+<AIM State ID>
+ 0
+</AIM State ID>
+<AIM RDM Rank>
+ 2
+</AIM RDM Rank>
+<AIM RDM Species Leg>
+ E-
+</AIM RDM Species Leg>
+<AIM RDM Species Leg>
+ E+
+</AIM RDM Species Leg>
+<AIM Density Kind>
+ PRODUCT_ANSATZ
+</AIM Density Kind>
+<AIM RDM Coverage Status>
+ APPROXIMATE
+</AIM RDM Coverage Status>
+<AIM RDM Coverage Reason>
+ Product of the species 1-RDMs: the exact pair density of the NEO-HF product state, a model, not correlation.
+</AIM RDM Coverage Reason>
+</AIM RDM Coverage Record>
+<AIM RDM Coverage Record>
+<AIM State ID>
+ 0
+</AIM State ID>
+<AIM RDM Rank>
+ 3
+</AIM RDM Rank>
+<AIM RDM Species Leg>
+ E-
+</AIM RDM Species Leg>
+<AIM RDM Species Leg>
+ E-
+</AIM RDM Species Leg>
+<AIM RDM Species Leg>
+ E-
+</AIM RDM Species Leg>
+<AIM Density Kind>
+ JOINT_RDM
+</AIM Density Kind>
+<AIM RDM Coverage Status>
+ UNAVAILABLE
+</AIM RDM Coverage Status>
+<AIM RDM Coverage Reason>
+ A joint rank-3 tensor is not exported; it is never inferred from lower-rank RDMs.
+</AIM RDM Coverage Reason>
+</AIM RDM Coverage Record>
+<AIM RDM Coverage Record>
+<AIM State ID>
+ 0
+</AIM State ID>
+<AIM RDM Rank>
+ 3
+</AIM RDM Rank>
+<AIM RDM Species Leg>
+ E-
+</AIM RDM Species Leg>
+<AIM RDM Species Leg>
+ E-
+</AIM RDM Species Leg>
+<AIM RDM Species Leg>
+ E+
+</AIM RDM Species Leg>
+<AIM Density Kind>
+ JOINT_RDM
+</AIM Density Kind>
+<AIM RDM Coverage Status>
+ UNAVAILABLE
+</AIM RDM Coverage Status>
+<AIM RDM Coverage Reason>
+ A joint rank-3 tensor is not exported; it is never inferred from lower-rank RDMs.
+</AIM RDM Coverage Reason>
+</AIM RDM Coverage Record>
+<AIM RDM Coverage Record>
+<AIM State ID>
+ 0
+</AIM State ID>
+<AIM RDM Rank>
+ 3
+</AIM RDM Rank>
+<AIM RDM Species Leg>
+ E-
+</AIM RDM Species Leg>
+<AIM RDM Species Leg>
+ E+
+</AIM RDM Species Leg>
+<AIM RDM Species Leg>
+ E+
+</AIM RDM Species Leg>
+<AIM Density Kind>
+ JOINT_RDM
+</AIM Density Kind>
+<AIM RDM Coverage Status>
+ UNAVAILABLE
+</AIM RDM Coverage Status>
+<AIM RDM Coverage Reason>
+ A joint rank-3 tensor is not exported; it is never inferred from lower-rank RDMs.
+</AIM RDM Coverage Reason>
+</AIM RDM Coverage Record>
+<AIM RDM Coverage Record>
+<AIM State ID>
+ 0
+</AIM State ID>
+<AIM RDM Rank>
+ 3
+</AIM RDM Rank>
+<AIM RDM Species Leg>
+ E+
+</AIM RDM Species Leg>
+<AIM RDM Species Leg>
+ E+
+</AIM RDM Species Leg>
+<AIM RDM Species Leg>
+ E+
+</AIM RDM Species Leg>
+<AIM Density Kind>
+ JOINT_RDM
+</AIM Density Kind>
+<AIM RDM Coverage Status>
+ UNAVAILABLE
+</AIM RDM Coverage Status>
+<AIM RDM Coverage Reason>
+ A joint rank-3 tensor is not exported; it is never inferred from lower-rank RDMs.
+</AIM RDM Coverage Reason>
+</AIM RDM Coverage Record>
+<AIM RDM Coverage Record>
+<AIM State ID>
+ 0
+</AIM State ID>
+<AIM RDM Rank>
+ 1
+</AIM RDM Rank>
+<AIM RDM Species Leg>
+ E-
+</AIM RDM Species Leg>
+<AIM Density Kind>
+ TRANSITION_RESPONSE
+</AIM Density Kind>
+<AIM RDM Coverage Status>
+ UNAVAILABLE
+</AIM RDM Coverage Status>
+<AIM RDM Coverage Reason>
+ No transition density or response RDM was computed for this state.
+</AIM RDM Coverage Reason>
+</AIM RDM Coverage Record>
+</AIM RDM Coverage>
+<End of WFX File>

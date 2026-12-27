@@ -2012,7 +2012,7 @@ aim_add_c_test_pair(c_mc_rel mc_rel LOCK mc_rel_scratch)
 # Canonical basin interaction energies of the multicomponent selector fields (punctured_maxwell_mc_field): the sum over the basins
 # against the analytic energy of the state, term by term, on Hartree-product, NEO-FCI, clamped-limit and synthetic states, and the
 # named refusals.
-aim_add_c_test_pair(c_mc_bie mc_bie CASES refusals product_ll single_component neo_fci clamped synthetic four_component four_component_speed references_dcb)
+aim_add_c_test_pair(c_mc_bie mc_bie CASES refusals product_ll single_component identical positron_file neo_fci clamped synthetic four_component four_component_speed references_dcb)
 aim_add_c_test_pair(c_fci_neo_4c fci_neo_4c CASES density nr_limit refusals bie_refs flux_h2p flux_hdp flux_hdp_dz flux_scaling bie_h2p bie_hdp)
 # The same file route from the command line: `aim mc` and the refusal of the RED selector by `aim run`.
 add_executable(test_mc_rel_cli_c tests/test_mc_rel_cli.c)
@@ -3698,7 +3698,7 @@ set(_aim_fci_neo_4c_h4_cases c_fci_neo_4c_h4_td c_fci_neo_4c_h4_field)
 list(APPEND AIM_SLOW_TESTS ${_aim_fci_neo_4c_h4_cases})
 list(APPEND _aim_worker_tests ${_aim_fci_neo_4c_h4_cases} c_fci_neo_4c_h4_breit)
 # The multicomponent basin interaction energies integrate every term as a channel of one adaptive ray cubature: minutes per case on one core.
-set(_aim_mc_bie_cases c_mc_bie_product_ll c_mc_bie_single_component c_mc_bie_neo_fci c_mc_bie_clamped c_mc_bie_synthetic c_mc_bie_four_component
+set(_aim_mc_bie_cases c_mc_bie_product_ll c_mc_bie_single_component c_mc_bie_identical c_mc_bie_positron_file c_mc_bie_neo_fci c_mc_bie_clamped c_mc_bie_synthetic c_mc_bie_four_component
     c_mc_bie_four_component_speed c_mc_bie_references_dcb)
 list(APPEND AIM_SLOW_TESTS ${_aim_mc_bie_cases})
 # the electron of a relativistic NEO-FCI state is a four-component density: its flux through the basins integrates the small-component density

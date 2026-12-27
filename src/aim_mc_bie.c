@@ -324,8 +324,8 @@ typedef struct bie_comp {
 } bie_comp;
 
 typedef struct bie_sector {
-    int32_t x, y;                   /* components, x < y */
-    double  qq;                     /* q_x q_y */
+    int32_t x, y;                   /* components, x < y; x == y for the identical particles of one species */
+    double  qq;                     /* q_x q_y; q^2 / 2 for x == y (each pair once) */
     int32_t n_pairs;                /* modes that pair one to one */
     int32_t col_x, col_y;           /* first table column of the sector's modes in each space */
     int32_t is_ea;                  /* the sector is electron-species */
@@ -1295,9 +1295,9 @@ static int32_t bie_prepare(const aim_mc_state *mc, const aim_mc_bie_options *opt
             return bie_refuse(rep, "mc_bie_refused_species_callback_density", "species %s is supplied by a density callback", sv.symbol);
         if (!bie_integer(sv.n_particles) || sv.n_particles < 1.0 - 1e-9)
             return bie_refuse(rep, "mc_bie_noninteger_particle_count", "species %s has %g particles (expected an integer >= 1)", sv.symbol, sv.n_particles);
-        if (sv.n_particles > 1.5)
+        if (sv.n_particles > 1.5 && sv.charge != 0.0 && !aim_mc_state_ss_tensor(mc, s, s, NULL, NULL))
             return bie_refuse(rep, "mc_bie_same_species_pair_absent",
-                              "species %s has %g identical particles and the state carries no same-species pair density", sv.symbol, sv.n_particles);
+                              "species %s has %g identical particles and the state carries no pair density of them that matches their one-particle density", sv.symbol, sv.n_particles);
         if (!sv.gamma_prim || sv.n_prims <= 0)
             return bie_refuse(rep, "mc_bie_species_without_orbitals", "species %s has no density matrix over primitives", sv.symbol);
         bie_comp *c = &P->comp[1 + s];
@@ -1349,12 +1349,15 @@ static int32_t bie_prepare(const aim_mc_state *mc, const aim_mc_bie_options *opt
                               (int)P->n_classical, (int)(P->n_comp - 1), P->comp[0].n_part, net, opt->net_charge);
     }
 
-    /* the sectors: every pair of components. A tensor makes the sector a cumulant; without one the state must declare a product. */
+    /* the sectors: every pair of components, and the identical particles of one species among themselves. A tensor makes the sector a
+     * cumulant; without one the state must declare a product, and a declared product says nothing of identical particles, whose tensor
+     * was required above. */
     double *cum[BIE_MAX_SECTORS] = {NULL};
     int32_t sector_plain_x[BIE_MAX_SECTORS] = {0};
     for (int32_t x = 0; x < P->n_comp && rc == AIM_OK; ++x) {
-        for (int32_t y = x + 1; y < P->n_comp && rc == AIM_OK; ++y) {
+        for (int32_t y = x; y < P->n_comp && rc == AIM_OK; ++y) {
             if (P->comp[x].charge * P->comp[y].charge == 0.0) continue;
+            if (x == y && (x == 0 || P->comp[x].n_part < 1.5)) continue; /* the electrons have their hole modes; one particle has no pair */
             int32_t nx = 0, ny = 0;
             const double *G = (x == 0) ? aim_mc_state_ea_tensor(mc, y - 1, &nx, &ny)
                                        : aim_mc_state_ss_tensor(mc, x - 1, y - 1, &nx, &ny);
@@ -1405,7 +1408,7 @@ static int32_t bie_prepare(const aim_mc_state *mc, const aim_mc_bie_options *opt
             bie_sector *S = &P->sector[P->n_sector];
             S->x = x;
             S->y = y;
-            S->qq = X->charge * Y->charge;
+            S->qq = (x == y ? 0.5 : 1.0) * X->charge * Y->charge;
             S->is_ea = (x == 0);
             const size_t n2x = bie_pair_count(X->n_orb), n2y = bie_pair_count(Y->n_orb);
             sector_plain_x[P->n_sector] = (n2x <= n2y);
@@ -1441,8 +1444,8 @@ static int32_t bie_prepare(const aim_mc_state *mc, const aim_mc_bie_options *opt
     for (int32_t k = 0; k < P->n_sector; ++k) {
         bie_sector *S = &P->sector[k];
         S->col_x = P->comp[S->x].n_modes;
-        S->col_y = P->comp[S->y].n_modes;
         P->comp[S->x].n_modes += S->n_pairs;
+        S->col_y = P->comp[S->y].n_modes;
         P->comp[S->y].n_modes += S->n_pairs;
     }
     /* the mode matrices and the tables */
@@ -1730,6 +1733,7 @@ static int32_t bie_sample(const void *shared, void *workspace, const double x[3]
         V[BIE_V_SC] += bie_dot3(E[k], EC) / BIE_FOUR_PI;
         V[BIE_V_ES] += bie_dot3(E[0], E[k]) / BIE_FOUR_PI;
         for (int32_t j = 1; j < k; ++j) V[BIE_V_SS] += bie_dot3(E[j], E[k]) / BIE_FOUR_PI;
+        if (P->comp[k].n_part > 1.5) V[BIE_V_SS] += bie_dot3(E[k], E[k]) / BIE_EIGHT_PI; /* identical particles; their sector holds the cumulant */
     }
     for (int32_t s = 0; s < P->n_sector; ++s) {
         const bie_sector *S = &P->sector[s];
@@ -2349,18 +2353,20 @@ static int32_t bie_reference(aim_ctx *ctx, const bie_prep *P, const aim_wfn *ew,
     }
     /* the pair sectors: the full pair energy, the product part and the cumulant together */
     for (int32_t x = 0; x < P->n_comp; ++x)
-        for (int32_t y = x + 1; y < P->n_comp; ++y) {
+        for (int32_t y = x; y < P->n_comp; ++y) {
             const bie_comp *X = &P->comp[x], *Y = &P->comp[y];
             if (X->charge * Y->charge == 0.0) continue;
+            if (x == y && (x == 0 || X->n_part < 1.5)) continue;
             int32_t nx = 0, ny = 0;
             const double *tensor = (x == 0) ? aim_mc_state_ea_tensor(P->mc, y - 1, &nx, &ny)
                                             : aim_mc_state_ss_tensor(P->mc, x - 1, y - 1, &nx, &ny);
+            if (x == y && !tensor) return AIM_ERR_UNSUPPORTED;
             double *G = NULL, sum = 0.0;
             int32_t rc = bie_pair_ao_matrix(X, Y, tensor, &G);
             if (rc == AIM_OK) rc = bie_pair_ao_sum(X, Y, G, &sum);
             free(G);
             if (rc != AIM_OK) return rc;
-            ref->V[x == 0 ? BIE_V_ES : BIE_V_SS] += X->charge * Y->charge * sum;
+            ref->V[x == 0 ? BIE_V_ES : BIE_V_SS] += (x == y ? 0.5 : 1.0) * X->charge * Y->charge * sum;
         }
     ref->total = 0.0;
     for (int32_t k = 0; k < P->n_comp; ++k) ref->total += ref->T[k];
@@ -2521,6 +2527,15 @@ int32_t aim_mc_integrate_bie(aim_ctx *ctx, const aim_mc_state *mc, const aim_mc_
     memset(&cr, 0, sizeof(cr));
     if (!cps) { rc = AIM_ERR_NOMEM; goto done; }
     rc = aim_search_critical_points_source(use_ctx, &src, NULL, 256, cps, &cr);
+    /* a diffuse species (positrons, anions) can still have density on the faces of the default box, and points outside it: the search is
+     * repeated in a larger box, and refused below if the density reaches the faces of the largest one */
+    for (double margin = 1.5 * aim_ctx_param_f64_or(use_ctx, "cp.box_margin", 12.0);
+         (rc == AIM_OK || rc == AIM_ERR_CONVERGE) && (cr.status_flags & AIM_CPS_DENSITY_AT_BOX) && margin < 41.0; margin *= 1.5) {
+        const aim_cp_search_options wider = {0.0, margin, 0, 0};
+        memset(cps, 0, 256u * sizeof(*cps));
+        memset(&cr, 0, sizeof(cr));
+        rc = aim_search_critical_points_source(use_ctx, &src, &wider, 256, cps, &cr);
+    }
     if (rc == AIM_ERR_NOMEM) goto done;
     if ((rc != AIM_OK && rc != AIM_ERR_CONVERGE) || cr.counts_nbrc[0] <= 0 || cr.counts_nbrc[0] > cr.n_written ||
         cr.n_written != cr.n_found || cr.n_degenerate || cr.n_local_test_failed || (cr.status_flags & ~AIM_CPS_BELOW_FLOOR_ZEROS)) {
