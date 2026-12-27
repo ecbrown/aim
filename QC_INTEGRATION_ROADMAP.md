@@ -71,6 +71,22 @@ Most users have a Born–Oppenheimer wavefunction from a standard program and a 
 
 *The error bar of a charge.* The integration error is not the uncertainty of a charge. A second table gives the change of the charges and basin energies with the basis set (Dyall v2z, v3z, v4z), with the functional (Hartree–Fock and several common functionals) and with the geometry, and each worked example names the size to expect.
 
+*Does a group stay the same?* The transferability of atoms and groups was the strongest argument for atoms in molecules. One table follows the methyl and methylene groups through methane, ethane, propane and butane, and the methyl group into methanol, methylamine, methanethiol, acetone and methyl acetate: charge, energy, volume and, where it is available, the interaction energy with the rest of the molecule. The spread along the alkanes and the shift beside a hetero atom are given as numbers, for more than one selector.
+
+*The same molecules in other programs.* critic2 and Multiwfn read the wavefunctions of the examples, and their charges, critical points and electron counts from the density $\rho$ stand beside those of AIM, with the settings and the integration error of each program. The first case, water in Dyall v2z, gives oxygen 9.17300 electrons in critic2 and 9.17299 in AIM. AIM has to write WFX files that these programs can read: critic2 refuses the present ones, because they have no names or atomic numbers of the nuclei.
+
+*Contact with experiment.* Where a measurement can be found, it stands beside the number that the wavefunction gives: dipole moments, bond dissociation energies beside the interaction energies, and densities from X-ray diffraction. A total, such as a dipole moment, tests the wavefunction and not the choice of the atoms, because every partition has the same sum, and the text says which of the two each comparison tests.
+
+*Atoms in a reaction.* One to three examples follow the charges, bond paths and interaction energies along a path, beginning with a proton transfer (malonaldehyde), and one compares the ground and an excited state of a small molecule.
+
+*A moving observer.* $J^0$ is the density of a named observer. The basins and charges of one molecule are computed for observers that move at several speeds, along and across a bond, and the change is given as a function of $v/c$.
+
+*Where the energy sits.* The total interaction energy is fixed, and its division over space is a choice. The basin and pair energies are computed again with a second admissible energy density that has the same total, and the tables say which conclusions survive.
+
+*Atoms of any shape in Lean.* The statements about which regions an action closes are extended from boxes to regions of any shape, atomic basins among them, by integrals over the volume, so that nothing is assumed about the smoothness of the surface. Point nuclei, and the converse for general regions, come after.
+
+*A prediction that can fail.* A short list of predictions names, for each, the measured quantity, the rival theory and the result that would refute it. The numbers are written down before the comparison is made.
+
 *Cost on ordinary molecules.* Formamide took more than 95 minutes where ethene took 10. The cause is found and the time brought down before more molecules are added, and the table of examples gives the time of every run.
 
 Caffeine and aspirin are timed before they are promised. If AIM refuses the basin interaction energies of a molecule, its table gives the named reason.
