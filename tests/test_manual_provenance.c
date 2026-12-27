@@ -67,6 +67,17 @@ int main(int argc, char **argv)
         free(pj);
         return 1;
     }
+    if (!expect(strstr(playground, "<label for=\"molecule\">") != NULL &&
+                strstr(playground, "<select id=\"molecule\">") != NULL &&
+                strstr(playground, "sums.match(/^([a-f0-9]{64})  assets\\/molecules\\/index\\.json$/m)") != NULL &&
+                strstr(playground, "fetch(menuBase+path+\"?sha256=\"+hex,{integrity:toIntegrity(hex)})") != NULL &&
+                strstr(playground, "That basis is not for chemistry") != NULL &&
+                strstr(playground, "data-preset") == NULL,
+                "browser analyzer offers the molecule menu with verified files and marks the built-in basis")) {
+        free(playground);
+        free(pj);
+        return 1;
+    }
     free(playground);
 
     /* 1. Verify cryptographic SHA-256 digests of canonical source files match live tree */

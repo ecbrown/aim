@@ -1,0 +1,62 @@
+# Copyright (C) 2026 Eric C. Brown
+# The molecules of the menu of docs/playground.html, in the order and grouping of the table of QC_INTEGRATION_ROADMAP.md
+# (1.3.0). Columns, separated by tabs: question, role (example or comparison), id (the base name of the files of the PySCF
+# run), name, formula. A molecule is in the menu only when tools/build_molecule_menu.sh has computed its results.
+# Not listed: a Molden file from another program, such as ORCA (no PySCF file). acetate is a saddle point at RHF/dyall-v2z
+# (lowest harmonic frequency -30 cm-1), as is planar formamide: formamide_min is the C1 minimum.
+Single, double and triple bonds, conjugation	example	ethane	Ethane	C₂H₆
+Single, double and triple bonds, conjugation	example	ethene	Ethene	C₂H₄
+Single, double and triple bonds, conjugation	example	ethyne	Ethyne	C₂H₂
+Single, double and triple bonds, conjugation	comparison	methane	Methane	CH₄
+Single, double and triple bonds, conjugation	comparison	propane	Propane	C₃H₈
+Single, double and triple bonds, conjugation	comparison	butadiene	1,3-Butadiene	C₄H₆
+Aromatic bonds	example	benzene	Benzene	C₆H₆
+Aromatic bonds	comparison	naphthalene	Naphthalene	C₁₀H₈
+Strained rings and cages	example	cyclopropane	Cyclopropane	C₃H₆
+Strained rings and cages	example	tetrahedrane	Tetrahedrane	C₄H₄
+Strained rings and cages	comparison	cyclobutane	Cyclobutane	C₄H₈
+Strained rings and cages	comparison	cubane	Cubane	C₈H₈
+Carbon and oxygen	example	methanol	Methanol	CH₃OH
+Carbon and oxygen	example	acetic_acid	Acetic acid	CH₃COOH
+Carbon and oxygen	comparison	dimethyl_ether	Dimethyl ether	CH₃OCH₃
+Carbon and oxygen	comparison	formaldehyde	Formaldehyde	H₂CO
+Carbon and oxygen	comparison	acetone	Acetone	(CH₃)₂CO
+Carbon and oxygen	comparison	methyl_acetate	Methyl acetate	CH₃COOCH₃
+Carbon and nitrogen	example	formamide_min	Formamide	HCONH₂
+Carbon and nitrogen	comparison	methylamine	Methylamine	CH₃NH₂
+Carbon and nitrogen	comparison	acetonitrile	Acetonitrile	CH₃CN
+Carbon and nitrogen	comparison	nitromethane	Nitromethane	CH₃NO₂
+Sulfur	comparison	methanethiol	Methanethiol	CH₃SH
+Sulfur	comparison	dmso	Dimethyl sulfoxide	(CH₃)₂SO
+Halogens: the charge of carbon as fluorine is added	example	fluoromethane	Fluoromethane	CH₃F
+Halogens: the charge of carbon as fluorine is added	example	difluoromethane	Difluoromethane	CH₂F₂
+Halogens: the charge of carbon as fluorine is added	example	trifluoromethane	Trifluoromethane	CHF₃
+Halogens: the charge of carbon as fluorine is added	example	tetrafluoromethane	Tetrafluoromethane	CF₄
+Halogens: the charge of carbon as fluorine is added	comparison	chloromethane	Chloromethane	CH₃Cl
+Heterocycles	example	pyridine	Pyridine	C₅H₅N
+Heterocycles	example	pyrrole	Pyrrole	C₄H₅N
+Heterocycles	comparison	furan	Furan	C₄H₄O
+Heterocycles	comparison	thiophene	Thiophene	C₄H₄S
+Heterocycles	comparison	imidazole	Imidazole	C₃H₄N₂
+Donating and withdrawing groups on benzene	example	phenol	Phenol	C₆H₅OH
+Donating and withdrawing groups on benzene	comparison	aniline	Aniline	C₆H₅NH₂
+Donating and withdrawing groups on benzene	comparison	fluorobenzene	Fluorobenzene	C₆H₅F
+Donating and withdrawing groups on benzene	comparison	nitrobenzene	Nitrobenzene	C₆H₅NO₂
+Organic ions	comparison	acetate	Acetate	CH₃COO⁻
+Organic ions	comparison	methylammonium	Methylammonium	CH₃NH₃⁺
+Hydrogen bonds	example	malonaldehyde	Malonaldehyde	C₃H₄O₂
+Hydrogen bonds	example	water_dimer	Water dimer	(H₂O)₂
+Hydrogen bonds	comparison	formic_acid_dimer	Formic acid dimer	(HCOOH)₂
+Familiar molecules	example	glycine	Glycine	C₂H₅NO₂
+Familiar molecules	example	caffeine	Caffeine	C₈H₁₀N₄O₂
+Familiar molecules	comparison	uracil	Uracil	C₄H₄N₂O₂
+Familiar molecules	comparison	aspirin	Aspirin	C₉H₈O₄
+Ionic or covalent?	example	lithium_fluoride	Lithium fluoride	LiF
+Ionic or covalent?	example	hydrogen_fluoride	Hydrogen fluoride	HF
+Ionic or covalent?	example	nitrogen	Nitrogen	N₂
+Dative bond	example	ammonia_borane	Ammonia borane	H₃N–BH₃
+Is there a boron–boron bond?	example	diborane	Diborane	B₂H₆
+Does a group stay the same?	comparison	butane	Butane	C₄H₁₀
+Does the basis set matter?	example	water	Water, Dyall v2z	H₂O
+Does the basis set matter?	example	water_v3z	Water, Dyall v3z	H₂O
+Does the basis set matter?	example	water_v4z	Water, Dyall v4z	H₂O

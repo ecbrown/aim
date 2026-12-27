@@ -6,6 +6,10 @@ find_program(AIM_NODE_EXECUTABLE NAMES node)
 
 option(AIM_ENABLE_WASM "Build WebAssembly (wasm32-wasi) browser/node module using Zig cc" ON)
 
+# The data of the molecule menu of docs/playground.html (tools/build_molecule_menu.sh writes it): index.json and, for each
+# molecule, its wavefunction, the PySCF Molden file and the stored results.
+set(AIM_MOLECULE_DATA_DIR "${PROJECT_SOURCE_DIR}/docs/assets/molecules" CACHE PATH "Data of the playground molecule menu")
+
 if(AIM_ENABLE_WASM AND AIM_ZIG_EXECUTABLE)
     set(AIM_WASM_DIR "${CMAKE_CURRENT_BINARY_DIR}/wasm")
     set(AIM_WASM_MODULE "${AIM_WASM_DIR}/aim.wasm")
@@ -349,6 +353,144 @@ if (k3Path) {
                     "${PROJECT_SOURCE_DIR}/tests/data/k3_shoulder_proton.wfx"
         )
         set_tests_properties(c_wasm_node PROPERTIES LABELS "c;wasm" TIMEOUT 240)
+
+        set(_aim_menu_check "${AIM_WASM_DIR}/verify_molecule_menu.mjs")
+        file(GENERATE OUTPUT "${_aim_menu_check}" CONTENT [==[
+/*
+ * verify_molecule_menu.mjs — every entry of the molecule menu of docs/playground.html loads, and its stored results agree
+ * with a new analysis by aim.wasm
+ *
+ * Copyright (C) 2026 Eric C. Brown
+ * SPDX-License-Identifier: MIT
+ */
+
+import { readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import assert from 'node:assert/strict';
+import { WASI } from 'node:wasi';
+import { argv, exit } from 'node:process';
+
+const [wasmPath, dataDir, pagePath, enginePath] = argv.slice(2);
+if (!existsSync(dataDir + '/index.json')) {
+  console.error('SKIP: no molecule menu data in ' + dataDir + ' (tools/build_molecule_menu.sh writes it)');
+  exit(77);
+}
+const module = await WebAssembly.compile(await readFile(wasmPath));
+
+// The page's own rule of agreement, so that the test and the page cannot say different things. Its tolerance is the one
+// the browser engine integrates to.
+const page = await readFile(pagePath, 'utf8');
+const toleranceLine = page.match(/^const browserPopulationTolerance=(.+);$/m);
+const compareSource = page.match(/^function compareWithStored\(stored,fresh\)\{[\s\S]*?^\}$/m);
+assert.ok(toleranceLine && compareSource, 'the page states how a new analysis is compared with the stored results');
+const browserTolerance = Number(toleranceLine[1]);
+const engineTolerance = (await readFile(enginePath, 'utf8')).match(/aim_integrate_density_basins\(ctx, wfn, &opt, ([^,]+),/);
+assert.equal(browserTolerance, Number(engineTolerance?.[1]), 'browserPopulationTolerance of the page');
+const compareWithStored = new Function('browserPopulationTolerance',
+  compareSource[0] + '\nreturn compareWithStored;')(browserTolerance);
+
+// What the worker of the page does for a wavefunction with "compute atomic basin populations".
+async function analyze(bytes) {
+  const wasi = new WASI({version: 'preview1'});
+  const instance = await WebAssembly.instantiate(module, wasi.getImportObject());
+  wasi.initialize(instance);
+  const fx = instance.exports;
+  const input = fx.aim_wasm_alloc(bytes.length + 1), saved = fx.aim_wasm_alloc(4);
+  assert.ok(input && saved);
+  new Uint8Array(fx.memory.buffer, input, bytes.length).set(bytes);
+  new Uint8Array(fx.memory.buffer)[input + bytes.length] = 0;
+  const json = fx.aim_wasm_analyze_wfx_report_progress(input, 1, saved);
+  const view = new Uint8Array(fx.memory.buffer);
+  return JSON.parse(new TextDecoder().decode(view.subarray(json, view.indexOf(0, json))));
+}
+
+const index = JSON.parse(await readFile(dataDir + '/index.json', 'utf8'));
+assert.equal(index.format, 'aim-molecule-index');
+assert.equal(index.schema, 1);
+const entries = index.groups.flatMap(group => {
+  assert.ok(group.question.length > 0 && group.molecules.length > 0);
+  return group.molecules;
+});
+assert.ok(entries.length > 0);
+assert.equal(new Set(entries.map(entry => entry.id)).size, entries.length, 'menu ids are unique');
+for (const entry of entries) {
+  const files = {};
+  for (const [kind, suffix] of [['results', '.results.json'], ['wfx', '.wfx'], ['molden', '.molden']]) {
+    const file = entry.files[kind];
+    assert.equal(file.path, entry.id + suffix);
+    files[kind] = await readFile(dataDir + '/' + file.path);
+    assert.equal(files[kind].length, file.bytes, file.path);
+    assert.equal(createHash('sha256').update(files[kind]).digest('hex'), file.sha256, file.path);
+  }
+  assert.ok(files.molden.toString('utf8', 0, 64).startsWith('[Molden Format]'), entry.id);
+
+  const stored = JSON.parse(files.results.toString('utf8'));
+  assert.equal(stored.format, 'aim-molecule-results');
+  assert.equal(stored.schema, 1);
+  assert.equal(stored.id, entry.id);
+  for (const key of ['method', 'basis', 'geometry_source', 'point_group', 'wavefunction_program', 'version', 'command'])
+    assert.ok(stored[key].length > 0, entry.id + ': ' + key);
+  assert.ok(Number.isFinite(stored.scf_energy_hartree) && stored.population_tolerance > 0, entry.id);
+  const [n, b, r, c] = stored.counts_nbrc;
+  assert.equal(stored.euler, n - b + r - c, entry.id);
+  assert.equal(stored.cps.length, n + b + r + c, entry.id);
+  assert.ok(Math.abs(stored.sum_N - stored.atoms.reduce((sum, atom) => sum + atom.N, 0)) < 1e-9, entry.id);
+  assert.ok(Math.abs(stored.sum_N - stored.nelec_ref) < 5e-3, entry.id + ': electrons of the stored basins');
+  if (stored.bie_status === 'available') {
+    assert.ok(stored.atoms.every(atom => Number.isFinite(atom.E_BIE)), entry.id);
+    assert.ok(Math.abs(stored.sum_E_BIE - stored.atoms.reduce((sum, atom) => sum + atom.E_BIE, 0)) < 1e-8, entry.id);
+    // the energy closure tolerance that aim verify --audit stated for this molecule
+    assert.ok(stored.bie_partition.length > 0, entry.id + ': partition of the basin energies');
+    assert.ok(stored.energy_tolerance_hartree > 0 &&
+      Math.abs(stored.sum_E_BIE - stored.scf_energy_hartree) < stored.energy_tolerance_hartree,
+      entry.id + ': basin energies and SCF energy');
+  } else {
+    assert.ok(stored.atoms.every(atom => atom.E_BIE === null) && stored.sum_E_BIE === null, entry.id);
+  }
+
+  const fresh = await analyze(files.wfx);
+  assert.equal(fresh.cp_status, 0, entry.id);
+  assert.equal(fresh.cp_warning, false, entry.id);
+  assert.equal(fresh.basin_status, 0, entry.id);
+  assert.equal(fresh.graph_status, 0, entry.id);
+  assert.equal(fresh.n_atoms, stored.n_atoms, entry.id);
+  assert.ok(Math.abs(fresh.nelec_ref - stored.nelec_ref) < 1e-6, entry.id);
+  assert.deepEqual(fresh.counts_nbrc, stored.counts_nbrc, entry.id);
+  assert.equal(fresh.euler, stored.euler, entry.id);
+  assert.equal(fresh.cps.length, stored.cps.length, entry.id);
+  const unmatched = new Set(fresh.cps.keys());
+  for (const cp of stored.cps) {
+    const found = [...unmatched].find(i => fresh.cps[i].rank === cp.rank && fresh.cps[i].signature === cp.signature &&
+      Math.hypot(...cp.xyz.map((x, k) => x - fresh.cps[i].xyz[k])) < 1e-4);
+    assert.ok(found !== undefined, entry.id + ': stored critical point at ' + cp.xyz.join(' '));
+    assert.ok(Math.abs(fresh.cps[found].rho - cp.rho) <= 1e-6 * Math.max(1, cp.rho), entry.id + ': density at it');
+    unmatched.delete(found);
+  }
+  assert.deepEqual(fresh.graph.atoms.map(atom => atom.Z), stored.graph.atoms.map(atom => atom.Z), entry.id);
+  assert.equal(fresh.graph.paths.length, stored.graph.paths.length, entry.id + ': bond paths');
+  assert.equal(fresh.atoms.length, stored.atoms.length, entry.id);
+  let largest = 0;
+  stored.atoms.forEach((atom, i) => {
+    const other = atom.atom > 0 ? fresh.atoms.find(candidate => candidate.atom === atom.atom) : fresh.atoms[i];
+    assert.ok(other && other.Z === atom.Z, entry.id + ': basin ' + (i + 1));
+    largest = Math.max(largest, Math.abs(other.N - atom.N));
+  });
+  const limit = browserTolerance + stored.population_tolerance;
+  assert.ok(largest <= limit, entry.id + ': populations differ by ' + largest + ' e, more than ' + limit);
+  assert.match(compareWithStored(stored, fresh), /^The new analysis has the same critical-point counts/);
+  console.log('PASS: ' + entry.id + ' (' + stored.counts_nbrc.join(',') + '), largest population difference ' +
+    largest.toFixed(5) + ' e of ' + limit.toFixed(5) + ' e allowed');
+}
+console.log('PASS: ' + entries.length + ' entries of the molecule menu load and agree with a new analysis');
+]==])
+
+        add_test(
+            NAME c_molecule_menu_node
+            COMMAND "${AIM_NODE_EXECUTABLE}" "${_aim_menu_check}" "${AIM_WASM_MODULE}" "${AIM_MOLECULE_DATA_DIR}"
+                    "${PROJECT_SOURCE_DIR}/docs/playground.html" "${PROJECT_SOURCE_DIR}/src/aim_wasm.c"
+        )
+        set_tests_properties(c_molecule_menu_node PROPERTIES LABELS "c;wasm" TIMEOUT 1800)
     endif()
 else()
     message(STATUS "AIM WebAssembly (wasm32-wasi): disabled (zig=${AIM_ZIG_EXECUTABLE})")

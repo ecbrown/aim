@@ -1,0 +1,11 @@
+{
+  "format": "aim-molecule-index",
+  "schema": 1,
+  "groups": [
+    {"question": "Ionic or covalent?", "molecules": [
+      {"id": "hydrogen_fluoride", "name": "Hydrogen fluoride", "formula": "HF", "role": "example", "files": {"results": {"path": "hydrogen_fluoride.results.json", "sha256": "30e48b8b3f0581d9a782e22ed7d53674f3a4c13e62b7565758458cda403da099", "bytes": 8004}, "wfx": {"path": "hydrogen_fluoride.wfx", "sha256": "02c15c21976c8f897e832b0590038ae1a4f0c938d2060c6499cda0e56596704c", "bytes": 10952}, "molden": {"path": "hydrogen_fluoride.molden", "sha256": "ccb464f5d44d535b5d95b0a1f44e9886ed7c94aba9820af78a1aaf9478364527", "bytes": 53345}}},
+      {"id": "nitrogen", "name": "Nitrogen", "formula": "N₂", "role": "example", "files": {"results": {"path": "nitrogen.results.json", "sha256": "bc7d14e69e5d135a383a8ea25da6e3123a7a74e3eb95df08c70cbfe285cec1b3", "bytes": 9171}, "wfx": {"path": "nitrogen.wfx", "sha256": "5b449093cb1a285a53938b4739e2f07f7469a0a0594f931f478216bd15aa597f", "bytes": 18844}, "molden": {"path": "nitrogen.molden", "sha256": "38e8a802874c32a8d7c4dbd61bfc858bfd983399e47a8bf107355afe4198b088", "bytes": 127729}}}]},
+    {"question": "Does the basis set matter?", "molecules": [
+      {"id": "water", "name": "Water, Dyall v2z", "formula": "H₂O", "role": "example", "files": {"results": {"path": "water.results.json", "sha256": "8a4876a487f411484ca40c4fd716cbd5ac02349731796d80ca9e4f5a8906ef84", "bytes": 14703}, "wfx": {"path": "water.wfx", "sha256": "a03a3c6b1ebbeb7b6c512aa10d70ec25b8c7df261c99d8c34b4c4070b4ca0fbd", "bytes": 12884}, "molden": {"path": "water.molden", "sha256": "36a1c7c3ddf9dcaea9bf401017b5d1a0e2d9f9bb6199fc9aa89ef54830639ddf", "bytes": 77522}}}]}
+  ]
+}

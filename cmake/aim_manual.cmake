@@ -681,6 +681,11 @@ if(TARGET aim_wasm)
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${_mirror}/wasm"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${AIM_WASM_MODULE}" "${_mirror}/wasm/aim.wasm" VERBATIM)
 endif()
+# The data of the playground molecule menu (AIM_MOLECULE_DATA_DIR, cmake/aim_wasm.cmake), listed in the manifest.
+if(EXISTS "${AIM_MOLECULE_DATA_DIR}/index.json")
+  add_custom_command(TARGET aim_manual_assets POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${AIM_MOLECULE_DATA_DIR}" "${_mirror}/assets/molecules" VERBATIM)
+endif()
 add_custom_command(TARGET aim_manual_assets POST_BUILD
   COMMAND "${CMAKE_COMMAND}" "-DROOT=${_mirror}" "-DGEN=$<TARGET_FILE:aim_manual_gen>"
           -P "${CMAKE_CURRENT_LIST_DIR}/aim_manual_artifacts.cmake" VERBATIM)
@@ -723,6 +728,13 @@ if(NOT AIM_SITE_OUTPUT_DIR STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/docs")
   add_custom_command(TARGET aim_site POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/docs/index.html"
             "${CMAKE_CURRENT_SOURCE_DIR}/docs/playground.html" "${AIM_SITE_OUTPUT_DIR}/" VERBATIM)
+endif()
+if(EXISTS "${AIM_MOLECULE_DATA_DIR}/index.json")
+  file(REAL_PATH "${AIM_MOLECULE_DATA_DIR}" _molecule_data)
+  if(NOT _molecule_data STREQUAL "${AIM_SITE_OUTPUT_DIR}/assets/molecules")
+    add_custom_command(TARGET aim_site POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E copy_directory "${_molecule_data}" "${AIM_SITE_OUTPUT_DIR}/assets/molecules" VERBATIM)
+  endif()
 endif()
 if(TARGET aim_wasm)
   add_dependencies(aim_site aim_wasm)

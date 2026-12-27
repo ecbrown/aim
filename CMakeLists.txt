@@ -2883,6 +2883,11 @@ add_custom_target(aim_tags
   COMMENT "Generating Emacs TAGS index (MIT pure-C17 aim_etags)"
   VERBATIM)
 
+# The data of the molecule menu of docs/playground.html (tools/build_molecule_menu.sh); built on request.
+add_executable(aim_molecule_menu EXCLUDE_FROM_ALL tools/aim_molecule_menu.c)
+target_link_libraries(aim_molecule_menu PRIVATE aim_static)
+aim_apply_c_flags(aim_molecule_menu FALSE)
+
 find_program(AIM_CLANG_TIDY clang-tidy)
 if(AIM_CLANG_TIDY)
   add_custom_target(aim_clang_tidy
@@ -3760,7 +3765,7 @@ list(APPEND AIM_SLOW_TESTS c_basin_flow_bounded_source) # Provisional slow label
 # in the same gate as its modular case.
 list(APPEND AIM_SLOW_TESTS c_vxc_pair c_spin_coupling_abx c_basin_flow_source
      c_hyperfine_layout c_aom_status c_sym_orbital c_sym_pairs
-     c_bie_partition_cli c_basin_entries c_wasm_node c_verify_scratch)
+     c_bie_partition_cli c_basin_entries c_wasm_node c_molecule_menu_node c_verify_scratch)
 # Representative eight-worker measurements after splitting the BIE partition fixtures:
 # hehyd 7.48 s in both forms, water 25.84/26.10 s, and the serial four-component
 # reference 0.18/0.17 s. The automatic H4 shared-owner diagnostic completed in

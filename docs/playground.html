@@ -37,6 +37,8 @@
   #canvas { touch-action:none; cursor:grab; }
   #canvas:active { cursor:grabbing; }
   select { font:inherit; color:var(--ink); background:var(--paper); border:1px solid var(--edge); border-radius:.4rem; padding:.32rem .4rem; max-width:100%; }
+  #molecule { min-width:min(100%,24rem); }
+  hr { border:0; border-top:1px solid var(--edge); margin:1.1rem 0; }
   .properties { margin-top:1.25rem; }
   .table { overflow:auto; }
   table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
@@ -61,7 +63,23 @@
   <p><a href="index.html">← AIM project</a></p>
   <h1>Analyze a wavefunction</h1>
   <p>Explore its molecular graph, critical points, and atomic populations. Your file stays in this browser.</p>
-  <section class="card" aria-label="Open wavefunction">
+  <section class="card" aria-label="Choose a molecule or open a wavefunction">
+    <div id="menu" hidden>
+      <label for="molecule"><strong>Choose an everyday molecule</strong></label>
+      <div class="actions"><select id="molecule"><option value="">Choose a molecule…</option></select></div>
+      <p class="hint">Grouped by the question each one answers. Choosing one loads the restricted Hartree–Fock wavefunction that PySCF computed for the example and shows its stored AIM results at once.</p>
+      <div id="molecule-info" hidden>
+        <p id="molecule-about"></p>
+        <div class="actions">
+          <button type="button" id="rerun" class="secondary" disabled>Run the analysis again in this browser</button>
+          <button type="button" id="show-stored" class="secondary" hidden>Show the stored results</button>
+          <button type="button" id="save-wfx" class="secondary">Download the wavefunction (WFX)</button>
+          <button type="button" id="save-molden" class="secondary">Download the PySCF Molden file</button>
+        </div>
+        <p id="molecule-check" class="hint" role="status"></p>
+      </div>
+      <hr>
+    </div>
     <form id="wavefunction">
       <label for="wavefile"><strong>Choose a molecular .wfx or .wfn file</strong></label>
       <div class="actions"><input id="wavefile" type="file" accept=".wfx,.wfn" required></div>
@@ -129,7 +147,7 @@
         <p id="closure"></p>
         <div class="table"><table id="basin-table" hidden>
           <caption>Atomic basin properties</caption>
-          <thead><tr><th scope="col">Basin</th><th scope="col">Nuclear charge</th><th scope="col">Population (e)</th><th scope="col">Charge (e)</th></tr></thead>
+          <thead><tr><th scope="col">Basin</th><th scope="col">Nuclear charge</th><th scope="col">Population (e)</th><th scope="col">Charge (e)</th><th scope="col" data-extra="volume" data-digits="2" hidden>Volume (bohr³)</th><th scope="col" data-extra="G" data-digits="4" hidden>Kinetic G (hartree)</th><th scope="col" data-extra="E_BIE" data-digits="4" hidden>BIE (hartree)</th></tr></thead>
           <tbody></tbody>
         </table></div>
         <div class="actions">
@@ -142,12 +160,7 @@
   </section>
   <details class="card">
     <summary>Build a geometry instead</summary>
-    <p>Enter one atom per line as <code>Z x y z</code> in bohr. AIM performs an integral-based calculation for the neutral singlet.</p>
-    <div class="actions">
-      <button type="button" class="secondary" data-preset="h2">H₂</button>
-      <button type="button" class="secondary" data-preset="lih">LiH</button>
-      <button type="button" class="secondary" data-preset="h2o">H₂O</button>
-    </div>
+    <p>For a small molecule, enter one atom per line as <code>Z x y z</code> in bohr. AIM performs an integral-based calculation for the neutral singlet in its built-in code-test basis. That basis is not for chemistry: the result shows how AIM partitions a density, not the properties of the molecule. For chemistry, choose a molecule from the menu or open a wavefunction of a quantum chemistry program.</p>
     <textarea id="xyz" aria-label="Atomic numbers and Cartesian positions" rows="4">8 0 0 0
 1 -1.43 -1.11 0
 1 1.43 -1.11 0</textarea>
@@ -263,10 +276,17 @@ const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
 const subtract=(a,b)=>a.map((v,i)=>v-b[i]);
 const elements=" X H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca".trim().split(" ");
 let module, worker, introFrame, graph, pointer, yaw=0, pitch=0, resultUrls=[], selected=-1;
+// The browser integrates basin populations to 5e-3 electron (aim_wasm.c); a stored run records its own tolerance.
+const browserPopulationTolerance=5e-3;
+let menuBase="", chosen=null, choice=0;
+const molecules=new Map();
 const workerUrl=URL.createObjectURL(new Blob([$("worker-code").textContent],{type:"text/javascript"}));
 function setBusy(busy) {
   $("analyze").disabled=busy||!module;
   $("geometry").disabled=busy||!module;
+  $("rerun").disabled=busy||!module;
+  $("molecule").disabled=busy;
+  $("show-stored").disabled=busy;
   $("cancel").disabled=!busy;
   $("progress-panel").hidden=!busy;
 }
@@ -913,7 +933,8 @@ function report(result, wfx, job, geometryGraphAvailable){
   $("download").hidden=true;
   $("download-json").hidden=true;
   $("topology").textContent=result.counts_nbrc.join(" / ")+" attractor, bond, ring, cage points · Euler characteristic "+result.euler+
-    (result.cp_warning?" · Critical-point search needs review":"");
+    (result.cp_warning?" · Critical-point search needs review":"")+
+    (job.fromStore?" · Stored results":job.stored?" · New analysis in this browser":"");
   if(job.geometry&&geometryGraphAvailable===false)
     $("topology").textContent+=" · This loaded WASM module predates interactive geometry graphs; reload the latest page.";
   if(result.graph_status) $("topology").textContent+=" · Bond-path rendering incomplete ("+result.graph_status+")";
@@ -923,19 +944,33 @@ function report(result, wfx, job, geometryGraphAvailable){
     ? "Basin population sum "+number(result.sum_N)+" e · orbital count "+number(result.nelec_ref)+" e · difference "+number(result.sum_N-result.nelec_ref)+" e"+
       (result.basin_status===0?"":" · Integration incomplete ("+result.basin_status+")")
     : job.basins===false?"Graph-only run.":"No basin populations returned ("+result.basin_status+").";
+  if(job.molecule&&Number.isFinite(result.sum_E_BIE))
+    $("closure").textContent+=" · Sum of basin energies "+number(result.sum_E_BIE,4)+" hartree · SCF energy "+number(result.scf_energy_hartree,4)+" hartree";
+  if(job.fromStore&&result.bie_status!=="available")
+    $("closure").textContent+=" · No basin interaction energies ("+(result.bie_reason||result.bie_status)+")";
   const body=$("basin-table").tBodies[0];
   body.replaceChildren();
+  // Columns that only a molecule of the menu shows: volume, kinetic energy and basin energy, where the run has them.
+  const extras=[...$("basin-table").querySelectorAll("th[data-extra]")].filter(heading=>{
+    heading.hidden=!(job.molecule&&result.atoms.some(atom=>Number.isFinite(atom[heading.dataset.extra])));
+    return !heading.hidden;
+  }).map(heading=>[heading.dataset.extra,Number(heading.dataset.digits)]);
   for(const [i,atom] of result.atoms.entries()){
     const row=body.insertRow();
-    const label=atom.atom>0?"Atom "+atom.atom:"Non-nuclear basin "+(i+1);
-    for(const value of [label,number(atom.Z,4),number(atom.N),number(atom.q)]) row.insertCell().textContent=value;
+    const label=(atom.atom>0?"Atom "+atom.atom:"Non-nuclear basin "+(i+1))+(atom.host_basin>0?" (in basin "+atom.host_basin+")":"");
+    for(const value of [label,number(atom.Z,4),number(atom.N),number(atom.q),...extras.map(([key,digits])=>number(atom[key],digits))])
+      row.insertCell().textContent=value;
   }
   $("basin-table").hidden=!result.atoms.length;
   if(result.graph) initGraph(result.graph,result.cps);
   listPoints(result.cps,Boolean(result.graph));
-  if(wfx) download("download",wfx,job.name.replace(/\.(wfx|wfn)$/i,"")+".aim.wfx","application/octet-stream");
-  download("download-json",JSON.stringify(result,null,2),job.name.replace(/\.(wfx|wfn)$/i,"")+".aim.json","application/json");
-  $("format-note").textContent=wfx?"The WFX download contains the wavefunction, critical points, and any computed basin properties. JSON also includes bond paths, contour coordinates, and lone-pair candidates.":"";
+  const stem=job.molecule?job.molecule.id:job.name.replace(/\.(wfx|wfn)$/i,"");
+  if(wfx) download("download",wfx,stem+".aim.wfx","application/octet-stream");
+  download("download-json",JSON.stringify(result,null,2),stem+".aim.json","application/json");
+  $("format-note").textContent=wfx?"The WFX download contains the wavefunction, critical points, and any computed basin properties. JSON also includes bond paths, contour coordinates, and lone-pair candidates."
+    :job.fromStore?"These are the stored results of the command named above. A volume counts the region of a basin where ρ ≥ 0.001 e/bohr³, and G is its kinetic energy."+
+      (Number.isFinite(result.sum_E_BIE)?" BIE is its energy in the basin interaction energy partition "+result.bie_partition+"; the basin energies add up to the energy of the molecule within the tolerance of the run's audit, and energies of different partitions are not comparable.":"")+
+      " The JSON contains the critical points, basin properties, and bond paths.":"";
   const {graph:scene,...detail}=result;
   $("details").textContent=JSON.stringify({...detail,bond_paths:scene?.paths.length,
     contour_slices:scene?.slices?.length,contour_status:scene?.contour_status},null,2);
@@ -965,6 +1000,10 @@ function begin(job){
       return;
     }
     report(data.result,data.download,job,data.geometryGraphAvailable);
+    if(job.stored){
+      $("molecule-check").textContent=compareWithStored(job.stored,data.result);
+      $("show-stored").hidden=false;
+    }
     $("status").textContent=job.geometry&&data.geometryGraphAvailable===false
       ?"Numerical analysis finished. Reload the latest page to update its WebAssembly graph support."
       :data.result.cp_warning||job.basins&&data.result.basin_status||data.result.graph_status||data.result.graph?.contour_status||data.result.graph?.lone_pair_status
@@ -976,8 +1015,113 @@ function begin(job){
     stopWorker();
     $("status").textContent=event.message||"The browser could not run the calculation.";
   };
-  task.postMessage({module,...job});
+  task.postMessage({module,file:job.file,geometry:job.geometry,basins:job.basins});
 }
+// The molecule menu: assets/molecules/index.json lists the molecules by question and binds each file by its SHA-256.
+const toIntegrity=hex=>"sha256-"+btoa(String.fromCharCode(...hex.match(/../g).map(x=>parseInt(x,16))));
+async function verified(path,hex){
+  const response=await fetch(menuBase+path+"?sha256="+hex,{integrity:toIntegrity(hex)});
+  if(!response.ok) throw Error("A file of the molecule menu could not be loaded");
+  return response;
+}
+async function loadMenu(assetRoot,sums){
+  const listed=sums.match(/^([a-f0-9]{64})  assets\/molecules\/index\.json$/m);
+  if(!listed) return;
+  menuBase=assetRoot+"assets/molecules/";
+  const index=await (await verified("index.json",listed[1])).json();
+  for(const group of index.groups){
+    const options=document.createElement("optgroup");
+    options.label=group.question;
+    for(const entry of group.molecules){
+      molecules.set(entry.id,entry);
+      options.append(new Option(entry.name+" ("+entry.formula+")",entry.id));
+    }
+    $("molecule").append(options);
+  }
+  $("menu").hidden=!molecules.size;
+}
+function clearMolecule(){
+  choice++;
+  chosen=null;
+  $("molecule").value="";
+  $("molecule-info").hidden=true;
+}
+function showStored(){
+  if(!chosen) return;
+  const {entry,stored}=chosen;
+  $("molecule-check").textContent="";
+  $("show-stored").hidden=true;
+  report(stored,null,{name:entry.name+" ("+entry.formula+")",molecule:entry,fromStore:true,basins:true});
+  $("status").textContent="Stored results shown.";
+}
+async function chooseMolecule(id){
+  const entry=molecules.get(id), token=++choice;
+  chosen=null;
+  $("molecule-info").hidden=true;
+  if(!entry) return;
+  try{
+    const stored=await (await verified(entry.files.results.path,entry.files.results.sha256)).json();
+    if(token!==choice) return;
+    chosen={entry,stored};
+    $("molecule-about").textContent=entry.name+" ("+entry.formula+"). Method: "+stored.method+". Basis: "+stored.basis+
+      ". Geometry: "+stored.geometry_source+", point group "+stored.point_group+". Wavefunction: "+stored.wavefunction_program+
+      ", SCF energy "+number(stored.scf_energy_hartree,6)+" hartree. Stored results: AIM "+stored.version+", "+stored.command+".";
+    $("molecule-info").hidden=false;
+    showStored();
+  }catch(error){
+    if(token===choice) $("status").textContent=error.message;
+  }
+}
+// Says whether a new analysis in the browser agrees with the stored results, within the tolerances of the two runs.
+function compareWithStored(stored,fresh){
+  if(fresh.counts_nbrc.join()!==stored.counts_nbrc.join()||fresh.euler!==stored.euler)
+    return "The new analysis does not agree with the stored results: it found "+fresh.counts_nbrc.join(" / ")+
+      " critical points, and "+stored.counts_nbrc.join(" / ")+" are stored.";
+  if(fresh.basin_status!==0||fresh.atoms.length!==stored.atoms.length)
+    return "The new analysis has the stored critical-point counts but returned no complete set of basin populations.";
+  const difference=Math.max(...stored.atoms.map((atom,i)=>{
+    const other=atom.atom>0?fresh.atoms.find(candidate=>candidate.atom===atom.atom):fresh.atoms[i];
+    return other?Math.abs(atom.N-other.N):Infinity;
+  }));
+  const tolerances=" (the browser integrates to "+browserPopulationTolerance+" e, the stored run to "+stored.population_tolerance+" e).";
+  const energies=stored.bie_status==="available"?" The browser does not recompute the basin energies; the stored results show them.":"";
+  return difference<=browserPopulationTolerance+stored.population_tolerance
+    ?"The new analysis has the same critical-point counts, and its basin populations differ from the stored ones by at most "+difference.toFixed(4)+" e"+tolerances+energies
+    :"The new analysis does not agree with the stored results: a basin population differs by "+difference.toFixed(4)+" e, more than the two tolerances allow"+tolerances;
+}
+async function rerunMolecule(){
+  if(!chosen||worker) return;
+  const {entry,stored}=chosen, token=choice;
+  try{
+    const bytes=await (await verified(entry.files.wfx.path,entry.files.wfx.sha256)).arrayBuffer();
+    if(token!==choice||worker) return;
+    $("molecule-check").textContent="";
+    begin({file:new File([bytes],entry.id+".wfx"),name:entry.name+" ("+entry.formula+")",molecule:entry,stored,basins:true});
+  }catch(error){
+    $("status").textContent=error.message;
+  }
+}
+async function saveMolecule(kind){
+  if(!chosen) return;
+  const file=chosen.entry.files[kind];
+  try{
+    const bytes=await (await verified(file.path,file.sha256)).arrayBuffer();
+    const link=document.createElement("a");
+    link.href=URL.createObjectURL(new Blob([bytes],{type:"application/octet-stream"}));
+    link.download=file.path;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+  }catch(error){
+    $("status").textContent=error.message;
+  }
+}
+$("molecule").onchange=event=>chooseMolecule(event.target.value);
+$("rerun").onclick=rerunMolecule;
+$("show-stored").onclick=showStored;
+$("save-wfx").onclick=()=>saveMolecule("wfx");
+$("save-molden").onclick=()=>saveMolecule("molden");
 $("wavefunction").addEventListener("submit",event=>{
   event.preventDefault();
   const file=$("wavefile").files[0];
@@ -986,18 +1130,18 @@ $("wavefunction").addEventListener("submit",event=>{
     $("status").textContent="Choose a nonempty WFX or WFN file of 64 MiB or less.";
     return;
   }
+  clearMolecule();
   try{begin({file,name:file.name,basins:$("basins").checked});}
   catch(error){$("status").textContent=error.message;}
 });
 $("cancel").onclick=()=>{stopWorker();$("status").textContent="Analysis canceled.";};
-const presets={h2:"1 -0.7 0 0\n1 0.7 0 0",lih:"3 0 0 0\n1 3.01 0 0",h2o:$("xyz").value};
-for(const button of document.querySelectorAll("[data-preset]")) button.onclick=()=>{$("xyz").value=presets[button.dataset.preset];};
 $("geometry").onclick=()=>{
   const rows=$("xyz").value.trim().split(/\n+/).map(r=>r.trim().split(/\s+/).map(Number));
   if(rows.some(r=>r.length!==4||!r.every(Number.isFinite)||!Number.isInteger(r[0])||r[0]<1||r[0]>118)){
     $("status").textContent="Enter an atomic number (1–118) and three finite coordinates per line.";
     return;
   }
+  clearMolecule();
   begin({name:"Built-in geometry",geometry:rows,basins:true});
 };
 canvas.addEventListener("pointerdown",event=>{
@@ -1041,7 +1185,9 @@ async function init(){
   const manifestUrl=external?assetRoot+"SHA256SUMS":"assets/SHA256SUMS";
   const manifest=await fetch(manifestUrl);
   if(!manifest.ok) throw Error("The asset manifest could not be loaded");
-  const match=(await manifest.text()).match(/^([a-f0-9]{64})  wasm\/aim\.wasm$/m);
+  const sums=await manifest.text();
+  const menu=loadMenu(assetRoot,sums).then(()=>"",error=>"The molecule menu could not be loaded ("+error.message+"). ");
+  const match=sums.match(/^([a-f0-9]{64})  wasm\/aim\.wasm$/m);
   if(!match) throw Error("This build has no verified WebAssembly module");
   const integrity="sha256-"+btoa(String.fromCharCode(...match[1].match(/../g).map(x=>parseInt(x,16))));
   const response=await fetch(assetRoot+"wasm/aim.wasm?sha256="+match[1],{integrity});
@@ -1053,7 +1199,8 @@ async function init(){
     throw Error("The published module does not support wavefunction reports");
   }
   setBusy(false);
-  $("status").textContent=exports.some(x=>x.name==="aim_wasm_analyze_geometry_report_to_json")
+  $("status").textContent=await menu;
+  $("status").textContent+=exports.some(x=>x.name==="aim_wasm_analyze_geometry_report_to_json")
     ?"Ready."
     :"Ready. This cached WASM module predates graph-enabled built-in geometries; reload after the current module is published.";
 }
