@@ -45,7 +45,7 @@ A capability is listed here as planned work, not as a result.
 
 Most users have a Born–Oppenheimer wavefunction from a standard program and a chemical question. This release is for them: worked examples of ordinary molecules that start from PySCF.
 
-*Examples.* The worked examples each have a short PySCF script, one `aim` command, a figure, a table of the numbers, a short explanation of how to read them, and a test that keeps the numbers current. The comparison rows use the same script and command and appear together in one table for each question. All of these molecules are closed-shell and use restricted Hartree–Fock (RHF) in one common basis set, so that the numbers can be compared; acetate is also checked with diffuse functions.
+*Examples.* The worked examples each have a short PySCF script, one `aim` command, a figure, a table of the numbers, a short explanation of how to read them, and a test that keeps the numbers current. The comparison rows use the same script and command and appear together in one table for each question. All of these molecules are closed-shell and use restricted Hartree–Fock (RHF) in one common basis set, cc-pVDZ, so that the numbers can be compared; acetate is also checked with diffuse functions.
 
 | Question | Worked examples | Comparison rows |
 |---|---|---|
