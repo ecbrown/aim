@@ -3733,6 +3733,9 @@ AIM_INTERNAL aim_wfn *aim_wfx_load_wfn_buffer_internal(
 
 /* aim_mc.c: read-only views of a multicomponent state for the basin-energy module (aim_mc_bie.c) and the comparators. The arrays
  * belong to the state and live as long as it does. A species supplied by callbacks has no primitives (is_callback, n_prims 0). */
+/* The registry id whose status a state has, from the picture of its electrons and the frame it declares (static string) */
+const char *aim_mc_registry_id(int32_t electron_field, const char *coordinate_frame);
+
 typedef struct aim_mc_species_view {
     const char   *symbol;
     double        mass_me, charge, spin, n_particles;

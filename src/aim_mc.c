@@ -165,10 +165,21 @@ static const char *aim_mc_field_label(int32_t electron_field)
     return "gamma_mc";
 }
 
-/* Registry tier of that field; the two-component picture is not in the registry and keeps the tier of gamma_MC */
+/* Registry entry of that field. Gamma_MC has two: its weights close the atoms exactly in the laboratory frame only, so a
+ * nonrelativistic state that declares lab_pinned has gamma_MC_lab and every other frame has gamma_MC. The two-component
+ * picture and an undeclared picture are not in the registry and keep the status of gamma_MC. */
+const char *aim_mc_registry_id(int32_t electron_field, const char *coordinate_frame)
+{
+    if (electron_field == AIM_MC_ELECTRON_FIELD_J0) return "gamma_mc_rel";
+    if (electron_field == AIM_MC_ELECTRON_FIELD_RHO && coordinate_frame && strcmp(coordinate_frame, "lab_pinned") == 0) {
+        return "gamma_MC_lab";
+    }
+    return "gamma_MC";
+}
+
 static int32_t aim_mc_field_tier(const aim_mc_state *mc)
 {
-    const char *id = mc && mc->e_field == AIM_MC_ELECTRON_FIELD_J0 ? "gamma_mc_rel" : "gamma_MC";
+    const char *id = mc ? aim_mc_registry_id(mc->e_field, mc->coordinate_frame) : "gamma_MC";
     int32_t idx = aim_selector_find(id);
     aim_selector_info info;
     if (idx < 0 || aim_selector_get(idx, &info) != AIM_OK) return AIM_TIER_RED;

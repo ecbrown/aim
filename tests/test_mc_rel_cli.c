@@ -127,6 +127,22 @@ int main(void)
     CHECK(rc == 0 && strstr(out, "FIELD gamma_mc electrons=nonrelativistic rho") != NULL &&
               strstr(out, "small_component_boundary_flux") == NULL,
           "the Levy-Leblond state is Gamma_MC and has no small-component flux (exit %d)\n%s", rc, out);
+    CHECK(strstr(out, "frame=lab_pinned registry=gamma_MC_lab tier=green verdict=admissible status=selector") != NULL &&
+              strstr(out, "no claim of the theory") == NULL && strstr(out, "RESULT field=gamma_mc status=selector") != NULL,
+          "Gamma_MC of a lab_pinned state is GREEN and its result is no diagnostic\n%s", out);
+
+    /* the same field in the body frame stays RED */
+    (void)snprintf(cmd, sizeof(cmd), "%s mc %s/tests/data/hdp_mc_species.wfx --cpus %d 2>&1", AIM_CLI_BIN_PATH, AIM_SOURCE_DIR,
+                   (int)AIM_TEST_THREAD_COUNT);
+    rc = run_capture(cmd, out, sizeof(out));
+    CHECK(rc == 0 && strstr(out, "frame=body_frame registry=gamma_MC tier=red verdict=open status=diagnostic") != NULL &&
+              strstr(out, "no claim of the theory") != NULL,
+          "Gamma_MC of a body_frame state is RED and its result is a diagnostic (exit %d)\n%s", rc, out);
+
+    /* the project run computes no multicomponent field: the GREEN entry is refused with the command to use */
+    (void)snprintf(cmd, sizeof(cmd), "%s run %s --selector gamma_MC_lab --bie off 2>&1", AIM_CLI_BIN_PATH, fixture);
+    rc = run_capture(cmd, out, sizeof(out));
+    CHECK(rc == 2 && strstr(out, "use the command mc") != NULL, "aim run sends gamma_MC_lab to aim mc (exit %d)\n%s", rc, out);
 
     /* the policy: a RED selector is not offered to the project run */
     (void)snprintf(cmd, sizeof(cmd), "%s run %s --selector gamma_mc_rel --bie off 2>&1", AIM_CLI_BIN_PATH, fixture);

@@ -969,7 +969,7 @@ typedef struct aim_selector_info {
     const char *id;           /* short identifier, for example "rho" or "rho_u" */
     const char *alias;        /* the project's other name for the field, or "" */
     const char *field;        /* the field in words and symbols */
-    const char *slice;        /* the slice it needs: "none", "named u" or "body frame" */
+    const char *slice;        /* the slice it needs: "none", "named u", "body frame" or "laboratory frame" */
     int32_t     marks[5];     /* M1..M5: AIM_MARK_NO, _YES, _NA or _OPEN */
     int32_t     marks_met;    /* the number of marks equal to AIM_MARK_YES or AIM_MARK_NA */
     int32_t     tier;         /* AIM_TIER_GREEN, _YELLOW or _RED, from marks_met */

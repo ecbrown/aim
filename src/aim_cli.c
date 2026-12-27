@@ -494,8 +494,8 @@ static void print_usage(FILE *fp)
                 "     [--bie [--bie-operator dc|dcg|dcb] [--bie-product] [--host-energy HA] [--bie-tol HA]]\n"
                 "     Zero-flux basins of the multicomponent field of a state with quantum species, with the population of\n"
                 "     every species in each basin: Gamma_MC^rel = sum_s (m_e/m_s) J_s^0 for four-component electrons,\n"
-                "     Gamma_MC for scalar ones. A diagnostic: the field is RED in the selector registry. --bie replaces the\n"
-                "     populations by the basin interaction energies of the field (partition punctured_maxwell_mc_field):\n"
+                "     Gamma_MC for scalar ones. Gamma_MC is GREEN in the selector registry for a lab_pinned state; in any other\n"
+                "     frame it is RED, as Gamma_MC^rel is, and the result is a diagnostic. --bie replaces the populations by the basin interaction energies of the field (partition punctured_maxwell_mc_field):\n"
                 "     gradient-form kinetic energy of every species plus the field energy located in the basin, closed against\n"
                 "     the analytic energy of the state; a state outside the definition is refused by name (exit status 2).\n",
             AIM_CLI_NAME);
@@ -1747,6 +1747,14 @@ static const char *cli_selector_tier_name(int32_t tier)
     return "red";
 }
 
+/* What a multicomponent basin result may be used for, by the tier of its field in its frame */
+static const char *cli_mc_result_status(int32_t tier)
+{
+    return tier == AIM_TIER_GREEN
+               ? "status=selector: the basins of a GREEN field in the laboratory frame are its atoms"
+               : "status=diagnostic: a basin result of a RED field is no claim of the theory";
+}
+
 static int write_run_json(
     const char *json_path, const char *in_wfx, const char *in_h5,
     const char *out_h5, const char *out_wfx, int32_t bie_req, int32_t ints_req,
@@ -2531,6 +2539,10 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
         aim_selector_info selector;
         if (aim_selector_get(aim_selector_find(selector_id), &selector) != AIM_OK) {
             fprintf(stderr, "ERROR: unknown basin selector %s\n", selector_id);
+            return 2;
+        }
+        if (strcmp(selector_id, "gamma_MC_lab") == 0) {
+            fprintf(stderr, "ERROR: %s is the field of a state with quantum species; use the command mc\n", selector_id);
             return 2;
         }
         if (selector.tier != AIM_TIER_GREEN && strcmp(selector_id, "J0_space") != 0) {
@@ -6573,12 +6585,13 @@ static int cmd_mc(int argc, char **argv)
     static const char *const picture[4] = {"unspecified", "nonrelativistic rho", "Dirac-picture J0 (large + small)",
                                            "two-component picture (not J0)"};
     aim_selector_info sel;
-    const int32_t sel_idx = aim_selector_find(info.electron_field == AIM_MC_ELECTRON_FIELD_J0 ? "gamma_mc_rel" : "gamma_MC");
+    const int32_t sel_idx = aim_selector_find(aim_mc_registry_id(info.electron_field, info.coordinate_frame));
     if (aim_selector_get(sel_idx, &sel) != AIM_OK) memset(&sel, 0, sizeof(sel));
     printf("MC %s\n", path);
-    printf("  FIELD %s electrons=%s species=%d%s frame=%s registry=%s tier=%s verdict=%s status=diagnostic\n", info.field_label,
+    printf("  FIELD %s electrons=%s species=%d%s frame=%s registry=%s tier=%s verdict=%s status=%s\n", info.field_label,
            picture[info.electron_field & 3], (int)info.n_quantum_species, electrons_only ? " (removed: electron field alone)" : "",
-           info.coordinate_frame, sel.id ? sel.id : "-", cli_selector_tier_name(info.selector_tier), sel.verdict ? sel.verdict : "-");
+           info.coordinate_frame, sel.id ? sel.id : "-", cli_selector_tier_name(info.selector_tier), sel.verdict ? sel.verdict : "-",
+           info.selector_tier == AIM_TIER_GREEN ? "selector" : "diagnostic");
     for (int32_t k = 0; k < info.total_species; ++k) {
         aim_mc_species_info si;
         if (aim_mc_state_get_species_info(mc, k, &si) != AIM_OK) continue;
@@ -6665,8 +6678,7 @@ static int cmd_mc(int argc, char **argv)
                    "max_abs_T_form_difference=%.3e\n",
                    brep.closure_residual_V[0], brep.closure_residual_V[1], brep.closure_residual_V[2], brep.closure_residual_V[3],
                    brep.closure_residual_V[4], brep.closure_residual_V[5], brep.closure_residual_T, brep.max_abs_T_form_difference);
-            printf("  RESULT partition=%s field=%s status=diagnostic: a basin result of a RED field is no claim of the theory\n",
-                   brep.partition, brep.field_label);
+            printf("  RESULT partition=%s field=%s %s\n", brep.partition, brep.field_label, cli_mc_result_status(brep.selector_tier));
             }
             if (brc == AIM_ERR_CONVERGE || brep.n_unconverged_basins > 0) rc_out = 1;
         }
@@ -6727,7 +6739,7 @@ static int cmd_mc(int argc, char **argv)
                    "(the sum of the fluxes is zero in exact arithmetic: it is the quadrature error of the total)\n",
                    rep.sum_small_component_boundary_flux, rep.sum_small_component_N, rep.sum_total_field_boundary_flux);
         }
-        printf("  RESULT field=%s status=diagnostic: a basin result of a RED field is no claim of the theory\n", rep.field_label);
+        printf("  RESULT field=%s %s\n", rep.field_label, cli_mc_result_status(rep.selector_tier));
         if (brc == AIM_ERR_CONVERGE || rep.n_unconverged_basins > 0) rc_out = 1;
     }
     free(basins);

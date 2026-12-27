@@ -46,8 +46,14 @@ int main(void)
         /* ids are unique and found at their own index */
         CHECK(aim_selector_find(s.id) == i);
     }
-    /* today the green selectors are the density and the monotone functions of the density */
-    CHECK(green == 2);
+    /* the green selectors are the density, the monotone functions of the density, and Gamma_MC in the laboratory frame */
+    CHECK(green == 3);
+    aim_selector_info lab, body;
+    CHECK(aim_selector_get(aim_selector_find("gamma_MC_lab"), &lab) == AIM_OK);
+    CHECK(aim_selector_get(aim_selector_find("gamma_MC"), &body) == AIM_OK);
+    CHECK(lab.tier == AIM_TIER_GREEN && strcmp(lab.slice, "laboratory frame") == 0 && strstr(lab.note, "lab_pinned") != NULL);
+    CHECK(body.tier == AIM_TIER_RED && strcmp(body.slice, "body frame") == 0 && strcmp(body.verdict, "open") == 0);
+    CHECK(strcmp(lab.field, body.field) == 0);
     int32_t i_rho = aim_selector_find("rho");
     int32_t i_j0 = aim_selector_find("J0_space");
     int32_t i_prop = aim_selector_find("rho_prop");

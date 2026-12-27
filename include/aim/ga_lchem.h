@@ -292,8 +292,9 @@ AIM_API int32_t aim_h2p_lchem_max_flat(
  * metadata, exchange statistics, mass factors, input RDM normalization, and per-species
  * kinetic/basin results kept strictly distinct from aim_atom_result. Densities are used as
  * supplied. Borrowed electronic wavefunctions retain their orbital occupations in either convention.
- * Note: "gamma_MC" carries AIM_TIER_RED (best-case GREEN) in the First Principles
- * selector registry (aim_selector_find("gamma_MC")), reported on every result.
+ * The selector registry has two entries for the field and the tier of the one that applies is reported on every result:
+ * "gamma_MC_lab" (AIM_TIER_GREEN) for a nonrelativistic state that declares the frame lab_pinned, where the weights close
+ * the atoms exactly, and "gamma_MC" (AIM_TIER_RED, best case GREEN) for the body frame and every other frame.
  */
 #define AIM_MC_MAX_SPECIES 16
 
@@ -316,7 +317,7 @@ enum aim_mc_rdm_norm {
  *   2C_PICTURE   the density of an effective two-component picture (X2C): not J^0, never labelled gamma_mc_rel;
  *   UNSPECIFIED  a callback source whose picture the caller did not declare (aim_mc_state_set_electron_field).
  * Gamma_MC^rel puts J_s^0 in the place of rho_s of the Gamma density of Goli and Shahbazian. It was adopted on 2026-12-23 and
- * carries the registry status of gamma_MC (aim_selector_find("gamma_mc_rel"): RED, verdict open): a basin result of it is a
+ * has its own registry entry (aim_selector_find("gamma_mc_rel"): RED, verdict open, in every frame): a basin result of it is a
  * diagnostic. */
 enum aim_mc_electron_field {
     AIM_MC_ELECTRON_FIELD_UNSPECIFIED = 0,
@@ -330,7 +331,7 @@ typedef struct aim_mc_state aim_mc_state;
 typedef struct aim_mc_state_info {
     char    coordinate_frame[64];
     int32_t rdm_norm;             /* enum aim_mc_rdm_norm */
-    int32_t selector_tier;        /* AIM_TIER_RED from aim_selector_find("gamma_MC") */
+    int32_t selector_tier;        /* AIM_TIER_* of the registry entry of the field and frame of the state */
     int32_t has_electrons;
     int32_t n_quantum_species;    /* non-electronic quantum species count */
     int32_t total_species;        /* (has_electrons ? 1 : 0) + n_quantum_species */
