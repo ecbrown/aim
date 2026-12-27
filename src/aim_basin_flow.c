@@ -54,8 +54,10 @@ typedef struct aim_flow_bounded_source {
     double hi[3];
 #if defined(_MSC_VER) && !defined(__clang__)
     volatile long outside_cell;
+    volatile long line_lost;
 #else
-    atomic_int outside_cell;
+    atomic_int outside_cell;       /* a point outside was asked for and refused */
+    atomic_int line_lost;          /* a line of the flow ended at the wall of the cell */
 #endif
 } aim_flow_bounded_source;
 
@@ -86,6 +88,15 @@ static int aim_flow_bounded_left_cell(const aim_flow_bounded_source *bounded)
 #endif
 }
 
+static int aim_flow_bounded_line_lost(const aim_flow_bounded_source *bounded)
+{
+#if defined(_MSC_VER) && !defined(__clang__)
+    return _InterlockedCompareExchange((volatile long *)&bounded->line_lost, 0L, 0L) != 0L;
+#else
+    return atomic_load_explicit(&bounded->line_lost, memory_order_relaxed) != 0;
+#endif
+}
+
 static int32_t aim_flow_bounded_source_eval(void *user, const double xyz[3], int32_t deriv_order,
                                              double *scratch, double *rho, double grad[3], double hess[9])
 {
@@ -96,6 +107,50 @@ static int32_t aim_flow_bounded_source_eval(void *user, const double xyz[3], int
         return AIM_ERR_RANGE;
     }
     return bounded->base->eval(bounded->base->user, xyz, deriv_order, scratch, rho, grad, hess);
+}
+
+/* A line that failed (status not 0) where the wall stopped it: its last accepted point xyz is at a face of the cell. */
+static void aim_flow_note_line_end(const aim_density_source *source, const double xyz[3], int status)
+{
+    if (status == 0 || !source || source->eval != aim_flow_bounded_source_eval) return;
+    aim_flow_bounded_source *bounded = (aim_flow_bounded_source *)source->user;
+    for (int32_t d = 0; d < 3; ++d) {
+        if (xyz[d] - bounded->lo[d] > 1e-3 && bounded->hi[d] - xyz[d] > 1e-3) continue;
+#if defined(_MSC_VER) && !defined(__clang__)
+        (void)_InterlockedExchange(&bounded->line_lost, 1L);
+#else
+        atomic_store_explicit(&bounded->line_lost, 1, memory_order_relaxed);
+#endif
+        return;
+    }
+}
+
+/* The kinetic callback of the caller behind the same cell. */
+typedef struct aim_flow_bounded_kinetic {
+    aim_flow_bounded_source *cell;
+    aim_kinetic_eval_fn eval;
+    void *user;
+} aim_flow_bounded_kinetic;
+
+static int32_t aim_flow_bounded_kinetic_eval(void *user, const double xyz[3], double *scratch, double *G, double *K)
+{
+    aim_flow_bounded_kinetic *kinetic = (aim_flow_bounded_kinetic *)user;
+    if (!kinetic || !kinetic->cell || !kinetic->eval) return AIM_ERR_ARG;
+    if (!aim_flow_point_in_cell(xyz, kinetic->cell->lo, kinetic->cell->hi)) {
+        aim_flow_bounded_mark_outside(kinetic->cell);
+        return AIM_ERR_RANGE;
+    }
+    return kinetic->eval(kinetic->user, xyz, scratch, G, K);
+}
+
+/* A quadrature node of the Becke partition outside the cell of a bounded source. The rule reaches as far as its radial map,
+ * whatever the density. Such a node is left out before the source is asked: the population beyond the cell is part of the
+ * caller's certified bound, which the entry point adds to the error of every basin. */
+static int aim_flow_node_outside_cell(const aim_density_source *source, const double xyz[3])
+{
+    if (!source || source->eval != aim_flow_bounded_source_eval) return 0;
+    const aim_flow_bounded_source *bounded = (const aim_flow_bounded_source *)source->user;
+    return !aim_flow_point_in_cell(xyz, bounded->lo, bounded->hi);
 }
 
 static int32_t aim_flow_property_count(const aim_flow_state *state)
@@ -1713,6 +1768,7 @@ static void aim_flow_eval_range(aim_int begin, aim_int end, int32_t tid, void *a
         aim_flow_sample_vec *active_vec = do_collect ? &stream->samples : (job->sample_sink ? &ray_vec : NULL);
         if (active_vec) active_vec->len = 0;
         stream->status = aim_flow_trace(&state, flow_y, job->cutoff, job->step_tolerance, stream, active_vec);
+        aim_flow_note_line_end(job->source, flow_y, stream->status);
         if (!stream->status) {
             const double radial_tolerance = patch->radial_tolerance > 0.0
                 ? patch->radial_tolerance : job->radial_tolerance;
@@ -2286,6 +2342,7 @@ static int aim_flow_single_stream(const aim_flow_state *state, const double cent
     if (!(stream->launch_outward > 0.0)) return 2;
     flow_y[3] = log(beta * beta * stream->launch_outward);
     int status = aim_flow_trace(state, flow_y, cutoff, step_tolerance, stream, NULL);
+    aim_flow_note_line_end(state->source, flow_y, status);
     if (!status) {
         status = aim_flow_integrate_core(state, center, normal, beta, radial_tolerance, max_radial_panels,
                                            panels, stream, NULL);
@@ -3947,6 +4004,7 @@ static void aim_flow_becke_worker(aim_int begin, aim_int end, int32_t tid, void 
     for (size_t idx = blk_lo; idx < blk_hi; ++idx) {
         const double *pt = &job->pts_xyz[3u * idx];
         const double w = job->pts_w[idx];
+        if (aim_flow_node_outside_cell(job->source, pt)) continue;
         double rho = 0.0, g[3] = {0.0, 0.0, 0.0}, G = 0.0, K = 0.0, lap = 0.0;
         aim_flow_fields(&state, pt, &rho, (nb > 1) ? g : NULL, NULL, job->check_flux ? &lap : NULL,
                         need_kin ? &G : NULL, need_kin ? &K : NULL);
@@ -4436,7 +4494,7 @@ static void aim_flow_becke_ray_worker(aim_int begin, aim_int end, int32_t tid, v
                     const double pth[3] = {Ac[0] + rh * u[0], Ac[1] + rh * u[1], Ac[2] + rh * u[2]};
                     const double wbh = aim_flow_becke_weight(
                         n_mc, rjob->mc_xyz, rjob->rab, rjob->aij, a, pth, dist, pw);
-                    if (wbh > 1e-16) {
+                    if (wbh > 1e-16 && !aim_flow_node_outside_cell(job->source, pth)) {
                         double rh_val = 0.0, gh[3] = {0.0, 0.0, 0.0};
                         if (aim_flow_becke_eval_rg(job->wfn, job->source, pth, scratch, &rh_val, gh) &&
                             wbh * rh_val > 1e-14) {
@@ -4476,7 +4534,7 @@ static void aim_flow_becke_ray_worker(aim_int begin, aim_int end, int32_t tid, v
                 const double pt[3] = {Ac[0] + r * u[0], Ac[1] + r * u[1], Ac[2] + r * u[2]};
                 const double wb = aim_flow_becke_weight(
                     n_mc, rjob->mc_xyz, rjob->rab, rjob->aij, a, pt, dist, pw);
-                if (!(wb > 1e-16)) continue;
+                if (!(wb > 1e-16) || aim_flow_node_outside_cell(job->source, pt)) continue;
                 const double w = wr_s * wa * wb;
                 double rho = 0.0, g[3] = {0.0, 0.0, 0.0}, G = 0.0, K = 0.0, lap = 0.0;
                 aim_flow_fields(&state, pt, &rho, (nb > 1) ? g : NULL, NULL,
@@ -4660,7 +4718,7 @@ static void aim_flow_becke_ray_worker(aim_int begin, aim_int end, int32_t tid, v
                             Ac[0] + r * u[0], Ac[1] + r * u[1], Ac[2] + r * u[2]};
                         const double wb = aim_flow_becke_weight(
                             n_mc, rjob->mc_xyz, rjob->rab, rjob->aij, a, pt, dist, pw);
-                        if (!(wb > 1e-16)) continue;
+                        if (!(wb > 1e-16) || aim_flow_node_outside_cell(job->source, pt)) continue;
                         const double w = wr_s * wa * wb;
                         double rho = 0.0, g[3] = {0.0, 0.0, 0.0}, G = 0.0, K = 0.0, lap = 0.0;
                         aim_flow_fields(&state, pt, &rho, (nb > 1) ? g : NULL, NULL,
@@ -6454,7 +6512,7 @@ int32_t aim_integrate_density_basins_flow_bounded_source(
             return AIM_ERR_RANGE;
         }
     }
-    if (ctx && ((ctx->has_guide && ctx->guide.eval) || ctx->kinetic_eval)) return AIM_ERR_UNSUPPORTED;
+    if (ctx && ctx->has_guide && ctx->guide.eval) return AIM_ERR_UNSUPPORTED;
 
     double requested_tolerance = 5e-5;
     if (flow_options && flow_options->population_tolerance > 0.0) {
@@ -6471,14 +6529,30 @@ int32_t aim_integrate_density_basins_flow_bounded_source(
     memcpy(bounded.hi, source_hi_bohr, sizeof(bounded.hi));
 #if !defined(_MSC_VER) || defined(__clang__)
     atomic_init(&bounded.outside_cell, 0);
+    atomic_init(&bounded.line_lost, 0);
 #endif
     aim_density_source guarded = *source;
     guarded.eval = aim_flow_bounded_source_eval;
     guarded.user = &bounded;
 
+    aim_flow_bounded_kinetic bounded_kinetic = {&bounded, ctx ? ctx->kinetic_eval : NULL, ctx ? ctx->kinetic_user : NULL};
+    if (bounded_kinetic.eval) {
+        ctx->kinetic_eval = aim_flow_bounded_kinetic_eval;
+        ctx->kinetic_user = &bounded_kinetic;
+    }
     int32_t rc = aim_integrate_density_basins_flow_mode(ctx, NULL, &guarded, cp_options, flow_options,
         AIM_SYM_MAXIMAL, max_basins, basins_out, &report->flow, NULL, NULL, NULL, 1.0, NULL, NULL, &bounded);
-    if (aim_flow_bounded_left_cell(&bounded)) {
+    if (bounded_kinetic.eval) {
+        ctx->kinetic_eval = bounded_kinetic.eval;
+        ctx->kinetic_user = bounded_kinetic.user;
+    }
+    /* A point outside the cell is refused before the source is asked. A trial step that was refused and then shortened has cost
+     * nothing; a line or a node that was lost to the cell leaves its basin unconverged, and the result is refused. */
+    int refused_points_lost = aim_flow_bounded_line_lost(&bounded) || rc != AIM_OK || report->flow.n_basins < 1 || report->flow.n_basins > max_basins;
+    for (int32_t a = 0; !refused_points_lost && a < report->flow.n_basins; ++a) {
+        if (!basins_out[a].converged || basins_out[a].n_failed_streams != 0) refused_points_lost = 1;
+    }
+    if (aim_flow_bounded_left_cell(&bounded) && refused_points_lost) {
         report->source_cell_respected = 0;
         report->population_error_budget_satisfied = 0;
         if (report->flow.n_basins > 0 && report->flow.n_basins <= max_basins) {

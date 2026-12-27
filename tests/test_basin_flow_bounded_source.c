@@ -41,6 +41,84 @@ static int32_t bounded_gaussian_eval(void *user, const double xyz[3], int32_t de
     return AIM_OK;
 }
 
+/* Two unit Gaussians in a cell of half width 7 bohr, with an upward step by one half where a coordinate passes 4.5 bohr, as a piecewise
+ * density has at the faces of its boxes. A line of the flow cannot descend across the step, so the partition by a Becke grid takes
+ * over, and the radial rule of that grid reaches far beyond the cell. */
+static const double pair_z[2] = {-1.2, 1.2};
+
+static double pair_step(const double xyz[3])
+{
+    return fmax(fabs(xyz[0]), fmax(fabs(xyz[1]), fabs(xyz[2]))) > 4.5 ? 1.5 : 1.0;
+}
+
+static int32_t pair_eval(void *user, const double xyz[3], int32_t deriv_order, double *scratch, double *rho, double grad[3],
+                         double hess[9])
+{
+    (void)user; (void)scratch;
+    const double scale = pair_step(xyz) * pow(acos(-1.0), -1.5);
+    *rho = 0.0;
+    if (deriv_order >= 1) for (int32_t d = 0; d < 3; ++d) grad[d] = 0.0;
+    if (deriv_order >= 2) for (int32_t d = 0; d < 9; ++d) hess[d] = 0.0;
+    for (int32_t a = 0; a < 2; ++a) {
+        const double d[3] = {xyz[0], xyz[1], xyz[2] - pair_z[a]};
+        const double value = scale * exp(-(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
+        *rho += value;
+        if (deriv_order >= 1) for (int32_t i = 0; i < 3; ++i) grad[i] -= 2.0 * d[i] * value;
+        if (deriv_order >= 2) {
+            for (int32_t i = 0; i < 3; ++i) {
+                for (int32_t j = 0; j < 3; ++j) hess[3 * i + j] += ((i == j ? -2.0 : 0.0) + 4.0 * d[i] * d[j]) * value;
+            }
+        }
+    }
+    return AIM_OK;
+}
+
+static int32_t pair_kinetic(void *user, const double xyz[3], double *scratch, double *G, double *K)
+{
+    double rho = 0.0, g[3], h[9];
+    (void)pair_eval(user, xyz, 2, scratch, &rho, g, h);
+    *G = rho > 0.0 ? (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]) / (8.0 * rho) : 0.0;
+    *K = *G - 0.25 * (h[0] + h[4] + h[8]);
+    return AIM_OK;
+}
+
+static int check_pair_in_cell(aim_ctx *ctx)
+{
+    const double centers[6] = {0.0, 0.0, -1.2, 0.0, 0.0, 1.2};
+    const double lo[3] = {-7.0, -7.0, -7.0}, hi[3] = {7.0, 7.0, 7.0};
+    aim_density_source source;
+    memset(&source, 0, sizeof(source));
+    source.eval = pair_eval;
+    source.n_centers = 2;
+    source.center_xyz = centers;
+    aim_cp_search_options cp;
+    memset(&cp, 0, sizeof(cp));
+    cp.box_margin = 5.5;
+    const aim_basin_flow_options flow = {1e-10, 2e-8, 5e-5, 64, 128};
+    /* where the sum is below the cutoff each Gaussian is, and the cell contains the sphere of either beyond which it is */
+    const double pi = acos(-1.0);
+    const double x = sqrt(log(pow(pi, -1.5) / flow.density_cutoff));
+    const double tail = 1.5 * 2.0 * (erfc(x) + 2.0 * x * exp(-x * x) / sqrt(pi));
+    aim_basin_flow_result basins[4];
+    memset(basins, 0, sizeof(basins));
+    aim_bounded_density_basins_report report;
+    if (!(x < 5.8) || aim_ctx_set_basin_kinetic(ctx, pair_kinetic, NULL, 0) != AIM_OK) return 1;
+    const int32_t rc = aim_integrate_density_basins_flow_bounded_source(ctx, &source, lo, hi, tail, &cp, &flow, 4, basins, &report);
+    int failed = 0;
+    if (rc != AIM_OK || report.source_cell_respected != 1 || report.population_error_budget_satisfied != 1 ||
+        report.flow.n_basins != 2) failed = 1;
+    for (int32_t a = 0; a < 2; ++a) {
+        if (!basins[a].converged || !(fabs(basins[a].N - 1.0) < 5e-5) || !isfinite(basins[a].G) ||
+            !(fabs(basins[a].K - basins[a].G) < 2e-4)) failed = 1;
+    }
+    if (failed) {
+        fprintf(stderr, "the Becke partition did not stay in the cell (rc=%d basins=%d inside=%d N=%.9g %.9g G=%.9g K=%.9g)\n",
+                rc, report.flow.n_basins, report.source_cell_respected, basins[0].N, basins[1].N, basins[0].G, basins[0].K);
+    }
+    (void)aim_ctx_set_basin_kinetic(ctx, NULL, NULL, 0);
+    return failed;
+}
+
 int main(void)
 {
     const double pi = acos(-1.0);
@@ -142,6 +220,8 @@ int main(void)
                 rc, basins[0].N);
         failed = 1;
     }
+
+    failed |= check_pair_in_cell(ctx);
 
     aim_ctx_destroy(ctx);
     return failed;

@@ -344,9 +344,10 @@ typedef struct aim_density_basins_report {
 } aim_density_basins_report;
 
 /* Additional evidence for aim_integrate_density_basins_flow_bounded_source.
- * source_cell_respected is 1 only if every density callback used by the
- * critical-point search and basin integration stayed inside the supplied
- * closed cell; critical_point_search_box_fits_cell records the stricter
+ * The source is never evaluated outside the supplied closed cell.
+ * source_cell_respected is 0 if a line of the flow or a node of the quadrature
+ * was lost because it needed a point outside; a trial step that was refused
+ * there and completed with a shorter one leaves it at 1; critical_point_search_box_fits_cell records the stricter
  * critical-point-box preflight. certified_omitted_population_abs_bound is supplied by the
  * caller and must bound the integral of |rho| over every part omitted by the
  * finite cell or the density cutoff. population_error_budget_satisfied also
@@ -516,14 +517,19 @@ AIM_API int32_t aim_integrate_density_basins_flow_source(
 
 /* Bounded-domain form for a density source defined only on a closed
  * rectangular cell. The critical-point search box and every later density
- * callback must fit in the cell; a callback outside it returns AIM_ERR_RANGE.
+ * callback must fit in the cell; a line of the flow that needs a point outside
+ * it returns AIM_ERR_RANGE.
+ * The nodes of the Becke partition that lie outside the cell are left out: the
+ * certified bound below covers what they would have added to the population.
  * The caller must supply a certified upper bound on integral(|rho|) over all
  * density omitted by the cutoff and over the rest of space outside the cell.
  * An invalid bound returns AIM_ERR_ARG; a bound exceeding the effective
  * population tolerance returns AIM_ERR_CONVERGE. The flow's embedded
  * radial/angular differences are still estimates, so the returned report
  * records that limitation instead of claiming a rigorous total error. A
- * context basin guide or kinetic callback makes this entry point unsupported.
+ * context basin guide makes this entry point unsupported. A kinetic callback of
+ * the context (aim_ctx_set_basin_kinetic) is held to the same cell; the bound
+ * covers the population and not the kinetic energy beyond the cell.
  * Results remain raw, and no closure correction or renormalization is applied. */
 AIM_API int32_t aim_integrate_density_basins_flow_bounded_source(
     aim_ctx *ctx,
