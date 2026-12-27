@@ -689,6 +689,53 @@ static int32_t aim_mc_validate_ss_2rdm(
     return ok ? AIM_OK : AIM_ERR_UNSUPPORTED;
 }
 
+/* The pair tensor of the N_s >= 2 identical particles of one species checked against its orbital 1-RDM: Hermiticity, the symmetry
+ * Gamma[a,b,c,d] = Gamma[b,a,d,c] of identical particles (bosons and fermions alike), the trace N_s (N_s - 1) and the contraction
+ * sum_b Gamma[a,b,c,b] = (N_s - 1) gamma_s[a,c]. */
+static int32_t aim_mc_validate_same_species_2rdm(const aim_mc_state *mc, const aim_mc_species *sp, int32_t n, const double *gamma)
+{
+    if (!mc || !sp || !gamma || n <= 0) return AIM_ERR_ARG;
+    if (mc->rdm_norm != AIM_MC_NORM_PARTICLE_COUNTING || sp->is_callback || sp->n_orb != n || !sp->mo_C || !sp->gamma_prim ||
+        !aim_mc_integer_particle_count(sp->n_particles) || sp->n_particles < 1.5 || !aim_mc_rdm_close(sp->tr_rdm1, sp->n_particles))
+        return AIM_ERR_UNSUPPORTED;
+    const size_t m = (size_t)n;
+    size_t dim = 0, total = 0, np2 = 0;
+    if (!aim_mc_mul_size(m, m, &dim) || !aim_mc_mul_size(dim, dim, &total) || total > SIZE_MAX / sizeof(double) ||
+        !aim_mc_mul_size((size_t)sp->n_prims, (size_t)sp->n_prims, &np2) || np2 > SIZE_MAX / sizeof(double)) return AIM_ERR_RANGE;
+    if (!aim_mc_coords_ok(gamma, total)) return AIM_ERR_PARSE;
+    double *S = (double *)malloc(np2 * sizeof(double)), *D = (double *)malloc(dim * sizeof(double));
+    int32_t rc = (S && D) ? aim_mc_gto_overlap_matrix(sp->n_prims, sp->center_xyz, sp->prim_lxyz, sp->prim_exp, S) : AIM_ERR_NOMEM;
+    if (rc == AIM_OK) rc = aim_mc_build_orbital_rdm(sp->n_prims, sp->n_orb, sp->mo_C, sp->gamma_prim, S, D);
+    free(S);
+    if (rc != AIM_OK) {
+        free(D);
+        return rc;
+    }
+    int ok = 1;
+    double trace = 0.0;
+    for (size_t a = 0; a < m && ok; ++a)
+        for (size_t b = 0; b < m && ok; ++b)
+            for (size_t c = 0; c < m && ok; ++c)
+                for (size_t d = 0; d < m; ++d) {
+                    const double v = gamma[(a * m + b) * dim + c * m + d];
+                    if (!aim_mc_rdm_close(v, gamma[(c * m + d) * dim + a * m + b]) ||
+                        !aim_mc_rdm_close(v, gamma[(b * m + a) * dim + d * m + c])) {
+                        ok = 0;
+                        break;
+                    }
+                    if (a == c && b == d) trace += v;
+                }
+    if (ok && !aim_mc_rdm_close(trace, sp->n_particles * (sp->n_particles - 1.0))) ok = 0;
+    for (size_t a = 0; a < m && ok; ++a)
+        for (size_t c = 0; c < m && ok; ++c) {
+            double sum = 0.0;
+            for (size_t b = 0; b < m; ++b) sum += gamma[(a * m + b) * dim + c * m + b];
+            if (!aim_mc_rdm_close(sum, (sp->n_particles - 1.0) * D[a * m + c])) ok = 0;
+        }
+    free(D);
+    return ok ? AIM_OK : AIM_ERR_UNSUPPORTED;
+}
+
 static void aim_mc_monom_jet(int32_t k, double a, double x, int32_t order, double out[3])
 {
     double e = exp(-a * x * x);
@@ -1606,15 +1653,16 @@ int32_t aim_mc_state_set_species_ea_2rdm(
     return AIM_OK;
 }
 
-/* Attach a species-species pair tensor Gamma[a1, b1, a2, b2] (row-major) of the quantum species a < b, in the natural orbitals of
+/* Attach a species-species pair tensor Gamma[a1, b1, a2, b2] (row-major) of the quantum species a <= b, in the natural orbitals of
  * both: the ordered particle-counting density <a+_{a1} a+_{b1} a_{b2} a_{a2}> whose trace is N_a N_b and whose two contractions
- * are N_b gamma_a and N_a gamma_b. A tensor already attached for the pair is replaced only after the new one has passed. */
+ * are N_b gamma_a and N_a gamma_b; for a == b, two or more identical particles, the trace is N (N - 1) and the contraction
+ * (N - 1) gamma. A tensor already attached for the pair is replaced only after the new one has passed. */
 int32_t aim_mc_state_set_species_pair_2rdm(
     aim_mc_state *mc, int32_t quantum_species_a, int32_t quantum_species_b,
     int32_t n_a_orb, int32_t n_b_orb, const double *gamma_ab)
 {
-    if (!mc || quantum_species_a < 0 || quantum_species_b <= quantum_species_a || quantum_species_b >= mc->n_species ||
-        n_a_orb <= 0 || n_b_orb <= 0 || !gamma_ab) {
+    if (!mc || quantum_species_a < 0 || quantum_species_b < quantum_species_a || quantum_species_b >= mc->n_species ||
+        n_a_orb <= 0 || n_b_orb <= 0 || !gamma_ab || (quantum_species_a == quantum_species_b && n_a_orb != n_b_orb)) {
         return AIM_ERR_ARG;
     }
     size_t pair_dim = 0, total = 0;
@@ -1622,8 +1670,10 @@ int32_t aim_mc_state_set_species_pair_2rdm(
         total > SIZE_MAX / sizeof(double)) {
         return AIM_ERR_RANGE;
     }
-    int32_t rc = aim_mc_validate_ss_2rdm(mc, &mc->species[quantum_species_a], &mc->species[quantum_species_b],
-                                         n_a_orb, n_b_orb, gamma_ab);
+    int32_t rc = quantum_species_a == quantum_species_b
+                     ? aim_mc_validate_same_species_2rdm(mc, &mc->species[quantum_species_a], n_a_orb, gamma_ab)
+                     : aim_mc_validate_ss_2rdm(mc, &mc->species[quantum_species_a], &mc->species[quantum_species_b],
+                                               n_a_orb, n_b_orb, gamma_ab);
     if (rc != AIM_OK) return rc;
     double *copy = (double *)malloc(total * sizeof(double));
     if (!copy) return AIM_ERR_NOMEM;
@@ -1783,6 +1833,80 @@ static int aim_mc_model_declares_product(const char *buf, const char *buf_end)
     word[n] = '\0';
     if (p < close && !isspace((unsigned char)*p) && *p != '<') return 0; /* a longer word than any method name here */
     return strcmp(word, "NEO-HF") == 0 || strcmp(word, "NEO_HF") == 0;
+}
+
+/* Attach the pair densities of the quantum species that the RDM archive of the file holds for its one selected state: the rank-two
+ * records of kind expectation (bra = ket) with the axes [a, b, a, b] of the species a <= b, real, over the full orbital set of each
+ * species. The basis of an axis must be a declared basis root of n_orb functions in which the archive also holds the one-particle
+ * density of that species for the same state and kind, and that density must be the diagonal occupations of the orbitals of the
+ * species block: this binds the root to those orbitals, in their order. The record of a product ansatz of two different species adds
+ * nothing to the declaration of the product and is left out. A record that does not meet these conditions, or whose tensor fails the
+ * checks of aim_mc_state_set_species_pair_2rdm, is not attached: the energy partition then refuses the missing sector by name. */
+static int aim_mc_record_binds_species(const aim_rdm_archive *ar, const aim_mc_species *sp, int64_t state_id, const char *basis, const char *kind)
+{
+    int root = 0, bound = 0;
+    for (size_t i = 0; i < aim_rdm_archive_basis_root_count(ar) && !root; ++i) {
+        aim_rdm_basis_root r;
+        root = aim_rdm_archive_basis_root_info(ar, i, &r) == AIM_OK && strcmp(r.basis_id, basis) == 0 && r.n_functions == (uint64_t)sp->n_orb;
+    }
+    for (size_t i = 0; root && i < aim_rdm_archive_record_count(ar) && !bound; ++i) {
+        aim_rdm_record r;
+        if (aim_rdm_archive_record_info(ar, i, &r) != AIM_OK || r.rank != 1u || r.n_axes != 2u || r.bra_state_id != state_id ||
+            r.ket_state_id != state_id || r.imag_values || strcmp(r.density_kind, kind) != 0) continue;
+        bound = 1;
+        for (int k = 0; k < 2 && bound; ++k)
+            bound = strcmp(r.species_by_axis[k], sp->symbol) == 0 && strcmp(r.basis_by_axis[k], basis) == 0 && r.dimensions[k] == (uint64_t)sp->n_orb;
+        const size_t n = (size_t)sp->n_orb;
+        for (size_t p = 0; p < n * n && bound; ++p)
+            bound = aim_mc_rdm_close(r.real_values[p], p / n == p % n ? sp->mo_occ[p / n] : 0.0);
+    }
+    return bound;
+}
+
+static int32_t aim_mc_attach_archive_pairs(aim_mc_state *mc, const char *buf)
+{
+    if (mc->rdm_norm != AIM_MC_NORM_PARTICLE_COUNTING) return AIM_OK;
+    aim_rdm_archive *ar = NULL;
+    int32_t rc = aim_wfx_parse_rdm_archive_buffer(buf, &ar);
+    if (rc != AIM_OK || !ar) {
+        aim_rdm_archive_destroy(ar);
+        return rc == AIM_ERR_NOMEM ? rc : AIM_OK;
+    }
+    int64_t state_id = -1;
+    int n_selected = 0;
+    for (size_t i = 0; i < aim_rdm_archive_state_count(ar); ++i) {
+        aim_rdm_state s;
+        if (aim_rdm_archive_state_info(ar, i, &s) == AIM_OK && s.selected) {
+            state_id = s.state_id;
+            ++n_selected;
+        }
+    }
+    rc = AIM_OK;
+    for (size_t i = 0; n_selected == 1 && i < aim_rdm_archive_record_count(ar) && rc == AIM_OK; ++i) {
+        aim_rdm_record r;
+        if (aim_rdm_archive_record_info(ar, i, &r) != AIM_OK || r.rank != 2u || r.n_axes != 4u || r.bra_state_id != state_id ||
+            r.ket_state_id != state_id || r.imag_values || strcmp(r.index_convention, AIM_RDM_INDEX_CANONICAL_V1) != 0 ||
+            strcmp(r.metric_convention, AIM_RDM_METRIC_ORTHONORMAL_DELTA) != 0) continue;
+        int32_t ab[2] = {-1, -1};
+        for (int k = 0; k < 2; ++k)
+            for (int32_t s = 0; s < mc->n_species; ++s)
+                if (strcmp(r.species_by_axis[k], mc->species[s].symbol) == 0) ab[k] = ab[k] == -1 ? s : -2; /* a repeated symbol binds nothing */
+        if (ab[0] < 0 || ab[1] < ab[0]) continue;
+        if (ab[0] != ab[1] && strcmp(r.density_kind, "PRODUCT_ANSATZ") == 0) continue;
+        if (aim_mc_state_ss_tensor(mc, ab[0], ab[1], NULL, NULL)) continue;
+        int ok = 1;
+        for (int k = 0; k < 2 && ok; ++k) {
+            const aim_mc_species *sp = &mc->species[ab[k]];
+            ok = !sp->is_callback && sp->n_orb > 0 && sp->mo_occ && r.dimensions[k] == (uint64_t)sp->n_orb && r.dimensions[k + 2] == r.dimensions[k] &&
+                 strcmp(r.species_by_axis[k + 2], r.species_by_axis[k]) == 0 && strcmp(r.basis_by_axis[k + 2], r.basis_by_axis[k]) == 0 &&
+                 aim_mc_record_binds_species(ar, sp, state_id, r.basis_by_axis[k], r.density_kind);
+        }
+        if (!ok) continue;
+        rc = aim_mc_state_set_species_pair_2rdm(mc, ab[0], ab[1], mc->species[ab[0]].n_orb, mc->species[ab[1]].n_orb, r.real_values);
+        if (rc != AIM_ERR_NOMEM) rc = AIM_OK;
+    }
+    aim_rdm_archive_destroy(ar);
+    return rc;
 }
 
 aim_mc_state *aim_mc_state_load_buffer(const char *buf, size_t len, int32_t *status_out)
@@ -2036,6 +2160,14 @@ aim_mc_state *aim_mc_state_load_buffer(const char *buf, size_t len, int32_t *sta
             }
         }
         cursor = sp_close + strlen("</Quantum Species>");
+    }
+    {
+        const int32_t prc = aim_mc_attach_archive_pairs(mc, buf);
+        if (prc != AIM_OK) {
+            aim_mc_state_destroy(mc);
+            if (status_out) *status_out = prc;
+            return NULL;
+        }
     }
 
     if (status_out) *status_out = AIM_OK;
@@ -2308,7 +2440,7 @@ int32_t aim_mc_state_get_species_pair_2rdm(
     const aim_mc_state *mc, int32_t quantum_species_a, int32_t quantum_species_b,
     int32_t *n_a_orb_out, int32_t *n_b_orb_out, size_t capacity, double *gamma_ab_out, size_t *n_values_out)
 {
-    if (!mc || quantum_species_a < 0 || quantum_species_b <= quantum_species_a || quantum_species_b >= mc->n_species ||
+    if (!mc || quantum_species_a < 0 || quantum_species_b < quantum_species_a || quantum_species_b >= mc->n_species ||
         !n_values_out || (!gamma_ab_out && capacity != 0u)) {
         return AIM_ERR_ARG;
     }

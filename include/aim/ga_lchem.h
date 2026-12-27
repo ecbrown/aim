@@ -549,12 +549,15 @@ AIM_API int32_t aim_mc_state_set_species_ea_2rdm(
     int32_t n_sp_orb,
     const double *gamma_ea);
 
-/* Attach a real species-species pair tensor of the quantum species a < b (zero-based among the non-electronic species) in canonical
+/* Attach a real species-species pair tensor of the quantum species a <= b (zero-based among the non-electronic species) in canonical
  * axis order Gamma[a1, b1, a2, b2], flattened row-major, in the natural orbitals of both species: the ordered particle-counting
  * density <a+_{a1} a+_{b1} a_{b2} a_{a2}>. Both species must be Gaussian species with fixed integer particle counts and the state
  * must use PARTICLE_COUNTING normalization. The setter checks Hermiticity, Tr(Gamma) == N_a N_b and the two contractions
  * sum_b Gamma[a1,b,a2,b] == N_b gamma_a[a1,a2] and sum_a Gamma[a,b1,a,b2] == N_a gamma_b[b1,b2], and returns AIM_ERR_UNSUPPORTED when
- * they fail. These checks cannot establish state provenance (see aim_mc_state_set_species_ea_2rdm). A tensor that is not
+ * they fail. With a == b the tensor is that of the N_s >= 2 identical particles of one species, bosons or fermions, summed over
+ * spin: the setter then checks Hermiticity, Gamma[a,b,c,d] == Gamma[b,a,d,c], Tr(Gamma) == N_s (N_s - 1) and
+ * sum_b Gamma[a,b,c,b] == (N_s - 1) gamma_s[a,c] (1.3.0).
+ * These checks cannot establish state provenance (see aim_mc_state_set_species_ea_2rdm). A tensor that is not
  * attached is never replaced by a product of the 1-RDMs. */
 AIM_API int32_t aim_mc_state_set_species_pair_2rdm(
     aim_mc_state *mc,
