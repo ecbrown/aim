@@ -250,7 +250,7 @@ int main(int argc, char **argv)
 
     /* 1. Verify full 112-parameter registry metadata, uniqueness, and lookup */
     int32_t np = aim_param_count();
-    if (!expect(np == 112, "registry exposes all 112 documented parameters")) return 1;
+    if (!expect(np == 113, "registry exposes all 113 documented parameters")) return 1;
 
     aim_ctx *ctx = aim_ctx_create(AIM_EXEC_OSTHREAD, AIM_TEST_THREAD_COUNT);
     if (!expect(ctx != NULL, "create context")) return 1;

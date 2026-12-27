@@ -1143,6 +1143,7 @@ AIM_INTERNAL int32_t aim_compute_aromaticity_atoms(
  * a list of its own, of any length: the maxima of the density, nuclear or not. An ascent that reaches none of them
  * is assigned to the nearest. */
 struct aim_basin_channel_field;
+struct aim_basin_surfaces;
 
 typedef struct aim_basin_field {
     const void    *user;
@@ -1174,6 +1175,10 @@ typedef struct aim_basin_field {
      * length and with the same attractors. The ray integrator uses it only to propose brackets of an interatomic
      * surface; every proposal is checked with this field's own density before it is used. */
     const struct aim_basin_field *guide;
+    /* 1.3.0, optional (NULL: nothing changes): the surfaces of the bond critical points of this field, in bohr
+     * (aim_basin_surfaces_create). The ray integrator uses them only to propose where a ray crosses a surface; every
+     * proposal is confirmed by the ascents of this field on both sides before it is used. */
+    const struct aim_basin_surfaces *surfaces;
     int32_t        ray_nprobe;       /* 0 uses default 512 */
     int32_t        ray_max_segments; /* 0 uses default 16 */
     int32_t        ray_max_depth;    /* 0 uses default 14 */
@@ -1366,6 +1371,8 @@ enum {
     AIM_STAT_PROBES,           /* exact ascents started by the ray scan (aim_ray_probe) */
     AIM_STAT_GUIDE_TRIALS,     /* guide proposals that reached exact verification */
     AIM_STAT_GUIDE_HITS,       /* of those, the proposals that held */
+    AIM_STAT_SURFACE_TRIALS,   /* changes of owner given to the surfaces of the bond critical points */
+    AIM_STAT_SURFACE_HITS,     /* of those, the crossings that the exact ascents confirmed */
     AIM_STAT_COUNT
 };
 AIM_INTERNAL void aim_basin_stats_enable(int on);
@@ -1393,6 +1400,35 @@ AIM_INTERNAL int32_t aim_basin_owner(const aim_basin_field *fd, const double pt[
  * ball that cannot be verified. A sampled test, not a proof. Returns the number of balls and entries that still fail at
  * 1e-5 bohr, or a negative status. */
 AIM_INTERNAL int32_t aim_basin_fit_capture(const aim_basin_field *fd, double *cap);
+/* ---- interatomic surfaces from their bond critical points (1.3.0) ----
+ * An interatomic surface is the set of ascents that end at a bond critical point. An ascent that starts beside it comes close to that
+ * point, and its signed height over the surface, read where it enters a small sphere about the point, is a smooth function of where it
+ * started: a crossing of a ray is a root of that function. The height of the surface on each sphere is a Fourier series in the azimuth,
+ * made once by ascents. fd is the field after its capture radii were fitted, in bohr; cp_xyz [3 * n_cp] are its (3,-1) points. A point
+ * whose surface cannot be tabulated is left out (n_refused), and its crossings are then bisected as without surfaces. *out is NULL where
+ * no point is usable. Free with aim_basin_surfaces_destroy, after the last use of the field. */
+typedef struct aim_basin_surfaces aim_basin_surfaces;
+AIM_INTERNAL int32_t aim_basin_surfaces_create(const aim_ctx *ctx, const aim_basin_field *fd, int32_t n_cp, const double *cp_xyz,
+                                               aim_basin_surfaces **out);
+AIM_INTERNAL void aim_basin_surfaces_destroy(aim_basin_surfaces *surfaces);
+AIM_INTERNAL int32_t aim_basin_surfaces_count(const aim_basin_surfaces *surfaces, int32_t *n_refused_out);
+/* ---- the energy density of a molecule as one table (src/aim_energy_table.c, 1.3.0) ----
+ * The energy density of aim_eval_maxwell_point does not depend on the nucleus given to it: that nucleus only decides how its own
+ * infinite term is subtracted. One table therefore serves every basin. Space is covered by balls about the nuclei (cubed sphere and
+ * ln r), an octree between them and an outer region (cubed sphere and 1/r); each box holds a tensor Chebyshev interpolant of eight
+ * terms a side and is halved until the size of its last coefficients, times the volume it weighs, is at most tol_box
+ * (hartree). AIM_ERR_RANGE: more than max_samples evaluations would be needed; nothing is returned. */
+typedef struct aim_energy_table aim_energy_table;
+typedef struct aim_energy_table_report {
+    int64_t n_boxes;
+    int64_t n_samples;       /* evaluations of the energy density */
+    double  error_estimate;  /* hartree: the sum over all boxes of the estimates above; an estimate, not a bound */
+} aim_energy_table_report;
+AIM_INTERNAL int32_t aim_energy_table_create(const aim_ctx *ctx, const aim_wfn *wfn, double tol_box, int64_t max_samples,
+                                             aim_energy_table **out, aim_energy_table_report *report_out);
+AIM_INTERNAL void aim_energy_table_destroy(aim_energy_table *table);
+/* 1 and the energy density at x (bohr); 0 where the table does not reach (within 1e-5 bohr of a nucleus, beyond 1e6 radii) */
+AIM_INTERNAL int aim_energy_table_eval(const aim_energy_table *table, const double x[3], double *u_out);
 /* The same field measured in another unit of length (bohr): points map back to bohr before callback evaluation, and
  * density plus vector point channels scale by unit^3 so their integrals keep physical values. Scalar N, int G, int K
  * and BIE energy keep their values; dipoles and volumes come back as unit and unit^3 times those in the view. The

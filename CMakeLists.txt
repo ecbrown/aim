@@ -934,6 +934,7 @@ set(AIM_MODULE_RELPATHS
   "src/aim_london.c"
   "src/aim_scalar_tail.c"
   "src/aim_basin_ray.c"
+  "src/aim_energy_table.c"
   "src/aim_basin.c"
   "src/aim_basin_flow.c"
   "src/aim_flow_wedge.c"
@@ -2041,6 +2042,7 @@ aim_add_c_test_pair(c_h2p_lchem h2p_lchem)
 aim_add_c_test_pair(c_lchem_comprehensive lchem_comprehensive LOCK lchem_comprehensive_scratch)
 aim_add_c_test_pair(c_basins_h2p basins_h2p)
 aim_add_c_test_pair(c_basins_h2o basins_h2o)
+aim_add_c_test_pair(c_shared_setup shared_setup)
 aim_add_c_test_pair(c_basins_lih basins_lih)
 aim_add_c_test_pair(c_basins_ethane basins_ethane)
 aim_add_c_test_pair(c_basins_li2 basins_li2)
@@ -3668,7 +3670,7 @@ set(AIM_SLOW_TESTS c_warning_levels c_sym_state c_sym_cli c_bie_sector manual_pr
     c_gasscf_magnetic_ref c_gasscf_magnetic_io
     c_integrals_provider_libcint
     c_fci_stark c_fci_eto_jets c_fci_eto_jets_cli c_fci_joint_shielding c_ion_precision c_mc_aim c_mc_rel
-    c_basin_guide c_basins_h2o c_basins_lih c_basins_li2 c_zero_ode
+    c_basin_guide c_basins_h2o c_shared_setup c_basins_lih c_basins_li2 c_zero_ode
     c_zero_ode_h2co_critic2 c_density_basins_li2 c_density_basins_h2o
     c_density_basins_pitchfork_0.0003 c_density_basins_pitchfork_0.002 c_density_basins_pitchfork_near
     c_density_basins_tail_lif_631gd c_density_basins_flow_ring_lif c_density_basins_flow_two_poles_c2h2
@@ -3677,7 +3679,7 @@ set(AIM_SLOW_TESTS c_warning_levels c_sym_state c_sym_cli c_bie_sector manual_pr
     c_basin_exact_pitchfork_3e-6_x10)
 set(_aim_worker_tests c_warning_levels c_angular_bounds c_auto_scf c_geometry_basis_hydrogen c_geometry_basis_h2
     c_geometry_basis_methane c_geometry_basis_c20-sto3g c_geometry_basis_large-tangent c_nuclear_model c_external_charges c_basin_flow_reflections c_basin_flow_signed_permutations
-    c_basin_flow_source c_basin_flow_symmetry c_basins_h2o c_basins_h2p c_basins_he c_basins_li2 c_basins_lih
+    c_basin_flow_source c_basin_flow_symmetry c_basins_h2o c_shared_setup c_basins_h2p c_basins_he c_basins_li2 c_basins_lih
     c_basis c_batch_alloc c_conventions c_cps_regions_scale c_critical_points c_crystals
     c_ga44 c_gaussian_df c_h5_workflows c_hyperfine_layout c_integrals c_integrals_h2p c_integrals_provider_libcint
     c_lchem_comprehensive c_loader c_mc_aim c_mc_rel c_observables_aromaticity c_pool c_signed_occupation_support c_vxc_pair

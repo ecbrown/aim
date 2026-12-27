@@ -321,6 +321,13 @@ static const aim_param_spec aim_param_registry[] = {
                   "every basin's full image set, which is what it integrated before and what the folded set is tested "
                   "against. The four-component route and the AOM always take the full set."),
 
+    AIM_PARAM_BLN("basin.shared_setup", "--shared-setup", "basin",
+                  1, "on",
+                  "Prepare the bond critical point surfaces and the energy-density table once for all basins of a molecule",
+                  "on finds each crossing of an interatomic surface as a root and confirms it by exact ascents on both sides, and "
+                  "takes the energy density of a non-linear molecule from one table whose error estimate is reported; off bisects "
+                  "every crossing and evaluates the energy density at every point, which is what the other is tested against."),
+
     /* ias & diag */
     AIM_PARAM_BLN("ias.store", "--store-ias", "ias",
                   1, "on",

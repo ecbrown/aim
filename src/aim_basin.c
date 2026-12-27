@@ -500,6 +500,40 @@ static int32_t aim_basin_trace_stiff_tau(
     return -3;
 }
 
+/* the state of one ascent from pt_in: the mirror planes that guard it and the side of each on which it starts */
+static void aim_basin_ode_setup(const aim_basin_field *fd, const double pt_in[3], double *scratch, aim_basin_ode_ctx *ode_ctx)
+{
+    ode_ctx->fd = fd;
+    ode_ctx->scratch = scratch;
+    ode_ctx->active_mirror_mask = 0u;
+    ode_ctx->strict_coords = fd->channels != NULL;
+    memset(ode_ctx->mirror_side, 0, sizeof(ode_ctx->mirror_side));
+    if (fd->n_mirror > 0 && fd->mirror_normals && fd->mirror_point) {
+        const int32_t nmir = (fd->n_mirror < 32) ? fd->n_mirror : 32;
+        for (int32_t im = 0; im < nmir; ++im) {
+            const double *nm = &fd->mirror_normals[3 * im];
+            int has_off_plane_attr = 0;
+            for (int32_t a = 0; a < fd->n_attr; ++a) {
+                const double sa = (fd->attr_xyz[3 * a + 0] - fd->mirror_point[0]) * nm[0]
+                                + (fd->attr_xyz[3 * a + 1] - fd->mirror_point[1]) * nm[1]
+                                + (fd->attr_xyz[3 * a + 2] - fd->mirror_point[2]) * nm[2];
+                if (fabs(sa) > 1e-6) {
+                    has_off_plane_attr = 1;
+                    break;
+                }
+            }
+            if (!has_off_plane_attr) continue;
+            const double s0 = (pt_in[0] - fd->mirror_point[0]) * nm[0]
+                            + (pt_in[1] - fd->mirror_point[1]) * nm[1]
+                            + (pt_in[2] - fd->mirror_point[2]) * nm[2];
+            if (fabs(s0) > 1e-11) {
+                ode_ctx->active_mirror_mask |= (uint32_t)(1u << (uint32_t)im);
+                ode_ctx->mirror_side[im] = (s0 > 0.0) ? 1 : -1;
+            }
+        }
+    }
+}
+
 /* Adaptive Tsit5(4) + natural-time Rodas5P steepest-ascent trajectory engine over aim_basin_field.
  * When fast_only != 0, proposes a capture using pure Tsit5(4) and returns -1 on any miss or stall. */
 static int32_t aim_basin_trace_ode(
@@ -542,35 +576,7 @@ static int32_t aim_basin_trace_ode(
     const int32_t max_steps = fast_only ? 250 : max_ascent;
 
     aim_basin_ode_ctx ode_ctx;
-    ode_ctx.fd = fd;
-    ode_ctx.scratch = scratch;
-    ode_ctx.active_mirror_mask = 0u;
-    ode_ctx.strict_coords = fd->channels != NULL;
-    memset(ode_ctx.mirror_side, 0, sizeof(ode_ctx.mirror_side));
-    if (fd->n_mirror > 0 && fd->mirror_normals && fd->mirror_point) {
-        const int32_t nmir = (fd->n_mirror < 32) ? fd->n_mirror : 32;
-        for (int32_t im = 0; im < nmir; ++im) {
-            const double *nm = &fd->mirror_normals[3 * im];
-            int has_off_plane_attr = 0;
-            for (int32_t a = 0; a < fd->n_attr; ++a) {
-                const double sa = (att_xyz[3 * a + 0] - fd->mirror_point[0]) * nm[0]
-                                + (att_xyz[3 * a + 1] - fd->mirror_point[1]) * nm[1]
-                                + (att_xyz[3 * a + 2] - fd->mirror_point[2]) * nm[2];
-                if (fabs(sa) > 1e-6) {
-                    has_off_plane_attr = 1;
-                    break;
-                }
-            }
-            if (!has_off_plane_attr) continue;
-            const double s0 = (pt_in[0] - fd->mirror_point[0]) * nm[0]
-                            + (pt_in[1] - fd->mirror_point[1]) * nm[1]
-                            + (pt_in[2] - fd->mirror_point[2]) * nm[2];
-            if (fabs(s0) > 1e-11) {
-                ode_ctx.active_mirror_mask |= (uint32_t)(1u << (uint32_t)im);
-                ode_ctx.mirror_side[im] = (s0 > 0.0) ? 1 : -1;
-            }
-        }
-    }
+    aim_basin_ode_setup(fd, pt_in, scratch, &ode_ctx);
     const aim_ode3_problem prob = {
         aim_basin_ode_jet,
         (ode_ctx.active_mirror_mask != 0u) ? aim_basin_ode_guard : NULL,
@@ -1105,6 +1111,7 @@ AIM_INTERNAL aim_basin_view *aim_basin_view_create(const aim_basin_field *fd, do
     v->unit = unit;
     v->f = *fd;
     v->guide_view = NULL;
+    v->f.surfaces = NULL; /* they are in bohr */
     if (fd->guide) {
         /* the guide is in the same unit of length as its field: its own view */
         v->guide_view = aim_basin_view_create(fd->guide, unit);
@@ -1477,6 +1484,345 @@ static int aim_ray_fast_bracket(aim_ray_scan *s, aim_probe lo, aim_probe hi, dou
     return aim_ray_check_bracket(s, lo, hi, a, b, 1);
 }
 
+/* ---- interatomic surfaces from their bond critical points (aim_internal.h) ---- */
+#define AIM_SURFACE_LEVELS 4      /* spheres of one point, each a fifth of the one before */
+#define AIM_SURFACE_RADIUS 0.15   /* bohr: the largest */
+#define AIM_SURFACE_ANGLES 32
+#define AIM_SURFACE_TERMS  12
+#define AIM_SURFACE_TAIL   3e-9   /* bohr: a level is refused where the terms left out are larger */
+typedef struct aim_surface_level {
+    double rad, c[AIM_SURFACE_TERMS + 1], s[AIM_SURFACE_TERMS + 1];
+} aim_surface_level;
+typedef struct aim_surface_point {
+    double  p[3], e[3][3];      /* e[2]: the axis along which the density rises to both maxima */
+    int32_t up, down;           /* the attractors on the two sides of e[2] */
+    int32_t first;              /* levels first .. AIM_SURFACE_LEVELS - 1 are usable; AIM_SURFACE_LEVELS: none */
+    aim_surface_level level[AIM_SURFACE_LEVELS];
+} aim_surface_point;
+struct aim_basin_surfaces {
+    int32_t n, n_refused;
+    aim_surface_point *point;
+};
+
+static double aim_surface_height(const aim_surface_level *l, double phi)
+{
+    double v = l->c[0];
+    for (int m = 1; m <= AIM_SURFACE_TERMS; ++m) v += l->c[m] * cos(m * phi) + l->s[m] * sin(m * phi);
+    return v;
+}
+
+static int aim_surface_direction(const aim_basin_field *fd, const double x[3], double *scratch, double u[3])
+{
+    double ln_rho, g[3];
+    fd->log_density(fd->user, x, scratch, &ln_rho, g);
+    const double n = aim_hypot3(g[0], g[1], g[2]);
+    if (!(n > 1e-14) || !isfinite(n)) return 0;
+    for (int q = 0; q < 3; ++q) u[q] = g[q] / n;
+    return 1;
+}
+
+typedef struct aim_surface_rhs_ctx {
+    const aim_basin_field *fd;
+    double *scratch;
+    double  sign; /* -1: backwards along the ascent, as the step of aim_ode.c is positive */
+} aim_surface_rhs_ctx;
+
+static int32_t aim_surface_rhs(void *user, const double *y, double *dy_out, double *aux_out)
+{
+    const aim_surface_rhs_ctx *c = (const aim_surface_rhs_ctx *)user;
+    if (aux_out) *aux_out = 0.0;
+    if (!aim_surface_direction(c->fd, y, c->scratch, dy_out)) return AIM_ERR_CONVERGE;
+    for (int q = 0; q < 3; ++q) dy_out[q] *= c->sign;
+    return AIM_OK;
+}
+
+/* The signed height over the surface of an ascent that has just entered the sphere of level l, read where it crossed the sphere. */
+static int aim_surface_read(const aim_basin_field *fd, const aim_surface_point *b, const aim_surface_level *l, const double cur[3],
+                            double *scratch, double *height)
+{
+    double y[3] = {cur[0], cur[1], cur[2]};
+    int on = 0;
+    for (int it = 0; it < 16; ++it) {
+        const double r[3] = {y[0] - b->p[0], y[1] - b->p[1], y[2] - b->p[2]};
+        const double rn = aim_hypot3(r[0], r[1], r[2]);
+        double u[3];
+        if (fabs(rn - l->rad) < 1e-11) { on = 1; break; }
+        if (!aim_surface_direction(fd, y, scratch, u)) return 0;
+        const double ru = r[0] * u[0] + r[1] * u[1] + r[2] * u[2];
+        const double disc = ru * ru + l->rad * l->rad - rn * rn;
+        if (!(disc >= 0.0)) return 0;
+        /* back along the ascent to the side on which it entered */
+        const double h = fmax(-0.04, fmin(0.04, -ru - sqrt(disc)));
+        aim_surface_rhs_ctx rhs = {fd, scratch, h < 0.0 ? -1.0 : 1.0};
+        double next[3];
+        for (int q = 0; q < 3; ++q) u[q] *= rhs.sign;
+        if (aim_oden_tsit5_step(3, aim_surface_rhs, &rhs, y, u, fabs(h), next, NULL, NULL, NULL, -1, NULL) != AIM_OK) return 0;
+        memcpy(y, next, sizeof(y));
+    }
+    if (!on) return 0;
+    double z[3] = {0.0, 0.0, 0.0};
+    for (int k = 0; k < 3; ++k)
+        for (int q = 0; q < 3; ++q) z[k] += (y[q] - b->p[q]) * b->e[k][q];
+    *height = z[2] - aim_surface_height(l, atan2(z[1], z[0]));
+    return isfinite(*height);
+}
+
+/* The owner of the ascent from x0, or -1. Where it enters a sphere of a point between attractors one and two it stops: *which is then
+ * the number of that sphere (else -1), *height the height over the surface, and the owner follows from its sign. */
+static int32_t aim_surface_shoot(const aim_basin_field *fd, const aim_surface_point *point, int32_t n_point, const double x0[3],
+                                 double tol, int32_t one, int32_t two, double *scratch, int32_t *which, double *height)
+{
+    double cur[3] = {x0[0], x0[1], x0[2]}, ln_rho, g[3];
+    *which = -1;
+    if (aim_basin_budget_spent(fd)) return -1;
+    fd->log_density(fd->user, cur, scratch, &ln_rho, g);
+    double gn = aim_hypot3(g[0], g[1], g[2]), h = 0.035;
+    int32_t rej = 0, rleft = 0, rcnt = 0;
+    aim_basin_ode_ctx ode_ctx;
+    aim_basin_ode_setup(fd, x0, scratch, &ode_ctx);
+    const aim_ode3_problem prob = {aim_basin_ode_jet, ode_ctx.active_mirror_mask != 0u ? aim_basin_ode_guard : NULL, &ode_ctx, 1, 1e-14};
+    for (int step = 0; step < 400; ++step) {
+        double d1;
+        const int32_t near_attr = aim_nearest_attractor(fd, cur, &d1);
+        if (d1 < fd->attr_cap[near_attr]) return near_attr;
+        for (int32_t k = 0; k < n_point && step > 0; ++k) {
+            const aim_surface_point *b = &point[k];
+            if (!((b->up == one && b->down == two) || (b->up == two && b->down == one)) || b->first >= AIM_SURFACE_LEVELS) continue;
+            const double d = aim_hypot3(cur[0] - b->p[0], cur[1] - b->p[1], cur[2] - b->p[2]);
+            if (d >= b->level[b->first].rad) continue;
+            /* the largest sphere outside which the ascent started */
+            const double d0 = aim_hypot3(x0[0] - b->p[0], x0[1] - b->p[1], x0[2] - b->p[2]);
+            int32_t l = b->first;
+            while (l < AIM_SURFACE_LEVELS && d0 <= b->level[l].rad * (1.0 + 1e-6)) ++l;
+            if (l >= AIM_SURFACE_LEVELS || d >= b->level[l].rad) continue;
+            if (!aim_surface_read(fd, b, &b->level[l], cur, scratch, height)) return -1;
+            *which = AIM_SURFACE_LEVELS * k + l;
+            return *height > 0.0 ? b->up : b->down;
+        }
+        if (!isfinite(ln_rho) || !(gn > 1e-14) || !isfinite(gn)) return -1;
+        double u[3] = {g[0] / gn, g[1] / gn, g[2] / gn};
+        const double h_max = d1 > 4.0 ? 0.18 * d1 : fmin(0.35 * d1, 0.22), h_min = fmin(1e-5, 0.1 * h_max);
+        const aim_ode3_ctrl ctrl = {d1 > 4.0 ? tol * 0.25 * d1 : tol, 0.0, 1.2, h_min, h_max, 1e-14, 1e-14, 2.0, 0, 0, -1, 0, 0};
+        if (aim_ode3_advance(&prob, &ctrl, x0, cur, &ln_rho, g, &gn, u, &h, &rej, &rleft, &rcnt, NULL, NULL, NULL) != AIM_OK) return -1;
+        aim_basin_project_active_mirrors(&ode_ctx, cur);
+    }
+    return -1;
+}
+
+typedef struct aim_surface_job {
+    const aim_basin_field *fd;
+    aim_surface_point *point;
+    double  *height; /* [n * AIM_SURFACE_ANGLES]: NAN where the surface was not found */
+    double  *scratch;
+    int32_t  level;
+} aim_surface_job;
+
+static void aim_surface_start(const aim_surface_point *b, double rad, double phi, double z, double x[3])
+{
+    const double c = sqrt(rad * rad - z * z);
+    for (int q = 0; q < 3; ++q) x[q] = b->p[q] + c * (cos(phi) * b->e[0][q] + sin(phi) * b->e[1][q]) + z * b->e[2][q];
+}
+
+/* the height of the surface at one azimuth of one sphere: on the smallest by bisection with full ascents, on the others as the root of
+ * the height that the ascent has on the next smaller one */
+static double aim_surface_find(const aim_basin_field *fd, const aim_surface_point *b, int32_t level, double phi, double *scratch)
+{
+    const double rad = b->level[level].rad;
+    double x[3];
+    if (level == AIM_SURFACE_LEVELS - 1) {
+        double w = 0.02 * rad;
+        for (;; w *= 4.0) {
+            int side[2];
+            if (w > 0.5 * rad) return NAN;
+            for (int k = 0; k < 2; ++k) {
+                int unlisted = 0, captured = 0;
+                aim_surface_start(b, rad, phi, k ? w : -w, x);
+                const int32_t o = aim_basin_owner(fd, x, AIM_BOUNDARY_TOL, scratch, NULL, &unlisted, &captured);
+                if (unlisted || !captured) return NAN;
+                side[k] = o == (k ? b->up : b->down);
+            }
+            if (side[0] && side[1]) break;
+        }
+        double lo = -w, hi = w;
+        while (hi - lo > 2e-10) {
+            const double mid = 0.5 * (lo + hi);
+            int unlisted = 0, captured = 0;
+            aim_surface_start(b, rad, phi, mid, x);
+            const int32_t o = aim_basin_owner(fd, x, AIM_BOUNDARY_TOL, scratch, NULL, &unlisted, &captured);
+            if (unlisted) return NAN;
+            if (!captured) return mid; /* it ended at the point itself */
+            if (o == b->up) hi = mid;
+            else if (o == b->down) lo = mid;
+            else return NAN;
+        }
+        return 0.5 * (lo + hi);
+    }
+    double z0 = 25.0 * aim_surface_height(&b->level[level + 1], phi), s0 = 0.0;
+    if (!(fabs(z0) < 0.5 * rad)) z0 = 0.0;
+    double z1 = z0 + 1e-3 * rad;
+    int32_t w0, w1;
+    aim_surface_start(b, rad, phi, z0, x);
+    (void)aim_surface_shoot(fd, b, 1, x, AIM_BOUNDARY_TOL, b->up, b->down, scratch, &w0, &s0);
+    if (w0 < 0) return NAN;
+    for (int it = 0; it < 20; ++it) {
+        double s1 = 0.0;
+        aim_surface_start(b, rad, phi, z1, x);
+        (void)aim_surface_shoot(fd, b, 1, x, AIM_BOUNDARY_TOL, b->up, b->down, scratch, &w1, &s1);
+        if (w1 < 0 || s1 == s0) return NAN;
+        const double z2 = z1 - s1 * (z1 - z0) / (s1 - s0);
+        if (!(fabs(z2) < 0.5 * rad)) return NAN;
+        const double change = fabs(z2 - z1);
+        z0 = z1; s0 = s1; z1 = z2;
+        if (change < 1e-10) return z2;
+    }
+    return NAN;
+}
+
+static void aim_surface_point_worker(aim_int begin, aim_int end, int32_t tid, void *arg)
+{
+    aim_surface_job *j = (aim_surface_job *)arg;
+    double *scratch = j->scratch + (size_t)tid * (size_t)j->fd->n_scratch;
+    for (aim_int i = begin; i < end; ++i) {
+        const aim_surface_point *b = &j->point[i / AIM_SURFACE_ANGLES];
+        j->height[i] = b->first == j->level + 1
+            ? aim_surface_find(j->fd, b, j->level, 2.0 * AIM_PI * (double)(i % AIM_SURFACE_ANGLES) / AIM_SURFACE_ANGLES, scratch) : NAN;
+    }
+}
+
+AIM_INTERNAL int32_t aim_basin_surfaces_create(const aim_ctx *ctx, const aim_basin_field *fd, int32_t n_cp, const double *cp_xyz,
+                                               aim_basin_surfaces **out)
+{
+    *out = NULL;
+    if (!fd || n_cp < 0 || (n_cp > 0 && !cp_xyz)) return AIM_ERR_ARG;
+    if (n_cp == 0 || fd->n_attr < 2 || fd->channels || (fd->unit != 0.0 && fd->unit != 1.0)) return AIM_OK;
+    const size_t n = (size_t)n_cp, workers = ctx && ctx->n_threads > 1 ? (size_t)ctx->n_threads : 1u;
+    aim_basin_surfaces *f = (aim_basin_surfaces *)calloc(1, sizeof(*f));
+    aim_surface_point *point = (aim_surface_point *)calloc(n, sizeof(*point));
+    double *height = (double *)malloc(n * AIM_SURFACE_ANGLES * sizeof(double));
+    double *scratch = (double *)malloc(workers * (size_t)fd->n_scratch * sizeof(double));
+    if (!f || !point || !height || !scratch) {
+        free(f); free(point); free(height); free(scratch);
+        return AIM_ERR_NOMEM;
+    }
+    for (size_t k = 0; k < n; ++k) {
+        aim_surface_point *b = &point[k];
+        double H[9], lam[3], V[9], x[3];
+        memcpy(b->p, cp_xyz + 3 * k, sizeof(b->p));
+        b->first = AIM_SURFACE_LEVELS + 1; /* no level */
+        for (int l = 0; l < AIM_SURFACE_LEVELS; ++l) b->level[l].rad = l ? 0.2 * b->level[l - 1].rad : AIM_SURFACE_RADIUS;
+        if (aim_basin_eval_hessian_raw(fd, b->p, scratch, H) != AIM_OK) continue;
+        aim_jacobi_sym(3, H, lam, V);
+        int top = 0;
+        for (int q = 1; q < 3; ++q) if (lam[q] > lam[top]) top = q;
+        if (!(lam[top] > 0.0 && lam[(top + 1) % 3] < 0.0 && lam[(top + 2) % 3] < 0.0)) continue;
+        for (int q = 0; q < 3; ++q) {
+            b->e[0][q] = V[3 * q + (top + 1) % 3];
+            b->e[1][q] = V[3 * q + (top + 2) % 3];
+            b->e[2][q] = V[3 * q + top];
+        }
+        int unlisted = 0, up = 0, down = 0;
+        const double step = 0.5 * b->level[AIM_SURFACE_LEVELS - 1].rad;
+        for (int q = 0; q < 3; ++q) x[q] = b->p[q] + step * b->e[2][q];
+        b->up = aim_basin_owner(fd, x, AIM_BOUNDARY_TOL, scratch, NULL, &unlisted, &up);
+        for (int q = 0; q < 3; ++q) x[q] = b->p[q] - step * b->e[2][q];
+        b->down = aim_basin_owner(fd, x, AIM_BOUNDARY_TOL, scratch, NULL, &unlisted, &down);
+        if (up && down && !unlisted && b->up != b->down) b->first = AIM_SURFACE_LEVELS;
+    }
+    aim_surface_job job = {fd, point, height, scratch, 0};
+    for (job.level = AIM_SURFACE_LEVELS - 1; job.level >= 0; --job.level) {
+        aim_parallel_for(ctx, (aim_int)(n * AIM_SURFACE_ANGLES), aim_surface_point_worker, &job);
+        for (size_t k = 0; k < n; ++k) {
+            aim_surface_point *b = &point[k];
+            if (b->first != job.level + 1) continue;
+            aim_surface_level *l = &b->level[job.level];
+            const double *z = height + k * AIM_SURFACE_ANGLES;
+            double tail = 0.0;
+            for (int m = 0; m <= AIM_SURFACE_ANGLES / 2; ++m) {
+                double c = 0.0, s = 0.0;
+                for (int i = 0; i < AIM_SURFACE_ANGLES; ++i) {
+                    const double phase = 2.0 * AIM_PI * (double)((m * i) % AIM_SURFACE_ANGLES) / AIM_SURFACE_ANGLES;
+                    c += z[i] * cos(phase) * (m ? 2.0 : 1.0) / AIM_SURFACE_ANGLES;
+                    s += z[i] * sin(phase) * 2.0 / AIM_SURFACE_ANGLES;
+                }
+                if (m <= AIM_SURFACE_TERMS) { l->c[m] = c; l->s[m] = s; }
+                else tail += fabs(c) + fabs(s);
+            }
+            if (tail <= AIM_SURFACE_TAIL) b->first = job.level; /* false for NAN: the larger spheres are then not tried either */
+        }
+    }
+    for (size_t k = 0; k < n; ++k) {
+        if (point[k].first < AIM_SURFACE_LEVELS) point[f->n++] = point[k];
+        else ++f->n_refused;
+    }
+    free(height);
+    free(scratch);
+    f->point = point;
+    *out = f;
+    return AIM_OK;
+}
+
+AIM_INTERNAL void aim_basin_surfaces_destroy(aim_basin_surfaces *surfaces)
+{
+    if (surfaces) free(surfaces->point);
+    free(surfaces);
+}
+
+AIM_INTERNAL int32_t aim_basin_surfaces_count(const aim_basin_surfaces *surfaces, int32_t *n_refused_out)
+{
+    if (n_refused_out) *n_refused_out = surfaces ? surfaces->n_refused : 0;
+    return surfaces ? surfaces->n : 0;
+}
+
+/* The crossing between lo and hi as a root of the height over the surface of a point between their owners: secant steps inside a
+ * bracket that every ascent narrows. The root is only a proposal: aim_ray_check_bracket enters the two probes beside it, by full
+ * ascents, where they belong to the two owners. Returns 1 when a probe was entered. */
+static int aim_ray_surface_bracket(aim_ray_scan *s, aim_probe lo, aim_probe hi, double stop_w, double guess)
+{
+    const aim_basin_surfaces *f = s->fd->surfaces;
+    double a = lo.r, b = hi.r, r1 = 0.0, s1 = 0.0, r2 = 0.0, s2 = 0.0, root = -1.0;
+    int32_t w1 = -1, w2 = -1;
+    aim_basin_stats_add(AIM_STAT_SURFACE_TRIALS, 1);
+    for (int it = 0; it < 60 && b - a > 0.5 * stop_w; ++it) {
+        double r = 0.5 * (a + b), change = b - a, x[3], height = 0.0;
+        if (it == 0 && guess > a && guess < b) r = guess;
+        if (w1 >= 0 && w1 == w2 && s1 != s2 && it < 40) {
+            const double q = r2 - s2 * (r2 - r1) / (s2 - s1);
+            if (q > a && q < b) {
+                const double d = fabs(q - r2);
+                /* the next correction would be about the product of the last two */
+                if (d < 0.1 * stop_w || 4.0 * d * fabs(r2 - r1) < 0.05 * stop_w) { root = q; break; }
+                r = q; change = d * d;
+            }
+        } else if (w2 >= 0 && it == 1) { /* one height is known, and it changes with r at a rate of order one */
+            const double sign = hi.owner == f->point[w2 / AIM_SURFACE_LEVELS].up ? 1.0 : -1.0, q = r2 - 1.2 * sign * s2;
+            if (q > a && q < b) r = q;
+        }
+        for (int q = 0; q < 3; ++q) x[q] = s->fd->origin[q] + r * s->dir[q];
+        int32_t which;
+        const double tol = fmin(1e-6, fmax(AIM_BOUNDARY_TOL, 1e-3 * change));
+        const int32_t o = aim_surface_shoot(s->fd, f->point, f->n, x, tol, lo.owner, hi.owner, s->scratch, &which, &height);
+        if (o < 0) return 0;
+        if (o != lo.owner && o != hi.owner) /* a third basin lies between the two: its probe splits the interval */
+            return aim_ray_insert(s, aim_ray_probe(s, r, AIM_BOUNDARY_TOL));
+        if (o == lo.owner) a = r;
+        else b = r;
+        if (which >= 0) { r1 = r2; s1 = s2; w1 = w2; r2 = r; s2 = height; w2 = which; }
+    }
+    if (root < 0.0) {
+        if (b - a > 0.5 * stop_w) return 0;
+        root = 0.5 * (a + b);
+    }
+    for (int t = 0; t < 3; ++t) {
+        const double w = (t == 0 ? 0.49 : t == 1 ? 4.0 : 64.0) * stop_w;
+        const int n0 = s->n;
+        if (aim_ray_check_bracket(s, lo, hi, fmax(lo.r, root - w), fmin(hi.r, root + w), 1)) {
+            aim_basin_stats_add(AIM_STAT_SURFACE_HITS, 1);
+            return s->n > n0;
+        }
+    }
+    return 0;
+}
+
 /* Every change of owner between neighbouring probes of the list is bisected, at AIM_BOUNDARY_TOL, down to the
  * width at which a crossing is placed (between two foreign owners only until a hidden sheet of our basin could hold
  * no more than AIM_RAY_SHEET). A coarse ascent close to a surface can end in the wrong basin, so both probes of a
@@ -1495,9 +1841,31 @@ static void aim_ray_settle(aim_ray_scan *s, double theta, const aim_ray_hint hin
     int32_t target = s->fd->target;
     int narrowed = 0, bisected = 0;
     double guide_tried[16][2], fast_tried[16][2];
-    int n_guide_tried = 0, n_fast_tried = 0;
+    int n_guide_tried = 0, n_fast_tried = 0, n_surface_tried = 0;
+    double surface_tried[16][2];
     while (!s->overflow) {
         int changed = 0;
+        /* the surfaces of the bond critical points first: a crossing they find is confirmed at its final width at once */
+        for (int i = 0; s->fd->surfaces && !s->strict_channels && !s->unlisted && i + 1 < s->n && n_surface_tried < 16; ++i) {
+            const aim_probe lo = s->p[i], hi = s->p[i + 1];
+            const double w = hi.r - lo.r;
+            double stop_w = aim_ray_bracket_width(lo.r);
+            if (lo.owner == hi.owner || w <= stop_w) continue;
+            if (lo.owner != target && hi.owner != target) {
+                const double top = aim_ray_density_max(s, lo.r, 0.5 * (lo.r + hi.r), hi.r);
+                if (top * w <= AIM_RAY_SHEET) continue;
+                stop_w = fmax(stop_w, fmin(0.9 * AIM_RAY_SHEET / top, 0.05 * w));
+            }
+            if (aim_ray_interval_tried(&surface_tried[0][0], n_surface_tried, lo.r, hi.r)) continue;
+            surface_tried[n_surface_tried][0] = lo.r;
+            surface_tried[n_surface_tried][1] = hi.r;
+            ++n_surface_tried;
+            if (aim_ray_surface_bracket(s, lo, hi, stop_w, hint ? hint[0].crossing.r : -1.0)) {
+                changed = 1;
+                break;
+            }
+        }
+        if (changed) continue;
         for (int i = 0; i + 1 < s->n; ++i) {
             if (s->p[i].owner == s->p[i + 1].owner) continue;
             for (int k = i; k <= i + 1; ++k) {

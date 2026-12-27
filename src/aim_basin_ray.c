@@ -567,6 +567,7 @@ typedef struct aim_wfn_field {
     const aim_wfn *wfn;
     int32_t          a_idx; /* nucleus of the basin, for the BIE field */
     int32_t          compute_bie;
+    const aim_energy_table *energy; /* NULL, or the table of the energy density of this wavefunction */
     int32_t         *group; /* [n_terms]: the distinct (centre, exponent) of each term */
     int32_t         *lead;  /* [n_group]: one term of each */
     int32_t          n_group;
@@ -615,7 +616,7 @@ static void aim_wfn_sample(const void *user, const double x[3], double *scratch,
     const aim_wfn_field *u = (const aim_wfn_field *)user;
     out4[0] = out4[1] = out4[2] = out4[3] = 0.0;
     aim_eval_density_point_buf(u->wfn, x, 2, scratch, &out4[0], NULL, NULL, NULL, &out4[1], &out4[2]);
-    if (u->compute_bie) {
+    if (u->compute_bie && !(u->energy && aim_energy_table_eval(u->energy, x, &out4[3]))) {
         aim_eval_maxwell_point(u->wfn, x, u->a_idx, scratch + 10 * u->wfn->nao,
                                  NULL, NULL, NULL, NULL, &out4[3]);
     }
@@ -1210,6 +1211,72 @@ static void aim_atom_from_accum(int32_t index, const double center[3], double Z,
 
 static void aim_wfn_scalar_prepare_fold(aim_ctx *ctx, const aim_wfn *wfn, int32_t site, aim_basin_field *fd);
 
+/* What all basins of a molecule can share (basin.shared_setup): the surfaces of its bond critical points and, with compute_bie, one table
+ * of the energy density. Neither is needed: where one is refused the integrator bisects, or evaluates the density of energy at every
+ * point, and the progress observer is told why. Linear molecules are integrated on meridians, which are few, and take neither. */
+typedef struct aim_basin_shared {
+    aim_basin_surfaces *surfaces; /* NULL, or of the bond critical points */
+    aim_energy_table *energy;     /* NULL, or of the energy density */
+    double energy_error;          /* hartree: the estimate of the table for the whole molecule */
+} aim_basin_shared;
+
+static void aim_basin_shared_free(aim_basin_shared *p)
+{
+    aim_basin_surfaces_destroy(p->surfaces);
+    aim_energy_table_destroy(p->energy);
+}
+
+#define AIM_SHARED_TABLE_SAMPLES 40000000 /* evaluations of the energy density that a table may cost */
+#define AIM_SHARED_TABLE_SHARE   300.0    /* the tolerance of one box of the table: this fraction of the tolerance of a basin */
+static int32_t aim_basin_shared_prepare(aim_ctx *ctx, const aim_wfn *wfn, const aim_basin_field *field, int32_t n_bond,
+                                        const double *bond_xyz, double tol_E, int32_t compute_bie, aim_basin_shared *p)
+{
+    char detail[224];
+    if (!aim_ctx_param_i64_or(ctx, "basin.shared_setup", 1) || wfn->n_atoms < 3) return AIM_OK;
+    double axis[3] = {0.0, 0.0, 0.0}, off = 0.0;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int32_t a = 1; a < wfn->n_atoms; ++a) {
+            double d[3];
+            for (int q = 0; q < 3; ++q) d[q] = wfn->atom_xyz[3 * a + q] - wfn->atom_xyz[q];
+            const double n = aim_hypot3(d[0], d[1], d[2]);
+            if (pass == 0) {
+                if (n > aim_hypot3(axis[0], axis[1], axis[2])) memcpy(axis, d, sizeof(axis));
+            } else {
+                const double along = (d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2]) /
+                    (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+                off = fmax(off, aim_hypot3(d[0] - along * axis[0], d[1] - along * axis[1], d[2] - along * axis[2]));
+            }
+        }
+    }
+    if (!(off > 1e-4)) return AIM_OK;
+    if (aim_basin_unit(wfn, field->n_attr, field->attr_xyz) == 1.0) {
+        const int32_t rc = aim_basin_surfaces_create(ctx, field, n_bond, bond_xyz, &p->surfaces);
+        if (rc != AIM_OK) return rc;
+        int32_t refused = 0;
+        const int32_t used = aim_basin_surfaces_count(p->surfaces, &refused);
+        (void)snprintf(detail, sizeof(detail), "surfaces of %d of %d bond critical points prepared; the crossings of the others are bisected",
+                       (int)used, (int)n_bond);
+        aim_report_progress(ctx, "basins", 0.0, 0, field->n_attr, detail);
+    }
+    int plain = compute_bie && !wfn->ks_defined && !wfn->wfx_is_spinor;
+    for (int32_t a = 0; plain && a < wfn->n_atoms; ++a)
+        if (!(wfn->atomic_Z[a] > 0.0) || aim_wfn_is_external_charge(wfn, a)) plain = 0;
+    if (plain) {
+        aim_energy_table_report r;
+        const int32_t rc = aim_energy_table_create(ctx, wfn, tol_E / AIM_SHARED_TABLE_SHARE, AIM_SHARED_TABLE_SAMPLES, &p->energy, &r);
+        if (rc == AIM_ERR_NOMEM) return rc;
+        p->energy_error = p->energy ? r.error_estimate : 0.0;
+        if (p->energy) {
+            (void)snprintf(detail, sizeof(detail), "energy density tabulated: %lld boxes, %lld evaluations, estimated error %.1e hartree "
+                           "for the molecule", (long long)r.n_boxes, (long long)r.n_samples, r.error_estimate);
+        } else {
+            (void)snprintf(detail, sizeof(detail), "energy density not tabulated (status %d): it is evaluated at every point", (int)rc);
+        }
+        aim_report_progress(ctx, "basins", 0.0, 0, field->n_attr, detail);
+    }
+    return AIM_OK;
+}
+
 static int32_t aim_integrate_atom_tol(
     aim_ctx *ctx,
     const aim_wfn *wfn,
@@ -1221,6 +1288,7 @@ static int32_t aim_integrate_atom_tol(
     int32_t compute_bie,
     int32_t allow_phi_fold,
     int32_t report_guards,
+    const aim_basin_shared *shared, /* NULL, or prepared with the field of this wavefunction */
     aim_atom_result *ar_out,
     aim_basin_report *rep_out)
 {
@@ -1243,6 +1311,10 @@ static int32_t aim_integrate_atom_tol(
     if (status == AIM_OK) {
         bad_balls = aim_basin_fit(wfn, &fd, att + 3 * wfn->n_atoms);
         if (bad_balls < 0) status = bad_balls;
+        if (shared) {
+            u->energy = shared->energy;
+            fd.surfaces = shared->surfaces;
+        }
     }
     if (status == AIM_OK && allow_phi_fold &&
         (!ctx || aim_sym_mode(ctx) == AIM_SYM_MODE_AUTO) && wfn->n_atoms > 1) {
@@ -1296,7 +1368,7 @@ AIM_INTERNAL int32_t aim_integrate_single_atom(
     const int64_t use_max_rays = aim_ctx_param_is_set_key(ctx, "basin.max_rays")
         ? aim_ctx_param_i64_or(ctx, "basin.max_rays", AIM_BASIN_MAX_RAYS) : AIM_BASIN_MAX_RAYS;
     int32_t rc = aim_integrate_atom_tol(ctx, wfn, a_idx, tol_n, tol_l,
-                                        tol_e, use_max_rays, compute_bie, 0, 1, ar_out, &rep);
+                                        tol_e, use_max_rays, compute_bie, 0, 1, NULL, ar_out, &rep);
     if (rc == AIM_OK && !rep.converged) rc = AIM_ERR_CONVERGE;
     return rc;
 }
@@ -1325,7 +1397,7 @@ int32_t aim_integrate_atom_adaptive(
     double tol_L = aim_ctx_param_is_set_key(ctx, "basin.laplacian_tol")
         ? aim_ctx_param_f64_or(ctx, "basin.laplacian_tol", def_tol_L) : def_tol_L;
     return aim_integrate_atom_tol(ctx, wfn, atom, use_tol_N, tol_L, use_tol_E, use_max_rays,
-                                  compute_bie, 0, 1, atom_out, report_out);
+                                  compute_bie, 0, 1, NULL, atom_out, report_out);
 }
 
 #define AIM_NUCLEAR_MAXIMUM_RADIUS 0.3 /* bohr */
@@ -1358,10 +1430,12 @@ typedef struct aim_attractor_partition {
     aim_wfn_field *wavefunction;
     double *storage;
     int32_t unverified_balls;
+    aim_basin_shared shared;
 } aim_attractor_partition;
 
 static void aim_attractor_partition_free(aim_attractor_partition *p)
 {
+    aim_basin_shared_free(&p->shared);
     free(p->storage);
     aim_wfn_field_free(p->wavefunction);
 }
@@ -1446,6 +1520,8 @@ static int32_t aim_integrate_prepared_attractor_ext(
     int use_bie = compute_bie ? 1 : 0;
     u_local.a_idx = nucleus >= 0 ? nucleus : -1;
     u_local.compute_bie = use_bie;
+    u_local.energy = partition->shared.energy;
+    fd.surfaces = partition->shared.surfaces;
     fd.user = &u_local;
     fd.compute_bie = use_bie;
     fd.target = target;
@@ -4542,6 +4618,14 @@ static int32_t aim_integrate_density_basins_ray_core(
         }
         limit[a] = AIM_CAPTURE_OF_SADDLE * sqrt(d2_min);
     }
+    double *bond_xyz = NULL;
+    int32_t n_bond = 0;
+    if (rc == AIM_OK) {
+        bond_xyz = (double *)malloc((3u * (size_t)report->search.n_written + 1u) * sizeof(double));
+        if (!bond_xyz) rc = AIM_ERR_NOMEM;
+        for (int32_t j = 0; bond_xyz && j < report->search.n_written; ++j)
+            if (cps[j].rank == 3 && cps[j].signature == -1) memcpy(bond_xyz + 3 * (size_t)n_bond++, cps[j].xyz, 3 * sizeof(double));
+    }
     free(cps);
     aim_attractor_partition partition = {0};
     if (rc == AIM_OK) {
@@ -4568,6 +4652,8 @@ static int32_t aim_integrate_density_basins_ray_core(
         n_images = aim_ray_orbit_reuse_plan(ctx, wfn, &partition, n_attr, xyz, capture_bohr, compute_bie, rep, rep_op, nuc_rep,
                                             nuc_img, &reuse_group);
     }
+    if (rc == AIM_OK) rc = aim_basin_shared_prepare(ctx, wfn, &partition.field, n_bond, bond_xyz, tol_E, compute_bie, &partition.shared);
+    free(bond_xyz);
     for (int32_t a = 0; rc == AIM_OK && a < n_attr; ++a) {
         char detail[192];
         if (rep[a] != a) {
@@ -5107,6 +5193,40 @@ int32_t aim_integrate_atom_adaptive_flat(
     return AIM_OK;
 }
 
+/* the shared setup for basins that are integrated atom by atom about the nuclei: its bond critical points come from a search of its own */
+static int32_t aim_atoms_shared_prepare(aim_ctx *ctx, const aim_wfn *wfn, double tol_E, int32_t compute_bie, aim_basin_shared *shared)
+{
+    if (!aim_ctx_param_i64_or(ctx, "basin.shared_setup", 1) || wfn->n_atoms < 3 || (compute_bie && wfn->pair_unavailable)) return AIM_OK;
+    const int32_t max_cps = 4096 + 64 * wfn->n_atoms;
+    aim_cp *cps = (aim_cp *)calloc((size_t)max_cps, sizeof(*cps));
+    double *bond = (double *)malloc(3u * (size_t)max_cps * sizeof(double));
+    double *att = (double *)malloc(4u * (size_t)wfn->n_atoms * sizeof(double));
+    aim_wfn_field *u = (aim_wfn_field *)calloc(1, sizeof(*u));
+    int32_t rc = !cps || !bond || !att || !u ? AIM_ERR_NOMEM : AIM_OK, n_bond = 0;
+    aim_cp_search_report search;
+    memset(&search, 0, sizeof(search));
+    if (rc == AIM_OK) {
+        /* an incomplete list is no error here: a crossing of a surface that is not listed is bisected */
+        const int32_t found = aim_search_critical_points(ctx, wfn, NULL, max_cps, cps, &search);
+        if (found == AIM_ERR_NOMEM) rc = found;
+        else if (found != AIM_OK && found != AIM_ERR_CONVERGE) search.n_written = 0;
+    }
+    for (int32_t k = 0; rc == AIM_OK && k < search.n_written; ++k)
+        if (cps[k].rank == 3 && cps[k].signature == -1) memcpy(bond + 3 * (size_t)n_bond++, cps[k].xyz, 3 * sizeof(double));
+    aim_basin_field fd;
+    if (rc == AIM_OK) {
+        const int32_t field_rc = aim_wfn_basin_field(wfn, 0, 0, att, u, &fd);
+        const int32_t balls = field_rc == AIM_OK ? aim_basin_fit(wfn, &fd, att + 3 * (size_t)wfn->n_atoms) : field_rc;
+        if (balls >= 0) rc = aim_basin_shared_prepare(ctx, wfn, &fd, n_bond, bond, tol_E, compute_bie, shared);
+        else if (balls == AIM_ERR_NOMEM) rc = balls; /* any other refusal is reported by the integration of the atoms */
+    }
+    free(cps);
+    free(bond);
+    free(att);
+    aim_wfn_field_free(u);
+    return rc;
+}
+
 int32_t aim_integrate_basins_tol_estimates(
     aim_ctx *ctx,
     const aim_wfn *wfn,
@@ -5141,6 +5261,13 @@ int32_t aim_integrate_basins_tol_estimates(
         have_orbits = 1;
     }
 
+    aim_basin_shared shared = {0};
+    int32_t shared_rc = aim_atoms_shared_prepare(ctx, wfn, tol_e, compute_bie, &shared);
+    if (shared_rc != AIM_OK) {
+        aim_sym_orbits_free(&sym_orb);
+        aim_sym_group_free(&sym_grp);
+        return shared_rc;
+    }
     int reported_guards = 0;
     for (int32_t a = 0; a < wfn->n_atoms; ++a) {
         if (have_orbits && sym_orb.site_rep[a] != a) continue;
@@ -5148,9 +5275,10 @@ int32_t aim_integrate_basins_tol_estimates(
         if (angular_error_E_estimate_out) angular_error_E_estimate_out[a] = NAN;
         aim_basin_report r;
         int32_t rc = aim_integrate_atom_tol(ctx, wfn, a, use_tol_N, use_tol_L, tol_e,
-                                            use_max_rays, compute_bie, 1, !reported_guards, &atoms_out[a], &r);
+                                            use_max_rays, compute_bie, 1, !reported_guards, &shared, &atoms_out[a], &r);
         reported_guards = 1;
         if (rc != AIM_OK) {
+            aim_basin_shared_free(&shared);
             aim_sym_orbits_free(&sym_orb);
             aim_sym_group_free(&sym_grp);
             return rc;
@@ -5174,6 +5302,7 @@ int32_t aim_integrate_basins_tol_estimates(
                                 a + 1, wfn->n_atoms, dbuf);
         }
     }
+    aim_basin_shared_free(&shared);
     if (have_orbits) {
         for (int32_t a = 0; a < wfn->n_atoms; ++a) {
             int32_t rep = sym_orb.site_rep[a];
