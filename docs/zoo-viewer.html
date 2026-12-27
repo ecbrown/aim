@@ -213,7 +213,7 @@
           <div class="gesture" aria-hidden="true">Drag or touch to rotate · scroll or pinch to zoom</div>
         </div>
         <div class="legend" aria-label="Scene line and surface key">
-          <span class="key"><i class="swatch bond"></i>Bond paths</span>
+          <span class="key"><i class="swatch bond"></i>Bond paths (dashed: ∇²ρ &gt; 0 at the bond point)</span>
           <span class="key"><i class="swatch gradient"></i>Gradient paths</span>
           <span class="key"><i class="swatch contour"></i>Density contours</span>
           <span class="key"><i class="swatch symmetry"></i>Certified symmetry planes</span>
@@ -732,7 +732,9 @@
         ctx.globalAlpha = style.alpha;
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
+        ctx.setLineDash(line.kind === 1 && line.laplacian > 0 ? [6, 6] : []);
         ctx.stroke();
+        ctx.setLineDash([]);
         ctx.globalAlpha = 1;
 
         if (line.kind === 2 && lineIndex % 10 === 0 && projectedPoints.length >= 3) {

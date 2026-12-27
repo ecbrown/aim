@@ -1,5 +1,24 @@
 # Repository Engineering Harness (`aim` 1.0.0)
 
+## Using AIM (start here if you want to analyze a calculation)
+
+The numbered sections below are rules for developing AIM. To use AIM, this section and the linked parts of the manual are enough.
+
+1. **Get AIM.** Clone `https://github.com/ecbrown/aim.git` (`master` is the latest release). It needs CMake 3.20 or later, Ninja, a C17 compiler and the HDF5 development files.
+   ```sh
+   cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DAIM_ENABLE_HDF5=ON
+   cmake --build build --target aim_cli aim_static aim_hosted_bundle --parallel
+   cmake --install build --prefix "$HOME/.local"
+   ```
+2. **Get a wavefunction.** The shortest route is `pip install pyscf` and `pyscf.tools.molden.from_scf(mf, "molecule.molden")` on a converged calculation (reading Molden files needs AIM 1.2.0 or later; check `aim --version`). AIM also reads WFX and WFN files from other programs. The manual (`manual/index.adoc`, "Where to get the quantum chemistry programs") says where to get PySCF, ChronusQ, LSDalton, Dalton, DIRAC and MADNESS, and which repository and branch has AIM built in.
+3. **Analyze it.**
+   ```sh
+   aim run molecule.molden --h5 molecule.aimh5 --json molecule.json --bie off
+   aim verify --audit molecule.aimh5
+   aim scene molecule.aimh5 --format svg --out molecule.svg
+   ```
+4. **Know what the state allows.** Hartree–Fock, all electrons: graph, populations and, with `--declare-determinant hf --bie on`, interaction energies. Kohn–Sham from a Molden file: graph and populations only; never declare it as `hf`. Effective core potentials: refused. A refusal names its reason: report it, and do not work around it.
+
 ## 1. Scientific Scope, Canonical Specs, & Local Handoff State
 
 `aim` implements proper Atoms in Molecules (AIM) and basin interaction energies (`BIE`; formerly called IQA, a name now reserved for the legacy Oviedo method) topology, adaptive zero-flux basin integration, natural-orbital/AOM analysis, punctured-Maxwell Coulomb/exchange-correlation/Gaunt/Breit energy decomposition, four-component relativistic and multicomponent (`MC-AIM`) field partitioning, and WFX-driven QC computation driving.

@@ -83,8 +83,15 @@ static void aim_scene_expand_bounds(aim_scene *sc, const double p[3])
     }
 }
 
+int32_t aim_scene_line_is_dashed(const aim_scene *sc, int32_t i)
+{
+    return sc && sc->lines && sc->line_laplacian && i >= 0 && i < sc->n_lines &&
+           sc->lines[i].kind == AIM_SCENE_LINE_BOND_PATH && sc->line_laplacian[i] > 0.0;
+}
+
+/* laplacian: of the density at the critical point of a bond path; NAN for any other line or when it is not known */
 static int aim_scene_append_line(aim_scene *sc, int32_t kind, int32_t atom_a, int32_t atom_b,
-                                 double level_val, int32_t n_pts, const double *pts_xyz)
+                                 double level_val, double laplacian, int32_t n_pts, const double *pts_xyz)
 {
     if (!sc || n_pts < 2 || !pts_xyz || sc->n_lines == INT32_MAX ||
         (size_t)(sc->n_lines + 1) > SIZE_MAX / sizeof(aim_scene_polyline) ||
@@ -98,6 +105,11 @@ static int aim_scene_append_line(aim_scene *sc, int32_t kind, int32_t atom_a, in
         return 0;
     }
     sc->lines = nl;
+    double *lap = (double *)realloc(sc->line_laplacian, (size_t)(sc->n_lines + 1) * sizeof(double));
+    if (!lap) {
+        return 0;
+    }
+    sc->line_laplacian = lap;
 
     size_t old_floats = (size_t)sc->total_line_pts * 3u;
     size_t add_floats = (size_t)n_pts * 3u;
@@ -115,6 +127,7 @@ static int aim_scene_append_line(aim_scene *sc, int32_t kind, int32_t atom_a, in
     pl->n_pts = n_pts;
     pl->pt_offset = sc->total_line_pts;
     pl->level_val = level_val;
+    sc->line_laplacian[sc->n_lines] = laplacian;
     sc->n_lines += 1;
     sc->total_line_pts += n_pts;
     for (int32_t i = 0; i < n_pts; ++i) {
@@ -170,6 +183,7 @@ void aim_scene_free(aim_scene *sc)
     }
     free(sc->symmetry_planes);
     free(sc->lone_pair_candidates);
+    free(sc->line_laplacian);
     memset(sc, 0, sizeof(*sc));
 }
 
@@ -573,7 +587,7 @@ static int32_t aim_scene_trace_plane_contours(aim_ctx *ctx, aim_scene *sc, const
     for (size_t il = 0; il < n_levels && rc == AIM_OK; ++il) {
         if (outs[il].status != AIM_OK) { rc = outs[il].status; break; }
         for (int32_t p = 0; p < outs[il].n_paths; ++p) {
-            if (!aim_scene_append_line(sc, AIM_SCENE_LINE_CONTOUR, -1, -1, levels[il],
+            if (!aim_scene_append_line(sc, AIM_SCENE_LINE_CONTOUR, -1, -1, levels[il], (double)NAN,
                                        outs[il].paths[p].n_pts, outs[il].paths[p].pts_xyz)) {
                 rc = AIM_ERR_NOMEM;
                 break;
@@ -1587,7 +1601,7 @@ static int32_t aim_scene_add_gradflow(aim_ctx *ctx, aim_scene *sc, const aim_wfn
                 if (seeds[j].rep != i) continue;
                 const int32_t op_id = seeds[j].rep_op;
                 if (op_id == 0 || !have_state_sym) {
-                    if (!aim_scene_append_line(sc, AIM_SCENE_LINE_GRAD_FLOW, seeds[j].atom, -1, 0.0, n_pts, path)) {
+                    if (!aim_scene_append_line(sc, AIM_SCENE_LINE_GRAD_FLOW, seeds[j].atom, -1, 0.0, (double)NAN, n_pts, path)) {
                         status = AIM_ERR_NOMEM;
                         break;
                     }
@@ -1596,7 +1610,7 @@ static int32_t aim_scene_add_gradflow(aim_ctx *ctx, aim_scene *sc, const aim_wfn
                         aim_sym_apply_point(&state_grp->ops[op_id], state_grp->com, path + 3 * k, image_path + 3 * k);
                     }
                     if (!aim_scene_append_line(sc, AIM_SCENE_LINE_GRAD_FLOW, seeds[j].atom, -1,
-                                               0.0, n_pts, image_path)) {
+                                               0.0, (double)NAN, n_pts, image_path)) {
                         status = AIM_ERR_NOMEM;
                         break;
                     }
@@ -1867,7 +1881,7 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
                 ++tot;
             }
             if ((flags & AIM_SCENE_INCLUDE_BONDS) && tot >= 2) {
-                if (!aim_scene_append_line(out, AIM_SCENE_LINE_BOND_PATH, am, ap, cps[i].rho, tot,
+                if (!aim_scene_append_line(out, AIM_SCENE_LINE_BOND_PATH, am, ap, cps[i].rho, cps[i].laplacian, tot,
                                            combined)) {
                     status = AIM_ERR_NOMEM;
                     break;
@@ -1892,7 +1906,7 @@ static int32_t aim_scene_build_with_points(aim_ctx *ctx, const aim_wfn *wfn, con
                             aim_sym_apply_point(op, sc_grp.com, combined + 3 * k, unfolded + 3 * k);
                         }
                         if (!aim_scene_append_line(out, AIM_SCENE_LINE_BOND_PATH, am_j, ap_j,
-                                                   cps[cp_j].rho, tot, unfolded)) {
+                                                   cps[cp_j].rho, cps[cp_j].laplacian, tot, unfolded)) {
                             free(unfolded);
                             status = AIM_ERR_NOMEM;
                             break;
@@ -2250,7 +2264,7 @@ static int32_t aim_scene_clone_with_flow_rings(
         const aim_scene_polyline *l = &src->lines[i];
         if (l->kind != AIM_SCENE_LINE_BOND_PATH) continue;
         if (!aim_scene_append_line(dst, l->kind, l->atom_a, l->atom_b, l->level_val,
-                                   l->n_pts, src->line_pts_xyz + 3 * (size_t)l->pt_offset)) {
+                                   src->line_laplacian ? src->line_laplacian[i] : (double)NAN, l->n_pts, src->line_pts_xyz + 3 * (size_t)l->pt_offset)) {
             aim_scene_free(dst);
             return AIM_ERR_NOMEM;
         }
@@ -2301,7 +2315,7 @@ static int32_t aim_scene_clone_with_flow_rings(
             const aim_scene_polyline *l = &src->lines[i];
             if (l->kind != AIM_SCENE_LINE_CONTOUR) continue;
             if (!aim_scene_append_line(dst, l->kind, l->atom_a, l->atom_b, l->level_val,
-                                       l->n_pts, src->line_pts_xyz + 3 * (size_t)l->pt_offset)) {
+                                       (double)NAN, l->n_pts, src->line_pts_xyz + 3 * (size_t)l->pt_offset)) {
                 status = AIM_ERR_NOMEM;
                 break;
             }
@@ -2478,7 +2492,8 @@ int32_t aim_scene_build_stored(const char *h5_path, const char *title_opt, uint3
             const int32_t s = lo->source_cp_index;
             const double level = (s >= 0 && s < n_cps) ? cps[s].rho : 0.0;
             if (tot >= 2 && !aim_scene_append_line(out, AIM_SCENE_LINE_BOND_PATH, lo->terminus_atom_index,
-                                                   hi->terminus_atom_index, level, tot, joined))
+                                                   hi->terminus_atom_index, level,
+                                                   (s >= 0 && s < n_cps) ? cps[s].laplacian : (double)NAN, tot, joined))
                 rc = AIM_ERR_NOMEM;
         }
     }
@@ -3279,6 +3294,11 @@ static void aim_write_scene_json_body(FILE *fp, const aim_scene *sc, int web_cam
         fprintf(fp, "{\"kind\":%d,\"a\":%d,\"b\":%d,\"level\":", (int)line->kind, (int)line->atom_a,
                 (int)line->atom_b);
         aim_scene_number(fp, line->level_val);
+        if (line->kind == AIM_SCENE_LINE_BOND_PATH) {
+            fputs(",\"laplacian\":", fp);
+            if (sc->line_laplacian && isfinite(sc->line_laplacian[i])) aim_scene_number(fp, sc->line_laplacian[i]);
+            else fputs("null", fp);
+        }
         fputs(",\"pts\":[", fp);
         for (int32_t k = 0; k < line->n_pts; ++k) {
             if (k) {
@@ -3520,6 +3540,51 @@ static void aim_scene_svg_basin_sections(FILE *fp, const aim_scene_projection *v
     fputs("</g>\n", fp);
 }
 
+/* smallest distance in the picture between two nuclei */
+static double aim_scene_view_separation(const aim_scene_projection *view, const aim_scene *sc)
+{
+    double best = DBL_MAX;
+    for (int32_t a = 0; a < sc->n_atoms; ++a) {
+        double p[2], q[2];
+        aim_scene_project(view, sc->atom_xyz + 3 * a, p);
+        for (int32_t b = 0; b < a; ++b) {
+            aim_scene_project(view, sc->atom_xyz + 3 * b, q);
+            best = fmin(best, hypot(p[0] - q[0], p[1] - q[1]));
+        }
+    }
+    return best;
+}
+
+/* The chosen plane can put one nucleus in front of another: the two bridging hydrogens of diborane then fall on the B-B
+ * axis and their bond paths look like a B-B bond. When two nuclei are closer than 0.6 bohr in the picture, turn the view by
+ * the smallest of a few fixed angles that separates them, or by the one that separates them most. */
+static void aim_scene_open_view(aim_scene_projection *view, const aim_scene *sc)
+{
+    static const double angle[][2] = {{20, 15}, {35, 20}, {50, 25}, {65, 30}, {25, 50}, {80, 15}};
+    const double enough = 0.6, deg = 3.14159265358979323846 / 180.0;
+    double best = aim_scene_view_separation(view, sc);
+    if (best >= enough) return;
+    const aim_scene_projection start = *view;
+    double w[3];
+    w[0] = start.u[1] * start.v[2] - start.u[2] * start.v[1];
+    w[1] = start.u[2] * start.v[0] - start.u[0] * start.v[2];
+    w[2] = start.u[0] * start.v[1] - start.u[1] * start.v[0];
+    for (size_t i = 0; i < sizeof(angle) / sizeof(angle[0]) && best < enough; ++i) {
+        const double ca = cos(angle[i][0] * deg), sa = sin(angle[i][0] * deg);
+        const double cb = cos(angle[i][1] * deg), sb = sin(angle[i][1] * deg);
+        aim_scene_projection turned = start;
+        for (int k = 0; k < 3; ++k) {
+            turned.u[k] = cb * start.u[k] + sb * w[k];
+            turned.v[k] = ca * start.v[k] + sa * (cb * w[k] - sb * start.u[k]);
+        }
+        const double separation = aim_scene_view_separation(&turned, sc);
+        if (separation > best) {
+            best = separation;
+            *view = turned;
+        }
+    }
+}
+
 int32_t aim_scene_export_svg(const aim_scene *sc, const char *out_path)
 {
     if (!aim_scene_valid(sc) || !out_path || !*out_path) {
@@ -3529,6 +3594,10 @@ int32_t aim_scene_export_svg(const aim_scene *sc, const char *out_path)
     int hydride = aim_scene_bent_hydride_axes(sc, view.u, view.v, view.org);
     if (!hydride) {
         aim_scene_pick_plane(sc, view.org, view.u, view.v);
+        /* contours and basin sections lie in the chosen plane and are read face on */
+        int flat = sc->n_basin_sections > 0;
+        for (int32_t i = 0; i < sc->n_lines && !flat; ++i) flat = sc->lines[i].kind == AIM_SCENE_LINE_CONTOUR;
+        if (!flat) aim_scene_open_view(&view, sc);
     }
     double low[2] = {DBL_MAX, DBL_MAX}, high[2] = {-DBL_MAX, -DBL_MAX};
     for (int i = 0; i < 8; ++i) {
@@ -3604,7 +3673,9 @@ int32_t aim_scene_export_svg(const aim_scene *sc, const char *out_path)
     }
     for (int32_t i = 0; i < sc->n_lines; ++i) {
         const aim_scene_polyline *l = &sc->lines[i];
-        const char *style = l->kind == AIM_SCENE_LINE_BOND_PATH ? "stroke=\"#111827\" stroke-width=\"2.1\""
+        const char *style = aim_scene_line_is_dashed(sc, i)
+                                ? "stroke=\"#111827\" stroke-width=\"2.1\" stroke-dasharray=\"5 5\""
+                            : l->kind == AIM_SCENE_LINE_BOND_PATH ? "stroke=\"#111827\" stroke-width=\"2.1\""
                             : l->kind == AIM_SCENE_LINE_GRAD_FLOW
                                 ? "stroke=\"#9ca3af\" stroke-width=\"0.7\""
                                 : "stroke=\"#3b82f6\" stroke-width=\"0.7\" stroke-opacity=\"0.45\"";
@@ -3625,6 +3696,12 @@ int32_t aim_scene_export_svg(const aim_scene *sc, const char *out_path)
         fputs("<circle", fp);
         aim_scene_svg_point(fp, &view, cp->xyz, 1);
         fprintf(fp, " r=\"3.5\" fill=\"%s\"/>\n", color);
+    }
+    for (int32_t i = 0; i < sc->n_lines; ++i) {
+        if (!aim_scene_line_is_dashed(sc, i)) continue;
+        fputs("<text x=\"16\" y=\"508\" font-family=\"serif\" font-size=\"12\">Bond paths: solid where \xe2\x88\x87\xc2\xb2\xcf\x81 &lt; 0 "
+              "at the bond critical point, dashed where \xe2\x88\x87\xc2\xb2\xcf\x81 &gt; 0</text>\n", fp);
+        break;
     }
     fputs("</svg>\n", fp);
     return aim_scene_close_output(fp);
@@ -4001,11 +4078,17 @@ int32_t aim_scene_export_u3d(const aim_scene *sc, const char *out_path)
         double radius = line->kind == AIM_SCENE_LINE_BOND_PATH   ? 0.05
                         : line->kind == AIM_SCENE_LINE_GRAD_FLOW ? 0.012
                                                                  : 0.006;
+        const int dashed = aim_scene_line_is_dashed(sc, i);
+        double run = 0.0; /* arc length so far: a dashed path keeps the first 0.16 bohr of every 0.30 */
         for (int32_t k = 1; k < line->n_pts; ++k) {
             const double *p = sc->line_pts_xyz + 3 * (line->pt_offset + k - 1);
-            if (p[0] == p[3] && p[1] == p[4] && p[2] == p[5]) {
+            const double len = hypot(hypot(p[3] - p[0], p[4] - p[1]), p[5] - p[2]);
+            if (len == 0.0) {
                 continue;
             }
+            const int gap = dashed && fmod(run + 0.5 * len, 0.30) > 0.16;
+            run += len;
+            if (gap) continue;
             rc = aim_u3d_component_add_tube(&components[component_index], p, radius);
             if (rc != AIM_OK) goto done;
         }

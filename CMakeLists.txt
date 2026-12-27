@@ -2023,6 +2023,8 @@ target_compile_definitions(test_mc_rel_cli_c PRIVATE
 add_dependencies(test_mc_rel_cli_c aim_cli)
 aim_apply_c_flags(test_mc_rel_cli_c FALSE)
 add_test(NAME c_mc_rel_cli COMMAND test_mc_rel_cli_c)
+# A bond path is dashed where the Laplacian is positive at its bond critical point (the bridges of diborane).
+aim_add_c_test_pair(c_scene_bond_style scene_bond_style LOCK scene_bond_style_scratch)
 # A multicomponent state in the spinor layout keeps its quantum species through the .wfx conversion.
 if(AIM_HDF5_FOUND)
   aim_add_c_test_pair(c_h5_mc_spinor h5_mc_spinor LOCK h5_mc_spinor_scratch)

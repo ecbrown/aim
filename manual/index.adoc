@@ -1164,6 +1164,59 @@ These programs provide complementary ways to test AIM. A program registry entry 
 
 The generated appendix and standalone guides describe the current case scopes and the additional checks still needed. Registry presence and a successful host build are not evidence for a specific state or observable.
 
+[[sec-from-nothing]]
+==== From nothing to a first analysis
+
+Two things are needed: AIM, and a program that computes the wavefunction. PySCF is the shortest route, because it installs with one command and AIM reads the file that it writes.
+
+. Install Git, CMake 3.20 or later, Ninja, a C17 compiler and the HDF5 development files. Then build AIM. The default branch, `master`, is the latest release. https://ericcbrown.com/aim/downloads.html[Built packages] are also available.
++
+[source,sh]
+----
+git clone https://github.com/ecbrown/aim.git
+cd aim
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DAIM_ENABLE_HDF5=ON
+cmake --build build --target aim_cli aim_static aim_hosted_bundle --parallel
+cmake --install build --prefix "$HOME/.local"
+export PATH="$HOME/.local/bin:$PATH"
+----
+. Install PySCF in a Python environment.
++
+[source,sh]
+----
+python3 -m venv pyscf-env
+. pyscf-env/bin/activate
+pip install pyscf
+----
+. Run the calculation and the analysis in <<sec-pyscf>>.
+
+[[sec-get-programs]]
+==== Where to get the quantum chemistry programs
+
+Take a program from its own developers if AIM will read a file that the program writes. Take the AIM version of the program, branch `aim` of the repository in the last column, if AIM is to run inside it or if the program needs AIM's exporter. Every program keeps its own license.
+
+[cols="1,3,1,3",options="header"]
+|===
+| Program | From its developers | License | With AIM built in
+| PySCF | `pip install pyscf`. https://pyscf.org/user/install.html[Installation] · https://github.com/pyscf/pyscf[source] | Apache 2.0 | Not needed: AIM reads its Molden file. `https://github.com/ecbrown/pyscf`, branch `aim`
+| ChronusQ | https://github.com/xsligroup/chronusq_public[Source and installation], or `docker pull uwligroup/chronusq` | GPL 2 | `https://github.com/ecbrown/chronusq`, branch `aim`
+| LSDalton | https://gitlab.com/dalton/lsdalton[Source and installation] | LGPL 2.1 | `https://github.com/ecbrown/lsdalton`, branch `aim`
+| Dalton | `git clone --recursive https://gitlab.com/dalton/dalton.git`. https://daltonprogram.org/installation/[Installation] | LGPL 2.1 | `https://github.com/ecbrown/dalton`, branch `aim`
+| DIRAC | https://doi.org/10.5281/zenodo.18662049[Release archive], which the developers recommend to users. https://www.diracprogram.org/doc/release-26/[Documentation] · https://gitlab.com/dirac/dirac[source] | LGPL 2.1 | `https://github.com/ecbrown/dirac`, branch `aim`
+| MADNESS | `conda install -c m-a-d-n-e-s-s madness`. https://github.com/m-a-d-n-e-s-s/madness[Source] · https://github.com/m-a-d-n-e-s-s/madness/blob/master/INSTALL.md[installation] | GPL 2 | `https://github.com/ecbrown/madness`, branch `aim`
+| QCMaquis | https://github.com/qcscine/qcmaquis[Source and installation] | BSD 3-clause | `https://github.com/ecbrown/qcmaquis`, branch `aim`
+| openLOWDIN | https://github.com/efposadac/openLOWDIN[Source] · https://openlowdin.github.io/openLOWDIN_manual/[manual] | GPL 3 | `https://github.com/ecbrown/openLOWDIN`, branch `aim`
+|===
+
+To get an AIM version, name the branch and fetch the submodules. The default branch of a fork can be the developers' own code, without AIM.
+
+[source,sh]
+----
+git clone --recursive --branch aim https://github.com/ecbrown/chronusq.git
+----
+
+Check which AIM a branch contains before you use it: `AIM_VERSION_MAJOR`, `AIM_VERSION_MINOR` and `AIM_VERSION_PATCH` in its copy of `aim.h`. On 26 December 2026 the ChronusQ branch contained AIM 1.1.0 and is the qualified one. The other branches contained AIM 0.0.1, a preview: use them to try the export, and analyze the exported file with the current `aim` command. The table in the README lists the other programs.
+
 ==== Request AIM analysis in a host input deck
 
 Start from the host's input for the state and observable. Use the corresponding program guide to request an in-process AIM analysis or a state archive where the documented case supports it. The standard DIRAC bridge accepts `.AIM FULL` and `.WFX` under `**PROPERTIES` for the full four-component density; its `.AIM LARGE` test exercises the large-component approximation. These interfaces do not imply that every route has matching pair data or a regional BIE. For a multistate calculation, specify the roots and weights and request the state identifiers, spin and symmetry labels, and the RDMs required by the observable. Keep the native molecular result from the same calculation so the independent AIM molecular result and regional sum can each be checked against it.
@@ -1193,6 +1246,47 @@ endif::[]
 A Molden file (a path ending `.molden` or `.molden.input`, or a file whose first line is `[Molden Format]`) is read wherever a WFX is, by the library (`aim_is_molden_file`, `aim_molden_to_wfx`) and by `aim run`, `aim convert`, `aim inspect` and `aim verify`. The format carries the basis shells and the orbitals and nothing of the method, the charge or the multiplicity, and the programs that write it differ in normalization, in the order of Cartesian f and g functions and in the sign of some spherical ones. The importer reads the orbitals in the convention of the format's page; if they are not orthonormal to 1e-6 it tries a list of other conventions on all the orbitals of the file, virtual ones included, takes the one that restores orthonormality when it gives a single density, and writes the convention, the error before and the error after into an import record (`aim_wfn_get_import_record`, `/system/import_record`). A file for which no convention works is refused as `orthonormality`; a file that two conventions fit with different densities as `ambiguous_convention`. The other refusals are named in the message `molden refused [code]`: a pseudopotential or a valence-only basis (`ecp_section`, `ecp_charge_column`, `charge_out_of_range`, `ecp_core_basis`), a non-integer electron count, a shell above h, Cartesian h functions, Slater functions, and a count of functions that the keywords `[5D]`, `[7F]`, `[9G]` and their kin do not give. Which conventions were checked against files that a real program wrote (PySCF, OpenMolcas, Dalton, NWChem, BAGEL, CP2K, Psi4) and which only against hand-made rewrites is listed in CONVENTIONS.md, Molden Import and Its Convention Guard.
 
 Because a Molden file names no method, its pair density is unavailable: topology, basin populations and every density observable work, and basin interaction energies are refused with the reason `molden_no_method_record`. `aim run --declare-determinant hf` (and `aim convert`, and `aim_molden_options` in the library) states that the state is one Hartree--Fock determinant; it is accepted only for integer occupations and is recorded wherever the energies appear. Use `aim_wfn_create_gto` for Gaussian shells or `aim_wfn_create_raw_prims` for a Cartesian primitive expansion supplied in memory. Each handle is destroyed with `aim_wfn_destroy`. Create and destroy the execution context separately with `aim_ctx_create` and `aim_ctx_destroy`.
+
+[[sec-pyscf]]
+==== Analyze a PySCF calculation
+
+PySCF needs no change and no plugin. AIM reads Molden files from version 1.2.0 on; `aim --version` prints yours. Write the converged orbitals to a Molden file:
+
+[source,python]
+----
+from pyscf import gto, scf
+from pyscf.tools import molden
+
+mol = gto.M(atom="""O  0.0000  0.0000  0.1173
+                    H  0.0000  0.7572 -0.4692
+                    H  0.0000 -0.7572 -0.4692""", basis="cc-pvdz")
+mf = scf.RHF(mol)
+mf.conv_tol = 1e-12
+mf.kernel()
+assert mf.converged
+molden.from_scf(mf, "water.molden")
+----
+
+Then analyze the file. The first command gives the critical points, bond paths, and atomic populations. The second also gives the basin interaction energies, which takes longer.
+
+[source,sh]
+----
+aim run water.molden --h5 water.aimh5 --json water.json --bie off
+aim run water.molden --h5 water-bie.aimh5 --json water-bie.json --declare-determinant hf --bie on
+aim verify --audit water.aimh5
+----
+
+What AIM can compute depends on the calculation:
+
+[cols="2,2,3",options="header"]
+|===
+| PySCF calculation | Graph and populations | Basin interaction energies
+| `RHF`, `UHF`, all electrons | Yes | Yes, with `--declare-determinant hf`
+| `RKS`, `UKS`, all electrons | Yes | No: a Molden file does not name the functional. Do not declare a Kohn--Sham state as `hf`: the energies would be those of a different method
+| Effective core potential | Refused: the density of the core electrons is missing | Refused
+|===
+
+For a correlated method, `molden.from_scf` writes the orbitals of the reference state, not the correlated density. An analysis of that file describes the reference.
 
 At this interface the scalar loader returns `AIM_ERR_UNSUPPORTED` for a WFX with explicit four-component small-component blocks. A host that supports four-component analysis must construct and verify the full scalar field, including both components, before handing off a density for analysis. Two-component WFX can carry enough information for density and kinetic properties while leaving BIE unavailable. A selected correlated root needs the matching RDM or equivalent natural orbitals and occupations. Always preserve state labels and density conventions alongside the field.
 

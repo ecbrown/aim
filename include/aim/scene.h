@@ -138,7 +138,14 @@ typedef struct aim_scene {
     int32_t                          n_lone_pair_atoms_searched;
     int32_t                          n_lone_pair_candidates;
     aim_scene_lone_pair_candidate  *lone_pair_candidates;
+    double                          *line_laplacian; /* [n_lines] Laplacian of the density (e/bohr^5) at the critical point of
+                                                      * a bond path, NaN on any other line; NULL when it is not known.
+                                                      * A bond path is drawn dashed where it is positive. */
 } aim_scene;
+
+/* 1 when line i is a bond path whose critical point has a positive Laplacian (charge depleted there): drawn dashed.
+ * 0 for a negative or unknown Laplacian and for every other kind of line: drawn solid. */
+AIM_API int32_t aim_scene_line_is_dashed(const aim_scene *sc, int32_t i);
 
 AIM_API int32_t aim_scene_build(
     aim_ctx *ctx,

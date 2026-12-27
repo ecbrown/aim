@@ -117,6 +117,7 @@
           <span style="--marker:#34747a">Bond</span>
           <span style="--marker:#a88038">Ring</span>
           <span style="--marker:#79698b">Cage</span>
+          <span style="--marker:#386e67">Bond path: solid where ∇²ρ &lt; 0 at its bond point, dashed where ∇²ρ &gt; 0</span>
         </div>
     </div>
     <div class="properties">
@@ -601,11 +602,13 @@ function draw(){
   ink.lineCap="round";
   ink.strokeStyle="#386e67";
   ink.lineWidth=1.8;
-  for(const path of $("show-paths").checked?graph.paths:[]){
+  for(const [i,path] of ($("show-paths").checked?graph.paths:[]).entries()){
+    ink.setLineDash(graph.pathDashed[i]?[5,5]:[]);
     ink.beginPath();
-    path.forEach((p,i)=>{const [x,y]=project(p);if(i)ink.lineTo(x,y);else ink.moveTo(x,y);});
+    path.forEach((p,j)=>{const [x,y]=project(p);if(j)ink.lineTo(x,y);else ink.moveTo(x,y);});
     ink.stroke();
   }
+  ink.setLineDash([]);
   const ordered=graph.atoms.map(a=>({Z:a.Z,p:project(a.xyz)})).sort((a,b)=>a.p[2]-b.p[2]);
   for(const {Z,p:[x,y]} of ordered){
     const r=Z<=1?8:13;
@@ -811,7 +814,7 @@ function initGraph(scene, cps){
   for(const mesh of meshes) for(const point of mesh.verts) radius=Math.max(radius,Math.hypot(...point));
   graph={atoms:mappedAtoms,cps:mappedCps,originalAtoms:atoms,originalCps:cps,originalPaths:scene.paths,
          originalLonePairs,lonePairs,originalLonePairsRecorded:Array.isArray(scene.lone_pair_candidates),
-         paths,basinAttractors,meshes,radius,slices,basinStatus:scene.basin_status??null,lonePairStatus:scene.lone_pair_status??null,
+         paths,pathDashed:Array.isArray(scene.path_dashed)?scene.path_dashed:[],basinAttractors,meshes,radius,slices,basinStatus:scene.basin_status??null,lonePairStatus:scene.lone_pair_status??null,
          camera_axes:scene.camera_axes,slice:null,selectedSliceIndex:null,iasIntersections:[]};
   const mirrorCount=slices.filter(isMirrorSlice).length;
   const basinAvailable=slices.some(slice=>slice.basinSection);

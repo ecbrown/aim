@@ -411,6 +411,10 @@ static int aim_wasm_graph(char **out, size_t *len, size_t *cap, const aim_scene 
         }
         if (!aim_wasm_append(out, len, cap, "]")) return 0;
     }
+    if (!aim_wasm_append(out, len, cap, "],\"path_dashed\":[")) return 0;
+    for (int32_t i = 0; i < sc->n_lines; ++i) {
+        if (!aim_wasm_append(out, len, cap, "%s%d", i ? "," : "", (int)aim_scene_line_is_dashed(sc, i))) return 0;
+    }
     if (!aim_wasm_append(out, len, cap, "],\"lone_pair_candidates\":[")) return 0;
     for (int32_t i = 0; i < sc->n_lone_pair_candidates; ++i) {
         const aim_scene_lone_pair_candidate *candidate = &sc->lone_pair_candidates[i];

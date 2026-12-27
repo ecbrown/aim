@@ -41,11 +41,11 @@ The proposed subsequent periodic host focus is CP2K, Quantum ESPRESSO and Elk. E
 
 A capability is listed here as planned work, not as a result.
 
-### 1.3.0: everyday molecules with PySCF
+### 1.3.0: everyday molecules with PySCF, and the host programs
 
 Most users have a Born–Oppenheimer wavefunction from a standard program and a chemical question. This release is for them: worked examples of ordinary molecules that start from PySCF.
 
-*Examples.* The worked examples each have a short PySCF script, one `aim` command, a figure, a table of the numbers, a short explanation of how to read them, and a test that keeps the numbers current. The comparison rows use the same script and command and appear together in one table for each question. All of these molecules are closed-shell and use restricted Hartree–Fock (RHF) in one common basis set, cc-pVDZ, so that the numbers can be compared; acetate is also checked with diffuse functions.
+*Examples.* The worked examples each have a short PySCF script, one `aim` command, a figure, a table of the numbers, a short explanation of how to read them, and a test that keeps the numbers current. The comparison rows use the same script and command and appear together in one table for each question. All of these molecules are closed-shell and use restricted Hartree–Fock (RHF) in one common basis set, the uncontracted Dyall valence double-zeta basis (Dyall v2z), so that the numbers can be compared; acetate is also checked with diffuse functions.
 
 | Question | Worked examples | Comparison rows |
 |---|---|---|
@@ -80,18 +80,36 @@ The examples are installed with AIM, appear in the manual and on the site, and c
 - `AGENTS.md` opens with a section on using AIM, apart from the rules for developing it: how to install it, the commands, and a table of what each kind of calculation can give (RHF and UHF; Kohn–Sham; MP2, CCSD and CASSCF; effective core potentials; periodic and four-component states).
 - A PySCF guide for users, and a short script that takes a finished calculation, exports the density that belongs to its method, records the method, and says what AIM can and cannot compute from it. The script works with an unmodified PySCF.
 - Basin interaction energies of Kohn–Sham states from an unmodified PySCF. A Molden file does not name the functional, so AIM refuses them today. A functional that AIM does not support is refused by name.
+- The manual takes a reader from nothing to a first analysis and says, for each program, where its developers publish it, its license, and the repository and branch that has AIM built in.
+- Those branches must be right. On 26 December 2026 the `aim` branch of ChronusQ contained AIM 1.1.0, but those of PySCF, LSDalton, Dalton, DIRAC and MADNESS contained AIM 0.0.1, and the `aim-<host>` branches of the AIM repository, which `docs/qc-contributing.md` tells contributors to clone, were 983 commits behind 1.1.1. Each branch is brought up to the release and tested, or the documents stop sending readers to it.
 - The check: an agent that has not seen the project gets the repository and a set of PySCF calculations, some of which AIM must refuse. What stops it is corrected, and the check is repeated before the release.
+
+*MADNESS.* The first host whose density has no Gaussian basis. H₂ comes first, for the critical points, the bond path and the electron count, from the native multiwavelet density; it is run on the axes of the grid and also shifted off them, because on the grid its atoms are identical by construction. LiH follows: AIM populations beside the Mulliken, Löwdin and IAO populations that MADNESS computes from the same state. The native density is a polynomial in each box and its gradient jumps between boxes, so AIM needs a certificate over the polynomials of all the boxes that meet at a point before it accepts a critical point there. The Gaussian (WFX) route is qualified as well and labelled as a projected state; the interaction energies need the orbitals. Earlier native H₂ attempts did not resolve: a result that does not close is reported as open, with its reason.
+
+*LSDalton, Dalton and DIRAC.* These move here from 1.4.0. Each gets a complete build against the release, its AIM export tests, the acceptance case of the table above, and the comparison of its energy with AIM's for the same operator.
+
+- LSDalton: also its molecular polarizability against the PySCF example, and one large molecule that shows the locality of the AIM analysis.
+- Dalton: the in-process and exported RHF cases, and the induced current.
+- DIRAC: also the update of `aim_4c_qualification`, which expects basin energies that AIM now refuses by name for the approximated integrals of DIRAC's default Hamiltonian.
+
+*QCMaquis.* The strongly correlated case, where one Hartree–Fock determinant is a poor description. Its DMRG states supply the one- and two-particle density matrices that AIM needs for populations and interaction energies. Two cases: H₂ in CAS(2,2) against full configuration interaction in the same basis, where the energy, the density matrices and the AIM results must agree; then stretched N₂ in CAS(6,6) against the CASSCF of PySCF with the same orbitals. Its vibrational and pre-Born–Oppenheimer states are outside this release. It comes after the four programs above and does not hold the release.
+
+*openLOWDIN.* The multicomponent host: quantum nuclei, positrons and muons beside the electrons. The order is H₂⁺ with quantum protons, where the energy, the species densities and the populations of $\Gamma_{MC}$ must agree with AIM's own calculation of the same state; clamped RHF water as the ordinary control; then one positronic molecule, HCOO⁻ with a positron, whose density is compared with the grid that openLOWDIN writes. Populations and critical points are the claim; the regional energies follow when the pair data can be read back. Correlated positronium hydride, muonic states and isotope series are later work. openLOWDIN is nonrelativistic: $\Gamma_{MC}^{rel}$ states come from DIRAC-NEO and from AIM. It does not hold the release.
+
+*Nonrelativistic $\Gamma_{MC}$ and its species.* The openLOWDIN cases are also the reproduction of nonrelativistic $\Gamma_{MC}$ from an independent program, followed by one published result of Goli and Shahbazian in the same basis and geometry, if its inputs are given in full. Every table names the species beside the total field. The mass alone sets the weight, so an electron and a positron have the same weight, and $\Gamma_{MC}$ alone cannot tell which of them fills a basin: the population of each species, its charge and the net charge of the basin are reported together. Still to do: the interaction energies of two or more identical quantum particles other than electrons (two positrons, for example), which AIM refuses today by the name `mc_bie_same_species_pair_absent`.
+
+*What is covered in each program.* The manual and each program guide carry one table by type of calculation, not by test: for each type, whether the graph and populations and whether the interaction energies are available, and one of four words. *Tested*: a case passes with the named AIM version. *Earlier version*: a case passed with an older AIM and has not been repeated. *Refused*: AIM says no and names the reason. *Not tested*: nobody has shown it. The release needs one tested case for each type that it claims. The other cases, and all of them in the Zoo, are filled in after the release, and the table does not wait for them.
+
+*One basis for every program.* Dyall v2z is the common basis of CONVENTIONS.md for matched comparisons. It covers H to Og, and because it is uncontracted the same functions serve a nonrelativistic and a four-component calculation. PySCF, DIRAC, Dalton and ChronusQ have it; for LSDalton it is written in that program's format and checked against the energy of PySCF. The crosswalk takes one molecule at one fixed geometry through each program, first at the nonrelativistic level, where the energies, critical points and populations must agree, and then in DIRAC with the Dirac–Coulomb Hamiltonian, where the difference is the effect of relativity. MADNESS, which has no basis, gives the limit that the basis is measured against. The cc-pVDZ results are kept as the check of the basis.
 
 *Bond paths.* A picture shows a bond path dashed where the Laplacian of the density is positive at its bond critical point, and solid where it is negative, in the SVG, 3D PDF and browser views. The two bridges of diborane are the example.
 
 *Atomic polarizabilities.* One worked example divides the static polarizability of an ordinary molecule into atomic contributions. The contributions must sum to AIM's molecular value, and that value must agree with finite-field calculations of the same state and basis in PySCF.
 
-### 1.4.0: host programs
+### 1.4.0: more host programs and the Zoo
 
-LSDalton, Dalton, DIRAC and the other host programs. For each one: a complete build and its AIM export tests, the acceptance case of the table above, and the comparison of its energy with AIM's for the same operator.
-
-- LSDalton: also its molecular polarizability against the 1.3.0 example, and large molecules that show the locality of the AIM analysis.
-- DIRAC: also the update of `aim_4c_qualification`, which expects basin energies that AIM now refuses by name for the approximated integrals of DIRAC's default Hamiltonian.
+- The Zoo: every type of calculation in the coverage tables of 1.3.0 gets its published case, with input, output and picture.
+- The remaining host programs, each with a complete build, its export tests, its acceptance case and its coverage table.
 - The general host on-ramp: the fchk reader, the SDK and the export guide.
 
 ### 1.5.0: H₂, AuH and Au₂ in an electromagnetic field
@@ -154,6 +172,24 @@ Mixed electric–magnetic response is outside this release.
 - An unstable reference state, a degenerate state-specific magnetic response, or a system above an engine limit is refused by name.
 
 *Decisions needed before the start:* the route for AuH and Au₂; the route for quantum protons; the treatment of the projector in a time-dependent field; which polarizability definition is the default; Gaussian or point nuclei for shieldings; and the size of the active space for which the BIE response is offered.
+
+#### Separate project: the explosion of H₄³⁺ in Dirac–Maxwell form
+
+Four protons that share one electron fly apart. This project computes that explosion with a Dirac electron, four quantum protons, their electromagnetic interaction and their motion in time. It is independent of the H₂, AuH and Au₂ series above, which does not wait for it.
+
+*What exists in 1.2.0* (CONVENTIONS.md, Section 4.15): stationary states of one Dirac electron with four quantum protons on fixed sites, with the Coulomb, Gaunt and Breit interactions; the clamped Dirac electron in an electric field; and an experimental, nonrelativistic finite-element DVR for the size of the tetrahedron. The published animation of the explosion is nonrelativistic. A survey of package documentation (PyTDSCF, Quantics, Wavepacket, quantumGrid, PyQED, ATTOMESA; December 2026) found none that states all of these parts together.
+
+*Work, in order*
+
+1. *The electron at every size.* The Dirac state of the electron with clamped protons, from the compact tetrahedron to separated particles, for the ground state and the excited states that the motion couples to it, with the couplings between them. Check: large speed of light gives the nonrelativistic curves, and the separated limit is a Dirac hydrogen atom and three protons.
+2. *The motion of the protons.* The DVR accepts these tabulated energies and couplings, and its boundary lets the protons leave. First the size of the tetrahedron alone, then the motions that break its symmetry. Check: an independent program for nuclear dynamics, PyTDSCF or Quantics, propagates the same curves from the same initial state.
+3. *Density and current in time.* The four-currents of the electron and the protons at each time, with the continuity equation satisfied for each species, and from them the critical points and basins of $J^0$ in space and in spacetime. The critical points of $\Gamma_{MC}^{rel}$ follow once their spacetime report exists.
+4. *The Maxwell field of the moving charges.* The retarded potentials and fields of these currents, with Gauss's law and the energy balance, including the radiated energy, as checks. The field is computed from the motion and does not yet act back on it.
+5. *Action of the field on the particles,* and an applied field. Both need a magnetic field on the relativistic route, which 1.2.0 refuses. This step is research, and the project is complete and reportable without it.
+
+*What to expect.* The relativistic change of the motion is very small for hydrogen. A scaled speed of light, labelled as a model device, makes it visible. The report has the four parts that every multicomponent result has, and says at each step which interactions are included: until step 5 it is a Dirac explosion with its Maxwell field, not a self-consistent Dirac–Maxwell one.
+
+*Decisions needed before the start:* the initial state (which vibrational state, and how the electrons are removed); how many electronic states; and distinguishable protons, as now, or antisymmetrized ones.
 
 ## Three host integration deliverables
 
