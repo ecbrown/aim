@@ -1,22 +1,22 @@
 {
   "thread_settings": {
-    "aim_context_workers": 4,
+    "aim_context_workers": 8,
     "OPENBLAS_NUM_THREADS": "1",
     "MKL_NUM_THREADS": "1",
     "BLIS_NUM_THREADS": "1",
     "VECLIB_MAXIMUM_THREADS": "1",
-    "OMP_NUM_THREADS": "2"
+    "OMP_NUM_THREADS": "8"
   },
-  "aim_version": "1.1.1",
+  "aim_version": "1.2.0",
   "sha256": {
     "cmake_qc_programs": "549ca572db9b196da37f002aee9546873ba4f89463860abbbe0b87d1f2d12a06",
-    "selectors_json": "2c5a3920c7d237fb6c7f9458c2dedd991dc9af19a7ee066fcd66860b8a244577",
-    "aim_h": "9c10068a6d90e0e12edddc728c7bcb421f5866764c921dfc1f1ad007e229674d"
+    "selectors_json": "298b76f05c30f2f05f3772eca09479a6607bf37a293522e797e82d311e59eb79",
+    "aim_h": "cfef3d062c6c82f1e07053fa06857abb73e5098a07321c106f92db11547dc8d6"
   },
   "n_qc_programs": 60,
   "n_selectors": 12,
   "n_int_operators": 23,
-  "n_parameters": 110,
+  "n_parameters": 112,
   "live_benchmarks": {
     "h2_e_scf_au": -1.1323637031,
     "h2_sum_N": 2.00004251,
