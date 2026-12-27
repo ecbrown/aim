@@ -11,7 +11,7 @@ Hartree atomic units; `E x s = (s - x) / |s - x|^3` is the field at `s` of a uni
 | Identical particles: mean field plus cumulant add up to `(q²/2) ∬ ρ₂ / |x - y|` | `sum_basin_identical` |
 | One particle: its hole cancels its mean field at almost every point | `one_particle_cancels` |
 | A cumulant written as modes, `Σ c_m X_m ⊗ Y_m`: `Σ c_m E_{X_m} · E_{Y_m} / 8π` at almost every point | `pairField_modes` |
-| Two species: `q q' ∬ ρ₂ / |x - y|` | `sum_basin_two_species` |
+| Two species: `q q' ∬ ρ₂ / |x - y|` | `sum_basin_two_species`, `sum_basin_two_species_split` |
 | A density and a point nucleus: `∫ ρ / |x - R|` | `sum_basin_attraction`, `attraction_density` |
 | Point nuclei, the self energy of each left out point by point: `½ Σ_{a≠b} Z_a Z_b / R_ab` | `sum_basin_nuclear` |
 

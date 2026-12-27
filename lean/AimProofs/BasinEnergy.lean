@@ -147,6 +147,43 @@ theorem sum_basin_two_species {κ : Type*} [Fintype κ] {P : κ → Set R3} (hP 
   rw [← Finset.mul_sum, sum_basin_pairField hP h2 hpair]
   ring
 
+/-- **Two species, mean field and cumulant.** The same sector as the code writes it: `E_ρ · E_ρ' / 4π` of the mean field plus the field
+of the cumulant, together `q q' ∫∫ ρ2 / |x - y|` over the basins. -/
+theorem sum_basin_two_species_split {κ : Type*} [Fintype κ] {P : κ → Set R3} (hP : Partition P) (q q' : ℝ) {ρ ρ' : R3 → ℝ}
+    {ρ2 : R3 × R3 → ℝ} (hρ : Measurable ρ) (hρ' : Measurable ρ') (h2 : Measurable ρ2) (h1 : CoulombFinite (prodDensity ρ ρ))
+    (h1' : CoulombFinite (prodDensity ρ' ρ')) (hmix : CoulombFinite (prodDensity ρ ρ')) (hpair : CoulombFinite ρ2) :
+    ∑ k, ∫ s in P k, q * q' * ((4 * π)⁻¹ * ⟪fieldOf ρ s, fieldOf ρ' s⟫ + 2 * pairField (cumulant ρ ρ' ρ2) s)
+      = q * q' * coulomb ρ2 := by
+  have hmp := measurable_prodDensity hρ hρ'
+  have hcm : Measurable (cumulant ρ ρ' ρ2) := h2.sub hmp
+  have hcf : CoulombFinite (cumulant ρ ρ' ρ2) := by
+    refine (hpair.sub hmix).congr (Eventually.of_forall fun z => ?_)
+    simp only [Pi.sub_apply, cumulant]
+    ring
+  have e : (fun s => (4 * π)⁻¹ * ⟪fieldOf ρ s, fieldOf ρ' s⟫) =ᵐ[volume] fun s => 2 * pairField (prodDensity ρ ρ') s := by
+    filter_upwards [pairField_prod hρ hρ' h1 h1'] with s hs
+    rw [hs]
+    field_simp
+    ring
+  have i1 := ((integrable_pairField hmp hmix).const_mul 2).congr e.symm
+  have i2 := (integrable_pairField hcm hcf).const_mul 2
+  have i12 : Integrable fun s => q * q' * ((4 * π)⁻¹ * ⟪fieldOf ρ s, fieldOf ρ' s⟫ + 2 * pairField (cumulant ρ ρ' ρ2) s) :=
+    (i1.add i2).const_mul (q * q')
+  rw [sum_partition hP i12, integral_const_mul, integral_add i1 i2, integral_congr_ae e,
+    integral_const_mul, integral_const_mul]
+  have f1 : ∫ s, pairField (prodDensity ρ ρ') s = 1 / 2 * coulomb (prodDensity ρ ρ') :=
+    integral_fieldDensity measurable_fst measurable_snd hmp (ae_ne_pair.mono fun _ hz _ => hz) hmix
+  have f2 : ∫ s, pairField (cumulant ρ ρ' ρ2) s = 1 / 2 * coulomb (cumulant ρ ρ' ρ2) :=
+    integral_fieldDensity measurable_fst measurable_snd hcm (ae_ne_pair.mono fun _ hz _ => hz) hcf
+  have hc : coulomb (cumulant ρ ρ' ρ2) = coulomb ρ2 - coulomb (prodDensity ρ ρ') := by
+    unfold coulomb
+    rw [← integral_sub hpair hmix]
+    refine integral_congr_ae (Eventually.of_forall fun z => ?_)
+    simp only [cumulant]
+    ring
+  rw [f1, f2, hc]
+  ring
+
 /-- **One particle.** A species with no pair has `ρ2 = 0`, and its hole cancels its mean field at almost every point, not only in
 the integral: the whole channel may be left out. -/
 theorem one_particle_cancels {ρ : R3 → ℝ} (hρ : Measurable ρ) (hself : CoulombFinite (prodDensity ρ ρ)) :

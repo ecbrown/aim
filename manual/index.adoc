@@ -576,7 +576,7 @@ The engine for the static entries of the flagship is in 1.2.0, the time-dependen
 [[sec-gamma-mc-rel-loose-ends]]
 ===== Loose ends
 
-The register of loose ends records, for each theoretical point behind the field, how it closes, who owns it and its status. An item closes only by a proof, a computed number or a recorded maintainer decision. The rows below are the theoretical items of the register. Lean items are in progress. In the status column, "derived" means derived from the stated hypotheses and checked in Wolfram Language outside this repository, and section numbers refer to the derivation on the https://ericcbrown.com/QTAIM/flagship-h2p-hdp/#gamma-mc-rel-derivation[QTAIM page], which the previous subsection condenses. Rows G1 to G6 concern spacetime critical points, the two H rows record the decision on the selector density and the closure scalar, and the three rows labelled J concern the slice representative of option (ii) of K3.
+The register of loose ends records, for each theoretical point behind the field, how it closes, who owns it and its status. An item closes only by a proof, a computed number or a recorded maintainer decision. The rows below are the theoretical items of the register. The Lean theorems named below are in the Lean project of the QTAIM site unless the row says otherwise; each is proved under the hypotheses stated with it, for boxes where the row says so. In the status column, "derived" means derived from the stated hypotheses and checked in Wolfram Language outside this repository, and section numbers refer to the derivation on the https://ericcbrown.com/QTAIM/flagship-h2p-hdp/#gamma-mc-rel-derivation[QTAIM page], which the previous subsection condenses. Rows G1 to G6 concern spacetime critical points, the two H rows record the decision on the selector density and the closure scalar, and the three rows labelled J concern the slice representative of option (ii) of K3.
 
 [cols="1,5,4,2,3",options="header"]
 |===
@@ -586,25 +586,25 @@ The register of loose ends records, for each theoretical point behind the field,
 |Under a real rescaling the first-order Dirac action has no boundary term, so the closure condition (K3) alone selects no surface.
 |A proof, pointwise and in box form. The First Principles page already carries the earlier statement, that the first-order Dirac action leaves no amplitude boundary term, as a claim (FP-26) that Lean checks.
 |Lean L1
-|derived and checked in Wolfram Language (derivation, Section 3); Lean in progress
+|derived and checked in Wolfram Language (derivation, Section 3); proved in Lean for every box (`first_order_every_box_closed`) and for every measurable region of a solution (`regional_rescaling_variation_zero`)
 
 |A2
 |The componentwise Pauli form, which K1 and K2 name, has the amplitude boundary term latexmath:[-\frac{\varepsilon}{2m}\nabla\rho]. The form with the squared operator adds the term latexmath:[-\frac{\varepsilon}{m}\mathbf W], built from the spin-current vector latexmath:[\mathbf W], which is not the curl of the spin density. The curl sits in the phase channel as an allowed current.
 |A proof and an exact check. This corrects the earlier statement of the loose end in terms of the curl of the spin density.
 |Lean L2, derivation
-|derived and checked in Wolfram Language (derivation, Section 5, part b); Lean in progress
+|derived and checked in Wolfram Language (derivation, Section 5, part b); proved in Lean (`pauli_first_variation`, `pauli_amplitude_boundary`, `pauliW_div_witness`)
 
 |A3
 |The Gordon spin-magnetization current, and the curl of the spin density in the phase channel of the Pauli form, are conserved with zero net flux through a closed surface, so they are allowed currents. Neither enters the amplitude boundary term of the second-order action. Both are statements about the phase channel.
 |A proof.
 |Lean L3
-|derived and checked in Wolfram Language (derivation, Sections 4 and 5); decision recorded on 2026-12-23; Lean in progress
+|derived and checked in Wolfram Language (derivation, Sections 4 and 5); decision recorded on 2026-12-23; proved in Lean: zero flux through every box and every smooth image of a box (`spinMagnetization_boxFlux_eq_zero`, `spinMagnetization_imageFlux_eq_zero`), and the phase channel (`pauli_phase_boundary_field`)
 
 |A4
 |A common rescaling gives inverse-mass weights, so the condition is the zero flux of latexmath:[\Gamma].
 |A proof.
 |Lean L4
-|derived and checked in Wolfram Language (derivation, Sections 2 and 4); Lean in progress
+|derived and checked in Wolfram Language (derivation, Sections 2 and 4); proved in Lean for boxes (`totalKineticVariation_closed_iff`)
 
 |A5
 |The wording of the closure axiom (K3) must name the representative of the reduction that the law (K1) designates on the slice, the normalization of the species fields, the common rescaling and the selector field latexmath:[\Gamma].
@@ -664,61 +664,61 @@ The register of loose ends records, for each theoretical point behind the field,
 |The body frame is required (the rotationally averaged density is spherical).
 |Proof if tractable; otherwise a recorded statement.
 |Lean L8
-|in progress
+|proved in Lean for a rotation-invariant density: away from the origin the critical points fill whole spheres and none is isolated (`critical_eq_iUnion_sphere`, `accPt_critical`)
 
 |D1
 |Species kinetic energy depends on its form; only the sum is defined.
 |Proof with counterexample, plus numbers in AIM.
 |Lean L5, AIM
-|in progress
+|proved in Lean with a counterexample on an interval (`sum_integral_speciesK_sub_speciesG_eq_zero`, `species_kinetic_counterexample`); numbers in AIM open
 
 |D2
 |Exact closure of the MC-IQA partition.
 |Proof, plus numerical residuals.
 |Lean L6, AIM
-|in progress
+|proved in Lean for any finite partition and integrable terms (`mcIqa_closure`, `closure_classical_xc`). For the Coulomb field energies of the basin interaction energies the proofs are in the `lean/` directory of AIM (`sum_basin_identical`, `sum_basin_two_species`). That the basins are a partition is a hypothesis; the numerical residual is reported for each calculation.
 
 |D3
 |Hartree-product species have latexmath:[\rho_{c,kl}=0].
 |Proof.
 |Lean L7
-|in progress
+|proved in Lean for normalized factors (`rho_c_eq_zero`, `pairInt_corr_eq_zero`)
 
 |G1
 |The Schur form of a four-dimensional critical point. At a point with latexmath:[\nabla\rho=0], latexmath:[\partial_t\rho=0] and a nondegenerate spatial Hessian latexmath:[H_3], write latexmath:[h=\partial_t\nabla\rho]. The four-by-four Hessian is congruent to the block form with latexmath:[H_3] and the Schur complement latexmath:[\rho_{tt}-h^{\mathsf T}H_3^{-1}h]. So latexmath:[\mathrm{rank}_4] is 3 plus 1 if the Schur complement is not zero, and latexmath:[\mathrm{sig}_4] is the spatial signature plus the sign of the Schur complement.
 |A proof in finite-dimensional linear algebra, by Sylvester's law.
 |Lean
-|in progress
+|proved in Lean (`inertia_schur_scalar`, `matrixInertia_schur`)
 
 |G2
 |The Schur complement is the second total time derivative of the density carried by the moving three-dimensional critical point, latexmath:[\tfrac{d^2}{dt^2}\rho(\mathbf r_{\mathrm{cp}}(t),t)=\rho_{tt}-h^{\mathsf T}H_3^{-1}h], with the velocity of the point equal to minus latexmath:[H_3^{-1}h] (implicit function theorem). A four-dimensional critical point is therefore a temporal extremum of the density on a critical-point worldline. The driven (coherent) spacetime event with latexmath:[\mathrm{rank}_4=4] and latexmath:[\mathrm{sig}_4=-2] is a bond critical point at a temporal maximum of its density.
 |A proof.
 |Lean
-|in progress
+|proved in Lean, with the differentiability of the worldline as a hypothesis (`worldline_derivative_eq`, `schur_is_second_total_derivative`)
 
 |G3
 |Stationary states. latexmath:[\partial_t\rho=0] everywhere makes every three-dimensional critical point a worldline of four-dimensional critical points of latexmath:[\mathrm{rank}_4=3], the stationary ridge. They are reported and never searched for.
 |A trivial proof and a reporting rule. For the relativistic multicomponent field the rule is adopted; implementation planned for a later release.
 |Lean and AIM
-|in progress
+|proved in Lean (`hess4_stationary_inertia`); reporting planned
 
 |G4
 |Bond breaking is not a four-dimensional critical point. Creation and annihilation of critical points happens where the spatial Hessian is singular on a slice, generically with a nonzero time derivative of the density. The two event classes are reported separately, as turning points (births and deaths, folds) and as spacetime critical points (latexmath:[\nabla\rho=0] and latexmath:[\partial_t\rho=0]).
 |A statement with a generic counterexample, an explicit density, and a reporting rule. For the relativistic multicomponent field the rule is adopted; implementation planned for a later release.
 |Lean and AIM
-|in progress
+|proved in Lean for an explicit fold (`fold_turning_point_not_spacetime_critical`, `fold_spacetime_critical_point`); that folds are the generic case is not proved; reporting planned
 
 |G5
 |A real initial state. If the wavefunction is real at the first time, the current and the time derivative of the density vanish everywhere on that slice, so the first slice is degenerate. A monotone explosion from rest may have no spacetime critical points. The latexmath:[\mathrm{rank}_4=4] events need a drive, such as a laser, or a bounce.
 |A proof from the continuity equation.
 |Lean
-|in progress
+|proved in Lean for the Schrödinger equation (`real_state_density_stationary`, `real_state_inertia`)
 
 |G6
 |Invariance and slicing. Under an affine change of spacetime coordinates the rank and signature at a critical point are invariant (Sylvester). The selector field depends on the slicing, since latexmath:[J^{0\prime}=\gamma(J^0-\mathbf v\cdot\mathbf J)]. Events therefore belong to a named slicing family.
 |A proof of the invariance part and a recorded statement.
 |Lean
-|in progress
+|proved in Lean (`affine_criticalType`, `boost_criticalType`, `boosted_slice_not_critical`)
 
 |H (selector)
 |The selector density stays latexmath:[J^0], and the scalar density latexmath:[\bar\psi\psi] is recorded as the closure scalar of the second-order representative only. It is not a particle density, it can be negative, and it is never used as a selector.
