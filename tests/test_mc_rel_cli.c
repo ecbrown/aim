@@ -81,13 +81,14 @@ int main(void)
     CHECK(rc == 0, "aim mc exits 0 (got %d)\n%s", rc, out);
     CHECK(strstr(out, "FIELD gamma_mc_rel electrons=Dirac-picture J0 (large + small) species=1") != NULL,
           "the field is named gamma_mc_rel with Dirac-picture J0 electrons\n%s", out);
-    CHECK(strstr(out, "registry=gamma_mc_rel tier=red verdict=open status=diagnostic") != NULL,
-          "the registry status of the field is printed: RED, verdict open, diagnostic\n%s", out);
+    CHECK(strstr(out, "registry=gamma_mc_rel_lab tier=yellow verdict=provisional status=provisional") != NULL,
+          "the registry status of the field is printed: YELLOW, provisional\n%s", out);
     CHECK(strstr(out, "CPS field=gamma_mc_rel n=2 b=1 r=0 c=0 euler=1") != NULL, "two attractors and one bond saddle\n%s", out);
     CHECK(strstr(out, "unconverged=0") != NULL, "every basin converged");
     CHECK(fabs(value_after(out, "CLOSURE species=e", "sum_N=") - 2.0) < 1e-5, "the electron populations add up to 2");
     CHECK(fabs(value_after(out, "CLOSURE species=H", "sum_N=") - 1.0) < 1e-5, "the proton populations add up to 1");
-    CHECK(strstr(out, "no claim of the theory") != NULL, "every result says that a RED field is a diagnostic");
+    CHECK(strstr(out, "RESULT field=gamma_mc_rel status=provisional") != NULL && strstr(out, "mark M1 (variational origin) is open") != NULL,
+          "every result names the open mark of the YELLOW field");
     /* the boundary term of the second-order representative on the J^0 zero-flux surface: labelled, per basin, with the small-component
      * population, summed to zero. The status token of 1.1.0 was "K3-residual-of-the-J0-selector-never-rescaled"; from 1.2.0 it is
      * "L2-boundary-term-of-the-J0-zero-flux-surface-never-rescaled": under option (ii) of K3 the term is the boundary term L_2 of the
@@ -143,6 +144,10 @@ int main(void)
     (void)snprintf(cmd, sizeof(cmd), "%s run %s --selector gamma_MC_lab --bie off 2>&1", AIM_CLI_BIN_PATH, fixture);
     rc = run_capture(cmd, out, sizeof(out));
     CHECK(rc == 2 && strstr(out, "use the command mc") != NULL, "aim run sends gamma_MC_lab to aim mc (exit %d)\n%s", rc, out);
+
+    (void)snprintf(cmd, sizeof(cmd), "%s run %s --selector gamma_mc_rel_lab --bie off 2>&1", AIM_CLI_BIN_PATH, fixture);
+    rc = run_capture(cmd, out, sizeof(out));
+    CHECK(rc == 2 && strstr(out, "use the command mc") != NULL, "aim run sends gamma_mc_rel_lab to aim mc (exit %d)\n%s", rc, out);
 
     /* the policy: a RED selector is not offered to the project run */
     (void)snprintf(cmd, sizeof(cmd), "%s run %s --selector gamma_mc_rel --bie off 2>&1", AIM_CLI_BIN_PATH, fixture);

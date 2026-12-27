@@ -15,7 +15,7 @@
  *     tests/data/neo_water_{ll,x2c,4c}.wfx and tests/data/neo_hcn_{ll,x2c,4c}.wfx  polyatomic water (10 e, quantum H2) and HCN (14 e, quantum H1)
  * Only the copyright notice at the end of each title line was added by hand. The checks:
  *   1. the loader attaches the four-component electrons, names the field (gamma_mc_rel, gamma_mc, gamma_mc_2c_picture),
- *      and the registry holds gamma_mc_rel at the status of gamma_MC in the body frame: RED, verdict open, no promotion;
+ *      and the registry holds gamma_mc_rel (body frame: RED, verdict open) and gamma_mc_rel_lab (lab_pinned: YELLOW, M1 open);
  *   2. the field is J_e^0 + (m_e/m_p) rho_p, point by point;
  *   3. the populations of every species, summed over the zero-flux basins, are the particle numbers;
  *   4. J^0 -> rho as c grows: the field and the electron populations approach the ones of the Levy-Leblond state as c^-2;
@@ -137,6 +137,12 @@ static void check_registry(void)
               sel.marks[3] == AIM_MARK_OPEN && sel.marks[4] == AIM_MARK_YES,
           "gamma_mc_rel carries the marks of gamma_MC, none assessed");
     CHECK(sel.marks_met == 2, "two marks met");
+    aim_selector_info lab;
+    CHECK(aim_selector_get(aim_selector_find("gamma_mc_rel_lab"), &lab) == AIM_OK, "gamma_mc_rel_lab is in the selector registry");
+    CHECK(lab.tier == AIM_TIER_YELLOW && lab.marks_met == 4 && lab.marks[0] == AIM_MARK_OPEN && lab.marks[1] == AIM_MARK_YES &&
+              lab.marks[2] == AIM_MARK_YES && lab.marks[3] == AIM_MARK_YES && lab.marks[4] == AIM_MARK_YES &&
+              strcmp(lab.verdict, "provisional") == 0 && strcmp(lab.slice, "laboratory frame") == 0,
+          "gamma_mc_rel_lab is YELLOW with M1 open (tier %d, verdict %s)", (int)lab.tier, lab.verdict);
 }
 
 static void check_loader(void)
@@ -159,8 +165,9 @@ static void check_loader(void)
         CHECK(info.has_electrons == 1 && info.n_quantum_species == 1 && info.total_species == 2 &&
                   fabs(info.n_electrons - 2.0) < 1e-12 && strcmp(info.coordinate_frame, "lab_pinned") == 0,
               "%s: two species, two electrons, the basis pinned in the laboratory frame", cases[k].file);
-        CHECK(info.selector_tier == (cases[k].field == AIM_MC_ELECTRON_FIELD_RHO ? AIM_TIER_GREEN : AIM_TIER_RED),
-              "%s: Gamma_MC of a lab_pinned state is GREEN, the other fields are RED (tier %d)", cases[k].file, (int)info.selector_tier);
+        const int32_t tiers[3] = {AIM_TIER_YELLOW, AIM_TIER_GREEN, AIM_TIER_RED};
+        CHECK(info.selector_tier == tiers[k],
+              "%s: a lab_pinned state has Gamma_MC GREEN, Gamma_MC^rel YELLOW and the two-component picture RED (tier %d)", cases[k].file, (int)info.selector_tier);
         aim_mc_species_info sp;
         CHECK(aim_mc_state_get_species_info(mc, 1, &sp) == AIM_OK && strcmp(sp.symbol, "H") == 0 &&
                   fabs(sp.mass_me - AIM_M_PROTON_AU) < 1e-8 && sp.charge == 1.0 && sp.spin == 0.5 &&
@@ -425,7 +432,8 @@ static void check_polyatomic_neo(aim_ctx *ctx)
             aim_mc_state_info info;
             CHECK(aim_mc_state_get_info(mc, &info) == AIM_OK, "%s: get_info", files[k]);
             CHECK(info.electron_field == fields[k] && strcmp(info.field_label, labels[k]) == 0 &&
-                      info.selector_tier == (fields[k] == AIM_MC_ELECTRON_FIELD_RHO ? AIM_TIER_GREEN : AIM_TIER_RED) &&
+                      info.selector_tier == (fields[k] == AIM_MC_ELECTRON_FIELD_RHO ? AIM_TIER_GREEN
+                                             : fields[k] == AIM_MC_ELECTRON_FIELD_J0 ? AIM_TIER_YELLOW : AIM_TIER_RED) &&
                       strcmp(info.coordinate_frame, "lab_pinned") == 0 &&
                       info.n_quantum_species == 1 && fabs(info.n_electrons - mols[m].n_elec) < 1e-12,
                   "%s: metadata/field label '%s'", files[k], info.field_label);
@@ -554,7 +562,7 @@ int main(void)
         CHECK(fabs(r->rep.closure_residual_Gamma_N) < 1e-5, "%s: the mass-weighted closure holds", names[k]);
         CHECK(strcmp(r->rep.field_label, k == 0 ? "gamma_mc" : "gamma_mc_rel") == 0 &&
                   r->rep.electron_field == (k == 0 ? AIM_MC_ELECTRON_FIELD_RHO : AIM_MC_ELECTRON_FIELD_J0) &&
-                  r->rep.selector_tier == (k == 0 ? AIM_TIER_GREEN : AIM_TIER_RED),
+                  r->rep.selector_tier == (k == 0 ? AIM_TIER_GREEN : AIM_TIER_YELLOW),
               "%s: the report names its field (%s) and its tier (%d)", names[k], r->rep.field_label, (int)r->rep.selector_tier);
         /* no diagnostic was requested: NaN, never a zero that would pass for a measurement */
         CHECK(r->rep.diagnostics == 0u && isnan(r->rep.sum_small_component_N) && isnan(r->rep.sum_small_component_boundary_flux) &&

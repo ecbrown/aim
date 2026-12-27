@@ -79,7 +79,7 @@ Most users have a Born–Oppenheimer wavefunction from a standard program and a 
 
 *Atoms in a reaction.* One to three examples follow the charges, bond paths and interaction energies along a path, beginning with a proton transfer (malonaldehyde), and one compares the ground and an excited state of a small molecule.
 
-*A moving observer.* $J^0$ is the density of a named observer. The basins and charges of one molecule are computed for observers that move at several speeds, along and across a bond, and the change is given as a function of $v/c$.
+*A moving observer.* $J^0$ is the density of a named observer. The basins and charges of one closed-shell and one open-shell molecule are computed for observers that move at several speeds, along and across a bond, and the change is given as a function of $v/c$. The two are chosen because the electron current of a closed shell without a magnetic field is zero everywhere and that of a single open-shell state is not.
 
 *Where the energy sits.* The total interaction energy is fixed, and its division over space is a choice. The basin and pair energies are computed again with a second admissible energy density that has the same total, and the tables say which conclusions survive.
 

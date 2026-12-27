@@ -494,8 +494,9 @@ static void print_usage(FILE *fp)
                 "     [--bie [--bie-operator dc|dcg|dcb] [--bie-product] [--host-energy HA] [--bie-tol HA]]\n"
                 "     Zero-flux basins of the multicomponent field of a state with quantum species, with the population of\n"
                 "     every species in each basin: Gamma_MC^rel = sum_s (m_e/m_s) J_s^0 for four-component electrons,\n"
-                "     Gamma_MC for scalar ones. Gamma_MC is GREEN in the selector registry for a lab_pinned state; in any other\n"
-                "     frame it is RED, as Gamma_MC^rel is, and the result is a diagnostic. --bie replaces the populations by the basin interaction energies of the field (partition punctured_maxwell_mc_field):\n"
+                "     Gamma_MC for scalar ones. For a lab_pinned state the selector registry has Gamma_MC GREEN and Gamma_MC^rel\n"
+                "     YELLOW (mark M1 open); in any other frame both are RED and the result is a diagnostic.\n"
+                "     --bie replaces the populations by the basin interaction energies of the field (partition punctured_maxwell_mc_field):\n"
                 "     gradient-form kinetic energy of every species plus the field energy located in the basin, closed against\n"
                 "     the analytic energy of the state; a state outside the definition is refused by name (exit status 2).\n",
             AIM_CLI_NAME);
@@ -1750,8 +1751,9 @@ static const char *cli_selector_tier_name(int32_t tier)
 /* What a multicomponent basin result may be used for, by the tier of its field in its frame */
 static const char *cli_mc_result_status(int32_t tier)
 {
-    return tier == AIM_TIER_GREEN
-               ? "status=selector: the basins of a GREEN field in the laboratory frame are its atoms"
+    if (tier == AIM_TIER_GREEN) return "status=selector: the basins of a GREEN field in the laboratory frame are its atoms";
+    return tier == AIM_TIER_YELLOW
+               ? "status=provisional: the field is YELLOW, its mark M1 (variational origin) is open"
                : "status=diagnostic: a basin result of a RED field is no claim of the theory";
 }
 
@@ -2541,7 +2543,7 @@ static int cmd_run_with_bag(int argc, char **argv, cli_param_bag *bag)
             fprintf(stderr, "ERROR: unknown basin selector %s\n", selector_id);
             return 2;
         }
-        if (strcmp(selector_id, "gamma_MC_lab") == 0) {
+        if (strcmp(selector_id, "gamma_MC_lab") == 0 || strcmp(selector_id, "gamma_mc_rel_lab") == 0) {
             fprintf(stderr, "ERROR: %s is the field of a state with quantum species; use the command mc\n", selector_id);
             return 2;
         }
@@ -6591,7 +6593,7 @@ static int cmd_mc(int argc, char **argv)
     printf("  FIELD %s electrons=%s species=%d%s frame=%s registry=%s tier=%s verdict=%s status=%s\n", info.field_label,
            picture[info.electron_field & 3], (int)info.n_quantum_species, electrons_only ? " (removed: electron field alone)" : "",
            info.coordinate_frame, sel.id ? sel.id : "-", cli_selector_tier_name(info.selector_tier), sel.verdict ? sel.verdict : "-",
-           info.selector_tier == AIM_TIER_GREEN ? "selector" : "diagnostic");
+           info.selector_tier == AIM_TIER_GREEN ? "selector" : (info.selector_tier == AIM_TIER_YELLOW ? "provisional" : "diagnostic"));
     for (int32_t k = 0; k < info.total_species; ++k) {
         aim_mc_species_info si;
         if (aim_mc_state_get_species_info(mc, k, &si) != AIM_OK) continue;

@@ -317,8 +317,8 @@ enum aim_mc_rdm_norm {
  *   2C_PICTURE   the density of an effective two-component picture (X2C): not J^0, never labelled gamma_mc_rel;
  *   UNSPECIFIED  a callback source whose picture the caller did not declare (aim_mc_state_set_electron_field).
  * Gamma_MC^rel puts J_s^0 in the place of rho_s of the Gamma density of Goli and Shahbazian. It was adopted on 2026-12-23 and
- * has its own registry entry (aim_selector_find("gamma_mc_rel"): RED, verdict open, in every frame): a basin result of it is a
- * diagnostic. */
+ * has two registry entries: "gamma_mc_rel_lab" (YELLOW, mark M1 open) for a state that declares the frame lab_pinned, and
+ * "gamma_mc_rel" (RED, verdict open) for every other frame, where a basin result of it is a diagnostic. */
 enum aim_mc_electron_field {
     AIM_MC_ELECTRON_FIELD_UNSPECIFIED = 0,
     AIM_MC_ELECTRON_FIELD_RHO         = 1,

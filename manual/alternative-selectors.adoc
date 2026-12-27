@@ -50,7 +50,12 @@ The registry scores alternatives against five marks. The five criteria are varia
 |2/5, Red
 |Green
 
-|Relativistic multicomponent density latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}]
+|Relativistic multicomponent density latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}], `lab_pinned` state
+|open / yes / yes / yes / yes
+|4/5, Yellow
+|Green
+
+|Relativistic multicomponent density latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}], body frame
 |open / open / yes / open / yes
 |2/5, Red
 |Green
@@ -76,7 +81,7 @@ The registry scores alternatives against five marks. The five criteria are varia
 |Red
 |===
 
-The table reports the current evidence marks. The status of each underlying derivation is given in First Principles. For example, the First Principles page labels some entries counted as `yes` as argued. The detailed claim status still controls what can be said. An `open` mark is missing evidence; it is not a failed test. The current registry gives `\rho_{\mathrm{prop}}`, `\Gamma_{\mathrm{MC}}` in the body frame and `\Gamma_{\mathrm{MC}}^{\mathrm{rel}}` an `open` verdict because their remaining marks are open. By contrast, `\rho_S` has a definite failure of nonnegative density: it is indefinite. Resolving its open basin-geometry question cannot remove that failure. `\Gamma_{\mathrm{MC}}` has two rows, because its weights are exact in the laboratory frame only; the scope note below states what each row covers.
+The table reports the current evidence marks. The status of each underlying derivation is given in First Principles. For example, the First Principles page labels some entries counted as `yes` as argued. The detailed claim status still controls what can be said. An `open` mark is missing evidence; it is not a failed test. The current registry gives `\rho_{\mathrm{prop}}`, `\Gamma_{\mathrm{MC}}` and `\Gamma_{\mathrm{MC}}^{\mathrm{rel}}` in the body frame an `open` verdict because their remaining marks are open. By contrast, `\rho_S` has a definite failure of nonnegative density: it is indefinite. Resolving its open basin-geometry question cannot remove that failure. `\Gamma_{\mathrm{MC}}` has two rows, because its weights are exact in the laboratory frame only; the scope note below states what each row covers.
 
 === Increasing transforms preserve one partition
 
@@ -124,7 +129,7 @@ The field has two entries in the registry, and `aim mc` reports the one that app
 
 In every other frame the entry is `gamma_MC`, which stays Red with three open marks. For the internal motion about the centre of mass the closure weight is latexmath:[1/m_s-1/M], with latexmath:[M] the total mass, so the adopted weights are an approximation, and in axes that rotate with the molecule no constant weights are exact. The original MC-QTAIM derivation stands on its own assumptions; see the pioneering Goli–Shahbazian work cited in <<sec-mcqtaim>>. For a quantum-nuclear calculation, state whether the analysis uses this one-body marginal or a joint-space selector; if another species-weighted spatial field is used, give its formula. Record the state and the coordinates of the partition.
 
-For relativistic multicomponent states the adopted selector is latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}=\sum_s(m_e/m_s)J_s^0], defined in <<sec-gamma-mc-rel>>. It reduces to latexmath:[J_e^0] for one species and to latexmath:[\Gamma_{\mathrm{MC}}] in the nonrelativistic limit. The registry lists it as `gamma_mc_rel` with the marks that latexmath:[\Gamma_{\mathrm{MC}}] has in the body frame, none of them assessed for it: the tier is Red, the best case Green and the verdict open, and `aim run --selector` refuses it by policy. The library evaluates it for four-component electrons beside quantum species and integrates its basins as a diagnostic since 1.1.0 (`aim mc`, <<sec-gamma-mc-rel>>).
+For relativistic multicomponent states the adopted selector is latexmath:[\Gamma_{\mathrm{MC}}^{\mathrm{rel}}=\sum_s(m_e/m_s)J_s^0], defined in <<sec-gamma-mc-rel>>. It reduces to latexmath:[J_e^0] for one species and to latexmath:[\Gamma_{\mathrm{MC}}] in the nonrelativistic limit. The registry has two entries for it as well. For a `lab_pinned` state the entry is `gamma_mc_rel_lab`, Yellow by decision of the maintainer (2026-12-27). Lean proofs show that the kinetic energy of an atom, summed over Dirac and nonrelativistic species, has one value and that its virial balance has no term from the density gradient. They hold for smooth orbitals that each obey a stationary one-particle equation; the virial proof has no magnetic field, and correlated states, the Breit interaction and exact point nuclei are not covered. The mark M1 stays open for the reason it is open for latexmath:[J^0]. In every other frame the entry is `gamma_mc_rel`, Red with the marks that latexmath:[\Gamma_{\mathrm{MC}}] has in the body frame, none of them assessed for it. `aim run --selector` refuses both. The library evaluates the field for four-component electrons beside quantum species and integrates its basins since 1.1.0 (`aim mc`, <<sec-gamma-mc-rel>>).
 
 === Choose the field for the observable
 
