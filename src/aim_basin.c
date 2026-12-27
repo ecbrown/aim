@@ -865,11 +865,47 @@ static int aim_listed_maximum(const aim_basin_field *fd, int32_t a, double radiu
     return found;
 }
 
+/* ---- the growth of a capture ball ----
+ * Along an ascent dx/ds = grad rho / |grad rho|, the distance to attractor A changes as d|x - A|/ds = u . grad rho / |grad rho| with u the
+ * outward direction. In a ball where that is negative at every point off A, the distance only falls: an ascent that enters the ball stays in
+ * it and ends at A, and may be stopped there with the same owner. The ball that passed the ascents of aim_capture_ball is grown shell by
+ * shell, by AIM_TRAP_STEP, while u . grad ln rho <= -AIM_TRAP_COS |grad ln rho| holds at every direction of the shell, and stops one shell
+ * short of the last that passed. The margin of the cosine covers the field between the samples; it is a test at points and no proof. The
+ * criterion needs no list of the other attractors: a ball that holds another maximum fails it. */
+#define AIM_TRAP_COS 0.35
+#define AIM_TRAP_DIRS 194
+#define AIM_TRAP_STEP 1.12
+#define AIM_TRAP_REACH 0.75 /* of the distance to the nearest attractor */
+static double aim_trap_radius(const aim_basin_field *fd, int32_t a, double cap, double *scratch)
+{
+    const double *c = &fd->attr_xyz[3 * a];
+    double nn = 1e30;
+    for (int32_t b = 0; b < fd->n_attr; ++b) {
+        if (b == a) continue;
+        const double d = aim_hypot3(fd->attr_xyz[3 * b] - c[0], fd->attr_xyz[3 * b + 1] - c[1], fd->attr_xyz[3 * b + 2] - c[2]);
+        if (d < nn) nn = d;
+    }
+    double good = cap;
+    for (double r = cap * AIM_TRAP_STEP; r < AIM_TRAP_REACH * nn; r *= AIM_TRAP_STEP) {
+        for (int i = 0; i < AIM_TRAP_DIRS; ++i) { /* golden-section spiral, turned from shell to shell by its radius */
+            const double z = 1.0 - (2.0 * i + 1.0) / AIM_TRAP_DIRS, q = sqrt(1.0 - z * z), f = 2.399963229728653 * i + 7.0 * r;
+            const double u[3] = {q * cos(f), q * sin(f), z};
+            const double x[3] = {c[0] + r * u[0], c[1] + r * u[1], c[2] + r * u[2]};
+            double ln, g[3];
+            fd->log_density(fd->user, x, scratch, &ln, g);
+            if (!(u[0] * g[0] + u[1] * g[1] + u[2] * g[2] <= -AIM_TRAP_COS * aim_hypot3(g[0], g[1], g[2]))) return fmax(cap, good / AIM_TRAP_STEP);
+        }
+        good = r;
+    }
+    return fmax(cap, good / AIM_TRAP_STEP);
+}
+
 AIM_INTERNAL int32_t aim_basin_fit_capture(const aim_basin_field *fd, double *cap)
 {
     double *scratch = (double *)malloc((size_t)fd->n_scratch * sizeof(double));
     double *tmp = (double *)malloc((size_t)fd->n_attr * sizeof(double));
-    double *top = (double *)malloc(3u * (size_t)fd->n_attr * sizeof(double));
+    double *top = (double *)malloc(4u * (size_t)fd->n_attr * sizeof(double));
+    double *grown = top ? top + 3u * (size_t)fd->n_attr : NULL;
     if (!scratch || !tmp || !top) {
         free(scratch);
         free(tmp);
@@ -897,7 +933,10 @@ AIM_INTERNAL int32_t aim_basin_fit_capture(const aim_basin_field *fd, double *ca
         }
         if (!ok || !maximum) ++bad;
         if (reduced) cap[a] = 0.25 * r;
+        grown[a] = (ok && maximum && !reduced) ? aim_trap_radius(fd, a, cap[a], scratch) : cap[a];
     }
+    /* after the loop: the ball of each attractor is tested against the small balls of the others */
+    if (fd->n_attr > 1) memcpy(cap, grown, (size_t)fd->n_attr * sizeof(double));
     free(scratch);
     free(tmp);
     free(top);
