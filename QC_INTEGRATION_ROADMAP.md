@@ -64,8 +64,14 @@ Most users have a Born–Oppenheimer wavefunction from a standard program and a 
 | Ionic or covalent? | LiF, HF, N₂ | |
 | Dative bond | H₃N–BH₃ | |
 | Is there a boron–boron bond? | diborane | |
-| Does the basis set matter? | water in several basis sets | |
+| Does the basis set matter? | water in the Dyall sets v2z, v3z and v4z | |
 | A wavefunction from another program | Molden files, for example from ORCA | |
+
+*Does the choice of the atoms matter?* The atoms come from a postulate, so its effect is measured. One table gives the charges, the basin energies and the positions of the interatomic surfaces for the same molecules with four fields: the density $\rho$, the Dirac density $J^0$, the Gordon field and $\Gamma_{\mathrm{MC}}^{\mathrm{rel}}$. It runs from the hydrogen molecules, where the nuclei move most, to heavy atoms, where the electrons are fastest, with ordinary organic molecules between them. The text says where the four agree, to how many digits, and where they do not.
+
+*The error bar of a charge.* The integration error is not the uncertainty of a charge. A second table gives the change of the charges and basin energies with the basis set (Dyall v2z, v3z, v4z), with the functional (Hartree–Fock and several common functionals) and with the geometry, and each worked example names the size to expect.
+
+*Cost on ordinary molecules.* Formamide took more than 95 minutes where ethene took 10. The cause is found and the time brought down before more molecules are added, and the table of examples gives the time of every run.
 
 Caffeine and aspirin are timed before they are promised. If AIM refuses the basin interaction energies of a molecule, its table gives the named reason.
 
