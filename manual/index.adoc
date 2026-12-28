@@ -1011,7 +1011,7 @@ An unrestricted Hartree–Fock calculation of that cluster (ideal lattice, neare
 
 The rows without functions matter most: the maximum is there without a single basis function at the site. In 6-31G* the functions of a fluorine atom are a poor choice for the hole. Their sharp core part makes a false dimple 0.1 bohr wide at the center.
 
-By the selector postulate the region of this maximum is an atom of the crystal in every respect but one: it has a surface, a population, a spin and an energy, and it has no nucleus. The rule that gives the lithium and fluorine atoms their regions gives this one too, and it cannot be accepted for them and refused here. The same holds for a molecule such as Li~2~. Not every vacancy has such a maximum, because the electron must stay in it.
+By the selector postulate this maximum has a region of its own, with a surface, a population, a spin and an energy, as an atom has. It holds no nucleus, and AIM keeps the word atom for a region with exactly one, so this is a non-nuclear basin. The rule that gives the lithium and fluorine atoms their regions gives this one too, and it cannot be accepted for them and refused here. The same holds for a molecule such as Li~2~. Not every vacancy has such a maximum, because the electron must stay in it.
 
 [[sec-physical-regimes]]
 === Selectors across physical regimes
