@@ -964,7 +964,20 @@ Two harder cases followed, again with the prediction written down first. LiNa ha
 
 The outer electrons are treated by full CI, and those of Be~2~ by CCSD, all in cc-pVTZ. In LiNa the extra maximum is present at the bond length of 5.45 bohr, 1.3 % above the higher of the two minima beside it, and it vanishes beside a surface, inside the lithium atom, as is expected for unequal atoms. Be~2~ has none at its bond length of 4.63 bohr and gains one when it is compressed.
 
-The rule is a guide and not a theorem. It says where the hill ends when the atoms separate, and not where it begins. That the atoms meet inside the domes is not enough, as N~2~ and Na~2~ show at their bond lengths. Martín Pendás and coworkers (Phys. Rev. Lett., 1999) described such maxima earlier as a normal stage in the formation of a bond between equal atoms as the distance shrinks.
+*The atom in the bond, not the atom at rest.* Boron, carbon, nitrogen and phosphorus bond with p electrons as well. Their dome was therefore defined in two ways before the molecules were calculated: from the outer s orbital of the atom at rest, and from an equal mixture of s and p that points along the bond. The orbitals of the mixture come from the promoted atom for boron (2s2p^2^) and carbon (2s2p^3^), and from the ground state for nitrogen and phosphorus, whose three p orbitals are occupied already. The molecules are treated with a full-valence CASSCF in cc-pVTZ. Distances are in bohr.
+
+[cols="1,2,2,2,2,2",options="header"]
+|===
+|Molecule |End predicted, s |End predicted, s and p |Last extra maximum is gone |Bond length |Extra maximum there
+|B~2~ |3.18 |3.10 |3.08 to 3.10 |3.005 |yes
+|C~2~ |2.56 |2.44 |2.42 to 2.44 |2.348 |yes
+|N~2~ |2.14 |2.02 |1.90 to 1.92 |2.074 |no
+|P~2~ |3.56 |3.76 |3.70 to 3.72 |3.578 |yes
+|===
+
+The mixture is the better predictor in all four. It also says correctly which of them have the extra maximum at the bond length, whereas the s orbital alone fails for N~2~ and P~2~. A systematic study of diatomic molecules (J. Phys. Chem. A, 2013, doi:10.1021/jp406992q) likewise found true non-nuclear maxima in Li~2~, B~2~, C~2~ and P~2~.
+
+The rule is a guide and not a theorem. It says where the hill ends when the atoms separate, and not where it begins. That the atoms meet inside the domes is not enough, as Na~2~ shows at its bond length. Martín Pendás and coworkers (Phys. Rev. Lett. 83, 1930, 1999) described such maxima earlier as a normal stage in the formation of a bond between equal atoms as the distance shrinks.
 
 *Some of them are false.* LiF is the opposite case. In 6-31G* its density has an extra maximum 7 bohr behind lithium, with a basin of 0.0005 electrons. The same search along the axis behind lithium, with Hartree–Fock at 2.956 bohr, gives another answer in each basis set:
 
