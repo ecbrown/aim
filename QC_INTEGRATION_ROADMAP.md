@@ -154,6 +154,20 @@ The examples are installed with AIM, appear in the manual and on the site, and c
 
 *Atomic polarizabilities.* One worked example divides the static polarizability of an ordinary molecule into atomic contributions. The contributions must sum to AIM's molecular value, and that value must agree with finite-field calculations of the same state and basis in PySCF.
 
+### After 1.3.0: AIM from Python
+
+The first work after 1.3.0 is a small Python package that is installed with `pip`. Today a Python user has to build a PySCF fork or run the `aim` command. The package carries the compiled C library, so a wavefunction can be analyzed in a Python session or a notebook without a compiler.
+
+- *A thin layer.* All science stays in the C library. The package passes arrays and options to it and returns its results, with its warnings and refusals. A number from Python equals the number from the `aim` command, and a test checks this.
+- *Its own repository.* The AIM source tree keeps its rule: Python only as a generator of C code.
+- *Input:* `.wfx`, `.wfn`, `.molden` and `.aimh5` files as the C library reads them, and a converged PySCF calculation in memory. PySCF is optional.
+- *Output:* critical points, charges, basin energies and pair energies with their error estimates and convergence marks, as NumPy arrays; tables for many molecules at once.
+- *AIM-III by name,* with the elements that have passed their test. A set in draft is not offered.
+- *Platforms:* built packages for Linux, macOS on Apple Silicon and Windows, each tested by installing it on a clean system.
+- *The planned name is `aimpy`,* for `pip install` and for `import`. PyPI had no project of that name on 28 December 2026; `aim` and `pyaim` belong to other projects. Other uses of the name are checked before the first upload.
+
+The package starts from the finished steepest-ascent integration of 1.3.0. It does not hold 1.4.0. Pictures in a notebook come after the first version.
+
 ### 1.4.0: the explosion of H₄³⁺ in Dirac–Maxwell form, and atoms on a DVR
 
 Four protons that share one electron fly apart. This project computes that explosion with a Dirac electron, four quantum protons, their electromagnetic interaction and their motion in time. It leads up to H₄³⁺ through H₂⁺ and H₃²⁺, first nonrelativistic and then with the Dirac electron. It is also where the atom integrator is tried on densities that move, before what is learned goes back to everyday molecules.
