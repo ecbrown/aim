@@ -941,16 +941,18 @@ These maxima change their place and number with the basis set, and the density a
 
 *An atom that is missing.* The clearest case has no nucleus even nearby. When a negative ion is taken out of a salt crystal, an electron can stay in the empty place. This is an F-center, and it gives such crystals their color. Bader and Platts (J. Chem. Phys., 1997) studied it in the cluster Li~14~F~12~^+^, a cube of 27 sites whose central fluorine is missing: the density has a maximum in the vacancy when the odd electron stays there, and a minimum when it spreads over the neighbours.
 
-An unrestricted Hartree–Fock calculation of that cluster (6-31G*, ideal lattice, nearest distance 2.013 Å) finds the maximum, and almost all of the density at the center is that of the odd electron:
+An unrestricted Hartree–Fock calculation of that cluster (ideal lattice, nearest distance 2.013 Å) finds the maximum in two basis sets, and almost all of the density at the center is that of the odd electron:
 
-[cols="3,2,2,3",options="header"]
+[cols="2,3,2,2,3",options="header"]
 |===
-|Functions at the empty site |Density at the center |Spin density there |Lowest density on the way to the nearest Li
-|none |0.0160 |0.0158 |0.0104
-|smooth s, p and d functions |0.0189 |0.0188 |0.0104
+|Basis set |Functions at the empty site |Density at the center |Spin density there |Lowest density on the way to the nearest Li
+|6-31G* |none |0.0160 |0.0158 |0.0104
+|6-31G* |smooth s, p and d functions |0.0189 |0.0188 |0.0104
+|Dyall v2z |none |0.0165 |0.0164 |0.0098
+|Dyall v2z |smooth s, p and d functions |0.0191 |0.0190 |0.0102
 |===
 
-The first row matters most: the maximum is there without a single basis function at the site. The functions of a fluorine atom are a poor choice for the hole. Their sharp core part makes a false dimple 0.1 bohr wide at the center.
+The rows without functions matter most: the maximum is there without a single basis function at the site. In 6-31G* the functions of a fluorine atom are a poor choice for the hole. Their sharp core part makes a false dimple 0.1 bohr wide at the center.
 
 By the selector postulate the region of this maximum is an atom of the crystal in every respect but one: it has a surface, a population, a spin and an energy, and it has no nucleus. The rule that gives the lithium and fluorine atoms their regions gives this one too, and it cannot be accepted for them and refused here. The same holds for a molecule such as Li~2~. Not every vacancy has such a maximum, because the electron must stay in it.
 
