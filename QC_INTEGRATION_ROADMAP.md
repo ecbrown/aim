@@ -71,7 +71,7 @@ Most users have a Born–Oppenheimer wavefunction from a standard program and a 
 
 *The error bar of a charge.* The integration error is not the uncertainty of a charge. A second table gives the change of the charges and basin energies with the basis set (Dyall v2z, v3z, v4z), with the functional (Hartree–Fock and several common functionals) and with the geometry, and each worked example names the size to expect.
 
-*What to run when AIM is the purpose.* The same study answers a practical question: which method and basis give sound bonding and the best analysis, for somebody who analyses many molecules? *Candidates:* Dyall v2z and v3z; the compact, polarized sets that most programs offer, of double and triple zeta (cc-pVDZ, def2-SVP, def2-TZVP, pcseg-1, pcseg-2); each at one fixed geometry, with Hartree–Fock and with PBE0. The other sets appear in this comparison only: the worked examples keep the Dyall sets. *Molecules:* HF, LiF, H₂O and the fluoromethanes, and one anion, once with diffuse functions on every atom and once on one atom only. *Scores, all reported, with no single mark:* (1) charges and basin energies against the largest set (Dyall v4z), and against the MADNESS values where they exist; (2) maxima at no nucleus that go away in the larger set; (3) basins closed off behind a small atom because the functions of a large neighbour reach around it, as in HF with loose functions on fluorine only; (4) the distance of each maximum from its nucleus; (5) the climbs and the time that AIM needs, and the number of primitives. *Expected, not measured:* balance between the atoms matters more than size. The expectation is wrong if an unbalanced set scores as well as a balanced one of the same size. *Result:* a short recommendation in the guides for many molecules, for careful work and for reference values. Slater functions have the right form at the nucleus and far away and are of interest here; whether AIM can take them from a host program is a question for a later release.
+*What to run when AIM is the purpose.* The same study answers a practical question: which method and basis give sound bonding and the best analysis, for somebody who analyses many molecules? *Candidates:* Dyall v2z and v3z; the compact, polarized sets that most programs offer, of double and triple zeta (cc-pVDZ, def2-SVP, def2-TZVP, pcseg-1, pcseg-2); Dyall v2z with three sharp s functions added on hydrogen, the forerunner of AIM-II below; each at one fixed geometry, with Hartree–Fock and with PBE0. The other sets appear in this comparison only: the worked examples keep the Dyall sets. *Molecules:* HF, LiF, H₂O and the fluoromethanes, and one anion, once with diffuse functions on every atom and once on one atom only. *Scores, all reported, with no single mark:* (1) charges and basin energies against the largest set (Dyall v4z), and against the MADNESS values where they exist; (2) maxima at no nucleus that go away in the larger set; (3) basins closed off behind a small atom because the functions of a large neighbour reach around it, as in HF with loose functions on fluorine only; (4) the distance of each maximum from its nucleus; (5) the climbs and the time that AIM needs, and the number of primitives. *Expected, not measured:* balance between the atoms matters more than size. The expectation is wrong if an unbalanced set scores as well as a balanced one of the same size. *Result:* a short recommendation in the guides for many molecules, for careful work and for reference values. Slater functions have the right form at the nucleus and far away and are of interest here; whether AIM can take them from a host program is a question for a later release.
 
 *Does a group stay the same?* The transferability of atoms and groups was the strongest argument for atoms in molecules. One table follows the methyl and methylene groups through methane, ethane, propane and butane, and the methyl group into methanol, methylamine, methanethiol, acetone and methyl acetate: charge, energy, volume and, where it is available, the interaction energy with the rest of the molecule. The spread along the alkanes and the shift beside a hetero atom are given as numbers, for more than one selector.
 
@@ -243,6 +243,33 @@ Mixed electric–magnetic response is outside this release.
 - The Zoo: every type of calculation in the coverage tables of 1.3.0 gets its published case, with input, output and picture.
 - The remaining host programs, each with a complete build, its export tests, its acceptance case and its coverage table.
 - The general host on-ramp: the fchk reader, the SDK and the export guide.
+
+### Separate project: the basis sets AIM-II and AIM-III
+
+Some basis sets are made for one property. EPR-II and EPR-III were made for hyperfine couplings, which need the spin density at the nucleus. AIM needs a density that is right in other places: a maximum at every nucleus, well placed surfaces, and no false features far out. AIM-II (double zeta, for many molecules) and AIM-III (triple zeta, for careful work) are Gaussian sets made for that. The work starts after 1.3.0 and holds no release.
+
+*First test* (28 December 2026; HF at 1.7328 bohr, Hartree–Fock, density on the axis). In HF the fluorine atom takes most of the density of hydrogen, and the maximum at the proton is weak. Its distance from the proton, in bohr:
+
+| Basis | As published | With three sharp s functions on H |
+|---|---:|---:|
+| pcseg-1 | no maximum | 0.014 |
+| def2-SVP | 0.169 | 0.012 |
+| cc-pVDZ | 0.143 | 0.011 |
+| 6-31G** | 0.094 | |
+| def2-TZVP | 0.062 | |
+| Dyall v2z | 0.030 | 0.004 |
+| Dyall v3z | 0.010 | |
+
+The sharp functions have exponents 4, 16 and 64 times the largest one of the set. They lower the energy by about half a millihartree or less, which is why sets optimized for the energy do not contain them, and they add three primitives. A set without a maximum at the proton gives no hydrogen atom in HF. These sets were made for other purposes, and this is no judgement on them.
+
+*Requirements*
+
+- *Nuclei:* a maximum within 0.01 bohr of every nucleus. A finite sum of Gaussians has no cusp, so the slope of the density is compared with Kato's condition at a stated small distance.
+- *Surfaces:* polarization functions of like quality on every atom, chosen by the position of the surfaces and by the charges, not by the energy alone. A sharp p function on hydrogen moved the surface of HF by 0.045 bohr in Dyall v2z, so this matters more to the charges than the cusp does.
+- *Far out:* no loose functions on some atoms only. A separate form for anions has them on every atom.
+- *Cost:* as few primitives as the first three points allow.
+
+*Work, in order:* (1) H, C, N, O and F, then S and Cl; (2) exponents chosen on one group of molecules and tested on another that was not used, against Dyall v4z and MADNESS; (3) charges, basin energies, surfaces, false maxima and AIM's time reported beside those of the common sets; (4) the sets published in the formats of the host programs. *They are not worth making* if Dyall v2z and v3z with sharp functions on hydrogen already do as well for the same number of primitives, and that comparison comes first.
 
 ## Three host integration deliverables
 
