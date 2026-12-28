@@ -124,7 +124,7 @@ The examples are installed with AIM, appear in the manual and on the site, and c
 
 *Three carbon molecules without a basis set.* CH₄, CH₂F₂ and CF₄ are computed with Hartree–Fock in MADNESS at the geometries of the Dyall v2z calculations. The AIM charge of carbon and the electrostatic potential at its nucleus are compared with the Dyall v2z values, so that the part of each number that comes from the basis is known. The change between two MADNESS precisions is given beside each difference. The comparison starts only when the basins of H₂ and LiH are accepted on the native density, because carbon and fluorine have much sharper cores; if they do not resolve, that is reported as open, with its reason.
 
-*LSDalton, Dalton and DIRAC.* These move here from 1.4.0. Each gets a complete build against the release, its AIM export tests, the acceptance case of the table above, and the comparison of its energy with AIM's for the same operator.
+*LSDalton, Dalton and DIRAC.* These move here from a later release. Each gets a complete build against the release, its AIM export tests, the acceptance case of the table above, and the comparison of its energy with AIM's for the same operator.
 
 - LSDalton: also its molecular polarizability against the PySCF example, and one large molecule that shows the locality of the AIM analysis.
 - Dalton: the in-process and exported RHF cases, and the induced current.
@@ -144,11 +144,36 @@ The examples are installed with AIM, appear in the manual and on the site, and c
 
 *Atomic polarizabilities.* One worked example divides the static polarizability of an ordinary molecule into atomic contributions. The contributions must sum to AIM's molecular value, and that value must agree with finite-field calculations of the same state and basis in PySCF.
 
-### 1.4.0: more host programs and the Zoo
+### 1.4.0: the explosion of H₄³⁺ in Dirac–Maxwell form, and atoms on a DVR
 
-- The Zoo: every type of calculation in the coverage tables of 1.3.0 gets its published case, with input, output and picture.
-- The remaining host programs, each with a complete build, its export tests, its acceptance case and its coverage table.
-- The general host on-ramp: the fchk reader, the SDK and the export guide.
+Four protons that share one electron fly apart. This project computes that explosion with a Dirac electron, four quantum protons, their electromagnetic interaction and their motion in time. It leads up to H₄³⁺ through H₂⁺ and H₃²⁺, first nonrelativistic and then with the Dirac electron. It is also where the atom integrator is tried on densities that move, before what is learned goes back to everyday molecules.
+
+*What exists in 1.2.0* (CONVENTIONS.md, Section 4.15): stationary states of one Dirac electron with four quantum protons on fixed sites, with the Coulomb, Gaunt and Breit interactions; the clamped Dirac electron in an electric field; and an experimental, nonrelativistic finite-element DVR for the size of the tetrahedron. The published animation of the explosion is nonrelativistic. A survey of package documentation (PyTDSCF, Quantics, Wavepacket, quantumGrid, PyQED, ATTOMESA; December 2026) found none that states all of these parts together.
+
+*Work, in order*
+
+1. *The electron at every size.* The Dirac state of the electron with clamped protons, from the compact tetrahedron to separated particles, for the ground state and the excited states that the motion couples to it, with the couplings between them. Check: large speed of light gives the nonrelativistic curves, and the separated limit is a Dirac hydrogen atom and three protons.
+2. *The motion of the protons.* The DVR accepts these tabulated energies and couplings, and its boundary lets the protons leave. First the size of the tetrahedron alone, then the motions that break its symmetry. Check: an independent program for nuclear dynamics, PyTDSCF or Quantics, propagates the same curves from the same initial state.
+3. *Density and current in time.* The four-currents of the electron and the protons at each time, with the continuity equation satisfied for each species, and from them the critical points and basins of $J^0$ in space and in spacetime. The critical points of $\Gamma_{MC}^{rel}$ follow once their spacetime report exists.
+4. *The Maxwell field of the moving charges.* The retarded potentials and fields of these currents, with Gauss's law and the energy balance, including the radiated energy, as checks. The field is computed from the motion and does not yet act back on it.
+5. *Action of the field on the particles,* and an applied field. Both need a magnetic field on the relativistic route, which 1.2.0 refuses. This step is research, and the project is complete and reportable without it.
+
+*To be explored: all times at once.* In step 2 the motion can be solved on a window of time as a whole, with time represented by its own DVR or polynomial basis, and the windows joined, in place of small steps. Every moment of a window is then coupled to the others, so that the system is large. To be compared with stepping at equal error: the cost, the conservation of the norm and, without an applied field, of the energy, and the smoothness of the density in time that the analysis of the atoms needs. The windows need not end at the events of the density, because the wavefunction is smooth there.
+
+*How AIM finds the atoms on a DVR.* The density of a DVR state is a finite sum of smooth functions, known between the grid points as well as on them. The method of 1.3.0 is adapted to it, and each point below is a question to be tested, not a result:
+
+- The grid of the DVR takes the place of the stored nodes, and owners are handed down it in falling density.
+- From one moment to the next an owner is kept where it can be certified again; only the cells near a moving surface, and those near an event, are decided anew. Each moment still has its own atoms.
+- The tube that certifies a cell follows the ascent within one moment. Whether time can be one more direction of the tube is to be explored.
+- Quantum protons have no cusp at a nucleus, so that beta spheres may not be needed. With clamped protons they are.
+
+*The limits of the DVR are the limits of the atoms,* and are reported with them: a surface is no sharper than the grid allows, shown by a finer grid; ripples where the density is very small can make false maxima, so that maxima below the error of the state are refused; density that leaves the box is reported as lost and given to no atom; and one electron with four quantum protons has twelve coordinates without the motion of the whole, too many for a full product grid, so that the approximation made for them is named with every atom.
+
+*What goes back to everyday molecules:* the certificate on a moving surface, the merging and parting of maxima with known times, and H₂⁺, whose density can be compared with the near-exact one of the internal benchmark.
+
+*What to expect.* The relativistic change of the motion is very small for hydrogen. A scaled speed of light, labelled as a model device, makes it visible. The report has the four parts that every multicomponent result has, and says at each step which interactions are included: until step 5 it is a Dirac explosion with its Maxwell field, not a self-consistent Dirac–Maxwell one.
+
+*Decisions needed before the start:* the initial state (which vibrational state, and how the electrons are removed); how many electronic states; and distinguishable protons, as now, or antisymmetrized ones.
 
 ### 1.5.0: H₂, AuH and Au₂ in an electromagnetic field
 
@@ -211,25 +236,11 @@ Mixed electric–magnetic response is outside this release.
 
 *Decisions needed before the start:* the route for AuH and Au₂; the route for quantum protons; the treatment of the projector in a time-dependent field; which polarizability definition is the default; Gaussian or point nuclei for shieldings; and the size of the active space for which the BIE response is offered.
 
-#### Separate project: the explosion of H₄³⁺ in Dirac–Maxwell form
+### After 1.5.0: more host programs and the Zoo
 
-Four protons that share one electron fly apart. This project computes that explosion with a Dirac electron, four quantum protons, their electromagnetic interaction and their motion in time. It is independent of the H₂, AuH and Au₂ series above, which does not wait for it.
-
-*What exists in 1.2.0* (CONVENTIONS.md, Section 4.15): stationary states of one Dirac electron with four quantum protons on fixed sites, with the Coulomb, Gaunt and Breit interactions; the clamped Dirac electron in an electric field; and an experimental, nonrelativistic finite-element DVR for the size of the tetrahedron. The published animation of the explosion is nonrelativistic. A survey of package documentation (PyTDSCF, Quantics, Wavepacket, quantumGrid, PyQED, ATTOMESA; December 2026) found none that states all of these parts together.
-
-*Work, in order*
-
-1. *The electron at every size.* The Dirac state of the electron with clamped protons, from the compact tetrahedron to separated particles, for the ground state and the excited states that the motion couples to it, with the couplings between them. Check: large speed of light gives the nonrelativistic curves, and the separated limit is a Dirac hydrogen atom and three protons.
-2. *The motion of the protons.* The DVR accepts these tabulated energies and couplings, and its boundary lets the protons leave. First the size of the tetrahedron alone, then the motions that break its symmetry. Check: an independent program for nuclear dynamics, PyTDSCF or Quantics, propagates the same curves from the same initial state.
-3. *Density and current in time.* The four-currents of the electron and the protons at each time, with the continuity equation satisfied for each species, and from them the critical points and basins of $J^0$ in space and in spacetime. The critical points of $\Gamma_{MC}^{rel}$ follow once their spacetime report exists.
-4. *The Maxwell field of the moving charges.* The retarded potentials and fields of these currents, with Gauss's law and the energy balance, including the radiated energy, as checks. The field is computed from the motion and does not yet act back on it.
-5. *Action of the field on the particles,* and an applied field. Both need a magnetic field on the relativistic route, which 1.2.0 refuses. This step is research, and the project is complete and reportable without it.
-
-*To be explored: all times at once.* In step 2 the motion can be solved on a window of time as a whole, with time represented by its own DVR or polynomial basis, and the windows joined, in place of small steps. Every moment of a window is then coupled to the others, so that the system is large. To be compared with stepping at equal error: the cost, the conservation of the norm and, without an applied field, of the energy, and the smoothness of the density in time that the analysis of the atoms needs. The windows need not end at the events of the density, because the wavefunction is smooth there.
-
-*What to expect.* The relativistic change of the motion is very small for hydrogen. A scaled speed of light, labelled as a model device, makes it visible. The report has the four parts that every multicomponent result has, and says at each step which interactions are included: until step 5 it is a Dirac explosion with its Maxwell field, not a self-consistent Dirac–Maxwell one.
-
-*Decisions needed before the start:* the initial state (which vibrational state, and how the electrons are removed); how many electronic states; and distinguishable protons, as now, or antisymmetrized ones.
+- The Zoo: every type of calculation in the coverage tables of 1.3.0 gets its published case, with input, output and picture.
+- The remaining host programs, each with a complete build, its export tests, its acceptance case and its coverage table.
+- The general host on-ramp: the fchk reader, the SDK and the export guide.
 
 ## Three host integration deliverables
 
