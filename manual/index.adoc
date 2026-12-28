@@ -1017,6 +1017,41 @@ The rows without functions matter most: the maximum is there without a single ba
 By the selector postulate this maximum has a region of its own, with a surface, a population, a spin and an energy, as an atom has. It holds no nucleus, and AIM keeps the word atom for a region with exactly one, so this is a non-nuclear basin. The rule that gives the lithium and fluorine atoms their regions gives this one too, and it cannot be accepted for them and refused here. The same holds for a molecule such as Li~2~. Not every vacancy has such a maximum, because the electron must stay in it.
 
 [[sec-physical-regimes]]
+=== The basis set AIM-III
+
+A wavefunction can have a good energy and a density that is less good. In C~2~H~4~ with Dyall v3z the Hartree–Fock energy is only 0.0012 hartree above that of a much larger set, but the bond critical point between carbon and hydrogen is 0.013 bohr out of place, and the smallest component of the polarizability is 9.6 % too small. AIM reads the density everywhere, also far from the nuclei, where the energy depends on it very little. AIM-III is a Gaussian basis set made for this purpose, with all electrons and without contraction. It is ready for hydrogen to neon. The files are in `basis/aim-iii`, in the NWChem format, which PySCF reads too, and in the Gaussian format.
+
+AIM-III is the smallest basis set that AIM recommends for charges and energies that are to be relied on. AIM reads wavefunctions in any basis set.
+
+*How it was tested.* The limits were written down and the set was frozen before the molecules of the test were calculated. A first version failed on polarizabilities, on one spin density and on the slope of the density at hydrogen. The set was changed, frozen again, and tested on 15 new molecules: FCN, HNC, HBO, BF~3~, CF~2~, N~2~H~2~, LiNC, LiNH~2~, HeBeO, NeBeO, and the radicals HCO, C~2~H, NF~2~, BeH and BeF. This second version passed on all of them. The calculations are Hartree–Fock at fixed geometries, and the errors are against a set of about 1.4 to 1.9 times the size, made from Dyall v4z with more sharp and soft functions.
+
+[cols="3,1,1,1",options="header"]
+|===
+|Largest error in the 15 molecules |Limit |AIM-III |Dyall v3z
+|Position of a bond critical point, bohr |0.03 |0.0069 |0.0165
+|The same, mean of 25 |0.01 |0.0017 |0.0040
+|Polarizability |3 % |1.7 % |17.1 %
+|Spin density at a nucleus |1 % |0.51 % |1.62 %
+|Distance of the maximum from a proton, bohr |0.003 |0.0024 |0.0080
+|Slope of the density at a proton, exact value 1 |at least 0.970 |0.976 |0.979
+|Maxima without a nucleus, density above 10^-7^ |none |none |none
+|===
+
+False maxima were searched for in three dimensions around every molecule, and none was found. That is a result for these molecules, and no proof for all others.
+
+*A check without atomic orbitals.* The larger set in the table is Gaussian as well, and could share a fault with AIM-III. MADNESS represents the orbitals on an adaptive grid and uses no atomic orbitals.
+
+[cols="3,1,1,1",options="header"]
+|===
+|Bond critical point, distance from fluorine in bohr |MADNESS |AIM-III |Dyall v3z
+|HF, nuclei 1.7328 bohr apart |1.48280 |1.48280 |1.47754
+|LiF, nuclei 2.955 bohr apart |1.82876 |1.82838 |1.82544
+|===
+
+The density at these two points is 1 % too small in AIM-III, and 3 % in Dyall v3z.
+
+*What is not covered.* The test is without relativity and without electron correlation. Elements beyond neon are not ready. AIM-III is adapted from the sets of Kenneth G. Dyall (https://doi.org/10.5281/zenodo.7574629, CC BY 4.0); `basis/aim-iii/README.md` lists the changes.
+
 === Selectors across physical regimes
 
 Dirac–Maxwell provides the framework for the full chemical Lagrangian latexmath:[\mathcal{L}_{\mathrm{chem}}], in which relativistic quantum matter couples to the electromagnetic field.
