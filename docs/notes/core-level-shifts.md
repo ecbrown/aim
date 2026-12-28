@@ -1,9 +1,11 @@
 <!-- Copyright (C) 2026 Eric C. Brown -->
-# Carbon 1s shifts of the fluoromethanes: a prediction that failed
+# Carbon 1s shifts of the fluoromethanes: the charge of an atom is not enough
 
 *28 December 2026, development version of AIM 1.3.0.*
 
-**Result.** The charge of the carbon atom and the potential of its neighbours, both from AIM basins, were used to predict the carbon 1s shifts of CH₃F, CH₂F₂ and CHF₃. The mean absolute error is 0.60 eV. The limit set beforehand was 0.50 eV, so the prediction failed and AIM does not use it. The same rule with Hirshfeld and Mulliken charges has larger errors. The total electrostatic potential at the nucleus, which needs no atoms, has a much smaller one.
+**Result.** The shape of the basins matters, and not only their charges. In CF₄ the four fluorine basins act on the carbon nucleus 7.3 eV more strongly than point charges of the same size would, and the effect of the carbon basin is not proportional to its charge. A model that keeps only the charge of the carbon atom therefore misses the limit that was set for it, as follows.
+
+**The test.** The charge of the carbon atom and the potential of its neighbours, both from AIM basins, were used to predict the carbon 1s shifts of CH₃F, CH₂F₂ and CHF₃. The mean absolute error is 0.60 eV. The limit set beforehand was 0.50 eV, so the prediction failed and AIM does not use it. The same rule with Hirshfeld and Mulliken charges has larger errors. The total electrostatic potential at the nucleus, which needs no atoms, has a much smaller one.
 
 ## The question and the rule
 
@@ -63,6 +65,19 @@ The model assumes that the potential of the carbon atom's own electrons changes 
 A straight line from CH₄ to CF₄ therefore lies 0.78, 0.89 and 0.49 eV too high for the three molecules between them. This accounts for almost all of the difference between the AIM row and the row of the total potential. The charge is one number for a whole basin, and it does not record how the electrons that remain are distributed around the nucleus.
 
 The atoms themselves are not in contradiction with the measurement. The potentials of the basins add up exactly to the total potential, which does well. What failed is the replacement of a basin by its charge.
+
+## What the shape of the basins is worth
+
+The basins were integrated with their full shape, so the potential of the hydrogen or fluorine basins at the carbon nucleus can be compared with that of point charges of the same size at their nuclei:
+
+| | Basins, hartree | Point charges, hartree | Difference, eV |
+|---|---:|---:|---:|
+| CH₄, four hydrogen atoms | 0.1177 | −0.0652 | 4.98 |
+| CF₄, four fluorine atoms | −1.4368 | −1.1702 | −7.26 |
+
+In CH₄ even the sign is different. The differences are as large as the shifts themselves. They are the reason for integrating over the real basins, with their curved walls, instead of assigning charges to nuclei: the basins give the total potential exactly, atom by atom, and the charges alone do not.
+
+This does not show that the zero-flux basins are the only atoms that could do so. Any division of the density into atoms adds up to the same total potential.
 
 ## What this does not show
 
