@@ -889,6 +889,54 @@ An attractor basin contains the points whose ascent paths converge to that attra
 .A planar section of a two-center flow. Arrows mark ascent, the shaded interface marks a section of the interatomic surface, and its local orientation is supplied by the marked normal. The surface and bond-path properties can be checked in the archived three-dimensional field.
 image::figures/basin-flow.{figure-format}[Ascent paths near two attractors and their common interatomic surface]
 
+[[sec-li2-middle]]
+==== What does a maximum without a nucleus mean?
+
+In most molecules every maximum of the density lies at a nucleus. Li~2~ is the best known exception. Its density has a third maximum halfway between the two nuclei, and the region that belongs to it is a basin like any other, with its own surface, population and energy.
+
+Lithium holds its outer electron loosely. When two lithium atoms meet, the two loose electrons gather between the nuclei, and neither nucleus attracts them strongly enough to make that density part of its own hill. The basins of the Hartree–Fock density (def2-TZVP, 5.051 bohr) are:
+
+[cols="2,1,1,2",options="header"]
+|===
+|Basin |Electrons |Charge |Positive kinetic energy, hartree
+|Each lithium atom |2.473 |+0.527 |7.407
+|The middle |1.053 |−1.053 |0.075
+|===
+
+The picture is that of two lithium ions held together by a pool of negative charge. The electrons of the middle have very little kinetic energy.
+
+*What it does not mean.* It is not a hidden particle and not a third atom of lithium. It is also not a failure of the method. The selector postulate defines a region by the paths of steepest ascent and does not say that a nucleus must stand at their end. The bond path runs from lithium to the middle and on to the other lithium. An analysis goes wrong only when the middle is left out in silence and its electrons are given to the atoms, so AIM reports it as a row of its own.
+
+*Is it real, or does the basis set make it?* A maximum that comes from a deficient basis set goes away in a better one. This one stays. The table gives the height of the middle maximum above the two minima beside it, at 5.051 bohr:
+
+[cols="2,1,2,2",options="header"]
+|===
+|Basis set |Hartree–Fock |Full CI of the two bonding electrons |CCSD of all six electrons
+|cc-pVTZ |7.3 % |6.8 % |6.5 %
+|cc-pVQZ |7.2 % |7.1 % |6.7 %
+|cc-pV5Z |6.5 % |6.5 % |not calculated
+|Dyall v3z |6.5 % |6.3 % |6.0 %
+|Dyall v4z |6.4 % |6.4 % |not calculated
+|===
+
+The maximum depends on the distance. With the two bonding electrons in full CI and cc-pVTZ it is absent at 3.5 bohr, barely present at 4.0 (0.1 %), and well developed at the bond length and up to 6.0 bohr (8 %). At 7.0 bohr there is no longer a maximum at the midpoint. It describes how loosely the electrons are held at a given distance, and it is not a permanent part of the molecule.
+
+*Some of them are false.* LiF is the opposite case. In 6-31G* its density has an extra maximum 7 bohr behind lithium, with a basin of 0.0005 electrons. The same search along the axis behind lithium, with Hartree–Fock at 2.956 bohr, gives another answer in each basis set:
+
+[cols="2,3,2",options="header"]
+|===
+|Basis set |Extra maxima, bohr behind Li |Largest density at one
+|6-31G* |7.1 |4·10^−6^
+|cc-pVDZ |8.2 |1·10^−6^
+|def2-TZVP |3.8 and 7.3 |8·10^−7^
+|Dyall v2z |4.3 |7·10^−7^
+|aug-cc-pVTZ |6.6 and 10.3 |4·10^−8^
+|Dyall v3z |7.5 |2·10^−8^
+|cc-pVTZ |none |
+|===
+
+These maxima change their place and number with the basis set, and the density at them falls a hundredfold in the better sets. They come from the few most diffuse Gaussians, which are all that is left so far out. A true extra maximum keeps its place and its height when the basis set and the treatment of correlation improve, as in Li~2~. That is the test, and one calculation alone cannot pass it.
+
 [[sec-physical-regimes]]
 === Selectors across physical regimes
 
