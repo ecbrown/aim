@@ -173,6 +173,26 @@ Four protons that share one electron fly apart. This project computes that explo
 - The tube that certifies a cell follows the ascent within one moment. Whether time can be one more direction of the tube is to be explored.
 - Quantum protons have no cusp at a nucleus, so that beta spheres may not be needed. With clamped protons they are.
 
+*How close is a surface to splitting?* A surface between two atoms can open, and a new basin without a nucleus appears. In time such an event changes the owner of a region at one moment while the density changes smoothly, so a warning before it is useful. The proposed splitting number is taken along the bond path: where the slope of the density along the path, continued to complex positions, has its zeros next to the bond critical point, and how far the nearest pair lies from the real path. A pair that reaches the path is a new maximum and a new bond critical point.
+
+*First test* (28 December 2026; Li₂, full CI of the two bonding electrons, cc-pVTZ, fourth-order expansion at the midpoint). The pair lies at ±z, and z² passes smoothly through zero:
+
+| Li–Li distance, bohr | z², bohr² | State of the pair |
+|---:|---:|---|
+| 3.80 | −0.046 | complex |
+| 3.90 | −0.013 | complex |
+| 3.95 | +0.006 | real: a maximum between two bond critical points |
+| 4.00 | +0.026 | real, at ±0.16 as in the direct search |
+| 4.10 | +0.072 | real |
+
+As the atoms separate, the middle maximum divides in two between 6.6 and 6.7 bohr, and each half is taken up by its own atom between 7.0 and 7.5 bohr.
+
+*Relation to the stress.* For the Pauli stress tensor of the electrons, the component along any direction is a quarter of the second derivative of the density in that direction minus a quantity that is never negative. A new maximum therefore needs a negative stress in every direction, but that is not sufficient: along the bond of Li₂ it is −0.0059 at 3.90 bohr, before the opening, and does not jump there. Other definitions of the stress tensor differ, and the relation belongs to this one.
+
+- *Different atoms are the hard test* (LiH and LiNa). There the pair is expected inside one of the atoms and not on the surface, so the whole path must be searched, and the new basin starts with a finite size.
+- *What must hold:* the number announces the events of Li₂ before they happen and gives no alarm for a surface like that of HF. The expansion holds only near its center: a pair farther away than the expansion can be trusted is reported as "not close" and without a value.
+- *What is not claimed:* that every pair of atoms has two surfaces. Most smooth curves have such complex zeros somewhere. They have a meaning here only when they come near the path.
+
 *The limits of the DVR are the limits of the atoms,* and are reported with them: a surface is no sharper than the grid allows, shown by a finer grid; ripples where the density is very small can make false maxima, so that maxima below the error of the state are refused; density that leaves the box is reported as lost and given to no atom; and one electron with four quantum protons has twelve coordinates without the motion of the whole, too many for a full product grid, so that the approximation made for them is named with every atom.
 
 *What goes back to everyday molecules:* the certificate on a moving surface, the merging and parting of maxima with known times, and H₂⁺, whose density can be compared with the near-exact one of the internal benchmark.
