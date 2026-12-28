@@ -308,6 +308,16 @@ Mixed electric–magnetic response is outside this release.
 - The remaining host programs, each with a complete build, its export tests, its acceptance case and its coverage table.
 - The general host on-ramp: the fchk reader, the SDK and the export guide.
 
+### Later, no release chosen: density fitting, a fresh start
+
+AIM has a density fitting engine (`src/aim_gaussian_df.c`). It is off by default, and it is not accurate enough for results: its LiH test allows a Coulomb residual of 0.05 hartree, and the fitted density has maxima of its own far from the molecule. The plan for a new version:
+
+- *Fit only what needs it.* The product of two Gaussians on the same center is a Gaussian on that center, so these products, which include the core, stay exact. Only the products between centers are fitted.
+- *The exact density decides.* Peaks, borders, owners and populations come from the exact density. The fit supplies the electric potential, and the difference from the exact one is integrated with its own error estimate.
+- *A trial comes first:* water in AIM-III, then a second molecule. It is kept only if every basin energy agrees with the exact route within the reported errors and within 10⁻⁵ hartree, and the run is at least twice as fast with the time of the fit included.
+
+The gain is expected for the electric energy of larger molecules. In small molecules most of the time goes into finding which basin a point belongs to, and that is improved first, in 1.3.0.
+
 ### Separate project: the basis sets AIM-III to AIM-VI
 
 Some basis sets are made for one property. EPR-II and EPR-III were made for hyperfine couplings, which need the spin density at the nucleus. AIM needs a density that is right in other places: a maximum at every nucleus, well placed surfaces, and no false features far out. AIM-III (triple zeta) is a Gaussian set made for that, for all elements from H to Og, with all electrons, and usable with and without relativity. It is also to serve properties that need the nucleus or the response to a field: hyperfine couplings, shieldings, polarizabilities and Stark shifts. It is the smallest member of the family. AIM-IV, V and VI continue the same construction, so that charges, surfaces and basin energies can be followed to their limit along one family. AIM-III is needed for the worked examples of 1.3.0 and for the runs of the host programs, so 1.3.0 waits for it. The larger members hold no release.
