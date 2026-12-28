@@ -77,6 +77,20 @@ The basins were integrated with their full shape, so the potential of the hydrog
 
 In CH₄ even the sign is different. The differences are as large as the shifts themselves. They are the reason for integrating over the real basins, with their curved walls, instead of assigning charges to nuclei: the basins give the total potential exactly, atom by atom, and the charges alone do not.
 
+### The same atom along the series
+
+The part due to the shape is the potential of the basin at the carbon nucleus less that of a point charge of the same size. For one atom of each kind:
+
+| | Charge of F, e | Shape of F, eV | Charge of H, e | Shape of H, eV |
+|---|---:|---:|---:|---:|
+| CH₄ | | | −0.033 | 1.24 |
+| CH₃F | −0.722 | −0.91 | −0.007 | 1.18 |
+| CH₂F₂ | −0.724 | −1.23 | 0.031 | 1.14 |
+| CHF₃ | −0.725 | −1.55 | 0.086 | 1.12 |
+| CF₄ | −0.719 | −1.81 | | |
+
+The charge of fluorine is constant within 0.006 electrons, and by its charge the atom would be called transferable. The part due to its shape doubles. The C–F distance becomes 5 % shorter along the series, which is far too little to explain this. Hydrogen behaves in the opposite way: its charge changes by 0.12 electrons and the part due to its shape by 10 %. Whether an atom is transferable must therefore be asked of the whole basin, with its surface and all its properties. One number can make a changed atom look the same, or a similar atom look different.
+
 This does not show that the zero-flux basins are the only atoms that could do so. Any division of the density into atoms adds up to the same total potential.
 
 ## What this does not show
