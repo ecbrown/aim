@@ -921,7 +921,33 @@ The picture is that of two lithium ions held together by a pool of negative char
 
 Full CI of all six electrons is possible in cc-pVDZ and gives 6.7 %, where CCSD gives 6.8 %, so the last column can be trusted for this purpose.
 
-The maximum depends on the distance. With the two bonding electrons in full CI and cc-pVTZ it is absent at 3.5 bohr, barely present at 4.0 (0.1 %), and well developed at the bond length and up to 6.0 bohr (8 %). At 7.0 bohr there is no longer a maximum at the midpoint. It describes how loosely the electrons are held at a given distance, and it is not a permanent part of the molecule.
+*How it comes and goes.* The maximum depends on the distance. The table follows the axis between the nuclei as the molecule is pulled apart, with the two bonding electrons in full CI and cc-pVTZ. Dyall v3z shows the same steps from 6.4 bohr on.
+
+[cols="2,4,1",options="header"]
+|===
+|Li–Li distance, bohr |Maxima between the nuclei |Basins
+|up to 3.9 |none; one surface between the atoms |2
+|4.0 to 6.6 |one, in the middle |3
+|6.7 |two, each 0.48 from the middle |4
+|7.0 |two, each 1.05 from the middle |4
+|7.5 and more |none; one surface between the atoms |2
+|===
+
+First the surface opens and a new basin grows from it. Later the middle divides, one half for each atom, and each half is taken up by its own lithium atom. Two neutral atoms remain. The two kinds of event differ. When a surface opens at a symmetric midpoint, the new basin starts from zero size. When a maximum appears or vanishes beside a surface, inside an atom, its basin has a finite size at that moment, and its electrons change owner in a jump although the density changes smoothly. Between unequal atoms the second kind is to be expected.
+
+*What decides whether a surface splits?* The sign of the second derivative of the density along the bond, where the two atoms meet. A rule of thumb connects it with the free atoms. Near its atom the wave of an outer s electron is shaped like a dome, and farther out it is a fading tail that curves the other way. Two domes that overlap tend to make a hill, and two tails make a valley, which is an ordinary surface. The dome ends where the second derivative of the outer s orbital along the radius changes sign (Hartree–Fock, cc-pVTZ):
+
+[cols="1,2,2,3",options="header"]
+|===
+|Atom |Dome ends at, bohr |Half the bond length, bohr |Density in the middle of the molecule
+|H |no dome |0.70 |valley
+|F |0.81 |1.33 |deep valley
+|N |1.07 |1.04 |valley
+|Na |3.65 |2.91 |almost flat, a very shallow valley
+|Li |3.33 |2.53 |hill
+|===
+
+In Li~2~ the middle divides when half the distance is 3.31 bohr, close to the end of the dome of a free lithium atom. At short distances the tails of the inner electrons reach the middle and fill in its sides, and the hill is lost below 3.9 bohr. The rule is a guide and not a theorem. The atoms must meet inside the dome, but N~2~ and Na~2~ show that this is not enough, and unequal atoms have no midpoint at which to apply it.
 
 *Some of them are false.* LiF is the opposite case. In 6-31G* its density has an extra maximum 7 bohr behind lithium, with a basin of 0.0005 electrons. The same search along the axis behind lithium, with Hartree–Fock at 2.956 bohr, gives another answer in each basis set:
 
