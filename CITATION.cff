@@ -28,3 +28,17 @@ keywords:
   - multicomponent
   - relativistic quantum chemistry
   - electron density topology
+references:
+  - type: software
+    title: "QTAIM.wl: Wolfram Language reference of the QTAIM project"
+    version: "1.12.1"
+    authors:
+      - family-names: Brown
+        given-names: Eric C.
+    repository-code: "https://github.com/ecbrown/QTAIM"
+    url: "https://ericcbrown.com/QTAIM/"
+    license: MIT
+    notes: >-
+      The program in which several methods of AIM were first worked out: ownership of a point by
+      steepest ascent, the report of a density maximum missing from the list, the fields of the
+      punctured Maxwell energy, and interatomic surfaces by Chebyshev-Fourier collocation.

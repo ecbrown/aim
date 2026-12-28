@@ -210,6 +210,7 @@ Legacy QTAIM established the clamped-nucleus, non-relativistic Born–Oppenheime
 - The manual, standalone QC program guides, live WASM playground, and benchmark provenance are on [the AIM website](https://ericcbrown.com/aim/). [GitHub Pages](https://ecbrown.github.io/aim/) and [GitLab Pages](https://ecbrown.gitlab.io/aim/) mirror the site.
 - The [Gitea project](https://git.ericcbrown.com/ecbrown/aim) hosts the signed development branches, pull requests, and mirrored site source. The [asset site](https://ftp.ericcbrown.com/pub/aim/) serves the manual PDF, wavefunction files, and test Zoo artifacts.
 - Foundational derivations, proofs, and theoretical discussions are maintained at [ecbrown/QTAIM](https://github.com/ecbrown/QTAIM) (`https://ericcbrown.com/QTAIM/`), with the full historical `QTAIM` source tree preserved on Gitea while GitHub and GitLab mirror the webpage edition cleanly.
+- Several of the methods in AIM were first worked out in `QTAIM.wl`, the Wolfram Language reference of the QTAIM project: deciding which atom owns a point by steepest ascent, reporting a density maximum that is missing from the list, the fields of the punctured Maxwell energy, and interatomic surfaces by Chebyshev–Fourier collocation. It is listed under `references` in [CITATION.cff](CITATION.cff).
 
 ## v0.0.4 Release Scope and Qualification
 
