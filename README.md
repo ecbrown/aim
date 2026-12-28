@@ -59,6 +59,8 @@ For a user installation under `$HOME/.local`, set `aim_examples="$HOME/.local/sh
 
 [Reproducible scientific gallery](docs/notes/reproducible-gallery.md) provides the source inputs, interactive computed scenes, and commands for water, tetrahedrane, a relativistic DIRAC example, and the H₂⁺/HD⁺ joint and spacetime controls.
 
+[Carbon 1s shifts of the fluoromethanes](docs/notes/core-level-shifts.md) is a prediction from AIM charges that failed the limit set for it beforehand, with the numbers and the reason.
+
 ChronusQ is the first integration target because its relativistic spinor methods, nuclear–electronic orbital calculations, field response, and real-time quantum dynamics provide complementary controls across the Dirac–Maxwell scope. openLOWDIN provides the any-particle multicomponent perspective, including quantum nuclei, positrons, muons, and other quantum species. These native capabilities guide AIM qualification; the rolling Zoo records the individual state and observable checks attained to date. [Chronus Quantum 1.0](https://pubs.aip.org/aip/aco/article/2/4/046102/3407942/Chronus-Quantum-1-0-A-unified-framework-for) · [openLOWDIN documentation](https://openlowdin.github.io/openLOWDIN_manual/).
 
 | [Water · density contours and basin boundaries](https://ftp.ericcbrown.com/pub/aim/zoo/rolling/lsdalton/h2o-rhf-631g-star/6c5c5930f678bd4da84c11a1e6afe734f21f2879eaaeb6fc434adfc58de20db9/) | [Tetrahedrane · critical points and paths](https://ericcbrown.com/aim/gallery/#tetrahedrane) |
