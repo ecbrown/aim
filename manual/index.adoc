@@ -1012,11 +1012,19 @@ An unrestricted Hartree–Fock calculation of that cluster (ideal lattice, neare
 |Dyall v2z |smooth s, p and d functions |0.0191 |0.0190 |0.0102
 |===
 
-The rows without functions matter most: the maximum is there without a single basis function at the site. In 6-31G* the functions of a fluorine atom are a poor choice for the hole. Their sharp core part makes a false dimple 0.1 bohr wide at the center.
+The rows without functions matter most: the maximum is there without a single basis function at the site. MADNESS goes one step further. It has no basis functions at any atom, and represents the orbitals on a grid that it refines where the density needs it. In 6-31G* the functions of a fluorine atom are a poor choice for the hole. Their sharp core part makes a false dimple 0.1 bohr wide at the center.
+
+[cols="3,2,2,3",options="header"]
+|===
+|MADNESS, unrestricted Hartree–Fock |Density at the center |Spin density there |Lowest density on the way to the nearest Li
+|Started from 6-31G orbitals, precision 10^-6^ |0.0192 |0.0191 |0.0105
+|Started from STO-3G orbitals, precision 10^-6^, sharper nuclei |0.0192 |0.0191 |0.0105
+|===
+
+The center is the only maximum of the density away from the nuclei in the cube that was searched, which reaches 4 bohr from the center along each axis. The density falls equally in all three directions, with a second derivative of −0.0067. This is one cluster of 26 atoms with Hartree–Fock, and not a crystal.
 
 By the selector postulate this maximum has a region of its own, with a surface, a population, a spin and an energy, as an atom has. It holds no nucleus, and AIM keeps the word atom for a region with exactly one, so this is a non-nuclear basin. The rule that gives the lithium and fluorine atoms their regions gives this one too, and it cannot be accepted for them and refused here. The same holds for a molecule such as Li~2~. Not every vacancy has such a maximum, because the electron must stay in it.
 
-[[sec-physical-regimes]]
 === The basis set AIM-III
 
 A wavefunction can have a good energy and a density that is less good. In C~2~H~4~ with Dyall v3z the Hartree–Fock energy is only 0.0012 hartree above that of a much larger set, but the bond critical point between carbon and hydrogen is 0.013 bohr out of place, and the smallest component of the polarizability is 9.6 % too small. AIM reads the density everywhere, also far from the nuclei, where the energy depends on it very little. AIM-III is a Gaussian basis set made for this purpose, with all electrons and without contraction. It is ready for hydrogen to neon, sulfur and chlorine. The files are in `basis/aim-iii`, in the NWChem format, which PySCF reads too, and in the Gaussian format.
@@ -1086,6 +1094,7 @@ The largest difference between AIM-III and MADNESS is 0.7 %, and between Dyall v
 
 *What is not covered.* The test is without relativity and without electron correlation. The other elements are not ready. AIM-III is adapted from the sets of Kenneth G. Dyall (https://doi.org/10.5281/zenodo.7574629, CC BY 4.0); `basis/aim-iii/README.md` lists the changes.
 
+[[sec-physical-regimes]]
 === Selectors across physical regimes
 
 Dirac–Maxwell provides the framework for the full chemical Lagrangian latexmath:[\mathcal{L}_{\mathrm{chem}}], in which relativistic quantum matter couples to the electromagnetic field.
