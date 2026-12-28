@@ -1066,6 +1066,24 @@ False maxima were searched for in three dimensions around every molecule, and no
 
 The density at these two points is 1 % too small in AIM-III, and 3 % in Dyall v3z.
 
+The polarizabilities were obtained in the same way from all three, from the energies without a field and in fields of ±0.002 atomic units. The values of MADNESS are uncertain by about 0.01 from the precision of the energies.
+
+[cols="3,1,1,1",options="header"]
+|===
+|Static polarizability, atomic units |MADNESS |AIM-III |Dyall v3z
+|HF, across the bond |4.49 |4.47 |3.01
+|HF, along the bond |5.75 |5.76 |5.30
+|LiF, across the bond |7.62 |7.58 |6.08
+|LiF, along the bond |7.41 |7.39 |6.83
+|N~2~, across the bond |9.80 |9.77 |7.96
+|N~2~, along the bond |14.95 |14.92 |14.97
+|H~2~O, in the plane, across the axis |9.14 |9.14 |8.47
+|H~2~O, across the plane |7.89 |7.83 |6.50
+|H~2~O, along the axis |8.49 |8.46 |7.47
+|===
+
+The largest difference between AIM-III and MADNESS is 0.7 %, and between Dyall v3z and MADNESS 33 %. The MADNESS runs used the AIM branch of the program, with a precision of 10^-8^ and point nuclei smoothed at 10^-7^.
+
 *What is not covered.* The test is without relativity and without electron correlation. The other elements are not ready. AIM-III is adapted from the sets of Kenneth G. Dyall (https://doi.org/10.5281/zenodo.7574629, CC BY 4.0); `basis/aim-iii/README.md` lists the changes.
 
 === Selectors across physical regimes
