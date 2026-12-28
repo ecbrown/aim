@@ -45,6 +45,18 @@ A capability is listed here as planned work, not as a result.
 
 Most users have a Born–Oppenheimer wavefunction from a standard program and a chemical question. This release is for them: worked examples of ordinary molecules that start from PySCF.
 
+*Scope, fixed on 28 December 2026.* Nothing is added to 1.3.0 after this date. The items described below that are not in the first column are done in 1.3.1.
+
+| In 1.3.0 | In 1.3.1 |
+|---|---|
+| Steepest ascent as the default integration, no radial integration outside the beta spheres, the Biegler–König flow as the cross-check | |
+| AIM-III for H to Ne, and for S and Cl if they pass their test | AIM-III for other elements |
+| About 25 small and middle-sized molecules: water, HF, LiF, N₂, methane, ethane, ethene, ethyne, cyclopropane, benzene, the four fluoromethanes, formaldehyde, methanol, formamide, methylamine, methylammonium, acetonitrile, diborane, ammonia borane, the water dimer; chloromethane and methanethiol if S and Cl pass | The other molecules of the table, with caffeine and aspirin |
+| Four studies: the error bar of a charge, atomic polarizabilities, the choice of the atoms, the moving observer | The other studies |
+| The missing atom and Li₂, each with the check in MADNESS | Other molecules in MADNESS |
+| LSDalton, Dalton and PySCF with AIM 1.2.0; the AIM parts of the public host branches tested with bounds checks | CP2K and OpenMolcas |
+| Guides, tested by a reader who has only the public repository; all platforms | |
+
 *Examples.* The worked examples each have a short PySCF script, one `aim` command, a figure, a table of the numbers, a short explanation of how to read them, and a test that keeps the numbers current. The comparison rows use the same script and command and appear together in one table for each question. All of these molecules are closed-shell and use restricted Hartree–Fock (RHF) in one common basis set, AIM-III (see the project below), so that the numbers can be compared. The runs start when AIM-III has passed its test on molecules that were not used to make it. The earlier results in Dyall v2z stay as records and show the effect of the basis set; acetate is also checked with diffuse functions.
 
 | Question | Worked examples | Comparison rows |
@@ -153,6 +165,10 @@ The examples are installed with AIM, appear in the manual and on the site, and c
 *Bond paths.* A picture shows a bond path dashed where the Laplacian of the density is positive at its bond critical point, and solid where it is negative, in the SVG, 3D PDF and browser views. The two bridges of diborane are the example.
 
 *Atomic polarizabilities.* One worked example divides the static polarizability of an ordinary molecule into atomic contributions. The contributions must sum to AIM's molecular value, and that value must agree with finite-field calculations of the same state and basis in PySCF.
+
+### 1.3.1: the full set of molecules and studies
+
+This release has no new method. It runs the methods of 1.3.0 on everything in the second column of the scope table of 1.3.0.
 
 ### After 1.3.0: AIM from Python
 
