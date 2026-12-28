@@ -917,9 +917,12 @@ The picture is that of two lithium ions held together by a pool of negative char
 |cc-pV5Z |6.5 % |6.5 % |not calculated
 |Dyall v3z |6.5 % |6.3 % |6.0 %
 |Dyall v4z |6.4 % |6.4 % |not calculated
+|MADNESS, no atomic orbitals |6.7 % |not calculated |not calculated
 |===
 
 Full CI of all six electrons is possible in cc-pVDZ and gives 6.7 %, where CCSD gives 6.8 %, so the last column can be trusted for this purpose.
+
+The last row answers a fair objection, that functions placed on the two atoms might pile up between them. MADNESS does not build the density from functions placed on atoms. It divides space into boxes and refines them where the density needs it. Atomic orbitals serve only as its starting guess. At 5.05 bohr the height is 6.66 % at the precisions 10^-6^ and 10^-8^, and it does not change when the smoothing of the nuclei is reduced (`eprec 1e-7`). The precision matters: a rough run at 10^-4^ gave 1.65 %. The two approaches answer different questions. MADNESS removes the error of the basis set within Hartree–Fock, and full CI removes the error of Hartree–Fock within a basis set.
 
 *How it comes and goes.* The maximum depends on the distance. The table follows the axis between the nuclei as the molecule is pulled apart, with the two bonding electrons in full CI and cc-pVTZ. Dyall v3z shows the same steps from 6.4 bohr on.
 
