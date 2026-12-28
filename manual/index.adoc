@@ -947,7 +947,11 @@ First the surface opens and a new basin grows from it. Later the middle divides,
 |Li |3.33 |2.53 |hill
 |===
 
-In Li~2~ the middle divides when half the distance is 3.31 bohr, close to the end of the dome of a free lithium atom. At short distances the tails of the inner electrons reach the middle and fill in its sides, and the hill is lost below 3.9 bohr. The rule is a guide and not a theorem. The atoms must meet inside the dome, but N~2~ and Na~2~ show that this is not enough, and unequal atoms have no midpoint at which to apply it.
+In Li~2~ the middle divides when half the distance is 3.31 bohr, close to the end of the dome of a free lithium atom. At short distances the tails of the inner electrons reach the middle and fill in its sides, and the hill is lost below 3.9 bohr.
+
+Na~2~ was then used as a test, with the prediction written down first: twice 3.65 bohr, so that a middle maximum should be gone or dividing at about 7.3 bohr. With the two bonding electrons in full CI and cc-pVTZ, Na~2~ has no such maximum at its bond length of 5.82 bohr. One appears by 6.0 bohr, is still present at 7.3 and is gone at 7.4. It is very shallow, about 0.3 % above the minima beside it at most, and it closes without dividing in two. In cc-pVQZ it is present at 6.2, 6.6 and 7.0 bohr, up to 0.5 % high, and gone at 7.4.
+
+The rule is a guide and not a theorem. The atoms must meet inside the dome, but N~2~ and Na~2~ show that this is not enough, and unequal atoms have no midpoint at which to apply it.
 
 *Some of them are false.* LiF is the opposite case. In 6-31G* its density has an extra maximum 7 bohr behind lithium, with a basin of 0.0005 electrons. The same search along the axis behind lithium, with Hartree–Fock at 2.956 bohr, gives another answer in each basis set:
 
