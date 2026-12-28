@@ -30,15 +30,24 @@ keywords:
   - electron density topology
 references:
   - type: software
-    title: "QTAIM.wl: Wolfram Language reference of the QTAIM project"
-    version: "1.12.1"
+    title: "QTAIM.wl: Wolfram Language package for the Quantum Theory of Atoms in Molecules"
+    version: "1.3.0"
+    authors:
+      - family-names: Brown
+        given-names: Eric C.
+    repository-code: "https://github.com/ecbrown/QTAIM.wl"
+    license: GPL-3.0
+    notes: >-
+      The incubator of the basin integration in AIM: the atom that owns a point is found by steepest
+      ascent, with an Adams method, stopped at the beta spheres.
+  - type: software
+    title: "QTAIM: derivations, Wolfram Language reference and Lean proofs for atoms in molecules"
     authors:
       - family-names: Brown
         given-names: Eric C.
     repository-code: "https://github.com/ecbrown/QTAIM"
     url: "https://ericcbrown.com/QTAIM/"
-    license: MIT
     notes: >-
-      The program in which several methods of AIM were first worked out: ownership of a point by
-      steepest ascent, the report of a density maximum missing from the list, the fields of the
-      punctured Maxwell energy, and interatomic surfaces by Chebyshev-Fourier collocation.
+      The project in which the report of a density maximum missing from the list, the fields of the
+      punctured Maxwell energy, and interatomic surfaces by Chebyshev-Fourier collocation were first
+      worked out.
