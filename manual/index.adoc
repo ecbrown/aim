@@ -1019,15 +1019,17 @@ By the selector postulate this maximum has a region of its own, with a surface, 
 [[sec-physical-regimes]]
 === The basis set AIM-III
 
-A wavefunction can have a good energy and a density that is less good. In C~2~H~4~ with Dyall v3z the Hartree–Fock energy is only 0.0012 hartree above that of a much larger set, but the bond critical point between carbon and hydrogen is 0.013 bohr out of place, and the smallest component of the polarizability is 9.6 % too small. AIM reads the density everywhere, also far from the nuclei, where the energy depends on it very little. AIM-III is a Gaussian basis set made for this purpose, with all electrons and without contraction. It is ready for hydrogen to neon. The files are in `basis/aim-iii`, in the NWChem format, which PySCF reads too, and in the Gaussian format.
+A wavefunction can have a good energy and a density that is less good. In C~2~H~4~ with Dyall v3z the Hartree–Fock energy is only 0.0012 hartree above that of a much larger set, but the bond critical point between carbon and hydrogen is 0.013 bohr out of place, and the smallest component of the polarizability is 9.6 % too small. AIM reads the density everywhere, also far from the nuclei, where the energy depends on it very little. AIM-III is a Gaussian basis set made for this purpose, with all electrons and without contraction. It is ready for hydrogen to neon, sulfur and chlorine. The files are in `basis/aim-iii`, in the NWChem format, which PySCF reads too, and in the Gaussian format.
 
 AIM-III is the smallest basis set that AIM recommends for charges and energies that are to be relied on. AIM reads wavefunctions in any basis set.
 
 *How it was tested.* The limits were written down and the set was frozen before the molecules of the test were calculated. A first version failed on polarizabilities, on one spin density and on the slope of the density at hydrogen. The set was changed, frozen again, and tested on 15 new molecules: FCN, HNC, HBO, BF~3~, CF~2~, N~2~H~2~, LiNC, LiNH~2~, HeBeO, NeBeO, and the radicals HCO, C~2~H, NF~2~, BeH and BeF. This second version passed on all of them. The calculations are Hartree–Fock at fixed geometries, and the errors are against a set of about 1.4 to 1.9 times the size, made from Dyall v4z with more sharp and soft functions.
 
+The sets of sulfur and chlorine were tuned on H~2~S, CS, HCl and ClF, frozen, and tested in the same way and with the same limits on 15 other molecules: Cl~2~, SCl~2~, OCS, CS~2~, SO~2~, HOCl, ClCN, LiCl, BCl, SF~2~, H~2~CS, and the radicals SH, ClO, NS and CCl. They passed on all of them.
+
 [cols="3,1,1,1",options="header"]
 |===
-|Largest error in the 15 molecules |Limit |AIM-III |Dyall v3z
+|Largest error in the 15 molecules of H to Ne |Limit |AIM-III |Dyall v3z
 |Position of a bond critical point, bohr |0.03 |0.0069 |0.0165
 |The same, mean of 25 |0.01 |0.0017 |0.0040
 |Polarizability |3 % |1.7 % |17.1 %
@@ -1036,6 +1038,20 @@ AIM-III is the smallest basis set that AIM recommends for charges and energies t
 |Slope of the density at a proton, exact value 1 |at least 0.970 |0.976 |0.979
 |Maxima without a nucleus, density above 10^-7^ |none |none |none
 |===
+
+[cols="3,1,1,1",options="header"]
+|===
+|Largest error in the 15 molecules with S or Cl |Limit |AIM-III |Dyall v3z
+|Position of a bond critical point, bohr |0.03 |0.0202 |0.0521
+|The same, mean of 19 |0.01 |0.0046 |0.0105
+|Polarizability |3 % |1.4 % |27.7 %
+|Spin density at a nucleus |1 %, or 0.0005 |0.72 % |21 %
+|Distance of the maximum from a proton, bohr |0.003 |0.0025 |0.0084
+|Slope of the density at a proton, exact value 1 |at least 0.970 |0.974 |0.977
+|Maxima without a nucleus, density above 10^-7^ |none |none |none
+|===
+
+The spin density at chlorine in CCl is small; AIM-III differs there by 0.0002, which is 1.15 % and within the second limit. In CCl and SCl~2~ the bond critical point of Dyall v3z is the closer one.
 
 False maxima were searched for in three dimensions around every molecule, and none was found. That is a result for these molecules, and no proof for all others.
 
@@ -1050,7 +1066,7 @@ False maxima were searched for in three dimensions around every molecule, and no
 
 The density at these two points is 1 % too small in AIM-III, and 3 % in Dyall v3z.
 
-*What is not covered.* The test is without relativity and without electron correlation. Elements beyond neon are not ready. AIM-III is adapted from the sets of Kenneth G. Dyall (https://doi.org/10.5281/zenodo.7574629, CC BY 4.0); `basis/aim-iii/README.md` lists the changes.
+*What is not covered.* The test is without relativity and without electron correlation. The other elements are not ready. AIM-III is adapted from the sets of Kenneth G. Dyall (https://doi.org/10.5281/zenodo.7574629, CC BY 4.0); `basis/aim-iii/README.md` lists the changes.
 
 === Selectors across physical regimes
 
