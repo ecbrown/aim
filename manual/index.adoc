@@ -951,7 +951,20 @@ In Li~2~ the middle divides when half the distance is 3.31 bohr, close to the en
 
 Na~2~ was then used as a test, with the prediction written down first: twice 3.65 bohr, so that a middle maximum should be gone or dividing at about 7.3 bohr. With the two bonding electrons in full CI and cc-pVTZ, Na~2~ has no such maximum at its bond length of 5.82 bohr. One appears by 6.0 bohr, is still present at 7.3 and is gone at 7.4. It is very shallow, about 0.3 % above the minima beside it at most, and it closes without dividing in two. In cc-pVQZ it is present at 6.2, 6.6 and 7.0 bohr, up to 0.5 % high, and gone at 7.4.
 
-The rule is a guide and not a theorem. The atoms must meet inside the dome, but N~2~ and Na~2~ show that this is not enough, and unequal atoms have no midpoint at which to apply it.
+Two harder cases followed, again with the prediction written down first. LiNa has unequal atoms, so the two domes, 3.33 and 3.65 bohr, should stop touching at 6.98 bohr. Be~2~ has two outer electrons on each atom, and its dome ends at 2.15 bohr, which gives 4.30.
+
+[cols="1,2,3,3",options="header"]
+|===
+|Molecule |Sum of the domes, bohr |The maximum leaves the middle, bohr |The last extra maximum is gone, bohr
+|Li~2~ |6.66 |6.6 to 6.7 |7.0 to 7.5
+|Na~2~ |7.30 |7.3 to 7.4 |7.3 to 7.4
+|LiNa |6.98 |not defined |6.98 to 7.00
+|Be~2~ |4.30 |4.15 to 4.20 |4.30 to 4.35
+|===
+
+The outer electrons are treated by full CI, and those of Be~2~ by CCSD, all in cc-pVTZ. In LiNa the extra maximum is present at the bond length of 5.45 bohr, 1.3 % above the higher of the two minima beside it, and it vanishes beside a surface, inside the lithium atom, as is expected for unequal atoms. Be~2~ has none at its bond length of 4.63 bohr and gains one when it is compressed.
+
+The rule is a guide and not a theorem. It says where the hill ends when the atoms separate, and not where it begins. That the atoms meet inside the domes is not enough, as N~2~ and Na~2~ show at their bond lengths. Martín Pendás and coworkers (Phys. Rev. Lett., 1999) described such maxima earlier as a normal stage in the formation of a bond between equal atoms as the distance shrinks.
 
 *Some of them are false.* LiF is the opposite case. In 6-31G* its density has an extra maximum 7 bohr behind lithium, with a basin of 0.0005 electrons. The same search along the axis behind lithium, with Hartree–Fock at 2.956 bohr, gives another answer in each basis set:
 
