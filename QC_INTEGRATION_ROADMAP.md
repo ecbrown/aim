@@ -276,6 +276,19 @@ Some basis sets are made for one property. EPR-II and EPR-III were made for hype
 
 *Why there is no AIM-II* (28 December 2026). A double zeta set was tried first. With sharp functions and a softer one for the response to a field it gave good densities at the nuclei, spin densities and polarizabilities. Its surfaces stayed in the wrong place: over nine bonds to hydrogen the mean error of the bond critical point was 0.032 bohr, with 0.17 in H₂S, against 0.005 and 0.02 for a triple zeta set with the polarization functions of quadruple zeta, for about a third more functions. The surfaces decide the charges, so the smaller set is not released.
 
+*AIM-III is the recommended minimum.* AIM reads wavefunctions in any basis set, and the Dyall sets and the other common ones stay supported and stay in the records. For charges and energies that are to be relied on, AIM-III is the smallest set recommended, because each smaller one that was tested has a known problem:
+
+| Set | Known problem in the tests of 28 December 2026 |
+|---|---|
+| pcseg-1 | no maximum at the proton of HF |
+| def2-SVP, cc-pVDZ, 6-31G** | maximum 0.09 to 0.17 bohr from the proton of HF |
+| 6-31G*, 6-31+G*, cc-pVDZ, aug-cc-pVDZ | false maxima far from LiF |
+| Dyall v2z | slope of the density at hydrogen 17 % too small; mean error of the X–H bond critical point 0.043 bohr, 0.26 in H₂S |
+| Dyall v3z | bond critical point of H₂S 0.23 bohr off, also with sharp functions added |
+| AIM-II (not released) | mean error of the X–H bond critical point 0.032 bohr, 0.17 in H₂S |
+
+The errors of the bond critical points are against Dyall v4z, with Hartree–Fock. The statement goes into the manual when AIM-III itself has passed on molecules that were not used to make it. AIM's messages then name the problem that a set shows and recommend AIM-III; they do not refuse the wavefunction for its basis set.
+
 *The construction so far:* Dyall v3z for the occupied angular momenta; the polarization functions of Dyall v4z; sharp s functions up to an exponent of 5000 Z², never above that of the nucleus; one sharper p; one softer function for each angular momentum up to the first polarization function; and even spacing of the outer exponents, since gaps there give false maxima far from the molecule. The outer exponents are then optimized for the energy of molecules without and with an electric field. The construction is not final. The sets of Dyall (https://doi.org/10.5281/zenodo.7574629, CC-BY-4.0) are the starting point. AIM-III is published with that credit, the license and a list of what was changed.
 
 *First test* (28 December 2026; HF at 1.7328 bohr, Hartree–Fock, density on the axis). In HF the fluorine atom takes most of the density of hydrogen, and the maximum at the proton is weak. Its distance from the proton, in bohr:
