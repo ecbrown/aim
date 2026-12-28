@@ -919,6 +919,8 @@ The picture is that of two lithium ions held together by a pool of negative char
 |Dyall v4z |6.4 % |6.4 % |not calculated
 |===
 
+Full CI of all six electrons is possible in cc-pVDZ and gives 6.7 %, where CCSD gives 6.8 %, so the last column can be trusted for this purpose.
+
 The maximum depends on the distance. With the two bonding electrons in full CI and cc-pVTZ it is absent at 3.5 bohr, barely present at 4.0 (0.1 %), and well developed at the bond length and up to 6.0 bohr (8 %). At 7.0 bohr there is no longer a maximum at the midpoint. It describes how loosely the electrons are held at a given distance, and it is not a permanent part of the molecule.
 
 *Some of them are false.* LiF is the opposite case. In 6-31G* its density has an extra maximum 7 bohr behind lithium, with a basin of 0.0005 electrons. The same search along the axis behind lithium, with Hartree–Fock at 2.956 bohr, gives another answer in each basis set:
