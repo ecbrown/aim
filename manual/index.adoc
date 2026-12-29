@@ -1035,6 +1035,8 @@ AIM-III is the smallest basis set that AIM recommends for charges and energies t
 
 The sets of sulfur and chlorine were tuned on H~2~S, CS, HCl and ClF, frozen, and tested in the same way and with the same limits on 15 other molecules: Cl~2~, SCl~2~, OCS, CS~2~, SO~2~, HOCl, ClCN, LiCl, BCl, SF~2~, H~2~CS, and the radicals SH, ClO, NS and CCl. They passed on all of them.
 
+The sets of bromine and krypton follow the recipe of sulfur and chlorine, with nothing optimized for them. They were checked on HBr, BrF, the krypton atom and KrH^+^, frozen, and tested with the same limits on 13 other molecules: Br~2~, BrCl, BrCN, HOBr, LiBr, BBr, KrF~2~, KrF^+^, HKrF, HKrCl, and the radicals BrO, CBr and BeBr. They passed on all of them.
+
 [cols="3,1,1,1",options="header"]
 |===
 |Largest error in the 15 molecules of H to Ne |Limit |AIM-III |Dyall v3z
@@ -1060,6 +1062,20 @@ The sets of sulfur and chlorine were tuned on H~2~S, CS, HCl and ClF, frozen, an
 |===
 
 The spin density at chlorine in CCl is small; AIM-III differs there by 0.0002, which is 1.15 % and within the second limit. In CCl and SCl~2~ the bond critical point of Dyall v3z is the closer one.
+
+[cols="3,1,1,1",options="header"]
+|===
+|Largest error in the 13 molecules with Br or Kr |Limit |AIM-III |Dyall v3z
+|Position of a bond critical point, bohr |0.03 |0.0064 |0.0259
+|The same, mean of 17 |0.01 |0.0020 |0.0059
+|Polarizability |3 % |2.6 % |31.1 %
+|Spin density at a nucleus |1 %, or 0.0005 |0.56 % |52 %
+|Distance of the maximum from a proton, bohr |0.003 |0.0025 |0.0084
+|Slope of the density at a proton, exact value 1 |at least 0.970 |0.974 |0.977
+|Maxima without a nucleus, density above 10^-7^ |none |none |none
+|===
+
+The spin density at carbon in CBr is small; AIM-III differs there by 0.0002, which is 3.2 % and within the second limit. At four of the 17 points Dyall v3z is the closer one: Kr–H in HKrF and HKrCl, C–N in BrCN, and BeBr. The Br~2~ point lies at the center by symmetry in every basis set. The orbitals are nonrelativistic here too; what relativity changes in bromine and krypton was not tested.
 
 False maxima were searched for in three dimensions around every molecule, and none was found. That is a result for these molecules, and no proof for all others.
 

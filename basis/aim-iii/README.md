@@ -1,6 +1,6 @@
 <!-- (C) 2026 Eric C. Brown -->
 
-# AIM-III: hydrogen to neon, sulfur and chlorine
+# AIM-III: hydrogen to neon, sulfur, chlorine, bromine and krypton
 
 A Gaussian basis set made for the electron density: the place of the atomic surfaces, the maxima at the nuclei, the spin density, and the response to an electric field. All electrons, uncontracted, spherical functions. Version 1, frozen on 28 December 2026.
 
@@ -9,9 +9,9 @@ A Gaussian basis set made for the electron density: the place of the atomic surf
 | `aim-iii.nw` | NWChem; PySCF reads it too |
 | `aim-iii.gbs` | Gaussian |
 
-| H | He | Li | Be | B | C | N | O | F | Ne | S | Cl |
-|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 34 | 34 | 60 | 69 | 76 | 81 | 81 | 81 | 81 | 76 | 92 | 92 |
+| H | He | Li | Be | B | C | N | O | F | Ne | S | Cl | Br | Kr |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 34 | 34 | 60 | 69 | 76 | 81 | 81 | 81 | 81 | 76 | 92 | 92 | 152 | 152 |
 
 The numbers are functions per atom.
 
@@ -31,8 +31,11 @@ AIM-III is adapted from the Dyall v3z and v4z basis sets: Kenneth G. Dyall, "Dya
 What was changed:
 
 - the outer s and p exponents were replaced by evenly spaced ones, optimized for the Hartree–Fock energy of small molecules without and with an electric field;
-- the softest s and p exponents are never tighter than those of Dyall v3z; on S and Cl they are those of Dyall v4z, which reach further out;
-- sharp s functions were added, each 4 times the last, until the exponent passed 5000 Z² (none was needed on S and Cl), and one sharp p function from lithium on;
-- the polarization functions are those of Dyall v4z up to the highest angular momentum of v3z, with one softer function in the first of them, two on C, N, O and F, and none on Li and Be, where the functions of v4z that serve core correlation were left out.
+- the softest s and p exponents are never tighter than those of Dyall v3z; on S, Cl, Br and Kr they are those of Dyall v4z, which reach further out;
+- sharp s functions were added, each 4 times the last, until the exponent passed 5000 Z² (none was needed on S, Cl, Br and Kr), and one sharp p function from lithium on;
+- the polarization functions are those of Dyall v4z up to the highest angular momentum of v3z, with one softer function in the first of them, two on C, N, O and F, and none on Li and Be, where the functions of v4z that serve core correlation were left out;
+- on Br and Kr the outer three d exponents are those of Dyall v4z, with one softer; the inner d exponents are those of v3z.
+
+The tests were run without relativity, also for Br and Kr.
 
 These files are licensed under CC BY 4.0. Please name both sources.
