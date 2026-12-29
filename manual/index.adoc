@@ -1081,7 +1081,7 @@ The polarizabilities were obtained in the same way from all three, from the ener
 |Static polarizability, atomic units |MADNESS |AIM-III |Dyall v3z
 |HF, across the bond |4.49 |4.47 |3.01
 |HF, along the bond |5.75 |5.76 |5.30
-|LiF, across the bond |7.62 |7.58 |6.08
+|LiF, across the bond |7.61 |7.58 |6.08
 |LiF, along the bond |7.41 |7.39 |6.83
 |N~2~, across the bond |9.80 |9.77 |7.96
 |N~2~, along the bond |14.95 |14.92 |14.97
