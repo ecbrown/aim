@@ -922,7 +922,7 @@ The picture is that of two lithium ions held together by a pool of negative char
 
 Full CI of all six electrons is possible in cc-pVDZ and gives 6.7 %, where CCSD gives 6.8 %, so the last column can be trusted for this purpose.
 
-The last row answers a fair objection, that functions placed on the two atoms might pile up between them. MADNESS does not build the density from functions placed on atoms. It divides space into boxes and refines them where the density needs it. Atomic orbitals serve only as its starting guess. At 5.05 bohr the height is 6.66 % at the precisions 10^-6^ and 10^-8^, and it does not change when the smoothing of the nuclei is reduced (`eprec 1e-7`). The precision matters: a rough run at 10^-4^ gave 1.65 %. The two approaches answer different questions. MADNESS removes the error of the basis set within Hartree–Fock, and full CI removes the error of Hartree–Fock within a basis set.
+The last row answers a fair objection, that functions placed on the two atoms might pile up between them. MADNESS does not build the density from functions placed on atoms. It divides space into boxes and refines them where the density needs it. Atomic orbitals serve only as its starting guess. At 5.05 bohr the height is 6.66 % at the precisions 10^-6^ and 10^-8^, and it does not change when the smoothing of the nuclei is reduced (`eprec 1e-7`). The precision matters: in a rough run at 10^-4^ the stored density had a kink at the center, where boxes meet, and gave 1.65 %. The two approaches answer different questions. MADNESS removes the error of the basis set within Hartree–Fock, and full CI removes the error of Hartree–Fock within a basis set.
 
 *How it comes and goes.* The maximum depends on the distance. The table follows the axis between the nuclei as the molecule is pulled apart, with the two bonding electrons in full CI and cc-pVTZ. Dyall v3z shows the same steps from 6.4 bohr on.
 
@@ -1021,7 +1021,7 @@ The rows without functions matter most: the maximum is there without a single ba
 |Started from STO-3G orbitals, precision 10^-6^, sharper nuclei |0.0192 |0.0191 |0.0105
 |===
 
-The center is the only maximum of the density away from the nuclei in the cube that was searched, which reaches 4 bohr from the center along each axis. The density falls equally in all three directions, with a second derivative of −0.0067. This is one cluster of 26 atoms with Hartree–Fock, and not a crystal.
+The center is the only maximum of the density away from the nuclei in the cube that was searched, which reaches 4 bohr from the center along each axis. The density falls equally in all three directions, with a second derivative of −0.0069 at the center. This is one cluster of 26 atoms with Hartree–Fock, and not a crystal.
 
 By the selector postulate this maximum has a region of its own, with a surface, a population, a spin and an energy, as an atom has. It holds no nucleus, and AIM keeps the word atom for a region with exactly one, so this is a non-nuclear basin. The rule that gives the lithium and fluorine atoms their regions gives this one too, and it cannot be accepted for them and refused here. The same holds for a molecule such as Li~2~. Not every vacancy has such a maximum, because the electron must stay in it.
 
@@ -1069,7 +1069,7 @@ False maxima were searched for in three dimensions around every molecule, and no
 |===
 |Bond critical point, distance from fluorine in bohr |MADNESS |AIM-III |Dyall v3z
 |HF, nuclei 1.7328 bohr apart |1.49172 |1.49332 |1.47754
-|LiF, nuclei 2.955 bohr apart |1.82876 |1.82838 |1.82544
+|LiF, nuclei 2.955 bohr apart |1.82878 |1.82838 |1.82544
 |===
 
 The density at these two points is 1 % too small in AIM-III, and 3 % in Dyall v3z.
