@@ -1068,7 +1068,7 @@ False maxima were searched for in three dimensions around every molecule, and no
 [cols="3,1,1,1",options="header"]
 |===
 |Bond critical point, distance from fluorine in bohr |MADNESS |AIM-III |Dyall v3z
-|HF, nuclei 1.7328 bohr apart |1.48280 |1.48280 |1.47754
+|HF, nuclei 1.7328 bohr apart |1.49172 |1.49332 |1.47754
 |LiF, nuclei 2.955 bohr apart |1.82876 |1.82838 |1.82544
 |===
 
